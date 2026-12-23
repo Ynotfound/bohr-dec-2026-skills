@@ -1,0 +1,24 @@
+{
+  "schema": "fr.demo.truth.v1",
+  "fictional": true,
+  "note": "虚构合成样例（自造），不代表官方评分；真值为按同一虚构契约手工推导的预期结论、必需发现键、推荐版本与版本回退。",
+  "expected_verdicts": {
+    "v1-paper": "infeasible",
+    "v2-conditional": "conditionally_feasible",
+    "v3-newer-cheaper": "infeasible"
+  },
+  "expected_selected": "v2-conditional",
+  "expected_regressions": [
+    {"from": "v2-conditional", "to": "v3-newer-cheaper"}
+  ],
+  "required_findings": {
+    "v1-paper": ["A0", "A3", "C2", "C3", "E3", "H1", "K5", "M3:mat_cd", "M3:mat_seed", "M6", "M9", "P1:chamber_temp_c", "P1:ph", "P2:chamber_temp_c", "P5", "T10", "T12", "T2", "T4", "T6", "T7", "V5"],
+    "v2-conditional": ["A0", "K3:R2", "P5"],
+    "v3-newer-cheaper": ["A0", "M3:mat_cd_generic", "M7", "T3", "T11"]
+  },
+  "expected_arithmetic": {
+    "v1-paper": {"cost_total_exact": "4159/5", "time_hours_exact": "1319/50", "finish_day_exact": "25", "slack_days_exact": "10", "max_n": 72, "binding": ["sample_availability", "stock:mat_seed"]},
+    "v2-conditional": {"cost_total_exact": "5889/10", "time_hours_exact": "847/50", "finish_day_exact": "24", "slack_days_exact": "11", "max_n": 72, "binding": ["sample_availability", "stock:mat_seed"]},
+    "v3-newer-cheaper": {"cost_total_exact": "7317/10", "time_hours_exact": "1083/50", "finish_day_exact": "37", "slack_days_exact": "-2", "max_n": 0, "binding": ["stock:mat_cd_generic"]}
+  }
+}

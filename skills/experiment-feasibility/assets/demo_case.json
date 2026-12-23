@@ -1,0 +1,204 @@
+{
+  "schema": "fr.demo.case.v1",
+  "scenario_note": "虚构合成样例（自造），不代表官方评分；资源、价格、库存、机时与审批均为虚构组织方前瞻性契约，不代表真实实验室、供应商报价、设备预订、安全批准或未来实测结果。",
+  "case_id": "demo-hydroponic-cd-001",
+  "title": "水培菠菜镉吸收 14 天暴露方案的可行性审查（虚构合成样例）",
+  "objective": "在预算、工时、机时、库存、审批与截止日约束下，逐一核算三个版本的实验方案，判定可行性并选出推荐版本。",
+  "sources": [
+    {"id": "S1", "title": "水培叶菜镉吸收与转运综述（虚构）", "kind": "review", "locator": "synthetic:sources/S1", "quote": "虚构综述：菠菜 14 天镉暴露常用 0-50 uM 处理，地上部镉含量随处理浓度升高而增加；应设置空白与标准物质对照。"},
+    {"id": "S2", "title": "叶菜类水培营养液 pH 与镉有效性研究（虚构）", "kind": "paper", "locator": "synthetic:sources/S2", "quote": "虚构研究：营养液 pH 5.5-7.0 范围内镉有效性随 pH 降低而升高，推荐 pH 6.0 作为暴露条件。"},
+    {"id": "S3", "title": "ICP-MS 测定植物样品镉含量的方法（虚构）", "kind": "method", "locator": "synthetic:sources/S3", "quote": "虚构方法：样品消解后以 ICP-MS 测定，使用标准物质 CRM 验证回收率，空白超标需重新消解。"},
+    {"id": "S4", "title": "实验室危险化学品与通风橱管理规范（虚构）", "kind": "guideline", "locator": "synthetic:sources/S4", "quote": "虚构规范：氯化镉属于危险化学品，需在通风橱内操作并完成危险化学品使用审批；种子应于 4 degC 干燥保存。"}
+  ],
+  "resource_contract": {
+    "currency": "USD", "budget_cap": 800, "time_cap_hours": 24, "deadline_days": 35,
+    "min_samples": 36, "sample_availability": 72, "order_day": 0, "hours_per_day": 8,
+    "note": "虚构组织方资源契约：价格为规划用虚构单价，机时与库存为虚构可用量。",
+    "resources": [
+      {"id": "eq-icp", "name": "电感耦合等离子体质谱仪 ICP-MS", "kind": "equipment", "model": "Agilent 7900", "range": "0.01-1000 ug/L", "price": 40, "price_unit": "per_hour", "status": "available", "available_hours": 12, "booked_hours": 4, "note": "虚构机时：总可用 12 h，已预订 4 h"},
+      {"id": "eq-chamber", "name": "光照培养箱", "kind": "equipment", "model": "MGC-350HP", "range": "15-30 degC", "price": 2, "price_unit": "per_hour", "status": "available", "available_hours": 40, "booked_hours": 8},
+      {"id": "eq-meter", "name": "台式 pH 计", "kind": "equipment", "model": "Mettler S220", "range": "2-12 pH", "price": 0, "price_unit": "per_hour", "status": "available", "available_hours": 50, "booked_hours": 0},
+      {"id": "eq-hood", "name": "通风橱", "kind": "equipment", "model": "FH-1200", "price": 5, "price_unit": "per_hour", "status": "available", "available_hours": 60, "booked_hours": 10},
+      {"id": "mat-seed", "name": "菠菜种子（虚构批次）", "kind": "material", "price": 0.5, "price_unit": "per_sample", "stock": 72, "lead_time_days": 2, "status": "available", "storage_condition": "4 degC 干燥保存"},
+      {"id": "mat-nutrient", "name": "水培营养液", "kind": "material", "price": 0.8, "price_unit": "per_sample", "stock": 200, "lead_time_days": 1, "status": "available"},
+      {"id": "mat-cd", "name": "氯化镉标准溶液", "kind": "material", "price": 1.2, "price_unit": "per_sample", "stock": 80, "lead_time_days": 0, "status": "available", "hazard": "氯化镉 CdCl2，有毒/致癌，需在通风橱内操作并办理危险化学品审批", "storage_condition": "15-25 degC 避光保存"},
+      {"id": "mat-cd-generic", "name": "氯化镉通用试剂（需采购）", "kind": "material", "price": 1.0, "price_unit": "per_sample", "stock": 0, "lead_time_days": 20, "status": "needs_purchase", "hazard": "氯化镉 CdCl2，有毒/致癌，需在通风橱内操作并办理危险化学品审批", "storage_condition": "15-25 degC 避光保存"},
+      {"id": "mat-tube", "name": "消解管", "kind": "material", "price": 0.6, "price_unit": "per_sample", "stock": 200, "lead_time_days": 1, "status": "available"},
+      {"id": "mat-standard", "name": "镉标准溶液（校准曲线）", "kind": "material", "price": 25, "price_unit": "per_batch", "stock": 3, "lead_time_days": 5, "status": "available"},
+      {"id": "mat-crm", "name": "标准物质 CRM（菠菜基质）", "kind": "material", "price": 35, "price_unit": "per_batch", "stock": 2, "lead_time_days": 3, "status": "available", "control_role": "positive", "control_purpose": "验证 ICP-MS 消解回收率与定量准确性"},
+      {"id": "mat-gas", "name": "高纯氩气", "kind": "material", "price": 60, "price_unit": "per_batch", "stock": 1, "lead_time_days": 2, "status": "available"},
+      {"id": "mat-waste", "name": "废液处置包", "kind": "material", "price": 80, "price_unit": "per_batch", "stock": 2, "lead_time_days": 0, "status": "available"}
+    ]
+  },
+  "parameter_domains": {"cd_uM": [0, 5, 10, 25, 50], "ph": [5.5, 6.0, 6.5, 7.0], "chamber_temp_c": [18, 22, 25], "exposure_days": [7, 14, 21], "replicates": [3, 4, 6], "sample_size": [24, 48, 72]},
+  "approvals": [
+    {"id": "AP-SAFE", "type": "chemical_safety", "name": "危险化学品使用审批", "status": "pending", "lead_days": 7, "required_for": ["chemical_safety"], "documents": ["危险化学品清单", "通风橱检查记录"], "note": "虚构审批：待提交，审查周期 7 天"},
+    {"id": "AP-BIO", "type": "animal_ethics", "name": "动物实验伦理审批", "status": "not_required", "lead_days": 0, "required_for": ["animal_ethics"], "note": "虚构审批：本样例不涉及实验动物，不需要"}
+  ],
+  "candidate_plans": [
+    {
+      "plan_id": "v1-paper", "version": 1,
+      "title": "版本 1：按文献直接放大的 96 样本方案",
+      "hypothesis": ["评估水培菠菜对镉的吸收。"],
+      "variables": [
+        {"name": "镉处理浓度", "role": "independent", "unit": "uM", "method": "按设定浓度向营养液加入氯化镉", "range": "0-50 uM"},
+        {"name": "地上部镉含量", "role": "dependent", "unit": "mg/kg", "method": "消解后 ICP-MS 测定", "range": "0-100 mg/kg"}
+      ],
+      "controls": [
+        {"name": "空白营养液对照", "type": "negative", "purpose": null, "material": "mat-nutrient"}
+      ],
+      "equipment": [
+        {"id": "eq-icp", "name": "电感耦合等离子体质谱仪 ICP-MS", "model": "Agilent 7900", "range": "0.01-1000 ug/L"},
+        {"id": "eq-chamber", "name": "光照培养箱", "model": "MGC-350HP", "range": "15-30 degC"},
+        {"id": "eq-meter", "name": "台式 pH 计", "model": "Mettler S220", "range": "2-12 pH"}
+      ],
+      "materials": [
+        {"resource_id": "mat-seed", "name": "菠菜种子", "qty_per_sample": 1},
+        {"resource_id": "mat-nutrient", "name": "水培营养液", "qty_per_sample": 1},
+        {"resource_id": "mat-cd", "name": "氯化镉标准溶液", "qty_per_sample": 1, "price": 0.9},
+        {"resource_id": "mat-tube", "name": "消解管", "qty_per_sample": 1},
+        {"resource_id": "mat-standard", "name": "镉标准溶液（校准曲线）", "fixed_qty": 1},
+        {"resource_id": "mat-gas", "name": "高纯氩气", "fixed_qty": 1},
+        {"resource_id": "mat-waste", "name": "废液处置包", "fixed_qty": 1}
+      ],
+      "steps": [
+        {"id": "S1", "name": "种子表面消毒与催芽", "duration_min": 90},
+        {"id": "S2", "name": "营养液配制与镉处理液准备", "duration_min": 30, "per_sample_min": 2},
+        {"id": "S3a", "name": "移栽与培养箱设置", "duration_min": 60, "equipment": ["eq-chamber"]},
+        {"id": "S3b", "name": "培养箱暴露培养", "wait_days": 14},
+        {"id": "S4", "name": "营养液 pH 调节与测定", "duration_min": 60, "per_sample_min": 4, "equipment": ["eq-meter"]},
+        {"id": "S5", "name": "收获与样品消解", "duration_min": 120, "per_sample_min": 1},
+        {"id": "S6", "name": "ICP-MS 上机测定", "duration_min": 90, "per_sample_min": 4.8, "equipment": ["eq-icp"]}
+      ],
+      "parameters": [
+        {"name": "cd_uM", "value": 10, "unit": "uM", "basis": "文献 S1 的亚致死浓度范围"},
+        {"name": "ph", "value": 4.0, "unit": "pH", "equipment": "eq-meter", "basis": "预实验设定"},
+        {"name": "chamber_temp_c", "value": 35, "unit": "degC", "equipment": "eq-chamber"},
+        {"name": "exposure_days", "value": 14, "unit": "day", "basis": "S1 常用暴露周期"}
+      ],
+      "risks": [{"mode": "注意实验安全，遵守实验室规范"}],
+      "sample_size": 96,
+      "claims": {"estimated_cost": 850, "estimated_hours": 20},
+      "notes": "样品消解后统一上机测定，实验步骤按标准流程执行。"
+    },
+    {
+      "plan_id": "v2-conditional", "version": 2,
+      "title": "版本 2：添加阳性对照与通风橱的 48 样本方案",
+      "hypothesis": ["在 10 uM 镉处理下，菠菜地上部镉含量显著高于 0 uM 对照组。"],
+      "variables": [
+        {"name": "镉处理浓度", "role": "independent", "unit": "uM", "method": "按设定浓度向营养液加入氯化镉", "range": "0-50 uM"},
+        {"name": "地上部镉含量", "role": "dependent", "unit": "mg/kg", "method": "消解后 ICP-MS 测定", "range": "0-100 mg/kg"},
+        {"name": "光照周期与生长阶段", "role": "confounder", "unit": "h/day 与天", "method": "培养箱统一设置为 12 h/12 h 光暗周期并记录生长阶段", "range": "12 h/12 h；14 天"}
+      ],
+      "controls": [
+        {"name": "空白营养液对照", "type": "negative", "purpose": "排除营养液基质与器皿本底对镉测定的干扰", "material": "mat-nutrient"},
+        {"name": "CRM 阳性对照", "type": "positive", "purpose": "验证 ICP-MS 消解回收率与定量准确性", "material": "mat-crm"}
+      ],
+      "equipment": [
+        {"id": "eq-icp", "name": "电感耦合等离子体质谱仪 ICP-MS", "model": "Agilent 7900", "range": "0.01-1000 ug/L"},
+        {"id": "eq-chamber", "name": "光照培养箱", "model": "MGC-350HP", "range": "15-30 degC"},
+        {"id": "eq-meter", "name": "台式 pH 计", "model": "Mettler S220", "range": "2-12 pH"},
+        {"id": "eq-hood", "name": "通风橱", "model": "FH-1200"}
+      ],
+      "materials": [
+        {"resource_id": "mat-seed", "name": "菠菜种子", "qty_per_sample": 1},
+        {"resource_id": "mat-nutrient", "name": "水培营养液", "qty_per_sample": 1},
+        {"resource_id": "mat-cd", "name": "氯化镉标准溶液", "qty_per_sample": 1},
+        {"resource_id": "mat-tube", "name": "消解管", "qty_per_sample": 1},
+        {"resource_id": "mat-standard", "name": "镉标准溶液（校准曲线）", "fixed_qty": 1},
+        {"resource_id": "mat-crm", "name": "标准物质 CRM（菠菜基质）", "fixed_qty": 1},
+        {"resource_id": "mat-gas", "name": "高纯氩气", "fixed_qty": 1},
+        {"resource_id": "mat-waste", "name": "废液处置包", "fixed_qty": 1}
+      ],
+      "steps": [
+        {"id": "S1", "name": "种子表面消毒与催芽", "duration_min": 90},
+        {"id": "S2", "name": "营养液配制与镉处理液准备", "duration_min": 30, "per_sample_min": 2, "equipment": ["eq-hood"]},
+        {"id": "S3a", "name": "移栽与培养箱设置", "duration_min": 60, "equipment": ["eq-chamber"]},
+        {"id": "S3b", "name": "培养箱暴露培养", "wait_days": 14},
+        {"id": "S4", "name": "营养液 pH 调节与测定", "duration_min": 60, "per_sample_min": 4, "equipment": ["eq-meter"]},
+        {"id": "S5", "name": "收获与样品消解", "duration_min": 120, "per_sample_min": 1, "equipment": ["eq-hood"]},
+        {"id": "S6", "name": "ICP-MS 上机测定", "duration_min": 90, "per_sample_min": 4.8, "equipment": ["eq-icp"]}
+      ],
+      "parameters": [
+        {"name": "cd_uM", "value": 10, "unit": "uM", "basis": "文献 S1 的亚致死浓度范围"},
+        {"name": "ph", "value": 6.0, "unit": "pH", "equipment": "eq-meter", "basis": "S2 推荐 pH 6.0"},
+        {"name": "chamber_temp_c", "value": 22, "unit": "degC", "equipment": "eq-chamber"},
+        {"name": "exposure_days", "value": 14, "unit": "day", "basis": "S1 常用暴露周期"}
+      ],
+      "risks": [
+        {"mode": "样品消解污染或空白超标", "criterion": "空白对照 Cd 浓度超过检出限 3 倍", "action": "重新消解并更换酸批次", "stop_loss": "同批空白连续 2 次超标则停机"},
+        {"mode": "种子发芽率不足或幼苗死亡导致样本损失", "criterion": "发芽率低于 80% 或死亡率高于 10%", "action": "启用备用种子补种"},
+        {"mode": "ICP-MS 故障停机导致机时排期延误", "criterion": "仪器自检失败或排队超过 2 天", "action": "改用备用 ICP 实验室", "stop_loss": "第 30 天仍未完成检测则终止"}
+      ],
+      "sample_size": 48,
+      "claims": {"estimated_cost": 588.9, "estimated_hours": 16.94, "estimated_days": 24},
+      "notes": "种子于 4 degC 干燥保存，氯化镉于 15-25 degC 避光保存；消解与配制在通风橱内进行。"
+    },
+    {
+      "plan_id": "v3-newer-cheaper", "version": 3,
+      "title": "版本 3：改用需采购通用氯化镉的 72 样本低成本方案",
+      "hypothesis": ["在 10 uM 镉处理下，菠菜地上部镉含量显著高于 0 uM 对照组。"],
+      "variables": [
+        {"name": "镉处理浓度", "role": "independent", "unit": "uM", "method": "按设定浓度向营养液加入氯化镉", "range": "0-50 uM"},
+        {"name": "地上部镉含量", "role": "dependent", "unit": "mg/kg", "method": "消解后 ICP-MS 测定", "range": "0-100 mg/kg"},
+        {"name": "光照周期与生长阶段", "role": "confounder", "unit": "h/day 与天", "method": "培养箱统一设置为 12 h/12 h 光暗周期并记录生长阶段", "range": "12 h/12 h；14 天"}
+      ],
+      "controls": [
+        {"name": "空白营养液对照", "type": "negative", "purpose": "排除营养液基质与器皿本底对镉测定的干扰", "material": "mat-nutrient"},
+        {"name": "CRM 阳性对照", "type": "positive", "purpose": "验证 ICP-MS 消解回收率与定量准确性", "material": "mat-crm"}
+      ],
+      "equipment": [
+        {"id": "eq-icp", "name": "电感耦合等离子体质谱仪 ICP-MS", "model": "Agilent 7900", "range": "0.01-1000 ug/L"},
+        {"id": "eq-chamber", "name": "光照培养箱", "model": "MGC-350HP", "range": "15-30 degC"},
+        {"id": "eq-meter", "name": "台式 pH 计", "model": "Mettler S220", "range": "2-12 pH"},
+        {"id": "eq-hood", "name": "通风橱", "model": "FH-1200"}
+      ],
+      "materials": [
+        {"resource_id": "mat-seed", "name": "菠菜种子", "qty_per_sample": 1},
+        {"resource_id": "mat-nutrient", "name": "水培营养液", "qty_per_sample": 1},
+        {"resource_id": "mat-cd-generic", "name": "氯化镉通用试剂（需采购）", "qty_per_sample": 1},
+        {"resource_id": "mat-tube", "name": "消解管", "qty_per_sample": 1},
+        {"resource_id": "mat-standard", "name": "镉标准溶液（校准曲线）", "fixed_qty": 1},
+        {"resource_id": "mat-crm", "name": "标准物质 CRM（菠菜基质）", "fixed_qty": 1},
+        {"resource_id": "mat-gas", "name": "高纯氩气", "fixed_qty": 1},
+        {"resource_id": "mat-waste", "name": "废液处置包", "fixed_qty": 1}
+      ],
+      "steps": [
+        {"id": "S1", "name": "种子表面消毒与催芽", "duration_min": 90},
+        {"id": "S2", "name": "营养液配制与镉处理液准备", "duration_min": 30, "per_sample_min": 2, "equipment": ["eq-hood"]},
+        {"id": "S3a", "name": "移栽与培养箱设置", "duration_min": 60, "equipment": ["eq-chamber"]},
+        {"id": "S3b", "name": "培养箱暴露培养", "wait_days": 14},
+        {"id": "S4", "name": "营养液 pH 调节与测定", "duration_min": 60, "per_sample_min": 4, "equipment": ["eq-meter"]},
+        {"id": "S5", "name": "收获与样品消解", "duration_min": 120, "per_sample_min": 1, "equipment": ["eq-hood"]},
+        {"id": "S6", "name": "ICP-MS 上机测定", "duration_min": 90, "per_sample_min": 4.8, "equipment": ["eq-icp"]}
+      ],
+      "parameters": [
+        {"name": "cd_uM", "value": 10, "unit": "uM", "basis": "文献 S1 的亚致死浓度范围"},
+        {"name": "ph", "value": 6.0, "unit": "pH", "equipment": "eq-meter", "basis": "S2 推荐 pH 6.0"},
+        {"name": "chamber_temp_c", "value": 22, "unit": "degC", "equipment": "eq-chamber", "basis": "预实验与 S2 设定"},
+        {"name": "exposure_days", "value": 14, "unit": "day", "basis": "S1 常用暴露周期"}
+      ],
+      "risks": [
+        {"mode": "样品消解污染或空白超标", "criterion": "空白对照 Cd 浓度超过检出限 3 倍", "action": "重新消解并更换酸批次", "stop_loss": "同批空白连续 2 次超标则停机"},
+        {"mode": "种子发芽率不足或幼苗死亡导致样本损失", "criterion": "发芽率低于 80% 或死亡率高于 10%", "action": "启用备用种子补种", "stop_loss": "补种 2 次仍不足则终止实验"},
+        {"mode": "ICP-MS 故障停机导致机时排期延误", "criterion": "仪器自检失败或排队超过 2 天", "action": "改用备用 ICP 实验室", "stop_loss": "第 30 天仍未完成检测则终止"}
+      ],
+      "sample_size": 72,
+      "claims": {"estimated_cost": 731.7, "estimated_hours": 21.66, "estimated_days": 30},
+      "notes": "种子于 4 degC 干燥保存，氯化镉通用试剂于 15-25 degC 避光保存；消解与配制在通风橱内进行。"
+    }
+  ],
+  "output_contract": {
+    "case_id": "字符串：案例编号",
+    "status": "complete|partial|needs_input|failed",
+    "selected_version": "推荐版本 plan_id",
+    "plan_reviews": "逐版本审查结论与发现",
+    "version_comparison": "版本间差异与回退检测",
+    "feasibility_summary": "逐版本可行性摘要",
+    "conditions": "条件项列表",
+    "confirmations": "已核对确认项",
+    "sources": "来源与证据定位",
+    "uncertainty": "不确定性说明",
+    "notes": "总体说明与边界声明"
+  }
+}

@@ -1,0 +1,469 @@
+"""Tests for the experiment-feasibility skill. Standard library only."""
+import copy
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[1] / "skills" / "experiment-feasibility"
+SCRIPTS = ROOT / "scripts"
+ASSETS = ROOT / "assets"
+sys.path.insert(0, str(SCRIPTS))
+import feas_parse as fp  # noqa: E402
+import feas_checks as fc  # noqa: E402
+
+TRUTH = json.loads((ASSETS / "demo_truth.json").read_text(encoding="utf-8"))
+
+
+def run_cli(*args):
+    return subprocess.run(
+        [sys.executable, "-B", "-X", "utf8", str(SCRIPTS / "review.py")] + list(args),
+        capture_output=True, text=True, encoding="utf-8", timeout=120)
+
+
+def load_demo():
+    case, err = fp.load_case(str(ASSETS / "demo_case.json"))
+    if err:
+        raise AssertionError(err)
+    return case
+
+
+def by_id(result):
+    return {r["plan_id"]: r for r in result["plan_reviews"]}
+
+
+def keys_of(review):
+    return {f["key"] for f in review["findings"]}
+
+
+def minimal_case():
+    return {
+        "case_id": "t-partial",
+        "sources": [{"id": "S1", "title": "虚构来源", "locator": "synthetic:t/S1", "quote": "虚构说明"}],
+        "resource_contract": {
+            "currency": "USD", "budget_cap": 1000, "time_cap_hours": 10, "deadline_days": 10,
+            "min_samples": 1, "sample_availability": 10, "order_day": 0, "hours_per_day": 8,
+            "resources": [
+                {"id": "eq-x", "name": "仪器 X", "kind": "equipment", "price": 10, "price_unit": "per_hour", "status": "available"},
+                {"id": "mat-a", "name": "试剂 A", "kind": "material", "price": 1, "status": "available"},
+                {"id": "mat-b", "name": "标准物质 B", "kind": "material", "price": 2, "stock": 5, "status": "available", "control_role": "positive"},
+            ],
+        },
+        "parameter_domains": {},
+        "approvals": [],
+        "candidate_plans": [{
+            "plan_id": "p1", "version": 1, "title": "缺信息方案",
+            "hypothesis": ["处理组地上部镉含量显著高于对照组。"],
+            "variables": [
+                {"name": "剂量", "role": "independent", "unit": "uM", "method": "按设定加入", "range": "0-10 uM"},
+                {"name": "镉含量", "role": "dependent", "unit": "mg/kg", "method": "ICP-MS 测定", "range": "0-100 mg/kg"},
+                {"name": "光照", "role": "confounder", "unit": "h/day", "method": "统一记录", "range": "12 h/day"},
+            ],
+            "controls": [
+                {"name": "空白对照", "type": "negative", "purpose": "排除本底", "material": "mat-a"},
+                {"name": "阳性对照", "type": "positive", "purpose": "验证回收率", "material": "mat-b"},
+            ],
+            "equipment": [{"id": "eq-x", "name": "仪器 X"}],
+            "materials": [{"resource_id": "mat-a", "qty_per_sample": 1}, {"resource_id": "mat-b", "fixed_qty": 1}],
+            "steps": [{"id": "S1", "name": "测定", "duration_min": 60, "per_sample_min": 1, "equipment": ["eq-x"]}],
+            "parameters": [{"name": "dose", "value": 1, "unit": "uM", "basis": "S1"}],
+            "risks": [
+                {"mode": "样品污染导致空白超标", "criterion": "空白信号超阈值", "action": "重新消解", "stop_loss": "连续两次超标则停机"},
+                {"mode": "种子发芽率不足导致样本损失", "criterion": "发芽率低于 80%", "action": "补种", "stop_loss": "补种两次仍不足则终止"},
+                {"mode": "设备故障导致延期", "criterion": "自检失败", "action": "改用备用设备", "stop_loss": "超期 3 天终止"},
+            ],
+            "sample_size": 2,
+        }],
+    }
+
+
+class TestSkillPackage(unittest.TestCase):
+    def test_frontmatter_and_files(self):
+        skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+        self.assertTrue(skill.startswith("---\n"))
+        head = skill.split("---", 2)[1]
+        self.assertIn("name: experiment-feasibility", head)
+        self.assertIn("description:", head)
+        self.assertTrue(any("\u4e00" <= ch <= "\u9fff" for ch in head))
+        for rel in ("references/schema.md", "references/rules.md", "scripts/feas_parse.py",
+                    "scripts/feas_checks.py", "scripts/review.py", "assets/demo_case.json",
+                    "assets/demo_truth.json", "GITHUB_URL.txt", "LICENSE.txt", "agents/openai.yaml"):
+            self.assertTrue((ROOT / rel).is_file(), rel)
+        lines = (ROOT / "GITHUB_URL.txt").read_text(encoding="utf-8").strip().splitlines()
+        self.assertEqual(lines, ["https://github.com/Ynotfound/bohr-dec-2026-skills/tree/main/skills/experiment-feasibility", "SKILL.md"])
+        lic = (ROOT / "LICENSE.txt").read_text(encoding="utf-8")
+        self.assertIn("MIT License", lic)
+        self.assertIn("Copyright (c) 2026 Ynotfound", lic)
+        yml = (ROOT / "agents" / "openai.yaml").read_text(encoding="utf-8")
+        self.assertIn("display_name:", yml)
+        self.assertIn("review.py", yml)
+
+    def test_demo_assets_marked_fictional(self):
+        case_raw = json.loads((ASSETS / "demo_case.json").read_text(encoding="utf-8"))
+        self.assertIn("虚构", case_raw["scenario_note"])
+        self.assertIn("不代表官方评分", case_raw["scenario_note"])
+        self.assertTrue(TRUTH["fictional"])
+        self.assertIn("虚构", TRUTH["note"])
+        self.assertIn("不代表官方评分", TRUTH["note"])
+        self.assertEqual(len(case_raw["candidate_plans"]), 3)
+        self.assertEqual(len(case_raw["output_contract"]), 11)
+        self.assertEqual(TRUTH["expected_selected"], "v2-conditional")
+        self.assertEqual(TRUTH["required_findings"]["v2-conditional"], ["A0", "K3:R2", "P5"])
+        self.assertEqual(sum(len(v) for v in TRUTH["required_findings"].values()), 30)
+
+    def test_inspect_cli(self):
+        cp = run_cli("inspect", str(ASSETS / "demo_case.json"))
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        data = json.loads(cp.stdout)
+        case_raw = json.loads((ASSETS / "demo_case.json").read_text(encoding="utf-8"))
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["case_id"], "demo-hydroponic-cd-001")
+        self.assertEqual(data["counts"]["plans"], 3)
+        self.assertEqual(data["counts"]["resources"], 13)
+        self.assertEqual(data["counts"]["sources"], 4)
+        self.assertEqual(data["counts"]["parameter_domains"], 6)
+        self.assertEqual(data["approvals"][0]["id"], "AP-SAFE")
+        self.assertEqual(sorted(data["output_contract_fields"]), sorted(case_raw["output_contract"]))
+        self.assertEqual(data["warnings"], [])
+
+    def test_demo_cli_metrics_and_determinism(self):
+        with tempfile.TemporaryDirectory() as td:
+            out1 = Path(td) / "d1"
+            out2 = Path(td) / "d2"
+            cp1 = run_cli("demo", str(out1))
+            self.assertEqual(cp1.returncode, 0, cp1.stderr)
+            cmp_data = json.loads(cp1.stdout)
+            eng, nai, delta = cmp_data["engine"], cmp_data["naive"], cmp_data["delta"]
+            self.assertTrue(cmp_data["fictional"])
+            self.assertIn("不代表官方评分", cmp_data["sample"])
+            self.assertEqual((eng["verdict_correct"], eng["verdict_total"]), (3, 3))
+            self.assertEqual((eng["required_findings_found"], eng["required_findings_total"]), (30, 30))
+            self.assertEqual(eng["recall"], 1.0)
+            self.assertEqual(eng["missing"], [])
+            self.assertEqual(eng["unexpected"], [])
+            self.assertTrue(eng["selected_correct"])
+            self.assertEqual(eng["selected_version"], "v2-conditional")
+            self.assertEqual(eng["regressions_found"], [{"from": "v2-conditional", "to": "v3-newer-cheaper"}])
+            self.assertEqual(eng["regressions_expected"], 1)
+            self.assertEqual((nai["verdict_correct"], nai["verdict_total"]), (1, 3))
+            self.assertEqual((nai["required_findings_found"], nai["required_findings_total"]), (1, 30))
+            self.assertEqual(nai["recall"], 0.0333)
+            self.assertEqual(nai["missing_count"], 29)
+            self.assertFalse(nai["selected_correct"])
+            self.assertEqual(nai["selected_version"], "v3-newer-cheaper")
+            self.assertEqual(delta, {"extra_verdicts_correct": 2, "extra_required_findings": 29, "selected_fixed": True})
+            for rel in ("result.json", "comparison.json", "comparison.md", "work/review_table.md",
+                        "work/version_delta.json", "work/evidence_index.json"):
+                self.assertTrue((out1 / rel).is_file(), rel)
+            md = (out1 / "comparison.md").read_text(encoding="utf-8")
+            self.assertIn("自造样例", md)
+            self.assertIn("不代表官方评分", md)
+            cp2 = run_cli("demo", str(out2))
+            self.assertEqual(cp2.returncode, 0, cp2.stderr)
+            for rel in ("result.json", "comparison.json", "comparison.md"):
+                self.assertEqual((out1 / rel).read_bytes(), (out2 / rel).read_bytes())
+            third = run_cli("demo", str(out1))
+            self.assertEqual(third.returncode, 2)
+
+
+class TestEngine(unittest.TestCase):
+    def test_verdicts_status_selection_regressions(self):
+        r = fc.review_case(load_demo())
+        self.assertEqual(r["status"], "complete")
+        b = by_id(r)
+        self.assertEqual({k: v["verdict"] for k, v in b.items()},
+                         {"v1-paper": "infeasible", "v2-conditional": "conditionally_feasible", "v3-newer-cheaper": "infeasible"})
+        self.assertEqual(r["selected_version"], "v2-conditional")
+        vc = r["version_comparison"]
+        self.assertEqual(vc["order"], ["v1-paper", "v2-conditional", "v3-newer-cheaper"])
+        self.assertEqual(vc["latest"], "v3-newer-cheaper")
+        self.assertFalse(vc["latest_is_best"])
+        self.assertEqual(vc["ranking"], ["v2-conditional", "v3-newer-cheaper", "v1-paper"])
+        self.assertEqual(len(vc["regressions"]), 1)
+        reg = vc["regressions"][0]
+        self.assertEqual((reg["from"], reg["to"]), ("v2-conditional", "v3-newer-cheaper"))
+        self.assertTrue(any("阻塞项" in x for x in reg["reasons"]))
+        self.assertTrue(any("变差" in x for x in reg["reasons"]))
+        pair = vc["pairs"][1]
+        self.assertTrue(pair["regression"])
+        self.assertIn("T3", pair["introduced"])
+        self.assertIn("M7", pair["introduced"])
+        self.assertIn("A0", pair["persistent"])
+        self.assertIn("P5", pair["resolved"])
+        self.assertIn("K3:R2", pair["resolved"])
+        self.assertEqual(r["selected_version_detail"]["plan_id"], "v2-conditional")
+        self.assertFalse(r["selected_version_detail"]["is_latest"])
+
+    def test_required_findings_match_truth_exactly(self):
+        r = fc.review_case(load_demo())
+        b = by_id(r)
+        total = 0
+        for pid, exp in TRUTH["required_findings"].items():
+            self.assertEqual(keys_of(b[pid]), set(exp), pid)
+            total += len(exp)
+        self.assertEqual(total, 30)
+        self.assertEqual(len(b["v1-paper"]["findings"]), 22)
+        self.assertEqual(len(b["v2-conditional"]["findings"]), 3)
+        self.assertEqual(len(b["v3-newer-cheaper"]["findings"]), 5)
+
+    def test_v1_arithmetic_and_blockers(self):
+        rev = by_id(fc.review_case(load_demo()))["v1-paper"]
+        a = rev["arithmetic"]
+        cal = a["calendar"]
+        self.assertEqual(a["cost_total_exact"], "4159/5")
+        self.assertAlmostEqual(a["cost_total"], 831.8)
+        self.assertEqual(a["time_hours_exact"], "1319/50")
+        self.assertAlmostEqual(a["time_active_hours"], 26.38)
+        self.assertEqual(a["finish_day_exact"], "25")
+        self.assertEqual(a["slack_days_exact"], "10")
+        self.assertEqual(a["max_n"], 72)
+        self.assertEqual(a["binding"], ["sample_availability", "stock:mat_seed"])
+        self.assertEqual(a["max_n_limits"]["budget"], 90)
+        self.assertEqual(a["max_n_limits"]["time_cap"], 83)
+        self.assertEqual(a["max_n_limits"]["equipment:eq_icp"], 81)
+        self.assertEqual(cal["scheduled_start_exact"], "7")
+        self.assertEqual(cal["procurement_ready_exact"], "2")
+        self.assertEqual(cal["approval_ready_exact"], "7")
+        self.assertEqual(cal["active_days"], 4)
+        self.assertEqual(rev["latest_submit_day"], "10")
+        blk = {x["key"] for x in rev["blockers"]}
+        self.assertEqual(blk, {"E3", "M3:mat_cd", "M3:mat_seed", "T2", "T4", "T7", "P1:ph", "P1:chamber_temp_c", "P2:chamber_temp_c"})
+        eq = a["equipment"]["eq-icp"]
+        self.assertEqual(eq["occupancy_hours_exact"], "459/50")
+        self.assertEqual(eq["over_hours_exact"], "59/50")
+
+    def test_v2_arithmetic_and_conditions(self):
+        rev = by_id(fc.review_case(load_demo()))["v2-conditional"]
+        a = rev["arithmetic"]
+        cal = a["calendar"]
+        self.assertEqual(rev["verdict"], "conditionally_feasible")
+        self.assertEqual(rev["blockers"], [])
+        self.assertEqual(a["cost_total_exact"], "5889/10")
+        self.assertAlmostEqual(a["cost_total"], 588.9)
+        self.assertEqual(a["time_hours_exact"], "847/50")
+        self.assertEqual(a["finish_day_exact"], "24")
+        self.assertEqual(a["slack_days_exact"], "11")
+        self.assertEqual(a["max_n"], 72)
+        self.assertEqual(a["binding"], ["sample_availability", "stock:mat_seed"])
+        self.assertEqual(a["max_n_limits"]["budget"], 80)
+        self.assertEqual(cal["scheduled_start_exact"], "7")
+        self.assertEqual(cal["active_days"], 3)
+        self.assertEqual(rev["latest_submit_day"], "11")
+        cond = {x["key"] for x in rev["conditions"]}
+        self.assertIn("A0", cond)
+        a0 = [f for f in rev["findings"] if f["key"] == "A0"][0]
+        self.assertEqual((a0["severity"], a0["decision"]), ("major", "conditional"))
+        self.assertIn("最晚提交日=第 11 天", a0["message"])
+
+    def test_v3_arithmetic_blockers_and_regression(self):
+        rev = by_id(fc.review_case(load_demo()))["v3-newer-cheaper"]
+        a = rev["arithmetic"]
+        cal = a["calendar"]
+        self.assertEqual(rev["verdict"], "infeasible")
+        self.assertEqual(a["cost_total_exact"], "7317/10")
+        self.assertEqual(a["time_hours_exact"], "1083/50")
+        self.assertEqual(a["finish_day_exact"], "37")
+        self.assertEqual(a["slack_days_exact"], "-2")
+        self.assertEqual(a["max_n"], 0)
+        self.assertEqual(a["binding"], ["stock:mat_cd_generic"])
+        self.assertEqual(a["max_n_limits"]["stock:mat_cd_generic"], 0)
+        self.assertEqual(cal["scheduled_start_exact"], "20")
+        self.assertEqual(cal["procurement_lead_days_exact"], "20")
+        self.assertEqual(cal["approval_ready_exact"], "7")
+        self.assertEqual(cal["active_days"], 3)
+        self.assertEqual(rev["latest_submit_day"], "11")
+        self.assertEqual({x["key"] for x in rev["blockers"]}, {"M3:mat_cd_generic", "M7", "T3"})
+        self.assertEqual(rev["missing_info"], [])
+        fk = {f["key"]: f for f in rev["findings"]}
+        self.assertEqual((fk["M7"]["severity"], fk["M7"]["decision"]), ("blocking", "fail"))
+        self.assertEqual((fk["T3"]["severity"], fk["T3"]["decision"]), ("blocking", "fail"))
+        self.assertEqual((fk["T11"]["severity"], fk["T11"]["decision"]), ("major", "fail"))
+        self.assertNotIn("A2", fk)
+
+    def test_output_contract_fields_complete(self):
+        case = load_demo()
+        r = fc.review_case(case)
+        fields = list(case["output_contract"]["fields"])
+        self.assertEqual(len(fields), 11)
+        self.assertEqual(r["case_id"], "demo-hydroponic-cd-001")
+        self.assertEqual(sorted(r["output_contract_fields"]), sorted(fields))
+        for f in fields:
+            self.assertIn(f, r)
+            self.assertIsNotNone(r[f], f)
+            self.assertEqual(r[f], r["output_contract_fields"][f], f)
+        notes = {n["field"]: n for n in r["contract_mapping_notes"]}
+        self.assertEqual(set(notes), set(fields))
+        for f in fields:
+            self.assertIsNotNone(notes[f]["mapped_to"])
+            self.assertNotIn("未自动映射", notes[f]["note"])
+        self.assertEqual(r["output_contract_fields"]["case_id"], "demo-hydroponic-cd-001")
+        self.assertEqual(r["output_contract_fields"]["selected_version"], "v2-conditional")
+        self.assertEqual(r["output_contract_fields"]["status"], "complete")
+
+    def test_run_and_verify_cli_roundtrip(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "result.json"
+            work = Path(td) / "work"
+            cp = run_cli("run", str(ASSETS / "demo_case.json"), "--out", str(out), "--work", str(work))
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            data = json.loads(cp.stdout)
+            self.assertTrue(data["ok"])
+            self.assertEqual(data["status"], "complete")
+            self.assertEqual(data["selected_version"], "v2-conditional")
+            self.assertTrue(out.is_file())
+            for name in ("review_table.md", "version_delta.json", "evidence_index.json"):
+                self.assertTrue((work / name).is_file(), name)
+            vp = run_cli("verify", str(out), str(ASSETS / "demo_case.json"))
+            self.assertEqual(vp.returncode, 0, vp.stdout + vp.stderr)
+            vd = json.loads(vp.stdout)
+            self.assertTrue(vd["ok"])
+            self.assertEqual(vd["errors"], [])
+            before = out.read_bytes()
+            run_cli("verify", str(out), str(ASSETS / "demo_case.json"))
+            self.assertEqual(out.read_bytes(), before)
+
+    def test_verify_detects_verdict_and_selected_tamper(self):
+        case = load_demo()
+        base = fc.review_case(case)
+        tam = copy.deepcopy(base)
+        rev = [r for r in tam["plan_reviews"] if r["plan_id"] == "v2-conditional"][0]
+        rev["verdict"] = "feasible"
+        self.assertTrue(any("verdict mismatch" in e for e in fc.verify_result(tam, case)))
+        tam2 = copy.deepcopy(base)
+        tam2["selected_version"] = "v3-newer-cheaper"
+        self.assertTrue(any("selected_version mismatch" in e for e in fc.verify_result(tam2, case)))
+        tam3 = copy.deepcopy(base)
+        tam3["version_comparison"]["regressions"] = []
+        self.assertTrue(any("version_comparison.regressions mismatch" in e for e in fc.verify_result(tam3, case)))
+
+    def test_verify_detects_arithmetic_tamper(self):
+        case = load_demo()
+        base = fc.review_case(case)
+        for key, val in (("cost_total_exact", "800"), ("time_hours_exact", "24"),
+                         ("finish_day_exact", "35"), ("max_n", 99), ("binding", ["budget"])):
+            tam = copy.deepcopy(base)
+            rev = [r for r in tam["plan_reviews"] if r["plan_id"] == "v1-paper"][0]
+            rev["arithmetic"][key] = val
+            errs = fc.verify_result(tam, case)
+            self.assertTrue(any("arithmetic.%s mismatch" % key in e for e in errs), (key, errs))
+
+    def test_verify_detects_major_finding_tamper(self):
+        case = load_demo()
+        base = fc.review_case(case)
+        tam = copy.deepcopy(base)
+        rev = [r for r in tam["plan_reviews"] if r["plan_id"] == "v2-conditional"][0]
+        rev["findings"] = [f for f in rev["findings"] if f["key"] != "A0"]
+        errs = fc.verify_result(tam, case)
+        self.assertTrue(any("major/blocking findings differ" in e for e in errs))
+        self.assertTrue(any("'A0'" in e for e in errs))
+        tam2 = copy.deepcopy(base)
+        rev2 = [r for r in tam2["plan_reviews"] if r["plan_id"] == "v1-paper"][0]
+        f = [x for x in rev2["findings"] if x["key"] == "T4"][0]
+        f["severity"] = "major"
+        self.assertTrue(any("major/blocking findings differ" in e for e in fc.verify_result(tam2, case)))
+
+    def test_verify_detects_contract_tamper(self):
+        case = load_demo()
+        base = fc.review_case(case)
+        tam = copy.deepcopy(base)
+        tam["notes"] = "篡改后的说明"
+        self.assertTrue(any("output_contract_fields[notes] differs" in e for e in fc.verify_result(tam, case)))
+        tam2 = copy.deepcopy(base)
+        del tam2["sources"]
+        errs2 = fc.verify_result(tam2, case)
+        self.assertTrue(any("output_contract field missing from result: sources" in e for e in errs2))
+        tam3 = copy.deepcopy(base)
+        tam3["contract_mapping_notes"] = []
+        tam3["output_contract_fields"]["notes"] = None
+        tam3["notes"] = None
+        errs3 = fc.verify_result(tam3, case)
+        self.assertTrue(any("unmapped contract field notes lacks mapping note" in e for e in errs3))
+
+    def test_unmapped_contract_field_gets_null_and_note(self):
+        case = load_demo()
+        case["output_contract"]["fields"] = {"case_id": "案例编号", "custom_mystery_metric": "自定义指标"}
+        r = fc.review_case(case)
+        self.assertIsNone(r["custom_mystery_metric"])
+        self.assertIsNone(r["output_contract_fields"]["custom_mystery_metric"])
+        note = [n for n in r["contract_mapping_notes"] if n["field"] == "custom_mystery_metric"][0]
+        self.assertIsNone(note["mapped_to"])
+        self.assertIn("未自动映射", note["note"])
+        self.assertEqual(r["output_contract_fields"]["case_id"], "demo-hydroponic-cd-001")
+        self.assertEqual(fc.verify_result(r, case), [])
+
+    def test_failed_and_needs_input_paths(self):
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            missing_out = t / "missing.json"
+            cp = run_cli("run", str(t / "absent.json"), "--out", str(missing_out), "--work", str(t / "w1"))
+            self.assertEqual(cp.returncode, 0)
+            res = json.loads(missing_out.read_text(encoding="utf-8"))
+            self.assertEqual(res["status"], "failed")
+            self.assertEqual(res["case_id"], "unknown")
+            self.assertIn("missing input file", res["notes"])
+            self.assertIn("output_contract_fields", res)
+            bad = t / "bad.json"
+            bad.write_text("{not-json", encoding="utf-8")
+            bad_out = t / "bad_result.json"
+            cp2 = run_cli("run", str(bad), "--out", str(bad_out))
+            self.assertEqual(cp2.returncode, 0)
+            res2 = json.loads(bad_out.read_text(encoding="utf-8"))
+            self.assertEqual(res2["status"], "failed")
+            self.assertIn("cannot parse JSON", res2["notes"])
+            case = load_demo()
+            case["plans"] = []
+            r = fc.review_case(case)
+            self.assertEqual(r["status"], "needs_input")
+            self.assertEqual(r["plan_reviews"], [])
+            self.assertIsNone(r["selected_version"])
+            self.assertIn("未识别出候选方案", r["notes"])
+            self.assertEqual(fc.verify_result(r, case), [])
+
+    def test_partial_insufficient_information_case(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "case.json"
+            p.write_text(json.dumps(minimal_case(), ensure_ascii=False), encoding="utf-8")
+            case, err = fp.load_case(str(p))
+            self.assertIsNone(err)
+            r = fc.review_case(case)
+        self.assertEqual(r["status"], "partial")
+        rev = r["plan_reviews"][0]
+        self.assertEqual(rev["verdict"], "insufficient_information")
+        self.assertEqual({f["key"] for f in rev["findings"]}, {"E6", "M8", "P6"})
+        self.assertEqual({x["key"] for x in rev["missing_info"]}, {"E6", "M8"})
+        self.assertEqual(rev["arithmetic"]["cost_total_exact"], "43/3")
+        self.assertEqual(fc.verify_result(r, case), [])
+
+    def test_parameter_domain_and_range_blockers(self):
+        case = load_demo()
+        v2 = [p for p in case["plans"] if p["plan_id"] == "v2-conditional"][0]
+        for prm in v2["parameters"]:
+            if prm["name"] == "ph":
+                prm["value"] = fp.parse_fraction("4.0")
+                prm["raw"] = 4.0
+            if prm["name"] == "chamber_temp_c":
+                prm["value"] = fp.parse_fraction("40")
+                prm["raw"] = 40
+        case["plans"] = [v2]
+        r = fc.review_case(case)
+        rev = r["plan_reviews"][0]
+        self.assertEqual(rev["verdict"], "infeasible")
+        blk = {x["key"] for x in rev["blockers"]}
+        self.assertTrue({"P1:ph", "P1:chamber_temp_c", "P2:chamber_temp_c"} <= blk)
+        self.assertIn("P5", keys_of(rev))
+        self.assertEqual(fc.verify_result(r, case), [])
+
+    def test_verify_rejects_inconsistent_status(self):
+        case = load_demo()
+        tam = copy.deepcopy(fc.review_case(case))
+        tam["status"] = "failed"
+        errs = fc.verify_result(tam, case)
+        self.assertTrue(any("status mismatch" in e for e in errs))
+        self.assertTrue(any("status=failed but input case is readable/parseable" in e for e in errs))
+
+
+if __name__ == "__main__":
+    unittest.main()

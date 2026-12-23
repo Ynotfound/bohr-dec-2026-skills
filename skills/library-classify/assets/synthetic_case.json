@@ -1,0 +1,146 @@
+{
+  "case_id": "SYNTH-LIB-001",
+  "synthetic": true,
+  "task": "Synthetic demo library (all files and names are fictional). Organize a mixed research library into topic/kind/year folders, extract metadata with evidence, generate stable names, group versions and archive duplicates without overwriting inputs.",
+  "rules": "example_rules.json",
+  "output_contract": {
+    "case_id": "string",
+    "status": "ok | partial | failed",
+    "library": "per-file classification, metadata, tags, name and disposition",
+    "versions": "version relation groups",
+    "operations": "reversible operation log",
+    "uncertainty": "per-item missing fields, warnings and conflicts",
+    "recovery": "rollback instructions and managed paths",
+    "directories": "sorted list of created directories"
+  },
+  "files": [
+    {
+      "path": "inbox/Smith-2021-graphene-catalysts.pdf",
+      "render": "pdf",
+      "text": "Synthetic article body. Catalytic graphene electrodes are tested for artificial photosynthesis. This file is fictional.",
+      "metadata": {
+        "title": "Catalytic Graphene Electrodes for Artificial Photosynthesis",
+        "authors": ["Alice Smith", "Bob Lee"],
+        "year": 2021,
+        "journal": "Journal of Synthetic Catalysis",
+        "doi": "10.5555/jsc.2021.001",
+        "keywords": ["catalysis", "graphene", "electrocatalyst"],
+        "abstract": "We study catalytic graphene electrodes for artificial photosynthesis in a fictional system."
+      }
+    },
+    {
+      "path": "downloads/2107.12345v1.pdf",
+      "render": "pdf",
+      "text": "Title: Catalytic Graphene Electrodes for Artificial Photosynthesis\nAuthors: Alice Smith; Bob Lee\nYear: 2021\narXiv: 2107.12345v1\nKeywords: catalysis; graphene; electrocatalyst\nAbstract: Preprint version of the synthetic catalytic graphene electrode study."
+    },
+    {
+      "path": "inbox/Smith-2021-graphene-catalysts (1).pdf",
+      "render": "pdf",
+      "text": "Synthetic article body. Catalytic graphene electrodes are tested for artificial photosynthesis. This file is fictional.",
+      "metadata": {
+        "title": "Catalytic Graphene Electrodes for Artificial Photosynthesis",
+        "authors": ["Alice Smith", "Bob Lee"],
+        "year": 2021,
+        "journal": "Journal of Synthetic Catalysis",
+        "doi": "10.5555/jsc.2021.001",
+        "keywords": ["catalysis", "graphene", "electrocatalyst"],
+        "abstract": "We study catalytic graphene electrodes for artificial photosynthesis in a fictional system."
+      }
+    },
+    {
+      "path": "supp/Smith-2021-SI.pdf",
+      "render": "pdf",
+      "text": "Supplementary figures and tables for the synthetic catalytic graphene electrode study.",
+      "metadata": {
+        "title": "Supplementary Information: Catalytic Graphene Electrodes for Artificial Photosynthesis",
+        "authors": ["Alice Smith"],
+        "year": 2021,
+        "type": "supplementary",
+        "related_doi": "10.5555/jsc.2021.001",
+        "keywords": ["catalysis", "graphene"]
+      }
+    },
+    {
+      "path": "library/scan-0042.pdf",
+      "render": "pdf_no_text",
+      "text": "",
+      "metadata": {}
+    },
+    {
+      "path": "inbox/王-2022-钙钛矿太阳能电池稳定性.pdf",
+      "render": "pdf",
+      "text": "Synthetic article body with metadata supplied in case.json because the built-in PDF text parser is ASCII oriented. This file is fictional.",
+      "metadata": {
+        "title": "钙钛矿太阳能电池的稳定性研究",
+        "authors": ["王明", "李华"],
+        "year": 2022,
+        "journal": "合成材料学报",
+        "doi": "10.5555/cjk.2022.7",
+        "keywords": ["钙钛矿", "稳定性", "太阳能电池"],
+        "abstract": "本文研究钙钛矿太阳能电池的长期稳定性，数据均为虚构。"
+      }
+    },
+    {
+      "path": "inbox/Zhang-2020-protein-folding-conference.pdf",
+      "render": "pdf",
+      "text": "Title: Deep Learning Models for Protein Folding Prediction\nAuthors: Wei Zhang; Mei Chen\nYear: 2020\nConference: NeurIPS 2020\nKeywords: deep learning; protein folding; protein\nAbstract: A fictional conference paper on protein folding models."
+    },
+    {
+      "path": "data/measurements-2020.csv",
+      "text": "Title: Protein Folding Kinetics Measurement Dataset\nAuthors: Wei Zhang\nYear: 2020\nKeywords: protein folding; kinetics\nseed,time_ms,score\n1,10,0.42\n2,20,0.51\n3,30,0.47\n"
+    },
+    {
+      "path": "thesis/Chen-2019-thesis.pdf",
+      "render": "pdf",
+      "text": "Title: Adaptive Methods for Quantum Dot Stability in Saline\nAuthors: Lin Chen\nYear: 2019\nDegree: PhD dissertation\nInstitution: Synthetic Institute of Technology\nKeywords: quantum dots; stability; materials\nAbstract: A fictional dissertation on quantum dot stability."
+    },
+    {
+      "path": "inbox/README.txt",
+      "text": "Notes for the synthetic lab library. Contact the fictional librarian before moving files.\n"
+    },
+    {
+      "path": "inbox/corrupt.pdf",
+      "render": "pdf_corrupt",
+      "text": ""
+    },
+    "inbox/missing-paper.pdf",
+    {
+      "path": "inbox/Muller-2018-quantum-dot-stability.pdf",
+      "render": "pdf",
+      "text": "Title: Colloidal Quantum Dot Stability in Saline Solutions\nAuthors: Anna Muller\nYear: 2018\nJournal: Synthetic Materials Letters\nDOI: 10.5555/sml.2018.12\nKeywords: quantum dots; stability\nAbstract: First published version in a fictional journal."
+    },
+    {
+      "path": "downloads/Muller-2019-quantum-dot-stability.pdf",
+      "render": "pdf",
+      "text": "Title: Colloidal Quantum Dot Stability in Saline Solutions\nAuthors: Anna Muller\nYear: 2019\nJournal: Synthetic Materials Letters\nDOI: 10.5555/sml.2019.31\nKeywords: quantum dots; stability\nAbstract: Updated published version with new synthetic measurements."
+    },
+    {
+      "path": "inbox/Park-2021-nanoparticle-catalysis.pdf",
+      "render": "pdf",
+      "text": "Title: Size Effects in Nanoparticle Catalysis\nAuthors: Jin Park\nYear: 2021\nJournal: Journal of Synthetic Catalysis\nDOI: 10.5555/jsc.2021.501\nKeywords: catalysis; nanoparticle\nAbstract: Version A of the fictional nanoparticle catalysis paper reports one set of values."
+    },
+    {
+      "path": "downloads/Park-2021-nanoparticle-catalysis.pdf",
+      "render": "pdf",
+      "text": "Title: Size Effects in Nanoparticle Catalysis\nAuthors: Jin Park\nYear: 2021\nJournal: Journal of Synthetic Catalysis\nDOI: 10.5555/jsc.2021.501\nKeywords: catalysis; nanoparticle\nAbstract: Version B of the fictional nanoparticle catalysis paper reports conflicting values and needs review."
+    }
+  ],
+  "gold": {
+    "inbox/Smith-2021-graphene-catalysts.pdf": {"kind": "article", "topic": "catalysis", "canonical": true, "archived": false, "metadata": {"title": "Catalytic Graphene Electrodes for Artificial Photosynthesis", "year": 2021, "doi": "10.5555/jsc.2021.001"}},
+    "downloads/2107.12345v1.pdf": {"kind": "preprint", "topic": "catalysis", "canonical": false, "archived": true, "metadata": {"title": "Catalytic Graphene Electrodes for Artificial Photosynthesis", "year": 2021}},
+    "inbox/Smith-2021-graphene-catalysts (1).pdf": {"kind": "article", "topic": "catalysis", "canonical": false, "archived": true, "metadata": {"title": "Catalytic Graphene Electrodes for Artificial Photosynthesis", "doi": "10.5555/jsc.2021.001"}},
+    "supp/Smith-2021-SI.pdf": {"kind": "supplement", "topic": "catalysis", "canonical": false, "archived": false, "metadata": {"title": "Supplementary Information: Catalytic Graphene Electrodes for Artificial Photosynthesis", "year": 2021}},
+    "library/scan-0042.pdf": {"kind": "scanned", "canonical": true, "archived": false},
+    "inbox/王-2022-钙钛矿太阳能电池稳定性.pdf": {"kind": "article", "topic": "materials", "canonical": true, "archived": false, "metadata": {"title": "钙钛矿太阳能电池的稳定性研究", "year": 2022, "doi": "10.5555/cjk.2022.7"}},
+    "inbox/Zhang-2020-protein-folding-conference.pdf": {"kind": "conference", "topic": "biophysics", "canonical": true, "archived": false, "metadata": {"title": "Deep Learning Models for Protein Folding Prediction", "year": 2020}},
+    "data/measurements-2020.csv": {"kind": "dataset", "topic": "biophysics", "canonical": true, "archived": false, "metadata": {"title": "Protein Folding Kinetics Measurement Dataset", "year": 2020}},
+    "thesis/Chen-2019-thesis.pdf": {"kind": "thesis", "topic": "materials", "canonical": true, "archived": false, "metadata": {"title": "Adaptive Methods for Quantum Dot Stability in Saline", "year": 2019}},
+    "inbox/README.txt": {"kind": "misc", "canonical": true, "archived": false},
+    "inbox/corrupt.pdf": {"kind": "scanned", "canonical": true, "archived": false},
+    "inbox/missing-paper.pdf": {"canonical": false, "archived": false},
+    "inbox/Muller-2018-quantum-dot-stability.pdf": {"kind": "article", "topic": "materials", "canonical": false, "archived": true, "metadata": {"title": "Colloidal Quantum Dot Stability in Saline Solutions", "year": 2018, "doi": "10.5555/sml.2018.12"}},
+    "downloads/Muller-2019-quantum-dot-stability.pdf": {"kind": "article", "topic": "materials", "canonical": true, "archived": false, "metadata": {"title": "Colloidal Quantum Dot Stability in Saline Solutions", "year": 2019, "doi": "10.5555/sml.2019.31"}},
+    "inbox/Park-2021-nanoparticle-catalysis.pdf": {"kind": "article", "topic": "catalysis", "canonical": false, "archived": false, "metadata": {"title": "Size Effects in Nanoparticle Catalysis", "year": 2021, "doi": "10.5555/jsc.2021.501"}},
+    "downloads/Park-2021-nanoparticle-catalysis.pdf": {"kind": "article", "topic": "catalysis", "canonical": false, "archived": false, "metadata": {"title": "Size Effects in Nanoparticle Catalysis", "year": 2021, "doi": "10.5555/jsc.2021.501"}}
+  }
+}

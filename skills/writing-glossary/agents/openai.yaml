@@ -1,0 +1,4 @@
+interface:
+  display_name: "Writing Glossary"
+  short_description: "科研写作中英术语库：证据核验、旧表清洗、维护请求与自检"
+  default_prompt: "Use the writing-glossary skill to build or maintain a Chinese-English research glossary from the given case: normalize and dedupe sources, extract gloss pairs, keep only evidence-grounded terms in the glossary and move the rest to pending with reasons, clean the existing table through recorded changes, handle change requests, run verify (V01-V15), and write result.json preserving all case fields."

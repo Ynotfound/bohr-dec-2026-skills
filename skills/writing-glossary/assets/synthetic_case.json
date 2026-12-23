@@ -1,0 +1,339 @@
+{
+  "case_id": "synthetic-demo-maintain",
+  "title": "【虚构示例】锂硫电池多硫化物电化学表征术语库维护（自造样例，非真实文献）",
+  "fictional": true,
+  "note": "本文件是 writing-glossary 技能自测使用的完全虚构样例：文献、作者、DOI、引文均为合成占位内容，不对应任何真实论文，也不代表官方评分。",
+  "mode": "maintain",
+  "brief": {
+    "domain": "锂硫电池多硫化物电化学表征（虚构示例）",
+    "subfield": "电化学表征",
+    "target_count": 6,
+    "concepts": [
+      "多硫化物（polysulfides）",
+      "穿梭效应（shuttle effect）",
+      "库仑效率（Coulombic efficiency）",
+      "循环伏安法（cyclic voltammetry）",
+      "恒流充放电（galvanostatic charge–discharge）",
+      "放电平台（discharge plateau）"
+    ]
+  },
+  "sources": [
+    {
+      "id": "S1",
+      "title": "锂硫电池多硫化物电化学表征综述（虚构示例）",
+      "authors": [
+        "示例作者甲",
+        "示例作者乙"
+      ],
+      "year": 2026,
+      "language": "zh",
+      "kind": "journal",
+      "doi": "10.0000/synth.2026.001",
+      "url": "https://example.invalid/synth/2026-001",
+      "provenance": "示例期刊（虚构）",
+      "access": "full_text",
+      "text": "多硫化物（polysulfides）是指锂硫电池放电过程中形成的一类可溶性中间体。\n\n穿梭效应（shuttle effect）仅指多硫化物在正负极之间迁移并与锂负极反应的现象，不适用于描述电极内部的固相扩散。穿梭效应是指电解液中可溶性多硫化物在正负极间反复迁移造成的活性物质损失与容量衰减。\n\n库仑效率（Coulombic efficiency）定义为放电容量与充电容量之比，是评估锂硫电池可逆性的常用指标。\n\n本综述所引数据均来自虚构文献，实验细节以原始报道为准。"
+    },
+    {
+      "id": "S2",
+      "title": "锂硫电池电化学测试方法（虚构示例）",
+      "authors": [
+        "示例作者丙"
+      ],
+      "year": 2026,
+      "language": "zh",
+      "kind": "journal",
+      "doi": "10.0000/synth.2026.002",
+      "url": "https://example.invalid/synth/2026-002",
+      "provenance": "示例期刊（虚构）",
+      "access": "full_text",
+      "text": "循环伏安法（cyclic voltammetry，CV）是一种通过线性扫描电位并记录响应电流来表征电极反应可逆性的方法。\n\n恒流充放电（galvanostatic charge–discharge）是指在恒定电流密度下记录电池电压随时间变化的过程。\n\n放电平台（discharge plateau）是指放电曲线中电压变化平缓的区段。\n\n放电比容量（specific discharge capacity）是指单位质量活性物质在放电过程中释放的容量，通常以 mAh g-1 表示。\n\n测试前电池需静置十二小时以保证电解液充分浸润。"
+    },
+    {
+      "id": "S3",
+      "title": "锂硫电池容量保持率加速评估方法（虚构示例）",
+      "authors": [
+        "示例作者丁"
+      ],
+      "year": 2026,
+      "language": "zh",
+      "kind": "journal",
+      "doi": "10.0000/synth.2026.003",
+      "url": "https://example.invalid/synth/2026-003",
+      "provenance": "示例期刊（虚构）",
+      "access": "abstract_only",
+      "abstract": "容量保持率（capacity retention）是指在规定条件下搁置或循环后电池剩余容量与初始容量之比。本文提出一种加速评估流程并给出虚构的示例数据。"
+    },
+    {
+      "id": "S4",
+      "title": "Polysulfide electrochemistry in lithium–sulfur cells (fictional example)",
+      "authors": [
+        "Example Author A"
+      ],
+      "year": 2025,
+      "language": "en",
+      "kind": "journal",
+      "doi": "10.0000/synth.2025.004",
+      "url": "https://example.invalid/synth/2025-004",
+      "provenance": "fictional journal",
+      "access": "full_text",
+      "text": "Polysulfides (多硫化物) is a collective term for soluble intermediates formed during the discharge of lithium–sulfur cells.\n\nShuttle effect (穿梭效应) refers to the migration of soluble polysulfides between the electrodes and their reaction with the lithium metal anode.\n\nCoulombic efficiency (库仑效率) is defined as the ratio of discharge capacity to charge capacity and is a common indicator of reversibility.\n\nPolysulfide species may deposit on the lithium anode and passivate the electrode surface."
+    },
+    {
+      "id": "S5",
+      "title": "Electrochemical test protocols for lithium–sulfur cells (fictional example)",
+      "authors": [
+        "Example Author B"
+      ],
+      "year": 2025,
+      "language": "en",
+      "kind": "journal",
+      "doi": "10.0000/synth.2025.005",
+      "url": "https://example.invalid/synth/2025-005",
+      "provenance": "fictional journal",
+      "access": "full_text",
+      "text": "Cyclic voltammetry (循环伏安法) is a standard technique that scans the potential linearly and records the response current.\n\nGalvanostatic charge–discharge (恒流充放电) is a method that records cell voltage versus time at a constant current density.\n\nDischarge plateau (放电平台) is the flat region of the discharge curve where the voltage changes slowly.\n\nSpecific discharge capacity (放电比容量) is defined as the capacity delivered per unit mass of active material."
+    },
+    {
+      "id": "S6",
+      "title": "Anchoring groups for polysulfide confinement in lithium–sulfur batteries (fictional example)",
+      "authors": [
+        "Example Author C"
+      ],
+      "year": 2025,
+      "language": "en",
+      "kind": "journal",
+      "doi": "10.0000/synth.2025.006",
+      "url": "https://example.invalid/synth/2025-006",
+      "provenance": "publisher page could not be retrieved (fictional)",
+      "access": "access_failed"
+    },
+    {
+      "id": "S7",
+      "title": "锂硫电池多硫化物电化学表征综述（虚构示例）",
+      "authors": [
+        "示例作者甲"
+      ],
+      "year": 2026,
+      "language": "zh",
+      "kind": "webpage",
+      "doi": "10.0000/synth.2026.001",
+      "url": "https://example.invalid/mirror/2026-001",
+      "provenance": "聚合页镜像入口（虚构）",
+      "access": "metadata_only"
+    },
+    {
+      "id": "N1",
+      "title": "旧笔记：自放电相关摘录（虚构）",
+      "authors": [
+        "示例整理者"
+      ],
+      "year": 2024,
+      "language": "zh",
+      "kind": "note",
+      "provenance": "旧笔记",
+      "access": "full_text",
+      "text": "自放电（self-discharge）是电池静置时容量下降的现象，这是旧笔记里的说法，尚未核对文献。"
+    }
+  ],
+  "existing_library": {
+    "version": "旧术语表 v1（虚构）",
+    "terms": [
+      {
+        "id": "T-001",
+        "zh": "多硫化物",
+        "en": "polysulfide",
+        "subfield": "电化学表征",
+        "definition": "放电过程中形成的一类可溶性中间体（旧表整理）",
+        "boundary": "",
+        "evidence_ids": [
+          "EXEV-01"
+        ],
+        "status": "collected",
+        "provenance": "旧术语表 v1"
+      },
+      {
+        "id": "T-002",
+        "zh": "多硫化物",
+        "en": "polysulfides",
+        "subfield": "电化学表征",
+        "definition": "多硫化物（旧表重复条目）",
+        "boundary": "",
+        "evidence_ids": [
+          "EXEV-02"
+        ],
+        "status": "collected",
+        "provenance": "旧术语表 v1"
+      },
+      {
+        "id": "T-003",
+        "zh": "库仑效率",
+        "en": "Coulombic efficiency",
+        "subfield": "电化学表征",
+        "definition": "放电容量与充电容量之比",
+        "boundary": "",
+        "evidence_ids": [
+          "EXEV-03"
+        ],
+        "status": "collected",
+        "provenance": "旧术语表 v1"
+      },
+      {
+        "id": "T-004",
+        "zh": "穿梭效应",
+        "en": "shuttle effect",
+        "subfield": "电化学表征",
+        "definition": "多硫化物在正负极间迁移造成的容量衰减",
+        "boundary": "",
+        "evidence_ids": [
+          "EXEV-04"
+        ],
+        "status": "collected",
+        "provenance": "旧术语表 v1"
+      },
+      {
+        "id": "T-005",
+        "zh": "放电平台",
+        "en": "discharge capacity",
+        "subfield": "电化学表征",
+        "definition": "放电曲线中电压变化平缓的区段",
+        "boundary": "",
+        "evidence_ids": [
+          "EXEV-05"
+        ],
+        "status": "collected",
+        "provenance": "旧术语表 v1"
+      },
+      {
+        "id": "T-006",
+        "zh": "自放电",
+        "en": "self-discharge",
+        "subfield": "电化学表征",
+        "definition": "电池静置时容量下降的现象（来自旧笔记）",
+        "boundary": "",
+        "evidence_ids": [
+          "EXEV-06"
+        ],
+        "status": "collected",
+        "provenance": "旧笔记（非学术来源）"
+      },
+      {
+        "id": "T-007",
+        "zh": "循环伏安法",
+        "en": "cyclic voltammetry",
+        "subfield": "电化学表征",
+        "definition": "线性扫描电位并记录响应电流的方法",
+        "boundary": "",
+        "evidence_ids": [
+          "EXEV-07"
+        ],
+        "status": "collected",
+        "provenance": "旧术语表 v1"
+      }
+    ]
+  },
+  "existing_evidence": [
+    {
+      "id": "EXEV-01",
+      "source_id": "S1",
+      "locator": "para1#s1",
+      "quote": "多硫化物（polysulfides）是指锂硫电池放电过程中形成的一类可溶性中间体。",
+      "read_scope": "full_text",
+      "term_ids": [
+        "T-001"
+      ]
+    },
+    {
+      "id": "EXEV-02",
+      "source_id": "S4",
+      "locator": "para1#s1",
+      "quote": "Polysulfides (多硫化物) is a collective term for soluble intermediates formed during the discharge of lithium–sulfur cells.",
+      "read_scope": "full_text",
+      "term_ids": [
+        "T-002"
+      ]
+    },
+    {
+      "id": "EXEV-03",
+      "source_id": "S1",
+      "locator": "para3#s1",
+      "quote": "库仑效率（Coulombic efficiency）定义为放电容量与充电容量之比，是评估锂硫电池可逆性的常用指标。",
+      "read_scope": "full_text",
+      "term_ids": [
+        "T-003"
+      ]
+    },
+    {
+      "id": "EXEV-04",
+      "source_id": "S4",
+      "locator": "para2#s1",
+      "quote": "Shuttle effect refers to the migration of polysulfides between the electrodes.",
+      "read_scope": "full_text",
+      "term_ids": [
+        "T-004"
+      ]
+    },
+    {
+      "id": "EXEV-05",
+      "source_id": "S2",
+      "locator": "para3#s1",
+      "quote": "放电平台（discharge plateau）是指放电曲线中电压变化平缓的区段。",
+      "read_scope": "full_text",
+      "term_ids": [
+        "T-005"
+      ]
+    },
+    {
+      "id": "EXEV-06",
+      "source_id": "N1",
+      "locator": "para1#s1",
+      "quote": "自放电（self-discharge）是电池静置时容量下降的现象，这是旧笔记里的说法，尚未核对文献。",
+      "read_scope": "full_text",
+      "term_ids": [
+        "T-006"
+      ]
+    },
+    {
+      "id": "EXEV-07",
+      "source_id": "S2",
+      "locator": "para1#s1",
+      "quote": "循环伏安法（cyclic voltammetry，CV）是一种通过线性扫描电位并记录响应电流来表征电极反应可逆性的方法。",
+      "read_scope": "full_text",
+      "term_ids": [
+        "T-007"
+      ]
+    }
+  ],
+  "change_requests": [
+    {
+      "id": "R1",
+      "type": "verify_mapping",
+      "text": "请核对 T-003 库仑效率（Coulombic efficiency）的中英对应关系。"
+    },
+    {
+      "id": "R2",
+      "type": "merge_duplicates",
+      "text": "合并 T-001 与 T-002 这两个重复词形。"
+    },
+    {
+      "id": "R3",
+      "type": "dedupe_sources",
+      "text": "S1 与 S7 是同一论文的不同入口，请给出按论文去重后的来源计数。"
+    },
+    {
+      "id": "R4",
+      "type": "check_boundary",
+      "text": "请核对 T-004 穿梭效应（shuttle effect）的使用边界。"
+    },
+    {
+      "id": "R5",
+      "type": "add_term",
+      "text": "补充术语：容量保持率（capacity retention）。"
+    },
+    {
+      "id": "R6",
+      "type": "access_impact",
+      "text": "S6 全文未取得，请说明它对 锚定基团（anchoring group） 收录的影响。"
+    }
+  ]
+}

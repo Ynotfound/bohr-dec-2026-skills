@@ -1,0 +1,253 @@
+"""Shared helpers for writing-glossary: JSON IO, normalization, bilingual gloss patterns and cue lookup."""
+from __future__ import annotations
+import json
+import re
+import unicodedata
+from pathlib import Path
+
+SKILL_NAME = 'writing-glossary'
+SKILL_VERSION = '1.0.0'
+
+
+class GlossaryError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def err_text(exc):
+    if isinstance(exc, GlossaryError):
+        return 'error[%s]: %s' % (exc.code, exc.message)
+    return 'error[internal]: %s: %s' % (type(exc).__name__, exc)
+
+
+def read_json(path, label='json'):
+    p = Path(path)
+    if not p.is_file():
+        raise GlossaryError(label + '_missing', 'file not found: ' + p.name)
+    try:
+        raw = p.read_text(encoding='utf-8-sig')
+    except UnicodeDecodeError as e:
+        raise GlossaryError(label + '_encoding', 'not valid UTF-8: %s (%s)' % (p.name, e.reason))
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise GlossaryError(label + '_json', 'cannot parse %s line %d col %d: %s' % (p.name, e.lineno, e.colno, e.msg))
+
+
+def write_json(path, data):
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8', newline='\n')
+
+
+def write_text(path, text):
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding='utf-8', newline='\n')
+
+
+def norm_ws(s):
+    return re.sub(r'\s+', ' ', s or '').strip()
+
+
+def norm_quote(s):
+    s = unicodedata.normalize('NFKC', s or '')
+    for a, b in (('“', '"'), ('”', '"'), ('‘', "'"), ('’', "'"), ('–', '-'), ('—', '-'), ('−', '-'), ('‐', '-')):
+        s = s.replace(a, b)
+    return norm_ws(s)
+
+
+HAN = chr(0x4e00) + '-' + chr(0x9fff)
+
+
+def has_han(s):
+    return bool(re.search('[' + HAN + ']', s or ''))
+
+
+def norm_en(s):
+    s = unicodedata.normalize('NFKC', s or '').lower()
+    for a in ('–', '—', '−', '‐'):
+        s = s.replace(a, '-')
+    s = re.sub(r'[\s\-_]+', ' ', s).strip(' .,;:()[]')
+    out = []
+    for w in s.split(' '):
+        if len(w) > 4 and w.endswith('ies'):
+            w = w[:-3] + 'y'
+        elif len(w) > 4 and w.endswith(('ses', 'xes', 'zes', 'ches', 'shes')):
+            w = w[:-2]
+        elif len(w) > 3 and w.endswith('s') and not w.endswith(('ss', 'is', 'us')):
+            w = w[:-1]
+        out.append(w)
+    return ' '.join(out)
+
+
+def norm_zh(s):
+    s = unicodedata.normalize('NFKC', s or '')
+    s = re.sub('[\\s\u3000]+', '', s)
+    return s.strip('()·-')
+
+
+def word_regex(term):
+    t = (term or '').strip()
+    if not t:
+        return None
+    if has_han(t):
+        return re.compile(re.escape(t))
+    parts = [re.escape(x) for x in re.split(r'\s+', t) if x]
+    if not parts:
+        return None
+    body = r'[\s\-]+'.join(parts)
+    return re.compile(r'(?<![A-Za-z])' + body + r'(?![A-Za-z])', re.I)
+
+
+ZH_BREAK = set('的了和与及为是指称将把对在即或而并等由从到以之于其该本此这那有中上里采用')
+
+
+def trim_zh(buf):
+    z = re.sub('[^' + HAN + ']', '', buf or '')
+    if len(z) > 8:
+        z = z[-8:]
+    cut = -1
+    for i, ch in enumerate(z[:-1]):
+        if ch in ZH_BREAK:
+            cut = i
+    if cut >= 0 and len(z) - cut - 1 >= 2:
+        z = z[cut + 1:]
+    return z
+
+
+STOP_EN = {'the', 'a', 'an', 'this', 'that', 'these', 'those', 'of', 'and', 'or', 'for', 'with', 'in', 'on',
+           'by', 'to', 'from', 'as', 'is', 'are', 'was', 'were', 'be', 'study', 'studies', 'paper', 'review',
+           'figure', 'fig', 'table', 'section', 'note', 'notes', 'abstract', 'method', 'methods', 'result',
+           'results', 'we', 'our', 'it', 'its', 'here', 'there'}
+UNIT_LIKE = {'mah', 'cm', 'ev', 'mev', 'kev', 'nm', 'um', 'mm', 'c', 'k', 'v', 'mv', 'ma', 'hz', 'khz', 's',
+             'g', 'mg', 'ml', 'mol', 'w', 'kw', 'vs', 'e.g', 'i.e', 'et al'}
+
+
+def clean_en(raw):
+    s = norm_ws(raw).strip(' ,;:.-')
+    if not s:
+        return ''
+    low = s.lower()
+    if low in UNIT_LIKE or low in STOP_EN:
+        return ''
+    if any(ch.isdigit() for ch in s):
+        return ''
+    words = low.split(' ')
+    if len(words) > 6:
+        return ''
+    if not any(len(w) >= 3 and w.replace('-', '').replace('–', '').replace('—', '').isalpha() for w in words):
+        return ''
+    if words[0] in STOP_EN or words[-1] in STOP_EN:
+        return ''
+    if len(words) == 1 and words[0].isupper():
+        return ''
+    return s
+
+
+GLOSS_ZH_EN = re.compile(
+    r"([" + HAN + r"][" + HAN + r"A-Za-z0-9'–—\-]{0,9})\s*[（(]\s*([A-Za-z][A-Za-z0-9'–—\- ]{1,58}?)\s*"
+    r"(?:[，,;；]\s*([A-Za-z][A-Za-z0-9\-]{1,10}))?\s*[）)]")
+GLOSS_EN_ZH = re.compile(
+    r"([A-Za-z][A-Za-z0-9'–—\- ]{1,58}?)\s*[（(]\s*([" + HAN + r"]{2,10})\s*[）)]")
+
+ABBREV = ('e.g.', 'i.e.', 'et al.', 'vs.', 'fig.', 'eq.', 'no.', 'cf.', 'approx.', 'ref.')
+
+
+def split_sentences(text):
+    text = (text or '').replace('\r\n', '\n')
+    out = []
+    blocks = [b.strip() for b in re.split(r'\n\s*\n', text) if b.strip()]
+    for block in blocks:
+        para = re.sub(r'\s*\n\s*', ' ', block)
+        buf = ''
+        for i, ch in enumerate(para):
+            buf += ch
+            cut = False
+            if ch in '。！？':
+                cut = True
+            elif ch in '.!?':
+                nxt = para[i + 1:i + 2]
+                if nxt == '' or nxt.isspace():
+                    low = buf.lower().rstrip()
+                    if not any(low.endswith(a) for a in ABBREV):
+                        cut = True
+            if cut:
+                s = norm_ws(buf)
+                if len(s) >= 6:
+                    out.append(s)
+                buf = ''
+        s = norm_ws(buf)
+        if len(s) >= 6:
+            out.append(s)
+    return out
+
+
+DEF_CUES = ['是指', '定义为', '指的是', '称为', '简称', '意指', '是一种', '是一类', '是常用', '为一种',
+            'refers to', 'is defined as', 'defined as', 'denotes', 'is a', 'is an', 'is the', 'are the',
+            'is termed', 'known as', 'stands for', 'is used to', 'are used to', 'is one of']
+BOUNDARY_CUES = ['仅指', '特指', '仅限于', '仅限', '区别于', '不同于', '不包括', '不适用于', '只在', '仅当',
+                 'only when', 'only if', 'restricted to', 'distinct from', 'as opposed to',
+                 'not to be confused', 'does not include', 'limited to', 'in contrast to']
+
+
+def cue_hit(sentence, cues):
+    low = (sentence or '').lower()
+    best = None
+    for c in cues:
+        if re.search(r'[A-Za-z]', c):
+            m = re.search(r'(?<![A-Za-z])' + re.escape(c.lower()) + r'(?![A-Za-z])', low)
+            if m and (best is None or m.start() < best[1]):
+                best = (c, m.start(), m.end())
+        else:
+            i = (sentence or '').find(c)
+            if i >= 0 and (best is None or i < best[1]):
+                best = (c, i, i + len(c))
+    return best
+
+
+def definition_clause(sentence, hit):
+    if not hit:
+        return ''
+    tail = sentence[hit[2]:].strip(' ：:，,。.;；')
+    tail = re.split(r'[。！？]', tail)[0].strip()
+    if len(tail) < 4:
+        tail = sentence.strip()
+    return tail[:100].strip()
+
+
+def boundary_clause(sentence, hit):
+    if not hit:
+        return ''
+    parts = re.split(r'([，,;；])', sentence)
+    pos = 0
+    for part in parts:
+        if part in ('，', ',', ';', '；'):
+            pos += len(part)
+            continue
+        if pos <= hit[1] < pos + len(part):
+            return part.strip(' 。.!；;')[:120].strip()
+        pos += len(part)
+    return sentence[:120].strip()
+
+
+def first(d, names):
+    if not isinstance(d, dict):
+        return None
+    for n in names:
+        v = d.get(n)
+        if v not in (None, ''):
+            return v
+    return None
+
+
+def as_list(v):
+    if v is None:
+        return []
+    if isinstance(v, list):
+        return v
+    if isinstance(v, tuple):
+        return list(v)
+    return [v]

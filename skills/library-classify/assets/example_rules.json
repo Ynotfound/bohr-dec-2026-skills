@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "dir_template": "{topic}/{kind}/{year}",
+  "name_template": "{first_author}-{year}-{short_title}",
+  "max_name_length": 80,
+  "max_tags": 8,
+  "truncate_title_words": 5,
+  "unknown_topic": "general",
+  "topic_priority": ["catalysis", "materials", "energy", "biophysics"],
+  "topics": {
+    "catalysis": ["catalysis", "catalyst", "catalysts", "catalytic", "photocatalysis", "electrocatalyst"],
+    "materials": ["graphene", "graphene oxide", "perovskite", "quantum dot", "quantum dots", "钙钛矿"],
+    "energy": ["solar cell", "solar cells", "photosynthesis", "太阳能电池"],
+    "biophysics": ["protein folding", "protein", "folding", "deep learning"]
+  },
+  "tag_synonyms": {
+    "photo-catalysis": "photocatalysis",
+    "solar-cells": "solar cell",
+    "quantum-dots": "quantum dot"
+  },
+  "keep_priority": ["article", "conference", "thesis", "revision", "preprint", "erratum", "supplement", "dataset", "misc", "scanned"]
+}

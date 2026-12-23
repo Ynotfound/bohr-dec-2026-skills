@@ -44,12 +44,43 @@ def write_text(path, text):
     return target
 
 
+DEFAULT_CASE_PATH = '/input/case.json'
+DEFAULT_OUT_PATH = '/app/output/result.json'
+
+
+def resolve_case_arg(value):
+    if value:
+        return value
+    if Path(DEFAULT_CASE_PATH).is_file():
+        return DEFAULT_CASE_PATH
+    if Path('case.json').is_file():
+        return 'case.json'
+    return DEFAULT_CASE_PATH
+
+
+def resolve_out_arg(value):
+    if value:
+        return value
+    if Path('/app').is_dir():
+        return DEFAULT_OUT_PATH
+    return 'result.json'
+
+
+def resolve_result_arg(value):
+    if value:
+        return value
+    if Path(DEFAULT_OUT_PATH).is_file():
+        return DEFAULT_OUT_PATH
+    return 'result.json'
+
+
 def report_case_error(err):
     print(dump_json({'ok': False, 'error': err}))
     return 2
 
 
 def cmd_inspect(args):
+    args.case = resolve_case_arg(args.case)
     case, err = load_case(args.case)
     if err:
         return report_case_error(err)
@@ -90,7 +121,9 @@ def cmd_inspect(args):
             'abstract': cover('abstract', 'summary', 'description'),
             'keywords': cover('keywords', 'topics', 'topic', 'tags', 'terms'),
             'doi': cover('doi'),
-            'limitations': cover('limitations', 'limitation', 'open_questions', 'challenges', 'future_work'),
+            'limitations': cover('limitations', 'limitation', 'open_questions', 'challenges', 'future_work',
+                                 'caveats', 'open_problems', 'future_directions'),
+            'fulltext': cover('text', 'fulltext', 'source_text', 'content', 'passage', 'excerpt'),
         },
         'first_record_keys': sorted(rows[0].keys()) if rows else [],
     }
@@ -99,6 +132,7 @@ def cmd_inspect(args):
 
 
 def cmd_run(args):
+    args.case = resolve_case_arg(args.case)
     case, err = load_case(args.case)
     if err:
         return report_case_error(err)
@@ -110,7 +144,7 @@ def cmd_run(args):
     report = verify_result(case, args.case, result, cfg, args.materials)
     result['verification'] = {'checked': True, 'passed': report['passed'], 'n_checks': report['n_checks'],
                               'n_failed': report['n_failed'], 'failed': report['failed']}
-    out_path = write_text(args.out, dump_json(result))
+    out_path = write_text(resolve_out_arg(args.out), dump_json(result))
     if args.report:
         write_text(args.report, render_report(result))
     summary = {
@@ -124,6 +158,10 @@ def cmd_run(args):
         'n_gaps': result['research_gaps']['n_gaps'],
         'n_single_source_leads': result['research_gaps']['n_single_source'],
         'n_claims': len(result['claims']),
+        'frontier_topics': result['research_frontier']['candidate_topics'][:5],
+        'n_conflicts': result['conflict_evidence']['n_conflicts'],
+        'proposal_status': result['research_proposal']['status'],
+        'n_verification_checks': report['n_checks'],
         'verification_passed': report['passed'],
         'verification_failed': report['failed'],
     }
@@ -144,6 +182,8 @@ def load_result_file(path):
 
 
 def cmd_verify(args):
+    args.case = resolve_case_arg(args.case)
+    args.result = resolve_result_arg(args.result)
     case, err = load_case(args.case)
     if err:
         return report_case_error(err)
@@ -164,6 +204,7 @@ def cmd_verify(args):
 
 
 def cmd_baseline(args):
+    args.case = resolve_case_arg(args.case)
     case, err = load_case(args.case)
     if err:
         return report_case_error(err)
@@ -238,7 +279,11 @@ def cmd_demo(args):
         'n_stages': len(result['topic_evolution']['stages']),
         'n_gaps': result['research_gaps']['n_gaps'],
         'n_single_source': result['research_gaps']['n_single_source'],
+        'frontier_topics': result['research_frontier']['candidate_topics'][:5],
+        'n_conflicts': result['conflict_evidence']['n_conflicts'],
+        'proposal_status': result['research_proposal']['status'],
         'n_claims': len(result['claims']),
+        'n_verification_checks': report['n_checks'],
         'verification_passed': report['passed'],
         'files': sorted(files),
     }
@@ -253,28 +298,28 @@ def build_parser():
     def add_common(p):
         p.add_argument('--config', default=None, help='JSON config file; defaults to assets/config.json')
         p.add_argument('--materials', action='append', default=None,
-                       help='extra directory with json/jsonl/csv records (repeatable)')
+                       help='extra directory with json/jsonl/csv/pdf/md/txt records (repeatable)')
 
     p = sub.add_parser('inspect', help='summarize a case file without printing full records')
-    p.add_argument('case')
+    p.add_argument('case', nargs='?', default=None, help='case JSON; defaults to /input/case.json')
     add_common(p)
     p.set_defaults(func=cmd_inspect)
 
     p = sub.add_parser('run', help='analyze a case and write result.json')
-    p.add_argument('case')
-    p.add_argument('--out', default='result.json')
-    p.add_argument('--report', default=None)
+    p.add_argument('case', nargs='?', default=None, help='case JSON; defaults to /input/case.json')
+    p.add_argument('--out', default=None, help='output result.json path; defaults to /app/output/result.json')
+    p.add_argument('--report', default=None, help='optional markdown report path')
     add_common(p)
     p.set_defaults(func=cmd_run)
 
     p = sub.add_parser('verify', help='recompute from input and compare with result.json')
-    p.add_argument('case')
-    p.add_argument('result')
+    p.add_argument('case', nargs='?', default=None, help='case JSON; defaults to /input/case.json')
+    p.add_argument('result', nargs='?', default=None, help='result JSON; defaults to /app/output/result.json')
     add_common(p)
     p.set_defaults(func=cmd_verify)
 
     p = sub.add_parser('baseline', help='naive baseline analysis')
-    p.add_argument('case')
+    p.add_argument('case', nargs='?', default=None, help='case JSON; defaults to /input/case.json')
     p.add_argument('--out', default=None)
     add_common(p)
     p.set_defaults(func=cmd_baseline)

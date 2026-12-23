@@ -8,7 +8,8 @@ from rt_topics import STOPWORDS, canon_surface, singular
 
 METHOD_CUES = [
     (r'\bfirst\b', 'first'),
-    (r'\bwe (?:propose|introduce|present|develop|report)\b', 'we propose'),
+    (r'\bfor the first time\b', 'first'),
+    (r'\bwe (?:propose|introduce|present|develop|report|design|construct|build|synthesize|establish|devise|formulate|demonstrate)\b', 'we propose'),
     (r'\bnovel (?:method|framework|approach|model|mechanism|architecture|paradigm|strategy)\b', 'novel method'),
     (r'\bnew (?:method|framework|approach|mechanism|paradigm)\b', 'new method'),
     (r'\bpioneer', 'pioneer'),
@@ -165,7 +166,7 @@ def select_representatives(records, stages, cfg):
             'stages': stage_out}
 
 
-GAP_CUES = re.compile(r'(open question|remains? (?:unclear|unknown|unresolved|open|elusive)|unresolved|not yet|has not been|have not been|lack of|lacking|insufficient|no consensus|controvers|conflicting|limitation|future work|further (?:study|research|work)|尚无|尚未|仍不清楚|仍未知|缺乏|不足|存在争议|有待|空白|局限)', re.I)
+GAP_CUES = re.compile(r'(open question|remains? (?:unclear|unknown|unresolved|open|elusive|debated|controversial|uncertain|untested|unexplored|disputed)|remains? to be (?:seen|tested|determined|established|verified)|unresolved|unanswered|not yet|has not been|have not been|has yet to|have yet to|lack of|lacking|insufficient|no consensus|controvers|conflicting|limitation|future (?:work|studies|research)|further (?:study|research|work)|warrants? further|requires? further|underexplored|understudied|under-explored|under-studied|尚无|尚未|仍不清楚|仍未知|仍不清楚|仍待|仍需|尚需|未解决|缺乏|不足|存在争议|有待|空白|局限)', re.I)
 TYPE_RULES = [
     ('unresolved_conflict', re.compile(r'(conflict|controvers|disagree|contradict|inconsisten|no consensus|争议|冲突|矛盾)', re.I)),
     ('data_scarcity', re.compile(r'(lack of|insufficient|few studies|scarce|understudied|缺乏|不足|较少|数据不足)', re.I)),
@@ -296,3 +297,43 @@ def find_gaps(records, cfg):
             'excluded_notes': ['statements without explicit limitation/open-question cues are not treated as gaps',
                                'multiple mentions inside one record count once per record'],
             'scope_note': ''}
+
+
+CONFLICT_CUES = re.compile(r'(conflict|controvers|disagree|contradict|inconsisten|no consensus|debated|dispute|争议|冲突|矛盾|不一致)', re.I)
+
+
+def find_conflicts(records, gaps, cfg):
+    '''Surface conflict-flavoured gap clusters as reported-conflict evidence.'''
+    items = []
+    for gap in gaps.get('items', []):
+        if gap.get('type') != 'unresolved_conflict' or gap.get('status') != 'gap':
+            continue
+        statements = []
+        for ev in gap.get('evidence', []):
+            quote = ev.get('quote', '')
+            cues = sorted({m.group(0).lower() for m in CONFLICT_CUES.finditer(quote)})
+            statements.append({'id': ev['id'], 'field': ev.get('field', ''),
+                               'quote': quote, 'cues': cues,
+                               'explicit_conflict_cue': bool(cues)})
+        statements.sort(key=lambda s: (0 if s['explicit_conflict_cue'] else 1, s['id'], s['quote']))
+        explicit = [s for s in statements if s['explicit_conflict_cue']]
+        items.append({
+            'conflict_id': 'CF%02d' % (len(items) + 1),
+            'gap_id': gap.get('gap_id', ''),
+            'cluster_id': gap.get('cluster_id', ''),
+            'status': 'reported_conflict',
+            'distinct_records': gap.get('distinct_records', 0),
+            'support_ids': gap.get('support_ids', []),
+            'statement': gap.get('statement', ''),
+            'statement_zh': gap.get('statement_zh', ''),
+            'statements': statements,
+            'n_cue_statements': len(explicit),
+            'confidence': gap.get('confidence', 'low'),
+            'criterion': 'gap cluster typed unresolved_conflict with >= gap_min_records distinct records',
+            'note': 'reported disagreement in corpus statements; sides are not adjudicated and no external validation is implied',
+        })
+    n = len(items)
+    return {'items': items, 'n_conflicts': n,
+            'status': 'reported_conflict' if n else 'none_found',
+            'rule': 'conflicts are derived only from unresolved_conflict gap clusters with explicit statements in multiple distinct records',
+            'scope_note': 'absence of conflict clusters means no conflicting claims were stated in the supplied corpus, not that the field agrees'}

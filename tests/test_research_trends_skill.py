@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -22,6 +23,41 @@ REQUIRED_FILES = ['SKILL.md', 'SUBMISSION.md', 'GITHUB_URL.txt', 'LICENSE.txt',
                   'assets/case.json', 'assets/config.json']
 FORBIDDEN_SUFFIXES = {'.pyc', '.pyo', '.jsonl', '.zip', '.png', '.jpg', '.jpeg', '.pdf',
                       '.docx', '.pptx', '.xlsx'}
+
+
+def make_pdf(lines):
+    '''Build a tiny valid single-page PDF with a FlateDecode content stream (test fixture).'''
+    nl = chr(10)
+    bs = chr(92)
+
+    def esc(s):
+        return s.replace(bs, bs + bs).replace('(', bs + '(').replace(')', bs + ')')
+
+    ops = ['BT', '/F1 11 Tf', '50 760 Td']
+    for i, line in enumerate(lines):
+        if i:
+            ops.append('0 -16 Td')
+        ops.append('(' + esc(line) + ') Tj')
+    ops.append('ET')
+    stream = zlib.compress(nl.join(ops).encode('latin-1'))
+    bodies = [
+        b'<< /Type /Catalog /Pages 2 0 R >>',
+        b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+        b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
+        b'<< /Length ' + str(len(stream)).encode('ascii') + b' /Filter /FlateDecode >>' + bytes([10]) + b'stream' + bytes([10]) + stream + bytes([10]) + b'endstream',
+        b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    ]
+    out = bytearray(bytes.fromhex('255044462d312e340a25e2e3cfd30a'))
+    offsets = []
+    for idx, body in enumerate(bodies, start=1):
+        offsets.append(len(out))
+        out += ('%d 0 obj' % idx).encode('ascii') + bytes([10]) + body + bytes([10]) + b'endobj' + bytes([10])
+    xref = len(out)
+    out += ('xref' + nl + '0 %d' % (len(bodies) + 1) + nl + '0000000000 65535 f ' + nl).encode('ascii')
+    for off in offsets:
+        out += (('%010d 00000 n ' % off) + nl).encode('ascii')
+    out += ('trailer' + nl + '<< /Size %d /Root 1 0 R >>' % (len(bodies) + 1) + nl + 'startxref' + nl + str(xref) + nl + '%%%%EOF' + nl).encode('ascii')
+    return bytes(out)
 
 
 def run_cli(args, timeout=120):
@@ -162,7 +198,11 @@ class TestDemo(SkillBase):
         self.assertEqual(s.get('n_stages'), 3)
         self.assertEqual(s.get('n_gaps'), 3)
         self.assertEqual(s.get('n_single_source'), 5)
-        self.assertEqual(s.get('n_claims'), 14)
+        self.assertEqual(s.get('n_claims'), 17)
+        self.assertEqual(s.get('frontier_topics'), ['machine learning'])
+        self.assertEqual(s.get('n_conflicts'), 1)
+        self.assertEqual(s.get('proposal_status'), 'proposed')
+        self.assertEqual(s.get('n_verification_checks'), 25)
         self.assertTrue(s.get('verification_passed'))
         self.assertEqual(s.get('topic_states'), {
             'co2 reduction': 'stable', 'computational screening': 'sparse_evidence',
@@ -400,13 +440,14 @@ class TestDemo(SkillBase):
     def test_12_claims_and_traceability(self):
         res = self.require_demo()
         claims = res['claims']
-        self.assertEqual(len(claims), 14)
+        self.assertEqual(len(claims), 17)
         ev_ids = {r['id'] for r in res['evidence_matrix']}
         kinds = {c['kind'] for c in claims}
         self.assertEqual(kinds, {'trend_turning_point', 'trend_fluctuation', 'year_basis_sensitivity',
                                  'topic_evolution', 'terminology_drift', 'representative_works',
-                                 'research_gap'})
-        self.assertEqual([c['claim_id'] for c in claims], ['C%02d' % i for i in range(1, 15)])
+                                 'research_gap', 'research_frontier', 'conflict_evidence',
+                                 'bounded_proposal'})
+        self.assertEqual([c['claim_id'] for c in claims], ['C%02d' % i for i in range(1, 18)])
         for c in claims:
             self.assertTrue(c['statement_zh'])
             self.assertIn(c['confidence'], ('high', 'medium', 'low'))
@@ -424,21 +465,37 @@ class TestDemo(SkillBase):
         self.assertEqual(res['uncertainty']['level'], 'medium')
         self.assertIn('interface', res['uncertainty']['ambiguous_topics'])
         self.assertEqual(res['uncertainty']['single_source_gap_leads'], ['G04', 'G05', 'G06', 'G07', 'G08'])
+        by_kind = {c['kind']: c for c in claims}
+        self.assertEqual(by_kind['research_frontier']['numbers']['candidate_topics'], ['machine learning'])
+        self.assertEqual(by_kind['research_frontier']['confidence'], 'medium')
+        cf = by_kind['conflict_evidence']
+        self.assertEqual(cf['supports'], ['S011', 'S018'])
+        self.assertEqual(cf['numbers']['status'], 'reported_conflict')
+        self.assertEqual(cf['numbers']['conflict_id'], 'CF01')
+        pr = by_kind['bounded_proposal']
+        self.assertEqual(pr['numbers']['status'], 'proposed')
+        self.assertIs(pr['numbers']['bounded'], True)
+        self.assertIs(pr['numbers']['executed'], False)
+        self.assertEqual(pr['numbers']['basis_frontier_topics'], ['machine learning'])
+        self.assertEqual(pr['numbers']['basis_gap_ids'], ['G01', 'G02', 'G03'])
+        self.assertEqual(res['research_proposal']['basis_conflict_ids'], ['CF01'])
+        self.assertEqual(res['research_proposal']['constraints_supplied'], False)
+        self.assertTrue(res['research_proposal']['default_bounds'])
 
     def test_13_verify_subcommand_and_embedded(self):
         res = self.require_demo()
         v = res['verification']
         self.assertTrue(v['checked'])
         self.assertTrue(v['passed'])
-        self.assertEqual((v['n_checks'], v['n_failed'], v['failed']), (21, 0, []))
+        self.assertEqual((v['n_checks'], v['n_failed'], v['failed']), (25, 0, []))
         self.assertTrue(self.verify['passed'])
-        self.assertEqual((self.verify['n_checks'], self.verify['n_failed'], self.verify['failed']), (21, 0, []))
+        self.assertEqual((self.verify['n_checks'], self.verify['n_failed'], self.verify['failed']), (25, 0, []))
         cp = run_cli(['verify', CASE, self.demo / 'result.json'])
         self.assertEqual(cp.returncode, 0, cp.stdout[-300:])
         out = parse_stdout(cp)
         self.assertTrue(out.get('ok'))
         self.assertTrue(out.get('passed'))
-        self.assertEqual(out.get('n_checks'), 21)
+        self.assertEqual(out.get('n_checks'), 25)
 
     def test_14_tamper_detection(self):
         res = self.require_demo()
@@ -462,7 +519,17 @@ class TestDemo(SkillBase):
         out2 = parse_stdout(cp2)
         self.assertIn('case_id_matches', out2.get('failed', []))
         self.assertGreaterEqual(out2.get('n_failed', 0), 1)
-        self.assertNotIn('Traceback', cp.stdout + cp.stderr + cp2.stdout + cp2.stderr)
+        bad3 = json.loads(json.dumps(res))
+        bad3['research_proposal']['executed'] = True
+        bad3['research_frontier']['items'][0]['topic'] = 'tampered topic'
+        p3 = d / 'tampered_proposal.json'
+        dump_text(p3, json.dumps(bad3, ensure_ascii=False))
+        cp3 = run_cli(['verify', CASE, p3])
+        self.assertEqual(cp3.returncode, 1)
+        out3 = parse_stdout(cp3)
+        self.assertIn('frontier_match', out3.get('failed', []))
+        self.assertIn('proposal_bounded_unexecuted', out3.get('failed', []))
+        self.assertNotIn('Traceback', cp.stdout + cp.stderr + cp2.stdout + cp2.stderr + cp3.stdout + cp3.stderr)
 
     def test_15_determinism_two_runs(self):
         self.require_demo()
@@ -485,7 +552,8 @@ class TestDemo(SkillBase):
         self.assertTrue(rep.endswith('\n'))
         self.assertNotIn('None', rep)
         for head in ('## 摘要', '## 年度产出与拐点', '## 年份口径敏感性', '## 主题演化', '## 各阶段代表作',
-                     '## 研究空白与单源线索', '## 结论回链（claims）', '## 不确定性', '## 朴素基线对照'):
+                     '## 研究空白与单源线索', '## 研究前沿', '## 冲突证据', '## 限定研究方案（proposal）',
+                     '## 结论回链（claims）', '## 不确定性', '## 朴素基线对照'):
             self.assertIn(head, rep)
         self.assertIn('| 2016-2018 | 2016–2018 | 7 | 是 | — |', rep)
         self.assertIn('| 2019-2021 | 2019–2021 | 13 | 是 | 0.8571 |', rep)
@@ -495,6 +563,8 @@ class TestDemo(SkillBase):
         self.assertIn('G08 [single_source_lead/open_question]', rep)
         self.assertIn('S026', rep)
         self.assertIn('machine learning', rep)
+        self.assertIn('CF01（对应 G03，reported_conflict', rep)
+        self.assertIn('P01：status=proposed，bounded=True，executed=False', rep)
         self.assertGreaterEqual(rep.count('| --- |'), 4)
         self.assertNotEqual((self.demo / 'report.md').read_bytes()[:3], bytes([239, 187, 191]))
 
@@ -509,7 +579,7 @@ class TestDemo(SkillBase):
         expect = {'distinct_records': (30, 29), 'duplicates_merged': (0, 1), 'turning_points': (0, 1),
                   'stages_with_representatives': (1, 3), 'method_first_representatives': (0, 3),
                   'gap_claims': (15, 3), 'gap_claims_with_ge2_support': (0, 3),
-                  'claims_total': (5, 14), 'claims_with_ge2_supports': (0, 14)}
+                  'claims_total': (5, 17), 'claims_with_ge2_supports': (0, 17)}
         for k, pair in expect.items():
             self.assertEqual((m[k]['naive'], m[k]['skill']), pair, k)
         self.assertEqual(m['year_coverage']['naive'], 0.9)
@@ -747,6 +817,192 @@ class TestDemo(SkillBase):
         for st in res['representative_works']['stages']:
             self.assertLessEqual(len(st['selected']), 1)
         self.assertTrue(res['verification']['passed'])
+
+    def test_25_multi_format_materials_md_pdf_json(self):
+        nl = chr(10)
+        d = self.new_dir('multi_src')
+        md_lines = [
+            '# Synthetic catalytic membranes for CO2 reduction',
+            'Year: 2019',
+            'Citations: 12',
+            'Keywords: catalytic membrane; CO2 reduction; machine learning',
+            '',
+            'Abstract: We propose a synthetic catalytic membrane for CO2 reduction.',
+            'Limitations: Long-term stability of synthetic membranes remains unclear and insufficient data exist.',
+            '',
+            '# Data-driven design of catalytic membranes',
+            'Year: 2021',
+            'Citations: 8',
+            'Keywords: machine learning; catalytic membranes',
+            '',
+            'Abstract: We design a synthetic data-driven workflow for catalytic membranes.',
+            '',
+            '# Stability limits of catalytic membranes',
+            'Year: 2022',
+            'Citations: 15',
+            'Keywords: catalytic membrane; CO2 reduction',
+            '',
+            'Abstract: We report stability limits of synthetic catalytic membranes.',
+            'Limitations: Long-term stability of synthetic membranes remains unclear and insufficient data exist.',
+        ]
+        dump_text(d / 'notes.md', nl.join(md_lines) + nl)
+        pdf_lines = [
+            'Title: Synthetic perovskite catalysts for CO2 reduction',
+            'Year: 2020',
+            'Keywords: photocatalysis; CO2 reduction',
+            'Abstract: We demonstrate a synthetic perovskite catalyst for CO2 reduction.',
+            'Limitations: Long-term stability of synthetic membranes remains unclear and insufficient data exist.',
+        ]
+        (d / 'paper.pdf').write_bytes(make_pdf(pdf_lines))
+        extra = {'papers': [
+            {'doc_id': 'J1', 'title': 'Neural models for synthetic catalyst discovery',
+             'published_year': 2022, 'times_cited': 9,
+             'tldr': 'A synthetic paper using machine learning for catalyst discovery.',
+             'keywords': 'machine learning; single-atom catalysts',
+             'caveats': ['Long-term stability of synthetic membranes remains unclear and insufficient data exist.']},
+        ]}
+        dump_text(d / 'extra.json', json.dumps(extra, ensure_ascii=False))
+        snippet = nl.join([
+            'Title: Synthetic note on catalytic membranes',
+            'Year: 2020',
+            'Keywords: catalytic membrane; machine learning',
+            'Abstract: We design a synthetic catalytic membrane with machine learning.',
+            'Limitations: Long-term stability of synthetic membranes remains unclear and insufficient data exist.',
+        ])
+        dump_text(d / 'snippet.txt', snippet + nl)
+        case = {'case_id': 'multi-01', 'research_question': 'synthetic multi-source ingestion test',
+                'materials': ['notes.md', 'paper.pdf', 'extra.json'],
+                'records': [{'id': 'R1', 'path': 'snippet.txt'}]}
+        case_path = d / 'case_multi.json'
+        dump_text(case_path, json.dumps(case, ensure_ascii=False))
+        out = d / 'result.json'
+        cp = run_cli(['run', case_path, '--out', out])
+        self.assertEqual(cp.returncode, 0, cp.stdout[-400:] + cp.stderr[-400:])
+        res = load_json(out)
+        rows = {r['id']: r for r in res['evidence_matrix']}
+        self.assertEqual(sorted(rows), ['J1', 'R1', 'notes-doc01', 'notes-doc02', 'notes-doc03', 'paper-doc01'])
+        self.assertEqual((rows['J1']['year'], rows['J1']['citations']), (2022, 9))
+        self.assertIn('machine learning', rows['J1']['topics'])
+        self.assertTrue(rows['J1']['limitations'])
+        self.assertEqual((rows['R1']['year'], rows['R1']['title']), (2020, 'Synthetic note on catalytic membranes'))
+        self.assertEqual(rows['R1']['year_basis'], 'stated')
+        self.assertEqual(rows['R1']['source']['source_file'], 'snippet.txt')
+        self.assertEqual((rows['notes-doc01']['year'], rows['notes-doc01']['citations']), (2019, 12))
+        self.assertEqual(rows['paper-doc01']['year'], 2020)
+        self.assertIn('photocatalysis', rows['paper-doc01']['topics'])
+        self.assertIn('co2 reduction', rows['paper-doc01']['topics'])
+        self.assertTrue(any('remains unclear' in lim.lower() for lim in rows['paper-doc01']['limitations']))
+        names = [s['name'] for s in res['scope']['corpus_sources']]
+        for expected_name in ('notes.md', 'paper.pdf', 'extra.json'):
+            self.assertIn(expected_name, names)
+        gaps = res['research_gaps']
+        self.assertGreaterEqual(gaps['n_candidates'], 5)
+        big = [g for g in gaps['items'] if g['status'] == 'gap' and g['distinct_records'] >= 3]
+        self.assertTrue(big, gaps['items'])
+        self.assertTrue({'notes-doc01', 'paper-doc01'} <= set(big[0]['support_ids']))
+        d2 = self.new_dir('discover_src')
+        md2 = ['# Synthetic auto discovered membrane paper', 'Year: 2020', 'Keywords: catalytic membrane',
+               'Abstract: A synthetic paper discovered without explicit materials.', '',
+               '# Synthetic auto discovered catalyst paper', 'Year: 2021', 'Keywords: co2 reduction',
+               'Abstract: Another synthetic paper discovered from the same folder.']
+        dump_text(d2 / 'papers.md', nl.join(md2) + nl)
+        case2 = d2 / 'empty_case.json'
+        dump_text(case2, json.dumps({'case_id': 'disc-01', 'research_question': 'auto discover test'}, ensure_ascii=False))
+        out2 = d2 / 'result.json'
+        cp2 = run_cli(['run', case2, '--out', out2])
+        self.assertEqual(cp2.returncode, 0, cp2.stdout[-400:] + cp2.stderr[-400:])
+        res2 = load_json(out2)
+        self.assertGreaterEqual(res2['scope']['n_included'], 2)
+        self.assertIn('papers.md', ' '.join(s['name'] for s in res2['scope']['corpus_sources']))
+        self.assertTrue(res2['verification']['passed'])
+        self.assertTrue(res['verification']['passed'])
+
+    def test_26_auto_topics_for_records_without_keywords(self):
+        recs = [
+            {'id': 'T1', 'title': 'Graph neural networks for catalyst screening', 'year': 2018, 'citations': 5,
+             'abstract': 'We study graph neural networks for synthetic catalyst screening with graph features.'},
+            {'id': 'T2', 'title': 'Graph neural networks for molecular property prediction', 'year': 2019, 'citations': 4,
+             'abstract': 'Graph neural networks predict synthetic molecular properties.'},
+            {'id': 'T3', 'title': 'Flow synthesis of synthetic catalysts', 'year': 2020, 'citations': 2,
+             'abstract': 'A flow synthesis route for synthetic catalysts.'},
+            {'id': 'T4', 'title': 'Graph kernels for synthetic molecules', 'year': 2021, 'citations': 3,
+             'abstract': 'Graph kernels classify synthetic molecules with graph features.'},
+            {'id': 'T5', 'title': 'Quantum dots for synthetic imaging', 'year': 2022, 'citations': 1,
+             'abstract': 'Quantum dots enable synthetic imaging.'},
+        ]
+        cp, res, p, out = self.run_case({'case_id': 'auto-01', 'research_question': 'auto topic test', 'records': recs})
+        self.assertEqual(cp.returncode, 0, cp.stdout[-400:] + cp.stderr[-400:])
+        rows = {r['id']: r for r in res['evidence_matrix']}
+        self.assertEqual(sorted(rows), ['T1', 'T2', 'T3', 'T4', 'T5'])
+        for rid, row in rows.items():
+            self.assertTrue(row['topics'], rid)
+            self.assertIn('topics_auto_derived', row['flags'], rid)
+            self.assertEqual(row['status'], 'included')
+        self.assertTrue(set(rows['T1']['topics']) & {'graph', 'neural', 'networks'})
+        self.assertEqual(rows['T3']['topics'], ['synthetic'])
+        auto = res['topic_evolution']['canonicalization']['auto_topics']
+        self.assertTrue(auto['vocabulary'])
+        self.assertTrue(all(v['df'] >= 2 for v in auto['vocabulary']))
+        self.assertEqual(res['topic_evolution']['unclassified_ids'], [])
+        self.assertEqual(auto['n_auto_records'], 5)
+        self.assertEqual(auto['auto_ids'], ['T1', 'T2', 'T3', 'T4', 'T5'])
+        self.assertEqual(auto['method'], 'auto_keyphrase_df')
+        unc_kinds = [i['kind'] for i in res['uncertainty']['items']]
+        self.assertIn('auto_derived_topics', unc_kinds)
+        self.assertIn(res['research_frontier']['status'], ('identified', 'no_emerging_signal'))
+        self.assertIn(res['research_proposal']['status'], ('proposed', 'not_proposed'))
+        self.assertTrue(res['verification']['passed'])
+        cp2 = run_cli(['verify', p, out])
+        self.assertEqual(cp2.returncode, 0, cp2.stdout[-300:])
+
+    def test_27_chinese_contract_fields_and_supplied_constraints(self):
+        recs = [
+            {'id': 'Z1', 'title': 'Synthetic photocatalysis study one', 'year': 2019, 'citations': 5,
+             'keywords': ['photocatalysis'],
+             'abstract': 'A synthetic study on photocatalysis. Large-scale stability remains unclear and insufficient data exist.'},
+            {'id': 'Z2', 'title': 'Synthetic photocatalysis study two', 'year': 2020, 'citations': 8,
+             'keywords': ['photocatalysis'],
+             'abstract': 'We propose a novel photocatalysis framework. Large-scale stability remains unclear and insufficient data exist.'},
+            {'id': 'Z3', 'title': 'Synthetic machine learning study', 'year': 2021, 'citations': 12,
+             'keywords': ['machine learning'], 'abstract': 'We propose a machine learning model for synthetic catalysts.'},
+            {'id': 'Z4', 'title': 'Synthetic machine learning study two', 'year': 2022, 'citations': 15,
+             'keywords': ['machine learning'], 'abstract': 'We design a machine learning model for synthetic catalysts.'},
+        ]
+        case = {'case_id': 'zh-01', 'research_question': '中文契约字段测试',
+                'constraints': ['仅使用所给语料，样本量上限为 10 条（虚构约束）'],
+                'output_contract': {'required_fields': ['研究前沿', '冲突证据', '研究方案', '年度产出',
+                                                       '证据矩阵', '摘要', '不确定性', '自定义指标']},
+                'records': recs}
+        cp, res, p, out = self.run_case(case)
+        self.assertEqual(cp.returncode, 0, cp.stdout[-400:] + cp.stderr[-400:])
+        res_map = {c['field']: c['resolution'] for c in res['contract_fields']}
+        self.assertEqual(res_map['研究前沿'], 'alias_zh:research_frontier')
+        self.assertEqual(res_map['冲突证据'], 'alias_zh:conflict_evidence')
+        self.assertEqual(res_map['研究方案'], 'alias_zh:research_proposal')
+        self.assertEqual(res_map['年度产出'], 'alias_zh:time_trends')
+        self.assertEqual(res_map['证据矩阵'], 'alias_zh:evidence_matrix')
+        self.assertEqual(res_map['摘要'], 'alias_zh:summary')
+        self.assertEqual(res_map['不确定性'], 'alias_zh:uncertainty')
+        self.assertEqual(res_map['自定义指标'], 'not_computed')
+        self.assertEqual(res['研究前沿'], res['research_frontier'])
+        self.assertEqual(res['研究方案'], res['research_proposal'])
+        self.assertEqual(res['年度产出'], res['time_trends'])
+        self.assertEqual(res['自定义指标']['status'], 'not_computed')
+        pr = res['research_proposal']
+        self.assertEqual(pr['status'], 'proposed')
+        self.assertIs(pr['constraints_supplied'], True)
+        self.assertTrue(any('样本量上限' in c for c in pr['constraints']))
+        self.assertTrue(pr['default_bounds'])
+        self.assertTrue(any('不声明全球新颖性' in s for s in pr['not_claimed']))
+        self.assertTrue({'Z1', 'Z2'} <= set(pr['basis_ids']))
+        self.assertIn('G01', pr['basis_gap_ids'])
+        self.assertTrue(res['constraints']['supplied'])
+        self.assertTrue(any('样本量上限' in c for c in res['screening']['criteria']))
+        claim_kinds = {c['kind']: c for c in res['claims']}
+        self.assertEqual(claim_kinds['bounded_proposal']['numbers']['constraints_supplied'], True)
+        self.assertTrue(res['verification']['passed'])
+        cp2 = run_cli(['verify', p, out])
+        self.assertEqual(cp2.returncode, 0, cp2.stdout[-300:])
 
 
 if __name__ == '__main__':

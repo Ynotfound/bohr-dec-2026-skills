@@ -4,25 +4,30 @@
 
 ## 1. 输入与语料发现
 - `load_case` 读取 case JSON；若顶层是列表则视为记录列表，`case_id` 记为 unknown-case。坏 JSON/不可读文件返回可读错误并以退出码 2 结束。
-- `collect_corpus` 在 case 顶层及深度不超过 2 的容器键（records/corpus/items/papers/works/entries/...）中收集记录；记录列表元素可以是 dict 或字符串（字符串视为标题）。
-- 若 case 出现文件引用键（files/material_files/inputs/paths/materials），按 case 文件所在目录解析 .json/.jsonl/.csv；`--materials DIR` 追加扫描目录。每个来源的条数、跳过的非记录与警告写入 `scope.corpus_sources` 和 `scope.corpus_warnings`。
+- `collect_corpus` 在 case 顶层及深度不超过 2 的容器键（records/corpus/items/papers/works/entries/...）中收集记录；记录列表元素可以是 dict 或字符串（字符串视为标题）；dict 映射（id→记录）也会展开成记录列表。
+- 若 case 出现文件引用键（files/material_files/inputs/paths/materials），按 case 文件所在目录解析：`.json`（列表/对象/映射）、`.jsonl`、`.csv`、文本类 `.md/.markdown/.txt/.rst/.tex/.text` 以及 `.pdf`；`--materials DIR` 追加扫描目录（同样支持上述后缀）。
+- 文本材料分篇（`split_documents`）：优先按 `# ` 标题（≥2 个）切分，其次按 `---/===/***` 等分隔线，再按 `Source N:`/`文献 N:` 标签，都不满足时整份作为一篇；每篇由 `parse_text_document` 抽取 id/title/authors/year/venue/doi/citations/keywords 以及 Abstract/Limitations/Keywords 小节文本。PDF 文本提取顺序 `pdftotext` → `pypdf`/`PyPDF2`/`fitz` → `pdfminer` → 标准库 `zlib` + 文本算子（`pdf_text`）；失败或为空时该材料写入 skipped_materials 并给出原因。
+- 记录 dict 含本地文件 path 字段（path/file/file_path/document_path/source_path/pdf/document）时，按所在目录读取该文件并合并解析字段，locator 记为 `文件名#序号`、source_file 记文件名（`_expand_record_files`）。
+- 没有任何内联记录且无文件引用时，`_auto_discover` 扫描 case 同目录的 json/jsonl/csv/md/txt/pdf 材料（跳过 task.md、SKILL.md、README.md、SUBMISSION.md 等说明文件）；同一显式 id 的多条记录由 `merge_same_id` 合并（保留首条字段并补空缺、合并 keywords/limitations、citations 取最大、issues 加 merged_same_id），合并组写入 `screening.duplicates_merged`。
+- 每个来源的条数、跳过的非记录、缺失文件与警告写入 `scope.corpus_sources` 与 `scope.corpus_warnings`。
 
 ## 2. 记录规范化（rt_io.normalize_record）
-- 字段别名表 FIELD_ALIASES 兼容 id/paper_id、title/name、citations/cited_by/citation_count、keywords/keywords_list 等；列表字段接受字符串并按 `[;；|]|,\s*` 拆分。
-- 年份按口径提取：stated（year/publication_year/pub_year）、print（print_date/issue_date/cover_date/published_print/journal_date）、online（online_date/online/published_online/date/publication_date/published/issued）、preprint（preprint_date/posted_date/first_posted/preprint）。支持整数、4 位数字串、{date-parts:[[y,...]]}、列表、带年份的日期串、{year:...}。
-- 主年份按 basis_priority（默认 stated → print → online → preprint）取第一个可用口径，并记录 `year_basis` 与 `year_notes`；全部缺失则 year 为空并在 issues 中记录 records_missing_year。
-- 关键词用 norm_key；标题、摘要、正文保留原文；limitations 接受列表/字符串/带分号文本。
+- 字段别名表 FIELD_ALIASES 兼容 id/doc_id/paper_id/record_id、title/name/tldr、abstract/summary、citations/cited_by/citation_count/times_cited、keywords/keywords_list/tags、limitations/caveats/limitation 等；列表字段接受字符串并按 `[;；|]|,\s*` 拆分。
+- 年份按口径提取：stated（year/publication_year/pub_year/published_year/年份/发表年份）、print（print_date/issue_date/cover_date/published_print/journal_date）、online（online_date/online/published_online/date/publication_date/published/issued）、preprint（preprint_date/posted_date/first_posted/preprint）。支持整数、4 位数字串、{date-parts:[[y,...]]}、列表、带年份的日期串、{year:...}。
+- 主年份按 basis_priority（默认 stated → print → online → preprint）取第一个可用口径，并记录 `year_basis` 与 `year_notes`；各口径都缺失但标题/摘要/正文存在明确年份线索（published/publication/issued/posted/year/date/in (19xx|20xx)）时，用 `year_from_text` 回退为 `year_basis=text`，并在 issues 加 `year_from_text`、flags 标注；仍无年份则 year 为空并记录 records_missing_year。
+- DOI 可由 doi 字段提供，也可用 `10\.\d{4,9}/...` 正则从标题/摘要/正文回退提取；关键词用 norm_key；标题、摘要、正文保留原文；limitations 接受列表/字符串/带分号文本。
 
 ## 3. 去重（rt_io.dedupe）
 - 并查集：归一化 DOI（doi: 前缀）或归一化标题（≥12 字符，去掉标点后按小写比较）相同即合并。
 - 每组保留输入顺序最早的记录 id，其余 id 写入 `aliases`（出现在 evidence_matrix）；合并 keywords、limitations，citations 取最大值，年份缺失时用重复记录补齐。
-- 去重结果写入 `screening.duplicates_merged` 与每个重复组的 `duplicate_of`。
+- 去重结果写入 `screening.duplicates_merged` 与每个重复组的 `duplicate_of`；同一显式 id 的记录在去重前由 `merge_same_id` 合并（见第 1 节），不产生 alias。
 
 ## 4. 主题规范化（rt_topics）
 - canon_surface：NFKC → 小写 → 连字符改空格 → 压缩空白 → 简单单数化；别名表 cfg.aliases 把变体（如 SAC、CO2RR、z-scheme）映射到规范主题。
 - 词表匹配：对 cfg.lexicon 中声明的主题，在标题与摘要上做词边界匹配，命中即写入主题证据（来源 text）。未声明主题的关键词按 canon_surface 保留为独立主题。
 - cfg.ambiguous_terms 中的词（默认 interface）被单独标注为 ambiguous_topic，不静默并入其它主题。
 - 每个主题记录 surface 计数（按窗口与整体）；某主题在各窗口的支配 surface 不一致时 `terminology_drift=true`，并列出 variants_observed。
+- 自动短语主题（`derive_auto_topics`，用于未命中关键词/词表的记录）：从标题与摘要抽取英文/中文候选短语（停用词过滤、长度限制），按记录去重统计文档频次 df；df ≥ `auto_topic_min_df`（默认 2）的短语按 (−标题加权分, −df, 短语) 取前 `auto_topic_max`（默认 12）个组成词表（score = 3×标题出现记录数 + 摘要出现记录数）；每条无主题记录最多取 `auto_topic_title_limit`（默认 3）个标题命中短语，不足时用摘要命中短语补足，仍无命中则用标题/摘要中最长候选或占位主题 `topic:untitled`。写入 topics 并加 flag `topics_auto_derived`。结果写入 `topic_evolution.auto_topics`（method=auto_keyphrase_df、min_df、max_topics、vocabulary[{topic,surface,score,df}]、n_auto_records、auto_ids、placeholder_ids），并在 uncertainty.auto_derived_topics 单列。自动主题只是确定性表面词组归并，不等同于权威分类法。
 
 ## 5. 时间窗与主题状态（rt_trend.build_windows, rt_topics.classify_topic）
 - 窗口长度 window_size（默认 3），从最小年份起连续切分，末端截断到最大年份；`complete=false` 表示最后窗口不足 window_size 年。
@@ -55,13 +60,32 @@
 - 输出 selected（含 components、method_cues、rank_by_citations、topic_first、reasons、long_tail）、median_citations 与 coverage；long_tail 表示被引排名 > k 或低于阶段中位数。
 
 ## 9. 研究空白与单源线索（rt_evid.find_gaps）
-- 候选句只来自两类：记录的 limitations 字段原句；摘要/正文中命中显式空白线索（remains unclear、unresolved、has not been、lack of、insufficient、no consensus、conflict、limitation、future work、尚无、缺乏、不足等）的句子。
+- 候选句只来自两类：记录的 limitations 字段原句；摘要/正文中命中显式空白线索的句子：`GAP_CUES` 覆盖 open question、remains unclear/unknown/unresolved/open/elusive/debated/controversial/uncertain/untested/unexplored/disputed、remains to be seen/tested/determined/established/verified、unresolved、unanswered、not yet、has/have not been、has/have yet to、lack of/lacking、insufficient、no consensus、controvers、conflicting、limitation、future work/studies/research、further study/research/work、warrants/requires further、underexplored/understudied、尚无/尚未/仍不清楚/仍未知/仍待/仍需/尚需/未解决/缺乏/不足/存在争议/有待/空白/局限等。方法首创线索 `METHOD_CUES` 同时覆盖 first、we propose/introduce/present、novel method、for the first time、we design/construct/build/synthesize/establish/devise/formulate/demonstrate、首次、提出、开创等。
 - 先按 cfg.gap_themes 的词表归类（stability / operando / selectivity_conflict 等），未命中主题的候选按类型规则（unresolved_conflict → data_scarcity → method_failure_boundary → open_question）分类，并在同类型自动簇内按关键词 Jaccard ≥ gap_cluster_jaccard（默认 0.25）聚类。
 - 只有 ≥ gap_min_records（默认 2）条独立记录明确陈述的簇才是 `gap`；不足的写为 `single_source_lead`。同一记录内多次提及只计一次。置信度：gap 且独立记录 ≥ max(3, 阈值+1) 且至少 2 条来自 limitations 字段为 high，其余 gap 为 medium，lead 为 low。
 - 规则写入结果：语料中没有出现某说法绝不等于存在空白（absence from corpus is never a gap）。
+- 由 type=unresolved_conflict 且 status=gap 的空白簇继续派生冲突证据（第 11 节）。
 
-## 10. 结论回链、自检与朴素基线（rt_result）
-- claims 覆盖：拐点、波动、年份口径敏感性、主题状态、术语漂移、各阶段代表作、研究空白；每条 claim 带 supports（记录 id 或 gap id）与可核对数字。
-- verify：从输入重新独立计算一次并与 result.json 的投影逐项比较（状态/计数守恒/证据矩阵/年度、窗口、拐点、主题状态、阶段、代表作、空白、claims/引用闭包/契约字段等，共 21 项检查）。
+## 10. 研究前沿（rt_result.compute_frontier）
+- 候选仅取状态机判定的 emerging 与 growing 主题；weight：emerging=1.0，growing=0.8。
+- score = weight × (0.5 + max(0, share_delta)) + 0.05 × min(total, 10)，按 (−score, −total, topic) 排序编 rank；share_delta、window_counts、support_ids 等来自主题演化与状态证据。
+- 同时给出 leading_non_frontier（stable/declining 主题按 total 前 5 作对照）与 confidence（total ≥ 3 为 medium，否则 low）；无候选时 status=no_emerging_signal。
+- scope_note 明确：frontier 仅表示语料内近期相对增长，不宣称全球新颖性。
+
+## 11. 冲突证据（rt_evid.find_conflicts）
+- 仅从 research_gaps 中 type=unresolved_conflict 且 status=gap（≥ gap_min_records 条独立记录）的簇派生 CF01、CF02…；每条含 statements（记录 id、field、原文 quote、命中的 CONFLICT_CUES 线索词 cues、explicit_conflict_cue）与 n_cue_statements。
+- CONFLICT_CUES：conflict、controvers、disagree、contradict、inconsisten、no consensus、debated、dispute、争议、冲突、矛盾、不一致；含显式线索的陈述排在前面。
+- status=reported_conflict；无冲突簇时 status=none_found；note 与 scope_note 说明只转述语料中的不一致陈述，不裁决哪一方正确，也不表示领域内一致（absence 不等于 agreement）。
+
+## 12. 限定研究方案（rt_result.build_proposal）
+- 输入约束：`extract_constraints(case)` 读取 constraints/constraint/proposal_constraints/scope_constraints/limits/boundaries/boundary_conditions/限制条件/约束/约束条件/边界条件 等键（字符串、列表或 dict）；有则 constraints_supplied=true 且条目写入 constraints 与 screening criteria；否则 constraints_supplied=false 并使用 5 条 default_bounds：不声明全球完整性、不声明全球新颖性、不声明已执行实验、仅基于所给语料不联网、冲突证据不裁决。
+- 方案 P01 固定 bounded=true、executed=false、spec_type=bounded_research_proposal：basis_frontier_topics 取前沿前 3、basis_gap_ids 取 gap 前 3、basis_conflict_ids 取冲突前 2；basis_ids 为相关前沿与空白 support_ids 的并集（去重排序）；objective/questions/steps（5 步，均标 status=proposed）只表达待验证建议；not_claimed 列出不声明项；limits 记录方案未执行与约束来源。
+- 若既无前沿也无 gap 证据，返回 status=not_proposed、confidence=low 的空方案（仍保持 bounded=true、executed=false、basis_ids=[]）。
+- 报告包含该方案章节，并把约束与默认边界原样列出。
+
+## 13. 结论回链、自检与朴素基线（rt_result）
+- claims 覆盖：拐点、波动、年份口径敏感性、主题状态、术语漂移、各阶段代表作、研究空白、研究前沿、冲突证据、限定研究方案（demo 共 17 条、10 类 kind）；每条 claim 带 supports（记录 id 或 gap/conflict id）与可核对数字，且全部 supports 必须回链证据矩阵。
+- verify：从输入重新独立计算一次并与 result.json 的投影逐项比较（rebuild_from_case、case_id、schema_version、计数守恒、证据唯一性与行数、窗口合计、状态/年度/窗口/拐点/波动/口径拐点/主题状态/阶段/代表作/空白/研究前沿/冲突证据/限定方案/claims 一致性、all_references_in_evidence 引用闭包、gaps_meet_min_support、proposal_bounded_unexecuted、contract_fields_present，共 25 项检查）。
+- 契约字段解析顺序：native → 英文别名 CONTRACT_ALIASES（resolution=alias:目标键）→ 中文别名 ZH_ALIASES（resolution=alias_zh:目标键）→ 未计算（not_computed，绝不伪造）。
 - naive 基线：仅识别显式 year 字段、不做去重与别名归并、代表作取全局被引前 k、空白按逐句计数；compare 在同一语料上输出 12 项对照指标。
 - 数值一律四舍五入到 4 位小数（报告展示用 2–4 位），JSON 用 sort_keys 与固定换行，保证同一输入字节级可复现。

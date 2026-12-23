@@ -7,7 +7,10 @@ from __future__ import annotations
 import csv
 import json
 import re
+import shutil
+import subprocess
 import unicodedata
+import zlib
 from hashlib import sha256
 from pathlib import Path
 
@@ -18,31 +21,51 @@ WS_RE = re.compile(r'\s+')
 SENT_SPLIT = re.compile(r'(?<=[.!?])\s+|(?<=[。！？；])|\n+')
 
 FIELD_ALIASES = {
-    'id': ('id', 'record_id', 'rid', 'source_id', 'paper_id', 'key', 'bibkey', 'ref_id'),
-    'title': ('title', 'name', 'headline', 'paper_title'),
-    'abstract': ('abstract', 'summary', 'snippet', 'description'),
-    'text': ('full_text', 'text', 'body', 'content', 'notes'),
+    'id': ('id', 'record_id', 'rid', 'source_id', 'paper_id', 'key', 'bibkey', 'ref_id', 'doc_id',
+           'item_id', 'entry_id', 'citation_key'),
+    'title': ('title', 'name', 'headline', 'paper_title', 'heading'),
+    'abstract': ('abstract', 'summary', 'snippet', 'description', 'tldr', 'highlights', 'abstract_text'),
+    'text': ('full_text', 'text', 'body', 'content', 'notes', 'source_text', 'fulltext', 'raw_text',
+             'document_text', 'body_text', 'excerpt', 'content_text', 'passage', 'transcript'),
     'year': ('year', 'pub_year', 'publication_year', 'published_year', 'year_published'),
-    'citations': ('citations', 'cited_by', 'cited_by_count', 'citation_count', 'cites', 'n_citations'),
-    'venue': ('venue', 'journal', 'container_title', 'conference', 'booktitle'),
-    'authors': ('authors', 'author', 'authors_list'),
-    'keywords': ('keywords', 'topics', 'topic', 'tags', 'terms', 'subjects', 'subject'),
-    'doi': ('doi',),
-    'limitations': ('limitations', 'limitation', 'open_questions', 'challenges', 'future_work', 'open_issues'),
-    'type': ('type', 'doc_type', 'source_type', 'publication_type', 'kind'),
-    'locator': ('url', 'link', 'locator', 'source_url', 'path'),
+    'citations': ('citations', 'cited_by', 'cited_by_count', 'citation_count', 'cites', 'n_citations',
+                  'times_cited', 'quote_count', 'n_cited'),
+    'venue': ('venue', 'journal', 'container_title', 'conference', 'booktitle', 'journal_title',
+              'publication_venue', 'source_title'),
+    'authors': ('authors', 'author', 'authors_list', 'author_names', 'byline'),
+    'keywords': ('keywords', 'topics', 'topic', 'tags', 'terms', 'subjects', 'subject', 'keyword',
+                 'author_keywords', 'index_terms', 'key_terms', 'keywords_list'),
+    'doi': ('doi', 'doi_url'),
+    'limitations': ('limitations', 'limitation', 'open_questions', 'challenges', 'future_work',
+                    'open_issues', 'open_problems', 'gaps', 'caveats', 'limitations_and_future_work',
+                    'future_directions', 'outlook', '局限', '不足', '展望', '未来工作'),
+    'type': ('type', 'doc_type', 'source_type', 'publication_type', 'kind', 'genre'),
+    'locator': ('url', 'link', 'locator', 'source_url', 'path', 'file_path', 'source_path',
+                'source_locator', 'citation_url', 'permalink'),
 }
 DATE_FIELDS = {
-    'print': ('print_date', 'issue_date', 'cover_date', 'published_print', 'journal_date'),
-    'online': ('online_date', 'online', 'published_online', 'date', 'publication_date', 'published', 'issued'),
-    'preprint': ('preprint_date', 'posted_date', 'first_posted', 'preprint'),
+    'print': ('print_date', 'issue_date', 'cover_date', 'published_print', 'journal_date',
+              'print_publication_date', 'publication_date_print'),
+    'online': ('online_date', 'online', 'published_online', 'date', 'publication_date', 'published',
+               'issued', 'online_publication_date', 'first_online', 'early_access_date', 'created_date',
+               'published_at', 'pub_date', 'date_published'),
+    'preprint': ('preprint_date', 'posted_date', 'first_posted', 'preprint', 'preprint_posted'),
 }
 CORPUS_KEYS = ('records', 'papers', 'literature', 'corpus', 'sources', 'items', 'documents',
-               'studies', 'articles', 'works', 'entries', 'evidence', 'sample_records')
-CONTAINER_KEYS = ('materials', 'input', 'data', 'dataset', 'resources', 'research', 'case_data')
-RECORD_HINTS = ('title', 'name', 'abstract', 'year', 'published', 'doi', 'citations', 'venue')
-FILE_KEYS = ('files', 'material_files', 'inputs', 'paths')
+               'studies', 'articles', 'works', 'entries', 'evidence', 'sample_records',
+               'source_records', 'literature_records', 'research_records', 'source_items',
+               'documents_list', 'source_documents', 'bibliography', 'bibliographic_records')
+CONTAINER_KEYS = ('materials', 'input', 'data', 'dataset', 'resources', 'research', 'case_data',
+                  'attachments', 'docs', 'document_set', 'inputs_dir')
+RECORD_HINTS = ('title', 'name', 'abstract', 'year', 'published', 'doi', 'citations', 'venue',
+                'path', 'file', 'text', 'content', 'keywords')
+FILE_KEYS = ('files', 'material_files', 'inputs', 'paths', 'source_files', 'materials_files',
+             'files_list', 'attachments')
 DEFAULT_BASIS_PRIORITY = ('stated', 'print', 'online', 'preprint')
+TEXT_SUFFIXES = {'.txt', '.md', '.markdown', '.rst', '.tex', '.text'}
+DOC_SUFFIXES = TEXT_SUFFIXES | {'.pdf'}
+DOI_RE = re.compile(r'10\.\d{4,9}/[^\s,;\]\)}]+')
+YEAR_CUE_RE = re.compile(r'(?i)(?:published|publication|issued|posted|year|date|in)\s*(?:in|on|:)?\s*[\(\[]?(19[5-9]\d|20[0-3]\d)[\)\]]?')
 
 
 def norm_text(value):
@@ -203,6 +226,10 @@ def normalize_record(raw, idx, cfg):
     for prefix in ('https://doi.org/', 'http://doi.org/', 'doi:'):
         if doi.startswith(prefix):
             doi = doi[len(prefix):]
+    if not doi.strip():
+        found_doi = DOI_RE.search(rec['title'] + ' ' + rec['abstract'] + ' ' + rec['text'])
+        if found_doi:
+            doi = found_doi.group(0).rstrip('.,;)')
     rec['doi'] = doi.strip()
     cites, cite_note = parse_citations(first_value(raw, FIELD_ALIASES['citations'])[0])
     rec['citations'] = cites
@@ -219,6 +246,14 @@ def normalize_record(raw, idx, cfg):
     rec['year_notes'] = year_info['notes']
     rec['year'] = year_info['year']
     rec['year_basis'] = year_info['basis']
+    if rec['year'] is None:
+        guess = year_from_text(' '.join([rec['title'], rec['abstract'], rec['text']]))
+        if guess is not None:
+            rec['year'] = guess
+            rec['year_basis'] = 'text'
+            rec['years'] = dict(rec['years'], text=guess)
+            rec['year_notes'] = dict(rec['year_notes'], text='ok:from_text')
+            rec['issues'].append('year_from_text')
     if rec['year'] is None:
         rec['issues'].append('missing_year')
     locator, _ = first_value(raw, FIELD_ALIASES['locator'])
@@ -309,6 +344,424 @@ def dedupe(records):
                     'n_input': n, 'n_unique': len(unique)}
 
 
+def _decode_pdf_literal(raw):
+    out = []
+    i = 0
+    n = len(raw)
+    escapes = {'n': '\n', 'r': '\r', 't': '\t', 'b': '\b', 'f': '\f', '(': '(', ')': ')', '\\': '\\'}
+    while i < n:
+        ch = raw[i]
+        if ch == '\\' and i + 1 < n:
+            nxt = raw[i + 1]
+            if nxt in escapes:
+                out.append(escapes[nxt])
+                i += 2
+                continue
+            if nxt in '01234567':
+                j = i + 1
+                digits = ''
+                while j < n and len(digits) < 3 and raw[j] in '01234567':
+                    digits += raw[j]
+                    j += 1
+                try:
+                    out.append(chr(int(digits, 8)))
+                except ValueError:
+                    pass
+                i = j
+                continue
+            out.append(nxt)
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return ''.join(out)
+
+
+def _pdf_stream_text(content):
+    tokens = re.finditer(r"\((?:\\.|[^\\()])*\)|<[0-9A-Fa-f\s]+>|BT|ET|T\*|Td|TD|Tj|TJ", content)
+    out = []
+    for match in tokens:
+        tok = match.group(0)
+        if tok.startswith('('):
+            out.append(_decode_pdf_literal(tok[1:-1]))
+        elif tok.startswith('<') and not tok.startswith('<<'):
+            hexstr = re.sub(r'\s+', '', tok[1:-1])
+            if len(hexstr) % 2:
+                hexstr += '0'
+            try:
+                raw = bytes.fromhex(hexstr)
+            except ValueError:
+                continue
+            if raw[:2] == b'\xfe\xff':
+                out.append(raw[2:].decode('utf-16-be', 'ignore'))
+            else:
+                out.append(raw.decode('latin-1', 'ignore'))
+        elif tok in ('ET', 'T*', 'Td', 'TD'):
+            out.append('\n')
+    text = ''.join(out)
+    text = re.sub(r'[ \t]+', ' ', text)
+    text = re.sub(r'\n{2,}', '\n', text)
+    return text.strip()
+
+
+def _pdf_text_stdlib(path):
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return ''
+    if b'%PDF' not in data[:1024]:
+        return ''
+    chunks = []
+    for match in re.finditer(rb'stream\r?\n', data):
+        start = match.end()
+        end = data.find(b'endstream', start)
+        if end == -1:
+            break
+        raw = data[start:end]
+        header = data[max(0, match.start() - 1024):match.start()]
+        payload = raw
+        if b'FlateDecode' in header:
+            payload = None
+            for trim in (0, 1, 2):
+                try:
+                    payload = zlib.decompress(raw[:len(raw) - trim] if trim else raw)
+                    break
+                except zlib.error:
+                    continue
+            if payload is None:
+                try:
+                    payload = zlib.decompressobj().decompress(raw)
+                except zlib.error:
+                    payload = None
+        if not payload:
+            continue
+        if b'BT' not in payload and b'Tj' not in payload and b'TJ' not in payload:
+            continue
+        text = _pdf_stream_text(payload.decode('latin-1', 'ignore'))
+        if text and sum(1 for ch in text if ch.isalnum()) >= 3:
+            chunks.append(text)
+    return '\n\n'.join(chunks)
+
+
+def pdf_text(path):
+    '''Return (text, method): prefer local pdftotext/pdf libs, fall back to stdlib zlib parser.'''
+    path = Path(path)
+    tool = shutil.which('pdftotext')
+    if tool:
+        try:
+            cp = subprocess.run([tool, '-layout', str(path), '-'], capture_output=True, timeout=30)
+            if cp.returncode == 0 and cp.stdout.strip():
+                return cp.stdout.decode('utf-8', 'replace'), 'pdftotext'
+        except Exception:
+            pass
+    for modname in ('pypdf', 'PyPDF2', 'fitz'):
+        try:
+            mod = __import__(modname)
+            if modname == 'fitz':
+                doc = mod.open(str(path))
+                text = '\n'.join(page.get_text() for page in doc)
+                try:
+                    doc.close()
+                except Exception:
+                    pass
+            else:
+                reader = mod.PdfReader(str(path))
+                text = '\n'.join((page.extract_text() or '') for page in reader.pages)
+            if text and text.strip():
+                return text, modname
+        except Exception:
+            continue
+    try:
+        from pdfminer.high_level import extract_text as _pdfminer_text
+        text = _pdfminer_text(str(path))
+        if text and text.strip():
+            return text, 'pdfminer'
+    except Exception:
+        pass
+    return _pdf_text_stdlib(path), 'stdlib_zlib'
+
+
+HEADING_RE = re.compile(r'^#\s+(.+?)\s*$')
+DOC_SEP_RE = re.compile(r'(?m)^\s*(?:-{3,}|={3,}|\*{3,}|~{3,}|_{3,})\s*$')
+DOC_LABEL_RE = re.compile(r'(?m)^\s*(?:source|document|paper|doc|record|article|entry|文献|来源|资料)\s*[#\-_ ]?\s*(\d+)\s*[:：.\-]?\s*(.*)$', re.I)
+SECTION_PATTERNS = {
+    'abstract': r'abstract|summary|摘要',
+    'limitations': (r'limitations?|open (?:questions?|problems?|issues?)|future (?:work|research|directions?)|'
+                    r'outlook|局限(?:性)?|不足|展望|未来工作|开放问题|未决问题'),
+    'keywords': r'key\s?words?|index[ _-]?terms|主题词|关键词',
+}
+SECTION_HEAD_RE = {k: re.compile(r'^\s*(?:#{1,4}\s*)?(?:\*\*)?(?:' + v + r')(?:\*\*)?\s*[:：]?\s*$', re.I)
+                   for k, v in SECTION_PATTERNS.items()}
+SECTION_INLINE_RE = {k: re.compile(r'^\s*(?:#{1,4}\s*)?(?:\*\*)?(?:' + v + r')(?:\*\*)?\s*[:：]\s*(.+)$', re.I)
+                     for k, v in SECTION_PATTERNS.items()}
+LABEL_PATTERNS = {
+    'id': r'(?:source[ _-]?|record[ _-]?|doc(?:ument)?[ _-]?)?id|编号',
+    'title': r'title|标题|题目',
+    'authors': r'authors?|作者',
+    'year': r'year|pub(?:lication)?[ _-]?year|published(?:[ _-]?year)?|年份|发表年份|出版年',
+    'venue': r'venue|journal|conference|published[ _-]?in|期刊|会议|来源期刊',
+    'doi': r'doi',
+    'citations': r'citations?|cited[ _-]?by|times[ _-]?cited|被引(?:次数|数)?|引用(?:次数|数)?',
+    'keywords': r'key\s?words?|index[ _-]?terms|tags|主题词|关键词',
+    'type': r'type|doc(?:ument)?[ _-]?type|类型',
+    'url': r'url|link|链接',
+}
+METADATA_RE = {k: re.compile(r'(?im)^\s*(?:#{1,4}\s*)?(?:[-*]\s*)?(?:\*\*)?(?:' + v + r')(?:\*\*)?\s*[:：]\s*(.+?)\s*$')
+                for k, v in LABEL_PATTERNS.items()}
+
+
+def _clean_doc_parts(parts):
+    parts = [p.strip() for p in parts if p and p.strip()]
+    merged = []
+    for part in parts:
+        if merged and len(part) < 60:
+            merged[-1] = merged[-1] + '\n' + part
+        else:
+            merged.append(part)
+    if len(merged) > 1 and len(merged[0]) < 60:
+        merged[1] = merged[0] + '\n' + merged[1]
+        merged = merged[1:]
+    return merged
+
+
+def split_documents(text):
+    '''Split a text blob into per-source documents (best effort, deterministic).'''
+    text = text.replace('\r\n', '\n').replace('\r', '\n').strip()
+    if not text:
+        return []
+    lines = text.split('\n')
+    heads = [i for i, line in enumerate(lines) if HEADING_RE.match(line)]
+    if len(heads) >= 2:
+        parts = []
+        starts = heads + [len(lines)]
+        for k, start in enumerate(heads):
+            chunk = '\n'.join(lines[start:starts[k + 1]]).strip()
+            if chunk:
+                parts.append(chunk)
+        parts = _clean_doc_parts(parts)
+        if len(parts) >= 2:
+            return parts
+    seps = [m.start() for m in DOC_SEP_RE.finditer(text)]
+    if seps:
+        parts = []
+        last = 0
+        for pos in seps:
+            parts.append(text[last:pos])
+            m = DOC_SEP_RE.match(text, pos)
+            last = m.end() if m else pos + 1
+        parts.append(text[last:])
+        parts = _clean_doc_parts(parts)
+        if len(parts) >= 2:
+            return parts
+    labels = list(DOC_LABEL_RE.finditer(text))
+    if len(labels) >= 2:
+        parts = []
+        last = 0
+        for m in labels:
+            chunk = text[last:m.start()].strip()
+            if chunk:
+                parts.append(chunk)
+            last = m.start()
+        tail = text[last:].strip()
+        if tail:
+            parts.append(tail)
+        parts = _clean_doc_parts(parts)
+        if len(parts) >= 2:
+            return parts
+    return [text]
+
+
+def _extract_sections(text):
+    sections = {}
+    current = None
+    for line in text.split('\n'):
+        matched = False
+        for key, pat in SECTION_INLINE_RE.items():
+            m = pat.match(line)
+            if m:
+                sections.setdefault(key, []).append(m.group(1).strip())
+                current = key
+                matched = True
+                break
+        if matched:
+            continue
+        for key, pat in SECTION_HEAD_RE.items():
+            if len(line.strip()) <= 80 and pat.match(line):
+                current = key
+                sections.setdefault(key, [])
+                matched = True
+                break
+        if matched:
+            continue
+        stripped = line.strip()
+        if stripped.startswith('#') and len(stripped) <= 80:
+            current = None
+            continue
+        if current is not None:
+            sections[current].append(line)
+    out = {}
+    for key, lines in sections.items():
+        val = '\n'.join(lines).strip()
+        if val:
+            out[key] = val
+    return out
+
+
+def year_from_text(text):
+    '''Best-effort year recovery from free text; returns int or None.'''
+    if not text:
+        return None
+    sample = text[:4000]
+    cue = YEAR_CUE_RE.findall(sample)
+    if cue:
+        counts = {}
+        for y in cue:
+            counts[int(y)] = counts.get(int(y), 0) + 1
+        return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+    years = sorted({int(y) for y in re.findall(r'(?<!\d)(19[5-9]\d|20[0-3]\d)(?!\d)', text[:6000])})
+    if len(years) == 1:
+        return years[0]
+    return None
+
+
+def parse_text_document(doc, label, idx, meta=None):
+    '''Turn one free-text source document into a raw record dict.'''
+    meta = dict(meta or {})
+    text = doc.strip()
+    lines = [ln.strip() for ln in text.split('\n') if ln.strip()]
+    heading = ''
+    if lines:
+        m = HEADING_RE.match(lines[0])
+        heading = (m.group(1).strip() if m else lines[0])[:200]
+    found = {}
+    for key, pat in METADATA_RE.items():
+        m = pat.search(text)
+        if m:
+            found[key] = m.group(1).strip()
+    sections = _extract_sections(text)
+    stem = Path(label).stem or 'doc'
+    raw_id = meta.get('id') or found.get('id')
+    if raw_id:
+        rid = re.sub(r'[`*_]+', ' ', str(raw_id)).strip() or (stem + '-doc%02d' % (idx + 1))
+    else:
+        rid = stem + '-doc%02d' % (idx + 1)
+    rec = {'id': rid, '_source_file': label, 'locator': '%s#%d' % (label, idx + 1)}
+    title = meta.get('title') or found.get('title') or sections.get('title')
+    if not title:
+        cleaned = DOC_LABEL_RE.sub(lambda m: (m.group(2) or '').strip(), heading).strip()
+        title = cleaned or heading
+    if title:
+        rec['title'] = title[:400]
+    authors = meta.get('authors') or found.get('authors')
+    if authors:
+        rec['authors'] = authors
+    for src_key in ('venue', 'doi', 'type', 'url'):
+        val = meta.get(src_key) or found.get(src_key)
+        if val:
+            rec['url' if src_key == 'url' else src_key] = val
+    for src_key in ('year', 'citations'):
+        val = meta.get(src_key) if meta.get(src_key) not in (None, '') else found.get(src_key)
+        if val not in (None, ''):
+            rec[src_key] = val
+    kws = meta.get('keywords') or found.get('keywords') or sections.get('keywords')
+    if kws:
+        if isinstance(kws, str):
+            kws = [k.strip(' .;；') for k in re.split(r'[;；,，、]|(?:\s+and\s+)', kws) if k.strip(' .;；')]
+        if kws:
+            rec['keywords'] = kws
+    abstract = meta.get('abstract') or sections.get('abstract')
+    if abstract:
+        rec['abstract'] = abstract[:4000]
+    limits = meta.get('limitations')
+    if limits in (None, '') and sections.get('limitations'):
+        limits = sections['limitations']
+    if limits not in (None, ''):
+        rec['limitations'] = limits
+    rec['text'] = text[:20000]
+    if 'year' not in rec:
+        year = year_from_text(text)
+        if year is not None:
+            rec['year'] = year
+    for key, val in meta.items():
+        if key not in rec and val not in (None, '', [], {}):
+            rec[key] = val
+    return rec
+
+
+def _path_like(value):
+    if not isinstance(value, str):
+        return False
+    v = value.strip()
+    if not v or '\n' in v or len(v) > 260:
+        return False
+    low = v.lower()
+    for suf in ('.json', '.jsonl', '.csv', '.md', '.markdown', '.txt', '.tex', '.rst', '.pdf'):
+        if low.endswith(suf):
+            return True
+    if ('/' in v or '\\' in v) and ' ' not in v:
+        return True
+    return False
+
+
+def _mapping_records(obj):
+    '''Convert a dict mapping id -> text/path/object into record dicts, or None.'''
+    if not isinstance(obj, dict) or not obj or len(obj) > 5000:
+        return None
+    if any(k in obj for k in ('case_id', 'output_contract', 'research_question', 'records')):
+        return None
+    rows = []
+    for key in sorted(obj, key=str):
+        val = obj[key]
+        if isinstance(val, str) and len(val) >= 20:
+            rows.append({'id': str(key), 'title': val.strip().splitlines()[0][:200], 'text': val})
+        elif isinstance(val, dict) and any(k in val for k in ('text', 'content', 'title', 'abstract', 'path', 'file')):
+            row = dict(val)
+            row.setdefault('id', str(key))
+            rows.append(row)
+    return rows if rows else None
+
+
+def merge_same_id(records):
+    '''Merge normalized records that share one explicit id (metadata row + full text doc).'''
+    groups = {}
+    order = []
+    for rec in records:
+        rid = rec['id']
+        if rid not in groups:
+            groups[rid] = []
+            order.append(rid)
+        groups[rid].append(rec)
+    merged = []
+    info = []
+    for rid in order:
+        rows = groups[rid]
+        if len(rows) == 1:
+            merged.append(rows[0])
+            continue
+        base = dict(rows[0])
+        for other in rows[1:]:
+            for key in ('title', 'abstract', 'text', 'venue', 'doi', 'type'):
+                if not base.get(key) and other.get(key):
+                    base[key] = other[key]
+            if base.get('year') is None and other.get('year') is not None:
+                base['year'] = other['year']
+                base['year_basis'] = other.get('year_basis')
+                base['years'] = dict(other.get('years', {}))
+            base['citations'] = max(base.get('citations', 0), other.get('citations', 0))
+            for key in ('keywords', 'limitations'):
+                vals = list(base.get(key) or [])
+                for item in other.get(key) or []:
+                    if item not in vals:
+                        vals.append(item)
+                base[key] = vals
+            if not base.get('authors') and other.get('authors'):
+                base['authors'] = other['authors']
+            base['issues'] = sorted(set(base.get('issues', [])) | set(other.get('issues', [])) | {'merged_same_id'})
+        info.append({'kept_id': rid, 'merged_ids': [], 'n': len(rows), 'rule': 'same_explicit_id'})
+        merged.append(base)
+    return merged, info
+
+
 def looks_like_records(items):
     if not isinstance(items, list) or not items:
         return False
@@ -319,6 +772,109 @@ def looks_like_records(items):
     return hits >= max(1, len(dicts) // 2)
 
 
+def _expand_record_files(records, base_dir, skipped):
+    '''If a record points to a local source file, read it and merge parsed fields.'''
+    out = []
+    for row in records:
+        if not isinstance(row, dict):
+            out.append(row)
+            continue
+        ref = None
+        for key in ('path', 'file', 'file_path', 'document_path', 'source_path', 'pdf', 'document'):
+            val = row.get(key)
+            if isinstance(val, str) and val.strip():
+                ref = val.strip()
+                break
+        if not ref:
+            out.append(row)
+            continue
+        path = Path(ref)
+        if not path.is_absolute():
+            path = base_dir / path
+        if not path.is_file():
+            skipped.append({'name': Path(ref).name, 'reason': 'missing_file_in_record'})
+            out.append(row)
+            continue
+        text = ''
+        method = ''
+        if path.suffix.lower() in TEXT_SUFFIXES:
+            try:
+                text = path.read_text(encoding='utf-8-sig', errors='replace')
+                method = 'text'
+            except OSError:
+                text = ''
+        elif path.suffix.lower() == '.pdf':
+            text, method = pdf_text(path)
+        if not text.strip():
+            if path.suffix.lower() == '.pdf' and method:
+                skipped.append({'name': path.name, 'reason': 'pdf_no_text:' + method})
+            out.append(row)
+            continue
+        docs = split_documents(text)
+        parsed = parse_text_document(docs[0], path.name, 0) if docs else {}
+        merged = dict(parsed)
+        for key, val in row.items():
+            if key in ('path', 'file', 'file_path', 'document_path', 'source_path', 'pdf', 'document'):
+                continue
+            if val not in (None, '', [], {}):
+                merged[key] = val
+        for key in ('title', 'abstract', 'keywords', 'limitations', 'venue', 'doi', 'authors'):
+            if merged.get(key) in (None, '', [], {}) and row.get(key) not in (None, '', [], {}):
+                merged[key] = row[key]
+        merged['_source_file'] = path.name
+        merged['text'] = text[:20000]
+        locator = row.get('locator')
+        if not isinstance(locator, str) or not locator.strip():
+            merged['locator'] = '%s#1' % path.name
+        out.append(merged)
+    return out
+
+
+SKIP_AUTO_NAMES = {'task.md', 'skill.md', 'readme.md', 'license.txt', 'submission.md',
+                   'github_url.txt', 'config.json', 'resources.yaml'}
+
+
+def _auto_discover(base_dir, case_path, seen):
+    '''Fallback: when the case has no inline records, scan sibling material files.'''
+    found = []
+    try:
+        candidates = sorted(base_dir.rglob('*'))
+    except OSError:
+        return found
+    count = 0
+    for path in candidates:
+        if count >= 200:
+            break
+        if not path.is_file():
+            continue
+        try:
+            rel = path.relative_to(base_dir)
+        except ValueError:
+            continue
+        if len(rel.parts) > 3:
+            continue
+        if path.name.lower() in SKIP_AUTO_NAMES or path.name.startswith('.'):
+            continue
+        if path.name.lower() == case_path.name.lower():
+            continue
+        if path.suffix.lower() not in ({'.json', '.jsonl', '.csv'} | DOC_SUFFIXES):
+            continue
+        try:
+            if path.stat().st_size > 5 * 1024 * 1024:
+                continue
+            resolved = path.resolve()
+            if resolved in seen or resolved == case_path.resolve():
+                continue
+        except OSError:
+            continue
+        seen.add(resolved)
+        rows, status = _read_material_file(path)
+        if rows:
+            count += 1
+            found.append((path, rows, status))
+    return found
+
+
 def _iter_corpus_in_obj(obj, depth=0):
     if isinstance(obj, list):
         return obj if looks_like_records(obj) else None
@@ -326,19 +882,36 @@ def _iter_corpus_in_obj(obj, depth=0):
         return None
     for key in CORPUS_KEYS:
         if key in obj:
-            found = _iter_corpus_in_obj(obj[key], depth + 1)
+            val = obj[key]
+            found = _iter_corpus_in_obj(val, depth + 1)
             if found:
                 return found
+            if isinstance(val, dict):
+                mapped = _mapping_records(val)
+                if mapped:
+                    return mapped
     for key in CONTAINER_KEYS:
         if key in obj:
-            found = _iter_corpus_in_obj(obj[key], depth + 1)
+            val = obj[key]
+            found = _iter_corpus_in_obj(val, depth + 1)
             if found:
                 return found
+            if isinstance(val, dict):
+                mapped = _mapping_records(val)
+                if mapped:
+                    return mapped
     return None
 
 
 def _read_material_file(path):
     suffix = path.suffix.lower()
+    if suffix == '.pdf':
+        text, method = pdf_text(path)
+        if not text or not text.strip():
+            return None, 'pdf_no_text'
+        docs = split_documents(text)
+        rows = [parse_text_document(doc, path.name, i) for i, doc in enumerate(docs)]
+        return (rows, 'ok:' + method) if rows else (None, 'pdf_no_documents')
     try:
         text = path.read_text(encoding='utf-8-sig')
     except (OSError, UnicodeError) as exc:
@@ -347,6 +920,8 @@ def _read_material_file(path):
         if suffix == '.json':
             data = json.loads(text)
             found = _iter_corpus_in_obj(data)
+            if not found:
+                found = _mapping_records(data)
             return (found, 'ok') if found else (None, 'no_record_list')
         if suffix == '.jsonl':
             rows = []
@@ -362,6 +937,12 @@ def _read_material_file(path):
             return (rows, 'ok') if rows else (None, 'empty_csv')
     except (ValueError, csv.Error) as exc:
         return None, 'parse_error:' + type(exc).__name__
+    if suffix in TEXT_SUFFIXES:
+        if not text.strip():
+            return None, 'empty_text'
+        docs = split_documents(text)
+        rows = [parse_text_document(doc, path.name, i) for i, doc in enumerate(docs)]
+        return (rows, 'ok:text') if rows else (None, 'no_documents')
     return None, 'unsupported_type'
 
 
@@ -383,6 +964,10 @@ def load_case(case_path):
     return case, None
 
 
+ALLOWED_MATERIAL_SUFFIXES = {'.json', '.jsonl', '.csv'} | DOC_SUFFIXES
+REF_META_KEYS = ('title', 'year', 'doi', 'venue', 'authors', 'type', 'url', 'citations', 'keywords')
+
+
 def collect_corpus(case, case_path, extra_dirs=None):
     '''Collect raw records from case body, referenced files and optional dirs.'''
     case_path = Path(case_path)
@@ -393,12 +978,16 @@ def collect_corpus(case, case_path, extra_dirs=None):
     warnings = []
     seen_files = set()
 
-    def add_rows(rows, label):
+    def add_rows(rows, label, meta=None):
         if rows:
             for row in rows:
                 if isinstance(row, dict):
                     item = dict(row)
-                    item['_source_file'] = label
+                    if meta:
+                        for mk, mv in meta.items():
+                            if item.get(mk) in (None, '', [], {}) and mv not in (None, '', [], {}):
+                                item[mk] = mv
+                    item['_source_file'] = item.get('_source_file') or label
                     records.append(item)
                 else:
                     records.append(row)
@@ -408,6 +997,7 @@ def collect_corpus(case, case_path, extra_dirs=None):
 
     if isinstance(case, list):
         add_rows(case, case_path.name)
+        records = _expand_record_files(records, base_dir, skipped)
         return {'records': records, 'sources': sources, 'skipped': skipped, 'warnings': warnings}
 
     found = _iter_corpus_in_obj(case)
@@ -419,28 +1009,34 @@ def collect_corpus(case, case_path, extra_dirs=None):
         if isinstance(val, list):
             for item in val:
                 if isinstance(item, str):
-                    refs.append(item)
+                    refs.append((item, None))
                 elif isinstance(item, dict):
+                    ref = None
                     for k in ('path', 'file', 'name', 'locator'):
                         if isinstance(item.get(k), str):
-                            refs.append(item[k])
+                            ref = item[k]
                             break
-        elif isinstance(val, str):
-            refs.append(val)
-    for ref in refs:
-        ref_path = base_dir / ref
-        if ref_path.suffix.lower() not in ('.json', '.jsonl', '.csv'):
-            skipped.append({'name': Path(ref).name, 'reason': 'not_structured_text'})
+                    if ref and not ref.lower().startswith(('http://', 'https://')):
+                        meta = {k: item[k] for k in REF_META_KEYS if k in item}
+                        refs.append((ref, meta or None))
+        elif isinstance(val, str) and not val.lower().startswith(('http://', 'https://')):
+            refs.append((val, None))
+    for ref, meta in refs:
+        ref_path = Path(ref)
+        if not ref_path.is_absolute():
+            ref_path = base_dir / ref
+        if ref_path.suffix.lower() not in ALLOWED_MATERIAL_SUFFIXES:
+            skipped.append({'name': ref_path.name, 'reason': 'unsupported_material_type'})
             continue
         if not ref_path.is_file():
-            skipped.append({'name': Path(ref).name, 'reason': 'missing_file'})
+            skipped.append({'name': ref_path.name, 'reason': 'missing_file'})
             continue
         if ref_path.resolve() == case_path.resolve() or ref_path.resolve() in seen_files:
             continue
         seen_files.add(ref_path.resolve())
         rows, status = _read_material_file(ref_path)
         if rows:
-            add_rows(rows, ref_path.name)
+            add_rows(rows, ref_path.name, meta)
         else:
             skipped.append({'name': ref_path.name, 'reason': status})
     for extra in extra_dirs or []:
@@ -449,7 +1045,7 @@ def collect_corpus(case, case_path, extra_dirs=None):
             skipped.append({'name': extra_path.name, 'reason': 'missing_directory'})
             continue
         for path in sorted(extra_path.iterdir()):
-            if not path.is_file() or path.suffix.lower() not in ('.json', '.jsonl', '.csv'):
+            if not path.is_file() or path.suffix.lower() not in ALLOWED_MATERIAL_SUFFIXES:
                 continue
             if path.resolve() == case_path.resolve() or path.resolve() in seen_files:
                 continue
@@ -459,6 +1055,10 @@ def collect_corpus(case, case_path, extra_dirs=None):
                 add_rows(rows, path.name)
             else:
                 skipped.append({'name': path.name, 'reason': status})
+    records = _expand_record_files(records, base_dir, skipped)
+    if not records:
+        for path, rows, status in _auto_discover(base_dir, case_path, seen_files):
+            add_rows(rows, path.name)
     if not records:
         warnings.append('no literature records found in case or materials')
     return {'records': records, 'sources': sources, 'skipped': skipped, 'warnings': warnings}

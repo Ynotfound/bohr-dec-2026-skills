@@ -81,6 +81,120 @@ def build_lexicon(cfg, alias_index):
     return lexicon
 
 
+TERM_EN_RE = re.compile(r'[A-Za-z][A-Za-z\-]{2,}')
+TERM_CJK_RE = re.compile(r'[\u4e00-\u9fff]{2,}')
+AUTO_STOP = frozenset('''the and for with from that this these those using used based into over under
+under between among through toward towards via without within across after before during
+study studies paper papers article articles research approach approaches method methods
+methodology results result analysis analyses experiment experiments experimental evaluation
+evaluation dataset datasets data model models system systems framework frameworks technique
+techniques application applications review survey overview novel new proposed propose present
+presents presented improved effective efficient robust towards toward high low large small
+performance accuracy effect effects impact impacts case cases work works research'''.split())
+AUTO_STOP_CJK = ('研究', '方法', '分析', '模型', '系统', '应用', '实验', '结果', '问题', '综述', '进展', '基于')
+
+
+def extract_term_candidates(text):
+    '''Return lowercase English terms and CJK runs in order of appearance.'''
+    terms = []
+    for m in TERM_EN_RE.finditer(text or ''):
+        tok = m.group(0).lower().strip('-')
+        if len(tok) >= 3 and tok not in AUTO_STOP:
+            terms.append(tok)
+    for m in TERM_CJK_RE.finditer(text or ''):
+        run = m.group(0)
+        for piece in re.split('[的了与和及或在中对为]', run):
+            if len(piece) >= 2 and piece not in AUTO_STOP_CJK:
+                terms.append(piece[:8])
+    return terms
+
+
+def derive_auto_topics(records, cfg):
+    '''Deterministic keyphrase topics from title/abstract for records lacking topics.'''
+    min_df = int(cfg.get('auto_topic_min_df', 2))
+    max_topics = int(cfg.get('auto_topic_max', 12))
+    title_cap = int(cfg.get('auto_topic_title_limit', 3))
+    abs_cap = int(cfg.get('auto_topic_abstract_limit', 2))
+    title_df = {}
+    abs_df = {}
+    doc_df = {}
+    surface_of = {}
+    for rec in records:
+        t_terms = set(extract_term_candidates(rec.get('title', '')))
+        a_terms = set(extract_term_candidates(rec.get('abstract', '')))
+        for tok in t_terms | a_terms:
+            surface_of.setdefault(norm_key(tok), tok)
+            doc_df[tok] = doc_df.get(tok, 0) + 1
+        for tok in t_terms:
+            title_df[tok] = title_df.get(tok, 0) + 1
+        for tok in a_terms:
+            abs_df[tok] = abs_df.get(tok, 0) + 1
+    pooled = {}
+    for tok in doc_df:
+        df = doc_df[tok]
+        if df < min_df:
+            continue
+        score = title_df.get(tok, 0) * 3 + abs_df.get(tok, 0)
+        pooled[tok] = (score, df)
+    ranked = sorted(pooled.items(), key=lambda kv: (-kv[1][0], -kv[1][1], kv[0]))[:max_topics]
+    vocab = [tok for tok, _ in ranked]
+    vocab_set = set(vocab)
+    auto_ids = []
+    unassigned = []
+    for rec in records:
+        if rec.get('topics'):
+            continue
+        topics = []
+        evidence = {}
+        surfaces = {}
+
+        def add_auto(label, surface, source):
+            if label not in topics:
+                topics.append(label)
+                surfaces[label] = []
+            evidence.setdefault(label, []).append({'surface': surface, 'source': source})
+            if surface and surface not in surfaces[label]:
+                surfaces[label].append(surface)
+
+        t_list = extract_term_candidates(rec.get('title', ''))
+        a_list = extract_term_candidates(rec.get('abstract', ''))
+        t_hits = [t for t in dict.fromkeys(t_list) if t in vocab_set][:title_cap]
+        for tok in t_hits:
+            add_auto(norm_key(tok), surface_of.get(norm_key(tok), tok), 'auto_title')
+        if len(topics) < title_cap:
+            a_hits = [t for t in dict.fromkeys(a_list) if t in vocab_set and norm_key(t) not in topics]
+            for tok in a_hits[:max(1, title_cap - len(topics))]:
+                add_auto(norm_key(tok), surface_of.get(norm_key(tok), tok), 'auto_abstract')
+        if not topics:
+            fallback = sorted(set(t_list), key=lambda t: (-len(t), trank(t_list, t)))[:abs_cap]
+            for tok in fallback:
+                add_auto(norm_key(tok), tok, 'auto_fallback')
+        if not topics:
+            a_fallback = sorted(set(a_list), key=lambda t: (-len(t), trank(a_list, t)))[:1]
+            for tok in a_fallback:
+                add_auto(norm_key(tok), tok, 'auto_fallback')
+        if not topics:
+            add_auto('topic:untitled', rec.get('title', '')[:60] or 'untitled', 'auto_placeholder')
+            unassigned.append(rec['id'])
+        rec['topics'] = topics
+        rec['topic_evidence'] = evidence
+        rec['topic_surfaces'] = surfaces
+        rec.setdefault('topic_flags', []).append('topics_auto_derived')
+        auto_ids.append(rec['id'])
+    return {'method': 'auto_keyphrase_df', 'min_df': min_df, 'max_topics': max_topics,
+            'vocabulary': [{'topic': norm_key(tok), 'surface': surface_of.get(norm_key(tok), tok),
+                            'score': pooled[tok][0], 'df': pooled[tok][1]} for tok in vocab],
+            'n_auto_records': len(auto_ids), 'auto_ids': sorted(auto_ids),
+            'placeholder_ids': sorted(unassigned)}
+
+
+def trank(seq, item):
+    try:
+        return seq.index(item)
+    except ValueError:
+        return len(seq)
+
+
 def assign_topics(records, cfg):
     alias_index, variants = build_alias_index(cfg)
     lexicon = build_lexicon(cfg, alias_index)
@@ -122,7 +236,9 @@ def assign_topics(records, cfg):
             if any(norm_key(s) in ambiguous for s in surfaces.get(label, [])):
                 flags.append('ambiguous_term:' + label)
         rec['topic_flags'] = flags
-    return {'alias_index': alias_index, 'variants': variants, 'ambiguous_terms': sorted(ambiguous)}
+    auto_topics = derive_auto_topics(records, cfg)
+    return {'alias_index': alias_index, 'variants': variants, 'ambiguous_terms': sorted(ambiguous),
+            'auto_topics': auto_topics}
 
 
 def topic_tables(records, windows):

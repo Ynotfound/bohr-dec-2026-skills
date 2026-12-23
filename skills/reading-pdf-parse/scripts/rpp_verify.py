@@ -1,0 +1,233 @@
+'''Verification for reading-pdf-parse: structural self-checks of parsed documents and final results.'''
+import math
+import rpp_io
+
+ALLOWED_ROLES = {'title', 'authors', 'affiliation', 'abstract', 'keywords', 'heading', 'body', 'caption',
+                 'equation', 'reference', 'table', 'footnote', 'front', 'empty'}
+
+
+def _num(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(float(x))
+
+
+def _check(name, passed, detail):
+    return {'name': name, 'passed': bool(passed), 'detail': detail}
+
+
+def _summary(checks):
+    passed = sum(1 for c in checks if c['passed'])
+    return {'total': len(checks), 'passed': passed, 'failed': len(checks) - passed}
+
+
+def verify_parsed(parsed):
+    '''Check internal consistency of a parsed document (rpp.parsed.v1).'''
+    if not isinstance(parsed, dict):
+        checks = [_check('schema', False, 'parsed document is not an object')]
+        return {'ok': False, 'scope': 'parsed', 'checks': checks, 'summary': _summary(checks)}
+    checks = []
+    checks.append(_check('schema', parsed.get('schema') == rpp_io.SCHEMA_PARSE, 'schema=%r' % (parsed.get('schema'),)))
+    blocks = parsed.get('blocks') or []
+    meta = parsed.get('metadata') or {}
+    diag = parsed.get('diagnostics') or {}
+    page_sizes = diag.get('page_sizes') or []
+    npages = len(page_sizes)
+    ids = [b.get('id') for b in blocks]
+    dup = sorted({str(i) for i in ids if ids.count(i) > 1})
+    checks.append(_check('unique_block_ids', not dup and all(isinstance(i, str) and i for i in ids),
+                         'blocks=%d duplicates=%s' % (len(blocks), dup[:5])))
+    orders = [b.get('order') for b in blocks]
+    ok_order = orders == list(range(1, len(blocks) + 1))
+    bad_roles = sorted({str(b.get('role')) for b in blocks if b.get('role') not in ALLOWED_ROLES})
+    checks.append(_check('reading_order', ok_order and not bad_roles,
+                         'orders=1..%d contiguous=%s bad_roles=%s' % (len(blocks), ok_order, bad_roles)))
+    pages = [b.get('page') for b in blocks]
+    if not blocks:
+        ok_pages = True
+    else:
+        ok_pages = npages > 0 and all(isinstance(p, int) and 1 <= p <= npages for p in pages)
+    checks.append(_check('page_references', ok_pages,
+                         'pages=%d block_pages=%s' % (npages, sorted({str(p) for p in pages}))))
+    bad_bbox = []
+    for b in blocks:
+        bb = b.get('bbox')
+        if bb is None:
+            continue
+        if not (isinstance(bb, list) and len(bb) == 4 and all(_num(v) for v in bb)):
+            bad_bbox.append('%s:not_box' % b.get('id'))
+            continue
+        x0, y0, x1, y1 = [float(v) for v in bb]
+        if x0 > x1 + 0.01 or y0 > y1 + 0.01:
+            bad_bbox.append('%s:inverted' % b.get('id'))
+            continue
+        p = b.get('page')
+        if isinstance(p, int) and 1 <= p <= npages:
+            W, H = page_sizes[p - 1]
+            if x0 < -2 or y0 < -2 or x1 > W + 2 or y1 > H + 2:
+                bad_bbox.append('%s:outside_page' % b.get('id'))
+    checks.append(_check('bbox_geometry', not bad_bbox, 'bad=%s' % bad_bbox[:8]))
+    ext = int(diag.get('extracted_chars') or 0)
+    excl = int(diag.get('excluded_table_chars') or 0)
+    bchars = sum(len(b.get('text') or '') for b in blocks)
+    if ext <= 0:
+        cov_ok, cov_ratio = True, None
+    else:
+        cov_ratio = bchars / float(max(1, ext - excl))
+        cov_ok = 0.75 <= cov_ratio <= 1.5
+    checks.append(_check('char_coverage', cov_ok, 'block_chars=%d extracted=%d excluded_table=%d ratio=%s'
+                         % (bchars, ext, excl, rpp_io.r4(cov_ratio) if cov_ratio is not None else 'n/a')))
+    sections = parsed.get('sections') or []
+    block_by_id = {b.get('id'): b for b in blocks}
+    sec_ids = [s.get('id') for s in sections]
+    sec_by = {s.get('id'): s for s in sections}
+    bad_sec = []
+    if len(set(sec_ids)) != len(sec_ids):
+        bad_sec.append('duplicate_section_ids')
+    for s in sections:
+        hb = block_by_id.get(s.get('heading_block'))
+        if hb is None or hb.get('role') != 'heading':
+            bad_sec.append('%s:heading_block' % s.get('id'))
+        par = s.get('parent')
+        if par is not None:
+            ps = sec_by.get(par)
+            if ps is None or ps.get('level', 0) >= s.get('level', 0):
+                bad_sec.append('%s:parent_level' % s.get('id'))
+        for bid in s.get('blocks') or []:
+            if bid not in block_by_id:
+                bad_sec.append('%s:block_missing' % s.get('id'))
+                break
+        for cid in s.get('children') or []:
+            if cid not in sec_by:
+                bad_sec.append('%s:child_missing' % s.get('id'))
+                break
+    checks.append(_check('sections', not bad_sec, 'sections=%d bad=%s' % (len(sections), bad_sec[:8])))
+    refs = parsed.get('references') or []
+    ref_secs = [s for s in sections if s.get('kind') == 'references']
+    labels = [str(r.get('label')) for r in refs]
+    ref_ok = len(set(labels)) == len(labels)
+    detail = 'entries=%d unique_labels=%s' % (len(refs), len(set(labels)) == len(labels))
+    if ref_secs:
+        empty_secs = [s.get('id') for s in ref_secs if not s.get('blocks')]
+        if empty_secs or not refs:
+            ref_ok = False
+        detail += ' reference_sections=%d empty=%s' % (len(ref_secs), empty_secs)
+    checks.append(_check('references', ref_ok, detail))
+    tables = parsed.get('tables') or []
+    tids = [t.get('id') for t in tables]
+    bad_tab = []
+    if len(set(tids)) != len(tids):
+        bad_tab.append('duplicate_table_ids')
+    for t in tables:
+        rows = t.get('rows') or []
+        if not rows:
+            bad_tab.append('%s:no_rows' % t.get('id'))
+            continue
+        if t.get('n_rows') != len(rows):
+            bad_tab.append('%s:n_rows' % t.get('id'))
+        w = max(len(r) for r in rows)
+        if t.get('n_cols') != w or any(len(r) != w for r in rows):
+            bad_tab.append('%s:n_cols' % t.get('id'))
+        if t.get('block_id') and t['block_id'] not in block_by_id:
+            bad_tab.append('%s:block_missing' % t.get('id'))
+        cb = t.get('caption_block')
+        if cb is not None and cb not in block_by_id:
+            bad_tab.append('%s:caption_missing' % t.get('id'))
+    checks.append(_check('tables', not bad_tab, 'tables=%d bad=%s' % (len(tables), bad_tab[:8])))
+    eqs = parsed.get('equations') or []
+    nums = [str(e.get('number')) for e in eqs if e.get('number') not in (None, '')]
+    bad_eq = []
+    if len(set(nums)) != len(nums):
+        bad_eq.append('duplicate_numbers')
+    for e in eqs:
+        if not (e.get('text') or e.get('raw')):
+            bad_eq.append('%s:empty' % e.get('id'))
+        if e.get('block_id') and e['block_id'] not in block_by_id:
+            bad_eq.append('%s:block_missing' % e.get('id'))
+    checks.append(_check('equations', not bad_eq, 'equations=%d numbered=%d bad=%s' % (len(eqs), len(nums), bad_eq[:8])))
+    caps = parsed.get('captions') or []
+    figs = parsed.get('figures') or []
+    tab_ids = set(tids)
+    fig_ids = {f.get('id') for f in figs}
+    bad_cap = []
+    for c in caps:
+        if c.get('block_id') not in block_by_id:
+            bad_cap.append('%s:block_missing' % c.get('id'))
+        tg = c.get('target')
+        if isinstance(tg, dict):
+            if tg.get('kind') == 'table' and tg.get('id') not in tab_ids:
+                bad_cap.append('%s:target_table' % c.get('id'))
+            if tg.get('kind') == 'figure' and tg.get('id') not in fig_ids:
+                bad_cap.append('%s:target_figure' % c.get('id'))
+    for f in figs:
+        if f.get('caption_block') not in block_by_id:
+            bad_cap.append('%s:caption_missing' % f.get('id'))
+    checks.append(_check('captions_figures', not bad_cap,
+                         'captions=%d figures=%d bad=%s' % (len(caps), len(figs), bad_cap[:8])))
+    bad_txt = []
+    for b in blocks:
+        t = b.get('text') or ''
+        if chr(0xfffd) in t and 'garbled' not in (b.get('flags') or []):
+            bad_txt.append('%s:garbled_without_flag' % b.get('id'))
+    checks.append(_check('text_decoding_flags', not bad_txt, 'bad=%s' % bad_txt[:8]))
+    hf = parsed.get('headers_footers') or []
+    hf_norm = set()
+    for h in hf:
+        ht = rpp_io.norm_ws(h.get('text') or '').lower()
+        if ht and len(ht) >= 2:
+            hf_norm.add(ht)
+    leaks = []
+    for b in blocks:
+        bt = rpp_io.norm_ws(b.get('text') or '').lower()
+        if bt and bt in hf_norm and b.get('role') not in ('caption', 'table'):
+            leaks.append(b.get('id'))
+    checks.append(_check('header_footer_excluded', not leaks,
+                         'repeated_bands=%d leaked_blocks=%s' % (len(hf), leaks[:8])))
+    status = parsed.get('status')
+    n_unc = len(parsed.get('uncertainties') or [])
+    st_ok = status in ('success', 'partial', 'failed')
+    if status == 'success' and n_unc:
+        st_ok = False
+    if status == 'failed' and blocks:
+        st_ok = False
+    if status == 'partial' and not n_unc:
+        st_ok = False
+    checks.append(_check('status_consistency', st_ok,
+                         'status=%s blocks=%d uncertainties=%d' % (status, len(blocks), n_unc)))
+    title = meta.get('title')
+    tb = meta.get('title_block')
+    t_ok = True
+    if title is not None:
+        t_ok = tb in block_by_id and block_by_id[tb].get('role') == 'title'
+    checks.append(_check('metadata_title', t_ok, 'title_present=%s block=%r' % (bool(title), tb)))
+    summ = _summary(checks)
+    return {'ok': summ['failed'] == 0, 'scope': 'parsed', 'checks': checks, 'summary': summ}
+
+
+def verify_result(result, contract_keys=None, case=None):
+    '''Check a finalized result.json against the contract and embedded verification.'''
+    if not isinstance(result, dict):
+        checks = [_check('result_object', False, 'result is not an object')]
+        return {'ok': False, 'scope': 'result', 'checks': checks, 'summary': _summary(checks)}
+    checks = []
+    checks.append(_check('status', result.get('status') in ('success', 'partial', 'failed'),
+                         'status=%r' % (result.get('status'),)))
+    cid = result.get('case_id')
+    if isinstance(case, dict) and case.get('case_id') is not None:
+        checks.append(_check('case_id', cid == case.get('case_id'), 'result=%r case=%r' % (cid, case.get('case_id'))))
+    else:
+        checks.append(_check('case_id', cid is not None, 'case_id=%r' % (cid,)))
+    miss = []
+    for k in (contract_keys or []):
+        if k not in result:
+            miss.append(k)
+    checks.append(_check('contract_fields', not miss, 'missing=%s' % miss[:12]))
+    ver = result.get('verification')
+    checks.append(_check('embedded_verification', isinstance(ver, dict) and 'ok' in ver,
+                         'ok=%r' % (ver.get('ok') if isinstance(ver, dict) else None)))
+    pd = result.get('parsed_document')
+    if result.get('status') in ('success', 'partial'):
+        p_ok = isinstance(pd, dict) and pd.get('schema') == rpp_io.SCHEMA_PARSE
+    else:
+        p_ok = pd is None or isinstance(pd, dict)
+    checks.append(_check('parsed_document_present', p_ok, 'parsed=%s' % type(pd).__name__))
+    summ = _summary(checks)
+    return {'ok': summ['failed'] == 0, 'scope': 'result', 'checks': checks, 'summary': summ}

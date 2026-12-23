@@ -20,6 +20,8 @@ This repository collects text-only skill entries authored for the December 2026 
 | 科研阅读 | [`reading-kg`](skills/reading-kg/SKILL.md) | Reading 15 · Knowledge Graphs from Research Literature | 把两篇独立研究论文的段落索引与原文整理成证据可回溯的知识图谱：逐条绑定段落短引文、守卫式判定跨论文合并与冲突、执行可复算查询，并输出保留 output_contract 全部字段且带 case_id 的 result… |
 | 科研写作 | [`writing-draft`](skills/writing-draft/SKILL.md) | A Skill for Writing Scientific Papers from Research Materials | 基于实验记录、数据表、图注、笔记与参考文献撰写可逐条回溯的科研论文初稿：抽取带定位的证据卡，把每句论断绑定到具体材料与文献，按章节编译成可编辑稿件，检查数值、单位、样本量、引用、章节一致性与 output_contr… |
 | 科研写作 | [`writing-rewrite`](skills/writing-rewrite/SKILL.md) | 科研写作｜保真改写：AI 特征如何改得更好 | >- |
+| 科研写作 | [`writing-context`](skills/writing-context/SKILL.md) | 科研写作｜语境判别：AI 特征是否构成编辑问题 | 科研写作语境判别 Skill：对 Word 稿件中脚本标出的候选表达逐一判定“应修改”或“应保留”，区分空泛的 AI 包装与承担定义、方法顺序、条件范围、否定对照、证据边界等功能的正常学术表达，并输出可回查的原文依据… |
+| 科研写作 | [`writing-hedging-prevent`](skills/writing-hedging-prevent/SKILL.md) | 科研写作｜讨论起草中的冗余防御性表达预防 | 科研写作｜讨论起草中的冗余防御性表达预防。把研究记录、带证据状态的提纲与风格要求转成可直接交付的论文讨论正文与符合输出契约的 result.json；只保留有来源许可的科学限定，阻止把待核实或未报告信息写成研究缺陷，… |
 | 文献检索 | [`search-screening`](skills/search-screening/SKILL.md) | 文献筛选与智能排序 | 文献检索结果筛选与可解释排序：解析候选记录、将纳入/排除标准规则化、合并重复与版本、按相关性与证据打分并给出理由和引文、稳定排序与并列处理，并按任务输出契约交付可复核结果。Use for screening all … |
 | 文献检索 | [`search-federated`](skills/search-federated/SKILL.md) | 多数据库联合检索 | 多数据库联合检索：把多个学术数据库导出的检索记录归一化、跨库去重、按字段来源优先级合并并逐字段保留来源，输出可排序筛选、可回溯、带覆盖缺口与不确定性的结果 JSON。用于科研文献多源检索、去重合并、字段冲突处理、覆盖… |
 | 文献检索 | [`search-tracking`](skills/search-tracking/SKILL.md) | 最新文献发现与追踪 | 最新文献发现与追踪：围绕科研主题订阅，在固定时间窗内对 Crossref、EuropePMC、arXiv 等多来源的增量导入快照做归一化去重、版本链合并、撤稿/更正识别、相关性筛选与提醒抑制，产出可独立复算、可回放的… |

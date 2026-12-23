@@ -1,0 +1,10 @@
+{
+ "_note": "Fictional self-test example for reading-pdf-parse; not an official case and not a prepared answer.",
+ "case_id": "example-fictional-001",
+ "pdf": "two_col.pdf",
+ "task": "Parse the supplied research PDF and report front matter, sections, tables, figures, captions, equations, references, evidence locations and uncertainties.",
+ "output_contract": {
+  "fields": ["title", "authors", "affiliations", "abstract", "keywords", "sections", "tables", "figures", "equations", "captions", "references", "full_text", "evidence", "uncertainty", "status", "change_log"]
+ },
+ "usage": "python3 -B scripts/pdfparse.py demo --out-dir /app/work/demo && python3 -B scripts/pdfparse.py run --case assets/example_case.json --pdf /app/work/demo/two_col.pdf --out-dir /app/work/example-out"
+}

@@ -1,0 +1,14 @@
+{
+ "_note": "Optional overrides for reading-pdf-parse layout thresholds (fictional demo values, not tuned to any official case).",
+ "header_band": 0.085,
+ "footer_band": 0.085,
+ "repeat_min_pages": 2,
+ "col_gap_pt": 10.0,
+ "col_gap_frac": 0.02,
+ "hgap_ratio": 0.55,
+ "hgap_min_pt": 2.0,
+ "block_gap_ratio": 0.42,
+ "title_ratio": 1.35,
+ "heading_ratio": 1.12,
+ "table_row_tol": 0.6
+}

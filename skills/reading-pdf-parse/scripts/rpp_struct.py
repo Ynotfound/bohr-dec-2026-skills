@@ -1,0 +1,828 @@
+'''Structure recognition: front matter, headings, captions, equations, tables, references (part 1).'''
+from __future__ import annotations
+import re
+import rpp_io
+import rpp_layout
+from rpp_io import r4
+
+KNOWN_HEADINGS = {
+    'abstract': 'abstract', 'summary': 'abstract', '摘要': 'abstract',
+    'introduction': 'introduction', 'background': 'introduction', '引言': 'introduction', '前言': 'introduction',
+    'methods': 'methods', 'method': 'methods', 'materials and methods': 'methods', 'methodology': 'methods',
+    'experimental': 'methods', 'experimental section': 'methods', '方法': 'methods', '材料与方法': 'methods',
+    'results': 'results', 'results and discussion': 'results', '结果': 'results',
+    'discussion': 'discussion', '讨论': 'discussion',
+    'conclusion': 'conclusion', 'conclusions': 'conclusion', 'concluding remarks': 'conclusion', '结论': 'conclusion',
+    'references': 'references', 'reference': 'references', 'bibliography': 'references', '参考文献': 'references',
+    'acknowledgments': 'acknowledgments', 'acknowledgements': 'acknowledgments', 'acknowledgment': 'acknowledgments',
+    'acknowledgement': 'acknowledgments', '致谢': 'acknowledgments',
+    'keywords': 'keywords', 'key words': 'keywords', '关键词': 'keywords',
+    'appendix': 'appendix', 'supplementary information': 'appendix', 'supporting information': 'appendix', '附录': 'appendix',
+    'author contributions': 'back_matter', 'funding': 'back_matter', 'data availability': 'back_matter',
+    'conflict of interest': 'back_matter', 'competing interests': 'back_matter',
+}
+NUM_HEAD_RE = re.compile(r'^([0-9]{1,2}(?:\.[0-9]{1,2}){0,3})\.?[ \t]+([A-Za-z' + chr(0x4e00) + '-' + chr(0x9fff) + r'][^.;!?]{0,88})$')
+ROMAN_HEAD_RE = re.compile(r'^([IVXLC]{1,5})\.?[ \t]+([A-Z][^.;!?]{0,88})$')
+CAPTION_RE = re.compile(r'^(Figure|Fig\.?|Table|Scheme|Chart|Extended Data Fig(?:ure)?\.?|Supplementary (?:Table|Fig(?:ure)?\.?)|图|表)[ \t]*([A-Z]?[0-9]{1,3}[A-Za-z]?)(?:[.:：|][ \t]*|[ \t]+|$)(.*)$')
+EQUATION_NUM_RE = re.compile(r'\(([0-9]{1,3}(?:\.[0-9]{1,3})?[a-z]?)\)[ \t]*$')
+KEYWORDS_RE = re.compile(r'^(?:Keywords?|Key words|关键词)[ \t]*[:：][ \t]*(.+)$')
+ABSTRACT_RE = re.compile(r'^(?:Abstract|摘要)[ \t]*[.:：—–-]?[ \t]*(.*)$')
+REF_BRACKET_RE = re.compile(r'\[([0-9]{1,3})\][ \t]*')
+DOI_RE = re.compile(r'10\.[0-9]{4,9}/[^ \t]+')
+YEAR_RE = re.compile(r'\((?:19|20)[0-9]{2}[a-z]?\)|(?<![0-9])(?:19|20)[0-9]{2}[a-z]?(?![0-9])')
+CAPTION_VERB_RE = re.compile(r'^(?:shows?|lists?|summari[sz]es?|presents?|reports?|gives?|compares?|displays?|contains?|is|are|was|were)(?![A-Za-z])')
+
+def caption_info(text):
+    t = rpp_io.norm_ws(text)
+    m = CAPTION_RE.match(t)
+    if not m:
+        return None
+    raw_label, num, rest = m.group(1), m.group(2), (m.group(3) or '').strip()
+    if CAPTION_VERB_RE.match(rest):
+        return None
+    if raw_label.startswith(('Table', '表', 'Supplementary Table')):
+        kind = 'table'
+        base = 'Table'
+    else:
+        kind = 'figure'
+        base = 'Figure'
+    return {'kind': kind, 'label': '%s %s' % (base, num), 'raw_label': raw_label, 'number': num,
+            'caption_text': rpp_io.norm_ws('%s %s %s' % (raw_label, num, rest)), 'rest': rest}
+
+def equation_info(text):
+    t = rpp_io.norm_ws(text)
+    if len(t) < 3 or len(t) > 170:
+        return None
+    words = t.split()
+    if len(words) > 26:
+        return None
+    num = None
+    m = EQUATION_NUM_RE.search(t)
+    if m:
+        num = m.group(1)
+        body = t[:m.start()].strip()
+    else:
+        body = t
+    math_n = sum(1 for c in body if c in rpp_io.MATH_CHARS)
+    has_eq = '=' in body or '≈' in body or '≤' in body or '≥' in body
+    if m and len(words) <= 22 and (math_n >= 1 or has_eq) and body:
+        return {'number': num, 'text': body, 'symbols': sorted(set(c for c in body if c in rpp_io.MATH_CHARS))}
+    if not m and math_n >= 2 and has_eq and len(words) <= 16 and not body.endswith('.'):
+        return {'number': None, 'text': body, 'symbols': sorted(set(c for c in body if c in rpp_io.MATH_CHARS))}
+    return None
+
+def match_heading(b, body_size, cfg):
+    '''Heuristic heading decision for an unassigned block. Returns dict or None.'''
+    t = rpp_io.norm_ws(b.get('text') or '')
+    if not t or len(t) > 120 or int(b.get('line_count') or 1) > 3:
+        return None
+    if caption_info(t):
+        return None
+    if equation_info(t):
+        return None
+    num = None
+    title = t
+    depth = None
+    m = NUM_HEAD_RE.match(t)
+    if m:
+        num = m.group(1).rstrip('.')
+        title = m.group(2).strip()
+        depth = num.count('.') + 1
+    else:
+        m2 = ROMAN_HEAD_RE.match(t)
+        if m2:
+            num = m2.group(1).rstrip('.')
+            title = m2.group(2).strip()
+            depth = 1
+    key = re.sub('[ ]+', ' ', title.strip(' :：.')).lower()
+    if key in KNOWN_HEADINGS:
+        kind = KNOWN_HEADINGS[key]
+        level = depth if depth else 1
+        return {'number': num, 'title': title.strip(' :：'), 'kind': kind, 'level': min(4, level),
+                'basis': 'known heading title' + (' with numbering' if depth else '')}
+    if num and len(t) <= 100 and not t.endswith('.') and len(t.split()) <= 14:
+        return {'number': num, 'title': title.strip(' :：'), 'kind': 'section', 'level': min(4, depth or 1),
+                'basis': 'numbered heading pattern'}
+    sz = b.get('size') or 0
+    if sz and sz >= cfg['heading_ratio'] * body_size and not t.endswith(('.', ';')) and len(t.split()) <= 14:
+        lvl = 1 if sz >= 1.28 * body_size else 2
+        return {'number': None, 'title': t.strip(' :：'), 'kind': 'section', 'level': lvl,
+                'basis': 'font size %.2fx body' % (sz / body_size)}
+    if b.get('bold') and len(t.split()) <= 10 and len(t) <= 80 and not t.endswith(('.', ';')) and int(b.get('line_count') or 1) <= 2:
+        return {'number': None, 'title': t.strip(' :：'), 'kind': 'section', 'level': 3, 'basis': 'bold short line'}
+    return None
+
+def markdown_table(rows):
+    if not rows:
+        return ''
+    ncols = max(len(r) for r in rows)
+    rr = [list(r) + [''] * (ncols - len(r)) for r in rows]
+    esc = lambda c: str(c).replace('|', '/').replace(chr(10), ' ').strip()
+    out = ['| ' + ' | '.join(esc(c) for c in rr[0]) + ' |', '| ' + ' | '.join(['---'] * ncols) + ' |']
+    for r in rr[1:]:
+        out.append('| ' + ' | '.join(esc(c) for c in r) + ' |')
+    return chr(10).join(out)
+
+def _line_anchors(ln, tol=6.0):
+    runs = [r for r in (ln.get('runs') or []) if r and str(r[2]).strip()]
+    anchors = []
+    for r in sorted(runs, key=lambda r: float(r[0])):
+        x0 = float(r[0])
+        if anchors and abs(x0 - anchors[-1]) <= tol:
+            continue
+        anchors.append(x0)
+    return anchors
+
+def _row_cells(ln, anchors):
+    cells = [''] * len(anchors)
+    for r in sorted(ln.get('runs') or [], key=lambda r: float(r[0])):
+        txt = rpp_io.norm_ws(str(r[2]))
+        if not txt:
+            continue
+        idx = min(range(len(anchors)), key=lambda k: abs(anchors[k] - float(r[0])))
+        cells[idx] = rpp_io.norm_ws(cells[idx] + ' ' + txt) if cells[idx] else txt
+    return cells
+
+def _try_table(seq, i):
+    b0, l0 = seq[i]
+    if not l0.get('bbox'):
+        return None
+    a0 = _line_anchors(l0)
+    if len(a0) < 2 or len(a0) > 10:
+        return None
+    runs0 = sorted((float(r[0]), float(r[1])) for r in (l0.get('runs') or []) if str(r[2]).strip())
+    if len(runs0) != len(a0):
+        return None
+    max_gap = max(q[0] - p[1] for p, q in zip(runs0, runs0[1:]))
+    sz0 = float(l0.get('size') or 10.0)
+    if max_gap < max(10.0, 1.6 * sz0):
+        return None
+    rows = [_row_cells(l0, a0)]
+    consumed = 1
+    prev = l0
+    j = i + 1
+    while j < len(seq):
+        bj, lj = seq[j]
+        if not lj.get('bbox'):
+            break
+        szj = float(lj.get('size') or sz0)
+        if lj['bbox'][1] - prev['bbox'][3] > max(4.0, 1.9 * szj):
+            break
+        aj = _line_anchors(lj)
+        if len(aj) != len(a0) or any(abs(x - y) > 7.0 for x, y in zip(aj, a0)):
+            break
+        rows.append(_row_cells(lj, a0))
+        consumed += 1
+        prev = lj
+        j += 1
+    if len(rows) < 2:
+        return None
+    cells = [c for r in rows for c in r if c]
+    if len(cells) < 4:
+        return None
+    if sum(len(c) for c in cells) / float(len(cells)) > 28.0:
+        return None
+    return rows, len(a0), consumed
+
+def _row_rows(seq):
+    '''Merge consecutive same-baseline lines into synthetic row lines (for backends that split table cells into separate lines).'''
+    out = []
+    i = 0
+    while i < len(seq):
+        b, ln = seq[i]
+        if not ln.get('bbox'):
+            out.append(([(b, ln)], ln))
+            i += 1
+            continue
+        sz = float(ln.get('size') or 10.0)
+        cy = 0.5 * (ln['bbox'][1] + ln['bbox'][3])
+        bundle = [(b, ln)]
+        j = i + 1
+        while j < len(seq):
+            bj, lj = seq[j]
+            if not lj.get('bbox'):
+                break
+            szj = float(lj.get('size') or sz)
+            cyj = 0.5 * (lj['bbox'][1] + lj['bbox'][3])
+            if abs(cyj - cy) > max(1.5, 0.35 * max(sz, szj)):
+                break
+            bundle.append((bj, lj))
+            j += 1
+        if len(bundle) == 1:
+            out.append((bundle, ln))
+            i = j
+            continue
+        runs = []
+        for _bb, l2 in bundle:
+            r2 = [r for r in (l2.get('runs') or []) if r and str(r[2]).strip()]
+            if r2:
+                runs.extend([float(r[0]), float(r[1]), str(r[2])] for r in r2)
+            else:
+                runs.append([float(l2['bbox'][0]), float(l2['bbox'][2]), str(l2.get('text', ''))])
+        runs.sort(key=lambda r: r[0])
+        merged = []
+        for r in runs:
+            if merged and r[0] - merged[-1][1] < max(0.9 * sz, 6.0):
+                merged[-1][1] = max(merged[-1][1], r[1])
+                merged[-1][2] = (merged[-1][2].rstrip() + ' ' + r[2].strip()).strip()
+            else:
+                merged.append([r[0], r[1], r[2].strip()])
+        synth = {'bbox': rpp_io.bbox_union([l2.get('bbox') for _bb, l2 in bundle]),
+                 'text': ' '.join(str(l2.get('text', '')) for _bb, l2 in bundle),
+                 'size': rpp_io.median([float(l2.get('size') or 0) for _bb, l2 in bundle]) or sz,
+                 'runs': merged, 'flags': []}
+        out.append((bundle, synth))
+        i = j
+    return out
+
+def _overlaps_frac(a, b):
+    if not a or not b or not rpp_io.overlaps(a, b):
+        return 0.0
+    x = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    y = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    area = max(1.0, (a[2] - a[0]) * (a[3] - a[1]))
+    return (x * y) / area
+
+def extract_text_tables(layout, cfg):
+    '''Detect column-aligned text grids from raw line runs; consume their lines and add table blocks.'''
+    blocks = layout['blocks']
+    pages = sorted(layout['page_stats'], key=lambda p: p['page'])
+    tables = []
+    for ps in pages:
+        pno = ps['page']
+        raw = []
+        for b in blocks:
+            if b['page'] != pno or b['role'] != 'unassigned':
+                continue
+            for ln in b.get('lines', []):
+                raw.append((b, ln))
+        seq = _row_rows(raw)
+        backend_boxes = [t.get('bbox') for t in (ps.get('tables_backend') or []) if t.get('bbox')]
+        used = {}
+        k = 0
+        i = 0
+        while i < len(seq):
+            res = _try_table(seq, i)
+            if res is None:
+                i += 1
+                continue
+            rows, ncols, consumed = res
+            chunk = seq[i:i + consumed]
+            tb_box = rpp_io.bbox_union([s.get('bbox') for _b, s in chunk])
+            if tb_box and any(_overlaps_frac(tb_box, bb) >= 0.4 for bb in backend_boxes):
+                i += 1
+                continue
+            orig = [pair for bundle, _s in chunk for pair in bundle]
+            k += 1
+            src_blocks = []
+            for b, _ln in orig:
+                if b not in src_blocks:
+                    src_blocks.append(b)
+            tb = {'id': 'tbl-p%d-%02d' % (pno, k), 'page': pno, 'bbox': tb_box,
+                  'rows': rows, 'n_rows': len(rows), 'n_cols': ncols, 'label': None, 'caption': None,
+                  'header_rows': 1, 'method': 'text_grid_runs', 'confidence': 'medium', 'source': 'layout',
+                  'block_ids': [b['id'] for b in src_blocks], 'lines': [ln for _, ln in orig]}
+            for b, ln in orig:
+                used.setdefault(b['id'], set()).add(id(ln))
+            tables.append(tb)
+            i += consumed
+        if not used:
+            continue
+        new_blocks = []
+        for b in blocks:
+            if b['page'] != pno or b['id'] not in used:
+                new_blocks.append(b)
+                continue
+            keep = [ln for ln in b.get('lines', []) if id(ln) not in used[b['id']]]
+            if keep:
+                text, jflags = rpp_io.join_lines([l.get('text', '') for l in keep])
+                if text.strip():
+                    nb = dict(b)
+                    nb['lines'] = keep
+                    nb['text'] = text
+                    nb['bbox'] = rpp_io.bbox_union([l.get('bbox') for l in keep])
+                    nb['line_count'] = len(keep)
+                    nb['flags'] = sorted(set(jflags))
+                    new_blocks.append(nb)
+        blocks = new_blocks
+        for tb in tables:
+            if tb['page'] != pno:
+                continue
+            src = [b for b in layout['blocks'] if b['id'] in tb['block_ids']]
+            order0 = min(b['order'] for b in src) - 0.25 if src else 0
+            tb['_order'] = order0
+            blocks.append({'id': tb['id'].replace('tbl', 'tab'), 'page': pno, 'order': order0,
+                           'bbox': tb['bbox'], 'text': markdown_table(tb['rows']), 'size': None,
+                           'bold': False, 'flags': [], 'line_count': 0, 'lines': [], 'hint': '',
+                           'role': 'table', 'table_id': tb['id']})
+    layout['blocks'] = sorted(blocks, key=lambda b: (float(b.get('order', 0)), b['id']))
+    return tables
+
+AFFIL_RE = re.compile(r'(?i)(?:universit|institut|department|laborator|college|school|academy|cent(?:er|re)|faculty|大学|学院|研究所|实验室|研究院|系)')
+
+def _split_terms(text, seps):
+    if seps == 'semicolon':
+        parts = re.split('[;；|·]', text)
+    else:
+        parts = re.split('[,;；、]|[ ]+and[ ]+', text)
+    return [p.strip() for p in parts if p.strip()]
+
+def merge_backend_tables(layout, cfg):
+    '''Convert backend table grids into table records, drop overlapping text blocks, add table blocks.'''
+    tables = []
+    removed = {}
+    removed_chars = 0
+    blocks = layout['blocks']
+    for ps in layout['page_stats']:
+        pno = ps['page']
+        for bt in ps.get('tables_backend', []):
+            rows = bt.get('rows') or []
+            rows = [[rpp_io.norm_ws(str(c)) if c is not None else '' for c in row] for row in rows]
+            rows = [r for r in rows if any(c for c in r)]
+            if not rows:
+                continue
+            ncols = max(len(r) for r in rows)
+            rows = [r + [''] * (ncols - len(r)) for r in rows]
+            bb = bt.get('bbox')
+            tb = {'id': 'tbl-p%d-%02d' % (pno, len([t for t in tables if t['page'] == pno]) + 1),
+                  'page': pno, 'bbox': bb, 'rows': rows, 'n_rows': len(rows), 'n_cols': ncols, 'label': None,
+                  'caption': None, 'header_rows': 1 if len(rows) > 1 else 0,
+                  'method': bt.get('method', 'backend'), 'confidence': bt.get('confidence', 'medium'),
+                  'source': 'backend', 'block_ids': []}
+            src_orders = []
+            if bb:
+                for b in blocks:
+                    if b['page'] != pno or not b.get('bbox') or b.get('role') == 'table':
+                        continue
+                    if rpp_io.overlaps(b['bbox'], bb):
+                        x = max(0.0, min(b['bbox'][2], bb[2]) - max(b['bbox'][0], bb[0]))
+                        y = max(0.0, min(b['bbox'][3], bb[3]) - max(b['bbox'][1], bb[1]))
+                        area = max(1.0, (b['bbox'][2] - b['bbox'][0]) * (b['bbox'][3] - b['bbox'][1]))
+                        if x * y >= 0.5 * area:
+                            removed[b['id']] = True
+                            tb['block_ids'].append(b['id'])
+                            src_orders.append(float(b.get('order', 0)))
+                            removed_chars += len(b.get('text', ''))
+            if src_orders:
+                order0 = min(src_orders) - 0.25
+            else:
+                page_orders = [float(b.get('order', 0)) for b in blocks if b['page'] == pno]
+                order0 = (max(page_orders) + 0.1) if page_orders else 0.0
+            tb['_order'] = order0
+            tables.append(tb)
+            blocks.append({'id': tb['id'].replace('tbl', 'tab'), 'page': pno, 'order': order0, 'bbox': bb,
+                           'text': markdown_table(rows), 'size': None, 'bold': False, 'flags': [],
+                           'line_count': 0, 'lines': [], 'hint': '', 'role': 'table', 'table_id': tb['id']})
+    if removed:
+        layout['blocks'] = [b for b in blocks if b['id'] not in removed]
+    else:
+        layout['blocks'] = blocks
+    layout['blocks'] = sorted(layout['blocks'], key=lambda b: (float(b.get('order', 0)), b['id']))
+    return tables, removed_chars
+
+def split_reference_text(t):
+    marks = list(REF_BRACKET_RE.finditer(t))
+    if len(marks) >= 2 and marks[0].start() == 0:
+        out = []
+        for i, m in enumerate(marks):
+            start = m.end()
+            end = marks[i + 1].start() if i + 1 < len(marks) else len(t)
+            out.append(('[%s]' % m.group(1), t[start:end].strip()))
+        return out
+    m = REF_BRACKET_RE.match(t)
+    if m:
+        return [('[%s]' % m.group(1), t[m.end():].strip())]
+    return [(None, t)]
+
+def parse_references(ref_blocks):
+    entries = []
+    for b in ref_blocks:
+        t = rpp_io.norm_ws(b.get('text') or '')
+        if not t:
+            continue
+        for label, txt in split_reference_text(t):
+            if not txt:
+                continue
+            ym = YEAR_RE.search(txt)
+            dm = DOI_RE.search(txt)
+            entries.append({'index': len(entries) + 1, 'label': label, 'text': txt,
+                            'year': ym.group(0).strip('()') if ym else None,
+                            'doi': dm.group(0).rstrip('.,;') if dm else None,
+                            'page': b['page'], 'block_id': b['id'], 'bbox': b.get('bbox')})
+    return entries
+
+def render_markdown(parsed):
+    '''Render a parsed document as anchored Markdown for human review.'''
+    out = []
+    d = parsed.get('document') or parsed.get('metadata') or {}
+    src = parsed.get('source') or {'file': parsed.get('file'), 'backend': (parsed.get('diagnostics') or {}).get('backend')}
+    out.append('# ' + (d.get('title') or 'Untitled document'))
+    if d.get('authors'):
+        out.append('Authors: ' + ', '.join(d['authors']))
+    if d.get('affiliations'):
+        out.append('Affiliations: ' + '; '.join(d['affiliations']))
+    out.append('')
+    out.append('> source: %s | backend: %s | status: %s' % (src.get('file'), src.get('backend'), parsed.get('status')))
+    out.append('')
+    if d.get('abstract'):
+        out.append('## Abstract')
+        out.append('')
+        out.append(d['abstract'])
+        out.append('')
+    if d.get('keywords'):
+        out.append('Keywords: ' + '; '.join(d['keywords']))
+        out.append('')
+    cur_page = None
+    for b in parsed.get('blocks', []):
+        if b.get('page') != cur_page:
+            cur_page = b.get('page')
+            out.append('---')
+            out.append('')
+            out.append('## Page %s' % cur_page)
+            out.append('')
+        role = b.get('role')
+        tag = '[%s | %s]' % (b.get('id'), role)
+        if role == 'heading':
+            hd = b.get('heading') or {}
+            lvl = min(4, max(2, int(hd.get('level') or 1) + 1))
+            out.append('')
+            out.append('#' * lvl + ' ' + (hd.get('title') or b.get('text', '')))
+            out.append('')
+            out.append(tag)
+            out.append('')
+        elif role == 'table':
+            out.append(tag)
+            out.append('')
+            out.append(b.get('text', ''))
+            out.append('')
+        elif role == 'equation':
+            eq = b.get('equation') or {}
+            out.append(tag + ' equation (%s)' % (eq.get('number') or 'unnumbered'))
+            out.append('')
+            out.append('```')
+            out.append(b.get('text', ''))
+            out.append('```')
+            out.append('')
+        else:
+            out.append(tag + ' ' + b.get('text', ''))
+            out.append('')
+    if parsed.get('uncertainties'):
+        out.append('---')
+        out.append('')
+        out.append('## Uncertainties')
+        out.append('')
+        for u in parsed['uncertainties']:
+            out.append('- [%s] %s' % (u.get('kind'), u.get('detail')))
+    return chr(10).join(out) + chr(10)
+
+def build_document(doc, cfg):
+    '''Full structure pass: layout, tables, front matter, sections, captions, equations, references.'''
+    layout = rpp_layout.layout_document(doc, cfg)
+    body_size = float(layout.get('body_size') or 10.0)
+    uncertainties = []
+    for w in doc.get('warnings') or []:
+        uncertainties.append({'kind': 'backend_warning', 'detail': str(w), 'page': None})
+    tables = extract_text_tables(layout, cfg)
+    btables, removed_chars = merge_backend_tables(layout, cfg)
+    tables.extend(btables)
+    blocks = sorted(layout['blocks'], key=lambda b: (float(b.get('order', 0)), b['id']))
+    page1 = [b for b in blocks if b['page'] == 1 and b['role'] == 'unassigned']
+    title_b = None
+    title_basis = None
+    if page1:
+        first = page1[0]
+        sz = first.get('size')
+        others = [b.get('size') for b in page1[1:] if b.get('size')]
+        if sz and sz >= cfg['title_ratio'] * body_size:
+            title_b = first
+            title_basis = 'font size %.2fx body' % (sz / body_size)
+        elif sz and sz >= 1.15 * body_size and others and sz >= max(others) and len(first.get('text', '')) <= 260:
+            title_b = first
+            title_basis = 'largest page-1 font'
+        elif not sz:
+            title_b = first
+            title_basis = 'first page-1 block (no font sizes available)'
+            uncertainties.append({'kind': 'title_basis', 'page': 1,
+                                  'detail': 'font sizes unavailable; assumed first page-1 block is the title'})
+    title_ids = {title_b['id']} if title_b else set()
+    if title_b is not None:
+        title_b['role'] = 'title'
+    sections = []
+    sec_by_id = {}
+    stack = []
+    cur_sec = None
+    front = {'authors': [], 'affiliations': [], 'abstract': [], 'keywords': []}
+    caption_blocks = []
+    equation_blocks = []
+    ref_blocks = []
+    abstract_mode = False
+    keyword_mode = False
+    front_open = True
+    in_refs = False
+    for b in blocks:
+        if b['id'] in title_ids:
+            continue
+        if b.get('role') == 'table':
+            if cur_sec is not None:
+                b['section_id'] = cur_sec['id']
+                cur_sec['blocks'].append(b['id'])
+            continue
+        if b.get('role') == 'footnote':
+            continue
+        t = rpp_io.norm_ws(b.get('text') or '')
+        if not t:
+            b['role'] = 'empty'
+            continue
+        mk = KEYWORDS_RE.match(t)
+        if mk and (front_open or abstract_mode or keyword_mode):
+            b['role'] = 'keywords'
+            front['keywords'].append(b['id'])
+            abstract_mode = False
+            keyword_mode = True
+            continue
+        hd = None
+        if keyword_mode:
+            if b.get('size') and b['size'] >= cfg['heading_ratio'] * body_size and len(t) < 80:
+                keyword_mode = False
+            elif caption_info(t) or equation_info(t):
+                keyword_mode = False
+            else:
+                b['role'] = 'keywords'
+                front['keywords'].append(b['id'])
+                continue
+        hd = match_heading(b, body_size, cfg)
+        if in_refs and hd is not None and hd.get('kind') == 'section':
+            if not (b.get('size') and b['size'] >= cfg['heading_ratio'] * body_size):
+                hd = None
+        if abstract_mode:
+            if hd is not None:
+                abstract_mode = False
+            else:
+                b['role'] = 'abstract'
+                front['abstract'].append(b['id'])
+                continue
+        if hd is not None:
+            kind = hd['kind']
+            front_open = False
+            abstract_mode = False
+            keyword_mode = False
+            if kind == 'abstract':
+                ma = ABSTRACT_RE.match(t)
+                inline = ma.group(1).strip() if ma else ''
+                if inline and len(inline) >= 25:
+                    b['role'] = 'abstract'
+                    front['abstract'].append(b['id'])
+                else:
+                    b['role'] = 'heading'
+                    b['heading'] = hd
+                abstract_mode = True
+                continue
+            if kind == 'keywords':
+                b['role'] = 'heading'
+                b['heading'] = hd
+                keyword_mode = True
+                continue
+            b['role'] = 'heading'
+            b['heading'] = hd
+            sec = {'id': 'sec-%02d' % (len(sections) + 1), 'number': hd.get('number'), 'title': hd.get('title'),
+                   'kind': kind, 'level': int(hd['level']), 'basis': hd.get('basis'), 'parent': None,
+                   'heading_block': b['id'], 'page': b['page'], 'bbox': b.get('bbox'),
+                   'blocks': [], 'children': [], 'text': ''}
+            while stack and stack[-1][0] >= sec['level']:
+                stack.pop()
+            if stack:
+                sec['parent'] = stack[-1][1]
+                sec_by_id[stack[-1][1]]['children'].append(sec['id'])
+            stack.append((sec['level'], sec['id']))
+            sections.append(sec)
+            sec_by_id[sec['id']] = sec
+            cur_sec = sec
+            b['section_id'] = sec['id']
+            in_refs = kind == 'references'
+            continue
+        if front_open and cur_sec is None:
+            if not front['abstract']:
+                ma = ABSTRACT_RE.match(t)
+                if ma and len(t) > 40:
+                    b['role'] = 'abstract'
+                    front['abstract'].append(b['id'])
+                    abstract_mode = True
+                    continue
+                if AFFIL_RE.search(t) and len(t) <= 280:
+                    b['role'] = 'affiliation'
+                    front['affiliations'].append(b['id'])
+                else:
+                    b['role'] = 'authors'
+                    front['authors'].append(b['id'])
+                continue
+        if in_refs:
+            b['role'] = 'reference'
+            ref_blocks.append(b)
+            b['section_id'] = cur_sec['id'] if cur_sec else None
+            if cur_sec is not None:
+                cur_sec['blocks'].append(b['id'])
+            continue
+        ci = caption_info(t)
+        if ci:
+            b['role'] = 'caption'
+            b['caption'] = ci
+            caption_blocks.append(b)
+            b['section_id'] = cur_sec['id'] if cur_sec else None
+            if cur_sec is not None:
+                cur_sec['blocks'].append(b['id'])
+            continue
+        eq = equation_info(t)
+        if eq:
+            b['role'] = 'equation'
+            b['equation'] = eq
+            equation_blocks.append(b)
+            b['section_id'] = cur_sec['id'] if cur_sec else None
+            if cur_sec is not None:
+                cur_sec['blocks'].append(b['id'])
+            continue
+        b['role'] = 'body'
+        b['section_id'] = cur_sec['id'] if cur_sec else None
+        if cur_sec is not None:
+            cur_sec['blocks'].append(b['id'])
+    block_by_id = {b['id']: b for b in blocks}
+    images_meta = []
+    for ps in layout['page_stats']:
+        for im in ps.get('images_backend') or []:
+            images_meta.append({'page': ps['page'], 'bbox': im.get('bbox'), 'index': im.get('index')})
+    caps_by_kind = {'table': [], 'figure': []}
+    for cap in caption_blocks:
+        caps_by_kind.setdefault(cap['caption']['kind'], []).append(cap)
+        cap['target'] = None
+    tables_sorted = sorted(tables, key=lambda x: (x['page'], (x.get('bbox') or [0, 0, 0, 0])[1], x['id']))
+    tables_out = []
+    for tb in tables_sorted:
+        tb.pop('lines', None)
+        tb.pop('_order', None)
+        tb['block_id'] = tb['id'].replace('tbl', 'tab', 1) if tb['id'].startswith('tbl') else tb['id']
+        tmid = rpp_io.median([(tb['bbox'][1] + tb['bbox'][3]) / 2.0]) if tb.get('bbox') else None
+        best = None
+        for cap in caps_by_kind['table']:
+            if cap.get('target') or cap['page'] != tb['page']:
+                continue
+            cbx = cap.get('bbox')
+            if tmid is None or not cbx:
+                continue
+            dist = abs((cbx[1] + cbx[3]) / 2.0 - tmid)
+            if dist <= 240 and (best is None or dist < best[0]):
+                best = (dist, cap)
+        cb = best[1]['id'] if best else None
+        basis = 'nearest caption on same page' if best else None
+        tb['caption_block'] = cb
+        tb['caption_basis'] = basis
+        tb['caption'] = block_by_id[cb]['text'] if cb in block_by_id else None
+        if cb is not None:
+            block_by_id[cb]['target'] = {'kind': 'table', 'id': tb['id'], 'basis': basis}
+        tables_out.append(tb)
+    figures = []
+    used_imgs = set()
+    for cap in caps_by_kind.get('figure', []):
+        ci = cap['caption']
+        cbx = cap.get('bbox') or [0, 0, 0, 0]
+        cands = []
+        for idx, im in enumerate(images_meta):
+            if im['page'] != cap['page'] or idx in used_imgs or not im.get('bbox'):
+                continue
+            ib = im['bbox']
+            dist = abs((ib[1] + ib[3]) / 2.0 - (cbx[1] + cbx[3]) / 2.0) + 0.25 * abs(ib[0] - cbx[0])
+            cands.append((dist, idx))
+        cands.sort()
+        img = None
+        basis = 'unmatched'
+        if cands and cands[0][0] <= 560:
+            img = images_meta[cands[0][1]]
+            used_imgs.add(cands[0][1])
+            basis = 'nearest image on same page'
+        elif len(cands) == 1 and len(caps_by_kind.get('figure', [])) == 1:
+            img = images_meta[cands[0][1]]
+            used_imgs.add(cands[0][1])
+            basis = 'only image on page'
+        fid = 'fig-%02d' % (len(figures) + 1)
+        figures.append({'id': fid, 'label': ci.get('label'), 'caption': cap['text'], 'caption_block': cap['id'],
+                        'page': cap['page'], 'bbox': img.get('bbox') if img else None,
+                        'image_index': img.get('index') if img else None,
+                        'source': 'caption+image' if img else 'caption_only', 'basis': basis})
+        cap['target'] = {'kind': 'figure', 'id': fid, 'basis': basis}
+    for sec in sections:
+        texts = []
+        for bid in sec['blocks']:
+            bb = block_by_id.get(bid)
+            if bb and bb.get('text'):
+                texts.append(bb['text'])
+        sec['text'] = chr(10).join(texts)
+    ref_entries = parse_references(ref_blocks)
+    for r in ref_entries:
+        if r.get('block_id') in block_by_id:
+            r['section_id'] = block_by_id[r['block_id']].get('section_id')
+    authors = []
+    if front['authors']:
+        authors = _split_terms(', '.join(block_by_id[i]['text'] for i in front['authors']), 'list')
+    affiliations = []
+    if front['affiliations']:
+        affiliations = _split_terms('; '.join(block_by_id[i]['text'] for i in front['affiliations']), 'semicolon')
+    kw = []
+    for i in front['keywords']:
+        t = block_by_id[i]['text']
+        mk = KEYWORDS_RE.match(t)
+        if mk:
+            t = mk.group(1)
+        parts = _split_terms(t, 'semicolon')
+        if len(parts) == 1 and ',' in parts[0]:
+            parts = _split_terms(parts[0], 'list')
+        for part in parts:
+            part = part.strip(' .')
+            if part and len(part) <= 80 and part not in kw:
+                kw.append(part)
+    docmeta = {'title': rpp_io.norm_ws(title_b['text']) if title_b else None,
+               'title_block': title_b['id'] if title_b else None, 'title_basis': title_basis,
+               'authors': authors[:60], 'affiliations': affiliations[:30],
+               'abstract': rpp_io.norm_ws(' '.join(block_by_id[i]['text'] for i in front['abstract'])) or None,
+               'keywords': kw[:40], 'page_count': len(layout['page_stats']), 'body_font_size': rpp_io.r4(body_size),
+               'author_blocks': list(front['authors']), 'affiliation_blocks': list(front['affiliations']),
+               'abstract_blocks': list(front['abstract']), 'keyword_blocks': list(front['keywords'])}
+    total_extracted = int((doc.get('stats') or {}).get('text_chars', 0))
+    garbled_blocks = []
+    for ps in layout['page_stats']:
+        fl = ps.get('flags') or []
+        if ps.get('no_text_layer'):
+            ocr = ps.get('ocr') or {}
+            if ocr.get('attempted'):
+                uncertainties.append({'kind': 'no_text_layer', 'page': ps['page'], 'detail': 'page %d has no embedded text layer; OCR was attempted (engine: %s)' % (ps['page'], ocr.get('engine') or 'unknown')})
+            else:
+                uncertainties.append({'kind': 'no_text_layer', 'page': ps['page'], 'detail': 'page %d has no embedded text layer and OCR was not available; its content was not extracted' % ps['page']})
+        if 'ocr_text' in fl:
+            uncertainties.append({'kind': 'ocr_text', 'page': ps['page'], 'detail': 'page %d text comes from OCR and may contain recognition errors' % ps['page']})
+    for b in blocks:
+        if 'garbled' in (b.get('flags') or []):
+            garbled_blocks.append(b['id'])
+    if int((doc.get('stats') or {}).get('garbled_chars', 0)) > 0:
+        uncertainties.append({'kind': 'garbled_font', 'page': None, 'detail': '%d characters failed font/CMap decoding and were replaced by U+FFFD; blocks: %s' % (int(doc['stats']['garbled_chars']), ', '.join(garbled_blocks[:12]))})
+    if title_b is None and total_extracted > 0:
+        uncertainties.append({'kind': 'title_missing', 'page': 1, 'detail': 'no page-1 block met the title threshold; see block roles and font sizes'})
+    if total_extracted == 0:
+        status = 'failed'
+    elif uncertainties:
+        status = 'partial'
+    else:
+        status = 'success'
+    blocks = sorted(blocks, key=lambda b: (float(b.get('order', 0)), b['id']))
+    out_blocks = []
+    for idx, b in enumerate(blocks, 1):
+        ob = {'id': b['id'], 'page': b['page'], 'order': idx, 'role': b.get('role') or 'body', 'bbox': b.get('bbox'),
+              'text': b.get('text', ''), 'size': b.get('size'), 'bold': bool(b.get('bold')), 'flags': list(b.get('flags') or [])}
+        if b.get('section_id') is not None:
+            ob['section_id'] = b['section_id']
+        if ob['role'] == 'heading':
+            ob['heading'] = b.get('heading')
+        elif ob['role'] == 'caption':
+            ob['caption'] = b.get('caption')
+            ob['target'] = b.get('target')
+        elif ob['role'] == 'equation':
+            ob['equation'] = b.get('equation')
+        elif ob['role'] == 'table':
+            ob['table_id'] = b.get('table_id')
+        out_blocks.append(ob)
+    caps_out = []
+    for cap in sorted(caption_blocks, key=lambda c: (float(c.get('order', 0)), c['id'])):
+        ci = cap['caption']
+        caps_out.append({'id': 'cap-%02d' % (len(caps_out) + 1), 'block_id': cap['id'], 'page': cap['page'],
+                         'bbox': cap.get('bbox'), 'kind': ci.get('kind'), 'label': ci.get('label'),
+                         'text': cap['text'], 'target': cap.get('target')})
+    eqs_out = []
+    for b in sorted(equation_blocks, key=lambda c: (float(c.get('order', 0)), c['id'])):
+        eq = b['equation']
+        eqs_out.append({'id': 'eq-%02d' % (len(eqs_out) + 1), 'block_id': b['id'], 'page': b['page'], 'bbox': b.get('bbox'),
+                        'number': eq.get('number'), 'text': eq.get('text'), 'raw': b['text'],
+                        'symbols': eq.get('symbols', []), 'section_id': b.get('section_id')})
+    chunks = []
+    cur_page = None
+    for b in out_blocks:
+        if b['page'] != cur_page:
+            cur_page = b['page']
+            chunks.append('[[page %d]]' % cur_page)
+        if b.get('text'):
+            chunks.append(b['text'])
+    full_text = chr(10).join(chunks)
+    diagnostics = {'backend': doc.get('backend'), 'backend_attempts': doc.get('backend_attempts', []),
+                   'pdf_version': doc.get('pdf_version'), 'pages': len(layout['page_stats']),
+                   'blocks': len(out_blocks), 'text_lines': sum(ps['lines_total'] for ps in layout['page_stats']),
+                   'sections': len(sections), 'tables': len(tables_out), 'figures': len(figures),
+                   'captions': len(caps_out), 'equations': len(eqs_out), 'references': len(ref_entries),
+                   'headers_footers': len(layout['headers_footers']), 'footnotes': len(layout['footnotes']),
+                   'extracted_chars': total_extracted,
+                   'block_chars': sum(len(b['text']) for b in out_blocks),
+                   'excluded_table_chars': removed_chars,
+                   'garbled_chars': int((doc.get('stats') or {}).get('garbled_chars', 0)),
+                   'body_font_size': rpp_io.r4(body_size),
+                   'page_sizes': [[rpp_io.r4(ps['width']), rpp_io.r4(ps['height'])] for ps in layout['page_stats']]}
+    return {'schema': rpp_io.SCHEMA_PARSE, 'tool': rpp_io.TOOL, 'file': doc.get('file'),
+            'sha256': doc.get('sha256'), 'bytes': doc.get('bytes'), 'status': status,
+            'metadata': docmeta, 'sections': sections, 'tables': tables_out, 'figures': figures,
+            'equations': eqs_out, 'captions': caps_out, 'references': ref_entries, 'blocks': out_blocks,
+            'full_text': full_text, 'headers_footers': layout['headers_footers'], 'footnotes': layout['footnotes'],
+            'uncertainties': uncertainties, 'diagnostics': diagnostics,
+            'reading_order_basis': layout.get('order_basis', []), 'warnings': list(doc.get('warnings') or [])}

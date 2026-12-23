@@ -1,0 +1,4 @@
+interface:
+  display_name: "Reading PDF Parse"
+  short_description: "Parse research PDFs offline into structured, evidence-located reading results"
+  default_prompt: "Use $reading-pdf-parse to inspect /input/case.json, parse the supplied PDF offline into structured sections, tables, figures, captions, equations, references and metadata with page/bbox evidence, and write /app/output/result.json preserving all output_contract fields and case_id, with honest status, uncertainty and change records."

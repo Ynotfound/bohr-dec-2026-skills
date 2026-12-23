@@ -1,0 +1,57 @@
+{
+  "case_id": "SYN-RS-001",
+  "title": "Synthetic demo case (fabricated, not an official case)",
+  "question": "在成人2型糖尿病患者中，间歇性禁食相比持续热量限制能否更有效降低HbA1c？2018-2024年的随机对照试验和meta分析证据如何，其机制、安全性边界与研究空白是什么？",
+  "time_range": [2018, 2024],
+  "inclusion_criteria": [
+    {"id": "INC1", "field": "study_design", "op": "in", "value": ["RCT", "meta-analysis"]},
+    {"id": "INC2", "field": "year", "op": "year_in_range", "value": [2018, 2024]}
+  ],
+  "exclusion_criteria": [
+    {"id": "EXC1", "field": "study_design", "op": "eq", "value": "cohort", "reason": "observational design excluded"}
+  ],
+  "output_contract": {
+    "executive_summary": "string: bounded summary separating facts from inference",
+    "key_findings": "array: each item has claim, evidence_ids, status",
+    "required_sections": ["question_decomposition", "search_plan", "tool_log", "evidence_matrix", "conflict_analysis", "synthesis", "research_gaps", "uncertainty"],
+    "limitations_note": "string: scope limits and unresolved items"
+  },
+  "sources": [
+    {
+      "id": "S1", "year": 2020, "study_design": "RCT", "population": "adults with type 2 diabetes",
+      "title": "Time-restricted eating versus continuous energy restriction on HbA1c: synthetic trial A",
+      "authors": ["A. Rivera", "K. Tan"],
+      "text": "In adults with type 2 diabetes, 12 weeks of time-restricted eating produced a greater reduction in HbA1c than continuous energy restriction (mean difference -0.42%, 95% CI -0.71 to -0.13; n = 120). The improvement was attributed to improved insulin sensitivity and reduced hepatic glucose output. Mild hypoglycemia occurred in 4 participants and no serious adverse events were reported."
+    },
+    {
+      "id": "S2", "year": 2022, "study_design": "RCT", "population": "older adults with type 2 diabetes",
+      "title": "Intermittent fasting in older adults with type 2 diabetes: synthetic trial B",
+      "authors": ["M. Okafor"],
+      "text": "Among older adults with type 2 diabetes, intermittent fasting showed no significant difference in HbA1c compared with daily calorie restriction (mean difference 0.05%, 95% CI -0.21 to 0.31; n = 86). Adherence declined over 6 months and may limit real-world effectiveness."
+    },
+    {
+      "id": "S3", "year": 2023, "study_design": "meta-analysis", "population": "adults with type 2 diabetes",
+      "title": "Meta-analysis of intermittent fasting and HbA1c: synthetic review C",
+      "authors": ["L. Chen", "R. Patel"],
+      "text": "A meta-analysis of 14 randomized trials found that intermittent fasting reduced HbA1c modestly compared with continuous restriction (weighted mean difference -0.20%, 95% CI -0.36 to -0.04; I2 = 41%). Effects were larger in trials shorter than 12 weeks. Long-term safety and outcomes beyond 12 months remain unknown."
+    },
+    {
+      "id": "S4", "year": 2019, "study_design": "cohort", "population": "general adult population",
+      "title": "Observational cohort on meal timing: synthetic cohort D",
+      "authors": ["P. Gomez"],
+      "text": "Observational cohort data suggested intermittent fasting was associated with lower HbA1c (OR 1.65, 95% CI 1.10 to 2.48; n = 2400)."
+    },
+    {
+      "id": "S5", "year": 2024, "study_design": "RCT", "population": "adults with type 2 diabetes",
+      "title": "24-week non-inferiority trial of intermittent fasting: synthetic trial E",
+      "authors": ["S. Haddad", "Y. Mori"],
+      "text": "In a 24-week randomized trial (n = 150), intermittent fasting was non-inferior to standard care for HbA1c and reported more transient dizziness (12% vs 4%). Circadian alignment may mediate the benefit via insulin sensitivity."
+    },
+    {
+      "id": "S6", "year": 2021, "study_design": "RCT", "population": "adults with type 2 diabetes",
+      "title": "Long-term intermittent fasting trial: synthetic trial F (text unavailable)",
+      "status": "error", "error": "pdf_text_layer_missing",
+      "text": ""
+    }
+  ]
+}

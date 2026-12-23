@@ -1,0 +1,6 @@
+{
+  "case_id": "SYN-RS-EMPTY",
+  "question": "Does compound Z reduce inflammation markers in adults?",
+  "output_contract": {"summary": "string", "evidence": "array"},
+  "sources": []
+}

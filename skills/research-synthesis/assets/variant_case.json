@@ -1,0 +1,9 @@
+{
+  "id": "SYN-RS-VARIANT",
+  "research_question": "Compared with placebo, does drug Q improve remission in adults with condition W?",
+  "documents": [
+    {"doc_id": "D1", "pub_year": 2021, "design": "RCT", "abstract": "Drug Q improved remission compared with placebo (risk ratio 1.8, 95% CI 1.2 to 2.7; n = 200)."},
+    {"doc_id": "D2", "pub_year": 2023, "design": "RCT", "abstract": "Drug Q showed no significant difference in remission versus placebo (risk ratio 1.05, 95% CI 0.8 to 1.4; n = 90)."}
+  ],
+  "output_contract": {"summary": "string", "required_fields": ["summary", "conflicts"]}
+}

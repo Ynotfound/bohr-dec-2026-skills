@@ -1,0 +1,4 @@
+interface:
+  display_name: "Research Synthesis"
+  short_description: "Decompose research questions, plan searches and synthesize source-anchored evidence"
+  default_prompt: "Use $research-synthesis to decompose the research question, plan searches, extract quote-verified evidence, present conflicts honestly and write result.json with all output_contract fields."

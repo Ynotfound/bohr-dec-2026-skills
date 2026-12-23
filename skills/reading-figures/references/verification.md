@@ -80,7 +80,7 @@
 
 ## 3. 自测与确定性
 
-回归测试位于仓库 `tests/test_reading_figures_skill.py`，43 项 unittest 全部通过（实测 6.0 秒左右）。在原有 20 项（数字解析与异常、单位换算含仿射温度与维度冲突、有效数字舍入、线性/对数标定与自动判别、两锚点歧义、声明冲突、异常刻度留一法、误差棒、比例尺与测量、峰值与抛物线细化、趋势分类、RDP、样例报告与规范、乱序与外推、读数表校验错误、合成 PNG 扫描与朴素对照、坏 PNG/JSON 诊断、审计清洁与变异、CLI 退出码、demo 确定性与打包）之外，新增 23 项覆盖：全角数字与中文单位、声明 `log2`/`ln` 及其冲突、`err_kind` 别名/缺帽/印刷误差交叉核对、柱类别不匹配、散点相关与退化数据、箱线分位/离群点/顺序矛盾、热图色条与印刷格核对/缺格/重复格、题注覆盖与质量标记、标注定位与目标、双轴缺 `y2_axis`、审计新重算种类 `correlation`/`fit`/`box`/`heatmap_cell`/`heatmap_stat`、`extrapolated_claim`、结构字段与 `verification` 一致性、`locator_panel_mismatch`、CLI 未知选项与非有限 `--px-sigma`、路径含空格与中文、`demo2` 两次运行逐字节一致、打包与文档检查。运行：
+回归测试位于仓库 `tests/test_reading_figures_skill.py`，57 项 unittest 全部通过（新增位图数字化与表格用例后本机约 35–50 秒）。在原有 20 项（数字解析与异常、单位换算含仿射温度与维度冲突、有效数字舍入、线性/对数标定与自动判别、两锚点歧义、声明冲突、异常刻度留一法、误差棒、比例尺与测量、峰值与抛物线细化、趋势分类、RDP、样例报告与规范、乱序与外推、读数表校验错误、合成 PNG 扫描与朴素对照、坏 PNG/JSON 诊断、审计清洁与变异、CLI 退出码、demo 确定性与打包）之外，新增 23 项覆盖：全角数字与中文单位、声明 `log2`/`ln` 及其冲突、`err_kind` 别名/缺帽/印刷误差交叉核对、柱类别不匹配、散点相关与退化数据、箱线分位/离群点/顺序矛盾、热图色条与印刷格核对/缺格/重复格、题注覆盖与质量标记、标注定位与目标、双轴缺 `y2_axis`、审计新重算种类 `correlation`/`fit`/`box`/`heatmap_cell`/`heatmap_stat`、`extrapolated_claim`、结构字段与 `verification` 一致性、`locator_panel_mismatch`、CLI 未知选项与非有限 `--px-sigma`、路径含空格与中文、`demo2` 两次运行逐字节一致、打包与文档检查。运行：
 
 ```sh
 python -B -X utf8 -m unittest discover -s tests -p test_reading_figures_skill.py -v
@@ -98,3 +98,35 @@ python -B -X utf8 -m unittest discover -s tests -p test_reading_figures_skill.py
 - `printed_pixel_mismatch`：热图某格印刷值与色条换算值差超过 `max(2.5σ, 0.5%, 1e-9)`；核对 `bar_px`、色条刻度与 `printed`，答案仍按印刷值 `direct` 报告并在不确定度/说明中写明差异，不要静默选一个。
 - `extrapolated_claim`：答案超出刻度锚点范围；确认是否读数错误，若确为外推须在 `uncertainty.note` 与 `locator` 说明。
 - 所有示例与测试数字只反映自造材料，不代表官方评分，也不构成对平台基础 Agent 的收益估计。
+
+## 5. 真实位图与表格材料的复核流程（demo3）
+
+### 5.1 操作顺序
+
+1. `probe <image>` 看 `width/height`、`background`、`light_background`、面板 `id/frame/rect`、主色与 flags；深底或 `frame_not_found` 的图像改用 `frames`、`crop`、`ascii` 确认几何。
+2. `ticks <image> --side ... --panel N` 读主/次刻度像素；标签（数字或分类名）必须自己从图上读出，再用 `digitize ... --xticks ... --yticks ...` 对齐；检测刻度数与标签数不一致时用 `--xtick-px/--ytick-px` 显式给出像素。
+3. `digitize` 逐面板写读数表（`--sheet reading.json --panel-id ID --replace 1` 可覆盖），随后 `read reading.json --out report.json`；若报告出现 warning/error，按第 1 节表格处理（例如 `err_kind_unspecified` 用 `--err-kind SD` 重填、`colorbar_uncalibrated` 用 `--colorbar-rect` 或 `--cbtick-px` 重试）。
+4. 表格用 `tables <file>` 与 `tablecell <file> --row R --col C` 查看解析结果（`value/sigma/unit/interval/missing`），作为 `direct` 证据。
+5. 写 `result.json` 后运行 `audit result.json --case case.json --sheet reading.json --tables NAME=FILE --out audit.json`；`table_cell` 缺少 `--tables` 会报 `recompute_failed`。`ok=True` 后回填 `verification` 并再跑一次确认 0 error。
+6. 无法自动处理的图像（抗锯齿、旋转刻度、网格线、同色重叠曲线）用 `crop`/`ascii` 核对后改用显式像素或手写读数表；不做 OCR，不猜标签。
+
+### 5.2 自测样例 `demo3`（虚构）
+
+`figsynth.py` 生成：640×480 四面板图（面板 1 双色曲线：A 蓝 `slope 6.0, intercept 5.0`，B 红 `slope -5.0, intercept 32.0`，x 0–4 s，y 0–40 mV；面板 2 柱 `ctrl 12.0±2.0, drugA 24.0±3.0, drugB 18.0±1.5 mV`，基线 0，双误差帽；面板 3 散点 8 点，x 0.2–1.85 mM，y 3–18 uM；面板 4 2×3 热图 `[[2.5,7.5,5.0],[9.0,1.0,6.0]]` a.u.，右侧竖向渐变色条刻度 0/5/10）、240×140 深底比例尺图（80 px 白条 = 10 um，物体 `cell` 40 px）与 `table_demo.csv`（`ctrl/mean_sd = 12.0 ± 2.0 mV` 等）。实测：
+
+- 面板检测 4/4（含共享顶边 y=40 的面板 1/2 与 120×120 实心热图面板 4）；`ticks --panel 1 --side bottom` 主刻度 `[70, 120, 170, 220, 270]`；`digitize` 曲线 A/B 各 197 像素、柱顶 `152/104/128 px`、误差帽 `top 144/92/122`、`bottom 160/116/134`、散点 8 点、热图色条 `source=gradient` 3 刻度 6 格、比例尺候选 1 条 `px=80`。
+- `read` 后 `report.json`：`status=success`，5 面板，0 warning，0 error；面板 1 拟合斜率 A 5.99974、B −5.0；面板 2 SD 上误差 2.0/3.0/1.5 mV；面板 3 Pearson r 0.995475、斜率 8.86902；面板 4 R1C2 7.45833 a.u.；面板 5 `scale_bar.length=10.0 um`，`cell` 5.0 um。
+- `result.json` 的 8 条答案全部通过 `audit`：Q1 6.0 mV/s（重算 5.99974，容差 0.03）；Q2 12.0 mV；Q3 3.0 mV；Q4 0.995（单位 `1`）；Q5 7.46 a.u.；Q6 5000.0 nm（换算回 5.0 um，差 0）；Q7 12.0 mV（`table_cell`，direct，sigma 2.0）；Q8 8.869 uM/mM。审计 `ok=True`，8 答案、8 有证据、direct 1、inferred 7、8 条重算、0 issues；回填 `verification={checked:8, issues:0, recomputed:8, ok:true}` 后再审计仍为 0 issues。真值核对 32/32 通过。
+- 两次独立运行 `demo3`：`sheet.json`、`report.json`、`result.json`、`audit.json`、`case.json`、`truth.json` 与 `demo_figure.png` 逐字节一致。
+
+### 5.3 新增回归测试覆盖（43 → 57 项）
+
+RatioUnitTests（复合比值单位换算与错误）；ImageMaskAndPanelTests（`build_masks` 逐通道绝对差、共线边框/细笔画过滤/实心热图不误判边框）；SynthDigitizeTests（线/柱误差帽/散点/渐变热图/深底比例尺数字化与 `read_panel` 核对、`ascii_view`/`crop_png`/`append_sheet_panel` 追加与覆盖保护）；Demo3Tests（`demo3` 两次运行逐字节一致、32/32 真值核对、审计计数与 `verification`、5000 nm↔5.0 um 跨单位重算）；NewCommandTests（`probe/frames/ticks/crop/ascii/tables/tablecell` 输出与退出码、`digitize --sheet` 与重复 ID 报错、`--replace`、未知选项、`audit --tables` 通过及缺表报 `recompute_failed` 返回 3、命令注册表合并）。
+
+### 5.4 常见问题（新增）
+
+- `digitize` 报 `ticks ... labels` 数量不一致：检测到的刻度数与 `--xticks/--yticks` 标签数不符；用 `ticks` 查看实际刻度，或直接给 `--xtick-px/--ytick-px`。
+- 热图报 `colorbar_uncalibrated` 或格子缺失：渐变条未被识别时用 `--colorbar-rect l,t,r,b` 显式给色条矩形，或 `--cbtick-px`+`--cbticks` 给刻度；格子颜色与色条距离过大时核对 `--cell-miss-tol`。
+- 柱图误差帽错位或缺失：确认 `--err-kind` 与柱填充色/帽线对比度；单侧帽可见时 `--error-mode symmetric` 会镜像并在报告中记 `errorbar_symmetric_assumed`。
+- `table_cell` 报 `table_cell recompute needs the case tables`：`audit` 需加 `--tables NAME=FILE`，且 `recompute.table` 与 `NAME` 一致。
+- 所有数字只反映自造样例，不代表官方评分。

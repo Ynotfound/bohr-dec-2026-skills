@@ -23,10 +23,13 @@ if str(SCRIPTS) not in sys.path:
 
 import figaudit
 import figcal
+import figcmds
+import figextra
+import figimage
 import figio
 import figread
-import figextra
 import figscan
+import figsynth
 import figure_skill
 from figio import (
     FigError, canonical_unit, convert_delta, convert_unit, load_json,
@@ -1302,6 +1305,369 @@ class PackagingTests(unittest.TestCase):
             self.assertIn(heading, sub)
         self.assertIn("自造样例，不代表官方评分", sub)
 
+
+
+
+class RatioUnitTests(unittest.TestCase):
+    def test_compound_ratio_units(self):
+        self.assertEqual(canonical_unit('mV/s'), 'mV/s')
+        self.assertEqual(canonical_unit('uM/mM'), 'uM/mM')
+        self.assertEqual(figio.unit_dimension('mV/s'), ('ratio', 'voltage', 'time'))
+        v, f = convert_unit(12.0, 'um/mM', 'nm/M')
+        self.assertAlmostEqual(v, 1.2e7)
+        self.assertAlmostEqual(f, 1e6)
+        dv, dfac = convert_delta(1.0, 'mV/s', 'uV/s')
+        self.assertAlmostEqual(dfac, 1000.0)
+        self.assertAlmostEqual(dv, 1000.0)
+        self.assertEqual(canonical_unit('mg/mL'), 'mg/mL')
+        self.assertEqual(canonical_unit('mL/min'), 'mL/min')
+        self.assertEqual(canonical_unit('um / ms'), 'um/ms')
+
+    def test_compound_ratio_errors(self):
+        self.assertEqual(canonical_unit('a.u./s'), 'a.u./s')
+        with self.assertRaises(FigError):
+            convert_unit(1.0, 'a.u./s', 'a.u./ms')
+        with self.assertRaises(FigError):
+            convert_delta(1.0, 'a.u./s', 'a.u./ms')
+        with self.assertRaises(FigError):
+            convert_unit(1.0, 'mV/s', 'mV')
+        with self.assertRaises(FigError):
+            canonical_unit('foo/bar')
+        with self.assertRaises(FigError):
+            canonical_unit('mV//s')
+
+
+class ImageMaskAndPanelTests(unittest.TestCase):
+    def test_build_masks_abs_channel_diff(self):
+        img = {'width': 4, 'height': 1,
+               'rows': [bytes([255, 245, 255, 255, 255, 255, 255, 200, 100, 20, 200, 255])],
+               'source': 'unit', 'format': 'rgb'}
+        masks = figimage.build_masks(img, bg=(255, 255, 255), ink_tol=6)
+        self.assertTrue(masks['ink'][0][0])
+        self.assertFalse(masks['strong'][0][0])
+        self.assertFalse(masks['ink'][0][1])
+        self.assertEqual(masks['bg_luma'], 255.0)
+        self.assertTrue(masks['ink'][0][2])
+        self.assertTrue(masks['strong'][0][2])
+        self.assertTrue(masks['ink'][0][3])
+        self.assertTrue(masks['strong'][0][3])
+        self.assertTrue(masks['light_bg'])
+        self.assertEqual(tuple(masks['bg']), (255, 255, 255))
+
+    def test_thin_stroke_collinear_spines_and_heatmap_frame(self):
+        img, truth = figsynth.build_multipanel()
+        masks = figimage.build_masks(img)
+        layout = figimage.find_panels(img, masks=masks)
+        self.assertEqual(len(layout['panels']), 4)
+        self.assertEqual([p['id'] for p in layout['panels']], ['1', '2', '3', '4'])
+        by_id = {p['id']: p for p in layout['panels']}
+        for pid in ('1', '2'):
+            self.assertTrue(by_id[pid]['has_top'])
+            self.assertTrue(by_id[pid]['has_right'])
+            self.assertEqual(by_id[pid]['top'], 40.0)
+            self.assertEqual(by_id[pid]['frame'], 'box')
+        self.assertEqual(by_id['4']['left'], 360.0)
+        self.assertEqual(by_id['4']['bottom'], 390.0)
+        self.assertEqual([f['code'] for f in layout['flags']], [])
+        # a solid 40x59 heatmap cell is too thick to be a vertical spine
+        self.assertTrue(figimage._is_thin_stroke(img, 60, 100, 'v', (0, 0, 0)))
+        self.assertFalse(figimage._is_thin_stroke(img, 380, 300, 'v', figsynth.heat_rgb(2.5)))
+
+
+class SynthDigitizeTests(unittest.TestCase):
+    def test_line_panel_digitize_and_read(self):
+        img, truth = figsynth.build_multipanel()
+        masks = figimage.build_masks(img)
+        opts = {'kind': 'line', 'panel': '1', 'xticks': '0,1,2,3,4', 'yticks': '0,10,20,30,40',
+                'xunit': 's', 'yunit': 'mV',
+                'series': json.dumps([{'name': 'A', 'color': '#1428c8', 'legend': 'blue'},
+                                      {'name': 'B', 'color': '#c82828', 'legend': 'red'}])}
+        res = figimage.digitize_panel(img, opts=opts, masks=masks, panel_id='1')
+        panel = res['panel']
+        self.assertEqual([s['name'] for s in panel['series']], ['A', 'B'])
+        self.assertGreaterEqual(len(panel['series'][0]['pixels']), 150)
+        self.assertEqual(panel['x_axis']['ticks'][0], [70.0, 0.0])
+        self.assertEqual(panel['y_axis']['ticks'][-1], [200.0, 0.0])
+        rep = figread.read_panel(panel)
+        self.assertEqual(rep['status'], 'success')
+        self.assertEqual([f for f in rep['flags'] if f['severity'] in ('error', 'warning')], [])
+        a = rep['series'][0]
+        self.assertAlmostEqual(a['summary']['linear_fit']['slope'], 6.0, delta=0.18)
+        self.assertAlmostEqual(a['summary']['linear_fit']['intercept'], 5.0, delta=0.25)
+        b = rep['series'][1]
+        self.assertAlmostEqual(b['summary']['linear_fit']['slope'], -5.0, delta=0.15)
+
+    def test_bar_panel_dark_fill_error_caps(self):
+        img, truth = figsynth.build_multipanel()
+        masks = figimage.build_masks(img)
+        opts = {'kind': 'bar', 'panel': '2', 'xticks': 'ctrl,drugA,drugB',
+                'yticks': '0,10,20,30,40', 'yunit': 'mV', 'err_kind': 'SD'}
+        res = figimage.digitize_panel(img, opts=opts, masks=masks, panel_id='2')
+        panel = res['panel']
+        self.assertEqual([b['name'] for b in panel['bars']], ['ctrl', 'drugA', 'drugB'])
+        self.assertEqual([b['top_px'] for b in panel['bars']], [152.0, 104.0, 128.0])
+        self.assertEqual([b['error_px']['top'] for b in panel['bars']], [144.0, 92.0, 122.0])
+        self.assertEqual([b['error_px']['bottom'] for b in panel['bars']], [160.0, 116.0, 134.0])
+        rep = figread.read_panel(panel)
+        for got, want in zip([b['value'] for b in rep['bars']], [12.0, 24.0, 18.0]):
+            self.assertAlmostEqual(got, want, delta=0.15)
+        for got, want in zip([b['error_bar']['upper'] for b in rep['bars']], [2.0, 3.0, 1.5]):
+            self.assertAlmostEqual(got, want, delta=0.15)
+        self.assertEqual({b['error_bar']['kind'] for b in rep['bars']}, {'sd'})
+
+    def test_scatter_and_heatmap_gradient_colorbar(self):
+        img, truth = figsynth.build_multipanel()
+        masks = figimage.build_masks(img)
+        opts = {'kind': 'scatter', 'panel': '3', 'xticks': '0,0.5,1,1.5,2', 'yticks': '0,5,10,15,20',
+                'xunit': 'mM', 'yunit': 'uM',
+                'series': json.dumps([{'name': 'pts', 'color': '#14963c'}])}
+        res = figimage.digitize_panel(img, opts=opts, masks=masks, panel_id='3')
+        rep = figread.read_panel(res['panel'])
+        s = rep['series'][0]
+        self.assertEqual(s['n_points'], 8)
+        self.assertAlmostEqual(s['summary']['correlation']['pearson_r'],
+                               truth['panels']['3']['pearson_r'], delta=0.005)
+        self.assertAlmostEqual(s['summary']['linear_fit']['slope'],
+                               truth['panels']['3']['slope'], delta=0.25)
+        hopts = {'kind': 'heatmap', 'panel': '4', 'nrows': '2', 'ncols': '3',
+                 'row_labels': 'R1,R2', 'col_labels': 'C1,C2,C3', 'cbticks': '0,5,10', 'cbunit': 'a.u.'}
+        hres = figimage.digitize_panel(img, opts=hopts, masks=masks, panel_id='4')
+        hm = hres['info']['heatmap']
+        self.assertEqual(hm['colorbar']['source'], 'gradient')
+        self.assertEqual(hm['colorbar']['ticks'], 3)
+        self.assertEqual(hm['colorbar']['rect'], [500.0, 270.0, 520.0, 390.0])
+        self.assertEqual(hm['cells'], 6)
+        self.assertEqual(hm['missing'], 0)
+        hrep = figread.read_panel(hres['panel'])
+        self.assertEqual(hrep['status'], 'success')
+        cells = {(c['row'], c['col']): c for c in hrep['heatmap']['cells']}
+        want = truth['panels']['4']['values']
+        self.assertAlmostEqual(cells[('R1', 'C2')]['value'], want[0][1], delta=0.1)
+        self.assertAlmostEqual(cells[('R2', 'C1')]['value'], want[1][0], delta=0.1)
+        self.assertEqual(cells[('R1', 'C2')]['unit'], 'a.u.')
+        self.assertEqual(hrep['heatmap']['unit'], 'a.u.')
+
+    def test_scalebar_digitize_dark_field(self):
+        img, truth = figsynth.build_scalebar()
+        masks = figimage.build_masks(img)
+        opts = {'kind': 'scalebar', 'panel': '1', 'full_image': '1', 'bar_label': '10 um',
+                'measure_px': '40', 'measure_items': 'cell',
+                'measure_locator': 'object cell pixel span in panel 5'}
+        res = figimage.digitize_panel(img, opts=opts, masks=masks, panel_id='5')
+        info = res['info']
+        self.assertEqual(info['bar']['px'], 80)
+        self.assertEqual(info['bar']['candidates'], 1)
+        self.assertEqual(res['panel']['scale_bar'], {'px': 80, 'label': '10 um'})
+        self.assertEqual(res['panel']['measurements'][0]['label'], 'cell')
+        rep = figread.read_panel(res['panel'])
+        self.assertEqual(rep['status'], 'success')
+        self.assertEqual(rep['scale_bar']['length'], 10.0)
+        self.assertEqual(rep['scale_bar']['unit'], 'um')
+        m = rep['measurements'][0]
+        self.assertEqual(m['item'], 'cell')
+        self.assertEqual(m['unit'], 'um')
+        self.assertAlmostEqual(m['value'], truth['measurement']['value'], delta=0.05)
+        self.assertEqual(rep['flags'], [])
+
+    def test_ascii_crop_and_sheet_append(self):
+        img, truth = figsynth.build_scalebar()
+        text = figimage.ascii_view(img, cols=40)
+        lines = text.splitlines()
+        self.assertGreaterEqual(len(lines), 5)
+        self.assertEqual(len(lines[0]), 40)
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / 'crop.png'
+            res = figimage.crop_png(img, figimage.parse_rect('30,85,130,110'), str(out), scale=3)
+            self.assertEqual(res['width'], 303)
+            self.assertEqual(res['height'], 78)
+            self.assertEqual(out.read_bytes()[:8], b'\x89PNG\r\n\x1a\n')
+            sheet = str(Path(td) / 'sheet.json')
+            panel = {'id': '1', 'kind': 'scalebar', 'scale_bar': {'px': 80, 'label': '10 um'},
+                     'caption_locator': 'fictional caption'}
+            r1 = figimage.append_sheet_panel(sheet, panel)
+            self.assertEqual(r1['panels'], ['1'])
+            with self.assertRaises(FigError):
+                figimage.append_sheet_panel(sheet, panel)
+            panel2 = dict(panel)
+            panel2['caption_locator'] = 'updated caption'
+            r2 = figimage.append_sheet_panel(sheet, panel2, replace=True)
+            self.assertEqual(r2['panels'], ['1'])
+            saved = load_json(sheet)
+            self.assertEqual(saved['panels'][0]['caption_locator'], 'updated caption')
+
+
+
+class Demo3Tests(unittest.TestCase):
+    def test_demo3_passes_twice_identical(self):
+        with tempfile.TemporaryDirectory() as td:
+            a = Path(td) / 'run a'
+            b = Path(td) / 'run b'
+            r1 = run_cli('demo3', str(a))
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            self.assertIn('truth_checks 32/32 passed', r1.stdout)
+            self.assertIn('audit1 ok=True', r1.stdout)
+            self.assertIn('audit2 ok=True', r1.stdout)
+            self.assertIn('panels_detected=4', r1.stdout)
+            r2 = run_cli('demo3', str(b))
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            for name in ('sheet.json', 'report.json', 'result.json', 'audit.json', 'case.json', 'truth.json'):
+                self.assertEqual((a / name).read_text(encoding='utf-8'),
+                                 (b / name).read_text(encoding='utf-8'), name)
+            self.assertEqual((a / 'demo_figure.png').read_bytes(), (b / 'demo_figure.png').read_bytes())
+            sheet = load_json(a / 'sheet.json')
+            report = load_json(a / 'report.json')
+            result = load_json(a / 'result.json')
+            audit = load_json(a / 'audit.json')
+            case = load_json(a / 'case.json')
+            self.assertEqual(len(sheet['panels']), 5)
+            self.assertEqual(report['status'], 'success')
+            self.assertEqual(report['counts']['warnings'], 0)
+            self.assertEqual(report['counts']['errors'], 0)
+            self.assertTrue(audit['ok'])
+            self.assertEqual(audit['issues'], [])
+            self.assertEqual(audit['counts']['answers'], 8)
+            self.assertEqual(audit['counts']['recomputed'], 8)
+            self.assertEqual(audit['counts']['recompute_failed'], 0)
+            self.assertEqual(result['verification']['checked'], 8)
+            self.assertEqual(result['verification']['recomputed'], 8)
+            self.assertIs(result['verification']['ok'], True)
+            self.assertEqual(case['output_contract']['required_answers'],
+                             ['Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Q6', 'Q7', 'Q8'])
+            rows = {r['id']: r for r in audit['recomputed']}
+            self.assertEqual(sorted(rows), ['Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Q6', 'Q7', 'Q8'])
+            self.assertTrue(all(r['ok'] for r in rows.values()))
+            self.assertAlmostEqual(rows['Q6']['claimed_in_source_unit'], 5.0, places=6)
+            self.assertEqual(rows['Q6']['unit'], 'um')
+            ans = {x['id']: x for x in result['results']['answers']}
+            self.assertEqual(ans['Q1']['unit'], 'mV/s')
+            self.assertEqual(ans['Q6']['unit'], 'nm')
+            self.assertEqual(ans['Q7']['evidence_class'], 'direct')
+            self.assertEqual(ans['Q8']['unit'], 'uM/mM')
+            for qid, item in ans.items():
+                self.assertTrue(item['locator'], qid)
+                self.assertIn('recompute', item, qid)
+            self.assertEqual(report['panels'][4]['scale_bar']['px'], 80)
+            self.assertEqual(report['panels'][0]['axes']['y_axis']['unit'], 'mV')
+
+
+class NewCommandTests(unittest.TestCase):
+    def test_probe_frames_ticks_crop_ascii(self):
+        with tempfile.TemporaryDirectory() as td:
+            paths = figsynth.write_demo_figure(td)
+            fig, scale = paths['figure'], paths['scale_panel']
+            r = run_cli('probe', fig, '--out', str(Path(td) / 'probe.json'))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('panels=4', r.stdout)
+            self.assertIn('background=#ffffff', r.stdout)
+            self.assertIn('light_background=True', r.stdout)
+            pr = load_json(Path(td) / 'probe.json')
+            self.assertEqual([p['id'] for p in pr['panels']], ['1', '2', '3', '4'])
+            self.assertEqual(pr['panels'][0]['frame'], 'box')
+            self.assertIn('colors', pr)
+            r = run_cli('frames', scale, '--out', str(Path(td) / 'frames.json'))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('panels=1', r.stdout)
+            self.assertEqual(load_json(Path(td) / 'frames.json')['size'], [240, 140])
+            r = run_cli('ticks', fig, '--side', 'bottom', '--panel', '1',
+                        '--out', str(Path(td) / 'ticks.json'))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('major=[70.0, 120.0, 170.0, 220.0, 270.0]', r.stdout)
+            tk = load_json(Path(td) / 'ticks.json')
+            self.assertEqual(tk['major'], [70.0, 120.0, 170.0, 220.0, 270.0])
+            self.assertEqual(tk['minor_count'], 0)
+            self.assertEqual(tk['direction'], 'out')
+            r = run_cli('ticks', fig, '--side', 'left', '--rect', '350,40,590,200', '--min-len', '4')
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('major=[40.0, 80.0, 120.0, 160.0, 200.0]', r.stdout)
+            out_png = Path(td) / 'crop.png'
+            r = run_cli('crop', fig, '--box', '340,30,600,210', '--out', str(out_png), '--scale', '2')
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('522x362', r.stdout)
+            self.assertEqual(out_png.read_bytes()[:8], b'\x89PNG\r\n\x1a\n')
+            r = run_cli('ascii', fig, '--cols', '50', '--box', '350,40,590,200', '--ink-only', '1')
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertGreater(len(r.stdout.splitlines()), 5)
+            r = run_cli('ticks', fig, '--side', 'middle')
+            self.assertEqual(r.returncode, 2)
+            r = run_cli('probe', fig, '--bogus', '1')
+            self.assertEqual(r.returncode, 2)
+            self.assertIn('unknown option', r.stdout)
+
+    def test_digitize_cli_sheet_and_tables(self):
+        with tempfile.TemporaryDirectory() as td:
+            paths = figsynth.write_demo_figure(td)
+            fig = paths['figure']
+            sheet = str(Path(td) / 'my sheet.json')
+            out = str(Path(td) / 'p2.json')
+            r = run_cli('digitize', fig, '--kind', 'bar', '--panel', '2', '--xticks', 'ctrl,drugA,drugB',
+                        '--yticks', '0,10,20,30,40', '--yunit', 'mV', '--err-kind', 'SD',
+                        '--sheet', sheet, '--panel-id', '2', '--out', out)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('bars=3', r.stdout)
+            self.assertIn('panels=2', r.stdout)
+            p = load_json(out)
+            self.assertEqual(p['panel']['id'], '2')
+            self.assertEqual([b['name'] for b in p['panel']['bars']], ['ctrl', 'drugA', 'drugB'])
+            self.assertEqual([b['top_px'] for b in p['panel']['bars']], [152.0, 104.0, 128.0])
+            r = run_cli('digitize', fig, '--kind', 'bar', '--panel', '2', '--sheet', sheet, '--panel-id', '2')
+            self.assertEqual(r.returncode, 2)
+            self.assertIn('already exists', r.stdout)
+            r = run_cli('digitize', fig, '--kind', 'bar', '--panel', '2', '--sheet', sheet,
+                        '--panel-id', '2', '--replace', '1')
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r = run_cli('digitize', fig, '--kind', 'pie', '--panel', '2')
+            self.assertEqual(r.returncode, 2)
+            self.assertIn('allowed line, scatter, bar, box, heatmap, scalebar', r.stdout)
+            r = run_cli('tables', paths['table'])
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('header=group | mean_sd | n', r.stdout)
+            self.assertIn('ctrl | 12.0 ± 2.0 mV | 5', r.stdout)
+            cell_json = Path(td) / 'cell.json'
+            r = run_cli('tablecell', paths['table'], '--row', 'drugB', '--col', 'mean_sd',
+                        '--out', str(cell_json))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('value=18.0', r.stdout)
+            self.assertIn('sigma=1.5', r.stdout)
+            self.assertIn('canonical=mV', r.stdout)
+            cell = load_json(cell_json)
+            self.assertEqual(cell['parsed']['value'], 18.0)
+            self.assertEqual(cell['parsed']['sigma'], 1.5)
+            self.assertEqual(cell['parsed']['unit_canonical'], 'mV')
+            self.assertIn('drugB', cell['locator'])
+            r = run_cli('tablecell', paths['table'], '--row', 'nope', '--col', 'mean_sd')
+            self.assertEqual(r.returncode, 2)
+            self.assertIn('not found', r.stdout)
+            r = run_cli('tablecell', paths['table'], '--row', 'ctrl', '--col', 'nope')
+            self.assertEqual(r.returncode, 2)
+
+    def test_audit_tables_cli(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / 'd3'
+            r = run_cli('demo3', str(out))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            base = ['audit', str(out / 'result.json'), '--case', str(out / 'case.json'),
+                    '--sheet', str(out / 'sheet.json')]
+            r = run_cli(*base, '--tables', 'table_demo=' + str(out / 'table_demo.csv'))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('audit ok=True', r.stdout)
+            self.assertIn('recomputed=8', r.stdout)
+            self.assertIn('errors=0', r.stdout)
+            r = run_cli(*base)
+            self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+            self.assertIn('recompute_failed', r.stdout)
+            self.assertIn('table_cell recompute needs the case tables', r.stdout)
+
+    def test_command_registry_merged(self):
+        for name in ('probe', 'frames', 'ticks', 'crop', 'ascii', 'digitize',
+                     'tables', 'tablecell', 'demo3'):
+            self.assertIn(name, figure_skill.COMMANDS)
+            self.assertIn(name, figure_skill.ALLOWED_OPTS)
+        self.assertIn('tables', figure_skill.ALLOWED_OPTS['audit'])
+        self.assertIs(figure_skill.COMMANDS['demo3'], figcmds.cmd_demo3)
+        self.assertIn('full-image', figure_skill.ALLOWED_OPTS['digitize'])
+        r = run_cli('digitize', 'x.png', '--kind', 'bar', '--bogus', '1')
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('unknown option', r.stdout)
 
 if __name__ == "__main__":
     unittest.main()

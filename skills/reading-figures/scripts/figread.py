@@ -71,6 +71,8 @@ def calibrate_panel(panel, px_sigma=DEFAULT_PX_SIGMA):
             cals[key] = None
             if key == "x_axis" and kind in ("image", "micrograph"):
                 continue
+            if kind == "scalebar" and key in ("x_axis", "y_axis"):
+                continue
             if kind in HEATMAP_KINDS and key in ("x_axis", "y_axis"):
                 continue
             _flag(flags, "axis_missing", "warning", f"panel {pid}: {key} not provided")
@@ -273,6 +275,15 @@ def _parse_point(item, what):
     raise FigError(f"{what}: point must be [px, py] or an object with px and py")
 
 
+def _public_segments(cal):
+    """Compact per-segment calibration records for broken axes."""
+    segs = cal.get("segments")
+    if not segs:
+        return None
+    keys = ("scale", "a", "b", "anchors", "residual_px_max", "residual_px_rms", "span_px", "span_value", "px_sigma", "direction")
+    return [{k: s.get(k) for k in keys} for s in segs]
+
+
 def read_panel(panel, px_sigma=DEFAULT_PX_SIGMA, smooth_window=5, min_prominence_rel=0.08, rdp_tol=0.01):
     pid = panel["id"]
     kind = str(panel.get("kind", "line")).lower()
@@ -292,6 +303,8 @@ def read_panel(panel, px_sigma=DEFAULT_PX_SIGMA, smooth_window=5, min_prominence
             "span_value": cal.get("span_value"), "span_px": cal.get("span_px"), "direction": cal.get("direction"),
             "a": _sig(cal.get("a"), 8), "b": _sig(cal.get("b"), 8), "px_sigma": cal.get("px_sigma"),
             "categories": cal.get("categories") or None,
+            "segments": _public_segments(cal),
+            "break_px": cal.get("break_px"),
             "flags": [f["code"] for f in cal.get("flags", [])],
         }
     for key in ("x_axis", "y_axis", "y2_axis"):
@@ -455,6 +468,8 @@ def read_panel(panel, px_sigma=DEFAULT_PX_SIGMA, smooth_window=5, min_prominence
             if eb.get("top") is None or eb.get("bottom") is None:
                 _flag(flags, "errorbar_incomplete", "warning", f"panel {pid} bar {name}: both error-cap pixels (top and bottom) are required; error bar withheld")
             else:
+                if bar.get("error_symmetric_assumed"):
+                    _flag(flags, "errorbar_symmetric_assumed", "info", f"panel {pid} bar {name}: only one error cap was visible; the opposite cap was mirrored symmetrically about the bar top and is inferred")
                 e = convert_errorbar(y_cal, top_px, eb.get("top"), eb.get("bottom"), what=f"panel {pid} bar {name} error bar")
                 if kind == "unspecified" and not kind_unknown:
                     _flag(flags, "err_kind_unspecified", "warning", f"panel {pid} bar {name}: error-bar type (SD/SE/CI) not stated; reported as unspecified")

@@ -1,6 +1,6 @@
 ---
 name: reading-figures
-description: "解读科研图像并给出可复核的定量读数。把图上的像素读数表转成带残差与不确定度的坐标轴标定（线性/log10/log2/ln 自动判别）、峰值、趋势、散点相关、柱高、误差棒、箱线图、热图色条、双轴与比例尺测量，校验题注覆盖与图像质量，并逐条回算 result.json 的声明。Use for calibrating scientific figure axes from tick pixels, reading linear/log scales, scatter/box/heatmap panels, error bars and scale bars, caption and quality checks, and auditing result.json claims against recomputation."
+description: "解读科研图像并给出可复核的定量读数。可从真实位图自动检测多面板、刻度与色条，把曲线、散点、柱与误差帽、热图、比例尺数字化为带残差与不确定度的坐标轴标定（线性/log10/log2/ln 自动判别），也接受手写像素读数表；解析 CSV/TSV/Markdown/HTML/JSON 表格单元格；覆盖峰值、趋势、散点相关、柱高、误差棒、箱线图、热图色条、双轴、比例尺与复合比值单位（mV/s 等），校验题注覆盖与图像质量，并逐条回算 result.json 的声明。Use for calibrating scientific figure axes from tick pixels, digitising panels from real bitmap images (line/scatter/bar/heatmap/scale bar), reading linear/log scales, tables and captions, and auditing result.json claims against recomputation."
 ---
 
 # Reading Figures · 科研图像定量解读
@@ -54,10 +54,17 @@ description: "解读科研图像并给出可复核的定量读数。把图上的
 S=/skills/weekly-skill
 python3 -B "$S/scripts/figure_skill.py" read /app/work/reading.json --out /app/work/report.json
 python3 -B "$S/scripts/figure_skill.py" audit /app/output/result.json --case /input/case.json --sheet /app/work/reading.json --out /app/work/audit.json
+python3 -B "$S/scripts/figure_skill.py" audit /app/output/result.json --case /input/case.json --sheet /app/work/reading.json --tables table_demo=/input/table.csv --out /app/work/audit2.json
 python3 -B "$S/scripts/figure_skill.py" synth /app/work/synth
 python3 -B "$S/scripts/figure_skill.py" scan /app/work/synth/synthetic_spectrum.png --x-labels 400,450,500,550,600,650,700 --y-labels 0.1,1,10,100 --out /app/work/scan.json
 python3 -B "$S/scripts/figure_skill.py" demo /app/work/demo
 python3 -B "$S/scripts/figure_skill.py" demo2 /app/work/demo2
+python3 -B "$S/scripts/figure_skill.py" demo3 /app/work/demo3
+python3 -B "$S/scripts/figure_skill.py" probe /input/figure.png --out /app/work/probe.json
+python3 -B "$S/scripts/figure_skill.py" ticks /input/figure.png --side bottom --panel 1 --out /app/work/ticks.json
+python3 -B "$S/scripts/figure_skill.py" digitize /input/figure.png --kind line --panel 1 --xticks 0,1,2 --yticks 0,10,20 --xunit s --yunit mV --sheet /app/work/reading.json --panel-id 1
+python3 -B "$S/scripts/figure_skill.py" tables /input/table.csv --out /app/work/table.json
+python3 -B "$S/scripts/figure_skill.py" tablecell /input/table.csv --row ctrl --col value
 ```
 
 普通环境把 `S` 指向本目录。每个子命令成功返回 0；输入可读但无效（未知选项、非有限或非正 `--px-sigma`、坏 JSON、缺文件等）返回 2 并在 `stdout` 打印 `error: ...`；`audit` 发现错误级问题返回 3。每个命令只接受自己的选项，拼错选项会直接报错；输入输出路径可含空格与中文。每次选新的输出目录。
@@ -70,12 +77,15 @@ python3 -B "$S/scripts/figure_skill.py" demo2 /app/work/demo2
 6. **热图**（`figextra.build_heatmap`）：先用 `colorbar` 标定色条，再把每格 `bar_px` 换算为数值；有印刷值的格子交叉核对（容差 `max(2.5σ, 0.5%, 1e-9)`），印刷值作为 `direct` 数值并保留像素核对结果，否则用像素值 `inferred`；汇总 `summary` 给观测格数、应有格数、min/max/mean 与缺失格列表。色条轴写入 `axes.colorbar`，缺失/重复/非法格和缺失格都有规范代码。
 7. **双轴、标注、题注与质量**：右轴系列只对照 `y2_axis`，不拿左轴刻度读右轴曲线，缺 `y2_axis` 时报 `series_unusable`；显著性标记检查 `locator`、`pair` 目标与题注定义；`captions` 校验面板题注覆盖并给 `caption_missing`；`quality` 与测量定位产生 `low_resolution`/`overexposed`/`panel_clipped`/`measurement_locator_missing`。
 8. **比例尺、单位与自动扫描**（`figio.py`、`figcal.py`、`figscan.py`）：比例尺标签解析出每像素单位与不确定度，再按目标单位换算，缺 `scale_bar` 的测量被扣留。温度换算对数值用仿射式（K、°C、°F），对温差或不确定度只乘比例；`a.u.` 等任意单位不可换算；未知单位报错并列缺口。`scan` 只适用于干净的 8 位非隔行 PNG 且坐标轴呈 L 形、刻度清晰、单一曲线；它不做 OCR，刻度标签必须由你从图上读出并通过 `--x-labels/--y-labels` 提供；带网格线、旋转轴、多曲线或抗锯齿的位图会被拒绝，此时改用读数表。
+复合比值单位如 `mV/s`、`uM/mM`、`um/ms` 会按分子/分母的维度自动登记并可互相换算（`canonical_unit("um/mM")` 与 `convert_unit(12.0, "um/mM", "nm/M")`）；含 `a.u.` 的复合单位只做同单位比较，不做尺度换算。
+
+9. **真实位图数字化与表格**（`figimage.py`、`figsynth.py`、`figtable.py`、`figcmds.py`）：没有现成像素表时，先用 `probe <image>` 看尺寸、背景、面板矩形/边框类型（`box`/`partial`/`L`/`none`）、主色与 flags；`frames` 只看面板；`ticks --side bottom|top|left|right --panel N` 或 `--rect x0,y0,x1,y1` 列出主/次刻度像素；看不清时用 `crop --box ... --out crop.png --scale 2` 放大，或用 `ascii --box ... --ink-only 1` 在终端粗看。`digitize <image> --kind line|scatter|bar|box|heatmap|scalebar [--panel N | --rect ...]` 自动检测刻度像素并与你从图上读出的标签对齐（`--xticks/--yticks`，需要时用 `--xtick-px/--ytick-px` 显式给像素；`--xscale/--yscale/--xunit/--yunit/--xlabel/--ylabel`），按 `--series`（JSON 列表，含 `name/color/legend/axis`）或 `--color` 分离系列；柱图用 `--err-kind` 标误差类型并从填充色与误差帽像素提取 `top_px/baseline_px/error_px`；热图用 `--nrows/--ncols/--row-labels/--col-labels/--cbticks/--cbunit/--cblabel`（色条矩形可用 `--colorbar-rect` 显式给出，否则依次尝试实心条与渐变条自动检测，`info.colorbar.source` 记录来源）；比例尺用 `--bar-label "10 um" --measure-px 40 --measure-items cell`。`--sheet reading.json --panel-id ID` 直接追加面板（重复 ID 报错，`--replace 1` 覆盖），随后 `read` 生成报告。工具只做几何与颜色，不做 OCR：刻度数字、图例文字、比例尺标签必须由你读图后传入；抗锯齿、旋转刻度、网格线或复杂纹理位图请用 `crop`/`ascii` 核对后改用显式像素或手写读数表。表格材料用 `tables`/`tablecell` 解析 CSV/TSV/Markdown/HTML/JSON/JSONL/定宽表并按行列取单元格（`value`/`sigma`/`unit`/`interval`/`missing`），`recompute` 的 `table_cell` 通过 `audit --tables NAME=FILE` 或 `audit_result(..., tables={...})` 重算；`demo3` 用 `figsynth.py` 生成的虚构多面板图、深底比例尺图和表格端到端演示整套流程。
 
 ## 4. 回填 result.json 并复核
 
 按[输出契约](references/contract.md)构造 `result.json`：保留 `output_contract` 的全部原始字段和 `case_id`，每个必答问题一条答案，写明 `value`、`unit`、`evidence_class`（`direct`/`inferred`/`undetermined`）、证据 ID、`locator`、`uncertainty`，并在 `recompute` 里写清从哪个面板、哪个量重算。`direct` 必须引用带印刷文字 `text`/`quote` 的证据；无法判定的条目 `value` 为 `null` 并写 `reason`；缺口写入 `missing`；顶层的 `uncertainty`、`changes`、`verification` 必须类型正确。
 
-运行 `audit` 自查：它检查契约字段、`case_id`、状态词、证据引用、诚实性（禁止给 `undetermined` 填数值）、结构字段（`uncertainty`/`missing`/`changes`/`verification`）、答案 ID 是否都在必答列表内、`locator` 提到的面板是否与 `recompute` 面板一致，并从读数表重算每个数值声明。`recompute` 支持 `axis_scale`、`axis_value`、`bar`、`bar_error`、`scale_measure`、`peak`、`trend`、`point`、`correlation`、`fit`、`box`、`heatmap_cell`、`heatmap_stat`。单位换算后超出容差报 `recompute_mismatch`（容差 `max(2.5·max(σ_expected, σ_claimed), 0.5%·|expected|, 1e-9)`）；声明值落在已标定刻度锚点范围外会额外报 `extrapolated_claim` 警告。题面 `required_answers` 缺失时可回退到 `case.questions` 的 ID 列表。
+运行 `audit` 自查：它检查契约字段、`case_id`、状态词、证据引用、诚实性（禁止给 `undetermined` 填数值）、结构字段（`uncertainty`/`missing`/`changes`/`verification`）、答案 ID 是否都在必答列表内、`locator` 提到的面板是否与 `recompute` 面板一致，并从读数表重算每个数值声明。`recompute` 支持 `axis_scale`、`axis_value`、`bar`、`bar_error`、`scale_measure`、`peak`、`trend`、`point`、`correlation`、`fit`、`box`、`heatmap_cell`、`heatmap_stat`，以及引用表格的 `table_cell`（`table`、`row`、`col`、`field`: `value`/`sigma`/`lo`/`hi`；需用 `audit --tables NAME=FILE` 或 `audit_result(..., tables={...})` 传入表格，缺失时报 `recompute_failed`）。单位换算后超出容差报 `recompute_mismatch`（容差 `max(2.5·max(σ_expected, σ_claimed), 0.5%·|expected|, 1e-9)`）；声明值落在已标定刻度锚点范围外会额外报 `extrapolated_claim` 警告。题面 `required_answers` 缺失时可回退到 `case.questions` 的 ID 列表。
 
 修正后重跑，直到 `ok=True`，再把 `verification` 填为 `checked`（答案数）、`issues`、`recomputed`、`ok`、`method`。一旦 `verification.ok=True`，审计会核对 `checked`、`recomputed`、`issues` 与本次检查计数一致且没有 error 级问题，不一致报 `verification_inconsistent`/`verification_count_mismatch`/`verification_recomputed_mismatch`/`verification_issues_mismatch`；未填完的占位 `verification` 不会被当作已核验。退出码 3 表示仍有错误级问题。
 
@@ -85,5 +95,5 @@ python3 -B "$S/scripts/figure_skill.py" demo2 /app/work/demo2
 
 - 坏 JSON、缺文件、未知命令/选项、非有限或非正 `--px-sigma`、非单调或重复刻度、非正数对数标签、未知单位、损坏或调色板 PNG 都会给出可读的 `error:` 并以 2 退出；把无法读取的材料列进 `missing` 或 `undetermined`，不要用猜测补数。
 - 只有表格的材料直接按表读数并引用表号、行列；未给像素的图注只列缺口。低分辨率、过曝或裁剪面板按质量标记降级说明，不重建缺失刻度或特征。
-- 已知限制：不做 OCR；不解析 PDF 矢量图；不支持旋转轴、极坐标、三维图与自动多曲线分离；像素级不确定度不含抽样或统计不确定度；自动扫描只接受干净合成位图或同等质量的 8 位 PNG；散点相关不等于因果，箱线图/热图仍依赖人工读取像素表。
-- 自造样例见 `assets/example_case.json` 与 `assets/example_reading.json`（虚构 Fig. S1，`demo`），以及 `assets/example_case_b.json` 与 `assets/example_reading_b.json`（虚构 Fig. 2：散点、箱线、热图、柱状、显微图，`demo2`）。`demo2` 实测读数表 `status=partial`（5 面板、2 系列、3 柱、3 箱、3 热图格、1 测量、4 题注；5 warnings、0 errors），审计 `ok=True`（11 答案、11 有证据、9 重算、0 errors、0 warnings）；`baseline` 对 Fig. 2 给出 6 项比较、6 项超 5%。这些数字只用于自测，不代表官方评分。
+- 已知限制：不做 OCR（`digitize` 的刻度标签、图例文字、比例尺标签必须由你读图后以参数传入）；不解析 PDF 矢量图；不支持旋转轴、极坐标、三维图；`digitize` 的面板/刻度/色条/比例尺自动检测面向干净合成位图与接近的期刊位图（细边框、外刻度、浅色或深色背景），强抗锯齿、网格线、粗装饰框或密集纹理图需 `crop`/`ascii` 核对、显式 `--rect`/`--xtick-px` 或退回手写读数表；多曲线按颜色/图例区分，重叠且同色的曲线无法分离；像素级不确定度不含抽样或统计不确定度；散点相关不等于因果；箱线图与热图仍可只靠手写像素表读取。
+- 自造样例见 `assets/example_case.json` 与 `assets/example_reading.json`（虚构 Fig. S1，`demo`），以及 `assets/example_case_b.json` 与 `assets/example_reading_b.json`（虚构 Fig. 2：散点、箱线、热图、柱状、显微图，`demo2`）。`demo2` 实测读数表 `status=partial`（5 面板、2 系列、3 柱、3 箱、3 热图格、1 测量、4 题注；5 warnings、0 errors），审计 `ok=True`（11 答案、11 有证据、9 重算、0 errors、0 warnings）；`baseline` 对 Fig. 2 给出 6 项比较、6 项超 5%。另有 `demo3`（由 `scripts/figsynth.py` 生成虚构 640×480 四面板图、240×140 深底比例尺图与 `table_demo.csv`）：自动检测 4 个面板边框（含共享同一行顶边的两个面板与实心热图）、渐变热图色条、深色填充柱的误差帽与 80 px 比例尺条，真值核对 32/32 通过；`report.json` 为 `status=success`（5 面板、0 warning、0 error），审计 `ok=True`（8 答案、8 有证据、direct 1、inferred 7、8 条全部重算、0 issues），两次运行全部输出逐字节一致；回归测试 57 项全部通过。这些数字只用于自测，不代表官方评分。

@@ -143,7 +143,18 @@ UNIT_TABLE = {
     "T": ("field", 1.0), "mT": ("field", 1e-3),
     "Ohm": ("resistance", 1.0), "kOhm": ("resistance", 1e3), "MOhm": ("resistance", 1e6),
     "M": ("concentration", 1.0), "mM": ("concentration", 1e-3), "uM": ("concentration", 1e-6), "nM": ("concentration", 1e-9),
-    "g": ("mass", 1.0), "mg": ("mass", 1e-3), "ug": ("mass", 1e-6),
+    "g": ("mass", 1.0), "mg": ("mass", 1e-3), "ug": ("mass", 1e-6), "kg": ("mass", 1e3),
+    "g/L": ("mass_concentration", 1.0), "mg/L": ("mass_concentration", 1e-3), "ug/L": ("mass_concentration", 1e-6),
+    "mg/mL": ("mass_concentration", 1.0), "ug/mL": ("mass_concentration", 1e-3), "ng/mL": ("mass_concentration", 1e-6),
+    "mol/L": ("molar", 1.0), "mmol/L": ("molar", 1e-3), "umol/L": ("molar", 1e-6), "nmol/L": ("molar", 1e-9),
+    "ppm": ("fraction", 1e-6), "ppb": ("fraction", 1e-9), "mg/kg": ("fraction", 1e-6),
+    "J": ("energy", 1.0), "mJ": ("energy", 1e-3), "kJ": ("energy", 1e3), "MJ": ("energy", 1e6),
+    "cal": ("energy", 4.184), "kcal": ("energy", 4184.0),
+    "eV": ("energy", 1.602176634e-19), "keV": ("energy", 1.602176634e-16), "MeV": ("energy", 1.602176634e-13),
+    "bar": ("pressure", 1e5), "mbar": ("pressure", 100.0), "atm": ("pressure", 101325.0), "psi": ("pressure", 6894.757),
+    "L": ("volume", 1.0), "dL": ("volume", 1e-1), "mL": ("volume", 1e-3), "uL": ("volume", 1e-6),
+    "mL/min": ("flow", 1.0), "L/min": ("flow", 1000.0), "uL/min": ("flow", 1e-3),
+    "rpm": ("rotation_rate", 1.0), "dB": ("level", 1.0), "m/z": ("mass_to_charge", 1.0),
 }
 
 UNIT_ALIASES = {
@@ -165,7 +176,11 @@ UNIT_ALIASES = {
     "瓦": "W", "毫瓦": "mW", "微瓦": "uW", "帕": "Pa", "千帕": "kPa", "兆帕": "MPa",
     "特斯拉": "T", "毫特斯拉": "mT", "欧姆": "Ohm", "千欧": "kOhm", "兆欧": "MOhm",
     "毫摩尔每升": "mM", "微摩尔每升": "uM", "纳摩尔每升": "nM", "摩尔每升": "M",
-    "克": "g", "毫克": "mg", "微克": "ug",
+    "克": "g", "毫克": "mg", "微克": "ug", "千克": "kg", "公斤": "kg",
+    "mg/l": "mg/L", "g/l": "g/L", "ug/l": "ug/L", "ug/ml": "ug/mL", "ng/ml": "ng/mL", "mg/ml": "mg/mL",
+    "µg/mL": "ug/mL", "μg/mL": "ug/mL", "µg/L": "ug/L", "μg/L": "ug/L",
+    "mol/l": "mol/L", "mmol/l": "mmol/L", "umol/l": "umol/L", "nmol/l": "nmol/L",
+    "µmol/L": "umol/L", "μmol/L": "umol/L", "ml": "mL", "ul": "uL", "l": "L", "dl": "dL",
 }
 
 
@@ -178,6 +193,18 @@ def canonical_unit(unit):
     if u in UNIT_ALIASES:
         u = UNIT_ALIASES[u]
     if u not in UNIT_TABLE:
+        if u.count("/") == 1:
+            num, den = [p.strip() for p in u.split("/", 1)]
+            if num and den:
+                cn = canonical_unit(num)
+                cd = canonical_unit(den)
+                key = f"{cn}/{cd}"
+                if key not in UNIT_TABLE:
+                    dn, fn = UNIT_TABLE[cn]
+                    dd, fd = UNIT_TABLE[cd]
+                    factor = None if "arbitrary" in (dn, dd) else fn / fd
+                    UNIT_TABLE[key] = (("ratio", dn, dd), factor)
+                return key
         raise FigError(f"unit: unknown unit {unit!r}; add it to the unit table or avoid converting")
     return u
 
@@ -222,6 +249,8 @@ def convert_unit(value, from_unit, to_unit, what="value", decimal_comma=False):
         raise FigError(f"{what}: cannot convert {from_unit!r} ({df}) to {to_unit!r} ({dt})")
     if df == "arbitrary":
         raise FigError(f"{what}: arbitrary units {from_unit!r} cannot be converted to {to_unit!r}")
+    if UNIT_TABLE[f][1] is None or UNIT_TABLE[t][1] is None:
+        raise FigError(f"{what}: arbitrary units {from_unit!r} cannot be converted to {to_unit!r}")
     factor = UNIT_TABLE[f][1] / UNIT_TABLE[t][1]
     return v * factor, factor
 
@@ -240,7 +269,7 @@ def convert_delta(value, from_unit, to_unit, what="uncertainty"):
         return v * factor, factor
     if df != dt:
         raise FigError(f"{what}: cannot convert {from_unit!r} ({df}) to {to_unit!r} ({dt})")
-    if df == "arbitrary":
+    if df == "arbitrary" or ff is None or ft is None:
         raise FigError(f"{what}: arbitrary units have no scale conversion")
     factor = ff / ft
     return v * factor, factor

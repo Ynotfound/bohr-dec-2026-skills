@@ -13,9 +13,9 @@ from figio import (
 )
 
 DEFAULT_PX_SIGMA = 0.5
-AXIS_KINDS = {"auto", "linear", "log10", "log2", "ln", "categorical", "index"}
+AXIS_KINDS = {"auto", "linear", "log10", "log2", "ln", "categorical", "index", "broken"}
 BASE = {"linear": 1.0, "log10": 10.0, "log2": 2.0, "ln": math.e}
-TOL_PX = 1.0
+TOL_PX = 1.5
 
 
 def _ols(xs, ys):
@@ -136,6 +136,98 @@ def _read_ticks(axis, what):
     return pxs, values
 
 
+def _calibrate_broken(axis, what, out, px_sigma, tol_px):
+    """Fit a broken axis: two or more independently anchored tick segments."""
+    segs_raw = axis.get("segments")
+    if not isinstance(segs_raw, list) or len(segs_raw) < 2:
+        raise FigError(f"{what}: broken axis needs axis.segments with at least two segment objects, each with ticks")
+    flags = []
+    seg_scale = str(axis.get("segment_scale", "linear")).strip().lower()
+    if seg_scale not in ("linear", "log10", "log2", "ln"):
+        raise FigError(f"{what}: segment_scale must be linear, log10, log2 or ln")
+    segs = []
+    for i, seg in enumerate(segs_raw):
+        if not isinstance(seg, dict):
+            raise FigError(f"{what}: broken axis segment #{i + 1} must be an object with ticks")
+        sub = {"scale": seg.get("scale", seg_scale), "ticks": seg.get("ticks")}
+        cal = calibrate_axis(sub, what=f"{what} segment {i + 1}", px_sigma=px_sigma, tol_px=tol_px)
+        for fl in cal.get("flags", []):
+            f2 = dict(fl)
+            f2["message"] = f"segment {i + 1}: {fl['message']}"
+            flags.append(f2)
+        if not cal.get("calibrated") or cal.get("scale") not in ("linear", "log10", "log2", "ln"):
+            out.update({"calibrated": False, "scale": None, "segments": segs, "flags": flags})
+            return out
+        segs.append(cal)
+    order = sorted(range(len(segs)), key=lambda i: min(segs[i]["span_px"]))
+    breaks = []
+    jumps = []
+    for k in range(len(order) - 1):
+        a_cal = segs[order[k]]
+        b_cal = segs[order[k + 1]]
+        gap0 = max(a_cal["span_px"])
+        gap1 = min(b_cal["span_px"])
+        if gap1 <= gap0:
+            _flag(flags, "broken_segments_overlap", "warning", f"{what}: pixel spans of adjacent segments overlap ({gap0:.1f} >= {gap1:.1f}); check segment tick pixels")
+        breaks.append([gap0, gap1])
+        v_left = _fwd(a_cal["scale"], a_cal["a"], a_cal["b"], gap0)
+        v_right = _fwd(b_cal["scale"], b_cal["a"], b_cal["b"], gap1)
+        jumps.append([v_left, v_right])
+        if abs(v_right - v_left) <= 1e-9 * max(abs(v_left), abs(v_right), 1.0):
+            _flag(flags, "break_without_jump", "info", f"{what}: break near px {gap0:.0f}-{gap1:.0f} omits no data range (values continue across the gap)")
+    all_px = [p for s in segs for p in s["span_px"]]
+    all_val = [v for s in segs for v in s["span_value"]]
+    _flag(flags, "broken_axis_detected", "info", f"{what}: broken axis with {len(segs)} segments and {len(breaks)} break(s); pixels inside a break gap are extrapolated from the nearer segment and flagged")
+    out.update({
+        "calibrated": True, "scale": "broken", "segments": segs, "break_px": breaks, "break_values": jumps,
+        "anchors": sum(s["anchors"] for s in segs), "px_sigma": px_sigma,
+        "span_px": [min(all_px), max(all_px)], "span_value": [min(all_val), max(all_val)],
+        "direction": segs[0].get("direction"), "flags": flags,
+        "residual_px_max": max(s["residual_px_max"] for s in segs),
+        "residual_px_rms": max(s["residual_px_rms"] for s in segs),
+    })
+    return out
+
+
+def _broken_segment_for(cal, px, what="axis"):
+    """Pick the segment owning a pixel; gap/outside pixels use the nearest segment."""
+    segs = cal.get("segments") or []
+    if not segs:
+        raise FigError(f"{what}: broken axis has no fitted segments")
+    for i, s in enumerate(segs):
+        lo, hi = min(s["span_px"]), max(s["span_px"])
+        if lo <= px <= hi:
+            return i, s, False
+    best = None
+    for i, s in enumerate(segs):
+        lo, hi = min(s["span_px"]), max(s["span_px"])
+        d = lo - px if px < lo else (px - hi if px > hi else 0.0)
+        if best is None or d < best[0] - 1e-12:
+            best = (d, i, s)
+    _, i, s = best
+    return i, s, True
+
+
+def _broken_value_to_px(cal, value):
+    segs = cal.get("segments") or []
+    for s in segs:
+        lo, hi = s["span_value"]
+        if lo - 1e-12 <= value <= hi + 1e-12:
+            return _inv(s["scale"], s["a"], s["b"], value)
+    for pair in cal.get("break_values") or []:
+        lo, hi = min(pair), max(pair)
+        if lo - 1e-12 <= value <= hi + 1e-12:
+            raise FigError(f"{cal.get('what', 'axis')}: value {value!r} lies inside an axis break (omitted range {lo:.6g}..{hi:.6g}); no pixel position exists")
+    best = None
+    for s in segs:
+        lo, hi = s["span_value"]
+        d = lo - value if value < lo else (value - hi if value > hi else 0.0)
+        if best is None or d < best[0]:
+            best = (d, s)
+    d, s = best
+    return _inv(s["scale"], s["a"], s["b"], value)
+
+
 def calibrate_axis(axis, what="axis", px_sigma=DEFAULT_PX_SIGMA, tol_px=TOL_PX):
     """Fit pixel -> data mapping from tick anchors and discriminate linear vs log."""
     if not isinstance(axis, dict):
@@ -147,6 +239,8 @@ def calibrate_axis(axis, what="axis", px_sigma=DEFAULT_PX_SIGMA, tol_px=TOL_PX):
         "what": what, "label": axis.get("label"), "unit": axis.get("unit"),
         "declared_scale": declared, "px_sigma": px_sigma,
     }
+    if declared == "broken":
+        return _calibrate_broken(axis, what, out, px_sigma, tol_px)
     if declared == "categorical":
         cats = axis.get("categories")
         if not isinstance(cats, list) or not cats:
@@ -250,6 +344,9 @@ def px_to_value(cal, px):
     if cal.get("scale") in ("categorical", "index"):
         raise FigError(f"{cal.get('what', 'axis')}: axis has no numeric pixel calibration")
     p = parse_number(px, "pixel coordinate")
+    if cal["scale"] == "broken":
+        _, seg, _ = _broken_segment_for(cal, p, cal.get("what", "axis"))
+        return _fwd(seg["scale"], seg["a"], seg["b"], p)
     return _fwd(cal["scale"], cal["a"], cal["b"], p)
 
 
@@ -259,13 +356,27 @@ def value_to_px(cal, value):
     if cal.get("scale") in ("categorical", "index"):
         raise FigError(f"{cal.get('what', 'axis')}: axis has no numeric pixel calibration")
     v = parse_number(value, "value")
+    if cal["scale"] == "broken":
+        return _broken_value_to_px(cal, v)
     return _inv(cal["scale"], cal["a"], cal["b"], v)
 
 
 def value_with_sigma(cal, px, px_sigma=None):
     """Convert one pixel reading and propagate pixel + fit uncertainty."""
-    v = px_to_value(cal, px)
     s_px = cal.get("px_sigma", DEFAULT_PX_SIGMA) if px_sigma is None else float(px_sigma)
+    if cal.get("scale") == "broken":
+        p = parse_number(px, "pixel coordinate")
+        idx, seg, extrap = _broken_segment_for(cal, p, cal.get("what", "axis"))
+        sub = dict(seg)
+        sub.setdefault("px_sigma", cal.get("px_sigma", DEFAULT_PX_SIGMA))
+        sub["unit"] = cal.get("unit")
+        sub["what"] = cal.get("what", "axis")
+        info = value_with_sigma(sub, p, s_px)
+        info["scale"] = "broken"
+        info["segment"] = idx + 1
+        info["in_break_gap"] = extrap
+        return info
+    v = px_to_value(cal, px)
     fit_px = cal.get("residual_px_rms", 0.0) if cal.get("anchors", 2) > 2 else 0.0
     total_px = math.sqrt(s_px * s_px + fit_px * fit_px)
     if cal["scale"] == "linear":
@@ -281,6 +392,11 @@ def value_with_sigma(cal, px, px_sigma=None):
 
 
 def is_extrapolated(cal, px):
+    if cal.get("scale") == "broken":
+        p = parse_number(px, "pixel coordinate")
+        for gap in cal.get("break_px") or []:
+            if min(gap) < p < max(gap):
+                return True
     span = cal.get("span_px")
     if not span:
         return False

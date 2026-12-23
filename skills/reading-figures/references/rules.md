@@ -83,3 +83,39 @@
 - `inferred`：由像素读数或题注规则推得，如标定后的曲线值、峰值、趋势、柱高、误差帽、比例尺长度；需给 `locator` 与不确定度说明。
 - `undetermined`：信息不足或相互矛盾，例如两锚点 `auto` 轴、被裁剪面板、缺少图例且无法归属的系列；`value` 必须为 null，并写 `reason`。
 - 状态词：`success`、`partial`、`unable`、`refused`；非 `success` 必须有非空 `status_reason`。
+
+## 6. 真实位图数字化与表格（figimage.py / figsynth.py / figtable.py / figcmds.py）
+
+没有现成像素读数表时，从真实位图出发的流程与判据如下（`figure_skill.py` 统一提供 `probe`、`frames`、`ticks`、`crop`、`ascii`、`digitize`、`tables`、`tablecell` 子命令，`demo3` 为端到端自测）。
+
+### 6.1 图像与蒙版
+
+- `figdecode.decode_image` 读取 8 位 PNG/RGB 等位图为 `{"width","height","rows":[bytes(3*w)],"format","source"}`。
+- `figimage.build_masks(img, bg=None, ink_tol=36)` 估计背景（外框 2 px 主色）并给出 `ink`/`strong` 布尔蒙版（逐行 `bytearray`，1 为真）与 `bg`、`bg_luma`、`light_bg`：`ink` 为三通道与背景差的最大绝对值 `> ink_tol`（逐通道取绝对值后取最大，避免符号比较漏检）；`strong` 在浅底时为亮度 `l <= 145` 且与背景亮度差 `>= 55`，深底时为 `l - bg_l >= 55`，或色度 `max - min >= 64`（彩色曲线、填充块）。
+- `_is_thin_stroke(img, x, y, axis, ref, tol=60, max_thick=6)` 判断 `(x,y)` 处颜色接近 `ref` 的笔画在垂直于 `axis` 方向是否足够细；`_spine_candidates(img, mask_rows, axis, min_frac=0.18)` 枚举每行/列的全部长连续段（重复长度阈值 `max(10, min_frac*span)`），用细笔画检查排除实心填充块，再按位置/起止聚合成候选边框。
+
+### 6.2 面板与刻度
+
+- `find_panels` 由水平与垂直候选边框两两配对（容差 5 px，支持共享同一行/列的共线顶边），标注 `frame` 为 `box`（四边）、`partial`（两边以上）、`L`（两边）或 `none`（回退到 ink 外接框并记 `frame_not_found`），给 `has_top`/`has_right`，按阅读顺序（先按行分组再从左到右）编号 `1..n`。热图色块、渐变色条等实心区域因厚度超过 6 px 不会被当作边框。
+- `find_ticks(masks, rect, side, min_len=3, max_len=None, minor_frac=0.6)` 沿四条边向外/向内扫描强像素连续段，返回 `direction`（`out`/`in`）、`major`、`minor_count`、`positions` 与 flags；默认 `max_len = max(8, min(30, 0.025*span))`。
+- `build_panel_axis` 把人工读出的刻度标签对齐到检测到的刻度像素：`--xticks/--yticks` 给标签序列，`--xtick-px/--ytick-px` 可显式给像素位置；标签计数与检测刻度不一致时报错，要求改用显式像素或 `--rect` 重试；非数值标签（如 `ctrl,drugA,drugB`）生成 `scale=categorical` 的分类轴；`--xscale/--yscale/--xunit/--yunit/--xlabel/--ylabel` 与手写读数表字段一致。
+
+### 6.3 数字化（digitize）
+
+- `digitize_panel(img, opts, masks=None, rect=None, panel_id="1")` 返回 `{"panel","info","flags"}`；`panel` 可直接由 `read` 读取，也可用 `append_sheet_panel(sheet.json, panel, figure_id, replace)` 追加到读数表（同一 ID 已存在且未 `replace` 时报错）。`info` 记录 `rect_px`、轴来源 `x`/`y`（`detected`/`provided`/`categorical`）、各系列点数、柱基线与候选计数、热图色条来源等，便于在证据 `locator` 中引用。
+- 曲线/散点：`--series` 接受 JSON 列表 `[{"name","color","legend","axis"}]` 或 `--series-name/--color/--legend/--series-axis` 单系列；按颜色最近匹配提取像素，曲线按列取笔画中心（忽略网格线行），散点按连通域取质心（`--min-stroke`、`--min-area`、`--max-area`、`--max-side`、`--jump-px`、`--mode` 控制）。系列记录与手写读数表相同（`name/axis/legend/pixels`）。
+- 柱图：`extract_bars` 用 `find_solid_bars` 找实心矩形并按 `--xticks` 分类名对齐；误差检测先用 `_bar_fill_rgb` 估计柱填充色，再在柱顶上下沿中心列扫描：向上（柱外）要求强像素，向下（柱内）要求 ink 且与填充色距离 `>= 50`，分别找到上/下误差帽中心 `err_top_px`/`err_bot_px`（`_cap_center` 在偏移 3 px 的列上读帽线），写入 `error_px={"top","bottom"}`；`--error-mode auto|symmetric|none` 控制单帽镜像假设（`error_symmetric_assumed`），`--err-kind` 归一为 `sd`/`se`/`ci`/`unspecified`。
+- 热图：`extract_heatmap` 按 `--nrows/--ncols`（或 `--row-labels/--col-labels`）均分单元格，每格在边缘中点 3×3 均值采样；色条定位顺序为 `--colorbar-rect`（`source=option`）→ 与矩阵同行/列范围重叠的实心条（`source=solid_bar`）→ `_gradient_colorbar_rect`（`source=gradient`，在面板左右/上下扫描颜色连续且首尾对比度 `>= 40` 的竖/横条）；色条刻度用 `--cbtick-px`+`--cbticks` 或对色条矩形 `find_ticks` 自动检测；每格在色条采样行中找颜色距离最小行（`|score - min| <= 4` 的连续带取均值）得 `bar_px`，最小距离超过 `--cell-miss-tol`（默认 95）记为缺失格 `missing_cells`。
+- 比例尺：`--bar-label "10 um"` 给标签，`find_solid_bars` 用长度（`--min-len`、`--max-len`）、厚度（`--min-thick`）与长宽比（`--min-aspect`）筛出条状矩形并跳过厚块；`--full-image 1` 忽略面板矩形限制；`--measure-px`/`--measure-items` 记录待测物体像素跨度，`--measure-locator` 记录定位；`read` 时 `kind=scalebar` 面板不需要数值坐标轴（不报 `axis_missing`），输出 `scale_bar` 与 `measurements`。
+- 放大与粗看：`crop_png(img, box, out, scale)` 写最近邻放大的 PNG 供视觉核对；`ascii_view(img, cols=100, crop=None, ink_only=False)` 用亮度/墨迹输出字符画。工具不做 OCR：标签与文字必须由你读图后传入。
+
+### 6.4 表格与 table_cell 重算
+
+- `figtable.load_table(path, fmt=None)` 支持 `csv`（自动检测 `,`/`;`/tab）、`tsv`、Markdown/管道表、`fixed` 定宽表、HTML `<table>`、JSON（`columns/rows`、`header/rows`、对象数组或二维数组）、JSONL；返回 `{"source","format","header","rows","notes","n_rows","n_cols"}`，行是字符串列表。
+- `parse_cell(raw)` 解析单元格：`12.0 ± 2.0 mV`、`12.0 +/- 2.0 mV`、`-`/`n.d.` 等缺失标记（`missing=true`）、区间 `1.2 to 1.8` 或 `(1.2, 1.8)`、百分数、括号内 `n = 5`、脚注符号与限定词；给出 `value`、`sigma`、`unit`、`unit_canonical`、`interval`、`qualifier`、`n`、`note`。
+- `find_cell(table, row, col)` 以首列行标签与表头列名（精确匹配优先，唯一子串匹配次之，多重匹配报错）定位并返回 `raw`、`parsed` 与 `locator`（表名、行列标签与行列下标）。`tables`/`tablecell` 子命令分别打印整表与单元格。
+- `recompute` 的 `table_cell`：`{"kind":"table_cell","table":"NAME","row":"ctrl","col":"value","field":"value"}`；`field` 可为 `value`（有区间时取中点并把半宽作为 sigma）、`sigma`、`lo`、`hi`。表格通过 `audit --tables NAME=FILE[,NAME2=FILE2]` 或 `audit_result(..., tables={...})` 传入；缺表格或找不到行列时报 `recompute_failed`。表格单元格是印刷文字，适合作为 `direct` 证据（证据条目带 `text`/`quote` 与表格行列 `locator`）。
+
+### 6.5 复合比值单位
+
+`canonical_unit` 在查表失败时若字符串恰含一个 `/`，会分别规范化分子与分母并登记派生单位 `("ratio", 维度分子, 维度分母)`，换算因子为 `f_num / f_den`（如 `um/mM` → `nm/M` 因子 1e6，`mV/s` → `uV/s` 因子 1000）；`unit_dimension("mV/s")` 返回 `("ratio","voltage","time")`。任一部分为 `a.u.` 时因子记为不可换算，只允许同单位比较，跨单位换算抛 `FigError`。已有表项（`mg/mL`、`mL/min`、`mol/L`、`m/z` 等）优先于拆分规则；分子或分母未知时仍报未知单位。

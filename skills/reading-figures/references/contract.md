@@ -39,7 +39,7 @@
 - `results.answers` 每个必答 ID 恰好一条（`output_contract.required_answers`；未列出时回退到 `case.questions` 的 ID 列表，再缺省才只按已给答案检查）；也可放在顶层 `answers`。
 - 数值答案：`value` 为数值，`unit` 必填（无量纲写 `"1"` 或 `"a.u."`），`evidence_class` 取 `direct`/`inferred`/`undetermined`，`evidence` 是证据 ID 列表，`locator` 指向图/面板/轴/题注位置，`uncertainty` 建议给 `sigma`、`unit`、`note`。
 - `direct` 所引证据必须含印刷文字 `text` 或 `quote`；`inferred` 由像素或题注推导；`undetermined` 的 `value` 必须为 `null` 且写 `reason`，若填数字会被判为编造。
-- `recompute` 声明可从读数表重算的量，`figaudit.audit_result` 逐条计算并比对。支持：`axis_scale`（`axis`）、`axis_value`（`axis`、`px`）、`bar`（`name`）、`bar_error`（`name`、`bound`: `upper`/`lower`）、`scale_measure`（`item`）、`peak`（`series`、`field`: `x`/`y`、`rank` 从 1 起）、`trend`（`series`）、`point`（`series`、`index`、`field`）、`correlation`（`series`，`field`: `pearson_r`/`r`/`n`，单位 `1`）、`fit`（`series`，`field`: `slope`/`intercept`/`r2`）、`box`（`name`，`field`: `median`/`q1`/`q3`/`iqr`/`whisker_low`/`whisker_high`）、`heatmap_cell`（`row`、`col`）、`heatmap_stat`（`field`: `min`/`max`/`mean`）。`axis_value`、`peak`、`point` 另带刻度锚点范围 `span_value` 供外推检查。
+- `recompute` 声明可从读数表或表格重算的量，`figaudit.audit_result` 逐条计算并比对。支持：`axis_scale`（`axis`）、`axis_value`（`axis`、`px`）、`bar`（`name`）、`bar_error`（`name`、`bound`: `upper`/`lower`）、`scale_measure`（`item`）、`peak`（`series`、`field`: `x`/`y`、`rank` 从 1 起）、`trend`（`series`）、`point`（`series`、`index`、`field`）、`correlation`（`series`，`field`: `pearson_r`/`r`/`n`，单位 `1`）、`fit`（`series`，`field`: `slope`/`intercept`/`r2`）、`box`（`name`，`field`: `median`/`q1`/`q3`/`iqr`/`whisker_low`/`whisker_high`）、`heatmap_cell`（`row`、`col`）、`heatmap_stat`（`field`: `min`/`max`/`mean`）、`table_cell`（`table`、`row`、`col`、`field`: `value`/`sigma`/`lo`/`hi`，表格由 `audit --tables NAME=FILE[,NAME2=FILE2]` 或 `audit_result(..., tables={"NAME": 路径或表字典})` 传入）。`axis_value`、`peak`、`point` 另带刻度锚点范围 `span_value` 供外推检查。
 - `evidence` 每项有唯一 `id`、`locator`，建议带 `figure`/`panel`（缺失为 warning）与 `kind`；`uncertainty`、`missing`、`changes` 为记录列表；`verification` 记录自查结果。
 
 ## 3. 审计检查项（figaudit.py）
@@ -85,3 +85,11 @@
 ## 5. 文件与运行卫生
 
 交付文本用 UTF-8（无 BOM）、LF 换行，JSON 以 `indent=2` 稳定排序写出；脚本只用 Python 3.10+ 标准库，离线确定性运行。运行时加 `-B` 避免在技能目录产生 `__pycache__`；测试只在临时目录写文件。所有示例均为自造虚构材料，不代表官方评分。
+
+## 6. 真实位图与表格材料的契约要点
+
+- 材料给了原图时，读数表可由 `probe`/`ticks`/`digitize` 生成并 `append_sheet_panel` 合并（`--sheet` + `--panel-id`），每个面板保留 `caption_locator` 或 `captions` 条目；面板 `id` 用字符串，与答案 `locator`、`recompute.panel` 保持一致。
+- 图像读数（`digitize` 后的标定结果）默认是 `inferred`，答案须带 `recompute` 并接受 `figaudit` 重算；表格印刷单元格（`table_cell`）是 `direct`，所引证据条目必须含 `text`/`quote` 与表格行列 `locator`，证据的 `figure` 可写表名或文件名（如 `table_demo.csv`）。
+- 表格 `recompute` 的 `table` 名必须与 `--tables NAME=FILE` 的 `NAME`（或 `tables` 字典的键）一致；未提供表格时审计报 `recompute_failed`。`field=value` 对区间单元格取中点、半宽为 sigma；缺失标记单元格重算报错，应把答案写成 `undetermined` 并写 `reason`。
+- 单位可为复合比值（如 `mV/s`、`uM/mM`）：申报单位与重算单位维度一致时按因子换算后比较（如 5000 nm ↔ 5.0 um），维度不一致报 `unit_incompatible`；`fit` 重算不带单位，声明方给复合单位不会触发换算，只比较数值。
+- `demo3` 的 `case.json` 给出虚构题面的 `output_contract`（`required_fields` 9 项、`required_answers` Q1–Q8、状态词表、证据等级、`answer_fields`），演示「表格 `direct` + 图像 `inferred`」混合结果；自测数字只反映虚构样例，不代表官方评分。

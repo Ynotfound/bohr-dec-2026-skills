@@ -28,16 +28,60 @@ def _finish(issues, counts, rows):
             "summary": {"errors": len(errors), "warnings": len(warnings)}}
 
 
+_ANSWER_CLASS_SYNONYMS = {
+    "direct": "direct", "printed": "direct", "read_directly": "direct", "direct_read": "direct",
+    "stated": "direct", "explicit": "direct", "text": "direct",
+    "inferred": "inferred", "estimated": "inferred", "derived": "inferred", "indirect": "inferred",
+    "calibrated": "inferred", "inferred_from_pixels": "inferred", "measured": "inferred",
+    "undetermined": "undetermined", "unknown": "undetermined", "uncertain": "undetermined",
+    "unable": "undetermined", "not_determined": "undetermined", "indeterminate": "undetermined",
+}
+
+
+def _norm_cls(value):
+    if not isinstance(value, str):
+        return None
+    return _ANSWER_CLASS_SYNONYMS.get(value.strip().lower().replace("-", "_").replace(" ", "_"))
+
+
+def _answer_locator(ans):
+    for key in ("locator", "location", "source", "where", "evidence_locator"):
+        v = ans.get(key)
+        if v not in (None, "") and str(v).strip():
+            return str(v).strip()
+    return ""
+
+
+def _norm_answers(obj, path):
+    if isinstance(obj, list):
+        return obj, path
+    if isinstance(obj, dict):
+        out = []
+        for k, v in obj.items():
+            if isinstance(v, dict):
+                d = dict(v)
+                d.setdefault("id", k)
+                out.append(d)
+        return out, path
+    return None, None
+
+
 def _answers_of(result):
     res = result.get("results")
-    if isinstance(res, dict) and isinstance(res.get("answers"), list):
-        return res["answers"], "results.answers"
-    if isinstance(result.get("answers"), list):
-        return result["answers"], "answers"
+    if isinstance(res, dict) and res.get("answers") is not None:
+        lst, p = _norm_answers(res["answers"], "results.answers")
+        if lst is not None:
+            return lst, p
+    if result.get("answers") is not None:
+        lst, p = _norm_answers(result["answers"], "answers")
+        if lst is not None:
+            return lst, p
     return None, None
 
 
 def _panel(report, pid):
+    if not isinstance(report, dict):
+        raise FigError("no figure report was supplied; only table_cell claims can be recomputed without one")
     for p in report.get("panels", []):
         if p.get("id") == pid:
             return p
@@ -55,6 +99,18 @@ def _sigma_for(info, value):
     if not info or not info.get("calibrated") or info.get("scale") in (None, "categorical", "index"):
         return 0.0
     px_sigma = float(info.get("px_sigma") or 0.5)
+    if info.get("scale") == "broken":
+        seg = None
+        for s in info.get("segments") or []:
+            lo, hi = s.get("span_value") or [None, None]
+            if lo is not None and lo <= value <= hi:
+                seg = s
+                break
+        if seg is None:
+            return 0.0
+        info = {"calibrated": True, "scale": seg.get("scale"), "a": seg.get("a"),
+                "px_sigma": seg.get("px_sigma") or px_sigma,
+                "residual_px_rms": seg.get("residual_px_rms"), "anchors": seg.get("anchors", 3)}
     fit_px = float(info.get("residual_px_rms") or 0.0) if int(info.get("anchors") or 2) > 2 else 0.0
     total_px = math.sqrt(px_sigma * px_sigma + fit_px * fit_px)
     if info["scale"] == "linear":
@@ -65,12 +121,83 @@ def _sigma_for(info, value):
     return slope * total_px
 
 
-def recompute_claim(report, req):
-    """Recompute one claimed value from the calibrated figure report."""
+def _recompute_table_cell(req, tables):
+    if tables is None:
+        raise FigError("table_cell recompute needs the case tables (pass tables=... to audit_result or --tables on the CLI)")
+    from figtable import as_table, find_cell
+    tname = req.get("table")
+    pool = tables
+    table = None
+    if isinstance(pool, dict):
+        if tname is not None and str(tname) in pool:
+            table = as_table(pool[str(tname)], name=str(tname))
+        elif tname is None and len(pool) == 1:
+            k = next(iter(pool))
+            table = as_table(pool[k], name=str(k))
+        elif tname is not None:
+            raise FigError(f"table {tname!r} not found in tables {sorted(map(str, pool))}")
+        else:
+            raise FigError(f"recompute spec needs 'table'; available: {sorted(map(str, pool))}")
+    elif isinstance(pool, (list, tuple)):
+        if tname is None:
+            if len(pool) != 1:
+                raise FigError("recompute spec needs 'table' when several tables are supplied")
+            table = as_table(pool[0])
+        else:
+            try:
+                idx = int(tname)
+            except (TypeError, ValueError):
+                idx = None
+            if idx is not None and 0 <= idx < len(pool):
+                table = as_table(pool[idx], name=str(tname))
+            else:
+                hits = [t for t in pool if isinstance(t, dict) and str(t.get("name")) == str(tname)]
+                if len(hits) == 1:
+                    table = as_table(hits[0], name=str(tname))
+                else:
+                    raise FigError(f"table {tname!r} not found among {len(pool)} tables")
+    else:
+        table = as_table(pool, name=str(tname) if tname is not None else None)
+    if tname is not None and isinstance(table, dict):
+        table["name"] = str(tname)
+    hit = find_cell(table, req.get("row"), req.get("col"))
+    parsed = hit["parsed"]
+    field = str(req.get("field", "value")).strip().lower()
+    if parsed.get("missing"):
+        raise FigError(f"{hit['locator']}: cell is a missing-data marker ({hit['raw']!r})")
+    unit = parsed.get("unit_canonical") or parsed.get("unit")
+    if field == "value":
+        if parsed.get("interval") is not None:
+            lo, hi = parsed["interval"]
+            return {"kind": "number", "value": (lo + hi) / 2.0, "sigma": abs(hi - lo) / 2.0,
+                    "unit": unit, "source": hit["locator"] + " (interval midpoint)"}
+        if parsed.get("value") is None:
+            raise FigError(f"{hit['locator']}: cell {hit['raw']!r} has no numeric value")
+        return {"kind": "number", "value": parsed["value"], "sigma": parsed.get("sigma") or 0.0,
+                "unit": unit, "span_value": parsed.get("interval"), "source": hit["locator"]}
+    if field == "sigma":
+        if parsed.get("sigma") is None:
+            raise FigError(f"{hit['locator']}: cell {hit['raw']!r} carries no sigma")
+        return {"kind": "number", "value": parsed["sigma"], "sigma": 0.0, "unit": unit,
+                "source": hit["locator"] + " (sigma)"}
+    if field in ("lo", "low", "lower", "hi", "high", "upper"):
+        if parsed.get("interval") is None:
+            raise FigError(f"{hit['locator']}: cell {hit['raw']!r} carries no interval")
+        lo, hi = parsed["interval"]
+        v = lo if field in ("lo", "low", "lower") else hi
+        return {"kind": "number", "value": v, "sigma": 0.0, "unit": unit,
+                "source": hit["locator"] + f" (interval {field})"}
+    raise FigError("table_cell field must be value, sigma, lo or hi")
+
+
+def recompute_claim(report, req, tables=None):
+    """Recompute one claimed value from the calibrated figure report or case tables."""
     if not isinstance(req, dict):
         raise FigError("recompute spec must be an object with panel and kind")
     pid = req.get("panel")
     kind = str(req.get("kind") or "").strip()
+    if kind == "table_cell":
+        return _recompute_table_cell(req, tables)
     panel = _panel(report, pid)
     if kind == "axis_scale":
         axis = req.get("axis", "y_axis")
@@ -277,7 +404,7 @@ def _compare_claim(ans, got, path, issues):
     return row
 
 
-def audit_result(result, case=None, report=None):
+def audit_result(result, case=None, report=None, tables=None):
     """Audit one result.json. Returns a deterministic audit report dict."""
     issues = []
     counts = {"answers": 0, "with_evidence": 0, "direct": 0, "inferred": 0, "undetermined": 0,
@@ -321,9 +448,10 @@ def audit_result(result, case=None, report=None):
             if eid in evidence_index:
                 _issue(issues, "evidence_id_duplicate", path, f"duplicate evidence id {eid!r}")
             evidence_index[eid] = ev
-            if not str(ev.get("locator") or "").strip():
+            ev_loc = ev.get("locator") or ev.get("location") or ev.get("source") or ev.get("where") or ""
+            if not str(ev_loc).strip():
                 _issue(issues, "evidence_locator_missing", path, f"evidence {eid!r} needs a locator (figure/panel/axis/caption position)")
-            if not str(ev.get("figure") or ev.get("panel") or "").strip():
+            if not str(ev.get("figure") or ev.get("figure_id") or ev.get("panel") or ev.get("source") or "").strip():
                 _issue(issues, "evidence_figure_missing", path, f"evidence {eid!r} should name the figure or panel", "warning")
     elif isinstance(evidence_list, dict):
         for k, ev in evidence_list.items():
@@ -364,9 +492,10 @@ def audit_result(result, case=None, report=None):
                     _issue(issues, "unexpected_answer_id", path, f"answer id {aid!r} is not listed in required_answers", "warning")
             if "uncertainty" in ans and not isinstance(ans.get("uncertainty"), dict):
                 _issue(issues, "bad_answer_uncertainty", path, "answer uncertainty must be an object (e.g. {sigma, unit, note})", "warning")
-            cls = ans.get("evidence_class")
+            cls_raw = ans.get("evidence_class")
+            cls = _norm_cls(cls_raw)
             if cls not in EVIDENCE_CLASSES:
-                _issue(issues, "bad_evidence_class", path, f"evidence_class {cls!r} must be one of {list(EVIDENCE_CLASSES)}")
+                _issue(issues, "bad_evidence_class", path, f"evidence_class {cls_raw!r} must be one of {list(EVIDENCE_CLASSES)} (synonyms such as printed/estimated/unknown are accepted)")
             elif cls == "undetermined":
                 counts["undetermined"] += 1
             elif cls == "direct":
@@ -377,7 +506,7 @@ def audit_result(result, case=None, report=None):
             if isinstance(ev_ids, str):
                 ev_ids = [ev_ids]
             ev_ids = [e for e in (ev_ids or []) if isinstance(e, str)]
-            locator = str(ans.get("locator") or "").strip()
+            locator = _answer_locator(ans)
             if ev_ids or locator:
                 counts["with_evidence"] += 1
             else:
@@ -409,21 +538,22 @@ def audit_result(result, case=None, report=None):
                         _issue(issues, "unknown_unit", path, str(exc))
             req = ans.get("recompute")
             if req is not None:
-                if report is None:
+                kind_req = str(req.get("kind") or "").strip() if isinstance(req, dict) else ""
+                if report is None and not (kind_req == "table_cell" and tables is not None):
                     _issue(issues, "recompute_without_report", path, "answer requests recompute but no figure report was supplied", "warning")
                 else:
                     pid = req.get("panel") if isinstance(req, dict) else None
                     if pid in panel_error and panel_error[pid] and cls != "undetermined":
                         _issue(issues, "uncalibrated_source", path,
                                f"answer relies on panel {pid} which has unresolved error flag(s) {panel_error[pid]}; classify as undetermined or justify a workaround")
-                    loc_txt = str(ans.get("locator") or "").strip()
+                    loc_txt = _answer_locator(ans)
                     if pid and loc_txt:
                         mentioned = re.findall(r"panel\s+([A-Za-z0-9_-]+)", loc_txt, flags=re.IGNORECASE)
                         if mentioned and str(pid).lower() not in [m.lower() for m in mentioned]:
                             _issue(issues, "locator_panel_mismatch", path,
                                    f"locator mentions panel(s) {mentioned} but recompute uses panel {pid!r}", "warning")
                     try:
-                        got = recompute_claim(report, req)
+                        got = recompute_claim(report, req, tables=tables)
                     except FigError as exc:
                         counts["recompute_failed"] += 1
                         _issue(issues, "recompute_failed", path, f"cannot recompute claim: {exc}")

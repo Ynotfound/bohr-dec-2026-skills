@@ -5,11 +5,20 @@ Commands:
   synth <outdir>
   scan <image.png> --x-labels a,b,c --y-labels lo,...,hi [--x-scale auto] [--y-scale auto] [--out scan.json]
   baseline <sheet.json> [--out baseline.json]
-  audit <result.json> --case case.json [--sheet sheet.json] [--out audit.json]
+  audit <result.json> --case case.json [--sheet sheet.json] [--tables NAME=FILE] [--out audit.json]
+  probe <image.png> [--out probe.json]
+  frames <image.png> [--out frames.json]
+  ticks <image.png> --side bottom|top|left|right [--panel N | --rect x0,y0,x1,y1] [--out ticks.json]
+  crop <image.png> --box x0,y0,x1,y1 --out crop.png [--scale 2]
+  ascii <image.png> [--cols 100] [--box x0,y0,x1,y1] [--ink-only 1]
+  digitize <image.png> --kind line|scatter|bar|box|heatmap|scalebar [--panel N] [--sheet sheet.json --panel-id ID]
+  tables <table-file> [--format auto] [--out tables.json]
+  tablecell <table-file> --row ROW [--col COL] [--out cell.json]
   demo <outdir>
   demo2 <outdir>
+  demo3 <outdir>
 
-Exit codes: 0 ok, 2 readable input error, 3 audit found error-level issues.
+Exit codes: 0 ok, 2 readable input error, 3 audit or demo self-check found error-level issues.
 """
 from __future__ import annotations
 
@@ -30,6 +39,7 @@ from figscan import (
 from figread import find_peaks, read_sheet
 from figaudit import _sigma_for, audit_result
 import figextra
+import figcmds
 
 
 def parse_args(argv):
@@ -57,11 +67,13 @@ ALLOWED_OPTS = {
     "read": {"out", "panel", "px-sigma", "window", "prominence", "rdp"},
     "synth": set(),
     "scan": {"x-labels", "y-labels", "x-scale", "y-scale", "px-sigma", "out"},
-    "audit": {"case", "sheet", "out"},
+    "audit": {"case", "sheet", "tables", "out"},
     "baseline": {"out"},
     "demo": set(),
     "demo2": set(),
 }
+for _c, _a in figcmds.ALLOWED_OPTS.items():
+    ALLOWED_OPTS.setdefault(_c, set()).update(_a)
 
 
 def _validate_opts(cmd, opts):
@@ -145,7 +157,7 @@ def cmd_audit(args):
     pos, opts = parse_args(args)
     _validate_opts("audit", opts)
     if not pos:
-        raise FigError("usage: audit <result.json> --case case.json [--sheet sheet.json] [--out audit.json]")
+        raise FigError("usage: audit <result.json> --case case.json [--sheet sheet.json] [--tables NAME=FILE] [--out audit.json]")
     if "case" not in opts:
         raise FigError("audit: --case is required")
     result = load_json(pos[0], "result.json")
@@ -153,7 +165,19 @@ def cmd_audit(args):
     report = None
     if opts.get("sheet"):
         report = read_sheet(load_json(opts["sheet"], "reading sheet"))
-    audit = audit_result(result, case, report)
+    tables = None
+    if opts.get("tables"):
+        tables = {}
+        for part in str(opts["tables"]).split(","):
+            part = part.strip()
+            if not part:
+                continue
+            if "=" in part:
+                tname, tpath = part.split("=", 1)
+                tables[tname.strip()] = tpath.strip()
+            else:
+                tables[Path(part).stem] = part
+    audit = audit_result(result, case, report, tables=tables)
     if opts.get("out"):
         write_json(opts["out"], audit)
     print(f"audit ok={audit['ok']} answers={audit['counts']['answers']} "
@@ -493,7 +517,10 @@ def cmd_demo2(args):
 
 
 COMMANDS = {"read": cmd_read, "synth": cmd_synth, "scan": cmd_scan, "audit": cmd_audit,
-            "baseline": cmd_baseline, "demo": cmd_demo, "demo2": cmd_demo2}
+            "baseline": cmd_baseline, "demo": cmd_demo, "demo2": cmd_demo2,
+            "probe": figcmds.cmd_probe, "frames": figcmds.cmd_frames, "ticks": figcmds.cmd_ticks,
+            "crop": figcmds.cmd_crop, "ascii": figcmds.cmd_ascii, "digitize": figcmds.cmd_digitize,
+            "tables": figcmds.cmd_tables, "tablecell": figcmds.cmd_tablecell, "demo3": figcmds.cmd_demo3}
 
 
 def main(argv=None):

@@ -1,0 +1,100 @@
+# 规则与统计定义（experiment-anomalies）
+
+本文件说明 `scripts/tables.py`（读表与单位）与 `scripts/engine.py`（统计与判定）里实际执行的规则。所有阈值都写在 `engine.DEFAULTS` 中，可由 `case.json` 的 `options` 覆盖；覆盖后的值记录在 `result.json` 的 `options_used` 与 `experiment_plan.parameters`。
+
+## 1. 读表（tables.py）
+
+- **CSV/TSV/分号/竖线分隔**：自动嗅探分隔符；跳过空行与 `#` 注释行（注释记入 `notes`）；第一条非注释行作为表头，`header_line` 记录物理行号；每行带 `_row`（物理行号）与 `_data_index`（数据行序号）。
+- **XLSX**：纯标准库（`zipfile` + `xml.etree.ElementTree`）读取 `sharedStrings`、内联字符串、布尔、数值与多工作表；**日期保持 Excel 序列号**，不自动转日期。
+- **JSON 布局**：记录列表、`{columns, rows}`、`{series: {name: {x/time/t/cycle, y/value/values, unit, sample, batch, channel, group, replicate}}}`、`{sheets: {...}}`，以及键为 `data/records/rows/tables/items` 的包装对象。
+- 列名去重（重名追加 `__2`）；列画像最多扫描前 200000 行。
+
+### 1.1 列角色识别（detect_roles）
+
+- 带括号或尾缀单位：`load (kN)`、`load_kN`、`load/kN`、`load kN`、`load-kN`；单位尾缀为单字母时，只有基名包含指标线索词（strain/force/load/temp/time/displacement/reading/measure/score/…）才拆为单位。
+- 角色关键字（按优先级 unit → flag → replicate → time → sample → batch → channel → group）：
+  - time：time, timestamp, t, x, cycle, step, epoch, iteration, split, fold, dose, concentration, period, index, idx, 时间, 周期, 轮次, 步
+  - sample：sample, specimen, object, subject, id, 样本, 样品, 试件, 试样
+  - batch：batch, lot, run, plate, 批次, 批
+  - channel：channel, chan, ch, sensor, gauge, probe, station, 通道, 测点, 传感器
+  - group：group, condition, treatment, arm, class, label, cohort, 组别, 分组, 处理, 条件
+  - replicate：replicate, rep, repeat, trial, 重复；unit：unit, units, 单位；flag：flag, status, quality, note, remarks, comment, 备注, 标记
+- 其余列若 `numeric_fraction >= 0.6` 且至少 1 个数值 → 指标列（metrics），按“基名含指标线索词优先 → numeric_fraction 降序 → 原始列序”排序；否则进 `other_columns`。
+- 若 time 角色列数值占比 < 0.5 且没有 group 列，则改当 group 处理。
+
+### 1.2 数值解析与单位换算（parse_number / normalize_unit）
+
+- 支持 Unicode 负号 `−`、千分位逗号、前后空白、尾随单位（如 `12.5 kN`）、百分比。
+- 缺失记号：空串、NA、N/A、NaN、null、none、--、-、?、…（不区分大小写）→ 记 gap。
+- 哨兵值：`-999`、`-9999`、`9999`、`-99999`（数值精确相等）→ 记 `sentinel_suspect` gap，原始字面量保留供复核，不参与统计。
+- 单位表（75 个别名，9 个量纲）换算到各量纲的规范单位，记录 `factor` 与 `offset`：
+
+| 量纲 | 支持单位（示例） | 规范单位与换算要点 |
+| --- | --- | --- |
+| 应变 strain | ue/με（微应变）、me/mε（毫应变）、strain、% | 乘法到规范应变（微应变 1e-6，毫应变 1e-3，% 0.01） |
+| 长度 length | um/µm、mm、cm、m、nm | 乘法到规范长度 |
+| 温度 temperature | degC/℃/°C、K | K → degC 为仿射 −273.15 |
+| 电压 voltage | V、mV、uV/µV | 乘法 |
+| 时间 time | s、ms、min、h | 乘法 |
+| 角度 angle | deg/°、rad | 乘法到弧度 |
+| 压强 pressure | Pa、kPa、MPa、bar、psi | 乘法到 Pa |
+| 力 force | N、kN、mN、lbf | 乘法到 N |
+
+- 单元格自带单位（如 `12.5 kN`）会覆盖表头单位并记入 `unit_normalization.notes` 与序列 `unit_mixed`；不认识的单元格单位记 `unit_unrecognized` 并沿用表头单位。
+- 换算后的数值写入 `y_value`（规范单位），原始字面量写入 `y_raw`，两者都保留。
+
+## 2. 序列拆分（build_series）
+
+- 拆分键：`(来源文件, 工作表, 指标列, sample, batch, channel, group, replicate)`。
+- x：time 列为数值列时逐行解析（非数值记 `x_not_numeric` gap）；否则用 `_data_index` 行序号，`x_kind` 标为 row index。
+- 点按 `(x, 行号)` 排序；同一序列 x 重复时记 `duplicate_x` 质量标记并保留两点。
+
+## 3. 序列统计（analyze_series）
+
+- **趋势**：Theil–Sen 斜率（≤300 点用精确成对斜率中位数，>300 点用分块中位数近似，`trend.method` 注明），截距取 `median(y - slope*x)`；Mann–Kendall 检验（含并列校正的 S、方差与 Z，p 用 `erfc` 正态近似）；`significant = p < mk_alpha`（默认 0.05），方向 `increasing/decreasing/flat`（未显著统一记 `flat`，汇总在 `summary.trend_counts.flat_or_ns`）。报告 `slope_per_x`、`total_change = slope * (x_max - x_min)`、`mk_S/mk_Z/mk_p`。
+- **拐点 / 阶梯检验（change_point_test，趋势稳健）**：
+  - 先把饱和点排除；对每个切分点 k（两侧各 ≥3 点）分别拟合两段 Theil–Sen 直线，计算切分中点 `x_mid=(x_k+x_{k+1})/2` 处的外推跳跃 `jump = (a_R + b_R*x_mid) - (a_L + b_L*x_mid)`；
+  - 噪声尺度 `sigma_noise` 取一阶差分斜率的中位数绝对偏差 `1.4826*MAD(diff)/sqrt(2)`（对单个台阶或单个离群点稳健；为 0 时退回残差稳健 sigma）；
+  - 杠杆 `lev = Σ_side [1/m + (x_mid - xbar)^2/Sxx]`，`z = |jump| / (sigma_noise*sqrt(lev))`，原始 p = `erfc(z/sqrt(2))`；
+  - 取 |z| 最大的切分点，p 乘以切分点个数做 Bonferroni 校正；`significant = p_adj < change_point_alpha`（默认 0.01）。
+  - 纯单调趋势因两侧直线各自跟随趋势，jump ≈ 0，不会像原始 Pettitt 那样“逢趋势必报拐点”。点数 < max(6, min_change_points) 或 > max_change_points 时跳过并记录 `reason`。`engine.pettitt` 作为经典实现保留，但不参与判定。
+- **残差与尺度**：`resid_i = y_i - (a_ts + b_ts*x_i)`；排除饱和点后的残差中位数 `med_res`、MAD `mad_res`、`sigma = 1.4826 * mad_res`；若为 0，依次退回 `robust_sigma(resid)`（IQR/1.349 → 平均绝对偏差）与 `robust_sigma(ys)`，并记 `zero_residual_mad` 标记。
+- **饱和判定（先于异常判定）**：把连续相同读数（容差 `1e-9 * 极差`）分段；长度 ≥ `saturation_min_run`（默认 3）且取值等于序列最小值或最大值 → 全部标 `saturated`；整条序列恒定且点数 ≥ `min_series_points` 同样标记；若设置了 `sensor_range=[lo, hi]`，精确落在边界上的点也标 `saturated`。饱和点不参与异常候选、不参与残差尺度，行号保留在 `data_quality.flags`。
+- **平台期**：在 `plateau_frac_range`（默认 0.05）倍极差带宽内的连续段，输出 `x_start/x_end/y_median/from_row/to_row`。
+- **异常点（双通道）**：
+  - modified z：`mz = 0.6745 * (resid_i - med_res) / mad_res`（mad 为 0 时用 `sigma_eff/1.4826`）；`|mz| > modz_threshold`（默认 3.5）命中。
+  - 留一局部偏离：邻域取序列索引 `[i-w, i+w]`（`local_window` 默认 3）内除自身以外的**非饱和点残差**；`local_resid = resid_i - median(邻域残差)`；`local_ratio = |local_resid| / sigma_eff`；当 `local_ratio > local_ratio_threshold`（默认 5.0）且符号与 `resid_i - med_res` 一致（或 sigma_eff=0 时无界）命中。
+  - 两者任一命中即为异常；`score = max(|mz|, 0.7*local_ratio)`（无界记 99）；`severity = high` 当 `|mz| >= 5` 或 `local_ratio >= 10`，否则 medium。
+
+## 4. 短序列 / 组内重复（analyze_tabular）
+
+- 点数 < `min_series_points`（默认 4）的序列不单独做趋势，按 `(来源, 工作表, 指标, sample, batch, channel, group)` 汇总为一组重复值。
+- 每组输出 `n_values`、`median`、`mad`、`robust_sigma`、`min`、`max`、`rows`、`is_control`。
+- 组内离群：MAD > 0 时 `|0.6745*(y-med)/MAD| > modz_threshold` → `replicate_outlier`；MAD = 0 且存在与多数值不同的读数 → `differing_replicate`（`score=2.0`，`severity=low`，提示先核对录入）。
+- 重复数不足：`n < min_replicates`（默认 3）记 `replicate_shortfall` 标记（不足 2 个或全相等时也会记录）。
+- 对照范围（同来源+工作表+指标内）：有对照组时，`center = median(对照全部读数)`，`scale = robust_sigma(对照读数)`，为 0 时退回非对照组的组内 MAD 中位数；某组 `|组中位数 - center| > group_shift_threshold * scale` → `group_shift` 异常（`methods=[control_shift]`）。
+- 无对照范围：若组数 ≥ 4，则对每组用其余组中位数做留一比较，超过 `group_shift_threshold` 倍稳健 sigma → `extreme_group`（`methods=[leave_one_out_group_median]`，`severity=medium`）。无对照范围记录在 `no_control_scopes`。
+- 对照组识别：`control_names` 列表 + 默认词（control、ctrl、blank、sham、vehicle、对照、空白、阴性 等，忽略大小写）；匹配 group 或 sample 维度。
+
+## 5. 异常归因（attribute_anomalies_by_scope）
+
+- 在 `(source, metric)` 范围内聚类，避免不同数据集互相稀释：
+  - **共享时间点**：同一 x 上出现 ≥2 条不同序列的异常 → `shared_timepoints`；含对照 → 标签 `shared_with_control`，否则 `shared_timepoint`。
+  - **维度簇**：对 batch、channel、sample、group 四个维度，若某取值的异常数 ≥2 且占该范围异常总数比例 ≥ 0.6 → 生成簇（`CL-xx`），并计算 `enrichment = share / (该范围暴露序列占比)`。
+- 每条异常标签优先级：`shared_with_control`/`shared_timepoint` → `batch_cluster` → `channel_cluster` → `sample_cluster` → `group_cluster`（跳过对照组）→ `isolated`。
+- 异常编号 `AN-001…` 按稳定顺序分配，归因结果写入 `anomaly.attribution = {label, dimension, value, cluster_size, share, cluster_id?}`。
+
+## 6. 证据强度（_strength）
+
+`evidence_strength = 0.35*consistency + 0.25*coverage + 0.20*artifact_free + 0.20*control_status`，四舍五入 3 位：
+
+- `consistency`：复现一致性（如簇覆盖 ≥2 条序列记 1.0，否则 0.6；趋势规则为多数方向占比）。
+- `coverage`：涉及范围（如簇 share，或异常数/总异常数，封顶 1.0）。
+- `artifact_free`：`1 - 饱和点数/总点数`。
+- `control_status`：对照逻辑（对照涉及该因素记 0.2 反对；该 (source, metric) 范围内存在对照记 1.0；无对照记 0.5 或 0.3）。
+- `confidence`：≥0.75 high，≥0.5 medium，否则 low。排序按 `(-evidence_strength, rule)`，编号 `C-01…`。
+
+## 7. 确定性与可复现
+
+- 无随机数、无时间戳参与结果（`change_log` 只记录动作与路径），字典顺序固定，ID 分配顺序固定；同一输入与阈值重复运行得到字节一致的 `result.json` / `report.md`。
+- 仅用 Python 3.10+ 标准库；无网络访问；输出路径由命令行参数决定。

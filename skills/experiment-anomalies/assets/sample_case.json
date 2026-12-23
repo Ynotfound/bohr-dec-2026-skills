@@ -1,0 +1,24 @@
+{
+  "case_id": "sample-synthetic-001",
+  "title": "虚构合成样例：弯曲读数 + JSON 曲线（仅用于演示，非真实实验）",
+  "note": "synthetic fictional sample for demonstration only",
+  "inputs": ["sample_readings.csv", "sample_curves.json"],
+  "options": {
+    "control_names": ["control", "ctrl", "blank"],
+    "min_replicates": 3
+  },
+  "output_contract": {
+    "fields": [
+      "case_id",
+      "status",
+      "trends",
+      "anomalies",
+      "possible_causes",
+      "review_steps",
+      "follow_up_experiments",
+      "experiment_plan",
+      "basis_and_risks",
+      "confirmation_items"
+    ]
+  }
+}

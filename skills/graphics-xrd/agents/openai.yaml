@@ -1,0 +1,4 @@
+interface:
+  display_name: "XRD Figure Check & Repair"
+  short_description: "Audit an XRD figure package against data.json and repair it"
+  default_prompt: "Use $graphics-xrd to run fix_figure.py on the XRD figure package into /app/output, verify the repaired figure.svg, figure.png and issues.json, and write the platform result.json contract."

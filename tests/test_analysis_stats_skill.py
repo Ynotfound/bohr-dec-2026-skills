@@ -1,0 +1,905 @@
+"""Regression tests for the analysis-stats skill (Python stdlib unittest only).
+
+Run from the repository root:
+    python -B -m unittest discover -s tests -p test_analysis_stats_skill.py -v
+
+The tests never write inside the skill directory; every temporary file goes to
+a TemporaryDirectory (which honours the platform TMP/TEMP/PUBLIC_TMP).
+"""
+import json
+import math
+import os
+import random
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SCRIPTS = HERE.parent / "skills" / "analysis-stats" / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+import analyze as A  # noqa: E402
+import baseline_naive as BN  # noqa: E402
+import charts as CH  # noqa: E402
+import contract_fill as CF  # noqa: E402
+import dataclean as DC  # noqa: E402
+import statlib as S  # noqa: E402
+import verify_result as V  # noqa: E402
+
+PY = [sys.executable, "-B", "-X", "utf8"]
+
+
+def write_text(path, text):
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8", newline="\n")
+    return p
+
+
+def run_case(tmp, case_obj, files=None, task_text=None, boot=120, name="r1", alpha=0.05):
+    """Write case.json (+ optional data files / task.md) under tmp/in_<name> and run the pipeline."""
+    root = Path(tmp) / ("in_" + name)
+    root.mkdir(parents=True, exist_ok=True)
+    for fn, content in (files or {}).items():
+        write_text(root / fn, content)
+    cpath = write_text(root / "case.json", json.dumps(case_obj, ensure_ascii=False, indent=1))
+    tpath = None
+    if task_text is not None:
+        tpath = write_text(root / "task.md", task_text)
+    work = Path(tmp) / ("work_" + name)
+    out = Path(tmp) / ("out_" + name) / "result.json"
+    res, out_json, ctx, tables, loaded = A.run_pipeline(str(cpath), str(tpath) if tpath else None, None, str(work), str(out), alpha, boot)
+    return res, out_json, cpath, tpath
+
+
+def two_group_csv(sep=",", dup=True, missing=True):
+    rows = ["sid,group,value,site"]
+    a = [10.1, 9.8, 10.3, 10.0, 9.9, 10.2, 10.4, 9.7]
+    b = [12.1, 11.8, 12.4, 12.0, 11.9, 12.2, 12.5, 11.7]
+    i = 1
+    for v in a:
+        rows.append("%d,control,%.1f,lab1" % (i, v))
+        i += 1
+    if missing:
+        rows.append("%d,control,NA,lab1" % i)
+        i += 1
+    for v in b:
+        rows.append("%d,treated,%.1f,lab1" % (i, v))
+        i += 1
+    if dup:
+        rows.append("%d,treated,%.1f,lab1" % (i - 1, b[-1]))
+    return "\n".join(rows) + "\n"
+
+
+class TestStatlib(unittest.TestCase):
+    def test_describe_and_quantiles(self):
+        xs = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]
+        d = S.describe(xs)
+        self.assertEqual(d["n"], 8)
+        self.assertAlmostEqual(d["mean"], 5.0)
+        self.assertAlmostEqual(d["sd"], math.sqrt(32.0 / 7.0), places=9)
+        self.assertAlmostEqual(d["median"], 4.5)
+        self.assertAlmostEqual(d["q1"], 4.0)
+        self.assertAlmostEqual(d["q3"], 5.5)
+        self.assertAlmostEqual(d["iqr"], 1.5)
+        self.assertEqual((d["min"], d["max"]), (2.0, 9.0))
+        lo, hi = d["ci_95_mean"]
+        self.assertLess(lo, 5.0)
+        self.assertGreater(hi, 5.0)
+        self.assertEqual(S.quantile([1.0, 2.0, 3.0, 4.0], 0.5), 2.5)
+        self.assertIsNone(S.describe([]))
+
+    def test_normality_and_levene(self):
+        grid = [float(i) for i in range(1, 21)]
+        sw = S.shapiro_wilk(grid)
+        self.assertGreater(sw["W"], 0.90)
+        self.assertGreater(sw["p_value"], 0.05)
+        self.assertEqual(S.normality_test(grid)["test"], "shapiro_wilk")
+        self.assertEqual(S.normality_test([1.0, 2.0])["test"], "none")
+        skewed = [1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 1.0, 1.0, 1.0, 50.0]
+        self.assertLess(S.shapiro_wilk(skewed)["p_value"], 0.01)
+        dn = S.dagostino_k2([float(i) for i in range(1, 60)])
+        self.assertIn("K2", dn)
+        self.assertIn("p_value", dn)
+        eq = S.levene([grid, [v + 1.0 for v in grid]])
+        self.assertGreater(eq["p_value"], 0.5)
+        neq = S.levene([[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [10.0, 20.0, 30.0, 40.0, 50.0, 60.0]])
+        self.assertLess(neq["p_value"], 0.05)
+        self.assertEqual(neq["center"], "median")
+
+    def test_t_distribution_and_two_group_methods(self):
+        self.assertAlmostEqual(S.t_ppf(0.975, 8), 2.306004135, places=6)
+        self.assertAlmostEqual(S.t_two_sided(S.t_ppf(0.975, 8), 8), 0.05, places=6)
+        self.assertAlmostEqual(S.t_two_sided(-5.0, 8), 0.0010528257933665394, places=12)
+        xs = [10.0, 11.0, 12.0, 13.0, 14.0]
+        ys = [15.0, 16.0, 17.0, 18.0, 19.0]
+        st = A._run_method("student_t", [xs, ys])
+        self.assertEqual(st["statistic"]["df"], 8)
+        self.assertAlmostEqual(st["statistic"]["t"], -5.0, places=9)
+        self.assertAlmostEqual(st["p_value"], 0.0010528257933665394, places=12)
+        wt = A._run_method("welch_t", [xs, ys])
+        self.assertAlmostEqual(wt["statistic"]["t"], -5.0, places=9)
+        mw = S.mann_whitney(xs, ys)
+        self.assertEqual(mw["U1"], 0.0)
+        self.assertEqual(mw["method"], "exact")
+        self.assertAlmostEqual(mw["p_value"], 2.0 / 252.0, places=12)
+        self.assertAlmostEqual(mw["auc"], 0.0)
+        self.assertAlmostEqual(mw["rank_biserial_r"], -1.0)
+
+    def test_anova_welch_kruskal(self):
+        gs = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]
+        an = S.anova_oneway(gs)
+        self.assertAlmostEqual(an["F"], 27.0, places=9)
+        self.assertEqual((an["df1"], an["df2"]), (2, 6))
+        self.assertAlmostEqual(an["p_value"], 0.001, places=9)
+        self.assertAlmostEqual(an["eta_squared"], 0.9, places=9)
+        self.assertGreater(an["omega_squared"], 0.8)
+        self.assertLess(an["omega_squared"], 0.9)
+        wa = S.welch_anova(gs)
+        self.assertAlmostEqual(wa["F"], 23.142857142857142, places=6)
+        self.assertEqual(wa["df1"], 2)
+        kw = S.kruskal(gs)
+        self.assertAlmostEqual(kw["H"], 7.2, places=9)
+        self.assertEqual(kw["df"], 2)
+        self.assertAlmostEqual(kw["epsilon_squared"], 0.9, places=9)
+        self.assertLess(kw["p_value"], 0.05)
+
+    def test_correlation_and_ols(self):
+        x = [1.0, 2.0, 3.0, 4.0, 5.0]
+        y = [2.0, 4.0, 5.0, 4.0, 5.0]
+        pr = S.pearson(x, y)
+        self.assertAlmostEqual(pr["r"], 0.7745966692414834, places=9)
+        self.assertAlmostEqual(pr["p_value"], 0.12402706265755457, places=6)
+        self.assertEqual(pr["ci_method"], "fisher_z")
+        self.assertLess(pr["ci_95"][0], pr["r"])
+        self.assertGreater(pr["ci_95"][1], pr["r"])
+        sp = S.spearman(x, y)
+        self.assertAlmostEqual(sp["rho"], 0.7378647873726218, places=9)
+        kt = S.kendall_tau_b(x, y)
+        self.assertAlmostEqual(kt["tau"], 0.6708203932499369, places=9)
+        fit = S.ols(y, [x], ["x"])
+        self.assertEqual(fit["names"], ["intercept", "x"])
+        self.assertAlmostEqual(fit["coefficients"][0], 2.2, places=9)
+        self.assertAlmostEqual(fit["coefficients"][1], 0.6, places=9)
+        self.assertAlmostEqual(fit["r_squared"], 0.6, places=9)
+        self.assertAlmostEqual(fit["residual_sd"], math.sqrt(0.8), places=9)
+        self.assertAlmostEqual(fit["df_resid"], 3)
+        self.assertEqual(len(fit["ci_95"]), 2)
+        bad = S.ols([1.0, 2.0, 3.0], [[1.0, 2.0, 3.0], [2.0, 4.0, 6.0]], ["a", "b"])
+        self.assertIn("error", bad)
+
+    def test_contingency_fisher_binomial_intervals(self):
+        chi = S.chi2_contingency([[10, 20], [30, 40]])
+        self.assertAlmostEqual(chi["chi2"], 0.7936507936507936, places=9)
+        self.assertAlmostEqual(chi["p_value"], 0.3729984836134872, places=9)
+        self.assertEqual(chi["df"], 1)
+        self.assertEqual(chi["n"], 100)
+        self.assertEqual(chi["min_expected"], 12.0)
+        self.assertAlmostEqual(chi["cramers_v"], 0.0890870806374748, places=9)
+        ya = S.chi2_contingency([[10, 20], [30, 40]], yates=True)
+        self.assertAlmostEqual(ya["chi2"], 0.4464285714285714, places=9)
+        self.assertEqual(ya["method"], "chi_square_yates")
+        fi = S.fisher_exact_2x2(1, 9, 11, 3)
+        self.assertAlmostEqual(fi["p_value"], 0.002759456185220083, places=9)
+        self.assertAlmostEqual(fi["odds_ratio"], 3.0 / 99.0, places=9)
+        self.assertGreater(fi["odds_ratio_haldane"], fi["odds_ratio"])
+        self.assertLess(fi["odds_ratio_haldane"], 1.0)
+        self.assertLess(fi["odds_ratio_ci_95"][0], fi["odds_ratio_haldane"])
+        self.assertGreater(fi["odds_ratio_ci_95"][1], fi["odds_ratio_haldane"])
+        self.assertAlmostEqual(S.binom_test_two_sided(8, 10, 0.5), 0.109375, places=9)
+        self.assertAlmostEqual(S.binom_test_two_sided(5, 10, 0.5), 1.0, places=9)
+        w = S.wilson_interval(5, 10)
+        self.assertAlmostEqual(w[0], 0.236593090512564, places=9)
+        self.assertAlmostEqual(w[1], 0.7634069094874361, places=9)
+        w0 = S.wilson_interval(0, 10)
+        self.assertEqual(w0[0], 0.0)
+        self.assertGreater(w0[1], 0.2)
+        self.assertLess(w0[1], 0.35)
+        cp = S.clopper_pearson(5, 10)
+        self.assertAlmostEqual(cp[0], 0.18708602844739985, places=6)
+        self.assertAlmostEqual(cp[1], 0.8129139715526001, places=6)
+        self.assertEqual(S.clopper_pearson(0, 10)[0], 0.0)
+
+    def test_effect_sizes_bootstrap_and_adjust(self):
+        cd = S.cohens_d([10.0, 11.0, 12.0], [15.0, 16.0, 17.0])
+        self.assertAlmostEqual(cd["d"], -5.0, places=9)
+        self.assertAlmostEqual(cd["g"], -4.0, places=9)
+        self.assertAlmostEqual(cd["j_correction"], 0.8, places=9)
+        self.assertAlmostEqual(cd["sd_pooled"], 1.0, places=9)
+        self.assertEqual(cd["ci_method"], "noncentral_t")
+        self.assertLess(cd["ci_95_g"][0], cd["g"])
+        self.assertGreater(cd["ci_95_g"][1], cd["g"])
+        pe = S.paired_effect([1.0, 2.0, 3.0, 4.0, 5.0])
+        self.assertAlmostEqual(pe["mean_diff"], 3.0, places=9)
+        self.assertAlmostEqual(pe["d_z"], 1.8973665961010275, places=9)
+        self.assertLess(pe["ci_95_dz"][0], pe["d_z"])
+        self.assertGreater(pe["ci_95_dz"][1], pe["d_z"])
+        boot = S.bootstrap_ci(lambda a: S.mean(a), [[1.0, 2.0, 3.0, 4.0, 5.0]], n_boot=200, seed=1)
+        self.assertEqual(len(boot), 2)
+        self.assertLess(boot[0], boot[1])
+        self.assertEqual(S.bootstrap_ci(lambda a: S.mean(a), [[1.0, 2.0, 3.0, 4.0, 5.0]], n_boot=200, seed=1), boot)
+        ws = S.wilcoxon_signed_rank([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
+        self.assertEqual(ws["W_plus"], 28.0)
+        self.assertEqual(ws["method"], "exact")
+        self.assertAlmostEqual(ws["p_value"], 0.015625, places=9)
+        adj = A.adjust_p([0.01, 0.04, 0.03, 0.2])
+        self.assertEqual([round(v, 6) for v in adj["holm"]], [0.04, 0.09, 0.09, 0.2])
+        self.assertAlmostEqual(adj["bh"][0], 0.04, places=9)
+        self.assertAlmostEqual(adj["bh"][1], 0.053333333333333344, places=9)
+        self.assertAlmostEqual(adj["bh"][2], 0.053333333333333344, places=9)
+        self.assertAlmostEqual(adj["bh"][3], 0.2, places=9)
+        self.assertEqual(S.magnitude_d(-1.1), "large")
+        self.assertEqual(S.magnitude_d(0.3), "small")
+        self.assertEqual(S.magnitude_r(0.4), "medium")
+        self.assertEqual(S.magnitude_eta2(0.02), "small")
+        self.assertEqual(S.magnitude_v(0.2, 1), "small")
+
+
+class TestDataClean(unittest.TestCase):
+    def test_csv_missing_duplicates_units_outliers(self):
+        csv = ("sid,grp,val,conc\n"
+               "1,A,10.5,1.2 mg/L\n"
+               "2,A,11.0,0.0013 g/L\n"
+               "3,A,NA,2.0 mg/L\n"
+               "4,B,20.1,1.5 mg/L\n"
+               "5,B,19.5,unknown\n"
+               "6,B,21.0,1.7 mg/L\n"
+               "6,B,21.0,1.7 mg/L\n"
+               "7,B,250.0,1.9 mg/L\n")
+        with tempfile.TemporaryDirectory(prefix="as-test-") as td:
+            p = write_text(Path(td) / "mini.csv", csv)
+            raw = DC.discover_tables(p)
+            self.assertEqual(len(raw), 1)
+            tc = DC.analyze_table(raw[0])
+        acc = tc["accounting"]
+        self.assertEqual(acc["n_rows_input"], 8)
+        self.assertEqual(acc["n_exact_duplicates_removed"], 1)
+        self.assertEqual((acc["n_rows_after_dedup"], acc["n_rows_analyzed"]), (7, 7))
+        self.assertEqual(acc["formula"], "n_rows_analyzed = n_rows_input - n_exact_duplicates_removed")
+        dup = tc["cleaning"]["duplicates"]
+        self.assertEqual(dup["removed"], [{"row": 8, "duplicate_of": 7}])
+        cols = {c["name"]: c for c in tc["columns"]}
+        self.assertEqual(cols["grp"]["role"], "categorical")
+        self.assertEqual(cols["val"]["role"], "numeric")
+        self.assertEqual(cols["val"]["n_missing"], 1)
+        self.assertEqual(cols["conc"]["n_missing"], 1)
+        self.assertEqual(cols["conc"]["unit"], "mg/L")
+        led = cols["conc"]["unit_ledger"]
+        self.assertEqual(led["status"], "converted")
+        self.assertEqual(led["units_seen"], {"mg/L": 5, "g/L": 1})
+        self.assertEqual(led["n_values_converted"], 1)
+        self.assertEqual(tc["cleaning"]["missing"]["val"]["tokens"], {"NA": 1})
+        self.assertEqual(tc["cleaning"]["missing"]["conc"]["tokens"], {"unknown": 1})
+        recs = tc["records"]
+        self.assertEqual([r["_row"] for r in recs], [2, 3, 4, 5, 6, 7, 9])
+        self.assertIsNone(recs[2]["val"])
+        self.assertIsNone(recs[4]["conc"])
+        self.assertAlmostEqual(recs[1]["conc"], 1.3, places=9)
+        self.assertAlmostEqual(recs[0]["val"], 10.5)
+        self.assertAlmostEqual(recs[6]["val"], 250.0)
+        ot = tc["cleaning"]["outliers"]["val"]
+        self.assertEqual(ot["rows_iqr_15"], [9])
+        self.assertEqual(ot["rows_extreme_3iqr"], [9])
+        self.assertEqual(ot["n_iqr_15"], 1)
+        self.assertEqual(ot["n_extreme_3iqr"], 1)
+
+    def test_sentinel_constant_identifier(self):
+        csv = ("sample_id,site,grp,reading\n"
+               "S001,lab1,A,10.2\nS002,lab1,A,999\nS003,lab1,B,12.4\n"
+               "S004,lab1,B,11.8\nS005,lab1,B,12.1\nS006,lab1,A,10.9\n"
+               "S007,lab1,A,11.1\nS008,lab1,B,12.0\nS009,lab1,A,10.7\n")
+        with tempfile.TemporaryDirectory(prefix="as-test-") as td:
+            p = write_text(Path(td) / "sent.csv", csv)
+            tc = DC.analyze_table(DC.discover_tables(p)[0])
+        cols = {c["name"]: c for c in tc["columns"]}
+        self.assertEqual(cols["sample_id"]["role"], "identifier")
+        self.assertEqual(cols["site"]["role"], "constant")
+        self.assertEqual(cols["grp"]["role"], "categorical")
+        self.assertIn("site", tc["cleaning"]["constant_columns"])
+        self.assertIn("sample_id", tc["cleaning"]["identifier_columns"])
+        sent = tc["cleaning"]["sentinels"]["reading"]
+        self.assertEqual(sent[0]["value"], 999.0)
+        self.assertEqual(sent[0]["count"], 1)
+        self.assertEqual(len(tc["records"]), 9)
+
+    def test_sqlite_field_ledger_and_dedup(self):
+        with tempfile.TemporaryDirectory(prefix="as-test-") as td:
+            db = Path(td) / "mini.db"
+            con = sqlite3.connect(str(db))
+            con.execute("CREATE TABLE m (id INTEGER, grp TEXT, conc, act TEXT, qty NUMERIC, note TEXT)")
+            con.executemany("INSERT INTO m VALUES (?,?,?,?,?,?)", [
+                (1, "A", 1.5, "10.5", 2, "ok"),
+                (1, "A", 1.5, "10.5", 2, "ok"),
+                (2, "A", "2.5 mg/L", "11.0", "bad", "x"),
+                (3, "B", None, None, None, None),
+            ])
+            con.commit()
+            con.close()
+            raw = DC.discover_tables(db)
+            self.assertEqual(len(raw), 1)
+            self.assertEqual(raw[0]["kind"], "sqlite")
+            self.assertEqual(raw[0]["row_ids"], [1, 2, 3, 4])
+            tc = DC.analyze_table(raw[0])
+        self.assertEqual(tc["accounting"]["n_exact_duplicates_removed"], 1)
+        self.assertEqual(tc["accounting"]["n_rows_analyzed"], 3)
+        self.assertEqual([r["_row"] for r in tc["records"]], [1, 3, 4])
+        self.assertEqual(tc["cleaning"]["duplicates"]["removed"], [{"row": 2, "duplicate_of": 1}])
+        dbf = tc["cleaning"]["db_fields"]
+        self.assertEqual(dbf["table"], "m")
+        self.assertTrue(dbf["rowid_available"])
+        self.assertIn("CREATE TABLE", dbf["sql"])
+        cols = dbf["columns"]
+        self.assertEqual(cols["conc"]["status"], "mixed_storage_classes")
+        self.assertEqual(cols["conc"]["typeof_counts"].get("real"), 2)
+        self.assertEqual(cols["conc"]["typeof_counts"].get("text"), 1)
+        self.assertEqual(cols["conc"]["numeric_parsed_from_text"], 2)
+        self.assertEqual(cols["act"]["declared_type"], "TEXT")
+        self.assertEqual(cols["act"]["status"], "declared_text_parsed_numeric")
+        self.assertEqual(cols["act"]["numeric_parsed_from_text"], 2)
+        self.assertEqual(cols["qty"]["status"], "declared_numeric_parsed_text")
+        self.assertEqual(cols["qty"]["numeric_parsed_from_text"], 0)
+        self.assertEqual(cols["note"]["status"], "consistent")
+        self.assertEqual(dbf["numeric_as_text_total"], 4)
+        self.assertEqual(cols["grp"]["status"], "consistent")
+
+    def test_csv_delimiter_encoding_and_bad_rows(self):
+        with tempfile.TemporaryDirectory(prefix="as-test-") as td:
+            p = Path(td) / "semi.csv"
+            p.write_bytes("id;group;val\n1;A;1,5\n2;A;2.5\n\n3;B;x\n".encode("utf-8-sig"))
+            raw = DC.discover_tables(p)
+            self.assertEqual(raw[0]["meta"]["encoding"], "utf-8-sig")
+            self.assertEqual(raw[0]["meta"]["delimiter"], ";")
+            tc = DC.analyze_table(raw[0])
+        self.assertEqual(tc["accounting"]["n_rows_input"], 3)
+        cols = {c["name"]: c for c in tc["columns"]}
+        self.assertEqual(cols["val"]["role"], "categorical")
+        self.assertFalse(cols["val"]["numeric_ok"])
+        self.assertEqual(cols["val"]["values_preview"], ["1,5", "2.5", "x"])
+        self.assertEqual(cols["group"]["role"], "categorical")
+        self.assertEqual([(r["_row"], r["val"]) for r in tc["records"]], [(2, "1,5"), (3, "2.5"), (5, "x")])
+        with tempfile.TemporaryDirectory(prefix="as-test-") as td:
+            p = write_text(Path(td) / "hdr.csv", "a,b\n")
+            tc2 = DC.analyze_table(DC.discover_tables(p)[0])
+        self.assertEqual(tc2["n_rows"], 0)
+        self.assertEqual(tc2["accounting"]["n_rows_input"], 0)
+
+
+class TestChartsAndContract(unittest.TestCase):
+    def test_svg_charts_and_selection(self):
+        with tempfile.TemporaryDirectory(prefix="as-test-") as td:
+            d = Path(td)
+            paths = [
+                CH.boxplot([("A", [1.0, 2.0, 3.0, 4.0]), ("B", [2.0, 3.0, 4.0, 9.0])], "box <t>", d / "box.svg", "val"),
+                CH.bar_ci(["A", "B"], [2.5, 4.5], [1.0, 2.0], [4.0, 7.0], "bar", d / "bar.svg", "mean"),
+                CH.histogram([1.0, 2.0, 2.0, 3.0, 4.0, 5.0, 5.0, 6.0], "hist", d / "hist.svg", "x"),
+                CH.qq_plot([1.0, 2.0, 2.5, 3.0, 4.0, 5.5, 8.0], "qq", d / "qq.svg"),
+                CH.scatter_ols([1.0, 2.0, 3.0, 4.0], [2.0, 4.1, 5.9, 8.2], 2.0, 0.1, "scatter", d / "sc.svg", "x", "y"),
+                CH.missing_bar(["a", "b", "c"], [0.0, 12.5, 40.0], "missing", d / "miss.svg"),
+            ]
+            for p in paths:
+                self.assertIsNotNone(p)
+                fp = Path(p)
+                self.assertTrue(fp.is_file())
+                txt = fp.read_text("utf-8")
+                self.assertTrue(txt.lstrip().startswith("<svg"))
+                self.assertTrue(txt.rstrip().endswith("</svg>"))
+                self.assertIn("http://www.w3.org/2000/svg", txt)
+            self.assertIn("&lt;t&gt;", Path(paths[0]).read_text("utf-8"))
+        expected = {"group_compare": "boxplot", "group_mean_ci": "bar_ci", "distribution": "histogram+qq",
+                    "correlation": "scatter_ols", "missing": "missing_bar", "categorical": "bar_ci"}
+        self.assertEqual(set(CH.CHART_RULES.keys()), set(expected.keys()))
+        for kind, ctype in expected.items():
+            sel = CH.select_chart(kind, ["alt_a", "alt_b"])
+            self.assertEqual(sel["purpose"], kind)
+            self.assertEqual(sel["chart_type"], ctype)
+            self.assertTrue(sel["reason"])
+            self.assertEqual(sel["alternatives"], ["alt_a", "alt_b"])
+        fallback = CH.select_chart("no_such_kind")
+        self.assertEqual(fallback["chart_type"], "none")
+        self.assertEqual(fallback["alternatives"], [])
+        self.assertIsNone(CH.boxplot([("A", [])], "empty", "unused.svg"))
+
+    def test_contract_fill_mapping_and_unmapped(self):
+        case = {"output_contract": ["cleaned_table", "cleaning_log", "descriptive_statistics", "mystery_metric",
+                                    "confidence_intervals", "interpretation", "db_fields"]}
+        result = {"case_id": "x", "status": "ok", "cleaned_data": [{"a": 1}], "cleaning": {"b": 2},
+                  "descriptive_stats": {"c": 3}, "confidence_intervals": [{"d": 4}],
+                  "interpretation_zh": {"summary": "s"}, "database_fields": {"tables": {}}}
+        out = CF.apply_contract(result, case)
+        self.assertEqual(out["cleaned_table"], [{"a": 1}])
+        self.assertEqual(out["cleaning_log"], {"b": 2})
+        self.assertEqual(out["descriptive_statistics"], {"c": 3})
+        self.assertEqual(out["interpretation"], {"summary": "s"})
+        self.assertEqual(out["db_fields"], {"tables": {}})
+        self.assertEqual(out["mystery_metric"]["status"], "not_auto_mapped")
+        self.assertEqual(out["mystery_metric"]["contract_field"], "mystery_metric")
+        oc = out["output_contract"]
+        self.assertEqual(oc["fields_required"], case["output_contract"])
+        self.assertEqual(oc["unmapped"], ["mystery_metric"])
+        self.assertFalse(oc["all_mapped"])
+        self.assertEqual(oc["mapped"]["cleaned_table"]["source"], "cleaned_data")
+        self.assertEqual(out["status"], "partial")
+        nested = {"output_schema": {"fields": [{"name": "cleaned_data"}, {"name": "custom_thing"}], "version": "1"}}
+        self.assertEqual(CF.extract_contract_fields(nested), ["cleaned_data", "custom_thing"])
+        plain = CF.apply_contract({"case_id": "y", "status": "ok"}, {})
+        self.assertEqual(plain["output_contract"]["fields_required"], [])
+        self.assertTrue(plain["output_contract"]["all_mapped"])
+        self.assertEqual(plain["status"], "ok")
+        self.assertEqual(CF.normalize("Cleaned Data / Final"), "cleaned_data_final")
+
+
+def multi_csv():
+    """Synthetic 24-row table with a 3-level group, sex, pre/post scores, a value and a binary responder."""
+    rng = random.Random(7)
+    rows = ["id,group,sex,pre_score,post_score,value,responder"]
+    i = 0
+    for gi, g in enumerate(["A", "B", "C"]):
+        n_male = 6 - 2 * gi
+        for k in range(8):
+            i += 1
+            sex = "M" if k < n_male else "F"
+            pre = round(10.0 + 2.0 * gi + rng.gauss(0.0, 1.2), 2)
+            delta = (2.0 if g == "A" else 0.5 if g == "B" else -0.4) + rng.gauss(0.0, 0.8)
+            post = round(pre + delta, 2)
+            val = round(0.5 * pre + rng.gauss(0.0, 1.0), 2)
+            resp = 1 if (k + 2 * gi) % 3 != 0 else 0
+            rows.append("%d,%s,%s,%.2f,%.2f,%.2f,%d" % (i, g, sex, pre, post, val, resp))
+    return "\n".join(rows) + "\n"
+
+
+def skewed_two_group_csv():
+    """Small two-group sample where the second group is strongly right-skewed (normality rejected)."""
+    rows = ["sid,grp,score"]
+    ctl = [1.02, 1.10, 0.98, 1.08, 1.04, 1.12, 1.00, 1.06]
+    trt = [1.20, 1.35, 1.28, 1.50, 1.42, 1.31, 1.38, 9.50]
+    i = 1
+    for v in ctl:
+        rows.append("%d,ctl,%.2f" % (i, v))
+        i += 1
+    for v in trt:
+        rows.append("%d,trt,%.2f" % (i, v))
+        i += 1
+    return "\n".join(rows) + "\n"
+
+
+class TestPipeline(unittest.TestCase):
+    CONTRACT_11 = ["cleaned_data", "descriptive_statistics", "assumption_checks", "hypothesis_tests", "effect_sizes",
+                   "confidence_intervals", "charts", "chart_selection", "interpretation", "code", "data_quality"]
+
+    def test_two_group_pipeline_contract_verify_determinism(self):
+        with tempfile.TemporaryDirectory() as td:
+            case = {"case_id": "syn-two", "data_files": ["data.csv"], "question": "q", "output_contract": self.CONTRACT_11}
+            task = "比较两组 value 的差异，报告效应量与 95% 置信区间，并画图说明。"
+            res, out_json, cpath, tpath = run_case(td, case, files={"data.csv": two_group_csv()}, task_text=task, boot=120, name="two")
+            self.assertEqual(res["schema"], "statreport/1.0")
+            self.assertEqual(res["status"], "ok")
+            self.assertEqual(res["case_id"], "syn-two")
+            self.assertEqual([t["name"] for t in res["data"]["tables"]], ["data"])
+            tc = res["cleaning"]["tables"]["data"]
+            self.assertEqual(tc["duplicates"]["removed"], [{"row": 19, "duplicate_of": 18}])
+            self.assertEqual(tc["duplicates"]["n_exact_duplicate_rows"], 1)
+            self.assertEqual(tc["missing"]["value"]["n_missing"], 1)
+            self.assertEqual(res["accounting"]["totals"], {"n_rows_input": 18, "n_exact_duplicates_removed": 1, "n_rows_analyzed": 17})
+            self.assertEqual(len(res["analyses"]), 1)
+            a = res["analyses"][0]
+            self.assertEqual(a["id"], "A01")
+            self.assertEqual(a["type"], "group_comparison")
+            self.assertEqual((a["factor"], a["outcome"]), ("group", "value"))
+            self.assertEqual((a["n_used"], a["n_excluded_missing"]), (16, 1))
+            self.assertEqual(a["primary"]["method"], "student_t")
+            self.assertAlmostEqual(a["primary"]["p_value"], 3.75999e-10, delta=1e-15)
+            self.assertTrue(a["primary"]["significant"])
+            self.assertEqual([s["method"] for s in a["secondary"]], ["welch_t", "mann_whitney"])
+            self.assertGreater(a["secondary"][0]["p_value"], 0)
+            gs = {g["group"]: g for g in a["group_summary"]}
+            self.assertEqual((gs["control"]["n"], gs["treated"]["n"]), (8, 8))
+            self.assertAlmostEqual(gs["control"]["mean"], 10.05, places=9)
+            self.assertAlmostEqual(gs["treated"]["mean"], 12.075, places=9)
+            es = a["effect_size"]
+            self.assertEqual(es["primary"], "hedges_g")
+            self.assertAlmostEqual(es["hedges_g"], -7.254833, places=5)
+            self.assertEqual(es["magnitude"], "large")
+            self.assertLessEqual(es["ci_95_g"][0], es["hedges_g"])
+            self.assertGreaterEqual(es["ci_95_g"][1], es["hedges_g"])
+            self.assertEqual(a["ci"]["mean_diff_direction"], "control - treated")
+            self.assertAlmostEqual(a["ci"]["mean_diff"], -2.025, places=9)
+            self.assertEqual(a["multiple_comparison"]["family"], "group_outcome_tests")
+            self.assertEqual(a["multiple_comparison"]["p_raw"], a["primary"]["p_value"])
+            self.assertEqual(a["multiple_comparison"]["p_holm"], a["primary"]["p_adjusted_holm"])
+            self.assertEqual(res["multiple_comparisons"]["families"]["group_outcome_tests"]["k"], 1)
+            # contract: every requested field maps to a real top-level section and nothing is unmapped
+            oc = res["output_contract"]
+            self.assertEqual(oc["fields_required"], self.CONTRACT_11)
+            self.assertEqual(oc["unmapped"], [])
+            self.assertTrue(oc["all_mapped"])
+            expected_sources = {"cleaned_data": "cleaned_data", "descriptive_statistics": "descriptive_stats",
+                                "assumption_checks": "assumptions", "hypothesis_tests": "hypothesis_tests",
+                                "effect_sizes": "effect_sizes", "confidence_intervals": "confidence_intervals",
+                                "charts": "charts", "chart_selection": "chart_selection",
+                                "interpretation": "interpretation_zh", "code": "code", "data_quality": "data_quality"}
+            for f in self.CONTRACT_11:
+                self.assertIn(f, res)
+                self.assertEqual(oc["mapped"][f]["source"], expected_sources[f])
+                self.assertEqual(oc["mapped"][f]["pointer"], "/" + expected_sources[f])
+                self.assertEqual(res[f], res[expected_sources[f]])
+            self.assertEqual(res["hypothesis_tests"][0]["id"], "A01")
+            self.assertEqual(res["effect_sizes"][0]["effect_size"]["primary"], "hedges_g")
+            self.assertAlmostEqual(res["confidence_intervals"][0]["ci"]["mean_diff"], -2.025, places=9)
+            self.assertIn("levene", res["assumptions"]["A01"]["assumptions"])
+            self.assertIn("analysis_id", res["charts"][0])
+            # charts are real SVG files with selection metadata
+            self.assertEqual([c["chart_type"] for c in res["charts"]], ["boxplot", "bar_ci", "missing_bar"])
+            for c in res["charts"]:
+                fp = out_json.parent / c["file"]
+                self.assertTrue(fp.is_file(), c["file"])
+                txt = fp.read_text("utf-8")
+                self.assertTrue(txt.lstrip().startswith("<svg"))
+                self.assertTrue(txt.rstrip().endswith("</svg>"))
+                self.assertIn("xmlns", txt)
+                self.assertTrue(c["reason"])
+                self.assertTrue(c["alternatives"])
+            self.assertTrue(all(p.get("generated") for p in res["chart_plan"]))
+            self.assertEqual(len(res["chart_plan"]), len(res["charts"]))
+            interp = res["interpretation_zh"]
+            self.assertGreaterEqual(len(interp["summary"]), 20)
+            self.assertTrue(any("A01" in s for s in interp["findings"]))
+            self.assertIn("95%", interp["ci_meaning"])
+            self.assertEqual(res["code"]["seed"], 20261224)
+            self.assertTrue(res["code"]["scripts"])
+
+            # full verification: structure + crosscheck recomputation + rerun comparison
+            rc = V.verify(str(out_json), str(cpath), do_crosscheck=True, do_rerun=True)
+            self.assertTrue(rc["ok"], rc["failed"][:3])
+            self.assertEqual(rc["n_failed"], 0)
+            self.assertEqual(rc["crosschecked_analyses"], 1)
+            self.assertGreaterEqual(rc["passed"], 100)
+
+            # determinism: same inputs -> byte-identical result.json and charts
+            out2 = Path(td) / "out_two_b" / "result.json"
+            A.run_pipeline(str(cpath), str(tpath), None, str(Path(td) / "work_two_b"), str(out2), 0.05, 120)
+            self.assertEqual(out_json.read_bytes(), out2.read_bytes())
+            c1 = sorted((out_json.parent / "charts").glob("*.svg"))
+            c2 = sorted((out2.parent / "charts").glob("*.svg"))
+            self.assertEqual([p.name for p in c1], [p.name for p in c2])
+            for p in c1:
+                self.assertEqual(p.read_bytes(), (out2.parent / "charts" / p.name).read_bytes())
+
+            # tampered copy of the result must fail verification (crosscheck recomputes from cleaned_data)
+            tamper_dir = Path(td) / "tampered"
+            tamper_dir.mkdir()
+            shutil.copytree(out_json.parent / "charts", tamper_dir / "charts")
+            tr = json.loads(out_json.read_text("utf-8"))
+            tr["analyses"][0]["group_summary"][0]["mean"] += 1.0
+            (tamper_dir / "result.json").write_text(json.dumps(tr, ensure_ascii=False), encoding="utf-8")
+            rt = V.verify(str(tamper_dir / "result.json"), str(cpath), do_crosscheck=True)
+            self.assertFalse(rt["ok"])
+            self.assertGreaterEqual(rt["n_failed"], 1)
+            self.assertTrue(any("crosscheck" in f["check"] for f in rt["failed"]))
+
+    def test_method_switch_to_mann_whitney(self):
+        with tempfile.TemporaryDirectory() as td:
+            res, out_json, cpath, _ = run_case(td, {"case_id": "syn-skew", "data_files": ["s.csv"]},
+                                               files={"s.csv": skewed_two_group_csv()},
+                                               task_text="比较 grp 两组 score 的差异", boot=120, name="skew")
+            self.assertEqual(res["status"], "ok")
+            self.assertEqual(len(res["analyses"]), 1)
+            a = res["analyses"][0]
+            self.assertEqual(a["type"], "group_comparison")
+            # second group is right-skewed and n<30 -> normality rejected -> rank test becomes primary
+            self.assertEqual(a["primary"]["method"], "mann_whitney")
+            self.assertAlmostEqual(a["primary"]["p_value"], 0.000155, places=8)
+            self.assertTrue(a["primary"]["significant"])
+            self.assertEqual(a["assumptions"]["normality"]["trt"]["p_value"] < 0.05, True)
+            self.assertGreater(a["assumptions"]["normality"]["ctl"]["p_value"], 0.05)
+            self.assertEqual([s["method"] for s in a["secondary"]], ["student_t", "welch_t"])
+            for s in a["secondary"]:
+                self.assertGreater(s["p_value"], 0.05)  # parametric tests miss the separation
+            es = a["effect_size"]
+            self.assertEqual(es["primary"], "rank_biserial_r")
+            self.assertAlmostEqual(es["rank_biserial_r"], -1.0, places=9)
+            self.assertEqual(es["magnitude"], "large")
+            self.assertNotIn("hedges_g", es)
+            self.assertIsNotNone(a["ci"]["rank_biserial_r_ci_95_bootstrap"])
+            self.assertIsNotNone(a["ci"]["hodges_lehmann_shift"])
+            self.assertAlmostEqual(a["ci"]["hodges_lehmann_shift"], -0.315, places=9)
+            rc = V.verify(str(out_json), str(cpath), do_crosscheck=True)
+            self.assertTrue(rc["ok"], rc["failed"][:3])
+            self.assertEqual(rc["crosschecked_analyses"], 1)
+
+    def test_multi_analysis_families_and_partial_contract(self):
+        with tempfile.TemporaryDirectory() as td:
+            task = ("比较 group 三组在 post_score 上的差异并报告效应量与置信区间；分析 post_score 与 value 的相关；"
+                    "用回归分析 value 对 post_score 的影响；比较配对前后变化；分析 group 与 sex 的关联，并估计 responder 比例。")
+            case = {"case_id": "syn-multi", "data_files": ["m.csv"], "output_contract": ["effect_sizes", "analysis_summary"]}
+            res, out_json, cpath, _ = run_case(td, case, files={"m.csv": multi_csv()}, task_text=task, boot=120, name="multi")
+            self.assertEqual(res["case_id"], "syn-multi")
+            self.assertEqual(res["status"], "partial")  # downgraded because one contract field is unmapped
+            oc = res["output_contract"]
+            self.assertEqual(oc["unmapped"], ["analysis_summary"])
+            self.assertFalse(oc["all_mapped"])
+            self.assertEqual(oc["mapped"]["effect_sizes"]["source"], "effect_sizes")
+            self.assertEqual(res["analysis_summary"]["status"], "not_auto_mapped")
+            self.assertTrue(res.get("effect_sizes"))
+            self.assertEqual(res["anomalies"]["failed_queries_or_steps"], [])
+            types = [a["type"] for a in res["analyses"]]
+            self.assertEqual(len(types), 10)
+            self.assertEqual(types.count("group_comparison"), 3)
+            self.assertEqual(types.count("correlation"), 3)
+            for t in ("group_comparison", "correlation", "regression", "paired_comparison", "categorical_association", "proportion_test"):
+                self.assertIn(t, types)
+            by_type = {}
+            for a in res["analyses"]:
+                by_type.setdefault(a["type"], []).append(a)
+            # 3x one-way ANOVA with 3 post-hoc pairs each, Holm/BH adjusted
+            self.assertEqual(sorted(a["outcome"] for a in by_type["group_comparison"]), ["post_score", "pre_score", "value"])
+            for a in by_type["group_comparison"]:
+                self.assertEqual(a["factor"], "group")
+                self.assertEqual(a["primary"]["method"], "oneway_anova")
+                self.assertEqual(a["effect_size"]["primary"], "eta_squared")
+                self.assertEqual(a["posthoc"]["n_pairs"], 3)
+                self.assertEqual(len(a["posthoc"]["pairs"]), 3)
+                for pair in a["posthoc"]["pairs"]:
+                    self.assertGreaterEqual(pair["p_holm"], pair["p_raw"] - 1e-9)
+                    self.assertLessEqual(pair["p_bh"], pair["p_holm"] + 1e-9)
+            # correlations: all 3 pairs among the numeric outcomes
+            pairs = sorted(tuple(a["variables"]) for a in by_type["correlation"])
+            self.assertEqual(pairs, [("post_score", "value"), ("pre_score", "post_score"), ("pre_score", "value")])
+            for a in by_type["correlation"]:
+                self.assertEqual(a["primary"]["method"], "pearson")
+                self.assertIn("spearman", [s["method"] for s in a["secondary"]])
+            # regression: target chosen from the mentioned column, predictors mentioned first
+            reg = by_type["regression"][0]
+            self.assertEqual(reg["outcome"], "post_score")
+            self.assertEqual(reg["predictors"], ["value", "pre_score"])
+            self.assertEqual(reg["model"]["method"], "ols")
+            self.assertEqual(reg["model"]["formula"], "post_score ~ value + pre_score")
+            self.assertAlmostEqual(reg["model"]["r_squared"], 0.64833, places=4)
+            self.assertEqual([c["term"] for c in reg["coefficients"]], ["intercept", "value", "pre_score"])
+            self.assertIn("residual_normality", reg["assumptions"])
+            self.assertGreaterEqual(len(reg["interpretation_zh"]), 20)
+            # paired pre/post
+            pd_ = by_type["paired_comparison"][0]
+            self.assertEqual(pd_["variables"], ["pre_score", "post_score"])
+            self.assertIn(pd_["primary"]["method"], ("paired_t", "wilcoxon"))
+            self.assertIn("cohens_dz_ci_95", pd_["ci"])
+            self.assertIn("normality_of_differences", pd_["assumptions"])
+            # categorical association group x sex
+            cat = by_type["categorical_association"][0]
+            self.assertEqual(cat["variables"], ["group", "sex"])
+            self.assertEqual(cat["primary"]["method"], "chi_square")
+            self.assertEqual(cat["contingency_table"]["col_levels"], ["F", "M"])
+            self.assertEqual(cat["contingency_table"]["counts"], [[2, 6], [4, 4], [6, 2]])
+            self.assertAlmostEqual(cat["primary"]["p_value"], 0.135335, places=5)
+            self.assertAlmostEqual(cat["effect_size"]["cramers_v"], 0.408248, places=5)
+            # single proportion with exact binomial test + Wilson / Clopper-Pearson intervals
+            prop = by_type["proportion_test"][0]
+            self.assertEqual((prop["variable"], prop["events"], prop["n_used"]), ("responder", 16, 24))
+            self.assertEqual(prop["primary"]["method"], "binomial_test")
+            self.assertAlmostEqual(prop["primary"]["statistic"]["p0"], 0.5)
+            self.assertAlmostEqual(prop["primary"]["p_value"], 0.15159, places=4)
+            lo, hi = prop["ci"]["wilson_95"]
+            self.assertLess(lo, 16.0 / 24.0)
+            self.assertGreater(hi, 16.0 / 24.0)
+            self.assertIn("clopper_pearson_95", prop["ci"])
+            # multiplicity families
+            fams = res["multiple_comparisons"]["families"]
+            for fam in ("group_outcome_tests", "correlations", "paired_tests", "categorical_associations", "proportion_tests"):
+                self.assertIn(fam, fams)
+            self.assertEqual(fams["correlations"]["k"], 3)
+            # chart types cover every analysis kind
+            ctypes = [c["chart_type"] for c in res["charts"]]
+            for ct in ("boxplot", "bar_ci", "scatter_ols", "histogram", "qq_plot"):
+                self.assertIn(ct, ctypes)
+            for c in res["charts"]:
+                self.assertTrue((out_json.parent / c["file"]).is_file(), c["file"])
+            rc = V.verify(str(out_json), str(cpath), do_crosscheck=True)
+            self.assertTrue(rc["ok"], rc["failed"][:3])
+            self.assertEqual(rc["n_failed"], 0)
+            self.assertEqual(rc["crosschecked_analyses"], 10)
+
+    def test_edge_cases_do_not_crash(self):
+        with tempfile.TemporaryDirectory() as td:
+            # tiny groups made of full-row duplicates: after dedup only 1 observation per group remains
+            tiny = "grp,val\nA,5\nA,5\nB,6\nB,6\n"
+            res, out_json, cpath, _ = run_case(td, {"case_id": "edge-tiny", "data_files": ["e.csv"]},
+                                               files={"e.csv": tiny}, task_text="比较 grp 的 val 差异", boot=60, name="tiny")
+            self.assertEqual(res["status"], "ok")
+            self.assertEqual(res["anomalies"]["failed_queries_or_steps"], [])
+            self.assertEqual(res["accounting"]["totals"]["n_rows_input"], 4)
+            self.assertEqual(res["accounting"]["totals"]["n_rows_analyzed"], 2)
+            self.assertEqual(len(res["analyses"]), 1)
+            a = res["analyses"][0]
+            self.assertEqual(a["primary"]["method"], "mann_whitney")
+            self.assertEqual(a["n_used"], 2)
+            self.assertIsInstance(a["interpretation_zh"], str)
+            self.assertEqual(res["output_contract"]["fields_required"], [])
+            self.assertTrue(res["output_contract"]["all_mapped"])
+            rc = V.verify(str(out_json), str(cpath), do_crosscheck=True)
+            self.assertTrue(rc["ok"], rc["failed"][:3])
+            # header-only CSV: table with zero rows, no analyses, no crash
+            res_e, out_e, _, _ = run_case(td, {"case_id": "edge-empty", "data_files": ["h.csv"]},
+                                          files={"h.csv": "a,b\n"}, task_text="分析数据", boot=60, name="empty")
+            self.assertEqual(res_e["status"], "ok")
+            self.assertEqual(res_e["analyses"], [])
+            self.assertEqual(res_e["data"]["tables"][0]["n_rows_input"], 0)
+            self.assertEqual(res_e["data"]["tables"][0]["n_rows_analyzed"], 0)
+            self.assertTrue(out_e.is_file())
+            rc_e = V.verify(str(out_e), str(Path(td) / "in_empty" / "case.json"))
+            self.assertTrue(rc_e["ok"], rc_e["failed"][:3])
+            # case that references a data file which is not present: still emits a result
+            res_m, out_m, _, _ = run_case(td, {"case_id": "edge-miss", "data_files": ["missing.csv"]},
+                                          files={}, task_text="分析数据", boot=60, name="miss")
+            self.assertIn(res_m["status"], ("ok", "partial"))
+            self.assertEqual(res_m["case_id"], "edge-miss")
+            self.assertEqual(res_m["analyses"], [])
+            self.assertEqual(res_m["inputs"]["files"], [])
+            self.assertTrue(out_m.is_file())
+
+
+class TestCli(unittest.TestCase):
+    def test_inspect_plan_run_and_verify_cli(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            write_text(d / "d.csv", two_group_csv())
+            write_text(d / "case.json", json.dumps({"case_id": "cli-demo", "data_files": ["d.csv"], "question": "q"}, ensure_ascii=False))
+            write_text(d / "task.md", "比较 group 的差异")
+            script = str(SCRIPTS / "analyze.py")
+            r = subprocess.run(PY + [script, "inspect", "--case", "case.json", "--task", "task.md"],
+                               cwd=td, capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(r.returncode, 0, "inspect rc")
+            self.assertIn("case_id: cli-demo", r.stdout)
+            self.assertIn("table d [csv]", r.stdout)
+            self.assertIn("role=categorical", r.stdout)
+            r = subprocess.run(PY + [script, "plan", "--case", "case.json", "--task", "task.md"],
+                               cwd=td, capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(r.returncode, 0, "plan rc")
+            self.assertIn("case_id: cli-demo", r.stdout)
+            self.assertIn("planned group comparisons: 1 outcomes (value ...) ~ group", r.stdout)
+            r = subprocess.run(PY + [script, "run", "--case", "case.json", "--task", "task.md",
+                                     "--work", "w", "--out", "o/result.json", "--boot", "60"],
+                               cwd=td, capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(r.returncode, 0, "run rc")
+            self.assertIn("case=cli-demo status=ok", r.stdout)
+            self.assertIn("[run] contract: mapped=0 unmapped=0", r.stdout)
+            res_path = d / "o" / "result.json"
+            self.assertTrue(res_path.is_file())
+            res = json.loads(res_path.read_text("utf-8"))
+            self.assertEqual(res["case_id"], "cli-demo")
+            self.assertEqual(len(res["analyses"]), 1)
+            for c in res["charts"]:
+                self.assertTrue((d / "o" / c["file"]).is_file(), c["file"])
+            v = subprocess.run(PY + [str(SCRIPTS / "verify_result.py"), "--result", "o/result.json", "--case", "case.json",
+                                     "--crosscheck", "--json"],
+                               cwd=td, capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(v.returncode, 0, "verify rc")
+            vj = json.loads(v.stdout)
+            self.assertTrue(vj["ok"])
+            self.assertEqual(vj["n_failed"], 0)
+            self.assertEqual(vj["crosschecked_analyses"], 1)
+            h = subprocess.run(PY + [script, "--help"], cwd=td, capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(h.returncode, 0)
+            for word in ("inspect", "plan", "run", "demo"):
+                self.assertIn(word, h.stdout)
+            hv = subprocess.run(PY + [str(SCRIPTS / "verify_result.py"), "--help"], cwd=td, capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(hv.returncode, 0)
+            self.assertIn("--crosscheck", hv.stdout)
+
+
+class TestBaselineContrast(unittest.TestCase):
+    def test_naive_enzyme_shortcuts_vs_pipeline(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            rows = ["group,activity_U_mL"]
+            a = [10.1, 9.8, 10.3, 10.0, 9.9, 10.2, 10.4]
+            b = [12.1, 11.8, 12.4, 12.0, 11.9, 12.2, 12.5, 11.7]
+            for v in a:
+                rows.append("control,%.1f" % v)
+            rows.append("control,NA")
+            for v in b:
+                rows.append("treated,%.1f" % v)
+            rows.append("treated,%.1f" % b[-1])  # exact duplicate row
+            ez = "\n".join(rows) + "\n"
+            write_text(d / "ez.csv", ez)
+            nv = BN.naive_case_enzyme(str(d / "ez.csv"))
+            # naive baseline: keeps duplicate, zero-fills missing, no assumptions/effect/CI/multiplicity
+            self.assertEqual(nv["n_rows_used"], 17)
+            self.assertEqual(nv["duplicates_removed"], 0)
+            self.assertEqual(nv["missing_reported"], 0)
+            self.assertEqual(nv["assumption_tests"], 0)
+            self.assertEqual(nv["effect_sizes"], 0)
+            self.assertEqual(nv["confidence_intervals"], 0)
+            self.assertEqual(nv["charts"], 0)
+            self.assertFalse(nv["multiplicity_adjusted"])
+            self.assertAlmostEqual(nv["group_means"]["control"], 8.8375, places=9)  # NA counted as 0
+            self.assertIn("control_vs_treated", nv["pairwise_student_p"])
+            res, out_json, cpath, _ = run_case(td, {"case_id": "ez", "data_files": ["ez.csv"]}, files={"ez.csv": ez},
+                                               task_text="比较 group 两组 activity_U_mL 的差异", boot=120, name="ez")
+            self.assertEqual(res["status"], "ok")
+            tc = res["cleaning"]["tables"]["ez"]
+            self.assertEqual(tc["duplicates"]["n_exact_duplicate_rows"], 1)
+            self.assertEqual(tc["missing"]["activity_U_mL"]["n_missing"], 1)
+            a_ = res["analyses"][0]
+            self.assertEqual(a_["n_used"], 15)
+            self.assertEqual(a_["n_excluded_missing"], 1)
+            self.assertEqual(a_["primary"]["method"], "student_t")
+            self.assertLess(a_["primary"]["p_value"], nv["pairwise_student_p"]["control_vs_treated"])
+            self.assertGreater(a_["primary"]["p_value"], 0)
+            self.assertNotAlmostEqual(a_["primary"]["p_value"], nv["pairwise_student_p"]["control_vs_treated"], places=4)
+            self.assertIn("hedges_g", a_["effect_size"])
+            self.assertIsNotNone(a_["ci"]["hedges_g_ci_95"])
+            self.assertEqual(len(res["multiple_comparisons"]["families"]["group_outcome_tests"]["items"]), 1)
+
+    def test_naive_assay_and_paired_shortcuts(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            db = d / "naive.db"
+            con = sqlite3.connect(str(db))
+            try:
+                con.execute("CREATE TABLE m (id INTEGER, conc TEXT)")
+                con.executemany("INSERT INTO m VALUES (?, ?)", [(1, "1.2"), (2, "3 g/L"), (3, None)])
+                con.commit()
+            finally:
+                con.close()
+            na = BN.naive_case_assay(str(db), table="m", col="conc")
+            self.assertEqual(na["n_raw_rows"], 3)
+            self.assertEqual(na["n_used"], 2)
+            self.assertEqual(na["unparseable_dropped_silently"], 1)
+            self.assertEqual(na["db_type_warnings"], 0)
+            self.assertAlmostEqual(na["mean_ignoring_units"], 0.6, places=9)  # "3 g/L" dropped, NULL counted as 0
+            pcsv = "arm,biomarker,score_pre,score_post,responder\nA,1.0,10,12,1\nA,2.0,10,13,0\nB,3.0,10,11,1\nB,4.0,10,10,0\n"
+            write_text(d / "p.csv", pcsv)
+            np_ = BN.naive_case_paired(str(d / "p.csv"))
+            self.assertEqual(np_["n_pairs"], 4)
+            self.assertEqual(np_["normality_checked"], 0)
+            self.assertEqual(np_["effect_size"], 0)
+            self.assertEqual(np_["ci"], 0)
+            self.assertEqual(np_["levene_checked"], 0)
+            self.assertEqual(np_["responder_ci"], 0)
+            self.assertAlmostEqual(np_["responder_rate"], 0.5, places=9)
+
+
+class TestDemo(unittest.TestCase):
+    def test_synthetic_demo_cli_and_rerun_verify(self):
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td) / "demo"
+            r = subprocess.run(PY + [str(SCRIPTS / "analyze.py"), "demo", "--work", str(work), "--boot", "120"],
+                               cwd=td, capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(r.returncode, 0, "demo rc")
+            self.assertIn("[demo] case1:", r.stdout)
+            self.assertIn("[demo] case2:", r.stdout)
+            self.assertIn("[demo] case3:", r.stdout)
+            self.assertIn("naive vs skill", r.stdout)
+            summary = json.loads((work / "demo_summary.json").read_text("utf-8"))
+            self.assertIn("虚构示例", summary["note"])
+            self.assertIn("不代表官方", summary["note"])
+            self.assertEqual(sorted(summary["outputs"].keys()), ["case1", "case2", "case3"])
+            dirs = {"case1": "case1_enzyme", "case2": "case2_assay", "case3": "case3_paired"}
+            for key, sub in dirs.items():
+                rj = work / "demo_output" / key / "output" / "result.json"
+                cj = work / "demo_input" / sub / "case.json"
+                self.assertTrue(rj.is_file(), key)
+                self.assertTrue(cj.is_file(), key)
+                res = json.loads(rj.read_text("utf-8"))
+                self.assertEqual(res["status"], "ok")
+                self.assertGreater(len(res["analyses"]), 0)
+                self.assertGreater(len(res["charts"]), 0)
+                for c in res["charts"]:
+                    self.assertTrue((rj.parent / c["file"]).is_file(), c["file"])
+                self.assertEqual(res["output_contract"]["unmapped"], [])
+                self.assertGreater(len(summary["comparison"][key]["rows"]), 0)
+            rc = V.verify(str(work / "demo_output" / "case1" / "output" / "result.json"),
+                          str(work / "demo_input" / "case1_enzyme" / "case.json"),
+                          do_crosscheck=True, do_rerun=True,
+                          task_path=str(work / "demo_input" / "case1_enzyme" / "task.md"))
+            self.assertTrue(rc["ok"], rc["failed"][:3])
+            self.assertEqual(rc["n_failed"], 0)
+            self.assertEqual(rc["crosschecked_analyses"], 7)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,7 @@
+{
+  "_note": "虚构示例配置：仅用于演示 fix_figure.py 的可选样式覆盖；数值为通用期刊排版要求，不是官方数据。可在图稿包内放置同名 style.json 或通过 --style 传入。",
+  "dpi": 300,
+  "font_min_pt": 6.0,
+  "font_max_pt": 8.0,
+  "default_font_pt": 7.0
+}

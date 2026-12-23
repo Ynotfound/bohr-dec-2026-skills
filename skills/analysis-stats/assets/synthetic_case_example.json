@@ -1,0 +1,34 @@
+{
+  "_note": "虚构示例 / 自造样例：仅用于说明 case.json 的字段写法、inline 记录与调用方式；不是官方案例，不代表官方评分。",
+  "case_id": "synthetic-demo-example",
+  "title": "虚构示例：两组酶活对比（inline 记录）",
+  "question": "比较 control 与 treated 两组的 enzyme_U_mL 是否有差异，给出效应量、95% 置信区间与图表选择理由。",
+  "records": [
+    {"sample_id": "S01", "group": "control", "enzyme_U_mL": "12.1"},
+    {"sample_id": "S02", "group": "control", "enzyme_U_mL": "11.8"},
+    {"sample_id": "S03", "group": "control", "enzyme_U_mL": "12.5"},
+    {"sample_id": "S04", "group": "control", "enzyme_U_mL": "NA"},
+    {"sample_id": "S05", "group": "control", "enzyme_U_mL": "11.9"},
+    {"sample_id": "S06", "group": "control", "enzyme_U_mL": "12.3"},
+    {"sample_id": "S07", "group": "treated", "enzyme_U_mL": "15.2"},
+    {"sample_id": "S07", "group": "treated", "enzyme_U_mL": "15.2"},
+    {"sample_id": "S08", "group": "treated", "enzyme_U_mL": "14.8"},
+    {"sample_id": "S09", "group": "treated", "enzyme_U_mL": "15.9"},
+    {"sample_id": "S10", "group": "treated", "enzyme_U_mL": "15.1"},
+    {"sample_id": "S11", "group": "treated", "enzyme_U_mL": "14.6"},
+    {"sample_id": "S12", "group": "treated", "enzyme_U_mL": "15.4"}
+  ],
+  "output_contract": [
+    "cleaned_data",
+    "descriptive_stats",
+    "assumptions",
+    "hypothesis_tests",
+    "effect_sizes",
+    "confidence_intervals",
+    "charts",
+    "chart_selection",
+    "interpretation",
+    "code",
+    "data_quality"
+  ]
+}

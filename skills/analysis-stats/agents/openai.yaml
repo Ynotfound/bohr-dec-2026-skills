@@ -1,0 +1,4 @@
+interface:
+  display_name: "Analysis Stats"
+  short_description: "Assumption-aware statistical analysis with cleaning ledgers, effect sizes and CIs"
+  default_prompt: "Use $analysis-stats to clean the provided scientific data with an explicit ledger, run assumption-checked descriptive and inferential statistics with effect sizes and 95% confidence intervals, generate charts, and write /app/output/result.json with every output_contract field and case_id."

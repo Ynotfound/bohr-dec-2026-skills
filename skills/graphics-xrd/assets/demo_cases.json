@@ -1,0 +1,51 @@
+{
+  "_note": "虚构示例目录：样品名、峰位、PDF 编号、颜色与缺陷清单全部为自造，仅用于离线自测与演示，不代表任何官方案例或官方评分。",
+  "scenarios": {
+    "single3": {
+      "column": "single",
+      "width_cm": 8.3,
+      "height_cm": 7.2,
+      "panels": {"a": {"x_range": [20, 70]}, "b": {"x_range": [28.5, 32.5]}},
+      "samples": ["Co9S8 (card Co9S8 PDF#99-0101)", "Co9S8-Ar (card CoS2 PDF#99-0102)", "CoO (no card)"]
+    },
+    "double4": {
+      "column": "double",
+      "width_cm": 17.1,
+      "height_cm": 9.0,
+      "panels": {"a": {"x_range": [15, 75]}, "b": {"x_range": [28.0, 33.0]}},
+      "samples": ["Co9S8 (card Co9S8 PDF#99-0101)", "Co9S8-300 (card Co9S8 PDF#99-0101)", "CoS2 (card CoS2 PDF#99-0102)", "CoO (no card)"]
+    }
+  },
+  "faults": {
+    "plabel_value": ["plabel-1-1"],
+    "plabel_pos": ["plabel-2-1"],
+    "name_text": ["name-1", "name-2"],
+    "name_color": ["name-2"],
+    "name_pos": ["name-2"],
+    "card_text": ["card-1"],
+    "card_sub": ["card-2"],
+    "formula_flat": ["name-1"],
+    "legend_text": ["legend-2"],
+    "legend_color": ["legend-1"],
+    "leghandle_color": ["leghandle-1"],
+    "font_big": ["card-1"],
+    "font_small": ["name-1"],
+    "tick_text": ["xtick-a3"],
+    "tick_pos": ["xtick-b2"],
+    "panel_text": ["panel-b"],
+    "overlap": ["card-2"],
+    "offcanvas": ["name-3"],
+    "sticks_color": ["sticks-1"],
+    "sticks_pos": ["sticks-2"],
+    "curve_b_color": ["curve-b2"],
+    "png_lowres": ["figure.png"],
+    "png_meta": ["figure.png"]
+  },
+  "mixed_faults": ["plabel_value", "name_text", "legend_color", "font_big", "tick_text", "sticks_pos", "png_lowres"],
+  "extra_combos": [
+    ["card_sub", "name_color", "tick_pos", "sticks_color", "png_meta"],
+    ["overlap", "plabel_value", "font_small"],
+    ["formula_flat", "legend_text", "offcanvas", "font_big", "png_lowres"]
+  ],
+  "demo_package_tool": "tools/svg2png.py 为自造示例包内的参考转换脚本：优先 PyMuPDF 按 [dpi] 导出，否则由 demo_pack.py 写合规占位 PNG。"
+}

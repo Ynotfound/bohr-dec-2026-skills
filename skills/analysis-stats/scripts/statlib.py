@@ -681,8 +681,11 @@ def mann_whitney(x, y):
         tie_term = sum(t ** 3 - t for t in counts.values() if t > 1)
         var = n1 * n2 / 12.0 * ((total + 1.0) - tie_term / (total * (total - 1.0))) if total > 1 else 0.0
         if var <= 0:
+            auc0 = u1 / (n1 * n2)
             return {"U1": u1, "U2": u2, "U": umin, "p_value": None,
-                    "note": "zero variance: all observations tied"}
+                    "note": "zero variance: all observations tied",
+                    "method": "zero_variance_tied", "n1": n1, "n2": n2,
+                    "auc": auc0, "rank_biserial_r": 2.0 * auc0 - 1.0}
         z = (abs(u1 - mu) - 0.5) / math.sqrt(var)
         p = min(1.0, 2.0 * norm_sf(max(0.0, z))) if z > 0 else 1.0
         method = "asymptotic_tie_corrected"

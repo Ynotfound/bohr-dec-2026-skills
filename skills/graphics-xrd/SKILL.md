@@ -1,0 +1,114 @@
+---
+name: graphics-xrd
+description: "XRD 双面板图稿自查与修复：按 data.json 自动核对样品名、峰位/卡片标注、化学式下标、字号、配色、刻度、文字压线/重叠/越界与 PNG 300 dpi 元数据，只修正错误并输出 figure.svg、figure.png 与 issues.json。Use when an XRD figure package (figure.svg, figure.png, data.json, tools/svg2png.py) must be audited and repaired via fix_figure.py <package_dir> <output_dir>. English keywords: XRD, figure audit, SVG repair, typography check, issues.json."
+---
+
+# XRD 图稿自查与修复（约定双面板模板）
+
+## 适用场景
+
+- 输入是题面约定的双面板 XRD 图稿包：`figure.svg`、`figure.png`、`data.json`、
+  `tools/svg2png.py`，元素用约定 `id` 包裹（`curve-a1`、`name-2`、`plabel-1-1`、
+  `legend-1`、`xtick-b2`、`panel-a` 等）。
+- 需要对照 `data.json` 找出并修复：峰位标签/样品名/卡片名称写错、化学式未下标或 PDF
+  编号被误下标、字号越界、样品配色不一致、刻度值与位置错、文字压线/重叠/越界、
+  卡片竖线位置/颜色错、`figure.png` 分辨率或 dpi 元数据不合规；同时**保留**画布尺寸、
+  全部元素 id、原本正确的曲线与卡片竖线坐标，不增删文字元素。
+- 交付：修复后的 `figure.svg`、从修复后 SVG 导出的 `figure.png`（≥300 dpi）、逐项
+  `issues.json`，以及平台统一契约的 `result.json`。
+- 不处理：物相识别、晶体结构分析、峰拟合、数据本身的新结论；不扩展到任意科研图修复。
+
+## 包内文件
+
+| 路径 | 作用 |
+|---|---|
+| `fix_figure.py` | **可执行入口**（单文件、纯标准库、离线、确定性）。评测器直接运行它，无需运行时写脚本 |
+| `scripts/verify_outputs.py` | 独立复核器：三文件齐全、issues 契约、画布/id/曲线保持、PNG dpi 与宽度 |
+| `scripts/demo_pack.py` | 自造合成图稿包生成器 + 缺陷注入（虚构数据，仅演示/自测） |
+| `scripts/demo_bench.py` | 离线基准：逐例修复、独立验收、幂等/确定性、朴素基线对照 |
+| `references/rules.md` | 完整检查与修复规则表 |
+| `references/contract.md` | 输入/输出/result.json 契约、平台步骤、错误降级 |
+| `references/geometry.md` | 坐标反推、刻度回归、锚点与几何修复算法与阈值 |
+| `assets/style.json` | 可选样式覆盖示例（dpi/字号范围） |
+| `assets/demo_cases.json` | 合成演示场景与缺陷目录（虚构） |
+
+## 平台运行时步骤（Harbor）
+
+目标：在 `/app/output` 产出 `figure.svg`、`figure.png`、`issues.json`，并写出符合平台
+统一约定的 `/app/output/result.json`（含原契约全部字段与 `case_id`）。
+
+1. **读输入**：读取 `/input/case.json`（若存在）、`/input/task.md` 与 `/input` 下的图稿包
+   （含 `figure.svg`、`figure.png`、`data.json`、`tools/svg2png.py`）。记下统一
+   `result.json` 契约字段与 `case_id`；先写出一个带 `case_id` 和当前状态的
+   `/app/output/result.json` 骨架（尽早落盘，后续覆盖更新）。缺文件时如实记录，不编造。
+2. **运行修复器**（不要重写脚本）：
+   ```
+   python -X utf8 /skills/weekly-skill/fix_figure.py <图稿包目录> /app/output
+   ```
+   退出码 0 表示三文件已生成；stdout 最后一行为修复摘要 JSON（`status`、`issues_count`、
+   `issue_elements`、`png_method`、`png`、`notes`、`attempts`）。退出码 2 表示输入缺失/不可
+   解析（读 stderr，把原因写入 result.json，状态设为 error）。
+   若实际安装路径不是 `/skills/weekly-skill`，用本文件所在目录定位脚本，不要复制/改写逻辑。
+3. **复核**：
+   ```
+   python -X utf8 /skills/weekly-skill/scripts/verify_outputs.py <图稿包目录> /app/output
+   ```
+   退出码 0 表示产物的契约不变量全部通过；非 0 时把 stderr/JSON 中的错误如实写入
+   `result.json` 的 `uncertainty`/`notes`，必要时重跑步骤 2。
+4. **写 result.json**：以 `/input/case.json` 的原始结构为底稿，保留所有原字段与 `case_id`，
+   按统一契约填入结果部分（若契约未规定具体字段名，则补 `status`、`issues`
+   （issues.json 内容）、`outputs`（三个文件路径）、`summary`（修复摘要）与 `uncertainty`）。
+   不伪造任何未实际执行的检查或产物。
+
+## 修复规则速查
+
+| 类别 | 判定 | 修复 |
+|---|---|---|
+| 文案 | `name-i`/`legend-i` ← `samples[i-1].name`；`card-i` ← `card.name`；`plabel-i-j` ← `peaks[j-1]` 1 位小数；`panel-*` ← `(a)`/`(b)`；轴标题含 `θ/deg/°`、`intens` | 改文本为数据/规范值 |
+| 化学式排版 | 元素+计量数 token（≥2 元素且含数字）计量数须为下标；`PDF#...` 不可下标；按逐字符 normal/sub/super 样式比较 | 规范渲染为 Unicode 下标（如 `Co₉S₈`、`CoS₂ PDF#99-0102`） |
+| 字号 | `<text>` 字号须在 6–8 pt（下标可更小） | 改为合规字号中位数（默认 7 pt） |
+| 配色 | 同一样品在曲线 (a)/(b)、样品名、图例、图例句柄、卡片、竖线颜色一致；刻度/轴标题/分图编号族内统一 | 按多数投票得到的样品目标色/族色改写 |
+| 位置 | 样品名右对齐贴齐 (a) 曲线右端上方固定间距；峰位标签居中于峰顶正上方固定间距；刻度位置与曲线映射一致；卡片名称贴近自身竖线 | 按锚点与学习中位间距归位 |
+| 竖线 | 与 `card.two_theta/intensity` 的映射 x、基线、相对高度一致 | 保留局部坐标系重写端点 |
+| 几何 | 文本不得超出画布、压线（曲线/竖线/图例句柄）、压字 | 最小步长搜索最近无冲突位置 |
+| PNG | ≥300 dpi、含 `pHYs`、`width/dpi×2.54 == width_cm` | 从修复后 SVG 经包内 `tools/svg2png.py` 重导；必要时重写 `pHYs` 或回退 PyMuPDF/内置光栅器 |
+
+不检查、不改动：实验曲线 `d` 数据与位置、画布尺寸、任意 id 的增删、未知 id 元素、
+未涉及的文本内容。
+
+## 输出契约
+
+- `figure.svg`：画布、id 集合、文字节点数、曲线数据与合规竖线坐标保持不变。
+- `figure.png`：由修复后 SVG 导出，`pHYs` 给出 ≥300 dpi，像素宽度与 `width_cm` 一致。
+- `issues.json`：JSON 数组，每项 `{"element": "<svg id 或 figure.png>", "problem": "...", "fix": "..."}`；
+  只记录真实缺陷，无问题输出 `[]`；PNG 问题 `element` 固定为 `"figure.png"`。
+
+## 本地离线演示（虚构合成数据，不代表官方评分）
+
+```
+python -B scripts/demo_pack.py build /tmp/xrd_demo/pkg --scenario single3 --faults mixed
+python -X utf8 fix_figure.py /tmp/xrd_demo/pkg /tmp/xrd_demo/out
+python -B scripts/verify_outputs.py /tmp/xrd_demo/pkg /tmp/xrd_demo/out
+python -B scripts/demo_bench.py
+```
+
+`--faults` 可写 `mixed` 或逗号分隔的缺陷名（`python -B scripts/demo_pack.py list` 查看）；
+`--scenario double4` 生成双栏 4 样品变体。`scripts/demo_pack.py` 在包内生成合规的
+`tools/svg2png.py`（优先 PyMuPDF，否则写合规占位 PNG），用于离线复现。
+
+## 配置与参数
+
+- `fix_figure.py <包> <输出> [--style style.json] [--quiet]`；也可把 `style.json` 放在
+  图稿包内。支持 `dpi`(≥300)、`font_min_pt`、`font_max_pt`、`default_font_pt`。
+- 单案例离线运行时间通常 1–3 秒（120 秒限额内），仅用 Python 标准库；PNG 回退链按
+  “包内 `tools/svg2png.py` → `pHYs` 归一 → PyMuPDF → 内置标准库光栅器”执行。
+
+## 异常与限制
+
+- 缺 `data.json`/`figure.svg` 或解析失败：退出码 2 并给出可读原因，不写半成品。
+- 缺某 id（如无 `card` 的样品）：跳过相关检查，不误报不存在元素。
+- 曲线被裁剪/抽稀：用端点或刻度拟合映射并在摘要 `notes` 说明；卡片竖线非 `<line>` 或
+  数量无法对应时只检查颜色并注明。
+- 仅适用于题面 id 约定的双面板模板；非常规排版（例如卡片远离竖线且所有样品都远离）
+  只做兜底几何微移；内置标准库 PNG 光栅器仅作最后回退（字形简化，尺寸与 dpi 正确）。
+- 包内不含任何账号、令牌、密码或 API Key。

@@ -10,8 +10,10 @@ import re
 import shutil
 import subprocess
 import unicodedata
+import zipfile
 import zlib
 from hashlib import sha256
+from html import unescape as html_unescape
 from pathlib import Path
 
 MIN_YEAR = 1800
@@ -63,9 +65,19 @@ FILE_KEYS = ('files', 'material_files', 'inputs', 'paths', 'source_files', 'mate
              'files_list', 'attachments')
 DEFAULT_BASIS_PRIORITY = ('stated', 'print', 'online', 'preprint')
 TEXT_SUFFIXES = {'.txt', '.md', '.markdown', '.rst', '.tex', '.text'}
-DOC_SUFFIXES = TEXT_SUFFIXES | {'.pdf'}
+HTML_SUFFIXES = {'.html', '.htm'}
+DOCX_SUFFIXES = {'.docx'}
+DOC_SUFFIXES = TEXT_SUFFIXES | {'.pdf'} | HTML_SUFFIXES | DOCX_SUFFIXES
 DOI_RE = re.compile(r'10\.\d{4,9}/[^\s,;\]\)}]+')
-YEAR_CUE_RE = re.compile(r'(?i)(?:published|publication|issued|posted|year|date|in)\s*(?:in|on|:)?\s*[\(\[]?(19[5-9]\d|20[0-3]\d)[\)\]]?')
+YEAR_CUE_RE = re.compile(r'(?i)(?:published|publication|issued|posted|year|date)(?:\s+(?:online|print|in|on|date|year))?\s*(?:in|on|:)?\s*[\(\[]?(19[5-9]\d|20[0-3]\d)[\)\]]?')
+COPYRIGHT_RE = re.compile(r'(?:©|\(c\)|copyright)\s*(19[5-9]\d|20[0-3]\d)', re.I)
+RESOURCE_YAML_RELS = ('environment/resources.yaml', 'environment/resources.yml', 'resources.yaml',
+                      'resources.yml', 'environment/environment.yaml', 'environment.yaml')
+RESOURCE_PATH_KEYS = ('path', 'file', 'filename', 'file_name', 'location', 'local_path', 'source', 'src',
+                      'target', 'mount', 'dir', 'directory', 'folder', 'resource', 'url', 'href')
+SKIP_AUTO_NAMES = {'task.md', 'skill.md', 'readme.md', 'license.txt', 'submission.md',
+                   'github_url.txt', 'config.json', 'resources.yaml', 'resources.yml',
+                   'environment.yaml', 'environment.yml'}
 
 
 def norm_text(value):
@@ -481,7 +493,62 @@ def pdf_text(path):
     return _pdf_text_stdlib(path), 'stdlib_zlib'
 
 
-HEADING_RE = re.compile(r'^#\s+(.+?)\s*$')
+def html_to_text(markup):
+    '''Convert simple HTML into line-oriented plain text (stdlib only).'''
+    if not markup:
+        return ''
+    text = re.sub(r'(?is)<(script|style)[^>]*>.*?</\1>', ' ', markup)
+    text = re.sub(r'(?is)<title[^>]*>(.*?)</title>',
+                  lambda m: '\n# ' + WS_RE.sub(' ', html_unescape(m.group(1))).strip() + '\n', text)
+    text = re.sub(r'(?i)</(?:p|div|li|tr|section|article|h[1-6]|header|footer|blockquote|pre)>|<br\s*/?>',
+                  '\n', text)
+    text = re.sub(r'(?is)<[^>]+>', ' ', text)
+    text = html_unescape(text)
+    lines = [WS_RE.sub(' ', ln).strip() for ln in text.splitlines()]
+    return '\n'.join(ln for ln in lines if ln)
+
+
+def docx_text(path):
+    '''Extract paragraph text from a .docx (zip + word/document.xml) via stdlib.'''
+    try:
+        with zipfile.ZipFile(str(path)) as zf:
+            names = zf.namelist()
+            if 'word/document.xml' not in names:
+                return ''
+            xml = zf.read('word/document.xml').decode('utf-8', 'ignore')
+    except Exception:
+        return ''
+    xml = re.sub(r'(?i)</w:p>', '\n', xml)
+    xml = re.sub(r'(?i)<w:(?:tab|ptab)[^>]*/>', '\t', xml)
+    xml = re.sub(r'(?i)<w:br[^>]*/>', '\n', xml)
+    text = re.sub(r'(?s)<[^>]+>', '', xml)
+    text = html_unescape(text)
+    lines = [WS_RE.sub(' ', ln).strip() for ln in text.splitlines()]
+    return '\n'.join(ln for ln in lines if ln)
+
+
+def read_document_text(path):
+    '''Return (text, method) for any supported local material file. Never raises.'''
+    path = Path(path)
+    suffix = path.suffix.lower()
+    if suffix in TEXT_SUFFIXES:
+        try:
+            return path.read_text(encoding='utf-8-sig', errors='replace'), 'text'
+        except OSError:
+            return '', ''
+    if suffix == '.pdf':
+        return pdf_text(path)
+    if suffix in HTML_SUFFIXES:
+        try:
+            return html_to_text(path.read_text(encoding='utf-8-sig', errors='replace')), 'html'
+        except OSError:
+            return '', ''
+    if suffix in DOCX_SUFFIXES:
+        return docx_text(path), 'docx'
+    return '', ''
+
+
+HEADING_RE = re.compile(r'^#{1,3}\s+(.+?)\s*$')
 DOC_SEP_RE = re.compile(r'(?m)^\s*(?:-{3,}|={3,}|\*{3,}|~{3,}|_{3,})\s*$')
 DOC_LABEL_RE = re.compile(r'(?m)^\s*(?:source|document|paper|doc|record|article|entry|文献|来源|资料)\s*[#\-_ ]?\s*(\d+)\s*[:：.\-]?\s*(.*)$', re.I)
 SECTION_PATTERNS = {
@@ -608,11 +675,11 @@ def _extract_sections(text):
 
 
 def year_from_text(text):
-    '''Best-effort year recovery from free text; returns int or None.'''
+    '''Conservative year recovery: explicit publication cues/copyright or one unique year.'''
     if not text:
         return None
     sample = text[:4000]
-    cue = YEAR_CUE_RE.findall(sample)
+    cue = YEAR_CUE_RE.findall(sample) or COPYRIGHT_RE.findall(sample)
     if cue:
         counts = {}
         for y in cue:
@@ -646,10 +713,10 @@ def parse_text_document(doc, label, idx, meta=None):
     else:
         rid = stem + '-doc%02d' % (idx + 1)
     rec = {'id': rid, '_source_file': label, 'locator': '%s#%d' % (label, idx + 1)}
-    title = meta.get('title') or found.get('title') or sections.get('title')
+    title = norm_text(meta.get('title') or found.get('title') or sections.get('title'))
     if not title:
         cleaned = DOC_LABEL_RE.sub(lambda m: (m.group(2) or '').strip(), heading).strip()
-        title = cleaned or heading
+        title = norm_text(cleaned or heading)
     if title:
         rec['title'] = title[:400]
     authors = meta.get('authors') or found.get('authors')
@@ -695,7 +762,8 @@ def _path_like(value):
     if not v or '\n' in v or len(v) > 260:
         return False
     low = v.lower()
-    for suf in ('.json', '.jsonl', '.csv', '.md', '.markdown', '.txt', '.tex', '.rst', '.pdf'):
+    for suf in ('.json', '.jsonl', '.csv', '.md', '.markdown', '.txt', '.tex', '.rst', '.pdf',
+                '.html', '.htm', '.docx'):
         if low.endswith(suf):
             return True
     if ('/' in v or '\\' in v) and ' ' not in v:
@@ -795,19 +863,11 @@ def _expand_record_files(records, base_dir, skipped):
             skipped.append({'name': Path(ref).name, 'reason': 'missing_file_in_record'})
             out.append(row)
             continue
-        text = ''
-        method = ''
-        if path.suffix.lower() in TEXT_SUFFIXES:
-            try:
-                text = path.read_text(encoding='utf-8-sig', errors='replace')
-                method = 'text'
-            except OSError:
-                text = ''
-        elif path.suffix.lower() == '.pdf':
-            text, method = pdf_text(path)
+        text, method = read_document_text(path)
         if not text.strip():
-            if path.suffix.lower() == '.pdf' and method:
-                skipped.append({'name': path.name, 'reason': 'pdf_no_text:' + method})
+            if path.suffix.lower() in ({'.pdf', '.docx'} | HTML_SUFFIXES) and method:
+                reason = 'pdf_no_text:' if path.suffix.lower() == '.pdf' else 'document_no_text:'
+                skipped.append({'name': path.name, 'reason': reason + method})
             out.append(row)
             continue
         docs = split_documents(text)
@@ -830,8 +890,122 @@ def _expand_record_files(records, base_dir, skipped):
     return out
 
 
-SKIP_AUTO_NAMES = {'task.md', 'skill.md', 'readme.md', 'license.txt', 'submission.md',
-                   'github_url.txt', 'config.json', 'resources.yaml'}
+def _looks_material_ref(value):
+    v = (value or '').strip().strip('"').strip("'")
+    if not v or '\n' in v or len(v) > 300:
+        return False
+    low = v.lower()
+    if low.startswith(('http://', 'https://')):
+        return False
+    if low.startswith('file://'):
+        return True
+    if Path(low).suffix in ALLOWED_MATERIAL_SUFFIXES:
+        return True
+    return ('/' in v or '\\' in v) and ' ' not in v
+
+
+def find_resources_yaml(case_path, extra_dirs=None):
+    '''Locate environment resource manifests near the case file or sandbox roots.'''
+    case_path = Path(case_path)
+    cands = []
+    for rel in RESOURCE_YAML_RELS:
+        cands.append(case_path.parent / rel)
+    cands.append(Path.cwd() / 'environment' / 'resources.yaml')
+    for base in ('/input', '/environment', '/app', '/app/input', '/app/work'):
+        for rel in RESOURCE_YAML_RELS:
+            cands.append(Path(base) / rel)
+    for extra in extra_dirs or []:
+        cands.append(Path(extra) / 'resources.yaml')
+        cands.append(Path(extra) / 'resources.yml')
+    found = []
+    seen = set()
+    for cand in cands:
+        try:
+            if not cand.is_file():
+                continue
+            resolved = cand.resolve()
+        except OSError:
+            continue
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        found.append(cand)
+    return found
+
+
+def parse_resources_yaml(path):
+    '''Best-effort YAML-lite parse of resources.yaml -> (resolved entries, missing refs).'''
+    path = Path(path)
+    try:
+        text = path.read_text(encoding='utf-8-sig', errors='replace')
+    except OSError:
+        return [], []
+    base = path.parent
+    refs = []
+    state = {'key': ''}
+    for raw_line in text.splitlines():
+        line = raw_line.rstrip()
+        stripped = line.strip()
+        if not stripped or stripped.startswith('#'):
+            continue
+        m_key = re.match(r'^\s*-?\s*([A-Za-z_][\w -]*?)\s*:\s*(.*?)\s*$', line)
+        if m_key:
+            key = m_key.group(1).strip().lower().replace(' ', '_')
+            val = m_key.group(2).strip()
+            if val.startswith('[') and val.endswith(']'):
+                for part in val[1:-1].split(','):
+                    part = part.strip().strip('"').strip("'")
+                    if part and (key in RESOURCE_PATH_KEYS or _looks_material_ref(part)):
+                        refs.append(part)
+            elif val:
+                if key in RESOURCE_PATH_KEYS or _looks_material_ref(val):
+                    refs.append(val.strip('"').strip("'"))
+            else:
+                state['key'] = key
+            continue
+        m_item = re.match(r'^\s*-\s+(.+?)\s*$', line)
+        if m_item:
+            item = m_item.group(1).strip().strip('"').strip("'")
+            if item and (_looks_material_ref(item) or state['key'] in RESOURCE_PATH_KEYS):
+                refs.append(item)
+    resolved = []
+    missing = []
+    seen = set()
+    for ref in refs:
+        if not ref:
+            continue
+        if ref.lower().startswith('file://'):
+            ref = ref[7:]
+        if ref.lower().startswith(('http://', 'https://')):
+            m = re.search(r'(\S+\.(?:json|jsonl|csv|md|txt|pdf|html|htm|docx|rst|tex))$', ref, re.I)
+            if not m:
+                continue
+            ref = m.group(1)
+        p = Path(ref)
+        options = [p] if p.is_absolute() else [base / p, base.parent / p, base.parent.parent / p,
+                                               Path.cwd() / p]
+        hit = None
+        for opt in options:
+            try:
+                if opt.exists():
+                    hit = opt
+                    break
+            except OSError:
+                continue
+        if hit is None:
+            if _looks_material_ref(ref):
+                missing.append({'name': p.name, 'reason': 'resources_yaml_missing', 'ref': ref[:120]})
+            continue
+        try:
+            key = str(hit.resolve())
+        except OSError:
+            key = str(hit)
+        if key in seen:
+            continue
+        seen.add(key)
+        resolved.append({'path': hit, 'name': hit.name,
+                         'kind': 'dir' if hit.is_dir() else 'file'})
+    return resolved, missing
 
 
 def _auto_discover(base_dir, case_path, seen):
@@ -842,8 +1016,10 @@ def _auto_discover(base_dir, case_path, seen):
     except OSError:
         return found
     count = 0
+    scanned = 0
     for path in candidates:
-        if count >= 200:
+        scanned += 1
+        if count >= 200 or scanned > 600:
             break
         if not path.is_file():
             continue
@@ -851,7 +1027,7 @@ def _auto_discover(base_dir, case_path, seen):
             rel = path.relative_to(base_dir)
         except ValueError:
             continue
-        if len(rel.parts) > 3:
+        if len(rel.parts) > 5:
             continue
         if path.name.lower() in SKIP_AUTO_NAMES or path.name.startswith('.'):
             continue
@@ -905,13 +1081,14 @@ def _iter_corpus_in_obj(obj, depth=0):
 
 def _read_material_file(path):
     suffix = path.suffix.lower()
-    if suffix == '.pdf':
-        text, method = pdf_text(path)
+    if suffix in ({'.pdf', '.docx'} | HTML_SUFFIXES):
+        text, method = read_document_text(path)
         if not text or not text.strip():
-            return None, 'pdf_no_text'
+            prefix = 'pdf_no_text:' if suffix == '.pdf' else 'document_no_text:'
+            return None, prefix + (method or 'none')
         docs = split_documents(text)
         rows = [parse_text_document(doc, path.name, i) for i, doc in enumerate(docs)]
-        return (rows, 'ok:' + method) if rows else (None, 'pdf_no_documents')
+        return (rows, 'ok:' + method) if rows else (None, 'no_documents')
     try:
         text = path.read_text(encoding='utf-8-sig')
     except (OSError, UnicodeError) as exc:
@@ -998,7 +1175,8 @@ def collect_corpus(case, case_path, extra_dirs=None):
     if isinstance(case, list):
         add_rows(case, case_path.name)
         records = _expand_record_files(records, base_dir, skipped)
-        return {'records': records, 'sources': sources, 'skipped': skipped, 'warnings': warnings}
+        return {'records': records, 'sources': sources, 'skipped': skipped, 'warnings': warnings,
+                'resources': []}
 
     found = _iter_corpus_in_obj(case)
     if found:
@@ -1055,13 +1233,49 @@ def collect_corpus(case, case_path, extra_dirs=None):
                 add_rows(rows, path.name)
             else:
                 skipped.append({'name': path.name, 'reason': status})
+    resource_index = []
+    for manifest in find_resources_yaml(case_path, extra_dirs):
+        resolved, missing = parse_resources_yaml(manifest)
+        resolved_names = []
+        for entry in resolved:
+            target = entry['path']
+            files = []
+            if target.is_dir():
+                try:
+                    files = sorted(p for p in target.rglob('*') if p.is_file())[:120]
+                except OSError:
+                    files = []
+            elif target.is_file():
+                files = [target]
+            for path in files:
+                if path.suffix.lower() not in ALLOWED_MATERIAL_SUFFIXES:
+                    continue
+                try:
+                    if path.resolve() == case_path.resolve() or path.resolve() in seen_files:
+                        continue
+                except OSError:
+                    continue
+                rows, status = _read_material_file(path)
+                if rows:
+                    seen_files.add(path.resolve())
+                    add_rows(rows, path.name)
+                    resolved_names.append(path.name)
+                else:
+                    skipped.append({'name': path.name, 'reason': status})
+        for item in missing[:20]:
+            skipped.append(item)
+        if resolved or missing:
+            resource_index.append({'name': manifest.name, 'n_resolved': len(resolved_names),
+                                   'resolved': sorted(set(resolved_names))[:50],
+                                   'missing': [m['name'] for m in missing[:10]]})
     records = _expand_record_files(records, base_dir, skipped)
     if not records:
         for path, rows, status in _auto_discover(base_dir, case_path, seen_files):
             add_rows(rows, path.name)
     if not records:
         warnings.append('no literature records found in case or materials')
-    return {'records': records, 'sources': sources, 'skipped': skipped, 'warnings': warnings}
+    return {'records': records, 'sources': sources, 'skipped': skipped, 'warnings': warnings,
+            'resources': resource_index}
 
 
 def normalize_corpus(rows, cfg):

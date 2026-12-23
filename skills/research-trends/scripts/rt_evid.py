@@ -226,7 +226,8 @@ def find_gaps(records, cfg):
                 if any(p.search(low) for p in pats):
                     matched = theme
                     break
-            entry = {'id': rec['id'], 'field': cand['field'], 'quote': quote}
+            entry = {'id': rec['id'], 'field': cand['field'], 'quote': quote,
+                     'locator': rec.get('locator', ''), 'source_file': rec.get('source_file', '')}
             if matched is not None:
                 key = matched['id']
                 if key not in by_theme:
@@ -314,7 +315,8 @@ def find_conflicts(records, gaps, cfg):
             cues = sorted({m.group(0).lower() for m in CONFLICT_CUES.finditer(quote)})
             statements.append({'id': ev['id'], 'field': ev.get('field', ''),
                                'quote': quote, 'cues': cues,
-                               'explicit_conflict_cue': bool(cues)})
+                               'explicit_conflict_cue': bool(cues),
+                               'locator': ev.get('locator', ''), 'source_file': ev.get('source_file', '')})
         statements.sort(key=lambda s: (0 if s['explicit_conflict_cue'] else 1, s['id'], s['quote']))
         explicit = [s for s in statements if s['explicit_conflict_cue']]
         items.append({

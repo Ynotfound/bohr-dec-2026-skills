@@ -17,7 +17,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 from rt_io import collect_corpus, dump_json, load_case  # noqa: E402
 from rt_result import (build_result, collect_contract_fields, compare_with_naive,  # noqa: E402
-                       naive_analysis, render_report, verify_result)
+                       error_result, naive_analysis, render_report, verify_result)
 
 
 def resolve_config(path):
@@ -74,6 +74,35 @@ def resolve_result_arg(value):
     return 'result.json'
 
 
+def resolve_report_arg(value, out_path):
+    if value:
+        return value
+    try:
+        if Path(out_path).resolve() == Path(DEFAULT_OUT_PATH).resolve() and Path('/app').is_dir():
+            return str(Path(out_path).parent / 'report.md')
+    except OSError:
+        pass
+    return None
+
+
+def case_id_of(case):
+    if isinstance(case, dict):
+        for key in ('case_id', 'id', 'caseId'):
+            if isinstance(case.get(key), (str, int)) and str(case[key]).strip():
+                return str(case[key]).strip()
+    return 'unknown-case'
+
+
+def safe_write_result(path, result):
+    try:
+        return write_text(path, dump_json(result))
+    except Exception:
+        try:
+            return write_text('result.json', dump_json(result))
+        except Exception:
+            return None
+
+
 def report_case_error(err):
     print(dump_json({'ok': False, 'error': err}))
     return 2
@@ -109,6 +138,7 @@ def cmd_inspect(args):
         'top_level_keys': top_keys,
         'contract_fields': collect_contract_fields(case),
         'corpus_sources': corpus['sources'],
+        'resources': corpus.get('resources') or [],
         'skipped_materials': corpus['skipped'],
         'warnings': corpus['warnings'],
         'n_records': n,
@@ -140,13 +170,34 @@ def cmd_run(args):
         cfg = resolve_config(args.config)
     except ValueError as exc:
         return report_case_error({'error': str(exc)})
-    result = build_result(case, args.case, cfg, args.materials)
-    report = verify_result(case, args.case, result, cfg, args.materials)
+    out_arg = resolve_out_arg(args.out)
+    report_arg = resolve_report_arg(args.report, out_arg)
+    try:
+        result = build_result(case, args.case, cfg, args.materials)
+        report = verify_result(case, args.case, result, cfg, args.materials)
+    except Exception as exc:
+        fields = collect_contract_fields(case)
+        fallback = error_result(case_id_of(case), str(exc), fields, case, detail=type(exc).__name__)
+        written = safe_write_result(out_arg, fallback)
+        print(dump_json({'ok': False, 'case_id': fallback['case_id'], 'status': fallback['status'],
+                         'out': written.name if written else None,
+                         'error': 'analysis failed; wrote honest fallback result',
+                         'detail': type(exc).__name__,
+                         'n_verification_checks': 0, 'verification_passed': False}))
+        return 1
     result['verification'] = {'checked': True, 'passed': report['passed'], 'n_checks': report['n_checks'],
                               'n_failed': report['n_failed'], 'failed': report['failed']}
-    out_path = write_text(resolve_out_arg(args.out), dump_json(result))
-    if args.report:
-        write_text(args.report, render_report(result))
+    out_path = safe_write_result(out_arg, result)
+    if report_arg:
+        try:
+            write_text(report_arg, render_report(result))
+        except Exception:
+            pass
+    if out_path is None:
+        print(dump_json({'ok': False, 'error': 'cannot write output result.json',
+                         'n_verification_checks': report['n_checks'],
+                         'verification_passed': report['passed']}))
+        return 1
     summary = {
         'ok': True,
         'case_id': result['case_id'],
@@ -159,15 +210,17 @@ def cmd_run(args):
         'n_single_source_leads': result['research_gaps']['n_single_source'],
         'n_claims': len(result['claims']),
         'frontier_topics': result['research_frontier']['candidate_topics'][:5],
+        'frontier_signal': result['research_frontier'].get('signal'),
         'n_conflicts': result['conflict_evidence']['n_conflicts'],
         'proposal_status': result['research_proposal']['status'],
         'n_verification_checks': report['n_checks'],
         'verification_passed': report['passed'],
         'verification_failed': report['failed'],
     }
+    if report_arg:
+        summary['report'] = Path(report_arg).name
     print(dump_json(summary))
     return 0 if report['passed'] else 1
-
 
 def load_result_file(path):
     target = Path(path)
@@ -212,9 +265,15 @@ def cmd_baseline(args):
         cfg = resolve_config(args.config)
     except ValueError as exc:
         return report_case_error({'error': str(exc)})
-    naive = naive_analysis(case, args.case, cfg, args.materials)
+    try:
+        naive = naive_analysis(case, args.case, cfg, args.materials)
+    except Exception as exc:
+        return report_case_error({'error': 'baseline failed', 'detail': type(exc).__name__})
     if args.out:
-        write_text(args.out, dump_json(naive))
+        try:
+            write_text(args.out, dump_json(naive))
+        except OSError as exc:
+            return report_case_error({'error': 'cannot write baseline output', 'detail': type(exc).__name__})
     summary = {key: naive[key] for key in ('case_id', 'n_records', 'year_coverage', 'trend_verdict',
                                            'n_raw_keyword_variants', 'n_gaps', 'gaps_with_ge2_records')}
     summary['ok'] = True
@@ -247,7 +306,7 @@ def cmd_demo(args):
     if err:
         return report_case_error(err)
     try:
-        cfg = resolve_config(str(ASSETS / 'config.json'))
+        cfg = resolve_config(str(ASSETS / 'demo-config.json'))
     except ValueError as exc:
         return report_case_error({'error': str(exc)})
     result = build_result(case, case_path, cfg)
@@ -339,7 +398,24 @@ def build_parser():
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except SystemExit:
+        raise
+    except Exception as exc:
+        detail = type(exc).__name__ + ': ' + str(exc)[:160]
+        if getattr(args, 'command', '') == 'run':
+            try:
+                out = resolve_out_arg(getattr(args, 'out', None))
+                fallback = error_result(None, str(exc), [], None, detail=type(exc).__name__)
+                safe_write_result(out, fallback)
+            except Exception:
+                pass
+        try:
+            print(dump_json({'ok': False, 'error': 'unexpected_error', 'detail': detail}))
+        except Exception:
+            pass
+        return 1
 
 
 if __name__ == '__main__':

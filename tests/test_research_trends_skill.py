@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 import zlib
 from pathlib import Path
 
@@ -15,12 +16,13 @@ SCRIPTS = SKILL / 'scripts'
 ASSETS = SKILL / 'assets'
 SCRIPT = SCRIPTS / 'research_trends.py'
 CASE = ASSETS / 'case.json'
+DEMO_CONFIG = ASSETS / 'demo-config.json'
 GITHUB_URL = 'https://github.com/Ynotfound/bohr-dec-2026-skills/tree/main/skills/research-trends'
 REQUIRED_FILES = ['SKILL.md', 'SUBMISSION.md', 'GITHUB_URL.txt', 'LICENSE.txt',
                   'references/methods.md', 'references/contract.md',
                   'scripts/research_trends.py', 'scripts/rt_io.py', 'scripts/rt_topics.py',
                   'scripts/rt_trend.py', 'scripts/rt_evid.py', 'scripts/rt_result.py',
-                  'assets/case.json', 'assets/config.json']
+                  'assets/case.json', 'assets/config.json', 'assets/demo-config.json']
 FORBIDDEN_SUFFIXES = {'.pyc', '.pyo', '.jsonl', '.zip', '.png', '.jpg', '.jpeg', '.pdf',
                       '.docx', '.pptx', '.xlsx'}
 
@@ -202,7 +204,7 @@ class TestDemo(SkillBase):
         self.assertEqual(s.get('frontier_topics'), ['machine learning'])
         self.assertEqual(s.get('n_conflicts'), 1)
         self.assertEqual(s.get('proposal_status'), 'proposed')
-        self.assertEqual(s.get('n_verification_checks'), 25)
+        self.assertEqual(s.get('n_verification_checks'), 27)
         self.assertTrue(s.get('verification_passed'))
         self.assertEqual(s.get('topic_states'), {
             'co2 reduction': 'stable', 'computational screening': 'sparse_evidence',
@@ -487,15 +489,15 @@ class TestDemo(SkillBase):
         v = res['verification']
         self.assertTrue(v['checked'])
         self.assertTrue(v['passed'])
-        self.assertEqual((v['n_checks'], v['n_failed'], v['failed']), (25, 0, []))
+        self.assertEqual((v['n_checks'], v['n_failed'], v['failed']), (27, 0, []))
         self.assertTrue(self.verify['passed'])
-        self.assertEqual((self.verify['n_checks'], self.verify['n_failed'], self.verify['failed']), (25, 0, []))
-        cp = run_cli(['verify', CASE, self.demo / 'result.json'])
+        self.assertEqual((self.verify['n_checks'], self.verify['n_failed'], self.verify['failed']), (27, 0, []))
+        cp = run_cli(['verify', CASE, self.demo / 'result.json', '--config', DEMO_CONFIG])
         self.assertEqual(cp.returncode, 0, cp.stdout[-300:])
         out = parse_stdout(cp)
         self.assertTrue(out.get('ok'))
         self.assertTrue(out.get('passed'))
-        self.assertEqual(out.get('n_checks'), 25)
+        self.assertEqual(out.get('n_checks'), 27)
 
     def test_14_tamper_detection(self):
         res = self.require_demo()
@@ -504,7 +506,7 @@ class TestDemo(SkillBase):
         bad['time_trends']['turning_points'][0]['boundary_year'] = 2021
         p1 = d / 'tampered_turn.json'
         dump_text(p1, json.dumps(bad, ensure_ascii=False))
-        cp = run_cli(['verify', CASE, p1])
+        cp = run_cli(['verify', CASE, p1, '--config', DEMO_CONFIG])
         self.assertEqual(cp.returncode, 1)
         out = parse_stdout(cp)
         self.assertFalse(out.get('passed'))
@@ -514,7 +516,7 @@ class TestDemo(SkillBase):
         bad2['research_gaps']['n_gaps'] = 9
         p2 = d / 'tampered_case.json'
         dump_text(p2, json.dumps(bad2, ensure_ascii=False))
-        cp2 = run_cli(['verify', CASE, p2])
+        cp2 = run_cli(['verify', CASE, p2, '--config', DEMO_CONFIG])
         self.assertEqual(cp2.returncode, 1)
         out2 = parse_stdout(cp2)
         self.assertIn('case_id_matches', out2.get('failed', []))
@@ -524,7 +526,7 @@ class TestDemo(SkillBase):
         bad3['research_frontier']['items'][0]['topic'] = 'tampered topic'
         p3 = d / 'tampered_proposal.json'
         dump_text(p3, json.dumps(bad3, ensure_ascii=False))
-        cp3 = run_cli(['verify', CASE, p3])
+        cp3 = run_cli(['verify', CASE, p3, '--config', DEMO_CONFIG])
         self.assertEqual(cp3.returncode, 1)
         out3 = parse_stdout(cp3)
         self.assertIn('frontier_match', out3.get('failed', []))
@@ -748,7 +750,7 @@ class TestDemo(SkillBase):
         self.assertEqual(sorted(rows), ['M1', 'M2', 'X1', 'X2', 'Y1', 'Y2'])
         self.assertEqual(rows['Y1']['year'], 2021)
         self.assertEqual(rows['Y1']['citations'], 9)
-        self.assertIn('single-atom catalyst', rows['Y1']['topics'])
+        self.assertTrue(any(t.startswith('single-atom') for t in rows['Y1']['topics']))
         self.assertIn('co2 reduction', rows['Y1']['topics'])
         names = ' '.join(s['name'] for s in res['scope']['corpus_sources'])
         self.assertIn('case_mat.json', names)
@@ -791,7 +793,7 @@ class TestDemo(SkillBase):
 
     def test_24_config_override_changes_rule(self):
         self.require_demo()
-        cfg = load_json(ASSETS / 'config.json')
+        cfg = load_json(DEMO_CONFIG)
         cfg['window_size'] = 2
         cfg['reps_per_stage'] = 1
         cfg['gap_min_records'] = 3
@@ -1003,6 +1005,226 @@ class TestDemo(SkillBase):
         self.assertTrue(res['verification']['passed'])
         cp2 = run_cli(['verify', p, out])
         self.assertEqual(cp2.returncode, 0, cp2.stdout[-300:])
+
+
+    def test_30_frontier_proxy_evidence_quotes_and_checks(self):
+        recs = [
+            {'id': 'F1', 'title': 'Synthetic stable catalyst paper one', 'year': 2019, 'citations': 5,
+             'keywords': ['catalysis'], 'abstract': 'We report a synthetic stable catalyst baseline.'},
+            {'id': 'F2', 'title': 'Synthetic stable catalyst paper two', 'year': 2020, 'citations': 4,
+             'keywords': ['catalysis'], 'abstract': 'We extend the synthetic stable catalyst baseline.'},
+            {'id': 'F3', 'title': 'Synthetic stable catalyst paper three', 'year': 2021, 'citations': 3,
+             'keywords': ['catalysis'], 'abstract': 'We study synthetic catalyst stability at scale.'},
+            {'id': 'F4', 'title': 'Synthetic stable catalyst paper four', 'year': 2022, 'citations': 2,
+             'keywords': ['catalysis'], 'abstract': 'We compare synthetic catalyst batches again.'},
+        ]
+        cp, res, p, out = self.run_case({'case_id': 'proxy-01', 'research_question': 'frontier proxy test',
+                                         'records': recs})
+        self.assertEqual(cp.returncode, 0, cp.stdout[-400:] + cp.stderr[-400:])
+        fr = res['research_frontier']
+        self.assertEqual(fr['status'], 'no_emerging_signal')
+        self.assertEqual(fr['signal'], 'recent_activity_proxy')
+        self.assertEqual(fr['items'][0]['state'], 'recent_activity_proxy')
+        self.assertEqual(fr['items'][0]['confidence'], 'low')
+        self.assertIn('recent_activity_proxy', fr['rule'])
+        self.assertEqual(res['research_proposal']['confidence'], 'low')
+        self.assertTrue(any('代理' in s or 'proxy' in s for s in res['research_proposal']['limits']))
+        claims = res['claims']
+        by_kind = {c['kind']: c for c in claims}
+        self.assertIn('research_frontier', by_kind)
+        self.assertIs(by_kind['research_frontier']['numbers'].get('proxy_only'), True)
+        self.assertEqual(by_kind['research_frontier']['confidence'], 'low')
+        ev_ids = {r['id'] for r in res['evidence_matrix']}
+        for row in res['evidence_matrix']:
+            self.assertTrue(row.get('locator'))
+            self.assertTrue(row.get('source_file'))
+            self.assertTrue(row.get('quote'))
+        for claim in claims:
+            quotes = claim.get('evidence_quotes')
+            self.assertTrue(quotes, claim['claim_id'])
+            for q in quotes:
+                self.assertIn(q['id'], ev_ids)
+                self.assertTrue(q['field'])
+                self.assertTrue(q['quote'])
+                self.assertTrue(q['locator'])
+                self.assertTrue(q['source_file'])
+        self.assertEqual(res['verification']['n_checks'], 27)
+        self.assertTrue(res['verification']['passed'])
+        cp2 = run_cli(['verify', p, out])
+        self.assertEqual(cp2.returncode, 0, cp2.stdout[-300:])
+
+    def test_31_text_year_cues_malformed_tolerance_and_fallback(self):
+        recs = [
+            {'id': 'N1', 'title': 'Synthetic ambiguous timeline note', 'citations': 1,
+             'keywords': ['catalysis'],
+             'abstract': 'We study catalysts in 2019 and compare with 2020 experiments.'},
+            {'id': 'N2', 'title': 'Synthetic preprint converted paper', 'citations': 2,
+             'keywords': ['catalysis'],
+             'text': 'This preprint was published online: 2021. Data from 2018 are reused.'},
+            {'id': 'N3', 'title': 'Synthetic reprint notice paper', 'citations': 3,
+             'keywords': ['catalysis'],
+             'text': '© 2020 The Authors. Content reviewed in 2019 and 2022.'},
+            {'id': 'N4', 'title': 'Synthetic single note paper', 'citations': 4,
+             'keywords': ['catalysis'],
+             'text': 'Unrelated note mentioning 2018 once.'},
+        ]
+        cp, res, p, out = self.run_case({'case_id': 'years-01', 'research_question': 'year cue strictness test',
+                                         'records': recs})
+        self.assertEqual(cp.returncode, 0, cp.stdout[-400:] + cp.stderr[-400:])
+        rows = {r['id']: r for r in res['evidence_matrix']}
+        self.assertIsNone(rows['N1']['year'])
+        self.assertNotIn('year_from_text', rows['N1']['flags'])
+        self.assertIn('missing_year', rows['N1']['flags'])
+        self.assertEqual(rows['N2']['year'], 2021)
+        self.assertEqual(rows['N2']['year_basis'], 'text')
+        self.assertIn('year_from_text', rows['N2']['flags'])
+        self.assertEqual(rows['N3']['year'], 2020)
+        self.assertEqual(rows['N3']['year_basis'], 'text')
+        self.assertEqual(rows['N4']['year'], 2018)
+        self.assertIn('N2', res['uncertainty']['text_year_ids'])
+        self.assertIn('year_from_text', [i['kind'] for i in res['uncertainty']['items']])
+        self.assertTrue(res['verification']['passed'])
+        weird = {'case_id': 'weird-01', 'research_question': 123,
+                 'records': [None, 42, 'text',
+                             {'id': 'W1', 'title': {'nested': 'x'}, 'year': [2020],
+                              'keywords': {'a': 1}, 'citations': 'n/a', 'limitations': [None, {'x': 1}]},
+                             {'id': 'W2', 'title': 'Synthetic malformed tolerance paper', 'year': 2021,
+                              'keywords': ['catalysis']}],
+                 'output_contract': {'required_fields': ['summary', 'status', 'caseId', 'mystery']}}
+        cp2, res2, p2, out2 = self.run_case(weird)
+        self.assertEqual(cp2.returncode, 0, cp2.stdout[-400:] + cp2.stderr[-400:])
+        self.assertIsNotNone(res2)
+        self.assertEqual(res2['case_id'], 'weird-01')
+        self.assertGreaterEqual(len(res2['screening']['rejected_non_objects']), 1)
+        self.assertIn('W2', {r['id'] for r in res2['evidence_matrix']})
+        self.assertIn('caseId', res2)
+        self.assertEqual(res2['mystery']['status'], 'not_computed')
+        self.assertTrue(res2['verification']['passed'])
+        self.assertNotIn('Traceback', cp2.stdout + cp2.stderr)
+        scripts = str(SCRIPTS).replace('\\', '/')
+        code = ('import json,sys; sys.path.insert(0, r"' + scripts + '"); import rt_result; '
+                'r=rt_result.error_result("fallback-01","boom",["case_id","summary","custom_f"],'
+                '{"case_id":"fallback-01","research_question":"q","output_contract":{"required_fields":["summary"]}}); '
+                'print(json.dumps({"status": r["status"], "case_id": r["case_id"], '
+                '"summary": bool(r["summary"]), "has_custom": "custom_f" in r, '
+                '"has_contract": "output_contract" in r, '
+                '"cf": [c["field"] for c in r["contract_fields"]]}))')
+        cp3 = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True,
+                             encoding='utf-8', errors='replace', timeout=60)
+        self.assertEqual(cp3.returncode, 0, cp3.stderr[-300:])
+        fb = json.loads(cp3.stdout)
+        self.assertEqual(fb['status'], 'insufficient_input')
+        self.assertEqual(fb['case_id'], 'fallback-01')
+        self.assertTrue(fb['summary'])
+        self.assertTrue(fb['has_custom'])
+        self.assertTrue(fb['has_contract'])
+        self.assertEqual(fb['cf'], ['case_id', 'summary', 'custom_f'])
+
+
+    def test_28_resources_yaml_html_docx_ingestion(self):
+        nl = chr(10)
+        d = self.new_dir('res_yaml')
+        mats = d / 'materials'
+        mats.mkdir(parents=True, exist_ok=True)
+        extra = d / 'extra'
+        extra.mkdir(parents=True, exist_ok=True)
+        env = d / 'environment'
+        env.mkdir(parents=True, exist_ok=True)
+        html_doc = nl.join([
+            '<html><head><title>Synthetic HTML catalyst study</title></head><body>',
+            '<p>Year: 2021</p>',
+            '<p>Citations: 5</p>',
+            '<p>Keywords: catalysis; machine learning</p>',
+            '<p>Abstract: We present a synthetic HTML catalyst study.</p>',
+            '<p>Limitations: Long-term stability of synthetic membranes remains unclear and insufficient data exist.</p>',
+            '</body></html>',
+        ])
+        dump_text(mats / 'html_paper.html', html_doc + nl)
+        docx_lines = [
+            '# Synthetic DOCX catalyst study',
+            'Year: 2022',
+            'Citations: 7',
+            'Keywords: catalysis; single-atom catalysts',
+            'Abstract: We present a synthetic DOCX catalyst study.',
+            'Limitations: Long-term stability of synthetic membranes remains unclear and insufficient data exist.',
+        ]
+        xml = ''.join('<w:p><w:r><w:t>' + line.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;') +
+                      '</w:t></w:r></w:p>' for line in docx_lines)
+        xml = '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + xml + '</w:body></w:document>'
+        with zipfile.ZipFile(str(mats / 'paper.docx'), 'w') as zf:
+            zf.writestr('word/document.xml', xml)
+        csv_lines = [
+            'id,title,year,citations,keywords,abstract',
+            'E1,Synthetic manifest CSV paper,2020,4,catalysis,A synthetic CSV paper about catalysis.',
+        ]
+        dump_text(extra / 'E1.csv', nl.join(csv_lines) + nl)
+        yaml_text = nl.join([
+            'materials:',
+            '  - materials/html_paper.html',
+            '  - materials/paper.docx',
+            '  - ../extra/E1.csv',
+            '  - materials/missing.pdf',
+        ])
+        dump_text(env / 'resources.yaml', yaml_text + nl)
+        case = {'case_id': 'res-yaml-01', 'research_question': 'synthetic resources manifest ingestion test'}
+        case_path = d / 'case_res.yaml'
+        dump_text(case_path, json.dumps(case, ensure_ascii=False))
+        out = d / 'result.json'
+        cp = run_cli(['run', case_path, '--out', out])
+        self.assertEqual(cp.returncode, 0, cp.stdout[-400:] + cp.stderr[-400:])
+        res = load_json(out)
+        rows = {r['id']: r for r in res['evidence_matrix']}
+        self.assertIn('html_paper-doc01', rows)
+        self.assertIn('paper-doc01', rows)
+        self.assertIn('E1', rows)
+        self.assertEqual(rows['html_paper-doc01']['year'], 2021)
+        self.assertEqual(rows['html_paper-doc01']['source_file'], 'html_paper.html')
+        self.assertIn('HTML catalyst', rows['html_paper-doc01']['title'])
+        self.assertEqual(rows['paper-doc01']['year'], 2022)
+        self.assertEqual(rows['paper-doc01']['source_file'], 'paper.docx')
+        self.assertIn('DOCX catalyst', rows['paper-doc01']['title'])
+        self.assertEqual((rows['E1']['year'], rows['E1']['source_file']), (2020, 'E1.csv'))
+        skipped = res['scope']['skipped_materials']
+        self.assertTrue(any(s.get('name') == 'missing.pdf' and s.get('reason') == 'resources_yaml_missing'
+                            for s in skipped), skipped)
+        manifests = res['scope']['resources']
+        self.assertTrue(manifests, res['scope'])
+        self.assertEqual(manifests[0]['n_resolved'], 3)
+        self.assertIn('html_paper.html', manifests[0]['resolved'])
+        self.assertIn('paper.docx', manifests[0]['resolved'])
+        self.assertIn('missing.pdf', manifests[0]['missing'])
+        self.assertTrue(any('resource manifest' in line for line in res['change_log']))
+        self.assertEqual(res['verification']['n_checks'], 27)
+        self.assertTrue(res['verification']['passed'])
+
+    def test_29_contract_passthrough_parenthetical_and_aliases(self):
+        recs = [
+            {'id': 'P1', 'title': 'Synthetic contract paper one', 'year': 2020, 'citations': 3,
+             'keywords': ['catalysis'], 'abstract': 'A synthetic paper about contract handling.'},
+            {'id': 'P2', 'title': 'Synthetic contract paper two', 'year': 2021, 'citations': 4,
+             'keywords': ['catalysis'], 'abstract': 'Another synthetic paper about contract handling.'},
+        ]
+        contract = {'required_fields': ['年度产出 (annual_counts)', 'caseId', 'protocol',
+                                        '研究前沿（frontier）', 'custom_x']}
+        case = {'case_id': 'contract-01', 'research_question': 'parenthetical contract alias test',
+                'output_contract': contract, 'records': recs}
+        cp, res, p, out = self.run_case(case)
+        self.assertEqual(cp.returncode, 0, cp.stdout[-400:] + cp.stderr[-400:])
+        self.assertEqual(res['output_contract'], contract)
+        self.assertEqual(res['contract_preserved'],
+                         {'output_contract_copied': True, 'n_required_fields': 5})
+        res_map = {c['field']: c['resolution'] for c in res['contract_fields']}
+        self.assertEqual(res_map['年度产出 (annual_counts)'], 'alias:time_trends')
+        self.assertEqual(res_map['caseId'], 'alias:case_id')
+        self.assertEqual(res_map['protocol'], 'alias:scope')
+        self.assertEqual(res_map['研究前沿（frontier）'], 'alias:research_frontier')
+        self.assertEqual(res_map['custom_x'], 'not_computed')
+        self.assertEqual(res['年度产出 (annual_counts)'], res['time_trends'])
+        self.assertEqual(res['caseId'], 'contract-01')
+        self.assertEqual(res['protocol'], res['scope'])
+        self.assertEqual(res['研究前沿（frontier）'], res['research_frontier'])
+        self.assertEqual(res['custom_x']['status'], 'not_computed')
+        self.assertTrue(res['verification']['passed'])
 
 
 if __name__ == '__main__':

@@ -6,16 +6,24 @@ import re
 
 from rt_evid import find_conflicts, find_gaps, select_representatives
 from rt_io import (DEFAULT_BASIS_PRIORITY, collect_corpus, dedupe, dump_json, merge_same_id,
-                   norm_key, norm_text, normalize_corpus)
+                   norm_key, norm_text, normalize_corpus, to_sentences)
 from rt_topics import assign_topics, build_stages, classify_topic, topic_tables
 from rt_trend import analyze_trends
 
 SCHEMA_VERSION = 'research-trends/1.0'
-CONTRACT_KEYS = ('output_contract', 'output', 'required_output', 'contract', 'output_format')
-LIST_CONTRACT_KEYS = ('required_fields', 'fields', 'sections', 'must_include', 'required', 'include', 'keys')
+CONTRACT_KEYS = ('output_contract', 'output', 'required_output', 'contract', 'output_format',
+                 'output_spec', 'outputs', 'expected_output', 'result_contract', 'required_output_fields',
+                 '输出契约', '输出要求', '输出字段')
+LIST_CONTRACT_KEYS = ('required_fields', 'fields', 'sections', 'must_include', 'required', 'include', 'keys',
+                      'required_output_fields', 'output_fields', 'sections_required', 'deliverables',
+                      'must_include_fields', '必需字段', '输出字段', '字段')
 PROTOCOL_KEYS = ('search_protocol', 'search_scope', 'query', 'search_query', 'search', 'protocol',
                  'coverage', 'search_string', 'queries', 'retrieval_protocol', 'screening_protocol',
-                 'search_strategy', 'search_plan', '检索协议', '检索策略', '筛选标准', '纳入标准', '检索范围')
+                 'search_strategy', 'search_plan', 'retrieval', 'search_criteria', 'screening_plan',
+                 '检索协议', '检索策略', '检索式', '检索计划', '筛选标准', '纳入标准', '检索范围')
+CRITERIA_KEYS = ('inclusion_criteria', 'exclusion_criteria', 'screening_criteria', 'eligibility_criteria',
+                 'selection_criteria', 'criteria', 'inclusion', 'exclusion', '纳排标准', '纳入标准',
+                 '排除标准', '筛选标准', '纳排规则')
 QUESTION_KEYS = ('research_question', 'question', 'title', 'topic', 'objective', 'goal', 'task',
                  '研究问题', '问题', '题目', '主题', '目标', '任务')
 CONSTRAINT_KEYS = ('constraints', 'constraint', 'proposal_constraints', 'scope_constraints', 'limits',
@@ -29,24 +37,44 @@ DEFAULT_BOUNDS = [
 ]
 ZH_ALIASES = [
     (('研究前沿', '前沿'), 'research_frontier'),
-    (('冲突证据', '冲突'), 'conflict_evidence'),
-    (('研究方案', '方案', '研究计划', '建议方案'), 'research_proposal'),
-    (('研究空白', '空白'), 'research_gaps'),
-    (('研究问题',), 'research_question'),
-    (('主题演化', '主题', '演化'), 'topic_evolution'),
-    (('代表作', '代表工作', '关键文献'), 'representative_works'),
-    (('年度产出', '年度趋势', '年度计数', '时间趋势', '年度', '趋势'), 'time_trends'),
-    (('证据矩阵', '证据表', '文献矩阵', '文献列表'), 'evidence_matrix'),
-    (('筛选',), 'screening'),
+    (('冲突证据', '冲突', '分歧证据'), 'conflict_evidence'),
+    (('研究方案', '方案', '研究计划', '建议方案', '后续研究'), 'research_proposal'),
+    (('研究空白', '空白', '研究缺口', '未解决问题'), 'research_gaps'),
+    (('研究问题', '核心问题'), 'research_question'),
+    (('主题演化', '主题', '演化', '主题趋势'), 'topic_evolution'),
+    (('代表作', '代表工作', '代表性工作', '关键文献'), 'representative_works'),
+    (('年度产出', '年度趋势', '年度计数', '时间趋势', '年度分布', '年份分布', '产出趋势', '年度', '趋势'), 'time_trends'),
+    (('证据矩阵', '证据表', '文献矩阵', '文献列表', '来源定位', '证据定位', '证据清单'), 'evidence_matrix'),
+    (('筛选', '纳排'), 'screening'),
     (('检索范围', '研究范围', '范围'), 'scope'),
-    (('结论回链', '声明', '断言'), 'claims'),
-    (('不确定性',), 'uncertainty'),
+    (('结论回链', '回链', '声明', '断言'), 'claims'),
+    (('不确定性', '局限性'), 'uncertainty'),
     (('摘要', '概述', '总结', '结论'), 'summary'),
     (('验证', '自检'), 'verification'),
     (('变更记录', '变更'), 'change_log'),
-    (('案例',), 'case_id'),
+    (('案例', '输入标识'), 'case_id'),
     (('状态',), 'status'),
 ]
+
+
+def contract_candidates(name):
+    '''Candidate normalized keys for a contract field label (raw, parenthetical-stripped, ascii part).'''
+    out = []
+
+    def push(value):
+        key = field_key(value)
+        if key and key not in out:
+            out.append(key)
+
+    push(name)
+    stripped = re.sub(r'[\(（][^\)）]*[\)）]', ' ', str(name))
+    if stripped != str(name):
+        push(stripped)
+    ascii_part = re.sub(r'[^\x00-\x7f]+', ' ', str(name))
+    ascii_part = re.sub(r'[^A-Za-z0-9_\- ]+', ' ', ascii_part).strip(' _-')
+    if ascii_part:
+        push(ascii_part)
+    return out
 
 
 def zh_alias_target(name):
@@ -122,6 +150,40 @@ def compute_frontier(topic_evolution, per_topic, stages, cfg):
             'confidence': 'medium' if total >= 3 else 'low',
             'rationale_zh': '主题“%s”状态为 %s：%s。' % (label, state, signal),
         })
+    proxy_used = False
+    if not candidates:
+        for label in sorted(topic_evolution):
+            info = topic_evolution[label]
+            ev = info.get('evidence') or {}
+            total = int(info.get('total', 0) or 0)
+            counts = ev.get('window_counts') or {}
+            shares = ev.get('window_shares') or {}
+            if total < 2 or not counts:
+                continue
+            last_lbl = sorted(counts)[-1]
+            last_count = int(counts.get(last_lbl, 0) or 0)
+            if last_count < 1:
+                continue
+            last_share = float(shares.get(last_lbl, 0.0) or 0.0)
+            score = round(0.3 + 0.1 * min(last_count, 5) + 0.05 * min(total, 10) + 0.5 * last_share, 4)
+            recent_stage = None
+            for st in stages:
+                if label in st.get('all_topics', []):
+                    recent_stage = st.get('stage')
+            proxy_used = True
+            candidates.append({
+                'topic': label, 'state': 'recent_activity_proxy', 'weight': 0.3, 'score': score,
+                'total': total, 'early_sum': ev.get('early_sum', 0), 'late_sum': ev.get('late_sum', 0),
+                'share_delta': float(ev.get('share_delta', 0.0) or 0.0), 'window_counts': counts,
+                'window_shares': shares, 'first_window': ev.get('first_window'),
+                'peak_window': ev.get('peak_window'), 'recent_stage': recent_stage,
+                'support_ids': list(per_topic.get(label, {}).get('ids', [])),
+                'terminology_drift': info.get('terminology_drift', False),
+                'confidence': 'low',
+                'last_window': last_lbl, 'last_window_count': last_count,
+                'rationale_zh': '主题“%s”未通过新兴/增长阈值（原状态 %s）；仅按最新窗口 %s 计 %d 篇的活动量做代理排序，非确认前沿。' % (
+                    label, info.get('state'), last_lbl, last_count),
+            })
     candidates.sort(key=lambda c: (-c['score'], -c['total'], c['topic']))
     items = []
     for rank, cand in enumerate(candidates, start=1):
@@ -134,13 +196,29 @@ def compute_frontier(topic_evolution, per_topic, stages, cfg):
         if info.get('state') in ('stable', 'declining'):
             leading.append({'topic': label, 'state': info.get('state'), 'total': info.get('total', 0)})
     leading.sort(key=lambda x: (-x['total'], x['topic']))
-    status = 'identified' if items else 'no_emerging_signal'
+    confirmed = [i for i in items if i.get('state') in ('emerging', 'growing')]
+    status = 'identified' if confirmed else 'no_emerging_signal'
+    signal = ('emerging_growing_state' if confirmed else
+              ('recent_activity_proxy' if proxy_used else 'none'))
+    rule_text = ('frontier = topics classified emerging (weight 1.0) or growing (weight 0.8) by the deterministic window state machine; '
+                 'score = weight * (0.5 + max(0, share_delta)) + 0.05 * min(total, 10); ties by total then topic')
+    if proxy_used:
+        rule_text += ('; when no emerging/growing topic exists, items are labelled recent_activity_proxy: '
+                      'score = 0.3 + 0.1 * min(last_window_count, 5) + 0.05 * min(total, 10) + 0.5 * last_window_share, '
+                      'confidence low, status stays no_emerging_signal')
+    if confirmed:
+        note = 'data-derived frontier candidates from emerging/growing states; small corpora keep confidence at low/medium'
+    elif proxy_used:
+        note = ('no emerging/growing topic passed the state thresholds; items are low-confidence '
+                'recent-activity proxy candidates only, not confirmed frontier topics')
+    else:
+        note = 'no emerging/growing topic passed the state thresholds; non-frontier topics listed for context only'
     return {
-        'status': status, 'items': items, 'candidate_topics': [i['topic'] for i in items],
+        'status': status, 'signal': signal, 'items': items,
+        'candidate_topics': [i['topic'] for i in items],
         'leading_non_frontier': leading[:5],
-        'rule': 'frontier = topics classified emerging (weight 1.0) or growing (weight 0.8) by the deterministic window state machine; score = weight * (0.5 + max(0, share_delta)) + 0.05 * min(total, 10); ties by total then topic',
-        'note': ('data-derived frontier candidates; small corpora keep confidence at low/medium' if items else
-                 'no emerging/growing topic passed the state thresholds; non-frontier topics listed for context only'),
+        'rule': rule_text,
+        'note': note,
         'scope_note': 'frontier here means recent relative growth inside the supplied corpus, not global research novelty',
     }
 
@@ -196,13 +274,17 @@ def build_proposal(question, frontier, gaps, conflicts, constraints, cfg):
         len(basis_frontier), len(basis_gaps))
     if question:
         objective += '研究问题：' + question[:160]
+    limits = ['proposal 仅基于所给语料的趋势/空白/冲突证据，未做外部检索',
+              'proposal 未被执行，步骤与问题均为待验证建议',
+              '约束来自输入 case' if supplied else '未提供显式约束，采用默认边界']
+    if frontier.get('signal') == 'recent_activity_proxy':
+        limits.append('frontier 仅为最新窗口活动代理排序（未通过新兴/增长阈值），相关假设置信度低')
     out = dict(base)
     out.update({
-        'status': 'proposed', 'confidence': 'medium' if (basis_gaps and basis_frontier) else 'low',
+        'status': 'proposed',
+        'confidence': 'medium' if (basis_gaps and basis_frontier and frontier.get('status') == 'identified') else 'low',
         'objective': objective, 'questions': questions, 'steps': steps, 'basis_ids': basis_ids,
-        'limits': ['proposal 仅基于所给语料的趋势/空白/冲突证据，未做外部检索',
-                   'proposal 未被执行，步骤与问题均为待验证建议',
-                   '约束来自输入 case' if supplied else '未提供显式约束，采用默认边界'],
+        'limits': limits,
     })
     return out
 
@@ -227,11 +309,21 @@ CONTRACT_ALIASES = {
     'research_gap': 'research_gaps',
     'research_frontier': 'research_frontier', 'frontier': 'research_frontier',
     'frontier_topics': 'research_frontier', 'research_frontiers': 'research_frontier',
+    'frontier_analysis': 'research_frontier', 'frontier_candidates': 'research_frontier',
     'conflict_evidence': 'conflict_evidence', 'conflicts': 'conflict_evidence',
     'conflict_analysis': 'conflict_evidence', 'controversies': 'conflict_evidence',
+    'contradictions': 'conflict_evidence', 'reported_conflicts': 'conflict_evidence',
     'research_proposal': 'research_proposal', 'proposal': 'research_proposal',
     'proposed_study': 'research_proposal', 'research_plan': 'research_proposal',
-    'constraints': 'constraints', 'constraint': 'constraints',
+    'bounded_proposal': 'research_proposal', 'proposed_work': 'research_proposal',
+    'constraints': 'constraints', 'constraint': 'constraints', 'constraints_applied': 'constraints',
+    'protocol': 'scope', 'retrieval_protocol': 'scope', 'retrieval': 'scope',
+    'screening_protocol': 'screening', 'inclusion_criteria': 'screening', 'exclusion_criteria': 'screening',
+    'screening_plan': 'screening', 'search_criteria': 'screening',
+    'source_evidence': 'evidence_matrix', 'exact_source_evidence': 'evidence_matrix',
+    'quotes': 'evidence_matrix', 'sources': 'evidence_matrix', 'evidence_rows': 'evidence_matrix',
+    'open_questions': 'research_gaps', 'research_gap_analysis': 'research_gaps', 'gap_list': 'research_gaps',
+    'changes': 'change_log', 'changelog': 'change_log',
     'claims': 'claims', 'evidence_links': 'claims', 'claim_evidence': 'claims',
     'uncertainty': 'uncertainty', 'uncertainties': 'uncertainty', 'limitations': 'uncertainty',
     'verification': 'verification', 'self_check': 'verification', 'checks': 'verification',
@@ -318,7 +410,34 @@ def extract_search_protocol(case):
             val = case.get(key)
             if val not in (None, '', [], {}):
                 return val if isinstance(val, (dict, list)) else {'text': norm_text(val)}
+        criteria = extract_case_criteria(case)
+        if criteria:
+            return {'note': 'search protocol not supplied; criteria declared in case are used',
+                    'criteria': criteria}
     return {'note': 'search protocol not supplied; analysis is restricted to the provided corpus'}
+
+
+def extract_case_criteria(case):
+    '''Collect explicit inclusion/exclusion criteria declared in the case.'''
+    out = []
+    if isinstance(case, dict):
+        for key in CRITERIA_KEYS:
+            val = case.get(key)
+            if val in (None, '', [], {}):
+                continue
+            raw = val if isinstance(val, list) else [val]
+            for item in raw:
+                if isinstance(item, str):
+                    text = norm_text(item)
+                elif isinstance(item, dict):
+                    text = '; '.join('%s=%s' % (k, norm_text(v))
+                                     for k, v in sorted(item.items(), key=lambda kv: str(kv[0]))
+                                     if isinstance(v, (str, int, float)) and str(v).strip())
+                else:
+                    text = ''
+                if text and text not in out:
+                    out.append(text[:240])
+    return out
 
 
 def ensure_unique_ids(records):
@@ -405,10 +524,12 @@ def build_result(case, case_path, cfg, extra_dirs=None):
         'protocol': protocol,
         'constraints_supplied': constraints['supplied'],
         'case_criteria': constraints['items'],
+        'declared_criteria': extract_case_criteria(case_dict),
         'criteria': [
             'records must have a title or abstract to be included',
             'duplicates sharing DOI or normalized title are merged; earliest input id is kept',
             'records without a parseable year stay in the evidence matrix but are excluded from year statistics',
+            'records whose year is recovered from full text are flagged year_from_text and reported in uncertainty',
         ],
     }
     if exclude_types:
@@ -416,6 +537,8 @@ def build_result(case, case_path, cfg, extra_dirs=None):
     screening['criteria'].append('records sharing one explicit id across metadata and full-text materials are merged before screening')
     if constraints['supplied']:
         screening['criteria'].append('case-supplied constraints: ' + '; '.join(constraints['items'])[:240])
+    if screening['declared_criteria']:
+        screening['criteria'].append('case-declared inclusion/exclusion criteria: ' + '; '.join(screening['declared_criteria'])[:240])
     evidence = []
     for rec in kept:
         evidence.append({
@@ -426,20 +549,48 @@ def build_result(case, case_path, cfg, extra_dirs=None):
             'keywords': rec['keywords'], 'topics': rec['topics'], 'status': 'included',
             'used_in_year_stats': rec['year'] is not None,
             'flags': sorted(set(rec['issues']) | set(rec['topic_flags'])),
-            'excerpt': (rec.get('abstract') or rec.get('text') or '')[:280],
+            'excerpt': (rec.get('abstract') or rec.get('text') or '')[:320],
+            'quote': (rec.get('abstract') or rec.get('text') or rec.get('title') or '')[:320],
+            'locator': rec['locator'], 'source_file': rec['source_file'],
             'limitations': list(rec.get('limitations') or [])[:5],
             'source': {'input_index': rec['input_index'], 'locator': rec['locator'],
                        'source_file': rec['source_file']},
         })
     evidence_ids = {row['id'] for row in evidence}
+    quote_index = {}
+    for rec in kept:
+        quotes = []
+
+        def add_quote(field, value, _rec=rec, _quotes=quotes):
+            q = norm_text(value)
+            if q and all((x['field'], x['quote']) != (field, q[:320]) for x in _quotes):
+                _quotes.append({'id': _rec['id'], 'field': field, 'quote': q[:320],
+                                'locator': _rec.get('locator', ''),
+                                'source_file': _rec.get('source_file', '')})
+
+        add_quote('title', rec.get('title'))
+        add_quote('abstract', rec.get('abstract'))
+        for lim in (rec.get('limitations') or [])[:3]:
+            add_quote('limitations', lim)
+        if not rec.get('abstract'):
+            add_quote('text', (rec.get('text') or '')[:240])
+        quote_index[rec['id']] = quotes
     claims = []
 
     def add_claim(kind, statement_zh, supports, numbers, confidence):
         clean = sorted({s for s in supports if s in evidence_ids})
         if not clean:
             return
+        evidence_quotes = []
+        for sid in clean:
+            for q in quote_index.get(sid, [])[:2]:
+                if q not in evidence_quotes:
+                    evidence_quotes.append(q)
+            if len(evidence_quotes) >= 12:
+                break
         claims.append({'claim_id': 'C%02d' % (len(claims) + 1), 'kind': kind,
                        'statement_zh': statement_zh, 'supports': clean,
+                       'evidence_quotes': evidence_quotes[:12],
                        'numbers': numbers, 'confidence': confidence})
 
     annual_by_year = {row['year']: row for row in trends['annual']}
@@ -539,13 +690,25 @@ def build_result(case, case_path, cfg, extra_dirs=None):
     if frontier['items']:
         top_items = frontier['items'][:3]
         supports = sorted({sid for item in top_items for sid in item.get('support_ids', [])})
-        add_claim('research_frontier',
-                  '数据驱动的研究前沿候选：%s；排序依据为确定性窗口状态与占比变化（score 规则见 research_frontier.rule）。' % (
-                      '；'.join('%s（%s，score %.4f，占比变化 %+.4f，共 %d 篇）' % (
-                          it['topic'], it['state'], it['score'], it['share_delta'], it['total']) for it in top_items)),
-                  supports,
-                  {'status': frontier['status'], 'candidate_topics': frontier['candidate_topics'][:5],
-                   'scores': {it['topic']: it['score'] for it in frontier['items']}},
+        proxy = frontier.get('signal') == 'recent_activity_proxy'
+        if proxy:
+            f_text = ('无新兴/增长主题通过状态阈值；仅按最新窗口活动给出低置信度代理候选（非确认前沿）：%s；'
+                      'score 规则见 research_frontier.rule。' % (
+                          '；'.join('%s（recent_activity_proxy，score %.4f，最新窗口 %s 计 %s 篇，共 %d 篇）' % (
+                              it['topic'], it['score'], it.get('last_window', ''),
+                              it.get('last_window_count', 0), it['total']) for it in top_items)))
+            f_numbers = {'status': frontier['status'], 'signal': frontier.get('signal'),
+                         'candidate_topics': frontier['candidate_topics'][:5],
+                         'scores': {it['topic']: it['score'] for it in frontier['items']},
+                         'proxy_only': True}
+        else:
+            f_text = ('数据驱动的研究前沿候选：%s；排序依据为确定性窗口状态与占比变化（score 规则见 research_frontier.rule）。' % (
+                '；'.join('%s（%s，score %.4f，占比变化 %+.4f，共 %d 篇）' % (
+                    it['topic'], it['state'], it['score'], it['share_delta'], it['total']) for it in top_items)))
+            f_numbers = {'status': frontier['status'], 'signal': frontier.get('signal'),
+                         'candidate_topics': frontier['candidate_topics'][:5],
+                         'scores': {it['topic']: it['score'] for it in frontier['items']}}
+        add_claim('research_frontier', f_text, supports, f_numbers,
                   'medium' if any(it['confidence'] == 'medium' for it in top_items) else 'low')
     for cf in conflicts['items']:
         add_claim('conflict_evidence',
@@ -593,11 +756,17 @@ def build_result(case, case_path, cfg, extra_dirs=None):
                                if ('ambiguous_term:' + label) in rec['topic_flags']})
     missing_ids = sorted(rec['id'] for rec in kept if rec['year'] is None)
     lead_ids = [g['gap_id'] for g in gaps['items'] if g['status'] == 'single_source_lead']
+    text_year_ids = sorted(rec['id'] for rec in kept
+                           if rec.get('year_basis') == 'text' or 'year_from_text' in rec.get('issues', []))
     uncertainty_items = []
     if n_missing_year:
         uncertainty_items.append({'kind': 'missing_year',
                                   'detail': '%d records lack a parseable year and are excluded from year statistics' % n_missing_year,
                                   'ids': missing_ids})
+    if text_year_ids:
+        uncertainty_items.append({'kind': 'year_from_text',
+                                  'detail': '%d records have a year recovered from full text (no explicit publication year field); check against the original source' % len(text_year_ids),
+                                  'ids': text_year_ids})
     if unclassified:
         uncertainty_items.append({'kind': 'no_topics',
                                   'detail': '%d records have no keyword or lexicon topic match' % len(unclassified),
@@ -631,7 +800,7 @@ def build_result(case, case_path, cfg, extra_dirs=None):
         level = 'low'
     uncertainty = {
         'level': level, 'items': uncertainty_items,
-        'missing_year_ids': missing_ids, 'topicless_ids': unclassified,
+        'missing_year_ids': missing_ids, 'text_year_ids': text_year_ids, 'topicless_ids': unclassified,
         'ambiguous_topics': ambiguous_topics, 'single_source_gap_leads': lead_ids,
         'basis_shift_ids': shift_ids,
         'limits': [
@@ -672,7 +841,11 @@ def build_result(case, case_path, cfg, extra_dirs=None):
             gaps['n_gaps'], gaps['gap_min_records'], gaps['n_single_source']))
         parts.append('年份口径：%d 条记录口径间存在偏移，跨口径拐点%s。' % (
             len(shift_ids), '不同' if bs['turning_point_differs_across_bases'] else '一致或不足以比较'))
-        if frontier['items']:
+        if frontier.get('signal') == 'recent_activity_proxy':
+            parts.append('研究前沿：无新兴/增长主题达到阈值；仅给出低置信度最新活动代理候选：' +
+                         '、'.join('%s(score=%s)' % (it['topic'], it['score'])
+                                   for it in frontier['items'][:3]) + '。')
+        elif frontier['items']:
             parts.append('研究前沿：' + '、'.join('%s(%s,score=%s)' % (it['topic'], it['state'], it['score'])
                                                 for it in frontier['items'][:3]) + '。')
         else:
@@ -697,6 +870,14 @@ def build_result(case, case_path, cfg, extra_dirs=None):
         'built bounded proposal %s with status %s (constraints_supplied=%s)' % (
             proposal['proposal_id'], proposal['status'], proposal['constraints_supplied']),
     ]
+    if corpus.get('resources'):
+        change_log.insert(1, 'resolved %d environment resource manifest(s) with %d file(s)' % (
+            len(corpus['resources']), sum(r.get('n_resolved', 0) for r in corpus['resources'])))
+    original_contract = None
+    for key in CONTRACT_KEYS:
+        if key in case_dict and case_dict[key] not in (None, '', [], {}):
+            original_contract = case_dict[key]
+            break
     result = {
         'schema_version': SCHEMA_VERSION,
         'case_id': case_id,
@@ -710,6 +891,7 @@ def build_result(case, case_path, cfg, extra_dirs=None):
             'corpus_sources': corpus['sources'],
             'skipped_materials': corpus['skipped'],
             'corpus_warnings': corpus['warnings'],
+            'resources': corpus.get('resources') or [],
             'n_records_input': n_raw,
             'n_unique': len(unique),
             'n_included': n_included,
@@ -750,37 +932,47 @@ def build_result(case, case_path, cfg, extra_dirs=None):
                          'note': 'run the verify subcommand or use run which embeds verification'},
     }
     native = set(result.keys())
+    if original_contract is not None:
+        result['output_contract'] = original_contract
+        result['contract_preserved'] = {'output_contract_copied': True,
+                                        'n_required_fields': len(contract_fields)}
     resolved = []
     for name in contract_fields:
-        key = field_key(name)
-        if key in native:
-            if name not in result:
-                result[name] = result[key]
-            resolved.append({'field': name, 'resolution': 'native'})
-        elif key in CONTRACT_ALIASES and CONTRACT_ALIASES[key] in result:
-            result[key] = result[CONTRACT_ALIASES[key]]
-            if name != key:
-                result[name] = result[key]
-            resolved.append({'field': name, 'resolution': 'alias:' + CONTRACT_ALIASES[key]})
-        elif zh_alias_target(name) in result:
-            target = zh_alias_target(name)
-            result[name] = result[target]
-            resolved.append({'field': name, 'resolution': 'alias_zh:' + target})
-        elif name in case_dict:
-            result[name] = case_dict[name]
-            resolved.append({'field': name, 'resolution': 'copied_from_case'})
-        elif key in case_dict:
-            result[key] = case_dict[key]
-            if name != key:
-                result[name] = result[key]
-            resolved.append({'field': name, 'resolution': 'copied_from_case'})
-        else:
-            result[name] = {'status': 'not_computed',
-                            'reason': 'no derivation rule for this contract field; see available_fields',
-                            'available_fields': sorted(native)}
-            resolved.append({'field': name, 'resolution': 'not_computed'})
+        cands = contract_candidates(name) or [field_key(name)]
+        key = cands[0]
+        hit = next((c for c in cands if c in result and c not in ('contract_fields', 'output_contract')), None)
+        if hit:
+            if name != hit:
+                result[name] = result[hit]
+            resolved.append({'field': name, 'resolution': 'native' if hit == name else 'native:' + hit})
+            continue
+        alias_hit = next((CONTRACT_ALIASES[c] for c in cands
+                          if c in CONTRACT_ALIASES and CONTRACT_ALIASES[c] in result), None)
+        if alias_hit:
+            result[name] = result[alias_hit]
+            resolved.append({'field': name, 'resolution': 'alias:' + alias_hit})
+            continue
+        zh_hit = zh_alias_target(name)
+        if zh_hit in result:
+            result[name] = result[zh_hit]
+            resolved.append({'field': name, 'resolution': 'alias_zh:' + zh_hit})
+            continue
+        copied = False
+        for cand in [name] + cands:
+            if cand in case_dict:
+                result[name] = case_dict[cand]
+                resolved.append({'field': name, 'resolution': 'copied_from_case'})
+                copied = True
+                break
+        if copied:
+            continue
+        result[name] = {'status': 'not_computed',
+                        'reason': 'no derivation rule for this contract field; see available_fields',
+                        'available_fields': sorted(native)}
+        resolved.append({'field': name, 'resolution': 'not_computed'})
     result['contract_fields'] = resolved
     return result
+
 
 
 def _projection(result):
@@ -917,6 +1109,36 @@ def verify_result(case, case_path, result, cfg, extra_dirs=None):
         contract_names = [c.get('field') for c in result.get('contract_fields', []) if isinstance(c, dict)]
         missing_contract = [name for name in contract_names if name not in result]
         check('contract_fields_present', not missing_contract, ', '.join(str(x) for x in missing_contract[:8]))
+        orig_contract = None
+        if isinstance(case, dict):
+            for key in CONTRACT_KEYS:
+                if key in case and case[key] not in (None, '', [], {}):
+                    orig_contract = case[key]
+                    break
+        preserved = orig_contract is None or result.get('output_contract') == orig_contract
+        check('output_contract_preserved', preserved,
+              '' if preserved else 'original output_contract missing or altered in result')
+        ev_text = {}
+        for row in ev:
+            if isinstance(row, dict):
+                hay = ' '.join([row.get('title') or '', row.get('excerpt') or '',
+                                ' '.join(row.get('limitations') or [])])
+                ev_text[row.get('id')] = norm_text(hay)
+        bad_quotes = []
+        n_quotes = 0
+        for c in result.get('claims', []):
+            for q in (c.get('evidence_quotes') or []) if isinstance(c, dict) else []:
+                n_quotes += 1
+                if not isinstance(q, dict):
+                    bad_quotes.append(str(c.get('claim_id')) + ':not_object')
+                    continue
+                qid = q.get('id')
+                qt = norm_text(q.get('quote'))
+                if qid not in ev_set or not qt or qt not in ev_text.get(qid, '') or not q.get('field'):
+                    bad_quotes.append(str(c.get('claim_id')) + ':' + str(qid))
+        quotes_ok = not bad_quotes and (n_quotes > 0 or not result.get('claims'))
+        check('evidence_quotes_traceable', quotes_ok,
+              'n_quotes=%d; ' % n_quotes + ', '.join(bad_quotes[:8]))
     except Exception as exc:
         check('result_structure_readable', False, type(exc).__name__ + ': ' + str(exc)[:120])
     failed = [c['name'] for c in checks if not c['ok']]
@@ -1056,6 +1278,62 @@ def compare_with_naive(result, naive):
     }
     return {'metrics': metrics,
             'note': 'naive baseline vs this skill on the same input corpus; synthetic demo values are self-tests only'}
+
+
+def error_result(case_id, message, output_fields=None, case=None, detail=None):
+    '''Last-resort honest result.json when the pipeline raises unexpectedly.'''
+    fields = list(output_fields or [])
+    case_dict = case if isinstance(case, dict) else {}
+    result = {
+        'schema_version': SCHEMA_VERSION,
+        'case_id': case_id or 'unknown-case',
+        'status': 'insufficient_input',
+        'issues': ['internal_error'],
+        'research_question': pick_text(case_dict, QUESTION_KEYS) or 'not supplied in input; analysis follows the corpus topic',
+        'summary': '分析流程在运行时发生错误，未计算趋势/主题/空白等结果；本文件为诚实降级输出。错误：' + norm_text(message)[:200],
+        'error': {'type': 'internal_error', 'message': norm_text(message)[:400],
+                  'detail': norm_text(detail)[:300] if detail else ''},
+        'scope': {'n_records_input': 0, 'n_unique': 0, 'n_included': 0, 'n_excluded': 0},
+        'screening': {'n_raw_records': 0, 'n_included': 0, 'n_excluded': 0,
+                      'criteria': ['internal error fallback: analysis aborted']},
+        'evidence_matrix': [],
+        'time_trends': {'annual': [], 'windows': [], 'turning_points': [], 'fluctuations': []},
+        'topic_evolution': {'topics': {}, 'stages': []},
+        'representative_works': {'stages': []},
+        'research_gaps': {'items': [], 'n_gaps': 0, 'n_single_source': 0},
+        'research_frontier': {'status': 'no_emerging_signal', 'signal': 'none', 'items': [], 'candidate_topics': []},
+        'conflict_evidence': {'items': [], 'n_conflicts': 0},
+        'research_proposal': {'proposal_id': 'P01', 'status': 'not_proposed', 'bounded': True,
+                              'executed': False, 'basis_ids': [], 'confidence': 'low'},
+        'claims': [],
+        'uncertainty': {'level': 'high',
+                        'items': [{'kind': 'internal_error',
+                                   'detail': 'analysis aborted; no results computed', 'ids': []}],
+                        'limits': ['internal error fallback: no analysis result is claimed']},
+        'change_log': ['analysis aborted with internal error; wrote honest fallback result'],
+        'verification': {'checked': False, 'passed': None, 'note': 'not run after internal error'},
+    }
+    orig = None
+    for key in CONTRACT_KEYS:
+        if key in case_dict and case_dict[key] not in (None, '', [], {}):
+            orig = case_dict[key]
+            break
+    if orig is not None:
+        result['output_contract'] = orig
+    resolved = []
+    for name in fields:
+        if name in result:
+            resolved.append({'field': name, 'resolution': 'native'})
+            continue
+        if name in case_dict:
+            result[name] = case_dict[name]
+            resolved.append({'field': name, 'resolution': 'copied_from_case'})
+            continue
+        result[name] = {'status': 'not_computed', 'reason': 'analysis aborted before computing this field',
+                        'available_fields': ['case_id', 'status', 'error', 'summary', 'uncertainty']}
+        resolved.append({'field': name, 'resolution': 'not_computed'})
+    result['contract_fields'] = resolved
+    return result
 
 
 def render_report(result, compare=None):

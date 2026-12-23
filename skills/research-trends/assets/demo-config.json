@@ -1,0 +1,32 @@
+{
+  "_note": "Synthetic configuration for the fictional demo corpus. Not an official case, answer or scoring rubric.",
+  "window_size": 3,
+  "basis_priority": ["stated", "print", "online", "preprint"],
+  "topic_min_records": 2,
+  "stage_jaccard": 0.5,
+  "reps_per_stage": 3,
+  "min_method_first": 1,
+  "gap_min_records": 2,
+  "gap_cluster_jaccard": 0.25,
+  "turning": {"turn_ratio": 1.5, "turn_min_delta": 1.5, "spike_factor": 2.0, "spike_min_abs": 2},
+  "aliases": {
+    "single-atom catalyst": ["single atom catalyst", "single-atom catalysts", "single atom catalysts", "SAC", "SACs", "atomically dispersed catalyst", "atomically dispersed catalysts"],
+    "co2 reduction": ["CO2 reduction", "CO2RR", "carbon dioxide reduction", "CO2 electroreduction", "CO2 photoreduction"],
+    "photocatalysis": ["photocatalysis", "photocatalytic", "photocatalytic reduction"],
+    "heterojunction": ["heterojunction", "heterojunctions", "heterostructure", "heterostructures", "z-scheme", "z-scheme heterojunction"],
+    "machine learning": ["machine learning", "ML", "data-driven screening", "high-throughput screening", "active learning"]
+  },
+  "lexicon": {
+    "single-atom catalyst": ["single-atom catalyst", "single atom catalyst", "atomically dispersed"],
+    "co2 reduction": ["co2 reduction", "co2rr", "carbon dioxide reduction"],
+    "photocatalysis": ["photocatalysis", "photocatalytic"],
+    "heterojunction": ["heterojunction", "heterostructure", "z-scheme"],
+    "machine learning": ["machine learning", "active learning", "high-throughput screening"]
+  },
+  "ambiguous_terms": ["interface"],
+  "gap_themes": [
+    {"id": "stability", "type": "method_failure_boundary", "title": "长期稳定性与失活边界", "terms": ["stability", "durab", "long-term", "deactivat", "稳定性", "失活"], "statement_zh": "单原子催化剂在真实反应条件下的长期稳定性与失活机制仍缺乏系统证据，构成本方向的主要方法边界。"},
+    {"id": "operando", "type": "data_scarcity", "title": "原位与 operando 活性位证据不足", "terms": ["operando", "in situ", "in-situ", "active site", "mechanis", "原位"], "statement_zh": "缺乏 operando 或原位表征数据，活性位点结构与反应机理的归属证据不足。"},
+    {"id": "selectivity_conflict", "type": "unresolved_conflict", "title": "选择性趋势与主导路径存在冲突", "terms": ["selectivity", "conflict", "consensus", "pathway", "选择性", "共识"], "statement_zh": "不同催化剂体系报告的选择性趋势互相冲突，主导反应路径尚无共识。"}
+  ]
+}

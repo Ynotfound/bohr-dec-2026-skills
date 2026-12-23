@@ -1,0 +1,53 @@
+{
+  "note": "Synthetic demo derivation steps (fictional article, not an official case).",
+  "steps": [
+    {
+      "id": "s1",
+      "claim": "v_rms is determined by k_B, T and m through the root-mean-square speed relation (1).",
+      "uses_formulas": ["eq-0001"],
+      "symbols": ["v_rms", "k_B", "T", "m"],
+      "assumptions": [],
+      "approximations": [],
+      "boundary_conditions": ["ideal-gas-like thermal speed relation as stated in the synthetic article"],
+      "justification": "Direct reading of equation (1); no algebraic rearrangement required.",
+      "locator": "Synthetic demo article (fictional), Methods, equation (1)",
+      "approximate": false
+    },
+    {
+      "id": "s2",
+      "claim": "D is fixed by k_B, T, eta and r through equation (2), so raising eta at fixed T and r lowers D.",
+      "uses_formulas": ["eq-0002"],
+      "symbols": ["D", "k_B", "T", "r", "\u03b7"],
+      "assumptions": [],
+      "approximations": [],
+      "boundary_conditions": [],
+      "justification": "Equation (2) has eta only in the denominator, so D is inversely proportional to eta at fixed T and r.",
+      "locator": "Synthetic demo article (fictional), Methods, equation (2)",
+      "approximate": false
+    },
+    {
+      "id": "s3",
+      "claim": "lambda scales as T/p at fixed d through equation (3).",
+      "uses_formulas": ["eq-0003"],
+      "symbols": ["\u03bb", "k_B", "T", "d", "p"],
+      "assumptions": [],
+      "approximations": [],
+      "boundary_conditions": [],
+      "justification": "Equation (3) is proportional to T and inversely proportional to p when d is fixed.",
+      "locator": "Synthetic demo article (fictional), Methods, equation (3)",
+      "approximate": false
+    },
+    {
+      "id": "s4",
+      "claim": "F follows from m and a by equation (4).",
+      "uses_formulas": ["eq-0004"],
+      "symbols": ["F", "m", "a"],
+      "assumptions": [],
+      "approximations": [],
+      "boundary_conditions": [],
+      "justification": "Direct reading of equation (4).",
+      "locator": "Synthetic demo article (fictional), Results, equation (4)",
+      "approximate": false
+    }
+  ]
+}

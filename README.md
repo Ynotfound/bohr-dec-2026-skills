@@ -51,7 +51,7 @@ This repository collects text-only skill entries authored for the December 2026 
 | 科研绘图 | [`graphics-battery`](skills/graphics-battery/SKILL.md) | 科研绘图·电池充放电与循环性能作图 | 电池充放电与循环性能作图：读取电池测试长表 CSV 与 JSON 作图配置，自动识别充电/放电/静置工步、换算活性物质量与容量单位、按配置口径计算比容量、容量保持率与库仑效率，并运行确定性脚本 plot_cycles… |
 | 科研绘图 | [`graphics-microscopy`](skills/graphics-microscopy/SKILL.md) | 科研绘图·荧光显微组图与比例尺 | 把多页 16 位灰度荧光显微 TIFF 与元数据（OME-XML 或同名 JSON）排成可发表的组图：按通道名对齐乱序页、按发射波长升序排列通道、跨样品共用线性显示范围、按波长阈值伪彩合成 Merge、按各自像素尺寸… |
 | 科研绘图 | [`graphics-counts`](skills/graphics-counts/SKILL.md) | 科研绘图·生物实验样本计数与误差线 | 按 design.json 对生物实验原始长表做样本汇总、技术重复聚合、配对个体剔除，计算线性或对数口径的均值与 SD、SEM 或 95% CI 误差线，并生成带 pts/mean/err/pair gid 的 fi… |
-| 科研绘图 | [`graphics-curve`](skills/graphics-curve/SKILL.md) | 科研绘图·曲线图片的数据恢复与可编辑重绘 | 科研绘图·曲线图片的数据恢复与可编辑重绘。当给定一张科研折线图或竖向柱状图的位图（PNG/JPG）与配套 meta.json，需要把图中的曲线或柱形恢复为可计算的数值表（data.csv），并把结果重绘为可继续编辑的… |
+| 科研绘图 | [`graphics-curve`](skills/graphics-curve/SKILL.md) | 科研绘图·曲线图片的数据恢复与可编辑重绘 | 科研绘图·曲线图片的数据恢复与可编辑重绘。给定一张二维折线图或竖棒柱状图的位图（PNG/JPG）与配套 meta.json，把图中曲线/竖棒恢复为数值表 data.csv（表头固定 series,x,y），把结果重绘… |
 | 科研绘图 | [`graphics-export`](skills/graphics-export/SKILL.md) | 科研绘图·规范导出与文件检查 | 科研绘图规范导出与文件检查（S06）。按 12 字段要求 JSON 把提供 make_figure() 的 matplotlib 作图脚本导出为符合期刊规范的 TIFF/PDF/EPS（物理宽度、高度上限、dpi、R… |
 | 学术演示 | [`slides-paper`](skills/slides-paper/SKILL.md) | From Research Paper to Academic Presentation | 把学术论文（Markdown / LaTeX / 纯文本 / JSON / PDF 文本层）转成可编辑的学术汇报 PPT：确定性抽取“问题—空白—方法—证据—限制—结论”主线，按页数目标/预算与密度上限规划页面，优先… |
 | 学术演示 | [`slides-edit`](skills/slides-edit/SKILL.md) | Academic Presentation Generation and Editing | 学术演示文稿生成与编辑：读取论文来源、起始 PPTX 与真实母版/版式模板，按固定听众、时长与页数约束生成可编辑的 .pptx，保留模板字体配色与页脚，附演讲者备注、逐页证据映射、版本快照、diff、诚实渲染记录与 … |

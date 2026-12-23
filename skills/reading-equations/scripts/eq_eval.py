@@ -34,6 +34,7 @@ CONSTANTS = {"π": "3.1415926535897932384626433832795028841971693993751058209749
 TEXT_FUNCS = {"sqrt": "sqrt", "sin": "sin", "cos": "cos", "tan": "tan", "exp": "exp", "ln": "ln",
               "log": "log", "log10": "lg", "lg": "lg", "abs": "abs"}
 REL_CHARS = {"=": "=", "<": "<", ">": ">", "≤": "<=", "≥": ">=", "≠": "!=", "≈": "≈", "∼": "≈"}
+NUMERIC_RELATIONS = ("=", "<", "<=", ">", ">=", "≈", "!=")
 
 
 class EvalError(EqError):
@@ -484,6 +485,85 @@ def _symbol_unit_crosscheck(out, symbol, dims, symbols_by_key):
                                        f"symbol table unit {unit_text!r} for {symbol!r} differs from computed dimension {describe_dims(dims)}"))
 
 
+def _classify_value_fail(out, computed_v, expected_v, rel_tol):
+    reason = "value_mismatch"
+    if expected_v != 0 and computed_v != 0:
+        ratio = computed_v / expected_v
+        out["ratio_computed_to_expected"] = _dec_str(ratio)
+        if ratio < 0 and abs(abs(ratio) - 1) <= max(rel_tol * 10, Decimal("1e-3")):
+            reason = "sign_mismatch"
+        else:
+            a = abs(ratio)
+            for cand in range(-12, 13):
+                base = Decimal(10) ** cand
+                if base * Decimal("0.98") <= a <= base * Decimal("1.02"):
+                    if cand != 0:
+                        reason = "order_of_magnitude"
+                        out["magnitude_factor"] = f"1e{cand:+d}"
+                    break
+    return reason
+
+
+def _finish_relation(check, out, relation, pair, env, symbols_by_key):
+    left_node, right_node = pair
+    lv = evaluate(left_node, env)
+    rv = evaluate(right_node, env)
+    out["relation"] = relation
+    computed = {"lhs_value": _dec_str(lv.v), "rhs_value": _dec_str(rv.v),
+                "lhs_si_dims": describe_dims(lv.dims), "rhs_si_dims": describe_dims(rv.dims),
+                "lhs_si_dims_vector": list(lv.dims), "rhs_si_dims_vector": list(rv.dims)}
+    if lv.sigma is not None:
+        computed["lhs_sigma"] = _dec_str(lv.sigma)
+    if rv.sigma is not None:
+        computed["rhs_sigma"] = _dec_str(rv.sigma)
+    out["computed"] = computed
+    if check.get("expected") is not None:
+        out["diagnostics"].append(diag("W_EXPECTED_IGNORED", "relation checks compare both sides of the formula; 'expected' is ignored"))
+    if not same_dims(lv.dims, rv.dims):
+        out["status"] = "fail"
+        out["reason"] = "unit_mismatch"
+        out["diagnostics"].append(diag("E_UNIT_MISMATCH",
+            f"left side dimension {describe_dims(lv.dims)} != right side dimension {describe_dims(rv.dims)}"))
+        return out
+    rel_tol, abs_tol = _tolerance(check)
+    threshold = max(abs_tol, rel_tol * max(abs(lv.v), abs(rv.v)))
+    diff = lv.v - rv.v
+    out["difference_si"] = _dec_str(diff)
+    if rv.v != 0:
+        out["relative_error"] = _dec_str(abs(diff) / abs(rv.v))
+    out["tolerance"] = {"rel": _dec_str(rel_tol), "abs": _dec_str(abs_tol)}
+    close = abs(diff) <= threshold
+    fail_reason = "relation_violated"
+    if relation in ("=", "≈"):
+        holds = close
+        if not holds:
+            fail_reason = _classify_value_fail(out, lv.v, rv.v, rel_tol)
+    elif relation == "!=":
+        holds = not close
+        if not holds:
+            fail_reason = "values_equal_within_tolerance"
+    elif relation == "<":
+        holds = lv.v < rv.v and not close
+        if not holds and close:
+            fail_reason = "boundary_equal"
+    elif relation == "<=":
+        holds = lv.v < rv.v or close
+    elif relation == ">":
+        holds = lv.v > rv.v and not close
+        if not holds and close:
+            fail_reason = "boundary_equal"
+    else:
+        holds = lv.v > rv.v or close
+    if holds:
+        out["status"] = "pass"
+        out["reason"] = "both_sides_equal" if relation == "=" else "relation_holds"
+    else:
+        out["status"] = "fail"
+        out["reason"] = fail_reason
+        out["diagnostics"].append(diag("E_RELATION", f"relation {relation!r} does not hold ({fail_reason})"))
+    return out
+
+
 def run_check(check, by_source, symbols_by_key):
     cid = str(check.get("id") or "check")
     out = {"id": cid, "source_id": check.get("source_id"), "note": check.get("note", ""),
@@ -508,6 +588,7 @@ def _run_check(check, by_source, symbols_by_key, out):
         raise EqError("E_UNKNOWN_SOURCE", f"no parsed formula with source_id {sid!r}; available: {known}")
     eq = by_source[sid]
     out["equation_latex"] = eq["latex"]
+    out["equation_label"] = eq.get("label")
     if not eq.get("eval_ready"):
         out["status"] = "not_applicable"
         out["reason"] = "formula_not_evaluable"
@@ -515,23 +596,33 @@ def _run_check(check, by_source, symbols_by_key, out):
         return out
     ast = eq["ast"]
     target_symbol = None
+    identity_pair = None
+    relation = None
     if ast.get("k") == "rel":
-        if ast.get("op") != "=":
+        relation = ast.get("op")
+        if relation == "∝" or relation not in NUMERIC_RELATIONS:
             out["status"] = "not_applicable"
-            out["reason"] = "relation_not_equality"
-            out["relation"] = ast.get("op")
+            out["reason"] = "relation_not_comparable"
+            out["relation"] = relation
             return out
-        if ast["a"].get("k") == "sym":
+        if relation == "=" and ast["a"].get("k") == "sym" and check.get("mode") != "identity":
             target_symbol = ast["a"]["key"]
+            expr = ast["b"]
+        elif relation != "=" or check.get("mode") == "identity":
+            identity_pair = (ast["a"], ast["b"])
+            expr = None
         else:
             out["diagnostics"].append(diag("W_LHS_NOT_SYMBOL", "left-hand side is not a plain symbol; only the right-hand side is evaluated"))
-        expr = ast["b"]
+            expr = ast["b"]
     else:
         expr = ast
     assignments = check.get("assignments") or {}
     if not isinstance(assignments, dict):
         raise EqError("E_BAD_CHECK", "assignments must map symbol to {value, unit}")
-    required = set(_keys_in(expr))
+    required = set(_keys_in(expr)) if expr is not None else set()
+    if identity_pair is not None:
+        required |= set(_keys_in(identity_pair[0]))
+        required |= set(_keys_in(identity_pair[1]))
     env = {}
     unit_sources = {}
     missing = []
@@ -584,6 +675,8 @@ def _run_check(check, by_source, symbols_by_key, out):
         out["target_symbol"] = target_symbol
     with localcontext() as ctx:
         ctx.prec = PREC
+        if identity_pair is not None:
+            return _finish_relation(check, out, relation, identity_pair, env, symbols_by_key)
         val = evaluate(expr, env)
         computed = {"value": _dec_str(val.v), "si_dims": describe_dims(val.dims), "si_dims_vector": list(val.dims)}
         if val.sigma is not None:
@@ -613,6 +706,8 @@ def _run_check(check, by_source, symbols_by_key, out):
             out["reason"] = "unit_mismatch"
             out["diagnostics"].append(diag("E_UNIT_MISMATCH",
                                            f"computed dimension {describe_dims(val.dims)} != expected dimension {describe_dims(exp_unit.dims)} ({exp_unit_text})"))
+            if target_symbol:
+                _symbol_unit_crosscheck(out, target_symbol, val.dims, symbols_by_key)
             return out
         computed["value_in_expected_unit"] = _dec_str(_div_fac(val.v, exp_unit.factor))
         abs_tol_si = _mul_fac(abs_tol, exp_unit.factor)
@@ -628,21 +723,7 @@ def _run_check(check, by_source, symbols_by_key, out):
                 _symbol_unit_crosscheck(out, target_symbol, val.dims, symbols_by_key)
             return out
         out["status"] = "fail"
-        reason = "value_mismatch"
-        if exp_si != 0 and val.v != 0:
-            ratio = val.v / exp_si
-            out["ratio_computed_to_expected"] = _dec_str(ratio)
-            if ratio < 0 and abs(abs(ratio) - 1) <= max(rel_tol * 10, Decimal("1e-3")):
-                reason = "sign_mismatch"
-            else:
-                a = abs(ratio)
-                for cand in range(-12, 13):
-                    base = Decimal(10) ** cand
-                    if base * Decimal("0.98") <= a <= base * Decimal("1.02"):
-                        if cand != 0:
-                            reason = "order_of_magnitude"
-                            out["magnitude_factor"] = f"1e{cand:+d}"
-                        break
+        reason = _classify_value_fail(out, val.v, exp_si, rel_tol)
         out["reason"] = reason
         out["diagnostics"].append(diag("E_VALUE", f"computed value differs from expected beyond tolerance ({reason})"))
         if target_symbol:

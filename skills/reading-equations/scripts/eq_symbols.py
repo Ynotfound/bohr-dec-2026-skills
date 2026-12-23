@@ -28,6 +28,9 @@ def _has_locator(entry):
 def check_symbols(formulas, table_doc):
     if not isinstance(formulas, dict) or not isinstance(formulas.get("symbols"), dict):
         raise EqError("E_BAD_FORMULAS", "formulas document must come from extract (missing symbols map)")
+    if isinstance(table_doc, dict) and isinstance(table_doc.get("symbols"), dict):
+        table_doc = {"symbols": [dict(v, symbol=k) if isinstance(v, dict) else {"symbol": k, "definition": ""}
+                                 for k, v in sorted(table_doc["symbols"].items())]}
     if not isinstance(table_doc, dict) or not isinstance(table_doc.get("symbols"), list):
         raise EqError("E_BAD_TABLE", "symbol table must be an object with a 'symbols' list")
     used = formulas["symbols"]
@@ -44,6 +47,8 @@ def check_symbols(formulas, table_doc):
             findings.append(_finding("E_BAD_ENTRY", "error", None, f"symbols[{idx}] needs a non-empty 'symbol'"))
             continue
         sym = sym.strip()
+        if any(ch.isspace() for ch in sym):
+            findings.append(_finding("W_SYMBOL_WHITESPACE", "warning", sym, "symbol contains whitespace; use a TeX-like key such as k_B"))
         if sym in entries:
             prev = entries[sym]
             same = prev.get("definition") == entry.get("definition") and prev.get("unit") == entry.get("unit")

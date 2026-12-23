@@ -7,6 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from eq_core import EqError, load_json, pretty, write_json  # noqa: E402
+from eq_derive import run_derive  # noqa: E402
 from eq_eval import run_checks  # noqa: E402
 from eq_flow import (  # noqa: E402
     assemble,
@@ -107,6 +108,29 @@ def cmd_substitute(args):
     return 0
 
 
+def cmd_derive(args):
+    formulas = load_json(args.formulas)
+    symbols_doc = load_json(args.symbols) if args.symbols else None
+    steps_doc = load_json(args.steps) if args.steps else None
+    report = run_derive(formulas, symbols_doc, steps_doc)
+    written = []
+    if args.work:
+        work = Path(args.work)
+        work.mkdir(parents=True, exist_ok=True)
+        if steps_doc is not None:
+            written.append(write_json(work / "derivation.json", steps_doc)["path"])
+        written.append(write_json(work / "derivation_report.json", report)["path"])
+    if args.out:
+        written.append(write_json(Path(args.out), report)["path"])
+    _emit({"status": report["status"], "counts": report["counts"],
+           "order": report["graph"]["order"], "cycles": report["graph"]["cycles"],
+           "nodes": [{"source_id": n["source_id"], "defines": n["defines"], "uses": n["uses"],
+                      "depends_on": n["depends_on"]} for n in report["graph"]["nodes"]],
+           "steps": report["steps"]["steps"], "findings": report["steps"]["findings"],
+           "digest": report["digest"], "written": written})
+    return 0
+
+
 def cmd_assemble(args):
     out = Path(args.out) if args.out else Path(args.work) / "result.json"
     result = assemble(args.case, args.work, args.analysis)
@@ -170,6 +194,13 @@ def build_parser():
     q.add_argument("--work")
     q.add_argument("--out")
     q.set_defaults(func=cmd_substitute)
+    q = sub.add_parser("derive", help="build the formula dependency graph and check derivation steps")
+    q.add_argument("formulas")
+    q.add_argument("--symbols")
+    q.add_argument("--steps")
+    q.add_argument("--work")
+    q.add_argument("--out")
+    q.set_defaults(func=cmd_derive)
     q = sub.add_parser("assemble", help="assemble result.json following the case output contract")
     q.add_argument("case")
     q.add_argument("--work", required=True)

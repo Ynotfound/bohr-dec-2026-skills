@@ -29,11 +29,16 @@ MO_TEX = {
     "∝": r"\propto", "∞": r"\infty", "∂": r"\partial", "∇": r"\nabla", "∑": r"\sum",
     "∏": r"\prod", "∫": r"\int", "∈": r"\in", "∉": r"\notin", "→": r"\to",
     "←": r"\leftarrow", "⇒": r"\Rightarrow", "⇌": r"\rightleftharpoons", "⟨": r"\langle",
-    "⟩": r"\rangle", "°": r"^{\circ}", "′": "'", "″": "''", "…": r"\ldots",
+    "⟩": r"\rangle", "°": r"^{\circ}", "∘": r"\circ", "′": "'", "″": "''", "…": r"\ldots",
     "⋯": r"\cdots", "≪": r"\ll", "≫": r"\gg", "⊥": r"\perp", "∥": r"\parallel",
     "ℏ": r"\hbar", "ℓ": r"\ell", "∅": r"\emptyset", "⊂": r"\subset", "⊆": r"\subseteq",
     "∪": r"\cup", "∩": r"\cap", "∀": r"\forall", "∃": r"\exists", "≈": r"\approx",
 }
+INVISIBLE_TEX = {"\u2061": "", "\u2062": "", "\u2063": " ", "\u2064": "+"}
+INVISIBLE_PLAIN = {"\u2061": "", "\u2062": "", "\u2063": "", "\u2064": "+"}
+VARIANT_TEX = {"bold": r"\mathbf", "bold-italic": r"\boldsymbol", "double-struck": r"\mathbb",
+               "script": r"\mathcal", "bold-script": r"\mathcal", "fraktur": r"\mathfrak",
+               "sans-serif": r"\mathsf", "monospace": r"\mathtt"}
 ARITH = {"+": "+", "-": "-", "−": "-", "–": "-", "*": "*", "×": "*", "·": "*", "⋅": "*",
          "∗": "*", "/": "/", "÷": "/", "^": "^"}
 REL = {"=": "=", ":=": "=", "<": "<", ">": ">", "≤": "<=", "≥": ">=", "≠": "!=", "≈": "≈",
@@ -59,16 +64,22 @@ def mi_tex(el) -> str:
     variant = el.get("mathvariant", "")
     if not text:
         return ""
+    if variant == "normal":
+        if text in GREEK:
+            return GREEK[text]
+        if len(text) == 1:
+            return r"\mathrm{" + esc_text(text) + "}" if text.isascii() and text.isalpha() else esc_text(text)
+        return r"\mathrm{" + esc_text(text) + "}"
+    if variant in VARIANT_TEX:
+        raw = GREEK.get(text, esc_text(text))
+        cmd = r"\boldsymbol" if (text in GREEK and variant in ("bold", "bold-italic")) else VARIANT_TEX[variant]
+        return cmd + "{" + raw + "}"
     if text in GREEK:
         return GREEK[text]
     if len(text) == 1:
-        if variant == "normal" and text.isascii() and text.isalpha():
-            return r"\mathrm{" + text + "}"
         return esc_text(text)
     if text in FUNCTIONS:
         return "\\" + text
-    if variant == "normal":
-        return r"\mathrm{" + esc_text(text) + "}"
     return r"\mathit{" + esc_text(text) + "}"
 
 
@@ -76,6 +87,8 @@ def mo_tex(el) -> str:
     text = norm_space(element_text(el))
     if not text:
         return ""
+    if text in INVISIBLE_TEX:
+        return INVISIBLE_TEX[text]
     if text in MO_TEX:
         return MO_TEX[text]
     if text.isascii():
@@ -104,6 +117,25 @@ def _children(el):
     return [c for c in el if isinstance(c.tag, str)]
 
 
+WRAP_TAGS = ("mrow", "mstyle", "mpadded", "maction", "mphantom")
+
+
+def single_mi(el):
+    if el is None or not isinstance(el.tag, str):
+        return None
+    n = local(el.tag)
+    if n == "mi":
+        if _children(el):
+            return None
+        text = norm_space(element_text(el))
+        return text or None
+    if n in WRAP_TAGS:
+        kids = _children(el)
+        if len(kids) == 1:
+            return single_mi(kids[0])
+    return None
+
+
 def _join(parts, sep=" ") -> str:
     return norm_space(sep.join(p for p in parts if p))
 
@@ -129,6 +161,8 @@ def tex(el) -> str:
     if n == "mfrac":
         if len(ch) < 2:
             return r"\frac{" + (tex(ch[0]) if ch else "") + "}{}"
+        if (el.get("linethickness") or "").strip() in ("0", "0px", "0em", "0pt"):
+            return r"\binom{" + tex(ch[0]) + "}{" + tex(ch[1]) + "}"
         return r"\frac{" + tex(ch[0]) + "}{" + tex(ch[1]) + "}"
     if n == "msqrt":
         return r"\sqrt{" + _join(tex(c) for c in ch) + "}"
@@ -154,16 +188,18 @@ def tex(el) -> str:
         for row in ch:
             cells = _children(row) if local(row.tag) == "mtr" else [row]
             rows.append([tex(c) for c in cells])
+        if not rows:
+            return ""
+        if len(rows) == 1 and len(rows[0]) == 1:
+            return rows[0][0]
         ncols = max((len(r) for r in rows), default=0)
         colalign = el.get("columnalign", "").split()
         body = r" \\ ".join(" & ".join(r) for r in rows)
         if colalign:
             spec = "".join({"left": "l", "right": "r", "center": "c"}.get(a, "c") for a in colalign)
             if len(spec) < ncols:
-                spec = (colalign[-1] if colalign else "c")[0:1].replace("l", "l").replace("r", "r").replace("c", "c")
-                spec = "".join({"left": "l", "right": "r", "center": "c"}.get(a, "c") for a in colalign)
-                spec = (spec * ncols)[:ncols] if spec else "c" * ncols
-            return r"\begin{array}{" + spec + "} " + body + r" \end{array}"
+                spec = (spec * ncols)[:ncols]
+            return r"\begin{array}{" + spec[:ncols] + "} " + body + r" \end{array}"
         return r"\begin{matrix} " + body + r" \end{matrix}"
     if n == "mover":
         base = tex(ch[0]) if ch else ""
@@ -200,6 +236,8 @@ def _script(base: str, sub, sup) -> str:
     if sub is not None:
         b += "_{" + sub + "}"
     if sup is not None:
+        if sup in (r"^{\circ}", r"\circ"):
+            return b + r"^{\circ}"
         b += "^{" + sup + "}"
     return b
 
@@ -234,6 +272,8 @@ def sym_key(base: str, sub=None) -> str:
 
 def mo_plain(el) -> str:
     t = norm_space(element_text(el))
+    if t in INVISIBLE_PLAIN:
+        return INVISIBLE_PLAIN[t]
     return PLAIN_OPS.get(t, t)
 
 
@@ -263,6 +303,8 @@ def linear(el) -> str:
     if n == "mfrac":
         if len(ch) < 2:
             return "((" + (linear(ch[0]) if ch else "") + ")/())"
+        if (el.get("linethickness") or "").strip() in ("0", "0px", "0em", "0pt"):
+            return "binom(" + linear(ch[0]) + ", " + linear(ch[1]) + ")"
         return "((" + linear(ch[0]) + ")/(" + linear(ch[1]) + "))"
     if n == "msqrt":
         return "sqrt(" + _join(linear(c) for c in ch) + ")"
@@ -273,12 +315,14 @@ def linear(el) -> str:
     if n == "msup":
         return wrap_atom(linear(ch[0]) if ch else "") + "^(" + (linear(ch[1]) if len(ch) > 1 else "") + ")"
     if n == "msub":
-        if len(ch) >= 2 and local(ch[0].tag) == "mi":
-            return sym_key(mi_plain(ch[0]), sub_plain(ch[1]))
+        base_mi = single_mi(ch[0]) if len(ch) >= 2 else None
+        if base_mi:
+            return sym_key(base_mi, sub_plain(ch[1]))
         return wrap_atom(linear(ch[0]) if ch else "") + "_" + (linear(ch[1]) if len(ch) > 1 else "")
     if n == "msubsup":
-        if len(ch) >= 2 and local(ch[0].tag) == "mi":
-            base = sym_key(mi_plain(ch[0]), sub_plain(ch[1]))
+        base_mi = single_mi(ch[0]) if len(ch) >= 2 else None
+        if base_mi:
+            base = sym_key(base_mi, sub_plain(ch[1]))
         else:
             base = wrap_atom(linear(ch[0]) if ch else "") + "_" + (linear(ch[1]) if len(ch) > 1 else "")
         return wrap_atom(base) + "^(" + (linear(ch[2]) if len(ch) > 2 else "") + ")"
@@ -289,11 +333,15 @@ def linear(el) -> str:
         sep = "" if sep is None else sep.strip()
         return op + _join((linear(c) for c in ch), (sep + " ") if sep else " ") + cl
     if n == "mtable":
-        rows = []
+        grid = []
         for row in ch:
             cells = _children(row) if local(row.tag) == "mtr" else [row]
-            rows.append(", ".join(linear(c) for c in cells))
-        return "[" + "; ".join(rows) + "]"
+            grid.append(cells)
+        if not grid:
+            return ""
+        if len(grid) == 1 and len(grid[0]) == 1:
+            return linear(grid[0][0])
+        return "[" + "; ".join(", ".join(linear(c) for c in cells) for cells in grid) + "]"
     if n in ("mover", "munder", "munderover"):
         return _join(linear(c) for c in ch)
     if n == "menclose":
@@ -315,6 +363,8 @@ def naive(el) -> str:
     if n == "mo":
         return mo_plain(el)
     if n == "mfrac":
+        if (el.get("linethickness") or "").strip() in ("0", "0px", "0em", "0pt"):
+            return _join([naive(ch[0]) if ch else "", "choose", naive(ch[1]) if len(ch) > 1 else ""])
         return _join([naive(ch[0]) if ch else "", "/", naive(ch[1]) if len(ch) > 1 else ""])
     if n == "msqrt":
         return "sqrt " + _join(naive(c) for c in ch)
@@ -323,11 +373,13 @@ def naive(el) -> str:
     if n == "msup":
         return _join([naive(ch[0]) if ch else "", "^", naive(ch[1]) if len(ch) > 1 else ""])
     if n == "msub":
-        if len(ch) >= 2 and local(ch[0].tag) == "mi":
-            return sym_key(mi_plain(ch[0]), sub_plain(ch[1]))
+        base_mi = single_mi(ch[0]) if len(ch) >= 2 else None
+        if base_mi:
+            return sym_key(base_mi, sub_plain(ch[1]))
         return _join(naive(c) for c in ch)
     if n == "msubsup":
-        base = sym_key(mi_plain(ch[0]), sub_plain(ch[1])) if len(ch) >= 2 and local(ch[0].tag) == "mi" else _join(naive(c) for c in ch[:2])
+        base_mi = single_mi(ch[0]) if len(ch) >= 2 else None
+        base = sym_key(base_mi, sub_plain(ch[1])) if base_mi else _join(naive(c) for c in ch[:2])
         return _join([base, "^", naive(ch[2]) if len(ch) > 2 else ""])
     if n == "mfenced":
         op = el.get("open", "(")
@@ -336,19 +388,24 @@ def naive(el) -> str:
         sep = "" if sep is None else sep.strip()
         return op + _join((naive(c) for c in ch), (sep + " ") if sep else " ") + cl
     if n == "mtable":
-        rows = []
+        grid = []
         for row in ch:
             cells = _children(row) if local(row.tag) == "mtr" else [row]
-            rows.append(", ".join(naive(c) for c in cells))
-        return "[" + "; ".join(rows) + "]"
+            grid.append(cells)
+        if not grid:
+            return ""
+        if len(grid) == 1 and len(grid[0]) == 1:
+            return naive(grid[0][0])
+        return "[" + "; ".join(", ".join(naive(c) for c in cells) for cells in grid) + "]"
     if n == "menclose":
         return _join(naive(c) for c in ch)
     return _join(naive(c) for c in ch) if ch else norm_space(element_text(el))
 
 
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
-from eq_core import EqError
+from eq_core import EqError, read_text
 
 
 def _add_diag(diags, d):
@@ -398,6 +455,12 @@ def _items(el, diags):
         return [_unsupported("E_BAD_NUMBER", f"number literal not recognized: {text!r}", diags)]
     if n == "mo":
         text = norm_space(element_text(el))
+        if text in INVISIBLE_TEX:
+            if text == "\u2062":
+                return [{"t": "op", "op": "*"}]
+            if text == "\u2064":
+                return [{"t": "op", "op": "+"}]
+            return []
         if text in ARITH:
             return [{"t": "op", "op": ARITH[text]}]
         if text in REL:
@@ -412,6 +475,9 @@ def _items(el, diags):
     if n == "mspace":
         return []
     if n == "mfrac":
+        if (el.get("linethickness") or "").strip() in ("0", "0px", "0em", "0pt"):
+            _unsupported("E_BINOMIAL", "binomial coefficient (linethickness=0) is structure only", diags)
+            return [_bad_node("E_BINOMIAL")]
         if len(ch) != 2:
             _add_diag(diags, diag("E_MALFORMED", f"mfrac expects 2 children, got {len(ch)}"))
             return [_bad_node("E_MALFORMED")]
@@ -441,7 +507,7 @@ def _items(el, diags):
             _add_diag(diags, diag("E_MALFORMED", f"{n} expects {need} children, got {len(ch)}"))
             return [_bad_node("E_MALFORMED")]
         base_el = ch[0]
-        base_text = norm_space(element_text(base_el)) if local(base_el.tag) == "mi" else ""
+        base_text = single_mi(base_el) or ""
         if base_text and (base_text not in FUNCTIONS or base_el.get("mathvariant") == "normal"):
             node = {"k": "sym", "key": sym_key(base_text, sub_plain(ch[1]))}
         else:
@@ -464,6 +530,12 @@ def _items(el, diags):
         _unsupported("E_LIMIT_OPERATOR", "limit / summation-style operator is structure only", diags)
         return [_bad_node("E_LIMIT_OPERATOR")]
     if n == "mtable":
+        grid = []
+        for row in ch:
+            cells = _children(row) if local(row.tag) == "mtr" else [row]
+            grid.append(cells)
+        if len(grid) == 1 and len(grid[0]) == 1:
+            return _items(grid[0][0], diags)
         _unsupported("E_MATRIX", "matrix or piecewise table is structure only", diags)
         return [_bad_node("E_MATRIX")]
     if n == "menclose":
@@ -648,19 +720,21 @@ def collect_symbols(el, out):
         for c in ch:
             collect_symbols(c, out)
         return
-    if n in ("msub", "msubsup") and len(ch) >= 2 and local(ch[0].tag) == "mi":
-        base = norm_space(element_text(ch[0]))
-        if base and base not in FUNCTIONS:
-            out.append(sym_key(base, sub_plain(ch[1])))
-        if n == "msubsup" and len(ch) >= 3:
-            collect_symbols(ch[2], out)
-        return
-    if n == "msup" and len(ch) >= 2 and local(ch[0].tag) == "mi":
-        base = norm_space(element_text(ch[0]))
-        if base and base not in FUNCTIONS:
-            out.append(base)
-        collect_symbols(ch[1], out)
-        return
+    if n in ("msub", "msubsup") and len(ch) >= 2:
+        base = single_mi(ch[0])
+        if base:
+            if base not in FUNCTIONS:
+                out.append(sym_key(base, sub_plain(ch[1])))
+            if n == "msubsup" and len(ch) >= 3:
+                collect_symbols(ch[2], out)
+            return
+    if n == "msup" and len(ch) >= 2:
+        base = single_mi(ch[0])
+        if base:
+            if base not in FUNCTIONS:
+                out.append(base)
+            collect_symbols(ch[1], out)
+            return
     for c in ch:
         collect_symbols(c, out)
 
@@ -690,49 +764,190 @@ def _formula_label(ancestors):
     return ""
 
 
-def build_formula(math_el, ancestors, index):
+MAX_DEPTH = 80
+
+
+def _max_depth(el) -> int:
+    best = 0
+    stack = [(el, 1)]
+    while stack:
+        node, d = stack.pop()
+        if d > best:
+            best = d
+        if best > MAX_DEPTH:
+            return best
+        for c in node:
+            if isinstance(c.tag, str):
+                stack.append((c, d + 1))
+    return best
+
+
+def build_formula(math_el, ancestors, index, hint_id=None, hint_label=None):
     diags = []
-    source_id = _formula_id(math_el, ancestors, index)
-    label = _formula_label(ancestors)
-    latex = norm_space(tex(math_el))
-    lin = norm_space(linear(math_el))
-    flat = norm_space(naive(math_el))
-    items = _items(math_el, diags)
-    top = _parse_expr(items, diags)
-    raw_symbols = []
-    collect_symbols(math_el, raw_symbols)
-    unique = []
-    for s in raw_symbols:
-        if s not in unique:
-            unique.append(s)
-    occurrences = {s: 0 for s in unique}
-    for s in raw_symbols:
-        occurrences[s] += 1
+    source_id = hint_id or _formula_id(math_el, ancestors, index)
+    label = hint_label if hint_label is not None else _formula_label(ancestors)
+    depth = _max_depth(math_el)
     tags = sorted_counts(local(c.tag) for c in math_el.iter() if c is not math_el and isinstance(c.tag, str))
-    eval_ready = (not has_unsupported(top)) and not any(d["code"].startswith("E_") for d in diags)
     content_math = any(local(c.tag) in ("apply", "ci", "cn", "csymbol", "bind") for c in math_el.iter())
     annotation_count = sum(1 for c in math_el.iter() if local(c.tag) in ("annotation", "annotation-xml"))
+    if depth > MAX_DEPTH:
+        _add_diag(diags, diag("E_TOO_DEEP", f"MathML nesting depth exceeds {MAX_DEPTH}; flattened to text and marked structure-only"))
+        text = norm_space(element_text(math_el))[:4000]
+        latex = esc_text(text)
+        lin = text
+        flat = text
+        top = {"k": "unsupported", "why": "E_TOO_DEEP"}
+        raw_symbols = []
+        for c in math_el.iter():
+            if local(c.tag) == "mi" and not _children(c):
+                t = norm_space(element_text(c))
+                if t and t not in FUNCTIONS:
+                    raw_symbols.append(t)
+        unique = []
+        for s in raw_symbols:
+            if s not in unique:
+                unique.append(s)
+        occurrences = {s: raw_symbols.count(s) for s in unique}
+        eval_ready = False
+        truncated = True
+    else:
+        latex = norm_space(tex(math_el))
+        lin = norm_space(linear(math_el))
+        flat = norm_space(naive(math_el))
+        items = _items(math_el, diags)
+        top = _parse_expr(items, diags)
+        raw_symbols = []
+        collect_symbols(math_el, raw_symbols)
+        unique = []
+        for s in raw_symbols:
+            if s not in unique:
+                unique.append(s)
+        occurrences = {s: 0 for s in unique}
+        for s in raw_symbols:
+            occurrences[s] += 1
+        eval_ready = (not has_unsupported(top)) and not any(d["code"].startswith("E_") for d in diags)
+        truncated = False
     digest = sha256_text(canon({"source_id": source_id, "label": label, "latex": latex, "linear": lin, "ast": top}))
     return {"index": index, "source_id": source_id, "label": label, "latex": latex, "linear": lin,
             "naive": flat, "ast": top, "symbols": sorted(unique), "symbol_occurrences": occurrences,
             "eval_ready": eval_ready, "content_math": content_math, "annotation_count": annotation_count,
+            "depth": depth, "truncated": truncated,
             "element_counts": tags, "diagnostics": diags, "digest": digest}
 
 
-def extract_formulas(xml_path, source_label=None):
-    root = parse_xml(xml_path)
+MATH_OPEN_RE = re.compile(r"<(?P<p>(?:[A-Za-z_][\w.-]*:)?math)(?=[\s/>])")
+TAG_RE = re.compile(r"<(/?)([A-Za-z_][\w.:-]*)([^<>]*?)(/?)>")
+CONTAINER_RE = re.compile(r"<(?:[A-Za-z_][\w.-]*:)?(?:disp-formula|formula|equation|e)\b([^>]*)>")
+LABEL_RE = re.compile(r"<(?:[A-Za-z_][\w.-]*:)?label\b[^>]*>(.*?)</(?:[A-Za-z_][\w.-]*:)?label>", re.S)
+ID_ATTR_RE = re.compile(r"\bid\s*=\s*[\"']([^\"']+)[\"']")
+NEXT_CONTAINER_RE = re.compile(r"<\s*(?:[A-Za-z_][\w.-]*:)?(?:disp-formula|formula|equation)\b")
+
+
+def _repair_fragment(fragment):
+    text = fragment
+    last_lt = text.rfind("<")
+    if last_lt != -1 and ">" not in text[last_lt:]:
+        text = text[:last_lt]
+    stack = []
+    out = []
+    pos = 0
+    for m in TAG_RE.finditer(text):
+        out.append(text[pos:m.start()])
+        pos = m.end()
+        closing, name, _attrs, selfclose = m.group(1), m.group(2), m.group(3), m.group(4)
+        if closing:
+            if name in stack:
+                while stack and stack[-1] != name:
+                    out.append("</" + stack.pop() + ">")
+                if stack:
+                    stack.pop()
+                out.append(m.group(0))
+        else:
+            out.append(m.group(0))
+            if not selfclose:
+                stack.append(name)
+    out.append(text[pos:])
+    while stack:
+        out.append("</" + stack.pop() + ">")
+    return "".join(out)
+
+
+def _context_hints(ctx):
+    sid = None
+    label = None
+    last = None
+    for m in CONTAINER_RE.finditer(ctx):
+        last = m
+    if last is not None:
+        idm = ID_ATTR_RE.search(last.group(1))
+        if idm:
+            sid = idm.group(1).strip()
+        lm = LABEL_RE.search(ctx[last.end():])
+        if lm:
+            label = norm_space(re.sub(r"<[^>]+>", "", lm.group(1)))
+    return sid, label
+
+
+def _recover_formulas(xml_path, original_error):
+    text = read_text(xml_path)
+    text = re.sub(r"<\?.*?\?>", "", text, flags=re.S)
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
     found = []
-
-    def walk(el, ancestors):
-        if local(el.tag) == "math":
-            found.append(build_formula(el, ancestors, len(found) + 1))
-            return
-        for c in _children(el):
-            walk(c, ancestors + [el])
-
-    walk(root, [])
+    for m in MATH_OPEN_RE.finditer(text):
+        start = m.start()
+        tag = m.group("p")
+        close = "</" + tag + ">"
+        end = text.find(close, m.end())
+        closed = end != -1
+        if closed:
+            fragment = text[start:end + len(close)]
+        else:
+            fragment = text[start:]
+            nxt = NEXT_CONTAINER_RE.search(text, m.end())
+            if nxt:
+                fragment = text[start:nxt.start()]
+        try:
+            el = ET.fromstring(_repair_fragment(fragment))
+        except ET.ParseError:
+            continue
+        if local(el.tag) != "math":
+            continue
+        hint_id, hint_label = _context_hints(text[max(0, start - 3000):start])
+        eq = build_formula(el, [], len(found) + 1, hint_id=hint_id, hint_label=hint_label)
+        eq["diagnostics"].append(diag("W_XML_RECOVERED",
+            "recovered from malformed or truncated XML" + ("" if closed else "; element was auto-closed")))
+        found.append(eq)
     if not found:
-        raise EqError("E_NO_MATH", "no <math> elements found in the XML; inspect the input before extracting")
+        raise EqError("E_XML", original_error.message + "; tolerant recovery found no complete <math> block")
+    return found
+
+
+def extract_formulas(xml_path, source_label=None, tolerant=True):
+    found = []
+    recovered = False
+    root = None
+    original_error = None
+    try:
+        root = parse_xml(xml_path)
+    except EqError as exc:
+        if exc.code != "E_XML" or not tolerant:
+            raise
+        original_error = exc
+        recovered = True
+    if root is not None:
+        stack = [(root, [])]
+        while stack:
+            el, ancestors = stack.pop()
+            if local(el.tag) == "math":
+                found.append(build_formula(el, ancestors, len(found) + 1))
+                continue
+            kids = _children(el)
+            for c in reversed(kids):
+                stack.append((c, ancestors + [el]))
+        if not found:
+            raise EqError("E_NO_MATH", "no <math> elements found in the XML; inspect the input before extracting")
+    else:
+        found = _recover_formulas(xml_path, original_error)
     symbols = {}
     for eq in found:
         for s in eq["symbols"]:
@@ -744,4 +959,6 @@ def extract_formulas(xml_path, source_label=None):
             "source": {"file": source_label or Path(xml_path).name, "sha256": sha256_file(xml_path),
                        "bytes": Path(xml_path).stat().st_size},
             "count": len(found), "equations": found, "symbols": ordered,
+            "recovered_count": sum(1 for e in found if any(d["code"] == "W_XML_RECOVERED" for d in e["diagnostics"])),
+            "tolerant_parse": recovered,
             "digest": sha256_text(canon(found))}

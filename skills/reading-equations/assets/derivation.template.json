@@ -1,0 +1,17 @@
+{
+  "note": "Synthetic template (fictional example) for derivation.json. Steps are OPTIONAL evidence of the reasoning chain; every claim is checked against the extracted formulas and symbol table. Never cite formula ids or symbols that do not exist in the parsed inputs.",
+  "steps": [
+    {
+      "id": "s1",
+      "claim": "State what this step deduces, in one sentence, using only symbols defined in the symbol table.",
+      "uses_formulas": ["eq-0001"],
+      "symbols": ["x"],
+      "assumptions": ["conditions under which the step is valid"],
+      "approximations": ["term dropped and why"],
+      "boundary_conditions": ["limits within which the step holds"],
+      "justification": "How the claim follows from the cited formulas (substitution, algebra, limit, approximation).",
+      "locator": "Synthetic example article (fictional), Section, between equation (1) and equation (2)",
+      "approximate": false
+    }
+  ]
+}

@@ -20,6 +20,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(SCRIPTS))
 
 import eq_core  # noqa: E402
+import eq_derive  # noqa: E402
 import eq_eval  # noqa: E402
 import eq_flow  # noqa: E402
 import eq_mathml  # noqa: E402
@@ -221,8 +222,17 @@ class ExtractionTests(unittest.TestCase):
             self.assertEqual(cm.exception.code, "E_NO_MATH")
             broken = Path(td) / "broken.xml"
             broken.write_text("<article><math><mi>x</mi></article>", encoding="utf-8")
+            rec = eq_mathml.extract_formulas(broken, "broken.xml")
+            self.assertEqual((rec["count"], rec["tolerant_parse"], rec["recovered_count"]), (1, True, 1))
+            self.assertEqual(rec["equations"][0]["latex"], "x")
+            self.assertIn("W_XML_RECOVERED", codes_of(rec["equations"][0]))
             with self.assertRaises(EqError) as cm:
-                eq_mathml.extract_formulas(broken, "broken.xml")
+                eq_mathml.extract_formulas(broken, "broken.xml", tolerant=False)
+            self.assertEqual(cm.exception.code, "E_XML")
+            unrecoverable = Path(td) / "no_math_broken.xml"
+            unrecoverable.write_text("<article><p>broken <b>without formulas</article>", encoding="utf-8")
+            with self.assertRaises(EqError) as cm:
+                eq_mathml.extract_formulas(unrecoverable, "no_math_broken.xml")
             self.assertEqual(cm.exception.code, "E_XML")
             with self.assertRaises(EqError) as cm:
                 eq_mathml.extract_formulas(Path(td) / "missing.xml", "missing.xml")
@@ -367,7 +377,9 @@ class EvaluatorTests(unittest.TestCase):
         r = run_one(DIV_XML, base, {"value": "5.001", "unit": "Pa"})
         self.assertEqual((r["status"], r["reason"]), ("fail", "value_mismatch"))
         r = run_one(LT_XML, {"a": {"value": "1", "unit": "1"}, "b": {"value": "2", "unit": "1"}}, {"value": "1", "unit": "1"})
-        self.assertEqual((r["status"], r["reason"]), ("not_applicable", "relation_not_equality"))
+        self.assertEqual((r["status"], r["reason"]), ("pass", "relation_holds"))
+        self.assertEqual(r["relation"], "<")
+        self.assertIn("W_EXPECTED_IGNORED", codes_of(r))
 
 
 class SymbolTests(unittest.TestCase):
@@ -600,8 +612,9 @@ class VerifyTests(unittest.TestCase):
             files1 = sorted(p.relative_to(out1 / "work").as_posix() for p in (out1 / "work").rglob("*") if p.is_file())
             files2 = sorted(p.relative_to(out2 / "work").as_posix() for p in (out2 / "work").rglob("*") if p.is_file())
             self.assertEqual(files1, files2)
-            self.assertEqual(files1, ["checks.json", "checks_report.json", "formulas.json", "inspection.json",
-                                      "result.json", "symbol_report.json", "symbols.json", "verification.json"])
+            self.assertEqual(files1, ["checks.json", "checks_report.json", "derivation.json", "derivation_report.json",
+                                      "formulas.json", "inspection.json", "result.json", "symbol_report.json",
+                                      "symbols.json", "verification.json"])
             for name in files1:
                 o1 = load_json(out1 / "work" / name)
                 o2 = load_json(out2 / "work" / name)
@@ -779,6 +792,415 @@ class CliTests(unittest.TestCase):
         with self.assertRaises(EqError) as cm:
             eq_eval.evaluate_naive(eqs["eq-0004"]["naive"], {"m": "2"})
         self.assertEqual(cm.exception.code, "E_MISSING_SYMBOL")
+
+
+class MathMLFeatureTests(unittest.TestCase):
+    def _one(self, xml):
+        from xml.etree import ElementTree as ET
+        return eq_mathml.build_formula(ET.fromstring(xml), [], 1)
+
+    def test_invisible_operators_and_functions(self):
+        r = self._one("<math><mrow><mi>y</mi><mo>=</mo><mi>sin</mi><mo>&#x2061;</mo><mo>(</mo><mi>x</mi><mo>)</mo></mrow></math>")
+        self.assertTrue(r["eval_ready"])
+        self.assertEqual(r["symbols"], ["x", "y"])
+        self.assertEqual(r["linear"], "y = sin ( x )")
+        self.assertIn("\\sin", r["latex"])
+        out = run_one("<mrow><mi>y</mi><mo>=</mo><mi>sin</mi><mo>&#x2061;</mo><mo>(</mo><mi>x</mi><mo>)</mo></mrow>",
+                      {"x": {"value": "0", "unit": "1"}}, {"value": "0", "unit": "1"})
+        self.assertEqual((out["status"], out["reason"]), ("pass", "within_tolerance"))
+        out = run_one("<mrow><mi>y</mi><mo>=</mo><mn>2</mn><mo>&#x2062;</mo><mi>x</mi></mrow>",
+                      {"x": {"value": "3", "unit": "1"}}, {"value": "6", "unit": "1"})
+        self.assertEqual((out["status"], out["reason"]), ("pass", "within_tolerance"))
+        plus = self._one("<math><mrow><mi>a</mi><mo>&#x2064;</mo><mi>b</mi></mrow></math>")
+        self.assertEqual(plus["latex"], "a + b")
+        self.assertEqual(plus["symbols"], ["a", "b"])
+
+    def test_mathvariant_and_wrapped_subscript(self):
+        r = self._one('<math><mrow><mi mathvariant="bold">v</mi><mo>=</mo><mfrac><mrow><mi>d</mi><mi mathvariant="bold">x</mi></mrow><mrow><mi>d</mi><mi>t</mi></mrow></mfrac></mrow></math>')
+        self.assertIn("\\mathbf{v}", r["latex"])
+        self.assertIn("\\mathbf{x}", r["latex"])
+        self.assertEqual(sorted(r["symbols"]), ["d", "t", "v", "x"])
+        r = self._one('<math><mi mathvariant="double-struck">R</mi></math>')
+        self.assertEqual(r["latex"], "\\mathbb{R}")
+        r = self._one('<math><mi mathvariant="normal">d</mi></math>')
+        self.assertEqual(r["latex"], "\\mathrm{d}")
+        r = self._one("<math><msub><mrow><mi>k</mi></mrow><mrow><mi>B</mi></mrow></msub></math>")
+        self.assertEqual(r["latex"], "k_{B}")
+        self.assertEqual(r["linear"], "k_B")
+        self.assertEqual(r["symbols"], ["k_B"])
+
+    def test_tables_binomial_and_degree(self):
+        r = self._one("<math><mtable><mtr><mtd><mi>x</mi></mtd></mtr></mtable></math>")
+        self.assertEqual((r["latex"], r["linear"], r["eval_ready"]), ("x", "x", True))
+        r = self._one("<math><mtable><mtr><mtd><mi>a</mi></mtd><mtd><mi>b</mi></mtd></mtr><mtr><mtd><mi>c</mi></mtd><mtd><mi>d</mi></mtd></mtr></mtable></math>")
+        self.assertFalse(r["eval_ready"])
+        self.assertIn("E_MATRIX", codes_of(r))
+        r = self._one('<math><mfrac linethickness="0"><mi>n</mi><mi>k</mi></mfrac></math>')
+        self.assertEqual(r["latex"], "\\binom{n}{k}")
+        self.assertEqual(r["linear"], "binom(n, k)")
+        self.assertFalse(r["eval_ready"])
+        self.assertIn("E_BINOMIAL", codes_of(r))
+        r = self._one('<math><mfrac linethickness="1"><mi>n</mi><mi>k</mi></mfrac></math>')
+        self.assertEqual(r["latex"], "\\frac{n}{k}")
+        self.assertTrue(r["eval_ready"])
+        for ch in ("\u00b0", "&#x2218;"):
+            r = self._one("<math><msup><mn>90</mn><mo>" + ch + "</mo></msup></math>")
+            self.assertEqual(r["latex"], "{90}^{\\circ}")
+            self.assertTrue(r["linear"].startswith("90^"))
+
+    def test_depth_guard_and_size_limits(self):
+        import time
+        depth = 150
+        deep = "<math>" + "<mrow>" * depth + "<mi>x</mi>" + "</mrow>" * depth + "</math>"
+        r = self._one(deep)
+        self.assertTrue(r["truncated"])
+        self.assertGreater(r["depth"], eq_mathml.MAX_DEPTH)
+        self.assertIn("E_TOO_DEEP", codes_of(r))
+        self.assertFalse(r["eval_ready"])
+        self.assertEqual((r["latex"], r["symbols"]), ("x", ["x"]))
+        shallow = "<math>" + "<mrow>" * 5 + "<mi>x</mi>" + "</mrow>" * 5 + "</math>"
+        r = self._one(shallow)
+        self.assertFalse(r["truncated"])
+        self.assertEqual((r["depth"], r["eval_ready"]), (7, True))
+        r = self._one("<math></math>")
+        self.assertIn("E_EMPTY", codes_of(r))
+        self.assertFalse(r["eval_ready"])
+        t0 = time.time()
+        big = "<math><mrow>" + "<mo>+</mo>".join("<mi>a%d</mi>" % i for i in range(1, 200)) + "</mrow></math>"
+        r = self._one(big)
+        self.assertLess(time.time() - t0, 10)
+        self.assertEqual(len(r["symbols"]), 199)
+        self.assertTrue(r["eval_ready"])
+
+    def test_tolerant_recovery_namespaces_and_inspect(self):
+        with temp_dir() as td:
+            td = Path(td)
+            truncated = ('<?xml version="1.0"?><article><disp-formula id="eq-0007"><label>(7)</label>'
+                         '<math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>E</mi><mo>=</mo><mi>m</mi>'
+                         '<msup><mi>c</mi><mn>2</mn></msup></mrow></math></disp-formula>'
+                         '<disp-formula id="eq-0008"><label>(8)</label><math><mi>a</mi><mo>=</mo>'
+                         '<mfrac><mi>b</mi><mi>c')
+            xml = td / "artifacts" / "truncated.xml"
+            xml.parent.mkdir(parents=True)
+            xml.write_text(truncated, encoding="utf-8")
+            (td / "artifacts" / "values.csv").write_text("name,value\nx,1\n", encoding="utf-8")
+            doc = eq_mathml.extract_formulas(xml, "artifacts/truncated.xml")
+            self.assertTrue(doc["tolerant_parse"])
+            self.assertEqual((doc["count"], doc["recovered_count"]), (2, 2))
+            by_id = {e["source_id"]: e for e in doc["equations"]}
+            self.assertEqual(sorted(by_id), ["eq-0007", "eq-0008"])
+            self.assertEqual((by_id["eq-0007"]["label"], by_id["eq-0007"]["latex"]), ("(7)", "E = m c^{2}"))
+            self.assertEqual((by_id["eq-0008"]["label"], by_id["eq-0008"]["latex"]), ("(8)", "a = \\frac{b}{c}"))
+            for eq in doc["equations"]:
+                self.assertIn("W_XML_RECOVERED", codes_of(eq))
+            rep = eq_flow.inspect_input(td)
+            av = rep["availability"]
+            self.assertTrue(av["formula_representation"])
+            self.assertEqual((av["tolerant_math_blocks"], av["formula_nodes"]), (2, 2))
+            self.assertEqual(rep["recommended_status"], "ready")
+            self.assertTrue(any("tolerant scan found 2" in w for w in rep["warnings"]))
+            prefixed = td / "artifacts" / "prefixed.xml"
+            prefixed.write_text('<article xmlns:mml="http://www.w3.org/1998/Math/MathML"><mml:math><mml:mi>q</mml:mi></mml:math></article>', encoding="utf-8")
+            doc2 = eq_mathml.extract_formulas(prefixed, "artifacts/prefixed.xml")
+            self.assertEqual(doc2["count"], 1)
+            self.assertFalse(doc2["tolerant_parse"])
+            self.assertEqual(doc2["equations"][0]["latex"], "q")
+            pub = eq_mathml.extract_formulas(DEMO / "artifacts" / "publisher-source.txt", "artifacts/publisher-source.txt")
+            self.assertGreaterEqual(pub["count"], 4)
+            self.assertEqual([e["source_id"] for e in pub["equations"]][:4], ["eq-0001", "eq-0002", "eq-0003", "eq-0004"])
+
+
+class RelationTests(unittest.TestCase):
+    def _one(self, xml, check, symbols=None):
+        with temp_dir() as td:
+            p = save_formulas(td, [("rel-1", xml)])
+            doc = eq_mathml.extract_formulas(p, "rel.xml")
+            body = dict(check)
+            body.setdefault("source_id", "rel-1")
+            return eq_eval.run_checks(doc, {"checks": [body]}, symbols)["checks"][0]
+
+    def test_order_and_approx_relations(self):
+        lt = "<mrow><mi>x</mi><mo>&lt;</mo><mi>y</mi></mrow>"
+        le = "<mrow><mi>x</mi><mo>&#x2264;</mo><mi>y</mi></mrow>"
+        gt = "<mrow><mi>x</mi><mo>&gt;</mo><mi>y</mi></mrow>"
+        ge = "<mrow><mi>x</mi><mo>&#x2265;</mo><mi>y</mi></mrow>"
+        ne = "<mrow><mi>x</mi><mo>&#x2260;</mo><mi>y</mi></mrow>"
+        ap = "<mrow><mi>x</mi><mo>&#x2248;</mo><mi>y</mi></mrow>"
+        a1 = {"x": {"value": "1", "unit": "1"}, "y": {"value": "2", "unit": "1"}}
+        r = self._one(lt, {"assignments": a1})
+        self.assertEqual((r["status"], r["reason"], r["relation"]), ("pass", "relation_holds", "<"))
+        self.assertEqual((r["computed"]["lhs_value"], r["computed"]["rhs_value"]), ("1", "2"))
+        self.assertEqual(r["equation_label"], "(rel-1)")
+        r = self._one(lt, {"assignments": {"x": {"value": "2", "unit": "1"}, "y": {"value": "2", "unit": "1"}}})
+        self.assertEqual((r["status"], r["reason"]), ("fail", "boundary_equal"))
+        self.assertIn("E_RELATION", codes_of(r))
+        r = self._one(lt, {"assignments": {"x": {"value": "3", "unit": "1"}, "y": {"value": "2", "unit": "1"}}})
+        self.assertEqual((r["status"], r["reason"]), ("fail", "relation_violated"))
+        r = self._one(lt, {"assignments": {"x": {"value": "1", "unit": "m"}, "y": {"value": "2", "unit": "s"}}})
+        self.assertEqual((r["status"], r["reason"]), ("fail", "unit_mismatch"))
+        self.assertIn("E_UNIT_MISMATCH", codes_of(r))
+        eq2 = {"x": {"value": "2", "unit": "1"}, "y": {"value": "2", "unit": "1"}}
+        gt3 = {"x": {"value": "3", "unit": "1"}, "y": {"value": "2", "unit": "1"}}
+        self.assertEqual(self._one(le, {"assignments": eq2})["status"], "pass")
+        self.assertEqual(self._one(le, {"assignments": gt3})["status"], "fail")
+        self.assertEqual(self._one(gt, {"assignments": gt3})["status"], "pass")
+        self.assertEqual(self._one(ge, {"assignments": eq2})["status"], "pass")
+        self.assertEqual(self._one(ap, {"assignments": a1})["status"], "fail")
+        r = self._one(ap, {"assignments": {"x": {"value": "1.0000001", "unit": "1"}, "y": {"value": "1", "unit": "1"}}})
+        self.assertEqual((r["status"], r["reason"]), ("pass", "relation_holds"))
+        r = self._one(ne, {"assignments": a1})
+        self.assertEqual((r["status"], r["reason"]), ("pass", "relation_holds"))
+        r = self._one(ne, {"assignments": {"x": {"value": "1", "unit": "1"}, "y": {"value": "1.0000000001", "unit": "1"}}})
+        self.assertEqual((r["status"], r["reason"]), ("fail", "values_equal_within_tolerance"))
+        r = self._one("<mrow><mi>x</mi><mo>&#x221D;</mo><mi>y</mi></mrow>", {"assignments": a1})
+        self.assertEqual((r["status"], r["reason"]), ("not_applicable", "relation_not_comparable"))
+
+    def test_identity_mode_and_expected(self):
+        comm = "<mrow><mi>x</mi><mo>+</mo><mi>y</mi><mo>=</mo><mi>y</mi><mo>+</mo><mi>x</mi></mrow>"
+        a_m = {"x": {"value": "1", "unit": "m"}, "y": {"value": "2", "unit": "m"}}
+        r = self._one(comm, {"mode": "identity", "assignments": a_m})
+        self.assertEqual((r["status"], r["reason"], r["relation"]), ("pass", "both_sides_equal", "="))
+        self.assertIn("lhs_value", r["computed"])
+        self.assertNotIn("target_symbol", r)
+        r = self._one(comm, {"assignments": a_m})
+        self.assertIn("W_LHS_NOT_SYMBOL", codes_of(r))
+        self.assertEqual((r["status"], r["computed"]["value"]), ("computed", "3"))
+        bad = "<mrow><mi>x</mi><mo>+</mo><mn>1</mn><mo>=</mo><mi>x</mi></mrow>"
+        r = self._one(bad, {"mode": "identity", "assignments": {"x": {"value": "1", "unit": "1"}}})
+        self.assertEqual(r["status"], "fail")
+        self.assertIn("E_RELATION", codes_of(r))
+        self.assertEqual(r["ratio_computed_to_expected"], "2")
+        mixed = "<mrow><mi>x</mi><mo>=</mo><mi>y</mi></mrow>"
+        r = self._one(mixed, {"mode": "identity", "assignments": {"x": {"value": "1", "unit": "m"}, "y": {"value": "1", "unit": "s"}}})
+        self.assertEqual((r["status"], r["reason"]), ("fail", "unit_mismatch"))
+        self.assertIn("E_UNIT_MISMATCH", codes_of(r))
+        r = self._one(mixed, {"mode": "identity", "assignments": {"x": {"value": "1", "unit": "m"}}})
+        self.assertEqual((r["status"], r["reason"], r["missing_symbols"]), ("insufficient_evidence", "missing_symbol_values", ["y"]))
+        r = self._one(comm, {"mode": "identity", "assignments": a_m, "expected": {"value": "1", "unit": "m"}})
+        self.assertEqual(r["status"], "pass")
+        self.assertIn("W_EXPECTED_IGNORED", codes_of(r))
+
+
+class DerivationTests(unittest.TestCase):
+    def _formulas(self):
+        return extract_inline([
+            ("eq-a", "<mrow><mi>a</mi><mo>=</mo><mi>b</mi><mo>+</mo><mn>1</mn></mrow>"),
+            ("eq-b", "<mrow><mi>b</mi><mo>=</mo><mn>2</mn><mi>c</mi></mrow>"),
+            ("eq-c", "<mrow><mi>z</mi><mo>=</mo><mi>a</mi><mo>*</mo><mi>b</mi></mrow>"),
+        ])
+
+    def test_dependency_graph_order_and_cycles(self):
+        doc = self._formulas()
+        g = eq_derive.build_dependency_graph(doc)
+        nodes = {n["source_id"]: n for n in g["nodes"]}
+        self.assertEqual(nodes["eq-c"]["defines"], "z")
+        self.assertEqual(sorted(nodes["eq-c"]["uses"]), ["a", "b"])
+        self.assertEqual([d["source_id"] for d in nodes["eq-c"]["depends_on"]], ["eq-a", "eq-b"])
+        self.assertEqual([d["source_id"] for d in nodes["eq-a"]["depends_on"]], ["eq-b"])
+        self.assertEqual(g["order"], ["eq-b", "eq-a", "eq-c"])
+        self.assertEqual(g["edge_count"], 3)
+        self.assertTrue(g["acyclic"])
+        self.assertEqual(g["cycles"], [])
+        self.assertEqual(g["defines_map"], {"a": "eq-a", "b": "eq-b", "z": "eq-c"})
+        cyc = extract_inline([
+            ("c1", "<mrow><mi>P</mi><mo>=</mo><mi>Q</mi><mo>+</mo><mn>1</mn></mrow>"),
+            ("c2", "<mrow><mi>Q</mi><mo>=</mo><mi>P</mi><mo>+</mo><mn>1</mn></mrow>"),
+        ])
+        gc = eq_derive.build_dependency_graph(cyc)
+        self.assertFalse(gc["acyclic"])
+        self.assertEqual(gc["order"], [])
+        self.assertEqual(len(gc["cycles"]), 1)
+        self.assertEqual(gc["cycles"][0][0], gc["cycles"][0][-1])
+        with self.assertRaises(EqError) as cm:
+            eq_derive.build_dependency_graph({"equations": "nope"})
+        self.assertEqual(cm.exception.code, "E_BAD_FORMULAS")
+
+    def test_check_steps_validation(self):
+        doc = self._formulas()
+        syms = {"symbols": [{"symbol": k} for k in ("a", "b", "c", "z")]}
+        good = {"steps": [
+            {"id": "s1", "claim": "b is twice c.", "uses_formulas": ["eq-b"], "symbols": ["b", "c"],
+             "justification": "read off equation (b)", "locator": "p. 1", "approximate": False},
+            {"id": "s2", "claim": "z follows from a and b.", "uses_formulas": ["eq-a", "eq-b", "eq-c"],
+             "symbols": ["z", "a", "b"], "justification": "substitute a and b into z", "locator": "p. 2"},
+        ]}
+        rep = eq_derive.check_steps(good, doc, syms)
+        self.assertEqual((rep["status"], rep["count"], rep["counts"]), ("consistent", 2, {"error": 0, "warning": 0}))
+        self.assertEqual(rep["steps"][0]["claim"], "b is twice c.")
+        self.assertEqual(len(rep["digest"]), 64)
+        bad = [
+            {"id": "s1", "claim": "", "uses_formulas": ["eq-missing"], "approximate": True},
+            {"id": "s1", "claim": "dup", "uses_formulas": ["eq-b"], "symbols": ["zzz", "c"],
+             "justification": "j", "locator": "p"},
+            {"id": "s3", "claim": "no formulas cited", "justification": "j", "locator": "p"},
+            "not-an-object",
+        ]
+        rep = eq_derive.check_steps(bad, doc, syms)
+        codes = [f["code"] for f in rep["findings"]]
+        for code in ("E_MISSING_CLAIM", "E_UNKNOWN_FORMULA", "W_NO_FORMULA_LINK", "W_NO_JUSTIFICATION",
+                     "W_NO_LOCATOR", "W_APPROX_NO_ASSUMPTION", "W_DUPLICATE_STEP", "W_STEP_SYMBOL_UNKNOWN",
+                     "W_STEP_SYMBOL_UNUSED", "E_STEP_BAD"):
+            self.assertIn(code, codes)
+        self.assertEqual((rep["status"], rep["count"]), ("errors", 3))
+        self.assertEqual(rep["counts"], {"error": 3, "warning": 7})
+        self.assertTrue(all(f["step_id"] for f in rep["findings"]))
+        with self.assertRaises(EqError) as cm:
+            eq_derive.check_steps({"nope": []}, doc, syms)
+        self.assertEqual(cm.exception.code, "E_BAD_STEPS")
+
+    def test_run_derive_and_cli_derive(self):
+        doc = self._formulas()
+        rep = eq_derive.run_derive(doc)
+        self.assertEqual((rep["status"], rep["counts"]["step_count"], rep["counts"]["edge_count"]), ("graph_only", 0, 3))
+        self.assertEqual(rep["graph"]["order"], ["eq-b", "eq-a", "eq-c"])
+        with temp_dir() as td:
+            td = Path(td)
+            fp = td / "formulas.json"
+            write_json(fp, doc)
+            steps = td / "steps.json"
+            write_json(steps, {"steps": [
+                {"id": "s1", "claim": "b equals 2c", "uses_formulas": ["eq-b"], "symbols": ["b", "c"],
+                 "justification": "read off", "locator": "synthetic p.1"},
+                {"id": "s2", "claim": "a equals b + 1", "uses_formulas": ["eq-a"], "symbols": ["a", "b"],
+                 "justification": "read off", "locator": "synthetic p.2"},
+            ]})
+            work = td / "work"
+            out_json = td / "report.json"
+            proc = run_cli("derive", fp, "--steps", steps, "--work", work, "--out", out_json)
+            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+            payload = json.loads(proc.stdout)
+            self.assertEqual((payload["status"], payload["counts"]["step_count"]), ("consistent", 2))
+            self.assertEqual(payload["order"], ["eq-b", "eq-a", "eq-c"])
+            self.assertTrue((work / "derivation.json").is_file())
+            self.assertTrue((work / "derivation_report.json").is_file())
+            self.assertTrue(out_json.is_file())
+            stored = load_json(out_json)
+            self.assertEqual(stored["steps"]["counts"], {"error": 0, "warning": 0})
+            proc = run_cli("derive", fp)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(json.loads(proc.stdout)["status"], "graph_only")
+
+    def test_derivation_in_assemble_and_verify_tamper(self):
+        doc = self._formulas()
+        with temp_dir() as td:
+            td = Path(td)
+            work = td / "work"
+            write_json(work / "formulas.json", doc)
+            case = {"case_id": "derive-1", "output_contract": ["derivation", "formula_dependencies", "steps", "summary", "status"]}
+            cp = td / "case.json"
+            write_json(cp, case)
+            res = eq_flow.assemble(cp, work)
+            self.assertEqual(res["case_id"], "derive-1")
+            self.assertEqual(res["status"], "partial")
+            self.assertEqual(res["derivation"]["graph"]["edge_count"], 3)
+            self.assertEqual(len(res["formula_dependencies"]), 3)
+            self.assertEqual(res["steps"], [])
+            self.assertEqual(res["contract_check"]["missing_fields"], [])
+            kinds = [e["kind"] for e in res["evidence"]]
+            self.assertEqual(kinds.count("formula_dependency"), 3)
+            self.assertEqual(kinds.count("derivation_step"), 0)
+            write_json(work / "derivation.json", {"steps": [{"id": "s1", "claim": ""}]})
+            res2 = eq_flow.assemble(cp, work)
+            self.assertEqual(res2["status"], "partial")
+            self.assertTrue(any("derivation step error" in r for r in res2["status_reasons"]))
+            kinds = [e["kind"] for e in res2["evidence"]]
+            self.assertEqual(kinds.count("derivation_step"), 1)
+            self.assertTrue(any("derivation step s1" in u and "E_MISSING_CLAIM" in u for u in res2["uncertainty"]))
+            self.assertEqual(res2["analysis"]["derivation"]["steps"]["counts"]["error"], 1)
+            self.assertIn("derive", [c["step"] for c in res2["change_log"]])
+        with temp_dir() as td:
+            out, _ = demo_run(td)
+            work = out / "work"
+            inp = out / "input"
+            rep = eq_flow.verify_work(work, inp)
+            self.assertTrue(rep["ok"], rep["problems"])
+            self.assertTrue(rep["checked"]["derivation_report"])
+            dr = load_json(work / "derivation_report.json")
+            self.assertEqual((dr["status"], dr["steps"]["count"]), ("consistent", 4))
+            dr["steps"]["steps"][0]["claim"] = "tampered claim"
+            write_json(work / "derivation_report.json", dr)
+            rep = eq_flow.verify_work(work, inp)
+            self.assertFalse(rep["ok"])
+            self.assertTrue(any("derivation_report.json" in p for p in rep["problems"]), rep["problems"])
+            eq_flow.run_pipeline(inp, "artifacts/source-formulas.txt", DEMO / "symbols.json", DEMO / "checks.json", work)
+            write_json(work / "result.json", eq_flow.assemble(inp / "case.json", work))
+            rep = eq_flow.verify_work(work, inp)
+            self.assertTrue(rep["ok"], rep["problems"])
+
+
+class ExtrasTests(unittest.TestCase):
+    def test_new_units_and_syntax_errors(self):
+        u = eq_units.parse_unit
+        self.assertEqual((u("M").factor, u("M").dims), (u("mol/L").factor, u("mol/L").dims))
+        self.assertEqual((u("mM").factor, u("mM").dims), (u("mol/m^3").factor, u("mol/m^3").dims))
+        self.assertEqual(u("ppm").factor, Fraction(1, 10 ** 6))
+        self.assertEqual(u("ppb").factor, Fraction(1, 10 ** 9))
+        self.assertEqual((u("ppm").dims, u("ppb").dims), (eq_units.ZERO, eq_units.ZERO))
+        self.assertEqual(u("amu").dims, u("kg").dims)
+        self.assertEqual(u("mmHg").dims, u("Pa").dims)
+        self.assertEqual(u("psi").dims, u("Pa").dims)
+        self.assertAlmostEqual(float(u("psi").factor) / float(u("Pa").factor), 6894.757293168, places=6)
+        for bad in ("m2", "m 2", "kg2"):
+            with self.assertRaises(EqError) as cm:
+                u(bad)
+            self.assertEqual(cm.exception.code, "E_UNIT_SYNTAX")
+        self.assertEqual(u("kg m/s^2").dims, u("N").dims)
+        out = run_one("<mrow><mi>c</mi><mo>=</mo><mi>n</mi><mo>/</mo><mi>V</mi></mrow>",
+                      {"n": {"value": "2", "unit": "mol"}, "V": {"value": "1", "unit": "L"}},
+                      {"value": "2", "unit": "M"})
+        self.assertEqual((out["status"], out["reason"]), ("pass", "within_tolerance"))
+
+    def test_symbol_table_dict_and_whitespace(self):
+        doc = extract_inline([("eq-1", "<mrow><mi>k</mi><mo>=</mo><mn>1</mn></mrow>"),
+                              ("eq-2", "<mrow><mi>k B</mi><mo>=</mo><mn>2</mn></mrow>")])
+        loc1 = {"source_id": "eq-1", "anchor": "synthetic note"}
+        loc2 = {"source_id": "eq-2", "anchor": "synthetic note"}
+        as_dict = {"symbols": {
+            "k": {"definition": "constant k", "unit": "1", "range": "synthetic", "origin": "stated", "locator": loc1},
+            "k B": {"definition": "constant k B", "unit": "1", "range": "synthetic", "origin": "stated", "locator": loc2},
+        }}
+        rep = eq_symbols.check_symbols(doc, as_dict)
+        self.assertEqual((rep["status"], rep["counts"]), ("warnings", {"error": 0, "warning": 1, "info": 0}))
+        self.assertEqual([f["code"] for f in rep["findings"]], ["W_SYMBOL_WHITESPACE"])
+        self.assertEqual(rep["findings"][0]["symbol"], "k B")
+        as_list = {"symbols": [dict(v, symbol=k) for k, v in as_dict["symbols"].items()]}
+        rep2 = eq_symbols.check_symbols(doc, as_list)
+        self.assertEqual((rep2["status"], rep2["counts"]), (rep["status"], rep["counts"]))
+        self.assertEqual([f["code"] for f in rep2["findings"]], ["W_SYMBOL_WHITESPACE"])
+
+    def test_contract_field_aliases(self):
+        with temp_dir() as td:
+            td = Path(td)
+            work = td / "work"
+            formulas = extract_inline([("eq-1", "<mrow><mi>y</mi><mo>=</mo><mi>x</mi></mrow>")])
+            write_json(work / "formulas.json", formulas)
+            syms = {"symbols": [
+                {"symbol": "x", "definition": "input", "unit": "1", "range": "synthetic", "origin": "stated", "locator": {"source_id": "eq-1", "anchor": "synthetic"}},
+                {"symbol": "y", "definition": "output", "unit": "1", "range": "synthetic", "origin": "stated", "locator": {"source_id": "eq-1", "anchor": "synthetic"}},
+            ]}
+            write_json(work / "symbols.json", syms)
+            checks = {"checks": [{"id": "c1", "source_id": "eq-1", "assignments": {"x": {"value": "2", "unit": "1"}}, "expected": {"value": "2", "unit": "1"}}]}
+            write_json(work / "checks.json", checks)
+            write_json(work / "checks_report.json", eq_eval.run_checks(formulas, checks, syms))
+            case = {"case_id": "alias-1", "output_contract": ["formulas", "variables", "numeric_checks", "steps"]}
+            write_json(td / "case.json", case)
+            res = eq_flow.assemble(td / "case.json", work)
+            self.assertEqual(res["contract_check"]["missing_fields"], [])
+            self.assertEqual(len(res["formulas"]), 1)
+            self.assertEqual(res["variables"]["table"][0]["symbol"], "x")
+            self.assertEqual(res["numeric_checks"]["status"], "all_passed")
+            self.assertEqual(res["steps"], [])
+
+    def test_check_result_missing_record_warnings(self):
+        with temp_dir() as td:
+            td = Path(td)
+            write_json(td / "case.json", {"case_id": "warn-1", "output_contract": ["summary", "status"]})
+            write_json(td / "res.json", {"case_id": "warn-1", "status": "success", "summary": "ok"})
+            rep = eq_flow.check_result(td / "res.json", td / "case.json")
+            self.assertTrue(rep["ok"], rep["problems"])
+            joined = " ".join(rep["warnings"])
+            for key in ("sources", "evidence", "uncertainty", "limitations", "status_reasons"):
+                self.assertIn(f"top-level {key} is missing", joined)
 
 
 if __name__ == "__main__":

@@ -5,8 +5,9 @@ import csv
 import re
 from pathlib import Path
 
-from eq_core import (TOOL, VERSION, STATUSES, EqError, canon, load_json, local, parse_xml, sha256_file,
-                     sha256_text, write_json)
+from eq_core import (TOOL, VERSION, STATUSES, EqError, canon, load_json, local, parse_xml, read_text,
+                     sha256_file, sha256_text, write_json)
+from eq_derive import run_derive
 from eq_eval import run_checks
 from eq_mathml import extract_formulas
 from eq_symbols import check_symbols
@@ -19,6 +20,11 @@ DEFAULT_LIMITATIONS = [
     "Numeric checking uses only Presentation MathML; matrices, piecewise tables, limit operators and content MathML stay structure-only.",
     "PDF and image text layers are not parsed by these stdlib scripts; use the environment PDF/OCR tools and record uncertainty.",
 ]
+FIELD_ALIASES = {"formulas": "equations", "formula_table": "equations", "formula_list": "equations",
+                 "variables": "symbols", "variable_table": "symbols", "symbol_definitions": "symbols",
+                 "symbols_table": "symbols", "numeric_checks": "checks", "substitution_checks": "checks",
+                 "derivations": "derivation", "derivation_report": "derivation", "steps": "derivation_steps",
+                 "dependencies": "formula_dependencies"}
 
 
 def _count_records(path: Path) -> int:
@@ -41,11 +47,21 @@ def _count_records(path: Path) -> int:
 
 def _xml_summary(path: Path, rel: str) -> dict:
     info = {"path": rel, "math_nodes": 0, "math_ids": [], "formula_ids": [], "presentation_nodes": 0,
-            "content_nodes": 0, "parse_error": None}
+            "content_nodes": 0, "tolerant_math_blocks": 0, "parse_error": None}
     try:
         root = parse_xml(path)
     except EqError as exc:
         info["parse_error"] = exc.message
+        try:
+            text = read_text(path)
+        except EqError:
+            return info
+        opens = re.findall(r"<(?:[A-Za-z_][\w.-]*:)?math(?=[\s/>])", text)
+        if opens:
+            info["tolerant_math_blocks"] = len(opens)
+            info["math_nodes"] = len(opens)
+            info["formula_ids"] = re.findall(
+                r"<(?:[A-Za-z_][\w.-]*:)?(?:disp-formula|formula|equation)\b[^>]*\bid\s*=\s*[\"']([^\"']+)[\"']", text)
         return info
     for el in root.iter():
         tag = local(el.tag)
@@ -68,9 +84,11 @@ XML_START = re.compile(r"^<\?xml|^<[A-Za-z][\w:.-]*(\s|>)")
 
 def _looks_like_xml(path: Path) -> bool:
     try:
-        text = path.read_bytes()[:512].decode("utf-8-sig", "ignore").lstrip()
+        with open(path, "rb") as handle:
+            head = handle.read(512)
     except OSError:
         return False
+    text = head.decode("utf-8-sig", "ignore").lstrip()
     return bool(XML_START.match(text))
 
 
@@ -96,7 +114,10 @@ def inspect_input(root) -> dict:
         elif suffix == ".xml" or (suffix == ".txt" and _looks_like_xml(p)):
             info = _xml_summary(p, rel)
             if info["parse_error"]:
-                warnings.append(f"{rel}: {info['parse_error']}")
+                if info["tolerant_math_blocks"]:
+                    warnings.append(f"{rel}: {info['parse_error']} (tolerant scan found {info['tolerant_math_blocks']} <math> block(s); extract will attempt recovery)")
+                else:
+                    warnings.append(f"{rel}: {info['parse_error']}")
             total_math += info["math_nodes"]
             xmls.append(info)
         elif suffix in DATA_EXT or (suffix == ".json" and rel != "case.json"):
@@ -125,6 +146,7 @@ def inspect_input(root) -> dict:
             "pdf_files": pdf_files,
             "availability": {"formula_representation": bool(formula_files), "formula_files": formula_files,
                              "formula_nodes": total_math, "recomputable_data_rows": recompute,
+                             "tolerant_math_blocks": sum(x.get("tolerant_math_blocks", 0) for x in xmls),
                              "xml_files": len(xmls), "pdf_files": len(pdf_files)},
             "recommended_status": recommended, "guidance": guidance, "forbidden_actions": forbidden,
             "warnings": sorted(warnings)}
@@ -202,16 +224,30 @@ def _slim_equations(formulas):
     return out
 
 
-def _auto_evidence(equations, symbols_doc, symbol_report, checks_report):
+def _auto_evidence(equations, symbols_doc, symbol_report, checks_report, derivation=None):
     items = []
     for eq in equations:
         items.append({"kind": "formula", "source_id": eq["source_id"], "label": eq.get("label"),
                       "latex": eq.get("latex"), "eval_ready": eq.get("eval_ready")})
     if isinstance(symbols_doc, dict):
-        for entry in symbols_doc.get("symbols", []):
-            if isinstance(entry, dict) and entry.get("symbol"):
-                items.append({"kind": "symbol_definition", "symbol": entry.get("symbol"),
-                              "origin": entry.get("origin"), "locator": entry.get("locator")})
+        table = symbols_doc.get("symbols")
+        if isinstance(table, dict):
+            table = [dict(v, symbol=k) if isinstance(v, dict) else {"symbol": k} for k, v in table.items()]
+        if isinstance(table, list):
+            for entry in table:
+                if isinstance(entry, dict) and entry.get("symbol"):
+                    items.append({"kind": "symbol_definition", "symbol": entry.get("symbol"),
+                                  "origin": entry.get("origin"), "locator": entry.get("locator")})
+    if isinstance(derivation, dict):
+        graph = derivation.get("graph") or {}
+        for node in graph.get("nodes", []):
+            for dep in node.get("depends_on", []):
+                items.append({"kind": "formula_dependency", "source_id": node.get("source_id"),
+                              "depends_on": dep.get("source_id"), "via_symbol": dep.get("via_symbol")})
+        steps = (derivation.get("steps") or {}).get("steps") or []
+        for step in steps:
+            items.append({"kind": "derivation_step", "step_id": step.get("id"), "claim": step.get("claim"),
+                          "uses_formulas": step.get("uses_formulas"), "locator": step.get("locator")})
     if checks_report:
         for rec in checks_report.get("checks", []):
             items.append({"kind": "numeric_check", "check_id": rec.get("id"), "source_id": rec.get("source_id"),
@@ -219,7 +255,7 @@ def _auto_evidence(equations, symbols_doc, symbol_report, checks_report):
     return items
 
 
-def _auto_uncertainty(inspection, formulas, symbol_report, checks_report):
+def _auto_uncertainty(inspection, formulas, symbol_report, checks_report, derivation=None):
     notes = []
     if inspection:
         for w in inspection.get("warnings", []):
@@ -239,10 +275,18 @@ def _auto_uncertainty(inspection, formulas, symbol_report, checks_report):
             if rec.get("status") in ("fail", "insufficient_evidence", "not_applicable", "error"):
                 extra = (" missing: " + ", ".join(rec["missing_symbols"])) if rec.get("missing_symbols") else ""
                 notes.append(f"check {rec.get('id')} ({rec.get('source_id')}): {rec.get('status')} / {rec.get('reason')}{extra}")
+    if isinstance(derivation, dict):
+        graph = derivation.get("graph") or {}
+        for cycle in graph.get("cycles", []):
+            notes.append("derivation: dependency cycle detected: " + " -> ".join(str(c) for c in cycle))
+        steps = derivation.get("steps") or {}
+        for f in steps.get("findings", []):
+            if f.get("severity") in ("warning", "error"):
+                notes.append(f"derivation step {f.get('step_id')}: {f.get('code')} {f.get('message')}")
     return _dedupe(notes)
 
 
-def _auto_change_log(formulas, symbols_doc, symbol_report, checks_doc, checks_report):
+def _auto_change_log(formulas, symbols_doc, symbol_report, checks_doc, checks_report, derivation=None):
     steps = []
     if formulas is not None:
         steps.append({"step": "extract", "detail": f"{formulas.get('count', 0)} formula(s) from {formulas.get('source', {}).get('file')}"})
@@ -250,6 +294,10 @@ def _auto_change_log(formulas, symbols_doc, symbol_report, checks_doc, checks_re
         steps.append({"step": "symbols", "detail": f"{len(symbols_doc.get('symbols', []))} table entries checked"})
     if checks_doc is not None:
         steps.append({"step": "substitute", "detail": f"{len(checks_doc.get('checks', [])) if isinstance(checks_doc.get('checks'), list) else 0} numeric checks run"})
+    if isinstance(derivation, dict):
+        counts = derivation.get("counts") or {}
+        steps_info = derivation.get("steps") or {}
+        steps.append({"step": "derive", "detail": f"dependency graph {counts.get('edge_count', 0)} edge(s), {counts.get('cycle_count', 0)} cycle(s); {steps_info.get('count', 0)} derivation step(s) checked"})
     steps.append({"step": "assemble", "detail": "contract fields kept; missing values stay null and are listed"})
     return steps
 
@@ -268,6 +316,10 @@ def assemble(case_path, workdir, analysis_path=None):
     symbol_report = opt("symbol_report.json")
     checks_doc = opt("checks.json")
     checks_report = opt("checks_report.json")
+    derivation_steps_doc = opt("derivation.json")
+    derivation_report = opt("derivation_report.json")
+    if derivation_report is None and formulas is not None:
+        derivation_report = run_derive(formulas, symbols_doc, derivation_steps_doc)
     analysis = load_json(analysis_path) if analysis_path else (opt("analysis.json") or {})
     if not isinstance(analysis, dict):
         raise EqError("E_BAD_ANALYSIS", "analysis override must be a JSON object")
@@ -304,6 +356,13 @@ def assemble(case_path, workdir, analysis_path=None):
         structure_only = [eq for eq in equations if not eq.get("eval_ready")]
         if structure_only:
             reasons.append(f"{len(structure_only)} formula(s) are structure-only and were not evaluated numerically")
+        if isinstance(derivation_report, dict):
+            step_counts = (derivation_report.get("steps") or {}).get("counts") or {}
+            if step_counts.get("error", 0):
+                derived = "partial"
+                reasons.append(f"{step_counts['error']} derivation step error(s) found; see derivation_report")
+            if (derivation_report.get("graph") or {}).get("cycles"):
+                reasons.append("formula dependency graph contains a cycle; topological order is incomplete")
     else:
         derived = "insufficient_evidence"
         reasons.append("no MathML formulas were extracted from the materials")
@@ -329,6 +388,9 @@ def assemble(case_path, workdir, analysis_path=None):
         if checks_report:
             counts = checks_report.get("counts", {})
             bits.append("数值核验 " + str(checks_report.get("count", 0)) + " 项：" + "、".join(f"{k} {v}" for k, v in counts.items()))
+        if isinstance(derivation_report, dict):
+            dcounts = derivation_report.get("counts") or {}
+            bits.append(f"推导 {dcounts.get('step_count', 0)} 步（依赖边 {dcounts.get('edge_count', 0)}，环 {dcounts.get('cycle_count', 0)}）")
         if not bits:
             bits.append("未产出公式、符号表或数值核验结果")
         summary = "；".join(bits) + "。"
@@ -344,6 +406,11 @@ def assemble(case_path, workdir, analysis_path=None):
         auto["checks"] = checks_report
         auto["checks_report"] = checks_report
         auto["verification"] = checks_report
+    if isinstance(derivation_report, dict):
+        auto["derivation"] = derivation_report
+        auto["derivation_report"] = derivation_report
+        auto["derivation_steps"] = (derivation_report.get("steps") or {}).get("steps") or []
+        auto["formula_dependencies"] = (derivation_report.get("graph") or {}).get("nodes") or []
     if inspection_slim is not None:
         auto["inspection"] = inspection_slim
     auto.update({"status": status, "case_id": cid, "summary": summary, "sources": sources})
@@ -354,22 +421,26 @@ def assemble(case_path, workdir, analysis_path=None):
     result["status"] = status
     result["status_reasons"] = status_reasons
     result["summary"] = summary
-    auto_ev = analysis.get("evidence") if isinstance(analysis.get("evidence"), list) else _auto_evidence(equations, symbols_doc, symbol_report, checks_report)
-    auto_unc = analysis.get("uncertainty") if isinstance(analysis.get("uncertainty"), list) else _auto_uncertainty(inspection, formulas, symbol_report, checks_report)
+    auto_ev = analysis.get("evidence") if isinstance(analysis.get("evidence"), list) else _auto_evidence(equations, symbols_doc, symbol_report, checks_report, derivation_report)
+    auto_unc = analysis.get("uncertainty") if isinstance(analysis.get("uncertainty"), list) else _auto_uncertainty(inspection, formulas, symbol_report, checks_report, derivation_report)
     auto_lim = analysis.get("limitations") if isinstance(analysis.get("limitations"), list) else list(DEFAULT_LIMITATIONS)
-    auto_log = analysis.get("change_log") if isinstance(analysis.get("change_log"), list) else _auto_change_log(formulas, symbols_doc, symbol_report, checks_doc, checks_report)
+    auto_log = analysis.get("change_log") if isinstance(analysis.get("change_log"), list) else _auto_change_log(formulas, symbols_doc, symbol_report, checks_doc, checks_report, derivation_report)
     auto.update({"evidence": auto_ev, "uncertainty": auto_unc, "limitations": auto_lim, "change_log": auto_log})
     provided = []
     missing = []
     for name in required:
+        auto_name = FIELD_ALIASES.get(name, name)
         if name in fields_override:
             result[name] = fields_override[name]
             provided.append(name)
-        elif name in auto:
-            result[name] = auto[name]
+        elif auto_name in auto and auto[auto_name] is not None:
+            result[name] = auto[auto_name]
             provided.append(name)
         elif name in analysis and name not in ("fields",):
             result[name] = analysis[name]
+            provided.append(name)
+        elif auto_name in analysis and auto_name not in ("fields",):
+            result[name] = analysis[auto_name]
             provided.append(name)
         else:
             result[name] = None
@@ -378,7 +449,8 @@ def assemble(case_path, workdir, analysis_path=None):
         if key not in result:
             result[key] = value
     result["analysis"] = {"equations": equations, "symbol_report": symbol_report,
-                          "checks_report": checks_report, "inspection": inspection_slim}
+                          "checks_report": checks_report, "derivation": derivation_report,
+                          "inspection": inspection_slim}
     result["evidence"] = auto_ev
     result["uncertainty"] = auto_unc
     result["limitations"] = auto_lim
@@ -387,7 +459,8 @@ def assemble(case_path, workdir, analysis_path=None):
     result["contract_check"] = {"contract_source": contract_source, "required_fields": required, "provided_fields": provided,
                                 "missing_fields": missing, "case_id_source": cid_source, "case_id_found": cid is not None}
     digest_payload = {"status": status, "equations": equations, "symbol_report": symbol_report,
-                      "checks_report": checks_report, "inspection": inspection_slim}
+                      "checks_report": checks_report, "derivation": derivation_report,
+                      "inspection": inspection_slim}
     result["provenance"] = {"tool": TOOL, "version": VERSION,
                             "synthetic_example": bool(case.get("synthetic", False)) if isinstance(case, dict) else False,
                             "inputs_digest": sha256_text(canon(sources)), "analysis_digest": sha256_text(canon(digest_payload))}
@@ -427,6 +500,11 @@ def check_result(result_path, case_path):
     cc = result.get("contract_check")
     if isinstance(cc, dict) and isinstance(cc.get("missing_fields"), list) and cc["missing_fields"] and status == "success":
         warnings.append("contract_check.missing_fields is non-empty while status is success: " + ", ".join(map(str, cc["missing_fields"])))
+    for key in ("sources", "evidence", "uncertainty", "limitations", "status_reasons"):
+        if key not in result or result[key] is None:
+            warnings.append(f"top-level {key} is missing")
+    if status != "success" and not result.get("status_reasons"):
+        warnings.append("status_reasons is empty for a non-success status")
     return {"ok": not problems, "case_id": result_cid, "expected_case_id": cid, "status": status,
             "contract_source": source, "required_fields": required, "missing_fields": missing,
             "problems": problems, "warnings": warnings}
@@ -438,7 +516,7 @@ import shutil
 from eq_eval import evaluate_naive, to_decimal
 
 
-def run_pipeline(input_root, source_rel, symbols_path, checks_path, work):
+def run_pipeline(input_root, source_rel, symbols_path, checks_path, work, steps_path=None):
     input_root = Path(input_root)
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
@@ -455,7 +533,15 @@ def run_pipeline(input_root, source_rel, symbols_path, checks_path, work):
     write_json(work / "checks.json", checks_doc)
     checks_report = run_checks(formulas, checks_doc, table)
     write_json(work / "checks_report.json", checks_report)
-    return {"inspection": inspection, "formulas": formulas, "symbol_report": symbol_report, "checks_report": checks_report}
+    steps_doc = load_json(steps_path) if steps_path else None
+    if steps_doc is None and (work / "derivation.json").is_file():
+        steps_doc = load_json(work / "derivation.json")
+    if steps_doc is not None:
+        write_json(work / "derivation.json", steps_doc)
+    derivation_report = run_derive(formulas, table, steps_doc)
+    write_json(work / "derivation_report.json", derivation_report)
+    return {"inspection": inspection, "formulas": formulas, "symbol_report": symbol_report,
+            "checks_report": checks_report, "derivation_report": derivation_report}
 
 
 def verify_work(work, input_root, out_path=None, result_path=None):
@@ -520,6 +606,18 @@ def verify_work(work, input_root, out_path=None, result_path=None):
         elif canon(recorded) != canon(ref):
             problems.append("checks_report.json differs from recomputed report")
         checks_report = ref
+    derivation_report = None
+    if formulas is not None:
+        steps_path = work / "derivation.json"
+        steps_doc = load_json(steps_path) if steps_path.is_file() else None
+        ref = run_derive(formulas, table, steps_doc)
+        derivation_report = ref
+        recorded_path = work / "derivation_report.json"
+        recorded = load_json(recorded_path) if recorded_path.is_file() else None
+        if recorded is None:
+            notes.append("no derivation_report.json in work directory; derivation graph recomputed only")
+        elif canon(recorded) != canon(ref):
+            problems.append("derivation_report.json differs from recomputed report")
     if formulas is not None and table is None:
         notes.append("no symbols.json in work directory; symbol checks skipped")
     if formulas is not None and table is not None and checks_doc is None:
@@ -546,6 +644,7 @@ def verify_work(work, input_root, out_path=None, result_path=None):
     report = {"tool": TOOL, "version": VERSION, "ok": not problems, "problems": problems, "notes": notes,
               "checked": {"input_files": len(fresh.get("files", [])), "formulas": (formulas or {}).get("count"),
                           "symbol_report": symbol_report is not None, "checks_report": checks_report is not None,
+                          "derivation_report": derivation_report is not None,
                           "result_analysis_digest": result_digest}}
     if out_path:
         write_json(out_path, report)
@@ -652,7 +751,9 @@ def run_demo(outdir) -> dict:
     shutil.copytree(case_dir / "artifacts", input_dir / "artifacts")
     shutil.copyfile(case_dir / "case.json", input_dir / "case.json")
     work = out / "work"
-    run_pipeline(input_dir, "artifacts/source-formulas.txt", case_dir / "symbols.json", case_dir / "checks.json", work)
+    steps_path = case_dir / "derivation.json"
+    run_pipeline(input_dir, "artifacts/source-formulas.txt", case_dir / "symbols.json", case_dir / "checks.json", work,
+                 steps_path=steps_path if steps_path.is_file() else None)
     result = assemble(input_dir / "case.json", work)
     write_json(work / "result.json", result)
     verification = verify_work(work, input_dir, work / "verification.json")

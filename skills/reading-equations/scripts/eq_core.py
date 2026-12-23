@@ -7,7 +7,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 TOOL = "reading-equations"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 STATUSES = ("success", "partial", "insufficient_evidence", "error")
 
 

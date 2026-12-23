@@ -75,6 +75,11 @@ def _build_table():
         "u": (Fraction("1.66053906660e-27"), _d(kg=1)), "Da": (Fraction("1.66053906660e-27"), _d(kg=1)),
         "min": (Fraction(60), _d(s=1)), "h": (Fraction(3600), _d(s=1)), "hr": (Fraction(3600), _d(s=1)),
         "day": (Fraction(86400), _d(s=1)),
+        "M": (Fraction(1000), _d(m=-3, mol=1)),
+        "ppm": (Fraction(1, 10 ** 6), ZERO), "ppb": (Fraction(1, 10 ** 9), ZERO),
+        "amu": (Fraction("1.66053906660e-27"), _d(kg=1)),
+        "mmHg": (Fraction("133.322387415"), pascal[1]),
+        "psi": (Fraction("6894.757293168"), pascal[1]),
     })
     return table
 
@@ -226,10 +231,12 @@ class _Parser:
                 f2, d2 = self.factor()
                 factor = factor * f2
                 dims = d_mul(dims, d2)
-            elif tok[0] in ("name", "int", "("):
+            elif tok[0] in ("name", "("):
                 f2, d2 = self.factor()
                 factor = factor * f2
                 dims = d_mul(dims, d2)
+            elif tok[0] == "int":
+                raise UnitError("E_UNIT_SYNTAX", f"number {tok[1]!r} directly after a unit factor in {self.text!r}; write exponents with '^' such as m^2")
             else:
                 raise UnitError("E_UNIT_SYNTAX", f"unexpected token {tok[1]!r} in unit {self.text!r}")
 

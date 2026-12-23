@@ -1,27 +1,5 @@
-# 输入输出契约
+# 契约
 
-## 输入
-- case.json：case_id、paper（title/authors/year/doi/venue/version 可选）、材料字段
-  paragraphs/passages/blocks/纯文本/文件、可选 output_contract。
-- 页码来自 page 或页标记（Page N、[page N]、--- page N ---）。
-- 工作单：case_id、task、paper、paragraphs（id/page/section/text）、
-  output_contract、ingestion_uncertainties、preserved。
-
-## result.json
-case_id, status（success|partial|cannot_determine|failed）, task, paper, paragraphs,
-claims, nanopublications, evidence_index, sources, duplicate_groups, uncertainties,
-checks, summary, output_contract_fields, ingestion, run。
-
-## 记录
-- claim：claim_id, nanopub_id, text, subject, relation, relation_group, object,
-  negation, qualifiers, evidence{snippet,paragraph_id,page,section,char_start,
-  char_end,sentence_index}, evidence_type, hedges, split_kind, subject_inherited,
-  confidence{level,basis}, checks, extraction_method。
-- nanopublication：id, assertion, provenance, publication_info（created=null）,
-  confidence, checks。
-- evidence_index：snippet、偏移与 verbatim 标记。
-- output_contract_fields：mapped_to、present。
-
-## 约定
-- UTF-8 无 BOM、LF 换行、无随机或时间依赖；退出码 0 成功、1 verify 失败、2 输入
-  或用法错误。
+- 输入：case/workorder（含 case/input/data/workorder 包装）；文本键、外部材料、页码规则见 SKILL.md 第 3 节；可选 output_contract。
+- 契约：dict、字符串/对象数组、JSON Schema、标题/列表/冒号文本；别名映射 canonical 并回填顶层（未识别 null、present=false），output_contract_fields 记 mapped_to/present/note。
+- 输出：canonical 字段与 claim/nanopub 结构见 SKILL.md 第 4 节；sources 记可用来源字段与缺失；ingestion 记 materials/skipped/long_paragraphs_split/fallback；UTF-8 无 BOM、LF、确定性；退出码 0/1/2。默认 run 读 /input/case.json 写 /app/output/result.json，不可用仍写诚实 fallback（退出 0、cannot_determine、INPUT_ERROR/INTERNAL_ERROR、ingestion.fallback=true）。

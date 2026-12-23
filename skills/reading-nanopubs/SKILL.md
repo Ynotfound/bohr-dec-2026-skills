@@ -1,36 +1,37 @@
 ---
 name: reading-nanopubs
-description: "从论文段落确定性抽取原子化声明、逐字证据偏移与可验证纳米出版物（Nanopublication）；支持自检、基线比较与离线演示。"
+description: "从论文材料抽取原子化声明、逐字证据偏移与可验证纳米出版物；兼容多输入与输出契约，离线运行、自检与诚实降级。"
 ---
 
 # reading-nanopubs
 
-把论文材料（case.json 或 workorder.json）转为原子声明、逐字证据索引与可验证的
-Nanopublication 记录；本地规则、无网络、仅用 Python 标准库、输出确定。
+仅用 Python 3 标准库，离线确定性：将论文转为逐字可核对的原子 claim、证据索引与 Nanopublication；失败也留诚实 `result.json`，禁止编造。
 
-## 场景
-- 阅读论文段落，产出可核查的 claim 与 evidence 偏移。
-- 审计逐字引用与数值支撑，对比朴素基线并生成自检报告。
+## 1. Harbor 约定
+- `SKILL_DIR` 为加载目录（官方 `/skills/weekly-skill`）；`python3 -B "$SKILL_DIR/scripts/nanopubs.py" ...` 任意目录可运行。先读 `/input/case.json` 与 `task.md`；有 `environment/resources.yaml` 时按相对路径查 `/input/environment/`；`/input` 只读。
+- 草稿 `/app/work`，结果 `/app/output/result.json`；先存诚实 `partial`/`cannot_determine` 再迭代。保留 `case_id` 与 `output_contract` 全部字段及类型，冲突时契约优先；禁止预制答案或虚构内容。
 
-## 输入与输出
-- 输入 `case.json`：`case_id`、`paper`、材料（`paragraphs`/`pages`/纯文本文件）、可选
-  `output_contract`；不可读材料记录不确定性并跳过。
-- `prepare` 输出 `workorder.json`，保留 `preserved` 附加字段。
-- 输出 `result.json`：`case_id`、`status`、`claims`、`nanopublications`、
-  `evidence_index`、`sources`、`duplicate_groups`、`uncertainties`、`checks`、
-  `summary`、`output_contract_fields`、`run`；契约字段全部回填。
+## 2. 命令（零参数优先）
+```bash
+export SKILL_DIR="${SKILL_DIR:-/skills/weekly-skill}"
+mkdir -p /app/work /app/output
+python3 -B "$SKILL_DIR/scripts/nanopubs.py" run
+```
+子命令 inspect/prepare/run/verify/compare/demo；省略或仅 `--input/--output` 即 `run`。无参数或输入 `/input/case.json` 写 `/app/output/result.json`，否则打印 stdout；`prepare -o` 存工作单；`verify` 退出码 0/1/2；`demo` 用虚构样例且目录须空。
 
-## 命令（任意目录可用）
-- `inspect <input>`：识别 case/workorder，输出段落数、页码等。
-- `prepare <input> -o wo.json`：规范化输入。
-- `run <input> -o result.json`：抽取声明并输出结果。
-- `verify <input> result.json`：重算审计；返回 0 通过、1 有问题、2 输入错误。
-- `compare <input> result.json [-o cmp.json]`：对比朴素基线并打印指标。
-- `demo <新目录>`：非空目录报错；写出 result.json、claims.csv、naive.json、
-  comparison.json、report.md、verify.json。
+## 3. 输入兼容
+- 支持 case/workorder 及 case/input/data 包装；paragraphs 可为字符串或对象数组。文本键：paragraphs、passages、blocks、materials、pages、page_texts、sections、documents、corpus、chunks、full_text/text/body/abstract_text/abstract；页码来自 page、form feed 或 `Page N`/`[page N]`/`--- page N ---`。
+- 外部材料 files/materials_files/corpus_files/attachments/resources 及 path/file/filename，相对路径查 case 目录、`environment/`、当前目录；支持 txt/md/rst/tex、html、json、csv/tsv、pdf，PDF 标准库尽力抽取，失败记 `NEEDS_TEXT_EXTRACTION`。超长段迭代切分记 `LONG_PARAGRAPH_SPLIT`；跳过项记 `ingestion.skipped` 与 `uncertainties`。
 
-## 规则与错误
-- 17 个受控关系；推断句标 `indirect`；逐字绑定 `char_start`/`char_end`，禁止改写
-  或空证据；主语继承、模糊限定、报告空白、重复与数值冲突均记录检查。
-- 错误以 `error:` 输出到 stderr，不泄露 traceback；覆盖缺失文件、非法 JSON、非
-  UTF-8 输入。详见 `references/rules.md` 与 `references/contract.md`。
+## 4. 契约与结果
+- `output_contract` 兼容 dict、字符串/对象数组、JSON Schema、标题/列表/`key: 说明`；别名映射 canonical 并回填顶层，未识别 null/present=false，`output_contract_fields` 记 mapped_to/present/note。
+- Canonical：case_id、status（success|partial|cannot_determine|failed）、task、output_contract、paper、paragraphs、claims、nanopublications、evidence_index、sources、duplicate_groups、uncertainties、checks、summary、output_contract_fields、ingestion、run。
+- claim 含 claim_id/nanopub_id/text/subject/relation（17 受控）/relation_group/object/negation/qualifiers/evidence/evidence_type（direct|indirect）/hedges/split_kind/subject_inherited/confidence/checks/extraction_method；证据偏移满足 `text[start:end]==snippet`。nanopublication 含 id/assertion/provenance/publication_info（created=null）/confidence/checks；重复记 duplicate_groups。
+
+## 5. 异常与降级
+- 默认 `run` 遇输入缺失、非 UTF-8、非法 JSON、顶层类型错误或抽取异常：stderr 输出 `error:`（无 traceback），仍写完整诚实 `result.json`：status=cannot_determine、claims=[]、保留可用 case_id/paper/task/output_contract 并回填、uncertainties 含 INPUT_ERROR/INTERNAL_ERROR、ingestion.fallback=true，退出 0。显式非默认输入读取失败退出 2；构建失败仍写诚实 fallback。
+- 无文本记 `NO_TEXT_MATERIAL` 并 cannot_determine；来源缺失记 `SOURCE_FIELD_MISSING` 并 partial。补充 claim 须从输入逐字复核并给精确偏移，否则保留诚实状态并说明限制；禁止伪造证据或删除失败记录。
+
+## 6. 自检与记录
+- `verify /input/case.json /app/output/result.json` 重算核对 schema、case_id、计数、偏移、契约与 nanopub；`demo` 验证虚构样例与基线。run/ingestion/checks/uncertainties/output_contract_fields 记录命令、输入、跳过、切分、降级与检查。
+- `assets/sample-case.json`、`sample-expected.json` 为虚构样例，不代表真实论文或官方评分；详见 `references/contract.md`、`references/rules.md`。

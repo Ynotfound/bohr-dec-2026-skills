@@ -18,6 +18,7 @@ if str(SCRIPTS) not in sys.path:
 
 import nano_io  # noqa: E402
 import nano_core  # noqa: E402
+import nanopubs  # noqa: E402
 
 
 def run_cli(*args):
@@ -427,6 +428,179 @@ class CliTests(unittest.TestCase):
             codes = {p["code"] for p in json.loads(v.stdout)["problems"]}
             self.assertIn("EVIDENCE_ROUNDTRIP_FAILED", codes)
             self.assertTrue({"RECOMPUTE_DRIFT", "SUMMARY_MISMATCH", "COUNT_MISMATCH"} & codes)
+
+
+class ExtendedCompatibilityTests(unittest.TestCase):
+    def test_json_schema_contract_backfills_all_fields(self):
+        case = make_case(["The yield increased by 5%."], output_contract={
+            "type": "object",
+            "properties": {"case_id": {"type": "string"}, "claims": {"type": "array"}, "evidence": {"type": "array"}, "custom_metric": {"type": "number"}},
+            "required": ["case_id", "claims"],
+        })
+        wo, res = build(case)
+        fields = res["output_contract_fields"]
+        self.assertEqual(set(fields), {"case_id", "claims", "evidence", "custom_metric"})
+        self.assertTrue(fields["case_id"]["present"])
+        self.assertTrue(fields["claims"]["present"])
+        self.assertEqual(fields["evidence"]["mapped_to"], "evidence_index")
+        self.assertTrue(fields["evidence"]["present"])
+        self.assertFalse(fields["custom_metric"]["present"])
+        self.assertIn("custom_metric", res)
+        self.assertIsNone(res["custom_metric"])
+        self.assertEqual(res["output_contract"]["properties"]["custom_metric"]["type"], "number")
+
+    def test_list_and_text_contract_fields(self):
+        wo, res = build(make_case(["The yield increased by 5%."], output_contract=[{"name": "claims"}, {"field": "status"}, "unknown_field"]))
+        fields = res["output_contract_fields"]
+        self.assertEqual(set(fields), {"claims", "status", "unknown_field"})
+        self.assertTrue(fields["claims"]["present"])
+        self.assertTrue(fields["status"]["present"])
+        self.assertFalse(fields["unknown_field"]["present"])
+        self.assertIn("unknown_field", res)
+        text_contract = "Output fields:\n- case_id: identifier\n- claims: atomic claims\n- mystery: extra\n- status: state"
+        wo2, res2 = build(make_case(["The yield increased by 5%."], output_contract=text_contract))
+        f2 = res2["output_contract_fields"]
+        self.assertIn("case_id", f2)
+        self.assertTrue(f2["claims"]["present"])
+        self.assertFalse(f2["mystery"]["present"])
+        self.assertNotIn("Output fields", f2)
+        self.assertIsNone(res2["mystery"])
+
+    def test_string_paragraphs_and_pages_input(self):
+        case = make_case(["placeholder"])
+        case["paragraphs"] = ["The yield increased by 5%.", "The film contains silver."]
+        wo, res = build(case)
+        self.assertEqual(len(res["claims"]), 2)
+        self.assertEqual(res["status"], "success")
+        pages = {"case_id": "pg-1", "paper": case["paper"], "pages": ["The yield increased by 5%.", "The film contains silver."]}
+        wo2, res2 = build(pages)
+        self.assertEqual([p["page"] for p in res2["paragraphs"]], [1, 2])
+        self.assertEqual(len(res2["claims"]), 2)
+        nested = make_case(["The yield increased by 5%.", "The film contains silver."])
+        nested["paragraphs"] = [{"id": "a", "page": 3, "section": "S", "text": "The yield increased by 5%."}, {"id": "b", "page": 4, "section": "S", "text": "The film contains silver."}]
+        wo3, res3 = build(nested)
+        self.assertEqual([p["page"] for p in res3["paragraphs"]], [3, 4])
+        for c in res3["claims"]:
+            ev = c["evidence"]
+            self.assertEqual({p["id"]: p["text"] for p in res3["paragraphs"]}[ev["paragraph_id"]][ev["char_start"]:ev["char_end"]], ev["snippet"])
+
+    def test_material_files_and_pdf_best_effort(self):
+        import zlib
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PUBLIC_TMP")) as tmp:
+            t = Path(tmp)
+            (t / "a.txt").write_text("The yield increased by 5%.", encoding="utf8")
+            (t / "b.html").write_text("<html><body><p>The film contains silver.</p><p>The sample decreased to 3 mg/L.</p></body></html>", encoding="utf8")
+            (t / "c.csv").write_text("name,value\nsample,increased by 7%\n", encoding="utf8")
+            (t / "d.json").write_text(json.dumps({"paragraphs": ["The catalyst inhibited growth."]}), encoding="utf8")
+            stream = b"BT /F1 12 Tf 72 720 Td (The yield increased by 9%.) Tj 0 -20 Td [(The film) -20 ( contains silver.)] TJ ET"
+            (t / "paper.pdf").write_bytes(b"%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode >>\nstream\n" + zlib.compress(stream) + b"\nendstream\nendobj\n%%EOF\n")
+            (t / "broken.pdf").write_bytes(b"%PDF-1.4\nstream\nnot zlib\x00\xff\nendstream\n")
+            case = make_case([], materials=["a.txt", {"path": "b.html"}, "c.csv", "d.json", {"path": "paper.pdf"}, {"path": "broken.pdf"}])
+            p = t / "case.json"
+            p.write_text(json.dumps(case, ensure_ascii=False), encoding="utf8")
+            r = run_cli("run", str(p))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            res = json.loads(r.stdout)
+            joined = "\n".join(x["text"] for x in res["paragraphs"])
+            for needle in ("yield increased by 5%", "film contains silver", "decreased to 3 mg/L", "increased by 7%", "inhibited growth", "yield increased by 9%", "contains silver"):
+                self.assertIn(needle, joined)
+            self.assertEqual(res["ingestion"]["skipped"], [{"source": "broken.pdf", "reason": "pdf_text_unavailable", "ext": ".pdf"}])
+            self.assertIn("NEEDS_TEXT_EXTRACTION", [u["code"] for u in res["uncertainties"]])
+            for c in res["claims"]:
+                ev = c["evidence"]
+                self.assertEqual({x["id"]: x["text"] for x in res["paragraphs"]}[ev["paragraph_id"]][ev["char_start"]:ev["char_end"]], ev["snippet"])
+            self.assertGreaterEqual(len(res["claims"]), 5)
+
+    def test_long_paragraph_iterative_split(self):
+        long_text = ("The yield increased by 5% under UV light. " * 300).strip()
+        wo, res = build(make_case([long_text]))
+        self.assertGreater(len(res["paragraphs"]), 1)
+        self.assertIn("LONG_PARAGRAPH_SPLIT", [u["code"] for u in res["uncertainties"]])
+        self.assertGreaterEqual(len(res["claims"]), 1)
+        for c in res["claims"]:
+            ev = c["evidence"]
+            self.assertEqual({p["id"]: p["text"] for p in res["paragraphs"]}[ev["paragraph_id"]][ev["char_start"]:ev["char_end"]], ev["snippet"])
+        clauses = nano_core.split_clauses("; ".join("The yield increased by %d%%" % i for i in range(1500)))
+        self.assertGreater(len(clauses), 100)
+        self.assertLessEqual(len(clauses), 130)
+        self.assertLessEqual(len(res["uncertainties"]), 4000)
+        self.assertEqual(res["summary"]["paragraphs"], len(res["paragraphs"]))
+
+    def test_missing_fields_case_is_honest_and_contract_safe(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PUBLIC_TMP")) as tmp:
+            t = Path(tmp)
+            case = {"case_id": "missing-1", "paper": {"title": "Draft only"}, "paragraphs": ["The yield increased by 5%."],
+                    "output_contract": {"claims": "x", "mystery": "y"}}
+            p = t / "case.json"
+            p.write_text(json.dumps(case, ensure_ascii=False), encoding="utf8")
+            r = run_cli("run", str(p))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            res = json.loads(r.stdout)
+            self.assertEqual(res["case_id"], "missing-1")
+            self.assertEqual(res["status"], "partial")
+            self.assertIn("year", res["paper"]["missing_fields"])
+            self.assertIn("SOURCE_FIELD_MISSING", [u["code"] for u in res["uncertainties"]])
+            self.assertGreaterEqual(len(res["claims"]), 1)
+            self.assertTrue(res["output_contract_fields"]["claims"]["present"])
+            self.assertFalse(res["output_contract_fields"]["mystery"]["present"])
+            self.assertIn("mystery", res)
+            self.assertIsNone(res["mystery"])
+
+    def test_zero_arg_default_run_fallback_paths(self):
+        import contextlib
+        import io
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PUBLIC_TMP")) as tmp:
+            t = Path(tmp)
+            old_in, old_out = nanopubs.DEFAULT_INPUT, nanopubs.DEFAULT_OUTPUT
+            try:
+                inp, out = t / "input" / "case.json", t / "out" / "result.json"
+                nanopubs.DEFAULT_INPUT, nanopubs.DEFAULT_OUTPUT = str(inp), str(out)
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                    rc = nanopubs.main([])
+                self.assertEqual(rc, 0)
+                self.assertTrue(out.is_file())
+                res = json.loads(out.read_text("utf8"))
+                self.assertEqual(res["status"], "cannot_determine")
+                self.assertEqual(res["claims"], [])
+                self.assertIs(res["ingestion"]["fallback"], True)
+                self.assertEqual(res["uncertainties"][0]["code"], "INPUT_ERROR")
+                self.assertIn("error:", err.getvalue().lower())
+                self.assertNotIn("traceback", err.getvalue().lower())
+                inp.parent.mkdir(parents=True, exist_ok=True)
+                inp.write_text("{not json", encoding="utf8")
+                with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                    rc2 = nanopubs.main([])
+                self.assertEqual(rc2, 0)
+                res2 = json.loads(out.read_text("utf8"))
+                self.assertEqual(res2["status"], "cannot_determine")
+                self.assertEqual(res2["claims"], [])
+                self.assertIs(res2["ingestion"]["fallback"], True)
+                self.assertEqual(res2["output_contract_fields"], {})
+                self.assertIn("case_id", res2)
+                inp.write_text(json.dumps(make_case(["The yield increased by 5%."])), encoding="utf8")
+                with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                    rc3 = nanopubs.main([])
+                self.assertEqual(rc3, 0)
+                res3 = json.loads(out.read_text("utf8"))
+                self.assertEqual(len(res3["claims"]), 1)
+                self.assertIs(res3["ingestion"].get("fallback", False), False)
+                orig = nanopubs.build_result
+                nanopubs.build_result = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
+                try:
+                    with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                        rc4 = nanopubs.main([])
+                finally:
+                    nanopubs.build_result = orig
+                self.assertEqual(rc4, 0)
+                res4 = json.loads(out.read_text("utf8"))
+                self.assertEqual(res4["status"], "cannot_determine")
+                self.assertEqual(res4["claims"], [])
+                self.assertEqual(res4["uncertainties"][0]["code"], "INTERNAL_ERROR")
+                self.assertIs(res4["ingestion"]["fallback"], True)
+            finally:
+                nanopubs.DEFAULT_INPUT, nanopubs.DEFAULT_OUTPUT = old_in, old_out
+
 
 
 if __name__ == "__main__":

@@ -1,277 +1,325 @@
-#!/usr/bin/env python3
-"""reading-nanopubs offline CLI (stdlib only)."""
-import argparse, csv, json, statistics, sys
+import argparse,csv,json,statistics,sys
 from pathlib import Path
-
-HERE = Path(__file__).resolve().parent
-if str(HERE) not in sys.path:
-	sys.path.insert(0, str(HERE))
-
-from nano_io import SKILL, VERSION, RELATION_VOCAB, STATUSES, NanoError, load_json, dump_json, build_workorder, looks_like_workorder
-from nano_core import build_result, preserved_fields, numbers_in, relation_group
-
-SKILL_ROOT = HERE.parent
-REQ_TOP = ["case_id","status","task","paper","paragraphs","claims","nanopublications","evidence_index","sources","duplicate_groups","uncertainties","checks","summary","output_contract_fields","ingestion","run"]
-REQ_CLAIM = ["claim_id","nanopub_id","text","subject","relation","relation_group","object","negation","qualifiers","evidence","evidence_type","hedges","split_kind","subject_inherited","confidence","checks","extraction_method"]
-REQ_EV = ["snippet","paragraph_id","page","section","char_start","char_end","sentence_index"]
-
-
-def as_workorder(data, base_dir=None, source_label=None):
-	return data if looks_like_workorder(data) else build_workorder(data, base_dir=base_dir, source_label=source_label)
-
-
-def projection(claims):
-	out = []
+gy=Path(__file__).resolve().parent
+if str(gy)not in sys.path:
+	sys.path.insert(0,str(gy))
+from nano_io import(SKILL,VERSION,RELATION_VOCAB,STATUSES,SOURCE_FIELDS,NanoError,load_json,dump_json,build_workorder,looks_like_workorder,contract_fields,extract_paper,preserved_fields,canon,sha12,)
+from nano_core import build_result,numbers_in,relation_group
+DEFAULT_INPUT="/input/case.json"
+DEFAULT_OUTPUT="/app/output/result.json"
+gl=gy.parent
+gs=["case_id","status","task","paper","paragraphs","claims","nanopublications","evidence_index","sources","duplicate_groups","uncertainties","checks","summary","output_contract_fields","ingestion","run"]
+gp=["claim_id","nanopub_id","text","subject","relation","relation_group","object","negation","qualifiers","evidence","evidence_type","hedges","split_kind","subject_inherited","confidence","checks","extraction_method"]
+gw=["snippet","paragraph_id","page","section","char_start","char_end","sentence_index"]
+def gm(a):
+	return getattr(a,"input",None)or getattr(a,"input_opt",None)or DEFAULT_INPUT
+def gf(data,base_dir=None,source_label=None):
+	return data if looks_like_workorder(data)else build_workorder(data,base_dir=base_dir,source_label=source_label)
+def go(claims):
+	_a=[]
 	for c in claims:
-		if isinstance(c, dict):
-			ev = c.get("evidence") or {}
-			out.append([c.get("claim_id"), c.get("text"), c.get("relation"), ev.get("paragraph_id"), ev.get("char_start"), ev.get("char_end"), c.get("evidence_type"), (c.get("confidence") or {}).get("level"), [x.get("code") for x in (c.get("checks") or []) if isinstance(x, dict)]])
+		if isinstance(c,dict):
+			ev=c.get("evidence")or{}
+			_a.append([c.get("claim_id"),c.get("text"),c.get("relation"),ev.get("paragraph_id"),ev.get("char_start"),ev.get("char_end"),c.get("evidence_type"),(c.get("confidence")or{}).get("level"),[x.get("code")for x in(c.get("checks")or[])if isinstance(x,dict)]])
 		else:
-			out.append(None)
-	return out
-
-
-def verify(data, result, base_dir=None, source_label=None):
-	if not isinstance(result, dict):
-		return {"ok": False, "problems": [{"code": "NOT_AN_OBJECT", "detail": "result must be an object"}], "stats": {}}
-	pr = []
-	add = lambda c, d: pr.append({"code": c, "detail": d})
-	is_wo = looks_like_workorder(data)
-	wo = as_workorder(data, base_dir, source_label)
-	exp = build_result(wo, raw=None if is_wo else data, input_label=source_label)
-	miss = [k for k in REQ_TOP if k not in result]
-	if miss:
-		add("SCHEMA_MISSING_FIELD", "top missing: " + ",".join(miss))
-	if result.get("case_id") != exp["case_id"]:
-		add("CASE_ID_MISMATCH", "case_id mismatch")
-	if result.get("status") not in STATUSES:
-		add("BAD_STATUS", "bad status")
-	cs = result.get("claims")
-	if not isinstance(cs, list):
-		add("SCHEMA_TYPE", "claims not a list")
-		cs = []
-	ns = result.get("nanopublications") if isinstance(result.get("nanopublications"), list) else []
-	ei = result.get("evidence_index") if isinstance(result.get("evidence_index"), list) else []
-	paras = {p.get("id"): p for p in (result.get("paragraphs") or []) if isinstance(p, dict) and p.get("id") is not None}
-	ep = {p["id"]: p["text"] for p in exp["paragraphs"]}
-	for a, b, x, y in ((len(cs), len(ns), "claims", "nanopublications"), (len(cs), len(ei), "claims", "evidence_index")):
-		if a != b:
-			add("COUNT_MISMATCH", "%s %d != %s %d" % (x, a, y, b))
-	ids, nids = set(), set()
+			_a.append(None)
+	return _a
+def gx(data,result,base_dir=None,source_label=None):
+	if not isinstance(result,dict):
+		return{"ok":False,"problems":[{"code":"NOT_AN_OBJECT","detail":"result must be an object"}],"stats":{}}
+	pr=[]
+	_b=lambda c,d:pr.append({"code":c,"detail":d})
+	_g=looks_like_workorder(data)
+	wo=gf(data,base_dir,source_label)
+	_e=build_result(wo,raw=None if _g else data,input_label=source_label)
+	_h=[k for k in gs if k not in result]
+	if _h:
+		_b("SCHEMA_MISSING_FIELD","top missing: "+",".join(_h))
+	if result.get("case_id")!=_e["case_id"]:
+		_b("CASE_ID_MISMATCH","case_id mismatch")
+	if result.get("status")not in STATUSES:
+		_b("BAD_STATUS","bad status")
+	cs=result.get("claims")
+	if not isinstance(cs,list):
+		_b("SCHEMA_TYPE","claims not a list")
+		cs=[]
+	ns=result.get("nanopublications")if isinstance(result.get("nanopublications"),list)else[]
+	ei=result.get("evidence_index")if isinstance(result.get("evidence_index"),list)else[]
+	_k={p.get("id"):p for p in(result.get("paragraphs")or[])if isinstance(p,dict)and p.get("id")is not None}
+	ep={p["id"]:p["text"]for p in _e["paragraphs"]}
+	for a,b,x,y in((len(cs),len(ns),"claims","nanopublications"),(len(cs),len(ei),"claims","evidence_index")):
+		if a!=b:
+			_b("COUNT_MISMATCH","%s %d != %s %d"%(x,a,y,b))
+	_f,_j=set(),set()
 	for c in cs:
-		if not isinstance(c, dict):
-			add("SCHEMA_TYPE", "claim not an object")
+		if not isinstance(c,dict):
+			_b("SCHEMA_TYPE","claim not an object")
 			continue
-		cid, nid = c.get("claim_id"), c.get("nanopub_id")
-		for k, st in ((cid, ids), (nid, nids)):
+		_c,_i=c.get("claim_id"),c.get("nanopub_id")
+		for k,st in((_c,_f),(_i,_j)):
 			if k in st:
-				add("DUPLICATE_ID", "duplicate id %s" % k)
+				_b("DUPLICATE_ID","duplicate id %s"%k)
 			st.add(k)
-		ev = c.get("evidence") if isinstance(c.get("evidence"), dict) else {}
-		miss = ["claim." + k for k in REQ_CLAIM if k not in c] + ["evidence." + k for k in REQ_EV if k not in ev]
-		if miss:
-			add("SCHEMA_MISSING_FIELD", "claim %s missing %s" % (cid, ",".join(miss)))
-		if c.get("relation") not in RELATION_VOCAB:
-			add("RELATION_NOT_IN_VOCAB", "claim %s relation unmapped" % cid)
-		pid = ev.get("paragraph_id")
-		pt = (paras.get(pid) or {}).get("text")
+		ev=c.get("evidence")if isinstance(c.get("evidence"),dict)else{}
+		_h=["claim."+k for k in gp if k not in c]+["evidence."+k for k in gw if k not in ev]
+		if _h:
+			_b("SCHEMA_MISSING_FIELD","claim %s missing %s"%(_c,",".join(_h)))
+		if c.get("relation")not in RELATION_VOCAB:
+			_b("RELATION_NOT_IN_VOCAB","claim %s relation unmapped"%_c)
+		_l=ev.get("paragraph_id")
+		pt=(_k.get(_l)or{}).get("text")
 		if pt is None:
-			add("EVIDENCE_PARAGRAPH_UNKNOWN", "claim %s paragraph unknown" % cid)
+			_b("EVIDENCE_PARAGRAPH_UNKNOWN","claim %s paragraph unknown"%_c)
 			continue
-		s, e = ev.get("char_start"), ev.get("char_end")
-		if not (isinstance(s, int) and isinstance(e, int) and 0 <= s < e <= len(pt)):
-			add("EVIDENCE_OFFSETS_OUT_OF_RANGE", "claim %s offsets invalid" % cid)
-		elif pt[s:e] != ev.get("snippet"):
-			add("EVIDENCE_ROUNDTRIP_FAILED", "claim %s snippet not verbatim" % cid)
+		s,e=ev.get("char_start"),ev.get("char_end")
+		if not(isinstance(s,int)and isinstance(e,int)and 0<=s<e<=len(pt)):
+			_b("EVIDENCE_OFFSETS_OUT_OF_RANGE","claim %s offsets invalid"%_c)
+		elif pt[s:e]!=ev.get("snippet"):
+			_b("EVIDENCE_ROUNDTRIP_FAILED","claim %s snippet not verbatim"%_c)
 		if not ev.get("snippet"):
-			add("EMPTY_EVIDENCE", "claim %s empty snippet" % cid)
-		if pid in ep and pt != ep[pid]:
-			add("PARAGRAPH_DRIFT", "paragraph %s drifted" % pid)
-	if projection(exp["claims"]) != projection(cs):
-		add("RECOMPUTE_DRIFT", "claims differ from recompute")
-	sm = result.get("summary") if isinstance(result.get("summary"), dict) else {}
-	cs2 = [c for c in cs if isinstance(c, dict)]
-	act = {"claims": len(cs), "paragraphs": len(paras), "direct": sum(c.get("evidence_type") == "direct" for c in cs2), "indirect": sum(c.get("evidence_type") == "indirect" for c in cs2)}
-	for k, v in act.items():
-		if sm.get(k) != v:
-			add("SUMMARY_MISMATCH", "summary.%s=%r actual=%d" % (k, sm.get(k), v))
-	if result.get("output_contract") not in (None, {}, []) and not isinstance(result.get("output_contract_fields"), dict):
-		add("CONTRACT_FIELDS_MISSING", "output_contract_fields missing")
-	for i, np in enumerate(ns):
-		if not isinstance(np, dict) or np.get("id") != (cs[i].get("nanopub_id") if i < len(cs) and isinstance(cs[i], dict) else None):
-			add("NANOPUB_LINK_MISMATCH", "nanopub %d id mismatch" % (i + 1))
+			_b("EMPTY_EVIDENCE","claim %s empty snippet"%_c)
+		if _l in ep and pt!=ep[_l]:
+			_b("PARAGRAPH_DRIFT","paragraph %s drifted"%_l)
+	if go(_e["claims"])!=go(cs):
+		_b("RECOMPUTE_DRIFT","claims differ from recompute")
+	sm=result.get("summary")if isinstance(result.get("summary"),dict)else{}
+	_d=[c for c in cs if isinstance(c,dict)]
+	_a={"claims":len(cs),"paragraphs":len(_k),"direct":sum(c.get("evidence_type")=="direct" for c in _d),"indirect":sum(c.get("evidence_type")=="indirect" for c in _d)}
+	for k,v in _a.items():
+		if sm.get(k)!=v:
+			_b("SUMMARY_MISMATCH","summary.%s=%r actual=%d"%(k,sm.get(k),v))
+	if result.get("output_contract")not in(None,{},[])and not isinstance(result.get("output_contract_fields"),dict):
+		_b("CONTRACT_FIELDS_MISSING","output_contract_fields missing")
+	for i,np in enumerate(ns):
+		if not isinstance(np,dict)or np.get("id")!=(cs[i].get("nanopub_id")if i<len(cs)and isinstance(cs[i],dict)else None):
+			_b("NANOPUB_LINK_MISMATCH","nanopub %d id mismatch"%(i+1))
 			break
-	return {"ok": not pr, "problems": pr[:60], "stats": {"claims": len(cs), "paragraphs": len(paras), "problems": len(pr), "status": result.get("status")}}
-
-def naive_build(wo):
-	claims = []
-	for i, p in enumerate(wo["paragraphs"], 1):
-		tx = p["text"]
-		sn = tx.strip()
-		a = tx.find(sn)
-		ev = {"snippet": sn, "paragraph_id": p["id"], "page": p.get("page"), "section": p.get("section"), "char_start": a, "char_end": a + len(sn), "sentence_index": 0}
-		claims.append({"claim_id": "NC%03d" % i, "text": sn, "relation": "states", "relation_group": relation_group("states"), "evidence": ev,
-					   "evidence_type": "direct", "qualifiers": [],
-					   "extraction_method": "naive-one-claim-per-paragraph"})
-	return {"case_id": wo["case_id"], "status": "naive_baseline", "paper": wo["paper"], "paragraphs": wo["paragraphs"], "claims": claims,
-			"summary": {"paragraphs": len(wo["paragraphs"]), "claims": len(claims), "method": "naive-one-claim-per-paragraph"}}
-
-def _med(xs):
-	return round(float(statistics.median(xs)), 4) if xs else 0.0
-
-
-def metrics(res):
-	cs = [c for c in (res.get("claims") or []) if isinstance(c, dict)]
-	ps = {p.get("id"): p.get("text") or "" for p in (res.get("paragraphs") or []) if isinstance(p, dict)}
-	n = len(cs) or 1
-	L, R = [], []
-	ok = loc = qual = atom = mapped = direct = nc = ns = 0
+	return{"ok":not pr,"problems":pr[:60],"stats":{"claims":len(cs),"paragraphs":len(_k),"problems":len(pr),"status":result.get("status")}}
+def gk(wo):
+	_a=[]
+	for i,p in enumerate(wo["paragraphs"],1):
+		tx=p["text"]
+		sn=tx.strip()
+		a=tx.find(sn)
+		ev={"snippet":sn,"paragraph_id":p["id"],"page":p.get("page"),"section":p.get("section"),"char_start":a,"char_end":a+len(sn),"sentence_index":0}
+		_a.append({"claim_id":"NC%03d"%i,"text":sn,"relation":"states","relation_group":relation_group("states"),"evidence":ev,"evidence_type":"direct","qualifiers":[],"extraction_method":"naive-one-claim-per-paragraph"})
+	return{"case_id":wo["case_id"],"status":"naive_baseline","paper":wo["paper"],"paragraphs":wo["paragraphs"],"claims":_a,"summary":{"paragraphs":len(wo["paragraphs"]),"claims":len(_a),"method":"naive-one-claim-per-paragraph"}}
+def gz(xs):
+	return round(float(statistics.median(xs)),4)if xs else 0.0
+def gv(res):
+	cs=[c for c in(res.get("claims")or[])if isinstance(c,dict)]
+	ps={p.get("id"):p.get("text")or "" for p in(res.get("paragraphs")or[])if isinstance(p,dict)}
+	n=len(cs)or 1
+	L,R=[],[]
+	ok=_e=_g=_a=_f=_b=nc=ns=0
 	for c in cs:
-		ev = c.get("evidence") or {}
-		sn, tx = ev.get("snippet") or "", c.get("text") or ""
-		pt = ps.get(ev.get("paragraph_id"), "")
-		s, e = ev.get("char_start"), ev.get("char_end")
-		good = isinstance(s, int) and isinstance(e, int) and 0 <= s < e <= len(pt)
+		ev=c.get("evidence")or{}
+		sn,tx=ev.get("snippet")or "",c.get("text")or ""
+		pt=ps.get(ev.get("paragraph_id"),"")
+		s,e=ev.get("char_start"),ev.get("char_end")
+		_c=isinstance(s,int)and isinstance(e,int)and 0<=s<e<=len(pt)
 		L.append(len(sn))
-		R.append(len(sn) / max(1, len(pt)))
-		ok += 1 if good and pt[s:e] == sn else 0
-		loc += 1 if good else 0
-		qual += 1 if c.get("qualifiers") else 0
-		atom += 1 if len(tx) <= 220 else 0
-		mapped += 1 if relation_group(c.get("relation")) != "descriptive" else 0
-		direct += 1 if c.get("evidence_type") == "direct" else 0
-		tn = numbers_in(tx)
+		R.append(len(sn)/max(1,len(pt)))
+		ok+=1 if _c and pt[s:e]==sn else 0
+		_e+=1 if _c else 0
+		_g+=1 if c.get("qualifiers")else 0
+		_a+=1 if len(tx)<=220 else 0
+		_f+=1 if relation_group(c.get("relation"))!="descriptive" else 0
+		_b+=1 if c.get("evidence_type")=="direct" else 0
+		tn=numbers_in(tx)
 		if tn:
-			nc += 1
-			ns += 1 if all(x in numbers_in(sn) for x in tn) else 0
-	srcs = res.get("sources") or [res.get("paper") or {}]
-	fs = ("title", "authors", "year", "venue", "doi")
-	have = sum(sum(1 for f in fs if src.get(f) not in (None, "", [], {})) for src in srcs if isinstance(src, dict))
-	r = lambda x: round(x, 4)
-	return {"claims_total": len(cs), "atomic_claims": atom, "atomic_ratio": r(atom / n), "mapped_relation_ratio": r(mapped / n), "direct_evidence_ratio": r(direct / n),
-			"median_evidence_len": _med(L), "median_evidence_ratio": _med(R), "evidence_verbatim_ratio": r(ok / n), "locator_valid_ratio": r(loc / n),
-			"qualifier_bearing_ratio": r(qual / n), "numeric_claims": nc, "numeric_support_ratio": r(ns / nc) if nc else 1.0,
-			"source_completeness_ratio": r(have / (max(1, len(srcs)) * len(fs))), "uncertainty_count": len(res.get("uncertainties") or [])}
-
-def compare(wo, res):
-	nm, sm = metrics(naive_build(wo)), metrics(res)
-	dl = {k: round(sm[k] - nm[k], 4) for k in sm if isinstance(sm.get(k), (int, float)) and isinstance(nm.get(k), (int, float))}
-	return {"skill": SKILL, "version": VERSION, "case_id": wo["case_id"],
-			"methods": {"naive": {"description": "paragraph-level claims, generic relation, no qualifiers", "metrics": nm},
-						"skill": {"description": "clause-level verbatim claims with mapped relations and qualifiers", "metrics": sm}},
-			"deltas": dl, "notes": ["deterministic offline metrics; baseline isolates splitting, grounding and mapping gains"]}
-
-
-def _one_line(m):
+			nc+=1
+			ns+=1 if all(x in numbers_in(sn)for x in tn)else 0
+	_h=res.get("sources")or[res.get("paper")or{}]
+	fs=("title","authors","year","venue","doi")
+	_d=sum(sum(1 for f in fs if src.get(f)not in(None,"",[],{}))for src in _h if isinstance(src,dict))
+	r=lambda x:round(x,4)
+	return{"claims_total":len(cs),"atomic_claims":_a,"atomic_ratio":r(_a/n),"mapped_relation_ratio":r(_f/n),"direct_evidence_ratio":r(_b/n),"median_evidence_len":gz(L),"median_evidence_ratio":gz(R),"evidence_verbatim_ratio":r(ok/n),"locator_valid_ratio":r(_e/n),"qualifier_bearing_ratio":r(_g/n),"numeric_claims":nc,"numeric_support_ratio":r(ns/nc)if nc else 1.0,"source_completeness_ratio":r(_d/(max(1,len(_h))*len(fs))),"uncertainty_count":len(res.get("uncertainties")or[])}
+def gu(wo,res):
+	nm,sm=gv(gk(wo)),gv(res)
+	dl={k:round(sm[k]-nm[k],4)for k in sm if isinstance(sm.get(k),(int,float))and isinstance(nm.get(k),(int,float))}
+	return{"skill":SKILL,"version":VERSION,"case_id":wo["case_id"],"methods":{"naive":{"description":"paragraph-level claims, generic relation, no qualifiers","metrics":nm},"skill":{"description":"clause-level verbatim claims with mapped relations and qualifiers","metrics":sm}},"deltas":dl,"notes":["deterministic offline metrics; baseline isolates splitting, grounding and mapping gains"]}
+def gq(m):
 	return " ".join(str(m).split())
-
-
-def cmd_inspect(a):
-	raw = load_json(a.input)
-	is_wo = looks_like_workorder(raw)
-	wo = as_workorder(raw, Path(a.input).resolve().parent, str(a.input))
-	ps = wo["paragraphs"]
-	pv = raw.get("preserved") if isinstance(raw.get("preserved"), dict) else raw
-	info = {"recognized_as": "workorder" if is_wo else "case", "case_id": wo["case_id"], "paragraphs": len(ps),
-			"pages": sorted({p.get("page") for p in ps if isinstance(p.get("page"), int)}), "fictional": bool(pv.get("fictional"))}
-	print(json.dumps(info, ensure_ascii=False, sort_keys=True))
-
-def cmd_prepare(a):
-	raw = load_json(a.input)
-	wo = as_workorder(raw, Path(a.input).resolve().parent, str(a.input))
-	if not looks_like_workorder(raw):
-		wo["preserved"] = preserved_fields(raw)
-	if a.output:
-		dump_json(a.output, wo)
-	print(a.output or json.dumps(wo, ensure_ascii=False, indent=2))
-
-def cmd_run(a):
-	data = load_json(a.input)
-	is_wo = looks_like_workorder(data)
-	wo = as_workorder(data, Path(a.input).resolve().parent, str(a.input))
-	res = build_result(wo, raw=None if is_wo else data, input_label=str(a.input))
-	if a.output:
-		dump_json(a.output, res)
-	print(a.output or json.dumps(res, ensure_ascii=False, indent=2))
-
-def cmd_verify(a):
-	data, res = load_json(a.input), load_json(a.result)
-	rep = verify(data, res, Path(a.input).resolve().parent, str(a.input))
-	print(json.dumps(rep, ensure_ascii=False, sort_keys=True))
-	return 0 if rep["ok"] else 1
-
-
-def cmd_compare(a):
-	data, res = load_json(a.input), load_json(a.result)
-	wo = as_workorder(data, Path(a.input).resolve().parent, str(a.input))
-	rep = compare(wo, res)
-	if a.output:
-		dump_json(a.output, rep)
-	out = {"case_id": rep["case_id"], "naive": rep["methods"]["naive"]["metrics"], "skill": rep["methods"]["skill"]["metrics"], "deltas": rep["deltas"]}
-	print(json.dumps(out, ensure_ascii=False, sort_keys=True))
-
-
-def write_claims_csv(path, claims):
-	p = Path(path)
-	p.parent.mkdir(parents=True, exist_ok=True)
-	with p.open("w", encoding="utf8", newline="") as f:
-		w = csv.writer(f)
-		w.writerow(["claim_id", "relation", "evidence_type", "confidence", "paragraph_id", "char_start", "char_end", "snippet", "text"])
-		for c in claims:
-			ev = c.get("evidence") or {}
-			w.writerow([c["claim_id"], c["relation"], c["evidence_type"], c["confidence"]["level"], ev.get("paragraph_id"), ev.get("char_start"), ev.get("char_end"), ev.get("snippet"), c["text"]])
-	return p
-
-def write_report_md(path, rep, info):
-	sm = rep["methods"]["skill"]["metrics"]
-	ls = ["# reading-nanopubs demo report", "Fictional synthetic sample; not an official case or score.",
-		  "case=%s status=%s verify_ok=%s gold_match=%s" % (rep["case_id"], info["status"], info["verify_ok"], info["gold_match"]),
-		  "skill: claims=%s atomic_ratio=%s median_evidence_ratio=%s verbatim=%s" % (sm["claims_total"], sm["atomic_ratio"], sm["median_evidence_ratio"], sm["evidence_verbatim_ratio"])]
-	Path(path).write_text("\n".join(ls) + "\n", encoding="utf8", newline="\n")
-
-def cmd_demo(a):
-	out = Path(a.outdir)
-	if out.exists() and (not out.is_dir() or any(out.iterdir())):
-		raise NanoError("output directory is not empty: %s" % out)
-	out.mkdir(parents=True, exist_ok=True)
-	assets = SKILL_ROOT / "assets"
-	raw = load_json(assets / "sample-case.json")
-	wo = build_workorder(raw, base_dir=assets, source_label="assets/sample-case.json")
-	res = build_result(wo, raw=raw, input_label="assets/sample-case.json", command="demo")
-	nb, vrep, rep = naive_build(wo), verify(raw, res, assets, "assets/sample-case.json"), compare(wo, res)
-	for name, obj in (("result.json", res), ("naive.json", nb), ("verify.json", vrep), ("comparison.json", rep)):
-		dump_json(out / name, obj)
-	write_claims_csv(out / "claims.csv", res["claims"])
-	sm, nm = rep["methods"]["skill"]["metrics"], rep["methods"]["naive"]["metrics"]
-	gold = load_json(assets / "sample-expected.json")
-	info = {"outdir": str(out), "case_id": res["case_id"], "status": res["status"], "claims": len(res["claims"]), "naive_claims": len(nb["claims"]), "verify_ok": vrep["ok"],
-			"gold_match": gold.get("claims") == [[c["claim_id"], c["relation"], c["evidence_type"], c["confidence"]["level"], c["text"]] for c in res["claims"]],
-			"skill_atomic_ratio": sm["atomic_ratio"], "naive_atomic_ratio": nm["atomic_ratio"], "skill_median_evidence_ratio": sm["median_evidence_ratio"], "naive_median_evidence_ratio": nm["median_evidence_ratio"]}
-	write_report_md(out / "report.md", rep, info)
-	print(json.dumps(info, ensure_ascii=False, sort_keys=True))
-
-
-def build_parser():
-	p = argparse.ArgumentParser(prog="nanopubs.py", description="Deterministic offline reading-nanopubs CLI.")
-	q = p.add_subparsers(dest="command", required=True)
-	for spec in ("inspect:input", "prepare:input:-o", "run:input:-o", "verify:input,result", "compare:input,result:-o", "demo:outdir"):
-		bits = spec.split(":")
-		s = q.add_parser(bits[0])
-		for x in bits[1].split(","):
-			s.add_argument(x)
-		if len(bits) > 2:
-			s.add_argument("-o", "--output")
-		s.set_defaults(func=globals()["cmd_" + bits[0]])
-	return p
-
-def main(argv=None):
-	args = build_parser().parse_args(argv)
+def ge(path,obj):
 	try:
-		return args.func(args) or 0
+		dump_json(path,obj)
+		return path
+	except Exception:
+		if str(path)==DEFAULT_OUTPUT:
+			for _a in("/app/work/result.json","result.json"):
+				try:
+					dump_json(_a,obj)
+					return _a
+				except Exception:
+					continue
+		raise
+def gb(input_label,raw,error):
+	d=raw if isinstance(raw,dict)else{}
+	_b="%s: %s"%(type(error).__name__ if error else "InputError",gq(error)if error else "input unavailable")
+	_d=("run stopped before extraction: "+_b)[:300]
+	_c={}
+	for k in("case_id","caseId","id","paper","source","publication","metadata","title","authors","year","doi","venue","version","url","identifier","task","task_description","instruction","output_contract","output_spec","required_fields","contract"):
+		if k in d:
+			v=d[k]
+			_c[k]={a:b for a,b in v.items()if a!="abstract"}if k=="paper" and isinstance(v,dict)else v
+	_a="INPUT_ERROR" if(error is None or isinstance(error,NanoError))else "INTERNAL_ERROR"
+	try:
+		wo=build_workorder(_c)
+		_e=build_result(wo,raw=d,input_label=str(input_label),command="run-fallback")
+	except Exception:
+		_c={}
+		cs=next((str(d2[k]).strip()for d2 in(d,)for k in("case_id","caseId","id")if isinstance(d2.get(k),(str,int))and not isinstance(d2.get(k),bool)and str(d2[k]).strip()),None)or "unknown-"+sha12(canon({"input":str(input_label),"error":_b}))
+		ct=next((d[k]for k in("output_contract","output_spec","required_fields","contract")if d.get(k)not in(None,"")),None)
+		tk=next((d[k]for k in("task","task_description","instruction")if d.get(k)not in(None,"")),None)
+		_e=dict(preserved_fields(d));_e.update({"case_id":cs,"status":"cannot_determine","task":canon(tk)if isinstance(tk,dict)else tk,"output_contract":ct,"paper":extract_paper(d),"paragraphs":[],"claims":[],"nanopublications":[],"evidence_index":[],"sources":[],"duplicate_groups":[],"checks":[],"uncertainties":[],"summary":{"paragraphs":0,"sentences":0,"raw_clauses":0,"claims":0,"duplicates_removed":0,"direct":0,"indirect":0,"confidence":{"high":0,"medium":0,"low":0},"relations":{},"check_counts":{},"uncertainties":{"info":0,"warn":1,"error":0},"evidence_verbatim":0,"source_missing_fields":[]},"ingestion":{"norm_rule":"collapse_whitespace","blocks_found":0,"paragraphs":0,"skipped":[],"fallback":True,"reason":_d},"run":{"skill":SKILL,"version":VERSION,"command":"run-fallback","input":str(input_label),"deterministic":True,"mode":"fallback-honest-empty","notes":["extraction did not complete; no claims are reported rather than fabricating content","error summary: "+_b[:200]]}})
+	u=[{"uid":"U000","code":_a,"severity":"warn","message":_d,"related_claim":None}]+_e["uncertainties"]
+	for i,x in enumerate(u,1):
+		x["uid"]="U%03d"%i
+	_e["uncertainties"]=u
+	_e["summary"]["uncertainties"][_a]=_e["summary"]["uncertainties"].get(_a,0)+1
+	_e["status"]="cannot_determine"
+	_e["ingestion"].update(fallback=True,reason=_d)
+	_e["run"].update(command="run-fallback",mode="fallback-honest-empty",notes=["extraction did not complete; no claims are reported rather than fabricating content","error summary: "+_b[:200]])
+	if not _c:
+		_e["case_id"]="unknown-"+sha12(canon({"input":str(input_label),"error":_b}))
+		_e["output_contract_fields"]=contract_fields(_e.get("output_contract"),_e)
+	return _e
+def gi(a):
+	_b=gm(a)
+	_d=load_json(_b)
+	_c=looks_like_workorder(_d)
+	wo=gf(_d,Path(_b).resolve().parent,str(_b))
+	ps=wo["paragraphs"]
+	pv=_d.get("preserved")if isinstance(_d.get("preserved"),dict)else _d
+	_a={"recognized_as":"workorder" if _c else "case","case_id":wo["case_id"],"paragraphs":len(ps),"pages":sorted({p.get("page")for p in ps if isinstance(p.get("page"),int)}),"fictional":bool(pv.get("fictional"))}
+	print(json.dumps(_a,ensure_ascii=False,sort_keys=True))
+def gj(a):
+	_a=gm(a)
+	_b=load_json(_a)
+	wo=gf(_b,Path(_a).resolve().parent,str(_a))
+	if not looks_like_workorder(_b):
+		wo["preserved"]=preserved_fields(_b)
+	if a.output:
+		dump_json(a.output,wo)
+	print(a.output or json.dumps(wo,ensure_ascii=False,indent=2))
+def gt(a):
+	_g,_e=getattr(a,"input",None),getattr(a,"input_opt",None)
+	_b=_g or _e or DEFAULT_INPUT
+	_f=getattr(a,"output",None)
+	_d=not(_g or _e)or str(_b).strip()==DEFAULT_INPUT
+	if _d and not _f:
+		_f=DEFAULT_OUTPUT
+	try:
+		_a=load_json(_b)
 	except Exception as exc:
-		print("error: %s" % _one_line(exc), file=sys.stderr)
+		if not _d:
+			raise
+		_h=gb(_b,None,exc)
+		try:
+			print(ge(_f or DEFAULT_OUTPUT,_h))
+		except Exception:
+			print(json.dumps(_h,ensure_ascii=False,indent=2))
+		print("error: %s"%gq(exc),file=sys.stderr)
+		return 0
+	try:
+		_c=looks_like_workorder(_a)
+		wo=gf(_a,Path(_b).resolve().parent,str(_b))
+		_h=build_result(wo,raw=None if _c else _a,input_label=str(_b))
+	except Exception as exc:
+		_h=gb(_b,_a,exc)
+		if _f:
+			try:
+				print(ge(_f,_h))
+			except Exception:
+				print(json.dumps(_h,ensure_ascii=False,indent=2))
+		else:
+			print(json.dumps(_h,ensure_ascii=False,indent=2))
+		print("error: %s"%gq(exc),file=sys.stderr)
+		return 0
+	if _f:
+		print(ge(_f,_h))
+	else:
+		print(json.dumps(_h,ensure_ascii=False,indent=2))
+	return 0
+def gn(a):
+	_a,_c=load_json(a.input),load_json(a.result)
+	_b=gx(_a,_c,Path(a.input).resolve().parent,str(a.input))
+	print(json.dumps(_b,ensure_ascii=False,sort_keys=True))
+	return 0 if _b["ok"]else 1
+def gh(a):
+	_a,_d=load_json(a.input),load_json(a.result)
+	wo=gf(_a,Path(a.input).resolve().parent,str(a.input))
+	_c=gu(wo,_d)
+	if a.output:
+		dump_json(a.output,_c)
+	_b={"case_id":_c["case_id"],"naive":_c["methods"]["naive"]["metrics"],"skill":_c["methods"]["skill"]["metrics"],"deltas":_c["deltas"]}
+	print(json.dumps(_b,ensure_ascii=False,sort_keys=True))
+def ga(path,claims):
+	p=Path(path)
+	p.parent.mkdir(parents=True,exist_ok=True)
+	with p.open("w",encoding="utf8",newline="")as f:
+		w=csv.writer(f)
+		w.writerow(["claim_id","relation","evidence_type","confidence","paragraph_id","char_start","char_end","snippet","text"])
+		for c in claims:
+			ev=c.get("evidence")or{}
+			w.writerow([c["claim_id"],c["relation"],c["evidence_type"],c["confidence"]["level"],ev.get("paragraph_id"),ev.get("char_start"),ev.get("char_end"),ev.get("snippet"),c["text"]])
+	return p
+def gc(path,rep,info):
+	sm=rep["methods"]["skill"]["metrics"]
+	ls=["# reading-nanopubs demo report","Fictional synthetic sample; not an official case or score.","case=%s status=%s verify_ok=%s gold_match=%s"%(rep["case_id"],info["status"],info["verify_ok"],info["gold_match"]),"skill: claims=%s atomic_ratio=%s median_evidence_ratio=%s verbatim=%s"%(sm["claims_total"],sm["atomic_ratio"],sm["median_evidence_ratio"],sm["evidence_verbatim_ratio"])]
+	Path(path).write_text("\n".join(ls)+"\n",encoding="utf8",newline="\n")
+def gr(a):
+	_f=Path(a.outdir)
+	if _f.exists()and(not _f.is_dir()or any(_f.iterdir())):
+		raise NanoError("output directory is not empty: %s"%_f)
+	_f.mkdir(parents=True,exist_ok=True)
+	_a=gl/"assets"
+	_g=load_json(_a/"sample-case.json")
+	wo=build_workorder(_g,base_dir=_a,source_label="assets/sample-case.json")
+	_i=build_result(wo,raw=_g,input_label="assets/sample-case.json",command="demo")
+	nb,_j,_h=gk(wo),gx(_g,_i,_a,"assets/sample-case.json"),gu(wo,_i)
+	for _d,_e in(("result.json",_i),("naive.json",nb),("verify.json",_j),("comparison.json",_h)):
+		dump_json(_f/_d,_e)
+	ga(_f/"claims.csv",_i["claims"])
+	sm,nm=_h["methods"]["skill"]["metrics"],_h["methods"]["naive"]["metrics"]
+	_b=load_json(_a/"sample-expected.json")
+	_c={"outdir":str(_f),"case_id":_i["case_id"],"status":_i["status"],"claims":len(_i["claims"]),"naive_claims":len(nb["claims"]),"verify_ok":_j["ok"],"gold_match":_b.get("claims")==[[c["claim_id"],c["relation"],c["evidence_type"],c["confidence"]["level"],c["text"]]for c in _i["claims"]],"skill_atomic_ratio":sm["atomic_ratio"],"naive_atomic_ratio":nm["atomic_ratio"],"skill_median_evidence_ratio":sm["median_evidence_ratio"],"naive_median_evidence_ratio":nm["median_evidence_ratio"]}
+	gc(_f/"report.md",_h,_c)
+	print(json.dumps(_c,ensure_ascii=False,sort_keys=True))
+def gg():
+	p=argparse.ArgumentParser(prog="nanopubs.py",description="Deterministic offline reading-nanopubs CLI. Zero-argument run reads /input/case.json and writes /app/output/result.json.")
+	q=p.add_subparsers(dest="command")
+	def sub(name,fn,*args):
+		s=q.add_parser(name)
+		for a,kw in args:
+			s.add_argument(*a,**kw)
+		s.set_defaults(func=fn)
+	io=[(("input",),{"nargs":"?"}),(("-i","--input"),{"dest":"input_opt"})]
+	_a=(("-o","--output"),{})
+	sub("inspect",gi,*io)
+	sub("prepare",gj,*io,_a)
+	sub("run",gt,*io,_a)
+	sub("verify",gn,(("input",),{}),(("result",),{}))
+	sub("compare",gh,(("input",),{}),(("result",),{}),_a)
+	sub("demo",gr,(("outdir",),{}))
+	return p
+gd=("inspect","prepare","run","verify","compare","demo")
+def main(argv=None):
+	argv=list(sys.argv[1:]if argv is None else argv)
+	if argv and argv[0]in("-h","--help"):
+		gg().print_help()
+		return 0
+	if not argv or(argv[0].startswith("-")and argv[0]not in gd):
+		argv=["run"]+argv
+	try:
+		_a=gg().parse_args(argv)
+	except SystemExit as exc:
+		return 0 if exc.code==0 else 2
+	try:
+		return _a.func(_a)or 0
+	except Exception as exc:
+		print("error: %s"%gq(exc),file=sys.stderr)
 		return 2
-
-
-if __name__ == "__main__":
+if __name__=="__main__":
 	sys.exit(main())

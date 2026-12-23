@@ -1,6 +1,6 @@
 # SUBMISSION — graphics-curve（科研绘图·曲线图片的数据恢复与可编辑重绘）
 
-> 说明：以下全部效果数字来自本技能自带的**自造合成样例**（`assets/demo_specs.json`，虚构数据），通过 `python /skills/graphics-curve/scripts/digitize.py demo <new_dir>` 实测得到，**自造样例，不代表官方评分**。官方评测数据、格式与评分规则以比赛平台为准。
+> 说明：以下全部效果数字来自本技能自带的**自造合成样例**（`assets/demo_specs.json`，虚构数据），通过 `python3 -B "$S/digitize.py" demo <new_dir>` 实测得到，**自造样例，不代表官方评分**。官方评测数据、格式与评分规则以比赛平台为准。
 
 ## 好任务
 
@@ -11,9 +11,10 @@
 
 ## 好作品
 
-- 结构：`SKILL.md` + `references/contract.md` + `references/algorithms.md` + `scripts/`（`digitize.py`、`curvelib.py`、`imgio.py`、`synthviz.py`，共约 139KB，纯 Python 标准库，确定性输出）+ `assets/demo_specs.json` + `agents/openai.yaml` + `GITHUB_URL.txt` + `LICENSE.txt` + `SUBMISSION.md`；仓库单测 `tests/test_graphics_curve_skill.py` 共 23 项，全部通过。
-- 契约稳健：`digitize.py <image> <meta.json> <output_dir>` 标准入口；meta 宽松解析中英文/别名/嵌套；支持 `--case` 读取 case_id 与 output_contract 并自检，`--override` 允许人工修正坐标框与刻度。
-- 诚实降级：无框/无刻度/颜色无法区分时不编造数据，`status` 置为 `partial` 并在 `warnings`/`uncertainties` 中说明；输入错误返回退出码 2 并仍写出规范的 error 结果。
+- 结构：`SKILL.md` + `digitize.py`（包根目录入口，等价于 `scripts/digitize.py`）+ `references/contract.md` + `references/algorithms.md` + `scripts/`（`digitize.py`、`curvelib.py`、`imgio.py`、`synthviz.py`，四个脚本合计约 154KB，纯 Python 标准库，确定性输出）+ `assets/demo_specs.json` + `agents/openai.yaml` + `GITHUB_URL.txt` + `LICENSE.txt` + `SUBMISSION.md`，共 13 个文件、合计约 194KB；仓库单测 `tests/test_graphics_curve_skill.py` 共 31 项，全部通过。
+- 契约稳健：兼容评测挂载路径（技能目录 `/skills/weekly-skill`，以 SKILL.md 所在目录 `$S` 为准）；除 `python3 -B "$S/digitize.py" <image> <meta.json> <output_dir>` 标准入口外，支持 `--input-dir`/`--out`、`auto` 与无参数全自动（按 `GC_INPUT_DIR`、`/input`、`/app/input`、`/data/input`、`./input`、当前目录依次查找任意文件名的图片与 meta），输出默认 `/app/output`（可由 `GC_OUTPUT_DIR`/`--out` 覆盖）。
+- meta 宽松解析扩展：中英文/别名/嵌套、`axes` 列表或字典、`ticks` 为列表/字符串/复合字典、`range` 字符串、分类刻度自动映射序数、`colors` 颜色池、全局 `chart_type`、`log2`/`ln` 修正（`normal` 归为线性）；meta 颜色与图中实际颜色不一致时，按自动发现的替代颜色救援并记录警告。
+- 诚实降级且不中断：无框/无刻度/颜色无法区分时 `status` 置为 `partial` 并在 `warnings`/`uncertainties` 中说明；任何输入错误或未预期异常都会写出三件套（空表头 CSV + 占位 SVG + error 结果）并以退出码 0 结束；`result.json` 自动补全契约缺失字段（`null`）并记录 `contract_missing_fields`、`output_files`。
 - 可审计：`result.json` 记录每个轴的标定方法、残差、刻度像素与数值；`figure.svg` 附带 `curve-metadata` 元数据供往返校验；`verify` 子命令可独立复检。
 
 ## 好效果
@@ -30,6 +31,7 @@
 
 - 三个样例的 `result.json` 均 `status=completed`、`verification.ok=true`，CSV↔SVG 往返最大像素偏差约 0.002–0.0044 像素（阈值 0.1 像素）。
 - 输出点数：logline 每系列 528 点，linear2 每系列 488 点，bars 每系列 6 个柱点（x 对齐到类别刻度 1–6）。
-- 复现实验命令：`python /skills/graphics-curve/scripts/digitize.py demo /tmp/gc-demo`（打印对比表并写出 `summary.json`）。
-- 单测：`python -B -m unittest discover -s tests -p test_graphics_curve_skill.py -v` → Ran 23 tests, OK（覆盖 PNG/JPEG 解码、meta 解析、标定层级、端到端精度、字节级确定性、篡改检测、契约与 override、空白图降级、CLI 退出码）。
+- 异构输入验证（均为虚构合成图）：从无关临时目录用包根 `digitize.py` 分别跑 `logline` 与 `linear2`（显式参数、`--input-dir`/`--out`、`auto`、无参数自动发现），均退出 0、产物齐全且自动发现结果与显式调用逐字节一致；另以第三张全新合成折线图（520×360，单系列 Solo）验证恢复数据与 SVG 随输入显著变化（三份 `data.csv` 与 `figure.svg` 两两不同，Solo 样例 max_err < 1.5%、coverage > 95%，x=4 处恢复 y≈24）。
+- 复现实验命令：`python3 -B "$S/digitize.py" demo /tmp/gc-demo`（打印对比表并写出 `summary.json`）。
+- 单测：`python -B -m unittest discover -s tests -p test_graphics_curve_skill.py -v` → Ran 31 tests, OK（覆盖 PNG/JPEG 解码、meta 新旧写法与颜色池/axes 列表/分类刻度、log2/ln 标定、高度比例范围、端到端精度、字节级确定性、篡改检测、契约自动补全与 override、颜色救援、空白图降级、根入口与自动发现、三类异构输入输出显著不同、错误路径恒退出 0）。
 - 朴素基线仅在 linear2 这类最简线性场景勉强可用（仍有 2.1% 离群点），在对数轴与高度比例柱状图上完全失效——说明本技能的标定、图例过滤与柱顶反算带来了实质提升。

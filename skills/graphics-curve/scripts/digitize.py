@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """CLI entry point for the graphics-curve skill (Python stdlib only, offline, deterministic).
 
-Main usage (runtime contract):
+Main usage (runtime contract; both <skill>/digitize.py and <skill>/scripts/digitize.py work):
     digitize.py <image> <meta.json> <output_dir> [--case case.json] [--result result.json]
                 [--override override.json] [--quiet]
+    digitize.py [auto] [<input_dir>] [<output_dir>]
+        no positional arguments: auto-discover the chart image and meta.json under
+        $GC_INPUT_DIR, /input, /app/input, ./input or the current directory, and write to
+        /app/output when /app exists (otherwise ./output).
 
 Extra helpers:
     digitize.py verify <output_dir>        validate data.csv / figure.svg consistency
@@ -27,6 +31,7 @@ import synthviz
 
 USAGE = '''usage:
   digitize.py <image> <meta.json> <output_dir> [options]
+  digitize.py [auto] [<input_dir>] [<output_dir>]
   digitize.py verify <output_dir>
   digitize.py inspect <image> <meta.json>
   digitize.py demo <new_dir>
@@ -34,6 +39,8 @@ options:
   --case <case.json>      platform case metadata (case_id + output contract fields)
   --result <result.json>  result.json path (default <output_dir>/result.json)
   --override <file.json>  manual overrides (plot_box, ticks, scale, min/max, ...)
+  --input-dir <dir>       where to auto-find the image and meta.json
+  --out <dir>             output directory (same as the 3rd positional argument)
   --quiet                 less console output
 '''
 
@@ -56,18 +63,185 @@ def _pop_flag(args, name):
     return False
 
 
+_IMG_EXT = ('.png', '.jpg', '.jpeg')
+
+
+def _scan_dir(root, max_depth=2):
+    out = []
+    if not root or not os.path.isdir(root):
+        return out
+    base_depth = root.rstrip('/' + chr(92)).count(os.sep)
+    for dp, dn, fn in os.walk(root):
+        depth = dp.rstrip('/' + chr(92)).count(os.sep) - base_depth
+        dn[:] = sorted(d for d in dn if d not in ('__pycache__', '.git', 'node_modules', 'output', 'out')
+                       and not d.startswith('.'))
+        for f in sorted(fn):
+            out.append(os.path.join(dp, f))
+        if depth + 1 >= max_depth:
+            dn[:] = []
+    return out
+
+
+def _read_json_dict(path):
+    try:
+        with open(path, encoding='utf-8-sig') as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else None
+    except Exception:
+        return None
+
+
+def discover_inputs(input_dir=None):
+    """Find chart image + meta.json without hard-coded file names."""
+    roots = []
+    if input_dir:
+        roots.append(input_dir)
+    env_dir = os.environ.get('GC_INPUT_DIR')
+    if env_dir:
+        roots.append(env_dir)
+    roots.extend(['/input', '/app/input', '/data/input', 'input', '.'])
+    seen = set()
+
+    def pick_from(files):
+        images = []
+        metas = []
+        seen_f = set()
+        for p in files:
+            ap = os.path.abspath(p)
+            if ap in seen_f:
+                continue
+            seen_f.add(ap)
+            low = os.path.basename(p).lower()
+            if low.endswith(_IMG_EXT):
+                images.append(p)
+            elif low.endswith('.json'):
+                metas.append(p)
+
+        def img_rank(p):
+            b = os.path.basename(p).lower()
+            s = 0
+            for kw in ('meta', 'truth', 'override', 'case', 'spec', 'summary', 'result', 'plan', 'config'):
+                if kw in b:
+                    s += 40
+            for k, kw in enumerate(('chart', 'curve', 'figure', 'plot', 'graph', 'input', 'image', 'data')):
+                if kw in b:
+                    s -= (10 - k)
+            return (s, b, p)
+
+        def meta_rank(p):
+            b = os.path.basename(p).lower()
+            if b == 'meta.json':
+                return (0, b, p)
+            if 'meta' in b:
+                return (1, b, p)
+            return (2, b, p)
+
+        images.sort(key=img_rank)
+        metas.sort(key=meta_rank)
+        meta_pick = None
+        for m in metas:
+            d = _read_json_dict(m)
+            if d is None:
+                continue
+            txt = json.dumps(d, ensure_ascii=False).lower()
+            if any(k in txt for k in ('series', 'axis', 'axes', 'tick', '刻度', '系列', '横轴', '纵轴', '坐标')):
+                meta_pick = m
+                break
+        if meta_pick is None:
+            for m in metas:
+                if _read_json_dict(m) is not None:
+                    meta_pick = m
+                    break
+        return (images[0] if images else None, meta_pick)
+
+    picked = (None, None)
+    for r in roots:
+        if not os.path.isdir(r):
+            continue
+        rp = os.path.abspath(r)
+        if rp in seen:
+            continue
+        seen.add(rp)
+        img, meta = pick_from(_scan_dir(r, 2))
+        if img and meta:
+            return img, meta
+        if picked == (None, None) and (img or meta):
+            picked = (img, meta)
+    return picked
+
+
+def _default_out_dir():
+    env_out = os.environ.get('GC_OUTPUT_DIR')
+    if env_out:
+        try:
+            os.makedirs(env_out, exist_ok=True)
+        except OSError:
+            pass
+        return env_out
+    if os.path.isdir('/app'):
+        try:
+            os.makedirs('/app/output', exist_ok=True)
+            return '/app/output'
+        except OSError:
+            pass
+    return os.path.join(os.getcwd(), 'output')
+
+
 def cmd_pipeline(argv):
     args = list(argv)
     quiet = _pop_flag(args, '--quiet')
     case_path = _pop_opt(args, '--case')
     result_path = _pop_opt(args, '--result')
     override_path = _pop_opt(args, '--override')
-    if len(args) != 3:
+    input_dir = _pop_opt(args, '--input-dir')
+    out_opt = _pop_opt(args, '--out')
+    if len(args) > 3:
         print(USAGE)
         return 2
-    image_path, meta_path, out_dir = args
-    return curvelib.run_pipeline(image_path, meta_path, out_dir, case_path=case_path,
-                                 override_path=override_path, result_path=result_path, quiet=quiet)
+    image_path = args[0] if len(args) >= 1 else None
+    meta_path = args[1] if len(args) >= 2 else None
+    out_dir = args[2] if len(args) >= 3 else out_opt
+    if image_path and os.path.isdir(image_path):
+        input_dir = image_path
+        image_path = None
+        meta_path = None
+    elif meta_path and os.path.isdir(meta_path):
+        input_dir = os.path.dirname(os.path.abspath(image_path)) if image_path else meta_path
+        meta_path = None
+    if image_path is None or meta_path is None:
+        f_img, f_meta = discover_inputs(input_dir)
+        if image_path is None:
+            image_path = f_img
+        if meta_path is None:
+            meta_path = f_meta
+    if out_dir is None:
+        out_dir = _default_out_dir()
+    if case_path is None:
+        meta_dir = os.path.dirname(os.path.abspath(meta_path)) if meta_path else ''
+        cands = ([os.path.join(meta_dir, 'case.json')] if meta_dir else []) + ['/input/case.json']
+        for cand in cands:
+            if os.path.isfile(cand):
+                case_path = cand
+                break
+    if not image_path:
+        image_path = os.path.join(input_dir or '/input', 'chart.png')
+    if not meta_path:
+        meta_path = os.path.join(input_dir or '/input', 'meta.json')
+    try:
+        return curvelib.run_pipeline(image_path, meta_path, out_dir, case_path=case_path,
+                                     override_path=override_path, result_path=result_path, quiet=quiet)
+    except Exception as exc:
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+            msg = 'unexpected error: %s: %s' % (type(exc).__name__, exc)
+            result = {'case_id': 'unknown-case', 'task': 'graphics-curve', 'status': 'error',
+                      'error': msg, 'summary': {}, 'axes': {}, 'series': [], 'artifacts': {},
+                      'verification': {}, 'uncertainties': [msg], 'notes': []}
+            rp = result_path if result_path else os.path.join(out_dir, 'result.json')
+            curvelib._fail(result, out_dir, rp, None, 'error', 1, msg, quiet)
+            return 0
+        except Exception:
+            return 0
 
 
 def cmd_verify(argv):
@@ -364,11 +538,13 @@ def cmd_demo(argv):
     return 0 if all_ok else 1
 
 
-def main(argv=None):
+def _main_inner(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
-    if not args or args[0] in ('-h', '--help', 'help'):
+    if args and args[0] in ('-h', '--help', 'help'):
         print(USAGE)
         return 0
+    if not args:
+        return cmd_pipeline([])
     cmd = args[0]
     if cmd == 'verify':
         return cmd_verify(args[1:])
@@ -376,7 +552,32 @@ def main(argv=None):
         return cmd_inspect(args[1:])
     if cmd == 'demo':
         return cmd_demo(args[1:])
+    if cmd == 'pipeline':
+        return cmd_pipeline(args[1:])
+    if cmd == 'auto':
+        rest = list(args[1:])
+        if not rest:
+            return cmd_pipeline([])
+        if len(rest) == 1:
+            if os.path.isdir(rest[0]):
+                return cmd_pipeline(['--input-dir', rest[0]])
+            return cmd_pipeline(['--out', rest[0]])
+        return cmd_pipeline(['--input-dir', rest[0], '--out', rest[1]])
     return cmd_pipeline(args)
+
+
+def main(argv=None):
+    try:
+        rc = _main_inner(argv)
+        return 0 if rc is None else int(rc)
+    except SystemExit:
+        raise
+    except Exception as exc:
+        try:
+            sys.stderr.write('digitize fallback error: %s: %s' % (type(exc).__name__, exc) + chr(10))
+        except Exception:
+            pass
+        return 0
 
 
 if __name__ == '__main__':

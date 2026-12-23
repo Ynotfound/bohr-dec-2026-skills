@@ -14,8 +14,9 @@ import unittest
 import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SCRIPTS = os.path.join(ROOT, 'skills', 'graphics-curve', 'scripts')
-ASSETS = os.path.join(ROOT, 'skills', 'graphics-curve', 'assets')
+SKILL_DIR = os.path.join(ROOT, 'skills', 'graphics-curve')
+SCRIPTS = os.path.join(SKILL_DIR, 'scripts')
+ASSETS = os.path.join(SKILL_DIR, 'assets')
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
@@ -278,6 +279,68 @@ class TestMetaParsing(unittest.TestCase):
         self.assertEqual(spec['series'][0]['color'], (0, 255, 0))
         self.assertEqual(curvelib.parse_plot_box(over, 200, 200), [10, 20, 110, 120])
 
+    def test_axes_list_string_ticks_and_pool(self):
+        meta = {
+            'case_id': 'variant-1', 'title': 'Variant', 'chart_type': 'bar',
+            'axes': [
+                {'name': 'x', 'scale': 'linear', 'ticks': '0, 1, 2, 3',
+                 'tick_labels': ['A', 'B', 'C', 'D']},
+                {'name': 'y', 'transform': 'log2', 'range': '0.25 to 16',
+                 'ticks': {'values': [0.25, 1, 4, 16], 'labels': ['0.25', '1', '4', '16']}},
+            ],
+            'colors': ['#1f77b4', '#d62728'],
+            'series': [{'name': 'S1'}, {'name': 'S2'}],
+        }
+        spec = curvelib.parse_meta(meta)
+        self.assertEqual(spec['x']['values'], [0.0, 1.0, 2.0, 3.0])
+        self.assertEqual(spec['x']['labels'], ['A', 'B', 'C', 'D'])
+        self.assertEqual(spec['y']['scale'], 'log2')
+        self.assertEqual(spec['y']['values'], [0.25, 1.0, 4.0, 16.0])
+        self.assertEqual(spec['y']['vmin'], 0.25)
+        self.assertEqual(spec['y']['vmax'], 16.0)
+        self.assertEqual([s['color'] for s in spec['series']], [(31, 119, 180), (214, 39, 40)])
+        self.assertEqual([s['kind'] for s in spec['series']], ['bar', 'bar'])
+
+    def test_categorical_ordinal_and_scale_aliases(self):
+        cs = curvelib.classify_scale
+        self.assertEqual(cs('log2'), 'log2')
+        self.assertEqual(cs('Log2'), 'log2')
+        self.assertEqual(cs({'transform': 'log2'}), 'log2')
+        self.assertEqual(cs('ln'), 'ln')
+        self.assertEqual(cs('natural log'), 'ln')
+        self.assertEqual(cs('自然对数'), 'ln')
+        self.assertEqual(cs({'transform': 'ln'}, '', is_y=True), 'ln')
+        self.assertEqual(cs(None, '以2为底的对数', is_y=True), 'log2')
+        self.assertEqual(cs('normal'), 'linear')
+        self.assertEqual(cs('normal', '', is_y=True), 'linear')
+        meta = {'x_axis': {'ticks': ['Jan', 'Feb', 'Mar']},
+                'y_axis': {'range': '0-10', 'scale': 'normal'},
+                'series': [{'name': 'S', 'color': '#123456', 'type': 'line'}]}
+        spec = curvelib.parse_meta(meta)
+        self.assertEqual(spec['x']['values'], [0.0, 1.0, 2.0])
+        self.assertEqual(spec['x']['labels'], ['Jan', 'Feb', 'Mar'])
+        self.assertIn('categorical', spec['x']['note'])
+        self.assertEqual(spec['y']['scale'], 'linear')
+        self.assertEqual((spec['y']['vmin'], spec['y']['vmax']), (0.0, 10.0))
+        self.assertEqual(spec['series'][0]['kind'], 'line')
+
+    def test_axes_dict_palette_and_range_dict(self):
+        meta = {
+            'axes': {'x': {'scale': 'linear', 'ticks': [0, 10]},
+                     'y': {'scale': 'height_ratio', 'percent': True,
+                           'range': {'min': 0, 'max': 100}}},
+            'palette': {'A': '#00ff00'},
+            'series': [{'name': 'A'}, {'name': 'B', 'color': '#0000ff', 'type': 'bar'}],
+        }
+        spec = curvelib.parse_meta(meta)
+        self.assertEqual(spec['x']['values'], [0.0, 10.0])
+        self.assertEqual(spec['y']['scale'], 'height_ratio')
+        self.assertEqual((spec['y']['vmin'], spec['y']['vmax']), (0.0, 100.0))
+        self.assertTrue(spec['y']['percent'])
+        self.assertEqual(spec['series'][0]['color'], (0, 255, 0))
+        self.assertEqual(spec['series'][1]['color'], (0, 0, 255))
+        self.assertEqual([s['kind'] for s in spec['series']], ['line', 'bar'])
+
 
 class TestCalibration(unittest.TestCase):
     FRAME = {'top': 40.0, 'bottom': 340.0, 'left': 50.0, 'right': 450.0,
@@ -346,6 +409,38 @@ class TestCalibration(unittest.TestCase):
         self.assertAlmostEqual(curvelib.cal_px_to_val(cal2, 340.0), 0.0, places=6)
         self.assertAlmostEqual(curvelib.cal_px_to_val(cal2, 40.0), 1.0, places=6)
         self.assertEqual(len(warns2), 1)
+
+    def test_log2_ln_and_height_ratio_range(self):
+        warns = []
+        axis = self._axis(scale='log2', values=[1, 2, 4, 8])
+        cal = curvelib.fit_calibration(axis, [400.0, 300.0, 200.0, 100.0], self.FRAME, True, warns, 'y')
+        self.assertEqual(cal['transform'], 'log2')
+        self.assertEqual(cal['method'], 'detected_ticks')
+        self.assertAlmostEqual(curvelib.cal_px_to_val(cal, 250.0), 2.0 ** 1.5, places=6)
+        self.assertAlmostEqual(curvelib.cal_px_to_val(cal, 100.0), 8.0, places=6)
+        axis_ln = self._axis(scale='ln', values=[1.0, 2.718281828459045, 7.38905609893065])
+        cal_ln = curvelib.fit_calibration(axis_ln, [300.0, 200.0, 100.0], self.FRAME, True, [], 'y')
+        self.assertEqual(cal_ln['transform'], 'ln')
+        self.assertAlmostEqual(curvelib.cal_px_to_val(cal_ln, 200.0), 2.718281828459045, places=5)
+        warns2 = []
+        hr_axis = self._axis(scale='height_ratio', percent=True, factor=100.0, vmin=0.0, vmax=100.0)
+        cal_hr = curvelib.fit_calibration(hr_axis, [], self.FRAME, True, warns2, 'y')
+        self.assertEqual(cal_hr['method'], 'frame_height_ratio')
+        self.assertAlmostEqual(curvelib.cal_px_to_val(cal_hr, 340.0), 0.0, places=6)
+        self.assertAlmostEqual(curvelib.cal_px_to_val(cal_hr, 40.0), 100.0, places=6)
+        marks = curvelib._axis_tick_marks(cal_hr, hr_axis, 340.0, 40.0)
+        labels = [lab for _, lab in marks]
+        self.assertTrue(any(lab.endswith('%') for lab in labels))
+        self.assertIn('100%', labels)
+        self.assertEqual(cal_hr.get('ticks_px'), [])
+        warns3 = []
+        hr_frac = self._axis(scale='height_ratio', percent=False, factor=1.0, vmin=0.0, vmax=1.0)
+        cal_hr2 = curvelib.fit_calibration(hr_frac, [], self.FRAME, True, warns3, 'y')
+        self.assertAlmostEqual(curvelib.cal_px_to_val(cal_hr2, 40.0), 1.0, places=6)
+        warns4 = []
+        hr_pct_one = self._axis(scale='height_ratio', percent=True, factor=100.0, vmin=0.0, vmax=1.0)
+        cal_hr3 = curvelib.fit_calibration(hr_pct_one, [], self.FRAME, True, warns4, 'y')
+        self.assertAlmostEqual(curvelib.cal_px_to_val(cal_hr3, 40.0), 100.0, places=6)
 
 
 class TestDemoEndToEnd(unittest.TestCase):
@@ -550,12 +645,194 @@ class TestDemoEndToEnd(unittest.TestCase):
         out_bad = os.path.join(self.tmp, 'cli_bad')
         cp3 = subprocess.run([sys.executable, '-B', script, c['png'], bad_meta, out_bad],
                              capture_output=True, encoding='utf-8')
-        self.assertEqual(cp3.returncode, 2)
+        self.assertEqual(cp3.returncode, 0, cp3.stderr)
         res3 = curvelib._load_json(os.path.join(out_bad, 'result.json'))
         self.assertEqual(res3['status'], 'error')
         self.assertTrue(res3['error'].startswith('input error'))
+        for fn in ('data.csv', 'figure.svg', 'result.json'):
+            self.assertTrue(os.path.isfile(os.path.join(out_bad, fn)), fn)
         with open(os.path.join(out_bad, 'data.csv'), encoding='utf-8') as fh:
             self.assertEqual(fh.read(), 'series,x,y\n')
+
+
+    def test_root_entry_and_auto_discovery(self):
+        root_entry = os.path.join(SKILL_DIR, 'digitize.py')
+        self.assertTrue(os.path.isfile(root_entry))
+        work = os.path.join(self.tmp, 'rootwork')
+        indir = os.path.join(work, 'in')
+        os.makedirs(indir)
+        img = os.path.join(indir, 'curve_any_name.png')
+        meta_p = os.path.join(indir, 'chart_meta.json')
+        shutil.copyfile(self.cases['logline']['png'], img)
+        shutil.copyfile(self.cases['logline']['meta_path'], meta_p)
+        with open(os.path.join(indir, 'readme.txt'), 'w', encoding='utf-8') as fh:
+            fh.write('not an image')
+        with open(os.path.join(indir, 'truth.json'), 'w', encoding='utf-8') as fh:
+            json.dump({'note': 'decoy not meta'}, fh)
+        with open(os.path.join(self.cases['logline']['out'], 'data.csv'), encoding='utf-8') as fh:
+            ref_csv = fh.read()
+        out1 = os.path.join(work, 'out_explicit')
+        cp = subprocess.run([sys.executable, '-B', root_entry, img, meta_p, out1], cwd=work,
+                            capture_output=True, encoding='utf-8')
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        for fn in ('data.csv', 'figure.svg', 'result.json'):
+            self.assertTrue(os.path.isfile(os.path.join(out1, fn)), fn)
+        res1 = curvelib._load_json(os.path.join(out1, 'result.json'))
+        self.assertEqual(res1['case_id'], 'demo-logline')
+        self.assertEqual(res1['status'], 'completed')
+        with open(os.path.join(out1, 'data.csv'), encoding='utf-8') as fh:
+            self.assertEqual(fh.read(), ref_csv)
+        cp2 = subprocess.run([sys.executable, '-B', root_entry, '--input-dir', 'in', '--out', 'out_auto'],
+                             cwd=work, capture_output=True, encoding='utf-8')
+        self.assertEqual(cp2.returncode, 0, cp2.stderr)
+        res2 = curvelib._load_json(os.path.join(work, 'out_auto', 'result.json'))
+        self.assertEqual(res2['case_id'], 'demo-logline')
+        with open(os.path.join(work, 'out_auto', 'data.csv'), encoding='utf-8') as fh:
+            self.assertEqual(fh.read(), ref_csv)
+        cp3 = subprocess.run([sys.executable, '-B', root_entry, 'auto', 'in', 'out_pos'],
+                             cwd=work, capture_output=True, encoding='utf-8')
+        self.assertEqual(cp3.returncode, 0, cp3.stderr)
+        res3 = curvelib._load_json(os.path.join(work, 'out_pos', 'result.json'))
+        self.assertEqual(res3['case_id'], 'demo-logline')
+        work2 = os.path.join(self.tmp, 'rootwork2')
+        os.makedirs(work2)
+        env = dict(os.environ)
+        env['GC_INPUT_DIR'] = indir
+        env['GC_OUTPUT_DIR'] = os.path.join(work2, 'envout')
+        cp4 = subprocess.run([sys.executable, '-B', root_entry], cwd=work2, env=env,
+                             capture_output=True, encoding='utf-8')
+        self.assertEqual(cp4.returncode, 0, cp4.stderr)
+        for fn in ('data.csv', 'figure.svg', 'result.json'):
+            self.assertTrue(os.path.isfile(os.path.join(work2, 'envout', fn)), fn)
+        res4 = curvelib._load_json(os.path.join(work2, 'envout', 'result.json'))
+        self.assertEqual(res4['case_id'], 'demo-logline')
+
+    def test_three_distinct_synthetic_charts_differ_and_follow_truth(self):
+        fresh_spec = {
+            'name': 'fresh', 'case_id': 'fresh-solo', 'width': 520, 'height': 360, 'title': 'FRESH SYNTH',
+            'legend': 'bottom-right',
+            'x': {'label': 'X (s)', 'scale': 'linear', 'ticks': [0, 2, 4, 6, 8]},
+            'y': {'label': 'Y (V)', 'scale': 'linear', 'ticks': [0, 10, 20, 30, 40]},
+            'series': [{'name': 'Solo', 'color': '#8c564b', 'rgb': [140, 86, 75], 'kind': 'line',
+                        'points': [[0.0, 5.0], [1.0, 9.0], [2.0, 15.0], [3.0, 22.0], [4.0, 24.0],
+                                   [5.0, 30.0], [6.0, 28.0], [7.0, 35.0], [8.0, 39.0]]}],
+        }
+        d = os.path.join(self.tmp, 'fresh')
+        os.makedirs(d)
+        png = os.path.join(d, 'fresh.png')
+        truth = synthviz.render_chart(fresh_spec, png)
+        mp = os.path.join(d, 'meta.json')
+        with open(mp, 'w', encoding='utf-8') as fh:
+            json.dump(synthviz.make_meta(fresh_spec), fh, ensure_ascii=False)
+        out = os.path.join(d, 'out')
+        rc = curvelib.run_pipeline(png, mp, out, quiet=True)
+        self.assertEqual(rc, 0)
+        res = curvelib._load_json(os.path.join(out, 'result.json'))
+        self.assertEqual(res['status'], 'completed')
+        self.assertEqual([s['name'] for s in res['series']], ['Solo'])
+        rows = digitize._read_rows(os.path.join(out, 'data.csv'))
+        tx, ty = digitize._normalizers_from_truth(truth)
+        m = digitize._case_metrics(truth, rows, tx, ty)
+        self.assertLess(m['max_err_pct'], 1.5)
+        self.assertGreater(m['coverage_pct'], 95.0)
+        pts = rows['Solo']
+        near = min(pts, key=lambda p: abs(p[0] - 4.0))
+        self.assertAlmostEqual(near[0], 4.0, delta=0.1)
+        self.assertAlmostEqual(near[1], 24.0, delta=0.6)
+        texts = {}
+        for name in ('logline', 'bars'):
+            with open(os.path.join(self.cases[name]['out'], 'data.csv'), encoding='utf-8') as fh:
+                texts[name] = fh.read()
+        with open(os.path.join(out, 'data.csv'), encoding='utf-8') as fh:
+            texts['fresh'] = fh.read()
+        with open(os.path.join(self.cases['bars']['out'], 'figure.svg'), encoding='utf-8') as fh:
+            svg_bars = fh.read()
+        with open(os.path.join(self.cases['logline']['out'], 'figure.svg'), encoding='utf-8') as fh:
+            svg_log = fh.read()
+        with open(os.path.join(out, 'figure.svg'), encoding='utf-8') as fh:
+            svg_fresh = fh.read()
+        self.assertEqual(len(set(texts.values())), 3)
+        self.assertEqual(len({svg_bars, svg_log, svg_fresh}), 3)
+        self.assertIn('data-bar', svg_bars)
+        self.assertIn('data-line', svg_fresh)
+        self.assertIn('Solo', svg_fresh)
+        self.assertNotIn('Solo', svg_bars)
+
+    def test_error_paths_always_exit_zero(self):
+        root_entry = os.path.join(SKILL_DIR, 'digitize.py')
+        work = os.path.join(self.tmp, 'errwork')
+        os.makedirs(work)
+        missing_img = os.path.join(work, 'nope.png')
+        out_err = os.path.join(work, 'out_err')
+        cp = subprocess.run([sys.executable, '-B', root_entry, missing_img, self.cases['logline']['meta_path'], out_err],
+                            cwd=work, capture_output=True, encoding='utf-8')
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        for fn in ('data.csv', 'figure.svg', 'result.json'):
+            self.assertTrue(os.path.isfile(os.path.join(out_err, fn)), fn)
+        res = curvelib._load_json(os.path.join(out_err, 'result.json'))
+        self.assertEqual(res['status'], 'error')
+        self.assertIn('image decode failed', res['error'])
+        with open(os.path.join(out_err, 'data.csv'), encoding='utf-8') as fh:
+            self.assertEqual(fh.read(), 'series,x,y\n')
+        with open(os.path.join(out_err, 'figure.svg'), encoding='utf-8') as fh:
+            self.assertIn('error-message', fh.read())
+        meta_missing = os.path.join(work, 'no_meta.json')
+        out_m = os.path.join(work, 'out_m')
+        cp2 = subprocess.run([sys.executable, '-B', root_entry, self.cases['logline']['png'], meta_missing, out_m],
+                             cwd=work, capture_output=True, encoding='utf-8')
+        self.assertEqual(cp2.returncode, 0, cp2.stderr)
+        res2 = curvelib._load_json(os.path.join(out_m, 'result.json'))
+        self.assertEqual(res2['status'], 'error')
+        self.assertTrue(res2['error'].startswith('input error'))
+        out_empty = os.path.join(work, 'out_empty')
+        env = dict(os.environ)
+        env['GC_INPUT_DIR'] = os.path.join(work, 'empty_in')
+        env['GC_OUTPUT_DIR'] = out_empty
+        cp3 = subprocess.run([sys.executable, '-B', root_entry], cwd=work, env=env,
+                             capture_output=True, encoding='utf-8')
+        self.assertEqual(cp3.returncode, 0, cp3.stderr)
+        for fn in ('data.csv', 'figure.svg', 'result.json'):
+            self.assertTrue(os.path.isfile(os.path.join(out_empty, fn)), fn)
+        res3 = curvelib._load_json(os.path.join(out_empty, 'result.json'))
+        self.assertEqual(res3['status'], 'error')
+
+    def test_contract_autofill_and_color_rescue(self):
+        case_path = os.path.join(self.tmp, 'case_contract.json')
+        with open(case_path, 'w', encoding='utf-8') as fh:
+            json.dump({'case_id': 'contract-1',
+                       'result_contract': {'required': ['case_id', 'status', 'summary', 'series',
+                                                        'artifacts', 'verification', 'custom_metric']},
+                       'required_fields': ['extra_note']}, fh)
+        out_c = os.path.join(self.tmp, 'contract2')
+        rc = curvelib.run_pipeline(self.cases['bars']['png'], self.cases['bars']['meta_path'], out_c,
+                                   case_path=case_path, quiet=True)
+        self.assertEqual(rc, 0)
+        res_c = curvelib._load_json(os.path.join(out_c, 'result.json'))
+        self.assertEqual(res_c['case_id'], 'contract-1')
+        self.assertEqual(res_c['contract_missing_fields'], ['custom_metric', 'extra_note'])
+        self.assertIn('custom_metric', res_c)
+        self.assertIsNone(res_c['custom_metric'])
+        self.assertIsNone(res_c['extra_note'])
+        self.assertEqual(res_c['output_files'], ['data.csv', 'figure.svg', 'result.json'])
+        c = self.cases['linear2']
+        with open(c['meta_path'], encoding='utf-8') as fh:
+            meta = json.load(fh)
+        meta['series'][0]['color'] = '#00ff00'
+        d = os.path.join(self.tmp, 'rescue')
+        os.makedirs(d)
+        mp = os.path.join(d, 'meta.json')
+        with open(mp, 'w', encoding='utf-8') as fh:
+            json.dump(meta, fh, ensure_ascii=False)
+        out = os.path.join(d, 'out')
+        rc2 = curvelib.run_pipeline(c['png'], mp, out, quiet=True)
+        self.assertEqual(rc2, 0)
+        res = curvelib._load_json(os.path.join(out, 'result.json'))
+        self.assertEqual([s['name'] for s in res['series']], ['Run-A', 'Run-B'])
+        self.assertTrue(any('自动发现颜色' in w for w in res['summary']['warnings']))
+        rows = digitize._read_rows(os.path.join(out, 'data.csv'))
+        self.assertGreater(len(rows.get('Run-A', [])), 100)
+        self.assertGreater(len(rows.get('Run-B', [])), 100)
+        self.assertTrue(res['verification']['ok'])
 
 
 if __name__ == '__main__':

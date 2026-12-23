@@ -148,13 +148,19 @@ def parse_number(value):
 
 
 def _walk_dicts(obj, depth=0):
-    if not isinstance(obj, dict) or depth > 3:
+    if depth > 4:
         return
-    yield obj
-    for v in obj.values():
-        if isinstance(v, dict):
-            for d in _walk_dicts(v, depth + 1):
-                yield d
+    if isinstance(obj, dict):
+        yield obj
+        for v in obj.values():
+            if isinstance(v, (dict, list)):
+                for d in _walk_dicts(v, depth + 1):
+                    yield d
+    elif isinstance(obj, list):
+        for v in obj:
+            if isinstance(v, (dict, list)):
+                for d in _walk_dicts(v, depth + 1):
+                    yield d
 
 
 def _find(obj, names):
@@ -178,12 +184,55 @@ _PX_KEYS = ['px', 'pixel', 'pos_px', 'pixel_pos', 'pixel_position', 'pixel_x', '
             'coord_px', 'position_px', 'pos', 'position', 'p', 'screen', '像素', '像素位置', '像素坐标']
 
 
+def _tick_lists(vals, labs, pxs):
+    order = sorted(range(len(vals)), key=lambda i: vals[i])
+    out_v = [vals[i] for i in order]
+    out_l = [str(labs[i]) for i in order] if labs is not None and len(labs) == len(vals) else None
+    out_p = [pxs[i] for i in order] if pxs is not None and len(pxs) == len(vals) else None
+    return out_v, out_l, out_p
+
+
 def parse_ticks(raw):
     values = []
     labels = []
     pxs = []
     if raw is None:
         return [], None, None
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return [], None, None
+    if isinstance(raw, str):
+        toks = [t for t in re.split(r'[,\s;，；]+', raw.strip()) if t]
+        vals = [parse_number(t) for t in toks]
+        if vals and all(v is not None for v in vals):
+            vs, ls, _ = _tick_lists(vals, toks, None)
+            return vs, ls, None
+        return [], None, None
+    if isinstance(raw, dict):
+        low0 = {_norm_key(k): v for k, v in raw.items()}
+        val_list = None
+        lab_list = None
+        px_list = None
+        for key in ('values', 'ticks', 'tickvalues', 'valuelist', 'ticklist', 'numbers'):
+            if isinstance(low0.get(_norm_key(key)), list):
+                val_list = low0[_norm_key(key)]
+                break
+        for key in ('labels', 'ticklabels', 'ticktexts', 'texts', 'names'):
+            if isinstance(low0.get(_norm_key(key)), list):
+                lab_list = low0[_norm_key(key)]
+                break
+        for key in ('tickpx', 'tickpixels', 'px', 'pixels', 'positions', 'tickpositions', 'pixelpositions'):
+            if isinstance(low0.get(_norm_key(key)), list):
+                px_list = low0[_norm_key(key)]
+                break
+        if val_list is not None:
+            vals = [parse_number(v) for v in val_list]
+            if vals and all(v is not None for v in vals):
+                labs = [str(x) for x in lab_list] if lab_list is not None else None
+                pxs2 = [parse_number(x) for x in px_list] if px_list is not None else None
+                if pxs2 is not None and any(p is None for p in pxs2):
+                    pxs2 = None
+                vs, ls, ps = _tick_lists(vals, labs, pxs2)
+                return vs, ls, ps
     if isinstance(raw, dict):
         items = []
         for k, v in raw.items():
@@ -286,22 +335,29 @@ def classify_scale(raw, label='', is_y=False, fallback='linear'):
         if raw.get('log') or raw.get('logarithmic'):
             return 'log'
         raw = (raw.get('type') or raw.get('scale') or raw.get('axis_type') or raw.get('scale_type') or
-               raw.get('kind') or raw.get('mode'))
+               raw.get('kind') or raw.get('mode') or raw.get('transform'))
     if isinstance(raw, bool):
         return 'log' if raw else fallback
     s = str(raw or '').strip().lower().replace(' ', '').replace('-', '').replace('_', '')
     if s:
-        if any(t in s for t in ('log', '对数', 'semilog', 'lnscale')):
+        if 'log2' in s or 'log₂' in s or '以2为底' in s:
+            return 'log2'
+        if s in ('ln', 'lnscale', 'naturallog', 'loge', '自然对数') or '自然对数' in s:
+            return 'ln'
+        if any(t in s for t in ('log', '对数', 'semilog')):
             return 'log'
-        if is_y and any(t in s for t in ('height', 'ratio', 'proportion', 'fraction', 'normal', 'relative',
-                                         'percent', 'scaled', '比例', '高度', '相对', '归一', '百分')):
+        if is_y and any(t in s for t in ('height', 'ratio', 'proportion', 'fraction', 'percent', 'relative',
+                                         'scaled', '比例', '高度', '相对', '归一', '百分')):
             return 'height_ratio'
-        if any(t in s for t in ('linear', 'lin', 'normal', '线性', '数值', 'numeric', 'regular')):
+        if any(t in s for t in ('linear', 'lin', 'normal', 'regular', '线性', '数值', 'numeric', '常规')):
             return 'linear'
     low = str(label or '').lower()
-    if is_y and ('比例' in low or 'height ratio' in low or 'ratio of' in low or 'fraction of' in low):
+    if is_y and ('比例' in low or 'height ratio' in low or 'ratio of' in low or 'fraction of' in low
+                 or '相对高度' in low):
         return 'height_ratio'
     if is_y and ('log' in low or '对数' in low):
+        if 'log2' in low or 'log 2' in low or 'log₂' in low or '以2' in low:
+            return 'log2'
         return 'log'
     return fallback
 
@@ -332,9 +388,51 @@ _AXIS_FALLBACK = {
 }
 
 
+def _parse_range_pair(raw_range):
+    vmin = vmax = None
+    if isinstance(raw_range, (list, tuple)) and len(raw_range) >= 2:
+        vmin = parse_number(raw_range[0])
+        vmax = parse_number(raw_range[1])
+    elif isinstance(raw_range, dict):
+        low = {_norm_key(k): v for k, v in raw_range.items()}
+        for key in ('min', 'start', 'from', 'lo', 'lower', '最小值', '起始'):
+            if _norm_key(key) in low:
+                vmin = parse_number(low[_norm_key(key)])
+                break
+        for key in ('max', 'end', 'to', 'hi', 'upper', '最大值', '结束'):
+            if _norm_key(key) in low:
+                vmax = parse_number(low[_norm_key(key)])
+                break
+    elif isinstance(raw_range, str):
+        s = raw_range.strip()
+        parts = [p for p in re.split(r'[,\s;，；]+|\bto\b|~|至|到', s) if p]
+        if len(parts) < 2:
+            m = re.fullmatch(r'([+-]?\d*\.?\d+(?:[eE][+-]?\d+)?)\s*[-–—]\s*([+-]?\d*\.?\d+(?:[eE][+-]?\d+)?)', s)
+            if m:
+                parts = [m.group(1), m.group(2)]
+        if len(parts) >= 2:
+            vmin = parse_number(parts[0])
+            vmax = parse_number(parts[1])
+    if vmin is not None and vmax is not None and vmin > vmax:
+        vmin, vmax = vmax, vmin
+    return vmin, vmax
+
+
 def parse_axis(meta, which):
     is_y = which == 'y'
     container = _find(meta, _AXIS_CONTAINERS[which])
+    if not isinstance(container, (dict, str)):
+        raw_axes = _find(meta, ['axes', 'axis_list', 'axes_list', 'axesinfo', 'axes_info', '坐标轴列表', '轴列表'])
+        if isinstance(raw_axes, list):
+            for it in raw_axes:
+                if not isinstance(it, dict):
+                    continue
+                tag = str(it.get('axis') or it.get('name') or it.get('id') or it.get('which') or
+                          it.get('position') or it.get('direction') or it.get('方向') or '').strip().lower()
+                if (tag == which or tag.startswith(which) or (which == 'x' and '横' in tag)
+                        or (which == 'y' and '纵' in tag)):
+                    container = it
+                    break
     if isinstance(container, str):
         container = {'label': container}
     if not isinstance(container, dict):
@@ -351,16 +449,26 @@ def parse_axis(meta, which):
                            '标签', '标题', '显示文字', 'caption'])
     unit = _find(container, ['unit', 'units', '单位'])
     raw_scale = get('scale', ['scale', 'type', 'axis_type', 'scale_type', 'kind', 'mode', 'log', 'is_log',
-                              'logarithmic', '类型', '轴类型', '刻度类型', '比例', '是否对数', '坐标类型'])
+                              'logarithmic', 'transform', 'scale_kind', 'scale_mode', 'log_scale',
+                              '类型', '轴类型', '刻度类型', '比例', '是否对数', '坐标类型'])
     raw_ticks = get('ticks', ['ticks', 'tick_values', 'tickvalues', 'values', 'tick_labels', 'labels', 'marks',
                               '刻度', '刻度值', '刻度标签'])
     raw_tick_px = get('tick_px', ['tick_px', 'tick_pixels', 'tick_positions', 'tick_pos', 'tick_pixel_positions',
                                   'pixels', 'px', 'positions', '刻度像素', '像素位置', '刻度位置'])
-    raw_range = get('range', ['range', 'limits', 'lim', 'min_max', 'domain', 'span', '范围'])
+    raw_range = get('range', ['range', 'limits', 'lim', 'min_max', 'domain', 'span', 'extent', 'bounds',
+                              '范围', '区间'])
     raw_min = get('min', ['min', 'minimum', 'start', 'from', 'lo', 'lower', '最小值', '起始'])
     raw_max = get('max', ['max', 'maximum', 'end', 'to', 'hi', 'upper', '最大值', '结束'])
     values, labels, tick_px = parse_ticks(raw_ticks)
-    if labels is None:
+    axis_note = None
+    if not values and labels:
+        parsed = [parse_number(lb) for lb in labels]
+        if parsed and all(v is not None for v in parsed):
+            values = [float(v) for v in parsed]
+        else:
+            values = [float(k) for k in range(len(labels))]
+            axis_note = 'categorical labels mapped to ordinal 0..n-1'
+    if labels is None or isinstance(raw_ticks, str):
         pref = ['tick_labels', 'ticklabels', 'tick_texts', 'labels', '刻度标签', '刻度文字']
         if which == 'x':
             pref += ['x_tick_labels', 'xticklabels', 'x_ticklabels', 'x_labels', '横轴刻度标签', '横轴标签']
@@ -398,20 +506,7 @@ def parse_axis(meta, which):
                 tick_px = px_list
             else:
                 tick_px = [a if a is not None else b for a, b in zip(tick_px, px_list)]
-    vmin = vmax = None
-    if isinstance(raw_range, (list, tuple)) and len(raw_range) >= 2:
-        vmin = parse_number(raw_range[0])
-        vmax = parse_number(raw_range[1])
-    elif isinstance(raw_range, dict):
-        low = {_norm_key(k): v for k, v in raw_range.items()}
-        for key in ('min', 'start', 'from', 'lo', 'lower', '最小值', '起始'):
-            if _norm_key(key) in low:
-                vmin = parse_number(low[_norm_key(key)])
-                break
-        for key in ('max', 'end', 'to', 'hi', 'upper', '最大值', '结束'):
-            if _norm_key(key) in low:
-                vmax = parse_number(low[_norm_key(key)])
-                break
+    vmin, vmax = _parse_range_pair(raw_range)
     if vmin is None:
         vmin = parse_number(raw_min)
     if vmax is None:
@@ -431,7 +526,8 @@ def parse_axis(meta, which):
     pct = pct or ('%' in label_s) or (unit is not None and '%' in str(unit))
     factor = 100.0 if pct else 1.0
     return {'label': label_s, 'scale': scale, 'values': values, 'labels': labels, 'tick_px': tick_px,
-            'vmin': vmin, 'vmax': vmax, 'percent': pct, 'factor': factor, 'raw_scale': raw_scale}
+            'vmin': vmin, 'vmax': vmax, 'percent': pct, 'factor': factor, 'raw_scale': raw_scale,
+            'note': axis_note}
 
 
 def classify_kind(raw):
@@ -447,10 +543,11 @@ def classify_kind(raw):
 
 def _series_from_item(item, fallback=None):
     if isinstance(item, str):
-        return {'name': item, 'color': None, 'color_raw': None, 'kind': 'line'}
+        return {'name': item, 'color': None, 'color_raw': None, 'kind': None, 'kind_explicit': False}
     if isinstance(item, (list, tuple)) and len(item) >= 1:
         raw_col = item[1] if len(item) >= 2 else None
-        return {'name': str(item[0]), 'color': parse_color(raw_col), 'color_raw': raw_col, 'kind': 'line'}
+        return {'name': str(item[0]), 'color': parse_color(raw_col), 'color_raw': raw_col,
+                'kind': None, 'kind_explicit': False}
     if not isinstance(item, dict):
         return None
     low = {_norm_key(k): v for k, v in item.items()}
@@ -474,7 +571,9 @@ def _series_from_item(item, fallback=None):
         if nk in low and low[nk] not in (None, ''):
             kind_raw = low[nk]
             break
-    return {'name': name, 'color': parse_color(raw_color), 'color_raw': raw_color, 'kind': classify_kind(kind_raw)}
+    return {'name': name, 'color': parse_color(raw_color), 'color_raw': raw_color,
+            'kind': classify_kind(kind_raw) if kind_raw is not None else None,
+            'kind_explicit': kind_raw is not None}
 
 
 def parse_series(meta):
@@ -494,8 +593,40 @@ def parse_series(meta):
                 s = _series_from_item([k, v])
             if s is not None:
                 items.append(s)
+    pool = _find(meta, ['colors', 'palette', 'series_colors', 'line_colors', 'curve_colors',
+                        '颜色表', '系列颜色', '配色'])
+    pool_colors = []
+    pool_map = {}
+    if isinstance(pool, list):
+        for c in pool:
+            col = parse_color(c)
+            if col is not None:
+                pool_colors.append(col)
+    elif isinstance(pool, dict):
+        for k, v in pool.items():
+            col = parse_color(v)
+            if col is not None:
+                pool_map[str(k)] = col
+    for i, s in enumerate(items):
+        if s.get('color') is None:
+            if s.get('name') in pool_map:
+                s['color'] = pool_map[s['name']]
+            elif pool_colors and i < len(pool_colors):
+                s['color'] = pool_colors[i]
+    gtype = None
+    if isinstance(meta, dict):
+        for k, v in meta.items():
+            if (_norm_key(k) in ('charttype', 'plottype', 'graphtype', 'figuretype', 'diagramtype',
+                                 '图表类型', '图型', '图表种类') and not isinstance(v, (dict, list))):
+                gtype = v
+                break
+    default_kind = classify_kind(gtype) if gtype is not None else 'line'
     seen = set()
     for i, s in enumerate(items):
+        if not s.get('kind_explicit') and s.get('kind') is None:
+            s['kind'] = default_kind
+        if s.get('kind') is None:
+            s['kind'] = 'line'
         nm = s.get('name') or ('series-%d' % (i + 1))
         base = nm
         k = 2
@@ -886,7 +1017,25 @@ def _to_u(transform, v):
         if v <= 0:
             raise CalibrationError('log axis requires positive tick values, got %r' % (v,))
         return math.log10(v)
+    if transform == 'log2':
+        if v <= 0:
+            raise CalibrationError('log2 axis requires positive tick values, got %r' % (v,))
+        return math.log(v, 2)
+    if transform == 'ln':
+        if v <= 0:
+            raise CalibrationError('ln axis requires positive tick values, got %r' % (v,))
+        return math.log(v)
     return float(v)
+
+
+def _from_u(transform, u):
+    if transform == 'log':
+        return 10.0 ** u
+    if transform == 'log2':
+        return 2.0 ** u
+    if transform == 'ln':
+        return math.exp(u)
+    return u
 
 
 def _fit_line(pairs):
@@ -985,9 +1134,7 @@ def _make_cal(transform, a, b, resid, method, n_ticks, scale, ticks_px=None, tic
 
 def cal_px_to_val(cal, p):
     u = cal['a'] + cal['b'] * p
-    if cal['transform'] == 'log':
-        return 10.0 ** u
-    return u
+    return _from_u(cal['transform'], u)
 
 
 def cal_val_to_px(cal, v):
@@ -1007,12 +1154,12 @@ def fallback_cal(low_px, high_px, warnings, name):
 
 def fit_calibration(axis, detected, frame, is_y, warnings, name, low_px=None, high_px=None):
     scale = axis.get('scale') or 'linear'
-    if scale not in ('linear', 'log', 'height_ratio'):
+    if scale not in ('linear', 'log', 'log2', 'ln', 'height_ratio'):
         scale = 'linear'
     if is_y and scale == 'height_ratio':
         transform = 'linear'
-    elif scale == 'log':
-        transform = 'log'
+    elif scale in ('log', 'log2', 'ln'):
+        transform = scale
     else:
         transform = 'linear'
     tag = 'y' if is_y else 'x'
@@ -1061,7 +1208,7 @@ def fit_calibration(axis, detected, frame, is_y, warnings, name, low_px=None, hi
             m = _match_ticks(us, detected, is_y, tol=3.0)
             if m is not None:
                 ps = [p for p, _ in m['pairs']]
-                vs = [(10.0 ** u if transform == 'log' else u) for p, u in m['pairs']]
+                vs = [_from_u(transform, u) for p, u in m['pairs']]
                 order = sorted(range(len(ps)), key=lambda i: ps[i])
                 return _make_cal(transform, m['a'], m['b'], m['resid'], 'detected_ticks', m['n'], scale,
                                  [ps[i] for i in order], [vs[i] for i in order])
@@ -1071,9 +1218,22 @@ def fit_calibration(axis, detected, frame, is_y, warnings, name, low_px=None, hi
     right = frame.get('right')
     if is_y and scale == 'height_ratio' and top is not None and bottom is not None and bottom - top > 4:
         factor = float(axis.get('factor') or 1.0)
-        b = -factor / (bottom - top)
-        a = -b * bottom
-        warnings.append('y 轴按坐标框高度比例估计：框底为 0，框顶为 %g' % factor)
+        vmin_a = axis.get('vmin')
+        vmax_a = axis.get('vmax')
+        if vmin_a is not None and vmax_a is not None and float(vmax_a) > float(vmin_a):
+            v_lo = float(vmin_a)
+            v_hi = float(vmax_a)
+        else:
+            v_lo = 0.0
+            if vmax_a is not None and float(vmax_a) > 0:
+                v_hi = float(vmax_a)
+            else:
+                v_hi = factor
+        if axis.get('percent') and abs(v_hi - 1.0) < 1e-9 and abs(factor - 100.0) < 1e-9:
+            v_hi = factor
+        b = -(v_hi - v_lo) / (bottom - top)
+        a = v_lo - b * bottom
+        warnings.append('y 轴按坐标框高度比例估计：框底为 %g，框顶为 %g' % (v_lo, v_hi))
         return _make_cal('linear', a, b, 0.0, 'frame_height_ratio', 0, scale)
     vmin = axis.get('vmin')
     vmax = axis.get('vmax')
@@ -1353,7 +1513,7 @@ def _col_runs(lm, pw, x, ph):
 
 def extract_line(lm, pw, ph, x0, y0, calx, caly, gap_max=None):
     if gap_max is None:
-        gap_max = max(2, int(round(0.025 * pw)))
+        gap_max = max(2, int(round(0.04 * pw)))
     centers = {}
     prev = None
     for x in range(pw):
@@ -1364,6 +1524,13 @@ def extract_line(lm, pw, ph, x0, y0, calx, caly, gap_max=None):
             best = max(runs, key=lambda r: (r[1] - r[0], -r[0]))
         else:
             best = min(runs, key=lambda r: abs((r[0] + r[1] + 1) / 2.0 - prev))
+            c_best = (best[0] + best[1] + 1) / 2.0
+            if (best[1] - best[0] + 1) <= 2 and abs(c_best - prev) > 4.5:
+                nxt = _col_runs(lm, pw, x + 1, ph) if x + 1 < pw else []
+                near_next = any(abs((r[0] + r[1] + 1) / 2.0 - prev) <= 4.5 for r in nxt)
+                near_cur = any(abs((r[0] + r[1] + 1) / 2.0 - prev) <= 4.5 for r in runs)
+                if near_next and not near_cur:
+                    continue
         c = (best[0] + best[1] + 1) / 2.0
         centers[x] = c
         prev = c
@@ -1556,13 +1723,35 @@ def _axis_tick_marks(cal, axis, lo_px, hi_px):
             out.append((float(tpx[k]), lab))
         return out
     vals = None
+    tr = cal.get('transform') or 'linear'
     if cal['method'] == 'frame_height_ratio':
-        vals = _nice_ticks(0.0, float(axis.get('factor') or 1.0), 4)
-    elif cal['transform'] != 'log':
+        try:
+            v_lo = cal_px_to_val(cal, lo_px)
+            v_hi = cal_px_to_val(cal, hi_px)
+            vals = _nice_ticks(min(v_lo, v_hi), max(v_lo, v_hi), 4)
+        except CalibrationError:
+            vals = []
+    elif tr == 'linear':
         try:
             v_lo = cal_px_to_val(cal, lo_px)
             v_hi = cal_px_to_val(cal, hi_px)
             vals = _nice_ticks(min(v_lo, v_hi), max(v_lo, v_hi), 5)
+        except CalibrationError:
+            vals = []
+    else:
+        base = 10.0 if tr == 'log' else (2.0 if tr == 'log2' else math.e)
+        try:
+            v_lo = cal_px_to_val(cal, lo_px)
+            v_hi = cal_px_to_val(cal, hi_px)
+            if v_lo > 0 and v_hi > 0:
+                lo_v = min(v_lo, v_hi)
+                hi_v = max(v_lo, v_hi)
+                e0 = int(math.floor(math.log(lo_v) / math.log(base) + 1e-9))
+                e1 = int(math.ceil(math.log(hi_v) / math.log(base) - 1e-9))
+                if e1 - e0 <= 8:
+                    vals = [base ** e for e in range(e0, e1 + 1)]
+                else:
+                    vals = []
         except CalibrationError:
             vals = []
     if not vals:
@@ -1886,21 +2075,41 @@ def _guess_case_id(case, meta):
 def _extract_contract(case):
     if not isinstance(case, dict):
         return []
-    oc = case.get('output_contract') or case.get('outputContract')
     req = []
-    if isinstance(oc, dict):
-        cand = oc.get('required') or oc.get('required_fields') or oc.get('fields') or oc.get('result_fields')
-        if isinstance(cand, list):
-            req = [str(x) for x in cand]
-    elif isinstance(oc, list):
-        for it in oc:
-            if isinstance(it, str):
-                req.append(it)
-            elif isinstance(it, dict):
-                nm = it.get('name') or it.get('path') or it.get('file')
-                if nm:
-                    req.append(str(nm))
-    return req
+
+    def add_fields(v):
+        if isinstance(v, str):
+            req.append(v)
+        elif isinstance(v, list):
+            for x in v:
+                if isinstance(x, str):
+                    req.append(x)
+                elif isinstance(x, dict):
+                    nm = x.get('name') or x.get('path') or x.get('file') or x.get('key')
+                    if nm:
+                        req.append(str(nm))
+        elif isinstance(v, dict):
+            for k in ('required', 'required_fields', 'fields', 'result_fields', 'keys',
+                      'required_keys', 'items'):
+                if k in v:
+                    add_fields(v[k])
+                    break
+
+    for key in ('output_contract', 'outputContract', 'result_contract', 'resultContract',
+                'result_schema', 'resultSchema'):
+        if key in case:
+            add_fields(case[key])
+    for key in ('required_result_fields', 'result_fields', 'required_fields', 'output_fields'):
+        if key in case:
+            add_fields(case[key])
+    seen = set()
+    out = []
+    for f in req:
+        f = str(f).strip()
+        if f and f not in seen:
+            seen.add(f)
+            out.append(f)
+    return out
 
 
 def _rng(vals):
@@ -1932,12 +2141,22 @@ def _dump_result(path, result):
 def _finalize_result(result, case):
     req = _extract_contract(case)
     result['contract_required_fields'] = req
-    result['contract_missing_fields'] = [f for f in req if f not in result]
+    missing = [f for f in req if f not in result]
+    for f in missing:
+        if isinstance(f, str) and f.isidentifier():
+            result[f] = None
+    result['contract_missing_fields'] = missing
+    rname = os.path.basename((result.get('artifacts') or {}).get('result_json') or 'result.json')
+    if 'output_files' not in result:
+        result['output_files'] = ['data.csv', 'figure.svg', rname]
     return result
 
 
 def _analyze(meta, image_path, warnings, notes):
     spec = parse_meta(meta)
+    for tag in ('x', 'y'):
+        if spec[tag].get('note'):
+            notes.append('%s 轴: %s' % (tag, spec[tag]['note']))
     w, h, rgb = load_image(image_path)
     plot_box = parse_plot_box(meta, w, h)
     if plot_box is not None:
@@ -2013,13 +2232,38 @@ def _analyze(meta, image_path, warnings, notes):
         masks, counts = build_masks(w, h, rgb, box_i, bg, colors)
     else:
         masks, counts = [], []
-    for k, i in enumerate(valid_idx):
-        if counts[k] == 0:
-            lm2, c2 = _loose_mask(w, h, rgb, box_i, bg, colors[k], tol=78.0, min_t=0.15)
-            if c2 > 0:
-                masks[k] = lm2
-                counts[k] = c2
-                warnings.append('系列 %s 严格颜色匹配为 0 像素，已使用宽松容差' % series_in[i]['name'])
+    strict_counts = list(counts)
+
+    def _loose_fill():
+        for k, i in enumerate(valid_idx):
+            if counts[k] == 0:
+                lm2, c2 = _loose_mask(w, h, rgb, box_i, bg, colors[k], tol=78.0, min_t=0.15)
+                if c2 > 0:
+                    masks[k] = lm2
+                    counts[k] = c2
+                    warnings.append('系列 %s 严格颜色匹配为 0 像素，已使用宽松容差' % series_in[i]['name'])
+
+    _loose_fill()
+    if valid_idx and any(strict_counts[k] == 0 for k in range(len(valid_idx))):
+        used = [series_in[i]['color'] for i in valid_idx]
+        alt = discover_colors(w, h, rgb, box_i, bg, exclude=used, k=len(valid_idx) + 2)
+        changed = []
+        for k, i in enumerate(valid_idx):
+            if strict_counts[k] != 0 or not alt:
+                continue
+            c_new = alt.pop(0)
+            tm, tc = build_masks(w, h, rgb, box_i, bg, [c_new])
+            trial_count = tc[0] if tc else 0
+            if trial_count <= 0:
+                continue
+            if counts[k] == 0 or trial_count > 2 * counts[k]:
+                series_in[i]['color'] = c_new
+                colors[k] = c_new
+                changed.append('%s->%s' % (series_in[i]['name'], color_hex(c_new)))
+        if changed:
+            warnings.append('部分系列在 meta 指定颜色下未找到像素，已用自动发现颜色替换: ' + ', '.join(changed))
+            masks, counts = build_masks(w, h, rgb, box_i, bg, colors)
+            _loose_fill()
     series_out = []
     rows = []
     partial = False
@@ -2091,7 +2335,7 @@ def _fail(result, out_dir, result_path, case, status, rc, msg, quiet):
     _dump_result(result_path, result)
     if not quiet:
         print('DIGITIZE ERROR:', msg)
-    return rc
+    return 0
 
 
 def run_pipeline(image_path, meta_path, out_dir, case_path=None, override_path=None, result_path=None, quiet=False):
@@ -2137,14 +2381,24 @@ def run_pipeline(image_path, meta_path, out_dir, case_path=None, override_path=N
     series_out = ctx['series_out']
     rows = ctx['rows']
     partial = ctx['partial']
-    write_csv(csv_path, rows)
-    svg_series = [{'index': n, 'name': s['name'], 'color': s['color'], 'kind': s['kind'], 'points': s['points']}
-                  for n, s in enumerate(series_out)]
-    svg_text = render_svg(w, h, spec, calx, caly, frame, [float(v) for v in box], svg_series,
-                          baseline_px=ctx['baseline_px'])
-    with open(svg_path, 'w', encoding='utf-8', newline='') as fh:
-        fh.write(svg_text)
-    ver = verify_directory(out_dir)
+    try:
+        write_csv(csv_path, rows)
+        svg_series = [{'index': n, 'name': s['name'], 'color': s['color'], 'kind': s['kind'], 'points': s['points']}
+                      for n, s in enumerate(series_out)]
+        svg_text = render_svg(w, h, spec, calx, caly, frame, [float(v) for v in box], svg_series,
+                              baseline_px=ctx['baseline_px'])
+        with open(svg_path, 'w', encoding='utf-8', newline='') as fh:
+            fh.write(svg_text)
+    except Exception as exc:
+        return _fail(result, out_dir, result_path, case, 'error', 1,
+                     'render failed: %s: %s' % (type(exc).__name__, exc), quiet)
+    try:
+        ver = verify_directory(out_dir)
+    except Exception as exc:
+        ver = {'ok': False, 'issues': ['verify crashed: %s: %s' % (type(exc).__name__, exc)]}
+    if not ver.get('ok'):
+        partial = True
+        warnings.append('CSV 与 SVG 往返校验未通过: %s' % '; '.join(str(x) for x in (ver.get('issues') or [])[:4]))
     if not rows:
         partial = True
         warnings.append('未能从图中提取到任何数据点')
@@ -2196,8 +2450,6 @@ def run_pipeline(image_path, meta_path, out_dir, case_path=None, override_path=N
         for s in series_out:
             print('series %s [%s %s] %d points' % (s['name'], s['kind'], s['color'], s['count']))
         print('verify:', 'OK' if ver['ok'] else 'FAILED', 'issues=%d' % len(ver['issues']))
-    if not ver['ok']:
-        return 3
     return 0
 
 

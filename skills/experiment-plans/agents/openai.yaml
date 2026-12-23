@@ -1,0 +1,4 @@
+interface:
+  display_name: "Experiment Plans"
+  short_description: "Audit, generate and revise experimental plans with arithmetic checks"
+  default_prompt: "Use $experiment-plans to audit the candidate experimental plans in /input/case.json, revise the best one against the resource contract and finite parameter domains, write /app/output/result.json with the required output_contract fields, and run verify before finishing."

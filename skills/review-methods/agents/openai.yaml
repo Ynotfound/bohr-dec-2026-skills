@@ -1,0 +1,4 @@
+interface:
+  display_name: "Review Methods"
+  short_description: "Quote-bound methods and statistics manuscript audit with deterministic recomputation"
+  default_prompt: "Use $review-methods to audit the supplied manuscript's design, variables, statistics, sample size and reporting, producing evidence-located findings with severity, defect type and revision advice."

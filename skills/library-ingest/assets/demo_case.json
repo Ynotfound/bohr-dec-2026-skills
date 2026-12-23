@@ -1,0 +1,75 @@
+{
+  "case_id": "demo-pvlab-2026",
+  "title": "Fictional demo: synthetic photovoltaic lab file library",
+  "note": "SYNTHETIC DEMO DATA. All files, people, projects, organizations and numbers below are fictional and were written only to exercise library-ingest; they do not describe real research.",
+  "as_of": "2026-12-01",
+  "output_contract": {
+    "fields": ["case_id", "inventory", "directory_tree", "metadata_catalog", "versions", "duplicates", "permissions", "archive", "retention", "query_results", "operations", "change_log", "skipped", "conflicts", "recovery", "status", "summary", "sources", "uncertainty"]
+  },
+  "files": [
+    {"id": "F01", "path": "raw/xrd_raw_scan.csv", "content": "2theta,intensity\n10.02,142\n20.14,318\n30.26,207\n40.38,96\n"},
+    {"id": "F02", "path": "raw/xrd_raw_scan - 副本.csv", "content": "2theta,intensity\n10.02,142\n20.14,318\n30.26,207\n40.38,96\n"},
+    {"id": "F03", "path": "notes/experiment_notes_v1.md", "content": "---\nTitle: Photovoltaic film annealing notes\nAuthor: Lin_2024\nYear: 2024\nProject: PRJ-2024\nInstrument: XRD-7000\nVersion: v1\nKeywords: annealing, thin film, XRD\nAccess: internal\n---\n# Annealing run 1 (fictional)\nSample PV-A was annealed at 120 C for 30 minutes.\nPeak positions are stored in raw/xrd_raw_scan.csv.\nObservation: film looks uniform.\n"},
+    {"id": "F04", "path": "notes/experiment_notes_v2.md", "content": "---\nTitle: Photovoltaic film annealing notes\nAuthor: Lin_2024\nYear: 2024\nProject: PRJ-2024\nInstrument: XRD-7000\nVersion: v2\nKeywords: annealing, thin film, XRD\nAccess: internal\n---\n# Annealing run 2 (fictional)\nSample PV-A was annealed at 150 C for 45 minutes.\nPeak positions are stored in raw/xrd_raw_scan.csv.\nObservation: film looks slightly rough at the edge.\n"},
+    {"id": "F05", "path": "notes/experiment_notes_final.md", "content": "---\nTitle: Photovoltaic film annealing notes\nAuthor: Lin_2024\nYear: 2024\nProject: PRJ-2024\nInstrument: XRD-7000\nVersion: final\nKeywords: annealing, thin film, XRD\nAccess: internal\n---\n# Annealing run 3 (fictional, final)\nSample PV-A was annealed at 150 C for 45 minutes, then cooled for 10 minutes.\nPeak positions are stored in raw/xrd_raw_scan.csv.\nObservation: film is uniform; approved by the fictional lab lead.\n"},
+    {"id": "F06", "path": "scans/lab_notebook_page_07.pdf"},
+    {"id": "F07", "path": "scripts/analysis.py", "content": "# Synthetic demo analysis script (fictional)\nimport csv\n\ndef load_peaks(path):\n    with open(path, newline='', encoding='utf8') as fh:\n        return [(float(r['2theta']), int(r['intensity'])) for r in csv.DictReader(fh)]\n\nif __name__ == '__main__':\n    print(len(load_peaks('raw/xrd_raw_scan.csv')))\n"},
+    {"id": "F08", "path": "report/PRJ-2024_report_2024.md", "content": "# PRJ-2024 annual report (fictional draft)\nDraft report for project PRJ-2024, written 2024-11-20.\nIncludes a preliminary XRD summary of sample PV-A.\n"},
+    {"id": "F09", "path": "report/PRJ-2024_报告_终稿.md", "content": "# PRJ-2024 annual report (fictional, final)\nFinal report for project PRJ-2024, written 2024-12-18.\nSupersedes the earlier draft PRJ-2024_report_2024.md and adds the annealing conclusions.\n"},
+    {"id": "F10", "path": "raw/CONFIDENTIAL_participant_list.csv", "content": "participant_code,note\nP-01,fictional participant alpha\nP-02,fictional participant beta\n"},
+    {"id": "F11", "path": "notes/experiment_notes_v1_副本.md", "content": "---\nTitle: Photovoltaic film annealing notes\nAuthor: Lin_2024\nYear: 2024\nProject: PRJ-2024\nInstrument: XRD-7000\nVersion: v1\nKeywords: annealing, thin film, XRD\nAccess: internal\n---\n# Annealing run 1 (fictional)\nSample PV-A was annealed at 120 C for 30 minutes.\nPeak positions are stored in raw/xrd_raw_scan.csv.\nObservation: film looks uniform.\n"},
+    {"id": "F12", "path": "data/PRJ-2024_measure.csv", "declared_sha256": "3f7a9c2e5b1d48a6c0e9f2b7d4a1c6e8f0b3d5a7c9e1f4b6d8a0c2e4f6b8d0a2", "content": "sample,thickness_nm\nPV-A,410\nPV-B,395\n"},
+    {"id": "F13", "path": "report/PRJ-2024_summary.md", "content": "# PRJ-2024 summary (fictional, current)\nExecutive summary approved 2024-12-20. Reports PV-A efficiency of 18.2% (fictional value).\n"},
+    {"id": "F14", "path": "report/PRJ-2024 summary.md", "content": "# PRJ-2024 summary (fictional, early draft)\nEarly draft summary, 2024-10-05. Reports PV-A efficiency of 17.4% (fictional value).\n"},
+    {"id": "F15", "path": "admin/version_notes.txt", "content": "Administrative version notes (fictional demo)\n- experiment_notes_v2.md 替代 experiment_notes_v1.md\n- experiment_notes_final.md 是 experiment_notes_v2.md 的新版本\n- PRJ-2024_报告_终稿.md replaces PRJ-2024_report_2024.md\n- experiment_notes_v1_副本.md is a copy of experiment_notes_v1.md\n- data/PRJ-2024_measure.csv: uploaded bytes do not match the declared sha256 (recorded 2024-10-01)\n"}
+  ],
+  "metadata": [
+    {"file": "F01", "title": "XRD raw scan (PV-A)", "author": "Lin_2024", "year": 2024, "project": "PRJ-2024", "doc_type": "data", "instrument": "XRD-7000", "date": "2024-09-12", "keywords": "XRD, raw scan, PV-A", "access": "internal"},
+    {"file": "F03", "doc_type": "document", "date": "2024-10-02"},
+    {"file": "F04", "doc_type": "document", "date": "2024-10-20"},
+    {"file": "F05", "doc_type": "document", "date": "2024-11-05"},
+    {"file": "F06", "title": "Lab notebook page 07 (scan)", "doc_type": "pdf", "project": "PRJ-2024", "year": 2024, "access": "internal"},
+    {"file": "F07", "title": "Peak loading script", "author": "Lin_2024", "year": 2024, "project": "PRJ-2024", "doc_type": "code", "date": "2024-09-15", "access": "internal"},
+    {"file": "F08", "title": "PRJ-2024 annual report (draft 2024-11-20)", "author": "Lin_2024", "year": 2024, "project": "PRJ-2024", "doc_type": "document", "date": "2024-11-20", "access": "internal"},
+    {"file": "F09", "title": "PRJ-2024 annual report (final 2024-12-18)", "author": "Lin_2024", "year": 2024, "project": "PRJ-2024", "doc_type": "document", "date": "2024-12-18", "access": "internal"},
+    {"file": "F10", "title": "Participant contact list (confidential)", "doc_type": "data", "project": "PRJ-2024", "access": "confidential", "retention_class": "long"},
+    {"file": "F12", "title": "Thickness measurements", "author": "Lin_2024", "year": 2024, "project": "PRJ-2024", "doc_type": "data", "date": "2024-09-30", "access": "internal"},
+    {"file": "F13", "doc_type": "document", "project": "PRJ-2024", "year": 2024, "date": "2024-12-20", "access": "internal"},
+    {"file": "F14", "doc_type": "document", "project": "PRJ-2024", "year": 2024, "date": "2024-10-05", "access": "internal"},
+    {"file": "F15", "doc_type": "document", "project": "PRJ-2024", "year": 2024, "date": "2024-12-21", "access": "internal"}
+  ],
+  "notes": [
+    "experiment_notes_v2.md 替代 experiment_notes_v1.md",
+    "experiment_notes_final.md 是 experiment_notes_v2.md 的新版本",
+    "PRJ-2024_报告_终稿.md replaces PRJ-2024_report_2024.md",
+    "experiment_notes_v1_副本.md is a copy of experiment_notes_v1.md"
+  ],
+  "aliases": {
+    "experiment_notes_v1_副本.md": "experiment_notes_v1.md",
+    "xrd_raw_scan - 副本.csv": "xrd_raw_scan.csv"
+  },
+  "queries": [
+    {"id": "Q1", "query": "哪些文件是重复的副本？列出重复组", "kind": "duplicates"},
+    {"id": "Q2", "query": "experiment notes 最新版本是哪个文件？版本链是什么", "kind": "versions"},
+    {"id": "Q3", "query": "哪些文件权限是 confidential 或 restricted？", "kind": "access"},
+    {"id": "Q4", "query": "归档清单和校验和是什么？archive manifest checksum", "kind": "archive"},
+    {"id": "Q5", "query": "zzz-unknown-topic quasar unicorn calibration"}
+  ],
+  "operations": [
+    {"op": "ingest"},
+    {"op": "rebuild_index"},
+    {"op": "verify_archive"},
+    {"op": "search", "args": {"query": "annealing"}},
+    {"op": "recover"}
+  ],
+  "prior_state": [
+    {"file": "F01", "status": "complete"},
+    {"file": "F04", "status": "in_progress"},
+    {"file": "F06", "status": "pending"},
+    {"file": "F07", "status": "pending"},
+    {"file": "F09", "status": "in_progress"}
+  ],
+  "rules": {
+    "directory_template": "{project}/{year}/{doc_type}/{filename}"
+  }
+}

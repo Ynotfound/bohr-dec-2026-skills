@@ -1,0 +1,212 @@
+{
+  "case_id": "demo-enzyme-inhibition-v1",
+  "title": "合成示例：CX-17 对 CYP3A4 的体外抑制（虚构）",
+  "objective": "判断候选抑制剂 CX-17 是否在体外抑制人肝微粒体中 CYP3A4 活性，并在预算 900 USD、30 实验小时、设备排期与有限参数域约束下，比较 3 个候选方案并给出可排期、可复核的修订方案。",
+  "scenario_note": "本案例为完全虚构的合成示例：来源摘录、资源、价格、排期与候选方案均为自造，仅用于演示 Skill 流程与算术，不代表真实实验室、供应商报价或任何官方案例。",
+  "sources": [
+    {
+      "id": "S1",
+      "title": "合成实验手册摘录：CYP3A4 荧光抑制实验（虚构）",
+      "locator": "synthetic://manual/S1#L12-18",
+      "quote": "37 degC 预孵育 15 min 后加入 NADPH 再生系统启动反应；BFC 底物常用 50 uM；每条件至少 3 个复孔，溶剂对照为 0.1% DMSO。"
+    },
+    {
+      "id": "S2",
+      "title": "设备手册摘录：PlateReader-960 与 IncuShake-M（虚构）",
+      "locator": "synthetic://manuals/S2#p2",
+      "quote": "IncuShake-M 工作温度范围 25-40 degC；PlateReader-960 检测波长范围 400-700 nm，配 535 nm 滤光片；8 道移液器量程 20-200 uL。"
+    },
+    {
+      "id": "S3",
+      "title": "合成 SOP 摘录：对照设置与风险处置（虚构）",
+      "locator": "synthetic://sop/S3#sec3",
+      "quote": "阳性对照使用已知 CYP3A4 抑制剂酮康唑以排除体系失活导致的假阴性；若阳性对照无响应、背景过高或复孔 CV 超过 20%，应停止该板并重新配制反应体系。"
+    }
+  ],
+  "resource_contract": {
+    "currency": "USD",
+    "budget_cap": 900,
+    "time_cap_hours": 30,
+    "min_samples": 6,
+    "note": "组织方前瞻性资源、价格与排期契约（虚构合成数据），不是真实报价或设备预订。",
+    "resources": [
+      {"id": "eq-reader", "name": "酶标仪 PlateReader-960", "kind": "equipment", "model": "PlateReader-960", "range": [400, 700], "range_unit": "nm", "price": 12, "price_unit": "per_hour", "available_hours": 8, "booked_hours": 0, "bookings": [{"start": "09:00", "end": "11:00"}]},
+      {"id": "eq-incubator", "name": "恒温孵育器 IncuShake-M", "kind": "equipment", "model": "IncuShake-M", "range": [25, 40], "range_unit": "degC", "price": 5, "price_unit": "per_hour", "available_hours": 20, "booked_hours": 4},
+      {"id": "eq-pipette", "name": "多道移液器 P8-200", "kind": "equipment", "model": "P8-200", "range": [20, 200], "range_unit": "uL", "price": 0, "price_unit": "per_hour", "available_hours": 99, "booked_hours": 0},
+      {"id": "mat-microsome", "name": "人肝微粒体 HLM 20 mg/mL", "kind": "material", "price": 0.85, "unit": "reaction", "stock": 400, "hazard": "生物源材料，按生物安全二级处理"},
+      {"id": "mat-substrate", "name": "CYP3A4 荧光底物 BFC", "kind": "material", "price": 0.30, "unit": "reaction", "stock": 500},
+      {"id": "mat-nadph", "name": "NADPH 再生系统", "kind": "material", "price": 0.25, "unit": "reaction", "stock": 600},
+      {"id": "mat-inhibitor", "name": "CX-17 10 mM DMSO 储液", "kind": "material", "price": 0.90, "unit": "reaction", "stock": 400},
+      {"id": "mat-ketoconazole", "name": "酮康唑 10 mM 阳性对照", "kind": "material", "price": 0.60, "unit": "reaction", "stock": 400, "control_role": "positive", "control_purpose": "已知 CYP3A4 抑制剂，验证检测体系响应并排除假阴性"},
+      {"id": "mat-dmso", "name": "DMSO 溶剂对照", "kind": "material", "price": 0.10, "unit": "reaction", "stock": 600, "control_role": "negative", "control_purpose": "溶剂与背景基线，排除 DMSO 本身对荧光信号的干扰"},
+      {"id": "mat-plate", "name": "96 孔黑壁板", "kind": "material", "price": 6, "unit": "plate", "stock": 40},
+      {"id": "mat-bfc-brandX", "name": "BFC 底物（品牌X 原装）", "kind": "material", "price": 4.0, "unit": "reaction", "stock": 0, "status": "out_of_stock", "substitute": "mat-bfc-generic"},
+      {"id": "mat-bfc-generic", "name": "BFC 底物（通用替代）", "kind": "material", "price": 0.30, "unit": "reaction", "stock": 500}
+    ]
+  },
+  "parameter_domains": {
+    "temperature_c": [4, 25, 37, 42],
+    "substrate_uM": [1, 5, 10, 50, 100],
+    "reads_per_well": [1, 2, 3],
+    "detection_wavelength_nm": [405, 485, 535],
+    "incubation_time_min": [5, 10, 15, 30],
+    "sample_size": [12, 48, 96, 192, 384]
+  },
+  "candidate_plans": [
+    {
+      "plan_id": "v1-naive",
+      "version": 1,
+      "title": "通用四步流程（缺陷较多）",
+      "hypothesis": "CX-17 抑制 CYP3A4",
+      "variables": [
+        {"name": "CX-17 concentration", "role": "independent", "unit": "uM", "method": "梯度稀释加样，按荧光信号反推抑制区间", "range": [0, 0.1, 1, 10]},
+        {"name": "CYP3A4 relative activity", "role": "dependent", "unit": "%", "method": "535 nm 荧光强度相对溶剂对照归一化", "range": [0, 120]},
+        {"name": "microsomal protein", "role": "confounder", "unit": "mg/mL", "range": [0.1, 0.5]}
+      ],
+      "controls": [
+        {"name": "溶剂空白（DMSO）", "type": "negative", "purpose": "排除溶剂与背景荧光", "material": "mat-dmso"}
+      ],
+      "equipment": [
+        {"id": "eq-reader", "name": "酶标仪 PlateReader-960", "model": "PlateReader-960", "range": [400, 700], "range_unit": "nm"},
+        {"id": "eq-incubator", "name": "恒温孵育器 IncuShake-M", "model": "IncuShake-M", "range": [25, 40], "range_unit": "degC"},
+        {"id": "eq-pipette", "name": "多道移液器 P8-200", "model": "P8-200", "range": [20, 200], "range_unit": "uL"}
+      ],
+      "materials": [
+        {"name": "BFC 底物（品牌X 原装）", "resource_id": "mat-bfc-brandX", "per_sample": true, "qty_per_sample": 1, "price": 4.0, "substitute": "mat-bfc-generic"},
+        {"resource_id": "mat-microsome", "per_sample": true, "qty_per_sample": 1},
+        {"resource_id": "mat-nadph", "per_sample": true, "qty_per_sample": 1},
+        {"resource_id": "mat-inhibitor", "per_sample": true, "qty_per_sample": 1},
+        {"resource_id": "mat-dmso", "per_sample": true, "qty_per_sample": 1},
+        {"resource_id": "mat-plate", "per_sample": true, "qty_per_sample": 0.0104166667}
+      ],
+      "steps": [
+        {"id": "S1", "name": "准备化合物梯度与溶剂对照", "duration_min": 30},
+        {"id": "S2", "name": "配制反应混合液", "per_sample_min": 2, "equipment": "eq-pipette"},
+        {"id": "S3", "name": "加样并启动反应", "per_sample_min": 1, "equipment": "eq-pipette"},
+        {"id": "S4", "name": "37 degC 预孵育", "duration_min": 15, "equipment": "eq-incubator"},
+        {"id": "S5", "name": "读板 535 nm", "duration_min": 10, "per_sample_min": 0.5, "equipment": "eq-reader"}
+      ],
+      "parameters": [
+        {"name": "temperature_c", "value": 45, "unit": "degC", "equipment": "eq-incubator"},
+        {"name": "incubation_time_min", "value": 15},
+        {"name": "substrate_uM", "value": 50, "unit": "uM"},
+        {"name": "reads_per_well", "value": 2, "unit": "count"}
+      ],
+      "risks": [
+        {"failure_mode": "注意安全"}
+      ],
+      "sample_size": 480
+    },
+    {
+      "plan_id": "v2-optimized",
+      "version": 2,
+      "title": "带双对照的梯度抑制方案（参数与样本量各有一处越界）",
+      "hypothesis": "与溶剂对照相比，CX-17 浓度升高会降低 CYP3A4 相对活性，且 50 uM 底物条件下可估计 IC50 区间",
+      "variables": [
+        {"name": "CX-17 concentration", "role": "independent", "unit": "uM", "method": "DMSO 梯度稀释后加样，0/0.1/1/10 uM 四个水平", "range": [0, 0.1, 1, 10]},
+        {"name": "CYP3A4 relative activity", "role": "dependent", "unit": "%", "method": "535 nm 荧光强度相对溶剂对照归一化", "range": [0, 120]},
+        {"name": "microsomal protein", "role": "confounder", "unit": "mg/mL", "method": "BCA 法测定并固定为 0.2 mg/mL", "range": [0.1, 0.5]}
+      ],
+      "controls": [
+        {"name": "溶剂空白（DMSO）", "type": "negative", "purpose": "排除溶剂与背景荧光", "material": "mat-dmso"},
+        {"name": "阳性对照（酮康唑）", "type": "positive", "purpose": "验证体系对已知抑制剂的响应，排除假阴性", "material": "mat-ketoconazole"}
+      ],
+      "equipment": [
+        {"id": "eq-reader", "name": "酶标仪 PlateReader-960", "model": "PlateReader-960", "range": [400, 700], "range_unit": "nm"},
+        {"id": "eq-incubator", "name": "恒温孵育器 IncuShake-M", "model": "IncuShake-M", "range": [25, 40], "range_unit": "degC"},
+        {"id": "eq-pipette", "name": "多道移液器 P8-200", "model": "P8-200", "range": [20, 200], "range_unit": "uL"}
+      ],
+      "materials": [
+        {"resource_id": "mat-substrate", "per_sample": true, "qty_per_sample": 1},
+        {"resource_id": "mat-microsome", "per_sample": true, "qty_per_sample": 1},
+        {"resource_id": "mat-nadph", "per_sample": true, "qty_per_sample": 1},
+        {"resource_id": "mat-inhibitor", "per_sample": true, "qty_per_sample": 1},
+        {"resource_id": "mat-ketoconazole", "per_sample": true, "qty_per_sample": 1},
+        {"resource_id": "mat-dmso", "per_sample": true, "qty_per_sample": 1},
+        {"resource_id": "mat-plate", "per_sample": true, "qty_per_sample": 0.0104166667}
+      ],
+      "steps": [
+        {"id": "S1", "name": "准备化合物梯度与双对照", "duration_min": 30},
+        {"id": "S2", "name": "配制反应混合液", "per_sample_min": 2, "equipment": "eq-pipette"},
+        {"id": "S3", "name": "加样并启动反应", "per_sample_min": 1, "equipment": "eq-pipette"},
+        {"id": "S4", "name": "37 degC 预孵育", "duration_min": 15, "equipment": "eq-incubator"},
+        {"id": "S5", "name": "读板 535 nm", "duration_min": 10, "per_sample_min": 0.5, "equipment": "eq-reader"}
+      ],
+      "parameters": [
+        {"name": "temperature_c", "value": 37, "unit": "degC", "equipment": "eq-incubator", "basis": "S2 IncuShake-M 工作范围 25-40 degC；S1 方案 37 degC"},
+        {"name": "incubation_time_min", "value": 15, "unit": "min", "basis": "S1 预孵育 15 min"},
+        {"name": "substrate_uM", "value": 50, "unit": "uM", "basis": "S1 常用 50 uM；有限域 [1,5,10,50,100]"},
+        {"name": "reads_per_well", "value": 5, "unit": "count"},
+        {"name": "detection_wavelength_nm", "value": 535, "unit": "nm", "equipment": "eq-reader", "basis": "S2 535 nm 滤光片"}
+      ],
+      "risks": [
+        {"mode": "污染或边缘孔蒸发导致信号漂移", "criterion": "空白孔 CV 超过 10% 或边缘孔信号低于中位 50%", "action": "弃用边缘孔并重新配制该板，使用内圈孔重测", "stop_loss": "同一板连续 2 次质控失败则停止该批次"},
+        {"mode": "无信号或阳性对照无响应", "criterion": "阳性对照相对活性低于 40% 或绝对荧光低于仪器基线 3 倍", "action": "检查底物与 NADPH 配制记录，更换新分装后重测阳性对照", "stop_loss": "阳性对照连续 2 次无响应则暂停全部样本测试"},
+        {"mode": "重复性差", "criterion": "同条件复孔 CV 超过 20%", "action": "排除加样误差后增加 2 个复孔重测并记录原因", "stop_loss": "同条件连续 3 板 CV 超标则重估移液与孵育操作"},
+        {"mode": "试剂缺货或设备排期冲突", "criterion": "库存低于单批次需求或剩余机时为 0", "action": "启用契约声明的替代底物或改期至可用时段", "stop_loss": "关键设备或材料 5 个工作日内不可用则暂停并上报"}
+      ],
+      "sample_size": 120
+    },
+    {
+      "plan_id": "v3-long-protocol",
+      "version": 3,
+      "title": "长流程方案（超出时间上限）",
+      "hypothesis": "CX-17 在 10 uM 以内剂量依赖地降低 CYP3A4 相对活性，且阳性对照可检测到信号下降",
+      "variables": [
+        {"name": "CX-17 concentration", "role": "independent", "unit": "uM", "method": "梯度稀释加样，四个浓度水平", "range": [0, 0.1, 1, 10]},
+        {"name": "CYP3A4 relative activity", "role": "dependent", "unit": "%", "method": "535 nm 荧光强度相对溶剂对照归一化", "range": [0, 120]},
+        {"name": "microsomal protein", "role": "confounder", "unit": "mg/mL", "method": "BCA 法测定并固定浓度", "range": [0.1, 0.5]}
+      ],
+      "controls": [
+        {"name": "溶剂空白（DMSO）", "type": "negative", "material": "mat-dmso"},
+        {"name": "阳性对照（酮康唑）", "type": "positive", "material": "mat-ketoconazole"}
+      ],
+      "equipment": [
+        {"id": "eq-reader", "name": "酶标仪 PlateReader-960", "model": "PlateReader-960", "range": [400, 700], "range_unit": "nm"},
+        {"id": "eq-incubator", "name": "恒温孵育器 IncuShake-M", "model": "IncuShake-M", "range": [25, 40], "range_unit": "degC"},
+        {"id": "eq-pipette", "name": "多道移液器 P8-200", "model": "P8-200", "range": [20, 200], "range_unit": "uL"}
+      ],
+      "materials": [
+        {"resource_id": "mat-substrate", "per_sample": true, "qty_per_sample": 1},
+        {"resource_id": "mat-microsome", "per_sample": true, "qty_per_sample": 1},
+        {"resource_id": "mat-nadph", "per_sample": true, "qty_per_sample": 1},
+        {"resource_id": "mat-inhibitor", "per_sample": true, "qty_per_sample": 1},
+        {"resource_id": "mat-ketoconazole", "per_sample": true, "qty_per_sample": 1},
+        {"resource_id": "mat-dmso", "per_sample": true, "qty_per_sample": 1},
+        {"resource_id": "mat-plate", "per_sample": true, "qty_per_sample": 0.0104166667}
+      ],
+      "steps": [
+        {"id": "S1", "name": "准备化合物梯度与对照", "duration_min": 30},
+        {"id": "S2", "name": "逐孔手工配制反应液", "per_sample_min": 8, "equipment": "eq-pipette"},
+        {"id": "S3", "name": "加样并启动反应", "per_sample_min": 1, "equipment": "eq-pipette"},
+        {"id": "S4", "name": "37 degC 预孵育", "duration_min": 15, "equipment": "eq-incubator"},
+        {"id": "S5", "name": "读板 535 nm", "duration_min": 10, "per_sample_min": 0.5, "equipment": "eq-reader"}
+      ],
+      "parameters": [
+        {"name": "temperature_c", "value": 37, "unit": "degC", "equipment": "eq-incubator", "basis": "S2 工作范围 25-40 degC"},
+        {"name": "incubation_time_min", "value": 15, "unit": "min", "basis": "S1 预孵育 15 min"},
+        {"name": "substrate_uM", "value": 75, "unit": "uM", "basis": "初始设定 75 uM"},
+        {"name": "reads_per_well", "value": 2, "unit": "count", "basis": "S1 复孔设置"},
+        {"name": "detection_wavelength_nm", "value": 535, "unit": "nm", "equipment": "eq-reader", "basis": "S2 535 nm 滤光片"}
+      ],
+      "risks": [
+        {"mode": "污染或交叉残留", "criterion": "空白孔荧光异常升高超过 2 倍基线", "action": "更换枪头与孔板并重测该组", "stop_loss": "连续 2 板污染则停止并消毒设备"},
+        {"mode": "阳性对照无响应", "criterion": "阳性对照相对活性高于 60%", "action": "检查底物活性并更换新分装重测", "stop_loss": "连续 2 次失败则暂停全部样本"},
+        {"mode": "重复性差或超时", "criterion": "复孔 CV 超过 20% 或单板处理超过 4 h", "action": "拆分批次并增加复孔重测", "stop_loss": "工期超出 30 h 上限则缩减样本量重新排期"}
+      ],
+      "sample_size": 400
+    }
+  ],
+  "output_contract": {
+    "case_id": "string, copy input case id",
+    "selected_plan_id": "string, id of the candidate selected before revision",
+    "revised_plan": "object with hypothesis, variables, controls, equipment, materials, steps, parameters, risks, sample_size",
+    "candidate_audits": "array of per-plan validation results with score and defects",
+    "changes": "array of revisions with code, before, after, reason and evidence",
+    "validation": "object with feasibility arithmetic, remaining defects and checks",
+    "confirmations": "array of safety, ethics, equipment availability and expert confirmation items",
+    "uncertainty": "array of uncertainty notes",
+    "status": "complete | partial | needs_input | failed",
+    "notes": "free-text summary for reviewers"
+  }
+}

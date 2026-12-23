@@ -1,0 +1,396 @@
+"""Directory tree rendering, deterministic search/QA, operation and recovery handling."""
+import json
+import re
+from common import canonical_json, nfkc, norm_key, sha256_bytes, tokenize, write_text
+
+STOPWORDS = {'the', 'and', 'of', 'is', 'are', 'what', 'which', 'who', 'how', 'find', 'please', 'list', 'files', 'file', 'show', 'for', 'in', 'to', 'with', 'documents', 'document', 'any', 'there', 'about', 'does', 'do', 'where', 'can', 'we', 'you', 'on', 'by', 'or', 'be', 'from', 'this', 'that'}
+STOP_CJK = {'哪些', '哪个', '什么', '文件', '是否', '关于', '一下', '请找', '请问', '材料', '里有', '里面', '的是', '有多', '多少', '如何', '怎么', '以及', '或者', '还是', '分别', '列出', '查找', '找到', '我们', '需要', '所有', '全部', '是谁', '在哪', '哪个'}
+
+def build_tree(plan, files, retention_rows, docs):
+    doc_of = {}
+    for d in docs:
+        for fid in d['members']:
+            doc_of[fid] = d['doc_id']
+    ret_of = {r['doc_id']: r for r in retention_rows}
+    paths = []
+    for f in files:
+        inf = plan['files'].get(f['file_id']) or {}
+        if inf.get('stored'):
+            paths.append((inf['target_path'], f))
+    paths.sort(key=lambda x: x[0])
+    dirs = set()
+    for p, _f in paths:
+        parts = p.split('/')
+        for i in range(1, len(parts)):
+            dirs.add('/'.join(parts[:i]))
+    file_rows = []
+    for p, f in paths:
+        fid = f['file_id']
+        d_id = doc_of.get(fid)
+        rr = ret_of.get(d_id, {})
+        vals = f.get('values') or {}
+        file_rows.append({'path': p, 'file_id': fid, 'doc_id': d_id, 'sha256': f.get('sha256'), 'size_bytes': f.get('size_bytes'),
+                          'doc_type': vals.get('doc_type'), 'access_scope': vals.get('access'), 'retention_until': rr.get('retain_until')})
+    tree = {}
+    for p, _f in paths:
+        node = tree
+        parts = p.split('/')
+        for seg in parts[:-1]:
+            node = node.setdefault(seg + '/', {})
+        node[parts[-1]] = None
+    lines = []
+    def render(node, prefix):
+        keys = sorted(node.keys())
+        for i, k in enumerate(keys):
+            last = i == len(keys) - 1
+            lines.append(prefix + ('`-- ' if last else '|-- ') + k)
+            if node[k] is not None:
+                render(node[k], prefix + ('    ' if last else '|   '))
+    render(tree, '')
+    return {'template': plan['template'], 'directories': sorted(dirs), 'files': file_rows, 'tree_lines': lines}
+
+def doc_fields(doc, by_id):
+    fields = []
+    def add(name, text, weight):
+        if text not in (None, ''):
+            fields.append((name, nfkc(str(text)).lower(), weight))
+    add('title', doc.get('title'), 3.0)
+    add('doc_id', doc['doc_id'], 2.0)
+    lists = {'project': [], 'year': [], 'doc_type': [], 'instrument': [], 'authors': [], 'description': [], 'keywords': [], 'filename': [], 'path': []}
+    for fid in doc.get('members', []):
+        f = by_id.get(fid) or {}
+        vals = f.get('values') or {}
+        add('file_id', fid, 2.0)
+        p = (f.get('path') or '').replace('\\', '/')
+        if p:
+            lists['path'].append(p)
+            lists['filename'].append(p.split('/')[-1])
+        for k in ('project', 'year', 'doc_type', 'instrument', 'authors', 'description', 'keywords'):
+            v = vals.get(k)
+            if isinstance(v, list):
+                lists[k].extend(str(x) for x in v)
+            elif v not in (None, ''):
+                lists[k].append(str(v))
+        for k, v in vals.items():
+            if k in lists or k == 'title':
+                continue
+            add('meta.' + k, v if not isinstance(v, list) else ' '.join(map(str, v)), 1.5)
+    weights = {'project': 2.5, 'year': 1.5, 'doc_type': 1.2, 'instrument': 2.5, 'authors': 1.8, 'description': 1.2, 'keywords': 2.5, 'filename': 2.0, 'path': 1.5}
+    for k, lst in lists.items():
+        if lst:
+            add(k, ' '.join(sorted(set(lst))), weights[k])
+    return fields
+
+def search_docs(query_text, docs, by_id, limit=5):
+    toks = [t for t in tokenize(query_text) if t not in STOPWORDS and t not in STOP_CJK]
+    lowq = nfkc(query_text or '').lower()
+    direct = set()
+    for d in docs:
+        if d['doc_id'].lower() in lowq:
+            direct.add(d['doc_id'])
+        for fid in d['members']:
+            f = by_id.get(fid) or {}
+            base = (f.get('path') or '').replace('\\', '/').split('/')[-1].lower()
+            if re.search(r'(?<![a-z0-9])' + re.escape(fid.lower()) + r'(?![a-z0-9])', lowq) or (len(base) >= 5 and base in lowq):
+                direct.add(d['doc_id'])
+    results = []
+    for d in docs:
+        fields = doc_fields(d, by_id)
+        score = 0.0
+        matched, ev = [], []
+        for t in toks:
+            best_w, best_field = 0.0, None
+            for fname, text, w in fields:
+                if t in text and w > best_w:
+                    best_w, best_field = w, fname
+            if best_w > 0:
+                score += best_w
+                matched.append(t)
+                ev.append({'token': t, 'field': best_field, 'weight': best_w})
+        if d['doc_id'] in direct:
+            score += 50.0
+            matched.append('<direct_ref>')
+        if score > 0:
+            results.append({'doc_id': d['doc_id'], 'title': d.get('title'), 'score': round(score, 2), 'matched_tokens': matched, 'evidence': ev[:8]})
+    results.sort(key=lambda r: (-r['score'], r['doc_id']))
+    return results[:limit], toks
+
+def build_index(docs, by_id, out_dir):
+    terms = {}
+    for d in docs:
+        for fname, text, _w in doc_fields(d, by_id):
+            for t in tokenize(text):
+                terms.setdefault(t, set()).add(d['doc_id'])
+    obj = {'schema': 'library-ingest.index.v1', 'doc_count': len(docs), 'term_count': len(terms),
+           'terms': {t: sorted(v) for t, v in sorted(terms.items())}}
+    text = json.dumps(obj, ensure_ascii=False, indent=2) + '\n'
+    write_text(out_dir + '/index.json', text)
+    return {'file': 'index.json', 'doc_count': len(docs), 'term_count': len(terms), 'sha256': sha256_bytes(text.encode('utf8'))}
+
+def _infer_kind(q):
+    k = (q.get('kind') or '').lower().strip()
+    if k:
+        for kk, grp in (('version', 'versions'), ('diff', 'versions'), ('dup', 'duplicates'), ('alias', 'duplicates'), ('access', 'access'), ('permission', 'access'), ('archive', 'archive'), ('checksum', 'archive'), ('retention', 'retention'), ('search', 'search')):
+            if kk in k:
+                return grp
+        return 'search'
+    t = q['text']
+    if re.search(r'版本|version|supersed|替代|取代|最新|latest|修订|revision|变更历史', t, re.I):
+        return 'versions'
+    if re.search(r'重复|副本|duplicate|alias|相同内容|identical|内容一致', t, re.I):
+        return 'duplicates'
+    if re.search(r'机密|受限|权限|访问|保密|confidential|restricted|access|permission|公开', t, re.I):
+        return 'access'
+    if re.search(r'归档|archive|checksum|校验|完整性|manifest', t, re.I):
+        return 'archive'
+    if re.search(r'保留|retention|过期|expire|期限|retain', t, re.I):
+        return 'retention'
+    return 'search'
+
+def _basename(path, fid):
+    if path:
+        return path.replace('\\', '/').split('/')[-1]
+    return fid
+
+def answer_queries(model, ctx, out_dir, issues):
+    by_id = ctx['by_id']
+    docs = ctx['docs']
+    ret = ctx['retention']
+    archive = ctx['archive']
+    dups = ctx['duplicates']
+    ret_of = {r['doc_id']: r for r in ret}
+    results = []
+    for i, q in enumerate(model.get('queries', []), 1):
+        qid = q.get('id') or ('Q%02d' % i)
+        text = q['text']
+        kind = _infer_kind(q)
+        hits, toks = search_docs(text, docs, by_id)
+        hit_ids = [h['doc_id'] for h in hits]
+        res = {'query_id': qid, 'query': text, 'kind': kind, 'status': 'answered', 'answer': '', 'matches': hits}
+        if kind == 'duplicates':
+            if hit_ids:
+                filtered = [g for g in dups if g['doc_id'] in hit_ids]
+                if filtered:
+                    groups, scope = filtered, '相关文档范围内'
+                else:
+                    groups, scope = dups, '相关文档未发现重复，全库范围内'
+            else:
+                groups, scope = dups, '全库范围内'
+            detail = [{'group_id': g['group_id'], 'doc_id': g['doc_id'], 'sha256': g['sha256'], 'size_bytes': g['size_bytes'],
+                       'primary_file': g['primary_file'], 'alias_files': g['alias_files'], 'alias_names': g['alias_names'], 'reason': g['reason']} for g in groups]
+            res['details'] = {'groups': detail, 'total_groups': len(detail), 'scope': scope}
+            if detail:
+                lines = ['%s按内容 SHA-256 判定发现 %d 组重复文件（共 %d 个别名副本）：' % (scope, len(detail), sum(len(g['alias_files']) for g in detail))]
+                for g in detail:
+                    lines.append('- %s 与 %s 内容相同（文档 %s）' % (g['primary_file'], ', '.join(g['alias_names']), g['doc_id']))
+                res['answer'] = ' '.join(lines)
+            else:
+                res['answer'] = '%s未发现内容哈希相同的重复文件（按 SHA-256 检查，不以文件名判断）。' % scope
+        elif kind == 'versions':
+            multi = [d for d in docs if d['version_count'] > 1]
+            target = [d for d in multi if d['doc_id'] in hit_ids] if hit_ids else multi
+            if not target and hit_ids:
+                target = [d for d in docs if d['doc_id'] in hit_ids]
+            latest_only = bool(re.search(r'最新|latest|当前版本|current version', text, re.I))
+            detail = []
+            for d in target:
+                chain = []
+                for c in d['chain']:
+                    f = by_id.get(c['primary_file']) or {}
+                    diff = c.get('diff_from_previous') or {}
+                    chain.append({'version_index': c['version_index'], 'version_label': c['version_label'],
+                                  'primary_file': c['primary_file'], 'name': _basename(f.get('path'), c['primary_file']),
+                                  'file_ids': c['file_ids'], 'alias_files': c['alias_files'], 'sha256': c['sha256'],
+                                  'is_latest': c['is_latest'], 'supersedes': c['supersedes'], 'superseded_by': c['superseded_by'],
+                                  'diff': {k: diff.get(k) for k in ('available', 'lines_added', 'lines_removed', 'size_delta', 'similarity', 'changed', 'content_mode')} if diff else None,
+                                  'evidence': c.get('evidence', [])})
+                detail.append({'doc_id': d['doc_id'], 'title': d['title'], 'version_count': d['version_count'],
+                               'alias_count': d['alias_count'], 'chain': chain, 'link_evidence': d.get('link_evidence', [])})
+            res['details'] = {'documents': detail, 'latest_only': latest_only}
+            lines = []
+            for dd in detail:
+                ch = dd['chain']
+                if latest_only:
+                    if ch:
+                        last = ch[-1]
+                        rep = ''
+                        if last.get('supersedes'):
+                            prev = [c for c in ch if c['primary_file'] == last['supersedes']]
+                            rep = '，替代 %s' % (prev[0]['name'] if prev else last['supersedes'])
+                        lines.append('%s（%s）最新版本为 %s（%s）%s' % (dd['doc_id'], dd['title'], last['name'], last['version_label'], rep))
+                else:
+                    seq = ' -> '.join('%s[%s]' % (c['name'], c['version_label']) for c in ch)
+                    lines.append('%s（%s）共 %d 个版本: %s' % (dd['doc_id'], dd['title'], len(ch), seq))
+            if not detail:
+                res['status'] = 'not_found'
+                res['answer'] = '未找到与查询相关的版本链记录。'
+            else:
+                res['answer'] = '；'.join(lines)
+        elif kind == 'access':
+            want_public = bool(re.search(r'公开|public', text, re.I))
+            want_restricted = bool(re.search(r'机密|受限|保密|confidential|restricted|private|敏感', text, re.I))
+            rows = []
+            for d in docs:
+                r = ret_of.get(d['doc_id'])
+                if not r:
+                    continue
+                scope = r.get('access_scope') or 'internal'
+                if want_restricted and not want_public and scope not in ('restricted', 'confidential'):
+                    continue
+                if want_public and not want_restricted and scope != 'public':
+                    continue
+                rows.append({'doc_id': d['doc_id'], 'title': d['title'], 'access_scope': scope, 'access_basis': r.get('access_basis'), 'files': d['members'], 'retain_until': r.get('retain_until')})
+            flt = 'restricted' if want_restricted and not want_public else ('public' if want_public and not want_restricted else 'all')
+            res['details'] = {'filter': flt, 'rows': rows}
+            if rows:
+                res['answer'] = '权限范围内共有 %d 个文档: %s' % (len(rows), '；'.join('%s（%s）权限为 %s' % (r['title'], r['doc_id'], r['access_scope']) for r in rows))
+            else:
+                res['answer'] = '未找到符合权限筛选条件的文档。'
+                res['status'] = 'not_found' if flt != 'all' else 'answered'
+        elif kind == 'archive':
+            res['details'] = {k: archive.get(k) for k in ('manifest_file', 'checksums_file', 'archive_file', 'entries_count', 'total_bytes', 'manifest_sha256', 'checksums_sha256', 'tar_sha256', 'tar_size_bytes')}
+            res['answer'] = '归档清单含 %d 个文件、共 %d 字节；manifest_sha256=%s；checksums_sha256=%s；%s' % (
+                archive.get('entries_count', 0), archive.get('total_bytes', 0), archive.get('manifest_sha256'), archive.get('checksums_sha256'),
+                ('archive.tar sha256=%s' % archive.get('tar_sha256')) if archive.get('tar_sha256') else ('tar 未生成: ' + '; '.join(archive.get('notes', []))))
+        elif kind == 'retention':
+            want_expired = bool(re.search(r'过期|expire|到期|超期', text, re.I))
+            rows = [r for r in ret if (r.get('expired') is True)] if want_expired else ret
+            res['details'] = {'filter': 'expired' if want_expired else 'all', 'rows': rows}
+            if rows:
+                res['answer'] = '；'.join('%s（%s）保留至 %s，状态 %s，权限 %s' % (r['title'], r['doc_id'], r.get('retain_until'), r.get('status'), r.get('access_scope')) for r in rows)
+            else:
+                res['answer'] = '没有符合条件（%s）的保留记录。' % ('已过期' if want_expired else '全部')
+                res['status'] = 'answered'
+        else:
+            if hits:
+                res['answer'] = '匹配到 %d 个文档，最相关: %s（%s，得分 %s，命中字段: %s）。' % (
+                    len(hits), hits[0]['title'], hits[0]['doc_id'], hits[0]['score'], ', '.join(sorted({e['field'] for e in hits[0]['evidence']})) or 'direct_ref')
+                res['details'] = {'searched_docs': len(docs), 'tokens': toks}
+            else:
+                res['status'] = 'not_found'
+                res['answer'] = '未找到与查询匹配的文档（检索了 %d 个文档、关键词 %s）；保持空结果，不补造内容。' % (len(docs), toks)
+                res['details'] = {'searched_docs': len(docs), 'tokens': toks}
+        results.append(res)
+    return results
+
+def _resolve_state_refs(ref, files):
+    if ref is None:
+        return []
+    t = str(ref).strip().lower().replace('\\', '/')
+    out = set()
+    for f in files:
+        fid = f['file_id'].lower()
+        p = (f.get('path') or '').replace('\\', '/').lower()
+        base = p.split('/')[-1] if p else ''
+        stem = base.rsplit('.', 1)[0] if '.' in base else base
+        if t == fid or (f.get('id_hint') and t == str(f['id_hint']).lower()) or (p and (t == p or t == base or t == stem)):
+            out.add(f['file_id'])
+    if not out:
+        nk = norm_key(ref)
+        if nk:
+            for f in files:
+                if nk in (norm_key(f['file_id']), norm_key(f.get('path') or ''), norm_key((f.get('path') or '').replace('\\', '/').split('/')[-1])):
+                    out.add(f['file_id'])
+    return sorted(out)
+
+def process_state(model, by_id, issues):
+    actions, seen = [], set()
+    for ent in model.get('state', []):
+        ref = ent.get('ref')
+        sha = ent.get('sha256')
+        st = (ent.get('status') or 'unknown')
+        fids = _resolve_state_refs(ref, model['files'])
+        key = (tuple(fids), st, sha)
+        if key in seen:
+            continue
+        seen.add(key)
+        if not fids:
+            actions.append({'ref': ref, 'file_id': None, 'previous_state': st, 'action': 'unresolved_state_entry', 'current_state': 'unmatched', 'detail': 'prior state reference did not match any input file'})
+            if ref:
+                issues.append({'code': 'state_entry_unresolved', 'scope': str(ref), 'detail': 'prior state entry did not match any input file', 'severity': 'warn'})
+            continue
+        for fid in fids:
+            f = by_id[fid]
+            status = f.get('status')
+            cur_sha = f.get('sha256')
+            base = {'ref': ref, 'file_id': fid, 'previous_state': st}
+            if st in ('complete', 'completed', 'done', 'ingested', 'archived', 'ok', 'verified', 'success'):
+                if status == 'verified' and (not sha or sha == cur_sha):
+                    actions.append(dict(base, action='confirmed_existing', current_state='verified', detail='prior state indicates completion and content hash is consistent'))
+                elif status == 'verified' and sha and sha != cur_sha:
+                    actions.append(dict(base, action='content_changed', current_state='conflict', detail='prior sha256 differs from current content; current content kept, no overwrite'))
+                    issues.append({'code': 'content_changed_vs_state', 'scope': fid, 'detail': 'prior state hash differs from current content; flagged for review', 'severity': 'warn'})
+                else:
+                    actions.append(dict(base, action='prior_complete_but_source_' + str(status), current_state=status, detail='prior state claims completion but current source cannot be verified: ' + str(f.get('status_reason') or status)))
+                    issues.append({'code': 'state_inconsistent_with_source', 'scope': fid, 'detail': 'prior state says complete but current status is ' + str(status), 'severity': 'warn'})
+            elif st in ('pending', 'in_progress', 'partial', 'interrupted', 'uploading', 'failed', 'error', 'incomplete', 'queued', 'resumable'):
+                if status == 'verified':
+                    actions.append(dict(base, action='recovered_incomplete', current_state='verified', detail='incomplete prior transfer now verified by content hash; ingested'))
+                else:
+                    actions.append(dict(base, action='still_incomplete', current_state=status, detail='source still unavailable (' + str(f.get('status_reason') or status) + '); not marked complete'))
+                    issues.append({'code': 'recovery_still_incomplete', 'scope': fid, 'detail': 'prior incomplete entry remains unresolved: ' + str(f.get('status_reason') or status), 'severity': 'warn'})
+            else:
+                actions.append(dict(base, action='state_acknowledged', current_state=status, detail='unrecognized prior status %r; current content hash is authoritative' % st))
+    return actions
+
+def verify_archive_integrity(archive):
+    entries = archive.get('entries', [])
+    paths = [e.get('archive_path') for e in entries]
+    checks = [
+        {'check': 'archive_paths_unique', 'ok': len(paths) == len(set(paths))},
+        {'check': 'archive_paths_sorted', 'ok': paths == sorted(paths)},
+        {'check': 'archive_sha256_format', 'ok': all(isinstance(e.get('sha256'), str) and len(e['sha256']) == 64 for e in entries)},
+    ]
+    text = ''.join('%s  %s\n' % (e.get('sha256'), e.get('archive_path')) for e in entries)
+    checks.append({'check': 'checksums_sha256_match', 'ok': sha256_bytes(text.encode('utf8')) == archive.get('checksums_sha256')})
+    checks.append({'check': 'manifest_sha256_present', 'ok': isinstance(archive.get('manifest_sha256'), str) and len(archive.get('manifest_sha256')) == 64})
+    return {'ok': all(c['ok'] for c in checks), 'checks': checks}
+
+def run_operations(model, ctx, state_actions, issues):
+    files = ctx['files']
+    docs = ctx['docs']
+    archive = ctx['archive']
+    queries = ctx.get('query_results', [])
+    search_index = ctx.get('search_index')
+    executed = []
+    for i, op in enumerate(model.get('operations', []), 1):
+        raw = op.get('op') or ''
+        name = re.sub(r'[^a-z0-9]+', '_', raw.lower()).strip('_')
+        rec = {'index': i, 'op': raw, 'args': op.get('args') or {}, 'status': 'ok', 'detail': ''}
+        if name in ('ingest', 'import', 'upload', 'organize', 'process', 'ingest_files'):
+            verified = sum(1 for f in files if f.get('status') == 'verified')
+            stored = sum(1 for f in files if (ctx['plan']['files'].get(f['file_id']) or {}).get('stored'))
+            aliases = sum(d['alias_count'] for d in docs)
+            others = len(files) - verified
+            rec['detail'] = 'ingested %d verified files (%d stored, %d aliases); %d missing/conflict files recorded' % (verified, stored, aliases, others)
+        elif name in ('index', 'rebuild_index', 'build_index', 'reindex', 'search_index'):
+            if search_index:
+                rec['detail'] = 'built search index %s with %d terms over %d documents (sha256=%s)' % (search_index['file'], search_index['term_count'], search_index['doc_count'], search_index['sha256'])
+            else:
+                rec['status'] = 'skipped'
+                rec['detail'] = 'no index built'
+        elif name in ('dedupe', 'dedup', 'duplicates', 'find_duplicates'):
+            rec['detail'] = 'found %d duplicate groups by sha256' % len(ctx['duplicates'])
+        elif name in ('version', 'versions', 'link_versions', 'version_chain'):
+            multi = [d for d in docs if d['version_count'] > 1]
+            links = sum(d['version_count'] - 1 for d in docs)
+            rec['detail'] = 'reconstructed %d documents with %d version links' % (len(multi), links)
+        elif name in ('archive', 'verify_archive', 'verify', 'checksum', 'validate_archive', 'integrity'):
+            v = verify_archive_integrity(archive)
+            rec['status'] = 'ok' if v['ok'] else 'failed'
+            rec['detail'] = 'archive integrity self-check: %d/%d checks passed (entries=%d, manifest_sha256=%s)' % (sum(1 for c in v['checks'] if c['ok']), len(v['checks']), archive.get('entries_count', 0), archive.get('manifest_sha256'))
+            rec['checks'] = v['checks']
+        elif name in ('search', 'query', 'answer_queries', 'search_terms'):
+            answered = sum(1 for q in queries if q.get('status') == 'answered')
+            rec['detail'] = 'answered %d/%d queries (%d not_found)' % (answered, len(queries), len(queries) - answered)
+        elif name in ('recover', 'resume', 'recovery', 'resume_incomplete'):
+            cnt = {}
+            for a in state_actions:
+                cnt[a['action']] = cnt.get(a['action'], 0) + 1
+            rec['detail'] = 'recovery pass over prior state: %d recovered, %d confirmed_existing, %d still_incomplete, %d other' % (cnt.get('recovered_incomplete', 0), cnt.get('confirmed_existing', 0), cnt.get('still_incomplete', 0), len(state_actions) - cnt.get('recovered_incomplete', 0) - cnt.get('confirmed_existing', 0) - cnt.get('still_incomplete', 0))
+        else:
+            rec['status'] = 'unsupported'
+            rec['detail'] = 'operation %r is not implemented; left unmodified and reported' % raw
+            issues.append({'code': 'operation_unsupported', 'scope': raw, 'detail': 'operation not implemented by library-ingest; reported as unsupported', 'severity': 'info'})
+        executed.append(rec)
+    return executed

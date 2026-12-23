@@ -1,0 +1,4 @@
+interface:
+  display_name: Library Ingest
+  short_description: Deterministic research file ingestion, versioning and archiving with provenance, checksums and recovery records.
+  default_prompt: Read /input/case.json and task.md, run the library-ingest pipeline to organize files, link versions by evidence, build the archive manifest, and write /app/output/result.json with the full output contract.

@@ -1,0 +1,575 @@
+'''vizkit data layer: load tables (csv/tsv/json/sqlite), infer column kinds, profile data, compute deterministic summary statistics. Standard library only, UTF-8, offline.'''
+import csv
+import json
+import math
+import os
+import pathlib
+import re
+import sqlite3
+from collections import OrderedDict
+
+MISSING_TOKENS = {'', 'na', 'n/a', 'nan', 'null', 'none', 'nil', 'missing', '-', '--', '?', '.', 'inf', '-inf', '#n/a', 'nd'}
+_DATA_PATTERNS = (
+    re.compile(r'^\d{4}-\d{1,2}-\d{1,2}([ tT]\d{1,2}:\d{2}(:\d{2})?(\.\d+)?\s*(Z|[+-]\d{2}:?\d{2})?)?$'),
+    re.compile(r'^\d{4}/\d{1,2}/\d{1,2}([ tT]\d{1,2}:\d{2}(:\d{2})?)?$'),
+    re.compile(r'^\d{4}-\d{1,2}$'),
+    re.compile(r'^\d{4}$'),
+)
+_NUM_RE = re.compile(r'^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$')
+DATA_EXTS = ('.csv', '.tsv', '.txt', '.json', '.db', '.sqlite', '.sqlite3')
+
+
+class SourceError(Exception):
+    pass
+
+
+class NeedTable(SourceError):
+    def __init__(self, tables):
+        self.tables = tables
+        SourceError.__init__(self, 'sqlite source defines several tables; choose one with table/query')
+
+
+def is_missing(raw):
+    if raw is None:
+        return True
+    return str(raw).strip().lower() in MISSING_TOKENS
+
+
+def parse_number(raw):
+    '''Return float or None. Handles unicode minus, thousands separators, percent sign, trailing bracket units, inequality prefixes.'''
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        v = float(raw)
+        return v if math.isfinite(v) else None
+    s = str(raw).strip()
+    if s.lower() in MISSING_TOKENS:
+        return None
+    s = s.replace(chr(0x2212), '-').replace(chr(0x2013), '-').replace(chr(0xa0), ' ').strip()
+    if s.endswith('%'):
+        s = s[:-1].strip()
+    if s[:1] in ('<', '>', chr(0x2264), chr(0x2265), '~'):
+        return None
+    s = re.sub(r'\s*[\(\[][^\)\]]*[\)\]]\s*$', '', s)
+    s = s.replace(',', '').replace(' ', '')
+    if not _NUM_RE.match(s):
+        return None
+    try:
+        v = float(s)
+    except ValueError:
+        return None
+    return v if math.isfinite(v) else None
+
+
+def is_date(raw):
+    s = str(raw).strip()
+    return any(p.match(s) for p in _DATA_PATTERNS)
+
+
+def norm_date(raw):
+    s = str(raw).strip().replace('T', ' ').replace('t', ' ')
+    m = re.match(r'^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(.*)$', s)
+    if m:
+        rest = m.group(4).strip()
+        return '%s-%02d-%02d' % (m.group(1), int(m.group(2)), int(m.group(3))) + (' ' + rest if rest else '')
+    m = re.match(r'^(\d{4})[-/](\d{1,2})$', s)
+    if m:
+        return '%s-%02d' % (m.group(1), int(m.group(2)))
+    return s
+
+
+def _clean_header(h, i):
+    h = str(h if h is not None else '').strip().lstrip('\ufeff').replace(chr(13), ' ').replace(chr(10), ' ')
+    return h or ('col%d' % (i + 1))
+
+
+def _dedupe(header):
+    seen = {}
+    out = []
+    for h in header:
+        if h in seen:
+            seen[h] += 1
+            out.append('%s_%d' % (h, seen[h]))
+        else:
+            seen[h] = 0
+            out.append(h)
+    return out
+
+
+def load_delimited(path, delimiter=None):
+    with open(path, 'r', encoding='utf-8-sig', newline='') as f:
+        sample = f.read(8400)
+        f.seek(0)
+        ext = os.path.splitext(path)[1].lower()
+        if delimiter:
+            delim = delimiter
+        elif ext == '.tsv':
+            delim = '\t'
+        else:
+            try:
+                delim = csv.Sniffer().sniff(sample, delimiters=',;\t|').delimiter
+            except csv.Error:
+                delim = ','
+        table = [r for r in csv.reader(f, delimiter=delim)]
+    table = [r for r in table if any(str(c).strip() for c in r)]
+    if not table:
+        raise SourceError('empty table: ' + os.path.basename(path))
+    header = _dedupe([_clean_header(h, i) for i, h in enumerate(table[0])])
+    rows = []
+    ragged = 0
+    for r in table[1:]:
+        if len(r) != len(header):
+            ragged += 1
+        rows.append(OrderedDict((h, (str(r[i]).strip() if i < len(r) else '')) for i, h in enumerate(header)))
+    note = {'format': 'delimited', 'delimiter': delim, 'data_rows': len(rows), 'ragged_rows': ragged}
+    return header, rows, note
+
+
+def _records_from_list(lst):
+    cols = []
+    for it in lst:
+        for k in it:
+            if k not in cols:
+                cols.append(k)
+    return cols, [OrderedDict((c, it.get(c, '')) for c in cols) for it in lst]
+
+
+def load_json_table(path):
+    with open(path, 'r', encoding='utf-8-sig') as f:
+        obj = json.load(f)
+    header = None
+    rows = None
+    if isinstance(obj, list) and obj and all(isinstance(it, dict) for it in obj):
+        header, rows = _records_from_list(obj)
+    elif isinstance(obj, dict):
+        for key in ('rows', 'records', 'data', 'items'):
+            val = obj.get(key)
+            if isinstance(val, list) and val and all(isinstance(it, dict) for it in val):
+                header, rows = _records_from_list(val)
+                break
+        if rows is None and isinstance(obj.get('columns'), list) and isinstance(obj.get('rows'), list):
+            header = [str(c) for c in obj['columns']]
+            rows = [OrderedDict((header[i], r[i] if i < len(r) else '') for i in range(len(header))) for r in obj['rows']]
+        if rows is None:
+            cols = [k for k, v in obj.items() if isinstance(v, list) and v and not any(isinstance(x, (dict, list)) for x in v)]
+            if cols:
+                header = cols
+                n = max(len(obj[c]) for c in cols)
+                rows = [OrderedDict((c, (obj[c][i] if i < len(obj[c]) else '')) for c in cols) for i in range(n)]
+    if rows is None:
+        raise SourceError('unsupported JSON table layout (expected list of objects, {columns, rows} or column arrays)')
+    return header, rows, {'format': 'json', 'data_rows': len(rows)}
+
+
+def is_sqlite(path):
+    try:
+        with open(path, 'rb') as f:
+            return f.read(16) == b'SQLite format 3\x00'
+    except OSError:
+        return False
+
+
+def sqlite_tables(path):
+    uri = pathlib.Path(os.path.abspath(path)).as_uri() + '?mode=ro'
+    con = sqlite3.connect(uri, uri=True)
+    try:
+        out = []
+        names = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+        for n in names:
+            q = n.replace('"', '""')
+            cols = [r[1] for r in con.execute('PRAGMA table_info("%s")' % q)]
+            cnt = con.execute('SELECT COUNT(*) FROM "%s"' % q).fetchone()[0]
+            out.append({'table': n, 'columns': cols, 'n_rows': cnt})
+        return out
+    finally:
+        con.close()
+
+
+def load_sqlite(path, table=None, query=None):
+    con = sqlite3.connect(path)
+    try:
+        if query:
+            cur = con.execute(query)
+            sql = query
+        elif table:
+            q = table.replace('"', '""')
+            cur = con.execute('SELECT * FROM "%s"' % q)
+            sql = 'SELECT * FROM "%s"' % table
+        else:
+            tabs = sqlite_tables(path)
+            if len(tabs) == 1:
+                return load_sqlite(path, table=tabs[0]['table'])
+            raise NeedTable(tabs)
+        header = _dedupe([str(d[0]) for d in cur.description])
+        rows = [OrderedDict((header[i], ('' if r[i] is None else r[i])) for i in range(len(header))) for r in cur.fetchall()]
+        return header, rows, {'format': 'sqlite', 'sql': sql, 'data_rows': len(rows)}
+    finally:
+        con.close()
+
+
+def load_source(spec, base_dir='.'):
+    '''spec: path string or {path|file, table, query, delimiter}. Returns (header, rows, note).'''
+    if isinstance(spec, str):
+        spec = {'path': spec}
+    raw = spec.get('path') or spec.get('file')
+    if not raw:
+        raise SourceError('source spec has no path')
+    path = raw if os.path.isabs(str(raw)) else os.path.join(base_dir, str(raw))
+    if not os.path.isfile(path):
+        raise SourceError('source file not found: ' + str(raw))
+    ext = os.path.splitext(path)[1].lower()
+    if is_sqlite(path):
+        return load_sqlite(path, table=spec.get('table'), query=spec.get('query'))
+    if ext in ('.csv', '.tsv', '.txt'):
+        header, rows, note = load_delimited(path, delimiter=spec.get('delimiter'))
+    elif ext == '.json':
+        header, rows, note = load_json_table(path)
+    else:
+        raise SourceError('unsupported source type: ' + ext)
+    note['path'] = str(raw)
+    return header, rows, note
+
+
+def split_unit(name):
+    m = re.match(r'^(.*?)\s*[\(\[\uff08]([^()\[\]\uff08\uff09]{1,24})[\)\]\uff09]\s*$', str(name))
+    if m and m.group(1).strip():
+        return m.group(1).strip(), m.group(2).strip()
+    return str(name), None
+
+
+def infer_kind(values):
+    nonmiss = [v for v in values if not is_missing(v)]
+    n = len(nonmiss)
+    if n == 0:
+        return {'kind': 'empty'}
+    nums = [parse_number(v) for v in nonmiss]
+    if all(x is not None for x in nums):
+        return {'kind': 'numeric', 'all_int': all(abs(x - round(x)) < 1e-9 for x in nums), 'n_unique': len({round(x, 9) for x in nums})}
+    if all(is_date(v) for v in nonmiss):
+        return {'kind': 'datetime', 'n_unique': len({norm_date(v) for v in nonmiss})}
+    uniq = {str(v).strip() for v in nonmiss}
+    return {'kind': 'categorical', 'n_unique': len(uniq), 'mixed_numeric': sum(x is not None for x in nums) / n > 0.5}
+
+
+def quantile(sorted_vals, q):
+    n = len(sorted_vals)
+    if not n:
+        return None
+    if n == 1:
+        return sorted_vals[0]
+    pos = (n - 1) * q
+    lo = int(math.floor(pos))
+    hi = min(lo + 1, n - 1)
+    frac = pos - lo
+    return sorted_vals[lo] * (1 - frac) + sorted_vals[hi] * frac
+
+
+def _r(v):
+    if v is None:
+        return None
+    return round(v, 6)
+
+
+def summarize(values):
+    vals = sorted(v for v in values if v is not None and math.isfinite(v))
+    n = len(vals)
+    if not n:
+        return {'n': 0}
+    mean = sum(vals) / n
+    sd = math.sqrt(sum((v - mean) ** 2 for v in vals) / (n - 1)) if n > 1 else 0.0
+    return OrderedDict([('n', n), ('mean', mean), ('sd', sd), ('sem', sd / math.sqrt(n)), ('min', vals[0]), ('q1', quantile(vals, 0.25)), ('median', quantile(vals, 0.5)), ('q3', quantile(vals, 0.75)), ('max', vals[-1])])
+
+
+_T95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228, 11: 2.201, 12: 2.179, 13: 2.160, 14: 2.145, 15: 2.131, 16: 2.120, 17: 2.110, 18: 2.101, 19: 2.093, 20: 2.086, 21: 2.080, 22: 2.074, 23: 2.069, 24: 2.064, 25: 2.060, 26: 2.056, 27: 2.052, 28: 2.048, 29: 2.045, 30: 2.042}
+
+
+def t_crit95(df):
+    if df is None or df < 1:
+        return None
+    df = int(df)
+    return _T95.get(df, 1.96)
+
+
+def error_magnitude(s, kind='sd'):
+    '''Half-width of the error bar for summary dict s with kind in sd|sem|ci95.'''
+    if not s or s.get('n', 0) < 2:
+        return None
+    if kind == 'sd':
+        return s['sd']
+    if kind == 'sem':
+        return s['sem']
+    if kind == 'ci95':
+        t = t_crit95(s['n'] - 1)
+        return None if t is None else t * s['sem']
+    return None
+
+
+def profile_table(header, rows, max_categories=30):
+    n = len(rows)
+    cols = []
+    for h in header:
+        raw = [r.get(h, '') for r in rows]
+        info = infer_kind(raw)
+        label, unit = split_unit(h)
+        nonmiss = [v for v in raw if not is_missing(v)]
+        col = OrderedDict([('name', h), ('label', label), ('unit', unit), ('kind', info['kind']), ('n_rows', n), ('n_missing', n - len(nonmiss))])
+        col['missing_pct'] = round(100.0 * (n - len(nonmiss)) / n, 2) if n else None
+        col['n_unique'] = info.get('n_unique', 0)
+        if info['kind'] == 'numeric':
+            nums = [parse_number(v) for v in nonmiss]
+            st = summarize(nums)
+            col['all_int'] = info['all_int']
+            col['stats'] = OrderedDict((k, _r(st[k])) for k in ('mean', 'sd', 'min', 'q1', 'median', 'q3', 'max'))
+            col['n_negative'] = sum(1 for x in nums if x < 0)
+            col['n_zero'] = sum(1 for x in nums if x == 0)
+            col['id_like'] = bool(info['all_int'] and info['n_unique'] == len(nonmiss) and len(nonmiss) > 8 and col['n_negative'] == 0)
+        elif info['kind'] == 'datetime':
+            ds = sorted(norm_date(v) for v in nonmiss)
+            col['min'] = ds[0]
+            col['max'] = ds[-1]
+            col['duplicate_timestamps'] = len(ds) - len(set(ds))
+        elif info['kind'] == 'categorical':
+            cnt = {}
+            order = []
+            for v in nonmiss:
+                k = str(v).strip()
+                if k not in cnt:
+                    cnt[k] = 0
+                    order.append(k)
+                cnt[k] += 1
+            col['top_values'] = [[k, cnt[k]] for k in order[:max_categories]]
+            col['id_like'] = bool(info['n_unique'] > 12 and info['n_unique'] >= 0.9 * len(nonmiss) and not info.get('mixed_numeric'))
+        cols.append(col)
+    return OrderedDict([('n_rows', n), ('n_columns', len(header)), ('columns', cols)])
+
+
+def pearson(xs, ys):
+    pairs = [(x, y) for x, y in zip(xs, ys) if x is not None and y is not None]
+    n = len(pairs)
+    if n < 3:
+        return None
+    mx = sum(p[0] for p in pairs) / n
+    my = sum(p[1] for p in pairs) / n
+    sxy = sum((p[0] - mx) * (p[1] - my) for p in pairs)
+    sxx = sum((p[0] - mx) ** 2 for p in pairs)
+    syy = sum((p[1] - my) ** 2 for p in pairs)
+    if sxx <= 0 or syy <= 0:
+        return None
+    return sxy / math.sqrt(sxx * syy)
+
+
+def linreg(xs, ys):
+    pairs = [(x, y) for x, y in zip(xs, ys) if x is not None and y is not None]
+    n = len(pairs)
+    if n < 2:
+        return None
+    mx = sum(p[0] for p in pairs) / n
+    my = sum(p[1] for p in pairs) / n
+    sxx = sum((p[0] - mx) ** 2 for p in pairs)
+    if sxx <= 0:
+        return None
+    slope = sum((p[0] - mx) * (p[1] - my) for p in pairs) / sxx
+    intercept = my - slope * mx
+    return OrderedDict([('n', n), ('slope', slope), ('intercept', intercept), ('mean_x', mx), ('mean_y', my)])
+
+
+def _ranks(vals):
+    order = sorted(range(len(vals)), key=lambda i: vals[i])
+    ranks = [0.0] * len(vals)
+    i = 0
+    while i < len(order):
+        j = i
+        while j + 1 < len(order) and vals[order[j + 1]] == vals[order[i]]:
+            j += 1
+        avg = (i + j) / 2.0 + 1
+        for k in range(i, j + 1):
+            ranks[order[k]] = avg
+        i = j + 1
+    return ranks
+
+
+def spearman(xs, ys):
+    pairs = [(x, y) for x, y in zip(xs, ys) if x is not None and y is not None]
+    if len(pairs) < 3:
+        return None
+    return pearson(_ranks([p[0] for p in pairs]), _ranks([p[1] for p in pairs]))
+
+
+def group_summary(rows, group_col, value_col, sort='input'):
+    '''Per-group summary. sort: input (first appearance), label, value_desc, value_asc.'''
+    groups = OrderedDict()
+    dropped = 0
+    for idx, r in enumerate(rows):
+        g = r.get(group_col, '')
+        v = parse_number(r.get(value_col, ''))
+        if is_missing(g):
+            dropped += 1
+            continue
+        g = str(g).strip()
+        if g not in groups:
+            groups[g] = {'group': g, 'values': [], 'rows': []}
+        if v is not None:
+            groups[g]['values'].append(v)
+            groups[g]['rows'].append(idx)
+        else:
+            dropped += 1
+    out = []
+    for g, d in groups.items():
+        s = summarize(d['values'])
+        item = OrderedDict([('group', g), ('n', s.get('n', 0)), ('values', d['values']), ('row_index', d['rows'])])
+        for k in ('mean', 'sd', 'sem', 'min', 'q1', 'median', 'q3', 'max'):
+            item[k] = s.get(k)
+        out.append(item)
+    if sort == 'label':
+        out.sort(key=lambda d: d['group'])
+    elif sort == 'value_desc':
+        out.sort(key=lambda d: (-(d['mean'] if d['mean'] is not None else float('-inf')), d['group']))
+    elif sort == 'value_asc':
+        out.sort(key=lambda d: (d['mean'] if d['mean'] is not None else float('inf'), d['group']))
+    return out, dropped
+
+
+def series_summary(rows, x_col, y_col, series_col=None):
+    '''Group numeric y by series (or single series) preserving input order.'''
+    series = OrderedDict()
+    dropped = 0
+    for idx, r in enumerate(rows):
+        y = parse_number(r.get(y_col, ''))
+        xv = r.get(x_col, '')
+        if y is None or is_missing(xv):
+            dropped += 1
+            continue
+        s = 'all' if not series_col else (str(r.get(series_col, '')).strip() or 'NA')
+        if s not in series:
+            series[s] = {'series': s, 'points': []}
+        series[s]['points'].append(OrderedDict([('x_raw', str(xv).strip()), ('y', y), ('row_index', idx)]))
+    return list(series.values()), dropped
+
+
+def find_files(directory, max_depth=2):
+    found = []
+    if not directory or not os.path.isdir(directory):
+        return found
+    base = os.path.abspath(directory)
+    for root, dirs, files in os.walk(base):
+        rel_depth = os.path.relpath(root, base).count(os.sep)
+        dirs.sort()
+        if rel_depth >= max_depth:
+            dirs[:] = []
+        for fn in sorted(files):
+            if os.path.splitext(fn)[1].lower() in DATA_EXTS:
+                found.append(os.path.join(root, fn))
+    return found
+
+
+def _walk_strings(obj, path=''):
+    if isinstance(obj, str):
+        yield path, obj
+    elif isinstance(obj, dict):
+        for k in obj:
+            yield from _walk_strings(obj[k], path + '/' + str(k))
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            yield from _walk_strings(v, path + '/%d' % i)
+
+
+def _walk_pairs(obj, path=''):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            yield path + '/' + str(k), k, v
+            yield from _walk_pairs(v, path + '/' + str(k))
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            yield from _walk_pairs(v, path + '/%d' % i)
+
+
+def collect_text(case, extra_text=''):
+    parts = [extra_text]
+    for p, s in _walk_strings(case):
+        if len(s) < 4000 and not s.lower().endswith(DATA_EXTS):
+            parts.append(s)
+    return chr(10).join(parts)
+
+
+def extract_output_contract(case):
+    '''Return (fields, raw) where fields is an ordered list of {name, spec}.'''
+    raw = None
+    for p, k, v in _walk_pairs(case):
+        if str(k).lower().replace('-', '_') == 'output_contract':
+            raw = v
+            break
+    if raw is None:
+        return [], None
+    fields = []
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if isinstance(v, str):
+                spec = v
+            else:
+                spec = json.dumps(v, ensure_ascii=False)
+            fields.append({'name': str(k), 'spec': spec[:400]})
+    elif isinstance(raw, list):
+        for i, v in enumerate(raw):
+            if isinstance(v, str):
+                fields.append({'name': v, 'spec': ''})
+            elif isinstance(v, dict):
+                name = v.get('name') or v.get('field') or v.get('key') or ('field_%d' % i)
+                spec = v.get('description') or v.get('spec') or json.dumps(v, ensure_ascii=False)
+                fields.append({'name': str(name), 'spec': str(spec)[:400]})
+    return fields, raw
+
+
+def extract_unit_hints(case):
+    '''Collect explicit column->unit mappings from keys like units/data_dictionary/dictionary.'''
+    hints = {}
+    for p, k, v in _walk_pairs(case):
+        kl = str(k).lower()
+        if kl in ('units', 'unit_map', 'column_units') and isinstance(v, dict):
+            for ck, uv in v.items():
+                if isinstance(uv, str):
+                    hints[str(ck)] = uv
+        if kl in ('data_dictionary', 'dictionary', 'columns', 'fields') and isinstance(v, dict):
+            for ck, dv in v.items():
+                if isinstance(dv, dict):
+                    for uk in ('unit', 'units'):
+                        if isinstance(dv.get(uk), str) and ck not in hints:
+                            hints[str(ck)] = dv[uk]
+    return hints
+
+
+def find_case_sources(case, input_dir):
+    '''Locate data files referenced by case.json and present under input_dir. Returns list of {path(abs), display, origin, tables?}.'''
+    out = []
+    seen = set()
+    base = os.path.abspath(input_dir) if input_dir else '.'
+
+    def consider(raw, origin):
+        cand = []
+        s = str(raw).strip()
+        if not s:
+            return
+        if os.path.isabs(s):
+            cand.append(s)
+        else:
+            cand.append(os.path.join(base, s))
+            cand.append(os.path.join(base, os.path.basename(s)))
+        for c in cand:
+            c = os.path.normpath(c)
+            if os.path.isfile(c) and os.path.splitext(c)[1].lower() in DATA_EXTS and c not in seen:
+                seen.add(c)
+                item = {'path': c, 'display': os.path.relpath(c, base).replace(os.sep, '/'), 'origin': origin}
+                if is_sqlite(c):
+                    try:
+                        item['tables'] = sqlite_tables(c)
+                    except sqlite3.Error as e:
+                        item['error'] = 'sqlite error: ' + str(e)[:120]
+                out.append(item)
+                return
+
+    for p, v in _walk_strings(case):
+        s = v.strip()
+        if len(s) <= 260 and os.path.splitext(s.rstrip('/\\'))[1].lower() in DATA_EXTS:
+            consider(s, 'case.json' + p)
+    for f in find_files(base):
+        consider(f, 'input_dir scan')
+    return out

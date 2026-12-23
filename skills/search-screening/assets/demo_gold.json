@@ -1,0 +1,56 @@
+{
+  "note": "SYNTHETIC self-test gold labels authored for this fictional demo only; not official answers or scores.",
+  "k": 6,
+  "labels": {
+    "P01": "core",
+    "P02": "core",
+    "P03": "core",
+    "P04": "core",
+    "P05": "method",
+    "P06": "method",
+    "P07": "background",
+    "P08": "background",
+    "P09": "excluded",
+    "P10": "excluded",
+    "P11": "excluded",
+    "P12": "excluded",
+    "P13": "pending",
+    "P14": "pending",
+    "P15": "pending",
+    "P16": "pending",
+    "D1-PRE": "duplicate",
+    "D1-PUB": "core",
+    "D1-X": "duplicate",
+    "D2-A": "core",
+    "D2-B": "duplicate",
+    "P17": "excluded",
+    "P18": "excluded",
+    "P19": "excluded",
+    "R1": "core",
+    "R2": "core"
+  },
+  "key_papers": [
+    "P01",
+    "P02",
+    "P03",
+    "P04",
+    "D1-PUB",
+    "D2-A",
+    "R1",
+    "R2"
+  ],
+  "expected_duplicates": [
+    [
+      "D1-PRE",
+      "D1-PUB",
+      "D1-X"
+    ],
+    [
+      "D2-A",
+      "D2-B"
+    ]
+  ],
+  "expected_conflicts": [
+    "P16"
+  ]
+}

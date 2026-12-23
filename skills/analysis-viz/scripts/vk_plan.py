@@ -1,0 +1,461 @@
+'''vizkit planning: deterministic chart selection from profiled tables plus the task text.
+
+Rules R1-R12 (see references/rules.md) are encoded here so that the choice of
+chart, encodings and statistics is reproducible and explainable.
+'''
+import re
+from collections import OrderedDict
+import vk_io
+
+RULES = OrderedDict([
+    ('R1', 'Identifier-like columns (row ids, unique integer keys) are excluded from every encoding.'),
+    ('R2', 'One categorical column + one numeric column with a comparison / ranking / composition question -> bar chart of the mean (or median), with error bars when groups have replicates; a second categorical factor -> grouped bar.'),
+    ('R3', 'Two numeric columns with a relationship question -> scatter plot with OLS line, Pearson r and n annotated.'),
+    ('R4', 'Three to twelve numeric columns with a correlation question -> correlation heatmap (Pearson r on complete pairs, diverging scale, values printed).'),
+    ('R5', 'Date/datetime or monotonic numeric x + numeric y with a trend question -> line chart; never for unordered categories.'),
+    ('R6', 'Category + numeric with repeated values and a distribution question -> box plot (median, IQR, 1.5 x IQR whiskers, outliers).'),
+    ('R7', 'One numeric column with a distribution question -> histogram (Freedman-Diaconis or Sturges bins).'),
+    ('R8', 'More than 8 colour groups -> facet panels or fewer groups instead of cycling colours.'),
+    ('R9', 'Length encodings (bars, histograms) always include the zero baseline.'),
+    ('R10', 'Log axes only for positive values spanning several orders of magnitude, and never on a bar value axis.'),
+    ('R11', 'Hard limits: heatmap <= 12 fields, colour groups <= 8, box series <= 4.'),
+    ('R12', 'Every figure: caption with n and statistic, CVD-safe Okabe-Ito palette, >= 6 pt text, 89 mm (one panel) or 183 mm (two or more panels) width.'),
+])
+
+INTENT_PATTERNS = OrderedDict([
+    ('trend', [r'\u8d8b\u52bf|\u968f\u65f6\u95f4|\u65f6\u95f4\u5e8f\u5217|\u8d70\u52bf|\u9010\u6708|\u9010\u5e74|\u6bcf\u6708|\u6bcf\u5e74|\u53d8\u5316\u8d8b\u52bf', r'(?i)\btrends?\b|over time|time[- ]series|trajectory|monthly|yearly|daily|weekly|seasonal|growth|decline']),
+    ('correlation', [r'\u76f8\u5173|\u5173\u8054|\u5173\u7cfb|\u5f71\u54cd\u56e0\u7d20|\u9a71\u52a8|\u9884\u6d4b\u56e0\u5b50', r'(?i)correlat|relationship|associat|predictor|driver|influenc|depend|related to']),
+    ('distribution', [r'\u5206\u5e03|\u76f4\u65b9\u56fe|\u9891\u6570|\u9891\u7387|\u504f\u6001|\u79bb\u6563|\u7bb1\u7ebf|\u7bb1\u5f62', r'(?i)distribut|histogram|skew|spread|dispersion|box ?plot|boxplot|frequency|variability']),
+    ('composition', [r'\u5360\u6bd4|\u6bd4\u4f8b|\u6784\u6210|\u4efd\u989d|\u7ec4\u6210|\u767e\u5206\u6bd4', r'(?i)\bshare\b|proportion|composition|percentage|breakdown|fraction|make[- ]up']),
+    ('ranking', [r'\u6392\u540d|\u6392\u5e8f|\u6700\u9ad8|\u6700\u4f4e|\u524d\u51e0|\u6392\u884c', r'(?i)\brank|top[- ]?\d|highest|lowest|best|worst|leading|largest|smallest']),
+    ('comparison', [r'\u6bd4\u8f83|\u5bf9\u6bd4|\u5dee\u5f02|\u533a\u522b|\u54ea\u4e2a|\u54ea\u79cd|\u7ec4\u95f4|\u9ad8\u4f4e', r'(?i)compar|differ|between|versus|\bvs\b|higher|lower|group|which|across|effect of']),
+])
+
+INTENT_BONUS = {
+    'trend': {'line': 3.0, 'scatter': 0.4},
+    'correlation': {'scatter': 2.5, 'heatmap_corr': 2.4, 'line': 0.2},
+    'distribution': {'histogram': 3.0, 'box': 2.4},
+    'composition': {'bar': 2.2, 'grouped_bar': 1.0},
+    'ranking': {'bar': 2.8},
+    'comparison': {'bar': 2.6, 'grouped_bar': 2.5, 'box': 1.6},
+}
+
+CHART_WORDS = [
+    ('heatmap_corr', r'(?i)correlation matrix|corrplot|heatmap|\u70ed\u56fe|\u76f8\u5173\u77e9\u9635'),
+    ('box', r'(?i)box ?plot|boxplot|\u7bb1\u7ebf\u56fe|\u7bb1\u5f62\u56fe'),
+    ('histogram', r'(?i)histogram|\u76f4\u65b9\u56fe|\u9891\u6570\u5206\u5e03'),
+    ('scatter', r'(?i)scatter|\u6563\u70b9\u56fe'),
+    ('line', r'(?i)line chart|line plot|line graph|\u6298\u7ebf\u56fe|\u8d8b\u52bf\u56fe'),
+    ('bar', r'(?i)bar chart|bar plot|bar graph|\u67f1\u72b6\u56fe|\u6761\u5f62\u56fe|\u67f1\u5f62\u56fe'),
+]
+
+
+def detect_intents(text):
+    t = text or ''
+    found = []
+    for name, pats in INTENT_PATTERNS.items():
+        hits = 0
+        pos = None
+        for p in pats:
+            for m in re.finditer(p, t):
+                hits += 1
+                if pos is None or m.start() < pos:
+                    pos = m.start()
+                if hits >= 5:
+                    break
+            if hits >= 5:
+                break
+        if hits:
+            found.append((pos, -hits, name))
+    found.sort()
+    return [name for _, _, name in found]
+
+
+def _mentions(text, name):
+    if not text or not name or len(name) < 2:
+        return False
+    if re.search(r'[\u4e00-\u9fff]', name):
+        return name in text
+    pat = r'(?i)(?<![A-Za-z0-9_])' + re.escape(name) + r'(?![A-Za-z0-9_])'
+    if re.search(pat, text) is not None:
+        return True
+    for tok in re.split(r'[^A-Za-z0-9]+', str(name)):
+        if len(tok) >= 4 and re.search(r'(?i)(?<![A-Za-z0-9_])' + re.escape(tok) + r'(?![A-Za-z0-9_])', text):
+            return True
+    return False
+
+
+def classify_columns(prof):
+    num, cat, dates, ordered = [], [], [], []
+    for c in prof['columns']:
+        if c['kind'] == 'numeric' and not c.get('id_like'):
+            num.append(c['name'])
+            if c.get('all_int') and 5 <= c['n_unique'] <= 60 and c['n_rows'] >= c['n_unique']:
+                ordered.append(c['name'])
+        elif c['kind'] == 'datetime':
+            dates.append(c['name'])
+        elif c['kind'] == 'categorical' and 2 <= c['n_unique'] <= 12 and not c.get('id_like'):
+            cat.append(c['name'])
+    return num, cat, dates, ordered
+
+
+def _axes(cols, enc, unit_hints):
+    by = {c['name']: c for c in cols}
+    ax = OrderedDict()
+    for role in ('x', 'y'):
+        col = enc.get(role)
+        if not col:
+            continue
+        c = by.get(col) or {}
+        label = c.get('label') or col
+        unit = c.get('unit')
+        if unit_hints and unit_hints.get(col):
+            unit = unit_hints[col]
+        ax[role] = OrderedDict([('label', label), ('unit', unit)])
+    return ax
+
+
+def _agg_choice(text):
+    if re.search(r'(?i)\bmedian\b|\u4e2d\u4f4d', text or ''):
+        return 'median'
+    return 'mean'
+
+
+def _err_choice(text):
+    t = text or ''
+    if re.search(r'(?i)95%|confidence|\u7f6e\u4fe1', t):
+        return 'ci95'
+    if re.search(r'(?i)\bsem\b|standard error|\u6807\u51c6\u8bef', t):
+        return 'sem'
+    return 'sd'
+
+
+def _pair_r(rows, a, b):
+    xs, ys = [], []
+    for r in rows:
+        x = vk_io.parse_number(r.get(a, ''))
+        y = vk_io.parse_number(r.get(b, ''))
+        if x is not None and y is not None:
+            xs.append(x)
+            ys.append(y)
+    return vk_io.pearson(xs, ys) if len(xs) >= 3 else None
+
+
+def candidates_for_table(tab, text='', unit_hints=None):
+    '''Enumerate rule-tagged chart candidates for one table. Returns a list of dicts.'''
+    prof = tab['profile']
+    cols = prof['columns']
+    rows = tab.get('rows') or []
+    num, cat, dates, ordered_n = classify_columns(prof)
+    mono = []
+    for cn in ordered_n:
+        if cat:
+            groups = {}
+            for r in rows:
+                v = vk_io.parse_number(r.get(cn, ''))
+                if v is None:
+                    continue
+                g = str(r.get(cat[0], '')).strip()
+                groups.setdefault(g, []).append(v)
+            seqs = [s for s in groups.values() if len(s) >= 2]
+            nuniq = len({v for s in groups.values() for v in s})
+            if seqs and nuniq >= 5 and all(all(s[i] < s[i + 1] for i in range(len(s) - 1)) for s in seqs):
+                mono.append(cn)
+        else:
+            vals = [vk_io.parse_number(r.get(cn, '')) for r in rows]
+            vals = [v for v in vals if v is not None]
+            if len(vals) >= 5 and all(vals[i] < vals[i + 1] for i in range(len(vals) - 1)):
+                mono.append(cn)
+    byname = {c['name']: c for c in cols}
+    src = tab['source']
+    batch = OrderedDict()
+
+    def add(rule, chart, enc, stats=None, options=None, why='', base=0.0, absr=None):
+        if enc:
+            kk = ','.join('%s=%s' % (k, enc[k]) for k in sorted(enc))
+        else:
+            kk = 'fields=' + ','.join((options or {}).get('fields') or [])
+        key = chart + '|' + kk
+        if key in batch:
+            return
+        spec = OrderedDict([('chart', chart), ('source', src), ('encoding', OrderedDict((k, v) for k, v in enc.items() if v))])
+        if stats:
+            spec['stats'] = stats
+        if options:
+            spec['options'] = options
+        ax = _axes(cols, enc, unit_hints)
+        if ax:
+            spec['axes'] = ax
+        batch[key] = {'rule': rule, 'chart': chart, 'spec': spec, 'why': why, 'base': base, 'absr': absr}
+
+    agg = _agg_choice(text)
+    eb = _err_choice(text)
+    if cat and num:
+        for y in num[:3]:
+            add('R2', 'bar', {'x': cat[0], 'y': y}, {'aggregate': agg, 'error_bar': eb}, None,
+                'categorical %s vs numeric %s: bar height = %s with +/- %s error bars' % (cat[0], y, agg, eb), 0.6)
+        if len(cat) >= 2:
+            for y in num[:2]:
+                add('R2', 'grouped_bar', {'x': cat[0], 'y': y, 'color': cat[1]}, {'aggregate': agg, 'error_bar': eb}, None,
+                    'two categorical factors (%s, %s): grouped bars, one colour + hatch per %s level' % (cat[0], cat[1], cat[1]), 0.8)
+        for y in num[:2]:
+            add('R6', 'box', {'x': cat[0], 'y': y}, None, None,
+                'distribution of numeric %s across %s levels: box shows median, IQR and outliers' % (y, cat[0]), 0.6)
+    if len(num) >= 2:
+        lim = min(len(num), 3)
+        cc = cat[0] if (cat and (byname.get(cat[0]) or {}).get('n_unique', 99) <= 8) else None
+        for i in range(lim):
+            for j in range(lim):
+                if i == j:
+                    continue
+                r = _pair_r(rows, num[i], num[j])
+                add('R3', 'scatter', {'x': num[i], 'y': num[j], 'color': cc}, None, {'regression': True}, None, 0.5, abs(r) if r is not None else None)
+    if len(num) >= 3:
+        add('R4', 'heatmap_corr', {}, None, {'fields': num[:12]}, 'pairwise Pearson correlations of %d numeric columns' % min(len(num), 12), 0.9)
+    xcols = (dates + mono)[:2]
+    for xc in xcols:
+        isd = xc in dates
+        cc = cat[0] if (cat and (byname.get(cat[0]) or {}).get('n_unique', 99) <= 8 and not isd) else (cat[0] if (cat and (byname.get(cat[0]) or {}).get('n_unique', 99) <= 8) else None)
+        for y in num[:3]:
+            add('R5', 'line', {'x': xc, 'y': y, 'color': cc}, None, None,
+                'ordered x (%s%s) vs numeric %s: line chart' % (xc, ' dates' if isd else ' monotonic values', y), 0.9)
+    for y in num[:3]:
+        add('R7', 'histogram', {'x': y}, None, None, 'single numeric column %s: histogram of counts' % y, 0.4)
+    return list(batch.values())
+
+
+def score_candidates(cands, text='', intents=None, weights=(1.0, 0.45, 0.2)):
+    t = text or ''
+    intents = intents or detect_intents(t)
+    w = OrderedDict()
+    for i, name in enumerate(intents[:len(weights)]):
+        w[name] = weights[i]
+    if not w:
+        w['comparison'] = 1.0
+    chart_words = set()
+    for chart, pat in CHART_WORDS:
+        if re.search(pat, t):
+            chart_words.add(chart)
+    out = []
+    for c in cands:
+        chart = c['chart']
+        enc = c['spec']['encoding']
+        s = 1.0 + c.get('base', 0.0)
+        why = [c['why']] if c.get('why') else []
+        for it, wt in w.items():
+            b = INTENT_BONUS.get(it, {}).get(chart, 0.0)
+            if b:
+                s += b * wt
+                why.append('intent %s favours %s (+%.2f)' % (it, chart, b * wt))
+        if ('bar' if chart == 'grouped_bar' else chart) in chart_words:
+            s += 6.0
+            why.append('task text names this chart family (+6.0)')
+        cols_here = [enc.get('x'), enc.get('y'), enc.get('color')] + list((c['spec'].get('options') or {}).get('fields') or [])
+        hits = [cn for cn in cols_here if cn and _mentions(t, cn)]
+        if hits:
+            s += 1.5 * len(hits)
+            why.append('column(s) named in task text: ' + ', '.join(hits))
+        if chart == 'heatmap_corr' and re.search(r'(?i)pairwise|matrix|\u77e9\u9635|\u591a\u53d8\u91cf|multivariate', t):
+            s += 1.5
+            why.append('task asks for a matrix of pairwise relationships (+1.5)')
+        if chart == 'scatter' and c.get('absr') is not None:
+            s += 2.0 * c['absr']
+            why.append('|Pearson r| = %.2f for this pair (+%.2f)' % (c['absr'], 2.0 * c['absr']))
+            if c['absr'] < 0.15:
+                s -= 1.0
+                why.append('very weak linear association (-1.0)')
+        c2 = dict(c)
+        c2['score'] = round(s, 4)
+        c2['why'] = why
+        out.append(c2)
+    out.sort(key=lambda x: (-x['score'], x['rule'], x['chart'], repr(x['spec'].get('encoding'))))
+    return out
+
+
+AVOID_NOTES = {
+    'bar': ['pie or donut charts for this comparison (angles are harder to judge than lengths)',
+            'line charts for the categorical axis (it implies an order that does not exist)'],
+    'grouped_bar': ['3-D or decorated bars when the question is a direct between-group comparison',
+                    'stacked bars when the question is which group is higher on each factor'],
+    'scatter': ['bar charts of binned means for two continuous variables (hides spread; draw the raw points)',
+                'dual y-axes (two panels are clearer)'],
+    'heatmap_corr': ['rainbow/jet colour maps (use a diverging map centred at 0 and print the values)',
+                     'reading causation into correlations (state it in the uncertainty section)'],
+    'line': ['line charts on unordered categories', 'smoothing that hides the raw observations without a caption note'],
+    'box': ['box plots without n per group (small groups also need raw points or a histogram)'],
+    'histogram': ['bin counts without stating the bin width and rule', 'density curves for tiny samples (< 20) without a note'],
+}
+
+
+def auto_title(spec):
+    c = spec.get('chart')
+    enc = spec.get('encoding') or {}
+    x, y, col = enc.get('x'), enc.get('y'), enc.get('color')
+    if c == 'bar':
+        t = '%s by %s' % (y, x)
+    elif c == 'grouped_bar':
+        t = '%s by %s and %s' % (y, x, col)
+    elif c == 'line':
+        t = '%s over %s' % (y, x) + (' by %s' % col if col else '')
+    elif c == 'scatter':
+        t = '%s vs %s' % (y, x) + (' by %s' % col if col else '')
+    elif c == 'box':
+        t = '%s by %s' % (y, x)
+    elif c == 'histogram':
+        t = 'Distribution of %s' % x
+    elif c == 'heatmap_corr':
+        t = 'Correlation matrix'
+    else:
+        t = 'Figure'
+    t = ' '.join(str(t).split())
+    return t if len(t) <= 48 else t[:46] + '...'
+
+
+def build_plan(tables, text='', unit_hints=None, figure_id='figure1', title=None, caption=None):
+    """Pick the best chart candidate across all loaded tables.
+
+    Returns a figure spec (ready for vk_chart.render_figure) carrying
+    'plan' (intents, rule, rationale, alternatives, avoid) and
+    'plan_candidates' (top scored candidates for fallback).
+    """
+    t = text or ''
+    intents = detect_intents(t)
+    allc = []
+    for tab in tables:
+        prof = tab.get('profile') or vk_io.profile_table(tab['header'], tab['rows'])
+        tab = dict(tab, profile=prof)
+        display = tab.get('display') or (tab.get('source') or {}).get('path') or ''
+        for c in candidates_for_table(tab, t, unit_hints):
+            c['table'] = display
+            c['display'] = display
+            allc.append(c)
+    scored = score_candidates(allc, t, intents)
+    if not scored:
+        raise ValueError('no chart candidate could be built from the available tables')
+    best = scored[0]
+    spec = OrderedDict()
+    spec['figure_id'] = figure_id
+    spec['title'] = title if title is not None else auto_title(best['spec'])
+    for k, v in best['spec'].items():
+        spec[k] = v
+    if caption:
+        spec['caption'] = caption
+    alts = []
+    used_charts = {best['chart']}
+    for c in scored[1:]:
+        if len(alts) >= 4:
+            break
+        if c['chart'] in used_charts:
+            continue
+        used_charts.add(c['chart'])
+        enc = dict(c['spec'].get('encoding') or {})
+        alts.append(OrderedDict([
+            ('chart', c['chart']), ('rule', c['rule']), ('score', c['score']),
+            ('encoding', enc), ('table', c.get('display')),
+            ('why_not_chosen', 'lower score than %s (%.2f < %.2f)' % (best['chart'], c['score'], best['score'])),
+        ]))
+    avoid = list(AVOID_NOTES.get(best['chart'], []))
+    avoid.append('encoding identifier-like columns as values (excluded by R1)')
+    if best['chart'] in ('bar', 'grouped_bar'):
+        avoid.append('a truncated value axis (bars must start at zero, R9)')
+    spec['plan'] = OrderedDict([
+        ('intents', intents or ['comparison']),
+        ('chart', best['chart']),
+        ('rule', best['rule']),
+        ('rule_text', RULES[best['rule']]),
+        ('score', best['score']),
+        ('table', best.get('display')),
+        ('rationale', best['why']),
+        ('alternatives', alts),
+        ('avoid', avoid),
+        ('candidates_considered', len(scored)),
+        ('caption_mode', 'manual' if caption else 'auto'),
+    ])
+    spec['plan_candidates'] = [OrderedDict([
+        ('chart', c['chart']), ('rule', c['rule']), ('score', c['score']),
+        ('encoding', dict(c['spec'].get('encoding') or {})),
+        ('options', dict(c['spec'].get('options') or {})),
+        ('stats', dict(c['spec'].get('stats') or {})),
+        ('axes', dict(c['spec'].get('axes') or {})),
+        ('source', c['spec'].get('source')),
+        ('why', c['why']),
+    ]) for c in scored[:6]]
+    return spec
+
+
+def candidate_spec(plan, cand):
+    """Rebuild a renderable figure spec from a plan_candidates entry."""
+    out = OrderedDict()
+    out['figure_id'] = plan.get('figure_id', 'figure1')
+    out['title'] = plan.get('title') or auto_title(cand)
+    out['chart'] = cand['chart']
+    out['source'] = cand.get('source')
+    out['encoding'] = cand.get('encoding') or {}
+    if cand.get('stats'):
+        out['stats'] = cand['stats']
+    if cand.get('options'):
+        out['options'] = cand['options']
+    if cand.get('axes'):
+        out['axes'] = cand['axes']
+    if plan.get('caption'):
+        out['caption'] = plan['caption']
+    out['plan'] = plan.get('plan')
+    return out
+
+
+_FIELD_RULES = [
+    ('figure_id', lambda n: n in ('figure_id', 'figureid', 'fig_id')),
+    ('case_id', lambda n: n in ('case_id', 'caseid', 'id')),
+    ('status', lambda n: 'status' in n or n == 'state'),
+    ('html', lambda n: 'html' in n),
+    ('chart', lambda n: ('chart_type' in n or n in ('chart', 'plot_type', 'figure_type', 'diagram_type', 'visualization_type')) and 'spec' not in n),
+    ('caption', lambda n: any(w in n for w in ('caption', 'description', 'figure_text', 'legend_text'))),
+    ('title', lambda n: 'title' in n),
+    ('rationale', lambda n: any(w in n for w in ('rationale', 'reason', 'justification', 'why', 'selection', 'choice'))),
+    ('alternatives', lambda n: 'alternative' in n),
+    ('avoid', lambda n: any(w in n for w in ('avoid', 'anti_pattern', 'pitfall', 'not_use'))),
+    ('rule', lambda n: 'rule' in n),
+    ('correlation', lambda n: any(w in n for w in ('correlation', 'pearson', 'corr', 'r_value'))),
+    ('n', lambda n: n == 'n' or any(w in n for w in ('sample_size', 'n_total', 'n_rows', 'n_obs', 'observations', 'count'))),
+    ('stats', lambda n: any(w in n for w in ('stat', 'finding', 'insight', 'metric', 'descriptive', 'result', 'value'))),
+    ('verification', lambda n: any(w in n for w in ('verify', 'verification', 'check', 'qa', 'quality'))),
+    ('palette', lambda n: any(w in n for w in ('palette', 'color', 'colour'))),
+    ('artifacts', lambda n: any(w in n for w in ('svg', 'artifact', 'file', 'path', 'output', 'image', 'deliverable', 'figure'))),
+    ('sources', lambda n: any(w in n for w in ('source', 'dataset', 'data_file', 'input'))),
+    ('uncertainty', lambda n: any(w in n for w in ('uncertainty', 'limitation', 'caveat', 'risk'))),
+    ('notes', lambda n: any(w in n for w in ('note', 'anomaly', 'change', 'assumption', 'warning'))),
+    ('spec', lambda n: any(w in n for w in ('spec', 'config', 'encoding'))),
+    ('method', lambda n: any(w in n for w in ('method', 'workflow', 'pipeline', 'step', 'reproduc'))),
+    ('narrative', lambda n: any(w in n for w in ('summary', 'abstract', 'overview', 'narrative', 'text', 'report'))),
+]
+
+
+def match_field(fname):
+    n = re.sub(r'[^a-z0-9]+', '_', str(fname).lower()).strip('_')
+    for key, test in _FIELD_RULES:
+        if test(n):
+            return key
+    return None
+
+
+def map_contract(fields, ctx):
+    """Map output_contract fields to values in ctx. Returns (mapped OrderedDict, unmapped names)."""
+    mapped = OrderedDict()
+    unmapped = []
+    for f in fields or []:
+        if isinstance(f, dict):
+            name, spec = f.get('name'), f.get('spec', '')
+        else:
+            name, spec = str(f), ''
+        key = match_field(name)
+        val = ctx.get(key) if key else None
+        if key is None or val is None or val == '' or val == [] or val == {}:
+            unmapped.append(name)
+            mapped[name] = OrderedDict([
+                ('status', 'unmapped'), ('spec', spec),
+                ('reason', 'no confident automatic mapping; fill from the figure spec, caption and stats'),
+                ('suggested', ctx.get('narrative') or ctx.get('caption') or ''),
+            ])
+        else:
+            mapped[name] = val
+    return mapped, unmapped

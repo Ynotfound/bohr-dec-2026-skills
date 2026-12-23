@@ -1,0 +1,41 @@
+{
+  "schema": "library-ingest.field-dictionary.v1",
+  "note": "Canonical metadata fields, aliases, value normalizers and source weights used by scripts/organize.py.",
+  "fields": {
+    "title": {"aliases": ["标题", "题目", "doc_title"], "type": "string"},
+    "authors": {"aliases": ["author", "creator", "creators", "作者"], "type": "list"},
+    "year": {"aliases": ["年份", "年度"], "type": "int"},
+    "date": {"aliases": ["日期", "created", "created_at", "modified", "updated"], "type": "iso_date"},
+    "project": {"aliases": ["project_id", "project_code", "projectcode", "项目", "项目号", "课题"], "type": "string"},
+    "instrument": {"aliases": ["device", "equipment", "model", "仪器", "设备"], "type": "string"},
+    "version": {"aliases": ["版本", "rev", "revision"], "type": "string"},
+    "doc_type": {"aliases": ["type", "document_type", "category", "类型", "类别", "文档类型"], "type": "enum", "values": ["data", "document", "pdf", "image", "code", "archive", "slides", "other"]},
+    "description": {"aliases": ["abstract", "摘要", "描述", "说明"], "type": "string"},
+    "keywords": {"aliases": ["tags", "labels", "关键词", "标签"], "type": "list"},
+    "doi": {"aliases": [], "type": "string"},
+    "access": {"aliases": ["visibility", "confidentiality", "permission", "permissions", "scope", "权限", "访问范围", "保密级别", "可见性"], "type": "enum", "values": ["public", "internal", "restricted"]},
+    "retention_class": {"aliases": ["retention", "retention_policy", "retentionpolicy", "保留级别", "保留期限", "保存期限"], "type": "enum", "values": ["long", "standard", "short"]},
+    "license": {"aliases": ["许可", "许可协议"], "type": "string"},
+    "language": {"aliases": ["语言"], "type": "string"},
+    "source_url": {"aliases": ["url", "来源链接", "链接"], "type": "string"},
+    "owner": {"aliases": ["负责人", "custodian"], "type": "string"},
+    "series": {"aliases": ["系列"], "type": "string", "grouping": true},
+    "document_id": {"aliases": ["doc_key"], "type": "string", "grouping": true},
+    "notes": {"aliases": ["note", "remark", "备注"], "type": "string"}
+  },
+  "value_maps": {
+    "access": {"public": "public", "公开": "public", "开放": "public", "open": "public", "internal": "internal", "内部": "internal", "team": "internal", "组内": "internal", "restricted": "restricted", "confidential": "restricted", "机密": "restricted", "受限": "restricted", "private": "restricted", "私密": "restricted", "sensitive": "restricted", "secret": "restricted"},
+    "retention_class": {"long": "long", "长期": "long", "永久": "long", "permanent": "long", "10y": "long", "standard": "standard", "标准": "standard", "中期": "standard", "5y": "standard", "short": "short", "短期": "short", "3y": "short", "临时": "short"},
+    "doc_type": {"数据": "data", "原始数据": "data", "表格": "data", "文档": "document", "报告": "document", "笔记": "document", "论文": "document", "pdf": "pdf", "图片": "image", "代码": "code", "脚本": "code", "归档": "archive", "幻灯片": "slides", "其他": "other"}
+  },
+  "retention_years": {"long": 10, "standard": 5, "short": 3},
+  "retention_review_years": {"long": 2, "standard": 1, "short": 1},
+  "source_weights": {"case.metadata": 1.0, "case.metadata_table": 0.98, "sidecar": 0.96, "case.record_field": 0.9, "extension_map": 0.9, "front_matter": 0.86, "case.doc_metadata": 0.82, "content_header": 0.78, "filename_pattern": 0.6, "filename_stem": 0.4, "case.default": 0.3},
+  "notes": [
+    "confidential / private / 机密 等归入规范 access=restricted",
+    "access 缺失时默认 internal，来源记为 default_policy（不计入显式来源计数）",
+    "doc_type 缺省由扩展名推断（extension_map），再缺省为 other",
+    "date 精度可以是 day / month / year；year 用于保留期时按当年 12 月 31 日截止",
+    "series 与 document_id 作为显式分组键参与版本合并"
+  ]
+}

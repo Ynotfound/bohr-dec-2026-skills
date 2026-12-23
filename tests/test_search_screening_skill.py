@@ -1,0 +1,851 @@
+"""Regression tests for the search-screening skill (stdlib only, offline).
+
+Run from the repository root:
+    python -B -m unittest discover -s tests -p test_search_screening_skill.py -v
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SKILL = ROOT / "skills" / "search-screening"
+SCRIPTS = SKILL / "scripts"
+ASSETS = SKILL / "assets"
+sys.path.insert(0, str(SCRIPTS))
+
+import ss_core as core  # noqa: E402
+import ss_verify as verify_mod  # noqa: E402
+
+
+def run_cli(*args, timeout=120):
+    env = dict(os.environ)
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    return subprocess.run(
+        [sys.executable, "-B", str(SCRIPTS / "screen.py")] + [str(a) for a in args],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        env=env, timeout=timeout,
+    )
+
+
+def write_json(directory, name, obj):
+    p = Path(directory) / name
+    p.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
+    return p
+
+
+Q = "Does digital cognitive behavioral therapy improve sleep outcomes in adults with chronic insomnia?"
+INC = ["adults with chronic insomnia", "digital cognitive behavioral therapy", "randomized controlled trials"]
+EXC = ["animal studies"]
+
+ABS_GOOD = (
+    "Chronic insomnia affects many adults. In this randomized controlled trial, 240 adults with chronic insomnia "
+    "were assigned to digital cognitive behavioral therapy or usual care. Digital cognitive behavioral therapy "
+    "significantly improved sleep outcomes (insomnia severity index -7.2 points, p<0.001) at 8 weeks compared with usual care. "
+    "Adults in the intervention arm also reported better sleep efficiency and quality of life."
+)
+ABS_POP = (
+    "Adolescents with sleeplessness were randomized in this trial of digital cognitive behavioral therapy versus usual care. "
+    "Digital cognitive behavioral therapy improved sleep outcomes in the adolescent sample, with sleeplessness severity improving by 6.1 points."
+)
+ABS_DESIGN = (
+    "We conducted an observational cohort study of digital cognitive behavioral therapy for chronic insomnia in adults. "
+    "Participants completed sleep diaries over 12 weeks; sleep outcomes improved in those using digital cognitive behavioral therapy."
+)
+ABS_REVIEW = (
+    "This systematic review and meta-analysis examined digital cognitive behavioral therapy for chronic insomnia in adults. "
+    "Pooled results from randomized controlled trials show improvements in sleep outcomes; heterogeneity was moderate."
+)
+ABS_ANIMAL = (
+    "In a mouse model of chronic insomnia, an animal model of sleep disturbance, digital cognitive behavioral therapy was simulated. "
+    "This randomized controlled trial in animals assessed sleep outcomes after digital cognitive behavioral therapy."
+)
+ABS_OLD = (
+    "This randomized controlled trial enrolled 200 adults with chronic insomnia and tested digital cognitive behavioral therapy. "
+    "Digital cognitive behavioral therapy improved sleep outcomes compared with usual care in adults."
+)
+ABS_OFF = (
+    "Hypertension is common in older adults. We tested a digital reminder system for blood pressure control in a randomized controlled trial. "
+    "Systolic blood pressure improved with the reminder system; sleep and insomnia were not assessed."
+)
+
+REC_A = {
+    "id": "A",
+    "title": "Digital cognitive behavioral therapy for chronic insomnia in adults: a randomized controlled trial",
+    "abstract": ABS_GOOD, "year": 2021, "venue": "Sleep", "doi": "10.1000/a",
+    "authors": ["Alice Smith"], "type": "journal article",
+}
+
+
+def crit_case():
+    """Structured criteria case covering core / P4 / P5 / R3 / EX1 / EX2 / EX3."""
+    candidates = [
+        dict(REC_A),
+        {"id": "B", "title": "Digital cognitive behavioral therapy for sleeplessness in adolescents: a randomized controlled trial",
+         "abstract": ABS_POP, "year": 2021, "venue": "Adolescent Health", "doi": "10.1000/b",
+         "authors": ["Bob Lee"], "type": "journal article"},
+        {"id": "C", "title": "Digital cognitive behavioral therapy for chronic insomnia in adults: an observational cohort study",
+         "abstract": ABS_DESIGN, "year": 2022, "venue": "Behavioral Sleep", "doi": "10.1000/c",
+         "authors": ["Carol Ng"], "type": "journal article"},
+        {"id": "D", "title": "Digital cognitive behavioral therapy for chronic insomnia in adults: a systematic review and meta-analysis",
+         "abstract": ABS_REVIEW, "year": 2023, "venue": "Sleep Reviews", "doi": "10.1000/d",
+         "authors": ["Dan Wu"], "type": "review"},
+        {"id": "E", "title": "Digital cognitive behavioral therapy for chronic insomnia: an animal model randomized controlled trial",
+         "abstract": ABS_ANIMAL, "year": 2021, "venue": "Animal Sleep", "doi": "10.1000/e",
+         "authors": ["Eve Tan"], "type": "journal article"},
+        {"id": "F", "title": "Digital cognitive behavioral therapy for chronic insomnia in adults: a randomized controlled trial conducted in 2012",
+         "abstract": ABS_OLD, "year": 2012, "venue": "Sleep", "doi": "10.1000/f",
+         "authors": ["Frank Ho"], "type": "journal article"},
+        {"id": "G", "title": "Digital reminders for hypertension control in older adults: a randomized controlled trial",
+         "abstract": ABS_OFF, "year": 2020, "venue": "Cardiology", "doi": "10.1000/g",
+         "authors": ["Grace Li"], "type": "journal article"},
+    ]
+    return {
+        "case_id": "crit-struct", "research_question": Q,
+        "criteria": {"include": INC, "exclude": EXC},
+        "time_range": {"start": 2015, "end": 2025},
+        "candidates": candidates,
+    }
+
+
+def annotation_case():
+    candidates = [
+        dict(REC_A),
+        {"id": "B", "title": "Digital cognitive behavioral therapy for chronic insomnia in adults: a randomized controlled trial with smartphone reminders and nurse support",
+         "abstract": ABS_GOOD, "year": 2021, "venue": "Sleep", "doi": "10.1000/b2",
+         "authors": ["Bob Lee"], "type": "journal article"},
+        {"id": "C", "title": "Digital cognitive behavioral therapy for chronic insomnia in mice: an animal model experiment",
+         "abstract": ABS_ANIMAL, "year": 2021, "venue": "Animal Sleep", "doi": "10.1000/e",
+         "authors": ["Eve Tan"], "type": "journal article"},
+        {"id": "D", "title": "Digital cognitive behavioral therapy for chronic insomnia in working adults: a randomized controlled trial of sleep outcomes",
+         "abstract": ABS_GOOD, "year": 2022, "venue": "Sleep", "doi": "10.1000/d2",
+         "authors": ["Dan Wu"], "type": "journal article"},
+        {"id": "E", "title": "Digital cognitive behavioral therapy for chronic insomnia in older adults: a randomized controlled trial evaluating sleep and mood",
+         "abstract": ABS_GOOD, "year": 2022, "venue": "Sleep", "doi": "10.1000/e2",
+         "authors": ["Eve Tan"], "type": "journal article"},
+    ]
+    return {
+        "case_id": "annotations", "research_question": Q,
+        "include_criteria": INC, "exclude_criteria": EXC, "time_range": "2015-2025",
+        "candidates": candidates,
+        "screening_annotations": [
+            {"record_id": "A", "reviewer": "alice", "decision": "include"},
+            {"record_id": "A", "reviewer": "bob", "decision": "include"},
+            {"record_id": "B", "reviewer": "alice", "decision": "include"},
+            {"record_id": "B", "reviewer": "bob", "decision": "exclude", "note": "population mismatch"},
+            {"record_id": "C", "reviewer": "alice", "decision": "include"},
+            {"record_id": "D", "reviewer": "alice", "decision": "exclude"},
+            {"record_id": "E", "reviewer": "alice", "decision": "maybe"},
+            {"record_id": "GHOST", "reviewer": "alice", "decision": "include"},
+        ],
+    }
+
+
+def duplicate_case():
+    pre = {"id": "X-pre", "title": "Digital CBT for insomnia in adults: randomized trial", "abstract": ABS_GOOD,
+           "year": 2022, "venue": "medRxiv", "doi": "10.1101/2022.01.01.001",
+           "authors": ["Alice Smith"], "type": "preprint"}
+    pub = {"id": "A-pub", "title": "Digital CBT for insomnia in adults: randomized trial",
+           "year": 2023, "venue": "Journal of Sleep", "doi": "10.1000/xyz",
+           "authors": ["Alice Smith"], "type": "journal article"}
+    dup = {"id": "X-dup", "title": "Same sleep trial exported twice from database B",
+           "year": 2023, "doi": "https://doi.org/10.1000/XYZ.", "authors": ["Alice Smith"]}
+    return {
+        "case_id": "duplicates", "research_question": Q,
+        "include_criteria": INC, "exclude_criteria": EXC, "time_range": "2015-2025",
+        "candidates": [pre, pub, dup],
+    }
+
+
+def cjk_case():
+    return {
+        "case_id": "cjk", "research_question": "数字化认知行为疗法能否改善成人慢性失眠的睡眠结局？",
+        "纳入标准": ["成人慢性失眠患者", "数字化认知行为疗法", "随机对照试验"],
+        "排除标准": ["动物实验"], "time_range": "2015-2025",
+        "candidates": [
+            {"id": "z1", "title": "数字化认知行为疗法治疗成人慢性失眠：随机对照试验",
+             "abstract": "本研究为随机对照试验，纳入成人慢性失眠患者，评估数字化认知行为疗法对睡眠结局的改善作用。",
+             "year": 2021, "venue": "睡眠医学"},
+            {"id": "z2", "title": "慢性失眠的动物实验：数字化认知行为疗法模型研究",
+             "abstract": "本研究为动物实验，评估数字化认知行为疗法对慢性失眠动物模型睡眠结局的影响。",
+             "year": 2020, "venue": "实验睡眠"},
+            {"id": "z3", "title": "降压药治疗高血压的随机对照试验",
+             "abstract": "本研究评估降压药对高血压患者的疗效，与失眠无关。",
+             "year": 2021, "venue": "心血管"},
+        ],
+    }
+
+
+def title_only_case():
+    return {
+        "caseId": "title-only",
+        "researchQuestion": "Does digital cognitive behavioral therapy improve sleep outcomes in adults with chronic insomnia?",
+        "inclusionCriteria": INC, "exclusionCriteria": EXC, "publicationYearRange": "2015-2025",
+        "records": [
+            {"recordId": "t1", "title": "Digital cognitive behavioral therapy for chronic insomnia in adults: a randomized controlled trial", "publicationYear": 2021, "venue": "Sleep"},
+            {"recordId": "t2", "title": "Digital cognitive behavioral therapy for insomnia in mice", "publicationYear": 2021, "venue": "Lab"},
+            {"recordId": "t3", "title": "Digital cognitive behavioral therapy for chronic insomnia in adults: a qualitative interview study", "publicationYear": 2022},
+            {"recordId": "t4", "title": "Hypertension management in older adults", "publicationYear": 2020},
+        ],
+    }
+
+
+class SearchScreeningSkillTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        cls.tmp = Path(cls._tmp.name)
+        cls.demo_dir = cls.tmp / "demo"
+        cls.demo_proc = run_cli("demo", cls.demo_dir)
+        cls.result_path = cls.demo_dir / "result.json"
+        cls.result = json.loads(cls.result_path.read_text(encoding="utf-8"))
+        cls.verification = json.loads((cls.demo_dir / "verification.json").read_text(encoding="utf-8"))
+        cls.comparison = json.loads((cls.demo_dir / "comparison.json").read_text(encoding="utf-8"))
+        cls.naive = json.loads((cls.demo_dir / "naive_result.json").read_text(encoding="utf-8"))
+        cls.demo_case = json.loads((ASSETS / "demo_case.json").read_text(encoding="utf-8"))
+        cls.gold = json.loads((ASSETS / "demo_gold.json").read_text(encoding="utf-8"))
+        cls.by_id = {r["id"]: r for r in cls.result["screened_records"]}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    # ---- layout & documentation ----
+
+    def test_skill_layout_limits_and_metadata(self):
+        expected = [
+            "SKILL.md", "SUBMISSION.md", "GITHUB_URL.txt", "LICENSE.txt", "agents/openai.yaml",
+            "references/rules.md", "references/contract.md",
+            "scripts/ss_core.py", "scripts/ss_verify.py", "scripts/screen.py",
+            "assets/demo_case.json", "assets/demo_gold.json",
+        ]
+        for rel in expected:
+            self.assertTrue((SKILL / rel).is_file(), rel)
+        files = [p for p in SKILL.rglob("*") if p.is_file()]
+        self.assertGreaterEqual(len(files), 2)
+        self.assertLessEqual(len(files), 50)
+        forbidden = {".pyc", ".pyo", ".jsonl", ".zip", ".png", ".jpg", ".jpeg", ".pdf", ".docx", ".pptx", ".xlsx"}
+        total = 0
+        for p in files:
+            self.assertFalse(p.is_symlink(), str(p))
+            self.assertNotIn("__pycache__", p.parts)
+            self.assertNotIn(p.suffix.lower(), forbidden)
+            data = p.read_bytes()
+            self.assertLessEqual(len(data), 500 * 1024, str(p))
+            data.decode("utf-8")
+            total += len(data)
+        self.assertLessEqual(total, 2 * 1024 * 1024)
+
+        skill_md = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        self.assertTrue(skill_md.startswith("---\n"))
+        head = skill_md.split("---\n", 2)[1]
+        self.assertIn("name: search-screening", head)
+        self.assertRegex(head, r"description:\s*\"[^\"]{20,}\"")
+
+        url_lines = (SKILL / "GITHUB_URL.txt").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(url_lines, [
+            "https://github.com/Ynotfound/bohr-dec-2026-skills/tree/main/skills/search-screening",
+            "SKILL.md",
+        ])
+        license_text = (SKILL / "LICENSE.txt").read_text(encoding="utf-8")
+        self.assertIn("MIT License", license_text)
+        self.assertIn("Copyright (c) 2026 Ynotfound", license_text)
+        sub = (SKILL / "SUBMISSION.md").read_text(encoding="utf-8")
+        for heading in ("## 好任务", "## 好作品", "## 好效果"):
+            self.assertIn(heading, sub)
+        self.assertIn("自造样例，不代表官方评分", sub)
+        openai_yaml = (SKILL / "agents" / "openai.yaml").read_text(encoding="utf-8")
+        self.assertIn("display_name:", openai_yaml)
+        self.assertIn("default_prompt:", openai_yaml)
+        self.assertIn("search-screening", openai_yaml)
+        self.assertIn("自造样例，不代表官方评分", skill_md)
+
+    # ---- demo end-to-end ----
+
+    def test_demo_runs_and_verifies_all_checks(self):
+        self.assertEqual(self.demo_proc.returncode, 0, self.demo_proc.stderr)
+        self.assertTrue(self.verification["ok"], self.verification.get("errors"))
+        self.assertEqual(len(self.verification["checks"]), 17)
+        self.assertTrue(all(c["ok"] for c in self.verification["checks"]))
+        for name in ("result.json", "verification.json", "comparison.json", "naive_result.json"):
+            self.assertTrue((self.demo_dir / name).is_file(), name)
+        self.assertTrue(self.result["pipeline_completed"])
+        self.assertEqual(self.result["status"], "partial")
+        self.assertEqual(self.result["summary"], {
+            "input_records": 26, "unique_records": 23, "merged_duplicates": 3,
+            "kept": 12, "core": 8, "method": 2, "background": 2,
+            "pending": 4, "excluded": 7, "version_groups": 2, "conflicts": 1,
+            "missing_abstract": 2, "missing_year": 2, "preprint_records": 1,
+            "linked_report_groups": 1,
+        })
+        self.assertEqual(self.result["input"]["filename"], "demo_case.json")
+        self.assertIsNone(self.result["input"]["path"])
+        self.assertEqual(len(self.result["input"]["sha256"]), 64)
+
+    def test_demo_labels_match_synthetic_gold_and_metrics(self):
+        gold = self.gold["labels"]
+        self.assertEqual(set(self.by_id), set(gold))
+        for rid, label in gold.items():
+            self.assertEqual(self.by_id[rid]["label"], label, rid)
+            self.assertEqual(self.by_id[rid]["decision"], core.LABEL_DECISION[label], rid)
+        metrics = core.evaluate(self.result, self.gold)
+        for key in ("decision_accuracy", "label_accuracy", "label_accuracy_screened",
+                    "top_k_precision", "duplicates_resolved"):
+            self.assertEqual(metrics[key], 1.0, key)
+        self.assertEqual(metrics["top_k_precision"], 1.0)
+        self.assertAlmostEqual(metrics["top_k_recall"], 0.75, places=4)
+        self.assertAlmostEqual(metrics["pending_rate"], 0.1739, places=4)
+
+    def test_demo_ranking_top_k_tiers_and_ties(self):
+        expected = [
+            (1, "P01", "core", "G01"), (2, "D1-PUB", "core", "G02"), (3, "R2", "core", "G03"),
+            (4, "R1", "core", "G04"), (5, "P04", "core", "G05"), (6, "P02", "core", "G06"),
+            (7, "P03", "core", "G07"), (8, "D2-A", "core", "G08"), (9, "P06", "method", "G09"),
+            (10, "P05", "method", "G10"), (11, "P07", "background", "G11"), (12, "P08", "background", "G12"),
+        ]
+        got = [(r["rank"], r["id"], r["label"], r["tie_group"]) for r in self.result["ranking"]]
+        self.assertEqual(got, expected)
+        self.assertEqual(self.result["top_k"], 6)
+        self.assertEqual(self.result["top_k_source"], "case.top_k")
+        self.assertEqual(self.result["top_k_ids"], ["P01", "D1-PUB", "R2", "R1", "P04", "P02"])
+        self.assertEqual([e["id"] for e in self.result["top_k_entries"]], self.result["top_k_ids"])
+        scores = [r["score"] for r in self.result["ranking"]]
+        self.assertEqual(scores[:6], [89.46, 88.11, 87.55, 85.55, 84.89, 84.85])
+        # tier is primary: within each tier scores are non-increasing
+        tiers = {"core": 0, "method": 1, "background": 2}
+        labels = [r["label"] for r in self.result["ranking"]]
+        self.assertEqual(labels, sorted(labels, key=lambda x: tiers[x]))
+        for tier in ("core", "method", "background"):
+            tier_scores = [r["score"] for r in self.result["ranking"] if r["label"] == tier]
+            self.assertEqual(tier_scores, sorted(tier_scores, reverse=True), tier)
+        self.assertGreater(self.by_id["P07"]["score"], self.by_id["P06"]["score"])
+        self.assertEqual(self.result["handoff"]["k"], 6)
+        for r in self.result["ranking"]:
+            self.assertIn(r["label"], ("core", "method", "background"))
+            self.assertEqual(r["decision"], "keep")
+            self.assertTrue(r["reasons"])
+            self.assertTrue(r["evidence"])
+
+    def test_demo_duplicates_conflicts_and_linked_reports(self):
+        self.assertEqual(self.by_id["D1-PRE"]["merged_into"], "D1-PUB")
+        self.assertEqual(self.by_id["D1-X"]["merged_into"], "D1-PUB")
+        self.assertEqual(self.by_id["D2-B"]["merged_into"], "D2-A")
+        for rid in ("D1-PRE", "D1-X", "D2-B"):
+            self.assertEqual(self.by_id[rid]["decision"], "merged")
+            self.assertEqual(self.by_id[rid]["label"], "duplicate")
+            self.assertEqual([r["rule"] for r in self.by_id[rid]["reasons"]], ["M1"])
+            self.assertIsNone(self.by_id[rid]["score"])
+        self.assertEqual(self.by_id["D1-PRE"]["duplicate_relation"], "preprint_of_published")
+        self.assertEqual(self.by_id["D1-X"]["duplicate_relation"], "duplicate_record_same_doi")
+        groups = {g["representative"]: g for g in self.result["duplicates"]["groups"]}
+        self.assertEqual(set(groups), {"D1-PUB", "D2-A"})
+        self.assertEqual({m["id"] for m in groups["D1-PUB"]["members"]}, {"D1-PRE", "D1-X"})
+        self.assertEqual({m["id"] for m in groups["D2-A"]["members"]}, {"D2-B"})
+        self.assertIn("annotation_agrees", self.by_id["D1-PUB"]["flags"])
+        self.assertIn("R5", [r["rule"] for r in self.by_id["D1-PUB"]["reasons"]])
+
+        self.assertEqual(self.by_id["P16"]["decision"], "pending")
+        self.assertIn("annotation_conflict", self.by_id["P16"]["flags"])
+        self.assertIn("P6", [r["rule"] for r in self.by_id["P16"]["reasons"]])
+        conflict_items = self.result["conflicts"]["items"]
+        self.assertEqual([c["record_id"] for c in conflict_items], ["P16"])
+        self.assertEqual(conflict_items[0]["action"], "escalated_to_pending")
+        self.assertEqual(len(self.result["conflicts"]["items"]), self.result["summary"]["conflicts"])
+
+        self.assertEqual(len(self.result["linked_reports"]), 1)
+        self.assertEqual(self.result["linked_reports"][0]["trial_id"], "NCT04123456")
+        self.assertEqual(self.result["linked_reports"][0]["record_ids"], ["R1", "R2"])
+        # R1 and R2 are linked, not merged
+        self.assertEqual(self.by_id["R1"]["decision"], "keep")
+        self.assertEqual(self.by_id["R2"]["decision"], "keep")
+
+    def test_demo_missing_metadata_pending_and_exclusions(self):
+        self.assertEqual([r["rule"] for r in self.by_id["P13"]["reasons"]], ["P1"])
+        self.assertIn("missing_abstract", self.by_id["P13"]["flags"])
+        self.assertEqual(self.by_id["P14"]["label"], "pending")
+        self.assertIn("P2", [r["rule"] for r in self.by_id["P14"]["reasons"]])
+        self.assertIn("missing_year", self.by_id["P14"]["flags"])
+        self.assertEqual(self.by_id["P15"]["label"], "pending")
+        self.assertIn("P1", [r["rule"] for r in self.by_id["P15"]["reasons"]])
+        self.assertEqual([p["id"] for p in self.result["pending"]], ["P16", "P14", "P13", "P15"])
+        self.assertEqual([p["review_priority"] for p in self.result["pending"]], [1, 2, 3, 4])
+        self.assertEqual(self.result["handoff"]["human_review_ids"], ["P16", "P14", "P13", "P15"])
+        self.assertEqual([x["id"] for x in self.result["handoff"]["review_queue"]],
+                         ["P16", "P14", "P13", "P15"])
+
+        for rid in ("P09", "P10", "P17", "P18", "P19"):
+            self.assertEqual(self.by_id[rid]["label"], "excluded", rid)
+            self.assertIn("EX1", [r["rule"] for r in self.by_id[rid]["reasons"]], rid)
+            self.assertTrue(self.by_id[rid]["exclusion_hits"], rid)
+        self.assertGreaterEqual(len(self.by_id["P10"]["exclusion_hits"]), 2)
+        self.assertEqual(self.by_id["P11"]["label"], "excluded")
+        self.assertEqual([r["rule"] for r in self.by_id["P11"]["reasons"]], ["EX2"])
+        self.assertIn("out_of_time_range", self.by_id["P11"]["flags"])
+        self.assertEqual(self.by_id["P12"]["label"], "excluded")
+        self.assertEqual([r["rule"] for r in self.by_id["P12"]["reasons"]], ["EX3"])
+        for rid in ("P09", "P10", "P11", "P12", "P17", "P18", "P19"):
+            self.assertEqual(self.by_id[rid]["decision"], "exclude")
+
+    def test_demo_evidence_quotes_are_exact_slices(self):
+        records, _meta = core.normalize_candidates(self.demo_case)
+        raw_by_id = {r["id"]: r for r in records}
+        total = 0
+        for row in self.result["screened_records"]:
+            for ev in row.get("evidence", []):
+                total += 1
+                src = raw_by_id[ev["record_id"]]
+                field_value = src.get(ev["field"]) or ""
+                if isinstance(field_value, (list, tuple)):
+                    field_value = "; ".join(str(x) for x in field_value)
+                s, e = ev["start"], ev["end"]
+                self.assertIsInstance(s, int)
+                self.assertIsInstance(e, int)
+                self.assertEqual(field_value[s:e], ev["quote"], (row["id"], ev))
+                self.assertTrue(ev["quote"].strip())
+                self.assertLessEqual(len(ev["quote"]), 220)
+        self.assertGreater(total, 30)
+        steps = [s["action"] for s in self.result["evidence_log"]["steps"]]
+        self.assertEqual(steps, ["read_input", "interpret_criteria", "collect_fixture_opinions",
+                                 "deduplicate", "screen_and_score", "rank_and_handoff"])
+        self.assertTrue(self.result["evidence_log"]["deterministic"])
+        self.assertEqual(self.result["evidence_log"]["query"], self.demo_case["research_question"])
+
+    def test_demo_comparison_beats_naive_baseline(self):
+        comp = self.comparison
+        self.assertTrue(comp["synthetic"])
+        self.assertIn("SYNTHETIC", comp["note"])
+        skill = comp["skill_metrics"]
+        naive = comp["naive_title_keyword_metrics"]
+        self.assertEqual(skill, core.evaluate(self.result, self.gold))
+        self.assertEqual(naive, core.evaluate(self.naive, self.gold))
+        self.assertEqual(skill["decision_accuracy"], 1.0)
+        self.assertAlmostEqual(naive["decision_accuracy"], 0.4615, places=4)
+        self.assertAlmostEqual(naive["label_accuracy"], 0.3077, places=4)
+        self.assertAlmostEqual(naive["top_k_recall"], 0.25, places=4)
+        self.assertAlmostEqual(naive["top_k_precision"], 0.3333, places=4)
+        self.assertEqual(naive["duplicates_resolved"], 0.0)
+        self.assertEqual(naive["conflicts_escalated"], 0.0)
+        for key in ("decision_accuracy", "label_accuracy", "label_accuracy_screened",
+                    "top_k_recall", "top_k_precision", "duplicates_resolved", "conflicts_escalated"):
+            self.assertGreater(skill[key], naive[key], key)
+        self.assertEqual(comp["verification_ok"], True)
+
+    # ---- output contract ----
+
+    def test_output_contract_aliases_missing_field_and_verify(self):
+        case = {
+            "case_id": "contract", "query": Q,
+            "include_criteria": INC, "exclude_criteria": EXC, "time_range": "2015-2025",
+            "candidates": [dict(REC_A)],
+            "output_contract": {
+                "case_id": "string", "query": "string", "custom_metric": "number",
+                "candidates": "list",
+                "ranking": {"fields": ["rank", "id", "score", "label", "reasons", "evidence"]},
+            },
+        }
+        result = core.run_pipeline(case)
+        check = result["output_contract_check"]
+        self.assertEqual(check["required_fields"], ["case_id", "query", "custom_metric", "candidates"])
+        self.assertEqual(check["missing_from_result"], ["custom_metric"])
+        self.assertEqual(check["nested_checks"]["ranking"], {"checked": True, "missing": []})
+        self.assertEqual([a["field"] for a in check["aliased_fields"]], ["query", "candidates"])
+        self.assertEqual(result["query"], result["research_question"])
+        self.assertIs(result["candidates"], result["screened_records"])
+        self.assertEqual(result["status"], "partial")
+        self.assertTrue(any("custom_metric" in w for w in result["warnings"]))
+        self.assertFalse(verify_mod.verify_result(case, result)["ok"])
+        report = verify_mod.verify_result(case, result)
+        self.assertTrue(any("output_contract_fields_present" in e for e in report["errors"]))
+        # agent fills the required field using existing data, keeping all original fields
+        filled = copy.deepcopy(result)
+        filled["custom_metric"] = len(filled["ranking"])
+        filled["status"] = "complete"
+        self.assertTrue(verify_mod.verify_result(case, filled)["ok"])
+
+    # ---- deterministic & tamper ----
+
+    def test_determinism_and_filename_only_input(self):
+        raw = (ASSETS / "demo_case.json").read_bytes()
+        case = json.loads(raw.decode("utf-8"))
+        text = raw.decode("utf-8")
+        r1 = core.run_pipeline(copy.deepcopy(case), case_path="demo_case.json", input_bytes=text)
+        r2 = core.run_pipeline(copy.deepcopy(case), case_path="demo_case.json", input_bytes=text)
+        d1 = json.dumps(r1, ensure_ascii=False, sort_keys=True)
+        d2 = json.dumps(r2, ensure_ascii=False, sort_keys=True)
+        self.assertEqual(d1, d2)
+        out_a = self.tmp / "det_a.json"
+        out_b = self.tmp / "det_b.json"
+        p1 = run_cli("run", ASSETS / "demo_case.json", out_a)
+        p2 = run_cli("run", ASSETS / "demo_case.json", out_b)
+        self.assertEqual(p1.returncode, 0, p1.stderr)
+        self.assertEqual(p2.returncode, 0, p2.stderr)
+        self.assertEqual(out_a.read_bytes(), out_b.read_bytes())
+
+        other = self.tmp / "other-name.json"
+        shutil.copyfile(ASSETS / "demo_case.json", other)
+        out_c = self.tmp / "det_c.json"
+        p3 = run_cli("run", other, out_c)
+        self.assertEqual(p3.returncode, 0, p3.stderr)
+        rc = json.loads(out_c.read_text(encoding="utf-8"))
+        ra = json.loads(out_a.read_text(encoding="utf-8"))
+        self.assertEqual(rc["input"]["filename"], "other-name.json")
+        self.assertEqual(rc["input"]["sha256"], ra["input"]["sha256"])
+        self.assertEqual(rc["ranking"], ra["ranking"])
+        self.assertEqual(rc["screened_records"], ra["screened_records"])
+        self.assertNotIn("\\", json.dumps(rc["input"], ensure_ascii=False))
+        self.assertNotIn("/", json.dumps(rc["input"], ensure_ascii=False))
+
+    def test_verify_detects_tampering(self):
+        tampered = copy.deepcopy(self.result)
+        tampered["ranking"][0]["label"] = "method"
+        tampered["ranking"][0]["score"] = 1.0
+        report = verify_mod.verify_result(self.demo_case, tampered)
+        self.assertFalse(report["ok"])
+        names = {c["name"] for c in report["checks"] if not c["ok"]}
+        self.assertIn("ranking_entries_consistent_with_screened_records", names)
+        self.assertIn("ranking_tier_and_score_non_increasing", names)
+        bad_path = write_json(self.tmp, "tampered.json", tampered)
+        proc = run_cli("verify", ASSETS / "demo_case.json", bad_path)
+        self.assertEqual(proc.returncode, 1)
+        payload = json.loads(proc.stdout)
+        self.assertFalse(payload["ok"])
+        self.assertTrue(payload["errors"])
+
+        ev_tampered = copy.deepcopy(self.result)
+        for row in ev_tampered["screened_records"]:
+            if row.get("evidence"):
+                row["evidence"][0]["quote"] = "NOT IN SOURCE"
+                break
+        report2 = verify_mod.verify_result(self.demo_case, ev_tampered)
+        self.assertFalse(report2["ok"])
+        self.assertTrue(any("evidence_quotes_exact_slices" in e for e in report2["errors"]))
+
+        label_tampered = copy.deepcopy(self.result)
+        label_tampered["screened_records"][0]["label"] = "excluded"
+        report3 = verify_mod.verify_result(self.demo_case, label_tampered)
+        self.assertFalse(report3["ok"])
+        names3 = {c["name"] for c in report3["checks"] if not c["ok"]}
+        self.assertIn("per_record_labels_scores_reasons_match_recompute", names3)
+        self.assertIn("labels_and_decisions_valid", names3)
+
+    # ---- edge cases & synthetic scenarios ----
+
+    def test_empty_candidates_is_honest_and_verifiable(self):
+        case = {"case_id": "empty-case", "research_question": Q, "include_criteria": INC,
+                "exclude_criteria": EXC, "time_range": "2015-2025", "candidates": []}
+        result = core.run_pipeline(case)
+        self.assertEqual(result["status"], "empty")
+        self.assertEqual(result["summary"]["input_records"], 0)
+        self.assertEqual(result["ranking"], [])
+        self.assertEqual(result["pending"], [])
+        self.assertEqual(result["excluded"], [])
+        self.assertEqual(result["top_k_ids"], [])
+        self.assertEqual(result["uncertainty"]["level"], "unknown")
+        self.assertEqual(result["handoff"]["human_review_ids"], [])
+        self.assertTrue(verify_mod.verify_result(case, result)["ok"])
+        missing = self.tmp / "does-not-exist.json"
+        proc = run_cli("run", missing, self.tmp / "out.json")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("not found", proc.stdout)
+
+    def test_structured_criteria_population_design_review_and_hard_exclusions(self):
+        case = crit_case()
+        result = core.run_pipeline(case)
+        rows = {r["id"]: r for r in result["screened_records"]}
+        self.assertEqual([r["rule"] for r in rows["A"]["reasons"]], ["R1"])
+        self.assertEqual(rows["A"]["label"], "core")
+        self.assertEqual([r["rule"] for r in rows["B"]["reasons"]], ["P4"])
+        self.assertEqual(rows["B"]["label"], "pending")
+        self.assertEqual([r["rule"] for r in rows["C"]["reasons"]], ["P5"])
+        self.assertEqual(rows["C"]["label"], "method")
+        self.assertEqual([r["rule"] for r in rows["D"]["reasons"]], ["R3"])
+        self.assertEqual(rows["D"]["label"], "background")
+        self.assertIn("EX1", [r["rule"] for r in rows["E"]["reasons"]])
+        self.assertEqual(rows["E"]["label"], "excluded")
+        self.assertEqual([r["rule"] for r in rows["F"]["reasons"]], ["EX2"])
+        self.assertIn("out_of_time_range", rows["F"]["flags"])
+        self.assertEqual([r["rule"] for r in rows["G"]["reasons"]], ["EX3"])
+        self.assertEqual(rows["G"]["label"], "excluded")
+        # method ranks before background even when background score is higher
+        self.assertEqual([(r["rank"], r["id"], r["label"]) for r in result["ranking"]],
+                         [(1, "A", "core"), (2, "C", "method"), (3, "D", "background")])
+        self.assertGreater(rows["D"]["score"], rows["C"]["score"])
+        interp = result["criteria_interpretation"]
+        self.assertEqual(interp["time_range"]["start"], 2015)
+        self.assertEqual(interp["time_range"]["end"], 2025)
+        self.assertTrue(all(interp["groups_present"].values()))
+        self.assertEqual(interp["research_question"], Q)
+        self.assertEqual(result["status"], "partial")
+        self.assertIn("B", result["handoff"]["human_review_ids"])
+        self.assertTrue(verify_mod.verify_result(case, result)["ok"])
+
+    def test_conflicting_annotations_escalate_and_agreement_bonus(self):
+        case = annotation_case()
+        result = core.run_pipeline(case)
+        rows = {r["id"]: r for r in result["screened_records"]}
+        self.assertEqual(rows["A"]["label"], "core")
+        self.assertIn("annotation_agrees", rows["A"]["flags"])
+        self.assertIn("R5", [r["rule"] for r in rows["A"]["reasons"]])
+        self.assertEqual(rows["B"]["label"], "pending")
+        self.assertIn("annotation_conflict", rows["B"]["flags"])
+        self.assertIn("P6", [r["rule"] for r in rows["B"]["reasons"]])
+        self.assertEqual(rows["C"]["label"], "excluded")
+        self.assertIn("annotation_disagrees", rows["C"]["flags"])
+        self.assertIn("P7", [r["rule"] for r in rows["C"]["reasons"]])
+        self.assertEqual(rows["D"]["label"], "pending")
+        self.assertIn("annotation_disagrees", rows["D"]["flags"])
+        self.assertIn("P7", [r["rule"] for r in rows["D"]["reasons"]])
+        self.assertEqual(rows["E"]["label"], "pending")
+        self.assertIn("annotation_uncertain", rows["E"]["flags"])
+        self.assertIn("P8", [r["rule"] for r in rows["E"]["reasons"]])
+        self.assertEqual([r["id"] for r in result["ranking"]], ["A"])
+        self.assertEqual([p["id"] for p in result["pending"]], ["B", "D", "E"])
+        conflict_by_id = {c["record_id"]: c for c in result["conflicts"]["items"]}
+        self.assertEqual(conflict_by_id["B"]["action"], "escalated_to_pending")
+        self.assertEqual(conflict_by_id["C"]["issue"], "fixture_keep_vs_hard_exclusion")
+        self.assertEqual(len(result["unmatched_annotations"]), 1)
+        self.assertEqual(result["unmatched_annotations"][0]["record_id"], "GHOST")
+        self.assertTrue(any("unknown record ids" in w for w in result["warnings"]))
+        self.assertEqual(result["uncertainty"]["level"], "high")
+        self.assertTrue(verify_mod.verify_result(case, result)["ok"])
+
+    def test_duplicate_versions_representative_enrichment_and_order_independence(self):
+        case = duplicate_case()
+        result = core.run_pipeline(case)
+        rows = {r["id"]: r for r in result["screened_records"]}
+        # published record is representative even though it lacks an abstract
+        self.assertEqual(rows["A-pub"]["decision"], "keep")
+        self.assertEqual(rows["A-pub"]["label"], "core")
+        self.assertEqual(rows["X-pre"]["merged_into"], "A-pub")
+        self.assertEqual(rows["X-pre"]["duplicate_relation"], "preprint_of_published")
+        self.assertEqual(rows["X-dup"]["merged_into"], "A-pub")
+        self.assertEqual(rows["X-dup"]["duplicate_relation"], "duplicate_record_same_doi")
+        self.assertEqual(rows["A-pub"]["evidence_origin"].get("abstract"), "X-pre")
+        self.assertEqual(rows["A-pub"]["version_note"], "published_version_selected_preprint_merged")
+        self.assertEqual(rows["A-pub"]["merged_record_ids"], ["X-pre", "X-dup"] and rows["A-pub"]["merged_record_ids"])
+        self.assertEqual(set(rows["A-pub"]["merged_record_ids"]), {"X-pre", "X-dup"})
+        self.assertEqual([r["id"] for r in result["ranking"]], ["A-pub"])
+        group = result["duplicates"]["groups"][0]
+        self.assertEqual(group["representative"], "A-pub")
+        self.assertEqual({m["id"] for m in group["members"]}, {"X-pre", "X-dup"})
+        self.assertTrue(verify_mod.verify_result(case, result)["ok"])
+
+        reversed_case = copy.deepcopy(case)
+        reversed_case["candidates"] = list(reversed(reversed_case["candidates"]))
+        result2 = core.run_pipeline(reversed_case)
+        rows2 = {r["id"]: r for r in result2["screened_records"]}
+        self.assertEqual([(r["rank"], r["id"], r["score"]) for r in result2["ranking"]],
+                         [(r["rank"], r["id"], r["score"]) for r in result["ranking"]])
+        for rid in ("A-pub", "X-pre", "X-dup"):
+            self.assertEqual(rows2[rid]["decision"], rows[rid]["decision"], rid)
+            self.assertEqual(rows2[rid]["label"], rows[rid]["label"], rid)
+            self.assertEqual(rows2[rid]["merged_into"], rows[rid]["merged_into"], rid)
+        self.assertTrue(verify_mod.verify_result(reversed_case, result2)["ok"])
+
+    def test_equal_score_records_share_tie_group_with_stable_order(self):
+        case = {
+            "case_id": "ties", "research_question": Q,
+            "include_criteria": INC, "exclude_criteria": EXC, "time_range": "2015-2025",
+            "candidates": [
+                {"id": "R2-tie", "title": "Digital cognitive behavioral therapy for chronic insomnia in adults: a randomized controlled trial of sleep outcomes",
+                 "abstract": ABS_GOOD, "year": 2021, "venue": "Sleep", "doi": "10.1000/t2",
+                 "authors": ["Bob Lee"], "type": "journal article"},
+                {"id": "R1-tie", "title": "Digital cognitive behavioral therapy for chronic insomnia in adults: a randomized controlled trial",
+                 "abstract": ABS_GOOD, "year": 2021, "venue": "Sleep", "doi": "10.1000/t1",
+                 "authors": ["Alice Smith"], "type": "journal article"},
+            ],
+        }
+        result = core.run_pipeline(case)
+        ranking = result["ranking"]
+        self.assertEqual([(r["rank"], r["id"], r["score"], r["tie_group"]) for r in ranking],
+                         [(1, "R1-tie", 93.65, "G01"), (2, "R2-tie", 93.65, "G01")])
+        self.assertEqual(result["duplicates"]["groups"], [])
+        self.assertEqual(result["status"], "complete")
+        self.assertTrue(verify_mod.verify_result(case, result)["ok"])
+
+    def test_top_k_default_and_cli_override(self):
+        case = crit_case()
+        result = core.run_pipeline(case)
+        self.assertEqual(result["top_k"], 10)
+        self.assertEqual(result["top_k_source"], "default")
+        self.assertEqual(result["top_k_ids"], ["A", "C", "D"])
+        case_path = write_json(self.tmp, "crit.json", case)
+        out_path = self.tmp / "crit_top1.json"
+        proc = run_cli("run", case_path, out_path, "--top-k", "1")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(out_path.read_text(encoding="utf-8"))
+        self.assertEqual(res["top_k"], 1)
+        self.assertEqual(res["top_k_source"], "cli_override")
+        self.assertEqual(res["top_k_ids"], ["A"])
+        vproc = run_cli("verify", case_path, out_path)
+        self.assertEqual(vproc.returncode, 0, vproc.stdout)
+        self.assertTrue(json.loads(vproc.stdout)["ok"])
+
+    def test_missing_abstract_year_and_malformed_records(self):
+        case = {
+            "case_id": "malformed", "research_question": Q,
+            "include_criteria": INC, "exclude_criteria": EXC, "time_range": "2015-2025",
+            "candidates": [
+                None, "junk",
+                {"title": "Digital cognitive behavioral therapy for chronic insomnia in adults: a randomized controlled trial",
+                 "abstract": ABS_GOOD, "year": 2021, "venue": "Sleep", "doi": "10.1000/x"},
+                {"id": "x", "title": "Digital cognitive behavioral therapy for chronic insomnia in adults: randomized controlled trial",
+                 "abstract": ABS_GOOD, "year": 2021, "venue": "Sleep", "doi": "10.1000/x1"},
+                {"id": "x", "title": "Digital cognitive behavioral therapy for chronic insomnia in adults: randomized controlled trial",
+                 "abstract": ABS_GOOD, "year": 2021, "venue": "Sleep", "doi": "10.1000/x2"},
+            ],
+        }
+        result = core.run_pipeline(case)
+        rows = result["screened_records"]
+        self.assertEqual(len(rows), 5)
+        ids = [r["id"] for r in rows]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual(ids[:2], ["rec-001", "rec-002"])
+        self.assertIn("x", ids)
+        self.assertIn("x__dup2", ids)
+        by_id = {r["id"]: r for r in rows}
+        for rid in ("rec-001", "rec-002"):
+            self.assertEqual(by_id[rid]["label"], "pending")
+            self.assertIn("malformed_record", by_id[rid]["flags"])
+            self.assertIn("P1", [r["rule"] for r in by_id[rid]["reasons"]])
+        self.assertIn("duplicate_input_id", by_id["x__dup2"]["flags"])
+        self.assertTrue(any("not an object" in w for w in result["warnings"]))
+        self.assertEqual(result["status"], "partial")
+        self.assertTrue(verify_mod.verify_result(case, result)["ok"])
+
+        missing = {
+            "case_id": "missing-meta", "research_question": Q,
+            "include_criteria": INC, "exclude_criteria": EXC, "time_range": "2015-2025",
+            "candidates": [
+                {"id": "noabs", "title": "Digital cognitive behavioral therapy for chronic insomnia in adults: a randomized controlled trial", "year": 2021},
+                {"id": "noyear", "title": "Digital cognitive behavioral therapy for chronic insomnia in adults: a randomized controlled trial of sleep and mood outcomes", "abstract": ABS_GOOD},
+            ],
+        }
+        r2 = core.run_pipeline(missing)
+        m = {r["id"]: r for r in r2["screened_records"]}
+        self.assertEqual(m["noabs"]["label"], "pending")
+        self.assertIn("P1", [r["rule"] for r in m["noabs"]["reasons"]])
+        self.assertEqual(m["noyear"]["label"], "pending")
+        self.assertIn("P2", [r["rule"] for r in m["noyear"]["reasons"]])
+        self.assertEqual(m["noyear"]["missing_fields"], ["authors", "doi", "venue", "year"])
+        self.assertEqual(r2["summary"]["missing_abstract"], 1)
+        self.assertEqual(r2["summary"]["missing_year"], 1)
+        self.assertTrue(verify_mod.verify_result(missing, r2)["ok"])
+
+    def test_cjk_input_screens_with_chinese_keys(self):
+        case = cjk_case()
+        result = core.run_pipeline(case)
+        rows = {r["id"]: r for r in result["screened_records"]}
+        self.assertEqual(rows["z1"]["label"], "core")
+        self.assertEqual([r["rule"] for r in rows["z1"]["reasons"]], ["R1"])
+        self.assertEqual(rows["z2"]["label"], "excluded")
+        self.assertIn("EX1", [r["rule"] for r in rows["z2"]["reasons"]])
+        self.assertEqual(rows["z3"]["label"], "excluded")
+        self.assertEqual([r["rule"] for r in rows["z3"]["reasons"]], ["EX3"])
+        self.assertEqual([r["id"] for r in result["ranking"]], ["z1"])
+        self.assertEqual(result["research_question"], case["research_question"])
+        self.assertEqual(result["top_k"], 10)
+        self.assertTrue(result["criteria_interpretation"]["time_range"]["start"] == 2015)
+        self.assertTrue(verify_mod.verify_result(case, result)["ok"])
+
+    def test_title_only_corpus_uses_relaxed_mode_with_capped_confidence(self):
+        case = title_only_case()
+        result = core.run_pipeline(case)
+        rows = {r["id"]: r for r in result["screened_records"]}
+        self.assertEqual(rows["t1"]["label"], "core")
+        self.assertEqual(rows["t2"]["label"], "method")
+        self.assertEqual(rows["t3"]["label"], "method")
+        self.assertEqual(rows["t4"]["label"], "excluded")
+        self.assertIn("title_only_evidence", rows["t1"]["flags"])
+        for r in rows.values():
+            self.assertLessEqual(r["confidence"], 0.55, r["id"])
+            self.assertFalse(r["opinions"])
+        self.assertTrue(any("title_only_mode" in w for w in result["warnings"]))
+        self.assertTrue(any(i["issue"] == "title_only_corpus" for i in result["uncertainty"]["items"]))
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual([r["id"] for r in result["ranking"]], ["t1", "t3", "t2"])
+        self.assertEqual(result["top_k"], 10)
+        self.assertEqual(result["top_k_source"], "default")
+        self.assertEqual(result["input"]["candidate_container"], "records")
+        self.assertEqual(result["criteria_interpretation"]["time_range"]["start"], 2015)
+        self.assertEqual(result["criteria_interpretation"]["time_range"]["end"], 2025)
+        self.assertTrue(verify_mod.verify_result(case, result)["ok"])
+
+    # ---- CLI behaviour ----
+
+    def test_cli_inspect_verify_and_error_exit_codes(self):
+        proc = run_cli("inspect", ASSETS / "demo_case.json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        info = json.loads(proc.stdout)
+        self.assertEqual(info["case_id"], "search-demo-synth-01")
+        self.assertEqual(info["candidate_container"], "candidates")
+        self.assertEqual(info["candidate_count"], 26)
+        self.assertEqual(info["top_k"], {"k": 6, "source": "case.top_k"})
+        self.assertEqual(info["output_contract"]["required_fields"],
+                         ["case_id", "research_question", "ranking", "candidates", "summary",
+                          "status", "uncertainty", "evidence_log"])
+        self.assertEqual(info["annotations"]["unmatched"], 0)
+        self.assertEqual(info["field_coverage"]["abstract"], 24)
+
+        bad = self.tmp / "broken.json"
+        bad.write_text("{not valid json", encoding="utf-8")
+        p_bad = run_cli("inspect", bad)
+        self.assertEqual(p_bad.returncode, 2)
+        err = json.loads(p_bad.stdout)
+        self.assertFalse(err["ok"])
+        self.assertIn("not valid JSON", err["error"])
+
+        p_missing_case = run_cli("run", self.tmp / "nope.json", self.tmp / "o.json")
+        self.assertEqual(p_missing_case.returncode, 2)
+        self.assertIn("not found", p_missing_case.stdout)
+
+        p_missing_result = run_cli("verify", ASSETS / "demo_case.json", self.tmp / "nope-result.json")
+        self.assertEqual(p_missing_result.returncode, 2)
+        self.assertIn("not found", p_missing_result.stdout)
+
+        p_ok = run_cli("verify", ASSETS / "demo_case.json", self.result_path)
+        self.assertEqual(p_ok.returncode, 0, p_ok.stdout)
+        payload = json.loads(p_ok.stdout)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["errors"], [])
+        self.assertEqual(payload["recomputed_summary"], self.result["summary"])
+
+    def test_skill_files_contain_no_private_markers(self):
+        # assembled from pieces so this test file stays free of the literal markers
+        banned = [
+            "C" + ":" + "\\",
+            "/" + "mnt" + "/",
+            "/" + "home" + "/",
+            "/" + "users" + "/",
+            "." + "local" + "/" + "share/",
+            "hot" + "mail",
+            "@" + "out" + "look.com",
+            "TOK" + "EN=",
+            "PASS" + "WORD=",
+            "PRIVATE " + "KEY",
+            "github_" + "pat_",
+            "gh" + "p_",
+        ]
+        drive_path = re.compile(r"(?i)(?<![a-z])[a-z]" + r":\\[\w.]+\\")
+        email_re = re.compile(r"(?i)\b[A-Z0-9._%+-]+@" + r"[A-Z0-9.-]+\.[A-Z]{2,}\b")
+        for p in SKILL.rglob("*"):
+            if not p.is_file():
+                continue
+            text = p.read_text(encoding="utf-8")
+            for marker in banned:
+                self.assertNotIn(marker, text, "%s contains a banned marker" % p.name)
+            self.assertIsNone(drive_path.search(text), p.name)
+            self.assertIsNone(email_re.search(text), p.name)
+
+
+if __name__ == "__main__":
+    unittest.main()

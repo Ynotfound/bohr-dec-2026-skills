@@ -1,0 +1,4 @@
+interface:
+  display_name: "Search Screening"
+  short_description: "Screen literature candidates and rank kept papers with traceable evidence"
+  default_prompt: "Use $search-screening to read the task and case input, screen every candidate against the inclusion and exclusion criteria, merge duplicate versions, rank the kept papers with traceable evidence and uncertainty notes, and write /app/output/result.json matching the output contract."

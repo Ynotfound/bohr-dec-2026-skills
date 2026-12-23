@@ -1,0 +1,17 @@
+{
+  "case_id": "synthetic-demo-001",
+  "title": "Fictional training programme study (synthetic demo, not a real paper)",
+  "output_contract": {
+    "case_id": "string",
+    "findings": "list of finding objects",
+    "review_summary": "string",
+    "status": "string",
+    "uncertainties": "list"
+  },
+  "manuscript": "# Synthetic Methods Review Demo Manuscript (fictional)\n\n## Abstract\nThis fictional pre-post study tested a training programme. We randomized 120 participants to the intervention or control group. The score improved after training. There was no significant difference between groups, which proves that the two treatments are equivalent. A trend toward significance was noted for the secondary score (p = 0.08). All numbers in this synthetic manuscript are invented for testing.\n\n## Methods\nWe conducted a pre-post study with two arms. 132 participants were randomized to a control group and an intervention group, with 66 in each group. The intervention lasted eight weeks. Scores were measured with a fictional 20-point scale.\n\n## Statistical analysis\nContinuous scores were compared with an independent t-test. Categorical outcomes were compared with the chi-square test. Analyses were performed in a fictional software package.\n\n## Results\nIn the intervention group and the control group, scores were 12.4 ± 3.1 (n = 40) vs 10.1 ± 2.8 (n = 40); the independent t-test gave t(78) = 2.31, p = 0.024.\n\nAmong 30 and 30 participants, the t-test gave t(56) = 2.05, p = 0.045.\n\nThe difference in response was 40 of 120 (40.0%) in the intervention arm. The mean difference was 2.4 (95% CI 0.5 to 3.1). Another contrast showed difference 0.3 (95% CI -0.2 to 0.8), p = 0.02. The risk ratio was 1.20 (CI 0.95 to 1.55).\n\nIn a secondary comparison, t(20) = 1.10, p < 0.001. The event rate comparison gave χ²(1) = 1.92, p = 0.003. Overall differences were also summarized as p = 0.000.\n\nOf the 132 randomized, 118 completed the study and 9 were excluded without explanation.\n\n## Discussion\nThe intervention may have changed the fictional score. Limitations of this synthetic example are intentional.\n",
+  "demo_only_annotations": {
+    "note": "Fictional synthetic case; planted rule ids exist only for deterministic self-testing and are not official answers.",
+    "planted_rules": ["F01", "F03", "F04", "F05", "F06", "F07", "F08", "F09", "F10", "F11", "F12", "F13", "F14", "F19", "F21", "F23", "F27", "F30"],
+    "numeric_rules": ["F03", "F04", "F05", "F06", "F07", "F08", "F09", "F10", "F11"]
+  }
+}

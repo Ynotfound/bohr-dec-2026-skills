@@ -1,0 +1,423 @@
+{
+  "case_id": "search-demo-synth-01",
+  "title": "SYNTHETIC demo case for search-screening (fictional records; not an official case)",
+  "note": "所有记录、作者、期刊和 DOI 均为自造虚构样例，仅用于自测，不代表任何真实论文或官方评分。",
+  "research_question": "In adults with chronic insomnia, does digital cognitive behavioral therapy improve sleep outcomes compared with usual care?",
+  "include_criteria": [
+    "adults with chronic insomnia",
+    "digital cognitive behavioral therapy",
+    "randomized controlled trials or cohort studies",
+    "sleep outcomes reported with quantitative results"
+  ],
+  "exclude_criteria": [
+    "animal or preclinical studies",
+    "paediatric or adolescent-only populations",
+    "editorials and conference abstracts without data",
+    "study protocols without results"
+  ],
+  "time_range": {
+    "start": 2015,
+    "end": 2025
+  },
+  "top_k": 6,
+  "candidates": [
+    {
+      "id": "P15",
+      "title": "Digital CBT for insomnia"
+    },
+    {
+      "id": "P18",
+      "title": "Conference Abstract: Digital cognitive behavioral therapy for chronic insomnia in adults",
+      "abstract": "Background: conference abstract summarizing a randomized controlled trial of digital cognitive behavioral therapy in adults with chronic insomnia; sleep outcomes improved.",
+      "year": 2018,
+      "venue": "Sleep 2018",
+      "authors": [
+        "Y. Zhou"
+      ],
+      "type": "conference-abstract",
+      "source": "fixture-search-01"
+    },
+    {
+      "id": "P09",
+      "title": "Digital cognitive behavioral therapy for insomnia in adolescents: a randomized controlled trial",
+      "abstract": "We conducted a randomized controlled trial of digital cognitive behavioral therapy in 96 adolescents aged 14-18 with insomnia. Sleep outcomes improved versus usual care (p=0.01).",
+      "year": 2021,
+      "venue": "Journal of Adolescent Health",
+      "doi": "10.1016/j.jadohealth.2021.001",
+      "authors": [
+        "N. Osei"
+      ],
+      "type": "journal-article",
+      "source": "fixture-search-01"
+    },
+    {
+      "id": "P17",
+      "title": "Digital cognitive behavioral therapy for chronic insomnia in adults: study protocol for a randomized controlled trial",
+      "abstract": "This study protocol describes a randomized controlled trial of digital cognitive behavioral therapy in 200 adults with chronic insomnia. Results will be reported after 12-month follow-up.",
+      "year": 2024,
+      "venue": "Trials",
+      "doi": "10.1186/s13063-024-0001-1",
+      "authors": [
+        "X. Yang"
+      ],
+      "type": "protocol",
+      "source": "fixture-search-01"
+    },
+    {
+      "id": "P10",
+      "title": "Digital cognitive behavioral therapy-like sleep training in mice: a randomized controlled study",
+      "abstract": "In this preclinical animal model, 40 mice received a digital cognitive behavioral therapy-like sleep training intervention. Sleep outcomes were measured with polysomnography.",
+      "year": 2020,
+      "venue": "Behavioral Neuroscience Letters",
+      "doi": "10.1016/j.bnl.2020.010",
+      "authors": [
+        "O. Petrov"
+      ],
+      "type": "journal-article",
+      "source": "fixture-search-01"
+    },
+    {
+      "id": "P06",
+      "title": "Qualitative process evaluation of digital cognitive behavioral therapy for chronic insomnia in adults: interviews from a randomized controlled trial",
+      "abstract": "We conducted semi-structured interviews with 24 adults with chronic insomnia who received digital cognitive behavioral therapy within a randomized controlled trial. Participants described barriers and facilitators related to sleep outcomes; no quantitative effectiveness estimates were collected.",
+      "year": 2022,
+      "venue": "Qualitative Health Research",
+      "doi": "10.1177/10497323221099901",
+      "authors": [
+        "J. Alvarez"
+      ],
+      "type": "journal-article",
+      "source": "fixture-search-01"
+    },
+    {
+      "id": "P19",
+      "title": "Editorial: Digital cognitive behavioral therapy and sleep outcomes in chronic insomnia",
+      "abstract": "This editorial discusses digital cognitive behavioral therapy for chronic insomnia in adults and calls for more randomized controlled trials.",
+      "year": 2022,
+      "venue": "Sleep Journal",
+      "authors": [
+        "Z. Ahmed"
+      ],
+      "type": "editorial",
+      "source": "fixture-search-01"
+    },
+    {
+      "id": "P12",
+      "title": "Sleep hygiene education for chronic low back pain in adults: a randomized controlled trial",
+      "abstract": "We randomized 210 adults with chronic low back pain to sleep hygiene education or usual care. Pain-related disability was the primary outcome; sleep quality was a secondary outcome, and no insomnia treatment was delivered.",
+      "year": 2020,
+      "venue": "Pain Medicine",
+      "doi": "10.1093/pm/2020.012",
+      "authors": [
+        "Q. Rahman"
+      ],
+      "type": "journal-article",
+      "source": "fixture-search-01"
+    },
+    {
+      "id": "P11",
+      "title": "Digital cognitive behavioral therapy for chronic insomnia in adults: results from a community trial conducted in 2012",
+      "abstract": "In this randomized controlled trial, 140 adults with chronic insomnia received digital cognitive behavioral therapy or usual care. Sleep outcomes improved significantly versus usual care (p=0.02).",
+      "year": 2012,
+      "venue": "Journal of Sleep Medicine",
+      "doi": "10.5664/jsm.2012.011",
+      "authors": [
+        "P. Duarte"
+      ],
+      "type": "journal-article",
+      "source": "fixture-search-01"
+    },
+    {
+      "id": "P05",
+      "title": "Measurement properties of sleep outcome instruments in adult insomnia trials: a psychometric validation study",
+      "abstract": "Sleep outcomes are often measured with patient-reported instruments in randomized controlled trials of insomnia in adults. We evaluated the measurement properties of three instruments in 240 adults with chronic insomnia. Reliability and construct validity were assessed; digital cognitive behavioral therapy was not evaluated in this study.",
+      "year": 2020,
+      "venue": "Quality of Life Research",
+      "doi": "10.1007/s11136-020-02501-y",
+      "authors": [
+        "H. Sato",
+        "I. Novak"
+      ],
+      "type": "journal-article",
+      "source": "fixture-search-01"
+    },
+    {
+      "id": "P13",
+      "title": "Digital cognitive behavioral therapy for chronic insomnia in adults: a randomized controlled trial in a large health system",
+      "abstract": null,
+      "year": 2022,
+      "venue": "Journal of Clinical Sleep Medicine",
+      "doi": "10.5664/jcsm.2022.13",
+      "authors": [
+        "R. Silva"
+      ],
+      "type": "journal-article",
+      "source": "fixture-search-01"
+    },
+    {
+      "id": "P08",
+      "title": "Internet-delivered cognitive behavioral therapy for insomnia: an overview of reviews",
+      "abstract": "This overview of reviews summarises systematic reviews of internet-delivered cognitive behavioral therapy for insomnia in adults. Evidence on sleep outcomes versus usual care was mixed across 12 reviews.",
+      "year": 2018,
+      "venue": "Journal of Sleep Disorders",
+      "doi": "10.2147/jsd.2018.008",
+      "authors": [
+        "M. Nielsen"
+      ],
+      "type": "review",
+      "source": "fixture-search-01"
+    },
+    {
+      "id": "P14",
+      "title": "Digital cognitive behavioral therapy for insomnia in adults: a randomized trial",
+      "abstract": "In this randomized controlled trial, 150 adults with chronic insomnia were assigned to digital cognitive behavioral therapy or usual care. Sleep outcomes improved at 6 months (p=0.01).",
+      "year": null,
+      "venue": "Sleep Health",
+      "doi": "10.1016/j.sleh.2021.014",
+      "authors": [
+        "S. Tanaka"
+      ],
+      "type": "journal-article",
+      "source": "fixture-search-01"
+    },
+    {
+      "id": "P16",
+      "title": "Digital cognitive behavioral therapy for insomnia in older adults: a randomized controlled trial",
+      "abstract": "We conducted a randomized controlled trial of digital cognitive behavioral therapy in 220 adults aged 60-75 with chronic insomnia. Sleep outcomes improved versus usual care at 12 weeks (p=0.003).",
+      "year": 2021,
+      "venue": "Aging & Mental Health",
+      "doi": "10.1080/13607863.2021.016",
+      "authors": [
+        "T. Ivanova"
+      ],
+      "type": "journal-article",
+      "source": "fixture-search-01"
+    },
+    {
+      "id": "P07",
+      "title": "Digital cognitive behavioral therapy for chronic insomnia in adults: a systematic review and meta-analysis of randomized controlled trials",
+      "abstract": "We systematically reviewed randomized controlled trials of digital cognitive behavioral therapy in adults with chronic insomnia. Pooled analyses of 18 trials showed improvements in sleep outcomes versus usual care.",
+      "year": 2020,
+      "venue": "Sleep Medicine Reviews",
+      "doi": "10.1016/j.smrv.2020.101301",
+      "authors": [
+        "K. Weber",
+        "L. Moreau"
+      ],
+      "type": "review",
+      "source": "fixture-search-01"
+    },
+    {
+      "id": "P02",
+      "title": "Effect of a digital cognitive behavioural therapy programme on sleep outcomes among adults with chronic insomnia: a randomised controlled trial",
+      "abstract": "We randomised 210 adults with chronic insomnia to a digital cognitive behavioural therapy programme or usual care. The primary outcome was sleep outcomes measured with the insomnia severity index at 10 weeks. Participants in the digital cognitive behavioural therapy group showed greater improvement in sleep outcomes than usual care (p=0.002); 57% responded. Adverse events were mild.",
+      "year": 2019,
+      "venue": "Sleep Medicine",
+      "doi": "10.1016/j.sleep.2019.01.002",
+      "authors": [
+        "C. Martin",
+        "D. Okafor"
+      ],
+      "type": "journal-article",
+      "source": "fixture-search-01"
+    },
+    {
+      "id": "P03",
+      "title": "Guided digital cognitive behavioral therapy versus usual care for adult insomnia: a pragmatic cohort study",
+      "abstract": "We conducted a prospective cohort study of 412 adults with chronic insomnia starting digital cognitive behavioral therapy or usual care in general practice. Sleep outcomes were measured at baseline and 6 months; sleep efficiency improved by 4.8% (95% confidence interval 3.1 to 6.5) in the digital cognitive behavioral therapy group. Results support digital cognitive behavioral therapy for sleep outcomes in this cohort of adults with chronic insomnia.",
+      "year": 2023,
+      "venue": "BMC Psychiatry",
+      "doi": "10.1186/s12888-023-0003-x",
+      "authors": [
+        "E. Rossi",
+        "F. Haddad"
+      ],
+      "type": "journal-article",
+      "source": "fixture-search-01"
+    },
+    {
+      "id": "P01",
+      "title": "Digital cognitive behavioral therapy for chronic insomnia in adults: a randomized controlled trial",
+      "abstract": "Background: Digital cognitive behavioral therapy (dCBT-I) is recommended for chronic insomnia. Methods: We conducted a randomized controlled trial in 186 adults with chronic insomnia recruited from primary care. Participants received a 6-week digital cognitive behavioral therapy program or usual care. Results: At 8 weeks, sleep outcomes (insomnia severity index, sleep efficiency) improved more with digital cognitive behavioral therapy than usual care (p<0.001); 62% of participants achieved remission. Conclusions: Digital cognitive behavioral therapy improved sleep outcomes compared with usual care in adults with chronic insomnia.",
+      "year": 2021,
+      "venue": "Journal of Sleep Research",
+      "doi": "10.1111/jsr.13001",
+      "authors": [
+        "A. Lindqvist",
+        "B. Chen"
+      ],
+      "type": "journal-article",
+      "source": "fixture-search-01"
+    },
+    {
+      "id": "R1",
+      "title": "Digital cognitive behavioral therapy for chronic insomnia in adults: 6-month outcomes of a randomized controlled trial",
+      "abstract": "In this randomized controlled trial (NCT04123456), 186 adults with chronic insomnia received digital cognitive behavioral therapy or usual care. At 6 months, sleep outcomes improved (p<0.001).",
+      "year": 2022,
+      "venue": "Sleep",
+      "doi": "10.1093/sleep/2022.101",
+      "authors": [
+        "AA. Romero"
+      ],
+      "type": "journal-article",
+      "source": "fixture-search-01"
+    },
+    {
+      "id": "D1-PRE",
+      "title": "App-based cognitive behavioral therapy for insomnia in adults: a randomized controlled trial",
+      "abstract": "We conducted a randomized controlled trial comparing app-based cognitive behavioral therapy with usual care in 300 adults with chronic insomnia. At 6 months, sleep outcomes improved in the intervention group (p<0.001); 65% reported remission.",
+      "year": 2022,
+      "venue": "medRxiv",
+      "doi": "10.1101/2022.05.01.22274001",
+      "authors": [
+        "U. Berg",
+        "V. Lopez"
+      ],
+      "type": "preprint",
+      "source": "fixture-search-02",
+      "annotations": [
+        {
+          "reviewer": "screen-a",
+          "decision": "include",
+          "note": "looks like the same trial"
+        }
+      ]
+    },
+    {
+      "id": "D1-X",
+      "title": "App-based cognitive behavioral therapy for insomnia in adults: a randomized controlled trial",
+      "abstract": "We conducted a randomized controlled trial comparing app-based cognitive behavioral therapy with usual care in 300 adults with chronic insomnia. At 6 months, sleep outcomes improved in the intervention group (p<0.001); 65% reported remission.",
+      "year": 2023,
+      "venue": "Journal of Sleep Medicine",
+      "doi": "https://doi.org/10.5664/JSM.2023.11/",
+      "authors": [
+        "U. Berg",
+        "V. Lopez"
+      ],
+      "type": "journal-article",
+      "source": "second_database_export"
+    },
+    {
+      "id": "D1-PUB",
+      "title": "App-based cognitive behavioral therapy for insomnia in adults: a randomized controlled trial",
+      "abstract": "We conducted a randomized controlled trial comparing app-based cognitive behavioral therapy with usual care in 300 adults with chronic insomnia. At 6 months, sleep outcomes improved in the intervention group (p<0.001); 65% reported remission.",
+      "year": 2023,
+      "venue": "Journal of Sleep Medicine",
+      "doi": "10.5664/jsm.2023.11",
+      "authors": [
+        "U. Berg",
+        "V. Lopez"
+      ],
+      "type": "journal-article",
+      "source": "fixture-search-01",
+      "annotations": [
+        {
+          "reviewer": "screen-b",
+          "decision": "include",
+          "note": "population and design match"
+        }
+      ]
+    },
+    {
+      "id": "D2-B",
+      "title": "Self-guided digital CBT-I versus usual care in primary insomnia: a randomized controlled trial",
+      "abstract": "We randomized 180 adults with chronic insomnia to self-guided digital cognitive behavioral therapy or usual care. Sleep outcomes improved at 8 weeks (p=0.008).",
+      "year": 2020,
+      "venue": "Trials",
+      "doi": "https://doi.org/10.1186/S13063-020-04100-1/",
+      "authors": [
+        "W. Zhang"
+      ],
+      "type": "journal-article",
+      "source": "fixture-import-b"
+    },
+    {
+      "id": "D2-A",
+      "title": "Self-guided digital CBT-I versus usual care in primary insomnia: a randomized controlled trial",
+      "abstract": "We randomized 180 adults with chronic insomnia to self-guided digital cognitive behavioral therapy or usual care. Sleep outcomes improved at 8 weeks (p=0.008).",
+      "year": 2020,
+      "venue": "Trials",
+      "doi": "10.1186/s13063-020-04100-1",
+      "authors": [
+        "W. Zhang"
+      ],
+      "type": "journal-article",
+      "source": "fixture-import-a"
+    },
+    {
+      "id": "R2",
+      "title": "Digital cognitive behavioral therapy for chronic insomnia in adults: 12-month follow-up of a randomized controlled trial",
+      "abstract": "This report presents 12-month follow-up of a randomized controlled trial (NCT04123456) of digital cognitive behavioral therapy in 186 adults with chronic insomnia. Sleep outcomes remained improved versus usual care (p=0.002).",
+      "year": 2023,
+      "venue": "Sleep",
+      "doi": "10.1093/sleep/2023.102",
+      "authors": [
+        "AA. Romero"
+      ],
+      "type": "journal-article",
+      "source": "fixture-search-01"
+    },
+    {
+      "id": "P04",
+      "title": "Digital cognitive behavioral therapy for chronic insomnia in primary care: 12-month follow-up of a randomized controlled trial",
+      "abstract": "This 12-month follow-up of a randomized controlled trial evaluated digital cognitive behavioral therapy for chronic insomnia in 186 adults. Participants received digital cognitive behavioral therapy or usual care; sleep outcomes were assessed with the insomnia severity index. At 12 months, 58% of participants reported improved sleep outcomes; between-group differences remained significant (p=0.004).",
+      "year": 2024,
+      "venue": "Sleep",
+      "doi": "10.1093/sleep/2024.004",
+      "authors": [
+        "A. Lindqvist",
+        "G. Patel"
+      ],
+      "type": "journal-article",
+      "source": "fixture-search-01"
+    }
+  ],
+  "screening_annotations": [
+    {
+      "record_id": "D1-PRE",
+      "reviewer": "annotator-a",
+      "decision": "include",
+      "note": "looks like the same trial"
+    },
+    {
+      "record_id": "D1-PUB",
+      "reviewer": "annotator-b",
+      "decision": "include",
+      "note": "population and design match"
+    },
+    {
+      "record_id": "P16",
+      "reviewer": "annotator-a",
+      "decision": "include",
+      "note": "fits adults and digital CBT"
+    },
+    {
+      "record_id": "P16",
+      "reviewer": "annotator-b",
+      "decision": "exclude",
+      "note": "older adults only; check scope"
+    }
+  ],
+  "output_contract": {
+    "required_fields": [
+      "case_id",
+      "research_question",
+      "ranking",
+      "candidates",
+      "summary",
+      "status",
+      "uncertainty",
+      "evidence_log"
+    ],
+    "ranking": {
+      "fields": [
+        "rank",
+        "id",
+        "score",
+        "label",
+        "reasons",
+        "evidence"
+      ]
+    }
+  }
+}

@@ -1,0 +1,38 @@
+name: graphics-series
+version: 1.0.0
+description: >-
+  Unify figure assets and visual style across a series of scientific figures:
+  derive a contrast-checked style config from case.json, reuse assets/icons and
+  palette slots, render editable SVG with PNG previews, and emit a contract-checked
+  result.json with asset mapping and consistency verification.
+entry: scripts/series.py
+schema: graphics-series.skill/1
+triggers:
+  - figure series
+  - style unification
+  - asset reuse
+  - icon consistency
+  - editable SVG
+  - PNG preview
+  - scientific figures
+inputs:
+  - /input/case.json
+  - /input/task.md
+outputs:
+  - /app/output/result.json
+  - /app/output/figures/*.svg
+  - /app/output/figures/*.png
+  - /app/output/style_config.json
+  - /app/output/asset_mapping.json
+commands:
+  pipeline: >-
+    python3 /skills/weekly-skill/scripts/series.py adopt --case /input/case.json --out /app/work/scene.json &&
+    python3 /skills/weekly-skill/scripts/series.py style --case /input/case.json --out /app/work/style.json &&
+    python3 /skills/weekly-skill/scripts/series.py map --scene /app/work/scene.json --style /app/work/style.json --out /app/work/mapping.json &&
+    python3 /skills/weekly-skill/scripts/series.py render --scene /app/work/scene.json --style /app/work/style.json --mapping /app/work/mapping.json --out /app/output --png auto &&
+    python3 /skills/weekly-skill/scripts/series.py result --out /app/output --scene /app/work/scene.json --style /app/work/style.json --mapping /app/work/mapping.json --case /input/case.json
+  demo: python3 /skills/weekly-skill/scripts/series.py demo --out /tmp/gs-demo --png auto
+python: ">=3.8"
+dependencies: []
+optional_dependencies:
+  - Pillow

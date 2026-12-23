@@ -1,0 +1,244 @@
+"""Canonical flat-line icon library: one geometry per semantic category."""
+import hashlib
+import json
+
+ICONS = {}
+
+
+def _icon(key, aliases, prims):
+    ICONS[key] = {'aliases': aliases, 'prims': prims}
+
+
+_icon('droplet', ['droplet', 'drop', 'liquid', 'solution', 'water', '液滴', '溶液', '液体', '水滴', '前驱体', '前驱体溶液', '墨水', 'ink'], [
+    ('poly', [(0, -42), (14, -16), (26, 2), (26, 18), (16, 32), (0, 38), (-16, 32), (-26, 18), (-26, 2), (-14, -16)], True, 't'),
+    ('line', -8, 8, -8, 22, 's'),
+])
+_icon('electrode', ['electrode', 'probe', '电极', '探针', '导电', '金电极', '对电极'], [
+    ('rect', -26, 4, 52, 14, 4, 't'),
+    ('line', 0, 4, 0, -32, 's'),
+    ('circle', 0, -36, 6, 'f'),
+])
+_icon('battery', ['battery', 'cell', 'power', '电池', '电芯', '储能', '电源'], [
+    ('rect', -22, -30, 44, 58, 8, 't'),
+    ('rect', -9, -40, 18, 10, 3, 't'),
+    ('rect', -12, -4, 24, 24, 3, 'f'),
+])
+_icon('molecule', ['molecule', 'molecular', 'compound', '分子', '分子结构', '化合物', '配体'], [
+    ('line', -20, -10, 18, -16, 's'),
+    ('line', 18, -16, 4, 18, 's'),
+    ('line', 4, 18, -20, -10, 's'),
+    ('circle', -22, -12, 10, 't'),
+    ('circle', 20, -18, 8, 't'),
+    ('circle', 4, 22, 9, 't'),
+])
+_icon('crystal', ['crystal', 'lattice', 'film', 'thin film', '薄膜', '晶体', '晶格', '晶膜', '钙钛矿薄膜', '钙钛矿', 'perovskite', 'structure'], [
+    ('poly', [(0, -38), (32, 0), (0, 38), (-32, 0)], True, 't'),
+    ('line', -16, -19, 16, 19, 's'),
+    ('line', 16, -19, -16, 19, 's'),
+    ('circle', 0, 0, 6, 'f'),
+])
+_icon('catalyst', ['catalyst', 'particle', 'nanoparticle', 'powder', '催化剂', '颗粒', '纳米颗粒', '粉末', '载体'], [
+    ('circle', 0, 0, 14, 't'),
+    ('circle', -24, 12, 8, 't'),
+    ('circle', 20, -18, 9, 't'),
+    ('circle', 24, 18, 7, 't'),
+    ('circle', 2, -28, 6, 't'),
+])
+_icon('reactor', ['reactor', 'chamber', 'vessel', 'furnace', '反应器', '反应腔', '腔体', '反应釜', '炉体'], [
+    ('rect', -28, -30, 56, 62, 10, 't'),
+    ('line', -40, -12, -28, -12, 's'),
+    ('line', 28, -12, 40, -12, 's'),
+    ('circle', 0, 2, 10, 's'),
+    ('line', 0, -18, 0, 2, 's'),
+])
+_icon('membrane', ['membrane', 'separator', 'filter', 'barrier', '膜', '隔膜', '薄膜分离', '过滤', '阻挡层'], [
+    ('rect', -24, -32, 10, 64, 3, 't'),
+    ('rect', -5, -32, 10, 64, 3, 'f'),
+    ('rect', 14, -32, 10, 64, 3, 't'),
+    ('line', -34, 0, -24, 0, 's'),
+    ('line', 24, 0, 34, 0, 's'),
+])
+_icon('pump', ['pump', 'compressor', 'fan', '泵', '气泵', '水泵', '压缩机', '风机'], [
+    ('circle', 0, 2, 22, 't'),
+    ('poly', [(0, 2), (18, -8), (18, 12)], True, 'f'),
+    ('line', -42, 2, -22, 2, 's'),
+    ('line', 22, 2, 42, 2, 's'),
+])
+_icon('valve', ['valve', 'switch', 'gate', '阀门', '阀', '开关', '闸门'], [
+    ('poly', [(-32, -18), (-32, 18), (0, 0)], True, 't'),
+    ('poly', [(32, -18), (32, 18), (0, 0)], True, 't'),
+    ('line', 0, -32, 0, -8, 's'),
+])
+_icon('laser', ['laser', 'light', 'beam', 'light source', '激光', '光源', '光束', '光照', '照射', '紫外'], [
+    ('rect', -38, -12, 16, 24, 4, 't'),
+    ('poly', [(12, -24), (38, -34), (38, 34), (12, 24)], True, 't'),
+    ('line', -22, 0, 10, 0, 's'),
+])
+_icon('detector', ['detector', 'sensor', 'monitor', 'detection', '探测器', '传感器', '检测器', '监测', '检测'], [
+    ('rect', -28, -20, 56, 40, 8, 't'),
+    ('circle', 0, 0, 12, 's'),
+    ('circle', 0, 0, 4, 'f'),
+    ('line', 28, -8, 38, -8, 's'),
+    ('line', 28, 8, 38, 8, 's'),
+])
+_icon('computer', ['computer', 'gpu', 'chip', 'model', 'ai', 'computing', 'inference', '计算机', '芯片', '模型', '计算', '算法', '人工智能', '服务器'], [
+    ('rect', -14, -14, 28, 28, 4, 't'),
+    ('rect', -6, -6, 12, 12, 2, 'f'),
+    ('line', -4, -22, -4, -14, 's'),
+    ('line', 4, -22, 4, -14, 's'),
+    ('line', -4, 14, -4, 22, 's'),
+    ('line', 4, 14, 4, 22, 's'),
+    ('line', -22, -4, -14, -4, 's'),
+    ('line', -22, 4, -14, 4, 's'),
+    ('line', 14, -4, 22, -4, 's'),
+    ('line', 14, 4, 22, 4, 's'),
+])
+_icon('database', ['database', 'data', 'dataset', 'storage', 'archive', '数据库', '数据', '数据集', '存储', '档案'], [
+    ('poly', [(-26, -26), (0, -38), (26, -26), (26, 26), (0, 38), (-26, 26)], True, 't'),
+    ('poly', [(-26, -8), (0, 4), (26, -8)], False, 's'),
+    ('poly', [(-26, 8), (0, 20), (26, 8)], False, 's'),
+])
+_icon('vial', ['vial', 'tube', 'sample', 'bottle', 'container', '试管', '样品', '取样', '瓶', '容器'], [
+    ('rect', -13, -26, 26, 58, 10, 't'),
+    ('rect', -7, -40, 14, 14, 3, 't'),
+    ('rect', -9, 6, 18, 20, 6, 'f'),
+])
+_icon('microscope', ['microscope', 'characterization', 'imaging', 'xrd', 'sem', 'tem', 'spectroscopy', '显微镜', '表征', '成像', '测试', '光谱', '衍射'], [
+    ('line', -28, 34, 28, 34, 's'),
+    ('poly', [(-16, 34), (-16, 10), (0, -4)], False, 's'),
+    ('rect', -6, -38, 14, 30, 4, 't'),
+    ('circle', 10, 0, 8, 't'),
+    ('line', -14, 14, 20, 14, 's'),
+])
+_icon('heat', ['heat', 'heating', 'temperature', 'thermal', 'annealing', 'anneal', '加热', '退火', '温度', '热处理', '高温', '热'], [
+    ('poly', [(0, -38), (15, -12), (22, 8), (12, 28), (-10, 30), (-22, 12), (-16, -8), (-6, 2), (0, -14)], True, 't'),
+    ('circle', 0, 16, 8, 'f'),
+])
+_icon('magnet', ['magnet', 'magnetic', '磁体', '磁场', '磁控', '磁性'], [
+    ('poly', [(-30, -30), (-30, 4), (-18, 20), (0, 24), (18, 20), (30, 4), (30, -30), (12, -30), (12, 2), (6, 8), (-6, 8), (-12, 2), (-12, -30)], True, 't'),
+    ('rect', -30, -34, 18, 8, 1, 'f'),
+    ('rect', 12, -34, 18, 8, 1, 'f'),
+])
+_icon('charge', ['charge', 'electron', 'ion', 'carrier', 'hole', 'electron-ion', '电子', '离子', '电荷', '载流子', '空穴', '质子'], [
+    ('circle', 0, 0, 26, 't'),
+    ('line', -11, 0, 11, 0, 's'),
+    ('line', 0, -11, 0, 11, 's'),
+])
+_icon('wave', ['wave', 'photon', 'signal', 'pulse', 'radiation', '光子', '光波', '波动', '信号', '脉冲', '辐射'], [
+    ('poly', [(-38, 2), (-26, -16), (-14, 16), (-2, -16), (10, 16), (22, -16), (34, 16), (40, 2)], False, 's'),
+    ('circle', 40, 2, 3, 'f'),
+])
+_icon('process', ['process', 'workflow', 'step', 'stage', 'procedure', '流程', '步骤', '工艺', '工序', '流程节点', '环节'], [
+    ('rect', -38, -26, 22, 22, 5, 't'),
+    ('rect', 8, -26, 22, 22, 5, 't'),
+    ('rect', -15, 6, 30, 24, 5, 't'),
+    ('line', -16, -15, 8, -15, 's'),
+    ('line', -19, 5, -19, -4, 's'),
+    ('line', -19, -4, 19, -4, 's'),
+    ('line', 19, -4, 19, 5, 's'),
+    ('line', 0, -4, 0, 6, 's'),
+])
+_icon('document', ['document', 'report', 'record', 'log', 'note', 'paper', '文档', '记录', '报告', '日志', '论文', '清单'], [
+    ('rect', -24, -34, 48, 68, 6, 't'),
+    ('line', -12, -16, 12, -16, 's'),
+    ('line', -12, 0, 12, 0, 's'),
+    ('line', -12, 16, 6, 16, 's'),
+])
+_icon('coating', ['coating', 'spin', 'spin-coating', 'deposition', 'printer', 'printing', '旋涂', '涂覆', '成膜', '沉积', '打印', '喷墨', '印刷', '镀膜'], [
+    ('circle', 0, 0, 30, 't'),
+    ('line', -36, 0, 36, 0, 's'),
+    ('line', 0, -36, 0, 36, 's'),
+    ('circle', 0, 0, 8, 'f'),
+])
+_icon('generic', ['generic', 'object', 'item', 'other', '未知', '其他', '对象', '默认', '通用'], [
+    ('rect', -26, -26, 52, 52, 12, 't'),
+    ('circle', -11, -11, 6, 'f'),
+    ('circle', 11, 11, 6, 'f'),
+    ('line', -11, -11, 11, 11, 's'),
+])
+def _norm(s):
+    return ''.join(ch for ch in str(s).lower() if ch.isalnum())
+
+
+def _is_ascii(s):
+    return all(ord(c) < 128 for c in s)
+
+
+def _words(text):
+    return [w for w in ''.join(ch if ch.isalnum() else ' ' for ch in str(text).lower()).split() if w]
+
+
+EXACT = {}
+for _k, _spec in ICONS.items():
+    for _name in [_k] + list(_spec['aliases']):
+        _n = _norm(_name)
+        if _n and _n not in EXACT:
+            EXACT[_n] = _k
+
+ICON_KEYS = list(ICONS.keys())
+
+
+def match_icon(text):
+    if text is None:
+        return 'generic'
+    raw = str(text)
+    n = _norm(raw)
+    if not n:
+        return 'generic'
+    if n in EXACT:
+        return EXACT[n]
+    words = set(_words(raw))
+    best = None
+    best_len = 0
+    for key, spec in ICONS.items():
+        for name in [key] + list(spec['aliases']):
+            a = _norm(name)
+            if len(a) < 2:
+                continue
+            if _is_ascii(a) and len(a) <= 4:
+                hit = a in words
+            else:
+                hit = (a in n) or (n in a and len(n) >= 2)
+            if hit and len(a) > best_len:
+                best_len = len(a)
+                best = key
+    return best or 'generic'
+
+
+def get_icon(icon_key):
+    return ICONS.get(icon_key) or ICONS['generic']
+
+
+def resolve_icon_key(icon_key):
+    return icon_key if icon_key in ICONS else 'generic'
+
+
+def icon_fingerprint(icon_key, variant=''):
+    key = resolve_icon_key(icon_key)
+    payload = key + '|' + str(variant) + '|' + json.dumps(ICONS[key]['prims'], ensure_ascii=False, separators=(',', ':'))
+    return hashlib.sha256(payload.encode('utf8')).hexdigest()[:12]
+
+
+def icon_extent(icon_key):
+    xs = []
+    ys = []
+    for prim in get_icon(icon_key)['prims']:
+        kind = prim[0]
+        if kind == 'rect':
+            _, x, y, w, h, r, m = prim
+            xs += [x, x + w]
+            ys += [y, y + h]
+        elif kind == 'circle':
+            _, cx, cy, r, m = prim
+            xs += [cx - r, cx + r]
+            ys += [cy - r, cy + r]
+        elif kind == 'line':
+            _, x1, y1, x2, y2, m = prim
+            xs += [x1, x2]
+            ys += [y1, y2]
+        elif kind == 'poly':
+            _, pts, closed, m = prim
+            for px, py in pts:
+                xs.append(px)
+                ys.append(py)
+    return min(xs), min(ys), max(xs), max(ys)

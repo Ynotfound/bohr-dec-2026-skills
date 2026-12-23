@@ -1,0 +1,631 @@
+"""Tests for the graphics-series skill package (deterministic, offline, stdlib plus optional Pillow)."""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1] / 'skills' / 'graphics-series'
+SCRIPTS = ROOT / 'scripts'
+ASSETS = ROOT / 'assets'
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+import gs_case
+import gs_icons
+import gs_png
+import gs_result
+import gs_scene
+import gs_style
+import gs_verify
+import series
+
+PNG_SIG = b'\x89PNG\r\n\x1a\n'
+
+
+def demo_case():
+    return json.loads((ASSETS / 'case_demo.json').read_text(encoding='utf-8'))
+
+
+def demo_parts():
+    case = demo_case()
+    style = series.build_style_from_case(case)
+    scene = gs_case.adopt_case(case)
+    mapping = gs_case.match_assets(scene, style)
+    return case, style, scene, mapping
+
+
+def svg_objects(root):
+    return [e for e in root.iter() if 'gs-object' in (e.get('class') or '')]
+
+
+def joined_texts(root, cls):
+    return [''.join(e.itertext()) for e in root.iter() if cls in (e.get('class') or '')]
+
+
+class GraphicsSeriesSkillTests(unittest.TestCase):
+
+    def test_01_package_layout_and_docs(self):
+        files = [p for p in ROOT.rglob('*') if p.is_file()]
+        self.assertLessEqual(len(files), 50)
+        total = 0
+        allowed = {'.md', '.py', '.json', '.txt', '.yaml', '.yml'}
+        for p in files:
+            rel = p.relative_to(ROOT).as_posix()
+            self.assertNotIn('__pycache__', p.parts, rel)
+            self.assertIn(p.suffix.lower(), allowed, rel)
+            size = p.stat().st_size
+            self.assertLessEqual(size, 500 * 1024, rel)
+            total += size
+            p.read_text(encoding='utf-8')
+        self.assertLessEqual(total, 2 * 1024 * 1024)
+        for req in ('SKILL.md', 'SUBMISSION.md', 'GITHUB_URL.txt', 'LICENSE.txt', 'assets/case_demo.json'):
+            self.assertTrue((ROOT / req).is_file(), req)
+        skill_md = (ROOT / 'SKILL.md').read_text(encoding='utf-8')
+        self.assertTrue(skill_md.startswith('---'))
+        front = skill_md.split('---', 2)[1]
+        self.assertIn('name: graphics-series', front)
+        self.assertIn('description:', front)
+        sub = (ROOT / 'SUBMISSION.md').read_text(encoding='utf-8')
+        for heading in ('## 好任务', '## 好作品', '## 好效果'):
+            self.assertIn(heading, sub)
+        self.assertIn('自造样例，不代表官方评分', sub)
+        lines = [x.strip() for x in (ROOT / 'GITHUB_URL.txt').read_text(encoding='utf-8').splitlines() if x.strip()]
+        self.assertEqual(lines, ['https://github.com/Ynotfound/bohr-dec-2026-skills/tree/main/skills/graphics-series', 'SKILL.md'])
+        lic = (ROOT / 'LICENSE.txt').read_text(encoding='utf-8')
+        self.assertIn('MIT License', lic)
+        self.assertIn('Copyright (c) 2026 Ynotfound', lic)
+        stdlib = {'argparse', 'hashlib', 'json', 'math', 'os', 're', 'shutil', 'struct', 'subprocess', 'sys',
+                  'tempfile', 'zlib', 'xml', 'PIL', 'gs_style', 'gs_icons', 'gs_case', 'gs_scene', 'gs_png',
+                  'gs_verify', 'gs_result'}
+        for py in sorted(SCRIPTS.glob('*.py')):
+            text = py.read_text(encoding='utf-8')
+            for m in re.finditer(r'^\s*(?:import|from)\s+([A-Za-z_][A-Za-z0-9_]*)', text, re.M):
+                self.assertIn(m.group(1), stdlib, py.name + ': ' + m.group(1))
+
+    def test_02_style_defaults_contrast_and_validation(self):
+        style = gs_style.build_style({}, case_id='t-default')
+        self.assertEqual(style['schema'], gs_style.SCHEMA)
+        self.assertTrue(set(gs_style.ROLES) <= set(style['palette'].keys()))
+        self.assertEqual(gs_style.validate_style(style), [])
+        pal = style['palette']
+        self.assertGreaterEqual(gs_style.contrast(pal['text'], pal['background']), 4.5)
+        self.assertGreaterEqual(gs_style.contrast(pal['muted'], pal['background']), 4.5)
+        self.assertGreaterEqual(gs_style.contrast(pal['primary'], pal['background']), 3.0)
+        self.assertGreaterEqual(gs_style.contrast(pal['accent'], pal['background']), 3.0)
+        self.assertIn('Noto Sans SC', style['font']['stack'])
+        self.assertEqual(style['canvas']['width'], 960)
+        self.assertEqual(style['canvas']['height'], 540)
+        self.assertEqual(style['icon']['mode'], 'flat-tint')
+        self.assertEqual(style['rules']['direction'], 'lr')
+        self.assertEqual(style['case_id'], 't-default')
+
+    def test_03_style_colors_math(self):
+        self.assertEqual(gs_style.hex_to_rgb('#2F6DB3'), (47, 109, 179))
+        self.assertEqual(gs_style.rgb_to_hex((47, 109, 179)), '#2F6DB3')
+        self.assertEqual(gs_style.normalize_color('#2F6DB3'), '#2F6DB3')
+        short = gs_style.normalize_color('#abc')
+        self.assertTrue(short.startswith('#') and len(short) == 7)
+        low = gs_style.normalize_color('#2f6db3')
+        self.assertEqual(low.upper(), '#2F6DB3')
+        self.assertAlmostEqual(gs_style.contrast('#000000', '#FFFFFF'), 21.0, delta=0.5)
+        self.assertEqual(gs_style.mix('#000000', '#FFFFFF', 0.0), '#000000')
+        self.assertEqual(gs_style.mix('#000000', '#FFFFFF', 1.0), '#FFFFFF')
+        self.assertGreater(gs_style.luminance('#FFFFFF'), gs_style.luminance('#808080'))
+        self.assertGreater(gs_style.luminance('#808080'), gs_style.luminance('#000000'))
+
+    def test_04_style_overrides_and_override_errors(self):
+        case = demo_case()
+        ov = series._parse_overrides(['palette.primary=#B03A2E', 'stroke.corner_radius=10', 'font.size_title=26',
+                                      'palette_slots=primary,accent', 'rules.direction=tb', 'canvas.width=800'])
+        style = series.build_style_from_case(case, overrides=ov)
+        self.assertEqual(style['palette']['primary'], '#B03A2E')
+        self.assertEqual(style['stroke']['corner_radius'], 10)
+        self.assertEqual(style['font']['size_title'], 26)
+        self.assertEqual(style['palette_slots'], ['primary', 'accent'])
+        self.assertEqual(style['rules']['direction'], 'tb')
+        self.assertEqual(style['canvas']['width'], 800)
+        self.assertEqual(gs_style.validate_style(style), [])
+        with self.assertRaises(series.CliError):
+            series._parse_overrides(['badpair'])
+        with self.assertRaises(series.CliError):
+            series.build_style_from_case(case, overrides={'unknown.key': '1'})
+        with self.assertRaises(series.CliError):
+            series.build_style_from_case(case, overrides={'palette.primary': 'not-a-color'})
+
+    def test_05_style_contrast_adjustment_recorded(self):
+        raw = {'palette': {'primary': '#2F6DB3', 'background': '#FFFFFF', 'text': '#DDDDDD'}}
+        style = gs_style.build_style(raw, case_id='contrast')
+        pal = style['palette']
+        self.assertGreaterEqual(gs_style.contrast(pal['text'], pal['background']), 4.5)
+        self.assertTrue(style.get('adjustments'))
+        self.assertTrue(any('text' in str(a) for a in style['adjustments']))
+        self.assertEqual(gs_style.validate_style(style), [])
+
+    def test_06_icon_library_match_and_fingerprint(self):
+        self.assertGreaterEqual(len(gs_icons.ICONS), 20)
+        self.assertEqual(gs_icons.match_icon('反应器'), 'reactor')
+        self.assertEqual(gs_icons.match_icon('水泵'), 'pump')
+        self.assertEqual(gs_icons.match_icon('传感器'), 'detector')
+        self.assertEqual(gs_icons.match_icon('光源'), 'laser')
+        self.assertEqual(gs_icons.resolve_icon_key(str(gs_icons.match_icon('qqzzxx') or 'generic')), 'generic')
+        self.assertEqual(gs_icons.resolve_icon_key('no-such-icon-zzz'), 'generic')
+        fp0 = gs_icons.icon_fingerprint('reactor')
+        fp1 = gs_icons.icon_fingerprint('reactor', 'v1')
+        self.assertNotEqual(fp0, fp1)
+        self.assertEqual(fp0, gs_icons.icon_fingerprint('reactor', ''))
+        self.assertEqual(len(fp0), 12)
+        for key in gs_icons.ICONS:
+            icon = gs_icons.get_icon(key)
+            self.assertTrue(icon['prims'], key)
+            self.assertIsNotNone(gs_icons.icon_extent(key), key)
+    def test_07_adopt_demo_case(self):
+        case, style, scene, mapping = demo_parts()
+        self.assertEqual(scene['schema'], 'graphics-series.scene/1')
+        self.assertEqual(scene['case_id'], 'demo-series-01')
+        self.assertEqual(scene['direction'], 'lr')
+        self.assertEqual(len(scene['figures']), 3)
+        self.assertEqual(len(scene['assets']), 8)
+        f1, f2, f3 = scene['figures']
+        self.assertEqual([o['id'] for o in f1['objects']], ['lamp', 'reactor', 'pump', 'sensor'])
+        self.assertEqual(f1['edges'][0], ['lamp', 'reactor', '照射'])
+        self.assertEqual(len(f1['edges']), 3)
+        counts = {o['id']: o['count'] for o in f2['objects']}
+        self.assertEqual(counts['cell'], 2)
+        self.assertEqual(counts['electrode'], 2)
+        self.assertEqual(f2['cols'], 3)
+        self.assertEqual(f3['layout'], 'row')
+        self.assertEqual(f3['direction'], 'tb')
+        self.assertTrue(scene['adopt_report'].get('heuristic'))
+
+    def test_08_adopt_chinese_keys(self):
+        zh_case = {
+            'case_id': 'zh-01',
+            '素材': [{'编号': 'mat-a', '名称': '反应器', '数量': 2}, {'编号': 'mat-b', '名称': '循环水泵'}],
+            '图列表': [{
+                '图号': 'tu-1', '标题': '图一', '图注': '中文键示例说明',
+                '对象': [{'编号': 'a', '名称': '反应器', '素材': 'mat-a', '数量': 2},
+                         {'编号': 'b', '名称': '循环水泵', '素材': 'mat-b'}],
+                '连线': [['a', 'b', '连接']],
+            }],
+            '样式要求': {'配色': {'primary': '#2F6DB3'}, '字体': {'family': 'Noto Sans SC'}},
+        }
+        style = series.build_style_from_case(zh_case)
+        self.assertEqual(style['palette']['primary'], '#2F6DB3')
+        scene = gs_case.adopt_case(zh_case)
+        self.assertEqual(scene['case_id'], 'zh-01')
+        self.assertEqual(len(scene['figures']), 1)
+        fig = scene['figures'][0]
+        self.assertEqual(fig['id'], 'tu-1')
+        self.assertEqual(fig['title'], '图一')
+        self.assertEqual(fig['caption'], '中文键示例说明')
+        self.assertEqual(fig['edges'], [['a', 'b', '连接']])
+        objs = {o['id']: o for o in fig['objects']}
+        self.assertEqual(objs['a']['count'], 2)
+        self.assertEqual(objs['a']['asset'], 'mat-a')
+        ids = [a['id'] for a in scene['assets']]
+        self.assertEqual(ids, ['mat-a', 'mat-b'])
+        self.assertTrue(scene['adopt_report'].get('heuristic'))
+        mapping = gs_case.match_assets(scene, style)
+        self.assertEqual(mapping['summary']['unresolved'], 0)
+        rec = {m['object']: m for m in mapping['mappings']}
+        self.assertEqual(rec['a']['asset'], 'mat-a')
+        self.assertEqual(rec['a']['icon'], 'reactor')
+        self.assertEqual(rec['b']['asset'], 'mat-b')
+        self.assertEqual(rec['b']['icon'], 'pump')
+
+    def test_09_adopt_empty_case_safe(self):
+        scene = gs_case.adopt_case({})
+        self.assertEqual(scene['figures'], [])
+        self.assertEqual(scene['assets'], [])
+        self.assertIn('adopt_report', scene)
+        style = gs_style.build_style({}, case_id=None)
+        self.assertEqual(gs_style.validate_style(style), [])
+        mapping = gs_case.match_assets(scene, style)
+        self.assertEqual(mapping['mappings'], [])
+        self.assertEqual(mapping['unresolved'], [])
+        self.assertEqual(mapping['summary']['objects'], 0)
+        with self.assertRaises(ValueError):
+            gs_case.adopt_case('not a dict')
+
+    def test_10_map_demo_assets(self):
+        case, style, scene, mapping = demo_parts()
+        self.assertEqual(mapping['schema'], 'graphics-series.assets/1')
+        summary = mapping['summary']
+        self.assertEqual(summary['objects'], 11)
+        self.assertEqual(summary['mapped'], 11)
+        self.assertEqual(summary['unresolved'], 0)
+        self.assertEqual(summary['assets_total'], 8)
+        self.assertEqual(summary['assets_used'], 7)
+        self.assertEqual(summary['assets_unused'], 1)
+        led = {a['id']: a for a in mapping['assets']}
+        self.assertTrue(led['asset-vial-unused']['unused'])
+        self.assertEqual(led['asset-vial-unused']['used_total'], 0)
+        self.assertEqual(led['asset-reactor']['used_total'], 4)
+        self.assertEqual(sorted(led['asset-reactor']['used_by_figures']), ['fig1-flow', 'fig2-electrode', 'fig3-steps'])
+        for rec in mapping['mappings']:
+            self.assertEqual(rec['method'], 'explicit')
+            self.assertIn(rec['icon'], gs_icons.ICONS)
+            self.assertIn(rec['palette_slot'], style['palette_slots'])
+        slots_by_asset = {}
+        for rec in mapping['mappings']:
+            slots_by_asset.setdefault(rec['asset'], set()).add((rec['icon'], rec['palette_slot']))
+        for asset_id, pairs in slots_by_asset.items():
+            self.assertEqual(len(pairs), 1, asset_id)
+
+    def test_11_map_unresolved_and_quantity_warning(self):
+        case = {
+            'case_id': 'q-1',
+            'assets': [{'id': 'asset-a', 'name': '反应器', 'count': 1}],
+            'figures': [{'id': 'f1', 'title': 'T', 'objects': [
+                {'id': 'o1', 'label': '反应器', 'asset': 'asset-a', 'count': 2},
+                {'id': 'o2', 'label': 'zzqx-unknown-thing'},
+            ], 'edges': []}],
+        }
+        style = gs_style.build_style(case)
+        scene = gs_case.adopt_case(case)
+        mapping = gs_case.match_assets(scene, style)
+        self.assertEqual(len(mapping['unresolved']), 1)
+        self.assertEqual(mapping['unresolved'][0]['object'], 'o2')
+        self.assertEqual(mapping['summary']['mapped'], 1)
+        self.assertEqual(mapping['summary']['unresolved'], 1)
+        self.assertTrue(any('asset-a' in w and 'available' in w for w in mapping['warnings']))
+        led = mapping['assets'][0]
+        self.assertEqual(led['used_total'], 2)
+        self.assertEqual(led['available'], 1)
+    def test_12_render_deterministic_svg_and_png(self):
+        case, style, scene, mapping = demo_parts()
+        with tempfile.TemporaryDirectory() as t1, tempfile.TemporaryDirectory() as t2:
+            m1 = gs_scene.render_dir(scene, style, mapping, t1, png='native')
+            m2 = gs_scene.render_dir(scene, style, mapping, t2, png='native')
+            self.assertEqual(m1['mode'], 'unified')
+            self.assertEqual(len(m1['figures']), 3)
+            self.assertTrue(os.path.isfile(os.path.join(t1, 'render_manifest.json')))
+            for a, b in zip(m1['figures'], m2['figures']):
+                self.assertEqual(a['svg_sha256'], b['svg_sha256'])
+                self.assertEqual(a['png_sha256'], b['png_sha256'])
+                data = Path(t1, a['svg']).read_bytes()
+                self.assertEqual(hashlib.sha256(data).hexdigest(), a['svg_sha256'])
+                text = data.decode('utf-8')
+                self.assertNotIn('<script', text.lower())
+                self.assertNotIn('<image', text.lower())
+                root = ET.fromstring(text)
+                self.assertTrue(root.tag.endswith('svg'))
+                self.assertEqual(root.get('data-figure'), a['figure_id'])
+                self.assertEqual(root.get('data-case'), 'demo-series-01')
+                self.assertTrue(svg_objects(root))
+                png = Path(t1, a['png']).read_bytes()
+                self.assertTrue(png.startswith(PNG_SIG))
+                self.assertEqual(a['png_backend'], 'native')
+            fig1 = ET.fromstring(Path(t1, 'figures/fig1-flow.svg').read_text(encoding='utf-8'))
+            self.assertEqual(joined_texts(fig1, 'gs-label'), ['光源', '反应器', '循环泵', '传感器'])
+            self.assertEqual(joined_texts(fig1, 'gs-title'), ['图 1 光催化反应流程图'])
+            icons = [e for e in fig1.iter() if 'gs-icon' in (e.get('class') or '')]
+            self.assertEqual(len(icons), 4)
+            self.assertTrue(all(e.get('data-glyph') for e in icons))
+
+    def test_13_render_preserves_long_labels_and_clamps_count(self):
+        long_label = '多行换行测试 Long Label With Several Words'
+        long_caption = '这是一段用于检查自动换行是否逐字保留的虚构图注，包含中文、English words、数字 123 与标点，确保合并后的文本与原文完全一致。'
+        case = {'case_id': 'wrap-1', 'figures': [{
+            'id': 'f1', 'title': '换行测试', 'caption': long_caption, 'layout': 'grid', 'cols': 2,
+            'objects': [{'id': 'a', 'label': long_label, 'asset': 'asset-a', 'count': 20}, {'id': 'b', 'label': '短标签'}],
+        }], 'assets': [{'id': 'asset-a', 'name': '反应器'}]}
+        style = gs_style.build_style(case)
+        scene = gs_case.adopt_case(case)
+        mapping = gs_case.match_assets(scene, style)
+        self.assertTrue(any('clamped' in w for w in scene['adopt_report']['warnings']))
+        with tempfile.TemporaryDirectory() as t:
+            m = gs_scene.render_dir(scene, style, mapping, t, png='none')
+            entry = m['figures'][0]
+            self.assertIsNone(entry['png'])
+            self.assertFalse(os.path.exists(os.path.join(t, 'figures', 'f1.png')))
+            root = ET.fromstring(Path(t, entry['svg']).read_text(encoding='utf-8'))
+            objs = svg_objects(root)
+            inst = [o for o in objs if o.get('data-object') == 'a']
+            self.assertEqual(len(inst), 12)
+            self.assertEqual([o.get('data-instance') for o in inst], [str(i) for i in range(1, 13)])
+            for o in inst:
+                self.assertEqual(joined_texts(o, 'gs-label'), [long_label])
+            self.assertEqual(joined_texts(root, 'gs-caption'), [long_caption])
+            self.assertEqual(entry['object_count'], 13)
+
+    def test_14_render_edge_skips_and_free_layout(self):
+        case = {'case_id': 'free-1', 'figures': [
+            {'id': 'f1', 'title': '自由布局', 'layout': 'free', 'objects': [
+                {'id': 'a', 'label': '节点甲', 'x': 0.1, 'y': 0.2},
+                {'id': 'b', 'label': '节点乙', 'x': 0.9, 'y': 0.8}],
+             'edges': [['a', 'b', '连接'], ['a', 'ghost'], ['a', 'a']]},
+            {'id': 'f2', 'title': '空图', 'layout': 'flow', 'objects': [], 'edges': [['x', 'y']]},
+        ]}
+        style = gs_style.build_style(case)
+        scene = gs_case.adopt_case(case)
+        mapping = gs_case.match_assets(scene, style)
+        with tempfile.TemporaryDirectory() as t:
+            m = gs_scene.render_dir(scene, style, mapping, t, png='none')
+            e1, e2 = m['figures']
+            self.assertEqual(e1['edges'], 1)
+            self.assertEqual(len(e1['edge_skips']), 2)
+            reasons = ' '.join(sk['reason'] for sk in e1['edge_skips'])
+            self.assertIn('unknown', reasons)
+            self.assertIn('zero', reasons)
+            self.assertEqual(e2['edges'], 0)
+            self.assertEqual(e2['edge_skips'], [])
+            self.assertEqual(e2['object_count'], 0)
+            self.assertEqual(len(m['figures']), 2)
+            self.assertTrue(os.path.isfile(os.path.join(t, 'figures', 'f1.svg')))
+            self.assertTrue(os.path.isfile(os.path.join(t, 'figures', 'f2.svg')))
+
+    def test_15_png_native_backend_and_none(self):
+        case, style, scene, mapping = demo_parts()
+        doc = gs_scene.build_figure(scene, style, mapping, scene['figures'][0])
+        b1, notes = gs_png.native_render_bytes(doc)
+        b2, _ = gs_png.native_render_bytes(doc)
+        self.assertEqual(b1, b2)
+        self.assertTrue(b1.startswith(PNG_SIG))
+        self.assertTrue(any('native' in n for n in notes))
+        self.assertTrue(any('non-ASCII glyphs' in n for n in notes))
+        with tempfile.TemporaryDirectory() as t:
+            used, auto_notes = gs_png.render_png(doc, os.path.join(t, 'x.png'), backend='auto')
+            self.assertIn(used, ('pillow', 'external', 'native'))
+            self.assertTrue(os.path.isfile(os.path.join(t, 'x.png')))
+            self.assertTrue(Path(t, 'x.png').read_bytes().startswith(PNG_SIG))
+            with self.assertRaises(ValueError):
+                gs_png.render_png(doc, os.path.join(t, 'y.png'), backend='bogus')
+            with self.assertRaises(ValueError):
+                gs_png.render_png(doc, os.path.join(t, 'z.png'), backend='none')
+            native_path = os.path.join(t, 'n.png')
+            used2, _ = gs_png.render_png(doc, native_path, backend='native')
+            self.assertEqual(used2, 'native')
+            self.assertEqual(Path(native_path).read_bytes(), b1)
+    def test_16_verify_demo_output_passes(self):
+        case, style, scene, mapping = demo_parts()
+        with tempfile.TemporaryDirectory() as t:
+            gs_scene.render_dir(scene, style, mapping, t, png='native')
+            ver = gs_verify.verify_output(t, scene, style, mapping)
+            self.assertEqual(ver['schema'], 'graphics-series.verify/1')
+            self.assertEqual(ver['mode'], 'unified')
+            self.assertEqual(ver['status'], 'passed')
+            self.assertEqual(ver['failed'], [])
+            m = ver['metrics']
+            for k in ('palette_adherence_pct', 'font_adherence_pct', 'stroke_adherence_pct', 'radius_adherence_pct',
+                      'glyph_consistency_pct', 'label_preservation_pct', 'count_preservation_pct', 'consistency_index'):
+                self.assertEqual(m[k], 100.0, k)
+            self.assertEqual(ver['counts']['expected_instances'], 13)
+            self.assertEqual(ver['counts']['matched_instances'], 13)
+            self.assertEqual(ver['counts']['expected_labels'], 13)
+            self.assertEqual(ver['counts']['matched_labels'], 13)
+            self.assertEqual(ver['counts']['extra_instances'], 0)
+            self.assertEqual(ver['unresolved'], [])
+            ids = [c['id'] for c in ver['checks']]
+            for cid in ('manifest_present', 'figures_rendered', 'svg_xml_valid', 'svg_hashes', 'svg_hygiene',
+                        'titles_present', 'png_previews', 'palette_locked', 'fonts_locked', 'strokes_locked',
+                        'radii_locked', 'icons_consistent', 'counts_preserved', 'labels_preserved', 'assets_resolved'):
+                self.assertIn(cid, ids)
+            self.assertTrue(all(c['ok'] for c in ver['checks']))
+            ver2 = gs_verify.verify_output(t, scene, style, mapping, require_png=False)
+            self.assertEqual(ver2['status'], 'passed')
+
+    def test_17_verify_detects_tampering(self):
+        case, style, scene, mapping = demo_parts()
+        with tempfile.TemporaryDirectory() as t:
+            gs_scene.render_dir(scene, style, mapping, t, png='native')
+            svg1 = Path(t, 'figures', 'fig1-flow.svg')
+            text = svg1.read_text(encoding='utf-8')
+            injected = ('<rect class="x" x="1" y="1" width="2" height="2" fill="#FF00FF" stroke="none"/>'
+                        '<script>alert(1)</script>')
+            text2 = text.replace('光源', '灯泡').replace('</svg>', injected + '</svg>')
+            svg1.write_text(text2, encoding='utf-8', newline='\n')
+            os.remove(os.path.join(t, 'figures', 'fig2-electrode.png'))
+            ver = gs_verify.verify_output(t, scene, style, mapping)
+            self.assertEqual(ver['status'], 'failed')
+            for cid in ('svg_hashes', 'svg_hygiene', 'palette_locked', 'labels_preserved', 'png_previews'):
+                self.assertIn(cid, ver['failed'], cid)
+            self.assertLess(ver['metrics']['palette_adherence_pct'], 100.0)
+            self.assertLess(ver['metrics']['label_preservation_pct'], 100.0)
+            self.assertEqual(ver['counts']['count_preservation_pct'] if 'count_preservation_pct' in ver['counts'] else ver['metrics']['count_preservation_pct'], 100.0)
+            svg2 = Path(t, 'figures', 'fig3-steps.svg')
+            t2 = svg2.read_text(encoding='utf-8')
+            t2 = t2.replace('<svg ', '<svg broken="1" ', 1).replace('</svg>', '</svg', 1)
+            svg2.write_text(t2, encoding='utf-8', newline='\n')
+            ver_b = gs_verify.verify_output(t, scene, style, mapping)
+            self.assertIn('svg_xml_valid', ver_b['failed'])
+            self.assertIn('figures_rendered', ver_b['failed'])
+
+    def test_18_naive_baseline_metrics_lower(self):
+        case, style, scene, mapping = demo_parts()
+        with tempfile.TemporaryDirectory() as t:
+            gs_scene.render_dir(scene, style, mapping, t, png='native', naive=True)
+            self.assertTrue(os.path.isfile(os.path.join(t, 'naive_manifest.json')))
+            ver = gs_verify.verify_output(t, scene, style, mapping, manifest_name='naive_manifest.json')
+            self.assertEqual(ver['mode'], 'naive-drift')
+            self.assertEqual(ver['status'], 'failed')
+            nm = ver['metrics']
+            self.assertLess(nm['palette_adherence_pct'], 100.0)
+            self.assertLess(nm['font_adherence_pct'], 100.0)
+            self.assertLess(nm['stroke_adherence_pct'], 100.0)
+            self.assertLess(nm['radius_adherence_pct'], 100.0)
+            self.assertLess(nm['glyph_consistency_pct'], 100.0)
+            self.assertLess(nm['consistency_index'], 50.0)
+            self.assertEqual(nm['label_preservation_pct'], 100.0)
+            self.assertEqual(nm['count_preservation_pct'], 100.0)
+            for cid in ('palette_locked', 'fonts_locked', 'strokes_locked', 'radii_locked', 'icons_consistent'):
+                self.assertIn(cid, ver['failed'], cid)
+            for cid in ('counts_preserved', 'labels_preserved'):
+                self.assertNotIn(cid, ver['failed'], cid)
+
+    def test_19_contract_parse_and_result_assembly(self):
+        case, style, scene, mapping = demo_parts()
+        parsed = gs_case.parse_contract(case)
+        self.assertTrue(parsed['found'])
+        self.assertIn('case_id', parsed['required'])
+        self.assertIn('verification', parsed['required'])
+        cc = gs_case.check_contract(parsed, {'case_id': 'demo-series-01'})
+        self.assertIn('figures', cc['missing'])
+        self.assertEqual(cc['required'], len(parsed['required']))
+        self.assertNotIn('case_id', cc['missing'])
+        with tempfile.TemporaryDirectory() as t:
+            manifest = gs_scene.render_dir(scene, style, mapping, t, png='native')
+            ver = gs_verify.verify_output(t, scene, style, mapping)
+            result = gs_result.build_result(scene, style, mapping, ver, manifest, contract=parsed)
+            self.assertEqual(result['status'], 'completed')
+            for name in ('case_id', 'figures', 'figure_files', 'preview_files', 'style_config', 'asset_mapping', 'verification', 'status'):
+                self.assertIn(name, result)
+                self.assertIsNotNone(result[name])
+            self.assertEqual(result['case_id'], 'demo-series-01')
+            self.assertEqual(len(result['figures']), 3)
+            self.assertEqual(len(result['figure_files']), 3)
+            self.assertEqual(len(result['preview_files']), 3)
+            self.assertTrue(all(p.startswith('figures/') for p in result['figure_files']))
+            self.assertTrue(all(p.endswith('.png') for p in result['preview_files']))
+            self.assertTrue(result['contract']['ok'])
+            self.assertEqual(result['contract']['missing'], [])
+            self.assertTrue(result['reuse']['apply_rules'])
+            self.assertEqual(result['reuse']['unused_assets'], ['asset-vial-unused'])
+            self.assertTrue(result['limits'])
+            self.assertTrue(result['notes'])
+            self.assertEqual(result['summary']['verification_status'], 'passed')
+            self.assertEqual(result['summary']['png_backends'], ['native'])
+            path, _ = gs_result.write_result(t, result, style=style, mapping=mapping)
+            for name in ('result.json', 'style_config.json', 'asset_mapping.json'):
+                self.assertTrue(os.path.isfile(os.path.join(t, name)), name)
+            saved = json.loads(Path(path).read_text(encoding='utf-8'))
+            self.assertEqual(saved['style_config']['palette']['primary'], style['palette']['primary'])
+            self.assertEqual(saved['asset_mapping']['summary']['unresolved'], 0)
+            figs = {f['id']: f for f in result['figures']}
+            self.assertEqual([o['id'] for o in figs['fig2-electrode']['objects']], ['cell', 'electrode', 'heater', 'valve'])
+            self.assertEqual(figs['fig2-electrode']['objects'][0]['count'], 2)
+            self.assertEqual(figs['fig1-flow']['assets_used']['asset-lamp']['occurrences'], 1)
+    def test_20_result_partial_and_alias(self):
+        case, style, scene, mapping = demo_parts()
+        with tempfile.TemporaryDirectory() as t:
+            manifest = gs_scene.render_dir(scene, style, mapping, t, png='native')
+            ver = gs_verify.verify_output(t, scene, style, mapping)
+            contract = {'found': True, 'path': 'output_contract',
+                        'required': ['case_id', 'style', 'mystery_field_zz'], 'raw': {}, 'warnings': []}
+            result = gs_result.build_result(scene, style, mapping, ver, manifest, contract=contract)
+            self.assertEqual(result['status'], 'partial')
+            self.assertIn('style', result)
+            self.assertEqual(result['style'], result['style_config'])
+            self.assertEqual(result['contract']['missing'], ['mystery_field_zz'])
+            self.assertIn('contract_fields', result['verification']['failed'])
+            self.assertTrue(any(u['item'] == 'failed check' for u in result['uncertainties']))
+
+    def test_21_svgscan_and_wrap_helpers(self):
+        clean = '<svg xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="10" height="10" fill="#FFFFFF"/></svg>'
+        self.assertEqual(gs_verify.scan_svg_text(clean), [])
+        bad = ('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script>'
+               '<image href="https://example.org/a.png"/><a href="file:///tmp/x">x</a></svg>')
+        probs = gs_verify.scan_svg_text(bad)
+        self.assertTrue(any('script' in p for p in probs))
+        self.assertTrue(any('raster' in p for p in probs))
+        self.assertTrue(any('external reference' in p for p in probs))
+        self.assertTrue(any('file scheme' in p for p in probs))
+        for s in ['短文本', '多行换行测试 Long Label With Several Words', '一句话，带标点；还有 English words 和 123 数字。', 'onelongsinglewordwithoutspaces']:
+            lines = gs_scene.wrap_text(s, 8.0)
+            self.assertGreaterEqual(len(lines), 1)
+            self.assertEqual(''.join(lines), s)
+        self.assertEqual(gs_scene.wrap_text('', 8.0), [''])
+        stem = gs_scene.sanitize_stem('图 1/a:b')
+        self.assertNotIn(' ', stem)
+        self.assertNotIn('/', stem)
+        stems = gs_scene.figure_stems([{'id': 'fig a'}, {'id': 'fig_a'}, {'id': 'fig?a'}])
+        self.assertEqual(len(stems), 3)
+        self.assertEqual(len(set(stems.values())), 3)
+
+    def test_22_cli_commands_and_error_codes(self):
+        script = SCRIPTS / 'series.py'
+        case_path = str(ASSETS / 'case_demo.json')
+        with tempfile.TemporaryDirectory() as t:
+            def run(*extra):
+                return subprocess.run([sys.executable, '-B', '-X', 'utf8', str(script)] + list(extra),
+                                      cwd=t, capture_output=True, text=True, encoding='utf-8', timeout=180)
+
+            r = run('version')
+            self.assertEqual(r.returncode, 0)
+            self.assertIn('graphics-series.style/1', r.stdout)
+            r = run('inspect', '--case', case_path, '--out', 'summary.json')
+            self.assertEqual(r.returncode, 0)
+            summary = json.loads(Path(t, 'summary.json').read_text(encoding='utf-8'))
+            self.assertEqual(summary['case_id'], 'demo-series-01')
+            self.assertEqual(summary['figures'], 3)
+            self.assertEqual(summary['assets'], 8)
+            r = run('style', '--case', case_path, '--set', 'stroke.corner_radius=10', '--out', 'style.json')
+            self.assertEqual(r.returncode, 0)
+            style = json.loads(Path(t, 'style.json').read_text(encoding='utf-8'))
+            self.assertEqual(style['stroke']['corner_radius'], 10)
+            r = run('adopt', '--case', case_path, '--out', 'scene.json')
+            self.assertEqual(r.returncode, 0)
+            r = run('map', '--scene', 'scene.json', '--style', 'style.json', '--out', 'mapping.json')
+            self.assertEqual(r.returncode, 0)
+            mapping = json.loads(Path(t, 'mapping.json').read_text(encoding='utf-8'))
+            self.assertEqual(mapping['summary']['unresolved'], 0)
+            r = run('render', '--scene', 'scene.json', '--style', 'style.json', '--mapping', 'mapping.json',
+                    '--out', 'out', '--png', 'native')
+            self.assertEqual(r.returncode, 0)
+            self.assertTrue(os.path.isfile(os.path.join(t, 'out', 'style_config.json')))
+            self.assertTrue(os.path.isfile(os.path.join(t, 'out', 'asset_mapping.json')))
+            r = run('verify', '--out', 'out', '--scene', 'scene.json', '--style', 'style.json', '--mapping', 'mapping.json')
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r = run('result', '--out', 'out', '--scene', 'scene.json', '--style', 'style.json', '--mapping', 'mapping.json',
+                    '--case', case_path)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            result = json.loads(Path(t, 'out', 'result.json').read_text(encoding='utf-8'))
+            self.assertEqual(result['status'], 'completed')
+            r = run('contract', '--case', case_path, '--result', os.path.join(t, 'out', 'result.json'))
+            self.assertEqual(r.returncode, 0)
+            fig1 = os.path.join(t, 'out', 'figures', 'fig1-flow.svg')
+            r = run('svgscan', '--svg', fig1)
+            self.assertEqual(r.returncode, 0)
+            r = run('audit', '--style', 'style.json', '--scene', 'scene.json', '--mapping', 'mapping.json',
+                    '--svg', fig1, '--out', 'audit.json')
+            self.assertEqual(r.returncode, 0)
+            audit = json.loads(Path(t, 'audit.json').read_text(encoding='utf-8'))
+            self.assertEqual(audit['metrics']['consistency_index'], 100.0)
+            r = run('inspect', '--case', 'no-such-file.json')
+            self.assertEqual(r.returncode, 2)
+            self.assertIn('error:', r.stderr)
+            r = run('style', '--case', case_path, '--set', 'badkey=1')
+            self.assertEqual(r.returncode, 2)
+            r = run('style', '--case', case_path, '--set', 'badpair')
+            self.assertEqual(r.returncode, 2)
+            Path(t, 'out', 'figures', 'fig1-flow.svg').write_text('<svg></svg>', encoding='utf-8')
+            r = run('verify', '--out', 'out', '--scene', 'scene.json', '--style', 'style.json', '--mapping', 'mapping.json')
+            self.assertEqual(r.returncode, 1)
+            r = run('verify', '--out', 'out', '--scene', 'scene.json', '--style', 'style.json', '--mapping', 'mapping.json',
+                    '--allow-fail', '--out-json', 'ver.json')
+            self.assertEqual(r.returncode, 0)
+
+    def test_23_cli_demo_end_to_end(self):
+        script = SCRIPTS / 'series.py'
+        with tempfile.TemporaryDirectory() as t:
+            out = os.path.join(t, 'demo-out')
+            r = subprocess.run([sys.executable, '-B', '-X', 'utf8', str(script), 'demo', '--out', out, '--png', 'native'],
+                               cwd=t, capture_output=True, text=True, encoding='utf-8', timeout=240)
+            self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-800:])
+            report = json.loads(Path(out, 'demo_report.json').read_text(encoding='utf-8'))
+            self.assertTrue(report['synthetic_sample'])
+            self.assertEqual(report['unified']['status'], 'passed')
+            self.assertEqual(report['naive_baseline']['status'], 'failed')
+            self.assertEqual(report['unified']['metrics']['consistency_index'], 100.0)
+            self.assertLess(report['naive_baseline']['metrics']['consistency_index'], 50.0)
+            self.assertGreater(report['comparison']['consistency_index']['delta'], 50.0)
+            self.assertEqual(report['comparison']['label_preservation_pct']['unified'], 100.0)
+            for name in ('result.json', 'style_config.json', 'asset_mapping.json', 'render_manifest.json', 'scene.json'):
+                self.assertTrue(os.path.isfile(os.path.join(out, name)), name)
+            self.assertTrue(os.path.isfile(os.path.join(out, 'naive-baseline', 'naive_manifest.json')))
+            res = json.loads(Path(out, 'result.json').read_text(encoding='utf-8'))
+            self.assertEqual(res['status'], 'completed')
+            self.assertEqual(res['verification']['status'], 'passed')
+            self.assertEqual(res['summary']['png_backends'], ['native'])
+            self.assertTrue(res['contract']['ok'])
+            self.assertEqual(len(res['figure_files']), 3)
+
+
+if __name__ == '__main__':
+    unittest.main()

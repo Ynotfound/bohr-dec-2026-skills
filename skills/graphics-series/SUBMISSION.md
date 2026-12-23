@@ -1,0 +1,94 @@
+# SUBMISSION · graphics-series
+
+- 挑战：`challenge-c6011c12` 科研绘图·系列图的素材与风格统一（G01 系列图的素材与风格统一）
+- 技能目录：`/skills/weekly-skill/`（仓库路径 `skills/graphics-series/`）
+- 运行环境：Python 3 标准库；Pillow 为可选增强（用于 PNG 预览渲染中文系统字体），无 Pillow 时回退纯标准库光栅器或外部 SVG 转换器
+- 声明：本文“好效果”中的数值全部来自本技能自带的自造样例 `assets/case_demo.json`（**自造样例，不代表官方评分**）
+
+## 好任务
+
+题目给定一份 `case.json`：一组已确认的素材台账（id、名称、类型、图标提示、可用数量）、若干张系列图（每张图有标题、对象、对象数量、标签、连线、布局与方向）、样式要求（配色角色、字体与字号、线宽、圆角、图标尺寸、画布、方向、色位）以及输出契约。要求把这组图按统一的素材与风格重绘，并交付：
+
+1. **可编辑 SVG**（权威交付物）与 PNG 预览；
+2. **可复用的样式配置**与**素材映射表**（含未用素材）；
+3. 满足输出契约的 `result.json`。
+
+评分关注三点：指定的对象/素材/数量是否正确；系列图的风格、图标、配色、字体是否统一；原始科学内容（对象数量、方向朝向、标签文字）是否完整保留。
+
+这是一道好任务：输入与验收点都能从 `case.json` 客观读出，交付物既要求“好看统一”又能用确定指标核验；同时它直击科研绘图的真实痛点——同一素材在多张图里被画成不同图标、颜色、圆角、线宽，或重绘时把标签和数量弄丢。
+
+## 好作品
+
+技能包结构（均在 `/skills/weekly-skill/` 下）：
+
+| 路径 | 职责 |
+| --- | --- |
+| `SKILL.md` | 入口说明：触发条件、七步工作流、命令示例、`--set` 覆盖、输出契约、限制与异常处置 |
+| `references/style-rules.md` | 9 角色调色板、WCAG 对比度阈值与自动微调、字体/线宽/圆角/画布令牌、SVG 属性锁定约定、审计指标口径 |
+| `references/workflow.md` | 命令与参数参考、清单结构、布局与连线规则、复用流程、退出码 |
+| `references/output-contract.md` | `result.json` 字段定义、契约解析与别名补位、`verification` 结构、`status` 语义 |
+| `scripts/series.py` | CLI：`inspect / style / adopt / map / render / verify / audit / svgscan / contract / result / demo / version` |
+| `scripts/gs_style.py` | 样式令牌收集、默认推导、对比度微调、校验（schema `graphics-series.style/1`） |
+| `scripts/gs_icons.py` | 24 个扁平图标（化学反应器、泵、光源、传感器、阀门、电极、加热、分子、电池等）与 12 位几何指纹 |
+| `scripts/gs_case.py` | 案例归一化（中英文字段别名）、素材匹配（显式 id → 精确名 → 角色 → 包含 → 二元组相似度阈值 48 → 关键词）、用量台账、契约解析 |
+| `scripts/gs_scene.py` | 确定性 SVG 渲染器（flow/row/grid/free 布局、四方向、连线避让药丸标签、多行文本 `<tspan>` 保字）与漂移基线 |
+| `scripts/gs_png.py` | PNG 后端：`pillow` → `external`（rsvg-convert/inkscape/magick）→ `native`（标准库 SDF 光栅器）级联与回退记录 |
+| `scripts/gs_verify.py` | SVG 审计（调色板/字体/线宽/圆角/图标指纹/标签/数量）、卫生扫描、16 项 `verify` 检查 |
+| `scripts/gs_result.py` | `result.json` 组装：图件清单、复用令牌与规则、不确定性、限制说明、契约检查 |
+| `assets/case_demo.json` | 自造虚构样例：8 件虚构素材、3 张虚构图稿（流程 / 电极 / 步骤）、虚构契约 |
+| 仓库 `tests/test_graphics_series_skill.py` | 23 个 `unittest` 用例，覆盖样式数学、对比度、图标库、案例采纳、映射与数量冲突、渲染确定性、PNG 后端、篡改检测、漂移基线、契约、CLI 退出码与端到端演示 |
+
+设计要点：
+
+- **一份配置锁全局**：所有图共享同一 `style_config.json`；颜色越界自动按 WCAG 微调并留痕（`adjustments`）；SVG 中以 `class` 与 `data-*` 属性标注对象组、图标组、色位与实例号，外部审计可按同一口径复核。
+- **素材复用可追溯**：每件素材固定图标键、指纹与角色色位，映射表记录每图每对象的绑定依据与得分；用量超过 `available` 会显式告警，未用素材标 `unused`，未命中不猜测而是进入 `unresolved`。
+- **科学内容不丢**：标签与说明作为可编辑 `<text>/<tspan>` 保留逐字原文；对象 `count` 展开为实例；连线引用未知对象或零长度时跳过并记录；校验对期望实例数与标签逐项比对。
+- **可复核的对照**：`render --naive` 用同一渲染器注入典型漂移（混色、换字体、变线宽、变圆角、换图标变体并旋转），再用同一审计函数与统一流水线对比，证明指标能区分“统一”与“漂移”。
+- **确定性**：无时间戳、无随机数；相同输入重复渲染得到字节一致的 SVG（及同后端 PNG），整个技能纯标准库、离线可跑。
+
+## 好效果
+
+以下为自造样例 `assets/case_demo.json` 的实测结果（**自造样例，不代表官方评分**）：
+
+```bash
+SK=/skills/weekly-skill
+python3 $SK/scripts/series.py demo --out /tmp/gs-demo --png auto
+```
+
+样例包含 3 张图、11 个对象定义（按数量展开为 13 个实例）、8 件素材（7 件使用、1 件未用：`asset-vial-unused`）、13 条对象标签与 7 条连线（其中 5 条带标签）。运行结果（PNG 后端 `pillow`，使用系统中文无衬线字体）：
+
+| 指标 | 统一流水线 | 故意漂移基线 |
+| --- | --- | --- |
+| 校验状态 `verification.status` | `passed`（16 项检查全部通过） | `failed`（`palette_locked`、`fonts_locked`、`strokes_locked`、`radii_locked`、`icons_consistent` 未通过） |
+| `palette_adherence_pct` | 100.0 | 21.92 |
+| `font_adherence_pct` | 100.0 | 0.0 |
+| `stroke_adherence_pct` | 100.0 | 0.0 |
+| `radius_adherence_pct` | 100.0 | 0.0 |
+| `glyph_consistency_pct` | 100.0 | 0.0 |
+| `label_preservation_pct` | 100.0 | 100.0 |
+| `count_preservation_pct` | 100.0 | 100.0 |
+| `consistency_index` | **100.0** | **4.38**（差值 95.62） |
+
+统一版的观测样本量：13 个对象组、13 个图标组、146 个颜色属性、3 个字体属性、78 个线宽属性、18 个圆角属性；期望/命中实例 13/13、期望/命中标签 13/13、多余实例 0。漂移基线的色板、字体、线宽、圆角、图标全部偏离但对象与标签未丢，说明五项风格指标确实在测“风格统一”，而标签与数量指标在测“内容保留”，互不混淆。
+
+素材复用结果（`asset_mapping.json` / `result.json` 的 `assets` 与 `reuse`）：
+
+| 素材 | 图标键 | 指纹（前 12 位） | 色位 | 使用次数 | 用于图 |
+| --- | --- | --- | --- | --- | --- |
+| 反应器 `asset-reactor` | reactor | `b2985c68e039` | primary | 4 | fig1-flow、fig2-electrode、fig3-steps |
+| 循环泵 `asset-pump` | pump | `059e7324c762` | secondary | 2 | fig1-flow、fig3-steps |
+| 光源 `asset-lamp` | laser | `7da978177b2a` | accent | 2 | fig1-flow、fig3-steps |
+| 传感器 `asset-sensor` | detector | `15dd59a253c3` | primary | 1 | fig1-flow |
+| 阀门 `asset-valve` | valve | `f11d45b62b65` | secondary | 1 | fig2-electrode |
+| 电极 `asset-electrode` | electrode | `f4eaa9e796c8` | accent | 2 | fig2-electrode |
+| 加热模块 `asset-heater` | heat | `9abc53546e4e` | primary | 1 | fig2-electrode |
+| 样品瓶 `asset-vial-unused` | vial | `fe2df8b85c76` | secondary | 0 | （未用，已标注） |
+
+其中反应器素材在 3 张图中出现 4 次（流程图中 1 个反应器、电极图中 2 个反应池实例、步骤图中 1 步“装配反应器”），每次都沿用同一 `reactor` 图标指纹与 primary 色位；循环泵与光源也各在两张图中复用同一指纹与色位。`asset-vial-unused` 零使用，被如实列入 `unused_assets`。
+
+其他实测结果：
+
+- 样式对比度：样例给出的 `palette.secondary=#E08A2C` 对白色背景对比度为 2.68（低于 3.0），被自动调为 `#CA7C28` 并记录于 `style_config.adjustments` 与 `result.uncertainties`。
+- `result.json` 状态为 `completed`，`contract.ok=true`（契约要求的 8 个字段全部命中），`summary` 为：图 3、SVG 3、PNG 3、对象 11（映射 11、未解析 0）、素材 8（使用 7、未用 1）、`consistency_index=100.0`；`uncertainties` 共 2 条（启发式采纳提示、对比度微调）。
+- 单元测试：`tests/test_graphics_series_skill.py` 共 23 个用例全部通过，覆盖包结构、样式、图标、采纳、映射、渲染确定性、PNG 后端、校验与篡改、契约、CLI 与端到端演示。
+- 说明：以上结果来自本机以自造样例运行 `demo`；平台隐藏用例的 `case_id`、素材、图稿与契约均不同，会走同一流水线按实际输入生成，**自造样例，不代表官方评分**。

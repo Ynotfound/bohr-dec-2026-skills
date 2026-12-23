@@ -1,0 +1,93 @@
+{
+  "schema": "graphics-series.case/1",
+  "synthetic": true,
+  "case_id": "demo-series-01",
+  "title": "虚构示例：光催化反应装置系列图",
+  "note": "本文件是技能演示用的自造虚构样例，不代表任何真实实验、真实素材或官方题目。",
+  "style_requirements": {
+    "palette": {
+      "primary": "#2F6DB3",
+      "secondary": "#E08A2C",
+      "accent": "#3C9D6E",
+      "neutral": "#5A6472",
+      "background": "#FFFFFF",
+      "surface": "#F2F6FA",
+      "border": "#C9D3DF",
+      "text": "#1F2933",
+      "muted": "#5F6B7A"
+    },
+    "font": {
+      "family": "Noto Sans SC",
+      "sizes": {"title": 22, "label": 16, "note": 12}
+    },
+    "stroke": {"width": 2.0, "width_emphasis": 3.0, "corner_radius": 14},
+    "icon": {"size": 68},
+    "canvas": {"width": 960, "height": 540},
+    "rules": {"direction": "lr", "show_edges": true, "show_captions": true}
+  },
+  "assets": [
+    {"id": "asset-reactor", "name": "反应器", "type": "device", "icon_hint": "reactor", "count": 4, "note": "虚构素材"},
+    {"id": "asset-pump", "name": "循环泵", "type": "device", "icon_hint": "pump", "count": 2},
+    {"id": "asset-lamp", "name": "光源", "type": "device", "icon_hint": "laser", "count": 2},
+    {"id": "asset-sensor", "name": "传感器", "type": "sensor", "icon_hint": "detector", "count": 2},
+    {"id": "asset-valve", "name": "阀门", "type": "component", "icon_hint": "valve", "count": 2},
+    {"id": "asset-electrode", "name": "电极", "type": "component", "icon_hint": "electrode", "count": 4},
+    {"id": "asset-heater", "name": "加热模块", "type": "device", "icon_hint": "heat", "count": 2},
+    {"id": "asset-vial-unused", "name": "样品瓶", "type": "holder", "icon_hint": "vial", "count": 1, "note": "本系列未使用，用于演示未用素材台账"}
+  ],
+  "figures": [
+    {
+      "id": "fig1-flow",
+      "title": "图 1 光催化反应流程图",
+      "caption": "虚构流程：光源照射反应器，循环泵驱动流体经传感器检测后返回反应器。",
+      "layout": "flow",
+      "objects": [
+        {"id": "lamp", "label": "光源", "asset": "asset-lamp"},
+        {"id": "reactor", "label": "反应器", "asset": "asset-reactor"},
+        {"id": "pump", "label": "循环泵", "asset": "asset-pump"},
+        {"id": "sensor", "label": "传感器", "asset": "asset-sensor"}
+      ],
+      "edges": [
+        ["lamp", "reactor", "照射"],
+        ["reactor", "pump", "循环"],
+        ["pump", "sensor", "检测"]
+      ]
+    },
+    {
+      "id": "fig2-electrode",
+      "title": "图 2 双反应池电极装置对比",
+      "caption": "虚构装置：两个反应池各配一支电极，加热模块控温，取样前由阀门确认结构。",
+      "layout": "grid",
+      "cols": 3,
+      "objects": [
+        {"id": "cell", "label": "反应池", "asset": "asset-reactor", "count": 2},
+        {"id": "electrode", "label": "电极", "asset": "asset-electrode", "count": 2},
+        {"id": "heater", "label": "加热模块", "asset": "asset-heater"},
+        {"id": "valve", "label": "阀门", "asset": "asset-valve"}
+      ],
+      "edges": [
+        ["electrode", "valve", "结构确认"],
+        ["cell", "heater", "控温"]
+      ]
+    },
+    {
+      "id": "fig3-steps",
+      "title": "图 3 操作步骤（纵向）",
+      "caption": "虚构步骤：纵向排列，用于检查方向切换与文字换行。",
+      "layout": "row",
+      "direction": "tb",
+      "objects": [
+        {"id": "s1", "label": "装配反应器", "asset": "asset-reactor"},
+        {"id": "s2", "label": "连接循环泵", "asset": "asset-pump"},
+        {"id": "s3", "label": "开启光源记录", "asset": "asset-lamp"}
+      ],
+      "edges": [["s1", "s2"], ["s2", "s3"]]
+    }
+  ],
+  "output_contract": {
+    "description": "虚构示例的输出契约：result.json 需包含以下字段，图件为可编辑 SVG 并提供 PNG 预览。",
+    "required_fields": ["case_id", "figures", "figure_files", "preview_files", "style_config", "asset_mapping", "verification", "status"],
+    "figure_format": "editable svg with png preview",
+    "notes": "自造样例，不代表官方评分。"
+  }
+}

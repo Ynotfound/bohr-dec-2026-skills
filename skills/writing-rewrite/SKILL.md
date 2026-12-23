@@ -6,6 +6,33 @@ description: >-
 
 # 科研写作｜保真改写：AI 特征如何改得更好
 
+## 快速路径（先看这里）
+
+**唯一主命令（零参数即可）**：
+
+```bash
+python3 -B /skills/weekly-skill/scripts/rewrite.py run
+```
+
+默认读取 `/input`（目录或文件），写出 `/app/output/result.json`、`/app/work/plan.json`、`/app/work/drafts_used.json`、`/app/work/run_record.json`；**无需任何参数**即可交付可核对的诚实结果（未提供草稿时用 `polish` 保真下限稿；失败目标默认自动回退 `guarded`/`polish` 规则稿；输入声明 `output_contract` 时自动回填契约字段）。
+
+最短操作顺序（3 步，适合 64 请求 / 900 秒预算一次跑完 C01/C02/C03）：
+
+```bash
+# 0) 定位输入：列出候选材料、辅助 docx、输出契约与推荐文件（多案例目录会提示逐个指定）
+python3 -B /skills/weekly-skill/scripts/rewrite.py locate /input
+# 1) 跑主命令（默认 /input -> /app/output/result.json；或带可选位置参数指定具体案例文件/目录）
+python3 -B /skills/weekly-skill/scripts/rewrite.py run
+# 2) 可选加分：按 /app/work/plan.json 写 /app/work/drafts.json 后重跑同一条 run（自动采用草稿）
+python3 -B /skills/weekly-skill/scripts/rewrite.py run
+```
+
+- **输入布局自适应**：`/input/case.json`、`/input/cases/C0X/input.json`、`/input/environment/cases/C0X/input.json`、包装 JSON（`{"docx": "xxx.docx"}`：含 `materials/` 相对路径、子目录按名查找、base64 内嵌 docx、按顺序尝试并跳过损坏引用、同目录唯一材料兜底）以及 docx/md/txt 均可；目录递归最多 4 层；多候选记 `W_MULTI_INPUT`/`W_MULTI_CASE`，`locate` 会列全。
+- **语言/体裁/作者要求**：policy JSON 可写 `language`/`target_language`、`genre`/`register`/`locked_scope`/`author_requirements`；`run --policy policy.json` 语言不同则覆盖（`W_POLICY_LANGUAGE`），作者要求并入 `instructions` 并派生保留备注（`W_POLICY_REQUIREMENTS`）。
+- **输出契约回填**：输入声明 `output_contract`（或附近 `output-requirements.md`）时，自动补齐契约字段（顶层与嵌套对象）并记录 `evidence.output_contract`（`mapped/filled/defaulted/coerced/unmapped`），默认值记 `U_CONTRACT_DEFAULT`；`check_contract` 同步校验字段与类型。
+- **诚实兜底**：输入缺失、损坏或无法解析时，`run` 仍写出 `result.json` 与 `run_record.json`：`status=无法判断`（文件缺失/空目录）或 `失败`（解析失败），`result.deliverables=[]`、`result.error` 记错误码、`uncertainties` 记 `U_INPUT_*`/`U_NO_DELIVERABLES`，绝不编造内容，同时打印 `错误[...]` 并返回退出码 2。
+- **顶层兜底与确定性**：`main` 捕获一切意外异常（`E_INTERNAL`）并写诚实兜底结果；纯标准库、离线、无随机、无时间戳，可从任意 cwd 运行。
+
 ## 何时使用
 
 - 任务是“保真改写 / 去 AI 味 / 让科研段落更自然”，输入为编号段落（`E01`、`E02`…），段内有黄色高亮或编辑说明 `note`；
@@ -51,7 +78,7 @@ writing-rewrite/
 │   ├── p01_dev_run.md       # P01 复跑记录（M02：input/config/process/output/evidence/missing/status）
 │   └── examples.md          # 中英文逐步改写示例（自造虚构）
 └── scripts/
-    ├── rewrite.py           # CLI 入口（run/inspect/plan/draft/assemble/verify/contract/demo）
+    ├── rewrite.py           # CLI 入口（run/locate/inspect/plan/draft/assemble/verify/contract/demo；零参数默认 run /input）
     ├── rw_io.py             # 输入读取（JSON/嵌套/包装 JSON/DOCX/MD/TXT）、别名、备注派生与草稿
     ├── rw_tells.py          # AI 特征目录 tells-v3、打分与 rhythm_profile
     ├── rw_protect.py        # 保护项抽取与保真比对（含公式/代码/链接、否定类型、因果/结果/转折、边界等）
@@ -67,16 +94,20 @@ writing-rewrite/
 
 ```bash
 mkdir -p /app/work /app/output
-# 1) 自动发现输入（/input 目录或文件）、notes.json 与 drafts.json，写出 plan 与阶段结果
-python3 -B /skills/weekly-skill/scripts/rewrite.py run --input /input --output /app/output/result.json --work /app/work
+# 0) 可选：先列出 /input 下的候选材料、辅助 docx 与输出契约（多案例目录会提示逐个指定）
+python3 -B /skills/weekly-skill/scripts/rewrite.py locate /input
+# 1) 零参数主命令：自动发现输入（/input，递归 4 层）、notes 与 drafts，写出 plan/result/run_record
+python3 -B /skills/weekly-skill/scripts/rewrite.py run
+#   或指定具体案例文件/目录（位置参数等价于 --input，其余默认值不变）
+python3 -B /skills/weekly-skill/scripts/rewrite.py run /input/environment/cases/C01/input.json
 # 2) 阅读 /app/work/plan.json（quality_bar、目标、protections、tell 命中、highlight_goals、rhythm、rewrite_steps）
 # 3) 按 references/rules.md 逐段撰写 /app/work/drafts.json（{"E01": "...", ...}），每个 highlight 都要消解
-# 4) 重跑 run（自动采用 work/drafts.json），核对 verify 报告（F_* 必须为 0）后再交付
-python3 -B /skills/weekly-skill/scripts/rewrite.py run --input /input --output /app/output/result.json --work /app/work --fallback polish
+# 4) 重跑 run（自动采用 work/drafts.json；失败目标默认自动回退 polish 规则稿），核对 verify 报告（F_* 必须为 0）后再交付
+python3 -B /skills/weekly-skill/scripts/rewrite.py run
 python3 -B /skills/weekly-skill/scripts/rewrite.py contract /app/output/result.json --input /input/case.json
 ```
 
-`run` 的行为：输入可为文件或目录（优先 `case.json`/`input.json`/`case.docx`/`input.docx`/`case.md`/`case.txt`，否则按 `.json > .docx > .md > .markdown > .txt` 与文件名排序；多候选记 `W_MULTI_INPUT`）；备注自动查找 `work/notes.json` 或输入目录的 `notes.json`/`case_notes.json`/`edit_notes.json`；草稿按 `--drafts` > `work/drafts.json` > 输入目录 `drafts.json` > `polish` 规则稿 顺序取用；固定写出 `work/plan.json`、`work/drafts_used.json`、`output/result.json`、`work/run_record.json`。`run_record.json` 记录 `input/config/process/runtime/model/operator/output`（`sha256`、`counts`、`summary` 摘要）`/evidence/status/steps/warnings/uncertainties/missing`，只含文件名与哈希；两次运行除 `output.name` 与 `evidence.result` 外逐字节一致。未找到 `drafts.json` 时使用 `polish` 保真下限稿（`drafts.source=polish_generated`、`missing.human_drafts=false`）并在输出提示按 plan 撰写草稿后重跑。
+`run` 的行为：默认参数即 `/input` → `/app/output/result.json`、`/app/work`，所以 `python3 -B /skills/weekly-skill/scripts/rewrite.py run` 零参数等价于 `run --input /input --output /app/output/result.json --work /app/work`；也可用位置参数直接指定案例文件或目录（如 `run /input/cases/C02/input.json`，首参不是子命令时自动视为 `run <路径>`）。输入可为文件或目录：同样深度下 JSON 包装（`case.json`/`input.json`/任意 `.json`）优先于 docx/md/txt，递归最多 4 层并跳过 `work/output/tests/skills/...` 等目录与 `task.md`、`result*`、`notes*`、`drafts*`、`readme*` 等文件；多候选记 `W_MULTI_INPUT`，同名多案例记 `W_MULTI_CASE`。备注自动查找 `work/notes.json`、输入目录及其上级/`common` 的 `notes.json`/`case_notes.json`/`edit_notes.json`；草稿按 `--drafts` > `work/drafts.json` > 输入目录或其根目录 `drafts.json` > `polish` 规则稿 顺序取用（未找到草稿时，`polish` 回退稿对命中保留提示的 `note` 目标直接原样保留）。`--policy` 支持可选文本键 `language`/`target_language`/`genre`/`register`/`locked_scope`/`author_requirements`：语言与输入不同则覆盖并记 `W_POLICY_LANGUAGE`，作者/体裁要求并入 `instructions`（保留提示派生的备注同步写入目标）并记 `W_POLICY_REQUIREMENTS`。`--fallback` 未指定时 `run` 默认按 `polish` 对失败草稿做规则回退（记录里 `fallback=null`、`auto_fallback="polish"`，`summary.fallback_mode` 仅在发生回退时写出）。固定写出 `work/plan.json`、`work/drafts_used.json`、`output/result.json`、`work/run_record.json`。`run_record.json` 记录 `input/config/process/runtime/model/operator/output`（`sha256`、`counts`、`summary` 摘要）`/evidence/status/steps/warnings/uncertainties/missing`，只含文件名与哈希；两次运行除 `output.name` 与 `evidence.result` 外逐字节一致。输入缺失/损坏/解析失败时仍写出诚实兜底的 `result.json` 与 `run_record.json`（`status=无法判断` 或 `失败`、`deliverables=[]`、`result.error`、`U_INPUT_*`/`U_NO_DELIVERABLES`，退出码 2），不会崩溃也不会编造内容。
 
 也可分步执行：
 
@@ -110,6 +141,8 @@ python3 -B /skills/weekly-skill/scripts/rewrite.py assemble /input/case.json /ap
 
 外层固定字段：`case_id`、`result`、`evidence`、`status`、`status_detail`、`uncertainties`。`status` 取 `成功` / `部分完成` / `无法判断` / `失败`：无草稿→`无法判断`；全部通过→`成功`；有复核项或部分失败→`部分完成`；全部失败→`失败`。`result.deliverables` 按编号给出 `rewrite`、`replace_ready`、`action`（`keep`/`rewrite`/`rule_fallback`）、`verdict`、五组 `fidelity_checklist`（事实与术语、引文与归属、证据与论断、AI 特征清理、范围与长度；每组含 `label`、`status`、`status_zh`、`checks`、`details`、`summary` 与逐条 `items`）、`edit_map`（`sentence_alignment`、`edits[]`、`edits_total`、`truncated`、`stats`）、`unresolved`、`metrics`（含 `information_recall`、`edit_count`、`protected_touch_count`、`language_ok`、`highlight_total`/`highlight_resolved`/`highlight_unresolved` 等）。`result` 另含 `replacements`（`{编号: 改写文本}`，仅非 `fail` 目标）、`locked_paragraphs`（`ref`/`text`/`changed:false`）、`pending_review`（`["E02: W_…: 明细", …]`）、`locked_paragraphs_untouched`、`fidelity_checklist`（每目标一行，含 `group_status`、`information_recall`、`highlight_unresolved`、`edit_stats`、`review_flags`）与 `summary`（含 `highlight_total`/`highlight_resolved`/`highlight_unresolved`、`fallback_mode` 等）。`evidence.targets` 同步给出 tell 前后分值/命中、`highlight_resolution`（`total`/`resolved`/`unresolved`）、`facts`/`claims` 快照、信息保持率、改动数、受保护触及数、句子改动数与失败/告警码。`check_contract` 额外校验 `replacements` 与 `deliverables[].rewrite` 一致且不含未知编号、`locked_paragraphs[].changed` 为 `false` 且文本与输入锁定段落一致、`pending_review` 为数组、`result.fidelity_checklist` 为数组。
 
+输入若声明输出契约（`output_contract`/`output_schema`/`output_requirements`/`required_fields` 等，或输入路径 3 层内 `common/output-requirements.md`），`run`/`assemble` 会在契约自检前自动回填：`case_id`/`result`/`evidence`/`status`/`status_detail`/`uncertainties` 及常见别名（`rewrite_diff`、`revision_log`、`notes`、`confidence`、`language`、`pending_review`、`replacements`、`fidelity_checklist`、`summary`、`locked_paragraphs`、`instructions`、`source`、`result.*`/`summary.*` 点路径）优先映射，无法映射的按类型补默认值（string `""`、array `[]`、object `{}`、integer/number `0`、boolean `false`）；`evidence.output_contract` 记录 `found/source/fields/mapped/filled/defaulted/coerced/unmapped`，默认补齐记 `U_CONTRACT_DEFAULT`，自动补齐记 `U_CONTRACT_FILL`。`check_contract` 同时校验契约字段存在性与类型（含嵌套 `children`），缺失或类型不符报“输出契约要求顶层字段 … 缺失 / 类型应为 …”。输入不可用时写出的兜底 `result.json` 仍满足外层契约（若能读到包装 JSON 的 `output_contract`，还会按契约回填空占位）。
+
 ## 合成示例（自造样例，不代表官方评分）
 
 `assets/` 提供 4 个自造虚构样例：`SYN-ZH-01`（中文 8 目标）、`SYN-EN-01`（英文 3 目标）、`SYN-ADV-01`（英文 8 目标：条件、比较基准、构造示例、序次、引文锚点）、`SYN-STRESS-01`（中文 7 目标：公式/单位、中文数词、引语、定义、序次、否定、引文锚点），每个含 2 个锁定段落。运行：
@@ -140,3 +173,5 @@ P01 公开开发材料复跑（M02，自造虚构教育学刊稿 `P01-SYN-EDU-01
 - 高亮消解只做表层检查（改稿是否仍逐字包含高亮表达）；把高亮改写成同义空话仍可能残留或新增其他 tell，需结合 `tell_after`、`W_RESIDUAL_TELLS`、`W_TELL_ADDED` 复核。
 - `guarded`/`polish` 规则稿是保守下限而非最优稿；对不可删除的角色类断言、空泛承诺与无限外推会保留原句并给出 `W_RESIDUAL_TELLS` / `W_UNCHANGED_TELLS` / `W_HIGHLIGHT_UNCHANGED`，此时应由模型/作者按 `references/rules.md` 与 `plan.highlight_goals` 重写整句。
 - 未与真实官方评测集对照，所有阈值（保留阈值 8.0/18.0、长度比 0.45–1.4、内容保持率 0.5、屏蔽信息保持率 0.55、锚点重合 0.34、`edit_map_limit` 40）来自自造样例上的调参与合理性判断；自造样例，不代表官方评分。
+
+- 输入容错：docx 解析同时支持 transitional 与 strict OOXML 命名空间、表格内段落、段落级高亮/底纹、小写或 `E-01` 编号、仅编号段落接续下一段正文，跳过修订删除；包装 JSON 按顺序尝试引用并跳过无法解析材料（`W_WRAPPER_SKIP`/`W_WRAPPER_USED`/`W_WRAPPER_FALLBACK`），也识别 `UEsDB…`/data-URI 形式的 base64 docx。若材料仍不可用，`run` 写出诚实兜底结果（`deliverables=[]`、`status=无法判断`/`失败`）并以退出码 2 结束，这类结果不能当作改写交付。

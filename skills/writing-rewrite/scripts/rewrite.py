@@ -13,7 +13,7 @@ from xml.sax.saxutils import escape as xml_escape
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from rw_io import (CaseError, brief_case, load_case, load_drafts, load_json_file, load_policy, sha256_bytes, write_json)
+from rw_io import (CaseError, brief_case, derive_notes, extract_output_contract, load_case, load_drafts, load_json_file, load_policy, normalize_language, sha256_bytes, write_json)
 from rw_protect import protection_snapshot
 from rw_result import GROUP_CODES, GROUP_ORDER, build_result, protected_count, summarize_result
 from rw_rewrite import rewrite_case
@@ -143,14 +143,14 @@ def _print_table(title: str, rows: list[dict]) -> None:
 
 
 def cmd_inspect(args) -> int:
-    case = load_case(args.input, notes=args.notes, case_id=args.case_id)
+    case = load_case(_resolve_input_arg(args.input), notes=args.notes, case_id=args.case_id)
     print(brief_case(case))
     return 0
 
 
 def cmd_plan(args) -> int:
     policy = load_policy(args.policy)
-    case = load_case(args.input, notes=args.notes, case_id=args.case_id)
+    case = load_case(_resolve_input_arg(args.input), notes=args.notes, case_id=args.case_id)
     plan = build_plan(case, policy)
     path = write_json(plan, args.out)
     print(f"case_id={case['case_id']} 已写改写计划: {path}")
@@ -164,7 +164,7 @@ def cmd_plan(args) -> int:
 
 def cmd_draft(args) -> int:
     policy = load_policy(args.policy)
-    case = load_case(args.input, notes=args.notes, case_id=args.case_id)
+    case = load_case(_resolve_input_arg(args.input), notes=args.notes, case_id=args.case_id)
     obj = rewrite_case(case, args.mode, policy)
     path = write_json(obj, args.out)
     print(f"case_id={case['case_id']} mode={args.mode} 草稿已写入: {path}")
@@ -175,7 +175,7 @@ def cmd_draft(args) -> int:
 
 def cmd_assemble(args) -> int:
     policy = load_policy(args.policy)
-    case = load_case(args.input, notes=args.notes, case_id=args.case_id)
+    case = load_case(_resolve_input_arg(args.input), notes=args.notes, case_id=args.case_id)
     drafts = load_drafts(args.drafts, case["case_id"])
     obj = build_result(case, drafts, policy, fallback=args.fallback, source_cmd="rewrite.py assemble")
     path = write_json(obj, args.out)
@@ -186,7 +186,7 @@ def cmd_assemble(args) -> int:
 
 def cmd_verify(args) -> int:
     policy = load_policy(args.policy)
-    case = load_case(args.input, notes=args.notes, case_id=args.case_id)
+    case = load_case(_resolve_input_arg(args.input), notes=args.notes, case_id=args.case_id)
     raw = load_json_file(args.drafts)
     contract_ok = True
     if isinstance(raw, dict) and "result" in raw and "case_id" in raw:
@@ -218,7 +218,7 @@ def cmd_verify(args) -> int:
 
 def cmd_contract(args) -> int:
     policy = load_policy(args.policy)
-    case = load_case(args.input_path) if args.input_path else None
+    case = load_case(_resolve_input_arg(args.input_path)) if args.input_path else None
     obj = load_json_file(args.result)
     problems = check_contract(obj, case, policy)
     if problems:
@@ -230,22 +230,66 @@ def cmd_contract(args) -> int:
     return 0
 
 
-_INPUT_PRIORITY = {".json": 0, ".docx": 1, ".md": 2, ".markdown": 3, ".txt": 4}
-_SKIP_NAME_RE = re.compile(r"(?:^drafts|^notes|notes\.json$|drafts\.json$|^result|^verify_|^plan_|^run_record|^output)", re.I)
+_INPUT_PRIORITY = {".json": 0, ".docx": 1, ".md": 2, ".markdown": 3, ".txt": 4, ".text": 4}
+_PREFERRED_NAMES = ("case.json", "input.json", "case_input.json", "task_input.json", "input_case.json",
+                    "case.docx", "input.docx", "case.md", "input.md", "case.txt", "input.txt")
+_SKIP_DIRS = {"work", "output", "outputs", "results", "result", "node_modules", "__pycache__", ".git", "skills",
+              "submission", ".venv", "venv", "tests", "assets", "references", "scripts", "roundtrip"}
+_SKIP_NAME_RE = re.compile(
+    r"(?:^drafts|^notes|notes\.json$|drafts\.json$|^result|^verify_|^plan_|^run_record|^output|^task\.md$|^readme|"
+    r"^output[-_]?requirements|^task[-_]?instruction|^submission|^skill\.md$|^license|^github_url|^\.|~$)", re.I)
 
 
-def _candidate_files(dirpath: Path) -> list[Path]:
-    out = []
-    for p in sorted(dirpath.iterdir()):
-        if not p.is_file():
+def _candidate_files(dirpath: Path, max_depth: int = 4) -> list[Path]:
+    root = dirpath.resolve()
+    out: list[Path] = []
+    stack = [(root, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        try:
+            entries = sorted(cur.iterdir(), key=lambda x: x.name.lower())
+        except OSError:
             continue
-        if p.suffix.lower() not in _INPUT_PRIORITY:
-            continue
-        if _SKIP_NAME_RE.search(p.name):
-            continue
-        out.append(p)
-    out.sort(key=lambda x: (_INPUT_PRIORITY.get(x.suffix.lower(), 9), x.name.lower()))
+        for p in entries:
+            name = p.name
+            if name.startswith(".") or name == "__pycache__":
+                continue
+            if p.is_dir():
+                if depth < max_depth and name.lower() not in _SKIP_DIRS:
+                    stack.append((p, depth + 1))
+                continue
+            if p.suffix.lower() not in _INPUT_PRIORITY:
+                continue
+            if _SKIP_NAME_RE.search(name):
+                continue
+            out.append(p)
+    out.sort(key=lambda x: (_rank_candidate(x, root), x.as_posix().lower()))
     return out
+
+
+def _rank_candidate(p: Path, root: Path) -> tuple:
+    try:
+        depth = len(p.relative_to(root).parts) - 1
+    except ValueError:
+        depth = 9
+    low = p.name.lower()
+    suf = p.suffix.lower()
+    if low in _PREFERRED_NAMES[:5]:
+        tier = 0
+    elif suf == ".json":
+        tier = 1
+    elif low in _PREFERRED_NAMES:
+        tier = 2
+    else:
+        tier = 3
+    return (tier, depth, _INPUT_PRIORITY.get(suf, 9), low)
+
+
+def _rel_display(p: Path, root: Path) -> str:
+    try:
+        return p.resolve().relative_to(root.resolve()).as_posix()
+    except (ValueError, OSError):
+        return p.name
 
 
 def discover_input(path: Path) -> tuple[Path, list[str]]:
@@ -254,26 +298,50 @@ def discover_input(path: Path) -> tuple[Path, list[str]]:
         return path, warns
     if not path.is_dir():
         raise CaseError("E_FILE", f"输入路径不存在: {path.name or path}")
-    preferred = ("case.json", "input.json", "case.docx", "input.docx", "case.md", "case.txt")
+    root = path.resolve()
     cands = _candidate_files(path)
-    for name in preferred:
-        cand = path / name
-        if cand.is_file():
-            others = [x.name for x in cands if x.name != name]
-            if others:
-                warns.append(f"W_MULTI_INPUT: 目录中另有候选材料 {', '.join(others[:4])}，已按优先级选择 {name}")
-            return cand, warns
     if not cands:
-        raise CaseError("E_FILE", f"输入目录 {path.name or '.'} 中没有可识别的 case.json/docx/md/txt 材料")
-    if len(cands) > 1:
-        warns.append(f"W_MULTI_INPUT: 目录中有 {len(cands)} 个候选材料，已按类型优先级与文件名选择 {cands[0].name}")
-    return cands[0], warns
+        raise CaseError("E_FILE", f"输入目录 {path.name or '.'} 中没有可识别的 case.json/docx/md/txt 材料（已递归查找 4 层）")
+    chosen = cands[0]
+    rel_chosen = _rel_display(chosen, root)
+    others = [_rel_display(x, root) for x in cands[1:]]
+    if others:
+        warns.append(f"W_MULTI_INPUT: 输入目录中有 {len(cands)} 个候选材料（{', '.join([rel_chosen] + others[:4])}），已按文件名/层级优先级选择 {rel_chosen}")
+        same = [o for o in others if Path(o).name.lower() == chosen.name.lower()]
+        if same:
+            peers = [Path(rel_chosen).parent.as_posix()] + [Path(o).parent.as_posix() for o in same]
+            warns.append(f"W_MULTI_CASE: 发现多个同名输入（{', '.join(peers[:4])}），本次只处理 {rel_chosen}；其余案例请用 --input 指定路径单独运行")
+    return chosen, warns
 
 
-def discover_notes(input_path: Path, workdir: Path) -> Path | None:
+def _infer_case_id(path_like) -> str | None:
+    try:
+        p = Path(path_like)
+    except TypeError:
+        return None
+    parts = list(reversed(p.parent.parts)) if p.suffix else [p.name] + list(reversed(p.parent.parts))
+    for part in parts:
+        m = re.match(r"^([CP]0\d)(?:[_\-\s.]|$)", str(part), re.I)
+        if m:
+            return m.group(1).upper()
+    generic = {"input", "case", "cases", "task", "data", "materials", "environment", "documents", "new", "tmp", "common"}
+    for part in [p.stem] + parts:
+        s = str(part).strip()
+        if s and s.lower() not in generic and len(s) <= 60 and re.match(r"^[A-Za-z0-9][\w.\-]*$", s):
+            return s
+    return None
+
+
+def discover_notes(input_path: Path, workdir: Path, root_dir: Path | None = None) -> Path | None:
     seen = set()
-    for base in (workdir, input_path.parent):
-        key = str(base.resolve())
+    bases = [workdir, input_path.parent]
+    if root_dir is not None and root_dir.is_dir():
+        bases.extend([root_dir, root_dir / "common", root_dir / "notes"])
+    for base in bases:
+        try:
+            key = str(base.resolve())
+        except OSError:
+            key = str(base)
         if key in seen:
             continue
         seen.add(key)
@@ -284,26 +352,193 @@ def discover_notes(input_path: Path, workdir: Path) -> Path | None:
     return None
 
 
+def _resolve_input_arg(path) -> Path:
+    p = Path(path)
+    if p.is_dir():
+        chosen, _ = discover_input(p)
+        return chosen
+    return p
+
+
+def fallback_result_obj(code: str, message: str, input_path=None, case_id: str | None = None) -> dict:
+    cid = str(case_id).strip() if case_id else (_infer_case_id(input_path) or "unknown")
+    detail = str(message or "").replace("\\", "/").replace("\n", " ")[:360]
+    name = Path(str(input_path)).name if input_path else None
+    status = "无法判断" if code in ("E_FILE", "E_NO_TARGET", "E_EMPTY") else "失败"
+    reason = f"输入材料不可用（{code}），未能产生任何改写稿；未编造段落、数字或引文。"
+    result = {
+        "language": "zh",
+        "instructions": "",
+        "deliverables": [],
+        "fidelity_checklist": [],
+        "locked_paragraphs": [],
+        "locked_paragraphs_untouched": {"count": 0, "refs": [], "items": [], "statement": "输入不可用，未读取锁定段落。"},
+        "replacements": {},
+        "pending_review": [],
+        "error": {"code": code, "message": detail},
+        "summary": {"targets": 0, "pass": 0, "needs_review": 0, "fail": 0, "kept": 0, "fallback_used": 0, "fallback_mode": None,
+                     "tell_before_mean": 0.0, "tell_after_mean": 0.0, "tell_drop_ratio_mean": 0.0, "fidelity_pass_rate": 0.0,
+                     "information_recall_mean": 0.0, "edits_total": 0, "sentences_changed_total": 0, "protected_touch_total": 0,
+                     "highlight_total": 0, "highlight_resolved": 0, "highlight_unresolved": 0,
+                     "fail_codes": {code: 1}, "warn_codes": {}, "fully_delivered": False},
+    }
+    evidence = {
+        "source": {"kind": "unavailable", "name": name, "sha256": None},
+        "case_id": cid, "language": "zh",
+        "tool": {"name": "writing-rewrite", "catalog": CATALOG_VERSION, "policy": "rw-policy-v3", "command": "rewrite.py run"},
+        "targets": [], "locked_paragraphs": [], "deterministic": True, "external_lookup": False,
+        "notes": "输入缺失、损坏或无法解析时写出诚实占位结果：不含任何替换稿，不编造目标/数字/引文；修复输入后用同一命令重跑。",
+    }
+    obj = {
+        "case_id": cid, "result": result, "evidence": evidence,
+        "status": status,
+        "status_detail": {"reason": reason, "counts": {"targets": 0, "pass": 0, "needs_review": 0, "fail": 0, "kept": 0}, "requires_review": []},
+        "uncertainties": [
+            {"target": None, "code": "U_INPUT_" + re.sub(r"[^A-Z0-9_]", "_", code.upper()), "level": "blocking",
+             "detail": f"{code}: {detail}", "action": "核对输入路径与 case.json/docx 材料是否完整可读；修复后重跑 rewrite.py run"},
+            {"target": None, "code": "U_NO_DELIVERABLES", "level": "blocking",
+             "detail": "输入不可用，本次未交付替换稿与保真核对表；未编造任何内容。", "action": "恢复输入材料后重新运行"},
+        ],
+    }
+    try:
+        from rw_io import extract_output_contract
+        p = Path(str(input_path)) if input_path else None
+        if p is not None and p.is_file() and p.suffix.lower() == ".json":
+            contract = extract_output_contract(load_json_file(p))
+            if contract and contract.get("fields"):
+                filled = []
+                for f in contract["fields"]:
+                    fname = f["name"]
+                    if "." in fname or fname in obj or fname in result or fname == "case_id":
+                        continue
+                    ftype = f.get("type") or "string"
+                    if fname == "language":
+                        val = "zh"
+                    elif ftype == "array":
+                        val = []
+                    elif ftype == "object":
+                        val = {}
+                        for c in (f.get("children") or []):
+                            ct = c.get("type") or "string"
+                            val[c["name"]] = [] if ct == "array" else {} if ct == "object" else "" if ct == "string" else False if ct == "boolean" else 0
+                    elif ftype == "string":
+                        val = ""
+                    elif ftype == "integer":
+                        val = 0
+                    elif ftype == "number":
+                        val = 0.0
+                    elif ftype == "boolean":
+                        val = False
+                    else:
+                        val = ""
+                    obj[fname] = val
+                    filled.append(fname)
+                evidence["output_contract"] = {"found": True, "source": contract.get("source") or p.name,
+                                               "fields": [f["name"] for f in contract["fields"]],
+                                               "mapped": [], "filled": filled, "defaulted": filled, "coerced": [], "unmapped": [],
+                                               "note": "输入不可用，仅按输出契约回填空占位；未编造任何内容"}
+    except Exception:  # noqa: BLE001
+        pass
+    return obj
+
+
+def _emit_fallback(code: str, message: str, root, out_path: Path, workdir: Path, case_id: str | None = None) -> int:
+    detail = str(message or "").replace("\\", "/").replace("\n", " ")[:360]
+    try:
+        obj = fallback_result_obj(code, message, root, case_id)
+        write_json(obj, out_path)
+        digest = sha256_bytes(out_path.read_bytes())
+        inp_name = None
+        if root is not None:
+            try:
+                inp_name = Path(str(root)).name
+            except (TypeError, OSError):
+                inp_name = None
+        record = {
+            "tool": "writing-rewrite", "command": "rewrite.py run", "case_id": obj["case_id"],
+            "input": {"name": inp_name, "kind": "unavailable", "sha256": None},
+            "wrapper": None, "notes": None, "policy_version": "rw-policy-v3", "catalog": CATALOG_VERSION,
+            "drafts": {"source": "none", "file": None},
+            "fallback": None, "auto_fallback": None,
+            "config": {"policy_version": "rw-policy-v3", "catalog": CATALOG_VERSION, "fallback": None, "input": inp_name, "notes": None},
+            "process": {"steps": ["discover", "load"], "command": "rewrite.py run", "deterministic": True,
+                        "randomness": "none (deterministic)", "external_lookup": False},
+            "runtime": {"python": platform.python_version(), "implementation": platform.python_implementation(), "platform": sys.platform},
+            "model": {"name": None, "note": "脚本不调用模型；由执行代理在复跑记录中填写模型名或人工操作者"},
+            "operator": None,
+            "output": {"name": out_path.name, "sha256": digest, "status": obj["status"],
+                       "counts": obj["status_detail"]["counts"], "summary": obj["result"]["summary"]},
+            "evidence": {"plan": None, "drafts_used": None, "result": out_path.name, "result_sha256": digest, "run_record": "run_record.json"},
+            "status": obj["status"], "steps": ["discover", "load"],
+            "warnings": [], "uncertainties": sorted({u["code"] for u in obj["uncertainties"]}),
+            "missing": {"human_drafts": True, "pending_review_targets": [], "note": "输入不可用，未生成 plan/drafts；仅写出诚实错误结果"},
+            "error": {"code": code, "message": detail},
+            "deterministic": True, "external_lookup": False,
+        }
+        write_json(record, workdir / "run_record.json")
+        print(f"已写出诚实兜底结果: {out_path} (status={obj['status']})；运行记录: {workdir / 'run_record.json'}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"兜底结果写入失败: {type(exc).__name__}（仍返回错误退出码）")
+    print(f"错误[{code}]: {detail}")
+    return 2
+
+
 def cmd_run(args) -> int:
     policy = load_policy(args.policy)
     workdir = Path(args.work)
     out_path = Path(args.output)
-    inp, warns = discover_input(Path(args.input))
-    notes_path = Path(args.notes) if args.notes else discover_notes(inp, workdir)
-    case = load_case(inp, notes=notes_path, case_id=args.case_id)
+    root = getattr(args, "path", None) or args.input
+    root_path = Path(root)
+    is_dir = root_path.is_dir()
+    try:
+        inp, warns = discover_input(root_path)
+        notes_path = Path(args.notes) if args.notes else discover_notes(inp, workdir, root_path if is_dir else None)
+        hint = _infer_case_id(inp) if is_dir else None
+        if hint and re.search(r"(wrapper|input|case|task|material)", hint, re.I):
+            hint = None
+        case = load_case(inp, notes=notes_path, case_id=args.case_id, search_root=root_path if is_dir else inp.parent,
+                         fallback_id=hint)
+    except CaseError as exc:
+        return _emit_fallback(exc.code, exc.message, root, out_path, workdir, args.case_id)
     for w in warns:
         if w not in case["warnings"]:
             case["warnings"].append(w)
+    pol_lang = normalize_language(policy.get("language") or policy.get("target_language"))
+    if pol_lang and pol_lang != case.get("language"):
+        case["warnings"].append(f"W_POLICY_LANGUAGE: 按 policy 指定语言 {pol_lang} 覆盖输入语言 {case.get('language')}")
+        case["language"] = pol_lang
+    author_req = policy.get("author_requirements") or policy.get("locked_scope") or policy.get("register") or policy.get("genre")
+    req_text = ""
+    if isinstance(author_req, str):
+        req_text = author_req.strip()
+    elif isinstance(author_req, (list, tuple)):
+        req_text = "；".join(str(x).strip() for x in author_req if str(x).strip())
+    elif isinstance(author_req, dict):
+        req_text = "；".join(f"{k}: {v}" for k, v in author_req.items() if v)
+    if req_text:
+        if req_text not in (case.get("instructions") or ""):
+            case["instructions"] = ((case.get("instructions") or "") + "\n" + req_text).strip()
+            case["warnings"].append("W_POLICY_REQUIREMENTS: 已将 policy 的体裁/作者要求并入 instructions")
+        for extra_id, extra_note in derive_notes(req_text, {}).items():
+            for t in case["targets"]:
+                if t["id"] == extra_id and not str(t.get("note") or "").strip():
+                    t["note"] = extra_note
     plan_path = write_json(build_plan(case, policy), workdir / "plan.json")
     drafts: dict[str, str] = {}
     drafts_path = None
     drafts_source = "none"
     if args.drafts:
         drafts_path = Path(args.drafts)
-        drafts = load_drafts(drafts_path, case["case_id"])
+        try:
+            drafts = load_drafts(drafts_path, case["case_id"])
+        except CaseError as exc:
+            return _emit_fallback(exc.code, exc.message, root, out_path, workdir, args.case_id)
         drafts_source = "explicit"
     else:
-        for cand in (workdir / "drafts.json", inp.parent / "drafts.json"):
+        auto_cands = [workdir / "drafts.json", inp.parent / "drafts.json"]
+        if is_dir and (root_path / "drafts.json") not in auto_cands:
+            auto_cands.append(root_path / "drafts.json")
+        for cand in auto_cands:
             if cand.is_file():
                 try:
                     drafts = load_drafts(cand, case["case_id"])
@@ -315,8 +550,12 @@ def cmd_run(args) -> int:
     if not drafts:
         drafts = rewrite_case(case, "polish", policy)["drafts"]
         drafts_source = drafts_source + "+polish_generated" if drafts_source.startswith("auto_invalid") else "polish_generated"
+        for t in case["targets"]:
+            if KEEP_HINT_RE.search(str(t.get("note") or "")):
+                drafts[t["id"]] = t["paragraph"]
     write_json({"case_id": case["case_id"], "source": drafts_source, "drafts": drafts}, workdir / "drafts_used.json")
-    obj = build_result(case, drafts, policy, fallback=args.fallback, source_cmd="rewrite.py run")
+    fallback_eff = args.fallback or "polish"
+    obj = build_result(case, drafts, policy, fallback=fallback_eff, source_cmd="rewrite.py run")
     result_path = write_json(obj, out_path)
     result_bytes = out_path.read_bytes()
     summary = obj["result"]["summary"]
@@ -331,6 +570,7 @@ def cmd_run(args) -> int:
         "catalog": CATALOG_VERSION,
         "drafts": {"source": drafts_source, "file": drafts_path.name if drafts_path else None},
         "fallback": args.fallback,
+        "auto_fallback": None if args.fallback else "polish",
         "config": {"policy_version": policy.get("policy_version"), "catalog": CATALOG_VERSION, "fallback": args.fallback,
                    "input": inp.name, "notes": notes_path.name if notes_path else None},
         "process": {"steps": ["inspect", "plan", "drafts", "assemble", "contract"], "command": "rewrite.py run",
@@ -359,6 +599,9 @@ def cmd_run(args) -> int:
     print(f"草稿: {drafts_path.name if drafts_path else '(polish 规则回退稿自动生成)'} [{drafts_source}]")
     print(f"结果: {result_path} ({obj['status']})")
     print(f"运行记录: {record_path}")
+    oc = obj["evidence"].get("output_contract") or {}
+    if oc.get("found"):
+        print(f"输出契约: 已按契约回填 {len(oc.get('filled') or [])} 个顶层字段（默认补齐 {len(oc.get('defaulted') or [])} 个），详见 evidence.output_contract")
     if not drafts_path:
         print("提示: 未找到 drafts.json，已使用 polish 规则回退稿（仅保真下限）；请按 plan.json 撰写 drafts.json 后重跑 run，再用 verify 核对。")
     if summary["fail"] or summary["needs_review"]:
@@ -515,9 +758,97 @@ def cmd_demo(args) -> int:
     return 0 if ok else 1
 
 
+def _locate_material_refs(jpath: Path, raw, cands: list[Path]) -> list[Path]:
+    by_path = {c.resolve(): c for c in cands if c.resolve() != jpath.resolve()}
+    found: list[Path] = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+        elif isinstance(node, str):
+            s = node.strip()
+            if not s or len(s) > 260 or "\n" in s or not s.lower().endswith((".docx", ".md", ".txt", ".markdown")):
+                return
+            try:
+                rp = (jpath.parent / s).resolve()
+            except OSError:
+                return
+            if rp in by_path and by_path[rp] not in found:
+                found.append(by_path[rp])
+
+    walk(raw)
+    return found
+
+
+def cmd_locate(args) -> int:
+    root_path = Path(args.input)
+    if root_path.is_file():
+        print(f"input_file={root_path}")
+        print("candidates=1")
+        return 0
+    if not root_path.is_dir():
+        raise CaseError("E_FILE", f"输入路径不存在: {root_path.name or root_path}")
+    root = root_path.resolve()
+    all_cands = _candidate_files(root_path)
+    if not all_cands:
+        raise CaseError("E_FILE", f"输入目录 {root_path.name or '.'} 中没有可识别的 case.json/docx/md/txt 材料")
+    info = {}
+    auxiliary = set()
+    for c in all_cands:
+        rec = {"hint": _infer_case_id(c) or "", "extra": "", "refs": []}
+        if c.suffix.lower() == ".json":
+            try:
+                raw = load_json_file(c)
+            except Exception:  # noqa: BLE001
+                raw = None
+                rec["extra"] = " (json 无法解析)"
+            if isinstance(raw, dict):
+                contract = extract_output_contract(raw)
+                if contract and contract.get("fields"):
+                    rec["extra"] = " contract=" + ",".join(f["name"] for f in contract["fields"])
+                cid = raw.get("case_id")
+                if isinstance(cid, str) and cid.strip():
+                    rec["hint"] = cid.strip()
+                refs = _locate_material_refs(c, raw, all_cands)
+                rec["refs"] = [x.name for x in refs]
+                for x in refs:
+                    auxiliary.add(x.resolve())
+        info[c] = rec
+    primaries = [c for c in all_cands if c.resolve() not in auxiliary]
+    if not primaries:
+        primaries = all_cands
+    print(f"root={root}")
+    print(f"candidates={len(primaries)}")
+    for c in primaries:
+        rec = info[c]
+        rel = _rel_display(c, root)
+        line = f"  {rel} | case_id~={rec['hint'] or '?'} | kind={c.suffix.lower().lstrip('.')}{rec['extra']}"
+        if rec["refs"]:
+            line += " | materials=" + ",".join(rec["refs"])
+        print(line)
+    for c in all_cands:
+        if c.resolve() in auxiliary:
+            print(f"  {_rel_display(c, root)} | 辅助材料（已被上述 JSON 包装引用，无需单独运行）")
+    print(f"推荐: {_rel_display(primaries[0], root)}")
+    if len(primaries) > 1:
+        print("提示: 检测到多个候选案例；若属于不同案例（如 C01/C02/C03），请逐个用 run <文件> 分别输出结果，不要一次混跑。")
+    print("用法: python3 -B /skills/weekly-skill/scripts/rewrite.py run <所选文件> --output /app/output/result.json --work /app/work")
+    return 0
+
+
 def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    commands = {"inspect", "plan", "draft", "assemble", "verify", "contract", "run", "demo", "locate"}
+    if not argv:
+        argv = ["run"]
+    elif argv[0] not in commands and not argv[0].startswith("-"):
+        argv = ["run"] + argv
     parser = argparse.ArgumentParser(prog="rewrite.py", description="科研写作保真改写工作台：诊断、改写计划、规则草稿、核对与契约检查")
-    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub = parser.add_subparsers(dest="cmd", required=False)
     p = sub.add_parser("inspect", help="读取并规范化输入，打印目标与警告")
     p.add_argument("input")
     p.add_argument("--notes")
@@ -553,7 +884,8 @@ def main(argv=None) -> int:
     p.add_argument("result")
     p.add_argument("--input", dest="input_path", default=None)
     p.add_argument("--policy")
-    p = sub.add_parser("run", help="一键运行：自动发现输入、notes 与 drafts，输出计划、结果与运行记录")
+    p = sub.add_parser("run", help="一键运行：自动发现输入、notes 与 drafts，输出计划、结果与运行记录（无参数默认处理 /input）")
+    p.add_argument("path", nargs="?", default=None, help="可选：直接指定输入文件或目录（覆盖 --input）")
     p.add_argument("--input", default="/input")
     p.add_argument("--output", default="/app/output/result.json")
     p.add_argument("--work", default="/app/work")
@@ -562,20 +894,38 @@ def main(argv=None) -> int:
     p.add_argument("--case-id", dest="case_id")
     p.add_argument("--drafts", default=None)
     p.add_argument("--fallback", choices=["guarded", "polish"], default=None)
+    p = sub.add_parser("locate", help="列出输入目录中的全部候选材料与输出契约，便于选择案例")
+    p.add_argument("input", nargs="?", default="/input")
     p = sub.add_parser("demo", help="在内置虚构样例上运行完整对照")
     p.add_argument("outdir")
     args = parser.parse_args(argv)
+    if not args.cmd:
+        args = parser.parse_args(["run"] + argv)
     handlers = {
         "inspect": cmd_inspect, "plan": cmd_plan, "draft": cmd_draft, "assemble": cmd_assemble,
         "verify": cmd_verify, "contract": cmd_contract, "run": cmd_run, "demo": cmd_demo,
+        "locate": cmd_locate,
     }
     try:
         return handlers[args.cmd](args)
     except CaseError as exc:
+        if args.cmd == "run":
+            return _emit_fallback(exc.code, exc.message, getattr(args, "path", None) or args.input, Path(args.output), Path(args.work), getattr(args, "case_id", None))
         print(f"错误[{exc.code}]: {exc.message}")
         return 2
     except ValueError as exc:
+        if args.cmd == "run":
+            return _emit_fallback("E_VALUE", str(exc), getattr(args, "path", None) or args.input, Path(args.output), Path(args.work), getattr(args, "case_id", None))
         print(f"错误[E_VALUE]: {exc}")
+        return 2
+    except Exception as exc:  # noqa: BLE001
+        detail = str(exc).replace("\\", "/").replace("\n", " ")[:300]
+        if args.cmd == "run":
+            try:
+                return _emit_fallback("E_INTERNAL", f"{type(exc).__name__}: {detail}", getattr(args, "path", None) or args.input, Path(args.output), Path(args.work), getattr(args, "case_id", None))
+            except Exception:  # noqa: BLE001
+                pass
+        print(f"错误[E_INTERNAL]: {type(exc).__name__}: {detail}")
         return 2
 
 

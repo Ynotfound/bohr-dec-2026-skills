@@ -4,7 +4,7 @@ from __future__ import annotations
 from rw_io import CaseError
 from rw_rewrite import rewrite_text
 from rw_tells import CATALOG_VERSION
-from rw_verify import check_contract, verify_case, verify_target
+from rw_verify import check_contract, contract_type_ok, verify_case, verify_target
 
 TOOL_NAME = "writing-rewrite"
 VERDICT_ZH = {"pass": "通过", "needs_review": "需复核", "fail": "未通过"}
@@ -424,10 +424,208 @@ def build_result(case: dict, drafts: dict, policy: dict | None = None, fallback:
         "status_detail": {"reason": reason, "counts": counts, "requires_review": review_ids},
         "uncertainties": uncertainties,
     }
+    apply_output_contract(result_obj, case)
     problems = check_contract(result_obj, case, policy)
     if problems:
         raise CaseError("E_CONTRACT", "内部组装的结果未通过契约自检: " + "；".join(problems[:4]))
     return result_obj
+
+
+def _contract_default(t):
+    if t == "string":
+        return ""
+    if t == "array":
+        return []
+    if t == "object":
+        return {}
+    if t == "number":
+        return 0
+    if t == "boolean":
+        return False
+    return None
+
+
+def _contract_lookup(name: str, obj: dict, case: dict):
+    low = str(name).strip().lower()
+    res = obj.get("result") if isinstance(obj.get("result"), dict) else {}
+    ev = obj.get("evidence") if isinstance(obj.get("evidence"), dict) else {}
+    sd = obj.get("status_detail") if isinstance(obj.get("status_detail"), dict) else {}
+    if low in ("case_id", "caseid", "case", "案例编号", "编号"):
+        return obj.get("case_id")
+    if low in ("result", "main_result", "output", "结果", "主结果"):
+        return res
+    if low in ("evidence", "依据", "证据"):
+        return ev
+    if low in ("status", "状态"):
+        return obj.get("status")
+    if low in ("status_detail", "statusdetail", "状态详情"):
+        return sd
+    if low in ("uncertainties", "uncertainty", "不确定", "不确定项"):
+        return obj.get("uncertainties")
+    if low in ("pending_review", "待复核", "待复核项", "待复核列表"):
+        return res.get("pending_review")
+    if low in ("replacements", "rewritten_passages", "rewrite_passages", "rewrites", "替换稿", "改写稿", "替换文本", "替换映射"):
+        return res.get("replacements")
+    if low in ("fidelity_checklist", "checklist", "保真核对表", "核对表", "检查报告", "检查清单"):
+        return res.get("fidelity_checklist")
+    if low in ("deliverables", "per_passage", "passages", "paragraphs", "交付", "交付项", "交付物"):
+        return res.get("deliverables")
+    if low in ("summary", "汇总", "摘要", "统计", "统计摘要"):
+        return res.get("summary")
+    if low in ("locked_paragraphs", "locked_paragraphs_untouched", "locked_scope", "locked", "锁定段落", "只读上下文", "只读段落", "锁定范围"):
+        return res.get("locked_paragraphs")
+    if low in ("instructions", "编辑要求", "编辑说明", "要求说明"):
+        return res.get("instructions")
+    if low in ("language", "lang", "语言"):
+        return res.get("language")
+    if low in ("rewrite_diff", "diff", "edits", "edit_map", "改写记录", "修订记录", "修改记录", "改动记录"):
+        out = []
+        for d in res.get("deliverables", []) or []:
+            if isinstance(d, dict):
+                out.append({"id": d.get("id"), "action": d.get("action"), "verdict": d.get("verdict"),
+                            "edit_map": d.get("edit_map", {})})
+        return out
+    if low in ("revision_log", "revision_record", "change_log", "版本记录"):
+        out = []
+        for d in res.get("deliverables", []) or []:
+            if isinstance(d, dict):
+                kept = None
+                if isinstance(d.get("metrics"), dict):
+                    kept = bool(d["metrics"].get("kept"))
+                out.append({"id": d.get("id"), "action": d.get("action"), "verdict": d.get("verdict"),
+                            "kept": kept, "reason": d.get("reason_if_kept") or ""})
+        return out
+    if low in ("notes", "note", "remarks", "备注", "说明", "review_notes"):
+        return f"{obj.get('status', '')}；{sd.get('reason', '')}"
+    if low in ("confidence", "confidence_score", "置信度", "可信度"):
+        s = res.get("summary") if isinstance(res.get("summary"), dict) else {}
+        return s.get("fidelity_pass_rate", 0)
+    if low in ("source", "input", "source_info", "来源", "输入来源"):
+        return ev.get("source")
+    if "." in low:
+        cur = obj
+        ok = True
+        for part in str(name).strip().split("."):
+            if isinstance(cur, dict) and part in cur:
+                cur = cur[part]
+            else:
+                ok = False
+                break
+        if ok:
+            return cur
+    for key in (str(name).strip(), low):
+        if key in res:
+            return res[key]
+        if key in ev:
+            return ev[key]
+        if key in obj:
+            return obj[key]
+    return None
+
+
+def _coerce_contract_value(val, ftype):
+    if not ftype or ftype == "null":
+        return val, False
+    if val is None:
+        return _contract_default(ftype), False
+    if contract_type_ok(val, ftype):
+        return val, False
+    if ftype == "string" and isinstance(val, (int, float, bool)):
+        return str(val), False
+    if ftype == "boolean":
+        return bool(val), False
+    return _contract_default(ftype), True
+
+
+def _apply_contract_children(parent: dict, children: list, obj: dict, case: dict, prefix: str, report: dict) -> None:
+    for ch in children or []:
+        if not isinstance(ch, dict) or not ch.get("name"):
+            continue
+        cname = str(ch["name"]).strip()
+        ftype = ch.get("type")
+        path = f"{prefix}.{cname}"
+        if cname in parent:
+            val, coerced = _coerce_contract_value(parent[cname], ftype)
+            if coerced or (ftype and parent[cname] is not None and not contract_type_ok(val, ftype)):
+                parent[cname] = val
+                report["coerced"].append(path)
+            report["mapped"].append(path)
+            if ch.get("children") and isinstance(parent[cname], dict):
+                _apply_contract_children(parent[cname], ch["children"], obj, case, path, report)
+            continue
+        val = _contract_lookup(cname, obj, case)
+        if val is None and ch.get("children") and ftype == "object":
+            val = {}
+        if val is None:
+            parent[cname] = _contract_default(ftype)
+            report["defaulted"].append(path)
+            report["unmapped"].append(path)
+        else:
+            new_val, coerced = _coerce_contract_value(val, ftype)
+            parent[cname] = new_val
+            report["filled"].append(path)
+            report["mapped"].append(path)
+            if coerced:
+                report["coerced"].append(path)
+            if ch.get("children") and isinstance(parent[cname], dict):
+                _apply_contract_children(parent[cname], ch["children"], obj, case, path, report)
+
+
+def apply_output_contract(obj: dict, case: dict) -> dict:
+    contract = case.get("output_contract") if isinstance(case, dict) else None
+    if not isinstance(contract, dict):
+        return obj
+    fields = contract.get("fields")
+    if not isinstance(fields, list) or not fields:
+        return obj
+    report = {"found": True, "source": str(contract.get("source") or "output_contract"),
+              "fields": [], "mapped": [], "filled": [], "defaulted": [], "coerced": [], "unmapped": []}
+    for f in fields:
+        if not isinstance(f, dict) or not f.get("name"):
+            continue
+        name = str(f["name"]).strip()
+        ftype = f.get("type")
+        report["fields"].append({"name": name, "type": ftype, "required": bool(f.get("required", True))})
+        if name in obj:
+            val, coerced = _coerce_contract_value(obj[name], ftype)
+            if coerced or (ftype and obj[name] is not None and not contract_type_ok(val, ftype)):
+                obj[name] = val
+                report["coerced"].append(name)
+            report["mapped"].append(name)
+            if f.get("children") and isinstance(obj[name], dict):
+                _apply_contract_children(obj[name], f["children"], obj, case, name, report)
+            continue
+        val = _contract_lookup(name, obj, case)
+        if val is None and f.get("children") and ftype in ("object", None):
+            val = {}
+        if val is None:
+            obj[name] = _contract_default(ftype)
+            report["defaulted"].append(name)
+            report["unmapped"].append(name)
+        else:
+            new_val, coerced = _coerce_contract_value(val, ftype)
+            obj[name] = new_val
+            report["filled"].append(name)
+            report["mapped"].append(name)
+            if coerced:
+                report["coerced"].append(name)
+            if f.get("children") and isinstance(obj[name], dict):
+                _apply_contract_children(obj[name], f["children"], obj, case, name, report)
+    ev = obj.get("evidence")
+    if isinstance(ev, dict):
+        ev["output_contract"] = report
+    unc = obj.get("uncertainties")
+    if isinstance(unc, list):
+        codes = {u.get("code") for u in unc if isinstance(u, dict)}
+        if report["defaulted"] and "U_CONTRACT_DEFAULT" not in codes:
+            unc.append({"target": None, "code": "U_CONTRACT_DEFAULT", "level": "review",
+                        "detail": "输出契约要求但无法从结果映射的字段已按类型置默认值: " + "、".join(report["defaulted"][:8]),
+                        "action": "核对这些字段是否需要手工补充；默认值不代表真实结论"})
+        if report["filled"] and "U_CONTRACT_FILL" not in codes:
+            unc.append({"target": None, "code": "U_CONTRACT_FILL", "level": "info",
+                        "detail": "已按输入声明的 output_contract 补齐字段: " + "、".join(report["filled"][:10]),
+                        "action": "无需操作；字段已由本次结果映射或补齐"})
+    return obj
 
 
 def summarize_result(obj: dict) -> str:

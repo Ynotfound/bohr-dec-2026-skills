@@ -1500,5 +1500,300 @@ class TestPackageHygieneV3(BaseCase):
         self.assertTrue(out.is_file())
 
 
+class TestRobustInputsV4(BaseCase):
+    STRICT_NS = "http://purl.oclc.org/ooxml/wordprocessingml/main"
+
+    def _strict_docx(self, path):
+        def run(text, hl=False):
+            rpr = '<w:rPr><w:highlight w:val="yellow"/></w:rPr>' if hl else ""
+            return '<w:r>%s<w:t xml:space="preserve">%s</w:t></w:r>' % (rpr, text)
+        p1 = '<w:p>%s%s%s</w:p>' % (run("e01："), run("值得注意的是，", True), run("生物炭使镉浓度由 0.43 mg/kg 降至 0.12 mg/kg。"))
+        p2 = '<w:p>%s</w:p>' % run("E-02")
+        p3 = ('<w:p><w:pPr><w:rPr><w:highlight w:val="yellow"/></w:rPr></w:pPr>%s%s</w:p>'
+              % (run("综上所述，"), run("施用石灰使交换性铝由 3.2 cmol/kg 降至 0.8 cmol/kg。")))
+        cell = '<w:tc><w:p>%s%s</w:p></w:tc>' % (run("E03："), run("秸秆覆盖使表层含水率由 18% 升至 26%。"))
+        tbl = '<w:tbl><w:tr>%s</w:tr></w:tbl>' % cell
+        lock = '<w:p>%s</w:p>' % run("锁定段落原文保持不变。")
+        xml = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+               '<w:document xmlns:w="%s"><w:body>%s%s%s%s%s</w:body></w:document>'
+               % (self.STRICT_NS, p1, p2, p3, tbl, lock))
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr("word/document.xml", xml.encode("utf-8"))
+
+    def _make_docx_with_highlight(self, path):
+        make_docx(path, [
+            [("E01：", False), ("值得注意的是，", True), ("生物炭使镉浓度由 0.43 mg/kg 降至 0.12 mg/kg。", False)],
+            [("锁定段落保持不变。", False)],
+        ])
+
+    def test_docx_strict_namespace_table_id_only_and_mark(self):
+        path = self.tmp / "strict_sample.docx"
+        self._strict_docx(path)
+        case = rw_io.load_case(path)
+        self.assertEqual(case["case_id"], "strict_sample")
+        self.assertEqual([t["id"] for t in case["targets"]], ["E01", "E02", "E03"])
+        e1, e2, e3 = case["targets"]
+        self.assertEqual(e1["paragraph"], "值得注意的是，生物炭使镉浓度由 0.43 mg/kg 降至 0.12 mg/kg。")
+        self.assertEqual(e1["highlights"], ["值得注意的是，"])
+        self.assertEqual(e2["paragraph"], "综上所述，施用石灰使交换性铝由 3.2 cmol/kg 降至 0.8 cmol/kg。")
+        self.assertEqual(e2["highlights"], [e2["paragraph"]])
+        self.assertEqual(e3["paragraph"], "秸秆覆盖使表层含水率由 18% 升至 26%。")
+        self.assertTrue(any(w.startswith("W_NO_HIGHLIGHT") and "E03" in w for w in case["warnings"]))
+        self.assertEqual([lp["text"] for lp in case["locked_paragraphs"]], ["锁定段落原文保持不变。"])
+        self.assertEqual(case["language"], "zh")
+
+    def test_wrapper_base64_skip_and_fallback(self):
+        import base64
+        src = self.tmp / "real.docx"
+        self._make_docx_with_highlight(src)
+        raw_bytes = src.read_bytes()
+        b64 = base64.b64encode(raw_bytes).decode("ascii")
+        wdir = self.tmp / "b64"
+        wdir.mkdir()
+        w1 = wdir / "input.json"
+        write_json(w1, {"case_id": "CASE-B64", "lang": "zh", "docx_base64": b64})
+        case = rw_io.load_case(w1)
+        self.assertEqual(case["case_id"], "CASE-B64")
+        self.assertEqual(case["source"]["kind"], "docx")
+        self.assertEqual([t["id"] for t in case["targets"]], ["E01"])
+        self.assertEqual(case["targets"][0]["highlights"], ["值得注意的是，"])
+        self.assertEqual(case["source"]["wrapper"], "input.json")
+
+        sdir = self.tmp / "skip"
+        (sdir / "materials").mkdir(parents=True)
+        (sdir / "materials" / "actual.docx").write_bytes(raw_bytes)
+        w2 = sdir / "case_skip.json"
+        write_json(w2, {"case_id": "CASE-SKIP", "files": ["missing.docx", "actual.docx"]})
+        case2 = rw_io.load_case(w2, search_root=sdir)
+        self.assertEqual(case2["case_id"], "CASE-SKIP")
+        self.assertEqual(case2["source"]["name"], "actual.docx")
+        self.assertTrue(any(w.startswith("W_WRAPPER_USED") for w in case2["warnings"]))
+        self.assertTrue(any(w.startswith("W_WRAPPER_MULTI") for w in case2["warnings"]))
+
+        fdir = self.tmp / "fallback"
+        fdir.mkdir()
+        (fdir / "only_material.docx").write_bytes(raw_bytes)
+        w3 = fdir / "input.json"
+        write_json(w3, {"case_id": "CASE-FB", "docx": "gone.docx"})
+        case3 = rw_io.load_case(w3, search_root=fdir)
+        self.assertEqual(case3["source"]["name"], "only_material.docx")
+        self.assertTrue(any(w.startswith("W_WRAPPER_FALLBACK") for w in case3["warnings"]))
+
+    def test_output_contract_backfill_and_validation(self):
+        cdir = self.tmp / "con"
+        cdir.mkdir()
+        self._make_docx_with_highlight(cdir / "material.docx")
+        contract = {"properties": {
+            "case_id": {"type": "string"},
+            "summary_note": {"type": "string"},
+            "rewrite_diff": {"type": "array"},
+            "meta": {"type": "object", "properties": {"count": {"type": "integer"}, "label": {"type": "string"}}},
+            "language": {"type": "string"},
+            "status_label": {"type": "string"},
+        }}
+        w = cdir / "input.json"
+        write_json(w, {"case_id": "CASE-CONTRACT", "language": "zh", "docx": "material.docx", "output_contract": contract})
+        case = rw_io.load_case(w)
+        self.assertIn("output_contract", case)
+        self.assertEqual([f["name"] for f in case["output_contract"]["fields"]],
+                         ["case_id", "summary_note", "rewrite_diff", "meta", "language", "status_label"])
+        drafts = rw_rewrite.rewrite_case(case, "polish", self.policy)["drafts"]
+        res = rw_result.build_result(case, drafts, self.policy, source_cmd="rewrite.py run")
+        self.assertEqual(rw_verify.check_contract(res, case, self.policy), [])
+        self.assertEqual(res["summary_note"], "")
+        self.assertEqual(res["status_label"], "")
+        self.assertIsInstance(res["rewrite_diff"], list)
+        self.assertEqual(res["rewrite_diff"][0]["id"], "E01")
+        self.assertEqual(res["meta"], {"count": 0, "label": ""})
+        self.assertEqual(res["language"], "zh")
+        oc = res["evidence"]["output_contract"]
+        self.assertTrue(oc["found"])
+        self.assertIn("summary_note", oc["defaulted"])
+        self.assertIn("rewrite_diff", oc["filled"])
+        self.assertIn("meta.count", oc["defaulted"])
+        self.assertIn("case_id", oc["mapped"])
+        self.assertIn("U_CONTRACT_DEFAULT", codes(res["uncertainties"]))
+        self.assertIn("U_CONTRACT_FILL", codes(res["uncertainties"]))
+        res2 = json.loads(json.dumps(res, ensure_ascii=False))
+        del res2["summary_note"]
+        res2["rewrite_diff"] = "oops"
+        res2["meta"]["count"] = "many"
+        joined = "；".join(rw_verify.check_contract(res2, case, self.policy))
+        self.assertIn("输出契约要求顶层字段 summary_note 缺失", joined)
+        self.assertIn("输出契约字段 rewrite_diff 类型应为 array", joined)
+        self.assertIn("输出契约字段 meta.count 类型应为 number", joined)
+
+
+class TestRobustInputsV4b(BaseCase):
+    def _make_hl_docx(self, path):
+        make_docx(path, [
+            [("E01：", False), ("值得注意的是，", True), ("生物炭使镉浓度由 0.43 mg/kg 降至 0.12 mg/kg。", False)],
+            [("锁定段落保持不变。", False)],
+        ])
+
+    def test_requirements_doc_contract_and_run_contract_output(self):
+        proj = self.tmp / "proj"
+        (proj / "common").mkdir(parents=True)
+        cdir = proj / "cases" / "C07"
+        cdir.mkdir(parents=True)
+        (proj / "common" / "output-requirements.md").write_text(
+            "输出必须包含 case_id、result、evidence、status、status_detail、uncertainties 字段。\n", encoding="utf-8")
+        (cdir / "material.md").write_text("[E01] 值得注意的是，生物炭使镉浓度由 0.43 mg/kg 降至 0.12 mg/kg。\n", encoding="utf-8")
+        w = cdir / "input.json"
+        write_json(w, {"case_id": "CASE-REQ-07", "language": "zh", "file": "material.md"})
+        case = rw_io.load_case(w)
+        self.assertEqual(case["output_contract"]["source"], "requirements:output-requirements.md")
+        self.assertEqual([f["name"] for f in case["output_contract"]["fields"]],
+                         ["case_id", "result", "evidence", "status", "status_detail", "uncertainties"])
+        out = self.tmp / "req_out" / "result.json"
+        work = self.tmp / "req_work"
+        r = run_cli("run", "--input", cdir, "--output", out, "--work", work)
+        self.assertEqual(r.returncode, 0, msg=(r.stdout + r.stderr)[-800:])
+        res = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(res["case_id"], "CASE-REQ-07")
+        oc = res["evidence"]["output_contract"]
+        self.assertTrue(oc["found"])
+        self.assertEqual(len(oc["mapped"]), 6)
+        self.assertEqual(oc["unmatched"] if "unmatched" in oc else [], [])
+        self.assertIn("输出契约", r.stdout)
+        self.assertEqual(rw_verify.check_contract(res, case, self.policy), [])
+
+    def test_run_nested_discovery_locate_and_honest_fallback(self):
+        inp = self.tmp / "input"
+        cdir = inp / "environment" / "cases" / "C01"
+        cdir.mkdir(parents=True)
+        self._make_hl_docx(cdir / "material.docx")
+        write_json(cdir / "input.json", {
+            "case_id": "C01", "language": "zh", "docx": "material.docx",
+            "output_contract": {"properties": {"case_id": {"type": "string"}, "notes": {"type": "string"},
+                                                "rewrite_diff": {"type": "array"}}},
+        })
+        (inp / "task.md").write_text("# task", encoding="utf-8")
+        r = run_cli("locate", inp)
+        self.assertEqual(r.returncode, 0, msg=(r.stdout + r.stderr)[-600:])
+        self.assertIn("candidates=1", r.stdout)
+        self.assertIn("environment/cases/C01/input.json", r.stdout)
+        self.assertIn("contract=case_id,notes,rewrite_diff", r.stdout)
+        self.assertIn("materials=material.docx", r.stdout)
+        self.assertIn("辅助材料", r.stdout)
+        self.assertIn("推荐: environment/cases/C01/input.json", r.stdout)
+        out = self.tmp / "n_out" / "result.json"
+        work = self.tmp / "n_work"
+        r = run_cli("run", str(inp), "--output", out, "--work", work)
+        self.assertEqual(r.returncode, 0, msg=(r.stdout + r.stderr)[-1200:])
+        res = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(res["case_id"], "C01")
+        self.assertEqual(res["status"], "成功")
+        self.assertIn("notes", res)
+        self.assertIn("成功", res["notes"])
+        self.assertIsInstance(res["rewrite_diff"], list)
+        self.assertEqual(res["rewrite_diff"][0]["id"], "E01")
+        self.assertTrue(res["evidence"]["output_contract"]["found"])
+        self.assertIn("输出契约", r.stdout)
+
+        out2 = self.tmp / "fb_out" / "result.json"
+        work2 = self.tmp / "fb_work"
+        r = run_cli("run", "--input", self.tmp / "nope", "--output", out2, "--work", work2)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("错误[E_FILE]", r.stdout + r.stderr)
+        self.assertIn("已写出诚实兜底结果", r.stdout)
+        self.assertTrue(out2.is_file())
+        res2 = json.loads(out2.read_text(encoding="utf-8"))
+        self.assertEqual(res2["status"], "无法判断")
+        self.assertEqual(res2["result"]["deliverables"], [])
+        self.assertEqual(res2["result"]["error"]["code"], "E_FILE")
+        self.assertIn("E_FILE", res2["result"]["summary"]["fail_codes"])
+        uc = codes(res2["uncertainties"])
+        self.assertIn("U_INPUT_E_FILE", uc)
+        self.assertIn("U_NO_DELIVERABLES", uc)
+        rec2 = json.loads((work2 / "run_record.json").read_text(encoding="utf-8"))
+        self.assertEqual(rec2["status"], "无法判断")
+        self.assertEqual(rec2["error"]["code"], "E_FILE")
+        self.assertEqual(rec2["config"], {"policy_version": "rw-policy-v3", "catalog": "tells-v3", "fallback": None,
+                                          "input": "nope", "notes": None})
+
+        bad = self.tmp / "badcase" / "C02"
+        bad.mkdir(parents=True)
+        (bad / "broken.docx").write_bytes(b"not a zip")
+        write_json(bad / "input.json", {"case_id": "C02", "docx": "broken.docx"})
+        out3 = self.tmp / "bad_out" / "result.json"
+        r = run_cli("run", "--input", bad, "--output", out3, "--work", self.tmp / "bad_work")
+        self.assertEqual(r.returncode, 2)
+        res3 = json.loads(out3.read_text(encoding="utf-8"))
+        self.assertEqual(res3["case_id"], "C02")
+        self.assertEqual(res3["status"], "失败")
+        self.assertEqual(res3["result"]["error"]["code"], "E_DOCX")
+        self.assertEqual(len(res3["result"]["deliverables"]), 0)
+
+    def test_zero_arg_defaults_and_positional_path(self):
+        captured = {}
+        orig = rw_cli.cmd_run
+
+        def fake(args):
+            captured["input"] = args.input
+            captured["output"] = args.output
+            captured["work"] = args.work
+            captured["path"] = getattr(args, "path", None)
+            return 0
+
+        rw_cli.cmd_run = fake
+        try:
+            self.assertEqual(rw_cli.main([]), 0)
+            self.assertEqual(captured, {"input": "/input", "output": "/app/output/result.json",
+                                        "work": "/app/work", "path": None})
+            self.assertEqual(rw_cli.main(["some/dir"]), 0)
+            self.assertEqual(captured["path"], "some/dir")
+            self.assertEqual(rw_cli.main(["run", "--output", str(self.tmp / "x.json")]), 0)
+            self.assertEqual(captured["output"], str(self.tmp / "x.json"))
+            self.assertIsNone(captured["path"])
+        finally:
+            rw_cli.cmd_run = orig
+
+
+class TestRobustInputsV4c(BaseCase):
+    def test_run_policy_language_override_and_author_requirements(self):
+        inp = self.tmp / "policy_case"
+        inp.mkdir()
+        (inp / "material.md").write_text(
+            "[E01] It is worth noting that biochar lowered Cd from 0.43 mg/kg to 0.12 mg/kg.\n", encoding="utf-8")
+        write_json(inp / "input.json", {"case_id": "CASE-LANG", "language": "zh", "file": "material.md"})
+        pol1 = self.tmp / "policy_lang.json"
+        write_json(pol1, {"language": "en"})
+        pol = rw_io.load_policy(pol1)
+        self.assertEqual(pol["language"], "en")
+        self.assertEqual(pol["policy_version"], "rw-policy-v3")
+        out = self.tmp / "p1_out" / "result.json"
+        work = self.tmp / "p1_work"
+        r = run_cli("run", "--input", inp, "--output", out, "--work", work, "--policy", pol1)
+        self.assertEqual(r.returncode, 0, msg=(r.stdout + r.stderr)[-1200:])
+        res = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(res["result"]["language"], "en")
+        rec = json.loads((work / "run_record.json").read_text(encoding="utf-8"))
+        self.assertTrue(any(w.startswith("W_POLICY_LANGUAGE") for w in rec["warnings"]))
+        self.assertEqual(rec["config"]["policy_version"], "rw-policy-v3")
+
+        d2 = self.tmp / "policy_case2"
+        d2.mkdir()
+        make_docx(d2 / "m.docx", [
+            [("E01：", False), ("生物炭使镉浓度", False), ("由 0.43 mg/kg 降至 0.12 mg/kg", True), ("。", False)],
+        ])
+        write_json(d2 / "input.json", {"case_id": "CASE-REQ", "language": "zh", "docx": "m.docx"})
+        pol2 = self.tmp / "policy_req.json"
+        req = "E01 可原样保留：这是作者明确要求，保持原样即可"
+        write_json(pol2, {"author_requirements": req})
+        out2 = self.tmp / "p2_out" / "result.json"
+        work2 = self.tmp / "p2_work"
+        r2 = run_cli("run", "--input", d2, "--output", out2, "--work", work2, "--policy", pol2)
+        self.assertEqual(r2.returncode, 0, msg=(r2.stdout + r2.stderr)[-1200:])
+        rec2 = json.loads((work2 / "run_record.json").read_text(encoding="utf-8"))
+        self.assertTrue(any(w.startswith("W_POLICY_REQUIREMENTS") for w in rec2["warnings"]))
+        res2 = json.loads(out2.read_text(encoding="utf-8"))
+        d = res2["result"]["deliverables"][0]
+        self.assertEqual(d["note"], req)
+        self.assertEqual(d["action"], "keep")
+        self.assertEqual(d["rewrite"], "生物炭使镉浓度由 0.43 mg/kg 降至 0.12 mg/kg。")
+        self.assertEqual(d["verdict"], "pass")
+
+
 if __name__ == "__main__":
     unittest.main()

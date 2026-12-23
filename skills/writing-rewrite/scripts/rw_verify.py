@@ -283,6 +283,24 @@ def drafts_from_result(obj: dict) -> dict:
     return out
 
 
+def contract_type_ok(value, t) -> bool:
+    if not t or t == "null":
+        return True
+    if value is None:
+        return True
+    if t == "string":
+        return isinstance(value, str)
+    if t == "array":
+        return isinstance(value, list)
+    if t == "object":
+        return isinstance(value, dict)
+    if t == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if t == "boolean":
+        return isinstance(value, bool)
+    return True
+
+
 def check_contract(obj, case: dict | None = None, policy: dict | None = None) -> list[str]:
     problems: list[str] = []
     if not isinstance(obj, dict):
@@ -403,4 +421,28 @@ def check_contract(obj, case: dict | None = None, policy: dict | None = None) ->
             if not isinstance(u, dict) or not all(k in u for k in ("target", "code", "level", "detail", "action")):
                 problems.append(f"uncertainties[{i}] 缺少 target/code/level/detail/action")
                 break
+    if case is not None and isinstance(case.get("output_contract"), dict):
+        cfields = case["output_contract"].get("fields") or []
+        for f in cfields:
+            if not isinstance(f, dict):
+                continue
+            fname = str(f.get("name") or "").strip()
+            if not fname:
+                continue
+            if fname not in obj:
+                problems.append(f"输出契约要求顶层字段 {fname} 缺失")
+                continue
+            val = obj[fname]
+            ftype = f.get("type")
+            if ftype and val is not None and not contract_type_ok(val, ftype):
+                problems.append(f"输出契约字段 {fname} 类型应为 {ftype}，当前为 {type(val).__name__}")
+            if f.get("children") and isinstance(val, dict):
+                for ch in f["children"]:
+                    if not isinstance(ch, dict) or not ch.get("name"):
+                        continue
+                    cname = str(ch["name"]).strip()
+                    if cname not in val:
+                        problems.append(f"输出契约要求 {fname}.{cname} 缺失")
+                    elif ch.get("type") and val[cname] is not None and not contract_type_ok(val[cname], ch["type"]):
+                        problems.append(f"输出契约字段 {fname}.{cname} 类型应为 {ch['type']}")
     return problems

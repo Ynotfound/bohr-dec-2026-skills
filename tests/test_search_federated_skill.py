@@ -15,7 +15,6 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import fs_core
-import fs_verify
 
 
 def run_cli(args, cwd):
@@ -271,23 +270,23 @@ class ContractAndVerifyTests(SkillTestBase):
         res = fs_core.run_case(case, DEMO_CASE, None, True)
         rp = self.tmp / 'result.json'
         rp.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding='utf-8')
-        rep = fs_verify.verify(str(DEMO_CASE), str(rp), skip_recompute=False)
+        rep = fs_core.verify(str(DEMO_CASE), str(rp), skip_recompute=False)
         self.assertTrue(rep['ok'], rep['errors'][:3])
         self.assertEqual(rep['mode'], 'full')
-        rep2 = fs_verify.verify(str(DEMO_CASE), str(rp), skip_recompute=True)
+        rep2 = fs_core.verify(str(DEMO_CASE), str(rp), skip_recompute=True)
         self.assertTrue(rep2['ok'])
         self.assertEqual(rep2['mode'], 'internal')
         tampered = json.loads(rp.read_text(encoding='utf-8'))
         tampered['records'][0]['fields']['title'] = 'Tampered Title'
         rp2 = self.tmp / 'tampered.json'
         rp2.write_text(json.dumps(tampered, ensure_ascii=False), encoding='utf-8')
-        rep3 = fs_verify.verify(str(DEMO_CASE), str(rp2), skip_recompute=False)
+        rep3 = fs_core.verify(str(DEMO_CASE), str(rp2), skip_recompute=False)
         self.assertFalse(rep3['ok'])
         tampered2 = json.loads(rp.read_text(encoding='utf-8'))
         tampered2['summary']['total_merged'] = 99
         rp3 = self.tmp / 'tampered2.json'
         rp3.write_text(json.dumps(tampered2, ensure_ascii=False), encoding='utf-8')
-        rep4 = fs_verify.verify(str(DEMO_CASE), str(rp3), skip_recompute=True)
+        rep4 = fs_core.verify(str(DEMO_CASE), str(rp3), skip_recompute=True)
         self.assertFalse(rep4['ok'])
         self.assertTrue(any('total_merged' in e for e in rep4['errors']))
 
@@ -391,38 +390,38 @@ class DeterminismAndDemoTests(SkillTestBase):
             self.assertTrue((out / name).is_file())
         res = json.loads((out / 'result.json').read_text(encoding='utf-8'))
         s = res['summary']
-        self.assertEqual(s['total_raw_records'], 17)
-        self.assertEqual(s['total_parsed'], 16)
+        self.assertEqual(s['total_raw_records'], 10)
+        self.assertEqual(s['total_parsed'], 9)
         self.assertEqual(s['total_skipped'], 1)
-        self.assertEqual(s['total_merged'], 10)
-        self.assertEqual(s['duplicate_records_removed'], 6)
-        self.assertEqual(s['conflicts'], 12)
+        self.assertEqual(s['total_merged'], 5)
+        self.assertEqual(s['duplicate_records_removed'], 4)
+        self.assertEqual(s['conflicts'], 3)
         self.assertEqual(s['arbitration_pairs'], 1)
         self.assertEqual(s['retracted_records'], 1)
         self.assertEqual(s['fuzzy_merged_records'], 1)
-        self.assertEqual(s['single_source_records'], 5)
+        self.assertEqual(s['single_source_records'], 2)
         self.assertEqual(s['sources_failed'], 1)
-        self.assertEqual((s['included_candidates'], s['excluded_candidates']), (5, 5))
+        self.assertEqual((s['included_candidates'], s['excluded_candidates']), (4, 1))
         self.assertEqual(res['status'], 'partial')
         self.assertEqual(res['records'][-1]['decision'], 'exclude_retracted')
         rec0 = res['records'][0]
         self.assertEqual(rec0['merged_id'], 'M001')
         self.assertEqual(rec0['merge']['confidence'], 'exact')
         self.assertEqual(rec0['merge']['sources'], ['crossref', 'openalex', 'pubmed'])
-        self.assertEqual(res['retracted_records'], ['M010'])
+        self.assertEqual(res['retracted_records'], ['M005'])
         cmp = json.loads((out / 'compare.json').read_text(encoding='utf-8'))
-        self.assertEqual(cmp['naive_concatenation']['records_after_concat'], 16)
-        self.assertEqual(cmp['naive_concatenation']['distinct_after_exact_id_or_title_dedupe'], 10)
+        self.assertEqual(cmp['naive_concatenation']['records_after_concat'], 9)
+        self.assertEqual(cmp['naive_concatenation']['distinct_after_exact_id_or_title_dedupe'], 5)
         sp = cmp['skill_pipeline']
-        self.assertEqual(sp['merged_records'], 10)
-        self.assertEqual(sp['duplicates_removed'], 6)
-        self.assertEqual(sp['conflicts_explained'], 12)
+        self.assertEqual(sp['merged_records'], 5)
+        self.assertEqual(sp['duplicates_removed'], 4)
+        self.assertEqual(sp['conflicts_explained'], 3)
         self.assertEqual(sp['arbitration_pairs_kept_separate'], 1)
-        self.assertEqual(sp['records_with_field_provenance'], 10)
-        self.assertEqual(sp['single_source_records_identified'], 5)
+        self.assertEqual(sp['records_with_field_provenance'], 5)
+        self.assertEqual(sp['single_source_records_identified'], 2)
         self.assertEqual(sp['failed_or_empty_sources_reported'], 1)
-        self.assertEqual(sp['gaps_reported'], 4)
-        self.assertEqual(sp['uncertainty_items'], 8)
+        self.assertEqual(sp['gaps_reported'], 6)
+        self.assertEqual(sp['uncertainty_items'], 7)
         rep = json.loads((out / 'verify.json').read_text(encoding='utf-8'))
         self.assertTrue(rep['ok'], rep['errors'][:3])
         self.assertEqual(rep['mode'], 'full')

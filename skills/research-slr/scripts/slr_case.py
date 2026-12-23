@@ -11,7 +11,8 @@ from slr_util import (SlrError, clean_text, has_cjk, norm_doi, norm_lang, norm_t
 from slr_core import (ALIASES, build_criteria, compute_prisma, deduplicate,
                       normalize_records, screen_records)
 from slr_appraise import (appraise_record, build_search, build_synthesis,
-                          detect_conflicts, detect_gaps, extract_study, load_rubric)
+                          derive_terms, detect_conflicts, detect_gaps, extract_study, load_rubric)
+from slr_materials import default_search_dirs, discover_material_files, materials_summary
 
 from slr_report import SKILL, SKILL_VERSION, TOP_KEYS, build_report, verify_result
 
@@ -94,8 +95,19 @@ def _lookup_any(item, names):
     return None
 
 
+def _doc_only(item):
+    if not isinstance(item, dict):
+        return False
+    keys = _flat_keys(item)
+    if keys & {'abstract', 'authors', 'author', 'year', 'venue', 'journal', 'doi'}:
+        return False
+    return bool(keys & {'path', 'file', 'filename', 'file_path', 'fulltext_path', 'full_text_path', 'content',
+                        'text', 'body', 'full_text', 'fulltext', 'url', 'source_file', 'material_path'})
+
+
 def _merge_into(rec, aux, stats):
-    skip = {'id', 'record_id', 'rid', 'ref_id', 'ref', 'record', 'index', 'target_id'}
+    skip = {'id', 'record_id', 'rid', 'ref_id', 'ref', 'record', 'index', 'target_id', 'source_id',
+            'key', 'uid', 'citation_id', 'document_id', 'file_id', 'for_record', 'record_ids'}
     for k, v in aux.items():
         if str(k).lower() in skip:
             continue
@@ -145,33 +157,54 @@ def _aux_attach_value(rec, val, stats):
 
 
 def _merge_aux(items, raw, best_path):
-    stats = {'merged': 0, 'appended': 0}
+    stats = {'merged': 0, 'appended': 0, 'skipped': 0}
     by_id, by_doi, by_title = {}, {}, {}
     for rec in items:
-        rid = _lookup_any(rec, ALIASES['id'])
-        if rid not in (None, ''):
-            by_id.setdefault(str(rid).strip().lower(), rec)
-        d = valid = _lookup_any(rec, ALIASES['doi'])
+        for ak in ALIASES['id']:
+            rid = _lookup_any(rec, (ak,))
+            if rid not in (None, '') and not isinstance(rid, (dict, list)):
+                s = str(rid).strip().lower()
+                by_id.setdefault(s, rec)
+                flat = re.sub(r'[^a-z0-9]+', '', s)
+                if flat:
+                    by_id.setdefault(flat, rec)
+        d = _lookup_any(rec, ALIASES['doi'])
         if d:
             by_doi.setdefault(norm_doi(clean_text(d, False)), rec)
         t = _lookup_any(rec, ALIASES['title'])
         if t:
             by_title.setdefault(norm_title(clean_text(t, False)), rec)
 
+    def _id_match(val):
+        if val in (None, '') or isinstance(val, (dict, list)):
+            return None
+        s = str(val).strip().lower()
+        if s in by_id:
+            return by_id[s]
+        flat = re.sub(r'[^a-z0-9]+', '', s)
+        if flat and flat in by_id:
+            return by_id[flat]
+        return None
+
     def match(aux):
-        for k in _AUX_TARGET_KEYS:
-            v = _lookup_any(aux, (k,))
-            if v not in (None, '') and str(v).strip().lower() in by_id:
-                return by_id[str(v).strip().lower()]
-        rid = _lookup_any(aux, ALIASES['id'])
-        if rid not in (None, '') and str(rid).strip().lower() in by_id:
-            return by_id[str(rid).strip().lower()]
+        for k in _AUX_TARGET_KEYS + ('source_id', 'source', 'key', 'uid', 'label', 'document_id', 'file_id', 'for_record'):
+            hit = _id_match(_lookup_any(aux, (k,)))
+            if hit is not None:
+                return hit
+        for ak in ALIASES['id']:
+            hit = _id_match(_lookup_any(aux, (ak,)))
+            if hit is not None:
+                return hit
         d = _lookup_any(aux, ALIASES['doi'])
-        if d and norm_doi(clean_text(d, False)) in by_doi:
-            return by_doi[norm_doi(clean_text(d, False))]
+        if d:
+            nd = norm_doi(clean_text(d, False))
+            if nd in by_doi:
+                return by_doi[nd]
         t = _lookup_any(aux, ALIASES['title'])
-        if t and norm_title(clean_text(t, False)) in by_title:
-            return by_title[norm_title(clean_text(t, False))]
+        if t:
+            nt = norm_title(clean_text(t, False))
+            if nt and nt in by_title:
+                return by_title[nt]
         return None
 
     for path, value in _iter_dicts_and_aux(raw):
@@ -186,9 +219,11 @@ def _merge_aux(items, raw, best_path):
                     hit = match(aux)
                     if hit is not None:
                         _merge_into(hit, aux, stats)
-                    elif _recordish(aux):
+                    elif _recordish(aux) and not _doc_only(aux):
                         items.append(aux)
                         stats['appended'] += 1
+                    else:
+                        stats['skipped'] += 1
                 elif isinstance(aux, str):
                     hit = by_id.get(str(aux).strip().lower())
                     if hit is not None:
@@ -316,6 +351,14 @@ _scope_alias('year_range', ['date_limits', 'publication_period', 'years_covered'
 _scope_alias('fulltext_required', ['full_text_availability', 'fulltext_availability', 'require_full_text',
                                    'fulltext_must_be_available', '全文要求'])
 _scope_alias('study_types', ['eligible_designs', 'eligible_study_types', 'allowed_designs', '纳入研究类型'])
+_scope_alias('population', ['population', 'participants', 'population_description', 'study_population',
+                            'target_population', 'population_studies', '研究对象', '研究人群', '人群'])
+_scope_alias('intervention', ['intervention', 'interventions', 'exposure', 'exposures', 'intervention_exposure',
+                              '干预', '干预措施', '暴露'])
+_scope_alias('comparison', ['comparison', 'comparator', 'comparators', 'control', 'control_group', '对照', '对照措施'])
+_scope_alias('outcome', ['outcome', 'outcomes', 'outcome_measures', 'outcome_measure', 'endpoints',
+                         'primary_outcome', '结局', '结局指标'])
+_scope_alias('context', ['context', 'setting', 'settings', 'environment', '研究情境', '情境', '背景'])
 _CRITERIA_KEYS = ('inclusion_criteria', 'exclusion_criteria', 'criteria')
 
 
@@ -555,6 +598,20 @@ def _assign_scope(scope, canon, v, notes):
         if s:
             _add_unique(scope, 'protocol_text', [s])
             _scan_protocol_text(scope, s)
+    elif canon in ('population', 'intervention', 'comparison', 'outcome', 'context'):
+        if isinstance(v, dict):
+            parts = []
+            for kk, vv in v.items():
+                s2 = clean_text(vv, False)
+                if s2:
+                    parts.append(str(kk) + ': ' + s2[:120])
+            s = '; '.join(parts)
+        elif isinstance(v, (list, tuple)):
+            s = '; '.join(_str_list(v, False) or [])
+        else:
+            s = clean_text(v, False)
+        if s:
+            scope[canon] = s[:400]
 
 
 _CONTRACT_LIKE_KEYS = {'outputcontract', 'contract', 'outputspec', 'requiredoutput', 'expectedoutput',
@@ -616,23 +673,38 @@ def collect_scope(raw):
 def question_from_task(text):
     if not text:
         return ''
-    m = re.search(r'(?:^|\n)\s*(?:#+\s*)?(?:\*\*)?(?:研究问题|综述问题|核心问题|Research question|Review question)(?:\*\*)?\s*[:：]\s*(.+)', text)
-    if not m:
-        return ''
-    rest = text[m.start(1):]
-    buf = []
-    for line in rest.splitlines():
-        s = line.strip()
-        if not s:
-            if buf:
-                break
+    lines = text.splitlines()
+    labels = r'(?:研究问题|综述问题|核心问题|Research question|Review question)'
+    for i, line in enumerate(lines):
+        s2 = re.sub(r'^#+\s*', '', line.strip()).replace('**', '').strip()
+        m = re.match(labels + r'\s*[:：]\s*(.+)$', s2)
+        inline = (m.group(1).strip() if m else '')
+        heading = bool(re.fullmatch(labels + r'\s*[:：]?', s2))
+        if not inline and not heading:
             continue
-        if buf and (s.startswith('#') or re.match(r'^[-*]\s', s) or re.match(r'^[A-Za-z_\u4e00-\u9fff ]{2,20}[:：]', s)):
-            break
-        buf.append(s.lstrip('-* ').strip())
-        if len(' '.join(buf)) > 600:
-            break
-    return clean_text(' '.join(buf), False)[:1200]
+        buf = [inline] if inline else []
+        j = i + 1
+        while j < len(lines):
+            raw = lines[j]
+            nxt = raw.strip()
+            if nxt.startswith('#') or nxt.startswith('```'):
+                break
+            if not nxt:
+                if buf:
+                    break
+                j += 1
+                continue
+            if buf and (re.match(r'^[-*]\s', nxt) or re.match(r'^[A-Za-z_一-鿿 ]{2,24}[:：]', nxt)):
+                break
+            if heading and re.match(r'^[A-Za-z_一-鿿 ]{2,24}[:：]', nxt):
+                break
+            buf.append(nxt.lstrip('-* ').strip())
+            j += 1
+            if len(' '.join(buf)) > 600:
+                break
+        if buf:
+            return clean_text(' '.join(buf), False)[:1200]
+    return ''
 
 
 def apply_protocol_overlay(scope, overlay):
@@ -831,23 +903,110 @@ def _contract_entries(value):
     return entries
 
 
-def parse_contract(raw):
-    """Find and parse an output contract into a list of required field specs."""
-    if not isinstance(raw, dict):
-        return {'declared': False, 'fields': [], 'source_path': None}
-    found = None
-    for path, d in _iter_dicts(raw, max_depth=3):
-        for k, v in d.items():
-            if _nk(k) in CONTRACT_KEYS:
-                found = (path + (k,), k, v)
+def _contract_from_text(text):
+    """Parse required output field names from task text (JSON block after output_contract or a marked section)."""
+    t = text or ''
+    if not t:
+        return [], ''
+    m = re.search(r'output[ _]?contract\s*[:：=]?\s*\{', t, re.I)
+    if m:
+        start = m.end() - 1
+        depth = 0
+        for i in range(start, min(len(t), start + 8000)):
+            ch = t[i]
+            if ch == '{':
+                depth += 1
+            elif ch == '}':
+                depth -= 1
+                if depth == 0:
+                    try:
+                        val = json.loads(t[start:i + 1])
+                    except ValueError:
+                        val = None
+                    if val is not None:
+                        fields = _contract_entries(val)
+                        if fields:
+                            return fields, 'task_json'
+                    break
+    hm = None
+    for mm in re.finditer(r'(?m)^(#{1,4})\s*(.+)$', t):
+        if re.search(r'output[ _]?contract|输出契约|输出字段|required[ _]output', mm.group(2), re.I):
+            hm = mm
+            break
+    if not hm:
+        return [], ''
+    level = len(hm.group(1))
+    rest = t[hm.end():]
+    stop = len(rest)
+    for mm in re.finditer(r'(?m)^(#{1,4})\s+', rest):
+        if len(mm.group(1)) <= level:
+            stop = mm.start()
+            break
+    section = rest[:stop]
+    fields = []
+    for line in section.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith('|'):
+            cells = [c.strip().strip('`* ') for c in s.strip('|').split('|')]
+            if not cells or not cells[0] or re.fullmatch(r':?-{2,}:?', cells[0]):
+                continue
+            nm = cells[0].split(':')[0].strip()
+            if nm.lower() in ('field', 'key', 'name', 'section', '字段', '名称', '栏目', '项目'):
+                continue
+            if re.fullmatch(r'[A-Za-z_][\w.\-]{0,60}', nm):
+                fields.append({'name': nm, 'description': clean_text(' | '.join(cells[1:]), False)[:400], 'type': '', 'required': True})
+            continue
+        s2 = re.sub(r'^(?:[-*+]|\d+[.)])\s+', '', s)
+        cm = re.search(r'`([^`]{1,60})`', s2)
+        mm = re.match(r'^([A-Za-z_][\w.\-]{0,60})\s*[:：]\s*(.*)$', s2)
+        if mm:
+            fields.append({'name': mm.group(1), 'description': clean_text(mm.group(2), False)[:400], 'type': '', 'required': True})
+        elif cm and re.match(r'^[-*+\d]', s):
+            fields.append({'name': cm.group(1).strip(), 'description': clean_text(s2, False)[:400], 'type': '', 'required': True})
+    out, seen = [], set()
+    for f in fields:
+        if f['name'].lower() in seen:
+            continue
+        seen.add(f['name'].lower())
+        out.append(f)
+    return (out, 'task_section') if out else ([], '')
+
+
+def parse_contract(raw, task_text=None):
+    """Find and parse an output contract from the case JSON, falling back to the supplied task text."""
+    res = {'declared': False, 'fields': [], 'source_path': None, 'source': None}
+    if isinstance(raw, dict):
+        found = None
+        for path, d in _iter_dicts(raw, max_depth=3):
+            for k, v in d.items():
+                if _nk(k) in CONTRACT_KEYS:
+                    found = (path + (k,), k, v)
+                    break
+            if found:
                 break
         if found:
-            break
-    if not found:
-        return {'declared': False, 'fields': [], 'source_path': None}
-    path, key, value = found
-    fields = _contract_entries(value)
-    return {'declared': bool(fields), 'fields': fields, 'source_path': list(path), 'raw_type': type(value).__name__}
+            path, key, value = found
+            fields = _contract_entries(value)
+            res.update(declared=bool(fields), fields=fields, source_path=list(path),
+                       raw_type=type(value).__name__, source='case' if fields else None)
+    tfields, tsrc = _contract_from_text(task_text)
+    if tfields:
+        have = {f['name'].lower() for f in res['fields']}
+        added = 0
+        for f in tfields:
+            if f['name'].lower() not in have:
+                res['fields'].append(f)
+                have.add(f['name'].lower())
+                added += 1
+        if added or not res.get('source'):
+            res['declared'] = bool(res['fields'])
+            res['source'] = 'case+task' if res.get('source') == 'case' else 'task'
+            res['task_extract'] = tsrc
+            if not res.get('source_path'):
+                res['source_path'] = ['task.md']
+    return res
 
 
 _MISSING = object()
@@ -971,6 +1130,7 @@ def resolve_contract(result, contract_info, overrides, raw=None):
                     unresolved.append(name)
         fields_out.append(entry)
     result['contract'] = {'declared': bool(contract_info.get('declared')), 'source_path': contract_info.get('source_path'),
+                          'source': contract_info.get('source'),
                           'fields': fields_out, 'unresolved_fields': unresolved, 'provided_by_override': provided,
                           'default_sections': [k for k in TOP_KEYS if k not in ('contract',) and k not in [f['name'] for f in fields_out]],
                           'note': 'All default sections are always emitted; declared contract fields are mapped by exact name, normalized name, documented synonyms, keyword alias rules, input-case same-name fields, and dotted paths; unresolved fields are explicit nulls and fail self-check.'}
@@ -997,7 +1157,8 @@ def _case_id(raw, case_path):
 def _scope_public(scope):
     out = {}
     for k in ('year_min', 'year_max', 'year_range', 'language', 'study_types', 'fulltext_required',
-              'databases', 'topic_terms', 'search_queries'):
+              'databases', 'topic_terms', 'search_queries',
+              'population', 'intervention', 'comparison', 'outcome', 'context'):
         v = scope.get(k)
         if v not in (None, '', []) and not isinstance(v, bool) or isinstance(v, bool):
             if isinstance(v, bool) or v not in (None, '', []):
@@ -1197,13 +1358,16 @@ def _confidence_overview(synthesis, conflicts, appraisals):
             'note': 'Confidence is derived only from appraised included studies in the supplied corpus; it is not a GRADE assessment.'}
 
 
-def _constraints(zh, scope, criteria_info, search, prisma, records_all, uncertainty, conflicts):
+def _constraints(zh, scope, criteria_info, search, prisma, records_all, uncertainty, conflicts, case_constraints=None):
     items = []
 
     def add(typ, en, cn, source, effect):
         items.append({'id': 'K' + str(len(items) + 1).zfill(2), 'type': typ,
                       'constraint': cn if zh else en, 'source': source, 'effect': effect})
 
+    for c in (case_constraints or []):
+        add('case_supplied', 'Case-supplied constraint: ' + c, '案例给定约束：' + c, 'case_input',
+            'Preserved verbatim from the case input as a boundary on the review, proposed actions and conclusions.')
     if scope.get('year_min') is not None or scope.get('year_max') is not None:
         lo, hi = scope.get('year_min') or 'any', scope.get('year_max') or 'any'
         add('publication_year_window', 'Publication years restricted to ' + str(lo) + '-' + str(hi) + '.',
@@ -1268,7 +1432,8 @@ def _constraints(zh, scope, criteria_info, search, prisma, records_all, uncertai
     return items
 
 
-def _bounded_proposal(zh, question, prisma, synthesis, conflicts, gaps, uncertainty, criteria_info, search):
+def _bounded_proposal(zh, question, prisma, synthesis, conflicts, gaps, uncertainty, criteria_info, search,
+                      case_constraints=None, scenario=None):
     inc_ids = list(prisma.get('included_ids') or [])
     steps = []
 
@@ -1279,6 +1444,9 @@ def _bounded_proposal(zh, question, prisma, synthesis, conflicts, gaps, uncertai
                       'action': cn if zh else en, 'linked_to': [str(x) for x in linked if x],
                       'evidence_bounded': True, 'requires_new_data': bool(needs_new)})
 
+    if case_constraints:
+        add('constraint_respect', 'Keep every proposed step inside the case-supplied constraints: ' + '; '.join(case_constraints)[:300],
+            '确保每项后续步骤都位于案例给定约束之内：' + '；'.join(case_constraints)[:240], ['case_constraints'])
     if not inc_ids:
         gids = [g['id'] for g in gaps if g.get('type') == 'no_included_studies']
         add('evidence_base', 'Resolve screening/metadata uncertainties and obtain eligible full texts before any substantive synthesis; assert no findings from an empty included set.',
@@ -1320,6 +1488,8 @@ def _bounded_proposal(zh, question, prisma, synthesis, conflicts, gaps, uncertai
                             'conflicts': len(conflicts), 'gaps': len(gaps), 'uncertainty_items': len(uncertainty),
                             'search_execution_status': search.get('execution_status')},
         'proposed_next_steps': steps,
+        'supplied_constraints': list(case_constraints or []),
+        'supplied_scenario': scenario,
         'not_claimed': ['Global completeness or recall beyond the supplied corpus.',
                         'Novelty or priority of the findings over other reviews.',
                         'Results of experiments or analyses not reported in the supplied records.'],
@@ -1373,12 +1543,120 @@ def _review_title(raw):
     return ''
 
 
-def build_result(raw, case_path='case.json', overrides=None, protocol=None, task_text=None):
+_CONSTRAINT_KEYS = ('constraints', 'constraint_list', 'scenario_constraints', 'scope_constraints', 'explicit_constraints',
+                    'case_constraints', 'constraints_and_boundaries', 'constraint', 'limits', 'limits_and_boundaries',
+                    'boundaries', 'boundary_conditions', '限制条件', '约束', '约束条件', '边界条件', '限制')
+
+
+def collect_case_constraints(raw):
+    """Collect explicit constraints supplied by the case (skipping output-contract sections)."""
+    out = []
+
+    def push(v):
+        if isinstance(v, str):
+            s = clean_text(v, False)
+            if s and len(s) <= 500 and s not in out:
+                out.append(s)
+        elif isinstance(v, list):
+            for x in v:
+                push(x)
+        elif isinstance(v, dict):
+            nm = v.get('constraint') or v.get('text') or v.get('description') or v.get('statement') or v.get('detail') or v.get('rule')
+            if isinstance(nm, str) and clean_text(nm, False):
+                s = clean_text(nm, False)
+                code = clean_text(v.get('id') or v.get('code') or '', False)
+                if code and code not in s:
+                    s = code + ': ' + s
+                if s[:500] not in out:
+                    out.append(s[:500])
+            else:
+                for kk, vv in v.items():
+                    if isinstance(vv, (str, list, dict)):
+                        push(vv)
+
+    if isinstance(raw, dict):
+        for path, d in _iter_dicts(raw, max_depth=3):
+            if any(_nk(seg) in _CONTRACT_LIKE_KEYS for seg in path):
+                continue
+            for k, v in d.items():
+                if _nk(k) in {_nk(n) for n in _CONSTRAINT_KEYS}:
+                    push(v)
+    return out[:40]
+
+
+def collect_scenario(raw):
+    if not isinstance(raw, dict):
+        return None
+    for k in ('scenario', 'bounded_scenario', 'proposal_scenario', 'evaluation_scenario', '场景'):
+        v = raw.get(k)
+        if isinstance(v, dict):
+            try:
+                s = json.loads(json.dumps(v, ensure_ascii=False))
+            except (TypeError, ValueError):
+                continue
+            if isinstance(s, dict):
+                return s
+    return None
+
+
+def question_breakdown(scope, question):
+    """Structured decomposition of the research question (PICO/PICOC elements when supplied, else heuristic)."""
+    q = clean_text(question, False)
+    bd = {'question': q, 'framework': 'provided', 'population': '', 'intervention': '', 'comparison': '',
+          'outcome': '', 'context': '', 'study_designs': list(scope.get('study_types') or []),
+          'timeframe': {'from': scope.get('year_min'), 'to': scope.get('year_max')},
+          'languages': list(scope.get('language') or []), 'concepts': [], 'method': '',
+          'decomposition_status': 'missing_question'}
+    for k in ('population', 'intervention', 'comparison', 'outcome', 'context'):
+        v = clean_text(scope.get(k), False)
+        if v:
+            bd[k] = v[:300]
+    if any(bd[k] for k in ('population', 'intervention', 'outcome')):
+        bd['method'] = 'PICO/PICOC fields supplied in the case scope'
+    elif q:
+        bd['framework'] = 'heuristic'
+        bd['method'] = 'heuristic regex decomposition of the question text; verify elements manually'
+        if has_cjk(q):
+            m = re.search(r'在(.{1,40}?)(?:中|人群|患者|对象)[，,]?\s*(.+?)(?:是否|能否|会不会|与|对)(.+?)(?:有|存在)?(?:何|什么)?(?:影响|作用|关联|关系|效果|疗效)', q)
+            if m:
+                bd['population'], bd['intervention'], bd['outcome'] = m.group(1).strip()[:120], m.group(2).strip()[:120], m.group(3).strip()[:120]
+            else:
+                parts = [p.strip() for p in re.split(r'[，。；：、！？]', q) if p.strip()]
+                if len(parts) >= 2:
+                    bd['population'] = parts[0][:120]
+                    bd['outcome'] = parts[-1][:120]
+        else:
+            m = re.search(r'(?i)\bin\s+([^,;?.]{2,80}?)[,;]?\s*(?:does|do|is|are|can|will|whether)\s+(.{2,80}?)\s+(affect\w*|influenc\w*|impact\w*|improv\w*|reduc\w*|alter\w*|chang\w*|associat\w*|relat\w*|compar\w*|predic\w*)\s+(.{2,100}?)(?:\?|$)', q)
+            if m:
+                bd['population'], bd['intervention'], bd['outcome'] = m.group(1).strip(), m.group(2).strip(), m.group(4).strip()
+            else:
+                m2 = re.search(r'(?i)(?:effect|effects|impact|influence|role)\s+of\s+(.{2,80}?)\s+on\s+(.{2,100}?)(?:\s+in\s+(.{2,80}?))?(?:\?|$)', q)
+                if m2:
+                    bd['intervention'], bd['outcome'] = m2.group(1).strip(), m2.group(2).strip()
+                    if m2.group(3):
+                        bd['population'] = m2.group(3).strip()
+    terms = []
+    try:
+        terms = derive_terms(q, scope).get('terms') or []
+    except Exception:
+        terms = []
+    bd['concepts'] = [{'id': 'C' + str(i + 1).zfill(2), 'term': t} for i, t in enumerate(terms[:12])]
+    if any(bd[k] for k in ('population', 'intervention', 'outcome')):
+        bd['decomposition_status'] = 'structured'
+    elif terms:
+        bd['decomposition_status'] = 'terms_only'
+    return bd
+
+
+def build_result(raw, case_path='case.json', overrides=None, protocol=None, task_text=None, fulltext_dirs=None):
     """Run the full SLR pipeline on a parsed case and return the result dictionary."""
     overrides = overrides if isinstance(overrides, dict) else {}
     case_dir = str(Path(case_path).resolve().parent) if case_path else '.'
     raw_items, rec_info = find_record_items(raw)
-    records_all, issues, remap = normalize_records(raw_items, case_dir)
+    has_real_case = bool(case_path) and Path(case_path).is_file()
+    search_dirs = default_search_dirs(case_dir, fulltext_dirs) if (fulltext_dirs or has_real_case) else []
+    material_files = discover_material_files(case_dir, search_dirs) if search_dirs else []
+    records_all, issues, remap = normalize_records(raw_items, case_dir, search_dirs)
     kept, duplicates, possible = deduplicate(records_all)
     scope, scope_notes = collect_scope(raw)
     protocol_changes = []
@@ -1400,6 +1678,10 @@ def build_result(raw, case_path='case.json', overrides=None, protocol=None, task
             crit_texts.append(json.dumps(item, ensure_ascii=False))
     zh = _zh_hint(question, ' '.join(crit_texts))
     criteria_info = build_criteria(scope, question)
+    case_constraints = collect_case_constraints(raw)
+    scenario = collect_scenario(raw)
+    qbd = question_breakdown(scope, question)
+    material_info = materials_summary(material_files, records_all)
     screening = screen_records(kept, criteria_info, overrides)
     rounds = screening['rounds']
     prisma = compute_prisma(len(records_all), duplicates, rounds, kept)
@@ -1442,6 +1724,7 @@ def build_result(raw, case_path='case.json', overrides=None, protocol=None, task
         'review_type': 'systematic_literature_review', 'title': _review_title(raw), 'question': question,
         'language': lang, 'scope': _scope_public(scope), 'provided_protocol_text': list(scope.get('protocol_text') or []),
         'criteria': criteria_info['criteria'],
+        'criteria_inventory': criteria_info.get('inventory') or [],
         'criteria_version': criteria_info['version'], 'explicit_criteria_count': criteria_info['explicit_count'],
         'derived_criteria_count': criteria_info['derived_count'], 'unchecked_clauses': criteria_info['unchecked_clauses'],
         'priority_policy': criteria_info['priority_policy'], 'stage_order': ['title_abstract', 'fulltext'],
@@ -1459,8 +1742,8 @@ def build_result(raw, case_path='case.json', overrides=None, protocol=None, task
     uncertainty = _build_uncertainty(zh, question, criteria_info, records_all, rec_info, issues, possible,
                                      screening, prisma, appraisals, conflicts, search, scope_notes, duplicates)
     summary_text = _executive_summary(zh, question, prisma, synthesis, conflicts, gaps, uncertainty)
-    constraints = _constraints(zh, scope, criteria_info, search, prisma, records_all, uncertainty, conflicts)
-    proposal = _bounded_proposal(zh, question, prisma, synthesis, conflicts, gaps, uncertainty, criteria_info, search)
+    constraints = _constraints(zh, scope, criteria_info, search, prisma, records_all, uncertainty, conflicts, case_constraints)
+    proposal = _bounded_proposal(zh, question, prisma, synthesis, conflicts, gaps, uncertainty, criteria_info, search, case_constraints, scenario)
     grades = {}
     for a in appraisals:
         grades[a['grade']] = grades.get(a['grade'], 0) + 1
@@ -1486,20 +1769,40 @@ def build_result(raw, case_path='case.json', overrides=None, protocol=None, task
                               for r in kept if r.get('_merged_ids')],
                  'method_counts': method_counts,
                  'method': 'Exact valid-DOI match first, then normalized-title match (>=12 chars) with compatible year and first author; richest record kept; merged ids and filled fields recorded.'}
+    change_log = _change_log(protocol_changes, screening, remap, question_origin, overrides)
+
+    def _chg(typ, detail, extra=None):
+        e = {'id': 'CH' + str(len(change_log) + 1).zfill(2), 'type': typ, 'detail': detail}
+        if extra:
+            e.update(extra)
+        change_log.append(e)
+
+    for r in records_all:
+        for f in r.get('_flags', []):
+            if f.startswith('fulltext_loaded_from_file:') or f.startswith('fulltext_auto_matched:'):
+                _chg('source_material_loaded', 'Record ' + r['id'] + ': ' + f, {'record_id': r['id']})
+    if material_files:
+        _chg('material_files_discovered', str(len(material_files)) + ' candidate source file(s) discovered for full-text matching.')
+    if case_constraints:
+        _chg('case_constraints_registered', str(len(case_constraints)) + ' case-supplied constraint(s) registered in constraints and bounded_proposal.supplied_constraints.')
+    contract_info = parse_contract(raw, task_text)
+    if contract_info.get('source') in ('task', 'case+task'):
+        _chg('contract_from_task_text', 'Output contract fields were read from the task text (' + str(contract_info.get('task_extract') or 'section') + '); total declared fields=' + str(len(contract_info.get('fields') or [])) + '.')
     result = {
         'case_id': _case_id(raw, case_path), 'skill': SKILL, 'skill_version': SKILL_VERSION,
         'status': 'ok', 'status_detail': '', 'language': lang,
         'research_question': {'text': question, 'language': lang, 'source': question_origin, 'is_empty': not question},
+        'question_breakdown': qbd,
         'executive_summary': summary_text,
         'protocol': protocol_out, 'search_strategy': search, 'deduplication': dedup_out, 'screening': screening_out,
         'prisma': prisma, 'quality_appraisal': quality_out, 'evidence_matrix': matrix, 'synthesis': synthesis,
         'confidence': _confidence_overview(synthesis, conflicts, appraisals), 'conflicts': conflicts,
         'research_gaps': gaps, 'constraints': constraints, 'bounded_proposal': proposal,
         'uncertainty': uncertainty, 'sources': sources, 'records': records_out,
+        'materials': material_info,
         'report': '', 'verification': {}, 'contract': {},
-        'change_log': _change_log(protocol_changes, screening, remap, question_origin, overrides),
+        'change_log': change_log,
     }
-    contract_info = parse_contract(raw)
     resolve_contract(result, contract_info, overrides, raw)
     verification = verify_result(result, records_all)
     result['verification'] = verification

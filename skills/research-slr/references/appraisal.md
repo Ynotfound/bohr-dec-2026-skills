@@ -14,7 +14,7 @@
 | `analysis_reporting` | 分析与结果报告 | Analysis reporting | p = 0.02 / 百分比 / confidence interval / effect size / 显著 / 置信区间 | result / analysis / found / 结果 |
 | `limitations_bias` | 局限与偏倚披露 | Limitations and bias | limitation / conflict of interest / funding / 局限 / 偏倚 / 资助 | bias / caution / 限制 |
 
-- 依据文本选择：全文 ≥60 字符 → `basis="fulltext"`；否则摘要 ≥40 字符 → `abstract`；否则标题 → `title`；否则 `metadata_only`。
+- 依据文本选择：全文 ≥60 字符 → `basis="fulltext"`；否则摘要 ≥40 字符 → `abstract`；否则标题 → `title`；否则 `metadata_only`。从本地材料/PDF 载入的全文同样进入 `fulltext` 并作为评价依据，抽取方式记录在结果 `materials.extraction_methods` 中。
 - 否定守卫：信号前 28 字符内出现 no/not/none/without/never（或中文 无/未/没有/不）视为被否定，例如「No limitations were reported.」不计为局限披露。
 - 任一维度有信号才计分；五个维度全无信号 → `grade="not_assessable"`、`total=null`、`weight=0.0`，并登记 `not_assessable_quality` 不确定性。
 - 仅摘要/标题依据（非 fulltext）时 `provisional=true`，`notes` 说明，且 `high` 封顶为 `moderate`；同时登记 `appraised_without_fulltext` 不确定性。
@@ -24,19 +24,19 @@
 
 ## 2. 数据提取与证据定位器
 
-- 提取字段：`population`、`intervention`、`comparison`、`outcome`、`design`、`sample_size`、`key_finding`、`effect`、`direction`、`limitations`、`setting`。优先读取记录里的同名字段或别名（如 participant(s)、exposure、comparator、endpoint、样本量、结局、局限、方向 等）；缺失时从摘要/全文的线索句提取。
+- 提取字段：`population`、`intervention`、`comparison`、`outcome`、`design`、`sample_size`、`key_finding`、`effect`、`direction`、`limitations`、`setting`。优先读取记录里的同名字段或别名（如 participant(s)、exposure、comparator、endpoint、样本量、结局、局限、方向 等）；缺失时从摘要/全文的线索句提取。线索句识别同时覆盖英文与中文：关键发现线索含 `results/findings/showed/found/concluded/no significant` 及 `结果/结果显示/发现/表明/提示/结论/显著/无显著/未见/未发现/未观察到/升高/降低/改善` 等；样本量识别 `n = 数字`、`64 adults/participants`、`1200名老年人/参与者/患者` 等；局限线索含 `limitation/funding/conflict of interest` 与 `局限/偏倚/利益冲突/资助/不足`，否定表述（如 `No limitations were reported`）跳过。
 - 每个字段值为 `{value, source, locator, quote, field, ...}`（视来源而定）；定位器格式 `field#sN[:Lline][start:end]`：`field` ∈ title/abstract/fulltext/keywords，`sN` 为句子序号（1 起），fulltext 额外带 `:L<行号>`，`[start:end]` 为在该字段原文中的字符偏移，切片必须与 `quote` 完全一致。元数据来源使用 `year:value`、`type:value` 等。
 - 未找到的字段列入 `missing_fields`；`limitations` 的否定表述（如「No limitations were reported」）不视为已报告。
 - 证据矩阵 `evidence_matrix` 每行：`{record_id, citation, fields, missing_fields, quality, evidence_locators}`。
 
 ## 3. 方向分类与冲突
 
-- `classify_direction(text)` 返回 `(direction, matched_terms)`，优先级：`null`（无显著/not associated/no difference/无显著/无关联/无差异 等）> `mixed`（正负词同时出现）> `positive`（improved/increased/higher/提高/改善 等）> `negative`（declined/worse/reduced/下降/降低 等）> `unclear`。
+- `classify_direction(text)` 返回 `(direction, matched_terms)`，优先级：`null`（no significant/not associated/no difference/无显著/无关联/无差异/未发现/未观察到/未见显著 等）> `mixed`（正负词同时出现）> `positive`（improved/increased/higher/提高/改善/升高/上升/提升/增大/优于 等）> `negative`（declined/worse/reduced/降低/减少/下降/减弱/恶化/变差 等）> `unclear`。方向判定基于已提取的 `key_finding` 文本及其定位器。
 - `norm_direction_value` 可将案例自带方向值规范为 positive/negative/null/mixed。
 - `detect_conflicts(included_recs, extractions)` 仅对已纳入研究运行，按结局域分组（默认 `overall_finding`）：
   - `directional_conflict`：同时出现 positive 与 negative 方向；
   - `mixed_including_null`：存在 null 与明确方向（或 mixed）并存；
-  - 每条冲突含 `{id, outcome, outcome_key, type, severity, records, detail}`，`records` 内逐条带 `record_id/direction/quote/locator/finding/grade`。
+  - 每条冲突含 `{id, outcome, outcome_key, type, severity, records, detail}`，`records` 内逐条并排给出 `record_id/direction/quote/locator/finding/grade`（冲突双方的方向、原文摘录、定位器与质量等级并列展示）。
 
 ## 4. 证据综合（`build_synthesis`）
 

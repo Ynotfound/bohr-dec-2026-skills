@@ -440,7 +440,7 @@ class CaseAssemblyTests(unittest.TestCase):
         self.assertEqual(res['status'], 'ok')
         v = res['verification']
         self.assertTrue(v['ok'])
-        self.assertEqual((v['checks_passed'], v['checks_total'], v['failed']), (14, 14, []))
+        self.assertEqual((v['checks_passed'], v['checks_total'], v['failed']), (15, 15, []))
         grounding = [c for c in v['checks'] if c['id'] == 'evidence_grounding'][0]
         self.assertEqual(grounding['detail'], 'verified_quotes=29, mismatches=0')
         pr = res['prisma']
@@ -617,8 +617,8 @@ class CliTests(unittest.TestCase):
             self.assertEqual((m['gaps_found'], m['gaps_match']), (6, True))
             self.assertTrue(m['uncertainty_types_match'])
             self.assertTrue(m['prisma_consistent'])
-            self.assertEqual(m['quotes_verified'], 33)
-            self.assertEqual(m['self_check'], {'ok': True, 'passed': 14, 'total': 14, 'failed': []})
+            self.assertEqual(m['quotes_verified'], 36)
+            self.assertEqual(m['self_check'], {'ok': True, 'passed': 15, 'total': 15, 'failed': []})
             ninc = naive['inclusion']
             self.assertEqual((ninc['tp'], ninc['fp'], ninc['fn']), (3, 10, 1))
             self.assertLess(ninc['f1'], inc['f1'])
@@ -666,7 +666,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             v = json.loads(r.stdout)
             self.assertTrue(v['ok'])
-            self.assertEqual((v['checks_passed'], v['checks_total'], v['failed']), (14, 14, []))
+            self.assertEqual((v['checks_passed'], v['checks_total'], v['failed']), (15, 15, []))
             tampered = copy.deepcopy(res)
             for field in tampered['evidence_matrix'][0]['fields'].values():
                 if isinstance(field, dict) and field.get('quote'):
@@ -708,7 +708,7 @@ class CliTests(unittest.TestCase):
             self.assertIn('override_issue', utypes)
             self.assertIn('appraised_without_fulltext', utypes)
             grounding = [c for c in res['verification']['checks'] if c['id'] == 'evidence_grounding'][0]
-            self.assertEqual(grounding['detail'], 'verified_quotes=37, mismatches=0')
+            self.assertEqual(grounding['detail'], 'verified_quotes=39, mismatches=0')
             clog = [c['type'] for c in res['change_log']]
             self.assertEqual(clog[:2], ['screening_override', 'override_rejected'])
             self.assertIn('agent_note', clog)
@@ -893,7 +893,7 @@ class ImprovementFeatureTests(unittest.TestCase):
             m = comp['method']
             self.assertEqual((m['flow_boxes'], m['proposal_steps'], m['constraints_count']), (10, 9, 12))
             self.assertTrue(m['executive_summary_present'])
-            self.assertEqual(m['self_check']['total'], 14)
+            self.assertEqual(m['self_check']['total'], 15)
             res = json.loads((out / 'result.json').read_text('utf8'))
             self.assertIsInstance(res['executive_summary'], str)
             self.assertIn('17 records identified', res['executive_summary'])
@@ -1009,3 +1009,305 @@ class ImprovementFeatureTests(unittest.TestCase):
         self.assertEqual(res['prisma']['excluded_ids']['fulltext'], ['R015'])
         self.assertTrue(res['prisma']['consistent'])
         self.assertTrue(all(i['ok'] for i in res['prisma']['identities']))
+
+    def test_material_pdf_extraction_discovery_and_loading(self):
+        import slr_materials
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            stream = b'BT /F1 12 Tf 72 720 Td (Results: Working memory improved with intermittent fasting in healthy adults, p = 0.02.) Tj ET'
+            pdf = root / 'R1.pdf'
+            pdf.write_bytes(b'%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n2 0 obj\n<< /Length ' + str(len(stream)).encode() + b' >>\nstream\n' + stream + b'\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n')
+            text, method = slr_materials.read_document(pdf)
+            self.assertIn('Working memory improved', text)
+            self.assertNotEqual(method, 'unavailable')
+            missing_text, missing_method = slr_materials.read_document(root / 'missing.pdf')
+            self.assertEqual(missing_text, '')
+            self.assertTrue(missing_method.startswith('error:'))
+            src = root / 'sources'
+            src.mkdir()
+            (src / 'D2.txt').write_text('Results: Physical activity improved working memory in healthy adults (p = 0.03). Limitations: observational design.', encoding='utf8')
+            files = slr_materials.discover_material_files(root)
+            self.assertEqual(sorted(p.name for p in files), ['D2.txt', 'R1.pdf'])
+            self.assertEqual(slr_materials.match_material_file({'id': 'D2'}, files).name, 'D2.txt')
+            case = {'case_id': 'mat-case', 'research_question': 'Does intermittent fasting affect working memory?',
+                    'scope': {'inclusion_criteria': ['adults'], 'fulltext_required': False},
+                    'records': [
+                        {'id': 'R1', 'title': 'Intermittent fasting and working memory trial', 'year': 2021, 'type': 'rct',
+                         'language': 'en', 'abstract': 'We tested intermittent fasting on working memory.'},
+                        {'id': 'D2', 'title': 'Physical activity and working memory cohort', 'year': 2020, 'type': 'cohort',
+                         'language': 'en', 'abstract': 'We examined physical activity and working memory in adults.'},
+                        {'id': 'D3', 'title': 'No material record', 'year': 2020, 'type': 'cohort', 'language': 'en',
+                         'abstract': 'Results: Working memory was unchanged without an attached material.'}]}
+            case_path = write_json(root / 'case.json', case)
+            res = slr_case.build_result(case, str(case_path))
+            self.assertEqual((res['status'], res['verification']['ok']), ('ok', True))
+            mat = res['materials']
+            self.assertEqual(sorted(mat['files_discovered']), ['D2.txt', 'R1.pdf'])
+            self.assertEqual(sorted(mat['fulltext_loaded_ids']), ['D2', 'R1'])
+            self.assertEqual(mat['unreadable_fulltext_ids'], [])
+            self.assertTrue(mat['extraction_methods'])
+            self.assertIn('source_material_loaded', [c['type'] for c in res['change_log']])
+            self.assertIn('material_files_discovered', [c['type'] for c in res['change_log']])
+            self.assertEqual(sorted(res['prisma']['included_ids']), ['D2', 'D3', 'R1'])
+            ev = {m['record_id']: m for m in res['evidence_matrix']}
+            self.assertEqual(ev['R1']['fields']['key_finding']['field'], 'fulltext')
+            self.assertIn('fulltext#', ev['R1']['fields']['key_finding']['locator'])
+            self.assertTrue(any(r['record_id'] == 'R1' and r['has_fulltext'] for r in res['records']))
+
+    def test_material_match_by_doi_and_title_words(self):
+        import slr_materials
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            a = root / '10.1234_abc.567.pdf'
+            b = root / 'physical-activity-cardiovascular-events-cohort.txt'
+            a.write_bytes(b'x')
+            b.write_text('text', encoding='utf8')
+            files = [a, b]
+            self.assertEqual(slr_materials.match_material_file({'id': 'X1', 'doi': '10.1234/abc.567'}, files).name, '10.1234_abc.567.pdf')
+            hit = slr_materials.match_material_file({'id': 'X2', 'title': 'Physical activity and cardiovascular events in a cohort'}, files)
+            self.assertEqual(hit.name, 'physical-activity-cardiovascular-events-cohort.txt')
+            self.assertIsNone(slr_materials.match_material_file({'id': 'X3', 'title': 'Unrelated fasting trial'}, files))
+
+    def test_aux_sources_merge_no_double_count_and_doc_only_skipped(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'SRC-1.txt').write_text('Results: Time-restricted eating improved working memory in healthy adults (p = 0.03). Limitations: small sample.', encoding='utf8')
+            raw = {'case_id': 'aux-case', 'research_question': 'Does intermittent fasting affect working memory?',
+                   'records': [
+                       {'id': 'A1', 'source_id': 'SRC-1', 'title': 'Intermittent fasting and working memory trial', 'year': 2021, 'type': 'rct', 'language': 'en', 'abstract': 'We tested intermittent fasting.'},
+                       {'id': 'A2', 'title': 'Intermittent fasting and memory cohort', 'year': 2020, 'type': 'cohort', 'language': 'en', 'abstract': 'Results: Working memory showed no association with intermittent fasting (p = 0.4).'}],
+                   'sources': [
+                       {'id': 'SRC-1', 'file': 'SRC-1.txt'},
+                       {'file': 'orphan-notes.pdf', 'note': 'Document-level note with no linked record'}],
+                   'documents': [{'file': 'extra.pdf', 'title': 'Unlinked document-only entry'}]}
+            case_path = write_json(root / 'case.json', raw)
+            res = slr_case.build_result(raw, str(case_path))
+            self.assertEqual((res['status'], res['verification']['ok']), ('ok', True))
+            self.assertEqual([r['record_id'] for r in res['records']], ['A1', 'A2'])
+            self.assertEqual((res['prisma']['identified'], res['prisma']['included']), (2, 2))
+            self.assertEqual(res['materials']['fulltext_loaded_ids'], ['A1'])
+            self.assertEqual(res['materials']['files_discovered'], ['SRC-1.txt'])
+            self.assertTrue(any(r['record_id'] == 'A1' and r['has_fulltext'] for r in res['records']))
+
+    def test_task_text_contract_and_question_fallback(self):
+        base = {'scope': {'inclusion_criteria': ['healthy adults'], 'exclusion_criteria': ['animal']},
+                'records': [
+                    {'id': 'C1', 'title': 'Intermittent fasting and working memory trial', 'abstract': 'Methods: randomized 60 healthy adults. Results: Working memory improved with intermittent fasting (p = 0.03). Limitations: small sample.', 'year': 2021, 'type': 'rct', 'language': 'en'},
+                    {'id': 'C2', 'title': 'Intermittent fasting and cognition cohort', 'abstract': 'Methods: cohort of 200 healthy adults. Results: No significant association between intermittent fasting and working memory (p = 0.5). Limitations: observational.', 'year': 2022, 'type': 'cohort', 'language': 'en'}]}
+        task = '## Research question\nIn healthy adults, does intermittent fasting affect working memory?\n\n## Output contract\n- case_id: string identifier\n- verification: object with self-checks\n- research_gaps: list of gaps\n'
+        raw = dict(base)
+        raw['case_id'] = 'task-contract-case'
+        res = slr_case.build_result(raw, 'case.json', task_text=task)
+        self.assertEqual((res['status'], res['verification']['ok']), ('ok', True))
+        self.assertEqual(res['research_question']['text'], 'In healthy adults, does intermittent fasting affect working memory?')
+        self.assertEqual(res['research_question']['source'], 'task_text')
+        self.assertEqual(res['contract']['source'], 'task')
+        self.assertEqual([f['name'] for f in res['contract']['fields']], ['case_id', 'verification', 'research_gaps'])
+        self.assertEqual(res['contract']['unresolved_fields'], [])
+        self.assertIn('question_from_task', [c['type'] for c in res['change_log']])
+        self.assertIn('contract_from_task_text', [c['type'] for c in res['change_log']])
+        parsed = slr_case.parse_contract({'case_id': 'x'}, 'output_contract: {"case_id": "string", "prisma": "object"}')
+        self.assertEqual(parsed['source'], 'task')
+        self.assertEqual([f['name'] for f in parsed['fields']], ['case_id', 'prisma'])
+        merged = slr_case.parse_contract({'case_id': 'x', 'output_contract': {'prisma': 'object'}}, '## Output contract\n- research_gaps: list')
+        self.assertEqual(merged['source'], 'case+task')
+        self.assertEqual(sorted(f['name'] for f in merged['fields']), ['prisma', 'research_gaps'])
+        raw2 = dict(base)
+        raw2['case_id'] = 'task-contract-bogus'
+        res2 = slr_case.build_result(raw2, 'case.json', task_text='output_contract: {"case_id": "string", "prisma": "object", "bogus_field": "number"}')
+        self.assertEqual((res2['status'], res2['verification']['ok']), ('partial', False))
+        self.assertIn('bogus_field', [f['name'] for f in res2['contract']['fields'] if not f['present']])
+
+    def test_rule_synonyms_criteria_inventory_and_include_binding(self):
+        raw = {'case_id': 'rule-syn-case',
+               'research_question': 'In healthy adults, does intermittent fasting affect working memory?',
+               'scope': {
+                   'inclusion_criteria': [
+                       {'id': 'I1', 'text': 'Published from 2018 onward', 'rule': {'field': 'publication_year', 'operator': '>=', 'value': '2018'}},
+                       {'id': 'I2', 'text': 'Peer-reviewed journal publication'}],
+                   'exclusion_criteria': [
+                       {'code': 'E1', 'statement': 'Animal studies', 'rule': {'field': 'study_design', 'operator': '==', 'value': 'animal'}}]},
+               'records': [
+                   {'id': 'S1', 'title': 'Intermittent fasting and working memory trial', 'abstract': 'Methods: randomized 60 healthy adults. Results: Working memory improved with intermittent fasting (p = 0.02). Limitations: small sample.', 'year': 2021, 'type': 'rct', 'language': 'en'},
+                   {'id': 'S2', 'title': 'Intermittent fasting animal memory study', 'abstract': 'Methods: mice were fasted. Results: Working memory improved in mice.', 'year': 2020, 'type': 'animal', 'language': 'en'},
+                   {'id': 'S3', 'title': 'Intermittent fasting and working memory trial 2015', 'abstract': 'Methods: randomized 40 healthy adults. Results: Working memory improved with intermittent fasting (p = 0.04). Limitations: small sample.', 'year': 2015, 'type': 'rct', 'language': 'en'}]}
+        res = slr_case.build_result(raw, 'case.json')
+        self.assertEqual((res['status'], res['verification']['ok']), ('ok', True))
+        self.assertEqual(res['prisma']['included_ids'], ['S1'])
+        self.assertEqual(res['prisma']['excluded_ids']['title_abstract'], ['S2', 'S3'])
+        ta = {d['record_id']: d for d in res['screening']['rounds']['title_abstract']}
+        self.assertEqual(ta['S2']['reason_code'], 'E1')
+        self.assertEqual(ta['S3']['reason_code'], 'I1')
+        inc = ta['S1']
+        self.assertEqual((inc['decision'], inc['reviewer']), ('include', 'rule_engine'))
+        self.assertIn('I1', inc['matched_criteria'])
+        self.assertTrue({'I1', 'E1'}.issubset(set(inc['criteria_checked'])))
+        self.assertTrue(inc['evidence'])
+        self.assertTrue(all(e.get('locator') for e in inc['evidence']))
+        ft_inc = [d for d in res['screening']['rounds']['fulltext'] if d['record_id'] == 'S1'][0]
+        self.assertIn('I1', ft_inc['matched_criteria'])
+        self.assertTrue(ft_inc['evidence'])
+        inv = {i['id']: i for i in res['protocol']['criteria_inventory']}
+        self.assertTrue(inv['I1']['machine_checkable'])
+        self.assertEqual(inv['I1']['rules'][0], {'field': 'year', 'op': 'gte', 'value': 2018})
+        self.assertEqual(inv['E1']['rules'][0]['field'], 'type')
+        self.assertEqual(inv['I1']['stage'], 'title_abstract')
+        self.assertFalse(inv['I2']['machine_checkable'])
+        self.assertIsNone(inv['I2']['stage'])
+        self.assertTrue(inv['I2']['handling'])
+        tampered = copy.deepcopy(res)
+        for d in tampered['screening']['rounds']['title_abstract']:
+            if d['record_id'] == 'S1':
+                d['evidence'] = []
+        v = slr_report.verify_result(tampered)
+        self.assertIn('include_decisions_bound', v['failed'])
+
+    def test_question_breakdown_case_constraints_and_bounded_proposal(self):
+        raw = {'case_id': 'pico-constraints-case', 'title': 'Fictional PICO constraints case',
+               'research_question': 'In older adults with hypertension, does home blood pressure telemonitoring reduce stroke risk compared with usual care?',
+               'protocol': {'population': 'older adults with hypertension', 'intervention': 'home blood pressure telemonitoring',
+                            'comparison': 'usual care', 'outcome': 'stroke risk', 'context': 'primary care'},
+               'constraints': ['Use only supplied records', {'id': 'K-2', 'text': 'Do not infer individual treatment recommendations'}],
+               'scenario': {'horizon': '6 months', 'budget': '20 person-hours'},
+               'scope': {'year_min': 2015, 'year_max': 2024, 'language': ['en'], 'study_types': ['rct'], 'fulltext_required': False},
+               'records': [
+                   {'id': 'P1', 'title': 'Telemonitoring and stroke risk in older adults randomized trial', 'abstract': 'Methods: randomized 400 older adults with hypertension to home blood pressure telemonitoring or usual care. Results: Telemonitoring reduced stroke risk compared with usual care (RR=0.78). Limitations: single health system.', 'year': 2021, 'type': 'rct', 'language': 'en'},
+                   {'id': 'P2', 'title': 'Home telemonitoring blood pressure hypertension cohort', 'abstract': 'Methods: cohort of 900 older adults with hypertension using home telemonitoring. Results: No significant difference in stroke risk compared with usual care (p = 0.42). Limitations: observational.', 'year': 2022, 'type': 'cohort', 'language': 'en'}]}
+        res = slr_case.build_result(raw, 'case.json')
+        self.assertEqual((res['status'], res['verification']['ok']), ('ok', True))
+        bd = res['question_breakdown']
+        self.assertEqual((bd['decomposition_status'], bd['framework']), ('structured', 'provided'))
+        self.assertEqual(bd['population'], 'older adults with hypertension')
+        self.assertEqual(bd['intervention'], 'home blood pressure telemonitoring')
+        self.assertEqual(bd['comparison'], 'usual care')
+        self.assertEqual(bd['outcome'], 'stroke risk')
+        self.assertEqual(bd['context'], 'primary care')
+        self.assertEqual(bd['timeframe'], {'from': 2015, 'to': 2024})
+        self.assertEqual(bd['languages'], ['en'])
+        self.assertEqual(bd['study_designs'], ['rct'])
+        self.assertTrue(bd['concepts'])
+        ks = [c for c in res['constraints'] if c['type'] == 'case_supplied']
+        self.assertEqual(len(ks), 2)
+        self.assertTrue(all(c['source'] == 'case_input' for c in ks))
+        bp = res['bounded_proposal']
+        self.assertEqual(bp['supplied_constraints'], ['Use only supplied records', 'K-2: Do not infer individual treatment recommendations'])
+        self.assertEqual(bp['supplied_scenario'], {'horizon': '6 months', 'budget': '20 person-hours'})
+        self.assertEqual(bp['proposed_next_steps'][0]['kind'], 'constraint_respect')
+        self.assertIn('case_constraints_registered', [c['type'] for c in res['change_log']])
+        hb = slr_case.question_breakdown({}, 'In healthy adults, does intermittent fasting affect working memory?')
+        self.assertEqual((hb['framework'], hb['decomposition_status']), ('heuristic', 'structured'))
+        self.assertEqual((hb['population'], hb['intervention'], hb['outcome']), ('healthy adults', 'intermittent fasting', 'working memory'))
+        self.assertEqual(slr_case.question_breakdown({}, '')['decomposition_status'], 'missing_question')
+
+    def test_cli_minimal_args_fulltext_dir_and_graceful_errors(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            case = {'case_id': 'cli-min-case', 'research_question': 'Does intermittent fasting affect working memory?',
+                    'scope': {'inclusion_criteria': ['adults']},
+                    'records': [
+                        {'id': 'M1', 'title': 'Intermittent fasting working memory trial', 'year': 2021, 'type': 'rct', 'language': 'en',
+                         'abstract': 'We tested intermittent fasting on working memory.', 'fulltext_path': 'ext-M1.txt'}]}
+            write_json(root / 'case.json', case)
+            ext = root / 'extra'
+            ext.mkdir()
+            (ext / 'ext-M1.txt').write_text('Results: Intermittent fasting improved working memory in healthy adults (p = 0.02). Limitations: small sample.', encoding='utf8')
+            r = subprocess.run([sys.executable, '-B', str(SCRIPTS / 'slr.py'), 'run', 'case.json', 'result.json', '--fulltext-dir', str(ext)],
+                               cwd=str(root), capture_output=True, text=True, encoding='utf8')
+            self.assertEqual(r.returncode, 0, r.stderr)
+            out_path = root / 'result.json'
+            self.assertTrue(out_path.is_file())
+            res = json.loads(out_path.read_text('utf8'))
+            self.assertEqual((res['status'], res['verification']['ok']), ('ok', True))
+            self.assertEqual(res['materials']['fulltext_loaded_ids'], ['M1'])
+            self.assertIn('ext-M1.txt', res['materials']['files_discovered'])
+            self.assertIn('fulltext#', res['evidence_matrix'][0]['fields']['key_finding']['locator'])
+            v = subprocess.run([sys.executable, '-B', str(SCRIPTS / 'slr.py'), 'verify', 'result.json', 'case.json', '--fulltext-dir', str(ext)],
+                               cwd=str(root), capture_output=True, text=True, encoding='utf8')
+            self.assertEqual(v.returncode, 0, v.stderr)
+            self.assertTrue(json.loads(v.stdout)['ok'])
+            insp = subprocess.run([sys.executable, '-B', str(SCRIPTS / 'slr.py'), 'inspect', 'case.json', '--fulltext-dir', str(ext)],
+                                  cwd=str(root), capture_output=True, text=True, encoding='utf8')
+            self.assertEqual(insp.returncode, 0)
+            summary = json.loads(insp.stdout)
+            self.assertEqual(summary['material_files'], ['ext-M1.txt'])
+            self.assertIn('question_breakdown', summary)
+            self.assertFalse(summary['contract_declared'])
+            rb = subprocess.run([sys.executable, '-B', str(SCRIPTS / 'slr.py'), 'run', str(root / 'missing.json'), 'bad-result.json'],
+                                cwd=str(root), capture_output=True, text=True, encoding='utf8')
+            self.assertEqual(rb.returncode, 2)
+            failed_res = json.loads((root / 'bad-result.json').read_text('utf8'))
+            self.assertEqual(failed_res['status'], 'failed')
+            self.assertEqual(failed_res['verification']['failed'], ['case_parsed'])
+            self.assertIn('question_breakdown', failed_res)
+            self.assertIn('materials', failed_res)
+            vb = subprocess.run([sys.executable, '-B', str(SCRIPTS / 'slr.py'), 'verify', 'bad-result.json', 'missing.json'],
+                                cwd=str(root), capture_output=True, text=True, encoding='utf8')
+            self.assertEqual(vb.returncode, 2)
+            self.assertFalse(json.loads(vb.stdout)['ok'])
+            import argparse
+            import slr
+            from unittest import mock
+            ns = argparse.Namespace(case=None, output=None, case_opt=None, output_opt=None)
+            with mock.patch.object(slr.os.path, 'isdir', side_effect=lambda p: p == '/app/output'), mock.patch.object(slr.os.path, 'isfile', side_effect=lambda p: p == '/input/case.json'):
+                self.assertEqual(slr._run_paths(ns), ('/input/case.json', '/app/output/result.json'))
+            ns2 = argparse.Namespace(case='case.json', output=None, case_opt=None, output_opt=None)
+            with mock.patch.object(slr.os.path, 'isdir', return_value=False), mock.patch.object(slr.os.path, 'isfile', return_value=False):
+                self.assertEqual(slr._run_paths(ns2), ('case.json', 'result.json'))
+            ns3 = argparse.Namespace(case=None, output=None, case_opt=None, output_opt=None)
+            with mock.patch.object(slr.os.path, 'isdir', return_value=False), mock.patch.object(slr.os.path, 'isfile', return_value=False):
+                with self.assertRaises(slr.SlrError):
+                    slr._run_paths(ns3)
+
+    def test_two_distinct_fictional_cases_produce_divergent_outputs(self):
+        raw_a = synth_case()
+        raw_a['case_id'] = 'fict-a-fasting'
+        raw_b = {
+            'case_id': 'fict-b-air-cvd',
+            'research_question': '在中国老年人群中，长期PM2.5暴露是否影响心血管事件发生率？',
+            'protocol': {'population': '中国65岁以上老年人', 'intervention': '长期PM2.5暴露', 'comparison': '低暴露地区居民',
+                         'outcome': '心血管事件发生率', 'context': '社区队列'},
+            'scope': {'year_min': 2018, 'year_max': 2023, 'language': ['zh'], 'study_types': ['cohort'], 'fulltext_required': False,
+                      'inclusion_criteria': [{'id': 'I1', 'clause': '队列研究，报告心血管事件结局'}],
+                      'exclusion_criteria': [{'id': 'E1', 'clause': '非人群研究', 'rule': {'field': 'study_type', 'op': 'in', 'value': ['animal', 'cell']}}]},
+            'constraints': ['仅使用已提供的中文队列记录', '不得外推到其他年龄组'],
+            'records': [
+                {'id': 'B1', 'title': 'PM2.5长期暴露与老年人高血压发病队列研究', 'abstract': '方法：社区队列纳入1200名老年人。结果：PM2.5暴露组心血管事件风险升高（RR=1.24）。局限：单中心。', 'year': 2020, 'study_type': 'cohort', 'language': 'zh', 'authors': ['张伟'], 'fulltext': '方法：社区队列。\n结果：长期PM2.5暴露与心血管事件风险升高相关（RR=1.24）。\n局限：单中心，随访较短。'},
+                {'id': 'B2', 'title': '空气污染与心血管事件队列', 'abstract': '方法：多中心队列。结果：未发现PM2.5与心血管事件显著关联（RR=1.02）。局限：暴露测量误差。', 'year': 2022, 'study_type': 'cohort', 'language': 'zh', 'authors': ['李娜'], 'fulltext': '结果：未观察到PM2.5与心血管事件的显著关联（RR=1.02）。\n局限：暴露测量误差。'},
+                {'id': 'B3', 'title': 'PM2.5小鼠心血管机制研究', 'abstract': '小鼠实验。结果：心血管损伤增加。', 'year': 2019, 'study_type': 'animal', 'language': 'zh'}]}
+        res_a = slr_case.build_result(raw_a, 'case.json')
+        res_b = slr_case.build_result(raw_b, 'case.json')
+        for res in (res_a, res_b):
+            self.assertEqual((res['status'], res['verification']['ok']), ('ok', True))
+            self.assertEqual((res['verification']['checks_passed'], res['verification']['checks_total']), (15, 15))
+        self.assertEqual((res_a['case_id'], res_b['case_id']), ('fict-a-fasting', 'fict-b-air-cvd'))
+        self.assertEqual((res_a['language'], res_b['language']), ('en', 'zh'))
+        self.assertNotEqual(res_a['research_question']['text'], res_b['research_question']['text'])
+        self.assertTrue(set(res_a['prisma']['included_ids']).isdisjoint(set(res_b['prisma']['included_ids'])))
+        self.assertEqual((res_b['prisma']['identified'], res_b['prisma']['included'], res_b['prisma']['included_ids']), (3, 2, ['B1', 'B2']))
+        self.assertEqual(res_b['prisma']['excluded_reasons'], {'title_abstract': {'E1': 1}, 'fulltext': {}})
+        self.assertEqual(res_a['question_breakdown']['framework'], 'heuristic')
+        self.assertEqual(res_b['question_breakdown']['framework'], 'provided')
+        self.assertEqual(res_b['question_breakdown']['population'], '中国65岁以上老年人')
+        self.assertEqual(res_b['question_breakdown']['intervention'], '长期PM2.5暴露')
+        self.assertEqual(res_b['question_breakdown']['outcome'], '心血管事件发生率')
+        self.assertNotEqual(res_a['question_breakdown']['intervention'], res_b['question_breakdown']['intervention'])
+        ga = {a['record_id']: a['grade'] for a in res_a['quality_appraisal']['assessments']}
+        gb = {a['record_id']: a['grade'] for a in res_b['quality_appraisal']['assessments']}
+        self.assertEqual(gb, {'B1': 'moderate', 'B2': 'moderate'})
+        self.assertNotEqual(sorted(ga.values()), sorted(gb.values()))
+        dir_a = {row['record_id']: (row['fields'].get('direction') or {}).get('value') for row in res_a['evidence_matrix'] if row['record_id'] in set(res_a['prisma']['included_ids'])}
+        dir_b = {row['record_id']: (row['fields'].get('direction') or {}).get('value') for row in res_b['evidence_matrix'] if row['record_id'] in set(res_b['prisma']['included_ids'])}
+        self.assertEqual(dir_b, {'B1': 'positive', 'B2': 'null'})
+        self.assertNotEqual(dir_a, dir_b)
+        self.assertEqual(sorted(c['type'] for c in res_b['conflicts']), ['mixed_including_null'])
+        self.assertNotEqual(sorted(c['type'] for c in res_a['conflicts']), sorted(c['type'] for c in res_b['conflicts']))
+        self.assertIn('conflicting_evidence', [g['type'] for g in res_b['research_gaps']])
+        self.assertNotEqual([g['type'] for g in res_a['research_gaps']], [g['type'] for g in res_b['research_gaps']])
+        self.assertNotEqual([c['statement'] for c in res_a['synthesis']['claims']], [c['statement'] for c in res_b['synthesis']['claims']])
+        self.assertTrue(any('B1' in c['statement'] or 'B2' in c['statement'] for c in res_b['synthesis']['claims']))
+        self.assertNotEqual([c['constraint'] for c in res_a['constraints']], [c['constraint'] for c in res_b['constraints']])
+        self.assertEqual(len([c for c in res_a['constraints'] if c['type'] == 'case_supplied']), 0)
+        sb = res_b['bounded_proposal']
+        self.assertEqual(len(sb['supplied_constraints']), 2)
+        self.assertEqual(sb['proposed_next_steps'][0]['kind'], 'constraint_respect')
+        self.assertNotEqual(res_a['report'], res_b['report'])

@@ -6,8 +6,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from slr_util import (SlrError, clean_text, first_author, has_cjk, norm_doi, norm_lang,
-                      norm_title, norm_type, parse_year, sha16, type_matches, valid_doi)
+from slr_util import (SlrError, clean_text, first_author, has_cjk, make_locator, norm_doi, norm_lang,
+                      norm_title, norm_type, parse_year, sentences, sha16, type_matches, valid_doi)
+from slr_materials import (discover_material_files, match_material_file, read_document)
 
 
 ALIASES = {
@@ -121,22 +122,38 @@ def extract_provided(flat):
     return out
 
 
-def _resolve_fulltext(value, case_dir, flags):
+def _resolve_fulltext(value, case_dir, flags, rid='', search_dirs=None, flat=None):
     text = clean_text(value)
     if not text:
         return ''
-    looks_path = bool(re.search(r'\.(txt|md|text)$', text[:400], re.I)) or ('\n' not in text and '/' in text and len(text) < 300)
+    head = text.strip()[:400]
+    looks_path = (bool(re.search(r'\.(txt|md|markdown|text|rst|tex|json|jsonl|csv|tsv|html|htm|pdf)$', head, re.I))
+                  or ('\n' not in text and '/' in text and len(text) < 300)
+                  or ('\n' not in text and os.sep in text and len(text) < 300))
     if not looks_path:
         return text
     name = text.strip()
     cand = Path(name)
-    if not cand.is_absolute():
-        cand = Path(case_dir) / name
-    try:
-        if cand.is_file():
-            return clean_text(cand.read_text(encoding='utf-8-sig'))
-    except OSError:
-        pass
+    candidates = []
+    if cand.is_absolute():
+        candidates.append(cand)
+    else:
+        candidates.append(Path(case_dir) / name)
+        for d in search_dirs or []:
+            candidates.append(Path(d) / name)
+            candidates.append(Path(d) / cand.name)
+    for c in candidates:
+        try:
+            if not c.is_file():
+                continue
+            doc_text, method = read_document(c)
+            if doc_text:
+                flags.append('fulltext_loaded_from_file:' + c.name + ':' + method)
+                return clean_text(doc_text)
+            flags.append('fulltext_path_unreadable:' + c.name)
+            return ''
+        except (OSError, ValueError, UnicodeError):
+            continue
     flags.append('fulltext_path_unreadable:' + Path(name).name)
     return ''
 
@@ -250,11 +267,12 @@ def _refresh_derived(rec):
     rec['_texts'] = {'title': title, 'abstract': abstract, 'keywords': keywords, 'fulltext': fulltext}
 
 
-def normalize_records(raw_items, case_dir):
+def normalize_records(raw_items, case_dir, search_dirs=None):
     records = []
     issues = []
     remap = []
     used = set()
+    files = discover_material_files(case_dir, search_dirs) if search_dirs is not None else []
     for idx, item in enumerate(raw_items):
         if not isinstance(item, dict):
             issues.append({'index': idx, 'issue': 'non_object_record_skipped'})
@@ -289,7 +307,7 @@ def normalize_records(raw_items, case_dir):
             'language': _lookup(flat, ALIASES['language']) or '',
             'type': _lookup(flat, ALIASES['type']) or '',
             'keywords': _lookup(flat, ALIASES['keywords']) or '',
-            'fulltext': _resolve_fulltext((_lookup(flat, ALIASES['fulltext']) or _lookup(flat, list(_PATH_KEYS))), case_dir, flags),
+            'fulltext': _resolve_fulltext((_lookup(flat, ALIASES['fulltext']) or _lookup(flat, list(_PATH_KEYS))), case_dir, flags, rid, search_dirs, flat),
             'quality': _lookup(flat, ALIASES['quality']) or '',
             '_provided': extract_provided(flat),
             '_retrieval': _retrieval_info(flat),
@@ -304,6 +322,20 @@ def normalize_records(raw_items, case_dir):
             else:
                 rec['extra'][str(k)] = clean_text(v, False)
         _refresh_derived(rec)
+        if files and not rec.get('fulltext'):
+            probe = {'id': rid, 'doi': rec.get('doi') or '', 'title': rec.get('title') or ''}
+            for k in ('source_id', 'record_id', 'ref', 'ref_key', 'key', 'uid', 'doc_id', 'document_id', 'label', 'code'):
+                v = flat.get(k)
+                if v not in (None, '') and not isinstance(v, (dict, list)):
+                    probe[k] = v
+            hit = match_material_file(probe, files)
+            if hit is not None:
+                doc_text, method = read_document(hit)
+                if doc_text:
+                    rec['fulltext'] = clean_text(doc_text)
+                    if 'fulltext_auto_matched:' + hit.name + ':' + method not in flags:
+                        flags.append('fulltext_auto_matched:' + hit.name + ':' + method)
+                    _refresh_derived(rec)
         ret = rec.get('_retrieval') or {}
         if ret.get('failed'):
             detail = ret.get('error') or ret.get('status') or 'unavailable'
@@ -421,15 +453,92 @@ YEAR_RANGE_RE = re.compile(r'((?:19|20)\d{2})\s*(?:-|\u2013|\u2014|~|to|through|
 LANG_WORDS = [('english', 'en'), ('\u82f1\u6587', 'en'), ('\u82f1\u8bed', 'en'), ('chinese', 'zh'), ('\u4e2d\u6587', 'zh'), ('\u6c49\u8bed', 'zh'), ('german', 'de'), ('\u5fb7\u8bed', 'de'), ('french', 'fr'), ('\u6cd5\u8bed', 'fr'), ('spanish', 'es'), ('\u897f\u73ed\u7259\u8bed', 'es'), ('japanese', 'ja'), ('\u65e5\u8bed', 'ja')]
 
 
+def _ckey(key):
+    return re.sub(r'[^a-z0-9\u4e00-\u9fff]', '', str(key).lower())
+
+
+_RULE_FIELD_SYNONYMS = {
+    'publication_year': 'year', 'pub_year': 'year', 'published_year': 'year', 'published': 'year',
+    'year_published': 'year', 'date': 'year', '发表年份': 'year', '年份': 'year',
+    'lang': 'language', 'language_code': 'language', 'languages': 'language', '语言': 'language',
+    'study_type': 'type', 'study_design': 'type', 'design': 'type', 'publication_type': 'type',
+    'doc_type': 'type', 'article_type': 'type', '研究类型': 'type', '类型': 'type',
+    'full_text': 'has_fulltext', 'fulltext_available': 'has_fulltext', 'full_text_available': 'has_fulltext',
+    'has_full_text': 'has_fulltext', '全文': 'has_fulltext',
+    'keyword': 'keywords', 'title_or_abstract': 'title_abstract', 'titleabstract': 'title_abstract',
+    'text': 'any_text', 'full_text_body': 'fulltext',
+}
+_RULE_OP_SYNONYMS = {
+    '≥': 'gte', '>=': 'gte', 'gte': 'gte', 'at_least': 'gte', 'min': 'gte', 'no_less_than': 'gte',
+    '>': 'gt', 'gt': 'gt', 'after': 'gt', 'newer_than': 'gt',
+    '≤': 'lte', '<=': 'lte', 'lte': 'lte', 'at_most': 'lte', 'max': 'lte', 'no_more_than': 'lte',
+    '<': 'lt', 'lt': 'lt', 'before': 'lt', 'older_than': 'lt',
+    '==': 'eq', '=': 'eq', 'eq': 'eq', 'equals': 'eq', 'equal': 'eq', 'is': 'eq',
+    '!=': 'ne', '<>': 'ne', 'ne': 'ne', 'not_equal': 'ne', 'is_not': 'ne',
+    'in': 'in', 'one_of': 'in', 'is_one_of': 'in',
+    'not_in': 'not_in', 'nin': 'not_in', 'not_one_of': 'not_in',
+    'between': 'between', 'within': 'between', 'inside': 'between', 'in_range': 'between',
+    'outside': 'outside', 'not_between': 'outside', 'outside_range': 'outside',
+    'contains': 'contains_any', 'contains_any': 'contains_any', 'any_of': 'contains_any', 'includes': 'contains_any', 'has': 'contains_any',
+    'contains_all': 'contains_all', 'all_of': 'contains_all',
+    'not_contains': 'not_contains_any', 'not_contains_any': 'not_contains_any', 'excludes': 'not_contains_any',
+    'exists': 'exists', 'present': 'exists', 'missing': 'missing', 'absent': 'missing', 'is_missing': 'missing',
+}
+
+
+def _norm_rule(rule):
+    if not isinstance(rule, dict):
+        return None
+    raw_field = rule.get('field') or rule.get('dimension') or rule.get('key') or rule.get('variable') or rule.get('attribute')
+    field = clean_text(raw_field, False).lower().replace(' ', '_').replace('-', '_')
+    field = _RULE_FIELD_SYNONYMS.get(field, field)
+    raw_op = rule.get('op') if rule.get('op') is not None else (rule.get('operator') if rule.get('operator') is not None else rule.get('comparison'))
+    op = clean_text(raw_op, False).lower().strip().replace(' ', '_')
+    op = _RULE_OP_SYNONYMS.get(op, op)
+    value = rule.get('value') if 'value' in rule else (rule.get('values') if 'values' in rule else rule.get('threshold'))
+    if field == 'year' and isinstance(value, str):
+        m = YEAR_RANGE_RE.search(value)
+        if m:
+            value = [int(m.group(1)), int(m.group(2))]
+        else:
+            ys = re.findall(r'(?:19|20)\d{2}', value)
+            if len(ys) == 1:
+                value = int(ys[0])
+            elif len(ys) >= 2:
+                value = [int(ys[0]), int(ys[-1])]
+    if field in ('language', 'type') and isinstance(value, str):
+        value = [value]
+    if field == 'has_fulltext' and isinstance(value, str):
+        value = value.strip().lower() in ('true', 'yes', '1', 'required', 'available', 'must', 'must_have')
+    if field and op:
+        return {'field': field, 'op': op, 'value': value}
+    return None
+
+
+_CRIT_META_KEYS = {'clause', 'text', 'description', 'criterion', 'statement', 'definition', 'requirement', 'rule', 'rules', 'id', 'code', 'criterionid', 'key', 'type', 'kind', 'ruletype', 'category', 'priority', 'stage'}
+
+
 def _crit_item(value, default_type=None):
     if isinstance(value, dict):
-        typ = clean_text(value.get('type') or value.get('kind') or default_type, False).lower()
+        typ = clean_text(value.get('type') or value.get('kind') or value.get('rule_type') or value.get('category') or default_type, False).lower()
+        cid = clean_text(value.get('id') or value.get('code') or value.get('criterion_id') or value.get('key'), False)
         if typ not in ('include', 'exclude'):
-            cid = clean_text(value.get('id'), False).upper()
-            typ = 'exclude' if cid.startswith('E') else (default_type or 'include')
-        clause = clean_text(value.get('clause') or value.get('text') or value.get('description') or value.get('criterion'), False)
-        rule = value.get('rule') if value.get('rule') is not None else value.get('rules')
-        return {'id': clean_text(value.get('id'), False), 'type': typ, 'clause': clause, 'rule': rule,
+            typ = 'exclude' if cid.upper().startswith('E') else (default_type or 'include')
+        clause = clean_text(value.get('clause') or value.get('text') or value.get('description') or value.get('criterion') or value.get('statement') or value.get('definition') or value.get('requirement') or value.get('label'), False)
+        raw_rule = value.get('rule') if value.get('rule') is not None else (value.get('rules') if value.get('rules') is not None else value.get('rule_spec'))
+        if raw_rule is None and isinstance(value.get('condition'), dict):
+            raw_rule = value.get('condition')
+        rules = []
+        if isinstance(raw_rule, dict):
+            nr = _norm_rule(raw_rule)
+            if nr:
+                rules.append(nr)
+        elif isinstance(raw_rule, list):
+            for r in raw_rule:
+                nr = _norm_rule(r)
+                if nr:
+                    rules.append(nr)
+        return {'id': cid, 'type': typ, 'clause': clause, 'rule': (rules or None),
                 'priority': value.get('priority'), 'stage': value.get('stage')}
     return {'id': '', 'type': default_type or 'include', 'clause': clean_text(value, False), 'rule': None,
             'priority': None, 'stage': None}
@@ -440,14 +549,27 @@ def _normalize_explicit_criteria(raw, default_type):
     if raw is None:
         return out
     if isinstance(raw, dict):
-        keys = set(raw.keys())
-        if keys & {'include', 'inclusion', 'exclude', 'exclusion'}:
-            for label, typ in (('include', 'include'), ('inclusion', 'include'), ('exclude', 'exclude'), ('exclusion', 'exclude')):
-                if label in raw:
-                    vals = raw[label] if isinstance(raw[label], list) else [raw[label]]
-                    for v in vals:
-                        out.append(_crit_item(v, typ))
-        elif isinstance(raw.get('rule'), (dict, list)) or 'clause' in raw:
+        lower_map = {_ckey(k): k for k in raw}
+        label_map = (('include', 'include'), ('inclusion', 'include'), ('includecriteria', 'include'), ('inclusioncriteria', 'include'),
+                     ('exclude', 'exclude'), ('exclusion', 'exclude'), ('excludecriteria', 'exclude'), ('exclusioncriteria', 'exclude'))
+        if any(lbl in lower_map for lbl, _ in label_map):
+            for lbl, typ in label_map:
+                if lbl not in lower_map:
+                    continue
+                v = raw[lower_map[lbl]]
+                if isinstance(v, dict) and not (set(_ckey(x) for x in v.keys()) & _CRIT_META_KEYS):
+                    for kk, vv in v.items():
+                        vals = vv if isinstance(vv, list) else [vv]
+                        for item in vals:
+                            it = _crit_item(item, typ)
+                            if not it['id']:
+                                it['id'] = clean_text(kk, False)
+                            out.append(it)
+                else:
+                    vals = v if isinstance(v, list) else [v]
+                    for item in vals:
+                        out.append(_crit_item(item, typ))
+        elif isinstance(raw.get('rule'), (dict, list)) or 'clause' in raw or 'rules' in raw:
             out.append(_crit_item(raw, default_type))
         else:
             for k, v in raw.items():
@@ -615,7 +737,17 @@ def build_criteria(scope, question):
                             'rules': [{'field': 'searchable', 'op': 'not_contains_any_variants', 'value': qterms}],
                             'priority': 90, 'source': 'derived_question_terms', 'stage': 'title_abstract'})
     criteria_all = sorted(criteria + derived, key=lambda c: (0 if c['type'] == 'exclude' else 1, c['priority'], c['id']))
+    inventory = []
+    for c in criteria_all:
+        inventory.append({'id': c['id'], 'type': c['type'], 'clause': c.get('clause') or '',
+                          'machine_checkable': True, 'stage': _criterion_stage(c),
+                          'source': c.get('source') or 'case', 'rules': c.get('rules') or []})
+    for u in unchecked:
+        inventory.append({'id': u.get('id'), 'type': u.get('type') or '', 'clause': u.get('clause') or '',
+                          'machine_checkable': False, 'stage': None, 'source': 'case', 'rules': [],
+                          'reason': u.get('reason') or '', 'handling': u.get('handling') or ''})
     return {'criteria': criteria_all, 'explicit_count': len(criteria), 'derived_count': len(derived), 'unchecked_clauses': unchecked,
+            'inventory': inventory,
             'version': sha16(json.dumps(criteria_all, ensure_ascii=False, sort_keys=True)),
             'priority_policy': 'Exclusion criteria are evaluated first, in ascending (priority, id) order; the first triggered exclusion becomes the recorded reason. Inclusion criteria are evaluated next. Missing metadata never silently excludes: it yields an uncertain decision unless another rule decides.'}
 
@@ -778,6 +910,39 @@ def _rule_evidence(rule, rec):
     return []
 
 
+_EVIDENCE_CUE = re.compile(r'(?i)\b(results?|findings?|showed|found|suggest\w*|demonstrat\w*|conclud\w*|indicat\w*|associated|correlat\w*|improved?|increased?|decreased?|reduced?|no significant|not significant|no association|no effect)\b|结果|发现|表明|提示|结论|显著|无显著|未见|提高|降低|改善|影响')
+
+
+def _checked_ids(criteria, stage):
+    return [c['id'] for c in criteria if _criterion_stage(c) == stage]
+
+
+def _include_evidence(rec, stage):
+    texts = rec.get('_texts') or {}
+    fields = ('fulltext', 'abstract', 'title') if stage == 'fulltext' else ('abstract', 'title')
+    for field in fields:
+        text = texts.get(field) or ''
+        if not text:
+            continue
+        if field == 'title':
+            quote = text[:240]
+            if quote.strip():
+                return [{'field': 'title', 'locator': make_locator('title', 0, 0, len(quote), text), 'quote': quote}]
+            continue
+        sents = sentences(text)
+        pick = None
+        for s in sents:
+            if _EVIDENCE_CUE.search(s['text']):
+                pick = s
+                break
+        if pick is None and sents:
+            pick = sents[0]
+        if pick and pick['text'].strip():
+            idx = sents.index(pick)
+            return [{'field': field, 'locator': make_locator(field, idx, pick['start'], pick['end'], text), 'quote': pick['text']}]
+    return []
+
+
 def _eval_stage(rec, criteria, stage):
     excl = [c for c in criteria if c['type'] == 'exclude' and _criterion_stage(c) == stage]
     incl = [c for c in criteria if c['type'] == 'include' and _criterion_stage(c) == stage]
@@ -920,7 +1085,11 @@ def screen_records(records, criteria_info, overrides):
             un = ta_eval['uncertain']
             ta_entry = _mk_dec(rec, 'title_abstract', 'uncertain', un['reason_code'], un['reason'], 'rule_engine', un['rule_ids'], un['evidence'], ['missing_metadata'])
         else:
-            ta_entry = _mk_dec(rec, 'title_abstract', 'include', None, None, 'rule_engine', ta_eval['passed_ids'], [])
+            ta_extra = {'matched_criteria': ta_eval['passed_ids'] or ['no_exclusion_triggered'],
+                        'criteria_checked': _checked_ids(criteria, 'title_abstract')}
+            ta_entry = _mk_dec(rec, 'title_abstract', 'include', None,
+                               'No exclusion criterion triggered; all machine-checkable inclusion criteria passed at title/abstract stage',
+                               'rule_engine', ta_eval['passed_ids'], _include_evidence(rec, 'title_abstract'), [], ta_extra)
         if p_ta and p_ta.get('decision'):
             if p_ta['decision'] != ta_entry['decision']:
                 disagreements.append({'record_id': rid, 'stage': 'title_abstract', 'rule_decision': ta_entry['decision'], 'provided_decision': p_ta['decision'], 'resolution': 'provided_decision_applied'})
@@ -965,7 +1134,14 @@ def screen_records(records, criteria_info, overrides):
             caveats = []
             if not rec.get('has_fulltext'):
                 caveats.append('fulltext_not_available_assessed_on_abstract_and_metadata')
-            ft_entry = _mk_dec(rec, 'fulltext', 'include', None, None, 'rule_engine', ft_eval['passed_ids'], [], caveats)
+            carried = list(ta_eval['passed_ids'] or []) if ta_entry.get('reviewer') == 'rule_engine' else list(ta_entry.get('rule_ids') or [])
+            bound = carried + [x for x in (ft_eval['passed_ids'] or []) if x not in carried]
+            ft_checked = [c['id'] for c in criteria if _criterion_stage(c) in ('title_abstract', 'fulltext')]
+            ft_extra = {'matched_criteria': bound or ['no_exclusion_triggered'],
+                        'criteria_checked': ft_checked}
+            ft_entry = _mk_dec(rec, 'fulltext', 'include', None,
+                               'No exclusion criterion triggered; all machine-checkable inclusion criteria passed at full-text stage',
+                               'rule_engine', bound, _include_evidence(rec, 'fulltext'), caveats, ft_extra)
         if p_ft and p_ft.get('decision'):
             if p_ft['decision'] != ft_entry['decision']:
                 disagreements.append({'record_id': rid, 'stage': 'fulltext', 'rule_decision': ft_entry['decision'], 'provided_decision': p_ft['decision'], 'resolution': 'provided_decision_applied'})

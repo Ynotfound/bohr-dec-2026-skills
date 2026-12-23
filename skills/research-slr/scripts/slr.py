@@ -18,7 +18,9 @@ SKILL_ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 from slr_util import SlrError, clean_text, write_json
 from slr_core import normalize_records
-from slr_case import SKILL, SKILL_VERSION, build_result, collect_scope, find_record_items, parse_contract
+from slr_case import (SKILL, SKILL_VERSION, build_result, collect_scope, find_record_items,
+                      parse_contract, question_breakdown)
+from slr_materials import default_search_dirs, discover_material_files
 from slr_report import failed_result, verify_result
 
 WORK_FILES = ('protocol.json', 'search.json', 'deduplication.json', 'screening.json', 'prisma.json',
@@ -92,18 +94,32 @@ def _summary(result, output=None, work_files=None):
             'proposal_steps': len((result.get('bounded_proposal') or {}).get('proposed_next_steps') or []),
             'constraints': len(result.get('constraints') or []),
             'contract_unresolved': list((result.get('contract') or {}).get('unresolved_fields') or []),
+            'question_breakdown_status': (result.get('question_breakdown') or {}).get('decomposition_status'),
+            'material_files_discovered': (result.get('materials') or {}).get('discovered_count', 0),
             'verification': {'ok': v.get('ok'), 'checks_passed': v.get('checks_passed'),
                              'checks_total': v.get('checks_total'), 'failed': v.get('failed') or []},
             'output': str(output) if output else None, 'work_files': work_files or []}
 
 
 def cmd_inspect(args):
-    raw = _load_json(args.case, 'case')
+    case_path = args.case or ('/input/case.json' if os.path.isfile('/input/case.json') else None)
+    if not case_path:
+        raise SlrError('usage: slr.py inspect <case.json> (or provide /input/case.json)')
+    raw = _load_json(case_path, 'case')
     if not isinstance(raw, (dict, list)):
         raise SlrError('case JSON must be an object or an array of records')
     items, info = find_record_items(raw)
     scope, notes = collect_scope(raw)
-    contract = parse_contract(raw)
+    task_text = None
+    task_path = getattr(args, 'task', None) or '/input/task.md'
+    try:
+        if task_path and os.path.isfile(task_path):
+            task_text = Path(task_path).read_text(encoding='utf-8-sig')
+    except (OSError, UnicodeDecodeError, ValueError):
+        task_text = None
+    contract = parse_contract(raw, task_text)
+    case_dir = str(Path(case_path).resolve().parent)
+    mfiles = discover_material_files(case_dir, default_search_dirs(case_dir, getattr(args, 'fulltext_dir', None)))
     embedded = 0
     retrieval_errors = 0
     for it in items:
@@ -116,13 +132,17 @@ def cmd_inspect(args):
             st = str(low.get('status') or low.get('retrieval_status') or '').lower()
             if low.get('error') or low.get('retrieval_error') or any(w in st for w in ('error', 'fail', 'unavailable')):
                 retrieval_errors += 1
-    summary = {'case_id': _peek_case_id(raw, args.case), 'records_found': len(items),
+    summary = {'case_id': _peek_case_id(raw, case_path), 'records_found': len(items),
                'record_list_path': (info.get('found_at') or [None])[0], 'aux_merge': info.get('aux'),
                'embedded_fulltext_records': embedded, 'retrieval_error_records': retrieval_errors,
                'question': scope.get('question'),
                'scope': {k: v for k, v in scope.items() if k != 'question'}, 'scope_notes': notes,
                'contract_declared': bool(contract.get('declared')),
+               'contract_source': contract.get('source'),
                'contract_fields': [f['name'] for f in contract.get('fields', [])],
+               'material_files': [p.name for p in mfiles],
+               'material_file_count': len(mfiles),
+               'question_breakdown': question_breakdown(scope, scope.get('question') or ''),
                'top_level_keys': sorted(raw.keys()) if isinstance(raw, dict) else ['<root list>']}
     if args.out:
         write_json(args.out, summary)
@@ -141,8 +161,12 @@ def _run_paths(args):
         case_path = p1
     elif not case_path and not out_path:
         case_path, out_path = p1, p2
-    if not case_path or not out_path:
-        raise SlrError('usage: slr.py run <case.json> <result.json> or slr.py run --case <case.json> --output <result.json>')
+    if not case_path and os.path.isfile('/input/case.json'):
+        case_path = '/input/case.json'
+    if not out_path:
+        out_path = '/app/output/result.json' if os.path.isdir('/app/output') else 'result.json'
+    if not case_path:
+        raise SlrError('usage: slr.py run <case.json> <result.json> or slr.py run --case <case.json> --output <result.json> (defaults: /input/case.json, /app/output/result.json)')
     return case_path, out_path
 
 
@@ -172,7 +196,7 @@ def cmd_run(args):
                 task_text = Path(task_path).read_text(encoding='utf-8-sig')
             except (OSError, UnicodeDecodeError):
                 task_text = task_path if (len(str(task_path)) > 60 or chr(10) in str(task_path)) else None
-        res = build_result(raw, case_path, overrides, protocol, task_text)
+        res = build_result(raw, case_path, overrides, protocol, task_text, getattr(args, 'fulltext_dir', None))
     except SlrError as e:
         res = failed_result(case_path, str(e), overrides if isinstance(overrides, dict) else None)
     except Exception as e:  # defensive: always emit an honest result file instead of crashing
@@ -185,9 +209,14 @@ def cmd_run(args):
 
 
 def cmd_verify(args):
+    out_path = args.output or ('/app/output/result.json' if os.path.isdir('/app/output') else 'result.json')
+    case_path = args.case or ('/input/case.json' if os.path.isfile('/input/case.json') else None)
+    if not case_path:
+        print(json.dumps({'ok': False, 'error': 'usage: slr.py verify <result.json> <case.json> (or provide /input/case.json)'}, ensure_ascii=False, indent=2))
+        return 2
     try:
-        res = _load_json(args.output, 'result')
-        raw = _load_json(args.case, 'case')
+        res = _load_json(out_path, 'result')
+        raw = _load_json(case_path, 'case')
     except SlrError as e:
         print(json.dumps({'ok': False, 'error': str(e)}, ensure_ascii=False, indent=2))
         return 2
@@ -195,12 +224,12 @@ def cmd_verify(args):
         print(json.dumps({'ok': False, 'error': 'result JSON must be an object'}, ensure_ascii=False, indent=2))
         return 2
     items, _ = find_record_items(raw)
-    case_dir = str(Path(args.case).resolve().parent)
-    records, _, _ = normalize_records(items, case_dir)
+    case_dir = str(Path(case_path).resolve().parent)
+    records, _, _ = normalize_records(items, case_dir, default_search_dirs(case_dir, getattr(args, 'fulltext_dir', None)))
     v = verify_result(res, records)
     out = {'ok': v.get('ok'), 'checks_passed': v.get('checks_passed'), 'checks_total': v.get('checks_total'),
            'failed': v.get('failed'), 'skipped': v.get('skipped'), 'checks': v.get('checks'),
-           'output': str(args.output), 'case': str(args.case)}
+           'output': str(out_path), 'case': str(case_path)}
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0 if v.get('ok') else 1
 
@@ -370,8 +399,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog='slr.py', description='Executable systematic literature review pipeline (offline, stdlib only, deterministic).')
     sub = parser.add_subparsers(dest='command', required=True)
     p = sub.add_parser('inspect', help='inspect how a case file will be parsed without running the review')
-    p.add_argument('case')
+    p.add_argument('case', nargs='?', default=None)
     p.add_argument('--out')
+    p.add_argument('--task', '--task-text', dest='task', help='task text markdown used as contract fallback (default: /input/task.md if present)')
+    p.add_argument('--fulltext-dir', action='append', dest='fulltext_dir', help='extra directory to search for full-text material files')
     p.set_defaults(func=cmd_inspect)
     p = sub.add_parser('run', help='run the SLR pipeline on a case JSON and write result.json')
     p.add_argument('case', nargs='?', help='case JSON path (positional form: run CASE OUTPUT)')
@@ -381,11 +412,13 @@ def main(argv=None):
     p.add_argument('--work', help='directory for per-stage JSON artifacts')
     p.add_argument('--overrides', help='agent decisions / contract field overrides JSON (default: /app/work/overrides.json if present)')
     p.add_argument('--protocol', help='protocol overlay JSON (default: /app/work/protocol.json if present)')
-    p.add_argument('--task', '--task-text', dest='task', help='task text markdown or its path, used only if the case has no research question (default: /input/task.md if present)')
+    p.add_argument('--task', '--task-text', dest='task', help='task text markdown or its path, used for research-question and output-contract fallback (default: /input/task.md if present)')
+    p.add_argument('--fulltext-dir', action='append', dest='fulltext_dir', help='extra directory to search for full-text material files (repeatable)')
     p.set_defaults(func=cmd_run)
     p = sub.add_parser('verify', help='re-verify a result.json against its case records')
-    p.add_argument('output')
-    p.add_argument('case')
+    p.add_argument('output', nargs='?', default=None)
+    p.add_argument('case', nargs='?', default=None)
+    p.add_argument('--fulltext-dir', action='append', dest='fulltext_dir', help='extra directory to search for full-text material files')
     p.set_defaults(func=cmd_verify)
     p = sub.add_parser('demo', help='run the synthetic demo case, compare with expectations and a naive baseline')
     p.add_argument('outdir')

@@ -9,12 +9,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from slr_util import clean_text
 
 SKILL = 'research-slr'
-SKILL_VERSION = '1.1.0'
-TOP_KEYS = ['case_id', 'skill', 'skill_version', 'status', 'status_detail', 'research_question', 'executive_summary',
+SKILL_VERSION = '1.2.0'
+TOP_KEYS = ['case_id', 'skill', 'skill_version', 'status', 'status_detail', 'research_question', 'question_breakdown',
+            'executive_summary',
             'protocol', 'search_strategy', 'deduplication', 'screening', 'prisma',
             'quality_appraisal', 'evidence_matrix', 'synthesis', 'confidence', 'conflicts', 'research_gaps',
-            'constraints', 'bounded_proposal', 'uncertainty', 'sources', 'records', 'report', 'verification',
-            'contract', 'change_log']
+            'constraints', 'bounded_proposal', 'uncertainty', 'sources', 'records', 'materials', 'report',
+            'verification', 'contract', 'change_log']
 
 
 _LOC_RE = re.compile(r'^(title|abstract|fulltext|keywords)#s(\d+)(?::L(\d+))?\[(\d+):(\d+)\]$')
@@ -136,6 +137,16 @@ def verify_result(result, records=None):
             if dec == 'include' and d.get('reason_code'):
                 bad.append(str(d.get('record_id')) + '@' + stage)
     chk('decisions_have_reasons', not bad, ('bad: ' + ', '.join(bad)) if bad else 'every exclude/uncertain decision carries a reason code and text')
+
+    bound_bad = []
+    for stage, lst in (('title_abstract', ta), ('fulltext', ft)):
+        for d in lst:
+            if d.get('decision') == 'include' and d.get('reviewer') == 'rule_engine':
+                if not d.get('evidence'):
+                    bound_bad.append(str(d.get('record_id')) + '@' + stage + ':missing_evidence')
+                if not d.get('matched_criteria'):
+                    bound_bad.append(str(d.get('record_id')) + '@' + stage + ':missing_matched_criteria')
+    chk('include_decisions_bound', not bound_bad, ('unbound: ' + ', '.join(bound_bad[:8])) if bound_bad else 'every rule-engine include decision carries matched criteria and a text-grounded evidence locator')
 
     ded = result.get('deduplication') or {}
     uniq_ids = (result.get('screening') or {}).get('deduplicated_input_ids') or []
@@ -377,6 +388,9 @@ def failed_result(case_path, error, overrides=None):
         'case_id': stem, 'skill': SKILL, 'skill_version': SKILL_VERSION, 'status': 'failed',
         'status_detail': 'Case could not be processed: ' + str(error)[:400], 'language': 'en',
         'research_question': {'text': '', 'language': 'en', 'source': 'missing', 'is_empty': True},
+        'question_breakdown': {'question': '', 'framework': 'none', 'population': '', 'intervention': '', 'comparison': '',
+                              'outcome': '', 'context': '', 'study_designs': [], 'timeframe': {'from': None, 'to': None},
+                              'languages': [], 'concepts': [], 'method': '', 'decomposition_status': 'missing_question'},
         'executive_summary': 'No review was produced because the case could not be parsed: ' + str(error)[:300],
         'protocol': {'review_type': 'systematic_literature_review', 'criteria': [], 'unchecked_clauses': []},
         'search_strategy': {'provided_queries': [], 'proposed_query': None, 'execution_status': 'not_run', 'notes': ['Pipeline did not run.']},
@@ -387,7 +401,9 @@ def failed_result(case_path, error, overrides=None):
         'confidence': {'level': 'uncertain', 'inference_claim_confidence': {}}, 'conflicts': [], 'research_gaps': [],
         'constraints': [], 'bounded_proposal': {'proposal_type': 'evidence_bounded_next_step_proposal', 'basis': 'supplied_corpus_only', 'proposed_next_steps': [], 'not_claimed': ['No review was produced.'], 'approval_gates': []},
         'uncertainty': [{'id': 'U01', 'type': 'pipeline_failed', 'detail': str(error)[:400], 'record_ids': [], 'effect_on_conclusion': 'No review was produced.'}],
-        'sources': [], 'records': [], 'report': '# Systematic Literature Review Report\n\nStatus: failed. ' + str(error)[:300] + '\n',
+        'sources': [], 'records': [],
+        'materials': {'files_discovered': [], 'discovered_count': 0, 'fulltext_loaded_ids': [], 'extraction_methods': [], 'unreadable_fulltext_ids': []},
+        'report': '# Systematic Literature Review Report\n\nStatus: failed. ' + str(error)[:300] + '\n',
         'verification': {'ok': False, 'checks_total': 1, 'checks_passed': 0, 'failed': ['case_parsed'], 'skipped': [], 'checks': [{'id': 'case_parsed', 'ok': False, 'detail': str(error)[:300]}]},
         'contract': {'declared': False, 'fields': [], 'unresolved_fields': []},
         'change_log': [{'id': 'CH01', 'type': 'failure', 'detail': str(error)[:400]}],

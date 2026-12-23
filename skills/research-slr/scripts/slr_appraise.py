@@ -218,9 +218,9 @@ EXTRACT_ALIASES = {
     'setting': ['setting', 'country', 'region', 'context', '国家', '地区', '场景'],
 }
 
-_NULL_PAT = re.compile(r'no significant|not significant|no association|not associated|no effect|no difference|无显著|不显著|无关联|无差异|未见显著|无影响', re.I)
-_POS_PAT = re.compile(r'\bincreas|\bimprov|\benhanc|\bhigher\b|\bgreater\b|\bpositive(?:ly)?\b|提高|增加|改善|增强|正向|升高', re.I)
-_NEG_PAT = re.compile(r'\bdecreas|\breduc|\blower\b|\bdeclin|\bnegative(?:ly)?\b|\bworse\b|降低|减少|下降|减弱|负向', re.I)
+_NULL_PAT = re.compile(r'no significant|not significant|no association|not associated|no effect|no difference|无显著|不显著|无关联|无差异|未见显著|无影响|未发现|未观察到|未见关联|无显著关联|无明显', re.I)
+_POS_PAT = re.compile(r'\bincreas|\bimprov|\benhanc|\bhigher\b|\bgreater\b|\bpositive(?:ly)?\b|提高|增加|改善|增强|正向|升高|上升|提升|增大|优于', re.I)
+_NEG_PAT = re.compile(r'\bdecreas|\breduc|\blower\b|\bdeclin|\bnegative(?:ly)?\b|\bworse\b|降低|减少|下降|减弱|负向|恶化|变差', re.I)
 
 
 def classify_direction(text):
@@ -273,8 +273,8 @@ def _extra_lookup(rec, aliases):
     return None, None
 
 
-_FINDING_CUE = re.compile(r'(?i)\b(results?|findings?|showed|found|suggest(?:s|ed)?|demonstrat(?:e|ed|es)|conclud(?:e|ed|es)|indicat(?:e|ed|es)|associated|improved|decreased|increased|reduced|no significant|not significant|no association|no effect)\b|结果显示|发现|表明|提示|结论|显著|无显著|未见|提高|降低|改善')
-_SAMPLE_RE = re.compile(r'(?i)\bn\s*=\s*(\d{1,7})\b|(\d{1,7})\s+(?:healthy\s+)?(?:participants|subjects|patients|adults|respondents|volunteers)\b|(\d{1,7})\s*名(?:参与者|受试者|患者)')
+_FINDING_CUE = re.compile(r'(?i)\b(results?|findings?|showed|found|suggest(?:s|ed)?|demonstrat(?:e|ed|es)|conclud(?:e|ed|es)|indicat(?:e|ed|es)|associated|improved|decreased|increased|reduced|no significant|not significant|no association|no effect)\b|结果显示|结果|发现|表明|提示|结论|显著|无显著|未见|未发现|未观察到|提高|降低|改善|升高|增加|下降|减少|相关')
+_SAMPLE_RE = re.compile(r'(?i)\bn\s*=\s*(\d{1,7})\b|(\d{1,7})\s+(?:healthy\s+)?(?:participants|subjects|patients|adults|respondents|volunteers)\b|(\d{1,7})\s*名(?:参与者|受试者|患者|老年人|成人|儿童|居民|个体|人群|对象)')
 _LIM_CUE = re.compile(r'(?i)\blimitations?\b|conflict of interest|competing interest|\bfunding\b|局限|偏倚|利益冲突|资助|不足')
 _NEG_LIM = re.compile(r'(?i)\bno limitations?\b|no limitations were|not report')
 

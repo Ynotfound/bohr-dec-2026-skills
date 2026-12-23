@@ -4,9 +4,9 @@
 
 ## 1. 研究问题（PICOC / question）
 
-- 来源优先级：case 顶层或 scope/protocol 容器内的问题字段（`question`、`research_question`、`review_question`、`pico`/`picoc`、`研究问题`、`核心问题`、`综述问题`、`objective` 等）> `task.md` 中「研究问题 / Research question」段（仅当 case 未提供时，`research_question.source="task_text"`，并写入一条 `question_from_task` 变更记录）> 空值（登记 `question_missing` 不确定性）。
+- 来源优先级：case 顶层或 scope/protocol 容器内的问题字段（`question`、`research_question`、`review_question`、`pico`/`picoc`、`研究问题`、`核心问题`、`综述问题`、`objective` 等）> `task.md` 中「研究问题 / Research question」段（支持标题行后换行正文、`Research question: ...`/`研究问题：...` 行内与多行续写；仅当 case 未提供时，`research_question.source="task_text"`，并写入一条 `question_from_task` 变更记录）> 空值（登记 `question_missing` 不确定性）。
 - 输出：`research_question = {text, language, source, is_empty}`。`language` 由文本是否含中文判定（`zh` / `en`）。
-- PICOC 字典（Population / Intervention / Comparison / Outcome / Context）会被拆解进 `protocol.question.pico`（若给出），并用于主题词与空白分析。
+- `question_breakdown`：`{question, framework, population, intervention, comparison, outcome, context, study_designs, timeframe, languages, concepts, method, decomposition_status}`。优先读取 scope/protocol 中的 PICOC 字段（`population`/`intervention`/`comparison`/`outcome`/`context` 及中英文别名，如 population/人群、intervention/干预、comparison/对照、outcome/结局、context/场景；`pico`/`picoc` 字典会被拆解进 `protocol.question.pico`），`framework="provided"`；未给出时对研究问题做启发式拆解（英文 `In X, does Y affect Z?` / `effect of X on Z in Y`，中文「在…中，…是否影响…」等），`framework="heuristic"` 且 `method` 明确说明需人工复核；拆解状态为 `structured` / `terms_only` / `missing_question`。主题词概念 `concepts` 来自问题词与范围词，用于检索评测与空白分析。
 
 ## 2. scope 字段与别名（节选）
 
@@ -29,8 +29,10 @@
 
 ### 3.1 显式条款（来自 case）
 
-- 支持字符串条款列表、字典（如 `{"year": "2015-2024", "language": "English only", "study_type": "RCT or cohort", "fulltext": "required"}`），或带 `id`/`type`/`clause`/`rules`/`priority`/`stage` 的结构化对象。
+- 支持字符串条款列表、字典（如 `{"year": "2015-2024", "language": "English only", "study_type": "RCT or cohort", "fulltext": "required"}`），或带 `id`/`code`/`type`/`clause`/`text`/`statement`/`rule`/`rules`/`operator`/`priority`/`stage` 的结构化对象；`criteria` 标签支持 `include`/`inclusion`/`include_criteria`/`inclusion_criteria` 与 `exclude`/`exclusion`/`exclude_criteria`/`exclusion_criteria` 及其代码映射。
+- 结构化 `rule`（单个或列表）会先做同义词规范化：字段如 `publication_year`/`pub_year`/`published_year`/`year_published`→`year`，`study_design`/`study_type`/`design`/`publication_type`/`doc_type`→`type`，`lang`/`languages`/`language_code`→`language`，`full_text`/`fulltext_available`/`has_full_text`→`has_fulltext`，`title_or_abstract`/`titleabstract`→`title_abstract`，`text`/`full_text_body`→`any_text` 等；运算符如 `>=`/`≥`/`gte`/`at_least`→`gte`，`==`/`=`/`eq`/`equals`→`eq`，`in`/`one_of`→`in`，`not in`/`not_in`→`not_in`，`contains`/`any_of`→`contains_any`，`exists`/`present`→`exists` 等。值支持 `value`/`values`/`threshold`；年份区间字符串会规范为 `[lo, hi]`，语言/类型字符串会包装为列表。
 - 条款文本若可被解析为年份、语言或全文规则，则变成可机检规则；否则进入 `unchecked_clauses`（`reason="not_machine_checkable"`），保留原条款并注明需由执行者以 overrides 判定并给证据。
+- `protocol.criteria_inventory` 汇总全部条款（机器可检条目含 `id/type/clause/machine_checkable/stage/source/rules`；不可机检条目含 `machine_checkable=false`、`reason`、`handling`、`stage=null`），并保留 `protocol.explicit_count` / `derived_count` / `version`。
 - 显式条款的 `id`（如 demo 中的 E1/E2/E3）就是最终排除理由代码；未给 id 时自动生成 `E01` / `I01` 形式编号。
 
 ### 3.2 派生规则（来自 scope 字段）
@@ -45,8 +47,8 @@
 | `D-question-topics` | 无 `topic_terms`、无其他文本类规则、研究问题非空且存在 `unchecked_clauses` | `searchable not_contains_any_variants`（词形变体：单复数/ing/ed） | title_abstract | E1 | 90 |
 
 - 评估顺序：排除类条款优先，按 `(priority, id)` 升序，首个触发的排除成为记录的理由；其次是纳入类条款。
-- 规则查询字段：`year`、`language`、`type`、`has_fulltext`、`searchable`（标题+摘要+关键词）、`title_abstract`、`any_text`（含全文）、`title`/`abstract`/`fulltext`/`keywords` 以及任意扩展字段。
-- 运算符：`outside`、`between`、`gte`、`lte`、`gt`、`lt`、`eq`、`ne`、`in`、`not_in`、`contains_any`、`contains_all`、`not_contains_any`、`not_contains_any_variants`、`regex`、`exists`、`missing`。
+- 规则查询字段：`year`、`language`、`type`、`has_fulltext`、`searchable`（标题+摘要+关键词）、`title_abstract`、`any_text`（含全文）、`title`/`abstract`/`fulltext`/`keywords` 以及任意扩展字段（兼容上述字段同义词）。
+- 运算符：`outside`、`between`、`gte`、`lte`、`gt`、`lt`、`eq`、`ne`、`in`、`not_in`、`contains_any`、`contains_all`、`not_contains_any`、`not_contains_any_variants`、`regex`、`exists`、`missing`（兼容 `>=`/`==`/`one_of` 等写法）。
 - 元数据缺失：当规则依赖的字段缺失（如年份未知、语言未知、类型未知），求值返回 `None` 而非 False/True，在无其他规则决定时该记录判为 `uncertain`（理由代码 `U-metadata`），绝不静默排除。
 - `unchecked_clauses` 中每条含 `id`、`type`、`clause`、`reason`、`handling`，并原样出现在结果的 `protocol.unchecked_clauses`，同时在 `uncertainty` 登记 `unchecked_criterion`。
 
@@ -61,3 +63,10 @@
 - 来源：`--protocol FILE`、`/app/work/protocol.json`（如存在），或 overrides 中的 `protocol` 键。
 - 行为：覆盖同名字段（空值忽略），随后重算派生标准与版本；每个变化字段写一条 `change_log` 记录：`{type:"protocol_overlay", field, from, to, detail}`。
 - 示例：把 `year_min` 从 2015 改为 2021、`language` 从 `["en"]` 改为 `["en","zh"]`、`fulltext_required` 改为 `true`，所有记录按新标准重新筛选并可复算。
+
+## 5. 案例给定约束与场景（constraints / scenario）
+
+- `collect_case_constraints(raw)` 在 case 的 dict 容器（深度 ≤3，跳过输出契约分支与记录级 token 列表）中收集 `constraints` / `limits` / `limitations_of_use` / `boundaries` / `restrictions` / `requirements` / `guardrails` / `约束` / `限制条件` 等字段的字符串、列表或 `{id/code, constraint/text/description/statement/rule}` 对象，去重保序、最多 40 条。
+- 这些约束原样保留到 `constraints` 的 `case_supplied` 条目（`source="case_input"`），并写入 `bounded_proposal.supplied_constraints`；存在案例约束时，`bounded_proposal.proposed_next_steps` 首步为 `constraint_respect`，明确后续步骤须在给定约束内。
+- `collect_scenario(raw)` 读取顶层 `scenario` / `bounded_scenario` / `proposal_scenario` / `evaluation_scenario` / `场景` 字典，深拷贝保存到 `bounded_proposal.supplied_scenario`，并在变更日志登记 `case_constraints_registered`。
+- `question_breakdown`、`materials`、案例约束与 task 契约回退都会在 `change_log` 留下对应条目（`question_from_task`、`contract_from_task_text`、`case_constraints_registered`、`material_files_discovered`、`source_material_loaded`），不静默改变结论。

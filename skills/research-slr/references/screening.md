@@ -4,7 +4,7 @@
 
 ## 1. 记录规范化（`normalize_records`）
 
-- 记录列表自动定位：在 case JSON 中寻找形如记录列表的数组（元素为含 title/abstract 等字段的 dict），常见路径为 `records` / `studies` / `items` / `articles` / `文献` 等；辅助的来源或全文映射会合并进对应记录。
+- 记录列表自动定位：在 case JSON 中寻找形如记录列表的数组（元素为含 title/abstract 等字段的 dict），常见路径为 `records` / `studies` / `items` / `articles` / `文献` 等；辅助的来源或全文映射（`sources` / `documents` / `fulltexts` / `files` / `attachments` 等）会按记录 id、`source_id`、DOI 或标题合并进对应记录，不重复计数。纯文档级条目（只有 `file`/`path`/`content` 等而无可识别记录标识）不会追加成新记录；无可关联字段的条目按跳过处理，合并统计写入 `record_merge_info`（merged/appended/skipped）。
 - 字段别名（大小写不敏感，节选）：
 
 | 规范字段 | 别名（英文 / 中文） |
@@ -25,7 +25,9 @@
 
 - `doi_norm`：去 `https://doi.org/`、`doi:` 前缀并小写；仅当匹配 `^10\.\d{4,9}/\S+$` 才视为有效 DOI。
 - `language` 规范化为 `en/zh/de/fr/es/ja/ru/pt` 等短码（支持 English/中文/英文 等写法）；`type_norm` 识别 rct/cohort/case_control/cross_sectional/systematic_review/meta_analysis/protocol/experiment 等及中文（随机对照试验、队列研究、动物实验 等）；缺失时尝试从文本推断。
-- `fulltext_path` 指向的本地文件不存在时记录标记 `fulltext_path_unreadable:<name>`，`has_fulltext=false`，并进入不确定性，不会导致崩溃。
+- 本地全文/材料文件：记录字段 `fulltext_path`/`full_text_path`（或辅助映射的 `file`/`path` 等）可以是相对 case 目录或搜索目录的路径，支持 `.txt/.md/.html/.htm/.json/.jsonl/.csv/.tsv/.pdf`；读取时 HTML 去标签、JSON 取 `fulltext/full_text/text/content/body/article/abstract` 字段、CSV/TSV 逐行拼接，PDF 依次尝试 `pdftotext`、已安装的 pypdf/PyPDF2/fitz/pdfminer、纯标准库 zlib 文本流解析（详见 `scripts/slr_materials.py`）。
+- 自动发现：当 case 路径指向真实文件或显式传入 `--fulltext-dir` 时，会在 case 目录、常见子目录（`sources/`、`fulltexts/`、`files/`、`materials/`、`docs/`、`documents/`、`papers/`、`pdfs/`、`input/`）以及 `/input/sources`、`/input/fulltexts`、`/app/work/fulltexts` 等目录中列出材料文件（跳过 `task.md`、`skill.md`、`submission.md`、说明/脚本/缓存/结果 JSON 等），按记录 id/source_id 规范化 token、DOI 与标题词评分为无全文记录自动匹配并载入 `fulltext`；成功加载会记入 `materials.fulltext_loaded_ids`、`materials.extraction_methods` 与 `change_log`（`source_material_loaded` / `material_files_discovered`）。
+- `fulltext_path` 无法解析或文件不可读时记录标记 `fulltext_path_unreadable:<name>`，`has_fulltext=false`，并进入 `materials.unreadable_fulltext_ids` 与不确定性，不会导致崩溃；空文件/超大文件（>8MB）/扫描版 PDF 同样按不可读或不含文本处理，不推测缺失内容。
 - 来源读取错误：输入记录带 `status`/`retrieval_status` 为 error/fail/unavailable 或 `error`/`retrieval_error` 时，规范记录写入 `retrieval_status="error"`、`retrieval_error` 及标记 `source_error:<detail>`、`fulltext_unavailable_at_source`；缺失全文不会被当作可评价全文，筛选按 `D-fulltext`（E6）处理，并登记 `source_unavailable` 不确定性。`sources` 与 `records` 均保留检索状态与错误文本，供人工复核。
 - `_provided`：记录自带的人工筛选决定（`screening.title_abstract`、`screening.fulltext`、`screening_decision`、`decision`、`eligibility`、`eligible`、`title_abstract_decision`、`fulltext_decision` 等）被规范化保存，供筛选阶段使用。
 
@@ -51,8 +53,9 @@
 
 - 第一轮 `title_abstract`：对所有去重后记录执行排除类标准（含显式与 D-year/D-lang/D-type/D-topic/D-question-topics），未排除者若存在纳入类规则且不满足则排除；无法求值（缺元数据）判 `uncertain`。输出的 `screening.reason_catalog` 列出各理由代码含义与条数，`excluded_reason_ids` 按理由代码汇总被排除/存疑记录 ID。
 - 第二轮 `fulltext`：仅对第一轮 `include` 的记录执行全文类标准（如 `D-fulltext`）；`uncertain` 不进入第二轮。
-- 决定结构：`{record_id, stage, decision, reason_code, reason, reviewer, rule_ids, evidence, caveats}`；`reviewer` 取值 `rule_engine`、`case_provided`、`agent_override`。
+- 决定结构：`{record_id, stage, decision, reason_code, reason, reviewer, rule_ids, evidence, caveats, matched_criteria?, criteria_checked?}`；`reviewer` 取值 `rule_engine`、`case_provided`、`agent_override`。
 - 排除/存疑决定必须带 `reason_code` 与 `reason`（自检 `decisions_have_reasons`）；规则证据 `evidence` 例如 `year:value` 或 `type:value`。
+- 规则引擎 `include` 决定必须绑定依据：`matched_criteria` 为已通过的纳入条款 ID 列表（无纳入规则时为 `no_exclusion_triggered`），`criteria_checked` 为对应轮次检查过的机器条款 ID；`evidence` 至少包含一条来自 title/abstract/fulltext 的线索句（含 `field`、`locator`、`quote`）；全文轮 include 会继承题目摘要轮已通过的纳入条款（`rule_ids` 与 `matched_criteria` 同步），由自检 `include_decisions_bound` 核验。条款规则支持字段/运算符同义词，详见 `references/protocol.md`。
 
 ### 优先级与 overrides
 

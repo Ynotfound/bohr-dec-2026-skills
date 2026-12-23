@@ -22,6 +22,7 @@ This repository collects text-only skill entries authored for the December 2026 
 | 科研写作 | [`writing-rewrite`](skills/writing-rewrite/SKILL.md) | 科研写作｜保真改写：AI 特征如何改得更好 | >- |
 | 科研写作 | [`writing-context`](skills/writing-context/SKILL.md) | 科研写作｜语境判别：AI 特征是否构成编辑问题 | 科研写作语境判别 Skill：对 Word 稿件中脚本标出的候选表达逐一判定“应修改”或“应保留”，区分空泛的 AI 包装与承担定义、方法顺序、条件范围、否定对照、证据边界等功能的正常学术表达，并输出可回查的原文依据… |
 | 科研写作 | [`writing-hedging-prevent`](skills/writing-hedging-prevent/SKILL.md) | 科研写作｜讨论起草中的冗余防御性表达预防 | 科研写作｜讨论起草中的冗余防御性表达预防。把研究记录、带证据状态的提纲与风格要求转成可直接交付的论文讨论正文与符合输出契约的 result.json；只保留有来源许可的科学限定，阻止把待核实或未报告信息写成研究缺陷，… |
+| 科研写作 | [`writing-boundary`](skills/writing-boundary/SKILL.md) | 科研写作｜边界识别与任务切换 | 科研写作｜边界识别与任务切换。用于多轮科研写作对话中逐轮、逐项识别当前动作（清理无据退让、忠实翻译、逐字摘录、仅作判断、概念解释、起草）、对象与版本（原稿或当轮附件/编辑改稿）、授权范围（全文、首句、一段、仅判断）与… |
 | 文献检索 | [`search-screening`](skills/search-screening/SKILL.md) | 文献筛选与智能排序 | 文献检索结果筛选与可解释排序：解析候选记录、将纳入/排除标准规则化、合并重复与版本、按相关性与证据打分并给出理由和引文、稳定排序与并列处理，并按任务输出契约交付可复核结果。Use for screening all … |
 | 文献检索 | [`search-federated`](skills/search-federated/SKILL.md) | 多数据库联合检索 | 多数据库联合检索：把多个学术数据库导出的检索记录归一化、跨库去重、按字段来源优先级合并并逐字段保留来源，输出可排序筛选、可回溯、带覆盖缺口与不确定性的结果 JSON。用于科研文献多源检索、去重合并、字段冲突处理、覆盖… |
 | 文献检索 | [`search-tracking`](skills/search-tracking/SKILL.md) | 最新文献发现与追踪 | 最新文献发现与追踪：围绕科研主题订阅，在固定时间窗内对 Crossref、EuropePMC、arXiv 等多来源的增量导入快照做归一化去重、版本链合并、撤稿/更正识别、相关性筛选与提醒抑制，产出可独立复算、可回放的… |

@@ -1,0 +1,17 @@
+{
+  "SYN-ZH-01": {
+    "E01": "本中试在 3 座平行人工湿地单元中进行，进水总磷浓度设定为 2.0 ± 0.2 mg/L。",
+    "E02": "人工湿地除磷研究近年来发展较快，除磷效率的提升受到广泛关注；填料级配对除磷效率的提升同样值得重视，但其影响仍需通过本中试考察。",
+    "E03": "初步监测显示，出水总磷浓度由 0.45 mg/L 降至 0.18 mg/L，呈现明显下降趋势，说明填料吸附可能发挥了一定作用。",
+    "E04": "为探究这一机制，下一阶段拟开展 4 个 HRT 梯度实验，以确定除磷效率的稳定区间，为工程放大提供依据。",
+    "E05": "填料表面铁氧化物可促进磷的固定（Wang 等，2021）；但本中试的进水水质与该研究不同，该机制只能作为解释候选。",
+    "E06": "对 3 种填料比较后发现，除砾石组外，其余填料组的除磷效率均随 HRT 延长而升高；砾石组在 HRT 超过 24 h 后效率回落，表明单一 HRT 并不适用于所有填料。",
+    "E07": "与零模型相比，填料级配解释的群落组成变异由 12.4% 提高到 21.7%，HRT 的解释量仅为 3.1%。上述分析仅能说明填料级配与群落组成差异相关，不能据此判断因果关系。",
+    "E08": "本中试仅在水温 18–22 ℃、进水总磷 2.0 ± 0.2 mg/L 的条件下运行 60 d，结果可能不适用于低温或高负荷情形，尚需在后续研究中检验。"
+  },
+  "SYN-EN-01": {
+    "E01": "Studies of English-medium instruction (EMI) classrooms have examined language use during group work. In a survey of 48 students, roughly 70% reported switching languages during group discussion (Chen, 2022).",
+    "E02": "The interview data suggest that students may use code-switching to repair understanding, but this interpretation is tentative and the design cannot establish causality.",
+    "E03": "With a sample of 12 lessons, the analysis could not show that code-switching improved test scores; the pattern is descriptive and should not be read as evidence of a causal effect."
+  }
+}

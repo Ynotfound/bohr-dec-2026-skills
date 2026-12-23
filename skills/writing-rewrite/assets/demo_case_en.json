@@ -1,0 +1,15 @@
+{
+  "case_id": "SYN-EN-01",
+  "title": "[FICTIONAL SYNTHETIC SAMPLE] Code-switching in EMI seminars: draft excerpt",
+  "language": "en",
+  "instructions": "Edit only the numbered paragraphs E01-E03. Yellow highlights mark the expressions to fix; adjacent wording inside the same paragraph may be adjusted for flow. Unnumbered paragraphs are locked context. Deliver a drop-in replacement and a fidelity checklist for each target. This is a self-authored synthetic sample with no official case content.",
+  "targets": [
+    {"id": "E01", "paragraph": "It is worth noting that, with the rapid development of English-medium instruction (EMI) research, a growing body of literature has examined classroom language use. In a survey of 48 students, roughly 70% reported switching languages during group discussion (Chen, 2022). In other words, roughly 70% reported switching languages during group discussion.", "highlights": ["It is worth noting that", "In other words"], "note": "Remove the opening boilerplate and the restated sentence; keep the acronym, the sample size, the percentage, the hedge and the citation attached to the survey claim."},
+    {"id": "E02", "paragraph": "The interview data suggest that students may use code-switching to repair understanding, which plays a pivotal role in shaping learner identity and provides new insights into classroom interaction, but this interpretation is tentative and the design cannot establish causality.", "highlights": ["plays a pivotal role", "provides new insights into"], "note": "Compress the two promotional clauses; keep the hedges (suggest, may, tentative) and the non-causal limitation."},
+    {"id": "E03", "paragraph": "It is important to note that the analysis clearly demonstrates the transformative role of code-switching, yet with a sample of 12 lessons, the analysis could not show that code-switching improved test scores; the pattern is descriptive and should not be read as evidence of a causal effect.", "highlights": ["It is important to note", "clearly demonstrates", "transformative role"], "note": "Remove the inflated claim frame; keep the sample size, both negations and the descriptive boundary."}
+  ],
+  "locked_paragraphs": [
+    {"ref": "L01", "text": "Participants were 48 second-year undergraduates enrolled in two English-medium instruction courses at a public university."},
+    {"ref": "L02", "text": "All interview excerpts were transcribed verbatim and translated by the first author."}
+  ]
+}

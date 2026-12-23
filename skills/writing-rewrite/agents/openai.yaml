@@ -1,0 +1,4 @@
+interface:
+  display_name: "Writing Rewrite · 科研保真改写"
+  short_description: "改写被标记的科研段落以消除 AI 式套话、重复与拔高，同时核对数字、引文、研究状态、限定与论断强度；交付逐段替换稿与保真核对表。"
+  default_prompt: "读取 /input/case.json 与 task.md，先用 scripts/rewrite.py inspect/plan 分析编号目标，再逐段保真改写，用 assemble/verify 自查后写出含全部契约字段与 case_id 的 /app/output/result.json。"

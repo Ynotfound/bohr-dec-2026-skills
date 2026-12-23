@@ -1,0 +1,12 @@
+{
+  "policy_version": "rw-policy-v1",
+  "keep_threshold": 8.0,
+  "keep_hint_threshold": 18.0,
+  "min_tell_drop_ratio": 0.2,
+  "length_ratio_min": 0.45,
+  "length_ratio_max": 1.4,
+  "content_recall_min": 0.5,
+  "extra_terms": [],
+  "status_vocabulary": ["成功", "部分完成", "无法判断", "失败"],
+  "notes": "阈值只服务于自测与默认保守核对，可按材料与编辑要求调整；extra_terms 可补充必须保留的领域术语。"
+}

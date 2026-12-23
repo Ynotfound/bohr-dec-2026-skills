@@ -937,5 +937,188 @@ class RobustnessTests(unittest.TestCase):
         self.assertTrue(disk['self_check']['ok'])
 
 
+class HarnessV3RobustnessTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='la_v3_')
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_zero_arg_defaults_and_bare_path(self):
+        demo = os.path.join(ASSETS_DIR, 'demo_case.json')
+        out = os.path.join(self.tmp, 'zero_out')
+        old_case, old_out = la.DEFAULT_CASE, la.DEFAULT_OUT
+        try:
+            la.DEFAULT_CASE = demo
+            la.DEFAULT_OUT = out
+            buf = io.StringIO()
+            err = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+                rc = la.main([])
+            self.assertEqual(rc, 0, err.getvalue())
+            rp = os.path.join(out, 'result.json')
+            self.assertTrue(os.path.isfile(rp))
+            with open(rp, encoding='utf-8') as f:
+                res = json.load(f)
+            self.assertEqual(res['case_id'], 'demo-annot-2026')
+            self.assertTrue(res['self_check']['ok'])
+            out2 = os.path.join(self.tmp, 'bare_out')
+            la.DEFAULT_OUT = out2
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                rc2 = la.main([demo])
+            self.assertEqual(rc2, 0)
+            self.assertTrue(os.path.isfile(os.path.join(out2, 'result.json')))
+        finally:
+            la.DEFAULT_CASE, la.DEFAULT_OUT = old_case, old_out
+
+    def test_crash_and_bad_case_fallbacks(self):
+        case = {'case_id': 'real-case-1', 'output_contract': {'fields': ['case_id', 'documents', '版本关系', 'custom_unknown']}}
+        case_path = os.path.join(self.tmp, 'case.json')
+        write_json(case_path, case)
+        out = os.path.join(self.tmp, 'fallback_out')
+        orig = la.run_case
+
+        def boom(*a, **k):
+            raise RuntimeError('boom')
+
+        la.run_case = boom
+        try:
+            buf = io.StringIO()
+            err = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+                rc = la.main(['run', case_path, '--out', out])
+        finally:
+            la.run_case = orig
+        self.assertEqual(rc, 1)
+        self.assertEqual(buf.getvalue(), '')
+        self.assertIn('error', err.getvalue().lower())
+        with open(os.path.join(out, 'result.json'), encoding='utf-8') as f:
+            res = json.load(f)
+        self.assertEqual(res['case_id'], 'real-case-1')
+        self.assertEqual(res['status'], 'failed')
+        self.assertIsInstance(res['documents'], list)
+        self.assertIsInstance(res['版本关系'], dict)
+        self.assertIsNone(res['custom_unknown'])
+        codes = {u['code'] for u in res['uncertainty']}
+        self.assertIn('internal_error_fallback', codes)
+        self.assertIn('unmapped_contract_field', codes)
+        self.assertTrue(res['self_check']['fallback'])
+        self.assertTrue(verify_result(res, case)['ok'])
+        bad = os.path.join(self.tmp, 'bad.json')
+        with open(bad, 'w', encoding='utf-8') as f:
+            f.write('{oops')
+        out2 = os.path.join(self.tmp, 'bad_out')
+        buf2 = io.StringIO()
+        err2 = io.StringIO()
+        with contextlib.redirect_stdout(buf2), contextlib.redirect_stderr(err2):
+            rc2 = la.main(['run', bad, '--out', out2])
+        self.assertEqual(rc2, 2)
+        self.assertEqual(buf2.getvalue(), '')
+        with open(os.path.join(out2, 'result.json'), encoding='utf-8') as f:
+            res2 = json.load(f)
+        self.assertEqual(res2['status'], 'failed')
+        self.assertEqual(res2['case_id'], 'unknown-case')
+        self.assertIn('case_load_error', {u['code'] for u in res2['uncertainty']})
+        self.assertTrue(verify_result(res2, None)['ok'])
+
+    def test_resources_manifest_and_narrow_search_markers(self):
+        cdir = os.path.join(self.tmp, 'rescase')
+        os.makedirs(os.path.join(cdir, 'materials'))
+        os.makedirs(os.path.join(cdir, 'environment'))
+        with open(os.path.join(cdir, 'materials', 'a.md'), 'w', encoding='utf-8') as f:
+            f.write('# Paper A\n\nFindings about membranes and fouling.\n')
+        with open(os.path.join(cdir, 'materials', 'b.txt'), 'w', encoding='utf-8') as f:
+            f.write('Paper B discusses cross-flow velocity thresholds.\n')
+        with open(os.path.join(cdir, 'environment', 'resources.yaml'), 'w', encoding='utf-8') as f:
+            f.write('files:\n  - materials/a.md\n  - path: materials/b.txt\n')
+        case = {'case_id': 'res-1', 'queries': [{'id': 'Q1', 'text': '关于版本关系有哪些重复文件'}, {'id': 'Q2', 'text': '哪些笔记提到颜色'}, {'id': 'Q3', 'text': '关于 ZIF-8 的批注'}]}
+        case_path = os.path.join(cdir, 'case.json')
+        write_json(case_path, case)
+        res, rep = la.run_case(load_case(case_path), cdir, os.path.join(self.tmp, 'res_out'))
+        self.assertEqual(len(res['documents']), 2)
+        for d in res['documents']:
+            self.assertIn('from_resources_yaml', d['flags'])
+        self.assertIn('documents_from_resources_yaml', {w['code'] for w in res['warnings']})
+        inputs = res['sources']['inputs']
+        self.assertTrue(inputs['resources']['declared'])
+        self.assertEqual(inputs['resources']['path'], 'environment/resources.yaml')
+        self.assertEqual(inputs['resources']['file_count'], 2)
+        qs = {q['query_id']: q for q in res['query_results']}
+        self.assertEqual((qs['Q1']['intent'], qs['Q1']['intent_source']), ('versions', 'text_cues'))
+        self.assertEqual((qs['Q2']['intent'], qs['Q2']['intent_source']), ('search', 'search_marker'))
+        self.assertIn('colors', qs['Q2'].get('alternate_intents') or [])
+        self.assertEqual((qs['Q3']['intent'], qs['Q3']['intent_source']), ('search', 'default'))
+        self.assertTrue(rep['ok'], [c for c in rep['checks'] if not c['ok']])
+        cdir2 = os.path.join(self.tmp, 'supcase')
+        os.makedirs(os.path.join(cdir2, 'materials'))
+        os.makedirs(os.path.join(cdir2, 'environment'))
+        with open(os.path.join(cdir2, 'materials', 'main.md'), 'w', encoding='utf-8') as f:
+            f.write('Main paper text about membranes.\n')
+        with open(os.path.join(cdir2, 'materials', 'extra.txt'), 'w', encoding='utf-8') as f:
+            f.write('Extra bundled notes.\n')
+        with open(os.path.join(cdir2, 'environment', 'resources.yaml'), 'w', encoding='utf-8') as f:
+            f.write('files:\n  - materials/main.md\n  - materials/extra.txt\n')
+        case2 = {'case_id': 'sup-1', 'documents': [{'id': 'D1', 'path': 'materials/main.md'}]}
+        cp2 = os.path.join(cdir2, 'case.json')
+        write_json(cp2, case2)
+        res2, rep2 = la.run_case(load_case(cp2), cdir2, os.path.join(self.tmp, 'sup_out'))
+        self.assertEqual({d['id'] for d in res2['documents']}, {'D1', 'D02'})
+        added = [d for d in res2['documents'] if d['id'] == 'D02'][0]
+        self.assertIn('from_resources_yaml', added['flags'])
+        self.assertIn('resources_yaml_supplement', {w['code'] for w in res2['warnings']})
+        self.assertTrue(rep2['ok'], [c for c in rep2['checks'] if not c['ok']])
+
+    def test_office_xlsx_and_malformed_shapes(self):
+        xp = os.path.join(self.tmp, 'tables.xlsx')
+        with zipfile.ZipFile(xp, 'w') as z:
+            z.writestr('[Content_Types].xml', '<Types/>')
+            z.writestr('xl/sharedStrings.xml', '<sst><si><t>Membrane flux</t></si><si><t>Fouling</t></si></sst>')
+            z.writestr('xl/worksheets/sheet1.xml', '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row></sheetData></worksheet>')
+        case = {'case_id': 'xlsx-1', 'documents': [{'id': 'D1', 'path': 'tables.xlsx', 'annotations': [{'id': 'A1', 'quote': 'Membrane flux', 'note': 'n'}]}]}
+        cp = os.path.join(self.tmp, 'xcase.json')
+        write_json(cp, case)
+        res, rep = la.run_case(load_case(cp), self.tmp, os.path.join(self.tmp, 'x_out'))
+        d = res['documents'][0]
+        self.assertEqual(d['content_origin'], 'disk_xlsx')
+        self.assertIn('xlsx_text_extracted', d['flags'])
+        a = ann_map(res)['A1']
+        self.assertTrue(a['verified'])
+        self.assertEqual(a['anchor']['page'], 1)
+        self.assertEqual(res['notes'][0]['evidence_status'], 'verified')
+        self.assertTrue(rep['ok'], [c for c in rep['checks'] if not c['ok']])
+        weird = {'case_id': 'weird-1', 'documents': [{'id': 'D1', 'path': 'x.md', 'content': 'hello world', 'annotations': [{'id': 'A1', 'quote': 'hello', 'note': 'n'}]}], 'version_notes': [{'random': 1}, 'plain'], 'aliases': [{'bad': True}], 'metadata': ['bad', {'doc': 'D1', 'fields': {'year': 2024}}], 'operations': ['unknown_op', {'op': 'reindex'}, {'op': 'delete_all'}], 'queries': ['hello?', {'text': '哪些笔记提到 hello'}], 'output_contract': {'sections': ['case_id', 'documents', '自定义']}}
+        wp = os.path.join(self.tmp, 'weird.json')
+        write_json(wp, weird)
+        res2, rep2 = la.run_case(load_case(wp), self.tmp, os.path.join(self.tmp, 'w_out'))
+        self.assertTrue(rep2['ok'], [c for c in rep2['checks'] if not c['ok']])
+        self.assertTrue(res2['contract']['declared'])
+        self.assertIn('自定义', res2['contract']['unmapped'])
+        self.assertIsNone(res2['自定义'])
+        self.assertIn('unmapped_contract_field', {u['code'] for u in res2['uncertainty']})
+        ops = {o['op']: o['status'] for o in res2['operations']}
+        self.assertEqual(ops['unknown_op'], 'unsupported')
+        self.assertEqual(ops['reindex'], 'completed')
+        self.assertEqual(ops['delete_all'], 'skipped')
+        self.assertEqual(res2['summary']['query_count'], 2)
+
+    def test_section_guard_degrades_honestly(self):
+        demo_path = os.path.join(ASSETS_DIR, 'demo_case.json')
+        orig = la.build_links
+
+        def boom(*a, **k):
+            raise ValueError('bad links')
+
+        la.build_links = boom
+        try:
+            res, rep = la.run_case(load_case(demo_path), ASSETS_DIR, os.path.join(self.tmp, 'sec_out'))
+        finally:
+            la.build_links = orig
+        failed = [u for u in res['uncertainty'] if u.get('code') == 'section_failed']
+        self.assertEqual(failed[0]['section'], 'links')
+        self.assertEqual(res['links'], [])
+        self.assertEqual(res['summary']['link_count'], 0)
+        self.assertTrue(rep['ok'], [c for c in rep['checks'] if not c['ok']])
+
+
 if __name__ == '__main__':
     unittest.main()

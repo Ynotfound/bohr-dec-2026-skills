@@ -294,12 +294,15 @@ def filter_check(note, fl):
     return failed
 
 
-SEARCH_MARKERS = ('哪些批注提到', '哪些笔记提到', '批注提到', '批注中提到', '笔记提到', 'notes about', 'annotations about', 'annotation about', 'find notes', 'find annotations', 'search for', 'mentions', 'mention', '提到', '提及', '关于')
+SEARCH_MARKERS = ('哪些批注提到', '哪些笔记提到', '批注提到', '批注中提到', '批注提及', '笔记提到', '笔记提及', 'notes about', 'annotations about', 'annotation about', 'notes mentioning', 'annotations mentioning', 'which notes mention', 'which annotations mention', 'find notes', 'find annotations', 'search for', 'search notes', 'search annotations')
+# Weak cues such as mention/提到/关于/about never override a structured intent on
+# their own; when no structured cue exists the fallback is already a search.
+WEAK_SEARCH_CUES = ('mentions', 'mention', '提到', '提及', '关于', 'about')
 
 
 def detect_intent_detail(query_obj, fl):
     kind = str(query_obj.get('kind') or query_obj.get('intent') or query_obj.get('type') or '').strip().casefold()
-    text = str(query_obj.get('text') or query_obj.get('query') or query_obj.get('question') or '')
+    text = query_text(query_obj)
     low = text.casefold()
     if kind:
         if kind in INTENT_KINDS:

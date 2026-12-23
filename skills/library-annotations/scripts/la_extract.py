@@ -10,7 +10,8 @@ class CaseError(Exception):
 
 
 TEXT_EXT = {'.md', '.markdown', '.txt', '.text', '.html', '.htm', '.json', '.csv', '.tsv', '.yaml', '.yml', '.log', '.rst', '.tex'}
-DOC_KEYS = ['documents', 'docs', 'files', 'papers', 'materials', 'library', 'corpus', 'items', 'sources']
+OFFICE_EXT = {'.docx', '.xlsx', '.pptx'}
+DOC_KEYS = ['documents', 'docs', 'files', 'papers', 'materials', 'library', 'corpus', 'items', 'sources', 'document_inventory', 'document_set', 'materials_list']
 META_FIELDS = {
     'title': ['title'], 'author': ['author', 'authors', 'creator'], 'year': ['year'],
     'date': ['date', 'created', 'updated', 'published'], 'doc_type': ['doc_type', 'type', 'kind', 'format'],
@@ -518,6 +519,97 @@ def docx_text(raw):
     return NEWLINE.join(chunks)
 
 
+def xlsx_text(raw):
+    import io
+    import zipfile
+    import xml.etree.ElementTree as ET
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+    except Exception:
+        return None
+    names = set(zf.namelist())
+    shared = []
+    if 'xl/sharedStrings.xml' in names:
+        try:
+            root = ET.fromstring(zf.read('xl/sharedStrings.xml'))
+            for si in root:
+                if si.tag.split('}')[-1] != 'si':
+                    continue
+                shared.append(''.join(t.text or '' for t in si.iter() if t.tag.split('}')[-1] == 't'))
+        except Exception:
+            pass
+    sheets = sorted(n for n in names if re.match(r'^xl/worksheets/sheet\d*\.xml$', n))
+    rows_out = []
+    for sn in sheets:
+        try:
+            root = ET.fromstring(zf.read(sn))
+        except Exception:
+            continue
+        for row in root.iter():
+            if row.tag.split('}')[-1] != 'row':
+                continue
+            cells = []
+            for c in row:
+                if c.tag.split('}')[-1] != 'c':
+                    continue
+                t = c.attrib.get('t', '')
+                val = None
+                for ch in c:
+                    tg = ch.tag.split('}')[-1]
+                    if tg == 'v' and ch.text is not None:
+                        val = ch.text
+                    elif tg == 'is':
+                        val = ''.join(x.text or '' for x in ch.iter() if x.tag.split('}')[-1] == 't')
+                if val is None:
+                    continue
+                if t == 's':
+                    try:
+                        val = shared[int(val)]
+                    except Exception:
+                        val = ''
+                cells.append(str(val).strip())
+            line = '\t'.join(x for x in cells if x != '')
+            if line.strip():
+                rows_out.append(line)
+    return NEWLINE.join(rows_out) if rows_out else None
+
+
+def pptx_text(raw):
+    import io
+    import zipfile
+    import xml.etree.ElementTree as ET
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+    except Exception:
+        return None
+    slides = []
+    for n in zf.namelist():
+        m = re.match(r'^ppt/slides/slide(\d+)\.xml$', n)
+        if m:
+            slides.append((int(m.group(1)), n))
+    chunks = []
+    for num, sn in sorted(slides):
+        try:
+            root = ET.fromstring(zf.read(sn))
+        except Exception:
+            continue
+        texts = [t.text or '' for t in root.iter() if t.tag.split('}')[-1] == 't']
+        joined = ' '.join(x.strip() for x in texts if x.strip())
+        if joined:
+            chunks.append(joined)
+    return NEWLINE.join(chunks) if chunks else None
+
+
+def office_text(raw, ext, name=''):
+    low = str(name or '').lower()
+    e = str(ext or '').lower()
+    if e == '.xlsx' or low.endswith('.xlsx'):
+        return xlsx_text(raw), 'xlsx', 'xlsx_text_extracted', 'xlsx_text_unavailable'
+    if e == '.pptx' or low.endswith('.pptx'):
+        return pptx_text(raw), 'pptx', 'pptx_text_extracted', 'pptx_text_unavailable'
+    return docx_text(raw), 'docx', 'docx_text_extracted', 'docx_text_unavailable'
+
+
 def _pdf_streams(raw):
     out = []
     for m in re.finditer(rb'(?<!end)stream\r?\n', raw):
@@ -789,6 +881,169 @@ def find_sidecar_text(case_dir, text_dir, did, name, stem):
     return None, []
 
 
+def find_resources_file(case_dir):
+    base = Path(case_dir)
+    cands = [base / 'environment' / 'resources.yaml', base / 'environment' / 'resources.yml', base / 'resources.yaml', base / 'resources.yml', base.parent / 'environment' / 'resources.yaml', base.parent / 'environment' / 'resources.yml']
+    seen = set()
+    for c in cands:
+        cs = str(c)
+        if cs in seen:
+            continue
+        seen.add(cs)
+        try:
+            if c.is_file():
+                return c
+        except OSError:
+            pass
+    return None
+
+
+def _yaml_scalars(text):
+    vals = []
+
+    def _clean_val(raw):
+        v = str(raw or '').strip()
+        if v.startswith('[') and v.endswith(']'):
+            return v
+        mq = re.match(r'^(["\'])(.*?)\1\s*(?:#.*)?$', v)
+        if mq:
+            v = mq.group(2).strip()
+        elif '#' in v:
+            v = v.split('#', 1)[0].strip()
+        v = v.strip(',').strip()
+        return v.replace(chr(92), '/')
+
+    path_keys = ('path', 'file', 'filename', 'name', 'source', 'src', 'entry', 'entrypoint', 'doc', 'document', 'resource', 'directory', 'dir', 'input', 'filepath', 'location', 'relpath')
+    group_keys = ('documents', 'docs', 'files', 'materials', 'resources', 'inputs', 'corpus', 'library')
+    rk = re.compile(r'^\s*(?:-\s*)?([A-Za-z_][\w-]*)\s*:\s*(.+?)\s*$')
+    for line in str(text or '').split(NEWLINE):
+        s = line.strip()
+        if not s or s.startswith('#'):
+            continue
+        m = rk.match(line)
+        if m:
+            k = norm_key(m.group(1))
+            rawv = m.group(2).strip()
+            if k in path_keys or k in group_keys:
+                if rawv.startswith('['):
+                    for x in rawv.strip('[]').split(','):
+                        x = _clean_val(x)
+                        if x:
+                            vals.append(x)
+                else:
+                    v = _clean_val(rawv)
+                    if v:
+                        vals.append(v)
+        elif s.startswith('- '):
+            v = _clean_val(s[2:])
+            if v and ('/' in v or '.' in v) and not v.startswith('#'):
+                vals.append(v)
+    for m in re.finditer(r'(?:path|file|filename|name|doc|document)\s*:\s*([^\s,\]\}]+)', str(text or '')):
+        v = _clean_val(m.group(1))
+        if v and v not in vals:
+            vals.append(v)
+    return vals
+
+
+def _rel_display(fp, case_dir):
+    try:
+        return Path(fp).resolve().relative_to(Path(case_dir).resolve()).as_posix()
+    except Exception:
+        return str(fp).replace(chr(92), '/').split('/')[-1]
+
+
+def load_resources(case_dir):
+    info = {'path': None, 'base_dir': None, 'files': [], 'declared': False}
+    rf = find_resources_file(case_dir)
+    if rf is None:
+        return info
+    try:
+        tf = rf.read_text(encoding='utf-8-sig')
+    except Exception:
+        try:
+            tf = _decode_text(rf.read_bytes())[0]
+        except Exception:
+            tf = ''
+    vals = _yaml_scalars(tf)
+    base = rf.parent
+    files = []
+    for v in vals:
+        if not v or v.startswith('http://') or v.startswith('https://'):
+            continue
+        cand = []
+        if '*' in v or '?' in v:
+            for bb in (base, Path(case_dir)):
+                try:
+                    for fp in sorted(bb.glob(v)):
+                        if fp.is_file():
+                            cand.append(fp)
+                except Exception:
+                    pass
+        cand.extend([base / v, Path(case_dir) / v])
+        for fp in cand:
+            try:
+                isf = fp.is_file()
+                isd = fp.is_dir()
+            except (OSError, ValueError):
+                continue
+            if isf:
+                files.append(fp)
+                break
+            if isd:
+                try:
+                    for sub in sorted(fp.rglob('*')):
+                        if sub.is_file() and sub.suffix.lower() in (TEXT_EXT | OFFICE_EXT | {'.pdf'}):
+                            files.append(sub)
+                except OSError:
+                    pass
+                break
+    uniq = []
+    seen = set()
+    for fp in files:
+        if fp.suffix.lower() not in (TEXT_EXT | OFFICE_EXT | {'.pdf'}):
+            continue
+        try:
+            key = str(fp.resolve())
+        except Exception:
+            key = str(fp)
+        if key in seen:
+            continue
+        seen.add(key)
+        uniq.append(fp)
+    info['path'] = _rel_display(rf, case_dir)
+    info['base_dir'] = str(base)
+    info['files'] = uniq
+    info['declared'] = bool(vals)
+    return info
+
+
+def _resolve_disk_path(case_dir, path, res_info=None):
+    p = str(path or '')
+    if not p:
+        return None, None
+    dirs = [Path(case_dir)]
+    if res_info and res_info.get('base_dir'):
+        dirs.append(Path(res_info['base_dir']))
+    dirs.append(Path(case_dir) / 'environment')
+    for d in dirs:
+        try:
+            fp = d / p
+            if fp.is_file():
+                return fp, None
+        except (OSError, ValueError):
+            pass
+    base = p.replace(chr(92), '/').split('/')[-1]
+    if base:
+        for d in dirs:
+            try:
+                fp = d / base
+                if fp.is_file():
+                    return fp, 'path_resolved_by_basename'
+            except (OSError, ValueError):
+                pass
+    return None, None
+
+
 def _expand_items(items, case_dir):
     out = []
     for key_id, obj in items:
@@ -805,7 +1060,7 @@ def _expand_items(items, case_dir):
             continue
         k = 0
         for fp in sorted(disk.rglob('*')):
-            if not fp.is_file() or fp.suffix.lower() not in (TEXT_EXT | {'.pdf', '.docx'}):
+            if not fp.is_file() or fp.suffix.lower() not in (TEXT_EXT | OFFICE_EXT | {'.pdf'}):
                 continue
             k += 1
             rel = fp.relative_to(Path(case_dir)).as_posix()
@@ -825,35 +1080,49 @@ def scan_input_inventory(case_dir, docs):
     base = Path(case_dir)
     if not base.is_dir():
         return []
-    doc_paths = {str(d.get('path') or '').replace(chr(92), '/') for d in docs if d.get('path')}
+    doc_names = set()
+    for d in docs:
+        p0 = str(d.get('path') or '').replace(chr(92), '/')
+        if p0:
+            doc_names.add(p0)
+            doc_names.add(p0.split('/')[-1])
     out = []
     try:
         files = sorted(p for p in base.rglob('*') if p.is_file())
     except OSError:
         files = []
-    for fp in files[:200]:
+    count = 0
+    for fp in files:
+        if count >= 300:
+            break
         rel = fp.relative_to(base).as_posix()
-        if rel.startswith('.') or '/.' in rel or '__pycache__' in rel:
+        if rel.startswith('.') or '/.' in rel or '__pycache__' in rel or '.git/' in rel:
             continue
+        count += 1
         try:
-            raw = fp.read_bytes()
-        except OSError:
+            size = fp.stat().st_size
+            digest = sha256_file(str(fp))
+        except Exception:
             out.append({'path': rel, 'bytes': None, 'sha256': None, 'role': 'unreadable', 'referenced': False})
             continue
         low = rel.lower()
+        base_name = rel.split('/')[-1]
         if low == 'case.json':
             role = 'case_file'
         elif low == 'task.md':
             role = 'task_brief'
-        elif rel in doc_paths:
+        elif low in ('resources.yaml', 'resources.yml') or low.endswith('/resources.yaml') or low.endswith('/resources.yml'):
+            role = 'resource_manifest'
+        elif rel in doc_names or base_name in doc_names:
             role = 'document'
         else:
             role = 'other'
-        out.append({'path': rel, 'bytes': len(raw), 'sha256': sha256_bytes(raw), 'role': role, 'referenced': role in ('document', 'case_file', 'task_brief')})
+        out.append({'path': rel, 'bytes': size, 'sha256': digest, 'role': role, 'referenced': role in ('document', 'case_file', 'task_brief', 'resource_manifest')})
     return out
 
 
 def extract_docs(case, case_dir, text_dir=None):
+    res_info = load_resources(case_dir)
     raw_items = None
     for key in DOC_KEYS:
         v = pick(case, [key])
@@ -868,8 +1137,11 @@ def extract_docs(case, case_dir, text_dir=None):
             if base.is_dir():
                 raw_items = []
                 for fp in sorted(base.rglob('*')):
-                    if fp.is_file() and fp.suffix.lower() in (TEXT_EXT | {'.pdf', '.docx'}):
+                    if fp.is_file() and fp.suffix.lower() in (TEXT_EXT | OFFICE_EXT | {'.pdf'}):
                         raw_items.append({'path': fp.relative_to(Path(case_dir)).as_posix()})
+        if raw_items is None and res_info.get('files'):
+            raw_items = [{'path': _rel_display(fp, case_dir), 'from_resources': True} for fp in res_info['files']]
+            extra_warnings.append({'code': 'documents_from_resources_yaml', 'detail': 'case declared no documents; %d bundled file(s) were loaded from the resources manifest' % len(raw_items)})
         if raw_items is None:
             base = Path(case_dir)
             cand = []
@@ -880,7 +1152,7 @@ def extract_docs(case, case_dir, text_dir=None):
                 rel = fp.relative_to(base).as_posix()
                 if '/' in rel or rel.lower() in skip or rel.startswith('.'):
                     continue
-                if fp.suffix.lower() in (TEXT_EXT | {'.pdf', '.docx'}):
+                if fp.suffix.lower() in (TEXT_EXT | OFFICE_EXT | {'.pdf'}):
                     cand.append({'path': rel})
             if cand:
                 raw_items = cand
@@ -904,6 +1176,21 @@ def extract_docs(case, case_dir, text_dir=None):
             elif isinstance(it, dict):
                 items.append((None, it))
     items = _expand_items(items, case_dir)
+    if res_info.get('files'):
+        known_names = set()
+        for key_id, obj in items:
+            p0 = pick(obj, ['path', 'file', 'filename', 'name', 'location', 'relpath', 'filepath'])
+            if isinstance(p0, str) and p0:
+                known_names.add(p0.replace(chr(92), '/').split('/')[-1].lower())
+        added = 0
+        for fp in res_info['files']:
+            if fp.name.lower() in known_names:
+                continue
+            items.append((None, {'path': _rel_display(fp, case_dir), 'from_resources': True}))
+            known_names.add(fp.name.lower())
+            added += 1
+        if added:
+            extra_warnings.append({'code': 'resources_yaml_supplement', 'detail': '%d bundled file(s) from resources manifest added to the document inventory' % added})
     warnings = list(extra_warnings)
     docs = []
     used_ids = set()
@@ -927,6 +1214,8 @@ def extract_docs(case, case_dir, text_dir=None):
         flags = []
         if obj.get('from_directory'):
             flags.append('expanded_from_directory')
+        if obj.get('from_resources'):
+            flags.append('from_resources_yaml')
         if gen_flag:
             flags.append('generated_doc_id')
         if did != base_did:
@@ -955,14 +1244,10 @@ def extract_docs(case, case_dir, text_dir=None):
             raw_sha = sha256_text(content_inline)
             content_available = True
         elif path:
-            disk = Path(case_dir) / path
-            if not disk.is_file():
-                base = path.replace(chr(92), '/').split('/')[-1]
-                cand = Path(case_dir) / base
-                if base and cand.is_file():
-                    disk = cand
-                    flags.append('path_resolved_by_basename')
-            if disk and disk.is_file():
+            disk, rflag = _resolve_disk_path(case_dir, path, res_info)
+            if rflag:
+                flags.append(rflag)
+            if disk is not None and disk.is_file():
                 try:
                     raw = disk.read_bytes()
                 except OSError:
@@ -972,19 +1257,28 @@ def extract_docs(case, case_dir, text_dir=None):
                 if raw is not None:
                     raw_sha = sha256_bytes(raw)
                     e = ext_of(path)
-                    if e == '.docx' or raw[:4] == bytes([80, 75, 3, 4]):
-                        txt2 = docx_text(raw)
+                    if e in OFFICE_EXT or raw[:4] == bytes([80, 75, 3, 4]):
+                        try:
+                            txt2, kind2, okflag, failflag = office_text(raw, e, name)
+                        except Exception:
+                            txt2, kind2, okflag, failflag = None, 'docx', 'docx_text_extracted', 'docx_text_unavailable'
                         if txt2 and txt2.strip():
                             body_text = txt2
-                            origin = 'disk_docx'
+                            origin = 'disk_' + kind2
                             content_available = True
-                            flags.append('docx_text_extracted')
+                            flags.append(okflag)
                         else:
                             origin = 'disk_binary'
-                            flags.append('docx_text_unavailable')
+                            flags.append(failflag)
                     elif e == '.pdf':
-                        txt2, backend = pdf_text_best(raw)
-                        native_ann = pdf_native_annotations(raw)
+                        try:
+                            txt2, backend = pdf_text_best(raw)
+                        except Exception:
+                            txt2, backend = '', None
+                        try:
+                            native_ann = pdf_native_annotations(raw)
+                        except Exception:
+                            native_ann = []
                         if txt2.strip():
                             body_text = txt2
                             origin = 'disk_pdf_best_effort'
@@ -1600,7 +1894,7 @@ def parse_version_note_dict(d):
 def collect_version_notes(case):
     out = []
     rel_keys = {'new', 'old', 'alias', 'target', 'relation', 'replaces', 'supersedes', 'superseded_by', 'replaced_by', 'file', 'doc', 'doc_id', 'text', 'note', 'message', 'description', 'claim', 'statement'}
-    for key in ['version_notes', 'admin_notes', 'admin_version_notes', 'administrative_notes', 'revision_notes', 'provenance_notes', 'document_notes', 'catalog_notes', 'version_history', 'version_metadata', 'versions_notes']:
+    for key in ['version_notes', 'version_note', 'admin_notes', 'admin_version_notes', 'administrative_notes', 'revision_notes', 'provenance_notes', 'document_notes', 'catalog_notes', 'version_history', 'version_metadata', 'versions_notes', 'version_notes_table', 'history_notes', 'file_history', 'document_history']:
         v = pick(case, [key])
         if isinstance(v, dict):
             if any(norm_key(k) in rel_keys for k in v):
@@ -1639,7 +1933,7 @@ def collect_version_notes(case):
 
 
 def collect_aliases(case):
-    raw = pick(case, ['aliases', 'file_aliases', 'duplicate_files', 'aliases_map', 'document_aliases'])
+    raw = pick(case, ['aliases', 'file_aliases', 'duplicate_files', 'aliases_map', 'document_aliases', 'alias_map', 'duplicate_map', 'file_alias_map'])
     out = []
     if isinstance(raw, dict):
         for a, t in raw.items():
@@ -1663,7 +1957,7 @@ def collect_aliases(case):
 
 
 def extract_prior_state(case):
-    raw = pick(case, ['prior_state', 'prior_progress', 'previous_state', 'progress', 'state'])
+    raw = pick(case, ['prior_state', 'prior_progress', 'previous_state', 'progress', 'state', 'resume_state', 'progress_state', 'interrupted_state', 'checkpoint'])
     items = []
     if isinstance(raw, dict):
         if any(norm_key(k) in ('status', 'state', 'stage', 'ref', 'doc', 'annotation', 'annotation_id', 'note_id') for k in raw):
@@ -1696,7 +1990,7 @@ def extract_prior_state(case):
 
 
 def extract_operations(case):
-    raw = pick(case, ['operations', 'ops', 'actions', 'tasks'])
+    raw = pick(case, ['operations', 'ops', 'actions', 'tasks', 'requested_operations', 'operation_requests', 'commands'])
     out = []
     for i, it in enumerate(as_list(raw)):
         if isinstance(it, str):
@@ -1715,7 +2009,7 @@ def extract_operations(case):
 
 def extract_queries(case):
     raw = None
-    for key in ['queries', 'questions', 'searches', 'search_queries', 'information_needs', 'asks']:
+    for key in ['queries', 'questions', 'searches', 'search_queries', 'information_needs', 'asks', 'search_questions', 'retrieval_questions', 'user_questions']:
         v = pick(case, [key])
         if v:
             raw = v
@@ -1740,11 +2034,11 @@ def extract_queries(case):
             out.append({'id': 'Q%02d' % (i + 1), 'query': it, 'kind': None, 'filters': {}})
         elif isinstance(it, dict):
             qid = pick(it, ['id', 'qid', 'query_id', 'key'], 'Q%02d' % (i + 1))
-            qtext = pick(it, ['query', 'text', 'question', 'q', 'prompt', 'ask', 'statement'], '')
+            qtext = pick(it, ['query', 'text', 'question', 'q', 'prompt', 'ask', 'statement', 'search', 'search_text', 'query_text', 'request'], '')
             kind = pick(it, ['kind', 'type', 'intent', 'category', 'query_type'])
             filters = pick(it, ['filters', 'filter', 'criteria'], {})
             f2 = dict(filters) if isinstance(filters, dict) else {}
-            for fk in ['tags', 'tag', 'entity', 'entities', 'type', 'annotation_type', 'doc', 'doc_id', 'document', 'category', 'categories', 'date_from', 'date_to', 'date', 'limit', 'author', 'authors', 'year', 'years', 'page', 'page_from', 'page_to', 'sort', 'order']:
+            for fk in ['tags', 'tag', 'entity', 'entities', 'type', 'annotation_type', 'doc', 'doc_id', 'document', 'category', 'categories', 'color', 'colors', 'date_from', 'date_to', 'date', 'after', 'before', 'since', 'until', 'limit', 'top_k', 'author', 'authors', 'year', 'years', 'page', 'page_from', 'page_to', 'page_min', 'page_max', 'doc_group', 'group', 'sort', 'order']:
                 vv = pick(it, [fk])
                 if vv is not None and fk not in f2:
                     f2[fk] = vv
@@ -1753,18 +2047,23 @@ def extract_queries(case):
 
 
 def parse_contract(case):
-    oc = pick(case, ['output_contract', 'contract'])
+    oc = pick(case, ['output_contract', 'contract', 'output_requirements', 'deliverable_contract', 'result_contract'])
+    field_keys = ('fields', 'required_fields', 'keys', 'result_fields', 'top_level_fields', 'required', 'required_sections', 'sections', 'must_include', 'must_have', 'include_fields', 'output_fields', 'expected_fields', 'top_level_keys', 'components')
     fields = None
     extras = {}
     if isinstance(oc, dict):
-        fields = pick(oc, ['fields', 'required_fields', 'keys', 'result_fields', 'top_level_fields'])
-        if fields is None and isinstance(pick(oc, ['required']), list):
-            fields = pick(oc, ['required'])
+        for fk in field_keys:
+            v = pick(oc, [fk])
+            if v is not None:
+                fields = v
+                break
         for k, v in oc.items():
-            if norm_key(k) not in ('fields', 'required_fields', 'keys', 'result_fields', 'top_level_fields', 'required'):
+            if norm_key(k) not in field_keys:
                 extras[k] = v
     elif isinstance(oc, list):
         fields = oc
+    elif isinstance(oc, str):
+        fields = [oc]
     declared = fields is not None
     if isinstance(fields, dict):
         fields = list(fields.keys())
@@ -1773,26 +2072,71 @@ def parse_contract(case):
         if isinstance(f, str) and f.strip():
             out.append(f.strip())
         elif isinstance(f, dict):
-            nm = pick(f, ['name', 'field', 'key'])
+            nm = pick(f, ['name', 'field', 'key', 'id', 'section'])
             if nm:
                 out.append(str(nm).strip())
-    return {'fields': out, 'declared': declared, 'extras': extras}
+    seen = set()
+    uniq = []
+    for f in out:
+        if f not in seen:
+            seen.add(f)
+            uniq.append(f)
+    return {'fields': uniq, 'declared': declared, 'extras': extras}
+
+
+def _step_call(warnings, label, fn, default):
+    try:
+        return fn()
+    except Exception as e:
+        warnings.append({'code': label + '_failed', 'detail': truncate(type(e).__name__ + ': ' + str(e), 200)})
+        return default
 
 
 def extract_case(case, case_dir, text_dir=None):
-    docs, doc_warnings = extract_docs(case, case_dir, text_dir)
-    lookup = build_doc_lookup(docs)
-    legend_colors, legend_types = parse_legend(case)
-    entities = parse_entities(case)
-    annotations, ann_warnings = extract_annotations(case, docs, lookup, legend_colors, legend_types)
-    contract = parse_contract(case)
-    case_id = pick(case, ['case_id', 'id', 'challenge_case_id'], 'unknown-case')
-    rules = pick(case, ['rules', 'options', 'config', 'settings'], {})
+    steps = []
+    res_summary = {'path': None, 'declared': False, 'file_count': 0}
+    try:
+        ri = load_resources(case_dir)
+        res_summary = {'path': ri.get('path'), 'declared': bool(ri.get('declared')), 'file_count': len(ri.get('files') or [])}
+    except Exception:
+        pass
+    docs, doc_warnings = _step_call(steps, 'extract_docs', lambda: extract_docs(case, case_dir, text_dir), ([], []))
+    if not isinstance(docs, list):
+        docs = []
+    if not isinstance(doc_warnings, list):
+        doc_warnings = []
+    lookup = _step_call(steps, 'build_doc_lookup', lambda: build_doc_lookup(docs), {})
+    legend_colors, legend_types = _step_call(steps, 'parse_legend', lambda: parse_legend(case), ({}, {}))
+    entities = _step_call(steps, 'parse_entities', lambda: parse_entities(case), [])
+    annotations, ann_warnings = _step_call(steps, 'extract_annotations', lambda: extract_annotations(case, docs, lookup, legend_colors, legend_types), ([], []))
+    contract = _step_call(steps, 'parse_contract', lambda: parse_contract(case), {'fields': [], 'declared': False, 'extras': {}})
+    case_id = _step_call(steps, 'case_id', lambda: pick(case, ['case_id', 'id', 'caseid', 'challenge_case_id'], 'unknown-case'), 'unknown-case')
+    rules = _step_call(steps, 'rules', lambda: pick(case, ['rules', 'options', 'config', 'settings'], {}), {})
+    queries = _step_call(steps, 'extract_queries', lambda: extract_queries(case), [])
+    operations = _step_call(steps, 'extract_operations', lambda: extract_operations(case), [])
+    prior_state = _step_call(steps, 'extract_prior_state', lambda: extract_prior_state(case), [])
+    version_notes = _step_call(steps, 'collect_version_notes', lambda: collect_version_notes(case), [])
+    aliases = _step_call(steps, 'collect_aliases', lambda: collect_aliases(case), [])
+    input_files = _step_call(steps, 'scan_input_inventory', lambda: scan_input_inventory(case_dir, docs), [])
+    if not isinstance(annotations, list):
+        annotations = []
     return {
-        'case_id': str(case_id), 'title': pick(case, ['title', 'name']), 'as_of': pick(case, ['as_of', 'now', 'today']),
-        'docs': docs, 'annotations': annotations, 'legend_colors': legend_colors, 'legend_types': legend_types, 'entities': entities,
-        'contract': contract, 'queries': extract_queries(case), 'operations': extract_operations(case), 'prior_state': extract_prior_state(case),
-        'rules': rules if isinstance(rules, dict) else {}, 'version_notes': collect_version_notes(case), 'aliases': collect_aliases(case),
-        'warnings': doc_warnings + ann_warnings, 'case_keys': sorted(str(k) for k in case.keys()),
-        'input_files': scan_input_inventory(case_dir, docs),
+        'case_id': str(case_id) if case_id not in (None, '') else 'unknown-case',
+        'title': _step_call(steps, 'title', lambda: pick(case, ['title', 'name']), None),
+        'as_of': _step_call(steps, 'as_of', lambda: pick(case, ['as_of', 'now', 'today']), None),
+        'docs': docs, 'annotations': annotations,
+        'legend_colors': legend_colors if isinstance(legend_colors, dict) else {},
+        'legend_types': legend_types if isinstance(legend_types, dict) else {},
+        'entities': entities if isinstance(entities, list) else [],
+        'contract': contract if isinstance(contract, dict) else {'fields': [], 'declared': False, 'extras': {}},
+        'queries': queries if isinstance(queries, list) else [],
+        'operations': operations if isinstance(operations, list) else [],
+        'prior_state': prior_state if isinstance(prior_state, list) else [],
+        'rules': rules if isinstance(rules, dict) else {},
+        'version_notes': version_notes if isinstance(version_notes, list) else [],
+        'aliases': aliases if isinstance(aliases, list) else [],
+        'warnings': list(doc_warnings) + list(ann_warnings if isinstance(ann_warnings, list) else []) + steps,
+        'case_keys': sorted(str(k) for k in case.keys()) if isinstance(case, dict) else [],
+        'input_files': input_files if isinstance(input_files, list) else [],
+        'resources': res_summary,
     }

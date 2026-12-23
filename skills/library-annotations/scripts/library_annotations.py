@@ -5,7 +5,7 @@ import os
 import sys
 
 from la_common import (COLOR_HEX, DEFAULT_COLOR_MEANINGS, EXTRACTOR, VERSION, as_list, clean_ws, norm_key, pick, read_json_file, round6, sha256_file, sha256_text, truncate, write_json, write_text)
-from la_extract import (CaseError, build_doc_lookup, extract_case, load_case, norm_type, parse_version_note_dict, parse_version_note_text, resolve_doc_ref)
+from la_extract import (CaseError, build_doc_lookup, extract_case, load_case, norm_type, parse_contract, parse_version_note_dict, parse_version_note_text, resolve_doc_ref)
 from la_anchor import prepare_docs, resolve_all
 from la_notes import build_links, build_notes, merge_versions, parse_provided_notes
 from la_search import answer_queries, build_index
@@ -13,6 +13,7 @@ from la_verify import format_report, verify_artifacts, verify_result
 
 RESTRICTED_MARKERS = ('confidential', 'restricted', 'private', 'secret', 'internal', 'embargo', '机密', '保密', '受限')
 COPY_MARKERS = ('副本', '拷贝', '复制', 'copy', 'backup', '备份', 'duplicate', '(1)', '(2)')
+CANONICAL_KEYS = ['case_id', 'schema', 'extractor', 'text_encoding', 'status', 'summary', 'documents', 'inventory', 'directory_tree', 'metadata_catalog', 'versions', 'duplicates', 'annotations', 'notes', 'merged_annotations', 'version_specific', 'links', 'link_summary', 'colors', 'types', 'index', 'query_results', 'queries', 'operations', 'recovery', 'change_log', 'skipped', 'conflicts', 'permissions', 'artifacts', 'archive', 'uncertainty', 'sources', 'warnings', 'contract']
 
 
 def is_restricted(access):
@@ -714,6 +715,30 @@ CONTRACT_SYNONYMS = {
     'provenance': 'sources', 'inputs': 'sources', 'source_files': 'sources',
     'overview': 'summary', 'stats': 'summary', 'statistics': 'summary', 'metrics': 'summary', 'counts': 'summary',
     'completion_status': 'status', 'result_status': 'status',
+    '文档清单': 'documents', '文档列表': 'documents', '文献清单': 'documents', '文献列表': 'documents', '文献目录': 'documents', '文件清单': 'documents',
+    '目录树': 'directory_tree', '文件夹树': 'directory_tree', '文件树': 'directory_tree',
+    '元数据': 'metadata_catalog', '元数据目录': 'metadata_catalog', '元数据表': 'metadata_catalog',
+    '版本': 'versions', '版本关系': 'versions', '版本历史': 'versions', '版本链': 'versions',
+    '重复文件': 'duplicates', '重复副本': 'duplicates', '副本': 'duplicates',
+    '批注': 'annotations', '批注列表': 'annotations', '高亮': 'annotations', '标注': 'annotations',
+    '笔记': 'notes', '笔记列表': 'notes', '结构化笔记': 'notes',
+    '关联': 'links', '链接': 'links', '关系': 'links', '关联列表': 'links',
+    '索引': 'index', '检索索引': 'index', '索引摘要': 'index',
+    '查询结果': 'query_results', '检索结果': 'query_results', '问答': 'query_results', '搜索结果': 'query_results',
+    '操作': 'operations', '操作记录': 'operations', '操作日志': 'operations',
+    '恢复': 'recovery', '恢复状态': 'recovery', '续跑': 'recovery', '断点恢复': 'recovery',
+    '变更记录': 'change_log', '变更日志': 'change_log', '改动记录': 'change_log',
+    '跳过': 'skipped', '忽略': 'skipped', '省略': 'skipped',
+    '冲突': 'conflicts', '矛盾': 'conflicts', '不一致': 'conflicts',
+    '权限': 'permissions', '访问权限': 'permissions', '可见性': 'permissions',
+    '颜色': 'colors', '颜色含义': 'colors', '颜色图例': 'colors', '图例': 'colors',
+    '类型': 'types', '批注类型': 'types', '标注类型': 'types', '类型说明': 'types',
+    '产物': 'artifacts', '归档': 'artifacts', '输出文件': 'artifacts',
+    '不确定性': 'uncertainty', '未确定项': 'uncertainty', '存疑': 'uncertainty',
+    '来源': 'sources', '输入': 'sources', '输入来源': 'sources',
+    '摘要': 'summary', '统计': 'summary', '概览': 'summary',
+    '状态': 'status', '完成状态': 'status', '结果状态': 'status',
+    '输出契约': 'contract', '契约': 'contract',
 }
 
 
@@ -753,24 +778,108 @@ def canon_keys_set(keys):
     return set(keys)
 
 
+def _safe_call(failures, section, fn, default):
+    try:
+        return fn()
+    except Exception as e:
+        failures.append({'code': 'section_failed', 'section': section, 'detail': truncate(type(e).__name__ + ': ' + str(e), 200), 'severity': 'warning'})
+        return default
+
+
+def empty_canonical(case_id='unknown-case', uncertainty=None, case_file='case.json', resources_info=None, declared=None, mapping=None, unmapped=None, declared_flag=False):
+    unc = list(uncertainty or [])
+    artifacts = {'manifest': None, 'checksums': None, 'index_file': None, 'files': [], 'total_artifact_bytes': 0, 'manifest_sha256': None, 'checksums_sha256': None}
+    summary = {'status': 'failed', 'document_count': 0, 'readable_document_count': 0, 'restricted_document_count': 0, 'annotation_count': 0, 'annotation_verified_count': 0, 'note_count': 0, 'provided_note_count': 0, 'merged_group_count': 0, 'merged_annotation_count': 0, 'version_group_count': 0, 'duplicate_count': 0, 'link_count': 0, 'accepted_link_count': 0, 'suppressed_link_count': 0, 'query_count': 0, 'queries_answered': 0, 'queries_not_found': 0, 'operation_count': 0, 'operations_completed': 0, 'operations_unsupported': 0, 'operations_skipped': 0, 'conflict_count': 0, 'uncertainty_count': len(unc), 'skipped_count': 0, 'resumed_count': 0, 'pending_prior_count': 0, 'artifact_count': 0, 'input_file_count': 0, 'unlisted_input_file_count': 0, 'hash_mismatch_count': 0, 'unreadable_document_count': 0, 'unanchored_annotation_count': 0, 'ocr_corrected_count': 0}
+    defaults = {
+        'case_id': str(case_id or 'unknown-case'), 'schema': 'library-annotations/result/1', 'extractor': EXTRACTOR, 'text_encoding': 'utf-8', 'status': 'failed', 'summary': summary,
+        'documents': [], 'inventory': [], 'directory_tree': {'name': '.', 'type': 'dir', 'children': []},
+        'metadata_catalog': {'fields': [], 'row_count': 0, 'rows': [], 'by_document': {}},
+        'versions': {'policy': '', 'groups': [], 'standalone_documents': [], 'group_count': 0, 'multi_version_group_count': 0, 'duplicate_count': 0, 'warnings': []},
+        'duplicates': {'duplicate_count': 0, 'items': [], 'groups_with_duplicates': []},
+        'annotations': [], 'notes': [], 'merged_annotations': [], 'version_specific': [], 'links': [],
+        'link_summary': {'total': 0, 'accepted': 0, 'suppressed': 0, 'accepted_by_type': {}},
+        'colors': {'legend_from_case': False, 'palette': {}, 'unknown_colors': [], 'unknown_color_count': 0, 'defined_color_count': 0},
+        'types': {'taxonomy': {}, 'unknown_type_raw': [], 'legend_types': {}, 'mapped_count': 0, 'unknown_count': 0, 'missing_count': 0},
+        'index': {'method': 'deterministic_token_index', 'fields': {}, 'note_count': 0, 'vocab_size': 0, 'tag_counts': {}, 'entity_counts': {}, 'annotation_type_counts': {}, 'category_counts': {}, 'postings_sha256': sha256_text('{}'), 'query_ready': True},
+        'query_results': [], 'queries': [], 'operations': [],
+        'recovery': {'policy': '', 'entries': [], 'resumed': [], 'already_complete': [], 'pending_unresolved': [], 'resumed_count': 0, 'pending_count': 0, 'completed_count': 0},
+        'change_log': [], 'skipped': [], 'conflicts': [],
+        'permissions': {'policy': '', 'restricted_documents': [], 'restricted_count': 0, 'queryable_documents': []},
+        'artifacts': dict(artifacts), 'archive': dict(artifacts),
+        'uncertainty': unc,
+        'sources': {'documents': [], 'extractor': EXTRACTOR, 'skill_version': VERSION, 'inputs': {'case_file': case_file, 'contract_declared': bool(declared_flag), 'text_dir_declared': False, 'resources': resources_info or {'path': None, 'declared': False, 'file_count': 0}}, 'input_files': []},
+        'warnings': [],
+        'contract': {'fields': list(declared or []), 'declared': bool(declared_flag), 'mapping': dict(mapping or {}), 'unmapped': list(unmapped or [])},
+    }
+    return {k: defaults[k] for k in CANONICAL_KEYS}
+
+
+def write_fallback_result(case, case_dir, out_dir, code, detail, case_file='case.json'):
+    try:
+        case_dict = case if isinstance(case, dict) else {}
+        cid = pick(case_dict, ['case_id', 'id', 'caseid', 'challenge_case_id'], None)
+        case_id = str(cid) if cid not in (None, '') else 'unknown-case'
+        cont = {'fields': [], 'declared': False, 'extras': {}}
+        resources_info = {'path': None, 'declared': False, 'file_count': 0}
+        if case_dict:
+            try:
+                cont = parse_contract(case_dict)
+            except Exception:
+                pass
+            try:
+                from la_extract import load_resources
+                ri = load_resources(case_dir)
+                resources_info = {'path': ri.get('path'), 'declared': bool(ri.get('declared')), 'file_count': len(ri.get('files') or [])}
+            except Exception:
+                pass
+        declared = list(cont.get('fields') or [])
+        declared_flag = bool(cont.get('declared'))
+        mapped, unmapped = map_contract_fields(declared, CANONICAL_KEYS)
+        unc = [{'code': code, 'detail': truncate(str(detail), 300), 'severity': 'error'}]
+        for f in unmapped:
+            unc.append({'code': 'unmapped_contract_field', 'field': f, 'detail': 'declared output field is not covered by this skill; kept as null', 'severity': 'warning'})
+        canonical = empty_canonical(case_id=case_id, uncertainty=unc, case_file=case_file, resources_info=resources_info, declared=declared, mapping=mapped, unmapped=unmapped, declared_flag=declared_flag)
+        result = {k: canonical[k] for k in CANONICAL_KEYS}
+        for f in declared:
+            if f in result:
+                continue
+            src = mapped.get(f)
+            result[f] = canonical.get(src) if src else None
+        report = verify_result(result, case_dict if case_dict else None, None)
+        result['self_check'] = {'ok': bool(report['ok']), 'passed': report['passed'], 'failed': report['failed'], 'failed_checks': [c['name'] for c in report['checks'] if not c['ok']], 'artifact_files': [], 'fallback': True}
+        if not os.path.isdir(out_dir):
+            os.makedirs(out_dir)
+        write_json(os.path.join(out_dir, 'result.json'), result)
+        return result
+    except Exception:
+        try:
+            if not os.path.isdir(out_dir):
+                os.makedirs(out_dir)
+            write_json(os.path.join(out_dir, 'result.json'), {'case_id': 'unknown-case', 'schema': 'library-annotations/result/1', 'extractor': EXTRACTOR, 'status': 'failed', 'uncertainty': [{'code': code, 'detail': truncate(str(detail), 200), 'severity': 'error'}], 'self_check': {'ok': False, 'passed': 0, 'failed': 0, 'failed_checks': ['fallback_write_error'], 'artifact_files': [], 'fallback': True}})
+        except Exception:
+            pass
+        return None
+
+
 def run_case(case, case_dir, out_dir, text_dir=None):
     extracted = extract_case(case, case_dir, text_dir)
+    section_failures = []
     docs = extracted['docs']
     rules = extracted.get('rules') or {}
     case_id = extracted['case_id']
     lookup = build_doc_lookup(docs)
-    vi = build_version_info(docs, extracted)
+    vi = _safe_call(section_failures, 'versions', lambda: build_version_info(docs, extracted), {'groups': {}, 'doc_groups': {}, 'alias_target': {}, 'warnings': []})
     doc_groups = vi['doc_groups']
     restricted_ids = {d['id'] for d in docs if is_restricted(d.get('access'))}
     anns_all = extracted['annotations']
     anns_use = [a for a in anns_all if a.get('doc_id') not in restricted_ids]
     anns_restricted = [a['id'] for a in anns_all if a.get('doc_id') in restricted_ids]
-    doc_preps = prepare_docs(docs)
-    anchored, anchor_unc = resolve_all(anns_use, doc_preps, rules)
-    docs_pub = build_public_documents(docs, doc_groups, vi['alias_target'])
-    built_notes = build_notes(anchored, docs, doc_groups, extracted['entities'], rules)
-    anns_pub = build_public_annotations(anchored)
-    provided_notes, prov_conflicts = parse_provided_notes(case, docs, doc_preps, extracted['entities'], start_seq=len(built_notes), annotations=anns_pub)
+    doc_preps = _safe_call(section_failures, 'prepare_docs', lambda: prepare_docs(docs), {})
+    anchored, anchor_unc = _safe_call(section_failures, 'anchors', lambda: resolve_all(anns_use, doc_preps, rules), ([], []))
+    docs_pub = _safe_call(section_failures, 'documents', lambda: build_public_documents(docs, doc_groups, vi['alias_target']), [])
+    built_notes = _safe_call(section_failures, 'notes', lambda: build_notes(anchored, docs, doc_groups, extracted['entities'], rules), [])
+    anns_pub = _safe_call(section_failures, 'annotations', lambda: build_public_annotations(anchored), [])
+    provided_notes, prov_conflicts = _safe_call(section_failures, 'provided_notes', lambda: parse_provided_notes(case, docs, doc_preps, extracted['entities'], start_seq=len(built_notes), annotations=anns_pub), ([], []))
     restricted_prov = []
     kept_provided = []
     for n in provided_notes:
@@ -780,19 +889,19 @@ def run_case(case, case_dir, out_dir, text_dir=None):
         n['doc_group'] = doc_groups.get(n.get('doc_id'))
         kept_provided.append(n)
     notes_all = built_notes + kept_provided
-    merge_res = merge_versions(anchored, docs, vi, rules)
-    merged_pub = apply_version_result(notes_all, anns_pub, merge_res)
-    links, link_stats = build_links(notes_all)
-    index, index_summary = build_index(notes_all, docs)
-    colors_section = build_colors_section(extracted.get('legend_colors') or {}, anns_pub)
-    types_section = build_types_section(extracted.get('legend_types') or {}, anns_pub)
-    permissions = build_permissions(docs)
-    versions_section = build_versions_section(vi, docs, anns_pub)
-    directory_tree = build_directory_tree(docs)
-    metadata_catalog = build_metadata_catalog(docs)
-    recovery = evaluate_recovery(extracted.get('prior_state') or [], docs, anns_pub, notes_all, lookup)
+    merge_res = _safe_call(section_failures, 'merge_versions', lambda: merge_versions(anchored, docs, vi, rules), {'merged': [], 'conflicts': [], 'version_specific': [], 'logical_map': {}, 'flags_map': {}})
+    merged_pub = _safe_call(section_failures, 'apply_versions', lambda: apply_version_result(notes_all, anns_pub, merge_res), [])
+    links, link_stats = _safe_call(section_failures, 'links', lambda: build_links(notes_all), ([], {'total': 0, 'accepted': 0, 'suppressed': 0, 'accepted_by_type': {}}))
+    index, index_summary = _safe_call(section_failures, 'index', lambda: build_index(notes_all, docs), ({'postings': {}}, {'method': 'deterministic_token_index', 'fields': {}, 'note_count': 0, 'vocab_size': 0, 'tag_counts': {}, 'entity_counts': {}, 'annotation_type_counts': {}, 'category_counts': {}, 'postings_sha256': sha256_text('{}'), 'query_ready': True}))
+    colors_section = _safe_call(section_failures, 'colors', lambda: build_colors_section(extracted.get('legend_colors') or {}, anns_pub), {'legend_from_case': False, 'palette': {}, 'unknown_colors': [], 'unknown_color_count': 0, 'defined_color_count': 0})
+    types_section = _safe_call(section_failures, 'types', lambda: build_types_section(extracted.get('legend_types') or {}, anns_pub), {'taxonomy': {}, 'unknown_type_raw': [], 'legend_types': {}, 'mapped_count': 0, 'unknown_count': 0, 'missing_count': 0})
+    permissions = _safe_call(section_failures, 'permissions', lambda: build_permissions(docs), {'policy': '', 'restricted_documents': [], 'restricted_count': 0, 'queryable_documents': []})
+    versions_section = _safe_call(section_failures, 'versions_section', lambda: build_versions_section(vi, docs, anns_pub), {'policy': '', 'groups': [], 'standalone_documents': [], 'group_count': 0, 'multi_version_group_count': 0, 'duplicate_count': 0, 'warnings': []})
+    directory_tree = _safe_call(section_failures, 'directory_tree', lambda: build_directory_tree(docs), {'name': '.', 'type': 'dir', 'children': []})
+    metadata_catalog = _safe_call(section_failures, 'metadata_catalog', lambda: build_metadata_catalog(docs), {'fields': [], 'row_count': 0, 'rows': [], 'by_document': {}})
+    recovery = _safe_call(section_failures, 'recovery', lambda: evaluate_recovery(extracted.get('prior_state') or [], docs, anns_pub, notes_all, lookup), {'policy': '', 'entries': [], 'resumed': [], 'already_complete': [], 'pending_unresolved': [], 'resumed_count': 0, 'pending_count': 0, 'completed_count': 0})
     recovery_unc = recovery.pop('uncertainties', []) if isinstance(recovery, dict) else []
-    artifacts = write_artifacts(out_dir, index)
+    artifacts = _safe_call(section_failures, 'write_artifacts', lambda: write_artifacts(out_dir, index), {'manifest': None, 'checksums': None, 'index_file': None, 'files': [], 'total_artifact_bytes': 0, 'manifest_sha256': None, 'checksums_sha256': None})
     dup_items = []
     for g in versions_section['groups']:
         for d in g['duplicates']:
@@ -801,6 +910,10 @@ def run_case(case, case_dir, out_dir, text_dir=None):
     conflicts = list(prov_conflicts) + list(merge_res.get('conflicts') or [])
     warnings = list(extracted.get('warnings') or []) + list(vi.get('warnings') or []) + list(versions_section.get('warnings') or [])
     uncertainties = []
+    for sf in section_failures:
+        u2 = dict(sf)
+        u2.setdefault('severity', 'warning')
+        uncertainties.append(u2)
     for u in anchor_unc:
         u2 = dict(u)
         u2.setdefault('severity', 'warning')
@@ -810,7 +923,7 @@ def run_case(case, case_dir, out_dir, text_dir=None):
         u2.setdefault('severity', 'warning')
         uncertainties.append(u2)
     sections = {'versions_section': versions_section, 'permissions': permissions, 'colors': colors_section, 'types': types_section, 'recovery': recovery, 'artifacts': artifacts, 'index_summary': index_summary}
-    structured = build_structured(dict(sections, summary=None))
+    structured = _safe_call(section_failures, 'structured_sections', lambda: build_structured(dict(sections, summary=None)), {})
     qlist = []
     for qi, q in enumerate(extracted.get('queries') or []):
         if isinstance(q, str):
@@ -819,7 +932,7 @@ def run_case(case, case_dir, out_dir, text_dir=None):
         if not qq.get('id'):
             qq['id'] = 'Q%02d' % (qi + 1)
         qlist.append(qq)
-    queries_ans = answer_queries(index, notes_all, docs, qlist, extracted['entities'], structured, rules)
+    queries_ans = _safe_call(section_failures, 'queries', lambda: answer_queries(index, notes_all, docs, qlist, extracted['entities'], structured, rules), [])
 
     def do_search(qargs):
         qq = dict(qargs or {})
@@ -830,8 +943,8 @@ def run_case(case, case_dir, out_dir, text_dir=None):
 
     verify_index_ok = index_summary.get('postings_sha256') == sha256_text(json.dumps(index.get('postings') or {}, ensure_ascii=False, sort_keys=True, separators=(',', ':')))
     op_ctx = {'documents': docs_pub, 'annotations': anns_pub, 'notes': notes_all, 'index_summary': index_summary, 'link_stats': link_stats, 'versions_section': versions_section, 'permissions': permissions, 'recovery': recovery, 'artifacts': artifacts, 'search_answer': do_search, 'verify_index_ok': verify_index_ok}
-    operations, op_unc, op_skipped = evaluate_operations(extracted.get('operations') or [], op_ctx)
-    uncertainties.extend(op_unc)
+    operations, op_unc, op_skipped = _safe_call(section_failures, 'operations', lambda: evaluate_operations(extracted.get('operations') or [], op_ctx), ([], [], []))
+    uncertainties.extend(op_unc if isinstance(op_unc, list) else [])
     skipped = []
     for d in docs:
         if not d.get('content_available'):
@@ -842,9 +955,9 @@ def run_case(case, case_dir, out_dir, text_dir=None):
         skipped.append({'code': 'restricted_annotation_not_exposed', 'annotation_id': aid, 'detail': 'annotation belongs to a restricted document and is excluded from notes, links and answers'})
     for nid in restricted_prov:
         skipped.append({'code': 'restricted_provided_note_not_exposed', 'note_id': nid, 'detail': 'provided note belongs to a restricted document'})
-    skipped.extend(op_skipped)
-    sources = {'documents': [{'doc_id': d['id'], 'path': d['path'], 'sha256': d.get('sha256'), 'origin': d.get('content_origin'), 'restricted': d['id'] in restricted_ids} for d in docs], 'extractor': EXTRACTOR, 'skill_version': VERSION, 'inputs': {'case_file': 'case.json', 'contract_declared': bool(extracted['contract'].get('declared')), 'text_dir_declared': bool(text_dir)}, 'input_files': extracted.get('input_files') or []}
-    canonical_keys = ['case_id', 'schema', 'extractor', 'text_encoding', 'status', 'summary', 'documents', 'inventory', 'directory_tree', 'metadata_catalog', 'versions', 'duplicates', 'annotations', 'notes', 'merged_annotations', 'version_specific', 'links', 'link_summary', 'colors', 'types', 'index', 'query_results', 'queries', 'operations', 'recovery', 'change_log', 'skipped', 'conflicts', 'permissions', 'artifacts', 'archive', 'uncertainty', 'sources', 'warnings', 'contract']
+    skipped.extend(op_skipped if isinstance(op_skipped, list) else [])
+    sources = {'documents': [{'doc_id': d['id'], 'path': d['path'], 'sha256': d.get('sha256'), 'origin': d.get('content_origin'), 'restricted': d['id'] in restricted_ids} for d in docs], 'extractor': EXTRACTOR, 'skill_version': VERSION, 'inputs': {'case_file': 'case.json', 'contract_declared': bool(extracted['contract'].get('declared')), 'text_dir_declared': bool(text_dir), 'resources': extracted.get('resources') or {'path': None, 'declared': False, 'file_count': 0}}, 'input_files': extracted.get('input_files') or []}
+    canonical_keys = CANONICAL_KEYS
     declared = list(extracted['contract'].get('fields') or [])
     mapped, unmapped = map_contract_fields(declared, canonical_keys)
     for f in unmapped:
@@ -914,6 +1027,9 @@ def run_case(case, case_dir, out_dir, text_dir=None):
 import shutil
 import tempfile
 
+DEFAULT_CASE = '/input/case.json'
+DEFAULT_OUT = '/app/output'
+DEFAULT_RESULT = '/app/output/result.json'
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILL_DIR = os.path.dirname(HERE)
 
@@ -941,6 +1057,7 @@ def cmd_inspect(args):
         'operations': [o['op'] for o in extracted['operations']], 'prior_state_items': len(extracted['prior_state']),
         'contract': {'declared': bool(extracted['contract'].get('declared')), 'fields': extracted['contract'].get('fields'), 'extras_keys': sorted((extracted['contract'].get('extras') or {}).keys())},
         'input_file_count': len(extracted.get('input_files') or []),
+        'resources': extracted.get('resources') or {'path': None, 'declared': False, 'file_count': 0},
         'input_files': extracted.get('input_files') or [],
         'warnings': extracted['warnings'],
     }
@@ -960,22 +1077,38 @@ def cmd_inspect(args):
 
 
 def cmd_run(args):
+    case_path = getattr(args, 'case', None) or DEFAULT_CASE
+    out_dir = getattr(args, 'out', None) or DEFAULT_OUT
+    case_dir = os.path.dirname(os.path.abspath(case_path))
+    case_file = os.path.basename(case_path) or 'case.json'
+    case = None
     try:
-        case = load_case(args.case)
+        case = load_case(case_path)
     except CaseError as e:
         sys.stderr.write('error: ' + str(e) + chr(10))
+        write_fallback_result(None, case_dir, out_dir, 'case_load_error', str(e), case_file=case_file)
         return 2
-    out_dir = args.out or '/app/output'
-    case_dir = os.path.dirname(os.path.abspath(args.case))
+    except Exception as e:
+        sys.stderr.write('error: ' + type(e).__name__ + ': ' + str(e) + chr(10))
+        write_fallback_result(None, case_dir, out_dir, 'case_load_error', type(e).__name__ + ': ' + str(e), case_file=case_file)
+        return 2
     try:
         result, report = run_case(case, case_dir, out_dir, getattr(args, 'text_dir', None))
     except CaseError as e:
         sys.stderr.write('error: ' + str(e) + chr(10))
+        write_fallback_result(case, case_dir, out_dir, 'case_load_error', str(e), case_file=case_file)
         return 2
+    except Exception as e:
+        sys.stderr.write('error: pipeline failed: ' + type(e).__name__ + ': ' + str(e) + chr(10))
+        write_fallback_result(case, case_dir, out_dir, 'internal_error_fallback', type(e).__name__ + ': ' + str(e), case_file=case_file)
+        return 1
     sm = result.get('summary') or {}
     print('library-annotations: case=%s status=%s documents=%s annotations=%s notes=%s links_accepted=%s queries=%s/%s' % (result.get('case_id'), result.get('status'), sm.get('document_count'), sm.get('annotation_count'), sm.get('note_count'), sm.get('accepted_link_count'), sm.get('queries_answered'), sm.get('query_count')))
     rp = os.path.join(out_dir, 'result.json')
-    print('wrote ' + rp + ' (' + str(os.path.getsize(rp)) + ' bytes)')
+    try:
+        print('wrote ' + rp + ' (' + str(os.path.getsize(rp)) + ' bytes)')
+    except Exception:
+        print('wrote ' + rp)
     if report.get('ok'):
         print('self-check: OK (%d passed)' % report.get('passed', 0))
     else:
@@ -985,7 +1118,7 @@ def cmd_run(args):
 
 
 def cmd_verify(args):
-    result_path = args.result
+    result_path = getattr(args, 'result', None) or DEFAULT_RESULT
     obj, err = read_json_file(result_path)
     if err:
         sys.stderr.write('verify error: ' + err + chr(10))
@@ -1014,9 +1147,17 @@ def cmd_verify(args):
         art_rep = verify_artifacts(out_dir)
         checks.extend(art_rep['checks'])
     if args.rerun:
-        if not args.case:
-            sys.stderr.write('verify error: --rerun requires --case' + chr(10))
-            return 2
+        if not getattr(args, 'case', None):
+            if os.path.isfile(DEFAULT_CASE):
+                args.case = DEFAULT_CASE
+                try:
+                    case = load_case(args.case)
+                except CaseError as e:
+                    sys.stderr.write('verify error: ' + str(e) + chr(10))
+                    return 2
+            else:
+                sys.stderr.write('verify error: --rerun requires --case' + chr(10))
+                return 2
         td = tempfile.mkdtemp(prefix='la_rerun_')
         try:
             rerun_res, rerun_rep = run_case(case, os.path.dirname(os.path.abspath(args.case)), td, getattr(args, 'text_dir', None))
@@ -1097,6 +1238,11 @@ def cmd_baseline(args):
 
 
 def main(argv=None):
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if not raw:
+        raw = ['run']
+    elif raw[0] not in ('inspect', 'run', 'verify', 'demo', 'baseline', '-h', '--help') and not raw[0].startswith('-'):
+        raw = ['run'] + raw
     ap = argparse.ArgumentParser(prog='library_annotations.py', description='Organize and retrieve literature annotations (offline, deterministic, stdlib only).')
     sub = ap.add_subparsers(dest='command')
     p = sub.add_parser('inspect', help='summarize a case adapter view without writing files')
@@ -1105,12 +1251,12 @@ def main(argv=None):
     p.add_argument('--text-dir', '--ocr-dir', dest='text_dir', default=None)
     p.set_defaults(func=cmd_inspect)
     p = sub.add_parser('run', help='run the full pipeline and write result.json plus artifacts')
-    p.add_argument('case')
+    p.add_argument('case', nargs='?', default=None)
     p.add_argument('--out', default=None)
     p.add_argument('--text-dir', '--ocr-dir', dest='text_dir', default=None)
     p.set_defaults(func=cmd_run)
     p = sub.add_parser('verify', help='verify a written result.json and its artifacts')
-    p.add_argument('result')
+    p.add_argument('result', nargs='?', default=None)
     p.add_argument('--case', default=None)
     p.add_argument('--rerun', action='store_true')
     p.add_argument('--text-dir', '--ocr-dir', dest='text_dir', default=None)
@@ -1123,11 +1269,17 @@ def main(argv=None):
     p.add_argument('--out', default=None)
     p.add_argument('--gold', default=None)
     p.set_defaults(func=cmd_baseline)
-    args = ap.parse_args(argv)
+    args = ap.parse_args(raw)
     if not getattr(args, 'func', None):
         ap.print_help()
         return 2
-    return args.func(args)
+    try:
+        return args.func(args)
+    except SystemExit:
+        raise
+    except Exception as e:
+        sys.stderr.write('error: ' + type(e).__name__ + ': ' + str(e) + chr(10))
+        return 1
 
 
 if __name__ == '__main__':

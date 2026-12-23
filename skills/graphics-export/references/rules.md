@@ -1,0 +1,115 @@
+# 规则与处理决定：export_artwork.py 做了什么、为什么
+
+## 0. 总原则
+
+1. **只导出与检查，不重画图**：不改动作图脚本 `make_figure()` 的数据、元素和标签；所有处理都是导出层面的等价变换（白底拼合、等比缩放、线宽钳制、位图重采样、字体嵌入或转曲）。
+2. **预检只看真实文件**：`preflight.json` 的每个 `measured` 都来自对刚写出的文件重新解析/量测，不复制作图时的设定值，不用要求值填充（没有任何描边路径时 `min_line_width_pt` 的 measured 记 required 数值，属于显式的空集约定，见 contract.md）。
+3. **闭环**：写出文件 → 实测 → 不满足就从实测比例修正并重写（最多 4 轮）。
+4. **不夸大**：没在外部软件里跑过就不声称兼容；插值放大不称为恢复原生细节（见 §9）。
+
+## 1. 强制 rcParams（`apply_rc`）
+
+| rcParam | 值 | 原因 |
+|---|---|---|
+| `pdf.fonttype` / `ps.fonttype` | `42` | 以 TrueType 形式嵌入字体，避免 Type 3 位图字体 |
+| `pdf.use14corefonts` | `False` | 不依赖未嵌入的 14 种核心字体 |
+| `ps.useafm` | `False` | EPS 使用真实字体程序而不是 AFM 度量 |
+| `text.usetex` | `False` | 离线环境无 LaTeX |
+| `svg.fonttype` | `'path'` | 一致性设置；转曲路径实际用 PyMuPDF 的 `text_as_path=True` |
+| `savefig.transparent` | `False` | 不产出透明背景 |
+| `figure.facecolor` / `savefig.facecolor` | `'white'` | 白底 |
+| `path.simplify` | `False` | 不改写顶点，描边几何忠实 |
+
+matplotlib 3.10 在 fonttype 42 下写出的是 `Type0 / Identity-H / CIDFontType2` 子集（带 ToUnicode），文字可提取。
+
+## 2. 透明度白底拼合（`flatten_alpha`）
+
+对 `Text`、`Line2D`、`Patch`、`Collection` 的颜色按 `c_out = alpha * c + (1 - alpha) * 1.0` 与白底拼合后把 alpha 置 1；有效 alpha 与 matplotlib 渲染一致：artist 显式设置的 `alpha` 覆盖颜色自带的 alpha（但对 alpha = 0 的透明颜色，如 `edgecolor='none'` 对应的 (0, 0, 0, 0)，保持不绘制、不会被 `alpha` “复活”），未设置时取颜色 RGBA 的 alpha。完全透明（alpha ≤ 0）的对象保持“不绘制”，不会变成白色实心块。图像（`AxesImage`/`FigureImage`）的 RGBA 或带掩码数组同样与白底拼合（图像的有效 alpha = 数据 alpha × `set_alpha` 值，与 matplotlib 一致），掩码像素变白。
+
+结果：写出的 PDF 不含 `/ca`、`/CA`、SMask；EPS 不含透明；TIFF 可选无 Alpha 通道的模式。`transparency_allowed` 为 `true` 时流程同样白底拼合（题目不要求保留透明），为 `false` 时满足“无半透明对象/软蒙版/Alpha 通道”。
+
+## 3. 尺寸与纵横比（`calibrate` + 闭环）
+
+- 用 Agg 渲染器的 tight bbox 量出内容外接框，四周加 `PAD_IN = 0.012 in` 留白，防止边缘文字被裁。
+- `scale_figure(k)` 等比缩放：figsize、所有字号、线宽、markersize、mutation_scale 同乘 k，保持版式与字号/线宽/图幅的比例关系；迭代 3 轮把宽度对准 `width_mm`。
+- 若高度超过 `max_height_mm`：对画布高度做收缩并重新适配宽度（纵向压缩布局），尽可能保留纵横比。
+- 写出后以后端实际写进文件的页面框为准：偏差超过 0.2 mm 或超高时，按实测比例修正后重写（最多 4 轮；内部阈值 0.2 mm 严于契约的 ±0.5 mm）。
+- 说明：EPS 的 `%%HiResBoundingBox` 由 RenderPS 文本度量给出，与 Agg tight bbox 有细微差别，靠闭环收敛。
+
+## 4. 线宽下限（`clamp_line_widths`，仅 PDF/EPS）
+
+- 对所有 `Line2D`：`linewidth` 与 `markeredgewidth`；`Patch`（柱边框、图例框、spine、箭头等）：`linewidth`；`Collection`（等高线、散点、误差棒集合等）：`linewidths` 列表，逐项取 `max(lw, min_pt)`。
+- 线宽 0 表示发丝线，同样被钳制到 `min_pt`；已 ≥ `min_pt` 的保持原值（不四舍五入）。
+- 坐标轴、刻度线、网格线、误差棒、图例框、柱子边框、等高线在 matplotlib 里分别属于 Line2D / Patch / Collection，均被覆盖。
+- 不覆盖：文字字形笔画（不是描边线）、纯填充无描边图形。
+
+## 5. 内嵌位图重采样（`prepare_images`）
+
+- 对每个图像 artist：由渲染器得到显示尺寸（英寸），需要像素 `ceil(宽_in × dpi_target × 1.03)`；只升不降（已有像素更多则不动）。
+- 插值：图像 `interpolation` 为 `none`/`nearest` 时用最近邻，否则双线性（与平滑类插值一致）；灰度/彩色数组分别处理，保留掩码。
+- 单图像素预算 `MAX_IMG_PIXELS = 16,000,000`，超出时按比例缩小目标像素。
+- `dpi_target`：TIFF 用要求的 `dpi`；PDF/EPS 用 `ceil(dpi × 1.01)`，且矢量页渲染 dpi 也是 `ceil(dpi × 1.01)`。
+- **诚实说明**：重采样（尤其放大）只提高嵌入位图的像素数与“有效 dpi”，不会增加原图没有的信息。preflight 的 `dpi` 度量的是“内嵌位图有效分辨率”这一契约指标。
+
+## 6. TIFF 写出（`export_tiff`）
+
+- Agg 按要求的精确 `dpi` 渲染 tight bbox、白底 PNG → Pillow 读取 → 白底拼合 → 转目标色彩模式（`RGB` / `CMYK` / `Grayscale`）。
+- 写入 `dpi=(dpi, dpi)` 标签（XResolution/YResolution + ResolutionUnit=inch）。
+- 体积降级链（取第一个 ≤ `max_file_size_mb` 的候选）：
+  - 要求 LZW：LZW → LZW + predictor(2) → 7/6/5/4/3/2-bit 量化 + LZW + predictor；
+  - 不要求 LZW：raw → LZW → deflate → LZW + predictor → 6…2-bit 量化 + LZW + predictor。
+- 量化是逐通道等间隔取整（确定性），会降低色调层次，只在体积超限时作为最后手段。
+- 若最后一级仍超限，仍写出文件，`file_size_mb` 如实判 `pass: false`。
+- CMYK 用 Pillow 的直接转换（无 ICC 色彩管理）。
+
+## 7. PDF / EPS 嵌入字体路径（`embed`）
+
+- `fig.savefig(format='pdf'|'eps', dpi=ceil(dpi×1.01), bbox_inches='tight', pad_inches=PAD_IN, facecolor='white', transparent=False)`。
+- PDF 后处理 `_pdf_strip_extgstate`：matplotlib 即使全不透明也会写 `/A1 << /CA 0 /ca 1 >>` 并在内容流中 `/A1 gs`。这里从内容流移除对带 alpha 键的 ExtGState 的 `gs` 引用（资源字典条目保留但不再被引用），使 PDF 实际不含 alpha 状态。
+- EPS：matplotlib PS 后端输出，字体为 `/FontType 42` + `/sfnts`（真实 TrueType 程序），文字通过 `glyphshow`/`show` 等操作符写出。
+- 矢量内容保持矢量，不栅格化。
+
+## 8. PDF / EPS 转曲路径（`outline`）
+
+1. 先保存一份原生 matplotlib PDF（字体已嵌入、无 alpha，`text_as_path=True` 需要可解析的输入）。
+2. PyMuPDF `page.get_svg_image(text_as_path=True)` 把整页（含文字、路径、裁剪、位图）导出为 SVG，文字全部变成路径。
+3. 自带的 `_parse_svg_scene` 解析 SVG（transform、path d、样式继承、clip、image），再用确定性写入器输出：
+   - `write_vector_pdf`：手写 PDF 1.4（Flate 压缩内容流与位图，图像像素不做反向翻转，坐标已归一）；
+   - `write_vector_eps`：手写 EPSF-3.0（`%%HiResBoundingBox: 0 0 W H`，`%%Pages: 1`，内容在 `gsave 0 H translate 1 -1 scale` 下，位图用 `[w 0 0 h 0 0]` 矩阵 + `colorimage` 十六进制数据，第一行数据对应图像最上一行）。
+4. 结果：无字体资源、无文字操作符、无可提取文字；描边宽度为显式数值且已 ≥ `min_line_width_pt`。
+
+## 9. 能力边界与诚实规则
+
+- 不声称在 Illustrator / Inkscape / Acrobat / Ghostscript 中打开或验证过；EPS 只做文本解析量测，未实际渲染；PDF 由 PyMuPDF 解析量测，未与参考渲染器逐像素比对。
+- 插值放大只是让嵌入位图达到契约要求的有效 dpi 数值，不等于恢复原生高分辨率细节。
+- PDF/EPS 的位图受单图 16M 像素预算限制，极大图稿在很高 dpi 下可能达不到要求的有效 dpi，此时如实报 `dpi` 不通过。
+- EPS 位图是十六进制 `colorimage`，无压缩（约 6 字节/像素），大位图容易超出 `max_file_size_mb`；此时如实报告，并向用户建议改用 PDF 或 TIFF。
+- EPS embed 字体为 TrueType 子集（`/FontType 42`）；PDF embed 为 Type0（CIDFontType2 子集）；不同阅读器对子集字体的渲染可能有细微差别，未做跨阅读器验证。
+- 色彩：不做 ICC/色彩管理；CMYK 是 Pillow 直接换算。
+- 依赖 LaTeX 的作图脚本（`text.usetex`）被强制关闭；matplotlib 自带 mathtext 正常。
+- 需要外部程序（Ghostscript、Inkscape）或联网的方案不在能力范围内。
+
+## 10. AI 操作清单（每个案例照做）
+
+1. 读要求 JSON，确认 12 个字段与格式；确认作图脚本定义 `make_figure()`。
+2. 运行 `python -X utf8 export_artwork.py <要求.json> <作图脚本.py> <输出目录>`。
+3. 读 `<输出目录>/preflight.json`；`all_pass` 为 `false` 时按 §11 表逐项处理并在汇报中说明。
+4. 推荐复核：`python -X utf8 scripts/gx_audit.py verify <输出目录>/preflight.json <输出目录>/<file_name>`（退出码 0 表示复核一致）。
+5. 生成 result.json：`python -X utf8 scripts/gx_audit.py assemble <case.json> <输出目录>/preflight.json <输出目录>`。
+6. 向用户汇报：输出文件、各项实测值、`all_pass`、已知限制；不夸大、不编造。
+
+## 11. 失败项 → 排查表
+
+| 失败项 | 常见原因 | 处理 |
+|---|---|---|
+| `format` | 文件不是目标格式或多页 | 确认 `file_name` 扩展名与 `format` 一致；导出按 `format` 分支写出；多页 TIFF 不透传 |
+| `width_mm` | 极端版面、后端取整 | 工具已闭环 4 轮；仍失败时检查图中是否有裁剪路径/超长标注，向用户说明 |
+| `height_mm` | 图过高、`max_height_mm` 过小 | 工具会压扁画布重排；仍超标说明上限不合理，报告用户 |
+| `dpi`（TIFF） | 不应失败 | 渲染与标签均用要求的 dpi |
+| `color_mode` / `compression` | 不应失败 | 由转换与降级链保证；若体积超限见 `file_size_mb` |
+| `fonts`（embed） | 未走 export_artwork.py，直接 `fig.savefig` 默认 Type 3 | 必须经 `export_artwork.py`（`apply_rc` 强制 fonttype 42） |
+| `fonts`（outline） | 走了 embed 分支 | 确认要求 `fonts == "outline"` 时走 outline 写入器 |
+| `min_line_width_pt` | 存在未覆盖的描边来源 | 工具统一钳制 Line2D/Patch/Collection；如仍失败，如实报告 |
+| `dpi`（PDF/EPS） | 位图显示区域过大、像素预算截断 | 16M 像素预算导致；如实报告，必要时建议用户降低该位图的显示尺寸或改用 TIFF |
+| `transparency` | 不应失败（已拼合） | 若出现 `soft-mask`/`alpha-state` 说明文件不是本流程写的，需重导 |
+| `file_size_mb` | 高 dpi 位图、EPS 大位图无压缩 | TIFF 走降级链；EPS 大位图改用 PDF/TIFF 并说明；如实报告 |

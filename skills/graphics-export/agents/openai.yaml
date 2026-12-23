@@ -1,0 +1,4 @@
+interface:
+  display_name: "科研绘图规范导出与预检 (Graphics Export)"
+  short_description: "按 12 字段要求把 matplotlib 图稿导出为 TIFF/PDF/EPS，并基于真实文件实测生成 preflight.json"
+  default_prompt: "读取要求 JSON 与作图脚本，运行 python -X utf8 export_artwork.py <要求.json> <作图脚本.py> <输出目录>，核对 preflight.json，并用 scripts/gx_audit.py 复核与生成 result.json。"

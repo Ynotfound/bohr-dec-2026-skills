@@ -53,11 +53,12 @@ This repository collects text-only skill entries authored for the December 2026 
 | 科研绘图 | [`graphics-counts`](skills/graphics-counts/SKILL.md) | 科研绘图·生物实验样本计数与误差线 | 按 design.json 对生物实验原始长表做样本汇总、技术重复聚合、配对个体剔除，计算线性或对数口径的均值与 SD、SEM 或 95% CI 误差线，并生成带 pts/mean/err/pair gid 的 fi… |
 | 科研绘图 | [`graphics-curve`](skills/graphics-curve/SKILL.md) | 科研绘图·曲线图片的数据恢复与可编辑重绘 | 科研绘图·曲线图片的数据恢复与可编辑重绘。当输入是一张科研曲线图或竖向柱状图的位图以及配套 meta.json，需要把图中的曲线/柱形恢复为可计算的数值表，并重绘为可继续编辑的矢量图时使用本技能；覆盖二维折线图与竖向… |
 | 科研绘图 | [`graphics-export`](skills/graphics-export/SKILL.md) | 科研绘图·规范导出与文件检查 | 科研绘图规范导出与文件检查（S06）。按 12 字段要求 JSON 把提供 make_figure() 的 matplotlib 作图脚本导出为符合期刊规范的 TIFF/PDF/EPS（物理宽度、高度上限、dpi、R… |
-| 学术演示 | [`slides-paper`](skills/slides-paper/SKILL.md) | From Research Paper to Academic Presentation | 把学术论文（Markdown / LaTeX / 纯文本 / JSON / PDF 文本层）转成可编辑的学术汇报 PPT：确定性抽取“问题—空白—方法—证据—限制—结论”主线，按页数预算与密度上限规划页面，用纯标准库… |
+| 学术演示 | [`slides-paper`](skills/slides-paper/SKILL.md) | From Research Paper to Academic Presentation | 把学术论文（Markdown / LaTeX / 纯文本 / JSON / PDF 文本层）转成可编辑的学术汇报 PPT：确定性抽取“问题—空白—方法—证据—限制—结论”主线，按页数目标/预算与密度上限规划页面，优先… |
 | 学术演示 | [`slides-edit`](skills/slides-edit/SKILL.md) | Academic Presentation Generation and Editing | 学术演示文稿生成与编辑：读取论文来源、起始 PPTX 与真实母版/版式模板，按固定听众、时长与页数约束生成可编辑的 .pptx，保留模板字体配色与页脚，附演讲者备注、逐页证据映射、版本快照、diff、诚实渲染记录与 … |
 | 学术演示 | [`slides-template`](skills/slides-template/SKILL.md) | Academic Presentation Template and Layout Adaptation | 学术演示模板与版式适配（slides-template）。当用户提供新的 PPT 模板（.pptx 或 JSON 版式描述）并要求把已有演示文稿、大纲或论文内容迁移到该模板，统一标题/正文/页脚/页码版式，消除文字溢… |
 | 实验设计 | [`experiment-plans`](skills/experiment-plans/SKILL.md) | Generating and Refining Experimental Plans | 把研究目标转成可检验假设、可操作变量、对照、设备材料、排期预算、参数区间与风险预案，并对候选实验方案做规则校验与自动修订。用于生成、比较或迭代实验方案，核对预算、机时、库存、设备量程与有限参数域，输出带变更记录、证据… |
 | 实验设计 | [`experiment-feasibility`](skills/experiment-feasibility/SKILL.md) | A Skill for Assessing the Feasibility of Experimental Plans | 审查科研实验方案在设备、材料、时间、成本、样本、参数域与伦理安全约束下是否可开工。读取 case.json 中的来源、资源/价格/排期契约、有限参数域与 3 个版本化候选方案，逐项复算预算、机时、库存、样本量与日历排… |
+| 实验设计 | [`experiment-optimize`](skills/experiment-optimize/SKILL.md) | Constrained Optimization of Experimental Parameters | >- |
 | 实验设计 | [`experiment-anomalies`](skills/experiment-anomalies/SKILL.md) | A Skill for Interpreting Experimental Results and Investigating Anomalies | 实验结果解读与异常排查技能（experiment-anomalies）。当用户给出实验读数、仪器导出表（CSV/TSV/XLSX/JSON）、重复测量、对照与处理分组、曲线或计算实验输出，并要求判断趋势、定位异常点、… |
 
 ## 使用方式

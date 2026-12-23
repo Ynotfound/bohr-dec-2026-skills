@@ -1,0 +1,14 @@
+{
+  "journal": "Fictional Demo Journal (虚构样例)",
+  "file_name": "Fig5.tif",
+  "format": "TIFF",
+  "width_mm": 60,
+  "max_height_mm": 80,
+  "dpi": 450,
+  "color_mode": "Grayscale",
+  "compression": "LZW",
+  "transparency_allowed": false,
+  "fonts": null,
+  "min_line_width_pt": null,
+  "max_file_size_mb": 5
+}

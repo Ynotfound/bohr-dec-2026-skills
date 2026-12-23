@@ -9,16 +9,18 @@
 | 语义 | 主键（别名） | 说明 |
 | --- | --- | --- |
 | 案例 id | `case_id`（`id`、`input_id`） | 缺失时用 `unknown` 并给诊断 `case_id_missing` |
-| 候选方法 | `methods`（`candidates`、`implementations`） | 列表，或 `id -> 规格/路径字符串` 的映射 |
-| 论文声称值 | `claims`（`paper_claims`、`targets`、`reported_metrics`、`expected_metrics`） | 必须是列表，否则输入错误 |
-| 参数条目 | `parameters`（`params`、`hyperparameters`） | 必须是条目列表；写成对象会以 `parameters_shape` 拒绝，避免丢失来源信息 |
+| 候选方法 | `methods`（`candidates`、`implementations`、`candidate_methods`、`method_list`） | 列表，或 `id -> 规格/路径字符串` 的映射 |
+| 论文声称值 | `claims`（`paper_claims`、`targets`、`reported_metrics`、`expected_metrics`、`reported_results`、`reported_values`、`paper_results`、`table_values`） | 必须是列表，否则输入错误 |
+| 参数条目 | `parameters`（`params`、`hyperparameters`、`parameter_entries`、`paper_parameters`） | 必须是条目列表；写成对象会以 `parameters_shape` 拒绝，避免丢失来源信息 |
 | 必需参数 | `required_params` | 参数名列表 |
 | 参数别名 | `param_aliases` | `{规范名: [别名, ...]}` |
 | 默认容差 | `tolerance_policy`（`tolerances`、`default_tolerance`） | 见下 |
 | 环境 | `environment`（`env`） | `{required, observed}` |
 | 材料 | `materials` | 列表或 `id -> {status, blocking, kind, locator, note}` 映射 |
 | 来源优先级覆盖 | `source_priority` | `{source: 整数优先级}` |
-| 自测标注 | `audit_expected` | 仅自造合成样例使用，供 `baseline` 对照 |
+| 收敛研究 | `studies`（`convergence`、`convergence_studies`、`grid_studies`、`step_studies`） | 列表或单个对象，字段见 1.5 |
+| 输出契约 | `output_contract`（`contract`） | 结果必须包含的字段名：字符串（逗号/换行分隔）、列表，或对象（取 `required_fields`/`required`/`fields`/`keys`/`output_fields`/`columns` 之一，否则用除元键外的键名） |
+| 自测标注 | `audit_expected` | 仅自造合成样例使用，供 `baseline` 对照；含 `claims`、`convergence`（研究 id -> `{status, cause}`）与 `overall_verdict` |
 
 未识别的顶层键不会报错，`inspect` 会列出它们，`result.json` 原样保留。
 
@@ -58,10 +60,28 @@
 
 - `environment.required`：对象 `{key: spec}`，或列表 `{key, spec, severity, affects, locator, note}`。`spec` 可为字符串或 `{spec, severity, affects, locator, note}`。
 - `environment.observed`：实际观测值，支持嵌套对象（如 `packages.numpy`）。
-- `materials` 每项识别 `status`（`provided`/`present`/`available` 视为已提供；`missing`/`not_provided`/`unavailable`/`absent` 视为缺失）、`blocking`（布尔或 `true/yes/1` 字符串）、`kind`、`locator`、`note`。
-- `audit_expected`（仅 synth 自测）：`{claims: {claim_id: {status, cause}}, overall_verdict}`。
+- `materials` 每项识别 `status`（`provided`/`present`/`available` 视为已提供；`missing`/`not_provided`/`unavailable`/`absent` 视为缺失）、`blocking`（布尔或 `true/yes/1` 字符串）、`kind`、`locator`、`note`；清单还会登记 `path`、`sha256`、`bytes`（大文件或二进制可不带哈希）。
+- `audit_expected`（仅 synth 自测）：`{claims: {claim_id: {status, cause}}, convergence: {study_id: {status, cause}}, overall_verdict}`。
 
-### 1.5 最小示例（虚构）
+### 1.5 收敛研究对象
+
+`studies` 每项字段（括号内为别名）：
+
+| 字段 | 说明 |
+| --- | --- |
+| `id`（`study_id`、`name`） | 研究 id，缺省 `study_N`；重复自动加后缀 |
+| `method`（`method_id`、`candidate`） | 方法 id；只有单一候选时可省略 |
+| `parameter`（`param`、`step_parameter`、`grid_parameter`） | 被细化的参数名（如 `n_panels`、`h`），按参数名归一规则处理并应用 `param_aliases` |
+| `metric`（`metric_name`、`quantity`、`key`） | 观察指标名（必填） |
+| `values`（`grid`、`levels`、`parameter_values`、`sizes`） | 参数取值列表（也可为对象，取其值），至少两个互异正数（整数或十进制字符串） |
+| `refine`（`direction`、`order_direction`） | `increase` 表示参数越大越细，`decrease` 表示参数越小越细；缺省按首末值判断。层始终按「粗 → 细」排列，最多保留最细的 6 层（多余截断并给诊断 `convergence_levels_truncated`） |
+| `reference`（`exact`、`exact_value`、`reference_value`） | 参考精确值；省略时用最细层的实测值作参考（见 7.1） |
+| `claimed_order`（`theoretical_order`、`expected_order`、`paper_order`、`order`） | 论文声称的收敛阶（可选）；非数值记 `invalid_study` |
+| `order_tolerance`（`order_tol`、`tolerance`） | 允许的阶偏差（非负有限数，或含 `abs`/`order`/`value` 键的对象）；缺省或非法分别落 `tolerance_missing`/`tolerance_invalid` |
+| `required` | 默认 `false`；设为 `true` 才写入 `conditions` 并影响 verdict 与置信度 |
+| `locator` / `reference_locator` / `note` | 论文位置（别名 `location`/`evidence`/`source`）、参考值位置（别名 `exact_locator`）与备注 |
+
+### 1.6 最小示例（虚构）
 
 ```json
 {
@@ -91,20 +111,23 @@
 | `uncertainty` | 未匹配 claim、环境偏差、参数冲突与缺失材料清单，每项 `{kind, ref, status, cause, action}` |
 | `sources` | `[{text, locator, used_for}]`，按文本排序；无任何 locator 时回退 `case_input (no locator provided)` |
 | `change_log` | 处理步骤记录 |
+| `convergence` | 各收敛研究摘要列表（仅当底稿没有同名键时写入） |
 
-原始 case（或草稿）的其余字段全部保留，包括题面自定义字段、`id`、`output_contract` 等。`verify` 会逐键核对这些字段未被删除、未被改动（`case_id` 除外）。
+原始 case（或草稿）的其余字段全部保留，包括题面自定义字段、`id`、`output_contract` 等。`verify` 会逐键核对这些字段未被删除、未被改动（`case_id` 除外）。`output_contract` 声明的字段若在底稿中缺失，会按固定映射从报告回填：`case_id`、`status`、`verdict`、`verdict_label`、`confidence`、`summary`、`claims`、`claim_results`、`comparisons`、`parameters`、`parameter_table`、`environment`、`environment_findings`、`materials`、`method_runs`、`runs`、`convergence`、`convergence_studies`、`sources`、`evidence`、`uncertainty`、`limitations`、`diagnostics`、`change_log`、`runtime`、`executed`、`report`、`reproduction`；未映射字段写 `{"status": "not_produced", "note": ...}` 占位而不伪造内容，草稿已有的字段不会被覆盖。
 
 ## 3. report.json 结构
 
-头部：`schema: numrepro-report/1`、`tool: numrepro`、`version: 1.0.0`、`case_id`、`case: {name, sha256}`、`executed`、`runtime {python, implementation, platform, float_mode}`。主体键：
+头部：`schema: numrepro-report/1`、`tool: numrepro`、`version: 1.1.0`、`case_id`、`case: {name, sha256}`、`executed`、`runtime {python, implementation, platform, float_mode}`。主体键：
 
 - `claims`：逐条比对记录（论文值与区间、实测值、diff/abs_err/rel_err、allowed、margin、half_ulp、decimals、noise_floor、direction、tolerance、tolerance_source、status、cause、attribution `{cause, confidence, evidence, action}`、alternative_matches）。
 - `parameters`：`{entries_total, names, resolved_global, resolved_by_method, conflicts, missing_required, diagnostics}`。
 - `environment`：`{findings}`，每项 `{key, spec, observed, status, severity, affects, locator, locator_text, note}`。
 - `materials`：清洗后的材料状态列表。
-- `method_runs`：每次运行一条，字段 `method_id, run_tag, status, exit_code, metrics, metric_issues, blockers, input_sha256, output_sha256, command, stdout_tail, stderr_tail, timeout_s`。
+- `method_runs`：每次运行一条，字段 `method_id, run_tag, status, exit_code, metrics, metric_issues, blockers, input_sha256, output_sha256, command, stdout_tail, stderr_tail, timeout_s`；收敛研究的每个 level 记为 `run_tag=conv_<study>_L<k>` 的独立记录（全局研究运行预算 16 次）。
 - `sensitivity`：反事实重跑记录 `{id, method, parameter, alternative_value, alternative_source, alternative_unit, alternative_locator_text, run_status, claim_results, matches}`。
-- `verdict`、`confidence`、`summary`（含 `claims_total, required_total, required_matched, match, mismatch, indeterminate_within_paper_rounding, missing_measurement, tolerance_missing, invalid, attributed_confirmed/suspected/open`）、`uncertainty`、`sources`、`limitations`、`change_log`、`diagnostics`。
+- `convergence`：每个研究一条 `{study_id, method, parameter, metric, values_in_order, refine, reference_value, reference_source, claimed_order, order_tolerance, required, status, cause, observed_order, fit_order, order_gap, median_order, orders, stability {monotone, flags}, levels, locator, locator_text, reference_locator, note, action}`；`levels` 逐层记录 `level, parameter_value, run_status, metric_value, error, error_ratio, observed_order, noise_floor, roundoff_limited, run_tag, output_sha256, detail`；`orders` 记录每个相邻层对的 `from_level, to_level, parameter_ratio, error_ratio, observed_order, roundoff_limited, usable`。
+- `contract`：`{fields, mapped, unmapped}`，列出题面 `output_contract` 解析出的字段及是否已映射。
+- `verdict`、`confidence`、`summary`（含 `claims_total, required_total, required_matched, match, mismatch, indeterminate_within_paper_rounding, missing_measurement, tolerance_missing, invalid, attributed_confirmed/suspected/open`，以及 `convergence_total, convergence_match, convergence_mismatch, convergence_indeterminate, convergence_missing`）、`uncertainty`（含 `kind: "convergence"` 条目）、`sources`、`limitations`、`change_log`、`diagnostics`。
 
 ### 3.1 方法运行状态
 
@@ -125,11 +148,14 @@
 
 ```text
 numrepro.py [--version] inspect CASE [--json]
+numrepro.py intake INPUT OUT [--root ROOT] [--force]
 numrepro.py run CASE OUT [--result DRAFT] [--no-exec] [--no-sensitivity]
 numrepro.py demo OUT
 numrepro.py verify CASE OUT
 numrepro.py baseline CASE
 ```
+
+- `intake INPUT OUT`：`INPUT` 为输入包目录（优先读 `case.json`，否则第一个顶层 `.json`）或 case JSON 文件；`--root` 指定扫描根（默认输入目录或 case 所在目录）。扫描最多 200 个文件，登记 `materials` 的 `path`/`sha256`/`bytes`，探测候选脚本并嗅探其读取的参数名，映射常见别名，补全 `environment.observed`，所有改动写入草稿的 `_intake` 块；输出 `OUT/case.draft.json`，非空输出目录需 `--force`。不执行候选代码，不改写论文数值。
 
 - 退出码 0：成功（包括运行期方法失败但报告已正常写出）。
 - 退出码 2：用法或输入错误（文件不存在、JSON 非法、`methods`/`claims`/`parameters` 形状不对、输出目录非空、`--result` 不是对象）。此时向 stdout 打印 `{error, diagnostics}` JSON，不打印堆栈。
@@ -138,4 +164,4 @@ numrepro.py baseline CASE
 
 ## 5. verify 检查项
 
-依次登记：`files_present`、`schema_header`、`case_id_matches`、`result_object`、`result_case_id`、`input_fields_preserved`、`result_embeds_report`、`summary_counts`、`run_hashes`、`sources_present`、`deterministic_rerun`。失败信息覆盖：缺失输出文件、头部不匹配、case id 不一致、原始字段被删改、`result.reproduction` 与 `report.json` 不一致、计数与逐条状态不符、指标哈希不符、有 claim 但 `sources` 为空、有未匹配项但 `uncertainty` 为空、重放结果与存档不同。警告（不导致失败）：未匹配 claim 缺少 `locator_text`、`report.md` 出现 `NaN`/`Infinity` 字样。
+依次登记：`files_present`、`schema_header`、`case_id_matches`、`result_object`、`result_case_id`、`input_fields_preserved`、`output_contract_fields`（题面声明了契约字段时）、`result_embeds_report`、`summary_counts`、`convergence_counts`、`convergence_table`（存在收敛研究时要求写出 `convergence.csv`）、`run_hashes`、`sources_present`、`deterministic_rerun`。失败信息覆盖：缺失输出文件（含 `convergence.csv`）、头部不匹配、case id 不一致、原始字段被删改、`result.json` 缺少 `output_contract` 字段、`result.reproduction` 与 `report.json` 不一致、计数与逐条状态不符、收敛汇总计数与研究状态不符、指标哈希不符、有 claim 但 `sources` 为空、有未匹配项但 `uncertainty` 为空、重放结果与存档不同。警告（不导致失败）：未匹配 claim 缺少 `locator_text`、`report.md` 出现 `NaN`/`Infinity` 字样。

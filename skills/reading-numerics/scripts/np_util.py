@@ -9,7 +9,7 @@ import math
 import os
 
 TOOL = 'numrepro'
-VERSION = '1.0.0'
+VERSION = '1.1.0'
 SCHEMA = 'numrepro-report/1'
 
 

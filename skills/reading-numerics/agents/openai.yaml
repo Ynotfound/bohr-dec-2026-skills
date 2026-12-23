@@ -1,4 +1,4 @@
 interface:
   display_name: "Reading Numerics"
-  short_description: "Run candidate numerical methods and validate paper claims against pre-registered tolerances"
-  default_prompt: "Use $reading-numerics to inspect /input/case.json, run the candidate methods under the recorded environment, reconcile parameter provenance, compare metrics with pre-registered tolerances, attribute differences and write /app/output/result.json preserving all contract fields and case_id."
+  short_description: "Run candidate numerical methods, validate paper claims and convergence orders against pre-registered tolerances"
+  default_prompt: "Use $reading-numerics to inspect /input/case.json (or run intake first when the package layout is unknown), run the candidate methods under the recorded environment, reconcile parameter provenance, compare metrics with pre-registered tolerances, verify convergence order and stability studies, attribute differences and write /app/output/result.json preserving all contract fields, convergence table and case_id."

@@ -15,6 +15,7 @@ DEMO_CASE = SKILL_DIR / 'assets' / 'demo_case.json'
 sys.path.insert(0, str(SKILL_DIR / 'scripts'))
 
 import np_compare as C
+import np_converge as V
 import np_params as P
 import np_util as U
 
@@ -39,6 +40,77 @@ INLINE_NAN = (
 
 INLINE_SLEEP = 'import time\ntime.sleep(5)\n'
 
+INLINE_STEP = (
+    'import json, sys\n'
+    'with open(sys.argv[1], encoding="utf-8") as fh:\n'
+    '    payload = json.load(fh)\n'
+    'h = float(payload["params"].get("h", 0.5))\n'
+    'metrics = {"y": 1.0 + h * h}\n'
+    'with open(sys.argv[2], "w", encoding="utf-8") as fh:\n'
+    '    json.dump({"status": "ok", "metrics": metrics}, fh)\n'
+)
+
+INLINE_FLAT = (
+    'import json, sys\n'
+    'with open(sys.argv[1], encoding="utf-8") as fh:\n'
+    '    payload = json.load(fh)\n'
+    'h = float(payload["params"].get("h", 0.5))\n'
+    'metrics = {"y": 1.0}\n'
+    'with open(sys.argv[2], "w", encoding="utf-8") as fh:\n'
+    '    json.dump({"status": "ok", "metrics": metrics}, fh)\n'
+)
+
+INLINE_NONMONO = (
+    'import json, sys\n'
+    'with open(sys.argv[1], encoding="utf-8") as fh:\n'
+    '    payload = json.load(fh)\n'
+    'h = float(payload["params"].get("h", 0.5))\n'
+    'metrics = {"y": 1.0 + (h * h if h >= 0.15 else 0.5 * h)}\n'
+    'with open(sys.argv[2], "w", encoding="utf-8") as fh:\n'
+    '    json.dump({"status": "ok", "metrics": metrics}, fh)\n'
+)
+
+INLINE_FRAGILE = (
+    'import json, sys\n'
+    'with open(sys.argv[1], encoding="utf-8") as fh:\n'
+    '    payload = json.load(fh)\n'
+    'h = float(payload["params"].get("h", 0.5))\n'
+    'if h < 0.2:\n'
+    '    raise ZeroDivisionError("singular matrix at h=%r" % h)\n'
+    'metrics = {"y": 1.0 + h * h}\n'
+    'with open(sys.argv[2], "w", encoding="utf-8") as fh:\n'
+    '    json.dump({"status": "ok", "metrics": metrics}, fh)\n'
+)
+
+INLINE_CN_STEP = (
+    'import json, sys\n'
+    'with open(sys.argv[1], encoding="utf-8") as fh:\n'
+    '    payload = json.load(fh)\n'
+    'params = payload.get("params") or {}\n'
+    'h = float(params.get("步长", 1.0))\n'
+    'if h == 0:\n'
+    '    raise ZeroDivisionError("singular matrix (zero step)")\n'
+    'metrics = {"积分值": h * h}\n'
+    'with open(sys.argv[2], "w", encoding="utf-8") as fh:\n'
+    '    json.dump({"status": "ok", "metrics": metrics}, fh, ensure_ascii=False)\n'
+)
+
+INTAKE_STEP = (
+    'import json\n'
+    'import sys\n'
+    'def main(argv):\n'
+    '    with open(argv[1], encoding="utf-8") as fh:\n'
+    '        payload = json.load(fh)\n'
+    '    params = payload.get("params") or {}\n'
+    '    h = float(params.get("h", 0.5))\n'
+    '    metrics = {"y": 1.0 + h * h}\n'
+    '    with open(argv[2], "w", encoding="utf-8") as fh:\n'
+    '        json.dump({"status": "ok", "metrics": metrics}, fh)\n'
+    '    return 0\n'
+    'if __name__ == "__main__":\n'
+    '    raise SystemExit(main(sys.argv))\n'
+)
+
 
 def make_claim(raw, method_ids=('M',)):
     claims, diags = C.normalize_claims([raw], list(method_ids))
@@ -55,9 +127,12 @@ class NumReproTestBase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, str(self.tmp), True)
 
     def run_cli(self, *args):
+        env = dict(os.environ)
+        env['PYTHONUTF8'] = '1'
+        env['PYTHONIOENCODING'] = 'utf-8'
         return subprocess.run(
             [sys.executable, '-B', str(SCRIPT)] + [str(a) for a in args],
-            capture_output=True, text=True, encoding='utf-8', cwd=str(self.tmp),
+            capture_output=True, text=True, encoding='utf-8', cwd=str(self.tmp), env=env,
         )
 
     def write_case(self, obj, name='case.json', bom=False, crlf=False):
@@ -167,6 +242,58 @@ class DemoAndCliTests(NumReproTestBase):
         self.assertEqual(rigorous['overclaim_claims'], [])
         self.assertEqual(len(data['rows']), 6)
 
+    def test_demo_convergence_studies_and_csv(self):
+        out = self.tmp / 'demo-conv'
+        cp = self.run_cli('demo', out)
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        self.assertTrue((out / 'convergence.csv').is_file())
+        report = json.loads((out / 'report.json').read_text('utf-8'))
+        studies = {rec['study_id']: rec for rec in report['convergence']}
+        self.assertEqual(len(studies), 4)
+        self.assertEqual((studies['S1']['status'], studies['S1']['cause']), ('match', None))
+        self.assertEqual((studies['S2']['status'], studies['S2']['cause']), ('match', None))
+        self.assertEqual((studies['S3']['status'], studies['S3']['cause']), ('indeterminate_roundoff_limited', 'floating_point_noise'))
+        self.assertEqual((studies['S4']['status'], studies['S4']['cause']), ('mismatch', 'order_outside_tolerance'))
+        self.assertAlmostEqual(studies['S1']['observed_order'], 4.0, delta=0.01)
+        self.assertAlmostEqual(studies['S2']['observed_order'], 6.0, delta=0.05)
+        self.assertAlmostEqual(studies['S4']['observed_order'], 6.0587, delta=0.01)
+        self.assertGreater(studies['S4']['order_gap'], 2.0)
+        self.assertTrue(studies['S3']['levels'][-1]['roundoff_limited'])
+        counts = report['summary']
+        self.assertEqual((counts['convergence_total'], counts['convergence_match'], counts['convergence_mismatch'], counts['convergence_indeterminate'], counts['convergence_missing']), (4, 2, 1, 1, 0))
+        self.assertIn('convergence_match:S1,S2', report['verdict']['conditions'])
+        self.assertIn('convergence_mismatch:S4', report['verdict']['conditions'])
+        self.assertEqual(report['verdict']['label'], 'partially_reproduced')
+        self.assertEqual(report['confidence'], 'medium')
+        conv_unc = [u for u in report['uncertainty'] if u['kind'] == 'convergence']
+        self.assertEqual(sorted(u['ref'] for u in conv_unc), ['S3', 'S4'])
+        result = json.loads((out / 'result.json').read_text('utf-8'))
+        self.assertEqual(result['convergence'], report['convergence'])
+        md = (out / 'report.md').read_text('utf-8')
+        self.assertIn('## Convergence studies', md)
+        self.assertIn('Order summary:', md)
+        csv_lines = (out / 'convergence.csv').read_text('utf-8').strip().split('\n')
+        self.assertEqual(len(csv_lines), 1 + 4 + 3 + 2 + 3)
+        self.assertTrue(csv_lines[0].startswith('study_id,method,parameter,metric,level'))
+        self.assertTrue(csv_lines[1].startswith('S1,A,n_panels,integral_exp,1,8,ok,'))
+        cp2 = self.run_cli('verify', DEMO_CASE, out)
+        self.assertEqual(cp2.returncode, 0, cp2.stdout + cp2.stderr)
+        checks = json.loads(cp2.stdout)['checks']
+        self.assertIn('convergence_counts', checks)
+        self.assertIn('convergence_table', checks)
+
+    def test_demo_baseline_convergence_overclaim(self):
+        cp = self.run_cli('baseline', DEMO_CASE)
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        data = json.loads(cp.stdout)['convergence']
+        self.assertEqual(data['naive']['status_correct'], 2)
+        self.assertEqual(data['naive']['cause_correct'], 2)
+        self.assertEqual(data['naive']['overclaim_studies'], ['S3', 'S4'])
+        self.assertEqual(data['rigorous']['status_correct'], 4)
+        self.assertEqual(data['rigorous']['cause_correct'], 4)
+        self.assertEqual(data['rigorous']['overclaim_studies'], [])
+        self.assertEqual(len(data['rows']), 4)
+
     def test_inspect_demo_text_and_json(self):
         cp = self.run_cli('inspect', DEMO_CASE)
         self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
@@ -219,7 +346,7 @@ class DemoAndCliTests(NumReproTestBase):
     def test_version_flag(self):
         cp = self.run_cli('--version')
         self.assertEqual(cp.returncode, 0)
-        self.assertEqual(cp.stdout.strip(), 'numrepro 1.0.0')
+        self.assertEqual(cp.stdout.strip(), 'numrepro 1.1.0')
 
 
 class ParameterTests(NumReproTestBase):
@@ -553,6 +680,366 @@ class DirectRuleTests(unittest.TestCase):
         mismatch_rec = {'claim_id': 'K', 'required': True, 'status': 'mismatch', 'attribution': {'cause': 'unexplained', 'confidence': 'open'}}
         self.assertEqual(C.compute_verdict([mismatch_rec], [], clean, [])['label'], 'not_reproduced')
         self.assertEqual(C.compute_verdict([], [], clean, [])['label'], 'cannot_determine')
+
+
+
+
+class ConvergenceStudyTests(NumReproTestBase):
+    def study_case(self, studies, methods=None, params=None, claims=None, **overrides):
+        case = {
+            'case_id': 'CONV-1',
+            'methods': methods or [{'id': 'M', 'code': INLINE_STEP, 'params': ['h'], 'timeout': 20}],
+            'parameters': params if params is not None else [],
+            'claims': claims if claims is not None else [],
+            'studies': studies,
+        }
+        case.update(overrides)
+        return case
+
+    def test_step_study_statuses_and_csv(self):
+        studies = [
+            {'id': 'S_MATCH', 'method': 'M', 'parameter': 'h', 'metric': 'y', 'values': [0.4, 0.2, 0.1, 0.05], 'reference': 1.0, 'claimed_order': 2, 'order_tolerance': 0.05, 'required': True, 'locator': '虚构 表1'},
+            {'id': 'S_MISMATCH', 'method': 'M', 'parameter': 'h', 'metric': 'y', 'values': [0.4, 0.2, 0.1], 'reference': 1.0, 'claimed_order': 3, 'order_tolerance': 0.1, 'required': True, 'locator': '虚构 表1'},
+            {'id': 'S_TOLMISS', 'method': 'M', 'parameter': 'h', 'metric': 'y', 'values': [0.4, 0.2], 'reference': 1.0, 'claimed_order': 2, 'locator': '虚构 表1'},
+            {'id': 'S_BADTOL', 'method': 'M', 'parameter': 'h', 'metric': 'y', 'values': [0.4, 0.2], 'reference': 1.0, 'claimed_order': 2, 'order_tolerance': -0.5, 'locator': '虚构 表1'},
+            {'id': 'S_INVALID', 'method': 'M', 'parameter': 'h', 'metric': 'y', 'values': [0.4], 'reference': 1.0, 'claimed_order': 2, 'order_tolerance': 0.1, 'locator': '虚构 表1'},
+            {'id': 'S_INFO', 'method': 'M', 'parameter': 'h', 'metric': 'y', 'values': [0.4, 0.2, 0.1], 'reference': 1.0, 'locator': '虚构 表1'},
+        ]
+        path = self.write_case(self.study_case(studies))
+        out = self.tmp / 'out-conv'
+        cp = self.run_cli('run', path, out)
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        report = json.loads((out / 'report.json').read_text('utf-8'))
+        recs = {rec['study_id']: rec for rec in report['convergence']}
+        self.assertEqual((recs['S_MATCH']['status'], recs['S_MATCH']['cause']), ('match', None))
+        self.assertAlmostEqual(recs['S_MATCH']['observed_order'], 2.0, places=9)
+        self.assertAlmostEqual(recs['S_MATCH']['fit_order'], 2.0, places=9)
+        self.assertEqual((recs['S_MISMATCH']['status'], recs['S_MISMATCH']['cause']), ('mismatch', 'order_outside_tolerance'))
+        self.assertAlmostEqual(recs['S_MISMATCH']['order_gap'], -1.0, places=9)
+        self.assertEqual((recs['S_TOLMISS']['status'], recs['S_TOLMISS']['cause']), ('tolerance_missing', 'tolerance_not_preregistered'))
+        self.assertEqual((recs['S_BADTOL']['status'], recs['S_BADTOL']['cause']), ('tolerance_invalid', 'invalid_tolerance'))
+        self.assertEqual((recs['S_INVALID']['status'], recs['S_INVALID']['cause']), ('invalid_study', 'invalid_study_spec'))
+        self.assertIn('need_two_distinct_positive_levels', recs['S_INVALID']['levels'][0]['detail'])
+        self.assertEqual(recs['S_INFO']['status'], 'informational')
+        counts = report['summary']
+        self.assertEqual((counts['convergence_total'], counts['convergence_match'], counts['convergence_mismatch'], counts['convergence_indeterminate'], counts['convergence_missing']), (6, 1, 1, 0, 0))
+        self.assertIn('convergence_match:S_MATCH', report['verdict']['conditions'])
+        self.assertIn('convergence_mismatch:S_MISMATCH', report['verdict']['conditions'])
+        conv_unc = sorted(u['ref'] for u in report['uncertainty'] if u['kind'] == 'convergence')
+        self.assertEqual(conv_unc, ['S_BADTOL', 'S_INVALID', 'S_MISMATCH', 'S_TOLMISS'])
+        csv_text = (out / 'convergence.csv').read_text('utf-8')
+        csv_lines = csv_text.strip().split('\n')
+        self.assertEqual(len(csv_lines), 1 + 4 + 3 + 2 + 2 + 1 + 3)
+        self.assertIn('tolerance_missing', csv_text)
+        self.assertIn('invalid_spec', csv_text)
+        result = json.loads((out / 'result.json').read_text('utf-8'))
+        self.assertEqual(len(result['convergence']), 6)
+        cp2 = self.run_cli('verify', path, out)
+        self.assertEqual(cp2.returncode, 0, cp2.stdout + cp2.stderr)
+        checks = json.loads(cp2.stdout)['checks']
+        self.assertIn('convergence_counts', checks)
+        self.assertIn('convergence_table', checks)
+
+    def test_roundoff_limited_and_non_monotonic(self):
+        methods = [
+            {'id': 'FLAT', 'code': INLINE_FLAT, 'params': ['h'], 'timeout': 20},
+            {'id': 'NONMONO', 'code': INLINE_NONMONO, 'params': ['h'], 'timeout': 20},
+        ]
+        studies = [
+            {'id': 'S_NOISE', 'method': 'FLAT', 'parameter': 'h', 'metric': 'y', 'values': [0.4, 0.2], 'reference': 1.0, 'claimed_order': 2, 'order_tolerance': 0.1, 'required': True},
+            {'id': 'S_NONMONO', 'method': 'NONMONO', 'parameter': 'h', 'metric': 'y', 'values': [0.4, 0.2, 0.1], 'reference': 1.0, 'claimed_order': 2, 'order_tolerance': 0.1},
+        ]
+        path = self.write_case(self.study_case(studies, methods=methods))
+        out = self.tmp / 'out-noise'
+        cp = self.run_cli('run', path, out)
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        report = json.loads((out / 'report.json').read_text('utf-8'))
+        recs = {rec['study_id']: rec for rec in report['convergence']}
+        self.assertEqual((recs['S_NOISE']['status'], recs['S_NOISE']['cause']), ('indeterminate_roundoff_limited', 'floating_point_noise'))
+        self.assertTrue(all(row['roundoff_limited'] for row in recs['S_NOISE']['levels']))
+        self.assertIn('roundoff_limited_fine_level', recs['S_NOISE']['stability']['flags'])
+        self.assertEqual(V.naive_study_result(recs['S_NOISE']), {'status': 'mismatch', 'cause': None})
+        self.assertEqual((recs['S_NONMONO']['status'], recs['S_NONMONO']['cause']), ('mismatch', 'non_monotonic_error'))
+        self.assertIn('non_monotonic_error', recs['S_NONMONO']['stability']['flags'])
+        self.assertFalse(recs['S_NONMONO']['stability']['monotone'])
+        cp2 = self.run_cli('verify', path, out)
+        self.assertEqual(cp2.returncode, 0, cp2.stdout + cp2.stderr)
+
+    def test_failed_absent_blocked_levels_and_truncation(self):
+        methods = [
+            {'id': 'FRAGILE', 'code': INLINE_FRAGILE, 'params': ['h'], 'timeout': 20},
+            {'id': 'FLAT', 'code': INLINE_FLAT, 'params': ['h'], 'timeout': 20},
+        ]
+        studies = [
+            {'id': 'S_FAIL', 'method': 'FRAGILE', 'parameter': 'h', 'metric': 'y', 'values': [0.4, 0.1], 'reference': 1.0, 'claimed_order': 2, 'order_tolerance': 0.1},
+            {'id': 'S_NOMETHOD', 'method': 'NOPE', 'parameter': 'h', 'metric': 'y', 'values': [0.4, 0.2], 'reference': 1.0, 'claimed_order': 2, 'order_tolerance': 0.1},
+            {'id': 'S_NOMETRIC', 'method': 'FLAT', 'parameter': 'h', 'metric': 'absent', 'values': [0.4, 0.2], 'reference': 1.0, 'claimed_order': 2, 'order_tolerance': 0.1},
+            {'id': 'S_TRUNC', 'method': 'FLAT', 'parameter': 'h', 'metric': 'y', 'values': [1, 2, 3, 4, 5, 6, 7, 8], 'reference': 1.0, 'claimed_order': 2, 'order_tolerance': 0.1},
+        ]
+        path = self.write_case(self.study_case(studies, methods=methods))
+        out = self.tmp / 'out-fail'
+        cp = self.run_cli('run', path, out)
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        report = json.loads((out / 'report.json').read_text('utf-8'))
+        recs = {rec['study_id']: rec for rec in report['convergence']}
+        self.assertEqual((recs['S_FAIL']['status'], recs['S_FAIL']['cause']), ('missing_measurement', 'method_run_failed'))
+        self.assertEqual(recs['S_FAIL']['levels'][1]['run_status'], 'run_failed')
+        failing_runs = [r for r in report['method_runs'] if r['run_tag'] and r['run_tag'].startswith('conv_s_fail')]
+        self.assertEqual(len(failing_runs), 2)
+        self.assertEqual(failing_runs[1]['status'], 'error')
+        self.assertIn('ZeroDivisionError', failing_runs[1]['stderr_tail'])
+        self.assertEqual((recs['S_NOMETHOD']['status'], recs['S_NOMETHOD']['cause']), ('missing_measurement', 'method_not_found'))
+        self.assertEqual((recs['S_NOMETRIC']['status'], recs['S_NOMETRIC']['cause']), ('missing_measurement', 'missing_implementation_output'))
+        self.assertEqual(len(recs['S_TRUNC']['levels']), 6)
+        self.assertEqual(recs['S_TRUNC']['values_in_order'], [3, 4, 5, 6, 7, 8])
+        self.assertTrue(any(d['code'] == 'convergence_levels_truncated' for d in report['diagnostics']))
+        cp2 = self.run_cli('verify', path, out)
+        self.assertEqual(cp2.returncode, 0, cp2.stdout + cp2.stderr)
+        out2 = self.tmp / 'out-noexec'
+        cp3 = self.run_cli('run', path, out2, '--no-exec')
+        self.assertEqual(cp3.returncode, 0, cp3.stdout + cp3.stderr)
+        report2 = json.loads((out2 / 'report.json').read_text('utf-8'))
+        recs2 = {rec['study_id']: rec for rec in report2['convergence']}
+        self.assertEqual((recs2['S_FAIL']['status'], recs2['S_FAIL']['cause']), ('missing_measurement', 'execution_disabled'))
+        self.assertEqual(recs2['S_TRUNC']['status'], 'missing_measurement')
+        cp4 = self.run_cli('verify', path, out2)
+        self.assertEqual(cp4.returncode, 0, cp4.stdout + cp4.stderr)
+
+
+
+class IntakeWorkflowTests(NumReproTestBase):
+    def test_intake_package_with_spaces_and_discovery(self):
+        pkg = self.tmp / 'pkg dir'
+        (pkg / 'methods').mkdir(parents=True)
+        (pkg / 'methods' / 'step.py').write_text(INTAKE_STEP, encoding='utf-8')
+        (pkg / 'paper.md').write_text('# Fictional paper\nComposite rule note.\n', encoding='utf-8')
+        (pkg / 'data.csv').write_text('x,y\n1,2\n', encoding='utf-8')
+        raw_case = {
+            'id': 'INT-1',
+            'reported_results': [
+                {'id': 'K1', 'method': 'step', 'metric': 'y', 'value': 1.25, 'value_text': '1.25', 'tolerance': {'abs': 1e-9}, 'locator': 'synthetic Table 1'},
+            ],
+            'environment': {'required': {'python': {'spec': '>=3.10', 'severity': 'high'}}},
+            'contract': {'required_fields': ['verdict', 'summary', 'convergence', 'sources', 'answer']},
+        }
+        (pkg / 'case.json').write_text(json.dumps(raw_case, ensure_ascii=False, indent=2), encoding='utf-8')
+        out = self.tmp / 'intake out'
+        cp = self.run_cli('intake', pkg, out)
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        summary = json.loads(cp.stdout)
+        self.assertEqual(summary['case_id'], 'INT-1')
+        self.assertEqual(summary['methods'], 1)
+        self.assertEqual(summary['discovered_candidate_scripts'], ['methods/step.py'])
+        self.assertEqual(summary['claims'], 1)
+        self.assertEqual(summary['materials_added'], 3)
+        self.assertTrue(summary['output_contract_present'])
+        self.assertEqual(summary['aliases_applied'], {'claims': 'reported_results', 'output_contract': 'contract'})
+        self.assertEqual(summary['observed_env_filled'], ['python', 'implementation', 'platform', 'float_mode'])
+        draft_path = out / 'case.draft.json'
+        self.assertTrue(draft_path.is_file())
+        draft = json.loads(draft_path.read_text('utf-8'))
+        self.assertEqual(draft['case_id'], 'INT-1')
+        self.assertEqual(draft['methods'][0]['id'], 'step')
+        self.assertEqual(draft['methods'][0]['path'], '../pkg dir/methods/step.py')
+        self.assertEqual(draft['methods'][0]['params'], ['h'])
+        self.assertEqual(draft['claims'], raw_case['reported_results'])
+        self.assertEqual(len(draft['materials']), 3)
+        for item in draft['materials']:
+            self.assertEqual(item['status'], 'provided')
+            self.assertEqual(len(item['sha256']), 64)
+            self.assertGreater(item['bytes'], 0)
+        self.assertTrue(draft['environment']['observed']['python'])
+        self.assertEqual(draft['_intake']['aliases_applied'], {'claims': 'reported_results', 'output_contract': 'contract'})
+        self.assertEqual(draft['_intake']['source_case'], 'case.json')
+        run_out = self.tmp / 'intake run'
+        cp2 = self.run_cli('run', draft_path, run_out)
+        self.assertEqual(cp2.returncode, 0, cp2.stdout + cp2.stderr)
+        report = json.loads((run_out / 'report.json').read_text('utf-8'))
+        self.assertEqual(report['verdict']['label'], 'reproduced')
+        self.assertEqual(report['claims'][0]['status'], 'match')
+        self.assertEqual(report['contract']['mapped'], ['verdict', 'summary', 'convergence', 'sources'])
+        self.assertEqual(report['contract']['unmapped'], ['answer'])
+        result = json.loads((run_out / 'result.json').read_text('utf-8'))
+        self.assertEqual(result['summary'], report['summary'])
+        self.assertEqual(result['convergence'], [])
+        self.assertEqual(result['answer']['status'], 'not_produced')
+        cp3 = self.run_cli('verify', draft_path, run_out)
+        self.assertEqual(cp3.returncode, 0, cp3.stdout + cp3.stderr)
+        checks = json.loads(cp3.stdout)['checks']
+        self.assertIn('output_contract_fields', checks)
+        self.assertIn('convergence_counts', checks)
+
+    def test_intake_errors_and_force_flag(self):
+        cp = self.run_cli('intake', self.tmp / 'missing-dir', self.tmp / 'out-missing')
+        self.assertEqual(cp.returncode, 2)
+        self.assertEqual(json.loads(cp.stdout)['diagnostics'][0]['code'], 'input_missing')
+        list_file = self.tmp / 'list.json'
+        list_file.write_text('[1, 2]', encoding='utf-8')
+        cp = self.run_cli('intake', list_file, self.tmp / 'out-list')
+        self.assertEqual(cp.returncode, 2)
+        self.assertEqual(json.loads(cp.stdout)['diagnostics'][0]['code'], 'case_not_object')
+        empty_dir = self.tmp / 'empty-dir'
+        empty_dir.mkdir()
+        cp = self.run_cli('intake', empty_dir, self.tmp / 'out-empty')
+        self.assertEqual(cp.returncode, 2)
+        self.assertEqual(json.loads(cp.stdout)['diagnostics'][0]['code'], 'case_json_missing')
+        pkg = self.tmp / 'pkg 2'
+        pkg.mkdir()
+        (pkg / 'case.json').write_text(json.dumps({'id': 'X2', 'reported_results': [], 'methods': []}), encoding='utf-8')
+        out = self.tmp / 'out-intake'
+        cp = self.run_cli('intake', pkg, out)
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        self.assertEqual(json.loads(cp.stdout)['case_id'], 'X2')
+        cp2 = self.run_cli('intake', pkg, out)
+        self.assertEqual(cp2.returncode, 2)
+        self.assertEqual(json.loads(cp2.stdout)['diagnostics'][0]['code'], 'intake_out_exists')
+        cp3 = self.run_cli('intake', pkg, out, '--force')
+        self.assertEqual(cp3.returncode, 0, cp3.stdout + cp3.stderr)
+        file_out = self.tmp / 'plain-file.txt'
+        file_out.write_text('x', encoding='utf-8')
+        cp4 = self.run_cli('intake', pkg, file_out)
+        self.assertEqual(cp4.returncode, 2)
+        self.assertEqual(json.loads(cp4.stdout)['diagnostics'][0]['code'], 'intake_out_invalid')
+
+
+
+
+class RobustnessTests(NumReproTestBase):
+    def test_output_contract_fields_filled_from_report(self):
+        case = self.base_case(output_contract={'required_fields': ['verdict', 'summary', 'method_runs', 'convergence', 'sources', 'uncertainty', 'answer']})
+        path = self.write_case(case)
+        cp = self.run_cli('inspect', path, '--json')
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        self.assertEqual(json.loads(cp.stdout)['output_contract_fields'], ['verdict', 'summary', 'method_runs', 'convergence', 'sources', 'uncertainty', 'answer'])
+        out = self.tmp / 'out-contract'
+        cp = self.run_cli('run', path, out)
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        report = json.loads((out / 'report.json').read_text('utf-8'))
+        result = json.loads((out / 'result.json').read_text('utf-8'))
+        self.assertEqual(report['contract']['mapped'], ['verdict', 'summary', 'method_runs', 'convergence', 'sources', 'uncertainty'])
+        self.assertEqual(report['contract']['unmapped'], ['answer'])
+        self.assertEqual(result['summary'], report['summary'])
+        self.assertEqual(result['verdict'], report['verdict'])
+        self.assertEqual(result['method_runs'], report['method_runs'])
+        self.assertEqual(result['convergence'], [])
+        self.assertEqual(result['answer']['status'], 'not_produced')
+        self.assertEqual(result['output_contract'], case['output_contract'])
+        cp2 = self.run_cli('verify', path, out)
+        self.assertEqual(cp2.returncode, 0, cp2.stdout + cp2.stderr)
+        self.assertIn('output_contract_fields', json.loads(cp2.stdout)['checks'])
+        case2 = self.base_case(output_contract='verdict, summary, note_field')
+        path2 = self.write_case(case2, name='case-string-contract.json')
+        cp_in = self.run_cli('inspect', path2, '--json')
+        self.assertEqual(cp_in.returncode, 0, cp_in.stdout + cp_in.stderr)
+        self.assertEqual(json.loads(cp_in.stdout)['output_contract_fields'], ['verdict', 'summary', 'note_field'])
+
+    def test_chinese_identifiers_spaces_and_singular_failure(self):
+        pkg = self.tmp / '案例 目录'
+        pkg.mkdir()
+        (pkg / '方法 脚本.py').write_text(INLINE_CN_STEP, encoding='utf-8')
+        good = {
+            'case_id': '中文-1',
+            'methods': [{'id': 'M', 'path': '方法 脚本.py', 'params': ['步长'], 'timeout': 20}],
+            'parameters': [{'name': '步长', 'value': 0.5, 'source': 'paper_body', 'locator': '虚构 表1'}],
+            'claims': [{'id': 'K1', 'method': 'M', 'metric': '积分值', 'value': 0.25, 'value_text': '0.25', 'tolerance': {'abs': 1e-12}, 'locator': '虚构 表2'}],
+            'studies': [{'id': 'S_CN', 'method': 'M', 'parameter': '步长', 'metric': '积分值', 'values': [0.4, 0.2], 'reference': 0, 'claimed_order': 2, 'order_tolerance': 0.001, 'required': True, 'locator': '虚构 表2'}],
+        }
+        case_path = pkg / '用例 文件.json'
+        case_path.write_text(json.dumps(good, ensure_ascii=False, indent=2), encoding='utf-8')
+        out = self.tmp / '输出 目录' / 'run out'
+        cp = self.run_cli('run', case_path, out)
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        report = json.loads((out / 'report.json').read_text('utf-8'))
+        self.assertEqual((report['claims'][0]['status'], report['claims'][0]['cause']), ('match', None))
+        study = report['convergence'][0]
+        self.assertEqual((study['status'], study['cause']), ('match', None))
+        self.assertAlmostEqual(study['observed_order'], 2.0, places=9)
+        csv_text = (out / 'convergence.csv').read_text('utf-8')
+        self.assertIn('步长', csv_text)
+        self.assertIn('积分值', csv_text)
+        md_text = (out / 'report.md').read_text('utf-8')
+        self.assertIn('中文-1', md_text)
+        cp2 = self.run_cli('verify', case_path, out)
+        self.assertEqual(cp2.returncode, 0, cp2.stdout + cp2.stderr)
+        bad = copy.deepcopy(good)
+        bad['case_id'] = '中文-2'
+        bad['parameters'] = [{'name': '步长', 'value': 0, 'source': 'paper_body', 'locator': '虚构 表1'}]
+        bad.pop('studies')
+        bad_path = pkg / '坏 用例.json'
+        bad_path.write_text(json.dumps(bad, ensure_ascii=False, indent=2), encoding='utf-8')
+        out2 = self.tmp / '输出 目录' / 'bad out'
+        cp3 = self.run_cli('run', bad_path, out2)
+        self.assertEqual(cp3.returncode, 0, cp3.stdout + cp3.stderr)
+        self.assertNotIn('Traceback', cp3.stderr)
+        self.assertNotIn('Traceback', cp3.stdout)
+        report2 = json.loads((out2 / 'report.json').read_text('utf-8'))
+        run2 = report2['method_runs'][0]
+        self.assertEqual(run2['status'], 'error')
+        self.assertIn('ZeroDivisionError', run2['stderr_tail'])
+        self.assertEqual((report2['claims'][0]['status'], report2['claims'][0]['cause']), ('missing_measurement', 'method_run_failed'))
+        cp4 = self.run_cli('verify', bad_path, out2)
+        self.assertEqual(cp4.returncode, 0, cp4.stdout + cp4.stderr)
+
+    def test_empty_case_is_handled_gracefully(self):
+        path = self.tmp / 'empty.json'
+        path.write_text('{}', encoding='utf-8')
+        cp = self.run_cli('inspect', path, '--json')
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        info = json.loads(cp.stdout)
+        self.assertEqual(info['case_id'], 'unknown')
+        self.assertEqual((info['methods'], info['claims'], info['parameter_entries'], info['convergence_studies']), (0, 0, 0, 0))
+        self.assertEqual(info['output_contract_fields'], [])
+        self.assertIn('case_id_missing', [d['code'] for d in info['diagnostics']])
+        out = self.tmp / 'out-empty-case'
+        cp2 = self.run_cli('run', path, out)
+        self.assertEqual(cp2.returncode, 0, cp2.stdout + cp2.stderr)
+        report = json.loads((out / 'report.json').read_text('utf-8'))
+        self.assertEqual(report['verdict']['label'], 'cannot_determine')
+        self.assertEqual(report['convergence'], [])
+        self.assertEqual(report['summary']['claims_total'], 0)
+        self.assertFalse((out / 'convergence.csv').exists())
+        cp3 = self.run_cli('verify', path, out)
+        self.assertEqual(cp3.returncode, 0, cp3.stdout + cp3.stderr)
+        payload = json.loads(cp3.stdout)
+        self.assertTrue(payload['ok'], payload)
+        self.assertNotIn('convergence_table', payload['checks'])
+        self.assertIn('convergence_counts', payload['checks'])
+
+
+class ConvergenceDirectRuleTests(unittest.TestCase):
+    def test_decreasing_direction_fit_and_verdict_conditions(self):
+        raw = {'id': 'DEC', 'method': 'M', 'parameter': 'h', 'metric': 'y', 'values': [0.4, 0.2, 0.1], 'reference': 1.0, 'claimed_order': 2, 'order_tolerance': 0.01}
+        studies, diags = V.normalize_studies([raw], ['M'])
+        self.assertEqual(diags, [])
+        study = studies[0]
+        self.assertEqual(study['refine'], 'decrease')
+        levels = [
+            {'parameter_value': 0.4, 'run_status': 'ok', 'metric_value': 1.16},
+            {'parameter_value': 0.2, 'run_status': 'ok', 'metric_value': 1.04},
+            {'parameter_value': 0.1, 'run_status': 'ok', 'metric_value': 1.01},
+        ]
+        rec = V.evaluate_study(study, levels)
+        self.assertEqual((rec['status'], rec['cause']), ('match', None))
+        self.assertAlmostEqual(rec['observed_order'], 2.0, places=9)
+        self.assertAlmostEqual(rec['fit_order'], 2.0, places=9)
+        self.assertEqual(rec['reference_source'], 'declared')
+        mismatch = {'study_id': 'S9', 'required': True, 'status': 'mismatch'}
+        verdict = {'label': 'reproduced', 'basis': [], 'conditions': []}
+        verdict = V.apply_verdict_conditions(verdict, [mismatch])
+        self.assertEqual(verdict['label'], 'partially_reproduced')
+        self.assertIn('convergence_mismatch:S9', verdict['conditions'])
+        self.assertEqual(V.downgrade_confidence('high', [mismatch]), 'medium')
+        self.assertEqual(V.downgrade_confidence('medium', [mismatch]), 'medium')
+        matched = {'study_id': 'S1', 'required': True, 'status': 'match'}
+        verdict2 = {'label': 'reproduced', 'basis': [], 'conditions': []}
+        verdict2 = V.apply_verdict_conditions(verdict2, [matched])
+        self.assertEqual(verdict2['label'], 'reproduced')
+        self.assertIn('convergence_match:S1', verdict2['conditions'])
+        self.assertEqual(V.downgrade_confidence('high', [matched]), 'high')
+        optional = {'study_id': 'S2', 'required': False, 'status': 'mismatch'}
+        verdict3 = {'label': 'reproduced', 'basis': [], 'conditions': []}
+        self.assertEqual(V.apply_verdict_conditions(verdict3, [optional])['label'], 'reproduced')
+        self.assertEqual(V.downgrade_confidence('high', [optional]), 'high')
 
 
 if __name__ == '__main__':

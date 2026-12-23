@@ -45,6 +45,12 @@
     {"id": "author_repo", "kind": "repo", "status": "missing", "blocking": false, "note": "原作者仓库未随包提供；不要用合成试验冒充作者代码"},
     {"id": "raw_dataset", "kind": "dataset", "status": "missing", "blocking": false, "note": "原始数据缺失；本演示只用解析可积函数"}
   ],
+  "studies": [
+    {"id": "S1", "method": "A", "parameter": "n_panels", "metric": "integral_exp", "values": [8, 16, 32, 64], "reference": 0.6321205588285577, "claimed_order": 4, "order_tolerance": 0.1, "required": true, "locator": {"source": "synthetic paper", "page": 7, "table": "Table 3", "row": "Simpson order"}, "reference_locator": {"source": "synthetic paper", "page": 4, "section": "Sec. 3.1"}, "note": "composite Simpson is expected to converge at O(h^4)"},
+    {"id": "S2", "method": "B", "parameter": "n_panels", "metric": "integral_exp", "values": [4, 8, 16], "reference": 0.6321205588285577, "claimed_order": 6, "order_tolerance": 0.15, "required": true, "locator": {"source": "synthetic paper", "page": 7, "table": "Table 3", "row": "Gauss-3 order"}, "reference_locator": {"source": "synthetic paper", "page": 4, "section": "Sec. 3.1"}, "note": "3-point Gauss-Legendre is expected to converge at O(h^6) for smooth integrands"},
+    {"id": "S3", "method": "B", "parameter": "n_panels", "metric": "integral_exp", "values": [16, 32], "reference": 0.6321205588285577, "claimed_order": 6, "order_tolerance": 0.15, "required": true, "locator": {"source": "synthetic paper", "page": 7, "table": "Table 3", "row": "Gauss-3 order"}, "note": "the fine grid reaches the float64 noise floor; the order cannot be judged there"},
+    {"id": "S4", "method": "B", "parameter": "n_panels", "metric": "integral_sin10", "values": [4, 8, 16], "reference": 0.18390715290764525, "claimed_order": 4, "order_tolerance": 0.2, "required": true, "locator": {"source": "synthetic paper", "page": 6, "table": "Table 2", "row": "sin(10x), claimed order"}, "reference_locator": {"source": "synthetic paper", "page": 4, "section": "Sec. 3.1"}, "note": "the paper claims O(h^4) while the candidate shows O(h^6) in the asymptotic range; recorded as an honest mismatch"}
+  ],
   "audit_expected": {
     "synthetic": true,
     "note": "自造样例标注，仅用于对照自测，不代表官方评分",
@@ -56,6 +62,12 @@
       "C4": {"status": "match", "cause": null},
       "C5": {"status": "indeterminate_within_paper_rounding", "cause": "paper_rounding"},
       "C6": {"status": "missing_measurement", "cause": "missing_implementation_output"}
+    },
+    "convergence": {
+      "S1": {"status": "match", "cause": null},
+      "S2": {"status": "match", "cause": null},
+      "S3": {"status": "indeterminate_roundoff_limited", "cause": "floating_point_noise"},
+      "S4": {"status": "mismatch", "cause": "order_outside_tolerance"}
     }
   }
 }

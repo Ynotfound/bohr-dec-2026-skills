@@ -1,6 +1,6 @@
 # 规则参考 · 参数、容差、环境、归因与结论
 
-本文件是实现 `scripts/np_params.py`、`scripts/np_compare.py` 与 `scripts/numrepro.py` 中判定逻辑的权威说明。规则全部离线、确定性，数值比较尽量使用 `fractions.Fraction` 做精确运算，不使用浮点近似去「碰运气」。
+本文件是实现 `scripts/np_params.py`、`scripts/np_compare.py`、`scripts/np_converge.py`、`scripts/np_intake.py` 与 `scripts/numrepro.py` 中判定逻辑的权威说明。规则全部离线、确定性，数值比较尽量使用 `fractions.Fraction` 做精确运算，不使用浮点近似去「碰运气」。
 
 ## 1. 参数溯源与单位（np_params.py）
 
@@ -130,10 +130,61 @@
 | 全部必需 claim 为 `match`，但存在高严重度环境不一致、未决参数/缺失必需参数或阻塞性材料缺失 | `partially_reproduced` |
 | 全部必需 claim 为 `match` 且无条件缺失 | `reproduced` |
 
-`conditions` 会列出 `environment_mismatch:<key>=<status>`、`unresolved_parameters:<names>`、`blocking_materials_missing:<ids>`，以及在 `reproduced` 时的 `resolved_parameter_conflicts:<names>`。
+`conditions` 会列出 `environment_mismatch:<key>=<status>`、`unresolved_parameters:<names>`、`blocking_materials_missing:<ids>`、必需收敛研究的 `convergence_match:<ids>` 与 `convergence_mismatch:<ids>`，以及在 `reproduced` 时的 `resolved_parameter_conflicts:<names>`。
 
-置信度：存在未决或缺失的必需参数 → `low`；否则若弱状态（indeterminate/missing/tolerance 缺失或非法/invalid claim/invalid measurement）超过必需 claim 的一半 → `low`；否则若存在任一弱状态、环境 `unknown`/`invalid_spec` 或 open 归因 → `medium`；否则 `high`。
+置信度：存在未决或缺失的必需参数 → `low`；否则若弱状态（indeterminate/missing/tolerance 缺失或非法/invalid claim/invalid measurement）超过必需 claim 的一半 → `low`；否则若存在任一弱状态、环境 `unknown`/`invalid_spec`、open 归因，或任一必需收敛研究处于 `mismatch`/`indeterminate_roundoff_limited`/`missing_measurement`/`tolerance_missing`/`tolerance_invalid`/`invalid_study` → `medium`；否则 `high`。
 
 ## 6. 朴素基线（仅用于自测对照）
 
-`baseline` 子命令把实测值与论文值四舍五入（`ROUND_HALF_UP`）到声称值的小数位数后直接判等：相等即 `match`，否则 `mismatch`，无测量即 `missing_measurement`，不给容差、舍入区间、噪声或归因。其结论规则：全 match → `reproduced`；全 missing → `cannot_determine`；其余 → `not_reproduced`。该基线用于演示为何必须预注册容差并区分「论文舍入」与「超差」，不代表官方评分口径。
+`baseline` 子命令把实测值与论文值四舍五入（`ROUND_HALF_UP`）到声称值的小数位数后直接判等：相等即 `match`，否则 `mismatch`，无测量即 `missing_measurement`，不给容差、舍入区间、噪声或归因。其结论规则：全 match → `reproduced`；全 missing → `cannot_determine`；其余 → `not_reproduced`。对收敛研究，`naive` 只看各层误差是否严格递减：递减即 `match`，否则 `mismatch`，层不足或方法失败记 `missing_measurement`；它不比对 `claimed_order`，也不检查噪声下限（误差已落入浮点噪声仍可能判 `match`）。`rigorous` 使用 `np_converge` 的噪声下限、观测阶与预注册容差。`baseline` 的 `convergence` 块给出两者的 `status_correct`、`cause_correct`、`studies_total`、`overclaim_studies`、`wrong_causes` 与逐研究 `rows`。该基线用于演示为何必须预注册容差并区分「论文舍入」「浮点噪声」与「阶不符」，不代表官方评分口径。
+
+## 7. 收敛研究（np_converge.py）
+
+### 7.1 误差、参考值与噪声下限
+
+- 每层用独立运行（`run_tag=conv_<study_id>_L<k>`）调用方法，把解析出的参数值替换该层参数后取 `metric` 的实测值 `val`；`val`、`ref` 均按 `Fraction(repr(x))` 精确化。
+- `reference` 声明时 `ref` 为声明值；省略时取最细层（`values` 排序后的最后一层）首个成功实测值作参考并标 `reference_source: "finest_level"`。此时该层误差 `e = 0`，必落入噪声下限（标记 `roundoff_limited`），因此不给出最细层的相邻观测阶，声明 `claimed_order` 时按 7.3 落 `indeterminate_roundoff_limited`；需要判阶时请显式给出 `reference`。
+- 每层误差 `e = |val - ref|`；噪声下限 `noise = max(1, |ref|, |val|) * 2^-47`；`e <= noise` 即 `roundoff_limited`。
+
+### 7.2 观测阶与拟合阶
+
+- 层按「粗 → 细」排列：`refine=increase` 时参数升序，`refine=decrease` 时参数降序；相邻层参数比 `ratio = max(p_prev,p_cur) / min(p_prev,p_cur) > 1`（与细化方向无关）。
+- 相邻层观测阶 `p = ln(e_prev / e_cur) / ln(ratio)`；要求 `e_prev > 0`、`e_cur > 0`、`ratio > 1`，否则该层对无观测阶。误差比 `error_ratio = e_prev / e_cur`（`e_cur = 0` 时为空）。
+- 一个相邻层对「可用」当且仅当：有观测阶，且当前层与上一层都未 `roundoff_limited`。`observed_order` 取最后一个可用对的观测阶（最细可用层），`median_order` 为可用观测阶的中位数；`order_gap = observed_order - claimed_order`。
+- `fit_order`：在所有未 `roundoff_limited` 且 `e > 0` 的层上，对 `ln(e)` 关于 `ln(parameter)` 做最小二乘斜率；`refine=increase` 取斜率相反数、`refine=decrease` 取斜率本身，使细化方向上的收敛阶为正；有效层少于 2 个时为空。
+- `stability.flags` 记录 `insufficient_levels`（有效误差层少于 2）、`non_monotonic_error`（细化方向上误差升高）、`roundoff_limited_fine_level`（最细层以外出现噪声受限层）、`error_exceeds_reference_scale`（某层误差大于 `max(1, |ref|)`）；`stability.monotone` 为是否无 `non_monotonic_error`。
+
+### 7.3 研究状态与原因（按判断顺序）
+
+| 顺序 | status | cause | 触发 |
+| --- | --- | --- | --- |
+| 1 | `invalid_study` | `invalid_study_spec` | 缺 `method`/`parameter`/`metric`、`values` 少于两个互异正数、`claimed_order` 非数值 |
+| 2 | `missing_measurement` | 由首个失败层决定：`method_not_found`、`execution_disabled`、`parameter_unresolved`、`missing_required_parameter`、`study_budget_exceeded`（16 次研究运行预算耗尽）、`method_run_failed`（运行非 `ok`）、`non_finite_metric`（指标非有限）、`missing_implementation_output`（方法未输出该指标） | 任一层的 `run_status` 不是 `ok` |
+| 3 | `invalid_study` | `missing_reference` | 未声明 `reference` 且没有可用实测值作参考 |
+| 4 | `informational` | — | 未声明 `claimed_order`，只报告观测阶、拟合阶与稳定性 |
+| 5 | `tolerance_invalid` | `invalid_tolerance` | `order_tolerance` 非法（负、非数值、非有限、非法对象） |
+| 6 | `tolerance_missing` | `tolerance_not_preregistered` | 声明了 `claimed_order` 但没有 `order_tolerance` |
+| 7 | `indeterminate_roundoff_limited` | `floating_point_noise` | 没有可用的相邻观测阶，或最细层 `roundoff_limited` |
+| 8 | `mismatch` | `non_monotonic_error` | 细化方向上误差未单调下降（且未被第 7 条截住） |
+| 9 | `match` | — | `|observed_order - claimed_order| <= order_tolerance`（恰好边界算匹配） |
+| 10 | `mismatch` | `order_outside_tolerance` | 观测阶与声称阶之差超出容差 |
+
+每个研究附带 `action`（人工复核建议）；`sources` 收录研究的 `locator`（`used_for: study:<id>`）与 `reference_locator`（`used_for: study_reference:<id>`）。
+
+### 7.4 与 verdict、置信度、产物的联动
+
+- 只有 `required: true` 的研究影响结论：`match` 追加 `convergence_match:<ids>`，`mismatch` 追加 `convergence_mismatch:<ids>`，且当 verdict 当前为 `reproduced` 时降为 `partially_reproduced`（basis 记录说明）；其余情况 verdict 不变。
+- 任一必需研究处于 7.3 的弱状态（第 7 条及以后除 `informational` 外的非 `match` 状态）时，`high` 置信度降为 `medium`。
+- `report.summary` 增加 `convergence_total`、`convergence_match`、`convergence_mismatch`、`convergence_indeterminate`、`convergence_missing`；`uncertainty` 为每个状态不是 `match`/`informational` 的研究写一条 `{kind: "convergence", ref: study_id, status, cause, action}`；`limitations` 为每个状态不是 `match` 的研究写一行说明。
+- `convergence.csv` 列固定为 `study_id,method,parameter,metric,level,parameter_value,run_status,metric_value,error,error_ratio,observed_order,noise_floor,roundoff_limited,study_status,cause`，每层一行，UTF-8 无 BOM、`
+` 换行；没有收敛研究时不写该文件。
+
+## 8. 输入包适配（np_intake.py）
+
+`intake` 只做结构适配并保留溯源，不执行候选代码、不改写论文声称值，也不臆造容差。
+
+- 别名映射（仅当主键不存在时使用，原键仍保留在草稿中）：`candidate_methods`/`method_list`/`candidates`/`implementations` → `methods`；`paper_claims`/`reported_results`/`reported_values`/`paper_results`/`table_values`/`reported_metrics`/`expected_metrics`/`targets` → `claims`；`parameter_entries`/`paper_parameters`/`params`/`hyperparameters` → `parameters`；`required_parameter_names` → `required_params`；`parameter_aliases` → `param_aliases`；`tolerances`/`default_tolerance`/`tolerance_default` → `tolerance_policy`；`env`/`runtime_environment` → `environment`；`files`/`artifacts`/`resources`/`inputs` → `materials`；`convergence_studies`/`grid_studies`/`studies`/`step_studies` → `convergence`；`source_ranks` → `source_priority`；`expected_audit` → `audit_expected`；`contract`/`output_requirements` → `output_contract`；`caseId` → `case_id`。
+- 扫描规则：`os.walk` 输入包根（默认输入目录或 case 文件所在目录），跳过隐藏文件/目录（`.` 开头）、`__pycache__`、`node_modules`、符号链接与 case 文件自身，按名称排序累计最多 200 个文件，超出时停止并在 `warnings` 记录；对每个文件生成 `materials` 条目 `{id, kind, status: "provided", blocking: false, path, sha256, bytes, locator: {source: "input package", path}, note}`（`note` 为首行非空文本摘录；超过 4 MiB 的文件 `sha256` 为空串、只记字节数；已出现的同路径不重复登记）；`kind` 按扩展名映射为 `code`/`document`/`paper_or_document`/`table_or_data`/`config_or_data`/`config`/`notebook`/`log`/`file`。
+- 候选脚本探测：`.py` 文件中同时出现（`__main__` 或 `def main`）、`json`、（`sys.argv` 或 `argparse`）、（`metrics` 或 `output`）的视为候选方法；方法 `path` 为相对草稿输出目录的路径（跨目录时可能以 `../` 开头，另存包内相对路径 `package_path`），`id` 取文件名主干，`params` 用正则嗅探 `params.get("name")` / `params["name"]` / `payload.get("params", ...).get("name")` 形式读取的参数名（最多 12 个）。仅当原 case 未声明 `methods` 时才用探测结果填充 `methods`。
+- 补全 `environment.observed`（`python`、`implementation`、`platform`、`float_mode`，仅在缺失或为空时写入），保留已有 `required`；没有 claims 时写入提醒性 `notes`；草稿生成后必须人工核对 `_intake` 块（`source_case`、`scanned_files`、`methods_in_draft`、`discovered_candidate_scripts`、`discovered_material_ids`、`observed_env_filled`、`aliases_applied`、`notes`、`warnings`）再用于 `run`。
+- 诊断：输入不存在或输入目录无 JSON 抛 `NumReproError`（退出码 2，`input_missing`/`case_json_missing`）；输出路径是文件抛 `intake_out_invalid`；非空输出目录未加 `--force` 抛 `intake_out_exists`。

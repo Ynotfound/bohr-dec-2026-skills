@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import argparse
 import copy
+import csv
+import io
 import json
 import os
 import sys
 import tempfile
 
 import np_compare as C
+import np_converge as V
+import np_intake as I
 import np_params as P
 import np_runner as R
 import np_util as U
@@ -39,7 +43,7 @@ def normalize_case(raw):
     case_id = str(raw_id) if raw_id not in (None, '') else 'unknown'
     if raw_id in (None, ''):
         diags.append(U.diag('case_id_missing', 'case has no case_id or id; using unknown'))
-    methods_raw = U.pick(raw, ['methods', 'candidates', 'implementations'], [])
+    methods_raw = U.pick(raw, ['methods', 'candidates', 'implementations', 'candidate_methods', 'method_list'], [])
     if isinstance(methods_raw, dict):
         converted = []
         for key in sorted(methods_raw):
@@ -74,12 +78,12 @@ def normalize_case(raw):
         entry['id'] = mid
         entry['params'] = [P.norm_name(x) for x in _as_string_list(U.pick(item, ['params', 'parameters', 'needs'], []))]
         methods.append(entry)
-    claims_raw = U.pick(raw, ['claims', 'paper_claims', 'targets', 'reported_metrics', 'expected_metrics'], [])
+    claims_raw = U.pick(raw, ['claims', 'paper_claims', 'targets', 'reported_metrics', 'expected_metrics', 'reported_results', 'reported_values', 'paper_results', 'table_values'], [])
     if claims_raw is None:
         claims_raw = []
     if not isinstance(claims_raw, list):
         raise U.NumReproError('claims must be a list', [U.diag('claims_invalid', 'claims section must be a list of claim objects')])
-    params_raw = U.pick(raw, ['parameters', 'params', 'hyperparameters'], [])
+    params_raw = U.pick(raw, ['parameters', 'params', 'hyperparameters', 'parameter_entries', 'paper_parameters'], [])
     if isinstance(params_raw, dict):
         raise U.NumReproError('parameters must keep provenance', [U.diag('parameters_shape', 'parameters is an object; expected a list of {name, value, unit, source, locator} entries so provenance is not lost')])
     if not isinstance(params_raw, list):
@@ -141,6 +145,9 @@ def normalize_case(raw):
             'id': str(item.get('id')), 'kind': str(item.get('kind') or item.get('type') or 'unspecified'),
             'status': status, 'present': status not in MISSING_STATUSES, 'blocking': blocking,
             'locator': item.get('locator'), 'locator_text': U.locator_label(item.get('locator')),
+            'path': str(item.get('path') or ''),
+            'sha256': str(item.get('sha256') or ''),
+            'bytes': item.get('bytes') if isinstance(item.get('bytes'), int) else None,
             'note': U.clean_text(item.get('note') or '', 300),
         })
     priority = raw.get('source_priority') or {}
@@ -151,10 +158,74 @@ def normalize_case(raw):
         'aliases': alias_map, 'required_names': required_names, 'tol_default': tol_default,
         'tol_direction': tol_direction, 'env': env_raw, 'materials': cleaned_materials,
         'priority': priority, 'diags': diags, 'raw': raw,
+        'convergence_raw': U.pick(raw, ['convergence', 'convergence_studies', 'grid_studies', 'studies', 'step_studies'], []),
     }
 
 
-def _build_sources(claim_records, params_report, env_findings, materials):
+_CONTRACT_MAP = {
+    'case_id': lambda rep: rep['case_id'],
+    'status': lambda rep: rep['verdict']['label'],
+    'verdict': lambda rep: rep['verdict'],
+    'verdict_label': lambda rep: rep['verdict']['label'],
+    'confidence': lambda rep: rep['confidence'],
+    'summary': lambda rep: rep['summary'],
+    'claims': lambda rep: rep['claims'],
+    'claim_results': lambda rep: rep['claims'],
+    'comparisons': lambda rep: rep['claims'],
+    'parameters': lambda rep: rep['parameters'],
+    'parameter_table': lambda rep: rep['parameters'],
+    'environment': lambda rep: rep['environment'],
+    'environment_findings': lambda rep: rep['environment'].get('findings', []),
+    'materials': lambda rep: rep['materials'],
+    'method_runs': lambda rep: rep['method_runs'],
+    'runs': lambda rep: rep['method_runs'],
+    'convergence': lambda rep: rep.get('convergence', []),
+    'convergence_studies': lambda rep: rep.get('convergence', []),
+    'sources': lambda rep: rep['sources'],
+    'evidence': lambda rep: rep['sources'],
+    'uncertainty': lambda rep: rep['uncertainty'],
+    'limitations': lambda rep: rep['limitations'],
+    'diagnostics': lambda rep: rep['diagnostics'],
+    'change_log': lambda rep: rep['change_log'],
+    'runtime': lambda rep: rep['runtime'],
+    'executed': lambda rep: rep['executed'],
+    'report': lambda rep: rep,
+    'reproduction': lambda rep: rep,
+}
+_CONTRACT_META = {'output_contract', 'contract', 'required_fields', 'required', 'fields', 'keys', 'output_fields', 'columns'}
+
+
+def _contract_fields(raw):
+    if not isinstance(raw, dict):
+        return []
+    raw_contract = raw.get('output_contract')
+    if raw_contract is None:
+        raw_contract = raw.get('contract')
+    fields = []
+    if isinstance(raw_contract, str):
+        fields = [part.strip() for part in raw_contract.replace('\n', ',').split(',') if part.strip()]
+    elif isinstance(raw_contract, list):
+        fields = [str(part).strip() for part in raw_contract if str(part).strip()]
+    elif isinstance(raw_contract, dict):
+        inner = None
+        for key in ('required_fields', 'required', 'fields', 'keys', 'output_fields', 'columns'):
+            if isinstance(raw_contract.get(key), (list, str)):
+                inner = raw_contract[key]
+                break
+        if isinstance(inner, str):
+            fields = [part.strip() for part in inner.replace('\n', ',').split(',') if part.strip()]
+        elif isinstance(inner, list):
+            fields = [str(part).strip() for part in inner if str(part).strip()]
+        else:
+            fields = [str(key).strip() for key in raw_contract if str(key).strip() and str(key) not in _CONTRACT_META]
+    result = []
+    for field in fields:
+        if field and field not in result:
+            result.append(field)
+    return result
+
+
+def _build_sources(claim_records, params_report, env_findings, materials, convergence_records=None):
     sources = {}
 
     def add(locator, label, used_for):
@@ -184,13 +255,16 @@ def _build_sources(claim_records, params_report, env_findings, materials):
         add(finding.get('locator'), finding.get('locator_text', ''), 'environment:' + finding['key'])
     for item in materials:
         add(item.get('locator'), item.get('locator_text', ''), 'material:' + item['id'])
+    for rec in convergence_records or []:
+        add(rec.get('locator'), rec.get('locator_text', ''), 'study:' + str(rec.get('study_id')))
+        add(rec.get('reference_locator'), U.locator_label(rec.get('reference_locator')), 'study_reference:' + str(rec.get('study_id')))
     if not sources and claim_records:
         fallback_key = 'case_input (no locator provided)'
         sources[fallback_key] = {'text': fallback_key, 'locator': None, 'used_for': set('claim:' + rec['claim_id'] for rec in claim_records)}
     return [{'text': key, 'locator': sources[key]['locator'], 'used_for': sorted(sources[key]['used_for'])} for key in sorted(sources)]
 
 
-def _assemble_report(norm, claim_records, params_report, env_findings, method_runs, sensitivity_records, verdict, confidence, sources, material_records, diags, executed, case_meta):
+def _assemble_report(norm, claim_records, params_report, env_findings, method_runs, sensitivity_records, verdict, confidence, sources, material_records, diags, executed, case_meta, convergence_records=None, contract=None):
     req_total = sum(1 for rec in claim_records if rec.get('required', True))
     summary = dict(verdict['counts'])
     summary.update({
@@ -200,6 +274,7 @@ def _assemble_report(norm, claim_records, params_report, env_findings, method_ru
         'attributed_suspected': sum(1 for rec in claim_records if (rec.get('attribution') or {}).get('confidence') == 'suspected'),
         'attributed_open': sum(1 for rec in claim_records if (rec.get('attribution') or {}).get('confidence') == 'open'),
     })
+    summary.update(V.summary_counts(convergence_records or []))
     uncertainty = []
     for rec in claim_records:
         if rec['status'] != 'match':
@@ -215,12 +290,18 @@ def _assemble_report(norm, claim_records, params_report, env_findings, method_ru
     for item in material_records:
         if not item['present']:
             uncertainty.append({'kind': 'material', 'ref': item['id'], 'status': item['status'], 'cause': 'material_missing', 'action': 'Register the missing material explicitly; do not substitute an unrelated source silently.'})
+    for rec in convergence_records or []:
+        if rec.get('status') not in ('match', 'informational'):
+            uncertainty.append({'kind': 'convergence', 'ref': rec.get('study_id'), 'status': rec.get('status'), 'cause': rec.get('cause'), 'action': rec.get('action', '')})
     limitations = [
         'Candidate methods are not the original authors code unless the case pins an upstream commit.',
         'The verdict covers only the listed claims and the recorded environment; metrics without pre-registered tolerances stay indeterminate.',
         'Float comparisons use exact decimal readings of repr-level values; sub-ulp behaviour inside a candidate cannot be recovered.',
         'Counterfactual sensitivity reruns are capped at 6 extra executions and only test documented alternative parameter values.',
     ]
+    for rec in convergence_records or []:
+        if rec.get('status') != 'match':
+            limitations.append('Convergence study %s: %s (%s).' % (rec.get('study_id'), rec.get('status'), rec.get('cause') or 'no cause'))
     if not executed:
         limitations.append('Methods were not executed (--no-exec); no measured values are available.')
     return {
@@ -229,7 +310,10 @@ def _assemble_report(norm, claim_records, params_report, env_findings, method_ru
         'runtime': R.runtime_info(), 'verdict': verdict, 'confidence': confidence,
         'summary': summary, 'claims': claim_records, 'parameters': params_report,
         'environment': {'findings': env_findings}, 'materials': material_records,
-        'method_runs': method_runs, 'sensitivity': sensitivity_records, 'sources': sources,
+        'method_runs': method_runs, 'sensitivity': sensitivity_records,
+        'convergence': list(convergence_records or []),
+        'contract': dict(contract or {'fields': [], 'mapped': [], 'unmapped': []}),
+        'sources': sources,
         'uncertainty': uncertainty, 'limitations': limitations, 'diagnostics': diags,
         'change_log': ['generated by numrepro ' + U.VERSION + ' from the actual input case and executed candidate outputs'],
     }
@@ -357,6 +441,56 @@ def execute_pipeline(raw, case_path, workdir, do_exec=True, sensitivity=True):
                     break
             if budget <= 0:
                 break
+    studies, sdiags = V.normalize_studies(norm.get('convergence_raw', []), method_ids, norm['aliases'])
+    diags.extend(sdiags)
+    convergence_records = []
+    study_budget = V.STUDY_RUN_BUDGET
+    for study in studies:
+        level_rows = []
+        mid = study['method']
+        method_info = method_by_id.get(mid)
+        for level_index, value_shown in enumerate(study['values']):
+            row = {'parameter_value': value_shown, 'run_status': 'invalid_spec', 'metric_value': None,
+                   'run_tag': None, 'output_sha256': None, 'detail': ';'.join(study['spec_problems'])}
+            if not study['spec_problems']:
+                if method_info is None:
+                    row.update({'run_status': 'blocked', 'detail': 'method_not_found:' + mid})
+                elif mid in blocked:
+                    row.update({'run_status': 'blocked', 'detail': blocked[mid]})
+                elif study_budget <= 0:
+                    row.update({'run_status': 'blocked', 'detail': 'study_budget_exceeded'})
+                else:
+                    study_budget -= 1
+                    base_params = resolved_for.get(mid)
+                    if base_params is None:
+                        base_params = contexts.get('global') or {}
+                    params_study = {}
+                    for pname in sorted(base_params):
+                        prec = base_params[pname]
+                        if prec['status'] == 'resolved':
+                            params_study[pname] = prec['value']
+                    params_study[study['parameter']] = value_shown
+                    run_tag = 'conv_%s_L%d' % (P.norm_name(study['study_id']), level_index + 1)
+                    run = R.run_method(method_info, params_study, norm['case_id'], params_study.get('seed'), case_dir, workdir, run_tag=run_tag)
+                    method_runs.append(run)
+                    row['run_tag'] = run_tag
+                    row['output_sha256'] = run.get('output_sha256')
+                    if run['status'] != 'ok':
+                        row['run_status'] = 'run_failed'
+                        row['detail'] = run['status']
+                    else:
+                        metrics = run.get('metrics') or {}
+                        if study['metric'] not in metrics or metrics[study['metric']] is None:
+                            row['run_status'] = 'metric_absent'
+                            row['detail'] = 'available=' + ','.join(sorted(metrics))
+                        elif U.as_float(metrics[study['metric']]) is None:
+                            row['run_status'] = 'metric_invalid'
+                            row['detail'] = 'non_finite_metric'
+                        else:
+                            row['run_status'] = 'ok'
+                            row['metric_value'] = metrics[study['metric']]
+            level_rows.append(row)
+        convergence_records.append(V.evaluate_study(study, level_rows))
     env_findings, ediags = C.evaluate_environment(norm['env'])
     diags.extend(ediags)
     for rec in claim_records:
@@ -380,15 +514,20 @@ def execute_pipeline(raw, case_path, workdir, do_exec=True, sensitivity=True):
         for m in norm['materials']
     ]
     verdict = C.compute_verdict(claim_records, env_findings, params_report, material_records)
+    verdict = V.apply_verdict_conditions(verdict, convergence_records)
     confidence = C.compute_confidence(claim_records, env_findings, params_report)
-    sources = _build_sources(claim_records, params_report, env_findings, material_records)
+    confidence = V.downgrade_confidence(confidence, convergence_records)
+    sources = _build_sources(claim_records, params_report, env_findings, material_records, convergence_records)
     if claim_records and sources and sources[0]['text'] == 'case_input (no locator provided)':
         diags.append(U.diag('source_locator_missing', 'no claim, parameter, environment or material locators were provided; sources fall back to the input case file'))
     case_meta = {
         'name': os.path.basename(case_path) if case_path else '',
         'sha256': U.sha256_text(U.canonical_json(raw)),
     }
-    report = _assemble_report(norm, claim_records, params_report, env_findings, method_runs, sensitivity_records, verdict, confidence, sources, material_records, diags, do_exec, case_meta)
+    contract_fields = _contract_fields(raw)
+    contract = {'fields': contract_fields, 'mapped': [f for f in contract_fields if f in _CONTRACT_MAP],
+                'unmapped': [f for f in contract_fields if f not in _CONTRACT_MAP]}
+    report = _assemble_report(norm, claim_records, params_report, env_findings, method_runs, sensitivity_records, verdict, confidence, sources, material_records, diags, do_exec, case_meta, convergence_records=convergence_records, contract=contract)
     return norm, report
 
 
@@ -441,6 +580,23 @@ def render_markdown(report):
         lines.extend(['', '## Sensitivity reruns', '', '| id | run | claims matched under alternative |', '| --- | --- | --- |'])
         for item in report['sensitivity']:
             lines.append('| %s | %s | %s |' % (_md(item['id']), _md(item['run_status']), _md(', '.join(item.get('matches') or []) or '-')))
+    studies = report.get('convergence') or []
+    if studies:
+        lines.extend(['', '## Convergence studies', '', '| study | method | parameter | level | value | run | metric | error | ratio | observed_order | study_status | cause |', '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |'])
+        for rec in studies:
+            for row in rec.get('levels', []):
+                lines.append('| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |' % (
+                    _md(rec.get('study_id')), _md(rec.get('method')), _md(rec.get('parameter')), _md(row.get('level')),
+                    _md(U.fmt(row.get('parameter_value'), 12)), _md(row.get('run_status')), _md(rec.get('metric')),
+                    _md(U.fmt(row.get('error'), 12)), _md(U.fmt(row.get('error_ratio'), 12)), _md(U.fmt(row.get('observed_order'), 12)),
+                    _md(rec.get('status')), _md(rec.get('cause') or '-')))
+        lines.extend(['', 'Order summary:', ''])
+        for rec in studies:
+            flags = ', '.join((rec.get('stability') or {}).get('flags') or []) or '-'
+            lines.append('- %s: claimed=%s observed=%s fit=%s tolerance=%s gap=%s status=%s cause=%s flags=%s' % (
+                _md(rec.get('study_id')), _md(U.fmt(rec.get('claimed_order'))), _md(U.fmt(rec.get('observed_order'), 12)),
+                _md(U.fmt(rec.get('fit_order'), 12)), _md(U.fmt(rec.get('order_tolerance'))), _md(U.fmt(rec.get('order_gap'), 12)),
+                _md(rec.get('status')), _md(rec.get('cause') or '-'), _md(flags)))
     lines.extend(['', '## Materials', '', '| id | kind | status | blocking | note |', '| --- | --- | --- | --- | --- |'])
     for item in report['materials']:
         lines.append('| %s | %s | %s | %s | %s |' % (_md(item['id']), _md(item['kind']), _md(item['status']), 'yes' if item['blocking'] else 'no', _md(item.get('note') or '-')))
@@ -481,8 +637,26 @@ def write_outputs(report, original_raw, outdir, base_result_path=None):
     result['uncertainty'] = report['uncertainty']
     result['sources'] = report['sources']
     result['change_log'] = report['change_log']
+    if 'convergence' not in result:
+        result['convergence'] = report.get('convergence') or []
+    for field in (report.get('contract') or {}).get('fields', []):
+        if field in result:
+            continue
+        builder = _CONTRACT_MAP.get(field)
+        if builder is not None:
+            result[field] = builder(report)
+        else:
+            result[field] = {'status': 'not_produced', 'note': 'output_contract field not produced by numrepro; fill it from report.json'}
     U.write_json(result_path, result)
     U.write_text(md_path, render_markdown(report))
+    convergence = report.get('convergence') or []
+    if convergence:
+        buf = io.StringIO()
+        writer = csv.writer(buf, lineterminator='\n')
+        writer.writerow(V.CSV_COLUMNS)
+        for row in V.csv_rows(convergence):
+            writer.writerow(row)
+        U.write_text(os.path.join(outdir, 'convergence.csv'), buf.getvalue())
     return report_path, result_path, md_path
 
 
@@ -491,7 +665,7 @@ def cmd_inspect(args):
     if not isinstance(raw, dict):
         raise U.NumReproError('case file must contain a JSON object', [U.diag('case_not_object', 'top-level JSON must be an object')])
     norm = normalize_case(raw)
-    known = {'case_id', 'id', 'input_id', 'methods', 'candidates', 'implementations', 'claims', 'paper_claims', 'targets', 'reported_metrics', 'expected_metrics', 'parameters', 'params', 'hyperparameters', 'required_params', 'param_aliases', 'tolerance_policy', 'tolerances', 'default_tolerance', 'environment', 'env', 'materials', 'source_priority', 'audit_expected'}
+    known = {'case_id', 'id', 'input_id', 'methods', 'candidates', 'implementations', 'candidate_methods', 'method_list', 'claims', 'paper_claims', 'targets', 'reported_metrics', 'expected_metrics', 'reported_results', 'reported_values', 'paper_results', 'table_values', 'parameters', 'params', 'hyperparameters', 'parameter_entries', 'paper_parameters', 'required_params', 'param_aliases', 'tolerance_policy', 'tolerances', 'default_tolerance', 'environment', 'env', 'materials', 'source_priority', 'audit_expected', 'output_contract', 'contract'}
     unknown = sorted(k for k in raw if k not in known)
     methods_view = [{'id': m['id'], 'path': m.get('path') or m.get('script') or m.get('entry') or ('inline' if m.get('code') is not None else None), 'command': bool(m.get('command')), 'params': m.get('params', [])} for m in norm['methods']]
     env_required = norm['env'].get('required', {}) if isinstance(norm['env'], dict) else {}
@@ -504,6 +678,8 @@ def cmd_inspect(args):
         'environment_requirements': env_count,
         'materials': len(norm['materials']),
         'missing_materials': [m['id'] for m in norm['materials'] if not m['present']],
+        'convergence_studies': len(norm['convergence_raw']) if isinstance(norm['convergence_raw'], list) else 1,
+        'output_contract_fields': _contract_fields(raw),
         'unknown_top_level_keys': unknown,
         'diagnostics': norm['diags'],
     }
@@ -514,6 +690,7 @@ def cmd_inspect(args):
         print('methods: %d (%s)' % (len(methods_view), ', '.join(m['id'] for m in methods_view) or '-'))
         print('claims: %d; parameter entries: %d; required params: %s' % (summary['claims'], summary['parameter_entries'], ', '.join(norm['required_names']) or '-'))
         print('tolerance default: %s; environment requirements: %d; materials: %d (missing: %s)' % ('yes' if summary['tolerance_default'] else 'no', env_count, len(norm['materials']), ', '.join(summary['missing_materials']) or 'none'))
+        print('convergence studies: %d; output contract fields: %s' % (summary['convergence_studies'], ', '.join(summary['output_contract_fields']) or 'none'))
         if unknown:
             print('unrecognized top-level keys: ' + ', '.join(unknown))
         for item in norm['diags']:
@@ -546,7 +723,12 @@ def cmd_demo(args):
     print('synthetic demo case (fictional fixture, not an official case)')
     print('verdict: %s (confidence: %s)' % (report['verdict']['label'], report['confidence']))
     print('summary: ' + U.canonical_json(report['summary'], pretty=False))
-    print('wrote report.json, result.json, report.md in ' + outdir)
+    for rec in report.get('convergence') or []:
+        print('study %s (%s on %s): claimed=%s observed=%s status=%s cause=%s' % (
+            rec.get('study_id'), rec.get('method'), rec.get('parameter'),
+            U.fmt(rec.get('claimed_order')), U.fmt(rec.get('observed_order'), 12),
+            rec.get('status'), rec.get('cause') or '-'))
+    print('wrote report.json, result.json, report.md, convergence.csv in ' + outdir)
     return 0
 
 
@@ -614,6 +796,12 @@ def cmd_verify(args):
                 failures.append('result.json changed original case fields: ' + ', '.join(changed))
             if not missing_keys and not changed:
                 checks.append('input_fields_preserved')
+            contract_fields = _contract_fields(raw)
+            absent_fields = [field for field in contract_fields if field not in result]
+            if absent_fields:
+                failures.append('result.json missing output_contract fields: ' + ', '.join(absent_fields))
+            elif contract_fields:
+                checks.append('output_contract_fields')
         if result.get('reproduction') != report:
             failures.append('result.json reproduction block differs from report.json')
         else:
@@ -639,6 +827,30 @@ def cmd_verify(args):
             failures.append('summary counts inconsistent: ' + ', '.join(bad_counts))
         else:
             checks.append('summary_counts')
+        conv_records = report.get('convergence') if isinstance(report, dict) else None
+        if isinstance(conv_records, list):
+            expected_conv = {'convergence_total': len(conv_records), 'convergence_match': 0, 'convergence_mismatch': 0,
+                             'convergence_indeterminate': 0, 'convergence_missing': 0}
+            for rec in conv_records:
+                cstatus = rec.get('status') if isinstance(rec, dict) else None
+                if cstatus == 'match':
+                    expected_conv['convergence_match'] += 1
+                elif cstatus == 'mismatch':
+                    expected_conv['convergence_mismatch'] += 1
+                elif cstatus == 'indeterminate_roundoff_limited':
+                    expected_conv['convergence_indeterminate'] += 1
+                elif cstatus == 'missing_measurement':
+                    expected_conv['convergence_missing'] += 1
+            bad_conv = sorted(k for k, v in expected_conv.items() if summary.get(k) != v)
+            if bad_conv:
+                failures.append('convergence summary counts inconsistent: ' + ', '.join(bad_conv))
+            else:
+                checks.append('convergence_counts')
+            csv_path = os.path.join(outdir, 'convergence.csv')
+            if conv_records and not os.path.isfile(csv_path):
+                failures.append('missing output file: convergence.csv')
+            elif conv_records:
+                checks.append('convergence_table')
         bad_hashes = []
         for run in runs:
             if isinstance(run, dict) and run.get('status') == 'ok':
@@ -699,6 +911,15 @@ def cmd_baseline(args):
         })
     naive_overall = C.naive_verdict([row['naive'] for row in rows])
     rigorous_overall = report['verdict']['label']
+    conv_expected = expected.get('convergence') if isinstance(expected.get('convergence'), dict) else {}
+    conv_rows = []
+    for rec in report.get('convergence') or []:
+        exp = conv_expected.get(rec['study_id']) or {}
+        conv_rows.append({
+            'study_id': rec['study_id'], 'naive': V.naive_study_result(rec),
+            'rigorous': {'status': rec.get('status'), 'cause': rec.get('cause')},
+            'expected': {'status': exp.get('status'), 'cause': exp.get('cause')},
+        })
 
     def score(key, overall):
         return {
@@ -718,6 +939,56 @@ def cmd_baseline(args):
         'naive': score('naive', naive_overall), 'rigorous': score('rigorous', rigorous_overall),
         'rows': rows,
     }
+    if conv_rows:
+        def conv_score(key):
+            return {
+                'status_correct': sum(1 for row in conv_rows if row[key]['status'] == row['expected']['status']),
+                'cause_correct': sum(1 for row in conv_rows if row[key]['status'] == row['expected']['status'] and row[key]['cause'] == row['expected']['cause']),
+                'studies_total': len(conv_rows),
+                'overclaim_studies': [row['study_id'] for row in conv_rows if row[key]['status'] == 'match' and row['expected']['status'] not in ('match', None)],
+                'wrong_causes': [row['study_id'] for row in conv_rows if row[key]['cause'] != row['expected']['cause']],
+            }
+        summary['convergence'] = {'naive': conv_score('naive'), 'rigorous': conv_score('rigorous'), 'rows': conv_rows}
+    print(U.canonical_json(summary, pretty=True))
+    return 0
+
+
+def cmd_intake(args):
+    source = os.path.abspath(args.input)
+    root = os.path.abspath(args.root) if args.root else None
+    if os.path.isdir(source):
+        case_path = None
+        names = sorted(os.listdir(source))
+        if 'case.json' in names and os.path.isfile(os.path.join(source, 'case.json')):
+            case_path = os.path.join(source, 'case.json')
+        else:
+            for name in names:
+                if name.lower().endswith('.json') and os.path.isfile(os.path.join(source, name)):
+                    case_path = os.path.join(source, name)
+                    break
+        if case_path is None:
+            raise U.NumReproError('no case JSON found in input directory', [U.diag('case_json_missing', 'input directory has no case.json or other top-level .json file')])
+        if root is None:
+            root = source
+    else:
+        if not os.path.isfile(source):
+            raise U.NumReproError('input path not found', [U.diag('input_missing', 'intake input path does not exist')])
+        case_path = source
+        if root is None:
+            root = os.path.dirname(source)
+    raw = U.load_json(case_path, 'case file')
+    if not isinstance(raw, dict):
+        raise U.NumReproError('case file must contain a JSON object', [U.diag('case_not_object', 'top-level JSON must be an object')])
+    out_dir = os.path.abspath(args.out)
+    if os.path.exists(out_dir) and not os.path.isdir(out_dir):
+        raise U.NumReproError('intake output must be a directory path', [U.diag('intake_out_invalid', 'output path exists and is not a directory')])
+    if os.path.exists(out_dir) and os.listdir(out_dir) and not args.force:
+        raise U.NumReproError('intake output directory is not empty', [U.diag('intake_out_exists', 'choose a new directory or pass --force to overwrite the draft')])
+    draft_path = os.path.join(out_dir, 'case.draft.json')
+    draft, summary = I.build_draft(raw, root, case_path, draft_path)
+    U.write_json(draft_path, draft)
+    summary = dict(summary)
+    summary['draft_path'] = draft_path
     print(U.canonical_json(summary, pretty=True))
     return 0
 
@@ -742,6 +1013,11 @@ def build_parser():
     p_verify.add_argument('out')
     p_base = sub.add_parser('baseline', help='compare naive rounding-equality checking with the rigorous pipeline on a synthetic fixture')
     p_base.add_argument('case')
+    p_intake = sub.add_parser('intake', help='adapt an arbitrary input package into a numrepro case draft')
+    p_intake.add_argument('input', help='input package directory or case JSON file')
+    p_intake.add_argument('out', help='directory for the generated case.draft.json')
+    p_intake.add_argument('--root', default=None, help='package root to scan (default: input dir or case file dir)')
+    p_intake.add_argument('--force', action='store_true', help='overwrite an existing draft in a non-empty output directory')
     return parser
 
 
@@ -751,7 +1027,7 @@ def main(argv=None):
     if not args.command:
         parser.print_help()
         return 2
-    handlers = {'inspect': cmd_inspect, 'run': cmd_run, 'demo': cmd_demo, 'verify': cmd_verify, 'baseline': cmd_baseline}
+    handlers = {'inspect': cmd_inspect, 'run': cmd_run, 'demo': cmd_demo, 'verify': cmd_verify, 'baseline': cmd_baseline, 'intake': cmd_intake}
     try:
         return handlers[args.command](args)
     except U.NumReproError as exc:

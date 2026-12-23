@@ -1,6 +1,6 @@
 ---
 name: reading-numerics
-description: "复现并验证研究论文中的数值方法：对来源冲突的参数做溯源裁定与单位换算，在离线确定性环境中运行候选实现，按预注册容差逐条比对论文报告值，并给出可复核的归因、结论与自查。Use to reconcile parameter provenance, run numerical methods from research papers offline, compare metrics against paper claims under pre-registered tolerances, attribute mismatches with evidence, and verify a reproducible report."
+description: "复现并验证研究论文中的数值方法：对来源冲突的参数做溯源裁定与单位换算，在离线确定性环境中运行候选实现，按预注册容差逐条比对论文报告值，做步长/网格收敛阶与稳定性检验，必要时从任意输入包生成可审阅的 case 草稿并回填 output_contract 字段，给出可复核的归因、结论与自查。Use to reconcile parameter provenance, run numerical methods from research papers offline, compare metrics against paper claims under pre-registered tolerances, verify convergence order and stability with error norms and grid tables, adapt an arbitrary input package into an auditable case draft, fill output contract fields, attribute mismatches with evidence, and verify a reproducible report."
 ---
 
 # Reading Numerics · 论文数值方法复现与验证
@@ -21,14 +21,18 @@ description: "复现并验证研究论文中的数值方法：对来源冲突的
 3. 建声称值清单：每条记录方法 id、指标名、论文显示值（保留原始位数写入 `value_text`）、预注册容差与方向。绝不存在「默认容差等于 0」或「看起来差不多就算对」的隐含规则。
 4. 检查环境要求：Python/依赖版本、随机种子、浮点模式，区分 `required` 与 `observed`。
 5. 登记材料可得性：论文、作者代码、原始数据分别是什么状态；缺失会阻塞复现的标记 `blocking: true`。
+6. 读输出契约：记下题面要求 `result.json` 必须包含的字段（`output_contract`/`contract`）；`run` 会把可映射字段从报告回填，未知字段写占位说明，绝不丢弃草稿里的原值。
+7. 若输入包布局陌生（字段别名不同、脚本藏在子目录、缺少 case 描述），先跑 `intake` 生成 `case.draft.json` 并核对 `_intake` 记录，再进入 `run`。
 
 ## 3. 工具映射
 
 | 文件 | 作用 |
 | --- | --- |
-| `scripts/numrepro.py` | 命令行入口：`inspect` / `run` / `demo` / `verify` / `baseline` |
+| `scripts/numrepro.py` | 命令行入口：`inspect` / `intake` / `run` / `demo` / `verify` / `baseline` |
 | `scripts/np_params.py` | 参数溯源、单位换算、冲突裁定、备选值 |
 | `scripts/np_compare.py` | 精确有理数容差比较、环境规格比对、归因、结论与置信度、朴素基线 |
+| `scripts/np_converge.py` | 收敛阶/步长/稳定性研究：精确误差、观测阶与拟合阶、噪声下限、结论条件 |
+| `scripts/np_intake.py` | 输入包适配：别名映射、文件清单与 sha256、候选脚本与参数名探测、环境补全 |
 | `scripts/np_runner.py` | 离线确定性子进程运行候选方法，清洗指标，可移植路径与哈希 |
 | `scripts/np_util.py` | 错误与诊断、JSON/文本读写、规范序列化、哈希、格式化 |
 | `assets/demo_case.json` | 自造合成演示（虚构的 SYN-QUAD-001，复合 Simpson 与 3 点 Gauss-Legendre） |
@@ -41,10 +45,13 @@ description: "复现并验证研究论文中的数值方法：对来源冲突的
 在技能根目录（容器中常见为 `/skills/weekly-skill`）执行，全部命令加 `-B` 避免生成字节码：
 
 ```bash
+# 0) 输入包布局陌生时先生成 case 草稿并核对 _intake（不执行候选代码）
+python3 -B scripts/numrepro.py intake /input /app/work/intake-out
+
 # 1) 只看结构，不执行任何候选代码
 python3 -B scripts/numrepro.py inspect /input/case.json --json
 
-# 2) 先写或复用题面草稿（保留题面要求的全部字段），再运行并回填
+# 2) 先写或复用题面草稿（保留题面要求的全部字段），再运行并回填（含 convergence.csv）
 python3 -B scripts/numrepro.py run /input/case.json /app/work/out --result /app/work/draft_result.json
 
 # 3) 自查产物：结构、字段保留、计数一致、运行哈希、确定性重放
@@ -65,6 +72,9 @@ python3 -B scripts/numrepro.py baseline assets/demo_case.json
 - `--no-exec` 用于审阅参数与环境；此时所有方法记为 `blocked`（`execution_disabled`），结论只能是 `cannot_determine`。
 - 候选方法由 case 声明：`path` 指向相对 case 的脚本，或 `code` 内联源码。执行前人工看一眼这些代码，确认没有网络、删除、凭据访问等行为；运行器只设置最小环境变量并把 TMP 指向工作目录。
 - 有题面草稿时用 `--result draft.json`：草稿里的全部字段（含题面自定义字段）原样保留，只追加 `case_id` 与 `reproduction` 块；不要凭空删改题面字段。
+- `intake <输入目录或case.json> <输出目录>` 只做结构适配，不改写论文数值：映射常见别名（如 `reported_results→claims`、`candidate_methods→methods`、`contract→output_contract`），为输入包内文件登记 sha256/字节数，探测含 `__main__`/`json`/`sys.argv`/`metrics` 的候选脚本并嗅探其读取的参数名，补全 `environment.observed`，所有改动记在 `_intake` 块。生成的 `case.draft.json` 必须人工核对后再 `run`；非空输出目录需 `--force`。
+- `studies`（别名 `convergence`/`convergence_studies`/`grid_studies`）声明收敛研究：`method`、`parameter`、`metric`、`values`（至少两个互异正数）、`reference`（省略则用最细层作参考）、`claimed_order`、`order_tolerance`。每个 level 是独立 `method_runs` 记录（`run_tag=conv_<study>_L<k>`），全局研究运行预算 16 次；结果写入 `report.json.convergence` 与 `convergence.csv`。未声明容差、容差非法、研究规格不全分别落 `tolerance_missing`/`tolerance_invalid`/`invalid_study`，不会默认放行。
+- 题面 `output_contract` 字段：`result.json` 保留原始 `output_contract`，缺少的契约字段按映射（`verdict`、`summary`、`claims`、`method_runs`、`convergence`、`sources`、`uncertainty` 等）从报告回填；未知字段写入 `{"status": "not_produced", ...}` 占位，不伪造内容。草稿已提供的字段优先，不被覆盖。
 - 先交付部分结果：分析到一半被打断时，把已确认的参数表、冲突清单与未决项写入草稿，不要编造未运行得到的数值。
 
 ## 5. 判定摘要（完整规则见 `references/rules.md`）
@@ -75,15 +85,17 @@ python3 -B scripts/numrepro.py baseline assets/demo_case.json
 - 声称值带显示位数时计算半 ulp：超出容差但在半 ulp 内记 `indeterminate_within_paper_rounding`（原因 `paper_rounding`），不硬判 match/mismatch。
 - 极小容差违反时检查 float64 噪声下限 `max(1,|ref|,|meas|) * 2^-47`，落入则原因记 `floating_point_noise`。
 - 不一致先跑参数冲突敏感性重跑（最多 6 次）：备选值能复现则归因 `parameter_conflict_sensitive`（已确认）。
+- 收敛研究：误差用精确分数 `|metric - reference|`，噪声下限 `max(1,|ref|,|val|)*2^-47`；相邻层观测阶 `p = log(e_prev/e_cur)/log(r)`（`r` 为相邻参数比），拟合阶取 `log(error)` 对 `log(parameter)` 的最小二乘斜率（按细化方向取正）。`claimed_order` 与 `order_tolerance` 同时预注册才判定：`|p - claimed| <= tol` 记 `match`，否则 `mismatch`（`order_outside_tolerance`）；最细层落入噪声下限记 `indeterminate_roundoff_limited`（`floating_point_noise`）；误差非单调记 `mismatch`（`non_monotonic_error`）；无 `claimed_order` 只报告观测阶（`informational`）；缺层/方法失败/指标缺失记 `missing_measurement` 并给原因。必需研究的 `match`/`mismatch` 写入 `conditions`（`convergence_match:...`、`convergence_mismatch:...`），必需研究 `mismatch` 把 `reproduced` 降为 `partially_reproduced`，弱状态把 `high` 置信度降为 `medium`。
 - 结论标签：`reproduced` / `partially_reproduced` / `not_reproduced` / `cannot_determine`；置信度 `high` / `medium` / `low`。未解释的不一致只能写 `unexplained`（open），不得断言论文错误。
 
 ## 6. 输出契约
 
 `run` 在输出目录写出：
 
-- `result.json`：以题面/草稿为基础保留**全部**原始字段，必有 `case_id`，并嵌入 `status`、`verdict`、`reproduction`（含完整 report 摘要与自检信息）、`uncertainty`、`sources`、`change_log`。
-- `report.json`：完整机器可读报告（参数台账、冲突、方法运行记录含哈希、敏感性重跑、环境比对、逐条比对与归因、诊断、局限）。
-- `report.md`：供人读的同一结论。
+- `result.json`：以题面/草稿为基础保留**全部**原始字段，必有 `case_id`，并嵌入 `status`、`verdict`、`reproduction`（含完整 report 摘要与自检信息）、`uncertainty`、`sources`、`change_log`、`convergence`（各研究摘要）；缺少的 `output_contract` 字段从报告回填（未知字段写占位），已有字段不覆盖。
+- `report.json`：完整机器可读报告（参数台账、冲突、方法运行记录含哈希、敏感性重跑、收敛研究 `convergence`、契约映射 `contract`、环境比对、逐条比对与归因、诊断、局限）。
+- `report.md`：供人读的同一结论（含 `## Convergence studies` 表与 `Order summary:` 行）。
+- `convergence.csv`：存在收敛研究时写出逐层误差表（`study_id,method,parameter,metric,level,parameter_value,run_status,metric_value,error,error_ratio,observed_order,noise_floor,roundoff_limited,study_status,cause`）。
 - `runs/`：每次运行的输入快照与输出文件。
 
 禁止事项：伪造或改写论文数值与容差；把 `unexplained` 写成论文出错；在未实际运行时填入 measured；把凭据、令牌或无关会话内容写入任何产物。
@@ -93,4 +105,6 @@ python3 -B scripts/numrepro.py baseline assets/demo_case.json
 - 只使用标准库，不做网络请求，不下载论文或数据；缺失材料如实登记。
 - 子进程超时限制 `0 < timeout <= 300` 秒，越界回退 60 秒；超时、非零退出、缺失脚本、指标非有限值都各自落状态与归因，不使整体崩溃。
 - 坏输入（非法 JSON、字段类型不符、输出目录非空、非数值声称值、重复 claim id）给出可读中文/英文诊断与稳定退出码：2 为用法/输入错误，3 为 `verify` 失败，运行期问题写入报告并正常退出 0。
+- 中文参数名/指标名、带空格或中文的路径在参数归一（保留 Unicode 字母数字）、CSV 输出与子进程参数传递中均可用；奇异矩阵/除零等运行期异常落为运行状态 `error` 与 `method_run_failed` 归因，CLI 本身不打印堆栈。
+- 空 case（`{}`）可 `inspect`/`run`/`verify`：结论 `cannot_determine`，无收敛研究时不写 `convergence.csv`。
 - 演示样例 `assets/demo_case.json` 为自造合成数据，仅用于自测，不代表官方评分。

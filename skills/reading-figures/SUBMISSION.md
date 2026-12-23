@@ -4,33 +4,37 @@
 
 ## 好任务
 
-同一张图，y 轴刻度 0.1、1、10 等距排开。按线性内插读，峰高 8.53 a.u. 会被读成约 43 a.u.；只有比较刻度间距，才能认出这是对数轴。柱状图也有类似陷阱：柱顶在 36 mV，基线却在 4 mV，真正柱高是 32 mV；误差帽全宽 6 mV，单侧误差只有 3 mV。把全宽当误差会把不确定度放大一倍。读错轴类型、忘记减基线、混用左右轴，都会让后续计算整体偏移，而图上看起来一切正常。
+同一张图，y 轴刻度 0.1、1、10 等距排开。按线性内插读，峰高 8.53 a.u. 会被读成约 43 a.u.；只有比较刻度间距，才能认出这是对数轴。柱状图也有类似陷阱：柱顶在 36 mV，基线却在 4 mV，真正柱高是 32 mV；误差帽全宽 6 mV，单侧误差只有 3 mV，把全宽当误差会把不确定度放大一倍。新样例还加入更多常见误读：全角刻度 `０` 与中文单位 `微米` 需要先归一；箱线图的中位、四分位、须和离群点必须分开读数；热图要用色条标定并与印刷值交叉核对，缺失格不能补造；散点图应报告相关与拟合而不是强行找峰；双轴右轴曲线不能借用左轴刻度；题注未覆盖或低分辨率裁剪的面板要如实降级。
 
-这个 Skill 针对科研图像的定量解读。输入是从图上读出的像素读数表（刻度像素、曲线像素、柱顶与误差帽、比例尺）以及题注信息。输出包括：带残差与不确定度的标定报告、区分 direct/inferred/undetermined 的逐题答案、缺口清单，以及保留原始输出契约字段与 `case_id` 的 `result.json`。另有一个纯标准库 PNG 解码与扫描器，可对干净 L 形坐标轴位图自动标定并提取单条曲线；没有给出像素的面板只列为缺口，不构造数据。
+这个 Skill 针对科研图像的定量解读。输入是从图上读出的像素读数表（刻度像素、曲线/散点像素、柱顶与误差帽、箱线分位、热图色条与单元格、比例尺）以及题注信息。输出包括：带残差与不确定度的标定报告、区分 direct/inferred/undetermined 的逐题答案、缺口清单，以及保留原始输出契约字段与 `case_id` 的 `result.json`。另有一个纯标准库 PNG 解码与扫描器，可对干净 L 形坐标轴位图自动标定并提取单条曲线；没有给出像素的面板只列为缺口，不构造数据。
 
 ## 好作品
 
-在本目录使用 Python 3.10 及以上版本，无需安装第三方库，脚本离线运行。首次演示选择一个不存在的输出目录：
+在本目录使用 Python 3.10 及以上版本，无需安装第三方库，脚本离线运行。首次演示选择不存在的输出目录：
 
 ```sh
 python -B scripts/figure_skill.py demo sample-demo
 python -B scripts/figure_skill.py audit sample-demo/result.json --case assets/example_case.json --sheet assets/example_reading.json
+python -B scripts/figure_skill.py demo2 sample-demo2
 ```
 
 打开 `sample-demo/result.json`：Q6 因面板 E 只有两个 y 刻度锚点而保持 `undetermined` 并写明原因；Q2a/Q2b 给出对数轴上的峰位 471.65 nm 与峰高 8.532 a.u.；Q3a 是减基线后的 32 mV；Q4 用 2 um 比例尺把 84 px 换成 1680 nm；Q7 明确读右轴得到 1.0 uA。`report.json` 列出每个面板的规范代码（`legend_missing`、`baseline_nonzero`、`scale_discriminated`、`ambiguous_scale`、`series_unusable`）；`baseline.json` 保存朴素捷径对照与合成图扫描指标；`audit.json` 记录逐条重算结果。
 
-**换材料时**　复制 [读数表示例](assets/example_reading.json)，按[规则与判据](references/rules.md)填入原始像素读数、刻度标签、轴类型、图例、误差类型和定位。先跑 `read` 查看规范代码与面板状态，再按[输出契约](references/contract.md)写 `result.json`，最后按[复核流程](references/verification.md)运行 `audit` 直到 `ok=True`。脚本分工：`figio.py` 数字与单位换算，`figcal.py` 轴标定与误差棒，`figread.py` 曲线、峰值、趋势，`figaudit.py` 契约与重算审计，`figscan.py` PNG 解码与干净图扫描，`figure_skill.py` 统一命令行（`read`、`synth`、`scan`、`baseline`、`audit`、`demo`）。扫描器不做 OCR，带网格线、多曲线或抗锯齿的位图会被拒绝，此时改用读数表。
+`demo2` 演示虚构 Fig. 2（散点、箱线、热图、柱状、显微图）。`result_b.json` 对 11 道题给出可复核答案：对数轴尺度、Pearson 相关、箱线中位数与 IQR、热图印刷格（direct）与缺失格（undetermined）、热图最大值、减基线柱高与不对称 CI 上误差、题注中的显著性定义，以及用 5 微米比例尺换算的 2250 nm 粒径；`report_b.json` 记录 5 个面板的规范代码与计数，`audit_b.json` 为 0 error、0 warning，`baseline_b.json` 给 6 项捷径对照。
+
+**换材料时**　复制 [读数表示例](assets/example_reading.json) 或 [Fig. 2 读数表示例](assets/example_reading_b.json)，按[规则与判据](references/rules.md)填入原始像素读数、刻度标签、轴类型、图例、误差类型、箱线/热图与定位。先跑 `read` 查看规范代码与面板状态，再按[输出契约](references/contract.md)写 `result.json`，最后按[复核流程](references/verification.md)运行 `audit` 直到 `ok=True`。脚本分工：`figio.py` 数字、全角归一与中英文单位换算，`figcal.py` 轴标定与误差棒，`figread.py` 曲线、峰值、趋势、柱与面板汇总，`figextra.py` 散点相关、箱线图、热图、题注覆盖、质量标记与 Fig. 2 构建，`figaudit.py` 契约与重算审计，`figscan.py` PNG 解码与干净图扫描，`figure_skill.py` 统一命令行（`read`、`synth`、`scan`、`baseline`、`audit`、`demo`、`demo2`）。所有命令拒绝未知选项与非有限或非正 `--px-sigma`，路径可含空格与中文。扫描器不做 OCR，带网格线、多曲线或抗锯齿的位图会被拒绝，此时改用读数表。
 
 ## 好效果
 
-随附一个虚构 Fig. S1 样例（5 个面板、5 条系列、3 根柱、1 项显微测量）和一张 640×420 合成光谱 PNG。以下数字来自实际自测运行，全部为自造样例，不代表官方评分：
+随附两个虚构样例（Fig. S1 与 Fig. 2）和一张 640×420 合成光谱 PNG。以下数字来自实际自测运行，全部为自造样例，不代表官方评分：
 
-- 读数表报告 `status=partial`，3 条 warning、1 条 error（面板 E 为 `unable`）；`legend_missing`、`baseline_nonzero`、`scale_discriminated`、`ambiguous_scale`、`series_unusable` 均按设计触发。
-- 审计 `ok=True`：9 条答案、9 条有证据、8 条被独立重算、0 error、0 warning；不可判定的 Q6 没有填数字。
-- 朴素捷径对照：8 项比较全部超过 5% 相对误差（柱顶当柱高 12.5%–25%，误差帽全宽当误差 100%，对数轴按线性内插 405%，峰高误读 12.97%）。
-- 合成图扫描：标定后相对 RMSE 0.00729，峰位 531.01 nm（误差 0.99 nm），峰高 44.779 a.u.（误差 0.721 a.u.）；朴素框边线性映射的相对 RMSE 47.7266，峰高误差 36.518 a.u.。
-- 新回归测试 20 项全部通过，覆盖数字与单位、轴标定边界、误差棒、峰值趋势、乱序外推、PNG 错误诊断、审计变异、CLI 退出码，以及两次 `demo` 的 7 个输出文件逐字节一致。
+- **Fig. S1（`demo`）**：读数表报告 `status=partial`，5 面板、5 系列、3 柱、1 测量，3 条 warning、1 条 error（面板 E 为 `unable`）；`legend_missing`、`baseline_nonzero`、`scale_discriminated`、`ambiguous_scale`、`series_unusable` 均按设计触发。审计 `ok=True`：9 条答案、9 条有证据、8 条被独立重算、0 error、0 warning；不可判定的 Q6 没有填数字。
+- **Fig. S1 捷径对照**：8 项比较全部超过 5% 相对误差（柱顶当柱高 12.5%–25%，误差帽全宽当误差 100%，对数轴按线性内插 405%，峰高误读 12.97%）。
+- **合成图扫描**：标定后相对 RMSE 0.00729，峰位 531.01 nm（误差 0.99 nm），峰高 44.779 a.u.（误差 0.721 a.u.）；朴素框边线性映射的相对 RMSE 47.7266，峰高误差 36.518 a.u.。
+- **Fig. 2（`demo2`）**：读数表报告 `status=partial`，5 面板、5 可用面板、2 系列、3 柱、3 箱、3 热图格、1 测量、4 题注，5 条 warning、0 条 error；`outliers_present`、`heatmap_missing_cells`、`asymmetric_error`、`low_resolution`、`panel_clipped`、`caption_missing` 按设计触发。审计 `ok=True`：11 条答案、11 条有证据、9 条被独立重算（direct 2、inferred 8、undetermined 1），0 error、0 warning。实测答案：R2 Pearson r 0.90846；R3 中位数 40.0 mV（σ 0.25）；R4 IQR 20.0 mV（σ 0.35）；R5 印刷格 1.0 a.u.（direct，σ 0.0115129）；R6 缺失格 `undetermined`；R7 最大值 3.162 a.u.（σ 0.036）；R8 柱高 36.0 mV（σ 0.14）；R9 上误差 4.0 mV；R10 `p<0.05, 双侧 t 检验`；R11 2250.0 nm（σ 14.0）。
+- **Fig. 2 捷径对照**：6 项比较全部超过 5%，相对误差为 0.1111、0.2222、0.25、0.5、1.0、32.4；其中对数轴按线性内插误差 32.4（px=250 处 0.1 被读成 3.34），误差帽全宽误用为 1.0/0.5。
+- **回归测试**：43 项 unittest 全部通过（约 6 秒），覆盖数字与单位、全角/中文、轴标定边界、误差棒别名与印刷核对、散点/箱线/热图、题注与质量、审计新重算种类与一致性检查、CLI 退出码，以及 `demo` 的 7 个输出文件与 `demo2` 的 4 个输出文件在两次独立运行中逐字节一致。
 
-上述结果只反映自造材料，不代表官方评分，也没有据此推断相对平台基础 Agent 的收益。真实论文图像的 OCR、矢量图提取、旋转坐标轴与多曲线分离仍由使用者和材料本身决定。
+上述结果只反映自造材料，不代表官方评分，也没有据此推断相对平台基础 Agent 的收益。已知边界：不做 OCR，不解析 PDF 矢量图，不支持旋转轴、极坐标、三维图与自动多曲线分离；像素级不确定度不含抽样或统计不确定度；散点相关不等于因果；箱线图与热图仍依赖人工读取像素表。
 
 作品由 AI 编程助手协助制作，按 MIT 许可公开。制作记录限于本题公开说明与独立工作台中的实际操作。

@@ -1,6 +1,6 @@
 ---
 name: reading-figures
-description: "解读科研图像并给出可复核的定量读数。把图上的像素读数表转成带残差与不确定度的坐标轴标定（自动判别线性与对数轴）、峰值、趋势、柱高、误差棒、双轴、比例尺测量，并逐条回算 result.json 的声明。Use for calibrating scientific figure axes from tick pixels, reading linear/log scales, dual axes, error bars and scale bars, extracting peaks and trends, and auditing result.json claims against recomputation."
+description: "解读科研图像并给出可复核的定量读数。把图上的像素读数表转成带残差与不确定度的坐标轴标定（线性/log10/log2/ln 自动判别）、峰值、趋势、散点相关、柱高、误差棒、箱线图、热图色条、双轴与比例尺测量，校验题注覆盖与图像质量，并逐条回算 result.json 的声明。Use for calibrating scientific figure axes from tick pixels, reading linear/log scales, scatter/box/heatmap panels, error bars and scale bars, caption and quality checks, and auditing result.json claims against recomputation."
 ---
 
 # Reading Figures · 科研图像定量解读
@@ -13,29 +13,38 @@ description: "解读科研图像并给出可复核的定量读数。把图上的
 
 按组织方输入修订 v2：每例给出的 1 张原图片及全部原表都是必做对象。没有给出像素数据的其他图注或面板，只能列进 `missing` 说明缺口，不能构造，也不是隐藏任务。若材料只给了图注文字而无图可读，就把相关答案设为 `undetermined` 并写明原因。
 
-图上的数字不是直接印在坐标上的，必须由像素位置换算。换算前先确定：图像尺寸与像素坐标约定（左上角为原点，x 向右、y 向下）、刻度像素与标签、轴类型、单位、图例与系列对应、误差棒类型（SD/SE/CI）、显著性符号的题注定义、比例尺。信息不足时保留缺口，不要猜测。
+图上的数字不是直接印在坐标上的，必须由像素位置换算。逐面板核对清单：图型（曲线/散点/柱/箱线/热图/显微图）、坐标轴与单位、刻度像素与轴类型（线性/log10/log2/ln/分类）、图例与系列对应、误差棒类型（SD/SE/CI）与印刷值、显著性符号的题注定义、比例尺与印刷单位、题注覆盖和图像质量（低分辨率/过曝/裁剪）。信息不足时保留缺口，不要猜测，也不要重建被裁剪的刻度。
 
 ## 2. 建立像素读数表
 
-读数表是一个 JSON 对象（字段见[规则与判据](references/rules.md)），只记录从图上读到的原始像素坐标和印出的标签，不抄入算好的答案。最小片段：
+读数表是一个 JSON 对象（完整字段见[规则与判据](references/rules.md)），只记录从图上读到的原始像素坐标和印出的标签，不抄入算好的答案。可选顶层 `captions` 列表记录每个面板题注的定位与原文：`{"panel", "locator", "quote", "kind"}`；面板缺题注且无 `captions` 条目时标 `caption_missing`。最小片段：
 
 ```json
 {"version": 1, "figure_id": "Fig. 1", "panels": [{
-  "id": "C", "kind": "spectrum", "caption_locator": "Fig. 1 caption, panel C",
+  "id": "C", "kind": "spectrum", "caption_locator": "Fig. 1 caption, sentence 1",
   "x_axis": {"label": "Wavelength", "unit": "nm", "scale": "linear",
              "ticks": [[80, 400], [180, 450], [280, 500]]},
   "y_axis": {"label": "Absorbance", "unit": "a.u.", "scale": "auto",
              "ticks": [[300, "0.1"], [200, "1"], [100, "10"]]},
   "series": [{"name": "Abs", "legend": "black solid curve", "axis": "y",
-              "pixels": [[80, 300.0], [120, 296.0], [160, 220.0]]}]}]}
+              "pixels": [[80, 300.0], [120, 296.0], [160, 220.0]]}]}],
+ "captions": [{"panel": "C", "locator": "Fig. 1 caption, sentence 1",
+               "quote": "Absorbance on a logarithmic scale.", "kind": "panel_description"}]}
 ```
 
-- `ticks` 是 `[像素位置, 印出的标签]`；标签原样抄写（支持 `10⁻³`、`2.5×10⁴`、`1,200` 等写法），由工具解析数字。x 轴标签从左到右，y 轴按像素坐标给出即可。
-- `scale` 可选 `linear`、`log10`、`log2`、`ln`、`auto`、`categorical`、`index`。题注或刻度写法已说明轴类型时直接声明；只有 ≥3 个刻度锚点且不确定时才用 `auto`，两个锚点用 `auto` 必然得到 `ambiguous_scale`。
-- 图例或颜色对应不明时省略 `legend` 字段，工具会标 `legend_missing`；仍保留该系列但不要用它回答数值问题。
-- 柱状图记录 `top_px`、`baseline_px`（基线不在 0 时必须记录）、`error_px`（误差帽 `top`/`bottom`）和 `err_kind`；显著性标记记录 `p_definition` 及其题注位置。
-- 双轴面板给右轴单列 `y2_axis`，系列用 `"axis": "y2"` 指明所属轴。
-- 显微图给 `scale_bar`（`px`、`label` 如 `"2 um"`）和 `measurements`（`px`、`to_unit`）；每个读数都带 `locator`。
+- `ticks` 是 `[像素位置, 印出的标签]`；标签原样抄写（支持 `10⁻³`、`2.5×10⁴`、`1,200`、全角数字 `１２．５０` 等写法），由工具解析数字。x 轴标签从左到右，y 轴按像素坐标给出即可。
+- `scale` 可选 `linear`、`log10`、`log2`、`ln`、`auto`、`categorical`、`index`。题注或刻度写法已说明轴类型时直接声明；只有 ≥3 个刻度锚点且不确定时才用 `auto`，两个锚点用 `auto` 必然得到 `ambiguous_scale`。声明 `log2`/`ln` 时按其拟合，残差过大或与几何冲突会标 `inconsistent_ticks`/`scale_conflict`。
+- 单位支持中文别名与全角字符，如 `毫伏`、`微米`、`摄氏度`、`任意单位`、`百分比`；数值轴缺单位会标 `axis_unit_missing`，不得替题面补单位。
+- 图例或颜色对应不明时省略 `legend` 字段，工具标 `legend_missing`；同一面板两个系列使用相同图例（忽略大小写和空白）会标 `legend_ambiguous` 并记录 `legend_conflict`。这类系列保留但不要用于数值回答。
+- `kind` 可取 `line`/`spectrum`/`bar`/`scatter`/`scatter_plot`/`box`/`heatmap`/`matrix`/`heat_map`/`micrograph`/`image`。
+- **散点图**：点按 `pixels` 记录，不排序、不找峰、不判曲线趋势；摘要给出 `x_range`、`y_range`、`correlation`（Pearson r，点数 <3 或方差为 0 时 undetermined）与 `linear_fit`（OLS 斜率/截距/r²）。
+- **箱线图**：`boxes` 条目记录 `name`、`median_px`、`q1_px`、`q3_px`、`whisker_low_px`、`whisker_high_px`、`outliers_px`，可选 `axis` 与 `locator`；输出中位数、四分位、IQR、须与离群点及各自 σ。缺中位数时该箱标 `undetermined`，缺 q1/q3 标 `box_incomplete`，顺序矛盾标 `box_order_inconsistent`。
+- **热图**：`heatmap` 含 `row_labels`、`col_labels`、`colorbar`（同坐标轴字段，`scale` 可 `auto`/`linear`/`log10`/`log2`/`ln`）与 `cells`（`row`、`col`、`bar_px`、可选 `printed`、`locator`）。色条标定后把色条像素换算为数值；印刷值与像素值都按 `max(2.5σ, 0.5%, 1e-9)` 交叉核对，不一致标 `printed_pixel_mismatch`；印刷值优先为 `direct`，否则 `inferred`。缺失格标 `heatmap_missing_cells`，重复格与无读数格标 `heatmap_duplicate_cell`/`heatmap_cell_invalid`，色条缺失或不可标定标 `colorbar_missing`/`heatmap_uncalibrated`。
+- 柱状图记录 `top_px`、`baseline_px`（基线不在 0 时必须记录）、`error_px`（误差帽 `top`/`bottom`，两者必须同时给出，否则标 `errorbar_incomplete` 并扣留误差）、`err_kind`（支持 `sd`/`std`/`标准差`、`se`/`sem`/`标准误`、`ci`/`95% CI`/`置信区间`；未知类型标 `err_kind_unknown` 并按 unspecified 处理）、可选的印刷 `err`（与误差帽像素值交叉核对，不一致标 `errorbar_printed_mismatch`）。分类轴柱名不在 `categories` 中会标 `bar_category_mismatch`。
+- `annotations` 记录显著性标记的 `symbol`、`pair`、`p_definition`、`p_definition_locator` 与 `locator`；缺定位标 `annotation_locator_missing`，`pair` 引用未知组名标 `annotation_target_missing`，无题注定义标 `p_definition_missing`，不得赋数值阈值。
+- 双轴面板给右轴单列 `y2_axis`，系列用 `"axis": "y2"` 指明所属轴；右轴系列必须有 `y2_axis` 标定，否则报 `series_unusable` 并扣留数值，不回退到左轴。
+- 显微图给 `scale_bar`（`px`、`label` 如 `"2 um"` 或 `"5 微米"`）和 `measurements`（`px`、`to_unit`、`locator`）；每个读数都带 `locator`，缺测量定位标 `measurement_locator_missing`，有测量却无比例尺标 `scale_bar_missing` 并扣留测量。
+- 图像质量写在 `quality`：`{"resolution_px": [w, h], "blurry": false, "overexposed": false, "clipped": ["right"], "note": "..."}`；短边 <300 px 或 `blurry` 标 `low_resolution`，`overexposed` 标 `overexposed`，裁剪标 `panel_clipped`，这些面板的读数必须附额外不确定度说明。
 
 ## 3. 将当前材料映射到工具
 
@@ -48,26 +57,33 @@ python3 -B "$S/scripts/figure_skill.py" audit /app/output/result.json --case /in
 python3 -B "$S/scripts/figure_skill.py" synth /app/work/synth
 python3 -B "$S/scripts/figure_skill.py" scan /app/work/synth/synthetic_spectrum.png --x-labels 400,450,500,550,600,650,700 --y-labels 0.1,1,10,100 --out /app/work/scan.json
 python3 -B "$S/scripts/figure_skill.py" demo /app/work/demo
+python3 -B "$S/scripts/figure_skill.py" demo2 /app/work/demo2
 ```
 
-普通环境把 `S` 指向本目录。每个子命令成功返回 0；输入可读但无效返回 2 并在 `stdout` 打印 `error: ...`；`audit` 发现错误级问题返回 3。每次选新的输出目录。
+普通环境把 `S` 指向本目录。每个子命令成功返回 0；输入可读但无效（未知选项、非有限或非正 `--px-sigma`、坏 JSON、缺文件等）返回 2 并在 `stdout` 打印 `error: ...`；`audit` 发现错误级问题返回 3。每个命令只接受自己的选项，拼错选项会直接报错；输入输出路径可含空格与中文。每次选新的输出目录。
 
-1. **坐标轴标定**（`figcal.py`）：`calibrate_axis` 用刻度像素拟合线性与 log10 两种模型，按像素残差比较。`auto` 下两条模型都贴合且差异 <0.05 px 时判 `ambiguous_scale`；最佳模型仍超过 `tol_px`（1.5 px）判 `inconsistent_ticks` 并给出留一法可疑刻度；声明类型与刻度几何明显冲突时给 `scale_conflict`。`value_with_sigma` 把 0.5 px 读数不确定度与拟合残差 RMS 合成；线性轴 σ = |a|·σ_px，对数轴 σ = |a|·ln(base)·|v|·σ_px，因此同一像素误差在高值端更大，这是对数轴的真实性质。刻度范围外的读数标 `extrapolated_points`。
-2. **曲线、峰值与趋势**（`figread.py`）：`read_panel` 按 x 排序（乱序时标 `unsorted_curve`），滑动平均后按相对突出度找峰，并在相邻三点上做抛物线顶点细化；输出峰值、prominence、趋势标签（`monotonic_increasing`/`monotonic_decreasing`/`flat`/`peaked`/`valley`/`non_monotonic`/`undetermined`）、OLS 拟合与 RDP 关键点及其来源索引。峰值是 `inferred`，不是图上印出的数字。
-3. **柱高与误差棒**：柱高 = 顶值 − 基线值，基线非零时标 `baseline_nonzero` 并如实相减；线性轴未给基线时可回退到 0 并注明 `axis_zero`，对数轴则拒绝计算。误差帽换算为数据空间的 `upper`/`lower`，线性轴不对称或对数轴（必然不对称）都会标出，不得只报一个对称误差。`err_kind` 未说明时标 `err_kind_unspecified`；题注给出的印刷数值（`err`）属于 `direct`，像素读出的误差帽属于 `inferred`。
-4. **双轴**：右轴系列只对照 `y2_axis`，不拿左轴刻度读右轴曲线；`audit` 会回算最后一点的右轴读数。
-5. **比例尺与单位**（`figio.py`、`figcal.py`）：比例尺标签解析出每像素单位与不确定度，再按目标单位换算。温度换算对数值用仿射式（K、°C、°F），对温差或不确定度只乘比例；`a.u.` 等任意单位不可换算；未知单位报错并列缺口。
-6. **自动扫描**（`figscan.py`）：`scan` 只适用于干净的 8 位非隔行 PNG 且坐标轴呈 L 形、刻度清晰、单一曲线；它按每行/列最长连续暗像素找轴线，按刻度像素标定并逐列取曲线中心。它不做 OCR：刻度标签必须由你从图上读出并通过 `--x-labels/--y-labels` 提供。带网格线、旋转轴、多曲线或抗锯齿的位图会被拒绝，此时改用读数表。
+1. **坐标轴标定**（`figcal.py`）：`calibrate_axis` 用刻度像素拟合线性与 log10（声明 `log2`/`ln` 时同时拟合该底），按像素残差比较。`auto` 下两条模型都贴合且差异 <0.05 px 时判 `ambiguous_scale`；最佳模型仍超过 `tol_px`（1.5 px）判 `inconsistent_ticks` 并给出留一法可疑刻度；声明类型与刻度几何明显冲突时给 `scale_conflict`。`value_with_sigma` 把 0.5 px 读数不确定度与拟合残差 RMS 合成；线性轴 σ = |a|·σ_px，对数轴 σ = |a|·ln(base)·|v|·σ_px，因此同一像素误差在高值端更大。刻度锚点范围外的读数标 `extrapolated_points`。
+2. **曲线、峰值与趋势**（`figread.py`）：非散点面板按 x 排序（乱序标 `unsorted_curve`），滑动平均后按相对突出度找峰，并在相邻三点上做抛物线顶点细化；输出峰值、prominence、趋势标签、OLS 拟合与 RDP 关键点及其来源索引。峰值是 `inferred`，不是图上印出的数字。
+3. **散点相关**：散点面板不排序、不找峰，摘要 `trend` 固定为 undetermined，`correlation.pearson_r` 与 `linear_fit` 可直接用于相关性和斜率问题；点数不足或方差为 0 时保持 undetermined，不编造 r。
+4. **柱高与误差棒**：柱高 = 顶值 − 基线值，基线非零时标 `baseline_nonzero` 并如实相减；线性轴未给基线时可回退到 0 并注明 `axis_zero`，对数轴则拒绝计算。误差帽换算为数据空间的 `upper`/`lower`，线性轴不对称或对数轴（必然不对称）都会标出，不得只报一个对称误差。`err_kind` 支持别名（SD/标准差、SE/标准误、CI/95% CI/置信区间），未说明标 `err_kind_unspecified`，无法识别标 `err_kind_unknown`；误差帽缺一边标 `errorbar_incomplete` 并扣留误差；印刷 `err` 与像素误差帽交叉核对，不一致标 `errorbar_printed_mismatch`。
+5. **箱线图**（`figextra.build_boxes`）：把中位线、四分位线、须和离群点像素按 y 轴（或 `y2_axis`）换算，输出 `median`/`q1`/`q3`/`iqr`/`whisker_low`/`whisker_high`/`outliers` 与各自 σ；`outliers_present` 是 info，不混入须；分位缺失或顺序矛盾分别标 `box_incomplete`/`box_order_inconsistent`，轴未标定标 `box_uncalibrated`。
+6. **热图**（`figextra.build_heatmap`）：先用 `colorbar` 标定色条，再把每格 `bar_px` 换算为数值；有印刷值的格子交叉核对（容差 `max(2.5σ, 0.5%, 1e-9)`），印刷值作为 `direct` 数值并保留像素核对结果，否则用像素值 `inferred`；汇总 `summary` 给观测格数、应有格数、min/max/mean 与缺失格列表。色条轴写入 `axes.colorbar`，缺失/重复/非法格和缺失格都有规范代码。
+7. **双轴、标注、题注与质量**：右轴系列只对照 `y2_axis`，不拿左轴刻度读右轴曲线，缺 `y2_axis` 时报 `series_unusable`；显著性标记检查 `locator`、`pair` 目标与题注定义；`captions` 校验面板题注覆盖并给 `caption_missing`；`quality` 与测量定位产生 `low_resolution`/`overexposed`/`panel_clipped`/`measurement_locator_missing`。
+8. **比例尺、单位与自动扫描**（`figio.py`、`figcal.py`、`figscan.py`）：比例尺标签解析出每像素单位与不确定度，再按目标单位换算，缺 `scale_bar` 的测量被扣留。温度换算对数值用仿射式（K、°C、°F），对温差或不确定度只乘比例；`a.u.` 等任意单位不可换算；未知单位报错并列缺口。`scan` 只适用于干净的 8 位非隔行 PNG 且坐标轴呈 L 形、刻度清晰、单一曲线；它不做 OCR，刻度标签必须由你从图上读出并通过 `--x-labels/--y-labels` 提供；带网格线、旋转轴、多曲线或抗锯齿的位图会被拒绝，此时改用读数表。
 
 ## 4. 回填 result.json 并复核
 
-按[输出契约](references/contract.md)构造 `result.json`：保留 `output_contract` 的全部原始字段和 `case_id`，每个必答问题一条答案，写明 `value`、`unit`、`evidence_class`（`direct`/`inferred`/`undetermined`）、证据 ID、`locator`、`uncertainty`，并在 `recompute` 里写清从哪个面板、哪个量重算。`direct` 必须引用带印刷文字 `text`/`quote` 的证据；无法判定的条目 `value` 为 `null` 并写 `reason`；缺口写入 `missing`。
+按[输出契约](references/contract.md)构造 `result.json`：保留 `output_contract` 的全部原始字段和 `case_id`，每个必答问题一条答案，写明 `value`、`unit`、`evidence_class`（`direct`/`inferred`/`undetermined`）、证据 ID、`locator`、`uncertainty`，并在 `recompute` 里写清从哪个面板、哪个量重算。`direct` 必须引用带印刷文字 `text`/`quote` 的证据；无法判定的条目 `value` 为 `null` 并写 `reason`；缺口写入 `missing`；顶层的 `uncertainty`、`changes`、`verification` 必须类型正确。
 
-运行 `audit` 自查：它检查契约字段、`case_id`、状态词、证据引用、诚实性（禁止给 `undetermined` 填数值）并从读数表重算每个数值声明。检查单位和容差后不一致会报 `recompute_mismatch`（容差 `max(2.5σ, 0.5%|expected|, 1e-9)`，等价单位先换算再比）。修正后重跑，直到 `ok=True`，再把 `verification` 填入 `checked`、`issues`、`recomputed`、`ok`。退出码 3 表示仍有错误级问题。
+运行 `audit` 自查：它检查契约字段、`case_id`、状态词、证据引用、诚实性（禁止给 `undetermined` 填数值）、结构字段（`uncertainty`/`missing`/`changes`/`verification`）、答案 ID 是否都在必答列表内、`locator` 提到的面板是否与 `recompute` 面板一致，并从读数表重算每个数值声明。`recompute` 支持 `axis_scale`、`axis_value`、`bar`、`bar_error`、`scale_measure`、`peak`、`trend`、`point`、`correlation`、`fit`、`box`、`heatmap_cell`、`heatmap_stat`。单位换算后超出容差报 `recompute_mismatch`（容差 `max(2.5·max(σ_expected, σ_claimed), 0.5%·|expected|, 1e-9)`）；声明值落在已标定刻度锚点范围外会额外报 `extrapolated_claim` 警告。题面 `required_answers` 缺失时可回退到 `case.questions` 的 ID 列表。
+
+修正后重跑，直到 `ok=True`，再把 `verification` 填为 `checked`（答案数）、`issues`、`recomputed`、`ok`、`method`。一旦 `verification.ok=True`，审计会核对 `checked`、`recomputed`、`issues` 与本次检查计数一致且没有 error 级问题，不一致报 `verification_inconsistent`/`verification_count_mismatch`/`verification_recomputed_mismatch`/`verification_issues_mismatch`；未填完的占位 `verification` 不会被当作已核验。退出码 3 表示仍有错误级问题。
+
+交付前逐项核对：必填字段齐全且类型正确（`status` 在词表内；`evidence` 为带 id/locator 的对象列表；`uncertainty` 为对象或对象列表；`missing` 每项有 `what`；`changes` 为非空对象列表）；每条数值答案有单位、来源、locator 和不确定度；`direct` 有印刷文字；`undetermined` 无值且有原因；`status_reason` 与读数表报告中的 warning/error 一致；`missing` 覆盖题面缺口；`verification` 与实际审计计数一致。保持离线、确定性、单次读取—审计链，控制输出与预算。
 
 ## 5. 边界与错误处理
 
-- 坏 JSON、缺文件、非单调或重复刻度、非正数对数标签、未知单位、损坏或调色板 PNG 都会给出可读的 `error:` 并以 2 退出；把无法读取的材料列进 `missing` 或 `undetermined`，不要用猜测补数。
-- 只有表格的材料直接按表读数并引用表号、行列；未给像素的图注只列缺口。
-- 已知限制：不做 OCR；不解析 PDF 矢量图；不支持旋转轴、极坐标、三维图与自动多曲线分离；像素级不确定度不含抽样或统计不确定度；自动扫描只接受干净合成位图或同等质量的 8 位 PNG。
-- 自造样例见 `assets/example_case.json` 与 `assets/example_reading.json`（虚构 Fig. S1）。运行 `demo` 生成示例结果、基线对照与审计；这些数字只用于自测，不代表官方评分。
+- 坏 JSON、缺文件、未知命令/选项、非有限或非正 `--px-sigma`、非单调或重复刻度、非正数对数标签、未知单位、损坏或调色板 PNG 都会给出可读的 `error:` 并以 2 退出；把无法读取的材料列进 `missing` 或 `undetermined`，不要用猜测补数。
+- 只有表格的材料直接按表读数并引用表号、行列；未给像素的图注只列缺口。低分辨率、过曝或裁剪面板按质量标记降级说明，不重建缺失刻度或特征。
+- 已知限制：不做 OCR；不解析 PDF 矢量图；不支持旋转轴、极坐标、三维图与自动多曲线分离；像素级不确定度不含抽样或统计不确定度；自动扫描只接受干净合成位图或同等质量的 8 位 PNG；散点相关不等于因果，箱线图/热图仍依赖人工读取像素表。
+- 自造样例见 `assets/example_case.json` 与 `assets/example_reading.json`（虚构 Fig. S1，`demo`），以及 `assets/example_case_b.json` 与 `assets/example_reading_b.json`（虚构 Fig. 2：散点、箱线、热图、柱状、显微图，`demo2`）。`demo2` 实测读数表 `status=partial`（5 面板、2 系列、3 柱、3 箱、3 热图格、1 测量、4 题注；5 warnings、0 errors），审计 `ok=True`（11 答案、11 有证据、9 重算、0 errors、0 warnings）；`baseline` 对 Fig. 2 给出 6 项比较、6 项超 5%。这些数字只用于自测，不代表官方评分。

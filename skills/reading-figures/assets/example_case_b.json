@@ -1,0 +1,37 @@
+{
+  "case_id": "syn-figures-002",
+  "figure_id": "Fig. 2",
+  "title": "Fictional multi-panel figure: scatter, box plots, heatmap, bars and micrograph",
+  "note": "虚构样例：本 case 及配套图像/读图数据为自造测试数据，不代表官方评分或真实研究数据。",
+  "task": "Read the fictional Fig. 2 reading sheet and fill result.json following output_contract; label missing or ambiguous readings as undetermined with reasons.",
+  "materials": {
+    "image": "fictional Fig. 2 described by assets/example_reading_b.json (panels a-e)",
+    "tables": ["assets/example_reading_b.json (fictional pixel readings and caption quotes)"],
+    "gaps": [
+      "panel c cell (基因B, 处理) has no recorded colour or printed value",
+      "panel e has no caption text",
+      "panel e is a low-resolution preview clipped on its right edge"
+    ]
+  },
+  "questions": [
+    {"id": "R1", "panel": "a", "prompt": "Is the y axis of panel a linear or logarithmic? Answer with the scale name."},
+    {"id": "R2", "panel": "a", "prompt": "Compute the Pearson correlation r of series 'trend' in panel a; unit is 1."},
+    {"id": "R3", "panel": "b", "prompt": "Report the median of box '低剂量' in panel b in mV."},
+    {"id": "R4", "panel": "b", "prompt": "Report the IQR (q3 minus q1) of box '低剂量' in panel b in mV."},
+    {"id": "R5", "panel": "c", "prompt": "Report the value of heatmap cell (基因A, 对照) in panel c in a.u."},
+    {"id": "R6", "panel": "c", "prompt": "Report the value of heatmap cell (基因B, 处理) in panel c in a.u."},
+    {"id": "R7", "panel": "c", "prompt": "What is the maximum observed cell value in panel c in a.u.?"},
+    {"id": "R8", "panel": "d", "prompt": "Report the height of bar '给药' above the 4 mV baseline in panel d in mV."},
+    {"id": "R9", "panel": "d", "prompt": "Report the upper error-bar bound of bar '给药' in panel d in mV."},
+    {"id": "R10", "panel": "d", "prompt": "What does the '*' bracket over 对照 and 给药 denote according to the caption? Quote the printed wording."},
+    {"id": "R11", "panel": "e", "prompt": "Convert the dashed circle diameter in panel e to nm using the printed scale bar."}
+  ],
+  "output_contract": {
+    "required_fields": ["case_id", "status", "status_reason", "results", "evidence", "uncertainty", "missing", "verification", "changes"],
+    "required_answers": ["R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11"],
+    "status_values": ["success", "partial", "unable", "refused"],
+    "evidence_classes": ["direct", "inferred", "undetermined"],
+    "answer_fields": ["id", "value", "unit", "evidence_class", "evidence", "locator", "uncertainty", "recompute", "reason"],
+    "note": "虚构样例：结果不得编造缺失值；R2 单位 '1'，R5/R6/R7 单位 'a.u.'，R11 单位 'nm'。"
+  }
+}

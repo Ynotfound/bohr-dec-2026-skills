@@ -25,6 +25,7 @@ import figaudit
 import figcal
 import figio
 import figread
+import figextra
 import figscan
 import figure_skill
 from figio import (
@@ -601,6 +602,687 @@ class DemoDeterminismTests(unittest.TestCase):
             raw = (a / "result.json").read_bytes()
             self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
             self.assertNotIn(b"\r\n", raw)
+
+
+class I18nAndScaleTests(unittest.TestCase):
+    def test_fullwidth_digits_and_chinese_units(self):
+        self.assertAlmostEqual(parse_number('１２．５０'), 12.5)
+        self.assertAlmostEqual(parse_number('１，２００'), 1200.0)
+        self.assertAlmostEqual(parse_number('－３．５'), -3.5)
+        self.assertAlmostEqual(parse_number('１．２×１０⁴'), 12000.0)
+        for alias, canon in (('毫伏', 'mV'), ('微米', 'um'), ('纳米', 'nm'), ('摄氏度', 'degC'),
+                             ('任意单位', 'a.u.'), ('毫摩尔每升', 'mM'), ('百分比', '%')):
+            self.assertEqual(canonical_unit(alias), canon, alias)
+        v, f = convert_unit(2, '厘米', '毫米')
+        self.assertAlmostEqual(v, 20.0)
+        self.assertAlmostEqual(f, 10.0)
+        v, f = convert_unit(25, '摄氏度', '开尔文')
+        self.assertAlmostEqual(v, 298.15)
+        with self.assertRaises(FigError):
+            canonical_unit('不存在的单位')
+
+    def test_declared_log2_and_ln_calibration(self):
+        a2 = {'label': 'Fold', 'unit': 'a.u.', 'scale': 'log2',
+              'ticks': [[300, '0.125'], [200, '1'], [100, '8']]}
+        cal2 = figcal.calibrate_axis(a2, what='test log2')
+        self.assertTrue(cal2['calibrated'])
+        self.assertEqual(cal2['scale'], 'log2')
+        self.assertAlmostEqual(figcal.px_to_value(cal2, 200), 1.0, places=9)
+        self.assertAlmostEqual(figcal.px_to_value(cal2, 150), 2 ** 1.5, places=4)
+        self.assertAlmostEqual(figcal.px_to_value(cal2, 300), 0.125, places=9)
+        a_ln = {'label': 'Exp', 'unit': 'a.u.', 'scale': 'ln',
+                'ticks': [[300, '0.367879'], [200, '1'], [100, '2.718282']]}
+        cal_ln = figcal.calibrate_axis(a_ln, what='test ln')
+        self.assertTrue(cal_ln['calibrated'])
+        self.assertEqual(cal_ln['scale'], 'ln')
+        self.assertAlmostEqual(figcal.px_to_value(cal_ln, 200), 1.0, places=3)
+        self.assertAlmostEqual(figcal.px_to_value(cal_ln, 150), math.exp(0.5), places=3)
+
+    def test_invalid_scale_and_constant_options(self):
+        with self.assertRaises(FigError):
+            figcal.calibrate_axis({'scale': 'sqrt', 'ticks': [[0, '1'], [10, '2']]}, what='bad')
+        sheet = {'panels': [{'id': 'A', 'caption_locator': 'cap',
+                             'x_axis': {'label': 'x', 'unit': 's', 'scale': 'linear', 'ticks': [[0, '0'], [10, '1']]},
+                             'y_axis': {'label': 'y', 'unit': 'V', 'scale': 'linear', 'ticks': [[10, '0'], [0, '1']]}}]}
+        for bad in ({'px_sigma': float('nan')}, {'px_sigma': -1}, {'rdp_tol': 0}, {'min_prominence_rel': 1.5}):
+            with self.assertRaises(FigError):
+                figread.read_sheet(sheet, bad)
+
+
+class SeriesAndBarEdgeTests(unittest.TestCase):
+    def _sheet(self, panel):
+        base = {'id': 'A', 'caption_locator': 'test caption'}
+        base.update(panel)
+        return {'panels': [base]}
+
+    def test_missing_y2_axis_withholds_right_series(self):
+        sheet = self._sheet({
+            'kind': 'line',
+            'x_axis': {'label': 'x', 'unit': 's', 'scale': 'linear', 'ticks': [[0, '0'], [100, '1']]},
+            'y_axis': {'label': 'y', 'unit': 'V', 'scale': 'linear', 'ticks': [[100, '0'], [0, '1']]},
+            'series': [{'name': 'right', 'legend': 'dashed', 'axis': 'y2', 'pixels': [[10, 50], [50, 40], [90, 30]]}],
+        })
+        rep = figread.read_sheet(sheet)
+        p = rep['panels'][0]
+        codes = _codes(p['flags'])
+        self.assertIn('series_unusable', codes)
+        self.assertEqual(p['series'][0]['status'], 'undetermined')
+        self.assertEqual(p['series'][0]['points'], [])
+        self.assertEqual(rep['status'], 'partial')
+
+    def test_duplicate_legend_and_axis_unit_missing(self):
+        sheet = self._sheet({
+            'kind': 'line',
+            'x_axis': {'label': 'x', 'unit': 's', 'scale': 'linear', 'ticks': [[0, '0'], [100, '10']]},
+            'y_axis': {'label': 'y', 'scale': 'linear', 'ticks': [[100, '0'], [0, '1']]},
+            'series': [
+                {'name': 's1', 'legend': 'solid', 'pixels': [[10, 80], [50, 50], [90, 20]]},
+                {'name': 's2', 'legend': 'Solid ', 'pixels': [[10, 70], [50, 55], [90, 30]]},
+            ],
+        })
+        rep = figread.read_sheet(sheet)
+        p = rep['panels'][0]
+        codes = _codes(p['flags'])
+        self.assertIn('legend_ambiguous', codes)
+        self.assertIn('axis_unit_missing', codes)
+        self.assertEqual(p['series'][1].get('legend_conflict'), 's1')
+        self.assertEqual(rep['status'], 'partial')
+
+    def test_bar_error_kinds_and_printed_cross_check(self):
+        y_axis = {'label': 'y', 'unit': 'mV', 'scale': 'linear', 'ticks': [[300, '0'], [200, '10'], [100, '20']]}
+        x_axis = {'label': 'g', 'scale': 'categorical', 'categories': ['a', 'b', 'c']}
+        sheet = self._sheet({
+            'kind': 'bar', 'x_axis': x_axis, 'y_axis': y_axis,
+            'bars': [
+                {'name': 'a', 'top_px': 200, 'baseline_px': 300, 'err_kind': 'SEM', 'err': '2.0'},
+                {'name': 'b', 'top_px': 200, 'baseline_px': 300, 'err_kind': 'weird', 'err': '1.5'},
+                {'name': 'c', 'top_px': 200, 'baseline_px': 300, 'err_kind': 'SD',
+                 'error_px': {'top': 180, 'bottom': 220}, 'err': '5.0'},
+                {'name': 'd', 'top_px': 200, 'baseline_px': 300, 'err_kind': 'SD',
+                 'error_px': {'top': 180, 'bottom': 220}, 'err': '2.0'},
+            ],
+        })
+        rep = figread.read_sheet(sheet)
+        p = rep['panels'][0]
+        codes = _codes(p['flags'])
+        self.assertIn('bar_category_mismatch', codes)
+        self.assertIn('err_kind_unknown', codes)
+        self.assertNotIn('err_kind_unspecified', codes)
+        self.assertIn('errorbar_printed_mismatch', codes)
+        bars = {b['name']: b for b in p['bars']}
+        self.assertEqual(bars['a']['error_bar']['kind'], 'se')
+        self.assertEqual(bars['a']['error_bar']['upper'], 2.0)
+        self.assertEqual(bars['b']['error_bar']['kind'], 'unspecified')
+        self.assertTrue(bars['d']['error_bar']['printed_agrees'])
+        self.assertFalse(bars['c']['error_bar']['printed_agrees'])
+        self.assertEqual(bars['c']['error_bar']['upper'], 2.0)
+        self.assertEqual(bars['a']['value'], 10.0)
+
+    def test_incomplete_errorbar_annotation_and_scale_bar_gaps(self):
+        y_axis = {'label': 'y', 'unit': 'mV', 'scale': 'linear', 'ticks': [[300, '0'], [200, '10'], [100, '20']]}
+        x_axis = {'label': 'g', 'scale': 'categorical', 'categories': ['a']}
+        sheet = self._sheet({
+            'kind': 'bar', 'y_axis': y_axis, 'x_axis': x_axis,
+            'bars': [{'name': 'a', 'top_px': 200, 'baseline_px': 300,
+                      'error_px': {'top': 180}, 'err_kind': 'SD'}],
+            'annotations': [{'type': 'significance', 'symbol': '*', 'pair': ['a', 'ghost'],
+                             'p_definition': 'p<0.05'}],
+        })
+        rep = figread.read_sheet(sheet)
+        p = rep['panels'][0]
+        codes = _codes(p['flags'])
+        self.assertIn('errorbar_incomplete', codes)
+        self.assertIn('annotation_locator_missing', codes)
+        self.assertIn('annotation_target_missing', codes)
+        self.assertNotIn('error_bar', p['bars'][0])
+        self.assertEqual(p['annotations'][0]['p_definition'], 'p<0.05')
+        sheet2 = {'panels': [{'id': 'E', 'kind': 'micrograph', 'caption_locator': 'cap',
+                              'measurements': [{'label': 'obj', 'px': 40, 'locator': 'panel e'}]}]}
+        rep2 = figread.read_sheet(sheet2)
+        p2 = rep2['panels'][0]
+        self.assertIn('scale_bar_missing', _codes(p2['flags']))
+        self.assertEqual(p2['measurements'], [])
+        self.assertEqual(p2['status'], 'unable')
+
+
+class BoxHeatmapTests(unittest.TestCase):
+    def test_box_statistics_iqr_outliers(self):
+        sheet = {'panels': [{
+            'id': 'B', 'kind': 'box', 'caption_locator': 'cap',
+            'x_axis': {'label': 'Group', 'scale': 'categorical', 'categories': ['ctrl', 'low']},
+            'y_axis': {'label': 'Pot', 'unit': 'mV', 'scale': 'linear',
+                       'ticks': [[300, '-50'], [200, '0'], [100, '50'], [0, '100']]},
+            'boxes': [{'name': 'low', 'median_px': 120, 'q1_px': 140, 'q3_px': 100,
+                       'whisker_low_px': 180, 'whisker_high_px': 70, 'outliers_px': [50],
+                       'locator': 'panel b'}],
+        }]}
+        rep = figread.read_sheet(sheet)
+        p = rep['panels'][0]
+        box = p['boxes'][0]
+        self.assertEqual(box['median'], 40.0)
+        self.assertEqual(box['q1'], 30.0)
+        self.assertEqual(box['q3'], 50.0)
+        self.assertEqual(box['iqr'], 20.0)
+        self.assertEqual(box['whisker_low'], 10.0)
+        self.assertEqual(box['whisker_high'], 65.0)
+        self.assertEqual(box['n_outliers'], 1)
+        self.assertEqual(box['outliers'][0]['value'], 75.0)
+        self.assertAlmostEqual(box['median_sigma'], 0.25, places=6)
+        self.assertAlmostEqual(box['iqr_sigma'], math.hypot(0.25, 0.25), places=6)
+        flags = p['flags']
+        self.assertIn('outliers_present', _codes(flags))
+        self.assertEqual(rep['counts']['boxes'], 1)
+        self.assertEqual(rep['status'], 'success')
+
+    def test_box_incomplete_order_and_uncalibrated(self):
+        sheet = {'panels': [{
+            'id': 'B', 'kind': 'box', 'caption_locator': 'cap',
+            'x_axis': {'label': 'Group', 'scale': 'categorical', 'categories': ['a', 'b', 'c']},
+            'y_axis': {'label': 'Pot', 'unit': 'mV', 'scale': 'linear',
+                       'ticks': [[300, '-50'], [200, '0'], [100, '50'], [0, '100']]},
+            'boxes': [
+                {'name': 'a', 'median_px': 150, 'q1_px': 180},
+                {'name': 'b', 'median_px': 100, 'q1_px': 80, 'q3_px': 120},
+                {'name': 'c', 'q1_px': 180, 'q3_px': 100},
+            ],
+        }]}
+        rep = figread.read_sheet(sheet)
+        p = rep['panels'][0]
+        codes = _codes(p['flags'])
+        self.assertIn('box_incomplete', codes)
+        self.assertIn('box_order_inconsistent', codes)
+        boxes = {b['name']: b for b in p['boxes']}
+        self.assertIsNone(boxes['a']['q3'])
+        self.assertIsNone(boxes['a']['iqr'])
+        self.assertEqual(boxes['a']['median'], 25.0)
+        self.assertEqual(boxes['b']['iqr'], -20.0)
+        self.assertEqual(boxes['b']['q3'], 40.0)
+        self.assertEqual(boxes['b']['q1'], 60.0)
+        self.assertIsNone(boxes['c']['median'])
+        self.assertEqual(boxes['c']['status'], 'undetermined')
+        sheet2 = {'panels': [{'id': 'U', 'kind': 'box', 'caption_locator': 'cap',
+                              'x_axis': {'label': 'g', 'scale': 'categorical', 'categories': ['a']},
+                              'boxes': [{'name': 'a', 'median_px': 100}]}]}
+        rep2 = figread.read_sheet(sheet2)
+        p2 = rep2['panels'][0]
+        codes2 = _codes(p2['flags'])
+        self.assertIn('box_uncalibrated', codes2)
+        self.assertIn('axis_missing', codes2)
+        self.assertEqual(p2['status'], 'unable')
+
+    def test_heatmap_calibration_cells_and_missing(self):
+        sheet = {'panels': [{
+            'id': 'C', 'kind': 'heatmap', 'caption_locator': 'cap',
+            'heatmap': {
+                'row_labels': ['r1', 'r2'], 'col_labels': ['c1', 'c2'],
+                'colorbar': {'label': 'Expr', 'unit': 'a.u.', 'scale': 'auto',
+                             'ticks': [[300, '0.1'], [200, '1'], [100, '10']]},
+                'cells': [
+                    {'row': 'r1', 'col': 'c1', 'bar_px': 200, 'printed': '1.00', 'locator': 'c'},
+                    {'row': 'r1', 'col': 'c2', 'bar_px': 150, 'locator': 'c'},
+                    {'row': 'r2', 'col': 'c1', 'bar_px': 250, 'locator': 'c'},
+                ],
+            },
+        }]}
+        rep = figread.read_sheet(sheet)
+        p = rep['panels'][0]
+        self.assertEqual(p['axes']['colorbar']['scale'], 'log10')
+        self.assertTrue(p['axes']['colorbar']['calibrated'])
+        hm = p['heatmap']
+        cells = {(c['row'], c['col']): c for c in hm['cells']}
+        self.assertEqual(cells[('r1', 'c1')]['value'], 1.0)
+        self.assertEqual(cells[('r1', 'c1')]['evidence_class'], 'direct')
+        self.assertTrue(cells[('r1', 'c1')]['printed_agrees'])
+        self.assertAlmostEqual(cells[('r1', 'c2')]['value'], 10 ** 0.5, places=4)
+        self.assertEqual(cells[('r1', 'c2')]['evidence_class'], 'inferred')
+        self.assertAlmostEqual(cells[('r2', 'c1')]['value'], 10 ** -0.5, places=5)
+        summ = hm['summary']
+        self.assertEqual(summ['n_cells'], 3)
+        self.assertEqual(summ['n_expected'], 4)
+        self.assertAlmostEqual(summ['max']['value'], 10 ** 0.5, places=4)
+        self.assertEqual((summ['max']['row'], summ['max']['col']), ('r1', 'c2'))
+        self.assertAlmostEqual(summ['min']['value'], 10 ** -0.5, places=5)
+        self.assertEqual(summ['missing_cells'], [{'row': 'r2', 'col': 'c2'}])
+        self.assertIn('heatmap_missing_cells', _codes(p['flags']))
+        self.assertEqual(rep['counts']['heatmap_cells'], 3)
+        self.assertEqual(rep['status'], 'partial')
+
+    def test_heatmap_mismatch_duplicate_and_unusable_colorbar(self):
+        sheet = {'panels': [{
+            'id': 'C', 'kind': 'heatmap', 'caption_locator': 'cap',
+            'heatmap': {
+                'row_labels': ['r'], 'col_labels': ['c'],
+                'colorbar': {'label': 'Expr', 'unit': 'a.u.', 'scale': 'linear',
+                             'ticks': [[100, '0'], [200, '10']]},
+                'cells': [
+                    {'row': 'r', 'col': 'c', 'bar_px': 200, 'printed': '5.0'},
+                    {'row': 'r', 'col': 'c', 'bar_px': 150, 'printed': '2.0'},
+                ],
+            },
+        }]}
+        rep = figread.read_sheet(sheet)
+        p = rep['panels'][0]
+        codes = _codes(p['flags'])
+        self.assertIn('printed_pixel_mismatch', codes)
+        self.assertIn('heatmap_duplicate_cell', codes)
+        self.assertEqual(len(p['heatmap']['cells']), 1)
+        cell = p['heatmap']['cells'][0]
+        self.assertEqual(cell['value'], 5.0)
+        self.assertEqual(cell['pixel_value'], 10.0)
+        self.assertFalse(cell['printed_agrees'])
+        self.assertEqual(cell['evidence_class'], 'direct')
+        sheet2 = {'panels': [{'id': 'D', 'kind': 'heatmap', 'caption_locator': 'cap',
+                              'heatmap': {'cells': [{'row': 'r', 'col': 'c', 'bar_px': 100}]}}]}
+        rep2 = figread.read_sheet(sheet2)
+        p2 = rep2['panels'][0]
+        self.assertIn('colorbar_missing', _codes(p2['flags']))
+        self.assertEqual(p2['heatmap']['cells'], [])
+        self.assertEqual(p2['status'], 'unable')
+        sheet3 = {'panels': [{'id': 'E', 'kind': 'heatmap', 'caption_locator': 'cap',
+                              'heatmap': {'colorbar': {'unit': 'a.u.', 'scale': 'linear', 'ticks': [[200, '1']]},
+                                          'cells': [{'row': 'r', 'col': 'c', 'bar_px': 100}]}}]}
+        rep3 = figread.read_sheet(sheet3)
+        p3 = rep3['panels'][0]
+        codes3 = _codes(p3['flags'])
+        self.assertIn('heatmap_uncalibrated', codes3)
+        self.assertIn('insufficient_anchors', codes3)
+        self.assertEqual(p3['status'], 'unable')
+
+
+class CaptionQualityScatterTests(unittest.TestCase):
+    def test_caption_validation_and_missing_caption(self):
+        sheet = {
+            'captions': [
+                {'panel': 'A', 'locator': 'caption sentence 1', 'quote': 'line trace', 'kind': 'panel_description'},
+                {'panel': 'A', 'locator': '', 'quote': '', 'kind': 'panel_description'},
+                {'panel': 'Z', 'locator': 'sentence 9', 'quote': 'ghost panel', 'kind': 'panel_description'},
+            ],
+            'panels': [
+                {'id': 'A', 'kind': 'line', 'caption_locator': 'cap 1',
+                 'x_axis': {'label': 'x', 'unit': 's', 'scale': 'linear', 'ticks': [[0, '0'], [100, '1']]},
+                 'y_axis': {'label': 'y', 'unit': 'V', 'scale': 'linear', 'ticks': [[100, '0'], [0, '1']]},
+                 'series': [{'name': 's', 'legend': 'solid', 'pixels': [[10, 80], [50, 50], [90, 20]]}]},
+                {'id': 'B', 'kind': 'line'},
+            ],
+        }
+        rep = figread.read_sheet(sheet)
+        codes = _codes(rep['flags'])
+        self.assertIn('caption_panel_unknown', codes)
+        self.assertIn('caption_locator_missing', codes)
+        self.assertIn('caption_quote_missing', codes)
+        panels = {p['id']: p for p in rep['panels']}
+        self.assertIn('caption_missing', _codes(panels['B']['flags']))
+        self.assertEqual(panels['A']['status'], 'success')
+        self.assertEqual(panels['B']['status'], 'partial')
+        self.assertEqual(rep['counts']['captions'], 3)
+        self.assertEqual(rep['caption_panel_map'], {'A': 2})
+        self.assertEqual(rep['status'], 'partial')
+
+    def test_quality_flags_and_measurement_locator(self):
+        sheet = {'panels': [{'id': 'E', 'kind': 'micrograph', 'caption_locator': 'cap',
+                             'quality': {'resolution_px': [200, 150], 'blurry': False, 'overexposed': True,
+                                         'clipped': 'left', 'note': 'preview'},
+                             'scale_bar': {'px': 50, 'label': '1 毫米', 'locator': 'panel e'},
+                             'measurements': [{'label': 'obj', 'px': 10}]}]}
+        rep = figread.read_sheet(sheet)
+        p = rep['panels'][0]
+        codes = _codes(p['flags'])
+        for code in ('low_resolution', 'overexposed', 'panel_clipped', 'measurement_locator_missing'):
+            self.assertIn(code, codes)
+        self.assertEqual(p['quality']['clipped'], ['left'])
+        self.assertEqual(p['quality']['resolution_px'], [200, 150])
+        self.assertTrue(p['quality']['overexposed'])
+        self.assertEqual(len(p['measurements']), 1)
+        self.assertEqual(p['measurements'][0]['value'], 0.2)
+        self.assertEqual(p['measurements'][0]['unit'], 'mm')
+        self.assertEqual(p['status'], 'partial')
+        self.assertNotIn('caption_missing', codes)
+
+    def test_scatter_summary_and_correlation(self):
+        sheet = {'panels': [{
+            'id': 'A', 'kind': 'scatter', 'caption_locator': 'cap',
+            'x_axis': {'label': 'x', 'unit': 's', 'scale': 'linear', 'ticks': [[0, '0'], [100, '10']]},
+            'y_axis': {'label': 'y', 'unit': 'a.u.', 'scale': 'linear', 'ticks': [[100, '0'], [0, '10']]},
+            'series': [{'name': 'dots', 'legend': 'black dots',
+                        'pixels': [[70, 20], [50, 40], [30, 60], [10, 80]]}],
+        }]}
+        rep = figread.read_sheet(sheet)
+        p = rep['panels'][0]
+        self.assertEqual(p['quality'], None)
+        s = p['series'][0]
+        summ = s['summary']
+        self.assertAlmostEqual(summ['correlation']['pearson_r'], 1.0, places=6)
+        self.assertEqual(summ['correlation']['n'], 4)
+        self.assertAlmostEqual(summ['linear_fit']['slope'], 1.0, places=6)
+        self.assertAlmostEqual(summ['linear_fit']['intercept'], 1.0, places=6)
+        self.assertAlmostEqual(summ['linear_fit']['r2'], 1.0, places=6)
+        self.assertEqual(summ['trend']['label'], 'undetermined')
+        self.assertEqual(summ['peaks'], [])
+        self.assertEqual(summ['peak_detection']['method'], 'skipped')
+        self.assertEqual(summ['key_points'], [])
+        self.assertEqual(summ['x_range'], [1.0, 7.0])
+        self.assertEqual(summ['y_range'], [2.0, 8.0])
+        self.assertNotIn('unsorted_curve', _codes(p['flags']))
+        self.assertEqual(rep['status'], 'success')
+
+
+class AuditExtraTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.case = load_json(SKILL / 'assets' / 'example_case_b.json')
+        cls.sheet = load_json(SKILL / 'assets' / 'example_reading_b.json')
+        cls.report = figread.read_sheet(cls.sheet)
+        cls.result = figextra.build_case2_result(cls.case, cls.report)
+
+    def mutate(self, fn):
+        res = copy.deepcopy(self.result)
+        fn(res)
+        return figaudit.audit_result(res, self.case, self.report)
+
+    @staticmethod
+    def answers(res):
+        return {a['id']: a for a in res['results']['answers']}
+
+    def test_clean_case_b_placeholder_audit(self):
+        audit = figaudit.audit_result(self.result, self.case, self.report)
+        self.assertTrue(audit['ok'])
+        self.assertEqual(audit['summary'], {'errors': 0, 'warnings': 0})
+        self.assertEqual(audit['counts']['answers'], 11)
+        self.assertEqual(audit['counts']['with_evidence'], 11)
+        self.assertEqual(audit['counts']['recomputed'], 9)
+        self.assertEqual(audit['counts']['direct'], 2)
+        self.assertEqual(audit['counts']['inferred'], 8)
+        self.assertEqual(audit['counts']['undetermined'], 1)
+
+    def test_recompute_new_kinds_and_heatmap(self):
+        original = self.answers(self.result)
+        for aid, bad in (('R1', 'linear'), ('R2', 0.5), ('R3', 41.0), ('R4', 25.0),
+                         ('R5', 2.0), ('R7', 4.0), ('R8', 30.0), ('R9', 5.0), ('R11', 1000.0)):
+            def fn(r, aid=aid, bad=bad):
+                self.answers(r)[aid]['value'] = bad
+            au = self.mutate(fn)
+            self.assertIn('recompute_mismatch', _codes(au['issues']), aid)
+            self.assertFalse(au['ok'], aid)
+        au = self.mutate(lambda r: self.answers(r)['R6'].update(value=3.0))
+        self.assertIn('fabricated_undetermined', _codes(au['issues']))
+        self.assertFalse(au['ok'])
+        au = self.mutate(lambda r: r['results']['answers'].remove(self.answers(r)['R11']))
+        self.assertIn('required_answer_missing', _codes(au['issues']))
+        self.assertFalse(au['ok'])
+
+        def drop_quote(r):
+            for ev in r['evidence']:
+                if ev['id'] == 'E7':
+                    ev.pop('text')
+
+        au = self.mutate(drop_quote)
+        self.assertIn('direct_without_text', _codes(au['issues']))
+        self.assertIs(original['R1']['value'], 'log10')
+
+    def test_verification_block_consistency(self):
+        def fill(ok=True, checked=11, recomputed=9, issues=0):
+            def fn(r):
+                r['verification'] = {'checked': checked, 'recomputed': recomputed,
+                                     'issues': issues, 'ok': ok}
+            return fn
+
+        good = self.mutate(fill())
+        self.assertTrue(good['ok'])
+        self.assertEqual(good['summary'], {'errors': 0, 'warnings': 0})
+        bad_checked = self.mutate(fill(checked=10))
+        self.assertIn('verification_count_mismatch', _codes(bad_checked['issues']))
+        self.assertTrue(bad_checked['ok'])
+        bad_recomp = self.mutate(fill(recomputed=8))
+        self.assertIn('verification_recomputed_mismatch', _codes(bad_recomp['issues']))
+        bad_issues = self.mutate(fill(issues=3))
+        self.assertIn('verification_issues_mismatch', _codes(bad_issues['issues']))
+
+        def inconsistent(r):
+            r['verification'] = {'ok': True, 'checked': 11, 'recomputed': 9, 'issues': 0}
+            self.answers(r)['R2']['value'] = 0.5
+
+        au = self.mutate(inconsistent)
+        codes = _codes(au['issues'])
+        self.assertIn('recompute_mismatch', codes)
+        self.assertIn('verification_inconsistent', codes)
+        self.assertFalse(au['ok'])
+        au = self.mutate(lambda r: r.update(verification='done'))
+        self.assertIn('bad_verification', _codes(au['issues']))
+        self.assertFalse(au['ok'])
+        au = self.mutate(lambda r: r.update(verification=None))
+        self.assertIn('verification_missing', _codes(au['issues']))
+        self.assertTrue(au['ok'])
+
+    def test_structural_sections_and_locators(self):
+        au = self.mutate(lambda r: r.update(changes=None))
+        self.assertIn('changes_missing', _codes(au['issues']))
+        self.assertTrue(au['ok'])
+        au = self.mutate(lambda r: r.update(changes={}))
+        self.assertIn('bad_changes', _codes(au['issues']))
+        self.assertFalse(au['ok'])
+        au = self.mutate(lambda r: r.update(uncertainty=[]))
+        self.assertIn('uncertainty_missing', _codes(au['issues']))
+        self.assertTrue(au['ok'])
+        au = self.mutate(lambda r: r.update(uncertainty='n/a'))
+        self.assertIn('bad_uncertainty', _codes(au['issues']))
+        self.assertFalse(au['ok'])
+        au = self.mutate(lambda r: r['uncertainty'].append('free text'))
+        self.assertIn('bad_uncertainty', _codes(au['issues']))
+        self.assertFalse(au['ok'])
+        au = self.mutate(lambda r: r.update(missing='none'))
+        self.assertIn('bad_missing', _codes(au['issues']))
+        self.assertFalse(au['ok'])
+        au = self.mutate(lambda r: r.update(missing=[{'handling': 'x'}]))
+        self.assertIn('missing_entry_incomplete', _codes(au['issues']))
+        au = self.mutate(lambda r: self.answers(r)['R2'].update(locator='Fig. 2 panel z, scatter'))
+        self.assertIn('locator_panel_mismatch', _codes(au['issues']))
+        self.assertTrue(au['ok'])
+        au = self.mutate(lambda r: self.answers(r)['R3'].update(uncertainty='0.25 mV'))
+        self.assertIn('bad_answer_uncertainty', _codes(au['issues']))
+
+        def add_extra(r):
+            r['results']['answers'].append({'id': 'RX', 'value': 'extra',
+                                            'evidence_class': 'inferred', 'evidence': ['E1']})
+
+        au = self.mutate(add_extra)
+        self.assertIn('unexpected_answer_id', _codes(au['issues']))
+
+    def test_required_answers_fallback_and_extrapolation(self):
+        res = copy.deepcopy(self.result)
+        res['results']['answers'] = [a for a in res['results']['answers'] if a['id'] != 'R11']
+        case2 = copy.deepcopy(self.case)
+        case2['output_contract'].pop('required_answers')
+        au = figaudit.audit_result(res, case2, self.report)
+        codes = _codes(au['issues'])
+        self.assertIn('required_answer_missing', codes)
+        self.assertFalse(au['ok'])
+
+        case1 = load_json(SKILL / 'assets' / 'example_case.json')
+        rep1 = figread.read_sheet(load_json(SKILL / 'assets' / 'example_reading.json'))
+        r1 = figure_skill.build_demo_result(case1, rep1)
+        ans = {a['id']: a for a in r1['results']['answers']}
+        ans['Q2a']['value'] = 900.0
+        au1 = figaudit.audit_result(r1, case1, rep1)
+        codes1 = _codes(au1['issues'])
+        self.assertIn('recompute_mismatch', codes1)
+        self.assertIn('extrapolated_claim', codes1)
+        self.assertFalse(au1['ok'])
+
+
+class Demo2DeterminismTests(unittest.TestCase):
+    def test_demo2_twice_identical_and_contract(self):
+        with tempfile.TemporaryDirectory() as td:
+            a, b = Path(td) / '案例 输出 a', Path(td) / '案例 输出 b'
+            ra = run_cli('demo2', str(a))
+            self.assertEqual(ra.returncode, 0, ra.stdout + ra.stderr)
+            self.assertIn('audit: ok=True', ra.stdout)
+            self.assertIn('status=partial', ra.stdout)
+            rb = run_cli('demo2', str(b))
+            self.assertEqual(rb.returncode, 0, rb.stdout + rb.stderr)
+            for name in ('result_b.json', 'report_b.json', 'audit_b.json', 'baseline_b.json'):
+                self.assertTrue((a / name).is_file(), name)
+                self.assertEqual((a / name).read_bytes(), (b / name).read_bytes(), name)
+            self.assertEqual(ra.stdout.splitlines()[1:], rb.stdout.splitlines()[1:])
+
+            case = load_json(SKILL / 'assets' / 'example_case_b.json')
+            report = load_json(a / 'report_b.json')
+            result = load_json(a / 'result_b.json')
+            audit = load_json(a / 'audit_b.json')
+            baseline = load_json(a / 'baseline_b.json')
+            self.assertTrue(audit['ok'])
+            self.assertEqual(audit['summary'], {'errors': 0, 'warnings': 0})
+            self.assertEqual(audit['counts']['answers'], 11)
+            self.assertEqual(audit['counts']['with_evidence'], 11)
+            self.assertEqual(audit['counts']['recomputed'], 9)
+            self.assertEqual(audit['counts']['direct'], 2)
+            self.assertEqual(audit['counts']['inferred'], 8)
+            self.assertEqual(audit['counts']['undetermined'], 1)
+
+            self.assertEqual(report['status'], 'partial')
+            counts = report['counts']
+            for key, val in {'panels': 5, 'usable_panels': 5, 'series': 2, 'bars': 3, 'boxes': 3,
+                             'heatmap_cells': 3, 'measurements': 1, 'captions': 4,
+                             'warnings': 5, 'errors': 0}.items():
+                self.assertEqual(counts[key], val, key)
+            codes = set(f['code'] for f in report['flags'])
+            for code in ('heatmap_missing_cells', 'caption_missing', 'low_resolution',
+                         'panel_clipped', 'axis_missing'):
+                self.assertIn(code, codes)
+            panels = {p['id']: p for p in report['panels']}
+            self.assertEqual(panels['a']['axes']['y_axis']['scale'], 'log10')
+            self.assertAlmostEqual(panels['a']['series'][0]['summary']['correlation']['pearson_r'],
+                                   0.90846, places=5)
+            box = next(x for x in panels['b']['boxes'] if x['name'] == '低剂量')
+            self.assertEqual(box['median'], 40.0)
+            self.assertEqual(box['iqr'], 20.0)
+            self.assertEqual(box['n_outliers'], 1)
+            self.assertEqual(box['outliers'][0]['value'], 75.0)
+            hm = panels['c']['heatmap']
+            self.assertEqual(hm['summary']['n_cells'], 3)
+            self.assertEqual(hm['summary']['missing_cells'], [{'row': '基因B', 'col': '处理'}])
+            self.assertAlmostEqual(hm['summary']['max']['value'], 3.16228, places=4)
+            self.assertEqual(panels['e']['quality']['clipped'], ['right'])
+            self.assertTrue(panels['e']['quality']['blurry'])
+
+            self.assertEqual(result['case_id'], 'syn-figures-002')
+            for field in case['output_contract']['required_fields']:
+                self.assertIn(field, result)
+            answers = {x['id']: x for x in result['results']['answers']}
+            self.assertEqual(sorted(answers), sorted(case['output_contract']['required_answers']))
+            self.assertEqual(result['status'], 'partial')
+            self.assertTrue(result['status_reason'].strip())
+            self.assertIsNone(answers['R6']['value'])
+            self.assertEqual(answers['R6']['evidence_class'], 'undetermined')
+            self.assertTrue(answers['R6']['reason'].strip())
+            self.assertEqual(answers['R1']['value'], 'log10')
+            self.assertEqual(answers['R2']['unit'], '1')
+            self.assertAlmostEqual(answers['R2']['value'], 0.90846, places=5)
+            self.assertEqual(answers['R3']['value'], 40.0)
+            self.assertAlmostEqual(answers['R3']['uncertainty']['sigma'], 0.25, places=4)
+            self.assertEqual(answers['R4']['value'], 20.0)
+            self.assertAlmostEqual(answers['R4']['uncertainty']['sigma'], 0.35, places=4)
+            self.assertEqual(answers['R5']['value'], 1.0)
+            self.assertEqual(answers['R5']['evidence_class'], 'direct')
+            self.assertAlmostEqual(answers['R5']['uncertainty']['sigma'], 0.0115129, places=6)
+            self.assertEqual(answers['R7']['value'], 3.162)
+            self.assertAlmostEqual(answers['R7']['uncertainty']['sigma'], 0.036, places=4)
+            self.assertEqual(answers['R8']['value'], 36.0)
+            self.assertAlmostEqual(answers['R8']['uncertainty']['sigma'], 0.14, places=4)
+            self.assertEqual(answers['R9']['value'], 4.0)
+            self.assertEqual(answers['R9']['unit'], 'mV')
+            self.assertEqual(answers['R10']['evidence_class'], 'direct')
+            self.assertIn('p<0.05', answers['R10']['value'])
+            self.assertIn('双侧 t 检验', answers['R10']['value'])
+            self.assertEqual(answers['R11']['value'], 2250.0)
+            self.assertEqual(answers['R11']['unit'], 'nm')
+            self.assertAlmostEqual(answers['R11']['uncertainty']['sigma'], 14.0, places=4)
+            self.assertTrue(result['verification']['ok'])
+            self.assertEqual(result['verification']['checked'], 11)
+            self.assertEqual(result['verification']['recomputed'], 9)
+            self.assertEqual(result['verification']['issues'], 0)
+            self.assertEqual(len(result['missing']), 3)
+            self.assertTrue(all(str(m.get('what', '')).strip() for m in result['missing']))
+            self.assertEqual(len(result['changes']), 2)
+            self.assertEqual(len(result['evidence']), 8)
+            self.assertEqual(len(result['uncertainty']), 4)
+
+            self.assertEqual(baseline['summary'], {'comparisons': 6, 'over_5pct': 6})
+            items = [r['item'] for r in baseline['rows']]
+            self.assertEqual(items.count('axis_model'), 1)
+            self.assertEqual(items.count('bar_by_top_value'), 3)
+            self.assertEqual(items.count('error_bar_full_span'), 2)
+            errs = sorted(round(r.get('relative_error', r.get('max_relative_error_on_ticks')), 4)
+                          for r in baseline['rows'])
+            self.assertEqual(errs, [0.1111, 0.2222, 0.25, 0.5, 1.0, 32.4])
+
+
+class CliRobustnessTests(unittest.TestCase):
+    def test_unknown_options_and_bad_numbers(self):
+        example = str(SKILL / 'assets' / 'example_reading.json')
+        r = run_cli('read', example, '--bogus', '1')
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('unknown option', r.stdout)
+        r = run_cli('demo', '--bogus', '1')
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('unknown option', r.stdout)
+        r = run_cli('read', example, '--px-sigma', 'nan')
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('error:', r.stdout)
+        r = run_cli('read', example, '--px-sigma', '-2')
+        self.assertEqual(r.returncode, 2)
+        with tempfile.TemporaryDirectory() as td:
+            r = run_cli('synth', str(Path(td) / '图表 out'))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            png = Path(td) / '图表 out' / 'synthetic_spectrum.png'
+            self.assertTrue(png.is_file())
+            r = run_cli('scan', str(png), '--x-labels', '400,450,500,550,600,650,700',
+                        '--y-labels', '0.1,1,10,100', '--px-sigma', '0')
+            self.assertEqual(r.returncode, 2)
+            self.assertIn('px-sigma', r.stdout)
+            r = run_cli('scan', str(png), '--x-labels', '400,450,500,550,600,650,700',
+                        '--y-labels', '0.1,1,10,100', '--px-sigma', 'inf')
+            self.assertEqual(r.returncode, 2)
+
+    def test_paths_with_spaces_and_chinese(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / '读图 测试 space'
+            root.mkdir()
+            case = SKILL / 'assets' / 'example_case_b.json'
+            sheet = SKILL / 'assets' / 'example_reading_b.json'
+            r = run_cli('read', str(sheet), '--out', str(root / 'report b.json'))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r = run_cli('baseline', str(sheet), '--out', str(root / 'baseline b.json'))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('over_5pct=6', r.stdout)
+            r = run_cli('demo2', str(root / '输出 目录'))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('audit: ok=True', r.stdout)
+            r = run_cli('audit', str(root / '输出 目录' / 'result_b.json'), '--case', str(case),
+                        '--sheet', str(sheet), '--out', str(root / 'audit output.json'))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('audit ok=True', r.stdout)
+            au = load_json(root / 'audit output.json')
+            self.assertTrue(au['ok'])
+            self.assertEqual(au['summary']['warnings'], 0)
+
+
+class PackagingExtraTests(unittest.TestCase):
+    def test_skill_tree_limits_and_encoding(self):
+        files = sorted(p for p in SKILL.rglob('*') if p.is_file())
+        self.assertLessEqual(len(files), 50)
+        banned = {'.pyc', '.pyo', '.jsonl', '.png', '.jpg', '.jpeg', '.zip', '.pdf',
+                  '.docx', '.pptx', '.xlsx'}
+        total = 0
+        for p in files:
+            self.assertNotIn('__pycache__', p.parts)
+            self.assertNotIn(p.suffix.lower(), banned, p.name)
+            data = p.read_bytes()
+            self.assertLessEqual(len(data), 500 * 1024, p.name)
+            total += len(data)
+            data.decode('utf-8')
+        self.assertLessEqual(total, 2 * 1024 * 1024)
+        for name in ('assets/example_case_b.json', 'assets/example_reading_b.json', 'scripts/figextra.py'):
+            self.assertTrue((SKILL / name).is_file(), name)
 
 
 class PackagingTests(unittest.TestCase):

@@ -14,6 +14,7 @@ from figcal import (
     DEFAULT_PX_SIGMA, calibrate_axis, convert_errorbar, is_extrapolated,
     measure_with_scale, parse_scale_bar, px_to_value, value_to_px, value_with_sigma,
 )
+import figextra
 
 DEFAULT_OPTIONS = {
     "px_sigma": DEFAULT_PX_SIGMA,
@@ -21,6 +22,8 @@ DEFAULT_OPTIONS = {
     "min_prominence_rel": 0.08,
     "rdp_tol": 0.01,
 }
+HEATMAP_KINDS = ("heatmap", "matrix", "heat_map")
+SCATTER_KINDS = ("scatter", "scatter_plot")
 
 
 def _flag(flags, code, severity, message, **extra):
@@ -67,6 +70,8 @@ def calibrate_panel(panel, px_sigma=DEFAULT_PX_SIGMA):
                 continue
             cals[key] = None
             if key == "x_axis" and kind in ("image", "micrograph"):
+                continue
+            if kind in HEATMAP_KINDS and key in ("x_axis", "y_axis"):
                 continue
             _flag(flags, "axis_missing", "warning", f"panel {pid}: {key} not provided")
             continue
@@ -273,8 +278,9 @@ def read_panel(panel, px_sigma=DEFAULT_PX_SIGMA, smooth_window=5, min_prominence
     kind = str(panel.get("kind", "line")).lower()
     cals, flags = calibrate_panel(panel, px_sigma)
     out = {"id": pid, "kind": kind, "caption_locator": panel.get("caption_locator"),
-           "axes": {}, "series": [], "bars": [], "annotations": [], "scale_bar": None,
-           "measurements": [], "flags": flags, "status": "success"}
+           "axes": {}, "series": [], "bars": [], "boxes": [], "heatmap": None,
+           "annotations": [], "scale_bar": None, "measurements": [], "quality": None,
+           "flags": flags, "status": "success"}
     for key in ("x_axis", "y_axis", "y2_axis"):
         cal = cals.get(key)
         if cal is None:
@@ -288,6 +294,12 @@ def read_panel(panel, px_sigma=DEFAULT_PX_SIGMA, smooth_window=5, min_prominence
             "categories": cal.get("categories") or None,
             "flags": [f["code"] for f in cal.get("flags", [])],
         }
+    for key in ("x_axis", "y_axis", "y2_axis"):
+        cal = cals.get(key)
+        if cal and cal.get("calibrated") and cal.get("scale") not in (None, "categorical", "index"):
+            if not str(cal.get("unit") or "").strip():
+                _flag(flags, "axis_unit_missing", "warning", f"panel {pid} {key}: numeric axis has no unit recorded; do not invent one in answers")
+    seen_legends = {}
     for si, s in enumerate(panel.get("series") or []):
         if not isinstance(s, dict):
             raise FigError(f"panel {pid}: series #{si + 1} must be an object")
@@ -295,13 +307,26 @@ def read_panel(panel, px_sigma=DEFAULT_PX_SIGMA, smooth_window=5, min_prominence
         if name is None or not str(name).strip():
             name = f"series-{si + 1}"
             _flag(flags, "series_name_missing", "warning", f"panel {pid}: series #{si + 1} has no name/legend entry; labelled {name!r}")
-        axis_key = "y2_axis" if str(s.get("axis", "y")).lower() in ("y2", "right", "y2_axis") else "y_axis"
-        y_cal = cals.get(axis_key) or cals.get("y_axis")
+        wants_right = str(s.get("axis", "y")).lower() in ("y2", "right", "y2_axis")
+        axis_key = "y2_axis" if wants_right else "y_axis"
+        y_cal = cals.get("y2_axis") if wants_right else cals.get("y_axis")
         x_cal = cals.get("x_axis")
         rec = {"name": str(name), "axis": axis_key, "legend": s.get("legend"), "evidence_class": "inferred",
                "n_points": 0, "points": [], "summary": None, "status": "success"}
-        if s.get("legend") is None:
+        legend_raw = s.get("legend")
+        legend_key = str(legend_raw).strip().lower() if legend_raw is not None else ""
+        if legend_raw is None or not legend_key:
             _flag(flags, "legend_missing", "warning", f"panel {pid} series {name}: no legend/colour marker recorded; series-to-legend match is unverified")
+        elif legend_key in seen_legends:
+            _flag(flags, "legend_ambiguous", "warning", f"panel {pid} series {name}: legend marker {legend_raw!r} is shared with series {seen_legends[legend_key]!r}; series-to-legend attribution is ambiguous")
+            rec["legend_conflict"] = seen_legends[legend_key]
+        else:
+            seen_legends[legend_key] = str(name)
+        if wants_right and not cals.get("y2_axis"):
+            _flag(flags, "series_unusable", "error", f"panel {pid} series {name}: assigned to the right-hand axis but the panel has no y2_axis calibration; values withheld")
+            rec["status"] = "undetermined"
+            out["series"].append(rec)
+            continue
         raw_points = s.get("pixels") or []
         if not isinstance(raw_points, list) or not raw_points:
             _flag(flags, "empty_series", "warning", f"panel {pid} series {name}: no pixel readings; nothing to extract")
@@ -338,13 +363,29 @@ def read_panel(panel, px_sigma=DEFAULT_PX_SIGMA, smooth_window=5, min_prominence
             rec.update({"n_points": len(pts), "points": pts, "status": "partial"})
             out["series"].append(rec)
             continue
-        order = sorted(range(len(pts)), key=lambda i: (pts[i]["x"], i))
-        if order != list(range(len(pts))):
-            _flag(flags, "unsorted_curve", "info", f"panel {pid} series {name}: points were not ordered by x; sorted ascending for analysis")
-            pts = [pts[i] for i in order]
+        is_scatter = kind in SCATTER_KINDS
+        if not is_scatter:
+            order = sorted(range(len(pts)), key=lambda i: (pts[i]["x"], i))
+            if order != list(range(len(pts))):
+                _flag(flags, "unsorted_curve", "info", f"panel {pid} series {name}: points were not ordered by x; sorted ascending for analysis")
+                pts = [pts[i] for i in order]
         rec["n_points"] = len(pts)
         rec["points"] = pts
-        if len(pts) >= 2:
+        if len(pts) >= 2 and is_scatter:
+            xs_s = [p["x"] for p in pts]
+            ys_s = [p["y"] for p in pts]
+            rec["summary"] = {
+                "x_range": [min(xs_s), max(xs_s)],
+                "y_range": [min(ys_s), max(ys_s)],
+                "trend": {"label": "undetermined", "reason": "scatter panel: point order is not a curve", "evidence_class": "undetermined"},
+                "peaks": [],
+                "peak_detection": {"method": "skipped", "reason": "scatter panel: peak detection is not meaningful"},
+                "linear_fit": linear_fit(pts),
+                "correlation": figextra.correlation(pts),
+                "key_points": [],
+                "evidence_class": "inferred",
+            }
+        elif len(pts) >= 2:
             peaks, peak_info = find_peaks(pts, min_prominence_rel, smooth_window)
             rec["summary"] = {
                 "x_range": [pts[0]["x"], pts[-1]["x"]],
@@ -369,6 +410,9 @@ def read_panel(panel, px_sigma=DEFAULT_PX_SIGMA, smooth_window=5, min_prominence
         y_cal = cals.get("y_axis")
         rec = {"name": str(name), "value": None, "unit": y_cal.get("unit") if y_cal else None,
                "evidence_class": "inferred", "status": "success", "flags": []}
+        cat_cal = cals.get("x_axis")
+        if cat_cal and cat_cal.get("scale") == "categorical" and cat_cal.get("categories") and str(name) not in cat_cal["categories"]:
+            _flag(flags, "bar_category_mismatch", "warning", f"panel {pid} bar {name}: not listed in categorical x categories {cat_cal['categories']}")
         if y_cal is None or not y_cal.get("calibrated"):
             _flag(flags, "bar_uncalibrated", "error", f"panel {pid} bar {name}: y axis is not calibrated; bar height is withheld")
             rec["status"] = "undetermined"
@@ -399,34 +443,69 @@ def read_panel(panel, px_sigma=DEFAULT_PX_SIGMA, smooth_window=5, min_prominence
                     "top_value": _sig(t["value"]), "baseline_value": _sig(b["value"]),
                     "value": _sig(height), "sigma": _sig(hsig), "unit": y_cal.get("unit")})
         eb = bar.get("error_px")
-        kind = bar.get("err_kind") or "unspecified"
+        raw_kind = bar.get("err_kind")
+        parsed_kind = figextra.normalize_err_kind(raw_kind)
+        kind_unknown = parsed_kind is None
+        if kind_unknown:
+            _flag(flags, "err_kind_unknown", "warning", f"panel {pid} bar {name}: error-bar type {raw_kind!r} is not SD/SE/CI/unspecified; treated as unspecified")
+            kind = "unspecified"
+        else:
+            kind = parsed_kind
         if isinstance(eb, dict):
-            e = convert_errorbar(y_cal, top_px, eb.get("top", top_px), eb.get("bottom"), what=f"panel {pid} bar {name} error bar")
-            if kind == "unspecified":
-                _flag(flags, "err_kind_unspecified", "warning", f"panel {pid} bar {name}: error-bar type (SD/SE/CI) not stated; reported as unspecified")
-            rec["error_bar"] = {"kind": kind, "upper": _sig(e["upper"]), "lower": _sig(e["lower"]),
-                                "symmetric": e.get("symmetric", False), "unit": y_cal.get("unit"),
-                                "evidence_class": "inferred"}
-            for fl in e.get("flags", []):
-                f2 = dict(fl)
-                f2["panel"] = pid
-                f2["message"] = f"panel {pid} bar {name}: {fl['message']}"
-                flags.append(f2)
+            if eb.get("top") is None or eb.get("bottom") is None:
+                _flag(flags, "errorbar_incomplete", "warning", f"panel {pid} bar {name}: both error-cap pixels (top and bottom) are required; error bar withheld")
+            else:
+                e = convert_errorbar(y_cal, top_px, eb.get("top"), eb.get("bottom"), what=f"panel {pid} bar {name} error bar")
+                if kind == "unspecified" and not kind_unknown:
+                    _flag(flags, "err_kind_unspecified", "warning", f"panel {pid} bar {name}: error-bar type (SD/SE/CI) not stated; reported as unspecified")
+                rec["error_bar"] = {"kind": kind, "upper": _sig(e["upper"]), "lower": _sig(e["lower"]),
+                                    "symmetric": e.get("symmetric", False), "unit": y_cal.get("unit"),
+                                    "evidence_class": "inferred"}
+                if bar.get("err") is not None:
+                    pv = abs(parse_number(bar["err"], f"panel {pid} bar {name} err"))
+                    psig = t["sigma"]
+                    tol = max(2.5 * psig, 0.005 * abs(pv), 1e-9)
+                    diff = abs(pv - e["upper"])
+                    agrees = diff <= tol
+                    rec["error_bar"].update({"printed": _sig(pv), "printed_agrees": agrees})
+                    if not agrees:
+                        _flag(flags, "errorbar_printed_mismatch", "warning", f"panel {pid} bar {name}: printed error {pv:g} differs from pixel-derived upper error {e['upper']:.6g} by {diff:.4g} (tolerance {tol:.4g})")
+                for fl in e.get("flags", []):
+                    f2 = dict(fl)
+                    f2["panel"] = pid
+                    f2["message"] = f"panel {pid} bar {name}: {fl['message']}"
+                    flags.append(f2)
         elif bar.get("err") is not None:
             ev = parse_number(bar["err"], f"panel {pid} bar {name} err")
-            if kind == "unspecified":
+            if kind == "unspecified" and not kind_unknown:
                 _flag(flags, "err_kind_unspecified", "warning", f"panel {pid} bar {name}: error-bar type (SD/SE/CI) not stated; reported as unspecified")
             rec["error_bar"] = {"kind": kind, "upper": _sig(abs(ev)), "lower": _sig(abs(ev)), "symmetric": True,
                                 "unit": y_cal.get("unit"), "source": "printed_value", "evidence_class": "direct"}
         out["bars"].append(rec)
+    out["boxes"] = figextra.build_boxes(panel, cals, flags, px_sigma, pid)
+    hm = figextra.build_heatmap(panel, pid, px_sigma, flags)
+    if hm is not None:
+        out["heatmap"] = hm["record"]
+        if hm.get("colorbar_axis"):
+            out["axes"]["colorbar"] = hm["colorbar_axis"]
+    known_targets = ({str(b["name"]) for b in out["bars"]}
+                     | {str(bx["name"]) for bx in out["boxes"]}
+                     | {str(s["name"]) for s in out["series"]})
     for ann in panel.get("annotations") or []:
         if not isinstance(ann, dict):
             continue
         rec = {"type": ann.get("type", "annotation"), "text": ann.get("text"), "locator": ann.get("locator"),
                "evidence_class": "direct"}
+        if not str(ann.get("locator") or "").strip():
+            _flag(flags, "annotation_locator_missing", "warning", f"panel {pid}: annotation {rec['type']!r} has no locator")
         if ann.get("type") == "significance":
             rec["symbol"] = ann.get("symbol")
             rec["pair"] = ann.get("pair")
+            pair = ann.get("pair")
+            if isinstance(pair, list):
+                unknown = [str(x) for x in pair if str(x) not in known_targets]
+                if unknown:
+                    _flag(flags, "annotation_target_missing", "warning", f"panel {pid}: significance mark {rec['symbol']!r} refers to unknown group(s) {unknown}")
             if ann.get("p_definition"):
                 rec["p_definition"] = ann.get("p_definition")
                 rec["p_definition_locator"] = ann.get("p_definition_locator")
@@ -462,9 +541,14 @@ def read_panel(panel, px_sigma=DEFAULT_PX_SIGMA, smooth_window=5, min_prominence
                 except FigError as exc:
                     _flag(flags, "unit_not_convertible", "warning", f"panel {pid}: {exc}")
             out["measurements"].append(rec)
+    elif panel.get("measurements"):
+        _flag(flags, "scale_bar_missing", "error", f"panel {pid}: {len(panel['measurements'])} measurement(s) recorded but no scale_bar; physical sizes are withheld")
+    figextra.check_quality(panel, pid, flags, out)
     sev = [f["severity"] for f in flags]
     usable = (any(s["points"] for s in out["series"])
               or any(b.get("value") is not None for b in out["bars"])
+              or any(bx.get("median") is not None for bx in out["boxes"])
+              or bool(out["heatmap"] and any(c.get("value") is not None for c in out["heatmap"].get("cells", [])))
               or bool(out["measurements"])
               or any(a.get("calibrated") and a.get("scale") not in ("categorical", "index", None) for a in out["axes"].values()))
     if "error" in sev and not usable:
@@ -492,10 +576,13 @@ def read_sheet(sheet, options=None):
         opts["rdp_tol"] = float(opts["rdp_tol"])
     except (TypeError, ValueError):
         raise FigError(f"reading sheet: invalid analysis options {opts!r}")
-    if opts["px_sigma"] <= 0 or opts["rdp_tol"] <= 0 or not (0 <= opts["min_prominence_rel"] < 1):
+    if (not math.isfinite(opts["px_sigma"]) or opts["px_sigma"] <= 0 or not math.isfinite(opts["rdp_tol"])
+            or opts["rdp_tol"] <= 0 or not math.isfinite(opts["min_prominence_rel"])
+            or not (0 <= opts["min_prominence_rel"] < 1)):
         raise FigError(f"reading sheet: options out of range {opts!r}")
     panels = [read_panel(p, **opts) for p in sheet["panels"]]
-    flags = [f for p in panels for f in p["flags"]]
+    sheet_flags, cap_list, cap_map = figextra.check_captions(sheet, panels)
+    flags = sheet_flags + [f for p in panels for f in p["flags"]]
     errors = [f for f in flags if f["severity"] == "error"]
     warnings = [f for f in flags if f["severity"] == "warning"]
     usable = [p["id"] for p in panels if p["status"] != "unable"]
@@ -509,8 +596,12 @@ def read_sheet(sheet, options=None):
     return {
         "figure_id": sheet.get("figure_id"), "case_id": sheet.get("case_id"), "options": opts,
         "status": status, "status_reason": reason, "panels": panels, "flags": flags,
+        "captions": cap_list, "caption_panel_map": {k: len(v) for k, v in sorted(cap_map.items())},
         "counts": {"panels": len(panels), "usable_panels": len(usable), "warnings": len(warnings),
                    "errors": len(errors), "series": sum(len(p["series"]) for p in panels),
                    "bars": sum(len(p["bars"]) for p in panels),
-                   "measurements": sum(len(p["measurements"]) for p in panels)},
+                   "boxes": sum(len(p["boxes"]) for p in panels),
+                   "heatmap_cells": sum(len((p.get("heatmap") or {}).get("cells", [])) for p in panels),
+                   "measurements": sum(len(p["measurements"]) for p in panels),
+                   "captions": len(cap_list)},
     }

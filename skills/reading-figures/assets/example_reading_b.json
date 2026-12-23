@@ -1,0 +1,74 @@
+{
+  "case_id": "syn-figures-002",
+  "figure_id": "Fig. 2",
+  "note": "虚构样例：pixel readings and caption quotes are synthetic test data, not official case data.",
+  "options": {"px_sigma": 0.5, "smooth_window": 5, "min_prominence_rel": 0.08, "rdp_tol": 0.01},
+  "captions": [
+    {"panel": "a", "locator": "Fig. 2 caption, sentence 1", "quote": "(a) Signal (a.u.) versus time (s); black circles show trend, grey triangles show ctrl.", "kind": "panel_description"},
+    {"panel": "b", "locator": "Fig. 2 caption, sentence 2", "quote": "(b) Box plots show median, first and third quartiles and 1.5 IQR whiskers; circles mark outliers.", "kind": "panel_description"},
+    {"panel": "c", "locator": "Fig. 2 caption, sentence 3", "quote": "(c) Heatmap of expression (a.u.); color scale is logarithmic from 0.1 to 10; cell (基因A, 对照) is printed as 1.00.", "kind": "panel_description"},
+    {"panel": "d", "locator": "Fig. 2 caption, sentence 4", "quote": "(d) Peak potential (mV); bars start at the 4 mV baseline; error bars are SD for 对照 and 95% CI for 给药; * p<0.05, 双侧 t 检验.", "kind": "panel_description"}
+  ],
+  "panels": [
+    {
+      "id": "a",
+      "kind": "scatter",
+      "caption_locator": "Fig. 2 caption, sentence 1",
+      "x_axis": {"label": "Time / 时间", "unit": "s", "scale": "linear", "ticks": [[100, "０"], [180, "25"], [260, "50"], [340, "75"], [420, "100"]]},
+      "y_axis": {"label": "Signal", "unit": "a.u.", "scale": "auto", "ticks": [[350, "0.01"], [250, "0.1"], [150, "1"], [50, "10"]]},
+      "series": [
+        {"name": "trend", "legend": "black circles", "pixels": [[100, 250], [180, 224], [260, 185], [340, 172], [420, 132]]},
+        {"name": "ctrl", "legend": "grey triangles", "pixels": [[100, 300], [180, 296], [260, 288], [340, 292], [420, 286]]}
+      ]
+    },
+    {
+      "id": "b",
+      "kind": "box",
+      "caption_locator": "Fig. 2 caption, sentence 2",
+      "x_axis": {"label": "Group", "scale": "categorical", "categories": ["对照", "低剂量", "高剂量"]},
+      "y_axis": {"label": "Peak potential", "unit": "mV", "scale": "linear", "ticks": [[300, "-50"], [200, "0"], [100, "50"], [0, "100"]]},
+      "boxes": [
+        {"name": "对照", "median_px": 150, "q1_px": 180, "q3_px": 120, "whisker_low_px": 220, "whisker_high_px": 90, "outliers_px": [], "locator": "panel b, box 对照"},
+        {"name": "低剂量", "median_px": 120, "q1_px": 140, "q3_px": 100, "whisker_low_px": 180, "whisker_high_px": 70, "outliers_px": [50], "locator": "panel b, box 低剂量"},
+        {"name": "高剂量", "median_px": 95, "q1_px": 120, "q3_px": 75, "whisker_low_px": 160, "whisker_high_px": 55, "outliers_px": [], "locator": "panel b, box 高剂量"}
+      ]
+    },
+    {
+      "id": "c",
+      "kind": "heatmap",
+      "caption_locator": "Fig. 2 caption, sentence 3",
+      "heatmap": {
+        "row_labels": ["基因A", "基因B"],
+        "col_labels": ["对照", "处理"],
+        "colorbar": {"label": "Expression", "unit": "a.u.", "scale": "auto", "ticks": [[300, "0.1"], [200, "1"], [100, "10"]]},
+        "cells": [
+          {"row": "基因A", "col": "对照", "bar_px": 200, "printed": "1.00", "locator": "panel c, cell row 基因A, column 对照"},
+          {"row": "基因A", "col": "处理", "bar_px": 150, "locator": "panel c, cell row 基因A, column 处理"},
+          {"row": "基因B", "col": "对照", "bar_px": 250, "locator": "panel c, cell row 基因B, column 对照"}
+        ]
+      }
+    },
+    {
+      "id": "d",
+      "kind": "bar",
+      "caption_locator": "Fig. 2 caption, sentence 4",
+      "x_axis": {"label": "Condition", "scale": "categorical", "categories": ["对照", "给药", "洗脱"]},
+      "y_axis": {"label": "Peak potential", "unit": "mV", "scale": "linear", "ticks": [[300, "0"], [200, "20"], [100, "40"]]},
+      "bars": [
+        {"name": "对照", "top_px": 200, "baseline_px": 280, "error_px": {"top": 185, "bottom": 215}, "err_kind": "SD", "err": "3.0", "locator": "panel d, bar 对照"},
+        {"name": "给药", "top_px": 100, "baseline_px": 280, "error_px": {"top": 80, "bottom": 110}, "err_kind": "95% CI", "locator": "panel d, bar 给药"},
+        {"name": "洗脱", "top_px": 190, "baseline_px": 280, "locator": "panel d, bar 洗脱"}
+      ],
+      "annotations": [
+        {"type": "significance", "symbol": "*", "pair": ["对照", "给药"], "p_definition": "p<0.05, 双侧 t 检验", "p_definition_locator": "Fig. 2 caption, sentence 4", "locator": "panel d, bracket over 对照 and 给药"}
+      ]
+    },
+    {
+      "id": "e",
+      "kind": "micrograph",
+      "quality": {"resolution_px": [240, 180], "blurry": true, "overexposed": false, "clipped": ["right"], "note": "low-resolution preview with right edge cropped"},
+      "scale_bar": {"px": 80, "label": "5 微米", "locator": "panel e, bottom-right scale bar"},
+      "measurements": [{"label": "cell diameter", "px": 36, "to_unit": "nm", "locator": "panel e, dashed circle"}]
+    }
+  ]
+}

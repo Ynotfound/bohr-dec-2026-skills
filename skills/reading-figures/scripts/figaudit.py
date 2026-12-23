@@ -7,6 +7,7 @@ optionally re-computes claimed numbers from raw pixel readings.
 from __future__ import annotations
 
 import math
+import re
 
 from figio import FigError, canonical_unit, convert_delta, convert_unit, parse_number
 from figcal import value_with_sigma
@@ -88,6 +89,7 @@ def recompute_claim(report, req):
         px = parse_number(req.get("px"), "pixel coordinate")
         v = value_with_sigma(info, px)
         return {"kind": "number", "value": v["value"], "sigma": v["sigma"], "unit": info.get("unit"),
+                "span_value": info.get("span_value"),
                 "source": f"panels[{pid}].axes.{axis} at px={px}"}
     if kind == "bar":
         bar = _find(panel["bars"], req.get("name"), "bar", pid)
@@ -131,6 +133,7 @@ def recompute_claim(report, req):
             info = panel["axes"].get(axis_key)
             return {"kind": "number", "value": pk[field], "sigma": _sigma_for(info, pk[field]),
                     "unit": info.get("unit") if info else None,
+                    "span_value": info.get("span_value") if info else None,
                     "source": f"panels[{pid}].series[{sname}].summary.peaks[{rank - 1}].{field}"}
         pts = series.get("points") or []
         if not pts:
@@ -151,7 +154,70 @@ def recompute_claim(report, req):
         info = panel["axes"].get(axis_key)
         return {"kind": "number", "value": pt[field], "sigma": pt.get(f"{field}_sigma") or 0.0,
                 "unit": info.get("unit") if info else None,
+                "span_value": info.get("span_value") if info else None,
                 "source": f"panels[{pid}].series[{sname}].points[{idx}].{field}"}
+    if kind in ("correlation", "fit"):
+        sname = req.get("series")
+        series = _find(panel["series"], sname, "series", pid)
+        summary = series.get("summary") or {}
+        if kind == "correlation":
+            corr = summary.get("correlation") or {}
+            field = req.get("field", "pearson_r")
+            if field not in ("pearson_r", "r", "n"):
+                raise FigError("correlation field must be 'pearson_r', 'r' or 'n'")
+            if corr.get(field) is None:
+                raise FigError(f"panel {pid} series {sname!r} correlation is undetermined")
+            return {"kind": "number", "value": corr[field], "sigma": 0.0,
+                    "unit": "1" if field != "n" else None,
+                    "source": f"panels[{pid}].series[{sname}].summary.correlation.{field}"}
+        fit = summary.get("linear_fit")
+        if not fit:
+            raise FigError(f"panel {pid} series {sname!r} has no linear fit (need at least 3 points with x variance)")
+        field = req.get("field", "slope")
+        if field not in ("slope", "intercept", "r2"):
+            raise FigError("fit field must be 'slope', 'intercept' or 'r2'")
+        return {"kind": "number", "value": fit[field], "sigma": 0.0, "unit": None,
+                "source": f"panels[{pid}].series[{sname}].summary.linear_fit.{field}"}
+    if kind == "box":
+        box = _find(panel.get("boxes") or [], req.get("name"), "box", pid)
+        field = req.get("field", "median")
+        if field not in ("median", "q1", "q3", "iqr", "whisker_low", "whisker_high"):
+            raise FigError("box field must be median, q1, q3, iqr, whisker_low or whisker_high")
+        if box.get(field) is None:
+            raise FigError(f"panel {pid} box {req.get('name')!r} has no {field}")
+        sig = box.get(f"{field}_sigma")
+        return {"kind": "number", "value": box[field], "sigma": sig if sig is not None else 0.0,
+                "unit": box.get("unit"),
+                "source": f"panels[{pid}].boxes[{req.get('name')}].{field}"}
+    if kind in ("heatmap_cell", "heatmap_stat"):
+        hm = panel.get("heatmap")
+        if not hm:
+            raise FigError(f"panel {pid} has no heatmap")
+        if kind == "heatmap_cell":
+            row, col = str(req.get("row")), str(req.get("col"))
+            cell = next((c for c in hm.get("cells") or [] if str(c.get("row")) == row and str(c.get("col")) == col), None)
+            if cell is None:
+                raise FigError(f"panel {pid} heatmap cell ({row}, {col}) was not recorded")
+            if cell.get("value") is None:
+                raise FigError(f"panel {pid} heatmap cell ({row}, {col}) has no calibrated value")
+            return {"kind": "number", "value": cell["value"], "sigma": cell.get("sigma") or 0.0,
+                    "unit": cell.get("unit"),
+                    "source": f"panels[{pid}].heatmap.cells[{row},{col}].value"}
+        summary = hm.get("summary")
+        if not summary:
+            raise FigError(f"panel {pid} heatmap has no summary")
+        field = req.get("field", "max")
+        if field not in ("min", "max", "mean"):
+            raise FigError("heatmap_stat field must be 'min', 'max' or 'mean'")
+        val = summary.get(field)
+        if val is None:
+            raise FigError(f"panel {pid} heatmap summary has no {field}")
+        if isinstance(val, dict):
+            return {"kind": "number", "value": val["value"], "sigma": val.get("sigma") or 0.0,
+                    "unit": hm.get("unit"),
+                    "source": f"panels[{pid}].heatmap.summary.{field}.value"}
+        return {"kind": "number", "value": val, "sigma": 0.0, "unit": hm.get("unit"),
+                "source": f"panels[{pid}].heatmap.summary.{field}"}
     raise FigError(f"unknown recompute kind {kind!r}")
 
 
@@ -202,6 +268,12 @@ def _compare_claim(ans, got, path, issues):
     if diff > tol:
         _issue(issues, "recompute_mismatch", path,
                f"claimed {claimed:g} {unit_ans or ''} differs from recomputed {expected:.6g} {unit_got or ''} by {diff:.4g} (tolerance {tol:.4g})")
+    span = got.get("span_value")
+    if isinstance(span, (list, tuple)) and len(span) == 2 and all(isinstance(s, (int, float)) for s in span):
+        lo, hi = min(span), max(span)
+        if claimed_c < lo - exp_sigma or claimed_c > hi + exp_sigma:
+            _issue(issues, "extrapolated_claim", path,
+                   f"claimed {claimed:g} lies outside the tick-anchor span [{lo:.6g}, {hi:.6g}] of {got['source']}; value is extrapolated", "warning")
     return row
 
 
@@ -261,6 +333,10 @@ def audit_result(result, case=None, report=None):
         _issue(issues, "bad_evidence", "evidence", "evidence must be a list or object of entries")
     answers, apath = _answers_of(result)
     required_answers = contract.get("required_answers") or []
+    if not required_answers and isinstance(case, dict) and isinstance(case.get("questions"), list):
+        required_answers = [q.get("id") for q in case["questions"]
+                            if isinstance(q, dict) and str(q.get("id") or "").strip()]
+    required_set = {str(x) for x in required_answers}
     seen_answers = set()
     panel_error = {}
     if report is not None:
@@ -284,6 +360,10 @@ def audit_result(result, case=None, report=None):
                     _issue(issues, "answer_id_duplicate", path, f"duplicate answer id {aid!r}")
                 seen_answers.add(aid)
                 path = f"{apath}[{aid}]"
+                if required_set and str(aid) not in required_set:
+                    _issue(issues, "unexpected_answer_id", path, f"answer id {aid!r} is not listed in required_answers", "warning")
+            if "uncertainty" in ans and not isinstance(ans.get("uncertainty"), dict):
+                _issue(issues, "bad_answer_uncertainty", path, "answer uncertainty must be an object (e.g. {sigma, unit, note})", "warning")
             cls = ans.get("evidence_class")
             if cls not in EVIDENCE_CLASSES:
                 _issue(issues, "bad_evidence_class", path, f"evidence_class {cls!r} must be one of {list(EVIDENCE_CLASSES)}")
@@ -336,6 +416,12 @@ def audit_result(result, case=None, report=None):
                     if pid in panel_error and panel_error[pid] and cls != "undetermined":
                         _issue(issues, "uncalibrated_source", path,
                                f"answer relies on panel {pid} which has unresolved error flag(s) {panel_error[pid]}; classify as undetermined or justify a workaround")
+                    loc_txt = str(ans.get("locator") or "").strip()
+                    if pid and loc_txt:
+                        mentioned = re.findall(r"panel\s+([A-Za-z0-9_-]+)", loc_txt, flags=re.IGNORECASE)
+                        if mentioned and str(pid).lower() not in [m.lower() for m in mentioned]:
+                            _issue(issues, "locator_panel_mismatch", path,
+                                   f"locator mentions panel(s) {mentioned} but recompute uses panel {pid!r}", "warning")
                     try:
                         got = recompute_claim(report, req)
                     except FigError as exc:
@@ -345,6 +431,54 @@ def audit_result(result, case=None, report=None):
                     if got is not None:
                         counts["recomputed"] += 1
                         rows.append(_compare_claim(ans, got, path, issues))
+    answer_list = answers if isinstance(answers, list) else []
+    numeric_claims = [a for a in answer_list if isinstance(a, dict)
+                      and a.get("evidence_class") != "undetermined"
+                      and isinstance(a.get("value"), (int, float)) and not isinstance(a.get("value"), bool)]
+    uncertainty = result.get("uncertainty")
+    if uncertainty is None or uncertainty == [] or uncertainty == {}:
+        if numeric_claims:
+            _issue(issues, "uncertainty_missing", "uncertainty", "result has numeric claims but no uncertainty section", "warning")
+    elif isinstance(uncertainty, list):
+        for i, u in enumerate(uncertainty):
+            if not isinstance(u, dict):
+                _issue(issues, "bad_uncertainty", f"uncertainty[{i}]", "uncertainty entry must be an object")
+    elif not isinstance(uncertainty, dict):
+        _issue(issues, "bad_uncertainty", "uncertainty", "uncertainty must be a list of objects or an object")
+    changes = result.get("changes")
+    if changes is None:
+        _issue(issues, "changes_missing", "changes", "result should record a changes/version list", "warning")
+    elif not isinstance(changes, list) or not changes or any(not isinstance(c, dict) for c in changes):
+        _issue(issues, "bad_changes", "changes", "changes must be a non-empty list of objects")
+    missing = result.get("missing")
+    if missing is not None:
+        if not isinstance(missing, list) and not isinstance(missing, dict):
+            _issue(issues, "bad_missing", "missing", "missing must be a list of entries or an object")
+        elif isinstance(missing, list):
+            for i, m in enumerate(missing):
+                if not isinstance(m, dict):
+                    _issue(issues, "bad_missing", f"missing[{i}]", "missing entry must be an object")
+                elif not str(m.get("what") or "").strip():
+                    _issue(issues, "missing_entry_incomplete", f"missing[{i}]", "missing entry should state what is missing", "warning")
+    verification = result.get("verification")
+    pre_issue_count = len(issues)
+    if verification is None:
+        _issue(issues, "verification_missing", "verification", "result should record a verification block", "warning")
+    elif not isinstance(verification, dict):
+        _issue(issues, "bad_verification", "verification", "verification must be an object")
+    elif verification.get("ok") is True:
+        pre_errors = [i for i in issues if i["severity"] == "error"]
+        if pre_errors:
+            _issue(issues, "verification_inconsistent", "verification", f"verification claims ok=true but {len(pre_errors)} error-level issue(s) were found")
+        vc = verification.get("checked")
+        if isinstance(vc, (int, float)) and not isinstance(vc, bool) and vc != counts["answers"]:
+            _issue(issues, "verification_count_mismatch", "verification", f"verification.checked={vc} does not equal answered count {counts['answers']}", "warning")
+        vr = verification.get("recomputed")
+        if isinstance(vr, (int, float)) and not isinstance(vr, bool) and vr != counts["recomputed"]:
+            _issue(issues, "verification_recomputed_mismatch", "verification", f"verification.recomputed={vr} does not equal recomputed count {counts['recomputed']}", "warning")
+        vi = verification.get("issues")
+        if isinstance(vi, (int, float)) and not isinstance(vi, bool) and vi != pre_issue_count:
+            _issue(issues, "verification_issues_mismatch", "verification", f"verification.issues={vi} does not equal the {pre_issue_count} issue(s) found before verification", "warning")
     for aid in required_answers:
         if aid not in seen_answers:
             _issue(issues, "required_answer_missing", "results.answers", f"required answer {aid!r} is missing")

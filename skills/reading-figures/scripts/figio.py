@@ -22,6 +22,18 @@ SUPERSCRIPTS = {
 }
 
 
+FULLWIDTH_MAP = {ord("０") + i: ord("0") + i for i in range(10)}
+FULLWIDTH_MAP.update({
+    ord("．"): ".", ord("，"): ",", ord("＋"): "+", ord("－"): "-",
+    ord("％"): "%", ord("＾"): "^", ord("＊"): "*",
+})
+
+
+def normalize_fullwidth(text):
+    """Fold full-width digits and punctuation to ASCII before parsing."""
+    return str(text).translate(FULLWIDTH_MAP)
+
+
 def load_json(path, label=None):
     """Read a JSON file and report missing files and syntax errors readably."""
     p = Path(path)
@@ -51,7 +63,7 @@ def write_json(path, data):
 
 
 def _normalize_numeric_text(raw, decimal_comma=False):
-    s = raw.strip()
+    s = normalize_fullwidth(raw).strip()
     for space in ("\u00a0", "\u2009", "\u202f", " "):
         s = s.replace(space, "")
     for ch in MINUS_CHARS:
@@ -143,13 +155,24 @@ UNIT_ALIASES = {
     "k\u2126": "kOhm", "M\u2126": "MOhm", "AU": "a.u.", "A.U.": "a.u.",
     "a.u": "a.u.", "arb. u.": "a.u.", "arb. units": "a.u.", "arbitrary units": "a.u.",
     "sec": "s", "hr": "h",
+    "毫伏": "mV", "微伏": "uV", "纳伏": "nV", "千伏": "kV", "伏": "V",
+    "毫安": "mA", "微安": "uA", "纳安": "nA", "安": "A",
+    "厘米": "cm", "毫米": "mm", "微米": "um", "纳米": "nm", "皮米": "pm", "米": "m", "埃": "angstrom",
+    "毫秒": "ms", "微秒": "us", "纳秒": "ns", "分钟": "min", "小时": "h", "秒": "s",
+    "赫兹": "Hz", "千赫兹": "kHz", "兆赫兹": "MHz", "吉赫兹": "GHz",
+    "开尔文": "K", "摄氏度": "degC", "华氏度": "degF",
+    "任意单位": "a.u.", "无量纲": "1", "百分比": "%",
+    "瓦": "W", "毫瓦": "mW", "微瓦": "uW", "帕": "Pa", "千帕": "kPa", "兆帕": "MPa",
+    "特斯拉": "T", "毫特斯拉": "mT", "欧姆": "Ohm", "千欧": "kOhm", "兆欧": "MOhm",
+    "毫摩尔每升": "mM", "微摩尔每升": "uM", "纳摩尔每升": "nM", "摩尔每升": "M",
+    "克": "g", "毫克": "mg", "微克": "ug",
 }
 
 
 def canonical_unit(unit):
     if unit is None:
         raise FigError("unit: missing; use 'a.u.' or '1' for dimensionless quantities")
-    u = str(unit).strip()
+    u = normalize_fullwidth(unit).strip()
     if not u:
         raise FigError("unit: empty string; use 'a.u.' or '1' for dimensionless quantities")
     if u in UNIT_ALIASES:

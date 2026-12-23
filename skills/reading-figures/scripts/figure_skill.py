@@ -7,6 +7,7 @@ Commands:
   baseline <sheet.json> [--out baseline.json]
   audit <result.json> --case case.json [--sheet sheet.json] [--out audit.json]
   demo <outdir>
+  demo2 <outdir>
 
 Exit codes: 0 ok, 2 readable input error, 3 audit found error-level issues.
 """
@@ -28,6 +29,7 @@ from figscan import (
 )
 from figread import find_peaks, read_sheet
 from figaudit import _sigma_for, audit_result
+import figextra
 
 
 def parse_args(argv):
@@ -51,8 +53,29 @@ def parse_args(argv):
     return positional, opts
 
 
+ALLOWED_OPTS = {
+    "read": {"out", "panel", "px-sigma", "window", "prominence", "rdp"},
+    "synth": set(),
+    "scan": {"x-labels", "y-labels", "x-scale", "y-scale", "px-sigma", "out"},
+    "audit": {"case", "sheet", "out"},
+    "baseline": {"out"},
+    "demo": set(),
+    "demo2": set(),
+}
+
+
+def _validate_opts(cmd, opts):
+    allowed = ALLOWED_OPTS.get(cmd, set())
+    extra = sorted(k for k in opts if k not in allowed)
+    if extra:
+        bad = ", ".join("--" + k for k in extra)
+        ok_list = ", ".join("--" + k for k in sorted(allowed)) or "none"
+        raise FigError(f"{cmd}: unknown option(s) {bad}; allowed: {ok_list}")
+
+
 def cmd_read(args):
     pos, opts = parse_args(args)
+    _validate_opts("read", opts)
     if not pos:
         raise FigError("usage: read <sheet.json> [--out report.json]")
     sheet = load_json(pos[0], "reading sheet")
@@ -79,6 +102,7 @@ def cmd_read(args):
 
 def cmd_synth(args):
     pos, opts = parse_args(args)
+    _validate_opts("synth", opts)
     if not pos:
         raise FigError("usage: synth <outdir>")
     out = Path(pos[0])
@@ -93,6 +117,7 @@ def cmd_synth(args):
 
 def cmd_scan(args):
     pos, opts = parse_args(args)
+    _validate_opts("scan", opts)
     if not pos:
         raise FigError("usage: scan <image.png> --x-labels 400,450 --y-labels 0.1,1,10 [--out scan.json]")
     for need in ("x-labels", "y-labels"):
@@ -100,9 +125,15 @@ def cmd_scan(args):
             raise FigError(f"scan: --{need} is required (visible tick labels in reading order)")
     x_labels = [s.strip() for s in opts["x-labels"].split(",") if s.strip()]
     y_labels = [s.strip() for s in opts["y-labels"].split(",") if s.strip()]
+    try:
+        px_sigma = float(opts.get("px-sigma", 0.5))
+    except (TypeError, ValueError):
+        raise FigError("scan: --px-sigma must be a number")
+    if not math.isfinite(px_sigma) or px_sigma <= 0:
+        raise FigError("scan: --px-sigma must be finite and > 0")
     img = read_png(pos[0])
     result = scan_chart(img, x_labels, y_labels, x_scale=opts.get("x-scale", "auto"),
-                        y_scale=opts.get("y-scale", "auto"), px_sigma=float(opts.get("px-sigma", 0.5)))
+                        y_scale=opts.get("y-scale", "auto"), px_sigma=px_sigma)
     if opts.get("out"):
         write_json(opts["out"], result)
     print(f"image={img.get('source')} frame={result['frame']} x_scale={result['x_axis']['scale']} "
@@ -112,6 +143,7 @@ def cmd_scan(args):
 
 def cmd_audit(args):
     pos, opts = parse_args(args)
+    _validate_opts("audit", opts)
     if not pos:
         raise FigError("usage: audit <result.json> --case case.json [--sheet sheet.json] [--out audit.json]")
     if "case" not in opts:
@@ -205,6 +237,7 @@ def sheet_baseline(sheet, report):
 
 def cmd_baseline(args):
     pos, opts = parse_args(args)
+    _validate_opts("baseline", opts)
     if not pos:
         raise FigError("usage: baseline <sheet.json> [--out baseline.json]")
     sheet = load_json(pos[0], "reading sheet")
@@ -331,6 +364,7 @@ def build_demo_result(case, report):
 
 def cmd_demo(args):
     pos, opts = parse_args(args)
+    _validate_opts("demo", opts)
     if not pos:
         raise FigError("usage: demo <outdir>")
     out = Path(pos[0])
@@ -417,8 +451,49 @@ def cmd_demo(args):
     return 0 if audit2["ok"] else 3
 
 
+def cmd_demo2(args):
+    pos, opts = parse_args(args)
+    _validate_opts("demo2", opts)
+    if not pos:
+        raise FigError("usage: demo2 <outdir>")
+    out = Path(pos[0])
+    out.mkdir(parents=True, exist_ok=True)
+    case = load_json(SKILL_ROOT / "assets" / "example_case_b.json", "assets/example_case_b.json")
+    sheet = load_json(SKILL_ROOT / "assets" / "example_reading_b.json", "assets/example_reading_b.json")
+    report = read_sheet(sheet)
+    write_json(out / "report_b.json", report)
+    baseline = sheet_baseline(sheet, report)
+    write_json(out / "baseline_b.json", baseline)
+    result = figextra.build_case2_result(case, report)
+    write_json(out / "result_b.json", result)
+    audit1 = audit_result(result, case, report)
+    if audit1["ok"]:
+        result["verification"] = {"checked": audit1["counts"]["answers"], "issues": len(audit1["issues"]),
+                                  "recomputed": audit1["counts"]["recomputed"], "ok": True,
+                                  "method": "scripts/figaudit.py recomputed every claim from assets/example_reading_b.json"}
+        write_json(out / "result_b.json", result)
+    audit2 = audit_result(result, case, report)
+    write_json(out / "audit_b.json", audit2)
+    print(f"demo2 outdir={out}")
+    print(f"  sheet report: status={report['status']} panels={report['counts']['panels']} series={report['counts']['series']} "
+          f"bars={report['counts']['bars']} boxes={report['counts']['boxes']} heatmap_cells={report['counts']['heatmap_cells']} "
+          f"measurements={report['counts']['measurements']} captions={report['counts']['captions']} "
+          f"warnings={report['counts']['warnings']} errors={report['counts']['errors']}")
+    print(f"  sheet baseline: rows={baseline['summary']['comparisons']} over_5pct={baseline['summary']['over_5pct']}")
+    for row in baseline["rows"]:
+        err = row.get("relative_error", row.get("max_relative_error_on_ticks"))
+        print(f"    {row['panel']} {row['item']} err={err}")
+    print(f"  audit: ok={audit2['ok']} answers={audit2['counts']['answers']} with_evidence={audit2['counts']['with_evidence']} "
+          f"recomputed={audit2['counts']['recomputed']} errors={audit2['summary']['errors']} warnings={audit2['summary']['warnings']}")
+    for row in audit2["recomputed"]:
+        print(f"    {row['id']}: claimed={row.get('claimed')} recomputed={row.get('recomputed')} ok={row['ok']}")
+    for issue in audit2["issues"]:
+        print(f"    [{issue['severity']}] {issue['code']} {issue['path']}: {issue['message']}")
+    return 0 if audit2["ok"] else 3
+
+
 COMMANDS = {"read": cmd_read, "synth": cmd_synth, "scan": cmd_scan, "audit": cmd_audit,
-            "baseline": cmd_baseline, "demo": cmd_demo}
+            "baseline": cmd_baseline, "demo": cmd_demo, "demo2": cmd_demo2}
 
 
 def main(argv=None):

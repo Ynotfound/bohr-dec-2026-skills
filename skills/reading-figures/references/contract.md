@@ -36,10 +36,10 @@
 字段说明：
 
 - `status` 取 `success`、`partial`、`unable`、`refused`；非 `success` 必须有非空 `status_reason`。
-- `results.answers` 每个必答 ID 恰好一条（`output_contract.required_answers`；题面未列时覆盖全部问题）；也可放在顶层 `answers`。
+- `results.answers` 每个必答 ID 恰好一条（`output_contract.required_answers`；未列出时回退到 `case.questions` 的 ID 列表，再缺省才只按已给答案检查）；也可放在顶层 `answers`。
 - 数值答案：`value` 为数值，`unit` 必填（无量纲写 `"1"` 或 `"a.u."`），`evidence_class` 取 `direct`/`inferred`/`undetermined`，`evidence` 是证据 ID 列表，`locator` 指向图/面板/轴/题注位置，`uncertainty` 建议给 `sigma`、`unit`、`note`。
 - `direct` 所引证据必须含印刷文字 `text` 或 `quote`；`inferred` 由像素或题注推导；`undetermined` 的 `value` 必须为 `null` 且写 `reason`，若填数字会被判为编造。
-- `recompute` 声明可从读数表重算的量，`figaudit.audit_result` 逐条计算并比对。支持：`axis_scale`（`axis`）、`axis_value`（`axis`、`px`）、`bar`（`name`）、`bar_error`（`name`、`bound`: `upper`/`lower`）、`scale_measure`（`item`）、`peak`（`series`、`field`: `x`/`y`、`rank` 从 1 起）、`trend`（`series`）、`point`（`series`、`index`、`field`）。
+- `recompute` 声明可从读数表重算的量，`figaudit.audit_result` 逐条计算并比对。支持：`axis_scale`（`axis`）、`axis_value`（`axis`、`px`）、`bar`（`name`）、`bar_error`（`name`、`bound`: `upper`/`lower`）、`scale_measure`（`item`）、`peak`（`series`、`field`: `x`/`y`、`rank` 从 1 起）、`trend`（`series`）、`point`（`series`、`index`、`field`）、`correlation`（`series`，`field`: `pearson_r`/`r`/`n`，单位 `1`）、`fit`（`series`，`field`: `slope`/`intercept`/`r2`）、`box`（`name`，`field`: `median`/`q1`/`q3`/`iqr`/`whisker_low`/`whisker_high`）、`heatmap_cell`（`row`、`col`）、`heatmap_stat`（`field`: `min`/`max`/`mean`）。`axis_value`、`peak`、`point` 另带刻度锚点范围 `span_value` 供外推检查。
 - `evidence` 每项有唯一 `id`、`locator`，建议带 `figure`/`panel`（缺失为 warning）与 `kind`；`uncertainty`、`missing`、`changes` 为记录列表；`verification` 记录自查结果。
 
 ## 3. 审计检查项（figaudit.py）
@@ -62,11 +62,21 @@
 | `uncalibrated_source` | error | 答案依赖含未解决 error 规范的面板却未标为 undetermined |
 | `recompute_failed` | error | 无法重算（面板/系列/条目不存在，轴未标定等） |
 | `non_numeric_claim` / `unit_incompatible` / `recompute_mismatch` | error | 声明非数值、单位不可比、或超出容差不一致 |
+| `unexpected_answer_id` | warning | 答案 ID 不在必答列表中 |
+| `bad_answer_uncertainty` | warning | 答案的 `uncertainty` 已给出但不是对象 |
+| `locator_panel_mismatch` | warning | 答案 `locator` 提到的面板（如 `panel B`）与 `recompute.panel` 不一致 |
+| `extrapolated_claim` | warning | 声明值落在对应刻度锚点范围 `span_value`（按 σ 放宽）之外 |
+| `bad_missing` / `missing_entry_incomplete` | error/warning | `missing` 不是列表或对象、条目不是对象，或条目未写 `what` |
+| `uncertainty_missing` | warning | 有数值答案但 `uncertainty` 为空或缺失 |
+| `changes_missing` / `bad_changes` | warning/error | `changes` 缺失时为 warning；给出但不是非空对象列表时为 error |
+| `verification_missing` / `bad_verification` | warning/error | 未记录自查块，或 `verification` 不是对象 |
+| `verification_inconsistent` | error | `verification.ok=true` 但本次审计仍有 error 级问题 |
+| `verification_count_mismatch` / `verification_recomputed_mismatch` / `verification_issues_mismatch` | warning | 仅在 `verification.ok=true` 时核对：`checked` 应等于答案数、`recomputed` 应等于重算成功数、`issues` 应等于检查 `verification` 前发现的问题数 |
 | `required_answer_missing` | error | 缺少必答 ID |
 
-容差：先按单位表把声明换算到重算值的单位（数值用 `convert_unit`，不确定度用 `convert_delta`），再要求 `|claimed − expected| ≤ max(2.5·max(σ_expected, σ_claimed), 0.005·|expected|, 1e-9)`。例如 `1.68 um` 与重算值 `1680 nm` 等价通过；把 `nm` 写成 `s` 报 `unit_incompatible`；依赖 `ambiguous_scale`/`series_unusable` 面板的数值声明报 `uncalibrated_source`。
+容差：先按单位表把声明换算到重算值的单位（数值用 `convert_unit`，不确定度用 `convert_delta`），再要求 `|claimed − expected| ≤ max(2.5·max(σ_expected, σ_claimed), 0.005·|expected|, 1e-9)`。例如 `1.68 um` 与重算值 `1680 nm` 等价通过；把 `nm` 写成 `s` 报 `unit_incompatible`；依赖 `ambiguous_scale`/`series_unusable` 面板的数值声明报 `uncalibrated_source`；声明值在刻度锚点范围外（`claimed < min(span) − σ_expected` 或 `claimed > max(span) + σ_expected`）时报 `extrapolated_claim` 警告，仍须在答案中说明外推。
 
-命令退出码：`audit` 无 error 级问题返回 0，有则返回 3；输入错误返回 2。`verification` 中记录 `checked`（答案数）、`issues`、`recomputed`、`ok`、`method`。
+命令退出码：`audit` 无 error 级问题返回 0，有则返回 3；输入错误返回 2。`verification` 中记录 `checked`（答案数）、`issues`、`recomputed`、`ok`、`method`。只有在 `verification.ok` 为 `true` 时才核对一致性：不得仍有 error 级问题（`verification_inconsistent`），且 `checked`/`recomputed`/`issues` 须与本次检查计数一致（分别报 `verification_count_mismatch`/`verification_recomputed_mismatch`/`verification_issues_mismatch` 警告）；未填完的占位 `verification` 不会被当作已核验。结构检查对缺失 `verification`/`changes`/`uncertainty` 只给对应 warning，但把 `changes` 写成空列表或把 `missing` 写成非列表属于错误。
 
 ## 4. 修订 v2 与缺口
 

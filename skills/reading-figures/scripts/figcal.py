@@ -9,7 +9,7 @@ import math
 import re
 
 from figio import (
-    FigError, UNIT_TABLE, canonical_unit, parse_number, round_with_sigma,
+    FigError, UNIT_TABLE, canonical_unit, normalize_fullwidth, parse_number, round_with_sigma,
 )
 
 DEFAULT_PX_SIGMA = 0.5
@@ -176,7 +176,10 @@ def calibrate_axis(axis, what="axis", px_sigma=DEFAULT_PX_SIGMA, tol_px=TOL_PX):
         out.update({"calibrated": False, "scale": None, "flags": flags, "ticks_px": spx, "ticks_value": sval})
         return out
     fits, errors = {}, {}
-    for model in ("linear", "log10"):
+    fit_models = ["linear", "log10"]
+    if declared in ("log2", "ln"):
+        fit_models.append(declared)
+    for model in fit_models:
         try:
             fits[model] = _fit_stats(model, spx, sval)
         except FigError as exc:
@@ -224,7 +227,7 @@ def calibrate_axis(axis, what="axis", px_sigma=DEFAULT_PX_SIGMA, tol_px=TOL_PX):
                   f"{what}: declared {model} fit leaves max residual {fits[model]['residual_px_max']:.2f} px; "
                   f"check tick positions or labels")
             out["suspect_ticks"] = _suspects(spx, sval, model)
-        other = "log10" if model == "linear" else ("linear" if model == "log10" else None)
+        other = "linear" if model in ("log10", "log2", "ln") else "log10"
         if other and other in fits and fits[model]["residual_px_max"] > max(3.0 * tol_px, 3.0 * fits[other]["residual_px_max"]):
             _flag(flags, "scale_conflict", "warning",
                   f"{what}: declared {model} but tick geometry fits {other} much better "
@@ -297,7 +300,7 @@ def parse_scale_bar(bar, what="scale_bar", px_sigma=DEFAULT_PX_SIGMA):
     label = bar.get("label")
     if not isinstance(label, str) or not label.strip():
         raise FigError(f"{what}: scale-bar label (for example '10 um') is required")
-    norm = label.replace("\u00b5", "u").replace("\u03bc", "u").strip()
+    norm = normalize_fullwidth(label).replace("\u00b5", "u").replace("\u03bc", "u").strip()
     m = _BAR_RE.match(norm)
     if not m:
         raise FigError(f"{what}: cannot parse scale-bar label {label!r}")

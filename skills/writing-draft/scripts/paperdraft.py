@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """paperdraft: evidence-traceable scientific paper drafting toolkit (stdlib only).
 
-Subcommands: inspect, cards, build, check, verify, demo.
+Subcommands: inspect, cards, brief, notes-init, build, check, verify, demo.
 """
 from __future__ import annotations
 import argparse
@@ -44,16 +44,73 @@ def cmd_inspect(args):
         "materials": {"cards": summary["cards"], "by_kind": summary["by_kind"],
                       "numbers": summary["numbers"], "references": summary["references"],
                       "sources": summary["sources"],
-                      "material_conflicts": summary["material_conflicts"]},
+                      "material_conflicts": summary["material_conflicts"],
+                      "warnings": summary.get("warnings", [])},
         "sibling_files": sibs,
         "next_steps": [
             "cards CASE --out cards.json --list",
+            "brief CASE --cards cards.json --out brief.md",
             "write /app/work/draft.md with [E###] / [@refkey] / [[GAP: ...]] markers",
             "build --case CASE --cards cards.json --draft draft.md --notes notes.json --out /app/output",
             "check --case CASE --cards cards.json --result /app/output/result.json",
         ],
     }
     print(json.dumps(info, ensure_ascii=False, indent=2))
+
+
+def cmd_brief(args):
+    case_path = Path(args.case)
+    case = pd_io.load_json(case_path)
+    if args.cards:
+        cards_obj = pd_io.load_json(args.cards)
+    else:
+        input_dir = Path(args.input_dir) if args.input_dir else case_path.parent
+        cards_obj = pd_extract.build_cards(case, input_dir=input_dir if input_dir.is_dir() else None,
+                                           extras=args.extra or [])
+    brief = pd_build.build_brief(case, cards_obj)
+    if args.out:
+        pd_io.write_text(args.out, brief)
+        print(json.dumps({"brief": args.out, "characters": len(brief),
+                          "contract_fields": [f["field"] for f in pd_io.contract_fields(case)],
+                          "required_sections": pd_io.detect_required_sections(pd_io.collect_task_text(case)),
+                          "cards": (cards_obj.get("summary") or {}).get("cards", 0)},
+                         ensure_ascii=False, indent=2))
+    else:
+        print(brief)
+
+
+def cmd_notes_init(args):
+    case_path = Path(args.case)
+    case = pd_io.load_json(case_path)
+    fields = pd_io.contract_fields(case)
+    values, unmapped = {}, []
+    for fld in fields:
+        tok = pd_build.token_for_field(fld["field"])
+        if tok:
+            values[fld["field"]] = tok
+        else:
+            values[fld["field"]] = "@" + fld["field"]
+            unmapped.append(fld["field"])
+    detected = pd_io.detect_required_sections(pd_io.collect_task_text(case))
+    notes = {
+        "contract_values": values,
+        "sections_required": detected,
+        "cite_style": "numeric",
+        "gaps": [],
+        "uncertainty": [],
+        "changes": [],
+    }
+    if args.out:
+        pd_io.dump_json(args.out, notes)
+    print(json.dumps({"notes_out": args.out or "",
+                      "contract_values": values,
+                      "tokens_to_fill_in_draft": sorted({v for v in values.values() if isinstance(v, str)}),
+                      "unmapped_fields": unmapped,
+                      "sections_required": detected,
+                      "sections_source": "task_text" if detected else "none_detected",
+                      "hint": "tokens such as @section:<name>, @gaps_text, @translation, @word_count "
+                              "and literal values are also accepted in contract_values"},
+                     ensure_ascii=False, indent=2))
 
 
 def cmd_cards(args):
@@ -141,14 +198,15 @@ def cmd_check(args):
     for fld in fields:
         name = fld["field"]
         if not pd_io.has_path(result, name):
-            findings.append(pd_check.finding("CONTRACT_FIELD_MISSING", "high",
+            sev = "high" if fld["required"] else "low"
+            findings.append(pd_check.finding("CONTRACT_FIELD_MISSING", sev,
                                              "output_contract field %r missing from result.json" % name,
                                              field=name))
             continue
         present += 1
         val = pd_io.get_path(result, name)
         if val is None or val == "" or val == [] or val == {}:
-            sev = "high" if fld["required"] else "medium"
+            sev = "high" if fld["required"] else "low"
             findings.append(pd_check.finding("CONTRACT_FIELD_EMPTY", sev,
                                              "output_contract field %r is empty" % name, field=name))
         else:
@@ -249,6 +307,17 @@ def main(argv=None):
     p.add_argument("--extra", action="append", default=[])
     p.add_argument("--list", action="store_true")
     p.set_defaults(func=cmd_cards)
+    p = sub.add_parser("brief", help="write a compact writer brief from evidence cards")
+    p.add_argument("case")
+    p.add_argument("--cards")
+    p.add_argument("--input-dir")
+    p.add_argument("--extra", action="append", default=[])
+    p.add_argument("--out")
+    p.set_defaults(func=cmd_brief)
+    p = sub.add_parser("notes-init", help="write a notes.json skeleton with contract token mapping")
+    p.add_argument("case")
+    p.add_argument("--out")
+    p.set_defaults(func=cmd_notes_init)
     p = sub.add_parser("build", help="compile a marked draft into manuscript.md and result.json")
     p.add_argument("--case", required=True)
     p.add_argument("--cards", required=True)

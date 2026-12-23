@@ -132,6 +132,76 @@ def evaluate(case, cards_obj, result, text, cite_style="numeric"):
     }
 
 
+def _vals(text):
+    return [(t["value"], t["unit"], t["kind"]) for t in pd_extract.extract_numbers(text)]
+
+
+def _has(vals, value, unit=None, kind=None):
+    for v, u, k in vals:
+        if v == value and (unit is None or u == unit) and (kind is None or k == kind):
+            return True
+    return False
+
+
+def run_conformance():
+    """Self-checks for tricky number/unit/reference/contract patterns (all fictional)."""
+    checks = []
+
+    def add(name, ok, detail=""):
+        checks.append({"name": name, "passed": bool(ok), "detail": str(detail)[:120]})
+
+    v = _vals("The dose was 1.2 x 10^3 mg/L.")
+    add("scientific_caret", _has(v, "1200", "mg/L"), v)
+    v = _vals("Biomass reached 4.2 × 10⁴ CFU/mL.")
+    add("scientific_superscript", _has(v, "42000", "CFU/mL"), v)
+    v = _vals("Concentration was 2.5e-3 mol/L.")
+    add("scientific_e", _has(v, "0.0025", "mol/L"), v)
+    v = _vals("Retention was 10-20%.")
+    add("range_hyphen_percent", _has(v, "10", "%") and _has(v, "20", "%"), v)
+    v = _vals("The dose was 5 to 10 mg/kg.")
+    add("range_word_to", _has(v, "5", "mg/kg") and _has(v, "10", "mg/kg"), v)
+    v = _vals("Nitrate was 10 mg kg-1.")
+    add("compound_unit", bool(v) and pd_extract.norm_unit(v[0][1]) == "mg/kg", v)
+    v = _vals("Yield was 15％.")
+    add("fullwidth_percent", _has(v, "15", "%"), v)
+    v = _vals("Yield was 41,8%.")
+    add("comma_decimal", _has(v, "41.8", "%"), v)
+    v = _vals("The sample weighed 1,250 mg.")
+    add("thousands_separator", _has(v, "1250", "mg"), v)
+    v = _vals("Nitrate was 46.2 mg/L (SD 4.7).")
+    add("sd_prefix", _has(v, "46.2", "mg/L") and _has(v, "4.7", "sd", "stat"), v)
+    sents = pd_extract.split_sentences("Smith et al. reported 40% retention. Fig. 1 shows the trend.")
+    add("sentence_abbrev_guard", len(sents) == 2 and "Fig. 1" in
+        "Smith et al. reported 40% retention. Fig. 1 shows the trend."[sents[1][0]:sents[1][1]], sents)
+    sents = pd_extract.split_sentences("Retention was 41.8% (n = 3). The next value was 55.6%.")
+    add("sentence_decimal_no_split", len(sents) == 2, sents)
+    req = pd_io.detect_required_sections("请撰写 Abstract、Methods、Results 与 讨论，并附参考文献")
+    add("sections_bilingual_cues",
+        all(k in req for k in ("abstract", "methods", "results", "discussion", "references")), req)
+    req2 = pd_io.detect_required_sections("This helper improves the method for writing papers.")
+    add("sections_no_false_positive", "methods" not in req2 and "results" not in req2, req2)
+    ref = pd_extract.parse_ref_string(
+        "Smith, J., and Lee, K. (2018). Biochar for nitrate retention. Nature Soil, 10(2), 1-10. "
+        "https://doi.org/10.1234/ns.2018.001")
+    add("reference_string_parse",
+        ref.get("year") == "2018" and ref.get("journal") == "Nature Soil" and
+        ref.get("volume") == "10" and ref.get("pages") == "1-10" and
+        ref.get("doi") == "10.1234/ns.2018.001", ref)
+    flds = pd_io.parse_contract({"fields": {"draft": "markdown draft", "notes": "optional notes"}})
+    add("contract_wrapper_unwrap",
+        [f["field"] for f in flds] == ["draft", "notes"] and
+        flds[0]["required"] and not flds[1]["required"], flds)
+    add("case_id_nested_meta", pd_io.find_case_id({"meta": {"task_id": "t-9"}}) == "t-9")
+    add("gap_marker_optional_colon",
+        bool(pd_build.GAP_MARK_RE.search("[[GAP]]")) and
+        pd_build.GAP_MARK_RE.search("[[GAP missing n]]").group(1) == "missing n")
+    add("evidence_shorthand",
+        pd_build.canonical_ev_id("E9") == "E009" and pd_build.canonical_ev_id("E1234") == "E1234")
+    failed = [c["name"] for c in checks if not c["passed"]]
+    return {"passed": len(checks) - len(failed), "total": len(checks),
+            "failed": failed, "checks": checks}
+
+
 def render_summary(report):
     p = report["evidence_mapped_pipeline"]
     n = report["naive_template_fill"]
@@ -146,6 +216,13 @@ def render_summary(report):
     ]
     for key in METRIC_KEYS:
         lines.append("| %s | %s | %s |" % (key, n[key], p[key]))
+    conf = report.get("conformance_checks") or {}
+    if conf:
+        lines += ["", "## Conformance checks", "",
+                  "passed: %d/%d (synthetic trap strings for numbers, units, sentences, "
+                  "sections, references, contract parsing)" % (conf["passed"], conf["total"])]
+        if conf.get("failed"):
+            lines.append("failed: " + ", ".join(conf["failed"]))
     return "\n".join(lines) + "\n"
 
 
@@ -157,6 +234,11 @@ def format_report(report):
         card["cards"], card["numbers"], card["references"], len(card["material_conflicts"]))]
     for key in METRIC_KEYS:
         lines.append("%-40s naive=%-8s pipeline=%s" % (key, n[key], p[key]))
+    conf = report.get("conformance_checks")
+    if conf:
+        lines.append("conformance checks passed: %d/%d%s" % (
+            conf["passed"], conf["total"],
+            (" failed=" + ",".join(conf["failed"])) if conf["failed"] else ""))
     return "\n".join(lines)
 
 
@@ -184,6 +266,7 @@ def run_demo(outdir, assets=None):
         "cards_summary": cards_obj["summary"],
         "naive_template_fill": naive_metrics,
         "evidence_mapped_pipeline": pipe_metrics,
+        "conformance_checks": run_conformance(),
     }
     pd_io.dump_json(out / "demo_report.json", report)
     pd_io.write_text(out / "summary.md", render_summary(report))

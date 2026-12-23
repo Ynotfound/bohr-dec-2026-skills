@@ -11,6 +11,12 @@ IGNORE_ABBR = {
     "USA", "UK", "EU", "SI", "ID", "IDS", "AI", "ML", "LLM", "OK", "NOTE", "TODO", "GAP",
     "CSV", "TSV", "MD", "HTML", "XML", "API", "BMI", "PLOS", "IEEE", "ACM", "SPSS",
     "RNA", "CDNA", "MRNA", "ATP", "ADP", "NAD", "PH", "EC", "OC", "TN", "TP", "DOC",
+    "LOD", "LOQ", "FTIR", "XPS", "BET", "TGA", "DSC", "ICP", "EDX", "EDS", "CFU", "OD",
+    "MIC", "GLM", "LMM", "PCA", "PLS", "RMSE", "MAE", "COD", "BOD", "TSS", "VSS", "HRT",
+    "OLR", "CH4", "CO2", "N2O", "NH3", "NH4", "NO3", "PO4", "DOC", "DON", "DIN", "SOM",
+    "SOC", "TOC", "OR", "HR", "RR", "AIC", "BIC", "R2", "SSE", "MSE", "EF", "DM",
+    "THE", "AND", "FOR", "WITH", "NOT", "BUT", "ALL", "ANY", "ONE", "TWO", "NEW", "USE",
+    "VIA", "PER", "SEE", "FIG", "TAB", "EQ", "VS", "CA", "ET", "AL", "US", "WE",
 }
 
 
@@ -306,13 +312,22 @@ def check_claims(claims, idx, cite_style="numeric"):
                     continue
                 if card.get("value") is not None:
                     num_pool.append(str(card["value"]))
-                if card.get("kind") not in ("number", "stat", "reference"):
+                if isinstance(card.get("row"), dict):
+                    for v in card["row"].values():
+                        if isinstance(v, (int, float)) and not isinstance(v, bool):
+                            num_pool.append(str(v))
+                if card.get("kind") == "row":
+                    for m in re.finditer(r"[=:]\s*(-?\d+(?:\.\d+)?)", card.get("raw") or ""):
+                        num_pool.append(m.group(1))
+                if card.get("kind") not in ("number", "reference"):
                     for sub in pd_extract.extract_numbers(card.get("raw") or ""):
                         num_pool.append(sub["value"])
-            ok = any(any(values_match(tok["value"], v) for v in num_pool) for tok in toks)
-            if not ok:
+            bad = [tok["raw"] for tok in toks
+                   if not any(values_match(tok["value"], v) for v in num_pool)]
+            if bad:
                 mismatch.append({"section": cl.get("section"),
-                                 "claim": cl.get("claim", "")[:140], "evidence": ev})
+                                 "claim": cl.get("claim", "")[:140], "evidence": ev,
+                                 "uncovered": bad[:8]})
         else:
             unmarked.append({"section": cl.get("section"), "claim": cl.get("claim", "")[:140]})
     for item in mismatch[:12]:

@@ -7,28 +7,57 @@ import re
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 import pd_io
+import pd_materials
 
 UNIT_LIST = [
-    "mg/kg", "mg/L", "µg/L", "μg/L", "g/L", "g/kg", "mg/g", "m2/g", "m²/g", "cm-1", "cm−1",
-    "mmol/L", "µmol/L", "μmol/L", "mol/L", "mM", "µM", "μM", "nM", "kPa", "MPa", "GPa", "Pa",
-    "kDa", "Da", "ppm", "ppb", "vol%", "wt%", "rpm", "a.u.", "fold", "folds", "copies",
-    "seeds", "plants", "cells", "pots", "patients", "participants", "samples", "replicates",
-    "blocks", "plots", "°C", "℃", "%", "mg", "µg", "μg", "ng", "kg", "mL", "µL", "μL", "km",
-    "cm", "mm", "µm", "μm", "nm", "ms", "min", "hr", "wk", "weeks", "week", "months",
-    "month", "years", "year", "kW", "mW", "kV", "mV", "mA", "kHz", "MHz", "GHz", "Hz",
-    "bp", "kb", "g", "L", "K", "M", "m", "s", "d", "h", "W", "V", "A", "x",
+    "mg/kg", "mg/L", "µg/L", "μg/L", "g/L", "g/kg", "mg/g", "mg/mL", "µg/mL", "μg/mL",
+    "ng/mL", "ng/L", "pg/mL", "m2/g", "m²/g", "cm-1", "cm−1", "mmol/L", "µmol/L",
+    "μmol/L", "nmol/L", "mol/L", "mM", "µM", "μM", "nM", "pM", "kPa", "MPa", "GPa", "Pa",
+    "kDa", "Da", "ppm", "ppb", "vol%", "v/v", "wt%", "w/w", "rpm", "a.u.", "fold", "folds",
+    "copies", "CFU/mL", "CFU/g", "seeds", "plants", "cells", "pots", "patients",
+    "participants", "samples", "replicates", "blocks", "plots", "trees", "animals",
+    "mice", "rats", "wells", "cultures", "colonies", "°C", "℃", "%", "％", "mg", "µg",
+    "μg", "ng", "pg", "kg", "mL", "µL", "μL", "dL", "km", "cm", "mm", "µm", "μm", "nm",
+    "ms", "µs", "μs", "min", "hr", "hrs", "wk", "weeks", "week", "months", "month",
+    "years", "year", "days", "day", "kW", "mW", "kV", "mV", "mA", "kHz", "MHz", "GHz",
+    "Hz", "bp", "kb", "Mb", "Gb", "g", "L", "K", "M", "m", "s", "d", "h", "W", "V", "A",
+    "J", "kJ", "MJ", "N",
 ]
 _UNITS = sorted({u for u in UNIT_LIST} | {u.lower() for u in UNIT_LIST if len(u) > 1},
                 key=len, reverse=True)
 UNIT_RE = re.compile(r"\s?(" + "|".join(re.escape(u) for u in _UNITS) + r")(?![A-Za-z0-9])")
 
-NUM_RE = re.compile(r"(?<![\w.])([+\-−–]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)")
-P_RE = re.compile(r"(?<![A-Za-z])[Pp]\s*(?:<=|>=|≤|≥|<|>|=|≈|~)\s*(\d*\.?\d+)")
+ATOMS = (r"(?:mg|µg|μg|ng|pg|kg|g|mol|mmol|µmol|μmol|nmol|mL|µL|μL|dL|L|m2|m²|cm2|cm²|"
+         r"ha|cm|mm|nm|µm|μm|m|days|day|wk|yr|s|h|d|K|N|P|C)")
+ATOMS_LIST = ["mg", "μg", "ng", "pg", "kg", "g", "mmol", "mol", "μmol", "nmol", "ml", "μl",
+              "dl", "l", "m2", "cm2", "cm", "mm", "nm", "μm", "ha", "days", "day", "wk", "yr",
+              "s", "h", "d", "k", "n", "p", "c", "w", "v", "a", "j"]
+_ATOM_PAT = "(?:" + "|".join(re.escape(a) for a in sorted(ATOMS_LIST, key=len, reverse=True)) + ")"
+POW_MINUS = r"(?:[-\u2212]?1|\u207b\u00b9)"
+COMPOUND_UNIT_RE = re.compile(
+    r"\s?(" + ATOMS + r"\s*[·\s/]\s*" + ATOMS + r"\s*" + POW_MINUS + r")(?![0-9A-Za-z])")
+
+_NUM_CORE = r"[+\-−]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:[.,]\d+)?"
+NUM_RE = re.compile(r"(?<![\w.])(" + _NUM_CORE + r")")
+P_RE = re.compile(r"(?<![A-Za-z])[Pp](?:-[Vv]alues?)?\s*(?:<=|>=|≤|≥|<|>|=|≈|~)\s*(\d*\.?\d+)")
 N_RE = re.compile(r"(?<![A-Za-z])[Nn]\s*=\s*(\d+)")
-SD_RE = re.compile(r"(?<![\w.])([+\-−–]?\d+(?:\.\d+)?)\s*(±|\+/-)\s*(\d+(?:\.\d+)?)")
+SD_RE = re.compile(r"(?<![\w.])([+\-−]?\d+(?:\.\d+)?)\s*(±|\+/-)\s*(\d+(?:\.\d+)?)")
+SD_PREFIX_RE = re.compile(r"(?<![A-Za-z])(?:SD|SE|SEM|s\.d\.|S\.D\.)\s*[=:]?\s*([+\-−]?\d+(?:\.\d+)?)")
 FOLD_RE = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)[\s-]*(?:fold|folds)\b")
+SUPERSCRIPT = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789-+")
+SCI_RE = re.compile(
+    r"(?<![\w.])([+\-−]?\d+(?:[.,]\d+)?)\s*[×xX*·]\s*10\s*(?:\^|\*\*)?\s*"
+    r"([+\-−]?\d+|[⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺]+)(?![\w.])")
+SCI_E_RE = re.compile(r"(?<![\w.])([+\-−]?\d+(?:\.\d+)?)[eE]([+\-−]?\d+)(?![\w.])")
+RANGE_RE = re.compile(
+    r"(?<![\w.])(" + _NUM_CORE + r")\s*(?:–|—|-|to|through)\s*(" + _NUM_CORE + r")")
 CIT_BRACKET_RE = re.compile(r"\[\s*\d+(?:\s*[,;–-]\s*\d+)*\s*\]")
 SENT_RE = re.compile(r"(?:[.!?]+(?=\s|$)|[。！？]+)\s*")
+ABBREV_END_RE = re.compile(
+    r"(?i)(?:\bet al|\bfigs?|\beqs?|\brefs?|\btab|\btable|\bvs|\bnos?|\bapprox|\bca|"
+    r"\be\.g|\bi\.e|\bcf|\bdr|\bprof|\bst|\bmr|\bms|\binc|\bspp|\bal|\bed|\beds|\bvol|"
+    r"\bpp|\bcomp|\bno)\.$")
+INITIAL_RE = re.compile(r"(?:^|[\s(])[A-Z]\.$")
 
 ROOT_SKIP = {"task", "tasks", "instruction", "instructions", "prompt", "prompts",
              "output_contract", "outputcontract", "contract", "rubric", "scoring",
@@ -40,13 +69,19 @@ REF_KEY_RE = re.compile(r"^(references?|bibliography|refs|literature|citations?)
 REF_FIELDS = ["authors", "year", "title", "journal", "doi", "volume", "issue", "pages", "url"]
 REF_ALIASES = {
     "authors": "authors", "author": "authors", "creators": "authors",
+    "author_names": "authors", "authors_list": "authors",
     "year": "year", "date": "year", "published": "year", "publication_year": "year",
+    "pub_year": "year", "year_published": "year",
     "title": "title",
     "journal": "journal", "venue": "journal", "container": "journal",
-    "journal_name": "journal", "publication": "journal",
-    "doi": "doi", "volume": "volume", "vol": "volume", "issue": "issue",
-    "number": "issue", "pages": "pages", "page": "pages", "url": "url", "link": "url",
+    "journal_name": "journal", "publication": "journal", "source": "journal",
+    "booktitle": "journal", "conference": "journal",
+    "doi": "doi", "doi_url": "doi", "volume": "volume", "vol": "volume",
+    "issue": "issue", "number": "issue", "pages": "pages", "page": "pages",
+    "url": "url", "link": "url",
 }
+JSON_SUFFIXES = {".md", ".markdown", ".txt", ".log", ".rst", ".csv", ".tsv", ".json"}
+TEXT_SUFFIXES = JSON_SUFFIXES | {".pdf", ".docx", ".xlsx", ".pptx", ".html", ".htm", ".xhtml"}
 
 
 def canon_decimal(value):
@@ -55,12 +90,18 @@ def canon_decimal(value):
         text = "0" + text
     elif text.startswith("-."):
         text = "-0" + text[1:]
+    elif text.startswith("+."):
+        text = "+0" + text[1:]
     if not re.fullmatch(r"[+-]?\d+(?:\.\d+)?", text):
         return None
     try:
         dec = Decimal(text)
     except InvalidOperation:
         return None
+    return decimal_to_plain(dec)
+
+
+def decimal_to_plain(dec):
     out = format(dec, "f")
     if "." in out:
         out = out.rstrip("0").rstrip(".")
@@ -72,16 +113,27 @@ def canon_decimal(value):
 def norm_unit(unit):
     if not unit:
         return ""
-    s = str(unit).strip().replace("µ", "μ").replace("℃", "°C")
-    return s.lower().replace(" ", "")
+    s = str(unit).strip()
+    s = s.replace("µ", "μ").replace("℃", "°C").replace("％", "%")
+    s = s.replace("⁻¹", "-1").replace("\u2212", "-").replace("²", "2").replace("³", "3")
+    low = s.lower()
+    m = re.fullmatch(r"(" + _ATOM_PAT + r")\s*[·./\s]?\s*(" + _ATOM_PAT + r")\s*-1", low)
+    if m:
+        return m.group(1) + "/" + m.group(2)
+    return re.sub(r"\s+", "", low)
 
 
 def split_sentences(text):
     spans, start = [], 0
     for m in SENT_RE.finditer(text):
-        if m.end() > start and text[start:m.end()].strip():
-            spans.append((start, m.end()))
-        start = max(start, m.end())
+        end = m.end()
+        if m.group(0).startswith("."):
+            seg = text[start:m.end()].rstrip()
+            if ABBREV_END_RE.search(seg) or INITIAL_RE.search(seg):
+                continue
+        if end > start and text[start:end].strip():
+            spans.append((start, end))
+        start = max(start, end)
     if text[start:].strip():
         spans.append((start, len(text)))
     if not spans and text.strip():
@@ -117,6 +169,13 @@ def window_key(text, sent_start, start, unit):
     return " ".join(norm) + "|" + norm_unit(unit)
 
 
+def _sent_start(spans, pos):
+    for a, b in spans:
+        if a <= pos < b:
+            return a
+    return 0
+
+
 def extract_numbers(text):
     spans = split_sentences(text)
     found, covered = [], []
@@ -124,44 +183,105 @@ def extract_numbers(text):
     def overlaps(s, e):
         return any(not (e <= a or s >= b) for a, b in covered)
 
-    def unit_after(pos):
-        m = UNIT_RE.match(text, pos)
-        return m.group(1) if m else ""
+    def unit_at(pos):
+        cm = COMPOUND_UNIT_RE.match(text, pos)
+        if cm:
+            return cm.group(1), cm.end()
+        um = UNIT_RE.match(text, pos)
+        if um:
+            return um.group(1), um.end()
+        return "", pos
 
-    def add(kind, m, value, unit, uncertainty, end_pos):
+    def display_unit(u):
+        if not u:
+            return ""
+        s = str(u).replace("％", "%").replace("℃", "°C").replace("µ", "μ")
+        s = s.replace("\u2212", "-").replace("\u00a0", " ")
+        return pd_io.norm_space(s)
+
+    def add(kind, s, e, raw, value, unit, uncertainty, end_pos):
         if value is None:
             return
-        s, e = m.start(), end_pos
-        covered.append((m.start(), m.end()))
-        ctx = context_at(text, s, e, spans)
-        sent_start = 0
-        for a, b in spans:
-            if a <= s < b:
-                sent_start = a
-                break
+        covered.append((s, e))
+        if end_pos > e:
+            covered.append((e, end_pos))
         found.append({
-            "kind": kind, "raw": pd_io.norm_space(text[s:e]), "value": value,
-            "unit": unit or "", "uncertainty": uncertainty, "start": s, "end": e,
-            "context": ctx, "window": window_key(text, sent_start, s, unit),
+            "kind": kind, "raw": pd_io.norm_space(raw), "value": value,
+            "unit": display_unit(unit), "uncertainty": uncertainty, "start": s, "end": end_pos,
+            "context": context_at(text, s, end_pos, spans),
+            "window": window_key(text, _sent_start(spans, s), s, unit),
         })
+
+    def sci_value(mant, exp_text):
+        exp_text = exp_text.translate(SUPERSCRIPT)
+        try:
+            exp = int(exp_text)
+        except ValueError:
+            return None
+        if abs(exp) > 30:
+            return None
+        mant_clean = pd_io.clean_number_text(mant)
+        try:
+            return decimal_to_plain(Decimal(mant_clean) * (Decimal(10) ** exp))
+        except (InvalidOperation, ValueError):
+            return None
+
+    for rx, has_e in ((SCI_RE, False), (SCI_E_RE, True)):
+        for m in rx.finditer(text):
+            if overlaps(m.start(), m.end()):
+                continue
+            exp_group = m.group(2) if has_e else m.group(2)
+            value = sci_value(m.group(1), exp_group)
+            if value is None:
+                continue
+            unit, end_pos = unit_at(m.end())
+            add("number", m.start(), m.end(), text[m.start():end_pos], value, unit, None, end_pos)
+
+    for m in RANGE_RE.finditer(text):
+        if overlaps(m.start(1), m.end(1)) or overlaps(m.start(2), m.end(2)):
+            continue
+        unit, end_pos = unit_at(m.end())
+        if not unit:
+            continue  # unitless ranges are handled bound by bound by the generic pass
+        v1 = canon_decimal(m.group(1))
+        v2 = canon_decimal(m.group(2))
+        add("number", m.start(1), m.end(1), text[m.start(1):m.end(1)] + " " + unit,
+            v1, unit, None, end_pos)
+        add("number", m.start(2), m.end(2), text[m.start(2):end_pos],
+            v2, unit, None, end_pos)
 
     for m in P_RE.finditer(text):
         if overlaps(m.start(), m.end()):
             continue
-        add("stat", m, canon_decimal(m.group(1)), "p", None, m.end())
+        add("stat", m.start(), m.end(), m.group(0), canon_decimal(m.group(1)), "p", None, m.end())
+    for m in SD_PREFIX_RE.finditer(text):
+        if overlaps(m.start(), m.end()):
+            continue
+        add("stat", m.start(), m.end(), m.group(0), canon_decimal(m.group(1)), "sd", None, m.end())
     for m in SD_RE.finditer(text):
         if overlaps(m.start(), m.end()):
             continue
-        unit = unit_after(m.end()) or unit_after(m.end(1))
-        add("stat", m, canon_decimal(m.group(1)), unit, m.group(3), m.end())
+        unit, end_pos = unit_at(m.end())
+        if not unit:
+            unit, end_pos = unit_at(m.end(1))
+        add("stat", m.start(), m.end(), m.group(0), canon_decimal(m.group(1)), unit, m.group(3), end_pos)
+        sd_val = canon_decimal(m.group(3))
+        if sd_val is not None and not overlaps(m.start(3), m.end(3)):
+            covered.append((m.start(3), m.end(3)))
+            found.append({
+                "kind": "stat", "raw": pd_io.norm_space("SD " + m.group(3)), "value": sd_val,
+                "unit": "sd", "uncertainty": None, "start": m.start(3), "end": m.end(3),
+                "context": context_at(text, m.start(), m.end(), spans),
+                "window": window_key(text, _sent_start(spans, m.start()), m.start(3), "sd"),
+            })
     for m in N_RE.finditer(text):
         if overlaps(m.start(), m.end()):
             continue
-        add("stat", m, canon_decimal(m.group(1)), "n", None, m.end())
+        add("stat", m.start(), m.end(), m.group(0), canon_decimal(m.group(1)), "n", None, m.end())
     for m in FOLD_RE.finditer(text):
         if overlaps(m.start(), m.end()):
             continue
-        add("stat", m, canon_decimal(m.group(1)), "fold", None, m.end())
+        add("stat", m.start(), m.end(), m.group(0), canon_decimal(m.group(1)), "fold", None, m.end())
 
     for m in NUM_RE.finditer(text):
         s, e = m.span()
@@ -172,16 +292,14 @@ def extract_numbers(text):
         value = canon_decimal(m.group(1))
         if value is None:
             continue
-        um = UNIT_RE.match(text, e)
-        unit = um.group(1) if um else ""
-        end_pos = um.end() if um else e
-        digits = re.sub(r"\D", "", m.group(1).split(".")[0])
-        has_dec = "." in m.group(1)
+        unit, end_pos = unit_at(e)
+        digits = re.sub(r"\D", "", m.group(1).split(".")[0].split(",")[0])
+        has_dec = bool(re.search(r"[.,]\d", m.group(1)))
         if not (unit or has_dec or len(digits) >= 3):
             continue
         if not unit and s > 0 and text[s - 1] in "%°":
             continue
-        add("number", m, value, unit, None, end_pos)
+        add("number", s, end_pos, text[s:end_pos], value, unit, None, end_pos)
     found.sort(key=lambda r: r["start"])
     return found
 
@@ -226,49 +344,84 @@ def _looks_like_ref_rows(node):
 
 
 def parse_ref_string(text):
+    raw = pd_io.norm_space(text)
     fields = {}
-    m = re.search(r"10\.\d{4,9}/[^\s\"'<>]+", text)
-    if m:
-        fields["doi"] = m.group(0).rstrip(".,;)")
-    m = re.search(r"\b(?:19|20)\d{2}\b", text)
-    if m:
-        fields["year"] = m.group(0)
-        prefix = text[:m.start()].strip(" .(),;")
-        if prefix and len(prefix) <= 160 and not re.search(r"\d", prefix):
+    dm = re.search(r"10\.\d{4,9}/[^\s\"'<>]+", raw)
+    if dm:
+        fields["doi"] = dm.group(0).rstrip(".,;)")
+    ym = re.search(r"\((?:19|20)\d{2}[a-z]?\)", raw) or re.search(r"\b(?:19|20)\d{2}[a-z]?\b", raw)
+    if ym:
+        fields["year"] = re.search(r"(?:19|20)\d{2}", ym.group(0)).group(0)
+        prefix = raw[:ym.start()].strip(" .(),;")
+        if 2 <= len(prefix) <= 200 and not re.search(r"\d", prefix):
             fields["authors"] = prefix
-    m = re.search(r"\)\.?\s+([^.]{12,})\.", text) or re.search(r"\b(?:19|20)\d{2}\b[.\s]+([^.]{12,})\.", text)
-    if m:
-        fields["title"] = m.group(1).strip()
+    if ym:
+        after = raw[ym.end():].lstrip(" .")
+        tm = re.match(r"([^.]{10,}?)\.(?:\s|$)", after)
+        if tm:
+            fields["title"] = tm.group(1).strip()
     if not fields.get("title"):
-        parts = [p.strip() for p in re.split(r"\.\s+", text) if len(p.strip()) > 12]
+        parts = [p.strip() for p in re.split(r"\.\s+", raw) if len(p.strip()) > 12]
         if parts:
             fields["title"] = parts[0]
-    if fields.get("title") and fields["title"] in text:
-        rest = text.split(fields["title"], 1)[1].lstrip(". ").strip()
-        jm = re.match(r"([A-Z][^,.;]{3,80})", rest)
+    tail = raw
+    if fields.get("title") and fields["title"] in raw:
+        tail = raw.split(fields["title"], 1)[1].lstrip(". ").strip()
+        jm = re.match(r"([A-Z][^,.;]{2,80})", tail)
         if jm:
             fields["journal"] = jm.group(1).strip()
+            tail = tail[jm.end():]
+    vm = re.search(r",\s*(\d+)\s*(?:\(([^)]+)\))?\s*(?:,\s*([A-Za-z]?\d+\s*[–-]?\s*\d*))?", tail)
+    if vm:
+        fields["volume"] = vm.group(1)
+        if vm.group(2):
+            fields["issue"] = vm.group(2)
+        if vm.group(3):
+            fields["pages"] = vm.group(3).strip()
     if not fields.get("authors"):
-        head = text.split(".")[0].strip()
-        if head and not re.search(r"\d", head):
+        head = raw.split(".")[0].strip()
+        if 2 <= len(head) <= 160 and not re.search(r"\d", head):
             fields["authors"] = head
     return fields
 
 
-def _collect_refs(items, path, refs):
+def _unique_key(base, used):
+    key = base
+    n = 2
+    while key in used:
+        key = "%s_%d" % (base, n)
+        n += 1
+    used.add(key)
+    return key
+
+
+def _ref_from_scalar_fields(fields, raw, source, used):
+    ref_key = fields.pop("key", None) or fields.pop("id", None) or "R%d" % (len(used) + 1)
+    ref_key = _unique_key(str(ref_key).strip(), used)
+    missing = [f for f in ("authors", "year", "title", "journal", "doi") if not fields.get(f)]
+    return {"ref_key": ref_key, "fields": fields, "missing": missing,
+            "source": source, "raw": raw[:400]}
+
+
+def _collect_refs(items, path, refs, used):
     for i, item in enumerate(items):
-        src = f"{path}[{i}]"
+        src = "%s[%d]" % (path, i)
         fields = {}
         if isinstance(item, str):
             raw = item.strip()
             fields = parse_ref_string(raw)
+            if len(raw) < 200 and re.fullmatch(r"[A-Za-z0-9_.:-]+", raw):
+                fields = {"key": raw}
         elif isinstance(item, dict):
-            raw = "; ".join(f"{k}: {_fmt_scalar(v)}" for k, v in item.items() if _is_scalar(v))
+            raw = "; ".join("%s: %s" % (k, _fmt_scalar(v)) for k, v in item.items() if _is_scalar(v))
             for k, v in item.items():
                 kl = str(k).lower()
-                if kl in ("key", "citekey", "cite_key", "label"):
+                if kl in ("key", "citekey", "cite_key", "label", "ref_key", "citation_key"):
                     if _is_scalar(v) and str(v).strip():
                         fields["key"] = str(v).strip()
+                    continue
+                if kl == "id" and _is_scalar(v) and str(v).strip():
+                    fields.setdefault("id", str(v).strip())
                     continue
                 alias = REF_ALIASES.get(kl)
                 if alias and _is_scalar(v) and v is not None and str(v).strip():
@@ -276,31 +429,89 @@ def _collect_refs(items, path, refs):
                     if alias == "year":
                         ym = re.search(r"(?:19|20)\d{2}", val)
                         val = ym.group(0) if ym else val
+                    if alias == "authors" and isinstance(v, list):
+                        val = "; ".join(str(x) for x in v)
                     fields[alias] = val
         else:
             continue
-        ref_key = fields.pop("key", None) or f"R{len(refs) + 1}"
-        missing = [f for f in ("authors", "year", "title", "journal", "doi") if not fields.get(f)]
-        refs.append({"ref_key": str(ref_key), "fields": fields, "missing": missing,
-                     "source": src, "raw": raw[:400]})
+        if not fields:
+            continue
+        refs.append(_ref_from_scalar_fields(fields, raw, src, used))
 
 
-def _walk_tree(node, units, refs, prefix="$", hint="", root=False):
+def _collect_ref_map(mapping, path, refs, used):
+    for key, val in mapping.items():
+        src = "%s.%s" % (path, key)
+        fields = {"key": str(key)}
+        if isinstance(val, str):
+            parsed = parse_ref_string(val)
+            fields.update(parsed)
+            raw = val.strip()
+        elif isinstance(val, dict):
+            raw = "; ".join("%s: %s" % (k, _fmt_scalar(v)) for k, v in val.items() if _is_scalar(v))
+            for k, v in val.items():
+                alias = REF_ALIASES.get(str(k).lower())
+                if alias and _is_scalar(v) and v is not None and str(v).strip():
+                    text = str(v).strip()
+                    if alias == "year":
+                        ym = re.search(r"(?:19|20)\d{2}", text)
+                        text = ym.group(0) if ym else text
+                    fields[alias] = text
+        else:
+            continue
+        refs.append(_ref_from_scalar_fields(fields, raw, src, used))
+
+
+def _collect_ref_list(node, path, refs, used):
+    if _looks_like_ref_rows(node):
+        _collect_refs(node, path, refs, used)
+    else:
+        for i, item in enumerate(node):
+            if isinstance(item, dict):
+                _collect_refs([item], "%s[%d]" % (path, i), refs, used)
+
+
+def _dict_scalar_row(node):
+    scalars = []
+    for k, v in node.items():
+        if not _is_scalar(v) or v is None:
+            continue
+        if isinstance(v, str) and len(v.strip()) >= 8:
+            continue
+        scalars.append((str(k), _fmt_scalar(v)))
+    if len(scalars) >= 2:
+        return scalars
+    return None
+
+
+def _walk_tree(node, units, refs, used_keys, prefix="$", hint="", root=False):
     if isinstance(node, dict):
+        if not root:
+            row = _dict_scalar_row(node)
+            if row:
+                units.append({"path": prefix, "hint": "row", "kind": "row",
+                              "text": "; ".join("%s=%s" % kv for kv in row), "row": dict(row)})
+        skip = ROOT_SKIP if root else INNER_SKIP
         for key, val in node.items():
             ks = str(key)
-            if root and ks.lower() in ROOT_SKIP:
-                continue
-            if not root and ks.lower() in INNER_SKIP:
+            if ks.lower() in skip:
                 continue
             child_hint = _hint(ks, hint)
-            if REF_KEY_RE.match(ks) and isinstance(val, list) and val:
-                _collect_refs(val, prefix + "." + ks, refs)
-                continue
-            _walk_tree(val, units, refs, prefix + "." + ks, child_hint, False)
+            if REF_KEY_RE.match(ks) and val:
+                if isinstance(val, list):
+                    _collect_ref_list(val, prefix + "." + ks, refs, used_keys)
+                    continue
+                if isinstance(val, dict):
+                    keys_low = {str(x).lower() for x in val}
+                    if any(k in REF_ALIASES or k in ("key", "citekey", "label") for k in keys_low):
+                        _collect_refs([val], prefix + "." + ks, refs, used_keys)
+                    else:
+                        _collect_ref_map(val, prefix + "." + ks, refs, used_keys)
+                    continue
+            _walk_tree(val, units, refs, used_keys, prefix + "." + ks, child_hint, False)
     elif isinstance(node, list):
         if node and all(isinstance(x, dict) for x in node) and _looks_like_ref_rows(node):
-            _collect_refs(node, prefix, refs)
+            _collect_refs(node, prefix, refs, used_keys)
             return
         text_cols = {"note", "notes", "text", "content", "body", "caption", "paragraph",
                      "sentence", "details", "description"}
@@ -308,30 +519,29 @@ def _walk_tree(node, units, refs, prefix="$", hint="", root=False):
             text_rows = sum(1 for row in node if any(
                 str(k).lower() in text_cols and isinstance(v, str) and len(v.strip()) >= 25
                 for k, v in row.items()))
-            if len(node) == 1 and text_rows == 0:
-                text_rows = 0
             if text_rows * 2 >= len(node):
                 for i, item in enumerate(node):
-                    _walk_tree(item, units, refs, f"{prefix}[{i}]", hint, False)
+                    _walk_tree(item, units, refs, used_keys, "%s[%d]" % (prefix, i), hint, False)
                 return
         if node and all(isinstance(x, dict) for x in node) and all(
                 sum(1 for v in x.values() if _is_scalar(v)) >= 2 for x in node):
             for i, row in enumerate(node):
                 scalars = [(str(k), _fmt_scalar(v)) for k, v in row.items() if _is_scalar(v)]
-                row_text = "; ".join(f"{k}={v}" for k, v in scalars)
-                units.append({"path": f"{prefix}[{i}]", "hint": "row", "kind": "row",
+                row_text = "; ".join("%s=%s" % (k, v) for k, v in scalars)
+                units.append({"path": "%s[%d]" % (prefix, i), "hint": "row", "kind": "row",
                               "text": row_text, "row": dict(scalars)})
                 for k, v in row.items():
                     if not _is_scalar(v):
-                        _walk_tree(v, units, refs, f"{prefix}[{i}].{k}", _hint(k, hint), False)
+                        _walk_tree(v, units, refs, used_keys, "%s[%d].%s" % (prefix, i, k),
+                                   _hint(k, hint), False)
             return
         for i, item in enumerate(node):
             if isinstance(item, (str, int, float)):
                 if isinstance(item, str) and len(item.strip()) >= 8:
-                    units.append({"path": f"{prefix}[{i}]", "hint": hint,
+                    units.append({"path": "%s[%d]" % (prefix, i), "hint": hint,
                                   "kind": _classify(hint), "text": item.strip()})
             else:
-                _walk_tree(item, units, refs, f"{prefix}[{i}]", hint, False)
+                _walk_tree(item, units, refs, used_keys, "%s[%d]" % (prefix, i), hint, False)
     elif isinstance(node, str):
         text = node.strip()
         if len(text) >= 8 and not re.fullmatch(
@@ -340,9 +550,19 @@ def _walk_tree(node, units, refs, prefix="$", hint="", root=False):
             units.append({"path": prefix, "hint": hint, "kind": _classify(hint), "text": text})
 
 
-def _add_text_file(path, units, refs, label=None):
+def _add_text_file(path, units, refs, used_keys, warnings, label=None):
     suffix = path.suffix.lower()
     name = label or path.name
+    if suffix in pd_materials.SUPPORTED_EXTS:
+        blocks, warns = pd_materials.extract_blocks(path)
+        for remark in warns:
+            warnings.append("%s: %s" % (name, remark))
+        for locator, kind, text, row in blocks:
+            unit = {"path": "file:%s:%s" % (name, locator), "hint": kind, "kind": kind, "text": text}
+            if row:
+                unit["row"] = row
+            units.append(unit)
+        return
     text = pd_io.read_text(path)
     if suffix == ".json":
         try:
@@ -350,7 +570,7 @@ def _add_text_file(path, units, refs, label=None):
         except ValueError:
             data = None
         if data is not None:
-            _walk_tree(data, units, refs, prefix="file:" + name + ":$", root=True)
+            _walk_tree(data, units, refs, used_keys, prefix="file:" + name + ":$", root=True)
             return
     if suffix in (".csv", ".tsv"):
         delim = "\t" if suffix == ".tsv" else ","
@@ -365,54 +585,62 @@ def _add_text_file(path, units, refs, label=None):
                     continue
                 pairs = []
                 for j, cell in enumerate(row):
-                    col = header[j] if j < len(header) and header[j] else f"col{j + 1}"
-                    pairs.append(f"{col}={cell.strip()}")
+                    col = header[j] if j < len(header) and header[j] else "col%d" % (j + 1)
+                    pairs.append("%s=%s" % (col, cell.strip()))
                 row_text = "; ".join(pairs)
-                units.append({"path": f"file:{name}:row[{i}]", "hint": "row",
+                units.append({"path": "file:%s:row[%d]" % (name, i), "hint": "row",
                               "kind": "row", "text": row_text, "row": dict(p.split("=", 1) for p in pairs)})
         return
-    pos = 0
+    pidx = 0
     for m in re.finditer(r"[^\n]+(?:\n(?!\s*\n)[^\n]+)*", text):
         para = m.group(0).strip()
         if len(para) >= 8:
-            units.append({"path": f"file:{name}:para[{pos}]", "hint": "note",
+            units.append({"path": "file:%s:para[%d]" % (name, pidx), "hint": "note",
                           "kind": _classify("note"), "text": para,
                           "file_char": [m.start(), m.end()]})
-        pos += 1
+            pidx += 1
 
 
 def collect_materials(case, input_dir=None, extras=()):
-    units, refs = [], []
-    _walk_tree(case, units, refs, root=True)
-    seen = set()
-    dirs = []
+    units, refs, warnings, used_keys, seen = [], [], [], set(), set()
+    _walk_tree(case, units, refs, used_keys, root=True)
     if input_dir:
-        dirs.append(Path(input_dir))
-    for d in dirs:
-        if not d.is_dir():
-            continue
-        for path in sorted(d.iterdir(), key=lambda p: p.name):
-            if not path.is_file() or path.name.startswith("."):
-                continue
-            if path.name.lower() in ("case.json", "task.md", "result.json"):
-                continue
-            if path.suffix.lower() not in (".md", ".txt", ".tsv", ".csv", ".json", ".markdown"):
-                continue
-            key = str(path.resolve()).lower()
-            if key in seen:
-                continue
-            seen.add(key)
-            _add_text_file(path, units, refs)
+        d = Path(input_dir)
+        if d.is_dir():
+            for path in sorted(d.iterdir(), key=lambda p: p.name):
+                if not path.is_file() or path.name.startswith("."):
+                    continue
+                if path.name.lower() in ("case.json", "task.md", "result.json"):
+                    continue
+                suffix = path.suffix.lower()
+                if suffix not in TEXT_SUFFIXES:
+                    if suffix in pd_materials.IMAGE_EXTS:
+                        warnings.append("%s: image material is not parsed offline; run OCR/vision on it, "
+                                        "save the text, and add it with --extra" % path.name)
+                    elif suffix in pd_materials.OFFICE_LEGACY_EXTS:
+                        warnings.append("%s: legacy Office format; convert to docx/xlsx/pptx or csv/txt" % path.name)
+                    else:
+                        warnings.append("%s: unsupported file type (%s); convert to text and use --extra"
+                                        % (path.name, suffix or "no extension"))
+                    continue
+                key = str(path.resolve()).lower()
+                if key in seen:
+                    continue
+                seen.add(key)
+                _add_text_file(path, units, refs, used_keys, warnings)
+        else:
+            warnings.append("input directory not found: %s" % d.name)
     for extra in extras or []:
         path = Path(extra)
         if not path.is_file():
+            warnings.append("extra material not found: %s" % path.name)
             continue
         key = str(path.resolve()).lower()
         if key in seen:
             continue
         seen.add(key)
-        _add_text_file(path, units, refs)
-    return units, refs
+        _add_text_file(path, units, refs, used_keys, warnings)
+    return units, refs, warnings
 
 
 def find_conflicts(cards):
@@ -442,7 +670,7 @@ def find_conflicts(cards):
     return conflicts
 
 
-def summarize(cards, conflicts):
+def summarize(cards, conflicts, warnings=None):
     counts = {}
     for c in cards:
         counts[c["kind"]] = counts.get(c["kind"], 0) + 1
@@ -460,11 +688,12 @@ def summarize(cards, conflicts):
         "references": sum(1 for c in cards if c["kind"] == "reference"),
         "sources": sources[:80],
         "material_conflicts": conflicts,
+        "warnings": list(warnings or []),
     }
 
 
 def build_cards(case, input_dir=None, extras=()):
-    units, refs = collect_materials(case, input_dir=input_dir, extras=extras)
+    units, refs, warnings = collect_materials(case, input_dir=input_dir, extras=extras)
     cards, counter = [], [0]
 
     def nid():
@@ -512,5 +741,5 @@ def build_cards(case, input_dir=None, extras=()):
         "generated_by": "writing-draft/paperdraft",
         "case_id": pd_io.find_case_id(case),
         "cards": cards,
-        "summary": summarize(cards, conflicts),
+        "summary": summarize(cards, conflicts, warnings),
     }

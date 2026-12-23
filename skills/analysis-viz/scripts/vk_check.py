@@ -706,7 +706,7 @@ def common_checks(rep, pmeta, spec, els, meta):
         pats = {'sd': r'(?i)(\bSD\b|std|standard deviation|\u6807\u51c6\u5dee)', 'sem': r'(?i)(\bSEM\b|standard error|\u6807\u51c6\u8bef)', 'ci95': r'(?i)(95%\s*CI|confidence interval|\u7f6e\u4fe1\u533a\u95f4)'}
         missing = [str(k) for k in kinds if not re.search(pats.get(k, r'(?i)(SD|SEM|CI)'), text)]
         if missing:
-            rep.fail('V15', 'error bar kind(s) %s not defined in legend or caption (state SD / SEM / 95% CI explicitly)' % ', '.join(missing), pid)
+            rep.fail('V15', 'error bar kind(s) %s not defined in legend or caption (state SD / SEM / 95%% CI explicitly)' % ', '.join(missing), pid)
         else:
             rep.ok('V15', '%d error bars are defined in the legend/caption as %s' % (len(ebs), '/'.join(sorted(str(k) for k in kinds))), pid)
     series = [s for s in (pmeta.get('series_list') or []) if s != 'all']

@@ -1,0 +1,20 @@
+{
+  "case_id": "demo-synthetic-001",
+  "task": "Compare the supplied synthetic paper excerpts on photocatalytic dye removal: build a common-field comparison matrix with exact source_document_id and paragraph_id, test comparability of task, metric, units, material, pollutant, dataset, conditions and budget before any quantitative synthesis, explain conclusion agreement or conflict, and retain unreported and noncomparable items.",
+  "corpus_dir": "corpus",
+  "fields": ["material", "pollutant", "dataset", "method", "pH", "dosage", "metric", "value", "direction", "limitations"],
+  "output_contract": {
+    "case_id": "string",
+    "status": "success|partial|insufficient_corpus|failed",
+    "comparison_matrix": "object with columns and per-document cells carrying source_document_id and paragraph_id",
+    "comparability": "object with pairwise checks, groups and pooling decision",
+    "conclusion_alignment": "object with topics, conflicts and attributions",
+    "synthesis": "object with claims_from_papers and cross_document_inferences",
+    "evidence": "array of locator records",
+    "uncertainty": "array",
+    "human_review": "array"
+  },
+  "exchange_rates": {},
+  "tolerances": {"relative": 0.10, "ph": 0.3, "temperature": 2.0},
+  "note": "Synthetic demonstration case authored for this skill; all papers, authors and numbers are fictional and it is not an official competition case."
+}

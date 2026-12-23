@@ -1,0 +1,934 @@
+"""Regression tests for the reading-synthesis skill (stdlib only, offline, deterministic).
+
+Run from the repository root:
+    python -B -X utf8 -m unittest discover -s tests -p test_reading_synthesis_skill.py -v
+All temporary files go to a private temp directory; the skill directory is never written to.
+"""
+import copy
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from decimal import Decimal
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def _find_skill():
+    repo_layout = HERE.parent / 'skills' / 'reading-synthesis'
+    draft_layout = HERE.parent
+    for cand in (repo_layout, draft_layout):
+        if (cand / 'scripts' / 'synth.py').is_file() and (cand / 'assets' / 'demo' / 'workorder.json').is_file():
+            return cand
+    raise RuntimeError('reading-synthesis skill directory not found')
+
+
+SKILL = _find_skill()
+SYNTH = SKILL / 'scripts' / 'synth.py'
+DEMO = SKILL / 'assets' / 'demo'
+DEMO_WO = DEMO / 'workorder.json'
+DEMO_CORPUS = DEMO / 'corpus'
+GOLD = json.loads((DEMO / 'gold.json').read_text('utf8'))
+
+
+def run_cli(*args):
+    cmd = [sys.executable, '-B', '-X', 'utf8', str(SYNTH)] + [str(a) for a in args]
+    return subprocess.run(cmd, capture_output=True, text=True, encoding='utf8')
+
+
+def read_json(path):
+    return json.loads(Path(path).read_text('utf8'))
+
+
+def write_json(path, obj):
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_text(json.dumps(obj, ensure_ascii=False, indent=2) + '\n', encoding='utf8', newline='\n')
+
+
+def cell_of(res, doc_id, column):
+    row = next(r for r in res['comparison_matrix']['rows'] if r['source_document_id'] == doc_id)
+    return row['cells'][column]
+
+
+class ReadingSynthesisTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix='rs-test-'))
+        cls.demo_dir = cls.tmp / 'demo'
+        r = run_cli('demo', cls.demo_dir)
+        if r.returncode != 0:
+            raise RuntimeError('demo failed: ' + r.stdout[-800:] + r.stderr[-800:])
+        cls.res = read_json(cls.demo_dir / 'result.json')
+        cls.docs = {}
+        for p in sorted(DEMO_CORPUS.glob('*.json')):
+            d = read_json(p)
+            cls.docs[d['source_document_id']] = d
+        cls.pairs = {frozenset(p['docs']): p for p in cls.res['comparability']['pairs']}
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    # ------------------------------------------------------------------ demo core
+    def test_01_demo_matches_gold(self):
+        res = self.res
+        self.assertEqual(res['case_id'], GOLD['case_id'])
+        self.assertEqual(res['status'], GOLD['status'])
+        self.assertEqual([r['source_document_id'] for r in res['comparison_matrix']['rows']], GOLD['documents'])
+        for k, v in GOLD['matrix'].items():
+            self.assertEqual(res['comparison_matrix']['summary'][k], v, k)
+        self.assertEqual(res['comparability']['summary']['pair_status_counts'], GOLD['pair_status_counts'])
+        groups = res['comparability']['groups']
+        self.assertEqual(len(groups), 1)
+        exp_g = GOLD['poolable_groups'][0]
+        self.assertEqual(groups[0]['group_id'], exp_g['group_id'])
+        self.assertEqual(groups[0]['members'], exp_g['members'])
+        self.assertEqual(len(groups[0]['pooled']), len(exp_g['pooled']))
+        for got, exp in zip(groups[0]['pooled'], exp_g['pooled']):
+            for k in ('pooled_id', 'metric_family', 'unit', 'n', 'mean', 'min', 'max'):
+                self.assertEqual(got[k], exp[k], (exp['pooled_id'], k))
+            self.assertTrue(got['is_inference'])
+        excluded = res['comparability']['excluded']
+        self.assertEqual(len(excluded), 1)
+        for k in ('canonical', 'duplicate', 'study_key', 'relation', 'discrepancy'):
+            self.assertEqual(excluded[0][k], GOLD['duplicate'][k], k)
+        self.assertEqual(excluded[0]['value_check']['canonical_value'], GOLD['duplicate']['canonical_value'])
+        self.assertEqual(excluded[0]['value_check']['duplicate_value'], GOLD['duplicate']['duplicate_value'])
+        self.assertTrue(excluded[0]['value_check']['value_differs'])
+        self.assertFalse(excluded[0]['value_check']['direction_differs'])
+        self.assertEqual([n['source_document_id'] for n in res['comparability']['not_pooled']], GOLD['not_pooled'])
+        self.assertEqual([[u['source_document_id'], u['field']] for u in res['unreported']], GOLD['unreported_cells'])
+        counts = GOLD['counts']
+        self.assertEqual(len(res['evidence']), counts['evidence'])
+        self.assertEqual(len(res['synthesis']['claims_from_papers']), counts['claims_from_papers'])
+        self.assertEqual(len(res['synthesis']['cross_document_inferences']), counts['cross_document_inferences'])
+        self.assertEqual(len(res['conflicts']), counts['conflicts'])
+        self.assertEqual(len(res['uncertainty']), counts['uncertainty'])
+        self.assertEqual(len(res['human_review']), counts['human_review'])
+        self.assertEqual(len(res['change_records']), counts['change_records'])
+
+    def test_02_demo_verify_and_artifacts(self):
+        out = self.demo_dir
+        for name in ('result.json', 'comparison_matrix.md', 'evidence_cards.md', 'verification.json'):
+            self.assertTrue((out / name).is_file(), name)
+        md = (out / 'comparison_matrix.md').read_text('utf8')
+        for doc_id in GOLD['documents']:
+            self.assertIn(doc_id, md)
+        self.assertIn('unreported', md.lower())
+        cards = (out / 'evidence_cards.md').read_text('utf8')
+        self.assertIn('E001', cards)
+        self.assertIn('demo-2021-zno-mb', cards)
+        ver = read_json(out / 'verification.json')
+        self.assertTrue(ver['ok'])
+        self.assertEqual(ver['n_checks'], GOLD['verification']['n_checks'])
+        self.assertEqual(ver['n_failed'], 0)
+        self.assertEqual(ver['failed'], [])
+        rep_out = self.tmp / 'demo_verify_cli.json'
+        r = run_cli('verify', DEMO_WO, out / 'result.json', '--out', rep_out)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rep = read_json(rep_out)
+        self.assertTrue(rep['ok'])
+        self.assertEqual(rep['n_checks'], GOLD['verification']['n_checks'])
+        self.assertEqual(len(rep['checks']), GOLD['verification']['n_checks'])
+        self.assertEqual(rep['checks'][0]['check'], 'case_id_matches_workorder')
+        self.assertTrue(all(c['ok'] for c in rep['checks']))
+
+    def test_03_evidence_quotes_are_verbatim_locators(self):
+        ids = [e['evidence_id'] for e in self.res['evidence']]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertTrue(all(i.startswith('E') for i in ids))
+        title_hits = 0
+        for e in self.res['evidence']:
+            doc = self.docs[e['source_document_id']]
+            self.assertEqual(e['kind'], 'cell')
+            if e['paragraph_id'] == '__title__':
+                title_hits += 1
+                self.assertEqual(e['quote'], doc['title'])
+                self.assertEqual((e['char_start'], e['char_end']), (0, len(doc['title'])))
+            else:
+                text = next(p['text'] for p in doc['paragraphs'] if p['paragraph_id'] == e['paragraph_id'])
+                self.assertEqual(text[e['char_start']:e['char_end']], e['quote'])
+                self.assertTrue(e['quote'].strip())
+            self.assertTrue(e['fields'])
+        self.assertGreater(title_hits, 0)
+        ev_ids = set(ids)
+        for row in self.res['comparison_matrix']['rows']:
+            for c in row['cells'].values():
+                if c['status'] == 'reported':
+                    self.assertIn(c['evidence_id'], ev_ids)
+
+    def test_04_matrix_cells_locators_normalization(self):
+        matrix = self.res['comparison_matrix']
+        self.assertEqual(matrix['columns'][:10], ['material', 'pollutant', 'dataset', 'method', 'pH', 'dosage', 'metric', 'value', 'direction', 'limitations'])
+        self.assertTrue(matrix['summary']['invariant_ok'])
+        self.assertEqual(matrix['summary']['n_cells'], matrix['summary']['n_reported'] + matrix['summary']['n_unreported'])
+        self.assertEqual(matrix['summary']['n_cells'], matrix['summary']['n_documents'] * matrix['summary']['n_columns'])
+        ev_ids = {e['evidence_id'] for e in self.res['evidence']}
+        for row in matrix['rows']:
+            doc = self.docs[row['source_document_id']]
+            pids = [p['paragraph_id'] for p in doc['paragraphs']] + ['__title__']
+            self.assertEqual(len(row['cells']), len(matrix['columns']))
+            for col, c in row['cells'].items():
+                self.assertEqual(c['source_document_id'], row['source_document_id'], (row['source_document_id'], col))
+                if c['status'] == 'reported':
+                    self.assertIn(c['paragraph_id'], pids)
+                    self.assertIn(c['evidence_id'], ev_ids)
+                    self.assertTrue(c['quote'])
+                    if c.get('normalized_value') is not None:
+                        n = c['normalization']
+                        self.assertTrue(n['numeric'])
+                        expect = Decimal(str(n['raw_value'])) * Decimal(n['factor']) + Decimal(n['offset'])
+                        self.assertAlmostEqual(float(c['normalized_value']), float(expect), places=5)
+                        self.assertEqual(c['normalized_unit'], n['normalized_unit'])
+                else:
+                    self.assertEqual(c['status'], 'unreported')
+                    self.assertIsNone(c['value'])
+                    self.assertTrue(c['reason'])
+        self.assertEqual(cell_of(self.res, 'demo-2021-zno-mb', 'value')['normalized_value'], 92.4)
+        self.assertEqual(cell_of(self.res, 'demo-2021-zno-mb', 'value')['normalized_unit'], 'percent')
+        self.assertEqual(cell_of(self.res, 'demo-2022-zno-mb-uv', 'value')['normalized_value'], 88.1)
+        self.assertEqual(cell_of(self.res, 'demo-2022-zno-mb-uv', 'value')['normalized_value'], 88.1)
+        self.assertEqual(cell_of(self.res, 'demo-2024-gc3n4-mo', 'value')['normalized_value'], 95.0)
+        self.assertEqual(cell_of(self.res, 'demo-2021-zno-mb', 'material')['canonical'], 'zno')
+        self.assertEqual(cell_of(self.res, 'demo-2023-tio2-mb', 'material')['canonical'], 'tio2')
+        self.assertEqual(cell_of(self.res, 'demo-2024-gc3n4-mo', 'material')['canonical'], 'g-c3n4')
+        self.assertEqual(cell_of(self.res, 'demo-2024-gc3n4-mo', 'value')['metric_family'], 'removal_efficiency')
+        self.assertEqual(cell_of(self.res, 'demo-2023-tio2-mb', 'dosage')['normalized_value'], 1000)
+        self.assertEqual(cell_of(self.res, 'demo-2023-tio2-mb', 'dosage')['normalized_unit'], 'mg/L')
+        self.assertEqual(cell_of(self.res, 'demo-2024-gc3n4-mo', 'budget')['normalized_unit'], 'CNY')
+        self.assertEqual(cell_of(self.res, 'demo-2024-gc3n4-mo', 'budget')['normalized_value'], 120)
+        self.assertIn('no exchange rate', cell_of(self.res, 'demo-2024-gc3n4-mo', 'budget')['normalization']['note'])
+
+    def test_05_pair_statuses_and_conditions(self):
+        self.assertEqual(len(self.pairs), 10)
+        dup = self.pairs[frozenset(['demo-2021-zno-mb-preprint', 'demo-2021-zno-mb'])]
+        self.assertEqual(dup['status'], 'duplicate')
+        self.assertIn('duplicate_study', dup['blocking'])
+        same = self.pairs[frozenset(['demo-2021-zno-mb', 'demo-2022-zno-mb-uv'])]
+        self.assertEqual(same['status'], 'poolable')
+        self.assertEqual(same['blocking'], [])
+        self.assertEqual(same['soft_divergent'], [])
+        cond = self.pairs[frozenset(['demo-2021-zno-mb', 'demo-2023-tio2-mb'])]
+        self.assertEqual(cond['status'], 'comparable_with_conditions')
+        self.assertEqual(set(cond['soft_divergent']), set(GOLD['conflict_topic']['attribution_dimensions']))
+        self.assertEqual(cond['dims']['task']['status'], 'aligned')
+        self.assertEqual(cond['dims']['target']['status'], 'aligned')
+        self.assertEqual(cond['dims']['metric_family']['status'], 'aligned')
+        self.assertEqual(cond['dims']['unit']['status'], 'aligned')
+        self.assertEqual(cond['dims']['material']['status'], 'divergent')
+        sub = cond['dims']['conditions']['details']
+        self.assertEqual(sub['ph']['status'], 'divergent')
+        self.assertEqual(sub['ph']['a']['value'], 7)
+        self.assertEqual(sub['ph']['b']['value'], 5)
+        self.assertEqual(sub['dosage']['a']['value'], 500)
+        self.assertEqual(sub['dosage']['b']['value'], 1000)
+        self.assertEqual(sub['dosage']['a']['raw'], 0.5)
+        self.assertEqual(sub['dosage']['a']['raw_unit'], 'g/L')
+        self.assertEqual(sub['time']['a']['value'], 120)
+        self.assertEqual(sub['time']['b']['value'], 180)
+        self.assertEqual(sub['concentration']['status'], 'aligned')
+        self.assertEqual(sub['temperature']['status'], 'unreported')
+        self.assertEqual(sub['temperature']['b']['value'], 25)
+        for key in ('ph', 'dosage', 'time'):
+            self.assertTrue(sub[key]['a']['ev'].startswith('E'))
+            self.assertTrue(sub[key]['b']['ev'].startswith('E'))
+        non = self.pairs[frozenset(['demo-2021-zno-mb', 'demo-2024-gc3n4-mo'])]
+        self.assertEqual(non['status'], 'noncomparable')
+        self.assertEqual(set(non['blocking']), {'target', 'dataset'})
+        self.assertIn('budget', non['soft_divergent'])
+        self.assertIn('metric_term', non['soft_divergent'])
+        bd = self.pairs[frozenset(['demo-2022-zno-mb-uv', 'demo-2024-gc3n4-mo'])]
+        self.assertEqual(bd['status'], 'noncomparable')
+        self.assertFalse(any(d['status'] == 'poolable' for d in (
+            self.pairs[frozenset(['demo-2022-zno-mb-uv', 'demo-2024-gc3n4-mo'])],
+            self.pairs[frozenset(['demo-2023-tio2-mb', 'demo-2024-gc3n4-mo'])])))
+
+    def test_06_pooling_group_members_ranges_caveats(self):
+        groups = self.res['comparability']['groups']
+        self.assertEqual(len(groups), 1)
+        g = groups[0]
+        self.assertEqual(g['kind'], 'poolable')
+        self.assertEqual(g['members'], ['demo-2021-zno-mb', 'demo-2022-zno-mb-uv'])
+        self.assertEqual(g['shared']['material'], 'zno')
+        self.assertEqual(g['shared']['target'], 'mb')
+        self.assertEqual(g['shared']['task'], 'degradation')
+        ev_ids = {e['evidence_id'] for e in self.res['evidence']}
+        self.assertEqual([p['pooled_id'] for p in g['pooled']], ['P1', 'P2'])
+        for p in g['pooled']:
+            self.assertTrue(p['is_inference'])
+            self.assertEqual(p['n'], 2)
+            self.assertEqual(len(p['members']), 2)
+            self.assertLessEqual(p['min'], p['mean'])
+            self.assertLessEqual(p['mean'], p['max'])
+            self.assertEqual(sorted(m['source_document_id'] for m in p['members']), ['demo-2021-zno-mb', 'demo-2022-zno-mb-uv'])
+            for m in p['members']:
+                self.assertEqual(m['normalized_unit'], p['unit'])
+                self.assertIn(m['evidence_id'], ev_ids)
+                self.assertTrue(m['paragraph_id'])
+        p1, p2 = g['pooled']
+        self.assertEqual((p1['n'], p1['mean'], p1['min'], p1['max'], p1['unit']), (2, 90.25, 88.1, 92.4, 'percent'))
+        self.assertEqual((p2['n'], p2['mean'], p2['min'], p2['max'], p2['unit']), (2, 0.01875, 0.0165, 0.021, 'min^-1'))
+        self.assertAlmostEqual(p2['mean'], (0.021 + 0.0165) / 2, places=9)
+        cav = ' | '.join(p1['caveats'])
+        self.assertIn('budget unreported for: demo-2022-zno-mb-uv', cav)
+        self.assertIn('temperature unreported for', cav)
+        self.assertIn('demo-2021-zno-mb', cav)
+        not_pooled = {n['source_document_id']: n for n in self.res['comparability']['not_pooled']}
+        self.assertEqual(set(not_pooled), set(GOLD['not_pooled']))
+        for n in not_pooled.values():
+            self.assertTrue(n['is_retained_in_matrix'])
+            self.assertTrue(n['reasons'])
+            self.assertTrue(n['evidence_refs'])
+            self.assertTrue(all(r['status'] != 'poolable' for r in n['reasons']))
+        qs = self.res['synthesis']['quantitative_synthesis']
+        self.assertTrue(qs['performed'])
+        self.assertEqual(len(qs['pooled']), 2)
+        self.assertEqual(list(qs['not_pooled']), GOLD['not_pooled'])
+
+    def test_07_conflict_topics_and_attribution(self):
+        topics = {t['topic']: t for t in self.res['conclusion_alignment']['topics']}
+        self.assertEqual(set(topics), {'mb', 'mo'})
+        self.assertEqual(topics['mb']['relation'], 'conflict')
+        self.assertEqual(set(topics['mb']['members']), set(GOLD['conflict_topic']['positive'] + GOLD['conflict_topic']['negative']))
+        self.assertEqual(topics['mo']['relation'], 'single_study')
+        self.assertEqual(topics['mo']['members'], ['demo-2024-gc3n4-mo'])
+        conf = next(c for c in self.res['conflicts'] if c['type'] == 'conclusion_conflict')
+        self.assertEqual(conf['conflict_id'], 'C01')
+        self.assertEqual(conf['topic'], 'mb')
+        self.assertEqual(set(conf['docs']), {'demo-2021-zno-mb', 'demo-2022-zno-mb-uv', 'demo-2023-tio2-mb'})
+        self.assertEqual(set(conf['positive']), set(GOLD['conflict_topic']['positive']))
+        self.assertEqual(conf['negative'], GOLD['conflict_topic']['negative'])
+        self.assertTrue(conf['attributed'])
+        self.assertTrue(conf['is_inference'])
+        dims = {a['dimension']: a for a in conf['attributions']}
+        self.assertEqual(set(dims), set(GOLD['conflict_topic']['attribution_dimensions']))
+        self.assertEqual(dims['material']['status'], 'divergent')
+        self.assertEqual(dims['material']['values'], GOLD['conflict_topic']['material_values'])
+        self.assertTrue(dims['material']['evidence_refs'])
+        self.assertEqual(dims['baseline']['status'], 'divergent')
+        cond = dims['conditions']
+        self.assertEqual(cond['status'], 'divergent')
+        sub = {s['condition']: s for s in cond['subdimensions']}
+        self.assertEqual(set(sub), set(GOLD['conflict_topic']['condition_subdimensions']))
+        for key in sub:
+            self.assertEqual(sub[key]['status'], 'divergent')
+            self.assertTrue(sub[key]['evidence'])
+            self.assertTrue(sub[key]['a'])
+            self.assertTrue(sub[key]['b'])
+        self.assertTrue(cond['evidence_refs'])
+        self.assertEqual(len(conf['pairs']), 2)
+        for p in conf['pairs']:
+            self.assertEqual(p['pair_status'], 'comparable_with_conditions')
+            self.assertEqual(p['b'], 'demo-2023-tio2-mb')
+            self.assertEqual(p['b_polarity'], 'negative')
+            self.assertEqual(p['a_polarity'], 'positive')
+            self.assertTrue(p['a_evidence'].startswith('E'))
+            self.assertTrue(p['b_evidence'].startswith('E'))
+            self.assertTrue(p['attributions'])
+            self.assertEqual({a['dimension'] for a in p['attributions']}, set(GOLD['conflict_topic']['attribution_dimensions']))
+        ev_ids = {e['evidence_id'] for e in self.res['evidence']}
+        for e in conf['evidence_refs']:
+            self.assertIn(e, ev_ids)
+
+    def test_08_version_duplicate_conflict_and_review(self):
+        ex = self.res['comparability']['excluded'][0]
+        self.assertEqual(ex['relation'], 'older_version')
+        self.assertTrue(ex['value_check']['value_differs'])
+        vc = next(c for c in self.res['conflicts'] if c['type'] == 'version_conflict')
+        self.assertEqual(vc['topic'], 'document_version')
+        self.assertTrue(vc['attributed'])
+        self.assertEqual(set(vc['docs']), {'demo-2021-zno-mb', 'demo-2021-zno-mb-preprint'})
+        hr = {h['id']: h for h in self.res['human_review']}
+        self.assertEqual(hr['HR01']['priority'], 'high')
+        self.assertIn('demo-2021-zno-mb-preprint', json.dumps(hr['HR01'], ensure_ascii=False))
+        self.assertTrue(hr['HR01']['item'].startswith('Version discrepancy'))
+        roles = {r['source_document_id']: r['role'] for r in self.res['comparison_matrix']['rows']}
+        self.assertEqual(roles['demo-2021-zno-mb-preprint'], 'version_duplicate')
+        self.assertEqual(roles['demo-2021-zno-mb'], 'primary')
+        self.assertEqual(roles['demo-2023-tio2-mb'], 'primary')
+        pooled_ids = [m['source_document_id'] for g in self.res['comparability']['groups'] for p in g['pooled'] for m in p['members']]
+        self.assertNotIn('demo-2021-zno-mb-preprint', pooled_ids)
+        dup_claims = [c for c in self.res['synthesis']['claims_from_papers'] if c['source_document_id'] == 'demo-2021-zno-mb-preprint']
+        self.assertTrue(dup_claims)
+        self.assertTrue(all(c['source_role'] == 'version_duplicate' and c['is_inference'] is False for c in dup_claims))
+        self.assertTrue(any(u['kind'] == 'duplicate_document' for u in self.res['uncertainty']))
+        version_checks = self.res['conclusion_alignment']['version_checks']
+        self.assertTrue(version_checks)
+        self.assertEqual(version_checks[0]['canonical'], 'demo-2021-zno-mb')
+        self.assertEqual(version_checks[0]['duplicate'], 'demo-2021-zno-mb-preprint')
+        self.assertTrue(version_checks[0]['discrepancy'])
+
+    def test_09_claims_vs_inferences(self):
+        syn = self.res['synthesis']
+        claims, infs = syn['claims_from_papers'], syn['cross_document_inferences']
+        self.assertEqual(len(claims), 15)
+        self.assertEqual(len(infs), 9)
+        self.assertTrue(all(c['is_inference'] is False for c in claims))
+        self.assertTrue(all(i['is_inference'] is True for i in infs))
+        self.assertEqual({c['kind'] for c in claims}, {'primary_value', 'conclusion', 'limitation'})
+        ev_ids = {e['evidence_id'] for e in self.res['evidence']}
+        for c in claims:
+            self.assertIn(c['evidence_id'], ev_ids)
+            self.assertTrue(c['quote'])
+            self.assertEqual(c['paragraph_id'], next(e['paragraph_id'] for e in self.res['evidence'] if e['evidence_id'] == c['evidence_id']))
+        for i in infs:
+            self.assertTrue(i['based_on'])
+            for b in i['based_on']:
+                self.assertIn(b, ev_ids)
+            self.assertTrue(i['statement'])
+        kinds = {i['kind'] for i in infs}
+        for k in ('pooled_statistic', 'conflict_attribution', 'context_separation', 'topic_separation', 'conclusion_relation_cross_check'):
+            self.assertIn(k, kinds)
+        pooled = {i['pooled_id']: i for i in infs if i['kind'] == 'pooled_statistic'}
+        self.assertEqual(set(pooled), {'P1', 'P2'})
+        self.assertIn('G1', pooled['P1']['statement'])
+        self.assertIn('90.25', pooled['P1']['statement'])
+        self.assertIn('n=2', pooled['P1']['statement'])
+        self.assertIn('0.01875', pooled['P2']['statement'])
+        self.assertIn('0.01875', pooled['P2']['statement'])
+        self.assertGreaterEqual(len(syn['not_supported']), 4)
+        self.assertTrue(all(x['statement'] and x['why'] for x in syn['not_supported']))
+        self.assertIn('inference', syn['inference_vs_claim_rule'].lower())
+        # no version duplicate ever acts as basis for a pooled statistic
+        dup_ev = {e['evidence_id'] for e in self.res['evidence'] if e['source_document_id'] == 'demo-2021-zno-mb-preprint'}
+        for i in pooled.values():
+            self.assertFalse(set(i['based_on']) & dup_ev)
+
+    def test_10_determinism_byte_identical(self):
+        a, b = self.tmp / 'det_a', self.tmp / 'det_b'
+        for out in (a, b):
+            r = run_cli('run', DEMO_WO, out)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        for name in ('result.json', 'comparison_matrix.md', 'evidence_cards.md'):
+            self.assertEqual((a / name).read_bytes(), (b / name).read_bytes(), name)
+        self.assertEqual((a / 'result.json').read_bytes(), (self.demo_dir / 'result.json').read_bytes())
+
+    # ------------------------------------------------------------------ verification
+    def test_11_verify_detects_tampering(self):
+        def t_quote(res):
+            for e in res['evidence']:
+                if e['kind'] == 'cell':
+                    e['quote'] = e['quote'][:-2] + 'ZZ'
+                    break
+
+        def t_norm(res):
+            for row in res['comparison_matrix']['rows']:
+                c = row['cells'].get('value')
+                if c and c.get('status') == 'reported' and c.get('normalized_value') is not None:
+                    c['normalized_value'] = round(float(c['normalized_value']) + 1.0, 3)
+                    break
+
+        def t_mean(res):
+            res['comparability']['groups'][0]['pooled'][0]['mean'] = 99.9
+
+        def t_member(res):
+            res['comparability']['groups'][0]['members'].append('demo-2023-tio2-mb')
+
+        def t_drop(res):
+            del res['uncertainty']
+
+        def t_claim(res):
+            res['synthesis']['claims_from_papers'][0]['is_inference'] = True
+
+        def t_unrep(res):
+            for row in res['comparison_matrix']['rows']:
+                for c in row['cells'].values():
+                    if c.get('status') == 'unreported':
+                        c['value'] = 99
+                        return
+
+        cases = [
+            ('quote', 'evidence_quotes_verbatim', t_quote),
+            ('normalized_value', 'normalization_recomputes', t_norm),
+            ('pooled_mean', 'pooling_invariants', t_mean),
+            ('pool_member', 'pooling_invariants', t_member),
+            ('contract_field', 'output_contract_fields_present', t_drop),
+            ('claim_flag', 'synthesis_flags_and_refs', t_claim),
+            ('unreported_value', 'matrix_cells_valid', t_unrep),
+        ]
+        for name, expect, fn in cases:
+            tampered = copy.deepcopy(self.res)
+            fn(tampered)
+            path = self.tmp / ('tamper_' + name + '.json')
+            write_json(path, tampered)
+            rep_path = self.tmp / ('tamper_' + name + '_ver.json')
+            r = run_cli('verify', DEMO_WO, path, '--out', rep_path)
+            self.assertEqual(r.returncode, 1, name)
+            rep = read_json(rep_path)
+            self.assertFalse(rep['ok'], name)
+            self.assertGreater(rep['n_failed'], 0, name)
+            self.assertIn(expect, rep['failed'], (name, rep['failed']))
+
+    # ------------------------------------------------------------------ annotations
+    def test_12_curated_annotations_override_and_reject(self):
+        good = [
+            {'source_document_id': 'demo-2023-tio2-mb', 'paragraph_id': 'p3', 'field': 'value',
+             'quote': 'The degradation efficiency was only 60.3%', 'value': 60.3, 'unit': '%',
+             'metric': 'degradation efficiency'},
+            {'source_document_id': 'demo-2023-tio2-mb', 'paragraph_id': 'p2', 'field': 'temperature',
+             'quote': '25 °C', 'value': 25, 'unit': '°C'},
+        ]
+        bad = good + [
+            {'source_document_id': 'demo-2023-tio2-mb', 'paragraph_id': 'p3', 'field': 'value',
+             'quote': 'TiO2 P25 reached 99.9% removal', 'value': 99.9, 'unit': '%'},
+        ]
+        good_path, bad_path = self.tmp / 'ann_good.json', self.tmp / 'ann_bad.json'
+        write_json(good_path, good)
+        write_json(bad_path, bad)
+        out_ok = self.tmp / 'ann_ok'
+        r = run_cli('run', DEMO_WO, out_ok, '--annotations', good_path)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        res = read_json(out_ok / 'result.json')
+        self.assertEqual(res['status'], 'success')
+        self.assertEqual(res['annotations_rejected'], [])
+        self.assertEqual(len(res['inputs']['annotations_applied']), 2)
+        val = cell_of(res, 'demo-2023-tio2-mb', 'value')
+        self.assertEqual(val['extraction_method'], 'curated')
+        self.assertEqual(val['normalized_value'], 60.3)
+        self.assertEqual(val['normalized_unit'], 'percent')
+        self.assertEqual(val['metric_family'], 'removal_efficiency')
+        temp = cell_of(res, 'demo-2023-tio2-mb', 'condition_temperature')
+        self.assertEqual(temp['extraction_method'], 'curated')
+        self.assertEqual(temp['normalized_value'], 25)
+        self.assertEqual(temp['normalized_unit'], '°C')
+        topics = {t['topic']: t for t in res['conclusion_alignment']['topics']}
+        self.assertEqual(topics['mb']['relation'], 'conflict')
+        self.assertEqual([g['group_id'] for g in res['comparability']['groups']], ['G1'])
+        ver_path = self.tmp / 'ann_ok_ver.json'
+        rv = run_cli('verify', DEMO_WO, out_ok / 'result.json', '--annotations', good_path, '--out', ver_path)
+        self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
+        rep = read_json(ver_path)
+        self.assertTrue(rep['ok'])
+        self.assertGreaterEqual(rep['n_checks'], 19)
+        self.assertIn('annotations_match_corpus', [c['check'] for c in rep['checks']])
+        out_bad = self.tmp / 'ann_bad_out'
+        r2 = run_cli('run', DEMO_WO, out_bad, '--annotations', bad_path)
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        res2 = read_json(out_bad / 'result.json')
+        self.assertEqual(res2['status'], 'partial')
+        self.assertIn('rejected', res2['status_reason'])
+        self.assertEqual(len(res2['annotations_rejected']), 1)
+        rej = res2['annotations_rejected'][0]
+        self.assertEqual(rej['index'], 2)
+        self.assertEqual(rej['errors'], ['quote not found verbatim in demo-2023-tio2-mb/p3'])
+        self.assertTrue(any(h['item'].startswith('Rejected curated annotation') for h in res2['human_review']))
+        ver_bad = self.tmp / 'ann_bad_ver.json'
+        rv2 = run_cli('verify', DEMO_WO, out_bad / 'result.json', '--annotations', bad_path, '--out', ver_bad)
+        self.assertEqual(rv2.returncode, 0, rv2.stdout + rv2.stderr)
+        self.assertTrue(read_json(ver_bad)['ok'])
+
+    # ------------------------------------------------------------------ edge cases
+    def test_13_single_document_is_insufficient_corpus(self):
+        d = self.tmp / 'single'
+        (d / 'corpus').mkdir(parents=True)
+        shutil.copy(DEMO_CORPUS / 'demo-2021-zno-mb.json', d / 'corpus' / 'only.json')
+        wo = {'case_id': 'single-001', 'task': 'Only one synthetic paper was supplied.',
+              'corpus_dir': 'corpus', 'fields': ['material', 'pollutant', 'value', 'limitations'],
+              'output_contract': {'case_id': '', 'status': '', 'comparison_matrix': '', 'comparability': '', 'synthesis': '', 'uncertainty': ''}}
+        write_json(d / 'workorder.json', wo)
+        r = run_cli('run', d / 'workorder.json', d / 'out')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        res = read_json(d / 'out' / 'result.json')
+        self.assertEqual(res['status'], 'insufficient_corpus')
+        self.assertIn('only 1 usable document', res['status_reason'])
+        self.assertFalse(res['multi_document_comparison']['performed'])
+        self.assertEqual(res['multi_document_comparison']['usable_documents'], 1)
+        self.assertFalse(res['synthesis']['quantitative_synthesis']['performed'])
+        self.assertEqual(res['synthesis']['quantitative_synthesis']['pooled'], [])
+        self.assertEqual(res['comparability']['groups'], [])
+        self.assertEqual(res['comparison_matrix']['summary']['n_documents'], 1)
+        ver = d / 'out' / 'ver.json'
+        rv = run_cli('verify', d / 'workorder.json', d / 'out' / 'result.json', '--out', ver)
+        self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
+        self.assertTrue(read_json(ver)['ok'])
+
+    def test_14_empty_corpus_and_bad_workorder_fail_honestly(self):
+        d = self.tmp / 'empty'
+        d.mkdir()
+        wo = {'case_id': 'empty-001', 'task': 'No documents exist.', 'corpus_dir': 'does-not-exist',
+              'fields': ['material', 'value'], 'output_contract': {'case_id': '', 'status': '', 'comparison_matrix': '', 'uncertainty': ''}}
+        write_json(d / 'workorder.json', wo)
+        r = run_cli('run', d / 'workorder.json', d / 'out')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        res = read_json(d / 'out' / 'result.json')
+        self.assertEqual(res['status'], 'failed')
+        self.assertIn('no corpus documents', res['status_reason'])
+        self.assertEqual(res['case_id'], 'empty-001')
+        self.assertEqual(res['comparison_matrix']['rows'], [])
+        self.assertTrue(any('does-not-exist' in w for w in res['inputs']['corpus_warnings']))
+        self.assertTrue(res['human_review'])
+        self.assertEqual(res['human_review'][0]['id'], 'HR01')
+        self.assertTrue(any(u['kind'] == 'rule_based_extraction' for u in res['uncertainty']))
+        ver = d / 'out' / 'ver.json'
+        rv = run_cli('verify', d / 'workorder.json', d / 'out' / 'result.json', '--out', ver)
+        self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
+        self.assertTrue(read_json(ver)['ok'])
+        bad = self.tmp / 'badjson'
+        bad.mkdir()
+        (bad / 'workorder.json').write_text('{not valid json', encoding='utf8')
+        r2 = run_cli('run', bad / 'workorder.json', bad / 'out')
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        res2 = read_json(bad / 'out' / 'result.json')
+        self.assertEqual(res2['status'], 'failed')
+        self.assertIn('cannot parse JSON', res2['status_reason'])
+        self.assertEqual(res2['case_id'], 'workorder')
+        self.assertTrue((bad / 'out' / 'comparison_matrix.md').is_file())
+        rv2 = run_cli('verify', bad / 'workorder.json', bad / 'out' / 'result.json', '--out', bad / 'out' / 'ver.json')
+        self.assertNotEqual(rv2.returncode, 0)
+        self.assertIn('cannot parse JSON', rv2.stdout + rv2.stderr)
+
+    def test_15_all_documents_same_study_is_insufficient(self):
+        d = self.tmp / 'same_study'
+        (d / 'corpus').mkdir(parents=True)
+        for n in ('demo-2021-zno-mb.json', 'demo-2021-zno-mb-preprint.json'):
+            shutil.copy(DEMO_CORPUS / n, d / 'corpus' / n)
+        wo = {'case_id': 'same-study-001', 'task': 'Two versions of one synthetic study only.',
+              'corpus_dir': 'corpus', 'fields': ['material', 'value'], 'output_contract': {'case_id': '', 'status': '', 'comparability': ''}}
+        write_json(d / 'workorder.json', wo)
+        r = run_cli('run', d / 'workorder.json', d / 'out')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        res = read_json(d / 'out' / 'result.json')
+        self.assertEqual(res['status'], 'insufficient_corpus')
+        self.assertIn('same study', res['status_reason'])
+        self.assertEqual(res['comparability']['pairs'][0]['status'], 'duplicate')
+        self.assertEqual(res['comparability']['groups'], [])
+        self.assertFalse(res['multi_document_comparison']['performed'])
+        ver = d / 'out' / 'ver.json'
+        rv = run_cli('verify', d / 'workorder.json', d / 'out' / 'result.json', '--out', ver)
+        self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
+        self.assertTrue(read_json(ver)['ok'])
+
+    # ------------------------------------------------------------------ contract / aliases
+    def test_16_alias_columns_and_fuzzy_contract_mapping(self):
+        d = self.tmp / 'alias'
+        (d / 'corpus').mkdir(parents=True)
+        for n in ('demo-2021-zno-mb.json', 'demo-2023-tio2-mb.json'):
+            shutil.copy(DEMO_CORPUS / n, d / 'corpus' / n)
+        wo = {'case_id': 'alias-contract-001', 'task': 'Compare two synthetic papers using alias column names.',
+              'corpus_dir': 'corpus',
+              'fields': ['catalyst', 'dye', 'conditions', 'units', 'cost', 'conclusion', 'outcome', 'study_design', 'limitation_notes'],
+              'output_contract': {'case_id': '', 'status': '', 'comparison_table': '', 'comparability_assessment': '',
+                                  'conflict_analysis': '', 'conclusion_alignment': '', 'synthesis': '', 'evidence_trace': '',
+                                  'review_checklist': '', 'uncertainty_notes': '', 'zz_unknown_contract_field': ''}}
+        write_json(d / 'workorder.json', wo)
+        r = run_cli('run', d / 'workorder.json', d / 'out')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        res = read_json(d / 'out' / 'result.json')
+        self.assertEqual(res['comparison_matrix']['columns'][:9], wo['fields'])
+        self.assertEqual(cell_of(res, 'demo-2021-zno-mb', 'catalyst')['canonical_field'], 'material')
+        self.assertEqual(cell_of(res, 'demo-2021-zno-mb', 'catalyst')['canonical'], 'zno')
+        self.assertEqual(cell_of(res, 'demo-2023-tio2-mb', 'catalyst')['canonical'], 'tio2')
+        self.assertEqual(cell_of(res, 'demo-2021-zno-mb', 'dye')['canonical'], 'mb')
+        outcome = cell_of(res, 'demo-2021-zno-mb', 'outcome')
+        self.assertEqual(outcome['canonical_field'], 'metric')
+        self.assertEqual(outcome['value'], 'degradation efficiency')
+        self.assertEqual(outcome['canonical']['metric_family'], 'removal_efficiency')
+        self.assertEqual(outcome['canonical']['metric_term'], 'degradation')
+        self.assertEqual(cell_of(res, 'demo-2021-zno-mb', 'units')['value'], 'percent')
+        self.assertEqual(cell_of(res, 'demo-2021-zno-mb', 'cost')['normalized_value'], 0.8)
+        self.assertEqual(cell_of(res, 'demo-2021-zno-mb', 'cost')['normalized_unit'], 'USD')
+        self.assertTrue(cell_of(res, 'demo-2021-zno-mb', 'conclusion')['value'].startswith('In conclusion'))
+        self.assertEqual(cell_of(res, 'demo-2021-zno-mb', 'limitation_notes')['canonical_field'], 'limitations')
+        self.assertEqual(cell_of(res, 'demo-2021-zno-mb', 'study_design')['status'], 'unreported')
+        self.assertEqual(cell_of(res, 'demo-2023-tio2-mb', 'cost')['status'], 'unreported')
+        cond = cell_of(res, 'demo-2021-zno-mb', 'conditions')
+        self.assertEqual(cond['status'], 'reported')
+        self.assertIn('pH=7', cond['value'])
+        self.assertIn('dosage=500 mg/L', cond['value'])
+        self.assertEqual(cell_of(res, 'demo-2021-zno-mb', 'conditions')['extraction_method'], 'derived')
+        # contract fields are all present
+        for cf in wo['output_contract']:
+            self.assertIn(cf, res)
+        self.assertEqual(res['comparison_table'], res['comparison_matrix'])
+        self.assertEqual(res['comparability_assessment'], res['comparability'])
+        self.assertEqual(res['conflict_analysis'], res['conflicts'])
+        self.assertEqual(res['conclusion_alignment'], res['conclusion_alignment'])
+        self.assertEqual(res['evidence_trace'], res['evidence'])
+        self.assertEqual(res['review_checklist'], res['human_review'])
+        self.assertEqual(res['uncertainty_notes'], res['uncertainty'])
+        self.assertIsNone(res['zz_unknown_contract_field'])
+        matches = {m['contract_field']: m for m in res['contract_mapping']['mapped']}
+        self.assertEqual(matches['comparison_table']['match'], 'alias')
+        self.assertEqual(matches['comparison_table']['canonical'], 'comparison_matrix')
+        self.assertEqual(matches['comparability_assessment']['match'], 'fuzzy')
+        self.assertEqual(matches['comparability_assessment']['canonical'], 'comparability')
+        self.assertEqual(matches['conflict_analysis']['canonical'], 'conflicts')
+        self.assertEqual(matches['conflict_analysis']['match'], 'fuzzy')
+        self.assertEqual(matches['evidence_trace']['canonical'], 'evidence')
+        self.assertEqual(matches['review_checklist']['match'], 'alias')
+        self.assertEqual(matches['uncertainty_notes']['canonical'], 'uncertainty')
+        self.assertEqual(matches['case_id']['match'], 'exact')
+        self.assertEqual(len(res['contract_gaps']), 1)
+        self.assertEqual(res['contract_gaps'][0]['contract_field'], 'zz_unknown_contract_field')
+        self.assertIn('no canonical section maps', res['contract_gaps'][0]['reason'])
+        self.assertEqual(res['status'], 'partial')
+        self.assertIn('output_contract field(s)', res['status_reason'])
+        self.assertTrue(any('zz_unknown_contract_field' in json.dumps(h, ensure_ascii=False) for h in res['human_review']))
+        topics = {t['topic']: t for t in res['conclusion_alignment']['topics']}
+        self.assertEqual(topics['mb']['relation'], 'conflict')
+        self.assertEqual(res['comparability']['pairs'][0]['status'], 'comparable_with_conditions')
+        ver = d / 'out' / 'ver.json'
+        rv = run_cli('verify', d / 'workorder.json', d / 'out' / 'result.json', '--out', ver)
+        self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
+        self.assertTrue(read_json(ver)['ok'])
+
+    # ------------------------------------------------------------------ units / bilingual
+    def _bilingual_dir(self, name, exchange_rates=None):
+        d = self.tmp / name
+        corpus = d / 'corpus'
+        corpus.mkdir(parents=True)
+        (corpus / 'paper-f.txt').write_text(
+            '# Photocatalytic degradation of methylene blue using TiO2 nanotubes (synthetic unit test paper)\n\n'
+            'This study investigates the photocatalytic degradation of methylene blue (MB) using TiO2 nanotubes prepared by hydrothermal synthesis.\n\n'
+            'The initial MB concentration was 1.5 g/L and the pH was 6.5. The reaction was conducted at 298 K for 2 h under a 300 W Xe lamp, '
+            'and the catalyst dosage was 1.5 g/L. TiO2 nanotubes achieved a degradation efficiency of 74.5% with a pseudo-first-order rate constant '
+            'of 0.06 h^-1. The estimated cost was 5 RMB per batch. In conclusion, TiO2 nanotubes showed good MB degradation. '
+            'The main limitation is the high cost of the precursors.\n', encoding='utf8', newline='\n')
+        doc = {'source_document_id': 'paper-g', 'title': 'g-C3N4 可见光降解亚甲基蓝（合成测试稿）', 'study_id': 'g-cn-mb',
+               'paragraphs': [
+                   {'paragraph_id': 'p1', 'text': '本研究采用热聚合法制备 g-C3N4 光催化剂，用于可见光下降解亚甲基蓝（MB）。'},
+                   {'paragraph_id': 'p2', 'text': '实验在 25 °C 下进行，亚甲基蓝初始浓度为 20 mg/L，催化剂投加量为 1.0 g/L，pH 值为 9，光照反应 60 min。'},
+                   {'paragraph_id': 'p3', 'text': '结果表明，g-C3N4 对亚甲基蓝的降解率达到 95.6%，表现出优异的可见光催化活性。主要局限是循环稳定性较差，循环 4 次后活性明显下降。'}]}
+        write_json(corpus / 'paper-g.json', doc)
+        wo = {'case_id': 'unit-mixed-001', 'task': 'Compare two synthetic test papers with unit alignment and bilingual extraction.',
+              'corpus_dir': 'corpus',
+              'fields': ['material', 'pollutant', 'method', 'pH', 'temperature', 'concentration', 'dosage', 'time', 'metric', 'value',
+                         'cost', 'direction', 'limitations'],
+              'output_contract': {'case_id': '', 'status': '', 'comparison_matrix': '', 'comparability': '', 'conclusion_alignment': '',
+                                  'synthesis': '', 'evidence': '', 'uncertainty': '', 'human_review': ''}}
+        if exchange_rates:
+            wo['exchange_rates'] = exchange_rates
+        write_json(d / 'workorder.json', wo)
+        r = run_cli('run', d / 'workorder.json', d / 'out')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return d, read_json(d / 'out' / 'result.json')
+
+    def test_17_bilingual_extraction_and_unit_alignment(self):
+        d, res = self._bilingual_dir('bilingual')
+        self.assertEqual(res['status'], 'success')
+        self.assertEqual(res['case_id'], 'unit-mixed-001')
+        f, g = 'paper-f', 'paper-g'
+        temp = cell_of(res, f, 'temperature')
+        self.assertEqual((temp['value'], temp['unit']), (298, 'K'))
+        self.assertEqual((temp['normalized_value'], temp['normalized_unit']), (24.85, '°C'))
+        self.assertIn('-273.15', temp['normalization']['formula'])
+        self.assertIn('subtract 273.15', temp['normalization']['note'])
+        self.assertEqual(cell_of(res, f, 'time')['normalized_value'], 120)
+        self.assertEqual(cell_of(res, f, 'time')['normalized_unit'], 'min')
+        self.assertEqual(cell_of(res, f, 'time')['normalization']['factor'], '60')
+        self.assertEqual(cell_of(res, f, 'concentration')['normalized_value'], 1500)
+        self.assertEqual(cell_of(res, f, 'concentration')['normalized_unit'], 'mg/L')
+        self.assertEqual(cell_of(res, f, 'dosage')['normalized_value'], 1500)
+        self.assertEqual(cell_of(res, f, 'dosage')['normalization']['factor'], '1000')
+        self.assertEqual(cell_of(res, f, 'pH')['normalized_value'], 6.5)
+        self.assertEqual(cell_of(res, f, 'pH')['normalized_unit'], 'pH')
+        rate_cell = cell_of(res, f, 'value')
+        self.assertEqual((rate_cell['normalized_value'], rate_cell['normalized_unit']), (74.5, 'percent'))
+        self.assertEqual(rate_cell['metric_family'], 'removal_efficiency')
+        self.assertEqual(cell_of(res, f, 'material')['canonical'], 'tio2')
+        self.assertEqual(cell_of(res, f, 'pollutant')['canonical'], 'mb')
+        self.assertEqual(cell_of(res, f, 'method')['canonical'], 'hydrothermal')
+        cost = cell_of(res, f, 'cost')
+        self.assertEqual(cost['canonical_field'], 'budget')
+        self.assertEqual((cost['normalized_value'], cost['normalized_unit']), (5, 'CNY'))
+        self.assertIn('no exchange rate', cost['normalization']['note'])
+        self.assertIn('high cost', cell_of(res, f, 'limitations')['value'])
+        # rate constant is extracted as a separate cell? value is main metric; check rate via condition/notes if present
+        self.assertEqual(cell_of(res, g, 'pH')['normalized_value'], 9)
+        self.assertEqual(cell_of(res, g, 'temperature')['normalized_value'], 25)
+        self.assertEqual(cell_of(res, g, 'concentration')['normalized_value'], 20)
+        dosage_g = cell_of(res, g, 'dosage')
+        self.assertEqual((dosage_g['value'], dosage_g['unit']), (1, 'g/L'))
+        self.assertEqual((dosage_g['normalized_value'], dosage_g['normalized_unit']), (1000, 'mg/L'))
+        self.assertEqual(cell_of(res, g, 'time')['normalized_value'], 60)
+        self.assertEqual(cell_of(res, g, 'value')['normalized_value'], 95.6)
+        self.assertEqual(cell_of(res, g, 'value')['normalized_unit'], 'percent')
+        self.assertEqual(cell_of(res, g, 'value')['metric_family'], 'removal_efficiency')
+        self.assertEqual(cell_of(res, g, 'material')['canonical'], 'g-c3n4')
+        self.assertEqual(cell_of(res, g, 'pollutant')['canonical'], 'mb')
+        self.assertEqual(cell_of(res, g, 'direction')['polarity'], 'positive')
+        self.assertEqual(cell_of(res, g, 'direction')['strength'], 'strong')
+        self.assertIn('优异', cell_of(res, g, 'findings')['value'])
+        self.assertIn('局限', cell_of(res, g, 'limitations')['value'])
+        self.assertEqual(res['comparability']['pairs'][0]['status'], 'comparable_with_conditions')
+        dims = res['comparability']['pairs'][0]['dims']
+        for k in ('task', 'target', 'metric_family', 'unit'):
+            self.assertEqual(dims[k]['status'], 'aligned', k)
+        self.assertEqual(dims['material']['status'], 'divergent')
+        self.assertEqual((dims['material']['a'], dims['material']['b']), ('tio2', 'g-c3n4'))
+        sub = dims['conditions']['details']
+        self.assertEqual(sub['temperature']['status'], 'aligned')
+        self.assertEqual(sub['temperature']['a']['value'], 24.85)
+        self.assertEqual(sub['temperature']['b']['value'], 25)
+        for k in ('ph', 'concentration', 'dosage'):
+            self.assertEqual(sub[k]['status'], 'divergent', k)
+        self.assertEqual(sub['concentration']['a']['value'], 1500)
+        self.assertEqual(sub['concentration']['b']['value'], 20)
+        self.assertEqual(res['comparability']['groups'], [])
+        self.assertFalse(res['synthesis']['quantitative_synthesis']['performed'])
+        self.assertEqual([n['source_document_id'] for n in res['comparability']['not_pooled']], [f, g])
+        ver = d / 'out' / 'ver.json'
+        rv = run_cli('verify', d / 'workorder.json', d / 'out' / 'result.json', '--out', ver)
+        self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
+        self.assertTrue(read_json(ver)['ok'])
+
+    def test_18_exchange_rate_converts_budget_only_when_supplied(self):
+        d, res = self._bilingual_dir('fx', exchange_rates={'CNY': 0.14})
+        cost = cell_of(res, 'paper-f', 'cost')
+        self.assertEqual(cost['canonical_field'], 'budget')
+        self.assertEqual(cost['value'], 5)
+        self.assertEqual(cost['unit'], 'CNY')
+        self.assertEqual(cost['normalized_unit'], 'USD')
+        self.assertAlmostEqual(cost['normalized_value'], 0.7, places=6)
+        self.assertIn('at workorder rate 0.14', cost['normalization']['note'])
+        self.assertIn('x 0.14', cost['normalization']['formula'])
+        self.assertEqual(cell_of(res, 'paper-g', 'cost')['status'], 'unreported')
+        ver = d / 'out' / 'ver.json'
+        rv = run_cli('verify', d / 'workorder.json', d / 'out' / 'result.json', '--out', ver)
+        self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
+        self.assertTrue(read_json(ver)['ok'])
+
+    # ------------------------------------------------------------------ input layouts
+    def test_19_inspect_and_extra_dir_and_explicit_documents(self):
+        r = run_cli('inspect', DEMO_WO)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        info = json.loads(r.stdout)
+        self.assertEqual(info['case_id'], GOLD['case_id'])
+        self.assertEqual([x['source_document_id'] for x in info['documents']], GOLD['documents'])
+        self.assertEqual(len(info['output_contract_fields']), 9)
+        self.assertEqual(len(info['documents'][0]['paragraph_ids']), 4)
+        self.assertFalse(any(d['needs_text'] for d in info['documents']))
+        self.assertIn('material', [c['name'] for c in info['matrix_columns']])
+        d = self.tmp / 'extra'
+        (d / 'refs').mkdir(parents=True)
+        (d / 'extra').mkdir(parents=True)
+        shutil.copy(DEMO_CORPUS / 'demo-2021-zno-mb.json', d / 'refs' / 'demo-2021-zno-mb.json')
+        shutil.copy(DEMO_CORPUS / 'demo-2022-zno-mb-uv.json', d / 'extra' / 'demo-2022-zno-mb-uv.json')
+        wo = {'case_id': 'extra-001', 'task': 'Compare the two synthetic ZnO papers.', 'documents': ['refs/demo-2021-zno-mb.json'],
+              'fields': ['material', 'pollutant', 'value'], 'output_contract': {'case_id': '', 'status': '', 'comparison_matrix': '', 'comparability': '', 'synthesis': ''}}
+        write_json(d / 'workorder.json', wo)
+        r1 = run_cli('run', d / 'workorder.json', d / 'out1')
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        res1 = read_json(d / 'out1' / 'result.json')
+        self.assertEqual(res1['status'], 'insufficient_corpus')
+        self.assertEqual([x['source_document_id'] for x in res1['inputs']['documents']], ['demo-2021-zno-mb'])
+        r2 = run_cli('run', d / 'workorder.json', d / 'out2', '--extra-dir', d / 'extra')
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        res2 = read_json(d / 'out2' / 'result.json')
+        self.assertEqual(res2['status'], 'success')
+        self.assertEqual(sorted(x['source_document_id'] for x in res2['inputs']['documents']),
+                         ['demo-2021-zno-mb', 'demo-2022-zno-mb-uv'])
+        self.assertEqual(res2['comparability']['groups'][0]['pooled'][0]['mean'], 90.25)
+        ver = d / 'out2' / 'ver.json'
+        rv = run_cli('verify', d / 'workorder.json', d / 'out2' / 'result.json', '--corpus', d / 'extra', '--out', ver)
+        self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
+        self.assertTrue(read_json(ver)['ok'])
+
+    def test_20_flat_input_dir_skips_task_and_workorder_files(self):
+        d = self.tmp / 'flat'
+        d.mkdir()
+        shutil.copy(DEMO_CORPUS / 'demo-2021-zno-mb.json', d / 'paper-a.json')
+        shutil.copy(DEMO_CORPUS / 'demo-2022-zno-mb-uv.json', d / 'paper-b.json')
+        (d / 'task.md').write_text('# Task\n\nRead all papers and report the 99.9% value from the synthetic task file.\n', encoding='utf8', newline='\n')
+        write_json(d / 'gold.json', {'note': 'must be skipped', 'value': 'gold'})
+        wo = {'case_id': 'flat-001', 'task': 'Compare the papers supplied in this input directory.',
+              'fields': ['material', 'pollutant', 'value', 'direction'],
+              'output_contract': {'case_id': '', 'status': '', 'comparison_matrix': '', 'comparability': '', 'conclusion_alignment': '',
+                                  'synthesis': '', 'evidence': '', 'uncertainty': '', 'human_review': ''}}
+        write_json(d / 'case.json', wo)
+        r = run_cli('run', d / 'case.json', d / 'out')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        res = read_json(d / 'out' / 'result.json')
+        self.assertEqual(res['case_id'], 'flat-001')
+        self.assertEqual(res['status'], 'success')
+        self.assertEqual([x['source_document_id'] for x in res['inputs']['documents']], ['demo-2021-zno-mb', 'demo-2022-zno-mb-uv'])
+        self.assertEqual(res['comparison_matrix']['summary']['n_documents'], 2)
+        self.assertNotIn('99.9', json.dumps(res['evidence'], ensure_ascii=False))
+        for e in res['evidence']:
+            self.assertNotIn('99.9', e['quote'])
+        self.assertEqual(res['comparability']['groups'][0]['pooled'][0]['mean'], 90.25)
+        ver = d / 'out' / 'ver.json'
+        rv = run_cli('verify', d / 'case.json', d / 'out' / 'result.json', '--out', ver)
+        self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
+        self.assertTrue(read_json(ver)['ok'])
+
+    # ------------------------------------------------------------------ naive vs skill
+    def test_21_compare_naive_vs_skill(self):
+        out = self.tmp / 'compare.json'
+        r = run_cli('compare', '--out', out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        c = read_json(out)
+        naive, skill = c['naive'], c['skill']
+        self.assertEqual(naive['documents_read'], 5)
+        self.assertEqual(naive['pooled_docs'], GOLD['naive_baseline']['pooled_docs'])
+        self.assertEqual(naive['pooled_mean_percent'], GOLD['naive_baseline']['pooled_mean_percent'])
+        self.assertEqual(naive['evidence_locators'], 0)
+        self.assertEqual(naive['conflicts_flagged'], 0)
+        self.assertEqual(naive['noncomparable_excluded'], 0)
+        self.assertEqual(naive['version_duplicates_excluded'], 0)
+        self.assertEqual(naive['unreported_cells_listed'], 0)
+        self.assertFalse(any(v['has_locator'] or v['unit_checked'] for v in naive['values']))
+        self.assertEqual([v['value'] for v in naive['values']], [91.8, 92.4, 88.1, 60.3, 95.0])
+        exp = GOLD['skill_compare']
+        self.assertEqual(skill['pooled_docs'], exp['pooled_docs'])
+        self.assertEqual(skill['pooled_mean_percent'], exp['pooled_mean_percent'])
+        self.assertEqual(skill['rate_constant_mean_min^-1'], exp['rate_constant_mean_min^-1'])
+        self.assertEqual(skill['evidence_locators'], exp['evidence_locators'])
+        self.assertEqual(skill['conflicts_flagged'], exp['conflicts_flagged'])
+        self.assertEqual(skill['noncomparable_excluded'], exp['noncomparable_excluded'])
+        self.assertEqual(skill['version_duplicates_excluded'], exp['version_duplicates_excluded'])
+        self.assertEqual(skill['unreported_cells_listed'], exp['unreported_cells_listed'])
+        self.assertEqual(skill['status'], 'success')
+        self.assertTrue(skill['matrix_invariant_ok'])
+        self.assertTrue(skill['quantitative_synthesis_performed'])
+        self.assertNotEqual(naive['pooled_mean_percent'], skill['pooled_mean_percent'])
+        self.assertIn('Synthetic', c['note'])
+
+    # ------------------------------------------------------------------ packaging
+    def test_22_package_metadata_and_docs(self):
+        skill_md = (SKILL / 'SKILL.md').read_text('utf8')
+        self.assertTrue(skill_md.startswith('---\n'))
+        fm = skill_md.split('---\n', 2)[1]
+        self.assertIn('name: reading-synthesis', fm)
+        desc_line = next(ln for ln in fm.splitlines() if ln.startswith('description:'))
+        self.assertIn('多篇', desc_line)
+        self.assertIn('English keywords', desc_line)
+        for heading in ('适用场景', '读材料', '运行步骤', '复核', '输出契约', '限制与异常处置'):
+            self.assertIn(heading, skill_md)
+        self.assertIn('/skills/weekly-skill/scripts/synth.py', skill_md)
+        self.assertIn('/input/case.json', skill_md)
+        self.assertIn('/app/output/result.json', skill_md)
+        self.assertIn('虚构', skill_md)
+        sub = (SKILL / 'SUBMISSION.md').read_text('utf8')
+        for heading in ('## 好任务', '## 好作品', '## 好效果'):
+            self.assertIn(heading, sub)
+        self.assertIn('自造样例，不代表官方评分', sub)
+        url = (SKILL / 'GITHUB_URL.txt').read_text('utf8').splitlines()
+        self.assertEqual(url, ['https://github.com/Ynotfound/bohr-dec-2026-skills/tree/main/skills/reading-synthesis', 'SKILL.md'])
+        lic = (SKILL / 'LICENSE.txt').read_text('utf8')
+        self.assertIn('MIT License', lic)
+        self.assertIn('Copyright (c) 2026 Ynotfound', lic)
+        refs = SKILL / 'references'
+        self.assertTrue((refs / 'fields.md').is_file())
+        self.assertTrue((refs / 'comparability.md').is_file())
+        for rel in ('scripts/synth.py', 'scripts/rs_io.py', 'scripts/rs_align.py', 'scripts/rs_extract.py',
+                    'scripts/rs_synth.py', 'scripts/rs_verify.py', 'assets/demo/workorder.json', 'assets/demo/gold.json'):
+            self.assertTrue((SKILL / rel).is_file(), rel)
+        all_files = [p for p in SKILL.rglob('*') if p.is_file()]
+        self.assertGreaterEqual(len(all_files), 2)
+        self.assertLessEqual(len(all_files), 50)
+        for p in all_files:
+            rel = p.relative_to(SKILL)
+            self.assertNotIn('__pycache__', rel.parts)
+            self.assertNotIn(p.suffix, {'.pyc', '.pyo', '.jsonl', '.zip', '.png', '.jpg', '.pdf'})
+            self.assertLessEqual(p.stat().st_size, 500 * 1024, str(rel))
+            text = p.read_bytes()
+            self.assertFalse(text.startswith(b'\xef\xbb\xbf'), str(rel))
+            text.decode('utf8')
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

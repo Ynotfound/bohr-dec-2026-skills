@@ -78,7 +78,7 @@ def default_outdir():
     return 'out'
 
 
-def discover_tables(case, input_dir):
+def discover_tables(case, input_dir, exclude=None):
     '''Load every table referenced by case.json or found under input_dir.
 
     Source paths are stored relative to input_dir so plans and results do not
@@ -87,8 +87,11 @@ def discover_tables(case, input_dir):
     base = os.path.abspath(input_dir or '.')
     items = vk_io.find_case_sources(case, input_dir)
     tables, errors = [], []
+    ex = {os.path.abspath(p) for p in (exclude or []) if p}
     for it in items:
         apath = it['path']
+        if apath in ex:
+            continue
         try:
             rel = os.path.relpath(apath, base).replace(os.sep, '/')
         except ValueError:
@@ -97,7 +100,7 @@ def discover_tables(case, input_dir):
             rel = os.path.basename(apath)
         disp = rel
         if it.get('tables') is not None:
-            tnames = it.get('tables') or []
+            tnames = [t.get('table') if isinstance(t, dict) else t for t in (it.get('tables') or [])]
             if not tnames:
                 errors.append('%s: sqlite database has no user tables' % disp)
             for tname in tnames:
@@ -231,7 +234,7 @@ def contract_context(res):
 
 def inspect_case(case, case_path, input_dir, task_file=None):
     task_text, tpath = _read_task_text(case_path, task_file)
-    tables, errors = discover_tables(case, input_dir)
+    tables, errors = discover_tables(case, input_dir, exclude=[case_path])
     fields, _ = vk_io.extract_output_contract(case)
     unit_hints = vk_io.extract_unit_hints(case)
     text = vk_io.collect_text(case, task_text)
@@ -329,7 +332,7 @@ def cmd_inspect(args):
 
 def plan_from_case(case, case_path, input_dir, task_file=None, figure_id='figure1', title=None, caption=None):
     task_text, tpath = _read_task_text(case_path, task_file)
-    tables, errors = discover_tables(case, input_dir)
+    tables, errors = discover_tables(case, input_dir, exclude=[case_path])
     if not tables:
         raise ValueError('no readable tabular data found: ' + '; '.join(errors[:3]))
     unit_hints = vk_io.extract_unit_hints(case)

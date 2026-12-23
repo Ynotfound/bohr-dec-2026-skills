@@ -1,0 +1,16 @@
+{
+  "source_document_id": "demo-2024-gc3n4-mo",
+  "title": "Visible-light photocatalytic removal of methyl orange by g-C3N4 (synthetic demo excerpt)",
+  "study_id": "gc3n4-mo",
+  "version": "v1",
+  "year": 2024,
+  "authors": "Synthetic Demo Group D",
+  "venue": "Fictional Applied Catalysis Reports (synthetic)",
+  "paragraphs": [
+    {"paragraph_id": "p1", "text": "This study reports g-C3N4 for the visible-light removal of methyl orange (MO) from wastewater."},
+    {"paragraph_id": "p2", "text": "g-C3N4 was prepared by thermal polymerization of melamine at 550 °C for 4 h. The tests used real municipal wastewater spiked with MO at an initial concentration of 20 mg/L and the catalyst loading was 0.3 g/L. The reaction was irradiated for 90 min under a 300 W Xe lamp equipped with a 420 nm cutoff filter."},
+    {"paragraph_id": "p3", "text": "A removal efficiency of 95.0% was obtained. In conclusion, g-C3N4 exhibited superior visible-light removal of MO, outperforming previously reported adsorbents."},
+    {"paragraph_id": "p4", "text": "The cost of g-C3N4 precursors is 120 CNY per gram and scale-up has not been demonstrated."}
+  ],
+  "note": "Synthetic demo document written for this skill; not a real paper."
+}

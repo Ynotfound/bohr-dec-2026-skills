@@ -1,0 +1,25 @@
+{
+  "synthetic": true,
+  "note": "Fictional example input for the vizkit demo; not an official case, not a benchmark answer and not an official score. Run `python3 -B scripts/vizkit.py demo --outdir /tmp/vizkit-demo` to generate the actual CSV, case.json and task.md from scratch.",
+  "case_id": "demo-battery-cycles",
+  "title": "Synthetic battery ageing demo",
+  "task": "How does capacity trend over cycle number for each chemistry, and how do the chemistries compare?",
+  "data": {
+    "file": "battery_cycles.csv",
+    "rows": 36,
+    "columns": {
+      "cycle": {"role": "ordered numeric x", "range": "1..12 per chemistry"},
+      "chemistry": {"role": "categorical series", "levels": ["LFP", "NMC", "LTO"]},
+      "capacity_mAh": {"role": "numeric y", "unit": "mAh"},
+      "resistance_mOhm": {"role": "numeric (not plotted in the demo)", "unit": "mOhm"}
+    }
+  },
+  "output_contract": ["chart_type", "figure_files", "caption", "selection_rationale", "summary_statistics", "verification", "thumbnail"],
+  "expected_demo_outcome": {
+    "chart": "line",
+    "rule": "R5",
+    "figure_checks": {"pass": 15, "warn": 0, "fail": 0},
+    "naive_bar_failing_checks": ["V03", "V14", "V18"],
+    "disclaimer": "self-made synthetic sample; numbers describe the fictional demo only and are not an official score"
+  }
+}

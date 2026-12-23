@@ -1,0 +1,16 @@
+{
+  "source_document_id": "demo-2023-tio2-mb",
+  "title": "Photocatalytic degradation of methylene blue by TiO2 P25 (synthetic demo excerpt)",
+  "study_id": "tio2-mb",
+  "version": "v1",
+  "year": 2023,
+  "authors": "Synthetic Demo Group C",
+  "venue": "Fictional Journal of Environmental Catalysis (synthetic)",
+  "paragraphs": [
+    {"paragraph_id": "p1", "text": "This work evaluates TiO2 P25 for the degradation of methylene blue, compared with a ZnO reference catalyst."},
+    {"paragraph_id": "p2", "text": "Batch experiments in deionized water used an initial MB concentration of 10 mg/L with 1.0 g/L TiO2 P25 at pH 5.0. Reaction tests were conducted at 25 °C for 180 min under a 300 W Xe lamp (n = 3)."},
+    {"paragraph_id": "p3", "text": "The degradation efficiency was only 60.3%, and the rate constant k = 6.2 × 10−3 min−1. In conclusion, TiO2 P25 removed only 60.3% of MB under the tested conditions and was insufficient for practical wastewater treatment."},
+    {"paragraph_id": "p4", "text": "However, the process requires acidic pH and long irradiation times."}
+  ],
+  "note": "Synthetic demo document written for this skill; not a real paper."
+}

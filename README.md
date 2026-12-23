@@ -8,6 +8,15 @@ This repository collects text-only skill entries authored for the December 2026 
 
 | 赛道 | Skill | 题目 | 题目说明 |
 | --- | --- | --- | --- |
+| 科研数据分析 | [`analysis-stats`](skills/analysis-stats/SKILL.md) | 统计分析与结果解读 | 对科研数据完成可复核的统计分析与结果解读：先做缺失/重复/离群值/单位/SQLite 字段清洗台账，再按正态性与方差齐性检验自动选择检验方法，给出效应量、95% 置信区间、多重比较校正、图表选择理由与中文解读，并输出… |
+| 科研数据分析 | [`analysis-viz`](skills/analysis-viz/SKILL.md) | Research Data Visualization | 科研数据可视化：从原始数据表到可投稿图件和可复核结果。用于探查表格结构与单位、按规则选择图型（柱状、分组柱、折线、散点、箱线、直方图、相关热图）、用标准库确定性生成 SVG 与 HTML 文本图稿、校验坐标轴/单位/… |
+| 科研阅读 | [`reading-synthesis`](skills/reading-synthesis/SKILL.md) | Comparing and Synthesizing Multiple Research Papers | 多篇研究论文的可追溯比较与综合：读取 /input 下的工作单与语料（JSON/JSONL/TXT/Markdown，PDF 需先提取文本），按统一字段字典逐篇抽取并保留 source_document_id、par… |
+| 科研写作 | [`writing-draft`](skills/writing-draft/SKILL.md) | A Skill for Writing Scientific Papers from Research Materials | 基于实验记录、数据表、图注、笔记与参考文献撰写可逐条回溯的科研论文初稿：抽取带定位的证据卡，把每句论断绑定到具体材料与文献，按章节编译成可编辑稿件，检查数值、单位、样本量、引用、章节一致性与 output_contr… |
+| 文献检索 | [`search-screening`](skills/search-screening/SKILL.md) | 文献筛选与智能排序 | 文献检索结果筛选与可解释排序：解析候选记录、将纳入/排除标准规则化、合并重复与版本、按相关性与证据打分并给出理由和引文、稳定排序与并列处理，并按任务输出契约交付可复核结果。Use for screening all … |
+| 文献检索 | [`search-federated`](skills/search-federated/SKILL.md) | 多数据库联合检索 | 多数据库联合检索：把多个学术数据库导出的检索记录归一化、跨库去重、按字段来源优先级合并并逐字段保留来源，输出可排序筛选、可回溯、带覆盖缺口与不确定性的结果 JSON。用于科研文献多源检索、去重合并、字段冲突处理、覆盖… |
+| 科研资料库 | [`library-ingest`](skills/library-ingest/SKILL.md) | A Skill for Research File Ingestion, Versioning, and Archiving | 科研文件入库、版本与归档：按内容哈希识别重复与别名，重建版本链与差异记录，抽取带来源的元数据，生成确定性归档清单与校验和，并回答检索与恢复问题。Deterministic research file ingestio… |
+| 论文审阅 | [`review-methods`](skills/review-methods/SKILL.md) | Reviewing Research Methods and Statistics | 对科研稿件做可复核的研究方法与统计审查。读取 /input/case.json 与 task.md，抽取可核对数值（样本量、百分比、检验统计量、自由度、p 值、置信区间、均值±标准差），用确定性规则复算并检查内部一致… |
+| 科研绘图 | [`graphics-xrd`](skills/graphics-xrd/SKILL.md) | 科研绘图·XRD 图稿自查与修复 | XRD 双面板图稿自查与修复：按 data.json 自动核对样品名、峰位/卡片标注、化学式下标、字号、配色、刻度、文字压线/重叠/越界与 PNG 300 dpi 元数据，只修正错误并输出 figure.svg、fi… |
 | 实验设计 | [`experiment-plans`](skills/experiment-plans/SKILL.md) | Generating and Refining Experimental Plans | 把研究目标转成可检验假设、可操作变量、对照、设备材料、排期预算、参数区间与风险预案，并对候选实验方案做规则校验与自动修订。用于生成、比较或迭代实验方案，核对预算、机时、库存、设备量程与有限参数域，输出带变更记录、证据… |
 
 ## 使用方式

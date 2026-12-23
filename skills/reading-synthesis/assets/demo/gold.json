@@ -1,0 +1,95 @@
+{
+  "note": "Synthetic gold expectations for the bundled demo corpus only. All papers, numbers and authors are fictional; this file is a self-test fixture written for this skill and is not an official case, platform answer or scoring key.",
+  "case_id": "demo-synthetic-001",
+  "status": "success",
+  "documents": [
+    "demo-2021-zno-mb-preprint",
+    "demo-2021-zno-mb",
+    "demo-2022-zno-mb-uv",
+    "demo-2023-tio2-mb",
+    "demo-2024-gc3n4-mo"
+  ],
+  "matrix": {
+    "n_documents": 5,
+    "n_columns": 21,
+    "n_cells": 105,
+    "n_reported": 97,
+    "n_unreported": 8
+  },
+  "duplicate": {
+    "canonical": "demo-2021-zno-mb",
+    "duplicate": "demo-2021-zno-mb-preprint",
+    "study_key": "zno-mb",
+    "relation": "older_version",
+    "discrepancy": true,
+    "canonical_value": 92.4,
+    "duplicate_value": 91.8
+  },
+  "poolable_groups": [
+    {
+      "group_id": "G1",
+      "members": ["demo-2021-zno-mb", "demo-2022-zno-mb-uv"],
+      "pooled": [
+        {"pooled_id": "P1", "metric_family": "removal_efficiency", "metric": "degradation efficiency", "unit": "percent", "n": 2, "mean": 90.25, "min": 88.1, "max": 92.4},
+        {"pooled_id": "P2", "metric_family": "rate_constant", "metric": "pseudo-first-order rate constant", "unit": "min^-1", "n": 2, "mean": 0.01875, "min": 0.0165, "max": 0.021}
+      ]
+    }
+  ],
+  "not_pooled": ["demo-2023-tio2-mb", "demo-2024-gc3n4-mo"],
+  "pair_status_counts": {"duplicate": 1, "poolable": 2, "comparable_with_conditions": 3, "noncomparable": 4},
+  "conflict_topic": {
+    "topic": "mb",
+    "relation": "conflict",
+    "positive": ["demo-2021-zno-mb", "demo-2022-zno-mb-uv"],
+    "negative": ["demo-2023-tio2-mb"],
+    "attribution_dimensions": ["material", "conditions", "baseline"],
+    "condition_subdimensions": ["ph", "dosage", "time"],
+    "material_values": {"demo-2021-zno-mb": "zno", "demo-2023-tio2-mb": "tio2"}
+  },
+  "single_study_topics": [{"topic": "mo", "members": ["demo-2024-gc3n4-mo"]}],
+  "unreported_cells": [
+    ["demo-2021-zno-mb-preprint", "condition_temperature"],
+    ["demo-2021-zno-mb", "condition_temperature"],
+    ["demo-2022-zno-mb-uv", "condition_temperature"],
+    ["demo-2022-zno-mb-uv", "budget"],
+    ["demo-2023-tio2-mb", "budget"],
+    ["demo-2024-gc3n4-mo", "condition_ph"],
+    ["demo-2024-gc3n4-mo", "sample_size"],
+    ["demo-2024-gc3n4-mo", "condition_temperature"]
+  ],
+  "counts": {
+    "evidence": 55,
+    "claims_from_papers": 15,
+    "cross_document_inferences": 9,
+    "conflicts": 2,
+    "uncertainty": 10,
+    "human_review": 9,
+    "change_records": 9
+  },
+  "verification": {"ok": true, "n_checks": 18, "n_failed": 0},
+  "naive_baseline": {
+    "pooled_docs": [
+      "demo-2021-zno-mb-preprint",
+      "demo-2021-zno-mb",
+      "demo-2022-zno-mb-uv",
+      "demo-2023-tio2-mb",
+      "demo-2024-gc3n4-mo"
+    ],
+    "pooled_mean_percent": 85.52,
+    "evidence_locators": 0,
+    "conflicts_flagged": 0,
+    "noncomparable_excluded": 0,
+    "version_duplicates_excluded": 0,
+    "unreported_cells_listed": 0
+  },
+  "skill_compare": {
+    "pooled_docs": ["demo-2021-zno-mb", "demo-2022-zno-mb-uv"],
+    "pooled_mean_percent": 90.25,
+    "rate_constant_mean_min^-1": 0.01875,
+    "evidence_locators": 55,
+    "conflicts_flagged": 2,
+    "noncomparable_excluded": 2,
+    "version_duplicates_excluded": 1,
+    "unreported_cells_listed": 8
+  }
+}

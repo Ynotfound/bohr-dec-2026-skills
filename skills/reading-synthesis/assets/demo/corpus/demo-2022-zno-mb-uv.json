@@ -1,0 +1,16 @@
+{
+  "source_document_id": "demo-2022-zno-mb-uv",
+  "title": "Photocatalytic degradation of methylene blue by ZnO nanorods (synthetic demo excerpt)",
+  "study_id": "zno-nanorods-mb",
+  "version": "v1",
+  "year": 2022,
+  "authors": "Synthetic Demo Group B",
+  "venue": "Fictional Letters in Catalysis (synthetic)",
+  "paragraphs": [
+    {"paragraph_id": "p1", "text": "Here, we evaluate ZnO nanorods as a photocatalyst for the degradation of methylene blue. ZnO nanorods were synthesized by a sol-gel method and calcined at 400 °C."},
+    {"paragraph_id": "p2", "text": "Experiments used deionized water. The initial methylene blue concentration was 10 mg/L with 0.5 g/L of catalyst at pH 7.0. The reaction was carried out for 120 min under a 300 W Xe lamp (n = 3 replicates)."},
+    {"paragraph_id": "p3", "text": "The ZnO nanorods achieved a degradation efficiency of 88.1%, and the pseudo-first-order rate constant k was 1.65 × 10−2 min−1. Overall, the ZnO nanorods showed high degradation efficiency for MB and performed better than commercial TiO2 P25."},
+    {"paragraph_id": "p4", "text": "Further work is needed to evaluate long-term stability."}
+  ],
+  "note": "Synthetic demo document written for this skill; not a real paper."
+}

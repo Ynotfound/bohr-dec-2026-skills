@@ -1,0 +1,16 @@
+{
+  "source_document_id": "demo-2021-zno-mb-preprint",
+  "title": "Photocatalytic degradation of methylene blue by ZnO nanoparticles (synthetic demo excerpt)",
+  "study_id": "zno-mb",
+  "version": "v1",
+  "year": 2021,
+  "authors": "Synthetic Demo Group A",
+  "venue": "Fictional Preprint Server (synthetic)",
+  "paragraphs": [
+    {"paragraph_id": "p1", "text": "This study investigates the photocatalytic degradation of methylene blue (MB) using ZnO nanoparticles. ZnO nanoparticles were synthesized by a sol-gel method followed by calcination at 400 °C for 2 h."},
+    {"paragraph_id": "p2", "text": "All experiments used deionized water. The initial MB concentration was 10 mg/L, and the catalyst dosage was 0.5 g/L at pH 7. Degradation experiments were performed for 120 min under a 300 W Xe lamp, and all tests were run in triplicate (n = 3)."},
+    {"paragraph_id": "p3", "text": "ZnO nanoparticles achieved a degradation efficiency of 91.8% within 120 min, and the pseudo-first-order rate constant was 0.020 min−1. In conclusion, ZnO nanoparticles achieved rapid MB degradation and were significantly higher than commercial TiO2 P25, confirming ZnO as an effective photocatalyst."},
+    {"paragraph_id": "p4", "text": "The estimated material cost is about 0.8 USD per batch. The main limitation is that the degradation activity decreased by 10% after four reuse cycles."}
+  ],
+  "note": "Synthetic demo document: earlier version of the zno-mb study, written for this skill; not a real paper."
+}

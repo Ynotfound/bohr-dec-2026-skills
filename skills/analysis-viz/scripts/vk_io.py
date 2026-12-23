@@ -107,9 +107,19 @@ def load_delimited(path, delimiter=None):
             delim = '\t'
         else:
             try:
-                delim = csv.Sniffer().sniff(sample, delimiters=',;\t|').delimiter
+                sniffed = csv.Sniffer().sniff(sample, delimiters=',;\t|').delimiter
             except csv.Error:
-                delim = ','
+                sniffed = None
+            first = ''
+            for line in sample.splitlines():
+                if line.strip():
+                    first = line
+                    break
+            counts = dict((c, first.count(c)) for c in ',;\t|')
+            best = max(',;\t|', key=lambda c: counts[c])
+            if counts[best] <= 0:
+                best = ','
+            delim = sniffed if (sniffed and counts.get(sniffed, 0) > 0) else best
         table = [r for r in csv.reader(f, delimiter=delim)]
     table = [r for r in table if any(str(c).strip() for c in r)]
     if not table:

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Analysis Viz"
+  short_description: "Rule-based research charts with source-verified SVG and result contract"
+  default_prompt: "Use $analysis-viz to profile the case tables, pick a defensible chart under rules R1-R12, render deterministic SVG/HTML figures and verify every mark, axis, unit, error bar, palette and output_contract field against the source rows."

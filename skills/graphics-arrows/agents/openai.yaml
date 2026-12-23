@@ -1,0 +1,4 @@
+interface:
+  display_name: "Graphics Arrows"
+  short_description: "科研关系图箭头校正与横竖版重排：审计错连与反向箭头，输出分层无遮挡布局、SVG 参考图和生图提示词"
+  default_prompt: "读取 /input/case.json 与 task.md，核对关系图中的连线与箭头方向，按目标版面重排并写出 /app/output/result.json"

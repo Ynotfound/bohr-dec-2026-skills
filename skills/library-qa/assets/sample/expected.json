@@ -1,0 +1,12 @@
+{
+  "note": "Fictional sample labels written by the skill author for self-testing only; they do not represent official scoring.",
+  "questions": {
+    "q1": {"status": "answered", "files": ["active/aldergrove-report-v2.md"], "must_contain": ["38%"], "uncertainty": []},
+    "q2": {"status": "conflict", "files": ["active/aldergrove-report-v2.md", "active/methods.md"], "must_contain": ["5.4", "5.1"], "uncertainty": ["evidence_conflict"]},
+    "q3": {"status": "insufficient", "files": [], "must_contain": [], "uncertainty": ["insufficient_evidence"]},
+    "q4": {"status": "insufficient", "files": [], "must_contain": [], "uncertainty": ["permission_restricted"]},
+    "q5": {"status": "answered", "files": ["data/sensors.json"], "must_contain": ["11.7"], "uncertainty": []},
+    "q6": {"status": "answered", "files": ["archive/aldergrove-report-v1.md"], "must_contain": ["31%"], "uncertainty": ["historical_version_used"]},
+    "q7": {"status": "insufficient", "files": [], "must_contain": [], "uncertainty": ["scanned_no_text"]}
+  }
+}

@@ -1,0 +1,62 @@
+{
+  "notice": "虚构样例：模拟从原图读出的连线与箭头，含 4 类待修正问题。",
+  "observed_edges": [
+    {
+      "id": "E1",
+      "from": "N1",
+      "to": "N2",
+      "arrow": "target",
+      "label": "感知"
+    },
+    {
+      "id": "E2",
+      "from": "N3",
+      "to": "N2",
+      "arrow": "target",
+      "label": "磷酸化"
+    },
+    {
+      "id": "E3",
+      "from": "N3",
+      "to": "N4",
+      "arrow": "target",
+      "label": "激活"
+    },
+    {
+      "id": "E4",
+      "from": "N3",
+      "to": "N5",
+      "arrow": "target",
+      "label": "促进"
+    },
+    {
+      "id": "E5",
+      "from": "N4",
+      "to": "N6",
+      "arrow": "target",
+      "label": "积累"
+    },
+    {
+      "id": "E6",
+      "from": "N2",
+      "to": "N7",
+      "arrow": "target",
+      "label": "互作"
+    },
+    {
+      "id": "E7",
+      "from": "N6",
+      "to": "N7",
+      "arrow": "none",
+      "label": "代谢耦合"
+    },
+    {
+      "id": "E8",
+      "from": "N5",
+      "to": "N7",
+      "arrow": "target",
+      "label": "反馈抑制",
+      "ref": "R9"
+    }
+  ]
+}

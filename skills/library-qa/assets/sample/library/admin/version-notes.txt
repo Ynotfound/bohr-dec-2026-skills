@@ -1,0 +1,4 @@
+Aldergrove document administration notes (fictional sample)
+2026-01-15: Version 1.0 of the field report was uploaded to the library.
+2026-03-02: Version 2.0 supersedes version 1.0; version 1.0 moved to the archive folder.
+2026-03-05: Duplicate upload aldergrove_report_final_copy.md linked as an alias of the report.

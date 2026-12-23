@@ -1,0 +1,101 @@
+{
+  "note": "Fictional sample metadata sidecar; all entries are invented for self-testing.",
+  "metadata": {
+    "active/aldergrove-report-v2.md": {
+      "title": "Aldergrove Field Report (Version 2.0)",
+      "authors": "Fictional Sample Author",
+      "year": 2026,
+      "source": "fictional sample archive",
+      "version": "2.0",
+      "status": "active",
+      "tags": [
+        "field report",
+        "canopy interception",
+        "fictional sample"
+      ]
+    },
+    "archive/aldergrove-report-v1.md": {
+      "title": "Aldergrove Field Report (Version 1.0)",
+      "authors": "Fictional Sample Author",
+      "year": 2026,
+      "source": "fictional sample archive",
+      "version": "1.0",
+      "status": "superseded",
+      "tags": [
+        "field report",
+        "superseded",
+        "fictional sample"
+      ]
+    },
+    "active/methods.md": {
+      "title": "Sampling and Instrument Methods",
+      "authors": "Fictional Sample Author",
+      "year": 2026,
+      "source": "fictional sample archive",
+      "tags": [
+        "methods",
+        "soil chemistry"
+      ]
+    },
+    "active/lab-notes.txt": {
+      "title": "Aldergrove laboratory notes",
+      "authors": "Fictional Sample Author",
+      "year": 2026,
+      "tags": [
+        "lab notes",
+        "fictional sample"
+      ]
+    },
+    "admin/version-notes.txt": {
+      "title": "Administration notes on versions and duplicates",
+      "year": 2026,
+      "tags": [
+        "admin",
+        "version notes"
+      ]
+    },
+    "data/sensors.json": {
+      "title": "Aldergrove sensor station readings",
+      "year": 2026,
+      "tags": [
+        "sensor",
+        "station",
+        "readings"
+      ]
+    },
+    "restricted/raw-plot-data.csv": {
+      "title": "Raw plot data (restricted)",
+      "year": 2026,
+      "tags": [
+        "原始样方数据",
+        "plot",
+        "raw"
+      ],
+      "notes": "access restricted to the field team; content must not be quoted"
+    },
+    "scans/field-scan.pdf": {
+      "title": "Scanned field sheet with moss depth measurements",
+      "year": 2026,
+      "tags": [
+        "scan",
+        "field sheet",
+        "moss depth"
+      ],
+      "notes": "scanned paper form, no text layer expected"
+    },
+    "copies/aldergrove_report_final_copy.md": {
+      "title": "Aldergrove Field Report (Version 2.0) duplicate download",
+      "alias_of": "active/aldergrove-report-v2.md",
+      "tags": [
+        "duplicate",
+        "fictional sample"
+      ]
+    }
+  },
+  "aliases": {
+    "copies/aldergrove_report_final_copy.md": "active/aldergrove-report-v2.md"
+  },
+  "permissions": {
+    "restricted/raw-plot-data.csv": "restricted"
+  }
+}

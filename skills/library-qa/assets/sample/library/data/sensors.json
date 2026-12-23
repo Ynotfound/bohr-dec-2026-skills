@@ -1,0 +1,19 @@
+{
+  "campaign": "Aldergrove moss microclimate",
+  "station": {
+    "id": "AG-07",
+    "elevation_m": 214
+  },
+  "readings": [
+    {
+      "date": "2026-04-12",
+      "temperature_c": 11.7,
+      "humidity_pct": 78
+    },
+    {
+      "date": "2026-04-13",
+      "temperature_c": 12.4,
+      "humidity_pct": 75
+    }
+  ]
+}

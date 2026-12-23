@@ -1,0 +1,116 @@
+{
+  "case_id": "fictional-sample-01",
+  "title": "虚构样例：植物抗逆信号通路（仅用于自测）",
+  "notice": "本文件为 Skill 自测用虚构样例，不是官方测试案例，也不含真实实验数据。",
+  "nodes": [
+    {
+      "id": "N1",
+      "label": "干旱信号"
+    },
+    {
+      "id": "N2",
+      "label": "膜受体激酶"
+    },
+    {
+      "id": "N3",
+      "label": "转录因子 TFa"
+    },
+    {
+      "id": "N4",
+      "label": "保护蛋白合成"
+    },
+    {
+      "id": "N5",
+      "label": "气孔关闭"
+    },
+    {
+      "id": "N6",
+      "label": "渗透调节"
+    },
+    {
+      "id": "N7",
+      "label": "活性氧清除"
+    }
+  ],
+  "relations": [
+    {
+      "id": "R1",
+      "source": "N1",
+      "target": "N2",
+      "direction": "forward",
+      "label": "感知"
+    },
+    {
+      "id": "R2",
+      "source": "N2",
+      "target": "N3",
+      "direction": "forward",
+      "label": "磷酸化"
+    },
+    {
+      "id": "R3",
+      "source": "N3",
+      "target": "N4",
+      "direction": "forward",
+      "label": "激活"
+    },
+    {
+      "id": "R4",
+      "source": "N3",
+      "target": "N5",
+      "direction": "forward",
+      "label": "促进"
+    },
+    {
+      "id": "R5",
+      "source": "N4",
+      "target": "N6",
+      "direction": "forward",
+      "label": "积累"
+    },
+    {
+      "id": "R6",
+      "source": "N2",
+      "target": "N7",
+      "direction": "双向",
+      "label": "互作"
+    },
+    {
+      "id": "R7",
+      "source": "N6",
+      "target": "N5",
+      "direction": "forward",
+      "label": "协同"
+    },
+    {
+      "id": "R8",
+      "source": "N7",
+      "target": "N6",
+      "direction": "无",
+      "label": "代谢耦合"
+    },
+    {
+      "id": "R9",
+      "source": "N5",
+      "target": "N1",
+      "direction": "forward",
+      "label": "反馈抑制"
+    }
+  ],
+  "target_layout": {
+    "orientation": "竖版",
+    "width": 900,
+    "height": 1600
+  },
+  "output_contract": {
+    "required_fields": [
+      "case_id",
+      "status",
+      "corrected_relations",
+      "arrow_fixes",
+      "layout",
+      "artifacts",
+      "uncertainties"
+    ]
+  }
+}

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Library Annotations"
+  short_description: "Organize, anchor, link and retrieve literature annotations"
+  default_prompt: "Use $library-annotations to turn the provided case into a verifiable library of anchored notes, links, version records and retrieval answers with honest uncertainty."

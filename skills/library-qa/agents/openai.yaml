@@ -1,0 +1,4 @@
+interface:
+  display_name: "library-qa"
+  short_description: "Source-linked question answering over research libraries"
+  default_prompt: "Use the library-qa skill to inventory the research library (metadata, duplicates, versions, permissions, gaps), answer each question with verbatim verifiable citations, and self-verify result.json before finishing."

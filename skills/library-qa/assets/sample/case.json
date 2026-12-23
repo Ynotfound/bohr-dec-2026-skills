@@ -1,0 +1,25 @@
+{
+  "case_id": "sample-aldergrove-001",
+  "title": "Aldergrove Moss Microclimate Study (fictional sample)",
+  "note": "All documents, numbers, people and names in this sample are fictional and were written only for self-testing the library-qa skill.",
+  "library": "library",
+  "output_contract": {
+    "case_id": "case identifier echoed from the input",
+    "status": "run status: complete | partial | blocked",
+    "library": "inventory, metadata, version and duplicate relations, gaps",
+    "questions": "one structured answer per question with claims, citations and uncertainty",
+    "citations": "flat list of verifiable citations",
+    "operations": "deterministic log of operations performed",
+    "failures_and_recovery": "gaps, skipped sources, conflicts and recovery actions",
+    "uncertainty": "aggregated uncertainty items"
+  },
+  "questions": [
+    {"id": "q1", "question": "What canopy interception rate does the current field report give?"},
+    {"id": "q2", "question": "What soil pH is reported for the Aldergrove samples?"},
+    {"id": "q3", "question": "What is the mean July rainfall recorded at the site?"},
+    {"id": "q4", "question": "原始样方数据中记录的样方数量是多少？"},
+    {"id": "q5", "question": "What temperature was recorded on 2026-04-12 at the sensor station?"},
+    {"id": "q6", "question": "What canopy interception rate did the first version of the field report give?"},
+    {"id": "q7", "question": "What moss depth was recorded on the scanned field sheet?"}
+  ]
+}

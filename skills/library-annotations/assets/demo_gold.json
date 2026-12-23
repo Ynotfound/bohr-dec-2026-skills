@@ -1,0 +1,258 @@
+{
+ "case_id": "demo-annot-2026",
+ "fictional": true,
+ "note": "Synthetic gold for the bundled fictional demo case; self-made for offline checks, not official scoring.",
+ "annotations": {
+  "A01": {
+   "page": 1,
+   "verified": true,
+   "annotation_type": "highlight",
+   "color_meaning": true
+  },
+  "A02": {
+   "page": 2,
+   "verified": true,
+   "annotation_type": "underline",
+   "color_meaning": true
+  },
+  "A03": {
+   "page": 2,
+   "verified": true,
+   "annotation_type": "margin_note",
+   "color_meaning": true
+  },
+  "A04": {
+   "page": 3,
+   "verified": true,
+   "annotation_type": "handwritten",
+   "color_meaning": true
+  },
+  "A05": {
+   "page": 3,
+   "verified": true,
+   "annotation_type": "highlight",
+   "color_meaning": true
+  },
+  "A06": {
+   "page": 1,
+   "verified": true,
+   "annotation_type": "highlight",
+   "color_meaning": true
+  },
+  "A07": {
+   "page": 2,
+   "verified": true,
+   "annotation_type": "underline",
+   "color_meaning": true,
+   "require_conflict_with": "A02"
+  },
+  "A08": {
+   "page": 3,
+   "verified": true,
+   "annotation_type": "margin_note",
+   "color_meaning": true
+  },
+  "A09": {
+   "page": 3,
+   "verified": true,
+   "annotation_type": "highlight",
+   "color_meaning": true
+  },
+  "A10": {
+   "page": 1,
+   "verified": true,
+   "annotation_type": "highlight",
+   "color_meaning": true
+  },
+  "A11": {
+   "page": 1,
+   "verified": true,
+   "annotation_type": "handwritten",
+   "color_meaning": true
+  },
+  "A12": {
+   "page": null,
+   "verified": false,
+   "annotation_type": "margin_note",
+   "color_meaning": true
+  },
+  "A13": {
+   "page": 1,
+   "verified": true,
+   "annotation_type": "handwritten",
+   "color_meaning": true
+  },
+  "A14": {
+   "page": 1,
+   "verified": true,
+   "annotation_type": "web_clip",
+   "color_meaning": true
+  },
+  "A15": {
+   "page": 1,
+   "verified": true,
+   "annotation_type": "highlight",
+   "color_meaning": true
+  },
+  "A16": {
+   "page": 1,
+   "verified": true,
+   "annotation_type": "highlight",
+   "color_meaning": true
+  },
+  "A17": {
+   "page": 1,
+   "verified": true,
+   "annotation_type": "highlight"
+  },
+  "A18": {
+   "page": 1,
+   "verified": true,
+   "annotation_type": "underline",
+   "color_meaning": true
+  }
+ },
+ "categories": {
+  "A01": "finding",
+  "A02": "method",
+  "A03": "question",
+  "A04": "caveat",
+  "A05": "reusable",
+  "A07": "method",
+  "A08": "method",
+  "A09": "finding",
+  "A11": "caveat",
+  "A12": "question",
+  "A13": "caveat",
+  "A14": "reusable",
+  "A15": "method",
+  "A16": "reusable",
+  "A17": "reusable",
+  "A18": "caveat"
+ },
+ "merged_groups": [
+  [
+   "A01",
+   "A06"
+  ]
+ ],
+ "links_accepted": [
+  [
+   "A02",
+   "A07"
+  ],
+  [
+   "A02",
+   "A15"
+  ],
+  [
+   "A02",
+   "A17"
+  ],
+  [
+   "A07",
+   "A15"
+  ],
+  [
+   "A09",
+   "A16"
+  ],
+  [
+   "A16",
+   "A18"
+  ]
+ ],
+ "links_suppressed": [
+  [
+   "A01",
+   "A03"
+  ],
+  [
+   "A15",
+   "A17"
+  ],
+  [
+   "A16",
+   "A17"
+  ],
+  [
+   "A06",
+   "A03"
+  ],
+  [
+   "A11",
+   "A13"
+  ],
+  [
+   "A04",
+   "A11"
+  ]
+ ],
+ "queries": {
+  "Q1": {
+   "status": "answered",
+   "within_top": 3,
+   "top_k": [
+    [
+     "A15"
+    ],
+    [
+     "A02"
+    ],
+    [
+     "A07"
+    ]
+   ]
+  },
+  "Q2": {
+   "status": "answered",
+   "within_top": 1,
+   "must_include": [
+    "A01",
+    "A06"
+   ]
+  },
+  "Q3": {
+   "status": "answered",
+   "within_top": 3,
+   "top_k": [
+    [
+     "A03"
+    ],
+    [
+     "A12"
+    ],
+    [
+     "A04"
+    ]
+   ]
+  },
+  "Q4": {
+   "status": "answered",
+   "must_mention": [
+    "D1",
+    "D2",
+    "D3"
+   ]
+  },
+  "Q5": {
+   "status": "not_found"
+  },
+  "Q6": {
+   "status": "not_found"
+  },
+  "Q7": {
+   "status": "answered",
+   "within_top": 1,
+   "must_include": [
+    "A16"
+   ]
+  },
+  "Q8": {
+   "status": "answered",
+   "must_mention": [
+    "D7"
+   ]
+  }
+ }
+}

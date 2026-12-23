@@ -1,0 +1,658 @@
+{
+ "case_id": "demo-annot-2026",
+ "title": "Fictional literature annotation demo (synthetic, self-made)",
+ "as_of": "2026-12-01",
+ "fictional": true,
+ "note": "All documents, authors, values and DOIs in this asset are invented for offline self-tests.",
+ "output_contract": {
+  "fields": [
+   "status",
+   "summary",
+   "inventory",
+   "directory_tree",
+   "metadata_catalog",
+   "versions",
+   "duplicates",
+   "annotations",
+   "notes",
+   "links",
+   "index",
+   "query_results",
+   "operations",
+   "recovery",
+   "change_log",
+   "skipped",
+   "conflicts",
+   "permissions",
+   "artifacts",
+   "uncertainty",
+   "sources"
+  ],
+  "format": "result.json",
+  "notes": "Contract fields must always be present; this demo lists the canonical section names."
+ },
+ "legend": {
+  "colors": {
+   "yellow": "important result or key claim",
+   "green": "method, definition or reusable procedure",
+   "blue": "protocol parameter or condition",
+   "red": "caveat, limitation or open question",
+   "purple": "finding worth citing",
+   "orange": "value that needs verification"
+  },
+  "types": {
+   "highlight": "highlighted span with a color meaning",
+   "underline": "underlined span",
+   "margin_note": "free margin note",
+   "handwritten": "handwritten or ink mark",
+   "web_clip": "clipped web or HTML excerpt"
+  }
+ },
+ "entities": {
+  "membrane fouling": [
+   "fouling"
+  ],
+  "ion exchange membrane": [
+   "ion exchange membranes",
+   "ion-exchange membrane"
+  ],
+  "cross-flow velocity": [
+   "cross flow velocity",
+   "crossflow velocity"
+  ],
+  "polyamide": [
+   "polyamide skin layer"
+  ],
+  "flux recovery": [],
+  "NaCl": [
+   "sodium chloride"
+  ],
+  "optical coherence tomography": [
+   "OCT"
+  ],
+  "electrode passivation": [
+   "passivation"
+  ]
+ },
+ "documents": [
+  {
+   "id": "D1",
+   "path": "library/membrane_fouling_review_v1.md",
+   "pages": [
+    {
+     "page": 1,
+     "text": "Abstract: In this fictional pilot study, ion exchange membranes reduce fouling by 38% after surface modification in a flow-cell stack.\n\nMembrane fouling is tracked through flux decline and pressure drop in every run."
+    },
+    {
+     "page": 2,
+     "text": "Methods: Feed was circulated at cross-flow velocity above 0.12 m/s to delay cake formation.\n\nIn six of eight runs, pressure drop rose sharply after 40 h of operation."
+    },
+    {
+     "page": 3,
+     "text": "Results: A polyamide skin layer formed on the support and dominated hydraulic resistance.\n\nMain limitation: only 6 weeks of data were collected in the fictional campaign."
+    }
+   ]
+  },
+  {
+   "id": "D2",
+   "path": "library/membrane_fouling_review_v2.md",
+   "pages": [
+    {
+     "page": 1,
+     "text": "Abstract: In this fictional pilot study, ion exchange membranes reduce fouling by 38% after surface modification in a flow-cell stack.\n\nMembrane fouling is tracked through flux decline and pressure drop in every run."
+    },
+    {
+     "page": 2,
+     "text": "Methods: Feed was circulated at cross-flow velocity above 0.15 m/s to delay cake formation.\n\nIn six of eight runs, pressure drop rose sharply after 40 h of operation."
+    },
+    {
+     "page": 3,
+     "text": "Results: The fouling layer thickness reached 22 µm by optical coherence tomography.\n\nMembrane cleaning restored 91% of initial flux, confirming that flux recovery is feasible.\n\nMain limitation: only 6 weeks of data were collected in the fictional campaign."
+    }
+   ]
+  },
+  {
+   "id": "D3",
+   "path": "library/membrane_fouling_review_v1 - 副本.md",
+   "pages": [
+    {
+     "page": 1,
+     "text": "Abstract: In this fictional pilot study, ion exchange membranes reduce fouling by 38% after surface modification in a flow-cell stack.\n\nMembrane fouling is tracked through flux decline and pressure drop in every run."
+    },
+    {
+     "page": 2,
+     "text": "Methods: Feed was circulated at cross-flow velocity above 0.12 m/s to delay cake formation.\n\nIn six of eight runs, pressure drop rose sharply after 40 h of operation."
+    },
+    {
+     "page": 3,
+     "text": "Results: A polyamide skin layer formed on the support and dominated hydraulic resistance.\n\nMain limitation: only 6 weeks of data were collected in the fictional campaign."
+    }
+   ]
+  },
+  {
+   "id": "D4",
+   "path": "clips/electrode_notes_clip.html",
+   "doc_type": "web_clip",
+   "content": "<h1>Electrode notes (fictional web clip)</h1><p>Electrode passivation &amp; drift were observed during storage in humid air.</p><p>Store electrodes with a desiccant; see the <em>cross-flow velocity</em> notes for flow settings.</p>"
+  },
+  {
+   "id": "D5",
+   "path": "scans/flowcell_scan_ocr.txt",
+   "doc_type": "scan_ocr",
+   "pages": [
+    {
+     "page": 1,
+     "width": 600,
+     "height": 800,
+     "blocks": [
+      {
+       "id": "b-title",
+       "text": "Flow-cell operating log (fictional scanned page, OCR output)",
+       "bbox": [
+        40,
+        30,
+        560,
+        55
+       ]
+      },
+      {
+       "id": "b-left-1",
+       "text": "Left column: Feed was pumped at O.5 rnL/min through the channel. The feed spacer was replaced before run 3.",
+       "bbox": [
+        40,
+        120,
+        290,
+        210
+       ]
+      },
+      {
+       "id": "b-right-1",
+       "text": "Right column: After rinsing, flux recovery alter rinse reached 88 percent. Membrane coupon stored dry.",
+       "bbox": [
+        320,
+        120,
+        570,
+        210
+       ]
+      },
+      {
+       "id": "b-left-2",
+       "text": "Glycerol pretreatment lowered contact angle from 71 to 38 degrees.",
+       "bbox": [
+        40,
+        240,
+        290,
+        320
+       ]
+      },
+      {
+       "id": "b-right-2",
+       "text": "Note: pressure drop was logged every 15 minutes by the fictional logger.",
+       "bbox": [
+        320,
+        240,
+        570,
+        320
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "D6",
+   "path": "library/annex_protocol.md",
+   "content": "Annex protocol (fictional):\n\nFlush the channel with 0.1 M NaCl between runs.\n\nFor reference samples, anneal at 80 C for 2 h before mounting."
+  },
+  {
+   "id": "D7",
+   "path": "admin/confidential_referee_notes.txt",
+   "access": "confidential",
+   "content": "Referee notes (fictional, confidential): the 38% figure in the pilot review was questioned during peer review."
+  }
+ ],
+ "annotations": [
+  {
+   "id": "A01",
+   "doc": "D1",
+   "type": "highlight",
+   "color": "yellow",
+   "page": 1,
+   "quote": "ion exchange membranes reduce fouling by 38%",
+   "comment": "Key quantitative result; compare with v2 value",
+   "tags": [
+    "fouling",
+    "quantitative"
+   ]
+  },
+  {
+   "id": "A02",
+   "doc": "D1",
+   "type": "underline",
+   "color": "blue",
+   "page": 2,
+   "quote": "cross-flow velocity above 0.12 m/s",
+   "comment": "Method threshold for our protocol",
+   "tags": [
+    "method",
+    "flow"
+   ]
+  },
+  {
+   "id": "A03",
+   "doc": "D1",
+   "type": "margin_note",
+   "color": "green",
+   "page": 2,
+   "quote": "pressure drop rose sharply after 40 h",
+   "comment": "Why does pressure drop rise before flux declines? 待确认",
+   "tags": [
+    "question",
+    "fouling"
+   ]
+  },
+  {
+   "id": "A04",
+   "doc": "D1",
+   "type": "handwritten",
+   "color": "red",
+   "page": 3,
+   "quote": "only 6 weeks of data",
+   "comment": "Caveat for reuse: short campaign",
+   "tags": [
+    "caveat"
+   ]
+  },
+  {
+   "id": "A05",
+   "doc": "D1",
+   "type": "highlight",
+   "color": "green",
+   "page": 3,
+   "quote": "polyamide skin layer",
+   "comment": "Reusable definition of active layer",
+   "tags": [
+    "definition",
+    "material"
+   ]
+  },
+  {
+   "id": "A06",
+   "doc": "D2",
+   "type": "highlight",
+   "color": "yellow",
+   "page": 1,
+   "quote": "ion exchange membranes reduce fouling by 38%",
+   "comment": "Key quantitative result (v2 confirms the 38% figure)",
+   "tags": [
+    "quantitative",
+    "fouling"
+   ]
+  },
+  {
+   "id": "A07",
+   "doc": "D2",
+   "type": "underline",
+   "color": "blue",
+   "page": 2,
+   "quote": "cross-flow velocity above 0.15 m/s",
+   "comment": "Updated threshold: 0.15 m/s replaces 0.12 m/s (verify)",
+   "tags": [
+    "method",
+    "flow"
+   ]
+  },
+  {
+   "id": "A08",
+   "doc": "D2",
+   "type": "margin_note",
+   "color": "green",
+   "page": 3,
+   "quote": "fouling layer thickness reached 22 µm",
+   "comment": "Method: OCT measured thickness every 24 h",
+   "tags": [
+    "method",
+    "thickness"
+   ]
+  },
+  {
+   "id": "A09",
+   "doc": "D2",
+   "type": "highlight",
+   "color": "purple",
+   "page": 3,
+   "quote": "Membrane cleaning restored 91% of initial flux",
+   "comment": "Findings: cleaning effective; flux recovery worth citing",
+   "tags": [
+    "finding",
+    "cleaning"
+   ]
+  },
+  {
+   "id": "A10",
+   "doc": "D5",
+   "type": "highlight",
+   "color": "orange",
+   "page": 1,
+   "bbox": [
+    40,
+    120,
+    290,
+    210
+   ],
+   "quote": "0.5 mL/min",
+   "comment": "Flow rate for run 1; parameter to verify",
+   "tags": [
+    "flow",
+    "parameter"
+   ]
+  },
+  {
+   "id": "A11",
+   "doc": "D5",
+   "type": "handwritten",
+   "color": "red",
+   "page": 2,
+   "bbox": [
+    40,
+    240,
+    290,
+    320
+   ],
+   "quote": "Glycerol pretreatment lowered contact angle",
+   "comment": "Baseline wetting check; caveat: single coupon only",
+   "tags": [
+    "caveat",
+    "wetting"
+   ]
+  },
+  {
+   "id": "A12",
+   "doc": "D5",
+   "type": "margin_note",
+   "color": "red",
+   "page": 1,
+   "quote": "zirconia coating stabilized flux",
+   "comment": "Open question: does this belong to another paper? 待确认",
+   "tags": [
+    "question"
+   ]
+  },
+  {
+   "id": "A13",
+   "doc": "D5",
+   "type": "handwritten",
+   "color": "yellow",
+   "page": 1,
+   "quote": "flux recovery after rinse",
+   "comment": "Caveat: OCR wording after vs alter needs recheck",
+   "tags": [
+    "ocr",
+    "caveat"
+   ],
+   "ocr_confidence": 0.42
+  },
+  {
+   "id": "A14",
+   "doc": "D4",
+   "type": "web_clip",
+   "color": "blue",
+   "page": 1,
+   "quote": "Electrode passivation & drift were observed",
+   "comment": "Reusable storage note: keep electrodes dry with desiccant",
+   "tags": [
+    "clip",
+    "storage"
+   ],
+   "url": "https://example.org/fictional/electrode-notes"
+  },
+  {
+   "id": "A15",
+   "doc": "D4",
+   "type": "highlight",
+   "color": "green",
+   "page": 1,
+   "quote": "cross-flow velocity",
+   "comment": "Clip to compare with membrane flow thresholds; method cross-check",
+   "tags": [
+    "flow",
+    "clip"
+   ]
+  },
+  {
+   "id": "A16",
+   "doc": "D6",
+   "type": "highlight",
+   "color": "blue",
+   "page": 1,
+   "quote": "flush the channel with 0.1 M NaCl between runs",
+   "comment": "Reusable cleaning note: flush the channel with NaCl so flux recovery stays comparable",
+   "tags": [
+    "protocol",
+    "cleaning"
+   ]
+  },
+  {
+   "id": "A17",
+   "doc": "D6",
+   "type": "highlight",
+   "color": "#123456",
+   "page": 1,
+   "quote": "anneal at 80 C for 2 h",
+   "comment": "Reusable definition of reference anneal; see A02 for the flow setting",
+   "tags": [
+    "protocol",
+    "method"
+   ]
+  },
+  {
+   "id": "A18",
+   "doc": "D6",
+   "type": "underline",
+   "color": "red",
+   "page": 1,
+   "quote": "0.1 M NaCl",
+   "comment": "Same reagent listed in the annex; caveat: molarity may drift",
+   "tags": [
+    "protocol"
+   ]
+  }
+ ],
+ "metadata": [
+  {
+   "file": "D1",
+   "title": "Membrane Fouling Review v1 (fictional)",
+   "author": "Demo Author A",
+   "year": 2025,
+   "version": "v1",
+   "doc_type": "review",
+   "tags": [
+    "membrane",
+    "fouling"
+   ],
+   "doi": "10.5555/fictional.v1"
+  },
+  {
+   "file": "D2",
+   "title": "Membrane Fouling Review v2 (fictional)",
+   "author": "Demo Author A",
+   "year": 2026,
+   "version": "v2",
+   "doc_type": "review",
+   "tags": [
+    "membrane",
+    "fouling"
+   ],
+   "doi": "10.5555/fictional.v2"
+  },
+  {
+   "file": "D3",
+   "title": "Membrane Fouling Review v1 copy (fictional)",
+   "author": "Demo Author A",
+   "year": 2025,
+   "version": "v1",
+   "doc_type": "review"
+  },
+  {
+   "file": "D4",
+   "title": "Electrode notes clip (fictional)",
+   "doc_type": "web_clip",
+   "year": 2026,
+   "tags": [
+    "clip",
+    "electrode"
+   ]
+  },
+  {
+   "file": "D5",
+   "title": "Flow-cell operating log scan (fictional, OCR)",
+   "doc_type": "scan_ocr",
+   "year": 2026,
+   "tags": [
+    "scan",
+    "ocr"
+   ]
+  },
+  {
+   "file": "D6",
+   "title": "Annex protocol (fictional)",
+   "doc_type": "protocol",
+   "year": 2026,
+   "tags": [
+    "protocol",
+    "cleaning"
+   ]
+  },
+  {
+   "file": "D7",
+   "title": "Referee notes (fictional, confidential)",
+   "access": "confidential",
+   "doc_type": "referee_report",
+   "year": 2026
+  }
+ ],
+ "version_notes": [
+  "library/membrane_fouling_review_v2.md replaces library/membrane_fouling_review_v1.md",
+  "library/membrane_fouling_review_v1 - 副本.md is a copy of library/membrane_fouling_review_v1.md"
+ ],
+ "structured_notes": [
+  {
+   "id": "N1",
+   "doc": "library/membrane_fouling_review_v1.md",
+   "claim": "Surface modification with ion exchange membranes reduced fouling by 38% in the fictional pilot.",
+   "evidence_quote": "ion exchange membranes reduce fouling by 38%",
+   "category": "finding",
+   "annotation_id": "A01",
+   "tags": [
+    "fouling",
+    "quantitative"
+   ]
+  },
+  {
+   "id": "N2",
+   "doc": "D1",
+   "claim": "The same campaign showed membrane fouling was eliminated completely after one cleaning.",
+   "evidence_quote": "fouling was eliminated completely",
+   "category": "finding"
+  }
+ ],
+ "queries": [
+  {
+   "id": "Q1",
+   "query": "哪些批注讨论了 cross-flow velocity 的方法阈值？"
+  },
+  {
+   "id": "Q2",
+   "query": "membrane fouling 的定量结果有哪些？",
+   "filters": {
+    "tags": [
+     "quantitative"
+    ]
+   }
+  },
+  {
+   "id": "Q3",
+   "query": "哪些批注标记了待确认或局限？"
+  },
+  {
+   "id": "Q4",
+   "query": "这个文献库有哪些版本关系和重复文件？",
+   "kind": "versions"
+  },
+  {
+   "id": "Q5",
+   "query": "highlights about battery cathode degradation"
+  },
+  {
+   "id": "Q6",
+   "query": "quasiparticle unicorn gossip calibration"
+  },
+  {
+   "id": "Q7",
+   "query": "protocol",
+   "filters": {
+    "tags": [
+     "cleaning"
+    ]
+   }
+  },
+  {
+   "id": "Q8",
+   "query": "哪些文档是保密的，能直接引用吗？",
+   "kind": "permissions"
+  }
+ ],
+ "operations": [
+  {
+   "op": "ingest"
+  },
+  {
+   "op": "rebuild_index"
+  },
+  {
+   "op": "search",
+   "args": {
+    "query": "cross-flow velocity",
+    "limit": 3
+   }
+  },
+  {
+   "op": "recover"
+  },
+  {
+   "op": "verify_checksums"
+  },
+  {
+   "op": "publish_external",
+   "args": {
+    "target": "public-web"
+   }
+  },
+  {
+   "op": "delete_old_annotations",
+   "args": {}
+  }
+ ],
+ "prior_state": [
+  {
+   "doc": "D1",
+   "status": "completed"
+  },
+  {
+   "doc": "D2",
+   "status": "in_progress"
+  },
+  {
+   "doc": "D4",
+   "status": "pending"
+  },
+  {
+   "annotation": "A12",
+   "status": "in_progress"
+  },
+  {
+   "doc": "D9",
+   "status": "pending"
+  }
+ ]
+}

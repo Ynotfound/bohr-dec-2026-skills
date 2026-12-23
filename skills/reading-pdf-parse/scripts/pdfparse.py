@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-'''reading-pdf-parse CLI: probe, extract, parse, verify, finalize, run, demo.'''
+'''reading-pdf-parse CLI: probe, extract, parse, verify, finalize, run, overview, attach, demo.'''
 import argparse
 import os
 import sys
@@ -15,6 +15,7 @@ import rpp_verify
 import rpp_compose
 
 ASSET_CONFIG = os.path.join(os.path.dirname(HERE), 'assets', 'config.json')
+INPUT_DIR = '/input'
 
 
 def _cfg(args):
@@ -26,6 +27,15 @@ def _cfg(args):
 
 def _print_json(obj):
     sys.stdout.write(rpp_io.dumps_stable(obj))
+
+
+def _resolve_case_path(path):
+    if path and os.path.isdir(path):
+        for name in ('case.json', 'input.json', 'task.json'):
+            cand = os.path.join(path, name)
+            if os.path.isfile(cand):
+                return cand
+    return path
 
 
 def _summary(parsed):
@@ -51,7 +61,7 @@ def cmd_backends(args):
 
 
 def cmd_probe(args):
-    res = rpp_backends.probe(args.pdf, backend=args.backend, ocr=args.ocr)
+    res = rpp_backends.probe(args.pdf, backend=args.backend, ocr=args.ocr, max_pages=args.max_pages)
     if args.out:
         rpp_io.write_json(args.out, res)
     _print_json(res)
@@ -59,17 +69,18 @@ def cmd_probe(args):
 
 
 def cmd_extract(args):
-    doc = rpp_backends.extract_document(args.pdf, backend=args.backend, ocr=args.ocr)
+    doc = rpp_backends.extract_document(args.pdf, backend=args.backend, ocr=args.ocr, max_pages=args.max_pages)
     if args.out:
         rpp_io.write_json(args.out, doc)
     _print_json({'backend': doc.get('backend'), 'pages': len(doc.get('pages', [])),
+                 'truncated': bool(doc.get('truncated')), 'total_pages': doc.get('total_pages'),
                  'chars': (doc.get('stats') or {}).get('text_chars'), 'warnings': doc.get('warnings', []),
                  'attempts': doc.get('backend_attempts', []), 'out': args.out})
     return 0
 
 
 def cmd_parse(args):
-    doc = rpp_backends.extract_document(args.pdf, backend=args.backend, ocr=args.ocr)
+    doc = rpp_backends.extract_document(args.pdf, backend=args.backend, ocr=args.ocr, max_pages=args.max_pages)
     parsed = rpp_struct.build_document(doc, _cfg(args))
     out_dir = args.out_dir or '.'
     pj, md = _write_parse_outputs(parsed, out_dir)
@@ -103,7 +114,8 @@ def cmd_verify(args):
 
 def cmd_finalize(args):
     parsed = rpp_io.read_json(args.parsed)
-    case = rpp_io.read_json(args.case) if args.case else None
+    case_path = _resolve_case_path(args.case) if args.case else None
+    case = rpp_io.read_json(case_path) if case_path else None
     extra = [x.strip() for x in (args.require or '').split(',') if x.strip()]
     result = rpp_compose.finalize(parsed, case=case, case_id=args.case_id, extra_contract_keys=extra)
     if args.out:
@@ -121,32 +133,36 @@ def cmd_run(args):
     case = None
     notes = []
     pdf = args.pdf
-    if args.case:
+    case_path = _resolve_case_path(args.case) if args.case else None
+    if not case_path and not pdf and os.path.isfile(os.path.join(INPUT_DIR, 'case.json')):
+        case_path = os.path.join(INPUT_DIR, 'case.json')
+        notes.append('case file discovered at the default input location')
+    if case_path:
         try:
-            case = rpp_io.read_json(args.case)
+            case = rpp_io.read_json(case_path)
+            if not isinstance(case, dict):
+                notes.append('case file is not a JSON object; treated as empty case metadata')
+                case = {}
         except Exception as e:
             notes.append('case file unreadable: %s' % str(e)[:160])
-        if not pdf and isinstance(case, dict):
-            cands = []
-            for k in ('pdf', 'pdf_path', 'input', 'file', 'path', 'document'):
-                v = case.get(k)
-                if isinstance(v, str) and v.lower().endswith('.pdf'):
-                    cands.append(v)
-                elif isinstance(v, dict):
-                    for kk in ('pdf', 'pdf_path', 'path', 'file'):
-                        vv = v.get(kk)
-                        if isinstance(vv, str) and vv.lower().endswith('.pdf'):
-                            cands.append(vv)
-            if cands:
-                pdf = cands[0]
-                if not os.path.isabs(pdf):
-                    pdf = os.path.join(os.path.dirname(os.path.abspath(args.case)), pdf)
+            case = {}
+        if not pdf:
+            extra = [os.path.dirname(os.path.abspath(case_path))]
+            if os.path.isdir(INPUT_DIR):
+                extra.append(INPUT_DIR)
+            found, dnotes = rpp_compose.discover_pdf(case, case_path=case_path, extra_dirs=extra)
+            notes.extend(dnotes)
+            pdf = found
+    elif not pdf and os.path.isdir(INPUT_DIR):
+        found, dnotes = rpp_compose.discover_pdf({}, case_path=os.path.join(INPUT_DIR, 'case.json'), extra_dirs=[INPUT_DIR])
+        notes.extend(dnotes)
+        pdf = found
     parsed = None
     err = None
     try:
         if not pdf:
-            raise rpp_io.RppError('no PDF path provided and none discoverable from case.json')
-        doc = rpp_backends.extract_document(pdf, backend=args.backend, ocr=args.ocr)
+            raise rpp_io.RppError('no PDF path provided and none discoverable from case.json or the case directory')
+        doc = rpp_backends.extract_document(pdf, backend=args.backend, ocr=args.ocr, max_pages=args.max_pages)
         parsed = rpp_struct.build_document(doc, _cfg(args))
     except Exception as e:
         err = '%s: %s' % (type(e).__name__, str(e)[:400])
@@ -160,7 +176,7 @@ def cmd_run(args):
                                   'sections': 0, 'tables': 0, 'figures': 0, 'captions': 0, 'equations': 0,
                                   'references': 0, 'headers_footers': 0, 'footnotes': 0,
                                   'extracted_chars': 0, 'block_chars': 0, 'excluded_table_chars': 0,
-                                  'garbled_chars': 0, 'page_sizes': []},
+                                  'garbled_chars': 0, 'page_sizes': [], 'truncated': False},
                   'reading_order_basis': [], 'warnings': []}
     result = rpp_compose.finalize(parsed, case=case, case_id=args.case_id,
                                   extra_contract_keys=[x.strip() for x in (args.require or '').split(',') if x.strip()],
@@ -171,6 +187,7 @@ def cmd_run(args):
     rpp_io.write_json(rp, result)
     pj, md = _write_parse_outputs(parsed, out_dir, 'reading.md')
     s = _summary(parsed)
+    s['state_reason'] = result.get('state_reason')
     s['result_json'] = rp
     s['parsed_json'] = pj
     s['reading_md'] = md
@@ -180,6 +197,32 @@ def cmd_run(args):
     if err:
         s['error'] = err
     _print_json(s)
+    return 0
+
+
+def cmd_attach(args):
+    result = rpp_io.read_json(args.result)
+    patch = rpp_io.read_json(args.patch)
+    case_path = _resolve_case_path(args.case) if args.case else None
+    case = rpp_io.read_json(case_path) if case_path else None
+    extra = [x.strip() for x in (args.require or '').split(',') if x.strip()]
+    rpp_compose.attach(result, patch, case=case, require=extra, force=bool(args.force))
+    out = args.out or args.result
+    rpp_io.write_json(out, result)
+    _print_json({'status': result.get('status'), 'case_id': result.get('case_id'),
+                 'updated_keys': sorted(patch.keys()),
+                 'contract_gaps': result.get('contract_gaps', []),
+                 'result_verification': (result.get('result_verification') or {}).get('summary'),
+                 'out': out})
+    return 0
+
+
+def cmd_overview(args):
+    data = rpp_io.read_json(args.target)
+    ov = rpp_compose.overview(data)
+    if args.out:
+        rpp_io.write_json(args.out, ov)
+    _print_json(ov)
     return 0
 
 
@@ -197,18 +240,21 @@ def build_parser():
     p.add_argument('pdf')
     p.add_argument('--backend', default='auto', choices=['auto', 'fitz', 'pdfplumber', 'poppler', 'native'])
     p.add_argument('--ocr', default='auto', choices=['auto', 'off'])
+    p.add_argument('--max-pages', type=int, default=None, help='only extract the first N pages')
     p.add_argument('--out', default=None)
     p.set_defaults(func=cmd_probe)
     p = sub.add_parser('extract', help='extract normalized lines/bboxes to JSON')
     p.add_argument('pdf')
     p.add_argument('--backend', default='auto', choices=['auto', 'fitz', 'pdfplumber', 'poppler', 'native'])
     p.add_argument('--ocr', default='auto', choices=['auto', 'off'])
+    p.add_argument('--max-pages', type=int, default=None)
     p.add_argument('--out', default=None)
     p.set_defaults(func=cmd_extract)
     p = sub.add_parser('parse', help='extract and structure a PDF; writes parsed.json and reading.md')
     p.add_argument('pdf')
     p.add_argument('--backend', default='auto', choices=['auto', 'fitz', 'pdfplumber', 'poppler', 'native'])
     p.add_argument('--ocr', default='auto', choices=['auto', 'off'])
+    p.add_argument('--max-pages', type=int, default=None)
     p.add_argument('--config', default=None)
     p.add_argument('--out-dir', default='.')
     p.set_defaults(func=cmd_parse)
@@ -230,9 +276,22 @@ def build_parser():
     p.add_argument('--out-dir', default='.')
     p.add_argument('--backend', default='auto', choices=['auto', 'fitz', 'pdfplumber', 'poppler', 'native'])
     p.add_argument('--ocr', default='auto', choices=['auto', 'off'])
+    p.add_argument('--max-pages', type=int, default=None)
     p.add_argument('--config', default=None)
     p.add_argument('--require', default=None)
     p.set_defaults(func=cmd_run)
+    p = sub.add_parser('attach', help='merge a JSON patch of extra contract fields into result.json')
+    p.add_argument('result')
+    p.add_argument('--patch', required=True)
+    p.add_argument('--case', default=None)
+    p.add_argument('--require', default=None)
+    p.add_argument('--out', default=None)
+    p.add_argument('--force', action='store_true')
+    p.set_defaults(func=cmd_attach)
+    p = sub.add_parser('overview', help='compact summary of result.json or parsed.json')
+    p.add_argument('target')
+    p.add_argument('--out', default=None)
+    p.set_defaults(func=cmd_overview)
     p = sub.add_parser('demo', help='generate synthetic PDFs, compare with a naive baseline, write report')
     p.add_argument('--out-dir', default=None)
     p.add_argument('--quiet', action='store_true')

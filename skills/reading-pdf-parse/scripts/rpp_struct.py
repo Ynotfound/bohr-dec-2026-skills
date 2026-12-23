@@ -31,6 +31,11 @@ REF_BRACKET_RE = re.compile(r'\[([0-9]{1,3})\][ \t]*')
 DOI_RE = re.compile(r'10\.[0-9]{4,9}/[^ \t]+')
 YEAR_RE = re.compile(r'\((?:19|20)[0-9]{2}[a-z]?\)|(?<![0-9])(?:19|20)[0-9]{2}[a-z]?(?![0-9])')
 CAPTION_VERB_RE = re.compile(r'^(?:shows?|lists?|summari[sz]es?|presents?|reports?|gives?|compares?|displays?|contains?|is|are|was|were)(?![A-Za-z])')
+REF_NUM_RE = re.compile(r'^\[([0-9]{1,3})\][ \t]*')
+REF_PLAIN_RE = re.compile(r'^([0-9]{1,3})[.)][ \t]+')
+REF_AUTHOR_RE = re.compile(r"^[A-Z][A-Za-z'\-]+,\s+(?:[A-Z]\.|[A-Z][a-z]+)")
+URL_RE = re.compile(r'https?://[^\s]+')
+ARXIV_RE = re.compile(r'(?:arXiv:\s*|arxiv\.org/abs/)([0-9]{4}\.[0-9]{4,5}(?:v[0-9]+)?)', re.I)
 
 def caption_info(text):
     t = rpp_io.norm_ws(text)
@@ -394,21 +399,118 @@ def split_reference_text(t):
         return [('[%s]' % m.group(1), t[m.end():].strip())]
     return [(None, t)]
 
+def _ref_groups(b):
+    lines = [rpp_io.norm_ws(l.get('text') or '') for l in (b.get('lines') or [])]
+    lines = [t for t in lines if t]
+    groups = []
+    cur = None
+    for t in lines:
+        m = REF_NUM_RE.match(t)
+        mp = None if m else REF_PLAIN_RE.match(t)
+        starts = bool(m or mp) or (cur is not None and bool(REF_AUTHOR_RE.match(t)))
+        if cur is None or starts:
+            if cur is not None:
+                groups.append(cur)
+            cur = {'label': None, 'lines': [], 'raw': [t]}
+            if m:
+                cur['label'] = '[%s]' % m.group(1)
+                cur['lines'].append(t[m.end():].strip())
+            elif mp:
+                cur['label'] = '%s.' % mp.group(1)
+                cur['lines'].append(t[mp.end():].strip())
+            else:
+                cur['lines'].append(t)
+        else:
+            cur['raw'].append(t)
+            cur['lines'].append(t)
+    if cur is not None:
+        groups.append(cur)
+    return groups
+
+def split_reference_block(b):
+    '''Split a reference block into (label, text) entries: line-start markers first, then inline [n].'''
+    groups = _ref_groups(b)
+    full = rpp_io.norm_ws(b.get('text') or '')
+    if len(groups) >= 2:
+        out = []
+        for g in groups:
+            txt, _fl = rpp_io.join_lines(g['lines'])
+            if txt:
+                out.append((g['label'], txt))
+        return out
+    if len(groups) == 1 and groups[0]['label'] is not None:
+        rawtext = ' '.join(groups[0]['raw'])
+        marks = list(REF_BRACKET_RE.finditer(rawtext))
+        if not (rawtext.startswith('[') and len(marks) >= 2):
+            txt, _fl = rpp_io.join_lines(groups[0]['lines'])
+            return [(groups[0]['label'], txt)] if txt else []
+    if not full:
+        return []
+    return split_reference_text(full)
+
+def _ref_fields(txt):
+    out = {'authors': None, 'title': None, 'venue': None, 'url': None, 'arxiv': None}
+    um = URL_RE.search(txt)
+    if um:
+        out['url'] = um.group(0).rstrip('.,;')
+    am = ARXIV_RE.search(txt)
+    if am:
+        out['arxiv'] = am.group(1)
+    ym = YEAR_RE.search(txt)
+    rest = txt
+    if ym and ym.start() >= 3:
+        authors = txt[:ym.start()].strip().strip(',;').strip()
+        if authors and len(authors) <= 200:
+            out['authors'] = rpp_io.norm_ws(authors)
+        rest = txt[ym.end():].lstrip(' ).,;:')
+    if not out['authors']:
+        parts = re.split(r'\.\s+', txt, maxsplit=1)
+        if len(parts) == 2 and 0 < len(parts[0]) <= 120:
+            out['authors'] = rpp_io.norm_ws(parts[0])
+            rest = parts[1]
+    rest = rest.strip()
+    if rest:
+        cut = None
+        for m in re.finditer(r'\.\s+', rest):
+            nxt = rest[m.end():m.end() + 1]
+            if (not nxt) or nxt.isupper() or nxt.isdigit():
+                cut = m
+                break
+        if cut is not None and cut.start() >= 8:
+            out['title'] = rpp_io.norm_ws(rest[:cut.start()]).strip(' .') or None
+            out['venue'] = rpp_io.norm_ws(rest[cut.end():]).strip(' .') or None
+        else:
+            out['title'] = rpp_io.norm_ws(rest).strip(' .') or None
+    if out['venue']:
+        v = out['venue']
+        dm = DOI_RE.search(txt)
+        if dm:
+            v = v.replace(dm.group(0), '')
+        if out['url']:
+            v = v.replace(out['url'], '')
+        if out['arxiv']:
+            v = v.replace(out['arxiv'], '')
+        v = re.sub(r'(?:doi:\s*|arXiv:\s*|arxiv\.org/abs/)', '', v, flags=re.I)
+        out['venue'] = rpp_io.norm_ws(v).strip(' .,;') or None
+    for k in ('authors', 'title', 'venue'):
+        if out[k] and len(out[k]) > 300:
+            out[k] = out[k][:297] + '...'
+    return out
+
 def parse_references(ref_blocks):
     entries = []
     for b in ref_blocks:
-        t = rpp_io.norm_ws(b.get('text') or '')
-        if not t:
-            continue
-        for label, txt in split_reference_text(t):
+        for label, txt in split_reference_block(b):
             if not txt:
                 continue
             ym = YEAR_RE.search(txt)
             dm = DOI_RE.search(txt)
-            entries.append({'index': len(entries) + 1, 'label': label, 'text': txt,
-                            'year': ym.group(0).strip('()') if ym else None,
-                            'doi': dm.group(0).rstrip('.,;') if dm else None,
-                            'page': b['page'], 'block_id': b['id'], 'bbox': b.get('bbox')})
+            ent = {'index': len(entries) + 1, 'label': label, 'text': txt,
+                   'year': ym.group(0).strip('()') if ym else None,
+                   'doi': dm.group(0).rstrip('.,;') if dm else None,
+                   'page': b['page'], 'block_id': b['id'], 'bbox': b.get('bbox')}
+            ent.update(_ref_fields(txt))
+            entries.append(ent)
     return entries
 
 def render_markdown(parsed):
@@ -489,24 +591,31 @@ def build_document(doc, cfg):
     page1 = [b for b in blocks if b['page'] == 1 and b['role'] == 'unassigned']
     title_b = None
     title_basis = None
+    front_blocks = []
     if page1:
-        first = page1[0]
-        sz = first.get('size')
-        others = [b.get('size') for b in page1[1:] if b.get('size')]
+        head = page1[:10]
+        sized = [b for b in head if b.get('size')]
+        best = max(head, key=lambda b: (float(b.get('size') or 0), -float(b.get('order', 0))))
+        sz = best.get('size')
+        others = [b.get('size') for b in head if b is not best and b.get('size')]
         if sz and sz >= cfg['title_ratio'] * body_size:
-            title_b = first
-            title_basis = 'font size %.2fx body' % (sz / body_size)
-        elif sz and sz >= 1.15 * body_size and others and sz >= max(others) and len(first.get('text', '')) <= 260:
-            title_b = first
+            title_b = best
+            title_basis = 'largest font %.2fx body on page 1' % (sz / body_size)
+        elif sz and sz >= 1.15 * body_size and others and sz >= max(others) and len(best.get('text', '')) <= 260:
+            title_b = best
             title_basis = 'largest page-1 font'
-        elif not sz:
-            title_b = first
+        elif not sized:
+            title_b = head[0]
             title_basis = 'first page-1 block (no font sizes available)'
             uncertainties.append({'kind': 'title_basis', 'page': 1,
                                   'detail': 'font sizes unavailable; assumed first page-1 block is the title'})
     title_ids = {title_b['id']} if title_b else set()
     if title_b is not None:
         title_b['role'] = 'title'
+        for b in blocks:
+            if b['page'] == 1 and b['role'] == 'unassigned' and b['id'] != title_b['id'] and float(b.get('order', 0)) < float(title_b.get('order', 0)):
+                b['role'] = 'front'
+                front_blocks.append(b['id'])
     sections = []
     sec_by_id = {}
     stack = []
@@ -527,7 +636,7 @@ def build_document(doc, cfg):
                 b['section_id'] = cur_sec['id']
                 cur_sec['blocks'].append(b['id'])
             continue
-        if b.get('role') == 'footnote':
+        if b.get('role') in ('footnote', 'front'):
             continue
         t = rpp_io.norm_ws(b.get('text') or '')
         if not t:
@@ -677,6 +786,13 @@ def build_document(doc, cfg):
         tb['caption'] = block_by_id[cb]['text'] if cb in block_by_id else None
         if cb is not None:
             block_by_id[cb]['target'] = {'kind': 'table', 'id': tb['id'], 'basis': basis}
+        data_rows = tb['rows'][tb.get('header_rows', 1):] or tb['rows']
+        num_cols = []
+        for ci in range(int(tb.get('n_cols') or 0)):
+            vals = [str(r[ci]).strip() for r in data_rows if ci < len(r) and str(r[ci]).strip()]
+            if vals and sum(1 for v in vals if re.fullmatch(r'[-+]?[0-9]+(?:[.,][0-9]+)?%?', v)) * 2 >= len(vals):
+                num_cols.append(ci)
+        tb['numeric_cols'] = num_cols
         tables_out.append(tb)
     figures = []
     used_imgs = set()
@@ -720,7 +836,10 @@ def build_document(doc, cfg):
             r['section_id'] = block_by_id[r['block_id']].get('section_id')
     authors = []
     if front['authors']:
-        authors = _split_terms(', '.join(block_by_id[i]['text'] for i in front['authors']), 'list')
+        for a in _split_terms(', '.join(block_by_id[i]['text'] for i in front['authors']), 'list'):
+            c = re.sub('[0-9*\u2020\u2021\u00a7\u00b6\u2217]+$', '', a).strip()
+            if c and c not in authors:
+                authors.append(c)
     affiliations = []
     if front['affiliations']:
         affiliations = _split_terms('; '.join(block_by_id[i]['text'] for i in front['affiliations']), 'semicolon')
@@ -743,7 +862,9 @@ def build_document(doc, cfg):
                'abstract': rpp_io.norm_ws(' '.join(block_by_id[i]['text'] for i in front['abstract'])) or None,
                'keywords': kw[:40], 'page_count': len(layout['page_stats']), 'body_font_size': rpp_io.r4(body_size),
                'author_blocks': list(front['authors']), 'affiliation_blocks': list(front['affiliations']),
-               'abstract_blocks': list(front['abstract']), 'keyword_blocks': list(front['keywords'])}
+               'abstract_blocks': list(front['abstract']), 'keyword_blocks': list(front['keywords']),
+               'front_matter': [block_by_id[i]['text'] for i in front_blocks if i in block_by_id],
+               'front_blocks': list(front_blocks)}
     total_extracted = int((doc.get('stats') or {}).get('text_chars', 0))
     garbled_blocks = []
     for ps in layout['page_stats']:
@@ -763,6 +884,15 @@ def build_document(doc, cfg):
         uncertainties.append({'kind': 'garbled_font', 'page': None, 'detail': '%d characters failed font/CMap decoding and were replaced by U+FFFD; blocks: %s' % (int(doc['stats']['garbled_chars']), ', '.join(garbled_blocks[:12]))})
     if title_b is None and total_extracted > 0:
         uncertainties.append({'kind': 'title_missing', 'page': 1, 'detail': 'no page-1 block met the title threshold; see block roles and font sizes'})
+    if not layout['page_stats']:
+        uncertainties.append({'kind': 'no_pages', 'page': None, 'detail': 'the PDF contains no pages; nothing could be extracted'})
+    for ps in layout['page_stats']:
+        if (not ps.get('no_text_layer')) and ps.get('images') and 0 < int(ps.get('chars') or 0) < 40:
+            uncertainties.append({'kind': 'sparse_text_layer', 'page': ps['page'],
+                                  'detail': 'page %d has only %d extracted characters plus images; it may be a partially scanned page' % (ps['page'], int(ps.get('chars') or 0))})
+    if doc.get('truncated'):
+        uncertainties.append({'kind': 'truncated', 'page': None,
+                              'detail': 'only the first %d of %s pages were extracted (max_pages limit); later pages were not read' % (len(layout['page_stats']), doc.get('total_pages'))})
     if total_extracted == 0:
         status = 'failed'
     elif uncertainties:
@@ -770,12 +900,56 @@ def build_document(doc, cfg):
     else:
         status = 'success'
     blocks = sorted(blocks, key=lambda b: (float(b.get('order', 0)), b['id']))
+    for b in blocks:
+        sc = []
+        seen = set()
+        for ln in b.get('lines') or []:
+            for s in ln.get('scripts') or []:
+                k = (s.get('kind'), s.get('text'), tuple(s.get('bbox') or []))
+                if k in seen:
+                    continue
+                seen.add(k)
+                sc.append(s)
+        if sc:
+            b['scripts'] = sc[:40]
+    last_by_page = {}
+    first_by_page = {}
+    for b in blocks:
+        if b.get('role') != 'body':
+            continue
+        p = b['page']
+        if p not in first_by_page:
+            first_by_page[p] = b
+        last_by_page[p] = b
+    for p in sorted(last_by_page):
+        a = last_by_page[p]
+        c = first_by_page.get(p + 1)
+        if c is None or a is c:
+            continue
+        if a.get('section_id') != c.get('section_id'):
+            continue
+        at = (a.get('text') or '').rstrip()
+        ct = (c.get('text') or '').lstrip()
+        if not at or not ct:
+            continue
+        if at[-1] in '.!?:;。！？：；':
+            continue
+        if not (ct[0].islower() or rpp_io.is_cjk(ct[0])):
+            continue
+        a['continued_to'] = c['id']
+        c['continued_from'] = a['id']
     out_blocks = []
     for idx, b in enumerate(blocks, 1):
         ob = {'id': b['id'], 'page': b['page'], 'order': idx, 'role': b.get('role') or 'body', 'bbox': b.get('bbox'),
               'text': b.get('text', ''), 'size': b.get('size'), 'bold': bool(b.get('bold')), 'flags': list(b.get('flags') or [])}
         if b.get('section_id') is not None:
             ob['section_id'] = b['section_id']
+        if b.get('scripts'):
+            ob['scripts'] = b['scripts']
+        if b.get('continued_to'):
+            ob['continued_to'] = b['continued_to']
+        if b.get('continued_from'):
+            ob['continued_from'] = b['continued_from']
         if ob['role'] == 'heading':
             ob['heading'] = b.get('heading')
         elif ob['role'] == 'caption':
@@ -795,9 +969,12 @@ def build_document(doc, cfg):
     eqs_out = []
     for b in sorted(equation_blocks, key=lambda c: (float(c.get('order', 0)), c['id'])):
         eq = b['equation']
+        sc = b.get('scripts') or []
         eqs_out.append({'id': 'eq-%02d' % (len(eqs_out) + 1), 'block_id': b['id'], 'page': b['page'], 'bbox': b.get('bbox'),
                         'number': eq.get('number'), 'text': eq.get('text'), 'raw': b['text'],
-                        'symbols': eq.get('symbols', []), 'section_id': b.get('section_id')})
+                        'symbols': eq.get('symbols', []), 'section_id': b.get('section_id'),
+                        'superscripts': [s.get('text') for s in sc if s.get('kind') == 'sup'],
+                        'subscripts': [s.get('text') for s in sc if s.get('kind') == 'sub']})
     chunks = []
     cur_page = None
     for b in out_blocks:
@@ -816,6 +993,7 @@ def build_document(doc, cfg):
                    'extracted_chars': total_extracted,
                    'block_chars': sum(len(b['text']) for b in out_blocks),
                    'excluded_table_chars': removed_chars,
+                   'truncated': bool(doc.get('truncated')),
                    'garbled_chars': int((doc.get('stats') or {}).get('garbled_chars', 0)),
                    'body_font_size': rpp_io.r4(body_size),
                    'page_sizes': [[rpp_io.r4(ps['width']), rpp_io.r4(ps['height'])] for ps in layout['page_stats']]}

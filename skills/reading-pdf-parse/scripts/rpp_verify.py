@@ -198,6 +198,50 @@ def verify_parsed(parsed):
     if title is not None:
         t_ok = tb in block_by_id and block_by_id[tb].get('role') == 'title'
     checks.append(_check('metadata_title', t_ok, 'title_present=%s block=%r' % (bool(title), tb)))
+    bad_link = []
+    for b in blocks:
+        ct = b.get('continued_to')
+        cf = b.get('continued_from')
+        if ct is not None:
+            tgt = block_by_id.get(ct)
+            if tgt is None or tgt.get('continued_from') != b.get('id') or tgt.get('page') != b.get('page', 0) + 1:
+                bad_link.append('%s:continued_to' % b.get('id'))
+        if cf is not None:
+            src = block_by_id.get(cf)
+            if src is None or src.get('continued_to') != b.get('id') or src.get('page') != b.get('page', 0) - 1:
+                bad_link.append('%s:continued_from' % b.get('id'))
+    checks.append(_check('cross_page_links', not bad_link, 'bad=%s' % bad_link[:8]))
+    bad_sc = []
+    for b in blocks:
+        sc = b.get('scripts')
+        if sc is None:
+            continue
+        if not isinstance(sc, list):
+            bad_sc.append('%s:not_list' % b.get('id'))
+            continue
+        btxt = b.get('text') or ''
+        bb = b.get('bbox')
+        for s in sc:
+            if not isinstance(s, dict) or s.get('kind') not in ('sup', 'sub') or not str(s.get('text') or '').strip():
+                bad_sc.append('%s:shape' % b.get('id'))
+                continue
+            if str(s.get('text')) not in btxt:
+                bad_sc.append('%s:not_in_text' % b.get('id'))
+            sb = s.get('bbox')
+            if sb is not None:
+                if not (isinstance(sb, list) and len(sb) == 4 and all(_num(v) for v in sb)):
+                    bad_sc.append('%s:bbox' % b.get('id'))
+                elif bb and (sb[0] < bb[0] - 2 or sb[1] < bb[1] - 2 or sb[2] > bb[2] + 2 or sb[3] > bb[3] + 2):
+                    bad_sc.append('%s:bbox_outside_block' % b.get('id'))
+    for e in parsed.get('equations') or []:
+        raw = e.get('raw') or ''
+        for key in ('superscripts', 'subscripts'):
+            v = e.get(key)
+            if v is None:
+                continue
+            if not isinstance(v, list) or any(not isinstance(x, str) or x not in raw for x in v):
+                bad_sc.append('%s:%s' % (e.get('id'), key))
+    checks.append(_check('scripts_traceable', not bad_sc, 'bad=%s' % bad_sc[:8]))
     summ = _summary(checks)
     return {'ok': summ['failed'] == 0, 'scope': 'parsed', 'checks': checks, 'summary': summ}
 
@@ -229,5 +273,30 @@ def verify_result(result, contract_keys=None, case=None):
     else:
         p_ok = pd is None or isinstance(pd, dict)
     checks.append(_check('parsed_document_present', p_ok, 'parsed=%s' % type(pd).__name__))
+    ev_bad = []
+    ev = result.get('evidence')
+    if ev is not None:
+        if not isinstance(ev, list):
+            ev_bad.append('evidence:not_list')
+        else:
+            pblocks = {}
+            if isinstance(pd, dict):
+                pblocks = {b.get('id'): b for b in pd.get('blocks') or []}
+            pages = result.get('pages')
+            npages = len(pages) if isinstance(pages, list) else 0
+            for i, item in enumerate(ev):
+                if not isinstance(item, dict) or not item.get('kind'):
+                    ev_bad.append('evidence[%d]:shape' % i)
+                    continue
+                bid = item.get('block_id')
+                if bid is not None and pblocks and bid not in pblocks:
+                    ev_bad.append('evidence[%d]:block_missing' % i)
+                p = item.get('page')
+                if p is not None and (not isinstance(p, int) or isinstance(p, bool) or p < 1 or (npages and p > npages)):
+                    ev_bad.append('evidence[%d]:page' % i)
+                bb = item.get('bbox')
+                if bb is not None and not (isinstance(bb, list) and len(bb) == 4 and all(_num(v) for v in bb)):
+                    ev_bad.append('evidence[%d]:bbox' % i)
+    checks.append(_check('evidence_links', not ev_bad, 'items=%s bad=%s' % (len(ev) if isinstance(ev, list) else None, ev_bad[:8])))
     summ = _summary(checks)
     return {'ok': summ['failed'] == 0, 'scope': 'result', 'checks': checks, 'summary': summ}

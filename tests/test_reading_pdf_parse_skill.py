@@ -313,7 +313,7 @@ class ReadingPdfParseSkillTests(unittest.TestCase):
     def test_verify_parsed_detects_tampering(self):
         rep = rpp_verify.verify_parsed(self.parsed)
         self.assertTrue(rep['ok'])
-        self.assertEqual(rep['summary']['total'], 15)
+        self.assertEqual(rep['summary']['total'], 17)
         self.assertEqual(rep['summary']['failed'], 0)
         cases = []
         bad = _clone(self.parsed)
@@ -356,7 +356,7 @@ class ReadingPdfParseSkillTests(unittest.TestCase):
         self.assertEqual(res['title'], self.truth['title'])
         self.assertEqual(res['verification']['summary']['failed'], 0)
         self.assertTrue(res['result_verification']['ok'])
-        self.assertEqual(res['result_verification']['summary']['total'], 5)
+        self.assertEqual(res['result_verification']['summary']['total'], 6)
         kinds = {e['kind'] for e in res['evidence']}
         for kind in ('title', 'section', 'table', 'equation', 'figure', 'caption', 'references'):
             self.assertIn(kind, kinds)
@@ -407,7 +407,7 @@ class ReadingPdfParseSkillTests(unittest.TestCase):
         rep = _json_from_cli(out)
         self.assertTrue(rep['ok'])
         self.assertEqual(rep['summary']['failed'], 0)
-        self.assertGreaterEqual(rep['summary']['passed'], 20)
+        self.assertGreaterEqual(rep['summary']['passed'], 23)
 
     def test_cli_edge_cases(self):
         work = os.path.join(self.tmp, 'cli-missing')
@@ -499,6 +499,484 @@ class ReadingPdfParseSkillTests(unittest.TestCase):
             self.assertTrue(rpp_verify.verify_parsed(parsed)['ok'], backend)
         if not checked:
             self.assertEqual(avail.get('native'), 'builtin')
+
+
+
+
+def _parse_native(pdf_path, max_pages=None, cfg=None):
+    doc = rpp_backends.extract_document(pdf_path, backend='native', ocr='off', max_pages=max_pages)
+    return rpp_struct.build_document(doc, cfg or rpp_io.load_config(CONFIG))
+
+
+def _build_sparse_pdf():
+    st = rpp_synth.Stream()
+    st.text(72.0, 300.0, 'Sparse page note', 10.0)
+    st.image(100.0, 400.0, 300.0, 200.0)
+    c = rpp_synth._stream_obj('', st.data(), compress=True)
+    f1 = rpp_synth._shared_font_objs()[0]
+    res = '/Resources << /Font << /F1 5 0 R >> /XObject << /Im1 6 0 R >> >>'
+    page = ('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] ' + res + ' /Contents 4 0 R >>').encode('ascii')
+    objs = [b'<< /Type /Catalog /Pages 2 0 R >>', b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+            page, c, f1, rpp_synth._image_obj()]
+    return rpp_synth.build_pdf(objs)
+
+
+class ColumnAndDegradationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix='rpp-col-')
+        cls.cfg = rpp_io.load_config(CONFIG)
+        blobs = {'aligned_cols.pdf': rpp_synth.build_aligned_two_col(),
+                 'three_col.pdf': rpp_synth.build_three_col(),
+                 'hard_features.pdf': rpp_synth.build_hard(),
+                 'sparse.pdf': _build_sparse_pdf()}
+        cls.paths = {}
+        for name in sorted(blobs):
+            path = os.path.join(cls.tmp, name)
+            with open(path, 'wb') as f:
+                f.write(blobs[name])
+            cls.paths[name] = path
+        cls.aligned = _parse_native(cls.paths['aligned_cols.pdf'], cfg=cls.cfg)
+        cls.three = _parse_native(cls.paths['three_col.pdf'], cfg=cls.cfg)
+        cls.trunc = _parse_native(cls.paths['hard_features.pdf'], max_pages=1, cfg=cls.cfg)
+        cls.aligned_ev = rpp_synth._evaluate_columns(
+            cls.aligned, rpp_synth.truth_aligned_two_col(), rpp_synth.naive_stream_text(cls.paths['aligned_cols.pdf']))
+        cls.three_ev = rpp_synth._evaluate_columns(
+            cls.three, rpp_synth.truth_three_col(), rpp_synth.naive_stream_text(cls.paths['three_col.pdf']))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_aligned_rows_are_not_read_as_rows(self):
+        parsed = self.aligned
+        ev = self.aligned_ev
+        s = ev['skill']
+        self.assertEqual(parsed['status'], 'success')
+        self.assertEqual(parsed['uncertainties'], [])
+        self.assertEqual(s['columns_page1'], 2)
+        self.assertEqual(s['method_page1'], 'column_gutter_xy')
+        self.assertEqual(s['gutters_page1'], [[269.0, 318.0]])
+        self.assertTrue(s['sections_match_truth'] and s['front_matter_ok'])
+        self.assertTrue(s['title_ok'] and s['authors_ok'] and s['affiliations_ok'])
+        self.assertEqual((s['tables_found'], s['equations_found']), (0, 0))
+        self.assertEqual(parsed['metadata']['front_matter'], [rpp_synth.BANNER_A])
+        self.assertGreaterEqual(ev['order_lcs_skill'], 0.97)
+        self.assertLessEqual(ev['order_lcs_naive'], 0.70)
+        self.assertGreater(ev['order_lcs_skill'] - ev['order_lcs_naive'], 0.15)
+        text = parsed['full_text']
+        self.assertLess(text.index('1. Introduction'), text.index('2. Methods'))
+        self.assertLess(text.index('2. Methods'), text.index('3. Results'))
+        self.assertLess(text.index('3. Results'), text.index('4. Conclusion'))
+        self.assertTrue(rpp_verify.verify_parsed(parsed)['ok'])
+
+    def test_three_column_order_and_repeated_header(self):
+        parsed = self.three
+        ev = self.three_ev
+        s = ev['skill']
+        self.assertEqual(parsed['status'], 'success')
+        self.assertEqual(parsed['uncertainties'], [])
+        self.assertEqual(s['columns_page1'], 3)
+        self.assertEqual(s['method_page1'], 'multi_column_gutter_xy')
+        self.assertEqual(s['gutters_page1'], [[198.0, 222.0], [372.0, 404.0]])
+        self.assertEqual(s['basis_pages'], 2)
+        for b in parsed['reading_order_basis']:
+            self.assertEqual((b['columns'], b['method']), (3, 'multi_column_gutter_xy'))
+            self.assertEqual(len(b['gutters']), 2)
+        self.assertTrue(s['sections_match_truth'])
+        self.assertEqual(s['sections_found'], 9)
+        self.assertTrue(s['front_matter_ok'])
+        self.assertEqual(parsed['metadata']['front_matter'], [])
+        self.assertEqual(len(parsed['metadata']['authors']), 6)
+        hf = parsed['headers_footers']
+        self.assertEqual([(h['page'], h['role']) for h in hf],
+                         [(1, 'header'), (1, 'footer'), (2, 'header'), (2, 'footer')])
+        for rec in hf:
+            if rec['role'] == 'header':
+                self.assertEqual(rec['text'], rpp_io.norm_ws(rpp_synth.RUNHEAD_3))
+        self.assertNotIn(rpp_io.norm_ws(rpp_synth.RUNHEAD_3), rpp_io.norm_ws(parsed['full_text']))
+        self.assertEqual((s['tables_found'], s['equations_found']), (0, 0))
+        self.assertGreaterEqual(ev['order_lcs_skill'], 0.97)
+        self.assertLessEqual(ev['order_lcs_naive'], 0.60)
+        self.assertGreater(ev['order_lcs_skill'] - ev['order_lcs_naive'], 0.20)
+        self.assertGreaterEqual(ev['naive_baseline']['header_leaks'], 2)
+        text = parsed['full_text']
+        self.assertLess(text.index('5. Conclusion'), text.index('Appendix'))
+        self.assertLess(text.index('Appendix'), text.index('6. Robustness'))
+        self.assertLess(text.index('8. Outlook'), text.index('The last column has no title.'))
+        self.assertTrue(rpp_verify.verify_parsed(parsed)['ok'])
+
+    def test_zero_page_sparse_and_truncated_degradation(self):
+        cfg = self.cfg
+        empty_doc = {'file': 'empty.pdf', 'backend': 'native', 'pages': [], 'stats': {'garbled_chars': 0},
+                     'warnings': [], 'truncated': False, 'total_pages': 0}
+        p0 = rpp_struct.build_document(empty_doc, cfg)
+        self.assertEqual(p0['status'], 'failed')
+        self.assertEqual(p0['blocks'], [])
+        self.assertIn('no_pages', [u['kind'] for u in p0['uncertainties']])
+        self.assertTrue(rpp_verify.verify_parsed(p0)['ok'])
+        sparse = _parse_native(self.paths['sparse.pdf'], cfg=cfg)
+        kinds = [u['kind'] for u in sparse['uncertainties']]
+        self.assertEqual(sparse['status'], 'partial')
+        self.assertIn('sparse_text_layer', kinds)
+        self.assertTrue(sparse['blocks'])
+        self.assertTrue(rpp_verify.verify_parsed(sparse)['ok'])
+        doc = rpp_backends.extract_document(self.paths['hard_features.pdf'], backend='native', ocr='off', max_pages=1)
+        self.assertTrue(doc['truncated'])
+        self.assertEqual(doc['total_pages'], 2)
+        self.assertEqual(len(doc['pages']), 1)
+        self.assertTrue(any('max_pages' in str(w) for w in doc['warnings']))
+        trunc = self.trunc
+        self.assertTrue(trunc['diagnostics']['truncated'])
+        self.assertIn('truncated', [u['kind'] for u in trunc['uncertainties']])
+        self.assertEqual(trunc['status'], 'partial')
+        self.assertEqual([(s['number'], s['title']) for s in trunc['sections']],
+                         [('1', 'Introduction'), ('2', 'Methods')])
+        self.assertEqual(len(trunc['equations']), 1)
+        self.assertEqual(trunc['metadata']['title'], rpp_synth.TITLE_H)
+        self.assertTrue(rpp_verify.verify_parsed(trunc)['ok'])
+        res = rpp_compose.finalize(trunc, case={'case_id': 'trunc-1'})
+        self.assertEqual(res['status'], 'partial')
+        self.assertTrue(res['result_verification']['ok'])
+        self.assertIn('truncated', [h['kind'] for h in res['handoff']])
+        act = [h['action'] for h in res['handoff'] if h['kind'] == 'truncated'][0]
+        self.assertIn('max_pages', act)
+        self.assertTrue(any('[truncated]' in x for x in res['limits']))
+
+
+
+
+class HardFeatureTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix='rpp-hard-')
+        cls.cfg = rpp_io.load_config(CONFIG)
+        cls.truth = rpp_synth.truth_hard()
+        blobs = {'hard_features.pdf': rpp_synth.build_hard(),
+                 'form_xobject.pdf': rpp_synth.build_form_xobject(),
+                 'ucs2_font.pdf': rpp_synth.build_ucs2_font()}
+        cls.paths = {}
+        for name in sorted(blobs):
+            path = os.path.join(cls.tmp, name)
+            with open(path, 'wb') as f:
+                f.write(blobs[name])
+            cls.paths[name] = path
+        cls.parsed = _parse_native(cls.paths['hard_features.pdf'], cfg=cls.cfg)
+        cls.ev = rpp_synth._evaluate_hard(cls.parsed, cls.truth,
+                                          rpp_synth.naive_stream_text(cls.paths['hard_features.pdf']))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_hard_fixture_scripts_tables_refs_and_links(self):
+        parsed = self.parsed
+        truth = self.truth
+        s = self.ev['skill']
+        meta = parsed['metadata']
+        self.assertEqual(parsed['status'], 'success')
+        self.assertEqual(parsed['uncertainties'], [])
+        self.assertEqual(meta['title'], truth['title'])
+        self.assertEqual(meta['authors'], truth['authors'])
+        self.assertEqual(meta['affiliations'], truth['affiliations'])
+        self.assertEqual(meta['keywords'], truth['keywords'])
+        self.assertIn(truth['abstract_contains'], meta['abstract'])
+        self.assertEqual(meta['front_matter'], truth['front_matter'])
+        self.assertIn('1.60x', meta['title_basis'])
+        self.assertEqual([(x['number'], x['title']) for x in parsed['sections']],
+                         [(h['number'], h['title']) for h in truth['headings']])
+        self.assertEqual(len(parsed['equations']), 1)
+        eq = parsed['equations'][0]
+        self.assertEqual((eq['number'], eq['text'], eq['symbols']), ('2', 'P = α x + γ', ['α', 'γ']))
+        self.assertEqual(len(parsed['tables']), 1)
+        t = parsed['tables'][0]
+        self.assertEqual(t['rows'], truth['table']['rows'])
+        self.assertEqual((t['n_rows'], t['n_cols'], t['numeric_cols']), (4, 4, [1, 2]))
+        self.assertEqual(t['caption'], truth['table']['caption'])
+        self.assertEqual(t['page'], 2)
+        got_refs = [{k: r.get(k) for k in ('label', 'year', 'authors', 'title', 'venue', 'doi', 'url', 'arxiv')}
+                    for r in parsed['references']]
+        self.assertEqual(got_refs, truth['references'])
+        blocks = {b['id']: b for b in parsed['blocks']}
+        sc_blocks = [b for b in parsed['blocks'] if b.get('scripts')]
+        self.assertEqual(len(sc_blocks), 1)
+        sup = [x for x in sc_blocks[0]['scripts'] if x['kind'] == 'sup']
+        self.assertEqual([x['text'] for x in sup], truth['sup_scripts'])
+        bb = sc_blocks[0]['bbox']
+        for x in sup:
+            sb = x['bbox']
+            self.assertTrue(bb[0] - 2 <= sb[0] and bb[1] - 2 <= sb[1] and sb[2] <= bb[2] + 2 and sb[3] <= bb[3] + 2)
+            self.assertIn(x['text'], sc_blocks[0]['text'])
+        self.assertIn('electrochemical', parsed['full_text'])
+        self.assertIn('first-order', parsed['full_text'])
+        self.assertEqual(parsed['diagnostics']['garbled_chars'], 0)
+        links = [b for b in parsed['blocks'] if b.get('continued_to') or b.get('continued_from')]
+        self.assertEqual(len(links), 2)
+        a = [b for b in links if b.get('continued_to')][0]
+        c = blocks[a['continued_to']]
+        self.assertEqual(c['page'], a['page'] + 1)
+        self.assertEqual(c.get('continued_from'), a['id'])
+        self.assertTrue(a['text'].endswith('electrochemical response'))
+        self.assertTrue(c['text'].startswith(truth['continuation_pair'][1]))
+        self.assertEqual([h['role'] for h in parsed['headers_footers']], ['footer', 'footer'])
+        self.assertFalse([b for b in parsed['blocks'] if b['role'] == 'page_number'])
+        for key in ('sup_scripts_ok', 'dehyphenated_ok', 'ligature_ok', 'cross_page_link_ok', 'table_ok',
+                    'equation_ok', 'references_ok', 'sections_match_truth', 'front_matter_ok'):
+            self.assertTrue(s[key], key)
+        rep = rpp_verify.verify_parsed(parsed)
+        self.assertTrue(rep['ok'])
+        names = [x['name'] for x in rep['checks']]
+        self.assertIn('cross_page_links', names)
+        self.assertIn('scripts_traceable', names)
+        self.assertEqual(rep['summary']['total'], 17)
+
+    def test_reference_styles_and_field_parser(self):
+        lines = list(rpp_synth.REF_H)
+        block = {'id': 'refs-1', 'page': 2, 'bbox': [54.0, 300.0, 540.0, 340.0],
+                 'text': ' '.join(lines),
+                 'lines': [{'text': t, 'bbox': [54.0, 300.0 + 12.0 * i, 540.0, 310.0 + 12.0 * i]}
+                           for i, t in enumerate(lines)]}
+        entries = rpp_struct.parse_references([block])
+        got = [{k: e.get(k) for k in ('label', 'year', 'authors', 'title', 'venue', 'doi', 'url', 'arxiv', 'page', 'block_id')}
+               for e in entries]
+        want = []
+        for r in self.truth['references']:
+            row = dict(r)
+            row.update({'page': 2, 'block_id': 'refs-1'})
+            want.append(row)
+        self.assertEqual(got, want)
+        self.assertEqual([e['index'] for e in entries], [1, 2, 3])
+        self.assertEqual([e['text'] for e in entries], [t[3:] for t in lines])
+        inline = ('[1] Rivera, A. (2024). Fictional layered oxide models. J. Synth. Mat. 12, 1-9. '
+                  '[2] Okafor, C. (2025). Synthetic electrodes: a parser fixture. Imaginary Reviews 3, 45-52.')
+        b2 = {'id': 'refs-2', 'page': 2, 'bbox': [54.0, 350.0, 540.0, 362.0], 'text': inline,
+              'lines': [{'text': inline, 'bbox': [54.0, 350.0, 540.0, 362.0]}]}
+        e2 = rpp_struct.parse_references([b2])
+        self.assertEqual([e['label'] for e in e2], ['[1]', '[2]'])
+        self.assertEqual([e['year'] for e in e2], ['2024', '2025'])
+        self.assertEqual(e2[0]['authors'], 'Rivera, A.')
+        self.assertEqual(e2[0]['title'], 'Fictional layered oxide models')
+        self.assertEqual(e2[0]['venue'], 'J. Synth. Mat. 12, 1-9')
+        self.assertEqual(e2[1]['authors'], 'Okafor, C.')
+        self.assertEqual(e2[1]['title'], 'Synthetic electrodes: a parser fixture')
+        plain = 'Rivera, A., and Chen, B. 2023. Layered oxide models without markers. Fictional Journal 5, 10-20.'
+        self.assertEqual(rpp_struct.split_reference_block({'text': plain, 'lines': [{'text': plain}]}), [(None, plain)])
+        f = rpp_struct._ref_fields(plain)
+        self.assertEqual((f['authors'], f['title'], f['venue']),
+                         ('Rivera, A., and Chen, B.', 'Layered oxide models without markers', 'Fictional Journal 5, 10-20'))
+        b4 = {'id': 'refs-3', 'page': 2, 'bbox': [54.0, 370.0, 540.0, 420.0], 'text': 'continued references',
+              'lines': [{'text': '4. Rivera, A. (2024). Layered electrodes without markers. J. Synth. Mat.', 'bbox': [54.0, 370.0, 540.0, 381.0]},
+                        {'text': '12, 1-9.', 'bbox': [54.0, 383.0, 540.0, 394.0]},
+                        {'text': '5. Okafor, C. (2025). Synthetic response curves that wrap.', 'bbox': [54.0, 396.0, 540.0, 407.0]},
+                        {'text': 'Imaginary Reviews 3, 45-52.', 'bbox': [54.0, 409.0, 540.0, 420.0]}]}
+        e4 = rpp_struct.parse_references([b4])
+        self.assertEqual([e['label'] for e in e4], ['4.', '5.'])
+        self.assertEqual(e4[0]['authors'], 'Rivera, A.')
+        self.assertEqual(e4[0]['title'], 'Layered electrodes without markers')
+        self.assertEqual(e4[0]['venue'], 'J. Synth. Mat. 12, 1-9')
+        self.assertEqual(e4[1]['title'], 'Synthetic response curves that wrap')
+        self.assertEqual(e4[1]['venue'], 'Imaginary Reviews 3, 45-52')
+
+    def test_native_form_xobject_and_ucs2_font_support(self):
+        cases = (('form_xobject.pdf', rpp_synth.FORM_TITLE, rpp_synth.FORM_BODY),
+                 ('ucs2_font.pdf', rpp_synth.UCS2_TITLE, rpp_synth.UCS2_BODY))
+        for name, title, body in cases:
+            doc = rpp_backends.extract_document(self.paths[name], backend='native', ocr='off')
+            parsed = rpp_struct.build_document(doc, self.cfg)
+            self.assertEqual(len(doc['pages']), 1, name)
+            self.assertEqual(parsed['status'], 'success', name)
+            self.assertEqual(parsed['uncertainties'], [], name)
+            self.assertEqual(parsed['metadata']['title'], title, name)
+            self.assertIn('1.50x', parsed['metadata']['title_basis'], name)
+            self.assertIn(body, parsed['full_text'], name)
+            self.assertEqual(parsed['diagnostics']['garbled_chars'], 0, name)
+            self.assertTrue(rpp_verify.verify_parsed(parsed)['ok'], name)
+        doc = rpp_backends.extract_document(self.paths['form_xobject.pdf'], backend='native', ocr='off')
+        texts = [ln['text'] for pg in doc['pages'] for ln in pg['lines']]
+        self.assertIn(rpp_synth.FORM_BODY, texts)
+
+    def test_new_checks_detect_tampering(self):
+        parsed = self.parsed
+        bad = _clone(parsed)
+        src = [b for b in bad['blocks'] if b.get('continued_to')][0]
+        tgt = [b for b in bad['blocks'] if b['id'] == src['continued_to']][0]
+        tgt['continued_from'] = None
+        rep = rpp_verify.verify_parsed(bad)
+        self.assertFalse(rep['ok'])
+        self.assertIn('cross_page_links', {x['name'] for x in rep['checks'] if not x['passed']})
+        bad = _clone(parsed)
+        sb = [b for b in bad['blocks'] if b.get('scripts')][0]
+        sb['scripts'][0]['text'] = 'Z'
+        rep = rpp_verify.verify_parsed(bad)
+        self.assertFalse(rep['ok'])
+        self.assertIn('scripts_traceable', {x['name'] for x in rep['checks'] if not x['passed']})
+        bad = _clone(parsed)
+        sb = [b for b in bad['blocks'] if b.get('scripts')][0]
+        sb['scripts'][0]['bbox'] = [0.0, 0.0, 5.0, 5.0]
+        rep = rpp_verify.verify_parsed(bad)
+        self.assertIn('scripts_traceable', {x['name'] for x in rep['checks'] if not x['passed']})
+        res = rpp_compose.finalize(parsed, case={'case_id': 'tamper-ev'})
+        self.assertTrue(res['result_verification']['ok'])
+        self.assertEqual(res['result_verification']['summary']['total'], 6)
+        res['evidence'][0]['block_id'] = 'p9-b999'
+        rep = rpp_verify.verify_result(res, case={'case_id': 'tamper-ev'})
+        self.assertFalse(rep['ok'])
+        self.assertIn('evidence_links', {x['name'] for x in rep['checks'] if not x['passed']})
+
+
+
+
+class ComposeContractCliTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix='rpp-comp-')
+        cls.cfg = rpp_io.load_config(CONFIG)
+        cls.pdf = os.path.join(cls.tmp, 'hard_features.pdf')
+        with open(cls.pdf, 'wb') as f:
+            f.write(rpp_synth.build_hard())
+        cls.parsed = _parse_native(cls.pdf, cfg=cls.cfg)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_contract_heuristics_resolve_nested_field_names(self):
+        fields = ['paper_title', 'bibliography', 'full_text_content', 'evidence_locations',
+                  'uncertainty_notes', 'page_count', 'section_outline', 'equations_list',
+                  'table_data', 'mystery_score']
+        case = {'case_id': 'heur-1', 'task': {'contract': {'required_fields': fields}}}
+        self.assertEqual(rpp_compose.contract_keys(case), fields)
+        res = rpp_compose.finalize(self.parsed, case=case)
+        self.assertEqual(res['contract_gaps'], ['mystery_score'])
+        self.assertEqual(res['status'], 'partial')
+        self.assertEqual(res['title'], rpp_synth.TITLE_H)
+        self.assertEqual(res['page_count'], 2)
+        self.assertEqual(len(res['bibliography']), 3)
+        self.assertEqual(res['full_text_content'], res['full_text'])
+        self.assertIn('Traceable Parsing of Scripts', res['full_text_content'])
+        self.assertEqual([e['kind'] for e in res['evidence_locations']],
+                         [e['kind'] for e in res['evidence']])
+        self.assertTrue(res['evidence_locations'])
+        self.assertEqual(res['uncertainty_notes'], res['uncertainty'])
+        self.assertEqual([(s['number'], s['title']) for s in res['section_outline']],
+                         [(h['number'], h['title']) for h in rpp_synth.truth_hard()['headings']])
+        self.assertEqual(len(res['equations_list']), 1)
+        self.assertEqual(res['table_data'][0]['rows'], rpp_synth.TABLE_ROWS_H)
+        self.assertEqual(res['contract_resolution']['paper_title'], 'title')
+        self.assertEqual(res['contract_resolution']['bibliography'], 'references')
+        self.assertEqual(res['contract_resolution']['page_count'], 'len(pages)')
+        self.assertIsNone(res['contract_resolution']['mystery_score'])
+        self.assertEqual([h['kind'] for h in res['handoff']], ['contract_gap'])
+        self.assertIn('mystery_score', res['state_reason'])
+        self.assertEqual(res['headers_footers'][0]['role'], 'footer')
+        self.assertEqual(res['footnotes'], [])
+        self.assertTrue(res['result_verification']['ok'])
+
+    def test_attach_fills_gaps_and_protects_fields(self):
+        case = {'case_id': 'heur-2', 'output_contract': {'fields': ['title', 'mystery_score']}}
+        res = rpp_compose.finalize(self.parsed, case=case)
+        self.assertEqual(res['contract_gaps'], ['mystery_score'])
+        self.assertEqual(res['status'], 'partial')
+        val = {'value': 42, 'evidence': 'fictional'}
+        upd = rpp_compose.attach(res, {'mystery_score': val}, case=case)
+        self.assertNotIn('contract_gaps', upd)
+        self.assertEqual(upd['status'], 'success')
+        self.assertEqual(upd['mystery_score'], val)
+        self.assertEqual(upd['contract_resolution']['mystery_score'], 'attached')
+        self.assertEqual(upd['handoff'], [])
+        self.assertIn('no uncertainty', upd['state_reason'])
+        self.assertTrue(upd['result_verification']['ok'])
+        for patch in ({'mystery_score': {'value': 7}}, {'title': 'Replaced title'}, {'parsed_document': {}}):
+            with self.assertRaises(rpp_io.RppError):
+                rpp_compose.attach(res, patch, case=case)
+        r2 = _clone(res)
+        rpp_compose.attach(r2, {'title': 'Replaced title'}, case=case, force=True)
+        self.assertEqual(r2['title'], 'Replaced title')
+        r3 = _clone(res)
+        rpp_compose.attach(r3, {'extra_note': 'kept'}, case=None, require=['extra_note', 'missing_note'])
+        self.assertEqual(r3['extra_note'], 'kept')
+        self.assertEqual(r3['contract_gaps'], ['missing_note'])
+        self.assertEqual(r3['status'], 'partial')
+        self.assertIn('missing_note', r3['state_reason'])
+        with self.assertRaises(rpp_io.RppError):
+            rpp_compose.attach({'schema': 'wrong'}, {'a': 1})
+        with self.assertRaises(rpp_io.RppError):
+            rpp_compose.attach(res, ['not', 'a', 'dict'])
+
+    def test_overview_and_cli_discovery_attach_flow(self):
+        case_dir = os.path.join(self.tmp, 'case dir with spaces')
+        nested = os.path.join(case_dir, 'docs')
+        os.makedirs(nested, exist_ok=True)
+        pdf_path = os.path.join(nested, 'hard features.pdf')
+        shutil.copyfile(self.pdf, pdf_path)
+        case = {'case_id': 'cli-dir-1', 'document': {'path': 'docs/hard features.pdf'},
+                'output_contract': {'fields': ['title', 'references', 'custom_note']}}
+        rpp_io.write_json(os.path.join(case_dir, 'case.json'), case)
+        work = os.path.join(self.tmp, 'cli out dir')
+        rc, out, err = _run_cli('run', '--case', case_dir, '--out-dir', work)
+        self.assertEqual(rc, 0, err[-400:])
+        summary = _json_from_cli(out)
+        self.assertEqual(summary['status'], 'success')
+        self.assertEqual(summary['contract_gaps'], ['custom_note'])
+        res0 = rpp_io.read_json(os.path.join(work, 'result.json'))
+        self.assertEqual(res0['status'], 'partial')
+        self.assertEqual(res0['contract_gaps'], ['custom_note'])
+        self.assertEqual(summary['title'], rpp_synth.TITLE_H)
+        self.assertEqual(summary['sections'], 5)
+        self.assertEqual(summary['verification']['failed'], 0)
+        res_path = os.path.join(work, 'result.json')
+        rc, out, err = _run_cli('overview', res_path)
+        self.assertEqual(rc, 0, err[-400:])
+        ov = _json_from_cli(out)
+        self.assertEqual(ov['case_id'], 'cli-dir-1')
+        self.assertEqual(ov['counts']['pages'], 2)
+        self.assertEqual(ov['counts']['sections'], 5)
+        self.assertEqual(ov['counts']['tables'], 1)
+        self.assertEqual(ov['counts']['references'], 3)
+        self.assertEqual(ov['contract_gaps'], ['custom_note'])
+        self.assertEqual(ov['handoff'][0]['kind'], 'contract_gap')
+        self.assertEqual(ov['verification'], {'total': 17, 'passed': 17, 'failed': 0})
+        self.assertEqual(ov['result_verification'], {'total': 6, 'passed': 6, 'failed': 0})
+        patch1 = os.path.join(self.tmp, 'patch1.json')
+        patch2 = os.path.join(self.tmp, 'patch2.json')
+        rpp_io.write_json(patch1, {'custom_note': 'fictional note'})
+        rpp_io.write_json(patch2, {'custom_note': 'different fictional note'})
+        rc, out, err = _run_cli('attach', res_path, '--patch', patch1, '--case', case_dir)
+        self.assertEqual(rc, 0, err[-400:])
+        att = _json_from_cli(out)
+        self.assertEqual(att['status'], 'success')
+        self.assertEqual(att['contract_gaps'], [])
+        self.assertEqual(att['result_verification'], {'total': 6, 'passed': 6, 'failed': 0})
+        res = rpp_io.read_json(res_path)
+        self.assertEqual(res['custom_note'], 'fictional note')
+        self.assertEqual(res['status'], 'success')
+        self.assertEqual(res['contract_resolution']['custom_note'], 'attached')
+        self.assertTrue(res['result_verification']['ok'])
+        rc, out, err = _run_cli('attach', res_path, '--patch', patch2, '--case', case_dir)
+        self.assertEqual(rc, 2)
+        self.assertIn('refusing to overwrite', out)
+        self.assertEqual(rpp_io.read_json(res_path)['custom_note'], 'fictional note')
+        rc, out, err = _run_cli('attach', res_path, '--patch', patch2, '--case', case_dir, '--force')
+        self.assertEqual(rc, 0, err[-400:])
+        self.assertEqual(rpp_io.read_json(res_path)['custom_note'], 'different fictional note')
+        owned = os.path.join(self.tmp, 'patch_owned.json')
+        rpp_io.write_json(owned, {'schema': 'hijack'})
+        rc, out, err = _run_cli('attach', res_path, '--patch', owned)
+        self.assertEqual(rc, 2)
+        self.assertIn('owned by the pipeline', out)
+        glob_dir = os.path.join(self.tmp, 'glob case')
+        os.makedirs(glob_dir, exist_ok=True)
+        shutil.copyfile(self.pdf, os.path.join(glob_dir, 'paper.pdf'))
+        rpp_io.write_json(os.path.join(glob_dir, 'case.json'), {'case_id': 'glob-1'})
+        work2 = os.path.join(self.tmp, 'cli glob out')
+        rc, out, err = _run_cli('run', '--case', glob_dir, '--out-dir', work2)
+        self.assertEqual(rc, 0, err[-400:])
+        summary2 = _json_from_cli(out)
+        self.assertEqual(summary2['status'], 'success')
+        self.assertEqual(summary2['title'], rpp_synth.TITLE_H)
+        res2 = rpp_io.read_json(os.path.join(work2, 'result.json'))
+        self.assertEqual(res2['case_id'], 'glob-1')
+        self.assertTrue(res2['result_verification']['ok'])
 
 
 if __name__ == '__main__':

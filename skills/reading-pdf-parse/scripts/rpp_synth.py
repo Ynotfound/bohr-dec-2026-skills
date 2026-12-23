@@ -10,7 +10,7 @@ if HERE not in sys.path:
 import rpp_io
 
 PAGE_W, PAGE_H = 612.0, 792.0
-GLYPH_CODES = {'α': 1, 'β': 2, 'γ': 3, '−': 4, 'ﬁ': 5}
+GLYPH_CODES = {'α': 1, 'β': 2, 'γ': 3, '−': 4, 'ﬁ': 5, 'r': 6, 's': 7, 't': 8, '-': 9, 'o': 10, 'd': 11, 'e': 12}
 
 
 def _lit(bs):
@@ -46,9 +46,12 @@ class Stream:
 
     def runs(self, yb, items, size=10.0):
         parts = ['BT']
-        for x, font, text in items:
-            parts.append('/%s %.2f Tf 1 0 0 1 %.2f %.2f Tm %s Tj'
-                         % (font, size, x, self.h - yb, _pdf_str(font, text)))
+        for it in items:
+            x, font, text = it[0], it[1], it[2]
+            sz = it[3] if len(it) > 3 and it[3] is not None else size
+            rz = it[4] if len(it) > 4 and it[4] is not None else 0.0
+            parts.append('/%s %.2f Tf %.2f Ts 1 0 0 1 %.2f %.2f Tm %s Tj'
+                         % (font, sz, rz, x, self.h - yb, _pdf_str(font, text)))
         parts.append('ET')
         self.ops.append(' '.join(parts))
 
@@ -58,6 +61,22 @@ class Stream:
 
     def data(self):
         return ('\n'.join(self.ops) + '\n').encode('ascii')
+
+
+def _lay_runs(yb, segs, size=10.0, x=54.0):
+    '''Lay out text segments left to right; kw keys: gap, font, size, rise (gap applies before the segment).'''
+    items = []
+    cur = x
+    for seg in segs:
+        text = seg[0]
+        kw = seg[1] if len(seg) > 1 else {}
+        cur += kw.get('gap', 0.0)
+        font = kw.get('font', 'F1')
+        sz = kw.get('size', size)
+        rz = kw.get('rise', 0.0)
+        items.append((round(cur, 2), font, text, sz, rz))
+        cur += len(text) * sz * (0.6 if font == 'F2' else 0.5)
+    return items
 
 
 def _stream_obj(d, data, compress=False):
@@ -104,6 +123,10 @@ def _tounicode_cmap():
     return ('\n'.join(lines) + '\n').encode('ascii')
 
 
+def _cid_widths():
+    return ('[' + ' '.join(['600'] * len(GLYPH_CODES)) + ']').encode('ascii')
+
+
 def _shared_font_objs():
     f1 = ('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding '
           '/FirstChar 32 /LastChar 126 /Widths ' + WIDTHS_500 + ' >>').encode('ascii')
@@ -112,7 +135,7 @@ def _shared_font_objs():
     tu = _stream_obj('', _tounicode_cmap(), compress=False)
     cid = (b'<< /Type /Font /Subtype /CIDFontType2 /BaseFont /SynthSymbols '
            b'/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> '
-           b'/FontDescriptor 11 0 R /DW 600 /W [1 [600 600 600 600 600]] >>')
+           b'/FontDescriptor 11 0 R /DW 600 /W [1 ' + _cid_widths() + b'] >>')
     desc = (b'<< /Type /FontDescriptor /FontName /SynthSymbols /Flags 4 '
             b'/FontBBox [0 -200 1000 800] /ItalicAngle 0 /Ascent 800 /Descent -200 '
             b'/CapHeight 700 /StemV 80 >>')
@@ -430,7 +453,10 @@ def run_demo(out_dir, verbose=True):
     os.makedirs(out_dir, exist_ok=True)
     paths = {}
     blobs = {'two_col.pdf': build_two_col(compress=True), 'two_col_plain.pdf': build_two_col(compress=False),
-             'scanned.pdf': build_scanned(), 'encrypted.pdf': build_encrypted(), 'bad.pdf': b'This is not a PDF.'}
+             'scanned.pdf': build_scanned(), 'encrypted.pdf': build_encrypted(), 'bad.pdf': b'This is not a PDF.',
+             'aligned_cols.pdf': build_aligned_two_col(), 'three_col.pdf': build_three_col(),
+             'hard_features.pdf': build_hard(), 'form_xobject.pdf': build_form_xobject(),
+             'ucs2_font.pdf': build_ucs2_font()}
     for name in sorted(blobs):
         p = os.path.join(out_dir, name)
         with open(p, 'wb') as f:
@@ -472,7 +498,469 @@ def run_demo(out_dir, verbose=True):
               'result_verification': result.get('result_verification', {}).get('summary'),
               'scanned': scanned, 'encrypted': encrypted, 'bad_input': bad,
               'files': sorted(blobs)}
+    report['fixtures'] = _demo_fixtures(paths, cfg, out_dir)
     rpp_io.write_json(os.path.join(out_dir, 'demo_report.json'), report)
     if verbose:
         sys.stdout.write(rpp_io.dumps_stable(report))
     return 0
+
+
+BANNER_A = 'Synthetic Conference Preprints 2026'
+TITLE_A = 'Aligned Two-Column Layout: A Fictional Fixture'
+AUTHORS_A = 'A. Rivera, B. Chen and C. Okafor'
+AFFIL_A = 'Fictional Institute of Technology, Sample City'
+ALIGN_LEFT = [
+    ('H', '1. Introduction'),
+    ('B', 'This fictional page tests aligned columns.'),
+    ('B', 'Every sentence is invented for parsing.'),
+    ('B', 'Left and right rows share a baseline so a'),
+    ('B', 'naive reader would interleave the text.'),
+    ('B', 'The gutter between columns must win here.'),
+    ('H', '2. Methods'),
+    ('B', 'We place short sentences in two columns.'),
+    ('B', 'Body lines are long enough for a gutter.'),
+    ('B', 'The layout stays synthetic and controlled.'),
+    ('B', 'No real measurement appears in this row.'),
+    ('B', 'Only reading order is checked by this test.'),
+]
+ALIGN_RIGHT = [
+    ('H', '3. Results'),
+    ('B', 'The left column is read before this one.'),
+    ('B', 'Rows line up across the central gutter.'),
+    ('B', 'Each line ends with a simple full stop.'),
+    ('B', 'The fixture keeps every word fictional.'),
+    ('B', 'Alignment must not turn columns into rows.'),
+    ('H', '4. Conclusion'),
+    ('B', 'Aligned columns are ordered left to right.'),
+    ('B', 'The synthetic check confirms the behaviour.'),
+    ('B', 'No table should be detected on this page.'),
+    ('B', 'Captions and figures are absent by design.'),
+    ('B', 'Parsing stays deterministic for this fixture.'),
+]
+
+
+def _aligned_stream():
+    st = Stream()
+    st.text(54.0, 30.0, BANNER_A, 8.0)
+    st.text(54.0, 54.0, TITLE_A, 16.0)
+    st.text(54.0, 78.0, AUTHORS_A, 10.5)
+    st.text(54.0, 94.0, AFFIL_A, 9.0)
+    for i in range(len(ALIGN_LEFT)):
+        yb = 120.0 + 13.0 * i
+        for x, seq in ((54.0, ALIGN_LEFT), (318.0, ALIGN_RIGHT)):
+            kind, text = seq[i]
+            st.text(x, yb, text, 11.5 if kind == 'H' else 10.0)
+    st.text(300.0, 770.0, '1', 8.0)
+    return st
+
+
+def build_aligned_two_col():
+    '''One-page fictional article whose left and right rows share identical baselines.'''
+    c = _stream_obj('', _aligned_stream().data(), compress=True)
+    f1 = _shared_font_objs()[0]
+    res = '/Resources << /Font << /F1 5 0 R >> >>'
+    page = ('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] ' + res + ' /Contents 4 0 R >>').encode('ascii')
+    objs = [b'<< /Type /Catalog /Pages 2 0 R >>', b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+            page, c, f1]
+    return build_pdf(objs)
+
+
+def truth_aligned_two_col():
+    '''Ground truth for the fictional aligned two-column fixture.'''
+    headings = [{'number': n, 'title': t, 'level': 1}
+                for n, t in (('1', 'Introduction'), ('2', 'Methods'), ('3', 'Results'), ('4', 'Conclusion'))]
+    order = [BANNER_A, TITLE_A, AUTHORS_A, AFFIL_A]
+    order += [t for _k, t in ALIGN_LEFT] + [t for _k, t in ALIGN_RIGHT]
+    return {'file': 'aligned_cols.pdf', 'pages': 1, 'title': TITLE_A,
+            'authors': ['A. Rivera', 'B. Chen', 'C. Okafor'], 'affiliations': [AFFIL_A],
+            'front_matter': [BANNER_A], 'header_texts': [],
+            'headings': headings, 'reading_order_lines': order,
+            'native_columns': 2, 'native_method': 'column_gutter_xy'}
+
+
+def _order_metrics(parsed, truth, naive_text):
+    '''Token-level LCS of full_text against ground-truth reading order, skill vs naive stream baseline.'''
+    tt = rpp_io.tokens(' '.join(truth['reading_order_lines']))
+    st = rpp_io.tokens(parsed.get('full_text') or '')
+    nt = rpp_io.tokens(naive_text)
+    return {'order_lcs_skill': rpp_io.r4(rpp_io.lcs_ratio(tt, st)),
+            'order_lcs_naive': rpp_io.r4(rpp_io.lcs_ratio(tt, nt)),
+            'tokens_truth': len(tt), 'tokens_skill': len(st), 'tokens_naive': len(nt)}
+
+
+def _evaluate_columns(parsed, truth, naive_text):
+    '''Evaluate a multi-column fixture: structure, column basis, front matter and reading-order LCS.'''
+    meta = parsed.get('metadata') or {}
+    secs = parsed.get('sections') or []
+    basis = parsed.get('reading_order_basis') or []
+    p1 = basis[0] if basis else {}
+    sec_rows = [{'number': s.get('number'), 'title': s.get('title'), 'level': s.get('level')} for s in secs]
+    hf = parsed.get('headers_footers') or []
+    out = _order_metrics(parsed, truth, naive_text)
+    out['skill'] = {'title_ok': meta.get('title') == truth['title'],
+                    'authors_ok': meta.get('authors') == truth['authors'],
+                    'affiliations_ok': meta.get('affiliations') == truth['affiliations'],
+                    'front_matter_ok': (meta.get('front_matter') or []) == truth.get('front_matter', []),
+                    'title_basis': meta.get('title_basis'),
+                    'sections_found': len(secs), 'sections_match_truth': sec_rows == truth['headings'],
+                    'columns_page1': p1.get('columns'), 'method_page1': p1.get('method'),
+                    'gutters_page1': p1.get('gutters'),
+                    'basis_pages': len(basis),
+                    'tables_found': len(parsed.get('tables') or []),
+                    'equations_found': len(parsed.get('equations') or []),
+                    'references_found': len(parsed.get('references') or []),
+                    'headers_footers_removed': len(hf),
+                    'hf_roles': [h.get('role') for h in hf],
+                    'status': parsed.get('status'),
+                    'uncertainties': [u.get('kind') for u in parsed.get('uncertainties') or []]}
+    naive_norm = rpp_io.norm_ws(naive_text)
+    out['naive_baseline'] = {'header_leaks': sum(naive_norm.count(rpp_io.norm_ws(t)) for t in truth.get('header_texts', [])),
+                             'title': None, 'sections_found': 0, 'tables_found': 0, 'equations_found': 0,
+                             'references_found': 0, 'headers_footers_removed': 0,
+                             'order_lcs': out['order_lcs_naive'], 'tokens': out['tokens_naive']}
+    return out
+
+
+RUNHEAD_3 = 'Synthetic Three-Column Letters  Vol. 3, 2026'
+TITLE_3 = 'Three-Column Brief: A Fictional Layout Test'
+AUTHORS_3 = 'A. Rivera, B. Chen, C. Okafor, D. Sample, E. Example and F. Fictional'
+AFFIL_3 = 'Fictional Institute of Technology, Department of Synthetic Informatics, Sample City'
+XS_3 = [48.0, 222.0, 404.0]
+P1_3 = {
+    'C1': ['1. Introduction', 'This brief is fictional only.', 'It checks three column order.', 'Every line is invented here.', 'No real data appears below.', 'Readers should see column one.', 'Then column two follows it.', '2. Methods', 'We place lines in columns.', 'Each line has a simple end.', 'Wide gaps separate columns.', 'A header repeats on page two.', 'Footers are only page numbers.', 'Layout is plain and synthetic.'],
+    'C2': ['3. Results', 'Column two follows column one.', 'Each body line stays short.', 'No caption sits in this text.', 'This fixture checks the order.', 'Nothing here is a real result.', 'Only invented words are used.', '4. Discussion', 'Gutters come from geometry.', 'Three columns use two gutters.', 'Rows share a common baseline.', 'Reading order follows columns.', 'This paragraph is invented.', 'Checks end with a full stop.'],
+    'C3': ['5. Conclusion', 'Column three is read last now.', 'Column three closes the page.', 'All content is synthetic text.', 'No real paper has this layout.', 'The test only checks ordering.', 'Parsing stays deterministic.', 'Appendix', 'Extra lines fill column three.', 'They are only in this fixture.', 'Every claim here is invented.', 'The text has no real values.', 'Nothing here should be cited.', 'The appendix ends with this.'],
+}
+P2_3 = {
+    'C1': ['6. Robustness', 'Page two repeats the header.', 'Footers are removed again.', 'Columns keep the same order.', 'Robustness is fictional here.', 'No real test was performed.', '7. Limitations', 'Only invented limits appear.', 'Short lines fit each column.', 'Each column has its own gap.', 'Nothing here is measured.', 'The text is a parser fixture.'],
+    'C2': ['8. Outlook', 'Outlook is a fictional label.', 'The synthetic text ends soon.', 'No figure or table is shown.', 'The middle column stays plain.', 'Every word is made up here.', 'Rows never merge across gaps.', 'The gutter is wide and clear.', 'Three columns appear again.', 'The parser reads left first.', 'Then it reads the middle one.', 'The right column comes last.'],
+    'C3': ['The last column has no title.', 'It continues the same section.', 'Every line is short and plain.', 'The page ends with this block.', 'No tables hide in this text.', 'Citations are absent here.', 'Nothing here should be quoted.', 'This fixture is almost done.', 'Only the footer remains below.', 'It is removed as a number.', 'All three columns were read.', 'The synthetic check ends here.'],
+}
+
+
+def _is_head_3(t, pno):
+    if t == 'Appendix':
+        return True
+    if pno == 1:
+        return t[:1].isdigit() and t[1:3] == '. '
+    return t[:2] in ('6.', '7.', '8.')
+
+
+def _three_col_stream(pno):
+    st = Stream()
+    st.text(48.0, 32.0, RUNHEAD_3, 8.0)
+    st.text(300.0, 760.0, str(pno), 8.0)
+    if pno == 1:
+        st.text(54.0, 60.0, TITLE_3, 16.0)
+        st.text(54.0, 84.0, AUTHORS_3, 10.5)
+        st.text(54.0, 100.0, AFFIL_3, 9.0)
+        cols = [P1_3['C1'], P1_3['C2'], P1_3['C3']]
+        y0 = 130.0
+    else:
+        cols = [P2_3['C1'], P2_3['C2'], P2_3['C3']]
+        y0 = 82.0
+    for i in range(max(len(c) for c in cols)):
+        for ci, lines in enumerate(cols):
+            if i < len(lines):
+                t = lines[i]
+                st.text(XS_3[ci], y0 + 12.5 * i, t, 11.5 if _is_head_3(t, pno) else 10.0)
+    return st
+
+
+def build_three_col(compress=True):
+    '''Two-page fictional article in three columns; content rows are emitted interleaved across columns.'''
+    f1 = _shared_font_objs()[0]
+    c1 = _stream_obj('', _three_col_stream(1).data(), compress=compress)
+    c2 = _stream_obj('', _three_col_stream(2).data(), compress=compress)
+    res = '/Resources << /Font << /F1 7 0 R >> >>'
+    page1 = ('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] ' + res + ' /Contents 4 0 R >>').encode('ascii')
+    page2 = ('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] ' + res + ' /Contents 6 0 R >>').encode('ascii')
+    objs = [b'<< /Type /Catalog /Pages 2 0 R >>', b'<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>',
+            page1, c1, page2, c2, f1]
+    return build_pdf(objs)
+
+
+def truth_three_col():
+    '''Ground truth for the fictional three-column fixture.'''
+    heads = [('1', 'Introduction'), ('2', 'Methods'), ('3', 'Results'), ('4', 'Discussion'),
+             ('5', 'Conclusion'), (None, 'Appendix'), ('6', 'Robustness'), ('7', 'Limitations'), ('8', 'Outlook')]
+    headings = [{'number': n, 'title': t, 'level': 1} for n, t in heads]
+    order = [TITLE_3, AUTHORS_3, AFFIL_3]
+    for pg in (P1_3, P2_3):
+        for key in ('C1', 'C2', 'C3'):
+            order += pg[key]
+    return {'file': 'three_col.pdf', 'pages': 2, 'title': TITLE_3,
+            'authors': ['A. Rivera', 'B. Chen', 'C. Okafor', 'D. Sample', 'E. Example', 'F. Fictional'],
+            'affiliations': [AFFIL_3], 'front_matter': [], 'header_texts': [RUNHEAD_3],
+            'headings': headings, 'reading_order_lines': order,
+            'native_columns': 3, 'native_method': 'multi_column_gutter_xy'}
+
+
+BANNER_H = 'Synthetic Preprints in Materials  DOI 10.9999/fict.2026.0001'
+TITLE_H = 'Traceable Parsing of Scripts, Hyphenation and References'
+AUTHORS_H = 'D. Sample, E. Example and F. Fictional'
+AFFIL_H = 'Institute of Fictional Informatics, Example University, Sample City'
+ABSTRACT_H = ['This fictional article collects text features that a parser must',
+              'keep traceable: scripts, hyphenation, a ligature and a small',
+              'table. Every value and reference below is entirely invented.']
+KEYWORDS_H = 'Keywords: scripts; hyphenation; references; fixture'
+EQ_H = 'P = α x + γ (2)'
+M1_H = 'We model the fictional electrode with a simple'
+M2_H = 'algebraic relation between power and flux.'
+M3_SEGS = [('where ', {}), ('α', {'font': 'F2'}), (' and ', {}), ('γ', {'font': 'F2'}), (' are fictional constants and x', {})]
+M3_H = 'where α and γ are fictional constants and x'
+M4_H = 'is a synthetic control variable.'
+M5_H = 'For every fictitious sample the power flux plot'
+M6_H = 'is linear. The electrochemical response'
+C1_H = 'continues across the page boundary in this fixture.'
+R1_H = 'Synthetic electrical readings appear in Table 2.'
+CAP_H = 'Table 2. Synthetic electrical readings.'
+TABLE_ROWS_H = [['Sample', 'Voltage (V)', 'Current (mA)', 'Note'], ['S1', '1.20', '3.40', 'ok'],
+                ['S2', '1.25', '3.55', 'ok'], ['S3', '1.30', '3.60', 'ok']]
+TABLE_COLS_X_H = [54.0, 180.0, 300.0, 430.0]
+D1_H = 'The readings are invented and serve only to test'
+D2_H = 'table extraction in this fictional document.'
+REF_H = ['1. Rivera, A., and Chen, B. (2023). Layered electrodes. J. Synth. Mat. 12, 1-9. doi:10.1234/jsm.2023.001',
+         '2. Okafor, C. (2024). Synthetic response curves. Imaginary Reviews 3, 45-52. https://example.org/fict/okaf',
+         '3. Sample, D. (2025). Text grids without real data. Fake Press, 7, 100-110. arXiv:2501.00003']
+
+
+def _hard_stream_p1():
+    st = Stream()
+    st.text(54.0, 34.0, BANNER_H, 8.0)
+    st.text(54.0, 58.0, TITLE_H, 16.0)
+    st.text(54.0, 80.0, AUTHORS_H, 10.5)
+    st.text(54.0, 96.0, AFFIL_H, 9.0)
+    st.text(54.0, 118.0, 'Abstract', 11.5)
+    for yb, t in zip((134.0, 147.0, 160.0), ABSTRACT_H):
+        st.text(54.0, yb, t, 10.0)
+    st.text(54.0, 180.0, KEYWORDS_H, 10.0)
+    st.text(54.0, 204.0, '1. Introduction', 11.5)
+    st.text(54.0, 220.0, 'The electro-', 10.0)
+    st.runs(233.0, _lay_runs(233.0, [('chemical response of layered oxides', {}),
+                                      ('2', {'size': 6.5, 'rise': 3.2, 'gap': 2.5}),
+                                      (' has been studied', {'gap': 2.5}),
+                                      ('3', {'size': 6.5, 'rise': 3.2, 'gap': 2.5}),
+                                      ('.', {'gap': 0.5})], 10.0), 10.0)
+    st.runs(246.0, _lay_runs(246.0, [('In this fixture the ', {}), ('ﬁrst-order', {'font': 'F2'}),
+                                      (' trend is fully', {})], 10.0), 10.0)
+    st.text(54.0, 259.0, 'synthetic and carries no physical meaning.', 10.0)
+    st.text(54.0, 284.0, '2. Methods', 11.5)
+    st.text(54.0, 300.0, M1_H, 10.0)
+    st.text(54.0, 313.0, M2_H, 10.0)
+    st.runs(341.0, [(54.0, 'F1', 'P = '), (74.0, 'F2', 'α'), (80.0, 'F1', ' x + '),
+                    (105.0, 'F2', 'γ'), (540.0, 'F1', '(2)')], 10.0)
+    st.runs(363.0, _lay_runs(363.0, M3_SEGS, 10.0), 10.0)
+    st.text(54.0, 376.0, M4_H, 10.0)
+    st.text(54.0, 398.0, M5_H, 10.0)
+    st.text(54.0, 411.0, M6_H, 10.0)
+    st.text(300.0, 764.0, '1', 8.0)
+    return st
+
+
+def _hard_stream_p2():
+    st = Stream()
+    st.text(54.0, 764.0, '2', 8.0)
+    st.text(54.0, 84.0, C1_H, 10.0)
+    st.text(54.0, 108.0, '3. Results', 11.5)
+    st.text(54.0, 126.0, R1_H, 10.0)
+    st.text(54.0, 150.0, CAP_H, 9.5)
+    for i, row in enumerate(TABLE_ROWS_H):
+        yb = 166.0 + 14.0 * i
+        st.runs(yb, [(x, 'F1', cell) for x, cell in zip(TABLE_COLS_X_H, row)], 10.0)
+    st.text(54.0, 236.0, '4. Discussion', 11.5)
+    st.text(54.0, 254.0, D1_H, 10.0)
+    st.text(54.0, 267.0, D2_H, 10.0)
+    st.text(54.0, 292.0, 'References', 11.5)
+    for yb, t in zip((310.0, 322.4, 334.8), REF_H):
+        st.text(54.0, yb, t, 9.0)
+    return st
+
+
+def build_hard():
+    '''Two-page fictional article with scripts, hyphenation, ligature, equation, table and 3 references.'''
+    f1, f2, tu, cid, desc = _shared_font_objs()
+    c1 = _stream_obj('', _hard_stream_p1().data(), compress=True)
+    c2 = _stream_obj('', _hard_stream_p2().data(), compress=True)
+    res = '/Resources << /Font << /F1 7 0 R /F2 8 0 R >> >>'
+    page1 = ('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] ' + res + ' /Contents 4 0 R >>').encode('ascii')
+    page2 = ('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] ' + res + ' /Contents 6 0 R >>').encode('ascii')
+    objs = [b'<< /Type /Catalog /Pages 2 0 R >>', b'<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>',
+            page1, c1, page2, c2, f1, f2, tu, cid, desc]
+    return build_pdf(objs)
+
+
+def truth_hard():
+    '''Ground truth for the fictional hard-features fixture.'''
+    headings = [{'number': n, 'title': t, 'level': 1}
+                for n, t in (('1', 'Introduction'), ('2', 'Methods'), ('3', 'Results'),
+                             ('4', 'Discussion'), (None, 'References'))]
+    order = [BANNER_H, TITLE_H, AUTHORS_H, AFFIL_H, 'Abstract'] + ABSTRACT_H + [KEYWORDS_H, '1. Introduction',
+             'The electrochemical response of layered oxides 2 has been studied 3.',
+             'In this fixture the first-order trend is fully synthetic and carries no physical meaning.',
+             '2. Methods', M1_H + ' ' + M2_H, EQ_H, M3_H + ' ' + M4_H, M5_H + ' ' + M6_H,
+             C1_H, '3. Results', R1_H, CAP_H] + [' '.join(r) for r in TABLE_ROWS_H]
+    order += ['4. Discussion', D1_H + ' ' + D2_H, 'References'] + REF_H
+    refs = [{'label': '1.', 'year': '2023', 'authors': 'Rivera, A., and Chen, B.', 'title': 'Layered electrodes',
+             'venue': 'J. Synth. Mat. 12, 1-9', 'doi': '10.1234/jsm.2023.001', 'url': None, 'arxiv': None},
+            {'label': '2.', 'year': '2024', 'authors': 'Okafor, C.', 'title': 'Synthetic response curves',
+             'venue': 'Imaginary Reviews 3, 45-52', 'doi': None, 'url': 'https://example.org/fict/okaf', 'arxiv': None},
+            {'label': '3.', 'year': '2025', 'authors': 'Sample, D.', 'title': 'Text grids without real data',
+             'venue': 'Fake Press, 7, 100-110', 'doi': None, 'url': None, 'arxiv': '2501.00003'}]
+    return {'file': 'hard_features.pdf', 'pages': 2, 'title': TITLE_H,
+            'authors': ['D. Sample', 'E. Example', 'F. Fictional'], 'affiliations': [AFFIL_H],
+            'abstract_contains': 'fictional article collects text features',
+            'keywords': ['scripts', 'hyphenation', 'references', 'fixture'],
+            'front_matter': [rpp_io.norm_ws(BANNER_H)], 'headings': headings, 'header_texts': [],
+            'equation': {'number': '2', 'text': 'P = α x + γ', 'symbols': ['α', 'γ']},
+            'table': {'caption': CAP_H, 'rows': TABLE_ROWS_H, 'n_rows': 4, 'n_cols': 4, 'numeric_cols': [1, 2]},
+            'sup_scripts': ['2', '3'], 'dehyphenated': 'electrochemical', 'ligature': 'first-order',
+            'references': refs,
+            'continuation_pair': [M5_H + ' ' + M6_H, C1_H],
+            'reading_order_lines': order}
+
+
+def _evaluate_hard(parsed, truth, naive_text):
+    '''Evaluate the hard-features fixture: scripts, hyphenation, equation, table, references and page links.'''
+    meta = parsed.get('metadata') or {}
+    secs = parsed.get('sections') or []
+    eqs = parsed.get('equations') or []
+    tabs = parsed.get('tables') or []
+    refs = parsed.get('references') or []
+    blocks = parsed.get('blocks') or []
+    hf = parsed.get('headers_footers') or []
+    sec_rows = [{'number': s.get('number'), 'title': s.get('title'), 'level': s.get('level')} for s in secs]
+    eq_ok = (len(eqs) == 1 and eqs[0].get('number') == truth['equation']['number']
+             and eqs[0].get('text') == truth['equation']['text']
+             and eqs[0].get('symbols') == truth['equation']['symbols'])
+    ts = truth['table']
+    tab_ok = (len(tabs) == 1 and tabs[0].get('rows') == ts['rows']
+              and tabs[0].get('n_rows') == ts['n_rows'] and tabs[0].get('n_cols') == ts['n_cols']
+              and tabs[0].get('numeric_cols') == ts['numeric_cols'] and tabs[0].get('caption') == ts['caption'])
+    ref_keys = ('label', 'year', 'authors', 'title', 'venue', 'doi', 'url', 'arxiv')
+    ref_rows = [{k: r.get(k) for k in ref_keys} for r in refs]
+    sup = []
+    for b in blocks:
+        for s in b.get('scripts') or []:
+            if s.get('kind') == 'sup':
+                sup.append(s.get('text'))
+    first, second = truth['continuation_pair']
+    link_ok = False
+    for b in blocks:
+        nxt = b.get('continued_to')
+        if nxt and first[-30:] in (b.get('text') or ''):
+            other = next((x for x in blocks if x.get('id') == nxt), None)
+            if other is not None and other.get('continued_from') == b.get('id') and (other.get('text') or '').startswith(second):
+                link_ok = True
+    links = [(b.get('id'), b.get('continued_to'), b.get('continued_from')) for b in blocks
+             if b.get('continued_to') or b.get('continued_from')]
+    text = parsed.get('full_text') or ''
+    out = _order_metrics(parsed, truth, naive_text)
+    out['skill'] = {'title_ok': meta.get('title') == truth['title'],
+                    'authors_ok': meta.get('authors') == truth['authors'],
+                    'affiliations_ok': meta.get('affiliations') == truth['affiliations'],
+                    'abstract_ok': truth['abstract_contains'] in (meta.get('abstract') or ''),
+                    'keywords_ok': meta.get('keywords') == truth['keywords'],
+                    'front_matter_ok': (meta.get('front_matter') or []) == truth['front_matter'],
+                    'title_basis': meta.get('title_basis'),
+                    'sections_found': len(secs), 'sections_match_truth': sec_rows == truth['headings'],
+                    'equations_found': len(eqs), 'equation_ok': eq_ok,
+                    'tables_found': len(tabs), 'table_ok': tab_ok,
+                    'references_found': len(refs), 'references_ok': ref_rows == truth['references'],
+                    'reference_rows': ref_rows,
+                    'sup_scripts': sup, 'sup_scripts_ok': sup == truth['sup_scripts'],
+                    'dehyphenated_ok': truth['dehyphenated'] in text,
+                    'ligature_ok': truth['ligature'] in text,
+                    'cross_page_link_ok': link_ok, 'cross_page_links': links,
+                    'headers_footers_removed': len(hf),
+                    'page_number_blocks_left': sum(1 for b in blocks if b.get('role') == 'page_number'),
+                    'garbled_chars': (parsed.get('diagnostics') or {}).get('garbled_chars'),
+                    'status': parsed.get('status'),
+                    'uncertainties': [u.get('kind') for u in parsed.get('uncertainties') or []]}
+    out['naive_baseline'] = {'order_lcs': out['order_lcs_naive'], 'tokens': out['tokens_naive'],
+                             'title': None, 'sections_found': 0, 'tables_found': 0, 'equations_found': 0,
+                             'references_found': 0, 'headers_footers_removed': 0, 'header_footer_leaks': 1}
+    return out
+
+
+FORM_TITLE = 'Form XObject Fixture'
+FORM_BODY = 'Form XObject body text recovered by the native reader.'
+UCS2_TITLE = 'UCS2 Font Fixture'
+UCS2_BODY = 'UCS2 font text without a ToUnicode map.'
+
+
+def build_form_xobject():
+    '''One-page PDF whose body text lives inside a compressed Form XObject invoked by Do.'''
+    f1 = _shared_font_objs()[0]
+    st = Stream()
+    st.text(54.0, 72.0, FORM_TITLE, 18.0)
+    c = _stream_obj('', st.data() + b'q 1 0 0 1 0 0 cm /Fm1 Do Q\n', compress=True)
+    fst = Stream()
+    fst.text(72.0, 100.0, FORM_BODY, 12.0)
+    form = _stream_obj('/Type /XObject /Subtype /Form /BBox [0 0 612 792] '
+                       '/Resources << /Font << /F1 5 0 R >> >>', fst.data(), compress=True)
+    res = '/Resources << /Font << /F1 5 0 R >> /XObject << /Fm1 6 0 R >> >>'
+    page = ('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] ' + res + ' /Contents 4 0 R >>').encode('ascii')
+    objs = [b'<< /Type /Catalog /Pages 2 0 R >>', b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+            page, c, f1, form]
+    return build_pdf(objs)
+
+
+def _ucs2_hex(text):
+    return '<' + ''.join('%04X' % ord(ch) for ch in text) + '>'
+
+
+def build_ucs2_font():
+    '''One-page PDF using a Type0 font with /Encoding /UniGB-UCS2-H and no ToUnicode map.'''
+    st = Stream()
+    st.ops.append('BT /F3 18.00 Tf 1 0 0 1 54.00 %.2f Tm %s Tj ET' % (PAGE_H - 72.0, _ucs2_hex(UCS2_TITLE)))
+    st.ops.append('BT /F3 12.00 Tf 1 0 0 1 54.00 %.2f Tm %s Tj ET' % (PAGE_H - 100.0, _ucs2_hex(UCS2_BODY)))
+    c = _stream_obj('', st.data(), compress=True)
+    type0 = (b'<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UCS2-H '
+             b'/DescendantFonts [6 0 R] >>')
+    cid = (b'<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light '
+           b'/CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 2 >> '
+           b'/FontDescriptor 7 0 R /DW 1000 >>')
+    desc = (b'<< /Type /FontDescriptor /FontName /STSong-Light /Flags 4 /FontBBox [0 -200 1000 800] '
+            b'/ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>')
+    res = '/Resources << /Font << /F3 5 0 R >> >>'
+    page = ('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] ' + res + ' /Contents 4 0 R >>').encode('ascii')
+    objs = [b'<< /Type /Catalog /Pages 2 0 R >>', b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+            page, c, type0, cid, desc]
+    return build_pdf(objs)
+
+
+def _demo_fixtures(paths, cfg, out_dir):
+    '''Run native extraction on the extended fixtures and collect compact diagnostics for the demo report.'''
+    import rpp_backends
+    import rpp_struct
+    import rpp_verify
+    out = {}
+    specs = [('aligned', 'aligned_cols.pdf', truth_aligned_two_col, _evaluate_columns),
+             ('three_col', 'three_col.pdf', truth_three_col, _evaluate_columns),
+             ('hard', 'hard_features.pdf', truth_hard, _evaluate_hard)]
+    for key, name, truth_fn, ev_fn in specs:
+        p = paths[name]
+        doc = rpp_backends.extract_document(p, backend='native', ocr='off')
+        parsed = rpp_struct.build_document(doc, cfg)
+        ver = rpp_verify.verify_parsed(parsed)
+        ev = ev_fn(parsed, truth_fn(), naive_stream_text(p))
+        ev['verification'] = ver['summary']
+        ev['blocks'] = len(parsed.get('blocks') or [])
+        out[key] = ev
+        if key == 'hard':
+            rpp_io.write_json(os.path.join(out_dir, 'hard_parsed.json'), parsed)
+            rpp_io.write_text(os.path.join(out_dir, 'hard_reading.md'), rpp_struct.render_markdown(parsed))
+    for key, name, body, title in (('form_xobject', 'form_xobject.pdf', FORM_BODY, FORM_TITLE),
+                                   ('ucs2_font', 'ucs2_font.pdf', UCS2_BODY, UCS2_TITLE)):
+        p = paths[name]
+        doc = rpp_backends.extract_document(p, backend='native', ocr='off')
+        parsed = rpp_struct.build_document(doc, cfg)
+        ver = rpp_verify.verify_parsed(parsed)
+        meta = parsed.get('metadata') or {}
+        out[key] = {'status': parsed.get('status'), 'title': meta.get('title'),
+                    'title_ok': meta.get('title') == title,
+                    'body_recovered': body in (parsed.get('full_text') or ''),
+                    'garbled_chars': (parsed.get('diagnostics') or {}).get('garbled_chars'),
+                    'backend': doc.get('backend'), 'verification': ver['summary']}
+    return out

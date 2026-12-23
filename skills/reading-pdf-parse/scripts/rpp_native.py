@@ -512,6 +512,37 @@ class NativePdf:
                     image_count += 1
         return fonts, image_count
 
+    def page_xobjects(self, resources, depth=0, seen=None):
+        '''Collect Form XObjects (with decoded streams, fonts and nested forms) for text interpretation.'''
+        out = {}
+        if depth > 3:
+            return out
+        seen = set(seen or ())
+        res = self.resolve(resources)
+        if not isinstance(res, dict):
+            return out
+        xobjs = self.resolve(res.get('XObject'))
+        if not isinstance(xobjs, dict):
+            return out
+        for name, ref in xobjs.items():
+            key = ref[0] if isinstance(ref, PdfRef) else id(ref)
+            if key in seen:
+                continue
+            xo = self.resolve(ref)
+            if not (isinstance(xo, tuple) and len(xo) == 3 and xo[0] == 'stream'):
+                continue
+            dct = xo[1]
+            if self._name(dct.get('Subtype')) != 'Form':
+                continue
+            try:
+                raw = decode_stream(dct, xo[2], self.resolve)
+                ffonts, _cnt = self.page_fonts(dct.get('Resources'))
+                fx = self.page_xobjects(dct.get('Resources'), depth + 1, seen | {key})
+                out[str(name)] = (dct, raw, ffonts, fx)
+            except RppError as e:
+                self.warnings.append('form xobject %s unreadable: %s' % (name, e))
+        return out
+
     def _parse_cid_widths(self, font, cid):
         w = self.resolve(cid.get('W'))
         if not isinstance(w, list):
@@ -546,7 +577,7 @@ class NativePdf:
         sub = self._name(fd.get('Subtype')) or ''
         font = {'raw_subtype': sub, 'type0': sub == 'Type0', 'tounicode': None, 'widths': {},
                 'default_width': 500.0, 'base_enc': 'cp1252', 'diff': {}, 'name': self._name(fd.get('BaseFont')) or '',
-                'bold': False, 'garbled': False}
+                'bold': False, 'garbled': False, 'ucs2': False}
         bf = font['name'].lower()
         font['bold'] = ('bold' in bf or 'black' in bf or 'heavy' in bf)
         try:
@@ -568,7 +599,10 @@ class NativePdf:
                 bf2 = (self._name(cid.get('BaseFont')) or '').lower()
                 if 'bold' in bf2:
                     font['bold'] = True
-            if not font['tounicode']:
+            enc_name = (self._name(fd.get('Encoding')) or '').upper()
+            if (not font['tounicode']) and ('UCS2' in enc_name or 'UTF16' in enc_name):
+                font['ucs2'] = True
+            if not font['tounicode'] and not font['ucs2']:
                 font['garbled'] = True
         else:
             enc = self.resolve(fd.get('Encoding'))
@@ -644,7 +678,7 @@ def content_tokens(data):
         else:
             yield ('val', v)
 
-def interpret_content(data, fonts, box):
+def interpret_content(data, fonts, box, state0=None, xobjects=None, depth=0):
     '''Walk one page content stream, returning positioned text runs and a shape counter.'''
     counts = {'drawings': 0, 'garbled': 0}
     runs = []
@@ -652,6 +686,10 @@ def interpret_content(data, fonts, box):
         return {'ctm': [1, 0, 0, 1, 0, 0], 'font': '', 'size': 12.0, 'tc': 0.0, 'tw': 0.0,
                 'tz': 1.0, 'tl': 0.0, 'ts': 0.0}
     st = blank_state()
+    if state0:
+        for k in st:
+            if k in state0:
+                st[k] = list(state0[k]) if k == 'ctm' else state0[k]
     stack = []
     tm = [1, 0, 0, 1, 0, 0]
     tlm = [1, 0, 0, 1, 0, 0]
@@ -685,7 +723,11 @@ def interpret_content(data, fonts, box):
             if tounicode is not None:
                 ch = tounicode.get(code)
             if ch is None:
-                if type0:
+                if type0 and tounicode is None and font.get('ucs2'):
+                    ch = chr(code) if (0 <= code < 0xd800 or 0xe000 <= code <= 0xfffd) else chr(0xfffd)
+                    if ch == chr(0xfffd):
+                        garbled = True
+                elif type0:
                     ch = chr(0xfffd)
                     garbled = True
                 elif code in diff:
@@ -783,6 +825,23 @@ def interpret_content(data, fonts, box):
                 tlm = _mul([1, 0, 0, 1, 0, -st['tl']], tlm)
                 tm = list(tlm)
                 show(operands[-1])
+            elif op == 'Do' and operands:
+                xo = (xobjects or {}).get(str(operands[-1]))
+                if xo is not None and depth < 4:
+                    fdict, fdata, ffonts, fxobjs = xo
+                    mat = fdict.get('Matrix') or [1, 0, 0, 1, 0, 0]
+                    try:
+                        mat = [float(v) for v in mat[:6]]
+                    except Exception:
+                        mat = [1, 0, 0, 1, 0, 0]
+                    sub_state = dict(st)
+                    sub_state['ctm'] = _mul(mat, st['ctm'])
+                    merged_fonts = dict(fonts)
+                    merged_fonts.update(ffonts)
+                    sub_runs, sub_counts = interpret_content(fdata, merged_fonts, box, state0=sub_state,
+                                                             xobjects=fxobjs, depth=depth + 1)
+                    runs.extend(sub_runs)
+                    counts['garbled'] += sub_counts.get('garbled', 0)
             elif op in ('re', 'm', 'l', 'c', 'v', 'y', 'f', 'F', 'f*', 'S', 's', 'B', 'b', 'h'):
                 counts['drawings'] += 1
         except Exception:
@@ -805,15 +864,30 @@ def group_runs(runs):
     if not runs:
         return []
     ordered = sorted(runs, key=lambda r: (r['yb'], r['x0']))
-    groups = []
+    rows = []
     for r in ordered:
-        if groups:
-            g = groups[-1]
-            ref = g['_ref']
-            if abs(r['yb'] - ref['yb']) <= max(1.2, 0.45 * max(r['size'], ref['size'])):
+        row = rows[-1] if rows else None
+        if row is not None:
+            size = max(row['max_size'], r['size'])
+            if abs(r['yb'] - row['yb_ref']) <= max(1.2, 0.45 * size):
+                row['runs'].append(r)
+                if r['size'] > row['max_size']:
+                    row['max_size'] = r['size']
+                    row['yb_ref'] = r['yb']
+                elif r['size'] == row['max_size']:
+                    row['yb_ref'] = 0.5 * (row['yb_ref'] + r['yb'])
+                continue
+        rows.append({'runs': [r], 'yb_ref': r['yb'], 'max_size': r['size']})
+    groups = []
+    for row in rows:
+        row_groups = []
+        for r in sorted(row['runs'], key=lambda r: (r['x0'], r['yb'])):
+            if row_groups:
+                g = row_groups[-1]
+                size = max(r['size'], g['_ref']['size'])
                 gap = r['x0'] - g['x1']
-                tol = 0.55 * max(r['size'], ref['size'])
-                lim = max(4.0 * max(r['size'], ref['size']), 36.0)
+                tol = 0.55 * size
+                lim = max(1.7 * size, 16.0)
                 if -tol <= gap <= lim or (r['x0'] >= g['x1'] - 0.5 and _is_eq_tag(r['text'])):
                     g['runs'].append(r)
                     g['x1'] = max(g['x1'], r['x1'])
@@ -823,7 +897,8 @@ def group_runs(runs):
                     g['runs'].append(r)
                     g['x0'] = min(g['x0'], r['x0'])
                     continue
-        groups.append({'runs': [r], '_ref': r, 'x0': r['x0'], 'x1': r['x1']})
+            row_groups.append({'runs': [r], '_ref': r, 'x0': r['x0'], 'x1': r['x1']})
+        groups.extend(row_groups)
     out = []
     for g in groups:
         rs = sorted(g['runs'], key=lambda r: r['x0'])
@@ -854,10 +929,28 @@ def group_runs(runs):
         flags = []
         if any(r.get('garbled') for r in clean):
             flags.append('garbled')
-        out.append({'bbox': [rpp_io.r4(min(b[0] for b in boxes)), rpp_io.r4(min(b[1] for b in boxes)),
-                             rpp_io.r4(max(b[2] for b in boxes)), rpp_io.r4(max(b[3] for b in boxes))],
-                    'text': text, 'size': rpp_io.r4(size), 'font': clean[0].get('font') or '',
-                    'bold': bold, 'runs': truns, 'flags': flags})
+        scripts = []
+        base_size = max([r['size'] for r in clean if r['text']] or [0.0])
+        big_rs = [r for r in clean if r['text'] and r['size'] >= 0.85 * base_size]
+        ref_yb = rpp_io.median([r['yb'] for r in big_rs]) if big_rs else None
+        if base_size > 0 and ref_yb is not None:
+            for r in clean:
+                stxt = rpp_io.norm_ws(r['text'])
+                if not stxt or len(stxt) > 16 or r['size'] > 0.8 * base_size:
+                    continue
+                dy = r['yb'] - ref_yb
+                kind = 'sup' if dy <= -0.145 * base_size else ('sub' if dy >= 0.115 * base_size else None)
+                if kind:
+                    scripts.append({'kind': kind, 'text': stxt,
+                                    'bbox': [rpp_io.r4(r['x0']), rpp_io.r4(r['yb'] - 0.8 * r['size']),
+                                             rpp_io.r4(r['x1']), rpp_io.r4(r['yb'] + 0.2 * r['size'])]})
+        item = {'bbox': [rpp_io.r4(min(b[0] for b in boxes)), rpp_io.r4(min(b[1] for b in boxes)),
+                         rpp_io.r4(max(b[2] for b in boxes)), rpp_io.r4(max(b[3] for b in boxes))],
+                'text': text, 'size': rpp_io.r4(size), 'font': clean[0].get('font') or '',
+                'bold': bold, 'runs': truns, 'flags': flags}
+        if scripts:
+            item['scripts'] = scripts
+        out.append(item)
     out.sort(key=lambda ln: (ln['bbox'][1], ln['bbox'][0]))
     return out
 
@@ -873,8 +966,9 @@ def native_extract(path):
     for i, (node, inh) in enumerate(doc.pages):
         box = doc.page_box(node, inh)
         fonts, image_count = doc.page_fonts(inh.get('Resources'))
+        xobjs = doc.page_xobjects(inh.get('Resources'))
         content = doc.page_content(node)
-        runs, counts = interpret_content(content, fonts, box)
+        runs, counts = interpret_content(content, fonts, box, xobjects=xobjs)
         lines = group_runs(runs)
         garbled += counts['garbled']
         pages.append({'page': i + 1, 'width': round(box[2] - box[0], 2), 'height': round(box[3] - box[1], 2),

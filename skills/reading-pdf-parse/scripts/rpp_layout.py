@@ -6,7 +6,10 @@ import rpp_io
 PN_PATTERNS = [re.compile('^[0-9]{1,4}$'),
                re.compile('^[-\u2013\u2014] [0-9]{1,4} [-\u2013\u2014]$'),
                re.compile('^page [0-9]{1,4}( of [0-9]{1,4})?$'),
-               re.compile('^[ivxlc]{1,7}$')]
+               re.compile('^[ivxlc]{1,7}$'),
+               re.compile('^[\u00b7\u2022|] [0-9]{1,4}$'),
+               re.compile('^[0-9]{1,4} [\u00b7\u2022|]$'),
+               re.compile('^[\u00b7\u2022|]?[ \t]*[0-9]{1,4}[ \t]*[\u00b7\u2022|]?$')]
 UNIT_HEAD_RE = re.compile(r'^(?:[0-9]{1,2}(?:\.[0-9]{1,2}){0,3}\.?|[IVXLC]{1,5}\.)[ \t]+[A-Z]')
 CAPTION_START_RE = re.compile(r'^(?:Figure|Fig\.?|Table|Scheme|Chart|Extended Data|Supplementary|图|表)[ \t]*[A-Z]?[0-9]')
 FOOT_MARK_RE = re.compile('^[\u2020\u2021\u00a7\u00b6\u2217*\u2709]')
@@ -109,34 +112,25 @@ def _content_bounds(lines, width):
     hi = float(xs1[min(n - 1, int(n * 0.98))])
     return lo, max(hi, lo + 1.0)
 
-def _find_gutter(lines, lo, hi, cfg):
+def _sub_gaps(ivs, lo, hi, cfg, c_margin=0.22):
     W = hi - lo
-    if len(lines) < 6 or W <= 40:
-        return None
-    wide_thresh = 0.55 * W
-    ivs = []
-    for l in lines:
-        b = l['bbox']
-        if (b[2] - b[0]) >= wide_thresh:
-            continue
-        ivs.append((b[0], b[2], (b[1] + b[3]) / 2.0, len(l.get('text') or '')))
-    if len(ivs) < 6:
-        return None
-    ivs.sort(key=lambda t: (t[0], t[1]))
+    if len(ivs) < 6 or W <= 40:
+        return []
     min_gap = max(cfg['col_gap_pt'], cfg['col_gap_frac'] * W)
+    ivs = sorted(ivs, key=lambda t: (t[0], t[1]))
     cur_end = ivs[0][1]
-    gaps = []
     left_count = 1
+    cands = []
     for k in range(1, len(ivs)):
         x0, x1 = ivs[k][0], ivs[k][1]
         if x0 - cur_end >= min_gap:
-            gaps.append((cur_end, x0, left_count, len(ivs) - left_count))
+            cands.append((cur_end, x0, left_count, len(ivs) - left_count))
         cur_end = max(cur_end, x1)
         left_count = k + 1
-    best = None
-    for g0, g1, nl, nr in gaps:
+    out = []
+    for g0, g1, nl, nr in cands:
         center = (g0 + g1) / 2.0
-        if center < lo + 0.22 * W or center > lo + 0.78 * W:
+        if center < lo + c_margin * W or center > hi - c_margin * W:
             continue
         if nl < 3 or nr < 3:
             continue
@@ -144,15 +138,46 @@ def _find_gutter(lines, lo, hi, cfg):
         right = [t for t in ivs if t[0] >= g1 - 0.5]
         if sum(1 for t in left if t[3] >= 24) < 3 or sum(1 for t in right if t[3] >= 24) < 3:
             continue
-        pairs = 0
-        for r in right:
-            if any(abs(r[2] - l2[2]) <= 2.0 for l2 in left):
-                pairs += 1
-        if pairs > 0.5 * max(1, min(len(left), len(right))):
+        pairs = sum(1 for r in right if any(abs(r[2] - l2[2]) <= 2.0 for l2 in left))
+        med_l = rpp_io.median([t[3] for t in left]) or 0
+        med_r = rpp_io.median([t[3] for t in right]) or 0
+        if pairs > 0.5 * max(1, min(len(left), len(right))) and min(med_l, med_r) < 20:
             continue
-        if best is None or (g1 - g0) > (best[1] - best[0]):
-            best = (g0, g1)
-    return best
+        out.append((g0, g1))
+    return out
+
+
+def _find_gutters(lines, lo, hi, cfg, max_cols=3):
+    W = hi - lo
+    if len(lines) < 6 or W <= 40:
+        return []
+    wide_thresh = 0.55 * W
+    ivs = []
+    for l in lines:
+        b = l['bbox']
+        if (b[2] - b[0]) >= wide_thresh:
+            continue
+        ivs.append((b[0], b[2], (b[1] + b[3]) / 2.0, len(l.get('text') or '')))
+    cands = _sub_gaps(ivs, lo, hi, cfg)
+    if not cands:
+        return []
+    cands.sort(key=lambda g: (-(g[1] - g[0]), g[0]))
+    gutters = [cands[0]]
+    if max_cols <= 2 or len(lines) < 12:
+        return gutters
+    best_extra = None
+    for g0, g1 in list(gutters):
+        left_ivs = [t for t in ivs if t[1] <= g0 + 0.5]
+        right_ivs = [t for t in ivs if t[0] >= g1 - 0.5]
+        for sub, slo, shi in ((left_ivs, lo, g0), (right_ivs, g1, hi)):
+            if len(sub) < 6 or shi - slo <= 40:
+                continue
+            for sg in _sub_gaps(sub, slo, shi, cfg, 0.14):
+                if best_extra is None or (sg[1] - sg[0]) > (best_extra[1] - best_extra[0]):
+                    best_extra = sg
+    if best_extra is not None:
+        gutters.append(best_extra)
+    return sorted(gutters)
 
 def _simple_order(lines, cfg):
     ls = sorted(lines, key=lambda l: (l['bbox'][1], l['bbox'][0]))
@@ -172,32 +197,44 @@ def _simple_order(lines, cfg):
         out.extend(sorted(row['ls'], key=lambda l: l['bbox'][0]))
     return out
 
-def order_lines(lines, width, cfg):
+def order_lines(lines, width, cfg, info=None):
     '''Reading order: keep full-width bands top-to-bottom, read columns left-to-right per band.'''
     if not lines:
         return []
     if any(not l.get('bbox') for l in lines):
+        if info is not None:
+            info.update({'method': 'sequential_no_geometry', 'columns': 1})
         return list(lines)
     lo, hi = _content_bounds(lines, width)
-    gutter = _find_gutter(lines, lo, hi, cfg)
-    if gutter is None:
+    gutters = _find_gutters(lines, lo, hi, cfg)
+    if not gutters:
+        if info is not None:
+            info.update({'method': 'simple_xy', 'columns': 1})
         return _simple_order(lines, cfg)
-    g0, g1 = gutter
-    mid = (g0 + g1) / 2.0
+    if info is not None:
+        info.update({'method': 'column_gutter_xy' if len(gutters) == 1 else 'multi_column_gutter_xy',
+                     'columns': len(gutters) + 1,
+                     'gutters': [[rpp_io.r4(a), rpp_io.r4(b)] for a, b in gutters]})
+    mids = [(g0 + g1) / 2.0 for g0, g1 in gutters]
     ordered_in = sorted(lines, key=lambda l: (l['bbox'][1], l['bbox'][0]))
     out = []
     band = []
     def flush_band():
         if not band:
             return
-        left = [l for l in band if l['bbox'][2] <= mid]
-        right = [l for l in band if l['bbox'][2] > mid]
-        out.extend(_simple_order(left, cfg))
-        out.extend(_simple_order(right, cfg))
+        cols = [[] for _ in range(len(gutters) + 1)]
+        for l in band:
+            cx = (l['bbox'][0] + l['bbox'][2]) / 2.0
+            idx = 0
+            while idx < len(mids) and cx > mids[idx]:
+                idx += 1
+            cols[idx].append(l)
+        for col in cols:
+            out.extend(_simple_order(col, cfg))
         del band[:]
     for l in ordered_in:
         b = l['bbox']
-        if b[0] < g1 - 1.0 and b[2] > g0 + 1.0:
+        if any(b[0] < g1 - 1.0 and b[2] > g0 + 1.0 for g0, g1 in gutters):
             flush_band()
             out.append(l)
         else:
@@ -240,10 +277,13 @@ def layout_document(doc, cfg):
                                      'size': ln.get('size'), 'basis': 'bottom band small font or footnote marker'})
             else:
                 body.append(ln)
-        ordered = order_lines(body, W, cfg)
+        rinfo = {}
+        ordered = order_lines(body, W, cfg, info=rinfo)
         has_geom = bool(body) and all(l.get('bbox') for l in body)
-        order_basis.append({'page': pno, 'method': 'column_gutter_xy' if has_geom else 'sequential_no_geometry',
-                            'body_lines': len(body)})
+        basis = dict(rinfo) if (has_geom and rinfo) else {'method': 'sequential_no_geometry', 'columns': 1}
+        basis['page'] = pno
+        basis['body_lines'] = len(body)
+        order_basis.append(basis)
         page_blocks = []
         cur = None
         prev = None
@@ -293,6 +333,7 @@ def layout_document(doc, cfg):
                            'line_count': len(lines), 'lines': lines, 'hint': hint,
                            'role': 'footnote' if hint == 'footnote' else 'unassigned'})
         page_stats.append({'page': pno, 'width': W, 'height': H, 'lines_total': len(pg.get('lines', [])),
+                           'chars': sum(len(l.get('text') or '') for l in pg.get('lines', [])),
                            'header_footer_lines': hf_count, 'body_lines': len(body), 'footnote_lines': len(foots),
                            'blocks': per_page_no, 'images': pg.get('image_count', 0),
                            'drawings': pg.get('drawings', 0), 'no_text_layer': bool(pg.get('no_text_layer')),

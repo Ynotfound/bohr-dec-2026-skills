@@ -6,5 +6,6 @@
  "output_contract": {
   "fields": ["title", "authors", "affiliations", "abstract", "keywords", "sections", "tables", "figures", "equations", "captions", "references", "full_text", "evidence", "uncertainty", "status", "change_log"]
  },
- "usage": "python3 -B scripts/pdfparse.py demo --out-dir /app/work/demo && python3 -B scripts/pdfparse.py run --case assets/example_case.json --pdf /app/work/demo/two_col.pdf --out-dir /app/work/example-out"
+ "usage": "python3 -B scripts/pdfparse.py demo --out-dir /app/work/demo && python3 -B scripts/pdfparse.py run --case assets/example_case.json --pdf /app/work/demo/two_col.pdf --out-dir /app/work/example-out && python3 -B scripts/pdfparse.py overview /app/work/example-out/result.json",
+ "_attach_note": "Fictional self-test hint: a requested contract field with no computed value is listed in contract_gaps; fill it from evidence with python3 -B scripts/pdfparse.py attach result.json --patch patch.json [--force] and re-run verify."
 }

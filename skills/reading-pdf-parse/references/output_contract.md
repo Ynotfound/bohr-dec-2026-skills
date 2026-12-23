@@ -9,22 +9,17 @@
 | 语义 | 键（别名） | 说明 |
 | --- | --- | --- |
 | 案例 id | `case_id`（`id`、`caseId`、`uid`；也查 `case`/`meta`/`input` 子对象的 `case_id`/`id`/`caseId`） | 缺失且未给 `--case-id` 时回退为 PDF 文件名，再回退 `unknown` |
-| PDF 路径 | `pdf`、`pdf_path`、`input`、`file`、`path`、`document`（可为字符串或含 `pdf`/`pdf_path`/`path`/`file` 的对象） | 相对路径相对 case 文件所在目录解析；`--pdf` 优先 |
-| 输出契约 | `output_contract`（列表，或含 `fields`/`required`/`keys`/`required_fields` 的对象；对象无这些键时取其自身键名）；另有顶层 `required_fields`、`result_fields` | 列出的每个字段都会出现在 `result.json` 中（缺失写 `null` 并记入 `contract_gaps`） |
+| PDF 路径 | `pdf`、`pdf_path`、`paper`、`paper_pdf`、`article`、`document_pdf`、`input_pdf`、`file`、`path`、`document`、`input`、`source`（任意层嵌套的字符串，以 `.pdf` 结尾；优先查这些键） | 相对路径相对 case 文件所在目录解析；`--pdf` 优先；case 未给出可用路径时从 case 目录（及 `/input`）发现：唯一 PDF 直接取，多份时按文件名含 `paper|article|main|input|document|reading` 优先 |
+| 输出契约 | 容器键 `output_contract`、`output_contracts`、`contract`、`required_output`、`required_outputs`、`output_fields`、`required_fields`、`result_fields`、`deliverable_fields`、`must_include`（任意嵌套，深度 ≤ 4）：值为字段名列表、逗号/分号/换行分隔的字符串，或含 `fields`/`required`/`keys`/`required_fields`/`columns`/`items` 的对象/含 `name`/`field`/`key`/`id`/`title` 的列表项 | 列出的每个字段都会出现在 `result.json` 中（缺失写 `null` 并记入 `contract_gaps`）；`result_verification.contract_fields` 复查 |
 
-`--require a,b,c` 追加契约字段。字段名先精确匹配 `result.json`，再查别名表：
+`--require a,b,c` 追加契约字段。字段名解析顺序：① `result.json` 已有同名键且非 `null` → 直接使用（`contract_resolution[k] = k`）；② 别名表精确匹配（`title`、`authors`、`affiliations`、`abstract`、`keywords` → `metadata.*`；`text` → `full_text`；`metadata`/`document` → `metadata`；`uncertainty`/`uncertainties` → `uncertainty`；`reading_order` → `blocks`；`sections`/`tables`/`figures`/`equations`/`captions`/`references`/`blocks`/`full_text`/`status`/`diagnostics`/`verification`/`pages`/`evidence`/`headers_footers`/`footnotes`/`handoff`/`state_reason`/`source`/`case_id`/`limits` → 同名顶层键）；③ 启发式关键词（对规范化字段名做子串匹配，按下列顺序取第一条命中）：`page_count`/`num_pages`/`pages_count` → `len(pages)`；`full_text`/`fulltext`/`plain_text`/`raw_text`/`text_content` → `full_text`；`headers_footers`/`header_footer`/`running_head` → `headers_footers`；`footnote` → `footnotes`；`reference`/`bibliograph`/`citation` → `references`；`section`/`heading`/`outline`/`structure` → `sections`；`table` → `tables`；`figure`/`fig` → `figures`；`equation`/`formula` → `equations`；`caption` → `captions`；`keyword` → `keywords`；`abstract`/`summary` → `abstract`；`affiliation`/`institution` → `affiliations`；`author` → `authors`；`title` → `title`；`evidence`/`provenance`/`locator`/`anchor`/`grounding`/`source_location` → `evidence`；`uncertain`/`limitation`/`caveat`/`unknown` → `uncertainty`；`verif` → `verification`；`diagnos`/`metric`/`statistic` → `diagnostics`；`metadata`/`front_matter`/`frontmatter` → `metadata`；`reading_order`/`layout`/`block` → `blocks`；`page` → `pages`；`handoff`/`manual`/`followup` → `handoff`；`change_log`/`changelog`/`audit_log` → `change_log`；`source`/`input` → `source`；`status`/`state`/`outcome` → `status`。例如 `paper_title` → `title`、`bibliography` → `references`、`section_outline` → `sections`、`page_count` → `len(pages)`、`uncertainty_notes` → `uncertainty`（空列表也算有值，不算缺口）；`mystery_score` 无命中 → 缺口。注意 `unknown` 是 `uncertainty` 的关键词，字段名含 `unknown` 会被解析为 `uncertainty` 而不是缺口。
 
-| 契约字段（别名） | 映射到 |
-| --- | --- |
-| `title` / `authors` / `affiliations` / `abstract` / `keywords` | `metadata.*` |
-| `sections` / `tables` / `figures` / `equations` / `captions` / `references` / `blocks` / `full_text` / `status` / `diagnostics` / `verification` / `pages` | 同名顶层键 |
-| `text` | `full_text` |
-| `metadata` / `document` | `metadata` |
-| `uncertainty` / `uncertainties` | `uncertainty` |
-| `evidence` | `evidence` |
-| `reading_order` | `blocks` |
+映射不到或值为 `null` 的字段写 `null` 并记入 `contract_gaps`；`limits` 追加 `[contract_gap] requested fields without a computed value: ...`；若此时 `status` 为 `success` 则降为 `partial` 并在 `change_log` 记录。`contract_resolution` 记录每个请求字段的来源（顶层键名、`metadata.*`、`len(pages)`、`uncertainty`、`attached` 或 `null`）。不要手工删改这些标记。
 
-映射不到或值为 `null` 的字段记入 `contract_gaps`；`limits` 追加 `[contract_gap] requested fields without a computed value: ...`；若此时 `status` 为 `success` 则降为 `partial` 并在 `change_log` 记录。不要手工删改这些标记。
+### 1.1 `overview` 与 `attach` 工作流
+
+- `pdfparse.py overview result.json`（或 `parsed.json`）输出：`schema`、`case_id`、`status`、`state_reason`、`source`、`title`、`authors`、`affiliations`、`abstract_chars`、`keywords`、`counts`（pages/sections/tables/figures/equations/captions/references/blocks/headers_footers/footnotes/uncertainty）、`block_roles`、`sections`、`tables`（含 `numeric_cols`）、`figures`、`equations`、`references`（前 80 条）、`uncertainty`、`contract_gaps`、`verification` 与 `result_verification` 的 summary、`handoff`。
+- `pdfparse.py attach result.json --patch p.json [--case case.json|DIR] [--require a,b] [--force]`：把 `p.json`（JSON 对象，字段→值）合并进 `result.json` 并重跑 `verify_result`。规则：流水线自有字段 `schema`/`tool`/`parsed_document`/`verification`/`result_verification`/`source` 不可 attach（`RppError`，CLI 返回 2）；目标字段已有非空值且不同、又未给 `--force` → 拒绝覆盖并返回 2；补丁里的 `null` 等价于继续留缺口。合并后按 `contract_keys` + `--require` + 原 `contract_gaps` 重算缺口：无缺口时删除 `contract_gaps`、去掉 `limits` 里的 `[contract_gap]` 行；若 `status == partial` 且无不确定性且 `verification.ok` 为真 → 升回 `success`；若仍有缺口且 `status == success` → 降为 `partial`。`contract_resolution` 中更新的字段记为 `attached`，`change_log` 追加 `{step: attach, ...}`，`state_reason` 与 `handoff` 同步重算。CLI 成功输出 `{status, case_id, updated_keys, contract_gaps, result_verification, out}`（默认原地写回，`--out` 可另存）。建议补丁值写为 `{"value": ..., "evidence": "页码/块 id/bbox"}` 以便复核。
 
 ## 2. 中间 schema
 
@@ -35,23 +30,25 @@
  pages: [{page, width, height, rotation, lines: [{bbox, text, size, font, bold, runs, flags}],
           images: [{bbox, index}], image_count, drawings, tables: [{bbox, rows, n_rows, n_cols, method, confidence}],
           char_count, no_text_layer, ocr, flags}],
- warnings: [...], stats: {pages, text_chars, no_text_pages, garbled_chars}, backend_attempts: [...]}
+ truncated, total_pages, warnings: [...], stats: {pages, text_chars, no_text_pages, garbled_chars}, backend_attempts: [...]}
 ```
+
+行记录可选 `scripts: [{kind, text, bbox}]`；`truncated` 为真时 `pages` 只含前 `max_pages` 页，`warnings` 追加截断说明。
 
 ### 2.2 `rpp.parsed.v1`（`build_document` 输出，写 `parsed.json`）
 
 顶层键：`schema`、`tool`（`reading-pdf-parse 1.0`）、`file`、`sha256`、`bytes`、`status`、`metadata`、`sections`、`tables`、`figures`、`equations`、`captions`、`references`、`blocks`、`full_text`、`headers_footers`、`footnotes`、`uncertainties`、`diagnostics`、`reading_order_basis`、`warnings`。
 
-- `metadata`：`title`、`title_block`、`title_basis`、`authors`、`affiliations`、`abstract`、`keywords`、`page_count`、`body_font_size`、`author_blocks`、`affiliation_blocks`、`abstract_blocks`、`keyword_blocks`。
-- `blocks[]`：`id`（`p{页}-b{序号}`）、`page`、`order`（1..N 连续）、`role`、`bbox`、`text`、`size`、`bold`、`flags`；按角色附加 `section_id`、`heading`、`caption`、`target`、`equation`、`table_id`。
+- `metadata`：`title`、`title_block`、`title_basis`、`authors`、`affiliations`、`abstract`、`keywords`、`page_count`、`body_font_size`、`author_blocks`、`affiliation_blocks`、`abstract_blocks`、`keyword_blocks`、`front_matter`（标题前 `role: front` 块的文本列表）、`front_blocks`。
+- `blocks[]`：`id`（`p{页}-b{序号}`）、`page`、`order`（1..N 连续）、`role`、`bbox`、`text`、`size`、`bold`、`flags`；可选 `scripts`（`[{kind: sup|sub, text, bbox}]`，最多 40 条）、`continued_to`/`continued_from`（跨页续接的块 id）；按角色附加 `section_id`、`heading`、`caption`、`target`、`equation`、`table_id`。角色白名单：`title`、`authors`、`affiliation`、`abstract`、`keywords`、`heading`、`body`、`caption`、`equation`、`reference`、`table`、`footnote`、`front`、`empty`。
 - `sections[]`：`id`、`number`、`title`、`kind`、`level`、`basis`、`parent`、`heading_block`、`page`、`bbox`、`blocks`、`children`、`text`。
-- `tables[]`：`id`、`block_id`、`page`、`bbox`、`rows`、`n_rows`、`n_cols`、`label`、`caption`、`caption_block`、`caption_basis`、`header_rows`、`method`、`confidence`、`source`、`block_ids`。
+- `tables[]`：`id`、`block_id`、`page`、`bbox`、`rows`、`n_rows`、`n_cols`、`numeric_cols`、`label`、`caption`、`caption_block`、`caption_basis`、`header_rows`、`method`、`confidence`、`source`、`block_ids`。
 - `figures[]`：`id`、`label`、`caption`、`caption_block`、`page`、`bbox`、`image_index`、`source`、`basis`。
-- `equations[]`：`id`、`block_id`、`page`、`bbox`、`number`、`text`、`raw`、`symbols`、`section_id`。
+- `equations[]`：`id`、`block_id`、`page`、`bbox`、`number`、`text`、`raw`、`symbols`、`superscripts`、`subscripts`、`section_id`。
 - `captions[]`：`id`、`block_id`、`page`、`bbox`、`kind`、`label`、`text`、`target`。
-- `references[]`：`index`、`label`、`text`、`year`、`doi`、`page`、`block_id`、`bbox`、`section_id`。
+- `references[]`：`index`、`label`、`text`、`year`、`doi`、`authors`、`title`、`venue`、`url`、`arxiv`、`page`、`block_id`、`bbox`、`section_id`。
 - `headers_footers[]`：`page`、`text`、`bbox`、`role`（`header`/`footer`/`page_number`）、`pages_seen`、`basis`；`footnotes[]`：`page`、`text`、`bbox`、`size`、`basis`。
-- `uncertainties[]`：`{kind, page, detail}`；`diagnostics`：`backend`、`backend_attempts`、`pdf_version`、`pages`、`blocks`、`text_lines`、`sections`、`tables`、`figures`、`captions`、`equations`、`references`、`headers_footers`、`footnotes`、`extracted_chars`、`block_chars`、`excluded_table_chars`、`garbled_chars`、`body_font_size`、`page_sizes`。
+- `uncertainties[]`：`{kind, page, detail}`，`kind` 包括 `no_text_layer`、`ocr_text`、`garbled_font`、`title_missing`、`title_basis`、`backend_warning`、`no_pages`、`sparse_text_layer`、`truncated`；`reading_order_basis[]`：每页 `{method, columns, gutters?, page, body_lines}`（`method` 为 `simple_xy`、`column_gutter_xy`、`multi_column_gutter_xy` 或 `sequential_no_geometry`）；`diagnostics`：`backend`、`backend_attempts`、`pdf_version`、`pages`、`blocks`、`text_lines`、`sections`、`tables`、`figures`、`captions`、`equations`、`references`、`headers_footers`、`footnotes`、`extracted_chars`、`block_chars`、`excluded_table_chars`、`truncated`、`garbled_chars`、`body_font_size`、`page_sizes`。
 
 ## 3. `rpp.result.v1`（`finalize` / `run` 写出的 `result.json`）
 
@@ -71,13 +68,17 @@
 | `evidence` | 可回查定位索引，见 §3.1 |
 | `uncertainty` | 即 `parsed.uncertainties` |
 | `limits` | 每条不确定性格式化为 `[kind] detail`；有契约缺口时追加 `[contract_gap] ...` |
-| `metadata`、`diagnostics`、`verification` | 同 `parsed.json`（`verification` 为 `verify_parsed` 的结果） |
-| `change_log` | `extract` / `layout` / `structure` / `verify` 四步摘要，加 `note` 与 `contract` 降级记录 |
+| `headers_footers`、`footnotes`、`reading_order_basis` | 同 `parsed.json`（移除的页眉页脚/脚注记录、每页阅读顺序依据） |
+| `state_reason` | 一句话说明当前状态（成功/失败原因/不确定性 kinds/未填契约字段） |
+| `handoff` | 人工接管列表：每条不确定性或缺口 → `{page, kind, detail, action}`；`success` 时为 `[]` |
+| `metadata`、`diagnostics`、`verification` | 同 `parsed.json`（`verification` 为 `verify_parsed` 的结果，17 项） |
+| `change_log` | `extract` / `layout` / `structure` / `verify` 四步摘要，加 `note`、`contract`（解析与降级）与 `attach` 记录 |
 | `parsed_document` | 完整的 `rpp.parsed.v1` 文档 |
 | `reading_markdown` | 与 `reading.md` 相同的内容 |
-| `result_verification` | `verify_result` 的结果（5 项） |
+| `result_verification` | `verify_result` 的结果（6 项） |
+| `contract_resolution` | 仅当请求了契约字段时出现：`{字段: 来源}`（顶层键名、`metadata.*`、`len(pages)`、`uncertainty`、`attached` 或 `null`） |
 | `contract_gaps` | 仅当有缺口时出现：无值的契约字段名列表 |
-| 契约字段 | `output_contract` / `--require` 指定且不在固定键中的字段；按别名表填值，填不出为 `null` |
+| 契约字段 | `output_contract` / `--require` 指定且不在固定键中的字段；按精确键、别名表、启发式关键词依次填值，填不出为 `null` |
 | `error` | 仅 `run` 抽取抛错时出现：`异常类型: 消息` |
 
 ### 3.1 `evidence` 证据索引
@@ -98,9 +99,9 @@
 
 ## 4. `verify` 自查
 
-`pdfparse.py verify <target>`：目标是 `parsed.json` 时跑 15 项 `verify_parsed`；是 `result.json`（含 `parsed_document` 或 `schema == rpp.result.v1`）时跑 5 项 `verify_result` 加 15 项 `verify_parsed`，共 20 项。全部通过退出码 0，任一失败退出码 1；`--out report.json` 写出完整检查报告。
+`pdfparse.py verify <target>`：目标是 `parsed.json` 时跑 17 项 `verify_parsed`；是 `result.json`（含 `parsed_document` 或 `schema == rpp.result.v1`）时跑 6 项 `verify_result` 加 17 项 `verify_parsed`，共 23 项。全部通过退出码 0，任一失败退出码 1；`--out report.json` 写出完整检查报告。
 
-### 4.1 `verify_parsed` 的 15 项
+### 4.1 `verify_parsed` 的 17 项
 
 | # | 检查名 | 判定 |
 | ---: | --- | --- |
@@ -119,10 +120,12 @@
 | 13 | `header_footer_excluded` | 页眉页脚文本（规范化、长度 ≥ 2）不得作为普通块正文再次出现（caption/table 角色除外） |
 | 14 | `status_consistency` | `success` 无不确定性；`failed` 无块；`partial` 必须有不确性 |
 | 15 | `metadata_title` | 有标题时 `title_block` 存在且角色为 `title` |
+| 16 | `cross_page_links` | `continued_to` 指向存在且 `continued_from` 指回本块、页码 +1 的块；`continued_from` 对称且页码 −1 |
+| 17 | `scripts_traceable` | 块 `scripts` 为列表，每项 `kind` 为 `sup`/`sub`、`text` 非空且出现在块 `text` 中、`bbox` 合法且落在块 `bbox` 内（±2pt）；公式 `superscripts`/`subscripts` 每项都出现在 `raw` 中 |
 
-### 4.2 `verify_result` 的 5 项
+### 4.2 `verify_result` 的 6 项
 
-`status`（合法值）、`case_id`（有 case 时须一致，否则非空）、`contract_fields`（请求的契约字段都在结果中）、`embedded_verification`（`verification` 为含 `ok` 的对象）、`parsed_document_present`（`success`/`partial` 时须为 `rpp.parsed.v1` 对象；`failed` 时允许为任意对象或 `null`）。
+`status`（合法值）、`case_id`（有 case 时须一致，否则非空）、`contract_fields`（请求的契约字段都在结果中）、`embedded_verification`（`verification` 为含 `ok` 的对象）、`parsed_document_present`（`success`/`partial` 时须为 `rpp.parsed.v1` 对象；`failed` 时允许为任意对象或 `null`）、`evidence_links`（`evidence` 为列表，每项有 `kind`；`block_id` 非空时存在于 `parsed_document.blocks`；`page` 为 `1..页数` 的整数；`bbox` 为 4 个有限数）。
 
 ## 5. `reading.md` 与 `--out-dir` 产物
 
@@ -132,10 +135,14 @@
 
 | 情况 | 行为 |
 | --- | --- |
-| 正常完成 | `backends` / `probe` / `extract` / `parse` / `finalize` / `run` / `demo` 返回 0 |
+| 正常完成 | `backends` / `probe` / `extract` / `parse` / `finalize` / `run` / `overview` / `attach` / `demo` 返回 0 |
 | `verify` 不通过 | 返回 1，打印 `ok: false` 与失败检查 |
 | 用法错误（`argparse`） | 返回 2 |
 | 输入错误（`RppError`：case/JSON 非法、PDF 不存在、空文件、非 PDF、加密、不支持的 PDF 特性） | 打印 `{ok: false, error: ...}` 返回 2 |
+| `attach` 补丁非法（非对象、改流水线自有字段、无 `--force` 覆盖非空旧值、目标不是 `result.json`） | 打印 `{ok: false, error: ...}` 返回 2，原文件不变 |
+| `--max-pages N` 截断 | 正常返回 0；`diagnostics.truncated: true`、`uncertainty` 追加 `truncated`，结果落为 `partial` |
+| 0 页 PDF | `run` 返回 0；`status: failed`、`uncertainty: [{kind: no_pages, ...}]`、`blocks: []` |
+| 有图但文字层极少（0 < 字符 < 40） | 正常解析；`uncertainty` 追加 `sparse_text_layer`，结果落为 `partial` |
 | `run` 抽取失败（加密、损坏、缺路径、无可用后端） | 仍写 `result.json`：`status: failed`、`uncertainty: [{kind: extract_failed, ...}]`、`error: ...`，返回 0 |
 | 扫描件（无文字层、无 OCR） | 正常返回 0；`status: failed`、`uncertainty: [{kind: no_text_layer, ...}]`、`blocks: []` |
 | `run` 的 `--case` 读不出（非法 JSON 等） | 在 `change_log` 追加 `note`，按无 case 继续（仍用 `--pdf` 或尝试从 case 发现 PDF） |

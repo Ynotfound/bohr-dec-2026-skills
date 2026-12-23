@@ -26,13 +26,16 @@ def available_backends():
     info['native'] = 'builtin'
     return info
 
-def _norm_line(bbox, text, size, font, bold=False, runs=None, flags=None):
+def _norm_line(bbox, text, size, font, bold=False, runs=None, flags=None, scripts=None):
     text = rpp_io.norm_ws(text)
     if not text:
         return None
-    return {'bbox': [r4(v) for v in bbox] if bbox else None, 'text': text,
+    item = {'bbox': [r4(v) for v in bbox] if bbox else None, 'text': text,
             'size': r4(size) if size else None, 'font': font or '', 'bold': bool(bold),
             'runs': runs or [], 'flags': flags or []}
+    if scripts:
+        item['scripts'] = scripts
+    return item
 
 def _is_eq_tag(t):
     t = (t or '').strip()
@@ -117,7 +120,21 @@ def _extract_fitz(path):
                         font = str(spans[0].get('font', ''))
                         bold = any(('bold' in str(sp.get('font', '')).lower() or (int(sp.get('flags', 0)) & 16)) for sp in spans)
                         runs = [[r4(sp['bbox'][0]), r4(sp['bbox'][2]), rpp_io.clean_text(sp['text'])] for sp in spans]
-                        item = _norm_line([x0, y0, x1, y1], text, size, font, bold, runs)
+                        base_size = max(float(sp.get('size', 10.0)) for sp in spans)
+                        big = [sp for sp in spans if float(sp.get('size', 10.0)) >= 0.85 * base_size]
+                        base_y = rpp_io.median([float((sp.get('origin') or (0, sp['bbox'][1]))[1]) for sp in big])
+                        scripts = []
+                        for sp in spans:
+                            stxt = rpp_io.norm_ws(sp.get('text', ''))
+                            ssz = float(sp.get('size', 10.0))
+                            if not stxt or ssz > 0.8 * base_size or len(stxt) > 16 or base_y is None:
+                                continue
+                            oy = float((sp.get('origin') or (0, sp['bbox'][1]))[1])
+                            dy = oy - base_y
+                            kind = 'sup' if dy <= -0.18 * base_size else ('sub' if dy >= 0.14 * base_size else None)
+                            if kind:
+                                scripts.append({'kind': kind, 'text': stxt, 'bbox': [r4(v) for v in sp['bbox']]})
+                        item = _norm_line([x0, y0, x1, y1], text, size, font, bold, runs, scripts=scripts)
                         if item:
                             lines.append(item)
                 elif b.get('type') == 1:
@@ -182,7 +199,21 @@ def extract_pdfplumber(path):
                     size = rpp_io.median([float(w.get('size') or 0) for w in seg]) or None
                     font = str(seg[0].get('fontname') or '')
                     runs = [[r4(w['x0']), r4(w['x1']), rpp_io.clean_text(str(w['text']))] for w in seg]
-                    item = _norm_line([x0, y0, x1, y1], text, size, font, 'bold' in font.lower(), runs)
+                    base_size = max(float(w.get('size') or 0) for w in seg)
+                    scripts = []
+                    if base_size > 0:
+                        big = [w for w in seg if float(w.get('size') or 0) >= 0.85 * base_size]
+                        base_bottom = rpp_io.median([float(w['bottom']) for w in big])
+                        for w in seg:
+                            wt = rpp_io.norm_ws(str(w['text']))
+                            wsz = float(w.get('size') or 0)
+                            if not wt or wsz > 0.8 * base_size or len(wt) > 16 or base_bottom is None:
+                                continue
+                            dy = float(w['bottom']) - base_bottom
+                            kind = 'sup' if dy <= -0.18 * base_size else ('sub' if dy >= 0.14 * base_size else None)
+                            if kind:
+                                scripts.append({'kind': kind, 'text': wt, 'bbox': [r4(w['x0']), r4(w['top']), r4(w['x1']), r4(w['bottom'])]})
+                    item = _norm_line([x0, y0, x1, y1], text, size, font, 'bold' in font.lower(), runs, scripts=scripts)
                     if item:
                         lines.append(item)
             tables = []
@@ -239,8 +270,22 @@ def extract_poppler(path):
             text_ln = ' '.join(w.text.strip() for w in words)
             size = (max(ys1) - min(ys0)) * 0.8 or 10.0
             runs = [[r4(float(w.attrib.get('xMin', 0))), r4(float(w.attrib.get('xMax', 0))), rpp_io.clean_text(w.text.strip())] for w in words]
+            hs = [max(0.5, ys1[k] - ys0[k]) for k in range(len(words))]
+            base_h = max(hs)
+            scripts = []
+            big_idx = [k for k in range(len(hs)) if hs[k] >= 0.85 * base_h]
+            base_bottom = rpp_io.median([ys1[k] for k in big_idx]) if big_idx else None
+            for k, w in enumerate(words):
+                wt = rpp_io.norm_ws(w.text.strip())
+                if not wt or len(wt) > 16 or hs[k] > 0.8 * base_h or base_bottom is None:
+                    continue
+                dy = ys1[k] - base_bottom
+                kind = 'sup' if dy <= -0.15 * base_h else ('sub' if dy >= 0.115 * base_h else None)
+                if kind:
+                    scripts.append({'kind': kind, 'text': wt,
+                                    'bbox': [r4(xs0[k]), r4(ys0[k]), r4(xs1[k]), r4(ys1[k])]})
             item = _norm_line([min(xs0), min(ys0), max(xs1), max(ys1)], text_ln, size, '',
-                              'bold' in str(ln.attrib.get('font', '')).lower(), runs)
+                              'bold' in str(ln.attrib.get('font', '')).lower(), runs, scripts=scripts)
             if item:
                 lines.append(item)
         lines.sort(key=lambda l: (l['bbox'][1], l['bbox'][0]))
@@ -352,7 +397,7 @@ def _apply_ocr(doc, pdf_path):
                 pg['ocr'] = {'attempted': True, 'engine': engine, 'error': str(e)[:160]}
                 doc['warnings'].append('OCR failed on page %d: %s' % (pg['page'], str(e)[:120]))
 
-def extract_document(path, backend='auto', ocr='off'):
+def extract_document(path, backend='auto', ocr='off', max_pages=None):
     '''Extract normalized layout from a PDF; backend auto order: fitz, pdfplumber, poppler, native.'''
     p = Path(path)
     if not p.is_file():
@@ -412,6 +457,17 @@ def extract_document(path, backend='auto', ocr='off'):
     if best is None:
         raise RppError('no backend could parse the PDF: ' + ' | '.join(errors))
     best['backend_attempts'] = errors + [best['backend'] + ': ok']
+    total_pages = len(best['pages'])
+    limit = int(max_pages) if max_pages not in (None, '', 0, '0') else 0
+    if limit > 0 and total_pages > limit:
+        best['pages'] = best['pages'][:limit]
+        best['truncated'] = True
+        best['total_pages'] = total_pages
+        best.setdefault('warnings', []).append('only the first %d of %d pages were extracted (max_pages=%d)' % (limit, total_pages, limit))
+    else:
+        best['truncated'] = False
+        best['total_pages'] = total_pages
+    best['stats']['pages'] = len(best['pages'])
     _flag_pages(best)
     if ocr in ('auto', 'force'):
         _apply_ocr(best, p)
@@ -419,10 +475,11 @@ def extract_document(path, backend='auto', ocr='off'):
     best['stats']['no_text_pages'] = sum(1 for pg in best['pages'] if pg.get('no_text_layer'))
     return best
 
-def probe(path, backend='auto', ocr='off'):
-    doc = extract_document(path, backend=backend, ocr=ocr)
+def probe(path, backend='auto', ocr='off', max_pages=None):
+    doc = extract_document(path, backend=backend, ocr=ocr, max_pages=max_pages)
     return {'file': doc.get('file'), 'bytes': doc.get('bytes'), 'sha256': doc.get('sha256'),
             'backend': doc.get('backend'), 'backend_attempts': doc.get('backend_attempts', []),
+            'truncated': bool(doc.get('truncated')), 'total_pages': doc.get('total_pages'),
             'pdf_version': doc.get('pdf_version'),
             'pages': [{'page': pg['page'], 'width': pg['width'], 'height': pg['height'],
                        'lines': len(pg.get('lines', [])), 'chars': pg.get('char_count', 0),

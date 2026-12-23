@@ -235,7 +235,7 @@ def build_series(tables, roles_list, opts):
 
     Returns (series_list, gaps, quality_flags, unit_notes). Every point keeps its 1-based source row.
     """
-    from tables import parse_number, normalize_unit, MISSING_TOKENS, SENTINEL_VALUES
+    from tables import parse_number, normalize_unit, resolve_unit, MISSING_TOKENS, SENTINEL_VALUES
     smap = {}
     gaps = []
     quality = []
@@ -288,7 +288,7 @@ def build_series(tables, roles_list, opts):
                     continue
                 factor, offset, canonical, quantity, unit_used = metric['factor'], metric['offset'], metric['canonical_unit'], metric['quantity'], metric['unit']
                 if cell_unit:
-                    u = normalize_unit(cell_unit)
+                    u = resolve_unit(cell_unit, metric.get('base') or col)
                     if u is None:
                         quality.append({'flag': 'unit_unrecognized', 'source': src, 'sheet': sheet, 'row': rnum, 'metric': col,
                                         'detail': 'cell unit %r is not in the unit table; column unit %r applied unchanged' % (cell_unit, metric['unit'])})
@@ -577,6 +577,8 @@ def analyze_tabular(short_series, opts):
     groups = []
     anomalies = []
     flags = []
+    scope_flags = []
+    short_pending = []
     for n_i, gk in enumerate(sorted(buckets), 1):
         b = buckets[gk]
         b['group_id'] = 'G-%03d' % n_i
@@ -597,9 +599,7 @@ def analyze_tabular(short_series, opts):
         groups.append(r)
         if n < 2 or hi - lo <= tol:
             if n < opts['min_replicates']:
-                flags.append({'flag': 'replicate_shortfall', 'group_id': r['group_id'], 'source': r['source'], 'sheet': r['sheet'], 'metric': r['metric'],
-                              'sample': b['sample'], 'batch': b['batch'], 'channel': b['channel'], 'group': b['group'], 'n_values': n,
-                              'min_replicates': opts['min_replicates'], 'detail': 'fewer than min_replicates usable values; outlier statistics are weak or undefined'})
+                short_pending.append(r)
             continue
         short_note = ('n=%d < min_replicates=%d: small-sample outlier, low confidence' % (n, opts['min_replicates'])) if n < opts['min_replicates'] else ''
         if m > 0:
@@ -623,10 +623,24 @@ def analyze_tabular(short_series, opts):
     scopes = {}
     for r in groups:
         scopes.setdefault((r['source'], r['sheet'] or '', r['metric']), []).append(r)
+    pending_by_scope = {}
+    for r in short_pending:
+        pending_by_scope.setdefault((r['source'], r['sheet'] or '', r['metric']), []).append(r)
     control_scopes = []
     no_control_scopes = []
     for scope in sorted(scopes):
         recs = scopes[scope]
+        pend = pending_by_scope.get(scope) or []
+        if pend:
+            if len(recs) >= 4 and all(r['n_values'] == 1 for r in recs):
+                scope_flags.append({'flag': 'single_value_per_sample', 'source': scope[0], 'sheet': scope[1] or None, 'metric': scope[2],
+                                    'n_groups': len(recs), 'group_ids': [r['group_id'] for r in recs[:12]], 'min_replicates': opts['min_replicates'],
+                                    'detail': 'each group holds a single value (one reading per sample/condition): treated as one-point-per-group data and compared across factor levels instead of emitting one shortfall flag per group'})
+            else:
+                for r in pend:
+                    flags.append({'flag': 'replicate_shortfall', 'group_id': r['group_id'], 'source': r['source'], 'sheet': r['sheet'], 'metric': r['metric'],
+                                  'sample': r['sample'], 'batch': r['batch'], 'channel': r['channel'], 'group': r['group'], 'n_values': r['n_values'],
+                                  'min_replicates': opts['min_replicates'], 'detail': 'fewer than min_replicates usable values; outlier statistics are weak or undefined'})
         ctrls = [r for r in recs if r['is_control']]
         if ctrls:
             control_scopes.append({'source': scope[0], 'sheet': scope[1] or None, 'metric': scope[2], 'control_groups': [r['group_id'] for r in ctrls]})
@@ -658,7 +672,7 @@ def analyze_tabular(short_series, opts):
                         if ratio > opts['group_shift_threshold']:
                             anomalies.append(_group_anomaly(r, 'extreme_group', ['leave_one_out_group_median'], ratio, 'medium', r['median'] - center,
                                                             'no control arm in this scope; flagged only against peer group medians'))
-    return {'groups': groups, 'anomalies': anomalies, 'flags': flags, 'control_scopes': control_scopes, 'no_control_scopes': no_control_scopes}
+    return {'groups': groups, 'anomalies': anomalies, 'flags': flags, 'scope_flags': scope_flags, 'control_scopes': control_scopes, 'no_control_scopes': no_control_scopes}
 
 
 def buckets_by_id(buckets, gid):
@@ -1287,7 +1301,42 @@ def interpret(tables, roles_list, context=None, options=None):
     opts = merged_options(options)
     ctx = dict(context or {})
     ctx['input_files'] = sorted(set(t['source'] for t in tables))
-    series_list, gaps, quality, unit_notes = build_series(tables, roles_list, opts)
+    try:
+        import factors as _factors
+    except Exception:
+        _factors = None
+    anno_idx = []
+    pre_quality = []
+    if _factors is not None:
+        try:
+            anno_idx = _factors.detect_annotation_tables(tables, roles_list)
+        except Exception as exc:
+            anno_idx = []
+            pre_quality.append({'flag': 'annotation_detect_error', 'source': '-', 'sheet': None, 'row': None, 'metric': '-',
+                                'detail': 'metadata-table detection skipped: %s' % str(exc)[:120]})
+    anno_set = set(anno_idx)
+    analysis_tables = [t for i, t in enumerate(tables) if i not in anno_set]
+    analysis_roles = [r for i, r in enumerate(roles_list) if i not in anno_set]
+    series_list, gaps, quality, unit_notes = build_series(analysis_tables, analysis_roles, opts)
+    if pre_quality:
+        quality = pre_quality + quality
+    annotation = {'n_metadata_tables': len(anno_idx), 'metadata_tables': [], 'links': [], 'notes': [], 'n_linked': 0}
+    factor_analysis = {'n_factors': 0, 'n_comparisons': 0, 'n_notable': 0, 'levels': [], 'comparisons': [],
+                       'comparisons_notable': [], 'verdict_counts': {}, 'uncertainties': []}
+    if _factors is not None:
+        if anno_idx:
+            try:
+                annotation = _factors.link_annotation_tables([(tables[i], roles_list[i]) for i in anno_idx], series_list, opts)
+            except Exception as exc:
+                annotation['notes'].append('annotation linking skipped: %s' % str(exc)[:120])
+        try:
+            factor_analysis = _factors.analyze(series_list, opts)
+        except Exception as exc:
+            factor_analysis = {'n_factors': 0, 'n_comparisons': 0, 'n_notable': 0, 'levels': [], 'comparisons': [],
+                               'comparisons_notable': [], 'verdict_counts': {}, 'uncertainties': [],
+                               'error': 'factor analysis skipped: %s' % str(exc)[:160]}
+    else:
+        factor_analysis['error'] = 'factors module unavailable; factor comparisons skipped'
     long_series = [s for s in series_list if s['x_kind'] == 'time' and len(s['points']) >= opts['min_series_points']]
     long_ids = set(id(s) for s in long_series)
     short_series = [s for s in series_list if id(s) not in long_ids]
@@ -1295,7 +1344,7 @@ def interpret(tables, roles_list, context=None, options=None):
     if short_series:
         tab = analyze_tabular(short_series, opts)
     else:
-        tab = {'groups': [], 'anomalies': [], 'flags': [], 'control_scopes': [], 'no_control_scopes': []}
+        tab = {'groups': [], 'anomalies': [], 'flags': [], 'scope_flags': [], 'control_scopes': [], 'no_control_scopes': []}
     anomalies = []
     for r in series_results:
         anomalies.extend(r['anomalies'])
@@ -1308,7 +1357,7 @@ def interpret(tables, roles_list, context=None, options=None):
     n_points_series = sum(r['stats']['n'] for r in series_results)
     sat_points = sum(r['stats']['n_saturated'] for r in series_results)
     n_rows = sum(len(t['rows']) for t in tables)
-    n_metrics = sum(len(r.get('metrics', [])) for r in roles_list)
+    n_metrics = sum(len(r.get('metrics', [])) for r in analysis_roles)
     gap_reasons = {}
     for g in gaps:
         gap_reasons[g['reason']] = gap_reasons.get(g['reason'], 0) + 1
@@ -1316,7 +1365,7 @@ def interpret(tables, roles_list, context=None, options=None):
         'n_tables': len(tables), 'n_rows': n_rows, 'n_metrics': n_metrics, 'n_series_total': len(series_list),
         'n_series_analysed': len(series_results), 'n_tab_groups': len(tab['groups']),
         'n_points_analysed': n_points_series + sum(g['n_values'] for g in tab['groups']),
-        'n_gaps': len(gaps), 'n_gap_reasons': gap_reasons, 'n_quality_flags': len(quality) + sum(len(r['flags']) for r in series_results) + len(tab['flags']),
+        'n_gaps': len(gaps), 'n_gap_reasons': gap_reasons, 'n_quality_flags': len(quality) + sum(len(r['flags']) for r in series_results) + len(tab['flags']) + len(tab.get('scope_flags', [])),
         'n_saturated_points': sat_points, 'n_anomalies': len(anomalies),
         'anomalies_by_kind': _counts(a['kind'] for a in anomalies), 'anomalies_by_severity': _counts(a.get('severity') for a in anomalies),
         'anomalies_by_attribution': _counts(a.get('attribution', {}).get('label') for a in anomalies),
@@ -1328,16 +1377,41 @@ def interpret(tables, roles_list, context=None, options=None):
                          'significant_change_points': sum(1 for r in series_results if r['change_point'] and r['change_point'].get('significant')),
                          'plateau_series': sum(1 for r in series_results if r['plateau'])},
         'control_present': control_present,
+        'n_annotation_tables': len(anno_idx),
+        'n_metadata_linked': annotation.get('n_linked', 0),
+        'n_factors': factor_analysis.get('n_factors', 0),
+        'n_factor_comparisons': factor_analysis.get('n_comparisons', 0),
+        'n_factor_notable': factor_analysis.get('n_notable', 0),
     }
     review_steps = build_review_steps(causes, anomalies, series_results, tab, quality, opts, ctx)
     next_experiments = build_next_experiments(causes, anomalies, attr, series_results, tab, quality, opts, ctx)
     summary['n_review_steps'] = len(review_steps)
     summary['n_next_experiments'] = len(next_experiments)
-    plan = build_plan(tables, roles_list, series_results, tab, anomalies, causes, opts, ctx, summary)
+    plan = build_plan(analysis_tables, analysis_roles, series_results, tab, anomalies, causes, opts, ctx, summary)
+    plan['resources']['n_tables'] = len(tables)
+    plan['resources']['n_annotation_tables'] = len(anno_idx)
+    if factor_analysis.get('n_comparisons'):
+        plan['factor_checks'] = [{'id': rec.get('id'), 'dimension': rec.get('dimension'), 'design': rec.get('design'),
+                                  'levels': rec.get('levels'), 'metric': rec.get('metric'), 'n_blocks': rec.get('n_blocks'),
+                                  'median_diff': rec.get('median_diff'), 'verdict': rec.get('verdict')}
+                                 for rec in (factor_analysis.get('comparisons_notable') or [])[:8]]
     basis = build_basis_and_risks(tables, roles_list, series_results, tab, anomalies, causes, quality, gaps, unit_notes, opts, ctx)
     confirms = build_confirmation_items(causes, anomalies, quality, unit_notes, opts, ctx)
     uncertainties = build_uncertainties(series_results, tab, anomalies, causes, quality, gaps, unit_notes, opts, ctx, summary)
+    for u in (factor_analysis.get('uncertainties') or []):
+        if isinstance(u, dict):
+            uncertainties.append(u)
+    if tab.get('scope_flags'):
+        uncertainties.append({'topic': 'single_value_per_sample', 'level': 'low',
+                              'detail': '%d scope(s) contain one value per sample/condition; they are summarised group-by-group and compared via factor_analysis rather than treated as replicate shortfall.' % len(tab['scope_flags'])})
+    if annotation.get('n_metadata_tables'):
+        caveats = [l.get('caveat') for l in (annotation.get('links') or []) if isinstance(l, dict) and l.get('caveat')]
+        uncertainties.append({'topic': 'metadata_links', 'level': 'medium' if annotation.get('links') else 'low',
+                              'detail': '%d metadata table(s) were detected and excluded from numeric series; %d series received linked attributes. %s' % (
+                                  annotation.get('n_metadata_tables', 0), annotation.get('n_linked', 0), '; '.join(caveats[:3]) or 'No rows were linked automatically; verify IDs manually.')})
     limitations = build_limitations(tables, tab, causes, quality, unit_notes, opts, ctx, summary)
+    if annotation.get('links'):
+        limitations.append('元数据表与数据序列的连接按 ID/后缀/列顺序推断（见 annotation_links），将关联协变量用于因子对比前需人工确认。')
     status = 'complete'
     reasons = []
     if summary['n_points_analysed'] == 0:
@@ -1361,11 +1435,19 @@ def interpret(tables, roles_list, context=None, options=None):
             reasons.append('unrecognized units or sentinel-like values need confirmation')
         if not reasons:
             reasons.append('all analysed series and groups returned trends, anomaly screening, ranked cause candidates, executable review steps and next-round suggestions')
-    inventory = [{'source': t['source'], 'sheet': t.get('sheet'), 'format': t.get('format'), 'n_rows': len(t['rows']), 'n_columns': len(t.get('columns', [])),
-                  'header_line': t.get('header_line'), 'notes': t.get('notes', [])[:5]} for t in tables]
+    inventory = []
+    for t, roles in zip(tables, roles_list):
+        item = {'source': t['source'], 'sheet': t.get('sheet'), 'format': t.get('format'), 'n_rows': len(t['rows']), 'n_columns': len(t.get('columns', [])),
+                'header_line': t.get('header_line'), 'notes': list(t.get('notes', [])[:5])}
+        if roles.get('annotation'):
+            item['annotation'] = True
+            item['annotation_reason'] = roles.get('annotation_reason')
+            item['notes'] = item['notes'] + ['metadata/annotation table: excluded from numeric series and used to link covariates to series (see annotation_links)']
+        inventory.append(item)
     column_mapping = [{'source': t['source'], 'sheet': t.get('sheet'), 'header_line': t.get('header_line'),
-                       'roles': {k: v for k, v in roles.items() if k not in ('other', 'metrics')}, 'metrics': roles.get('metrics', []),
-                       'other_columns': roles.get('other', [])} for t, roles in zip(tables, roles_list)]
+                       'roles': {k: v for k, v in roles.items() if k not in ('other', 'metrics', 'annotation', 'annotation_reason')},
+                       'annotation': bool(roles.get('annotation')), 'annotation_reason': roles.get('annotation_reason'),
+                       'metrics': roles.get('metrics', []), 'other_columns': roles.get('other', [])} for t, roles in zip(tables, roles_list)]
     conversions = []
     seen_conv = set()
     for roles in roles_list:
@@ -1378,12 +1460,14 @@ def interpret(tables, roles_list, context=None, options=None):
     for r in series_results:
         all_flags.extend(r['flags'])
     all_flags.extend(tab['flags'])
+    all_flags.extend(tab.get('scope_flags', []))
     trends = [{k: v for k, v in r.items() if k not in ('anomalies', 'flags')} for r in series_results]
     change_log = [
         {'step': 'load', 'detail': 'read %d table(s), %d row(s), %d metric column(s) from %s' % (len(tables), n_rows, n_metrics, ', '.join(ctx['input_files']) or '-')},
         {'step': 'normalize', 'detail': 'converted units to canonical units where recognized (%d conversion rule(s)); %d unit note(s); original units and row numbers kept' % (len(conversions), len(unit_notes))},
         {'step': 'screen', 'detail': '%d series with numeric time axis and n >= %d analysed for trend/change-point/anomaly; %d short series pooled into %d replicate group(s); %d saturated point(s), %d gap(s) excluded' % (len(series_results), opts['min_series_points'], len(short_series), len(tab['groups']), sat_points, len(gaps))},
         {'step': 'interpret', 'detail': '%d anomaly(ies), %d cluster(s), %d shared timepoint(s), %d cause candidate(s), %d review step(s), %d next-round suggestion(s)' % (len(anomalies), len(attr['clusters']), len(attr['shared_timepoints']), len(causes), len(review_steps), len(next_experiments))},
+        {'step': 'factors', 'detail': '%d metadata table(s) excluded from numeric series; %d series linked; %d factor comparison(s) across shared blocks, %d notable (%s)' % (len(anno_idx), annotation.get('n_linked', 0), factor_analysis.get('n_comparisons', 0), factor_analysis.get('n_notable', 0), ', '.join('%s=%d' % kv for kv in sorted((factor_analysis.get('verdict_counts') or {}).items())) or 'none')},
         {'step': 'status', 'detail': 'status=%s (%s)' % (status, '; '.join(reasons))},
     ]
     return {
@@ -1395,6 +1479,7 @@ def interpret(tables, roles_list, context=None, options=None):
         'group_summaries': tab['groups'], 'control_scopes': tab['control_scopes'], 'no_control_scopes': tab['no_control_scopes'],
         'data_quality': {'flags': all_flags, 'n_flags': len(all_flags), 'gaps': gaps[:100], 'n_gaps': len(gaps), 'gap_reasons': gap_reasons},
         'cause_candidates': causes, 'review_steps': review_steps, 'next_experiments': next_experiments,
+        'annotation_links': annotation, 'factor_analysis': factor_analysis,
         'experiment_plan': plan, 'basis_and_risks': basis, 'confirmation_items': confirms,
         'uncertainties': uncertainties, 'limitations': limitations, 'change_log': change_log,
     }

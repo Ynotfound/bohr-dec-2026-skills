@@ -22,7 +22,7 @@ if str(HERE) not in sys.path:
 import engine  # noqa: E402
 import tables as T  # noqa: E402
 
-VERSION = '1.0.0'
+VERSION = '1.2.0'
 STATUS_VALUES = ('complete', 'partial', 'insufficient_data')
 SAFETY_WORDS = ('伦理', '知情同意', '生物安全', '危化', '辐射', 'safety', 'ethic', 'hazard', 'clinical', '患者')
 

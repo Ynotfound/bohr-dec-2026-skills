@@ -111,11 +111,11 @@ def _contract_from_value(v):
                 'fields', 'required_fields', 'output_fields', 'keys'}
         handled = False
         if 'properties' in v and isinstance(v['properties'], dict):
-            for k in v.get('required') or []:
-                if isinstance(k, str):
-                    names.append(k)
-            if not names:
-                names.extend(str(k) for k in v['properties'].keys())
+            req = [k for k in (v.get('required') or []) if isinstance(k, str)]
+            names.extend(req)
+            for k in v['properties'].keys():
+                if str(k) not in names:
+                    names.append(str(k))
             handled = True
         for key in ('fields', 'required_fields', 'output_fields', 'required', 'keys', 'schema', 'items', 'outputs'):
             if key in v:
@@ -228,7 +228,7 @@ def resolve_declared(refs, bases):
     return out
 
 
-def discover_files(info, case_path, extra_dirs=None, exclude_dirs=None, limit=180):
+def discover_files(info, case_path, extra_dirs=None, exclude_dirs=None, limit=800):
     """Declared files first, then every known-suffix file under the input/case/work dirs."""
     case_path = Path(case_path).resolve() if case_path else None
     bases = [Path('/input')]
@@ -403,8 +403,32 @@ def smart_csv_tables(path):
     return [T._table_from_dicts(path.name, None, path.suffix.lower().lstrip('.') or 'csv', recs, header, header_line, notes)]
 
 
+def _xlsx_cell_is_num(c):
+    if isinstance(c, (int, float)) and not isinstance(c, bool):
+        return True
+    val, _u = T.parse_number(c)
+    return val is not None
+
+
+def _xlsx_header_like(cells):
+    nz = [c for c in cells if str(c).strip() != '']
+    if len(nz) < 2:
+        return False
+    non_text = sum(1 for c in nz if _xlsx_cell_is_num(c))
+    if non_text > len(nz) * 0.4:
+        return False
+    return len(set(str(c).strip() for c in nz)) >= max(2, len(nz) - 1)
+
+
+def _xlsx_row_numericish(cells):
+    nz = [c for c in cells if str(c).strip() != '']
+    if not nz:
+        return False
+    return sum(1 for c in nz if _xlsx_cell_is_num(c)) >= max(1, len(nz) // 2)
+
+
 def xlsx_smart_tables(path):
-    """XLSX reader that skips title/preamble rows and keeps physical row numbers."""
+    """XLSX reader that skips title/preamble rows, splits stacked tables on blank-row gaps, keeps physical rows."""
     path = Path(path)
     tables = []
     with zipfile.ZipFile(path) as z:
@@ -446,12 +470,8 @@ def xlsx_smart_tables(path):
                     continue
                 non_text = 0
                 for c in nz:
-                    if isinstance(c, (int, float)) and not isinstance(c, bool):
+                    if _xlsx_cell_is_num(c):
                         non_text += 1
-                    else:
-                        val, _u = T.parse_number(c)
-                        if val is not None:
-                            non_text += 1
                 text_frac = 1.0 - non_text / float(width)
                 nxt_num = 0
                 if idx + 1 < len(nonempty):
@@ -463,37 +483,76 @@ def xlsx_smart_tables(path):
                 score = width * 2.0 + text_frac * 3.0 + (1.0 if width >= 2 else 0.0) + (0.5 if nxt_num >= 1 else 0.0) - idx * 0.05
                 if best_score is None or score > best_score:
                     best_score, best_idx = score, idx
+            for idx, (rnum, cells) in enumerate(nonempty[:12]):
+                nz0 = [c for c in cells if str(c).strip() != '']
+                if len(nz0) < 2 or not _xlsx_header_like(cells):
+                    continue
+                if idx + 1 < len(nonempty) and _xlsx_row_numericish(nonempty[idx + 1][1]):
+                    best_idx = idx
+                    break
             hrnum, hcells = nonempty[best_idx]
-            raw_hdr = [str(c).strip() if str(c).strip() != '' else ('col_%d' % (j + 1)) for j, c in enumerate(hcells)][:MAX_COLS]
-            header = T._dedupe(raw_hdr)
             for rnum, cells in nonempty[:best_idx]:
                 txt = ' | '.join(str(c).strip() for c in cells if str(c).strip())
                 if txt:
                     notes.append('pre-header row %d: %s' % (rnum, txt[:180]))
-            recs = []
-            for rnum, cells in nonempty[best_idx + 1:]:
+            blocks = []
+            cur_hnum, cur_hcells, cur_rows, prev_rnum = hrnum, hcells, [], hrnum
+            rest = nonempty[best_idx + 1:]
+            for ri, (rnum, cells) in enumerate(rest):
                 if not any(str(c).strip() for c in cells):
                     continue
-                rec = {c: (cells[j] if j < len(cells) else '') for j, c in enumerate(header)}
-                rec['_row'] = rnum
-                recs.append(rec)
-                if len(recs) >= MAX_ROWS:
+                gap = rnum > prev_rnum + 1
+                nxt_cells = rest[ri + 1][1] if ri + 1 < len(rest) else None
+                nz = [c for c in cells if str(c).strip() != '']
+                text_only = all(not _xlsx_cell_is_num(c) for c in nz)
+                same_hdr = [str(c).strip() for c in cells] == [str(c).strip() for c in cur_hcells]
+                new_header = False
+                if nxt_cells is not None and len(nz) >= 2 and _xlsx_row_numericish(nxt_cells):
+                    if same_hdr:
+                        new_header = True
+                    elif (gap or (cur_rows and _xlsx_row_numericish(cur_rows[-1][1]))) and text_only and _xlsx_header_like(cells):
+                        new_header = True
+                if new_header:
+                    blocks.append((cur_hnum, cur_hcells, cur_rows))
+                    cur_hnum, cur_hcells, cur_rows = rnum, cells, []
+                    prev_rnum = rnum
+                    continue
+                cur_rows.append((rnum, cells))
+                prev_rnum = rnum
+                if len(cur_rows) >= MAX_ROWS:
                     notes.append('row cap %d reached' % MAX_ROWS)
                     break
-            for c in header:
-                cl = c.lower()
-                if any(w in cl for w in ('date', 'day', '日期')) and recs:
-                    vals = []
-                    for rec in recs[:50]:
-                        val, _u = T.parse_number(rec.get(c))
-                        if val is not None:
-                            vals.append(val)
-                    if vals and all(20000 <= val <= 80000 for val in vals):
-                        notes.append('column %r looks like Excel date serials (kept numeric, not converted)' % c)
-            if recs:
-                tables.append(T._table_from_dicts(path.name, sname, 'xlsx', recs, header, hrnum, notes))
-            else:
-                notes.append('sheet %s has header only (no data rows)' % sname)
+            if cur_rows or not blocks:
+                blocks.append((cur_hnum, cur_hcells, cur_rows))
+            for bi, (bhnum, bhcells, body) in enumerate(blocks):
+                if not body and bi > 0:
+                    notes.append('sheet %s block at row %d has header only; skipped' % (sname, bhnum))
+                    continue
+                raw_hdr = [str(c).strip() if str(c).strip() != '' else ('col_%d' % (j + 1)) for j, c in enumerate(bhcells)][:MAX_COLS]
+                header = T._dedupe(raw_hdr)
+                bnotes = list(notes)
+                if bi > 0:
+                    bnotes.append('stacked table #%d on the same sheet starting row %d (split at blank row / repeated header)' % (bi + 1, bhnum))
+                recs = []
+                for rnum, cells in body:
+                    rec = {c: (cells[j] if j < len(cells) else '') for j, c in enumerate(header)}
+                    rec['_row'] = rnum
+                    recs.append(rec)
+                for c in header:
+                    cl = c.lower()
+                    if any(w in cl for w in ('date', 'day', '日期')) and recs:
+                        vals = []
+                        for rec in recs[:50]:
+                            val, _u = T.parse_number(rec.get(c))
+                            if val is not None:
+                                vals.append(val)
+                        if vals and all(20000 <= val <= 80000 for val in vals):
+                            bnotes.append('column %r looks like Excel date serials (kept numeric, not converted)' % c)
+                tag = sname if bi == 0 else '%s#%d' % (sname, bi + 1)
+                if recs:
+                    tables.append(T._table_from_dicts(path.name, tag, 'xlsx', recs, header, bhnum, bnotes))
+                elif bi == 0:
+                    bnotes.append('sheet %s has header only (no data rows)' % sname)
     if not tables:
         raise ValueError('no readable data rows in xlsx: ' + path.name)
     return tables
@@ -1156,6 +1215,90 @@ def deep_json_tables(obj, source, max_tables=100, max_rows=MAX_ROWS, max_cols=MA
                     all(all(not isinstance(x, (dict, list)) for x in v) for v in vals):
                 emit_columns(path, keys, vals)
                 return
+            if len(items) == 1 and isinstance(vals[0], dict) and any(isinstance(x, (dict, list)) for x in vals[0].values()):
+                walk(vals[0], path + '/' + str(items[0][0]), depth + 1)
+                return
+            if len(items) >= 2 and all(isinstance(v, dict) for v in vals) and all(
+                    isinstance(sv, (int, float)) and not isinstance(sv, bool) for v in vals for sv in v.values()):
+                recs = []
+                for lv, sub in items:
+                    for bx, sv in sub.items():
+                        recs.append({'estimator': str(lv), 'split': str(bx), 'value': sv, '_row': len(recs) + 1})
+                if recs:
+                    add_table(path, ['estimator', 'split', 'value'], recs,
+                              note_list=['JSON 2-level numeric map expanded to long rows (estimator, split, value)'])
+                    return
+            if len(items) >= 2 and all(isinstance(v, dict) for v in vals) and all(
+                    isinstance(sv, dict) and all(_numeric(x) for x in sv.values()) for v in vals for sv in v.values()):
+                mkeys = []
+                for v in vals:
+                    for sdict in v.values():
+                        for mk in sdict:
+                            if str(mk) not in mkeys:
+                                mkeys.append(str(mk))
+                mkeys = sorted(mkeys)[:max(1, max_cols - 2)]
+                recs = []
+                for lv, sub in items:
+                    for bx, sdict in sub.items():
+                        rec = {'estimator': str(lv), 'split': str(bx)}
+                        for mk in mkeys:
+                            hit = ''
+                            for kk, vv in sdict.items():
+                                if str(kk) == mk:
+                                    hit = vv
+                                    break
+                            rec[mk] = hit
+                        rec['_row'] = len(recs) + 1
+                        recs.append(rec)
+                if recs:
+                    add_table(path, ['estimator', 'split'] + mkeys, recs,
+                              note_list=['JSON 3-level numeric map expanded to long rows (estimator, split, metric columns)'])
+                    return
+            if len(items) >= 2 and all(isinstance(v, dict) for v in vals) and all(
+                    isinstance(sv, list) and len(sv) >= 2 and all(not isinstance(x, (dict, list)) for x in sv) and _numeric_ratio(sv) >= 0.8
+                    for v in vals for sv in v.values()):
+                lens = set(len(sv) for v in vals for sv in v.values())
+                L = next(iter(lens)) if len(lens) == 1 else None
+                if L is not None and L <= max_rows:
+                    outer_keys = [str(k) for k, _v in items]
+                    metric_words = ('score', 'acc', 'rmse', 'mae', 'mse', 'f1', 'loss', 'error', 'auc', 'precision', 'recall', 'r2', 'metric', 'value')
+                    outer_metric_like = all(any(w in k.lower() for w in metric_words) for k in outer_keys)
+                    recs = []
+                    if outer_metric_like:
+                        levels = sorted(set(str(k) for v in vals for k in v.keys()))
+                        for i in range(L):
+                            for lev in levels:
+                                rec = {'estimator': lev, 'split': i + 1}
+                                for mk, sub in items:
+                                    hit = ''
+                                    for kk, vv in sub.items():
+                                        if str(kk) == lev and isinstance(vv, list) and i < len(vv):
+                                            hit = vv[i]
+                                            break
+                                    rec[str(mk)] = hit
+                                rec['_row'] = len(recs) + 1
+                                recs.append(rec)
+                        cols = ['estimator', 'split'] + outer_keys
+                    else:
+                        inner_keys = []
+                        for v in vals:
+                            for kk in v:
+                                if str(kk) not in inner_keys:
+                                    inner_keys.append(str(kk))
+                        inner_keys = sorted(inner_keys)
+                        for lv, sub in items:
+                            for i in range(L):
+                                rec = {'estimator': str(lv), 'split': i + 1}
+                                for mk, arr in sub.items():
+                                    if isinstance(arr, list) and i < len(arr):
+                                        rec[str(mk)] = arr[i]
+                                rec['_row'] = len(recs) + 1
+                                recs.append(rec)
+                        cols = ['estimator', 'split'] + inner_keys
+                    if recs:
+                        add_table(path, cols, recs,
+                                  note_list=['JSON nested numeric lists expanded to long rows (estimator, split, metric columns)'])
+                        return
             if len(items) >= 1 and all(isinstance(v, dict) for v in vals):
                 recs = []
                 for k, sub in items:

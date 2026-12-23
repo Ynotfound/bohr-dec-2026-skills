@@ -101,6 +101,23 @@ def normalize_unit(text):
     return None
 
 
+_STRAIN_HINTS = ('strain', 'epsilon', 'ue', 'microstrain', 'ε', '应变')
+_PERCENT_KEYS = ('%', 'pct', 'percent', '百分比')
+
+
+def resolve_unit(text, base=''):
+    """Context-aware unit lookup: '%' on non-strain columns stays percent (factor 1.0, not strain percent)."""
+    u = normalize_unit(text)
+    if not u:
+        return None
+    key = _norm_unit_text(text)
+    if key in _PERCENT_KEYS and u.get('quantity') == 'strain' and u.get('canonical') == 'percent':
+        b = str(base or '').lower()
+        if not any(h in b for h in _STRAIN_HINTS):
+            return {'input': str(text).strip(), 'quantity': 'percent', 'canonical': 'percent', 'factor': 1.0, 'offset': 0.0}
+    return u
+
+
 _METRIC_HINTS = ('strain', 'force', 'load', 'temp', 'temperature', 'time', 'displacement', 'deflect',
                  'voltage', 'signal', 'value', 'length', 'angle', 'pressure', 'stress', 'stress',
                  'reading', 'measure', 'moment', 'score', 'accuracy', 'rmse', 'mae', 'metric',
@@ -113,13 +130,13 @@ def split_header(header):
     h = str(header).strip()
     m = _BRACKET.match(h)
     if m and m.group('base').strip():
-        u = normalize_unit(m.group('unit'))
+        u = resolve_unit(m.group('unit'), m.group('base'))
         if u:
             return m.group('base').strip(), u
     for sep in ('_', '/', ' ', '-'):
         if sep in h:
             base, tail = h.rsplit(sep, 1)
-            u = normalize_unit(tail)
+            u = resolve_unit(tail, base)
             if not u or not base.strip():
                 continue
             key = _norm_unit_text(tail)

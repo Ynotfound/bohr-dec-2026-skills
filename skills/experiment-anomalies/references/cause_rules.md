@@ -100,3 +100,12 @@
 - `uncertainties`：缺测/哨兵比例（>5% 标 medium，否则 low）、饱和点（high）、单位歧义、无对照（high）、孤立异常、拐点位置只在采样点、短序列功效、组内重复不足、小表无对照范围等。
 - `limitations`：仅支持表格/序列数值；XLSX 日期为序列号；规则库不含文献/机理推断；阈值未针对体系校准；拐点需复核；无对照/无长序列/单位歧义时追加对应限制。
 - `basis_and_risks.anomaly_handling`：固定给出 6 类情形的处理与残余缺口（缺失、哨兵、饱和、单位不一致、对照缺失/重复不足、未聚类孤立异常）。
+
+## 7. 因子/设计对比与注释链接驱动的复核与建议（v3）
+
+- 因子对比只做假设排序，不新增独立原因规则编号；其结论通过 `factor_analysis.verdict_counts`、证据 `kind=factor_comparison`、五段叙述与 `report.md` 第 15 节对外呈现：
+  - `level_difference`（共享区组上方向一致且符号检验 p<0.05）：提示水平间存在稳定差异。若该因子来自注释表推断链接（`annotation_links` 的 `numeric-suffix`/`row-order` 等），须在 `uncertainties` 与 `confirmation_items` 中要求先核对分组/编号；复核步骤建议按水平分层复核原始记录、确认分组变量无误后再解释为主效应。
+  - `block_specific_outlier`（个别区组差值离群）：不当作主效应；`异常点` 叙述追加「区组特异离群」段，列出 `FC-xx`、离群区组 x 与差值、两侧行号；复核步骤优先回到该区组原始记录（对应行号）核对录入/操作异常，下一轮实验建议在该区组上补重复或盲法复测。
+  - 注释链接（`metadata_link`）：`n_metadata_tables>0` 时，若某链接为推断方法（非 `dim-id`），在 `uncertainties` 写明链接方法、链接数、`fields_added` 与 caveat，并在确认项中请实验者核对该元数据分组；`five_sections["复核步骤"]` 与 `next_experiments` 附带核对元数据分组的条目。
+- 表级 `single_value_per_sample`（每个分组只有 1 个读数且组数 ≥4）：`data_quality.flags` 只记 1 条 scope 级标记（含 `n_groups`、`group_ids[:12]`、`min_replicates` 与说明），不再逐个分组产生 `replicate_shortfall`；此时不做样本内趋势，改由因子/设计对比给出配对或分组水平差异；`status_reasons` 与 `uncertainties` 说明单值表的功效限制。
+- 前述 R01–R12 规则、复核步骤模板与状态规则保持不变；因子对比与注释链接为补充证据，不改变 `status` 的诚实判定口径（数据完整、有对照且无未解析材料才可能 `complete`）。

@@ -42,6 +42,7 @@
 
 - 单元格自带单位（如 `12.5 kN`）会覆盖表头单位并记入 `unit_normalization.notes` 与序列 `unit_mixed`；不认识的单元格单位记 `unit_unrecognized` 并沿用表头单位。
 - 换算后的数值写入 `y_value`（规范单位），原始字面量写入 `y_raw`，两者都保留。
+- `%` 按列语义解析（`resolve_unit`）：普通百分比列（`recovery (%)`、`yield (%)` 等）保持 `percent`（factor 1.0），不乘 1e4；仅当列名/基名含 `strain`、`应变` 等应变语义时才按应变百分比 ×1e4。`normalize_unit('%')` 仍返回应变百分比（兼容旧接口）。
 
 ## 2. 序列拆分（build_series）
 
@@ -71,7 +72,7 @@
 - 点数 < `min_series_points`（默认 4）的序列不单独做趋势，按 `(来源, 工作表, 指标, sample, batch, channel, group)` 汇总为一组重复值。
 - 每组输出 `n_values`、`median`、`mad`、`robust_sigma`、`min`、`max`、`rows`、`is_control`。
 - 组内离群：MAD > 0 时 `|0.6745*(y-med)/MAD| > modz_threshold` → `replicate_outlier`；MAD = 0 且存在与多数值不同的读数 → `differing_replicate`（`score=2.0`，`severity=low`，提示先核对录入）。
-- 重复数不足：`n < min_replicates`（默认 3）记 `replicate_shortfall` 标记（不足 2 个或全相等时也会记录）。
+- 重复数不足：`n < min_replicates`（默认 3）记 `replicate_shortfall` 标记（不足 2 个或全相等时也会记录）；但若某表全部分组 `n_values == 1` 且组数 ≥4（每样本/条件单读数表），改为只记 1 条 scope 级 `single_value_per_sample` 标记（含 `n_groups`、`group_ids[:12]`、`min_replicates`），不逐组刷屏。
 - 对照范围（同来源+工作表+指标内）：有对照组时，`center = median(对照全部读数)`，`scale = robust_sigma(对照读数)`，为 0 时退回非对照组的组内 MAD 中位数；某组 `|组中位数 - center| > group_shift_threshold * scale` → `group_shift` 异常（`methods=[control_shift]`）。
 - 无对照范围：若组数 ≥ 4，则对每组用其余组中位数做留一比较，超过 `group_shift_threshold` 倍稳健 sigma → `extreme_group`（`methods=[leave_one_out_group_median]`，`severity=medium`）。无对照范围记录在 `no_control_scopes`。
 - 对照组识别：`control_names` 列表 + 默认词（control、ctrl、blank、sham、vehicle、对照、空白、阴性 等，忽略大小写）；匹配 group 或 sample 维度。
@@ -117,3 +118,36 @@
   - `max_mk_points`（默认 500）：序列点数 `n > max_mk_points` 时，Mann–Kendall 检验在 `ys[::ceil(n/max_mk_points)]` 上计算，并在 `trend.method` 注明 `subsampled every k of n points (max_mk_points=...)`；Theil–Sen 斜率仍用原序列（在 `max_slope_points` 限制内）。
 - **诚实状态降级**（只降不升）：存在未解析/出错材料→追加 limitation，必要时 `partial`；只有文本无表格→`insufficient_data`（仍保留文本证据与五段说明）；0 个可分析点→`insufficient_data`；无对照组、质量标记、重复不足等沿用引擎规则。
 - **确定性**：结果不写时间戳、随机数或绝对工作路径（`case_file` 仅为文件名），同输入重跑字节一致。
+
+## 10. 因子/设计对比与注释表（`scripts/factors.py`，v3 接入主流程）
+
+### 10.1 注释表识别与字段链接
+
+- `detect_annotation_tables(tables, roles)`：满足以下条件之一的表被判为注释/元数据表（`roles['annotation']=True`、`annotation_reason`）：
+  - `wide_companion`：同源工作簿里既有宽表（指标列远多于行维度的宽表）又有以维度 id + 分类/数值元数据为主的伴随表；
+  - `unit_metadata`：表内容以元数据/单位说明行为主（无时间序列结构）。
+- 注释表不进入趋势/异常统计（`n_metrics`、`build_series`、`build_plan` 均排除），但在 `data_inventory` 标 `annotation: true` 并保留原因说明。
+- `link_annotation_tables(anno_pairs, series_list, opts)`：按优先级把注释字段挂到序列维度上：
+  1. `dim-id`：目标维度值与注释表 id 列直接匹配；
+  2. `numeric-suffix`：`sample01`/`SP01`/`c01` 等尾部数字对齐注释表行序或 id 编号；
+  3. `row-order`：同源同长度按行序；
+  4. `index-suffix`、`id-in-label`：索引后缀或标签内嵌 id。
+- 每条链接输出 `{metadata_table, metadata_sheet, method, n_metadata_rows, n_linked, target_sources, fields_added, caveat}`；`fields_added` 形如 `batch:batch`、`sample:specimen_id`。推断链接必须带 `caveat` 并写入 `uncertainties`（先核对再用于结论）。
+- 结果字段：`annotation_links{n_metadata_tables, metadata_tables, links[], notes[], n_linked}`（顶层别名 `annotation`）；`summary` 增加 `n_annotation_tables`、`n_metadata_linked`；证据类型 `metadata_link`。
+
+### 10.2 因子比较设计（`analyze(series_list, opts)`）
+
+- 因子维度：`sample`、`batch`、`channel`、`group` 以及按 `metric` 分组的指标列；只在水平间存在**共享区组**（共享 x、宽表列索引或样本/条件组合）时比较，无共享区组则不产生比较。
+- 设计类型：
+  - `shared_x_blocks`：同一长表内同一 x 上不同水平成对（如长表 `estimator, split, rmse`）；
+  - `cross_source_shared_x`：不同来源文件共享 x 网格；
+  - `wide_columns_shared_x`：宽表各列共享同一 x 轴（每列一条序列；注释字段挂到列序列后按水平比较，如 `batch` 的 B1 vs B2）；
+  - `metric_columns_shared_x`：同一宽表内不同指标列（`metric` 维度）共享 x；
+  - `paired_blocks_categorical`：每个区组同时含两个类别水平（如 `sample,group,score` 中每样本在 ctrl/trt 各 1 行），按区组配对。
+- 每条比较（`FC-xx`）记录：`id, dimension, levels[a, b], design, source, sheet, metric, metric_scope, x_column, n_blocks/n_pairs, mean_diff, median_diff, diff_min, diff_max, wins{a, b, ties}, sign_test_p`（两侧符号检验）、`verdict`、`block_diffs[]`；存在离群时附 `outlier_blocks[{x, diff, modified_z, rows_a, rows_b}]`（行号用于复核与 `check` 回读）。
+- 判定规则：
+  - `level_difference`：区组差值方向一致（多数同号）且符号检验 `p < 0.05`，且不存在主导的区组特异离群；
+  - `block_specific_outlier`：差值序列中存在离群区组（MAD > 0 时用 modified z > 3.5；MAD = 0 时阈值取 `max(tol, 0.10*|其余差值中位数|, 0.05*差值极差)`），提示差异只来自个别区组（数据质量/操作异常或交互效应），不应直接当作主效应；
+  - `no_detectable_difference`：其余情况（方向不一致或效应不显著）。
+- 结果字段：`factor_analysis{n_factors, n_comparisons, n_notable, levels, comparisons[], comparisons_notable[], verdict_counts{}, uncertainties[]}`（顶层别名 `factor_comparison`）；`summary` 增加 `n_factors`、`n_factor_comparisons`、`n_factor_notable`；证据类型 `factor_comparison`（含 `factor_id`、`dimension`、`levels`、`design`、`verdict`、`median_diff`、`sign_test_p` 与离群块行号）。
+- 叙述与报告：五段 `结果趋势` 附因子/设计对比摘要与 `FC-xx` 行；`异常点` 附「区组特异离群」段（先复核该区组原始记录）；`复核步骤`/`后续实验建议` 纳入因子驱动条目；`report.md` 增加第 15 节「因子/设计对比摘要」。

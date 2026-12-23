@@ -57,7 +57,7 @@ python3 -B anomaly_audit.py demo OUTDIR
 - `case_id`：也接受 `id`、`case`、`caseId`、`case_no` 等别名；缺省时用 case 文件名（去扩展名）。
 - `inputs`：字符串、字符串列表或映射；也接受 `data_files`、`files`、`data`、`paths`、`datasets`、`attachments`、`materials` 等；未声明时也会扫描 case 同目录/`/input`/`WORKDIR` 下的全部非跳过文件（`case.json`、`task.md`、`SKILL.md`、隐藏文件等被跳过）。`case.json` 自身若内联记录/表格也会被解析。相对路径按 case 文件所在目录解析。
 - `task`/`task_text`/`question`/`prompt`/`description`/`notes`/`instructions` 等文本字段被收集为 `task_context.task_text`；不足时用 `/input/task.md`（或 `WORKDIR/task.md`）补足。
-- `output_contract`：可为字段名列表、`{fields|required_fields|required|keys|output_fields|output_schema: [...]}`、JSON Schema（取 `properties` + `required`）、或自由文本。`task.md`/case 文本里形如 `output_contract` 的字段列表也会被识别。
+- `output_contract`：四种写法都支持并统一为 `required_fields[]`：JSON Schema（`properties` 与 `required` 的键都进入，`required` 在前）、字段名列表、`{name, required}` 对象列表（放在 `fields/required_fields/output_fields/outputs/required/keys/schema/items` 等键下）、或逗号/分号/换行分隔的自由文本。`task.md`/case 文本里形如 `output_contract` 的字段列表也会被识别。
 - `options`：覆盖 `engine.DEFAULTS`（键名见 `SKILL.md`/`references/rules.md`）；也接受顶层 `sensor_range`、`control_names`、`min_replicates`；未知键忽略；最终生效值写入 `options_used`。
 
 ## 4. result.json 字段
@@ -80,13 +80,13 @@ python3 -B anomaly_audit.py demo OUTDIR
 - `document_evidence[]`：`{id: DOC-xx, source, line, excerpt, matched_terms[]}`，来自文本/PDF/DOCX/说明文件的带行号摘录。
 - `conversion_hints[]`：`{file, issue, action, target}`，未解析材料（图片、旧版表格、不可读 MAT/DOCX/PDF/二进制）的工具转换建议，`target` 固定为 `/app/work/extracted/`。
 - `task_context`：补充 `task_md_file, task_md_chars, task_text, task_text_chars, task_text_source, task_md_excerpt, referenced_files, declared_contract_source, declared_contract_fields, materials_inventory_files`（原有的 `case_file/title` 保留）。
-- `evidence[]`：证据索引 `EV-0001...`，`kind` ∈ `anomaly_row | trend | cause | data_quality_gap | data_quality_flag | document_excerpt | agent_claim | agent_evidence`，带 `source/sheet/row/metric` 或 `file/line` 与摘录；`evidence_summary{n_evidence, by_kind}`。
+- `evidence[]`：证据索引 `EV-0001...`，`kind` ∈ `anomaly_row | trend | cause | data_quality_gap | data_quality_flag | document_excerpt | agent_claim | agent_evidence | factor_comparison | metadata_link`，带 `source/sheet/row/metric` 或 `file/line` 与摘录；`factor_comparison` 另带 `factor_id/dimension/levels/design/verdict/median_diff/sign_test_p`，`metadata_link` 另带 `method/n_linked/fields_added/caveat`；`evidence_summary{n_evidence, by_kind}`。
 - `result_trends[]` / `result_anomalies[]` / `cause_narrative[]`：由真实统计数字生成的中文叙述条目（带 `EV-xxxx` 引用）。
 - `five_sections`：固定五键对象 `{"结果趋势": [...], "异常点": [...], "可能原因": [...], "复核步骤": [...], "后续实验建议": [...]}`，每键至少 1 条非空字符串；没有数据时也给出诚实的说明条目。
 - `agent_claims[]`（仅当 supplement 提供 claims）：`{id, claim, sources[{file, exists_in_inventory}], agent_authored: true, status: needs_review, all_sources_found}`。
 - `agent_synthesis`（仅当提供 supplement）：`{source, provided, keys, applied, status_rule, content, notes?}`。
-- `output_contract`：`{present, source, required_fields[], fields_present{req: source_field}, filled_fields{req: generic_fallback?}, missing_fields[], notes[]}`。`fields_present[req]` 可能是同名顶层字段、别名目标字段名、或 `five_sections(summary+evidence fallback)`；未知字段回退对象包含 `note/summary/five_sections/evidence_ids`。
-- 顶层别名副本（`setdefault`）：`possible_causes = cause_candidates`、`follow_up_experiments = next_experiments`、`change_records = change_log`、`sources = evidence`（若契约已声明同名键则使用契约回显的值）。
+- `output_contract`：`{present, source, required_fields[], fields_present{req: source_field}, filled_fields{req: generic_fallback?}, missing_fields[], notes[]}`。`fields_present[req]` 可能是同名顶层字段、别名目标字段名、或 `five_sections(summary+evidence fallback)`；未知字段回退对象包含 `note/summary/five_sections/evidence_ids/factor_highlights/result_trends/result_anomalies/cause_candidates/annotation_linked_series`。`missing_fields` 始终为空（每个声明字段都会给出对应输出）。
+- 顶层别名副本（`setdefault`）：`possible_causes = cause_candidates`、`follow_up_experiments = next_experiments`、`change_records = change_log`、`sources = evidence`、`factor_comparison = factor_analysis`、`annotation = annotation_links`（若契约已声明同名键则使用契约回显的值）。
 - `options_used`：包含自适应性能收紧后的最终值（`max_change_points`、`max_mk_points`、`max_slope_points` 等）；触发条件：`cp_cost = Σ 指标数 × n³/4`，`>1.5e6` 时 `max_change_points≤12, max_slope_points≤150`，`>6e6` 时 `≤8`，`>25e6` 时 `≤6`；`est_points>5e4` 时 `max_mk_points≤250`，`>1.5e5` 时 `≤150` 且 `max_slope_points≤80`。
 - `runtime`：`{python, dependencies, deterministic: true}`。
 
@@ -99,7 +99,7 @@ python3 -B anomaly_audit.py demo OUTDIR
 ## 6. 与旧版相同的 demo / baseline 产物
 
 - `baseline.json`、`demo OUTDIR` 各产物与 `demo_summary.json` 字段保持不变（见旧版说明），由 `anomaly_audit.py` 提供。
-- `analyze.py` 的 `auto` 产物：`OUTDIR/result.json`、`OUTDIR/report.md`（第 1–9 节为旧报告结构 + 第 10 节输入材料与解析状态 + 第 11 节文档证据摘录 + 第 12 节五段结论 + 第 13 节 Agent 补充结论 + 第 14 节复现与校验）、`OUTDIR/evidence.json`（`{case_id, n_evidence, evidence[]}`）。
+- `analyze.py` 的 `auto` 产物：`OUTDIR/result.json`、`OUTDIR/report.md`（第 1–9 节为旧报告结构 + 第 10 节输入材料与解析状态 + 第 11 节文档证据摘录 + 第 12 节五段结论 + 第 13 节 Agent 补充结论 + 第 14 节复现与校验 + 第 15 节因子/设计对比摘要）、`OUTDIR/evidence.json`（`{case_id, n_evidence, evidence[]}`）。
 
 ## 7. 可选补充文件 agent_notes.json
 
@@ -120,3 +120,34 @@ python3 -B anomaly_audit.py demo OUTDIR
 - `uncertainties`/`confirmation_items`：合并并加 `agent_authored: true`。
 - 覆盖字段：`trends, anomalies, cause_candidates/possible_causes, review_steps, next_experiments/follow_up_experiments, experiment_plan, basis_and_risks, clusters, group_summaries, data_quality, result_trends, result_anomalies, cause_narrative`；其它未知键原样并入顶层。
 - `status` 只能更严格；合并动作写入 `agent_synthesis` 与 `change_log`（`step: supplement`），不会伪装成自动规则结果。
+
+## 8. v3 新增字段：因子对比、注释链接与契约回填
+
+### 8.1 `factor_analysis`（顶层别名 `factor_comparison`）
+
+- `n_factors`：参与比较的因子维度数；`n_comparisons`：全部比较数；`n_notable`：非 `no_detectable_difference` 的比较数；`levels`：全部水平标签；`verdict_counts`：`{level_difference, block_specific_outlier, no_detectable_difference}` 计数；`uncertainties[]`：比较相关不确定性。
+- `comparisons[]` / `comparisons_notable[]`：每条 `FC-xx` 含 `id, dimension, levels[a, b], design, source, sheet, metric, metric_scope, x_column, n_blocks/n_pairs, mean_diff, median_diff, diff_min, diff_max, wins{a, b, ties}, sign_test_p, verdict, block_diffs[], outlier_blocks[{x, diff, modified_z, rows_a, rows_b}]`。`design` ∈ `shared_x_blocks | cross_source_shared_x | wide_columns_shared_x | metric_columns_shared_x | paired_blocks_categorical`；`verdict` ∈ `level_difference | block_specific_outlier | no_detectable_difference`。
+- `summary` 同步增加 `n_factors`、`n_factor_comparisons`、`n_factor_notable`；`change_log` 增加 `factors` 步骤。
+
+### 8.2 `annotation_links`（顶层别名 `annotation`）
+
+- `{n_metadata_tables, metadata_tables[], links[], notes[], n_linked}`；每条链接 `{metadata_table, metadata_sheet, method, n_metadata_rows, n_linked, target_sources, fields_added, caveat}`，`method` ∈ `dim-id | numeric-suffix | row-order | index-suffix | id-in-label`。
+- `data_inventory[]` 的注释表条目增加 `annotation: true`、`annotation_reason` 与说明；`summary` 增加 `n_annotation_tables`、`n_metadata_linked`；`column_mapping` 排除注释表并记录 `annotation/annotation_reason`。
+- 证据：`kind = metadata_link`（`source` 指向注释表、`fields_added`、`n_linked`、`caveat` 摘录）；`uncertainties` 追加链接方法与核对提示。
+
+### 8.3 `evidence[]` 新类型
+
+- `factor_comparison`：`id (EV-xxxx)`、`kind`、`factor_id (FC-xx)`、`dimension`、`levels`、`design`、`source`、`sheet`、`row: null`、`metric`、`n_blocks`、`median_diff`、`sign_test_p`、`verdict`、`excerpt`（含离群块 x 与行号）。
+- `metadata_link`：`id`、`kind`、`source`（注释表文件）、`sheet`（注释表工作表）、`method`、`n_linked`、`fields_added`、`excerpt`（含 caveat）。
+- `evidence_summary.by_kind` 同步统计；`check` 不要求这两类证据逐行回读（它们不带数值行级 `y_raw`）。
+
+### 8.4 `output_contract` 回填（任意形态契约）
+
+- 支持四种契约写法并统一为 `required_fields[]`：
+  1. JSON Schema：`{type, required[], properties{...}}`（`required` 与 `properties` 的键都进入 `required_fields`，且 `required` 在前）；
+  2. 字段名列表：`["case_id", "trends", ...]`；
+  3. `{name, required}` 列表：`[{"name": "case_id", "required": true}, ...]` 或 `{"fields"/"required_fields"/"output_fields"/"outputs": [...]}`；
+  4. 自由文本字符串：逗号/中文逗号/分号/换行/顿号分隔，自动拆出英文标识符与中文词。
+- 别名映射（归一化后仍不命中时）：`case_id`（含 `case_no/input_id/案例编号/任务编号/输入标识/任务标识`）、`status`（`运行状态/状态`）、`execution_status`、`summary`、`trends`、`anomalies`、`possible_causes → cause_candidates`、`review_steps`、`follow_up_experiments / next_steps / recommendations → next_experiments`、`risks_and_basis → basis_and_risks`、`五段/主结果/final_answer → five_sections`、`实验方案/experimental_plan/study_design/experimental_design → experiment_plan`、`factor/factor_comparison/因子对比/对比分析/对比结果/anova → factor_analysis`、`factor_comparisons → factor_analysis.comparisons`、`annotation/metadata/元数据/注释表/协变量 → annotation_links`、`材料/文件清单 → materials_inventory`、`数据清单 → data_inventory`、`数据质量/缺失 → data_quality`、`effort_note` 等走通用回退。
+- 未知字段通用回退对象包含：`note`、`summary`、`five_sections`、`evidence_ids`、`factor_highlights`（最多 8 条）、`result_trends`（最多 12 条）、`result_anomalies`（最多 12 条）、`cause_candidates`（最多 8 条精简）、`annotation_linked_series`；`filled_fields[field] = "generic_fallback"`。
+- `missing_fields` 始终为空（每个声明字段都有对应输出）；`fields_present[req]` 记录实际命中的顶层字段名或别名目标名。

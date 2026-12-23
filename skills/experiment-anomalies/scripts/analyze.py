@@ -27,7 +27,7 @@ import engine  # noqa: E402
 import sources as S  # noqa: E402
 import tables as T  # noqa: E402
 
-VERSION = '1.1.0'
+VERSION = '1.2.0'
 DEFAULT_OUTDIR = '/app/output'
 DEFAULT_WORKDIR = '/app/work'
 DEFAULT_CASE_CANDIDATES = ('/input/case.json', '/app/work/case.json', '/input/input.json',
@@ -320,7 +320,7 @@ def _is_true(v):
 
 def build_evidence(result, doc_evidence):
     """Ordered evidence list: anomaly rows first, then trends, causes, quality items, document excerpts."""
-    ev, maps = [], {'anomaly': {}, 'cause': {}, 'trend': {}, 'doc': {}}
+    ev, maps = [], {'anomaly': {}, 'cause': {}, 'trend': {}, 'doc': {}, 'factor': {}}
     seen = set()
 
     def add(item, bucket=None, key=None):
@@ -372,6 +372,31 @@ def build_evidence(result, doc_evidence):
              'source': 'derived:cause_candidates', 'row': None, 'metric': None,
              'excerpt': '%s [%s] strength=%s: %s | support: %s' % (c.get('id'), c.get('rule'), _num(c.get('evidence_strength')), str(c.get('statement') or '')[:180], str(first)[:140])},
             'cause', c.get('id'))
+    fa = result.get('factor_analysis') or {}
+    for rec in (fa.get('comparisons_notable') or [])[:60]:
+        if not isinstance(rec, dict):
+            continue
+        minfo = 'factor %s %s levels=%s metric=%s design=%s n_blocks=%s median_diff=%s wins=%s sign_test_p=%s verdict=%s' % (
+            rec.get('dimension'), rec.get('id'), '/'.join(str(x) for x in (rec.get('levels') or [])),
+            rec.get('metric'), rec.get('design'), rec.get('n_blocks'), _num(rec.get('median_diff')),
+            rec.get('wins'), _num(rec.get('sign_test_p')), rec.get('verdict'))
+        obl = [b for b in (rec.get('outlier_blocks') or [])[:3] if isinstance(b, dict)]
+        if obl:
+            minfo += ' | outlier_blocks: ' + '; '.join('x=%s diff=%s rows_a=%s rows_b=%s' % (
+                _num(b.get('x')), _num(b.get('diff')), (b.get('rows_a') or ['?'])[0], (b.get('rows_b') or ['?'])[0]) for b in obl)
+        add({'kind': 'factor_comparison', 'factor_id': rec.get('id'), 'dimension': rec.get('dimension'), 'levels': rec.get('levels'),
+             'design': rec.get('design'), 'source': rec.get('source'), 'sheet': rec.get('sheet'), 'row': None, 'metric': rec.get('metric'),
+             'n_blocks': rec.get('n_blocks'), 'median_diff': rec.get('median_diff'), 'sign_test_p': rec.get('sign_test_p'),
+             'verdict': rec.get('verdict'), 'excerpt': minfo}, 'factor', rec.get('id'))
+    ann = result.get('annotation_links') or {}
+    for lk in (ann.get('links') or [])[:12]:
+        if not isinstance(lk, dict):
+            continue
+        add({'kind': 'metadata_link', 'source': lk.get('metadata_table'), 'sheet': lk.get('metadata_sheet'), 'row': None, 'metric': None,
+             'method': lk.get('method'), 'n_linked': lk.get('n_linked'), 'fields_added': lk.get('fields_added'),
+             'excerpt': 'metadata %s%s linked to %s series by %s; fields=%s; caveat=%s' % (
+                 lk.get('metadata_table'), ('/' + str(lk.get('metadata_sheet'))) if lk.get('metadata_sheet') not in (None, '') else '',
+                 lk.get('n_linked'), lk.get('method'), ', '.join(lk.get('fields_added') or [])[:8], str(lk.get('caveat') or '')[:160])})
     dq = result.get('data_quality') or {}
     for g in (dq.get('gaps') or [])[:80]:
         if not isinstance(g, dict):
@@ -400,6 +425,7 @@ def build_result_trends(result, ev_maps):
         s.get('n_tab_groups', 0), s.get('n_points_analysed', 0), result.get('status')))
     if not trends:
         out.append('本次没有形成可检验的数值序列（缺失/未解析材料与转换建议见 materials_inventory 与 conversion_hints）；以下不包含趋势判断，需先补充或转换材料后重跑。')
+        out.extend(_factor_narrative(result, ev_maps))
         return out
     sig = [t for t in trends if _is_true((t.get('trend') or {}).get('significant'))]
     inc = [t for t in sig if (t.get('trend') or {}).get('direction') == 'increasing']
@@ -458,6 +484,46 @@ def build_result_trends(result, ev_maps):
     out.append('对照组：%s。' % (
         ('识别到 %d 个对照重复组（%s）' % (len(ctrl), '、'.join('%s/%s' % (g.get('group_id'), g.get('metric')) for g in ctrl[:4]))) if ctrl
         else '未在列名/样本名/组别中识别到对照（若实际存在对照组但命名不同，请在 case.json options.control_names 中指定后重跑）'))
+    out.extend(_factor_narrative(result, ev_maps))
+    return out
+
+
+def _factor_narrative(result, ev_maps):
+    out = []
+    fa = result.get('factor_analysis') or {}
+    ann = result.get('annotation_links') or {}
+    n_comp = fa.get('n_comparisons') or 0
+    if n_comp or fa.get('n_factors'):
+        vc = fa.get('verdict_counts') or {}
+        out.append('因子/设计对比：共 %d 个因子维度、%d 组共享区组配对比较（%d 组达到可报告差异：%s）。比较只使用各水平共同出现的区组（x/数据划分/类别组合），报告区组数、差值方向、符号检验 p 与逐区组差值。' % (
+            fa.get('n_factors') or 0, n_comp, fa.get('n_notable') or 0, '、'.join('%s=%s' % (k, vc[k]) for k in sorted(vc)) or '无'))
+        for rec in (fa.get('comparisons_notable') or [])[:10]:
+            if not isinstance(rec, dict):
+                continue
+            lv = rec.get('levels') or []
+            wins = rec.get('wins') or {}
+            bits = ['%s 维度 %s：%s 对比 %s（指标 %s，设计 %s）' % (
+                rec.get('id'), rec.get('dimension'), lv[0] if len(lv) > 0 else '?', lv[1] if len(lv) > 1 else '?', rec.get('metric'), rec.get('design'))]
+            bits.append('共享区组 %s 个，中位差 %s（范围 %s–%s）' % (rec.get('n_blocks'), _num(rec.get('median_diff')), _num(rec.get('diff_min')), _num(rec.get('diff_max'))))
+            if wins:
+                bits.append('胜出计数 %s' % ', '.join('%s=%s' % (k, wins[k]) for k in sorted(wins)))
+            bits.append('符号检验 p=%s，判定 %s' % (_num(rec.get('sign_test_p')), rec.get('verdict')))
+            obs = [b for b in (rec.get('outlier_blocks') or []) if isinstance(b, dict)]
+            if obs:
+                bits.append('区组特异离群块：%s' % '；'.join('x=%s 差值 %s（行 %s vs %s）' % (
+                    _num(b.get('x')), _num(b.get('diff')), (b.get('rows_a') or ['?'])[0], (b.get('rows_b') or ['?'])[0]) for b in obs[:4]))
+            eid = ev_maps.get('factor', {}).get(rec.get('id'))
+            if eid:
+                bits.append('证据 %s' % eid)
+            out.append('；'.join(bits) + '。')
+        if (fa.get('n_notable') or 0) > 10:
+            out.append('其余 %d 组显著/离群因子对比见 factor_analysis.comparisons_notable 与 evidence。' % ((fa.get('n_notable') or 0) - 10))
+    elif fa.get('error'):
+        out.append('因子/设计对比未完成：%s。' % str(fa.get('error'))[:160])
+    if ann.get('n_metadata_tables'):
+        lks = ann.get('links') or []
+        out.append('元数据/注释表：检测到 %d 个元数据表（已从数值序列中排除，避免把协变量当读数分析），按 %s 将属性关联到 %d 条序列；推断方式（后缀/列序等）需按 annotation_links.caveat 人工核对。' % (
+            ann.get('n_metadata_tables', 0), '、'.join(sorted(set(str(l.get('method')) for l in lks if isinstance(l, dict)))) or '无可用键', ann.get('n_linked', 0)))
     return out
 
 
@@ -520,6 +586,17 @@ def build_result_anomalies(result, ev_maps):
     if sht:
         parts = ['x=%s 处 %s 个异常共享（%s）' % (_num(e.get('x')), e.get('n_anomalies'), ','.join(str(x) for x in (e.get('anomaly_ids') or [])[:6])) for e in sht[:8] if isinstance(e, dict)]
         out.append('共享 x 异常点：%d 组；%s；提示优先排查同一时刻的共因（进样、换批、采集触发等）。' % (len(sht), '；'.join(parts)))
+    fa = result.get('factor_analysis') or {}
+    obs_recs = [r for r in (fa.get('comparisons_notable') or []) if isinstance(r, dict) and r.get('verdict') == 'block_specific_outlier']
+    if obs_recs:
+        parts = []
+        for rec in obs_recs[:8]:
+            lv = rec.get('levels') or []
+            obl = [b for b in (rec.get('outlier_blocks') or []) if isinstance(b, dict)]
+            parts.append('%s（%s：%s vs %s，%s 个区组中离群块 %s）' % (
+                rec.get('id'), rec.get('dimension'), lv[0] if lv else '?', lv[1] if len(lv) > 1 else '?', rec.get('n_blocks'),
+                '、'.join('x=%s(差值 %s)' % (_num(b.get('x')), _num(b.get('diff'))) for b in obl[:4]) or '见记录'))
+        out.append('区组特异离群（因子对比判定 block_specific_outlier）：%d 组；%s。这类差异只在个别区组出现，提示该区组的数据质量/操作异常或交互效应，应先复核该区组原始记录，不宜直接当作主效应。' % (len(obs_recs), '；'.join(parts)))
     dq = result.get('data_quality') or {}
     if dq.get('n_gaps') or dq.get('n_flags'):
         out.append('数据质量/缺口：%d 个缺失/哨兵/单位类缺口，%d 条质量标记（详见 data_quality 与 evidence 中的 data_quality_gap/flag 项）；缺失与哨兵值已从统计中排除，未当作真实读数。' % (dq.get('n_gaps', 0), dq.get('n_flags', 0)))
@@ -584,6 +661,12 @@ def build_review_narrative(result):
         out.append('；'.join(bits) + '。')
     if len(steps) > 16:
         out.append('其余 %d 条复核步骤（含每条原因对应的专项复核）见 review_steps。' % (len(steps) - 16))
+    fa = result.get('factor_analysis') or {}
+    ann = result.get('annotation_links') or {}
+    if fa.get('comparisons_notable'):
+        out.append('因子对比复核：%d 组可报告差异中，level_difference 需检查区组是否独立、效应量是否有实际意义；block_specific_outlier 应优先复核离群区组对应的原始文件与行（见 factor_analysis.comparisons_notable 的 outlier_blocks.rows_a/rows_b 及 evidence 的 factor_comparison 项）。' % len(fa.get('comparisons_notable') or []))
+    if ann.get('links'):
+        out.append('元数据关联复核：按 annotation_links 每条 link 的 method 与 caveat 核对 ID 映射（numeric-suffix/row-order/index-suffix 属于推断方式），确认后再引用关联因子的对比结论。')
     return out
 
 
@@ -614,6 +697,19 @@ def build_next_narrative(result):
         n_s = len(plan.get('steps') or [])
         out.append('配套实验方案见 experiment_plan：%d 条假设、%d 条控制/对照设置、%d 条步骤、%d 条决策标准；方案依据与风险见 basis_and_risks。' % (
             n_h, n_c, n_s, len(plan.get('decision_criteria') or [])))
+    fa = result.get('factor_analysis') or {}
+    if fa.get('n_comparisons'):
+        design = sorted(set(str(r.get('design')) for r in (fa.get('comparisons') or []) if isinstance(r, dict)))
+        vc = fa.get('verdict_counts') or {}
+        recs = []
+        if 'block_specific_outlier' in vc:
+            recs.append('对 block_specific_outlier 涉及的区组按原条件盲法复测并保留逐区组记录，确认是交互效应还是区组意外')
+        if 'level_difference' in vc:
+            recs.append('将因子对比扩展到更多独立区组（建议 6~10 个以上）并预先登记主比较，避免多重比较与事后挑选')
+        if not recs:
+            recs.append('保持现有区组设计并增加独立重复，以估计因子效应区间')
+        out.append('基于因子/设计对比（%d 组比较，判定 %s，设计 %s）的后续建议：%s；下一轮可按 experiment_plan.factor_checks 指定主因子与区组，并报告效应量与符号检验。' % (
+            fa.get('n_comparisons') or 0, '、'.join('%s=%s' % (k, vc[k]) for k in sorted(vc)) or '无', '、'.join(design) or 'n/a', '；'.join(recs)))
     return out
 
 
@@ -631,8 +727,15 @@ def build_five_sections(result, ev_maps):
 
 
 CONTRACT_ALIAS_RULES = (
-    ('case_id', 'case_id'), ('caseid', 'case_id'),
+    ('case_id', 'case_id'), ('caseid', 'case_id'), ('case_no', 'case_id'), ('input_id', 'case_id'),
+    ('案例编号', 'case_id'), ('任务编号', 'case_id'), ('输入标识', 'case_id'), ('任务标识', 'case_id'),
+    ('运行状态', 'status'), ('状态', 'status'),
+    ('factor', 'factor_analysis'), ('comparison', 'factor_analysis'), ('pairwise', 'factor_analysis'), ('contrast', 'factor_analysis'),
+    ('anova', 'factor_analysis'), ('因子', 'factor_analysis'), ('因素', 'factor_analysis'), ('对比分析', 'factor_analysis'), ('对比结果', 'factor_analysis'),
+    ('annotation', 'annotation_links'), ('metadata', 'annotation_links'), ('元数据', 'annotation_links'), ('注释表', 'annotation_links'),
+    ('covariate', 'annotation_links'), ('协变量', 'annotation_links'), ('sample_sheet', 'annotation_links'),
     ('conclusion', 'five_sections'), ('five_section', 'five_sections'), ('五段', 'five_sections'), ('answer', 'five_sections'),
+    ('主结果', 'five_sections'), ('final_answer', 'five_sections'),
     ('summary', 'summary'), ('概述', 'summary'), ('摘要', 'summary'),
     ('trend', 'result_trends'), ('趋势', 'result_trends'),
     ('anomal', 'anomalies'), ('异常', 'anomalies'), ('outlier', 'anomalies'), ('离群', 'anomalies'),
@@ -642,16 +745,18 @@ CONTRACT_ALIAS_RULES = (
     ('verif', 'review_steps'), ('核查', 'review_steps'), ('checklist', 'review_steps'),
     ('follow_up', 'next_experiments'), ('followup', 'next_experiments'), ('next_experiment', 'next_experiments'),
     ('next_round', 'next_experiments'), ('后续', 'next_experiments'), ('future_experiment', 'next_experiments'), ('recommend', 'next_experiments'),
-    ('experiment_plan', 'experiment_plan'), ('plan', 'experiment_plan'), ('方案', 'experiment_plan'), ('protocol', 'experiment_plan'),
+    ('experiment_plan', 'experiment_plan'), ('experimental_plan', 'experiment_plan'), ('plan', 'experiment_plan'), ('方案', 'experiment_plan'), ('protocol', 'experiment_plan'),
+    ('实验设计', 'experiment_plan'), ('study_design', 'experiment_plan'), ('experimental_design', 'experiment_plan'),
     ('basis', 'basis_and_risks'), ('risk', 'basis_and_risks'), ('依据', 'basis_and_risks'),
     ('confirm', 'confirmation_items'), ('确认', 'confirmation_items'),
     ('uncertain', 'uncertainties'), ('不确定', 'uncertainties'),
     ('limitation', 'limitations'), ('限制', 'limitations'),
     ('change', 'change_log'), ('变更', 'change_log'), ('changelog', 'change_log'),
     ('evidence', 'evidence'), ('citation', 'evidence'), ('source', 'evidence'), ('来源', 'evidence'), ('证据', 'evidence'),
-    ('material', 'materials_inventory'), ('inventory', 'data_inventory'), ('file', 'materials_inventory'),
+    ('material', 'materials_inventory'), ('材料', 'materials_inventory'), ('文件清单', 'materials_inventory'),
+    ('inventory', 'data_inventory'), ('数据清单', 'data_inventory'), ('file', 'materials_inventory'),
     ('task', 'task_context'), ('context', 'task_context'), ('input', 'task_context'),
-    ('status', 'status'), ('quality', 'data_quality'), ('status', 'status'), ('gap', 'data_quality'),
+    ('status', 'status'), ('quality', 'data_quality'), ('数据质量', 'data_quality'), ('gap', 'data_quality'), ('缺失', 'data_quality'),
     ('cluster', 'clusters'), ('group_summar', 'group_summaries'),
 )
 
@@ -891,8 +996,15 @@ def build_contract_echo(result, case_info):
             result[name] = result[target]
             echo['fields_present'][name] = target
             continue
+        fa = result.get('factor_analysis') or {}
+        ann = result.get('annotation_links') or {}
         result[name] = {'note': 'auto-filled from the derived five-section analysis; contract field name had no exact or alias match',
                         'summary': result.get('summary', {}), 'five_sections': result.get('five_sections', {}),
+                        'result_trends': (result.get('result_trends') or [])[:12],
+                        'result_anomalies': (result.get('result_anomalies') or [])[:12],
+                        'cause_candidates': [{'id': c.get('id'), 'rule': c.get('rule'), 'statement': c.get('statement'), 'evidence_strength': c.get('evidence_strength')} for c in (result.get('cause_candidates') or [])[:8] if isinstance(c, dict)],
+                        'factor_highlights': [{'id': r.get('id'), 'dimension': r.get('dimension'), 'levels': r.get('levels'), 'verdict': r.get('verdict'), 'median_diff': r.get('median_diff'), 'n_blocks': r.get('n_blocks')} for r in (fa.get('comparisons_notable') or [])[:8] if isinstance(r, dict)],
+                        'annotation_linked_series': ann.get('n_linked', 0),
                         'evidence_ids': [e.get('id') for e in (result.get('evidence') or [])[:25]]}
         echo['fields_present'][name] = 'five_sections(summary+evidence fallback)'
         echo['filled_fields'][name] = 'generic_fallback'
@@ -912,6 +1024,12 @@ def add_aliases(result):
         result['change_records'] = result['change_log']
     if 'sources' not in result and 'evidence' in result:
         result['sources'] = result['evidence']
+    if 'factor_comparison' not in result and 'factor_analysis' in result:
+        result['factor_comparison'] = result['factor_analysis']
+    if 'factor_comparisons' not in result and 'factor_analysis' in result:
+        result['factor_comparisons'] = (result['factor_analysis'] or {}).get('comparisons') or []
+    if 'annotation' not in result and 'annotation_links' in result:
+        result['annotation'] = result['annotation_links']
     return result
 
 
@@ -1061,7 +1179,15 @@ def run_auto(case_path=None, outdir=None, workdir=None, extra_dirs=None, supplem
                     continue
             return False
 
-        if isinstance(case_raw, (dict, list)) and resolved_case is not None and not _has_metric_tables(all_tables):
+        want_inline = False
+        if isinstance(case_raw, (dict, list)) and resolved_case is not None:
+            if not _has_metric_tables(all_tables):
+                want_inline = True
+            elif isinstance(case_raw, dict):
+                inl_keys = set(str(k).lower() for k in case_raw.keys())
+                if inl_keys & {'records', 'measurements', 'observations', 'values', 'results', 'scores', 'metrics', 'traces', 'rows', 'data', 'curves', 'series'}:
+                    want_inline = True
+        if want_inline:
             inline_tabs, inline_notes = S.deep_json_tables(case_raw, resolved_case.name, max_tables=80)
             if inline_tabs:
                 all_tables.extend(inline_tabs)
@@ -1272,6 +1398,26 @@ def render_full_report(result):
     out.append('- 校验命令: `python3 -B /skills/weekly-skill/scripts/analyze.py check /app/output/result.json /input/case.json`')
     out.append('- 本文件由脚本自动生成；证据编号见 `evidence.json` 与 `result.json` 的 `evidence`。')
     out.append('')
+    out.append('## 15. 因子/设计对比摘要')
+    fa = result.get('factor_analysis') or {}
+    if not fa.get('n_comparisons'):
+        out.append('- 未形成共享区组配对对比（原因：%s）。' % (str(fa.get('error'))[:160] if fa.get('error') else '无符合条件的多水平因子或共享区组'))
+    else:
+        out.append('- 因子 %s 个，对比 %s 组，可报告 %s 组；判定分布 %s。' % (
+            fa.get('n_factors', 0), fa.get('n_comparisons', 0), fa.get('n_notable', 0),
+            '、'.join('%s=%s' % (k, (fa.get('verdict_counts') or {})[k]) for k in sorted(fa.get('verdict_counts') or {})) or '无'))
+        for rec in (fa.get('comparisons_notable') or [])[:12]:
+            if not isinstance(rec, dict):
+                continue
+            lv = rec.get('levels') or []
+            out.append('- %s 维度 %s：%s vs %s（指标 %s，%s 个区组，中位差 %s，p=%s，判定 %s）' % (
+                rec.get('id'), rec.get('dimension'), lv[0] if lv else '?', lv[1] if len(lv) > 1 else '?',
+                rec.get('metric'), rec.get('n_blocks'), _num(rec.get('median_diff')), _num(rec.get('sign_test_p')), rec.get('verdict')))
+    ann = result.get('annotation_links') or {}
+    if ann.get('n_metadata_tables'):
+        out.append('- 元数据/注释表 %s 个（已从数值序列排除），关联 %s 条序列；明细见 annotation_links（含 caveat）。' % (
+            ann.get('n_metadata_tables', 0), ann.get('n_linked', 0)))
+    out.append('')
     return '\n'.join(out)
 
 
@@ -1284,6 +1430,34 @@ USAGE = '''experiment-anomalies analyze.py (v%s)
 
 auto always writes result.json/report.md/evidence.json (honest skeleton on failure).
 ''' % VERSION
+
+
+def _print_json(obj):
+    """Print JSON without ever failing on a narrow console encoding.
+
+    When stdout is captured/redirected, UTF-8 bytes are written directly so the JSON
+    stays readable; on an interactive console the text is checked against the console
+    encoding and falls back to ASCII escapes instead of raising UnicodeEncodeError.
+    """
+    text = json.dumps(obj, ensure_ascii=False, indent=2)
+    try:
+        if not sys.stdout.isatty():
+            buf = getattr(sys.stdout, 'buffer', None)
+            if buf is not None:
+                buf.write((text + '\n').encode('utf-8', errors='replace'))
+                buf.flush()
+                return
+    except Exception:
+        pass
+    enc = getattr(sys.stdout, 'encoding', None) or 'utf-8'
+    try:
+        text.encode(enc)
+    except (UnicodeEncodeError, LookupError):
+        text = json.dumps(obj, ensure_ascii=True, indent=2)
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        print(json.dumps(obj, ensure_ascii=True, indent=2))
 
 
 def main(argv=None):
@@ -1308,7 +1482,7 @@ def main(argv=None):
         try:
             result = run_auto(case_path=a.case, outdir=a.outdir, workdir=a.workdir, extra_dirs=a.extra_dir, supplement=a.supplement)
         except Exception as exc:
-            print(json.dumps({'ok': False, 'error': '%s: %s' % (type(exc).__name__, str(exc)[:200])}, ensure_ascii=False))
+            _print_json({'ok': False, 'error': '%s: %s' % (type(exc).__name__, str(exc)[:200])})
             return 2
         summary = {'ok': True, 'mode': 'auto', 'case_id': result.get('case_id'), 'status': result.get('status'),
                    'result_path': str(Path(a.outdir) / 'result.json'), 'report_path': str(Path(a.outdir) / 'report.md'),
@@ -1318,8 +1492,14 @@ def main(argv=None):
                    'n_review_steps': len(result.get('review_steps') or []), 'n_materials': len(result.get('materials_inventory') or []),
                    'materials_unparsed': [e.get('file') for e in (result.get('materials_inventory') or []) if e.get('status') in ('unparsed', 'error')],
                    'contract_missing': (result.get('output_contract') or {}).get('missing_fields', []),
+                   'n_factors': (result.get('summary') or {}).get('n_factors'),
+                   'n_factor_comparisons': (result.get('summary') or {}).get('n_factor_comparisons'),
+                   'n_factor_notable': (result.get('summary') or {}).get('n_factor_notable'),
+                   'n_annotation_tables': (result.get('summary') or {}).get('n_annotation_tables'),
+                   'n_metadata_linked': (result.get('summary') or {}).get('n_metadata_linked'),
+                   'evidence_path': str(Path(a.outdir) / 'evidence.json'),
                    'five_sections': list((result.get('five_sections') or {}).keys())}
-        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        _print_json(summary)
         return 0
     if cmd == 'check':
         ap = argparse.ArgumentParser(prog='analyze.py check')
@@ -1343,7 +1523,7 @@ def main(argv=None):
             except OSError:
                 continue
         res = check_result(a.result, case_path, extra)
-        print(json.dumps(res, ensure_ascii=False, indent=2))
+        _print_json(res)
         return 0 if res.get('ok') else 1
     print(USAGE)
     return 2

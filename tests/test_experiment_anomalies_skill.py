@@ -1075,3 +1075,339 @@ class AutoRunnerTests(SkillTestBase):
         self.assertGreater(out['trend']['mk_S'], 0)
         out_full = E.analyze_series(series, E.merged_options({}))
         self.assertNotIn('subsampled', out_full['trend']['method'])
+
+# ---------------------------------------------------------------------------
+# v3 regression tests: factor/design comparisons, annotation links, input
+# tolerance and scale behaviour (all fixtures below are fictional)
+# ---------------------------------------------------------------------------
+import contextlib  # noqa: E402
+
+
+class FactorPipelineTests(SkillTestBase):
+    def test_factor_level_difference_from_long_csv(self):
+        base = self.make_tmp()
+        lines = ['estimator,split,rmse']
+        for s in range(6):
+            a = round(1.00 + 0.01 * s + 0.002 * ((s * 3) % 3), 4)
+            lines.append('est_a,%d,%.4f' % (s, a))
+            lines.append('est_b,%d,%.4f' % (s, round(a + 0.10 + 0.003 * ((s * 2) % 3), 4)))
+        (base / 'comparison.csv').write_text(NL.join(lines) + NL, encoding='utf-8')
+        case = {'case_id': 'factor-level-fictional-601', 'inputs': ['comparison.csv'],
+                'task': 'Compare the two estimators across splits and explain any anomalies.',
+                'output_contract': {'fields': ['case_id', 'status', 'trends', 'factor_comparison', '实验方案', 'mystery_field']}}
+        cp = base / 'case.json'
+        cp.write_text(json.dumps(case, ensure_ascii=False), encoding='utf-8')
+        out = base / 'out'
+        res = run_analyze('auto', '--case', cp, '--outdir', out, '--workdir', base / 'work')
+        self.assertEqual(res.returncode, 0, msg=(res.stdout + res.stderr)[-500:])
+        r = read_json(out / 'result.json')
+        fa = r['factor_analysis']
+        self.assertEqual(fa['n_factors'], 1)
+        self.assertEqual(fa['n_comparisons'], 1)
+        self.assertEqual(fa['n_notable'], 1)
+        self.assertEqual(fa['verdict_counts'].get('level_difference'), 1)
+        fc = fa['comparisons_notable'][0]
+        self.assertEqual(fc['dimension'], 'sample')
+        self.assertEqual(fc['levels'], ['est_a', 'est_b'])
+        self.assertEqual(fc['design'], 'shared_x_blocks')
+        self.assertEqual(fc['n_blocks'], 6)
+        self.assertTrue(-0.12 <= fc['median_diff'] <= -0.09, msg=fc['median_diff'])
+        self.assertEqual(fc['verdict'], 'level_difference')
+        self.assertLessEqual(fc['sign_test_p'], 0.05)
+        summ = r['summary']
+        self.assertEqual((summ['n_factors'], summ['n_factor_comparisons'], summ['n_factor_notable']), (1, 1, 1))
+        f_ev = [e for e in r['evidence'] if e.get('kind') == 'factor_comparison']
+        self.assertTrue(any(e.get('factor_id') == fc['id'] and e.get('verdict') == 'level_difference' for e in f_ev))
+        trend_txt = ' '.join(r['five_sections']['结果趋势'])
+        self.assertIn('因子/设计对比', trend_txt)
+        self.assertIn(fc['id'], trend_txt)
+        oc = r['output_contract']
+        self.assertEqual(oc['fields_present'].get('factor_comparison'), 'factor_analysis')
+        self.assertEqual(oc['fields_present'].get('实验方案'), 'experiment_plan')
+        self.assertEqual(oc['missing_fields'], [])
+        self.assertEqual(oc['filled_fields'].get('mystery_field'), 'generic_fallback')
+        self.assertIn('factor_comparison', r)
+        fb = r['mystery_field']
+        for key in ('summary', 'five_sections', 'evidence_ids', 'factor_highlights', 'result_trends', 'result_anomalies'):
+            self.assertIn(key, fb)
+        self.assertTrue(fb['evidence_ids'])
+        report = (out / 'report.md').read_text(encoding='utf-8')
+        self.assertIn('## 15. 因子/设计对比摘要', report)
+        self.assertIn(fc['id'], report)
+        chk = run_analyze('check', out / 'result.json', cp)
+        self.assertEqual(chk.returncode, 0, msg=chk.stdout[-500:])
+        self.assertTrue(json.loads(chk.stdout)['ok'])
+
+    def test_nested_json_block_outlier_and_anomaly_narrative(self):
+        base = self.make_tmp()
+        obj = {'results': {'est_a': {'rmse': [1.00, 1.01, 0.99, 1.00, 2.60]},
+                           'est_b': {'rmse': [1.10, 1.11, 1.09, 1.10, 1.10]}}}
+        (base / 'results.json').write_text(json.dumps(obj), encoding='utf-8')
+        tabs, _notes = S.deep_json_tables(obj, 'results.json')
+        self.assertEqual(len(tabs), 1)
+        self.assertEqual(tabs[0]['sheet'], 'results')
+        self.assertEqual(tabs[0]['columns'], ['estimator', 'split', 'rmse'])
+        self.assertEqual(len(tabs[0]['rows']), 10)
+        self.assertEqual({row['estimator'] for row in tabs[0]['rows']}, {'est_a', 'est_b'})
+        self.assertTrue(all(isinstance(row['rmse'], (int, float)) for row in tabs[0]['rows']))
+        case = {'case_id': 'factor-outlier-fictional-602', 'inputs': ['results.json'],
+                'task': 'Compare estimators across splits and identify the anomalous split.',
+                'output_contract': {'fields': ['case_id', 'status', 'trends', 'anomalies', 'factor_analysis', 'five_sections']}}
+        cp = base / 'case.json'
+        cp.write_text(json.dumps(case, ensure_ascii=False), encoding='utf-8')
+        out = base / 'out'
+        res = run_analyze('auto', '--case', cp, '--outdir', out, '--workdir', base / 'work')
+        self.assertEqual(res.returncode, 0, msg=(res.stdout + res.stderr)[-500:])
+        r = read_json(out / 'result.json')
+        fa = r['factor_analysis']
+        self.assertEqual(fa['n_notable'], 1)
+        self.assertEqual(fa['verdict_counts'].get('block_specific_outlier'), 1)
+        fc = fa['comparisons_notable'][0]
+        self.assertEqual(fc['verdict'], 'block_specific_outlier')
+        self.assertEqual(fc['n_blocks'], 5)
+        blocks = fc.get('outlier_blocks') or []
+        self.assertTrue(blocks)
+        self.assertEqual(blocks[0]['x'], 5.0)
+        self.assertAlmostEqual(blocks[0]['diff'], 1.5, places=6)
+        self.assertTrue(blocks[0]['rows_a'] and blocks[0]['rows_b'])
+        self.assertEqual(blocks[0]['rows_a'][0][0], 'results.json')
+        anomaly_txt = ' '.join(r['five_sections']['异常点'])
+        self.assertIn('区组特异离群', anomaly_txt)
+        self.assertIn(fc['id'], anomaly_txt)
+        f_ev = [e for e in r['evidence'] if e.get('kind') == 'factor_comparison']
+        self.assertTrue(any(e.get('factor_id') == fc['id'] and e.get('verdict') == 'block_specific_outlier' for e in f_ev))
+        chk = run_analyze('check', out / 'result.json', cp)
+        self.assertEqual(chk.returncode, 0, msg=chk.stdout[-500:])
+        self.assertTrue(json.loads(chk.stdout)['ok'])
+
+# === end appended tests batch 119 ===
+
+class AnnotationAndContractTests(SkillTestBase):
+    def test_metadata_annotation_linking_and_json_schema_contract(self):
+        base = self.make_tmp()
+        meta = [['specimen_id', 'batch', 'thickness_mm']]
+        for i in range(6):
+            meta.append(['SP%02d' % i, 'B1' if i < 3 else 'B2', 1.0 + 0.1 * i])
+        wide = [['time_s'] + ['c%02d' % i for i in range(1, 7)]]
+        for t in range(8):
+            row = [t]
+            for i in range(6):
+                row.append(round(10 + 2.0 * t + (3.0 if i >= 3 else 0.0) + 0.1 * i + 0.05 * ((t * 7 + i * 3) % 5), 4))
+            wide.append(row)
+        (base / 'workbook.xlsx').write_bytes(xlsx_sheets_bytes([('Metadata', meta), ('Wide', wide)]))
+        case = {'case_id': 'meta-contract-fictional-603', 'inputs': ['workbook.xlsx'],
+                'task': 'Analyse workbook.xlsx; the Metadata sheet describes specimens in the Wide sheet.',
+                'output_contract': {'type': 'object', 'required': ['case_id', 'factor_analysis', 'annotation_links'],
+                                    'properties': {'case_id': {'type': 'string'}, 'factor_analysis': {'type': 'object'},
+                                                   'annotation_links': {'type': 'object'}, '实验方案': {'type': 'object'},
+                                                   'notes_summary': {'type': 'string'}}}}
+        cp = base / 'case.json'
+        cp.write_text(json.dumps(case, ensure_ascii=False), encoding='utf-8')
+        out = base / 'out'
+        res = run_analyze('auto', '--case', cp, '--outdir', out, '--workdir', base / 'work')
+        self.assertEqual(res.returncode, 0, msg=(res.stdout + res.stderr)[-500:])
+        r = read_json(out / 'result.json')
+        al = r['annotation_links']
+        self.assertEqual(al['n_metadata_tables'], 1)
+        self.assertEqual(al['n_linked'], 6)
+        link = al['links'][0]
+        self.assertEqual(link['metadata_sheet'], 'Metadata')
+        self.assertEqual(link['method'], 'numeric-suffix')
+        self.assertEqual(link['n_linked'], 6)
+        self.assertTrue(any(str(f).startswith('batch') for f in link['fields_added']))
+        inv = {e['sheet']: e for e in r['data_inventory'] if e.get('sheet')}
+        self.assertTrue(inv['Metadata'].get('annotation'))
+        self.assertFalse(inv['Wide'].get('annotation'))
+        summ = r['summary']
+        self.assertEqual(summ['n_annotation_tables'], 1)
+        self.assertEqual(summ['n_metadata_linked'], 6)
+        fa = r['factor_analysis']
+        self.assertGreaterEqual(fa['n_comparisons'], 1)
+        batch_cmp = [c for c in fa['comparisons'] if c.get('dimension') == 'batch']
+        self.assertTrue(batch_cmp)
+        bc = batch_cmp[0]
+        self.assertEqual(bc['levels'], ['B1', 'B2'])
+        self.assertEqual(bc['design'], 'wide_columns_shared_x')
+        self.assertEqual(bc['verdict'], 'level_difference')
+        oc = r['output_contract']
+        self.assertEqual(oc['missing_fields'], [])
+        self.assertEqual(oc['fields_present'].get('annotation_links'), 'annotation_links')
+        self.assertEqual(oc['fields_present'].get('实验方案'), 'experiment_plan')
+        self.assertIn('case_id', oc['required_fields'])
+        self.assertIn('实验方案', oc['required_fields'])
+        report = (out / 'report.md').read_text(encoding='utf-8')
+        self.assertIn('## 15. 因子/设计对比摘要', report)
+        chk = run_analyze('check', out / 'result.json', cp)
+        self.assertEqual(chk.returncode, 0, msg=chk.stdout[-500:])
+        self.assertTrue(json.loads(chk.stdout)['ok'])
+
+    def test_contract_shapes_and_context_aware_percent_units(self):
+        self.assertEqual(
+            S._contract_from_value({'fields': [{'name': 'case_id', 'required': True}, {'name': 'trends'}, {'name': '实验方案'}]}),
+            ['case_id', 'trends', '实验方案'])
+        self.assertEqual(
+            S._contract_from_value({'type': 'object', 'required': ['case_id', 'five_sections'],
+                                    'properties': {'case_id': {'type': 'string'}, 'five_sections': {'type': 'object'},
+                                                   'factor_analysis': {'type': 'object'}, '实验方案': {'type': 'object'}}}),
+            ['case_id', 'five_sections', 'factor_analysis', '实验方案'])
+        self.assertEqual(S._contract_from_value('case_id, status, trends, 实验方案'), ['case_id', 'status', 'trends', '实验方案'])
+        self.assertEqual(S._contract_from_value(['case_id', 'status', 'factor_comparison']),
+                         ['case_id', 'status', 'factor_comparison'])
+        base = self.make_tmp()
+        case = {'case_id': 'contract-shape-fictional-604', 'inputs': [],
+                'output_contract': {'outputs': [{'name': 'case_id', 'required': True}, {'name': 'trends'}, {'name': '因子对比'}]}}
+        cp = base / 'case.json'
+        cp.write_text(json.dumps(case, ensure_ascii=False), encoding='utf-8')
+        info = S.extract_case_info(case, cp)
+        self.assertEqual(info['contract_fields'], ['case_id', 'trends', '因子对比'])
+        # '%' stays percent on generic columns but remains strain percent on strain columns
+        u_rec = T.resolve_unit('%', 'recovery')
+        self.assertEqual((u_rec['quantity'], u_rec['factor']), ('percent', 1.0))
+        u_strain = T.resolve_unit('%', 'strain')
+        self.assertEqual((u_strain['quantity'], u_strain['factor']), ('strain', 10000.0))
+        self.assertEqual(T.split_header('strain (%)')[1]['factor'], 10000.0)
+        self.assertEqual(T.split_header('recovery (%)')[1]['factor'], 1.0)
+        lines = ['time_s,sample,recovery (%)']
+        for t in range(10):
+            lines.append('%d,S1,%.2f' % (t, 95.0 + 0.2 * t + (3.0 if t == 6 else 0.0)))
+        cbase = self.make_tmp()
+        (cbase / 'recovery.csv').write_text(NL.join(lines) + NL, encoding='utf-8')
+        case2 = {'case_id': 'percent-fictional-605', 'inputs': ['recovery.csv'],
+                 'output_contract': {'fields': ['case_id', 'status', 'trends', 'anomalies']}}
+        cp2 = cbase / 'case_percent.json'
+        cp2.write_text(json.dumps(case2), encoding='utf-8')
+        out = cbase / 'out'
+        res = run_analyze('auto', '--case', cp2, '--outdir', out, '--workdir', cbase / 'work')
+        self.assertEqual(res.returncode, 0, msg=(res.stdout + res.stderr)[-500:])
+        r = read_json(out / 'result.json')
+        self.assertTrue(r['trends'])
+        tr = r['trends'][0]
+        self.assertEqual(tr['quantity'], 'percent')
+        self.assertEqual(tr['unit_canonical'], 'percent')
+        self.assertEqual(tr['unit_original'], '%')
+        self.assertTrue(r['anomalies'])
+        raw_vals = [float(a['y_raw']) for a in r['anomalies'] if a.get('y_raw') is not None]
+        self.assertTrue(raw_vals)
+        self.assertTrue(all(90.0 <= v <= 110.0 for v in raw_vals), msg=raw_vals)
+        self.assertLess((out / 'result.json').stat().st_size, 200000)
+
+# === end appended tests batch 120 ===
+
+class ParsingAndScaleTests(SkillTestBase):
+    def test_stacked_xlsx_split_and_single_value_flag_suppression(self):
+        xbase = self.make_tmp()
+        stack = [['Fictional stacked sheet title'],
+                 ['time_s', 'sample', 'signal_mV'],
+                 [0, 'S1', 1.0], [1, 'S1', 1.2], [2, 'S1', 1.5],
+                 [],
+                 ['estimator', 'split', 'rmse'],
+                 ['est_a', 0, 1.00], ['est_a', 1, 1.01], ['est_b', 0, 1.10], ['est_b', 1, 1.11],
+                 [],
+                 ['specimen_id', 'batch', 'thickness_mm'],
+                 ['SP01', 'B1', 1.0], ['SP02', 'B1', 1.1], ['SP03', 'B2', 1.2]]
+        book = xbase / 'stacked.xlsx'
+        book.write_bytes(xlsx_sheets_bytes([('All', stack)]))
+        m = S.read_material(book)
+        self.assertIsNone(m.get('error'))
+        self.assertEqual([t['sheet'] for t in m['tables']], ['All', 'All#2', 'All#3'])
+        got = {t['sheet']: t for t in m['tables']}
+        self.assertEqual(got['All']['columns'], ['time_s', 'sample', 'signal_mV'])
+        self.assertEqual(got['All#2']['columns'], ['estimator', 'split', 'rmse'])
+        self.assertEqual(got['All#3']['columns'], ['specimen_id', 'batch', 'thickness_mm'])
+        self.assertEqual([len(got[k]['rows']) for k in ('All', 'All#2', 'All#3')], [3, 4, 3])
+        self.assertEqual([got[k]['header_line'] for k in ('All', 'All#2', 'All#3')], [2, 7, 13])
+        self.assertTrue(any('stacked table #2' in n for n in got['All#2'].get('notes', [])))
+        # one reading per sample: one scope flag instead of a flood of per-group shortfall flags
+        base = self.make_tmp()
+        lines = ['sample,group,score']
+        for i in range(6):
+            lines.append('S%02d,ctrl,%.3f' % (i, 10 + 0.5 * i + 0.05 * ((i * 7) % 3)))
+            lines.append('S%02d,trt,%.3f' % (i, 12.0 + 0.5 * i + 0.05 * ((i * 5) % 3)))
+        (base / 'scores.csv').write_text(NL.join(lines) + NL, encoding='utf-8')
+        case = {'case_id': 'single-value-fictional-606', 'inputs': ['scores.csv'],
+                'task': 'Compare the two groups across paired samples.',
+                'output_contract': {'fields': ['case_id', 'status', 'factor_analysis', 'five_sections']}}
+        cp = base / 'case.json'
+        cp.write_text(json.dumps(case, ensure_ascii=False), encoding='utf-8')
+        out = base / 'out'
+        res = run_analyze('auto', '--case', cp, '--outdir', out, '--workdir', base / 'work')
+        self.assertEqual(res.returncode, 0, msg=(res.stdout + res.stderr)[-500:])
+        r = read_json(out / 'result.json')
+        self.assertEqual(r['status'], 'complete')
+        self.assertEqual(r['summary']['n_tab_groups'], 12)
+        self.assertEqual(r['summary']['n_quality_flags'], 1)
+        flags = [f.get('flag') for f in r['data_quality']['flags']]
+        self.assertEqual(flags, ['single_value_per_sample'])
+        fa = r['factor_analysis']
+        self.assertEqual((fa['n_factors'], fa['n_comparisons'], fa['n_notable']), (1, 1, 1))
+        fc = fa['comparisons_notable'][0]
+        self.assertEqual(fc['levels'], ['ctrl', 'trt'])
+        self.assertEqual(fc['design'], 'paired_blocks_categorical')
+        self.assertEqual(fc['n_blocks'], 6)
+        self.assertEqual(fc['verdict'], 'level_difference')
+        self.assertEqual(r['output_contract']['missing_fields'], [])
+        self.assertLess((out / 'result.json').stat().st_size, 150000)
+        chk = run_analyze('check', out / 'result.json', cp)
+        self.assertEqual(chk.returncode, 0, msg=chk.stdout[-500:])
+        self.assertTrue(json.loads(chk.stdout)['ok'])
+
+    def test_discovery_not_truncated_beyond_180(self):
+        base = self.make_tmp()
+        inp = base / 'inputs'
+        tr = inp / 'traces'
+        tr.mkdir(parents=True)
+        for k in range(190):
+            (tr / ('trace_%03d.csv' % k)).write_text('x,y' + NL + '0,1.0' + NL + '1,2.0' + NL, encoding='utf-8')
+        cp = base / 'case.json'
+        cp.write_text('{}', encoding='utf-8')
+        found = S.discover_files({'referenced': []}, cp, extra_dirs=[str(inp)])
+        names = [p.name for p in found if p.name.startswith('trace_')]
+        self.assertEqual(len(names), 190)
+        self.assertIn('trace_189.csv', names)
+        self.assertEqual(len(set(names)), 190)
+        capped = S.discover_files({'referenced': []}, cp, extra_dirs=[str(inp)], limit=50)
+        self.assertEqual(len(capped), 50)
+
+# === end appended tests batch 121 ===
+
+class ZeroArgFactorTests(SkillTestBase):
+    def test_zero_arg_flow_with_nested_factor_case_and_utf8_stdout(self):
+        base = self.make_tmp()
+        inp = base / 'input_sim'
+        inp.mkdir()
+        obj = {'results': {'est_a': {'rmse': [1.00, 1.01, 0.99, 1.00, 2.60]},
+                           'est_b': {'rmse': [1.10, 1.11, 1.09, 1.10, 1.10]}}}
+        (inp / 'results.json').write_text(json.dumps(obj), encoding='utf-8')
+        case = {'case_id': 'zero-factor-fictional-701', 'inputs': ['results.json'],
+                'output_contract': {'fields': ['case_id', 'status', 'trends', 'factor_comparison', 'five_sections']}}
+        cp = inp / 'case.json'
+        cp.write_text(json.dumps(case, ensure_ascii=False), encoding='utf-8')
+        old = (AN.DEFAULT_CASE_CANDIDATES, AN.DEFAULT_OUTDIR, AN.DEFAULT_WORKDIR)
+        buf = io.StringIO()
+        try:
+            AN.DEFAULT_CASE_CANDIDATES = (str(cp),)
+            AN.DEFAULT_OUTDIR = str(base / 'app_out')
+            AN.DEFAULT_WORKDIR = str(base / 'app_work')
+            with contextlib.redirect_stdout(buf):
+                rc = AN.main([])
+        finally:
+            AN.DEFAULT_CASE_CANDIDATES, AN.DEFAULT_OUTDIR, AN.DEFAULT_WORKDIR = old
+        self.assertEqual(rc, 0, msg=buf.getvalue()[-500:])
+        summ = json.loads(buf.getvalue())
+        self.assertTrue(summ['ok'])
+        self.assertEqual(summ['case_id'], 'zero-factor-fictional-701')
+        self.assertEqual(summ['n_factors'], 1)
+        self.assertEqual(summ['n_factor_comparisons'], 1)
+        self.assertEqual(summ['n_factor_notable'], 1)
+        self.assertEqual(summ['contract_missing'], [])
+        out = base / 'app_out'
+        r = read_json(out / 'result.json')
+        self.assertEqual(r['factor_analysis']['verdict_counts'].get('block_specific_outlier'), 1)
+        self.assertIn('factor_comparison', r)
+        self.assertEqual(r['output_contract']['missing_fields'], [])
+        self.assertTrue(r['five_sections'])
+        chk = run_analyze('check', out / 'result.json', cp)
+        self.assertEqual(chk.returncode, 0, msg=chk.stdout[-500:])
+        self.assertTrue(json.loads(chk.stdout)['ok'])
+
+# === end appended tests batch 122 ===

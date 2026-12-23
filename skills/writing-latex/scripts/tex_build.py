@@ -291,6 +291,9 @@ def auto_fill(name, ctx):
 
     if n in ("caseid",):
         return ctx["case_id"], True
+    if n in ("main", "mainfile", "mainfilename", "maintexname", "mainrel", "mainpath"):
+        mf = ctx.get("main_file")
+        return (mf, True) if mf else (None, False)
     if has("manualreview", "needsmanual", "humanreview", "manualfix", "needsreview", "tbd") or n in (
             "manual", "remainingissues", "todos"):
         return ctx["manual_review"], True
@@ -313,8 +316,39 @@ def auto_fill(name, ctx):
         return value("references")
     if has("issue", "problem", "violation", "defect") or n in ("errors", "linter"):
         return value("issues")
-    if has("source", "provenance", "inputfile") or n in ("inputs", "input", "original"):
+    if has("factsource", "sourcemap", "sourceloc", "claimmap", "citationmap", "factmap",
+           "evidence", "traceab", "provenance"):
+        w = ctx.get("writing") or {}
+        if w.get("source_mapping") is not None:
+            return w.get("source_mapping"), True
         return ctx["sources"], True
+    if has("wordcount", "wordlimit", "lengthlimit") and not has("check", "report", "constraint",
+                                                               "compliance"):
+        w = ctx.get("writing")
+        if w is None:
+            return None, False
+        wc = w.get("word_count") or {}
+        if "abstract" in n:
+            return wc.get("abstract"), True
+        if n in ("wordcount", "wordcounts", "words", "totalwords", "wordlimit", "length"):
+            return wc.get("total_words"), True
+        return wc, True
+    if has("constraint", "compliance") and not has("writing"):
+        w = ctx.get("writing")
+        if w is None:
+            return None, False
+        if has("check"):
+            return w.get("constraint_checks") or [], True
+        return w, True
+    if has("writingreport", "writingcheck", "constraint", "wordcount", "wordlimit", "compliance",
+           "formatcheck", "templatecheck", "lengthcheck"):
+        w = ctx.get("writing")
+        return (w, True) if w is not None else (None, False)
+    if has("source", "inputfile") or n in ("inputs", "input", "original"):
+        return ctx["sources"], True
+    if has("path") and has("tex", "latex", "manuscript", "draft", "document", "main"):
+        mtp = ctx.get("main_tex_path")
+        return (mtp, True) if mtp else (None, False)
     if n in ("tex", "latex", "maintex", "finaltex", "fixedtex", "repairedtex", "latexsource",
              "texsource", "sourcecode", "document", "manuscript", "article", "paper", "draft",
              "content", "code", "finaldocument", "fixeddocument", "revisedtex", "outputtex") or has(
@@ -473,7 +507,11 @@ def emit_result(case, audit=None, plan=None, log_report=None, repair=None, verif
            "environment": environment, "manual_review": manual_review, "uncertainty": uncertainty,
            "result_envelope": {"case_id": contract["case_id"], "status": status, "summary": summary},
            "references": ref_report, "issues": issues if final_audit is not None else None,
-           "compile": compiled, "hand_edits": extras.get("hand_edits"), "tex": extras.get("tex")}
+           "compile": compiled, "hand_edits": extras.get("hand_edits"), "tex": extras.get("tex"),
+           "writing": extras.get("writing"),
+           "main_tex_path": (("repaired/" + str((final_audit or {}).get("main")))
+                             if (final_audit or {}).get("main") else None),
+           "main_file": ((final_audit or {}).get("main") or None)}
     values, filled, missing = {}, [], []
     for name in contract["fields"]:
         if name in explicit:

@@ -1,0 +1,23 @@
+{
+  "language": "en",
+  "title": "A Short Synthetic Study",
+  "author": "Synthetic Author",
+  "abstract": {"en": "We summarize a fictional pilot with 1,250 samples and a 4.5 percent gain."},
+  "keywords": ["synthetic", "fictional"],
+  "packages": ["hyperref", "booktabs"],
+  "sections": [
+    {"title": "Introduction",
+     "paragraphs": ["This fictional note studies 1,250 samples and reports a 4.5 percent gain \\cite{syn2024}."],
+     "subsections": [{"title": "Scope", "paragraphs": ["Only synthetic data is discussed."]}]},
+    {"title": "Method",
+     "paragraphs": ["Table~\\ref{tab:res} lists the settings and Eq.~(1) is the model."],
+     "equations": [{"latex": "E = mc^2", "label": "eq:model"}],
+     "tables": [{"caption": "Synthetic results", "label": "tab:res",
+                 "header": ["Name", "Value"], "rows": [["alpha", "12"], ["beta", "7"]]}]},
+    {"title": "Results", "paragraphs": ["All numbers in this example are fictional."]}
+  ],
+  "bibliography": {"backend": "bibtex", "style": "plain", "file": "refs", "entries": [
+    {"type": "article", "key": "syn2024", "author": "Example, A.", "title": "Synthetic Study",
+     "journal": "Journal of Fictional Examples", "year": "2024"}
+  ]}
+}

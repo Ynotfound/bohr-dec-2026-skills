@@ -16,11 +16,13 @@ sys.path.insert(0, str(SCRIPTS))
 from latex_io import canon, load_json  # noqa: E402
 from tex_build import (build_plan, build_references_report, emit_result, extract_contract,  # noqa: E402
                        fill_result, render_report, run_compare)
-from latexcheck import build_parser  # noqa: E402
+from latexcheck import attempt_compile, build_parser  # noqa: E402
 from tex_log import correlate_errors, parse_log  # noqa: E402
 from tex_repair import repair_project, verify_repair  # noqa: E402
 from tex_rules import normalize_spec  # noqa: E402
 from tex_scan import audit_project  # noqa: E402
+from tex_write import (brief_digest, build_writing_report, compact_writing, compose_project,  # noqa: E402
+                       extract_constraints, gather_materials, render_brief)
 
 BS = chr(92)
 SAMPLE = ASSETS / "sample_project"
@@ -630,7 +632,9 @@ class RunFlowTests(_Base):
         self.assertEqual(sorted(res["target_artifacts"]), sorted([
             "audit.json", "changes.json", "compile.json", "log_report.json", "manifest.json",
             "plan.json", "references.json", "repaired/", "report.json", "report.md",
-            "result.json"]))
+            "result.json", "writing_report.json"]))
+        self.assertTrue((out / "writing_report.json").is_file())
+        self.assertEqual(load_json(out / "writing_report.json")["schema"], "writing-latex/writing/1")
         self.assertEqual(load_json(out / "manifest.json")["file_count"], 4)
         self.assertEqual(load_json(out / "audit.json")["summary"]["counts"]["error"], 3)
         report = (out / "report.md").read_text("utf-8")
@@ -813,6 +817,221 @@ class RunFlowTests(_Base):
         args2 = build_parser().parse_args(["fill", "--fields", "fields.json"])
         self.assertEqual(args2.result, "/app/output/result.json")
 
+
+
+class AuthoringTests(_Base):
+    def _plan(self):
+        return {
+            "language": "en", "title": "Synthetic Sample", "author": "Tester",
+            "abstract": {"en": "We report 1,250 samples and a 4.5 percent gain."},
+            "packages": ["hyperref", "booktabs"],
+            "sections": [
+                {"title": "Introduction",
+                 "paragraphs": ["Prior work used 1,250 samples " + BS + "cite{a2024}."],
+                 "subsections": [{"title": "Scope", "paragraphs": ["Only one dataset is used."]}]},
+                {"title": "Method",
+                 "paragraphs": ["See Table" + BS + "ref{tab:r} and Eq.~(1)."],
+                 "equations": [{"latex": "E = mc^2", "label": "eq:e"}],
+                 "tables": [{"caption": "Results", "label": "tab:r", "header": ["Name", "Value"],
+                             "rows": [["alpha", "12"], ["beta", "7"]]}]},
+                {"title": "Results", "paragraphs": ["Numbers equal 42.0 exactly."]}],
+            "bibliography": {"backend": "bibtex", "style": "plain", "file": "refs", "entries": [
+                {"type": "article", "key": "a2024", "author": "Alpha, A.", "title": "Synthetic",
+                 "journal": "J. Ex.", "year": "2024"}]}}
+
+    def test_compose_then_audit_clean_and_deterministic(self):
+        out1, out2 = self.tmp / "c1", self.tmp / "c2"
+        s1 = compose_project(self._plan(), out1)
+        s2 = compose_project(self._plan(), out2)
+        self.assertEqual(s1["schema"], "writing-latex/compose/1")
+        self.assertEqual(s1["counts"]["sections"], 3)
+        self.assertEqual(s1["counts"]["subsections"], 1)
+        self.assertEqual(s1["counts"]["tables"], 1)
+        self.assertEqual(s1["counts"]["equations"], 1)
+        self.assertEqual(s1["counts"]["citation_keys"], ["a2024"])
+        self.assertEqual(s1["bib_backend"], "bibtex")
+        self.assertEqual(s1["files"], ["main.tex", "refs.bib"])
+        for rel in s1["files"]:
+            self.assertEqual((out1 / rel).read_bytes(), (out2 / rel).read_bytes())
+        text = (out1 / "main.tex").read_text("utf-8")
+        self.assertIn(BS + "begin{document}", text)
+        self.assertIn(BS + "end{document}", text)
+        self.assertIn("4.5 percent", text)
+        self.assertIn(BS + "cite{a2024}", text)
+        self.assertTrue((out1 / "main.tex").read_bytes().endswith(b"\n"))
+        rep = audit_project(str(out1))
+        self.assertEqual(rep["main"], "main.tex")
+        self.assertEqual(rep["summary"]["counts"]["error"], 0)
+        self.assertEqual(rep["summary"]["gate"], "clean")
+        self.assertEqual(rep["summary"]["files_scanned"], 1)
+        missing = build_writing_report(str(out1), {"main": None})
+        self.assertIsNone(missing["ok"])
+        self.assertIsNone(missing["source_mapping"])
+
+    def test_writing_report_constraints_numbers_and_provenance(self):
+        out = self.tmp / "w"
+        compose_project(self._plan(), out)
+        audit = audit_project(str(out))
+        case = {"limits": {"words": 5, "abstract_words": 3}}
+        task = "Write at most 5 words in total and at most 3 words in the abstract."
+        constraints = extract_constraints(case, task, None)
+        scopes = sorted((c["source"], c["scope"], c["limit"]) for c in constraints)
+        self.assertIn(("case.json:limits/abstract_words", "abstract", 3), scopes)
+        self.assertIn(("case.json:limits/words", "total", 5), scopes)
+        self.assertEqual(len([c for c in constraints if c["limit"] == 5]), 1)
+        materials = "The pilot used 1,250 samples and a 4.5 percent gain. Capacity was 42.0 units."
+        report = build_writing_report(str(out), audit, constraints=constraints, materials_text=materials)
+        self.assertEqual(report["schema"], "writing-latex/writing/1")
+        wc = report["word_count"]
+        self.assertGreater(wc["total_words"], 5)
+        self.assertGreater(wc["abstract"], 3)
+        self.assertEqual(report["language"], "en")
+        self.assertEqual(report["counts"]["tables"], 1)
+        self.assertEqual(report["counts"]["equations"], 1)
+        self.assertEqual(report["counts"]["citations"], 1)
+        self.assertEqual(report["citations"]["undefined"], [])
+        failed = [c["name"] for c in report["checks"] if not c["passed"]]
+        self.assertTrue(any(n.startswith("constraint_") for n in failed))
+        self.assertFalse(report["ok"])
+        self.assertEqual(len(report["constraint_checks"]), 2)
+        self.assertTrue(all(not c["passed"] for c in report["constraint_checks"]))
+        unv = [u["number"] for u in report["numbers"]["unverified"]]
+        self.assertNotIn("1,250", unv)
+        self.assertNotIn("4.5", unv)
+        self.assertIn("12", unv)
+        self.assertTrue(report["source_mapping"]["verified_ratio"] > 0)
+        self.assertTrue(any(c["name"] == "has_abstract" and c["passed"] for c in report["checks"]))
+        weak = build_writing_report(str(out), audit, constraints=[], materials_text=materials)
+        self.assertTrue(weak["ok"])
+        comp = compact_writing(weak)
+        self.assertEqual(comp["word_count"], weak["word_count"])
+        self.assertEqual(comp["numbers"]["total"], weak["numbers"]["total"])
+        self.assertNotIn("numbers_total", comp)
+
+
+    def test_cli_brief_compose_writing(self):
+        inp = self.tmp / "cliinput"
+        inp.mkdir()
+        (inp / "materials.txt").write_text(
+            "The pilot used 1,250 samples and a 4.5 percent gain. Capacity was 42.0 units.",
+            encoding="utf-8")
+        (inp / "task.md").write_text("Write a short article of at most 120 words.", encoding="utf-8")
+        (inp / "case.json").write_text(json.dumps(
+            {"case_id": "cli-1", "output_contract": ["main_tex", "fact_source_map"],
+             "limits": {"words": 120}}), encoding="utf-8")
+        digest_path = self.tmp / "digest.json"
+        rc, text = _run_cli("brief", "--case", inp / "case.json", "--task", inp / "task.md",
+                            "--input-dir", inp, "--json", digest_path)
+        self.assertEqual(rc, 0, text)
+        self.assertIn("writing-latex brief", text)
+        digest = load_json(digest_path)
+        self.assertEqual(digest["schema"], "writing-latex/brief/1")
+        self.assertEqual(digest["case_id"], "cli-1")
+        self.assertEqual(digest["contract"]["fields"], ["main_tex", "fact_source_map"])
+        self.assertIn("materials.txt", digest["materials"])
+        self.assertEqual(digest["constraints"][0]["limit"], 120)
+        self.assertTrue(digest["next_steps"])
+        self.assertIn("brief", render_brief(digest))
+        plan_path = self.tmp / "plan.json"
+        plan_path.write_text(json.dumps(self._plan()), encoding="utf-8")
+        proj = self.tmp / "composed"
+        sum_path = self.tmp / "compose_summary.json"
+        rc, text = _run_cli("compose", "--plan", plan_path, "--out", proj, "--json", sum_path)
+        self.assertEqual(rc, 0, text)
+        self.assertIn("compose: wrote 2 file(s)", text)
+        self.assertEqual(load_json(sum_path)["files"], ["main.tex", "refs.bib"])
+        self.assertTrue((proj / "main.tex").is_file())
+        small_case = self.tmp / "small_case.json"
+        small_case.write_text(json.dumps({"case_id": "cli-small", "limits": {"words": 5}}),
+                              encoding="utf-8")
+        wr_path = self.tmp / "writing.json"
+        rc, text = _run_cli("writing", "--project", proj, "--materials", inp / "materials.txt",
+                            "--case", small_case, "--task", inp / "task.md", "--json", wr_path)
+        self.assertEqual(rc, 1, text)
+        self.assertIn("writing: ok=False", text)
+        wr = load_json(wr_path)
+        self.assertEqual(wr["schema"], "writing-latex/writing/1")
+        unv = [u["number"] for u in wr["numbers"]["unverified"]]
+        self.assertIn("12", unv)
+        self.assertNotIn("1,250", unv)
+        self.assertNotIn("4.5", unv)
+        self.assertFalse(wr["constraint_checks"][0]["passed"])
+        plan_path.write_text(json.dumps({"main": "../escape.tex", "sections": []}), encoding="utf-8")
+        rc, text = _run_cli("compose", "--plan", plan_path, "--out", self.tmp / "bad")
+        self.assertEqual(rc, 2, text)
+        self.assertIn("error:", text)
+
+    def test_run_authored_deliverables_adoption_contract_and_determinism(self):
+        inp = self.tmp / "authinput"
+        inp.mkdir()
+        (inp / "task.md").write_text(
+            "Write a short article of at most 120 words from materials.txt.", encoding="utf-8")
+        (inp / "materials.txt").write_text(
+            "The pilot used 1,250 samples and a 4.5 percent gain. Capacity was 42.0 units.",
+            encoding="utf-8")
+        case = {"case_id": "auth-1",
+                "output_contract": ["main", "main_tex", "fact_source_map", "word_count",
+                                    "constraint_checks", "summary"],
+                "limits": {"words": 120, "abstract_words": 60}}
+        (inp / "case.json").write_text(json.dumps(case), encoding="utf-8")
+        out1, work1 = self.tmp / "out1", self.tmp / "work1"
+        compose_project(self._plan(), out1 / "repaired")
+        base_args = ["run", "--case", inp / "case.json", "--task", inp / "task.md",
+                     "--input-dir", inp, "--no-compile"]
+        rc, text = _run_cli(*base_args, "--output", out1, "--work", work1)
+        self.assertEqual(rc, 0, text)
+        res = load_json(out1 / "result.json")
+        self.assertEqual((res["status"], res["summary"]["gate"]), ("complete", "clean"))
+        self.assertEqual(res["contract_fill"], {"total": 6, "filled": 6, "missing": []})
+        self.assertEqual(res["inputs"]["delivery_mode"], "authored_deliverables")
+        self.assertEqual(res["inputs"]["project_files"], ["main.tex", "refs.bib"])
+        self.assertEqual(res["main"], "main.tex")
+        self.assertTrue(res["main_tex"].startswith(BS + "documentclass"))
+        self.assertIsInstance(res["word_count"], int)
+        self.assertGreater(res["fact_source_map"]["numbers_total"], 0)
+        self.assertEqual(len(res["constraint_checks"]), 2)
+        self.assertTrue(all(c["passed"] for c in res["constraint_checks"]))
+        self.assertTrue(res["verification"]["ok"])
+        self.assertEqual(res["verification"]["checks"],
+                         {"verification_ran": True, "delivered_project_audited": True,
+                          "no_remaining_fixable": True, "no_blocking_errors": True,
+                          "manifest_generated": True})
+        self.assertFalse(res["compile"]["attempted"])
+        self.assertEqual(res["compile"]["reason"], "real compilation was skipped (--no-compile)")
+        self.assertEqual(res["changes"], [])
+        self.assertEqual(res["inputs"]["materials"], ["materials.txt"])
+        for name in ("audit.json", "changes.json", "compile.json", "manifest.json", "plan.json",
+                     "references.json", "report.json", "report.md", "result.json",
+                     "writing_report.json", "repaired/main.tex", "repaired/refs.bib"):
+            self.assertTrue((out1 / name).is_file(), name)
+        self.assertEqual(load_json(out1 / "changes.json")["delivery_mode"], "authored_deliverables")
+        self.assertIn("writing_report.json", res["target_artifacts"])
+        self.assertTrue(res["writing"]["ok"])
+        self.assertEqual(load_json(out1 / "manifest.json")["file_count"], 2)
+        out2, work2 = self.tmp / "out2", self.tmp / "work2"
+        compose_project(self._plan(), out2 / "repaired")
+        rc2, text2 = _run_cli(*base_args, "--output", out2, "--work", work2)
+        self.assertEqual(rc2, 0, text2)
+        self.assertEqual((out1 / "result.json").read_bytes(), (out2 / "result.json").read_bytes())
+
+    def test_attempt_compile_deterministic_keys_without_tools(self):
+        from unittest import mock
+        plan = {"engine": "pdflatex", "main": "main.tex", "jobname": "main",
+                "bib_backend": "none", "steps": []}
+        out, work = self.tmp / "cout", self.tmp / "cwork"
+        with mock.patch("latexcheck.shutil.which", return_value=None):
+            r1, lr1 = attempt_compile(str(self.sample), plan, str(out), str(work))
+            r2, lr2 = attempt_compile(str(self.sample), plan, str(out), str(work))
+        self.assertFalse(r1["attempted"])
+        self.assertFalse(r1["succeeded"])
+        self.assertEqual(r1["reason"], "tools not found in PATH: pdflatex")
+        self.assertNotIn("duration_seconds", r1)
+        self.assertEqual(sorted(r1.keys()), sorted([
+            "attempted", "engine", "engine_used", "engine_note", "bib_backend", "bib_note",
+            "reason", "steps_run", "passes", "returncodes", "succeeded", "pdf_produced",
+            "log_file", "pdf_file", "log_summary"]))
+        self.assertEqual(r1, r2)
+        self.assertIsNone(lr1)
 
 
 if __name__ == "__main__":

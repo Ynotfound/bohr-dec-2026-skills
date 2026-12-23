@@ -51,7 +51,7 @@
 - 结论按子问题生成：存在相关冲突 → `conflicting`；有证据且无冲突 → `supported`；0 条证据 → `insufficient_evidence`。
 - 每条结论包含 `statement`、`status`、`claim_type`（无证据 `insufficient`；冲突或多来源推断 `inference`；单来源事实 `material_fact`）、`evidence_ids`、`citations`（含引文与跨度）、`counts`、`scope`、`strength_grade`、`strength_basis`、`consistency`、`conflict_ids`、`gap_ids`。
 - 强度分级：冲突固定 `low`；仅定性证据 `low`；无证据 `none`；合并 meta 分析且 ≥3 独立来源、合并研究数 ≥10 为 `high`；有 meta 分析且 ≥2 来源或 ≥5 合并研究为 `moderate`；≥2 个实验/对照来源且最大样本量 ≥100 为 `moderate`，否则 `low`；多来源方向一致但无合并/充分把握证据为 `low`；单来源为 `low`。
-- `review.themes` 与各子问题结论的 `status`、`strength_grade`、`evidence_ids`、`conflict_ids` 及摘要保持一致；另含 `outcome_themes`、`method_comparison`（逐来源方法/设计/样本/定量行/强度）、`consensus_and_disagreement`（共识与分歧并列）、`research_agenda`、`sections`、`narrative`、`abstract`、`boundary_notes`、`citation_policy`。
+- `review.themes` 与各子问题结论的 `status`、`strength_grade`、`evidence_ids`、`conflict_ids` 及摘要保持一致；另含 `outcome_themes`、`method_comparison`（逐来源方法/设计/样本/定量行/强度）、`consensus_and_disagreement`（共识与分歧并列）、`research_agenda`、`sections`、`narrative`、`boundary_notes`、`citation_policy`。共识/分歧只保存在 `consensus_and_disagreement`、叙述只保存在 `narrative`，不设重复镜像字段；证据行不重复保存 `dimensions`（由 `sub_question_ids` 表达）。
 
 ## 7. 空白与不确定性
 
@@ -78,3 +78,9 @@
 ## 10. verify 与限制
 
 `verify` 独立重算检查：`case_id` 与契约保留、引文区间逐字一致、回链与 `citations`、结论状态/强度/类型、冲突组与 `any_ci_disjoint` 一致性、会计/PRISMA、协议与 8 个必需章节、空白计数、主题对齐、趋势年度行、方案逐项检查与推荐、`status` 与 `verification.ok`。任一篡改报错并退出 1；`--allow-empty-question` 可放宽缺问题检查。限制：内置规则面向摘要/段落级语料；全文长文、表格图像、跨语言改写与统计口径换算需由执行 Agent 阅读原文后补充字段并重跑 `verify`。
+
+## 11. 输出预算与评测预算
+
+- 默认 `output_budget` 上限 150000 字节（紧凑序列化后计），可在输入 `config.output_budget` 覆盖；超限时按 `contract.md` 所列固定顺序裁剪可选细节并记录 `steps`，不改变任何计数、回链或会计恒等式。截断引文以 ` [truncated]` 结尾且标 `quote_truncated: true`，`verify` 放宽为前缀匹配但仍核对 `char_start/char_end` 与证据行一致。
+- `output_budget` 附带 `final_bytes` 与 `limit_met`（预算为尽力上限：压到最简校验形态仍超限时如实标 `false` 并保留最简形态）。`run` 的 stdout 仅一行摘要（含 `out_bytes` 与 `truncated`），stderr 错误截断至 400 字符；`inspect` 最多列出 12 条来源，其余折叠计数。执行 Agent 不应整读 `result.json`、trace 或原始长文，应通过 `verify`、`inspect` 或按字段读取来检查结果。
+- 意外异常（非 `SynthError`）时 `run` 写出 `status=insufficient`、`verification.ok=false`、带 `error` 字段的诚实兜底 `result.json` 并返回 1；错误文本中的本机路径替换为 `<path>`。

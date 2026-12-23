@@ -1,0 +1,1148 @@
+"""Case loading, scope extraction, result assembly and verification for the SLR skill."""
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from slr_util import (SlrError, clean_text, has_cjk, norm_doi, norm_lang, norm_title,
+                      norm_type, parse_year, read_json, sha16, write_json)
+from slr_core import (ALIASES, build_criteria, compute_prisma, deduplicate,
+                      normalize_records, screen_records)
+from slr_appraise import (appraise_record, build_search, build_synthesis,
+                          detect_conflicts, detect_gaps, extract_study, load_rubric)
+
+from slr_report import SKILL, SKILL_VERSION, TOP_KEYS, build_report, verify_result
+
+RECORD_LIST_KEYS = [
+    ('records', 100), ('corpus', 96), ('studies', 94), ('citations', 90), ('references', 88),
+    ('bibliography', 86), ('papers', 84), ('articles', 82), ('literature', 80), ('entries', 76),
+    ('items', 72), ('search_results', 70), ('search_records', 70), ('candidate_records', 70),
+    ('documents', 50), ('sources', 44), ('files', 36), ('fulltexts', 30), ('full_texts', 30),
+]
+AUX_KEYS = {'sources', 'documents', 'files', 'fulltexts', 'full_texts', 'fulltext_files',
+            'attachments', 'source_files', 'fulltext_files'}
+_ID_KEYS = set(a.lower() for a in ALIASES['id'])
+_TITLE_KEYS = set(a.lower() for a in ALIASES['title'])
+_TEXT_KEYS = set(a.lower() for a in ('abstract', 'fulltext', 'full_text', 'text', 'content',
+                                     'doi', 'doi_url', 'fulltext_path', 'full_text_path'))
+_AUX_TARGET_KEYS = ('record_id', 'rid', 'record', 'ref_id', 'ref', 'citation_id', 'study_id', 'target_id')
+
+
+def _nk(key):
+    return re.sub(r'[^a-z0-9\u4e00-\u9fff]', '', str(key).lower())
+
+
+def _iter_dicts(obj, path=(), depth=0, max_depth=4):
+    if depth > max_depth:
+        return
+    if isinstance(obj, dict):
+        yield path, obj
+        for k, v in obj.items():
+            if isinstance(v, (dict, list)):
+                yield from _iter_dicts(v, path + (str(k),), depth + 1, max_depth)
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            if isinstance(v, dict) and depth < 2:
+                yield from _iter_dicts(v, path + (str(i),), depth + 1, max_depth)
+
+
+def _iter_lists(obj, path=(), depth=0, max_depth=4):
+    if depth > max_depth:
+        return
+    if isinstance(obj, list):
+        yield path, obj
+        for i, v in enumerate(obj[:20]):
+            if isinstance(v, (dict, list)):
+                yield from _iter_lists(v, path + (str(i),), depth + 1, max_depth)
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(v, (dict, list)):
+                yield from _iter_lists(v, path + (str(k),), depth + 1, max_depth)
+
+
+def _flat_keys(item):
+    keys = set(str(k).lower() for k in item)
+    for sub in ('metadata', 'bibliographic', 'bib', 'meta'):
+        if isinstance(item.get(sub), dict):
+            keys.update(str(k).lower() for k in item[sub])
+    return keys
+
+
+def _recordish(item):
+    if not isinstance(item, dict):
+        return False
+    keys = _flat_keys(item)
+    if 'properties' in keys or 'schema' in keys or '$schema' in keys:
+        return False
+    if keys & _TEXT_KEYS:
+        return True
+    return bool(keys & _TITLE_KEYS) and bool(keys & (_ID_KEYS | {'year', 'authors', 'author', 'venue', 'journal'}))
+
+
+def _lookup_any(item, names):
+    flat = dict(item)
+    for sub in ('metadata', 'bibliographic', 'bib', 'meta'):
+        if isinstance(item.get(sub), dict):
+            for k, v in item[sub].items():
+                flat.setdefault(k, v)
+    lowered = {str(k).lower(): v for k, v in flat.items()}
+    for n in names:
+        if n in lowered and lowered[n] not in (None, ''):
+            return lowered[n]
+    return None
+
+
+def _merge_into(rec, aux, stats):
+    skip = {'id', 'record_id', 'rid', 'ref_id', 'ref', 'record', 'index', 'target_id'}
+    for k, v in aux.items():
+        if str(k).lower() in skip:
+            continue
+        lk = str(k).lower()
+        if lk in ('path', 'file', 'filename', 'file_path', 'fulltext_path', 'full_text_path', 'txt_path'):
+            if not clean_text(rec.get('fulltext')) and not clean_text(rec.get('fulltext_path')):
+                rec['fulltext_path'] = v
+                stats['merged'] += 1
+            continue
+        if lk in ('content', 'text', 'body', 'full_text', 'fulltext'):
+            if isinstance(v, str) and v.strip() and not clean_text(rec.get('fulltext')):
+                rec['fulltext'] = v
+                stats['merged'] += 1
+            continue
+        if lk in ('abstract', 'summary', 'snippet') and not clean_text(rec.get('abstract')):
+            rec['abstract'] = v
+            stats['merged'] += 1
+            continue
+        if lk in ('title', 'name') and not clean_text(rec.get('title')):
+            rec['title'] = v
+            stats['merged'] += 1
+            continue
+        if lk in ('doi',) and not clean_text(rec.get('doi')):
+            rec['doi'] = v
+            stats['merged'] += 1
+            continue
+        if lk in ('year', 'language', 'lang', 'authors', 'author', 'venue', 'journal', 'type', 'keywords', 'url'):
+            if rec.get(k) in (None, '') and rec.get(lk) in (None, ''):
+                rec[k] = v
+                stats['merged'] += 1
+            continue
+
+
+def _aux_attach_value(rec, val, stats):
+    if isinstance(val, str) and val.strip():
+        if not clean_text(rec.get('fulltext')) and not clean_text(rec.get('fulltext_path')):
+            rec['fulltext_path' if '\n' not in val and len(val) < 260 else 'fulltext'] = val
+            stats['merged'] += 1
+    elif isinstance(val, dict):
+        _merge_into(rec, val, stats)
+    elif isinstance(val, list):
+        for sub in val:
+            if isinstance(sub, str) and sub.strip():
+                _aux_attach_value(rec, sub, stats)
+            elif isinstance(sub, dict):
+                _merge_into(rec, sub, stats)
+
+
+def _merge_aux(items, raw, best_path):
+    stats = {'merged': 0, 'appended': 0}
+    by_id, by_doi, by_title = {}, {}, {}
+    for rec in items:
+        rid = _lookup_any(rec, ALIASES['id'])
+        if rid not in (None, ''):
+            by_id.setdefault(str(rid).strip().lower(), rec)
+        d = valid = _lookup_any(rec, ALIASES['doi'])
+        if d:
+            by_doi.setdefault(norm_doi(clean_text(d, False)), rec)
+        t = _lookup_any(rec, ALIASES['title'])
+        if t:
+            by_title.setdefault(norm_title(clean_text(t, False)), rec)
+
+    def match(aux):
+        for k in _AUX_TARGET_KEYS:
+            v = _lookup_any(aux, (k,))
+            if v not in (None, '') and str(v).strip().lower() in by_id:
+                return by_id[str(v).strip().lower()]
+        rid = _lookup_any(aux, ALIASES['id'])
+        if rid not in (None, '') and str(rid).strip().lower() in by_id:
+            return by_id[str(rid).strip().lower()]
+        d = _lookup_any(aux, ALIASES['doi'])
+        if d and norm_doi(clean_text(d, False)) in by_doi:
+            return by_doi[norm_doi(clean_text(d, False))]
+        t = _lookup_any(aux, ALIASES['title'])
+        if t and norm_title(clean_text(t, False)) in by_title:
+            return by_title[norm_title(clean_text(t, False))]
+        return None
+
+    for path, value in _iter_dicts_and_aux(raw):
+        last = _nk(path[-1]) if path else ''
+        if not any(last == _nk(k) or last.endswith(_nk(k)) for k in AUX_KEYS):
+            continue
+        if list(path) == list(best_path):
+            continue
+        if isinstance(value, list):
+            for aux in value:
+                if isinstance(aux, dict):
+                    hit = match(aux)
+                    if hit is not None:
+                        _merge_into(hit, aux, stats)
+                    elif _recordish(aux):
+                        items.append(aux)
+                        stats['appended'] += 1
+                elif isinstance(aux, str):
+                    hit = by_id.get(str(aux).strip().lower())
+                    if hit is not None:
+                        _aux_attach_value(hit, aux, stats)
+        elif isinstance(value, dict):
+            for k, v in value.items():
+                hit = by_id.get(str(k).strip().lower())
+                if hit is None and isinstance(v, dict):
+                    hit = match(v)
+                    if hit is not None:
+                        _merge_into(hit, v, stats)
+                        continue
+                if hit is not None:
+                    _aux_attach_value(hit, v, stats)
+    return stats
+
+
+def _iter_dicts_and_aux(obj, path=(), depth=0, max_depth=4):
+    """Yield (path, value) for dict/list nodes, including auxiliary containers."""
+    if depth > max_depth:
+        return
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            p = path + (str(k),)
+            if isinstance(v, (dict, list)):
+                yield p, v
+                yield from _iter_dicts_and_aux(v, p, depth + 1, max_depth)
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj[:30]):
+            if isinstance(v, (dict, list)):
+                yield from _iter_dicts_and_aux(v, path + (str(i),), depth + 1, max_depth)
+
+
+def find_record_items(raw):
+    """Locate the primary record list in a parsed case and merge auxiliary full-text sources."""
+    if isinstance(raw, list):
+        items = [x for x in raw if isinstance(x, dict)]
+        info = {'found_at': [['<root list>']], 'aux': {'merged': 0, 'appended': 0}, 'candidate_lists': []}
+        return items, info
+    candidates = []
+    for path, lst in _iter_lists(raw, max_depth=4):
+        dicts = [x for x in lst if isinstance(x, dict)]
+        if not dicts:
+            continue
+        rec_count = sum(1 for x in dicts if _recordish(x))
+        if rec_count == 0 or rec_count < max(1, int(0.6 * len(dicts))):
+            continue
+        last_key = _nk(path[-1]) if path else ''
+        score = 10
+        for hint, val in RECORD_LIST_KEYS:
+            hk = _nk(hint)
+            if last_key == hk or (len(last_key) > 3 and hk in last_key):
+                score = max(score, val)
+                break
+        depth_penalty = max(0, len(path) - 1) * 3
+        score = score + min(rec_count, 200) - depth_penalty
+        candidates.append((score, path, lst, rec_count))
+    if not candidates:
+        return [], {'found_at': [], 'aux': {'merged': 0, 'appended': 0}, 'candidate_lists': [], 'note': 'no_record_list_found'}
+    candidates.sort(key=lambda x: (-x[0], len(x[1]), x[1]))
+    _, best_path, best_list, _ = candidates[0]
+    items = [x for x in best_list if isinstance(x, dict)]
+    aux = _merge_aux(items, raw, best_path)
+    info = {'found_at': [list(best_path)], 'aux': aux, 'candidate_lists': [list(c[1]) for c in candidates[:6]]}
+    return items, info
+
+
+SCOPE_CONTAINERS = ('scope', 'protocol', 'planned_protocol', 'review', 'review_scope', 'review_protocol',
+                    'design', 'criteria', 'eligibility', 'task', 'case', 'input', 'meta', 'metadata',
+                    'slr', 'plan', 'research_plan', 'brief')
+SCOPE_ALIASES = {}
+
+
+def _scope_alias(canon, names):
+    for n in names:
+        SCOPE_ALIASES[_nk(n)] = canon
+
+
+_scope_alias('question', ['question', 'research_question', 'review_question', 'question_text',
+                          'review_question_text', 'pico', 'picoc', 'pico_c', 'objective',
+                          'research_objective', 'aim', 'review_aim', 'research_aim', 'problem',
+                          'focus_question', 'research_problem', 'core_question', '研究问题', '核心问题', '综述问题'])
+_scope_alias('year_min', ['year_min', 'min_year', 'start_year', 'from_year', 'year_from', 'date_from',
+                          'pub_year_min', 'publication_year_min', 'earliest_year', 'year_start', '起始年份'])
+_scope_alias('year_max', ['year_max', 'max_year', 'end_year', 'to_year', 'year_to', 'date_to',
+                          'pub_year_max', 'publication_year_max', 'latest_year', 'year_end', '截止年份'])
+_scope_alias('year_range', ['year_range', 'years', 'year_span', 'publication_years', 'date_range',
+                            'time_range', 'period', 'search_period', 'time_frame', 'timeframe', '年份范围'])
+_scope_alias('language', ['language', 'languages', 'lang', 'language_limit', 'language_restriction',
+                          'languages_allowed', 'publication_language', 'language_filter', 'lang_restriction', '语言'])
+_scope_alias('study_types', ['study_types', 'study_type', 'study_designs', 'study_design', 'designs',
+                             'allowed_types', 'allowed_study_types', 'publication_types', 'publication_type',
+                             'type_filter', 'study_type_filter', 'design_allowed', '研究类型'])
+_scope_alias('fulltext_required', ['fulltext_required', 'require_fulltext', 'fulltext_only',
+                                   'full_text_required', 'need_fulltext', 'requires_fulltext', '全文必需'])
+_scope_alias('inclusion_criteria', ['inclusion_criteria', 'include_criteria', 'inclusions', 'inclusion',
+                                    'include', 'eligibility_inclusion', '纳入标准'])
+_scope_alias('exclusion_criteria', ['exclusion_criteria', 'exclude_criteria', 'exclusions', 'exclusion',
+                                    'exclude', 'eligibility_exclusion', '排除标准'])
+_scope_alias('criteria', ['criteria', 'eligibility_criteria', 'eligibility', 'screening_criteria',
+                          'selection_criteria', 'selection_rules', '纳排标准'])
+_scope_alias('search_queries', ['search_queries', 'queries', 'search_strings', 'search_query',
+                                'query_strings', 'search_terms_query', '检索式'])
+_scope_alias('search_strategy', ['search_strategy', 'search_plan', '检索策略'])
+_scope_alias('databases', ['databases', 'database', 'info_sources', 'information_sources',
+                           'sources_databases', 'bibliographic_databases', 'data_sources', '数据库'])
+_scope_alias('topic_terms', ['topic_terms', 'keywords', 'terms', 'search_terms', 'concepts', 'pico_terms',
+                             'vocabulary', 'controlled_terms', 'topic_keywords', 'concept_terms', '主题词'])
+_CRITERIA_KEYS = ('inclusion_criteria', 'exclusion_criteria', 'criteria')
+
+
+def _to_bool(v):
+    if isinstance(v, bool):
+        return v
+    if v is None:
+        return None
+    s = clean_text(v, False).lower()
+    if s in ('true', 'yes', '1', 'required', 'require', 'must', '是', '需要', '必须'):
+        return True
+    if s in ('false', 'no', '0', 'optional', 'not_required', '否', '不需要'):
+        return False
+    return None
+
+
+def _norm_langs(v):
+    if v is None:
+        return None
+    raw = []
+    if isinstance(v, str):
+        parts = re.split(r'[,;/\u3001\uff0c]|\band\b|\u548c', v)
+        raw = [p for p in parts if p.strip()]
+    elif isinstance(v, list):
+        raw = [x for x in v if x is not None]
+    elif isinstance(v, dict):
+        raw = [k for k, x in v.items() if x]
+    out = []
+    for x in raw:
+        s = clean_text(x, False)
+        if not s:
+            continue
+        code = norm_lang(s)
+        for token in re.split(r'\s+', s):
+            tk = norm_lang(token)
+            if tk and tk not in out and _is_lang_code(tk):
+                code = tk
+        if code and code not in out:
+            out.append(code)
+    return out
+
+
+def _is_lang_code(code):
+    return bool(re.fullmatch(r'[a-z]{2}', code or ''))
+
+
+def _str_list(v, split_words=False):
+    if v is None:
+        return None
+    if isinstance(v, str):
+        if split_words:
+            return [p.strip() for p in re.split(r'[;,\uff0c\u3001]|\band\b', v) if p.strip()]
+        return [v.strip()] if v.strip() else []
+    if isinstance(v, dict):
+        return [clean_text(k, False) for k, x in v.items() if x and clean_text(k, False)]
+    if isinstance(v, list):
+        out = []
+        for x in v:
+            if isinstance(x, str) and x.strip():
+                out.append(x.strip())
+            elif isinstance(x, dict):
+                nm = x.get('name') or x.get('term') or x.get('label') or x.get('id')
+                if nm:
+                    out.append(clean_text(nm, False))
+        return out
+    return [clean_text(v, False)] if clean_text(v, False) else []
+
+
+def _format_pico(d):
+    parts = []
+    for k, v in d.items():
+        val = clean_text(v, False) if not isinstance(v, (list, dict)) else '; '.join(_str_list(v, True) or [])
+        if val:
+            parts.append(str(k).strip() + ': ' + val)
+    return ' | '.join(parts)
+
+
+def _parse_year_range(v):
+    if v is None:
+        return None
+    if isinstance(v, (list, tuple)) and len(v) >= 2:
+        lo, hi = parse_year(v[0]), parse_year(v[-1])
+        if lo and hi and lo <= hi:
+            return [lo, hi]
+        return None
+    if isinstance(v, dict):
+        lo = parse_year(v.get('from') or v.get('start') or v.get('min') or v.get('year_min'))
+        hi = parse_year(v.get('to') or v.get('end') or v.get('max') or v.get('year_max'))
+        if lo or hi:
+            return [lo if lo is not None else 1800, hi if hi is not None else 2100]
+        return None
+    s = clean_text(v, False)
+    m = re.search(r'((?:19|20)\d{2})\s*(?:-|\u2013|\u2014|~|to|through|\u81f3|\u5230)\s*((?:19|20)\d{2})', s, re.I)
+    if m:
+        lo, hi = sorted([int(m.group(1)), int(m.group(2))])
+        return [lo, hi]
+    ys = re.findall(r'(?:19|20)\d{2}', s)
+    if len(ys) >= 2:
+        lo, hi = sorted([int(ys[0]), int(ys[-1])])
+        return [lo, hi]
+    if len(ys) == 1 and re.search(r'(since|after|\u81ea|\u4ece)', s, re.I):
+        return [int(ys[0]), 2100]
+    if len(ys) == 1 and re.search(r'(until|before|\u622a\u81f3|\u65e9\u4e8e)', s, re.I):
+        return [1800, int(ys[0])]
+    return None
+
+
+def _add_unique(scope, key, items):
+    cur = scope.setdefault(key, [])
+    for it in items or []:
+        if it not in cur:
+            cur.append(it)
+
+
+def _norm_query_items(v):
+    out = []
+    if v is None:
+        return out
+    if isinstance(v, str):
+        if v.strip():
+            out.append(v.strip())
+    elif isinstance(v, dict):
+        q = v.get('query') or v.get('string') or v.get('search') or v.get('expression')
+        if q:
+            out.append(v)
+        elif isinstance(v.get('queries'), list):
+            for x in v['queries']:
+                out.extend(_norm_query_items(x))
+        else:
+            for db, q in v.items():
+                if isinstance(q, str) and q.strip():
+                    out.append({'database': str(db), 'query': q.strip()})
+                elif isinstance(q, list):
+                    for x in q:
+                        out.extend(_norm_query_items({**x, 'database': str(db)} if isinstance(x, dict) else {'database': str(db), 'query': str(x)}))
+    elif isinstance(v, list):
+        for x in v:
+            out.extend(_norm_query_items(x))
+    return out
+
+
+def _assign_scope(scope, canon, v, notes):
+    if v is None or v == '':
+        return
+    if canon == 'question':
+        if isinstance(v, dict):
+            v = _format_pico(v)
+        s = clean_text(v, False)
+        if s:
+            scope['question'] = s[:2000]
+    elif canon == 'year_range':
+        r = _parse_year_range(v)
+        if r:
+            scope['year_range'] = r
+            scope.setdefault('year_min', r[0])
+            scope.setdefault('year_max', r[1])
+            if scope.get('year_min') is None:
+                scope['year_min'] = r[0]
+            if scope.get('year_max') is None:
+                scope['year_max'] = r[1]
+        else:
+            notes.append({'field': 'year_range', 'value': clean_text(v, False), 'note': 'could not parse year range'})
+    elif canon in ('year_min', 'year_max'):
+        y = parse_year(v)
+        if y:
+            scope[canon] = y
+        else:
+            notes.append({'field': canon, 'value': clean_text(v, False), 'note': 'could not parse year'})
+    elif canon == 'language':
+        langs = _norm_langs(v)
+        if langs:
+            scope['language'] = langs
+    elif canon == 'study_types':
+        vals = _str_list(v, split_words=True)
+        if vals:
+            scope['study_types'] = vals
+    elif canon == 'fulltext_required':
+        b = _to_bool(v)
+        if b is not None:
+            scope['fulltext_required'] = b
+    elif canon in _CRITERIA_KEYS:
+        if isinstance(v, list):
+            _add_unique(scope, canon, [x for x in v if x not in (None, '')])
+        elif isinstance(v, dict):
+            if any(_nk(k) in ('inclusion', 'inclusioncriteria', 'inclusions') for k in v):
+                for k, x in v.items():
+                    c2 = SCOPE_ALIASES.get(_nk(k))
+                    if c2 in _CRITERIA_KEYS:
+                        _assign_scope(scope, c2, x, notes)
+            else:
+                _add_unique(scope, canon, [v])
+        else:
+            s = clean_text(v, False)
+            if s:
+                _add_unique(scope, canon, [s])
+    elif canon in ('search_queries', 'search_strategy'):
+        items = _norm_query_items(v)
+        if items:
+            _add_unique(scope, 'search_queries', items)
+    elif canon == 'databases':
+        vals = _str_list(v, split_words=True)
+        if vals:
+            _add_unique(scope, 'databases', vals)
+    elif canon == 'topic_terms':
+        vals = _str_list(v, split_words=True)
+        if vals:
+            _add_unique(scope, 'topic_terms', vals)
+
+
+_CONTRACT_LIKE_KEYS = {'outputcontract', 'contract', 'outputspec', 'requiredoutput', 'expectedoutput',
+                       'deliverables', 'outputformat', 'responsecontract', 'resultcontract',
+                       'requiredfields', 'outputfields', 'resultfields', 'requiredkeys',
+                       'submissioncontract', 'outputrequirements', '交付要求', '输出要求'}
+
+
+def collect_scope(raw):
+    """Collect canonical scope fields from dict containers of a parsed case, skipping records and contract specs."""
+    scope = {}
+    notes = []
+    if not isinstance(raw, dict):
+        return scope, notes
+    for path, d in _iter_dicts(raw, max_depth=3):
+        if any(str(seg).isdigit() for seg in path):
+            continue
+        if any(_nk(seg) in _CONTRACT_LIKE_KEYS for seg in path):
+            continue
+        if 'properties' in d and isinstance(d.get('properties'), dict):
+            continue
+        last = _nk(path[-1]) if path else ''
+        is_container = (not path) or any(last == _nk(c) or last == _nk(c) + 's' for c in SCOPE_CONTAINERS)
+        hits = sum(1 for k in d if _nk(k) in SCOPE_ALIASES)
+        if not is_container and hits < 2:
+            continue
+        if path and _recordish(d):
+            continue
+        for k, v in d.items():
+            canon = SCOPE_ALIASES.get(_nk(k))
+            if not canon:
+                continue
+            if canon == 'search_strategy':
+                if isinstance(v, dict):
+                    for k2, v2 in v.items():
+                        c2 = SCOPE_ALIASES.get(_nk(k2))
+                        if c2 and c2 != 'search_strategy':
+                            _assign_scope(scope, c2, v2, notes)
+                    continue
+                if isinstance(v, (str, list)):
+                    canon = 'search_queries'
+            _assign_scope(scope, canon, v, notes)
+    return scope, notes
+
+
+def question_from_task(text):
+    if not text:
+        return ''
+    m = re.search(r'(?:^|\n)\s*(?:#+\s*)?(?:\*\*)?(?:研究问题|综述问题|核心问题|Research question|Review question)(?:\*\*)?\s*[:：]\s*(.+)', text)
+    if not m:
+        return ''
+    rest = text[m.start(1):]
+    buf = []
+    for line in rest.splitlines():
+        s = line.strip()
+        if not s:
+            if buf:
+                break
+            continue
+        if buf and (s.startswith('#') or re.match(r'^[-*]\s', s) or re.match(r'^[A-Za-z_\u4e00-\u9fff ]{2,20}[:：]', s)):
+            break
+        buf.append(s.lstrip('-* ').strip())
+        if len(' '.join(buf)) > 600:
+            break
+    return clean_text(' '.join(buf), False)[:1200]
+
+
+def apply_protocol_overlay(scope, overlay):
+    """Apply a protocol/overrides file on top of case scope; return the change log entries."""
+    changes = []
+    if not isinstance(overlay, dict):
+        return changes
+    extra, _ = collect_scope(overlay)
+    for k, v in extra.items():
+        if v in (None, '', []):
+            continue
+        old = scope.get(k)
+        if old != v:
+            changes.append({'field': k, 'from': old, 'to': v})
+            scope[k] = v
+    return changes
+
+
+CONTRACT_KEYS = ('outputcontract', 'contract', 'outputspec', 'requiredoutput', 'expectedoutput',
+                 'deliverables', 'outputformat', 'responsecontract', 'resultcontract',
+                 'requiredfields', 'outputfields', 'resultfields', 'requiredkeys',
+                 'submissioncontract', 'outputrequirements', '交付要求', '输出要求')
+CONTRACT_MAP = {}
+
+
+def _contract_alias(target, names):
+    for n in names:
+        CONTRACT_MAP[_nk(n)] = target
+
+
+_contract_alias('case_id', ['case_id', 'caseid', 'id'])
+_contract_alias('research_question', ['question', 'research_question', 'review_question', 'question_text', 'pico', 'picoc'])
+_contract_alias('protocol', ['protocol', 'study_protocol', 'review_protocol', 'protocol_and_criteria', 'criteria', 'eligibility_criteria', 'protocol_definition'])
+_contract_alias('search_strategy', ['search', 'search_strategy', 'search_plan', 'search_records', 'search_log', 'search_query', 'search_queries', 'search_strings', 'search_protocol'])
+_contract_alias('deduplication', ['deduplication', 'dedup', 'dedupe', 'duplicates', 'duplicate_removal', 'dedupe_log'])
+_contract_alias('screening', ['screening', 'screening_results', 'screening_decisions', 'screening_log', 'screening_records', 'eligibility_screening', 'included_studies', 'excluded_studies', 'excluded_records', 'screening_disagreements', 'screening_table'])
+_contract_alias('prisma', ['prisma', 'prisma_flow', 'prisma_counts', 'prisma_diagram', 'flow', 'flow_diagram', 'study_selection', 'selection_flow', 'counts'])
+_contract_alias('quality_appraisal', ['quality_appraisal', 'quality_assessment', 'quality', 'appraisal', 'risk_of_bias', 'quality_scores', 'quality_grades', 'quality_appraisal_table'])
+_contract_alias('evidence_matrix', ['evidence_matrix', 'evidence_table', 'evidence_tables', 'extraction', 'data_extraction', 'extraction_table', 'extraction_tables', 'evidence', 'study_characteristics', 'included_studies', 'included_records', 'study_table', 'study_list'])
+_contract_alias('synthesis', ['synthesis', 'evidence_synthesis', 'synthesis_of_findings', 'findings', 'results_synthesis', 'evidence_summary', 'conclusions'])
+_contract_alias('conflicts', ['conflicts', 'conflicting_evidence', 'conflict_analysis', 'conflict_matrix', 'contradictions', 'evidence_conflicts'])
+_contract_alias('research_gaps', ['research_gaps', 'gaps', 'knowledge_gaps', 'gap_analysis', 'evidence_gaps'])
+_contract_alias('uncertainty', ['uncertainty', 'uncertainties', 'uncertainty_register', 'limitations', 'limitations_and_uncertainty', 'caveats'])
+_contract_alias('sources', ['sources', 'sources_and_locators', 'source_list', 'sources_used', 'evidence_quotes', 'quotes', 'locators', 'quote_locators', 'traceable_quotes', 'citations'])
+_contract_alias('records', ['records', 'normalized_records', 'record_table', 'record_inventory', 'corpus', 'record_normalization'])
+_contract_alias('verification', ['verification', 'self_check', 'checks', 'validation', 'quality_check'])
+_contract_alias('contract', ['contract', 'contract_check'])
+_contract_alias('change_log', ['change_log', 'changelog', 'changes', 'deviations', 'protocol_deviations', 'protocol_deviation', 'audit_log'])
+_contract_alias('report', ['report', 'research_report', 'final_report', 'summary', 'answer', 'review_report', 'narrative'])
+_contract_alias('skill', ['skill', 'skill_name'])
+_contract_alias('skill_version', ['skill_version', 'version'])
+_contract_alias('status', ['status', 'completion_status'])
+_contract_alias('status_detail', ['status_detail', 'status_notes', 'status_message'])
+_contract_alias('confidence', ['confidence', 'certainty', 'evidence_grade'])
+_contract_alias('case_id', ['案例编号', '案例ID', '编号'])
+_contract_alias('research_question', ['研究问题', '综述问题', '核心问题', '研究目的'])
+_contract_alias('protocol', ['研究方案', '方案', '协议', '标准', '纳排标准', '纳入排除标准'])
+_contract_alias('search_strategy', ['检索策略', '检索', '检索式', '检索记录', '检索计划'])
+_contract_alias('deduplication', ['去重', '查重', '去重记录', '去重结果'])
+_contract_alias('screening', ['筛选', '筛选结果', '筛选记录', '筛选决定', '初筛', '纳入排除', '筛选流程'])
+_contract_alias('prisma', ['PRISMA', 'PRISMA流程', '文献筛选流程', '筛选流程', '流程图', '数量统计'])
+_contract_alias('quality_appraisal', ['质量评价', '质量评估', '质量评分', '偏倚风险', '文献质量'])
+_contract_alias('evidence_matrix', ['证据矩阵', '证据表', '数据提取', '数据提取表', '提取表', '纳入研究表', '研究特征表', '证据提取'])
+_contract_alias('synthesis', ['证据综合', '综合', '综合结论', '结果综合', '发现', '结论', '证据汇总'])
+_contract_alias('conflicts', ['冲突', '证据冲突', '冲突分析', '矛盾'])
+_contract_alias('research_gaps', ['研究空白', '空白', '知识空白', '证据空白', '研究缺口'])
+_contract_alias('uncertainty', ['不确定性', '不确定', '局限', '局限性', '局限性与不确定性', '注意事项'])
+_contract_alias('sources', ['来源', '来源与定位', '证据来源', '定位', '引用定位', '证据引用', '文献来源'])
+_contract_alias('records', ['记录', '规范化记录', '记录清单', '文献记录'])
+_contract_alias('verification', ['验证', '自检', '检查', '校验', '核验'])
+_contract_alias('contract', ['契约', '输出契约', '契约检查'])
+_contract_alias('change_log', ['变更记录', '变更', '日志', '偏差记录', '审计日志'])
+_contract_alias('report', ['报告', '综述报告', '执行报告', '总结', '摘要'])
+_contract_alias('confidence', ['置信度', '把握度', '证据等级', '可信度'])
+_contract_alias('status', ['状态', '完成状态'])
+_contract_alias('status_detail', ['状态说明'])
+_contract_alias('skill', ['技能'])
+_contract_alias('skill_version', ['版本'])
+_contract_alias('screening', ['排除研究', '排除记录', '排除原因', 'excluded_studies', 'excluded_records'])
+_contract_alias('evidence_matrix', ['纳入研究', '纳入文献', '纳入研究列表', '纳入研究特征', '提取字段', '研究特征', 'included_study_table'])
+_contract_alias('research_gaps', ['未解问题', '开放问题', '待解问题', '未解决问题', '未来研究方向', 'open_questions', 'unanswered_questions', 'future_directions'])
+_contract_alias('protocol', ['筛选标准', '纳入排除标准', '纳排标准', 'eligibility', 'inclusion_exclusion_criteria', 'selection_criteria'])
+_contract_alias('sources', ['参考文献', '引用文献', '文献引用', 'references', 'reference_list'])
+_contract_alias('confidence', ['证据等级', '证据强度', '证据确定性', 'certainty_of_evidence', 'confidence_overview'])
+_contract_alias('synthesis', ['关键发现', '主要发现', '综合发现', 'key_findings', 'main_findings', 'synthesis_claims'])
+_contract_alias('search_strategy', ['检索过程', '检索日志', 'search_log_entries'])
+_contract_alias('change_log', ['变更日志', '修改记录', 'repair_log', 'modifications'])
+_contract_alias('uncertainty', ['不确定性登记', '不确定项', 'uncertainty_log', 'risk_notes'])
+_contract_alias('quality_appraisal', ['质量评价表', '偏倚风险评估', 'quality_appraisal_table'])
+
+
+def _contract_entries(value):
+    entries = []
+
+    def add(name, description='', typ='', required=True):
+        nm = clean_text(name, False)
+        if not nm or len(nm) > 120:
+            return
+        if any(e['name'].lower() == nm.lower() for e in entries):
+            return
+        entries.append({'name': nm, 'description': clean_text(description, False)[:400], 'type': clean_text(typ, False), 'required': bool(required)})
+
+    def from_name_text(text):
+        s = clean_text(text, False)
+        m = re.match(r'^([A-Za-z_][\w.\-]{0,60})\s*[:：]\s*(.*)$', s)
+        if m:
+            add(m.group(1), m.group(2))
+        else:
+            add(s)
+
+    if isinstance(value, str):
+        for part in re.split(r'[,\n;\uff0c\uff1b]', value):
+            if part.strip():
+                from_name_text(part.strip())
+    elif isinstance(value, list):
+        for item in value:
+            if isinstance(item, str):
+                from_name_text(item)
+            elif isinstance(item, dict):
+                nm = item.get('name') or item.get('field') or item.get('key') or item.get('id') or item.get('title')
+                if nm:
+                    add(nm, item.get('description') or item.get('desc') or item.get('requirement') or item.get('detail') or '', item.get('type') or item.get('datatype') or '', item.get('required', True))
+    elif isinstance(value, dict):
+        meta_skip = {'notes', 'note', 'description', 'instructions', 'hints', 'comment', 'format', 'schemaversion', 'version'}
+        sub = None
+        for k in ('fields', 'required_fields', 'properties', 'keys', 'items', 'required', 'outputs'):
+            if k in value and isinstance(value[k], (list, dict, str)):
+                sub = value[k]
+                if k in ('properties',) and isinstance(value.get('required'), list):
+                    req = set(str(x) for x in value['required'])
+                    for nm, spec in sub.items():
+                        if isinstance(spec, dict):
+                            add(nm, spec.get('description') or spec.get('desc') or '', spec.get('type') or '', nm in req)
+                        else:
+                            add(nm, '' if spec is None else str(spec), '', nm in req)
+                    return entries
+                break
+        if sub is not None:
+            return _contract_entries(sub)
+        for k, v in value.items():
+            if _nk(k) in meta_skip or str(k).startswith('$'):
+                continue
+            if isinstance(v, dict):
+                add(k, v.get('description') or v.get('desc') or v.get('requirement') or '', v.get('type') or '', v.get('required', True))
+            elif isinstance(v, bool):
+                if v:
+                    add(k)
+            elif v is None:
+                add(k)
+            else:
+                s = clean_text(v, False)
+                m = re.match(r'^([A-Za-z_][\w.\-]{0,40})\s*[:：]\s*(.*)$', s)
+                if m and _nk(m.group(1)) in ('type', 'string', 'object', 'array', 'list', 'dict'):
+                    add(k, m.group(2), m.group(1) if _nk(m.group(1)) in ('string', 'object', 'array', 'list', 'dict') else '')
+                else:
+                    add(k, s if len(s) <= 300 else s[:300])
+    return entries
+
+
+def parse_contract(raw):
+    """Find and parse an output contract into a list of required field specs."""
+    if not isinstance(raw, dict):
+        return {'declared': False, 'fields': [], 'source_path': None}
+    found = None
+    for path, d in _iter_dicts(raw, max_depth=3):
+        for k, v in d.items():
+            if _nk(k) in CONTRACT_KEYS:
+                found = (path + (k,), k, v)
+                break
+        if found:
+            break
+    if not found:
+        return {'declared': False, 'fields': [], 'source_path': None}
+    path, key, value = found
+    fields = _contract_entries(value)
+    return {'declared': bool(fields), 'fields': fields, 'source_path': list(path), 'raw_type': type(value).__name__}
+
+
+def resolve_contract(result, contract_info, overrides):
+    """Ensure every declared contract field is present at the top level of result."""
+    cf_over = {}
+    if isinstance(overrides, dict) and isinstance(overrides.get('contract_fields'), dict):
+        cf_over = {_nk(k): (k, v) for k, v in overrides['contract_fields'].items()}
+    top_norm = {_nk(k): k for k in result.keys() if k not in ('contract',)}
+    fields_out = []
+    unresolved = []
+    provided = []
+    for spec in contract_info.get('fields', []):
+        name = spec['name']
+        nn = _nk(name)
+        entry = {'name': name, 'required': spec.get('required', True), 'present': False, 'mapped_to': None, 'origin': None}
+        if nn in cf_over:
+            result[name] = cf_over[nn][1]
+            entry.update({'present': True, 'mapped_to': name, 'origin': 'overrides.contract_fields'})
+            provided.append(name)
+        elif name in result and name not in ('contract',):
+            entry.update({'present': True, 'mapped_to': name, 'origin': 'direct'})
+        elif nn in top_norm and top_norm[nn] != 'contract':
+            entry.update({'present': True, 'mapped_to': top_norm[nn], 'origin': 'direct_normalized'})
+        elif nn in CONTRACT_MAP and CONTRACT_MAP[nn] in result:
+            target = CONTRACT_MAP[nn]
+            if name not in result:
+                result[name] = result[target]
+            entry.update({'present': True, 'mapped_to': target, 'origin': 'synonym'})
+        elif '.' in name:
+            cur = result
+            ok = True
+            for seg in name.split('.'):
+                if isinstance(cur, dict) and seg in cur:
+                    cur = cur[seg]
+                elif isinstance(cur, dict):
+                    hit = next((k for k in cur if _nk(k) == _nk(seg)), None)
+                    if hit is None:
+                        ok = False
+                        break
+                    cur = cur[hit]
+                else:
+                    ok = False
+                    break
+            if ok:
+                entry.update({'present': True, 'mapped_to': name, 'origin': 'dotted_path'})
+            else:
+                result[name] = None
+                entry.update({'present': False, 'mapped_to': None, 'origin': 'unresolved_null'})
+                unresolved.append(name)
+        else:
+            result[name] = None
+            entry.update({'present': False, 'mapped_to': None, 'origin': 'unresolved_null'})
+            unresolved.append(name)
+        fields_out.append(entry)
+    result['contract'] = {'declared': bool(contract_info.get('declared')), 'source_path': contract_info.get('source_path'),
+                          'fields': fields_out, 'unresolved_fields': unresolved, 'provided_by_override': provided,
+                          'default_sections': [k for k in TOP_KEYS if k not in ('contract',) and k not in [f['name'] for f in fields_out]],
+                          'note': 'All default sections are always emitted; declared contract fields are mapped by exact name, normalized name or documented synonyms.'}
+    return result
+
+
+def _case_id(raw, case_path):
+    if isinstance(raw, dict):
+        for k in ('case_id', 'caseId', 'caseID', 'task_id', 'challenge_id', 'id'):
+            v = raw.get(k)
+            if isinstance(v, (str, int)) and not isinstance(v, bool) and clean_text(v, False):
+                return clean_text(v, False)
+        for sub in ('meta', 'metadata', 'case', 'input', 'task'):
+            d = raw.get(sub)
+            if isinstance(d, dict):
+                for k in ('case_id', 'caseId', 'id', 'task_id'):
+                    v = d.get(k)
+                    if isinstance(v, (str, int)) and not isinstance(v, bool) and clean_text(v, False):
+                        return clean_text(v, False)
+    stem = Path(case_path).stem if case_path else 'case'
+    return stem or 'case'
+
+
+def _scope_public(scope):
+    out = {}
+    for k in ('year_min', 'year_max', 'year_range', 'language', 'study_types', 'fulltext_required',
+              'databases', 'topic_terms', 'search_queries'):
+        v = scope.get(k)
+        if v not in (None, '', []) and not isinstance(v, bool) or isinstance(v, bool):
+            if isinstance(v, bool) or v not in (None, '', []):
+                out[k] = v
+    return out
+
+
+def _build_sources(records_all, duplicates, rounds, appraisals, extractions):
+    ta_by = {d['record_id']: d for d in rounds.get('title_abstract', [])}
+    ft_by = {d['record_id']: d for d in rounds.get('fulltext', [])}
+    dup_by = {d['id']: d for d in duplicates}
+    app_by = {a['record_id']: a for a in appraisals}
+    ext_by = {e['record_id']: e for e in extractions}
+    out = []
+    for r in records_all:
+        rid = r['id']
+        dec = ft_by.get(rid) or ta_by.get(rid) or {}
+        locs = []
+
+        def collect(stage, purpose, evs):
+            for ev in evs or []:
+                if not isinstance(ev, dict):
+                    continue
+                if ev.get('locator') or ev.get('quote'):
+                    locs.append({'stage': stage, 'purpose': purpose, 'field': ev.get('field'),
+                                 'locator': ev.get('locator'), 'quote': ev.get('quote')})
+
+        collect('screening', 'title_abstract', (ta_by.get(rid) or {}).get('evidence'))
+        collect('screening', 'fulltext', (ft_by.get(rid) or {}).get('evidence'))
+        e = ext_by.get(rid)
+        if e:
+            for k, item in e['fields'].items():
+                if isinstance(item, dict) and (item.get('locator') or item.get('quote')):
+                    collect('extraction', k, [item])
+        a = app_by.get(rid)
+        if a:
+            for d in a.get('dimensions', []):
+                collect('appraisal', d.get('id'), d.get('evidence'))
+        out.append({'record_id': rid, 'title': r.get('title', ''), 'authors': clean_text(r.get('authors'), False),
+                    'year': r.get('year'), 'venue': clean_text(r.get('venue'), False), 'doi': r.get('doi_norm') or '',
+                    'url': clean_text(r.get('url'), False), 'language': r.get('language', ''),
+                    'type': r.get('type_raw') or r.get('_inferred_type') or '',
+                    'screening_decision': dec.get('decision'), 'screening_stage': dec.get('stage'),
+                    'reason_code': dec.get('reason_code'), 'reviewer': dec.get('reviewer'),
+                    'merged_into': (dup_by.get(rid) or {}).get('merged_into'), 'merged_ids': list(r.get('_merged_ids', [])),
+                    'has_fulltext': bool(r.get('has_fulltext')), 'fulltext_chars': len(r.get('fulltext') or ''),
+                    'abstract_chars': len(r.get('abstract') or ''), 'flags': list(r.get('_flags', [])), 'locators': locs})
+    return out
+
+
+def _trim_records(sources):
+    out = []
+    for s in sources:
+        d = {k: v for k, v in s.items() if k != 'locators'}
+        d['locator_count'] = len(s.get('locators') or [])
+        out.append(d)
+    return out
+
+
+def _build_uncertainty(zh, question, criteria_info, records_all, rec_info, issues, possible, screening,
+                       prisma, appraisals, conflicts, search, scope_notes, duplicates):
+    items = []
+
+    def add(typ, detail, rids=None, effect=''):
+        items.append({'id': 'U' + str(len(items) + 1).zfill(2), 'type': typ, 'detail': detail,
+                      'record_ids': rids or [], 'effect_on_conclusion': effect})
+
+    if not question:
+        add('question_missing', 'No explicit research question was found in the case JSON or supplied task text.',
+            effect='The protocol and gap detection rely on scope fields only.')
+    if rec_info.get('note') == 'no_record_list_found':
+        add('records_not_found', 'No bibliographic record list was found in the case JSON.',
+            effect='The evidence base is empty; no substantive synthesis is possible.')
+    if not criteria_info.get('criteria'):
+        add('criteria_missing', 'No eligibility criteria could be parsed or derived from the case.',
+            effect='Every record passes screening by default; screening is not substantive.')
+    for u in criteria_info.get('unchecked_clauses', []):
+        add('unchecked_criterion', 'Criterion ' + str(u.get('id')) + ' is not machine-checkable and was not applied automatically: ' + (u.get('clause') or '')[:180],
+            effect='A human/agent must judge records against this clause and record decisions as overrides with reasons.')
+    for iss in issues:
+        add('record_issue', 'Record issue at input index ' + str(iss.get('index')) + ': ' + str(iss.get('issue')),
+            effect='Record was skipped or kept with missing metadata.')
+    for p in possible:
+        rids = p.get('ids') or p.get('record_ids') or []
+        add('possible_duplicate', 'Possible duplicate not merged automatically: ' + json.dumps(p, ensure_ascii=False)[:260], rids,
+            'Retained as separate records; double counting is possible.')
+    for r in records_all:
+        for f in r.get('_flags', []):
+            if f.startswith('fulltext_path_unreadable'):
+                add('fulltext_unreadable', 'Record ' + r['id'] + ' points to a full-text file that could not be read (' + f.split(':', 1)[-1] + '); it was appraised on abstract/metadata only.', [r['id']],
+                    'May change full-text stage decisions and quality grade.')
+    for oi in screening.get('override_issues', []):
+        add('override_issue', 'An agent override was rejected: ' + json.dumps(oi, ensure_ascii=False)[:240], [oi.get('record_id')] if oi.get('record_id') else [],
+            'The rule engine decision stands for that record.')
+    for dg in screening.get('disagreements', []):
+        add('screening_disagreement', 'Record ' + str(dg.get('record_id')) + ' at ' + str(dg.get('stage')) + ' stage: rule engine said "' + str(dg.get('rule_decision')) + '", case-provided decision "' + str(dg.get('provided_decision')) + '" was applied.', [dg.get('record_id')],
+            'Case-provided decision takes precedence over the rule engine; both values are retained in the screening entry.')
+    for stage in ('title_abstract', 'fulltext'):
+        for d in screening.get('rounds', {}).get(stage, []):
+            if d['decision'] == 'uncertain':
+                add('screening_uncertain', 'Record ' + d['record_id'] + ' left uncertain at ' + stage + ': ' + str(d.get('reason_code')) + ' - ' + str(d.get('reason')), [d['record_id']],
+                    'Not counted as included; resolve manually before drawing conclusions.')
+    for a in appraisals:
+        if a.get('basis') != 'fulltext' and a.get('basis') != 'agent_override':
+            add('appraised_without_fulltext', 'Record ' + a['record_id'] + ' was appraised on ' + str(a.get('basis')) + ' only (provisional: ' + str(bool(a.get('provisional'))) + ').', [a['record_id']],
+                'Dimensions not visible in the available text score 0; the grade may be underestimated.')
+        if a.get('grade') == 'not_assessable':
+            add('not_assessable_quality', 'Quality of record ' + a['record_id'] + ' could not be appraised from available material.', [a['record_id']],
+                'It carries zero weight in synthesis confidence.')
+    for c in conflicts:
+        add('conflicting_evidence', 'Conflict ' + c['id'] + ' (' + c['type'] + ') on "' + str(c.get('outcome')) + '": included studies disagree.', [it['record_id'] for it in c.get('records', [])],
+            'No pooled single-effect conclusion is drawn for this outcome.')
+    if search.get('execution_status') == 'not_executed_offline':
+        add('search_not_executed', 'Search strings were only evaluated against the supplied corpus; no external database was queried at runtime.',
+            effect='Completeness of the corpus cannot be guaranteed; recall is unknown outside the supplied records.')
+    provided = search.get('provided_queries') or []
+    if not provided:
+        add('search_query_missing', 'No search string was supplied; an auto-built query is proposed only.', effect='Protocol search reproducibility is limited.')
+    for p in provided:
+        if not p.get('ok'):
+            add('search_query_invalid', 'A supplied search query could not be parsed: ' + str(p.get('query'))[:120] + ' (' + str(p.get('error')) + ')', effect='Query coverage was not evaluated.')
+        else:
+            zero = [t['term'] for t in p.get('term_stats', []) if t.get('hits') == 0]
+            if zero:
+                add('search_zero_hit_terms', 'Query terms with zero hits in the supplied corpus: ' + ', '.join(zero[:12]), effect='Either the vocabulary is wrong or the corpus lacks those concepts.')
+            if p.get('misses_included'):
+                add('search_misses_included', 'The supplied query does not retrieve included record(s) ' + ', '.join(p['misses_included']) + ' on the supplied corpus.', p['misses_included'],
+                    'The query has a recall gap that should be fixed in the protocol.')
+    for sn in scope_notes:
+        add('scope_parse_note', 'Scope field "' + str(sn.get('field')) + '" value "' + str(sn.get('value')) + '" was ignored: ' + str(sn.get('note')))
+    return items
+
+
+def _confidence_overview(synthesis, conflicts, appraisals):
+    confs = [c.get('confidence') for c in synthesis.get('claims', []) if c.get('type') == 'inference']
+    if conflicts:
+        level = 'conflicting'
+    elif not confs:
+        level = 'uncertain'
+    elif all(x == 'high' for x in confs):
+        level = 'high'
+    elif any(x in ('high', 'moderate') for x in confs):
+        level = 'moderate'
+    elif any(x == 'low' for x in confs):
+        level = 'low'
+    else:
+        level = 'uncertain'
+    return {'level': level, 'inference_claim_confidence': {c['id']: c.get('confidence') for c in synthesis.get('claims', []) if c.get('type') == 'inference'},
+            'has_conflicts': bool(conflicts), 'grade_counts': synthesis.get('summary', {}).get('grades', {}),
+            'note': 'Confidence is derived only from appraised included studies in the supplied corpus; it is not a GRADE assessment.'}
+
+
+def _change_log(protocol_changes, screening, remap, question_origin, overrides):
+    log = []
+
+    def add(typ, detail, extra=None):
+        e = {'id': 'CH' + str(len(log) + 1).zfill(2), 'type': typ, 'detail': detail}
+        if extra:
+            e.update(extra)
+        log.append(e)
+
+    for ch in protocol_changes or []:
+        add('protocol_overlay', 'Protocol file/overrides changed scope field "' + str(ch.get('field')) + '".', {'field': ch.get('field'), 'from': ch.get('from'), 'to': ch.get('to')})
+    if question_origin == 'task_text':
+        add('question_from_task', 'Research question was extracted from the supplied task text because the case JSON had none.')
+    for rem in remap or []:
+        add('record_id_assigned', 'Record input id "' + str(rem.get('input_id')) + '" became "' + str(rem.get('assigned_id')) + '" (empty, unsafe or duplicate id at input index ' + str(rem.get('index')) + ').')
+    for ch in screening.get('override_changes', []):
+        add('screening_override', 'Record ' + str(ch.get('record_id')) + ' at ' + str(ch.get('stage')) + ' stage: ' + str(ch.get('from')) + ' -> ' + str(ch.get('to')) + ' (' + str(ch.get('reason')) + ').', ch)
+    for ch in screening.get('override_issues', []):
+        add('override_rejected', 'A screening override was rejected: ' + json.dumps(ch, ensure_ascii=False)[:200], ch)
+    for rid, q in sorted((overrides.get('quality') or {}).items()) if isinstance(overrides.get('quality'), dict) else []:
+        if isinstance(q, dict) and isinstance(q.get('dimensions'), dict):
+            add('quality_override', 'Agent quality override applied to record ' + str(rid) + '.', {'record_id': rid})
+    if isinstance(overrides.get('contract_fields'), dict) and overrides['contract_fields']:
+        add('contract_fields_override', 'Contract fields set externally: ' + ', '.join(sorted(overrides['contract_fields'].keys())) + '.')
+    for n in overrides.get('notes', []) if isinstance(overrides.get('notes'), list) else []:
+        add('agent_note', clean_text(n, False))
+    return log
+
+
+def _zh_hint(*texts):
+    for t in texts:
+        s = t if isinstance(t, str) else ''
+        if has_cjk(s) or sum(1 for ch in s if '\u4e00' <= ch <= '\u9fff') >= 4:
+            return True
+    return False
+
+
+def _review_title(raw):
+    if isinstance(raw, dict):
+        for k in ('title', 'review_title', 'name', 'case_title'):
+            if isinstance(raw.get(k), str) and raw.get(k).strip():
+                return clean_text(raw.get(k), False)[:300]
+    return ''
+
+
+def build_result(raw, case_path='case.json', overrides=None, protocol=None, task_text=None):
+    """Run the full SLR pipeline on a parsed case and return the result dictionary."""
+    overrides = overrides if isinstance(overrides, dict) else {}
+    case_dir = str(Path(case_path).resolve().parent) if case_path else '.'
+    raw_items, rec_info = find_record_items(raw)
+    records_all, issues, remap = normalize_records(raw_items, case_dir)
+    kept, duplicates, possible = deduplicate(records_all)
+    scope, scope_notes = collect_scope(raw)
+    protocol_changes = []
+    if protocol:
+        protocol_changes += apply_protocol_overlay(scope, protocol)
+    if isinstance(overrides.get('protocol'), dict):
+        protocol_changes += apply_protocol_overlay(scope, overrides['protocol'])
+    question = clean_text(scope.get('question'), False)
+    question_origin = 'case' if question else 'missing'
+    if not question and task_text:
+        q = question_from_task(task_text)
+        if q:
+            question = q
+            scope['question'] = q
+            question_origin = 'task_text'
+    crit_texts = []
+    for k in _CRITERIA_KEYS:
+        for item in scope.get(k) or []:
+            crit_texts.append(json.dumps(item, ensure_ascii=False))
+    zh = _zh_hint(question, ' '.join(crit_texts))
+    criteria_info = build_criteria(scope, question)
+    screening = screen_records(kept, criteria_info, overrides)
+    rounds = screening['rounds']
+    prisma = compute_prisma(len(records_all), duplicates, rounds)
+    inc_set = set(prisma['included_ids'])
+    included_recs = [r for r in kept if r['id'] in inc_set]
+    rubric = load_rubric()
+    q_over = overrides.get('quality') if isinstance(overrides.get('quality'), dict) else {}
+    q_recs = q_over.get('records') if isinstance(q_over.get('records'), dict) else q_over
+    appraisals = []
+    for r in included_recs:
+        ov = q_recs.get(r['id']) if isinstance(q_recs, dict) else None
+        appraisals.append(appraise_record(r, rubric, ov if isinstance(ov, dict) and isinstance(ov.get('dimensions'), dict) else None))
+    app_by = {a['record_id']: a for a in appraisals}
+    extractions = [extract_study(r) for r in included_recs]
+    ext_conf = [dict(e, quality_grade=app_by[e['record_id']]['grade']) for e in extractions]
+    conflicts = detect_conflicts(included_recs, ext_conf)
+    synthesis = build_synthesis(zh, included_recs, appraisals, extractions, conflicts)
+    search = build_search(scope, question, records_all, prisma['included_ids'])
+    gaps = detect_gaps(zh, question, scope, records_all, included_recs, extractions, conflicts, appraisals, prisma)
+    ext_by = {e['record_id']: e for e in extractions}
+    matrix = []
+    for r in included_recs:
+        a = app_by[r['id']]
+        e = ext_by[r['id']]
+        matrix.append({
+            'record_id': r['id'], 'citation': e['citation'], 'fields': e['fields'], 'missing_fields': e['missing_fields'],
+            'quality': {'grade': a['grade'], 'total': a['total'], 'max': a['max'], 'basis': a['basis'],
+                        'provisional': a['provisional'], 'weight': a['weight'], 'grade_meaning': a['grade_meaning'],
+                        'dimension_scores': {d['id']: d['score'] for d in a['dimensions']}},
+            'evidence_locators': [item.get('locator') for item in e['fields'].values() if isinstance(item, dict) and item.get('locator')]})
+    sources = _build_sources(records_all, duplicates, rounds, appraisals, extractions)
+    records_out = _trim_records(sources)
+    reviewer_counts = {}
+    for stage in ('title_abstract', 'fulltext'):
+        for d in rounds[stage]:
+            rv = d.get('reviewer') or 'unknown'
+            reviewer_counts[stage + ':' + rv] = reviewer_counts.get(stage + ':' + rv, 0) + 1
+    lang = 'zh' if zh else 'en'
+    protocol_out = {
+        'review_type': 'systematic_literature_review', 'title': _review_title(raw), 'question': question,
+        'language': lang, 'scope': _scope_public(scope), 'criteria': criteria_info['criteria'],
+        'criteria_version': criteria_info['version'], 'explicit_criteria_count': criteria_info['explicit_count'],
+        'derived_criteria_count': criteria_info['derived_count'], 'unchecked_clauses': criteria_info['unchecked_clauses'],
+        'priority_policy': criteria_info['priority_policy'], 'stage_order': ['title_abstract', 'fulltext'],
+        'registration': 'not_registered',
+        'deviation_policy': 'Protocol overlays and agent decisions are listed in change_log; a decision never replaces the rule result silently (the overridden value is preserved).',
+    }
+    screening_out = {
+        'design': 'two_round_rule_engine_with_provided_and_override_precedence', 'rounds': rounds,
+        'disagreements': screening['disagreements'], 'override_issues': screening['override_issues'],
+        'override_changes': screening['override_changes'], 'decision_sources': reviewer_counts,
+        'precedence': 'agent override (validated; exclude requires reason_code and reason) > case-provided screening decision > rule engine',
+        'deduplicated_input_ids': [r['id'] for r in kept]}
+    uncertainty = _build_uncertainty(zh, question, criteria_info, records_all, rec_info, issues, possible,
+                                     screening, prisma, appraisals, conflicts, search, scope_notes, duplicates)
+    grades = {}
+    for a in appraisals:
+        grades[a['grade']] = grades.get(a['grade'], 0) + 1
+    bases = {}
+    for a in appraisals:
+        bases[a['basis']] = bases.get(a['basis'], 0) + 1
+    quality_out = {
+        'rubric': {'name': rubric.get('name'), 'scale': rubric.get('scale'), 'grade_bands': rubric.get('grade_bands'),
+                   'dimensions': [{'id': s['id'], 'label_zh': s.get('label_zh'), 'label_en': s.get('label_en'), 'max': 2} for s in rubric.get('dimensions', [])]},
+        'assessments': appraisals,
+        'summary': {'included_appraised': len(appraisals), 'grades': grades, 'basis_counts': bases,
+                    'provisional_ids': [a['record_id'] for a in appraisals if a.get('provisional')]},
+    }
+    dedup_out = {'identified': len(records_all), 'unique': len(kept), 'duplicates_removed': len(duplicates),
+                 'duplicates': duplicates, 'possible_duplicates': possible,
+                 'clusters': [{'kept_id': r['id'], 'merged_ids': list(r['_merged_ids'])} for r in kept if r.get('_merged_ids')],
+                 'method': 'Exact valid-DOI match first, then normalized-title match (>=12 chars) with compatible year and first author; richest record kept; merged ids recorded.'}
+    result = {
+        'case_id': _case_id(raw, case_path), 'skill': SKILL, 'skill_version': SKILL_VERSION,
+        'status': 'ok', 'status_detail': '', 'language': lang,
+        'research_question': {'text': question, 'language': lang, 'source': question_origin, 'is_empty': not question},
+        'protocol': protocol_out, 'search_strategy': search, 'deduplication': dedup_out, 'screening': screening_out,
+        'prisma': prisma, 'quality_appraisal': quality_out, 'evidence_matrix': matrix, 'synthesis': synthesis,
+        'confidence': _confidence_overview(synthesis, conflicts, appraisals), 'conflicts': conflicts,
+        'research_gaps': gaps, 'uncertainty': uncertainty, 'sources': sources, 'records': records_out,
+        'report': '', 'verification': {}, 'contract': {},
+        'change_log': _change_log(protocol_changes, screening, remap, question_origin, overrides),
+    }
+    contract_info = parse_contract(raw)
+    resolve_contract(result, contract_info, overrides)
+    verification = verify_result(result, records_all)
+    result['verification'] = verification
+    if not verification.get('ok'):
+        failed = verification.get('failed') or []
+        result['status'] = 'partial'
+        result['status_detail'] = 'Pipeline completed with ' + str(len(failed)) + ' failed self-check(s): ' + ', '.join(failed[:8])
+    else:
+        result['status_detail'] = 'Pipeline completed; PRISMA identities hold, evidence quotes/locators match supplied record text, contract fields are present.'
+    result['report'] = build_report(result)
+    return result

@@ -1,0 +1,249 @@
+{
+  "case_id": "demo-synthetic-if-wm-001",
+  "title": "SYNTHETIC DEMO - Intermittent fasting and working memory in healthy adults (fictional records)",
+  "disclaimer": "All bibliographic records in this file are fictional and were written only to demonstrate and self-test the research-slr pipeline. They are not real studies and must not be cited. DOIs use the example prefix 10.5555 and point to nothing.",
+  "research_question": "In healthy adults, does intermittent fasting or time-restricted eating, compared with usual eating patterns, affect working memory?",
+  "scope": {
+    "year_min": 2015,
+    "year_max": 2024,
+    "language": ["en"],
+    "study_types": ["rct", "cohort", "cross_sectional"],
+    "fulltext_required": true,
+    "databases": ["SyntheticDemoDB (fictional; no external database was queried)"],
+    "topic_terms": ["intermittent fasting", "time-restricted eating", "alternate-day fasting", "working memory"],
+    "search_queries": [
+      {
+        "database": "SyntheticDemoDB (fictional)",
+        "query": "TS=(\"intermittent fasting\" OR \"time-restricted eating\" OR \"alternate-day fasting\") AND TS=(\"working memory\" OR \"cognitive function\")"
+      }
+    ],
+    "inclusion_criteria": [
+      {
+        "id": "I1",
+        "clause": "Human participants described as healthy adults",
+        "rule": {"field": "searchable", "op": "contains_any", "value": ["healthy adults", "healthy adult", "healthy participants", "healthy volunteers", "healthy men", "healthy women"]},
+        "priority": 50
+      }
+    ],
+    "exclusion_criteria": [
+      {
+        "id": "E1",
+        "clause": "Off-topic: not about intermittent fasting or time-restricted eating",
+        "rule": {"field": "searchable", "op": "not_contains_any", "value": ["intermittent fasting", "time-restricted eating", "alternate-day fasting"]},
+        "priority": 10
+      },
+      {
+        "id": "E2",
+        "clause": "Non-empirical publication type (review, protocol, editorial, comment, letter)",
+        "rule": {"field": "type", "op": "in", "value": ["review", "systematic_review", "meta_analysis", "protocol", "editorial", "comment", "letter"]},
+        "priority": 11
+      },
+      {
+        "id": "E3",
+        "clause": "Animal or in-vitro study",
+        "rule": {"field": "searchable", "op": "contains_any", "value": ["mice", "mouse", "rats", "rodent", "in vitro", "cell culture"]},
+        "priority": 12
+      },
+      {
+        "id": "E4",
+        "clause": "Published outside the review year range 2015-2024",
+        "rule": {"field": "year", "op": "outside", "value": [2015, 2024]},
+        "priority": 13
+      },
+      {
+        "id": "E5",
+        "clause": "Language other than English",
+        "rule": {"field": "language", "op": "not_in", "value": ["en"]},
+        "priority": 14
+      },
+      {
+        "id": "E6",
+        "clause": "Full text unavailable at the full-text stage",
+        "rule": {"field": "has_fulltext", "op": "eq", "value": false},
+        "priority": 23,
+        "stage": "fulltext"
+      }
+    ]
+  },
+  "output_contract": {
+    "case_id": "string; must equal the input case_id",
+    "research_question": "object; parsed review question and its source",
+    "protocol": "object; pre-specified criteria, scope and rules fixed before screening",
+    "search_strategy": "object; databases, query strings, field/date/language limits and coverage check",
+    "deduplication": "object; duplicate clusters and dedupe method",
+    "screening": "object; two-round decisions with reason codes, disagreements and overrides",
+    "prisma": "object; identification-to-inclusion counts and identity checks",
+    "quality_appraisal": "object; per-study appraisal with rubric evidence and grades",
+    "evidence_matrix": "array; one row per included study with fields, quotes, locators and quality",
+    "synthesis": "object; material facts, inferences with confidence, and uncertainty",
+    "conflicts": "array; conflicting findings across included studies",
+    "research_gaps": "array; evidence gaps detected within the supplied corpus",
+    "uncertainty": "array; explicit limitations and unresolved issues",
+    "sources": "array; per-record provenance and grounded quote locators",
+    "status": "string; ok | partial | failed"
+  },
+  "records": [
+    {
+      "id": "R001",
+      "title": "Intermittent fasting and working memory in healthy adults: a randomized controlled trial",
+      "abstract": "Aim: To test whether intermittent fasting improves working memory in healthy adults. Methods: We randomized 64 healthy adults (n = 64) to 16:8 time-restricted eating or usual eating for 8 weeks. Results: Working memory accuracy improved by 8% (p = 0.02, 95% confidence interval 2% to 14%). Limitations: The small sample and short follow-up limit generalizability.",
+      "fulltext": "Aim: This randomized controlled trial examined whether intermittent fasting improves working memory in healthy adults.\nMethods: Sixty-four healthy adults (n = 64) were randomized to 16:8 time-restricted eating or usual eating for 8 weeks in a controlled trial.\nResults: Working memory accuracy improved by 8% (p = 0.02, 95% confidence interval 2% to 14%) compared with usual eating.\nLimitations: The small sample and short follow-up limit generalizability; no conflict of interest was declared.",
+      "authors": "Demo Author A; Demo Author B",
+      "year": 2021,
+      "venue": "Synthetic Journal of Nutrition (fictional)",
+      "doi": "10.5555/demo.0001",
+      "language": "en",
+      "type": "rct",
+      "keywords": "intermittent fasting; time-restricted eating; working memory",
+      "population": "Healthy adults (n = 64)",
+      "intervention": "16:8 time-restricted eating for 8 weeks",
+      "comparison": "Usual eating pattern",
+      "outcome": "Working memory accuracy",
+      "setting": "Synthetic trial center (fictional)"
+    },
+    {
+      "id": "R002",
+      "title": "Intermittent fasting and working memory in healthy adults: a randomized controlled trial",
+      "abstract": "Duplicate export of the same trial record (synthetic demo).",
+      "authors": "Demo Author A",
+      "year": 2021,
+      "venue": "Synthetic Journal of Nutrition (fictional)",
+      "doi": "https://doi.org/10.5555/demo.0001",
+      "language": "en",
+      "type": "rct"
+    },
+    {
+      "id": "R003",
+      "title": "Time-restricted eating and working memory in healthy adults: a randomized trial",
+      "abstract": "Objective: To evaluate time-restricted eating on working memory. Methods: Randomized trial in 92 healthy adults (n = 92). Results: Working memory did not differ between groups (p = 0.62, 95% confidence interval -2% to 3%); no significant change was found. Limitations: Attrition was 12% and the trial was not blinded.",
+      "fulltext": "Objective: This randomized controlled trial evaluated time-restricted eating and working memory in healthy adults.\nMethods: Ninety-two healthy adults (n = 92) were randomized to 16:8 time-restricted eating or usual eating for 12 weeks.\nResults: Working memory accuracy did not differ between groups (p = 0.62, 95% confidence interval -2% to 3%); no significant effect was found.\nLimitations: Attrition was 12% and the trial was not blinded; funding came from a public research council.",
+      "authors": "Demo Author C",
+      "year": 2022,
+      "venue": "Synthetic Journal of Clinical Trials (fictional)",
+      "doi": "10.5555/demo.0003",
+      "language": "en",
+      "type": "rct",
+      "keywords": "time-restricted eating; working memory",
+      "population": "Healthy adults (n = 92)",
+      "intervention": "16:8 time-restricted eating for 12 weeks",
+      "comparison": "Usual eating pattern",
+      "outcome": "Working memory accuracy",
+      "setting": "Synthetic multi-center trial (fictional)"
+    },
+    {
+      "id": "R004",
+      "title": "Intermittent fasting and working memory in healthy adults: a prospective cohort study",
+      "abstract": "Aim: To examine intermittent fasting and working memory in healthy adults. Methods: Prospective cohort of 1,240 healthy adults (n = 1240). Results: Working memory accuracy decreased by 6% (p = 0.03) in adults fasting more than 16 hours daily. Limitations: Observational design cannot establish causality.",
+      "fulltext": "Aim: This prospective cohort study examined intermittent fasting and working memory in healthy adults.\nMethods: We followed a cohort of 1,240 healthy adults (n = 1240) for a median of 3 years with repeated cognitive testing.\nResults: Working memory accuracy decreased by 6% (p = 0.03, 95% confidence interval 1% to 11%) among adults fasting more than 16 hours daily.\nLimitations: The observational design cannot establish causality and residual confounding is possible; funding was provided by a national foundation.",
+      "authors": "Demo Author D; Demo Author E",
+      "year": 2019,
+      "venue": "Synthetic Journal of Epidemiology (fictional)",
+      "doi": "10.5555/demo.0004",
+      "language": "en",
+      "type": "cohort",
+      "keywords": "intermittent fasting; working memory; cohort",
+      "population": "Healthy adults (n = 1240)",
+      "intervention": "Intermittent fasting longer than 16 hours daily",
+      "comparison": "Shorter daily fasting windows",
+      "outcome": "Working memory accuracy",
+      "setting": "Synthetic community cohort (fictional)"
+    },
+    {
+      "id": "R005",
+      "title": "Intermittent fasting and cognition: a systematic review of randomized trials",
+      "abstract": "This systematic review summarizes randomized trials of intermittent fasting and cognitive function, including working memory, in healthy adults.",
+      "authors": "Demo Author F",
+      "year": 2020,
+      "venue": "Synthetic Reviews in Nutrition (fictional)",
+      "doi": "10.5555/demo.0005",
+      "language": "en",
+      "type": "systematic_review"
+    },
+    {
+      "id": "R006",
+      "title": "Intermittent fasting and working memory in aged mice",
+      "abstract": "Intermittent fasting improved working memory in aged mice (n = 40) in a controlled experiment.",
+      "authors": "Demo Author G",
+      "year": 2020,
+      "venue": "Synthetic Animal Models (fictional)",
+      "doi": "10.5555/demo.0006",
+      "language": "en",
+      "type": "journal_article"
+    },
+    {
+      "id": "R007",
+      "title": "Time-restricted eating and working memory in healthy adults: study protocol for a randomized trial",
+      "abstract": "Background: Time-restricted eating may influence cognition. This protocol describes a planned randomized trial of time-restricted eating and working memory in healthy adults (planned n = 120).",
+      "authors": "Demo Author I",
+      "year": 2023,
+      "venue": "Synthetic Trials Registry (fictional)",
+      "doi": "10.5555/demo.0007",
+      "language": "en",
+      "type": "protocol"
+    },
+    {
+      "id": "R008",
+      "title": "Intermittent fasting and working memory: a randomized pilot trial",
+      "abstract": "Aim: A pilot evaluation of intermittent fasting on working memory in healthy adults (n = 30). Results: Working memory improved by 5% (p = 0.04).",
+      "authors": "Demo Author J",
+      "year": 2014,
+      "venue": "Synthetic Pilot Studies (fictional)",
+      "doi": "10.5555/demo.0008",
+      "language": "en",
+      "type": "rct"
+    },
+    {
+      "id": "R009",
+      "title": "Intermittent fasting and working memory in healthy adults: a randomized single-center trial",
+      "abstract": "目的：考察间歇性禁食对健康成人工作记忆的影响。方法：随机对照试验纳入 48 名健康成人。结果：工作记忆改善 5%（p = 0.04）。",
+      "authors": "Demo Author K",
+      "year": 2020,
+      "venue": "Synthetic Chinese Nutrition Journal (fictional)",
+      "doi": "10.5555/demo.0009",
+      "language": "zh",
+      "type": "rct"
+    },
+    {
+      "id": "R010",
+      "title": "Low-carbohydrate diet and working memory in healthy adults: a randomized trial",
+      "abstract": "Aim: To test a low-carbohydrate diet on working memory in healthy adults. Methods: Randomized trial in 70 healthy adults (n = 70). Results: Working memory improved by 4% (p = 0.05).",
+      "fulltext": "Aim: This randomized controlled trial tested a low-carbohydrate diet and working memory in healthy adults.\nMethods: Seventy healthy adults (n = 70) were randomized to a low-carbohydrate diet or usual diet for 6 weeks.\nResults: Working memory improved by 4% (p = 0.05, 95% confidence interval 0% to 8%).\nLimitations: The small sample limits generalizability.",
+      "authors": "Demo Author L",
+      "year": 2020,
+      "venue": "Synthetic Journal of Diet Studies (fictional)",
+      "doi": "10.5555/demo.0010",
+      "language": "en",
+      "type": "rct"
+    },
+    {
+      "id": "R011",
+      "title": "Alternate-day fasting and working memory in healthy adults: a prospective cohort study",
+      "abstract": "Objective: To assess alternate-day fasting and working memory in healthy adults. Methods: Prospective cohort of 140 healthy adults (n = 140). Results: Working memory accuracy was not associated with alternate-day fasting (p = 0.31).",
+      "authors": "Demo Author M",
+      "year": 2022,
+      "venue": "Synthetic Journal of Lifestyle Medicine (fictional)",
+      "doi": "10.5555/demo.0011",
+      "language": "en",
+      "type": "cohort",
+      "note": "Synthetic demo record: the abstract is present but no full text is supplied, so it should be excluded at the full-text stage."
+    },
+    {
+      "id": "R012",
+      "title": "Intermittent fasting and working memory in healthy adults: a cross-sectional study",
+      "abstract": "Objective: This cross-sectional study assessed intermittent fasting and working memory in healthy adults. Methods: A cross-sectional survey of 210 healthy adults (n = 210) measured 16:8 time-restricted eating over 4 weeks. Results: Working memory accuracy was not associated with intermittent fasting (p = 0.48; 95% confidence interval -1% to 4%).",
+      "fulltext": "Objective: This cross-sectional study assessed intermittent fasting and working memory in healthy adults.\nMethods: A cross-sectional survey of 210 healthy adults (n = 210) measured 16:8 time-restricted eating and working memory over 4 weeks.\nResults: Working memory accuracy was not associated with intermittent fasting (p = 0.48; 95% confidence interval -1% to 4%).",
+      "authors": "Demo Author H",
+      "year": 2023,
+      "venue": "Synthetic Journal of Public Health Nutrition (fictional)",
+      "doi": "10.5555/demo.0012",
+      "language": "en",
+      "type": "cross_sectional",
+      "keywords": "intermittent fasting; working memory; cross-sectional",
+      "population": "Healthy adults (n = 210)",
+      "intervention": "16:8 time-restricted eating (observational exposure)",
+      "comparison": "Non-time-restricted eating",
+      "outcome": "Working memory accuracy",
+      "setting": "Synthetic health survey (fictional)"
+    }
+  ]
+}

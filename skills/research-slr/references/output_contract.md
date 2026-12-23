@@ -1,0 +1,76 @@
+# 输出契约、自检与运行行为
+
+实现位于 `scripts/slr_case.py`（`build_result`、`parse_contract`、`resolve_contract`）、`scripts/slr_report.py`（`verify_result`、`build_report`）、`scripts/slr.py`（CLI）。
+
+## 1. 结果文件顶层字段（默认全部输出）
+
+| 字段 | 说明 |
+| --- | --- |
+| `case_id` | 来自案例 `case_id`/`id`，缺省用文件名（去扩展名） |
+| `skill` / `skill_version` | `research-slr` 与版本号 |
+| `status` / `status_detail` | `ok` / `partial` / `failed` 与原因 |
+| `language` | 案例语言（zh/en） |
+| `research_question` | `{text, language, source, is_empty}`；来源 case / task_text / missing |
+| `protocol` | 研究问题分解、纳入排除标准（含版本哈希、派生规则、未机器判定条款） |
+| `search_strategy` | 检索式解析结果、命中/未命中、检索覆盖与缺口 |
+| `deduplication` | 去重记录、合并明细、疑似重复 |
+| `screening` | 两轮筛选决定、override 与分歧记录、排除原因统计 |
+| `prisma` | PRISMA 计数、恒等式与 `included_ids` / `uncertain_ids` |
+| `quality_appraisal` | 每条研究的 SLR-Lite 五维评分、等级、权重、依据、暂定标记 |
+| `evidence_matrix` | 每条纳入研究的提取字段、缺失字段与证据定位器 |
+| `synthesis` | 主张列表（事实/推断/不确定）、摘要与范围说明 |
+| `confidence` | 证据置信度概览（总体、分布、推断与不确定主张） |
+| `conflicts` | 方向性冲突与混合/无效并存冲突 |
+| `research_gaps` | 空白清单（仅限所给语料） |
+| `uncertainty` | 不确定性登记列表与类型统计 |
+| `sources` | 输入与产物来源清单 |
+| `records` | 规范化后的记录摘要（含筛选结果、合并关系、定位器计数） |
+| `report` | Markdown 综述报告（中文或英文，随案例语言） |
+| `verification` | 自检结果 `{ok, checks_total, checks_passed, failed, skipped, checks, method}` |
+| `contract` | 契约解析 `{declared, source_path, fields, unresolved_fields, provided_by_override}` |
+| `change_log` | 协议叠加、筛选手工覆盖、问题来源、契约补全等变更记录 |
+
+## 2. 输出契约解析（`parse_contract` / `resolve_contract`）
+
+- 契约来源：案例中的 `output_contract` / `required_fields` / `required_sections`（字段列表，元素可为字符串或 `{name, required}`）；`overrides.contract_fields` 可补充。
+- 对每个声明字段按如下顺序解析并写入 `contract.fields[]`（`name/required/present/mapped_to/origin`）：
+  1. `overrides.contract_fields` 直接提供 → `origin="overrides.contract_fields"`；
+  2. 顶层同名键 → `direct`；
+  3. 键名规范化（小写、去空格/下划线/连字符）后匹配 → `direct_normalized`；
+  4. `CONTRACT_MAP` 同义词表（中英文，如 纳入研究→`evidence_matrix`、未解问题→`research_gaps`、筛选标准→`protocol`、参考文献→`sources`、证据等级→`confidence`、关键发现→`synthesis`、不确定性登记→`uncertainty`、质量评价表→`quality_appraisal` 等）→ `synonym`，并把目标值复制到 `result[name]`；
+  5. 点号路径（如 `prisma.included`）→ `dotted_path`；
+  6. 仍未解析 → 顶层写入 `null`，记录 `origin="unresolved_null"` 并列入 `contract.unresolved_fields`。
+- 未解析的必需字段会让自检 `contract_fields_present` 失败，最终 `status="partial"`。
+
+## 3. 自检（`verify_result`，13 项）
+
+| id | 检查内容 |
+| --- | --- |
+| `required_sections_present` | 所有默认顶层区块存在 |
+| `case_id_present` | `case_id` 非空 |
+| `prisma_identities` | 三条 PRISMA 恒等式成立且 `consistent=true` |
+| `prisma_counts_match_rounds` | PRISMA 各计数与实际筛选/去重明细一致 |
+| `included_consistency` | `included_ids` 与纳入记录、证据矩阵、质量评价一致 |
+| `decisions_have_reasons` | 每条排除/不确定决定有 `reason_code` 与说明 |
+| `dedupe_accounting` | 去重计数与保留/合并明细一致 |
+| `screening_round_coverage` | 进入筛选的记录均有对应轮次决定（题目摘要轮 + 全文轮） |
+| `quality_totals_and_grades` | 每条评价总分 = 各维度分之和，等级与总分区间一致 |
+| `evidence_grounding` | 所有 `quote` 能在所给记录文本对应字段/偏移处逐字匹配 |
+| `evidence_unverifiable_declared` | 无法核验的来源已声明并登记不确定性，不静默通过 |
+| `contract_fields_present` | 声明契约字段均已解析（`unresolved_fields` 为空） |
+| `status_declared` | `status` ∈ `{ok, partial, failed}` |
+
+- `verification.ok = checks_passed == checks_total`；任一失败 → `status="partial"`、`status_detail` 列出失败项。
+- `verify` 子命令退出码：0 通过 / 1 自检失败 / 2 文件不可读或结构缺失。
+
+## 4. CLI 行为与退出码
+
+- `slr.py run <case> --output <result.json> [--work <dir>] [--overrides <json>] [--protocol <json>] [--task-text <file>]`：自动读取 `<work>/overrides.json`、`<work>/protocol.json`（若存在）；`--work` 同时写出 10 个工作文件（`protocol.json`、`search.json`、`deduplication.json`、`screening.json`、`prisma.json`、`quality_appraisal.json`、`evidence_matrix.json`、`synthesis.json`、`gaps_uncertainty.json`、`verification.json`）。退出码 0（ok/partial）/ 2（failed）。
+- 失败结果（`failed_result`）：保持同一套顶层字段，`status="failed"`、`status_detail` 写明异常、`uncertainty` 含 `pipeline_failed`、`verification.checks` 仅含失败的 `case_parsed`，便于上层稳定读取。
+- `slr.py verify <result.json>` 校验已有结果；`inspect <case>` 摘要打印；`demo <dir>` 运行内置合成样例并与 `assets/demo_expected.json` 对比，全部一致输出 PASS 并退出 0。
+- 全流程纯标准库、离线、确定性：同一输入与 overrides 产生相同结果（除 `sources` 中路径与生成时间类字段外，所有计数、ID、哈希稳定）。
+
+## 5. 报告与来源
+
+- `report` 为 Markdown：标题、状态概要、研究问题、方法（协议/检索/去重/筛选）、PRISMA 数字、纳入研究表、质量评价、证据矩阵摘要、综合与置信度、冲突、空白、不确定性、自检、复核提示、限制声明。
+- `sources` 列明输入案例、overrides/protocol 文件、内置 rubric 及派生产物；不访问网络、不引用外部数据库。

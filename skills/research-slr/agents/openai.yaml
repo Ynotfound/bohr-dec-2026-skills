@@ -1,0 +1,4 @@
+interface:
+  display_name: "Research SLR"
+  short_description: "可执行系统文献综述：去重、两轮筛选、PRISMA 计数、质量评价、证据定位、冲突与空白识别、自检与契约输出"
+  default_prompt: "请使用 research-slr 处理给定案例：编译纳入排除标准，完成去重与两轮筛选，核对 PRISMA 计数与引用定位，并输出符合契约的 result.json。"

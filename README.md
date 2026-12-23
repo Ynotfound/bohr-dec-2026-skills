@@ -14,9 +14,12 @@ This repository collects text-only skill entries authored for the December 2026 
 | 科研写作 | [`writing-draft`](skills/writing-draft/SKILL.md) | A Skill for Writing Scientific Papers from Research Materials | 基于实验记录、数据表、图注、笔记与参考文献撰写可逐条回溯的科研论文初稿：抽取带定位的证据卡，把每句论断绑定到具体材料与文献，按章节编译成可编辑稿件，检查数值、单位、样本量、引用、章节一致性与 output_contr… |
 | 文献检索 | [`search-screening`](skills/search-screening/SKILL.md) | 文献筛选与智能排序 | 文献检索结果筛选与可解释排序：解析候选记录、将纳入/排除标准规则化、合并重复与版本、按相关性与证据打分并给出理由和引文、稳定排序与并列处理，并按任务输出契约交付可复核结果。Use for screening all … |
 | 文献检索 | [`search-federated`](skills/search-federated/SKILL.md) | 多数据库联合检索 | 多数据库联合检索：把多个学术数据库导出的检索记录归一化、跨库去重、按字段来源优先级合并并逐字段保留来源，输出可排序筛选、可回溯、带覆盖缺口与不确定性的结果 JSON。用于科研文献多源检索、去重合并、字段冲突处理、覆盖… |
+| 文献检索 | [`search-tracking`](skills/search-tracking/SKILL.md) | 最新文献发现与追踪 | 最新文献发现与追踪：围绕科研主题订阅，在固定时间窗内对 Crossref、EuropePMC、arXiv 等多来源的增量导入快照做归一化去重、版本链合并、撤稿/更正识别、相关性筛选与提醒抑制，产出可独立复算、可回放的… |
+| 文献检索 | [`search-coverage`](skills/search-coverage/SKILL.md) | 检索覆盖率与遗漏分析 | 面向科研检索的覆盖率与遗漏分析：冻结参考集、逐条判定命中、按可操作原因归类漏检、核实补检是否真正减少遗漏并给出停止依据。用于已知文献集核对、检索策略审计、漏检归因与补充检索评估。Use for computing h… |
 | 文献检索 | [`search-quality`](skills/search-quality/SKILL.md) | 文献研究质量评价 | 文献研究质量评价：对给定科研问题与候选文献做可追溯检索、筛选、排序和量表驱动质量评价，逐条输出维度-判断-证据-等级、偏倚领域判定与遗漏说明，证据不足时弃权。Use for traceable literature … |
 | 文献检索 | [`search-patents`](skills/search-patents/SKILL.md) | 专利与技术文献检索 | 专利与技术文献检索：从公开号、申请号、授权号或优先权号定位专利，规范号码并按可观察链接归并同族，核验法律状态观察值与来源日期，构造可解释的关键词/分类号/申请人/引证主题检索式，按绿/黄/红许可分级展示并保留证据定位… |
 | 科研资料库 | [`library-ingest`](skills/library-ingest/SKILL.md) | A Skill for Research File Ingestion, Versioning, and Archiving | 科研文件入库、版本与归档：按内容哈希识别重复与别名，重建版本链与差异记录，抽取带来源的元数据，生成确定性归档清单与校验和，并回答检索与恢复问题。Deterministic research file ingestio… |
+| 科研调研 | [`research-slr`](skills/research-slr/SKILL.md) | A Skill for Systematic Literature Reviews | 系统文献综述（SLR）可执行流水线：解析综述问题与纳排标准、规范化检索记录、去重、标题摘要与全文两轮筛选、PRISMA 计数校验、质量与偏倚评价、数据提取、冲突识别、证据综合、研究空白与不确定性登记，并进行离线自检与… |
 | 论文审阅 | [`review-citations`](skills/review-citations/SKILL.md) | Checking Citations and Factual Claims in Research Papers | 论文引文与事实主张核查：对科研论文全文做可复核的审查，提取参考文献与正文引用并做编号/作者-年份对齐，拆解事实主张，核查引文支持度（支持/部分支持/不支持/无法判定）、来源版本与撤稿/更正、跨章节数值与统计一致性、方… |
 | 论文审阅 | [`review-methods`](skills/review-methods/SKILL.md) | Reviewing Research Methods and Statistics | 对科研稿件做可复核的研究方法与统计审查。读取 /input/case.json 与 task.md，抽取可核对数值（样本量、百分比、检验统计量、自由度、p 值、置信区间、均值±标准差），用确定性规则复算并检查内部一致… |
 | 科研绘图 | [`graphics-xrd`](skills/graphics-xrd/SKILL.md) | 科研绘图·XRD 图稿自查与修复 | XRD 双面板图稿自查与修复：按 data.json 自动核对样品名、峰位/卡片标注、化学式下标、字号、配色、刻度、文字压线/重叠/越界与 PNG 300 dpi 元数据，只修正错误并输出 figure.svg、fi… |

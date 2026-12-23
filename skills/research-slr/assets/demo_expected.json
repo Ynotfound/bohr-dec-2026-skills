@@ -1,0 +1,35 @@
+{
+  "case_id": "demo-synthetic-if-wm-001",
+  "note": "Hand-authored expectations for the synthetic demo case. All records are fictional; these numbers were derived by reading the demo case, not copied from a run.",
+  "prisma": {
+    "identified": 12,
+    "duplicates_removed": 1,
+    "screened": 11,
+    "title_abstract_excluded": 6,
+    "title_abstract_uncertain": 0,
+    "fulltext_assessed": 5,
+    "fulltext_excluded": 1,
+    "fulltext_uncertain": 0,
+    "included": 4
+  },
+  "included_ids": ["R001", "R003", "R004", "R012"],
+  "exclusion_reasons": {
+    "E1": ["R010"],
+    "E2": ["R005", "R007"],
+    "E3": ["R006"],
+    "E4": ["R008"],
+    "E5": ["R009"],
+    "E6": ["R011"]
+  },
+  "duplicates": {"R002": "R001"},
+  "grades": {"R001": "high", "R003": "high", "R004": "high", "R012": "moderate"},
+  "directions": {"R001": "positive", "R003": "null", "R004": "negative", "R012": "null"},
+  "conflict_types": ["directional_conflict", "mixed_including_null"],
+  "gap_types": ["temporal_gap", "language_coverage", "aspect_coverage", "extraction_gaps", "conflicting_evidence"],
+  "uncertainty_types_present": ["conflicting_evidence", "search_not_executed"],
+  "search": {"hits_included": ["R001", "R003", "R004", "R012"], "misses_included": []},
+  "naive_baseline": {
+    "rule": "Include every record whose title contains the substring 'fasting' (no dedupe, no criteria, no appraisal).",
+    "included_ids": ["R001", "R002", "R004", "R005", "R006", "R008", "R009", "R011", "R012"]
+  }
+}

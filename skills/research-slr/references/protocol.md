@@ -1,0 +1,61 @@
+# 方案、研究问题与纳排标准（protocol）
+
+本文件说明 `research-slr` 如何把综述方案编译为可执行、可复算的纳排标准。实现位于 `scripts/slr_core.py`（`build_criteria` / `evaluate_rule`）与 `scripts/slr_case.py`（`collect_scope` / `apply_protocol_overlay`）。
+
+## 1. 研究问题（PICOC / question）
+
+- 来源优先级：case 顶层或 scope/protocol 容器内的问题字段（`question`、`research_question`、`review_question`、`pico`/`picoc`、`研究问题`、`核心问题`、`综述问题`、`objective` 等）> `task.md` 中「研究问题 / Research question」段（仅当 case 未提供时，`research_question.source="task_text"`，并写入一条 `question_from_task` 变更记录）> 空值（登记 `question_missing` 不确定性）。
+- 输出：`research_question = {text, language, source, is_empty}`。`language` 由文本是否含中文判定（`zh` / `en`）。
+- PICOC 字典（Population / Intervention / Comparison / Outcome / Context）会被拆解进 `protocol.question.pico`（若给出），并用于主题词与空白分析。
+
+## 2. scope 字段与别名（节选）
+
+| 规范字段 | 常见别名（英文 / 中文） |
+| --- | --- |
+| `year_min` / `year_max` | `min_year`、`start_year`、`from_year` / `max_year`、`end_year`、`to_year`；`起始年份` / `截止年份` |
+| `language` | `languages`、`lang`、`language_limit`；`语言` |
+| `study_types` | `study_type`、`study_design`、`designs`、`publication_types`；`研究类型` |
+| `fulltext_required` | `require_fulltext`、`fulltext_only`；`全文必需` |
+| `inclusion_criteria` / `exclusion_criteria` | `include_criteria`、`inclusions` / `exclude_criteria`、`exclusions`；`纳入标准` / `排除标准` |
+| `criteria` | `eligibility_criteria`、`eligibility`；`纳排标准` |
+| `topic_terms` | `keywords`、`terms`、`search_terms`、`concepts`；`主题词` |
+| `search_queries` | `queries`、`search_strings`；`检索式` |
+| `databases` | `database`、`information_sources`；`数据库` |
+
+扫描规则：在 case JSON 的 dict 容器（深度 ≤3）中收集；跳过记录字典（含 title/abstract 等记录字段的 dict）、含 `properties` 的契约/模式字典、路径中含 `output_contract` 等契约键名的分支，以及数字下标的列表元素。因此 `output_contract` 中的字段说明不会被误当作 scope。
+
+## 3. 标准编译（`build_criteria`）
+
+### 3.1 显式条款（来自 case）
+
+- 支持字符串条款列表、字典（如 `{"year": "2015-2024", "language": "English only", "study_type": "RCT or cohort", "fulltext": "required"}`），或带 `id`/`type`/`clause`/`rules`/`priority`/`stage` 的结构化对象。
+- 条款文本若可被解析为年份、语言或全文规则，则变成可机检规则；否则进入 `unchecked_clauses`（`reason="not_machine_checkable"`），保留原条款并注明需由执行者以 overrides 判定并给证据。
+- 显式条款的 `id`（如 demo 中的 E1/E2/E3）就是最终排除理由代码；未给 id 时自动生成 `E01` / `I01` 形式编号。
+
+### 3.2 派生规则（来自 scope 字段）
+
+| id | 触发字段 | 规则（规则为 True 表示触发排除） | 阶段 | 理由代码 | 优先级 |
+| --- | --- | --- | --- | --- | --- |
+| `D-year` | `year_min` / `year_max` | `year outside [lo, hi]` | title_abstract | E4 | 20 |
+| `D-lang` | `language` | `language not_in [..]` | title_abstract | E5 | 21 |
+| `D-type` | `study_types` | `type not_in [..]`（类型规范化后模糊匹配） | title_abstract | E3 | 22 |
+| `D-fulltext` | `fulltext_required=true` | `has_fulltext eq false` | fulltext | E6 | 23 |
+| `D-topic` | `topic_terms`（且无其他文本类规则） | `searchable not_contains_any topic_terms` | title_abstract | E1 | 90 |
+
+- 评估顺序：排除类条款优先，按 `(priority, id)` 升序，首个触发的排除成为记录的理由；其次是纳入类条款。
+- 规则查询字段：`year`、`language`、`type`、`has_fulltext`、`searchable`（标题+摘要+关键词）、`title_abstract`、`any_text`（含全文）、`title`/`abstract`/`fulltext`/`keywords` 以及任意扩展字段。
+- 运算符：`outside`、`between`、`gte`、`lte`、`gt`、`lt`、`eq`、`ne`、`in`、`not_in`、`contains_any`、`contains_all`、`not_contains_any`、`regex`、`exists`、`missing`。
+- 元数据缺失：当规则依赖的字段缺失（如年份未知、语言未知、类型未知），求值返回 `None` 而非 False/True，在无其他规则决定时该记录判为 `uncertain`（理由代码 `U-metadata`），绝不静默排除。
+- `unchecked_clauses` 中每条含 `id`、`type`、`clause`、`reason`、`handling`，并原样出现在结果的 `protocol.unchecked_clauses`，同时在 `uncertainty` 登记 `unchecked_criterion`。
+
+### 3.3 版本与优先级策略
+
+- `version` = 排序后的标准 JSON 的 SHA-256 前 16 位，任何 scope/标准变化都会改变版本。
+- `priority_policy` 文本随结果输出，说明排除优先、首个触发理由与缺失元数据处理。
+- `explicit_count` / `derived_count` 分别记录显式与派生标准数量。
+
+## 4. 协议覆盖（protocol overlay）
+
+- 来源：`--protocol FILE`、`/app/work/protocol.json`（如存在），或 overrides 中的 `protocol` 键。
+- 行为：覆盖同名字段（空值忽略），随后重算派生标准与版本；每个变化字段写一条 `change_log` 记录：`{type:"protocol_overlay", field, from, to, detail}`。
+- 示例：把 `year_min` 从 2015 改为 2021、`language` 从 `["en"]` 改为 `["en","zh"]`、`fulltext_required` 改为 `true`，所有记录按新标准重新筛选并可复算。

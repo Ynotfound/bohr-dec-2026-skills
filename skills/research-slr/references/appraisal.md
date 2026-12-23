@@ -1,0 +1,55 @@
+# 质量评价、数据提取、冲突、综合、空白与不确定性
+
+实现位于 `scripts/slr_appraise.py`（`appraise_record`、`extract_study`、`detect_conflicts`、`build_synthesis`、`build_search`、`detect_gaps`、`classify_direction`）。所有自动结果都只是对给定文本的启发式判断，并附带原文摘录与定位器供人工复核。
+
+## 1. SLR-Lite 五维质量评价
+
+维度（各 0–2 分，总分 0–10）：
+
+| id | 中文 | 英文 | 强信号（2 分，节选） | 弱信号（1 分，节选） |
+| --- | --- | --- | --- | --- |
+| `question_clarity` | 研究问题与目的 | Question clarity | aim / objective / we investigated / 研究目的 / 旨在 | purpose / research question / focus |
+| `design_reporting` | 研究设计与方法报告 | Design reporting | randomized / cohort / controlled trial / 随机对照 / 队列 | method / design / survey / cross-sectional / 方法 |
+| `sample_context` | 样本与情境 | Sample and context | n = 数字 / 64 adults 等 / 样本量 / 受试者 | sample / participants / dataset / 样本 |
+| `analysis_reporting` | 分析与结果报告 | Analysis reporting | p = 0.02 / 百分比 / confidence interval / effect size / 显著 / 置信区间 | result / analysis / found / 结果 |
+| `limitations_bias` | 局限与偏倚披露 | Limitations and bias | limitation / conflict of interest / funding / 局限 / 偏倚 / 资助 | bias / caution / 限制 |
+
+- 依据文本选择：全文 ≥60 字符 → `basis="fulltext"`；否则摘要 ≥40 字符 → `abstract`；否则标题 → `title`；否则 `metadata_only`。
+- 否定守卫：信号前 28 字符内出现 no/not/none/without/never（或中文 无/未/没有/不）视为被否定，例如「No limitations were reported.」不计为局限披露。
+- 任一维度有信号才计分；五个维度全无信号 → `grade="not_assessable"`、`total=null`、`weight=0.0`，并登记 `not_assessable_quality` 不确定性。
+- 仅摘要/标题依据（非 fulltext）时 `provisional=true`，`notes` 说明，且 `high` 封顶为 `moderate`；同时登记 `appraised_without_fulltext` 不确定性。
+- 等级区间与权重：`high` 8–10 → 1.0；`moderate` 5–7 → 0.75；`low` 0–4 → 0.5；`not_assessable` → 0.0。`grade_meaning` 给出解释文本。
+- 案例自带 `quality` 字段会被解析并保存在 `provided_quality`，不覆盖自动评价（两者并列呈现）。
+- Overrides：`overrides.quality[RID] = {"dimensions": {dim_id: {"score": 0|1|2, "quote": "...", "locator": "...", "evidence": "..."}}, "note": "..."}`；未给分数的维度记 `score=null`、`judgment="not_assessable"`；`basis="agent_override"`、`provisional=false`；总分与等级按同一区间重算。带 `quote`/`locator` 的证据会参与逐字核验。
+
+## 2. 数据提取与证据定位器
+
+- 提取字段：`population`、`intervention`、`comparison`、`outcome`、`design`、`sample_size`、`key_finding`、`effect`、`direction`、`limitations`、`setting`。优先读取记录里的同名字段或别名（如 participant(s)、exposure、comparator、endpoint、样本量、结局、局限、方向 等）；缺失时从摘要/全文的线索句提取。
+- 每个字段值为 `{value, source, locator, quote, field, ...}`（视来源而定）；定位器格式 `field#sN[:Lline][start:end]`：`field` ∈ title/abstract/fulltext/keywords，`sN` 为句子序号（1 起），fulltext 额外带 `:L<行号>`，`[start:end]` 为在该字段原文中的字符偏移，切片必须与 `quote` 完全一致。元数据来源使用 `year:value`、`type:value` 等。
+- 未找到的字段列入 `missing_fields`；`limitations` 的否定表述（如「No limitations were reported」）不视为已报告。
+- 证据矩阵 `evidence_matrix` 每行：`{record_id, citation, fields, missing_fields, quality, evidence_locators}`。
+
+## 3. 方向分类与冲突
+
+- `classify_direction(text)` 返回 `(direction, matched_terms)`，优先级：`null`（无显著/not associated/no difference/无显著/无关联/无差异 等）> `mixed`（正负词同时出现）> `positive`（improved/increased/higher/提高/改善 等）> `negative`（declined/worse/reduced/下降/降低 等）> `unclear`。
+- `norm_direction_value` 可将案例自带方向值规范为 positive/negative/null/mixed。
+- `detect_conflicts(included_recs, extractions)` 仅对已纳入研究运行，按结局域分组（默认 `overall_finding`）：
+  - `directional_conflict`：同时出现 positive 与 negative 方向；
+  - `mixed_including_null`：存在 null 与明确方向（或 mixed）并存；
+  - 每条冲突含 `{id, outcome, outcome_key, type, severity, records, detail}`，`records` 内逐条带 `record_id/direction/quote/locator/finding/grade`。
+
+## 4. 证据综合（`build_synthesis`）
+
+- `claims` 列表，类型：
+  - `material_fact`：逐条纳入研究的关键发现（附 quote 与 support 记录）；
+  - `inference`：跨研究归纳（受质量权重、冲突、样本与不确定性影响，通常置信度较低并附范围说明）；
+  - `uncertain`：冲突、证据不足或仅基于不可评估质量研究时，明确标注「不确定、不足以支持结论」。
+- 每条 claim：`{id, type, statement, evidence, supporting_record_ids, confidence, scope_note}`。
+- `summary`：纳入数、等级分布、方向分布、冲突数、claim 计数与 `scope_note`（结论仅限所给语料与文本）。
+- `confidence` 顶层块汇总总体证据置信度及推理类 claim 的置信度。
+
+## 5. 研究空白（`detect_gaps`）与不确定性
+
+- 空白类型：`no_included_studies`（无纳入研究）、`temporal_gap`（scope 年份范围内有空缺年份）、`language_coverage`（纳入语料未覆盖 scope 允许语言）、`aspect_coverage`（scope 主题词/方面在纳入研究中缺失）、`extraction_gaps`（多个纳入研究缺少可提取字段，如 population/comparison/effect/limitations）、`conflicting_evidence`（存在未解决冲突）；每条含 `{id, type, detail, basis, scope:"within_supplied_corpus_only"}`。
+- 不确定性登记 `uncertainty`（`{id, type, detail, record_ids, effect_on_conclusion}`）覆盖：`question_missing`、`records_not_found`、`criteria_missing`、`unchecked_criterion`、`search_not_executed`、`search_query_missing`、`search_zero_hit_terms`、`search_misses_included`、`appraised_without_fulltext`、`not_assessable_quality`、`conflicting_evidence`、`override_issue`、`pipeline_failed` 等。
+- 所有空白与不确定性均限定「仅基于所给语料」，不推断外部文献是否存在。

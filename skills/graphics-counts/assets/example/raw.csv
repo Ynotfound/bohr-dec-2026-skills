@@ -1,0 +1,32 @@
+treatment,mouse,well,IL6_pg_mL
+Vehicle,m1,A1,12.5
+Vehicle,m1,A2,13.1
+Vehicle,m1,A3,11.9
+Vehicle,m2,B1,10.8
+Vehicle,m2,B2,11.2
+Vehicle,m2,B3,10.0
+ Vehicle ,m3,C1,14.0
+Vehicle,m3,C2,1.40e1
+Vehicle,m3,C3,13.2
+LPS,m1,A1,320
+LPS,m1,A2,305
+LPS,m1,A3,335
+LPS,m2,B1,410
+LPS,m2,B2,390
+LPS,m2,B3,400
+LPS,m3,C1,250
+LPS,m3,C2,275
+LPS,m3,C3,260
+LPS,m4,D1,515
+LPS,m4,D2,490
+LPS,m4,D3,NA
+LPS + Dex,m1,A1,65
+LPS + Dex,m1,A2,58
+LPS + Dex,m1,A3,
+LPS + Dex,m2,B1,72
+LPS + Dex,m2,B2,70.4
+LPS + Dex,m3,C1,52
+LPS + Dex,m3,C2,nan
+LPS + Dex,m3,C3,55
+QC,q1,A1,999
+QC,q1,A2,1000

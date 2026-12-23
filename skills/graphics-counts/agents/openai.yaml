@@ -1,0 +1,4 @@
+interface:
+  display_name: "Sample Counts and Error Bars"
+  short_description: "Aggregate technical replicates to biological n, compute SD/SEM/95% CI and draw matching error-bar figures with English captions"
+  default_prompt: "Use $graphics-counts to aggregate technical replicates, exclude incomplete paired individuals, compute the requested error bars and produce a consistent figure.svg, figure.png and English caption.txt."

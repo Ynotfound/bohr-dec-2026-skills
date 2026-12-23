@@ -1,0 +1,35 @@
+condition,donor,replicate,titer
+Control,D01,r1,1200
+Control,D01,r2,1350
+Drug A,D01,r1,800
+Drug A,D01,r2,760
+Drug A,D01,r3,820
+Drug B,D01,r1,1500
+Drug B,D01,r2,1600
+Drug B,D01,r3,1450
+Control,D02,r1,900
+Control,D02,r2,950
+Drug A,D02,r1,600
+Drug A,D02,r2,620
+Control,D03,r1,2100
+Control,D03,r2,2000
+Control,D03,r3,2150
+Drug A,D03,r1,1100
+Drug A,D03,r2,1050
+Drug B,D03,r1,2600
+Drug B,D03,r2,2500
+Control,D04,r1,500
+Control,D04,r2,540
+Drug A,D04,r1,300
+Drug A,D04,r2,NA
+Drug A,D04,r3,320
+Drug B,D04,r1,700
+Drug B,D04,r2,760
+Drug B,D04,r3,720
+Control,D05,r1,NA
+Control,D05,r2,
+Drug A,D05,r1,1000
+Drug A,D05,r2,1100
+Drug B,D05,r1,1300
+Drug B,D05,r2,1250
+Wash,D01,r1,50

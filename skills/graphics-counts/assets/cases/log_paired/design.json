@@ -1,0 +1,11 @@
+{
+  "note": "Fictional synthetic example for self-testing only; not official data.",
+  "columns": {"group": "condition", "unit": "donor", "technical": "replicate", "value": "titer"},
+  "groups": ["Control", "Drug A", "Drug B"],
+  "paired": true,
+  "error_bar": "SD",
+  "scale": "log",
+  "y_label": "Viral titer (IU/mL)",
+  "unit_name": "donors",
+  "width_cm": 9.0
+}

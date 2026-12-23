@@ -1,0 +1,12 @@
+arm,patient,Score
+Placebo,P1,4.2
+Placebo,P2,5.1
+Placebo,P3,NA
+Placebo,P4,3.8
+Placebo,P5,4.9
+Active,P1,2.1
+Active,P2,3.0
+Active,P3,2.8
+Active,P4,nan
+Active,P5,2.4
+Active,P6,3.3

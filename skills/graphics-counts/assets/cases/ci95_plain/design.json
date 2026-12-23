@@ -1,0 +1,11 @@
+{
+  "note": "Fictional synthetic example for self-testing only; not official data.",
+  "columns": {"group": "arm", "unit": "patient", "technical": null, "value": "Score"},
+  "groups": ["Placebo", "Active"],
+  "paired": false,
+  "error_bar": "CI95",
+  "scale": "linear",
+  "y_label": "Symptom score (points)",
+  "unit_name": "patients",
+  "width_cm": 7.0
+}

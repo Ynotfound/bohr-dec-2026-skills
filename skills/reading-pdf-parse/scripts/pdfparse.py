@@ -16,6 +16,7 @@ import rpp_compose
 
 ASSET_CONFIG = os.path.join(os.path.dirname(HERE), 'assets', 'config.json')
 INPUT_DIR = '/input'
+DEFAULT_OUTPUT_DIR = '/app/output'
 
 
 def _cfg(args):
@@ -131,7 +132,9 @@ def cmd_finalize(args):
 
 
 def cmd_run(args):
-    out_dir = args.out_dir or '.'
+    out_dir = args.out_dir
+    if not out_dir:
+        out_dir = DEFAULT_OUTPUT_DIR if (os.path.isdir(DEFAULT_OUTPUT_DIR) or os.path.isdir(INPUT_DIR)) else '.'
     os.makedirs(out_dir, exist_ok=True)
     case = None
     notes = []
@@ -377,11 +380,11 @@ def build_parser():
     p.add_argument('--require', default=None, help='extra comma-separated contract field names')
     p.add_argument('--out', default=None)
     p.set_defaults(func=cmd_finalize)
-    p = sub.add_parser('run', help='end-to-end: extract, structure, verify, finalize into result.json')
+    p = sub.add_parser('run', help='end-to-end: extract, structure, verify, finalize into result.json; with no arguments it reads /input/case.json and writes /app/output')
     p.add_argument('--pdf', default=None)
     p.add_argument('--case', default=None)
     p.add_argument('--case-id', default=None)
-    p.add_argument('--out-dir', default='.')
+    p.add_argument('--out-dir', default=None, help='output directory (default: /app/output when /app/output or /input exists, otherwise the current directory)')
     p.add_argument('--backend', default='auto', choices=['auto', 'fitz', 'pdfplumber', 'poppler', 'native'])
     p.add_argument('--ocr', default='auto', choices=['auto', 'off'])
     p.add_argument('--max-pages', type=int, default=None)

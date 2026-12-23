@@ -1719,5 +1719,132 @@ class NativeGlyphTests(unittest.TestCase):
         self.assertEqual(p['full_text'].count(chr(0xfffd)), 1)
 
 
+class MarkdownAndContractPolishTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix='rpp-md-')
+        cls.cfg = rpp_io.load_config(CONFIG)
+        cls.two_pdf = os.path.join(cls.tmp, 'two_col.pdf')
+        with open(cls.two_pdf, 'wb') as f:
+            f.write(rpp_synth.build_two_col(compress=True))
+        cls.truth = rpp_synth.truth_two_col()
+        cls.two = rpp_struct.build_document(
+            rpp_backends.extract_document(cls.two_pdf, backend='native', ocr='off'), cls.cfg)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_markdown_structure_metadata_outline_and_index(self):
+        md = rpp_struct.render_markdown(self.two)
+        self.assertTrue(md.startswith('# ' + self.truth['title']))
+        self.assertIn('| Field | Value |', md)
+        self.assertIn('| Authors | A. Rivera, B. Chen, C. Okafor |', md)
+        self.assertIn('| Pages | 2 |', md)
+        self.assertIn('## Document outline', md)
+        self.assertIn('- 1 Introduction (p.1, sec-01)', md)
+        self.assertIn('  - 2.1 Sample preparation (p.1, sec-03)', md)
+        self.assertIn('## 1 Introduction', md)
+        self.assertIn('### 2.1 Sample preparation', md)
+        self.assertEqual(md.count('## Abstract'), 1)
+        self.assertEqual(md.count('Keywords:'), 1)
+        self.assertNotIn('## Page ', md)
+        self.assertIn('<!-- page 1 -->', md)
+        self.assertIn('<!-- page 2 -->', md)
+        self.assertIn('## Extracted structure index', md)
+        self.assertIn('### References (parsed)', md)
+        self.assertIn('- [1] Rivera, A., and Chen, B.;', md)
+        self.assertNotIn(self.truth['header_text'], md)
+        self.assertNotIn(chr(0xfeff), md)
+        self.assertNotIn(chr(0xfffd), md)
+
+    def test_markdown_failed_document_is_honest(self):
+        bad = {'schema': rpp_io.SCHEMA_PARSE, 'status': 'failed', 'metadata': {}, 'blocks': [],
+               'diagnostics': {}, 'full_text': '', 'uncertainties': [],
+               'sections': [], 'tables': [], 'figures': [], 'equations': [], 'captions': [],
+               'references': [], 'headers_footers': [], 'footnotes': [],
+               'warnings': [{'kind': 'extract_failed', 'detail': 'synthetic failure'}]}
+        parsed = _clone(bad)
+        parsed['uncertainties'] = [{'kind': 'extract_failed', 'page': None, 'detail': 'synthetic failure'}]
+        md = rpp_struct.render_markdown(parsed)
+        self.assertIn('# Untitled document', md)
+        self.assertIn('## Uncertainties', md)
+        self.assertIn('[extract_failed] synthetic failure', md)
+        res = rpp_compose.finalize(parsed, case={'case_id': 'failed-md'})
+        self.assertEqual(res['status'], 'failed')
+        self.assertIn('# Untitled document', res['reading_markdown'])
+
+    def test_reading_markdown_contract_aliases_and_heuristics(self):
+        case = {'case_id': 'md-contract-1', 'output_contract': {
+            'fields': ['reading_markdown', 'paper_markdown', 'main_result', 'input_id', 'page_furniture']}}
+        res = rpp_compose.finalize(self.two, case=case)
+        self.assertEqual(res['status'], 'success')
+        self.assertNotIn('contract_gaps', res)
+        self.assertEqual(res['reading_markdown'], rpp_struct.render_markdown(self.two))
+        self.assertEqual(res['paper_markdown'], res['reading_markdown'])
+        self.assertIs(res['main_result'], res['parsed_document'])
+        self.assertEqual(res['input_id'], 'md-contract-1')
+        self.assertEqual(res['page_furniture'], res['headers_footers'])
+        cr = res['contract_resolution']
+        self.assertEqual(cr['reading_markdown'], 'reading_markdown')
+        self.assertEqual(cr['paper_markdown'], 'reading_markdown')
+        self.assertEqual(cr['main_result'], 'parsed_document')
+        self.assertEqual(cr['input_id'], 'case_id')
+        self.assertEqual(cr['page_furniture'], 'headers_footers')
+        self.assertTrue(res['result_verification']['ok'])
+
+    def test_author_year_references_verify_and_answer(self):
+        ay = _clone(self.two)
+        for r in ay['references']:
+            r['label'] = None
+        rep = rpp_verify.verify_parsed(ay)
+        chk = [c for c in rep['checks'] if c['name'] == 'references'][0]
+        self.assertTrue(chk['passed'], chk['detail'])
+        self.assertIn('dup_index=False', chk['detail'])
+        ans = rpp_compose.auto_answer('List the references in this paper.', ay)
+        self.assertIsNotNone(ans)
+        self.assertEqual(ans['method'], 'rule:reference_list')
+        self.assertNotIn('[None]', ans['answer'])
+        self.assertEqual(ans['value'], ['1.', '2.', '3.'])
+        bad = _clone(self.two)
+        bad['references'][1]['label'] = bad['references'][0]['label']
+        chk2 = [c for c in rpp_verify.verify_parsed(bad)['checks'] if c['name'] == 'references'][0]
+        self.assertFalse(chk2['passed'])
+        self.assertIn('dup_labels', chk2['detail'])
+
+    def test_discover_pdf_case_insensitive_and_nested(self):
+        d = os.path.join(self.tmp, 'case upper')
+        nested = os.path.join(d, 'docs', 'paper')
+        os.makedirs(nested, exist_ok=True)
+        target = os.path.join(nested, 'PAPER.PDF')
+        shutil.copyfile(self.two_pdf, target)
+        found, notes = rpp_compose.discover_pdf({}, case_path=os.path.join(d, 'case.json'))
+        self.assertIsNotNone(found)
+        self.assertEqual(os.path.normcase(os.path.abspath(found)), os.path.normcase(os.path.abspath(target)))
+        self.assertTrue(notes)
+
+    def test_run_defaults_to_output_directory_when_input_present(self):
+        import contextlib
+        import io as _io
+        import pdfparse
+        out = os.path.join(self.tmp, 'fake app output')
+        inp = os.path.join(self.tmp, 'fake input')
+        os.makedirs(inp, exist_ok=True)
+        orig_out, orig_in = pdfparse.DEFAULT_OUTPUT_DIR, pdfparse.INPUT_DIR
+        try:
+            pdfparse.DEFAULT_OUTPUT_DIR = out
+            pdfparse.INPUT_DIR = inp
+            buf = _io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = pdfparse.main(['run', '--pdf', self.two_pdf])
+            self.assertEqual(rc, 0)
+            summary = json.loads(buf.getvalue())
+            self.assertEqual(summary['status'], 'success')
+            for fn in ('result.json', 'parsed.json', 'reading.md'):
+                self.assertTrue(os.path.isfile(os.path.join(out, fn)), fn)
+        finally:
+            pdfparse.DEFAULT_OUTPUT_DIR, pdfparse.INPUT_DIR = orig_out, orig_in
+
+
 if __name__ == '__main__':
     unittest.main()

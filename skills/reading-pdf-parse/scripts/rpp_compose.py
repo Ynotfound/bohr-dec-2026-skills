@@ -23,12 +23,23 @@ CONTRACT_ALIASES = {'title': ('metadata', 'title'), 'authors': ('metadata', 'aut
                     'question_list': ('questions',), 'open_questions': ('open_questions',),
                     'year': ('metadata', 'year'), 'publication_year': ('metadata', 'year'),
                     'doi': ('metadata', 'doi'), 'venue': ('metadata', 'venue'), 'journal': ('metadata', 'venue'),
-                    'arxiv': ('metadata', 'arxiv')}
+                    'arxiv': ('metadata', 'arxiv'),
+                    'reading_markdown': ('reading_markdown',), 'markdown': ('reading_markdown',),
+                    'markdown_report': ('reading_markdown',), 'reading_report': ('reading_markdown',),
+                    'parsed_document': ('parsed_document',), 'parsed_result': ('parsed_document',),
+                    'parse_result': ('parsed_document',), 'structured_result': ('parsed_document',),
+                    'main_result': ('parsed_document',), 'reading_result': ('parsed_document',),
+                    'input_id': ('case_id',), 'task_id': ('case_id',), 'source_id': ('case_id',),
+                    'page_furniture': ('headers_footers',), 'running_headers': ('headers_footers',),
+                    'running_footers': ('headers_footers',), 'language': ('metadata', 'language')}
 
 HEURISTIC_RULES = [
     (('page_count', 'num_pages', 'pages_count'), 'page_count'),
     (('full_text', 'fulltext', 'plain_text', 'raw_text', 'text_content'), 'full_text'),
-    (('headers_footers', 'header_footer', 'running_head'), 'headers_footers'),
+    (('headers_footers', 'header_footer', 'running_head', 'running_footer', 'page_furniture', 'furniture'), 'headers_footers'),
+    (('reading_markdown', 'markdown', 'reading_report', 'markdown_report'), 'reading_markdown'),
+    (('main_result', 'reading_result', 'parse_result', 'structured_result', 'parsed_result', 'parsed_document', 'parsed_output'), 'parsed_document'),
+    (('input_id', 'task_id', 'source_id'), 'case_id'),
     (('footnote',), 'footnotes'),
     (('reference', 'bibliograph', 'citation'), 'references'),
     (('answer',), 'answers'),
@@ -202,7 +213,20 @@ def discover_pdf(case, case_path=None, extra_dirs=None):
         if d and os.path.isdir(d) and d not in dirs:
             dirs.append(d)
     for d in dirs:
-        pdfs = sorted(p for p in glob.glob(os.path.join(d, '*.pdf')) if os.path.isfile(p))
+        pdfs = []
+        for root, subs, names in os.walk(d):
+            rel = os.path.relpath(root, d)
+            depth = 0 if rel == '.' else rel.count(os.sep) + 1
+            if rel == '..' or depth > 2 or os.path.basename(root).startswith('.'):
+                subs[:] = []
+                continue
+            subs[:] = sorted(x for x in subs if not x.startswith('.'))
+            for nm in sorted(names):
+                if nm.lower().endswith('.pdf') and not nm.startswith('.'):
+                    fp = os.path.join(root, nm)
+                    if os.path.isfile(fp):
+                        pdfs.append(fp)
+        pdfs.sort(key=lambda p: (os.path.relpath(p, d).count(os.sep), p.lower()))
         if len(pdfs) == 1:
             notes.append('pdf discovered as the only PDF in the case directory')
             return pdfs[0], notes
@@ -370,6 +394,7 @@ def finalize(parsed, case=None, case_id=None, extra_contract_keys=None, notes=No
     limits = []
     for u in parsed.get('uncertainties') or []:
         limits.append('[%s] %s' % (u.get('kind'), u.get('detail')))
+    reading_markdown = rpp_struct.render_markdown(parsed)
     result = {'schema': rpp_io.SCHEMA_RESULT, 'tool': rpp_io.TOOL, 'case_id': cid, 'status': status,
               'source': {'file': parsed.get('file'), 'sha256': parsed.get('sha256'), 'bytes': parsed.get('bytes'),
                          'backend': diag.get('backend'), 'pages': len(pages)},
@@ -386,7 +411,7 @@ def finalize(parsed, case=None, case_id=None, extra_contract_keys=None, notes=No
               'questions': questions, 'answers': answers, 'open_questions': open_ids,
               'uncertainty': parsed.get('uncertainties') or [], 'limits': limits,
               'metadata': meta, 'diagnostics': diag, 'verification': verification,
-              'change_log': change_log, 'parsed_document': parsed}
+              'change_log': change_log, 'parsed_document': parsed, 'reading_markdown': reading_markdown}
     keys = contract_keys(case)
     for k in (extra_contract_keys or []):
         if k not in keys:
@@ -428,7 +453,6 @@ def finalize(parsed, case=None, case_id=None, extra_contract_keys=None, notes=No
     result['handoff'] = _handoff(unc, gaps, open_ids)
     rv = rpp_verify.verify_result(result, contract_keys=keys, case=case)
     result['result_verification'] = rv
-    result['reading_markdown'] = rpp_struct.render_markdown(parsed)
     return result
 
 
@@ -947,8 +971,10 @@ def _auto_answer_objects(qtext, parsed):
     if re.search(r'\b(references?|citations?|bibliograph\w*)\b|参考文献', q):
         refs = parsed.get('references') or []
         if refs:
+            def rlab(r):
+                return r.get('label') or ('%s.' % r.get('index'))
             def rfmt(r):
-                return '[%s] %s' % (r.get('label'), _quote(r.get('text'), 140))
+                return '%s %s' % (rlab(r), _quote(r.get('text'), 140))
             ev = []
             for r in refs[:4]:
                 e = _block_evidence(parsed, r.get('block_id'), 140)
@@ -959,7 +985,7 @@ def _auto_answer_objects(qtext, parsed):
             if re.search(r'(how many|number of|count|total|数量|几篇|多少篇|几条|多少个)', q):
                 return res('reference_count', '%d: %s' % (len(refs), '; '.join(rfmt(r) for r in refs[:20])), ev, value=len(refs))
             if re.search(r'\b(list|enumerate|what are|which are|give|show)\b|列出|哪些|所有', q):
-                return res('reference_list', '; '.join(rfmt(r) for r in refs[:30]), ev, value=[r.get('label') for r in refs[:30]])
+                return res('reference_list', '; '.join(rfmt(r) for r in refs[:30]), ev, value=[rlab(r) for r in refs[:30]])
     return None
 
 

@@ -103,9 +103,12 @@ def verify_parsed(parsed):
     checks.append(_check('sections', not bad_sec, 'sections=%d bad=%s' % (len(sections), bad_sec[:8])))
     refs = parsed.get('references') or []
     ref_secs = [s for s in sections if s.get('kind') == 'references']
-    labels = [str(r.get('label')) for r in refs]
-    ref_ok = len(set(labels)) == len(labels)
-    detail = 'entries=%d unique_labels=%s' % (len(refs), len(set(labels)) == len(labels))
+    labels = [str(r.get('label')) for r in refs if r.get('label') not in (None, '')]
+    idxs = [r.get('index') for r in refs if r.get('index') is not None]
+    dup_labels = sorted({x for x in labels if labels.count(x) > 1})
+    dup_index = len(set(idxs)) != len(idxs)
+    ref_ok = (not dup_labels) and (not dup_index)
+    detail = 'entries=%d labeled=%d dup_labels=%s dup_index=%s' % (len(refs), len(labels), dup_labels[:5], dup_index)
     if ref_secs:
         empty_secs = [s.get('id') for s in ref_secs if not s.get('blocks')]
         if empty_secs or not refs:

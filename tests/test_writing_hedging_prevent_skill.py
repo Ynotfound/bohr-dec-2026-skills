@@ -1,0 +1,571 @@
+'''Self-tests for the writing-hedging-prevent skill (stdlib unittest only).'''
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
+SKILL_DIR = REPO / 'skills' / 'writing-hedging-prevent'
+SCRIPTS = SKILL_DIR / 'scripts'
+ASSETS = SKILL_DIR / 'assets'
+CLI = SCRIPTS / 'hedging.py'
+ASSET_CASE = ASSETS / 'synthetic_case.json'
+ASSET_NAIVE = ASSETS / 'naive_draft.md'
+ASSET_CURATED = ASSETS / 'curated_draft.md'
+
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+import hp_analyze
+import hp_build
+import hp_demo
+import hp_io
+import hp_lexicon
+import hp_plan
+
+
+def asset_env():
+    loaded = hp_io.load_case(str(ASSET_CASE))
+    ledger = hp_analyze.build_ledger(loaded)
+    plan = hp_plan.default_plan(ledger, loaded)
+    return loaded, ledger, plan
+
+
+def code_set(report):
+    return set(f['code'] for f in report['findings'])
+
+
+def run_cli(*args):
+    env = dict(os.environ)
+    env['PYTHONIOENCODING'] = 'utf-8'
+    return subprocess.run(
+        [sys.executable, '-B', str(CLI)] + [str(a) for a in args],
+        capture_output=True, text=True, encoding='utf-8', errors='replace', env=env)
+
+
+class PackagingTests(unittest.TestCase):
+    def test_skill_layout_and_frontmatter(self):
+        md = (SKILL_DIR / 'SKILL.md').read_text(encoding='utf-8')
+        lines = md.splitlines()
+        self.assertEqual(lines[0], '---')
+        self.assertIn('---', lines[1:])
+        fm = md.split('---', 2)[1]
+        self.assertIn('name: writing-hedging-prevent', fm)
+        self.assertIn('description:', fm)
+        self.assertTrue(any('\u4e00' <= ch <= '\u9fff' for ch in fm))
+        self.assertIn('keywords:', fm)
+        head = fm.split('keywords:', 1)[1]
+        self.assertTrue(any(('a' <= ch <= 'z') or ('A' <= ch <= 'Z') for ch in head))
+        for rel in ['references/rules.md', 'references/workflow.md', 'SUBMISSION.md',
+                    'GITHUB_URL.txt', 'LICENSE.txt', 'assets/synthetic_case.json',
+                    'assets/naive_draft.md', 'assets/curated_draft.md']:
+            self.assertTrue((SKILL_DIR / rel).is_file(), rel)
+        urls = (SKILL_DIR / 'GITHUB_URL.txt').read_text(encoding='utf-8').strip().splitlines()
+        self.assertEqual(urls, [
+            'https://github.com/Ynotfound/bohr-dec-2026-skills/tree/main/skills/writing-hedging-prevent',
+            'SKILL.md'])
+        lic = (SKILL_DIR / 'LICENSE.txt').read_text(encoding='utf-8')
+        self.assertIn('MIT License', lic)
+        self.assertIn('Copyright (c) 2026 Ynotfound', lic)
+        sub = (SKILL_DIR / 'SUBMISSION.md').read_text(encoding='utf-8')
+        for h in ['## 好任务', '## 好作品', '## 好效果']:
+            self.assertIn(h, sub)
+        self.assertIn('自造样例，不代表官方评分', sub)
+        self.assertIn('scripts/hedging.py', md)
+
+    def test_skill_files_hygiene(self):
+        forbidden = {'.pyc', '.pyo', '.jsonl', '.zip', '.png', '.jpg', '.jpeg', '.pdf',
+                     '.docx', '.pptx', '.xlsx'}
+        files = sorted(p for p in SKILL_DIR.rglob('*') if p.is_file())
+        self.assertGreaterEqual(len(files), 2)
+        self.assertLessEqual(len(files), 50)
+        total = 0
+        for p in files:
+            rel = p.relative_to(SKILL_DIR).as_posix()
+            self.assertNotIn('__pycache__', rel)
+            self.assertNotIn(p.suffix.lower(), forbidden, rel)
+            data = p.read_bytes()
+            self.assertLessEqual(len(data), 500 * 1024, rel)
+            self.assertFalse(data.startswith(b'\xef\xbb\xbf'), rel)
+            data.decode('utf-8')
+            total += len(data)
+        self.assertLessEqual(total, 2 * 1024 * 1024)
+        self.assertTrue((SKILL_DIR / 'scripts' / 'hedging.py').is_file())
+        self.assertIn('scripts/hedging.py', (SKILL_DIR / 'SKILL.md').read_text(encoding='utf-8'))
+
+
+class CaseParsingTests(unittest.TestCase):
+    def test_contract_spec_shapes(self):
+        list_spec = [
+            {'name': 'discussion', 'type': 'string', 'required': True, 'description': 'body'},
+            {'name': 'word_count', 'type': 'integer', 'required': False},
+        ]
+        fields = hp_io.parse_contract_spec(list_spec)
+        self.assertEqual([f['field'] for f in fields], ['discussion', 'word_count'])
+        self.assertEqual(fields[0]['type'], 'string')
+        self.assertTrue(fields[0]['required'])
+        self.assertFalse(fields[1]['required'])
+        dict_spec = {
+            'discussion': {'type': 'string'},
+            'status': {'type': 'string', 'required': True},
+        }
+        by = {f['field']: f for f in hp_io.parse_contract_spec(dict_spec)}
+        self.assertEqual(sorted(by), ['discussion', 'status'])
+        self.assertEqual(by['discussion']['type'], 'string')
+        schema_spec = {
+            'type': 'object',
+            'properties': {
+                'discussion': {'type': 'string', 'description': 'body'},
+                'status': {'type': 'string'},
+            },
+            'required': ['discussion', 'status'],
+        }
+        fields = hp_io.parse_contract_spec(schema_spec)
+        self.assertEqual([f['field'] for f in fields], ['discussion', 'status'])
+        self.assertTrue(all(f['required'] for f in fields))
+
+    def test_word_range_variants(self):
+        r = hp_io.parse_word_range('全文控制在 250–400 字')
+        self.assertEqual((r['lo'], r['hi']), (250, 400))
+        r = hp_io.parse_word_range('不少于 300 字')
+        self.assertEqual(r['lo'], 300)
+        self.assertIsNone(r['hi'])
+        r = hp_io.parse_word_range('不超过 500 字')
+        self.assertIsNone(r['lo'])
+        self.assertEqual(r['hi'], 500)
+        r = hp_io.parse_word_range('between 300 and 500 words')
+        self.assertEqual((r['lo'], r['hi']), (300, 500))
+        r = hp_io.parse_word_range('约 400 字')
+        self.assertLessEqual(r['lo'], 400)
+        self.assertGreaterEqual(r['hi'], 400)
+        r = hp_io.parse_word_range('at least 800 words')
+        self.assertEqual(r['lo'], 800)
+
+    def test_count_units_and_language(self):
+        self.assertEqual(hp_io.count_units(''), 0)
+        self.assertEqual(hp_io.count_units('这是一段中文'), 6)
+        self.assertEqual(hp_io.count_units('412 2.5 abc'), 3)
+        self.assertEqual(hp_io.count_units('，。；！？（）'), 0)
+        self.assertEqual(hp_io.detect_language('请用中文撰写讨论，约 300 字。'), 'zh')
+        self.assertEqual(hp_io.detect_language('Write the discussion in English.', ''), 'en')
+        self.assertEqual(hp_io.detect_language('', 'This discussion is written in English only.'), 'en')
+
+    def test_outline_extraction_and_classification(self):
+        raw = [
+            {'id': 'A1', 'text': '样本仅来自单一中心。', 'source_status': '设计边界'},
+            {'id': 'A2', 'text': '是否会受季节影响？', 'source_status': '待核实'},
+        ]
+        items = hp_io.extract_outline_items(raw)
+        self.assertEqual(len(items), 2)
+        self.assertEqual([it.get('id') for it in items], ['A1', 'A2'])
+        self.assertEqual(len(hp_io.extract_outline_items(['甲句', '乙句', '丙句'])), 3)
+        cs = hp_lexicon.classify_status
+        self.assertEqual(cs('x', {'source_status': '已核实'})[0], 'fact')
+        self.assertEqual(cs('x', {'source_status': '待核实'})[0], 'unverified')
+        self.assertEqual(cs('x', {'type': '未报告'})[0], 'unreported')
+        self.assertEqual(cs('未报告吸烟数据')[0], 'unreported')
+        self.assertEqual(cs('两组无显著差异')[0], 'negative')
+        self.assertEqual(cs('未来可开展纵向研究')[0], 'future')
+        self.assertEqual(cs('仅纳入某市居民存在局限')[0], 'boundary')
+        self.assertEqual(cs('是否受季节影响？')[0], 'unverified')
+        self.assertEqual(cs('（待核实）是否存在混杂？')[0], 'unverified')
+        self.assertEqual(cs('不同季节的差异也值得关注')[0], 'ambiguous')
+
+    def test_topics_and_design_signals(self):
+        topics = hp_lexicon.detect_topics('横断面设计仅纳入单一城市小样本，存在混杂，自报测量误差，不能确立因果')
+        for t in ['confounding', 'design_causal', 'measurement', 'scope']:
+            self.assertIn(t, topics)
+        self.assertEqual(hp_lexicon.detect_topics('未来可用客观测量验证'), ['measurement'])
+        d = hp_analyze.detect_design('随机对照试验，干预组 100 人')
+        self.assertTrue(d['causal_allowed'])
+        d = hp_analyze.detect_design('横断面问卷调查，未进行随机分组或干预')
+        self.assertFalse(d['causal_allowed'])
+        self.assertTrue(d['observational'])
+        d = hp_analyze.detect_design('观察性队列研究')
+        self.assertFalse(d['causal_allowed'])
+
+
+class LedgerAndPlanTests(unittest.TestCase):
+    def test_asset_ledger_and_plan(self):
+        loaded, ledger, plan = asset_env()
+        self.assertEqual(loaded['case_id'], 'synthetic-hedging-case-01')
+        self.assertEqual(ledger['counts'], {'fact': 2, 'unverified': 1, 'negative': 1,
+                                            'boundary': 1, 'future': 1, 'unreported': 1,
+                                            'ambiguous': 1})
+        self.assertEqual([r['id'] for r in ledger['record_limits']], ['RL01', 'RL02'])
+        self.assertFalse(ledger['design']['causal_allowed'])
+        self.assertEqual(ledger['licensed_topics'], ['design_causal', 'measurement', 'scope'])
+        self.assertNotIn('generalizability', ledger['licensed_topics'])
+        items = {it['id']: it for it in plan['items']}
+        self.assertTrue(items['O01']['must_include'])
+        self.assertEqual(items['O01']['role'], 'finding')
+        self.assertEqual(items['O02']['role'], 'finding')
+        self.assertEqual(items['O03']['role'], 'open_question')
+        self.assertFalse(items['O03']['omit'])
+        self.assertFalse(items['O03']['must_include'])
+        self.assertEqual(items['O04']['role'], 'negative')
+        self.assertEqual(items['O05']['role'], 'boundary')
+        self.assertTrue(items['O05']['must_include'])
+        self.assertEqual(items['O06']['role'], 'future')
+        self.assertTrue(items['O07']['omit'])
+        self.assertTrue(items['O08']['omit'])
+        self.assertIn('RL01', items)
+        self.assertFalse(items['RL01']['must_include'])
+        self.assertEqual([it['id'] for it in plan['items'] if it['must_include'] and not it['omit']],
+                         ['O01', 'O02', 'O04', 'O05'])
+
+    def test_plan_validation_codes(self):
+        loaded, ledger, plan = asset_env()
+        self.assertEqual(hp_analyze.validate_plan(plan, ledger), [])
+        o = {it['id']: it for it in plan['items']}
+        bad = {'items': [dict(o['O01']), dict(o['O01']),
+                         {'id': 'O03', 'role': 'finding', 'omit': False},
+                         {'id': 'ZZ99', 'role': 'finding'},
+                         {'id': 'O05', 'role': 'boundary', 'omit': True, 'must_include': True}]}
+        issues = hp_analyze.validate_plan(bad, ledger)
+        codes = set(i['code'] for i in issues)
+        self.assertEqual(codes, {'PLAN_DUPLICATE_ITEM', 'ROLE_STATUS_MISMATCH',
+                                 'PLAN_UNKNOWN_ITEM', 'PLAN_OMIT_REQUIRED'})
+        sev = {i['code']: i['severity'] for i in issues}
+        self.assertEqual(sev['ROLE_STATUS_MISMATCH'], 'high')
+        self.assertEqual(sev['PLAN_UNKNOWN_ITEM'], 'high')
+        self.assertEqual(sev['PLAN_DUPLICATE_ITEM'], 'medium')
+        self.assertEqual(sev['PLAN_OMIT_REQUIRED'], 'medium')
+
+
+class LintRuleTests(unittest.TestCase):
+    def setUp(self):
+        self.loaded, self.ledger, self.plan = asset_env()
+        self.naive = ASSET_NAIVE.read_text(encoding='utf-8')
+        self.curated = ASSET_CURATED.read_text(encoding='utf-8')
+
+    def lint(self, text, plan=None):
+        return hp_analyze.lint_draft(text, self.ledger, plan or self.plan, self.loaded)
+
+    def test_curated_draft_is_clean(self):
+        rep = self.lint(self.curated)
+        self.assertEqual(rep['counts'], {'high': 0, 'medium': 0, 'low': 0})
+        self.assertEqual(rep['status_suggestion'], 'complete')
+        self.assertEqual(rep['mode'], 'tagged')
+        self.assertEqual(rep['coverage']['required'], ['O01', 'O02', 'O04', 'O05'])
+        self.assertEqual(rep['coverage']['covered'], ['O01', 'O02', 'O04', 'O05'])
+        self.assertEqual(rep['coverage']['missing'], [])
+        self.assertTrue(rep['words_ok'])
+        clean = hp_plan.compile_clean(self.curated)
+        self.assertEqual(rep['word_count'], hp_io.count_units(clean))
+        self.assertTrue(250 <= rep['word_count'] <= 400)
+        m = rep['metrics']
+        self.assertEqual(m['hedge_occurrences'], 1)
+        self.assertEqual(m['licensed_hedges'], 1)
+        self.assertEqual(m['unlicensed_hedges'], 0)
+        self.assertEqual(m['unverified_defect_promotions'], 0)
+        self.assertEqual(m['fabricated_numbers'], 0)
+        self.assertEqual(m['causal_overclaims'], 0)
+        self.assertEqual(m['unlicensed_defects'], 0)
+
+    def test_naive_draft_flags_defensive_patterns(self):
+        rep = self.lint(self.naive)
+        self.assertEqual(rep['mode'], 'plain')
+        self.assertEqual(rep['status_suggestion'], 'needs_review')
+        self.assertEqual(rep['counts'], {'high': 3, 'medium': 10, 'low': 0})
+        codes = code_set(rep)
+        for c in ['UNVERIFIED_AS_DEFECT', 'HEDGE_ON_FINDING', 'CAUSAL_OVERCLAIM',
+                  'FABRICATED_NUMBER', 'UNLICENSED_BOILERPLATE', 'UNLICENSED_TOPIC',
+                  'REQUIRED_ITEM_MISSING']:
+            self.assertIn(c, codes)
+        self.assertNotIn('UNTAGGED_SENTENCE', codes)
+        self.assertEqual(rep['coverage']['missing'], ['O05'])
+        m = rep['metrics']
+        self.assertEqual(m['unverified_defect_promotions'], 1)
+        self.assertEqual(m['fabricated_numbers'], 1)
+        self.assertEqual(m['causal_overclaims'], 1)
+        self.assertEqual(m['hedge_occurrences'], 9)
+        self.assertEqual(m['boilerplate_hedges'], 8)
+        self.assertEqual(m['epistemic_hedges'], 1)
+        self.assertEqual(m['licensed_hedges'], 0)
+        self.assertEqual(m['unlicensed_hedges'], 9)
+        self.assertTrue(rep['words_ok'])
+        self.assertGreater(rep['word_count'], self.lint(self.curated)['word_count'])
+
+    def test_hedge_on_finding_and_causal_overclaim(self):
+        rep = self.lint('[O01:F] 绿地暴露可能改善了睡眠时长。')
+        codes = code_set(rep)
+        self.assertIn('HEDGE_ON_FINDING', codes)
+        self.assertIn('CAUSAL_OVERCLAIM', codes)
+        sevs = {f['code']: f['severity'] for f in rep['findings']}
+        self.assertEqual(sevs['HEDGE_ON_FINDING'], 'high')
+        self.assertEqual(sevs['CAUSAL_OVERCLAIM'], 'high')
+        rep = self.lint('[O01:F] 绿地暴露与睡眠时长呈正相关。')
+        self.assertNotIn('CAUSAL_OVERCLAIM', code_set(rep))
+        self.assertNotIn('HEDGE_ON_FINDING', code_set(rep))
+        rep = self.lint('[O01:F] 绿地暴露改善了睡眠时长。')
+        self.assertIn('CAUSAL_OVERCLAIM', code_set(rep))
+
+    def test_unverified_as_defect_rules(self):
+        rep = self.lint('[O03:F] 本研究未测量工作压力等因素，这是一项局限。')
+        codes = code_set(rep)
+        self.assertIn('ROLE_STATUS_MISMATCH', codes)
+        sevs = {f['code']: f['severity'] for f in rep['findings']}
+        self.assertEqual(sevs['ROLE_STATUS_MISMATCH'], 'high')
+        rep = self.lint('记录未报告夜间光照与噪声数据，这是本研究的一项局限。')
+        codes = code_set(rep)
+        self.assertIn('UNVERIFIED_AS_DEFECT', codes)
+        sevs = {f['code']: f['severity'] for f in rep['findings']}
+        self.assertEqual(sevs['UNVERIFIED_AS_DEFECT'], 'high')
+
+    def test_boilerplate_and_topic_licensing(self):
+        rep = self.lint('[O05:B] 横断面设计只能反映同一时点关联，存在一定的局限性。')
+        codes = code_set(rep)
+        self.assertIn('UNLICENSED_BOILERPLATE', codes)
+        self.assertNotIn('HEDGE_ON_FINDING', codes)
+        plan2 = json.loads(json.dumps(self.plan))
+        plan2['allow_caution_generic'] = True
+        rep = self.lint('[O05:B] 横断面设计只能反映同一时点关联，存在一定的局限性。', plan2)
+        self.assertNotIn('UNLICENSED_BOILERPLATE', code_set(rep))
+        rep = self.lint('[O05:B] 横断面设计只能反映同一时点关联，推广到其他城市和人群时仍需保持谨慎。')
+        codes = code_set(rep)
+        self.assertIn('UNLICENSED_TOPIC', codes)
+        self.assertNotIn('UNLICENSED_BOILERPLATE', codes)
+        rep = self.lint('[O05:B] 横断面设计只能反映同一时点关联，不能确立时间顺序。')
+        codes = code_set(rep)
+        for c in ['HEDGE_ON_FINDING', 'UNLICENSED_TOPIC', 'UNLICENSED_BOILERPLATE', 'UNLICENSED_DEFECT']:
+            self.assertNotIn(c, codes)
+
+    def test_fabricated_number_and_missing_required(self):
+        rep = self.lint('[O01:F] 绿地暴露最高三分位组平均睡眠时长为 7.1 小时，约 30% 的人受益。')
+        codes = code_set(rep)
+        self.assertIn('FABRICATED_NUMBER', codes)
+        sevs = {f['code']: f['severity'] for f in rep['findings']}
+        self.assertEqual(sevs['FABRICATED_NUMBER'], 'high')
+        rep = self.lint('[O04:N] 未观察到绿地暴露与入睡困难之间的显著关联（OR 1.04，95% CI 0.86–1.26）。')
+        self.assertIn('REQUIRED_ITEM_MISSING', code_set(rep))
+
+    def test_style_language_and_tag_findings(self):
+        rep = self.lint('# 标题\n绿地暴露最高三分位组平均睡眠时长为 7.1 小时。')
+        self.assertIn('STYLE_HEADING_NOT_ALLOWED', code_set(rep))
+        rep = self.lint('| 来源 | 说明 |\n| --- | --- |\n| a | b |\n绿地暴露最高三分位组平均睡眠时长为 7.1 小时。')
+        self.assertIn('BODY_CONTAINS_SOURCE_TABLE', code_set(rep))
+        rep = self.lint('[O01:F] Green space exposure was associated with sleep duration.')
+        self.assertIn('LANGUAGE_MISMATCH', code_set(rep))
+        rep = self.lint('[X:Z] 绿地暴露最高三分位组平均睡眠时长为 7.1 小时。')
+        codes = code_set(rep)
+        self.assertIn('TAG_UNKNOWN', codes)
+        self.assertEqual({f['code']: f['severity'] for f in rep['findings']}['TAG_UNKNOWN'], 'high')
+        rep = self.lint('这是一句没有标记而且与提纲无关的过渡说明文字。\n[O01:F] 绿地暴露最高三分位组平均睡眠时长为 7.1 小时。')
+        codes = code_set(rep)
+        self.assertIn('UNTAGGED_SENTENCE', codes)
+        self.assertEqual({f['code']: f['severity'] for f in rep['findings']}['UNTAGGED_SENTENCE'], 'low')
+
+    def test_compile_clean_strips_markers_and_keeps_punctuation(self):
+        text = '[O01:F] 甲，乙（丙）。\n[C] 丁。\n'
+        clean = hp_plan.compile_clean(text)
+        self.assertNotIn('[', clean)
+        self.assertNotIn(']', clean)
+        self.assertIn('甲，乙（丙）。', clean)
+        self.assertIn('丁。', clean)
+        self.assertEqual(clean, hp_plan.compile_clean(text))
+        self.assertEqual(hp_plan.compile_clean('[C]   \n').strip(), '')
+
+
+class BuildAndVerifyTests(unittest.TestCase):
+    def setUp(self):
+        self.loaded, self.ledger, self.plan = asset_env()
+        self.curated = ASSET_CURATED.read_text(encoding='utf-8')
+
+    def test_build_result_contract_and_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out = tmp / 'out'
+            work = tmp / 'work'
+            res = hp_build.build_all(str(ASSET_CASE), self.ledger, self.plan, self.curated,
+                                     str(out), report_dir=str(work))
+            for name in ['result.json', 'discussion.md']:
+                self.assertTrue((out / name).is_file(), name)
+            for name in ['lint_report.json', 'plan_used.json', 'ledger_used.json']:
+                self.assertTrue((work / name).is_file(), name)
+            raw = (out / 'result.json').read_bytes()
+            self.assertFalse(raw.startswith(b'\xef\xbb\xbf'))
+            result = json.loads(raw.decode('utf-8'))
+            self.assertEqual(list(result.keys()),
+                             ['case_id', 'discussion', 'word_count', 'status',
+                              'uncertainty', 'needs_human_review'])
+            self.assertEqual(result['case_id'], 'synthetic-hedging-case-01')
+            self.assertEqual(result['status'], 'complete')
+            self.assertTrue(result['needs_human_review'])
+            self.assertIsInstance(result['uncertainty'], list)
+            self.assertTrue(result['uncertainty'])
+            self.assertEqual(result['discussion'], res['clean'])
+            self.assertEqual(result['word_count'], hp_io.count_units(result['discussion']))
+            self.assertEqual(result['word_count'], res['report']['word_count'])
+            self.assertNotIn('[', result['discussion'])
+            self.assertIn('（95% CI 0.2–0.8）', result['discussion'])
+            self.assertEqual((out / 'discussion.md').read_text(encoding='utf-8'),
+                             result['discussion'])
+            self.assertEqual(res['result'], result)
+
+    def test_unmapped_contract_field_and_override(self):
+        case = {
+            'case_id': 'tiny-hedging-case',
+            'outline': [
+                {'id': 'O01', 'text': '样本量较小，仅纳入单一中心。', 'source_status': '设计边界'},
+            ],
+            'research_records': {'results': '共纳入 120 人，未观察到显著差异。'},
+            'style_requirements': {'language': 'zh', 'word_range': '不少于 5 字'},
+            'output_contract': [
+                {'name': 'discussion', 'type': 'string', 'required': True},
+                {'name': 'extra_field', 'type': 'string', 'required': True},
+                {'name': 'status', 'type': 'string', 'required': True},
+            ],
+        }
+        draft = '[O01:B] 样本量较小，仅纳入单一中心。'
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            case_path = tmp / 'case.json'
+            case_path.write_text(json.dumps(case, ensure_ascii=False), encoding='utf-8')
+            loaded = hp_io.load_case(str(case_path))
+            ledger = hp_analyze.build_ledger(loaded)
+            plan = hp_plan.default_plan(ledger, loaded)
+            res = hp_build.build_all(str(case_path), ledger, plan, draft, str(tmp / 'out1'),
+                                     report_dir=str(tmp / 'work1'))
+            result = res['result']
+            self.assertEqual(list(result.keys())[0], 'case_id')
+            self.assertEqual(result['case_id'], 'tiny-hedging-case')
+            self.assertIsNone(result['extra_field'])
+            self.assertTrue(any('extra_field' in str(u) for u in result['uncertainty']))
+            self.assertEqual(result['status'], 'complete')
+            plan2 = hp_plan.default_plan(ledger, loaded)
+            plan2['contract_values'] = {'extra_field': '人工备注'}
+            res2 = hp_build.build_all(str(case_path), ledger, plan2, draft, str(tmp / 'out2'),
+                                      report_dir=str(tmp / 'work2'))
+            self.assertEqual(res2['result']['extra_field'], '人工备注')
+
+    def test_verify_build_determinism_and_tamper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out1 = tmp / 'out1'
+            out2 = tmp / 'out2'
+            hp_build.build_all(str(ASSET_CASE), self.ledger, self.plan, self.curated,
+                               str(out1), report_dir=str(tmp / 'w1'))
+            hp_build.build_all(str(ASSET_CASE), self.ledger, self.plan, self.curated,
+                               str(out2), report_dir=str(tmp / 'w2'))
+            self.assertEqual((out1 / 'result.json').read_bytes(), (out2 / 'result.json').read_bytes())
+            self.assertEqual((out1 / 'discussion.md').read_bytes(), (out2 / 'discussion.md').read_bytes())
+            v = hp_build.verify_build(str(ASSET_CASE), self.ledger, self.plan, self.curated, str(out1))
+            self.assertTrue(v['match'])
+            self.assertEqual(v['status'], 'complete')
+            self.assertEqual(v['counts'], {'high': 0, 'medium': 0, 'low': 0})
+            for name in ['result.json', 'discussion.md']:
+                info = v['files'][name]
+                self.assertTrue(info['same'])
+                self.assertEqual(info['sha256_existing'], info['sha256_rebuilt'])
+            (out1 / 'discussion.md').write_text('被篡改的正文。', encoding='utf-8')
+            v2 = hp_build.verify_build(str(ASSET_CASE), self.ledger, self.plan, self.curated, str(out1))
+            self.assertFalse(v2['match'])
+            self.assertFalse(v2['files']['discussion.md']['same'])
+            self.assertTrue(v2['files']['result.json']['same'])
+
+
+class DemoAndCliTests(unittest.TestCase):
+    def test_evaluate_and_demo(self):
+        naive = ASSET_NAIVE.read_text(encoding='utf-8')
+        curated = ASSET_CURATED.read_text(encoding='utf-8')
+        ev = hp_build.evaluate_texts(str(ASSET_CASE), naive, curated)
+        self.assertEqual(ev['case_id'], 'synthetic-hedging-case-01')
+        self.assertEqual(ev['required'], ['O01', 'O02', 'O04', 'O05'])
+        rows = ev['rows']
+        self.assertIn('naive', rows)
+        self.assertEqual(len(rows), 2)
+        other = [k for k in rows if k != 'naive'][0]
+        self.assertEqual(rows['naive']['status_suggestion'], 'needs_review')
+        self.assertEqual(rows['naive']['high'], 3)
+        self.assertEqual(rows['naive']['medium'], 10)
+        self.assertEqual(rows['naive']['unverified_defect_promotions'], 1)
+        self.assertEqual(rows['naive']['fabricated_numbers'], 1)
+        self.assertEqual(rows['naive']['causal_overclaims'], 1)
+        self.assertEqual(rows[other]['status_suggestion'], 'complete')
+        self.assertEqual(rows[other]['high'], 0)
+        self.assertEqual(rows[other]['medium'], 0)
+        self.assertEqual(rows[other]['unverified_defect_promotions'], 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = hp_demo.run_demo(str(Path(tmp) / 'demo'))
+            self.assertEqual(summary['case_id'], 'synthetic-hedging-case-01')
+            self.assertEqual(summary['pipeline']['status'], 'complete')
+            self.assertEqual(summary['pipeline']['counts'], {'high': 0, 'medium': 0, 'low': 0})
+            self.assertTrue(summary['verify']['match'])
+            self.assertEqual(summary['comparison']['naive']['high'], 3)
+            self.assertEqual(summary['comparison']['naive']['medium'], 10)
+            self.assertEqual(summary['ledger_counts']['ambiguous'], 1)
+            self.assertTrue((Path(tmp) / 'demo' / 'work' / 'demo_summary.json').is_file())
+            self.assertTrue((Path(tmp) / 'demo' / 'output' / 'result.json').is_file())
+
+    def test_cli_end_to_end(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            r = run_cli('inspect', ASSET_CASE)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn('synthetic-hedging-case-01', r.stdout)
+            ledger = tmp / 'ledger.json'
+            plan = tmp / 'plan.json'
+            self.assertEqual(run_cli('ledger', ASSET_CASE, '--out', ledger).returncode, 0)
+            self.assertEqual(run_cli('plan', ASSET_CASE, '--ledger', ledger, '--out', plan).returncode, 0)
+            self.assertIn('items', json.loads(ledger.read_text(encoding='utf-8')))
+            self.assertIn('items', json.loads(plan.read_text(encoding='utf-8')))
+            lint_ok = run_cli('lint', ASSET_CASE, '--ledger', ledger, '--plan', plan,
+                              '--draft', ASSET_CURATED, '--out', tmp / 'lint.json')
+            self.assertEqual(lint_ok.returncode, 0, lint_ok.stderr)
+            self.assertEqual(json.loads((tmp / 'lint.json').read_text(encoding='utf-8'))['counts']['high'], 0)
+            lint_bad = run_cli('lint', ASSET_CASE, '--ledger', ledger, '--plan', plan,
+                               '--draft', ASSET_NAIVE, '--out', tmp / 'lint_bad.json')
+            self.assertEqual(lint_bad.returncode, 1)
+            self.assertGreater(json.loads((tmp / 'lint_bad.json').read_text(encoding='utf-8'))['counts']['high'], 0)
+            out = tmp / 'out'
+            build = run_cli('build', ASSET_CASE, '--ledger', ledger, '--plan', plan,
+                            '--draft', ASSET_CURATED, '--out', out, '--report-dir', tmp / 'work')
+            self.assertEqual(build.returncode, 0, build.stderr)
+            result = json.loads((out / 'result.json').read_text(encoding='utf-8'))
+            self.assertEqual(result['case_id'], 'synthetic-hedging-case-01')
+            self.assertEqual(result['status'], 'complete')
+            self.assertEqual(list(result.keys())[0], 'case_id')
+            verify = run_cli('verify', ASSET_CASE, '--ledger', ledger, '--plan', plan,
+                             '--draft', ASSET_CURATED, '--out', out)
+            self.assertEqual(verify.returncode, 0, verify.stderr)
+            self.assertTrue(verify.stdout.strip())
+            demo = run_cli('demo', tmp / 'demo')
+            self.assertEqual(demo.returncode, 0, demo.stderr + demo.stdout)
+
+    def test_cli_error_handling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            r = run_cli('inspect', tmp / 'no-such-case.json')
+            self.assertEqual(r.returncode, 2)
+            self.assertIn('error', r.stderr.lower())
+            bad = tmp / 'bad.json'
+            bad.write_text('{not valid json', encoding='utf-8')
+            r = run_cli('inspect', bad)
+            self.assertEqual(r.returncode, 2)
+            self.assertIn('error', r.stderr.lower())
+            empty = tmp / 'empty.json'
+            empty.write_text('{}', encoding='utf-8')
+            r = run_cli('inspect', empty)
+            self.assertEqual(r.returncode, 0)
+            self.assertTrue(r.stdout.strip())
+            arr = tmp / 'arr.json'
+            arr.write_text('[]', encoding='utf-8')
+            r = run_cli('inspect', arr)
+            self.assertEqual(r.returncode, 2)
+            self.assertIn('error', r.stderr.lower())
+            self.assertEqual(run_cli('ledger', ASSET_CASE, '--out', tmp / 'l.json').returncode, 0)
+            r2 = run_cli('lint', ASSET_CASE, '--ledger', tmp / 'l.json', '--plan', tmp / 'missing-plan.json',
+                         '--draft', ASSET_CURATED)
+            self.assertEqual(r2.returncode, 2)
+            self.assertIn('error', r2.stderr.lower())
+
+
+if __name__ == '__main__':
+    unittest.main()

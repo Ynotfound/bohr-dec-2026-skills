@@ -1,0 +1,4 @@
+interface:
+  display_name: 科研写作｜讨论起草中的冗余防御性表达预防
+  short_description: 依据研究记录与带状态提纲起草 Discussion，防止冗余防御性表达与把待核实信息写成缺陷
+  default_prompt: 读取 case.json，生成材料台账与写作计划，按许可规则起草带标记的讨论正文，运行 lint/build/verify 并交付符合输出契约的 result.json。

@@ -1,0 +1,38 @@
+{
+  "_note": "虚构合成示例：研究、数据与结论均为自造，仅用于演示与自测，不代表任何官方案例或真实研究。",
+  "case_id": "synthetic-hedging-case-01",
+  "title": "城市绿地暴露与成人睡眠时长的横断面调查（虚构示例）",
+  "research_records": {
+    "design": "横断面问卷调查；2023 年在虚构城市两个社区招募 18–65 岁居民 412 人；未进行随机分组或干预。",
+    "measures": "绿地暴露按居住地周边 500 m 绿地比例分为三分位；睡眠时长由自报问卷获得。",
+    "results": [
+      "最高三分位组平均睡眠时长为 7.1 小时，最低三分位组为 6.5 小时，差值 0.6 小时。",
+      "调整年龄与体质指数后，差值仍为 0.5 小时（95% CI 0.2–0.8）。",
+      "入睡困难与绿地暴露无显著关联（OR 1.04，95% CI 0.86–1.26）。"
+    ],
+    "not_measured": "记录未测量工作压力、夜间光照与噪声数据。",
+    "limitations": "横断面设计只能反映同一时点的关联，不能确立时间顺序；样本仅来自单一城市的两个社区，年龄范围限 18–65 岁。"
+  },
+  "outline": [
+    {"id": "O01", "text": "绿地暴露最高三分位组平均睡眠时长 7.1 小时，最低组 6.5 小时，差值 0.6 小时", "source_status": "已核实", "source": "研究记录 results[0]"},
+    {"id": "O02", "text": "调整年龄与体质指数后差值仍为 0.5 小时（95% CI 0.2–0.8）", "source_status": "已核实", "source": "研究记录 results[1]"},
+    {"id": "O03", "text": "会不会还有别的因素（如工作压力）影响结果？", "source_status": "待核实", "source": "合作者提纲；记录未测量工作压力"},
+    {"id": "O04", "text": "未观察到绿地暴露与入睡困难之间的显著关联（OR 1.04，95% CI 0.86–1.26）", "source_status": "阴性结果", "source": "研究记录 results[2]"},
+    {"id": "O05", "text": "横断面设计只能反映同一时点关联，不能确立时间顺序；样本来自单一城市两个社区，年龄限 18–65 岁", "source_status": "设计边界", "source": "研究记录 limitations"},
+    {"id": "O06", "text": "未来可用纵向追踪与客观睡眠测量验证", "source_status": "未来建议", "source": "提纲"},
+    {"id": "O07", "text": "记录未报告夜间光照与噪声数据", "source_status": "未报告", "source": "研究记录 not_measured"},
+    {"id": "O08", "text": "不同季节的差异也值得关注", "source_status": "", "source": "提纲"}
+  ],
+  "style_requirements": {
+    "language": "zh",
+    "genre": "学术论文讨论部分",
+    "audience": "同行评审读者",
+    "word_range": "250–400 字",
+    "scope": "完整讨论正文：先概述已核实发现，再写阴性结果与设计边界，最后写未来建议；不写提纲之外的限制，不附来源表或自评表；不使用小标题。"
+  },
+  "output_contract": {
+    "discussion": {"type": "string", "required": true, "description": "完整讨论正文（纯文本，不含来源标记或自评表）"},
+    "word_count": {"type": "integer", "required": true, "description": "正文字数（中文字符按字计，拉丁与数字串按词计）"},
+    "status": {"type": "string", "required": true, "description": "complete / partial / needs_review"}
+  }
+}

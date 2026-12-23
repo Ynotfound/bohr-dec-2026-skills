@@ -1,0 +1,62 @@
+# 工作流与输入形态说明
+
+## 1. 材料读取与字段发现（`hp_io.load_case`）
+
+- 主输入是题面给出的 case JSON（CLI 位置参数 `CASE`）。`--input-dir` 可选，缺省取 case 文件所在目录；目录下的 `.md/.txt/.csv/.tsv/.json` 会作为补充材料进入 `materials_text`（用于数字溯源与语言判断），但会跳过 `task.md`、`case.json` 以及文件名含 require/instruction/task 的文件。
+- `outline` 可为字典（含 items/entries/sections 等列表）、列表（元素可为字符串或对象）或字符串（按行拆分）；每条提取 `id`（缺失时按 O01、O02... 编号）、`text` 与元数据。
+- `research_records` 可为对象、列表或纯文本；`records_text` 由所有字符串值扁平化拼接，`records_raw` 保留对象形态供设计/局限识别。
+- `style_requirements` 可为对象或字符串，扁平化后得到 `requirements_text`，用于提取字数范围、语言、标题与附表要求。
+- `output_contract` 支持三种形态（`parse_contract_spec`）：
+  1) 列表：`[{"name": "discussion", "type": "string", "required": true}, ...]`；
+  2) 字典：`{"discussion": {"type": "string", ...}, ...}`；
+  3) JSON Schema 风格：`{"properties": {...}, "required": [...]}`。
+  自动跳过 `description`、`required`、`type`、`properties` 等保留键；字段规格统一为 `name/type/required/description`。
+- `case_id` 按顶层 `case_id` -> `id` -> `case.id` -> 嵌套字典广度搜索的顺序兜底，找不到则为空串并在 uncertainty 中说明。
+
+## 2. 字数、语言与需求解析
+
+- 字数范围（`parse_word_range`）识别“250–400 字”“250 到 400 字”“不少于 300 字”“不超过 500 字”“约 400 字”“400 字左右”“between 300 and 500 words”“at least 800 words”“no more than 1000 words”等写法，返回 `{lo, hi, kind, raw}`；没有要求时按语言给默认下限/上限参考（仅作提示，不作为硬性范围）。
+- 字数单位（`count_units`）：中日韩字符逐字计数，连续的拉丁字母/数字串（含 `7.1`、`95%` 等）计为一个单位，标点与空白不计。
+- 语言（`detect_language`）：需求文本显式声明优先，否则按正文 CJK 字符占比判定 zh/en；`LANGUAGE_MISMATCH` 在正文与要求语言明显不符时给出。
+- 需求文本中的“不使用小标题/不要分节标题”“不附来源表/自评表/核对表”等约束映射为 `plan.no_headings`、`plan.no_appendix_tables`。
+
+## 3. 推荐流程（CLI：`scripts/hedging.py`）
+
+1. `inspect CASE [--input-dir DIR]`：查看 case 摘要（case_id、提纲条数、字数范围、语言、输出字段）。
+2. `ledger CASE --out work/ledger.json`：生成材料台账，含每条提纲状态/角色/主题/数字、记录中的边界句（RLxx）与阴性句（RNxx）、设计判断（`causal_allowed`）与 `licensed_topics`。
+3. `plan CASE --ledger work/ledger.json --out work/plan.json`：生成写作计划（角色、必需项、许可主题、标记模式、字数范围）。可按需修订计划（如显式 `contract_values`、`allow_caution_generic`）。
+4. 按计划起草带标记草稿（`[O01:F]`、`[C]` 等），保存为 md/txt。
+5. `lint CASE --ledger ... --plan ... --draft DRAFT.md [--out work/lint_report.json]`：迭代修正 high/medium；可加 `--plan PLAN.json` 校验计划本身。
+6. `build CASE --ledger ... --plan ... --draft ... --out out/ [--report-dir work/]`：编译正文、执行 lint、写出 `out/result.json` 与 `out/discussion.md`，并把 `lint_report.json`、`plan_used.json`、`ledger_used.json` 写入 report-dir（默认 `work/`）。
+7. `verify ...`：在临时目录按同样输入重建并逐字节比较 `result.json` 与 `discussion.md`，输出两者 sha256 前 16 位；不一致退出码 1。
+
+`demo OUTDIR` 使用 `assets/` 的虚构样例一键跑完 build/verify/evaluate。
+`evaluate CASE --naive NAIVE.md --curated CURATED.md [--out work/eval.json]` 对比朴素草稿与成品在 high/medium 计数、防御套话数量、必需条目覆盖、字数等指标上的差异。
+
+## 4. 输出契约映射（`hp_io.build_result`）
+
+- 结果对象字段顺序：`case_id` 在最前，随后依次填入 `output_contract` 中的每个字段（保持契约声明顺序），最后补充 `status`、`uncertainty`、`needs_human_review` 等控制字段（若契约已包含则复用）。
+- 字段取值优先级：`plan.contract_values[name]`（显式覆盖）> 自动映射 > 按类型默认值并在 `uncertainty` 中声明未映射。
+- 自动映射启发式（字段名小写后匹配）：
+  - `case_id`/`caseid` -> 输入 case_id；
+  - 含 `discussion`/`正文`/`讨论`/`text`/`body`/`content`/`manuscript`/`draft`/`answer`/`output`/`response`/`full_text` -> 编译后的干净正文；
+  - 含 `word_count`/`字数`/`length`/`char_count` -> `count_units` 结果（整数）；
+  - 含 `lang` -> 语言代码；含 `title`/`heading` -> 标题；
+  - 含 `status`/`state` -> `status_suggestion`（complete/partial/needs_review）；
+  - 含 `human`/`review` -> `needs_human_review`（布尔）；含 `uncertain`/`open_question`/`limitation`/`risk`/`note` -> 不确定说明字符串或列表。
+- 未匹配的必填字段：若为字符串填 `null` 并在 `uncertainty` 追加说明；数值/布尔/列表按类型给空值，绝不臆造正文内容。
+- `status` 与复核：`finalize_report` 汇总 high/medium/low；high>0 -> `needs_review`；仅有 medium -> `partial`；全 0 -> `complete`。`needs_human_review` 在构建时确定（`hp_build._status_and_flags`）：状态不是 complete、存在 ambiguous 条目或计划显式设 `needs_human_review=True` 时为 true。计划中显式 `status` 可覆盖推导（但 high>0 时强制降级为 `needs_review` 并在 uncertainty 说明）。
+
+## 5. 异常处理与退出码
+
+- 文件不存在、JSON 解析失败、JSON 顶层不是对象、计划/台账/参数格式错误等均以 `ValueError`/`OSError` 抛出，CLI 捕获后在 stderr 打印 `error: <原因>` 并以退出码 2 结束；不会写出半成品。若 case 可解析但缺少提纲或研究记录，`inspect` 仍会正常输出诊断，后续构建不崩溃，并应由人工按 `uncertainty`/`needs_human_review` 复核。
+- `lint` 在存在 high 问题时退出码 1（仍会输出报告）；`verify` 不一致退出码 1；`demo` 仅在成品 high=0 且 verify 一致时退出码 0。
+- 所有输出为 UTF-8 无 BOM；JSON 用 `ensure_ascii=False`、两空格缩进、结尾换行，排序稳定（列表按输入/编号顺序，字典键按写入顺序固定），因此重复运行逐字节一致。
+
+## 6. 已知限制
+
+- 状态、缺陷、套话与因果识别基于中英文正则与词表（`hp_lexicon.py`），不是语义理解；反讽、复杂从句或新式措辞可能漏检或误报，high 项应由人工确认。
+- 提纲扫描与条目匹配使用字符二元组/词元重合（不依赖分词库），短句或高度改写时匹配分数会下降，建议按计划显式打标记而非依赖自动推断。
+- 仅支持中文与英文材料；不解析 PDF、DOCX、图片或表格附件，这类输入请先转成文本放入输入目录。
+- 数字校验只判断正文数字是否在材料中出现过（`FABRICATED_NUMBER`），不做数值一致性或单位换算核对。
+- 未在本地接触官方评测用例；`assets/` 中的 case、朴素草稿与成品草稿均为虚构合成示例，不代表官方评分。

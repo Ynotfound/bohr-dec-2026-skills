@@ -216,6 +216,12 @@ def cmd_run(args):
         'n_verification_checks': report['n_checks'],
         'verification_passed': report['passed'],
         'verification_failed': report['failed'],
+        'n_review_sections': len((result.get('literature_review') or {}).get('sections', [])),
+        'bias_level': (result.get('bias_assessment') or {}).get('level'),
+        'n_facts': ((result.get('fact_inference_unknown') or {}).get('counts') or {}).get('n_facts', 0),
+        'n_unknowns': ((result.get('fact_inference_unknown') or {}).get('counts') or {}).get('n_unknowns', 0),
+        'protocol_source': (result.get('search_protocol') or {}).get('source'),
+        'n_recommendations': len((result.get('recommendations') or {}).get('items', [])),
     }
     if report_arg:
         summary['report'] = Path(report_arg).name
@@ -344,6 +350,12 @@ def cmd_demo(args):
         'n_claims': len(result['claims']),
         'n_verification_checks': report['n_checks'],
         'verification_passed': report['passed'],
+        'n_review_sections': len((result.get('literature_review') or {}).get('sections', [])),
+        'bias_level': (result.get('bias_assessment') or {}).get('level'),
+        'n_facts': ((result.get('fact_inference_unknown') or {}).get('counts') or {}).get('n_facts', 0),
+        'n_unknowns': ((result.get('fact_inference_unknown') or {}).get('counts') or {}).get('n_unknowns', 0),
+        'protocol_source': (result.get('search_protocol') or {}).get('source'),
+        'n_recommendations': len((result.get('recommendations') or {}).get('items', [])),
         'files': sorted(files),
     }
     print(dump_json(summary))

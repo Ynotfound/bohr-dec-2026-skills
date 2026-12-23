@@ -89,3 +89,19 @@
 - 契约字段解析顺序：先由 contract_candidates 生成候选键（原始 field_key、去括号内容、ASCII 片段），然后 native（含候选命中）→ 英文别名 CONTRACT_ALIASES（resolution=alias:目标键）→ 中文别名 ZH_ALIASES（resolution=alias_zh:目标键）→ 从 case 同名/候选键复制（copied_from_case）→ 未计算（not_computed，绝不伪造）。原始 output_contract 对象原样写入结果并记录 contract_preserved；意外异常由 error_result 生成诚实降级结果（status=insufficient_input、issues 含 internal_error、保留 case_id 与契约字段）。
 - naive 基线：仅识别显式 year 字段、不做去重与别名归并、代表作取全局被引前 k、空白按逐句计数；compare 在同一语料上输出 12 项对照指标。
 - 数值一律四舍五入到 4 位小数（报告展示用 2–4 位），JSON 用 sort_keys 与固定换行，保证同一输入字节级可复现。
+
+## 14. v4 增补：综述综合、偏倚、事实/推断/未知、协议、时间线与语义契约（rt_review）
+- top_terms / span_in：确定性词频（基于 rt_topics.extract_term_candidates，生成建议检索词时过滤停用词，含 synthetic/fictional）与规范化子串字符定位 span_in(text, quote) → [pos, pos+len] 或 null。
+- comparison_fields(rec, ref_year)：每条证据行的可比较字段 citations / has_abstract / n_limitations / topics；有年份时加 year 与 citations_per_year（citations / (ref_year - year + 1)，4 位小数）；有 venue/type 时加之；记录额外标量/短列表字段（rt_io normalize_record 保留的 extra：未知键，str≤300、数值、bool、1..8 元素标量/短字符串列表）并入同一字典。
+- inclusion_reason(rec)：逐条生成“题名/摘要情况 + 年份口径 + 主题 + 被引 + 显式局限数”的纳入理由，写入证据行与 screening.rationale。
+- build_literature_review：仅据所给语料做跨来源综合，按 scope → evidence_base → theme（每个主题一段，含年份分布/状态/代表 id）→ time_trends → agreements（共享主题与共享局限）→ disagreements（冲突证据，仅转述）→ representative_works → research_gaps → frontier_proposal → boundaries 组织小节；每节 supports 为该节引用的记录 id；agreements 为 shared_limitation 列表（gap_id/statement/supports/confidence），disagreements 为冲突行；references 列出每条纳入记录（id/aliases/title/year/venue/doi/citations/topics/locator/source_file）。
+- build_bias_assessment：逐项评估 small_sample、missing_year_metadata、year_basis_shift、citation_bias、venue_concentration、selection_scope、single_source_statements、unresolved_conflict、language_region_bias（undetermined）与 publication_bias（undetermined），每项带 level（low/medium/high/undetermined）、detail 与 mitigation；总体 level 取各项最高等级。
+- build_fact_inference_unknown：facts（可直接回到记录字段：被引最高、主题首现年份、显式局限引文等，带 supports 与 field）、inferences（规则聚合判断：拐点、主题状态、前沿、空白、冲突、方案，带 basis 与 confidence）、unknowns（缺年份、文本恢复年份、未检出拐点、单源线索、未裁决冲突、被排除记录，带 reason）；三者分离，未知不作结论。
+- build_prospective_protocol：输出 status=proposed_not_executed、executed=false；若 case 提供检索协议则 source=case_supplied 并保留 supplied_protocol，否则 derived_default；由语料高频词（去停用词）生成不超过 3 条建议检索式，列出 databases、time_window、declared_criteria、inclusion/exclusion criteria 与 screening_steps；不新增外部检索。
+- build_boundaries：in_scope/out_of_scope/assumptions 来自 case 显式边界键（in_scope/out_of_scope/assumptions 等），并附加默认范围外项（不外部检索、不运行实验、不裁决冲突、不把单源当空白）；evidence_limits 汇总缺失年份、跨度、小样本、无拐点、无空白、无冲突、口径偏移、跳过材料、无协议；not_claimed 与 boundary_statements 明示不声明项；applicable/not_applicable 说明适用条件。
+- build_timeline：逐年列出篇数、记录 id、首次出现主题、阶段代表作与被判定拐点（direction/confidence）。
+- build_recommendations：来自 proposal 步骤、已证空白与前沿，全部 id=R01…，status=proposed、executed=false。
+- build_methods_block：pipeline 列表、parameters（window_size、basis_priority、topic_min_records、gap_min_records、gap_cluster_jaccard、reps_per_stage、turning）、rules 与 reproduce 命令。
+- extract_case_requirements / contract_specs / semantic_target / build_requirements_trace：从 case 的 requirements/deliverables/must_include 等键抽取 ≤15 条要求；契约字段带 name/description；语义路由表 SEMANTIC_ROUTES 依次匹配检索协议、文献综述、偏倚、边界、事实/推断/未知、比较字段、时间线、参考文献、建议、需求核对、完成度、方法、自查、证据矩阵、空白、前沿、冲突、时间趋势、主题演化、代表作、不确定性、方案、范围、筛选、claims、摘要、case_id、状态、约束；requirements_trace 逐条给出 covered / covered_by_mapping / manual_check_needed / unresolved / missing。
+- 状态语义：insufficient_input（n_included=0）；partial（n_included>0 且有硬问题 unresolved_contract_fields 或 no_parseable_years）；complete（其余）；数据限制保留在 issues 与 completion.data_limitations。
+- 记录规范化增补：未知键保留到 extra（str≤300 空白折叠、数值、bool、元素 1..8 的标量/短字符串列表）；same-id 合并与去重时 extra 合并；纯字符串列表（全部为字符串，且 ≥2 条有效文本或单条 ≥40 字符；短于 10 字符的字符串忽略）包装为文本记录；normalize_corpus 仅把 ≥40 字符的字符串行包装为 {'title': 首行, 'text': 原文}，短字符串仍作为非对象拒绝（rejected_non_objects）。

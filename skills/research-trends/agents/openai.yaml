@@ -1,4 +1,4 @@
 interface:
   display_name: "Research Trends"
-  short_description: "Evidence-backed research frontier, topic evolution, representative works and research gap analysis from a paper corpus"
-  default_prompt: "Use $research-trends to analyze the case corpus, write a contract-complete result.json with verify passing, and summarize trends, topic evolution, representative works and evidence-backed gaps."
+  short_description: "Evidence-backed research frontier, trend, literature review, bias, boundary, protocol and gap analysis from a paper corpus"
+  default_prompt: "Use $research-trends to analyze the case corpus, write a contract-complete result.json with all 42 verify checks passing, and summarize the literature review, trends, topic evolution, representative works, bias assessment, boundaries, prospective protocol and evidence-backed gaps."

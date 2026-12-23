@@ -48,3 +48,13 @@
 
 ## 可复现性
 - 同一输入与配置下，result.json 与 report.md 字节级一致（排序全部显式：id、label、(-score, -citations, id) 等）；不写入时间戳、主机名、随机数或本地路径。
+
+## v4 增补：新输出块、状态语义、语义契约与 42 项检查
+- 新增顶层块（build_result 总会写入；error_result 提供空占位）：literature_review、fact_inference_unknown、bias_assessment、boundaries、search_protocol、timeline、comparison_fields、references、recommendations、methods、completion、requirements_trace。每个核心块带 note/rule 说明；completion 列出 core_deliverables（27 个核心交付块名）、n_core_present、missing_core_sections、resolved_contract_fields、unresolved_contract_fields、data_limitations、skipped_materials。
+- 证据行新增：authors（≤10）、type、excerpt/excerpt_field/excerpt_span、quote_span、inclusion_reason、comparison_fields；claim 的 evidence_quotes 每条新增 char_span（源字段内规范化子串位置，找不到为 null）。
+- screening 新增：rationale（每条 include/exclude/merge/reject 决定与理由，按 id 排序）、prospective_protocol。
+- scope 新增：case_bounds（case 显式 in_scope/out_of_scope/assumptions）；constraints 块仍保留 supplied/items/default_bounds；顶层 requirements_trace 把 case 要求与契约字段映射到原生块。
+- 契约解析新增 semantic 步骤：在中文别名之后、copied_from_case 之前，用字段名与描述匹配 SEMANTIC_ROUTES，解析记为 semantic:<target>；contract_resolutions_valid 检查所有 resolution 仅取 native/alias:/alias_zh:/semantic:/copied_from_case/not_computed，带前缀者的目标键必须存在于结果，not_computed 值必须为对象。
+- status 新语义：insufficient_input（无可用记录）；partial（有记录但存在 unresolved_contract_fields 或 no_parseable_years 硬问题）；complete（其余）。缺年份、跨度短、未检出拐点、无主题、跳过材料属于数据限制，写入 issues 与 completion.data_limitations，不降级 status。
+- report.md 新增小节：## 文献综述（摘要之后）、## 偏倚评估、## 事实、推断与未知、## 检索与筛选协议、## 边界与适用条件、## 时间线、## 后续建议（proposed，未执行）、## 需求与契约核对（不确定性之后、朴素基线对照之前）；不输出 None 文本。
+- verify 42 项 = 原 27 项 + 10 项投影一致（review_match、bias_match、boundaries_match、protocol_match、fact_inference_match、timeline_match、comparison_fields_match、recommendations_match、methods_match、requirements_trace_match）+ 5 项结构检查（contract_resolutions_valid、evidence_rows_have_comparison_fields、evidence_locators_present、screening_rationale_complete、evidence_quotes_spanned）。空语料时 screening_rationale_complete 在无 include/exclude 需求时通过。

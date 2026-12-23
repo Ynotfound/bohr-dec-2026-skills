@@ -22,6 +22,7 @@ REQUIRED_FILES = ['SKILL.md', 'SUBMISSION.md', 'GITHUB_URL.txt', 'LICENSE.txt',
                   'references/methods.md', 'references/contract.md',
                   'scripts/research_trends.py', 'scripts/rt_io.py', 'scripts/rt_topics.py',
                   'scripts/rt_trend.py', 'scripts/rt_evid.py', 'scripts/rt_result.py',
+                  'scripts/rt_review.py',
                   'assets/case.json', 'assets/config.json', 'assets/demo-config.json']
 FORBIDDEN_SUFFIXES = {'.pyc', '.pyo', '.jsonl', '.zip', '.png', '.jpg', '.jpeg', '.pdf',
                       '.docx', '.pptx', '.xlsx'}
@@ -192,7 +193,7 @@ class TestDemo(SkillBase):
         s = self.summary
         self.assertTrue(s.get('ok'))
         self.assertEqual(s.get('case_id'), 'rt-demo-001')
-        self.assertEqual(s.get('status'), 'partial')
+        self.assertEqual(s.get('status'), 'complete')
         self.assertEqual(s.get('n_raw'), 30)
         self.assertEqual(s.get('n_included'), 29)
         self.assertEqual(s.get('turning_points'), [2020])
@@ -204,8 +205,14 @@ class TestDemo(SkillBase):
         self.assertEqual(s.get('frontier_topics'), ['machine learning'])
         self.assertEqual(s.get('n_conflicts'), 1)
         self.assertEqual(s.get('proposal_status'), 'proposed')
-        self.assertEqual(s.get('n_verification_checks'), 27)
+        self.assertEqual(s.get('n_verification_checks'), 42)
         self.assertTrue(s.get('verification_passed'))
+        self.assertGreaterEqual(s.get('n_review_sections'), 10)
+        self.assertEqual(s.get('bias_level'), 'medium')
+        self.assertEqual(s.get('protocol_source'), 'case')
+        self.assertGreaterEqual(s.get('n_facts'), 5)
+        self.assertGreaterEqual(s.get('n_unknowns'), 1)
+        self.assertGreaterEqual(s.get('n_recommendations'), 1)
         self.assertEqual(s.get('topic_states'), {
             'co2 reduction': 'stable', 'computational screening': 'sparse_evidence',
             'heterojunction': 'declining', 'interface': 'sparse_evidence',
@@ -225,8 +232,14 @@ class TestDemo(SkillBase):
         self.assertTrue(all(c['resolution'] == 'native' for c in res['contract_fields']))
         for name in req:
             self.assertIn(name, res)
-        self.assertEqual(res['status'], 'partial')
+        self.assertEqual(res['status'], 'complete')
         self.assertEqual(res['issues'], ['records_missing_year:1'])
+        comp = res['completion']
+        self.assertTrue(comp['deliverables_complete'])
+        self.assertEqual(comp['missing_core_sections'], [])
+        self.assertEqual(comp['data_limitations'], ['records_missing_year:1'])
+        self.assertEqual(comp['unresolved_contract_fields'], [])
+        self.assertEqual(res['requirements_trace']['counts'].get('unresolved', 0), 0)
         self.assertEqual(len(res['evidence_matrix']), 29)
         self.assertIn('search_protocol', res['scope'])
         self.assertEqual(res['scope']['research_question'], res['research_question'])
@@ -489,15 +502,15 @@ class TestDemo(SkillBase):
         v = res['verification']
         self.assertTrue(v['checked'])
         self.assertTrue(v['passed'])
-        self.assertEqual((v['n_checks'], v['n_failed'], v['failed']), (27, 0, []))
+        self.assertEqual((v['n_checks'], v['n_failed'], v['failed']), (42, 0, []))
         self.assertTrue(self.verify['passed'])
-        self.assertEqual((self.verify['n_checks'], self.verify['n_failed'], self.verify['failed']), (27, 0, []))
+        self.assertEqual((self.verify['n_checks'], self.verify['n_failed'], self.verify['failed']), (42, 0, []))
         cp = run_cli(['verify', CASE, self.demo / 'result.json', '--config', DEMO_CONFIG])
         self.assertEqual(cp.returncode, 0, cp.stdout[-300:])
         out = parse_stdout(cp)
         self.assertTrue(out.get('ok'))
         self.assertTrue(out.get('passed'))
-        self.assertEqual(out.get('n_checks'), 27)
+        self.assertEqual(out.get('n_checks'), 42)
 
     def test_14_tamper_detection(self):
         res = self.require_demo()
@@ -769,8 +782,10 @@ class TestDemo(SkillBase):
         cp, res, p, out = self.run_case(case)
         self.assertEqual(cp.returncode, 0, cp.stdout[-400:] + cp.stderr[-400:])
         self.assertEqual(res['case_id'], 'short-01')
-        self.assertEqual(res['status'], 'partial')
+        self.assertEqual(res['status'], 'complete')
         self.assertIn('records_missing_year:1', res['issues'])
+        self.assertEqual(res['completion']['data_limitations'], res['issues'])
+        self.assertTrue(res['completion']['deliverables_complete'])
         self.assertIn('span_under_4_years', res['issues'])
         self.assertTrue(any(i.startswith('no_sustained_turning_point') for i in res['issues']))
         tt = res['time_trends']
@@ -1048,7 +1063,7 @@ class TestDemo(SkillBase):
                 self.assertTrue(q['quote'])
                 self.assertTrue(q['locator'])
                 self.assertTrue(q['source_file'])
-        self.assertEqual(res['verification']['n_checks'], 27)
+        self.assertEqual(res['verification']['n_checks'], 42)
         self.assertTrue(res['verification']['passed'])
         cp2 = run_cli(['verify', p, out])
         self.assertEqual(cp2.returncode, 0, cp2.stdout[-300:])
@@ -1194,7 +1209,7 @@ class TestDemo(SkillBase):
         self.assertIn('paper.docx', manifests[0]['resolved'])
         self.assertIn('missing.pdf', manifests[0]['missing'])
         self.assertTrue(any('resource manifest' in line for line in res['change_log']))
-        self.assertEqual(res['verification']['n_checks'], 27)
+        self.assertEqual(res['verification']['n_checks'], 42)
         self.assertTrue(res['verification']['passed'])
 
     def test_29_contract_passthrough_parenthetical_and_aliases(self):
@@ -1225,6 +1240,247 @@ class TestDemo(SkillBase):
         self.assertEqual(res['研究前沿（frontier）'], res['research_frontier'])
         self.assertEqual(res['custom_x']['status'], 'not_computed')
         self.assertTrue(res['verification']['passed'])
+
+
+    def test_32_multi_source_synthesis_boundaries_protocol(self):
+        recs = [
+            {'id': 'D1', 'title': 'Synthetic photocatalysis benchmark study', 'year': 2016, 'citations': 12,
+             'venue': 'Synthetic Journal A', 'type': 'article', 'dataset': 'synth-bench',
+             'keywords': ['photocatalysis', 'catalyst design'],
+             'abstract': 'We benchmark a synthetic photocatalyst under visible light.',
+             'limitations': ['Long-term stability of the synthetic catalyst remains unclear and needs further study.']},
+            {'id': 'D2', 'title': 'Synthetic catalyst design replication', 'year': 2018, 'citations': 20,
+             'venue': 'Synthetic Journal B', 'type': 'article', 'dataset': 'synth-rep',
+             'keywords': ['photocatalysis', 'catalyst design'],
+             'abstract': 'A replication of synthetic catalyst design under visible light.',
+             'limitations': ['Long-term stability of the synthetic catalyst remains unclear and needs further study.']},
+            {'id': 'D3', 'title': 'Synthetic visible light reactor trial', 'year': 2019, 'citations': 4,
+             'venue': 'Synthetic Journal A', 'type': 'article',
+             'keywords': ['photocatalysis', 'reactor engineering'],
+             'abstract': 'We test a synthetic reactor for visible light photocatalysis.',
+             'limitations': ['Reactor scale-up data are limited to a single synthetic laboratory setup.']},
+            {'id': 'D4', 'title': 'Synthetic machine learning screening of photocatalysts', 'year': 2021,
+             'citations': 6, 'venue': 'Synthetic Conference C', 'type': 'article',
+             'keywords': ['photocatalysis', 'machine learning'],
+             'abstract': 'Machine learning screening proposes synthetic photocatalyst candidates.',
+             'limitations': ['Predictions lack experimental confirmation on synthetic photocatalysts.']},
+            {'id': 'D5', 'title': 'Synthetic machine learning benchmark for photocatalysts', 'year': 2022,
+             'citations': 2, 'venue': 'Synthetic Conference C', 'type': 'article',
+             'keywords': ['photocatalysis', 'machine learning'],
+             'abstract': 'A second machine learning benchmark for synthetic photocatalysis.',
+             'limitations': ['Predictions lack experimental confirmation on synthetic photocatalysts.']},
+            {'id': 'D6', 'title': 'Synthetic undated perspective on photocatalysis', 'citations': 1,
+             'keywords': ['photocatalysis'],
+             'abstract': 'An undated synthetic perspective on photocatalysis.',
+             'limitations': ['Reactor scale-up data are limited to a single synthetic laboratory setup.']},
+            {'id': 'Z9', 'title': '', 'abstract': ''},
+        ]
+        contract = [
+            {'name': 'synthesis_report', 'description': 'narrative literature review synthesising evidence'},
+            {'name': 'retrieval_plan', 'description': 'prospective search protocol with queries and databases'},
+            {'name': 'risk_of_bias', 'description': 'bias assessment over the evidence base'},
+            {'name': 'scope_limits', 'description': 'boundaries and applicability conditions'},
+        ]
+        case = {
+            'case_id': 'synth-multi-01',
+            'research_question': 'Synthetic photocatalysis: research front, agreements and boundaries',
+            'records': recs,
+            'search_protocol': {'databases': ['Synthetic DB'], 'query': '"synthetic photocatalysis"',
+                                'time_range': [2015, 2023]},
+            'inclusion_criteria': ['records must concern synthetic photocatalysis'],
+            'exclusion_criteria': ['exclude non-peer-reviewed notes'],
+            'constraints': ['do not run new experiments', 'use only the supplied corpus'],
+            'in_scope': ['synthetic photocatalysis studies 2016-2022'],
+            'out_of_scope': ['industrial scale-up'],
+            'assumptions': ['venue metadata in the corpus is accurate'],
+            'requirements': ['Include a literature review that synthesises agreements and disagreements',
+                             'Provide a search protocol and screening criteria',
+                             'State boundaries and out-of-scope items',
+                             'Separate facts, inferences and unknowns'],
+            'output_contract': contract,
+        }
+        cp, res, p, out = self.run_case(case)
+        self.assertEqual(cp.returncode, 0, cp.stdout[-400:] + cp.stderr[-400:])
+        self.assertEqual(res['status'], 'complete')
+        self.assertIn('records_missing_year:1', res['issues'])
+        ids = {r['id'] for r in res['evidence_matrix']}
+        self.assertEqual(ids, {'D1', 'D2', 'D3', 'D4', 'D5', 'D6'})
+        res_map = {c['field']: c['resolution'] for c in res['contract_fields']}
+        self.assertEqual(res_map['synthesis_report'], 'semantic:literature_review')
+        self.assertEqual(res_map['retrieval_plan'], 'semantic:search_protocol')
+        self.assertEqual(res_map['risk_of_bias'], 'semantic:bias_assessment')
+        self.assertEqual(res_map['scope_limits'], 'semantic:boundaries')
+        self.assertEqual(res['synthesis_report'], res['literature_review'])
+        self.assertEqual(res['retrieval_plan'], res['search_protocol'])
+        comp = res['completion']
+        self.assertTrue(comp['deliverables_complete'])
+        self.assertEqual(comp['unresolved_contract_fields'], [])
+        self.assertEqual(comp['n_unresolved_contract_fields'], 0)
+        rev = res['literature_review']
+        self.assertEqual(rev['status'], 'composed')
+        self.assertIn('Synthetic photocatalysis', rev['title'])
+        kinds = [s['kind'] for s in rev['sections']]
+        for k in ('scope', 'theme', 'time_trends', 'agreements', 'disagreements',
+                  'research_gaps', 'frontier_proposal', 'boundaries'):
+            self.assertIn(k, kinds)
+        for sec in rev['sections']:
+            self.assertTrue(set(sec['supports']) <= ids, sec['heading'])
+        self.assertEqual(sorted(r['id'] for r in rev['references']), sorted(ids))
+        self.assertTrue(all(r['locator'] for r in rev['references']))
+        self.assertTrue(any(a.get('type') == 'shared_limitation' for a in rev['agreements']))
+        self.assertTrue(any('Long-term stability' in (a.get('statement') or '') for a in rev['agreements']))
+        bias = res['bias_assessment']
+        b_types = {b['type']: b['level'] for b in bias['items']}
+        self.assertEqual(b_types.get('small_sample'), 'high')
+        self.assertIn('missing_year_metadata', b_types)
+        self.assertIn(bias['level'], ('low', 'medium', 'high'))
+        fi = res['fact_inference_unknown']
+        self.assertGreaterEqual(fi['counts']['n_facts'], 3)
+        self.assertGreaterEqual(fi['counts']['n_inferences'], 1)
+        for f in fi['facts']:
+            self.assertTrue(set(f['supports']) <= ids)
+        self.assertIn('missing_year', {u['reason'] for u in fi['unknowns']})
+        self.assertEqual(res['timeline']['n_years'], 5)
+        self.assertEqual([e['year'] for e in res['timeline']['events']], [2016, 2018, 2019, 2021, 2022])
+        cmp_block = res['comparison_fields']
+        self.assertEqual(cmp_block['extra_field_keys'], ['dataset'])
+        self.assertEqual(sorted(cmp_block['by_id']), sorted(ids))
+        self.assertEqual(cmp_block['by_id']['D1'].get('dataset'), 'synth-bench')
+        for row in res['evidence_matrix']:
+            cf = row['comparison_fields']
+            for k in ('citations', 'topics', 'has_abstract', 'n_limitations'):
+                self.assertIn(k, cf)
+            if row['year'] is not None:
+                self.assertIn('year', cf)
+                self.assertIn('citations_per_year', cf)
+            else:
+                self.assertNotIn('year', cf)
+            self.assertTrue(row['excerpt'])
+            self.assertTrue(row['inclusion_reason'])
+            self.assertEqual(len(row['quote_span']), 2)
+        rat = {r['id']: r for r in res['screening']['rationale']}
+        self.assertEqual(rat['Z9']['decision'], 'exclude')
+        self.assertEqual(rat['Z9']['reason'], 'empty_record')
+        for rid in ids:
+            self.assertEqual(rat[rid]['decision'], 'include')
+        sp = res['search_protocol']
+        self.assertEqual(sp['source'], 'case')
+        self.assertTrue(sp['search_protocol_supplied'])
+        pp = sp['prospective_protocol']
+        self.assertEqual(pp['status'], 'proposed_not_executed')
+        self.assertIs(pp['executed'], False)
+        self.assertEqual(pp['source'], 'case_supplied')
+        self.assertEqual(pp['databases'], ['Synthetic DB'])
+        self.assertEqual(pp['time_window'], [2015, 2023])
+        self.assertTrue(pp['suggested_queries'])
+        self.assertTrue(any('synthetic photocatalysis' in c for c in sp['screening_criteria_applied']))
+        self.assertTrue(sp['declared_criteria'])
+        bd = res['boundaries']
+        self.assertIn('synthetic photocatalysis studies 2016-2022', bd['in_scope'])
+        self.assertIn('industrial scale-up', bd['out_of_scope'])
+        self.assertIn('venue metadata in the corpus is accurate', bd['assumptions'])
+        self.assertTrue(bd['constraints_supplied'])
+        self.assertTrue(any('不声明全球完整性' in s for s in bd['not_claimed']))
+        self.assertTrue(bd['boundary_statements'])
+        self.assertEqual(res['scope']['case_bounds']['in_scope'], ['synthetic photocatalysis studies 2016-2022'])
+        pr = res['research_proposal']
+        self.assertTrue(pr['constraints_supplied'])
+        self.assertIn(pr['status'], ('proposed', 'not_proposed'))
+        self.assertIs(pr['bounded'], True)
+        self.assertIs(pr['executed'], False)
+        self.assertTrue(any('do not run new experiments' in s for s in pr['constraints']))
+        recs_out = res['recommendations']
+        self.assertGreaterEqual(recs_out['n_items'], 1)
+        self.assertTrue(all(r['status'] == 'proposed' and r['executed'] is False for r in recs_out['items']))
+        self.assertTrue(recs_out['constraints_supplied'])
+        trace = res['requirements_trace']
+        rows = [r for r in trace['items'] if r['kind'] == 'case_requirement']
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(all(r['status'] == 'covered_by_mapping' for r in rows))
+        self.assertEqual(trace['counts'].get('unresolved', 0), 0)
+        self.assertEqual(trace['counts'].get('manual_check_needed', 0), 0)
+        self.assertTrue(res['verification']['passed'])
+        self.assertEqual(res['verification']['n_checks'], 42)
+
+
+
+    def test_33_semantic_contract_from_descriptions(self):
+        recs = [
+            {'id': 'T1', 'title': 'Synthetic description routed paper one', 'year': 2020, 'citations': 4,
+             'keywords': ['catalysis'], 'abstract': 'First synthetic paper about description routing.',
+             'limitations': ['Synthetic scale-up data are missing for this description test.']},
+            {'id': 'T2', 'title': 'Synthetic description routed paper two', 'year': 2021, 'citations': 5,
+             'keywords': ['catalysis'], 'abstract': 'Second synthetic paper about description routing.',
+             'limitations': ['Synthetic scale-up data are missing for this description test.']},
+            {'id': 'T3', 'title': 'Synthetic description routed paper three', 'year': 2022, 'citations': 6,
+             'keywords': ['catalysis'], 'abstract': 'Third synthetic paper about description routing.'},
+        ]
+        contract = {'required_fields': [
+            {'name': 'alpha_output', 'description': 'a synthesis narrative literature review of the evidence'},
+            {'name': 'beta_output', 'description': 'risk of bias assessment discussion'},
+            {'name': 'gamma_output', 'description': 'a timeline of yearly milestones'},
+            {'name': 'delta_output', 'description': 'a list of literature references with locators'},
+            {'name': 'omega_output', 'description': 'an unsupported custom scoring scale'},
+        ]}
+        case = {'case_id': 'desc-route-01', 'research_question': 'description routing contract test',
+                'records': recs, 'output_contract': contract}
+        cp, res, p, out = self.run_case(case)
+        self.assertEqual(cp.returncode, 0, cp.stdout[-400:] + cp.stderr[-400:])
+        res_map = {c['field']: c['resolution'] for c in res['contract_fields']}
+        self.assertEqual(res_map['alpha_output'], 'semantic:literature_review')
+        self.assertEqual(res_map['beta_output'], 'semantic:bias_assessment')
+        self.assertEqual(res_map['gamma_output'], 'semantic:timeline')
+        self.assertEqual(res_map['delta_output'], 'semantic:references')
+        self.assertEqual(res_map['omega_output'], 'not_computed')
+        self.assertEqual(res['alpha_output'], res['literature_review'])
+        self.assertEqual(res['beta_output'], res['bias_assessment'])
+        self.assertEqual(res['gamma_output'], res['timeline'])
+        self.assertEqual(res['delta_output'], res['references'])
+        self.assertEqual(res['omega_output']['status'], 'not_computed')
+        self.assertEqual(res['status'], 'partial')
+        comp = res['completion']
+        self.assertEqual(comp['unresolved_contract_fields'], ['omega_output'])
+        self.assertEqual(comp['missing_core_sections'], [])
+        self.assertTrue(comp['deliverables_complete'])
+        self.assertEqual(res['output_contract'], contract)
+        trace = res['requirements_trace']
+        by_req = {r['requirement']: r for r in trace['items'] if r['kind'] == 'contract_field'}
+        self.assertEqual(by_req['output_contract:alpha_output']['status'], 'covered')
+        self.assertEqual(by_req['output_contract:alpha_output']['mapping'], 'semantic:literature_review')
+        self.assertEqual(by_req['output_contract:omega_output']['status'], 'unresolved')
+        self.assertEqual(trace['counts'].get('unresolved'), 1)
+        self.assertTrue(res['verification']['passed'])
+        self.assertEqual(res['verification']['n_checks'], 42)
+
+    def test_34_text_list_corpus_and_string_guards(self):
+        t1 = ('Synthetic text source one on catalysis.\n'
+              'This synthetic paragraph discusses catalyst stability and machine learning for catalysis '
+              'in a fictional corpus used only for tests.')
+        t2 = ('Synthetic text source two on catalysis.\n'
+              'Another synthetic paragraph about catalyst stability and reactor design for catalysis, '
+              'written for an offline unit test corpus.')
+        t3 = ('Synthetic text source three on catalysis.\n'
+              'A third synthetic paragraph mentioning catalysis, machine learning and catalyst stability '
+              'with no explicit date given.')
+        case = {'case_id': 'texts-01', 'research_question': 'synthetic text corpus synthesis',
+                'records': [t1, t2, t3, 'ok']}
+        cp, res, p, out = self.run_case(case)
+        self.assertEqual(cp.returncode, 0, cp.stdout[-400:] + cp.stderr[-400:])
+        self.assertEqual(res['screening']['n_included'], 3)
+        rows = res['evidence_matrix']
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(all(r['source_file'] == 'case.json' for r in rows))
+        self.assertTrue(all(r['title'].startswith('Synthetic text source') for r in rows))
+        self.assertTrue(all(r['quote'] for r in rows))
+        self.assertEqual(res['literature_review']['status'], 'composed')
+        self.assertEqual(len(res['references']), 3)
+        self.assertEqual(res['status'], 'partial')
+        self.assertIn('no_parseable_years', res['issues'])
+        self.assertEqual(res['completion']['data_limitations'], res['issues'])
+        self.assertTrue(res['completion']['deliverables_complete'])
+        self.assertEqual(res['completion']['unresolved_contract_fields'], [])
+        self.assertTrue(res['verification']['passed'])
+        self.assertEqual(res['verification']['n_checks'], 42)
 
 
 if __name__ == '__main__':

@@ -53,14 +53,20 @@ DATE_FIELDS = {
                'published_at', 'pub_date', 'date_published'),
     'preprint': ('preprint_date', 'posted_date', 'first_posted', 'preprint', 'preprint_posted'),
 }
+KNOWN_FIELDS = set()
+for _vals in FIELD_ALIASES.values():
+    KNOWN_FIELDS.update(_vals)
+for _vals in DATE_FIELDS.values():
+    KNOWN_FIELDS.update(_vals)
 CORPUS_KEYS = ('records', 'papers', 'literature', 'corpus', 'sources', 'items', 'documents',
                'studies', 'articles', 'works', 'entries', 'evidence', 'sample_records',
                'source_records', 'literature_records', 'research_records', 'source_items',
                'documents_list', 'source_documents', 'bibliography', 'bibliographic_records')
 CONTAINER_KEYS = ('materials', 'input', 'data', 'dataset', 'resources', 'research', 'case_data',
                   'attachments', 'docs', 'document_set', 'inputs_dir')
-RECORD_HINTS = ('title', 'name', 'abstract', 'year', 'published', 'doi', 'citations', 'venue',
-                'path', 'file', 'text', 'content', 'keywords')
+RECORD_HINTS = ('title', 'name', 'abstract', 'summary', 'description', 'year', 'published', 'doi',
+                'citations', 'venue', 'authors', 'type', 'url', 'locator', 'limitations',
+                'path', 'file', 'text', 'content', 'full_text', 'body', 'keywords')
 FILE_KEYS = ('files', 'material_files', 'inputs', 'paths', 'source_files', 'materials_files',
              'files_list', 'attachments')
 DEFAULT_BASIS_PRIORITY = ('stated', 'print', 'online', 'preprint')
@@ -274,6 +280,33 @@ def normalize_record(raw, idx, cfg):
     rec['type'] = norm_text(rtype)
     rec['first_author_claim'] = bool(raw.get('first_in_field'))
     rec['source_file'] = norm_text(raw.get('_source_file'))
+    extra = {}
+    for key in sorted(raw.keys(), key=str):
+        skey = str(key)
+        if skey in KNOWN_FIELDS or skey.startswith('_') or skey == 'first_in_field':
+            continue
+        val = raw[key]
+        if isinstance(val, str):
+            text = ' '.join(val.split())
+            if text and len(text) <= 300:
+                extra[skey] = text
+        elif isinstance(val, (bool, int, float)):
+            extra[skey] = val
+        elif isinstance(val, list) and 0 < len(val) <= 8:
+            vals = []
+            for x in val:
+                if isinstance(x, (bool, int, float)):
+                    vals.append(x)
+                elif isinstance(x, str):
+                    t = ' '.join(x.split())
+                    if t and len(t) <= 120:
+                        vals.append(t)
+                else:
+                    vals = []
+                    break
+            if vals:
+                extra[skey] = vals
+    rec['extra'] = extra
     rec['raw_keys'] = sorted(k for k in raw.keys() if k != '_source_file')
     return rec
 
@@ -340,6 +373,12 @@ def dedupe(records):
                         limitations.append(item)
             base['keywords'] = keywords
             base['limitations'] = sorted(limitations)
+            extras = dict(base.get('extra') or {})
+            for i in idxs[1:]:
+                for ek, ev in sorted((records[i].get('extra') or {}).items()):
+                    if ek not in extras:
+                        extras[ek] = ev
+            base['extra'] = extras
             base['citations'] = max(records[i]['citations'] for i in idxs)
             if base['year'] is None:
                 for i in idxs:
@@ -824,6 +863,11 @@ def merge_same_id(records):
                 base[key] = vals
             if not base.get('authors') and other.get('authors'):
                 base['authors'] = other['authors']
+            bx = dict(base.get('extra') or {})
+            for ek, ev in sorted((other.get('extra') or {}).items()):
+                if ek not in bx:
+                    bx[ek] = ev
+            base['extra'] = bx
             base['issues'] = sorted(set(base.get('issues', [])) | set(other.get('issues', [])) | {'merged_same_id'})
         info.append({'kept_id': rid, 'merged_ids': [], 'n': len(rows), 'rule': 'same_explicit_id'})
         merged.append(base)
@@ -1051,9 +1095,27 @@ def _auto_discover(base_dir, case_path, seen):
     return found
 
 
+def strings_as_records(items):
+    '''Wrap a list of text strings as text records (>=2 strings or one long text).'''
+    if not all(isinstance(x, str) for x in items):
+        return None
+    texts = [x.strip() for x in items if len(x.strip()) >= 10]
+    if not texts:
+        return None
+    if len(texts) < 2 and len(texts[0]) < 40:
+        return None
+    rows = []
+    for text in texts:
+        first = text.splitlines()[0][:200] if text.splitlines() else text[:200]
+        rows.append({'title': first, 'text': text})
+    return rows
+
+
 def _iter_corpus_in_obj(obj, depth=0):
     if isinstance(obj, list):
-        return obj if looks_like_records(obj) else None
+        if looks_like_records(obj):
+            return obj
+        return strings_as_records(obj)
     if not isinstance(obj, dict) or depth > 2:
         return None
     for key in CORPUS_KEYS:
@@ -1282,6 +1344,9 @@ def normalize_corpus(rows, cfg):
     records = []
     rejected = []
     for idx, raw in enumerate(rows):
+        if isinstance(raw, str) and len(raw.strip()) >= 40:
+            first = raw.strip().splitlines()[0][:200]
+            raw = {'title': first, 'text': raw.strip()}
         rec = normalize_record(raw, idx, cfg)
         if rec is None:
             rejected.append({'index': idx, 'reason': 'not_an_object'})

@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lq_answer
 import lq_io
 import lq_library
+import lq_ops
 import lq_verify
 
 SKILL_NAME = 'library-qa'
@@ -68,20 +69,6 @@ CONTRACT_PATTERNS = (
     (('run_status', 'status'), 'status'),
     (('library', 'library_summary', 'library_overview'), 'library'),
 )
-MUTATING_TOKENS = ('delete', 'remove', 'purge', 'erase', 'overwrite', 'modify', 'edit', 'rename', 'move', 'write', 'rewrite', 'merge_files', 'drop', 'commit', 'wipe', 'truncate', 'destroy')
-REQUESTED_OP_STEPS = {'scan': 'scan_library', 'scan_library': 'scan_library', 'inventory': 'scan_library', 'manifest': 'scan_library', 'relate': 'relate_versions_and_duplicates', 'dedupe': 'relate_versions_and_duplicates', 'deduplicate': 'relate_versions_and_duplicates', 'versions': 'relate_versions_and_duplicates', 'version_diff': 'relate_versions_and_duplicates', 'diff': 'relate_versions_and_duplicates', 'relate_versions_and_duplicates': 'relate_versions_and_duplicates', 'index': 'build_index', 'reindex': 'build_index', 'build_index': 'build_index', 'index_library': 'build_index', 'answer': 'answer_questions', 'answer_questions': 'answer_questions', 'search': 'answer_questions', 'retrieve': 'answer_questions', 'qa': 'answer_questions', 'query': 'answer_questions', 'recover': 'plan_recovery', 'recovery': 'plan_recovery', 'plan_recovery': 'plan_recovery', 'repair': 'plan_recovery', 'resolve_aliases': 'plan_recovery', 'verify': 'self_verify', 'validate': 'self_verify', 'self_verify': 'self_verify', 'audit': 'self_verify'}
-OP_KEYWORD_MAP = (
-    (('recover', 'recovery', 'repair', 'remediat', 'restore', 'fix'), 'plan_recovery'),
-    (('verif', 'valid', 'audit'), 'self_verify'),
-    (('dedup', 'duplicat', 'alias', 'version', 'supersed', 'diff'), 'relate_versions_and_duplicates'),
-    (('answer', 'question', 'query', 'qa', 'search', 'retriev', 'ask', 'find', 'lookup', 'rank'), 'answer_questions'),
-    (('index', 'corpus'), 'build_index'),
-    (('scan', 'inventory', 'list', 'manifest', 'enumerate', 'walk'), 'scan_library'),
-)
-
-
-
-
 def _norm_field_name(name):
     s = str(name).strip().lower()
     s = ''.join(ch if (ch.isalnum() or ch == '_') else '_' for ch in s)
@@ -113,44 +100,9 @@ def resolve_contract_keyword(result, field):
     return None, None
 
 
-def run_requested_operations(requests, scan, info, n_questions, n_citations):
-    # Requested operations are mapped onto the read-only pipeline; mutating requests are refused and recorded.
-    out = []
-    counts = scan.get('counts') or {}
-    for i, req in enumerate(requests or [], 1):
-        if not isinstance(req, dict):
-            continue
-        act = str(req.get('action') or '').strip().lower()
-        rid = str(req.get('id') or ('op%d' % i))
-        rec = {'id': rid, 'requested_action': act, 'target': req.get('target'), 'params': req.get('params') or {}, 'source': req.get('source'), 'mapped_step': None, 'status': 'unsupported', 'detail': ''}
-        if any(tok in act for tok in MUTATING_TOKENS):
-            rec['status'] = 'refused'
-            rec['detail'] = 'library-qa is read-only: input library files are never modified, moved, or deleted; the request is recorded but not executed'
-            out.append(rec)
-            continue
-        step = REQUESTED_OP_STEPS.get(act)
-        if step is None:
-            for words, target in OP_KEYWORD_MAP:
-                if any(w in act for w in words):
-                    step = target
-                    break
-        if step is None:
-            rec['detail'] = 'action not recognized by the read-only offline pipeline; supported requests: scan, relate versions/duplicates, build index, answer/search, plan recovery, verify'
-            out.append(rec)
-            continue
-        rec['mapped_step'] = step
-        rec['status'] = 'performed'
-        details = {
-            'scan_library': 'library scan executed for this run; files=%d; gaps=%d' % (counts.get('files', 0), len(scan.get('gaps') or [])),
-            'relate_versions_and_duplicates': 'duplicates=%d; aliases=%d; version_groups=%d; admin_version_notes=%d' % (len(scan.get('duplicates') or []), len(scan.get('aliases') or []), len(scan.get('version_groups') or []), len(scan.get('admin_version_notes') or [])),
-            'build_index': 'index built over readable non-restricted documents; see index section',
-            'answer_questions': 'answers for %d questions and %d citations produced by the standard pipeline' % (n_questions, n_citations),
-            'plan_recovery': 'recovery actions planned for duplicates, aliases, gaps and unresolved items; see recovery section',
-            'self_verify': 'self verification runs after composition and is stored in run_log.verify',
-        }
-        rec['detail'] = details.get(step, 'performed')
-        out.append(rec)
-    return out
+def run_requested_operations(requests, scan, info, n_questions, n_citations, stage_dir=None):
+    # Read-only requests map onto pipeline steps; mutating requests are rehearsed on a staged copy by lq_ops.
+    return lq_ops.run_requested_operations(requests, scan, n_questions, n_citations, stage_dir=stage_dir)
 
 
 def _build_summary(result, scan):
@@ -255,12 +207,14 @@ def _build_recovery(scan, questions, op_results=None):
         elif st == 'partial':
             actions.append({'action': 'partial_answer_with_caveat', 'status': 'recorded', 'targets': [q.get('id')], 'detail': 'partial coverage answered with caveat; missing terms: ' + ', '.join(q.get('missing_terms') or [])})
     for r in op_results or []:
-        if r.get('status') in ('unsupported', 'refused'):
+        if r.get('status') == 'performed_staged':
+            actions.append({'action': 'stage_requested_change', 'status': 'staged', 'targets': [r.get('id')], 'requested_action': r.get('requested_action'), 'staged_root': r.get('staged_root'), 'changes': len(r.get('changes') or []), 'detail': r.get('detail')})
+        elif r.get('status') in ('unsupported', 'refused', 'planned_staged'):
             actions.append({'action': 'report_unfulfilled_request', 'status': 'open', 'targets': [r.get('id')], 'requested_action': r.get('requested_action'), 'detail': r.get('detail')})
     status_counts = {}
     for a in actions:
         status_counts[a['status']] = status_counts.get(a['status'], 0) + 1
-    return {'actions': actions, 'counts': {'actions': len(actions), 'auto_recovered': status_counts.get('auto_recovered', 0), 'recorded': status_counts.get('recorded', 0), 'open': status_counts.get('open', 0), 'unresolved': len(unresolved)}, 'unresolved': unresolved}
+    return {'actions': actions, 'counts': {'actions': len(actions), 'auto_recovered': status_counts.get('auto_recovered', 0), 'recorded': status_counts.get('recorded', 0), 'staged': status_counts.get('staged', 0), 'open': status_counts.get('open', 0), 'unresolved': len(unresolved)}, 'unresolved': unresolved}
 
 
 def _refresh_derived(result, scan, info):
@@ -319,12 +273,12 @@ def _coerce_contract(value, template):
     return value
 
 
-def compose_result(info, scan, answers, case_name='case', mode='auto'):
+def compose_result(info, scan, answers, case_name='case', mode='auto', stage_dir=None):
     questions = answers['questions']
     citations = answers['citations']
     counts = scan['counts']
     lib_out = {'root': '.', 'directories': scan['directories'], 'files': scan['files'], 'duplicates': scan['duplicates'], 'aliases': scan['aliases'], 'version_groups': scan['version_groups'], 'admin_version_notes': scan['admin_version_notes'], 'metadata_sources': scan['metadata_sources'], 'file_types': scan['file_types'], 'metadata_fields': scan['metadata_fields'], 'provenance': scan['provenance'], 'gaps': scan['gaps'], 'counts': counts, 'warnings': scan['warnings']}
-    op_results = run_requested_operations(info.get('operation_requests') or [], scan, info, len(questions), len(citations))
+    op_results = run_requested_operations(info.get('operation_requests') or [], scan, info, len(questions), len(citations), stage_dir=stage_dir)
     operations = [
         {'step': 1, 'action': 'load_case', 'target': case_name, 'result': 'ok', 'detail': 'questions=%d; listed_sources=%d; requested_operations=%d; version_notes=%d' % (len(questions), len(scan['files']), len(op_results), len(scan.get('admin_version_notes') or []))},
         {'step': 2, 'action': 'scan_library', 'target': 'library', 'result': 'ok', 'detail': 'files=%d; readable=%d; restricted=%d; gaps=%d' % (counts.get('files', 0), counts.get('searchable_files', 0), counts.get('restricted_files', 0), counts.get('gaps', 0))},
@@ -360,7 +314,9 @@ def compose_result(info, scan, answers, case_name='case', mode='auto'):
         elif q['status'] == 'partial':
             recoveries.append({'action': 'partial_answer_with_note', 'question': q['id'], 'detail': 'partial coverage answered with caveat; missing terms: ' + ', '.join(q.get('missing_terms') or [])})
     for op in op_results:
-        if op.get('status') != 'performed':
+        if op.get('status') == 'performed_staged':
+            recoveries.append({'action': 'stage_requested_change', 'operation': op.get('id'), 'detail': 'requested operation %s (%s) rehearsed on the staged copy %s/: %s' % (op.get('id'), op.get('requested_action') or op.get('action'), op.get('staged_root'), op.get('detail'))})
+        elif op.get('status') != 'performed':
             recoveries.append({'action': 'record_operation_limit', 'detail': 'requested operation %s (%s) was %s: %s' % (op.get('id'), op.get('requested_action') or op.get('action'), op.get('status'), op.get('detail'))})
     for w in scan.get('warnings') or []:
         recoveries.append({'action': 'record_warning', 'detail': w})
@@ -401,7 +357,7 @@ def compose_result(info, scan, answers, case_name='case', mode='auto'):
                 result['contract_coverage'][f] = 'unfilled_placeholder'
                 unfilled.append(str(f))
         result['contract_fields'].append(f)
-    degraded = [op for op in op_results if op.get('status') in ('unsupported', 'refused')]
+    degraded = [op for op in op_results if op.get('status') in ('unsupported', 'refused', 'planned_staged')]
     proc_err = [q['id'] for q in questions if any(u.get('code') == 'question_processing_error' for u in q.get('uncertainties') or [])]
     if unfilled or degraded or proc_err:
         result['status'] = 'partial'
@@ -429,11 +385,19 @@ def render_report(result):
         sa = sa.replace('|', '/') if isinstance(sa, str) else '-'
         codes = ', '.join(sorted(set(str(u.get('code', '')) for u in (q.get('uncertainties') or [])))) or '-'
         lines.append('| %s: %s | %s | %s | %s | %s |' % (q.get('id'), str(q.get('question') or '').replace('|', '/'), q.get('status'), sa, ', '.join(q.get('citations') or []) or '-', codes))
+    req_ops = [o for o in (result.get('operation_requests') or []) if isinstance(o, dict)]
+    if req_ops:
+        lines += ['', '## Requested operations', '', '| operation | action | status | staged changes | detail |', '|---|---|---|---|---|']
+        for o in req_ops:
+            nch = len(o.get('changes') or []) if isinstance(o.get('changes'), list) else '-'
+            lines.append('| %s | %s | %s | %s | %s |' % (o.get('id'), o.get('requested_action'), o.get('status'), nch, str(o.get('detail') or '').replace('|', '/')))
     idx = result.get('index') or {}
     sr = (result.get('search_results') or {}).get('counts') or {}
     rec = (result.get('recovery') or {}).get('counts') or {}
     vok = ((result.get('run_log') or {}).get('verify') or {}).get('ok')
-    lines += ['', '## Index, search and verification', '', '- indexed files: %s; excluded files: %s; indexed paragraphs: %s' % (idx.get('indexed_files_count', '-'), len(idx.get('excluded_files') or []), idx.get('indexed_paragraphs', '-')), '- search requests: %d; hits: %d; no-match requests: %d' % (sr.get('requests', 0), sr.get('total_hits', 0), sr.get('no_match', 0)), '- recovery actions: %d; unresolved: %d' % (rec.get('actions', 0), rec.get('unresolved', 0)), '- self verification: %s' % ('ok' if vok else ('not ok' if vok is False else 'not recorded')), '', '## Citations', '']
+    staged_ops = [o for o in (result.get('operation_requests') or []) if isinstance(o, dict) and o.get('status') == 'performed_staged']
+    staged_note = ('%s/ (%d staged change(s); input library untouched)' % (staged_ops[0].get('staged_root'), sum(len(o.get('changes') or []) for o in staged_ops))) if staged_ops else 'none'
+    lines += ['', '## Index, search and verification', '', '- indexed files: %s; excluded files: %s; indexed paragraphs: %s' % (idx.get('indexed_files_count', '-'), len(idx.get('excluded_files') or []), idx.get('indexed_paragraphs', '-')), '- search requests: %d; hits: %d; no-match requests: %d' % (sr.get('requests', 0), sr.get('total_hits', 0), sr.get('no_match', 0)), '- recovery actions: %d; unresolved: %d' % (rec.get('actions', 0), rec.get('unresolved', 0)), '- self verification: %s' % ('ok' if vok else ('not ok' if vok is False else 'not recorded')), '- side artifacts: inventory.json, catalog.json, index.json, answers.json, recovery_plan.json', '- staged operations: %s' % staged_note, '', '## Citations', '']
     for cit in result.get('citations') or []:
         loc = cit.get('locator') or {}
         locs = ', '.join('%s=%s' % (k, loc[k]) for k in sorted(loc) if loc[k] is not None)
@@ -658,8 +622,13 @@ def _scan(info):
 def _write_outputs(result, outdir):
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
+    result = lq_ops.order_result(result)
     lq_io.write_json(str(outdir / 'result.json'), result)
     (outdir / 'report.md').write_text(render_report(result), encoding='utf8', newline='\n')
+    try:
+        lq_ops.write_artifacts(result, outdir)
+    except Exception:
+        pass
 
 
 def cmd_inspect(args):
@@ -791,7 +760,7 @@ def cmd_run(args):
         scan, warnings = _scan(info)
         questions = normalize_questions(info['questions'])
         answers = lq_answer.answer_questions(scan, questions)
-        result = compose_result(info, scan, answers, case_name=case_path.stem, mode='auto')
+        result = compose_result(info, scan, answers, case_name=case_path.stem, mode='auto', stage_dir=outdir / lq_ops.STAGED_DIRNAME)
         if args.answers:
             payload = lq_io.load_json_file(args.answers)
             result = apply_overlay(result, scan, info, payload)
@@ -849,10 +818,15 @@ def cmd_overlay(args):
     if args.out:
         _write_outputs(result, args.out)
     else:
+        result = lq_ops.order_result(result)
         lq_io.write_json(args.result, result)
         sib = Path(args.result).with_name('report.md')
         if sib.is_file():
             sib.write_text(render_report(result), encoding='utf8', newline='\n')
+        try:
+            lq_ops.write_artifacts(result, Path(args.result).parent)
+        except Exception:
+            pass
     print(json.dumps({'ok': True, 'status': result.get('status'), 'questions': {q['id']: q['status'] for q in result.get('questions') or []}, 'citations': len(result.get('citations') or []), 'verify_warnings': len(verify['warnings'])}, ensure_ascii=False, indent=2))
     return 0
 

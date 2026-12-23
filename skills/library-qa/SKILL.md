@@ -14,7 +14,7 @@ keywords: [research library, source-linked question answering, citation verifica
 
 1. 输入 `/input/case.json` 与 `/input/task.md`；若 `/input/environment/resources.yaml` 等资源清单存在，先读它确认随附文件（资料库目录、清单、模板）的真实位置，再用 `--library` 传入；契约以 case 内 `output_contract` 与 task.md 的文字要求为准。
 2. 技能目录 `SKILL_DIR=/skills/weekly-skill`（以实际加载目录为准，脚本在 `$SKILL_DIR/scripts/lq.py`）。
-3. 工作目录 `/app/work`；最终产物 `/app/output/result.json`（同目录另写可读版 `report.md`）。
+3. 工作目录 `/app/work`；最终产物 `/app/output/result.json`（同目录另写可读版 `report.md` 与 `inventory.json`、`catalog.json`、`index.json`、`answers.json`、`recovery_plan.json`；变更类操作只在 `recovered_library/` 暂存副本上演练，输入资料库不改动）。
 4. 只需 `python3`（或 `python`）+ 标准库：离线、任意 cwd 可运行、不写输入目录、不读受限文件。
 5. 零参数默认命令（读 `/input/case.json`，写 `/app/output/result.json`）：
 
@@ -38,7 +38,14 @@ python3 $SKILL_DIR/scripts/lq.py overlay /input/case.json --result /app/output/r
 python3 $SKILL_DIR/scripts/lq.py demo --out /app/work/demo         # 自造样例演示与基线对比
 ```
 
-主命令已写出完整初稿；若手动改过结论，先 `verify` 复核，未通过前不要声称完成。`--answers FILE` 可让 `run` 一步叠加；`--library DIR` 覆盖 case 中的资料库路径；`run` 的 `case` 与 `--out` 均可省略。
+主命令已写出完整初稿。`--answers FILE` 可让 `run` 一步叠加；`--library DIR` 覆盖 case 中的资料库路径；`run` 的 `case` 与 `--out` 均可省略。
+
+## 核对与交付（主命令之后必做）
+
+1. 读 `/app/output/report.md`：看 Answers 表（状态、简答、引用编号、不确定码）与 Requested operations 表，再翻 `result.json` 的 `questions`/`citations`；
+2. 抽查 `answered`/`partial` 题的关键引用：打开源文件对应段落，确认 `quote` 逐字出现在该定位，且文件是当前权威版本（非旧版、副本或受限文件）；
+3. 抽取式答案不完整、需跨文档综合或表述不清时，用 `overlay` 提交人工答案（`quote` 必须是原文逐字子串，校验失败退出 2 且不写回），改后再 `verify`；
+4. 交付回复给出逐题 `状态｜简答｜引用（文件:段落 [cNNN]）` 表，并说明缺口、冲突、未执行请求与 `partial`/`blocked` 原因；未复核前不要声称完成。
 
 ## 输入容错（元数据与目录形态未知）
 
@@ -48,16 +55,17 @@ python3 $SKILL_DIR/scripts/lq.py demo --out /app/work/demo         # 自造样�
 
 ## 输出契约与状态
 
-`result.json` 顶层字段：`schema_version`、`skill`、`case_id`、`status`、`library`、`questions`、`citations`、`operations`、`operation_requests`、`failures_and_recovery`、`uncertainty`、`contract_coverage`、`contract_fields`、`run_log`、`limitations`，以及派生章节 `index`、`metadata`、`permissions`、`recovery`、`search_results`、`summary`。
+`result.json` 顶层字段按「先答案后清单」顺序写出：`schema_version`、`skill`、`case_id`、`status`、`summary`、`contract_coverage`、`contract_fields`、`questions`、`citations`、`uncertainty`、`operations`、`operation_requests`、`failures_and_recovery`、`recovery`、`search_results`、`index`、`metadata`、`permissions`、`library`、`run_log`、`limitations`，以及与契约字段对应的别名/占位键。
 
 - `case_id` 保留原始 case 的值（缺失时用 case 文件名）；契约要求的全部字段都出现在结果顶层并保持类型。
 - 契约字段（`required_fields` 或契约对象键）解析：同名顶层字段 `present`；别名（`answers`→`questions`、`sources`→`citations`、`inventory`/`files`→`library`、`uncertainties`→`uncertainty`、`errors`/`recovery`→`failures_and_recovery`、`changes`/`logs`→`operations`）复制后记 `aliased_from:<字段>`；其余按关键词映射（`version_notes`、`permissions`、`recovery_plan`、`summary_stats`、`metadata`、`index`、`duplicates`、`provenance`、`gaps`、`file_types`、`search_results` 等）记 `derived_from:<路径>`，并按契约模板容器类型改形；仍无法满足的字段写 `null` 占位，状态置 `partial` 并记 `contract_field_unfilled`，绝不伪造。
-- `status`：`complete` = 回答与契约齐全且自查通过；`partial` = 有未填契约字段、被拒绝/不支持的操作请求、题目处理错误或自查发现结构错误；`blocked` = 资料库 0 个文件（`empty_library`）或输入无法读取时的诚实兜底。
+- `status`：`complete` = 回答与契约齐全且自查通过；`partial` = 有未填契约字段、未执行的（`unsupported`/`planned_staged`）操作请求、题目处理错误或自查发现结构错误；`blocked` = 资料库 0 个文件（`empty_library`）或输入无法读取时的诚实兜底。变更类请求在输出目录暂存副本上演练成功（`performed_staged`）不降级。
 - 题目状态：`answered`；`partial`（`partial_coverage`）；`conflict`（跨文档数值/极性矛盾，`evidence_conflict`，同时列出双方引文不裁决）；`insufficient`（附 `missing_evidence`：缺失词、仍需核查的 `suggested_documents`、相关缺口）。空问题直接 `insufficient`（`empty_question`），不检索不引用。
 - 引用可核验：带 `file`、`sha256`、版本元数据（`version_label`/`version_state`/`doc_group`/`historical`）、`locator`（`paragraph` 及按格式而定的 `line`/`page`/`json_pointer`）、逐字 `quote`、`char_start`/`char_end`、`match=exact_substring`；`answer` 每个证据句后带内联 `[cNNN]`，`claims[]` 与引用编号绑定。
 - 版本/重复/别名/权限：同 `doc_id` 或同基名版本族以 active 或最高干净版本为当前版，旧版/草稿默认不检索（历史意图或显式指定版本时使用并标 `historical`）；SHA-256 相同副本归并到一个代表文件，别名重定向到目标；受限文件只报路径、大小、`hash_status=skipped_permission` 与元数据，绝不读内容，相关提问得 `permission_restricted` 缺口与 `insufficient`。其他缺口：`scanned_no_text`、`encrypted_pdf`、`missing_file`、`empty_file`、`unreadable_file`、`too_large`。
-- 结构化输入与只读约束：`version_notes`（中英文“取代/替代/supersedes/replaces”句式或 `{newer, older, file, note}` 等结构）写入 `library.admin_version_notes` 并参与同族权威判定；`searches` 每个请求独立路由（显式 `top_k` 上限 5；未给时按问题派生 `s-<qid>`，上限 3），命中带 `file`/`paragraph`/`locator`/`quote`/字符偏移/`matched_terms`，无命中记 `no_match`；`operations`/`operation_requests` 只做只读映射（扫描、版本关系、建索引、回答/检索、恢复规划、自查记 `performed`），删除/移动/改名/覆盖等变更语义一律 `refused`，无法识别记 `unsupported`，未执行请求使状态为 `partial`，运行前后资料库字节不变。
-- 变更与恢复记录：`operations[]` 记录每步动作与结果；`failures_and_recovery` 与 `recovery` 记录失败、缺口、去重/别名重定向、`abstain`、`report_conflict` 与未决项；`run_log` 记录计数、告警、未填契约字段、操作请求与自查结果。
+- 结构化输入与只读约束：`version_notes`（中英文“取代/替代/supersedes/replaces”句式或 `{newer, older, file, note}` 等结构）写入 `library.admin_version_notes` 并参与同族权威判定；`searches` 每个请求独立路由（显式 `top_k` 上限 5；未给时按问题派生 `s-<qid>`，上限 3），命中带 `file`/`paragraph`/`locator`/`quote`/字符偏移/`matched_terms`，无命中记 `no_match`。
+- 操作请求（`operations`/`operation_requests`）：只读/输出类（scan、index/reindex、search/answer、relate/versions、recover/plan、verify、write_report、update_metadata、resolve_aliases 等）映射到已执行步骤，记 `performed` 并给出产物名（如 `index.json`）；变更类（delete/remove、rename、move、merge/dedupe、archive、copy/backup、repair、modify/annotate）**不改输入**，在 `/app/output/recovered_library/` 暂存副本上真实演练：`status=performed_staged`、`input_untouched=true`、`staged_root`、`staged_copy{files,total_bytes,skipped}`、`changes[]`（`staged_delete`/`staged_rename`/`staged_move`/`staged_copy`/`staged_merge`/`staged_remove_duplicate`/`staged_repair_alias`/`staged_write_mapping`/`staged_queue_edit`，均带 SHA-256），受限文件永不复制进暂存区。目标可用相对路径、唯一后缀或语义名（`duplicates`、`aliases`、`old_versions`），改名/移动/复制从 `new_name`/`to`/`destination`/`dir` 等参数取目标；无法从请求推断具体改动时只准备暂存副本或写待人工确认队列，不虚构改动。无法识别记 `unsupported` 并使状态 `partial`；运行前后输入资料库字节不变。
+- 变更与恢复记录：`operations[]` 记录每步动作与结果；`failures_and_recovery` 与 `recovery` 记录失败、缺口、去重/别名重定向、`abstain`、`report_conflict`、`stage_requested_change`（状态 `staged`）与未决项；`run_log` 记录计数、告警、未填契约字段、操作请求与自查结果。同目录另写 `inventory.json`（清单全量）、`catalog.json`（元数据+权限）、`index.json`（索引摘要）、`answers.json`（问题+引用+不确定项+检索结果）、`recovery_plan.json`（恢复计划+操作请求+`staged_copy` 暂存变更清单），全部确定性、无绝对路径。
 
 ## 叠加人工答案（overlay）
 
@@ -76,4 +84,4 @@ python3 $SKILL_DIR/scripts/lq.py demo --out /app/work/demo         # 自造样�
 ## 已知限制
 
 - 仅离线标准库抽取：无文字层扫描 PDF 记为 `scanned_no_text` 缺口（有同名 `.txt`/`.ocr.txt`/`.pdf.txt` 或系统有 `pdftotext` 时除外）；检索为词法匹配（BM25 风格 + 轻量词干 + 中文二元组），同义改写或纯跨语言提问诚实判 `insufficient` 而非猜测；冲突检测基于数值断言与短句极性，细微定性矛盾可能漏检。
-- 单文件读取上限 64MB；操作请求仅只读映射，变更类请求一律拒绝并记录，不会真正执行删除、移动、重命名或合并。
+- 单文件读取上限 64MB；变更类操作请求只在输出目录的 `recovered_library/` 暂存副本上演练并记录哈希变化，输入资料库始终不改；未给出目标名、目标目录或替换内容的变更只准备暂存副本/排队待人工确认，不能自动推断意图。

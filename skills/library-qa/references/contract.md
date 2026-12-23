@@ -16,8 +16,9 @@
 
 ## 2. result.json 结构
 
-- 顶层：`schema_version`、`skill`、`case_id`、`status`（complete | partial | blocked）、`library`、`questions`、`citations`、`operations`、`failures_and_recovery`、`uncertainty`、`contract_coverage`、`contract_fields`、`run_log`、`limitations`，以及与契约字段对应的别名/占位键。
-- 顶层派生章节：`operation_requests[]`、`summary{}`、`metadata{}`、`permissions{}`、`index{}`、`search_results{}`、`recovery{}`（结构见 rules.md §9；全部由本次输入推导，`verify` 会重算核对）。
+- 顶层（按「先答案后清单」顺序写出）：`schema_version`、`skill`、`case_id`、`status`（complete | partial | blocked）、`summary{}`、`contract_coverage{}`、`contract_fields[]`、`questions[]`、`citations[]`、`uncertainty{}`、`operations[]`、`operation_requests[]`、`failures_and_recovery{}`、`recovery{}`、`search_results{}`、`index{}`、`metadata{}`、`permissions{}`、`library{}`、`run_log{}`、`limitations[]`，以及与契约字段对应的别名/占位键（追加在末尾）。
+- 顶层派生章节结构见 rules.md §9；全部由本次输入推导，`verify` 会重算核对。
+- 同目录侧文件：`report.md`（可读摘要：答案表、操作请求表、引用、缺口）、`inventory.json`、`catalog.json`、`index.json`、`answers.json`、`recovery_plan.json`；变更类请求的暂存演练副本在 `recovered_library/`（仅含非受限可读文件，含 `_recovery/alias_map.json`、`_recovery/pending_edits.json` 等）。
 - `library`：`root`（`.`）、`directories`、`files[]`、`duplicates[]`、`aliases[]`、`version_groups[]`、`admin_version_notes[]`、`metadata_sources[]`、`file_types`、`metadata_fields`、`provenance`、`gaps[]`、`counts{}`、`warnings[]`。
   - `files[]` 记录：`id`、`path`、`dir`、`name`、`ext`、`kind`、`role`、`size`、`mode`、`sha256`、`hash_status`（computed | skipped_permission | missing | failed）、`readable`、`permission`（allowed | restricted | unknown）、`text_status`（ok | empty | unreadable | unsupported | no_text_layer | encrypted | parse_error | missing）、`extractor`、`encoding`、`paragraph_count`、`title`、`metadata`、`doc_group`、`version_label`、`version_key`、`version_state`、`authority`、`is_active`、`searchable`、`duplicate_of`、`alias_of`、`superseded_by`、`authority_reason`、`listed`、`warnings`。
   - `gaps[]` 记录：`path`、`code`、`text_status`、`permission`、`message`。
@@ -30,6 +31,8 @@
 - `contract_coverage`：每个契约字段 → `present` | `aliased_from:<字段>` | `derived_from:<路径>` | `unfilled_placeholder`；`contract_fields` 为契约字段顺序列表。`verify` 校验 state 与顶层值是否一致（`contract_coverage_mismatch`）。若契约给出模板对象（`{fields: {name: example}}` 或直接以字段名为键的对象），别名/派生值会按模板容器类型改形：模板为列表而值为对象时取主体列表（`entries`/`items`/`actions`/`files`/`citations`/`questions`/`notes`/`groups`/`members`/`unresolved` 中首个列表），模板为对象而值为列表时包为 `{"items": [...]}`。
 - `run_log`：`tool`、`schema_version`、`mode`（auto | auto+overlay | overlay）、`case_file`、`question_count`、`library_counts`、`warnings`、`unfilled_contract_fields`、`limitations`、`verify{ok, errors, warnings, checks}`，叠加后另有 `overlay_questions`；诚实兜底（占位或错误降级）另有 `stage`（in_progress | input_error | internal_error | unhandled_error）与 `error`（错误摘要或 null）。
 - `limitations[]`：本技能已知限制。
+- `operation_requests[]`：每个请求的 `id`、`requested_action`、`target`、`params`、`source`、`mapped_step`、`status`（performed | performed_staged | planned_staged | unsupported）、`detail`；`performed` 的输出类请求附 `artifact`；`performed_staged` 附 `input_untouched=true`、`staged_root`、`staged_copy{files,total_bytes,skipped_count,skipped}`、`changes[]`（每项含 `change`、`path`/`from`/`to` 与 `sha256`）。
+- 输出侧文件：`inventory.json`（`case_id`+`library`）、`catalog.json`（`metadata`+`permissions`）、`index.json`（`index`）、`answers.json`（`status`+`questions`+`citations`+`uncertainty`+`search_results`）、`recovery_plan.json`（`input_library_modified=false`、`recovery`、`operation_requests`、`staged_copy`、请求步 `operations`）。
 
 ## 3. 契约字段处理
 
@@ -43,7 +46,7 @@
 | `lq.py`（无参数） | 等价于 `run`：读默认 case、写默认输出（Harness 零参数默认命令） | 同 `run` |
 | `inspect CASE [--library DIR]` | 打印 case 自动识别摘要 | 0；输入错误 2 |
 | `scan CASE [--library DIR] [--out F]` | 打印资料库清单摘要 | 0；输入错误 2 |
-| `run [CASE] [--out DIR] [--library DIR] [--answers F]` | 生成 result.json、report.md 并自查。`CASE` 缺省按 `/input/case.json`、`input/case.json`、`/app/input/case.json`、`case.json`、`work/case.json`、`/app/work/case.json` 取首个存在者（POSIX 才使用 `/...` 绝对路径）；`--out` 缺省为 `/app/output`（无 `/app` 时为 `./output`） | 写出 result.json 即 0（含内部错误降级）；输入错误写诚实兜底并返回 2；参数错误 2 |
+| `run [CASE] [--out DIR] [--library DIR] [--answers F]` | 生成 result.json、report.md 与 5 个侧文件（inventory/catalog/index/answers/recovery_plan.json），变更类操作在 `OUT/recovered_library/` 演练，并自查。`CASE` 缺省按 `/input/case.json`、`input/case.json`、`/app/input/case.json`、`case.json`、`work/case.json`、`/app/work/case.json` 取首个存在者（POSIX 才使用 `/...` 绝对路径）；`--out` 缺省为 `/app/output`（无 `/app` 时为 `./output`） | 写出 result.json 即 0（含内部错误降级）；输入错误写诚实兜底并返回 2；参数错误 2 |
 | `overlay CASE --result R --answers A [--library DIR] [--out DIR]` | 叠加人工答案，校验并自查后写回 | 成功 0；校验/自查失败 2（不写回） |
 | `verify CASE --result R [--library DIR]` | 打印自查报告 JSON | 通过 0，发现错误 1，输入错误 2 |
 | `bench CASE [--library DIR] [--expected F] [--out F]` | 朴素基线 vs 本技能 指标表 | 0；输入错误 2 |

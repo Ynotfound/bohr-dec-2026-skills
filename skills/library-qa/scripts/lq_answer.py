@@ -7,6 +7,7 @@ CJK_RE = re.compile(r'[\u3400-\u9fff\uf900-\ufaff]')
 TOKEN_RE = re.compile(r'[a-z0-9]+|[\u3400-\u9fff\uf900-\ufaff]+')
 STOP = set('a an the and or of to in on at for from by with without is are was were be been being am do does did done what which who whom whose when where why how that this these those it its as into about than then there here per within under over between among not no but if while during give tell show list state describe explain according based please find mention mentioned say says said also any all each some more most such can could should would will shall may might must have has had having i we you they he she them his her their our your my me us'.split())
 GENERIC_QUESTION_TERMS = {'record', 'report', 'measur', 'obtain', 'found', 'given', 'state', 'mention', 'describ', 'show', 'provid', 'avail', 'accord', 'base', 'tell', 'valu', 'number', 'specif', 'exact', 'known', 'current', 'latest', 'active', 'newest', 'existing', 'present', 'first', 'oldest'}
+GENERIC_GAP_TERMS = {'file', 'files', 'document', 'documents', 'doc', 'docs', 'data', 'dataset', 'datasets', 'table', 'tables', 'note', 'notes', 'version', 'versions', 'report', 'reports', 'paper', 'papers', 'scan', 'scans', 'raw', 'supplement', 'supplementary', 'appendix', 'archive', 'archived', 'source', 'sources', 'material', 'materials', 'library', 'workbook', 'field', 'fields', 'final', 'copy', 'copies', 'text', 'pdf', 'csv', 'json'}
 SKIP_KEY_WORDS = {'wa', 'wer', 'is', 'ar', 'be', 'been', 'averag', 'total', 'reach', 'measur', 'record', 'report', 'increas', 'decreas', 'chang', 'rang', 'approx', 'about', 'around', 'near', 'valu', 'level', 'result', 'amount', 'number', 'not', 'at', 'across', 'during', 'per', 'from', 'by', 'with', 'for', 'in', 'on', 'to', 'of', 'and', 'or', 'the', 'all', 'each', 'sampl', 'plot', 'was', 'were', 'has', 'had', 'gave', 'showed', 'reached', 'equaled', 'equal', 'stood', 'sit', 'measured'}
 HISTORY_RE = re.compile(r'(?i)\b(previous|prior|earlier|old|older|original|first\s+version|superseded|archived|deprecated|historical|former|initially|old\s+version|earlier\s+version|first\s+report)\b|\u65e7\u7248|\u5386\u53f2|\u4e4b\u524d|\u4e0a\u4e00\u7248|\u65e9\u671f|\u539f\u59cb\u7248\u672c|\u5148\u524d|\u65e7\u7248\u672c|\u88ab\u53d6\u4ee3')
 EXPLICIT_VER_RE = re.compile(r'(?i)\b(v|ver|version|rev)\s*\.?\s*(\d+(?:\.\d+)*)\b')
@@ -384,14 +385,18 @@ def match_gaps(qi, scan, index=None):
             tag_text = ' '.join(str(x) for x in tags) if isinstance(tags, list) else str(tags or '')
             text = ' '.join([rec['name'], str(rec['title']), tag_text, str(meta.get('notes') or ''), str(meta.get('type') or '')])
         gtoks = set(tokenize(text))
-        overlap = sorted(qset & gtoks)
+        overlap = sorted((qset & gtoks) - GENERIC_QUESTION_TERMS)
         if not overlap:
             continue
-        if len(overlap) == 1 and index is not None:
+        if len(overlap) == 1:
             t = overlap[0]
-            if index['df'].get(t, 0) > 0 and idf_of(index, t) < 2.5:
+            if t in GENERIC_GAP_TERMS or t.isdigit():
                 continue
-        out.append({'gap': g, 'overlap': overlap})
+            # A single shared word is a strong link only when it is rare in the indexed corpus.
+            strong = index is None or index['df'].get(t, 0) == 0 or idf_of(index, t) >= 3.0
+        else:
+            strong = True
+        out.append({'gap': g, 'overlap': overlap, 'strong': strong})
     return out
 
 
@@ -777,8 +782,13 @@ def answer_question(qrec, index, scan, ctx, cite_state):
                 uncertainties.append({'code': 'newer_version_exists', 'level': 'medium', 'message': 'a newer version exists: %s supersedes the cited document' % rec['superseded_by'], 'file': f, 'superseded_by': rec['superseded_by']})
     for mg in matched_gaps:
         g = mg['gap']
+        if status != 'insufficient' and not mg.get('strong'):
+            continue
         code = gap_code(g['code'])
-        lvl = 'high' if code in ('permission_restricted', 'scanned_no_text', 'encrypted_pdf') else 'medium'
+        if status == 'insufficient':
+            lvl = 'high' if code in ('permission_restricted', 'scanned_no_text', 'encrypted_pdf') else 'medium'
+        else:
+            lvl = 'medium' if code in ('permission_restricted', 'scanned_no_text', 'encrypted_pdf', 'missing_file') else 'low'
         uncertainties.append(gap_uncertainty(g, mg['overlap'], level=lvl))
     if status == 'insufficient':
         matched_paths = set(mg['gap']['path'] for mg in matched_gaps)

@@ -938,12 +938,32 @@ class TestStructuredInputs(SkillTestBase):
         self.assertEqual(ops['op1']['status'], 'performed')
         self.assertEqual(ops['op1']['mapped_step'], 'scan_library')
         self.assertEqual(ops['op2']['mapped_step'], 'build_index')
-        self.assertEqual(ops['op3']['status'], 'refused')
-        self.assertIn('read-only', ops['op3']['detail'])
+        self.assertEqual(ops['op2']['artifact'], 'index.json')
+        self.assertEqual(ops['op3']['status'], 'performed_staged')
+        self.assertEqual(ops['op3']['mapped_step'], 'stage_delete')
+        self.assertEqual(ops['op3']['staged_root'], 'recovered_library')
+        self.assertTrue(ops['op3']['input_untouched'])
+        self.assertEqual([c['path'] for c in ops['op3']['changes']], ['protocol_v1.md'])
+        self.assertEqual(ops['op3']['changes'][0]['change'], 'staged_delete')
         self.assertEqual(ops['op4']['status'], 'unsupported')
         self.assertEqual(len(res['operations']), 4 + len(res['questions']) + len(res['operation_requests']))
         self.assertEqual([o['step'] for o in res['operations']], list(range(1, len(res['operations']) + 1)))
-        self.assertTrue(any(o['action'] == 'requested_operation' and o['result'] == 'refused' for o in res['operations']))
+        self.assertTrue(any(o['action'] == 'requested_operation' and o['result'] == 'performed_staged' for o in res['operations']))
+        staged = out / 'recovered_library'
+        self.assertTrue((staged / 'protocol_v2.md').is_file())
+        self.assertFalse((staged / 'protocol_v1.md').exists())
+        for name in ('inventory.json', 'catalog.json', 'index.json', 'answers.json', 'recovery_plan.json'):
+            self.assertTrue((out / name).is_file(), name)
+        plan = json.loads((out / 'recovery_plan.json').read_text('utf8'))
+        self.assertFalse(plan['input_library_modified'])
+        self.assertEqual(plan['staged_copy']['root'], 'recovered_library')
+        self.assertEqual(plan['staged_copy']['changes'][0]['change']['path'], 'protocol_v1.md')
+        inv = json.loads((out / 'inventory.json').read_text('utf8'))
+        self.assertEqual(inv['case_id'], 'structured-25')
+        self.assertEqual(inv['library']['counts']['files'], 3)
+        keys = list(res.keys())
+        self.assertEqual(keys[:5], ['schema_version', 'skill', 'case_id', 'status', 'summary'])
+        self.assertLess(keys.index('questions'), keys.index('library'))
         idx = res['index']
         self.assertEqual(idx['indexed_files_count'], 3)
         self.assertEqual(sorted(x['file'] for x in idx['indexed_files']), ['freezer_log.md', 'protocol_v1.md', 'protocol_v2.md'])
@@ -1362,6 +1382,140 @@ class TestHarnessV3Behavior(SkillTestBase):
         self.assertEqual(res['contract_coverage']['answers'], 'aliased_from:questions')
         self.assertIsInstance(res['sources'], list)
         self.assertEqual(res['contract_coverage']['sources'], 'aliased_from:citations')
+
+
+
+class TestV4StagedOpsAndArtifacts(SkillTestBase):
+    def _case(self):
+        files = {
+            'active/report.md': '# River gauging report\n\nThis field report gives a mean river discharge of 42 m3/s in March.\n\nStaff gauges were read twice daily.\n',
+            'archive/report-v1.md': '# River gauging report\n\nThis field report gave a mean river discharge of 37 m3/s in March.\n',
+            'copies/report-copy.md': '# River gauging report\n\nThis field report gives a mean river discharge of 42 m3/s in March.\n\nStaff gauges were read twice daily.\n',
+            'notes/site.md': '# Site notes\n\nThe gauging station is downstream of the bridge.\n',
+            'restricted/raw-plot.csv': 'day,flow\n01,41\n02,43\n',
+            'scans/field-sheet.pdf': b'%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n',
+        }
+        meta = {'files': [
+            {'path': 'active/report.md', 'title': 'River gauging report', 'version': '2', 'doc_group': 'river-report', 'status': 'active'},
+            {'path': 'archive/report-v1.md', 'title': 'River gauging report', 'version': '1', 'doc_group': 'river-report', 'status': 'superseded'},
+            {'path': 'copies/report-copy.md', 'title': 'River gauging report copy', 'alias_of': 'active/report.md'},
+            {'path': 'notes/site.md', 'title': 'Site notes'},
+            {'path': 'restricted/raw-plot.csv', 'title': 'Raw plot data (restricted)', 'tags': ['plot', 'raw']},
+            {'path': 'scans/field-sheet.pdf', 'title': 'Scanned field sheet'},
+        ], 'aliases': {'copies/report-copy.md': 'active/report.md'}, 'permissions': {'restricted/raw-plot.csv': 'restricted'}}
+        files['metadata.json'] = json.dumps(meta, ensure_ascii=False, indent=2) + '\n'
+        case = {
+            'case_id': 'staged-36',
+            'library': 'library',
+            'operations': [
+                {'id': 'op1', 'action': 'rename_file', 'target': 'notes/site.md', 'new_name': 'site-notes.md'},
+                {'id': 'op2', 'action': 'move_file', 'target': 'archive/report-v1.md', 'destination': 'old'},
+                {'id': 'op3', 'action': 'dedupe_duplicates', 'target': 'duplicates'},
+                {'id': 'op4', 'action': 'merge_files', 'target': ['active/report.md', 'notes/site-notes.md']},
+                {'id': 'op5', 'action': 'create_backup', 'target': 'active/report.md'},
+                {'id': 'op6', 'action': 'update_metadata', 'target': 'catalog'},
+                {'id': 'op7', 'action': 'annotate_report', 'target': 'active/report.md', 'note': 'add summary paragraph'},
+            ],
+            'questions': [
+                {'id': 'q1', 'question': 'What was the mean river discharge in the field report for March?'},
+                {'id': 'q2', 'question': 'What levels does the scanned staff gauge sheet list for the site?'},
+            ],
+        }
+        return make_case(self.tmp / 'staged', files, case)
+
+    def test_36_staged_mutations_never_touch_input(self):
+        case_path, lib = self._case()
+        before = {str(p.relative_to(lib)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(lib.rglob('*')) if p.is_file()}
+        out = self.tmp / 'staged_out'
+        cp = run_lq(['run', case_path, '--out', out])
+        self.assertEqual(cp.returncode, 0, cp.stderr[-900:])
+        after = {str(p.relative_to(lib)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(lib.rglob('*')) if p.is_file()}
+        self.assertEqual(before, after)
+        res = json.loads((out / 'result.json').read_text('utf8'))
+        self.assertTrue(res['run_log']['verify']['ok'], res['run_log']['verify'].get('errors'))
+        self.assertEqual(res['status'], 'complete')
+        ops = {o['id']: o for o in res['operation_requests']}
+        for oid in ('op1', 'op2', 'op3', 'op4', 'op5', 'op7'):
+            self.assertEqual(ops[oid]['status'], 'performed_staged', oid)
+            self.assertEqual(ops[oid]['staged_root'], 'recovered_library', oid)
+            self.assertTrue(ops[oid]['input_untouched'], oid)
+            self.assertTrue(ops[oid]['changes'], oid)
+        self.assertEqual(ops['op6']['status'], 'performed')
+        self.assertEqual(ops['op6']['artifact'], 'catalog.json')
+        self.assertEqual([c['to'] for c in ops['op1']['changes']], ['notes/site-notes.md'])
+        self.assertEqual([c['to'] for c in ops['op2']['changes']], ['old/report-v1.md'])
+        kinds = [c['change'] for c in ops['op3']['changes']]
+        self.assertIn('staged_remove_duplicate', kinds)
+        self.assertIn('staged_write_mapping', kinds)
+        self.assertIn('staged_merge', [c['change'] for c in ops['op4']['changes']])
+        self.assertIn('staged_copy', [c['change'] for c in ops['op5']['changes']])
+        self.assertIn('staged_queue_edit', [c['change'] for c in ops['op7']['changes']])
+        for o in ops.values():
+            for ch in o.get('changes') or []:
+                if 'sha256' in ch:
+                    self.assertEqual(len(ch['sha256']), 64)
+        staged = out / 'recovered_library'
+        self.assertTrue((staged / 'notes' / 'site-notes.md').is_file())
+        self.assertFalse((staged / 'notes' / 'site.md').exists())
+        self.assertTrue((staged / 'old' / 'report-v1.md').is_file())
+        self.assertFalse((staged / 'archive' / 'report-v1.md').exists())
+        self.assertFalse((staged / 'copies' / 'report-copy.md').exists())
+        merged = (staged / 'active' / 'merged-report.md').read_text('utf8')
+        self.assertIn('merged from active/report.md', merged)
+        self.assertIn('Site notes', merged)
+        self.assertTrue((staged / '_backup' / 'active' / 'report.md').is_file())
+        self.assertTrue((staged / '_recovery' / 'alias_map.json').is_file())
+        self.assertTrue((staged / '_recovery' / 'pending_edits.json').is_file())
+        self.assertFalse((staged / 'restricted').exists())
+        skipped = ops['op1']['staged_copy']['skipped']
+        self.assertIn('restricted/raw-plot.csv', {s['path'] for s in skipped})
+        self.assertEqual(res['recovery']['counts']['staged'], 6)
+        plan = json.loads((out / 'recovery_plan.json').read_text('utf8'))
+        self.assertFalse(plan['input_library_modified'])
+        self.assertEqual(plan['staged_copy']['root'], 'recovered_library')
+        self.assertTrue(any(c['change']['change'] == 'staged_merge' for c in plan['staged_copy']['changes']))
+        report = (out / 'report.md').read_text('utf8')
+        self.assertIn('## Requested operations', report)
+        self.assertIn('recovered_library/', report)
+        # answer precision: the weak shared word "field" must not attach a gap caveat to an answered question
+        q = {x['id']: x for x in res['questions']}
+        self.assertEqual(q['q1']['status'], 'answered')
+        self.assertIn('42 m3/s', q['q1']['answer'])
+        self.assertEqual({u['code'] for u in q['q1']['uncertainties']}, set())
+        self.assertIn('scanned_no_text', {u['code'] for u in q['q2']['uncertainties']})
+        sg = [u for u in q['q2']['uncertainties'] if u['code'] == 'scanned_no_text']
+        self.assertEqual(sg[0].get('file'), 'scans/field-sheet.pdf')
+        # determinism across runs: result, report, side artifacts and staged tree are byte-identical
+        out2 = self.tmp / 'staged_out2'
+        cp2 = run_lq(['run', case_path, '--out', out2])
+        self.assertEqual(cp2.returncode, 0, cp2.stderr[-900:])
+        for name in ('result.json', 'report.md', 'inventory.json', 'catalog.json', 'index.json', 'answers.json', 'recovery_plan.json'):
+            self.assertEqual((out / name).read_bytes(), (out2 / name).read_bytes(), name)
+        st1 = sorted(str(p.relative_to(out / 'recovered_library')).replace('\\', '/') for p in (out / 'recovered_library').rglob('*') if p.is_file())
+        st2 = sorted(str(p.relative_to(out2 / 'recovered_library')).replace('\\', '/') for p in (out2 / 'recovered_library').rglob('*') if p.is_file())
+        self.assertEqual(st1, st2)
+        self.assertEqual(st1, sorted(st1))
+
+    def test_37_planned_staged_without_output_dir(self):
+        case_path, lib = make_case(self.tmp / 'plan', {'a.md': '# A\n\nThe flow rate was 5 L/min.\n'},
+                                   {'case_id': 'plan-1', 'library': 'library', 'operations': [{'id': 'op1', 'action': 'rename_file', 'target': 'a.md', 'new_name': 'b.md'}],
+                                    'questions': [{'id': 'q1', 'question': 'What was the flow rate?'}]})
+        sys.path.insert(0, str(SCRIPTS))
+        try:
+            import lq
+            import lq_answer
+            import lq_io
+            info = lq_io.detect_case(str(case_path))
+            scan, _ = lq._scan(info)
+            answers = lq_answer.answer_questions(scan, lq.normalize_questions(info['questions']))
+            res = lq.compose_result(info, scan, answers, case_name='plan')
+            self.assertEqual(res['operation_requests'][0]['status'], 'planned_staged')
+            self.assertEqual(res['status'], 'partial')
+            self.assertIn('operation_request_limited', {u['code'] for u in res['uncertainty']['items']})
+            self.assertFalse((lib / 'b.md').exists())
+            self.assertTrue((lib / 'a.md').is_file())
+        finally:
+            sys.path.remove(str(SCRIPTS))
 
 
 if __name__ == '__main__':

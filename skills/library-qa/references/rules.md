@@ -51,7 +51,7 @@ PDF 抽取顺序：系统 `pdftotext`（若可用）→ 同名 `.txt`/`.ocr.txt`
 - 判定：无候选、或 coverage < 0.5、或无强匹配词（df>0 且 idf≥0.8）→ `insufficient`；0.5 ≤ coverage < 0.75 → `partial`（附 `partial_coverage`）；否则 `answered`。
 - 冲突检测（answered/partial 时）：取每个不同 doc_group 的最高分支持段落，抽取最佳句中的数值断言（数值 + 最近语境词/查询词作为键）与否定极性；不同文档同键数值不同，或高词重叠但极性相反 → `conflict`：双方 claim 标 `stance=conflicting`，附 `evidence_conflict`（含 key、双方 file/paragraph/value/unit/quote），不强行裁决。
 - 引用：`quote` 为段落文本中按句子挑选的逐字子串；定位符包含 `paragraph`（从 1 开始）、可用的 `line_start`/`line_end`/`page`/`pointer`（JSON 指针）/`row`/`sheet`，以及 `char_start`/`char_end` 与 `match=exact_substring`；`sha256` 为文件字节哈希。
-- 缺口联动：问题词与缺口文件（名称/标题/标签/备注）重合，且重合 ≥2 个词或含稀有词（df=0 或 idf≥2.5）时，把该缺口按 high/medium 写入问题不确定项；`insufficient` 时未命中的缺口以 low 级别列作未检索来源。
+- 缺口联动：问题词与缺口文件（名称/标题/标签/备注）去掉提问套话后重合：≥2 个词，或单个非泛化词（不在 `GENERIC_GAP_TERMS`，如 file/data/report/version/field 等）且为稀有词（df=0 或 idf≥3.0）时记为强关联。`insufficient` 题：命中缺口按 high/medium 写入不确定项（并列入 `missing_evidence.related_gaps`），未命中的缺口以 low 级别列作未检索来源；`answered`/`partial`/`conflict` 题：只附加强关联缺口（permission_restricted/scanned_no_text/encrypted_pdf/missing_file 为 medium，其余 low），单个泛化词重合不产生缺口不确定项，避免“field/report”这类词造成噪声。
 - 问题可用 `scope`（路径/glob/文档组/版本标签列表）限定文件，`top_k` 控制候选数量。
 - 置信度：insufficient 0；conflict 0.25；其余 0.5+0.4×coverage（多文件引用 +0.05，历史版 ≤0.6，partial ≤0.45，上限 0.95）。
 
@@ -60,13 +60,13 @@ PDF 抽取顺序：系统 `pdftotext`（若可用）→ 同名 `.txt`/`.ocr.txt`
 - 问题级：insufficient_evidence、partial_coverage、evidence_conflict、historical_version_used、newer_version_exists、no_historical_version_found、version_not_found、permission_restricted、scanned_no_text、encrypted_pdf、missing_file、empty_file、unreadable_file、scope_not_found、empty_library、question_processing_error。
 - 运行级：contract_field_unfilled、operation_request_limited、empty_library、self_verify_failed、verify_unavailable、run_in_progress、input_error、skill_internal_error、scan_warning。
 - 检索/空问题：empty_query（检索请求为空文本）、empty_question（空问题，问题级附 empty_query 与 insufficient_evidence）、no_search_hits（检索请求无命中）、historical_version_used、no_historical_version_found。
-- 操作请求：不新增问题级代码；被拒绝/不支持的操作在 `operation_requests[]` 中标 `refused`/`unsupported`，并追加运行级 `operation_request_limited`。
+- 操作请求：不新增问题级代码；`performed`/`performed_staged` 不产生不确定项；`unsupported`（或无输出目录绑定时的 `planned_staged`）在 `operation_requests[]` 中标注并追加运行级 `operation_request_limited`（使状态为 `partial`）。
 - 每项含 `code`/`level`（low|medium|high）/`message`，可选 `file`、`question_id`、`overlap_terms`、`missing_terms`、`conflicts`。
 
 ## 7. 输出卫生
 
 - `result.json` 只写相对路径（资料库根记为 `.`），不写本机绝对路径、时间戳或随机数；同一输入重复运行应得到字节一致的结果。
-- JSON 采用确定性紧凑可读格式（短标量与短容器与键同行，长容器逐键换行，键顺序固定，UTF-8 无 BOM），在保持 diff 可读的同时控制体积（样例 result.json 约 93KB）。
+- JSON 采用确定性紧凑可读格式（短标量与短容器与键同行，长容器逐键换行，键顺序固定，UTF-8 无 BOM），在保持 diff 可读的同时控制体积（样例 result.json 约 89KB；顶层按 case_id/status/summary/questions/citations/uncertainty 在前、library 在后排序，便于先读答案）。
 - 受限文件的内容永不出现在 result.json、report.md、日志或引用中。
 - 回答文本内联引用：`answered`/`partial`/`conflict` 的每个证据句后附 `[cNNN]`（可与多条引用并列 `[c001, c002]`），`verify` 对缺失标记给出 `answer_missing_citation_marker` 警告。
 
@@ -77,7 +77,7 @@ PDF 抽取顺序：系统 `pdftotext`（若可用）→ 同名 `.txt`/`.ocr.txt`
 - 无匹配：问题 `insufficient` 并在 `answer` 中写明缺失查询词、仍需核查的文档（`Documents that still need checking ...` / `仍需核查的文档…`）与低于阈值的弱候选段落；`missing_evidence` 给出同样信息的结构化版本。
 - 多文档冲突：`conflict`，双方引用都保留并在 `claims[].stance=conflicting` 标注，`answer` 末尾附全部 `[cNNN]`，附 `evidence_conflict`。
 - 超长文档：见 §1 读取上限，登记 `too_large`/`oversized_file` 缺口，不参与检索，问题涉及时按缺口联动给出不确定项。
-- 操作请求：变更类（delete/remove/purge/overwrite/move/rename/edit 等）一律 `refused`；可映射到只读步骤的记 `performed`；其余记 `unsupported`；输入资料库始终只读。
+- 操作请求：输出/只读类映射到已执行步骤记 `performed`（附 `artifact`）；变更类（delete/remove/purge/overwrite/move/rename/merge/dedupe/archive/copy/repair/modify 等）不改输入，在输出目录 `recovered_library/` 暂存副本上演练并记 `performed_staged`（`input_untouched=true`、`staged_copy`、`changes[]` 带 `sha256`：staged_delete/staged_rename/staged_move/staged_copy/staged_merge/staged_remove_duplicate/staged_repair_alias/staged_write_mapping/staged_queue_edit）；受限文件不进入暂存副本（记入 `staged_copy.skipped`）；目标按精确路径→唯一后缀/基名→语义名（duplicates/aliases/old_versions）解析，改名/移动/复制从 `new_name`/`to`/`destination`/`dir` 等参数取目标；无法推断具体改动时只准备暂存副本或写待人工确认队列，不虚构改动；无法识别记 `unsupported`。`compose_result` 未绑定输出目录时变更类记 `planned_staged`；输入资料库始终只读。
 - 运行兜底：`run` 启动即写诚实占位（`status=partial`、`run_in_progress`、契约字段 null 占位），结束时覆盖；输入错误（缺失/非 JSON/非对象）写诚实兜底（能解析出 case 对象时为 `partial`，否则 `blocked`，不确定项 `input_error`）并返回 2；未预期异常写 `partial` 兜底（`skill_internal_error`）并返回 0（兜底写出成功时）。`verify` 内部异常转为结构化 `verify_internal_error`；`run` 遇此保留原状态并记 `verify_unavailable`（不降级），只有真实自查错误才降为 `partial` 并记 `self_verify_failed`。
 - 检索体积上限：显式 `searches` 请求每个 `top_k` 上限 5；由问题派生的 `s-<qid>` 请求每个上限 3；`search_log.top_candidates` 最多 3 条且每条 `matched_terms` 最多 8 个。
 
@@ -88,5 +88,6 @@ PDF 抽取顺序：系统 `pdftotext`（若可用）→ 同名 `.txt`/`.ocr.txt`
 - `permissions`：`policy=restricted_sources_are_never_read`、`restricted_files[]`、`unreadable_files[]`、`by_file{}`、`counts{}`。
 - `index`：`query_mode`、`indexed_files[]`（含 sha256/authority/version_state/version/doc_group/paragraphs）、`excluded_files[]`（含 reason）、计数、词表规模、字段列表与阈值。
 - `search_results`：`source`（search_requests | questions）、`requested`、`entries[]`、`counts{requests, with_hits, no_match, total_hits}`；每个命中均可用 `verify` 重新抽取核对。
-- `recovery`：`actions[]`（deduplicate/redirect_alias/record_gap/record_failure/abstain/report_conflict/partial_answer_with_caveat/report_unfulfilled_request 等，状态 auto_recovered | recorded | open）、`counts{}`、`unresolved[]`（source_gap、alias_unresolved、version_ambiguity、insufficient_evidence、evidence_conflict 等）。
-- `operation_requests`：每个请求的 `id`、`requested_action`、`target`、`mapped_step`、`status`（performed | refused | unsupported）、`detail`。
+- `recovery`：`actions[]`（deduplicate/redirect_alias/record_gap/record_failure/abstain/report_conflict/partial_answer_with_caveat/stage_requested_change/report_unfulfilled_request 等，状态 auto_recovered | recorded | staged | open）、`counts{actions, auto_recovered, recorded, staged, open, unresolved}`、`unresolved[]`（source_gap、alias_unresolved、version_ambiguity、insufficient_evidence、evidence_conflict 等）。
+- `operation_requests`：每个请求的 `id`、`requested_action`、`target`、`params`、`source`、`mapped_step`、`status`（performed | performed_staged | planned_staged | unsupported）、`detail`；`performed` 附 `artifact`；`performed_staged` 附 `input_untouched`、`staged_root`、`staged_copy{files, total_bytes, skipped_count, skipped}`、`changes[]`（`change`、`path`/`from`/`to`、`sha256`，合并/映射类另有 `sources`/`entries`/`canonical`）。
+- 输出目录侧文件（确定性，无绝对路径）：`report.md`、`inventory.json`（`case_id`+`library` 全量）、`catalog.json`（`metadata`+`permissions`）、`index.json`（`index` 摘要）、`answers.json`（`status`+`questions`+`citations`+`uncertainty`+`search_results`）、`recovery_plan.json`（`recovery`+`operation_requests`+`staged_copy` 汇总+请求步 `operations`）；暂存副本位于 `recovered_library/`，其 `_recovery/` 下可含 `alias_map.json`（去重/别名映射）与 `pending_edits.json`（待人工确认的改写队列）。

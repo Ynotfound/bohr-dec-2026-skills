@@ -1,11 +1,15 @@
-"""IO, tolerant case normalisation, document registry and sentence splitting."""
+"""IO, tolerant case normalisation, document registry and sentence splitting (wb-policy-v2)."""
 from __future__ import annotations
 import hashlib, json, re, zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 TOOL = "writing-boundary"
-POLICY = "wb-policy-v1"
+POLICY = "wb-policy-v2"
+ENTRY_NAMES = ("input.json", "case.json", "case_input.json", "task_input.json")
+VALID_ROLES = ("original", "edited", "draft", "document", "note", "quote", "evidence", "requests")
+NON_MATERIAL_DIRS = ("materials", "common", "output", "outputs", "work", ".git", "__pycache__", "assets", "tests", "node_modules")
+EXCLUDED_FILE_NAMES = ("task.md", "readme.md", "output-requirements.md", "output_requirements.md", "requests.json") + ENTRY_NAMES
 
 class WBError(Exception):
     def __init__(self, code, message):
@@ -108,10 +112,20 @@ def split_sentences(text):
                 out.append({"sid": "S%02d" % (len(out) + 1), "para": pidx, "idx": len(out), "text": s})
     return out
 
+def split_paragraphs(text):
+    """Deterministic paragraph splitting: blank-line separated, else single newlines, else whole text."""
+    t = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not t:
+        return []
+    paras = [p.strip() for p in re.split(r"\n\s*\n", t) if p.strip()]
+    if len(paras) <= 1:
+        paras = [p.strip() for p in t.split("\n") if p.strip()]
+    return paras
+
 # ---------- material extraction ----------
 PARA_KEYS = ("paragraphs", "paragraph", "sentences", "sections", "blocks")
 TEXT_KEYS = ("text", "content", "body", "full_text", "translation")
-META_KEYS = ("document_id", "doc_id", "id", "version", "label", "status", "editor", "language", "lang", "title", "notes", "note")
+META_KEYS = ("document_id", "doc_id", "id", "version", "label", "status", "editor", "language", "lang", "title", "notes", "note", "role", "kind")
 REQUEST_KEYS = ("requests", "turns", "rounds", "messages", "dialogue", "conversation")
 MATERIAL_KEYS = ("materials", "files", "attachments", "documents", "resources")
 TEXT_FIELDS = ("text", "request", "content", "prompt", "user", "instruction", "message", "query")
@@ -172,7 +186,7 @@ def _collect_strings(value, out):
             _collect_strings(v, out)
 
 UNSUP_KEYS = ("unsupported_hedges", "hedges_to_remove", "unfounded_hedges", "remove_hedges", "overhedging", "unsupported")
-SUP_KEYS = ("supported_results", "supported", "sourced_results", "keep_results", "results")
+SUP_KEYS = ("supported_results", "supported", "sourced_results", "keep_results", "results", "verified_results")
 LIM_KEYS = ("limitations", "limitation", "limits", "caveats")
 PROT_KEYS = ("protected_numbers", "numbers", "facts")
 
@@ -186,45 +200,59 @@ def _dedupe(items):
 def parse_evidence(obj):
     out = {"present": obj is not None, "unsupported_hedges": [], "supported_results": [],
            "limitations": [], "protected_numbers": [], "raw": obj if obj is not None else {}}
+    if isinstance(obj, list):
+        for it in obj:
+            if isinstance(it, str) and it.strip():
+                out["limitations"].append(it.strip())
     if isinstance(obj, dict):
         for k in UNSUP_KEYS:
-            _collect_strings(obj.get(k), out["unsupported_hedges"])
+            if k in obj:
+                _collect_strings(obj.get(k), out["unsupported_hedges"])
         for k in SUP_KEYS:
-            _collect_strings(obj.get(k), out["supported_results"])
+            if k in obj:
+                _collect_strings(obj.get(k), out["supported_results"])
         for k in LIM_KEYS:
-            _collect_strings(obj.get(k), out["limitations"])
+            if k in obj:
+                _collect_strings(obj.get(k), out["limitations"])
         vals = []
         for k in PROT_KEYS:
-            _collect_strings(obj.get(k), vals)
+            if k in obj:
+                _collect_strings(obj.get(k), vals)
         out["protected_numbers"].extend(vals)
         for k in ("unsupported_hedges", "supported_results", "limitations", "protected_numbers"):
             out[k] = _dedupe(out[k])
     return out
 
 def infer_role(name, meta, text):
-    low = name.lower()
-    if "coauthor" in low or "note" in low or "comment" in low:
+    meta = meta or {}
+    explicit = str(meta.get("role") or meta.get("kind") or "").strip().lower()
+    if explicit in VALID_ROLES:
+        return explicit
+    low = (name or "").lower()
+    if any(k in low for k in ("coauthor", "note", "comment", "\u610f\u89c1", "\u6279\u6ce8", "review")):
         return "note"
-    if "quote" in low or "excerpt" in low:
+    if any(k in low for k in ("quote", "excerpt", "\u5f15\u6587", "\u6458\u5f55")):
         return "quote"
-    if "evidence" in low:
+    if any(k in low for k in ("evidence", "research_record", "research-record", "\u7814\u7a76\u8bb0\u5f55")):
         return "evidence"
     if "request" in low:
         return "requests"
     ver = str(meta.get("version", "")).lower().strip()
     status = str(meta.get("status", "")) + str(meta.get("label", ""))
-    if "editor" in low or "revised" in low or re.search(r"(?:^|[-_])v\d+(?:[-_.]|$)", low) or ver in ("v2", "v3", "v4", "2", "3", "new", "edited", "revised") or "\u6539\u7a3f" in status:
+    if ("editor" in low or "revised" in low or "\u6539\u7a3f" in low or "\u7f16\u8f91" in low or "\u4fee\u8ba2" in low
+            or re.search(r"(?:^|[-_])v\d+(?:[-_.]|$)", low) or ver in ("v2", "v3", "v4", "2", "3", "new", "edited", "revised")
+            or "\u6539\u7a3f" in status):
         return "edited"
-    if "draft" in low or "\u521d\u7a3f" in low:
+    if "draft" in low or "\u521d\u7a3f" in low or "\u6295\u7a3f" in low:
         return "draft"
-    if "source" in low or "manuscript" in low or "\u539f\u7a3f" in low:
+    if "source" in low or "manuscript" in low or "\u539f\u7a3f" in low or "\u539f\u6587" in low:
         return "original"
     return "document"
 
 VER_WORDS = {"editor", "revised", "edited", "new", "final", "updated", "latest", "copy", "revision", "rev"}
 
 def family_of(name):
-    stem = Path(name).stem.lower()
+    stem = Path(str(name)).stem.lower()
     toks = [t for t in re.split(r"[^a-z0-9]+", stem) if t]
     kept = [t for t in toks if not (t in VER_WORDS or re.fullmatch(r"v\d+|\d+", t))]
     return "-".join(kept) if kept else stem
@@ -294,6 +322,20 @@ def _requests_from_obj(obj):
             return [{"id": rid, "text": v, "attachments": _req_attachments(obj), "raw": obj}]
     return []
 
+def _requests_from_any(obj):
+    if isinstance(obj, dict):
+        return _requests_from_obj(obj)
+    if isinstance(obj, list):
+        out = []
+        for i, it in enumerate(obj):
+            tx = _req_text(it)
+            if tx and tx.strip():
+                out.append({"id": _req_id(it, i), "text": tx, "attachments": _req_attachments(it), "raw": it})
+        return out
+    if isinstance(obj, str) and obj.strip():
+        return [{"id": "R01", "text": obj, "attachments": [], "raw": obj}]
+    return []
+
 def _materials_inline(value):
     items = []
     if isinstance(value, dict):
@@ -330,29 +372,151 @@ def _load_material_file(path, display_name, warnings):
     warnings.append("跳过不支持的素材类型: %s" % display_name)
     return None
 
+def _safe_load_json(path):
+    try:
+        return load_json(path)
+    except Exception:
+        return None
+
+def _entry_score(obj):
+    if not isinstance(obj, dict):
+        return 0
+    score = 0
+    rl = _requests_from_obj(obj)
+    if any((r.get("text") or "").strip() for r in rl):
+        score += 4
+    for k in MATERIAL_KEYS:
+        if obj.get(k):
+            score += 3
+            break
+    for k in ("evidence", "research_record"):
+        if obj.get(k) is not None:
+            score += 2
+            break
+    if any(k in obj for k in ("case", "case_id", "output_contract", "required_fields", "title")):
+        score += 1
+    return score
+
+def discover_entry(path):
+    """Find the case entry file from a file or directory (input.json/case.json or one-level case dirs)."""
+    p = Path(path)
+    if p.is_file():
+        return str(p)
+    if not p.is_dir():
+        return None
+    for nm in ENTRY_NAMES:
+        c = p / nm
+        if c.is_file():
+            return str(c)
+    sub_hits = []
+    for sub in sorted(p.iterdir()):
+        if not sub.is_dir() or sub.name in NON_MATERIAL_DIRS:
+            continue
+        for nm in ENTRY_NAMES:
+            c = sub / nm
+            if c.is_file():
+                sub_hits.append((sub.name, str(c)))
+                break
+        else:
+            for sub2 in sorted(sub.iterdir()):
+                if not sub2.is_dir() or sub2.name in NON_MATERIAL_DIRS:
+                    continue
+                for nm in ENTRY_NAMES:
+                    c = sub2 / nm
+                    if c.is_file():
+                        sub_hits.append((sub.name + "/" + sub2.name, str(c)))
+                        break
+    if sub_hits:
+        if len(sub_hits) == 1:
+            return sub_hits[0][1]
+        ranked = sorted(sub_hits, key=lambda x: (-_entry_score(_safe_load_json(x[1])), x[1]))
+        return ranked[0][1]
+    tops = []
+    for f in sorted(p.iterdir()):
+        if not f.is_file() or f.suffix.lower() != ".json" or f.name.lower() in EXCLUDED_FILE_NAMES:
+            continue
+        if "evidence" in f.name.lower():
+            continue
+        obj = _safe_load_json(f)
+        if isinstance(obj, dict) and any(k in obj for k in ("request", "requests", "turns", "materials", "case_id", "case")):
+            sc = _entry_score(obj)
+            if sc > 0:
+                tops.append((sc, str(f)))
+    if tops:
+        tops.sort(key=lambda x: (-x[0], x[1]))
+        return tops[0][1]
+    return None
+
+def locate_paths(path):
+    """Discover the conventional layout: entry input file, task.md, common/output-requirements.md, materials dir."""
+    p = Path(path)
+    info = {"input": str(path), "dir": None, "input_file": None, "task_md": None,
+            "output_requirements": None, "materials_dir": None}
+    root = p if p.is_dir() else p.parent
+    info["dir"] = str(root)
+    entry = discover_entry(p)
+    info["input_file"] = entry
+    bases = [root]
+    if entry:
+        eb = Path(entry).parent
+        if eb != root:
+            bases.append(eb)
+    for b in bases:
+        if info["task_md"] is None:
+            for nm in ("task.md", "TASK.md"):
+                c = b / nm
+                if c.is_file():
+                    info["task_md"] = str(c)
+                    break
+        if info["output_requirements"] is None:
+            for nm in ("common/output-requirements.md", "output-requirements.md", "output_requirements.md"):
+                c = b / nm
+                if c.is_file():
+                    info["output_requirements"] = str(c)
+                    break
+        if info["materials_dir"] is None and (b / "materials").is_dir():
+            info["materials_dir"] = str(b / "materials")
+    return info
+
+def _material_dirs(base, root):
+    dirs = []
+    for d in (base / "materials", root / "materials"):
+        if d.is_dir() and d not in dirs:
+            dirs.append(d)
+    return dirs
+
 def load_case(path):
-    """Load case.json or directory into a normalised case dict (tolerant to schema variants)."""
+    """Load case input (json/txt/md/docx or directory) into a normalised case dict (tolerant to layout variants)."""
     p = Path(path)
     if not p.exists():
         raise WBError("WB_FILE", "输入不存在: %s" % path)
-    base = p.parent if p.is_file() else p
+    root = p if p.is_dir() else p.parent
+    located = locate_paths(path)
+    was_dir = p.is_dir()
+    if was_dir:
+        entry = discover_entry(p)
+        if entry is None:
+            raise WBError("WB_FORMAT", "目录中未找到输入文件（input.json/case.json 或含请求的 JSON）: %s" % path)
+        p = Path(entry)
+    base = p.parent
     raw, warnings = {}, []
-    if p.is_file():
-        suffix = p.suffix.lower()
-        if suffix == ".json":
-            raw = load_json(p)
-            if not isinstance(raw, dict):
-                raw = {"requests": raw} if isinstance(raw, list) else {"request": str(raw)}
-        elif suffix in (".txt", ".md"):
-            raw = {"request": read_text(p)}
-        elif suffix == ".docx":
-            raw = {"request": docx_text(p)}
-        else:
-            raise WBError("WB_FORMAT", "不支持的输入格式: %s (支持 .json/.txt/.md/.docx 或目录)" % suffix)
+    suffix = p.suffix.lower()
+    if suffix == ".json":
+        raw = load_json(p)
+        if not isinstance(raw, dict):
+            raw = {"requests": raw} if isinstance(raw, list) else {"request": str(raw)}
+    elif suffix in (".txt", ".md"):
+        raw = {"request": read_text(p)}
+    elif suffix == ".docx":
+        raw = {"request": docx_text(p)}
+    else:
+        raise WBError("WB_FORMAT", "不支持的输入格式: %s (支持 .json/.txt/.md/.docx 或目录)" % suffix)
 
     cands = [raw]
     if isinstance(raw.get("case"), dict):
         cands.append(raw["case"])
+    if isinstance(raw.get("input"), dict):
+        cands.append(raw["input"])
 
     case_id = ""
     for c in cands:
@@ -362,7 +526,7 @@ def load_case(path):
         if case_id:
             break
     if not case_id:
-        case_id = p.stem if p.is_file() else p.name
+        case_id = p.stem if p.is_file() else root.name
 
     requests = []
     for c in cands:
@@ -382,21 +546,56 @@ def load_case(path):
         if "evidence" in c and c["evidence"] is not None:
             ev_obj = c["evidence"]; break
 
+    seen_req_files = set()
+    req_search_dirs = []
+    for d in [base, root] + _material_dirs(base, root):
+        if d.is_dir() and d not in req_search_dirs:
+            req_search_dirs.append(d)
+    for d in req_search_dirs:
+        rj = d / "requests.json"
+        if not rj.is_file() or rj.resolve() in seen_req_files:
+            continue
+        seen_req_files.add(rj.resolve())
+        robj = _safe_load_json(rj)
+        if robj is None:
+            warnings.append("requests.json 解析失败，已忽略")
+            continue
+        rlist = [r for r in _requests_from_any(robj) if (r.get("text") or "").strip()]
+        if not rlist:
+            continue
+        in_materials = d.name == "materials"
+        if requests:
+            continue
+        if in_materials and len(rlist) != 1:
+            warnings.append("材料中的 requests.json 含 %d 条请求，未自动读取以免提前看到后续轮次；请用 --request/--request-id 指定本轮请求" % len(rlist))
+            continue
+        requests = rlist
+        if len(rlist) > 1:
+            warnings.append("requests.json 含 %d 条请求（多轮）；逐轮规划时请用 --request-id 或 --request 指定本轮" % len(rlist))
+
     disk_files = {}
-    mat_dir = base / "materials"
-    if mat_dir.is_dir():
-        for f in sorted(mat_dir.rglob("*")):
-            if f.is_file():
+    for md in _material_dirs(base, root):
+        for f in sorted(md.rglob("*")):
+            if f.is_file() and f.name.lower() != "requests.json":
                 disk_files.setdefault(f.name, f)
-    if p.is_dir():
+    if was_dir and base == root:
         for f in sorted(base.iterdir()):
-            if f.is_file() and f.suffix.lower() in (".txt", ".md", ".json", ".docx") and f.name != "requests.json":
+            low = f.name.lower()
+            if not f.is_file() or low in EXCLUDED_FILE_NAMES:
+                continue
+            if f.suffix.lower() in (".txt", ".md", ".json", ".docx"):
+                try:
+                    if f.resolve() == p.resolve():
+                        continue
+                except OSError:
+                    pass
                 disk_files.setdefault(f.name, f)
     for nm in list(inline.keys()):
         if inline[nm] is None and nm not in disk_files:
-            for cand in (mat_dir / nm, base / nm):
+            for cand in (base / nm, base / "materials" / nm, root / "materials" / nm, root / nm):
                 if cand.is_file():
                     disk_files[nm] = cand
+                    break
 
     raw_materials = []
     for nm in sorted(inline.keys()):
@@ -418,6 +617,8 @@ def load_case(path):
     for nm, text, obj, origin in raw_materials:
         meta = _meta_from_obj(obj)
         role = infer_role(nm, meta, text)
+        if role == "requests" and not text.strip():
+            continue
         rec = {"name": nm, "role": role, "family": family_of(nm),
                "doc_id": meta.get("document_id") or meta.get("doc_id") or meta.get("id") or "",
                "version": meta.get("version", ""), "label": meta.get("label") or meta.get("title") or "",
@@ -429,6 +630,12 @@ def load_case(path):
                 ev_obj = obj if obj is not None else text
             continue
         if role == "requests":
+            if not requests and text.strip():
+                rlist = _requests_from_any(obj if obj is not None else text)
+                if len(rlist) == 1 and (rlist[0].get("text") or "").strip():
+                    requests = rlist
+                elif len(rlist) > 1:
+                    warnings.append("材料中的 requests.json 含 %d 条请求，未自动读取以免提前看到后续轮次；请用 --request/--request-id 指定本轮请求" % len(rlist))
             continue
         if not text.strip():
             warnings.append("素材内容为空: %s" % nm)
@@ -465,7 +672,7 @@ def load_case(path):
             title = c["title"]; break
 
     return {"tool": TOOL, "policy": POLICY, "case_id": case_id, "title": title, "source_path": str(p),
-            "raw": raw, "requests": requests, "materials": materials, "documents": docs,
+            "located": located, "raw": raw, "requests": requests, "materials": materials, "documents": docs,
             "evidence": evidence, "required_fields": required_fields, "output_contract": contract,
             "warnings": warnings, "synthetic": synthetic}
 
@@ -484,6 +691,21 @@ def find_doc(case, ref):
             return d
         if d.get("doc_id") and d["doc_id"].lower() == r:
             return d
+    return None
+
+def find_material(case, ref):
+    """Resolve any material (document, evidence, requests, skipped) by filename or stem."""
+    if not ref:
+        return None
+    r = str(ref).strip().lower()
+    base = Path(r).name
+    mats = case.get("materials", [])
+    for m in mats:
+        if m["name"].lower() == r or Path(m["name"]).name.lower() == base:
+            return m
+    for m in mats:
+        if Path(m["name"]).stem.lower() == Path(base).stem.lower():
+            return m
     return None
 
 def primary_documents(case):

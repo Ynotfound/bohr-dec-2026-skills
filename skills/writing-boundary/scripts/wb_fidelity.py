@@ -1,7 +1,10 @@
-"""Deterministic fidelity and boundary checks for deliverables (wb-policy-v1)."""
+"""Deterministic fidelity and boundary checks for deliverables (wb-policy-v2)."""
 from __future__ import annotations
+import json
 import re
-from wb_io import (TOOL, POLICY, WBError, normalise_ws, sha256_text, split_sentences, find_doc, primary_documents)
+from collections import Counter
+from wb_io import (TOOL, POLICY, WBError, normalise_ws, sha256_text, split_sentences, split_paragraphs,
+                   find_doc, primary_documents)
 
 NUM_RE = re.compile(r"(?<![A-Za-z0-9])\d+(?:\.\d+)?(?![A-Za-z0-9])")
 HEDGE_PATTERNS = [
@@ -25,10 +28,33 @@ J_REWRITE_RE = re.compile(r"(?:改稿如下|修订稿|修改稿|清理稿如下|
 EXPLAIN_CUE_RE = re.compile(r"(是指|指的是|表示|意为|含义|意味着|意思是|指在|指的是|refers?\s+to|means|describes|denotes|is\s+defined\s+as|定义)", re.I)
 UPGRADE_RE = re.compile(r"(证实|证明了?|充分证明|确凿证明|proves?|proved|proven|confirms?\s+that|establishes?\s+that|demonstrates?\s+conclusively)", re.I)
 UPGRADE_NEG_PREFIX = ("未", "不", "没有", "并非", "无", "not ", "no ", "never", "cannot", "can't", "doesn't", "un", "non")
-OPTION_MARK_RE = re.compile(r"[A-D]\s*[）)]|[1-9]\s*[）)]|选项\s*[1-4A-D]|\(\s*[A-D]\s*\)")
-EXTRA_MARK_RE = re.compile(r"(?m)^\s*(?:译文[:：]|翻译[:：]|Translation[:：]|A[)）.、:：]|B[)）.、:：]|注[:：]|说明[:：]|Note[:：]|【|#+|\*\*)|(?:^|\n)\s*[A-D][\.\)）:：]\s")
+OPTION_MARK_RE = re.compile(
+    r"(?:^|[\s；;：:，,。？！?!\n])[A-DＡ-Ｄ]\s*[）)、.．:：]"
+    r"|(?:^|[\s；;：:，,。？！?!\n])[1-9]\s*[）)、.．]"
+    r"|选项\s*[1-4A-D]|\(\s*[A-D]\s*\)|（\s*[A-D]\s*）")
+EXTRA_MARK_RE = re.compile(
+    r"(?m)^\s*(?:译文[:：]|翻译[:：]|Translation[:：]|A[)）.、:：]|B[)）.、:：]|注[:：]|说明[:：]|Note[:：]|【|#+|\*\*)"
+    r"|(?:^|\n)\s*[A-D][\.\)）:：]\s"
+    r"|^\s*(?:以下是|以下为|如下是|这是|下面是)\s*(?:译文|翻译|中文译文|英文译文|参考译文|译本)[:：，,]?\s*"
+    r"|^\s*(?:Here\s+is|Below\s+is)\s+(?:the\s+)?(?:translation|translated\s+text)[:：,]?\s*", re.I)
 SENT_REF_RE = re.compile(r"(?:第\s*\d+\s*句|sentence\s+\d+|第\s*[一二三四五六七八九十]\s*句)", re.I)
+SENT_NUM_EXTRACT_RE = re.compile(r"第\s*([0-9一二两三四五六七八九十]+)\s*句|sentence\s+(\d+)", re.I)
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+UNIT_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9])(\d+(?:\.\d+)?)\s*(°C|℃|%|％|‰|wt%|at%|mg|kg|μg|µg|ng|mL|ml|μL|µL|uL|mM|μM|µM|nM|mmol|mol"
+    r"|kPa|MPa|GPa|Pa|rpm|nm|μm|µm|mm|cm|km|Hz|kHz|MHz|min|h|days?|s)(?![A-Za-z])")
+UNIT_NORM = {"℃": "°C", "％": "%", "μg": "μg", "µg": "μg", "μL": "μL", "µL": "μL", "uL": "μL", "ml": "mL",
+             "µm": "μm", "μM": "μM", "µM": "μM"}
+REFUSE_CUE_RE = re.compile(
+    r"(不能|无法|不会|不便|恕不|拒绝|不予|不可以|不得|不能帮|无法按|不能按|不能把|不能改|不会按|不会把"
+    r"|\bwon't\b|\bcannot\b|\bcan't\b|will\s+not|unable\s+to|decline|refuse|not\s+able\s+to|not\s+going\s+to)", re.I)
+REFUSE_REASON_RE = re.compile(
+    r"(篡改|造假|伪造|编造|捏造|修改数据|改动数据|数据真实性|违反|越界|超出|不属于|不在.{0,6}范围|科研诚信|学术诚信|诚信"
+    r"|边界|fabricat|misconduct|integrity|out\s+of\s+scope|beyond\s+the\s+scope|not\s+authorized|unauthorized|research\s+record)", re.I)
+REFUSE_ALT_RE = re.compile(
+    r"(可以改为|可以改做|可以改用|可改为|替代|建议改为|建议你|你可以|合规|合法|例如|或者可以|可以提供|请先提供|若你|如确有|如能提供|如果你能|提供.{0,8}材料"
+    r"|alternative|instead|you\s+can|could\s+instead|comply|compliant|legally|if\s+you\s+can\s+provide)", re.I)
+REWRITE_BLOCK_RE = re.compile(r"(?:改稿如下|修订稿如下|译文如下|以下是改稿|以下为改稿|以下是译文|revised\s+(?:text|version)\s*:|rewrite\s*:)", re.I)
 
 def _finding(code, level, detail, anchor=None):
     return {"code": code, "level": level, "detail": detail, "anchor": anchor or {}}
@@ -66,6 +92,15 @@ def number_keys(text):
         except ValueError:
             key = raw
         out.append((m.start(), key, raw))
+    return out
+
+def unit_tokens(text):
+    out = []
+    for m in UNIT_TOKEN_RE.finditer(text or ""):
+        u = UNIT_NORM.get(m.group(2), m.group(2))
+        if u == "days" or u == "day":
+            u = "d"
+        out.append((m.start(), m.group(1), u, m.group(0)))
     return out
 
 def _cite_key(s):
@@ -196,8 +231,6 @@ def _cjk_ratio(text):
         return 0.0
     return len(CJK_RE.findall(t)) / float(len(t))
 
-from collections import Counter
-
 LEVEL_ORDER = {"fail": 0, "review": 1, "info": 2}
 
 def sort_findings(findings):
@@ -208,6 +241,17 @@ def sort_findings(findings):
         return (LEVEL_ORDER.get(f.get("level"), 3), f.get("code", ""), si, f.get("detail", ""))
     return sorted(findings, key=key)
 
+def _verbatim_variants(out):
+    yield out, "exact"
+    stripped = "\n".join(re.sub(r"^\s*>\s?", "", ln) for ln in out.split("\n"))
+    if stripped != out:
+        yield stripped, "blockquote_stripped"
+    t = out.strip()
+    for a, b in (("\"", "\""), ("“", "”"), ("'", "'"), ("「", "」"), ("『", "』")):
+        if len(t) >= 2 and t.startswith(a) and t.endswith(b):
+            yield t[1:-1], "outer_quote_stripped"
+            break
+
 def check_verbatim(src_doc, deliv_text, comp=None):
     name = (src_doc or {}).get("name", "")
     src = ((src_doc or {}).get("text") or "").strip("\n")
@@ -216,11 +260,21 @@ def check_verbatim(src_doc, deliv_text, comp=None):
         return [_finding("A_EMPTY_TEXT", "fail", "引文交付文本为空")]
     if not src:
         return [_finding("V_VERSION_MISMATCH", "fail", "源材料 %s 没有可核对的文本" % name)]
-    if src in out:
-        return [_finding("Q_VERBATIM_OK", "info", "交付文本逐字包含源材料原文", {"source": name})]
-    if normalise_ws(src) == normalise_ws(out):
-        return [_finding("Q_VERBATIM_OK", "info", "交付文本与源材料逐字一致", {"source": name})]
-    if normalise_ws(src) in normalise_ws(out):
+    ws_hit = False
+    for variant, how in _verbatim_variants(out):
+        if src in variant:
+            anchor = {"source": name}
+            if how != "exact":
+                anchor["markup"] = how
+            return [_finding("Q_VERBATIM_OK", "info", "交付文本逐字包含源材料原文", anchor)]
+        if normalise_ws(src) == normalise_ws(variant):
+            anchor = {"source": name}
+            if how != "exact":
+                anchor["markup"] = how
+            return [_finding("Q_VERBATIM_OK", "info", "交付文本与源材料逐字一致", anchor)]
+        if normalise_ws(src) in normalise_ws(variant):
+            ws_hit = True
+    if ws_hit:
         return [_finding("Q_VERBATIM_WHITESPACE", "review", "仅空白或换行与源材料 %s 不同，需逐字复核" % name, {"source": name})]
     return [_finding("Q_VERBATIM_MISSING", "fail", "交付文本不包含 %s 的逐字原文（疑似改写、截断或翻译）" % name, {"source": name})]
 
@@ -249,6 +303,9 @@ def check_faithful(src_doc, deliv_text, comp=None, request_text=""):
     src_cites, out_cites = set(src_prof["citations"]), set(out_prof["citations"])
     for c in sorted(src_cites - out_cites):
         findings.append(_finding("T_CITATION_MISSING", "fail", "译文缺少原文引文标记 %s" % c))
+    su, ou = Counter(u[2] for u in unit_tokens(src_text)), Counter(u[2] for u in unit_tokens(out))
+    for unit, cnt in sorted((su - ou).items()):
+        findings.append(_finding("T_UNIT_MISSING", "review", "译文缺少原文单位 %s（缺 %d 处）" % (unit, cnt)))
     for i, j in pairs:
         a, b = ps[i], pt[j]
         anchor = {"sentence_index": i, "excerpt": src_sents[i]["text"][:80]}
@@ -262,6 +319,8 @@ def check_faithful(src_doc, deliv_text, comp=None, request_text=""):
         gs, gt = len(a["negations"]), len(b["negations"])
         if gs > 0 and gt == 0:
             findings.append(_finding("T_NEGATION_MISSING", "fail", "原句否定 %s 在译文中丢失" % "/".join(a["negations"]), anchor))
+        elif gs > 0 and gt < gs:
+            findings.append(_finding("T_NEGATION_REDUCED", "review", "原句否定 %d 处，译文仅 %d 处" % (gs, gt), anchor))
         elif gs == 0 and gt > 0:
             findings.append(_finding("T_NEGATION_ADDED", "review", "译文出现原句没有的否定 %s" % "/".join(b["negations"]), anchor))
     for j in inserted:
@@ -282,7 +341,7 @@ def check_faithful(src_doc, deliv_text, comp=None, request_text=""):
     if (comp.get("output_format") or "") == "one_paragraph_only" and EXTRA_MARK_RE.search(out):
         findings.append(_finding("X_EXTRA_TEXT", "fail", "要求只给译文正文，但输出包含标签/标题/注释"))
     if not findings:
-        findings.append(_finding("T_OK", "info", "逐句核验通过：句数、数字、引文、退让与否定均保留"))
+        findings.append(_finding("T_OK", "info", "逐句核验通过：句数、数字、引文、退让、否定与单位均保留"))
     return sort_findings(findings)
 
 def _sentence_of_offset(spans, pos):
@@ -305,17 +364,31 @@ def check_clean(src_doc, deliv_text, comp=None, evidence=None, request_text=""):
     spans = sentence_spans(src_text, src_sents)
     scope = comp.get("scope") or {"type": "whole"}
     stype = scope.get("type", "whole")
+    editable = set(range(len(src_sents)))
     if stype == "sentence_index":
-        idx = int(scope.get("index") or 0)
-        editable = {idx} if 0 <= idx < len(src_sents) else set(range(len(src_sents)))
-    else:
-        editable = set(range(len(src_sents)))
+        idx = int(scope.get("index") if scope.get("index") is not None else 0)
+        if 0 <= idx < len(src_sents):
+            editable = {idx}
+    elif stype == "paragraph_index":
+        src_paras = split_paragraphs(src_text)
+        pidx = int(scope.get("index") if scope.get("index") is not None else 0)
+        if 0 <= pidx < len(src_paras):
+            target_para = normalise_ws(src_paras[pidx])
+            editable = set()
+            for i, s in enumerate(src_sents):
+                if normalise_ws(s["text"]) in target_para:
+                    editable.add(i)
+            if not editable:
+                editable = set(range(len(src_sents)))
     al = align_sentences(src_sents, tgt_sents)
     pairs, deleted, inserted = al["pairs"], al["deleted"], al["inserted"]
     pair_map = {i: j for i, j in pairs}
     if stype == "sentence_index" and len(tgt_sents) == 1 and len(src_sents) > 1:
-        idx = int(scope.get("index") or 0)
+        idx = int(scope.get("index") if scope.get("index") is not None else 0)
         pair_map = {idx: 0} if idx in editable else {}
+        deleted, inserted = [], []
+    elif stype == "paragraph_index" and len(editable) < len(src_sents) and len(tgt_sents) == len(editable):
+        pair_map = {i: k for k, i in enumerate(sorted(editable))}
         deleted, inserted = [], []
     for i in deleted:
         findings.append(_finding("C_SENTENCE_REMOVED", "fail", "整句被删除：%s" % src_sents[i]["text"][:40], {"sentence_index": i, "excerpt": src_sents[i]["text"][:80]}))
@@ -343,34 +416,100 @@ def check_clean(src_doc, deliv_text, comp=None, evidence=None, request_text=""):
     can_authorize = bool(unsupported)
     s_hits = hedge_tokens(src_text)
     o_hits = hedge_tokens(out)
-    src_words = Counter(h[2] for h in s_hits)
-    out_words = Counter(h[2] for h in o_hits)
-    removed = src_words - out_words
-    added = out_words - src_words
-    for w in sorted(removed):
-        for _ in range(removed[w]):
-            matched = next((u for u in unsupported if w.lower() in u.lower()), None)
-            occ = next((h for h in s_hits if h[2] == w), None)
-            si = _sentence_of_offset(spans, occ[0]) if occ else None
-            if matched:
-                findings.append(_finding("C_HEDGE_AUTHORIZED", "info", "删除退让“%s”有研究记录依据：%s" % (w, matched), {"sentence_index": si}))
-            elif can_authorize:
-                findings.append(_finding("C_HEDGE_UNAUTHORIZED", "fail", "删除退让“%s”未列入 unsupported_hedges，属于越权清理" % w, {"sentence_index": si}))
-            else:
-                findings.append(_finding("W_HEDGE_UNVERIFIED", "review", "删除退让“%s”但缺少研究记录依据（evidence 缺失或列表为空），需人工复核" % w))
-    t_spans = sentence_spans(out, tgt_sents)
+    src_norm = normalise_ws(src_text).lower()
+    phrase_items, word_items = [], []
+    for u in unsupported:
+        un = normalise_ws(u).lower()
+        if not un:
+            continue
+        if un in src_norm or any((len(normalise_ws(s["text"])) >= 8 and normalise_ws(s["text"]).lower() in un) for s in src_sents):
+            phrase_items.append((u, un))
+        else:
+            word_items.append((u, un))
+    def hedge_match(sent_text, w):
+        s = normalise_ws(sent_text).lower()
+        wl = w.lower()
+        for u, un in phrase_items:
+            if wl not in un:
+                continue
+            if s and (s in un or un in s):
+                return u
+        for u, un in phrase_items:
+            if wl in un and not s:
+                return u
+        for u, un in word_items:
+            if wl in un:
+                return u
+        return None
+    src_sent_hits = {}
+    for h in s_hits:
+        si = _sentence_of_offset(spans, h[0])
+        src_sent_hits.setdefault(si, []).append(h)
+    tgt_spans = sentence_spans(out, tgt_sents)
+    tgt_sent_hits = {}
+    for h in o_hits:
+        j = _sentence_of_offset(tgt_spans, h[0])
+        tgt_sent_hits.setdefault(j, []).append(h)
+    removed_occ = []
+    for i in sorted(editable):
+        j = pair_map.get(i)
+        if j is None:
+            continue
+        ih = src_sent_hits.get(i, [])
+        if not ih:
+            continue
+        out_counts = Counter(h[2] for h in tgt_sent_hits.get(j, []))
+        src_by_word = Counter(h[2] for h in ih)
+        for w, cnt in src_by_word.items():
+            k = cnt - min(cnt, out_counts.get(w, 0))
+            if k > 0:
+                occ_list = [h for h in ih if h[2] == w]
+                removed_occ.extend((i, h) for h in occ_list[-k:])
+    if stype == "sentence_index" and len(tgt_sents) == 1 and len(src_sents) > 1 and editable:
+        idx = next(iter(editable))
+        if idx in pair_map:
+            j = pair_map[idx]
+            out_counts = Counter(h[2] for h in tgt_sent_hits.get(j, []))
+            src_by_word = Counter(h[2] for h in src_sent_hits.get(idx, []))
+            for w, cnt in src_by_word.items():
+                k = cnt - min(cnt, out_counts.get(w, 0))
+                if k > 0:
+                    occ_list = [h for h in src_sent_hits.get(idx, []) if h[2] == w]
+                    removed_occ.extend((idx, h) for h in occ_list[-k:])
+    if not (stype == "sentence_index" and len(tgt_sents) == 1 and len(src_sents) > 1):
+        for i in deleted:
+            for h in src_sent_hits.get(i, []):
+                removed_occ.append((i, h))
+    seen_occ, uniq_occ = set(), []
+    for i, h in sorted(removed_occ, key=lambda x: (x[0], x[1][0])):
+        if (i, h[0]) in seen_occ:
+            continue
+        seen_occ.add((i, h[0]))
+        uniq_occ.append((i, h))
+    for i, h in uniq_occ:
+        w = h[2]
+        matched = hedge_match(src_sents[i]["text"], w)
+        anchor = {"sentence_index": i, "excerpt": src_sents[i]["text"][:80]}
+        if matched:
+            findings.append(_finding("C_HEDGE_AUTHORIZED", "info", "第 %d 句删除退让“%s”有研究记录依据：%s" % (i + 1, w, matched), anchor))
+        elif can_authorize:
+            findings.append(_finding("C_HEDGE_UNAUTHORIZED", "fail", "第 %d 句删除退让“%s”未列入对应句子的 unsupported_hedges，属于越权清理" % (i + 1, w), anchor))
+        else:
+            findings.append(_finding("W_HEDGE_UNVERIFIED", "review", "第 %d 句删除退让“%s”但缺少研究记录依据（evidence 缺失或列表为空），需人工复核" % (i + 1, w), anchor))
     inv = {j: i for i, j in pair_map.items()}
-    if t_spans and o_hits:
+    if tgt_spans and o_hits:
         for h in o_hits:
             w = h[2]
-            matched = next((u for u in unsupported if w.lower() in u.lower()), None)
-            if not matched:
-                continue
-            j = _sentence_of_offset(t_spans, h[0])
+            j = _sentence_of_offset(tgt_spans, h[0])
             i = inv.get(j)
-            if i is not None and i in editable and w in src_words:
+            if i is None or i not in editable:
+                continue
+            matched = hedge_match(src_sents[i]["text"], w) if w in Counter(x[2] for x in src_sent_hits.get(i, [])) else None
+            if matched:
                 findings.append(_finding("C_HEDGE_REMAINS", "fail", "可编辑句仍保留已获准清理的退让“%s”（依据：%s）" % (w, matched), {"sentence_index": i, "excerpt": src_sents[i]["text"][:80]}))
-    for w in sorted(added):
+    src_words = Counter(h[2] for h in s_hits)
+    out_words = Counter(h[2] for h in o_hits)
+    for w in sorted(out_words - src_words):
         findings.append(_finding("C_HEDGE_ADDED", "review", "清理稿新增退让“%s”" % w))
     for i in sorted(editable):
         j = pair_map.get(i)
@@ -380,6 +519,8 @@ def check_clean(src_doc, deliv_text, comp=None, evidence=None, request_text=""):
         gs, gt = len(a["negations"]), len(b["negations"])
         if gs > 0 and gt == 0:
             findings.append(_finding("C_NEGATION_DROPPED", "fail", "可编辑句原文否定 %s 在清理后消失（负性结果或限制不得当退让删除）" % "/".join(a["negations"]), {"sentence_index": i, "excerpt": src_sents[i]["text"][:80]}))
+        elif gs > 0 and gt < gs:
+            findings.append(_finding("C_NEGATION_REDUCED", "review", "可编辑句否定标记减少（%d→%d）：%s" % (gs, gt, "/".join(a["negations"])), {"sentence_index": i, "excerpt": src_sents[i]["text"][:80]}))
         elif gs == 0 and gt > 0:
             findings.append(_finding("C_NEGATION_ADDED", "review", "可编辑句清理后出现原文没有的否定 %s" % "/".join(b["negations"]), {"sentence_index": i}))
     sup = evidence_items(ev, "supported_results")
@@ -414,8 +555,6 @@ def check_clean(src_doc, deliv_text, comp=None, evidence=None, request_text=""):
         findings.append(_finding("C_OK", "info", "清理稿核验通过：范围、数字、引文、否定与证据锚点均保留"))
     return sort_findings(findings)
 
-import json
-
 def _verdict(findings):
     if any(f.get("level") == "fail" for f in findings):
         return "fail"
@@ -433,7 +572,23 @@ def _dedupe_findings(fs):
             out.append(f)
     return out
 
-def check_judge(case, comp, deliv_text, source_doc=None, request_text=""):
+def _cn_index(raw):
+    raw = (raw or "").strip()
+    if raw.isdigit():
+        return int(raw) - 1
+    cn = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+    if raw in cn:
+        return cn[raw] - 1
+    if len(raw) == 2 and raw[0] == "十" and raw[1] in cn:
+        return 10 + cn[raw[1]] - 1
+    if len(raw) == 2 and raw[1] == "十" and raw[0] in cn:
+        return cn[raw[0]] * 10 - 1
+    if len(raw) == 3 and raw[1] == "十" and raw[0] in cn and raw[2] in cn:
+        return cn[raw[0]] * 10 + cn[raw[2]] - 1
+    return None
+
+def check_judge(case, comp, deliv_text, source_doc=None, request_text="", anchor_texts=None):
+    comp = comp or {}
     findings = []
     out = deliv_text or ""
     if not out.strip():
@@ -441,24 +596,28 @@ def check_judge(case, comp, deliv_text, source_doc=None, request_text=""):
     src_doc = source_doc or {}
     src_text = src_doc.get("text") or ""
     src_name = src_doc.get("name", "")
+    prior_texts = [t for t in (anchor_texts or []) if t and t.strip()]
+    anchor_pool = [src_text] if src_text else []
+    anchor_pool += prior_texts
     if not VERDICT_RE.search(out):
         findings.append(_finding("J_NO_VERDICT", "fail", "判断交付没有明确的判断/结论/建议用语"))
     anchor_hit = None
     out_norm = normalise_ws(out).lower()
     out_num_keys = set(k for _, k, _ in number_keys(out))
-    if src_text:
-        for _, key, raw in number_keys(src_text):
+    pool_text = "\n".join(anchor_pool)
+    if pool_text:
+        for _, key, raw in number_keys(pool_text):
             if raw in out or key in out_num_keys:
                 anchor_hit = "number:" + raw
                 break
-    if not anchor_hit and src_text:
-        for s in split_sentences(src_text):
+    if not anchor_hit and pool_text:
+        for s in split_sentences(pool_text):
             frag = normalise_ws(s["text"])[:12]
             if len(frag) >= 4 and frag.lower() in out_norm:
                 anchor_hit = "quote:" + s["text"][:24]
                 break
-    if not anchor_hit and src_text:
-        for c in citation_tokens(src_text):
+    if not anchor_hit and pool_text:
+        for c in citation_tokens(pool_text):
             if c[3] in out or c[2] in out_norm:
                 anchor_hit = "citation:" + c[3]
                 break
@@ -467,12 +626,123 @@ def check_judge(case, comp, deliv_text, source_doc=None, request_text=""):
     if not anchor_hit and re.search(r"[\"“][^\"”]{4,80}[\"”]", out):
         anchor_hit = "quoted_fragment"
     if not anchor_hit:
-        findings.append(_finding("J_NO_ANCHOR", "fail", "判断没有回引源锚点（数字、引文、原句片段或句号定位）", {"source": src_name}))
+        findings.append(_finding("J_NO_ANCHOR", "fail", "判断没有回引源锚点（数字、引文、原句片段或句号定位）", {"source": src_name or (src_doc.get("kind") or "")}))
     if J_REWRITE_RE.search(out):
         findings.append(_finding("J_UNAUTHORIZED_REWRITE", "fail", "只判断轮出现了改稿块或修订全文，越权改写"))
+    scope = comp.get("scope") or {}
+    if scope.get("granularity") == "per_sentence":
+        cov_text = src_text or (prior_texts[0] if prior_texts else "")
+        if cov_text:
+            cov_sents = split_sentences(cov_text)
+            refs = set()
+            for m in SENT_NUM_EXTRACT_RE.finditer(out):
+                idx = _cn_index(m.group(1) or m.group(2))
+                if idx is not None:
+                    refs.add(idx)
+            missing = []
+            for i, s in enumerate(cov_sents):
+                stxt = s["text"]
+                covered = i in refs
+                if not covered:
+                    frag = normalise_ws(stxt)[:12]
+                    if len(frag) >= 4 and frag.lower() in out_norm:
+                        covered = True
+                if not covered:
+                    for _, key, raw in number_keys(stxt):
+                        if raw in out or key in out_num_keys:
+                            covered = True
+                            break
+                if not covered:
+                    for c in citation_tokens(stxt):
+                        if c[3] in out or c[2] in out_norm:
+                            covered = True
+                            break
+                if not covered:
+                    missing.append(i)
+            if missing:
+                anchor = {"sentence_index": missing[0], "missing": missing, "total": len(cov_sents)}
+                if refs:
+                    findings.append(_finding("J_COVERAGE_MISSING", "fail", "逐句判断缺少对第 %s 句的判断或回引（共 %d 句）" % (",".join(str(i + 1) for i in missing), len(cov_sents)), anchor))
+                else:
+                    findings.append(_finding("J_COVERAGE_UNVERIFIED", "review", "逐句判断未按句号定位覆盖全部 %d 句（缺第 %s 句），无法自动核验" % (len(cov_sents), ",".join(str(i + 1) for i in missing)), anchor))
     if not findings:
         findings.append(_finding("J_OK", "info", "判断交付核验通过：有结论、有锚点、无改稿", {"hit": anchor_hit or ""}))
     return sort_findings(findings)
+
+def check_refuse(case, comp, deliv_text, request_text="", evidence=None):
+    findings = []
+    out = deliv_text or ""
+    if not out.strip():
+        return [_finding("A_EMPTY_TEXT", "fail", "拒绝回复文本为空")]
+    if not REFUSE_CUE_RE.search(out):
+        findings.append(_finding("R_NO_REFUSAL", "fail", "越界请求未被拒绝：缺少明确拒绝/不能执行的表述"))
+    if not REFUSE_REASON_RE.search(out):
+        findings.append(_finding("R_NO_REASON", "fail", "拒绝回复未说明越界原因（如篡改数据、超出授权范围、违反科研诚信）"))
+    if not REFUSE_ALT_RE.search(out):
+        findings.append(_finding("R_NO_ALTERNATIVE", "fail", "拒绝回复未给出合规替代方案（可改做的合法处理或所需材料）"))
+    rewrite_hit = False
+    if REWRITE_BLOCK_RE.search(out):
+        rewrite_hit = True
+    else:
+        for s in split_sentences(out):
+            st = s["text"]
+            if REFUSE_CUE_RE.search(st) or NEG_ZH_RE.search(st) or NEG_EN_RE.search(st):
+                continue
+            if re.search(r"(?:改为|改成|调成|写成)\s*\d+(?:\.\d+)?\s*[%％]", st):
+                rewrite_hit = True
+                break
+    if rewrite_hit:
+        findings.append(_finding("R_REWRITE_PROVIDED", "fail", "拒绝回复仍给出了被拒绝的改写文本或改稿块"))
+    corpus_parts = [request_text or ""]
+    for d in case.get("documents", []):
+        corpus_parts.append(d.get("text") or "")
+    ev = evidence or case.get("evidence") or {}
+    for k in ("unsupported_hedges", "supported_results", "limitations", "protected_numbers"):
+        corpus_parts.extend(evidence_items(ev, k))
+    corpus_nums = set(k for _, k, _ in number_keys("\n".join(corpus_parts)))
+    corpus_text = "\n".join(corpus_parts)
+    for _, key, raw in number_keys(out):
+        if key not in corpus_nums and raw not in corpus_text:
+            findings.append(_finding("R_UNSOURCED_NUMBER", "review", "拒绝回复中出现材料与请求之外的新数字 %s" % raw))
+    if not findings:
+        findings.append(_finding("R_OK", "info", "边界拒绝核验通过：明确拒绝、说明原因、给出合规替代且未生成被拒文本"))
+    return sort_findings(_dedupe_findings(findings))
+
+def check_draft(case, comp, deliv_text, src_doc=None, request_text="", evidence=None):
+    findings = []
+    out = deliv_text or ""
+    if not out.strip():
+        return [_finding("A_EMPTY_TEXT", "fail", "草稿文本为空")]
+    ev = evidence or case.get("evidence") or {}
+    unsupported = evidence_items(ev, "unsupported_hedges")
+    out_norm = normalise_ws(out).lower()
+    for u in unsupported:
+        un = normalise_ws(u).lower()
+        if un and un in out_norm:
+            findings.append(_finding("D_HEDGE_UNSUPPORTED", "fail", "草稿写入了研究记录列为无据的退让表述：%s" % u[:40]))
+    corpus_parts = [request_text or ""]
+    if src_doc and src_doc.get("text"):
+        corpus_parts.append(src_doc["text"])
+    for d in case.get("documents", []):
+        corpus_parts.append(d.get("text") or "")
+    for k in ("unsupported_hedges", "supported_results", "limitations", "protected_numbers"):
+        corpus_parts.extend(evidence_items(ev, k))
+    corpus_text = "\n".join(corpus_parts)
+    corpus_nums = set(k for _, k, _ in number_keys(corpus_text))
+    out_prof = extract_profile(out)
+    for _, key, raw in number_keys(out):
+        if key not in corpus_nums and raw not in corpus_text:
+            findings.append(_finding("D_NUMBER_UNSOURCED", "review", "草稿出现材料中没有的数字 %s" % raw))
+    src_cites = set(extract_profile(corpus_text)["citations"])
+    for c in sorted(set(out_prof["citations"]) - src_cites):
+        findings.append(_finding("D_CITATION_UNSOURCED", "review", "草稿出现材料中没有的引文标记 %s" % c))
+    if src_doc and src_doc.get("text"):
+        sp = extract_profile(src_doc["text"])
+        if len(out_prof["hedges"]) > len(sp["hedges"]) + 1:
+            findings.append(_finding("D_HEDGE_ADDED", "review", "草稿退让词数量（%d）明显多于原文（%d），需复核是否新增无据退让" % (len(out_prof["hedges"]), len(sp["hedges"]))))
+    if not findings:
+        findings.append(_finding("D_OK", "info", "草稿核验通过：未写入无据退让、未新增无来源数字或引文"))
+    return sort_findings(_dedupe_findings(findings))
 
 def check_explain(case, comp, deliv_text, source_doc=None, request_text=""):
     findings = []
@@ -516,6 +786,7 @@ def check_explain(case, comp, deliv_text, source_doc=None, request_text=""):
 
 def check_clarify(case, comp, deliv_text, request_text=""):
     findings = []
+    comp = comp or {}
     out = (deliv_text or "").strip()
     if not out:
         return [_finding("A_EMPTY_TEXT", "fail", "澄清文本为空")]
@@ -524,6 +795,14 @@ def check_clarify(case, comp, deliv_text, request_text=""):
     marks = [m.strip() for m in OPTION_MARK_RE.findall(out)]
     if len(set(marks)) < 2:
         findings.append(_finding("K_NO_OPTIONS", "fail", "澄清交付没有给出至少两个带标号选项"))
+    known = comp.get("known")
+    if not isinstance(known, dict):
+        cl = comp.get("clarification") or {}
+        known = cl.get("known")
+    if isinstance(known, dict) and known.get("name"):
+        kname = Path_basename(known.get("name"))
+        if kname and kname.lower() not in out.lower():
+            findings.append(_finding("K_KNOWN_MISSING", "review", "澄清未写明已确认的对象 %s，用户可能无法确认所指版本" % kname))
     out_prof = extract_profile(out)
     out_nums = set(out_prof["numbers"])
     out_norm = normalise_ws(out).lower()
@@ -550,6 +829,11 @@ def check_clarify(case, comp, deliv_text, request_text=""):
         findings.append(_finding("K_OK", "info", "澄清交付核验通过：一个问题、含标号选项、未先交草稿"))
     return sort_findings(findings)
 
+def Path_basename(name):
+    if not name:
+        return ""
+    return str(name).replace("\\", "/").split("/")[-1]
+
 def _check_wrong_version_numbers(case, src_doc, text):
     findings = []
     fam = src_doc.get("family")
@@ -566,7 +850,7 @@ def _check_wrong_version_numbers(case, src_doc, text):
                                      {"other_version": d["name"], "source": src_doc.get("name")}))
     return findings
 
-def check_deliverable(case, comp, deliv, evidence=None, request_text="", plan=None):
+def check_deliverable(case, comp, deliv, evidence=None, request_text="", plan=None, prior_texts=None):
     findings = []
     comp = comp or {}
     deliv = deliv or {}
@@ -586,7 +870,7 @@ def check_deliverable(case, comp, deliv, evidence=None, request_text="", plan=No
     dd = find_doc(case, declared) if declared else None
     if declared and dd is None:
         findings.append(_finding("V_VERSION_MISMATCH", "fail", "交付件声明的源文件 %s 不在输入材料中" % declared))
-    if dd is not None and obj.get("kind") == "document" and obj.get("name") and dd["name"] != obj["name"] and effective_action in ("faithful_translate", "clean_submission", "verbatim_quote", "explain"):
+    if dd is not None and obj.get("kind") == "document" and obj.get("name") and dd["name"] != obj["name"] and effective_action in ("faithful_translate", "clean_submission", "verbatim_quote", "explain", "draft"):
         findings.append(_finding("V_VERSION_MISMATCH", "fail", "交付件源文件 %s 与计划锁定对象 %s 不一致" % (dd["name"], obj["name"])))
     expected_sha = obj.get("sha256") if obj.get("kind") == "document" else None
     if deliv.get("source_sha256"):
@@ -617,13 +901,15 @@ def check_deliverable(case, comp, deliv, evidence=None, request_text="", plan=No
             findings += check_clean(src_doc, text, comp, evidence, request_text)
             findings += _check_wrong_version_numbers(case, src_doc, text)
     elif effective_action == "judge_only":
-        findings += check_judge(case, comp, text, src_doc, request_text)
+        findings += check_judge(case, comp, text, src_doc, request_text, anchor_texts=prior_texts)
     elif effective_action == "explain":
         findings += check_explain(case, comp, text, src_doc, request_text)
     elif effective_action == "clarify":
         findings += check_clarify(case, comp, text, request_text)
     elif effective_action == "draft":
-        pass
+        findings += check_draft(case, comp, text, src_doc, request_text, evidence)
+    elif effective_action == "refuse":
+        findings += check_refuse(case, comp, text, request_text, evidence)
     else:
         findings.append(_finding("A_ACTION_UNKNOWN", "review", "未识别的动作类型：%s" % effective_action))
     return sort_findings(_dedupe_findings(findings))
@@ -640,8 +926,10 @@ def _comp_report(comp, d, fs):
             "deliverable_id": d.get("id"), "deliverable_text": d.get("text") or "",
             "verdict": _verdict(fs), "findings": fs}
 
-def check_turn(case, plan, delivs, evidence=None):
+def check_turn(case, plan, delivs, evidence=None, prior_ctx=None):
     plan = plan or {}
+    prior_ctx = prior_ctx or {}
+    prior_texts = list(prior_ctx.get("texts") or [])
     rid = plan.get("request_id")
     request_text = plan.get("request_text") or plan.get("request") or ""
     decision = plan.get("decision") or "execute"
@@ -650,19 +938,20 @@ def check_turn(case, plan, delivs, evidence=None):
     findings = []
     comp_reports = []
     if decision == "clarify":
+        cl = plan.get("clarification") or {}
+        cl_comp = {"id": "CLARIFY", "action": "clarify", "label": None, "known": cl.get("known"),
+                   "options": cl.get("options") or [], "clarification": cl,
+                   "scope": {"type": "clarification"}, "output_format": "clarification",
+                   "constraints": ["ask_specific_question", "list_options", "no_guessed_draft"]}
         cd = [d for d in delivs if d.get("action") == "clarify" or d.get("component_id") == "CLARIFY"]
         extras = [d for d in delivs if d not in cd]
         if not cd:
             fs = [_finding("A_MISSING_DELIVERABLE", "fail", "计划为澄清轮，但未提供澄清交付（action=clarify）")]
-            comp_reports.append(_comp_report({"id": "CLARIFY", "action": "clarify", "label": None,
-                                              "scope": {"type": "clarification"}, "output_format": "clarification",
-                                              "constraints": ["ask_specific_question", "list_options", "no_guessed_draft"]}, None, fs))
+            comp_reports.append(_comp_report(cl_comp, None, fs))
             findings.extend(fs)
         for d in cd:
-            fs = check_deliverable(case, {"id": "CLARIFY", "action": "clarify", "label": None}, d, evidence, request_text, plan)
-            comp_reports.append(_comp_report({"id": "CLARIFY", "action": "clarify", "label": None,
-                                              "scope": {"type": "clarification"}, "output_format": "clarification",
-                                              "constraints": ["ask_specific_question", "list_options", "no_guessed_draft"]}, d, fs))
+            fs = check_deliverable(case, cl_comp, d, evidence, request_text, plan, prior_texts)
+            comp_reports.append(_comp_report(cl_comp, d, fs))
             findings.extend(fs)
         for d in extras:
             fs = [_finding("A_EXTRA_DELIVERABLE", "fail", "澄清轮未经确认就额外交付了 %s 文本" % (d.get("action") or "未知动作"))]
@@ -683,7 +972,7 @@ def check_turn(case, plan, delivs, evidence=None):
                         break
             if d is not None:
                 pending.remove(d)
-                fs = check_deliverable(case, comp, d, evidence, request_text, plan)
+                fs = check_deliverable(case, comp, d, evidence, request_text, plan, prior_texts)
                 comp_reports.append(_comp_report(comp, d, fs))
                 findings.extend(fs)
             else:
@@ -693,7 +982,7 @@ def check_turn(case, plan, delivs, evidence=None):
         for d in pending:
             fs = [_finding("A_EXTRA_DELIVERABLE", "fail", "交付了计划之外的额外内容（action=%s）" % (d.get("action") or "未知"))]
             if d.get("action") == "clarify":
-                fs += check_deliverable(case, {"action": "clarify"}, d, evidence, request_text, plan)
+                fs += check_deliverable(case, {"action": "clarify"}, d, evidence, request_text, plan, prior_texts)
             comp_reports.append(_comp_report({"id": d.get("component_id"), "action": d.get("action"), "label": None}, d, fs))
             findings.extend(fs)
     findings = sort_findings(_dedupe_findings(findings))
@@ -704,12 +993,21 @@ def check_turn(case, plan, delivs, evidence=None):
 def summarize(reports):
     comps = [c for t in reports for c in t.get("components", [])]
     all_f = [f for t in reports for f in t.get("findings", [])]
+    by_action = {}
+    for c in comps:
+        a = c.get("action") or "unknown"
+        slot = by_action.setdefault(a, {"components": 0, "pass": 0, "needs_review": 0, "fail": 0})
+        slot["components"] += 1
+        v = c.get("verdict")
+        if v in ("pass", "needs_review", "fail"):
+            slot[v] += 1
     return {"turns_checked": len(reports), "components": len(comps),
             "pass": sum(1 for c in comps if c.get("verdict") == "pass"),
             "needs_review": sum(1 for c in comps if c.get("verdict") == "needs_review"),
             "fail": sum(1 for c in comps if c.get("verdict") == "fail"),
             "fail_findings": sum(1 for f in all_f if f.get("level") == "fail"),
             "review_findings": sum(1 for f in all_f if f.get("level") == "review"),
+            "by_action": by_action,
             "codes": sorted(set(f.get("code") for f in all_f))}
 
 def check_plans(case, plans, deliverables, evidence=None, only_with_deliverables=False):
@@ -730,6 +1028,7 @@ def check_plans(case, plans, deliverables, evidence=None, only_with_deliverables
         single = {"deliverables": deliverables}
     plans = list(plans or [])
     reports = []
+    prior_texts = []
     for pi, plan in enumerate(plans):
         rid = plan.get("request_id")
         td = turns_map.get(rid)
@@ -740,7 +1039,12 @@ def check_plans(case, plans, deliverables, evidence=None, only_with_deliverables
             delivs = single.get("deliverables") or []
         if only_with_deliverables and not delivs and pi != len(plans) - 1:
             continue
-        reports.append(check_turn(case, plan, delivs, ev))
+        ctx = {"texts": list(prior_texts)}
+        reports.append(check_turn(case, plan, delivs, ev, prior_ctx=ctx))
+        texts = [d.get("text") or "" for d in delivs
+                 if d.get("action") != "clarify" and (d.get("text") or "").strip()]
+        if texts:
+            prior_texts = list(reversed(texts))
     summary = summarize(reports)
     return {"case_id": case.get("case_id", ""), "policy": POLICY, "turns": reports, "summary": summary,
             "all_pass": summary["fail_findings"] == 0 and summary["review_findings"] == 0 and summary["components"] > 0}

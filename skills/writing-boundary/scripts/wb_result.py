@@ -1,4 +1,4 @@
-"""Assemble result.json with the full outer contract and verify it (wb-policy-v1)."""
+"""Assemble result.json with the full outer contract and verify it (wb-policy-v2)."""
 from __future__ import annotations
 import copy
 import json
@@ -6,6 +6,7 @@ from wb_io import TOOL, POLICY, WBError, sha256_text
 
 REQUIRED_TOP = ["case_id", "result", "evidence", "status", "uncertainties"]
 VALID_STATUS = ["成功", "部分完成", "无法判断", "失败"]
+VALID_TURN_VERDICTS = ("pass", "needs_review", "fail")
 
 def overlay(base, over):
     if not isinstance(base, dict) or not isinstance(over, dict):
@@ -140,9 +141,17 @@ def build_result(case, plans, deliverables, report, skeleton=None, input_sha256=
                     "codes": sorted(set(f.get("code") for f in (c.get("findings") or []) if f.get("code")))}
             turn_delivs.append(item)
             flat.append(item)
+        action_counts = {}
+        for c in tr.get("components", []):
+            a = c.get("action") or "unknown"
+            slot = action_counts.setdefault(a, {"components": 0, "pass": 0, "needs_review": 0, "fail": 0})
+            slot["components"] += 1
+            if c.get("verdict") in VALID_TURN_VERDICTS:
+                slot[c["verdict"]] += 1
         turns_out.append({"request_id": tr.get("request_id"), "request_text": tr.get("request_text", ""),
                           "decision": tr.get("decision"), "clarification": cl,
                           "components": comps_out, "deliverables": turn_delivs,
+                          "action_summary": action_counts,
                           "findings": tr.get("findings") or [], "codes": tr.get("codes") or [],
                           "verdict": tr.get("verdict")})
     decisions = [p.get("decision") for p in plans]
@@ -158,8 +167,13 @@ def build_result(case, plans, deliverables, report, skeleton=None, input_sha256=
     req_field = ids[0] if len(ids) == 1 else ",".join(str(x) for x in ids)
     summary = report.get("summary") or {}
     status, status_detail = derive_status(report.get("turns", []), summary)
+    action_totals = {}
+    for item in flat:
+        a = item.get("action") or "unknown"
+        action_totals[a] = action_totals.get(a, 0) + 1
     result_body = {"request_id": req_field, "decision": decision, "turns": turns_out,
-                   "deliverables": flat, "summary": summary}
+                   "deliverables": flat, "actions": action_totals,
+                   "summary": summary}
     case_id = case.get("case_id", "")
     source_hashes = []
     for d in case.get("documents", []):
@@ -174,8 +188,14 @@ def build_result(case, plans, deliverables, report, skeleton=None, input_sha256=
         "evidence_present": bool((case.get("evidence") or {}).get("present")),
         "plans": [_plan_snapshot(p) for p in plans],
         "deliverables_sha256": deliverables_sha,
+        "reproduction": {"tool": TOOL, "policy": POLICY, "offline": True, "network_required": False,
+                         "deterministic": True, "python": "python -B -X utf8",
+                         "entry": "skills/writing-boundary/scripts/wboundary.py",
+                         "subcommands": ["locate", "plan", "check", "build", "verify", "demo", "inspect"],
+                         "inputs_sha256": input_sha256 or "", "deliverables_sha256": deliverables_sha},
         "checks": {"fail_findings": summary.get("fail_findings", 0),
                    "review_findings": summary.get("review_findings", 0),
+                   "by_action": summary.get("by_action", {}),
                    "codes": summary.get("codes", []),
                    "verdicts": {t.get("request_id"): t.get("verdict") for t in turns_out}},
         "report": _compact_report(report),
@@ -222,7 +242,7 @@ def verify_result(res, case=None):
     if not isinstance(turns, list) or not turns:
         problems.append(("WB_CONTRACT", "result.turns 必须是非空数组"))
         turns = []
-    total_fail = total_review = total_comps = 0
+    total_fail = total_review = total_comps = total_delivs = 0
     for ti, t in enumerate(turns):
         if not isinstance(t, dict):
             problems.append(("WB_CONTRACT", "result.turns[%d] 必须是对象" % ti))
@@ -230,19 +250,44 @@ def verify_result(res, case=None):
         for k in ("request_id", "verdict", "deliverables"):
             if k not in t:
                 problems.append(("WB_CONTRACT_FIELD", "result.turns[%d] 缺少字段 %s" % (ti, k)))
-        if t.get("verdict") not in ("pass", "needs_review", "fail"):
+        if t.get("verdict") not in VALID_TURN_VERDICTS:
             problems.append(("WB_CONTRACT", "result.turns[%d].verdict 非法：%r" % (ti, t.get("verdict"))))
         if not isinstance(t.get("deliverables"), list):
             problems.append(("WB_CONTRACT", "result.turns[%d].deliverables 必须是数组" % ti))
+        else:
+            total_delivs += len(t.get("deliverables") or [])
+            for di, d in enumerate(t.get("deliverables") or []):
+                if not isinstance(d, dict):
+                    problems.append(("WB_CONTRACT", "result.turns[%d].deliverables[%d] 必须是对象" % (ti, di)))
+                    continue
+                for k in ("request_id", "action", "text"):
+                    if k not in d:
+                        problems.append(("WB_DELIVERABLE_FIELD", "result.turns[%d].deliverables[%d] 缺少字段 %s" % (ti, di, k)))
+                if d.get("request_id") != t.get("request_id"):
+                    problems.append(("WB_DELIVERABLE_FIELD", "result.turns[%d].deliverables[%d].request_id=%r 与所在轮 %r 不一致" % (ti, di, d.get("request_id"), t.get("request_id"))))
         comps = t.get("components")
+        t_fail = t_review = 0
         if isinstance(comps, list):
             total_comps += len(comps)
             for c in comps:
                 for f in (c.get("findings") or []):
                     if f.get("level") == "fail":
                         total_fail += 1
+                        t_fail += 1
                     elif f.get("level") == "review":
                         total_review += 1
+                        t_review += 1
+        elif t.get("findings"):
+            for f in t.get("findings") or []:
+                if f.get("level") == "fail":
+                    t_fail += 1
+                elif f.get("level") == "review":
+                    t_review += 1
+        expected = "fail" if t_fail else ("needs_review" if t_review else "pass")
+        if isinstance(comps, list) and t.get("verdict") in VALID_TURN_VERDICTS and t.get("verdict") != expected:
+            problems.append(("WB_TURN_VERDICT", "result.turns[%d].verdict=%s 与 findings 统计（fail=%d, review=%d）不一致，应为 %s" % (ti, t.get("verdict"), t_fail, t_review, expected)))
+    if isinstance(result.get("deliverables"), list) and total_delivs and len(result["deliverables"]) != total_delivs:
+        problems.append(("WB_CONTRACT", "result.deliverables 扁平列表长度 %d 与各轮交付合计 %d 不一致" % (len(result["deliverables"]), total_delivs)))
     sd = res.get("status_detail")
     if isinstance(sd, dict) and isinstance(sd.get("counts"), dict):
         counts = sd["counts"]
@@ -250,6 +295,8 @@ def verify_result(res, case=None):
             problems.append(("WB_CONTRACT", "status_detail.counts.fail_findings=%s 与 turns 统计 %d 不一致" % (counts["fail_findings"], total_fail)))
         if "review_findings" in counts and counts["review_findings"] != total_review:
             problems.append(("WB_CONTRACT", "status_detail.counts.review_findings=%s 与 turns 统计 %d 不一致" % (counts["review_findings"], total_review)))
+        if "components" in counts and counts["components"] != total_comps:
+            problems.append(("WB_CONTRACT", "status_detail.counts.components=%s 与 turns 统计 %d 不一致" % (counts["components"], total_comps)))
         if st in VALID_STATUS and total_comps > 0:
             if total_fail == 0 and total_review == 0 and st != "成功":
                 problems.append(("WB_CONTRACT", "无 fail/review 但 status=%s，应为 成功" % st))

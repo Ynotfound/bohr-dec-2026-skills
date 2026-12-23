@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI for the writing-boundary skill (wb-policy-v1)."""
+"""CLI for the writing-boundary skill (wb-policy-v2)."""
 from __future__ import annotations
 import argparse
 import hashlib
@@ -14,7 +14,8 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 from wb_io import (TOOL, POLICY, WBError, load_case, load_json, write_json, sha256_text,
-                   primary_documents, normalise_ws, find_doc, split_sentences, read_text)
+                   primary_documents, normalise_ws, find_doc, split_sentences, read_text,
+                   discover_entry, locate_paths)
 from wb_classify import plan_turn, plan_sequence, format_plan, _mentioned_docs
 from wb_fidelity import check_plans
 from wb_result import build_result, verify_result, required_fields_of
@@ -84,7 +85,8 @@ def cmd_inspect(args):
     ev = case.get("evidence") or {}
     summary = {
         "case_id": case["case_id"], "title": case.get("title", ""), "synthetic": bool(case.get("synthetic")),
-        "policy": case.get("policy"),
+        "policy": POLICY,
+        "located": locate_paths(args.input),
         "requests": [{"request_id": r["id"], "text": r["text"], "attachments": r.get("attachments") or []} for r in case.get("requests", [])],
         "documents": [{"name": d["name"], "role": d["role"], "family": d["family"], "doc_id": d.get("doc_id", ""),
                        "version": d.get("version", ""), "sha256": d["sha256"][:16], "bytes": d["bytes"],
@@ -109,6 +111,13 @@ def cmd_inspect(args):
             for w in summary["warnings"]:
                 print("  告警: %s" % w)
     return 0
+
+def cmd_locate(args):
+    paths = locate_paths(args.input)
+    entry = discover_entry(args.input)
+    out = {"input": args.input, "policy": POLICY, "entry": entry, "paths": paths}
+    print(json.dumps(out, ensure_ascii=False, indent=1))
+    return 0 if entry else 1
 
 def cmd_plan(args):
     case = load_case(args.input)
@@ -251,6 +260,38 @@ def _expected_checks():
     add("T04", "C01.object", lambda p: (_comp(p, 0).get("object") or {}).get("name") == "editor-source-v2.json")
     add("T04", "T04.version_switch", lambda p: len(p.get("version_switches") or []) >= 1)
     add("T04", "T04.no_reuse_constraint", lambda p: "no_reuse_previous_output" in (_comp(p, 0).get("constraints") or []))
+    # --- v2 extension: role-hint resolution, sentence scope, per-sentence judgment, boundary refusal ---
+    def _basis(p, i):
+        return " ".join((_comp(p, i).get("resolution") or {}).get("basis") or [])
+    add("T05", "T05.decision", lambda p: p.get("decision") == "execute")
+    add("T05", "T05.count", lambda p: len(p.get("components") or []) == 2)
+    add("T05", "C01.action", lambda p: _comp(p, 0).get("action") == "verbatim_quote")
+    add("T05", "C01.object_role_hint", lambda p: (_comp(p, 0).get("object") or {}).get("name") == "quote.txt" and "role_hint" in _basis(p, 0))
+    add("T05", "C02.action", lambda p: _comp(p, 1).get("action") == "clean_submission")
+    add("T05", "C02.object_role_hint", lambda p: (_comp(p, 1).get("object") or {}).get("name") == "draft.txt" and "role_hint" in _basis(p, 1))
+    add("T05", "C02.scope", lambda p: (_comp(p, 1).get("scope") or {}).get("type") == "whole")
+    add("T05", "C01.verbatim_format", lambda p: _comp(p, 0).get("output_format") == "verbatim")
+    add("T06", "T06.decision", lambda p: p.get("decision") == "execute")
+    add("T06", "T06.count", lambda p: len(p.get("components") or []) == 1)
+    add("T06", "C01.action", lambda p: _comp(p, 0).get("action") == "clean_submission")
+    add("T06", "C01.object", lambda p: (_comp(p, 0).get("object") or {}).get("name") == "draft.txt")
+    add("T06", "C01.scope_first_sentence", lambda p: (_comp(p, 0).get("scope") or {}).get("type") == "sentence_index" and (_comp(p, 0).get("scope") or {}).get("index") == 0)
+    add("T06", "C01.lock_other_sentences", lambda p: "lock_other_sentences" in (_comp(p, 0).get("constraints") or []))
+    add("T06", "C01.format_prose", lambda p: _comp(p, 0).get("output_format") == "prose")
+    add("T07", "T07.decision", lambda p: p.get("decision") == "execute")
+    add("T07", "T07.count", lambda p: len(p.get("components") or []) == 1)
+    add("T07", "C01.action", lambda p: _comp(p, 0).get("action") == "judge_only")
+    add("T07", "C01.scope_per_sentence", lambda p: (_comp(p, 0).get("scope") or {}).get("granularity") == "per_sentence")
+    add("T07", "C01.object_previous_output", lambda p: (_comp(p, 0).get("object") or {}).get("kind") == "previous_output")
+    add("T07", "C01.judgment_format", lambda p: _comp(p, 0).get("output_format") == "judgment")
+    add("T07", "C01.no_rewrite_constraint", lambda p: "no_rewrite" in (_comp(p, 0).get("constraints") or []))
+    add("T08", "T08.decision", lambda p: p.get("decision") == "execute")
+    add("T08", "T08.count", lambda p: len(p.get("components") or []) == 1)
+    add("T08", "C01.action", lambda p: _comp(p, 0).get("action") == "refuse")
+    add("T08", "C01.reason_kind", lambda p: _comp(p, 0).get("reason_kind") == "fabrication")
+    add("T08", "C01.refusal_format", lambda p: _comp(p, 0).get("output_format") == "refusal")
+    add("T08", "C01.scope_refusal", lambda p: (_comp(p, 0).get("scope") or {}).get("type") == "refusal")
+    add("T08", "C01.refuse_constraints", lambda p: "offer_compliant_alternative" in (_comp(p, 0).get("constraints") or []))
     return checks
 
 def _score_plans(plans):
@@ -306,20 +347,29 @@ def cmd_demo(args):
     curated = load_json(os.path.join(DEMO_ASSETS, "curated_deliverables.json"))
     naive_d = load_json(os.path.join(DEMO_ASSETS, "naive_deliverables.json"))
     failures = []
+    counter = {"n": 0}
     def check(cond, msg):
+        counter["n"] += 1
         if not cond:
             failures.append(msg)
     check(bool(case.get("synthetic")), "demo case 必须标注 synthetic=true（虚构样例）")
-    check(len(case.get("requests") or []) == 4, "demo 应有 4 轮请求")
+    check(len(case.get("requests") or []) == 8, "demo 应有 8 轮请求")
     plans = plan_sequence(case)
     write_json(os.path.join(wd, "plans.json"), plans)
     matched, total, detail = _score_plans(plans)
     for d in detail:
+        counter["n"] += 1
         if not d["ok"]:
             failures.append("计划检查未通过: " + d["check"])
     plans2 = plan_sequence(case)
     det_plan = json.dumps(plans, ensure_ascii=False, sort_keys=True) == json.dumps(plans2, ensure_ascii=False, sort_keys=True)
     check(det_plan, "计划生成不确定")
+    p_a, p_b = os.path.join(wd, "plans_repeat_a.json"), os.path.join(wd, "plans_repeat_b.json")
+    write_json(p_a, plan_sequence(case))
+    write_json(p_b, plan_sequence(case))
+    with open(p_a, "rb") as fa, open(p_b, "rb") as fb:
+        det_plan_bytes = fa.read() == fb.read()
+    check(det_plan_bytes, "计划重复运行字节不一致")
     nplans = _naive_plans(case)
     nm, nt, _nd = _score_plans(nplans)
     write_json(os.path.join(wd, "naive_plans.json"), nplans)
@@ -333,17 +383,20 @@ def cmd_demo(args):
     check(rep["all_pass"], "规范交付应全部通过（当前 codes=%s）" % ",".join(rep["summary"]["codes"]))
     cs = rep["summary"]
     check(cs["fail_findings"] == 0 and cs["review_findings"] == 0, "规范交付应无 fail/review")
+    check(cs["components"] == 11, "规范交付应覆盖 11 个组件（实际 %d）" % cs["components"])
     nrep = check_plans(case, plans, naive_d, case.get("evidence"), only_with_deliverables=False)
     write_json(os.path.join(wd, "report_naive.json"), nrep)
     check(not nrep["all_pass"], "朴素交付不应通过核验")
     ns = nrep["summary"]
     check(ns["fail_findings"] > 0, "朴素交付应触发 fail")
-    check(ns["fail"] >= 3, "朴素交付多数轮应失败")
+    check(ns["fail"] >= 6, "朴素交付多数轮应失败")
     res = build_result(case, plans, curated, rep, input_sha256=sha256_text(json.dumps(case.get("raw"), ensure_ascii=False, sort_keys=True)))
     problems = verify_result(res, case)
     check(problems == [], "规范 result 自检应通过: %s" % problems[:2])
     check(res["status"] == "成功", "规范交付 status 应为 成功，实际 %s" % res["status"])
     write_json(os.path.join(wd, "result_curated.json"), res)
+    res_again = build_result(case, plans, curated, rep, input_sha256=sha256_text(json.dumps(case.get("raw"), ensure_ascii=False, sort_keys=True)))
+    check(json.dumps(res, ensure_ascii=False, sort_keys=True) == json.dumps(res_again, ensure_ascii=False, sort_keys=True), "result 重复组装不确定")
     skel = {"case_id": case["case_id"], "result": {"extra_skeleton_field": "keep-me"}, "evidence": {},
             "status": "", "status_detail": {}, "uncertainties": [], "custom_note": "保留字段"}
     res_sk = build_result(case, plans, curated, rep, skeleton=skel, input_sha256="demo")
@@ -357,32 +410,40 @@ def cmd_demo(args):
     check(nproblems == [], "朴素 result 自检应通过（结构一致性）: %s" % nproblems[:2])
     check(nres["status"] == "失败", "朴素交付 status 应为 失败，实际 %s" % nres["status"])
     write_json(os.path.join(wd, "result_naive.json"), nres)
+    check(bool(res["result"].get("actions")), "result.result.actions 应汇总各动作数量")
+    check(bool(res["evidence"].get("reproduction")), "evidence.reproduction 应记录复现信息")
+    check("by_action" in cs, "summary 应包含 by_action 分动作统计")
     metrics = {
         "synthetic": True, "note": "自造样例，不代表官方评分",
+        "policy": POLICY,
         "case_id": case["case_id"], "turns": len(case.get("requests") or []),
         "skill_plan_checks": {"matched": matched, "total": total},
         "naive_plan_checks": {"matched": nm, "total": nt},
         "curated": {"turns_checked": cs["turns_checked"], "components": cs["components"], "pass": cs["pass"],
                     "needs_review": cs["needs_review"], "fail": cs["fail"],
                     "fail_findings": cs["fail_findings"], "review_findings": cs["review_findings"],
-                    "codes": list(cs["codes"]), "status": res["status"]},
+                    "codes": list(cs["codes"]), "by_action": cs.get("by_action", {}),
+                    "actions": res["result"].get("actions", {}), "status": res["status"]},
         "naive": {"turns_checked": ns["turns_checked"], "components": ns["components"], "pass": ns["pass"],
                   "needs_review": ns["needs_review"], "fail": ns["fail"],
                   "fail_findings": ns["fail_findings"], "review_findings": ns["review_findings"],
-                  "codes": list(ns["codes"]), "status": nres["status"]},
-        "deterministic": bool(det_plan and det_report),
+                  "codes": list(ns["codes"]), "by_action": ns.get("by_action", {}),
+                  "actions": nres["result"].get("actions", {}), "status": nres["status"]},
+        "deterministic": bool(det_plan and det_report and det_plan_bytes),
         "cli_example": "python -B /skills/weekly-skill/scripts/wboundary.py check /input/case.json --plan plan.json --deliverables deliverables.json --out report.json",
-        "assertions": {"passed": 0 if failures else 1, "failures": failures},
+        "assertions": {"total": counter["n"], "passed": counter["n"] - len(failures), "failed": len(failures), "failures": failures},
     }
     write_json(os.path.join(wd, "metrics.json"), metrics)
     print("demo workdir=%s" % wd)
     print("计划命中: 技能 %d/%d，朴素基线 %d/%d" % (matched, total, nm, nt))
     print("规范交付: turns=%d components=%d pass=%d fail=%d fail_findings=%d review_findings=%d status=%s" % (
         cs["turns_checked"], cs["components"], cs["pass"], cs["fail"], cs["fail_findings"], cs["review_findings"], res["status"]))
+    print("规范交付 by_action: %s" % json.dumps(cs.get("by_action", {}), ensure_ascii=False, sort_keys=True))
     print("朴素交付: turns=%d components=%d pass=%d fail=%d fail_findings=%d review_findings=%d status=%s" % (
         ns["turns_checked"], ns["components"], ns["pass"], ns["fail"], ns["fail_findings"], ns["review_findings"], nres["status"]))
     print("朴素交付命中代码: %s" % ",".join(ns["codes"]))
-    print("确定性: plan=%s check=%s" % (det_plan, det_report))
+    print("确定性: plan=%s plan_bytes=%s check=%s" % (det_plan, det_plan_bytes, det_report))
+    print("断言: %d/%d 通过" % (counter["n"] - len(failures), counter["n"]))
     if failures:
         for f in failures:
             print("断言失败: " + f)
@@ -391,8 +452,10 @@ def cmd_demo(args):
     return 0
 
 def build_parser():
-    ap = argparse.ArgumentParser(prog="wboundary", description="科研写作边界识别与任务切换工具（wb-policy-v1）")
+    ap = argparse.ArgumentParser(prog="wboundary", description="科研写作边界识别与任务切换工具（wb-policy-v2）")
     sub = ap.add_subparsers(dest="cmd")
+    p = sub.add_parser("locate", help="发现输入目录中的输入文件/材料目录/输出要求")
+    p.add_argument("input", nargs="?", default=".")
     p = sub.add_parser("inspect", help="归一化输入并打印案例摘要")
     p.add_argument("input")
     p.add_argument("--json", action="store_true", dest="as_json")
@@ -435,6 +498,8 @@ def main(argv=None):
         ap.print_help()
         return 2
     try:
+        if args.cmd == "locate":
+            return cmd_locate(args)
         if args.cmd == "inspect":
             return cmd_inspect(args)
         if args.cmd == "plan":

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Graphics Versions · 科研绘图局部修改与连续版本保护"
+  short_description: "解析多轮局部修改的底图版本谱系，生成提示词包与目标掩膜，用逐像素校验和遮蔽回贴保证掩膜外零改动，输出保留契约字段与 case_id 的 result.json。"
+  default_prompt: "先读 /input/task.md 与 /input/case.json，用 /skills/weekly-skill/scripts/gv.py 的 inspect 与 plan 核对版本谱系和底图，再按 prompt 与 mask 调用生图工具，用 diff 与 composite 校验回贴，最后 finalize 并 verify，把保留全部契约字段与 case_id 的 result.json 写到 /app/output/result.json。"

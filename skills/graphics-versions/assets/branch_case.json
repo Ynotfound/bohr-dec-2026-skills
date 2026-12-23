@@ -1,0 +1,42 @@
+{
+  "case_id": "SYNTH-GV-BRANCH-001",
+  "note": "虚构样例（synthetic placeholder）：演示旧底图重做（未声明分支 -> DROPPED_CONFIRMED_EDITS / needs_confirmation）与显式分支（声明分支 -> INTENTIONAL_BRANCH / ok_branch）。对象、颜色与坐标均为自造，不代表任何真实实验或官方评分。",
+  "original_image": "original.png",
+  "rounds": [
+    {
+      "round_id": "r1",
+      "base_version": "原图",
+      "target": {"name": "对象A（红色圆点）", "bbox": [50, 60, 106, 116]},
+      "change": "将对象A（红色圆点）的填充颜色由红色改为绿色",
+      "protect": ["对象B", "比例尺色条"],
+      "output_file": "final_r1.png"
+    },
+    {
+      "round_id": "r2",
+      "base_version": "上一版",
+      "target": {"name": "对象B（蓝色矩形）", "bbox": [138, 58, 204, 120]},
+      "change": "将对象B（蓝色矩形）的填充颜色由蓝色改为橙色",
+      "protect": ["对象A", "比例尺色条"],
+      "output_file": "final_r2.png"
+    },
+    {
+      "round_id": "r3",
+      "base_version": "v1",
+      "target": {"name": "比例尺色条", "bbox": [156, 132, 220, 144]},
+      "change": "将比例尺色条由深灰色改为青绿色",
+      "protect": ["对象A", "对象B"],
+      "output_file": "final_r3.png"
+    },
+    {
+      "round_id": "r4",
+      "base_version": "v1",
+      "target": {"name": "对象B（蓝色矩形）", "bbox": [138, 58, 204, 120]},
+      "change": "分支重做：以 v1 为底图，将对象B（蓝色矩形）的填充颜色由蓝色改为紫色",
+      "protect": ["对象A", "比例尺色条"],
+      "output_file": "final_r4.png"
+    }
+  ],
+  "output_contract": {
+    "required_fields": ["case_id", "status", "rounds", "changelog", "comparison"]
+  }
+}

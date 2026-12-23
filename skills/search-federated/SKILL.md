@@ -5,7 +5,7 @@ description: "多数据库联合检索：把多个学术数据库导出的记录
 
 # Search Federated · 多数据库联合检索
 
-合并多个学术数据库的离线导出，输出不重复、逐字段溯源、带缺口与不确定性的结果集。纯 Python 3 标准库，离线、确定性；不联网、不编造文献。输出自带确定性体积预算（默认上限 120000 字节，超限按固定顺序裁剪并记入 `output_budget`）。
+合并多个学术数据库的离线导出，输出不重复、逐字段溯源、带缺口与不确定性的结果集。纯 Python 3 标准库，离线、确定性；不联网、不编造文献、不做实时覆盖或引文核验声明。输出自带确定性体积预算（默认上限 120000 字节，超限按固定顺序裁剪并记入 `output_budget`）。当前版本 `1.1.0`。
 
 ## 唯一主命令（推荐）
 ```sh
@@ -28,11 +28,11 @@ python3 -B "$S/scripts/fedsearch.py" verify
 - 最终答复只汇报：case_id、status、summary 关键计数、gaps/uncertainty 类型、verify 是否 ok、result.json 路径、是否 truncated；不要粘贴整个 JSON，控制在 20 行以内。
 
 ## 处理流程
-1. 来源发现：识别结果块与状态，保留失败/空结果；缺失期望库记 `source_not_provided`；扫描同目录 JSON/JSONL/CSV/TSV 附件（上限 24 文件、单文件 500KB）；跳过参考答案类键与嵌套引用/参考文献列表（reference/citation），避免把引用条目误当检索记录。
-2. 字段归一：归一到 16 个规范字段（title/authors/year/journal/doi/pmid/pmcid/arxiv_id/abstract/type/volume/issue/pages/language/url/keywords）；区分 `missing`/`unknown`/`invalid`；修复 mojibake；无标题且无标识符进 `skipped`。
-3. 去重：DOI/PMID/arXiv 相等自动合并（`exact`），两边 DOI 不同判 `distinct`；模糊分 `0.62*title+0.20*authors+0.13*year+0.05*venue`，`>=0.86` 自动合并，`0.62–0.86` 只进 `evidence.arbitration_queue`。
-4. 合并：按 `source_priority` 逐字段取值并记 `provenance`（source/raw_id/raw_field，其余来源放 also_sources）；冲突留精简候选值；任一来源撤稿即置真。
-5. 排序：相关性=查询词在 title(3)/keywords(2)/abstract(1) 的命中率；`rank_score=0.55*relevance+0.25*agreement+0.20*completeness`；低相关标 `exclude_low_relevance`，撤稿默认 `exclude_retracted`（记录保留）。
+1. 来源与结构发现：容错识别 `sources`/包装文档/嵌套 `response`（Crossref `message.items`、EuropePMC `resultList.result`、PubMed ESummary 以 UID 为键的 `result`、OpenAlex `results`、出版商 `items`）、`{request,response}` 块与列表/字典/叶子记录；保留失败/空来源与错误文本；跳过答案/评分键与嵌套参引列表（reference/citation），引用追踪候选（candidate/chasing/forward/backward 等）作为 `reference_chasing` 来源；识别分页报告总数（`reported_total > raw_count` → 截断缺口）与来源/顶层增量导入状态（`organizer_local_incremental`）；扫描同目录 JSON/JSONL/CSV/TSV 附件（上限 24 文件、单文件 500KB，`--no-scan` 关闭）。显式 `reference_graph` 或记录引用列表抽为顶层 `reference_graph`（仅保留输入证据，不联网核验）。
+2. 字段归一：归一到 16 个规范字段（title/authors/year/journal/doi/pmid/pmcid/arxiv_id/abstract/type/volume/issue/pages/language/url/keywords）；别名映射（含 `uid`→PMID、`PMCxxxx`→PMCID、`abstract_inverted_index` 重建摘要、`authorString`/`authors[].name` 作者解析）；JATS/HTML 标记清理与 mojibake 修复并记入 anomalies/uncertainty；区分 `missing`/`unknown`/`invalid`；无标题且无标识符进 `skipped`。
+3. 去重：DOI/PMID/PMCID/arXiv 相等自动合并（`exact`，链接原因如 `doi_exact`/`pmcid_exact`），两边 DOI 不同判 `distinct`；模糊分 `0.62*title+0.20*authors+0.13*year+0.05*venue`，`>=0.86` 自动合并，`0.62–0.86` 只进 `evidence.arbitration_queue`；`merge.links` 保留簇内 raw_id 链路，`evidence.dedupe_links_total` 汇总。
+4. 合并与冲突：按 `source_priority` 逐字段取值并记 `provenance`（source/raw_id/raw_field，其余来源放 also_sources）；冲突留候选值（≤160 字符）与 chosen_source；任一来源撤稿即置真（safety_any_true）；`merge` 含 confidence/n_records/n_sources/sources/member_raw_ids/anomalies/retraction_signal/retracted/links。
+5. 排序与筛选：相关性=查询词在 title(3)/keywords(2)/abstract(1) 的命中率；`rank_score=0.55*relevance+0.25*agreement+0.20*completeness`；低相关标 `exclude_low_relevance`，撤稿默认 `exclude_retracted`（记录保留）。
 
 ## 输出与限制
-`result.json` 为确定性紧凑 JSON（顶层键各占一行，列表元素每项一行，嵌套值单行）。顶层含 case_id/status/status_detail/summary/research_question/queries/sources/coverage/records/candidates/evidence/gaps/uncertainty/limitations/retracted_records/input_scan/method/contract_check/change_records/output_budget 及契约映射字段（未知标 `not_directly_mapped`）。体积控制：abstract≤600 字符、title≤300、冲突值≤160（超出附 ` [truncated]` 与 `content_truncated` 标记）；queries≤60、仲裁队列≤24、跳过明细≤5；超 120000 字节时按固定顺序收缩（长文本→细节→尾部低名次记录），summary 总量保持真实，裁剪记入 `output_budget.steps` 与 uncertainty。`verify` 核对对账/ID/名次/成员/溯源，全量模式重算摘要/记录/状态/契约。详见 `references/rules.md`、`references/contract.md`。限制：仅处理已有记录；相关性与模糊匹配为启发式；冲突按优先级裁决。
+`result.json` 为确定性紧凑 JSON（顶层键各占一行，列表元素每项一行，嵌套值单行）。顶层含 case_id/status/status_detail/summary/research_question/queries/sources/coverage/records/candidates/evidence/reference_graph/gaps/uncertainty/limitations/retracted_records/input_scan/method/contract_check/change_records/output_budget 及契约映射字段（未知标 `not_directly_mapped`）。可追溯性：`sources[]` 含 input_paths/meta（query/request/reported_total/import）/fields_seen/fields_missing_core/merged_contribution；`queries[]` 含 origin/filters/page/iteration/returned_count；`coverage` 含 field_fill（present/missing/unknown/invalid/total）、expected/missing_databases、single_source_by_source、import_scope；`method` 含 version/identity_fields/dedupe_policy/trace_chain/docs。体积控制：abstract≤600 字符、title≤300、冲突值≤160（超出附 ` [truncated]` 与 `content_truncated` 标记）；queries≤60、仲裁队列≤24、跳过明细≤5、reference_graph.links≤24；超 120000 字节时按固定顺序收缩（长文本→细节→尾部低名次记录），summary 总量保持真实，裁剪记入 `output_budget.steps` 与 uncertainty。`verify` 核对对账/ID/名次/成员/溯源，全量模式重算摘要/记录/状态/契约。详见 `references/databases.md`（支持来源与响应结构、分页/限流/增量导入）、`references/field-mapping.md`（字段别名、状态语义、去重与合并）、`references/rules.md`、`references/contract.md`。限制：仅处理已有离线记录，不联网补检；相关性与模糊匹配为启发式；冲突按优先级裁决；引用图与截止状态只按输入证据保留；覆盖仅为所提供导出/组织者本地增量快照。

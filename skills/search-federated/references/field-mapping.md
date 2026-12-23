@@ -1,0 +1,75 @@
+# 字段映射与归一规则（field-mapping.md）
+
+本文件说明 16 个规范字段的别名来源、`missing`/`unknown`/`invalid` 状态语义、文本/标识符归一以及去重合并规则。实现位于 `scripts/fs_core.py` 的归一化层（`normalize_record`、`parse_authors`、`clean_text`、`norm_*`）与合并层（`pair_score`、`_G`）。
+
+## 规范字段与常见别名
+
+输出 `records[].fields` 固定包含 16 个键（缺失为 `missing` 状态，值可为 `null`/空）：
+
+| 规范字段 | 常见输入别名（含嵌套/扩展） | 归一与说明 |
+| --- | --- | --- |
+| `title` | `title`、`article-title`、`article_title`、`articletitle`、`primary_title`、Crossref `title` 列表、PubMed `title` | 去 JATS/HTML 标签、反转义 HTML 实体、清理 NBSP/ZWSP；列表取首个非空；限长 300 字符 |
+| `authors` | `author`、`authors`、`authorString`、`authorList`、`authors_list`、`author_list`、`authorships[].author.display_name`、`creator`、`collectiveName` | 输出为展示名列表（≤30 个，每项≤80 字符）；内部另用 `parse_authors` 解析 `family`/`given` 计算作者匹配；支持 `"Family G"`、`"G Family"`、`"Family, G."`、分号/逗号分隔及 `"Van Der Berg J"` 等写法 |
+| `year` | `year`、`pubYear`、`publication_year`、`pubdate`、`issued.date-parts`、`date`、`published` | 取前 4 位合法年份；无法解析时状态为 `unknown`/`invalid`（见下） |
+| `journal` | `journal`、`journaltitle`、`journalTitle`、`container-title`、`container_title`、`publication_title`、`publicationname`、`publication_name`、`series_title`、`venue`、`journal_title`、`source_title`、`primary_location.source.display_name`、`host_venue` | 列表/嵌套字典取名称字符串；限长 200 字符 |
+| `doi` | `doi`、`DOI`、`doi_url` | `norm_doi`：去 `https://doi.org/`、`doi:` 前缀，小写化；格式非法标记 `invalid`，不以非法值去重 |
+| `pmid` | `pmid`、`pubmed_id`、`medline_id`、`pubmedid`、PubMed ESummary `uid`、`articleids` 中 `idtype=pubmed`、`externalIds.PubMed` | `norm_pmid`：去 `PMID:`，仅保留数字串 |
+| `pmcid` | `pmcid`、`pmc_id`、`pmc`、EuropePMC `id=PMCxxxx`、`articleids` 中 `idtype=pmc`、`externalIds.PMC` | `norm_pmcid` 统一为 `PMC`+数字（大写）；EuropePMC `id` 为 `PMCxxxx` 时补充 |
+| `arxiv_id` | `arxiv_id`、`arxiv`、`arxivId`、`id`（arXiv 来源） | `norm_arxiv` 去 `arXiv:` 与版本号；DOI `10.48550/arxiv.*` 回退提取 |
+| `abstract` | `abstract`、`abstractText`、`abstract_content`、OpenAlex `abstract_inverted_index` | 去 JATS/HTML 标签并反转义；OpenAlex 倒排索引按词位置重建；限长 600 字符 |
+| `type` | `type`、`pubtype`、`pubTypeList.pubType`、`publication_type`、`genre`、`article_type` | 列表取首个；常见值保留原语义（如 `journal-article`、`article`、`Journal Article`） |
+| `volume` | `volume`、`vol`、`journal_volume` | 字符串清理；缺失为 `missing` |
+| `issue` | `issue`、`number`、`journal_issue`、`no` | 同上 |
+| `pages` | `pages`、`page`、`page_range`、`pagination`、`pageinfo`、`first_page`、`fpage`、`article_number`、`article-number` | 保留页码或文章号字符串 |
+| `language` | `language`、`lang` | 字符串清理 |
+| `url` | `url`、`URL`、`href`、`link`、`links`、`landing_page`、`html_url`、`fulltext_url`、`doi_link`、`urls`、`fullTextUrlList.fullTextUrl`、`fulltexturl` | 取首个非空 URL（≤300 字符） |
+| `keywords` | `keywords`、`keyword`、`keywordList.keyword`、`meshHeadingList.meshHeading.descriptorName`、`subject`、`subjects` | 拆分为列表、去重保序（≤20 个，每项≤80 字符） |
+
+字段提取统一走别名查找（`fv`）与未映射记录（`raw_field_names`）：输出 `provenance[field].raw_field` 记录实际命中的原始字段名；嵌套来源记为 `nested`，并在 `sources[].fields_seen` / `fields_missing_core` 给出该来源实际提供/缺少的核心字段。
+
+## 状态语义（`field_states`）
+
+`records[].field_states` 只列**非 `ok`** 字段分组，未列出的字段即 `ok`（存在且通过校验）：
+
+- `ok`：字段存在且有效（合并后任一来源提供有效值）。
+- `missing`：所有成员来源都未提供该字段（合并后为空）。
+- `unknown`：字段存在但无法可靠解析/识别（例如年份是 `"in press"`、`"unknown"`、非数字文本；`field_states` 中保留 `unknown` 分组）。`unknown` 仍保留原始语义在冲突/溯源中，不编造值；若同一字段另有来源给出 `ok` 值，按来源优先级取值，原未知候选进入冲突记录。
+- `invalid`：字段存在但格式校验失败（例如 DOI 不符合 `10.xxxx/...`、标识符格式非法）；无效值不参与精确去重，并保留在字段状态/冲突证据中。
+
+`coverage.field_fill` 对每个规范字段统计 `present`/`missing`/`unknown`/`invalid`/`total`（`total = merged_records`，`present + missing = total`）。同一合并在后的字段状态由各来源状态按优先级归并：有 `ok` 取 `ok`；否则存在 `unknown`/`invalid` 时保留对应状态为 `unknown`/`invalid`；全部缺失为 `missing`。
+
+## 文本与编码归一
+
+- 所有文本：Unicode NFKC 归一、空白压缩、去 NBSP（`\u00a0`）与零宽空格（`\u200b`），去 JATS/HTML 标签（如 `<jats:p>`、`<italic>`、`<h3>`）并反转义 HTML 实体（`&amp;`、`&#160;` 等）。
+- 标记清理检测：原始标题/摘要含标签特征时记录 `merge.anomalies += ["markup_stripped"]`，并在 `uncertainty` 输出 `markup_cleaned`（附合并记录 ID），不隐去清理事实。
+- mojibake 修复：标题/摘要疑为编码错乱（如 `SchrÃ¶dinger`）时修复并记录 `merge.anomalies += ["mojibake_repaired"]`，`uncertainty.encoding_anomalies_repaired` 列出受影响记录。
+- 作者：`parse_authors` 支持字典（`family`/`last_name`/`surname`、`given`/`first_name`、`display_name`/`name`/`full_name`/`literal`/`collectiveName`、`author` 递归）、字符串（`;` 或逗号分隔）与列表；对 `"Van Der Berg J"` 等“姓氏多词+首字母”形式保留 family 供相似度使用。输出 `fields.authors` 为展示名列表；`merge.anomalies` 不含解析细节。
+
+## 标识符与去重
+
+- 身份字段（`method.identity_fields`）：`doi`、`pmid`、`pmcid`、`arxiv_id`。任一身份字段两侧相等且通过格式校验即判 `exact`（得分 1.0，`reasons` 例如 `doi_exact`、`pmid_exact`、`pmcid_exact`、`arxiv_id_exact`）。
+- DOI 冲突：两侧都有合法 DOI 且不同 → `class = distinct`（绝不合并，除非其他身份字段？实现中 DOI 冲突直接判 distinct，不自动合并）。
+- 其他身份字段冲突（如 PMID 不同）会作为模糊匹配的门控，得分封顶 0.50。
+- 模糊分：`score = 0.62*title + 0.20*authors + 0.13*year + 0.05*venue`（标题相似度用规范化 token 比例；作者用姓氏/姓名集合 Jaccard；年份按差值衰减；期刊/来源按 token 重合）。
+- 门控：标题相似度 `<0.5` → 封顶 0.35；年份差 `>2` → 封顶 0.35；作者 Jaccard `<0.2` → 封顶 0.55；非 DOI 身份冲突 → 封顶 0.50。
+- 阈值：`>=0.86` 自动合并；`0.62–0.86` 为 `review` 带，不合并，进入 `evidence.arbitration_queue`（保留左右证据、分数、组件、原因与建议动作，输出最多 24 条及 `arbitration_queue_total`）。
+- 合并链：`merge.links` 记录组成合并簇的原始记录链接（`from`/`to` 为 `raw_id`，锚定较早成员并优先精确链接，附 `via` 原因与 `score`）；`evidence.dedupe_links_total` 为链接总数。合并置信度 `confidence` 为 `exact`/`high`/`fuzzy` 等。
+
+## 合并、来源优先级与冲突
+
+- `source_priority` 默认：`crossref > pubmed > europepmc > openalex > semanticscholar > arxiv > scopus > wos > ieee > springer > elsevier > other`（可在 `assets/config.json` 或案例 `config` 覆盖）。
+- 逐字段取最高优先级来源的非空值，`provenance[field] = {source, raw_id, raw_field, also_sources?}`；`also_sources` 列出其他提供同字段的来源。
+- 来源间取值不同：保留在 `conflicts[]`（`field`、`chosen_source`、`values[{source,value}]`、`resolution`）；`chosen` 仅在决策值与 `records[].fields[field]` 不同（如撤稿安全覆盖）时保留；证据摘要进入 `evidence.conflicts[]`。
+- 撤稿（any-true safety）：显式撤稿标记、撤稿更新/评论列表等 → `merge.retracted=true`；`merge.retraction_signal` 记录来源信号；任一来源撤稿即置真，记录保留并按配置决定 `exclude_retracted`。
+- 缺失语义：某字段在所有来源缺失为 `missing`；部分来源 `unknown`/`invalid` 在冲突和状态中可追溯；合并不会凭空补全缺失字段。
+
+## 排序（摘要）
+
+- 相关性：查询词在 `title`（权重 3）、`keywords`（2）、`abstract`（1）的命中率，分母 `3 * 查询词数`。
+- 有查询词时 `rank_score = 0.55*relevance + 0.25*agreement + 0.20*completeness`；无查询词时为 `0.45*agreement + 0.35*completeness + 0.20*has_doi`。
+- `agreement = 合并来源数 / 最大来源数`；`completeness = 7 个核心字段（title/authors/year/journal/doi/abstract/type）非空比例`。
+- 决策：撤稿默认 `exclude_retracted`（保留记录、分数 ×0.4、排最后）；有查询词且 `relevance < 0.08` → `exclude_low_relevance`；否则 `include`。`flags` 标注 `retracted`、`markup_stripped`、`mojibake_repaired`、`has_conflicts`、`single_source`、`fuzzy_merge`/`fuzzy_merge_high`、`reference_graph_linked` 等。
+
+## 限制
+
+字段别名与结构识别是确定性启发式；遇到未列出的自定义字段会记入未映射/缺失而不猜测；年份、作者、期刊等归一仅用于比较与展示，不保证等同官方元数据；冲突裁决遵循来源优先级且保留全部候选证据。

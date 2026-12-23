@@ -922,6 +922,12 @@ def _fit(res,budget):
   fl=r.get('flags')
   if isinstance(fl,list)and 'content_truncated'not in fl:
    fl.append('content_truncated')
+ rg=res.get('reference_graph')
+ if isinstance(rg,dict):
+  if isinstance(rg.get('links'),list)and len(rg['links'])>16:
+   rg['links']=rg['links'][:16]
+  if isinstance(rg.get('unresolved_cited_samples'),list)and len(rg['unresolved_cited_samples'])>5:
+   rg['unresolved_cited_samples']=rg['unresolved_cited_samples'][:5]
  ob['steps'].append('trim_long_text')
  if out_size(res)<=soft:
   return res
@@ -942,6 +948,8 @@ def _fit(res,budget):
   mg=r.get('merge')
   if isinstance(mg,dict):
    mg.pop('n_records',None)
+   lk=mg.pop('links',None)
+   if lk:mg['n_links']=len(lk)
   rel=r.get('relevance')
   if isinstance(rel,dict):
    rel.pop('query_terms',None)
@@ -965,6 +973,14 @@ def _fit(res,budget):
  qs=res.get('queries')
  if isinstance(qs,list)and len(qs)>30:
   del qs[30:]
+ rg=res.get('reference_graph')
+ if isinstance(rg,dict):
+  if isinstance(rg.get('links'),list)and len(rg['links'])>8:
+   rg['links']=rg['links'][:8];rg['links_truncated']=True
+  if isinstance(rg.get('unresolved_cited_samples'),list)and len(rg['unresolved_cited_samples'])>3:
+   rg['unresolved_cited_samples']=rg['unresolved_cited_samples'][:3]
+  if isinstance(rg.get('resolved_merged_ids'),list)and len(rg['resolved_merged_ids'])>16:
+   rg['resolved_merged_ids']=rg['resolved_merged_ids'][:16]
  ob['steps'].append('slim_details')
  if out_size(res)<=soft:
   return res
@@ -994,6 +1010,10 @@ def _fit(res,budget):
   if isinstance(ev,dict):
    ev['arbitration_queue']=[]
    ev['conflicts']=[]
+  rg=res.get('reference_graph')
+  if isinstance(rg,dict):
+   rg['links']=[]
+   rg['unresolved_cited_samples']=[]
   for k in('gaps','uncertainty'):
    xs=res.get(k)
    if isinstance(xs,list)and len(xs)>10:
@@ -1004,4 +1024,1403 @@ def _fit(res,budget):
    if isinstance(r,dict):
     r['provenance']={}
     r['conflicts']=[]
+    mg=r.get('merge')
+    if isinstance(mg,dict):
+     mg.pop('links',None)
  return res
+
+# ===== v1.1 enrichment layer: tolerant parsing, traceability, reference graph =====
+import html as _html
+from urllib.parse import urlsplit as _urlsplit, parse_qs as _parse_qs
+
+V='1.1.0'
+_SKIP_ANSWER=('expected','answer','ground_truth','gold','rubric','whiteboard','example','contract','scoring','evaluation')
+_SKIP_REF=('reference','citation','cited','bibliograph')
+_REF_CHASE=('candidate','chasing','snowball','forward','backward','citation_search','reference_search')
+_TAG=re.compile(r'</?[a-zA-Z][a-zA-Z0-9:_-]{0,24}(\s[^<>]{0,200})?/?>')
+
+JK.extend(['publicationname','publication_name','series_title'])
+_z.extend(['keywordlist','meshheadinglist','subject'])
+_y.extend(['article_number','article-number'])
+AU.extend(['authorlist','authors_list','author_list'])
+TK.extend(['articletitle','article-title','primary_title'])
+_s.extend(['abstract_content'])
+PK.extend(['pubmed'])
+CK.extend(['pmc_id'])
+
+def clean_text(v):
+    if v is None:return ''
+    if isinstance(v,bool):return 'true' if v else 'false'
+    if isinstance(v,(int,float)):return str(v)
+    if isinstance(v,(list,tuple)):return '; '.join(x for x in map(clean_text,v)if x)
+    if isinstance(v,dict):
+        for k in ('value','name','title','display_name','text','url','URL','href','journal','source'):
+            if k in v and v[k] is not None:
+                r=clean_text(v[k])
+                if r:return r
+        return ''
+    if isinstance(v,str):
+        s=v.replace('\u00a0',' ').replace('\u200b','').strip()
+        if '<' in s and _TAG.search(s):
+            s=re.sub(r'\s+',' ',_html.unescape(_TAG.sub(' ',s))).strip()
+        elif '&' in s:
+            s=_html.unescape(s)
+        return s
+    return ''
+
+def _markup_present(v):
+    if isinstance(v,list):
+        return any(_markup_present(x)for x in v[:20])
+    return isinstance(v,str)and '<' in v and bool(_TAG.search(v))
+
+def _first_raw(v):
+    if isinstance(v,list):
+        for x in v:
+            if isinstance(x,str)and x.strip():return x
+        return ''
+    return v if isinstance(v,str)else ''
+
+def uw(v):
+    if isinstance(v,list):
+        for x in v:
+            r=uw(x)
+            if r:return r
+        return ''
+    if isinstance(v,dict):
+        for k in ('display_name','name','title','journal_title','value','source','journal','url','URL','href'):
+            if k in v:
+                r=uw(v[k])
+                if r:return r
+        return ''
+    return nt(v)
+
+def ma(n):
+    n=nt(n)
+    if not n:return None
+    if n.count(',')==1:
+        a,b=[x.strip()for x in n.split(',')]
+        if a and b:return {'name':(b+' '+a).strip(),'family':a,'given':b}
+    t=n.split()
+    if len(t)==1:return {'name':n,'family':t[0],'given':''}
+    if all(_u.match(x)for x in t[1:])and not _u.match(t[0]):return {'name':n,'family':t[0],'given':' '.join(t[1:])}
+    if _u.match(t[-1])and len(t)>2 and not all(_u.match(x)for x in t[1:]):return {'name':n,'family':' '.join(t[:-1]),'given':t[-1]}
+    if _u.match(t[0])and not _u.match(t[-1]):return {'name':n,'family':' '.join(t[1:]),'given':t[0]}
+    return {'name':n,'family':t[-1],'given':' '.join(t[:-1])}
+
+def _split_author_str(s):
+    s=nt(s)
+    if not s:return []
+    if ';' in s:
+        return [x.strip()for x in s.split(';')if x.strip()]
+    if ',' in s:
+        if s.count(',')==1:
+            a,b=[x.strip()for x in s.split(',')]
+            if a and b and not _u.match(a.split()[-1]):
+                return [b+' '+a]
+        return [x.strip()for x in s.split(',')if x.strip()]
+    return [s]
+
+def parse_authors(v):
+    o=[]
+    if v is None:return o
+    if isinstance(v,str):
+        return [a for a in (ma(x)for x in _split_author_str(v))if a]
+    if isinstance(v,dict):
+        v=[v]
+    if not isinstance(v,list):return o
+    for b in v[:200]:
+        if isinstance(b,str):
+            for z in _split_author_str(b):
+                a=ma(z)
+                if a:o.append(a)
+        elif isinstance(b,dict):
+            if isinstance(b.get('author'),list):
+                o.extend(parse_authors(b['author']))
+                continue
+            q=b.get('author')if isinstance(b.get('author'),dict)else b
+            c=next((nt(q[k])for k in ('family','last_name','surname','familyName','lastName','last')if isinstance(q.get(k),str)and q[k].strip()),'')
+            e=next((nt(q[k])for k in ('given','first_name','given_name','givenName','first','initials')if isinstance(q.get(k),str)and q[k].strip()),'')
+            f=next((nt(q[k])for k in ('display_name','name','full_name','fullName','literal','value','creator','collectiveName')if isinstance(q.get(k),str)and q[k].strip()),'')
+            if c:o.append({'name':(e+' '+c).strip()if e else c,'family':c,'given':e})
+            elif f:
+                a=ma(f)
+                if a:o.append(a)
+    return o
+
+_A_GENERIC=('documents','document','papers','articles','works','identity','deduped_documents','unique_documents','canonical_documents','merged_documents','case_documents')
+def _a(n):
+    s=re.sub(r'[^a-z0-9]+','_',str(n or '').strip().lower()).strip('_')
+    if not s:return 'unknown'
+    for k,v in _l:
+        if k in s:return v
+    for k in CN:
+        if k in s:return k
+    if any(w in s for w in ('esummary','eutils','entrez','ncbi')):return 'pubmed'
+    if 'publisher' in s:return 'publisher'
+    if any(w in s for w in ('reference','citation','snowball','backward','forward')):return 'reference_chasing'
+    if any(w in s for w in ('identity','aggregate'))or s in _A_GENERIC:return 'case_documents'
+    return s
+
+def _first_str(d,keys):
+    for k in keys:
+        v=d.get(k)
+        if isinstance(v,(str,int,float))and not isinstance(v,bool)and str(v).strip():return str(v).strip()
+    return ''
+
+def _scalar(v,maxlen=80):
+    if isinstance(v,bool):return v
+    if isinstance(v,(int,float)):return v
+    if isinstance(v,str):return v.strip()[:maxlen]or None
+    return None
+
+_Q_META_KEYS=('query','query_text','query_string','querystring','search_query','q','search','query_used','query_bibliographic','search_terms','search_term')
+def bm(m):
+    o={}
+    for k in ('status','state','http_status','httpstatus','status_code'):
+        v=m.get(k)
+        if isinstance(v,(str,int))and not isinstance(v,bool)and str(v).strip():o['status']=str(v).strip().lower();break
+    for k in ('error','errors','error_message','error_description','failure_reason'):
+        v=m.get(k)
+        if isinstance(v,list)and v:v=v[0]
+        if isinstance(v,dict):v=v.get('message')or v.get('error')or v.get('reason')or v.get('detail')
+        if isinstance(v,str)and v.strip():o['error']=v.strip()[:160];break
+    v=m.get('message')
+    if 'error'not in o and isinstance(v,str)and any(w in v.lower()for w in('error','fail','timeout','rate limit','denied','unauthorized','forbidden','quota','429')):o['error']=v.strip()[:160]
+    q=''
+    for k in _Q_META_KEYS:
+        v=m.get(k)
+        if isinstance(v,str)and v.strip():q=v.strip();break
+    req=m.get('request');req_scalar={}
+    if isinstance(req,dict):
+        for k in _Q_META_KEYS:
+            v=req.get(k)
+            if isinstance(v,str)and v.strip():
+                if not q:q=v.strip()
+                break
+        for k in ('page','page_size','pagesize','size','rows','limit','offset','cursor','next_cursor','sort','order','filter','filters','from','until','format','result_type','resulttype'):
+            v=req.get(k)
+            if isinstance(v,str):
+                vv=v.strip()[:80]
+                if vv:req_scalar[k]=vv
+            elif isinstance(v,(int,float,bool)):req_scalar[k]=v
+    elif isinstance(req,str):
+        rq=req.strip()
+        if '?'in rq:
+            try:
+                qs=_parse_qs(_urlsplit(rq).query)
+                for k in ('query','q','queryString','querystring','search','query_text'):
+                    if k in qs and qs[k]and not q:
+                        q=qs[k][0].strip();break
+                for k in ('page','pageSize','pagesize','size','rows','limit','offset','cursor','format','resultType','sort'):
+                    if k in qs and qs[k]:
+                        vv=qs[k][0].strip()[:80]
+                        if vv:req_scalar[k]=vv
+                host=_urlsplit(rq).netloc
+                if host:req_scalar['endpoint']=host[:60]
+            except Exception:pass
+        else:req_scalar['raw']=rq[:120]
+    elif req is not None:
+        req_scalar['raw']=str(req)[:120]
+    if q:o['query']=q[:200]
+    for k in ('page','page_size','pagesize','size','rows','limit','offset','cursor','next_cursor','nextcursor','next_page','nextpage','next_page_url','nextpageurl','next_cursor_mark','total_pages','totalpages','page_count','has_more','hasmore','complete','truncated','incremental','mode'):
+        v=m.get(k)
+        if isinstance(v,str):
+            vv=v.strip()[:100]
+            if vv:req_scalar.setdefault(k,vv)
+        elif isinstance(v,(int,float,bool)):req_scalar.setdefault(k,v)
+    if req is not None:
+        if req_scalar:
+            try:o['request']=json.dumps(req_scalar,ensure_ascii=False,separators=(',',':'),sort_keys=True)[:240]
+            except Exception:o['request']=str(req)[:160]
+        elif isinstance(req,str):o['request']=req.strip()[:160]
+    v=next((m[k]for k in ('total','total_count','count','hit_count','hitcount','total_results','totalresults','total_hits','num_found','numfound','hits','found')if isinstance(m.get(k),int)and not isinstance(m.get(k),bool)),None)
+    if v is not None:o['reported_total']=v
+    for k in ('import_state','import_state_local','import_status','importstatus','incremental_import','import_meta','import_info','import'):
+        v=m.get(k)
+        if isinstance(v,str)and v.strip():o['import']=v.strip()[:100];break
+        if isinstance(v,dict):
+            cm={}
+            for a,b in v.items():
+                if len(cm)>=6:break
+                sv=_scalar(b,60)
+                if sv is not None:cm[str(a)[:30]]=sv
+            if cm:o['import']=cm;break
+    return o
+
+def _iter_urls(v,d=0):
+    if d>3:return
+    if isinstance(v,str):
+        if v.startswith('http://')or v.startswith('https://'):yield v[:300]
+    elif isinstance(v,list):
+        for x in v[:40]:yield from _iter_urls(x,d+1)
+    elif isinstance(v,dict):
+        for k in ('URL','url','href','link','value'):
+            if k in v:yield from _iter_urls(v[k],d+1)
+        for k,vv in v.items():
+            if k not in ('URL','url','href','link','value')and isinstance(vv,(dict,list)):yield from _iter_urls(vv,d+1)
+
+def _first_url(m):
+    for k in ('link','links','fulltexturllist','fulltexturl','urls','resource','resources'):
+        if k in m:
+            for x in _iter_urls(m[k]):
+                return x
+    return ''
+
+def _inverted_abstract(inv):
+    if not isinstance(inv,dict):return ''
+    pos={}
+    for w,ps in inv.items():
+        if isinstance(ps,list):
+            for p in ps:
+                if isinstance(p,int)and not isinstance(p,bool):pos[p]=str(w)
+    if not pos:return ''
+    return ' '.join(pos[i]for i in sorted(pos))
+
+def _typelist(m):
+    v=m.get('pubtypelist')
+    if isinstance(v,dict):
+        x=v.get('pubType')or v.get('pubtype')or v.get('value')
+        if isinstance(x,list):return '; '.join(nt(y)for y in x if isinstance(y,(str,int,float)))
+        if isinstance(x,str):return nt(x)
+    return ''
+
+def _kwlist(m):
+    out=[]
+    v=m.get('keywordlist')
+    if isinstance(v,dict):
+        x=v.get('keyword')or v.get('value')
+        if isinstance(x,list):out.extend(nt(y)for y in x if isinstance(y,(str,int,float)))
+        elif isinstance(x,str):out.append(nt(x))
+    v=m.get('meshheadinglist')
+    if isinstance(v,dict):
+        x=v.get('meshHeading')or v.get('meshheading')or []
+        if isinstance(x,list):
+            for it in x[:60]:
+                if isinstance(it,dict):
+                    dd=it.get('descriptorName')or it.get('display_name')
+                    if isinstance(dd,str)and dd.strip():out.append(nt(dd))
+    v=m.get('subject')
+    if isinstance(v,list):out.extend(nt(y)for y in v[:60]if isinstance(y,str))
+    return [x for x in out if x]
+
+def _retract_flag(m,title):
+    o,u=_x(m,title)
+    if o is None:
+        for k in ('updated_by','updatedby','update_to','updateto','updates','relation','relations'):
+            v=m.get(k)
+            if isinstance(v,dict):v=[v]
+            if isinstance(v,list):
+                for it in v[:12]:
+                    if isinstance(it,dict):
+                        t=str(it.get('type')or it.get('update_type')or it.get('relation')or it.get('relation_type')or'').lower()
+                        if 'retract'in t or 'withdraw'in t:return True,'explicit_update'
+    return o,u
+
+def normalize_record(raw,source,idx,sp):
+    m=km(raw);b=et(m);q=parse_authors(fv(m,AU));e,j=parse_year(fv(m,YK));g,h,d,l=_w(m)
+    if not h and source=='pubmed':
+        u=nt(m.get('uid')or'')
+        if re.fullmatch(r'\d{1,9}',u):h=u
+    r=fv(m,DK);s='ok'if g else(('unknown'if isinstance(r,dict)else'invalid')if r is not None else'missing')
+    c=fv(m,_z);n=[]
+    if isinstance(c,list):n=[t for t in((uw(x)if isinstance(x,dict)else nt(x))for x in c)if t]
+    elif c not in(None,''):n=[x.strip()for x in re.split(r'[;,]',nt(c))if x.strip()]
+    for x in _kwlist(m):
+        if x and x not in n:n.append(x)
+    t_raw=fv(m,TK);a_raw=fv(m,_s)
+    abstract=nt(a_raw)
+    if not abstract:
+        ai=m.get('abstract_inverted_index')
+        abstract=nt(_inverted_abstract(ai))if isinstance(ai,dict)else''
+    typ=nt(fv(m,TY))or nt(_typelist(m))
+    urlv=nt(fv(m,UK))or _first_url(m)
+    o,u2=_retract_flag(m,b)
+    anom=[]
+    if any(fix_mojibake(clean_text(fv(m,k)))[1]for k in(TK,_s)):anom.append('mojibake_repaired')
+    if _markup_present(_first_raw(t_raw))or _markup_present(_first_raw(a_raw)):anom.append('markup_stripped')
+    f=dict(zip(CF,[b,[a['name']for a in q],e,ej(m),g,h,d,l,abstract,typ,nt(fv(m,VK)),nt(fv(m,IK)),nt(fv(m,_y)),nt(fv(m,LK)),urlv,n]))
+    p={x:('missing'if f[x]in(None,'',[])else'ok')for x in CF};p['year']=j;p['doi']=s
+    i={}
+    for x,ks in _j:
+        k=next((k for k in ks if k in m and m[k]not in(None,'',[],{})),None)
+        if k:i[x]=k
+    for x in CF:
+        if x not in i and f[x]not in(None,'',[]):i[x]='nested'
+    dids=[]
+    for k in ('doc_id','document_id','docid','record_id','entry_id','work_id','case_doc_id','source_doc_id','item_id','id'):
+        v=m.get(k)
+        if isinstance(v,(str,int))and not isinstance(v,bool)and str(v).strip():dids.append(nt(str(v))[:120])
+    return{'raw_id':sp+'-R'+str(idx+1).zfill(3),'source':source,'index':idx,'fields':f,'states':p,'families':[fold(a['family'])for a in q if a.get('family')],'retracted':o,'retraction_signal':u2,'anomalies':anom,'raw_field_names':i,'doc_ids':dids}
+
+# ----- tolerant structure discovery -----
+def _looks_record(a):
+    if not isinstance(a,dict)or not lr(a):return False
+    m=km(a);t=fv(m,TK)
+    if t is not None:
+        if isinstance(t,(int,float,bool)):return False
+        if nt(t):return True
+    for k in DK+PK+CK+AK:
+        v=m.get(k)
+        if isinstance(v,str)and v.strip():return True
+        if isinstance(v,dict)and v:return True
+    return False
+
+def _dict_records(a,d=0):
+    if d>3 or not isinstance(a,dict):return []
+    vals=[v for v in a.values()if isinstance(v,dict)]
+    if not vals:return []
+    recs=[v for v in vals if _looks_record(v)and not _has_blocks(v,d+1)]
+    if len(recs)>=2 or(recs and len(recs)>=max(1,int(.6*len(vals)))):return recs
+    return []
+
+def _has_blocks(a,d=0):
+    if d>3 or not isinstance(a,dict):return False
+    for k,v in a.items():
+        f=re.sub(r'[^a-z0-9]+','_',str(k).lower()).strip('_')if isinstance(k,str)else''
+        if f and any(p in f for p in _SKIP_ANSWER+_SKIP_REF):continue
+        if isinstance(v,list):
+            if v and ll(v):return True
+        elif isinstance(v,dict):
+            if _dict_records(v,d+1):return True
+            if _looks_record(v)and not _has_blocks(v,d+1):return True
+            if _has_blocks(v,d+1):return True
+    return False
+
+def _B(a,n,c,d,h,i):
+    e=n if(n and n not in _f)else(h if h and h not in _f else '')
+    if not e:
+        f={};b=0
+        for x in a:
+            g=en(km(x),0)
+            if g:b+=1
+            f.setdefault(g,[]).append(x)
+        if b>=max(1,int(.5*len(a))):
+            for g,j in f.items():i.append(mk(g or 'case_documents',c,j,d))
+            return
+        e='case_documents'
+    i.append(mk(e,c,a,d))
+
+def _d(a,h,c,j,d=0):
+    if d>14:return
+    if isinstance(a,list):
+        dicts=[x for x in a if isinstance(x,dict)]
+        if dicts and ll(a):
+            sample=dicts[:20]
+            cont=sum(1 for x in sample if _has_blocks(x))
+            if cont and cont>=max(1,int(.3*len(sample))):
+                for i,x in enumerate(a):
+                    if isinstance(x,(dict,list)):_d(x,h,c+[str(i)],j,d+1)
+                return
+            _B(dicts,h,{},c,'',j);return
+        for i,x in enumerate(a):
+            if isinstance(x,(dict,list)):_d(x,h,c+[str(i)],j,d+1)
+        return
+    if not isinstance(a,dict):return
+    m=km(a);b=en(m)or h;g=bm(m)
+    if d>0:
+        recs=_dict_records(a)
+        if recs:
+            _B(recs,b,{},c,'',j);return
+        if _looks_record(a)and not _has_blocks(a):
+            _B([a],b,{},c,'',j);return
+    for key,e in a.items():
+        f=re.sub(r'[^a-z0-9]+','_',str(key).lower()).strip('_')if isinstance(key,str)else''
+        if f and any(p in f for p in _SKIP_ANSWER):continue
+        if f and any(p in f for p in _SKIP_REF):
+            if isinstance(e,list)and e and any(p in f for p in _REF_CHASE)and not lr(a):
+                its=[x for x in e if isinstance(x,dict)]
+                if its and ll(e):
+                    _B(its,f,{},c+[f],f,j);continue
+            continue
+        l=b if b not in _f else(f if f and f not in _f else b)
+        if isinstance(e,list):
+            if e and ll(e):_B([x for x in e if isinstance(x,dict)],b,g,c+[f],f,j);continue
+            if not e:
+                if f in _e and b and b not in _f:j.append(mk(b,g,[],c+[f]))
+                continue
+            _d(e,l,c+[f],j,d+1);continue
+        if isinstance(e,dict):_d(e,l,c+[f],j,d+1)
+
+# ----- dedupe / merge layer (readable, pmcid-aware) -----
+def _g(d,q):
+    n=len(d)
+    if n<=140:return[(i,j)for i in range(n)for j in range(i+1,n)]
+    m={}
+    for i,r in enumerate(d):
+        f=r['fields'];ks=[]
+        for g in ('doi','pmid','arxiv_id','pmcid'):
+            if f.get(g):ks.append(g+':'+str(f[g]))
+        l=r['families'][0]if r['families']else ''
+        o=f.get('year')or''
+        if l and o:ks.append('ay:'+l+':'+str(o))
+        p=tokenize(f.get('title')or'')
+        if len(p)>=3:ks.append('t:'+' '.join(p[:3]))
+        for k in ks:m.setdefault(k,[]).append(i)
+    e=set();h=[]
+    for c in m.values():
+        c=c[:400]
+        for a in range(len(c)):
+            for b in range(a+1,len(c)):
+                i,j=c[a],c[b]
+                if i==j:continue
+                x=(min(i,j),max(i,j))
+                if x not in e:
+                    e.add(x);h.append(x)
+                    if len(h)>=200000:break
+            if len(h)>=200000:break
+        if len(h)>=200000:break
+    h.sort();return h
+
+def pair_score(a,b,cfg):
+    d=cfg['dedupe'];o=a['fields'];p=b['fields'];t=''
+    for i in ('doi','pmid','arxiv_id','pmcid'):
+        x=o.get(i);y=p.get(i)
+        if x and y:
+            if x==y:return {'score':1.0,'class':'exact','reasons':[i+'_exact'],'components':{'identifier':1.0,'identifier_field':i}}
+            if i=='doi':return {'score':0.0,'class':'distinct','reasons':['doi_conflict'],'components':{'doi_a':x,'doi_b':y}}
+            t=i+'_conflict'
+    u=tk(o.get('title')or'');v=tk(p.get('title')or'')
+    if not u or not v:return {'score':0.0,'class':'none','reasons':['missing_title'],'components':{}}
+    j=SM(None,u,v).ratio();C=set(u.split());D=set(v.split());E=C|D;l=len(C&D)/len(E)if E else 0.0;z=0.6*j+0.4*l
+    c={'title':round(z,4),'title_ratio':round(j,4),'title_jaccard':round(l,4)}
+    q=set(a['families']);r=set(b['families']);f=None
+    if q and r:
+        F=q|r;f=len(q&r)/len(F)if F else 0.0;c['authors']=round(f,4)
+    G=o.get('year');H=p.get('year');A=None;h=None
+    if G and H:h=abs(G-H);A=1.0 if h==0 else(0.5 if h==1 else 0.0);c['year']=A;c['year_delta']=h
+    I=fold(o.get('journal')or'');J=fold(p.get('journal')or'');B=None
+    if I and J:B=SM(None,I,J).ratio();c['venue']=round(B,4)
+    w=d.get('weights',{});m=g=0.0
+    for L,s in(('title',z),('authors',f),('year',A),('venue',B)):
+        if s is not None:
+            K=float(w.get(L,0.0));m+=K*s;g+=K
+    e=m/g if g else 0.0;n=['title_fuzzy']
+    if z<.5:e=min(e,.35);n.append('title_below_gate')
+    if h is not None and h>2:e=min(e,.35);n.append('year_gap_gate')
+    if q and r and f is not None and f<.2:e=min(e,.55);n.append('author_disjoint_gate')
+    if t:e=min(e,.5);n.append(t)
+    e=round(e,4);M='auto' if e>=float(d['auto_merge'])else('review'if e>=float(d['review'])else'none')
+    return {'score':e,'class':M,'reasons':n,'components':c}
+
+def _q(e,l,f):
+    if len(e)==1:return 'single'
+    for h in ('doi','pmid','arxiv_id','pmcid'):
+        d=[f[i]['fields'].get(h)for i in e]
+        if all(d)and len(set(d))==1:return 'exact'
+    c=1.0;g=False
+    for a in range(len(e)):
+        for b in range(a+1,len(e)):
+            i,j=e[a],e[b];r=l.get((min(i,j),max(i,j)))
+            if r:
+                if r['class']=='exact':g=True
+                c=min(c,r['score'])
+    return 'high'if(g or c>=.95)else'fuzzy'
+
+def _G(c,p):
+    q=sorted(c,key=lambda r:(pr(r['source'],p),r['raw_id']))
+    g={};h={};y={};s=[]
+    for f in CF:
+        i=[];t=[]
+        for r in q:
+            u=r['states'].get(f,'missing');v=r['fields'].get(f)
+            if u=='ok'and v not in(None,'',[]):i.append((pr(r['source'],p),-len(str(v)),r['raw_id'],r))
+            elif u in('invalid','unknown'):t.append(u)
+        if not i:g[f]=None;h[f]=t[0]if t else'missing';continue
+        i.sort(key=lambda x:(x[0],x[1],x[2]));C,_,l,b=i[0];z=b['fields'][f];g[f]=z;h[f]='ok'
+        w=sorted({r['source']for A,_,m,r in i[1:]})
+        y[f]={'source':b['source'],'raw_id':l,'raw_field':b.get('raw_field_names',{}).get(f)or'nested'}
+        if w:y[f]['also_sources']=w
+        d=[]
+        for A,_,m,r in i:
+            j=r['fields'][f]
+            key=tuple(sorted(set(r['families'])))if(f=='authors'and r.get('families'))else(tuple(sorted(fold(x)for x in j))if isinstance(j,list)else fold(str(j)))
+            if key not in[x[0]for x in d]:d.append((key,r))
+        if len(d)>1:
+            s.append({'field':f,'chosen':z,'chosen_source':b['source'],'values':[{'source':r['source'],'value':r['fields'][f]}for A,_,m,r in i],'resolution':'priority_order'})
+    e=[(r['retracted'],r)for r in q if r['retracted']is not None]
+    B=True if any(v is True for v,_ in e)else(False if e else None)
+    n=sorted({r['source']for v,r in e if v is True});o=('any_source_retracted:'+','.join(n))if n else None
+    if len({v for v,_ in e})>1:
+        s.append({'field':'retracted','chosen':B,'chosen_source':'','values':[{'source':r['source'],'value':v}for v,r in e],'resolution':'safety_any_true'})
+    return {'fields':g,'field_states':h,'provenance':y,'conflicts':s,'retracted':B,'retraction_signal':o,'sources':sorted({r['source']for r in q}),'member_raw_ids':[r['raw_id']for r in c],'anomalies':sorted({a for r in c for a in r.get('anomalies',[])})}
+
+def _cluster_links(ms,ps,recs):
+    ms=sorted(ms)
+    if len(ms)<2:return []
+    links=[];anchors=[ms[0]]
+    for idx in ms[1:]:
+        best=None
+        for ai in anchors:
+            r=ps.get((min(ai,idx),max(ai,idx)))
+            if not r:continue
+            rk=(1 if r.get('class')=='exact'else 0,r.get('score',0))
+            if best is None or rk>best[0]:best=(rk,r,ai)
+        if best:
+            r=best[1];rs=r.get('reasons')or[]
+            via=rs[0]if rs else('fuzzy'if r.get('class')=='auto'else str(r.get('class')))
+            links.append({'from':recs[idx]['raw_id'],'to':recs[best[2]]['raw_id'],'via':via,'score':r.get('score')})
+        anchors.append(idx)
+    return links
+
+# ----- query log, research question, contract mapping, record output -----
+_Q_KEYS=('query_text','query','query_string','querystring','search_query','q','text','search_terms','query_used','term','terms')
+_DB_KEYS=('database','database_name','source','source_name','db','provider','platform')
+
+def _q_entry(x,origin,default_db=''):
+    if not isinstance(x,dict):return None
+    q=''
+    for k in _Q_KEYS:
+        v=x.get(k)
+        if isinstance(v,str)and v.strip():q=v.strip();break
+    if not q:return None
+    db=_first_str(x,_DB_KEYS)or default_db
+    db=_a(db)if db else''
+    st=x.get('status')
+    st=str(st)[:80]if st not in(None,'')else''
+    rc=None
+    for k in ('returned_count','returned','count','hits','hit_count','n_results','results_count','found','new_records','total'):
+        v=x.get(k)
+        if isinstance(v,int)and not isinstance(v,bool):rc=v;break
+    extra={}
+    for k in ('filters','filter','criteria','constraints','filters_applied'):
+        v=x.get(k)
+        if isinstance(v,str)and v.strip():extra['filters']=v.strip()[:120];break
+        if isinstance(v,dict)and v:
+            try:extra['filters']=json.dumps(v,ensure_ascii=False,separators=(',',':'),sort_keys=True)[:120]
+            except Exception:extra['filters']=str(v)[:120]
+            break
+    for k in ('page','offset','cursor'):
+        v=x.get(k)
+        if isinstance(v,int)and not isinstance(v,bool):extra['page']=v;break
+        if isinstance(v,str)and v.strip()and len(v)<=40:extra['page']=v.strip();break
+    for k in ('iteration','round','step','iteration_index'):
+        v=x.get(k)
+        if isinstance(v,int)and not isinstance(v,bool):extra['iteration']=v;break
+    item={'origin':origin,'database':db,'query_text':q[:200],'status':st,'returned_count':rc}
+    item.update(extra)
+    return item
+
+_Q_LISTS=(('queries','case_query_log'),('query_log','case_query_log'),('queries_executed','case_query_log'),('executed_queries','case_query_log'),('search_queries','case_query_log'),('query_plan','case_query_log'),
+          ('iterations','iteration_log'),('iteration_log','iteration_log'),('rounds','iteration_log'),('query_runs','iteration_log'),
+          ('query_history','query_history'),('search_log','search_log'),('steps','workflow_log'),('query_workflow','workflow_log'))
+
+def _o(case,blocks):
+    out=[]
+    def add(item):
+        if item and item not in out:out.append(item)
+    if isinstance(case,dict):
+        roots=[case]
+        for k in ('workflow','search_workflow','workflow_log','process','methodology'):
+            if isinstance(case.get(k),dict):roots.append(case[k])
+        for root in roots:
+            for key,origin in _Q_LISTS:
+                v=root.get(key)
+                if isinstance(v,list):
+                    for x in v:
+                        if isinstance(x,dict):
+                            add(_q_entry(x,origin))
+                            for sub in ('queries','runs','entries','calls'):
+                                sv=x.get(sub)
+                                if isinstance(sv,list):
+                                    for y in sv:
+                                        if isinstance(y,dict):
+                                            add(_q_entry(y,origin,_first_str(x,_DB_KEYS)))
+                elif isinstance(v,dict):
+                    for h,c in v.items():
+                        if isinstance(c,str)and c.strip():
+                            add({'origin':origin,'database':_a(h),'query_text':c.strip()[:200],'status':'','returned_count':None})
+                        elif isinstance(c,list):
+                            for x in c:
+                                if isinstance(x,dict):add(_q_entry(x,origin,h))
+    for d in blocks or []:
+        blk=d.get('block')or{}
+        for f in blk.get('metas')or []:
+            if isinstance(f.get('query'),str)and f['query'].strip():
+                item={'origin':'source_block','database':d.get('name')or'','query_text':f['query'].strip()[:200],'status':str(f.get('status')or d.get('status')or'')[:80],'returned_count':d.get('raw_count')}
+                rt=f.get('reported_total')
+                if isinstance(rt,int):item['reported_total']=rt
+                add(item)
+    return out
+
+def bq(b):
+    if not isinstance(b,dict):return '',[]
+    c=[]
+    def grab(d):
+        if not isinstance(d,dict):return False
+        for ks in (('research_question','question','query','topic','objective','task_description','goal','task','description','purpose','aim'),('title',)):
+            for k in ks:
+                v=d.get(k)
+                if isinstance(v,str)and v.strip():c.append(v.strip()[:800]);return True
+                if isinstance(v,list)and v and all(isinstance(x,str)for x in v):
+                    sx='; '.join(x.strip()for x in v if x.strip())
+                    if sx:c.append(sx[:800]);return True
+        return False
+    ok=grab(b)
+    if not ok:
+        for k in ('case','meta','task','input','context','research'):
+            d=b.get(k)
+            if isinstance(d,dict):
+                if grab(d):ok=True;break
+                for kk in ('research','meta','task','input'):
+                    dd=d.get(kk)
+                    if isinstance(dd,dict)and grab(dd):ok=True;break
+                if ok:break
+    e=' '.join(c).strip();a=[]
+    for t in tokenize(e):
+        if t not in a:a.append(t)
+    return e,a[:32]
+
+def _rec_out(m,W,rank,by):
+    f=dict(m['fields']);trunc=[]
+    for k in list(f.keys()):
+        v=f.get(k)
+        if isinstance(v,str):
+            lim=OUT_LIMITS.get(k,OUT_FALLBACK_LIMIT)
+            nv,ch=_cut(v,lim)
+            if ch:f[k]=nv;trunc.append(k)
+    a=f.get('authors')
+    if isinstance(a,list):
+        if len(a)>OUT_AUTHORS_MAX:trunc.append('authors')
+        f['authors']=[_cut_any(x,160)for x in a[:OUT_AUTHORS_MAX]]
+    ks=f.get('keywords')
+    if isinstance(ks,list):
+        if len(ks)>OUT_KEYWORDS_MAX:trunc.append('keywords')
+        f['keywords']=[_cut_any(x,OUT_KEYWORD_LEN)for x in ks[:OUT_KEYWORDS_MAX]]
+    st=m['field_states'];groups={}
+    for s in ('missing','unknown','invalid'):
+        xs=[k for k in CF if st.get(k)==s]
+        if xs:groups[s]=xs
+    mg={'confidence':m['confidence'],'n_records':len(m['member_raw_ids']),'n_sources':len(m['sources']),'sources':m['sources'],'member_raw_ids':m['member_raw_ids'],'anomalies':list(m['anomalies']),'retraction_signal':m['retraction_signal'],'retracted':m['retracted']}
+    if m.get('links'):mg['links']=m['links']
+    flags=list(m.get('flags')or[])
+    if trunc:
+        if 'content_truncated'not in flags:flags.append('content_truncated')
+        if 'content_truncated'not in mg['anomalies']:mg['anomalies'].append('content_truncated')
+    rel=m['relevance']
+    if isinstance(rel,dict):
+        rel=dict(rel)
+        mt=rel.get('matched_terms')
+        if isinstance(mt,list)and len(mt)>8:rel['matched_terms']=mt[:8]
+    return {'merged_id':W,'rank':rank,'decision':m['decision'],'rank_score':m['rank_score'],'rank_components':m['rank_components'],'flags':flags,'fields':f,'field_states':groups,'provenance':dict(m['provenance']),'conflicts':_tight_conflicts(m['conflicts'],OUT_CONFLICT_MAX,f),'merge':mg,'relevance':rel,'raw_members':[{'raw_id':C,'source':by[C]['source']}for C in m['member_raw_ids']if C in by]}
+
+def ac(r,a):
+    b=[];c=[];d=[]
+    for f in a:
+        if f in r:b.append(f);continue
+        l=f.lower();v=None;s=''
+        if 'case'in l or l in('id','case_id'):v=r.get('case_id');s='case_id'
+        elif l in('status','state'):v=r.get('status');s='status'
+        elif any(w in l for w in('status','state','progress')):v=r.get('status_detail');s='status_detail'
+        elif any(w in l for w in('uncertain','risk','limit','gap','miss','issue')):v={'gaps':r.get('gaps'),'uncertainty':r.get('uncertainty'),'limitations':r.get('limitations')};s='gaps+uncertainty+limitations'
+        elif 'conflict'in l:v=r.get('evidence',{}).get('conflicts');s='evidence.conflicts'
+        elif any(w in l for w in('reference','citation'))or l in('graph','citation_graph'):v=r.get('reference_graph');s='reference_graph'
+        elif any(w in l for w in('evid','trace','provenance','audit','track')):v=r.get('evidence');s='evidence'
+        elif any(w in l for w in('dedup','duplicate'))or l in('merge_log','merge_evidence','merge_report','merge_summary','merge_details'):v={'duplicates_removed':r.get('summary',{}).get('duplicate_records_removed'),'fuzzy_merged_records':r.get('summary',{}).get('fuzzy_merged_records'),'arbitration_pairs':r.get('summary',{}).get('arbitration_pairs'),'note':'see evidence.arbitration_queue and records[].merge.links'};s='summary+evidence'
+        elif any(w in l for w in('retract','withdraw')):v={'retracted_records':r.get('retracted_records'),'count':r.get('summary',{}).get('retracted_records')};s='retracted_records'
+        elif any(w in l for w in('quer','strategy','plan','search')):v={'research_question':r.get('research_question'),'queries':r.get('queries')};s='research_question+queries'
+        elif any(w in l for w in('input','scan','attach')):v=r.get('input_scan');s='input_scan'
+        elif any(w in l for w in('coverage','source','database','db_')):v={'sources':r.get('sources'),'coverage':r.get('coverage')};s='sources+coverage'
+        elif any(w in l for w in('rank','order','sort','screen','select','candidate')):v=r.get('candidates');s='candidates'
+        elif any(w in l for w in('record','paper','literature','result','item','document','doc','merged','corpus','article','work')):v=r.get('records');s='records'
+        elif any(w in l for w in('method','config','setting')):v=r.get('method');s='method'
+        elif any(w in l for w in('summary','stat','count','metric','overview')):v=r.get('summary');s='summary'
+        elif any(w in l for w in('term','keyword')):v=r.get('research_question');s='research_question'
+        elif any(w in l for w in('note','comment','explain')):v=r.get('status_detail');s='status_detail'
+        if v is not None:r[f]=v;c.append({'contract_field':f,'source_key':s})
+        else:r[f]={'status':'not_directly_mapped','note':'see records/candidates/evidence/sources/gaps/uncertainty'};d.append(f)
+    r['contract_check']={'source':'case.output_contract','required_fields':a,'already_present':b,'mapped_fields':c,'unmapped_fields':d,'note':'unknown fields flagged, not fabricated'}
+    return r
+
+# ----- reference / citation graph retention (as provided; no live verification) -----
+_G_EXPLICIT=('reference_graph','references_graph','citation_graph','citation_network','reference_map','references_map','citation_map','reference_links','reference_edges','citation_links','citation_edges','reference_network','cited_by_map','reference_lists','citation_graph_edges')
+_G_PAIRS=(('from','to'),('source','target'),('citing','cited'),('citing_id','cited_id'),('from_id','to_id'),('source_id','target_id'),('source_raw_id','target_raw_id'),('src','dst'),('u','v'),('citing_doi','cited_doi'),('from_doi','to_doi'),('a','b'))
+
+def _token_of(x,d=0):
+    if d>4:return None
+    if isinstance(x,dict):
+        for k in ('doi','DOI'):
+            if k in x:
+                v=norm_doi(x[k])
+                if v:return('doi',v)
+        for k in ('pmid','PMID','pubmed_id','pubmedid'):
+            if k in x:
+                v=norm_pmid(x[k])
+                if v:return('pmid',v)
+        for k in ('pmcid','PMCID'):
+            if k in x:
+                v=norm_pmcid(x[k])
+                if v:return('pmcid',v)
+        for k in ('arxiv_id','arxiv','arXiv','arxivid'):
+            if k in x:
+                v=norm_arxiv(x[k])
+                if v:return('arxiv',v)
+        for k in ('doc_id','document_id','docid','record_id','entry_id','work_id','raw_id','key','id'):
+            v=x.get(k)
+            if isinstance(v,(str,int))and not isinstance(v,bool)and str(v).strip():return('id',nt(str(v))[:100])
+        for k in ('title','article_title','article-title','display_name','unstructured'):
+            v=x.get(k)
+            if isinstance(v,str)and v.strip():return('title',nt(v)[:160])
+        for k in ('citing','cited','source','target','from','to','reference','paper','document','doc'):
+            v=x.get(k)
+            if isinstance(v,(dict,str)):
+                t=_token_of(v,d+1)
+                if t:return t
+        return None
+    if isinstance(x,(int,float))and not isinstance(x,bool):return('id',str(x))
+    if isinstance(x,str):
+        s=nt(x)
+        if not s:return None
+        dd=norm_doi(s)
+        if dd:return('doi',dd)
+        up=s.upper().replace(' ','')
+        if re.fullmatch(r'PMC\d+',up):return('pmcid',up)
+        if re.fullmatch(r'\d{1,9}',s):
+            return('pmid',s)if len(s)>=5 else('id',s)
+        ax=norm_arxiv(s)
+        if re.fullmatch(r'\d{4}\.\d{4,5}',ax):return('arxiv',ax)
+        if ' 'in s or len(s)>40:return('title',s[:160])
+        return('id',s[:100])
+    return None
+
+def _add_edge(st,a,b):
+    if a and b and len(st['edges'])<5000:st['edges'].append((a,b))
+
+def _harvest_edge_items(st,lst):
+    for it in lst[:800]:
+        if isinstance(it,dict):
+            for ka,kb in _G_PAIRS:
+                if ka in it and kb in it:
+                    ta=_token_of(it[ka]);tb=_token_of(it[kb])
+                    if ta and tb:
+                        _add_edge(st,ta,tb);break
+
+def _harvest_graph_obj(st,obj,d=0):
+    if d>4 or obj is None:return
+    if isinstance(obj,list):
+        _harvest_edge_items(st,obj);return
+    if not isinstance(obj,dict):return
+    for k in ('edges','links','references','reference_edges','citation_edges','citation_links','reference_links'):
+        v=obj.get(k)
+        if isinstance(v,list)and v and any(isinstance(x,dict)for x in v[:10]):
+            _harvest_edge_items(st,v)
+    for k,v in obj.items():
+        if k in ('edges','links','references','reference_edges','citation_edges','citation_links','reference_links','nodes'):continue
+        if isinstance(v,list):
+            src=_token_of(k)or('id',nt(str(k))[:100])
+            for e in v[:200]:
+                t=_token_of(e)
+                if t:_add_edge(st,src,t)
+        elif isinstance(v,dict):
+            _harvest_graph_obj(st,v,d+1)
+
+def _explicit_harvest(st,node,path,d=0):
+    if d>12 or not isinstance(node,(dict,list)):return
+    if len(st['edges'])>=5000:return
+    if isinstance(node,list):
+        for x in node[:200]:
+            if isinstance(x,(dict,list)):_explicit_harvest(st,x,path,d+1)
+        return
+    for k,v in node.items():
+        f=re.sub(r'[^a-z0-9]+','_',str(k).lower()).strip('_')if isinstance(k,str)else''
+        if f in _G_EXPLICIT:
+            st['sections'].append(f);st['mode']='explicit_graph_sections'
+            _harvest_graph_obj(st,v,0)
+            continue
+        if f and any(p in f for p in _SKIP_ANSWER):continue
+        if isinstance(v,(dict,list)):_explicit_harvest(st,v,path+[f],d+1)
+
+def _implicit_harvest(st,node,d=0):
+    if d>12 or not isinstance(node,(dict,list)):return
+    if len(st['edges'])>=5000:return
+    st['nodes']+=1
+    if st['nodes']>20000:return
+    if isinstance(node,list):
+        for x in node[:400]:
+            if isinstance(x,(dict,list)):_implicit_harvest(st,x,d+1)
+        return
+    for key,v in node.items():
+        f=re.sub(r'[^a-z0-9]+','_',str(key).lower()).strip('_')if isinstance(key,str)else''
+        if f and any(p in f for p in _SKIP_ANSWER):continue
+        if f and any(p in f for p in ('reference','citation','cited','bibliograph'))and isinstance(v,list)and v:
+            if _looks_record(node):
+                src=_token_of(node)
+                if src:
+                    st['sections'].append(f)
+                    n0=len(st['edges'])
+                    for e in v[:150]:
+                        t=_token_of(e)
+                        if t:_add_edge(st,src,t)
+                    if len(st['edges'])>n0:st['mode']='per_record_reference_lists'
+            continue
+        if isinstance(v,(dict,list)):_implicit_harvest(st,v,d+1)
+
+def _reference_graph(case,raw_recs,merged_pairs):
+    try:
+        raw_to_mid={};doi_map={};pmid_map={};pmcid_map={};arxiv_map={};title_map={};did_map={}
+        for mid,m in merged_pairs:
+            f=m.get('fields')or{}
+            for rid in m.get('member_raw_ids')or[]:
+                raw_to_mid[rid.lower()]=mid;raw_to_mid[fold(rid)]=mid
+            d=f.get('doi')
+            if d:doi_map[str(d)]=mid
+            p=f.get('pmid')
+            if p:pmid_map[str(p)]=mid
+            c=f.get('pmcid')
+            if c:pmcid_map[str(c).upper()]=mid
+            a=f.get('arxiv_id')
+            if a:arxiv_map[str(a).lower()]=mid
+            t=f.get('title')
+            if t:
+                title_map[fold(t)]=mid;title_map[tk(t)]=mid
+        for r in raw_recs:
+            mid=raw_to_mid.get(r['raw_id'].lower())
+            if not mid:continue
+            for dd in r.get('doc_ids')or[]:
+                if dd:
+                    did_map.setdefault(fold(dd),mid);did_map.setdefault(dd.lower(),mid)
+        def resolve(tok):
+            if not tok:return None
+            k,v=tok
+            if k=='doi':return doi_map.get(v)or did_map.get(fold(v))
+            if k=='pmid':
+                return pmid_map.get(v)or raw_to_mid.get(v.lower())or did_map.get(fold(v))
+            if k=='pmcid':return pmcid_map.get(v.upper())or did_map.get(fold(v))
+            if k=='arxiv':return arxiv_map.get(v.lower())or did_map.get(fold(v))
+            if k=='id':
+                return did_map.get(fold(v))or did_map.get(v.lower())or raw_to_mid.get(v.lower())or raw_to_mid.get(fold(v))or doi_map.get(norm_doi(v))
+            if k=='title':return title_map.get(fold(v))or title_map.get(tk(v))
+            return None
+        st={'edges':[],'sections':[],'mode':'none','nodes':0}
+        _explicit_harvest(st,case,[],0)
+        if not st['edges']:
+            st['mode']='none';st['nodes']=0
+            _implicit_harvest(st,case,0)
+        if not st['edges']:
+            return {'detected':False,'origin':st['mode'],'edges_total':0,'note':'no reference graph or reference lists found in input'}
+        seen=set();uniq=[]
+        for c,d in st['edges']:
+            key=(c[0],c[1],d[0],d[1])
+            if key in seen:continue
+            seen.add(key);uniq.append((c,d))
+        endpoints=set();nodes=set();resolved=[];partial=[];samples=[]
+        for c,d in uniq:
+            endpoints.add(c);endpoints.add(d)
+            rc=resolve(c);rd=resolve(d)
+            if rc:nodes.add(rc)
+            if rd:nodes.add(rd)
+            if rc and rd:resolved.append((rc,rd))
+            else:
+                partial.append((rc,rd,c,d))
+                if not rd and d[1]not in samples and len(samples)<8:samples.append(d[1][:80])
+        links=[];seen2=set()
+        for a,b in resolved:
+            if(a,b)in seen2:continue
+            seen2.add((a,b));links.append({'from':a,'to':b})
+            if len(links)>=24:break
+        for rc,rd,c,d in partial:
+            if len(links)>=24:break
+            links.append({'from':rc or c[1][:60],'to':rd or d[1][:60]})
+        return {'detected':True,'origin':st['mode'],'origin_keys':_uniq(st['sections'])[:6],'edges_total':len(uniq),'unique_endpoints':len(endpoints),'resolved_edges':len(resolved),'resolved_merged_ids':sorted(nodes)[:40],'links':links,'unresolved_cited_samples':samples,'note':'reference/citation edges retained as provided in input; no live citation verification'}
+    except Exception as ex:
+        return {'detected':False,'origin':'error','edges_total':0,'note':'reference graph extraction skipped: '+type(ex).__name__}
+
+# ----- pipeline helpers for v1.1 output -----
+def _source_entries(blocks,E,expected_dummy=None):
+    out=[]
+    for z in blocks:
+        zname=z['name'];blk=z['block'];metas=blk.get('metas')or[]
+        meta={}
+        for key in ('query','request'):
+            for mt in metas:
+                v=mt.get(key)
+                if v not in(None,'',[],{})and key not in meta:meta[key]=v
+        rt=next((mt.get('reported_total')for mt in metas if isinstance(mt.get('reported_total'),int)),None)
+        if isinstance(rt,int):meta['reported_total']=rt
+        imp=next((mt.get('import')for mt in metas if mt.get('import')not in(None,'',[],{})),None)
+        if imp is not None:meta['import']=imp
+        paths=[]
+        for pp in(blk.get('paths')or[]):
+            s=str(pp)[:90]
+            if s and s not in paths:paths.append(s)
+        fs=[x for x in CF if any(r['fields'].get(x)not in(None,'',[])for r in z['parsed'])]
+        out.append({'name':zname,'status':z['status'],'error':z['error']or None,'raw_count':z['raw_count'],'parsed_count':len(z['parsed']),'skipped_count':len(z['skipped']),'merged_contribution':E.get(zname,0),'input_paths':paths[:3],'meta':meta,'fields_seen':fs,'fields_missing_core':[x for x in QF if x not in fs]})
+    return out
+
+def _coverage(ranked,d,raw_recs,expected,src_entries,n,K):
+    A={}
+    for x in CF:
+        present=sum(m['fields'].get(x)not in(None,'',[])for m in ranked)
+        unk=sum(m['field_states'].get(x)=='unknown'for m in ranked)
+        inv=sum(m['field_states'].get(x)=='invalid'for m in ranked)
+        A[x]={'present':present,'missing':n-present,'unknown':unk,'invalid':inv,'total':n}
+    sys_missing=[x for x in QF if n and not A[x]['present']]
+    single_ids=[r['merged_id']for r in d if len(r['merge']['sources'])==1]
+    single_by={}
+    for r in d:
+        if len(r['merge']['sources'])==1:single_by.setdefault(r['merge']['sources'][0],[]).append(r['merged_id'])
+    missing_dbs=[db for db in expected if db not in{s['name']for s in src_entries}]
+    import_scope='organizer_local_incremental'if any(e['meta'].get('import')is not None for e in src_entries)else'provided_exports_only'
+    X={'total_merged':n,'duplicate_records_removed':K,'field_fill':A,'systematic_missing_fields':sys_missing,'single_source_records':len(single_ids),'single_source_merged_ids':single_ids,'multi_source_records':n-len(single_ids),'source_contributions':{s['name']:s['merged_contribution']for s in src_entries},'expected_databases':expected,'missing_databases':missing_dbs,'single_source_by_source':single_by,'import_scope':import_scope}
+    return X,sys_missing,single_ids,missing_dbs,import_scope
+
+# ----- deterministic pipeline (v1.1) -----
+def run_case(case,case_path=None,config=None,scan=True):
+    p=_p(case,case_path,config,scan);cfg=p['cfg'];raw_recs=p['raw_records'];blocks=p['source_data']
+    clusters,ps,arbitration=cluster_records(raw_recs,cfg)
+    merged=[]
+    for ms in clusters:
+        m=_G([raw_recs[i]for i in ms],cfg)
+        m['confidence']=_q(ms,ps,raw_recs)
+        m['links']=_cluster_links(ms,ps,raw_recs)
+        merged.append(m)
+    H,terms=bq(case);R='case_research_question'if terms else'none'
+    if not terms and isinstance(case,dict):
+        for key in('queries','query_log','iterations','query_plan'):
+            for x in(case.get(key)if isinstance(case.get(key),list)else[]):
+                if isinstance(x,dict):
+                    sq=_first_str(x,('query_text','query','q'))
+                    if sq:
+                        H,terms=bq({'query':sq})
+                        if terms:R='case_query_log'
+                if terms:break
+            if terms:break
+    if not terms:
+        for z in blocks:
+            fq=next((x['query'].strip()for x in z['block'].get('metas')or[]if isinstance(x.get('query'),str)and x['query'].strip()),'')
+            if fq:
+                H,terms=bq({'query':fq})
+                if terms:R='source_block_query';break
+    mx=max([len(m['sources'])for m in merged],default=1)or 1
+    J=cfg.get('ranking',{});rw=float(J.get('relevance',.55));aw=float(J.get('agreement',.25));cw=float(J.get('completeness',.20));mr=float(J.get('min_relevance',.08))
+    ranked=[]
+    for m in merged:
+        f=m['fields'];j=rl(f,terms);S=len(m['sources'])/mx;T=_H(f)
+        sc=(rw*j['score']+aw*S+cw*T)if j else(.45*S+.35*T+.20*bool(f.get('doi')))
+        fm='0.55*relevance + 0.25*agreement + 0.20*completeness'if j else'0.45*agreement+0.35*completeness+0.20*has_doi'
+        fl=(['retracted']if m['retracted']else[])+m['anomalies']+(['has_conflicts']if m['conflicts']else[])+(['single_source']if len(m['sources'])==1 else[])+(['fuzzy_merge']if m['confidence']=='fuzzy'else(['fuzzy_merge_high']if m['confidence']=='high'else[]))
+        dec='include'
+        if m['retracted']and not J.get('include_retracted',False):dec='exclude_retracted';sc*=.4
+        elif j and j['score']<mr:dec='exclude_low_relevance'
+        ranked.append({'fields':f,'field_states':m['field_states'],'provenance':m['provenance'],'conflicts':m['conflicts'],'retracted':m['retracted'],'retraction_signal':m['retraction_signal'],'sources':m['sources'],'member_raw_ids':m['member_raw_ids'],'anomalies':m['anomalies'],'confidence':m['confidence'],'links':m['links'],'relevance':j,'rank_score':round(sc,4),'rank_components':{'relevance':j['score']if j else None,'agreement':round(S,4),'completeness':T,'sources_count':len(m['sources']),'max_sources':mx,'formula':fm},'flags':fl,'decision':dec})
+    ranked.sort(key=lambda m:(m['decision']=='exclude_retracted',-m['rank_score'],fold(m['fields'].get('title')or''),str(m['fields'].get('doi')or''),tuple(m['member_raw_ids'])))
+    d=[];by={r['raw_id']:r for r in raw_recs}
+    for i,m in enumerate(ranked):
+        W='M%03d'%(i+1);m['merged_id']=W
+        d.append(_rec_out(m,W,i+1,by))
+    candidates=[{'merged_id':r['merged_id'],'rank':r['rank'],'decision':r['decision'],'title':r['fields'].get('title'),'year':r['fields'].get('year'),'doi':r['fields'].get('doi'),'rank_score':r['rank_score'],'confidence':r['merge']['confidence'],'sources':r['merge']['sources']}for r in d]
+    n=len(d);E={}
+    for m in ranked:
+        for s in m['sources']:E[s]=E.get(s,0)+1
+    refg=_reference_graph(case,raw_recs,[(m['merged_id'],m)for m in ranked])
+    if refg.get('detected'):
+        linked=set(refg.get('resolved_merged_ids')or[])
+        for r in d:
+            if r['merged_id']in linked and 'reference_graph_linked'not in r['flags']:r['flags'].append('reference_graph_linked')
+    expected=list(p['expected_dbs']);K=len(raw_recs)-n
+    src_entries=_source_entries(blocks,E)
+    X,sys_missing,single_ids,missing_dbs,import_scope=_coverage(ranked,d,raw_recs,expected,src_entries,n,K)
+    P=_o(case,blocks);qt=len(P);P=P[:60];L={q['database']for q in P if q.get('query_text')and q.get('database')}
+    for s in src_entries:
+        if s['name']not in L and(H or terms):P.append({'origin':'derived_template_not_executed','database':s['name'],'query_text':(H[:300]if H else' '.join(terms[:8])),'status':'not_executed_offline','returned_count':s['raw_count']or None})
+    return _assemble(case,p,cfg,raw_recs,ranked,d,H,terms,R,blocks,ps,arbitration,single_ids,refg,src_entries,X,P,qt)
+
+def _assemble(case,p,cfg,raw_recs,ranked,d,H,terms,R,blocks,ps,arbitration,single_ids,refg,src_entries,X,P,qt):
+    n=len(d);K=len(raw_recs)-n;G=len(p['skipped']);expected=X['expected_databases'];sys_missing=X['systematic_missing_fields'];missing_dbs=X['missing_databases'];import_scope=X['import_scope']
+    g=[];truncated=[]
+    for s in src_entries:
+        Y=s['status'];Z=s['name'];er=s['error']
+        if Y in('failed','partial','empty','not_available'):g.append({'type':'source_'+Y,'source':Z,'detail':er or('zero records provided'if Y=='empty'else'no records or failure status')})
+        if s['skipped_count']:g.append({'type':'records_skipped','source':Z,'count':s['skipped_count'],'items':[x for x in p['skipped']if x['source']==Z][:5]})
+        rt=s['meta'].get('reported_total')
+        if isinstance(rt,int)and rt>s['raw_count']:
+            truncated.append((Z,rt,s['raw_count']))
+            g.append({'type':'source_response_truncated','source':Z,'reported_total':rt,'provided':s['raw_count'],'detail':'response reports more hits than provided records; possible pagination or incremental-import gap'})
+    for db in missing_dbs:g.append({'type':'source_not_provided','source':db,'detail':'expected database has no data block'})
+    if sys_missing:g.append({'type':'systematic_missing_fields','fields':sys_missing,'detail':'absent from every merged record'})
+    for x in QF:
+        if n and 0<X['field_fill'][x]['present']<n and X['field_fill'][x]['present']<.5*n:g.append({'type':'low_field_coverage','field':x,'present':X['field_fill'][x]['present'],'total':n})
+    if single_ids:g.append({'type':'single_source_records','count':len(single_ids),'merged_ids':single_ids})
+    if arbitration:g.append({'type':'arbitration_pending','count':len(arbitration),'pairs':[{'left':a['left_raw_id'],'right':a['right_raw_id'],'score':a['score']}for a in arbitration[:24]]})
+    for q in P:
+        if q['origin']!='derived_template_not_executed'and _A(q.get('status')or''):g.append({'type':'query_failed','database':q.get('database'),'query_text':q.get('query_text'),'status':q.get('status')})
+    Q=[{'merged_id':r['merged_id'],'field':c['field'],'chosen_source':c.get('chosen_source'),'chosen':c.get('chosen'),'n_values':len(c.get('values')or[]),'resolution':c.get('resolution')}for r in d for c in r['conflicts']]
+    o=[]
+    if qt>60:o.append({'type':'queries_truncated','count':qt,'kept':60})
+    if arbitration:o.append({'type':'possible_duplicates_unmerged','count':len(arbitration),'evidence_ref':'evidence.arbitration_queue'})
+    if Q:o.append({'type':'field_conflicts_resolved_by_priority','count':len(Q),'evidence_ref':'evidence.conflicts'})
+    for ty,fn in(('fuzzy_merged_records',lambda r:r['merge']['confidence']in('high','fuzzy')),('retracted_records',lambda r:r['merge']['retracted']),('encoding_anomalies_repaired',lambda r:'mojibake_repaired'in r['merge']['anomalies']),('markup_cleaned',lambda r:'markup_stripped'in r['merge']['anomalies'])):
+        ids=[r['merged_id']for r in d if fn(r)]
+        if ids:o.append({'type':ty,'merged_ids':ids})
+    mc={x:X['field_fill'][x]['missing']for x in QF if X['field_fill'][x]['missing']}
+    if mc:o.append({'type':'missing_metadata','merged_records_missing':mc,'total':n})
+    o.append({'type':'offline_exports_only','detail':'only provided records; no remote API call'})
+    if truncated:o.append({'type':'partial_source_coverage','sources':[t[0]for t in truncated],'detail':'reported totals exceed provided records; see gaps source_response_truncated'})
+    if import_scope=='organizer_local_incremental':o.append({'type':'organizer_local_import_scope','detail':'import states are organizer-local incremental snapshots; not live or global coverage'})
+    if refg.get('detected'):o.append({'type':'reference_graph_retained','detail':'reference/citation edges retained as provided; not externally verified','edges':refg.get('edges_total')})
+    if terms:o.append({'type':'relevance_heuristic','detail':'token overlap heuristic','query_terms':len(terms)})
+    nf=sum(s['status']=='failed'for s in src_entries);F=sum(s['status']=='partial'for s in src_entries);ne=sum(s['status']=='empty'for s in src_entries);G=len(p['skipped'])
+    sr=[x for x in([str(nf)+' source(s) failed']if nf else[])+([str(F)+' source(s) partial']if F else[])+([str(G)+' record(s) skipped']if G else[])+([str(len(arbitration))+' pair(s) await arbitration']if arbitration else[])]
+    t='empty'if n==0 else('partial'if sr else'completed')
+    lim=['offline; no live query','Relevance and fuzzy dedupe are heuristics.','conflicts follow source priority','unmapped fields flagged, never fabricated']
+    if refg.get('detected'):lim.append('reference graph edges are retained as provided in input; no live citation verification')
+    if import_scope=='organizer_local_incremental':lim.append('coverage reflects organizer-local incremental import states, not live or global database coverage')
+    O=sum(r['decision']=='include'for r in d)
+    sm={'total_raw_records':p['total_raw'],'total_parsed':len(raw_recs),'total_skipped':G,'total_merged':n,'duplicate_records_removed':K,'sources_total':len(src_entries),'sources_ok':sum(s['status']=='ok'for s in src_entries),'sources_partial':F,'sources_empty':ne,'sources_failed':nf,'conflicts':len(Q),'arbitration_pairs':len(arbitration),'retracted_records':sum(r['merge']['retracted']is True for r in d),'fuzzy_merged_records':sum(r['merge']['confidence']in('high','fuzzy')for r in d),'single_source_records':len(single_ids),'included_candidates':O,'excluded_candidates':n-O,'query_terms':len(terms),'reconciliation':'raw=parsed+skipped; parsed=merged+duplicate_removed'}
+    ev={'arbitration_queue':arbitration[:24],'arbitration_queue_total':len(arbitration),'conflicts':Q,'pair_scores_evaluated':len(ps),'dedupe_links_total':sum(len(r['merge'].get('links')or[])for r in d)}
+    md={'completed':'all sources parsed; no gaps','partial':'usable result; input has gaps or arbitration pending','empty':'no usable records; see gaps','failed':'input unreadable'}
+    wf=[k for k in p['sections']if any(w in k.lower()for w in('workflow','quality','iteration','quer','reference','citation','import','incremental','trace'))][:12]
+    method={'skill':'search-federated','version':V,'deterministic':True,'offline':True,'source_priority':[_a(x)for x in cfg.get('source_priority',[])],'identity_fields':['doi','pmid','pmcid','arxiv_id'],'canonical_fields':CF,'field_states_legend':{'ok':'present and valid','missing':'absent from all merged sources','unknown':'present but unparseable/unrecognized','invalid':'present but fails format check'},'dedupe_policy':{'exact':'doi|pmid|pmcid|arxiv_id equality','doi_conflict':'distinct (never merged)','fuzzy_formula':'0.62*title+0.20*authors+0.13*year+0.05*venue','auto_merge':cfg['dedupe']['auto_merge'],'review_band':[cfg['dedupe']['review'],cfg['dedupe']['auto_merge']],'gates':['title<0.5 -> cap 0.35','year_gap>2 -> cap 0.35','author_jaccard<0.2 -> cap 0.55','non-DOI id conflict -> cap 0.50']},'merge_policy':'per-field source_priority; conflicting candidates kept in conflicts; retraction safety_any_true','relevance_formula':'title=3 keywords=2 abstract=1 / (3*terms)','ranking_formula':'0.55*relevance + 0.25*agreement + 0.20*completeness','trace_chain':'raw_members.raw_id -> sources[].input_paths + raw_count -> queries -> provenance.raw_field -> merge.links -> rank_components','docs':['references/field-mapping.md','references/databases.md','references/rules.md','references/contract.md']}
+    candidates=[{'merged_id':r['merged_id'],'rank':r['rank'],'decision':r['decision'],'title':r['fields'].get('title'),'year':r['fields'].get('year'),'doi':r['fields'].get('doi'),'rank_score':r['rank_score'],'confidence':r['merge']['confidence'],'sources':r['merge']['sources']}for r in d]
+    res={'case_id':p['case_id'],'status':t,'status_detail':{'meaning':md.get(t,''),'reasons':sr},'summary':sm,'research_question':{'query_text':H[:600],'terms':terms[:40],'term_count':len(terms),'origin':R},'queries':P,'sources':src_entries,'coverage':X,'records':d,'candidates':candidates,'evidence':ev,'reference_graph':refg,'gaps':g,'uncertainty':o,'limitations':lim,'retracted_records':[r['merged_id']for r in d if r['merge']['retracted']],'input_scan':{'case_sections':dict(list(p['sections'].items())[:24]),'attached_files':p['materials'],'workflow_keys':wf},'method':method,'contract_check':{},'change_records':[{'step':'pipeline','status':'done','detail':'deterministic offline run'},{'step':'v1.1_enrichment','status':'done','detail':'tolerant response parsing, per-source coverage, trace links, reference graph retention'}]}
+    return _fit(ac(res,_r(case)),cfg.get('output_budget',OUT_BUDGET_DEFAULT))
+
+def _A(s):
+    t=str(s or '').lower()
+    if any(w in t for w in _v):
+        return True
+    return bool(re.fullmatch(r'(?:http[ _-]?)?[45]\d\d', t.strip()))
+
+
+def _has_blocks(a, d=0):
+    if d > 3 or not isinstance(a, dict):
+        return False
+    for k, v in a.items():
+        f = re.sub(r'[^a-z0-9]+', '_', str(k).lower()).strip('_') if isinstance(k, str) else ''
+        if f and any(p in f for p in _SKIP_ANSWER):
+            continue
+        if f and any(p in f for p in _SKIP_REF) and not isinstance(v, dict):
+            continue
+        if isinstance(v, list):
+            if v and ll(v):
+                return True
+        elif isinstance(v, dict):
+            if _dict_records(v, d + 1):
+                return True
+            if _looks_record(v) and not _has_blocks(v, d + 1):
+                return True
+            if _has_blocks(v, d + 1):
+                return True
+    return False
+
+
+def _d(a, h, c, j, d=0):
+    if d > 14:
+        return
+    if isinstance(a, list):
+        dicts = [x for x in a if isinstance(x, dict)]
+        if dicts and ll(a):
+            sample = dicts[:20]
+            cont = sum(1 for x in sample if _has_blocks(x))
+            if cont and cont >= max(1, int(.3 * len(sample))):
+                for i, x in enumerate(a):
+                    if isinstance(x, (dict, list)):
+                        _d(x, h, c + [str(i)], j, d + 1)
+                return
+            _B(dicts, h, {}, c, '', j)
+            return
+        for i, x in enumerate(a):
+            if isinstance(x, (dict, list)):
+                _d(x, h, c + [str(i)], j, d + 1)
+        return
+    if not isinstance(a, dict):
+        return
+    m = km(a)
+    b = en(m) or h
+    g = bm(m)
+    if d > 0:
+        recs = _dict_records(a)
+        if recs:
+            _B(recs, b, {}, c, '', j)
+            return
+        if _looks_record(a) and not _has_blocks(a):
+            _B([a], b, {}, c, '', j)
+            return
+    if d > 0 and b and b not in _f and (g.get('error') or (g.get('status') and _A(str(g.get('status'))))) and not _has_blocks(a):
+        j.append(mk(b, g, [], c))
+        return
+    for key, e in a.items():
+        f = re.sub(r'[^a-z0-9]+', '_', str(key).lower()).strip('_') if isinstance(key, str) else ''
+        if f and any(p in f for p in _SKIP_ANSWER):
+            continue
+        if f and any(p in f for p in _SKIP_REF) and not isinstance(e, dict):
+            if isinstance(e, list) and e and any(p in f for p in _REF_CHASE) and not lr(a):
+                its = [x for x in e if isinstance(x, dict)]
+                if its and ll(e):
+                    _B(its, f, {}, c + [f], f, j)
+                    continue
+            continue
+        l = b if b not in _f else (f if f and f not in _f else b)
+        if isinstance(e, list):
+            if e and ll(e):
+                _B([x for x in e if isinstance(x, dict)], b, g, c + [f], f, j)
+                continue
+            if not e:
+                if f in _e and b and b not in _f:
+                    j.append(mk(b, g, [], c + [f]))
+                continue
+            _d(e, l, c + [f], j, d + 1)
+            continue
+        if isinstance(e, dict):
+            _d(e, l, c + [f], j, d + 1)
+
+
+def _global_import(c):
+    if not isinstance(c, dict):
+        return None
+    for key in ('import_state', 'import_state_local', 'import_status', 'importstatus', 'incremental_import', 'import_meta', 'import_info', 'import'):
+        v = c.get(key)
+        if isinstance(v, str) and v.strip():
+            return v.strip()[:100]
+        if isinstance(v, dict):
+            cm = {}
+            for a, b in v.items():
+                if len(cm) >= 6:
+                    break
+                sv = _scalar(b, 60)
+                if sv is not None:
+                    cm[str(a)[:30]] = sv
+            if cm:
+                return cm
+    for key in ('meta', 'input', 'context', 'case'):
+        sub = c.get(key)
+        if isinstance(sub, dict):
+            r = _global_import(sub)
+            if r is not None:
+                return r
+    return None
+
+
+def run_case(case, case_path=None, config=None, scan=True):
+    p = _p(case, case_path, config, scan); cfg = p['cfg']; raw_recs = p['raw_records']; blocks = p['source_data']
+    clusters, ps, arbitration = cluster_records(raw_recs, cfg)
+    merged = []
+    for ms in clusters:
+        m = _G([raw_recs[i] for i in ms], cfg)
+        m['confidence'] = _q(ms, ps, raw_recs)
+        m['links'] = _cluster_links(ms, ps, raw_recs)
+        merged.append(m)
+    H, terms = bq(case); R = 'case_research_question' if terms else 'none'
+    if not terms and isinstance(case, dict):
+        for key in ('queries', 'query_log', 'iterations', 'query_plan'):
+            for x in (case.get(key) if isinstance(case.get(key), list) else []):
+                if isinstance(x, dict):
+                    sq = _first_str(x, ('query_text', 'query', 'q'))
+                    if sq:
+                        H, terms = bq({'query': sq})
+                        if terms:
+                            R = 'case_query_log'
+                if terms:
+                    break
+            if terms:
+                break
+    if not terms:
+        for z in blocks:
+            fq = next((x['query'].strip() for x in z['block'].get('metas') or [] if isinstance(x.get('query'), str) and x['query'].strip()), '')
+            if fq:
+                H, terms = bq({'query': fq})
+                if terms:
+                    R = 'source_block_query'; break
+    mx = max([len(m['sources']) for m in merged], default=1) or 1
+    J = cfg.get('ranking', {}); rw = float(J.get('relevance', .55)); aw = float(J.get('agreement', .25)); cw = float(J.get('completeness', .20)); mr = float(J.get('min_relevance', .08))
+    ranked = []
+    for m in merged:
+        f = m['fields']; j = rl(f, terms); S = len(m['sources']) / mx; T = _H(f)
+        sc = (rw * j['score'] + aw * S + cw * T) if j else (.45 * S + .35 * T + .20 * bool(f.get('doi')))
+        fm = '0.55*relevance + 0.25*agreement + 0.20*completeness' if j else '0.45*agreement+0.35*completeness+0.20*has_doi'
+        fl = (['retracted'] if m['retracted'] else []) + m['anomalies'] + (['has_conflicts'] if m['conflicts'] else []) + (['single_source'] if len(m['sources']) == 1 else []) + (['fuzzy_merge'] if m['confidence'] == 'fuzzy' else (['fuzzy_merge_high'] if m['confidence'] == 'high' else []))
+        dec = 'include'
+        if m['retracted'] and not J.get('include_retracted', False):
+            dec = 'exclude_retracted'; sc *= .4
+        elif j and j['score'] < mr:
+            dec = 'exclude_low_relevance'
+        ranked.append({'fields': f, 'field_states': m['field_states'], 'provenance': m['provenance'], 'conflicts': m['conflicts'], 'retracted': m['retracted'], 'retraction_signal': m['retraction_signal'], 'sources': m['sources'], 'member_raw_ids': m['member_raw_ids'], 'anomalies': m['anomalies'], 'confidence': m['confidence'], 'links': m['links'], 'relevance': j, 'rank_score': round(sc, 4), 'rank_components': {'relevance': j['score'] if j else None, 'agreement': round(S, 4), 'completeness': T, 'sources_count': len(m['sources']), 'max_sources': mx, 'formula': fm}, 'flags': fl, 'decision': dec})
+    ranked.sort(key=lambda m: (m['decision'] == 'exclude_retracted', -m['rank_score'], fold(m['fields'].get('title') or ''), str(m['fields'].get('doi') or ''), tuple(m['member_raw_ids'])))
+    d = []; by = {r['raw_id']: r for r in raw_recs}
+    for i, m in enumerate(ranked):
+        W = 'M%03d' % (i + 1); m['merged_id'] = W
+        d.append(_rec_out(m, W, i + 1, by))
+    candidates = [{'merged_id': r['merged_id'], 'rank': r['rank'], 'decision': r['decision'], 'title': r['fields'].get('title'), 'year': r['fields'].get('year'), 'doi': r['fields'].get('doi'), 'rank_score': r['rank_score'], 'confidence': r['merge']['confidence'], 'sources': r['merge']['sources']} for r in d]
+    n = len(d); E = {}
+    for m in ranked:
+        for s in m['sources']:
+            E[s] = E.get(s, 0) + 1
+    refg = _reference_graph(case, raw_recs, [(m['merged_id'], m) for m in ranked])
+    if refg.get('detected'):
+        linked = set(refg.get('resolved_merged_ids') or [])
+        for r in d:
+            if r['merged_id'] in linked and 'reference_graph_linked' not in r['flags']:
+                r['flags'].append('reference_graph_linked')
+    expected = list(p['expected_dbs']); K = len(raw_recs) - n
+    src_entries = _source_entries(blocks, E)
+    X, sys_missing, single_ids, missing_dbs, import_scope = _coverage(ranked, d, raw_recs, expected, src_entries, n, K)
+    gi = _global_import(case)
+    if gi is not None:
+        X['import_scope'] = 'organizer_local_incremental'; import_scope = 'organizer_local_incremental'
+        X['global_import'] = gi
+    P = _o(case, blocks); qt = len(P); P = P[:60]; L = {q['database'] for q in P if q.get('query_text') and q.get('database')}
+    for s in src_entries:
+        if s['name'] not in L and (H or terms):
+            P.append({'origin': 'derived_template_not_executed', 'database': s['name'], 'query_text': (H[:300] if H else ' '.join(terms[:8])), 'status': 'not_executed_offline', 'returned_count': s['raw_count'] or None})
+    return _assemble(case, p, cfg, raw_recs, ranked, d, H, terms, R, blocks, ps, arbitration, single_ids, refg, src_entries, X, P, qt)
+
+_w_core = _w
+
+
+def _w(m):
+    e, h, f, g = _w_core(m)
+    if not f:
+        for k in ('id', 'uid', 'source_id', 'record_id', 'article_id', 'articleid'):
+            v = m.get(k)
+            if isinstance(v, str) and re.fullmatch(r'(?i)pmc\d+', v.strip()):
+                f = norm_pmcid(v); break
+    return e, h, f, g
+
+
+def _attach_import_meta(case, blocks):
+    try:
+        for z in blocks:
+            blk = z.get('block') if isinstance(z, dict) else None
+            if not isinstance(blk, dict):
+                continue
+            metas = blk.get('metas')
+            if not isinstance(metas, list):
+                metas = []; blk['metas'] = metas
+            if any(isinstance(mt, dict) and mt.get('import') is not None for mt in metas):
+                continue
+            imp = _global_import(case)
+            if imp is None:
+                path = blk.get('path') or []
+                cur = case; seen = None
+                for seg in path:
+                    s = str(seg)
+                    if isinstance(cur, dict) and s in cur:
+                        cur = cur[s]
+                    elif isinstance(cur, list) and s.isdigit() and int(s) < len(cur):
+                        cur = cur[int(s)]
+                    else:
+                        cur = None; break
+                    if isinstance(cur, dict):
+                        g = _global_import(cur)
+                        if g is not None:
+                            seen = g
+                imp = seen
+            if imp is not None:
+                metas.append({'import': imp})
+    except Exception:
+        pass
+
+
+_p_core = _p
+
+
+def _p(c, a=None, d=None, l=True):
+    p = _p_core(c, a, d, l)
+    try:
+        _attach_import_meta(c, (p.get('source_data') if isinstance(p, dict) else None) or [])
+    except Exception:
+        pass
+    return p
+
+def _attach_import_meta(case, blocks):
+    try:
+        for z in blocks:
+            blk = z.get('block') if isinstance(z, dict) else None
+            if not isinstance(blk, dict):
+                continue
+            metas = blk.get('metas')
+            if not isinstance(metas, list):
+                metas = []; blk['metas'] = metas
+            have = set()
+            for mt in metas:
+                if isinstance(mt, dict):
+                    for k in ('query', 'request', 'reported_total', 'import'):
+                        if mt.get(k) not in (None, '', [], {}):
+                            have.add(k)
+            nodes = [case]
+            cur = case
+            for seg in (blk.get('path') or []):
+                s = str(seg)
+                if isinstance(cur, dict) and s in cur:
+                    cur = cur[s]
+                elif isinstance(cur, list) and s.isdigit() and int(s) < len(cur):
+                    cur = cur[int(s)]
+                else:
+                    cur = None; break
+                if isinstance(cur, dict):
+                    nodes.append(cur)
+            anc = {}
+            for node in nodes:
+                if len(have) >= 4:
+                    break
+                if not isinstance(node, dict):
+                    continue
+                try:
+                    g = bm(node)
+                except Exception:
+                    continue
+                for k in ('query', 'request', 'reported_total', 'import'):
+                    if k in have:
+                        continue
+                    v = g.get(k)
+                    if v in (None, '', [], {}):
+                        continue
+                    anc[k] = v; have.add(k)
+            if anc:
+                metas.append(anc)
+    except Exception:
+        pass
+
+def _attach_import_meta(case, blocks):
+    try:
+        for z in blocks:
+            blk = z.get('block') if isinstance(z, dict) else None
+            if not isinstance(blk, dict):
+                continue
+            metas = blk.get('metas')
+            if not isinstance(metas, list):
+                metas = []; blk['metas'] = metas
+            have = set()
+            for mt in metas:
+                if isinstance(mt, dict):
+                    for k in ('query', 'request', 'reported_total', 'import'):
+                        if mt.get(k) not in (None, '', [], {}):
+                            have.add(k)
+            if len(have) >= 4:
+                continue
+            raw_paths = blk.get('paths') or []
+            if not raw_paths and blk.get('path'):
+                raw_paths = ['/'.join(str(x) for x in blk.get('path'))]
+            nodes = [case]
+            for pstr in raw_paths[:2]:
+                cur = case
+                segs = [s for s in str(pstr).split('/') if s != '']
+                for seg in segs:
+                    if isinstance(cur, dict) and seg in cur:
+                        cur = cur[seg]
+                    elif isinstance(cur, list) and seg.isdigit() and int(seg) < len(cur):
+                        cur = cur[int(seg)]
+                    else:
+                        cur = None; break
+                    if isinstance(cur, dict):
+                        nodes.append(cur)
+            anc = {}
+            for node in nodes:
+                if len(have) >= 4:
+                    break
+                if not isinstance(node, dict):
+                    continue
+                try:
+                    g = bm(node)
+                except Exception:
+                    continue
+                for k in ('query', 'request', 'reported_total', 'import'):
+                    if k in have:
+                        continue
+                    v = g.get(k)
+                    if v in (None, '', [], {}):
+                        continue
+                    anc[k] = v; have.add(k)
+            if anc:
+                metas.append(anc)
+    except Exception:
+        pass

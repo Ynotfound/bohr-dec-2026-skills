@@ -1,0 +1,67 @@
+# 数据库与离线响应解析（databases.md）
+
+本 Skill 只处理**已导出的离线响应**（`case.json`、同目录附件或 `--no-scan` 关闭扫描），不发起任何网络请求，也不声称已做实时检索、全库覆盖或最新发表核验。版本 1.1.0 的解析层对真实 API 响应结构做了容错适配，但所有结论仍只针对输入中实际提供的记录。
+
+## 来源名归一
+
+`_a()` 将输入中的来源键归一为规范名（小写、非字母数字转下划线）：
+
+- 含 `crossref` → `crossref`；`europepmc`/`europe_pmc` → `europepmc`；`pubmed`/`pubmed_id` → `pubmed`；`openalex` → `openalex`；`semanticscholar`/`semantic_scholar` → `semanticscholar`；`arxiv` → `arxiv`；`scopus`/`wos`/`ieee`/`springer`/`elsevier`/`doaj` 等保持或按别名表归一。
+- 来源名或字段名含 `esummary`/`eutils`/`entrez`/`ncbi` → `pubmed`；含 `publisher` → `publisher`；含 `reference`/`citation`/`snowball`/`backward`/`forward` → `reference_chasing`；`identity`/`aggregate` 或通用文档键 → `case_documents`；其余保留归一后的名字（如 `other`）。
+- `method.source_priority` 与 `sources[].name` 使用同一套归一结果；未知来源不会丢失，按其名字出现在 `sources[]`。
+
+## 常见来源与响应形状
+
+| 来源 | 常见输入结构 | 关键 ID / 字段 | 解析要点 |
+| --- | --- | --- | --- |
+| `crossref` | `response.message.items`、`message.items`、`items` 或列表 | `DOI`、`title`（列表）、`author`（`family`/`given`）、`issued.date-parts`、`container-title`、`abstract`、`type`、`URL`、`volume`/`issue`/`page` | 标题/期刊列表取首个非空字符串；JATS 标签摘要清理；`reference` 列表默认跳过，不当作检索记录 |
+| `pubmed` | `response.result`（以 UID 为键的字典）、`result`、`records`、ESummary/EFetch 风格列表 | `uid`（无 `pmid` 时作为 PMID）、`authors[].name`、`source`（期刊回退）、`pubdate`、`articleids[]`（`idtype=pubmed/doi/pmc`）、`abstract`、`pubtype` | 字典记录以值作为记录；`articleids` 同时抽取 DOI/PMCID/PMID；`pubdate` 取前 4 位年份 |
+| `europepmc` | `response.resultList.result`、`resultList.result`、`records` | `id`、`pmid`、`doi`、`title`、`authorString`、`journalTitle`、`pubYear`、`abstractText`、`keywordList.keyword`、`pubTypeList.pubType`、`fullTextUrlList.fullTextUrl` | `id` 为 `PMCxxxx` 时补充 PMCID；`authorString` 按逗号/分号拆分；关键词/类型列表扁平化 |
+| `openalex` | `response.results`、`results`、`meta` + `results` | `id`、`doi`、`title`、`publication_year`、`authorships[].author.display_name`、`primary_location.source.display_name`、`abstract_inverted_index`、`type` | `abstract_inverted_index` 按词位置重建摘要；`meta.count` 作为报告总数；`id` 仅作内部文档 ID |
+| `semanticscholar` | `response.data`、`data`、`total`、`records` | `paperId`、`externalIds`（`DOI`/`PubMed`）、`title`、`year`、`venue`、`abstract`、`authors[].name` | 外部 ID 字典归一；`total` 作为报告总数 |
+| `arxiv` | `records`/`results`/`entries` | `arxiv_id`、`id`、`title`、`authors`、`published`、`summary`/`abstract` | arXiv ID 去前缀/版本号；DOI 为 `10.48550/arXiv.*` 时回退提取 arXiv ID |
+| 出版商/通用库（`publisher`、`scopus`、`wos`、`ieee`、`springer`、`elsevier` 等） | `items`、`records`、`candidates`、`data` 或列表；外层可带 `request`/`response` | 常规别名（title/doi/author/year/journal/abstract 等）、`article_number`、`publication_title`、`full_name` | 使用统一别名表；无法识别的字段记入未映射统计而不编造 |
+| `reference_chasing` | 引用追踪候选列表（键包含 `candidate`/`chasing`/`snowball`/`forward`/`backward` 的列表） | 候选文献的 DOI/title/year 等 | 作为独立来源解析并保留原始 `raw_id`；只代表输入中给出的候选，不代表实时引文核验 |
+| `case_documents` | 顶层或附件中的 `records`/`documents`/`papers`/`items`/`results`，或扫描发现的独立记录文件 | 同常规别名；`doc_id`/`document_id`/`record_id`/`entry_id`/`work_id`/`case_doc_id` 等 | 默认文档来源；用于把案例文档与数据库响应合并处理 |
+
+## 容错结构发现
+
+- 支持多种外层包装：`sources`/`exports`/`results`/`records_by_source`/`by_source` 下的每库 `{request, response}`；嵌套 `response.message.items`、`response.resultList.result`、`response.result` 等；有 `records` 与 `status`/`error` 的块。
+- 列表中被判定为记录的字典（`_looks_record`：可提取标题文本或字符串/字典型标识符）作为一批记录；若列表中多数成员本身还包含来源块（包装文档列表），则递归拆分，不会把整批包装文档误当记录。
+- 字典值中若多数是可识别记录（如 PubMed ESummary 以 UID 为键的 `result`），按字典记录展开；叶子字典若自身像记录且没有嵌套块，也可作为单条记录。
+- 跳过答案/评分/参考类键（`expected`/`answer`/`ground_truth`/`rubric`/`contract`/`scoring` 等），避免把评测答案当作检索结果。
+- 参考文献列表：常规键 `reference`/`citation`/`cited`/`bibliograph` 下的列表默认不当作记录（Crossref `reference` 等）；只有键名同时属于引用追踪语义（`candidate`/`chasing`/`snowball`/`forward`/`backward` 等）且不是普通记录内引用时，才作为 `reference_chasing` 来源解析。
+- 参考图：若输入显式提供 `reference_graph`/`references_graph`/`citation_graph`/`citation_network`/`reference_map`/`citation_map`/`reference_edges`/`reference_links`/`cited_by_map` 等结构（边列表或邻接表），或每条记录带引用/被引列表，则抽取为 `reference_graph` 片段并在输出中如实保留；不会联网验证引文。
+- 附件扫描（`run_case(..., scan=True)`）：读取案例同目录 JSON/JSONL/CSV/TSV（默认最多 24 个文件、单文件 500000 字节），作为补充来源块；`--no-scan` 关闭。
+
+## 状态、错误与缺口
+
+- 状态由块元数据计算：`ok` / `partial` / `empty` / `failed`（以及输入不可读时顶层 `failed`）。
+- 失败识别：`status`/`state`/`http_status`/`httpstatus`/`status_code` 或 `error`/`errors`/`error_message`/`failure_reason` 等字段中出现失败语义；包含 `error`/`fail`/`rate`/`limit`/`timeout`/`denied`/`unauthor`/`forbidden`/`permission`/`quota`/`expired`/`unavailable`/`throttl`/`429`/`500`/`503`，以及 4xx/5xx 数字状态码。错误文本截断至 160 字符入 `sources[].error`。
+- 失败/空来源不丢弃：状态为 `failed`/`empty` 的来源保留在 `sources[]`，并产生 `gaps` 的 `source_failed`/`source_empty`/`source_partial`（若有可用记录与错误并存）；`status_detail.reasons` 与顶层 `status=partial` 反映这些缺口。
+- 声明了期望数据库但没有数据块 → `gaps.source_not_provided`，同时进入 `coverage.missing_databases`。
+- 状态 `404`/`403` 等 4xx 数字状态码按失败识别（`_A` 规则），不会误记为 `ok`。
+
+## 分页、配额、认证与增量导入
+
+- 本 Skill 不访问远端 API，因此分页/限流/鉴权只根据导出响应中的**证据**处理：
+  - 分页字段：`page`、`page_size`、`pagesize`、`size`、`rows`、`limit`、`offset`、`cursor`、`next_cursor`、`next_page`、`total_pages`、`has_more`、`complete`、`truncated`、`incremental`、`mode` 及请求 URL 查询参数中的 `page`/`pageSize`/`rows`/`limit`/`offset`/`cursor` 等，摘要写入 `sources[].meta.request`（≤240 字符 JSON 字符串，含 `endpoint` 主机名）；查询文本写入 `sources[].meta.query`（≤200 字符）。
+  - 报告总数：`total`/`total_count`/`count`/`hit_count`/`hitcount`/`total_results`/`totalresults`/`total_hits`/`num_found`/`numfound`/`hits`/`found`（整数）→ `sources[].meta.reported_total`。当 `reported_total > raw_count` 时：`gaps.source_response_truncated`（含 `source`/`reported_total`/`provided`/`detail`），`uncertainty.partial_source_coverage`，并在 `limitations` 说明，不把不完整响应宣称为完整命中。
+  - 限流/配额/鉴权：`429`/`rate_limited`/`timeout`/`denied`/`unauthorized`/`forbidden`/`quota` 等按失败状态保留（如 `sources[].status=failed`、`error` 文本）；不自动重试、不伪装成功、不联网补检。
+- 组织者本地增量导入（organizer-local incremental import）：
+  - 识别 `import_state`/`import_state_local`/`import_status`/`importstatus`/`incremental_import`/`import_meta`/`import_info`/`import`（字符串或字典，字典最多 6 个标量键）；来源块级或案例顶层（含 `meta`/`input`/`context`/`case`）的导入状态会沿来源路径传播到 `sources[].meta.import`。
+  - 若任一来源或案例顶层带导入状态：`coverage.import_scope = organizer_local_incremental`；案例顶层导入状态另记 `coverage.global_import`；`uncertainty` 增加 `organizer_local_import_scope`，`limitations` 增加“覆盖仅为组织者本地增量快照，不代表实时或全局数据库覆盖”。
+  - 否则 `coverage.import_scope = provided_exports_only`。
+- 输入中的查询记录：`queries`/`query_log`/`queries_executed`/`executed_queries`/`search_queries`/`query_plan`（origin `case_query_log`），`iterations`/`iteration_log`/`rounds`/`query_runs`（`iteration_log`），`query_history`（`query_history`），`search_log`（`search_log`），`steps`/`query_workflow`（`workflow_log`）；以及来源块元数据中的查询文本（`source_block_query`）。每条可带 `filters`/`page`/`offset`/`cursor`/`iteration`/`round`/`step`/`returned_count`/`reported_total`。缺失时按研究问题生成 `derived_template_not_executed` 模板（标注未离线执行，不冒充真实检索）；`queries` 最多保留 60 条，超出记 `uncertainty.queries_truncated`。
+
+## 新增数据库/来源
+
+1. 若新来源的响应是常见列表/字典包装，无需写代码即可被结构发现；来源名可通过输入键名归一，或在 `fs_core._a()` 增加别名映射。
+2. 字段别名在 `fs_core.py` 的 `TK`/`AU`/`YK`/`JK`/`DK`/`PK`/`CK`/`AK` 及其扩展中声明；详见 `references/field-mapping.md`。
+3. 合并优先级在 `assets/config.json` 的 `source_priority`（或案例 `config`）中配置；未列出的来源排在其他来源之后。
+4. 仍需保持“离线、确定性、不编造”的约束；不新增网络访问或非标准库依赖。
+
+## 版本与限制
+
+- 版本：`method.version = 1.1.0`。
+- 已知限制：来源结构为启发式发现（极深的混合包装或自定义键名可能需要回退到通用 `case_documents`）；不做实时引文/撤稿/全库覆盖核验；引用图只保留输入提供的边；报告 `reported_total` 与分页信息仅作证据提示；所有判断仅基于输入中的离线导出。

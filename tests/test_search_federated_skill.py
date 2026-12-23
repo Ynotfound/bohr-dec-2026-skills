@@ -511,5 +511,212 @@ class OutputBudgetAndScopeTests(SkillTestBase):
         self.assertLess(len(r.stdout.encode('utf-8')), 2048)
 
 
+class RealWorldShapeTests(SkillTestBase):
+    def _wrapped_case(self):
+        cr1 = crossref_rec(doi='10.1000/cr.1', title='Graph neural networks for catalysts', abstract='<jats:p>We study &amp; model GNNs&#160;for catalysis.</jats:p>')
+        cr1['reference'] = [{'DOI': '10.1000/cr.2', 'article-title': 'Cited work'}]
+        cr2 = crossref_rec(doi='10.1000/cr.2', title='Graph neural networks for water potentials')
+        return {
+            'case_id': 'wrapped-1',
+            'research_question': 'graph neural networks catalysts',
+            'queries': [{'database': 'crossref', 'query': 'graph neural networks catalysts', 'filters': {'year': '2022-2025'}, 'page': 1}],
+            'iteration_log': [{'iteration': 2, 'database': 'crossref', 'query': 'graph neural networks catalysts', 'returned_count': 2}],
+            'import_state': {'mode': 'incremental', 'scope': 'organizer_local'},
+            'sources': {
+                'crossref': {'request': 'https://api.crossref.org/works?query=graph+neural+networks+catalysts&rows=2&offset=0',
+                             'response': {'message': {'total-results': 40, 'items': [cr1, cr2]}}},
+                'publisher': {'request': 'https://publisher.example.org/api/search?q=graph+neural+networks&page=1',
+                              'response': {'items': [{'title': 'Graph neural networks for catalyst discovery', 'doi': '10.1000/pub.1', 'year': 2024, 'journal': 'Catalysis Today', 'authors': ['Kim, S.'], 'abstract': 'Publisher abstract'}],
+                                           'reference_graph': {'edges': [{'from': '10.1000/pub.1', 'to': '10.1000/cr.1'}]}}},
+                'reference_chasing': {'request': 'https://api.example.org/citations?doi=10.1000/pub.1&direction=forward',
+                                      'response': {'candidates': [{'doi': '10.1000/pub.2', 'title': 'Follow-up graph work', 'year': 2025, 'journal': 'Chem Sci'}]}},
+                'scopus': {'request': 'https://api.elsevier.com/content/search/scopus?query=graph+neural+networks',
+                           'response': {'status': 429, 'error': 'Rate limit exceeded'}},
+            },
+        }
+
+    def test_wrapped_sources_reference_graph_and_import_scope(self):
+        case = self._wrapped_case()
+        res = fs_core.run_case(case, None, None, False)
+        s = res['summary']
+        self.assertEqual((s['total_raw_records'], s['total_parsed'], s['total_merged'], s['total_skipped']), (4, 4, 4, 0))
+        self.assertEqual(s['sources_total'], 4)
+        self.assertEqual((s['sources_ok'], s['sources_failed']), (3, 1))
+        by = {x['name']: x for x in res['sources']}
+        self.assertEqual(by['scopus']['status'], 'failed')
+        self.assertIn('Rate limit', by['scopus']['error'])
+        self.assertEqual(by['reference_chasing']['status'], 'ok')
+        self.assertEqual(by['reference_chasing']['raw_count'], 1)
+        self.assertEqual(by['crossref']['input_paths'], ['sources/crossref/response/message/items'])
+        self.assertEqual(by['crossref']['meta']['reported_total'], 40)
+        self.assertEqual(by['crossref']['meta']['import'], {'mode': 'incremental', 'scope': 'organizer_local'})
+        self.assertIn('rows', by['crossref']['meta']['request'])
+        self.assertIn('offset', by['crossref']['meta']['request'])
+        self.assertEqual(by['crossref']['meta'].get('query'), 'graph neural networks catalysts')
+        self.assertIn('doi', by['crossref']['fields_seen'])
+        self.assertEqual(by['scopus']['fields_seen'], [])
+        gtypes = [g['type'] for g in res['gaps']]
+        self.assertIn('source_response_truncated', gtypes)
+        self.assertIn('source_failed', gtypes)
+        self.assertEqual(res['coverage']['import_scope'], 'organizer_local_incremental')
+        self.assertIn('global_import', res['coverage'])
+        utypes = [u['type'] for u in res['uncertainty']]
+        for t in ('reference_graph_retained', 'partial_source_coverage', 'organizer_local_import_scope', 'markup_cleaned'):
+            self.assertIn(t, utypes)
+        rg = res['reference_graph']
+        self.assertTrue(rg['detected'])
+        self.assertEqual(rg['origin'], 'explicit_graph_sections')
+        self.assertEqual(rg['edges_total'], 1)
+        self.assertEqual(rg['resolved_edges'], 1)
+        self.assertEqual(len(rg['resolved_merged_ids']), 2)
+        linked = [r for r in res['records'] if 'reference_graph_linked' in r['flags']]
+        self.assertEqual(len(linked), 2)
+        for r in linked:
+            self.assertIn('reference_graph_linked', r['flags'])
+        q = res['queries']
+        origins = {x['origin'] for x in q}
+        self.assertIn('case_query_log', origins)
+        self.assertIn('iteration_log', origins)
+        it = [x for x in q if x['origin'] == 'iteration_log'][0]
+        self.assertEqual(it['iteration'], 2)
+        self.assertEqual(it['returned_count'], 2)
+        cq = [x for x in q if x['origin'] == 'case_query_log'][0]
+        self.assertEqual(cq['page'], 1)
+        self.assertIn('2022-2025', str(cq['filters']))
+        self.assertIn('trace_chain', res['method'])
+        self.assertIn('references/field-mapping.md', res['method']['docs'])
+        self.assertIn('references/databases.md', res['method']['docs'])
+        rec_pub = [r for r in res['records'] if r['fields'].get('doi') == '10.1000/pub.1'][0]
+        self.assertIn('reference_graph_linked', rec_pub['flags'])
+        rec_cr1 = [r for r in res['records'] if r['fields'].get('doi') == '10.1000/cr.1'][0]
+        self.assertNotIn('<', rec_cr1['fields']['abstract'])
+        self.assertIn('&', rec_cr1['fields']['abstract'])
+        self.assertIn('markup_stripped', rec_cr1['flags'])
+        self.assertLessEqual(len(fs_core.dumps_out(res).encode('utf-8')), 120000)
+
+    def test_pubmed_esummary_keyed_result_and_markup(self):
+        item = {'uid': '33200001', 'title': 'Graph neural networks for catalysts screening',
+                'authors': [{'name': 'van der Berg J'}, {'name': 'Chen L'}], 'source': 'Nat Catal', 'pubdate': '2023 May',
+                'articleids': [{'idtype': 'pubmed', 'value': '33200001'}, {'idtype': 'doi', 'value': '10.1000/cr.1'}, {'idtype': 'pmc', 'value': 'PMC900001'}],
+                'abstract': '<jats:p>Abstract &amp; text</jats:p>', 'pubtype': ['Journal Article']}
+        case = {'case_id': 'pubmed-1', 'research_question': 'graph neural networks catalysts',
+                'sources': {'pubmed': {'request': 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&id=33200001',
+                                       'response': {'result': {'33200001': item}}}}}
+        res = fs_core.run_case(case, None, None, False)
+        self.assertEqual(res['summary']['total_raw_records'], 1)
+        self.assertEqual(res['summary']['total_merged'], 1)
+        rec = res['records'][0]
+        f = rec['fields']
+        self.assertEqual(f['pmid'], '33200001')
+        self.assertEqual(f['doi'], '10.1000/cr.1')
+        self.assertEqual(f['pmcid'], 'PMC900001')
+        self.assertEqual(f['year'], 2023)
+        self.assertEqual(f['journal'], 'Nat Catal')
+        self.assertEqual(f['title'], 'Graph neural networks for catalysts screening')
+        self.assertNotIn('<', f['abstract'])
+        self.assertIn('Abstract & text', f['abstract'])
+        self.assertIn('van der Berg J', f['authors'])
+        self.assertIn('Chen L', f['authors'])
+        self.assertIn('markup_stripped', rec['flags'])
+        self.assertIn('markup_cleaned', [u['type'] for u in res['uncertainty']])
+        by = res['sources'][0]
+        self.assertEqual(by['name'], 'pubmed')
+        self.assertEqual(by['input_paths'], ['sources/pubmed/response/result'])
+        self.assertIn('eutils', by['meta']['request'])
+        self.assertEqual(by['meta'].get('query'), None)
+        self.assertIn('pmid', by['fields_seen'])
+
+    def test_openalex_inverted_abstract_and_pmcid_exact_merge(self):
+        ep = {'id': 'PMC900123', 'title': 'Graph networks for catalysts', 'authorString': 'Kim S, Park J', 'journalTitle': 'Catal Sci',
+              'pubYear': '2023', 'abstractText': 'EuropePMC abstract'}
+        pm = {'uid': '33200002', 'title': 'Graph networks for catalysts', 'authors': [{'name': 'Kim S'}], 'source': 'Catal Sci',
+              'pubdate': '2023', 'articleids': [{'idtype': 'pubmed', 'value': '33200002'}, {'idtype': 'pmc', 'value': 'PMC900123'}],
+              'abstract': 'PubMed abstract'}
+        oa = {'id': 'https://openalex.org/W1', 'title': 'Graph neural networks for water potentials', 'publication_year': 2024,
+              'authorships': [{'author': {'display_name': 'Li Chen'}}], 'primary_location': {'source': {'display_name': 'J Chem Phys'}},
+              'abstract_inverted_index': {'Graph': [0], 'networks': [1], 'for': [2], 'potentials': [3, 7], 'water': [4], 'study': [5], 'GNNs': [6]},
+              'type': 'article'}
+        case = {'case_id': 'pmcid-1', 'research_question': 'graph neural networks catalysts',
+                'sources': {'europepmc': {'resultList': {'result': [ep]}}, 'pubmed': {'result': {'33200002': pm}}, 'openalex': {'results': [oa]}}}
+        res = fs_core.run_case(case, None, None, False)
+        self.assertEqual(res['summary']['total_raw_records'], 3)
+        self.assertEqual(res['summary']['total_merged'], 2)
+        self.assertEqual(res['summary']['duplicate_records_removed'], 1)
+        merged = [r for r in res['records'] if r['merge']['n_sources'] == 2]
+        self.assertEqual(len(merged), 1)
+        m = merged[0]
+        self.assertEqual(m['merge']['confidence'], 'exact')
+        self.assertEqual(sorted(m['merge']['sources']), ['europepmc', 'pubmed'])
+        self.assertEqual(m['fields']['pmcid'], 'PMC900123')
+        self.assertEqual(m['fields']['pmid'], '33200002')
+        vias = [l['via'] for l in m['merge']['links']]
+        self.assertIn('pmcid_exact', vias)
+        orec = [r for r in res['records'] if r['merge']['n_sources'] == 1][0]
+        self.assertEqual(orec['fields']['abstract'], 'Graph networks for potentials water study GNNs potentials')
+        self.assertEqual(orec['fields']['type'], 'article')
+        self.assertEqual(orec['fields']['journal'], 'J Chem Phys')
+        self.assertEqual(res['summary']['arbitration_pairs'], 0)
+
+    def test_source_meta_request_page_and_import_from_block(self):
+        r1 = crossref_rec(doi='10.1000/p.1', title='Graph neural networks for catalysts page two')
+        r2 = crossref_rec(doi='10.1000/p.2', title='Graph neural networks for catalysts page three')
+        case = {'case_id': 'inc-1', 'research_question': 'graph neural networks catalysts',
+                'research_question_note': 'ignore',
+                'sources': {'crossref': {'request': {'url': 'https://api.crossref.org/works', 'query': 'graph neural networks catalysts', 'page': 2, 'page_size': 2},
+                                         'import_state': {'mode': 'incremental', 'scope': 'organizer_local'},
+                                         'response': {'message': {'total-results': 50, 'items': [r1, r2]}}}}}
+        res = fs_core.run_case(case, None, None, False)
+        by = res['sources'][0]
+        self.assertEqual(by['meta']['reported_total'], 50)
+        self.assertEqual(by['meta']['import'], {'mode': 'incremental', 'scope': 'organizer_local'})
+        self.assertIn('page', by['meta']['request'])
+        self.assertEqual(by['meta'].get('query'), 'graph neural networks catalysts')
+        self.assertEqual(res['coverage']['import_scope'], 'organizer_local_incremental')
+        g = [x for x in res['gaps'] if x['type'] == 'source_response_truncated']
+        self.assertEqual(len(g), 1)
+        self.assertEqual(g[0]['reported_total'], 50)
+        self.assertEqual(g[0]['provided'], 2)
+        utypes = [u['type'] for u in res['uncertainty']]
+        self.assertIn('partial_source_coverage', utypes)
+        self.assertIn('organizer_local_import_scope', utypes)
+        self.assertLessEqual(len(fs_core.dumps_out(res).encode('utf-8')), 120000)
+
+    def test_sources_fields_seen_and_doi_exact_link_traceability(self):
+        cr = crossref_rec(doi='10.1000/tr.1', title='Graph neural networks for catalysts traceability')
+        pub = pubmed_rec(pmid='33200003', doi='10.1000/tr.1', title='Graph neural networks for catalysts traceability')
+        case = {'case_id': 'trace-1', 'research_question': 'graph neural networks catalysts',
+                'sources': {'crossref': {'items': [cr]}, 'pubmed': {'records': [pub]}}}
+        res = fs_core.run_case(case, None, None, False)
+        self.assertEqual(res['summary']['total_merged'], 1)
+        rec = res['records'][0]
+        self.assertEqual(rec['merge']['confidence'], 'exact')
+        links = rec['merge']['links']
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0]['via'], 'doi_exact')
+        self.assertEqual(links[0]['score'], 1.0)
+        self.assertIn(links[0]['from'], rec['merge']['member_raw_ids'])
+        self.assertIn(links[0]['to'], rec['merge']['member_raw_ids'])
+        by = {x['name']: x for x in res['sources']}
+        self.assertEqual(sorted(by['crossref']['fields_seen']), sorted(['title', 'authors', 'year', 'journal', 'doi', 'abstract', 'type']))
+        self.assertIn('pmid', by['pubmed']['fields_seen'])
+        self.assertEqual(by['crossref']['fields_missing_core'], [])
+        self.assertNotIn('pmid', by['crossref']['fields_seen'])
+        self.assertEqual(by['crossref']['merged_contribution'], 1)
+        self.assertEqual(by['pubmed']['merged_contribution'], 1)
+        cov = res['coverage']
+        self.assertEqual(cov['field_fill']['title']['present'], 1)
+        self.assertEqual(cov['field_fill']['title']['total'], 1)
+        self.assertIn('unknown', cov['field_fill']['abstract'])
+        self.assertIn('invalid', cov['field_fill']['abstract'])
+        self.assertEqual(cov['single_source_by_source'], {})
+        self.assertEqual(res['evidence']['dedupe_links_total'], 1)
+        mt = res['method']
+        self.assertEqual(mt['dedupe_policy']['review_band'][0], 0.62)
+        self.assertEqual(mt['dedupe_policy']['auto_merge'], 0.86)
+        self.assertIn('doi', mt['identity_fields'])
+        self.assertIn('source_priority', mt)
+        self.assertEqual(res['evidence']['arbitration_queue_total'], 0)
+
+
 if __name__ == '__main__':
     unittest.main()

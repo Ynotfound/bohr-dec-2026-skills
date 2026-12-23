@@ -23,7 +23,9 @@ if str(SCRIPTS) not in sys.path:
 
 import figaudit
 import figcal
+import figcase
 import figcmds
+import figdecode
 import figextra
 import figimage
 import figio
@@ -1659,15 +1661,296 @@ class NewCommandTests(unittest.TestCase):
 
     def test_command_registry_merged(self):
         for name in ('probe', 'frames', 'ticks', 'crop', 'ascii', 'digitize',
-                     'tables', 'tablecell', 'demo3'):
+                     'tables', 'tablecell', 'demo3', 'case', 'extract', 'export'):
             self.assertIn(name, figure_skill.COMMANDS)
             self.assertIn(name, figure_skill.ALLOWED_OPTS)
         self.assertIn('tables', figure_skill.ALLOWED_OPTS['audit'])
         self.assertIs(figure_skill.COMMANDS['demo3'], figcmds.cmd_demo3)
+        self.assertIs(figure_skill.COMMANDS['case'], figcmds.cmd_case)
+        self.assertIs(figure_skill.COMMANDS['extract'], figcmds.cmd_extract)
+        self.assertIn('force', figure_skill.ALLOWED_OPTS['case'])
+        self.assertIn('limit', figure_skill.ALLOWED_OPTS['extract'])
         self.assertIn('full-image', figure_skill.ALLOWED_OPTS['digitize'])
         r = run_cli('digitize', 'x.png', '--kind', 'bar', '--bogus', '1')
         self.assertEqual(r.returncode, 2)
         self.assertIn('unknown option', r.stdout)
+
+
+class CaseRunnerTests(unittest.TestCase):
+    def _make_case_dir(self, td):
+        inp = Path(td) / 'input'
+        inp.mkdir()
+        rows = []
+        for y in range(30):
+            line = bytearray([255] * 40 * 3)
+            if y == 20:
+                for x in range(5, 35):
+                    line[x * 3:x * 3 + 3] = b'\x00\x00\x00'
+            rows.append(bytes(line))
+        figdecode.write_rgb_png(str(inp / 'fig one.png'), 40, 30, rows)
+        (inp / 'broken.png').write_bytes(b'\x89PNG\r\n\x1a\n' + b'\x00' * 12)
+        (inp / 'tab.csv').write_text('group,value\nA,1.5\nB,2.5\n', encoding='utf8')
+        (inp / 'task.md').write_text('read the figure\n', encoding='utf8')
+        case = {
+            'task_id': 'case-abc-123',
+            'title': 'T',
+            'output_contract': {
+                'required_fields': {'case_id': 'str', 'status': 'str', 'results': 'dict',
+                                    'answers': 'list', 'artifacts': 'list'},
+                'required_answers': ['Q1', 'Q2'],
+            },
+            'questions': [{'id': 'Q1', 'text': 'peak?', 'unit': 'um'}, {'qid': 'Q2', 'question': 'trend?'}],
+        }
+        (inp / 'case.json').write_text(json.dumps(case), encoding='utf8')
+        return inp
+
+    def test_case_inventory_partial_and_idempotent(self):
+        with tempfile.TemporaryDirectory() as td:
+            inp = self._make_case_dir(td)
+            out, work = Path(td) / 'out', Path(td) / 'work'
+            r = run_cli('case', '--input', str(inp), '--out', str(out), '--work', str(work))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('case_id=case-abc-123', r.stdout)
+            self.assertIn('images=2 tables=1', r.stdout)
+            self.assertIn('decoded=False', r.stdout)
+            self.assertIn('fig one.png 40x30', r.stdout)
+            self.assertIn('next_steps:', r.stdout)
+            probe = load_json(work / 'case_probe.json')
+            self.assertEqual(probe['case_id'], 'case-abc-123')
+            self.assertIsNone(probe['case_error'])
+            imgs = {i['file']: i for i in probe['materials']['images']}
+            self.assertTrue(imgs['fig one.png']['decoded'])
+            self.assertEqual((imgs['fig one.png']['width'], imgs['fig one.png']['height']), (40, 30))
+            self.assertTrue(imgs['fig one.png']['panels'])
+            self.assertFalse(imgs['broken.png']['decoded'])
+            self.assertTrue(imgs['broken.png']['error'])
+            self.assertNotIn('\x00', imgs['broken.png']['error'])
+            self.assertEqual(probe['materials']['tables'][0]['file'], 'tab.csv')
+            self.assertEqual(probe['materials']['tables'][0]['n_rows'], 2)
+            self.assertEqual(probe['contract']['required_answers'], ['Q1', 'Q2'])
+            self.assertEqual([d['file'] for d in probe['materials']['documents']], ['task.md'])
+            res = load_json(out / 'result.json')
+            self.assertEqual(res['case_id'], 'case-abc-123')
+            self.assertEqual(res['status'], 'partial')
+            self.assertEqual(res['output_contract']['required_answers'], ['Q1', 'Q2'])
+            for field in ('case_id', 'status', 'results', 'answers', 'artifacts'):
+                self.assertIn(field, res)
+            self.assertEqual(res['artifacts'], [])
+            answers = res['results']['answers']
+            self.assertEqual([a['id'] for a in answers], ['Q1', 'Q2'])
+            for a in answers:
+                self.assertIsNone(a['value'])
+                self.assertEqual(a['evidence_class'], 'undetermined')
+                self.assertTrue(a['reason'].strip())
+                self.assertTrue(a['locator'].strip())
+            self.assertTrue(res['missing'])
+            self.assertTrue(res['changes'])
+            self.assertFalse(res['verification']['ok'])
+            au = figaudit.audit_result(res, case=load_json(inp / 'case.json'))
+            self.assertTrue(au['ok'], au['issues'])
+            self.assertEqual(au['summary'], {'errors': 0, 'warnings': 0})
+            first = (out / 'result.json').read_bytes()
+            first_probe = (work / 'case_probe.json').read_bytes()
+            r2 = run_cli('case', '--input', str(inp), '--out', str(out), '--work', str(work))
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertIn('preserved existing result.json', r2.stdout)
+            self.assertEqual((out / 'result.json').read_bytes(), first)
+            self.assertEqual((work / 'case_probe.json').read_bytes(), first_probe)
+            self.assertEqual((work / 'result_skeleton.json').read_bytes(), first)
+            r3 = run_cli('case', '--input', str(inp), '--out', str(out), '--work', str(work), '--force', '1')
+            self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
+            self.assertEqual((out / 'result.json').read_bytes(), first)
+
+    def test_case_lenient_shapes_and_missing_dir(self):
+        with tempfile.TemporaryDirectory() as td:
+            inp = Path(td) / 'inp'
+            inp.mkdir()
+            (inp / 'case.json').write_text('{not json', encoding='utf8')
+            out, work = Path(td) / 'o', Path(td) / 'w'
+            r = run_cli('case', '--input', str(inp), '--out', str(out), '--work', str(work))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('case_error=case file is not valid JSON', r.stdout)
+            probe = load_json(work / 'case_probe.json')
+            self.assertTrue(probe['case_error'])
+            res = load_json(out / 'result.json')
+            self.assertEqual(res['status'], 'unable')
+            self.assertEqual(res['results']['answers'], [])
+            self.assertTrue(res['status_reason'].strip())
+            self.assertTrue(res['missing'])
+            au = figaudit.audit_result(res)
+            self.assertTrue(au['ok'], au['issues'])
+            inp2 = Path(td) / 'inp2'
+            inp2.mkdir()
+            (inp2 / 'task_case_b.json').write_text(json.dumps({
+                'id': 'no8', 'questions': ['first?', {'qid': 'X9', 'text': 'second?'}]}), encoding='utf8')
+            out2, work2 = Path(td) / 'o2', Path(td) / 'w2'
+            r2 = run_cli('case', '--input', str(inp2), '--out', str(out2), '--work', str(work2))
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertIn('case_id=no8', r2.stdout)
+            res2 = load_json(out2 / 'result.json')
+            self.assertEqual([a['id'] for a in res2['results']['answers']], ['X9'])
+            au2 = figaudit.audit_result(res2, case=load_json(inp2 / 'task_case_b.json'))
+            self.assertTrue(au2['ok'], au2['issues'])
+            self.assertEqual(au2['summary'], {'errors': 0, 'warnings': 0})
+            r3 = run_cli('case', '--input', str(Path(td) / 'nope'), '--out', str(out), '--work', str(work))
+            self.assertEqual(r3.returncode, 2)
+            self.assertIn('not found', r3.stdout)
+
+
+class DiagramTextTests(unittest.TestCase):
+    def test_diagram_panel_texts_elements(self):
+        sheet = {'figure_id': 'diag-1', 'panels': [{
+            'id': 'A', 'kind': 'diagram', 'caption_locator': 'Fig 1A caption',
+            'source': 'schematic.png', 'bbox_px': [1, 2, 300, 200],
+            'texts': [{'text': 'Laser 532 nm', 'bbox_px': [2, 2, 20, 8]},
+                      {'quote': 'Detector', 'kind': 'label', 'bbox_px': [21, 10, 38, 16], 'locator': 'Fig 1A label'}],
+            'elements': [{'name': 'laser', 'role': 'source', 'connects': ['detector']},
+                         {'name': 'detector', 'role': 'sink', 'evidence_class': 'direct'}],
+        }]}
+        report = figread.read_sheet(sheet)
+        self.assertEqual(report['status'], 'success', report['flags'])
+        self.assertEqual(report['counts']['texts'], 2)
+        self.assertEqual(report['counts']['elements'], 2)
+        panel = report['panels'][0]
+        self.assertEqual(panel['status'], 'success')
+        self.assertEqual(panel['source'], 'schematic.png')
+        self.assertEqual(panel['bbox_px'], [1, 2, 300, 200])
+        self.assertEqual(_codes(panel['flags']), [])
+        t0, t1 = panel['texts']
+        self.assertEqual(t0['text'], 'Laser 532 nm')
+        self.assertEqual(t0['evidence_class'], 'direct')
+        self.assertEqual(t0['locator'], 'Fig 1A caption')
+        self.assertEqual(t0['bbox_px'], [2.0, 2.0, 20.0, 8.0])
+        self.assertEqual(t1['text'], 'Detector')
+        self.assertEqual(t1['kind'], 'label')
+        self.assertEqual(t1['locator'], 'Fig 1A label')
+        e0, e1 = panel['elements']
+        self.assertEqual(e0['name'], 'laser')
+        self.assertEqual(e0['evidence_class'], 'inferred')
+        self.assertEqual(e0['locator'], 'Fig 1A caption')
+        self.assertEqual(e0['connects'], ['detector'])
+        self.assertEqual(e1['evidence_class'], 'direct')
+
+    def test_diagram_flags_bad_texts_and_elements(self):
+        sheet2 = {'panels': [{'id': 'D', 'kind': 'schematic', 'caption_locator': 'cap D',
+                              'texts': [{'kind': 'label'}, {'text': 'ok', 'bbox_px': ['x', 1, 2, 3], 'locator': 'L'}],
+                              'elements': ['oops', {'name': 'pump', 'evidence_class': 'guess'}]}]}
+        rep2 = figread.read_sheet(sheet2)
+        p2 = rep2['panels'][0]
+        codes = _codes(p2['flags'])
+        self.assertEqual(codes.count('text_invalid'), 2)
+        self.assertEqual(codes.count('element_invalid'), 2)
+        self.assertEqual(len(p2['texts']), 1)
+        self.assertEqual(p2['texts'][0]['text'], 'ok')
+        self.assertIsNone(p2['texts'][0]['bbox_px'])
+        self.assertEqual(p2['elements'][0]['name'], 'pump')
+        self.assertEqual(p2['elements'][0]['evidence_class'], 'inferred')
+        self.assertEqual(p2['status'], 'partial')
+        sheet3 = {'panels': [{'id': 'F', 'kind': 'flowchart', 'texts': [{'text': 'Start'}],
+                              'elements': [{'name': 'step1'}]}]}
+        rep3 = figread.read_sheet(sheet3)
+        p3 = rep3['panels'][0]
+        self.assertIn('text_locator_missing', _codes(p3['flags']))
+        self.assertNotIn('axis_missing', _codes(p3['flags']))
+        self.assertEqual(p3['texts'][0]['locator'], None)
+        self.assertEqual(report_micro_axis_warning(), ['axis_missing'])
+
+
+def report_micro_axis_warning():
+    sheet = {'panels': [{'id': 'M', 'kind': 'micrograph', 'caption_locator': 'cap',
+                         'scale_bar': {'px': 50, 'label': '10 um'}}]}
+    rep = figread.read_sheet(sheet)
+    return [c for c in _codes(rep['panels'][0]['flags']) if c == 'axis_missing']
+
+
+class PdfExtractTests(unittest.TestCase):
+    @staticmethod
+    def _pdf():
+        rgb = bytes([255, 0, 0, 0, 255, 0, 0, 0, 255, 10, 20, 30, 40, 50, 60, 70, 80, 90])
+        gray = bytes([0, 128, 255, 64, 32, 16])
+        comp = zlib.compress(rgb)
+        comp_g = zlib.compress(gray)
+        parts = [b'%PDF-1.4\n']
+        parts.append(b'1 0 obj\n<< /Type /XObject /Subtype /Image /Width 3 /Height 2 /ColorSpace /DeviceRGB '
+                     b'/BitsPerComponent 8 /Filter /FlateDecode /Length ' + str(len(comp)).encode() + b' >>\nstream\n'
+                     + comp + b'\nendstream\nendobj\n')
+        parts.append(b'2 0 obj\n<< /Type /XObject /Subtype /Image /Width 3 /Height 2 /ColorSpace /DeviceGray '
+                     b'/BitsPerComponent 8 /Filter /FlateDecode /Length ' + str(len(comp_g)).encode() + b' >>\nstream\n'
+                     + comp_g + b'\nendstream\nendobj\n')
+        parts.append(b'3 0 obj\n<< /Length 4 >>\nstream\nabcd\nendstream\nendobj\n%%EOF\n')
+        return b''.join(parts)
+
+    def test_extract_pdf_images_and_cli(self):
+        with tempfile.TemporaryDirectory() as td:
+            pdf = Path(td) / 'paper.pdf'
+            pdf.write_bytes(self._pdf())
+            out = Path(td) / 'ex'
+            r = run_cli('extract', str(pdf), '--out', str(out))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('pdf=paper.pdf extracted=2 skipped=0', r.stdout)
+            png1 = out / 'paper_img1.png'
+            png2 = out / 'paper_img2.png'
+            self.assertTrue(png1.is_file() and png2.is_file())
+            img = figdecode.decode_image(str(png1))
+            self.assertEqual((img['width'], img['height']), (3, 2))
+            self.assertEqual(bytes(img['rows'][0]), bytes([255, 0, 0, 0, 255, 0, 0, 0, 255]))
+            img2 = figdecode.decode_image(str(png2))
+            self.assertEqual(bytes(img2['rows'][0]), bytes([0, 0, 0, 128, 128, 128, 255, 255, 255]))
+            res = figcase.extract_pdf_images(str(pdf), str(Path(td) / 'ex2'), limit=1)
+            self.assertEqual(res['n_extracted'], 1)
+            self.assertTrue(any('limit' in s['reason'] for s in res['skipped']))
+            r2 = run_cli('extract', str(Path(td) / 'missing.pdf'), '--out', str(out))
+            self.assertEqual(r2.returncode, 2)
+            self.assertIn('not found', r2.stdout)
+
+    def test_extract_converts_image_to_png(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / 'pic.ppm'
+            src.write_bytes(b'P6\n2 2\n255\n' + bytes([255, 0, 0, 0, 255, 0, 0, 0, 255, 9, 9, 9]))
+            out = Path(td) / 'conv'
+            r = run_cli('extract', str(src), '--out', str(out))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('image=pic.ppm format=ppm', r.stdout)
+            self.assertTrue((out / 'pic.png').is_file())
+            img = figdecode.decode_image(str(out / 'pic.png'))
+            self.assertEqual((img['width'], img['height']), (2, 2))
+
+
+class ExportTests(unittest.TestCase):
+    def test_export_csv_from_demo2_report(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / 'd2'
+            r = run_cli('demo2', str(out))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            csv_path = out / 'readings.csv'
+            r1 = run_cli('export', str(out / 'report_b.json'), '--out', str(csv_path))
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            self.assertIn('export rows=42 panels=5 out=readings.csv', r1.stdout)
+            data = csv_path.read_bytes()
+            self.assertNotIn(b'\r', data)
+            lines = data.decode('utf8').split('\n')
+            self.assertEqual(lines[0], 'panel,record,name,index,x,y,x_unit,y_unit,x_sigma,y_sigma,px,py,bbox_px,locator,note,evidence_class')
+            self.assertEqual(lines[-1], '')
+            self.assertEqual(len(lines), 44)
+            r2 = run_cli('export', str(out / 'report_b.json'), '--out', str(out / 'r2.csv'))
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertEqual((out / 'r2.csv').read_bytes(), data)
+            text = data.decode('utf8')
+            self.assertIn('a,series_point,trend,0,0.0,0.1,', text)
+            self.assertIn('a,fit,trend,', text)
+            self.assertIn('a,correlation,trend,', text)
+            self.assertIn('b,box_median,低剂量,,,40.0,', text)
+            self.assertIn('b,box_outlier,低剂量,1,,75.0,', text)
+            self.assertIn('c,heatmap_cell,,,,3.16228,', text)
+            self.assertIn('d,bar_error,给药,,,4.0,', text)
+            self.assertIn('e,measurement,cell diameter,1,', text)
+            r3 = run_cli('export', str(out / 'report_b.json'), '--out', str(out / 'p.csv'), '--panel', 'c')
+            self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
+            self.assertIn('export rows=3 panels=5 out=p.csv', r3.stdout)
+            self.assertEqual(len((out / 'p.csv').read_text(encoding='utf8').splitlines()), 4)
+            r4 = run_cli('export', str(out / 'report_b.json'), '--out', str(out / 'bad.csv'), '--bogus', '1')
+            self.assertEqual(r4.returncode, 2)
+            self.assertIn('unknown option', r4.stdout)
 
 if __name__ == "__main__":
     unittest.main()

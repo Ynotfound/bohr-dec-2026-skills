@@ -12,6 +12,7 @@ if str(HERE) not in sys.path:
 from figio import FigError, load_json, parse_number, write_json
 from figdecode import decode_image
 from figaudit import audit_result
+import figcase
 import figimage
 import figread
 import figsynth
@@ -37,6 +38,8 @@ ALLOWED_OPTS = {
     "tablecell": {"row", "col", "format", "out"},
     "digitize": DIGITIZE_OPTS,
     "demo3": set(),
+    "case": {"input", "out", "work", "case", "force"},
+    "extract": {"out", "limit"},
 }
 
 
@@ -618,3 +621,61 @@ def cmd_demo3(args):
         print(f"  issue [{it['severity']}] {it['code']} {it['path']}: {it['message']}")
     ok_all = all(c["ok"] for c in checks) and audit2["ok"] and result["verification"].get("ok") is True
     return 0 if ok_all else 3
+
+
+def cmd_case(args):
+    pos, opts = _parse_args(args)
+    _validate_opts("case", opts)
+    if pos:
+        opts.setdefault("input", pos[0])
+    force = str(opts.get("force", "")).strip().lower() in ("1", "true", "yes", "on")
+    res = figcase.run_case(opts.get("input") or "/input", opts.get("out") or "/app/output",
+                           opts.get("work") or "/app/work", case_path=opts.get("case"), force=force)
+    c = res["counts"]
+    print(f"case_id={res['case_id']} status={res['status']} images={c['images']} tables={c['tables']} "
+          f"pdfs={c['pdfs']} documents={c['documents']} others={c['others']}")
+    print(f"  case_file={res['case_file'] or '-'} case_error={res['case_error'] or '-'}")
+    print(f"  probe=work/{res['case_probe']} skeleton=work/{res['skeleton']} result=out/{res['result_name']} ({res['result_action']})")
+    for img in res["materials"]["images"]:
+        panels = " ".join(f"p{p['id']}:{p['bbox_px']}" for p in img.get("panels", [])) or "-"
+        err = img.get("error") or "-"
+        print(f"  image {img['file']} {img.get('width')}x{img.get('height')} format={img.get('format') or '?'} "
+              f"decoded={bool(img.get('decoded'))} panels=[{panels}] error={err}")
+    for tb in res["materials"]["tables"]:
+        print(f"  table {tb['file']} parsed={bool(tb.get('parsed'))} format={tb.get('format') or '?'} "
+              f"rows={tb.get('n_rows')} cols={tb.get('n_cols')} error={tb.get('error') or '-'}")
+    for pdf in res["materials"]["pdfs"]:
+        print(f"  pdf {pdf['file']} header={bool(pdf.get('pdf_header'))} encrypted={bool(pdf.get('encrypted'))} "
+              f"pages~{pdf.get('pages_estimate')} image_streams={pdf.get('image_streams')}")
+    for doc in res["materials"]["documents"]:
+        print(f"  document {doc['file']} bytes={doc['size_bytes']}")
+    for oth in res["materials"]["others"]:
+        print(f"  other {oth['file']} bytes={oth['size_bytes']}")
+    print("next_steps:")
+    for i, step in enumerate(res["next_steps"], 1):
+        print(f"  {i}. {step}")
+    return 0
+
+
+def cmd_extract(args):
+    pos, opts = _parse_args(args)
+    _validate_opts("extract", opts)
+    if not pos:
+        raise FigError("usage: extract <file.pdf|image> --out DIR [--limit 20]")
+    out = opts.get("out") or "extracted"
+    src = pos[0]
+    if Path(src).suffix.lower() == ".pdf":
+        try:
+            limit = max(1, int(str(opts.get("limit", "20"))))
+        except ValueError:
+            raise FigError("extract: --limit expects an integer")
+        res = figcase.extract_pdf_images(src, out, limit=limit)
+        print(f"pdf={Path(src).name} extracted={res['n_extracted']} skipped={len(res['skipped'])} encrypted={res['encrypted']}")
+        for it in res["extracted"]:
+            print(f"  image {it['file']} {it['format']} {it['width']}x{it['height']} bytes={it['bytes']}")
+        for it in res["skipped"]:
+            print(f"  skipped #{it['index']}: {it['reason']}")
+        return 0
+    res = figcase.convert_image_file(src, out)
+    print(f"image={res['file']} format={res['format']} size={res['width']}x{res['height']} out={res['out']}")
+    return 0

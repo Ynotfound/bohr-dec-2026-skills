@@ -24,6 +24,7 @@ DEFAULT_OPTIONS = {
 }
 HEATMAP_KINDS = ("heatmap", "matrix", "heat_map")
 SCATTER_KINDS = ("scatter", "scatter_plot")
+DIAGRAM_KINDS = ("diagram", "schematic", "flowchart", "illustration", "photo")
 
 
 def _flag(flags, code, severity, message, **extra):
@@ -74,6 +75,8 @@ def calibrate_panel(panel, px_sigma=DEFAULT_PX_SIGMA):
             if kind == "scalebar" and key in ("x_axis", "y_axis"):
                 continue
             if kind in HEATMAP_KINDS and key in ("x_axis", "y_axis"):
+                continue
+            if kind in DIAGRAM_KINDS and key in ("x_axis", "y_axis"):
                 continue
             _flag(flags, "axis_missing", "warning", f"panel {pid}: {key} not provided")
             continue
@@ -289,8 +292,10 @@ def read_panel(panel, px_sigma=DEFAULT_PX_SIGMA, smooth_window=5, min_prominence
     kind = str(panel.get("kind", "line")).lower()
     cals, flags = calibrate_panel(panel, px_sigma)
     out = {"id": pid, "kind": kind, "caption_locator": panel.get("caption_locator"),
+           "source": panel.get("source"), "bbox_px": panel.get("bbox_px"),
            "axes": {}, "series": [], "bars": [], "boxes": [], "heatmap": None,
            "annotations": [], "scale_bar": None, "measurements": [], "quality": None,
+           "texts": [], "elements": [],
            "flags": flags, "status": "success"}
     for key in ("x_axis", "y_axis", "y2_axis"):
         cal = cals.get(key)
@@ -558,6 +563,43 @@ def read_panel(panel, px_sigma=DEFAULT_PX_SIGMA, smooth_window=5, min_prominence
             out["measurements"].append(rec)
     elif panel.get("measurements"):
         _flag(flags, "scale_bar_missing", "error", f"panel {pid}: {len(panel['measurements'])} measurement(s) recorded but no scale_bar; physical sizes are withheld")
+    for ti, tx in enumerate(panel.get("texts") or []):
+        raw_text = tx.get("text") if isinstance(tx, dict) else None
+        if raw_text is None and isinstance(tx, dict):
+            raw_text = tx.get("quote")
+        if not isinstance(tx, dict) or not str(raw_text or "").strip():
+            _flag(flags, "text_invalid", "warning", f"panel {pid}: text #{ti + 1} must be an object with a non-empty 'text'")
+            continue
+        tloc = tx.get("locator")
+        if tloc is None or not str(tloc).strip():
+            tloc = panel.get("caption_locator")
+        if tloc is None or not str(tloc).strip():
+            _flag(flags, "text_locator_missing", "warning", f"panel {pid}: text #{ti + 1} has no locator and the panel has no caption_locator; the quote is unverifiable")
+        tbbox = tx.get("bbox_px", tx.get("bbox"))
+        if isinstance(tbbox, (list, tuple)) and len(tbbox) == 4:
+            try:
+                tbbox = [parse_number(v, f"panel {pid} text #{ti + 1} bbox_px") for v in tbbox]
+            except FigError:
+                _flag(flags, "text_invalid", "warning", f"panel {pid}: text #{ti + 1} bbox_px is not numeric")
+                tbbox = None
+        else:
+            tbbox = None
+        out["texts"].append({"text": str(raw_text).strip(), "kind": str(tx.get("kind") or "text"),
+                             "bbox_px": tbbox, "locator": tloc, "evidence_class": "direct"})
+    for ei, el in enumerate(panel.get("elements") or []):
+        el_name = el.get("name") or el.get("label") or el.get("text") if isinstance(el, dict) else None
+        if not isinstance(el, dict) or not str(el_name or "").strip():
+            _flag(flags, "element_invalid", "warning", f"panel {pid}: element #{ei + 1} must be an object with a non-empty 'name'")
+            continue
+        erec = dict(el)
+        ek = str(erec.get("evidence_class") or "inferred")
+        if ek not in ("direct", "inferred", "undetermined"):
+            _flag(flags, "element_invalid", "warning", f"panel {pid}: element #{ei + 1} evidence_class {ek!r} is not direct/inferred/undetermined; kept as inferred")
+            ek = "inferred"
+        erec["evidence_class"] = ek
+        if erec.get("locator") in (None, ""):
+            erec["locator"] = panel.get("caption_locator")
+        out["elements"].append(erec)
     figextra.check_quality(panel, pid, flags, out)
     sev = [f["severity"] for f in flags]
     usable = (any(s["points"] for s in out["series"])
@@ -565,6 +607,8 @@ def read_panel(panel, px_sigma=DEFAULT_PX_SIGMA, smooth_window=5, min_prominence
               or any(bx.get("median") is not None for bx in out["boxes"])
               or bool(out["heatmap"] and any(c.get("value") is not None for c in out["heatmap"].get("cells", [])))
               or bool(out["measurements"])
+              or bool(out["texts"])
+              or bool(out["elements"])
               or any(a.get("calibrated") and a.get("scale") not in ("categorical", "index", None) for a in out["axes"].values()))
     if "error" in sev and not usable:
         out["status"] = "unable"
@@ -618,5 +662,7 @@ def read_sheet(sheet, options=None):
                    "boxes": sum(len(p["boxes"]) for p in panels),
                    "heatmap_cells": sum(len((p.get("heatmap") or {}).get("cells", [])) for p in panels),
                    "measurements": sum(len(p["measurements"]) for p in panels),
+                   "texts": sum(len(p.get("texts") or []) for p in panels),
+                   "elements": sum(len(p.get("elements") or []) for p in panels),
                    "captions": len(cap_list)},
     }

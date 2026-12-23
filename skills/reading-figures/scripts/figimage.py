@@ -1772,7 +1772,9 @@ def digitize_panel(img, opts=None, masks=None, rect=None, panel_id="1"):
             layout = find_panels(img, masks=masks)
             rect = pick_panel(layout, opts.get("panel", opts.get("panel_id", 1)))
     panel = {"id": str(panel_id), "kind": kind,
-             "caption_locator": opts.get("caption_locator") or f"panel {panel_id} ({kind})"}
+             "caption_locator": opts.get("caption_locator") or f"panel {panel_id} ({kind})",
+             "source": os.path.basename(str(img["source"])) if img.get("source") else None,
+             "bbox_px": [round(rect["left"], 1), round(rect["top"], 1), round(rect["right"], 1), round(rect["bottom"], 1)]}
     info = {"kind": kind, "panel_id": str(panel_id),
             "rect_px": [round(rect["left"], 1), round(rect["top"], 1), round(rect["right"], 1), round(rect["bottom"], 1)]}
     if kind == "scalebar":

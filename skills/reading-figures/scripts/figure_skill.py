@@ -14,6 +14,9 @@ Commands:
   digitize <image.png> --kind line|scatter|bar|box|heatmap|scalebar [--panel N] [--sheet sheet.json --panel-id ID]
   tables <table-file> [--format auto] [--out tables.json]
   tablecell <table-file> --row ROW [--col COL] [--out cell.json]
+  case [--input DIR] [--out DIR] [--work DIR] [--case FILE] [--force 1]
+  extract <file.pdf|image> --out DIR [--limit 20]
+  export <report.json> --out readings.csv [--panel ID]
   demo <outdir>
   demo2 <outdir>
   demo3 <outdir>
@@ -22,6 +25,7 @@ Exit codes: 0 ok, 2 readable input error, 3 audit or demo self-check found error
 """
 from __future__ import annotations
 
+import csv
 import math
 import sys
 from pathlib import Path
@@ -71,6 +75,7 @@ ALLOWED_OPTS = {
     "baseline": {"out"},
     "demo": set(),
     "demo2": set(),
+    "export": {"out", "panel"},
 }
 for _c, _a in figcmds.ALLOWED_OPTS.items():
     ALLOWED_OPTS.setdefault(_c, set()).update(_a)
@@ -516,11 +521,138 @@ def cmd_demo2(args):
     return 0 if audit2["ok"] else 3
 
 
+EXPORT_COLUMNS = ['panel', 'record', 'name', 'index', 'x', 'y', 'x_unit', 'y_unit', 'x_sigma', 'y_sigma',
+                  'px', 'py', 'bbox_px', 'locator', 'note', 'evidence_class']
+
+
+def _cell_val(v):
+    if v is None:
+        return ''
+    if isinstance(v, bool):
+        return 'true' if v else 'false'
+    if isinstance(v, (list, tuple)):
+        return ';'.join(_cell_val(x) for x in v)
+    return str(v)
+
+
+def export_rows(report):
+    rows = []
+
+    def add(panel, record, name='', index='', x=None, y=None, x_unit='', y_unit='', x_sigma=None,
+            y_sigma=None, px=None, py=None, bbox_px=None, locator='', note='', evidence_class=''):
+        rows.append({'panel': _cell_val(panel), 'record': _cell_val(record), 'name': _cell_val(name),
+                     'index': _cell_val(index), 'x': _cell_val(x), 'y': _cell_val(y),
+                     'x_unit': _cell_val(x_unit), 'y_unit': _cell_val(y_unit),
+                     'x_sigma': _cell_val(x_sigma), 'y_sigma': _cell_val(y_sigma),
+                     'px': _cell_val(px), 'py': _cell_val(py), 'bbox_px': _cell_val(bbox_px),
+                     'locator': _cell_val(locator), 'note': _cell_val(note),
+                     'evidence_class': _cell_val(evidence_class)})
+
+    for p in report.get('panels', []):
+        pid = p.get('id')
+        axes = p.get('axes') or {}
+        x_unit = (axes.get('x_axis') or {}).get('unit')
+        y_unit = (axes.get('y_axis') or {}).get('unit')
+        loc = p.get('caption_locator')
+        bbox = p.get('bbox_px')
+        for s in p.get('series') or []:
+            su = (axes.get(s.get('axis') or 'y_axis') or {}).get('unit') or y_unit
+            for i, pt in enumerate(s.get('points') or []):
+                add(pid, 'series_point', s.get('name'), i, pt.get('x'), pt.get('y'), x_unit, su,
+                    pt.get('x_sigma'), pt.get('y_sigma'), pt.get('px'), pt.get('py'), bbox, loc, '', 'inferred')
+            summ = s.get('summary') or {}
+            for pk in summ.get('peaks') or []:
+                add(pid, 'peak', s.get('name'), pk.get('rank'), pk.get('x'), pk.get('y'), x_unit, su,
+                    None, None, None, None, bbox, loc,
+                    f"prominence={pk.get('prominence')} method={pk.get('method')}", 'inferred')
+            fit = summ.get('linear_fit')
+            if isinstance(fit, dict):
+                add(pid, 'fit', s.get('name'), '', x_unit=x_unit, y_unit=su, bbox_px=bbox, locator=loc,
+                    note=f"slope={fit.get('slope')} intercept={fit.get('intercept')} r2={fit.get('r2')} n={fit.get('n')}",
+                    evidence_class='inferred')
+            corr = summ.get('correlation')
+            if isinstance(corr, dict) and corr.get('pearson_r') is not None:
+                add(pid, 'correlation', s.get('name'), '', x_unit=x_unit, y_unit=su, bbox_px=bbox, locator=loc,
+                    note=f"pearson_r={corr.get('pearson_r')} n={corr.get('n')}", evidence_class='inferred')
+        for b in p.get('bars') or []:
+            add(pid, 'bar', b.get('name'), '', y=b.get('value'), y_unit=b.get('unit'), y_sigma=b.get('sigma'),
+                bbox_px=bbox, locator=loc,
+                note=f"top={b.get('top_value')} baseline={b.get('baseline_value')}", evidence_class='inferred')
+            eb = b.get('error_bar')
+            if isinstance(eb, dict):
+                add(pid, 'bar_error', b.get('name'), '', y=eb.get('upper'), y_unit=eb.get('unit'), bbox_px=bbox,
+                    locator=loc,
+                    note=f"kind={eb.get('kind')} lower={eb.get('lower')} source={eb.get('source', 'pixel')}",
+                    evidence_class=eb.get('evidence_class') or 'inferred')
+        for bx in p.get('boxes') or []:
+            bu = bx.get('unit') or (axes.get(bx.get('axis') or 'y_axis') or {}).get('unit') or y_unit
+            bl = bx.get('locator') or loc
+            for field in ('median', 'q1', 'q3', 'iqr', 'whisker_low', 'whisker_high'):
+                if bx.get(field) is not None:
+                    add(pid, 'box_' + field, bx.get('name'), '', y=bx.get(field), y_unit=bu,
+                        y_sigma=bx.get(field + '_sigma'), px=bx.get(field + '_px'), bbox_px=bbox,
+                        locator=bl, note='', evidence_class='inferred')
+            for oi, o in enumerate(bx.get('outliers') or []):
+                add(pid, 'box_outlier', bx.get('name'), oi + 1, y=o.get('value'), y_unit=bu,
+                    y_sigma=o.get('sigma'), px=o.get('px'), bbox_px=bbox, locator=bl, note='',
+                    evidence_class='inferred')
+        hm = p.get('heatmap')
+        if isinstance(hm, dict):
+            hu = hm.get('unit') or ((axes.get('colorbar') or {}).get('unit'))
+            for c in hm.get('cells') or []:
+                note = (f"row={_cell_val(c.get('row'))} col={_cell_val(c.get('col'))} "
+                        f"printed={_cell_val(c.get('printed'))} printed_agrees={_cell_val(c.get('printed_agrees'))}")
+                add(pid, 'heatmap_cell', '', '', y=c.get('value'), y_unit=c.get('unit') or hu, y_sigma=c.get('sigma'),
+                    px=c.get('bar_px', c.get('px')), bbox_px=bbox, locator=c.get('locator') or loc, note=note,
+                    evidence_class=c.get('evidence_class') or 'inferred')
+        for mi, m in enumerate(p.get('measurements') or []):
+            add(pid, 'measurement', m.get('item'), mi + 1, y=m.get('value'), y_unit=m.get('unit'),
+                y_sigma=m.get('sigma'), px=m.get('px'), bbox_px=bbox, locator=m.get('locator') or loc,
+                note=f"rounded={m.get('rounded_value')}+-{m.get('rounded_sigma')}",
+                evidence_class=m.get('evidence_class') or 'inferred')
+        for ti, tx in enumerate(p.get('texts') or []):
+            add(pid, 'text', tx.get('kind') or 'text', ti + 1, bbox_px=tx.get('bbox_px') or bbox,
+                locator=tx.get('locator') or loc, note=tx.get('text') or '',
+                evidence_class=tx.get('evidence_class') or 'direct')
+        for ei, el in enumerate(p.get('elements') or []):
+            note = el.get('role') or el.get('description') or ''
+            if el.get('text'):
+                note = (str(note) + ' text=' + str(el.get('text'))).strip()
+            add(pid, 'element', el.get('name') or el.get('label') or el.get('text'), ei + 1,
+                bbox_px=el.get('bbox_px') or bbox, locator=el.get('locator') or loc, note=note,
+                evidence_class=el.get('evidence_class') or 'inferred')
+    return rows
+
+
+def cmd_export(args):
+    pos, opts = parse_args(args)
+    _validate_opts('export', opts)
+    if not pos:
+        raise FigError('usage: export <report.json> --out readings.csv [--panel ID]')
+    report = load_json(pos[0], Path(pos[0]).name)
+    rows = export_rows(report)
+    if opts.get('panel') not in (None, ''):
+        wanted = {s.strip() for s in str(opts['panel']).split(',') if s.strip()}
+        rows = [r for r in rows if r['panel'] in wanted]
+    if not opts.get('out'):
+        raise FigError('export: --out <file.csv> is required')
+    out = Path(opts['out'])
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open('w', encoding='utf8', newline='') as fh:
+        writer = csv.writer(fh, lineterminator='\n')
+        writer.writerow(EXPORT_COLUMNS)
+        for r in rows:
+            writer.writerow([r[c] for c in EXPORT_COLUMNS])
+    print(f"export rows={len(rows)} panels={len(report.get('panels') or [])} out={out.name}")
+    return 0
+
+
 COMMANDS = {"read": cmd_read, "synth": cmd_synth, "scan": cmd_scan, "audit": cmd_audit,
             "baseline": cmd_baseline, "demo": cmd_demo, "demo2": cmd_demo2,
             "probe": figcmds.cmd_probe, "frames": figcmds.cmd_frames, "ticks": figcmds.cmd_ticks,
             "crop": figcmds.cmd_crop, "ascii": figcmds.cmd_ascii, "digitize": figcmds.cmd_digitize,
-            "tables": figcmds.cmd_tables, "tablecell": figcmds.cmd_tablecell, "demo3": figcmds.cmd_demo3}
+            "tables": figcmds.cmd_tables, "tablecell": figcmds.cmd_tablecell, "demo3": figcmds.cmd_demo3,
+            "case": figcmds.cmd_case, "extract": figcmds.cmd_extract, "export": cmd_export}
 
 
 def main(argv=None):

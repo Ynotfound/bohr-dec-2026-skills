@@ -1,0 +1,89 @@
+{
+  "case_id": "demo-sq-001",
+  "research_question": "In adults with hypertension, does remote blood-pressure telemonitoring reduce systolic blood pressure compared with usual care?",
+  "criteria": {"year_min": 2000, "year_max": 2026, "exclude": ["animal study", "case report"], "include": ["adults with hypertension", "remote blood pressure telemonitoring", "comparison with usual care or control"]},
+  "output_contract": {"fields": ["case_id", "query", "candidates", "screening_rationale", "evaluations", "evidence_records", "omissions", "conflicts", "status", "uncertainty", "limitations", "reviewer_notes"]},
+  "_synthetic": true,
+  "_demo_note": "FICTIONAL synthetic demo records created for self-testing only; no real papers, DOIs, authors or findings. 虚构合成示例：仅用于自测，不代表真实文献、真实数据或官方评分。",
+  "_demo_gold": {"included": ["trial-alpha", "trial-high", "cohort-beta", "review-gamma", "case-delta", "preprint-zeta", "meta-iota"], "overall": {"trial-alpha": "some_concerns", "trial-high": "high", "cohort-beta": "insufficient_evidence", "review-gamma": "some_concerns", "case-delta": "low", "preprint-zeta": "insufficient_evidence", "meta-iota": "insufficient_evidence"}},
+  "candidates": [
+    {
+      "id": "trial-alpha",
+      "title": "Telemonitoring of home blood pressure in hypertensive adults: a randomized controlled trial (fictional demo)",
+      "abstract": "We conducted a randomized controlled trial of remote blood-pressure telemonitoring versus usual care in 240 adults with hypertension. Telemonitoring reduced systolic blood pressure at 12 months.",
+      "year": 2021, "venue": "Journal of Synthetic Trials", "authors": ["Alpha A", "Beta B"],
+      "doi": "10.5555/synth.alpha.2021", "url": ["https://example.invalid/alpha"],
+      "keywords": ["hypertension", "telemonitoring", "blood pressure", "randomized trial"],
+      "full_text": "## Methods\n[[page 2]]\nWe conducted a randomized controlled trial enrolling adults with hypertension from two outpatient clinics.\nParticipants were randomly assigned with a computer-generated random sequence to telemonitoring or usual care.\nAllocation concealment was achieved with a central web-based randomization service.\nThe trial was open-label and participants were not blinded to group allocation.\nThe sample size was 240 participants (n = 120 per group), calculated to detect a 4 mmHg difference.\nInclusion criteria were age 18 years or older and a diagnosis of hypertension; exclusion criteria were pregnancy and dialysis.\nThe primary outcome was change in systolic blood pressure at 12 months, measured with a validated automated office device.\nFollow-up lasted 12 months and 11 participants were lost to follow-up; missing data were handled with multiple imputation.\n## Results\n[[page 3]]\nAnalysis followed the intention-to-treat principle using a mixed model.\nAt 12 months, the mean difference was -4.2 mmHg (95% CI -6.1 to -2.3; p = 0.001).\n## Discussion\n[[page 4]]\nLimitations include the open-label design and a single country setting.\nThe trial was funded by a national research grant and the authors declare no competing interests.\nThe trial was prospectively registered at a trial registry."
+    },
+    {
+      "id": "trial-high",
+      "title": "Uncontrolled telemonitoring pilot in hypertension (fictional demo)",
+      "abstract": "An uncontrolled single-arm pilot of telemonitoring in 18 adults with hypertension.",
+      "year": 2023, "venue": "Synthetic Pilot Reports", "authors": ["High H"],
+      "doi": "10.5555/synth.high.2023", "url": ["https://example.invalid/high"],
+      "full_text": "## Methods\n[[page 1]]\nThis uncontrolled single-arm study enrolled 18 adults with hypertension.\nThere was no control group and the study was not randomized.\nThe pilot used a convenience sample without sample size calculation.\nBlood pressure was self-reported by participants and analyzed with a paired t-test.\nNo funding or conflict of interest was reported."
+    },
+    {
+      "id": "cohort-beta",
+      "title": "Prospective cohort of telemonitoring and blood pressure control (fictional demo)",
+      "abstract": "In this prospective cohort study, 512 adults with hypertension used remote blood-pressure telemonitoring. Adjusted analyses showed lower systolic blood pressure at 24 months compared with usual care.",
+      "year": 2019, "venue": "Synthetic Epidemiology", "authors": ["Beta B"],
+      "doi": "10.5555/synth.beta.2019", "url": ["https://example.invalid/beta"],
+      "keywords": ["cohort", "telemonitoring", "blood pressure"]
+    },
+    {
+      "id": "review-gamma",
+      "title": "Telemonitoring for blood pressure control: a systematic review and meta-analysis (fictional demo)",
+      "abstract": "This systematic review and meta-analysis pooled trials of telemonitoring for hypertension.",
+      "year": 2022, "venue": "Synthetic Reviews", "authors": [],
+      "doi": "10.5555/synth.gamma.2022",
+      "full_text": "## Methods\n[[page 1]]\nWe included randomized trials of adults with hypertension comparing telemonitoring with usual care.\n## Results\n[[page 2]]\nNine trials with 2140 participants were pooled using a random-effects meta-analysis and heterogeneity was low (I2 = 21%).\nRisk of bias was assessed with the Cochrane risk of bias tool for each included trial.\n## Discussion\n[[page 3]]\nThe pooled mean difference in systolic blood pressure was -3.8 mmHg (95% CI -5.2 to -2.4).\nLimitations include few long-term trials and no individual participant data.\nThis review was not registered and received no specific funding."
+    },
+    {
+      "id": "case-delta",
+      "title": "Telemonitoring exposure and hypertensive urgency: a case-control study (fictional demo)",
+      "abstract": "We conducted a case-control study of telemonitoring exposure among patients with hypertensive urgency.",
+      "year": 2020, "venue": "Synthetic Clinical Epidemiology", "authors": ["Delta D"],
+      "doi": "10.5555/synth.delta.2020", "url": ["https://example.invalid/delta"],
+      "keywords": ["telemonitoring", "hypertension", "case-control"],
+      "full_text": "## Methods\n[[page 1]]\nWe enrolled 300 patients as cases and 600 patients as controls.\nCases were adults with hypertensive urgency and controls were matched hospital controls without urgency.\nIncident cases were identified from emergency records between 2018 and 2020.\nInclusion criteria required at least 12 months of follow-up in the health system.\nTelemonitoring exposure was assessed using a validated device registry.\nThe primary outcome, hypertensive urgency, was defined as an emergency visit with systolic blood pressure above 180 mmHg.\n## Results\n[[page 2]]\nConditional logistic regression adjusted for age, sex, and baseline systolic blood pressure.\nTelemonitoring was associated with lower odds of hypertensive urgency (adjusted OR = 0.62, 95% CI 0.45 to 0.85; p = 0.003).\n## Discussion\n[[page 3]]\nLimitations include the retrospective design and residual confounding.\nThe study was funded by a national health foundation and the authors declare no conflicts of interest.\nMissing data were minimal and complete case analysis was used."
+    },
+    {
+      "id": "dup-delta",
+      "title": "Telemonitoring and hypertensive urgency: duplicate record (fictional demo)",
+      "abstract": "",
+      "year": 2020, "venue": "Synthetic Clinical Epidemiology",
+      "doi": "10.5555/synth.delta.2020"
+    },
+    {
+      "id": "preprint-zeta",
+      "title": "Cross-sectional survey of telemonitoring app use among hypertensive adults (fictional preprint)",
+      "abstract": "This cross-sectional survey of 410 adults with hypertension examined remote blood-pressure telemonitoring app use; 52% reported weekly use and telemonitoring was associated with lower self-reported systolic blood pressure.",
+      "year": 2024, "venue": "medRxiv", "authors": ["Zeta Z"],
+      "doi": "10.5555/synth.zeta.2024", "url": ["https://example.invalid/zeta"],
+      "keywords": ["telemonitoring", "hypertension", "blood pressure"],
+      "availability": "abstract_only"
+    },
+    {
+      "id": "old-eta",
+      "title": "Telephonic blood pressure telemonitoring in hypertension: a pilot from 1998 (fictional demo)",
+      "abstract": "A pilot of telemonitoring for blood pressure in 40 adults with hypertension.",
+      "year": 1998, "venue": "Archives of Synthetic Medicine", "authors": ["Eta E"],
+      "doi": "10.5555/synth.eta.1998", "url": ["https://example.invalid/eta"]
+    },
+    {
+      "id": "animal-theta",
+      "title": "Telemonitoring of blood pressure in an animal study of hypertensive rats (fictional demo)",
+      "abstract": "In an animal study, telemonitoring reduced blood pressure in hypertensive rats.",
+      "year": 2021, "venue": "Synthetic Animal Models", "authors": ["Theta T"],
+      "doi": "10.5555/synth.theta.2021", "url": ["https://example.invalid/theta"]
+    },
+    {
+      "id": "meta-iota",
+      "title": "Remote monitoring and blood pressure: a commentary (fictional demo)",
+      "year": 2020,
+      "doi": "10.5555/synth.iota.2020"
+    }
+  ]
+}

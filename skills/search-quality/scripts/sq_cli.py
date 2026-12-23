@@ -1,0 +1,313 @@
+'''search-quality command line: inspect, screen, evaluate, run, verify, baseline, demo, rubric.'''
+from __future__ import annotations
+import json
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from sq_io import SCHEMA, read_json, write_json, normalize_case, compact_case
+from sq_rules import RUBRIC_VERSION, rubric_summary
+from sq_search import screen_case, naive_screen
+from sq_eval import evaluate_case, naive_evaluate_case, compare_methods
+from sq_verify import verify_result
+
+CONTRACT_PATTERNS = [
+    ('case_id', ('case_id', 'caseid', 'case id')),
+    ('evidence_index', ('evidence', 'quote', 'anchor', 'citation', '证据', '引用')),
+    ('evaluations', ('evaluat', 'apprais', 'quality', 'rubric', 'assessment', '评价', '质量')),
+    ('omissions', ('omission', 'missing', 'gap', '遗漏', '缺失')),
+    ('conflicts', ('conflict', 'duplicate', '冲突', '重复')),
+    ('uncertainty', ('uncertain', 'limitation', '不确定', '局限')),
+    ('candidates', ('candidate', 'screening', 'screen', 'search_result', 'papers', 'literature', '候选', '筛选', '文献')),
+    ('search_summary', ('search', 'query', '检索')),
+    ('status_detail', ('status', '状态')),
+]
+
+def _dedupe(items, limit=80):
+    out = []
+    for x in items:
+        if x not in out:
+            out.append(x)
+        if len(out) >= limit:
+            break
+    return out
+
+def compute_status(case, screening, evalres):
+    cands = case.get('candidates', [])
+    notes = list(case.get('notes', []))
+    if not cands:
+        return {'status': 'empty_no_candidates',
+                'detail': 'input case contains no candidate records; no literature or metadata was fabricated',
+                'uncertainty': _dedupe(['no_candidates_in_input'] + notes)}
+    partial = []
+    unc = []
+    for e in evalres.get('evaluations', []):
+        if e.get('availability') != 'full_text':
+            partial.append(e['doc_id'] + ':' + str(e.get('availability')))
+            unc.append('abstained_no_full_text:' + e['doc_id'] + ' (' + str(e.get('availability')) + ')')
+    borderline = [s['doc_id'] for s in screening.get('screened', []) if s.get('decision') == 'borderline_review']
+    if borderline:
+        partial.append('borderline_review=' + str(len(borderline)))
+        unc.append('manual_screening_needed_for_borderline:' + ','.join(borderline))
+    for s in screening.get('screened', []):
+        if s.get('missing_fields') and s.get('decision') != 'exclude':
+            unc.append('missing_metadata_in_included_record:' + s['doc_id'] + ' (' + ','.join(s['missing_fields']) + ')')
+    for c in screening.get('conflicts', []):
+        unc.append('conflict:' + c.get('type', '') + ':' + ','.join(c.get('doc_ids', [])))
+    for o in screening.get('omissions', []):
+        if o.get('reason_code') == 'limited_availability' and o.get('doc_id') not in [p.split(':')[0] for p in partial]:
+            pass
+    for n in screening.get('notes', []):
+        unc.append('screening_note:' + n)
+    for n in notes:
+        unc.append('input_note:' + n)
+    if any(e.get('preprint') for e in evalres.get('evaluations', [])):
+        unc.append('preprint_or_unclear_venue_present; peer-review status unverified')
+    nr = evalres.get('counts', {}).get('checkpoints_not_reported', 0)
+    if nr:
+        unc.append('not_reported_checkpoints=' + str(nr) + ': cue absence in full text is a reporting gap, not proof of non-performance')
+    unc.append('deterministic_offline_lexical_method: no live database coverage, citation search or novelty claim')
+    if partial:
+        return {'status': 'partial', 'detail': 'completed deterministic screening and appraisal; limits: ' + '; '.join(partial),
+                'uncertainty': _dedupe(unc)}
+    return {'status': 'complete', 'detail': 'screening, ranking, appraisal and evidence anchoring completed on supplied materials',
+            'uncertainty': _dedupe(unc)}
+
+def build_result(case, screening, evalres):
+    st = compute_status(case, screening, evalres)
+    search_summary = {k: v for k, v in screening.items() if k != 'screened'}
+    search_summary['screened_count'] = len(screening.get('screened', []))
+    result = {
+        'schema': SCHEMA, 'case_id': case['case_id'], 'query': case.get('query', ''),
+        'status': st['status'], 'status_detail': st['detail'],
+        'candidates': screening.get('screened', []),
+        'evaluations': evalres.get('evaluations', []),
+        'evidence_index': evalres.get('evidence_index', []),
+        'omissions': screening.get('omissions', []),
+        'conflicts': screening.get('conflicts', []),
+        'uncertainty': st['uncertainty'],
+        'search_summary': search_summary,
+        'eval_counts': evalres.get('counts', {}),
+        'contract_fill': {},
+        'run_meta': {
+            'skill': 'search-quality', 'schema': SCHEMA, 'rubric_version': RUBRIC_VERSION,
+            'methods': {'screening': screening.get('method'), 'evaluation': evalres.get('method')},
+            'deterministic': True, 'offline': True, 'stdlib_only': True,
+            'rubric_thresholds': screening.get('thresholds'),
+        },
+        'change_log': [{'step': 1, 'action': 'deterministic screening, appraisal and verification from input case'}],
+    }
+    return result
+
+def fill_contract(result, case):
+    sources = {
+        'case_id': result.get('case_id'), 'candidates': result.get('candidates'),
+        'evaluations': result.get('evaluations'), 'evidence_index': result.get('evidence_index'),
+        'omissions': result.get('omissions'), 'conflicts': result.get('conflicts'),
+        'uncertainty': result.get('uncertainty'), 'search_summary': result.get('search_summary'),
+        'status_detail': {'status': result.get('status'), 'detail': result.get('status_detail')},
+    }
+    fill = {}
+    for field in case.get('contract_fields', []):
+        if field in result and field not in ('contract_fill',):
+            fill[field] = {'status': 'mapped', 'source': 'native', 'value_type': type(result[field]).__name__}
+            if field == 'case_id':
+                fill[field]['source'] = 'case_id'
+            continue
+        low = field.strip().lower()
+        target = None
+        for tgt, keys in CONTRACT_PATTERNS:
+            if any(k in low for k in keys):
+                target = tgt
+                break
+        if target and target in sources:
+            result[field] = sources[target]
+            fill[field] = {'status': 'mapped', 'source': target, 'value_type': type(result[field]).__name__}
+        else:
+            result[field] = {'status': 'not_produced', 'reason': 'contract field not mapped to deterministic pipeline output; fill from task.md and actual materials without fabricating'}
+            fill[field] = {'status': 'placeholder', 'source': None}
+    result['contract_fill'] = fill
+    return fill
+
+def run_case(case_path, input_dir=None):
+    obj = read_json(case_path)
+    base = input_dir if input_dir is not None else str(Path(case_path).resolve().parent)
+    case = normalize_case(obj, base)
+    screening = screen_case(case)
+    evalres = evaluate_case(case)
+    return obj, case, screening, evalres
+
+def cmd_run(case_path, outdir, input_dir=None):
+    obj, case, screening, evalres = run_case(case_path, input_dir)
+    result = build_result(case, screening, evalres)
+    fill_contract(result, case)
+    out = Path(outdir)
+    out.mkdir(parents=True, exist_ok=True)
+    write_json(out / 'screening.json', screening)
+    write_json(out / 'evaluations.json', evalres)
+    write_json(out / 'result.json', result)
+    rep = verify_result(case, result)
+    result['run_meta']['self_check'] = {'ok': rep['ok'], 'issues_count': rep['issues_count'],
+                                        'verified_checks': rep['verified_checks'], 'verified_evidence': rep['verified_evidence']}
+    write_json(out / 'result.json', result)
+    write_json(out / 'verify.json', rep)
+    return {'ok': rep['ok'], 'status': result['status'], 'case_id': result['case_id'],
+            'outdir': str(out), 'result': str(out / 'result.json'),
+            'counts': {'candidates': len(result['candidates']), 'evaluations': len(result['evaluations']),
+                       'evidence': len(result['evidence_index']), 'omissions': len(result['omissions']),
+                       'conflicts': len(result['conflicts'])},
+            'self_check': result['run_meta']['self_check'], 'verify_issues': rep['issues']}
+
+def cmd_verify(case_path, result_path, input_dir=None):
+    obj = read_json(case_path)
+    base = input_dir if input_dir is not None else str(Path(case_path).resolve().parent)
+    case = normalize_case(obj, base)
+    result = read_json(result_path)
+    rep = verify_result(case, result)
+    return rep
+
+# ---PART2---
+USAGE = 'usage: sq_cli.py <inspect|screen|evaluate|run|verify|baseline|demo|rubric> [args] [--input-dir DIR]'
+
+def _base_for(case_path, input_dir):
+    return input_dir if input_dir is not None else str(Path(case_path).resolve().parent)
+
+def _emit(obj):
+    print(json.dumps(obj, ensure_ascii=False, indent=2))
+
+def _require(rest, n, usage):
+    if len(rest) < n:
+        raise ValueError('usage: sq_cli.py ' + usage)
+
+def cmd_screen(case_path, outdir, input_dir=None):
+    obj = read_json(case_path)
+    case = normalize_case(obj, _base_for(case_path, input_dir))
+    sc = screen_case(case)
+    out = Path(outdir)
+    out.mkdir(parents=True, exist_ok=True)
+    write_json(out / 'screening.json', sc)
+    return {'counts': sc['counts'], 'omissions': len(sc['omissions']), 'conflicts': len(sc['conflicts']),
+            'query_terms': sc['query_terms'], 'out': str(out / 'screening.json')}
+
+def cmd_evaluate(case_path, outdir, input_dir=None):
+    obj = read_json(case_path)
+    case = normalize_case(obj, _base_for(case_path, input_dir))
+    ev = evaluate_case(case)
+    out = Path(outdir)
+    out.mkdir(parents=True, exist_ok=True)
+    write_json(out / 'evaluations.json', ev)
+    return {'counts': ev['counts'], 'out': str(out / 'evaluations.json')}
+
+def cmd_baseline(case_path, outdir, input_dir=None, gold=None):
+    obj, case, screening, evalres = run_case(case_path, input_dir)
+    if gold is None:
+        g = obj.get('_demo_gold') or obj.get('demo_gold') or obj.get('gold')
+        gold = g if isinstance(g, dict) else {}
+    ns = naive_screen(case)
+    ne = naive_evaluate_case(case)
+    comp = compare_methods(case, screening, evalres, ns, ne, gold)
+    out = Path(outdir)
+    out.mkdir(parents=True, exist_ok=True)
+    write_json(out / 'naive_screening.json', ns)
+    write_json(out / 'naive_evaluations.json', ne)
+    write_json(out / 'comparison.json', comp)
+    return {'outdir': str(out), 'comparison': comp}
+
+def cmd_demo(outdir):
+    asset = HERE.parent / 'assets' / 'case_demo.json'
+    if not asset.is_file():
+        raise ValueError('demo asset missing: assets/case_demo.json')
+    obj = read_json(asset)
+    gold = obj.get('_demo_gold') or {}
+    case = normalize_case(obj, str(asset.parent))
+    screening = screen_case(case)
+    evalres = evaluate_case(case)
+    result = build_result(case, screening, evalres)
+    fill_contract(result, case)
+    out = Path(outdir)
+    out.mkdir(parents=True, exist_ok=True)
+    write_json(out / 'screening.json', screening)
+    write_json(out / 'evaluations.json', evalres)
+    write_json(out / 'result.json', result)
+    rep = verify_result(case, result)
+    result['run_meta']['self_check'] = {'ok': rep['ok'], 'issues_count': rep['issues_count'],
+                                        'verified_checks': rep['verified_checks'], 'verified_evidence': rep['verified_evidence']}
+    write_json(out / 'result.json', result)
+    write_json(out / 'verify.json', rep)
+    ns = naive_screen(case)
+    ne = naive_evaluate_case(case)
+    comp = compare_methods(case, screening, evalres, ns, ne, gold)
+    write_json(out / 'naive_screening.json', ns)
+    write_json(out / 'naive_evaluations.json', ne)
+    write_json(out / 'comparison.json', comp)
+    return {'ok': rep['ok'], 'synthetic_example': True, 'note': 'fictional demo asset; not an official case or score',
+            'outdir': str(out), 'status': result['status'], 'verify': {'ok': rep['ok'], 'issues': rep['issues'],
+            'verified_evidence': rep['verified_evidence']}, 'counts': result['eval_counts'],
+            'search_counts': screening['counts'], 'comparison': comp}
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    input_dir = None
+    rest = []
+    i = 0
+    while i < len(args):
+        if args[i] == '--input-dir':
+            if i + 1 >= len(args):
+                print(json.dumps({'error': 'ValueError', 'message': 'missing value for --input-dir'}, ensure_ascii=False))
+                return 2
+            input_dir = args[i + 1]
+            i += 2
+        else:
+            rest.append(args[i])
+            i += 1
+    if not rest:
+        print(USAGE)
+        return 2
+    cmd = rest[0]
+    try:
+        if cmd == 'inspect':
+            _require(rest, 2, 'inspect <case.json>')
+            case = normalize_case(read_json(rest[1]), _base_for(rest[1], input_dir))
+            _emit(compact_case(case))
+            return 0
+        if cmd == 'rubric':
+            _emit(rubric_summary())
+            return 0
+        if cmd == 'screen':
+            _require(rest, 3, 'screen <case.json> <outdir>')
+            _emit(cmd_screen(rest[1], rest[2], input_dir))
+            return 0
+        if cmd == 'evaluate':
+            _require(rest, 3, 'evaluate <case.json> <outdir>')
+            _emit(cmd_evaluate(rest[1], rest[2], input_dir))
+            return 0
+        if cmd == 'run':
+            _require(rest, 3, 'run <case.json> <outdir>')
+            res = cmd_run(rest[1], rest[2], input_dir)
+            _emit(res)
+            return 0 if res.get('ok') else 1
+        if cmd == 'verify':
+            _require(rest, 3, 'verify <case.json> <result.json>')
+            rep = cmd_verify(rest[1], rest[2], input_dir)
+            _emit(rep)
+            return 0 if rep.get('ok') else 1
+        if cmd == 'baseline':
+            _require(rest, 3, 'baseline <case.json> <outdir>')
+            res = cmd_baseline(rest[1], rest[2], input_dir)
+            _emit(res['comparison'])
+            return 0
+        if cmd == 'demo':
+            _require(rest, 2, 'demo <outdir>')
+            _emit(cmd_demo(rest[1]))
+            return 0
+        print(json.dumps({'error': 'ValueError', 'message': 'unknown command: ' + str(cmd) + '; ' + USAGE}, ensure_ascii=False))
+        return 2
+    except (ValueError, OSError, KeyError, TypeError) as e:
+        print(json.dumps({'error': type(e).__name__, 'message': str(e)}, ensure_ascii=False))
+        return 2
+
+if __name__ == '__main__':
+    sys.exit(main())

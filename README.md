@@ -11,6 +11,7 @@ This repository collects text-only skill entries authored for the December 2026 
 | 科研数据分析 | [`analysis-stats`](skills/analysis-stats/SKILL.md) | 统计分析与结果解读 | 对科研数据完成可复核的统计分析与结果解读：先做缺失/重复/离群值/单位/SQLite 字段清洗台账，再按正态性与方差齐性检验自动选择检验方法，给出效应量、95% 置信区间、多重比较校正、图表选择理由与中文解读，并输出… |
 | 科研数据分析 | [`analysis-viz`](skills/analysis-viz/SKILL.md) | Research Data Visualization | 科研数据可视化：从原始数据表到可投稿图件和可复核结果。用于探查表格结构与单位、按规则选择图型（柱状、分组柱、折线、散点、箱线、直方图、相关热图）、用标准库确定性生成 SVG 与 HTML 文本图稿、校验坐标轴/单位/… |
 | 科研阅读 | [`reading-synthesis`](skills/reading-synthesis/SKILL.md) | Comparing and Synthesizing Multiple Research Papers | 多篇研究论文的可追溯比较与综合：读取 /input 下的工作单与语料（JSON/JSONL/TXT/Markdown，PDF 需先提取文本），按统一字段字典逐篇抽取并保留 source_document_id、par… |
+| 科研阅读 | [`reading-equations`](skills/reading-equations/SKILL.md) | A Skill for Parsing, Explaining, and Checking Equations in Papers | 论文公式解析、变量解释、符号一致性与数值复算核验。用于从出版商 XML/MathML 公式节点保留分式、上下标与括号层级，生成可回查原文的 LaTeX、变量表与分步核验记录；对缺少公式表示或可复算数据的材料如实报告 … |
 | 科研写作 | [`writing-draft`](skills/writing-draft/SKILL.md) | A Skill for Writing Scientific Papers from Research Materials | 基于实验记录、数据表、图注、笔记与参考文献撰写可逐条回溯的科研论文初稿：抽取带定位的证据卡，把每句论断绑定到具体材料与文献，按章节编译成可编辑稿件，检查数值、单位、样本量、引用、章节一致性与 output_contr… |
 | 文献检索 | [`search-screening`](skills/search-screening/SKILL.md) | 文献筛选与智能排序 | 文献检索结果筛选与可解释排序：解析候选记录、将纳入/排除标准规则化、合并重复与版本、按相关性与证据打分并给出理由和引文、稳定排序与并列处理，并按任务输出契约交付可复核结果。Use for screening all … |
 | 文献检索 | [`search-federated`](skills/search-federated/SKILL.md) | 多数据库联合检索 | 多数据库联合检索：把多个学术数据库导出的检索记录归一化、跨库去重、按字段来源优先级合并并逐字段保留来源，输出可排序筛选、可回溯、带覆盖缺口与不确定性的结果 JSON。用于科研文献多源检索、去重合并、字段冲突处理、覆盖… |

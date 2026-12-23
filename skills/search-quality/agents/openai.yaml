@@ -1,0 +1,4 @@
+interface:
+  display_name: Search Quality
+  short_description: 可追溯文献检索筛选与量表驱动的质量评价，逐条定位证据并诚实弃权
+  default_prompt: 读取 /input/case.json 与 task.md，运行本 Skill 的脚本完成检索筛选、证据定位和质量评价，写出保留全部契约字段的 /app/output/result.json 并用 verify 自查。

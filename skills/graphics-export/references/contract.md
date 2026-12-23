@@ -26,8 +26,8 @@
 | `journal` | 期刊名（备注，仅记录） | 不参与导出计算 |
 | `file_name` | 目标文件名（含扩展名） | 写出到 `<输出目录>/<file_name>`，并写入 preflight 的 `file` |
 | `format` | `"TIFF"` / `"PDF"` / `"EPS"` | 决定写出路径；实际格式在写完后重新读取确认，且要求单页 |
-| `width_mm` | 目标成图宽度（mm），契约容差 ±0.5 mm | 闭环校准到 ±0.2 mm 内，内容不裁边 |
-| `max_height_mm` | 成图高度上限（mm），尽量保持纵横比 | 先等比缩放到目标宽度；若仍超高，再压低画布高度并重新适配宽度 |
+| `width_mm` | 目标成图宽度（mm），契约容差 ±0.5 mm | 等比缩放后居中放到宽度精确等于该值的页面（左右留白），闭环复核；内容不裁边 |
+| `max_height_mm` | 成图高度上限（mm），保持纵横比 | 先等比缩放到目标宽度；若仍超高，整张图等比缩小并居中于目标宽度页面（不压扁布局） |
 | `dpi` | 分辨率（300–1200） | TIFF：按该 dpi 真实渲染并写 dpi 标签；PDF/EPS：内嵌位图重采样到有效分辨率 ≥ 该值 |
 | `color_mode` | 仅 TIFF：`"RGB"` / `"CMYK"` / `"Grayscale"` | 白底拼合后转目标色彩模式 |
 | `compression` | 仅 TIFF：`"LZW"` 或 `null` | `"LZW"` 走 LZW 降级链；`null` 优先不压缩 |
@@ -46,9 +46,10 @@ python -X utf8 export_artwork.py <要求.json> <作图脚本.py> <输出目录>
 
 - 作图脚本须定义 `make_figure()`，返回 `matplotlib.figure.Figure`（或带 `.figure` 的对象）；脚本目录会加入 `sys.path`，模块名 `gx_user_figure`。
 - 要求 JSON 以 `utf-8-sig` 读取（容忍 BOM）。
-- 退出码：`0` = 已写出图文件与 `preflight.json`（stdout 打印紧凑的 preflight JSON；即使 `all_pass` 为 `false` 也返回 0，因为导出与实测本身完成）；`2` = 用法错误、要求 JSON 校验失败、作图脚本异常或导出错误（stderr 以 `export_artwork: ERROR:` 开头）。
+- 退出码：`0` = 已写出图文件、`preflight.json` 与 `result.json`（stdout 打印紧凑的 preflight JSON；即使 `all_pass` 为 `false` 也返回 0，因为导出与实测本身完成）；主写出路径异常时会降级到备用矢量或原生栅格封装并如实标注 `fallback_reason`（栅格降级还会令 `vector` 检查与 `all_pass` 为 `false`），仍返回 0。`2` = 用法错误、要求 JSON 校验失败或作图脚本无法导入/执行 `make_figure()`（stderr 以 `export_artwork: ERROR:` 开头）。
 - 校验规则：必含 `file_name`、`format`、`width_mm`、`max_height_mm`、`dpi`、`transparency_allowed`、`max_file_size_mb`；`format` 必须是 TIFF/PDF/EPS；TIFF 需 `color_mode`；PDF/EPS 需 `fonts` 与 `min_line_width_pt`。
-- 输出目录不存在会自动创建；目录中写出 `<file_name>` 与 `preflight.json`（已存在则覆盖）。
+- 输出目录不存在会自动创建；目录中写出 `<file_name>`、`preflight.json` 与 `result.json`（已存在则覆盖）。
+- 作图脚本在 `make_figure()` 中打印到 stdout 的内容会被重定向到 stderr，保证评测器从 stdout 读到的是单个合法 preflight JSON。
 
 ## 3. preflight.json
 
@@ -92,25 +93,26 @@ python -X utf8 export_artwork.py <要求.json> <作图脚本.py> <输出目录>
 | `compression` | `"LZW"` 等标签 | 等于 `"LZW"` |
 | `fonts`（embed） | 字体类型列表去重后用 `+` 连接（如 `Type0`、`TrueType`）；无任何文字时为 `"none"` | 存在字体且全部嵌入、无 Type 3、页面有可提取文字；无字体且无文字时视为通过 |
 | `fonts`（outline） | 无字体且无可提取文字时为 `"outline"`；否则为字体类型或 `"text-ops"` | 无字体且无可提取文字 |
-| `min_line_width_pt` | 文件内所有描边路径的最小线宽（pt），保留 3 位小数；文件中没有任何描边路径时记 `required` 数值 | ≥ 要求值 |
+| `min_line_width_pt` | 文件内所有描边路径（含 0 宽路径）的最小线宽（pt），保留 3 位小数；没有任何描边路径时如实记 `"none"`（不编造数值） | 无描边路径时视为空集通过；否则 ≥ 要求值 |
 | `transparency` | TIFF：`"alpha-channel"` / `"none"`；PDF：`"soft-mask"`（图像 SMask）/ `"alpha-state"`（被 `gs` 引用的 /ca 或 /CA < 0.999）/ `"transparency-group"` / `"none"` | 等于 `"none"` |
 | `file_size_mb` | 文件字节数 ÷ 1048576，保留 4 位小数；`required` 为 `"<= N"` | 字节数 ≤ N × 1048576 |
 
 `width_mm` / `dpi` 的 `required` 在要求值为整数时输出整数，否则输出数值。
 
-## 4. result.json 约定（平台统一约定）
+## 4. result.json 约定
 
-平台测试时由 AI 生成 `result.json`（不进入提交包）：保留 `case.json` 的全部契约字段，并补充：
+`export_artwork.py` 每次成功或降级导出都会在输出目录自动写出 `result.json`；存在 `case.json` 时也可用 `scripts/gx_audit.py assemble <case.json> <preflight.json> <输出目录>` 生成（保留 `case.json` 的全部契约字段）。内容为要求 JSON 的 12 个字段加以下键：
 
 | 键 | 含义 |
 |---|---|
-| `case_id` | 案例编号（优先取 `case.json` 里的 `case_id`，否则取输出文件主名） |
+| `case_id` | 案例编号（优先取 `case.json`/`req.case_id`，否则取输出文件主名） |
+| `file_name` / `file` | 输出文件名 |
 | `status` | `"pass"`（`preflight.all_pass` 为真）或 `"fail"` |
-| `uncertainty` | 字符串列表：实测来源、未运行的外部软件、失败项等不确定说明 |
+| `uncertainty` | 字符串列表：实测来源、未验证外部软件、失败项、降级原因等 |
 | `outputs` | `{"file": 文件名, "preflight": "preflight.json"}` |
 | `all_pass` / `checks` | 与 `preflight.json` 相同 |
 
-由 `scripts/gx_audit.py assemble <case.json> <preflight.json> <输出目录>` 生成；不要手工编造数值。
+若发生降级，`preflight.json`（及 stdout JSON）可能额外含 `fallback_reason`；栅格降级时 `checks` 额外含 `vector: {"required": "vector artwork (not rasterized)", "measured": "raster-only fallback", "pass": false}` 且 `all_pass` 为 `false`。自动生成与 `assemble` 都不手工编造数值。
 
 ## 5. 样例清单（`assets/`，全部为虚构样例）
 

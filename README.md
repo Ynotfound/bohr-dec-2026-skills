@@ -27,7 +27,7 @@ This repository collects text-only skill entries authored for the December 2026 
 | 科研写作 | [`writing-boundary`](skills/writing-boundary/SKILL.md) | 科研写作｜边界识别与任务切换 | 科研写作｜边界识别与任务切换。用于多轮科研写作对话中逐轮、逐项识别当前动作（清理无据退让、忠实翻译、逐字摘录、仅作判断、概念解释、起草、边界拒绝 refuse）、对象与版本（原稿、当轮附件或编辑改稿）、授权范围（全文… |
 | 科研写作 | [`writing-glossary`](skills/writing-glossary/SKILL.md) | 科研写作｜专业领域中英术语库建设 | 科研写作｜专业领域中英术语库建设：从离线材料中抽取中英术语对照、显式定义与使用边界证据，清洗旧术语表并处理维护请求，产出可核验的术语表、待补证表、来源卡与变更记录，附朴素基线对照和 V01–V15 自检。 |
 | 文献检索 | [`search-screening`](skills/search-screening/SKILL.md) | 文献筛选与智能排序 | 文献检索结果筛选与可解释排序：解析候选记录、将纳入/排除标准规则化、合并重复与版本、按相关性与证据打分并给出理由和引文、稳定排序与并列处理，并按任务输出契约交付可复核结果。Use for screening all … |
-| 文献检索 | [`search-federated`](skills/search-federated/SKILL.md) | 多数据库联合检索 | 多数据库联合检索：把多个学术数据库导出的检索记录归一化、跨库去重、按字段来源优先级合并并逐字段保留来源，输出可排序筛选、可回溯、带覆盖缺口与不确定性的结果 JSON。用于科研文献多源检索、去重合并、字段冲突处理、覆盖… |
+| 文献检索 | [`search-federated`](skills/search-federated/SKILL.md) | 多数据库联合检索 | 多数据库联合检索：把多个学术数据库导出的记录归一化、跨库去重、按来源优先级合并并逐字段保留来源与冲突，输出带覆盖缺口与不确定性的结果 JSON；用于科研文献多源检索、字段冲突处理与溯源复核。 |
 | 文献检索 | [`search-tracking`](skills/search-tracking/SKILL.md) | 最新文献发现与追踪 | 最新文献发现与追踪：围绕科研主题订阅，在固定时间窗内对 Crossref、EuropePMC、arXiv 等多来源的增量导入快照做归一化去重、版本链合并、撤稿/更正识别、相关性筛选与提醒抑制，产出可独立复算、可回放的… |
 | 文献检索 | [`search-coverage`](skills/search-coverage/SKILL.md) | 检索覆盖率与遗漏分析 | 面向科研检索的覆盖率与遗漏分析：冻结参考集、逐条判定命中、按可操作原因归类漏检、核实补检是否真正减少遗漏并给出停止依据。用于已知文献集核对、检索策略审计、漏检归因与补充检索评估。Use for computing h… |
 | 文献检索 | [`search-quality`](skills/search-quality/SKILL.md) | 文献研究质量评价 | 文献研究质量评价：对给定科研问题与候选文献做可追溯检索、筛选、排序和量表驱动质量评价，逐条输出维度-判断-证据-等级、偏倚领域判定与遗漏说明，证据不足时弃权。Use for traceable literature … |

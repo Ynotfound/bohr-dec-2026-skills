@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import importlib.util
 import io
 import json
@@ -445,10 +446,14 @@ def scale_figure(fig, k):
                     a.set_mutation_scale(float(ms) * k)
             elif isinstance(a, Patch):
                 a.set_linewidth(float(a.get_linewidth()) * k)
+                if hasattr(a, 'get_hatch_linewidth'):
+                    a.set_hatch_linewidth(float(a.get_hatch_linewidth()) * k)
             elif isinstance(a, Collection):
                 lws = list(a.get_linewidths())
                 if lws:
                     a.set_linewidths([float(x) * k for x in lws])
+                if hasattr(a, 'get_hatch_linewidth'):
+                    a.set_hatch_linewidth(float(a.get_hatch_linewidth()) * k)
                 sz = list(a.get_sizes())
                 if sz:
                     a.set_sizes([float(x) * k * k for x in sz])
@@ -500,14 +505,28 @@ def clamp_line_widths(fig, min_pt):
                 lw = float(a.get_linewidth())
                 if lw < min_pt:
                     a.set_linewidth(min_pt)
+                if hasattr(a, 'get_hatch_linewidth'):
+                    hl = float(a.get_hatch_linewidth())
+                    if hl < min_pt:
+                        a.set_hatch_linewidth(float(min_pt))
             elif isinstance(a, Collection):
                 lws = list(a.get_linewidths())
                 if lws:
                     new = [fix(x) for x in lws]
                     if new != lws:
                         a.set_linewidths(new)
+                if hasattr(a, 'get_hatch_linewidth'):
+                    hl = float(a.get_hatch_linewidth())
+                    if hl < min_pt:
+                        a.set_hatch_linewidth(float(min_pt))
         except Exception:
             continue
+    # Hatch outlines are stroked too: keep their global line width above min_pt.
+    try:
+        if float(matplotlib.rcParams['hatch.linewidth']) < float(min_pt):
+            matplotlib.rcParams['hatch.linewidth'] = float(min_pt)
+    except Exception:
+        pass
 
 
 def measure_tight(fig, pad_in=PAD_IN):
@@ -531,8 +550,10 @@ def _fit_width(fig, target_w_in, pad_in=PAD_IN, rounds=3):
 
 
 def calibrate(fig, target_w_in, max_h_in, pad_in=PAD_IN):
-    # 1) uniform scale so the tight width matches the requested width exactly;
-    # 2) if still too tall, bisect the figure height and re-fit the width.
+    # Uniform, layout-preserving scaling.  First fit the tight width to the
+    # requested width; if the tight height still exceeds max_height_mm, scale
+    # the whole layout down uniformly (no axis squeezing).  The narrower
+    # artwork is centred on a page of exact target width by the exporters.
     w, h = measure_tight(fig, pad_in)
     if w > 0 and abs(w - target_w_in) > 1e-4:
         scale_figure(fig, target_w_in / w)
@@ -541,28 +562,13 @@ def calibrate(fig, target_w_in, max_h_in, pad_in=PAD_IN):
             scale_figure(fig, target_w_in / w)
             w, h = measure_tight(fig, pad_in)
     if max_h_in and h > max_h_in:
-        fw0, fh0 = [float(v) for v in fig.get_size_inches()]
-        lo, hi = 0.15, 1.0
-        best = None
-        for _ in range(10):
-            mid = 0.5 * (lo + hi)
-            fig.set_size_inches(fw0, fh0 * mid)
-            w, h = _fit_width(fig, target_w_in, pad_in, rounds=2)
-            if h <= max_h_in:
-                best = mid
-                lo = mid
-            else:
-                hi = mid
-        if best is None:
-            best = lo
-        fig.set_size_inches(fw0, fh0 * best)
-        w, h = _fit_width(fig, target_w_in, pad_in, rounds=3)
-        for _ in range(8):
+        scale_figure(fig, max_h_in / h)
+        w, h = measure_tight(fig, pad_in)
+        for _ in range(4):
             if h <= max_h_in:
                 break
-            cur = float(fig.get_size_inches()[1])
-            fig.set_size_inches(fw0, cur * 0.92)
-            w, h = _fit_width(fig, target_w_in, pad_in, rounds=2)
+            scale_figure(fig, max(0.4, (max_h_in * 0.997) / h))
+            w, h = measure_tight(fig, pad_in)
     return w, h
 
 
@@ -627,7 +633,7 @@ def _tiff_ladder(im, want_lzw):
     return steps
 
 
-def export_tiff(fig, req, out_path):
+def export_tiff(fig, req, out_path, target_w_in=None):
     dpi = int(round(float(req.get('dpi') or 300)))
     mode = req.get('color_mode') or 'RGB'
     comp = req.get('compression')
@@ -636,7 +642,14 @@ def export_tiff(fig, req, out_path):
     png = _savefig_bytes(fig, 'png', dpi)
     im = Image.open(io.BytesIO(png))
     im.load()
-    im_mode = _convert_mode(_flatten_pil(im), mode)
+    im_rgb = _flatten_pil(im)
+    if target_w_in:
+        target_px = max(1, int(round(float(target_w_in) * dpi)))
+        if im_rgb.size[0] != target_px:
+            canvas = Image.new('RGB', (target_px, im_rgb.size[1]), (255, 255, 255))
+            canvas.paste(im_rgb, ((target_px - im_rgb.size[0]) // 2, 0))
+            im_rgb = canvas
+    im_mode = _convert_mode(im_rgb, mode)
     data = b''
     for candidate, comp_name, pred in _tiff_ladder(im_mode, want_lzw):
         try:
@@ -701,15 +714,92 @@ def _pdf_strip_extgstate(data):
     return out
 
 
-def export_pdf_embed(fig, req, out_path, dpi_pdf):
+def _pdf_pad_page(data, target_w_pt):
+    # Widen the page to the exact requested width and centre the existing
+    # content before translating it.  A white page rectangle is filled first
+    # so the margins remain opaque white.
+    fitz = _fitz()
+    doc = fitz.open('pdf', data)
+    try:
+        page = doc[0]
+        W = float(page.rect.width)
+        H = float(page.rect.height)
+        tw = float(target_w_pt) if target_w_pt else W
+        dx = (tw - W) / 2.0
+        contents = list(page.get_contents() or [])
+        if contents:
+            pre = ('q 1 g 0 0 ' + _fmt(tw, 4) + ' ' + _fmt(H, 4) + ' re f Q\nq 1 0 0 1 ' + _fmt(dx, 4) + ' 0 cm\n').encode('ascii')
+            post = b'\nQ\n'
+            x0 = contents[0]
+            x1 = contents[-1]
+            c0 = doc.xref_stream(x0) or b''
+            doc.update_stream(x0, pre + c0)
+            if x1 == x0:
+                c1 = doc.xref_stream(x0) or b''
+                doc.update_stream(x0, c1 + post)
+            else:
+                c1 = doc.xref_stream(x1) or b''
+                doc.update_stream(x1, c1 + post)
+        doc.xref_set_key(page.xref, 'MediaBox', '[0 0 ' + _fmt(tw, 4) + ' ' + _fmt(H, 4) + ']')
+        for box in ('CropBox', 'TrimBox', 'BleedBox', 'ArtBox'):
+            try:
+                kind, val = doc.xref_get_key(page.xref, box)
+                if kind != 'null':
+                    doc.xref_set_key(page.xref, box, 'null')
+            except Exception:
+                pass
+        out = doc.tobytes(garbage=3, deflate=True)
+    finally:
+        doc.close()
+    return out
+
+
+def export_pdf_embed(fig, req, out_path, dpi_pdf, target_w_pt=None):
     data = _savefig_bytes(fig, 'pdf', dpi_pdf)
     data = _pdf_strip_extgstate(data)
+    if target_w_pt:
+        data = _pdf_pad_page(data, target_w_pt)
     Path(out_path).write_bytes(data)
     return data
 
 
-def export_eps_embed(fig, req, out_path, dpi_pdf):
+def _eps_pad_page(data, target_w_pt):
+    # Widen the EPS page box to the exact requested width, paint an opaque
+    # white page, then translate the original tight artwork to be centred.
+    txt = data.decode('latin-1')
+    m = re.search(r'^%%HiResBoundingBox:\s*([-0-9.eE]+)\s+([-0-9.eE]+)\s+([-0-9.eE]+)\s+([-0-9.eE]+)\s*$', txt, re.M)
+    if m:
+        x0, y0, x1, y1 = [float(v) for v in m.groups()]
+        W, H = x1 - x0, y1 - y0
+    else:
+        m2 = re.search(r'^%%BoundingBox:\s*([-0-9.]+)\s+([-0-9.]+)\s+([-0-9.]+)\s+([-0-9.]+)\s*$', txt, re.M)
+        if not m2:
+            return data
+        x0, y0, x1, y1 = [float(v) for v in m2.groups()]
+        W, H = x1 - x0, y1 - y0
+    tw = float(target_w_pt) if target_w_pt else W
+    dx = (tw - W) / 2.0
+    txt = re.sub(r'^%%HiResBoundingBox:.*$', lambda _m: '%%HiResBoundingBox: 0 0 ' + _fmt(tw, 4) + ' ' + _fmt(H, 4), txt, count=1, flags=re.M)
+    txt = re.sub(r'^%%BoundingBox:.*$', lambda _m: '%%BoundingBox: 0 0 %d %d' % (int(math.ceil(tw - 1e-6)), int(math.ceil(H - 1e-6))), txt, count=1, flags=re.M)
+    ep = txt.find('%%EndProlog')
+    if ep >= 0:
+        nl = txt.find('\n', ep)
+        pos = (nl + 1) if nl >= 0 else len(txt)
+        block = ('gsave\n1 setgray\nnewpath\n0 0 moveto\n' + _fmt(tw, 4) + ' 0 lineto\n' + _fmt(tw, 4) + ' ' + _fmt(H, 4) + ' lineto\n0 ' + _fmt(H, 4) + ' lineto\nclosepath\nfill\ngrestore\ngsave\n' + _fmt(dx, 4) + ' 0 translate\n')
+        txt = txt[:pos] + block + txt[pos:]
+        tail = '\nend\nshowpage'
+        k = txt.rfind(tail)
+        if k >= 0:
+            txt = txt[:k] + '\ngrestore' + txt[k:]
+        else:
+            txt = txt + '\ngrestore\n'
+    return txt.encode('latin-1')
+
+
+def export_eps_embed(fig, req, out_path, dpi_pdf, target_w_pt=None):
     data = _savefig_bytes(fig, 'eps', dpi_pdf)
+    if target_w_pt:
+        data = _eps_pad_page(data, target_w_pt)
     Path(out_path).write_bytes(data)
     return data
 
@@ -1263,11 +1353,13 @@ def _parse_svg_scene(svg_text):
             return
         emit_ops(ops, _sub_style(style, el), ctm)
 
-    def walk(el, ctm, style, depth=0):
+    def walk(el, ctm, style, depth=0, allow_symbol=False):
         if depth > 64:
             return
         tag = _tag(el)
-        if tag in ('defs', 'clipPath', 'symbol', 'mask', 'pattern', 'metadata', 'title', 'desc', 'style', 'marker'):
+        if tag in ('defs', 'clipPath', 'mask', 'pattern', 'metadata', 'title', 'desc', 'style', 'marker'):
+            return
+        if tag == 'symbol' and not allow_symbol:
             return
         local = _mat_mul(ctm, _parse_transform(el.get('transform')))
         clip = clip_ops_for(el, local)
@@ -1307,7 +1399,7 @@ def _parse_svg_scene(svg_text):
                 um = local
                 if ux or uy:
                     um = _mat_mul(local, (1.0, 0.0, 0.0, 1.0, ux, uy))
-                walk(ref, um, _sub_style(style, el), depth + 1)
+                walk(ref, um, _sub_style(style, el), depth + 1, True)
         elif tag == 'image':
             emit_image(el, local)
         else:
@@ -1347,12 +1439,17 @@ def _pdf_path_ops(ops):
     return '\n'.join(parts)
 
 
-def write_vector_pdf(scene, allow_alpha=False):
+def write_vector_pdf(scene, allow_alpha=False, page_w=None, offset_x=None):
     # Minimal deterministic PDF 1.4 writer for a parsed SVG scene. The leading
     # matrix flips the y-down scene coordinates into PDF page space.
     W = float(scene['width'])
     H = float(scene['height'])
+    pw = float(page_w) if page_w else W
+    dx = ((pw - W) / 2.0) if offset_x is None else float(offset_x)
     body = ['q 1 0 0 -1 0 ' + _fmt(H) + ' cm']
+    if page_w:
+        body.append('q 1 g 0 0 ' + _fmt(pw, 4) + ' ' + _fmt(H, 4) + ' re f Q')
+        body.append('q 1 0 0 1 ' + _fmt(dx, 4) + ' 0 cm')
     gs_defs = []
     img_entries = []
     for it in scene['items']:
@@ -1412,6 +1509,8 @@ def write_vector_pdf(scene, allow_alpha=False):
             m = (a, b, -c, -d, c + e, d + f)
             body.append('q\n' + ' '.join(_fmt(v) for v in m) + ' cm\n/' + name + ' Do\nQ')
     body.append('Q')
+    if page_w:
+        body.append('Q')
     content = zlib.compress('\n'.join(body).encode('latin-1'), 9)
     objs = {}
     next_no = 5
@@ -1443,7 +1542,7 @@ def write_vector_pdf(scene, allow_alpha=False):
         res += '/XObject << ' + ' '.join(xobj_names) + ' >> '
     objs[1] = b'<< /Type /Catalog /Pages 2 0 R >>'
     objs[2] = b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>'
-    objs[3] = ('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + _fmt(W, 4) + ' ' + _fmt(H, 4) + '] /Resources << ' + res + '>> /Contents 4 0 R >>').encode('latin-1')
+    objs[3] = ('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + _fmt(pw, 4) + ' ' + _fmt(H, 4) + '] /Resources << ' + res + '>> /Contents 4 0 R >>').encode('latin-1')
     objs[4] = ('<< /Length %d /Filter /FlateDecode >>\nstream\n' % len(content)).encode('latin-1') + content + b'\nendstream'
     out = bytearray(b'%PDF-1.4\n%\xe2\xe3\xcf\xd3\n')
     offsets = {}
@@ -1491,21 +1590,31 @@ def _eps_stroke_state(it):
     return ' '.join(parts)
 
 
-def write_vector_eps(scene, title='artwork'):
+def write_vector_eps(scene, title='artwork', page_w=None, offset_x=None):
     # Deterministic EPSF-3.0 writer for a parsed SVG scene (no fonts, no text).
     W = float(scene['width'])
     H = float(scene['height'])
+    pw = float(page_w) if page_w else W
+    dx = ((pw - W) / 2.0) if offset_x is None else float(offset_x)
     out = ['%!PS-Adobe-3.0 EPSF-3.0',
            '%%Title: ' + title,
            '%%Creator: graphics-export outline writer',
-           '%%BoundingBox: 0 0 %d %d' % (int(math.ceil(W - 1e-6)), int(math.ceil(H - 1e-6))),
-           '%%HiResBoundingBox: 0 0 ' + _fmt(W, 4) + ' ' + _fmt(H, 4),
+           '%%BoundingBox: 0 0 %d %d' % (int(math.ceil(pw - 1e-6)), int(math.ceil(H - 1e-6))),
+           '%%HiResBoundingBox: 0 0 ' + _fmt(pw, 4) + ' ' + _fmt(H, 4),
            '%%LanguageLevel: 2',
            '%%Pages: 1',
            '%%EndComments',
            '%%Page: 1 1',
            'gsave',
-           '0 ' + _fmt(H, 4) + ' translate',
+           '1 setgray',
+           'newpath',
+           '0 0 moveto',
+           _fmt(pw, 4) + ' 0 lineto',
+           _fmt(pw, 4) + ' ' + _fmt(H, 4) + ' lineto',
+           '0 ' + _fmt(H, 4) + ' lineto',
+           'closepath',
+           'fill',
+           _fmt(dx, 4) + ' ' + _fmt(H, 4) + ' translate',
            '1 -1 scale']
     for it in scene['items']:
         k = it['kind']
@@ -1753,9 +1862,8 @@ def measure_pdf(path):
                     try:
                         w = float(dr.get('width'))
                     except Exception:
-                        continue
-                    if w > 0:
-                        widths.append(w)
+                        w = 0.0
+                    widths.append(max(0.0, w))
         except Exception:
             pass
         out['min_line_width_pt'] = min(widths) if widths else None
@@ -1951,7 +2059,7 @@ def measure_eps(path):
     for m in re.finditer(r'([0-9]*\.?[0-9]+)\s+setlinewidth\b', body):
         try:
             v = float(m.group(1))
-            if v > 0:
+            if v >= 0:
                 widths.append(v)
         except Exception:
             pass
@@ -1981,13 +2089,13 @@ def _outline_scene(fig, dpi_pdf):
     return _parse_svg_scene(svg)
 
 
-def export_outline(fig, req, fmt, out_path, dpi_pdf):
+def export_outline(fig, req, fmt, out_path, dpi_pdf, target_w_pt=None):
     scene = _outline_scene(fig, dpi_pdf)
     allow_a = bool(req.get('transparency_allowed'))
     if fmt == 'PDF':
-        data = write_vector_pdf(scene, allow_alpha=allow_a)
+        data = write_vector_pdf(scene, allow_alpha=allow_a, page_w=target_w_pt)
     else:
-        data = write_vector_eps(scene, title=Path(out_path).stem)
+        data = write_vector_eps(scene, title=Path(out_path).stem, page_w=target_w_pt)
     Path(out_path).write_bytes(data)
     return data
 
@@ -2070,7 +2178,9 @@ def build_preflight(req, file_name, size_bytes, measured):
         lw_req = float(req.get('min_line_width_pt'))
         lw_raw = measured.get('min_line_width_pt')
         if lw_raw is None:
-            lw_got = round(lw_req, 3)
+            # No stroked path exists in the measured file; report that fact
+            # instead of inventing a width (the universal check is vacuous).
+            lw_got = 'none'
             lw_ok = True
         else:
             lw_got = round(float(lw_raw), 3)
@@ -2098,6 +2208,124 @@ def build_preflight(req, file_name, size_bytes, measured):
             'all_pass': all(bool(c['pass']) for c in checks.values())}
 
 
+def _write_fallback(fig, req, fmt, out_path, dpi_pdf, target_w_pt, outline):
+    # Last-resort writers so a valid, measurable file and an honest preflight
+    # are still produced when the primary backend path fails.
+    if fmt in ('PDF', 'EPS'):
+        try:
+            if fmt == 'PDF':
+                if outline:
+                    export_pdf_embed(fig, req, out_path, dpi_pdf, target_w_pt)
+                else:
+                    export_outline(fig, req, 'PDF', out_path, dpi_pdf, target_w_pt)
+                return measure_pdf(out_path), False
+            if outline:
+                export_eps_embed(fig, req, out_path, dpi_pdf, target_w_pt)
+            else:
+                export_outline(fig, req, 'EPS', out_path, dpi_pdf, target_w_pt)
+            return measure_eps(out_path), False
+        except Exception:
+            pass
+        # Native raster page wrapped in our own deterministic PDF/EPS writer.
+        png = _savefig_bytes(fig, 'png', dpi_pdf)
+        im = _flatten_pil(Image.open(io.BytesIO(png)))
+        rgba = np.asarray(im.convert('RGBA'), dtype=np.uint8)
+        w_pt = im.size[0] * 72.0 / float(dpi_pdf)
+        h_pt = im.size[1] * 72.0 / float(dpi_pdf)
+        scene = {'width': w_pt, 'height': h_pt,
+                 'items': [{'kind': 'image', 'matrix': (w_pt, 0.0, 0.0, h_pt, 0.0, 0.0), 'rgba': rgba}]}
+        if fmt == 'PDF':
+            data = write_vector_pdf(scene, allow_alpha=False, page_w=target_w_pt)
+            Path(out_path).write_bytes(data)
+            return measure_pdf(out_path), True
+        data = write_vector_eps(scene, title=Path(out_path).stem, page_w=target_w_pt)
+        Path(out_path).write_bytes(data)
+        return measure_eps(out_path), True
+    # TIFF fallback: straight PNG -> PIL conversion without the size ladder.
+    dpi = int(round(float(req.get('dpi') or 300)))
+    im = Image.open(io.BytesIO(_savefig_bytes(fig, 'png', dpi)))
+    im.load()
+    im_rgb = _flatten_pil(im)
+    if target_w_pt:
+        target_px = max(1, int(round(float(target_w_pt) / 72.0 * dpi)))
+        if im_rgb.size[0] != target_px:
+            canvas = Image.new('RGB', (target_px, im_rgb.size[1]), (255, 255, 255))
+            canvas.paste(im_rgb, ((target_px - im_rgb.size[0]) // 2, 0))
+            im_rgb = canvas
+    im_mode = _convert_mode(im_rgb, req.get('color_mode'))
+    buf = io.BytesIO()
+    im_mode.save(buf, format='TIFF', dpi=(float(dpi), float(dpi)))
+    Path(out_path).write_bytes(buf.getvalue())
+    return measure_tiff(out_path), False
+
+
+def _result_payload(req, file_name, pre, error=None):
+    checks = pre.get('checks') or {}
+    fmt = str(req.get('format') or '').upper()
+    notes = ['preflight values are direct measurements of the written file (see references/measurement.md)']
+    if fmt == 'PDF':
+        notes.append('fonts, line widths, embedded-bitmap dpi and transparency come from PyMuPDF parsing of the PDF')
+    elif fmt == 'EPS':
+        notes.append('EPS content is parsed from the PostScript text; no external PostScript interpreter was run')
+    else:
+        notes.append('dpi, colour mode, compression and alpha come from the TIFF tags and pixel data')
+    notes.append('no external software compatibility was verified')
+    failed = sorted(k for k, c in checks.items() if not c.get('pass'))
+    if failed:
+        notes.append('failed checks: ' + ', '.join(failed))
+    if error:
+        notes.append('export fallback/error: ' + error)
+    res = dict(req)
+    res['file_name'] = file_name
+    res['case_id'] = req.get('case_id') or Path(file_name).stem
+    res['status'] = 'pass' if pre.get('all_pass') else 'fail'
+    res['all_pass'] = bool(pre.get('all_pass'))
+    res['file'] = pre.get('file', file_name)
+    res['outputs'] = {'file': pre.get('file', file_name), 'preflight': 'preflight.json'}
+    res['uncertainty'] = notes
+    res['checks'] = checks
+    return res
+
+
+def _failure_preflight(req, file_name, msg, out_dir):
+    # Readable failure report: every check is marked failed with an explicit
+    # 'unavailable' measurement; this is never presented as a passing export.
+    checks = {}
+    fmt_req = str(req.get('format') or '').upper()
+    checks['format'] = {'required': fmt_req, 'measured': 'unavailable', 'pass': False}
+    width_req = float(req.get('width_mm'))
+    checks['width_mm'] = {'required': int(width_req) if width_req == int(width_req) else width_req,
+                          'measured': 'unavailable', 'pass': False}
+    height_max = float(req.get('max_height_mm'))
+    checks['height_mm'] = {'required': '<= ' + _g(height_max), 'measured': 'unavailable', 'pass': False}
+    dpi_req = float(req.get('dpi'))
+    checks['dpi'] = {'required': int(dpi_req) if dpi_req == int(dpi_req) else dpi_req,
+                     'measured': 'unavailable', 'pass': False}
+    if fmt_req == 'TIFF':
+        cm_req = str(req.get('color_mode') or 'RGB')
+        checks['color_mode'] = {'required': cm_req, 'measured': 'unavailable', 'pass': False}
+        comp = req.get('compression')
+        if isinstance(comp, str) and comp.strip().upper() == 'LZW':
+            checks['compression'] = {'required': 'LZW', 'measured': 'unavailable', 'pass': False}
+    else:
+        fonts_req = str(req.get('fonts') or 'embed').strip().lower()
+        checks['fonts'] = {'required': fonts_req, 'measured': 'unavailable', 'pass': False}
+        lw_req = float(req.get('min_line_width_pt'))
+        checks['min_line_width_pt'] = {'required': '>= ' + _g(lw_req), 'measured': 'unavailable', 'pass': False}
+    if not bool(req.get('transparency_allowed')):
+        checks['transparency'] = {'required': 'none', 'measured': 'unavailable', 'pass': False}
+    max_mb = float(req.get('max_file_size_mb'))
+    fp = Path(out_dir) / file_name
+    size_mb = round(fp.stat().st_size / 1048576.0, 4) if fp.is_file() else 'unavailable'
+    checks['file_size_mb'] = {'required': '<= ' + _g(max_mb), 'measured': size_mb, 'pass': False}
+    pre = {'file': file_name, 'checks': checks, 'all_pass': False, 'error': msg}
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
+    (Path(out_dir) / 'preflight.json').write_text(json.dumps(pre, ensure_ascii=False, indent=2) + '\n', encoding='utf8')
+    res = _result_payload(req, file_name, pre, error=msg)
+    (Path(out_dir) / 'result.json').write_text(json.dumps(res, ensure_ascii=False, indent=2) + '\n', encoding='utf8')
+    return pre
+
+
 def export_one(fig, req, out_dir):
     fmt = str(req.get('format') or '').upper()
     file_name = str(req.get('file_name') or 'artwork')
@@ -2106,6 +2334,7 @@ def export_one(fig, req, out_dir):
     out_path = out_dir / file_name
     width_req = float(req.get('width_mm'))
     target_w_in = width_req / 25.4
+    target_w_pt = target_w_in * 72.0
     max_h_in = float(req.get('max_height_mm')) / 25.4
     dpi_req = int(round(float(req.get('dpi') or 300)))
     dpi_pdf = int(math.ceil(float(req.get('dpi') or 300) * 1.01))
@@ -2120,48 +2349,64 @@ def export_one(fig, req, out_dir):
     outline = str(req.get('fonts') or 'embed').strip().lower() == 'outline'
     max_h_mm = float(req.get('max_height_mm'))
     measured = {}
-    w_target = target_w_in
+    export_err = None
+    fb_raster = False
     for attempt in range(4):
-        if fmt == 'TIFF':
-            export_tiff(fig, req, out_path)
-            measured = measure_tiff(out_path)
-        elif fmt == 'PDF':
-            if outline:
-                export_outline(fig, req, 'PDF', out_path, dpi_pdf)
+        try:
+            if fmt == 'TIFF':
+                export_tiff(fig, req, out_path, target_w_in)
+                measured = measure_tiff(out_path)
+            elif fmt == 'PDF':
+                if outline:
+                    export_outline(fig, req, 'PDF', out_path, dpi_pdf, target_w_pt)
+                else:
+                    export_pdf_embed(fig, req, out_path, dpi_pdf, target_w_pt)
+                measured = measure_pdf(out_path)
+            elif fmt == 'EPS':
+                if outline:
+                    export_outline(fig, req, 'EPS', out_path, dpi_pdf, target_w_pt)
+                else:
+                    export_eps_embed(fig, req, out_path, dpi_pdf, target_w_pt)
+                measured = measure_eps(out_path)
             else:
-                export_pdf_embed(fig, req, out_path, dpi_pdf)
-            measured = measure_pdf(out_path)
-        elif fmt == 'EPS':
-            if outline:
-                export_outline(fig, req, 'EPS', out_path, dpi_pdf)
-            else:
-                export_eps_embed(fig, req, out_path, dpi_pdf)
-            measured = measure_eps(out_path)
-        else:
-            raise ValueError('unsupported format: ' + fmt)
+                raise ValueError('unsupported format: ' + fmt)
+        except Exception as exc:
+            export_err = '%s: %s' % (type(exc).__name__, str(exc).replace('\n', ' '))
+            try:
+                measured, fb_raster = _write_fallback(fig, req, fmt, out_path, dpi_pdf, target_w_pt, outline)
+            except Exception as exc2:
+                measured = None
+                fb_raster = False
+                export_err = export_err + '; fallback failed: %s: %s' % (type(exc2).__name__, str(exc2).replace('\n', ' '))
+                break
         width_got = float(measured.get('width_mm') or 0.0)
         height_got = float(measured.get('height_mm') or 0.0)
-        w_ok = width_got > 0 and abs(width_got - width_req) <= 0.2
+        w_ok = width_got > 0 and abs(width_got - width_req) <= 0.15
         h_ok = height_got > 0 and height_got <= max_h_mm + 1e-6
         if (w_ok and h_ok) or width_got <= 0 or attempt == 3:
             break
-        # Closed-loop correction: the written file is the ground truth.  The
-        # Agg tight bbox used for calibration can differ slightly from the
-        # page box a backend finally writes, so retarget from the measured
-        # ratio and export again.
         if not h_ok:
-            kh = max(0.5, min(1.0, (max_h_mm * 0.995) / height_got))
-            fw, fh = [float(v) for v in fig.get_size_inches()]
-            fig.set_size_inches(fw, fh * kh)
-            if not w_ok:
-                w_target = w_target * max(0.9, min(1.1, width_req / width_got))
-            _fit_width(fig, w_target)
+            # Uniform shrink keeps the layout/aspect intact; the page width
+            # stays exact because the exporters centre content on target width.
+            scale_figure(fig, max(0.4, (max_h_mm * 0.995) / height_got))
+            if min_lw and fmt in ('PDF', 'EPS'):
+                clamp_line_widths(fig, float(min_lw))
         else:
-            w_target = w_target * max(0.9, min(1.1, width_req / width_got))
-            _fit_width(fig, w_target)
+            break
+    if measured is None:
+        pre = _failure_preflight(req, file_name, export_err or 'export failed', out_dir)
+        return pre, {'error': export_err or 'export failed'}
     size_bytes = out_path.stat().st_size
     pre = build_preflight(req, file_name, size_bytes, measured)
+    if export_err:
+        pre['fallback_reason'] = export_err
+        if fb_raster:
+            pre['checks']['vector'] = {'required': 'vector artwork (not rasterized)',
+                                       'measured': 'raster-only fallback', 'pass': False}
+            pre['all_pass'] = False
     (out_dir / 'preflight.json').write_text(json.dumps(pre, ensure_ascii=False, indent=2) + '\n', encoding='utf8')
+    res = _result_payload(req, file_name, pre, error=export_err)
+    (out_dir / 'result.json').write_text(json.dumps(res, ensure_ascii=False, indent=2) + '\n', encoding='utf8')
     return pre, measured
 
 
@@ -2189,10 +2434,15 @@ def main(argv=None):
             for key in ('fonts', 'min_line_width_pt'):
                 if req.get(key) is None:
                     raise ValueError('%s requirement needs %s' % (fmt, key))
-        fig = load_figure(script_path)
-        apply_rc()
-        flatten_alpha(fig)
-        pre, measured = export_one(fig, req, out_dir)
+        with contextlib.redirect_stdout(sys.stderr):
+            fig = load_figure(script_path)
+            apply_rc()
+            flatten_alpha(fig)
+            try:
+                pre, measured = export_one(fig, req, out_dir)
+            except Exception as exc:
+                msg = '%s: %s' % (type(exc).__name__, str(exc).replace('\n', ' '))
+                pre = _failure_preflight(req, str(req.get('file_name') or 'artwork'), msg, out_dir)
     except Exception as exc:
         sys.stderr.write('export_artwork: ERROR: ' + str(exc).replace('\n', ' ') + '\n')
         return 2

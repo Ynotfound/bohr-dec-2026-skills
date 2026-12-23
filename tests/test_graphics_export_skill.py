@@ -33,8 +33,9 @@ EXPORT_CASES = [
 ]
 
 
-def _run(cmd, timeout=150):
-    return subprocess.run(cmd, capture_output=True, encoding='utf8', errors='replace', timeout=timeout)
+def _run(cmd, timeout=150, cwd=None):
+    return subprocess.run(cmd, capture_output=True, encoding='utf8', errors='replace',
+                           timeout=timeout, cwd=cwd)
 
 
 def _load_skill_module():
@@ -58,6 +59,16 @@ class GraphicsExportSkillTest(unittest.TestCase):
         req_path = cls.tmp / 'vec_height_cap.json'
         req_path.write_text(json.dumps(req), encoding='utf8')
         cls._export('vec_height_cap', FIG_VECTOR, req_path)
+        req = json.loads((REQS / 'pdf_outline.json').read_text('utf8'))
+        req.update({'file_name': 'VecOut.pdf', 'width_mm': 89, 'max_height_mm': 45})
+        req_path = cls.tmp / 'vec_height_cap_outline.json'
+        req_path.write_text(json.dumps(req), encoding='utf8')
+        cls._export('vec_height_cap_outline', FIG_VECTOR, req_path)
+        req = json.loads((REQS / 'eps_embed.json').read_text('utf8'))
+        req.update({'file_name': 'VecCap.eps', 'width_mm': 120, 'max_height_mm': 45})
+        req_path = cls.tmp / 'eps_height_cap.json'
+        req_path.write_text(json.dumps(req), encoding='utf8')
+        cls._export('eps_height_cap', FIG_VECTOR, req_path)
         # naive baseline (plain fig.savefig) for the contrast test
         cls.baseline_out = cls.tmp / 'naive_pdf_embed'
         cp = _run([sys.executable, '-B', '-X', 'utf8', str(SKILL / 'scripts' / 'gx_demo.py'),
@@ -68,7 +79,9 @@ class GraphicsExportSkillTest(unittest.TestCase):
     @classmethod
     def _export(cls, name, fig, req_path):
         out_dir = cls.tmp / name
-        cp = _run([sys.executable, '-B', '-X', 'utf8', str(TOOL), str(req_path), str(fig), str(out_dir)])
+        # run from a cwd outside the skill package to prove the entry script is self-contained
+        cp = _run([sys.executable, '-B', '-X', 'utf8', str(TOOL), str(req_path), str(fig), str(out_dir)],
+                  cwd=str(cls.tmp))
         req = json.loads(Path(req_path).read_text('utf8'))
         pf = out_dir / 'preflight.json'
         pre = json.loads(pf.read_text('utf8')) if pf.exists() else None
@@ -134,11 +147,20 @@ class GraphicsExportSkillTest(unittest.TestCase):
         text = (SKILL / 'SKILL.md').read_text('utf8')
         self.assertTrue(text.startswith('---\n'))
         fm = text.split('---', 2)[1]
-        keys = {}
-        for line in fm.splitlines():
-            if line.strip():
-                k, _, v = line.partition(':')
-                keys[k.strip()] = v.strip()
+        self.assertIn('description: "', fm)
+        try:
+            import yaml
+        except Exception:
+            yaml = None
+        if yaml is not None:
+            keys = yaml.safe_load(fm)
+            self.assertIsInstance(keys, dict)
+        else:
+            keys = {}
+            for line in fm.splitlines():
+                if line.strip():
+                    k, _, v = line.partition(':')
+                    keys[k.strip()] = v.strip().strip('"')
         self.assertEqual(sorted(keys), ['description', 'name'])
         self.assertEqual(keys['name'], 'graphics-export')
         self.assertGreater(len(keys['description']), 40)
@@ -593,6 +615,191 @@ class GraphicsExportSkillTest(unittest.TestCase):
         self.assertFalse(c['transparency']['pass'])
         self.assertFalse(c['dpi']['pass'])
         self.assertTrue((self.baseline_out / 'Fig2.pdf').is_file())
+
+
+    # ---- new improvement coverage -------------------------------------
+
+    def test_height_cap_margin_and_aspect(self):
+        import numpy as np
+        import fitz
+
+        def raster(path, dpi=100):
+            doc = fitz.open(str(path))
+            try:
+                pix = doc[0].get_pixmap(dpi=dpi, colorspace=fitz.csRGB, alpha=False)
+                return np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.h, pix.w, 3)
+            finally:
+                doc.close()
+
+        pre = self.assertAllPass('vec_height_cap')
+        c = pre['checks']
+        self.assertLessEqual(abs(c['width_mm']['measured'] - 89.0), 0.5)
+        self.assertLessEqual(c['height_mm']['measured'], 45.0)
+        self.assertGreater(c['height_mm']['measured'], 20.0)
+        arr = raster(self.runs['vec_height_cap']['file'])
+        mask = arr.min(axis=2) < 245
+        ys, xs = np.where(mask)
+        self.assertTrue(len(xs) > 1000)
+        page_w = arr.shape[1]
+        content_w = int(xs.max() - xs.min() + 1)
+        content_h = int(ys.max() - ys.min() + 1)
+        # uniform shrink + centring: real white margins left and right, aspect kept
+        self.assertGreater(int(xs.min()), 5)
+        self.assertGreater(page_w - 1 - int(xs.max()), 5)
+        self.assertLess(content_w, page_w * 0.9)
+        aspect = content_h / float(content_w)
+        self.assertGreater(aspect, 0.45)
+        self.assertLess(aspect, 0.85)
+        pre2 = self.assertAllPass('vec_height_cap_outline')
+        self.assertEqual(pre2['checks']['fonts']['measured'], 'outline')
+        self.assertNotIn('dpi', pre2['checks'])
+        self.assertLessEqual(abs(pre2['checks']['width_mm']['measured'] - 89.0), 0.5)
+        self.assertLessEqual(pre2['checks']['height_mm']['measured'], 45.0)
+        pre3 = self.assertAllPass('eps_height_cap')
+        c3 = pre3['checks']
+        self.assertIn('TrueType', c3['fonts']['measured'])
+        self.assertLessEqual(abs(c3['width_mm']['measured'] - 120.0), 0.5)
+        self.assertLessEqual(c3['height_mm']['measured'], 45.0)
+        self.assertGreaterEqual(c3['min_line_width_pt']['measured'], 0.75)
+        raw = self.runs['eps_height_cap']['file'].read_text('latin-1')
+        self.assertIn('%%HiResBoundingBox: 0 0 340.1575 ', raw)
+
+    def test_result_json_and_input_driven_variability(self):
+        for name in ('pdf_embed', 'pdf_outline', 'eps_embed', 'eps_outline',
+                     'tiff_lzw_rgb', 'tiff_cmyk', 'tiff_gray_lzw', 'vec_height_cap'):
+            pre = self.assertAllPass(name)
+            run = self.runs[name]
+            rp = run['out'] / 'result.json'
+            self.assertTrue(rp.is_file(), name)
+            res = json.loads(rp.read_text('utf8'))
+            self.assertEqual(res['status'], 'pass' if pre['all_pass'] else 'fail', name)
+            self.assertEqual(res['all_pass'], pre['all_pass'], name)
+            self.assertEqual(res['file'], pre['file'], name)
+            self.assertEqual(res['case_id'], Path(pre['file']).stem, name)
+            self.assertTrue(any('no external software' in u for u in res['uncertainty']), name)
+            for k, v in run['req'].items():
+                self.assertEqual(res[k], v, (name, k))
+            self.assertEqual(res['checks'], pre['checks'], name)
+        pe = self.runs['pdf_embed']
+        po = self.runs['pdf_outline']
+        self.assertNotEqual(pe['pre']['checks']['fonts']['measured'], po['pre']['checks']['fonts']['measured'])
+        self.assertNotEqual(pe['file'].read_bytes(), po['file'].read_bytes())
+        c1 = self.runs['tiff_lzw_rgb']['pre']['checks']
+        c2 = self.runs['tiff_cmyk']['pre']['checks']
+        c3 = self.runs['tiff_gray_lzw']['pre']['checks']
+        self.assertEqual(c1['color_mode']['measured'], 'RGB')
+        self.assertEqual(c1['compression']['measured'], 'LZW')
+        self.assertEqual(c2['color_mode']['measured'], 'CMYK')
+        self.assertNotIn('compression', c2)
+        self.assertEqual(c3['color_mode']['measured'], 'Grayscale')
+        self.assertEqual(c1['dpi']['measured'], 300.0)
+        self.assertAlmostEqual(c3['dpi']['measured'], 450.0, delta=0.5)
+        ee = self.runs['eps_embed']['pre']['checks']
+        eo = self.runs['eps_outline']['pre']['checks']
+        self.assertIn('TrueType', ee['fonts']['measured'])
+        self.assertEqual(eo['fonts']['measured'], 'outline')
+        self.assertNotEqual(ee['fonts']['measured'], eo['fonts']['measured'])
+        self.assertGreaterEqual(ee['dpi']['measured'], 300.0)
+
+    def test_min_line_width_no_strokes_is_honest(self):
+        ea = _load_skill_module()
+        req = json.loads((REQS / 'pdf_embed.json').read_text('utf8'))
+        measured = {'kind': 'PDF', 'pages': 1, 'width_mm': 89.0, 'height_mm': 60.0,
+                    'fonts': [{'type': 'Type0', 'embedded': True}], 'has_text': True,
+                    'min_line_width_pt': None, 'has_images': False, 'transparency': 'none'}
+        pre = ea.build_preflight(req, 'Fig2.pdf', 100000, measured)
+        lw = pre['checks']['min_line_width_pt']
+        self.assertEqual(lw['measured'], 'none')
+        self.assertNotEqual(lw['measured'], req['min_line_width_pt'])
+        self.assertTrue(lw['pass'])
+        pre0 = ea.build_preflight(req, 'Fig2.pdf', 100000, dict(measured, min_line_width_pt=0.0))
+        self.assertEqual(pre0['checks']['min_line_width_pt']['measured'], 0.0)
+        self.assertFalse(pre0['checks']['min_line_width_pt']['pass'])
+        eps = self.tmp / 'zero_lw.eps'
+        eps.write_text('%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 100 100\n'
+                       '%%HiResBoundingBox: 0 0 100 100\n%%EndComments\n1 setlinewidth\n'
+                       '0 setlinewidth\n0 0 moveto\n100 100 lineto\nstroke\nshowpage\n', encoding='utf8')
+        m = ea.measure_eps(eps)
+        self.assertEqual(m['min_line_width_pt'], 0.0)
+
+
+    def test_hatch_linewidth_and_stdout_isolation(self):
+        fig = self.tmp / 'hatch_probe.py'
+        fig.write_text(
+            "import matplotlib\n"
+            "import matplotlib.pyplot as plt\n"
+            "import numpy as np\n\n"
+            "def make_figure():\n"
+            "    print('figure-noise-synthetic')\n"
+            "    matplotlib.rcParams['hatch.linewidth'] = 0.2\n"
+            "    fig, ax = plt.subplots(figsize=(3.2, 2.0))\n"
+            "    ax.fill_between([0, 1, 2], [0, 0, 0], [1, 1.2, 1], facecolor='0.85', edgecolor='black', hatch='//', linewidth=0)\n"
+            "    x = np.linspace(0, 2, 30)\n"
+            "    ax.plot(x, np.sin(x), lw=0.5, color='navy')\n"
+            "    ax.set_title('Hatch probe (synthetic)')\n"
+            "    return fig\n", encoding='utf8')
+        pdf_req = json.loads((REQS / 'pdf_embed.json').read_text('utf8'))
+        pdf_req.update({'file_name': 'Hatch.pdf', 'width_mm': 89, 'max_height_mm': 120, 'min_line_width_pt': 0.5})
+        eps_req = json.loads((REQS / 'eps_embed.json').read_text('utf8'))
+        eps_req.update({'file_name': 'Hatch.eps', 'width_mm': 120, 'max_height_mm': 120, 'min_line_width_pt': 0.75})
+        for nm, req in (('pdf', pdf_req), ('eps', eps_req)):
+            rp = self.tmp / ('hatch_%s.json' % nm)
+            rp.write_text(json.dumps(req), encoding='utf8')
+            out = self.tmp / ('hatch_out_' + nm)
+            cp = _run([sys.executable, '-B', '-X', 'utf8', str(TOOL), str(rp), str(fig), str(out)], cwd=str(self.tmp))
+            self.assertEqual(cp.returncode, 0, cp.stderr[-800:])
+            pre = json.loads(cp.stdout)
+            self.assertTrue(pre['all_pass'], (nm, pre['checks']))
+            self.assertGreaterEqual(pre['checks']['min_line_width_pt']['measured'], req['min_line_width_pt'])
+            self.assertIn('figure-noise-synthetic', cp.stderr)
+            self.assertTrue((out / 'result.json').is_file())
+
+    def test_graceful_fallback_and_failure_report(self):
+        import contextlib
+        import io
+        ea = _load_skill_module()
+        req = json.loads((REQS / 'pdf_outline.json').read_text('utf8'))
+        req.update({'file_name': 'Degraded.pdf'})
+        rp = self.tmp / 'degrade_req.json'
+        rp.write_text(json.dumps(req), encoding='utf8')
+
+        def boom(*a, **k):
+            raise RuntimeError('synthetic backend failure')
+
+        orig_outline = ea.export_outline
+        orig_embed = ea.export_pdf_embed
+        try:
+            ea.export_outline = boom
+            out = self.tmp / 'degrade_out_alt'
+            buf = io.StringIO()
+            err = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+                rc = ea.main([str(rp), str(FIG_MIXED), str(out)])
+            self.assertEqual(rc, 0)
+            pre = json.loads(buf.getvalue())
+            self.assertFalse(pre['all_pass'])
+            self.assertIn('fallback_reason', pre)
+            self.assertFalse(pre['checks']['fonts']['pass'])
+            self.assertTrue((out / 'preflight.json').is_file())
+            res = json.loads((out / 'result.json').read_text('utf8'))
+            self.assertEqual(res['status'], 'fail')
+            self.assertTrue(any('fallback' in u for u in res['uncertainty']))
+            ea.export_pdf_embed = boom
+            out2 = self.tmp / 'degrade_out_raster'
+            buf = io.StringIO()
+            err = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+                rc = ea.main([str(rp), str(FIG_MIXED), str(out2)])
+            self.assertEqual(rc, 0)
+            pre2 = json.loads(buf.getvalue())
+            self.assertFalse(pre2['all_pass'])
+            self.assertIn('vector', pre2['checks'])
+            self.assertFalse(pre2['checks']['vector']['pass'])
+            self.assertTrue((out2 / 'Degraded.pdf').is_file())
+            self.assertTrue((out2 / 'preflight.json').is_file())
+        finally:
+            ea.export_outline = orig_outline
+            ea.export_pdf_embed = orig_embed
 
 
 if __name__ == '__main__':

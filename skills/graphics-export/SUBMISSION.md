@@ -4,7 +4,7 @@
 
 ## 好任务
 
-**面向的任务**：科研图稿的「规范导出 + 文件实测预检」。输入是「要求 JSON（12 字段：`journal`、`file_name`、`format`、`width_mm`、`max_height_mm`、`dpi`、`color_mode`、`compression`、`transparency_allowed`、`fonts`、`min_line_width_pt`、`max_file_size_mb`）」与「定义 `make_figure()`、返回 matplotlib Figure 的作图脚本」；产出是 `<输出目录>/<file_name>`（真实 TIFF/PDF/EPS，单页，PDF/EPS 矢量内容不栅格化）以及基于真实文件量测的 `preflight.json`（每项 `required / measured / pass` 与 `all_pass`）；平台测试时再由 AI 用随包脚本生成符合平台统一约定的 `result.json`。
+**面向的任务**：科研图稿的「规范导出 + 文件实测预检」。输入是「要求 JSON（12 字段：`journal`、`file_name`、`format`、`width_mm`、`max_height_mm`、`dpi`、`color_mode`、`compression`、`transparency_allowed`、`fonts`、`min_line_width_pt`、`max_file_size_mb`）」与「定义 `make_figure()`、返回 matplotlib Figure 的作图脚本」；产出是 `<输出目录>/<file_name>`（真实 TIFF/PDF/EPS，单页，正常路径下 PDF/EPS 矢量内容不栅格化）以及基于真实文件量测自动写出的 `preflight.json`（每项 `required / measured / pass` 与 `all_pass`）和 `result.json`（12 字段 + `case_id` / `status` / `uncertainty` / `outputs` / `all_pass` / `checks`）。
 
 **适用对象与场景**：投稿前按期刊要求导出图稿（mm 级物理宽度、高度上限、300–1200 dpi、RGB/CMYK/Grayscale、LZW、字体嵌入或文字转曲、最小线宽、禁用半透明、体积上限）；以及对已导出的 TIFF/PDF/EPS 做独立复核（`scripts/gx_audit.py verify`）。
 
@@ -23,11 +23,11 @@
 | `references/contract.md` | 要求 JSON 字段语义、`preflight.json` 必含键与 `measured` 语义、`result.json` 约定、样例清单 |
 | `references/rules.md` | 处理规则：强制 rcParams、白底拼合、尺寸校准与闭环、线宽钳制、位图重采样、TIFF 压缩降级链、PDF/EPS embed 与 outline 路径、诚实规则、失败项排查表 |
 | `references/measurement.md` | 每个指标从文件里怎么读出来、各格式量测盲区、不量测的内容 |
-| `scripts/gx_audit.py` | `inspect` 单独量测；`verify` 用同一套量测函数重测并与 preflight 逐项对比（可发现被篡改的 preflight）；`assemble` 生成 `result.json`（保留 case.json 契约字段 + `case_id` + `status` + `uncertainty`） |
+| `scripts/gx_audit.py` | `inspect` 单独量测；`verify` 用同一套量测函数重测并与 preflight 逐项对比（可发现被篡改的 preflight）；`assemble` 生成 `result.json`（导出器已自动写出一份；存在 case.json 时可用它保留 case.json 契约字段并重新生成） |
 | `scripts/gx_demo.py` | 可复现实验：`table` 对全部虚构样例跑 Skill 流程与朴素 `savefig` 基线并打印对比表 |
 | `assets/` | 2 个虚构作图脚本 + 7 个要求 JSON（PDF/EPS × embed/outline、TIFF RGB+LZW / CMYK / Grayscale+LZW）+ `sample_case.json` |
 
-**主要步骤与判断规则**（`export_artwork.py` 内部）：加载 `make_figure()` → 强制安全 rcParams（`pdf/ps.fonttype=42`、禁 core14 字体与 AFM、禁 usetex、白底不透明、不简化路径）→ 把所有 artist 与位图的半透明按白底拼合 `c_out = alpha*c + (1-alpha)*1.0`（有效 alpha 与 matplotlib 渲染一致：显式 `alpha` 覆盖颜色 alpha；全透明对象保持不绘制）→ 用 Agg tight bbox + 0.012 in 留白等比校准到 `width_mm`（超高则压缩画布高度重排）→ PDF/EPS 把所有 Line2D/Patch/Collection 线宽（含 0 宽发丝线）钳到 ≥ `min_line_width_pt` → 内嵌位图重采样到有效 dpi ≥ 要求 → 写出目标格式（PDF embed 另剥离 matplotlib 的 ExtGState alpha 引用；outline 经 PyMuPDF SVG 转路径后由自带 PDF 1.4 / EPSF-3.0 写入器输出）→ **重新读取写出的文件实测**并生成 `preflight.json` → 若实测宽度偏差 > 0.2 mm 或超高，则按实测比例修正重写（最多 4 轮）。判定规则全部来自文件：例如 `fonts` 看真实字体类型/嵌入/可提取文字，`transparency` 看图像 SMask、被引用的 `/ca` `/CA`、页面透明组，`dpi` 看位图像素 ÷ 放置尺寸。
+**主要步骤与判断规则**（`export_artwork.py` 内部）：加载 `make_figure()` → 强制安全 rcParams（`pdf/ps.fonttype=42`、禁 core14 字体与 AFM、禁 usetex、白底不透明、不简化路径）→ 把所有 artist 与位图的半透明按白底拼合 `c_out = alpha*c + (1-alpha)*1.0`（显式 `alpha` 覆盖颜色 alpha；全透明对象保持不绘制）→ 用 Agg tight bbox + 0.012 in 留白等比校准到 `width_mm`；若超过 `max_height_mm` 则整张图等比缩小、居中放到宽度精确等于 `width_mm` 的白色页面（PDF 改 MediaBox 并平移内容流、EPS 改 BoundingBox 并平移内容、TIFF 用目标像素宽画布居中粘贴），不压扁布局 → PDF/EPS 把所有 Line2D/Patch/Collection 线宽（含 0 宽发丝线与 hatch 线宽）钳到 ≥ `min_line_width_pt` → 内嵌位图重采样到有效 dpi ≥ 要求 → 写出目标格式（PDF embed 剥离 matplotlib 的 ExtGState alpha 引用；outline 经 PyMuPDF SVG 转路径后由自带 PDF 1.4 / EPSF-3.0 写入器输出；EPS embed 为 matplotlib PS 后端加页面后处理）→ **重新读取写出的文件实测**，生成 `preflight.json` 与 `result.json` → 若实测超高则继续等比缩小重写（最多 4 轮）。写出阶段异常时依次降级到备用矢量路径、原生栅格封装或失败报告（仍写出可读 preflight/result 并退出 0；栅格降级额外令 `vector` 检查失败并写 `fallback_reason`）。判定规则全部来自文件：`fonts` 看真实字体类型/嵌入/可提取文字，`transparency` 看图像 SMask、被引用的 `/ca` `/CA`、页面透明组，`dpi` 看位图像素 ÷ 放置尺寸；没有任何描边路径时 `min_line_width_pt` 的 `measured` 如实记 `"none"`，存在 0 宽描边则如实不通过。
 
 **调用与复用**：新案例只需替换要求 JSON 与作图脚本，命令不变：
 
@@ -39,24 +39,24 @@ python -X utf8 scripts/gx_audit.py assemble <case.json> <输出目录>/preflight
 
 ## 好效果
 
-**验证范围**：只在本机对 `assets/` 的虚构样例与 `repo/tests/test_graphics_export_skill.py`（20 个 unittest 用例）做了实测；未使用官方材料，未运行官方评测。
+**验证范围**：只在本机对 `assets/` 的虚构样例与 `repo/tests/test_graphics_export_skill.py`（25 个 unittest 用例，约 78 s）做了实测；未使用官方材料，未运行官方评测。
 
 **1) Skill 流程 vs 朴素 `fig.savefig(dpi=要求值)`**（`scripts/gx_demo.py table`，8 个案例，总耗时约 70 s，单案例导出 + 预检 2–12 s）：
 
 | figure / requirement | 朴素保存失败的检查项 | Skill all_pass | width_mm | height_mm | dpi | min_line_width_pt | fonts / color | transparency | file_size_mb |
 |---|---|---|---|---|---|---|---|---|---|
-| demo_mixed / pdf_embed | width_mm, fonts, min_line_width_pt, dpi, transparency | True | 88.95 | 72.32 | 606 | 0.5 | Type0 | none | 0.0877 |
-| demo_mixed / pdf_outline | width_mm, fonts, min_line_width_pt, dpi, transparency | True | 88.95 | 72.32 | 606 | 0.5 | outline | none | 0.1396 |
-| demo_mixed / eps_embed | width_mm, fonts, min_line_width_pt | True | 120.06 | 89.6 | 303 | 0.75 | TrueType | none | 0.7357 |
-| demo_mixed / eps_outline | width_mm, fonts, min_line_width_pt | True | 120.06 | 89.6 | 303 | 0.75 | outline | none | 0.7813 |
+| demo_mixed / pdf_embed | width_mm, fonts, min_line_width_pt, dpi, transparency | True | 89 | 72.32 | 606 | 0.5 | Type0 | none | 0.0878 |
+| demo_mixed / pdf_outline | width_mm, fonts, min_line_width_pt, dpi, transparency | True | 89 | 72.32 | 606 | 0.5 | outline | none | 0.1397 |
+| demo_mixed / eps_embed | width_mm, fonts, min_line_width_pt | True | 120 | 89.41 | 303 | 0.75 | TrueType | none | 0.6818 |
+| demo_mixed / eps_outline | width_mm, fonts, min_line_width_pt | True | 120 | 89.41 | 303 | 0.75 | outline | none | 0.7274 |
 | demo_mixed / tiff_lzw_rgb | width_mm, compression, transparency | True | 88.98 | 72.05 | 300 | n/a | RGB | none | 0.1234 |
 | demo_mixed / tiff_cmyk | width_mm, color_mode | True | 88.98 | 72.05 | 300 | n/a | CMYK | allowed | 3.4121 |
-| demo_mixed / tiff_gray_lzw | width_mm, color_mode, compression, transparency, file_size_mb | True | 60.06 | 48.94 | 450 | n/a | Grayscale | none | 0.0326 |
-| demo_vector / pdf_embed | width_mm, fonts, min_line_width_pt, transparency | True | 88.99 | 58.44 | n/a | 0.5 | Type0 | none | 0.0109 |
+| demo_mixed / tiff_gray_lzw | width_mm, color_mode, compression, transparency, file_size_mb | True | 60 | 48.94 | 450 | n/a | Grayscale | none | 0.0325 |
+| demo_vector / pdf_embed | width_mm, fonts, min_line_width_pt, transparency | True | 89 | 58.44 | n/a | 0.5 | Type0 | none | 0.0109 |
 
-要点：8 个案例 Skill 全部 `all_pass=True`；朴素保存每例失败 2–5 项（PDF 默认 Type 3 字体、保留 alpha 状态、线宽未钳制、内嵌位图有效 dpi 远低于要求；宽度是画布尺寸而非成图尺寸；TIFF 为 RGBA 无 LZW、未转色彩模式；450 dpi 灰度样例体积超 5 MB）。`demo_vector` 是纯矢量页，preflight 正确地不输出 `dpi` 键。
+要点：8 个案例 Skill 全部 `all_pass=True`；PDF/EPS 页面宽度经居中合成精确等于 89 / 120 mm；朴素保存每例失败 2–5 项（PDF 默认 Type 3 字体、保留 alpha 状态、线宽未钳制、内嵌位图有效 dpi 远低于要求；宽度是画布尺寸而非成图尺寸；TIFF 为 RGBA 无 LZW、未转色彩模式；450 dpi 灰度样例体积超 5 MB）。`demo_vector` 是纯矢量页，preflight 正确地不输出 `dpi` 键。
 
-**2) 测试用例覆盖**（`python -B -X utf8 -m unittest discover -s tests -p test_graphics_export_skill.py`，20 个用例全部通过，约 60 s）：包结构与文本卫生（文件数/大小/无禁用扩展名/UTF-8 无 BOM）；SKILL.md frontmatter 与文档契约；要求 JSON 12 字段校验；CLI 用法与要求校验错误（退出码 2、无 preflight 残留）、作图脚本异常；PDF embed（Type0 嵌入、文字可提取、矢量绘图项、位图 dpi ≥ 600、透明 none）；PDF outline（无字体、无可提取文字、仍为矢量 + 位图）；embed 与 outline 两种 PDF 用 PyMuPDF 栅格化逐像素对比（100 dpi 抽样不匹配 < 3%，120 dpi 自测约 0.1%）；EPS embed（`/FontType 42` + `/sfnts`、文字操作符、`%%HiResBoundingBox`、位图 dpi 303）；EPS outline（无字体、无文字操作符、`colorimage` 矩阵与位图 dpi）；TIFF 三种模式（Pillow 直接读标签：300 dpi RGB LZW、300 dpi CMYK raw、450 dpi 灰度 LZW，四角为白底无 alpha）；宽度达标但高度上限 45 mm 的纯矢量 PDF（被压缩到 ≤ 45 mm 且宽度仍 88.99 mm）；白底拼合公式（显式 `alpha` 覆盖颜色 alpha、`edgecolor='none'` 的透明颜色不被“复活”）与「半透明图元互不重叠且无描边叠加时，拼合后重新渲染与原图逐像素最大差 ≤ 1/255；半透明描边叠加半透明填充（如默认 linewidth 的 fill_between）时差异只在形状边界（< 5% 像素，最大 ≤ 45/255）」；`gx_audit.py verify` 通过真实 preflight、拒绝被篡改的 measured/pass、`assemble` 生成 result.json；朴素基线确实失败。
+**2) 测试用例覆盖**（`python -B -X utf8 -m unittest discover -s tests -p test_graphics_export_skill.py`，25 个用例全部通过，约 78 s）：包结构与文本卫生（文件数/大小/无禁用扩展名/UTF-8 无 BOM）；SKILL.md YAML frontmatter 用 `yaml.safe_load` 严格解析（description 带冒号故用双引号包裹）与文档契约；要求 JSON 12 字段校验；CLI 用法与要求校验错误（退出码 2、无 preflight 残留）、作图脚本异常；全部导出子进程都从包外临时 cwd 调用，验证入口自包含；PDF embed（Type0 嵌入、文字可提取、矢量绘图项、位图 dpi ≥ 600、透明 none）；PDF outline（无字体、无可提取文字、仍为矢量 + 位图）；embed 与 outline 两种 PDF 用 PyMuPDF 栅格化逐像素对比（100 dpi 抽样不匹配 < 3%，自测约 0.1%）；EPS embed（`/FontType 42` + `/sfnts`、文字操作符、`%%HiResBoundingBox`、位图 dpi 303）；EPS outline（无字体、无文字操作符、`colorimage` 矩阵与位图 dpi）；TIFF 三种模式（Pillow 直接读标签：300 dpi RGB LZW、300 dpi CMYK raw、450 dpi 灰度 LZW，四角为白底无 alpha）；高度上限 45 mm 的 PDF embed、PDF outline 与 EPS embed 样例（均 `all_pass`：宽度仍为 89 / 120 mm、高度 ≤ 45 mm、渲染验证左右白边且内容居中、纵横比保持）；hatch 线宽 0.2 pt 且 `make_figure()` 向 stdout 打印噪声的 PDF/EPS 样例（导出仍全过、stdout 为单个合法 JSON、噪声只在 stderr、min_line_width_pt ≥ 要求）；白底拼合公式（显式 `alpha` 覆盖颜色 alpha、`edgecolor='none'` 的透明颜色不被“复活”）与半透明描边叠加半透明填充的边界差异检查；无描边时 `min_line_width_pt` 如实报 `"none"`、0 宽描边如实不通过；每个成功样例都自动生成 `result.json` 且字段/状态与 preflight 一致；同一实现随要求变化（PDF embed/outline 字体、TIFF RGB/CMYK/Grayscale、300/450 dpi 等）输出文件与 preflight 实测值确实变化；降级写出（monkeypatch 让 outline 失败→embed 备用并如实 fonts fail；再让 embed 也失败→原生栅格封装，`vector` 检查失败、`all_pass=false`、仍退出 0 并有可读 preflight/result）；`gx_audit.py verify` 通过真实 preflight、拒绝被篡改的 measured/pass、`assemble` 生成 result.json；朴素基线确实失败。
 
 **3) 仍会失败或有限制的情况（如实说明）**：
 
@@ -64,4 +64,5 @@ python -X utf8 scripts/gx_audit.py assemble <case.json> <输出目录>/preflight
 - 单个内嵌位图有 16M 像素预算：显示区域很大又要求很高 dpi 时可能达不到要求的有效 dpi，`dpi` 如实判 `false`。
 - EPS 量测只解析 PostScript 文本，未实际渲染（本机无 Ghostscript）；第三方 EPS 中由过程/循环生成的线宽、字体可能量不到；本包产出的 EPS 结构固定，可完整解析。
 - 未在 Illustrator、Inkscape、Acrobat、Ghostscript 等外部软件中运行验证；PDF 已用 PyMuPDF 解析并栅格化自检，EPS 仅文本解析。
+- 主写出路径失败时的原生栅格 PDF/EPS 封装仅用于保证报告可读与退出 0：该文件已栅格化，preflight 会新增 `vector` 检查（`pass: false`）与 `fallback_reason`，不会伪装成通过的矢量文件。
 - 不做 ICC 色彩管理（CMYK 为 Pillow 直接换算）；`text.usetex` 被强制关闭。

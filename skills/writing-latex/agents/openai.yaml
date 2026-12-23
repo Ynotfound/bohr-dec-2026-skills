@@ -1,4 +1,4 @@
 interface:
   display_name: "Writing LaTeX"
-  short_description: "Preflight-check, localize and minimally repair LaTeX projects and compiler logs"
-  default_prompt: "Use $writing-latex to audit the LaTeX project under /input, parse any compiler log, apply minimal source-preserving fixes, plan a reproducible build, and write /app/output/result.json with every output_contract field and the original case_id."
+  short_description: "Audit, log-localize, minimally repair and deliver LaTeX projects with an honest harness-first pipeline"
+  default_prompt: "Use $writing-latex with the installed skill directory to run its zero-argument pipeline on /input/case.json: it saves an honest partial result early, discovers the LaTeX project and materials, audits and minimally repairs it, adopts manual edits on re-run, reports log errors and citation consistency, writes /app/output/result.json preserving the original case_id and every output_contract field, and only claims compilation success when a real compiler run succeeded."

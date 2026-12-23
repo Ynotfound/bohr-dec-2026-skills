@@ -202,13 +202,65 @@ class EditBook:
             return self._skip(issue, "unknown fix rule")
         return fn(issue)
 
+    def _line_start(self, rel, ln):
+        return sum(len(x) + 1 for x in self.lines_of(rel)[:ln - 1])
+
+    def apply_escape_fixes(self, fixable):
+        groups = {}
+        for issue in fixable:
+            fx = issue.get("fix") or {}
+            if fx.get("rule") not in ("escape_text_special", "escape_alignment_tab"):
+                continue
+            rel, ln, off = fx.get("file"), fx.get("line"), fx.get("offset")
+            if not rel or not isinstance(ln, int) or not isinstance(off, int):
+                self._skip(issue, "missing file/line/offset for escape repair")
+                continue
+            groups.setdefault((rel, ln), []).append((off, issue))
+        for (rel, ln), items in sorted(groups.items()):
+            lines = self.lines_of(rel)
+            if not (1 <= ln <= len(lines)):
+                for _off, issue in items:
+                    self._skip(issue, "line out of range")
+                continue
+            line = lines[ln - 1]
+            start = self._line_start(rel, ln)
+            picks = {}
+            for off, issue in items:
+                col = off - start
+                if 0 <= col < len(line) and line[col] in "_^&":
+                    picks.setdefault(col, (line[col], issue))
+                else:
+                    self._skip(issue, "offset does not point at a raw special character on this line")
+            if not picks:
+                continue
+            new_line = line
+            for col in sorted(picks, reverse=True):
+                ch = new_line[col]
+                new_line = new_line[:col] + BS + ch + new_line[col + 1:]
+            if new_line == line:
+                continue
+            e = self._add_edit(rel, ln, ln, [new_line])
+            first = None
+            for col in sorted(picks):
+                _ch, issue = picks[col]
+                rule = (issue.get("fix") or {}).get("rule") or "escape_text_special"
+                if first is None:
+                    first = self.change(rule, rel, ln, [line], [new_line], issue["message"],
+                                        issue["id"], [e])
+                else:
+                    self.change(rule, rel, ln, [line], [new_line], issue["message"], issue["id"], [],
+                                detail="covered by the same line edit as change " + first["id"])
+
     def apply_all(self):
         fixable = [i for i in self.report["issues"] if i["fixable"] and i.get("fix")]
+        escape_rules = {"escape_text_special", "escape_alignment_tab"}
+        self.apply_escape_fixes(fixable)
         order = {"remove_duplicate_package": 0, "move_after_hyperref": 1, "append_end_document": 2,
                  "add_package": 3}
         adds = [i for i in fixable if i["fix"].get("rule") == "add_package"]
         adds.sort(key=lambda i: (package_rank(i["fix"].get("package", "")), i["fix"].get("package", ""), i["id"]))
-        rest = [i for i in fixable if i["fix"].get("rule") != "add_package"]
+        rest = [i for i in fixable if i["fix"].get("rule") != "add_package"
+                and i["fix"].get("rule") not in escape_rules]
         rest.sort(key=lambda i: (order.get(i["fix"].get("rule"), 9), i["file"], i["line"], i["id"]))
         # move_after_hyperref must be collected before add_package so that a moved
         # cleveref lands directly after hyperref and ahead of inserted packages
@@ -230,7 +282,7 @@ def _apply_edits(lines, edits):
 
 
 def issue_fingerprint(issue):
-    extra = issue.get("extra") or {}
+    extra = issue.get("extra") or issue.get("detail") or {}
     key = (extra.get("key") or extra.get("cmd") or extra.get("env") or extra.get("value")
            or extra.get("package") or "")
     return "|".join([issue["code"], issue.get("file") or "", str(key)])
@@ -289,13 +341,12 @@ def repair_project(root, main=None, spec=None, out_dir=None):
                                "sha256_repaired": sha256_bytes(data),
                                "lines_original": len(lines_orig), "lines_repaired": len(lines_new),
                                "modified": rel in book.edits}
-        elif low.endswith(COPY_EXTS):
+        else:
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dst)
             files_meta[rel] = {"sha256_original": sha256_file(src), "sha256_repaired": sha256_file(dst),
-                               "lines_original": None, "lines_repaired": None, "modified": False}
-        else:
-            skipped.append({"path": rel, "reason": "not a LaTeX source, bibliography or graphics file"})
+                               "lines_original": None, "lines_repaired": None, "modified": False,
+                               "copied_verbatim": low not in COPY_EXTS}
 
     post = audit_project(str(repaired), main=main_rel, spec=pre.get("spec") or None)
     manifest = {

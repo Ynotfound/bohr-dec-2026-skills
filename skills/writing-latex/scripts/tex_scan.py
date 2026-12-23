@@ -345,11 +345,11 @@ def audit_project(root, main=None, spec=None):
     root = disc["root"]
     files = disc["files"]
     file_set = set(files)
+    if not disc["main"]:
+        sink.add("MAIN_NOT_FOUND", "", 1, "no .tex file with " + chr(92) + "documentclass was found")
+        return _finish(sink, disc, {"files_scanned": []}, [], 0, spec_norm)
     for code, msg in disc["notes"]:
         sink.add(code, disc["main"] or "", 1, msg)
-    if not disc["main"]:
-        sink.add("MAIN_NOT_FOUND", "", 0, "no .tex file containing \\documentclass was found in the project")
-        return _finish(sink, disc, {"main": None}, [], 0, spec_norm)
     main_rel = disc["main"]
     metas = {}
     lex_cache = {}
@@ -690,7 +690,9 @@ def audit_project(root, main=None, spec=None):
                     else:
                         sink.add("TEXT_SPECIAL_CHAR", rel, ln,
                                  "raw %r in text mode triggers 'Missing $ inserted'; escape it or use math mode" % val,
-                                 _line_text(lines, ln))
+                                 _line_text(lines, ln),
+                                 fix={"rule": "escape_text_special", "file": rel, "line": ln,
+                                      "char": val, "offset": off})
                     if frames:
                         frame_content(frames[-1], ln)
                     i += 1
@@ -701,7 +703,8 @@ def audit_project(root, main=None, spec=None):
                         frame_content(frames[-1], ln)
                     else:
                         sink.add("ALIGN_TAB_OUTSIDE", rel, ln,
-                                 "alignment tab & outside any alignment/tabular environment", _line_text(lines, ln))
+                                 "alignment tab & outside any alignment/tabular environment", _line_text(lines, ln),
+                                 fix={"rule": "escape_alignment_tab", "file": rel, "line": ln, "offset": off})
                     i += 1
                     continue
                 if in_math():

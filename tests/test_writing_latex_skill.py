@@ -14,7 +14,9 @@ ASSETS = SKILL / "assets"
 sys.path.insert(0, str(SCRIPTS))
 
 from latex_io import canon, load_json  # noqa: E402
-from tex_build import build_plan, emit_result, extract_contract, run_compare  # noqa: E402
+from tex_build import (build_plan, build_references_report, emit_result, extract_contract,  # noqa: E402
+                       fill_result, render_report, run_compare)
+from latexcheck import build_parser  # noqa: E402
 from tex_log import correlate_errors, parse_log  # noqa: E402
 from tex_repair import repair_project, verify_repair  # noqa: E402
 from tex_rules import normalize_spec  # noqa: E402
@@ -73,8 +75,8 @@ class SampleAuditTests(_Base):
         rep = audit_project(str(self.sample), spec=SPEC)
         self.assertEqual(rep["main"], "main.tex")
         self.assertEqual(rep["summary"]["counts"], {"error": 17, "warning": 3, "info": 5})
-        self.assertEqual(rep["summary"]["fixable"], 10)
-        self.assertEqual(rep["summary"]["manual_errors"], 8)
+        self.assertEqual(rep["summary"]["fixable"], 12)
+        self.assertEqual(rep["summary"]["manual_errors"], 6)
         self.assertEqual(rep["summary"]["gate"], "blocked")
         self.assertEqual(rep["summary"]["files_scanned"], 3)
         ids = [i["id"] for i in rep["issues"]]
@@ -125,13 +127,19 @@ class SampleAuditTests(_Base):
         self.assertTrue(ver["ok"], ver["errors"])
         self.assertEqual(ver["checks"], {"manifest_match": True, "replay_match": True,
                                           "no_remaining_fixable": True, "no_introduced_errors": True})
-        self.assertEqual(res["post"]["summary"]["counts"]["error"], 5)
+        self.assertEqual(res["post"]["summary"]["counts"]["error"], 3)
         self.assertEqual(res["post"]["summary"]["fixable"], 0)
-        self.assertEqual(len(res["changes"]), 10)
+        self.assertEqual(res["post"]["summary"]["manual_errors"], 3)
+        self.assertEqual(len(res["changes"]), 12)
         self.assertEqual(res["unapplied"], [])
         rules = [c["rule"] for c in res["changes"]]
-        for rule in ("remove_duplicate_package", "append_end_document", "move_after_hyperref", "add_package"):
+        for rule in ("escape_text_special", "escape_alignment_tab", "remove_duplicate_package",
+                     "append_end_document", "move_after_hyperref", "add_package"):
             self.assertIn(rule, rules)
+        methods = (out / "repaired" / "sections" / "methods.tex").read_text("utf-8")
+        self.assertIn("sample" + BS + "_id", methods)
+        self.assertIn("ethanol " + BS + "& dried", methods)
+        self.assertNotIn("sample_id", methods)
         text = (out / "repaired" / "main.tex").read_text("utf-8")
         lines = text.split("\n")
         usepkg = BS + "usepackage"
@@ -305,7 +313,7 @@ class PlanEmitTests(_Base):
         self.assertEqual((ns["static_error_count"], ns["located_error_count"]), (2, 0))
         self.assertEqual(ns["codes"], ["ENV_COUNT_MISMATCH", "REF_UNDEFINED"])
         self.assertEqual((fs["static_error_count"], fs["located_error_count"], fs["files_scanned"]), (17, 17, 3))
-        self.assertEqual(fs["fixable_count"], 10)
+        self.assertEqual(fs["fixable_count"], 12)
         lg = cmp_["log"]
         self.assertEqual((lg["naive"]["errors"], lg["naive"]["located_errors"]), (1, 0))
         self.assertEqual(lg["naive"]["warnings"], 0)
@@ -480,6 +488,331 @@ class EdgeCaseTests(_Base):
         self.assertEqual(len(res["changes"]), 1)
         self.assertEqual(res["changes"][0]["rule"], "remove_duplicate_package")
         self.assertTrue(verify_repair(str(out))["ok"])
+
+
+
+class ReferenceAndContractTests(_Base):
+    def test_references_report(self):
+        rep = audit_project(str(self.sample), spec=SPEC)
+        rr = build_references_report(rep)
+        self.assertFalse(rr["consistent"])
+        self.assertEqual(rr["bib_keys"], ["alpha2024", "beta2024"])
+        self.assertEqual([c["key"] for c in rr["undefined_citations"]], ["ghost2024"])
+        self.assertEqual([r["key"] for r in rr["undefined_references"]], ["tab:missing"])
+        self.assertEqual([d["key"] for d in rr["duplicate_labels"]], ["sec:intro"])
+        self.assertEqual(rr["unused_bib_entries"], ["beta2024"])
+        self.assertEqual(rr["unused_labels"], ["sec:intro", "sec:methods"])
+        self.assertEqual(rr["undefined_citations"][0]["file"], "sections/methods.tex")
+
+    def test_contract_schema_wrapper_and_nested_pools(self):
+        c = extract_contract({"case": {"id": "nested-1", "data": {"output_contract": {
+            "type": "object", "required": ["a", "c"], "properties": {"a": {}, "b": {}}}}}})
+        self.assertEqual((c["case_id"], c["fields"]), ("nested-1", ["a", "b", "c"]))
+        c2 = extract_contract({"task_id": "t2", "input": {"deliverables": {
+            "fields": ["change_log"], "required": ["summary"]}}})
+        self.assertEqual((c2["case_id"], c2["fields"]), ("t2", ["change_log", "summary"]))
+
+    def test_fill_result_merges_and_keeps_case_id(self):
+        audit = audit_project(str(_write(self.tmp / "clean2", {"main.tex": _doc("Hello.")})))
+        r = emit_result({"case_id": "fill-1", "output_contract": ["change_log", "mystery"]}, audit=audit)
+        self.assertEqual(r["status"], "partial")
+        updated = fill_result(r, {"mystery": "answer", "case_id": "hijack", "extra_note": 7})
+        self.assertEqual(updated["case_id"], "fill-1")
+        self.assertEqual(updated["mystery"], "answer")
+        self.assertEqual(updated["extra_note"], 7)
+        self.assertEqual(updated["status"], "complete")
+        self.assertEqual(updated["contract_fill"], {"total": 3, "filled": 3, "missing": []})
+        self.assertTrue(any("case_id is preserved" in w for w in updated["contract_warnings"]))
+        self.assertIn("## Automatic changes", render_report(updated))
+
+
+class ErrorKindTests(_Base):
+    def test_log_error_kinds_and_hints(self):
+        rep = parse_log((ASSETS / "sample_log.txt").read_text("utf-8"),
+                        ["main.tex", "sections/methods.tex", "sections/results.tex"])
+        self.assertEqual(rep["error_by_kind"], {"fatal": 2, "math_mode": 2, "math_script": 1,
+                                                "table": 2, "undefined_command": 6,
+                                                "undefined_environment": 1})
+        kinds = {e["id"]: e.get("kind") for e in rep["errors"]}
+        self.assertEqual(kinds["E003"], "undefined_environment")
+        self.assertEqual(kinds["E006"], "math_script")
+        self.assertTrue(all(e.get("hint") for e in rep["errors"]))
+
+    def test_run_minimal_embedded_clean(self):
+        inp = self.tmp / "input"
+        inp.mkdir()
+        tex = _doc("Hello.")
+        (inp / "case.json").write_text(json.dumps({"case_id": "kind-1", "tex": tex}), encoding="utf-8")
+        (inp / "task.md").write_text("task", encoding="utf-8")
+        out, work = self.tmp / "output", self.tmp / "work"
+        rc, text = _run_cli("run", "--case", inp / "case.json", "--task", inp / "task.md",
+                            "--output", out, "--work", work, "--no-compile")
+        self.assertEqual(rc, 0, text)
+        data = load_json(out / "result.json")
+        self.assertEqual(data["status"], "complete")
+        self.assertIsNone(data["log"])
+        self.assertTrue(data["verification"]["ok"])
+        self.assertIn("No compiler log was supplied", " ".join(data["uncertainty"]))
+        self.assertTrue((out / "references.json").is_file())
+        self.assertIn("references.json", data["target_artifacts"])
+
+
+class RunFlowTests(_Base):
+    def _flow(self, inp, extra=None, out=None, work=None):
+        out = Path(out) if out else self.tmp / "output"
+        work = Path(work) if work else self.tmp / "work"
+        args = ["run", "--case", inp / "case.json", "--task", inp / "task.md",
+                "--output", out, "--work", work, "--no-compile"] + list(extra or [])
+        rc, text = _run_cli(*args)
+        return rc, text, out, work
+
+    def _sample_input(self, case):
+        inp = self.tmp / "input"
+        inp.mkdir()
+        proj = inp / "project"
+        shutil.copytree(SAMPLE, proj)
+        (proj / "refs_bib.txt").rename(proj / "refs.bib")
+        shutil.copyfile(ASSETS / "spec.json", inp / "spec.json")
+        shutil.copyfile(ASSETS / "sample_log.txt", inp / "main.log")
+        (inp / "task.md").write_text("# task\n", encoding="utf-8")
+        (inp / "case.json").write_text(json.dumps(case), encoding="utf-8")
+        return inp
+
+    def test_run_end_to_end_sample_contract(self):
+        case = {"case_id": "run-demo", "output_contract": {
+            "repaired_project_dir": "path", "change_log": "list", "verification_report": "obj",
+            "build_plan": "obj", "log_findings": "obj", "references_report": "obj",
+            "issue_list": "list", "summary": "obj"}}
+        inp = self._sample_input(case)
+        rc, text, out, work = self._flow(inp)
+        self.assertEqual(rc, 0, text)
+        res = load_json(out / "result.json")
+        self.assertEqual((res["case_id"], res["status"], res["summary"]["gate"]),
+                         ("run-demo", "blocked", "blocked"))
+        self.assertEqual(res["contract_fill"], {"total": 8, "filled": 8, "missing": []})
+        self.assertEqual(res["unfilled_contract_fields"], [])
+        self.assertEqual(len(res["changes"]), 12)
+        self.assertEqual(res["repaired_project_dir"]["path"], "repaired/")
+        self.assertEqual(res["repaired_project_dir"]["file_count"], 4)
+        self.assertEqual(res["repaired_project_dir"]["modified_files"],
+                         ["main.tex", "sections/methods.tex"])
+        self.assertTrue(res["verification"]["ok"])
+        self.assertEqual(res["verification"]["checks"],
+                         {"manifest_match": True, "replay_match": True,
+                          "no_remaining_fixable": True, "no_introduced_errors": True})
+        self.assertEqual(res["log"]["counts"],
+                         {"errors": 14, "root_errors": 11, "cascades": 3, "warnings": 7})
+        self.assertEqual(res["log"]["source"], "main.log")
+        self.assertEqual(len(res["log_findings"]["errors"]), 14)
+        self.assertEqual(res["log_findings"]["counts"]["errors"], 14)
+        self.assertEqual(res["log"]["errors"][0]["kind"], "math_mode")
+        self.assertFalse(res["references_report"]["consistent"])
+        self.assertEqual(res["references_report"]["unused_bib_entries"], ["beta2024"])
+        self.assertTrue(res["issue_list"])
+        self.assertEqual(res["build_plan"]["engine"], "pdflatex")
+        self.assertIn("main.pdf", res["build_plan"]["expected_outputs"])
+        self.assertFalse(res["compile"]["attempted"])
+        self.assertIn("no-compile", res["compile"]["reason"])
+        self.assertEqual(res["inputs"]["main"], "main.tex")
+        self.assertEqual(res["inputs"]["spec_source"], "spec.json")
+        self.assertEqual(res["inputs"]["log"], "main.log")
+        self.assertEqual(res["inputs"]["project_files"],
+                         ["main.tex", "refs.bib", "sections/methods.tex", "sections/results.tex"])
+        self.assertEqual(res["hand_edits"]["count"], 0)
+        self.assertIsNone(res["hand_edits"]["file"])
+        self.assertIn(BS + "end{document}", res["tex"])
+        self.assertNotIn(str(self.tmp), (out / "result.json").read_text("utf-8"))
+        self.assertNotIn(str(self.tmp), (out / "report.md").read_text("utf-8"))
+        for rel in ("result.json", "report.md", "audit.json", "plan.json", "references.json",
+                    "log_report.json", "compile.json", "changes.json", "manifest.json",
+                    "report.json", "repaired/main.tex", "repaired/sections/methods.tex"):
+            self.assertTrue((out / rel).is_file(), rel)
+        self.assertEqual(sorted(res["target_artifacts"]), sorted([
+            "audit.json", "changes.json", "compile.json", "log_report.json", "manifest.json",
+            "plan.json", "references.json", "repaired/", "report.json", "report.md",
+            "result.json"]))
+        self.assertEqual(load_json(out / "manifest.json")["file_count"], 4)
+        self.assertEqual(load_json(out / "audit.json")["summary"]["counts"]["error"], 3)
+        report = (out / "report.md").read_text("utf-8")
+        self.assertIn("## Automatic changes", report)
+        self.assertIn("## Compiler log", report)
+        self.assertIn("## References", report)
+
+    def test_run_embedded_single_string_nested_contract_rerun_and_fill(self):
+        tex = "\n".join([BS + "documentclass{article}", BS + "begin{document}",
+                          BS + "section{Intro}", "Value sample_id here.", BS + "end{document}"]) + "\n"
+        case = {"case_id": "emb-1", "task": "Review this manuscript.",
+                "tex": tex,
+                "log": "This is pdfTeX, Version 3.14\n(./main.tex\n! Missing $ inserted.\n"
+                       "l.4 Value sample_id here.\n)\n",
+                "spec": {"required_sections": ["Intro"]},
+                "output_contract": {"type": "object", "properties": {
+                    "repaired_project_dir": {}, "change_log": {}, "log_findings": {},
+                    "build_plan": {}, "mystery": {}}}}
+        inp = self.tmp / "input"
+        inp.mkdir()
+        (inp / "case.json").write_text(json.dumps(case), encoding="utf-8")
+        (inp / "task.md").write_text("# task\n", encoding="utf-8")
+        rc, text, out, work = self._flow(inp)
+        self.assertEqual(rc, 0, text)
+        res = load_json(out / "result.json")
+        self.assertEqual((res["case_id"], res["status"]), ("emb-1", "partial"))
+        self.assertEqual(res["unfilled_contract_fields"], ["mystery"])
+        self.assertEqual(res["inputs"]["project_source"], "embedded in case.json")
+        self.assertEqual(res["inputs"]["embedded_files"], ["main.tex"])
+        repaired = (out / "repaired" / "main.tex").read_text("utf-8")
+        self.assertIn("sample" + BS + "_id", repaired)
+        self.assertEqual([c["rule"] for c in res["changes"]], ["escape_text_special"])
+        self.assertEqual(res["log"]["errors"][0]["file"], "main.tex")
+        self.assertEqual(res["log"]["errors"][0]["line"], 4)
+        self.assertEqual(res["log"]["errors"][0]["kind"], "math_mode")
+        self.assertTrue(res["log"]["errors"][0]["line_verified"])
+        self.assertTrue(res["repaired_project_dir"]["verified"])
+        self.assertEqual(res["references"]["citation_count"], 0)
+        self.assertTrue(res["references"]["consistent"])
+        # rerun without edits: baseline verification still passes and no hand edits are claimed
+        rc, text, out, work = self._flow(inp)
+        self.assertEqual(rc, 0, text)
+        res2 = load_json(out / "result.json")
+        self.assertEqual(res2["hand_edits"]["count"], 0)
+        self.assertTrue(res2["verification"]["ok"])
+        self.assertTrue(res2["verification"]["checks"]["replay_match"])
+        self.assertFalse((out / "hand_edits.json").exists())
+        # patch the unfilled field through the fill command
+        fields = self.tmp / "fields.json"
+        fields.write_text(json.dumps({"mystery": "filled by hand", "case_id": "hijack"}), encoding="utf-8")
+        rc, text = _run_cli("fill", "--result", out / "result.json", "--fields", fields)
+        self.assertEqual(rc, 0, text)
+        filled = load_json(out / "result.json")
+        self.assertEqual(filled["case_id"], "emb-1")
+        self.assertEqual(filled["mystery"], "filled by hand")
+        self.assertEqual(filled["status"], "complete")
+        self.assertEqual(filled["contract_fill"], {"total": 5, "filled": 5, "missing": []})
+        self.assertTrue(any("case_id is preserved" in w for w in filled["contract_warnings"]))
+        self.assertNotIn("Contract field(s) left null", (out / "report.md").read_text("utf-8"))
+
+    def test_run_invalid_and_missing_case_resilient(self):
+        inp = self.tmp / "badinput"
+        inp.mkdir()
+        (inp / "case.json").write_text("{not json", encoding="utf-8")
+        (inp / "task.md").write_text("task", encoding="utf-8")
+        rc, text, out, work = self._flow(inp)
+        self.assertEqual(rc, 0, text)
+        res = load_json(out / "result.json")
+        self.assertEqual((res["case_id"], res["status"], res["summary"]["gate"]),
+                         ("unknown", "blocked", "blocked"))
+        self.assertEqual([m["code"] for m in res["manual_review"]], ["MAIN_NOT_FOUND"])
+        self.assertTrue(any("could not be parsed" in u for u in res["uncertainty"]))
+        self.assertTrue(any("MAIN_NOT_FOUND" in u for u in res["uncertainty"]))
+        self.assertFalse((out / "repaired").exists())
+        self.assertFalse((out / "hand_edits.json").exists())
+        for rel in res["target_artifacts"]:
+            self.assertTrue((out / rel).is_file(), rel)
+        self.assertEqual(res["target_artifacts"],
+                         ["audit.json", "compile.json", "report.md", "result.json"])
+        # missing case file and empty input directory
+        empty = self.tmp / "emptyinput"
+        empty.mkdir()
+        rc, text, out2, work2 = self._flow(empty, out=self.tmp / "output2", work=self.tmp / "work2")
+        self.assertEqual(rc, 0, text)
+        res2 = load_json(out2 / "result.json")
+        self.assertEqual(res2["case_id"], "unknown")
+        self.assertTrue(any("was not found" in u for u in res2["uncertainty"]))
+        self.assertTrue(any("report.md" == a for a in res2["target_artifacts"]))
+
+    def test_run_hand_edit_adoption(self):
+        case = {"case_id": "hand-demo",
+                "output_contract": ["change_log", "hand_edits", "verification_report", "summary"]}
+        inp = self._sample_input(case)
+        rc, text, out, work = self._flow(inp)
+        self.assertEqual(rc, 0, text)
+        first = load_json(out / "result.json")
+        self.assertEqual(first["status"], "blocked")
+        self.assertEqual(first["hand_edits"]["count"], 0)
+        self.assertFalse((out / "hand_edits.json").exists())
+        p_results = out / "repaired" / "sections" / "results.tex"
+        t1 = p_results.read_bytes().decode("utf-8")
+        self.assertIn("x__i = 1", t1)
+        t1 = t1.replace("x__i = 1", "x_{i} = 1").replace("$E = mc^2.", "$E = mc^2$.")
+        p_results.write_bytes(t1.encode("utf-8"))
+        p_main = out / "repaired" / "main.tex"
+        t2 = p_main.read_bytes().decode("utf-8")
+        row = "Control & 0.10 & Baseline & Extra " + BS + BS
+        self.assertIn(row, t2)
+        t2 = t2.replace(row, "Control & 0.10 & Extra " + BS + BS)
+        p_main.write_bytes(t2.encode("utf-8"))
+        rc, text, out, work = self._flow(inp)
+        self.assertEqual(rc, 0, text)
+        res = load_json(out / "result.json")
+        self.assertEqual(res["hand_edits"]["count"], 2)
+        self.assertEqual(res["hand_edits"]["files"], ["main.tex", "sections/results.tex"])
+        self.assertEqual(res["hand_edits"]["file"], "hand_edits.json")
+        self.assertTrue(res["verification"]["ok"])
+        self.assertEqual(res["verification"]["checks"],
+                         {"verification_ran": True, "hand_edits_adopted": True,
+                          "no_remaining_fixable": True, "no_introduced_errors": True,
+                          "manifest_regenerated": True})
+        self.assertEqual(res["status"], "complete")
+        self.assertEqual(res["summary"]["gate"], "warnings")
+        self.assertEqual(res["contract_fill"], {"total": 4, "filled": 4, "missing": []})
+        self.assertEqual(res["summary"]["changes_applied"], 12)
+        manifest_mod = [f["path"] for f in load_json(out / "manifest.json")["files"] if f["modified"]]
+        self.assertEqual(manifest_mod, ["main.tex", "sections/methods.tex", "sections/results.tex"])
+        hd = load_json(out / "hand_edits.json")
+        self.assertEqual(len(hd["files"]), 2)
+        by_file = {f["file"]: f for f in hd["files"]}
+        self.assertEqual(by_file["sections/results.tex"]["lines_added"], 2)
+        self.assertEqual(by_file["sections/results.tex"]["lines_removed"], 2)
+        self.assertTrue(any(l.startswith("+") and "x_{i}" in l
+                            for l in by_file["sections/results.tex"]["diff"]))
+        self.assertFalse(by_file["main.tex"]["binary"])
+        manifest = load_json(out / "manifest.json")
+        self.assertEqual(manifest["hand_edited_files"], ["main.tex", "sections/results.tex"])
+        changes_doc = load_json(out / "changes.json")
+        self.assertEqual(changes_doc["hand_edited_files"], ["main.tex", "sections/results.tex"])
+        self.assertEqual(len(changes_doc["changes"]), 12)
+        self.assertIn("hand_edits.json", res["target_artifacts"])
+        self.assertTrue(any("manually edited" in n for n in res["uncertainty"]))
+        self.assertTrue(res["hand_edits"]["detected"])
+
+    def test_run_resources_yaml_and_explicit_project(self):
+        inp = self.tmp / "input"
+        inp.mkdir()
+        mat = inp / "materials"
+        _write(mat, {"main.tex": _doc(BS + "section{Intro}\nValue sample_id here."),
+                     "refs.bib": "@article{a2020,\n  title={T},\n  year={2020}\n}\n"})
+        (inp / "resources.yaml").write_text(
+            "resources:\n  - materials/main.tex\n  - materials/refs.bib\n", encoding="utf-8")
+        (inp / "case.json").write_text(json.dumps(
+            {"case_id": "res-1", "output_contract": ["repaired_project_dir", "change_log"]}), encoding="utf-8")
+        (inp / "task.md").write_text("task", encoding="utf-8")
+        rc, text, out, work = self._flow(inp)
+        self.assertEqual(rc, 0, text)
+        res = load_json(out / "result.json")
+        self.assertEqual(res["inputs"]["resources_yaml"], "resources.yaml")
+        self.assertEqual(res["inputs"]["project_files"], ["main.tex", "refs.bib"])
+        self.assertEqual(res["inputs"]["main"], "main.tex")
+        self.assertEqual(res["status"], "complete")
+        self.assertEqual([c["rule"] for c in res["changes"]], ["escape_text_special"])
+        self.assertFalse((out / "repaired" / "resources.yaml").exists())
+        # explicit --project override
+        other = self.tmp / "explicit"
+        _write(other, {"main.tex": _doc("Value other_id here.")})
+        rc, text, out2, work2 = self._flow(
+            inp, extra=["--project", other], out=self.tmp / "output-e", work=self.tmp / "work-e")
+        self.assertEqual(rc, 0, text)
+        res2 = load_json(out2 / "result.json")
+        self.assertEqual(res2["inputs"]["project_source"], "explicit --project directory")
+        self.assertEqual(res2["inputs"]["project_files"], ["main.tex"])
+        self.assertIn("other" + BS + "_id", (out2 / "repaired" / "main.tex").read_text("utf-8"))
+
+    def test_run_defaults_and_compile_skipped(self):
+        args = build_parser().parse_args(["run"])
+        self.assertEqual((args.case, args.task, args.output, args.work, args.no_compile),
+                         ("/input/case.json", "/input/task.md", "/app/output", "/app/work", False))
+        args2 = build_parser().parse_args(["fill", "--fields", "fields.json"])
+        self.assertEqual(args2.result, "/app/output/result.json")
+
 
 
 if __name__ == "__main__":

@@ -39,6 +39,37 @@ CASCADE_PREFIXES = (
     "Illegal unit of measure", "Runaway argument", "File ended while scanning", "You can't use",
 )
 _SKIP_STACK_PREFIXES = ("!", "l.", "See the LaTeX manual", "Type  H <return>")
+_ERROR_KIND_PATTERNS = (
+    (re.compile(r"File [`'][^`']+[`'] not found|File [^ ]+ not found", re.I), "missing_file",
+     "provide the missing file or install the TeX package that ships it"),
+    (re.compile(r"Environment .+ undefined", re.I), "undefined_environment",
+     "load the package that defines the environment (for example amsmath for align)"),
+    (re.compile(r"Undefined control sequence", re.I), "undefined_command",
+     "check the command spelling and load the package that provides it"),
+    (re.compile(r"Missing [$] inserted", re.I), "math_mode",
+     "escape raw _ ^ & in text mode or wrap the expression in math mode"),
+    (re.compile(r"Misplaced alignment tab|Extra alignment tab", re.I), "table",
+     "escape & in text mode or fix the tabular column count and row cells"),
+    (re.compile(r"Double subscript|Double superscript", re.I), "math_script",
+     "brace the first atom, for example x_{i}"),
+    (re.compile(r"Unicode character", re.I), "encoding",
+     "use xelatex/lualatex with fontspec/xeCJK or replace the character"),
+    (re.compile(r"Emergency stop|Fatal error|no output PDF", re.I), "fatal",
+     "fix the preceding root cause and rerun"),
+    (re.compile(r"Missing [{}] inserted|Extra }|Paragraph ended before|Runaway argument"
+                r"|File ended while scanning", re.I), "grouping",
+     "fix the unbalanced braces or the missing " + chr(92) + "end"),
+    (re.compile(r"ended inside group", re.I), "structure",
+     "check environment nesting and the " + chr(92) + "end{document} placement"),
+)
+
+
+def classify_error(message):
+    """Return (kind, hint) for a TeX error message."""
+    for rx, kind, hint in _ERROR_KIND_PATTERNS:
+        if rx.search(message or ""):
+            return kind, hint
+    return "other", None
 
 
 def unwrap_lines(text):
@@ -122,9 +153,12 @@ def parse_log(text, project_files=None):
         project_rel, raw = attribute_file(raw_file, proj)
         probe = message[4:] if message.startswith("==> ") else message
         cascade = bool(errors) and probe.startswith(CASCADE_PREFIXES)
-        rec = {"id": eid, "message": message.strip(), "file": project_rel, "raw_file": raw,
+        kind, hint = classify_error(probe)
+        rec = {"id": eid, "message": message.strip(), "kind": kind, "file": project_rel, "raw_file": raw,
                "line": line_no, "source": source, "cascade": cascade,
                "cascade_of": last_root if cascade else None, "context": None}
+        if hint:
+            rec["hint"] = hint
         errors.append(rec)
         if not cascade:
             last_root = eid
@@ -206,11 +240,15 @@ def parse_log(text, project_files=None):
     by_code = {}
     for w in warnings:
         by_code[w["code"]] = by_code.get(w["code"], 0) + 1
+    by_kind = {}
+    for e in errors:
+        by_kind[e["kind"]] = by_kind.get(e["kind"], 0) + 1
     root_errors = sum(1 for e in errors if not e["cascade"])
     counts = {"errors": len(errors), "root_errors": root_errors, "cascades": len(errors) - root_errors,
               "warnings": len(warnings)}
     return {"schema": SCHEMA_LOG, "errors": errors, "warnings": warnings, "files_opened": files,
             "counts": counts, "warning_by_code": dict(sorted(by_code.items())),
+            "error_by_kind": dict(sorted(by_kind.items())),
             "rerun_suggested": any(w["kind"] == "rerun" for w in warnings),
             "bibtex_suggested": any(w["kind"] in ("cite", "bib") for w in warnings),
             "first_error": errors[0]["id"] if errors else None,

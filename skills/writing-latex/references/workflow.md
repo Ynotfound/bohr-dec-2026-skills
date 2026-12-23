@@ -1,51 +1,93 @@
 # writing-latex workflow for LaTeX authoring and compilation tasks
 
-This skill targets tasks where an agent must author, fix, compile or deliver LaTeX sources under a task book and an output contract. Everything below is offline and needs only the Python 3.10+ standard library; no TeX installation is assumed.
+This skill targets tasks where an agent must inspect, repair, verify, build or deliver LaTeX sources under a task book and an output contract. Everything is offline, needs only Python 3.10+ standard library and works from any current directory; no TeX installation is assumed.
 
-## 1. Read the task inputs first
+## 1. Runtime layout
 
-- Locate the task description, the input directory (commonly `/input`) and any resource manifest (for example `environment/resources.yaml`). Read them before running tools.
-- Identify: main `.tex` file, template/spec requirements (required sections, packages, environments, commands, files, forbidden packages), engine hints (magic comment `% !TEX program = ...`, or `fontspec`/`xeCJK`/`unicode-math` implying `xelatex`), bibliography backend, required passes, and the fields the task wants in `result.json`.
-- If requirements live in a spec-like JSON, pass it with `--spec`. If they only appear in prose, encode only the checkable parts as a spec JSON using the keys listed in `references/rules.md`; never edit the original task text.
-
-## 2. Map the output contract
-
-List every field the task wants in `result.json`. `emit` detects common contract keys (`output_contract`, `outputs`, `output`, `expected_output`, `expected_outputs`, `deliverables`, `result_schema`, `contract`) and auto-fills fields whose names match the keyword table in `references/rules.md`. Anything it cannot map stays `null`, is listed in `unfilled_contract_fields` and is appended to `uncertainty`. Supply `--fields extra.json` for task-specific values or custom field names; explicit fields outside the contract are added with a warning.
-
-## 3. Run the pipeline
+When installed as a skill, `SKILL_DIR` is the directory containing `SKILL.md` (official location `/skills/weekly-skill`; in this repository `skills/writing-latex`). Fixed harness paths: `/input/case.json` (runtime input, may also be `/input/task.md` or extra files), work directory `/app/work`, output directory `/app/output`. The zero-argument command is:
 
 ```sh
-python /skills/weekly-skill/scripts/latexcheck.py inspect --project /input/project --spec /tmp/spec.json
-python /skills/weekly-skill/scripts/latexcheck.py check   --project /input/project --spec /tmp/spec.json
-python /skills/weekly-skill/scripts/latexcheck.py repair  --project /input/project --spec /tmp/spec.json --out /tmp/writing-latex-out --verify
-python /skills/weekly-skill/scripts/latexcheck.py log     --log /input/build/main.log --project /tmp/writing-latex-out/repaired
-python /skills/weekly-skill/scripts/latexcheck.py plan    --project /tmp/writing-latex-out/repaired --spec /tmp/spec.json --json /tmp/writing-latex-out/plan.json
-python /skills/weekly-skill/scripts/latexcheck.py emit    --case /input/case.json --out /tmp/writing-latex-out/result.json --repair-out /tmp/writing-latex-out --plan /tmp/writing-latex-out/plan.json --log /input/build/main.log --spec /tmp/spec.json
+python3 "${SKILL_DIR}/scripts/latexcheck.py" run
 ```
 
-Order matters: write `plan.json` before `emit` if the contract includes a build plan; `emit` lists `plan.json` in `target_artifacts` whenever a plan is supplied. `repair --out` must point to a new or empty directory outside the project tree. Exit codes: `0` success, `1` blocking errors remain (`check`), `3` warnings present with `--fail-on warning` (`check`) or errors present with `--fail-on-errors` (`log`), `2` bad input (message on stderr).
+It reads `/input/case.json` (and `/input/task.md` when present), works under `/app/work`, and writes `/app/output/result.json` plus `report.md`, `audit.json`, `plan.json`, `compile.json`, `log_report.json`, `references.json` and the delivered `repaired/` tree. All paths can be overridden with `--case`, `--task`, `--output`, `--work`, `--project`, `--spec`, `--main`, `--log`, `--fields`, `--input-dir`, `--no-compile`, `--compile-timeout`.
 
-## 4. What to do with the output
+## 2. What `run` does, in order
 
-- Trust auto-repairs only after `verify` reports `ok: true` (manifest sha256, reverse replay, no remaining fixable issue, no introduced error). Inspect `changes.json` for the exact lines touched.
-- Hand-fix remaining errors from `manual_review` or the post-repair audit: each issue gives file, line, message and the source evidence. Re-audit the hand-fixed project (`check`) until the gate is not blocked; re-run `repair` only if the fix introduced new fixable issues.
-- If a TeX toolchain is actually available (see `tools_available` in the emitted environment block, or `which pdflatex`), run the plan steps in order (`diagnose`, `bibtex`/`biber`, `build -halt-on-error`, `resolve-references` twice), then feed the real log to `log` and re-emit so `log_findings` reflects the real build. Never claim compilation succeeded without a compiler log or a zero exit code.
-- Respect `status`: `blocked` means do not claim the task is done; `partial` means a repair is unverified or a contract field is unfilled; `complete` means the gate is not blocked and every contract field is non-null. Explain remaining gaps in the `uncertainty` field rather than inventing values.
-- Keep output paths relative to the output directory; do not embed machine-specific absolute paths in deliverables.
+1. Creates the output directory and immediately writes an honest early `result.json` (`status: partial`, `summary.early: true`) so a valid partial artifact exists even if later work is interrupted.
+2. Loads `case.json` tolerantly: invalid JSON or a non-object root is recorded as an input error and the run continues to a final `blocked` result that explains it.
+3. Discovers the project (`tex_case.discover`): embedded file contents or logs in case fields, the `output_contract` spec, a project directory referenced by path fields, `environment/resources.yaml` relative to its own directory (and its parent), a `main.tex` hint, `*.tex` sources scanned in `/input`, and a `.tex`/log outside `/input`. Embedded files are materialized under `/app/work/embedded_files/` and embedded logs under `/app/work/embedded_logs/`.
+4. Copies the discovered project files (text, `.tex`, `.bib`, graphics, data; case/task/resources files excluded) to `/app/work/project` and audits them with the optional template spec.
+5. Runs automatic repair into `/app/work/repair` (only when a main document was found) and delivers `repaired/`, `changes.json`, `manifest.json`, `report.json`.
+6. Adopts manual edits: if `/app/output/repaired/` already exists from an earlier run, differing files are preserved, `hand_edits.json` records unified diffs (`hand-edits/1`), `manifest.json` is regenerated from the delivered tree, and extra delivered files are recorded. Restoration is never silent: missing baseline files are restored and listed.
+7. Re-audits the delivered tree and verifies it (five checks for hand-edited trees, the four standard checks otherwise).
+8. Parses the supplied or discovered compiler log and correlates errors with source lines and `kind`/`hint`; builds the references report; writes the build plan.
+9. Attempts a real compile only when every tool named by the plan exists on `PATH` and `--no-compile` is not given; otherwise `compile.attempted` is false with an explicit reason such as `real compilation was skipped (--no-compile)` or `tools not found in PATH: pdflatex`. A failed compile makes the status `blocked`; a successful one records `build/` artifacts.
+10. Emits the final `result.json`: case_id preserved, all detected `output_contract` fields preserved and auto-filled, unfilled fields left `null` and explained in `uncertainty`, and `report.md` rendered from the same data.
+
+Any unexpected exception inside the pipeline is caught: the run still writes a valid `blocked` `result.json` whose `error` names the failure and whose `uncertainty` explains it.
+
+## 3. Mapping the output contract
+
+`emit_result` searches `case.json` (including nested `case`/`task`/`input`/`data`/`instance`/`problem` objects) for contract keys `output_contract`, `outputs`, `output`, `expected_output`, `expected_outputs`, `deliverables`, `result_schema`, `contract`. Contract values may be a dict, list, comma/semicolon string, or a JSON-Schema-style wrapper (`properties`/`required`/`fields`/`optional`). Fields whose names match the keyword table in `references/rules.md` are filled automatically (summary, verification, changes, artifacts, repaired project, log report, references, issues, plan, compile, environment, sources, manual review, uncertainty, delivered TeX). The rest stay `null` with a warning in `unfilled_contract_fields`.
+
+Fill gaps explicitly with:
+
+```sh
+python3 "${SKILL_DIR}/scripts/latexcheck.py" fill --fields values.json
+```
+
+`fill` patches `/app/output/result.json` by default (or `--result path`), keeps `case_id` even if the patch tries to change it, adds unknown keys to `contract_fields` with a warning, and recomputes `contract_fill`, `unfilled_contract_fields`, `status`, `summary` and `report.md` when it sits next to the result.
+
+## 4. Fixing remaining issues and finishing
+
+- Trust automatic edits only when `verification.ok` is true and the checks (`manifest_match`, `replay_match`, `no_remaining_fixable`, `no_introduced_errors`) pass. `changes.json` lists each line touched; `changes_applied` equals `len(changes)`.
+- Fix remaining errors from `manual_review` or the audit directly in `/app/output/repaired/`. Typical manual fixes:
+
+| issue | example | fix |
+| --- | --- | --- |
+| DOUBLE_SCRIPT | `x__i = 1` | brace the subscript: `x_{i} = 1` |
+| MATH_DOLLAR_ODD | `$E = mc^2.` | close the math shift: `$E = mc^2$` |
+| TABULAR_TOO_MANY_COLS | extra `&` cell in a row | drop or merge the extra cell |
+| CITE_UNDEFINED / REF_UNDEFINED | key missing from `.bib` or label missing | add the entry/label or correct the key |
+| BIB_MISSING | `.bib` file not found | add the file or fix `\bibliography` |
+
+- Re-run the zero-argument `run` command (or `latexcheck run --case ... --output ... --work ...`). The existing `repaired/` tree is treated as adopted hand edits: differences are diffed into `hand_edits.json`, the manifest is regenerated, verification re-audits the delivered tree, and the status becomes `complete` once the gate is not blocked and all contract fields are filled.
+- Compilation honesty: never state that a PDF was produced unless `compile.succeeded` is true with `pdf_produced: true` and `pdf_file` points to a real artifact. When no TeX distribution is available, the result stays static-verified with `compile.attempted: false` and the reason recorded in `compile.reason` and `uncertainty`.
 
 ## 5. Verification checklist before finishing
 
-- `check` on the final project exits `0` (gate `clean` or `warnings`).
-- `verify` on the repair directory reports `ok: true`; all entries in `unapplied` are explained.
-- Every contract field is non-null or covered in `uncertainty` / `manual_review`.
-- Determinism: running `repair` again into a fresh directory produces byte-identical `changes.json`, `manifest.json` and `report.json`.
-- File hygiene: UTF-8 without BOM for JSON outputs, LF newlines, sorted JSON keys, no `__pycache__` or temp files in deliverables.
+- `status` reflects reality: `blocked` with a reason, `partial` with unfilled fields listed, or `complete` with every contract field non-null.
+- `report.md` sections match `result.json` (Audit, Automatic changes, Manual review, Compiler log, Build plan, References, Real compilation, Artifacts, Sources, Uncertainty).
+- `result.json` preserves original `case_id` and every `output_contract` field name (types from the contract object are kept for filled values).
+- Deliverable paths in `target_artifacts` exist under the output directory; JSON is UTF-8 without BOM, LF newlines, sorted keys.
+- Determinism: re-running `repair` into a fresh directory yields byte-identical `changes.json`, `manifest.json` and `report.json`.
+- File hygiene: no `__pycache__`, `.pyc` or temp files in deliverables.
 
-## 6. Limits and failure modes
+## 6. Other subcommands
 
-- Static analysis only: a clean static gate does not prove the document compiles; likewise a log is only as good as the run that produced it.
+For step-by-step inspection or debugging the library directly:
+
+```sh
+python3 "${SKILL_DIR}/scripts/latexcheck.py" inspect --project /path/to/project --spec spec.json
+python3 "${SKILL_DIR}/scripts/latexcheck.py" check   --project /path/to/project --spec spec.json
+python3 "${SKILL_DIR}/scripts/latexcheck.py" repair  --project /path/to/project --spec spec.json --out /tmp/wl-out --verify
+python3 "${SKILL_DIR}/scripts/latexcheck.py" verify  --out /tmp/wl-out --spec spec.json
+python3 "${SKILL_DIR}/scripts/latexcheck.py" log     --log build.log --project /tmp/wl-out/repaired
+python3 "${SKILL_DIR}/scripts/latexcheck.py" plan    --project /tmp/wl-out/repaired --spec spec.json --json /tmp/wl-out/plan.json
+python3 "${SKILL_DIR}/scripts/latexcheck.py" emit    --case /input/case.json --out /tmp/wl-out/result.json --repair-out /tmp/wl-out --plan /tmp/wl-out/plan.json --log build.log --spec spec.json
+python3 "${SKILL_DIR}/scripts/latexcheck.py" compare --naive /tmp/a --full /tmp/wl-out
+python3 "${SKILL_DIR}/scripts/latexcheck.py" demo --out /tmp/wl-demo
+```
+
+Exit codes: `0` success, `1` blocking errors remain (`check`) or the `run` pipeline ended in an unexpected failure, `2` bad input (message on stderr), `3` warnings present with `--fail-on warning` (`check`) or errors present with `--fail-on-errors` (`log`).
+
+## 7. Limits and failure modes
+
+- Static analysis only: a clean static gate does not prove the document compiles; a log is only as good as the run that produced it.
+- Discovery is heuristic: it covers the common harness layouts above, but a case that hides sources behind unusual field names or non-standard wrappers should be supplied with `--project`/`--spec`/`--main`. The result records `notes` and `warnings` explaining what was chosen.
 - Package and command tables are finite; `CMD_UNKNOWN` and `PKG_UNKNOWN_FOR_ENV` are advisories and may be false positives.
-- Repair scope is deliberately narrow (four rules); structural, math, table and reference errors need manual edits.
+- Repair scope is deliberately narrow (six rules); structural, math, table and reference errors need manual edits as in the table above.
 - Log parsing covers classic `! ...` + `l.NN` output and `-file-line-error`; hard-wrapped lines are rejoined at 79 characters; cascade detection is heuristic and unusual multi-file job names may need manual inspection.
 - Non-UTF-8 project files raise `SOURCE_NOT_UTF8` and are left untouched by repair until converted to UTF-8.
 - The bundled `assets/sample_project`, `assets/sample_log.txt` and `assets/spec.json` are fictional synthetic examples for self-tests and demos; they are not an official task or scoring set. The sample bibliography ships as plain text `assets/sample_project/refs_bib.txt` (a `.bib` database kept with a `.txt` extension because the submission package only accepts whitelisted text file types); `demo` and the tests copy the sample to a temporary directory and restore it as `refs.bib` there before auditing, so copy and rename it yourself before running `check` directly on the bundled directory.

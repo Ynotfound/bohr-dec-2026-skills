@@ -1,23 +1,30 @@
 #!/usr/bin/env python3
 """latexcheck: offline LaTeX preflight, minimal repair, TeX log attribution and result.json emission.
 
-Commands: inspect, check, repair, verify, log, plan, emit, compare, demo.
-Exit codes: 0 ok, 1 blocking errors / failed verification, 2 bad input, 3 strict warning gate.
+Commands: run (harness entry), inspect, check, repair, verify, log, plan, emit, fill, compare, demo.
+Exit codes: 0 ok (run) / ok, 1 blocking errors / failed verification, 2 bad input, 3 strict warning gate.
 """
 from __future__ import annotations
 
 import argparse
+import difflib
 import shutil
+import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
-from latex_io import dump_json, load_json
-from tex_build import build_plan, emit_result, run_compare
+from latex_io import dump_json, load_json, sha256_bytes, sha256_file
+from tex_build import (
+    build_plan, build_references_report, emit_result, fill_result, plan_from_report,
+    render_report, run_compare,
+)
+from tex_case import discover, list_project_files
 from tex_log import correlate_errors, parse_log
-from tex_repair import repair_project, verify_repair
+from tex_repair import issue_fingerprint, repair_project, verify_repair
 from tex_rules import normalize_spec
-from tex_scan import audit_project
+from tex_scan import audit_project, summarize
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 ASSETS = SKILL_ROOT / "assets"
@@ -219,6 +226,31 @@ def cmd_emit(args):
     return EXIT_OK
 
 
+def cmd_fill(args):
+    result_path = Path(args.result)
+    data = load_json(result_path)
+    if not isinstance(data, dict):
+        raise ValueError("result file must contain a JSON object")
+    fields = load_json(args.fields)
+    if not isinstance(fields, dict):
+        raise ValueError("fields file must contain a JSON object mapping field names to values")
+    updated = fill_result(data, fields)
+    dump_json(result_path, updated)
+    fill = updated["contract_fill"]
+    changed = updated.get("filled_in_this_call") or []
+    print("fill: status %s | contract %d/%d fields filled | updated: %s"
+          % (updated["status"], fill["filled"], fill["total"], ", ".join(changed) or "-"))
+    for name in fill["missing"]:
+        print("  still missing: " + name)
+    report_path = result_path.parent / "report.md"
+    if report_path.is_file():
+        try:
+            report_path.write_text(render_report(updated), encoding="utf-8", newline="\n")
+        except OSError:
+            pass
+    return EXIT_OK
+
+
 def cmd_compare(args):
     spec = _load_spec(args.spec)
     log_text = _read_text(args.log, "log") if args.log else None
@@ -287,10 +319,583 @@ def cmd_demo(args):
     return EXIT_OK if ver["ok"] else EXIT_FAIL
 
 
+def _hand_verify(pre, final_audit, hand_info):
+    rem = [i for i in (final_audit.get("issues") or []) if i.get("fixable")]
+
+    def counts(report):
+        out = {}
+        for item in (report or {}).get("issues") or []:
+            if item.get("severity") == "error":
+                fp = issue_fingerprint(item)
+                out[fp] = out.get(fp, 0) + 1
+        return out
+
+    pre_counts, post_counts = counts(pre), counts(final_audit)
+    introduced = [{"fingerprint": fp, "pre": pre_counts.get(fp, 0), "post": post_counts[fp]}
+                  for fp in sorted(post_counts) if post_counts[fp] > pre_counts.get(fp, 0)]
+    errors = []
+    if rem:
+        errors.append("hand-edited tree still has %d fixable issue(s): %s"
+                      % (len(rem), ", ".join(i["id"] + ":" + i["code"] for i in rem[:10])))
+    if introduced:
+        errors.append("hand edits introduced %d new error fingerprint(s): %s"
+                      % (len(introduced), ", ".join(x["fingerprint"] for x in introduced[:10])))
+    checks = {"verification_ran": True, "hand_edits_adopted": True,
+              "no_remaining_fixable": not rem, "no_introduced_errors": not introduced,
+              "manifest_regenerated": True}
+    return {"ok": not errors, "checks": checks, "errors": errors, "remaining_fixable": rem,
+            "introduced_errors": introduced, "hand_edits": hand_info,
+            "pre_summary": summarize(pre) if pre else None,
+            "post_summary": summarize(final_audit) if final_audit else None,
+            "note": "replay verification applies to the automatic baseline in changes.json; "
+                    "hand-edited files were verified by re-audit and the diff is stored in hand_edits.json"}
+
+
+def attempt_compile(repaired_dir, plan, out_dir, work_dir, timeout=90):
+    """Run the planned build sequence in a scratch copy when the tools really exist in PATH."""
+    engine = (plan or {}).get("engine") or "pdflatex"
+    job = (plan or {}).get("jobname") or "main"
+    steps = (plan or {}).get("steps") or []
+    result = {"attempted": False, "engine": engine, "reason": None, "steps_run": 0,
+              "returncodes": [], "succeeded": False, "pdf_produced": False,
+              "log_file": None, "pdf_file": None, "log_summary": None, "duration_seconds": 0.0}
+    if not repaired_dir or not Path(repaired_dir).is_dir():
+        result["reason"] = "no repaired project directory"
+        return result, None
+    tools = []
+    for st in steps:
+        tool = st.get("tool")
+        if tool and tool not in tools:
+            tools.append(tool)
+    missing = [t for t in tools if not shutil.which(t)]
+    if missing or not steps:
+        result["reason"] = ("tools not found in PATH: " + ", ".join(missing)) if missing else "empty build plan"
+        return result, None
+    start = time.time()
+    src = Path(work_dir) / "build" / "src"
+    try:
+        if src.exists():
+            shutil.rmtree(src)
+        shutil.copytree(repaired_dir, src)
+    except OSError as exc:
+        result["reason"] = "could not stage build copy: " + type(exc).__name__
+        return result, None
+    result["attempted"] = True
+    last_rc = 0
+    stopped = None
+    for st in steps:
+        tool = st.get("tool")
+        cmd = [tool] + [str(a) for a in (st.get("args") or [])]
+        repeat = max(1, int(st.get("repeat") or 1))
+        build_failed = False
+        for _ in range(repeat):
+            try:
+                proc = subprocess.run(cmd, cwd=str(src), stdout=subprocess.PIPE,
+                                      stderr=subprocess.STDOUT, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                stopped = "%s timed out after %ds" % (tool, timeout)
+                break
+            except OSError as exc:
+                stopped = "could not start %s: %s" % (tool, type(exc).__name__)
+                break
+            result["steps_run"] += 1
+            last_rc = proc.returncode
+            result["returncodes"].append({"step": st.get("name"), "tool": tool, "returncode": proc.returncode})
+            if st.get("name") == "build" and proc.returncode != 0:
+                build_failed = True
+                break
+        if stopped or build_failed:
+            break
+    result["duration_seconds"] = round(time.time() - start, 2)
+    log_src = src / (job + ".log")
+    pdf_src = src / (job + ".pdf")
+    out_build = Path(out_dir) / "build"
+    try:
+        out_build.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        out_build = None
+    compile_log_report = None
+    if log_src.is_file():
+        try:
+            if out_build is not None:
+                shutil.copyfile(log_src, out_build / (job + ".log"))
+                result["log_file"] = "build/" + job + ".log"
+            text = log_src.read_text("utf-8", errors="replace")
+            compile_log_report = parse_log(text, None)
+            c = compile_log_report["counts"]
+            result["log_summary"] = {"errors": c["errors"], "root_errors": c["root_errors"],
+                                     "cascades": c["cascades"], "warnings": c["warnings"],
+                                     "rerun_suggested": compile_log_report.get("rerun_suggested")}
+        except OSError:
+            compile_log_report = None
+    if pdf_src.is_file():
+        result["pdf_produced"] = True
+        if out_build is not None:
+            try:
+                shutil.copyfile(pdf_src, out_build / (job + ".pdf"))
+                result["pdf_file"] = "build/" + job + ".pdf"
+            except OSError:
+                result["pdf_file"] = None
+    if stopped:
+        result["reason"] = stopped
+    clean_log = bool(result["log_summary"]) and result["log_summary"]["errors"] == 0
+    result["succeeded"] = bool(result["attempted"] and not stopped and last_rc == 0 and clean_log)
+    if result["attempted"] and not result["succeeded"] and not result["reason"]:
+        if result["log_summary"] and result["log_summary"]["errors"]:
+            result["reason"] = "compilation log still contains %d error(s)" % result["log_summary"]["errors"]
+        elif last_rc != 0:
+            result["reason"] = "engine exited with status %d" % last_rc
+        else:
+            result["reason"] = "compilation did not produce a clean log"
+    return result, compile_log_report
+
+
+def _run_pipeline(args, case, out, case_path, case_error):
+    work = Path(args.work)
+    try:
+        work.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise RuntimeError("work directory could not be created: " + type(exc).__name__) from None
+    notes = []
+    disc_warnings = []
+    task_path = Path(args.task)
+    extra_roots = [args.input_dir] if getattr(args, "input_dir", None) else []
+    if args.project:
+        psrc = Path(args.project)
+        if not psrc.is_dir():
+            raise ValueError("project path is not a directory: " + psrc.name)
+        root = psrc.resolve()
+        spec_obj = None
+        if args.spec:
+            try:
+                spec_obj = load_json(args.spec)
+            except (ValueError, OSError) as exc:
+                notes.append("spec argument could not be read: " + str(exc)[:100])
+        disc = {"case": case, "case_path": str(case_path) if case_path.is_file() else None,
+                "case_label": case_path.name if case_path.is_file() else None,
+                "task_label": task_path.name if task_path.is_file() else None,
+                "task_text": "", "project_root": str(root),
+                "project_source": "explicit --project directory",
+                "project_files": list_project_files(root, warnings=disc_warnings),
+                "main_hint": args.main, "logs": [], "spec": spec_obj,
+                "spec_source": "spec argument" if spec_obj else None,
+                "resources_yaml": None, "embedded_files": [], "notes": [], "warnings": disc_warnings}
+    else:
+        try:
+            disc = discover(case_path=case_path if case_path.is_file() else None,
+                            task_path=task_path if task_path.is_file() else None,
+                            case=case, work_dir=work, extra_roots=extra_roots,
+                            warnings=disc_warnings)
+        except Exception as exc:
+            disc = {"case": case, "case_path": None,
+                    "case_label": case_path.name if case_path.is_file() else None,
+                    "task_label": task_path.name if task_path.is_file() else None,
+                    "task_text": "", "project_root": None, "project_source": None,
+                    "project_files": [], "main_hint": None, "logs": [], "spec": None,
+                    "spec_source": None, "resources_yaml": None, "embedded_files": [],
+                    "notes": [], "warnings": disc_warnings}
+            notes.append("discovery failed (" + type(exc).__name__ + "); continuing with an empty project")
+    if case_error:
+        notes.append(case_error)
+    for w in disc_warnings:
+        notes.append("discovery: " + str(w))
+    for n in disc.get("notes") or []:
+        notes.append("discovery note: " + str(n))
+
+    spec = None
+    raw_spec = None
+    if args.spec:
+        raw_spec = load_json(args.spec)
+    elif disc.get("spec") is not None:
+        raw_spec = disc["spec"]
+    if raw_spec is not None:
+        try:
+            spec = normalize_spec(raw_spec)
+        except ValueError as exc:
+            notes.append("template spec ignored: " + str(exc))
+    spec_source = "spec argument" if args.spec else disc.get("spec_source")
+
+    project_copy = work / "project"
+    if project_copy.exists():
+        shutil.rmtree(project_copy, ignore_errors=True)
+    project_copy.mkdir(parents=True, exist_ok=True)
+    copied = []
+    src_root = disc.get("project_root")
+    if src_root:
+        for rel in disc.get("project_files") or []:
+            try:
+                src = Path(src_root) / rel
+                dst = project_copy / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, dst)
+                copied.append(rel)
+            except OSError:
+                notes.append("could not copy project file: " + rel)
+    else:
+        notes.append("no LaTeX project was found in the input; the audit reports MAIN_NOT_FOUND")
+    main_hint = args.main or disc.get("main_hint")
+    if main_hint and not (project_copy / main_hint).is_file():
+        notes.append("main hint is not present in the staged project: " + str(main_hint))
+        main_hint = None
+    try:
+        pre = audit_project(str(project_copy), main=main_hint, spec=spec)
+    except ValueError as exc:
+        notes.append("audit failed: " + str(exc))
+        pre = audit_project(str(project_copy), main=None, spec=spec)
+    main_rel = pre.get("main") if (pre.get("main") and (project_copy / pre["main"]).is_file()) else None
+
+    repair_dir = work / "repair"
+    if repair_dir.exists():
+        shutil.rmtree(repair_dir, ignore_errors=True)
+    repair = None
+    if main_rel:
+        try:
+            repair = repair_project(str(project_copy), main=main_rel, spec=spec, out_dir=str(repair_dir))
+        except ValueError as exc:
+            notes.append("automatic repair was not run: " + str(exc))
+        except OSError as exc:
+            notes.append("automatic repair failed: " + type(exc).__name__)
+    else:
+        notes.append("automatic repair was not run because no main document was found")
+
+    delivered_repaired = out / "repaired"
+    hand_edits, hand_extra, restored = [], [], []
+    adopted = False
+    hand_info = None
+    if repair is not None:
+        base_repaired = repair_dir / "repaired"
+        pre_existing = delivered_repaired.is_dir() and any(p.is_file() for p in delivered_repaired.rglob("*"))
+        if pre_existing:
+            adopted = True
+            base_files = sorted(p.relative_to(base_repaired).as_posix()
+                                for p in base_repaired.rglob("*") if p.is_file())
+            existing_files = {p.relative_to(delivered_repaired).as_posix()
+                              for p in delivered_repaired.rglob("*") if p.is_file()}
+            for rel in base_files:
+                src = base_repaired / rel
+                dst = delivered_repaired / rel
+                if not dst.is_file():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src, dst)
+                    restored.append(rel)
+                    continue
+                old_b, new_b = src.read_bytes(), dst.read_bytes()
+                if old_b == new_b:
+                    continue
+                entry = {"file": rel, "baseline_sha256": sha256_bytes(old_b),
+                         "adopted_sha256": sha256_bytes(new_b),
+                         "baseline_bytes": len(old_b), "adopted_bytes": len(new_b),
+                         "binary": False, "diff": None, "lines_added": None, "lines_removed": None}
+                try:
+                    old_lines = old_b.decode("utf-8").split("\n")
+                    new_lines = new_b.decode("utf-8").split("\n")
+                    diff = list(difflib.unified_diff(old_lines, new_lines, fromfile="baseline/" + rel,
+                                                     tofile="repaired/" + rel, lineterm=""))
+                    entry["diff"] = diff[:200]
+                    entry["diff_truncated"] = len(diff) > 200
+                    entry["lines_added"] = sum(1 for l in diff if l.startswith("+") and not l.startswith("+++"))
+                    entry["lines_removed"] = sum(1 for l in diff if l.startswith("-") and not l.startswith("---"))
+                except UnicodeDecodeError:
+                    entry["binary"] = True
+                hand_edits.append(entry)
+            for rel in sorted(existing_files - set(base_files)):
+                p = delivered_repaired / rel
+                hand_extra.append({"file": rel, "sha256": sha256_file(p), "bytes": p.stat().st_size})
+        else:
+            if delivered_repaired.exists():
+                shutil.rmtree(delivered_repaired, ignore_errors=True)
+            shutil.copytree(base_repaired, delivered_repaired)
+        for name in ("changes.json", "report.json"):
+            try:
+                shutil.copyfile(repair_dir / name, out / name)
+            except OSError:
+                notes.append("could not copy " + name + " into the output directory")
+        orig_hashes = {}
+        changes_doc = None
+        try:
+            changes_doc = load_json(repair_dir / "changes.json")
+            orig_hashes = {rel: (fm or {}).get("sha256_original")
+                           for rel, fm in (changes_doc.get("files") or {}).items()}
+        except (ValueError, OSError):
+            orig_hashes = {}
+        files_entries = []
+        for p in sorted(delivered_repaired.rglob("*")):
+            if p.is_file():
+                rel = p.relative_to(delivered_repaired).as_posix()
+                digest = sha256_file(p)
+                files_entries.append({"path": rel, "bytes": p.stat().st_size, "sha256": digest,
+                                      "modified": orig_hashes.get(rel) != digest})
+        manifest = dict(repair.get("manifest") or {})
+        manifest["files"] = files_entries
+        manifest["file_count"] = len(files_entries)
+        manifest["total_bytes"] = sum(f["bytes"] for f in files_entries)
+        manifest["hand_edited_files"] = sorted(e["file"] for e in hand_edits)
+        manifest["method"] = "regenerated from the delivered repaired/ tree"
+        dump_json(out / "manifest.json", manifest)
+        hand_files = sorted(e["file"] for e in hand_edits)
+        if changes_doc is not None and (hand_edits or hand_extra):
+            changes_doc["hand_edits_file"] = "hand_edits.json"
+            changes_doc["hand_edited_files"] = hand_files
+            changes_doc["adopted_extra_files"] = sorted(e["file"] for e in hand_extra)
+            dump_json(out / "changes.json", changes_doc)
+        repair["manifest"] = manifest
+        hand_count = len(hand_edits) + len(hand_extra)
+        if hand_count:
+            dump_json(out / "hand_edits.json", {
+                "schema": "writing-latex/hand-edits/1",
+                "adoption": "existing output/repaired files were kept instead of the baseline repair",
+                "files": hand_edits, "extra_files": hand_extra,
+                "restored_missing_files": restored})
+        else:
+            try:
+                if (out / "hand_edits.json").is_file():
+                    (out / "hand_edits.json").unlink()
+            except OSError:
+                notes.append("a stale hand_edits.json could not be removed")
+        hand_info = {"detected": bool(hand_count), "count": hand_count,
+                     "file": "hand_edits.json" if hand_count else None,
+                     "files": sorted(hand_files + [e["file"] for e in hand_extra]),
+                     "lines_added": sum(e.get("lines_added") or 0 for e in hand_edits),
+                     "lines_removed": sum(e.get("lines_removed") or 0 for e in hand_edits)}
+        if restored:
+            notes.append("restored %d file(s) missing from the delivered repaired/ tree: %s"
+                         % (len(restored), ", ".join(restored[:8])))
+        if adopted:
+            notes.append("existing output/repaired was kept as manually edited: %d modified, %d extra file(s)"
+                         % (len(hand_edits), len(hand_extra)))
+
+    if repair is not None and delivered_repaired.is_dir():
+        try:
+            final_audit = audit_project(str(delivered_repaired), main=main_rel, spec=spec)
+        except ValueError as exc:
+            notes.append("final audit failed: " + str(exc))
+            final_audit = pre
+    else:
+        final_audit = pre
+
+    verify = None
+    if repair is not None and delivered_repaired.is_dir():
+        if (hand_info or {}).get("count"):
+            verify = _hand_verify(pre, final_audit, hand_info)
+        else:
+            try:
+                verify = verify_repair(str(out), spec=spec)
+            except (ValueError, OSError) as exc:
+                notes.append("repair verification could not run: " + str(exc))
+                verify = {"ok": False, "checks": {"verification_ran": False}, "errors": [str(exc)],
+                          "remaining_fixable": None, "introduced_errors": None}
+
+    plan = None
+    if final_audit is not None and final_audit.get("main"):
+        try:
+            plan = plan_from_report(str(delivered_repaired), final_audit)
+            dump_json(out / "plan.json", plan)
+        except ValueError as exc:
+            notes.append("build plan skipped: " + str(exc))
+            plan = None
+
+    log_report = None
+    log_label = None
+    if args.log:
+        try:
+            log_text = _read_text(args.log, "log")
+            log_label = Path(args.log).name
+            log_report = parse_log(log_text, pre.get("project_files"))
+            correlate_errors(log_report, str(project_copy))
+        except (ValueError, OSError) as exc:
+            notes.append("explicit log could not be parsed: " + str(exc))
+            log_report = None
+            log_label = None
+    elif disc.get("logs"):
+        entry = disc["logs"][0]
+        log_label = entry.get("label")
+        try:
+            log_report = parse_log(entry.get("_text") or "", pre.get("project_files"))
+            correlate_errors(log_report, str(project_copy))
+        except Exception as exc:
+            notes.append("discovered log could not be parsed: " + type(exc).__name__)
+            log_report = None
+            log_label = None
+    if log_report is not None:
+        log_report["source"] = log_label
+        dump_json(out / "log_report.json", log_report)
+
+    ref_report = None
+    if final_audit is not None and final_audit.get("main"):
+        ref_report = build_references_report(final_audit)
+        dump_json(out / "references.json", ref_report)
+
+    compiled = {"attempted": False, "engine": (plan or {}).get("engine"), "reason": None,
+                "succeeded": False, "pdf_produced": False, "steps_run": 0, "returncodes": [],
+                "log_file": None, "pdf_file": None, "log_summary": None, "duration_seconds": 0.0}
+    compile_artifacts = []
+    if args.no_compile:
+        compiled["reason"] = "real compilation was skipped (--no-compile)"
+    elif plan is None:
+        compiled["reason"] = "no build plan was available"
+    elif repair is not None and delivered_repaired.is_dir():
+        try:
+            compiled, compile_log_report = attempt_compile(
+                str(delivered_repaired), plan, str(out), str(work), timeout=args.compile_timeout)
+        except Exception as exc:
+            compiled = dict(compiled)
+            compiled["reason"] = "compile helper failed: " + type(exc).__name__
+            compile_log_report = None
+        if compiled.get("attempted"):
+            if compile_log_report is not None and final_audit is not None:
+                try:
+                    correlate_errors(compile_log_report, str(delivered_repaired))
+                except Exception:
+                    pass
+            if compiled.get("log_file") or compiled.get("pdf_file"):
+                compile_artifacts.append("build/")
+            if compile_log_report is not None and log_report is None:
+                compile_log_report["source"] = compiled.get("log_file") or "compile log"
+                log_report = compile_log_report
+                log_label = compile_log_report["source"]
+                dump_json(out / "log_report.json", log_report)
+            elif compile_log_report is not None:
+                try:
+                    dump_json(out / "build" / "compile_log_report.json", compile_log_report)
+                    compile_artifacts.append("build/compile_log_report.json")
+                except OSError:
+                    pass
+    else:
+        compiled["reason"] = "no delivered project was available to compile"
+    dump_json(out / "compile.json", compiled)
+
+    dump_json(out / "audit.json", final_audit)
+
+    main_tex = None
+    if main_rel and delivered_repaired.is_dir():
+        try:
+            main_tex = (delivered_repaired / main_rel).read_text("utf-8")
+            if len(main_tex) > 150000:
+                main_tex = main_tex[:150000] + "\n% [truncated by latexcheck]"
+        except (OSError, UnicodeDecodeError):
+            main_tex = None
+
+    inputs = {"case_file": disc.get("case_label"), "task_file": disc.get("task_label"),
+              "resources_yaml": disc.get("resources_yaml"),
+              "project_source": disc.get("project_source"),
+              "project_files": copied, "main": main_rel,
+              "spec_source": spec_source, "log": log_label,
+              "logs_found": [l.get("label") for l in disc.get("logs") or []],
+              "embedded_files": disc.get("embedded_files") or []}
+    extra = {"inputs": inputs, "hand_edits": hand_info, "tex": main_tex}
+
+    extra_artifacts = ["audit.json", "compile.json", "report.md"]
+    if plan is not None:
+        extra_artifacts.append("plan.json")
+    if log_report is not None:
+        extra_artifacts.append("log_report.json")
+    if ref_report is not None:
+        extra_artifacts.append("references.json")
+    if (hand_info or {}).get("detected"):
+        extra_artifacts.append("hand_edits.json")
+    extra_artifacts.extend(compile_artifacts)
+
+    fields = None
+    if getattr(args, "fields", None):
+        try:
+            loaded = load_json(args.fields)
+            if isinstance(loaded, dict):
+                fields = loaded
+            else:
+                notes.append("--fields must contain a JSON object; ignored")
+        except (ValueError, OSError) as exc:
+            notes.append("--fields could not be read: " + str(exc)[:100])
+
+    result = emit_result(case, audit=final_audit, plan=plan, log_report=log_report,
+                         repair=repair, verify=verify, fields=fields,
+                         out_path=str(out / "result.json"), compiled=compiled, extra=extra,
+                         notes=notes, extra_artifacts=extra_artifacts)
+    try:
+        (out / "report.md").write_text(render_report(result), encoding="utf-8", newline="\n")
+    except OSError:
+        notes.append("report.md could not be written")
+    return result
+
+
+def cmd_run(args):
+    out = Path(args.output)
+    result_path = out / "result.json"
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print("error: cannot create output directory (" + type(exc).__name__ + ")", file=sys.stderr)
+        return EXIT_INPUT
+    case = {}
+    case_error = None
+    case_path = Path(args.case)
+    if case_path.is_file():
+        try:
+            case = load_json(case_path)
+            if not isinstance(case, dict):
+                case_error = "case JSON root is not an object"
+                case = {}
+        except (ValueError, OSError) as exc:
+            case_error = "case JSON could not be parsed: " + str(exc)[:120]
+            case = {}
+    else:
+        case_error = "case file was not found: " + case_path.name
+    try:
+        emit_result(case, early=True, out_path=str(result_path))
+    except Exception as exc:
+        try:
+            dump_json(result_path, {"schema": "writing-latex/result/1", "case_id": "unknown",
+                                    "status": "partial", "note": "early honest partial result",
+                                    "error": type(exc).__name__})
+        except Exception:
+            pass
+    try:
+        result = _run_pipeline(args, case, out, case_path, case_error)
+    except Exception as exc:
+        msg = "pipeline stopped unexpectedly: " + type(exc).__name__ + ": " + str(exc)[:180]
+        try:
+            result = emit_result(case, failure=msg, out_path=str(result_path),
+                                 extra_artifacts=["report.md"])
+            try:
+                (out / "report.md").write_text(render_report(result), encoding="utf-8", newline="\n")
+            except OSError:
+                pass
+        except Exception:
+            print("error: " + msg, file=sys.stderr)
+            return EXIT_FAIL
+        print("run: " + msg, file=sys.stderr)
+    fill = result.get("contract_fill") or {"filled": 0, "total": 0, "missing": []}
+    print("run: status %s | gate %s | contract %d/%d | changes %s | verify %s"
+          % (result.get("status"), (result.get("summary") or {}).get("gate"),
+             fill["filled"], fill["total"], len(result.get("changes") or []),
+             (result.get("verification") or {}).get("ok")))
+    print("run: wrote result.json for case %s" % result.get("case_id"))
+    for name in fill.get("missing") or []:
+        print("  unfilled field: " + name + " (patch later with: latexcheck fill --fields fields.json)")
+    return EXIT_OK
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="latexcheck",
                                 description="Offline LaTeX preflight, repair, log attribution and result emission.")
     sub = p.add_subparsers(dest="command", required=True)
+    sp = sub.add_parser("run", help="harness entry: discover inputs, audit, repair, log, plan, emit result.json")
+    sp.add_argument("--case", default="/input/case.json")
+    sp.add_argument("--task", default="/input/task.md")
+    sp.add_argument("--output", default="/app/output")
+    sp.add_argument("--work", default="/app/work")
+    sp.add_argument("--project", help="override discovery and use this project directory")
+    sp.add_argument("--spec")
+    sp.add_argument("--main")
+    sp.add_argument("--log")
+    sp.add_argument("--fields")
+    sp.add_argument("--no-compile", action="store_true")
+    sp.add_argument("--compile-timeout", type=int, default=90)
+    sp.add_argument("--input-dir", help="additional directory to search for case materials")
+    sp.set_defaults(func=cmd_run)
+    sp = sub.add_parser("fill", help="patch explicit values into result.json and recompute honest fill/status")
+    sp.add_argument("--result", default="/app/output/result.json")
+    sp.add_argument("--fields", required=True)
+    sp.set_defaults(func=cmd_fill)
     sp = sub.add_parser("inspect", help="full audit report as text")
     sp.add_argument("--project", required=True)
     sp.add_argument("--main")

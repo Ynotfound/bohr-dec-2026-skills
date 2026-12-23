@@ -1,0 +1,273 @@
+{
+ "note": "Synthetic fictional truth table for the demo case; it describes invented records only and is not an official score.",
+ "case_id": "fictional-demo-001",
+ "windows": {
+  "W1": [
+   "2025-04-01",
+   "2025-04-08"
+  ],
+  "W2": [
+   "2025-04-08",
+   "2025-04-15"
+  ],
+  "W3": [
+   "2025-04-15",
+   "2025-04-22"
+  ],
+  "W4": [
+   "2025-04-22",
+   "2025-04-29"
+  ],
+  "W5": [
+   "2025-04-29",
+   "2025-05-06"
+  ]
+ },
+ "works": {
+  "ev_1001_new": {
+   "match": [
+    "10.5555/st.2025.1001",
+    "arxiv:2504.00101",
+    "interphase chemistry of li metal anodes in sulfide solid electrolytes"
+   ],
+   "expected_window": "W1",
+   "expected_kinds": [
+    "new_work"
+   ],
+   "notify": true
+  },
+  "ev_1002_new": {
+   "match": [
+    "10.5555/st.2025.1002"
+   ],
+   "expected_window": "W1",
+   "expected_kinds": [
+    "new_work"
+   ],
+   "notify": true
+  },
+  "ev_1004_new": {
+   "match": [
+    "10.5555/st.2025.1004"
+   ],
+   "expected_window": "W1",
+   "expected_kinds": [
+    "new_work"
+   ],
+   "notify": true
+  },
+  "ev_preprint_new": {
+   "match": [
+    "10.5555/st.2025.1010",
+    "arxiv:2504.00102",
+    "solid electrolyte interphase growth on lithium metal anodes"
+   ],
+   "expected_window": "W1",
+   "expected_kinds": [
+    "new_work"
+   ],
+   "notify": true
+  },
+  "ev_1006_new": {
+   "match": [
+    "10.5555/st.2025.1006"
+   ],
+   "expected_window": "W1",
+   "expected_kinds": [
+    "new_work"
+   ],
+   "notify": true
+  },
+  "ev_1003_new": {
+   "match": [
+    "10.5555/st.2025.1003"
+   ],
+   "expected_window": "W2",
+   "expected_kinds": [
+    "new_work"
+   ],
+   "notify": true
+  },
+  "ev_pubver": {
+   "match": [
+    "10.5555/st.2025.1010",
+    "arxiv:2504.00102",
+    "solid electrolyte interphase growth on lithium metal anodes revised model"
+   ],
+   "expected_window": "W2",
+   "expected_kinds": [
+    "published_version"
+   ],
+   "notify": true
+  },
+  "ev_1011_new": {
+   "match": [
+    "10.5555/st.2025.1011",
+    "arxiv:2504.00103",
+    "interphase resistance in lithium metal solid electrolytes"
+   ],
+   "expected_window": "W2",
+   "expected_kinds": [
+    "new_work"
+   ],
+   "notify": true
+  },
+  "ev_1013_new": {
+   "match": [
+    "10.5555/st.2025.1013"
+   ],
+   "expected_window": "W2",
+   "expected_kinds": [
+    "new_work"
+   ],
+   "notify": true
+  },
+  "ev_1014_new": {
+   "match": [
+    "10.5555/st.2025.1014"
+   ],
+   "expected_window": "W2",
+   "expected_kinds": [
+    "new_work"
+   ],
+   "notify": true
+  },
+  "ev_1012_new": {
+   "match": [
+    "10.5555/st.2025.1012"
+   ],
+   "expected_window": "W3",
+   "expected_kinds": [
+    "new_work"
+   ],
+   "notify": true
+  },
+  "ev_1001_retract": {
+   "match": [
+    "10.5555/st.2025.1001"
+   ],
+   "expected_window": "W3",
+   "expected_kinds": [
+    "retraction"
+   ],
+   "notify": true
+  },
+  "ev_1002_corr": {
+   "match": [
+    "10.5555/st.2025.1002"
+   ],
+   "expected_window": "W3",
+   "expected_kinds": [
+    "correction"
+   ],
+   "notify": true
+  },
+  "ev_1016_new": {
+   "match": [
+    "10.5555/st.2025.1016"
+   ],
+   "expected_window": "W3",
+   "expected_kinds": [
+    "new_work"
+   ],
+   "notify": true
+  },
+  "ev_1017_new": {
+   "match": [
+    "10.5555/st.2025.1017"
+   ],
+   "expected_window": "W3",
+   "expected_kinds": [
+    "new_work"
+   ],
+   "notify": true
+  },
+  "ev_1018_new": {
+   "match": [
+    "10.5555/st.2025.1018"
+   ],
+   "expected_window": "W4",
+   "expected_kinds": [
+    "new_work"
+   ],
+   "notify": true
+  },
+  "ev_1019_new": {
+   "match": [
+    "10.5555/st.2025.1019"
+   ],
+   "expected_window": "W4",
+   "expected_kinds": [
+    "new_work"
+   ],
+   "notify": true
+  },
+  "ev_arxiv_revision": {
+   "match": [
+    "10.5555/st.2025.1010",
+    "arxiv:2504.00102",
+    "solid electrolyte interphase growth on lithium metal anodes revised model v3"
+   ],
+   "expected_window": "W4",
+   "expected_kinds": [
+    "revision"
+   ],
+   "notify": true
+  },
+  "ev_offtopic_excluded": {
+   "match": [
+    "10.5555/st.2025.1015"
+   ],
+   "expected_window": "W2",
+   "notify": false
+  },
+  "ev_external_notice": {
+   "match": [
+    "10.5555/st.2025.9999.retract"
+   ],
+   "expected_window": "W3",
+   "notify": false
+  },
+  "ev_preprint_linked": {
+   "match": [
+    "arxiv:2504.00103",
+    "10.5555/st.2025.1011"
+   ],
+   "expected_window": "W3",
+   "notify": false
+  }
+ },
+ "records": {
+  "R0001": "notified_new_work",
+  "R0002": "notified_new_work",
+  "R0003": "out_of_window_future",
+  "R0004": "notified_new_work",
+  "R0005": "needs_review",
+  "R0006": "notified_new_work",
+  "R0007": "out_of_window_past",
+  "R0008": "merged_duplicate",
+  "R0009": "notified_new_work",
+  "R0010": "merged_duplicate",
+  "R0011": "notified_new_work",
+  "R0012": "notified_published_version",
+  "R0013": "suppressed_metadata_only",
+  "R0014": "merged_duplicate",
+  "R0015": "notified_new_work",
+  "R0016": "deferred_digest_cap",
+  "R0017": "notified_new_work",
+  "R0018": "notified_new_work",
+  "R0019": "suppressed_excluded_term",
+  "R0020": "merged_duplicate",
+  "R0021": "notified_new_work",
+  "R0022": "notified_retraction",
+  "R0023": "notified_correction",
+  "R0024": "notified_new_work",
+  "R0025": "merged_duplicate",
+  "R0026": "suppressed_notice_target_missing",
+  "R0027": "deferred_digest_cap",
+  "R0028": "suppressed_preprint_of_known_published",
+  "R0029": "suppressed_duplicate",
+  "R0030": "notified_new_work",
+  "R0031": "notified_revision"
+ }
+}

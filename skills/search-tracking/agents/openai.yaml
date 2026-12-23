@@ -1,0 +1,4 @@
+interface:
+  display_name: "Search Tracking"
+  short_description: "Track new works and changes across literature import windows"
+  default_prompt: "Use $search-tracking to run the tracker on /input/case.json, verify and replay it, and write the result JSON with limits stated."

@@ -1,0 +1,162 @@
+'''Command line for search-tracking: inspect, run, verify, replay, baseline, evaluate, demo.'''
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from track_io import read_json, require, serialize, write_json
+from track_run import (
+    build_rounds, extract_case, normalize_record, replay_check, run_case, verify_case, write_outputs,
+)
+from track_naive import evaluate, naive_run
+
+HERE = Path(__file__).resolve().parent
+ASSETS = HERE.parent / 'assets'
+
+
+def inspect_case(case):
+    case_id, cfg, tz, snap_raw, case_obj = extract_case(case)
+    rounds, mode = build_rounds(case_obj, cfg, tz)
+    if snap_raw in (None, '', {}, []):
+        snap_kind = 'absent'
+    elif isinstance(snap_raw, dict) and 'works' in snap_raw:
+        snap_kind = 'state'
+    else:
+        snap_kind = type(snap_raw).__name__
+    info = {
+        'case_id': case_id, 'mode': mode, 'top_level_keys': sorted(case_obj)[:40],
+        'subscription': {'topic': cfg['topic'], 'include_terms': cfg['include_terms'][:12],
+                         'exclude_terms': cfg['exclude_terms'][:12], 'sources': cfg['sources'],
+                         'timezone': cfg['timezone'], 'schedule': cfg['schedule'], 'max_items': cfg['max_items'],
+                         'require_topic_match': cfg['require_topic_match']},
+        'snapshot': snap_kind, 'rounds': [],
+    }
+    for r in rounds:
+        src_counts, fields = {}, []
+        for hint, raw in r['pairs'][:400]:
+            rec = normalize_record(raw, 'X', hint, tz, cfg)
+            src_counts[rec['source']] = src_counts.get(rec['source'], 0) + 1
+            if len(fields) < 3 and isinstance(raw, dict):
+                fields.append(sorted(raw.keys())[:24])
+        info['rounds'].append({
+            'round_id': r['round_id'], 'window_id': r['window_id'], 'records': len(r['pairs']),
+            'declared_window': bool(r.get('window_spec')),
+            'windows': len(r.get('windows', [])) if 'windows' in r else 0,
+            'source_status': {s: v['status'] for s, v in r.get('status', {}).items()},
+            'source_counts': dict(sorted(src_counts.items())), 'sample_field_names': fields,
+        })
+    return info
+
+
+def summary_of(result):
+    return {'case_id': result['case_id'], 'status': result['status'], 'has_new': result['has_new'],
+            'counts': result['counts'], 'status_notes': result['status_notes'],
+            'uncertainty': {k: result['uncertainty'][k] for k in ('identity_confidence', 'undated_records',
+                                                                  'field_conflicts', 'late_indexed', 'recovered',
+                                                                  'partial_windows', 'pending_sources')}}
+
+
+def run_demo(outdir):
+    case = read_json(ASSETS / 'demo_case.json')
+    truth = read_json(ASSETS / 'demo_truth.json')
+    result = run_case(case)
+    dest = Path(outdir)
+    require(not dest.exists() or not any(dest.iterdir()), 'choose a new output directory')
+    files = write_outputs(result, dest)
+    checked = verify_case(case, dest)
+    replay = replay_check(case)
+    naive = naive_run(case)
+    evaluation = evaluate(result, truth, naive)
+    write_json(dest / 'evidence' / 'evaluation.json', evaluation)
+    write_json(dest / 'evidence' / 'baseline.json', naive)
+    return {'action': 'demo', 'case_id': result['case_id'], 'status': result['status'], 'files': files,
+            'counts': result['counts'], 'verify': checked['status'], 'replay': replay, 'evaluation': evaluation}
+
+
+def main(argv=None):
+    cli = argparse.ArgumentParser(description=__doc__)
+    subs = cli.add_subparsers(dest='action', required=True)
+    p = subs.add_parser('inspect', help='show detected case structure, sources and counts without modifying anything')
+    p.add_argument('case')
+    p = subs.add_parser('run', help='run the tracker and write result.json plus audit artifacts')
+    p.add_argument('case')
+    p.add_argument('outdir')
+    p.add_argument('--config', help='optional JSON subscription overrides merged over the case config')
+    p.add_argument('--result', help='also write the main result JSON to this path (for example /app/output/result.json)')
+    p.add_argument('--force', action='store_true', help='overwrite a non-empty output directory')
+    p = subs.add_parser('verify', help='recompute from inputs and compare every output file byte for byte')
+    p.add_argument('case')
+    p.add_argument('outdir')
+    p.add_argument('--config')
+    p.add_argument('--strict', action='store_true', help='exit 3 when status is partial')
+    p = subs.add_parser('replay', help='replay the final round against the final state and expect zero deliveries')
+    p.add_argument('case')
+    p.add_argument('--config')
+    p = subs.add_parser('baseline', help='run the naive contrast baseline and write its deliveries')
+    p.add_argument('case')
+    p.add_argument('out')
+    p = subs.add_parser('evaluate', help='score deliverables against a synthetic truth file')
+    p.add_argument('case')
+    p.add_argument('outdir')
+    p.add_argument('truth')
+    p.add_argument('--config')
+    p.add_argument('--out', help='optional path for the evaluation JSON')
+    p = subs.add_parser('demo', help='run the bundled fictional sample end to end into a new directory')
+    p.add_argument('outdir')
+    args = cli.parse_args(argv)
+    try:
+        if args.action == 'inspect':
+            print(serialize(inspect_case(read_json(args.case)), pretty=True), end='')
+            return 0
+        if args.action == 'demo':
+            report = run_demo(args.outdir)
+            print(serialize(report, pretty=True), end='')
+            return 0
+        overlay = read_json(args.config) if getattr(args, 'config', None) else None
+        if overlay is not None:
+            require(isinstance(overlay, dict), 'config overlay must be a JSON object')
+        case = read_json(args.case)
+        if args.action == 'run':
+            result = run_case(case, overlay)
+            files = write_outputs(result, args.outdir, force=args.force)
+            if args.result:
+                write_json(args.result, result)
+            print(serialize({'action': 'run', 'outdir_files': files, **summary_of(result)}, pretty=True), end='')
+            return 0
+        if args.action == 'verify':
+            checked = verify_case(case, args.outdir, overlay)
+            result = run_case(case, overlay)
+            print(serialize({'action': 'verify', 'verified': True, 'files': checked['files'],
+                             'status': result['status'], 'counts': result['counts']}, pretty=True), end='')
+            if args.strict and result['status'] != 'complete':
+                return 3
+            return 0
+        if args.action == 'replay':
+            report = replay_check(case, overlay)
+            print(serialize({'action': 'replay', **report}, pretty=True), end='')
+            return 0 if report.get('ok') else 1
+        if args.action == 'baseline':
+            naive = naive_run(case)
+            write_json(args.out, naive)
+            print(serialize({'action': 'baseline', **naive['counts']}, pretty=True), end='')
+            return 0
+        if args.action == 'evaluate':
+            result = run_case(case, overlay)
+            verify_case(case, args.outdir, overlay)
+            truth = read_json(args.truth)
+            require(isinstance(truth, dict) and isinstance(truth.get('works'), dict), 'truth file needs a works object')
+            evaluation = evaluate(result, truth, naive_run(case))
+            if args.out:
+                write_json(args.out, evaluation)
+            print(serialize({'action': 'evaluate', **evaluation}, pretty=True), end='')
+            return 0
+    except (ValueError, OSError, KeyError, TypeError, json.JSONDecodeError) as e:
+        print('search-tracking:', str(e)[:450], file=sys.stderr)
+        return 2
+    return 2
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

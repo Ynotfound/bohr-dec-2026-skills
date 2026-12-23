@@ -1,0 +1,49 @@
+# search-tracking 提交说明
+
+- slug：`search-tracking`
+- challenge id：`challenge-1e85736f`
+- 题目：最新文献发现与追踪
+- 代码仓库：<https://github.com/Ynotfound/bohr-dec-2026-skills/tree/main/skills/search-tracking>
+- 许可：MIT（见 `LICENSE.txt`）
+
+## 好任务
+
+这道题要求把“按订阅主题持续追踪最新文献”做成可执行、可复核的增量流程：多来源记录先规范化去重（DOI、arXiv、PMID/PMCID、标题+首作者等桥接键），再按半开时间窗与订阅时区判断归属；同一作品的预印本、正式版、修订版要合并成版本链，撤稿/更正/关注通知要回指原作品并给出正确优先级；重复、仅元数据变化、命中排除词、超过去重上限等情况要抑制或顺延而不是静默丢弃。题面还给出明确的输出契约（`result.json` 保留全部字段与 `case_id`）、来源失败与补回、快照续跑、预算约束（64 次请求 / 900 秒 / 16384 tokens），以及“不编造、不声称实时覆盖”的诚实性要求。任务边界清晰、结果可确定性复算，既考领域规则理解，也考工程可靠性与可解释性。
+
+## 好作品
+
+本目录给出一个纯 Python 3.10+ 标准库、离线确定性、无第三方依赖的 Skill：
+
+- `SKILL.md`：适用条件、阅读材料、命令步骤、处理流程、输出契约、自查与基线对照、异常处置表、限制。
+- `references/rules.md`：抽取、规范化、日期与时区、版本标签、去重键、版本指纹与变更类型、提醒优先级与抑制原因、窗口边界、摘要上限与顺延、状态结构与不确定项。
+- `references/contract.md`：输入适配表、`--config` 覆盖层、CLI 表、输出文件与字段清单、处置枚举、最小虚构示例、错误信息速查。
+- `scripts/track_io.py`（解析、规范化、时区、日期、作者、序列化）、`scripts/track_core.py`（记录抽取、规范化、聚类、版本链合并）、`scripts/track_run.py`（窗口、决策、摘要、台账、快照状态、不变式自查、重放）、`scripts/track_naive.py`（朴素基线 + 基于事件的评测）、`scripts/tracking.py`（`inspect`/`run`/`verify`/`replay`/`baseline`/`evaluate`/`demo`）。
+- `assets/demo_case.json` 与 `assets/demo_truth.json`：完全自造的虚构样例（DOI 前缀 `10.5555/fict.*`、占位 PMID、虚构期刊名），文件内明确标注虚构，仅用于自测与演示。
+- 工程保障：`run` 输出 `result.json`、`state.json`、`ledger.json`、`reminders.json`、`digests.json`、`summary.json` 与 `files.json`（sha256 清单）；`verify` 从输入重算并逐字节比对；`replay` 用最终快照重放最后一轮要求零投递；坏输入给出可读诊断并以退出码 2 结束，`verify --strict` 在 `partial` 时返回 3；支持把上一轮 `state` 或历史快照作为下轮输入续跑。
+
+## 好效果
+
+以下数字全部来自本仓库自造合成样例的实际自测（**自造样例，不代表官方评分**）：
+
+- 演示样例（`assets/demo_case.json`，5 轮、31 条原始记录、时区 +08:00、摘要上限 5）：得到 16 个作品、18 条提醒、0 条顺延、1 条无日期待复核；窗口状态依次为 `complete / partial / complete / complete / complete`（第 2 轮 Europe PMC 限流，第 3 轮补回），整体 `partial`；`verify` 逐字节一致，`replay` 重放零投递且作品与投递台账完全一致。
+- 对照自造真值（`assets/demo_truth.json`，18 个应提醒事件 + 3 个应抑制事件）：本引擎命中 18/18，Precision 1.0、Recall 1.0、F1 1.0、类型准确率 1.0，重复投递 0、错窗 0、多余投递 0；31 条记录的处置与真值 31/31 一致。
+- 朴素基线（原始 DOI 精确匹配、原始日期串前缀比较、不合并/不抑制/不重试）：投递 22 条，命中 12，Precision 0.5455、Recall 0.6667、F1 0.6、类型准确率 0.8333，重复投递 3、错窗 3、多余投递 4；另有无 DOI 记录 5 条、无可用原始日期 6 条无法处理。
+- 覆盖层对照：同一演示样例加 `{"max_items": 2}` 后投递 10 条、顺延 8 条，交付集合与顺延集合不相交，状态与不变式仍通过。
+- 单元测试：`tests/test_search_tracking_skill.py` 共 21 个用例（打包与契约、解析与时区、演示流水线与真值对照、基线对照、去重、预印本链、撤稿生命周期、更正与相关性门控、通知开关、摘要上限与顺延、时区边界、晚入库与积压、来源失败与补回、无日期与缺失元数据、快照往返与重放、封装抽取、确定性字节一致、CLI 运行/校验/严格模式、CLI 错误处理、覆盖层行为），实际运行 21/21 通过。
+- 确定性：同一输入重复运行，7 个输出文件逐字节一致，均为 UTF-8 无 BOM 且以换行结尾；`files.json` 中 6 个 sha256 与实际字节一致。
+
+演示命令（在题面环境的 Skill 安装目录下）：
+
+```bash
+python3 -B /skills/weekly-skill/scripts/tracking.py demo /tmp/st-demo
+```
+
+正式作答时按 `SKILL.md` 读取 `/input/case.json` 与 `task.md`，把最终结果写到 `/app/output/result.json`。
+
+## 已知限制
+
+- 仅离线处理输入材料，不发起任何在线检索，不声称实时覆盖数据库。
+- 相关性为词面匹配（标题×3、关键词×2、摘要×1，排除词只看标题与关键词），不做语义或同义词扩展。
+- 窗口缺口或重叠只记入 `status_notes` 提示，不报错；记录归属到第一个命中的窗口。
+- 作者字符串解析为启发式规则（支持 `Family Given`、`Family, Given`、`Family Initials, Family Initials.` 等常见形态），极端姓名格式可能只得到保守结果并体现在 `issues` 或身份置信度中。
+- 日期仅支持常见 ISO、`YYYY-MM-DD`、英文月份文本与 `date-parts` 形态；无法解析的日期不会被猜测，进入 `needs_review` 或 `unparsed_date`。

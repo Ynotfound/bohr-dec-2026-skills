@@ -1,0 +1,149 @@
+# search-tracking 输入输出契约与适配指南
+
+## 1. 运行环境与安装
+
+- 脚本目录：`/skills/weekly-skill/scripts/`（随 Skill 一起安装）。
+- 解释器：Python 3.10+，只用标准库（json、re、hashlib、datetime、zoneinfo、argparse 等），无需安装第三方包，不联网。
+- 确定性：不读系统时间与随机源，所有输出按键排序、UTF-8 无 BOM、以换行结尾；同一输入重复运行逐字节一致。
+- 建议调用时加 `-B` 避免在 Skill 目录生成字节码缓存。
+
+## 2. 输入适配
+
+`/input/case.json` 的实际形态可能因案例而异。程序按下表识别，识别不到时用 `--config` 覆盖层补充，不改题面输入文件。
+
+| 语义 | 识别位置（按尝试顺序） |
+|---|---|
+| 订阅配置 | `subscription`、`config`、`tracking`、`subscription_config`、`plan`；也接受顶层同名字段 |
+| 主题词 | `topic`、`query`、`title`、`keywords`、`terms`、`include_terms` |
+| 排除词 | `exclude_terms`、`exclude` |
+| 来源清单 | `sources`、`source_list`（字符串或对象数组） |
+| 时区 | `timezone`、`tz`、`time_zone` |
+| 窗口调度 | `schedule.start/end/step_hours/step_days/step_minutes`，或 `anchor`、`window_start`、`window_end`、`step_hours`、`step_days`、`window_hours` |
+| 显式窗口/轮次 | `rounds`、`imports`、`import_states`、`incremental_import_states`、`incremental_imports`、`windows`；每轮可有 `window`/`time_window` 或 `window_start`/`window_end`、`window_id`、`round_id` |
+| 每轮记录 | 轮次里的 `records`、`papers`、`items`、`entries`、`results`、`works`、`documents`、`candidates`、`articles`、`publications`、`corpus`、`hits`、`data`；没有这些键时把轮次中其余列表/对象字段当作来源容器 |
+| 每轮来源状态 | `source_status`、`source_statuses`、`source_health`、`sources_status`、`sources`（对象或数组）、`failed_sources`、`errors`、`source_errors` |
+| 初始快照 | `snapshot`、`previous_snapshot`、`previous_state`、`last_snapshot`、`state`、`prior_state`；形态可为程序生成的 `state`、`{作品号: 档案}` 映射或历史记录列表 |
+| 输入标识 | `case_id`、`id`、`caseId`、`task_id`，缺失时用 `case-unknown` 并在状态说明中注明 |
+| 提醒策略 | 顶层或 `notify`/`policy` 对象下的 `max_items`、`retraction`、`corrections`、`version_updates`、`preprints`、`metadata`、`require_topic_match` |
+
+如果没有显式窗口：有 `schedule` 锚点与步长时按时区切窗；只有记录时按记录入库时间推断窗口或单窗口运行。运行前建议先 `inspect` 确认记录数、来源与字段名。
+
+### 覆盖配置示例（`/app/work/overlay.json`，虚构示例）
+
+```json
+{
+  "topic": "solid electrolyte interphase lithium metal anode",
+  "exclude_terms": ["potassium"],
+  "sources": ["crossref", "europepmc", "arxiv"],
+  "timezone": "+08:00",
+  "max_items": 5,
+  "notify_preprints": true,
+  "notify_metadata": false
+}
+```
+
+覆盖层与 `case.json` 中识别到的原始配置合并后生效（覆盖层优先）。
+
+## 3. 命令行
+
+| 命令 | 作用 | 退出码 |
+|---|---|---|
+| `tracking.py inspect <case>` | 只读查看识别到的配置、来源、轮次与字段名样例 | 0 / 2 |
+| `tracking.py run <case> <outdir> [--config F] [--result F] [--force]` | 运行追踪并写输出目录；`--result` 另存主结果（如 `/app/output/result.json`）；`--force` 才覆盖非空目录 | 0 / 2 |
+| `tracking.py verify <case> <outdir> [--config F] [--strict]` | 从输入复算全部输出并逐字节比对，检查不变量；`--strict` 下状态为 partial 时返回 3 | 0 / 2 / 3 |
+| `tracking.py replay <case> [--config F]` | 用最终状态重放最后一轮，要求零投递且状态不变 | 0 / 1 / 2 |
+| `tracking.py baseline <case> <out>` | 输出朴素基线投递记录与计数 | 0 / 2 |
+| `tracking.py evaluate <case> <outdir> <truth> [--config F] [--out F]` | 先 `verify`，再对自造真值评估本方法与基线 | 0 / 2 |
+| `tracking.py demo <outdir>` | 用虚构演示数据端到端运行并写入 `evidence/` | 0 / 2 |
+
+所有错误以 `search-tracking: <原因>` 写到标准错误，不产生部分写入的 JSON。
+
+## 4. 输出文件
+
+| 文件 | 内容 |
+|---|---|
+| `result.json` | 主结果（见下节），保留题目要求的输入标识 `case_id` 与全部结果字段 |
+| `state.json` | 最终快照，可直接作为下一份输入的 `snapshot` |
+| `ledger.json` | 逐记录处置台账（与 `result.ledger` 相同） |
+| `reminders.json` | 提醒列表（与 `result.reminders` 相同） |
+| `digests.json` | 每窗口摘要汇总（投递、顺延、抑制计数、状态） |
+| `summary.json` | 简洁摘要（状态、计数、窗口、说明、不确定性概览） |
+| `files.json` | 上述六个文件的文件名 → SHA-256 |
+
+### 4.1 `result.json` 字段
+
+- `case_id`：输入标识；`skill`：`{name, version}`。
+- `status`：`complete` 或 `partial`；`status_notes`：说明列表（`no_previous_snapshot`、`timezone_applied`、`partial_windows`、`undated_needs_review`、`metadata_conflicts`、`empty_windows`、`recovered_sources`、`late_indexed`、`timezone_fallback` 等）。
+- `has_new`：本批是否产生新提醒。
+- `subscription`：生效配置回显（topic、include_terms、exclude_terms、sources、timezone、schedule、max_items、notify_* 等）。
+- `input`：`mode`（rounds / windows / assigned / single）、`snapshot_mode`（empty / state / works-map / record-list）、`rounds` 轮次数、`inherited_work_ids`（从快照带入的既有作品号，本轮的追溯检查对它们豁免）。
+- `windows[]`：`window_id`、`round_id`、`start`/`end`（UTC）、`local_start`/`local_end`、`declared`、`status`、`sources_ok`、`sources_failed`、`sources_recovered`、`pending_sources`、`notes`。
+- `digests[]`：`window_id`、`round_id`、`start`/`end`、`status`、`delivered`（工作号列表）、`deferred`（列表）、`needs_review`、`suppressed` 与 `suppressed_counts`、`counts`、`notes`（空窗口 `empty_digest`、顺延提示等）。
+- `reminders[]`：`delivery_key`、`delivery_revision`、`window_id`、`work_id`、`change_kinds`、`primary_kind`、`priority`、`reason`、`title`、`doi`、`arxiv`、`pmid`、`pmcid`、`venue`、`posted_day`、`published_day`、`version_label`、`work_status`、`identity_confidence`、`relevance`、`sources`、`refs`、`flags`（`late_indexed`、`late_lag_days`、`recovered`、`recovered_from`、`source_failed_now`）、`evidence`（记录摘要、版本指纹、窗口、快照归属与吸收情况）；顺延项另有 `carried_over: true` 与 `since_window`。
+- `ledger[]`：`ref`、`window_id`、`source`、`title`、`doi`、`arxiv`、`pmid`、`pmcid`、`posted_day`、`published_day`、`indexed_utc`、`indexed_from`、`label`、`version`、`notice_kind`、`anchor`、`issues`、`keys`、`disposition`、`reason`、`work_id`、`role`、`late_indexed`、`recovered`/`recovered_from`、`delivery_key`（已投递时）；积压记录 `out_of_window_past` 另有 `unseen_backlog`。
+- `works[]`：`work_id`、`doi`、`arxiv`、`pmid`、`pmcid`、`title`、`title_key`、`authors`、`author_count`、`venue`、`posted_day`/`published_day`/`updated_day`、`version_label`、`version`、`versions`（指纹与版本条目）、`work_status`、`keys`、`sources`、`first_seen_window`、`notified`、`notice_refs`、`relevance`、`conflicts`、`identity_confidence`、`latest_indexed_utc`。
+- `state`：下一次运行的快照（见 rules.md 第 10 节）。
+- `uncertainty`：见 rules.md 第 11 节；`counts`：`rounds_processed`、`raw_records`、`works_total`、`delivered_reminders`、`suppressed_works`、`deferred`、`needs_review`、`revision_base`（快照带入的修订基数）、`status_counts`、`per_window`；`history[]`：每窗口的轮次、窗口、记录数、投递数、状态、快照修订号。
+
+### 4.2 逐记录处置取值
+
+`notified_new_work`、`notified_published_version`、`notified_revision`、`notified_retraction`、`notified_correction`、`notified_concern`、`notified_metadata_update`、`merged_duplicate`、`deferred_digest_cap`、`needs_review`、`out_of_window_past`、`out_of_window_future`、`excluded_unsubscribed`、`suppressed_duplicate`、`suppressed_metadata_only`、`suppressed_preprint_of_known_published`、`suppressed_already_retracted`、`suppressed_notice_target_missing`、`suppressed_excluded_term`、`suppressed_low_relevance`、`suppressed_already_delivered`、`suppressed_preprint_notify_disabled`、`suppressed_retraction_notify_disabled`、`suppressed_correction_notify_disabled`、`suppressed_version_notify_disabled`、`suppressed_digest_only`、`suppressed_unknown`。
+
+## 5. 最小虚构示例（输入与示意输出）
+
+输入 `mini_case.json`（虚构）：
+
+```json
+{
+  "case_id": "fictional-mini-001",
+  "subscription": {"topic": "lithium interphase", "timezone": "+08:00"},
+  "rounds": [
+    {"round_id": "R1", "window_id": "W1",
+     "window": {"start": "2025-04-01T00:00:00+08:00", "end": "2025-04-08T00:00:00+08:00"},
+     "records": [
+       {"DOI": "10.5555/fict.0001", "title": ["Fictional lithium interphase study"],
+        "author": [{"family": "Doe", "given": "A"}], "container-title": ["Fictional Journal"],
+        "published": "2025-04-02", "created": "2025-04-03T09:00:00+08:00", "type": "journal-article"}
+     ]}
+  ]
+}
+```
+
+调用：
+
+```bash
+python3 -B /skills/weekly-skill/scripts/tracking.py run mini_case.json /tmp/mini-out --result /tmp/mini-out/result.json
+```
+
+示意输出（示例，非正式结果；节选）：
+
+```json
+{
+  "case_id": "fictional-mini-001",
+  "status": "complete",
+  "has_new": true,
+  "counts": {"delivered_reminders": 1, "raw_records": 1, "rounds_processed": 1},
+  "reminders": [{"window_id": "W1", "change_kinds": ["new_work"], "doi": "10.5555/fict.0001",
+                 "title": "Fictional lithium interphase study", "refs": ["R0001"]}],
+  "ledger": [{"ref": "R0001", "disposition": "notified_new_work", "doi": "10.5555/fict.0001"}],
+  "uncertainty": {"identity_confidence": {"high": 1}}
+}
+```
+
+## 6. 输出契约补全
+
+若 `/input/case.json` 或 `task.md` 的 `output_contract` 还要求额外键（例如 `candidates`、`evidence`、`limitations`、`status_notes` 之外的题面专用字段）：
+
+1. 先用 `run ... --result /app/output/result.json` 生成主结果，保留上述所有字段与 `case_id`。
+2. 把题面额外字段追加进同一个 `result.json`：候选/新增清单取 `reminders` 与 `works`（附 `ledger` 中的处置与引用号作为证据）；筛选与排序依据取 `relevance`、`priority`、`change_kinds` 与 `evidence`；遗漏与未完成取 `uncertainty`、`ledger` 中的 `out_of_window_*`、`needs_review`、`suppressed_*` 与 `status_notes`；来源定位取 `ledger[].source`、`ref` 与 `evidence.records`。
+3. 追加内容只允许来自实际运行输出与原输入记录，不得编写未出现的文献、数字或状态；字段名以题面为准。
+4. 修改后重新核对 JSON 合法性；`verify` 以程序原始输出为准，追加字段前应先确认 `verify` 通过（可先把程序原始输出留在 `/app/work/tracking/`）。
+
+## 7. 失败处理速查
+
+- `search-tracking: missing input file: <path>` 或 `cannot read ...`：输入路径不存在或不可读；检查材料挂载位置。
+- `search-tracking: invalid JSON in <path> at line ...` / `... must be a JSON object`：文件不可解析或顶层不是对象；修文件或提供合法 JSON。
+- `search-tracking: window ...`：窗口起止缺失、无法解析、倒序或 `start >= end`；窗口间有间隙或重叠不报错，仅在 `status_notes` 记 `window_gap`/`window_overlap`。
+- `search-tracking: output directory is not empty...` / `output directory not found`：输出目录非空时换空目录或确认后加 `--force`；`verify` 时目录不存在会直接报错。
+- `search-tracking: outputs differ: [...]`：输出被修改或输入变化，重新运行生成到新目录再核对。
+- 结果 `status: partial`：查看 `status_notes` 与 `uncertainty`（来源失败、无日期记录、缺失标识等），在交付文本中说明已完成与未完成部分。

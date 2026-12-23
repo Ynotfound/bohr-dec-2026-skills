@@ -25,6 +25,7 @@ DEFAULTS = {
     'group_shift_threshold': 3.5,
     'plateau_frac_range': 0.05,
     'max_slope_points': 300,
+    'max_mk_points': 500,
     'naive_z_threshold': 2.0,
     'control_names': [],
     'sensor_range': None,
@@ -392,7 +393,14 @@ def analyze_series(s, opts):
     xs = [p['x'] for p in pts]
     ys = [p['y'] for p in pts]
     ts = theil_sen(xs, ys, opts['max_slope_points'])
-    mk = mann_kendall(ys, opts['mk_alpha'])
+    mk_ys = ys
+    mk_note = ''
+    mk_cap = int(opts.get('max_mk_points') or 0)
+    if mk_cap and n > mk_cap:
+        step = int(math.ceil(float(n) / mk_cap))
+        mk_ys = ys[::step]
+        mk_note = '; mann-kendall subsampled every %d of %d points (max_mk_points=%d)' % (step, n, mk_cap)
+    mk = mann_kendall(mk_ys, opts['mk_alpha'])
     plat = plateau_segments(xs, ys, opts['plateau_frac_range'])
     span = xs[-1] - xs[0] if n else 0.0
     resid = [y - (ts['intercept'] + ts['slope'] * x) for x, y in zip(xs, ys)]
@@ -525,7 +533,7 @@ def analyze_series(s, opts):
             'x_column': s['x_column'], 'x_kind': s['x_kind'], 'dims': dict(s['dims']), 'unit_original': s['unit_original'],
             'unit_canonical': s['unit_canonical'], 'quantity': s['quantity'], 'n_points': n, 'n_gaps': len(s['gaps']),
             'x_range': [xs[0], xs[-1]] if n else [], 'rows': [pts[0]['row'], pts[-1]['row']] if n else [],
-            'trend': {'method': 'theil-sen slope + mann-kendall test (%s)' % ts['method'], 'slope_per_x': round(ts['slope'], 10),
+            'trend': {'method': 'theil-sen slope + mann-kendall test (%s)%s' % (ts['method'], mk_note), 'slope_per_x': round(ts['slope'], 10),
                       'total_change': round(ts['slope'] * span, 8), 'intercept': round(ts['intercept'], 8), 'span_x': span,
                       'mk_S': mk['S'], 'mk_Z': mk['Z'], 'mk_p': round(mk['p'], 6), 'significant': mk['significant'], 'direction': mk['direction']},
             'change_point': cp_summary,
@@ -1257,11 +1265,11 @@ def build_uncertainties(series_results, tab, anomalies, causes, quality, gaps, u
 
 def build_limitations(tables, tab, causes, quality, unit_notes, opts, ctx, summary):
     lim = [
-        '本 Skill 只解析表格/序列类读数（CSV/TSV/JSON/XLSX）；PDF、图片曲线、扫描谱图与 MATLAB .m 源码不解析，需先转成表格或在 case.json 中给出已提取的数值并保留来源行。',
+        '本 Skill 直接解析表格/序列读数（CSV/TSV/JSON/XLSX/文本表格），并对 MATLAB .m/.mat、PDF 文字层、DOCX、IPYNB 与 ZIP 内材料做基础提取；图片曲线、扫描谱图与 PDF 矢量曲线数值不解析，需先用运行环境工具转成表格放入 /app/work/extracted/ 后重跑。',
         'XLSX 日期时间单元格按 Excel 序列号读取，未转换为日期；如需按日期分析请先转换。',
         '原因候选来自数据证据规则，不含文献/机理推断库；置信度只表示证据强度，不是概率，也不代表因果。',
         '阈值（modified z 3.5、alpha 0.05、min_replicates 3 等）是通用经验值，未针对具体测量体系校准，可通过 case.json options 覆盖。',
-        '拐点检验对每个切分点拟合两段 Theil–Sen 直线（点数超过 max_change_points(=%d) 时跳过并记录原因）；对极平滑序列的微小斜率偏差仍可能给出可疑跳跃，因此拐点只作待确认假设。' % opts['max_change_points'],
+        '拐点检验对每个切分点拟合两段 Theil–Sen 直线（点数超过 max_change_points(=%d) 时跳过并记录原因）；对极平滑序列的微小斜率偏差仍可能给出可疑跳跃，因此拐点只作待确认假设；Mann–Kendall 检验在点数超过 max_mk_points(=%d) 时按等步长抽样计算。' % (opts['max_change_points'], opts['max_mk_points']),
     ]
     if not ctx.get('control_present'):
         lim.append('输入中未识别到对照组：与处理效应相关的结论保持 partial，不能作为确证。')

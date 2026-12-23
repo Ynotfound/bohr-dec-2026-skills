@@ -1,131 +1,124 @@
 ---
 name: experiment-anomalies
-description: 实验结果解读与异常排查技能（experiment-anomalies）。当用户给出实验读数、仪器导出表（CSV/TSV/XLSX/JSON）、重复测量、对照与处理分组、曲线或计算实验输出，并要求判断趋势、定位异常点、排查可能原因、给出复核步骤、实验方案或下一轮实验建议时触发。技能离线运行、只用 Python 标准库、确定性可复现：先做数据质量与单位口径筛查（缺测、哨兵值、饱和、单位换算），再做 Theil-Sen + Mann-Kendall 趋势、两段稳健直线拐点检验、去趋势残差 modified z 与留一局部偏离的异常判定，按批次/通道/样本/组别/时间点聚类归因，输出五段内容（结果趋势、异常点、可能原因、复核步骤、后续实验建议）以及实验方案、依据与风险、确认项，并保留 case_id、诚实状态、来源引用、不确定性与变更记录。English keywords: experimental results interpretation, anomaly investigation, root cause triage, trend test, change point, saturation, data quality, review steps, follow-up experiments, offline deterministic, stdlib only.
+description: 实验结果解读与异常排查技能（experiment-anomalies）。当用户给出实验读数、仪器导出表（CSV/TSV/XLSX/JSON）、重复测量、对照与处理分组、曲线、光谱或计算实验输出，并要求判断趋势、定位异常点、排查可能原因、给出复核步骤、实验方案或下一轮实验建议时触发。技能离线运行、只用 Python 标准库、确定性可复现：先做材料清点与数据质量/单位口径筛查（缺测、哨兵值、饱和、单位换算），再做 Theil-Sen + Mann-Kendall 趋势、两段稳健直线拐点检验、去趋势残差 modified z 与留一局部偏离的异常判定，按批次/通道/样本/组别/时间点聚类归因，输出五段内容（结果趋势、异常点、可能原因、复核步骤、后续实验建议）以及实验方案、依据与风险、确认项，并保留 case_id、诚实状态、来源引用、不确定性与变更记录。English keywords: experimental results interpretation, anomaly investigation, root cause triage, trend test, change point, saturation, data quality, review steps, follow-up experiments, offline deterministic, stdlib only.
 ---
 
 # 实验结果解读与异常排查（experiment-anomalies）
 
-把“一堆实验读数/工作表/曲线”变成可提交、可复核的解读结论：趋势、异常点、可能原因、复核步骤、后续实验建议，外加实验方案、依据与风险、确认项。
+把“一堆实验读数 / 工作表 / 曲线 / 计算实验输出”变成可提交、可复核的解读：**结果趋势、异常点、可能原因、复核步骤、后续实验建议**，外加实验方案、依据与风险、确认项。
 
-## 何时使用（触发条件）
-
-出现以下任一诉求时使用本技能：
-
-- 解读实验曲线/读数表：趋势方向、变化幅度、平台期、拐点。
-- 排查异常点：离群读数、重复不一致、某批次/通道/样本/组别整体偏移、疑似饱和或录入错误。
-- 给出“可能原因”时必须同时给出支持证据、反对证据、混杂风险与可执行的复核步骤。
-- 需要下一轮实验建议或完整实验方案（假设、变量、对照、步骤、参数、资源、判读标准）。
-- 材料包含对照/处理分组、重复测量、单位混用、缺测或哨兵值（如 -999）。
-- 数据是计算实验结果（如多划分、多估计器的配对比较）或仪器导出的多工作表工作簿。
-
-## 核心原则（先读再算）
-
-1. **不造数据**：不编造湿实验测量、不编造原因结论、不编造重复数；没有的对照就说没有。
-2. **伪迹优先**：饱和段、缺测、哨兵值、未知单位、重复 x 先标记并排除出异常候选，不拿去排名原因。
-3. **相关不等于因果**：`cause_candidates` 全部是 `hypothesis_ranked_by_evidence`，带 `requires_expert_confirmation: true`。
-4. **诚实状态**：`status` 只取 `complete` / `partial` / `insufficient_data`，并在 `status_reasons` 写明理由。
-5. **可追溯**：每条异常、原因、复核步骤都带 `文件#行` 引用；`verify` 会回到原始文件重读行核对。
-6. **歧义保留**：单位不明、阈值未校准、方法/口径歧义写入 `uncertainties` 与 `confirmation_items`，不悄悄替用户决定。
-
-## 工作流程
+## 30 秒上手（默认零参数）
 
 ```bash
-S=/skills/weekly-skill
+python3 -B /skills/weekly-skill/scripts/analyze.py
 ```
 
-1. **读题与材料**：先看 `/input/task.md`（要求、输出契约、评分点）与 `/input/case.json`；列出 `/input` 下所有数据文件与工作表名，确认 `case_id` 与 `output_contract` 字段。
-2. **探查表格**（可选但推荐）：
-   ```bash
-   python3 -B $S/scripts/anomaly_audit.py inspect /input/data.csv /input/workbook.xlsx
-   ```
-   看列角色（time/sample/batch/channel/group/replicate）、指标列、单位换算与数值占比。
-3. **准备 case.json**（若已有则沿用，不改 `case_id`）：写入 `/app/work/case.json`，字段：`case_id`、`inputs`（相对 case 文件或绝对路径）、`options`（可选阈值覆盖）、`output_contract`（把题面要求的输出字段名原样列出）。
-4. **运行主分析**：
-   ```bash
-   python3 -B $S/scripts/anomaly_audit.py run /app/work/case.json /app/output
-   ```
-   产出 `/app/output/result.json` 与 `/app/output/report.md`（中文报告，按九节组织）。脚本只读输入、只写输出目录，可重复运行（字节级一致）。
-5. **校验**：
-   ```bash
-   python3 -B $S/scripts/anomaly_audit.py verify /app/output/result.json /app/work/case.json
-   ```
-   `ok=true` 才提交；若 `ok=false`，按 `errors` 修输入或阈值后重跑 `run`，**不要手改 result.json**。
-6. **（可选）朴素对照**：`python3 -B $S/scripts/anomaly_audit.py baseline /app/work/case.json /app/work/naive` 生成“全局均值±2SD”朴素基线用于对比，不进入正式结果。
-7. **组织最终回答**：按下方“输出契约”的九块内容引用 `result.json` 的字段，保留 `case_id`、状态、来源引用与不确定性。
+- 默认输入：`/input/case.json`（并自动读取 `/input/task.md` 与 `/input` 下所有数据文件）。
+- 默认输出：`/app/output/result.json`（最终提交）、`/app/output/report.md`（中文报告）、`/app/output/evidence.json`（证据索引）。
+- 可从任意工作目录运行；只读输入与 `/app/work`，只写输出目录；确定性（同输入重跑字节一致）。
+- **永不静默退出**：即使 `/input/case.json` 缺失、损坏或内部异常，也会写出诚实的 `result.json`（`status=insufficient_data`/`partial`、`status_reasons`、`input_errors`、`five_sections`），退出码 0。
 
-## 输出契约（五段 + 三块都在 result.json 里）
+常用可选参数（需要时再用）：
 
-| 要求 | result.json 字段 | 说明 |
-| --- | --- | --- |
-| 结果趋势 | `trends`、`group_summaries` | 每条序列方向/斜率/MK p/拐点/平台期；短序列汇总为组内重复的中位数/MAD |
-| 异常点 | `anomalies`、`clusters`、`shared_timepoints`、`data_quality` | 每条异常带 `文件#行`、方法（modified z / local deviation / control_shift）、严重度、归因标签；质量项单列且不计入异常 |
-| 可能原因 | `cause_candidates` | R01–R12 规则候选，按 `evidence_strength` 降序，含 `support`/`against`/`confound_risk`/`what_would_confirm` |
-| 复核步骤 | `review_steps` | 每条候选对应 RV-xx：`targets`（文件/行/行引用/字段）、`instruction`、`pass_criterion`、`fail_action`、预计分钟数与负责人角色 |
-| 后续实验建议 | `next_experiments` | NX-xx：优先级、改动、理由、关联原因、证据缺口、资源需求 |
-| 实验方案 | `experiment_plan` | 假设 H1–H3、变量、对照、步骤、参数、资源、判读标准 |
-| 依据与风险 | `basis_and_risks` | 数据/方法依据、风险与缓解、异常处理说明表 |
-| 确认项 | `confirmation_items` | CF-xx：需要人/领域专家确认的事项与原因 |
-| 兼有字段 | `case_id`、`status`、`status_reasons`、`summary`、`data_inventory`、`column_mapping`、`unit_normalization`、`uncertainties`、`limitations`、`change_log`、`output_contract` | `output_contract` 是契约回显：把 case.json 里声明的字段名（含别名，如 possible_causes）镜像到顶层并记录 fulfilled/missing |
+```bash
+python3 -B /skills/weekly-skill/scripts/analyze.py auto \
+  --case /input/case.json --outdir /app/output --workdir /app/work \
+  --extra-dir /app/work/extracted --supplement /app/work/agent_notes.json
+python3 -B /skills/weekly-skill/scripts/analyze.py check /app/output/result.json /input/case.json
+```
 
-## 支持的数据布局
+`check` 校验 `result.json`：必填字段、`case_id`、计数自洽、异常/原因/复核步骤可追溯性、五段内容、契约回显、未解析材料披露，并**回读原始文件核对异常行原始值**；`ok=true` 时退出码 0，否则 1。
 
-- **CSV/TSV/分号/竖线分隔**：跳过 `#` 注释行，保留物理行号；缺失记号（空、NA、NaN、null、--、…）记 gap。
-- **XLSX**：用 zipfile + ElementTree 读共享字符串/内联字符串/布尔/数值与多工作表；**日期保持 Excel 序列号**，不自动转日期，需人工确认。
-- **JSON**：记录列表、`{columns, rows}`、`{series: {name: {x, y, unit, sample, ...}}}`、`{sheets: {...}}`、以及键为 data/records/rows/tables/items 的包装。
-- **长表**按 `time/sample/batch/channel/group/replicate` 列拆序列；**宽表**（每列一个样本/通道）自动识别指标列并按列分别分析。
+## 它怎么工作
 
-## 参数覆盖（case.json 的 options）
+1. **清点材料**：读 `case.json`（`case_id`、`inputs`/`files`/`data`、`options`、`output_contract` 等，容忍中英文别名与自由文本契约），发现 case 同目录、`/input`、`/app/work`（含 `extracted/`）下所有文件，逐个解析并写入 `materials_inventory`（`parsed / text_only / unparsed / error`）。
+2. **多形态解析**（`scripts/sources.py`，纯标准库，遇到不支持的材料只记录不崩溃）：
+   - 表格：CSV/TSV/分号/竖线文本（跳过 `#` 注释、保留物理行号、识别标题行后真正的表头）、多工作表 XLSX（含共享字符串、前置说明行、日期序列号提示）。
+   - JSON：`{columns, rows}`、`{cols, values}`、记录列表、字典列表/字典映射、嵌套 traces / curves / per-sample 数组、纯数值数组等递归抽取；`case.json` 自身内联数据也可作为表格。
+   - 文本：Markdown 管道表、空白对齐数值块；MATLAB `.m` 矩阵；MAT v5/v6（可读 zlib 压缩的数值矩阵）；PDF 文字层、DOCX 正文、IPYNB 文本（尽力而为）；ZIP 解压到 `/app/work/extracted/` 后继续解析。
+   - 图像、旧版 `.xls/.ods`、无法解析的 MAT/PDF 等：写入 `conversion_hints`，指明可用运行环境工具（`pdf-text-tool`、`ocr-tool`、`office-renderer`、`scientific-python`）转成 CSV/JSON 放入 `/app/work/extracted/` 后重跑 `analyze.py`（自动纳入）。
+3. **质量与伪迹优先**（`scripts/tables.py` + `scripts/engine.py`）：缺测/非数值/哨兵值（-999 等）记为 gap，不插补；饱和段（连续相同读数钉在极值/量程边界）、重复 x、混合单位分别记入 `data_quality`，不参与异常排名；单位按量纲归一（strain、force、voltage、temperature 等 9 类 75 别名）并保留原始单位。
+4. **统计与异常**：Theil–Sen 斜率 + Mann–Kendall 趋势；两段稳健直线拐点检验（Bonferroni 校正，点数超过 `max_change_points` 跳过并说明）；去趋势残差 modified z（Iglewicz–Hoaglin）与留一局部偏离双通道；重复测量组用中位数/MAD 与对照比较组偏移，重复数不足如实记 `replicate_shortfall`。
+5. **归因与建议**：按（来源, 指标）范围对批次/通道/样本/组别/时间点聚类；原因候选按证据强度排序（均为 `hypothesis_ranked_by_evidence`，`requires_expert_confirmation: true`），每条附支持证据、反对证据、混杂风险、复核步骤 RV-xx、后续实验 NX-xx 与实验方案。
+6. **五段叙述 + 证据**：`analyze.py` 把上述真实数字组织成 `result_trends / result_anomalies / cause_narrative / five_sections`（固定五个键：`结果趋势 / 异常点 / 可能原因 / 复核步骤 / 后续实验建议`），并生成 `evidence`（`EV-xxxx`，带 `source/sheet/row/metric` 与摘录）和 `document_evidence`（`DOC-xx`，来自文本材料的行级摘录）。
+7. **契约回显与别名**：`output_contract` 声明字段优先精确匹配，其次归一化匹配，其次中英文别名（如 `possible_causes → cause_candidates`、`follow_up_experiments → next_experiments`、`risks_and_basis → basis_and_risks`、`五段 → five_sections`）；完全未知的字段回退为五段摘要对象并标 `filled_fields[field]=generic_fallback`、写明 note，`missing_fields` 始终为空。顶层同时默认带 `possible_causes / follow_up_experiments / change_records / sources` 别名副本。
 
-| 参数 | 默认 | 含义 |
-| --- | --- | --- |
-| `min_series_points` | 4 | 点数达到该值才按序列分析，否则并入组内重复 |
-| `modz_threshold` | 3.5 | 去趋势残差 modified z 阈值（Iglewicz–Hoaglin） |
-| `local_window` / `local_ratio_threshold` | 3 / 5.0 | 留一邻域中位数偏离的窗口与阈值（以稳健 sigma 为单位） |
-| `mk_alpha` | 0.05 | Mann–Kendall 趋势显著性 |
-| `change_point_alpha` / `min_change_points` / `max_change_points` | 0.01 / 6 / 600 | 两段稳健直线拐点检验的 Bonferroni 校正 alpha、最少点数、最多点数 |
-| `saturation_min_run` | 3 | 连续相同读数达到该长度且钉在序列极值或 `sensor_range` 边界 → 饱和伪迹 |
-| `sensor_range` | null | `[下限, 上限]`，显式量程边界 |
-| `min_replicates` | 3 | 组内最少可用重复数，不足记 `replicate_shortfall` |
-| `group_shift_threshold` | 3.5 | 与对照（或同侪）中位数之差的稳健 sigma 倍数 |
-| `plateau_frac_range` | 0.05 | 平台期判定的波动带宽（相对序列极差） |
-| `naive_z_threshold` | 2.0 | 仅用于 `baseline` 朴素对照 |
-| `control_names` | `[]` | 对照组名称关键字（如 `["control", "ctrl", "blank", "对照"]`）；不填时按 control/ctrl/blank/对照 等默认词识别 |
+## 输出（`/app/output/result.json`）
 
-统计定义、单位换算表与规则细节见 `references/rules.md`；R01–R12 规则、证据强度公式、复核与后续实验模板见 `references/cause_rules.md`；Harbor 运行契约与字段说明见 `references/output_contract.md`。
+| 要求 | 字段 |
+| --- | --- |
+| 结果趋势 | `trends`（方向/斜率/MK p/拐点/平台期）、`group_summaries`、`result_trends`、`five_sections["结果趋势"]` |
+| 异常点 | `anomalies`（`文件#行`、方法、严重度、归因）、`clusters`、`shared_timepoints`、`data_quality`、`result_anomalies`、`five_sections["异常点"]` |
+| 可能原因 | `cause_candidates`（支持/反对/混杂/待确认）、`cause_narrative`、`five_sections["可能原因"]` |
+| 复核步骤 | `review_steps`（targets 文件/行/字段、instruction、pass_criterion、fail_action）、`five_sections["复核步骤"]` |
+| 后续实验建议 | `next_experiments`、`five_sections["后续实验建议"]` |
+| 实验方案 / 依据与风险 / 确认项 | `experiment_plan`、`basis_and_risks`、`confirmation_items` |
+| 诚实与可核验 | `case_id`、`status/status_reasons`、`summary`、`data_inventory`、`materials_inventory`、`input_errors`、`evidence`、`evidence_summary`、`document_evidence`、`conversion_hints`、`task_context`、`options_used`、`uncertainties`、`limitations`、`change_log`、`output_contract`、`five_sections`、`skill` |
 
-## 复核与自查
+完整字段定义见 `references/output_contract.md`；统计规则与阈值见 `references/rules.md`；R01–R12 原因规则见 `references/cause_rules.md`。
 
-- `verify` 做 20+ 项检查：必需字段、状态取值、case_id 一致、summary 计数自洽、异常 id 与归因、原因强度排序与引用、复核步骤可执行性、方案/依据/确认项存在，并**回到原始文件重读证据行**核对行号与原始值。
-- 提交前随机抽 2 条异常，手算 `modified z = 0.6745*(残差-残差中位数)/MAD` 是否与脚本一致。
-- 若 `verify` 报 `source files unavailable` 警告：把 `--extra-dir` 指向数据目录，或保证 case.json 中 `inputs` 路径可解析。
-- 若结果 `status=partial`：在回答里保留 `status_reasons`，不要把它改写成“完全确定”。
+## 结合运行环境工具（可选，用于未解析材料）
+
+若 `result.json` 的 `materials_inventory` 有 `unparsed/error`，或 `conversion_hints` 非空：
+
+1. 用运行环境提供的工具把材料转成 CSV/JSON 放到 `/app/work/extracted/`（PDF 文字层用 `pdf-text-tool`，扫描图/曲线图用 `ocr-tool`，旧版 Excel 用 `office-renderer` 或 `scientific-python`，MAT v7.3 用 `scientific-python` 导出数组）。
+2. 重新运行 `python3 -B /skills/weekly-skill/scripts/analyze.py`：`/app/work/extracted/` 会被自动发现；原材料的解析状态与转换建议仍保留在结果里，便于审计。
+3. 若仍无法解析，必须在最终 `five_sections` 或 `limitations` 中明确说明缺口，不得编造数值。
+
+## 可选：Agent 补充结论（`/app/work/agent_notes.json`）
+
+脚本自动生成五段后，可写 `/app/work/agent_notes.json`（或 `--supplement FILE`）补充“只有读过材料/用过工具才能得出的”结论；重跑 `analyze.py` 会自动合并（文件存在即生效）：
+
+```json
+{
+  "five_sections": {
+    "可能原因": ["补充：某批次与对照组同时漂移，提示仪器预热不足（见 claims[0]）"]
+  },
+  "claims": [
+    {"id": "CLM-01", "claim": "第 3 批与对照同时偏移", "sources": ["data.csv", {"file": "notes.pdf", "page": 2}]}
+  ],
+  "uncertainties": ["单位 mV 与 ue 是否同一采集卡待确认"],
+  "confirmation_items": ["请实验者确认第 3 批是否更换传感器"],
+  "status": "partial",
+  "status_reason": "存在未解析图片，结论仅覆盖表格部分"
+}
+```
+
+合并规则（如实记录在 `agent_synthesis` 与 `change_log`）：
+
+- `five_sections` 按中文键名前置合并；`claims` 逐条校验所引 `sources` 是否能在 `materials_inventory` 中找到（`agent_claims[].all_sources_found`），并以 `agent_authored: true` 加入 `evidence`；未提供来源的推断不会被当成已验证事实。
+- 可选覆盖：`trends`、`anomalies`、`cause_candidates`、`review_steps`、`next_experiments`、`experiment_plan`、`basis_and_risks` 等结构化字段；`status` 只能被改得更严格（`complete → partial → insufficient_data`），不能升级。
+- 若覆盖了结构化字段，请同时给出对应的 `five_sections` 叙述，保持结果一致；不知道的不要写，不要把推测写成确定结论。
+
+## 核心原则
+
+1. **不造数据**：不编造湿实验测量、原因结论或重复数；没有对照就说没有（`no_control_scopes`，状态 `partial`）。
+2. **伪迹优先**：饱和段、缺测、哨兵值、未知单位、重复 x 先标记并排除出异常候选。
+3. **相关不等于因果**：原因候选全部是待验证假设，需日志/复测/领域专家确认。
+4. **诚实状态**：`complete`（数据完整+有对照+无未解析材料）/`partial`（有缺口、无对照、存在质量标记或未解析材料）/`insufficient_data`（没有可分析读数），理由写入 `status_reasons`。
+5. **可追溯**：异常、原因、复核步骤都带 `文件#行` 与 `EV-xxxx` 证据编号；`check` 会回到原始文件重读核对（Excel、嵌套 JSON、文本表格等均用同一套解析器）。
+6. **歧义保留**：阈值未校准、单位不明、口径冲突写入 `uncertainties` 与 `confirmation_items`。
 
 ## 限制与诚实声明
 
-- 只做**假设排序**，不断言因果；所有原因都需日志/复测/领域专家确认。
-- 仅分析数值指标；文本列、图片、PDF、Word 正文不解析（记入 `other_columns`）。XLSX 中的公式取缓存值；日期保持序列号。
-- 拐点位置只精确到采样点；拐点检验对方差极小的极平滑序列可能出现可疑跳跃，只作待确认假设（保守默认 `change_point_alpha=0.01`）。
-- 缺测不插补、不按 0 计；饱和段排除出统计但不删除，原始行号保留。
-- 无对照组时只用同侪中位数相对比较，结果标 `partial`，并在后续实验中优先建议补对照。
-- 序列点数超过 `max_change_points` 时跳过拐点检验并写明原因；列画像默认最多读 200000 行。
-- 全程离线、确定性、仅 Python 3.10+ 标准库；不需要网络，也不消耗额外模型请求。
+- 只做假设排序，不断言因果。
+- 图片曲线、扫描谱图与 PDF 矢量曲线数值不解析；PDF 只尽力抽取文字层；XLSX 日期保持序列号；MAT 只读数值矩阵（v7.3/HDF5 需外部工具）；DOCX/IPYNB 只取文本与内嵌表格。
+- 拐点只定位到采样点；极平滑序列可能出现可疑跳跃，只作待确认假设。
+- 缺测不插补；饱和段排除出统计但不删除原始行号。
+- 大表自适应性能：总点数很大时自动收紧 `max_change_points`（超过则跳过拐点并记录原因）、`max_mk_points`（Mann–Kendall 等步长抽样并在 `trend.method` 注明）与 `max_slope_points`，生效值见 `options_used`。
+- 全程离线、确定性、仅 Python 3.10+ 标准库（可选依赖 pandas/scipy/pypdf/fitz 仅在环境中已安装且有用时尝试，不要求）。
 - 本仓库 `assets/` 全部是**虚构合成样例**，不代表任何真实实验或官方评分答案。
 
-## 合成示例（自测）
+## 合成示例（自测，全部虚构）
 
 ```bash
 S=/skills/weekly-skill
 OUT=$(mktemp -d)
-# 1) 一键 demo：生成虚构数据（注入 7 个异常、3 个饱和点、2 个缺测/哨兵），跑方法 + 朴素基线 + verify
-python3 -B $S/scripts/anomaly_audit.py demo $OUT/demo
-# 2) 运行素材样例（虚构）
-python3 -B $S/scripts/anomaly_audit.py run $S/assets/sample_case.json $OUT/sample
-python3 -B $S/scripts/anomaly_audit.py verify $OUT/sample/result.json $S/assets/sample_case.json --extra-dir $S/assets
-cat $OUT/sample/report.md
+python3 -B $S/scripts/analyze.py auto --case $S/assets/sample_mixed_case.json --outdir $OUT/out --workdir $OUT/work
+python3 -B $S/scripts/analyze.py check $OUT/out/result.json $S/assets/sample_mixed_case.json
+python3 -B $S/scripts/anomaly_audit.py demo $OUT/demo        # 旧版方法/朴素基线对照自测（虚构）
 ```
-
-`demo` 在作者自测中（虚构数据，非官方评分）得到：方法 detect P=R=F1=1.0（TP=7, FP=0, FN=0）、归因 7/7、饱和点 3/3、10 条复核步骤全部可执行、verify 25 项 0 失败；朴素基线（全局均值±2SD）TP=0、FP=3、F1=0.0，且把 3 个饱和点误报为异常、无归因、无复核步骤。
 
 ## English keywords
 
-experiment result interpretation; anomaly investigation; root-cause triage; outlier detection; modified z-score; Theil-Sen; Mann-Kendall; change point; saturation; missing data; sentinel values; unit normalization; batch/channel/sample confounding; review checklist; follow-up experiment design; honest status; evidence citations; deterministic; offline; stdlib only.
+experiment result interpretation; anomaly investigation; root-cause triage; outlier detection; modified z-score; Theil-Sen; Mann-Kendall; change point; saturation; missing data; sentinel values; unit normalization; batch/channel/sample confounding; multi-format material parsing; nested JSON; MATLAB; PDF text; review checklist; follow-up experiment design; honest status; evidence citations; deterministic; offline; stdlib only.

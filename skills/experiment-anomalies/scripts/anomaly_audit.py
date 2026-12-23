@@ -407,8 +407,13 @@ def _find_source(name, dirs):
         cand = d / name
         if cand.is_file():
             return cand
+        base = Path(name).name
+        if base != name:
+            cand2 = d / base
+            if cand2.is_file():
+                return cand2
         try:
-            hits = [p for p in d.rglob(name) if p.is_file() and 'output' not in p.relative_to(d).parts]
+            hits = [p for p in d.rglob(base) if p.is_file() and 'output' not in p.relative_to(d).parts]
         except OSError:
             hits = []
         if hits:
@@ -515,9 +520,22 @@ def verify_result(result_path, case_path=None, extra_dirs=None):
             if fp is not None:
                 try:
                     tbl = {}
-                    for t in T.read_tables(fp):
+                    tabs = None
+                    try:
+                        import sources as _SR
+                        mats = _SR.read_material(fp)
+                        tabs = [x for x in (mats.get('tables') or []) if isinstance(x, dict) and x.get('columns') and isinstance(x.get('rows'), list)]
+                    except Exception:
+                        tabs = None
+                    if not tabs:
+                        tabs = T.read_tables(fp)
+                    for t in tabs:
                         tbl[(t['source'], t.get('sheet'))] = t
                         tbl.setdefault((t['source'], None), t)
+                    if tabs and src not in set(t.get('source') for t in tabs):
+                        for t in tabs:
+                            tbl.setdefault((src, t.get('sheet')), t)
+                        tbl.setdefault((src, None), tabs[0])
                 except Exception as exc:
                     warnings.append('could not re-read %s: %s' % (src, str(exc)[:80]))
                     tbl = None

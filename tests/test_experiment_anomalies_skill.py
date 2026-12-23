@@ -573,3 +573,505 @@ class SkillContractTests(SkillTestBase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+# ---------------------------------------------------------------------------
+# Auto runner and new material adapters (all fixtures below are fictional)
+# ---------------------------------------------------------------------------
+import struct  # noqa: E402
+
+import sources as S  # noqa: E402
+import analyze as AN  # noqa: E402
+
+FIVE = ['结果趋势', '异常点', '可能原因', '复核步骤', '后续实验建议']
+
+
+def run_analyze(*args, cwd=None):
+    cmd = [sys.executable, '-B', str(SCRIPTS / 'analyze.py')] + [str(a) for a in args]
+    return subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                          cwd=str(cwd) if cwd else None)
+
+
+def xlsx_sheets_bytes(sheets):
+    def colname(i):
+        s = ''
+        i += 1
+        while i:
+            i, r = divmod(i - 1, 26)
+            s = chr(65 + r) + s
+        return s
+
+    parts = []
+    for sname, rows in sheets:
+        row_xml = []
+        for r, row in enumerate(rows, 1):
+            cells = []
+            for c, v in enumerate(row):
+                ref = '%s%d' % (colname(c), r)
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    cells.append('<c r="%s"><v>%s</v></c>' % (ref, v))
+                elif v is not None and str(v) != '':
+                    esc = str(v).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+                    cells.append('<c r="%s" t="inlineStr"><is><t>%s</t></is></c>' % (ref, esc))
+            row_xml.append('<row r="%d">%s</row>' % (r, ''.join(cells)))
+        parts.append((sname, ''.join(row_xml)))
+    ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    wb = '<workbook xmlns="%s" xmlns:r="%s"><sheets>%s</sheets></workbook>' % (
+        ns, rel, ''.join('<sheet name="%s" sheetId="%d" r:id="rId%d"/>' % (n, i, i) for i, (n, _x) in enumerate(parts, 1)))
+    rels = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">%s</Relationships>' % ''.join(
+        '<Relationship Id="rId%d" Type="%s/worksheet" Target="worksheets/sheet%d.xml"/>' % (i, rel, i) for i in range(1, len(parts) + 1))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('xl/workbook.xml', wb)
+        z.writestr('xl/_rels/workbook.xml.rels', rels)
+        for i, (_n, xml) in enumerate(parts, 1):
+            z.writestr('xl/worksheets/sheet%d.xml' % i,
+                       '<worksheet xmlns="%s"><sheetData>%s</sheetData></worksheet>' % (ns, xml))
+    return buf.getvalue()
+
+
+def mat_v5_bytes(name, matrix):
+    """Minimal little-endian MAT v5 file holding one miDOUBLE matrix (fictional fixture)."""
+    rows, cols = len(matrix), len(matrix[0])
+    flat = [float(matrix[r][c]) for c in range(cols) for r in range(rows)]
+
+    def el(tag, payload):
+        pad = (8 - len(payload) % 8) % 8
+        return struct.pack('<II', tag, len(payload)) + payload + b'\x00' * pad
+
+    content = el(6, struct.pack('<II', 6, 0)) + el(5, struct.pack('<ii', rows, cols)) + \
+        el(1, name.encode('ascii')) + el(9, struct.pack('<%dd' % len(flat), *flat))
+    head = bytearray(128)
+    txt = b'MATLAB 5.0 MAT-file, synthetic fictional test fixture'
+    head[:len(txt)] = txt
+    head[124:128] = b'\x00\x01IM'
+    return bytes(head) + struct.pack('<II', 14, len(content)) + content + b'\x00' * ((8 - len(content) % 8) % 8)
+
+
+class MaterialReaderTests(SkillTestBase):
+    def test_deep_json_variants_and_inline_case_fallback(self):
+        obj = {
+            'traces': {'cols': ['t0', 't1', 't2', 't3'], 'values': [[1, 2, 3, 4], [1.1, 2.2, 3.3, 4.4]]},
+            'records': [{'sample': 'A', 'x': 0, 'y': 1.0}, {'sample': 'A', 'x': 1, 'y': 1.5}],
+            'groups': {'g1': {'x': [0, 1, 2], 'y': [2.0, 2.1, 2.4]}, 'g2': {'x': [0, 1, 2], 'y': [1.0, 1.1, 1.2]}},
+            'matrix': [[0, 10.0, 20.0], [1, 11.0, 21.0], [2, 12.5, 22.0]],
+        }
+        tabs, _notes = S.deep_json_tables(obj, 'inline_fixture.json')
+        self.assertGreaterEqual(len(tabs), 3)
+        self.assertTrue(any(t['sheet'] == 'traces' and t['columns'] == ['t0', 't1', 't2', 't3'] for t in tabs))
+        self.assertTrue(any(t['sheet'] == 'records' and len(t['rows']) == 2 for t in tabs))
+        self.assertTrue(any(t['sheet'] == 'matrix' and t['columns'][0] == 'x' for t in tabs))
+        # inline case.json data is used when no external numeric table exists
+        d = self.make_tmp()
+        rows = [{'time_s': t, 'signal': round(2.0 + 0.1 * t + (5.0 if t == 7 else 0.0), 3)} for t in range(12)]
+        case = {'case_id': 'inline-fictional-001', 'title': 'fictional inline case',
+                'records': rows, 'output_contract': {'fields': ['case_id', 'status', 'trends', 'anomalies', 'possible_causes']}}
+        cp = d / 'case.json'
+        cp.write_text(json.dumps(case, ensure_ascii=False), encoding='utf-8')
+        out = d / 'out'
+        res = run_analyze('auto', '--case', cp, '--outdir', out, '--workdir', d / 'work')
+        self.assertEqual(res.returncode, 0, msg=(res.stdout + res.stderr)[-500:])
+        r = read_json(out / 'result.json')
+        self.assertEqual(r['status'], 'partial')
+        self.assertTrue(any(a['source'] == 'case.json' and a['sheet'] == 'records' for a in r['anomalies']))
+        self.assertEqual(r['output_contract']['missing_fields'], [])
+        chk = run_analyze('check', out / 'result.json', cp)
+        self.assertEqual(chk.returncode, 0, msg=chk.stdout[-400:])
+        self.assertTrue(json.loads(chk.stdout)['ok'])
+
+    def test_matlab_m_and_mat_v5_readers(self):
+        d = self.make_tmp()
+        mfile = d / 'fixture.m'
+        mfile.write_text('// fictional fixture only\nsignal = [0 1.2; 1 1.4; 2 1.9; 3 2.4];\nnoise = 0.5; // scalar ignored\n', encoding='utf-8')
+        mm = S.read_material(mfile)
+        self.assertIn(mm['kind'], ('text', 'mat'))
+        self.assertEqual(len(mm['tables']), 1)
+        self.assertEqual(mm['tables'][0]['sheet'], 'matlab:signal')
+        self.assertEqual(len(mm['tables'][0]['rows']), 4)
+        self.assertIn('x', mm['tables'][0]['columns'])
+        mat = d / 'fixture.mat'
+        mat.write_bytes(mat_v5_bytes('amp', [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]))
+        rm = S.read_material(mat)
+        self.assertEqual(rm['kind'], 'mat')
+        self.assertIsNone(rm['error'])
+        self.assertEqual(len(rm['tables']), 1)
+        t = rm['tables'][0]
+        self.assertEqual(t['sheet'], 'mat:amp')
+        self.assertEqual(len(t['rows']), 3)
+        self.assertEqual(t['columns'][0], 'x')
+        self.assertEqual([row[t['columns'][1]] for row in t['rows']], [2.0, 4.0, 6.0])
+
+    def test_text_markdown_whitespace_and_smart_csv(self):
+        d = self.make_tmp()
+        mdfile = d / 'notes.md'
+        mdfile.write_text('# Fictional notes\n\n| time | temp |\n|---|---|\n| 0 | 20.0 |\n| 1 | 20.4 |\n\n'
+                          '## block\nx value\n0 10.0\n1 10.5\n2 11.2\n', encoding='utf-8')
+        rm = S.read_material(mdfile)
+        self.assertEqual(rm['kind'], 'text')
+        sheets = {t['sheet']: t for t in rm['tables']}
+        self.assertIn('md@L3', sheets)
+        self.assertEqual(len(sheets['md@L3']['rows']), 2)
+        self.assertIn('block@L10', sheets)
+        self.assertEqual(len(sheets['block@L10']['rows']), 3)
+        csvp = d / 'readings.csv'
+        csvp.write_text('# fictional comment\nTitle row\nsample;time_s;strain_ue\nS1;0;10.5\nS1;1;11.5\nS1;2;12.0\n', encoding='utf-8')
+        tabs = S.smart_csv_tables(csvp)
+        self.assertEqual(len(tabs), 1)
+        self.assertEqual(tabs[0]['columns'][:3], ['sample', 'time_s', 'strain_ue'])
+        self.assertEqual(len(tabs[0]['rows']), 3)
+        self.assertEqual(tabs[0]['rows'][0]['_row'], 4)
+
+    def test_xlsx_preamble_sheets_and_zip_extraction(self):
+        d = self.make_tmp()
+        book = d / 'plate.xlsx'
+        book.write_bytes(xlsx_sheets_bytes([
+            ('Preamble', [['Fictional workbook title'], ['note', 'treated vs control']]),
+            ('Readings', [['Synthetic readout (fictional)'], [], ['well', 'group', 'replicate', 'signal_mV'],
+                          ['W1', 'control', 1, 100.0], ['W1', 'control', 2, 100.4], ['W2', 'treated', 1, 130.2],
+                          ['W2', 'treated', 2, 131.0], ['W2', 'treated', 3, 130.5]]),
+        ]))
+        rm = S.read_material(book)
+        self.assertEqual(rm['kind'], 'spreadsheet')
+        self.assertTrue(any(t['columns'][:4] == ['well', 'group', 'replicate', 'signal_mV'] and len(t['rows']) == 5 for t in rm['tables']))
+        # zip archive is extracted into work/extracted and parsed in the same run
+        arc = d / 'bundle.zip'
+        with zipfile.ZipFile(arc, 'w', zipfile.ZIP_DEFLATED) as z:
+            z.writestr('inner.csv', 'time_s,sample,value\n0,S1,1.0\n1,S1,1.2\n2,S1,1.9\n3,S1,2.4\n')
+        case = {'case_id': 'zip-fictional-001', 'inputs': ['bundle.zip'],
+                'output_contract': {'fields': ['case_id', 'status', 'trends', 'anomalies', 'review_steps']}}
+        cp = d / 'case.json'
+        cp.write_text(json.dumps(case, ensure_ascii=False), encoding='utf-8')
+        out = d / 'out'
+        res = run_analyze('auto', '--case', cp, '--outdir', out, '--workdir', d / 'work')
+        self.assertEqual(res.returncode, 0, msg=(res.stdout + res.stderr)[-500:])
+        r = read_json(out / 'result.json')
+        inv = {e['file']: e for e in r['materials_inventory']}
+        self.assertEqual(inv['bundle.zip']['status'], 'extracted')
+        self.assertTrue(any(k.endswith('inner.csv') and v['status'] == 'parsed' for k, v in inv.items()))
+        self.assertGreaterEqual(r['summary']['n_rows'], 4)
+        self.assertTrue((d / 'work' / 'extracted' / '_zip_bundle' / 'inner.csv').is_file())
+
+    def test_pdf_docx_ipynb_best_effort(self):
+        d = self.make_tmp()
+        stream = 'BT /F1 12 Tf 72 720 Td (Fictional drift remark: signal 42 mV at batch B2) Tj ET'.encode('ascii')
+        pdf = d / 'note.pdf'
+        pdf.write_bytes(b'%PDF-1.4\n1 0 obj\n<< /Length ' + str(len(stream)).encode() + b' >>\nstream\n' + stream + b'\nendstream\nendobj\n%%EOF\n')
+        rp = S.read_material(pdf)
+        self.assertEqual(rp['kind'], 'pdf')
+        self.assertIn('Fictional drift', rp['text'])
+        docx = d / 'note.docx'
+        xml = ('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+               '<w:p><w:r><w:t>Fictional note: replicate W3 looks saturated.</w:t></w:r></w:p>'
+               '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>time</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>value</w:t></w:r></w:p></w:tc></w:tr>'
+               '<w:tr><w:tc><w:p><w:r><w:t>0</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>1.5</w:t></w:r></w:p></w:tc></w:tr>'
+               '<w:tr><w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>1.9</w:t></w:r></w:p></w:tc></w:tr>'
+               '</w:tbl></w:body></w:document>')
+        with zipfile.ZipFile(docx, 'w', zipfile.ZIP_DEFLATED) as z:
+            z.writestr('word/document.xml', xml)
+        rd = S.read_material(docx)
+        self.assertEqual(rd['kind'], 'docx')
+        self.assertIn('replicate W3 looks saturated', rd['text'])
+        self.assertGreaterEqual(len(rd['tables']), 1)
+        nb = d / 'run.ipynb'
+        nb.write_text(json.dumps({'cells': [{'cell_type': 'code', 'source': ['x = [0, 1, 2, 3]\n', 'y = [2.0, 2.2, 2.9, 3.1]\n']},
+                                           {'cell_type': 'markdown', 'source': ['Fictional notebook note: drift seen after epoch 5.']}]}),
+                      encoding='utf-8')
+        rn = S.read_material(nb)
+        self.assertEqual(rn['kind'], 'notebook')
+        self.assertIn('drift seen', rn['text'])
+
+
+class AutoRunnerTests(SkillTestBase):
+    def _fictional_case_a(self, root):
+        inp = root / 'inputs'
+        inp.mkdir(parents=True, exist_ok=True)
+        traces, summary = [], []
+        for k in range(12):
+            arr = [round(2.0 * t + 5 + 0.8 * math.sin(0.5 * t + 0.3 * k), 3) for t in range(30)]
+            if k == 1:
+                arr[10] += 80.0
+            traces.append(arr)
+        obj = {'description': 'Fictional synthetic traces for self-test only.',
+               'traces': {'cols': ['t%d' % i for i in range(30)], 'values': traces},
+               'summary': [{'estimator': 'A', 'split': 0, 'score': 0.91}, {'estimator': 'A', 'split': 1, 'score': 0.905},
+                           {'estimator': 'B', 'split': 0, 'score': 0.90}, {'estimator': 'B', 'split': 1, 'score': 0.902}]}
+        (inp / 'curves.json').write_text(json.dumps(obj), encoding='utf-8')
+        (inp / 'readings.csv').write_text('# fictional readings\ntime_s,sample,strain_ue\n0,S1,10.0\n1,S1,10.1\n2,S1,,\n3,S1,10.3\n', encoding='utf-8')
+        case = {'case_id': 'fictional-trace-case-101', 'title': 'Fictional nested trace case',
+                'task': 'Interpret the fictional traces in curves.json and readings.csv and return the required sections.',
+                'inputs': ['curves.json', 'readings.csv'],
+                'output_contract': {'fields': ['case_id', 'status', 'trends', 'anomalies', 'possible_causes', 'review_steps',
+                                                'follow_up_experiments', 'experiment_plan', 'basis_and_risks', 'confirmation_items',
+                                                'five_sections', 'effort_note']}}
+        (root / 'case.json').write_text(json.dumps(case, ensure_ascii=False), encoding='utf-8')
+        return root / 'case.json', inp
+
+    def _fictional_case_b(self, root):
+        inp = root / 'inputs'
+        inp.mkdir(parents=True, exist_ok=True)
+        rows = [['Fictional batch measurement workbook'], [],
+                ['well', 'group', 'replicate', 'signal_mV'],
+                ['W1', 'control', 1, 100.0], ['W1', 'control', 2, 100.4], ['W1', 'control', 3, 99.8],
+                ['W2', 'treated', 1, 130.2], ['W2', 'treated', 2, 131.0], ['W2', 'treated', 3, 130.5],
+                ['W3', 'treated', 1, 160.1], ['W3', 'treated', 2, 190.0], ['W3', 'treated', 3, 159.5]]
+        (inp / 'plate.xlsx').write_bytes(xlsx_sheets_bytes([('Preamble', [['Fictional workbook for self-test only']]), ('Readings', rows)]))
+        (inp / 'notes.md').write_text('# Fictional lab notes\n\n| time | temp |\n|---|---|\n| 0 | 20.0 |\n| 1 | 20.2 |\n| 2 | 20.1 |\n| 3 | 20.3 |\n\n'
+                                      'Signal units are mV; the amplifier saturation threshold was 180 mV.\n', encoding='utf-8')
+        case = {'case_id': 'fictional-plate-case-202', 'title': 'Fictional plate workbook case',
+                'task_text': 'Explain the treated versus control shift and anomalies in plate.xlsx using the notes; five sections required.'}
+        (root / 'case.json').write_text(json.dumps(case, ensure_ascii=False), encoding='utf-8')
+        return root / 'case.json', inp
+
+    def test_auto_runner_two_distinct_cases_contract_and_check(self):
+        base = self.make_tmp()
+        cwd = base / 'unrelated_cwd'
+        cwd.mkdir()
+        outs = {}
+        for tag, builder in (('a', self._fictional_case_a), ('b', self._fictional_case_b)):
+            root = base / ('work_' + tag)
+            root.mkdir()
+            cp, inp = builder(root)
+            out = root / 'out'
+            res = run_analyze('auto', '--case', cp, '--outdir', out, '--workdir', root / 'work', '--extra-dir', inp, cwd=cwd)
+            self.assertEqual(res.returncode, 0, msg=(res.stdout + res.stderr)[-600:])
+            summ = json.loads(res.stdout)
+            self.assertTrue(summ['ok'])
+            r = read_json(out / 'result.json')
+            self.assertTrue((out / 'report.md').is_file())
+            self.assertTrue((out / 'evidence.json').is_file())
+            self.assertEqual(list(r['five_sections'].keys()), FIVE)
+            for sec in FIVE:
+                self.assertTrue(r['five_sections'][sec] and all(isinstance(x, str) and x.strip() for x in r['five_sections'][sec]), msg=sec)
+            self.assertEqual(r['case_id'], 'fictional-trace-case-101' if tag == 'a' else 'fictional-plate-case-202')
+            self.assertEqual(r['output_contract']['missing_fields'], [])
+            self.assertTrue(r['evidence'])
+            chk = run_analyze('check', out / 'result.json', cp, '--extra-dir', inp, cwd=cwd)
+            self.assertEqual(chk.returncode, 0, msg=chk.stdout[-600:])
+            self.assertTrue(json.loads(chk.stdout)['ok'])
+            outs[tag] = (r, out)
+        ra, out_a = outs['a']
+        rb, out_b = outs['b']
+        self.assertNotEqual(ra['case_id'], rb['case_id'])
+        self.assertEqual(ra['output_contract']['fields_present']['possible_causes'], 'cause_candidates')
+        self.assertEqual(ra['output_contract']['filled_fields'].get('effort_note'), 'generic_fallback')
+        self.assertIn('possible_causes', ra)
+        self.assertIn('follow_up_experiments', ra)
+        self.assertTrue(any(a['source'] == 'curves.json' and a['kind'] == 'series_point' for a in ra['anomalies']), msg=str(ra['anomalies'])[:300])
+        self.assertTrue(any(a['severity'] in ('high', 'medium') for a in ra['anomalies']))
+        self.assertEqual(ra['status'], 'partial')
+        inv_b = {e['file']: e for e in rb['materials_inventory']}
+        self.assertEqual(inv_b['plate.xlsx']['status'], 'parsed')
+        self.assertEqual(inv_b['notes.md']['status'], 'parsed')
+        self.assertTrue(rb['document_evidence'])
+        self.assertTrue(any(t['source'] == 'notes.md' for t in rb['trends'] + rb['group_summaries']))
+        self.assertNotEqual(out_a.joinpath('result.json').stat().st_size, 0)
+        self.assertNotEqual(ra['five_sections'], rb['five_sections'])
+        self.assertNotEqual(ra['status'], 'complete')
+
+    def test_missing_and_broken_inputs_write_honest_results(self):
+        base = self.make_tmp()
+        miss = base / 'missing'
+        miss.mkdir()
+        res = run_analyze('auto', '--case', miss / 'nope.json', '--outdir', miss / 'out', '--workdir', miss / 'work')
+        self.assertEqual(res.returncode, 0, msg=(res.stdout + res.stderr)[-400:])
+        r = read_json(miss / 'out' / 'result.json')
+        self.assertEqual(r['status'], 'insufficient_data')
+        self.assertTrue(r['input_errors'])
+        self.assertEqual(list(r['five_sections'].keys()), FIVE)
+        for sec in FIVE:
+            self.assertTrue(r['five_sections'][sec])
+        self.assertTrue(any('case' in str(x).lower() or '输入' in str(x) or '材料' in str(x) for x in r['limitations']))
+        chk = run_analyze('check', miss / 'out' / 'result.json')
+        self.assertEqual(chk.returncode, 0, msg=chk.stdout[-400:])
+        self.assertTrue(json.loads(chk.stdout)['ok'])
+        brk = base / 'broken'
+        brk.mkdir()
+        (brk / 'case.json').write_text('{not valid json', encoding='utf-8')
+        res2 = run_analyze('auto', '--case', brk / 'case.json', '--outdir', brk / 'out', '--workdir', brk / 'work')
+        self.assertEqual(res2.returncode, 0, msg=(res2.stdout + res2.stderr)[-400:])
+        r2 = read_json(brk / 'out' / 'result.json')
+        self.assertEqual(r2['status'], 'insufficient_data')
+        self.assertTrue(any('parse error' in str(e.get('error', '')) for e in r2['input_errors']))
+        self.assertEqual(list(r2['five_sections'].keys()), FIVE)
+        chk2 = run_analyze('check', brk / 'out' / 'result.json', brk / 'case.json')
+        c2 = json.loads(chk2.stdout)
+        self.assertFalse(c2['ok'])
+        self.assertTrue(all(e.startswith('case_json_readable') for e in c2['errors']), msg=c2['errors'])
+
+    def test_zero_arg_defaults_and_workdir_case_fallback(self):
+        base = self.make_tmp()
+        inp = base / 'input_sim'
+        inp.mkdir()
+        (inp / 'data.csv').write_text('time_s,sample,signal\n' + NL.join('%d,S1,%.2f' % (t, 1.0 + 0.2 * t + (2.5 if t == 5 else 0.0)) for t in range(10)) + NL,
+                                      encoding='utf-8')
+        (inp / 'case.json').write_text(json.dumps({'case_id': 'zero-arg-fictional-001', 'inputs': ['data.csv'],
+                                                    'output_contract': {'fields': ['case_id', 'status', 'five_sections']}}), encoding='utf-8')
+        old = (AN.DEFAULT_CASE_CANDIDATES, AN.DEFAULT_OUTDIR, AN.DEFAULT_WORKDIR)
+        try:
+            AN.DEFAULT_CASE_CANDIDATES = (str(inp / 'case.json'),)
+            AN.DEFAULT_OUTDIR = str(base / 'app_out')
+            AN.DEFAULT_WORKDIR = str(base / 'app_work')
+            rc = AN.main([])
+            self.assertEqual(rc, 0)
+            r = read_json(base / 'app_out' / 'result.json')
+            self.assertEqual(r['case_id'], 'zero-arg-fictional-001')
+            self.assertEqual(r['skill']['entry'], 'scripts/analyze.py auto')
+            self.assertTrue(r['five_sections'])
+            self.assertEqual(r['output_contract']['missing_fields'], [])
+            # fallback to WORKDIR/case.json when no /input candidate exists
+            AN.DEFAULT_CASE_CANDIDATES = ()
+            wd = base / 'wd_case'
+            wd.mkdir()
+            (wd / 'case.json').write_text(json.dumps({'case_id': 'wd-fallback-fictional-002'}), encoding='utf-8')
+            self.assertEqual(AN.find_default_case(wd).resolve(), (wd / 'case.json').resolve())
+            self.assertIsNone(AN.find_default_case(base / 'no_such_dir_xyz'))
+        finally:
+            AN.DEFAULT_CASE_CANDIDATES, AN.DEFAULT_OUTDIR, AN.DEFAULT_WORKDIR = old
+
+    def test_agent_notes_merge_claims_and_status_direction(self):
+        base = self.make_tmp()
+        case = {'case_id': 'notes-fictional-301', 'inputs': ['data.csv'],
+                'output_contract': {'fields': ['case_id', 'status', 'anomalies', 'cause_candidates', 'five_sections']}}
+        cp = base / 'case.json'
+        cp.write_text(json.dumps(case), encoding='utf-8')
+        vals = [round(1.0 + 0.1 * t + (4.0 if t == 6 else 0.0), 3) for t in range(12)]
+        (base / 'data.csv').write_text('time_s,sample,signal\n' + NL.join('%d,S1,%s' % (t, v) for t, v in enumerate(vals)) + NL, encoding='utf-8')
+        out = base / 'out'
+        work = base / 'work'
+        res = run_analyze('auto', '--case', cp, '--outdir', out, '--workdir', work)
+        self.assertEqual(res.returncode, 0, msg=(res.stdout + res.stderr)[-500:])
+        r0 = read_json(out / 'result.json')
+        self.assertEqual(r0['status'], 'partial')
+        n0 = len(r0['anomalies'])
+        self.assertGreaterEqual(n0, 1)
+        # notes that try to upgrade status must NOT upgrade it
+        notes = {'status': 'complete', 'status_reason': 'agent thinks it is complete',
+                 'five_sections': {'可能原因': ['Fictional agent note: check batch log around t=6.']}}
+        (work / 'agent_notes.json').write_text(json.dumps(notes, ensure_ascii=False), encoding='utf-8')
+        res1 = run_analyze('auto', '--case', cp, '--outdir', out, '--workdir', work)
+        self.assertEqual(res1.returncode, 0, msg=(res1.stdout + res1.stderr)[-500:])
+        r1 = read_json(out / 'result.json')
+        self.assertEqual(r1['status'], 'partial')
+        self.assertTrue(r1['five_sections']['可能原因'][0].startswith('Fictional agent note:'))
+        self.assertTrue(r1['agent_synthesis']['provided'])
+        self.assertNotIn('status', r1['agent_synthesis']['applied'])
+        # stricter status + claims with valid and invalid sources + confirmation items
+        notes2 = {'status': 'insufficient_data', 'status_reason': 'fictional agent says only partial coverage',
+                  'five_sections': {'可能原因': ['Fictional agent note two.']},
+                  'claims': [{'id': 'CLM-01', 'claim': 'Fictional claim backed by data.csv', 'sources': ['data.csv']},
+                             {'id': 'CLM-02', 'claim': 'Fictional claim citing a missing file', 'sources': ['missing_file.pdf']}],
+                  'uncertainties': ['Fictional uncertainty about unit calibration'],
+                  'confirmation_items': ['Ask the experimenter whether batch B2 changed sensor']}
+        (work / 'agent_notes.json').write_text(json.dumps(notes2, ensure_ascii=False), encoding='utf-8')
+        res2 = run_analyze('auto', '--case', cp, '--outdir', out, '--workdir', work)
+        self.assertEqual(res2.returncode, 0, msg=(res2.stdout + res2.stderr)[-500:])
+        r2 = read_json(out / 'result.json')
+        self.assertEqual(r2['status'], 'insufficient_data')
+        self.assertTrue(any('agent_notes' in x for x in r2['status_reasons']))
+        cl = {c['id']: c for c in r2['agent_claims']}
+        self.assertTrue(cl['CLM-01']['all_sources_found'])
+        self.assertFalse(cl['CLM-02']['all_sources_found'])
+        self.assertTrue(all(c['agent_authored'] for c in r2['agent_claims']))
+        self.assertTrue(any(u.get('agent_authored') for u in r2['uncertainties']))
+        self.assertTrue(any(c.get('agent_authored') for c in r2['confirmation_items']))
+        self.assertTrue(any(e.get('kind') == 'agent_claim' for e in r2['evidence']))
+        self.assertTrue(any(x.startswith('five_sections') for x in r2['agent_synthesis']['applied']))
+        self.assertTrue(any('supplement' == c.get('step') for c in r2['change_log']))
+        chk = run_analyze('check', out / 'result.json', cp)
+        cc = json.loads(chk.stdout)
+        self.assertTrue(cc['ok'], msg=cc['errors'])
+        self.assertTrue(any('missing_file.pdf' in w for w in cc['warnings']))
+        # supplement passed explicitly overrides an auto five-section entry
+        explicit = base / 'explicit_notes.json'
+        explicit.write_text(json.dumps({'five_sections': {'复核步骤': ['Explicit fictional review note.']}}, ensure_ascii=False), encoding='utf-8')
+        out2 = base / 'out2'
+        res3 = run_analyze('auto', '--case', cp, '--outdir', out2, '--workdir', base / 'work_empty', '--supplement', explicit)
+        self.assertEqual(res3.returncode, 0, msg=(res3.stdout + res3.stderr)[-500:])
+        r3 = read_json(out2 / 'result.json')
+        self.assertEqual(r3['five_sections']['复核步骤'][0], 'Explicit fictional review note.')
+        self.assertEqual(r3['agent_synthesis']['source'], 'explicit_notes.json')
+
+    def test_unparsed_materials_hints_and_honesty(self):
+        base = self.make_tmp()
+        (base / 'case.json').write_text(json.dumps({'case_id': 'unparsed-fictional-401', 'inputs': ['curve.png', 'old.xls']}), encoding='utf-8')
+        (base / 'curve.png').write_bytes(b'\x89PNG\r\n\x1a\n' + b'fictional image bytes')
+        (base / 'old.xls').write_bytes(b'fictional legacy spreadsheet bytes')
+        out = base / 'out'
+        res = run_analyze('auto', '--case', base / 'case.json', '--outdir', out, '--workdir', base / 'work')
+        self.assertEqual(res.returncode, 0, msg=(res.stdout + res.stderr)[-500:])
+        r = read_json(out / 'result.json')
+        self.assertEqual(r['status'], 'insufficient_data')
+        inv = {e['file']: e for e in r['materials_inventory']}
+        self.assertEqual(inv['curve.png']['kind'], 'image')
+        self.assertEqual(inv['curve.png']['status'], 'unparsed')
+        self.assertIn(inv['old.xls']['kind'], ('legacy_spreadsheet', 'unparsed', 'text_only'))
+        hint_files = {h['file'] for h in r['conversion_hints']}
+        self.assertIn('curve.png', hint_files)
+        self.assertTrue(all(h['target'] == '/app/work/extracted/' for h in r['conversion_hints']))
+        self.assertTrue(any('ocr-tool' in h['action'] for h in r['conversion_hints'] if h['file'] == 'curve.png'))
+        self.assertTrue(any('curve.png' in str(x) for x in r['limitations'] + r['uncertainties']))
+        self.assertTrue({sec: len(r['five_sections'][sec]) for sec in FIVE})
+        chk = run_analyze('check', out / 'result.json', base / 'case.json')
+        self.assertEqual(chk.returncode, 0, msg=chk.stdout[-500:])
+        self.assertTrue(json.loads(chk.stdout)['ok'])
+
+    def test_deterministic_rerun_and_tamper_detection(self):
+        base = self.make_tmp()
+        (base / 'case.json').write_text(json.dumps({'case_id': 'deterministic-fictional-501', 'inputs': ['data.csv']}), encoding='utf-8')
+        vals = [round(2.0 + 0.15 * t + (3.0 if t == 8 else 0.0), 3) for t in range(14)]
+        (base / 'data.csv').write_text('time_s,sample,signal\n' + NL.join('%d,S1,%s' % (t, v) for t, v in enumerate(vals)) + NL, encoding='utf-8')
+        outs = []
+        for tag in ('one', 'two'):
+            out = base / ('out_' + tag)
+            res = run_analyze('auto', '--case', base / 'case.json', '--outdir', out, '--workdir', base / ('work_' + tag))
+            self.assertEqual(res.returncode, 0, msg=(res.stdout + res.stderr)[-400:])
+            outs.append(out)
+        b1 = (outs[0] / 'result.json').read_bytes()
+        b2 = (outs[1] / 'result.json').read_bytes()
+        self.assertEqual(b1, b2)
+        self.assertEqual((outs[0] / 'report.md').read_bytes(), (outs[1] / 'report.md').read_bytes())
+        r = read_json(outs[0] / 'result.json')
+        self.assertTrue(r['anomalies'])
+        a = r['anomalies'][0]
+        tampered = json.loads(b1.decode('utf-8'))
+        tampered['anomalies'][0]['y_raw'] = float(a['y_raw']) + 123.0
+        tp = base / 'tampered.json'
+        tp.write_text(json.dumps(tampered, ensure_ascii=False), encoding='utf-8')
+        chk = run_analyze('check', tp, base / 'case.json')
+        self.assertEqual(chk.returncode, 1)
+        c = json.loads(chk.stdout)
+        self.assertFalse(c['ok'])
+        self.assertTrue(any('evidence_value_match' in e for e in c['errors']), msg=c['errors'])
+        # removing a required section must also fail check
+        tampered2 = json.loads(b1.decode('utf-8'))
+        del tampered2['five_sections']
+        tp2 = base / 'tampered2.json'
+        tp2.write_text(json.dumps(tampered2, ensure_ascii=False), encoding='utf-8')
+        chk2 = run_analyze('check', tp2, base / 'case.json')
+        self.assertEqual(chk2.returncode, 1)
+        self.assertFalse(json.loads(chk2.stdout)['ok'])
+
+    def test_adaptive_performance_options_and_mk_subsampling(self):
+        tables = []
+        for k in range(120):
+            rows = [{'x_index': t, 'y': float(t) + 0.1 * k, '_row': t + 1, '_data_index': t + 1} for t in range(40)]
+            tables.append(T._table_from_dicts('bench_%d' % k, 'sheet', 'json', rows, ['x_index', 'y']))
+        kept, roles, opts, est = AN.prepare_tables(tables, dict(E.DEFAULTS))
+        self.assertEqual(len(kept), 120)
+        self.assertGreater(est, 4000)
+        self.assertLessEqual(opts['max_change_points'], 12)
+        self.assertLessEqual(opts['max_slope_points'], 150)
+        self.assertTrue(any(r.get('metrics') for r in roles))
+        self.assertEqual(opts['max_mk_points'] if 'max_mk_points' in opts else 500, 500)
+        self.assertEqual(E.merged_options({'max_mk_points': 50})['max_mk_points'], 50)
+        series = {'series_id': 'S-X', 'source': 'x.csv', 'sheet': None, 'metric': 'y', 'base': 'y',
+                  'x_column': 'x', 'x_kind': 'time', 'dims': {}, 'unit_original': None, 'unit_canonical': None,
+                  'quantity': None, 'gaps': [],
+                  'points': [{'x': float(i), 'y': float(i) + 0.2 * math.sin(i), 'row': i + 2} for i in range(120)]}
+        out = E.analyze_series(series, E.merged_options({'max_mk_points': 40}))
+        self.assertIn('subsampled', out['trend']['method'])
+        self.assertIn('max_mk_points=40', out['trend']['method'])
+        self.assertGreater(out['trend']['mk_S'], 0)
+        out_full = E.analyze_series(series, E.merged_options({}))
+        self.assertNotIn('subsampled', out_full['trend']['method'])

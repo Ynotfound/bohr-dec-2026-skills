@@ -98,3 +98,22 @@
 
 - 无随机数、无时间戳参与结果（`change_log` 只记录动作与路径），字典顺序固定，ID 分配顺序固定；同一输入与阈值重复运行得到字节一致的 `result.json` / `report.md`。
 - 仅用 Python 3.10+ 标准库；无网络访问；输出路径由命令行参数决定。
+
+
+## 9. 适配层（`scripts/sources.py` 与 `scripts/analyze.py`）
+
+- **材料发现**：从 `case.json` 的 `inputs/files/data/...`、同目录、`/input`、`WORKDIR`（含 `extracted/`）发现文件；跳过 `SKIP_NAMES`（case.json、task.md、SKILL.md、隐藏文件、输出目录等）；ZIP 解压到 `WORKDIR/extracted/_zip_<stem>/` 后继续解析（单文件 ≤20MB、总量 ≤100MB、条目 ≤400）。
+- **读表增强**（不改变 `tables.py` 既有 API 与列角色规则，只扩充了 `_ROLE_WORDS` 同义词：如 `estimator/model/method/trace/curve/series` 归为 sample 维度，`well/position/electrode` 归为 channel，`date/day/序号/x_index` 归为 time，`genotype/strain/类别` 归为 group，`repetition/rep_id` 归为 replicate）：
+  - CSV/TSV 等文本表：识别注释行、自动嗅探分隔符（`,` `;` `\t` `|`），选择最宽表头行作为表头，保留物理行号 `_row`，表头前说明写入 `notes`。
+  - XLSX：共享字符串、内联字符串、多工作表、前置标题/说明行后真正的表头行；含日期序列号提示。
+  - 文本：Markdown 管道表（sheet `md@L<n>`）与空白对齐数值块（sheet `block@L<n>`），无表头宽度 2 时列名为 `x,value`。
+  - JSON：递归抽取 `{columns, rows}`、`{cols, values}`、记录列表、值列表字典、嵌套 traces/curves/group 数组、纯数值数组；超长文本叶子记入 notes。
+  - MATLAB：`.m` 矩阵赋值（sheet `matlab:<name>`）；MAT v5/v6 的数值矩阵/向量（含 zlib 压缩元素，列主序转置，sheet `mat:<name>`）；v7.3/HDF5 或纯 struct/cell 仅记提示（可选 scipy 已安装时才尝试）。
+  - PDF 文字层（可选 pypdf/PyPDF2/fitz，否则标准库扫描 BT..ET 文本串与十六进制串）、DOCX 正文与表格文本、IPYNB 单元格文本；图片/旧版 `.xls/.ods`/二进制只记清单与转换建议。
+- **表级预处理**：同名 `(source, sheet)` 自动加 `#2/#3` 后缀；无 time 列且无任何维度列时按条件注入 1 起始的行序号 `x_index`（多指标，或单指标且 8–5000 行、数值占比 ≥0.9）；`x_index` 作为 `x_kind='index'` 参与趋势/拐点分析，并在表 notes 中注明。
+- **自适应性能选项**（仅在未显式指定更小值时收紧，最终值见 `options_used`；不改变任何统计定义）：
+  - 设 `cp_cost = Σ_tables max(1, 指标数) × n_rows³ / 4`：`cp_cost > 1.5e6` → `max_change_points ≤ 12`、`max_slope_points ≤ 150`；`> 6e6` → `max_change_points ≤ 8`；`> 25e6` → `max_change_points ≤ 6`。点数超过 `max_change_points` 时拐点检验按既有逻辑跳过并写 `reason`。
+  - 设 `est_points = Σ n_rows × 指标数`：`> 5e4` → `max_mk_points ≤ 250`；`> 1.5e5` → `max_mk_points ≤ 150` 且 `max_slope_points ≤ 80`。
+  - `max_mk_points`（默认 500）：序列点数 `n > max_mk_points` 时，Mann–Kendall 检验在 `ys[::ceil(n/max_mk_points)]` 上计算，并在 `trend.method` 注明 `subsampled every k of n points (max_mk_points=...)`；Theil–Sen 斜率仍用原序列（在 `max_slope_points` 限制内）。
+- **诚实状态降级**（只降不升）：存在未解析/出错材料→追加 limitation，必要时 `partial`；只有文本无表格→`insufficient_data`（仍保留文本证据与五段说明）；0 个可分析点→`insufficient_data`；无对照组、质量标记、重复不足等沿用引擎规则。
+- **确定性**：结果不写时间戳、随机数或绝对工作路径（`case_file` 仅为文件名），同输入重跑字节一致。

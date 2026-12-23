@@ -130,12 +130,17 @@ def split_header(header):
 
 _ROLE_WORDS = {
     'time': {'time', 'timestamp', 't', 'x', 'cycle', 'step', 'epoch', 'iteration', 'iter', 'round',
-             'split', 'fold', 'dose', 'concentration', 'conc', 'period', 'index', 'idx', '时间', '周期', '轮次', '步'},
-    'sample': {'sample', 'specimen', 'sampleid', 'specimenid', 'object', 'subject', 'id', '样本', '样品', '试件', '试样'},
+             'split', 'fold', 'dose', 'concentration', 'conc', 'period', 'index', 'idx', 'date', 'day', 'week', 'month',
+             'x_index', 'row_index', 'sample_index', 'point_index', '时间', '周期', '轮次', '步', '序号', '采样点', '时间点'},
+    'sample': {'sample', 'specimen', 'sampleid', 'specimenid', 'object', 'subject', 'id', 'name', 'estimator', 'model',
+               'method', 'algorithm', 'pipeline', 'approach', 'classifier', 'regressor', 'variant', 'implementation',
+               'trace', 'curve', 'series', 'factor', 'level', 'category', '样本', '样品', '试件', '试样', '模型', '估计器', '方法', '曲线', '序列'},
     'batch': {'batch', 'lot', 'run', 'plate', 'batchid', 'lotid', '批次', '批'},
-    'channel': {'channel', 'chan', 'ch', 'sensor', 'gauge', 'probe', 'station', '通道', '测点', '传感器'},
-    'group': {'group', 'condition', 'treatment', 'arm', 'class', 'label', 'cohort', 'split_name', '组别', '分组', '处理', '条件'},
-    'replicate': {'replicate', 'rep', 'repeat', 'trial', '重复'},
+    'channel': {'channel', 'chan', 'ch', 'sensor', 'gauge', 'probe', 'station', 'well', 'position', 'site', 'electrode',
+                'sensor_id', 'probe_id', 'detector', '通道', '测点', '传感器', '孔位', '位置'},
+    'group': {'group', 'condition', 'treatment', 'arm', 'class', 'label', 'cohort', 'split_name', 'genotype',
+              '组别', '分组', '处理', '条件', '类别', '类型', '实验组', '对照组'},
+    'replicate': {'replicate', 'rep', 'repeat', 'trial', 'repetition', 'rep_id', '重复'},
     'unit': {'unit', 'units', '单位'},
     'flag': {'flag', 'status', 'quality', 'note', 'notes', 'remark', 'comment', '备注', '标记'},
 }
@@ -165,6 +170,12 @@ def _role_of(header):
             if not w.isascii() and w in low:
                 return role
     return None
+
+
+def _exact_role_name(header, role):
+    h = str(header).strip().lower()
+    toks = _tokens(h)
+    return role in toks or (role + 'id') in toks or (role + '_id') in h
 
 
 def column_profile(rows, col, limit=200000):
@@ -207,6 +218,9 @@ def detect_roles(columns, rows):
         prof = column_profile(rows, col)
         if role in ('sample', 'batch', 'channel', 'group', 'replicate', 'unit', 'flag'):
             if roles[role] is None:
+                roles[role] = col
+            elif _exact_role_name(col, role) and not _exact_role_name(roles[role], role):
+                roles['other'].append(roles[role])
                 roles[role] = col
             else:
                 roles['other'].append(col)

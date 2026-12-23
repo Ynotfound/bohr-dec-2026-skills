@@ -3,14 +3,34 @@
 ## 1. Harbor 运行环境契约
 
 - Skill 安装目录：`/skills/weekly-skill`（即本仓库 `skills/experiment-anomalies/` 的内容）。
-- 输入：`/input/case.json`（案例描述）与 `/input/task.md`（题目要求）；实际数据文件通常在 `/input/` 下，由 `case.json` 的 `inputs` 引用或由脚本在同目录/`/input` 中按文件名解析。
-- 工作目录：`/app/work`（放中间产物，如 `case.json`、基线输出）。
+- 输入：`/input/case.json`（案例描述）与 `/input/task.md`（题目要求）；实际数据文件通常在 `/input/` 下，或由 `case.json` 的 `inputs`/`files`/`data` 等引用。
+- 工作目录：`/app/work`（中间产物、`/app/work/extracted/` 转换后的材料、可选的 `/app/work/agent_notes.json`）。
 - 最终结果：`/app/output/result.json`，必须包含题目 `output_contract` 要求的全部字段以及原始 `case_id`。
-- 预算：≤ 64 次模型请求、≤ 900 秒墙钟、每次响应 ≤ 16384 token。本技能脚本离线、纯标准库、毫秒到秒级完成，不额外消耗模型请求。
-- 交付物限制：≤ 50 个 UTF-8 文本文件、单文件 ≤ 500KB、总计 ≤ 2MB；不含符号链接与二进制文件（`.jsonl`、`.zip`、`.png`、`.pdf`、`.docx`、`.pptx`、`.xlsx` 不放进技能目录）。
-- 文中所有路径使用 Linux 风格（`/skills/weekly-skill`、`/input/...`、`/app/...`、`/tmp/...`）。
+- 预算：≤ 64 次模型请求、≤ 900 秒墙钟、每次响应 ≤ 16384 token。本技能脚本离线、纯标准库、秒级完成，不额外消耗模型请求。
+- 交付物限制：≤ 50 个 UTF-8 文本文件、单文件 ≤ 500KB、总计 ≤ 2MB；不含符号链接与二进制文件。
+- 文档中路径使用容器内 Linux 风格（`/skills/weekly-skill`、`/input/...`、`/app/...`、`/tmp/...`）。
 
-## 2. 命令行（scripts/anomaly_audit.py）
+## 2. 命令行
+
+### 2.1 主入口 `scripts/analyze.py`（推荐，零参数即可）
+
+```text
+python3 -B analyze.py                                   # 默认：/input/case.json -> /app/output/result.json
+python3 -B analyze.py auto [--case CASE.json] [--outdir DIR] [--workdir DIR] [--extra-dir DIR ...] [--supplement FILE]
+python3 -B analyze.py check [RESULT.json] [--case CASE.json] [--extra-dir DIR ...]
+python3 -B analyze.py help
+```
+
+| 命令 | 作用 | 输出 | 退出码 |
+| --- | --- | --- | --- |
+| （无参数）/ `auto` | 读 case（默认 `/input/case.json`）+ 自动发现材料 → 解析 → 分析 → 五段叙述 + 证据 + 契约回显 → 写 `OUTDIR/result.json`、`report.md`、`evidence.json` | 摘要 JSON 到 stdout | 0（即使输入缺失/损坏也写出诚实结果）；仅当结果文件都无法写出时 2 |
+| `check` | 旧 `verify` 检查 + 五段内容/契约回显/证据索引/材料清单/占位符/诚实状态/未解析材料披露检查，并回读原始行 | 完整 JSON 报告到 stdout | 0 全部通过；1 有失败 |
+
+- 默认参数：`--case` 缺省依次尝试 `/input/case.json`、`/app/work/case.json`、`/input/input.json` 等；`--outdir=/app/output`；`--workdir=/app/work`；`--extra-dir` 默认为空，但 `WORKDIR/{extracted,materials,sources,data}` 与 `WORKDIR` 本身始终被纳入材料发现；`--supplement` 缺省自动探测 `WORKDIR/agent_notes.json`、`WORKDIR/supplement.json`。
+- 可从任意 cwd 运行；只读输入与 case 邻域（以及 `WORKDIR`、`/input`），只写 `OUTDIR` 与 `WORKDIR/extracted/`（仅解压 ZIP 时）。
+- `auto` 永不静默失败：case 缺失/JSON 损坏/分析异常时生成骨架结果（`status=insufficient_data` 或 `partial`、`input_errors`、`five_sections` 五键齐全、`materials_inventory`、`conversion_hints`、`limitations`），仍写 `result.json`/`report.md`/`evidence.json`。
+
+### 2.2 旧入口 `scripts/anomaly_audit.py`（保持兼容）
 
 ```text
 python3 -B anomaly_audit.py inspect FILES...
@@ -20,71 +40,83 @@ python3 -B anomaly_audit.py baseline CASE.json OUTDIR
 python3 -B anomaly_audit.py demo OUTDIR
 ```
 
-| 子命令 | 作用 | 输出 | 退出码 |
-| --- | --- | --- | --- |
-| `inspect` | 探查表格：每文件/工作表的行列数、列角色、指标列单位与换算、数值占比 | JSON 数组到 stdout | 0；任一文件出错 1 |
-| `run` | 读 case + 输入文件 → 分析 → 写 `OUTDIR/result.json` 与 `OUTDIR/report.md` | 摘要 JSON 到 stdout | 0；异常 2（打印 `{ok:false, error}`） |
-| `verify` | 校验 result 自洽并回读原始文件核对证据行 | JSON `{ok, checks, errors, warnings, stats}` | 0 全部通过；1 有失败 |
-| `baseline` | 朴素对照（全局均值±2SD，无分组/去趋势/伪迹处理） | `OUTDIR/baseline.json` + 摘要 | 0 |
-| `demo` | 生成虚构合成数据并跑方法 + 朴素基线 + verify | `OUTDIR/demo_summary.json` 等（见第 6 节） | 0 |
+`run`/`verify`/`baseline`/`demo` 语义与旧版一致（`run` 只读输入与 case，只写 `OUTDIR`；`verify` 退出码 0/1；`demo` 生成虚构合成数据并跑方法 + 朴素基线 + verify）。`verify` 的异常行回读现在优先使用 `sources.read_material`（支持嵌套 JSON、XLSX、文本表格、MATLAB 等），失败再退回 `tables.read_tables`；`--extra-dir` 可指向提取目录。
 
-`run` 只读输入与 case 文件，只写 `OUTDIR`；可用 `python3 -B` 避免生成 `__pycache__`。
-
-## 3. case.json 结构
+## 3. case.json 结构（容忍别名与自由文本）
 
 ```json
 {
   "case_id": "my-case-001",
   "title": "可选：案例标题",
-  "inputs": ["data.csv", "workbook.xlsx"],
+  "inputs": ["data.csv", "traces.json", "workbook.xlsx", "notes.pdf"],
   "options": {"control_names": ["control", "blank"], "min_replicates": 3},
-  "output_contract": {"fields": ["case_id", "status", "anomalies", "trends", "possible_causes", "review_steps"]}
+  "output_contract": {"fields": ["case_id", "status", "trends", "anomalies", "possible_causes", "review_steps", "follow_up_experiments"]}
 }
 ```
 
 - `case_id`：也接受 `id`、`case`、`caseId`、`case_no` 等别名；缺省时用 case 文件名（去扩展名）。
-- `inputs`：字符串、字符串列表，或 `{name: path}` 映射；也接受 `data_files`、`files`、`data`、`paths`、`datasets`。相对路径按 case 文件所在目录解析。若没有任何外部文件可读，会尝试把 case.json 自身当数据表（内联记录/`columns`+`rows`）；再不行则 `input_errors` 记录原因并得到 `insufficient_data`。
-- `options`：覆盖 `engine.DEFAULTS`（键名见 `SKILL.md` 参数表）；未知键被忽略。最终生效值写入 `options_used`。
-- `output_contract`：可为字段名列表、`{fields|required_fields|required|keys|output_fields|schema: [...]}`、或自由文本。脚本做“契约回显”：
-  - 若声明字段名已在 result 顶层则直接对应；否则按别名表（中英文关键词，如 `possible_causes → cause_candidates`、`follow_up_experiments → next_experiments`、`方案 → experiment_plan`）把对应字段**镜像到顶层**并记录；
-  - `result.output_contract = {present, source, required_fields, fields_present, missing_fields, notes}`，`missing_fields` 应保持为空。
+- `inputs`：字符串、字符串列表或映射；也接受 `data_files`、`files`、`data`、`paths`、`datasets`、`attachments`、`materials` 等；未声明时也会扫描 case 同目录/`/input`/`WORKDIR` 下的全部非跳过文件（`case.json`、`task.md`、`SKILL.md`、隐藏文件等被跳过）。`case.json` 自身若内联记录/表格也会被解析。相对路径按 case 文件所在目录解析。
+- `task`/`task_text`/`question`/`prompt`/`description`/`notes`/`instructions` 等文本字段被收集为 `task_context.task_text`；不足时用 `/input/task.md`（或 `WORKDIR/task.md`）补足。
+- `output_contract`：可为字段名列表、`{fields|required_fields|required|keys|output_fields|output_schema: [...]}`、JSON Schema（取 `properties` + `required`）、或自由文本。`task.md`/case 文本里形如 `output_contract` 的字段列表也会被识别。
+- `options`：覆盖 `engine.DEFAULTS`（键名见 `SKILL.md`/`references/rules.md`）；也接受顶层 `sensor_range`、`control_names`、`min_replicates`；未知键忽略；最终生效值写入 `options_used`。
 
 ## 4. result.json 字段
 
-顶层：`schema`（`experiment-anomalies/result/v1`）、`skill`（name/version）、`case_id`、`case_file`、`status`、`status_reasons`、`summary`、`data_inventory`、`column_mapping`、`unit_normalization`、`trends`、`anomalies`、`clusters`、`shared_timepoints`、`group_summaries`、`control_scopes`、`no_control_scopes`、`data_quality`、`cause_candidates`、`review_steps`、`next_experiments`、`experiment_plan`、`basis_and_risks`、`confirmation_items`、`uncertainties`、`limitations`、`change_log`、`output_contract`、`input_files_loaded`、`input_errors`、`task_context`、`options_used`、`runtime`。
+### 4.1 核心引擎字段（旧版保持不变）
 
-关键条目：
+顶层：`schema`（`experiment-anomalies/result/v1`）、`skill`（name/version/entry）、`case_id`、`case_file`、`status`、`status_reasons`、`summary`、`data_inventory`、`column_mapping`、`unit_normalization`、`trends`、`anomalies`、`clusters`、`shared_timepoints`、`group_summaries`、`control_scopes`、`no_control_scopes`、`data_quality`、`cause_candidates`、`review_steps`、`next_experiments`、`experiment_plan`、`basis_and_risks`、`confirmation_items`、`uncertainties`、`limitations`、`change_log`、`output_contract`、`input_files_loaded`、`input_errors`、`task_context`、`options_used`、`runtime`。
 
-- `summary`：`n_tables, n_rows, n_metrics, n_series_total, n_series_analysed, n_tab_groups, n_points_analysed, n_gaps, n_gap_reasons, n_quality_flags, n_saturated_points, n_anomalies, anomalies_by_kind, anomalies_by_severity, anomalies_by_attribution, n_clusters, n_shared_timepoints, n_cause_candidates, top_cause, trend_counts{increasing, decreasing, flat_or_ns, significant_change_points, plateau_series}, control_present, n_review_steps, n_next_experiments`。
-- `trends[]`：`series_id, source, sheet, metric, base, x_column, x_kind, dims{sample,batch,channel,group,replicate}, unit_original, unit_canonical, quantity, n_points, n_gaps, x_range, rows[首,末], trend{method, slope_per_x, total_change, intercept, span_x, mk_S, mk_Z, mk_p, significant, direction}, change_point{...}|{skipped, reason}, plateau[], stats{n, n_saturated, resid_mad, resid_sigma, sigma_eff, scale_zero}`。`change_point` 含 `x, next_x, index, method, jump, z, n_splits, p_value, significant, alpha, left_median, right_median, shift, left_slope, right_slope, row_before, row_after`。
-- `anomalies[]`：`id (AN-xxx), series_id, source, sheet, row, rows, data_index, metric, base, sample, batch, channel, group, replicate, x, y_value（规范单位）, y_raw（原始字面量）, unit_original, unit_canonical, residual, modified_z, local_residual, local_ratio, local_ratio_unbounded, score, severity, methods[], kind（series_point / replicate_outlier / differing_replicate / group_shift / extreme_group）, note（可选）, attribution{label, dimension, value, cluster_size, share, cluster_id?, scope_anomalies?}, is_control`。
-- `clusters[]`：`id (CL-xx), scope[source, metric], type, dimension, value, size, share, enrichment, exposure_series, series_affected, control_involved, anomaly_ids[], rows[[file, sheet, row]], outside`。
-- `shared_timepoints[]`：`scope, x, n_anomalies, control_involved, anomaly_ids[], refs[]`。
-- `group_summaries[]`：`group_id (G-xxx), source, sheet, metric, sample, batch, channel, group, unit_original, unit_canonical, quantity, n_values, median, mad, robust_sigma, min, max, rows[], x_kind, is_control`。
-- `data_quality`：`flags[]`（`sentinel_suspect / unit_unrecognized / duplicate_x / saturated / zero_residual_mad / series_gaps / mixed_cell_units / replicate_shortfall`，均带 `source`、`sheet`、行号或 `rows`）、`n_flags, gaps[]（source, sheet, row, metric, x, reason: missing|non_numeric|sentinel_suspect|x_not_numeric, raw, dims）, n_gaps, gap_reasons`。
-- `cause_candidates[]`：见 `references/cause_rules.md`。
-- `review_steps[]`：`id (RV-xx), cause_id, rule, action_type, targets{files, rows, row_refs, fields}, instruction, pass_criterion, fail_action, estimated_minutes, owner_hint`。
-- `next_experiments[]`：`id (NX-xx), priority, change, rationale, linked_causes[], linked_evidence, resource_note, confirmation_required`。
-- `experiment_plan`：`hypotheses[H1..H3: id, statement, test, outcome], variables{independent, dependent, grouping_factors, controlled, nuisance}, controls{status, detected_control_groups, no_control_scopes, note}, steps[], parameters{}, resources{inputs, n_tables, n_rows_total, n_series_analysed, n_tab_groups, dependencies}, decision_criteria[]`。
-- `basis_and_risks`：`basis[{type, detail, source}], risks[{risk, level, detail, mitigation}], anomaly_handling[{situation, handling, residual_gap}]`。
-- `confirmation_items[]`：`id (CF-xx), item, why, owner, priority, blocking`。
-- `uncertainties[]`：`topic, level, detail`；`limitations[]`：字符串。
-- `change_log[]`：`step, action, detail, io, target`（`read` / `write` / `verify` 等），只记录动作与路径，不含时间戳，保证重跑字节一致。
+- `summary`：`n_tables, n_rows, n_metrics, n_series_total, n_series_analysed, n_tab_groups, n_points_analysed, n_gaps, n_gap_reasons, n_quality_flags, n_saturated_points, n_anomalies, anomalies_by_kind, anomalies_by_severity, anomalies_by_attribution, n_clusters, n_shared_timepoints, n_cause_candidates, top_cause, trend_counts{...}, control_present, n_review_steps, n_next_experiments`。
+- `trends[]`：`series_id, source, sheet, metric, base, x_column, x_kind, dims{...}, unit_original, unit_canonical, quantity, n_points, n_gaps, x_range, rows[首,末], trend{method, slope_per_x, total_change, intercept, span_x, mk_S, mk_Z, mk_p, significant, direction}, change_point{...}|{skipped, reason}, plateau[], stats{...}`。`trend.method` 在抽样计算 Mann–Kendall 时会注明 `subsampled every k of n points (max_mk_points=...)`。
+- `anomalies[]`：`id (AN-xxx), series_id, source, sheet, row, rows, data_index, metric, base, sample, batch, channel, group, replicate, x, y_value（规范单位）, y_raw（原始字面量）, unit_original, unit_canonical, residual, modified_z, local_residual, local_ratio, local_ratio_unbounded, score, severity, methods[], kind（series_point / replicate_outlier / differing_replicate / group_shift / extreme_group）, attribution{...}, is_control`。
+- `clusters[]`、`shared_timepoints[]`、`group_summaries[]`、`data_quality{flags[], gaps[], n_flags, n_gaps, gap_reasons}`：同旧版。
+- `cause_candidates[]`（R01–R12 规则；含 `support/against/confound_risk/evidence_strength/requires_expert_confirmation`）、`review_steps[]`（RV-xx）、`next_experiments[]`（NX-xx）、`experiment_plan`、`basis_and_risks`、`confirmation_items[]`（CF-xx）、`uncertainties[]`、`limitations[]`、`change_log[]`：同旧版。
+- `data_inventory[]`：引擎视角的已分析表清单；`materials_inventory[]` 则是全部输入材料（见 4.2）。
 
-## 5. verify 检查项
+### 4.2 `analyze.py` 新增字段
 
-返回 `{ok, checks:[{name, ok, detail}], errors, warnings, stats:{n_anomalies, anomaly_rows_checked, n_checks, n_failed_checks}}`。检查名包括：
+- `materials_inventory[]`：`{file, kind, bytes, status(parsed|text_only|unparsed|error|extracted), tables, rows, text_chars, text_method, notes[], error?}`。`kind` 取值：`json, spreadsheet, table, text, mat, pdf, docx, notebook, image, archive, legacy_spreadsheet, binary_or_unknown, large, unknown`。ZIP 压缩包以 `status=extracted` 记录，内部文件另列条目。
+- `text_sources_summary[]`：`{file, kind, chars, method}`。
+- `document_evidence[]`：`{id: DOC-xx, source, line, excerpt, matched_terms[]}`，来自文本/PDF/DOCX/说明文件的带行号摘录。
+- `conversion_hints[]`：`{file, issue, action, target}`，未解析材料（图片、旧版表格、不可读 MAT/DOCX/PDF/二进制）的工具转换建议，`target` 固定为 `/app/work/extracted/`。
+- `task_context`：补充 `task_md_file, task_md_chars, task_text, task_text_chars, task_text_source, task_md_excerpt, referenced_files, declared_contract_source, declared_contract_fields, materials_inventory_files`（原有的 `case_file/title` 保留）。
+- `evidence[]`：证据索引 `EV-0001...`，`kind` ∈ `anomaly_row | trend | cause | data_quality_gap | data_quality_flag | document_excerpt | agent_claim | agent_evidence`，带 `source/sheet/row/metric` 或 `file/line` 与摘录；`evidence_summary{n_evidence, by_kind}`。
+- `result_trends[]` / `result_anomalies[]` / `cause_narrative[]`：由真实统计数字生成的中文叙述条目（带 `EV-xxxx` 引用）。
+- `five_sections`：固定五键对象 `{"结果趋势": [...], "异常点": [...], "可能原因": [...], "复核步骤": [...], "后续实验建议": [...]}`，每键至少 1 条非空字符串；没有数据时也给出诚实的说明条目。
+- `agent_claims[]`（仅当 supplement 提供 claims）：`{id, claim, sources[{file, exists_in_inventory}], agent_authored: true, status: needs_review, all_sources_found}`。
+- `agent_synthesis`（仅当提供 supplement）：`{source, provided, keys, applied, status_rule, content, notes?}`。
+- `output_contract`：`{present, source, required_fields[], fields_present{req: source_field}, filled_fields{req: generic_fallback?}, missing_fields[], notes[]}`。`fields_present[req]` 可能是同名顶层字段、别名目标字段名、或 `five_sections(summary+evidence fallback)`；未知字段回退对象包含 `note/summary/five_sections/evidence_ids`。
+- 顶层别名副本（`setdefault`）：`possible_causes = cause_candidates`、`follow_up_experiments = next_experiments`、`change_records = change_log`、`sources = evidence`（若契约已声明同名键则使用契约回显的值）。
+- `options_used`：包含自适应性能收紧后的最终值（`max_change_points`、`max_mk_points`、`max_slope_points` 等）；触发条件：`cp_cost = Σ 指标数 × n³/4`，`>1.5e6` 时 `max_change_points≤12, max_slope_points≤150`，`>6e6` 时 `≤8`，`>25e6` 时 `≤6`；`est_points>5e4` 时 `max_mk_points≤250`，`>1.5e5` 时 `≤150` 且 `max_slope_points≤80`。
+- `runtime`：`{python, dependencies, deterministic: true}`。
 
-`json_parse`、`result_is_object`、`required_keys`、`status_value`、`case_id_present`、`case_id_matches_case`、`case_json_readable`、`summary_counts`、`gaps_count`、`anomaly_ids_unique`、`anomaly_attribution_present`、`anomaly_traceability_fields`、`cause_strength_range`、`cause_sorted_desc`、`cause_target_refs`、`cause_evidence_shape`、`review_steps_executable`、`every_cause_has_step`、`next_experiments_linked`、`plan_sections`、`basis_and_risks_sections`、`confirmation_items_present`、`uncertainties_present`、`limitations_present`、`change_log_present`、`evidence_rows_resolvable`、`evidence_value_match`（仅在发现不一致时追加失败项）。
+## 5. `check` 与 `verify` 检查项
 
-证据回读：`verify` 在 result 所在目录、其上级、case 所在目录、`--extra-dir`、`/input`、`/app/work` 中按文件名寻找异常 `source` 指向的原始文件，重读对应行并比较 `y_raw` 与文件单元格数值（相对容差 1e-6）；全部找不到时只给 warning 并跳过行级核对（`evidence_rows_resolvable` 记 skipped 通过）。
+- 旧 `verify` 检查全部保留：`json_parse`、`result_is_object`、`required_keys`、`status_value`、`case_id_present`、`case_id_matches_case`、`case_json_readable`、`summary_counts`、`gaps_count`、`anomaly_ids_unique`、`anomaly_attribution_present`、`anomaly_traceability_fields`、`cause_strength_range`、`cause_sorted_desc`、`cause_target_refs`、`cause_evidence_shape`、`review_steps_executable`、`every_cause_has_step`、`next_experiments_linked`、`plan_sections`、`basis_and_risks_sections`、`confirmation_items_present`、`uncertainties_present`、`limitations_present`、`change_log_present`、`evidence_rows_resolvable`、`evidence_value_match`（仅不一致时追加失败项）。
+- `check` 追加：`result_file_exists`、`output_contract_fields_present`、`output_contract_echo_present`、`five_sections_present`、`result_trends_present`、`result_anomalies_present`、`evidence_index_present`、`materials_inventory_present`、`no_placeholder_markers`、`honest_empty_status`（0 点分析时必须为 `partial/insufficient_data`）、`unparsed_materials_disclosed`（有未解析材料时必须在 `conversion_hints` 或 `limitations/uncertainties` 披露）。`agent_claims` 中引用了清单外来源时写入 `warnings`。
+- 证据回读：在 result 目录、其上级、case 目录、`--extra-dir`、`/input`、`/app/work` 中按文件名查找异常 `source`（先按给定相对路径，再按 basename 递归查找，跳过 `output` 目录）；用 `sources.read_material` 重读该文件得表格，按 `(source, sheet)` 定位，找不到 sheet 时退回该文件第一张表；逐行比较 `y_raw` 与原始单元格解析值（相对容差 1e-6）。全部找不到时记 warning 并跳过行级核对（`evidence_rows_resolvable` 记 skipped 通过）。
 
-## 6. baseline 与 demo 产物
+## 6. 与旧版相同的 demo / baseline 产物
 
-- `baseline.json`：`{schema: experiment-anomalies/baseline/v1, mode: naive_baseline, case_id, method, threshold, mean, sd, n_values, anomalies[NB-xxx: id, kind: naive_global_z, source, sheet, row, metric, sample, batch, channel, x, y_value, naive_z], summary, input_errors, note}`。朴素基线把全部序列的原始值混在一起算全局均值/标准差，超过 `naive_z_threshold` 倍即标记；不做分组、去趋势、饱和/缺测处理、归因、原因、复核步骤。
-- `demo OUTDIR` 产物：`OUTDIR/inputs/{case.json, bending_readings.csv, replicates.csv}`、`OUTDIR/truth.json`、`OUTDIR/method/{result.json, report.md}`、`OUTDIR/naive/baseline.json`、`OUTDIR/demo_summary.json`。
-- `demo_summary.json`：`{demo_case_id, note, inputs{rows{}, injected_anomalies, saturated_points, gaps}, method{anomaly_detection{tp, fp, fn, precision, recall, f1}, attribution{correct, total, accuracy, detail[]}, saturated_points_flagged, review_steps, executable_review_steps, cause_candidates[], top_cause, status, clusters[], flags}, naive_baseline{anomaly_detection, flagged_total, saturated_rows_flagged_as_anomalies, attribution_available, review_steps}, verify{ok, n_checks, n_failed, anomaly_rows_checked}}`。
+- `baseline.json`、`demo OUTDIR` 各产物与 `demo_summary.json` 字段保持不变（见旧版说明），由 `anomaly_audit.py` 提供。
+- `analyze.py` 的 `auto` 产物：`OUTDIR/result.json`、`OUTDIR/report.md`（第 1–9 节为旧报告结构 + 第 10 节输入材料与解析状态 + 第 11 节文档证据摘录 + 第 12 节五段结论 + 第 13 节 Agent 补充结论 + 第 14 节复现与校验）、`OUTDIR/evidence.json`（`{case_id, n_evidence, evidence[]}`）。
 
-## 7. report.md 结构
+## 7. 可选补充文件 agent_notes.json
 
-1. 数据清单；2. 趋势 / 拐点 / 平台期；3. 异常点（含数据质量排除项）；4. 原因候选（按证据强度排序；均为待验证假设）；5. 复核步骤（第二人可执行）；6. 后续实验建议；7. 实验方案要点、依据与风险、确认项；8. 数据质量标记；9. 不确定性、限制与变更记录。报告是 `result.json` 的中文可读摘要，字段以 `result.json` 为准。
+```json
+{
+  "five_sections": {"可能原因": ["..."], "复核步骤": ["..."]},
+  "claims": [{"id": "CLM-01", "claim": "...", "sources": ["data.csv", {"file": "notes.pdf", "page": 2}]}],
+  "uncertainties": ["..."],
+  "confirmation_items": ["..."],
+  "status": "partial",
+  "status_reason": "...",
+  "notes": ["给报告读者的说明"]
+}
+```
+
+- `five_sections`/`sections`：键可用中文五段名或英文关键词（trend/anomal/cause/review/next/follow），条目前置合并进自动五段。
+- `claims`：逐条记录为 `agent_claims` 并追加 `agent_claim` 证据；`sources` 相对 `/input`、`/app/work/extracted`、`/app/work` 或与材料清单标签比对。
+- `uncertainties`/`confirmation_items`：合并并加 `agent_authored: true`。
+- 覆盖字段：`trends, anomalies, cause_candidates/possible_causes, review_steps, next_experiments/follow_up_experiments, experiment_plan, basis_and_risks, clusters, group_summaries, data_quality, result_trends, result_anomalies, cause_narrative`；其它未知键原样并入顶层。
+- `status` 只能更严格；合并动作写入 `agent_synthesis` 与 `change_log`（`step: supplement`），不会伪装成自动规则结果。

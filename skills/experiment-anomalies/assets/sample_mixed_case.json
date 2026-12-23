@@ -1,0 +1,34 @@
+{
+  "case_id": "sample-synthetic-mixed-002",
+  "title": "虚构合成样例：弯曲读数 CSV + 嵌套 traces JSON + 契约别名（仅用于演示，非真实实验）",
+  "note": "synthetic fictional sample for demonstration only; not a real experiment and not an official answer",
+  "inputs": [
+    "sample_readings.csv",
+    "sample_traces.json"
+  ],
+  "options": {
+    "control_names": [
+      "control",
+      "ctrl",
+      "blank"
+    ],
+    "min_replicates": 3
+  },
+  "output_contract": {
+    "fields": [
+      "case_id",
+      "status",
+      "summary",
+      "trends",
+      "anomalies",
+      "possible_causes",
+      "review_steps",
+      "follow_up_experiments",
+      "experiment_plan",
+      "basis_and_risks",
+      "confirmation_items",
+      "five_sections",
+      "effort_note"
+    ]
+  }
+}

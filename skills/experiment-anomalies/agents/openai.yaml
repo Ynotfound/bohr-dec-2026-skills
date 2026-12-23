@@ -1,4 +1,4 @@
 name: experiment-anomalies
 display_name: 实验结果解读与异常排查
-short_description: 离线解读实验趋势、定位异常点，并按证据强度给出可复核的原因假设、复核步骤、实验方案与后续实验建议
-default_prompt: 请使用 experiment-anomalies 技能解读 /input 下的实验读数与曲线：先 inspect 表格列角色与单位，再 run 生成 result.json（含结果趋势、异常点、可能原因、复核步骤、后续实验建议、实验方案、依据与风险、确认项），最后 verify 并把结果写入 /app/output/result.json，保留 case_id、来源引用与诚实状态。
+short_description: 离线自动解析多形态实验材料，解读趋势、定位异常点，并按证据强度给出可复核的原因假设、复核步骤、实验方案与后续实验建议
+default_prompt: 请使用 experiment-anomalies 技能解读 /input 下的实验材料：直接运行 python3 -B /skills/weekly-skill/scripts/analyze.py（默认读 /input/case.json，写 /app/output/result.json、report.md、evidence.json），查看 materials_inventory 与 conversion_hints，必要时用运行环境工具把未解析材料转成表格放到 /app/work/extracted/ 后重跑；若需补充结论，写 /app/work/agent_notes.json（带可核查 sources）再重跑；最后用 analyze.py check 校验，保留 case_id、来源引用、不确定性与诚实状态。

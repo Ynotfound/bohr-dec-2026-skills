@@ -144,7 +144,7 @@
   },
   "verification": {
     "ok": true,
-    "n_checks": 21,
+    "n_checks": 23,
     "n_failed": 0
   },
   "naive_baseline": {

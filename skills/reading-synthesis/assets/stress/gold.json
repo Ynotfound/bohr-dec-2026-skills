@@ -118,5 +118,5 @@
   },
   "uncertainty_kinds": ["unreported_fields", "unreported_fields", "unreported_fields", "unreported_fields",
                         "unit_note", "duplicate_document", "rule_based_extraction", "scope_limit"],
-  "verification": {"ok": true, "n_checks": 21, "n_failed": 0}
+  "verification": {"ok": true, "n_checks": 23, "n_failed": 0}
 }

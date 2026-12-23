@@ -18,7 +18,7 @@ This repository collects text-only skill entries authored for the December 2026 
 | 科研阅读 | [`reading-numerics`](skills/reading-numerics/SKILL.md) | Running and Validating Numerical Methods from Research Papers | 复现并验证研究论文中的数值方法：对来源冲突的参数做溯源裁定与单位换算，在离线确定性环境中运行候选实现，按预注册容差逐条比对论文报告值，做步长/网格收敛阶与稳定性检验，必要时从任意输入包生成可审阅的 case 草稿并回… |
 | 科研阅读 | [`reading-nanopubs`](skills/reading-nanopubs/SKILL.md) | Reading 14 · Nanopublications | 从论文段落确定性抽取原子化声明、逐字证据偏移与可验证纳米出版物（Nanopublication）；支持自检、基线比较与离线演示。 |
 | 科研阅读 | [`reading-kg`](skills/reading-kg/SKILL.md) | Reading 15 · Knowledge Graphs from Research Literature | 把两篇独立研究论文的段落索引与原文整理成证据可回溯的知识图谱：逐条绑定段落短引文、守卫式判定跨论文合并与冲突、执行可复算查询，并输出保留 output_contract 全部字段且带 case_id 的 result… |
-| 科研写作 | [`writing-draft`](skills/writing-draft/SKILL.md) | A Skill for Writing Scientific Papers from Research Materials | 基于实验记录、数据表、图注、笔记与参考文献撰写可逐条回溯的科研论文初稿：抽取带定位的证据卡，把每句论断绑定到具体材料与文献，按章节编译成可编辑稿件，检查数值、单位、样本量、引用、章节一致性与 output_contr… |
+| 科研写作 | [`writing-draft`](skills/writing-draft/SKILL.md) | A Skill for Writing Scientific Papers from Research Materials | 从研究材料撰写可逐条回溯的科研论文初稿：读取 /input/case.json 与 /input/task.md，抽取带定位的证据卡，用标记写稿并编译成干净稿件与满足 output_contract 的 result… |
 | 科研写作 | [`writing-latex`](skills/writing-latex/SKILL.md) | Writing 13 · LaTeX Authoring and Compilation | 面向 LaTeX 写作与编译任务：离线静态审计源码与模板要求（数学、表格、交叉引用、参考文献、文档结构），解析编译日志定位错误到文件与行号并区分级联根因，做源保持的最小可逆修复并反向回放验证，生成可复现构建计划，并按… |
 | 科研写作 | [`writing-rewrite`](skills/writing-rewrite/SKILL.md) | 科研写作｜保真改写：AI 特征如何改得更好 | >- |
 | 科研写作 | [`writing-context`](skills/writing-context/SKILL.md) | 科研写作｜语境判别：AI 特征是否构成编辑问题 | '科研写作语境判别 Skill：对 Word/稿件中脚本标出的候选表达逐一判定“应修改”或“应保留”，区分空泛的 AI 包装与承担定义、方法顺序、条件范围、否定对照、证据边界等功能的正常学术表达，并输出可回查的原文依… |

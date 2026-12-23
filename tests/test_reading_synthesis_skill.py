@@ -1262,7 +1262,7 @@ class ReadingSynthesisTest(unittest.TestCase):
         self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
         rep = read_json(ver)
         self.assertTrue(rep['ok'])
-        self.assertEqual(rep['n_checks'], 21)
+        self.assertEqual(rep['n_checks'], 23)
         lin_chk = next(c for c in rep['checks'] if c['check'] == 'update_lineage_consistent')
         self.assertTrue(lin_chk['ok'])
         self.assertEqual(lin_chk['detail'], 'ok')
@@ -1369,7 +1369,395 @@ class ReadingSynthesisTest(unittest.TestCase):
         self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
         rep = read_json(ver)
         self.assertTrue(rep['ok'])
-        self.assertEqual(rep['n_checks'], 21)
+        self.assertEqual(rep['n_checks'], 23)
+
+
+    # ------------------------------------------------------------------ auto mode and cross-document summary
+    def test_29_auto_mode_taskmd_contract_report_and_determinism(self):
+        root = self.tmp / 'auto-taskmd'
+        inp = root / 'input'
+        (inp / 'papers').mkdir(parents=True)
+        shutil.copytree(DEMO_CORPUS, inp / 'papers', dirs_exist_ok=True)
+        wo = read_json(DEMO_WO)
+        wo.pop('case_id', None)
+        wo.pop('corpus_dir', None)
+        write_json(inp / 'case.json', wo)
+        (inp / 'task.md').write_text(
+            '# Fictional auto task\ncase_id: fictional-auto-01\n\nCompare the supplied fictional papers.\n\n'
+            '## Output contract\n```json\n'
+            '{"five_section_report": "", "evidence_cards": "", "uncertainty_notes": "", "extra_custom_field": ""}\n'
+            '```\n', encoding='utf8', newline='\n')
+        out1 = root / 'out1'
+        r = run_cli('auto', '--input', inp, '--output', out1)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        summary = json.loads(r.stdout)
+        self.assertEqual(summary['workorder_used'], 'case.json')
+        self.assertTrue(summary['verification_ok'])
+        for name in ('result.json', 'comparison_matrix.md', 'evidence_cards.md', 'report.md',
+                     'verification.json', 'spotcheck.json'):
+            self.assertTrue((out1 / name).is_file(), name)
+        res = read_json(out1 / 'result.json')
+        self.assertEqual(res['case_id'], 'fictional-auto-01')
+        self.assertEqual(res['status'], 'partial')
+        self.assertIn('no canonical mapping', res['status_reason'])
+        mapped = {m['contract_field']: (m['canonical'], m['match']) for m in res['contract_mapping']['mapped']}
+        self.assertEqual(mapped['five_section_report'], ('cross_document_summary', 'alias'))
+        self.assertEqual(mapped['evidence_cards'], ('evidence', 'alias'))
+        self.assertEqual(mapped['uncertainty_notes'], ('uncertainty', 'alias'))
+        self.assertNotIn('extra_custom_field', mapped)
+        self.assertEqual([g['contract_field'] for g in res['contract_gaps']], ['extra_custom_field'])
+        self.assertTrue(res['contract_gaps'][0]['reason'])
+        self.assertIsNone(res['extra_custom_field'])
+        self.assertEqual(res['five_section_report'], res['cross_document_summary'])
+        self.assertEqual(res['evidence_cards'], res['evidence'])
+        self.assertEqual(res['uncertainty_notes'], res['uncertainty'])
+        self.assertTrue(any(h['priority'] == 'medium' and 'extra_custom_field' in h['item']
+                            for h in res['human_review']))
+        tm = res['inputs']['task_md']
+        self.assertEqual(tm['file'], 'task.md')
+        self.assertEqual(tm['contract_fields_found'],
+                         ['five_section_report', 'evidence_cards', 'uncertainty_notes', 'extra_custom_field'])
+        self.assertEqual(len(res['change_records']), 9)
+        ver = read_json(out1 / 'verification.json')
+        self.assertTrue(ver['ok'])
+        self.assertEqual((ver['n_checks'], ver['n_failed']), (23, 0))
+        self.assertEqual(res['verification']['n_checks'], 23)
+        self.assertTrue(res['verification']['spotcheck']['ok'])
+        self.assertTrue(read_json(out1 / 'spotcheck.json')['ok'])
+        report = (out1 / 'report.md').read_text('utf8')
+        self.assertTrue(report.startswith('# Multi-document synthesis report'))
+        for heading in ('## 1. Scope and task', '## 2. Documents compared', '## 3. Cross-document consensus',
+                        '## 4. Disagreements and conflict attribution', '## 5. Gaps, uncertainty and human review'):
+            self.assertIn(heading, report)
+        self.assertIn('fictional-auto-01', report)
+        self.assertIn('C01', report)
+        c01 = res['cross_document_summary']['disagreements'][0]
+        for j in c01['juxtaposed_evidence']:
+            self.assertIn(j['source_document_id'], report)
+        out2 = root / 'out2'
+        r2 = run_cli('auto', '--input', inp, '--output', out2)
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertEqual((out1 / 'result.json').read_bytes(), (out2 / 'result.json').read_bytes())
+        self.assertEqual((out1 / 'report.md').read_bytes(), (out2 / 'report.md').read_bytes())
+        ri = run_cli('inspect', '--input', inp)
+        self.assertEqual(ri.returncode, 0, ri.stdout + ri.stderr)
+        insp = json.loads(ri.stdout)
+        self.assertEqual(insp['case_id'], 'fictional-auto-01')
+        self.assertIn('five_section_report', insp['output_contract_fields'])
+        self.assertIn('extra_custom_field', insp['output_contract_fields'])
+
+
+
+    def test_30_cross_document_summary_consensus_disagreements_and_input_sensitivity(self):
+        cds = self.res['cross_document_summary']
+        self.assertIn(cds['confidence']['level'], ('moderate', 'moderate_to_high'))
+        self.assertEqual(cds['consensus'], [])
+        self.assertEqual([d['conflict_id'] for d in cds['disagreements']], ['C01', 'C02'])
+        ev_ids = {e['evidence_id'] for e in self.res['evidence']}
+        c01 = cds['disagreements'][0]
+        self.assertEqual(c01['type'], 'conclusion_conflict')
+        self.assertTrue(c01['is_inference'])
+        self.assertEqual(set(c01['attribution_dimensions']), {'baseline', 'conditions', 'material'})
+        self.assertGreaterEqual(len(c01['juxtaposed_evidence']), 2)
+        self.assertEqual({j['polarity'] for j in c01['juxtaposed_evidence']}, {'positive', 'negative'})
+        for dis in cds['disagreements']:
+            self.assertTrue(dis['statement'])
+            self.assertTrue(dis['juxtaposed_evidence'])
+            self.assertTrue(set(dis['evidence_refs']) <= ev_ids)
+            for j in dis['juxtaposed_evidence']:
+                para = next(p for p in self.docs[j['source_document_id']]['paragraphs']
+                            if p['paragraph_id'] == j['paragraph_id'])
+                self.assertIn(j['quote'], para['text'])
+                self.assertIn(j['evidence_id'], ev_ids)
+        gap_kinds = {g['kind'] for g in cds['gaps']}
+        self.assertTrue({'unreported_field', 'single_study_topic', 'noncomparable_pair',
+                         'duplicate_study_version', 'pooling_caveat'} <= gap_kinds)
+        self.assertTrue(all(g.get('detail') for g in cds['gaps']))
+        oq = cds['open_questions']
+        self.assertTrue(oq)
+        for q in oq:
+            self.assertTrue(q['is_uncertain'])
+            self.assertEqual(q['status'], 'insufficient_evidence')
+            self.assertTrue(q['question'])
+            self.assertTrue(set(q['evidence_refs']) <= ev_ids)
+        self.assertTrue(any('mo' in q['question'] for q in oq))
+        self.assertTrue(any('replicate' in q['question'] for q in oq))
+
+        root = self.tmp / 'fictional-consensus'
+        inp = root / 'input'
+        (inp / 'papers').mkdir(parents=True)
+
+        def fic_doc(did, study, mat, val, concl):
+            return {'source_document_id': did, 'title': 'Fictional consensus paper ' + did,
+                    'study_id': study, 'version': 'v1', 'paragraphs': [
+                        {'paragraph_id': 'p1', 'page': 1,
+                         'text': f'This study investigates the photocatalytic degradation of methylene blue (MB) using {mat}. '
+                                 'The material was prepared by a fictional bench route.'},
+                        {'paragraph_id': 'p2', 'page': 2,
+                         'text': 'All experiments used deionized water. The initial MB concentration was 10 mg/L with '
+                                 '0.5 g/L of catalyst at pH 7.0 for 120 min.'},
+                        {'paragraph_id': 'p3', 'page': 3,
+                         'text': f'{mat} achieved a degradation efficiency of {val}% within 120 min. In conclusion, {mat} showed {concl}.'},
+                        {'paragraph_id': 'p4', 'page': 8,
+                         'text': 'The main limitation is that long-term stability was not tested in this fictional dataset.'}]}
+
+        doc_a = fic_doc('fic-2025-zno-a', 'fic-study-a', 'ZnO nanoparticles', '93.0',
+                        'excellent MB degradation and was an effective photocatalyst for methylene blue removal')
+        doc_b = fic_doc('fic-2026-zno-b', 'fic-study-b', 'ZnO nanorods', '89.5',
+                        'effective MB degradation and promising for methylene blue removal')
+        write_json(inp / 'papers' / 'a.json', doc_a)
+        write_json(inp / 'papers' / 'b.json', doc_b)
+        (inp / 'task.md').write_text(
+            '# Fictional consensus comparison\ncase_id: fictional-consensus-02\n\n'
+            'Compare the supplied fictional papers about MB degradation.\n\n## Output contract\n```json\n'
+            '{"five_section_report": "", "evidence_cards": "", "uncertainty_notes": ""}\n```\n',
+            encoding='utf8', newline='\n')
+        out = root / 'out'
+        r = run_cli('auto', '--input', inp, '--output', out)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        summary = json.loads(r.stdout)
+        self.assertEqual(summary['workorder_used'], 'workorder.derived.json')
+        self.assertTrue((out / 'workorder.derived.json').is_file())
+        res2 = read_json(out / 'result.json')
+        self.assertEqual(res2['case_id'], 'fictional-consensus-02')
+        self.assertEqual(res2['status'], 'success')
+        self.assertTrue(res2['verification']['ok'])
+        self.assertEqual(res2['verification']['n_checks'], 23)
+        self.assertEqual(res2['five_section_report'], res2['cross_document_summary'])
+        topics = res2['conclusion_alignment']['topics']
+        self.assertEqual([(t['topic'], t['relation'], t['members']) for t in topics],
+                         [('mb', 'consistent', ['fic-2025-zno-a', 'fic-2026-zno-b'])])
+        cds2 = res2['cross_document_summary']
+        self.assertEqual(len(cds2['consensus']), 1)
+        self.assertEqual(cds2['disagreements'], [])
+        self.assertEqual(cds2['open_questions'], [])
+        self.assertIn(cds2['confidence']['level'], ('moderate', 'moderate_to_high'))
+        con = cds2['consensus'][0]
+        self.assertEqual(con['topic'], 'mb')
+        self.assertEqual(con['relation'], 'consistent')
+        self.assertTrue(con['is_inference'])
+        self.assertEqual(con['documents'], ['fic-2025-zno-a', 'fic-2026-zno-b'])
+        self.assertEqual(len(con['evidence']), 2)
+        ev2 = {e['evidence_id']: e for e in res2['evidence']}
+        for item in con['evidence']:
+            self.assertEqual(item['page'], 3)
+            self.assertEqual(item['paragraph_id'], 'p3')
+            self.assertEqual(item['polarity'], 'positive')
+            self.assertIn(item['evidence_id'], con['evidence_refs'])
+            src = doc_a if item['source_document_id'] == 'fic-2025-zno-a' else doc_b
+            self.assertIn(item['quote'], src['paragraphs'][2]['text'])
+            self.assertIn(item['evidence_id'], ev2)
+        gap_kinds2 = {g['kind'] for g in cds2['gaps']}
+        self.assertIn('unreported_field', gap_kinds2)
+        self.assertIn('pooling_caveat', gap_kinds2)
+        report = (out / 'report.md').read_text('utf8')
+        self.assertIn('fictional-consensus-02', report)
+        self.assertIn('p.3', report)
+        self.assertIn('In conclusion, ZnO nanoparticles showed excellent MB degradation', report)
+        self.assertNotEqual(cds2, self.res['cross_document_summary'])
+        self.assertNotEqual(res2['case_id'], self.res['case_id'])
+        self.assertEqual(res2['case_id'], 'fictional-consensus-02')
+        rv = run_cli('verify', out / 'workorder.derived.json', out / 'result.json', '--out', out / 'ver2.json')
+        self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
+        rep2 = read_json(out / 'ver2.json')
+        self.assertTrue(rep2['ok'])
+        self.assertEqual(rep2['n_checks'], 23)
+
+
+    def _flat_pair_dir(self, base, wo):
+        inp = base / 'input'
+        (inp / 'corpus').mkdir(parents=True)
+        shutil.copy(DEMO_CORPUS / 'demo-2021-zno-mb.json', inp / 'corpus' / 'paper-a.json')
+        shutil.copy(DEMO_CORPUS / 'demo-2022-zno-mb-uv.json', inp / 'corpus' / 'paper-b.json')
+        write_json(inp / 'case.json', wo)
+        return inp
+
+    def test_31_contract_variants_nested_lists_and_unknown_fields(self):
+        root = self.tmp / 'contract-variants'
+        wo_nested = {'case_id': 'contract-nested-003', 'task': 'Fictional nested contract check.',
+                     'output_contract': {'required': ['five_section_report', 'evidence_cards', 'method_matrix',
+                                                      'limitations', 'missing_items', 'mystery_field'],
+                                         'format': 'json'}}
+        inp1 = self._flat_pair_dir(root / 'nested', wo_nested)
+        out1 = root / 'nested' / 'out'
+        r1 = run_cli('auto', '--input', inp1, '--output', out1)
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        res1 = read_json(out1 / 'result.json')
+        self.assertEqual(res1['case_id'], 'contract-nested-003')
+        self.assertEqual(res1['status'], 'partial')
+        self.assertIn('no canonical mapping', res1['status_reason'])
+        mapped = {m['contract_field']: (m['canonical'], m['match'])
+                  for m in res1['contract_mapping']['mapped']}
+        self.assertEqual(mapped, {
+            'five_section_report': ('cross_document_summary', 'alias'),
+            'evidence_cards': ('evidence', 'alias'),
+            'method_matrix': ('comparability', 'alias'),
+            'limitations': ('uncertainty', 'alias'),
+            'missing_items': ('unreported', 'alias')})
+        self.assertEqual(res1['contract_mapping']['contract_fields'],
+                         ['five_section_report', 'evidence_cards', 'method_matrix', 'limitations',
+                          'missing_items', 'mystery_field'])
+        self.assertEqual([g['contract_field'] for g in res1['contract_gaps']], ['mystery_field'])
+        self.assertTrue(res1['contract_gaps'][0]['reason'])
+        self.assertIsNone(res1['mystery_field'])
+        self.assertEqual(res1['five_section_report'], res1['cross_document_summary'])
+        self.assertEqual(res1['method_matrix'], res1['comparability'])
+        self.assertEqual(res1['limitations'], res1['uncertainty'])
+        self.assertEqual(res1['missing_items'], res1['unreported'])
+        self.assertEqual(res1['evidence_cards'], res1['evidence'])
+        self.assertTrue(any(h['priority'] == 'medium' and 'mystery_field' in h['item']
+                            for h in res1['human_review']))
+        self.assertTrue(res1['verification']['ok'], res1['verification'])
+        self.assertEqual(res1['verification']['n_checks'], 23)
+        ver1 = read_json(out1 / 'verification.json')
+        self.assertEqual((ver1['ok'], ver1['n_checks'], ver1['n_failed']), (True, 23, 0))
+
+        wo_list = {'case_id': 'contract-list-004', 'task': 'Fictional list contract check.',
+                   'output_contract': ['five_section_report', 'evidence_cards', 'run_log', 'status_notes']}
+        inp2 = self._flat_pair_dir(root / 'list', wo_list)
+        out2 = root / 'list' / 'out'
+        r2 = run_cli('auto', '--input', inp2, '--output', out2)
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        res2 = read_json(out2 / 'result.json')
+        self.assertEqual(res2['case_id'], 'contract-list-004')
+        self.assertEqual(res2['status'], 'success')
+        self.assertEqual(res2['contract_gaps'], [])
+        m2 = {m['contract_field']: m['canonical'] for m in res2['contract_mapping']['mapped']}
+        self.assertEqual(m2, {'five_section_report': 'cross_document_summary', 'evidence_cards': 'evidence',
+                              'run_log': 'change_records', 'status_notes': 'status_reason'})
+        self.assertEqual(res2['run_log'], res2['change_records'])
+        self.assertEqual(res2['status_notes'], res2['status_reason'])
+        self.assertEqual(len(res2['cross_document_summary']['consensus']), 1)
+        self.assertEqual(res2['five_section_report'], res2['cross_document_summary'])
+        self.assertTrue(res2['verification']['ok'], res2['verification'])
+
+        wo_key = {'case_id': 'contract-nestedkey-005', 'task': 'Fictional nested output_contract key check.',
+                  'output_contract': {'output_contract': ['five_section_report', 'evidence_cards']}}
+        inp3 = self._flat_pair_dir(root / 'nestedkey', wo_key)
+        out3 = root / 'nestedkey' / 'out'
+        r3 = run_cli('auto', '--input', inp3, '--output', out3)
+        self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
+        res3 = read_json(out3 / 'result.json')
+        self.assertEqual(res3['case_id'], 'contract-nestedkey-005')
+        self.assertEqual(res3['status'], 'success')
+        self.assertEqual(res3['contract_mapping']['contract_fields'], ['five_section_report', 'evidence_cards'])
+        self.assertEqual(res3['contract_gaps'], [])
+        self.assertEqual(res3['five_section_report'], res3['cross_document_summary'])
+        self.assertEqual(res3['evidence_cards'], res3['evidence'])
+        self.assertTrue(res3['verification']['ok'], res3['verification'])
+
+
+    def test_32_offtopic_pdf_fallback_monkeypatched_extraction_and_failed_auto(self):
+        root = self.tmp / 'offtopic-pdf'
+        inp = root / 'input'
+        (inp / 'corpus').mkdir(parents=True)
+        shutil.copytree(DEMO_CORPUS, inp / 'corpus', dirs_exist_ok=True)
+        write_json(inp / 'corpus' / 'fic-offtopic.json', {
+            'source_document_id': 'fic-offtopic', 'title': 'Fictional library note',
+            'paragraphs': [{'paragraph_id': 'p1',
+                            'text': 'This fictional note describes the history of library catalogues and reading rooms over three centuries.'}]})
+        pdf = inp / 'corpus' / 'fic-scan.pdf'
+        pdf.write_bytes(b'%PDF-1.4\n%%EOF\n')
+        write_json(inp / 'case.json', read_json(DEMO_WO))
+        out = root / 'out'
+        r = run_cli('auto', '--input', inp, '--output', out)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        res = read_json(out / 'result.json')
+        self.assertEqual(res['status'], 'partial')
+        reason = res['status_reason']
+        self.assertIn('fic-offtopic shows none of', reason)
+        self.assertIn('fic-scan needs text extraction', reason)
+        docs = {d['source_document_id']: d for d in res['inputs']['documents']}
+        self.assertEqual(docs['fic-offtopic']['paragraph_count'], 1)
+        self.assertTrue(docs['fic-scan']['needs_text'])
+        self.assertTrue(any(n.get('code') == 'pdf_not_extracted' for n in docs['fic-scan']['notes']))
+        kinds = {u['kind'] for u in res['uncertainty']}
+        self.assertIn('possibly_off_topic', kinds)
+        self.assertIn('pdf_not_extracted', kinds)
+        self.assertTrue(any(u['kind'] == 'possibly_off_topic' and u.get('source_document_id') == 'fic-offtopic'
+                            for u in res['uncertainty']))
+        hr = res['human_review']
+        self.assertTrue(any(h['priority'] == 'high' and 'fic-scan' in h['item'] for h in hr))
+        self.assertTrue(any(h['priority'] == 'medium' and 'fic-offtopic' in h['item'] for h in hr))
+        cds = res['cross_document_summary']
+        gap_kinds = {g['kind'] for g in cds['gaps']}
+        self.assertIn('possibly_off_topic', gap_kinds)
+        self.assertIn('pdf_not_extracted', gap_kinds)
+        self.assertTrue(any(q.get('is_uncertain') and 'fic-scan' in q['question'] for q in cds['open_questions']))
+        self.assertTrue(res['verification']['ok'], res['verification'])
+        self.assertEqual(res['verification']['n_checks'], 23)
+
+        probe = root / 'pdf_probe.py'
+        probe.write_text(
+            'import sys, json\n'
+            'sys.path.insert(0, sys.argv[1])\n'
+            'import rs_io\n'
+            'TXT = ("This fictional study investigates photocatalytic degradation of methylene blue (MB) using ZnO nanoparticles. "\n'
+            '       + chr(12) + "ZnO achieved a degradation efficiency of 91.0% within 120 min. "\n'
+            '       + "In conclusion, ZnO showed excellent MB degradation.")\n'
+            'rs_io._pdf_text = lambda p: (TXT, "fake-pdf-tool")\n'
+            'd = rs_io.load_file(sys.argv[2])[0]\n'
+            'res = {"tool": d.get("extraction_tool"), "needs": d.get("needs_text"), "notes": d.get("notes"),\n'
+            '       "pages": [p.get("page") for p in d["paragraphs"]],\n'
+            '       "paras": [p["paragraph_id"] for p in d["paragraphs"]]}\n'
+            'rs_io._pdf_text = lambda p: (None, None)\n'
+            'd2 = rs_io.load_file(sys.argv[2])[0]\n'
+            'res2 = {"needs": d2.get("needs_text"), "notes": d2.get("notes"), "n": len(d2.get("paragraphs") or [])}\n'
+            'print(json.dumps({"extracted": res, "fallback": res2}))\n',
+            encoding='utf8', newline='\n')
+        cp = subprocess.run([sys.executable, '-B', '-X', 'utf8', str(probe), str(SKILL / 'scripts'), str(pdf)],
+                            capture_output=True, text=True, encoding='utf8')
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        probe_out = json.loads(cp.stdout)
+        ed = probe_out['extracted']
+        self.assertEqual(ed['tool'], 'fake-pdf-tool')
+        self.assertFalse(ed['needs'])
+        self.assertEqual(ed['pages'], [1, 2])
+        self.assertEqual(ed['paras'], ['p001', 'p002'])
+        self.assertTrue(any(n.get('code') == 'pdf_text_extracted' and 'fake-pdf-tool' in n.get('message', '')
+                            for n in ed['notes']))
+        fb = probe_out['fallback']
+        self.assertTrue(fb['needs'])
+        self.assertEqual(fb['n'], 0)
+        self.assertTrue(any(n.get('code') == 'pdf_not_extracted' for n in fb['notes']))
+
+        empty = root / 'empty-in'
+        empty.mkdir()
+        out_e = root / 'empty-out'
+        re_ = run_cli('auto', '--input', empty, '--output', out_e)
+        self.assertEqual(re_.returncode, 0, re_.stdout + re_.stderr)
+        rese = read_json(out_e / 'result.json')
+        self.assertEqual(rese['status'], 'failed')
+        self.assertIn('no workorder', rese['status_reason'])
+        self.assertEqual(rese['case_id'], 'case')
+        for key in ('case_id', 'status', 'status_reason', 'inputs', 'comparison_matrix', 'comparability',
+                    'conclusion_alignment', 'conflicts', 'synthesis', 'evidence', 'unreported', 'uncertainty',
+                    'human_review', 'change_records', 'coverage', 'divergences', 'cross_document_summary',
+                    'contract_mapping', 'contract_gaps', 'verification'):
+            self.assertIn(key, rese)
+        self.assertEqual(rese['human_review'][0]['priority'], 'high')
+        self.assertFalse(read_json(out_e / 'verification.json')['ok'])
+        self.assertTrue((out_e / 'report.md').is_file())
+        self.assertFalse(json.loads(re_.stdout)['verification_ok'])
+
+        only = root / 'task-only'
+        only.mkdir()
+        (only / 'task.md').write_text('# Fictional task only\ncase_id: fictional-d-04\n\n## Output contract\n'
+                                      '- five_section_report: markdown\n- evidence_cards: list\n',
+                                      encoding='utf8', newline='\n')
+        out_t = root / 'task-only-out'
+        rt = run_cli('auto', '--input', only, '--output', out_t)
+        self.assertEqual(rt.returncode, 0, rt.stdout + rt.stderr)
+        rest = read_json(out_t / 'result.json')
+        self.assertEqual(rest['status'], 'failed')
+        self.assertIn('no corpus documents', rest['status_reason'])
+        self.assertEqual(rest['case_id'], 'fictional-d-04')
+        self.assertEqual(rest['contract_gaps'], [])
+        self.assertEqual(rest['five_section_report'], rest['cross_document_summary'])
+        self.assertEqual(rest['evidence_cards'], rest['evidence'])
+        self.assertEqual(rest['cross_document_summary']['confidence']['level'], 'low')
+        self.assertTrue(rest['verification']['ok'], rest['verification'])
+        self.assertEqual(rest['verification']['n_checks'], 23)
 
 
 if __name__ == '__main__':

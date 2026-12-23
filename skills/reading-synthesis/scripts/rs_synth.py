@@ -3,7 +3,7 @@ import hashlib
 import re
 from decimal import Decimal
 
-from rs_io import load_all, read_json
+from rs_io import load_all, read_json, parse_contract_field_names
 from rs_align import (normalize_cell, canon_material, canon_target, canon_metric, canon_dataset,
                       canon_baseline, compare_conditions, same_study, close_enough, _dec)
 from rs_extract import (FIELDS, FIELD_KEYS, FIELD_GROUPS, FIELD_LABELS, extract_doc,
@@ -739,10 +739,13 @@ def _direction_info(an):
         return None
     fcell = an['primary'].get('findings')
     src = fcell or dcell
-    return {'source_document_id': an['doc_id'],
+    info = {'source_document_id': an['doc_id'],
             'polarity': dcell.get('polarity') or dcell.get('canonical') or 'unstated',
             'strength': dcell.get('strength') or 'moderate',
             'quote': src['quote'], 'paragraph_id': src['paragraph_id'], 'evidence_id': src['evidence_id']}
+    if src.get('page') is not None:
+        info['page'] = src.get('page')
+    return info
 
 
 def _attr_evidence(an, dim):
@@ -1016,9 +1019,19 @@ def build_conclusion_alignment(active, pairs_map, version_checks):
                 expl = (f"Conflicting conclusions for target '{tgt}': positive {pos} vs negative {neg}. No divergent field could "
                         "be identified from the extracted cells; the conflict is unattributed and requires manual reading of the full texts.")
             cid = f"C{len(conflicts) + 1:02d}"
+            juxtaposed = []
+            for _, inf in entries:
+                item = {'source_document_id': inf['source_document_id'], 'polarity': inf['polarity'],
+                        'strength': inf['strength'], 'paragraph_id': inf['paragraph_id'],
+                        'quote': inf['quote'], 'evidence_id': inf['evidence_id']}
+                if inf.get('page') is not None:
+                    item['page'] = inf['page']
+                juxtaposed.append(item)
             conflict = {'conflict_id': cid, 'type': 'conclusion_conflict', 'topic': tgt,
                         'docs': member_ids, 'positive': pos, 'negative': neg, 'pairs': pair_entries,
                         'attributions': attr_union, 'attributed': attributed, 'is_inference': True,
+                        'juxtaposed_evidence': juxtaposed,
+                        'attribution_dimensions': sorted({a['dimension'] for a in attr_union}),
                         'explanation': expl,
                         'evidence_refs': sorted({i['evidence_id'] for _, i in entries} |
                                                 {e for a in attr_union for e in a['evidence_refs']})}
@@ -1066,7 +1079,7 @@ def build_conclusion_alignment(active, pairs_map, version_checks):
              'attributions': [{'dimension': 'document_version', 'label': 'version of the same study',
                                'detail': vc['detail'], 'evidence_refs': vc.get('evidence_refs', []),
                                'pairs': [vc['canonical'] + '|' + vc['duplicate']]}],
-             'attributed': True, 'is_inference': True,
+             'attributed': True, 'is_inference': True, 'attribution_dimensions': ['document_version'],
              'explanation': (f"Two documents report the same study with different versions/values ({vc['canonical']} kept as "
                               f"canonical, {vc['duplicate']} treated as {vc['relation']}). {vc['detail']}. The duplicate is excluded "
                               "from synthesis and must not be counted as an independent study."),
@@ -1160,6 +1173,160 @@ def build_synthesis(analyses, active_ids, groups, topics, conflicts, not_pooled)
             'not_supported': not_supported,
             'inference_vs_claim_rule': ('claims_from_papers quote a single paper (is_inference=false); cross_document_inferences '
                                          'and pooled statistics are computed by this skill (is_inference=true) and cite evidence ids')}
+def build_cross_document_summary(result):
+    """Derive an integrated cross-document view: consensus, disagreements, gaps and open questions."""
+    topics = (result.get('conclusion_alignment') or {}).get('topics') or []
+    conflicts = result.get('conflicts') or []
+    ev_by_id = {e.get('evidence_id'): e for e in result.get('evidence') or []}
+    rows = (result.get('comparison_matrix') or {}).get('rows') or []
+    unreported = result.get('unreported') or []
+    comp = result.get('comparability') or {}
+    coverage = result.get('coverage') or {}
+    uncertainty = result.get('uncertainty') or []
+
+    def ev_refs_of(ids):
+        return [ev_by_id[i] for i in (ids or []) if i in ev_by_id]
+
+    def side_item(p):
+        item = {'source_document_id': p.get('source_document_id'), 'paragraph_id': p.get('paragraph_id'),
+                'quote': p.get('quote'), 'evidence_id': p.get('evidence_id')}
+        for k in ('page', 'polarity', 'strength'):
+            if p.get(k) is not None:
+                item[k] = p.get(k)
+        return item
+
+    consensus, disagreements, gaps, open_questions = [], [], [], []
+    for t in topics:
+        rel = t.get('relation')
+        if rel in ('consistent', 'partial_same_direction_context_differs'):
+            qualifier = ('same direction under aligned/conditionally comparable context; compare values only within the recorded comparability status'
+                         if rel == 'consistent'
+                         else 'same direction but context differs; agreement is conditional and values are not pooled')
+            consensus.append({
+                'topic': t.get('topic'), 'relation': rel, 'documents': list(t.get('members') or []),
+                'qualifier': qualifier, 'statement': t.get('explanation'),
+                'evidence': [side_item(p) for p in t.get('per_paper') or []],
+                'evidence_refs': list(t.get('evidence_refs') or []),
+                'attributions': [{'dimension': a.get('dimension'), 'detail': a.get('detail')}
+                                 for a in t.get('attributions') or []],
+                'is_inference': True})
+        elif rel == 'single_study':
+            docs_ = list(t.get('members') or [])
+            gaps.append({'kind': 'single_study_topic', 'topic': t.get('topic'), 'documents': docs_,
+                         'detail': f"topic '{t.get('topic')}' is reported by one study only ({', '.join(docs_)}); no cross-document corroboration",
+                         'evidence_refs': list(t.get('evidence_refs') or [])})
+            open_questions.append({
+                'question': f"Does the conclusion direction for target '{t.get('topic')}' replicate in an independent study under comparable conditions?",
+                'why_open': 'only one independent document reports a conclusion for this target',
+                'documents': docs_, 'status': 'insufficient_evidence', 'is_uncertain': True,
+                'evidence_refs': list(t.get('evidence_refs') or [])})
+        elif rel == 'partial':
+            docs_ = list(t.get('members') or [])
+            gaps.append({'kind': 'unclear_conclusion_direction', 'topic': t.get('topic'), 'documents': docs_,
+                         'detail': str(t.get('explanation') or 'neutral, mixed or unstated conclusion prevents a consistency verdict'),
+                         'evidence_refs': list(t.get('evidence_refs') or [])})
+            open_questions.append({
+                'question': f"Is the conclusion for target '{t.get('topic')}' consistent across studies once neutral/mixed/unstated conclusions are clarified?",
+                'why_open': 'at least one conclusion is neutral, mixed or unstated',
+                'documents': docs_, 'status': 'insufficient_evidence', 'is_uncertain': True,
+                'evidence_refs': list(t.get('evidence_refs') or [])})
+    for c in conflicts:
+        jux = list(c.get('juxtaposed_evidence') or [])
+        if not jux:
+            jux = [side_item(ev) for ev in ev_refs_of(c.get('evidence_refs') or [])]
+        dims_sorted = sorted({a.get('dimension') for a in c.get('attributions') or [] if a.get('dimension')})
+        item = {'conflict_id': c.get('conflict_id'), 'type': c.get('type'), 'topic': c.get('topic'),
+                'documents': list(c.get('docs') or []),
+                'attributed': bool(c.get('attributed')),
+                'attribution_dimensions': list(c.get('attribution_dimensions') or dims_sorted),
+                'juxtaposed_evidence': jux,
+                'attributions': [{'dimension': a.get('dimension'), 'detail': a.get('detail'),
+                                  'evidence_refs': list(a.get('evidence_refs') or [])}
+                                 for a in c.get('attributions') or []],
+                'statement': c.get('explanation'), 'evidence_refs': list(c.get('evidence_refs') or []),
+                'is_inference': True}
+        if c.get('type') == 'conclusion_conflict':
+            item['positive'] = list(c.get('positive') or [])
+            item['negative'] = list(c.get('negative') or [])
+            if not c.get('attributed'):
+                open_questions.append({
+                    'question': f"Which methodological or reporting difference explains the conflicting conclusions on target '{c.get('topic')}'?",
+                    'why_open': 'no divergent extracted field could be attributed to the conflict',
+                    'documents': list(c.get('docs') or []), 'status': 'insufficient_evidence', 'is_uncertain': True,
+                    'evidence_refs': list(c.get('evidence_refs') or [])})
+        disagreements.append(item)
+    by_field = {}
+    for u in unreported:
+        by_field.setdefault(u.get('field'), []).append(u.get('source_document_id'))
+    for f in sorted(by_field):
+        docs_missing = sorted(set(by_field[f]))
+        gaps.append({'kind': 'unreported_field', 'field': f, 'documents': docs_missing,
+                     'detail': f"field '{f}' was not found in the supplied text of {len(docs_missing)} document(s); left unreported and never imputed",
+                     'n_cells': len(by_field[f])})
+    for p in comp.get('pairs') or []:
+        if p.get('status') != 'noncomparable':
+            continue
+        dims_ = p.get('dims') or {}
+        bits = []
+        for d_ in p.get('blocking') or []:
+            bits.append(f"{d_}: {(dims_.get(d_) or {}).get('note') or d_}")
+        docs_ = list(p.get('docs') or [])
+        gaps.append({'kind': 'noncomparable_pair', 'documents': docs_,
+                     'blocking_dimensions': list(p.get('blocking') or []),
+                     'detail': 'documents are not directly comparable (' + '; '.join(bits) + ')',
+                     'evidence_refs': []})
+        open_questions.append({
+            'question': 'Would ' + ' and '.join(docs_) + ' agree if compared on a common target, metric and dataset?',
+            'why_open': 'blocking comparability dimensions differ: ' + ', '.join(p.get('blocking') or []),
+            'documents': docs_, 'status': 'insufficient_evidence', 'is_uncertain': True, 'evidence_refs': []})
+    for d in comp.get('excluded') or []:
+        det = f"{d.get('duplicate')} is a {d.get('relation')} of {d.get('canonical')} and is excluded from independent counting"
+        if d.get('discrepancy'):
+            det += '; the reported values differ between versions'
+        gaps.append({'kind': 'duplicate_study_version', 'documents': [d.get('canonical'), d.get('duplicate')],
+                     'detail': det, 'evidence_refs': []})
+    for g in comp.get('groups') or []:
+        for cav in g.get('caveats') or []:
+            gaps.append({'kind': 'pooling_caveat', 'group_id': g.get('group_id'), 'documents': list(g.get('members') or []),
+                         'detail': cav})
+    for u in uncertainty:
+        if u.get('kind') in ('possibly_off_topic', 'empty_document', 'pdf_not_extracted'):
+            did = u.get('source_document_id')
+            gaps.append({'kind': u.get('kind'), 'documents': [did] if did else [], 'detail': u.get('detail')})
+            if u.get('kind') in ('pdf_not_extracted', 'empty_document'):
+                open_questions.append({
+                    'question': f"Can document {did} contribute extractable text and values?",
+                    'why_open': u.get('detail'), 'documents': [did] if did else [],
+                    'status': 'insufficient_evidence', 'is_uncertain': True, 'evidence_refs': []})
+    n_multi = sum(1 for t in topics if len(t.get('members') or []) > 1)
+    ratio = ((coverage.get('overall') or {}).get('reported_cell_ratio')) or 0.0
+    n_gaps_contract = len(result.get('contract_gaps') or [])
+    if result.get('status') == 'success' and n_multi >= 1 and ratio >= 0.5 and not n_gaps_contract:
+        level = 'moderate_to_high' if (n_multi >= 2 and ratio >= 0.7) else 'moderate'
+    elif result.get('status') == 'partial' and n_multi >= 1:
+        level = 'moderate' if ratio >= 0.5 else 'low_to_moderate'
+    else:
+        level = 'low'
+    return {
+        'note': ('deterministic cross-document synthesis derived from comparison_matrix, comparability, conclusion_alignment, '
+                 'conflicts, unreported, coverage and uncertainty; consensus and disagreement items cite verbatim evidence ids, '
+                 'gaps are limitations of the supplied corpus and open_questions are explicitly uncertain'),
+        'consensus': consensus,
+        'disagreements': disagreements,
+        'gaps': gaps,
+        'open_questions': open_questions,
+        'confidence': {
+            'level': level,
+            'basis': {'status': result.get('status'), 'n_documents': len(rows),
+                      'n_active_documents': (comp.get('summary') or {}).get('n_active'),
+                      'reported_cell_ratio': ratio, 'n_multi_study_topics': n_multi,
+                      'n_conflicts': len(conflicts),
+                      'n_attributed_conflicts': sum(1 for c in conflicts if c.get('attributed')),
+                      'n_contract_gaps': n_gaps_contract},
+            'note': 'rule-based heuristic reflecting coverage, comparability and attribution completeness; not statistical confidence'},
+    }
+
+
 def _cell_view(c, doc_id=None):
     v = {'status': 'reported', 'value': c.get('value'), 'unit': c.get('unit'),
          'normalized_value': c.get('normalized_value'), 'normalized_unit': c.get('normalized_unit'),
@@ -1493,6 +1660,8 @@ CONTRACT_ALIASES = {
     'summary_table': 'comparison_matrix', 'comparison': 'comparison_matrix', 'common_field_matrix': 'comparison_matrix',
     'comparability': 'comparability', 'comparability_checks': 'comparability', 'comparability_analysis': 'comparability',
     'alignment': 'comparability', 'comparison_dimensions': 'comparability',
+    'method_matrix': 'comparability', 'methods_matrix': 'comparability', 'method_comparison': 'comparability',
+    'method_alignment': 'comparability', 'condition_alignment': 'comparability', 'methodology_matrix': 'comparability',
     'conclusion_alignment': 'conclusion_alignment', 'conclusions': 'conclusion_alignment', 'conclusion': 'conclusion_alignment',
     'consistency': 'conclusion_alignment', 'agreement': 'conclusion_alignment', 'findings': 'conclusion_alignment',
     'conflicts': 'conflicts', 'conflict': 'conflicts', 'conflict_notes': 'conflicts', 'conflict_attribution': 'conflicts',
@@ -1501,16 +1670,24 @@ CONTRACT_ALIASES = {
     'summary': 'synthesis', 'synthesis_conclusions': 'synthesis', 'paper_summaries': 'synthesis',
     'evidence': 'evidence', 'sources': 'evidence', 'citations': 'evidence', 'locators': 'evidence',
     'evidence_locations': 'evidence', 'references': 'evidence', 'source_locations': 'evidence', 'evidence_cards': 'evidence',
-    'uncertainty': 'uncertainty', 'uncertainties': 'uncertainty',
+    'uncertainty': 'uncertainty', 'uncertainties': 'uncertainty', 'limitations': 'uncertainty', 'caveats': 'uncertainty',
+    'uncertainty_notes': 'uncertainty', 'limitations_and_uncertainty': 'uncertainty',
+    'cross_document_summary': 'cross_document_summary', 'summary_of_findings': 'cross_document_summary',
+    'five_section_report': 'cross_document_summary', 'five_part_report': 'cross_document_summary',
+    'report_md': 'cross_document_summary', 'integrated_summary': 'cross_document_summary',
     'human_review': 'human_review', 'review': 'human_review', 'review_checklist': 'human_review',
     'manual_review': 'human_review', 'human_review_checklist': 'human_review', 'human_in_the_loop': 'human_review',
     'status': 'status', 'run_status': 'status', 'case_id': 'case_id', 'status_reason': 'status_reason',
-    'status_details': 'status_reason',
+    'status_details': 'status_reason', 'status_notes': 'status_reason', 'status_detail': 'status_reason',
+    'status_description': 'status_reason', 'caseid': 'case_id',
     'papers': 'inputs', 'documents': 'inputs', 'inputs': 'inputs', 'sources_used': 'inputs', 'corpus': 'inputs',
+    'documents_used': 'inputs', 'input_summary': 'inputs', 'source_documents': 'inputs',
     'field_definitions': 'field_definitions', 'fields': 'field_definitions', 'field_dictionary': 'field_definitions',
     'schema': 'field_definitions', 'definitions': 'field_definitions',
     'change_records': 'change_records', 'changes': 'change_records', 'audit': 'change_records', 'change_log': 'change_records',
+    'run_log': 'change_records', 'execution_log': 'change_records', 'revision_history': 'change_records',
     'unreported': 'unreported', 'missing': 'unreported', 'not_reported': 'unreported', 'missing_fields': 'unreported',
+    'gaps': 'unreported', 'evidence_gaps': 'unreported', 'missing_items': 'unreported', 'missing_information': 'unreported',
     'verification': 'verification', 'checks': 'verification', 'self_check': 'verification',
     'task_summary': 'task_summary', 'task': 'task_summary', 'research_task': 'task_summary',
     'coverage': 'coverage', 'coverage_summary': 'coverage', 'completeness': 'coverage', 'field_coverage': 'coverage',
@@ -1521,24 +1698,15 @@ CONTRACT_ALIASES = {
 
 
 def parse_contract_fields(oc):
-    fields = []
-    if isinstance(oc, dict):
-        fields = [str(k) for k in oc.keys()]
-    elif isinstance(oc, list):
-        for item in oc:
-            if isinstance(item, str):
-                fields.append(item)
-            elif isinstance(item, dict):
-                nm = item.get('name') or item.get('field') or item.get('key')
-                if nm:
-                    fields.append(str(nm))
-    return fields
+    return parse_contract_field_names(oc)
 
 
 _FUZZY_CONTRACT = (
     ('divergen', 'divergences'), ('cover', 'coverage'), ('complet', 'coverage'),
     ('lineage', 'update_lineage'), ('update_from', 'update_lineage'),
-    ('comparab', 'comparability'), ('align', 'comparability'),
+    ('cross_document', 'cross_document_summary'), ('consensus', 'conclusion_alignment'),
+    ('five_section', 'cross_document_summary'), ('five_part', 'cross_document_summary'),
+    ('comparab', 'comparability'), ('align', 'comparability'), ('method_matrix', 'comparability'),
     ('conflict', 'conflicts'), ('disagree', 'conflicts'),
     ('conclusion', 'conclusion_alignment'), ('consisten', 'conclusion_alignment'), ('agreement', 'conclusion_alignment'),
     ('synth', 'synthesis'), ('integrat', 'synthesis'), ('summary', 'synthesis'),
@@ -1645,6 +1813,14 @@ def run_pipeline(workorder_path, corpus_dir=None, annotations_path=None, extra_d
     groups, duplicates, not_pooled, clusters, active = build_groups(analyses, pmap, tol)
     active_ids = {a['doc_id'] for a in active}
     analyses_by_id = {a['doc_id']: a for a in analyses}
+    coreless = []
+    for an in analyses:
+        if not an['doc'].get('paragraphs') or an['doc_id'] not in active_ids:
+            continue
+        if not any(an['primary'].get(f) for f in ('task', 'material', 'target', 'value', 'direction')):
+            coreless.append(an['doc_id'])
+    coreless_set = set(coreless)
+    coreless_issues = [f"document {d} shows none of task/material/target/value/direction; it may be off-topic or in an unsupported format" for d in coreless]
     version_checks = build_version_checks(duplicates, analyses_by_id, pmap)
     topics, conflicts = build_conclusion_alignment(active, pmap, version_checks)
     synthesis = build_synthesis(analyses, active_ids, groups, topics, conflicts, not_pooled)
@@ -1701,6 +1877,11 @@ def run_pipeline(workorder_path, corpus_dir=None, annotations_path=None, extra_d
             uncertainty.append({'kind': 'no_conclusion_direction', 'source_document_id': an['doc_id'],
                                 'detail': 'no positive/negative/neutral conclusion sentence could be extracted; '
                                           'the document is excluded from topic-level conclusion alignment'})
+    for did in coreless:
+        uncertainty.append({'kind': 'possibly_off_topic', 'source_document_id': did,
+                            'detail': 'none of task/material/target/value/direction could be extracted from this document; '
+                                      'it may be off-topic or use an unsupported text format',
+                            'suggested_action': 'confirm the document belongs to the comparison task; if it does, supply cleaner text or curated annotations'})
     for cf in conflicts:
         if not cf.get('attributed'):
             uncertainty.append({'kind': 'unattributed_conflict', 'conflict_id': cf['conflict_id'], 'topic': cf.get('topic'),
@@ -1728,6 +1909,11 @@ def run_pipeline(workorder_path, corpus_dir=None, annotations_path=None, extra_d
                    'replacement or control characters were detected in the loaded text',
                    {'source_document_id': d['source_document_id']},
                    'supply a clean UTF-8 version of the document text and rerun before relying on its cells')
+        if d['source_document_id'] in coreless_set:
+            add_hr('medium', f"Document {d['source_document_id']} shows no core comparison fields",
+                   'none of task, material, target, value or direction were extracted from this document',
+                   {'source_document_id': d['source_document_id']},
+                   'confirm the document is on-topic; if it is relevant, check text quality or supply curated annotations')
     if ann_rejected:
         for r in ann_rejected:
             add_hr('high', f"Rejected curated annotation at index {r['index']}", '; '.join(r['errors']),
@@ -1801,7 +1987,7 @@ def run_pipeline(workorder_path, corpus_dir=None, annotations_path=None, extra_d
            'compare key cells against the quotes in evidence/comparison_matrix; supply curated annotations when paraphrased')
 
     usable_count = len(usable)
-    status, status_reason = determine_status(docs, analyses, usable_count, distinct_studies, ann_rejected, [], [])
+    status, status_reason = determine_status(docs, analyses, usable_count, distinct_studies, ann_rejected, [], coreless_issues)
     pair_counts = {}
     for p in pairs:
         pair_counts[p['status']] = pair_counts.get(p['status'], 0) + 1
@@ -1836,7 +2022,10 @@ def run_pipeline(workorder_path, corpus_dir=None, annotations_path=None, extra_d
             'annotations_applied': [{'source_document_id': c['source_document_id'], 'paragraph_id': c['paragraph_id'],
                                      'field': c['field'], 'value': c.get('value'), 'unit': c.get('unit'),
                                      'quote': c['quote']} for c in ann_raw],
-            'annotations_rejected': ann_rejected},
+            'annotations_rejected': ann_rejected,
+            'task_md': ({'file': wo.get('task_md_file'), 'excerpt': wo.get('task_md_excerpt'),
+                         'contract_fields_found': wo.get('task_md_contract_fields') or []}
+                        if wo.get('task_md_file') else None)},
         'field_definitions': field_defs,
         'comparison_matrix': matrix,
         'comparability': {
@@ -1858,7 +2047,8 @@ def run_pipeline(workorder_path, corpus_dir=None, annotations_path=None, extra_d
                         'n_poolable_groups': len(groups),
                         'n_pooled_metrics': sum(len(g['pooled']) for g in groups),
                         'n_noncomparable_pairs': pair_counts.get('noncomparable', 0),
-                        'n_duplicate_docs': len(duplicates), 'pair_status_counts': pair_counts}},
+                        'n_duplicate_docs': len(duplicates), 'pair_status_counts': pair_counts,
+                        'documents_without_core_fields': coreless}},
         'conclusion_alignment': {'topics': topics, 'version_checks': version_checks, 'conflicts': conflicts},
         'conflicts': conflicts,
         'synthesis': synthesis,
@@ -1875,11 +2065,12 @@ def run_pipeline(workorder_path, corpus_dir=None, annotations_path=None, extra_d
             'note': ('multi-document comparison performed' if len(active) >= 2
                      else 'multi-document comparison NOT performed: fewer than two independent usable documents')},
         'verification': {'embedded_checks': ['evidence_quotes', 'normalization_recompute', 'pooling_rule',
-                                             'matrix_counts', 'contract_fields'],
+                                             'matrix_counts', 'contract_fields', 'cross_document_summary', 'honest_status'],
                          'note': 'run scripts/synth.py verify <workorder> <result.json> for independent recomputation checks'},
     }
     result['divergences'] = build_divergences(pairs, analyses_by_id)
     result['coverage'] = compute_coverage(result)
+    result['cross_document_summary'] = build_cross_document_summary(result)
     mapped, contract_gaps = adapt_contract(result, wo.get('output_contract'))
     result['contract_mapping'] = {'mapped': mapped, 'gaps': contract_gaps,
                                   'contract_fields': parse_contract_fields(wo.get('output_contract'))}
@@ -1889,9 +2080,13 @@ def run_pipeline(workorder_path, corpus_dir=None, annotations_path=None, extra_d
                    'item': f"Contract field '{g['contract_field']}' left null", 'reason': g['reason'],
                    'where': {'contract_field': g['contract_field']},
                    'suggested_action': 'map the field manually using the canonical sections listed in field_definitions and contract_mapping'})
-    if contract_gaps or ann_rejected:
-        status, status_reason = determine_status(docs, analyses, usable_count, distinct_studies, ann_rejected, contract_gaps, [])
+    if contract_gaps or ann_rejected or coreless:
+        status, status_reason = determine_status(docs, analyses, usable_count, distinct_studies, ann_rejected, contract_gaps, coreless_issues)
         result['status'], result['status_reason'] = status, status_reason
+    result['cross_document_summary'] = build_cross_document_summary(result)
+    for m in mapped:
+        if m.get('canonical') == 'cross_document_summary' and m.get('contract_field') != 'cross_document_summary':
+            result[m['contract_field']] = result['cross_document_summary']
     n_cells = sum(len(v) for a in analyses for v in a['cells'].values())
     result['change_records'] = [
         {'step': 'load_corpus', 'detail': f"{len(docs)} document(s) loaded; warnings: {len(meta.get('warnings', []))}; missing: {len(meta.get('missing', []))}"},
@@ -1900,8 +2095,12 @@ def run_pipeline(workorder_path, corpus_dir=None, annotations_path=None, extra_d
         {'step': 'normalize', 'detail': f"{sum(1 for a in analyses for v in a['cells'].values() for c in v if c.get('normalized_value') is not None)} numeric cells normalized with recorded factor/offset/formula"},
         {'step': 'assign_evidence', 'detail': f"{len(evidence)} unique evidence locator(s) assigned with source_document_id, paragraph_id, char offsets and verbatim quote"},
         {'step': 'compare', 'detail': f"{len(pairs)} pairwise comparability checks: " + ', '.join(f'{k}={v}' for k, v in sorted(pair_counts.items()))},
-        {'step': 'synthesize', 'detail': f"{len(groups)} poolable group(s), {sum(len(g['pooled']) for g in groups)} pooled statistic(s), {len(topics)} conclusion topic(s), {len(conflicts)} conflict(s)"},
+        {'step': 'synthesize', 'detail': f"{len(groups)} poolable group(s), {sum(len(g['pooled']) for g in groups)} pooled statistic(s), {len(topics)} conclusion topic(s), {len(conflicts)} conflict(s), {len(result['cross_document_summary']['consensus'])} consensus item(s), {len(result['cross_document_summary']['disagreements'])} disagreement(s), {len(result['cross_document_summary']['open_questions'])} open question(s)"},
         {'step': 'contract', 'detail': f"{len(mapped)} output_contract field(s) mapped; {len(contract_gaps)} gap(s)"},
         {'step': 'verify', 'detail': 'run scripts/synth.py verify <workorder> <result.json> for independent recomputation'},
     ]
+    for m in mapped:
+        cf, canon = m.get('contract_field'), m.get('canonical')
+        if cf != canon and canon in result:
+            result[cf] = result[canon]
     return result

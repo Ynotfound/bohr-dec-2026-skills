@@ -4,9 +4,9 @@ import re
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from rs_io import load_all, read_json
+from rs_io import load_all, read_json, parse_contract_field_names
 from rs_align import normalize_value, NUMERIC_FIELDS
-from rs_synth import compute_coverage, DIVERGENCE_DIMS
+from rs_synth import compute_coverage, DIVERGENCE_DIMS, build_cross_document_summary
 
 VALID_PAIR = {'poolable', 'comparable_with_conditions', 'noncomparable', 'duplicate', 'insufficient_data'}
 VALID_TOPIC = {'consistent', 'partial', 'conflict', 'incomparable', 'single_study',
@@ -42,20 +42,12 @@ def verify_result(result, wo, docs, annotations_path=None):
         f"result={result.get('case_id')!r} workorder={wo.get('case_id')!r}")
     chk('status_valid', result.get('status') in VALID_STATUS, result.get('status'))
     oc = wo.get('output_contract')
-    cf_list = []
-    if isinstance(oc, dict):
-        cf_list = [str(k) for k in oc.keys()]
-    elif isinstance(oc, list):
-        for it in oc:
-            if isinstance(it, str):
-                cf_list.append(it)
-            elif isinstance(it, dict) and (it.get('name') or it.get('field')):
-                cf_list.append(str(it.get('name') or it.get('field')))
+    cf_list = parse_contract_field_names(oc)
     missing_cf = [k for k in cf_list if k not in result]
     chk('output_contract_fields_present', not missing_cf, 'missing: ' + ', '.join(missing_cf))
     sections = ('comparison_matrix', 'comparability', 'conclusion_alignment', 'conflicts', 'synthesis', 'evidence',
                 'unreported', 'uncertainty', 'human_review', 'change_records', 'field_definitions', 'inputs',
-                'coverage', 'divergences', 'contract_mapping')
+                'coverage', 'divergences', 'contract_mapping', 'cross_document_summary')
     missing_sec = [s for s in sections if s not in result]
     chk('canonical_sections_present', not missing_sec, 'missing: ' + ', '.join(missing_sec))
     gaps = result.get('contract_gaps') or []
@@ -458,6 +450,84 @@ def verify_result(result, wo, docs, annotations_path=None):
                     lin_errors.append('previous_document_count mismatch')
     chk('update_lineage_consistent', not lin_errors,
         '; '.join(lin_errors[:6]) if lin_errors else ('no update lineage section' if lin is None else 'ok'))
+
+    # 12. cross-document summary consistent with topics/conflicts/evidence and recomputation
+    cds = result.get('cross_document_summary')
+    cds_errors = []
+    if not isinstance(cds, dict):
+        cds_errors.append('cross_document_summary missing or not an object')
+    else:
+        for key in ('consensus', 'disagreements', 'gaps', 'open_questions', 'confidence'):
+            if key not in cds:
+                cds_errors.append(f'missing {key}')
+        topics_by = {t.get('topic'): t for t in topics}
+        for item in cds.get('consensus') or []:
+            t = topics_by.get(item.get('topic'))
+            if t is None:
+                cds_errors.append(f"consensus topic {item.get('topic')!r} not in conclusion_alignment.topics")
+            elif item.get('relation') != t.get('relation') or sorted(item.get('documents') or []) != sorted(t.get('members') or []):
+                cds_errors.append(f"consensus item {item.get('topic')!r} disagrees with topic relation/members")
+            if not item.get('evidence'):
+                cds_errors.append(f"consensus item {item.get('topic')!r} has no verbatim evidence")
+            for q in item.get('evidence') or []:
+                ev = ev_by_id.get(q.get('evidence_id'))
+                if ev is None or ev.get('quote') != q.get('quote') or ev.get('source_document_id') != q.get('source_document_id'):
+                    cds_errors.append(f"consensus evidence mismatch for {item.get('topic')!r}")
+            for eid in item.get('evidence_refs') or []:
+                if eid not in ev_by_id:
+                    cds_errors.append(f"consensus item unknown evidence {eid}")
+        for item in cds.get('disagreements') or []:
+            cid = item.get('conflict_id')
+            if cid not in conflict_ids:
+                cds_errors.append(f'disagreement {cid} not in result.conflicts')
+            if not item.get('juxtaposed_evidence'):
+                cds_errors.append(f'disagreement {cid} lacks juxtaposed evidence')
+            for q in item.get('juxtaposed_evidence') or []:
+                ev = ev_by_id.get(q.get('evidence_id'))
+                if ev is None or ev.get('quote') != q.get('quote') or ev.get('source_document_id') != q.get('source_document_id'):
+                    cds_errors.append(f'disagreement {cid} evidence mismatch')
+            for eid in item.get('evidence_refs') or []:
+                if eid not in ev_by_id:
+                    cds_errors.append(f'disagreement {cid} unknown evidence {eid}')
+        for q in cds.get('open_questions') or []:
+            if q.get('is_uncertain') is not True or q.get('status') != 'insufficient_evidence':
+                cds_errors.append('open question not marked uncertain/insufficient_evidence')
+            if not q.get('question'):
+                cds_errors.append('open question without text')
+            for eid in q.get('evidence_refs') or []:
+                if eid not in ev_by_id:
+                    cds_errors.append(f'open question unknown evidence {eid}')
+        for g in cds.get('gaps') or []:
+            if not g.get('kind') or not g.get('detail'):
+                cds_errors.append('gap without kind/detail')
+        try:
+            if build_cross_document_summary(result) != cds:
+                cds_errors.append('cross_document_summary differs from recomputation')
+        except Exception as exc:  # noqa: BLE001
+            cds_errors.append(f'summary recompute failed: {exc}')
+    chk('cross_document_summary_consistent', not cds_errors, '; '.join(cds_errors[:6]))
+
+    # 13. status honesty against document usability, contract gaps and rejected annotations
+    honest_errors = []
+    st = result.get('status')
+    flagged_docs = []
+    for d in docs:
+        if d.get('needs_text') or d.get('garbled') or not d.get('paragraphs'):
+            flagged_docs.append(d.get('source_document_id'))
+    if st == 'success' and flagged_docs:
+        honest_errors.append('status success despite documents needing text / empty / garbled: ' + ', '.join(map(str, flagged_docs)))
+    if st == 'success' and (result.get('contract_gaps') or result.get('annotations_rejected')):
+        honest_errors.append('status success despite contract gaps or rejected annotations')
+    if st == 'success' and len(rows) < 2:
+        honest_errors.append('status success with fewer than two documents')
+    if st == 'failed' and any(d.get('paragraphs') for d in docs):
+        honest_errors.append('status failed although documents with paragraphs were loaded')
+    if not isinstance(result.get('status_reason'), str) or not result.get('status_reason').strip():
+        honest_errors.append('missing status_reason')
+    multi = result.get('multi_document_comparison') or {}
+    if multi.get('performed') and st in ('failed', 'insufficient_corpus'):
+        honest_errors.append('multi_document_comparison.performed=true with status ' + str(st))
+    chk('honest_status_consistent', not honest_errors, '; '.join(honest_errors[:6]))
 
     failed = [c for c in checks if not c['ok']]
     return {'ok': not failed, 'n_checks': len(checks), 'n_failed': len(failed),

@@ -11,7 +11,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from rs_io import load_all
+from rs_io import load_all, parse_contract_field_names, extract_task_md_contract
 from rs_synth import (run_pipeline, resolve_columns, parse_contract_fields, build_update_lineage,
                       build_spotcheck, SKILL_NAME, SKILL_VERSION)
 from rs_verify import verify_result, verify_paths
@@ -19,6 +19,8 @@ from rs_verify import verify_result, verify_paths
 SKILL_DIR = HERE.parent
 ASSETS_DIR = SKILL_DIR / 'assets'
 DEMO_WO = ASSETS_DIR / 'demo' / 'workorder.json'
+DEFAULT_INPUT = Path('/input')
+DEFAULT_OUTPUT = Path('/app/output')
 
 
 def _write_json(path, obj):
@@ -76,24 +78,44 @@ def summarize_result(res):
         'multi_document_comparison': res.get('multi_document_comparison'),
         'coverage': (res.get('coverage') or {}).get('overall'),
         'divergences': (res.get('divergences') or {}).get('summary'),
+        'consensus_topics': [c.get('topic') for c in (res.get('cross_document_summary') or {}).get('consensus') or []],
+        'disagreement_ids': [d.get('conflict_id') for d in (res.get('cross_document_summary') or {}).get('disagreements') or []],
+        'gaps_count': len((res.get('cross_document_summary') or {}).get('gaps') or []),
+        'open_questions': [{k: q.get(k) for k in ('question', 'why_open', 'status', 'is_uncertain')}
+                           for q in (res.get('cross_document_summary') or {}).get('open_questions') or []],
+        'confidence': ((res.get('cross_document_summary') or {}).get('confidence') or {}).get('level'),
         'update_lineage': ({k: (res.get('update_lineage') or {}).get(k)
                             for k in ('summary', 'added_documents', 'removed_documents', 'changed_documents',
                                       'unchanged_documents')} if res.get('update_lineage') else None),
     }
 
 
-def failure_result(workorder_path, err):
+def failure_result(workorder_path, err, task_text=None, case_id=None):
     stem = Path(workorder_path).stem if workorder_path else 'unknown'
-    return {
+    fields = extract_task_md_contract(task_text or '').get('fields') or []
+    cid = case_id
+    if not cid and task_text:
+        cid = extract_task_md_contract(task_text).get('case_id')
+    if not cid:
+        cid = stem
+    res = {
         'skill': {'name': SKILL_NAME, 'version': SKILL_VERSION},
         'generated_by': 'reading-synthesis scripts/synth.py (offline, deterministic, Python standard library only)',
-        'case_id': stem, 'status': 'failed', 'status_reason': f'pipeline could not run: {err}',
-        'task_summary': '', 'error': str(err),
+        'case_id': cid, 'status': 'failed', 'status_reason': f'pipeline could not run: {err}',
+        'task_summary': (task_text or '').strip()[:4000], 'error': str(err),
+        'inputs': {'workorder': Path(workorder_path).name if workorder_path else None,
+                   'documents': [], 'requested_fields': [], 'matrix_columns': [], 'exchange_rates': {},
+                   'tolerances': {}, 'corpus_warnings': [], 'missing_documents': [],
+                   'annotations_applied': [], 'annotations_rejected': [],
+                   'task_md': ({'file': 'task.md', 'excerpt': (task_text or '')[:1500],
+                                'contract_fields_found': fields} if task_text else None)},
+        'field_definitions': {},
         'comparison_matrix': {'columns': [], 'column_specs': [], 'rows': [],
                               'summary': {'n_documents': 0, 'n_columns': 0, 'n_cells': 0, 'n_reported': 0,
                                           'n_unreported': 0, 'invariant_ok': True}},
         'comparability': {'tolerances': {}, 'pairs': [], 'groups': [], 'excluded': [], 'not_pooled': [],
-                          'comparable_clusters': [], 'summary': {}},
+                          'comparable_clusters': [], 'summary': {'n_documents': 0, 'n_poolable_groups': 0,
+                                                                  'n_pooled_metrics': 0, 'pair_status_counts': {}}},
         'conclusion_alignment': {'topics': [], 'version_checks': [], 'conflicts': []},
         'conflicts': [],
         'synthesis': {'claims_from_papers': [], 'cross_document_inferences': [],
@@ -103,13 +125,30 @@ def failure_result(workorder_path, err):
         'uncertainty': [{'kind': 'pipeline_error', 'detail': str(err)}],
         'human_review': [{'id': 'HR01', 'priority': 'high', 'item': 'Pipeline failed', 'reason': str(err),
                           'where': {}, 'suggested_action': 'check workorder/corpus paths and JSON syntax, then rerun'}],
-        'change_records': [{'step': 'run', 'detail': f'failed: {err}'}], 'contract_gaps': [],
+        'change_records': [{'step': 'run', 'detail': f'failed: {err}'}],
+        'annotations_rejected': [], 'update_lineage': None,
         'coverage': {'note': 'not available for a failed run', 'overall': {}, 'documents': {}, 'field_groups': {},
                      'per_document': {}, 'topics': {}, 'missing': {}},
         'divergences': {'note': 'not available for a failed run', 'items': [], 'summary': {'n_items': 0}},
+        'cross_document_summary': {
+            'note': 'not available for a failed run',
+            'consensus': [], 'disagreements': [],
+            'gaps': [{'kind': 'pipeline_error', 'detail': str(err), 'documents': [], 'evidence_refs': []}],
+            'open_questions': [],
+            'confidence': {'level': 'low', 'basis': {'status': 'failed'}, 'note': 'failed run: no synthesis was possible'}},
         'multi_document_comparison': {'performed': False, 'document_count': 0,
                                       'note': 'pipeline failed before comparison'},
         'verification': {'embedded_checks': [], 'note': 'not available for a failed run'}}
+    gap_list = []
+    for f in fields:
+        res[f] = None
+        gap_list.append({'contract_field': f,
+                         'reason': 'pipeline failed before this output_contract field could be produced; value left null'})
+    res['contract_gaps'] = gap_list
+    res['contract_mapping'] = {'mapped': [], 'gaps': gap_list, 'contract_fields': fields}
+    for f in ('case_id', 'status'):
+        res.setdefault(f, None)
+    return res
 
 
 def render_matrix_md(res):
@@ -197,16 +236,255 @@ def render_evidence_md(res):
     return '\n'.join(lines) + '\n'
 
 
+def render_report_md(res):
+    cds = res.get('cross_document_summary') or {}
+    cov = res.get('coverage') or {}
+    ov = cov.get('overall') or {}
+    m = res.get('comparison_matrix') or {}
+    lines = ['# Multi-document synthesis report', '',
+             f"- Case: `{res.get('case_id')}`",
+             f"- Status: `{res.get('status')}` - {res.get('status_reason')}",
+             f"- Document overview: {ov.get('n_documents', 0)} document(s); cells reported {ov.get('n_reported_cells', 0)}/{ov.get('n_cells', 0)} "
+             f"(ratio {ov.get('reported_cell_ratio', 0)}); topics {ov.get('n_topics', 0)}; field groups covered "
+             f"{ov.get('n_groups_covered', 0)}/{ov.get('n_groups_total', 0)}",
+             '', '## 1. Scope and task', '',
+             (res.get('task_summary') or '').strip()[:1500] or '_no task text was supplied_', '',
+             '## 2. Documents compared', '']
+    if not m.get('rows'):
+        lines.append('- no documents were loaded')
+    for r in m.get('rows') or []:
+        cells = r.get('cells') or {}
+        role = r.get('role') or 'primary'
+        lines.append(f"- `{r.get('source_document_id')}` ({role}): material={_cell_md(cells.get('material'), 40)}; "
+                     f"target={_cell_md(cells.get('target'), 30)}; value={_cell_md(cells.get('value'), 70)}; "
+                     f"direction={_cell_md(cells.get('direction'), 30)}")
+    lines += ['', '## 3. Cross-document consensus', '']
+    if not cds.get('consensus'):
+        lines.append('- no topic has the same conclusion direction in two or more independent studies')
+    for it in cds.get('consensus') or []:
+        docs_txt = ', '.join(it.get('documents') or [])
+        lines.append(f"- Topic `{it.get('topic')}` [{it.get('relation')}] across {docs_txt}: {it.get('statement')}")
+        lines.append(f"  - qualifier: {it.get('qualifier')}")
+        for q in it.get('evidence') or []:
+            pg = f" p.{q.get('page')}" if q.get('page') is not None else ''
+            lines.append(f"  - [{q.get('source_document_id')} {q.get('paragraph_id')}{pg}] ({q.get('polarity')}/{q.get('strength')}) "
+                         f"\"{_md(q.get('quote'), 200)}\" [{q.get('evidence_id')}]")
+    lines += ['', '## 4. Disagreements and conflict attribution', '']
+    if not cds.get('disagreements'):
+        lines.append('- no conflicting conclusions or versions were detected')
+    for it in cds.get('disagreements') or []:
+        lines.append(f"- {it.get('conflict_id')} ({it.get('type')}) topic `{it.get('topic')}` attributed={it.get('attributed')} "
+                     f"dimensions={', '.join(it.get('attribution_dimensions') or []) or 'none'}: {it.get('statement')}")
+        for q in it.get('juxtaposed_evidence') or []:
+            pg = f" p.{q.get('page')}" if q.get('page') is not None else ''
+            side = f"{q.get('polarity')}/{q.get('strength')}" if q.get('polarity') else 'evidence'
+            lines.append(f"  - {side} [{q.get('source_document_id')} {q.get('paragraph_id')}{pg}]: "
+                         f"\"{_md(q.get('quote'), 200)}\" [{q.get('evidence_id')}]")
+        for a in it.get('attributions') or []:
+            lines.append(f"  - attribution `{a.get('dimension')}`: {_md(a.get('detail'), 240)}")
+    lines += ['', '## 5. Gaps, uncertainty and human review', '']
+    for g in cds.get('gaps') or []:
+        docs_txt = f" ({', '.join(g.get('documents') or [])})" if g.get('documents') else ''
+        lines.append(f"- gap [{g.get('kind')}]: {_md(g.get('detail'), 240)}{docs_txt}")
+    if not cds.get('gaps'):
+        lines.append('- no coverage or comparability gaps were recorded')
+    lines += ['', '### Open questions (explicitly uncertain)', '']
+    if not cds.get('open_questions'):
+        lines.append('- none')
+    for q in cds.get('open_questions') or []:
+        lines.append(f"- [{q.get('status') or 'insufficient_evidence'}, is_uncertain=true] {q.get('question')} - {_md(q.get('why_open'), 200)}")
+    conf = cds.get('confidence') or {}
+    lines += ['', f"Synthesis confidence (heuristic): `{conf.get('level')}` - {conf.get('note', '')}",
+              '', '### Human review checklist', '']
+    for h in res.get('human_review') or []:
+        lines.append(f"- [{h.get('priority')}] {h.get('id')} {h.get('item')} ({h.get('reason')})")
+    ver = res.get('verification') or {}
+    if ver:
+        lines += ['', '### Verification', '',
+                  f"- embedded checks: {', '.join(ver.get('embedded_checks') or [])}",
+                  f"- independent report: {ver.get('report', 'verification.json')}"]
+    return '\n'.join(lines) + '\n'
+
+
 def _write_outputs(outdir, res):
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     _write_json(outdir / 'result.json', res)
     (outdir / 'comparison_matrix.md').write_text(render_matrix_md(res), encoding='utf-8', newline='\n')
     (outdir / 'evidence_cards.md').write_text(render_evidence_md(res), encoding='utf-8', newline='\n')
+    (outdir / 'report.md').write_text(render_report_md(res), encoding='utf-8', newline='\n')
+
+
+WORKORDER_NAMES = ('comparison-workorder.json', 'comparison_workorder.json', 'case.json',
+                   'workorder.json', 'input.json', 'task.json')
+SKIP_DERIVE_STEMS = ('case', 'workorder', 'comparison-workorder', 'comparison_workorder', 'task',
+                     'gold', 'readme', 'annotations')
+
+
+def _discover_workorder(input_dir):
+    d = Path(input_dir)
+    if not d.is_dir():
+        return None
+    for name in WORKORDER_NAMES:
+        cand = d / name
+        if cand.is_file():
+            return cand
+    for pat in ('*workorder*.json', '*case*.json'):
+        hits = sorted(p for p in d.glob(pat) if p.is_file())
+        if hits:
+            return hits[0]
+    return None
+
+
+def _read_task_text(input_dir):
+    d = Path(input_dir)
+    if not d.is_dir():
+        return None, None
+    for name in ('task.md', 'TASK.md', 'task.txt'):
+        p = d / name
+        if p.is_file():
+            try:
+                return p.name, p.read_text('utf-8-sig', errors='replace')
+            except Exception:  # noqa: BLE001
+                return p.name, ''
+    return None, None
+
+
+def _derive_workorder(input_dir, outdir):
+    """Build a workorder from the input directory when no workorder/case file exists."""
+    d = Path(input_dir)
+    if not d.is_dir():
+        return None
+    _tname, task_text = _read_task_text(d)
+    corpus_files = []
+    for f in sorted(x for x in d.rglob('*') if x.is_file()):
+        if f.suffix.lower() not in ('.json', '.jsonl', '.txt', '.md', '.markdown', '.tex', '.pdf'):
+            continue
+        if f.stem.lower() in SKIP_DERIVE_STEMS:
+            continue
+        parts = f.relative_to(d).parts[:-1]
+        if any(part.startswith('.') or part.lower() in ('__pycache__', 'output', 'work', 'tmp') for part in parts):
+            continue
+        corpus_files.append(f)
+    if not task_text and not corpus_files:
+        return None
+    info = extract_task_md_contract(task_text or '')
+    cid = info.get('case_id')
+    if not cid:
+        cid = 'derived-' + d.name if d.name and d.name.lower() not in ('input', 'tmp') else 'derived-case'
+    wo = {'case_id': cid,
+          'task': (task_text or '').strip()[:4000] or 'Compare the supplied documents.',
+          'corpus_dir': str(d.resolve()),
+          'note': 'workorder derived automatically from task.md and the input directory because no workorder file was found'}
+    if info.get('fields'):
+        wo['output_contract'] = {f: 'required by task.md' for f in info['fields']}
+    out = Path(outdir)
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / 'workorder.derived.json'
+    _write_json(path, wo)
+    return path
+
+
+def cmd_auto(args):
+    outdir = Path(args.output or DEFAULT_OUTPUT)
+    outdir.mkdir(parents=True, exist_ok=True)
+    indir = Path(args.input or DEFAULT_INPUT)
+    annotations = getattr(args, 'annotations', None)
+    if annotations is None:
+        for cand in (Path('/app/work/annotations.json'), indir / 'annotations.json', outdir / 'annotations.json'):
+            if cand.is_file():
+                annotations = str(cand)
+                break
+    explicit_wo = getattr(args, 'workorder', None)
+    wo_path = Path(explicit_wo) if explicit_wo else None
+    corpus = getattr(args, 'corpus', None)
+    extra = getattr(args, 'extra_dir', None)
+    _tname, task_text = _read_task_text(indir)
+    error = None
+    if wo_path is None:
+        wo_path = _discover_workorder(indir)
+        if wo_path is None:
+            wo_path = _derive_workorder(indir, outdir)
+            if wo_path is None:
+                error = f'no workorder ({"/".join(WORKORDER_NAMES[:3])}) and no task/corpus files found in {indir}'
+                wo_path = Path(indir) / 'case.json'
+    if error is None and not Path(wo_path).is_file():
+        error = 'workorder not found: ' + Path(wo_path).name
+    res = None
+    if error is None:
+        try:
+            res = run_pipeline(str(wo_path), corpus_dir=corpus, annotations_path=annotations, extra_dir=extra)
+        except Exception as exc:  # noqa: BLE001
+            error = str(exc)
+            if not explicit_wo:
+                alt = _derive_workorder(indir, outdir)
+                if alt is not None and alt.resolve() != Path(wo_path).resolve():
+                    try:
+                        wo_path = alt
+                        res = run_pipeline(str(wo_path), corpus_dir=corpus, annotations_path=annotations, extra_dir=extra)
+                        error = None
+                    except Exception as exc2:  # noqa: BLE001
+                        error = str(exc2)
+    if res is None:
+        res = failure_result(str(wo_path), error or 'unknown error', task_text=task_text)
+        _write_outputs(outdir, res)
+        _write_json(outdir / 'verification.json', {'ok': False, 'error': error, 'checks': [],
+                                                   'n_checks': 0, 'n_failed': 0})
+        out = summarize_result(res)
+        out['files'] = {'result': 'result.json', 'matrix_md': 'comparison_matrix.md',
+                        'evidence_md': 'evidence_cards.md', 'report_md': 'report.md',
+                        'verification': 'verification.json'}
+        out['workorder_used'] = Path(wo_path).name
+        out['verification_ok'] = False
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 0
+    rep, sp = None, None
+    try:
+        wo, docs, _meta = load_all(str(wo_path), corpus_dir=corpus, extra_dir=extra)
+        rep = verify_result(res, wo, docs, annotations_path=annotations)
+        sp = build_spotcheck(res, docs, n=getattr(args, 'spot_n', 5), seed=getattr(args, 'seed', 0))
+        res['verification'] = {'ok': rep['ok'], 'n_checks': rep['n_checks'], 'n_failed': rep['n_failed'],
+                               'failed': rep['failed'], 'report': 'verification.json',
+                               'spotcheck': {'ok': sp['ok'], 'n_sampled': sp['n_sampled'],
+                                             'seed': sp['seed'], 'report': 'spotcheck.json'}}
+    except Exception as exc:  # noqa: BLE001
+        res.setdefault('verification', {})
+        res['verification']['ok'] = False
+        res['verification']['note'] = f'verification could not run: {exc}'
+    _write_outputs(outdir, res)
+    _write_json(outdir / 'verification.json', rep if rep is not None else (res.get('verification') or {'ok': False}))
+    if sp is not None:
+        _write_json(outdir / 'spotcheck.json', sp)
+    out = summarize_result(res)
+    out['files'] = {'result': 'result.json', 'matrix_md': 'comparison_matrix.md',
+                    'evidence_md': 'evidence_cards.md', 'report_md': 'report.md',
+                    'verification': 'verification.json'}
+    if sp is not None:
+        out['files']['spotcheck'] = 'spotcheck.json'
+    out['workorder_used'] = Path(wo_path).name
+    out['verification_ok'] = bool(rep and rep.get('ok'))
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _inspect_wo_path(args):
+    if getattr(args, 'workorder', None):
+        return args.workorder
+    indir = Path(getattr(args, 'input', None) or DEFAULT_INPUT)
+    wo_path = _discover_workorder(indir)
+    if wo_path is None:
+        derived_dir = Path(tempfile.gettempdir()) / 'reading-synthesis-inspect'
+        wo_path = _derive_workorder(indir, derived_dir)
+    return str(wo_path) if wo_path is not None else None
 
 
 def cmd_inspect(args):
-    wo, docs, meta = load_all(args.workorder, corpus_dir=args.corpus, extra_dir=args.extra_dir)
+    wo_arg = _inspect_wo_path(args)
+    if not wo_arg:
+        print(json.dumps({'error': 'no workorder found and no task/corpus files to derive one from',
+                          'input': str(getattr(args, 'input', None) or DEFAULT_INPUT)}, ensure_ascii=False))
+        return 1
+    wo, docs, meta = load_all(wo_arg, corpus_dir=args.corpus, extra_dir=args.extra_dir)
     specs = resolve_columns(wo)
     out = {'case_id': wo.get('case_id'), 'task': wo.get('task_text'), 'requested_fields': wo.get('requested_fields'),
            'matrix_columns': [{'name': s['name'], 'canonical_field': s['canonical_field'], 'kind': s['kind']} for s in specs],
@@ -225,7 +503,13 @@ def cmd_inspect(args):
 
 
 def cmd_run(args):
-    outdir = Path(args.outdir)
+    outdir = Path(args.outdir or DEFAULT_OUTPUT)
+    if not getattr(args, 'workorder', None):
+        auto_args = argparse.Namespace(input=getattr(args, 'input', None) or str(DEFAULT_INPUT),
+                                       output=str(outdir), workorder=None, corpus=args.corpus,
+                                       annotations=args.annotations, extra_dir=args.extra_dir,
+                                       spot_n=5, seed=0)
+        return cmd_auto(auto_args)
     try:
         res = run_pipeline(args.workorder, corpus_dir=args.corpus, annotations_path=args.annotations,
                            extra_dir=args.extra_dir)
@@ -233,14 +517,21 @@ def cmd_run(args):
         res = failure_result(args.workorder, exc)
     _write_outputs(outdir, res)
     out = summarize_result(res)
-    out['files'] = {'result': 'result.json', 'matrix_md': 'comparison_matrix.md', 'evidence_md': 'evidence_cards.md'}
+    out['files'] = {'result': 'result.json', 'matrix_md': 'comparison_matrix.md',
+                    'evidence_md': 'evidence_cards.md', 'report_md': 'report.md'}
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
 
 
 def cmd_verify(args):
-    rep = verify_paths(args.workorder, args.result, corpus_dir=args.corpus, annotations_path=args.annotations)
-    out_path = Path(args.out) if args.out else Path(args.result).resolve().parent / 'verification.json'
+    wo_arg = getattr(args, 'workorder', None) or _discover_workorder(Path(DEFAULT_INPUT))
+    if not wo_arg:
+        print(json.dumps({'ok': False, 'error': 'no workorder given and none found in the default input directory'},
+                         ensure_ascii=False, indent=2))
+        return 1
+    res_arg = getattr(args, 'result', None) or str(DEFAULT_OUTPUT / 'result.json')
+    rep = verify_paths(str(wo_arg), str(res_arg), corpus_dir=args.corpus, annotations_path=args.annotations)
+    out_path = Path(args.out) if args.out else Path(res_arg).resolve().parent / 'verification.json'
     _write_json(out_path, rep)
     print(json.dumps({'ok': rep['ok'], 'n_checks': rep['n_checks'], 'n_failed': rep['n_failed'],
                       'failed': rep['failed'], 'report': out_path.name}, ensure_ascii=False, indent=2))
@@ -328,20 +619,27 @@ def cmd_update(args):
         res.get('change_records') or [])
     _write_outputs(outdir, res)
     out = summarize_result(res)
-    out['files'] = {'result': 'result.json', 'matrix_md': 'comparison_matrix.md', 'evidence_md': 'evidence_cards.md'}
+    out['files'] = {'result': 'result.json', 'matrix_md': 'comparison_matrix.md',
+                    'evidence_md': 'evidence_cards.md', 'report_md': 'report.md'}
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
 
 
 def cmd_spotcheck(args):
-    wo, docs, _meta = load_all(args.workorder, corpus_dir=args.corpus)
+    wo_arg = getattr(args, 'workorder', None) or _discover_workorder(Path(DEFAULT_INPUT))
+    if not wo_arg:
+        print(json.dumps({'ok': False, 'error': 'no workorder given and none found in the default input directory'},
+                         ensure_ascii=False, indent=2))
+        return 1
+    res_arg = getattr(args, 'result', None) or str(DEFAULT_OUTPUT / 'result.json')
+    wo, docs, _meta = load_all(str(wo_arg), corpus_dir=args.corpus)
     try:
-        res = json.loads(Path(args.result).read_text(encoding='utf-8-sig'))
+        res = json.loads(Path(res_arg).read_text(encoding='utf-8-sig'))
     except Exception as exc:  # noqa: BLE001
         print(json.dumps({'ok': False, 'error': f'cannot read result: {exc}'}, ensure_ascii=False))
         return 1
     rep = build_spotcheck(res, docs, n=args.n, seed=args.seed)
-    out_path = Path(args.out) if args.out else Path(args.result).resolve().parent / 'spotcheck.json'
+    out_path = Path(args.out) if args.out else Path(res_arg).resolve().parent / 'spotcheck.json'
     _write_json(out_path, rep)
     print(json.dumps({'ok': rep['ok'], 'n_sampled': rep['n_sampled'], 'n_candidates': rep['n_candidates'],
                       'seed': rep['seed'], 'report': out_path.name}, ensure_ascii=False, indent=2))
@@ -353,19 +651,31 @@ def build_parser():
                                 description='reading-synthesis: traceable multi-paper comparison and synthesis (offline stdlib)')
     p.add_argument('--version', action='version', version=f'{SKILL_NAME} {SKILL_VERSION}')
     sub = p.add_subparsers(dest='cmd')
+    s = sub.add_parser('auto', help='default flow: read the input directory (workorder/case.json, task.md, corpus) '
+                                    'and write result.json, markdown deliverables, verification.json and spotcheck.json')
+    s.add_argument('--input', default=None)
+    s.add_argument('--output', default=None)
+    s.add_argument('--workorder', default=None)
+    s.add_argument('--corpus')
+    s.add_argument('--annotations')
+    s.add_argument('--extra-dir')
+    s.add_argument('--spot-n', type=int, default=5)
+    s.add_argument('--seed', type=int, default=0)
     s = sub.add_parser('inspect', help='inspect a workorder and corpus without writing results')
-    s.add_argument('workorder')
+    s.add_argument('workorder', nargs='?')
+    s.add_argument('--input', default=None)
     s.add_argument('--corpus')
     s.add_argument('--extra-dir')
     s = sub.add_parser('run', help='run the full pipeline and write result.json + markdown deliverables')
-    s.add_argument('workorder')
-    s.add_argument('outdir')
+    s.add_argument('workorder', nargs='?')
+    s.add_argument('outdir', nargs='?')
+    s.add_argument('--input', default=None)
     s.add_argument('--corpus')
     s.add_argument('--annotations')
     s.add_argument('--extra-dir')
     s = sub.add_parser('verify', help='independently verify a result.json against the workorder/corpus')
-    s.add_argument('workorder')
-    s.add_argument('result')
+    s.add_argument('workorder', nargs='?')
+    s.add_argument('result', nargs='?')
     s.add_argument('--corpus')
     s.add_argument('--annotations')
     s.add_argument('--out')
@@ -377,8 +687,8 @@ def build_parser():
     s.add_argument('--annotations')
     s.add_argument('--extra-dir')
     s = sub.add_parser('spotcheck', help='deterministic trial sample of reported cells with paragraph text for manual checking')
-    s.add_argument('workorder')
-    s.add_argument('result')
+    s.add_argument('workorder', nargs='?')
+    s.add_argument('result', nargs='?')
     s.add_argument('--corpus')
     s.add_argument('-n', type=int, default=5)
     s.add_argument('--seed', type=int, default=0)
@@ -392,8 +702,13 @@ def build_parser():
 
 def main(argv=None):
     parser = build_parser()
-    args = parser.parse_args(argv)
+    argv_list = list(sys.argv[1:] if argv is None else argv)
+    if not argv_list:
+        argv_list = ['auto']
+    args = parser.parse_args(argv_list)
     try:
+        if args.cmd == 'auto':
+            return cmd_auto(args)
         if args.cmd == 'inspect':
             return cmd_inspect(args)
         if args.cmd == 'run':

@@ -1,6 +1,6 @@
 # 字段字典、抽取与归一规则
 
-本文件是 `scripts/rs_extract.py`（抽取）、`scripts/rs_align.py`（归一与可比性）与 `scripts/rs_synth.py`（矩阵与综合）共同遵守的字段口径。字段定义会随结果写入 `result.json` 的 `field_definitions`，便于他人复核与复用。
+本文件是 `scripts/rs_extract.py`（抽取）、`scripts/rs_align.py`（归一与可比性）与 `scripts/rs_synth.py`（矩阵与综合）共同遵守的字段口径。字段定义会随结果写入 `result.json` 的 `field_definitions`，便于他人复核与复用。跨文档综合层（`cross_document_summary`）、`report.md` 与输出契约映射规则见 `comparability.md`。
 
 ## 1. 共同字段（21 个规范字段）
 
@@ -72,6 +72,8 @@
 
 `evidence[]` 记录 `page`（若有）；矩阵单元格、`synthesis.claims_from_papers[]` 与 `conflicts` 引用的证据均继承同一页码，`verify` 会逐条比对 `evidence[].page` 与语料段落的 `page` 是否一致。
 
+**PDF 文本提取（尽力而为）**：`.pdf` 文件先按顺序尝试 `RS_PDFTOTEXT` 环境变量或 PATH 中的 `pdftotext -layout`、Python 包 `pypdf`/`PyPDF2`、`pdfminer`；提取到至少 40 个非空白字符视为成功，按换页符 `\f` 分页生成段落（页码规则同 TXT 换页），并在 `inputs.documents[].notes` 记 `code: pdf_text_extracted`、在文档记录 `extraction_tool`。若全部工具不可用或提取失败，则生成 `needs_text: true` 的占位文档与 `notes: [{code: pdf_not_extracted, ...}]`，状态降为 `partial`（见 §6）。
+
 同一段落可产生多个数值单元格（如同一句同时报告降解率与速率常数）：主单元格按指标优先级进入矩阵主列，其余作为该文档同族 `value` 单元格参与证据编目与按 `(metric_family, unit)` 的组内池化。
 
 `source_document_id` 来自文档本身（`source_document_id` 字段；缺省时取文件名主干），`paragraph_id` 来自段落本身（缺省时补 `p001`、`p002`…）。证据 ID（`E001`…）按（文档、段落、偏移、引文）去重后顺序分配；任何单元格、综合推断和冲突都通过 `evidence_id`/`evidence_refs` 回到这些定位。
@@ -124,7 +126,7 @@
 
 ## 5. 人工标注覆盖（curated annotations，可选）
 
-规则抽取可能漏掉或误读复杂句式。可用可选参数 `--annotations <file.json>` 传入人工/Agent 审阅后的显式单元格。格式为对象列表（或 `{"cells": [...]}`）：
+规则抽取可能漏掉或误读复杂句式。可用可选参数 `--annotations <file.json>` 传入人工/Agent 审阅后的显式单元格。格式为对象列表（或 `{"cells": [...]}`）；`auto` 未显式给 `--annotations` 时依次探测 `/app/work/annotations.json`、`<input>/annotations.json`、`<output>/annotations.json`：
 
 ```json
 [
@@ -147,7 +149,15 @@
 - 文档输入支持 JSON（单文档对象、文档数组、`{"documents": [...]}`、`{"papers": [...]}`）、JSONL（每行一个文档对象，空行跳过；坏行在警告中记录 `failed to load ...`）、TXT/Markdown 与 PDF 占位。常用键：`source_document_id`、`title`、`study_id`、`version`、`year`、`authors`、`venue`、`paragraphs`（`[{"paragraph_id": "p1", "text": "...", "page": 2}]` 或字符串列表）、`text`、`abstract`、`notes`。TXT/Markdown 的首个 `#` 标题行作为 `title`；含 `\f` 换页符时按页切分成多页段落。输入路径、语料目录与输出目录可以包含空格或非 ASCII 字符（工具全程使用 `pathlib`）。
 - 同一 `study_id`（缺省时取归一后的标题）视为同一研究的不同版本，进入重复/版本检查，只让规范版本参与综合；所有版本仍保留在比较矩阵中。
 - **相同正文副本**：两篇文档 `paragraph_id` 与正文完全相同时，后加载者自动继承前者的 `study_id`（即使没有写 `study_id`），在 `inputs.documents[].notes` 记 `{"code": "identical_content", "message": "identical text content to <文档ID>"}`，并给出警告；比较阶段按 `same_version_copy` 重复处理（数值/方向一致则 `discrepancy: false`，低优先级人工复核），不会把同一正文当成两次独立证据。
+- **task.md 契约合并与 case_id**：`load_all`（以及 `auto`/默认流程）自动读取 workorder 同目录或输入目录的 `task.md`，用 `extract_task_md_contract` 提取 `output_contract` 字段（支持内联 JSON、围栏 JSON 代码块、“输出契约/输出要求/输出字段/output contract”等标题小节下的字段项目符号或 JSON），并合并进工作单已有 `output_contract`（不覆盖已有键）；`case_id: ...` 或 `案例编号：...` 的值仅在工作单未显式给出 `case_id` 时采用。结果记入 `inputs.task_md = {file, excerpt, contract_fields_found}`；字段映射与别名刷新规则见 `comparability.md` §7。
+- **语料递归扫描排除项**：`scan_dir` 递归扫描语料目录时排除输出/工作目录（`out`、`output`、`work`、`tmp`、`node_modules`、`__pycache__`、`ver` 及 `out-1`/`output_2`/`run1`/`ver-2` 等命名）与任何包含 `result.json`/`verification.json` 的子目录，并跳过 `result.json`/`verification.json`/`spotcheck.json`、workorder 自身与 `gold`/`answer`/`expected`/`rubric` 等非语料文件，避免把上次输出或评测辅助文件当作语料；`--extra-dir` 只加载其中的 UTF-8 `.json`/`.jsonl`/`.txt`/`.md`/`.markdown`/`.tex` 文件。
 - **空文档与空文件**：零字节或只有空白的 TXT 解析为 `paragraphs: []` 并带 `notes: [{"code": "empty_document", ...}]`；空 JSON/坏 JSON 文件不会中断运行，只记录 `failed to load <文件名>` 警告。无段落文档进入 `uncertainty`（`kind: empty_document`）与高优先级 `human_review`，并使状态降为 `partial`。
 - **乱码/替换字符检测**：段落文本中 Unicode 替换字符 `\ufffd` 或非打印控制字符（除 `\n\r\t\f`）占比超过 5% 时，标记 `garbled: true`，`inputs.documents[].notes` 记 `code: garbled_text`，并写入 `uncertainty`（`kind: garbled_text`）与高优先级 `human_review`，状态降为 `partial`；已抽取单元格仍保留但提示先修复文本再引用。
 - **超长文本**：TXT/JSON 段落按整段处理，不对长度设上限；长段落中的数值句、条件句与结论句仍按句边界定位并给出字符偏移。
-- PDF 不做离线 OCR：遇到 `.pdf` 时生成 `needs_text: true` 的占位文档，状态降为 `partial`，提示先用环境自带工具提取文本后转为 JSON/TXT 再重跑（见 `SKILL.md` 的限制与异常处置）。
+- **PDF 尽力提取文本**：遇到 `.pdf` 时按顺序用 `RS_PDFTOTEXT` 环境变量或 PATH 中的 `pdftotext -layout`、Python 包 `pypdf`/`PyPDF2`、`pdfminer` 尝试提取（至少 40 个非空白字符视为成功），按换页符 `\f` 分页生成段落并记 `notes: [{code: pdf_text_extracted, ...}]` 与 `extraction_tool`；提取失败（含纯标准库环境没有可用工具）则生成 `needs_text: true` 的占位文档与 `notes: [{code: pdf_not_extracted, ...}]`，写入 `uncertainty`（`kind: pdf_not_extracted`）、高优先级人工复核与 `cross_document_summary.gaps`，状态降为 `partial`。离线工具不做 OCR；扫描版 PDF 或提取失败时请先把文本转为 UTF-8 `.txt`/`.json` 再放进语料目录或用 `--extra-dir` 重跑（见 `SKILL.md` 的限制与异常处置）。
+
+## 7. 跨文档综合层字段（`cross_document_summary` 与 `report.md`）
+
+- 21 个规范字段经抽取、归一后进入 `comparison_matrix` 单元格与 `evidence[]`；再由 `comparability`（可比性与池化）、`conclusion_alignment`（主题关系）、`conflicts`、`unreported`、`coverage` 与 `uncertainty` 确定性派生出 `divergences` 与 `cross_document_summary`。
+- `cross_document_summary` 顶层为 `note`、`consensus[]`、`disagreements[]`、`gaps[]`、`open_questions[]`、`confidence`；共识与分歧条目引用 `evidence_id` 并带逐字 `quote`（分歧另有 `juxtaposed_evidence[]` 并排证据与 `attribution_dimensions`），开放问题全部 `is_uncertain: true`、`status: insufficient_evidence`，置信度为规则启发式（`level` + `basis`）。结构、缺口类型与置信度规则见 `comparability.md` §13。
+- `report.md` 是 `cross_document_summary` 的五节可读渲染（1 范围与任务 / 2 文档清单 / 3 跨文档共识 / 4 分歧与冲突归因 / 5 缺口、不确定性与人工复核），与 `result.json` 同源、确定性生成；`verify` 的 `cross_document_summary_consistent` 会按结果重算并严格比对。

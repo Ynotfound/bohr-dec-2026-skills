@@ -22,11 +22,28 @@ def has_cjk(text: str) -> bool:
     return bool(_CJK_RE.search(text or ""))
 
 
+def fold_diacritics(text: str) -> str:
+    """Fold Latin diacritics (Muller matches M\u00fcller) via NFKD + drop combining marks."""
+    if not text:
+        return ""
+    decomposed = unicodedata.normalize("NFKD", text)
+    stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    return unicodedata.normalize("NFKC", stripped)
+
+
+def norm_doi(doi: str) -> str:
+    """Normalise a DOI: lowercase, strip resolver URL / doi: prefix and trailing punctuation."""
+    d = str(doi or "").strip().lower()
+    d = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", d)
+    d = re.sub(r"^doi:\s*", "", d)
+    return d.rstrip(".,;)]}>")
+
+
 def basic_tokens(text: str):
     """Lowercased Latin word tokens plus CJK character bigrams (no stopword removal)."""
     if not text:
         return []
-    t = unicodedata.normalize("NFKC", text).lower()
+    t = fold_diacritics(text).lower()
     tokens = []
     for m in re.finditer(r"[a-z][a-z0-9]*(?:['\-][a-z0-9]+)*", t):
         w = m.group(0)
@@ -61,7 +78,8 @@ def title_key(text: str):
 # Reference entries from text
 # ---------------------------------------------------------------------------
 
-_ENTRY_START = re.compile(r"(?m)^[ \t]*(?:\[(\d{1,3})\]|\((\d{1,3})\)|(\d{1,3})[.)])[ \t]+")
+# "[n] " / "(n) " entries may omit the space after the marker; bare "n." keeps requiring a space
+_ENTRY_START = re.compile(r"(?m)^[ \t]*(?:\[(\d{1,3})\]|\((\d{1,3})\))[ \t]*|^[ \t]*(\d{1,3})[.)][ \t]+")
 
 
 def extract_reference_entries(text: str, base: int = 0):
@@ -129,6 +147,74 @@ _PREPRINT_HINTS = ("arxiv", "biorxiv", "medrxiv", "ssrn", "research square", "pr
 def _clean_doi(doi: str) -> str:
     d = doi.strip().rstrip(".,;)]}>")
     return d.lower()
+
+
+_DOI_LIKE_RE = re.compile(r"\b10\.([A-Za-z0-9]{2,9})/([^\s\"'<>]+)", re.I)
+_VOL_ISSUE_PAGES_RE = re.compile(
+    r"(?<!\d)(\d{1,4})\s*[（(](\d{1,4})[）)]\s*[:：]\s*([A-Za-z]?\d{1,5}(?:\s*[\-\u2013\u2014]\s*[A-Za-z]?\d{1,5})?|e\d{3,7})")
+_VOL_PAGES_RE = re.compile(
+    r"(?<!\d)(\d{1,4})\s*[:：]\s*([A-Za-z]?\d{1,5}\s*[\-\u2013\u2014]\s*[A-Za-z]?\d{1,5}|e\d{3,7})(?!\d)")
+_VOL_LABEL_RE = re.compile(r"\b(?:vol\.?|volume)\s*(\d{1,4})\b", re.I)
+_ISSUE_LABEL_RE = re.compile(r"\b(?:no\.?|issue)\s*(\d{1,4})\b", re.I)
+_PAGES_LABEL_RE = re.compile(r"\b(?:pp?\.?|pages?)\s*([A-Za-z]?\d{1,5}(?:\s*[\-\u2013\u2014]\s*[A-Za-z]?\d{1,5})?)", re.I)
+_YEAR_SUFFIX_RE = re.compile(r"(?<!\d)(?:19|20)\d{2}([a-f])(?!\w)")
+_PLACEHOLDER_TOKEN_RE = re.compile(r"x{3,}|tbd|pending|placeholder|unknown|todo", re.I)
+
+
+def _norm_pages(value) -> str:
+    p = re.sub(r"[\u2013\u2014]", "-", str(value or "").strip().lower())
+    return re.sub(r"\s+", "", p)
+
+
+def _extract_biblio(text: str):
+    """Best-effort volume/issue/pages/year-suffix extraction from a reference string."""
+    work = _URL_RE.sub(" ", text or "")
+    work = _DOI_LIKE_RE.sub(" ", work)
+    work = _ARXIV_RE.sub(" ", work)
+    work = _PMID_RE.sub(" ", work)
+    volume = issue = pages = ""
+    m = _VOL_ISSUE_PAGES_RE.search(work)
+    if m:
+        volume, issue, pages = m.group(1), m.group(2), _norm_pages(m.group(3))
+    else:
+        m2 = _VOL_PAGES_RE.search(work)
+        if m2:
+            volume, pages = m2.group(1), _norm_pages(m2.group(2))
+        else:
+            v = _VOL_LABEL_RE.search(work)
+            if v:
+                volume = v.group(1)
+            p = _PAGES_LABEL_RE.search(work)
+            if p:
+                pages = _norm_pages(p.group(1))
+        i = _ISSUE_LABEL_RE.search(work)
+        if i:
+            issue = i.group(1)
+    ys = _YEAR_SUFFIX_RE.search(work)
+    year_suffix = ys.group(1).lower() if ys else ""
+    return {"volume": volume, "issue": issue, "pages": pages, "year_suffix": year_suffix}
+
+
+def _identifier_issues(text: str, doi: str, arxiv: str, pmid: str, url: str):
+    """Detect placeholder or malformed DOI/arXiv/PMID/URL identifiers."""
+    issues = set()
+    low = (text or "").lower()
+    m = _DOI_LIKE_RE.search(low)
+    if m:
+        prefix, suffix = m.group(1), m.group(2)
+        if not prefix.isdigit() or _PLACEHOLDER_TOKEN_RE.search(suffix):
+            issues.add("placeholder_doi")
+    if doi:
+        prefix, _, suffix = doi.partition("/")
+        if not re.fullmatch(r"10\.\d{4,9}", prefix) or _PLACEHOLDER_TOKEN_RE.search(suffix):
+            issues.add("placeholder_doi")
+    if re.search(r"arxiv[:\s]*(?:x{3,}|tbd|pending|placeholder|unknown|todo)", low):
+        issues.add("placeholder_arxiv")
+    if re.search(r"pmid[:\s]*(?:x{3,}|tbd|pending|placeholder|unknown|todo|0+\b)", low):
+        issues.add("placeholder_pmid")
+    if url and re.search(r"https?://(?:www\.)?(?:example\.(?:com|org|net)|placeholder|invalid|localhost)", url, re.I):
+        issues.add("placeholder_url")
+    return sorted(issues)
 
 
 def parse_reference_entry(raw: str, number=None, origin=None, loc=None, origin_doc=None, idx=0, structured=None):
@@ -304,19 +390,31 @@ def parse_reference_entry(raw: str, number=None, origin=None, loc=None, origin_d
 
     if authors:
         if has_cjk(authors):
-            first = re.split(r"[,，、;；]", authors)[0].strip()
-            author_candidates = [first] if first else []
+            author_candidates = _author_candidates_from_raw(authors)
         else:
             seg0 = re.split(r";|\band\b|&", authors)[0]
             seg0 = seg0.split(",")[0].strip() if "," in seg0 and "." not in seg0.split(",")[0] else seg0.strip()
+            seg0 = fold_diacritics(seg0)
             # for "J. Smith, K. Lee" the first comma part is "J. Smith"
-            raw_tokens = [w for w in re.findall(r"[A-Za-z\u00c0-\u024f'\-]+", seg0) if w.lower() not in STOP_FOR_MATCH]
+            raw_tokens = [w for w in re.findall(r"[A-Za-z'\u2019\-]+", seg0) if w.lower() not in STOP_FOR_MATCH]
             # drop initials (single letters, with or without trailing dot lost here)
             names = [w for w in raw_tokens if len(w) > 1]
             if names:
                 author_candidates = dedupe([names[-1].lower(), " ".join(n.lower() for n in names), names[0].lower()])
         if not author_candidates:
             quality.append("authors_not_parsed")
+
+    bib = _extract_biblio(text)
+    final_doi = _clean_doi(str(structured.get("doi") or doi))
+    final_arxiv = str(structured.get("arxiv") or arxiv or "")
+    final_pmid = str(structured.get("pmid") or pmid or "")
+    final_url = str(structured.get("url") or url or "")
+    identifier_issues = _identifier_issues(text, final_doi, final_arxiv, final_pmid, final_url)
+    if structured.get("identifier_issues"):
+        identifier_issues = sorted(set(identifier_issues) | set(structured.get("identifier_issues") or []))
+    if structured.get("authors"):
+        author_candidates = _author_candidates_from_raw(str(structured.get("authors")))
+    author_candidates = _clean_author_candidates(author_candidates, structured.get("author_candidates"))
 
     # merge structured overrides
     out = {
@@ -326,24 +424,29 @@ def parse_reference_entry(raw: str, number=None, origin=None, loc=None, origin_d
         "year": _maybe_int(structured.get("year")) or year,
         "title": structured.get("title") or title,
         "venue": structured.get("venue") or venue,
-        "doi": _clean_doi(structured.get("doi") or doi),
-        "arxiv": structured.get("arxiv") or arxiv,
-        "pmid": structured.get("pmid") or pmid,
-        "url": structured.get("url") or url,
+        "doi": final_doi,
+        "arxiv": final_arxiv,
+        "pmid": final_pmid,
+        "url": final_url,
         "abstract": structured.get("abstract") or "",
         "type_hint": structured.get("type_hint") or "",
         "status_hint": structured.get("status_hint") or "",
         "note": structured.get("note") or "",
         "work_id": structured.get("work_id") or "",
         "version": structured.get("version") or "",
+        "volume": str(structured.get("volume") or bib["volume"] or "").strip(),
+        "issue": str(structured.get("issue") or bib["issue"] or "").strip(),
+        "pages": _norm_pages(structured.get("pages") or bib["pages"] or ""),
+        "year_suffix": str(structured.get("year_suffix") or bib["year_suffix"] or "").strip().lower(),
+        "identifier_issues": identifier_issues,
         "origin": origin or structured.get("origin") or "text",
         "origin_doc": origin_doc or structured.get("origin_doc"),
         "loc": loc if loc is not None else structured.get("loc"),
         "idx": idx,
         "author_candidates": author_candidates,
-        "title_key": title_key(title or structured.get("title") or ""),
         "parse_quality": quality,
     }
+    out["title_key"] = title_key(out["title"] or "")
     # apply hints
     hint_text = " ".join([out["type_hint"], out["status_hint"], out["note"]]).lower()
     if re.search(r"\bretract", hint_text):
@@ -406,6 +509,26 @@ _NARRATIVE = re.compile(
     r"\b([A-Z][A-Za-z\u00c0-\u024f'\u2019\-]+(?:\s+(?:et\s+al\.?|and\s+[A-Z][A-Za-z\u00c0-\u024f'\u2019\-]+|&\s*[A-Z][A-Za-z\u00c0-\u024f'\u2019\-]+))?)\s*[（(]((?:19|20)\d{2})([a-z]?)[）)]"
 )
 _LEAD_WORDS = re.compile(r"^\s*(?:e\.g\.,?|i\.e\.,?|see|cf\.|for example,?|for review,?)\s*", re.I)
+_NARRATIVE_BARE = re.compile(
+    r"\b([A-Z][A-Za-z\u00c0-\u024f'\u2019\-]+(?:\s+(?:et\s+al\.?|and\s+[A-Z][A-Za-z\u00c0-\u024f'\u2019\-]+|&\s*[A-Z][A-Za-z\u00c0-\u024f'\u2019\-]+))?),?\s+((?:19|20)\d{2})([a-f]?)(?!\w)"
+)
+_NARRATIVE_CJK = re.compile(
+    r"([\u3400-\u9fff]{2,4}(?:等人|等|和[\u3400-\u9fff]{1,4}|与[\u3400-\u9fff]{1,4}))\s*[（(]((?:19|20)\d{2})([a-f]?)[）)]"
+)
+_CJK_NON_AUTHORS = {"研究等", "患者等", "作者等", "数据等", "结果等", "方法等", "本文等", "试验等", "队列等",
+                    "综述等", "报道等", "专家等", "学者等", "文献等", "受试者等", "参与者等"}
+_TRAILING_YEARS_RE = re.compile(r"^(.*?)[,\s]+((?:(?:19|20)\d{2}[a-f]?\s*,\s*)*(?:19|20)\d{2}[a-f]?)$")
+
+
+def _trailing_years(authors_raw: str):
+    m = _TRAILING_YEARS_RE.match((authors_raw or "").strip())
+    if not m:
+        return None
+    base = m.group(1).strip(" ,;.")
+    if not base or not re.search(r"[A-Za-z\u00c0-\u024f\u4e00-\u9fff]", base):
+        return None
+    yrs = [(y, s or "") for y, s in re.findall(r"((?:19|20)\d{2})([a-f]?)", m.group(2))]
+    return base, yrs
 
 
 def _expand_numeric(spec: str):
@@ -441,11 +564,18 @@ def _parse_author_segment(seg: str):
 
 
 def _author_candidates_from_raw(authors_raw: str):
-    if has_cjk(authors_raw):
-        name = re.sub(r"[等编和与及\s]", "", authors_raw)
-        return [name] if name else []
+    raw = fold_diacritics(authors_raw or "")
+    if has_cjk(raw):
+        cleaned = re.sub(r"(?:等人|等|主编|编)", "", raw)
+        parts = [p for p in re.split(r"[和与及、,，;；\s]+", cleaned) if p]
+        if not parts:
+            return []
+        cands = list(parts[:3])
+        if len(parts) > 1:
+            cands.append("".join(parts))
+        return dedupe(cands)
     cands = []
-    for w in re.findall(r"[A-Za-z\u00c0-\u024f'\u2019\-]+", authors_raw):
+    for w in re.findall(r"[A-Za-z'\u2019\-]+", raw):
         wl = w.lower()
         if wl in STOP_FOR_MATCH or len(w) <= 1:
             continue
@@ -453,6 +583,21 @@ def _author_candidates_from_raw(authors_raw: str):
     # first token and last token are the most useful surname candidates
     ordered = dedupe(([cands[0], " ".join(cands), cands[-1]] if len(cands) > 1 else cands))
     return ordered
+
+
+def _clean_author_candidates(cands, extra=None):
+    out = []
+    for c in list(cands or []) + list(extra or []):
+        text = fold_diacritics(str(c or "")).strip().lower()
+        if not text:
+            continue
+        if has_cjk(text):
+            for part in _author_candidates_from_raw(text):
+                if part not in out:
+                    out.append(part)
+        elif text not in out:
+            out.append(text)
+    return out
 
 
 def parse_citation_markers(text: str):
@@ -504,11 +649,45 @@ def parse_citation_markers(text: str):
         for seg in re.split(r"[;\uff1b]", inner):
             parsed = _parse_author_segment(seg)
             if parsed:
+                extra = _trailing_years(parsed.get("authors_raw", ""))
+                if extra:
+                    base, yrs = extra
+                    for yy, suf in yrs:
+                        items.append({"authors_raw": base, "year": yy, "suffix": suf, "style": "parenthetical"})
                 parsed["style"] = "parenthetical"
                 items.append(parsed)
         if not items:
             continue
         markers.append({"start": s, "end": e, "raw": m.group(0), "style": "author_year", "items": items})
+        used.append((s, e))
+
+    # narrative citations without parentheses: "Smith et al. 2020", "Smith and Lee 2020"
+    for m in _NARRATIVE_BARE.finditer(text or ""):
+        s, e = m.start(), m.end()
+        if overlaps(s, e):
+            continue
+        authors_raw = m.group(1).strip()
+        if authors_raw.lower().split()[0] in ("table", "figure", "fig", "section", "eq", "model", "phase", "stage",
+                                              "week", "day", "month", "year", "study", "trial", "version"):
+            continue
+        markers.append({
+            "start": s, "end": e, "raw": m.group(0), "style": "author_year_bare",
+            "items": [{"authors_raw": authors_raw, "year": m.group(2), "suffix": m.group(3) or "", "style": "narrative"}],
+        })
+        used.append((s, e))
+
+    # CJK narrative citations: "\u5f20\u4e09\u7b49\uff082020\uff09", "\u674e\u660e\u4e0e\u738b\u82b3\uff082020\uff09"
+    for m in _NARRATIVE_CJK.finditer(text or ""):
+        s, e = m.start(), m.end()
+        if overlaps(s, e):
+            continue
+        authors_raw = m.group(1).strip()
+        if authors_raw in _CJK_NON_AUTHORS:
+            continue
+        markers.append({
+            "start": s, "end": e, "raw": m.group(0), "style": "author_year_cjk",
+            "items": [{"authors_raw": authors_raw, "year": m.group(2), "suffix": m.group(3) or "", "style": "narrative"}],
+        })
         used.append((s, e))
 
     markers.sort(key=lambda x: x["start"])
@@ -523,7 +702,32 @@ def collect_references(bundle, segs):
     """Combine structured and text-parsed references; assign unique ref_id."""
     refs = []
     for r in bundle.get("references", []):
-        refs.append(dict(r))
+        if r.get("_structured") and ("author_candidates" not in r or "flags" not in r):
+            # structured reference records still need parsed keys (author candidates, title key,
+            # identifier flags, volume/issue/pages) so that author-year matching and metadata checks work
+            title_hint = r.get("title") or ""
+            year_hint = r.get("year") or ""
+            ym = re.search(r"(?:19|20)\d{2}", str(year_hint)) if year_hint else None
+            year_str = ym.group(0) if ym else str(year_hint or "")
+            synthetic_raw = " ".join(str(x) for x in (r.get("authors") or "", f"({year_str})" if year_str else "",
+                                                       title_hint, r.get("venue") or "") if x)
+            structured = {k: r.get(k) for k in (
+                "authors", "year", "title", "venue", "doi", "arxiv", "pmid", "url", "abstract", "type_hint",
+                "status_hint", "peer_reviewed_hint", "work_id", "version", "note", "volume", "issue", "pages",
+                "year_suffix", "author_candidates", "identifier_issues") if r.get(k) not in (None, "")}
+            parsed = parse_reference_entry(
+                r.get("raw") or synthetic_raw, number=r.get("number"),
+                origin=r.get("origin") or "structured", loc=r.get("loc"), origin_doc=r.get("origin_doc"),
+                idx=r.get("idx") or 0, structured=structured)
+            parsed["raw"] = r.get("raw") or parsed.get("raw") or ""
+            parsed["published_date"] = r.get("published_date") or ""
+            parsed["idx"] = r.get("idx") or 0
+            if r.get("raw"):
+                # raw text is authoritative for the locator; keep structured overrides for fields
+                parsed["_raw_backed"] = True
+            refs.append(parsed)
+        else:
+            refs.append(dict(r))
     # reference docs and references sections in manuscript docs
     ref_docs = []
     for doc in bundle["docs"]:
@@ -580,9 +784,12 @@ def collect_references(bundle, segs):
                     break
         if target is not None:
             base = target
-            for f in ("authors", "year", "title", "venue", "doi", "arxiv", "url", "abstract", "work_id"):
+            for f in ("authors", "year", "title", "venue", "doi", "arxiv", "pmid", "url", "abstract", "work_id",
+                      "volume", "issue", "pages", "year_suffix"):
                 if not base.get(f) and r.get(f):
                     base[f] = r[f]
+            if not base.get("identifier_issues") and r.get("identifier_issues"):
+                base["identifier_issues"] = list(r["identifier_issues"])
             if not base.get("raw") and r.get("raw"):
                 base["raw"] = r["raw"]
             if base.get("number") is None and r.get("number") is not None:
@@ -645,6 +852,9 @@ def build_reference_index(refs):
             by_num[str(num)] = r
         yr = r.get("year")
         for cand in r.get("author_candidates", []):
+            cand = fold_diacritics(str(cand or "")).strip().lower()
+            if not cand:
+                continue
             if yr:
                 by_author_year[(cand, str(yr))].append(r)
             by_surname[cand].append(r)
@@ -673,20 +883,50 @@ def dedupe_refs(items):
     return out
 
 
+def _work_signature(ref):
+    """Identity of the cited work; duplicate entries of one work share a signature."""
+    if ref.get("doi"):
+        return "doi:" + norm_doi(ref["doi"])
+    if ref.get("arxiv"):
+        return "arxiv:" + re.sub(r"v\d+$", "", str(ref["arxiv"]).lower())
+    if ref.get("work_id"):
+        return "work:" + str(ref["work_id"]).lower()
+    tk = ref.get("title_key") or ()
+    if len(tk) >= 3:
+        return "title:" + " ".join(tk)
+    return "raw:" + re.sub(r"\s+", " ", str(ref.get("raw") or "")).strip().lower()
+
+
 def resolve_item(item, by_num, by_author_year, by_surname):
-    """Resolve one citation item to a reference. Returns dict."""
+    """Resolve one citation item to a reference. Returns dict.
+
+    When several distinct works share the same author-year key the first entry is
+    returned deterministically and ``ambiguous`` is set with all candidate ref_ids.
+    """
     if item.get("style") == "numeric" or "number" in item:
         num = str(item.get("number"))
         ref = by_num.get(num)
         if ref is None:
-            return {"resolved": False, "ref": None, "resolution": "numeric_not_found", "year_mismatch": False}
-        return {"resolved": True, "ref": ref, "resolution": "number", "year_mismatch": False}
+            return {"resolved": False, "ref": None, "resolution": "numeric_not_found",
+                    "year_mismatch": False, "ambiguous": False, "candidates": []}
+        return {"resolved": True, "ref": ref, "resolution": "number",
+                "year_mismatch": False, "ambiguous": False, "candidates": []}
     year = str(item.get("year") or "")
+    suffix = str(item.get("suffix") or "").strip().lower()
     cands = _author_candidates_from_raw(item.get("authors_raw", ""))
     for c in cands:
         hits = by_author_year.get((c, year))
         if hits:
-            return {"resolved": True, "ref": hits[0], "resolution": "author_year", "year_mismatch": False}
+            hits = dedupe_refs(hits)
+            if suffix:
+                suffixed = [r for r in hits if str(r.get("year_suffix") or "").strip().lower() == suffix]
+                if suffixed:
+                    hits = suffixed
+            chosen = hits[0]
+            distractors = {_work_signature(r) for r in hits}
+            return {"resolved": True, "ref": chosen, "resolution": "author_year", "year_mismatch": False,
+                    "ambiguous": len(distractors) > 1,
+                    "candidates": [r.get("ref_id") for r in hits] if len(hits) > 1 else []}
     # fallback: same surname, different year -> year mismatch candidate
     for c in cands:
         hits = by_surname.get(c, [])
@@ -699,8 +939,10 @@ def resolve_item(item, by_num, by_author_year, by_surname):
             hits_sorted = sorted(hits, key=lambda r: (ydiff(r), str(r.get("ref_id"))))
             best = hits_sorted[0]
             if ydiff(best) <= 3:
-                return {"resolved": True, "ref": best, "resolution": "author_year_mismatch", "year_mismatch": True}
-    return {"resolved": False, "ref": None, "resolution": "unresolved", "year_mismatch": False}
+                return {"resolved": True, "ref": best, "resolution": "author_year_mismatch",
+                        "year_mismatch": True, "ambiguous": False, "candidates": []}
+    return {"resolved": False, "ref": None, "resolution": "unresolved",
+            "year_mismatch": False, "ambiguous": False, "candidates": []}
 
 
 def duplicate_groups_of_refs(refs):
@@ -747,6 +989,62 @@ def duplicate_groups_of_refs(refs):
     return out
 
 
+def near_duplicate_groups_of_refs(refs, exact_groups=None, min_jaccard=0.75):
+    """Group references with near-identical titles that are not exact duplicates.
+
+    Exact duplicates (shared DOI/arXiv/title key) are handled by duplicate_groups_of_refs;
+    this catches entries whose titles differ by a word or two (possible copy/mis-citation).
+    """
+    exact_sets = [{r.get("ref_id") for r in g} for g in (exact_groups or [])]
+
+    def same_exact(a, b):
+        ra, rb = a.get("ref_id"), b.get("ref_id")
+        return any(ra in s and rb in s for s in exact_sets)
+
+    parents = list(range(len(refs)))
+
+    def find(x):
+        while parents[x] != x:
+            parents[x] = parents[parents[x]]
+            x = parents[x]
+        return x
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parents[rb] = ra
+
+    for i in range(len(refs)):
+        for j in range(i + 1, len(refs)):
+            a, b = refs[i], refs[j]
+            if same_exact(a, b):
+                continue
+            sa, sb = set(a.get("title_key") or ()), set(b.get("title_key") or ())
+            if len(sa) < 4 or len(sb) < 4:
+                continue
+            jac = len(sa & sb) / len(sa | sb)
+            if jac >= min_jaccard:
+                union(i, j)
+    groups = defaultdict(list)
+    for i in range(len(refs)):
+        groups[find(i)].append(i)
+    out = []
+    for root, idxs in groups.items():
+        if len(idxs) < 2:
+            continue
+        idxs = sorted(idxs)
+        sims = []
+        for k1 in range(len(idxs)):
+            for k2 in range(k1 + 1, len(idxs)):
+                a, b = refs[idxs[k1]], refs[idxs[k2]]
+                sa, sb = set(a.get("title_key") or ()), set(b.get("title_key") or ())
+                if sa and sb:
+                    sims.append(len(sa & sb) / len(sa | sb))
+        out.append({"refs": [refs[i] for i in idxs], "similarity": round(max(sims), 3) if sims else 0.0})
+    out.sort(key=lambda g: (g["refs"][0].get("idx", 0), str(g["refs"][0].get("ref_id", ""))))
+    return out
+
+
 def analyze_citations(bundle, segs, refs, claims_by_sentence=None):
     """Resolve every citation marker in manuscript sentences; annotate references."""
     by_num, by_ay, by_sur = build_reference_index(refs)
@@ -754,6 +1052,7 @@ def analyze_citations(bundle, segs, refs, claims_by_sentence=None):
     occurrences = []
     missing = []
     year_mismatches = []
+    ambiguous = []
     counter = 0
     for doc in bundle["docs"]:
         if doc["role"] not in ("manuscript", "extra"):
@@ -786,6 +1085,8 @@ def analyze_citations(bundle, segs, refs, claims_by_sentence=None):
                         "resolved": bool(res["resolved"]),
                         "resolution": res["resolution"],
                         "year_mismatch": bool(res["year_mismatch"]),
+                        "ambiguous": bool(res.get("ambiguous")),
+                        "candidate_ref_ids": list(res.get("candidates") or []),
                         "claim_id": None,
                         "sent_ref": sent["sid"],
                     }
@@ -795,14 +1096,27 @@ def analyze_citations(bundle, segs, refs, claims_by_sentence=None):
                         missing.append(occ)
                     elif res["year_mismatch"]:
                         year_mismatches.append(occ)
+                    if occ["ambiguous"]:
+                        ambiguous.append(occ)
+                    cited_refs = []
                     if ref:
-                        ref["cited"] = True
-                        ref["cited_by"].append(occ["id"])
+                        cited_refs.append(ref)
+                    if occ["ambiguous"]:
+                        # every candidate entry is plausibly the cited work; treat as cited
+                        # pending manual disambiguation so D02 is not raised spuriously
+                        for cid in occ["candidate_ref_ids"]:
+                            cr = by_ref_id.get(cid)
+                            if cr is not None and cr is not ref:
+                                cited_refs.append(cr)
+                    for cr in cited_refs:
+                        cr["cited"] = True
+                        cr["cited_by"].append(occ["id"])
     # document order ids
     for i, occ in enumerate(occurrences, start=1):
         occ["id"] = f"O{i:03d}"
     # duplicate grouping
     dup_groups = duplicate_groups_of_refs(refs)
+    near_groups = near_duplicate_groups_of_refs(refs, dup_groups)
     # duplicate numbering
     num_map = defaultdict(list)
     for r in refs:
@@ -814,7 +1128,9 @@ def analyze_citations(bundle, segs, refs, claims_by_sentence=None):
         "occurrences": occurrences,
         "missing": missing,
         "year_mismatches": year_mismatches,
+        "ambiguous": ambiguous,
         "duplicate_groups": dup_groups,
+        "near_duplicate_groups": near_groups,
         "duplicate_numbers": dup_numbers,
         "uncited": uncited,
         "by_ref_id": by_ref_id,
@@ -824,8 +1140,10 @@ def analyze_citations(bundle, segs, refs, claims_by_sentence=None):
             "unique_cited_refs": len({o["ref_id"] for o in occurrences if o["ref_id"]}),
             "unresolved_occurrences": len(missing),
             "year_mismatch_occurrences": len(year_mismatches),
+            "ambiguous_occurrences": len(ambiguous),
             "uncited_references": len(uncited),
             "duplicate_groups": len(dup_groups),
+            "near_duplicate_groups": len(near_groups),
             "numbered_references": sum(1 for r in refs if r.get("number") is not None),
             "author_year_only_references": sum(1 for r in refs if r.get("number") is None),
         },

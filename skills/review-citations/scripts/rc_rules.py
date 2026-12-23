@@ -4,7 +4,10 @@ Rules implemented here:
   C01 missing numeric citation target      D01 duplicate reference entries
   D02 uncited reference                    D03 incomplete reference entry
   D04 author-year mismatch                 D05 duplicate reference number
-  D06 unresolved author-year citation      N01-N06 missing declarations
+  D06 unresolved author-year citation      D07 reference/source metadata mismatch
+  D08 identifier/work mismatch             D09 placeholder identifier
+  D10 ambiguous author-year citation       D11 near-duplicate reference entries
+  N01-N06 missing declarations
   A01 causal overreach from study design   A03 overgeneralisation
   A05 consensus claim without citation     A07 missing limitations
   M01 missing control group                M02 primary outcome not reported
@@ -20,6 +23,8 @@ import re
 from rc_io import find_spans, locate_span, _as_list
 from rc_text import content_tokens, content_set, strength_features, _TRIAL_EN, _OBSERVATIONAL_EN
 from rc_model import make_finding, evidence_item, sha256_text
+import rc_citations as rc_cit
+from rc_support import _metadata_evidence
 
 VERSION = "1.0.0"
 
@@ -235,7 +240,189 @@ def _sentence_at(segs, doc_name, start):
     return best
 
 
-def run_rules(bundle, segs, refs, citations, claims, links, info):
+TITLE_JACCARD_MATCH = 0.6
+TITLE_JACCARD_CONFLICT = 0.25
+_ID_ISSUE_LABELS = {
+    "placeholder_doi": "DOI is a placeholder or malformed",
+    "placeholder_arxiv": "arXiv identifier is a placeholder",
+    "placeholder_pmid": "PMID is a placeholder",
+    "placeholder_url": "URL points to a placeholder host",
+}
+
+
+def _year_of(value):
+    m = re.search(r"(?:19|20)\d{2}", str(value or ""))
+    return m.group(0) if m else ""
+
+
+def _norm_vol(value) -> str:
+    s = re.sub(r"\s+", "", str(value or "")).strip().lower()
+    return str(int(s)) if s.isdigit() else s
+
+
+def _norm_pg(value) -> str:
+    p = re.sub(r"[\u2013\u2014]", "-", str(value or "").strip().lower())
+    p = re.sub(r"\s+", "", p)
+    parts = p.split("-")
+    if len(parts) == 2 and all(x.isdigit() for x in parts):
+        return f"{int(parts[0])}-{int(parts[1])}"
+    return p
+
+
+def _compare_ref_source(ref, src):
+    """Compare one reference entry with its matched source record.
+
+    Returns an ordered list of check dicts {field, reference_value, source_value, status, note}.
+    Only fields present on both sides are compared.
+    """
+    checks = []
+    ry, sy = _year_of(ref.get("year")), _year_of(src.get("year"))
+    if ry and sy:
+        checks.append({"field": "year", "reference_value": ry, "source_value": sy,
+                       "status": "match" if ry == sy else "mismatch", "note": ""})
+    rd, sd = rc_cit.norm_doi(ref.get("doi")), rc_cit.norm_doi(src.get("doi"))
+    if rd and sd:
+        checks.append({"field": "doi", "reference_value": rd, "source_value": sd,
+                       "status": "match" if rd == sd else "mismatch", "note": ""})
+    for field, normalizer in (("volume", _norm_vol), ("issue", _norm_vol), ("pages", _norm_pg)):
+        rv, sv = normalizer(ref.get(field)), normalizer(src.get(field))
+        if rv and sv:
+            checks.append({"field": field, "reference_value": rv, "source_value": sv,
+                           "status": "match" if rv == sv else "mismatch", "note": ""})
+    rk = set(ref.get("title_key") or ()) or set(rc_cit.title_key(ref.get("title") or ""))
+    sk = set(src.get("title_key") or ()) or set(rc_cit.title_key(src.get("title") or ""))
+    if len(rk) >= 3 and len(sk) >= 3 and ref.get("title") and src.get("title"):
+        jac = len(rk & sk) / len(rk | sk)
+        st = "match" if jac >= TITLE_JACCARD_MATCH else ("mismatch" if jac < TITLE_JACCARD_CONFLICT else "uncertain")
+        checks.append({"field": "title", "reference_value": ref.get("title"), "source_value": src.get("title"),
+                       "status": st, "note": f"title token Jaccard {jac:.2f}"})
+    return checks
+
+
+def _run_reference_checks(refs, citations, segs, all_docs, support, ref_evidence):
+    """D07/D08: compare reference metadata with matched sources; build reference_checks rows."""
+    findings = []
+    rows = []
+    support = support or {}
+    sources_by_id = {s.get("source_id"): s for s in (support.get("sources") or []) if isinstance(s, dict)}
+    links_by_ref = {}
+    for link in support.get("source_links") or []:
+        if isinstance(link, dict):
+            links_by_ref.setdefault(link.get("ref_id"), []).append(link)
+    ref_order = {r.get("ref_id"): i for i, r in enumerate(refs)}
+    for rid in links_by_ref:
+        links_by_ref[rid].sort(key=lambda l: str(l.get("source_id")))
+
+    for ref in refs:
+        rid = ref.get("ref_id")
+        links = links_by_ref.get(rid) or []
+        if not links:
+            continue
+        loc, q = ref_evidence(ref)
+        hard, title_bad = [], []
+        for link in links:
+            src = sources_by_id.get(link.get("source_id"))
+            if not src:
+                continue
+            matched_by = link.get("matched_by") or []
+            strong_ids = [m for m in matched_by if m in ("doi", "arxiv", "pmid")]
+            for item in _compare_ref_source(ref, src):
+                rows.append({
+                    "ref_id": rid, "source_id": src.get("source_id"), "field": item["field"],
+                    "reference_value": item["reference_value"], "source_value": item["source_value"],
+                    "status": item["status"], "locator": loc.get("locator"), "note": item.get("note") or "",
+                })
+                if item["status"] == "mismatch" and item["field"] in ("year", "doi", "volume", "issue", "pages"):
+                    hard.append((src, item, matched_by))
+                elif item["status"] == "mismatch" and item["field"] == "title" and strong_ids:
+                    title_bad.append((src, item, strong_ids))
+        if hard:
+            fields_txt = "; ".join(
+                f"{src.get('source_id')} {item['field']}: reference '{item['reference_value']}' vs source '{item['source_value']}'"
+                for src, item, _mb in hard)
+            ev = []
+            if q and not loc.get("synthetic"):
+                ev.append(evidence_item(loc, q, kind="reference", ref_id=rid, verified=True,
+                                        note="reference entry as printed"))
+            seen_src = set()
+            for src, _item, _mb in hard:
+                sid = src.get("source_id")
+                if sid in seen_src:
+                    continue
+                seen_src.add(sid)
+                ev.append(_metadata_evidence(source=src, ref=ref, note="source record metadata (provided material)"))
+            f = make_finding(
+                "D07", "factual", "fact_error", "minor",
+                "Reference metadata disagrees with the matched source record",
+                loc, q,
+                f"Reference [{rid}] does not match the metadata of its matched source record: {fields_txt}. "
+                "Both values are taken verbatim from the provided material, so at least one record is wrong "
+                "(or the wrong version/record was supplied).",
+                "Compare the reference entry with the publisher/source record and correct the year, volume, issue, pages or DOI; "
+                "if the linked source record is a different version, link the correct record.",
+                confidence="high", status="needs_review", requires_review=True, claim=q, evidence=ev,
+                key_extra=f"D07:{rid}",
+            )
+            f["ref_id"] = rid
+            findings.append(f)
+        for src, item, strong_ids in title_bad:
+            ev = []
+            if q and not loc.get("synthetic"):
+                ev.append(evidence_item(loc, q, kind="reference", ref_id=rid, verified=True,
+                                        note="reference entry as printed"))
+            ev.append(_metadata_evidence(source=src, ref=ref, note="source record metadata (provided material)"))
+            f = make_finding(
+                "D08", "factual", "fact_error", "major",
+                "Reference identifier points to a different work (title mismatch)",
+                loc, q,
+                f"Reference [{rid}] shares {', '.join(strong_ids)} with source {src.get('source_id')}, but the reference title "
+                f"('{item['reference_value']}') has low token overlap with the source title ('{item['source_value']}'); "
+                f"{item.get('note')}. Either the identifier is wrong or the reference entry describes another work.",
+                "Verify the DOI/arXiv/PMID against the cited article and correct the reference entry; if the source record is the "
+                "intended work, fix the reference title/authors, otherwise link the correct source.",
+                confidence="high", status="needs_review", requires_review=True, claim=q, evidence=ev,
+                key_extra=f"D08:{rid}:{src.get('source_id')}:title",
+            )
+            f["ref_id"] = rid
+            findings.append(f)
+
+    # references linked to a source by ref_hint whose strong identifiers conflict (D08)
+    conflicts = list(support.get("source_conflicts") or [])
+    conflicts.sort(key=lambda c: (ref_order.get(c.get("ref_id"), 9999), str(c.get("source_id"))))
+    for c in conflicts:
+        ref = citations.get("by_ref_id", {}).get(c.get("ref_id"))
+        if ref is None:
+            continue
+        loc, q = ref_evidence(ref)
+        src = sources_by_id.get(c.get("source_id")) or {
+            "source_id": c.get("source_id"), "title": c.get("source_title"), "doi": c.get("source_doi"),
+            "arxiv": c.get("source_arxiv"), "pmid": c.get("source_pmid"), "venue": "", "year": "",
+        }
+        diffs = []
+        for fld in c.get("fields") or []:
+            diffs.append(f"{fld}: reference '{c.get('ref_' + fld) or ''}' vs source '{c.get('source_' + fld) or ''}'")
+        ev = []
+        if q and not loc.get("synthetic"):
+            ev.append(evidence_item(loc, q, kind="reference", ref_id=ref.get("ref_id"), verified=True,
+                                    note="reference entry as printed"))
+        ev.append(_metadata_evidence(source=src, ref=ref, note="source record metadata (provided material)"))
+        f = make_finding(
+            "D08", "factual", "fact_error", "major",
+            "Reference identifier conflicts with the linked source record",
+            loc, q,
+            f"Source {c.get('source_id')} is linked to reference [{c.get('ref_id')}] by reference number, but the strong "
+            f"identifiers disagree ({'; '.join(diffs)}). Either the source record belongs to a different work or the "
+            "reference entry cites the wrong identifier.",
+            "Check which work the in-text marker intends; correct the reference DOI/arXiv/PMID or re-link the source record.",
+            confidence="high", status="needs_review", requires_review=True, claim=q, evidence=ev,
+            key_extra=f"D08:{c.get('ref_id')}:{c.get('source_id')}",
+        )
+        f["ref_id"] = ref.get("ref_id")
+        findings.append(f)
+    return findings, rows
+
+
+def run_rules(bundle, segs, refs, citations, claims, links, info, support=None):
     findings = []
     not_checked = []
     manuscript_docs = [d for d in bundle["docs"] if d["role"] == "manuscript"]
@@ -313,7 +500,7 @@ def run_rules(bundle, segs, refs, citations, claims, links, info):
         ev = []
         for r in group[1:]:
             l2, q2 = ref_evidence(r)
-            if q2:
+            if q2 and not l2.get("synthetic"):
                 ev.append(evidence_item(l2, q2, kind="reference", ref_id=r.get("ref_id"), verified=True,
                                         note="duplicate entry"))
         doi = r0.get("doi") or (group[1].get("doi") if len(group) > 1 else "")
@@ -379,6 +566,87 @@ def run_rules(bundle, segs, refs, citations, claims, links, info):
             confidence="high", status="needs_review", requires_review=True, claim=q0,
             key_extra="dupnum:" + ",".join(ids),
         )
+        findings.append(f)
+
+    # ---------------- D07/D08: reference vs source metadata and identifier checks ----------------
+    ref_meta_findings, reference_checks = _run_reference_checks(refs, citations, segs, all_docs, support, ref_evidence)
+    findings.extend(ref_meta_findings)
+
+    # ---------------- D09: placeholder / malformed identifiers ----------------
+    for ref in refs:
+        issues = list(ref.get("identifier_issues") or [])
+        if not issues:
+            continue
+        loc, q = ref_evidence(ref)
+        desc = "; ".join(_ID_ISSUE_LABELS.get(it, it) for it in sorted(set(issues)))
+        f = make_finding(
+            "D09", "academic_norm", "normative_issue", "minor",
+            "Reference identifier is a placeholder or malformed",
+            loc, q,
+            f"Reference [{ref.get('ref_id')}] carries an identifier that cannot be resolved or verified ({desc}). "
+            "Placeholder identifiers (e.g. 10.xxxx/..., TBD or pending values) make the cited work untraceable and are a reference-hygiene problem.",
+            "Replace the placeholder with the real DOI/arXiv/PMID/URL from the publisher record or remove the identifier; verify the whole entry against the source.",
+            confidence="high", status="needs_review", requires_review=True, claim=q,
+            key_extra=f"identifier:{ref.get('ref_id')}",
+        )
+        f["ref_id"] = ref.get("ref_id")
+        findings.append(f)
+
+    # ---------------- D10: ambiguous author-year citation ----------------
+    for occ in citations.get("ambiguous", []):
+        s = sent_by_sid.get(occ.get("sid"))
+        if s is None:
+            continue
+        cands = [c for c in (occ.get("candidate_ref_ids") or []) if c]
+        cand_txt = ", ".join(f"[{c}]" for c in cands)
+        f = make_finding(
+            "D10", "citation_support", "insufficient_evidence", "minor",
+            "Author-year citation is ambiguous: several reference entries match",
+            s["loc"], s["quote"],
+            f"The author-year marker '{occ.get('marker')}' matches several distinct reference entries ({cand_txt}); "
+            f"it was resolved deterministically to [{occ.get('ref_id')}], but another entry may be the intended work. "
+            "Several works share the same first-author surname and year without year suffixes (e.g. 2019a/2019b) or numeric markers.",
+            "Use a numeric citation, or add year suffixes (2020a/2020b) consistently in the reference list and in every in-text marker; "
+            "confirm which entry actually supports the sentence.",
+            confidence="medium", status="needs_review", requires_review=True, claim=s["quote"],
+            key_extra=f"{occ.get('id')}:{occ.get('marker')}",
+        )
+        f["occurrence_id"] = occ.get("id")
+        f["ref_id"] = occ.get("ref_id")
+        f["ref_ids"] = cands or ([occ.get("ref_id")] if occ.get("ref_id") else [])
+        findings.append(f)
+
+    # ---------------- D11: near-duplicate reference entries ----------------
+    version_sets = [set(str(x) for x in (g.get("ref_ids") or [])) for g in ((support or {}).get("version_groups") or [])]
+    for grp in citations.get("near_duplicate_groups", []):
+        rs = grp.get("refs") or []
+        if len(rs) < 2:
+            continue
+        grp_ids = set(str(r.get("ref_id")) for r in rs)
+        # preprint/published version pairs are handled by the version checks; do not report them as duplicates
+        if any(grp_ids <= vs for vs in version_sets if vs):
+            continue
+        r0 = rs[0]
+        loc0, q0 = ref_evidence(r0)
+        ids = [str(r.get("ref_id")) for r in rs]
+        ev = []
+        for r in rs[1:]:
+            l2, q2 = ref_evidence(r)
+            if q2 and not l2.get("synthetic"):
+                ev.append(evidence_item(l2, q2, kind="reference", ref_id=r.get("ref_id"), verified=True,
+                                        note="near-identical title"))
+        f = make_finding(
+            "D11", "academic_norm", "normative_issue", "minor",
+            "Possible duplicate reference entries (near-identical titles)",
+            loc0, q0,
+            f"References {', '.join('[' + i + ']' for i in ids)} have near-identical normalized titles "
+            f"(token Jaccard {grp.get('similarity')}) but are not exact duplicates (different identifier/author metadata): "
+            f"'{r0.get('title') or (r0.get('raw') or '')[:100]}'. One entry may duplicate or miscopy the other, or two distinct works share an almost identical title.",
+            "Merge the entries if they describe the same work and update the in-text markers; if they are distinct works, correct the titles/identifiers and author lists so readers can tell them apart.",
+            confidence="medium", status="needs_review", requires_review=True, claim=q0, evidence=ev,
+            key_extra="near_dup:" + ",".join(ids),
+        )
+        f["ref_ids"] = [r.get("ref_id") for r in rs]
         findings.append(f)
 
     # ---------------- norms / declarations ----------------
@@ -598,6 +866,7 @@ def run_rules(bundle, segs, refs, citations, claims, links, info):
         "findings": findings,
         "not_checked": not_checked,
         "norm_checks": norm_res["norm_checks"],
+        "reference_checks": reference_checks,
         "context": ctx,
         "is_full_manuscript": is_full,
     }

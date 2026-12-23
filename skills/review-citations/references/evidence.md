@@ -33,7 +33,7 @@
 
 来源文本的定位串为 `source:<source_id> [<char_start>-<char_end>]`，`loc` 含 `doc: "source:<id>"`、`source_id`、`section: "source_text"`、`section_kind: "source"`、`char_start`/`char_end`。来源证据要求 `quote in source.text`（逐字子串）。
 
-缺失类条目的合成定位：当 finding 描述“稿件缺少某声明/局限性段落”时没有可摘录原句，使用 `{"synthetic": true, "char_start": 0, "char_end": 0, "quote": ""}`，定位串形如 `<文件> §(missing declaration) [0-0]` 或 `<文件> §(missing limitations) [0-0]`。**合成定位只能用于 `verified: false` 的证据或空 `quote` 的 finding 本身，不能用于 `verified: true` 的摘录。**
+缺失类条目的合成定位：当 finding 描述“稿件缺少某声明/局限性段落”时没有可摘录原句，使用 `{"synthetic": true, "char_start": 0, "char_end": 0, "quote": ""}`，定位串形如 `<文件> §(missing declaration) [0-0]` 或 `<文件> §(missing limitations) [0-0]`。**合成定位只能用于 `verified: false` 的证据或空 `quote` 的 finding 本身，不能用于 `verified: true` 的摘录。** 引擎在生成 `kind: reference` 证据前会检查参考文献条目的定位是否合成；若为合成定位则省略该证据，不会写出带合成定位的 `verified: true` 条目。
 
 表格定位：`<文件> Table <序号> (lines <起>-<止>)`，并在 `numeric_checks` 的检查项中附带相应原文摘录/单元格说明。
 
@@ -54,15 +54,16 @@
 }
 ```
 
-- `kind`：`manuscript`（稿件/材料文档原句）、`source`（来源文本原句）、`metadata`（来源/参考文献元数据，如撤稿、更正、预印本、仅元数据说明）、`reference`（参考文献条目元数据，通常 `verified: false`）。`doc`/`document` 作为 `--extra` 输入别名等同于 `manuscript`。
+- `kind`：`manuscript`（稿件/材料文档原句）、`source`（来源文本原句）、`metadata`（来源/参考文献元数据：撤稿、更正、预印本、仅元数据说明，以及 `D07`/`D08` 中来源记录的年份/DOI/卷/期/页码/标题值）、`reference`（参考文献条目原文摘录；`verified: true` 时必须是参考文献条目中的逐字片段且定位非合成）。`doc`/`document` 作为 `--extra` 输入别名等同于 `manuscript`。
 - `quote_sha256`：`quote` 的 UTF-8 字节的 SHA-256 十六进制（`hashlib.sha256(quote.encode("utf-8")).hexdigest()`）。`verify` 会重算并比对；空串的哈希是 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`。
 - `verified: true`：只允许 `kind` 为 `manuscript`/`source`（或等价文档证据），且 `quote` 必须逐字出现在对应位置：`source` 需 `quote in source.text`；`manuscript` 需 `docs[doc].text[char_start:char_end] == quote` 且 `quote` 非空；`metadata` 不允许 `verified: true`。`verify` 会把这些条目数与 quote 内容重新核对。
-- `verified: false`：用于 `metadata` 证据（来源标题/年份/DOI/撤稿状态/更正/预印本等元数据，或仅有元数据时的说明）。`quote` 可以是元数据摘要文本或 `(metadata only)`；不得把未验证内容伪装成 `verified: true`。
+- `verified: false`：用于 `metadata` 证据（来源标题/年份/DOI/撤稿状态/更正/预印本等元数据，或仅有元数据时的说明）。`quote` 可以是元数据摘要文本或 `(metadata only)`；不得把未验证内容伪装成 `verified: true`。`metadata` 证据在 `D07`/`D08` 中会列出 `volume`/`issue`/`pages` 等来源记录字段值，并固定 `verified: false`。
 - `source_id` / `ref_id` 可选，用于标明证据来源或参考文献；`note` 为可选说明。
+- `reference_checks` 行本身不带 `evidence` 数组；当某行 `status: mismatch` 触发 `D07`/`D08` 时，对应 finding 的 `evidence` 会包含（定位非合成时的）`kind: reference, verified: true` 逐字条目摘录，以及 `kind: metadata, verified: false` 的来源记录元数据（`quote` 含卷/期/页码等对照值）。`reference`/`metadata` 证据一律不得用合成定位冒充 `verified: true`；若参考文献条目定位为合成定位，只保留来源元数据证据（`verified: false`）。
 
 ## 3. 来源（`sources`）与文本类型
 
-`case.json` 中的 `sources` 会被规范化为可识别字段：`source_id`（别名 `id`/`sid`/`source`/`key`/`label`）、`title`、`authors`、`year`、`venue`、`doi`、`arxiv`、`pmid`、`url`、`status`、`type`/`source_type`、`peer_reviewed`、`retracted`、`correction`/`erratum`/`corrigendum`/`expression_of_concern`、`work_id`、`version`、`ref_hint`（别名 `ref_id`/`ref`/`reference`/`reference_number`/`number` 等）、`locator`、`note`、`abstract`、`text`（别名 `passage`/`excerpt`/`content`/`fulltext`/`full_text`/`quote`/`body`/`evidence`）。
+`case.json` 中的 `sources` 会被规范化为可识别字段：`source_id`（别名 `id`/`sid`/`source`/`key`/`label`）、`title`、`authors`、`year`、`venue`、`volume`、`issue`、`pages`、`doi`、`arxiv`、`pmid`、`url`、`status`、`type`/`source_type`、`peer_reviewed`、`retracted`、`correction`/`erratum`/`corrigendum`/`expression_of_concern`、`work_id`、`version`、`ref_hint`（别名 `ref_id`/`ref`/`reference`/`reference_number`/`number` 等）、`locator`、`note`、`abstract`、`text`（别名 `passage`/`excerpt`/`content`/`fulltext`/`full_text`/`quote`/`body`/`evidence`）。
 
 - **全文文本**：存在非空的 `text` 字段 → `text_kind: "passage"`，可用于 `verified: true` 的来源证据。
 - **仅摘要**：没有 `text` 但有 `abstract` → `text_kind: "abstract"`，`sources[].text` 使用摘要文本；link 会标 `abstract_only` 并产生 `E03`（`needs_review`）。

@@ -427,6 +427,7 @@ class SupportContext:
         self.sources = bundle.get("sources") or []
         self.src_by_id = {s["source_id"]: s for s in self.sources}
         self.source_links = []
+        self.source_conflicts = []
         self.ref_sources = defaultdict(list)
         self.source_refs = defaultdict(list)
         self.ref_group = {}
@@ -464,21 +465,36 @@ class SupportContext:
             s_title_key = rc_cit.title_key(src.get("title") or "")
             s_title_set = set(s_title_key)
             for ref in self.refs:
-                # conflicting strong identifiers mean these are different versions/works,
-                # even when titles are nearly identical (preprint vs published record)
-                if src.get("doi") and ref.get("doi") and src["doi"].strip().lower() != ref["doi"].strip().lower():
-                    continue
-                if src.get("arxiv") and ref.get("arxiv") and \
-                        re.sub(r"v\d+$", "", src["arxiv"].lower()) != re.sub(r"v\d+$", "", ref["arxiv"].lower()):
-                    continue
-                if src.get("pmid") and ref.get("pmid") and str(src["pmid"]) != str(ref["pmid"]):
-                    continue
-                why = []
+                hint_match = False
                 if hint_raw:
                     if str(ref.get("number")) in hint_nums or str(ref.get("ref_id")).lower() == hint_raw.lower() \
                             or str(ref.get("number")) == hint_raw:
-                        why.append("ref_hint")
-                if src.get("doi") and ref.get("doi") and src["doi"].strip().lower() == ref["doi"].strip().lower():
+                        hint_match = True
+                # conflicting strong identifiers mean these are different versions/works,
+                # even when titles are nearly identical (preprint vs published record)
+                conflicts = []
+                if src.get("doi") and ref.get("doi") and rc_cit.norm_doi(src["doi"]) != rc_cit.norm_doi(ref["doi"]):
+                    conflicts.append("doi")
+                if src.get("arxiv") and ref.get("arxiv") and \
+                        re.sub(r"v\d+$", "", src["arxiv"].lower()) != re.sub(r"v\d+$", "", ref["arxiv"].lower()):
+                    conflicts.append("arxiv")
+                if src.get("pmid") and ref.get("pmid") and str(src["pmid"]) != str(ref["pmid"]):
+                    conflicts.append("pmid")
+                if conflicts:
+                    if hint_match:
+                        # the source claims to belong to this reference number, but the identifiers disagree
+                        self.source_conflicts.append({
+                            "source_id": sid, "ref_id": ref["ref_id"], "fields": sorted(conflicts),
+                            "ref_doi": ref.get("doi") or "", "source_doi": src.get("doi") or "",
+                            "ref_arxiv": ref.get("arxiv") or "", "source_arxiv": src.get("arxiv") or "",
+                            "ref_pmid": str(ref.get("pmid") or ""), "source_pmid": str(src.get("pmid") or ""),
+                            "ref_title": ref.get("title") or "", "source_title": src.get("title") or "",
+                        })
+                    continue
+                why = []
+                if hint_match:
+                    why.append("ref_hint")
+                if src.get("doi") and ref.get("doi") and rc_cit.norm_doi(src["doi"]) == rc_cit.norm_doi(ref["doi"]):
                     why.append("doi")
                 if src.get("arxiv") and ref.get("arxiv") and \
                         re.sub(r"v\d+$", "", src["arxiv"].lower()) == re.sub(r"v\d+$", "", ref["arxiv"].lower()):
@@ -507,6 +523,7 @@ class SupportContext:
         # deterministic ordering
         ref_order = {r["ref_id"]: i for i, r in enumerate(self.refs)}
         self.source_links.sort(key=lambda l: (ref_order.get(l["ref_id"], 9999), str(l["source_id"])))
+        self.source_conflicts.sort(key=lambda c: (ref_order.get(c["ref_id"], 9999), str(c["source_id"])))
         for rid in self.ref_sources:
             self.ref_sources[rid].sort(key=lambda l: str(l["source_id"]))
 
@@ -526,9 +543,12 @@ class SupportContext:
                 parent[rb] = ra
 
         def same_work_duplicate(a, b):
-            if a.get("doi") and b.get("doi") and a["doi"].lower() == b["doi"].lower():
+            if a.get("doi") and b.get("doi") and rc_cit.norm_doi(a["doi"]) == rc_cit.norm_doi(b["doi"]):
                 return True
             if _norm_ws(a.get("raw", "")).lower() and _norm_ws(a.get("raw", "")).lower() == _norm_ws(b.get("raw", "")).lower():
+                return True
+            ta, tb = a.get("title_key") or (), b.get("title_key") or ()
+            if len(ta) >= 3 and ta == tb and a.get("year") == b.get("year"):
                 return True
             return False
 
@@ -678,7 +698,10 @@ def _source_loc(source, ev):
 def _metadata_evidence(source=None, ref=None, note=None):
     if source is not None:
         quote = " | ".join(str(x) for x in [source.get("source_id"), source.get("title"), source.get("venue"),
-                                             source.get("year"), source.get("doi")] if x)
+                                             source.get("year"), source.get("doi"),
+                                             ("vol " + str(source.get("volume"))) if source.get("volume") else "",
+                                             ("no " + str(source.get("issue"))) if source.get("issue") else "",
+                                             ("pp " + str(source.get("pages"))) if source.get("pages") else ""] if x)
         loc = {
             "doc": f"source_meta:{source.get('source_id')}",
             "source_id": source.get("source_id"),
@@ -717,6 +740,9 @@ def summarize_sources(ctx):
             "year": s.get("year") or "",
             "venue": s.get("venue") or "",
             "doi": s.get("doi") or "",
+            "volume": s.get("volume") or "",
+            "issue": s.get("issue") or "",
+            "pages": s.get("pages") or "",
             "type": source_type_label(s),
             "retracted": source_is_retracted(s),
             "corrected": source_is_corrected(s),
@@ -795,6 +821,7 @@ def evaluate_support(bundle, segs, refs, citations, claims, info):
         "sources": summarize_sources(ctx),
         "version_groups": ctx.version_groups,
         "source_links": ctx.source_links,
+        "source_conflicts": ctx.source_conflicts,
     }
 
 

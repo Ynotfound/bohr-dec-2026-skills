@@ -173,7 +173,9 @@ def stem(w: str) -> str:
 def raw_tokens(text: str):
     if not text:
         return []
-    t = unicodedata.normalize("NFKC", text).lower()
+    # fold Latin diacritics so "Muller" and "M\u00fcller" share content tokens
+    t = unicodedata.normalize("NFKC", unicodedata.normalize("NFKD", text))
+    t = "".join(ch for ch in t if unicodedata.category(ch) != "Mn").lower()
     toks = []
     for m in re.finditer(r"[a-z][a-z0-9]*(?:['\-][a-z0-9]+)*", t):
         w = m.group(0)

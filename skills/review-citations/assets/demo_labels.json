@@ -365,6 +365,62 @@
         "S07"
       ],
       "quote_contains": "tumor growth by 60%"
+    },
+    {
+      "id": "L53",
+      "rule_ids": [
+        "D07"
+      ],
+      "quote_contains": "Quality of life with ZX-17"
+    },
+    {
+      "id": "L54",
+      "rule_ids": [
+        "D08"
+      ],
+      "title_contains": "identifier points to a different work"
+    },
+    {
+      "id": "L55",
+      "rule_ids": [
+        "D02"
+      ],
+      "quote_contains": "microbiome-directed gastrointestinal therapies"
+    },
+    {
+      "id": "L56",
+      "rule_ids": [
+        "D11"
+      ],
+      "title_contains": "near-identical titles"
+    },
+    {
+      "id": "L57",
+      "rule_ids": [
+        "D02"
+      ],
+      "quote_contains": "unresolved identifier"
+    },
+    {
+      "id": "L58",
+      "rule_ids": [
+        "D09"
+      ],
+      "title_contains": "placeholder or malformed"
+    },
+    {
+      "id": "L59",
+      "rule_ids": [
+        "D10"
+      ],
+      "title_contains": "Author-year citation is ambiguous"
+    },
+    {
+      "id": "L60",
+      "rule_ids": [
+        "E02"
+      ],
+      "quote_contains": "Two trials of compound W"
     }
   ],
   "verdicts": [
@@ -419,6 +475,22 @@
     {
       "claim_contains": "ZX-17 eliminates syndrome Q in all patients, proving it as a cure",
       "expected": "partially_supported"
+    },
+    {
+      "claim_contains": "Diacritic names can be matched after accent folding",
+      "expected": "supported"
+    },
+    {
+      "claim_contains": "Example et al. 2024 reported that ZX-17 did not significantly change Shannon diversity",
+      "expected": "supported"
+    },
+    {
+      "claim_contains": "Cognitive behavioral therapy for insomnia reduced depressive symptoms",
+      "expected": "supported"
+    },
+    {
+      "claim_contains": "Two trials of compound W have been reported",
+      "expected": "undetermined"
     }
   ],
   "levels": [

@@ -4,8 +4,8 @@
 
 | 文件 | 内容 |
 |---|---|
-| `result.json` | 主结果：结构化 finding、claim、citation link、support table、references、sources、numeric/norm checks、uncertainties、not_checked、method、run_log、change_records 与全部 `output_contract` 字段 |
-| `report.md` | 供人阅读的 Markdown 报告：概览、摘要计数、findings 汇总表与详情、support table、数值/规范/未检查/不确定性 |
+| `result.json` | 主结果：结构化 finding、claim、citation link、support table、references、sources、numeric/norm/reference checks、uncertainties、not_checked、method、run_log、change_records 与全部 `output_contract` 字段 |
+| `report.md` | 供人阅读的 Markdown 报告：概览、摘要计数、findings 汇总表与详情、support table、数值/规范/参考文献元数据核对/未检查/不确定性 |
 | `report.html` | 同上内容的静态 HTML（无脚本、无外链） |
 | `verification.json` | `verify` 的结果：`{ok, errors, warnings, checks}` |
 | `audit.json` | 轻量审计快照：工具/版本、case_id、status、result_digest、verification_ok/errors、summary（不含时间戳，便于确定性比较） |
@@ -20,17 +20,18 @@
 |---|---|---|
 | `case_id` | string | 来自输入 `case.json`（别名 `caseId`/`id`/`challenge_id`/`task_id`；缺失时由文件名/标题稳定推导并在 `run_log` 记录）；必须与输入一致 |
 | `status` | string | `pass` / `issues_found` / `needs_review` / `partial`（见第 3 节） |
-| `summary` | object | 可重算的统计：`total_findings`、`by_severity`、`by_facet`、`by_status`、`by_problem_type`、`by_rule`、`requires_review_total`、`advisory_total`、`claims_total`、`cited_claims`、`citation_links_total`、`verdict_counts`、`references_total`、`references_cited`、`references_uncited`、`sources_total`、`sources_with_text`、`version_groups_total`、`numeric_checks_total`、`numeric_checks_failed`、`tables_checked`、`norm_checks_total`、`norm_checks_missing`、`not_checked_total`、`uncertainties_total` |
+| `summary` | object | 可重算的统计：`total_findings`、`by_severity`、`by_facet`、`by_status`、`by_problem_type`、`by_rule`、`requires_review_total`、`advisory_total`、`claims_total`、`cited_claims`、`citation_links_total`、`verdict_counts`、`references_total`、`references_cited`、`references_uncited`、`sources_total`、`sources_with_text`、`version_groups_total`、`numeric_checks_total`、`numeric_checks_failed`、`tables_checked`、`norm_checks_total`、`norm_checks_missing`、`reference_checks_total`、`reference_checks_mismatched`、`not_checked_total`、`uncertainties_total` |
 | `task_title` | string/null | 从 `task.md`/`case.json` 标题推导（非契约必需，便于报告展示） |
 | `findings` | array | 问题/建议/待复核清单（`F001` 起连续编号，按严重度、文档顺序、字符位置、规则排序） |
 | `claims` | array | 从稿件句子与输入 `claims` 提取的主张（`CL001` 起），含强度特征、数字、引用 ID 与 `support` 汇总 |
 | `citation_links` | array | 每条正文引用 ↔ 参考文献 ↔ 来源的核查链接（`L001` 起），含 `verdict`、`rule_ids`、`evidence`、`coverage` |
 | `support_table` | array | 每个 claim 一行（或每个被引 claim 一行）的支持度汇总表，`verify` 检查与 `claims[].support.verdict` 一致且每个被引 claim 恰有一行 |
-| `references` | array | 解析后的参考文献：`ref_id`、`number`、`authors`、`year`、`title`、`venue`、`doi`、`arxiv`、`pmid`、`url`、`raw`、`origin`、`source_type`、`is_preprint`、`retracted`、`corrected`、`cited`、`cited_by`、`parse_quality`、`locator` |
-| `sources` | array | 规范化来源摘要：`source_id`、`title`、`authors`、`year`、`venue`、`doi`、`type`、`retracted`、`corrected`、`text_kind`、`text_chars`、`ref_ids`、`locator_text` |
+| `references` | array | 解析后的参考文献：`ref_id`、`number`、`authors`、`year`、`title`、`venue`、`doi`、`arxiv`、`pmid`、`url`、`raw`、`origin`、`source_type`、`is_preprint`、`retracted`、`corrected`、`cited`、`cited_by`、`parse_quality`、`locator`，以及解析出的 `volume`、`issue`、`pages`、`year_suffix`、`identifier_issues` |
+| `sources` | array | 规范化来源摘要：`source_id`、`title`、`authors`、`year`、`venue`、`doi`、`type`、`retracted`、`corrected`、`text_kind`、`text_chars`、`ref_ids`、`locator_text`，以及元数据 `volume`、`issue`、`pages` |
 | `version_groups` | array | 同一作品的多版本分组（预印本/正式版），含 `group_id`、`preprint_ref_ids`、`published_ref_ids` 等；`source_links` 记录来源↔参考文献匹配依据 |
 | `numeric_checks` | array | 每条数值/统计一致性检查（`K001` 起）：`rule_id`、`check`、`detail`、`status`（`pass`/`fail`/`review`）、`sentence_id`、`pair`、`quote`、`locator` |
 | `norm_checks` | array | 6 项规范声明检查：`id`（`N01`–`N06`）、`item`、`status`（`present`/`missing`/`not_checked`）、`severity`、`locator`、`note` |
+| `reference_checks` | array | 参考文献元数据核对行：`ref_id`、`source_id`、`field`（`title`/`year`/`doi`/`volume`/`issue`/`pages`）、`reference_value`、`source_value`、`status`（`match`/`mismatch`/`uncertain`/`not_comparable`）、`locator`（参考文献条目定位）、`note`（如标题 Jaccard 值）；仅比较双方都提供的字段，供逐项复核 |
 | `uncertainties` | array[string] | 人类可读的不确定性说明：无法解析的 link、仅元数据判定、仅摘要、低置信度 finding、`requires_review` 列表、摘录输入等 |
 | `not_checked` | array[object] | 未检查项：`{facet, item, reason, detail?, hint?}`，如 PDF 文本不可用、缺来源文本、摘录过短导致规范/方法/统计检查未执行等 |
 | `method` | object | 方法透明度：`name`、`version`、`mode`、`levels_used`、`alpha`、`alpha_source`、`rules`、`thresholds`、`limitations` |
@@ -46,6 +47,7 @@
 - `verdicts`、`citation_table`、`support_verdicts`、`claim_verdicts`、`claim_table` → `support_table`
 - `claim_support_table` 等没有专门别名时请用 `set_fields` 填写（`verdicts` 已映射到 `support_table`）
 - `norms`、`norm_audit`、`normative_checks`、`normative_issues`、`academic_norm` → `norm_checks`
+- `reference_checks`、`reference_verification`、`reference_metadata_checks`、`bibliographic_checks` → `reference_checks`
 - `methodology`、`methods`、`approach` → `method`
 - `runlog`/`log`/`execution_log` → `run_log`；`changes`/`revision_history`/`patch_records`/`modification_records`/`change_log` → `change_records`
 - `overview`/`statistics`/`stats` → `summary`；`caseId`/`challenge_id`/`task_id` → `case_id`；`title` → `task_title`
@@ -108,13 +110,17 @@
 
 `citation_links` 中每条：`link_id`、`claim_id`、`occurrence_id`、`sid`、`ref_id`、`ref_number`、`marker`、`resolution`（`number`/`author_year`/`author_year_mismatch`/`numeric_not_found`/`unresolved`）、`verdict`、`verdict_label`、`rule_ids`、`evidence`、`notes`、`coverage`、`shared_tokens`、`best_evidence`、`version_group`、`source_id`、`cited_source_ids` 等。`verify` 检查 `claim_id` 存在、`ref_id`（若非空）存在、`verdict` 合法且 `verdict_label` 对应一致、evidence 条目合法且来源证据的 `source_id` 在 `result.sources` 中。
 
-### 2.4 `report.md` 结构
+### 2.4 Reference metadata checks（`reference_checks`）
+
+对每条能匹配到来源记录的参考文献，逐字段比较双方均提供的值：`title`（规范化词集合 Jaccard ≥ 0.6 判 `match`，< 0.25 判 `mismatch`，中间为 `uncertain`）、`year`、`doi`（规范化后）、`volume`/`issue`（去空白、数字去前导零）、`pages`（短横线统一）。每行包含 `ref_id`、`source_id`、`field`、`reference_value`、`source_value`、`status`、`locator`、`note`。`verify` 检查：该字段为数组；每行是对象且 `ref_id`/`field`/`status` 为非空字符串；`status` 取值合法；`ref_id` 必须存在于 `references`；`source_id` 若给出必须存在于 `sources`；`reference_value`/`source_value` 若给出必须为字符串。`summary.reference_checks_total` 与 `reference_checks_mismatched` 由该数组重算一致。
+
+### 2.5 `report.md` 结构
 
 1. 标题与 `case_id`/`status`/`task_title`/`result_digest` 概览；
 2. `Summary` 计数表；
 3. `## Findings`：完整连续的汇总表（ID、规则、facet、问题类型、严重度、状态、标题、定位、原句摘录），随后 `### Finding details 发现详情` 给出每个 finding 的 `#### Fxxx [RULE] Title` 详情块（定位、原文摘录、理由、修改建议、证据）；
 4. `## Claim support`：每个 claim 一行（verdict、链接/规则、claim 摘录与定位）；
-5. 数值检查、规范检查、未检查项、不确定性、方法/版本与修订记录。
+5. 数值检查、规范检查、参考文献元数据核对（`reference_checks`）、未检查项、不确定性、方法/版本与修订记录。
 
 报告仅用于人工阅读与复核；`result.json` 是正式机器可读结果。
 
@@ -148,7 +154,7 @@
 - 非 fresh 且结果完全相同（非 draft）：不追加记录，保留原有 `change_records`。
 - `result_digest` 不包含 `change_records`/`run_log`，同一输入两次独立运行的 `result.json` 字节一致（`run_log.inputs.input_files` 仅列输入文件名/哈希，不含输出目录或时间戳）。
 
-`verify` 的检查清单（`verification.json.checks`）：findings/claims/citation_links/references/sources 数量、逐字证据条目数、`contract_fields`、`documents` 字符数。错误会导致 `run` 退出码 1（结果仍写出供检查，但不应提交）；修复后必须重跑并确认 `verification: OK`。
+`verify` 的检查清单（`verification.json.checks`）：findings/claims/citation_links/references/sources/reference_checks 数量、逐字证据条目数、`contract_fields`、`documents` 字符数。错误会导致 `run` 退出码 1（结果仍写出供检查，但不应提交）；修复后必须重跑并确认 `verification: OK`。
 
 ## 6. 用 `verify` 校验正式输出
 

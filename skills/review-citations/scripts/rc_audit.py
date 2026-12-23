@@ -25,7 +25,7 @@ from rc_contract import (
     write_json, write_text, canonical_field,
 )
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 RULE_CATALOG = {
     # citations and references
@@ -36,6 +36,11 @@ RULE_CATALOG = {
     "D04": "author-year in-text year differs from reference entry",
     "D05": "duplicate reference number",
     "D06": "author-year in-text citation unresolved",
+    "D07": "reference metadata (year/volume/issue/pages/DOI) disagrees with the matched source record",
+    "D08": "reference identifier points to or conflicts with a different work",
+    "D09": "reference identifier is a placeholder or malformed",
+    "D10": "author-year in-text citation matches several distinct reference entries (ambiguous)",
+    "D11": "possible duplicate reference entries with near-identical titles",
     # numeric consistency
     "T01": "sample-size totals differ across sections",
     "T02": "significance wording contradicts p-value",
@@ -104,6 +109,9 @@ THRESHOLDS = {
     "default_alpha": 0.05,
     "title_match_jaccard_source": 0.6,
     "title_match_jaccard_version": 0.7,
+    "title_jaccard_reference_source_match": 0.6,
+    "title_jaccard_reference_source_conflict": 0.25,
+    "near_duplicate_title_jaccard": 0.75,
     "full_manuscript_min_chars": 1200,
     "efficacy_small_sample_n": 200,
 }
@@ -114,7 +122,8 @@ LIMITATIONS = [
     "Numeric checks are pattern based; unusual reporting styles (Bayesian intervals, non-standard effect names, values split across sentences) may be missed and are listed as not_checked where relevant.",
     "Missing-declaration findings (N01-N06) are only emitted for manuscripts with a complete section structure (>= 3 canonical sections or Methods+Results and >= 1200 characters); excerpts are reported as not_checked.",
     "No domain fact database is available, so a claim that is factually wrong but supported by the cited source is not flagged as a world-knowledge error.",
-    "Reference parsing supports numeric ([n], ^n, n.) and author-year styles; exotic bibliography formats fall back to heuristic field extraction (flag D03 when fields are missing).",
+    "Reference parsing supports numeric ([n], (n), n.), parenthetical/narrative author-year (including bare 'Smith et al. 2020', multi-year groups and CJK '等/和/与' forms) and diacritic folding; exotic bibliography formats fall back to heuristic field extraction (flag D03 when fields are missing).",
+    "Reference metadata checks (D07/D08) compare the reference entry only against the source records supplied in the input; they cannot confirm which record is correct and never query external registries, so mismatches are marked needs_review.",
 ]
 
 
@@ -220,9 +229,9 @@ def run_pipeline(case_path=None, task_path=None, with_dirs=None, case_obj=None, 
             "bundle": bundle, "segs": segs, "refs": refs, "citations": citations,
             "info": {"alpha": 0.05, "alpha_source": "default", "sentences": [], "by_sid": {}},
             "claims": [], "sup": {"findings": [], "links": [], "sources": [], "version_groups": [],
-                                  "source_links": []},
+                                  "source_links": [], "source_conflicts": []},
             "num": {"findings": [], "checks": [], "tables": [], "stats": {}},
-            "rules": {"findings": findings, "not_checked": [], "norm_checks": [],
+            "rules": {"findings": findings, "not_checked": [], "norm_checks": [], "reference_checks": [],
                       "context": {}, "is_full_manuscript": False},
             "levels_used": ["naive_numbering"],
         }
@@ -232,13 +241,14 @@ def run_pipeline(case_path=None, task_path=None, with_dirs=None, case_obj=None, 
         for c in claims:
             c["support"] = {"verdict": None, "verdict_label": None, "links": [], "links_detail": [], "notes": []}
             c.pop("_occs", None)
-        sup = {"findings": [], "links": [], "sources": [], "version_groups": [], "source_links": []}
+        sup = {"findings": [], "links": [], "sources": [], "version_groups": [], "source_links": [],
+               "source_conflicts": []}
         levels_used = ["naive_numbering", "numeric_only"]
     else:
         sup = evaluate_support(bundle, segs, refs, citations, claims, info)
         levels_used = ["naive_numbering", "numeric_only", "full"]
     num = rc_numbers.run_checks(bundle, segs, info)
-    rules = run_rules(bundle, segs, refs, citations, claims, sup["links"], info)
+    rules = run_rules(bundle, segs, refs, citations, claims, sup["links"], info, support=sup)
     return {
         "bundle": bundle, "segs": segs, "refs": refs, "citations": citations, "info": info,
         "claims": claims, "sup": sup, "num": num, "rules": rules, "levels_used": levels_used,
@@ -469,6 +479,9 @@ def _ref_summary(refs, source_flags=None):
             "authors": r.get("authors") or [], "year": r.get("year"), "title": r.get("title"),
             "venue": r.get("venue"), "doi": r.get("doi"), "arxiv": r.get("arxiv"),
             "pmid": r.get("pmid"), "url": r.get("url"), "raw": r.get("raw"),
+            "volume": r.get("volume") or "", "issue": r.get("issue") or "", "pages": r.get("pages") or "",
+            "year_suffix": r.get("year_suffix") or "",
+            "identifier_issues": list(r.get("identifier_issues") or []),
             "origin": r.get("origin"), "source_type": r.get("source_type"),
             "is_preprint": bool(r.get("is_preprint")), "retracted": bool(r.get("retracted") or sf.get("retracted")),
             "corrected": bool(r.get("corrected") or sf.get("corrected")), "cited": bool(r.get("cited")),
@@ -560,6 +573,12 @@ def _build_uncertainties(findings, claims, links, sources, rules_res):
     low = [f["id"] for f in findings if f.get("confidence") == "low"]
     if low:
         out.append(f"{len(low)} finding(s) have low confidence and should be reviewed by a human: {', '.join(low)}.")
+    rc_rows = rules_res.get("reference_checks") or []
+    rc_bad = [r for r in rc_rows if r.get("status") == "mismatch"]
+    if rc_bad:
+        refs_bad = sorted({str(r.get("ref_id")) for r in rc_bad})
+        out.append(f"{len(rc_bad)} reference/source metadata check(s) disagree for reference(s) {', '.join(refs_bad)}; "
+                   "the correct value must be confirmed against the publisher record (see reference_checks).")
     nr = [f["id"] for f in findings if f.get("requires_review")]
     if nr:
         out.append(f"{len(nr)} finding(s) are marked requires_review: {', '.join(nr)}.")
@@ -672,6 +691,7 @@ def assemble_result(pipe, extra=None, suppress=None, mode="full", previous=None,
     links_clean = _strip_internal(sup.get("links") or [])
     numeric_rows = _numeric_check_rows(num, info)
     norm_checks = rules_res.get("norm_checks") or []
+    reference_checks = rules_res.get("reference_checks") or []
     not_checked = rules_res.get("not_checked") or []
     uncertainties = _build_uncertainties(findings, claims_clean, links_clean, sources_summary, rules_res)
 
@@ -721,6 +741,8 @@ def assemble_result(pipe, extra=None, suppress=None, mode="full", previous=None,
         "tables_checked": len(num.get("tables") or []),
         "norm_checks_total": len(norm_checks),
         "norm_checks_missing": sum(1 for n in norm_checks if n.get("status") == "missing"),
+        "reference_checks_total": len(reference_checks),
+        "reference_checks_mismatched": sum(1 for r in reference_checks if r.get("status") == "mismatch"),
         "not_checked_total": len(not_checked),
         "uncertainties_total": len(uncertainties),
     }
@@ -745,7 +767,8 @@ def assemble_result(pipe, extra=None, suppress=None, mode="full", previous=None,
     run_log = {
         "mode": mode,
         "stages": ["harvest", "segment", "references", "citations", "numeric_annotate", "claims",
-                   "support_verification", "numeric_checks", "rules_norms", "extra_edits", "verify"],
+                   "support_verification", "numeric_checks", "rules_norms", "reference_checks",
+                   "extra_edits", "verify"],
         "inputs": {
             "documents": [{"name": d["name"], "role": d["role"], "chars": len(d["text"]),
                            "encoding": d.get("encoding")} for d in bundle["docs"]],
@@ -780,6 +803,7 @@ def assemble_result(pipe, extra=None, suppress=None, mode="full", previous=None,
         "source_links": _strip_internal(sup.get("source_links") or []),
         "numeric_checks": numeric_rows,
         "norm_checks": norm_checks,
+        "reference_checks": reference_checks,
         "uncertainties": uncertainties,
         "not_checked": not_checked,
         "method": method,

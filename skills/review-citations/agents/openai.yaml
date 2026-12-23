@@ -1,4 +1,4 @@
 interface:
   display_name: "Review Citations"
   short_description: "Audit citation support, factual claims, numeric consistency and academic norms in research papers with verifiable evidence."
-  default_prompt: "Review the research paper and provided sources. Extract references and in-text citations, align each claim to its cited source, verify support verdicts with verbatim evidence locators, check numeric/statistical consistency, method design, argument chain and academic norms, then write result.json per the output_contract and run verify."
+  default_prompt: "Review the research paper and provided sources. Extract references and in-text citations, align each claim to its cited source, verify support verdicts with verbatim evidence locators, check reference metadata (volume/issue/pages/DOI/title-identifier consistency), numeric/statistical consistency, method design, argument chain and academic norms, then write result.json per the output_contract and run verify."

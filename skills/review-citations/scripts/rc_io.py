@@ -779,6 +779,10 @@ def normalize_reference(item, number=None, origin="structured", loc=None, origin
         rec["arxiv"] = _text_of(_first(item, ("arxiv", "arxiv_id", "arXiv")))
         rec["pmid"] = _text_of(_first(item, ("pmid", "PMID", "pubmed_id")))
         rec["url"] = _text_of(_first(item, ("url", "URL", "link", "href")))
+        rec["volume"] = _text_of(_first(item, ("volume", "vol")))
+        rec["issue"] = _text_of(_first(item, ("issue", "issue_number", "no")))
+        rec["pages"] = _text_of(_first(item, ("pages", "page_range", "page_numbers", "pagination")))
+        rec["year_suffix"] = _text_of(_first(item, ("year_suffix", "suffix", "year_letter")))
         rec["abstract"] = _text_of(_first(item, ("abstract", "summary", "snippet")))
         rec["type_hint"] = _text_of(_first(item, ("type", "source_type", "kind", "publication_type", "entry_type")))
         rec["status_hint"] = _text_of(_first(item, ("status", "publication_status", "state", "correction_status", "retraction_status")))
@@ -816,6 +820,10 @@ def normalize_source(item, idx=0, origin="structured"):
             "arxiv": _text_of(_first(item, ("arxiv", "arxiv_id", "arXiv"))),
             "pmid": _text_of(_first(item, ("pmid", "PMID"))),
             "url": _text_of(_first(item, ("url", "URL", "link"))),
+            "volume": _text_of(_first(item, ("volume", "vol"))),
+            "issue": _text_of(_first(item, ("issue", "issue_number", "no"))),
+            "pages": _text_of(_first(item, ("pages", "page_range", "page_numbers", "pagination"))),
+            "year_suffix": _text_of(_first(item, ("year_suffix", "suffix"))),
             "status": _text_of(_first(item, ("status", "publication_status", "state", "correction_status", "retraction_status"))),
             "type_hint": _text_of(_first(item, ("type", "source_type", "kind", "publication_type", "entry_type"))),
             "peer_reviewed_hint": _first(item, ("peer_reviewed", "peerReviewed", "is_peer_reviewed")),
@@ -824,7 +832,7 @@ def normalize_source(item, idx=0, origin="structured"):
             "retracted": _first(item, ("retracted", "is_retracted")),
             "correction": _text_of(_first(item, ("correction", "erratum", "corrigendum", "expression_of_concern"))),
             "ref_hint": _first(item, ("ref_hint", "ref_hints", "ref_id", "ref", "reference", "reference_number", "ref_number", "ref_num", "citation", "citation_number", "cites", "number")),
-            "locator_text": _text_of(_first(item, ("locator", "location", "page", "pages", "section", "paragraph", "anchor", "where", "position", "line"))),
+            "locator_text": _text_of(_first(item, ("locator", "location", "page", "section", "paragraph", "anchor", "where", "position", "line"))),
             "note": _text_of(_first(item, ("note", "notes", "comment", "remark"))),
             "abstract": _text_of(_first(item, ("abstract", "summary", "snippet"))),
         }
@@ -848,7 +856,9 @@ def normalize_source(item, idx=0, origin="structured"):
                 continue
             rec = dict(base)
             for k_src, k_dst in (("title", "title"), ("authors", "authors"), ("year", "year"), ("venue", "venue"),
-                                 ("doi", "doi"), ("arxiv", "arxiv"), ("url", "url"), ("status", "status"),
+                                 ("doi", "doi"), ("arxiv", "arxiv"), ("pmid", "pmid"), ("url", "url"), ("status", "status"),
+                                 ("volume", "volume"), ("issue", "issue"), ("pages", "pages"),
+                                 ("year_suffix", "year_suffix"),
                                  ("type", "type_hint"), ("source_type", "type_hint"), ("peer_reviewed", "peer_reviewed_hint"),
                                  ("version", "version"), ("label", "version"), ("work_id", "work_id"),
                                  ("abstract", "abstract"), ("text", "text"), ("fulltext", "text"), ("passage", "text"),

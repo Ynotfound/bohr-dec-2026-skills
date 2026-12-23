@@ -93,8 +93,8 @@ class ReviewCitationsTest(unittest.TestCase):
         self.assertEqual(r['case_id'], 'demo-synthetic-001')
         self.assertEqual(r['status'], 'issues_found')
         self.assertEqual(r['summary']['total_findings'], len(r['findings']))
-        self.assertEqual(r['summary']['total_findings'], 52)
-        self.assertEqual(sum(r['summary']['by_severity'].values()), 52)
+        self.assertEqual(r['summary']['total_findings'], 60)
+        self.assertEqual(sum(r['summary']['by_severity'].values()), 60)
         self.assertEqual(r['summary']['claims_total'], len(r['claims']))
         self.assertEqual(r['summary']['citation_links_total'], len(r['citation_links']))
         self.assertGreaterEqual(len(r['findings']), 1)
@@ -195,15 +195,15 @@ class ReviewCitationsTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('case_id: demo-synthetic-001', r.stdout)
         self.assertIn('documents (1):', r.stdout)
-        self.assertIn('sources: 9 (8 with text)', r.stdout)
+        self.assertIn('sources: 10 (9 with text)', r.stdout)
         rj = run_cli('inspect', DEMO_CASE, '--json')
         self.assertEqual(rj.returncode, 0, rj.stderr)
         info = json.loads(rj.stdout)
         self.assertEqual(info['case_id'], 'demo-synthetic-001')
         self.assertEqual(len(info['documents']), 1)
         self.assertEqual(info['documents'][0]['name'], 'synthetic_paper.md')
-        self.assertEqual(info['sources'], 9)
-        self.assertEqual(info['sources_with_text'], 8)
+        self.assertEqual(info['sources'], 10)
+        self.assertEqual(info['sources_with_text'], 9)
         self.assertIn('issues', info['contract_fields'])
         self.assertEqual(info['input_files'][0]['role'], 'case')
 
@@ -297,8 +297,8 @@ class ReviewCitationsTest(unittest.TestCase):
         r = run_cli('run', DEMO_CASE, '--extra', DEMO_EXTRA, '--out', out, '--fresh')
         self.assertEqual(r.returncode, 0, r.stdout[-400:] + r.stderr[-300:])
         res = load_json(out / 'result.json')
-        self.assertEqual(res['summary']['total_findings'], 51)
-        self.assertEqual(len(res['findings']), 51)
+        self.assertEqual(res['summary']['total_findings'], 59)
+        self.assertEqual(len(res['findings']), 59)
         self.assertTrue(res.get('reviewer_note'))
         rec = res['change_records'][-1]
         self.assertEqual(rec['extra_added'], 1)
@@ -367,8 +367,13 @@ class ReviewCitationsTest(unittest.TestCase):
         self.assertEqual(cmp_['level_order'], ['naive_numbering', 'numeric_only', 'full'])
         levels = cmp_['levels']
         self.assertEqual(set(levels) >= {'naive_numbering', 'numeric_only', 'full'}, True)
+        self.assertEqual(cmp_['labels_total'], 60)
+        self.assertEqual(cmp_['verdict_specs_total'], 17)
         self.assertEqual(levels['full']['recall'], 1.0)
         self.assertEqual(levels['full']['verdict_accuracy'], 1.0)
+        self.assertEqual(levels['full']['emission_matched_ratio'], 1.0)
+        self.assertEqual(levels['full']['verdict_correct'], 17)
+        self.assertEqual(levels['naive_numbering']['verdict_correct'], 0)
         self.assertLess(levels['naive_numbering']['recall'], levels['numeric_only']['recall'])
         self.assertLess(levels['numeric_only']['recall'], levels['full']['recall'])
 
@@ -412,6 +417,315 @@ class ReviewCitationsTest(unittest.TestCase):
         self.assertIn('verification: OK', r.stdout)
         self.assertEqual(sha256_file(out / 'result.json'), sha256_file(self.demo_dir / 'result.json'))
         self.assertFalse(has_cache(copy_root))
+
+
+    # -- reference metadata checks / D07-D11 -----------------------------
+    def test_19_demo_reference_metadata_checks_and_rules(self):
+        r = self.result
+        rcs = r['reference_checks']
+        self.assertEqual(r['summary']['reference_checks_total'], 39)
+        self.assertEqual(len(rcs), 39)
+        self.assertEqual(r['summary']['reference_checks_mismatched'], 4)
+        mism = [x for x in rcs if x['status'] == 'mismatch']
+        self.assertEqual(len(mism), 4)
+        self.assertEqual(len([x for x in rcs if x['status'] == 'match']), 35)
+        by = {(x['ref_id'], x['source_id'], x['field']): x for x in mism}
+        for field, rv, sv in (('volume', '38', '39'), ('issue', '5', '4'), ('pages', '401-410', '405-414')):
+            x = by[('12', 'S12', field)]
+            self.assertEqual((x['reference_value'], x['source_value']), (rv, sv))
+            self.assertIn('References', x['locator'])
+        xt = by[('13', 'S4', 'title')]
+        self.assertIn('Sleep hygiene', xt['reference_value'])
+        self.assertIn('Cognitive therapy', xt['source_value'])
+        self.assertIn('Jaccard', xt['note'])
+        m16 = next(x for x in rcs if x['ref_id'] == '16' and x['field'] == 'title')
+        self.assertEqual((m16['source_id'], m16['status']), ('S17', 'match'))
+
+        def by_rule(rid):
+            return [f for f in r['findings'] if f['rule_id'] == rid]
+
+        d07 = by_rule('D07')
+        self.assertEqual(len(d07), 1)
+        f = d07[0]
+        self.assertEqual(f['ref_id'], '12')
+        self.assertEqual((f['facet'], f['severity'], f['status']), ('factual', 'minor', 'needs_review'))
+        self.assertTrue(f['requires_review'])
+        self.assertIn("S12 volume: reference '38' vs source '39'", f['reason'])
+        self.assertEqual([e['kind'] for e in f['evidence']], ['reference', 'metadata'])
+        self.assertTrue(f['evidence'][0]['verified'])
+        self.assertFalse(f['evidence'][1]['verified'])
+        self.assertIn('vol 39', f['evidence'][1]['quote'])
+        self.assertIn('pp 405-414', f['evidence'][1]['quote'])
+
+        d08 = by_rule('D08')
+        self.assertEqual(len(d08), 1)
+        f = d08[0]
+        self.assertEqual(f['ref_id'], '13')
+        self.assertEqual(f['severity'], 'major')
+        self.assertIn('identifier points to a different work', f['title'])
+        self.assertIn('source S4', f['reason'])
+
+        d09 = by_rule('D09')
+        self.assertEqual(len(d09), 1)
+        self.assertEqual(d09[0]['ref_id'], '15')
+        self.assertEqual(d09[0]['facet'], 'academic_norm')
+        self.assertIn('Placeholder', d09[0]['reason'])
+
+        d10 = by_rule('D10')
+        self.assertEqual(len(d10), 1)
+        self.assertEqual(d10[0]['ref_id'], '17')
+        self.assertEqual(d10[0]['ref_ids'], ['17', '18'])
+        self.assertIn('Twin & Study, 2022', d10[0]['quote'])
+        self.assertEqual(d10[0]['status'], 'needs_review')
+
+        d11 = by_rule('D11')
+        self.assertEqual(len(d11), 1)
+        self.assertEqual(d11[0]['ref_ids'], ['8', '14'])
+        self.assertIn('near-identical titles', d11[0]['title'])
+        self.assertIn('Jaccard 0.857', d11[0]['reason'])
+        self.assertEqual([(e['kind'], e.get('ref_id'), e['verified']) for e in d11[0]['evidence']],
+                         [('reference', '14', True)])
+
+        self.assertTrue(any('reference/source metadata check' in u for u in r['uncertainties']))
+        ver = load_json(self.demo_dir / 'verification.json')
+        self.assertEqual(ver['checks']['reference_checks'], 39)
+
+        tam = json.loads(json.dumps(r))
+        tam['reference_checks'][0]['status'] = 'maybe'
+        p1 = write_json(self.tmp / 'bad_refcheck_status.json', tam)
+        r1 = run_cli('verify', p1, DEMO_CASE)
+        self.assertEqual(r1.returncode, 1)
+        self.assertIn('reference_checks[0]: invalid status', r1.stdout)
+        tam = json.loads(json.dumps(r))
+        tam['reference_checks'][0]['ref_id'] = '999'
+        p2 = write_json(self.tmp / 'bad_refcheck_ref.json', tam)
+        r2 = run_cli('verify', p2, DEMO_CASE)
+        self.assertEqual(r2.returncode, 1)
+        self.assertIn('reference_checks[0]: ref_id', r2.stdout)
+        self.assertIn('not in references', r2.stdout)
+
+    def test_20_citation_formats_diacritics_and_ambiguity(self):
+        case = {
+            'case_id': 'fmt-01',
+            'manuscript': {'filename': 'fmt.md', 'text': (
+                '## 1 Introduction\n\n'
+                'As shown by M\u00fcller and \u00d6berg (2021), accent folding matters [1]. '
+                'Smith et al. 2020 reported that accent folding matters [2]. '
+                '\u738b\u4f1f\u7b49\uff082021\uff09\u62a5\u544a\u4e86\u540c\u6837\u7684\u7ed3\u679c [3]. '
+                'Later work (Muller & Oberg, 2021; Lee & Park, 2019a) extended it [4]. '
+                'Another paper (Lee & Park, 2019b) differs [5]. '
+                'A further study (Lee & Park, 2020) followed [6]. '
+                'These trials (Twin & Study, 2022) disagree [7].\n\n'
+                '## References\n\n'
+                '[1] J. M\u00fcller, K. \u00d6berg (2021). Accent folding in citation matching. Journal of Tests 5(2): 11-20. doi:10.5555/accent.2021.001\n'
+                '[2] A. Smith, B. Brown, C. Green (2020). Multi-year author-year citation formats. Journal of Tests 6(1): 1-9. doi:10.5555/multi.2020.002\n'
+                '[3] \u738b\u4f1f, \u674e\u5a1c (2021). \u4e2d\u6587\u4f5c\u8005\u5e74\u4efd\u5f15\u7528\u683c\u5f0f\u7814\u7a76. \u6d4b\u8bd5\u5b66\u62a5 12(3): 45-52. doi:10.5555/cjk.2021.003\n'
+                '[4] B. Lee, C. Park (2019a). The first Lee and Park paper. Journal of Tests 7(1): 1-8. doi:10.5555/lee.2019.004\n'
+                '[5] B. Lee, C. Park (2019b). The second Lee and Park paper. Journal of Tests 7(2): 9-16. doi:10.5555/lee.2019.005\n'
+                '[6] B. Lee, C. Park (2020). A later Lee and Park paper. Journal of Tests 8(1): 17-24. doi:10.5555/lee.2020.006\n'
+                '[7] A. Twin, B. Study (2022). First trial of compound W. Journal of Tests 9(1): 1-9. doi:10.5555/twin.2022.007\n'
+                '[8] A. Twin, B. Study (2022). Second trial of compound W. Journal of Tests 9(2): 10-19. doi:10.5555/twin.2022.008\n'
+                '[9] T. Placeholder (2020). Pending identifier entry. Journal of Tests 2(1): 1-5. doi:10.xxxx/pending.009\n'
+                '[10] P. Alpha, Q. Beta (2018). A narrative review of microbiome-directed therapies. Fictional Reviews 2(1): 1-12. doi:10.5555/rev.2018.010\n'
+                '[11] R. Gamma, S. Delta (2018). A narrative review of microbiome-directed gastrointestinal therapies. Fictional Reviews 2(2): 13-24. doi:10.5555/rev.2018.011\n'
+            )},
+            'sources': [{
+                'source_id': 'S1', 'ref_hint': '1', 'title': 'Accent folding in citation matching',
+                'authors': 'J. M\u00fcller, K. \u00d6berg', 'year': 2021, 'venue': 'Journal of Tests',
+                'doi': '10.5555/accent.2021.001', 'volume': '5', 'issue': '2', 'pages': '11-20',
+                'text': 'M\u00fcller and \u00d6berg showed that accent folding matters for author matching.',
+            }],
+        }
+        case_path = self.make_case('fmt', case)
+        out = self.tmp / 'fmt_out'
+        r = run_cli('run', case_path, '--out', out, '--fresh')
+        self.assertEqual(r.returncode, 0, r.stdout[-400:] + r.stderr[-300:])
+        res = load_json(out / 'result.json')
+        refs = {x['ref_id']: x for x in res['references']}
+        self.assertEqual((refs['1']['volume'], refs['1']['issue'], refs['1']['pages']), ('5', '2', '11-20'))
+        self.assertEqual(refs['1']['authors'], 'J. M\u00fcller, K. \u00d6berg')
+        self.assertEqual((refs['3']['volume'], refs['3']['issue'], refs['3']['pages']), ('12', '3', '45-52'))
+        self.assertEqual(refs['4']['year_suffix'], 'a')
+        self.assertEqual(refs['5']['year_suffix'], 'b')
+        self.assertEqual(refs['9']['identifier_issues'], ['placeholder_doi'])
+        self.assertEqual(refs['9']['doi'], '')
+        self.assertEqual(refs['9']['pages'], '1-5')
+
+        def by_rule(rid):
+            return [f for f in res['findings'] if f['rule_id'] == rid]
+
+        # narrative / bare / CJK / suffixed author-year citations all resolve, no D06 or C01
+        self.assertEqual(by_rule('D06'), [])
+        self.assertEqual(by_rule('C01'), [])
+        cited = {c['quote']: c['cited_ref_ids'] for c in res['claims']}
+
+        def cited_for(sub):
+            return next(v for k, v in cited.items() if sub in k)
+
+        self.assertEqual(cited_for('As shown by M\u00fcller and \u00d6berg'), ['1'])
+        self.assertEqual(cited_for('Smith et al. 2020'), ['2'])
+        self.assertEqual(cited_for('\u738b\u4f1f\u7b49'), ['3'])
+        self.assertEqual(cited_for('2019a'), ['1', '4'])
+        self.assertEqual(cited_for('2019b'), ['5'])
+        self.assertEqual(cited_for('(Lee & Park, 2020)'), ['6'])
+        self.assertEqual(cited_for('Twin & Study'), ['7'])
+
+        d10 = by_rule('D10')
+        self.assertEqual(len(d10), 1)
+        self.assertEqual(d10[0]['ref_ids'], ['7', '8'])
+        self.assertIn('Twin & Study, 2022', d10[0]['quote'])
+        d11 = by_rule('D11')
+        self.assertEqual(len(d11), 1)
+        self.assertEqual(d11[0]['ref_ids'], ['10', '11'])
+        d09 = by_rule('D09')
+        self.assertEqual([f['ref_id'] for f in d09], ['9'])
+        d02 = {f['ref_id'] for f in by_rule('D02')}
+        self.assertEqual(d02, {'9', '10', '11'})
+        rc1 = [x for x in res['reference_checks'] if x['ref_id'] == '1']
+        self.assertGreaterEqual(len(rc1), 6)
+        self.assertTrue(all(x['status'] == 'match' for x in rc1))
+        self.assertEqual(by_rule('D07'), [])
+        self.assertEqual(by_rule('D08'), [])
+        self.assertEqual(res['version_groups'], [])
+        v = run_cli('verify', out / 'result.json', case_path)
+        self.assertEqual(v.returncode, 0, v.stdout[-300:])
+        self.assertIn('verification: OK', v.stdout)
+
+    def test_21_structured_references_and_source_conflicts(self):
+        case = {
+            'case_id': 'struct-01',
+            'manuscript': {'filename': 'paper.md', 'text': (
+                '## 1 Introduction\n\n'
+                'Structured records are checked against provided metadata (Muller & Oberg, 2021) [1]. '
+                'Another structured entry has a page mismatch [2].\n'
+            )},
+            'references': [
+                {'number': 1, 'authors': 'J. M\u00fcller, K. \u00d6berg', 'year': 2021,
+                 'title': 'Structured reference parsing', 'venue': 'Journal of Tests',
+                 'volume': '4', 'issue': '1', 'pages': '7-15', 'doi': '10.5555/structured.2021.001'},
+                {'number': 2, 'authors': 'A. Other, B. Writer', 'year': 2020,
+                 'title': 'Metadata mismatch example', 'venue': 'Journal of Tests',
+                 'volume': '3', 'issue': '2', 'pages': '10-20', 'doi': '10.5555/struct.2020.002'},
+            ],
+            'sources': [
+                {'source_id': 'S1', 'ref_hint': '1', 'title': 'Structured reference parsing',
+                 'authors': 'J. M\u00fcller, K. \u00d6berg', 'year': 2021, 'venue': 'Journal of Tests',
+                 'doi': '10.5555/other.2021.099', 'volume': '4', 'issue': '1', 'pages': '7-15',
+                 'text': 'Structured records are checked against provided metadata.'},
+                {'source_id': 'S2', 'ref_hint': '2', 'title': 'Metadata mismatch example',
+                 'authors': 'A. Other, B. Writer', 'year': 2020, 'venue': 'Journal of Tests',
+                 'doi': '10.5555/struct.2020.002', 'volume': '3', 'issue': '2', 'pages': '11-21',
+                 'text': 'Another structured entry has a page mismatch.'},
+            ],
+        }
+        case_path = self.make_case('struct', case)
+        out = self.tmp / 'struct_out'
+        r = run_cli('run', case_path, '--out', out, '--fresh')
+        self.assertEqual(r.returncode, 0, r.stdout[-400:] + r.stderr[-300:])
+        res = load_json(out / 'result.json')
+        refs = {x['ref_id']: x for x in res['references']}
+        self.assertEqual((refs['1']['volume'], refs['1']['issue'], refs['1']['pages']), ('4', '1', '7-15'))
+        self.assertEqual(refs['1']['doi'], '10.5555/structured.2021.001')
+        self.assertEqual(refs['2']['pages'], '10-20')
+        claim = next(c for c in res['claims'] if 'Structured records' in c['quote'])
+        self.assertEqual(claim['cited_ref_ids'], ['1'])
+
+        d07 = [f for f in res['findings'] if f['rule_id'] == 'D07']
+        self.assertEqual(len(d07), 1)
+        self.assertEqual(d07[0]['ref_id'], '2')
+        self.assertIn("S2 pages: reference '10-20' vs source '11-21'", d07[0]['reason'])
+        self.assertTrue(d07[0]['loc'].get('synthetic'))
+        self.assertTrue(all(e['verified'] is False for e in d07[0]['evidence']))
+
+        d08 = [f for f in res['findings'] if f['rule_id'] == 'D08']
+        self.assertEqual(len(d08), 1)
+        self.assertEqual(d08[0]['ref_id'], '1')
+        self.assertEqual(d08[0]['title'], 'Reference identifier conflicts with the linked source record')
+        self.assertIn('10.5555/other.2021.099', d08[0]['reason'])
+        self.assertIn('10.5555/structured.2021.001', d08[0]['reason'])
+        for f in d07 + d08:
+            for ev in f.get('evidence') or []:
+                self.assertFalse(ev.get('verified') is True and (ev.get('loc') or {}).get('synthetic'))
+
+        rcs = res['reference_checks']
+        self.assertEqual(res['summary']['reference_checks_total'], len(rcs))
+        self.assertEqual(res['summary']['reference_checks_mismatched'], 1)
+        mism = [x for x in rcs if x['status'] == 'mismatch']
+        self.assertEqual(len(mism), 1)
+        self.assertEqual((mism[0]['ref_id'], mism[0]['source_id'], mism[0]['field'],
+                          mism[0]['reference_value'], mism[0]['source_value']),
+                         ('2', 'S2', 'pages', '10-20', '11-21'))
+        trow = next(x for x in rcs if x['ref_id'] == '2' and x['field'] == 'title')
+        self.assertEqual(trow['status'], 'match')
+        self.assertIn('Jaccard 1.00', trow['note'])
+        v = run_cli('verify', out / 'result.json', case_path)
+        self.assertEqual(v.returncode, 0, v.stdout[-300:])
+        self.assertIn('verification: OK', v.stdout)
+
+    def test_22_edge_inputs_paths_spaces_garbled_long_and_empty_sections(self):
+        # directory and file names with spaces, garbled characters, missing numbers
+        d = self.tmp / 'dir with spaces' / 'case pkg'
+        d.mkdir(parents=True, exist_ok=True)
+        space_case = {
+            'case_id': 'space-01',
+            'manuscript': {'filename': 'paper one.md', 'text': (
+                '## 1 Introduction\n\n'
+                'We cite a missing source [99] and an existing entry [1]. \ufffd\ufffd\ufffd garbled block [2].\n\n'
+                '## References\n\n'
+                '[1] A. Author (2020). A short entry with no identifier or venue.\n'
+            )},
+        }
+        write_json(d / 'case.json', space_case)
+        (d / 'task.md').write_text('# Task\nReview citations.\n', encoding='utf8')
+        out = self.tmp / 'space out' / 'nested dir'
+        r = run_cli('run', d, '--out', out, '--fresh')
+        self.assertEqual(r.returncode, 0, r.stdout[-400:] + r.stderr[-300:])
+        res = load_json(out / 'result.json')
+        self.assertEqual(res['case_id'], 'space-01')
+        self.assertEqual(res['summary']['references_total'], 1)
+        c01 = [f for f in res['findings'] if f['rule_id'] == 'C01']
+        self.assertTrue(any('[99]' in f['reason'] for f in c01))
+        self.assertTrue(any('[2]' in f['reason'] for f in c01))
+        v = run_cli('verify', out / 'result.json', d)
+        self.assertEqual(v.returncode, 0, v.stdout[-300:])
+        self.assertIn('verification: OK', v.stdout)
+
+        # very long manuscript (~30k chars, 300 sentences)
+        paras = ' '.join('In cohort %d, compound Y reduced marker Z by %d%% in adults with condition C [1].'
+                         % (i + 1, 10 + i % 5) for i in range(300))
+        long_case = {
+            'case_id': 'long-01',
+            'manuscript': {'filename': 'long paper.md', 'text': (
+                '## 1 Introduction\n\n' + paras + '\n\n## References\n\n'
+                '[1] A. Author (2020). A long synthetic study of compound Y. Journal of Tests 1(1): 1-9. doi:10.5555/long.2020.001\n'
+            )},
+        }
+        long_path = self.make_case('long', long_case)
+        long_out = self.tmp / 'long_out'
+        rl = run_cli('run', long_path, '--out', long_out, '--fresh')
+        self.assertEqual(rl.returncode, 0, rl.stdout[-400:] + rl.stderr[-300:])
+        lres = load_json(long_out / 'result.json')
+        self.assertEqual(lres['summary']['references_total'], 1)
+        self.assertGreaterEqual(lres['summary']['claims_total'], 50)
+        vl = run_cli('verify', long_out / 'result.json', long_path)
+        self.assertEqual(vl.returncode, 0, vl.stdout[-300:])
+        self.assertIn('verification: OK', vl.stdout)
+
+        # empty references section does not crash and stays verifiable
+        empty_case = {
+            'case_id': 'emptyrefs-01',
+            'manuscript': {'filename': 'empty_refs.md', 'text': '## 1 Introduction\n\nNo citations here.\n\n## References\n\n'},
+        }
+        empty_path = self.make_case('emptyrefs', empty_case)
+        empty_out = self.tmp / 'emptyrefs_out'
+        re_ = run_cli('run', empty_path, '--out', empty_out, '--fresh')
+        self.assertEqual(re_.returncode, 0, re_.stdout[-400:] + re_.stderr[-300:])
+        eres = load_json(empty_out / 'result.json')
+        self.assertEqual(eres['summary']['references_total'], 0)
+        self.assertEqual(eres['reference_checks'], [])
+        ve = run_cli('verify', empty_out / 'result.json', empty_path)
+        self.assertEqual(ve.returncode, 0, ve.stdout[-300:])
+        self.assertIn('verification: OK', ve.stdout)
 
 
 if __name__ == '__main__':

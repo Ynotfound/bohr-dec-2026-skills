@@ -1,6 +1,6 @@
 # 规则目录与判定口径
 
-本文件逐条说明 `review-citations` v1.0.0 的 57 条规则 ID。所有规则都是离线、确定性的：只使用输入稿件、`sources`、`references`、`claims` 与 `task.md` 中的信息，不调用网络或模型。`facet` 取值固定为 `factual`（事实核验）、`citation_support`（引用支持）、`method_design`（方法设计）、`statistical_report`（统计报告）、`argument_chain`（论证链）、`academic_norm`（学术规范）。`problem_type` 取值为 `fact_error`、`insufficient_evidence`、`normative_issue`、`suggestion`；`severity` 取值为 `critical`、`major`、`minor`、`info`；finding `status` 取值为 `issue`、`needs_review`、`pass`、`not_checked`。
+本文件逐条说明 `review-citations` v1.1.0 的 62 条规则 ID。所有规则都是离线、确定性的：只使用输入稿件、`sources`、`references`、`claims` 与 `task.md` 中的信息，不调用网络或模型。`facet` 取值固定为 `factual`（事实核验）、`citation_support`（引用支持）、`method_design`（方法设计）、`statistical_report`（统计报告）、`argument_chain`（论证链）、`academic_norm`（学术规范）。`problem_type` 取值为 `fact_error`、`insufficient_evidence`、`normative_issue`、`suggestion`；`severity` 取值为 `critical`、`major`、`minor`、`info`；finding `status` 取值为 `issue`、`needs_review`、`pass`、`not_checked`。
 
 ## 1. 全局阈值与信号（`rc_text.py` / `rc_numbers.py`）
 
@@ -14,6 +14,9 @@
 | `default_alpha` | 0.05 | 未从文本或 rubric 读到 alpha 时使用；可从“显著性水平为 0.05”“alpha = 0.01”等表达读取 |
 | `title_match_jaccard_source` | 0.6 | 来源与参考文献标题词集合 Jaccard 阈值（强标识符冲突时强制不匹配） |
 | `title_match_jaccard_version` | 0.7 | 预印本/正式版本分组时的标题相似阈值（同 DOI/arXiv/PMID 可直接分组） |
+| `title_jaccard_reference_source_match` | 0.6 | 参考文献与匹配来源记录标题词集合 Jaccard ≥ 该值判 `match`（`reference_checks` 的 `title` 行） |
+| `title_jaccard_reference_source_conflict` | 0.25 | 来源按强标识符（DOI/arXiv/PMID）命中但标题 Jaccard < 该值时判 `D08` 标识符指向不同作品 |
+| `near_duplicate_title_jaccard` | 0.75 | 两条参考文献标题词集合 Jaccard ≥ 该值且非精确重复、非同一作品版本对时判 `D11` 疑似近重复条目 |
 | `full_manuscript_min_chars` | 1200 | 判断“完整稿件”而非短摘录的字符下限之一 |
 | `efficacy_small_sample_n` | 200 | 判定“小样本单臂疗效推断”时使用的样本量阈值 |
 
@@ -25,13 +28,20 @@
 |---|---|---|---|
 | `C01` | citation_support / fact_error / major | 正文数字引用标记 `[n]`（支持 `[1]`、`[1,2]`、`[1-3]`、`^1`、`1)` 等）在参考文献编号中找不到对应条目 | 补充缺失文献条目或修正正文编号 |
 | `D04` | factual / fact_error / minor | 作者-年份引用解析到同姓氏文献时，引用年份与参考文献年份不一致（选择同姓氏中最接近年份并记录 L001 类 link） | 核对并统一正文年份与文献年份 |
-| `D01` | academic_norm / normative_issue / minor | 两条及以上参考文献指向同一作品：DOI 相同、arXiv 相同、PMID 相同、`work_id` 相同或标题归一后相同（合并组写入 finding 的 notes） | 合并重复条目并统一编号 |
+| `D01` | academic_norm / normative_issue / minor | 两条及以上参考文献指向同一作品：DOI 相同、arXiv 相同、PMID 相同、`work_id` 相同或标题归一后相同（合并组写入 finding 的 notes）；同一作品的预印本/正式版本对（已归入版本组）不计入 D01，由 R04 处理 | 合并重复条目并统一编号 |
 | `D02` | academic_norm / normative_issue / minor | 参考文献条目从未被正文引用 | 删除未用条目或补充引用 |
 | `D03` | academic_norm / normative_issue / minor | 参考文献条目关键字段缺失（作者、标题、年份、出处均无法识别或明显残缺） | 补全文献元数据 |
 | `D05` | academic_norm / normative_issue / minor | 参考文献列表中出现重复编号 | 重新编号，保持唯一 |
 | `D06` | citation_support / insufficient_evidence / major | 作者-年份引用无法解析到任何参考文献条目 | 增加对应文献条目或修正作者/年份 |
+| `D07` | factual / fact_error / minor | 参考文献与其匹配来源记录的元数据不一致：年份、DOI（规范化后）、卷（volume）、期（issue）或页码（pages，规范化连字符后）任一不同；每处比较写入 `reference_checks`（`status: mismatch`），finding 附来源元数据证据 | 以出版社/来源记录为准核对并更正参考文献或改链正确版本 |
+| `D08` | factual / fact_error / major | 强标识符指向不同作品：来源按 DOI/arXiv/PMID 命中但标题词集合 Jaccard < 0.25；或来源按 `ref_hint` 关联而 DOI/arXiv/PMID 与参考文献冲突 | 核对标识符指向的文献与来源记录，更正标识符或重新关联来源 |
+| `D09` | academic_norm / normative_issue / minor | 参考文献标识符为占位符或明显非法（如 `10.xxxx/...`、`TBD`/`pending` 值、坏 DOI/URL 格式） | 换成可解析的真实标识符，无法确认时删除或人工核对 |
+| `D10` | citation_support / insufficient_evidence / minor | 作者-年份标记同时匹配多条不同作品（例如同姓氏同年份且未用 2019a/2019b 后缀区分）；脚本按确定性顺序选一条，但标出候选条目 `ref_ids` 供人工确认 | 改用数字编号，或在正文与文献表统一补年份后缀并核对真正支持句子的条目 |
+| `D11` | academic_norm / normative_issue / minor | 两条及以上参考文献标题高度相似（规范化词集合 Jaccard ≥ 0.75）但非精确重复，且不属于同一作品的预印本/正式版本对（版本对由 R04 处理） | 确认是否重复条目；同一作品则合并并更新正文编号，不同作品则修正标题/标识符/作者以免混淆 |
 
-编号解析优先级：`number`（数字标记精确匹配）→ `author_year` → `author_year_mismatch`（同姓氏年份不一致，并入 `D04`）→ `numeric_not_found`（`C01`）→ `unresolved`（`D06`）。每条正文引用产生一个 `Oxxx` occurrence，一个 occurrence 对一条参考文献产生一个 `Lxxx` link。引用标记识别支持中英文括号、`et al.`、`等`、连接词 `and`/`&`、年份后缀 `a/b` 等常见写法。
+编号解析优先级：`number`（数字标记精确匹配）→ `author_year` → `author_year_mismatch`（同姓氏年份不一致，并入 `D04`）→ `numeric_not_found`（`C01`）→ `unresolved`（`D06`）。每条正文引用产生一个 `Oxxx` occurrence，一个 occurrence 对一条参考文献产生一个 `Lxxx` link。引用标记识别支持中英文括号、`et al.`、`等`、连接词 `and`/`&`、年份后缀 `a/b` 等常见写法，并支持叙述式 `Smith et al. 2024`、中文 `王伟等（2021）` 与括号内多引用 `(A & B, 2019; C, 2020)`；解析前对拉丁字母做重音折叠（如 Müller→Muller、Öberg→Oberg）。参考文献条目解析卷（volume）、期（issue）、页码（pages）、年份后缀（year_suffix）与标识符问题（identifier_issues），也支持 `case.json` 中的结构化参考文献记录（authors/year/title/venue/volume/issue/pages/doi 等）。
+
+参考文献元数据核对：对每条能匹配到来源记录的参考文献，逐字段比较双方都提供的标题、年份、DOI（规范化后）、卷、期、页码，结果全部写入 `reference_checks`（`match`/`mismatch`/`uncertain`/`not_comparable`）；不一致触发 `D07`，强标识符指向不同作品触发 `D08`。此外识别占位符/非法标识符（`D09`）、作者-年份引用歧义（`D10`）与近重复标题条目（`D11`）。所有比较只使用输入材料中给出的值，不联网查询。
 
 ## 3. 数值与统计一致性（`rc_numbers.py` 的 `run_checks`）
 
@@ -69,7 +79,7 @@
 
 ## 4. 引文支持、来源可靠性与版本（`rc_support.py`）
 
-来源与参考文献的匹配（`source_links`）：`ref_hint` 直接命中编号；或 DOI / arXiv（忽略版本后缀 vN）/ PMID / `work_id` 相同；或标题词集合 Jaccard ≥ 0.6；或标题规范化完全相同（需至少 3 个标题词）。**强标识符冲突时强制不匹配**（DOI、arXiv、PMID 任一不同即跳过），避免把预印本与正式版或不同论文按相似标题混在一起。每条 link 会选择“权威来源版本”作为判定文本：优先正式发表版（有 DOI/期刊/非预印本、未撤稿），预印本仅在明确引用预印本版本时作为判定依据；仅当主张明确限定版本或含“preprint/预印本/medRxiv/bioRxiv/arXiv”等词且引用预印本时按预印本判定。
+来源与参考文献的匹配（`source_links`）：`ref_hint` 直接命中编号；或 DOI / arXiv（忽略版本后缀 vN）/ PMID / `work_id` 相同；或标题词集合 Jaccard ≥ 0.6；或标题规范化完全相同（需至少 3 个标题词）。**强标识符冲突时强制不匹配**（DOI、arXiv、PMID 任一不同即跳过），避免把预印本与正式版或不同论文按相似标题混在一起。每条 link 会选择“权威来源版本”作为判定文本：优先正式发表版（有 DOI/期刊/非预印本、未撤稿），预印本仅在明确引用预印本版本时作为判定依据；仅当主张明确限定版本或含“preprint/预印本/medRxiv/bioRxiv/arXiv”等词且引用预印本时按预印本判定。当来源按 `ref_hint` 绑定到参考文献而强标识符（DOI/arXiv/PMID）互相冲突，或按强标识符命中但标题 Jaccard < 0.25（`title_jaccard_reference_source_conflict`）时，记录为身份冲突并触发 `D08`。同一作品配对（共享强标识符或标题 Jaccard ≥ `title_match_jaccard_version`）归入版本组，不触发 `D01`/`D11`。
 
 | ID | Facet / 类型 / 严重度 | 触发条件与判定 |
 |---|---|---|
@@ -135,6 +145,7 @@ Verdict 聚合（每个 claim 一个 `support.verdict`，每个 link 一个 `ver
 
 - 仅做词法/模式/数值启发式，不做语义蕴含推理或世界知识判断；转述幅度大、隐喻、跨段落推理的主张可能漏报或误报（不确定时进入 `needs_review`/`uncertainties`，但并非所有语义错误都能被捕获）。
 - 不联网查询 DOI/撤稿/版本数据库；`R01`–`R04`、`E01`–`E03` 依赖输入中显式提供的元数据字段（`retracted`、`corrected`、`preprint`、`doi`、`arxiv`、`abstract`、`text` 等）。输入没标撤稿或没给正式版本时，脚本不会猜测。
+- `D07`/`D08` 仅把参考文献条目与输入 `sources` 中提供的元数据（年份、DOI、卷、期、页码、标题）逐字段比较，不向出版社或 DOI 注册库核验；某一方缺少某字段时不做该字段比较（不写入 mismatch）。发现不一致时 finding 标 `needs_review` 并在 `uncertainties` 说明列出的是输入记录值、正确值需查出版社记录；`D09` 只按模式识别占位符/明显非法标识符，不能证明一个格式合法的标识符真实存在。
 - 不解析图表坐标/图片中的数字，只解析 Markdown/文本管道表格与正文；扫描版 PDF 无 OCR。
-- 引用与来源匹配采用编号/作者-年份/标题/强标识符启发式；非标准引文格式或严重歧义的作者-年份对应可能无法完全还原。
+- 引用与来源匹配采用编号/作者-年份/标题/强标识符启发式（含重音折叠、叙述式/中文作者-年份、年份后缀）；非标准引文格式或严重歧义的作者-年份对应可能无法完全还原，作者-年份歧义会以 `D10` 与候选 `ref_ids` 暴露，供人工复核。
 - 规则无法覆盖所有统计报告风格（贝叶斯区间、非标准效应名、表格跨行列合并等），这些情况会在 `not_checked` 或 `uncertainties` 中说明，而不是伪造结论。

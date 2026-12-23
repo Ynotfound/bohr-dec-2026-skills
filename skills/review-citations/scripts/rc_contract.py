@@ -20,7 +20,7 @@ from rc_model import (
 DEFAULT_FIELDS = [
     "case_id", "status", "summary", "findings", "claims", "citation_links",
     "support_table", "references", "sources", "version_groups", "numeric_checks",
-    "norm_checks", "uncertainties", "not_checked", "method", "run_log",
+    "norm_checks", "reference_checks", "uncertainties", "not_checked", "method", "run_log",
     "change_records",
 ]
 
@@ -47,6 +47,8 @@ FIELD_ALIASES = {
     "numeric_consistency": "numeric_checks", "numeric_audit": "numeric_checks",
     "norm_checks": "norm_checks", "norms": "norm_checks", "norm_audit": "norm_checks",
     "normative_checks": "norm_checks", "normative_issues": "norm_checks", "academic_norm": "norm_checks",
+    "reference_checks": "reference_checks", "reference_verification": "reference_checks",
+    "reference_metadata_checks": "reference_checks", "bibliographic_checks": "reference_checks",
     "uncertainties": "uncertainties", "uncertainty": "uncertainties", "caveats": "uncertainties",
     "not_checked": "not_checked", "notchecked": "not_checked", "skipped": "not_checked",
     "unchecked": "not_checked", "out_of_scope": "not_checked", "excluded_checks": "not_checked",
@@ -246,6 +248,11 @@ def verify_result(result, bundle, segs):
             v = (c.get("support") or {}).get("verdict")
             if v in exp["verdict_counts"]:
                 exp["verdict_counts"][v] += 1
+        ref_checks = result.get("reference_checks")
+        exp["reference_checks_total"] = len(ref_checks) if isinstance(ref_checks, list) else 0
+        exp["reference_checks_mismatched"] = (
+            sum(1 for r in ref_checks if isinstance(r, dict) and r.get("status") == "mismatch")
+            if isinstance(ref_checks, list) else 0)
         for k, v in exp.items():
             if k not in summary:
                 errors.append(f"summary missing key: {k}")
@@ -458,10 +465,30 @@ def verify_result(result, bundle, segs):
                 if isinstance(ln, dict) and ln.get("verdict") not in VERDICTS:
                     errors.append(f"support_table link {ln.get('link_id')} has invalid verdict {ln.get('verdict')!r}")
 
-    # norm checks / uncertainties / not_checked / method / run_log / change_records
-    for k in ("norm_checks", "uncertainties", "not_checked"):
+    # norm checks / reference checks / uncertainties / not_checked / method / run_log / change_records
+    for k in ("norm_checks", "reference_checks", "uncertainties", "not_checked"):
         if not isinstance(result.get(k), list):
             errors.append(f"{k} must be a list")
+    ref_checks = result.get("reference_checks")
+    if isinstance(ref_checks, list):
+        for i, row in enumerate(ref_checks):
+            where = f"reference_checks[{i}]"
+            if not isinstance(row, dict):
+                errors.append(f"{where} is not an object")
+                continue
+            for k in ("ref_id", "field", "status"):
+                if not isinstance(row.get(k), str) or not row.get(k):
+                    errors.append(f"{where}: {k} missing")
+            if row.get("status") not in ("match", "mismatch", "uncertain", "not_comparable"):
+                errors.append(f"{where}: invalid status {row.get('status')!r}")
+            if row.get("ref_id") is not None and row.get("ref_id") not in ref_ids:
+                errors.append(f"{where}: ref_id {row.get('ref_id')!r} not in references")
+            sid = row.get("source_id")
+            if sid is not None and sid not in src_ids:
+                errors.append(f"{where}: source_id {sid!r} not in sources")
+            for k in ("reference_value", "source_value"):
+                if k in row and row.get(k) is not None and not isinstance(row.get(k), str):
+                    errors.append(f"{where}: {k} must be a string")
     for k in ("method", "run_log"):
         if not isinstance(result.get(k), dict):
             errors.append(f"{k} must be an object")
@@ -482,6 +509,7 @@ def verify_result(result, bundle, segs):
         "checks": {
             "findings": len(findings), "claims": len(claims), "citation_links": len(citation_links),
             "references": len(references), "sources": len(sources),
+            "reference_checks": len(ref_checks) if isinstance(ref_checks, list) else 0,
             "verified_evidence_items": n_verified,
             "contract_fields": list(bundle.get("contract_fields") or []),
             "documents": {d["name"]: len(d["text"]) for d in bundle.get("docs", [])},
@@ -616,6 +644,18 @@ def render_markdown(result):
                 tk=_md_cell(s.get("text_kind")), tc=_md_cell(s.get("text_chars")),
                 r=_md_cell(", ".join(s.get("ref_ids") or []) or "-"),
                 ret="yes" if s.get("retracted") else "no", cor="yes" if s.get("corrected") else "no"))
+        lines.append("")
+    rcheck = result.get("reference_checks") or []
+    if rcheck:
+        lines.append("### Reference metadata checks 参考文献元数据核对")
+        lines.append("")
+        lines.append("| Ref | Source | Field | Reference value | Source value | Status | Note |")
+        lines.append("|---|---|---|---|---|---|---|")
+        for rc in rcheck:
+            lines.append("| {r} | {s} | {f} | {rv} | {sv} | {st} | {nt} |".format(
+                r=_md_cell(rc.get("ref_id")), s=_md_cell(rc.get("source_id")), f=_md_cell(rc.get("field")),
+                rv=_md_cell(rc.get("reference_value")), sv=_md_cell(rc.get("source_value")),
+                st=_md_cell(rc.get("status")), nt=_md_cell(rc.get("note") or "")))
         lines.append("")
     vgs = result.get("version_groups") or []
     if vgs:
@@ -775,6 +815,14 @@ def render_html(result):
                          f"<td>{esc(s.get('text_kind'))} ({esc(s.get('text_chars'))} chars)</td>"
                          f"<td>{esc(', '.join(s.get('ref_ids') or []) or '-')}</td>"
                          f"<td>{'yes' if s.get('retracted') else 'no'}</td><td>{'yes' if s.get('corrected') else 'no'}</td></tr>")
+        parts.append("</table>")
+    if result.get("reference_checks"):
+        parts.append("<h3>Reference metadata checks</h3><table><tr><th>Ref</th><th>Source</th><th>Field</th>"
+                     "<th>Reference value</th><th>Source value</th><th>Status</th><th>Note</th></tr>")
+        for rc in result["reference_checks"]:
+            parts.append(f"<tr><td>{esc(rc.get('ref_id'))}</td><td>{esc(rc.get('source_id'))}</td><td>{esc(rc.get('field'))}</td>"
+                         f"<td>{esc(rc.get('reference_value'))}</td><td>{esc(rc.get('source_value'))}</td>"
+                         f"<td>{esc(rc.get('status'))}</td><td>{esc(rc.get('note') or '')}</td></tr>")
         parts.append("</table>")
     parts.append("<h2>5. Numeric consistency</h2>")
     if result.get("numeric_checks"):

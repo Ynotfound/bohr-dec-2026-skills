@@ -1,0 +1,4 @@
+interface:
+  display_name: "Search Coverage"
+  short_description: "Audit literature search coverage and classify missed references"
+  default_prompt: "Use $search-coverage to compute coverage against the frozen reference set, classify every missed record with query-level evidence, and verify whether supplementary searches actually reduced misses."

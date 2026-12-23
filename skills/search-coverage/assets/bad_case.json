@@ -1,0 +1,68 @@
+{
+  "case_id": "DEMO-BAD-001",
+  "note": "虚构合成样例（坏输入诊断演示）：记录包含无效查询式、未知字段、非列表命中、非法 DOI、重复 DOI 与未知状态；不对应任何真实文献。",
+  "reference_set": [
+    {
+      "ref_id": "B1",
+      "title": "Microplastic in synthetic lake sediment",
+      "authors": ["Doe, Jane"],
+      "year": 2021,
+      "doi": "10.5555/bad.2021.001",
+      "indexed_in": ["EuropePMC"]
+    },
+    {
+      "ref_id": "B2",
+      "title": "Microplastic in synthetic lake ice",
+      "authors": ["Roe, Rick"],
+      "year": 2021,
+      "doi": "not-a-doi",
+      "indexed_in": ["EuropePMC"],
+      "abstract": "Synthetic lake ice samples contained microplastic fragments."
+    },
+    {
+      "ref_id": "B3",
+      "title": "Duplicate record of B1",
+      "authors": ["Doe, Jane"],
+      "year": 2021,
+      "doi": "10.5555/BAD.2021.001"
+    },
+    {
+      "ref_id": "B4",
+      "title": "Synthetic record with unknown status",
+      "authors": ["Smith, Sam"],
+      "year": 2020,
+      "status": "maybe"
+    },
+    {
+      "ref_id": "B5",
+      "title": "Synthetic lake ice core record",
+      "authors": ["Tan, Mei"],
+      "year": 2020,
+      "doi": "10.5555/bad.2020.005",
+      "indexed_in": ["EuropePMC"],
+      "abstract": "Microplastic particles were counted in synthetic lake ice."
+    }
+  ],
+  "queries": [
+    {
+      "query_id": "BQ1",
+      "source": "EuropePMC",
+      "fields": ["title", "abstract"],
+      "date_from": 2020,
+      "date_to": 2022,
+      "query": "microplastic* AND (lake",
+      "hits": [
+        {"doi": "10.5555/bad.2021.001", "title": "Microplastic in synthetic lake sediment", "authors": ["Doe, J."], "year": 2021}
+      ]
+    },
+    {
+      "query_id": "BQ2",
+      "source": "EuropePMC",
+      "fields": ["title", "summary"],
+      "date_from": 2022,
+      "date_to": 2020,
+      "query": "microplastic* AND lake",
+      "hits": "not-a-list"
+    }
+  ]
+}

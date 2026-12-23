@@ -1,0 +1,104 @@
+# 规则与字段映射（search-coverage）
+
+本文件说明 `scripts/coverage.py` 读取什么、如何判定命中、覆盖率口径、漏检分类优先级与补检评估规则。所有规则离线、确定性、只依赖 Python 3.10+ 标准库。
+
+## 1. 输入结构
+
+工具接受一个 JSON 对象（例如 `/input/case.json`）。必需的是参考集列表，查询列表可缺省（缺省表示零命中）。字段名支持别名，且允许嵌套在 `input`、`case`、`materials` 等对象中（最多向下找 4 层）。
+
+| 逻辑对象 | 首选键名 | 允许别名 |
+| --- | --- | --- |
+| 参考集 | `reference_set` | `references`、`reference`、`known_set`、`gold_set`、`seed_papers`、`corpus` |
+| 查询组 | `iterations` | `queries`、`search_queries`、`search_log` |
+| 概念词表 | `concepts` | `synonym_groups`、`concept_lexicon` |
+| 案例标识 | `case_id` | `caseId`（可在嵌套层） |
+
+参考条目字段别名：
+
+| 字段 | 别名 | 说明 |
+| --- | --- | --- |
+| `ref_id` | `id`、`key`、`label`、`record_id`、`ref` | 缺省自动编号 `R01` 起；重复 `ref_id` 报错 |
+| `title` | `name` | 缺失给警告，不做标题匹配 |
+| `doi` | `DOI` | 归一化后须匹配 `^10\.\d{4,9}/\S+$`，否则记 `malformed_doi` 并告警 |
+| `pmid` / `arxiv` | `PMID` / `arxiv_id` | 数值化 / 去版本后缀 |
+| `authors` | `author`、`author_list` | 字符串按 `;` 分隔，或对象含 `family`/`last` |
+| `year` | `pub_year`、`publication_year`、`published`、`date` | 提取四位年份 |
+| `status` | `record_status`、`availability`、`usability` | 未知值按 `included` 处理并告警 |
+| `duplicate_of` | `dup_of` | 强制标为重复并排除 |
+| `indexed_in` | `sources`、`databases`、`available_in`、`indexed_sources` | 归一化为小写；用于来源库归因 |
+| `abstract` / `keywords` | `summary` / `keyword_terms` | 用于查询回放与同义词证据 |
+| `id_conflict` | `identifier_conflict` | 材料标注标识符冲突，直接归为标识异常 |
+
+状态映射：`retracted`/`withdrawn`/`撤稿` → `retracted`；`no_fulltext`/`unavailable`/`无法获取全文` → `no_fulltext`；`unusable`/`excluded` → `unusable`；`duplicate` → `duplicate`。
+
+查询条目字段别名：`query_id`（`id`、`qid`、`label`）、`source`（`database`、`db`）、`query`（`expression`、`query_string`、`terms`；列表会以 `AND` 连接）、`fields`（`search_fields`、`field_scope`；默认 `title,abstract`，`all` 展开为三者）、`date_from`/`date_to`（`from_year`、`start_year` 等）、`hits`（`results`、`records`、`returned`、`items`）。
+
+查询列表支持两种布局：
+- 扁平列表：用 `phase: "supplement"` 或 `iteration`/`round` 分组，第 0 组为初始轮，其余按编号为补检轮。
+- 迭代对象列表：每项含 `queries` 列表，第一组为初始轮，其余为补检轮。
+
+## 2. 查询式语法
+
+支持 `AND`/`OR`/`NOT`（大小写不敏感，亦支持 `&&`、`||`、`!`）、括号、双引号短语、词尾 `*` 前缀通配、相邻词隐式 `AND`。优先级 `NOT` > `AND` > `OR`。文本归一化：NFKD 去重音、小写、标点转空格、合并空白。短语与单词按空白分词边界匹配；通配符按 token 前缀匹配。空表达式、未闭合引号或括号、悬空 `NOT`、意外操作符都会产生可读的 `QueryError`；在 `run` 中该查询被标记为 `skipped_invalid_query` 写入 `diagnostics.errors`，其余查询继续执行，不整体崩溃。
+
+## 3. 命中判定
+
+1. 标识符：归一化后 DOI、PMID、arXiv 任一完全相等 → `matched_identifier`（置信度 1.0）。DOI 会去掉 `https://doi.org/`、`doi:` 前缀、尾部标点并转小写。
+2. 近似匹配（仅当没有标识符命中时）：
+   - 标题归一化后用 `difflib.SequenceMatcher` 求比值；缺失标题不参与。
+   - 年份差 ≤ 1（任一缺失视为兼容）；作者姓氏集合有交集（任一缺失视为兼容，防止漏配）。
+   - 比值 ≥ 0.86 → `matched_fuzzy`（`title_author_year`）。
+   - 比值在 [0.75, 0.86) → `needs_review`：保留候选证据，不计入覆盖率分子，单列为待复核遗漏。
+   - 双方都有 DOI 但不同且标题比值 ≥ 0.86 → 记为 `conflict`（不判命中），作为标识冲突证据。
+3. 排除条目：`status != included` 的参考条目不计入分母；若检索记录按标识符/近似匹配指向排除条目，写入 `diagnostics.excluded_record_hits`。
+4. 参考集外命中：无法对应任何参考条目的返回记录计入 `diagnostics.extra_candidates`，不进入分母。
+
+参考集内部去重：`status=included` 且 DOI 重复（`duplicate_reason=same_doi`）或标题+年份重复（`same_title_year`）时，后出现者标为 `duplicate` 并记录 `duplicate_of`。
+
+## 4. 覆盖率口径
+
+- 分母 = 参考集中 `status=included` 且未被判重的条目数（`coverage.eligible`）。
+- 分子 = `matched_identifier + matched_fuzzy`。
+- `coverage = round(matched / eligible, 4)`；`eligible = 0` 时为 `null`，不编造 0%。
+- `coverage_upper_with_review = round((matched + needs_review) / eligible, 4)` 给出待复核全部成立时的上界。
+- `miss_rate = round((eligible - matched) / eligible, 4)`。
+- 每轮迭代记录 `newly_matched`、`cumulative_matched`、`coverage`、`marginal_gain` 与补检 `idle` 标记。
+
+## 5. 漏检分类（残余遗漏）
+
+只对最终仍未命中的合格条目分类，按以下优先级取第一个成立者，并把每步回放证据写入 `evidence`：
+
+1. `identifier_anomaly`（记录标识异常）：DOI 非法、材料标注冲突、标题缺失、年份缺失，或存在标题高度相似但 DOI 冲突的检索记录。
+2. `date_window`（时间窗截断）：所有定义了时间窗的初始查询都因年份越界排除该记录（年份缺失时不会误判）。
+3. `source_gap`（来源库未收录或未检索）：参考记录标注了 `indexed_in`，而所有初始查询的来源都不在其中。
+4. `field_restriction`（检索字段限制过窄）：某查询在全部字段（title+abstract+keywords）上成立，但在其限定字段上不成立，且时间与来源约束通过。
+5. `synonym_gap`（查询词未覆盖同义表达）：概念词表中某概念已被查询的某个词覆盖，但该词不在记录已检字段中，且记录正文出现同一概念下查询未使用的其他词。
+6. `retrieval_gap`（查询应命中但结果未返回）：某查询按原字段回放记录成立，时间与来源约束也通过，但返回记录中没有它（执行/索引或来源实际覆盖异常）。
+7. `match_review`：处于近似匹配复核区间的条目（只在 `needs_review` 时使用）。
+8. `compound_or_unclear`：以上都不成立（例如多条查询各自卡在不同约束，或完全没有可回放的合法初始查询），证据给出最接近的查询与缺失词。
+
+分类优先级顺序同时保存在报告 `rules.miss_priority` 中，可被 `verify` 复核。
+
+## 6. 补检评估与停止规则
+
+- 每条查询记录：`hits_total`、去重后新增记录数 `new_record_count`、新解决的参考条目 `new_refs_resolved`、映射明细 `mapped_refs`、与更早查询命中集合完全相同的 `redundant_signature_of`。
+- 有效补检查询：`new_refs_resolved` 非空。空转补检：补检查询 `new_refs_resolved` 为空，原因分为 `no_new_records`（连新记录都没有，含重复命中集合）与 `new_records_no_reference_gain`（有新记录但不属于参考集）。
+- 补检轮次 `idle=true`：该轮至少有一条合法查询且未新增任何参考命中。`marginal_gain` 只按新增参考命中比例计算，不会因返回记录变多而虚增。
+- 停止建议 `supplement.recommended_stop`：
+  - 无补检轮 → `no_supplement_rounds`；
+  - 第一个空转补检轮 → `stop`，`iteration_id` 指向该轮；
+  - 全部命中 → `stop_complete`；
+  - 最后一轮有新增且仍有残余遗漏 → `continue`，并给出残余数量。
+
+## 7. 朴素基线对照
+
+`baseline` 字段同时给出两种口径（同一初始轮次与同一补检记录）：
+- `naive_result_defined`：以初始轮返回的去重记录数为分母、把未返回的已知文献当作不相关，覆盖率恒为 100%（无记录时为 `null`），漏报漏检数为 0；补检只要返回过记录就记为收益。
+- `verified_reference_denominator`：以合格参考集为分母，给出初始/最终覆盖率、真实漏检数与有效补检查询数。`summary.md` 与 `baseline` 子命令都输出这组对照。
+
+## 8. 边界与限制
+
+- 不做在线检索、不访问网络、不读取全文 PDF；只分析输入中给出的参考集、查询日志与概念词表。
+- 近似匹配只基于标题字符串相似度 + 年份 + 姓氏，不做语义嵌入；跨语言标题（中英混排）仅做字符级归一化，可能落入 `needs_review`。
+- 分类依赖输入中 `indexed_in`、`fields`、`date_from/date_to`、`concepts` 的真实性；缺失时宁可落到 `compound_or_unclear` 也不猜测。
+- 单次分析假定参考集已冻结；重复条目按“先出现者保留”处理并单列，不会静默合并。

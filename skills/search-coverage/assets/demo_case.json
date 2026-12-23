@@ -1,0 +1,252 @@
+{
+  "case_id": "DEMO-SC-001",
+  "research_question": "高山冰川与冰尘穴中微塑料/微纤维的沉降与输运（虚构合成样例）",
+  "note": "虚构合成样例：全部文献、作者、DOI、数据库返回均为自造，仅用于自测 Skill，不对应任何真实论文或真实数据库。",
+  "concepts": [
+    {
+      "concept": "microplastic_fibres",
+      "terms": ["microplastic", "microplastics", "microfibre", "microfibres", "microfiber", "microfibers"]
+    }
+  ],
+  "reference_set": [
+    {
+      "ref_id": "R01",
+      "title": "Microplastic deposition on alpine glacier surfaces",
+      "authors": ["Voss, Lena", "Keller, Tomas"],
+      "year": 2018,
+      "doi": "10.5555/gd.2018.101",
+      "indexed_in": ["EuropePMC", "Crossref"],
+      "include_reason": "虚构综述 A 引用"
+    },
+    {
+      "ref_id": "R02",
+      "title": "Cryoconite holes as sinks for atmospheric microfibres",
+      "authors": ["Ibarra, Nerea"],
+      "year": 2019,
+      "doi": "10.5555/gd.2019.102",
+      "abstract": "Airborne microfibres accumulate in cryoconite holes and persist after seasonal melt.",
+      "indexed_in": ["EuropePMC"],
+      "include_reason": "虚构综述 A 引用"
+    },
+    {
+      "ref_id": "R03",
+      "title": "Dust and microplastic transport in high-altitude snowpack",
+      "authors": ["Bauer, Felix"],
+      "year": 2016,
+      "doi": "10.5555/gd.2016.103",
+      "indexed_in": ["EuropePMC", "Crossref"],
+      "include_reason": "虚构指南 B 引用"
+    },
+    {
+      "ref_id": "R04",
+      "title": "Microplastic abundance in glacier-fed streams",
+      "authors": ["Sun, Wei"],
+      "year": 2020,
+      "doi": "10.5555/gd.2020.104",
+      "abstract": "We sampled glacier-fed streams for microplastic particles.",
+      "indexed_in": ["Scopus"],
+      "include_reason": "虚构综述 A 引用"
+    },
+    {
+      "ref_id": "R05",
+      "title": "Ablation-driven release of microplastics from ice cores",
+      "authors": ["Hansen, Ida"],
+      "year": 2021,
+      "doi": "10.5555/gd.2021.105",
+      "abstract": "Meltwater from glacier ice cores releases microplastics during ablation experiments.",
+      "indexed_in": ["EuropePMC"],
+      "include_reason": "虚构专家清单"
+    },
+    {
+      "ref_id": "R06",
+      "title": "Microplastic transport in glacial meltwater ponds",
+      "authors": ["Alvarez, Marta"],
+      "year": 2019,
+      "doi": "10.5555/gd.2019.106",
+      "abstract": "We measured microplastic transport in glacial meltwater ponds.",
+      "indexed_in": ["EuropePMC"],
+      "include_reason": "虚构综述 A 引用"
+    },
+    {
+      "ref_id": "R07",
+      "title": "Microplastic deposition in alpine ice",
+      "authors": ["Duarte, Ana"],
+      "year": 2020,
+      "doi": "10.5555/gd.2020.107",
+      "indexed_in": ["EuropePMC", "Crossref"],
+      "include_reason": "虚构指南 B 引用"
+    },
+    {
+      "ref_id": "R08",
+      "title": "Atmospheric microplastic deposition on glaciers",
+      "authors": ["Nakamura, Ken"],
+      "year": 2021,
+      "doi": "10.5555/gd.2021.108",
+      "indexed_in": ["Crossref"],
+      "include_reason": "虚构专家清单"
+    },
+    {
+      "ref_id": "R09",
+      "title": "Microplastic deposition on glacier surfaces: a field survey",
+      "authors": ["Marek, Ondrej"],
+      "year": 2020,
+      "doi": "10.5555/gd.2020.109",
+      "indexed_in": ["EuropePMC"],
+      "include_reason": "虚构专家清单"
+    },
+    {
+      "ref_id": "R10",
+      "title": "Microplastic deposition on glaciers",
+      "authors": ["Olsen, Per"],
+      "year": 2017,
+      "doi": "10.5555/gd.2017.110",
+      "status": "撤稿",
+      "include_reason": "虚构综述 A 旧版引用（已撤稿）"
+    },
+    {
+      "ref_id": "R11",
+      "title": "Microplastic deposition on alpine glacier surfaces (preprint)",
+      "authors": ["Voss, Lena"],
+      "year": 2017,
+      "doi": "https://doi.org/10.5555/GD.2018.101",
+      "include_reason": "与 R01 重复的预印本记录"
+    },
+    {
+      "ref_id": "R12",
+      "title": "Microplastic in glacier snow: a pilot study",
+      "authors": ["Klein, Eva"],
+      "year": 2019,
+      "doi": "10.5555/gd.2019.112",
+      "status": "无法获取全文",
+      "include_reason": "虚构专家清单（全文不可得）"
+    },
+    {
+      "ref_id": "R13",
+      "title": "Microplastic and sediment transport in glacier caves",
+      "authors": ["Rios, Pablo"],
+      "year": 2020,
+      "doi": "10.5555 gd 2020 113",
+      "indexed_in": ["EuropePMC"],
+      "include_reason": "虚构专家清单（标识符录入异常）"
+    },
+    {
+      "ref_id": "R14",
+      "title": "Ice cave sediment dynamics",
+      "authors": ["Chen, Li"],
+      "year": 2020,
+      "doi": "10.5555/gd.2020.114",
+      "indexed_in": ["EuropePMC"],
+      "include_reason": "虚构指南 B 引用"
+    }
+  ],
+  "iterations": [
+    {
+      "iteration_id": "I1",
+      "label": "initial",
+      "queries": [
+        {
+          "query_id": "Q1",
+          "source": "EuropePMC",
+          "fields": ["title"],
+          "date_from": 2018,
+          "date_to": 2023,
+          "query": "microplastic* AND glacier*",
+          "hits": [
+            {"doi": "10.5555/gd.2018.101", "title": "Microplastic deposition on alpine glacier surfaces", "authors": ["Voss, L."], "year": 2018},
+            {"doi": "10.5555/gd.2020.107", "title": "Microplastic deposition in alpine ice", "authors": ["Duarte, A."], "year": 2020},
+            {"title": "Microplastic pollution in urban rivers", "authors": ["Park, Jisoo"], "year": 2021}
+          ]
+        },
+        {
+          "query_id": "Q2",
+          "source": "Crossref",
+          "fields": ["title", "abstract"],
+          "date_from": 2018,
+          "date_to": 2023,
+          "query": "microplastic* AND (glacier* OR snow OR ice)",
+          "hits": [
+            {"title": "Atmospheric microplastics deposition on glaciers", "authors": ["Nakamura, K."], "year": 2021},
+            {"doi": "10.5555/gd.2017.110", "title": "Microplastic deposition on glaciers", "authors": ["Olsen, Per"], "year": 2017},
+            {"title": "Microplastic deposition on ice surfaces", "authors": ["Marek, O."], "year": 2020},
+            {"title": "Glacier tourism and sediment loads", "authors": ["Weber, Anja"], "year": 2019}
+          ]
+        },
+        {
+          "query_id": "Q3",
+          "source": "EuropePMC",
+          "fields": ["title", "abstract"],
+          "date_from": 2018,
+          "date_to": 2023,
+          "query": "microplastic* AND (deposition OR transport)",
+          "hits": [
+            {"title": "Deposition of atmospheric dust on snow", "authors": ["Fischer, Max"], "year": 2018}
+          ]
+        }
+      ]
+    },
+    {
+      "iteration_id": "I2",
+      "label": "supplement-1",
+      "queries": [
+        {
+          "query_id": "Q4",
+          "source": "EuropePMC",
+          "fields": ["title", "abstract"],
+          "date_from": 2015,
+          "date_to": 2024,
+          "query": "microplastics OR microfibres OR microfibers",
+          "hits": [
+            {"doi": "10.5555/gd.2019.102", "title": "Cryoconite holes as sinks for atmospheric microfibres", "authors": ["Ibarra, Nereida"], "year": 2019},
+            {"doi": "10.5555/gd.2016.103", "title": "Dust and microplastic transport in high-altitude snowpack", "authors": ["Bauer, Felix"], "year": 2016},
+            {"doi": "10.5555/gd.2021.105", "title": "Ablation-driven release of microplastics from ice cores", "authors": ["Hansen, Ida"], "year": 2021}
+          ]
+        },
+        {
+          "query_id": "Q5",
+          "source": "Scopus",
+          "fields": ["title", "abstract"],
+          "date_from": 2015,
+          "date_to": 2024,
+          "query": "microplastic* AND (glacier* OR stream OR meltwater)",
+          "hits": [
+            {"doi": "10.5555/gd.2020.104", "title": "Microplastic abundance in glacier-fed streams", "authors": ["Sun, Wei"], "year": 2020}
+          ]
+        }
+      ]
+    },
+    {
+      "iteration_id": "I3",
+      "label": "supplement-2",
+      "queries": [
+        {
+          "query_id": "Q6",
+          "source": "EuropePMC",
+          "fields": ["title", "abstract"],
+          "date_from": 2015,
+          "date_to": 2024,
+          "query": "microplastic* AND transport",
+          "hits": [
+            {"doi": "10.5555/gd.2019.106", "title": "Microplastic transport in glacial meltwater ponds", "authors": ["Alvarez, Marta"], "year": 2019}
+          ]
+        }
+      ]
+    },
+    {
+      "iteration_id": "I4",
+      "label": "supplement-3",
+      "queries": [
+        {
+          "query_id": "Q7",
+          "source": "EuropePMC",
+          "fields": ["title", "abstract"],
+          "date_from": 2015,
+          "date_to": 2024,
+          "query": "microplastic* AND transport",
+          "hits": [
+            {"doi": "10.5555/gd.2019.106", "title": "Microplastic transport in glacial meltwater ponds", "authors": ["Alvarez, Marta"], "year": 2019}
+          ]
+        }
+      ]
+    }
+  ]
+}

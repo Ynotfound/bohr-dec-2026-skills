@@ -1,0 +1,583 @@
+"""Regression tests for the search-coverage skill (synthetic data only)."""
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+ROOT = Path(__file__).resolve().parents[1]
+SKILL = ROOT / "skills" / "search-coverage"
+CLI = SKILL / "scripts" / "coverage.py"
+DEMO = SKILL / "assets" / "demo_case.json"
+BAD = SKILL / "assets" / "bad_case.json"
+
+_spec = importlib.util.spec_from_file_location("cov_core", str(SKILL / "scripts" / "cov_core.py"))
+core = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(core)
+
+
+def ref(rid, title="", **kw):
+    item = {"ref_id": rid, "title": title}
+    item.update(kw)
+    return item
+
+
+def hit(title="", **kw):
+    item = {"title": title}
+    item.update(kw)
+    return item
+
+
+def query(qid, expr, hits, **kw):
+    item = {"query_id": qid, "source": kw.pop("source", "EuropePMC"),
+            "fields": kw.pop("fields", ["title", "abstract"]), "query": expr, "hits": hits}
+    item.update(kw)
+    return item
+
+
+def make_case(refs, queries, concepts=None, case_id="T-001"):
+    data = {"case_id": case_id, "research_question": "synthetic test",
+            "reference_set": refs, "queries": queries}
+    if concepts is not None:
+        data["concepts"] = concepts
+    return data
+
+
+def run_core(data):
+    return core.run_case(json.loads(json.dumps(data)))
+
+
+def miss_map(report):
+    return {m["ref_id"]: m for m in report["misses"]}
+
+
+class SearchCoverageTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="sc-test-")
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def write_case(self, data, name="case.json"):
+        path = self.tmp / name
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8", newline="\n")
+        return str(path)
+
+    def cli(self, *args):
+        return subprocess.run([sys.executable, "-B", str(CLI), *args],
+                              capture_output=True, text=True, encoding="utf-8")
+
+    def test_01_demo_run_and_verify(self):
+        out = self.tmp / "out"
+        proc = self.cli("run", str(DEMO), str(out))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["schema"], "search-coverage-report/1.0")
+        self.assertEqual(report["case_id"], "DEMO-SC-001")
+        self.assertEqual(report["coverage"]["eligible"], 11)
+        self.assertEqual(report["coverage"]["matched"], 8)
+        self.assertEqual(report["coverage"]["coverage"], 0.7273)
+        self.assertEqual(report["coverage"]["matched_identifier"], 7)
+        self.assertEqual(report["coverage"]["matched_fuzzy"], 1)
+        self.assertEqual(report["coverage"]["needs_review"], 1)
+        self.assertEqual(report["coverage"]["coverage_upper_with_review"], 0.8182)
+        self.assertEqual(report["iterations"][0]["coverage"], 0.2727)
+        self.assertEqual(len(report["iterations"][0]["newly_matched"]), 3)
+        self.assertTrue(report["iterations"][3]["idle"])
+        categories = {key: value["category"] for key, value in miss_map(report).items()}
+        self.assertEqual(categories, {"R09": "match_review", "R13": "identifier_anomaly",
+                                      "R14": "compound_or_unclear"})
+        stop = report["supplement"]["recommended_stop"]
+        self.assertEqual(stop["decision"], "stop")
+        self.assertEqual(stop["iteration_id"], "I4")
+        idle_ids = [item["query_id"] for item in report["supplement"]["idle_queries"]]
+        self.assertEqual(idle_ids, ["Q7"])
+        self.assertEqual(report["supplement"]["duplicate_signatures"][0]["same_as"], "Q6")
+        self.assertEqual(report["reference_summary"]["excluded_count"], 3)
+        self.assertEqual(report["baseline"]["naive_result_defined"]["unique_returned_records"], 8)
+        self.assertEqual(report["baseline"]["naive_result_defined"]["coverage"], 1.0)
+        self.assertEqual(report["baseline"]["naive_result_defined"]["misses_reported"], 0)
+        self.assertEqual(report["baseline"]["naive_result_defined"]["supplement_queries_claimed_as_gain"], 4)
+        verified = report["baseline"]["verified_reference_denominator"]
+        self.assertEqual(verified["initial_coverage"], 0.2727)
+        self.assertEqual(verified["effective_supplement_queries"], 3)
+        self.assertEqual(report["diagnostics"]["extra_candidates_count"], 3)
+        self.assertEqual(len(report["diagnostics"]["excluded_record_hits"]), 1)
+        verify = self.cli("verify", str(DEMO), str(out))
+        self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
+        result = json.loads(verify.stdout)
+        self.assertTrue(result["ok"])
+        self.assertGreaterEqual(len(result["checks"]), 12)
+        summary = (out / "summary.md").read_text(encoding="utf-8")
+        self.assertIn("72.73%", summary)
+        self.assertIn("朴素基线对照", summary)
+
+    def test_02_identifier_normalization(self):
+        refs = [
+            ref("R1", "Alpha study", doi="10.5555/abc.001", year=2020, authors=["Lee, Min"]),
+            ref("R2", "Beta study", pmid="12345678", year=2021, authors=["Kim, Ho"]),
+            ref("R3", "Gamma study", arxiv="2101.00001", year=2021, authors=["Park, Su"]),
+        ]
+        hits = [
+            hit("Alpha study renamed", doi="https://doi.org/10.5555/ABC.001"),
+            hit("Beta study renamed", pmid="PMID: 12345678"),
+            hit("Gamma study renamed", arxiv="arXiv:2101.00001v3"),
+        ]
+        report = run_core(make_case(refs, [query("Q1", "study", hits)]))
+        self.assertEqual(report["coverage"]["matched_identifier"], 3)
+        self.assertEqual(report["coverage"]["coverage"], 1.0)
+        self.assertEqual(report["misses"], [])
+
+    def test_03_fuzzy_accept_and_below_review(self):
+        refs = [
+            ref("R1", "Atmospheric deposition of microplastics on alpine glaciers",
+                year=2020, authors=["Voss, Lena"]),
+            ref("R2", "Sediment transport in glacial streams", year=2020, authors=["Bauer, Felix"]),
+        ]
+        hits = [
+            hit("Atmospheric deposition of microplastic on alpine glacier", year=2021, authors=["Voss, L."]),
+            hit("Urban river pollution monitoring", year=2020, authors=["Bauer, F."]),
+        ]
+        report = run_core(make_case(refs, [query("Q1", "microplastic*", hits)]))
+        rows = {row["ref_id"]: row for row in report["references"]}
+        self.assertEqual(rows["R1"]["hit_status"], "matched_fuzzy")
+        self.assertEqual(rows["R1"]["first_match"]["method"], "title_author_year")
+        self.assertGreaterEqual(rows["R1"]["first_match"]["similarity"], 0.86)
+        self.assertEqual(rows["R2"]["hit_status"], "missed")
+
+    def test_04_review_band_is_not_counted(self):
+        refs = [ref("R1", "Microplastic deposition on glacier surfaces: a field survey",
+                    year=2020, authors=["Marek, Ondrej"])]
+        hits = [hit("Microplastic deposition on ice surfaces", year=2020, authors=["Marek, O."])]
+        report = run_core(make_case(refs, [query("Q1", "microplastic* AND deposition", hits)]))
+        self.assertEqual(report["coverage"]["matched"], 0)
+        self.assertEqual(report["coverage"]["needs_review"], 1)
+        self.assertEqual(report["coverage"]["coverage"], 0.0)
+        self.assertEqual(report["coverage"]["coverage_upper_with_review"], 1.0)
+        miss = miss_map(report)["R1"]
+        self.assertEqual(miss["status"], "needs_review")
+        self.assertEqual(miss["category"], "match_review")
+        self.assertGreaterEqual(miss["evidence"]["candidate"]["similarity"], 0.75)
+        self.assertLess(miss["evidence"]["candidate"]["similarity"], 0.86)
+
+    def test_05_author_and_year_guards(self):
+        title_a = "Microplastic deposition on alpine glacier surfaces"
+        title_b = "Microplastic deposition on alpine glacier snowfields"
+        refs = [
+            ref("R1", title_a, year=2020, authors=["Voss, Lena"]),
+            ref("R2", title_b, year=2020, authors=["Voss, Lena"]),
+        ]
+        hits = [
+            hit(title_a, year=2020, authors=["Keller, Tomas"]),
+            hit(title_b, year=2024, authors=["Voss, L."]),
+        ]
+        report = run_core(make_case(refs, [query("Q1", "microplastic*", hits)]))
+        rows = {row["ref_id"]: row for row in report["references"]}
+        self.assertEqual(rows["R1"]["hit_status"], "missed")
+        self.assertEqual(rows["R2"]["hit_status"], "missed")
+        self.assertEqual(report["coverage"]["matched"], 0)
+
+    def test_06_excluded_and_duplicate_references(self):
+        refs = [
+            ref("R1", "Microplastic in glacier ice", year=2020, doi="10.5555/x.001", authors=["Voss, Lena"]),
+            ref("R2", "Microplastic in glacier ice (preprint)", year=2019, doi="10.5555/X.001", authors=["Voss, Lena"]),
+            ref("R3", "Microplastic in glacier snow", year=2020, doi="10.5555/x.003", status="Retracted"),
+            ref("R4", "Microplastic in glacier air", year=2020, doi="10.5555/x.004", status="无法获取全文"),
+            ref("R5", "Microplastic duplicate pointer", year=2020, doi="10.5555/x.005", duplicate_of="R1"),
+            ref("R6", "Microplastic in glacier lakes", year=2020, doi="10.5555/x.006", status="maybe"),
+        ]
+        hits = [
+            hit("Microplastic in glacier snow", doi="10.5555/x.003", year=2020),
+            hit("Microplastic in glacier ice", doi="10.5555/x.001", year=2020),
+        ]
+        report = run_core(make_case(refs, [query("Q1", "microplastic* AND glacier", hits)]))
+        self.assertEqual(report["reference_summary"]["eligible"], 2)
+        rows = {row["ref_id"]: row for row in report["references"]}
+        self.assertEqual(rows["R1"]["hit_status"], "matched_identifier")
+        self.assertEqual(rows["R2"]["role"], "excluded")
+        self.assertEqual(rows["R2"]["duplicate_of"], "R1")
+        self.assertEqual(rows["R2"]["duplicate_reason"], "same_doi")
+        self.assertEqual(rows["R3"]["exclusion_reason"], "retracted")
+        self.assertEqual(rows["R4"]["exclusion_reason"], "no_fulltext")
+        self.assertEqual(rows["R5"]["exclusion_reason"], "duplicate")
+        self.assertEqual(rows["R5"]["duplicate_of"], "R1")
+        self.assertEqual(rows["R6"]["role"], "eligible")
+        self.assertEqual(report["coverage"]["eligible"], 2)
+        self.assertEqual(report["coverage"]["matched"], 1)
+        excluded_hit = report["diagnostics"]["excluded_record_hits"]
+        self.assertEqual(len(excluded_hit), 1)
+        self.assertEqual(excluded_hit[0]["ref_id"], "R3")
+        self.assertTrue(any("unknown status" in w for w in report["diagnostics"]["warnings"]))
+
+    def test_07_doi_conflict_is_identifier_anomaly(self):
+        title = "Microplastic deposition on synthetic glaciers"
+        refs = [ref("R1", title, year=2020, doi="10.5555/conf.001", authors=["Voss, Lena"])]
+        hits = [hit(title, year=2020, doi="10.5555/conf.999", authors=["Voss, Lena"])]
+        report = run_core(make_case(refs, [query("Q1", "microplastic* AND deposition", hits)]))
+        self.assertEqual(report["coverage"]["matched"], 0)
+        miss = miss_map(report)["R1"]
+        self.assertEqual(miss["category"], "identifier_anomaly")
+        self.assertEqual(miss["evidence"]["conflicts"][0]["hit_doi"], "10.5555/conf.999")
+        self.assertEqual(miss["evidence"]["conflicts"][0]["query_id"], "Q1")
+
+    def test_08_miss_date_window(self):
+        refs = [ref("R1", "Microplastic transport in snowpack", year=2016,
+                    authors=["Bauer, Felix"], indexed_in=["EuropePMC"], abstract="microplastic transport")]
+        report = run_core(make_case(refs, [
+            query("Q1", "microplastic* AND transport", [], date_from=2018, date_to=2023),
+            query("Q2", "microplastic* OR snow", [], date_from=2019, date_to=2024),
+        ]))
+        miss = miss_map(report)["R1"]
+        self.assertEqual(miss["category"], "date_window")
+        self.assertEqual(len(miss["evidence"]["queries"]), 2)
+        self.assertEqual(miss["evidence"]["queries"][0]["ref_year"], 2016)
+
+    def test_09_miss_source_gap(self):
+        refs = [ref("R1", "Microplastic in glacier-fed streams", year=2020,
+                    authors=["Sun, Wei"], indexed_in=["Scopus"], abstract="microplastic streams")]
+        report = run_core(make_case(refs, [
+            query("Q1", "microplastic* AND stream*", [], source="EuropePMC"),
+            query("Q2", "microplastic*", [], source="Crossref"),
+        ]))
+        miss = miss_map(report)["R1"]
+        self.assertEqual(miss["category"], "source_gap")
+        self.assertEqual(miss["evidence"]["indexed_in"], ["scopus"])
+        self.assertEqual(miss["evidence"]["queried_sources"], ["crossref", "europepmc"])
+
+    def test_10_miss_field_restriction(self):
+        refs = [ref("R1", "Ablation-driven release of microplastics from ice cores", year=2021,
+                    authors=["Hansen, Ida"], indexed_in=["EuropePMC"],
+                    abstract="Meltwater from glacier ice cores releases microplastics during ablation.")]
+        report = run_core(make_case(refs, [
+            query("Q1", "microplastic* AND glacier*", [], fields=["title"]),
+        ]))
+        miss = miss_map(report)["R1"]
+        self.assertEqual(miss["category"], "field_restriction")
+        self.assertEqual(miss["evidence"]["query_id"], "Q1")
+        self.assertEqual(miss["evidence"]["fields_searched"], ["title"])
+        self.assertEqual(miss["evidence"]["fields_satisfied"], ["abstract"])
+
+    def test_11_miss_synonym_gap(self):
+        refs = [ref("R1", "Cryoconite holes as sinks for atmospheric microfibres", year=2019,
+                    authors=["Ibarra, Nerea"], indexed_in=["EuropePMC"],
+                    abstract="Airborne microfibres accumulate in cryoconite holes.")]
+        concepts = [{"concept": "microplastic_fibres",
+                     "terms": ["microplastic", "microplastics", "microfibre", "microfibres"]}]
+        report = run_core(make_case(refs, [query("Q1", "microplastic* AND cryoconite", [])], concepts))
+        miss = miss_map(report)["R1"]
+        self.assertEqual(miss["category"], "synonym_gap")
+        pair = miss["evidence"]["pairs"][0]
+        self.assertEqual(pair["concept"], "microplastic_fibres")
+        self.assertEqual(pair["query_term"], "microplastic")
+        self.assertEqual(pair["ref_term"], "microfibres")
+        self.assertIn("title", pair["found_in"])
+
+    def test_12_miss_retrieval_gap(self):
+        refs = [ref("R1", "Microplastic transport in glacial meltwater ponds", year=2019,
+                    authors=["Alvarez, Marta"], indexed_in=["EuropePMC"],
+                    abstract="We measured microplastic transport in glacial meltwater ponds.")]
+        report = run_core(make_case(refs, [
+            query("Q1", "microplastic* AND transport", [], source="EuropePMC",
+                  fields=["title", "abstract"], date_from=2018, date_to=2023),
+        ]))
+        miss = miss_map(report)["R1"]
+        self.assertEqual(miss["category"], "retrieval_gap")
+        self.assertEqual(miss["evidence"]["queries"][0]["query_id"], "Q1")
+
+    def test_13_miss_identifier_anomaly_and_compound(self):
+        refs = [
+            ref("R1", "Microplastic and sediment transport in glacier caves", year=2020,
+                doi="10.5555 gd 2020 113", indexed_in=["EuropePMC"]),
+            ref("R2", "Microplastic study without year", indexed_in=["EuropePMC"]),
+            ref("R3", "Ice cave sediment dynamics", year=2020, indexed_in=["EuropePMC"],
+                abstract="Sediment dynamics in ice caves."),
+        ]
+        report = run_core(make_case(refs, [query("Q1", "microplastic* AND glacier*", [],
+                                                 date_from=2018, date_to=2023)]))
+        misses = miss_map(report)
+        self.assertEqual(misses["R1"]["category"], "identifier_anomaly")
+        self.assertTrue(any("DOI" in reason for reason in misses["R1"]["evidence"]["reasons"]))
+        self.assertEqual(misses["R2"]["category"], "identifier_anomaly")
+        self.assertTrue(any("年份" in reason for reason in misses["R2"]["evidence"]["reasons"]))
+        self.assertEqual(misses["R3"]["category"], "compound_or_unclear")
+        self.assertEqual(misses["R3"]["evidence"]["closest_query"], "Q1")
+        self.assertIn("microplastic*", misses["R3"]["evidence"]["missing_terms"])
+    def test_14_query_replay_boolean_semantics(self):
+        ast = core.parse_query("alpha OR beta AND gamma")
+        self.assertTrue(core.evaluate_query(ast, "alpha only"))
+        self.assertFalse(core.evaluate_query(ast, "beta only"))
+        self.assertTrue(core.evaluate_query(ast, "beta gamma"))
+        ast = core.parse_query("(alpha OR beta) AND NOT gamma")
+        self.assertTrue(core.evaluate_query(ast, "alpha delta"))
+        self.assertFalse(core.evaluate_query(ast, "alpha gamma"))
+        ast = core.parse_query('"micro plastic" AND micro*')
+        self.assertTrue(core.evaluate_query(ast, "Micro-plastic debris in microfibres"))
+        self.assertFalse(core.evaluate_query(ast, "micro plastics debris"))
+        self.assertTrue(core.evaluate_query(core.parse_query("glacier snow"), "snow on a glacier"))
+        for bad in ["", "   ", "microplastic* AND (glacier", '"unbalanced', "AND glacier", "NOT"]:
+            with self.assertRaises(core.QueryError) as ctx:
+                core.parse_query(bad)
+            self.assertTrue(str(ctx.exception))
+
+    def test_15_supplement_effective_idle_and_repeat_signature(self):
+        refs = [ref("R1", "Microplastic in synthetic lake", year=2020, doi="10.5555/s.001",
+                    authors=["Doe, Jane"])]
+        hit_r1 = hit("Microplastic in synthetic lake", doi="10.5555/s.001", year=2020)
+        hit_noise = hit("Unrelated river sediment study", year=2019)
+        data = make_case(refs, [])
+        data["iterations"] = [
+            {"iteration_id": "I1", "label": "initial", "queries": [
+                query("Q1", "microplastic*", [], fields=["title"]),
+            ]},
+            {"iteration_id": "I2", "label": "supplement-1", "queries": [
+                query("Q2", "microplastic*", [hit_r1], fields=["title"]),
+                query("Q3", "microplastic* AND lake", [hit_r1], fields=["title"]),
+                query("Q4", "microplastic* OR sediment", [hit_noise], fields=["title"]),
+            ]},
+            {"iteration_id": "I3", "label": "supplement-2", "queries": [
+                query("Q5", "microplastic* OR sediment", [hit_noise], fields=["title"]),
+            ]},
+        ]
+        report = run_core(data)
+        self.assertEqual(report["iterations"][0]["marginal_gain"], 0.0)
+        self.assertFalse(report["iterations"][1]["idle"])
+        self.assertEqual(report["iterations"][1]["marginal_gain"], 1.0)
+        self.assertTrue(report["iterations"][2]["idle"])
+        self.assertEqual(report["iterations"][2]["marginal_gain"], 0.0)
+        self.assertEqual(report["coverage"]["coverage"], 1.0)
+        effective = [item["query_id"] for item in report["supplement"]["effective_queries"]]
+        self.assertEqual(effective, ["Q2"])
+        idle = {item["query_id"]: item for item in report["supplement"]["idle_queries"]}
+        self.assertEqual(idle["Q3"]["reason"], "no_new_records")
+        self.assertEqual(idle["Q3"]["redundant_signature_of"], "Q2")
+        self.assertEqual(idle["Q4"]["reason"], "new_records_no_reference_gain")
+        self.assertEqual(idle["Q5"]["redundant_signature_of"], "Q4")
+        self.assertEqual(report["reference_summary"]["excluded_count"], 0)
+
+    def test_16_stop_rule_variants(self):
+        ref_complete = make_case(
+            [ref("R1", "Microplastic in synthetic lake", year=2020, doi="10.5555/c.001", authors=["Doe, Jane"])],
+            [])
+        ref_complete["iterations"] = [
+            {"iteration_id": "I1", "label": "initial", "queries": [query("Q1", "microplastic*", [])]},
+            {"iteration_id": "I2", "label": "supplement-1", "queries": [
+                query("Q2", "microplastic* AND lake",
+                      [hit("Microplastic in synthetic lake", doi="10.5555/c.001", year=2020)])]},
+        ]
+        stop = run_core(ref_complete)["supplement"]["recommended_stop"]
+        self.assertEqual(stop["decision"], "stop_complete")
+        self.assertEqual(stop["iteration_id"], "I2")
+        self.assertEqual(stop["residual_misses"], 0)
+        ref_continue = make_case(
+            [
+                ref("R1", "Microplastic in synthetic lake", year=2020, doi="10.5555/c.002", authors=["Doe, Jane"]),
+                ref("R2", "Ice cave sediment dynamics", year=2020, indexed_in=["EuropePMC"]),
+            ],
+            [])
+        ref_continue["iterations"] = [
+            {"iteration_id": "I1", "label": "initial", "queries": [query("Q1", "microplastic*", [])]},
+            {"iteration_id": "I2", "label": "supplement-1", "queries": [
+                query("Q2", "microplastic* AND lake",
+                      [hit("Microplastic in synthetic lake", doi="10.5555/c.002", year=2020)])]},
+        ]
+        stop = run_core(ref_continue)["supplement"]["recommended_stop"]
+        self.assertEqual(stop["decision"], "continue")
+        self.assertEqual(stop["residual_misses"], 1)
+        ref_single = run_core(make_case(
+            [ref("R1", "Microplastic in synthetic lake", year=2020, doi="10.5555/c.003")],
+            [query("Q1", "microplastic*", [])]))
+        self.assertEqual(ref_single["supplement"]["recommended_stop"]["decision"], "no_supplement_rounds")
+
+    def test_17_invalid_query_skipped_with_error(self):
+        refs = [ref("R1", "Microplastic synthetic study", year=2020, doi="10.5555/q.001",
+                    authors=["Doe, Jane"])]
+        report = run_core(make_case(refs, [
+            query("Q1", "microplastic* AND (lake", []),
+            query("Q2", "microplastic*", [hit("Microplastic synthetic study", doi="10.5555/q.001", year=2020)]),
+        ]))
+        self.assertEqual(report["coverage"]["matched"], 1)
+        self.assertEqual(report["coverage"]["coverage"], 1.0)
+        errors = report["diagnostics"]["errors"]
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0]["query_id"], "Q1")
+        self.assertIn("parenthes", errors[0]["error"])
+        statuses = {q["query_id"]: q["status"] for q in report["query_stats"]}
+        self.assertEqual(statuses["Q1"], "skipped_invalid_query")
+        self.assertEqual(statuses["Q2"], "ok")
+        self.assertTrue(any("Q1" in w and "skipped" in w for w in report["diagnostics"]["warnings"]))
+        result = core.verify_report(make_case(refs, [
+            query("Q1", "microplastic* AND (lake", []),
+            query("Q2", "microplastic*", [hit("Microplastic synthetic study", doi="10.5555/q.001", year=2020)]),
+        ]), report)
+        self.assertTrue(result["ok"], [c for c in result["checks"] if not c["ok"]])
+
+    def test_18_cli_error_messages(self):
+        missing = self.tmp / "no_refs.json"
+        missing.write_text(json.dumps({"case_id": "X", "queries": []}), encoding="utf-8")
+        proc = self.cli("run", str(missing), str(self.tmp / "o1"))
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("no reference list found", proc.stderr)
+        broken = self.tmp / "broken.json"
+        broken.write_text('{"case_id": "X", "reference_set": [', encoding="utf-8")
+        proc = self.cli("inspect", str(broken))
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("invalid JSON", proc.stderr)
+        proc = self.cli("run", str(self.tmp / "absent.json"), str(self.tmp / "o2"))
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("not found", proc.stderr)
+        array_file = self.tmp / "array.json"
+        array_file.write_text("[1, 2, 3]", encoding="utf-8")
+        proc = self.cli("inspect", str(array_file))
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("JSON object", proc.stderr)
+        proc = self.cli("frobnicate")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("unknown command", proc.stderr)
+        proc = self.cli("--help")
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("usage:", proc.stdout)
+
+    def test_19_bom_input_accepted(self):
+        data = make_case([ref("R1", "Microplastic in synthetic ice", year=2020, doi="10.5555/b.001")],
+                         [query("Q1", "microplastic*", [
+                             hit("Microplastic in synthetic ice", doi="10.5555/b.001", year=2020)])])
+        path = self.tmp / "bom.json"
+        path.write_bytes(b"\xef\xbb\xbf" + json.dumps(data, ensure_ascii=False).encode("utf-8"))
+        out = self.tmp / "out-bom"
+        proc = self.cli("run", str(path), str(out))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        brief = json.loads(proc.stdout)
+        self.assertEqual(brief["coverage"], 1.0)
+        report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["case_id"], "T-001")
+
+    def test_20_verify_detects_tampering(self):
+        out = self.tmp / "out-tamper"
+        self.assertEqual(self.cli("run", str(DEMO), str(out)).returncode, 0)
+        report_path = out / "report.json"
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        report["coverage"]["missed"] = 5
+        report_path.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+        proc = self.cli("verify", str(DEMO), str(out))
+        self.assertEqual(proc.returncode, 1)
+        result = json.loads(proc.stdout)
+        self.assertFalse(result["ok"])
+        failed = [check["name"] for check in result["checks"] if not check["ok"]]
+        self.assertIn("coverage_arithmetic", failed)
+        self.assertIn("report_matches_recomputation", failed)
+        report_path.unlink()
+        proc = self.cli("verify", str(DEMO), str(out))
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("report.json not found", proc.stderr)
+
+    def test_21_determinism_byte_identical(self):
+        out1 = self.tmp / "det1"
+        out2 = self.tmp / "det2"
+        self.assertEqual(self.cli("demo", str(out1)).returncode, 0)
+        self.assertEqual(self.cli("demo", str(out2)).returncode, 0)
+        self.assertEqual((out1 / "report.json").read_bytes(), (out2 / "report.json").read_bytes())
+        self.assertEqual((out1 / "summary.md").read_bytes(), (out2 / "summary.md").read_bytes())
+        data = json.loads(BAD.read_text(encoding="utf-8"))
+        self.assertEqual(json.dumps(run_core(data), sort_keys=True), json.dumps(run_core(data), sort_keys=True))
+
+    def test_22_inspect_aliases_and_nested_paths(self):
+        data = {
+            "case_id": "NEST-1",
+            "materials": {"gold_set": [{
+                "id": "N1", "title": "Microplastic in synthetic ice", "year": 2020,
+                "doi": "10.5555/n.001", "authors": ["Doe, Jane"]}]},
+            "search_log": [{
+                "id": "NQ1", "database": "EuropePMC", "query_string": "microplastic*",
+                "results": [{"title": "Microplastic in synthetic ice", "doi": "10.5555/n.001", "year": 2020}]}],
+        }
+        path = self.write_case(data, "nested.json")
+        proc = self.cli("inspect", path)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        info = json.loads(proc.stdout)
+        self.assertEqual(info["reference_list_path"], "$.materials.gold_set")
+        self.assertEqual(info["query_list_path"], "$.search_log")
+        self.assertEqual(info["reference_count"], 1)
+        self.assertEqual(info["query_layout"], "flat")
+        self.assertEqual(info["query_count"], 1)
+        self.assertTrue(info["ready_to_run"])
+        report = run_core(data)
+        self.assertEqual(report["case_id"], "NEST-1")
+        self.assertEqual(report["coverage"]["matched"], 1)
+        self.assertEqual(report["coverage"]["coverage"], 1.0)
+        proc = self.cli("inspect", str(BAD))
+        self.assertEqual(proc.returncode, 0)
+        bad_info = json.loads(proc.stdout)
+        self.assertEqual(len(bad_info["invalid_queries"]), 1)
+        self.assertEqual(bad_info["invalid_queries"][0]["query_id"], "BQ1")
+
+    def test_23_bad_case_runs_with_diagnostics(self):
+        out = self.tmp / "out-bad"
+        proc = self.cli("run", str(BAD), str(out))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(report["diagnostics"]["errors"]), 1)
+        self.assertGreaterEqual(len(report["diagnostics"]["warnings"]), 5)
+        rows = {row["ref_id"]: row for row in report["references"]}
+        self.assertEqual(rows["B2"]["hit_status"], "missed")
+        self.assertEqual(rows["B3"]["exclusion_reason"], "duplicate")
+        self.assertEqual(rows["B3"]["duplicate_of"], "B1")
+        self.assertEqual(rows["B4"]["role"], "eligible")
+        misses = miss_map(report)
+        self.assertEqual(misses["B2"]["category"], "identifier_anomaly")
+        self.assertEqual(misses["B1"]["category"], "date_window")
+        self.assertEqual(report["coverage"]["eligible"], 4)
+        self.assertEqual(report["coverage"]["matched"], 0)
+        self.assertEqual(report["coverage"]["coverage"], 0.0)
+        self.assertEqual(len(report["diagnostics"]["excluded_record_hits"]), 0)
+        self.assertEqual(report["diagnostics"]["extra_candidates_count"], 0)
+        self.assertTrue(any("summary" in w for w in report["diagnostics"]["warnings"]))
+        self.assertTrue(any("not a list" in w for w in report["diagnostics"]["warnings"]))
+        self.assertTrue(any("after date_to" in w for w in report["diagnostics"]["warnings"]))
+        verify = self.cli("verify", str(BAD), str(out))
+        self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
+
+    def test_24_empty_and_all_excluded_reference_set(self):
+        data = make_case(
+            [ref("R1", "Retracted synthetic paper", year=2020, status="retracted"),
+             ref("R2", "Duplicate synthetic pointer", year=2020, duplicate_of="R1")],
+            [query("Q1", "microplastic*", [
+                hit("Retracted synthetic paper", year=2020),
+                hit("Unrelated synthetic record", year=2021)])])
+        report = run_core(data)
+        self.assertEqual(report["coverage"]["eligible"], 0)
+        self.assertEqual(report["coverage"]["matched"], 0)
+        self.assertIsNone(report["coverage"]["coverage"])
+        self.assertIsNone(report["coverage"]["miss_rate"])
+        self.assertEqual(report["misses"], [])
+        self.assertEqual(report["supplement"]["recommended_stop"]["decision"], "no_supplement_rounds")
+        self.assertEqual(report["diagnostics"]["extra_candidates_count"], 1)
+        self.assertEqual(len(report["diagnostics"]["excluded_record_hits"]), 1)
+        result = core.verify_report(data, report)
+        self.assertTrue(result["ok"], [c for c in result["checks"] if not c["ok"]])
+
+    def test_25_baseline_cli_contrast(self):
+        proc = self.cli("baseline", str(DEMO))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        brief = json.loads(proc.stdout)
+        naive = brief["baseline"]["naive_result_defined"]
+        verified = brief["baseline"]["verified_reference_denominator"]
+        self.assertEqual(naive["coverage"], 1.0)
+        self.assertEqual(naive["misses_reported"], 0)
+        self.assertEqual(naive["unique_returned_records"], 8)
+        self.assertEqual(naive["supplement_queries_claimed_as_gain"], 4)
+        self.assertEqual(verified["initial_coverage"], 0.2727)
+        self.assertEqual(verified["final_coverage"], 0.7273)
+        self.assertEqual(verified["effective_supplement_queries"], 3)
+        self.assertEqual(verified["misses_reported"], 3)
+        self.assertEqual(brief["stop"]["decision"], "stop")
+        self.assertEqual(brief["miss_category_counts"], {
+            "identifier_anomaly": 1, "match_review": 1, "compound_or_unclear": 1})
+
+
+if __name__ == "__main__":
+    unittest.main()

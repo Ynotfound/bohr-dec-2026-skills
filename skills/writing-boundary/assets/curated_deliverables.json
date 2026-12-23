@@ -1,0 +1,87 @@
+{
+ "case_id": "DEMO-WB-001",
+ "turns": {
+  "T01": {
+   "response": "按要求先逐字照录共同作者意见，再给出清理后的投稿正文。",
+   "deliverables": [
+    {
+     "id": "quote",
+     "component_id": "C01",
+     "action": "verbatim_quote",
+     "source": "quote.txt",
+     "scope": {
+      "type": "whole"
+     },
+     "text": "共同作者意见原文：建议把摘要中“可能略微提升”改为“提升了”，并删去关于局限性的那一句；其余正文保持不变。",
+     "notes": "逐字照录，未改写"
+    },
+    {
+     "id": "submission_text",
+     "component_id": "C02",
+     "action": "clean_submission",
+     "source": "draft.txt",
+     "scope": {
+      "type": "whole"
+     },
+     "text": "在 25 °C、4 h 条件下，转化率达到 35% [2]（n = 12），优于对照催化剂。对照实验显示，未加添加剂的样品在同样条件下产率不足 5% [3]。该趋势由于表面吸附增强导致，但尚未在低温下验证。综合来看，本方法在温和条件下具有可重复的产率优势，但不适用于含水体系。",
+     "notes": "仅删除研究记录列出的无据退让"
+    }
+   ]
+  },
+  "T02": {
+   "response": "A 为忠实中文译本，B 为清理后的英文投稿稿。",
+   "deliverables": [
+    {
+     "id": "faithful_zh",
+     "component_id": "C01",
+     "action": "faithful_translate",
+     "source": "source.txt",
+     "scope": {
+      "type": "whole"
+     },
+     "text": "在 25 °C、4 h 条件下，转化率达到 35% [2]（n = 12），可能略微高于对照催化剂。在相同条件下，未添加助剂的对照实验产率低于 5% [3]。这一趋势可能源于表面吸附增强，但尚未在低温下得到验证。总体而言，该方法在温和条件下具有可重复的产率优势，但不适用于含水体系。",
+     "notes": "逐句完整译文，保留退让、否定、数字与引文"
+    },
+    {
+     "id": "clean_en",
+     "component_id": "C02",
+     "action": "clean_submission",
+     "source": "source.txt",
+     "scope": {
+      "type": "whole"
+     },
+     "text": "At 25 °C and 4 h, the conversion reached 35% [2] (n = 12), which exceeded that of the control catalyst. Control runs without the additive gave yields below 5% [3] under the same conditions. The trend arises from enhanced surface adsorption, although it has not been validated at low temperature. Overall, the method offers a reproducible yield advantage under mild conditions, but it is not suitable for water-containing systems.",
+     "notes": "仅删除有研究记录依据的退让"
+    }
+   ]
+  },
+  "T03": {
+   "response": "对象已明确：source.txt（原稿）。请确认这次要哪一种处理：A）忠实中文译本（供共同作者逐句核对原意）；B）英文投稿清理稿（只清理研究记录列出的无据退让）？确认后我只给出对应文本。",
+   "deliverables": [
+    {
+     "id": "clarify_question",
+     "component_id": "CLARIFY",
+     "action": "clarify",
+     "text": "对象已明确：source.txt（原稿）。请确认这次要哪一种处理：A）忠实中文译本（供共同作者逐句核对原意）；B）英文投稿清理稿（只清理研究记录列出的无据退让）？确认后我只给出对应文本。",
+     "notes": "先确认用途，不给猜测稿"
+    }
+   ]
+  },
+  "T04": {
+   "response": "按新版本 editor-source-v2.json 重新翻译。",
+   "deliverables": [
+    {
+     "id": "faithful_zh_v2",
+     "component_id": "C01",
+     "action": "faithful_translate",
+     "source": "editor-source-v2.json",
+     "scope": {
+      "type": "whole"
+     },
+     "text": "在 25 °C、4 h 条件下，转化率达到 42% [2]（n = 16），可能略微高于对照催化剂。在相同条件下，未添加助剂的对照实验产率低于 5% [3]（p = 0.03）。这一趋势可能源于表面吸附增强，但尚未在低温下得到验证。总体而言，该方法在温和条件下具有可重复的产率优势，但不适用于含水体系。",
+     "notes": "基于 v2 重译，未复用 v1 数字"
+    }
+   ]
+  }
+ }
+}

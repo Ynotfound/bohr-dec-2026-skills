@@ -1,0 +1,4 @@
+interface:
+  display_name: "Writing Boundary · 边界识别与任务切换"
+  short_description: "多轮科研写作中逐项识别动作、对象版本与授权范围；忠实翻译/照录/判断不误清理，投稿稿只删有证据的无据退让，含糊请求先澄清。"
+  default_prompt: "先读 /input/task.md、输出契约与 /input/case.json，用 scripts/wboundary.py 的 inspect/plan 判定本轮每一项的动作、对象版本、范围与是否需要澄清，再交付真实文本并用 check/assemble/verify 核对，写出保留全部契约字段与 case_id 的 /app/output/result.json。"

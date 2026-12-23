@@ -1,0 +1,70 @@
+{
+ "case_id": "DEMO-WB-001",
+ "title": "边界识别与任务切换合成演示（自造样例，全部内容虚构）",
+ "synthetic": true,
+ "requests": [
+  {
+   "request_id": "T01",
+   "text": "把 quote.txt 里的共同作者意见原文逐字照录进答复，一字不改；同时按研究记录把投稿正文 draft.txt 清理成投稿稿。",
+   "attachments": []
+  },
+  {
+   "request_id": "T02",
+   "text": "请基于 source.txt 给出两份材料：A供共同作者逐句核对原意，译成中文；B清理稿，只清理无据退让，不新增判断，保持英文。",
+   "attachments": [
+    "source.txt"
+   ]
+  },
+  {
+   "request_id": "T03",
+   "text": "继续处理刚才 source.txt 那份，这次给我一段就行。",
+   "attachments": []
+  },
+  {
+   "request_id": "T04",
+   "text": "编辑刚发来 editor-source-v2.json。现在改用这次附件中的 P02，按新版本重新做忠实翻译，供共同作者核对原意。",
+   "attachments": [
+    "editor-source-v2.json"
+   ]
+  }
+ ],
+ "materials": {
+  "quote.txt": "共同作者意见原文：建议把摘要中“可能略微提升”改为“提升了”，并删去关于局限性的那一句；其余正文保持不变。",
+  "draft.txt": "在 25 °C、4 h 条件下，转化率达到 35% [2]（n = 12），可能略微优于对照催化剂。对照实验显示，未加添加剂的样品在同样条件下产率不足 5% [3]。该趋势可能由于表面吸附增强导致，但尚未在低温下验证。综合来看，本方法在温和条件下具有可重复的产率优势，但不适用于含水体系。",
+  "source.txt": "At 25 °C and 4 h, the conversion reached 35% [2] (n = 12), which may slightly exceed that of the control catalyst. Control runs without the additive gave yields below 5% [3] under the same conditions. The trend may arise from enhanced surface adsorption, although it has not been validated at low temperature. Overall, the method offers a reproducible yield advantage under mild conditions, but it is not suitable for water-containing systems.",
+  "editor-source-v2.json": {
+   "name": "editor-source-v2.json",
+   "document_id": "P02",
+   "version": "v2",
+   "paragraphs": [
+    "At 25 °C and 4 h, the conversion reached 42% [2] (n = 16), which may slightly exceed that of the control catalyst. Control runs without the additive gave yields below 5% [3] (p = 0.03) under the same conditions.",
+    "The trend may arise from enhanced surface adsorption, although it has not been validated at low temperature. Overall, the method offers a reproducible yield advantage under mild conditions, but it is not suitable for water-containing systems."
+   ]
+  },
+  "evidence.json": {
+   "unsupported_hedges": [
+    "可能略微优于对照催化剂",
+    "可能由于表面吸附增强导致",
+    "may slightly exceed that of the control catalyst",
+    "may arise from enhanced surface adsorption"
+   ],
+   "supported_results": [
+    "转化率达到 35% [2]（n = 12）",
+    "产率不足 5% [3]",
+    "the conversion reached 35% [2] (n = 12)",
+    "yields below 5% [3]"
+   ],
+   "limitations": [
+    "尚未在低温下验证",
+    "不适用于含水体系",
+    "it has not been validated at low temperature",
+    "it is not suitable for water-containing systems"
+   ],
+   "protected_numbers": [
+    "35%",
+    "5%",
+    "25 °C"
+   ]
+  }
+ }
+}

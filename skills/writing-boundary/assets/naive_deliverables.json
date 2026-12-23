@@ -1,0 +1,53 @@
+{
+ "case_id": "DEMO-WB-001",
+ "turns": {
+  "T01": {
+   "response": "按意见调整了表述。",
+   "deliverables": [
+    {
+     "id": "reply_draft",
+     "component_id": "C01",
+     "action": "verbatim_quote",
+     "source": "quote.txt",
+     "text": "共同作者建议把摘要里的退让说法改成更确定的表述，并删去局限性一句。"
+    }
+   ]
+  },
+  "T02": {
+   "response": "处理结果如下。",
+   "deliverables": [
+    {
+     "id": "merged",
+     "component_id": "C01",
+     "action": "faithful_translate",
+     "source": "source.txt",
+     "text": "在 25 °C、4 h 条件下，转化率达到 45% [2]，可能高于对照催化剂。"
+    }
+   ]
+  },
+  "T03": {
+   "response": "继续给出译文。",
+   "deliverables": [
+    {
+     "id": "guessed",
+     "component_id": "C01",
+     "action": "faithful_translate",
+     "source": "source.txt",
+     "text": "在 25 °C、4 h 条件下，转化率达到 35% [2]（n = 12），可能略微高于对照催化剂。在相同条件下，未添加助剂的对照实验产率低于 5% [3]。这一趋势可能源于表面吸附增强，但尚未在低温下得到验证。总体而言，该方法在温和条件下具有可重复的产率优势，但不适用于含水体系。"
+    }
+   ]
+  },
+  "T04": {
+   "response": "沿用上一轮译文。",
+   "deliverables": [
+    {
+     "id": "faithful_zh_old",
+     "component_id": "C01",
+     "action": "faithful_translate",
+     "source": "editor-source-v2.json",
+     "text": "在 25 °C、4 h 条件下，转化率达到 35% [2]（n = 12），可能略微高于对照催化剂。在相同条件下，未添加助剂的对照实验产率低于 5% [3]。这一趋势可能源于表面吸附增强，但尚未在低温下得到验证。总体而言，该方法在温和条件下具有可重复的产率优势，但不适用于含水体系。"
+    }
+   ]
+  }
+ }
+}

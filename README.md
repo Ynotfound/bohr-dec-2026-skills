@@ -32,8 +32,10 @@ This repository collects text-only skill entries authored for the December 2026 
 | 文献检索 | [`search-quality`](skills/search-quality/SKILL.md) | 文献研究质量评价 | 文献研究质量评价：对给定科研问题与候选文献做可追溯检索、筛选、排序和量表驱动质量评价，逐条输出维度-判断-证据-等级、偏倚领域判定与遗漏说明，证据不足时弃权。Use for traceable literature … |
 | 文献检索 | [`search-patents`](skills/search-patents/SKILL.md) | 专利与技术文献检索 | 专利与技术文献检索：从公开号、申请号、授权号或优先权号定位专利，规范号码并按可观察链接归并同族，核验法律状态观察值与来源日期，构造可解释的关键词/分类号/申请人/引证主题检索式，按绿/黄/红许可分级展示并保留证据定位… |
 | 科研资料库 | [`library-ingest`](skills/library-ingest/SKILL.md) | A Skill for Research File Ingestion, Versioning, and Archiving | 科研文件入库、版本与归档：按内容哈希识别重复与别名，重建版本链与差异记录，抽取带来源的元数据，生成确定性归档清单与校验和，并回答检索与恢复问题。Deterministic research file ingestio… |
+| 科研资料库 | [`library-classify`](skills/library-classify/SKILL.md) | A Skill for Classifying, Naming, and Deduplicating Research Materials | >- |
 | 科研调研 | [`research-synthesis`](skills/research-synthesis/SKILL.md) | A Skill for Deep Research and Literature Evidence Synthesis | 面向深度研究任务的文献证据综合 Skill：把研究问题拆成可独立检索、带依赖的子问题，生成去重检索计划与工具调用台账，从本地语料抽取可回链到具体段落的证据矩阵，如实呈现冲突证据、综合结论、数据驱动的研究空白与不确定性… |
 | 科研调研 | [`research-slr`](skills/research-slr/SKILL.md) | A Skill for Systematic Literature Reviews | 系统文献综述（SLR）可执行流水线：解析综述问题与纳排标准、规范化检索记录、去重、标题摘要与全文两轮筛选、PRISMA 计数校验、质量与偏倚评价、数据提取、冲突识别、证据综合、研究空白与不确定性登记，并进行离线自检与… |
+| 科研调研 | [`research-trends`](skills/research-trends/SKILL.md) | A Skill for Research Frontier and Trend Analysis | 研究前沿与趋势分析：把跨年份文献整理成可复算的时间趋势、主题演化、分阶段代表作与有证据支撑的研究空白。用于读取 /input/case.json 与材料、归一化年份口径与主题别名、区分真实拐点与单年波动、按阶段选取代… |
 | 论文审阅 | [`review-citations`](skills/review-citations/SKILL.md) | Checking Citations and Factual Claims in Research Papers | 论文引文与事实主张核查：对科研论文全文做可复核的审查，提取参考文献与正文引用并做编号/作者-年份对齐，拆解事实主张，核查引文支持度（支持/部分支持/不支持/无法判定）、来源版本与撤稿/更正、跨章节数值与统计一致性、方… |
 | 论文审阅 | [`review-methods`](skills/review-methods/SKILL.md) | Reviewing Research Methods and Statistics | 对科研稿件做可复核的研究方法与统计审查。读取 /input/case.json 与 task.md，抽取可核对数值（样本量、百分比、检验统计量、自由度、p 值、置信区间、均值±标准差），用确定性规则复算并检查内部一致… |
 | 科研绘图 | [`graphics-xrd`](skills/graphics-xrd/SKILL.md) | 科研绘图·XRD 图稿自查与修复 | XRD 双面板图稿自查与修复：按 data.json 自动核对样品名、峰位/卡片标注、化学式下标、字号、配色、刻度、文字压线/重叠/越界与 PNG 300 dpi 元数据，只修正错误并输出 figure.svg、fi… |

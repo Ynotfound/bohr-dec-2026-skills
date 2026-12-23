@@ -1,0 +1,979 @@
+"""Self-tests for the search-patents skill deliverable (offline, stdlib only)."""
+import copy
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
+SKILL_DIR = REPO / "skills" / "search-patents"
+SCRIPTS_DIR = SKILL_DIR / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import sp_compare
+import sp_family
+import sp_legal
+import sp_numbers
+import sp_pipeline
+import sp_search
+import sp_verify
+
+SAMPLE_PATH = SKILL_DIR / "assets" / "sample_case.json"
+CLI = str(SCRIPTS_DIR / "patents.py")
+
+
+def load_sample():
+    return json.loads(SAMPLE_PATH.read_text(encoding="utf-8"))
+
+
+_SAMPLE = {}
+
+
+def sample_core():
+    if "core" not in _SAMPLE:
+        _SAMPLE["core"] = sp_verify.seal(load_sample())
+    return copy.deepcopy(_SAMPLE["core"])
+
+
+def source(sid="s_green", level="green", **kw):
+    item = {"source_id": sid, "name": "Test source " + sid, "version": "v1",
+            "query_date": "2099-11-30", "license_level": level}
+    item.update(kw)
+    return item
+
+
+def patent(rid, num, **kw):
+    fields = kw.pop("fields", {})
+    rec = {"record_id": rid, "kind": "patent", "source_id": kw.pop("source_id", "s_green"),
+           "source_locator": "test/%s#loc" % rid, "fields": fields}
+    if num is not None:
+        rec["numbers"] = [num]
+    rec.update(kw)
+    return rec
+
+
+def literature(rid, title, **kw):
+    fields = {"title": title}
+    fields.update(kw.pop("fields", {}))
+    rec = {"record_id": rid, "kind": "literature",
+           "source_id": kw.pop("source_id", "s_green"),
+           "source_locator": "test/%s#loc" % rid, "fields": fields}
+    rec.update(kw)
+    return rec
+
+
+def bundle_of(records, queries, sources=None, **extra):
+    b = {"case_id": "test-case", "synthetic": True, "as_of": "2099-12-01",
+         "stale_days": 180, "min_score": 1.5,
+         "sources": sources if sources is not None else [source()],
+         "records": records, "queries": queries}
+    b.update(extra)
+    return b
+
+
+def run_bundle(records, queries, sources=None, **extra):
+    bb = bundle_of(records, queries, sources, **extra)
+    return bb, sp_verify.seal(bb)
+
+
+def qmap(core):
+    return {q["query_id"]: q for q in core["query_results"]}
+
+
+def hmap(q):
+    return {h["record_id"]: h for h in q["hits"]}
+
+
+def error_codes(fn):
+    try:
+        fn()
+    except sp_pipeline.BundleError as exc:
+        return [iss.get("code") for iss in exc.issues]
+    raise AssertionError("expected BundleError")
+
+
+def failure_ids(report):
+    return [f.get("id") for f in report.get("failures") or []]
+
+
+def check_ok(report, cid):
+    return {c["id"]: c["ok"] for c in report["checks"]}[cid]
+
+
+class TestMetadataAndHygiene(unittest.TestCase):
+    def test_frontmatter_and_metadata_files(self):
+        skill_md = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        self.assertTrue(skill_md.startswith("---\n"))
+        fm = skill_md.split("---", 2)[1]
+        self.assertRegex(fm, r"(?m)^name:\s*search-patents\s*$")
+        desc_lines = [ln for ln in fm.splitlines() if ln.startswith("description:")]
+        self.assertEqual(len(desc_lines), 1)
+        desc = desc_lines[0].split(":", 1)[1].strip()
+        self.assertTrue(desc.startswith('"') and desc.endswith('"'))
+        self.assertRegex(desc, "[\u4e00-\u9fff]")
+        self.assertRegex(desc, r"[A-Za-z]{4,}")
+        for rel in ("references/rules.md", "references/contract.md", "references/runbook.md",
+                    "scripts/patents.py", "assets/sample_case.json", "SUBMISSION.md",
+                    "GITHUB_URL.txt", "LICENSE.txt", "agents/openai.yaml"):
+            self.assertTrue((SKILL_DIR / rel).is_file(), rel)
+        github = (SKILL_DIR / "GITHUB_URL.txt").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(github, [
+            "https://github.com/Ynotfound/bohr-dec-2026-skills/tree/main/skills/search-patents",
+            "SKILL.md"])
+        lic = (SKILL_DIR / "LICENSE.txt").read_text(encoding="utf-8")
+        self.assertIn("MIT License", lic)
+        self.assertIn("Copyright (c) 2026 Ynotfound", lic)
+        sub = (SKILL_DIR / "SUBMISSION.md").read_text(encoding="utf-8")
+        for heading in ("## 好任务", "## 好作品", "## 好效果"):
+            self.assertIn(heading, sub)
+        self.assertIn("自造样例，不代表官方评分", sub)
+
+    def test_utf8_no_bom_and_size_limits(self):
+        files = [p for p in SKILL_DIR.rglob("*") if p.is_file()]
+        self.assertLessEqual(len(files), 50)
+        total = 0
+        banned_ext = {".pyc", ".pyo", ".tmp", ".log", ".exe", ".dll", ".so", ".zip",
+                      ".tar", ".gz", ".png", ".jpg", ".jpeg", ".pdf"}
+        for p in files:
+            rel = p.relative_to(SKILL_DIR).as_posix()
+            self.assertFalse(p.is_symlink(), rel)
+            self.assertNotIn("__pycache__", p.parts, rel)
+            self.assertNotIn(p.suffix.lower(), banned_ext, rel)
+            data = p.read_bytes()
+            self.assertLessEqual(len(data), 500 * 1024, rel)
+            self.assertFalse(data.startswith(b"\xef\xbb\xbf"), rel)
+            data.decode("utf-8")
+            total += len(data)
+        self.assertLessEqual(total, 2 * 1024 * 1024)
+
+
+class TestNumberNormalization(unittest.TestCase):
+    def test_normalize_jurisdictions_kinds_and_bad_input(self):
+        good = [
+            ("US 2099/000001 A1", None, "US-2099000001-A1", "US:2099000001", "A1", "publication"),
+            ("US2099000002A1", None, "US-2099000002-A1", "US:2099000002", "A1", "publication"),
+            ("US 11,111,111 B2", None, "US-11111111-B2", "US:11111111", "B2", "grant"),
+            ("EP 4 099 001 B1", None, "EP-4099001-B1", "EP:4099001", "B1", "grant"),
+            ("WO 2099/123456 A1", None, "WO-2099123456-A1", "WO:2099123456", "A1", "publication"),
+            ("CN 114000000 A", None, "CN-114000000-A", "CN:114000000", "A", "publication"),
+            ("JP 2099-999999 A", None, "JP-2099999999-A", "JP:2099999999", "A", "publication"),
+            ("KR 2099-000001 A", None, "KR-2099000001-A", "KR:2099000001", "A", "publication"),
+            ("DE 102099000001 A1", None, "DE-102099000001-A1", "DE:102099000001", "A1", "publication"),
+            ("US 18/990,001", "application", "US-18990001", "US:18990001", None, "application"),
+            ("US 62/990,001", "priority", "US-62990001", "US:62990001", None, "priority"),
+            ("PCT/US2099/012345", None, "US-2099012345", "US:2099012345", None, "pct_application"),
+        ]
+        for raw, dtype, canon, base, kind, ntype in good:
+            n = sp_numbers.normalize_number(raw, declared_type=dtype)
+            self.assertEqual(n["canonical"], canon, raw)
+            self.assertEqual(n["base_key"], base, raw)
+            self.assertEqual(n["kind_code"], kind, raw)
+            self.assertEqual(n["number_type"], ntype, raw)
+            self.assertEqual([d["code"] for d in n["diagnostics"]], [], raw)
+            self.assertTrue(sp_numbers.is_valid_canonical(canon), raw)
+        bad = [
+            ("", {"SP-NUM-EMPTY"}, None, None),
+            ("abc", {"SP-NUM-NO-DIGITS"}, None, None),
+            ("US 12", {"SP-NUM-TOO-SHORT", "SP-NUM-TYPE-UNKNOWN"}, None, None),
+            ("2099/000001 A1", {"SP-NUM-NO-COUNTRY"}, None, "??:2099000001"),
+            ("ZZ 2099/000001 A1", {"SP-NUM-UNKNOWN-COUNTRY"}, "ZZ-2099000001-A1", "ZZ:2099000001"),
+        ]
+        for raw, expected_codes, canon, base in bad:
+            n = sp_numbers.normalize_number(raw)
+            self.assertEqual({d["code"] for d in n["diagnostics"]}, expected_codes, raw)
+            self.assertEqual(n["canonical"], canon, raw)
+            self.assertEqual(n["base_key"], base, raw)
+        for badc in ("bad", "US-12", "US-2099000001-B2-X", "?-2099000001"):
+            self.assertFalse(sp_numbers.is_valid_canonical(badc), badc)
+        for okc in ("US-2099000001-A1", "US-2099000001", "US-2099000001-B2"):
+            self.assertTrue(sp_numbers.is_valid_canonical(okc), okc)
+
+
+class TestSampleQueries(unittest.TestCase):
+    def test_number_queries_family_expansion_and_kind_mismatch(self):
+        core = sample_core()
+        qs = qmap(core)
+        nq1, nq2, nq3, nqk = qs["nq1"], qs["nq2"], qs["nq3"], qs["nq_kind"]
+        self.assertEqual(
+            [(h["record_id"], h["score"], h["match_basis"]["match_kind"]) for h in nq1["hits"]],
+            [("P1", 1.0, "direct_base_kind"), ("P2", 0.5, "family_member"), ("P3", 0.5, "family_member")])
+        self.assertEqual([h["record_id"] for h in nq2["hits"]], ["P2", "P1", "P3"])
+        self.assertEqual(nq2["hits"][0]["score"], 1.0)
+        for h in nq1["hits"][1:]:
+            self.assertIn("U-FAMILY-MEMBER-LINKED", h["flags"])
+            self.assertEqual(h["match_basis"]["via_records"], ["P1"])
+            self.assertIn("shared_priority", h["match_basis"]["family_link_bases"])
+        self.assertEqual(nq1["status"], "matched")
+        for flag in ("U-FAMILY-NONEXHAUSTIVE", "U-FAMILY-MEMBER-LINKED",
+                     "U-CLAIM-VERSIONS-DIFFER", "U-LEGAL-CONFLICT", "U-LEGAL-UNVERIFIED"):
+            self.assertIn(flag, nq1["flags"])
+        self.assertEqual(nq1["hits"][0]["match_basis"]["matched_number"]["canonical"],
+                         "US-2099000001-A1")
+        p3k = hmap(nqk)["P1"]
+        self.assertEqual(p3k["score"], 0.9)
+        self.assertEqual(p3k["match_basis"]["match_kind"], "direct_base_kind_diff")
+        self.assertEqual(p3k["match_basis"]["same_base_kinds"], ["A1"])
+        self.assertIn("U-KIND-NOT-MATCHED", nqk["flags"])
+        self.assertEqual(nq3["status"], "no_match")
+        self.assertEqual(nq3["hits"], [])
+        self.assertEqual([(n["record_id"], n["reason"]) for n in nq3["near_misses"]],
+                         [("P6", "same_digits_other_jurisdiction")])
+        for flag in ("U-NO-MATCH", "U-NEAR-MISS"):
+            self.assertIn(flag, nq3["flags"])
+        fq = qs["fq1"]
+        self.assertEqual([(h["record_id"], h["score"], h["match_basis"]["match_kind"])
+                          for h in fq["hits"]],
+                         [("P1", 0.8, "family_id_observed"), ("P2", 0.8, "family_id_observed"),
+                          ("P3", 0.8, "family_id_observed")])
+
+    def test_family_observed_only_links(self):
+        fields = {"title": "Shared solid electrolyte title", "keywords": ["solid electrolyte"],
+                  "abstract": "shared abstract solid electrolyte", "applicants": ["Acme Labs"],
+                  "ipc_cpc": ["H01M 10/0562"]}
+        records = [
+            {"record_id": "A", "kind": "patent", "source_id": "s_green", "source_locator": "t#A",
+             "family_links": [{"type": "continuation", "to": "C", "locator": "t#A-link"}],
+             "numbers": [{"type": "publication", "value": "US 2099/000001 A1"},
+                         {"type": "priority", "value": "US 62/990,001"}],
+             "fields": dict(fields)},
+            {"record_id": "B", "kind": "patent", "source_id": "s_green", "source_locator": "t#B",
+             "family_links": [{"type": "continuation", "to": "US 2099/777777 A1", "locator": "t#B-missing"}],
+             "numbers": [{"type": "publication", "value": "US 2099/000002 A1"},
+                         {"type": "priority", "value": "US 62/990,001"}],
+             "fields": {"title": "Second member", "abstract": "x"}},
+            {"record_id": "C", "kind": "patent", "source_id": "s_green", "source_locator": "t#C",
+             "numbers": [{"type": "publication", "value": "EP 2099/000003 A1"}],
+             "fields": {"title": "Third member", "abstract": "x"}},
+            {"record_id": "D", "kind": "patent", "source_id": "s_green", "source_locator": "t#D",
+             "numbers": [{"type": "publication", "value": "US 2099/000004 A1"}],
+             "fields": dict(fields)},
+            {"record_id": "F", "kind": "patent", "source_id": "s_green", "source_locator": "t#F",
+             "numbers": [{"type": "publication", "value": "US 2099/000001 A1"}],
+             "fields": {"title": "Same number sibling", "abstract": "x"}},
+        ]
+        queries = [{"query_id": "qA", "type": "number", "number": "US 2099/000001 A1"}]
+        _, core = run_bundle(records, queries)
+        fam = core["families"]
+        self.assertEqual(fam["scope"], "observed_links_only")
+        self.assertFalse(fam["exhaustive"])
+        for it in fam["items"]:
+            self.assertEqual(it["scope"], "observed_links_only")
+            self.assertFalse(it["exhaustive"])
+            self.assertEqual(it["claim_scope_equal"], "unknown")
+        by_first = {it["members"][0]: it for it in fam["items"]}
+        big = by_first["A"]
+        self.assertEqual(big["members"], ["A", "B", "C", "F"])
+        self.assertEqual(big["link_bases"], ["explicit_continuation", "shared_number", "shared_priority"])
+        self.assertEqual(big["shared_priority_keys"], ["US:62990001"])
+        self.assertEqual(by_first["D"]["members"], ["D"])
+        self.assertEqual(by_first["D"]["link_bases"], [])
+        self.assertEqual(len(fam["unresolved_links"]), 1)
+        self.assertEqual(fam["unresolved_links"][0]["record_id"], "B")
+        self.assertEqual(fam["unresolved_links"][0]["reason"], "target_not_in_corpus")
+        self.assertIn("U-FAMILY-LINK-UNRESOLVED", [u["code"] for u in core["uncertainties"]])
+        q = qmap(core)["qA"]
+        self.assertEqual([(h["record_id"], h["score"], h["match_basis"]["match_kind"])
+                          for h in q["hits"]],
+                         [("A", 1.0, "direct_base_kind"), ("F", 1.0, "direct_base_kind"),
+                          ("B", 0.5, "family_member"), ("C", 0.5, "family_member")])
+        self.assertNotIn("D", hmap(q))
+        self.assertIn("U-FAMILY-MEMBER-LINKED", q["flags"])
+        hf = hmap(q)["F"]["family"]
+        self.assertEqual(hf["observed_family_id"], big["observed_family_id"])
+        self.assertEqual(hf["members"], ["A", "B", "C", "F"])
+        self.assertFalse(hf["exhaustive"])
+        self.assertEqual(hf["claim_scope_equal"], "unknown")
+
+    def test_invalid_number_query_and_empty_topic(self):
+        records = [patent("A", {"type": "publication", "value": "US 2099/000001 A1"},
+                          fields={"title": "Solid electrolyte plate", "keywords": ["solid electrolyte"],
+                                  "abstract": "solid electrolyte plate", "applicants": ["Acme"],
+                                  "ipc_cpc": ["H01M 10/0562"]})]
+        queries = [
+            {"query_id": "qbad", "type": "number", "number": "US 12"},
+            {"query_id": "qempty", "type": "topic", "keywords": ["the", "of"]},
+            {"query_id": "qnocc", "type": "number", "number": "2099/000001 A1"},
+        ]
+        _, core = run_bundle(records, queries)
+        qs = qmap(core)
+        self.assertEqual(qs["qbad"]["status"], "invalid")
+        self.assertEqual(qs["qbad"]["hits"], [])
+        self.assertIn("U-NUMBER-INVALID", qs["qbad"]["flags"])
+        self.assertNotIn("U-NO-MATCH", qs["qbad"]["flags"])
+        self.assertTrue(qs["qbad"]["notes"])
+        self.assertEqual(qs["qempty"]["status"], "invalid")
+        self.assertIn("U-TOPIC-EMPTY", qs["qempty"]["flags"])
+        self.assertTrue(qs["qempty"]["notes"])
+        self.assertNotIn("U-NO-MATCH", qs["qempty"]["flags"])
+        self.assertEqual(qs["qnocc"]["status"], "matched")
+        self.assertEqual([h["record_id"] for h in qs["qnocc"]["hits"]], ["A"])
+        self.assertEqual(qs["qnocc"]["hits"][0]["score"], 0.95)
+        self.assertIn("U-JURISDICTION-INFERRED", qs["qnocc"]["flags"])
+        self.assertEqual(core["status"], "partial")
+        self.assertEqual(core["summary"]["queries_invalid"], 2)
+        self.assertTrue(core["verification"]["verified"])
+        self.assertEqual(core["verification"]["checks_passed"], 10)
+        self.assertEqual(core["verification"]["checks_total"], 10)
+
+    def test_sample_legal_unverified_conflict_and_stale(self):
+        core = sample_core()
+        legal = core["legal_status"]
+        p1 = legal["P1"]
+        self.assertEqual(p1["assessment"], "observed_only_unverified")
+        self.assertFalse(p1["official_register_checked"])
+        self.assertEqual(p1["current_official_status"], "unknown")
+        self.assertFalse(p1["conflict"])
+        self.assertTrue(p1["needs_human_review"])
+        self.assertIn("U-LEGAL-UNVERIFIED", p1["uncertainty_codes"])
+        self.assertNotIn("U-LEGAL-CONFLICT", p1["uncertainty_codes"])
+        self.assertIn("非官方", p1["headline"])
+        self.assertNotIn("官方登记观察状态：", p1["headline"])
+        p6 = legal["P6"]
+        self.assertEqual(p6["assessment"], "unknown_no_observation")
+        self.assertEqual(p6["observations"], [])
+        self.assertEqual(p6["current_official_status"], "unknown")
+        self.assertEqual(set(p6["uncertainty_codes"]), {"U-LEGAL-UNVERIFIED", "U-LEGAL-NO-OBSERVATION"})
+        self.assertIn("未核验官方登记", p6["headline"])
+        p3 = legal["P3"]
+        self.assertEqual(p3["assessment"], "conflict_unresolved")
+        self.assertTrue(p3["conflict"])
+        self.assertTrue(p3["needs_human_review"])
+        self.assertEqual(p3["current_official_status"], "unknown")
+        self.assertEqual(p3["conflicting_statuses"], ["granted", "pending"])
+        self.assertEqual(p3["observed_statuses"], ["granted", "pending"])
+        self.assertIn("U-LEGAL-CONFLICT", p3["uncertainty_codes"])
+        self.assertIn("冲突", p3["headline"])
+        p4 = legal["P4"]
+        self.assertTrue(p4["stale"])
+        self.assertEqual(p4["assessment"], "observed_only_unverified")
+        self.assertIn("U-LEGAL-STALE", p4["uncertainty_codes"])
+        self.assertEqual(p4["current_official_status"], "unknown")
+        self.assertEqual(core["summary"]["legal_conflicts"], 1)
+        self.assertFalse(core["summary"]["official_legal_status_verified"])
+def legal_obs(source_id, raw_text, source_type, as_of, official):
+    return {"source_id": source_id, "source_type": source_type, "raw_text": raw_text,
+            "as_of": as_of, "is_official_register": official,
+            "source_locator": "legal/%s#%s" % (source_id, as_of)}
+
+
+class TestLegalStatus(unittest.TestCase):
+    def _legal_bundle(self):
+        records = [
+            patent("O1", {"type": "publication", "value": "US 2099/000011 A1"}, source_id="s_off",
+                   fields={"title": "Official fresh active", "abstract": "x"},
+                   legal_status_observations=[legal_obs("s_off", "Status: Active", "official_register", "2099-01-10", True)]),
+            patent("O2", {"type": "publication", "value": "US 2099/000012 A1"}, source_id="s_off",
+                   fields={"title": "Official stale active", "abstract": "x"},
+                   legal_status_observations=[legal_obs("s_off", "Status: Active", "official_register", "2098-01-01", True)]),
+            patent("O3", {"type": "publication", "value": "US 2099/000013 A1"}, source_id="s_off",
+                   fields={"title": "Aggregator claimed official", "abstract": "x"},
+                   legal_status_observations=[legal_obs("s_off", "Status: Active", "aggregator", "2099-01-10", True)]),
+            patent("O4", {"type": "publication", "value": "US 2099/000014 A1"}, source_id="s_off",
+                   fields={"title": "Official and aggregator conflict", "abstract": "x"},
+                   legal_status_observations=[
+                       legal_obs("s_off", "Status: Active", "official_register", "2099-01-10", True),
+                       legal_obs("s_off", "Status: Abandoned", "third_party_database", "2099-01-20", False)]),
+            patent("R1", {"type": "publication", "value": "US 2099/000015 A1"}, source_id="s_green",
+                   fields={"title": "Restricted obs only", "abstract": "x"},
+                   legal_status_observations=[legal_obs("s_red", "Status: Active", "corpus_status_record", "2099-01-10", False)]),
+        ]
+        sources = [source("s_off", "green"), source("s_green", "green"), source("s_red", "red")]
+        queries = [{"query_id": "q-" + r["record_id"], "type": "number",
+                    "number": r["numbers"][0]["value"]} for r in records]
+        return run_bundle(records, queries, sources, case_id="legal-mini", as_of="2099-02-01",
+                          stale_days=60)
+
+    def test_legal_official_register_fresh_and_stale(self):
+        _, core = self._legal_bundle()
+        self.assertTrue(core["verification"]["verified"])
+        legal = core["legal_status"]
+        o1 = legal["O1"]
+        self.assertEqual(o1["assessment"], "official_register_observed")
+        self.assertTrue(o1["official_register_checked"])
+        self.assertEqual(o1["current_official_status"], "active")
+        self.assertFalse(o1["conflict"])
+        self.assertNotIn("U-LEGAL-UNVERIFIED", o1["uncertainty_codes"])
+        self.assertTrue(o1["headline"].startswith("官方登记观察状态："))
+        o2 = legal["O2"]
+        self.assertEqual(o2["assessment"], "observed_only_unverified")
+        self.assertFalse(o2["official_register_checked"])
+        self.assertEqual(o2["current_official_status"], "unknown")
+        self.assertTrue(o2["stale"])
+        self.assertEqual(set(o2["uncertainty_codes"]), {"U-LEGAL-UNVERIFIED", "U-LEGAL-STALE"})
+        self.assertNotIn("官方登记观察状态：", o2["headline"])
+        self.assertIn("非官方", o2["headline"])
+        o3 = legal["O3"]
+        self.assertEqual(o3["assessment"], "observed_only_unverified")
+        self.assertFalse(o3["official_register_checked"])
+        self.assertEqual(o3["current_official_status"], "unknown")
+        self.assertEqual(o3["observations"][0]["source_type"], "aggregator")
+        self.assertEqual(o3["uncertainty_codes"], ["U-LEGAL-UNVERIFIED"])
+        o4 = legal["O4"]
+        self.assertEqual(o4["assessment"], "official_observed_but_conflict")
+        self.assertTrue(o4["official_register_checked"])
+        self.assertEqual(o4["current_official_status"], "active")
+        self.assertTrue(o4["conflict"])
+        self.assertEqual(o4["conflicting_statuses"], ["abandoned", "active"])
+        self.assertTrue(o4["needs_human_review"])
+        self.assertIn("U-LEGAL-CONFLICT", o4["uncertainty_codes"])
+        self.assertTrue(core["summary"]["official_legal_status_verified"])
+        self.assertEqual(core["summary"]["legal_conflicts"], 1)
+        qs = qmap(core)
+        self.assertNotIn("U-LEGAL-UNVERIFIED", qs["q-O1"]["flags"])
+        self.assertIn("U-LEGAL-STALE", qs["q-O2"]["flags"])
+        self.assertIn("U-LEGAL-CONFLICT", qs["q-O4"]["flags"])
+
+    def test_legal_restricted_observation_only(self):
+        _, core = self._legal_bundle()
+        r1 = core["legal_status"]["R1"]
+        self.assertEqual(r1["assessment"], "unknown_restricted_observation_only")
+        self.assertFalse(r1["official_register_checked"])
+        self.assertEqual(r1["current_official_status"], "unknown")
+        self.assertEqual(r1["observations"], [])
+        self.assertEqual(r1["restricted_observations"], 1)
+        self.assertEqual(set(r1["uncertainty_codes"]),
+                         {"U-LEGAL-UNVERIFIED", "U-LEGAL-RESTRICTED-OBSERVATION"})
+        self.assertIn("受限", r1["headline"])
+        self.assertNotIn("官方登记观察状态：", r1["headline"])
+        q = qmap(core)["q-R1"]
+        self.assertIn("U-LEGAL-RESTRICTED-OBSERVATION", q["flags"])
+        self.assertIn("U-LEGAL-UNVERIFIED", q["flags"])
+        self.assertEqual([h["record_id"] for h in q["hits"]], ["R1"])
+
+
+class TestLicenseAndTopic(unittest.TestCase):
+    def test_license_gating_yellow_red_and_unregistered(self):
+        sources = [source("s_green", "green"), source("s_yel", "yellow"), source("s_red", "red")]
+        records = [
+            patent("G1", {"type": "publication", "value": "US 2099/000001 A1"}, source_id="s_green",
+                   fields={"title": "Gatingphrase green record", "keywords": ["gatingphrase"],
+                           "abstract": "Abstractword " * 50, "claims_text": "Claimword " * 60,
+                           "applicants": ["Acme"]}),
+            patent("Y1", {"type": "publication", "value": "US 2099/000002 A1"}, source_id="s_yel",
+                   fields={"title": "Gatingphrase " + "Longtitleword " * 20, "keywords": ["gatingphrase"],
+                           "abstract": "Abstractword " * 40, "claims_text": "Claimword " * 40}),
+            literature("R1", "Gatingphrase redsecretpayload restricted", source_id="s_red",
+                        fields={"keywords": ["gatingphrase"],
+                                "abstract": "redsecretpayload abstract should never appear"}),
+            patent("U1", {"type": "publication", "value": "US 2099/000003 A1"}, source_id="s_unknown",
+                   fields={"title": "Gatingphrase unregistered record", "keywords": ["gatingphrase"],
+                           "abstract": "unregistered abstract", "claims_text": "claim text"}),
+        ]
+        queries = [{"query_id": "qt", "type": "topic", "keywords": ["gatingphrase"]}]
+        _, core = run_bundle(records, queries, sources, case_id="license-mini")
+        q = qmap(core)["qt"]
+        self.assertEqual(q["status"], "matched")
+        hits = hmap(q)
+        self.assertEqual(set(hits), {"G1", "Y1", "U1"})
+        self.assertEqual([h["record_id"] for h in q["hits"]], ["G1", "U1", "Y1"])
+        g1 = hits["G1"]
+        self.assertEqual(g1["license"]["level"], "green")
+        self.assertLessEqual(len(g1["abstract"]), 400)
+        self.assertEqual(len(g1["abstract"]), 400)
+        self.assertLessEqual(len(g1["claims_excerpt"]), 300)
+        self.assertEqual(g1["truncated"], {"abstract": True, "claims_excerpt": True})
+        self.assertNotIn("U-LICENSE-YELLOW", g1["flags"])
+        y1 = hits["Y1"]
+        self.assertEqual(y1["license"]["level"], "yellow")
+        self.assertLessEqual(len(y1["title"]), 200)
+        self.assertLessEqual(len(y1["abstract"]), 160)
+        self.assertLessEqual(len(y1["claims_excerpt"]), 160)
+        self.assertEqual(y1["truncated"], {"title": True, "abstract": True, "claims_excerpt": True})
+        self.assertIn("full_text", y1["license"]["fields_withheld"])
+        self.assertIn("full_claims", y1["license"]["fields_withheld"])
+        self.assertIn("U-LICENSE-YELLOW", y1["flags"])
+        u1 = hits["U1"]
+        self.assertEqual(u1["license"]["level"], "yellow")
+        self.assertIn("U-LICENSE-YELLOW", u1["flags"])
+        self.assertIn("U-RESTRICTED-WITHHELD", q["flags"])
+        self.assertEqual([(x["record_id"], x["license_level"], x["potential_match"])
+                          for x in q["restricted_items"]], [("R1", "red", True)])
+        restricted = q["restricted_items"][0]
+        for forbidden in ("title", "abstract", "claims_excerpt", "text", "raw_text"):
+            self.assertNotIn(forbidden, restricted)
+        self.assertNotIn("redsecretpayload", json.dumps(core, ensure_ascii=False))
+        self.assertNotIn("R1", hits)
+        self.assertNotIn("R1", [c["record_id"] for c in core["candidates"]])
+        by_src = {s["source_id"]: s for s in core["sources"]}
+        self.assertTrue(by_src["s_unknown"]["implicit"])
+        self.assertEqual(by_src["s_unknown"]["license_level"], "yellow")
+        self.assertIn("来源未登记", by_src["s_unknown"]["degradation"])
+        self.assertIn("SP-LICENSE-UNREGISTERED", [u["code"] for u in core["uncertainties"]])
+        self.assertEqual(core["status"], "partial")
+        self.assertTrue(core["verification"]["verified"])
+
+    def test_topic_scoring_basis_and_threshold(self):
+        records = [
+            patent("A", {"type": "publication", "value": "US 2099/000001 A1"},
+                   fields={"title": "Solid electrolyte separator", "abstract": "Anode interface",
+                           "keywords": ["separator"], "applicants": ["Acme"],
+                           "ipc_cpc": ["H01M 10/0562"]}),
+            patent("C", {"type": "publication", "value": "US 2099/000003 A1"},
+                   fields={"title": "Solid electrolyte variant", "abstract": "Anode interface",
+                           "keywords": ["separator"], "applicants": ["Acme"],
+                           "ipc_cpc": ["H01M 10/05"]}),
+            patent("B", {"type": "publication", "value": "US 2099/000002 A1"},
+                   fields={"title": "Other separator", "abstract": "Anode interface",
+                           "keywords": ["separator"], "applicants": ["Acme"],
+                           "ipc_cpc": ["H01M 50/443"]}),
+        ]
+        queries = [{"query_id": "qt", "type": "topic", "keywords": ["solid electrolyte"],
+                    "ipc_cpc": ["H01M 10/0562"]}]
+        _, core = run_bundle(records, queries, case_id="topic-mini")
+        q = qmap(core)["qt"]
+        self.assertEqual(q["status"], "matched")
+        hits = hmap(q)
+        self.assertEqual([(h["record_id"], h["score"]) for h in q["hits"]], [("A", 5.5), ("C", 4.3)])
+        ba = hits["A"]["match_basis"]["score_components"]
+        self.assertEqual(ba["keyword_score"], 3.5)
+        self.assertEqual(ba["classification_score"], 2.0)
+        self.assertEqual(ba["applicant_score"], 0.0)
+        self.assertEqual(ba["citation_score"], 0.0)
+        self.assertEqual(ba["keyword_matches"][0]["field"], "title")
+        self.assertEqual(ba["keyword_matches"][0]["coverage"], 1.0)
+        self.assertTrue(ba["keyword_matches"][0]["phrase"])
+        self.assertEqual(ba["keyword_matches"][0]["points"], 3.5)
+        self.assertEqual(ba["classification_matches"][0]["level"], "exact")
+        bc = hits["C"]["match_basis"]["score_components"]
+        self.assertEqual(bc["classification_score"], 0.8)
+        self.assertEqual(bc["classification_matches"][0]["level"], "subgroup_prefix")
+        self.assertEqual(hits["A"]["relevance_basis"], ba)
+        screened = {x["record_id"]: x for x in q["screened_out"]}
+        self.assertEqual(set(screened), {"B"})
+        self.assertEqual(screened["B"]["reason"], "below_min_score")
+        self.assertEqual(screened["B"]["score"], 0.25)
+        self.assertEqual(screened["B"]["min_score"], 1.5)
+        self.assertEqual(screened["B"]["basis"]["classification_matches"][0]["level"], "same_subclass")
+        self.assertIn("U-SCREENED-OUT", q["flags"])
+        self.assertNotIn("B", hits)
+
+    def test_topic_applicant_seed_citation_and_date_filter(self):
+        records = [
+            patent("A", {"type": "publication", "value": "US 2099/000011 A1"},
+                   fields={"title": "Sodium anode collector", "abstract": "Current collector",
+                           "applicants": ["Northwind Energy Labs"],
+                           "citations": ["US 2099/000002 A1"], "priority_date": "2099-03-01"}),
+            patent("B", {"type": "publication", "value": "US 2099/000012 A1"},
+                   fields={"title": "Solid electrolyte pilot plant", "abstract": "Pilot line",
+                           "applicants": ["Northwind Energy Labs Tokyo"], "priority_date": "2099-04-01"}),
+            patent("C", {"type": "publication", "value": "US 2099/000013 A1"},
+                   fields={"title": "Solid electrolyte archive", "abstract": "Archive",
+                           "applicants": ["Northwind Energy Labs"], "priority_date": "2098-12-31"}),
+            patent("D", {"type": "publication", "value": "US 2099/000014 A1"},
+                   fields={"title": "Solid electrolyte undated", "abstract": "Undated",
+                           "applicants": ["Northwind Energy Labs"]}),
+            patent("E", {"type": "publication", "value": "US 2099/000015 A1"},
+                   fields={"title": "Solid electrolyte memo", "abstract": "Memo",
+                           "applicants": ["Northwind Energy Labs"], "priority_date": "2099-05-01"}),
+        ]
+        queries = [{"query_id": "qt", "type": "topic", "keywords": ["solid electrolyte"],
+                    "applicants": ["Northwind Energy Labs"], "seed_numbers": ["US 2099/000002 A1"],
+                    "date_from": "2099-01-01", "date_to": "2099-06-30"}]
+        _, core = run_bundle(records, queries, case_id="topic-meta")
+        q = qmap(core)["qt"]
+        self.assertEqual([(h["record_id"], h["score"]) for h in q["hits"]],
+                         [("D", 5.0), ("E", 5.0), ("B", 4.25), ("A", 2.5)])
+        hits = hmap(q)
+        a = hits["A"]["match_basis"]["score_components"]
+        self.assertEqual(a["keyword_score"], 0.0)
+        self.assertEqual(a["applicant_score"], 1.5)
+        self.assertEqual(a["applicant_matches"][0]["level"], "exact")
+        self.assertEqual(a["citation_score"], 1.0)
+        self.assertEqual(a["citation_matches"][0]["seed_base_key"], "US:2099000002")
+        b = hits["B"]["match_basis"]["score_components"]
+        self.assertEqual(b["applicant_score"], 0.75)
+        self.assertEqual(b["applicant_matches"][0]["level"], "token_subset")
+        self.assertEqual(b["keyword_score"], 3.5)
+        d = hits["D"]
+        self.assertIn("U-DATE-MISSING", d["flags"])
+        self.assertIsNone(d["match_basis"]["date_filter"]["date_used"])
+        self.assertEqual(hits["E"]["match_basis"]["date_filter"]["date_used"], "2099-05-01")
+        screened = {x["record_id"]: x for x in q["screened_out"]}
+        self.assertEqual(set(screened), {"C"})
+        self.assertEqual(screened["C"]["reason"], "date_out_of_range")
+        self.assertEqual(screened["C"]["score"], 5.0)
+        self.assertEqual(screened["C"]["date_filter"]["date_used"], "2098-12-31")
+        self.assertIn("U-SCREENED-OUT", q["flags"])
+        self.assertIn("U-DATE-MISSING", q["flags"])
+        self.assertTrue(core["verification"]["verified"])
+
+
+class TestValidationAndContract(unittest.TestCase):
+    def test_bundle_validation_errors_readable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            missing = error_codes(lambda: sp_pipeline.load_json(str(td / "missing.json")))
+            self.assertEqual(missing, ["SP-IO-READ"])
+            bad_json = td / "bad.json"
+            bad_json.write_text("{\n  \"a\": 1,\n  \"b\": }\n", encoding="utf-8")
+            try:
+                sp_pipeline.load_json(str(bad_json))
+                self.fail("expected BundleError")
+            except sp_pipeline.BundleError as exc:
+                self.assertEqual(exc.issues[0]["code"], "SP-IO-JSON")
+                self.assertIn("第3行", exc.issues[0]["message"])
+                self.assertIn("bad.json", exc.issues[0]["message"])
+            arr = td / "arr.json"
+            arr.write_text("[1, 2]", encoding="utf-8")
+            self.assertEqual(error_codes(lambda: sp_pipeline.load_json(str(arr))), ["SP-IO-TYPE"])
+            bad_enc = td / "enc.json"
+            bad_enc.write_bytes(b"{\"case_id\": \"\xff\"}")
+            self.assertEqual(error_codes(lambda: sp_pipeline.load_json(str(bad_enc))),
+                             ["SP-IO-ENCODING"])
+            for payload, code in (
+                    ({"case_id": "x", "records": {}, "queries": []}, "SP-BUNDLE-RECORDS"),
+                    ({"case_id": "x", "records": [], "queries": []}, "SP-BUNDLE-EMPTY"),
+                    ({"case_id": "x", "records": [{"record_id": "A", "kind": "patent"}],
+                      "queries": {}}, "SP-BUNDLE-QUERIES")):
+                self.assertEqual(error_codes(lambda p=payload: sp_verify.seal(p)), [code])
+        data = {
+            "as_of": "bad", "stale_days": 0, "min_score": "x",
+            "sources": [{"source_id": "s_bad"}, "oops"],
+            "records": [
+                {"record_id": "A", "kind": "patent", "source_id": "s_missing",
+                 "source_locator": "t#A", "numbers": ["US 2099/000001 A1"],
+                 "fields": {"title": "Solo", "abstract": "a"}},
+                "not-a-dict",
+                {"record_id": "A", "kind": "patent", "fields": {}},
+            ],
+            "queries": [],
+        }
+        val = sp_pipeline.validate_bundle(data)
+        warn_codes = {w["code"] for w in val["warnings"]}
+        for code in ("SP-CASE-ID-MISSING", "SP-ASOF-MISSING", "SP-STALE-DAYS-BAD",
+                     "SP-MIN-SCORE-BAD", "SP-SOURCE-INVALID", "SP-LICENSE-MISSING",
+                     "SP-SOURCE-DATE-MISSING", "SP-LICENSE-UNREGISTERED"):
+            self.assertIn(code, warn_codes)
+        issue_codes = {i["code"] for i in val["issues"]}
+        for code in ("SP-CASE-ID-MISSING", "SP-RECORD-INVALID", "SP-RECORD-ID-DUPLICATE",
+                     "SP-QUERIES-EMPTY"):
+            self.assertIn(code, issue_codes)
+        self.assertEqual(val["case_id"], "unspecified-case")
+        self.assertEqual(val["stale_days"], 180)
+        self.assertEqual(val["min_score"], 1.0)
+        self.assertEqual([r["record_id"] for r in val["records"]], ["A"])
+        self.assertEqual(val["sources"]["s_bad"]["license_level"], "yellow")
+        self.assertTrue(val["sources"]["s_missing"]["implicit"])
+        self.assertEqual(val["sources"]["s_missing"]["license_level"], "yellow")
+        data["queries"] = [{"query_id": "q1", "type": "number", "number": "US 2099/000001 A1"}]
+        core = sp_verify.seal(data)
+        self.assertEqual(core["case_id"], "unspecified-case")
+        self.assertEqual(core["status"], "partial")
+        self.assertTrue(core["verification"]["verified"])
+        self.assertEqual(core["query_results"][0]["status"], "matched")
+
+    def test_contract_preservation_and_nested_unknown(self):
+        contract = {
+            "case_id": "placeholder", "search_results": [], "evidence_records": [],
+            "uncertainty": [], "notes": [], "unknown_top": "example",
+            "nested_unknown": {"label": "L", "value": "V"},
+        }
+        records = [patent("A", {"type": "publication", "value": "US 2099/000001 A1"},
+                          fields={"title": "Solid electrolyte plate", "abstract": "solid electrolyte"}),
+                   literature("L1", "Solid electrolyte review", fields={"abstract": "review"})]
+        queries = [{"query_id": "q1", "type": "number", "number": "US 2099/000001 A1"}]
+        bb, core = run_bundle(records, queries, case_id="contract-mini", output_contract=contract)
+        self.assertEqual(core["case_id"], "contract-mini")
+        self.assertEqual(core["search_results"], core["query_results"])
+        self.assertEqual(core["evidence_records"], core["evidence"])
+        self.assertEqual(core["uncertainty"], core["uncertainties"])
+        self.assertEqual(core["notes"], core["limitations"])
+        self.assertIsNone(core["unknown_top"])
+        self.assertEqual(core["nested_unknown"], {"label": None, "value": None})
+        self.assertEqual(core["output_contract"], contract)
+        mapping = core["contract_mapping"]
+        self.assertTrue(mapping["applied"])
+        self.assertEqual(mapping["mapped"]["search_results"], "query_results")
+        self.assertEqual(mapping["mapped"]["evidence_records"], "evidence")
+        self.assertEqual(mapping["mapped"]["uncertainty"], "uncertainties")
+        self.assertEqual(mapping["mapped"]["notes"], "limitations")
+        for key in ("unknown_top", "nested_unknown.label", "nested_unknown.value"):
+            self.assertIn(key, mapping["unmapped"])
+        for canonical in ("query_results", "evidence", "uncertainties", "limitations",
+                          "case_id", "sources", "status"):
+            self.assertIn(canonical, core)
+        report = sp_verify.verify_result(core, bb)
+        self.assertTrue(report["verified"])
+        self.assertTrue(check_ok(report, "C1-CONTRACT-PRESERVED"))
+        self.assertEqual(report["checks_total"], 11)
+class TestVerifyAndCompare(unittest.TestCase):
+    def test_verify_detects_tampering_and_digest_mismatch(self):
+        bundle = load_sample()
+        sealed = sp_verify.seal(bundle)
+        self.assertTrue(sealed["verification"]["verified"])
+        base = sp_verify.verify_result(sealed, bundle)
+        self.assertTrue(base["verified"])
+        self.assertEqual((base["checks_passed"], base["checks_total"]), (11, 11))
+        self.assertEqual(len(base["core_sha256"]), 64)
+        m1 = copy.deepcopy(sealed)
+        m1["status"] = "tampered"
+        r1 = sp_verify.verify_result(m1, bundle)
+        self.assertFalse(r1["verified"])
+        self.assertIn("C10-DETERMINISM-REBUILD", failure_ids(r1))
+        self.assertIn("RESULT-DIGEST", failure_ids(r1))
+        m2 = copy.deepcopy(sealed)
+        q = qmap(m2)["tq2"]
+        yhit = [h for h in q["hits"] if h["record_id"] == "L2"][0]
+        yhit["title"] = "x" * 300
+        r2 = sp_verify.verify_result(m2, bundle)
+        self.assertFalse(r2["verified"])
+        self.assertIn("C5-LICENSE-GATING", failure_ids(r2))
+        self.assertIn("RESULT-DIGEST", failure_ids(r2))
+        m3 = copy.deepcopy(sealed)
+        m3["verification"]["core_sha256"] = "0" * 64
+        r3 = sp_verify.verify_result(m3, bundle)
+        self.assertFalse(r3["verified"])
+        self.assertIn("RESULT-DIGEST", failure_ids(r3))
+        self.assertNotIn("C10-DETERMINISM-REBUILD", failure_ids(r3))
+        m4 = copy.deepcopy(sealed)
+        qmap(m4)["tq1"]["hits"][0]["record_id"] = "ZZZ-GHOST"
+        r4 = sp_verify.verify_result(m4, bundle)
+        self.assertFalse(r4["verified"])
+        self.assertIn("C2-NO-FABRICATION-EVIDENCE", failure_ids(r4))
+        self.assertIn("RESULT-DIGEST", failure_ids(r4))
+
+    def test_verify_detects_license_legal_family_and_contract_violations(self):
+        bundle = load_sample()
+        sealed = sp_verify.seal(bundle)
+
+        def body():
+            b = copy.deepcopy(sealed)
+            b.pop("verification", None)
+            return b
+
+        m = body()
+        m["legal_status"]["P6"]["current_official_status"] = "active"
+        self.assertFalse(check_ok(sp_verify.verify_core(m, bundle), "C4-LEGAL-STATUS-HONESTY"))
+        m = body()
+        qmap(m)["tq2"]["hits"][1]["license"]["level"] = "red"
+        self.assertFalse(check_ok(sp_verify.verify_core(m, bundle), "C5-LICENSE-GATING"))
+        m = body()
+        qmap(m)["tq3"]["restricted_items"][0]["title"] = "leaked title"
+        self.assertFalse(check_ok(sp_verify.verify_core(m, bundle), "C5-LICENSE-GATING"))
+        m = body()
+        m["families"]["items"][0]["exhaustive"] = True
+        self.assertFalse(check_ok(sp_verify.verify_core(m, bundle), "C3-FAMILY-OBSERVED-ONLY"))
+        m = body()
+        qmap(m)["fq1"]["hits"][0]["rank"] = 5
+        self.assertFalse(check_ok(sp_verify.verify_core(m, bundle), "C7-ORDER-AND-COUNTS"))
+        m = body()
+        q = qmap(m)["tq2"]
+        p4 = [h for h in q["hits"] if h["record_id"] == "P4"][0]
+        p4["flags"] = [f for f in p4["flags"] if f != "U-OCR-BOUNDARY"]
+        self.assertFalse(check_ok(sp_verify.verify_core(m, bundle), "C8-OCR-BOUNDARY"))
+        m = body()
+        m["case_id"] = "wrong-case"
+        self.assertFalse(check_ok(sp_verify.verify_core(m, bundle), "C9-CASE-ID"))
+        m = body()
+        p1 = [h for h in qmap(m)["tq1"]["hits"] if h["record_id"] == "P1"][0]
+        p1["numbers_normalized"][0]["base_key"] = "BAD"
+        self.assertFalse(check_ok(sp_verify.verify_core(m, bundle), "C6-NUMBER-FORMAT"))
+        m = body()
+        del m["custom_note_field"]
+        self.assertFalse(check_ok(sp_verify.verify_core(m, bundle), "C1-CONTRACT-PRESERVED"))
+        m = body()
+        m["candidates"].append({"record_id": "GHOST"})
+        self.assertFalse(check_ok(sp_verify.verify_core(m, bundle), "C2-NO-FABRICATION-EVIDENCE"))
+        rep = sp_verify.verify_core(body(), bundle)
+        self.assertEqual(rep["checks_total"], 10)
+        self.assertEqual(rep["checks_passed"], 10)
+        self.assertTrue(rep["verified"])
+
+    def test_compare_skill_beats_naive_on_sample(self):
+        bundle = load_sample()
+        core = sp_verify.seal(bundle)
+        report = sp_compare.compare_bundle(bundle, core)
+        self.assertEqual(report["case_id"], "synthetic-patent-search-001")
+        self.assertIn("自测", report["note"])
+        self.assertIn("不代表官方评分", report["note"])
+        s, n = report["skill"], report["naive"]
+        self.assertEqual((s["hits"]["tp"], s["hits"]["fp"], s["hits"]["fn"]), (26, 0, 0))
+        self.assertAlmostEqual(s["hits"]["precision"], 1.0)
+        self.assertAlmostEqual(s["hits"]["recall"], 1.0)
+        self.assertAlmostEqual(s["hits"]["f1"], 1.0)
+        self.assertEqual((s["hits"]["exact_queries"], s["hits"]["labelled_queries"]), (9, 9))
+        self.assertEqual((n["hits"]["tp"], n["hits"]["fp"], n["hits"]["fn"]), (18, 1, 8))
+        self.assertAlmostEqual(n["hits"]["precision"], 18 / 19, places=3)
+        self.assertAlmostEqual(n["hits"]["recall"], 18 / 26, places=3)
+        self.assertAlmostEqual(n["hits"]["f1"], 0.8, places=3)
+        self.assertEqual((n["hits"]["exact_queries"], n["hits"]["labelled_queries"]), (5, 9))
+        self.assertEqual((s["family_pairs"]["tp"], s["family_pairs"]["fp"],
+                          s["family_pairs"]["fn"]), (3, 0, 0))
+        self.assertAlmostEqual(s["family_pairs"]["precision"], 1.0)
+        self.assertAlmostEqual(s["family_pairs"]["recall"], 1.0)
+        self.assertEqual((n["family_pairs"]["tp"], n["family_pairs"]["fp"],
+                          n["family_pairs"]["fn"]), (3, 7, 0))
+        self.assertAlmostEqual(n["family_pairs"]["precision"], 0.3)
+        self.assertAlmostEqual(n["family_pairs"]["recall"], 1.0)
+        self.assertAlmostEqual(n["family_pairs"]["f1"], 0.4615, places=3)
+        self.assertAlmostEqual(s["evidence_coverage"], 1.0)
+        self.assertAlmostEqual(n["evidence_coverage"], 0.0)
+        self.assertEqual(s["license_violations"], 0)
+        self.assertEqual(n["license_violations"], 3)
+        self.assertEqual(s["legal_overclaims"], 0)
+        self.assertEqual(n["legal_overclaims"], 13)
+        self.assertEqual(s["flag_recall"]["expected_total"], 25)
+        self.assertEqual(s["flag_recall"]["matched"], 25)
+        self.assertAlmostEqual(s["flag_recall"]["recall"], 1.0)
+        self.assertEqual(n["flag_recall"]["matched"], 0)
+        self.assertAlmostEqual(n["flag_recall"]["recall"], 0.0)
+        self.assertTrue(s["determinism"])
+        self.assertTrue(n["determinism"])
+        self.assertGreaterEqual(len(report["conclusion"]), 6)
+        self.assertEqual(len(report["per_query"]), 9)
+        with tempfile.TemporaryDirectory() as tmp:
+            jp = Path(tmp) / "comparison.json"
+            mp = Path(tmp) / "comparison.md"
+            sp_compare.write_comparison(report, str(jp), str(mp))
+            self.assertFalse(jp.read_bytes().startswith(b"\xef\xbb\xbf"))
+            loaded = json.loads(jp.read_text(encoding="utf-8"))
+            self.assertEqual(loaded["skill"]["hits"]["f1"], 1.0)
+            self.assertEqual(loaded["naive"]["license_violations"], 3)
+            md = mp.read_text(encoding="utf-8")
+            self.assertIn("# 朴素基线与 skill 对照（自测）", md)
+            self.assertIn("| 指标 | skill | 朴素基线 |", md)
+            self.assertIn("## 结论", md)
+            self.assertIn("命中 F1", md)
+
+
+class TestCliAndDeterminism(unittest.TestCase):
+    def _cli(self, args):
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUTF8"] = "1"
+        return subprocess.run([sys.executable, "-B", CLI] + list(args),
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", env=env)
+
+    def test_cli_end_to_end_demo_inspect_auto_normalize(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            demo_dir = td / "demo"
+            r = self._cli(["demo", str(demo_dir)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            out = json.loads(r.stdout)
+            self.assertTrue(out["ok"])
+            self.assertTrue(out["verified"])
+            self.assertTrue(out["reverify_ok"])
+            self.assertEqual((out["checks_passed"], out["checks_total"]), (10, 10))
+            self.assertEqual(out["case_id"], "synthetic-patent-search-001")
+            self.assertEqual(sorted(out["files"]),
+                             sorted(["result.json", "ledger.json", "verify.json",
+                                     "comparison.json", "comparison.md"]))
+            result_path = demo_dir / "result.json"
+            raw = result_path.read_bytes()
+            self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
+            result = json.loads(raw.decode("utf-8"))
+            self.assertEqual(result["case_id"], "synthetic-patent-search-001")
+            self.assertEqual(result["status"], "ok")
+            for key in ("case_id", "results", "evidence", "sources", "status", "uncertainty",
+                        "limitations", "custom_note_field"):
+                self.assertIn(key, result)
+            self.assertEqual(result["results"], result["query_results"])
+            self.assertEqual(result["custom_note_field"], {"label": None, "value": None})
+            self.assertTrue(result["verification"]["verified"])
+            self.assertEqual(result["verification"]["checks_passed"], 10)
+            for name in ("ledger.json", "verify.json", "comparison.json"):
+                self.assertIsInstance(json.loads((demo_dir / name).read_text(encoding="utf-8")), dict)
+            md = (demo_dir / "comparison.md").read_text(encoding="utf-8")
+            self.assertIn("## 结论", md)
+            r = self._cli(["verify", str(result_path), str(SAMPLE_PATH)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            report = json.loads(r.stdout)
+            self.assertTrue(report["ok"])
+            self.assertTrue(report["verified"])
+            self.assertEqual((report["checks_passed"], report["checks_total"]), (11, 11))
+            tampered = copy.deepcopy(result)
+            tampered["status"] = "partial"
+            tampered_path = td / "tampered.json"
+            tampered_path.write_text(json.dumps(tampered, ensure_ascii=False), encoding="utf-8")
+            r = self._cli(["verify", str(tampered_path), str(SAMPLE_PATH)])
+            self.assertEqual(r.returncode, 1, r.stderr)
+            rep2 = json.loads(r.stdout)
+            self.assertFalse(rep2["ok"])
+            self.assertIn("RESULT-DIGEST", failure_ids(rep2))
+            self.assertIn("C10-DETERMINISM-REBUILD", failure_ids(rep2))
+            run_dir = td / "run-out"
+            r = self._cli(["run", str(SAMPLE_PATH), str(run_dir)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            run_res = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(run_res["verification"]["core_sha256"],
+                             result["verification"]["core_sha256"])
+            self.assertEqual(sp_pipeline.canonical_json(run_res),
+                             sp_pipeline.canonical_json(result))
+            r = self._cli(["inspect", str(SAMPLE_PATH)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            insp = json.loads(r.stdout)
+            self.assertEqual(insp["case_id"], "synthetic-patent-search-001")
+            self.assertEqual((insp["records_like_list_found"], insp["queries_like_list_found"],
+                              insp["sources_like_list_found"]), (9, 9, 3))
+            self.assertIn("custom_note_field", insp["output_contract_keys"])
+            r = self._cli(["normalize", "US 2099/000001 A1", "US 12"])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            norm = json.loads(r.stdout)
+            self.assertTrue(norm["ok"])
+            self.assertEqual(norm["items"][0]["canonical"], "US-2099000001-A1")
+            self.assertIsNone(norm["items"][1]["canonical"])
+            self.assertIn("SP-NUM-TOO-SHORT", norm["items"][1]["diagnostics"])
+            auto_bundle = td / "auto.json"
+            r = self._cli(["auto", str(SAMPLE_PATH), str(auto_bundle)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            auto_out = json.loads(r.stdout)
+            self.assertTrue(auto_out["ok"])
+            self.assertGreater(auto_out["todo_count"], 0)
+            ab = json.loads(auto_bundle.read_text(encoding="utf-8"))
+            self.assertTrue(ab["_auto_generated"])
+            self.assertGreater(len(ab["_todo"]), 0)
+            self.assertEqual(ab["case_id"], "synthetic-patent-search-001")
+            self.assertEqual((len(ab["records"]), len(ab["queries"]), len(ab["sources"])), (9, 9, 3))
+            self.assertEqual(ab["output_contract"], load_sample()["output_contract"])
+            self.assertEqual(ab["as_of"], "2099-12-01")
+            r = self._cli(["bogus"])
+            self.assertEqual(r.returncode, 2)
+            self.assertIn("未知命令", r.stderr)
+            r = self._cli(["inspect", str(td / "nope.json")])
+            self.assertEqual(r.returncode, 2)
+            self.assertIn("SP-IO-READ", r.stderr)
+            self.assertIn("错误[BundleError]", r.stderr)
+            r = self._cli(["--help"])
+            self.assertEqual(r.returncode, 0)
+            self.assertIn("demo <outdir>", r.stdout)
+
+    def test_determinism_and_output_hygiene(self):
+        b1, b2 = load_sample(), load_sample()
+        c1 = sp_verify.seal(b1)
+        c2 = sp_verify.seal(b2)
+        self.assertEqual(sp_pipeline.canonical_json(c1), sp_pipeline.canonical_json(c2))
+        self.assertEqual(c1["verification"]["core_sha256"], c2["verification"]["core_sha256"])
+        self.assertEqual(len(c1["verification"]["core_sha256"]), 64)
+        self.assertEqual(sp_pipeline.build_core(b1)["summary"], c1["summary"])
+        self.assertEqual(c1["as_of"], "2099-12-01")
+        self.assertEqual(c1["change_log"][0]["as_of"], "2099-12-01")
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            outs = []
+            for name in ("d1", "d2"):
+                r = self._cli(["demo", str(td / name)])
+                self.assertEqual(r.returncode, 0, r.stderr)
+                outs.append((td / name / "result.json").read_bytes())
+            self.assertEqual(outs[0], outs[1])
+            text = outs[0].decode("utf-8")
+            self.assertIn("2099-12-01", text)
+            self.assertNotIn("2026", text)
+            self.assertEqual(list(SKILL_DIR.rglob("__pycache__")), [])
+            for name in ("result.json", "ledger.json", "verify.json",
+                         "comparison.json", "comparison.md"):
+                data = (td / "d1" / name).read_bytes()
+                self.assertFalse(data.startswith(b"\xef\xbb\xbf"), name)
+                data.decode("utf-8")
+
+
+if __name__ == "__main__":
+    unittest.main()

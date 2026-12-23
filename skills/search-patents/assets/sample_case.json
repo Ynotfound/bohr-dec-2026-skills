@@ -1,0 +1,403 @@
+{
+  "bundle_version": 1,
+  "case_id": "synthetic-patent-search-001",
+  "synthetic": true,
+  "as_of": "2099-12-01",
+  "stale_days": 180,
+  "min_score": 1.5,
+  "sources": [
+    {
+      "source_id": "s_green",
+      "name": "虚构绿色许可语料库 SynthCorpus-Green",
+      "version": "2099.11",
+      "query_date": "2099-11-30",
+      "license_level": "green",
+      "license": "自造合成数据，可自由引用（虚构条款）",
+      "notes": "本案件全部内容为自造合成样例，不来自任何真实数据库。"
+    },
+    {
+      "source_id": "s_yellow",
+      "name": "虚构第三方数据库 SynthThirdParty",
+      "version": "2099.10",
+      "query_date": "2099-11-29",
+      "license_level": "yellow",
+      "license": "仅元数据与短引（虚构条款）",
+      "notes": "自造合成样例来源，按黄级展示。"
+    },
+    {
+      "source_id": "s_red",
+      "name": "虚构受限商业数据库 SynthRestricted",
+      "version": "2099.09",
+      "query_date": "2099-11-28",
+      "license_level": "red",
+      "license": "仅限授权环境查阅（虚构条款）",
+      "notes": "自造合成样例来源，按红级不展示原文。"
+    }
+  ],
+  "records": [
+    {
+      "record_id": "P1",
+      "kind": "patent",
+      "source_id": "s_green",
+      "source_locator": "corpus/synth/P1.json",
+      "family_id_observed": "OBS-NW-ESS-01",
+      "numbers": [
+        {"type": "publication", "value": "US 2099/000001 A1"},
+        {"type": "application", "value": "US 18/990,001"},
+        {"type": "priority", "value": "US 62/990,001"}
+      ],
+      "fields": {
+        "title": "Solid electrolyte separator for sodium metal cells",
+        "keywords": ["solid electrolyte", "sodium metal", "separator"],
+        "abstract": "A solid electrolyte separator suppresses dendrite growth in sodium metal cells at room temperature.",
+        "claims_text": "1. A sodium metal cell comprising a solid electrolyte separator and a sodium anode.",
+        "ipc_cpc": ["H01M 10/0562", "H01M 4/38"],
+        "applicants": ["Northwind Energy Labs"],
+        "priority_date": "2098-03-15",
+        "filing_date": "2099-03-12",
+        "publication_date": "2099-09-20",
+        "citations": ["US 2097/010000 A1"]
+      },
+      "legal_status_observations": [
+        {
+          "source_id": "s_green",
+          "source_type": "corpus_status_record",
+          "raw_text": "Status: Patented Case",
+          "as_of": "2099-07-10",
+          "is_official_register": false,
+          "source_locator": "corpus/synth/P1.json#legal"
+        }
+      ]
+    },
+    {
+      "record_id": "P2",
+      "kind": "patent",
+      "source_id": "s_green",
+      "source_locator": "corpus/synth/P2.json",
+      "family_id_observed": "OBS-NW-ESS-01",
+      "numbers": [
+        {"type": "publication", "value": "US 2099/000002 A1"},
+        {"type": "priority", "value": "US 62/990,001"}
+      ],
+      "fields": {
+        "title": "Dendrite-free solid electrolyte for sodium metal anodes",
+        "keywords": ["solid electrolyte", "dendrite", "sodium anode"],
+        "abstract": "The solid electrolyte forms a stable interphase and prevents dendrite penetration during cycling.",
+        "claims_text": "1. A solid electrolyte comprising a sodium salt and a dendrite-blocking layer.",
+        "ipc_cpc": ["H01M 10/0562"],
+        "applicants": ["Northwind Energy Labs"],
+        "priority_date": "2098-03-15",
+        "filing_date": "2099-03-12",
+        "publication_date": "2099-09-20"
+      },
+      "legal_status_observations": [
+        {
+          "source_id": "s_green",
+          "source_type": "corpus_status_record",
+          "raw_text": "Status: Patented Case",
+          "as_of": "2099-08-20",
+          "is_official_register": false,
+          "source_locator": "corpus/synth/P2.json#legal"
+        }
+      ]
+    },
+    {
+      "record_id": "P3",
+      "kind": "patent",
+      "source_id": "s_green",
+      "source_locator": "corpus/synth/P3.json",
+      "family_id_observed": "OBS-NW-ESS-01",
+      "numbers": [
+        {"type": "publication", "value": "WO 2099/123456 A1"},
+        {"type": "priority", "value": "US 62/990,001"}
+      ],
+      "fields": {
+        "title": "Composite solid electrolyte membrane and method of making same",
+        "keywords": ["solid electrolyte", "composite membrane", "dendrite"],
+        "abstract": "A composite membrane of solid electrolyte powder and polymer binder resists dendrite growth.",
+        "claims_text": "1. A composite solid electrolyte membrane comprising a sodium salt and a ceramic filler.",
+        "ipc_cpc": ["H01M 10/0562", "H01M 10/052"],
+        "applicants": ["Northwind Energy Labs"],
+        "priority_date": "2098-03-15",
+        "filing_date": "2099-03-11",
+        "publication_date": "2099-07-01"
+      },
+      "claim_versions": [
+        {
+          "version_id": "v1-as-published",
+          "as_of": "2099-07-01",
+          "kind": "published_application",
+          "source_locator": "corpus/synth/P3.json#claims-pub",
+          "text": "1. A composite solid electrolyte membrane comprising a sodium salt.",
+          "verbatim": true
+        },
+        {
+          "version_id": "v2-examined",
+          "as_of": "2099-10-15",
+          "kind": "examined_claims",
+          "source_locator": "corpus/synth/P3.json#claims-exam",
+          "text": "1. A composite solid electrolyte membrane comprising a sodium salt and a ceramic filler.",
+          "verbatim": true
+        }
+      ],
+      "legal_status_observations": [
+        {
+          "source_id": "s_green",
+          "source_type": "corpus_status_record",
+          "raw_text": "Status: Patented Case",
+          "as_of": "2099-09-01",
+          "is_official_register": false,
+          "source_locator": "corpus/synth/P3.json#legal-a"
+        },
+        {
+          "source_id": "s_yellow",
+          "source_type": "third_party_database",
+          "raw_text": "Status: Application published, under examination",
+          "as_of": "2099-10-15",
+          "is_official_register": false,
+          "source_locator": "corpus/synth/P3.json#legal-b"
+        }
+      ]
+    },
+    {
+      "record_id": "P4",
+      "kind": "patent",
+      "source_id": "s_yellow",
+      "source_locator": "corpus/synth/P4-ocr.txt#p12",
+      "ocr_boundary": true,
+      "ocr_note": "WO 小册子 OCR 合并文本：段落边界与化学式可能失真，引用前须回看原件。",
+      "numbers": [
+        {"type": "publication", "value": "WO 2099/124000 A1"},
+        {"type": "priority", "value": "EP 2098/010203"}
+      ],
+      "fields": {
+        "title": "Thermal runaway barrier coating for sodium battery modules",
+        "keywords": ["thermal runaway", "ceramic coating", "barrier"],
+        "abstract": "A ceramic coating with graded porosity forms a thermal runaway barrier between sodium battery modules; bench tests show delayed propagation across twelve fictitious module designs and reduced peak vent gas temperature.",
+        "claims_text": "1. A battery module comprising a plurality of sodium cells and a ceramic coating disposed between adjacent cells, wherein the ceramic coating has a graded porosity and a thickness of 0.5 mm to 5 mm.",
+        "ipc_cpc": ["H01M 50/443", "C04B 35/00"],
+        "applicants": ["Heliotrope Grid Systems"],
+        "priority_date": "2098-11-05",
+        "filing_date": "2099-10-28",
+        "publication_date": "2099-11-15"
+      },
+      "legal_status_observations": [
+        {
+          "source_id": "s_yellow",
+          "source_type": "third_party_database",
+          "raw_text": "Status: Patented Case",
+          "as_of": "2097-01-10",
+          "is_official_register": false,
+          "source_locator": "corpus/synth/P4-ocr.txt#legal"
+        }
+      ]
+    },
+    {
+      "record_id": "P5",
+      "kind": "patent",
+      "source_id": "s_yellow",
+      "source_locator": "corpus/synth/P5.json",
+      "numbers": [
+        {"type": "publication", "value": "US 2099/000005 A1"},
+        {"type": "application", "value": "US 18/990,005"}
+      ],
+      "fields": {
+        "title": "Sodium anode current collector with solid electrolyte wetting layer",
+        "keywords": ["current collector", "solid electrolyte", "wetting layer"],
+        "abstract": "A treated current collector improves wetting by a solid electrolyte and delays dendrite nucleation in sodium cells.",
+        "claims_text": "1. A current collector comprising a wetting layer in contact with a solid electrolyte.",
+        "ipc_cpc": ["H01M 10/0562", "H01M 4/66"],
+        "applicants": ["Northwind Energy Labs Incorporated"],
+        "priority_date": "2098-06-01",
+        "filing_date": "2099-05-30",
+        "publication_date": "2099-11-01",
+        "citations": ["US 2099/000002 A1"]
+      },
+      "legal_status_observations": [
+        {
+          "source_id": "s_yellow",
+          "source_type": "third_party_database",
+          "raw_text": "Status: Patented Case",
+          "as_of": "2099-06-20",
+          "is_official_register": false,
+          "source_locator": "corpus/synth/P5.json#legal"
+        }
+      ]
+    },
+    {
+      "record_id": "P6",
+      "kind": "patent",
+      "source_id": "s_green",
+      "source_locator": "corpus/synth/P6.json",
+      "numbers": [
+        {"type": "publication", "value": "US 2099/999999 A1"},
+        {"type": "application", "value": "US 18/990,006"}
+      ],
+      "fields": {
+        "title": "Solid electrolyte interface additive for sodium metal batteries",
+        "keywords": ["solid electrolyte", "additive", "interface"],
+        "abstract": "An additive stabilizes the solid electrolyte interface and suppresses dendrite formation.",
+        "claims_text": "1. An electrolyte additive comprising a sodium fluorinated salt.",
+        "ipc_cpc": ["H01M 10/0562"],
+        "applicants": ["Northwind Energy Labs"],
+        "priority_date": "2098-08-08",
+        "filing_date": "2099-08-01",
+        "publication_date": "2099-11-20"
+      }
+    },
+    {
+      "record_id": "L1",
+      "kind": "literature",
+      "source_id": "s_green",
+      "source_locator": "corpus/synth/L1.md#abstract",
+      "fields": {
+        "title": "Review of solid electrolyte interfaces and dendrite suppression in sodium cells",
+        "keywords": ["solid electrolyte", "dendrite", "review"],
+        "abstract": "We compare solid electrolyte chemistries and dendrite suppression strategies for sodium metal batteries.",
+        "text": "Fictitious review article summarizing synthetic experiments on solid electrolyte interfaces and dendrite suppression; all data are invented for self-testing.",
+        "ipc_cpc": ["H01M 10/0562"],
+        "applicants": ["Northwind Energy Labs"],
+        "authors": ["A. Example", "B. Sample"],
+        "venue": "Journal of Fictitious Electrochemistry",
+        "year": "2099"
+      }
+    },
+    {
+      "record_id": "L2",
+      "kind": "literature",
+      "source_id": "s_yellow",
+      "source_locator": "corpus/synth/L2.md#abstract",
+      "fields": {
+        "title": "Ceramic coating and thermal runaway propagation in sodium battery packs",
+        "keywords": ["ceramic coating", "thermal runaway", "pack safety"],
+        "abstract": "Ceramic coatings delay thermal runaway propagation in sodium battery packs; we quantify venting delay, coating thickness and pack spacing across 42 fictitious nail-penetration and overcharge abuse tests on synthetic modules.",
+        "text": "Fictitious conference paper about ceramic coating barriers and thermal runaway propagation; all numbers are invented for self-testing.",
+        "ipc_cpc": ["H01M 50/443"],
+        "applicants": ["Blue Kestrel Catalytics"],
+        "authors": ["C. Placeholder"],
+        "venue": "Fictitious Battery Safety Symposium",
+        "year": "2098"
+      }
+    },
+    {
+      "record_id": "L3",
+      "kind": "literature",
+      "source_id": "s_red",
+      "source_locator": "corpus/synth/restricted/L3.md#abstract",
+      "fields": {
+        "title": "Platinum lattice catalyst for fuel cell cathodes",
+        "keywords": ["platinum lattice", "catalyst", "fuel cell"],
+        "abstract": "A platinum lattice catalyst with ordered surface sites accelerates oxygen reduction in fictitious fuel cell cathodes.",
+        "text": "Restricted synthetic full text that must never be displayed by the pipeline; used to verify red-level gating.",
+        "applicants": ["Meridian Fictitious Institute"],
+        "authors": ["D. Placeholder"],
+        "venue": "Restricted Synthetics Letters",
+        "year": "2099"
+      }
+    }
+  ],
+  "queries": [
+    {
+      "query_id": "nq1",
+      "type": "number",
+      "number": "US 2099/000001 A1",
+      "eval": {
+        "expected_hits": ["P1", "P2", "P3"],
+        "expected_flags": ["U-FAMILY-NONEXHAUSTIVE", "U-FAMILY-MEMBER-LINKED", "U-CLAIM-VERSIONS-DIFFER", "U-LEGAL-UNVERIFIED", "U-LEGAL-CONFLICT"]
+      }
+    },
+    {
+      "query_id": "nq2",
+      "type": "number",
+      "number": "US2099000002A1",
+      "eval": {
+        "expected_hits": ["P2", "P1", "P3"],
+        "expected_flags": ["U-FAMILY-NONEXHAUSTIVE", "U-FAMILY-MEMBER-LINKED", "U-LEGAL-UNVERIFIED"]
+      }
+    },
+    {
+      "query_id": "nq3",
+      "type": "number",
+      "number": "JP 2099-999999 A",
+      "eval": {
+        "expected_hits": [],
+        "expected_flags": ["U-NO-MATCH", "U-NEAR-MISS"]
+      }
+    },
+    {
+      "query_id": "nq_kind",
+      "type": "number",
+      "number": "US 2099/000001 B2",
+      "eval": {
+        "expected_hits": ["P1", "P2", "P3"],
+        "expected_flags": ["U-KIND-NOT-MATCHED", "U-FAMILY-NONEXHAUSTIVE"]
+      }
+    },
+    {
+      "query_id": "fq1",
+      "type": "family",
+      "family_id": "OBS-NW-ESS-01",
+      "eval": {
+        "expected_hits": ["P1", "P2", "P3"],
+        "expected_flags": ["U-FAMILY-NONEXHAUSTIVE"]
+      }
+    },
+    {
+      "query_id": "tq1",
+      "type": "topic",
+      "text": "solid electrolyte separator suppressing dendrite in sodium cells",
+      "keywords": ["solid electrolyte", "dendrite"],
+      "ipc_cpc": ["H01M 10/0562"],
+      "eval": {
+        "expected_hits": ["P1", "P2", "P3", "P5", "P6", "L1"],
+        "expected_flags": ["U-FAMILY-NONEXHAUSTIVE", "U-CLAIM-VERSIONS-DIFFER", "U-LEGAL-UNVERIFIED", "U-LICENSE-YELLOW"]
+      }
+    },
+    {
+      "query_id": "tq2",
+      "type": "topic",
+      "text": "thermal runaway barrier coating for battery packs",
+      "keywords": ["thermal runaway", "ceramic coating"],
+      "ipc_cpc": ["H01M 50/443"],
+      "eval": {
+        "expected_hits": ["P4", "L2"],
+        "expected_flags": ["U-OCR-BOUNDARY", "U-LICENSE-YELLOW", "U-LEGAL-UNVERIFIED", "U-LEGAL-STALE"]
+      }
+    },
+    {
+      "query_id": "tq3",
+      "type": "topic",
+      "text": "platinum lattice catalyst for fuel cell cathodes",
+      "keywords": ["platinum lattice catalyst"],
+      "eval": {
+        "expected_hits": [],
+        "expected_flags": ["U-RESTRICTED-WITHHELD"]
+      }
+    },
+    {
+      "query_id": "tq4",
+      "type": "topic",
+      "text": "Northwind solid electrolyte records citing US 2099/000002 A1",
+      "keywords": ["solid electrolyte"],
+      "applicants": ["Northwind Energy Labs"],
+      "seed_numbers": ["US 2099/000002 A1"],
+      "eval": {
+        "expected_hits": ["P1", "P2", "P3", "P5", "P6", "L1"],
+        "expected_flags": ["U-LEGAL-UNVERIFIED", "U-LICENSE-YELLOW", "U-FAMILY-NONEXHAUSTIVE"]
+      }
+    }
+  ],
+  "evaluation": {
+    "family_pairs_expected": [["P1", "P2"], ["P1", "P3"], ["P2", "P3"]]
+  },
+  "output_contract": {
+    "case_id": "contract-case-id-placeholder",
+    "results": [],
+    "evidence": {},
+    "sources": [],
+    "status": "",
+    "uncertainty": [],
+    "limitations": [],
+    "custom_note_field": {"label": "检索范围补充说明", "value": ""}
+  }
+}

@@ -1,0 +1,221 @@
+"""Legal-status observations, date parsing and license levels."""
+import re
+import unicodedata
+from datetime import date
+
+LEVEL_RANK = {'green': 0, 'yellow': 1, 'red': 2}
+YELLOW_QUOTE_LIMIT = 160
+GREEN_ABSTRACT_LIMIT = 400
+GREEN_CLAIMS_LIMIT = 300
+YELLOW_TITLE_LIMIT = 200
+
+STATUS_RULES = [
+    ('invalidated', ('invalidated', 'invalid', 'annulled', 'revoked', '宣告无效', '无效')),
+    ('abandoned', ('abandoned', 'abandonment', '放弃')),
+    ('withdrawn', ('deemed withdrawn', 'withdrawn', '撤回')),
+    ('rejected', ('rejected', 'refused', '驳回')),
+    ('expired', ('expired', 'expiry', '期限届满', '届满')),
+    ('lapsed', ('lapsed', 'lapse', 'not renewed', 'not in force', 'no longer in force',
+                'ceased', '未缴年费', '终止', '失效')),
+    ('pending', ('未授权', 'not granted', 'pending', 'under examination', '审查中', '审中',
+                 '申请中', 'published application', 'application published', '公开')),
+    ('active', ('in force', 'active', 'valid', '有效', '维持有效')),
+    ('granted', ('granted', 'patented', 'issued', '授权', '已授权', '授权公告')),
+]
+
+
+def normalize_level(value, default=None):
+    if isinstance(value, str) and value.strip().lower() in LEVEL_RANK:
+        return value.strip().lower()
+    return default
+
+
+def stricter_level(a, b):
+    cands = [x for x in (a, b) if x in LEVEL_RANK]
+    if not cands:
+        return 'yellow'
+    return max(cands, key=lambda x: LEVEL_RANK[x])
+
+
+def display_policy(level):
+    if level == 'green':
+        return {'level': 'green', 'display_allowed': True, 'metadata': True,
+                'abstract_limit': GREEN_ABSTRACT_LIMIT, 'claims_limit': GREEN_CLAIMS_LIMIT,
+                'can_quote': True, 'note': '绿级：可引用标题、摘要与短段，超长截断并标注。'}
+    if level == 'yellow':
+        return {'level': 'yellow', 'display_allowed': True, 'metadata': True,
+                'abstract_limit': YELLOW_QUOTE_LIMIT, 'claims_limit': YELLOW_QUOTE_LIMIT,
+                'can_quote': False, 'note': '黄级：仅元数据与不超过 160 字符的短引，不展示全文。'}
+    return {'level': 'red', 'display_allowed': False, 'metadata': False,
+            'abstract_limit': 0, 'claims_limit': 0, 'can_quote': False,
+            'note': '红级：不展示标题、摘要或原文；仅登记受限条目，需在授权环境查阅。'}
+
+
+def parse_date(value):
+    """Parse YYYY[-MM[-DD]] or slashes. Returns (iso, partial) or (None, False)."""
+    if value is None or isinstance(value, bool):
+        return None, False
+    if isinstance(value, int):
+        value = str(value)
+    s = unicodedata.normalize('NFKC', str(value)).strip()
+    m = re.match(r'^(\d{4})(?:[-/.](\d{1,2})(?:[-/.](\d{1,2}))?)?$', s)
+    if not m:
+        return None, False
+    y = int(m.group(1))
+    mo = int(m.group(2) or 1)
+    day = int(m.group(3) or 1)
+    partial = m.group(2) is None or m.group(3) is None
+    try:
+        return date(y, mo, day).isoformat(), partial
+    except ValueError:
+        return None, False
+
+
+def canonicalize_status(raw_text):
+    s = unicodedata.normalize('NFKC', str(raw_text or '')).casefold()
+    s = re.sub(r'\s+', ' ', s).strip()
+    if not s:
+        return 'unknown', None
+    for canonical, keywords in STATUS_RULES:
+        for kw in keywords:
+            if kw in s:
+                return canonical, kw
+    return 'unknown', None
+
+
+def _headline(assessment, kept, distinct, official_status, official_as_of, stale_any, restricted):
+    if assessment == 'unknown_no_observation':
+        return '语料中无法律状态观察；当前官方法律状态未知（未核验官方登记）。'
+    if assessment == 'unknown_restricted_observation_only':
+        return '仅有红级受限来源的状态线索，未展示也不作为依据；当前官方法律状态未知。'
+    dates = [o['as_of'] for o in kept if o['as_of']]
+    latest = max(dates) if dates else 'unknown-date'
+    if assessment == 'conflict_unresolved':
+        parts = []
+        for st in distinct:
+            obs_st = [o for o in kept if o['canonical_status'] == st]
+            parts.append('%s（%s）' % (st, '；'.join(
+                '%s, %s' % (o['as_of'] or '无日期', o['source_type']) for o in obs_st)))
+        return ('观察状态冲突：%s；不按多数或时间先后裁决，当前官方法律状态未知，需人工核对官方登记。'
+                % ' vs '.join(parts))
+    if assessment == 'official_observed_but_conflict':
+        return ('官方登记观察状态 %s（截至 %s）与其他观察冲突，已并列保留，需人工复核。'
+                % (official_status, official_as_of))
+    if assessment == 'official_register_observed':
+        return ('官方登记观察状态：%s（截至 %s；其后变化未知，非法律意见）。'
+                % (official_status, official_as_of))
+    srcs = sorted({o['source_type'] for o in kept})
+    tail = '；部分观察已过期或日期缺失' if stale_any else ''
+    if restricted:
+        tail += '；另有 %d 条红级来源观察未展示' % restricted
+    return ('语料观察状态：%s（截至 %s，来源类型 %s，非官方登记）；当前官方法律状态未核验%s。'
+            % (' / '.join(distinct) if distinct else 'unknown', latest, ', '.join(srcs), tail))
+
+
+def assess_legal(record_id, observations, registry, as_of_iso, stale_days):
+    as_of_date = None
+    if as_of_iso:
+        parsed, _ = parse_date(as_of_iso)
+        if parsed:
+            as_of_date = date.fromisoformat(parsed)
+    kept = []
+    restricted = 0
+    diags = []
+    observations = observations if isinstance(observations, list) else []
+    for obs in observations:
+        if not isinstance(obs, dict):
+            diags.append({'code': 'SP-LEGAL-OBS-INVALID', 'message': 'legal_status_observations 条目不是对象'})
+            continue
+        sid = obs.get('source_id') or record_id
+        src_level = normalize_level((registry.get(sid) or {}).get('license_level'), 'yellow')
+        obs_restriction = obs.get('restrictions')
+        obs_level = normalize_level(obs_restriction.get('license_level'), None) if isinstance(obs_restriction, dict) else None
+        level = stricter_level(obs_level, src_level) if obs_level else src_level
+        raw_text = str(obs.get('raw_text') or obs.get('status') or '').strip()
+        if level == 'red':
+            restricted += 1
+            continue
+        canonical, kw = canonicalize_status(raw_text)
+        shown = raw_text
+        truncated = False
+        if level == 'yellow' and len(shown) > YELLOW_QUOTE_LIMIT:
+            shown = shown[:YELLOW_QUOTE_LIMIT]
+            truncated = True
+        obs_as_of, partial = parse_date(obs.get('as_of'))
+        age_days = None
+        stale = False
+        if as_of_date is None:
+            stale = True
+            diags.append({'code': 'SP-LEGAL-ASOF-MISSING', 'message': '案件 as_of 缺失，无法判断观察是否过期'})
+        elif obs_as_of is None:
+            stale = True
+            diags.append({'code': 'SP-LEGAL-DATE-MISSING', 'message': '观察缺少有效日期: %r' % (obs.get('as_of'),)})
+        else:
+            age_days = (as_of_date - date.fromisoformat(obs_as_of)).days
+            if age_days < 0:
+                stale = True
+                diags.append({'code': 'SP-LEGAL-FUTURE-DATE', 'message': '观察日期晚于案件 as_of: %s' % obs_as_of})
+            elif age_days > stale_days:
+                stale = True
+        source_type = str(obs.get('source_type') or 'corpus_record').strip().lower()
+        declared_official = bool(obs.get('is_official_register'))
+        is_official = declared_official and source_type == 'official_register'
+        if declared_official != (source_type == 'official_register'):
+            diags.append({'code': 'SP-LEGAL-OFFICIAL-MISMATCH',
+                          'message': 'is_official_register 与 source_type 不一致；按非官方处理'})
+        kept.append({
+            'canonical_status': canonical, 'matched_keyword': kw, 'raw_text': shown,
+            'truncated': truncated, 'as_of': obs_as_of, 'as_of_partial': partial,
+            'age_days': age_days, 'stale': stale, 'source_id': sid, 'source_type': source_type,
+            'is_official_register': is_official,
+            'source_locator': obs.get('source_locator') or '', 'note': obs.get('note') or '',
+        })
+    statuses = [o['canonical_status'] for o in kept if o['canonical_status'] != 'unknown']
+    distinct = sorted(set(statuses))
+    conflict = len(distinct) > 1
+    official = [o for o in kept if o['is_official_register'] and not o['stale']]
+    official_fresh = bool(official)
+    official_status = None
+    official_as_of = None
+    if official_fresh:
+        latest = max(official, key=lambda o: o['as_of'] or '')
+        official_status = latest['canonical_status']
+        official_as_of = latest['as_of']
+    if not observations:
+        assessment = 'unknown_no_observation'
+    elif not kept:
+        assessment = 'unknown_restricted_observation_only'
+    elif official_fresh and conflict:
+        assessment = 'official_observed_but_conflict'
+    elif official_fresh:
+        assessment = 'official_register_observed'
+    elif conflict:
+        assessment = 'conflict_unresolved'
+    else:
+        assessment = 'observed_only_unverified'
+    stale_any = any(o['stale'] for o in kept)
+    codes = []
+    if not official_fresh:
+        codes.append('U-LEGAL-UNVERIFIED')
+    if assessment == 'unknown_no_observation':
+        codes.append('U-LEGAL-NO-OBSERVATION')
+    if conflict:
+        codes.append('U-LEGAL-CONFLICT')
+    if stale_any:
+        codes.append('U-LEGAL-STALE')
+    if restricted:
+        codes.append('U-LEGAL-RESTRICTED-OBSERVATION')
+    return {
+        'record_id': record_id, 'assessment': assessment,
+        'current_official_status': official_status if official_fresh else 'unknown',
+        'official_register_checked': official_fresh,
+        'official_status_as_of': official_as_of,
+        'observed_statuses': distinct,
+        'official_claimed_statuses': sorted(set(o['canonical_status'] for o in official)) if official_fresh else [],
+        'observations': kept, 'restricted_observations': restricted,
+        'conflict': conflict, 'conflicting_statuses': distinct if conflict else [],
+        'stale': stale_any, 'headline': _headline(assessment, kept, distinct, official_status,
+                                                   official_as_of, stale_any, restricted),
+        'needs_human_review': bool(conflict or not official_fresh or stale_any or restricted),
+        'uncertainty_codes': codes, 'diagnostics': diags,
+    }

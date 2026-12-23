@@ -1,0 +1,94 @@
+# 规则表：号码、同族、法律状态、主题检索与授权分级
+
+本文件是 `scripts/patents.py` 的规则依据。脚本离线、确定性，只依赖 Python 3.10+ 标准库；同一输入重复运行字节一致。示例和数字均为自造，不代表官方评分。
+
+## 1. 号码规范化（NUM）
+
+输入可以是字符串、`{type, value}` 或类型到号码的映射。先做 NFKC 与大小写归一，统一连字符/空格，再解析：
+
+| 步骤 | 规则 | 说明 |
+| --- | --- | --- |
+| 国家/组织 | 前缀 2 位字母（`PCT/` 前缀记 `pct_application`） | 未知代码保留，标 `country_known: false`；无前缀标 `SP-NUM-NO-COUNTRY` |
+| kind code | 末尾字母+可选数字（`A1`、`B2`、`A`、`U` 等） | 与 KNOWN_KINDS 比对；未知 kind 保留并标 `kind_known: false` |
+| 校验位 | 末尾 `.X`（X 为数字或 X） | 单独记录，不进入匹配键 |
+| 数字核心 | 去掉逗号、空格、`/`、`-` | 少于 4 位标 `SP-NUM-TOO-SHORT`；出现其他字符标 `SP-NUM-JUNK` |
+| 类型 | 有 kind 时：`A→publication`、`B/C→grant`、`U→utility_model`、`S→design`；无 kind 时按国别模式推断 | 显式 `type` 优先于推断，并记 `type_source` |
+| 规范形式 | `CC-核心[-校验位][-KIND]`，如 `EP-4099001-B1`；缺国家前缀或数字核心不足 4 位时 `canonical` 为 null | 供展示与核对 |
+| 匹配键 | `CC:核心`（不含 kind、类型、校验位；缺国家前缀时 CC 记 `??`） | 号码匹配用 base_key；kind/类型/校验位差异单独提示 |
+
+无 kind 时的国别模式推断（`rest` 为去掉国家前缀与 kind 后的部分）：
+
+| 国别 | 模式 | 推断类型 |
+| --- | --- | --- |
+| US | `2位/6位`（如 `20/990,001`、`62/990,001`） | application（含临时申请） |
+| US | `4位/6-7位` 或纯 7 位数字 | publication（预公开）/ grant |
+| US | 纯 8 位数字 | application |
+| WO | `4位/6位` | publication |
+| EP | 7 位 | publication；8 位为 application |
+| CN | 9 位 | publication；12 位为 application |
+| JP | `4位-6位` | publication；7 位为 grant；10–12 位为 application |
+| KR | `4位-7位` | publication；7 位为 grant；10 位为 application |
+
+诊断码：`SP-NUM-EMPTY`、`SP-NUM-NO-DIGITS`、`SP-NUM-TOO-SHORT`、`SP-NUM-JUNK`、`SP-NUM-NO-COUNTRY`、`SP-NUM-UNKNOWN-COUNTRY`、`SP-NUM-KIND-UNKNOWN`、`SP-NUM-TYPE-UNKNOWN`。带诊断的号码仍保留解析结果，但 `needs_review: true`，不得悄悄丢弃或改写。
+
+号码查询匹配等级：查询与记录 base_key 相同且 kind 相同（或查询未给 kind）为 `direct_base`；同 base 但 kind 不同记 `direct_base_kind_diff` 并列出该号已有的 kind；查询号码为优先权号或记录以优先权号命中记 `direct_priority`；同族其他成员记 `family_member`（分数低、依据写明观察到的链接）。不同国家但数字核心相同记 `near_miss`（`same_digits_other_jurisdiction`），不当作命中。无国家前缀的查询按数字核心跨国家匹配，命中时标 `U-JURISDICTION-INFERRED`；多个国家同时命中时全部列出并标歧义。校验位不一致标 `U-CHECK-DIGIT-MISMATCH`。
+
+## 2. 同族归并（FAM）
+
+只按记录中**可观察的链接**合并，使用并查集，成员排序与编号（`FAM-01`、`FAM-02`…）按原始记录顺序确定：
+
+1. 任意两个专利记录共享同一号码 base_key（如 `EP 4 099 001 A1` 与 `EP 4 099 001 B1`，或同号不同译文/版本），依据 `shared_number:<base>`。
+2. 共享同一优先权号码 base_key（声明类型为 `priority`），依据 `shared_priority:<base>`。
+3. 显式 `family_links`：目标可为 `record_id` 或任一号码；目标不在语料中时记入 `unresolved_links`，不补造成员。
+4. 相同的 `family_id_observed`（来自案件明确给出的观察族标识），依据 `observed_family_id`。
+
+禁止：按标题、摘要、关键词、申请人、分类号或同一主题查询命中并族；按“看起来像同族”推断；把 PCT/EP/US 同主题文献默认并族。每条记录的族信息必须含 `scope: "observed_links_only"`、`exhaustive: false`、`claim_scope_equal: "unknown"` 与未观察到链接时的说明。多成员族内若共享优先权，标 `shared_priority_observed`，否则标 `explicit_or_number_link_only`。
+
+## 3. 法律状态核验（LEGAL）
+
+把观察文本归一为规范状态（保留原文），按顺序匹配，先否定/具体后泛化：`invalidated`（invalidated/revoked/无效/宣告无效）→ `abandoned`（abandoned/放弃）→ `withdrawn`（deemed withdrawn/withdrawn/撤回）→ `rejected`（rejected/refused/驳回）→ `expired`（expired/期限届满）→ `lapsed`（lapsed/not renewed/not in force/ceased/终止/未缴年费/失效）→ `pending`（pending/未授权/审查中/申请中/公开）→ `active`（in force/active/valid/有效）→ `granted`（granted/patented/issued/授权/授权公告）。未匹配为 `unknown`。
+
+每条观察记录：`raw_text`、归一状态、`as_of`、`source_type`（`official_register`/`official_publication`/`facsimile`/`aggregator`/`corpus_record`/`other`）、`is_official_register`、`source_locator`。判定规则：
+
+- **官方登记观察**必须同时满足 `source_type == "official_register"`、`is_official_register == true`，且 `as_of` 有效、距案件 `as_of` 不超过 `stale_days`（默认 180 天）。只有此时 `official_register_checked: true`、`official_status_as_of` 为该日期，标题句写“官方登记状态（截至 <date>）”，并注明其后变化未知。
+- 其他观察一律 `observed_only_unverified`，`current_official_status: "unknown"`，`official_register_checked: false`，并在 `headline` 中写明来源类型、观察日期与非官方性质。转载、聚合站、二手页面不得称为官方著录项。
+- 无观察 → `unknown_no_observation`；观察全部来自红级被隐去来源 → `unknown_restricted_observation_only`。
+- 两个及以上不同的非 unknown 归一状态并存 → `conflict_unresolved`（有官方新鲜观察时为 `official_observed_but_conflict`），`conflicts` 列出全部状态与日期，**不按多数、时间先后或平均裁决**，`needs_human_review: true`。
+- 超过 `stale_days` 或日期缺失/非法 → `stale: true` 并标 `U-LEGAL-STALE`；审查中状态可能已变化，不作有效/无效结论。
+- 黄级来源的 `raw_text` 截断到 160 字符并标 `truncated: true`；红级来源不输出状态文本，只计入 `restricted_observations`。
+
+## 4. 主题检索式与评分（SCORE）
+
+查询字段：`keywords`（缺省时从 `text` 推导，英文去停用词、中文取二元组，最多 16 项）、`ipc_cpc`、`applicants`、`seed_numbers`、`date_from`/`date_to`/`date_field`。主题评分只用于未超授权限制的记录，输出分项与逐项依据：
+
+| 分项 | 规则 | 上限 |
+| --- | --- | --- |
+| 关键词 | 每个词在 `title(3.0)、keywords(2.5)、abstract(2.0)、claims(1.2)、text(1.0)` 中取最佳字段：`权重×覆盖率 + 0.5×整词串出现`；除以词数 | 3.5 |
+| 分类号 | 查询每个 IPC/CPC 与记录分类号逐一比较：完全相同 2.0；同大组子组前缀 0.8；同大组 0.5；子类前缀 0.4；同小类 0.25；取最佳后求和 | 3.0 |
+| 申请人 | 归一名称（去法律后缀、标点）完全相等 1.5；词集合包含 0.75 | 2.0 |
+| 引证 | 记录 `citations` 规范化后命中任一 `seed_numbers` 的 base_key，每个 +1.0 | 2.0 |
+
+文本匹配：NFKC + 小写，连字符与标点转空格；英文 token 做轻量词干（复数、`-ed`、`-ing`），中文按连续汉字切二元组。覆盖率 = 词项 token 命中比例，整词串出现 = 归一短语为字段文本子串。日期过滤：专利默认用 `priority_date`（可被查询 `date_field` 覆盖），缺失时依次回退 `filing_date`、`publication_date`、`grant_date`；文献用 `year`。超出范围进 `screened_out`（`date_out_of_range`）；日期缺失保留并标 `U-DATE-MISSING`。得分低于 `min_score`（默认 1.0，可按案件配置）进 `screened_out`（`below_min_score`），得分 ≤ 0 只计入 `records_considered`。排序按 `(-score, record_id)`，同一查询内记录不重复。专利与技术文献使用相同公式，但文献只按标题/关键词/摘要/正文计分并可选带分类号；字段缺失不补造，标 `U-METADATA-MISSING`。
+
+## 5. 许可分级与降级（LIC）
+
+| 级别 | 展示 | 降级与标记 |
+| --- | --- | --- |
+| green | 标题、摘要（≤400 字符）、权利要求摘录（≤300 字符）、定位、完整证据 | 超长标 `truncated` |
+| yellow | 仅元数据（标题）+ 摘要短引（≤160 字符）+ 短权利要求摘录（≤160 字符） | 标 `U-LICENSE-YELLOW`、`truncated`、`fields_withheld`；注明仅短引 |
+| red | 不展示标题/摘要/权利要求/原文 | 只在 `restricted_items` 登记记录号、来源与原因，标 `U-RESTRICTED-WITHHELD`；能力降级为“需在授权环境查阅” |
+
+来源未登记或缺少 `license_level`：按 yellow 降级并生成隐式来源，标 `SP-LICENSE-UNREGISTERED`，整体状态降为 `partial`。记录级许可比来源级更严格时取更严格者。红色记录不参与命中展示与依据引用；仅在内部判断是否存在可能相关条目并列入 `restricted_items`（不暴露文本或匹配词）。
+
+## 6. 边界与异常
+
+| 情形 | 处置 | 标记/状态 |
+| --- | --- | --- |
+| 号码查询无效（空、无数字、过短） | 不检索，输出诊断 | `status: invalid`，`U-NUMBER-INVALID`，整体 `partial` |
+| 查无结果（且无受限可能条目） | `status: no_match`，列 `near_misses` 或“无接近项”，不补造 | `U-NO-MATCH` |
+| 仅红级来源可能相关 | `status: restricted_only`，`hits: []` | `U-RESTRICTED-WITHHELD` |
+| OCR 合并边界 | 命中展示 `ocr_boundary: true`，权利要求 `verbatim: false` | `U-OCR-BOUNDARY` |
+| 权利要求多版本文本不同 | 逐版本列出来源与日期，不假定范围相同 | `U-CLAIM-VERSIONS-DIFFER` |
+| 同族范围未知 | 每条同族信息附说明 | `U-FAMILY-NONEXHAUSTIVE` |
+| 官方状态未核验 | 标题句标明，不写现行结论 | `U-LEGAL-UNVERIFIED` |
+| 缺失元数据（日期/分类/申请人等） | 按可用字段计分并记录缺失 | `U-METADATA-MISSING` |

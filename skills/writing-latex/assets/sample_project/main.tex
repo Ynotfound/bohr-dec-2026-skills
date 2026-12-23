@@ -1,0 +1,50 @@
+% !TeX program = pdflatex
+% Fictional sample project for writing-latex self-tests (not a real paper).
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{graphicx}
+\usepackage{cleveref}
+\usepackage{hyperref}
+
+\title{A Synthetic Sample Study}
+\author{Fictional Author}
+\date{2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This fictional abstract summarises a synthetic experiment.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+The first synthetic run is reported in \cite{alpha2024}.
+Figure~2 shows the fictional setup, and Table~\ref{tab:relax} lists the settings.
+
+\input{sections/methods}
+
+\input{sections/results}
+
+\begin{table}[ht]
+\centering
+\caption{Fictional relaxation settings.}
+\label{tab:relax}
+\begin{tabular}{lcc}
+\toprule
+Sample & Rate & Note \\
+\midrule
+Control & 0.10 & Baseline & Extra \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:missing} is referenced but never defined.
+The double-precision value is \SI{12.5}{\degreeCelsius}.
+
+\section{Discussion}
+\label{sec:intro}
+A duplicated label key appears on this line.
+\bibliographystyle{plain}
+\bibliography{refs}

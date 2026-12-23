@@ -1,0 +1,57 @@
+% Synthetic TeX log for the fictional sample project; generated for self-tests only.
+This is pdfTeX, Version 3.141592653-2.6-1.40.25 (TeX Live 2023) (preloaded format=pdflatex)
+ (./main.tex
+LaTeX2e <2023-11-01> patch level 1
+(/usr/share/texlive/texmf-dist/tex/latex/base/article.cls
+Document Class: article 2023/05/17 v1.4n Standard LaTeX document class
+(/usr/share/texlive/texmf-dist/tex/latex/base/size11.clo))
+(./main.aux)
+(./sections/methods.tex
+! Missing $ inserted.
+<inserted text> 
+                $
+l.4 Sample sample_id was measured at 25 C.
+                                        
+! Misplaced alignment tab character &.
+l.5 The solvent was ethanol & dried before use 
+                                              
+)
+(./sections/results.tex
+! LaTeX Error: Environment align undefined.
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...                                              
+                                                  
+l.3 \begin{align}
+! Undefined control sequence.
+l.5 y &= y_0 e^{-t} \notag \\
+! Undefined control sequence.
+l.7 The fitted decay is shown in Equation~\eqref{eq:decay}.
+! Double subscript.
+l.9 x__i = 1
+! Missing $ inserted.
+l.12 The sample size was 12 and $E = mc^2.
+)
+! Undefined control sequence.
+l.35 \toprule
+! Undefined control sequence.
+l.37 \midrule
+! Extra alignment tab has been changed to \cr.
+<recently read> \cr 
+l.38 Control & 0.10 & Baseline & Extra \\
+! Undefined control sequence.
+l.39 \bottomrule
+! Undefined control sequence.
+l.44 The double-precision value is \SI{12.5}{\degreeCelsius}.
+! Emergency stop.
+<*> main.tex
+              
+!  ==> Fatal error occurred, no output PDF file produced!
+LaTeX Warning: Reference `tab:missing' on page 1 undefined on input line 43.
+LaTeX Warning: Citation `ghost2024' on page 1 undefined on input line 5.
+LaTeX Warning: Label `sec:intro' multiply defined.
+Overfull \hbox (12.0pt too wide) in paragraph at lines 38--39
+LaTeX Warning: There were undefined references.
+LaTeX Warning: Label(s) may have changed. Rerun to get cross-references right.
+No file main.bbl.
+ )

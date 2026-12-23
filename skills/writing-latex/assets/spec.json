@@ -1,0 +1,10 @@
+{
+  "schema": "writing-latex/spec/1",
+  "note": "Fictional requirements for the bundled synthetic sample only; this is not an official task specification.",
+  "engine": "pdflatex",
+  "required_packages": ["amsmath", "booktabs", "siunitx"],
+  "required_envs": ["abstract"],
+  "required_sections": ["Introduction", "Methods", "Results", "Discussion"],
+  "required_commands": ["\\maketitle", "\\bibliography"],
+  "required_files": ["refs.bib"]
+}

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Writing LaTeX"
+  short_description: "Preflight-check, localize and minimally repair LaTeX projects and compiler logs"
+  default_prompt: "Use $writing-latex to audit the LaTeX project under /input, parse any compiler log, apply minimal source-preserving fixes, plan a reproducible build, and write /app/output/result.json with every output_contract field and the original case_id."

@@ -1,0 +1,14 @@
+{
+  "active_mass": 2.5,
+  "active_mass_unit": "mg",
+  "cycles": [
+    1,
+    2,
+    5,
+    7
+  ],
+  "retention_base_cycle": 2,
+  "retention_of": "charge",
+  "coulombic_efficiency": "charge/discharge",
+  "width_cm": 17.1
+}

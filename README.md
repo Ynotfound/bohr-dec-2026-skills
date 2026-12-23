@@ -48,9 +48,11 @@ This repository collects text-only skill entries authored for the December 2026 
 | 科研绘图 | [`graphics-versions`](skills/graphics-versions/SKILL.md) | 科研绘图·局部修改与连续版本保护 | 科研插图局部修改与连续版本保护：多轮修改前先确认底图版本与继承链，限定目标区域与保护范围，生成局部修改提示词、掩膜与校验指标，保证已确认修改不丢失。Use when editing a scientific figu… |
 | 科研绘图 | [`graphics-bilingual`](skills/graphics-bilingual/SKILL.md) | 科研绘图·文字修正与中英双语排版 | 科研绘图文字修正与中英双语排版：按给定准确文字与中英对照表核对错字、科学符号和单位，规划换行、字号与位置，生成只改文字区的生图编辑提示词，回读校验后写出带 case_id 的 result.json。Use for … |
 | 科研绘图 | [`graphics-xrd`](skills/graphics-xrd/SKILL.md) | 科研绘图·XRD 图稿自查与修复 | XRD 双面板图稿自查与修复：按 data.json 自动核对样品名、峰位/卡片标注、化学式下标、字号、配色、刻度、文字压线/重叠/越界与 PNG 300 dpi 元数据，只修正错误并输出 figure.svg、fi… |
+| 科研绘图 | [`graphics-battery`](skills/graphics-battery/SKILL.md) | 科研绘图·电池充放电与循环性能作图 | 电池充放电与循环性能作图：读取电池测试长表 CSV 与 JSON 作图配置，自动识别充电/放电/静置工步、换算活性物质量与容量单位、按配置口径计算比容量、容量保持率与库仑效率，并运行确定性脚本 plot_cycles… |
 | 科研绘图 | [`graphics-counts`](skills/graphics-counts/SKILL.md) | 科研绘图·生物实验样本计数与误差线 | 按 design.json 对生物实验原始长表做样本汇总、技术重复聚合、配对个体剔除，计算线性或对数口径的均值与 SD、SEM 或 95% CI 误差线，并生成带 pts/mean/err/pair gid 的 fi… |
 | 学术演示 | [`slides-paper`](skills/slides-paper/SKILL.md) | From Research Paper to Academic Presentation | 把学术论文（Markdown / LaTeX / 纯文本 / JSON / PDF 文本层）转成可编辑的学术汇报 PPT：确定性抽取“问题—空白—方法—证据—限制—结论”主线，按页数预算与密度上限规划页面，用纯标准库… |
 | 实验设计 | [`experiment-plans`](skills/experiment-plans/SKILL.md) | Generating and Refining Experimental Plans | 把研究目标转成可检验假设、可操作变量、对照、设备材料、排期预算、参数区间与风险预案，并对候选实验方案做规则校验与自动修订。用于生成、比较或迭代实验方案，核对预算、机时、库存、设备量程与有限参数域，输出带变更记录、证据… |
+| 实验设计 | [`experiment-feasibility`](skills/experiment-feasibility/SKILL.md) | A Skill for Assessing the Feasibility of Experimental Plans | 审查科研实验方案在设备、材料、时间、成本、样本、参数域与伦理安全约束下是否可开工。读取 case.json 中的来源、资源/价格/排期契约、有限参数域与 3 个版本化候选方案，逐项复算预算、机时、库存、样本量与日历排… |
 
 ## 使用方式
 

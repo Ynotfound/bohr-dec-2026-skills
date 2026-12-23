@@ -1,0 +1,4 @@
+interface:
+  display_name: "Battery Cycling Plot"
+  short_description: "Plot battery charge/discharge curves, capacity retention and coulombic efficiency from CSV + JSON config"
+  default_prompt: "Use $graphics-battery to run plot_cycles.py on the battery test CSV and request JSON into the output directory, verify figure.svg (chg/dchg/cyclabel/retention/ce gids, units, missing-data handling) with scripts/verify_figure.py, and write the platform result.json contract."

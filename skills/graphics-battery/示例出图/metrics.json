@@ -1,0 +1,276 @@
+{
+ "status": "partial",
+ "renderer": "matplotlib",
+ "version": "1.0.0",
+ "config": {
+  "active_mass": 3.27,
+  "active_mass_unit": "mg",
+  "mass_g": 0.00327,
+  "cycles": [
+   1,
+   2,
+   5,
+   9
+  ],
+  "retention_base_cycle": 1,
+  "retention_of": "discharge",
+  "coulombic_efficiency": "discharge/charge",
+  "width_cm": 8.3
+ },
+ "columns": {
+  "cycle": "Cycle ID",
+  "step": "Step Type",
+  "voltage": {
+   "name": "Voltage (V)",
+   "unit": "V",
+   "scale": 1.0
+  },
+  "current": {
+   "name": "Current (mA)",
+   "unit": "mA",
+   "scale": 0.001
+  },
+  "time": null,
+  "capacities": [
+   {
+    "name": "Capacity (mAh)",
+    "direction": "neutral",
+    "unit": "mAh",
+    "specific": false,
+    "scale_to_mAh_g": 305.81039755351685,
+    "used": true
+   }
+  ]
+ },
+ "cycles_present": [
+  1,
+  2,
+  3,
+  4,
+  5,
+  6
+ ],
+ "plotted": {
+  "cycles": [
+   1,
+   2,
+   5
+  ],
+  "chg": [
+   1,
+   2,
+   5
+  ],
+  "dchg": [
+   1,
+   2,
+   5
+  ]
+ },
+ "curves": {
+  "chg-1": {
+   "cycle": 1,
+   "kind": "charge",
+   "gid": "chg-1",
+   "points": 9,
+   "start": [
+    0.0,
+    3.0
+   ],
+   "end": [
+    330.2752,
+    3.8
+   ],
+   "color": "#1f77b4"
+  },
+  "dchg-1": {
+   "cycle": 1,
+   "kind": "discharge",
+   "gid": "dchg-1",
+   "points": 6,
+   "start": [
+    0.0,
+    3.8
+   ],
+   "end": [
+    327.2171,
+    2.8
+   ],
+   "color": "#1f77b4"
+  },
+  "chg-2": {
+   "cycle": 2,
+   "kind": "charge",
+   "gid": "chg-2",
+   "points": 8,
+   "start": [
+    0.0,
+    3.0
+   ],
+   "end": [
+    327.4495,
+    3.8
+   ],
+   "color": "#d62728"
+  },
+  "dchg-2": {
+   "cycle": 2,
+   "kind": "discharge",
+   "gid": "dchg-2",
+   "points": 5,
+   "start": [
+    0.0,
+    3.8
+   ],
+   "end": [
+    323.6177,
+    2.8
+   ],
+   "color": "#d62728"
+  },
+  "chg-5": {
+   "cycle": 5,
+   "kind": "charge",
+   "gid": "chg-5",
+   "points": 9,
+   "start": [
+    0.0,
+    3.0
+   ],
+   "end": [
+    318.9725,
+    3.8
+   ],
+   "color": "#2ca02c"
+  },
+  "dchg-5": {
+   "cycle": 5,
+   "kind": "discharge",
+   "gid": "dchg-5",
+   "points": 6,
+   "start": [
+    0.0,
+    3.8
+   ],
+   "end": [
+    312.8196,
+    2.8
+   ],
+   "color": "#2ca02c"
+  }
+ },
+ "cycle_metrics": [
+  {
+   "cycle": 1,
+   "charge_capacity_mAh_g": 330.2752,
+   "discharge_capacity_mAh_g": 327.2171
+  },
+  {
+   "cycle": 2,
+   "charge_capacity_mAh_g": 327.4495,
+   "discharge_capacity_mAh_g": 323.6177
+  },
+  {
+   "cycle": 3,
+   "charge_capacity_mAh_g": 324.6239,
+   "discharge_capacity_mAh_g": 320.0183
+  },
+  {
+   "cycle": 4,
+   "charge_capacity_mAh_g": 321.7982,
+   "discharge_capacity_mAh_g": null
+  },
+  {
+   "cycle": 5,
+   "charge_capacity_mAh_g": 318.9725,
+   "discharge_capacity_mAh_g": 312.8196
+  },
+  {
+   "cycle": 6,
+   "charge_capacity_mAh_g": 316.1468,
+   "discharge_capacity_mAh_g": 309.2202
+  }
+ ],
+ "retention": {
+  "base_cycle": 1,
+  "of": "discharge",
+  "base_capacity_mAh_g": 327.2171,
+  "points": [
+   {
+    "cycle": 1,
+    "value": 100.0
+   },
+   {
+    "cycle": 2,
+    "value": 98.9
+   },
+   {
+    "cycle": 3,
+    "value": 97.8
+   },
+   {
+    "cycle": 5,
+    "value": 95.6
+   },
+   {
+    "cycle": 6,
+    "value": 94.5
+   }
+  ]
+ },
+ "coulombic_efficiency": {
+  "definition": "discharge/charge",
+  "points": [
+   {
+    "cycle": 1,
+    "value": 99.0741
+   },
+   {
+    "cycle": 2,
+    "value": 98.8298
+   },
+   {
+    "cycle": 3,
+    "value": 98.5813
+   },
+   {
+    "cycle": 5,
+    "value": 98.071
+   },
+   {
+    "cycle": 6,
+    "value": 97.8091
+   }
+  ]
+ },
+ "skipped_cycles": [
+  {
+   "cycle": 9,
+   "reason": "absent_in_data"
+  }
+ ],
+ "missing": {
+  "rows_total": 117,
+  "rows_no_cycle": 0,
+  "rows_unknown_kind": 0,
+  "rest_rows": 33,
+  "rows_missing_voltage": 3,
+  "rows_missing_capacity": 1,
+  "points_dropped_voltage": 2,
+  "points_dropped_capacity": 1
+ },
+ "warnings": [
+  "2 个数据点电压缺失，未绘制（未插值补造）",
+  "1 个数据点容量缺失，未绘制（未插值补造）",
+  "第 4 圈缺少放电半圈数据，不绘制放电曲线与库仑效率点",
+  "要求圈号 9 在数据中不存在，已跳过且不残留标注"
+ ],
+ "outputs": {
+  "svg": "figure.svg",
+  "png": "figure.png"
+ },
+ "inputs": {
+  "csv": "example.csv",
+  "request": "example_request.json"
+ }
+}

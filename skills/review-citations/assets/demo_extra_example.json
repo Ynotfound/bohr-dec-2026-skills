@@ -1,0 +1,37 @@
+{
+  "add": [
+    {
+      "rule_id": "MANUAL",
+      "facet": "argument_chain",
+      "problem_type": "insufficient_evidence",
+      "severity": "major",
+      "title": "Conclusion introduces a therapy recommendation not tested by the study",
+      "reason": "The Conclusion recommends replacing current therapy, but the study is a single-centre retrospective cohort without a control arm and did not compare ZX-17 with the current therapy.",
+      "suggestion": "Remove the recommendation or restrict it to a hypothesis for a future comparative trial.",
+      "quote": "it should replace current therapy",
+      "requires_review": false,
+      "confidence": "medium",
+      "evidence": [
+        {
+          "kind": "manuscript",
+          "quote": "No control group was included; all analyses compare follow-up values with baseline within the same individuals."
+        }
+      ]
+    }
+  ],
+  "exclude": [
+    {
+      "rule_id": "N02",
+      "title_contains": "Code availability"
+    },
+    {
+      "rule_id": "A07"
+    }
+  ],
+  "set_fields": {
+    "reviewer_note": "manual extra example: one added argument-chain finding and two excluded advisory findings"
+  },
+  "notes": [
+    "example extra file for the review-citations demo"
+  ]
+}

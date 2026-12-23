@@ -1,0 +1,429 @@
+{
+  "case_id": "demo-synthetic-001",
+  "note": "Synthetic gold labels for the bundled demo case only; not official challenge data.",
+  "labels": [
+    {
+      "id": "L01",
+      "rule_ids": [
+        "C01"
+      ],
+      "title_contains": "missing from the reference list"
+    },
+    {
+      "id": "L02",
+      "rule_ids": [
+        "D01"
+      ],
+      "title_contains": "Duplicate reference entries"
+    },
+    {
+      "id": "L03",
+      "rule_ids": [
+        "D02"
+      ],
+      "quote_contains": "Cognitive therapy for insomnia"
+    },
+    {
+      "id": "L04",
+      "rule_ids": [
+        "D02"
+      ],
+      "quote_contains": "narrative review of microbiome"
+    },
+    {
+      "id": "L05",
+      "rule_ids": [
+        "D04"
+      ],
+      "quote_contains": "Example et al., 2021"
+    },
+    {
+      "id": "L06",
+      "rule_ids": [
+        "T01"
+      ],
+      "title_contains": "Sample size differs"
+    },
+    {
+      "id": "L07",
+      "rule_ids": [
+        "T18"
+      ],
+      "quote_contains": "greater change in Shannon diversity"
+    },
+    {
+      "id": "L08",
+      "rule_ids": [
+        "T13"
+      ],
+      "quote_contains": "12.4%"
+    },
+    {
+      "id": "L09",
+      "rule_ids": [
+        "T13"
+      ],
+      "quote_contains": "Adverse events occurred in 42%"
+    },
+    {
+      "id": "L10",
+      "rule_ids": [
+        "T14"
+      ],
+      "quote_contains": "77%"
+    },
+    {
+      "id": "L11",
+      "rule_ids": [
+        "T02"
+      ],
+      "quote_contains": "Fatigue scores did not differ significantly"
+    },
+    {
+      "id": "L12",
+      "rule_ids": [
+        "T05"
+      ],
+      "quote_contains": "OR 2.1"
+    },
+    {
+      "id": "L13",
+      "rule_ids": [
+        "T04"
+      ],
+      "quote_contains": "OR 1.4"
+    },
+    {
+      "id": "L14",
+      "rule_ids": [
+        "T06"
+      ],
+      "quote_contains": "p = 0.000"
+    },
+    {
+      "id": "L15",
+      "rule_ids": [
+        "T15"
+      ],
+      "quote_contains": "Fatigue scores significantly improved"
+    },
+    {
+      "id": "L16",
+      "rule_ids": [
+        "T07"
+      ],
+      "quote_contains": "2.4 to 0.6"
+    },
+    {
+      "id": "L17",
+      "rule_ids": [
+        "T16"
+      ],
+      "quote_contains": "RR -0.82"
+    },
+    {
+      "id": "L18",
+      "rule_ids": [
+        "T09"
+      ],
+      "quote_contains": "38 of 100"
+    },
+    {
+      "id": "L19",
+      "rule_ids": [
+        "T08"
+      ],
+      "quote_contains": "64 of 62"
+    },
+    {
+      "id": "L20",
+      "rule_ids": [
+        "T10"
+      ],
+      "quote_contains": "140%"
+    },
+    {
+      "id": "L21",
+      "rule_ids": [
+        "T11"
+      ],
+      "title_contains": "Table group counts"
+    },
+    {
+      "id": "L22",
+      "rule_ids": [
+        "T12"
+      ],
+      "title_contains": "Table cell percentage"
+    },
+    {
+      "id": "L23",
+      "rule_ids": [
+        "A01"
+      ],
+      "title_contains": "Causal wording"
+    },
+    {
+      "id": "L24",
+      "rule_ids": [
+        "A02"
+      ],
+      "quote_contains": "87%"
+    },
+    {
+      "id": "L25",
+      "rule_ids": [
+        "A03"
+      ],
+      "title_contains": "generalises beyond"
+    },
+    {
+      "id": "L26",
+      "rule_ids": [
+        "A05"
+      ],
+      "title_contains": "Consensus"
+    },
+    {
+      "id": "L27",
+      "rule_ids": [
+        "A07"
+      ],
+      "title_contains": "Limitations"
+    },
+    {
+      "id": "L28",
+      "rule_ids": [
+        "M01"
+      ],
+      "title_contains": "No control group"
+    },
+    {
+      "id": "L29",
+      "rule_ids": [
+        "N01"
+      ],
+      "title_contains": "Data availability"
+    },
+    {
+      "id": "L30",
+      "rule_ids": [
+        "N02"
+      ],
+      "title_contains": "Code availability"
+    },
+    {
+      "id": "L31",
+      "rule_ids": [
+        "N03"
+      ],
+      "title_contains": "Conflict of interest"
+    },
+    {
+      "id": "L32",
+      "rule_ids": [
+        "N04"
+      ],
+      "title_contains": "Funding statement"
+    },
+    {
+      "id": "L33",
+      "rule_ids": [
+        "N05"
+      ],
+      "title_contains": "Author contributions"
+    },
+    {
+      "id": "L34",
+      "rule_ids": [
+        "N06"
+      ],
+      "title_contains": "Ethics approval"
+    },
+    {
+      "id": "L35",
+      "rule_ids": [
+        "U01"
+      ],
+      "title_contains": "Specific external claim"
+    },
+    {
+      "id": "L36",
+      "rule_ids": [
+        "U02"
+      ],
+      "title_contains": "Attribution phrase"
+    },
+    {
+      "id": "L37",
+      "rule_ids": [
+        "R01"
+      ],
+      "title_contains": "retracted reference"
+    },
+    {
+      "id": "L38",
+      "rule_ids": [
+        "R02"
+      ],
+      "title_contains": "correction or expression of concern"
+    },
+    {
+      "id": "L39",
+      "rule_ids": [
+        "R03"
+      ],
+      "title_contains": "preprint with no published version"
+    },
+    {
+      "id": "L40",
+      "rule_ids": [
+        "R04"
+      ],
+      "quote_contains": "reported in a preprint"
+    },
+    {
+      "id": "L41",
+      "rule_ids": [
+        "R04"
+      ],
+      "quote_contains": "Previous work showed ZX-17 improves microbiome diversity"
+    },
+    {
+      "id": "L42",
+      "rule_ids": [
+        "E01"
+      ],
+      "title_contains": "Source text unavailable"
+    },
+    {
+      "id": "L43",
+      "rule_ids": [
+        "S01"
+      ],
+      "title_contains": "no topical overlap"
+    },
+    {
+      "id": "L44",
+      "rule_ids": [
+        "S03"
+      ],
+      "quote_contains": "Example et al., 2021"
+    },
+    {
+      "id": "L45",
+      "rule_ids": [
+        "S03"
+      ],
+      "quote_contains": "improved quality of life in a randomized trial"
+    },
+    {
+      "id": "L46",
+      "rule_ids": [
+        "S03"
+      ],
+      "quote_contains": "significantly improved Shannon diversity in all patients"
+    },
+    {
+      "id": "L47",
+      "rule_ids": [
+        "S05"
+      ],
+      "quote_contains": "Previous preclinical work proved"
+    },
+    {
+      "id": "L48",
+      "rule_ids": [
+        "S05"
+      ],
+      "quote_contains": "A randomized trial showed that ZX-17 cures"
+    },
+    {
+      "id": "L49",
+      "rule_ids": [
+        "S05"
+      ],
+      "quote_contains": "proving it as a cure"
+    },
+    {
+      "id": "L50",
+      "rule_ids": [
+        "S06"
+      ],
+      "quote_contains": "Previous preclinical work proved"
+    },
+    {
+      "id": "L51",
+      "rule_ids": [
+        "S06"
+      ],
+      "quote_contains": "proving it as a cure"
+    },
+    {
+      "id": "L52",
+      "rule_ids": [
+        "S07"
+      ],
+      "quote_contains": "tumor growth by 60%"
+    }
+  ],
+  "verdicts": [
+    {
+      "claim_contains": "Previous preclinical work proved that ZX-17 eliminates",
+      "expected": "partially_supported"
+    },
+    {
+      "claim_contains": "Example and colleagues reported in a preprint",
+      "expected": "partially_supported"
+    },
+    {
+      "claim_contains": "Previous work showed ZX-17 improves microbiome diversity",
+      "expected": "unsupported"
+    },
+    {
+      "claim_contains": "A randomized trial showed that ZX-17 cures syndrome Q",
+      "expected": "partially_supported"
+    },
+    {
+      "claim_contains": "A 2019 randomized trial showed that ZX-17 reduces mortality",
+      "expected": "unsupported"
+    },
+    {
+      "claim_contains": "ZX-17 also improves sleep quality",
+      "expected": "unsupported"
+    },
+    {
+      "claim_contains": "In a 2022 review, ZX-17 was described as safe",
+      "expected": "undetermined"
+    },
+    {
+      "claim_contains": "Similar benefits have been reported in pediatric cohorts",
+      "expected": "unsupported"
+    },
+    {
+      "claim_contains": "sleep duration below six hours",
+      "expected": "supported"
+    },
+    {
+      "claim_contains": "ZX-17 improved quality of life in a randomized trial",
+      "expected": "unsupported"
+    },
+    {
+      "claim_contains": "ZX-17 significantly improved Shannon diversity in all patients",
+      "expected": "unsupported"
+    },
+    {
+      "claim_contains": "ZX-17 reduced tumor growth by 60%",
+      "expected": "partially_supported"
+    },
+    {
+      "claim_contains": "ZX-17 eliminates syndrome Q in all patients, proving it as a cure",
+      "expected": "partially_supported"
+    }
+  ],
+  "levels": [
+    "naive_numbering",
+    "numeric_only",
+    "full"
+  ]
+}

@@ -7,9 +7,14 @@ Also provides a clearly-labelled naive baseline for self-comparison.
 """
 import re
 
+from nv_policy import (
+    NOVELTY_CLASSES, build_decision, build_deliverable_check, build_feasibility_plan,
+    build_search_coverage, claim_confidence, followup_search, novelty_class,
+    premise_next_step, resolve_contract,
+)
 from nv_text import (
     COMPONENTS, COMPONENT_LABELS, assumption_cue, build_idf, claim_type,
-    cue_snippet, polarity, premise_category, quote_found, screen_hit,
+    cue_snippet, match_terms, polarity, premise_category, quote_found, screen_hit,
     similarity, split_sentences, squash, tokens,
 )
 
@@ -45,13 +50,30 @@ def _explicit_status(raw):
     if not raw:
         return ""
     k = str(raw).strip().lower()
-    if k in {"supported", "supported_by_material", "supported_by_source", "evidence_backed", "有据", "有来源", "已支持", "成立"}:
+    if k in {"supported", "supported_by_material", "supported_by_source", "evidence_backed", "grounded",
+             "verified", "有据", "有来源", "有证据", "已验证", "已支持", "成立"}:
         return "supported"
-    if k in {"assumption", "assumed", "hypothesis", "assumed_condition", "假设", "待验证假设"}:
+    if k in {"assumption", "assumed", "hypothesis", "assumed_condition", "假设", "假定", "假设条件", "待验证假设"}:
         return "assumption"
-    if k in {"unsupported", "not_supported", "missing", "blocked", "unverified", "无依据", "无来源", "未支持", "不成立"}:
+    if k in {"unsupported", "not_supported", "missing", "blocked", "unverified", "not_verified", "no_evidence",
+             "unsubstantiated", "无依据", "无来源", "未支持", "不成立", "未验证", "无证据"}:
         return "unsupported"
     return "unknown"
+
+
+def _source_year(text):
+    m = re.search(r"(?:19|20)\d{2}", str(text or ""))
+    return m.group(0) if m else ""
+
+
+def _date_in_range(year_text, date_range):
+    y = _source_year(year_text)
+    target = [int(x) for x in re.findall(r"(?:19|20)\d{2}", str(date_range or ""))]
+    if not y:
+        return "", None
+    if not target:
+        return y, None
+    return y, min(target) <= int(y) <= max(target)
 
 
 def _dims(claim_text, source):
@@ -70,13 +92,15 @@ def _dims(claim_text, source):
 
 
 def _locate_evidence(claim_text, source, claim_rows, p_rows, idf, n):
-    cand = sorted([r for r in claim_rows if r["source_id"] == source["id"]],
-                  key=lambda r: (0 if r["quote_status"] == "verified" else 1 if r["grounded"] else 2, r["evidence_id"]))
-    if cand:
+    own = [r for r in claim_rows if r["source_id"] == source["id"]]
+    grounded = [r for r in own if r["grounded"]]
+    if grounded:
+        cand = sorted(grounded, key=lambda r: (0 if r["quote_status"] == "verified" else 1, r["evidence_id"]))
         r = cand[0]
         loc = r["locator"] or (("quote:" + r["quote"][:40]) if r["quote"] else "source:" + source["id"])
         return {"locator": loc, "evidence_id": r["evidence_id"], "evidence_basis": "claim_ref",
-                "matched_text": r["quote"] or r["note"] or r["locator"]}
+                "matched_text": r["quote"] or r["note"] or r["locator"],
+                "matched_field": r.get("field", "")}
     best = None
     for p, row in p_rows:
         if not p.get("quote"):
@@ -87,16 +111,18 @@ def _locate_evidence(claim_text, source, claim_rows, p_rows, idf, n):
     if best is not None:
         p, row = best[1], best[2]
         return {"locator": p["locator"] or ("quote:" + p["quote"][:40]), "evidence_id": row["evidence_id"],
-                "evidence_basis": "source_passage", "matched_text": p["quote"]}
+                "evidence_basis": "source_passage", "matched_text": p["quote"],
+                "matched_field": p.get("field", "") or row.get("field", "")}
     sents = split_sentences(source["body"])
     if sents:
         scored = [(similarity(claim_text, "", s, idf, n), idx, s) for idx, s in enumerate(sents)]
         ranked = max(scored, key=lambda t: (t[0], -t[1]))
         return {"locator": "sentence#%d" % (ranked[1] + 1), "evidence_id": "",
-                "evidence_basis": "matched_sentence", "matched_text": ranked[2]}
+                "evidence_basis": "matched_sentence", "matched_text": ranked[2], "matched_field": ""}
     if source["title"]:
-        return {"locator": "title", "evidence_id": "", "evidence_basis": "title_only", "matched_text": source["title"]}
-    return {"locator": "", "evidence_id": "", "evidence_basis": "none", "matched_text": ""}
+        return {"locator": "title", "evidence_id": "", "evidence_basis": "title_only",
+                "matched_text": source["title"], "matched_field": ""}
+    return {"locator": "", "evidence_id": "", "evidence_basis": "none", "matched_text": "", "matched_field": ""}
 
 
 def audit(case):
@@ -111,11 +137,15 @@ def audit(case):
     scope = case["scope"]
     inc_kw, exc_kw = scope["include_keywords"], scope["exclude_keywords"]
 
-    # 1. screening
+    # 1. idf over all sources (screening fallback + scoring)
+    doc_tokens = [tokens(source_full_text(s)) for s in sources]
+    idf, n_docs = build_idf(doc_tokens) if doc_tokens else ({}, 0)
+
+    # 2. screening
     hits = []
     for s in sources:
         hay = source_full_text(s) + "\n" + "\n".join(p["quote"] for p in s["passages"])
-        hits.append((screen_hit(hay, inc_kw), screen_hit(hay, exc_kw)))
+        hits.append((match_terms(hay, inc_kw, idf, n_docs), match_terms(hay, exc_kw, idf, n_docs)))
     inc_ever = any(h[0] for h in hits)
     dispositions = {}
     screening_records = []
@@ -140,8 +170,10 @@ def audit(case):
             disp, matched = "unclassified", []
             reason = "inclusion criteria produced no lexical match on any source; retained in evidence scope"
         dispositions[s["id"]] = disp
+        yr, in_range = _date_in_range(s.get("year", ""), scope.get("date_range", ""))
         screening_records.append({"source_id": s["id"], "title": s["title"], "disposition": disp,
-                                  "reason": reason, "matched_terms": matched})
+                                  "reason": reason, "matched_terms": matched,
+                                  "year": yr, "date_in_range": in_range})
     if inc_kw and not inc_ever:
         add_issue("INCLUDE_CRITERIA_UNMATCHED",
                   "纳入关键词未在任何来源中产生词面命中；无法自动筛选，全部保留在证据范围并列入不确定性。", [])
@@ -150,16 +182,18 @@ def audit(case):
     for d in dispositions.values():
         counts[d] = counts.get(d, 0) + 1
     screening = {
-        "criteria": {"include_keywords": inc_kw, "exclude_keywords": exc_kw, "date_range": scope.get("date_range", "")},
+        "criteria": {"include_keywords": inc_kw, "exclude_keywords": exc_kw,
+                     "date_range": scope.get("date_range", ""),
+                     "queries": list(scope.get("queries") or []),
+                     "databases": list(scope.get("databases") or []),
+                     "language": scope.get("language", ""),
+                     "protocol_status": scope.get("protocol_status", "")},
         "records": screening_records,
         "counts": counts,
         "pool_size": len(pool),
-        "note": "筛后状态决定覆盖判定候选池；excluded/unclear 不进入自动覆盖打分但保留在矩阵中。未给出纳排规则时，提供在证据范围内的来源默认纳入。",
+        "note": "筛后状态决定覆盖判定候选池；excluded/unclear 不进入自动覆盖打分但保留在矩阵中。未给出纳排规则时，提供在证据范围内的来源默认纳入。长筛选标准句按词元覆盖率兜底匹配，并在 matched_terms 记原词。",
     }
-
-    # 2. idf over all sources
-    doc_tokens = [tokens(source_full_text(s)) for s in sources]
-    idf, n_docs = build_idf(doc_tokens) if doc_tokens else ({}, 0)
+    search_coverage = build_search_coverage(scope, screening, sources, DIMENSIONS)
 
     # 3. evidence matrix (source passages, claim refs, premise refs, orphan records)
     evidence_rows = []
@@ -294,11 +328,16 @@ def audit(case):
             "可检验问题应同时给出研究对象、关键变量/指标、比较基线、预期结论与可证伪条件；",
             "status=explicit 来自输入字段；cue 表示在问题文本中检测到线索词（较弱，需人工确认）；missing 在 rewrite 中以【待补充】标出，未编造内容。",
         ],
+        "boundaries": list(proposal.get("boundaries", [])),
+        "boundary_note": (("设想自带边界声明：" + "；".join(proposal["boundaries"]))
+                          if proposal.get("boundaries")
+                          else "设想未显式给出边界声明；默认仅限给定证据范围，不外推为全球首创。"),
     }
 
     # 5. novelty assessment per claim
     claims_out = []
     verdict_summary = {v: 0 for v in VERDICTS}
+    class_counts = {k: 0 for k in NOVELTY_CLASSES}
     type_counts = {}
     for cl in case["claims"]:
         cid, text = cl["id"], cl["text"]
@@ -343,7 +382,9 @@ def audit(case):
                     ev = _locate_evidence(text, s, crows, passage_rows.get(s["id"], []), idf, n_docs)
                     nearest_sources.append({"source_id": s["id"], "score": sc, "locator": ev["locator"],
                                             "evidence_id": ev["evidence_id"], "evidence_basis": ev["evidence_basis"],
-                                            "matched_text": ev["matched_text"][:180]})
+                                            "matched_text": ev["matched_text"][:180],
+                                            "source_title": s["title"],
+                                            "matched_field": ev.get("matched_field", "")})
                 best_source = positive[0][1]
                 best_shared, best_diff, best_unknown = _dims(text, best_source)
                 if best_score >= HIGH_SIM:
@@ -379,15 +420,48 @@ def audit(case):
             boundary += " 该陈述属于场景迁移：重合的是应用做法，不能表述为原理或方法创新。"
         if ctype == "data" and verdict in ("covered", "partially_covered"):
             boundary += " 数据类创新需核对数据范围（分辨率、样本量、许可、时间窗）是否与已有数据不同。"
+        cls, cls_zh = novelty_class(ctype, verdict)
+        conf = claim_confidence(verdict, best_score, best_shared, nearest_sources, claim_issues,
+                                ctype, len(pool), False, HIGH_SIM, PARTIAL_SIM)
+        nearest_id = nearest_sources[0]["source_id"] if nearest_sources else ""
+        overlap_evidence = [{
+            "source_id": ns["source_id"], "source_title": ns.get("source_title", ""),
+            "locator": ns["locator"], "evidence_id": ns["evidence_id"],
+            "basis": ns["evidence_basis"], "matched_field": ns.get("matched_field", ""),
+            "matched_text": ns["matched_text"],
+        } for ns in nearest_sources[:3]]
+        overlap = {
+            "nearest_source_id": nearest_id,
+            "best_score": round(best_score, 6),
+            "overlap_dimensions": list(best_shared),
+            "difference_dimensions": list(best_diff),
+            "unknown_dimensions": list(best_unknown),
+            "evidence": overlap_evidence,
+        }
+        if verdict == "cannot_determine":
+            diff_stmt = "无法确定与已有工作的差异：" + caveat
+        elif verdict == "not_found_in_scope":
+            diff_stmt = ("在给定 %d 篇证据内未找到直接覆盖来源；最近来源 %s（相似度 %.3f）。%s"
+                         % (len(pool), nearest_id or "无", best_score, SCOPE_CAVEAT))
+        else:
+            diff_stmt = ("相对 %s（相似度 %.3f）：重合维度 %s；差异维度 %s；字段未知维度 %s。"
+                         % (nearest_id, best_score,
+                            "、".join(best_shared) or "无", "、".join(best_diff) or "无",
+                            "、".join(best_unknown) or "无"))
+        followup = followup_search(text, ctype, nearest_sources, idf, n_docs)
         claims_out.append({
             "claim_id": cid, "text": text, "type": ctype, "type_basis": type_basis,
             "declared_type": cl["type_explicit"], "verdict": verdict, "best_score": best_score,
+            "novelty_class": cls, "novelty_class_zh": cls_zh,
             "nearest_sources": nearest_sources, "shared_dimensions": best_shared,
             "different_dimensions": best_diff, "unknown_dimensions": best_unknown,
+            "overlap": overlap, "difference_statement": diff_stmt,
+            "confidence": conf, "followup_search": followup,
             "boundary_note": boundary, "caveat": caveat, "contested": False,
             "contested_refs": [], "ref_issues": claim_issues,
         })
         verdict_summary[verdict] += 1
+        class_counts[cls] += 1
 
     # 6. conflicting evidence registry
     conflicts = []
@@ -448,6 +522,9 @@ def audit(case):
                 c["boundary_note"] += " 最接近证据包含方向相反的记录（%s），该判断有争议。" % "、".join(sorted(set(near_hit)))
             else:
                 c["boundary_note"] += " 所列证据包含方向相反的记录，该判断有争议。"
+            c["confidence"] = claim_confidence(c["verdict"], c["best_score"], c["shared_dimensions"],
+                                               c["nearest_sources"], c["ref_issues"], c["type"], len(pool),
+                                               True, HIGH_SIM, PARTIAL_SIM)
 
     # 7. comparison matrix
     matrix = []
@@ -549,6 +626,7 @@ def audit(case):
                                    "locator": r["locator"], "quote_status": r["quote_status"],
                                    "reason": "ungrounded evidence"} for r in rejected],
             "contested": contested, "issues": p_issues,
+            "next_step": premise_next_step(cat, status),
         })
     supported = [p for p in premises_out if p["status"] == "supported_by_material"]
     assumptions = [p for p in premises_out if p["status"] == "assumption"]
@@ -580,6 +658,7 @@ def audit(case):
         "conditions": conditions, "blocking_premises": blocking, "failure_risks": failure_risks,
         "note": "supported_by_material 仅表示给定材料中存在可核实来源，不等于现实条件已获独立证实；assumption 必须作为条件显式写出。",
     }
+    feasibility.update(build_feasibility_plan(premises_out))
 
     # 9. uncertainties, gaps, status, summary
     uncertainties = []
@@ -625,6 +704,14 @@ def audit(case):
         add_unc("MISSING_CASE_ID", "输入缺少 case_id，结果中 case_id 为空。", [])
     if not case["contract"]["present"]:
         add_unc("NO_OUTPUT_CONTRACT", "输入未提供 output_contract；已输出规范结构，需按实际任务要求核对字段名。", [])
+    _, contract_missing, contract_aliases = resolve_contract(case["contract"]["required_fields"])
+    if contract_missing:
+        add_issue("CONTRACT_FIELD_UNMAPPED",
+                  "输出契约要求的字段无法映射到规范输出：%s；已写入 contract_check.missing 与缺口清单。"
+                  % "、".join(contract_missing), contract_missing)
+        add_unc("CONTRACT_FIELD_UNMAPPED",
+                "输出契约字段无法映射：%s；需按输入要求补齐或人工映射。" % "、".join(contract_missing),
+                contract_missing)
     for p in premises_out:
         if p["status"] == "assumption":
             add_unc("UNVERIFIED_ASSUMPTION", "可行性前提 %s 为假设，尚未由材料支持：%s" % (p["premise_id"], p["text"]), [p["premise_id"]])
@@ -651,6 +738,7 @@ def audit(case):
             "unclear_sources": counts.get("unclear", 0) > 0,
             "unclassified_sources": counts.get("unclassified", 0) > 0,
             "missing_case_id": not bool(case["case_id"]),
+            "contract_missing": bool(contract_missing),
         }
         status = "partial" if any(partial_flags.values()) else "complete"
 
@@ -672,6 +760,12 @@ def audit(case):
         verdict_summary["not_found_in_scope"], verdict_summary["cannot_determine"],
         len(conflicts), feas_zh[feas_verdict], len(premises_out), p_status_counts["supported_by_material"],
         p_status_counts["assumption"], p_status_counts["unsupported"] + p_status_counts["unverified"], status)
+    decision = build_decision(status, research_question, claims_out, feasibility, len(pool), conflicts,
+                              contract_missing, research_gaps, class_counts)
+    summary = summary + " 立项建议：%s（%s）。" % (decision["recommendation"], decision["recommendation_zh"])
+    deliverable_check = build_deliverable_check(research_question, matrix, claims_out, conflicts, feasibility,
+                                                evidence_rows, research_gaps, summary, search_coverage,
+                                                contract_missing)
 
     type_summary = {k: type_counts[k] for k in sorted(type_counts)}
     input_summary = {
@@ -682,6 +776,8 @@ def audit(case):
         "mapping": case.get("mapping", {}), "raw_top_keys": case.get("raw_top_keys", []),
         "contract_present": case["contract"]["present"],
         "contract_required_fields": case["contract"]["required_fields"],
+        "contract_missing_fields": contract_missing,
+        "contract_aliases": contract_aliases,
     }
     sources_meta = [{"source_id": s["id"], "title": s["title"], "year": s["year"], "venue": s["venue"],
                      "disposition": dispositions[s["id"]], "passage_count": len(s["passages"])} for s in sources]
@@ -692,7 +788,9 @@ def audit(case):
         {"step": "4", "note": "用混合中英文词元 IDF 余弦（全文 + 最佳句/标题）给创新陈述打分，按固定阈值给出覆盖结论与边界说明。"},
         {"step": "5", "note": "同一字段上的相反极性证据全部保留并登记冲突；涉及判断标为 contested，不做多数裁决。"},
         {"step": "6", "note": "逐条核查可行性前提，区分 supported_by_material / assumption / unsupported / unverified，输出条件、阻断项与失败风险。"},
-        {"step": "7", "note": "汇总状态、不确定性、研究空白与输出契约字段；verify 可从头复算核对。"},
+        {"step": "7", "note": "汇总状态、不确定性、研究空白与输出契约字段。"},
+        {"step": "8", "note": "生成检索覆盖、每条陈述的置信度与补检方向、资源需求与前提后续动作。"},
+        {"step": "9", "note": "按固定门槛生成立项建议、四项交付与六类内容自检；verify 可从头复算核对。"},
     ]
     limitations = [
         "覆盖与相似度为词面/字段层面的确定性启发式，不做语义推理；结论用于筛选与边界提示，须由领域研究者复核。",
@@ -708,12 +806,14 @@ def audit(case):
         "input_summary": input_summary,
         "sources": sources_meta,
         "screening": screening,
+        "search_coverage": search_coverage,
         "research_question": research_question,
         "comparison_matrix": matrix,
         "evidence_matrix": evidence_rows,
         "novelty_assessment": {
             "claims": claims_out,
             "summary": verdict_summary,
+            "novelty_classes": class_counts,
             "by_type": type_summary,
             "thresholds": {"high_sim": HIGH_SIM, "partial_sim": PARTIAL_SIM},
             "scope_caveat": SCOPE_CAVEAT,
@@ -724,8 +824,10 @@ def audit(case):
         "uncertainties": uncertainties,
         "issues": issues,
         "summary": summary,
+        "decision": decision,
+        "deliverable_check": deliverable_check,
         "method_meta": {
-            "version": "1.0.0", "deterministic": True,
+            "version": "1.1.0", "deterministic": True,
             "similarity": "0.5*idf_cosine(claim, title+body)+0.5*max_chunk_cosine",
             "thresholds": {"high_sim": HIGH_SIM, "partial_sim": PARTIAL_SIM},
             "tokenization": "latin alnum words len>=2 + CJK bigrams",

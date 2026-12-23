@@ -33,7 +33,12 @@ def cmd_inspect(args):
         "contract_required_fields": case["contract"]["required_fields"],
         "scope": {"include_keywords": case["scope"]["include_keywords"],
                   "exclude_keywords": case["scope"]["exclude_keywords"],
-                  "date_range": case["scope"]["date_range"]},
+                  "date_range": case["scope"]["date_range"],
+                  "queries": case["scope"].get("queries", []),
+                  "databases": case["scope"].get("databases", []),
+                  "language": case["scope"].get("language", ""),
+                  "protocol_status": case["scope"].get("protocol_status", "")},
+        "proposal_boundaries": case["proposal"].get("boundaries", []),
         "source_ids": [s["id"] for s in case["sources"]],
         "claim_ids": [c["id"] for c in case["claims"]],
         "premise_ids": [p["id"] for p in case["premises"]],
@@ -83,7 +88,8 @@ def cmd_run(args):
     write_json(outdir / "analysis.json", analysis)
     write_json(outdir / "result.json", result)
     write_json(outdir / "verification.json", report)
-    files = ["analysis.json", "result.json", "verification.json"]
+    write_text(outdir / "report.md", render_brief(case, result, report))
+    files = ["analysis.json", "result.json", "verification.json", "report.md"]
     if args.labels:
         labels = load_json(args.labels)
         naive = naive_audit(case)
@@ -95,6 +101,11 @@ def cmd_run(args):
         "verification_ok": report["ok"], "verification_failed": report["failed"],
         "contract_missing": result["contract_check"]["missing"],
         "novelty_summary": result["novelty_assessment"]["summary"],
+        "novelty_classes": result["novelty_assessment"]["novelty_classes"],
+        "decision": result["decision"]["recommendation"],
+        "search_coverage": {"queries": len(result["search_coverage"]["queries"]),
+                            "include_terms": len(result["search_coverage"]["criteria"]["include"]),
+                            "pool_size": result["search_coverage"]["pool_composition"].get("pool_size")},
         "feasibility_verdict": result["feasibility"]["verdict"],
     }, ensure_ascii=False, indent=2))
     return 0
@@ -121,6 +132,86 @@ def cmd_validate_result(args):
     return 0 if report["ok"] else 3
 
 
+def render_brief(case, result, verification):
+    lines = ["# research-novelty 评估简报（由输入自动生成）", ""]
+    lines.append("- case_id: `%s`；status: `%s`；verify: %s" % (
+        result["case_id"], result["status"],
+        "通过" if verification["ok"] else "未通过：" + ",".join(verification["failed"])))
+    dec = result["decision"]
+    lines.append("- 立项建议: `%s`（%s）" % (dec["recommendation"], dec["recommendation_zh"]))
+    lines.append("- 门槛检查: " + "；".join(
+        "%s=%s" % (g["gate"], "pass" if g["ok"] else "fail") for g in dec["gate_checks"]))
+    lines.append("- 输出契约缺口: " + ("、".join(result["contract_check"]["missing"]) or "无"))
+    rq = result["research_question"]
+    lines.append("")
+    lines.append("## 研究问题可检验性（%s）" % rq["score"])
+    lines.append("")
+    lines.append("- 缺失要素: %s；弱线索要素: %s；testable: `%s`" % (
+        "、".join(rq["missing"]) or "无", "、".join(rq["weak"]) or "无", str(rq["testable"]).lower()))
+    lines.append("- 改写模板: " + rq["rewrite"])
+    lines.append("- 边界说明: " + rq.get("boundary_note", ""))
+    lines.append("")
+    lines.append("## 创新陈述与新颖性类别（仅限给定证据范围）")
+    lines.append("")
+    lines.append("| claim | type | class | verdict | score | confidence | nearest | contested |")
+    lines.append("| --- | --- | --- | --- | ---: | --- | --- | --- |")
+    for c in result["novelty_assessment"]["claims"]:
+        near = c["nearest_sources"][0]["source_id"] if c["nearest_sources"] else "-"
+        conf = c.get("confidence", {})
+        lines.append("| %s | %s | %s | %s | %.3f | %s %s | %s | %s |" % (
+            c["claim_id"], c["type"], c.get("novelty_class", ""), c["verdict"], c["best_score"],
+            conf.get("level", ""), conf.get("score", ""), near, "yes" if c["contested"] else "no"))
+    lines.append("")
+    for c in result["novelty_assessment"]["claims"]:
+        lines.append("- %s 差异说明: %s" % (c["claim_id"], c.get("difference_statement", "")))
+        fu = c.get("followup_search", {})
+        if fu.get("queries"):
+            lines.append("  - 补检方向: " + "；".join(fu["queries"][:2]))
+    lines.append("- 类别分布: " + json.dumps(
+        result["novelty_assessment"].get("novelty_classes", {}), ensure_ascii=False, sort_keys=True))
+    lines.append("")
+    lines.append("## 冲突证据与可行性")
+    lines.append("")
+    if result["conflicts"]:
+        for c in result["conflicts"]:
+            pos = "；".join("%s/%s(%s)" % (p["source_id"], p["evidence_id"], p["polarity"]) for p in c["positions"])
+            lines.append("- 冲突字段 `%s`: %s → 保留双方，不取平均/多数" % (c["field"], pos))
+    else:
+        lines.append("- 未登记方向相反的冲突字段（仅限给定证据检查范围）")
+    feas = result["feasibility"]
+    lines.append("- 可行性结论: `%s`；前提状态计数: %s" % (
+        feas["verdict"], json.dumps(feas["status_counts"], ensure_ascii=False, sort_keys=True)))
+    for cond in feas.get("conditions", []):
+        lines.append("- 条件: " + cond)
+    for blk in feas.get("blocking_premises", []):
+        lines.append("- 阻断/需补证: " + blk)
+    for step in feas.get("next_steps", []):
+        lines.append("- 后续动作 %s（%s）：%s" % (step["premise_id"], step["category"], step["action"]))
+    lines.append("")
+    lines.append("## 检索覆盖（仅限输入证据）")
+    lines.append("")
+    sc = result["search_coverage"]
+    lines.append("- 检索式: " + ("；".join(sc["queries"]) or "无显式检索式，已由纳入关键词推导"))
+    lines.append("- 数据库/语言/协议状态: %s / %s / %s" % (
+        "、".join(sc["databases"]) or "未给出", sc["language"] or "未给出", sc["protocol_status"] or "未给出"))
+    dc = sc["date_coverage"]
+    lines.append("- 日期覆盖: 目标 %s；来源年份 %s 至 %s；区间外 %s；年份未知 %s" % (
+        dc["target"] or "未给出", dc["min_source_year"], dc["max_source_year"],
+        "、".join(dc["outside_target"]) or "无", "、".join(dc["unknown_year"]) or "无"))
+    lines.append("- 纳排命中: 纳入 %d 词、排除 %d 词；候选池 %d 篇" % (
+        len(sc["criteria"]["include"]), len(sc["criteria"]["exclude"]), sc["pool_composition"]["pool_size"]))
+    missing_fields = {k: v["missing_sources"] for k, v in sc["field_coverage"].items() if v["missing_sources"]}
+    lines.append("- 字段覆盖缺失: " + (json.dumps(missing_fields, ensure_ascii=False, sort_keys=True) if missing_fields else "无"))
+    lines.append("")
+    lines.append("## 输出校验")
+    lines.append("")
+    for chk in result.get("verification", {}).get("checks", []):
+        lines.append("- %s: %s" % (chk["name"], "ok" if chk["ok"] else "FAILED"))
+    lines.append("")
+    lines.append("本简报仅依据给定输入证据与确定性规则；不声称全球首创或已完成实验。")
+    return "\n".join(lines) + "\n"
+
+
 def render_report(case, result, comparison, verification):
     lines = ["# research-novelty 演示报告（虚构合成样例）", "", "> " + DEMO_NOTE, ""]
     src = result["input_summary"]
@@ -132,6 +223,13 @@ def render_report(case, result, comparison, verification):
         src["claims_total"], src["premises_total"]))
     lines.append("- 运行状态: `%s`；verify: %s" % (
         result["status"], "通过" if verification["ok"] else "未通过：" + ",".join(verification["failed"])))
+    lines.append("- 立项建议: `%s`（%s）；新颖性类别分布: %s" % (
+        result["decision"]["recommendation"], result["decision"]["recommendation_zh"],
+        json.dumps(result["novelty_assessment"].get("novelty_classes", {}), ensure_ascii=False, sort_keys=True)))
+    sc = result["search_coverage"]
+    lines.append("- 检索覆盖: 检索式 %d 条；纳入词 %d 个；数据库/语言/协议状态 %s / %s / %s；候选池 %d 篇" % (
+        len(sc["queries"]), len(sc["criteria"]["include"]), "、".join(sc["databases"]) or "未给出",
+        sc["language"] or "未给出", sc["protocol_status"] or "未给出", sc["pool_composition"]["pool_size"]))
     rq = result["research_question"]
     lines.append("")
     lines.append("## 研究问题拆解（可检验性 %s）" % rq["score"])
@@ -142,13 +240,14 @@ def render_report(case, result, comparison, verification):
     lines.append("")
     lines.append("## 创新陈述覆盖（仅限给定证据范围）")
     lines.append("")
-    lines.append("| claim | type | verdict | best_score | nearest | contested |")
-    lines.append("| --- | --- | --- | ---: | --- | --- |")
+    lines.append("| claim | type | class | verdict | best_score | confidence | nearest | contested |")
+    lines.append("| --- | --- | --- | --- | ---: | --- | --- | --- |")
     for c in result["novelty_assessment"]["claims"]:
         near = c["nearest_sources"][0]["source_id"] if c["nearest_sources"] else "-"
-        lines.append("| %s | %s | %s | %.3f | %s | %s |" % (
-            c["claim_id"], c["type"], c["verdict"], c["best_score"], near,
-            "yes" if c["contested"] else "no"))
+        conf = c.get("confidence", {})
+        lines.append("| %s | %s | %s | %s | %.3f | %s %s | %s | %s |" % (
+            c["claim_id"], c["type"], c.get("novelty_class", ""), c["verdict"], c["best_score"],
+            conf.get("level", ""), conf.get("score", ""), near, "yes" if c["contested"] else "no"))
     lines.append("")
     lines.append("not_found_in_scope 只表示给定证据范围内未见覆盖，不等于全球首创。")
     lines.append("")
@@ -163,6 +262,8 @@ def render_report(case, result, comparison, verification):
     feas = result["feasibility"]
     lines.append("- 可行性结论: `%s`；前提状态计数: %s" % (
         feas["verdict"], json.dumps(feas["status_counts"], ensure_ascii=False, sort_keys=True)))
+    for step in feas.get("next_steps", []):
+        lines.append("- 后续动作 %s（%s）：%s" % (step["premise_id"], step["category"], step["action"]))
     lines.append("")
     lines.append("## 朴素基线 vs 本方法（同一合成输入与标注）")
     lines.append("")
@@ -217,12 +318,20 @@ def cmd_demo(args):
         "note": DEMO_NOTE,
         "status": result["status"],
         "verification": {"ok": report["ok"], "failed": report["failed"]},
+        "decision": {"recommendation": result["decision"]["recommendation"],
+                     "recommendation_zh": result["decision"]["recommendation_zh"]},
+        "novelty_classes": result["novelty_assessment"]["novelty_classes"],
+        "search_coverage": {"queries": result["search_coverage"]["queries"],
+                            "include_terms": len(result["search_coverage"]["criteria"]["include"]),
+                            "pool_size": result["search_coverage"]["pool_composition"]["pool_size"]},
         "testability": {"testable": result["research_question"]["testable"],
                         "score": result["research_question"]["score"],
                         "missing": result["research_question"]["missing"],
                         "weak": result["research_question"]["weak"]},
         "novelty_summary": result["novelty_assessment"]["summary"],
         "scores": [{"claim_id": c["claim_id"], "type": c["type"], "verdict": c["verdict"],
+                    "novelty_class": c.get("novelty_class", ""),
+                    "confidence": c.get("confidence", {}).get("level", ""),
                     "best_score": c["best_score"],
                     "nearest": c["nearest_sources"][0]["source_id"] if c["nearest_sources"] else "",
                     "contested": c["contested"]} for c in result["novelty_assessment"]["claims"]],

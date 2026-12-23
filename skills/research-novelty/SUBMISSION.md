@@ -2,13 +2,13 @@
 
 ## 好任务
 
-科研选题与创新性评估是立项、开题和基金申请中反复出现的高风险判断：研究者提出一个设想和若干“创新点”，但很难逐条回答——研究问题是否可检验？创新陈述在给定文献范围内是否已被覆盖？相互矛盾的证据是否被看见？可行性前提是有材料依据还是隐含假设？
+科研选题与创新性评估是立项、开题和基金申请中反复出现的高风险判断：研究者提出一个设想和若干“创新点”，但很难逐条回答——研究问题是否可检验？创新陈述在给定文献范围内是否已被覆盖，是全新、增量、重复还是跨领域迁移？相互矛盾的证据是否被看见？可行性前提是有材料依据还是隐含假设？需要补检哪些方向、是否应当推进立项？
 
-这道题值得做，因为它要求把“新颖性”从口号变成可核查、有边界、可复核的判断：每条结论必须回链到来源与定位，引文需逐字核对，证据冲突要保留双方，证据不足时要明说不能确定，而不是编造“首创”结论或补造数据。这对科研写作、评审辅助和选题决策都有直接价值。
+这道题值得做，因为它要求把“新颖性”从口号变成可核查、有边界、可复核的判断：每条结论必须回链到来源与定位，引文需逐字核对，证据冲突要保留双方，证据不足时要明说不能确定或给低置信度，而不是编造“首创”结论或补造数据。作品还要能适应字段命名各异、嵌套深浅不一的真实输入，并随输入文献集与选题变化给出不同的筛选、覆盖、类别、置信度与决策。这对科研写作、评审辅助和选题决策都有直接价值。
 
 ## 好作品
 
-本作品是一个离线、确定性、仅依赖 Python 3.10+ 标准库的技能，安装于 `/skills/weekly-skill`，通过 `scripts/novelty.py` 提供 `inspect` / `run` / `verify` / `validate-result` / `demo` 五个子命令。
+本作品是一个离线、确定性、仅依赖 Python 3.10+ 标准库的技能，可按任意 cwd 调用，通过 `scripts/novelty.py` 提供 `inspect` / `run` / `verify` / `validate-result` / `demo` 五个子命令。评估逻辑是 9 步确定性流水线，结果由输入文献集合、研究设想、检索协议与输出契约经规则计算，不存在固定模板答案。
 
 **怎么用**
 
@@ -22,30 +22,35 @@ python -B scripts/novelty.py validate-result /app/output/result.json /input/case
 
 **关键流程**
 
-1. 规范化与字段映射诊断：容忍常见字段别名与列表/对象两种写法，记录 `mapping` 与输入问题码，不静默丢数据。
-2. 来源筛选：依据 `scope` 纳排关键词与来源显式处置给出 `included` / `excluded` / `unclear` / `unclassified`；排除与待定来源保留在矩阵中但不进入覆盖打分。
-3. 证据矩阵与引文核对：来源段落、创新陈述引用、前提引用统一编号；引文按空白归一化逐字核对，给出 `verified` / `mismatch` / `unknown_source` 等状态与定位。
-4. 研究问题拆解：拆为研究对象、关键变量/指标、比较基线、预期结论、可证伪条件五项，区分显式/线索/缺失；缺失项在改写模板中以【待补充】标出，不编造内容。
-5. 创新陈述覆盖判断：按线索与声明归类为方法/数据/场景迁移/结论修正；使用中文字符二元组 + 拉丁词的 IDF 余弦相似度（整段 0.5 + 最相近句子/标题片段 0.5），阈值 0.55/0.32；部分重合但有已核实引文回链到近似来源时按覆盖处理；低于阈值仅判 `not_found_in_scope` 并强制附“仅限给定证据范围，不等于全球首创”。
-6. 冲突证据登记：同字段方向相反的记录成组保留，不投票、不平均；相关陈述标 `contested`。
-7. 可行性前提审计：逐条核对显式状态、假设线索与引文核实；引文不匹配或缺失时降级为 `unverified` / `unsupported`，给出条件与阻碍项。
-8. 输出与自查：按输入 `output_contract` 保留全部字段和 `case_id`，别名补齐并输出 `contract_check`；`verify` 从输入重算 17 项检查并据此返回退出码。
+1. 规范化与字段映射诊断：容忍中英文字段别名、对象/列表写法、嵌套 `scope`/检索协议、对象形式的 `records` 与类别键形式的 `premises`、`{name/field/key}` 契约字段条目；记录 `mapping` 与输入问题码，不静默丢数据；提取设想自带的边界声明。
+2. IDF 构建与来源筛选：先基于全部来源建 IDF，再按显式处置与纳排规则给出 `included` / `excluded` / `unclear` / `unclassified`；长筛选标准句按词元覆盖率（≥0.6）兜底并在 `matched_terms` 记原词；记录每条来源年份与 `date_in_range`；排除与待定来源保留在矩阵中但不进入覆盖打分。
+3. 证据矩阵与引文核对：来源段落、创新陈述引用、前提引用统一编号；引文按 NFKC + 空白归一化 + 去引号后逐字核对（`verified` / `mismatch` / `not_verbatim` / `unknown_source` 等）；定位优先使用陈述自身已核实引用，否则回退段落、句子、标题并记录 `matched_field`。
+4. 研究问题拆解与边界声明：拆为研究对象、关键变量/指标、比较基线、预期结论、可证伪条件五项，区分显式/线索/缺失；缺失项在改写模板中以【待补充】标出；输入边界写入 `research_question.boundaries` 与 `boundary_note`。
+5. 创新陈述覆盖、类别、置信度与补检：按线索与声明归类为方法/数据/场景迁移/结论修正；使用中文字符二元组 + 拉丁词的 IDF 余弦相似度（整段 0.5 + 最相近句子/标题片段 0.5），阈值 0.55/0.32；部分重合但有已核实引文回链到近似来源时按覆盖处理；低于阈值仅判 `not_found_in_scope` 并强制附“仅限给定证据范围，不等于全球首创”。按规则映射为 `new_in_scope` / `incremental` / `duplicate` / `cross_domain_transfer` / `undetermined` 五类并计数；每条给出 `overlap`（最近来源/重合/差异/未知维度/证据）、`difference_statement`、`confidence`（0.05–0.95，high ≥0.75、medium ≥0.45、low，含 basis 加减分依据）与 `followup_search`（关键词 + 补检方向）。
+6. 冲突证据登记：同字段方向相反的记录成组保留，不投票、不平均；相关陈述标 `contested` 并重算置信度。
+7. 可行性前提审计与资源规划：逐条核对显式状态、假设线索与引文核实；引文不匹配或缺失时降级为 `unverified` / `unsupported`，给出结论（含 `blocked_on_unverified_or_unsupported_premises` / `feasible_conditional` / `feasible_evidence_backed`）、条件与阻碍项；新增每条前提的 `next_step`、按类别聚合的 `resource_requirements`（count/status_counts/worst_status/blocking_premise_ids/next_step）与按前提列出的 `next_steps`。
+8. 检索覆盖、契约补齐与立项决策：新增 `search_coverage`（检索式/数据库/语言/协议状态、纳排词命中来源、日期覆盖含目标区间与区间外来源、五维字段覆盖、候选池构成、可复现核对步骤）；按 `nv_policy.resolve_contract` 共享别名规则保留全部契约字段和 `case_id` 并报告 `contract_check`，缺失字段记 `CONTRACT_FIELD_UNMAPPED` 并置 `partial`；新增 `decision`（五项门槛 `evidence_base` / `testable_question` / `novelty_boundary` / `feasibility_premises` / `output_contract`，按优先级的 `recommendation` 如 `proceed_conditional` / `revise_question` / `fix_contract`，以及 `rationale` / `conditions` / `required_actions` / `scope_limit_note`）；`summary` 末尾追加立项建议句。
+9. 交付自检与输出自查：新增 `deliverable_check` 检查四类交付物（研究问题定义、已有工作比较、创新点识别、可行性判断）与六类内容（问题拆解、检索覆盖、证据回链、冲突证据、综合结论、研究空白）；`run`/`demo` 另写中文简报 `report.md`；`verify` 从输入重算 21 项检查（含 `novelty_classes_consistent` 与 `search_coverage` / `decision` / `deliverable_check` 三项重算一致性）并据此返回退出码。
 
 **输入输出**
 
-- 输入：`/input/case.json`（来源、证据记录、研究设想、创新陈述、前提、检索范围、输出契约）与 `/input/task.md`；字段别名由规范化层处理，`/app/work` 为工作目录。
-- 输出：`/app/output/result.json`，包含 `case_id`、`status`、`research_question`、`comparison_matrix`、`evidence_matrix`、`novelty_assessment`、`conflicts`、`feasibility`、`uncertainties`、`summary` 及输入契约要求的其他字段，附带 `issues`、`change_log`、`limitations`、`contract_check`、`verification`。
+- 输入：`/input/case.json`（来源、证据记录、研究设想、创新陈述、前提、检索范围/检索协议、输出契约）与 `/input/task.md`；字段别名、嵌套协议与对象写法由规范化层处理，`/app/work` 为工作目录。
+- 输出：`/app/output/result.json`（`schema_version=research-novelty/1.1`，`skill.version=1.1.0`），包含 `case_id`、`status`、`research_question`、`screening`、`search_coverage`、`comparison_matrix`、`evidence_matrix`、`novelty_assessment`（含每条 `novelty_class` / `overlap` / `difference_statement` / `confidence` / `followup_search` 与五类计数）、`research_gaps`、`conflicts`、`feasibility`（含 `resource_requirements` / `next_steps`）、`uncertainties`、`summary`、`decision`、`deliverable_check` 及输入契约要求的其他字段，附带 `issues`、`change_log`、`limitations`、`contract_check`、`verification`。`run` 同时写出 `analysis.json`、`verification.json` 与中文简报 `report.md`。
+- 技能包共 17 个文本文件（`SKILL.md`、`SUBMISSION.md`、`references/contract.md`、`references/method.md`、`scripts/` 6 个脚本、`assets/` 4 个虚构样例/标注/示例输出、`agents/openai.yaml`、`GITHUB_URL.txt`、`LICENSE.txt`），全部 UTF-8 无 BOM。
 
 **适用条件与限制**
 
-- 只对给定证据范围内材料负责：`not_found_in_scope` 不是全球首创证明，`supported_by_material` 不是现实可行性证明。
-- 相似度为词面统计而非语义理解，同义改写、跨语言与极短文本可能漏判；阈值基于合成样例校准，迁移领域需抽检。
-- 引文核对为逐字子串匹配（仅空白归一化），转述、翻译、OCR 噪声需标 `verbatim: false` 或修正引文，否则报 `mismatch`。
-- 日期范围不参与自动剔除，冲突不做多数裁决；未知输入会导致可读的 `INPUT ERROR:` 诊断与退出码 2。
+- 只对给定证据范围内材料负责：`not_found_in_scope` 不是全球首创证明，`supported_by_material` 不是现实可行性证明，`new_in_scope` 仅限给定证据范围。
+- 相似度为词面统计而非语义理解，同义改写、跨语言与极短文本可能漏判；阈值基于合成样例校准，迁移领域需抽检。长筛选标准句的词元覆盖兜底可能放宽字面匹配，已保留原词供核对。
+- 置信度与立项建议是确定性规则分数/规则映射，不是统计概率或资助结论；`followup_search` 只给补检方向，不联网执行检索。
+- 引文核对为 NFKC 与空白归一化后的逐字子串匹配，转述、翻译、OCR 噪声需标 `verbatim: false` 或修正引文，否则报 `mismatch`。
+- 日期范围用于覆盖汇总与 `date_in_range` 标记，不自动剔除来源；冲突不做多数裁决；未知输入会产生可读的 `INPUT ERROR:` 诊断与退出码 2。
 
 ## 好效果
 
-自测使用技能自带的虚构合成样例 `assets/case_demo.json` / `assets/labels_demo.json`（8 篇虚构来源、10 条证据记录、7 条创新陈述、6 条可行性前提），对比对象是脚本内置的朴素基线（子串匹配判覆盖、问题非空即视为可检验、直接信任输入的前提状态、不核对引文、不登记冲突、不筛除来源）。**自造样例，不代表官方评分。**
+自测使用两个自造虚构合成样例与脚本内置朴素基线（子串匹配判覆盖、问题非空即视为可检验、直接信任输入的前提状态、不核对引文、不登记冲突、不筛除来源）。**均为自造样例，不代表官方评分。**
+
+**样例一：SYN-NOVELTY-001**（`assets/case_demo.json` / `assets/labels_demo.json`，8 篇虚构来源、10 条证据记录、7 条创新陈述、6 条可行性前提）
 
 | 对照项 | 本技能 | 朴素基线 |
 | --- | --- | --- |
@@ -57,9 +62,17 @@ python -B scripts/novelty.py validate-result /app/output/result.json /input/case
 | 引文问题召回（3 处不匹配/未知来源） | 3/3（100%） | 0/3（0%） |
 | 来源筛选（8 篇） | 8/8（100%） | 6/8（75%） |
 
-- `demo` 演示输出 `verify` 17 项检查全部通过（`verification.ok=true`）；`contract_check.missing=[]`。
-- `tests/test_research_novelty_skill.py` 共 21 个测试（覆盖文本规则、规范化别名、契约字段与别名补齐、覆盖判断、冲突保留双方、前提降级、引文与未知来源、筛选处置、问题可检验性、空来源边界、verify 防篡改、确定性字节一致、CLI 错误诊断、朴素基线对照等），在 Python 3.10+ 标准库环境运行全部通过。
-- 同一输入重复运行 `result.json`、`analysis.json`、`verification.json`、`comparison.json`、`report.md` 字节一致，输出为 UTF-8 无 BOM。
-- 演示命令：`python -B /skills/weekly-skill/scripts/novelty.py demo /app/work/demo`（示例输出见 `assets/example_result.json`，为虚构合成样例运行结果，非官方固定案例答案）。
+- 本样例运行结果：`status=partial`；筛选 included 6 / excluded 1 / unclear 1 / unclassified 0；候选池 6 篇；新颖性类别 `new_in_scope=2`、`incremental=0`、`duplicate=3`、`cross_domain_transfer=1`、`undetermined=1`；7 条陈述置信度为 high 5 / medium 1 / low 1，C1 因涉冲突重算为 0.55（medium）；`feasibility.verdict=blocked_on_unverified_or_unsupported_premises`；`decision.recommendation=revise_question`（五门槛中 `testable_question` 与 `feasibility_premises` 未过）；`deliverable_check` 四交付与六内容均为 true；`verify` 21 项检查全部通过；`contract_check.missing=[]`。
+
+**样例二：SYN-NOVELTY-002**（`assets/case_demo_alt.json`，虚构钙钛矿稳定性选题，5 篇虚构来源、5 条创新陈述、4 条可行性前提，其中 1 篇来源被排除、2 条前提（Q1、Q3）带逐字引文证据）
+
+- 运行结果：`status=complete`；筛选 included 4 / excluded 1 / unclear 0 / unclassified 0；候选池 4 篇；新颖性类别 `new_in_scope=2`、`incremental=0`、`duplicate=2`、`cross_domain_transfer=1`、`undetermined=0`；5 条陈述置信度 high 4 / medium 1（K3 部分重合为 `cross_domain_transfer`，分数 0.65）；冲突 0 组；`feasibility.verdict=feasible_conditional`（Q2、Q4 为假设并列入 `next_steps`，Q1、Q3 有据无后续动作）；`decision.recommendation=proceed_conditional`（五项门槛全过）；`verify` 21 项检查全部通过；`contract_check.missing=[]`。
+- 与样例一的差异：`case_id`、`status`、`decision.recommendation`、`novelty_classes`、`search_coverage.queries`（`微电网 AND 负荷` 对 `(钙钛矿 AND 稳定性) AND (钝化 OR 老化)`）、`comparison_matrix`、`summary` 与 `report.md` 字节均不同；说明筛选、覆盖、类别、置信度、可行性与决策随输入文献集与选题变化，而非固定模板。
+
+**工程与验证数字**
+
+- `tests/test_research_novelty_skill.py` 共 31 个测试，全部通过（命令 `python -B -X utf8 -m unittest discover -s tests -p "test_research_novelty_skill.py" -v`，结果 `Ran 31 tests ... OK`），覆盖文本规则（含 NFKC 引文、`match_terms` / `top_terms`）、规范化别名（含嵌套协议列表、对象 records、`verbatim: false`、类别键 premises、字典契约条目）、新颖性类别/置信度/补检、重叠差异与 grounded 回链、检索覆盖与日期/字段统计、契约缺失别名与 `fix_contract` 决策、四交付六内容自检与 `verify` 新检查防篡改、两个合成输入输出随输入变化、覆盖判断、冲突保留双方、前提降级、引文与未知来源、筛选处置、问题可检验性、空来源边界、verify 防篡改、确定性字节一致、CLI 错误诊断与朴素基线对照。
+- 同一输入重复运行 `result.json`、`analysis.json`、`verification.json`、`comparison.json`、`report.md` 字节一致，输出为 UTF-8 无 BOM；`assets/example_result.json` 为 SYN-NOVELTY-001 的 `demo` 运行结果，`verify` 通过。
+- 演示命令：`python -B /skills/weekly-skill/scripts/novelty.py demo /app/work/demo`；第二样例：`python -B /skills/weekly-skill/scripts/novelty.py run /skills/weekly-skill/assets/case_demo_alt.json /app/work/demo-alt`。
 
 官方固定案例与评分由平台运行，本提交未包含任何预生成正式答案；材料缺失、无法判断与运行失败分别通过 `status=insufficient_evidence`、`cannot_determine` 与退出码 2/3 区分。

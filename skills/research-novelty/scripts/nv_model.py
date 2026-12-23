@@ -45,6 +45,28 @@ def _txt(value):
     return ""
 
 
+def _deep_text(value, depth=0):
+    if depth > 4:
+        return ""
+    if isinstance(value, dict):
+        parts = []
+        for k, v in value.items():
+            if str(k).lower() in ("id", "type", "kind", "name", "key"):
+                continue
+            t = _txt(v) if not isinstance(v, (dict, list)) else _deep_text(v, depth + 1)
+            if t:
+                parts.append(t)
+        return "；".join(parts)
+    if isinstance(value, list):
+        parts = []
+        for v in value:
+            t = _txt(v) if not isinstance(v, (dict, list)) else _deep_text(v, depth + 1)
+            if t:
+                parts.append(t)
+        return "，".join(parts)
+    return _txt(value)
+
+
 def _first(d, keys):
     if not isinstance(d, dict):
         return None
@@ -72,18 +94,21 @@ def _norm_ref(ref):
                 "polarity_raw": None, "contradicts": "", "note": ""}
     if isinstance(ref, dict):
         src = _txt(_first(ref, ("source", "source_id", "sourceId", "ref", "record", "record_id",
-                                "doc", "document", "paper", "paper_id", "id")))
-        loc = _txt(_first(ref, ("locator", "location", "where", "section", "page", "pages",
-                                "passage_id", "anchor", "span")))
+                                "doc", "document", "doc_id", "document_id", "paper", "paper_id", "id")))
+        loc = _txt(_first(ref, ("locator", "location", "where", "section", "sec", "page", "pages",
+                                "passage_id", "anchor", "span", "locus", "locus_id")))
         quote = _txt(_first(ref, ("quote", "text", "excerpt", "passage", "evidence_text",
-                                  "snippet", "content")))
-        field = _txt(_first(ref, ("field", "metric", "aspect", "dimension", "claim_field", "indicator")))
+                                  "snippet", "content", "exact_quote", "verbatim_quote",
+                                  "quote_text", "evidence_quote")))
+        field = _txt(_first(ref, ("field", "metric", "aspect", "dimension", "claim_field", "indicator",
+                                  "attribute", "signal", "criterion")))
         pol = _first(ref, ("polarity", "direction", "stance", "sign"))
         if pol is None and isinstance(ref.get("supports"), (bool, str, int)):
             pol = ref.get("supports")
         contra_raw = _first(ref, ("contradicts", "contradict", "opposes", "conflicts_with"))
         contra = "" if isinstance(contra_raw, bool) else _txt(contra_raw)
-        note = _txt(_first(ref, ("note", "reason", "comment", "remark")))
+        note = _txt(_first(ref, ("note", "reason", "comment", "remark", "rationale",
+                                 "justification", "explanation")))
         return {"source": src, "locator": loc, "quote": quote, "field": field,
                 "polarity_raw": pol, "contradicts": contra, "note": note}
     return None
@@ -109,23 +134,48 @@ def _keywords(value):
         return []
     items = []
     if isinstance(value, str):
-        items = re.split(r"[,，;；\n]+", value)
+        items = re.split(r"[,，;；、|\n]+", value)
     elif isinstance(value, list):
         for x in value:
             if isinstance(x, str):
-                items.extend(re.split(r"[,，;；\n]+", x))
+                items.extend(re.split(r"[,，;；、|\n]+", x))
             elif isinstance(x, dict):
-                items.append(_txt(_first(x, ("term", "keyword", "text", "criterion", "rule", "name"))))
+                items.append(_txt(_first(x, ("term", "keyword", "text", "criterion", "rule", "name", "value"))))
     elif isinstance(value, dict):
         items = [str(k) for k in value.keys()]
     else:
         return []
     out = []
     for it in items:
-        s = str(it).strip().strip("。.;；")
+        s = str(it).strip()
+        s = re.sub(r"^[-*•·–—]\s*", "", s)
+        s = re.sub(r"^\d{1,2}[.)、:：]\s*", "", s)
+        s = re.sub(r"^(?:纳入|排除|剔除|include|exclude|必须|需要|需|应当|should|must|不得|不要)\s*"
+                   r"(?:标准|条件|关键词|criteria)?\s*[:：]\s*", "", s, flags=re.I)
+        s = s.strip().strip("。.;；").strip('“”‘’"\'')
         if s and s not in out:
             out.append(s)
     return out
+
+
+def _str_list(value):
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [x.strip() for x in re.split(r"[\n;；]+", value) if x.strip()]
+    if isinstance(value, list):
+        out = []
+        for x in value:
+            if isinstance(x, str) and x.strip():
+                out.append(x.strip())
+            elif isinstance(x, dict):
+                t = _txt(_first(x, ("query", "text", "term", "name", "value")))
+                if t:
+                    out.append(t)
+        return out
+    if isinstance(value, dict):
+        return [str(k) for k in value.keys()]
+    return []
 
 
 def _norm_passage(p, default_verbatim):
@@ -135,19 +185,23 @@ def _norm_passage(p, default_verbatim):
                 "verbatim": bool(default_verbatim)}
     if not isinstance(p, dict):
         return None
-    quote_keys = ("quote", "excerpt", "passage", "evidence_text", "snippet")
+    quote_keys = ("quote", "excerpt", "passage", "evidence_text", "snippet", "exact_quote",
+                  "verbatim_quote", "quote_text", "evidence_quote")
     quote = _txt(_first(p, ("quote", "excerpt", "passage", "evidence_text", "snippet",
-                            "text", "content", "finding", "statement", "claim")))
-    locator = _txt(_first(p, ("locator", "location", "where", "section", "page", "pages",
-                              "passage_id", "anchor", "span")))
+                            "text", "content", "finding", "statement", "claim",
+                            "exact_quote", "verbatim_quote", "quote_text", "evidence_quote")))
+    locator = _txt(_first(p, ("locator", "location", "where", "section", "sec", "page", "pages",
+                              "passage_id", "anchor", "span", "locus", "locus_id")))
     pid = _txt(_first(p, ("id", "evidence_id", "record_id", "key", "ref_id")))
-    field = _txt(_first(p, ("field", "metric", "aspect", "dimension", "indicator")))
+    field = _txt(_first(p, ("field", "metric", "aspect", "dimension", "indicator",
+                            "attribute", "signal", "criterion")))
     pol = _first(p, ("polarity", "direction", "stance", "sign"))
     if pol is None and isinstance(p.get("supports"), (bool, str, int)):
         pol = p.get("supports")
     contra_raw = _first(p, ("contradicts", "contradict", "opposes", "conflicts_with"))
     contra = "" if isinstance(contra_raw, bool) else _txt(contra_raw)
-    note = _txt(_first(p, ("note", "reason", "comment", "remark")))
+    note = _txt(_first(p, ("note", "reason", "comment", "remark", "rationale",
+                           "justification", "explanation")))
     verbatim = p.get("verbatim") if isinstance(p.get("verbatim"), bool) else None
     if verbatim is None:
         verbatim = bool(default_verbatim) or any(k in p for k in quote_keys)
@@ -168,7 +222,8 @@ def _norm_claim(c, idx, issues):
     text = _txt(_first(c, ("text", "statement", "claim", "description", "title", "content", "创新点")))
     ctype = _first(c, ("type", "category", "kind", "novelty_type", "类型"))
     refs_raw = None
-    for rk in ("evidence", "links", "prior_work", "prior_works", "supports", "sources", "refs", "references", "citations"):
+    for rk in ("evidence", "links", "prior_work", "prior_works", "supports", "sources", "refs",
+               "references", "citations", "backlinks", "evidence_refs", "prior_evidence", "support_refs"):
         if rk in c:
             refs_raw = c[rk]
             break
@@ -191,10 +246,17 @@ def _norm_premise(x, idx, issues):
         status = "assumption" if x["assumption"] else None
     category = _first(x, ("category", "type", "kind", "dimension"))
     refs_raw = None
-    for rk in ("evidence", "support", "supports", "basis", "sources", "refs", "references", "grounds"):
+    for rk in ("evidence", "support", "supports", "sources", "refs", "references",
+               "evidence_refs", "grounding"):
         if rk in x and not isinstance(x[rk], bool):
             refs_raw = x[rk]
             break
+    if refs_raw is None:
+        for rk in ("basis", "grounds", "justification"):
+            v = x.get(rk)
+            if isinstance(v, (list, dict)) or (isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,32}", v.strip() or "x")):
+                refs_raw = v
+                break
     return {"id": pid, "text": text, "status_explicit": _txt(status), "category_explicit": _txt(category),
             "refs": _refs(refs_raw)}
 
@@ -210,9 +272,10 @@ def _norm_source(item, idx, issues):
         issues.append(_issue("GENERATED_SOURCE_ID", "第 %d 个来源缺少 id，已生成 %s。" % (idx + 1, sid), [sid]))
     title = _txt(_first(item, ("title", "name", "heading")))
     body_parts = []
-    for bk in ("text", "abstract", "content", "full_text", "body", "excerpt", "summary", "snippet", "正文", "摘要"):
+    for bk in ("text", "abstract", "content", "full_text", "fulltext", "body", "body_text", "excerpt",
+               "summary", "snippet", "paper_text", "extracted_text", "abstract_text", "tldr", "正文", "摘要"):
         val = item.get(bk)
-        joined = _txt(val) if not isinstance(val, (dict,)) else ""
+        joined = _txt(val) if not isinstance(val, (dict, list)) else _deep_text(val)
         if joined and joined not in body_parts:
             body_parts.append(joined)
     secs = item.get("sections")
@@ -224,18 +287,30 @@ def _norm_source(item, idx, issues):
                     body_parts.append(st)
     body = "\n".join(body_parts)
     fields = {}
-    f_raw = _first(item, ("fields", "comparison", "matrix", "attributes", "comparison_fields"))
+    f_raw = _first(item, ("fields", "comparison", "matrix", "attributes", "comparison_fields",
+                          "extracted_fields", "key_fields", "field_values"))
     if isinstance(f_raw, dict):
         for fk, fv in f_raw.items():
-            v = _txt(fv)
+            v = _txt(fv) if not isinstance(fv, (dict, list)) else _deep_text(fv)
             if v:
                 fields[str(fk)] = v
+    elif isinstance(f_raw, list):
+        for entry in f_raw:
+            if not isinstance(entry, dict):
+                continue
+            fk = _txt(_first(entry, ("field", "name", "dimension", "aspect", "key")))
+            fv = _first(entry, ("value", "text", "content", "description"))
+            v = _txt(fv) if not isinstance(fv, (dict, list)) else _deep_text(fv)
+            if fk and v:
+                fields[str(fk)] = v
     top_field_keys = {
-        "task": ("task", "research_task", "任务"),
-        "method": ("method", "methods", "approach", "方法"),
-        "data": ("data", "dataset", "datasets", "数据"),
-        "evaluation": ("evaluation", "evaluation_metric", "evaluation_methods", "metric", "metrics", "评价", "评价方式"),
-        "conclusion": ("conclusion", "findings", "finding", "result", "results", "结论"),
+        "task": ("task", "research_task", "problem", "objective", "任务", "研究任务"),
+        "method": ("method", "methods", "approach", "technique", "methods_used", "方法"),
+        "data": ("data", "dataset", "datasets", "data_source", "corpus", "数据", "数据集"),
+        "evaluation": ("evaluation", "evaluation_metric", "evaluation_methods", "metric", "metrics",
+                       "benchmark", "evaluation_method", "评价", "评价方式", "评价指标"),
+        "conclusion": ("conclusion", "findings", "finding", "result", "results", "main_finding",
+                       "key_finding", "结论", "主要结论"),
     }
     for canon, keys in top_field_keys.items():
         if canon in fields:
@@ -249,8 +324,13 @@ def _norm_source(item, idx, issues):
     if isinstance(inc_flag, bool):
         disp = "included" if inc_flag else "excluded"
         reason = "explicit included flag"
+    exc_flag = item.get("excluded")
+    if disp is None and isinstance(exc_flag, bool):
+        disp = "excluded" if exc_flag else "included"
+        reason = "explicit excluded flag"
     if disp is None:
-        for ek in ("decision", "eligibility", "status", "disposition", "screening", "screen"):
+        for ek in ("decision", "eligibility", "status", "disposition", "screening", "screen",
+                   "screen_decision", "screening_decision", "inclusion_decision"):
             val = item.get(ek)
             if isinstance(val, str) and val.strip():
                 low = val.strip().lower()
@@ -268,7 +348,8 @@ def _norm_source(item, idx, issues):
     if explicit_reason:
         reason = explicit_reason
     passages = []
-    lists = (("passages", "evidence", "quotes", "excerpts", "spans", "snippets"), True), (("findings", "results", "claims"), False)
+    lists = (("passages", "evidence", "quotes", "excerpts", "spans", "snippets", "evidence_quotes",
+              "supporting_quotes", "evidence_records"), True), (("findings", "results", "claims"), False)
     for keys, default_verb in lists:
         for pk in keys:
             v = item.get(pk)
@@ -299,7 +380,8 @@ def extract_required_fields(contract):
             names.append(n)
 
     wrapper_keys = ("required_fields", "required", "fields", "properties", "sections", "keys",
-                    "required_keys", "output_fields", "top_level_fields")
+                    "required_keys", "output_fields", "top_level_fields", "required_sections",
+                    "result_fields", "contract_fields")
 
     def walk(obj, depth=0):
         if depth > 5:
@@ -313,8 +395,12 @@ def extract_required_fields(contract):
                             if isinstance(x, str):
                                 add(x)
                             elif isinstance(x, dict):
-                                for kk in x.keys():
-                                    add(kk)
+                                nm = _first(x, ("name", "field", "key", "id", "section"))
+                                if isinstance(nm, str) and nm.strip():
+                                    add(nm)
+                                else:
+                                    for kk in x.keys():
+                                        add(kk)
                     elif isinstance(v, dict):
                         for kk in v.keys():
                             add(kk)
@@ -345,22 +431,62 @@ def extract_required_fields(contract):
     return names
 
 
-def _to_items(raw, what, issues):
+_PREMISE_KEYS = {"data", "dataset", "compute", "gpu", "experimental", "experiment", "time",
+                 "personnel", "team", "other", "数据", "算力", "实验", "时间", "人员", "其他"}
+
+
+def _to_items(raw, what, issues, dict_category=False):
     if isinstance(raw, dict):
         items = []
         for k, v in raw.items():
             if isinstance(v, dict):
                 d = dict(v)
                 d.setdefault("id", k)
+                if dict_category and str(k).lower() in _PREMISE_KEYS and "category" not in d:
+                    d["category"] = str(k)
                 items.append(d)
             else:
-                items.append({"id": k, "text": _txt(v)})
+                item = {"id": k, "text": _txt(v) if not isinstance(v, (dict, list)) else _deep_text(v)}
+                if dict_category and str(k).lower() in _PREMISE_KEYS:
+                    item["category"] = str(k)
+                    item["id"] = "P_" + str(k)
+                items.append(item)
         issues.append(_issue(what.upper() + "_OBJECT_FORMAT", "%s 以对象映射给出，已按输入顺序转为列表。" % what, []))
         return items
     if isinstance(raw, list):
         return raw
     issues.append(_issue(what.upper() + "_NOT_LIST", "%s 字段类型为 %s，应为列表；已按空列表处理。" % (what, type(raw).__name__), []))
     return []
+
+
+def _split_protocol_entries(entries):
+    inc, exc = [], []
+    for entry in entries:
+        if isinstance(entry, str):
+            s = entry.strip()
+            if not s:
+                continue
+            low = s.lower()
+            if low.startswith(("exclude", "exclusion", "排除", "剔除")):
+                t = re.sub(r"^(?:exclude|exclusion|排除|剔除)\s*(?:criteria|标准|条件)?\s*[:：]?\s*", "", s, flags=re.I)
+                if t:
+                    exc.append(t)
+            elif low.startswith(("include", "inclusion", "纳入")):
+                t = re.sub(r"^(?:include|inclusion|纳入)\s*(?:criteria|标准|条件)?\s*[:：]?\s*", "", s, flags=re.I)
+                if t:
+                    inc.append(t)
+            else:
+                inc.append(s)
+        elif isinstance(entry, dict):
+            kind = _txt(_first(entry, ("type", "kind", "action", "rule", "category", "类型"))).lower()
+            text = _txt(_first(entry, ("criterion", "text", "rule", "term", "condition", "value", "标准")))
+            if not text:
+                continue
+            if any(w in kind for w in ("exclud", "排除", "剔除")) or entry.get("exclude") is True:
+                exc.append(text)
+            else:
+                inc.append(text)
+    return inc, exc
 
 
 def normalize_case(raw):
@@ -408,18 +534,51 @@ def normalize_case(raw):
     if not proposal_text and not p:
         issues.append(_issue("MISSING_PROPOSAL", "未找到研究设想或研究问题字段；问题拆解与创新性判断将标为无法确定。", []))
 
+    boundary_raw = None
+    for bk in ("boundaries", "boundary", "scope_boundary", "boundary_statements", "claim_boundary",
+               "bounded_scope", "scope_limits", "not_claiming", "non_claims", "caveats",
+               "boundary_conditions", "边界", "边界声明", "不声称"):
+        for container in (q_src, p, raw):
+            if bk in container and container[bk] not in (None, ""):
+                boundary_raw = container[bk]
+                break
+        if boundary_raw is not None:
+            break
+    boundaries = []
+    if isinstance(boundary_raw, str):
+        if boundary_raw.strip():
+            boundaries.append(boundary_raw.strip())
+    elif isinstance(boundary_raw, list):
+        for x in boundary_raw:
+            t = _txt(x) if not isinstance(x, (dict, list)) else _deep_text(x)
+            if t:
+                boundaries.append(t)
+    elif isinstance(boundary_raw, dict):
+        for k, v in boundary_raw.items():
+            t = _txt(v) if not isinstance(v, (dict, list)) else _deep_text(v)
+            if t:
+                boundaries.append(t)
+    if boundaries:
+        mapping["proposal_boundaries"] = "boundaries"
+
     comp_src = p.get("components") if isinstance(p.get("components"), dict) else {}
     comp_keys = {
-        "object": ("object", "research_object", "target", "研究对象", "对象"),
-        "variables": ("variables", "key_variables", "metrics", "variables_of_interest", "变量", "关键变量"),
-        "baseline": ("baseline", "comparator", "comparison_baseline", "controls", "基线", "比较基线", "对照"),
-        "expected": ("expected", "expected_outcome", "expectation", "hypothesis", "预期", "预期结论", "预期结果"),
-        "falsification": ("falsification", "falsification_condition", "falsifier", "falsification_criteria", "可证伪条件", "证伪条件"),
+        "object": ("object", "research_object", "target", "subject", "population", "研究对象", "对象"),
+        "variables": ("variables", "key_variables", "metrics", "variables_of_interest", "outcomes",
+                      "measures", "indicators", "outcome", "dependent_variable", "变量", "关键变量", "指标"),
+        "baseline": ("baseline", "comparator", "comparison_baseline", "controls", "control",
+                     "reference", "comparison", "基线", "比较基线", "对照"),
+        "expected": ("expected", "expected_outcome", "expectation", "hypothesis", "expected_result",
+                     "expected_finding", "预期", "预期结论", "预期结果"),
+        "falsification": ("falsification", "falsification_condition", "falsifier", "falsification_criteria",
+                          "refutation_condition", "disconfirm", "可证伪条件", "证伪条件"),
     }
     components = {}
     for name, keys in comp_keys.items():
         val = ""
-        for container in (comp_src, p):
+        for container in (comp_src, p, raw):
+            if not isinstance(container, dict):
+                continue
             _, hit = _pick(container, keys)
             if _txt(hit):
                 val = _txt(hit)
@@ -455,7 +614,7 @@ def normalize_case(raw):
         pr_key, prem_raw = _pick(raw, ("premises", "feasibility_premises", "constraints_list", "前提"))
     if pr_key:
         mapping["premises"] = pr_key
-    pr_items = _to_items([] if prem_raw is None else prem_raw, "premises", issues)
+    pr_items = _to_items([] if prem_raw is None else prem_raw, "premises", issues, dict_category=True)
     premises = []
     seen_p = set()
     for idx, x in enumerate(pr_items):
@@ -471,8 +630,8 @@ def normalize_case(raw):
 
     s_key, src_raw = _pick(raw, ("sources", "papers", "literature", "documents", "references", "evidence_base", "corpus", "文献", "资料"))
     records_raw = None
-    for rk in ("records", "evidence_records", "evidence"):
-        if isinstance(raw.get(rk), list):
+    for rk in ("records", "evidence_records", "evidence", "records_list"):
+        if isinstance(raw.get(rk), (list, dict)):
             records_raw = raw.get(rk)
             break
     if src_raw is None:
@@ -509,9 +668,20 @@ def normalize_case(raw):
     orphan = []
     records_count = 0
     if records_raw:
+        if isinstance(records_raw, dict):
+            rec_items = []
+            for k, v in records_raw.items():
+                if isinstance(v, dict):
+                    d = dict(v)
+                    d.setdefault("id", k)
+                    rec_items.append(d)
+                else:
+                    rec_items.append({"id": k, "text": _txt(v)})
+        else:
+            rec_items = list(records_raw)
         by_id = {s["id"]: s for s in sources}
         by_id_fold = {s["id"].casefold(): s for s in sources}
-        for idx, rec in enumerate(records_raw):
+        for idx, rec in enumerate(rec_items):
             r = _norm_ref(rec)
             if r is None:
                 issues.append(_issue("RECORD_BAD_ENTRY", "第 %d 条 record 无法解析，已跳过。" % (idx + 1), ["index:%d" % idx]))
@@ -521,7 +691,8 @@ def normalize_case(raw):
                 r["id"] = rid
             else:
                 r["id"] = "R%02d" % (idx + 1)
-            r["verbatim"] = True
+            explicit_verbatim = rec.get("verbatim") if isinstance(rec, dict) else None
+            r["verbatim"] = explicit_verbatim if isinstance(explicit_verbatim, bool) else True
             records_count += 1
             target = by_id.get(r["source"]) or by_id_fold.get(r["source"].casefold())
             if target is not None:
@@ -531,25 +702,105 @@ def normalize_case(raw):
     if records_count == 0:
         records_count = sum(len(s["passages"]) for s in sources)
 
-    sc_key, scope_raw = _pick(raw, ("scope", "retrieval", "search_scope", "protocol", "review_scope", "检索范围"))
-    if scope_raw is not None and not isinstance(scope_raw, dict):
-        issues.append(_issue("SCOPE_NOT_OBJECT", "scope 字段不是对象，已忽略其内容。", []))
+    sc_key, scope_raw = _pick(raw, ("scope", "retrieval", "search_scope", "protocol", "review_scope",
+                                    "search_protocol", "screening_protocol", "retrieval_protocol",
+                                    "search_strategy", "search", "检索范围", "检索协议", "筛选方案"))
+    protocol_text = ""
+    list_inc, list_exc = [], []
+    if isinstance(scope_raw, str):
+        protocol_text = scope_raw.strip()
         scope_raw = {}
-    scope_raw = scope_raw or {}
+    elif isinstance(scope_raw, list):
+        list_inc, list_exc = _split_protocol_entries(scope_raw)
+        scope_raw = {}
+    if not isinstance(scope_raw, dict):
+        if scope_raw is not None:
+            issues.append(_issue("SCOPE_NOT_OBJECT", "scope 字段不是对象，已忽略其内容。", []))
+        scope_raw = {}
     if sc_key:
         mapping["scope"] = sc_key
-    _, inc_raw = _pick(scope_raw, ("include_keywords", "inclusion", "include", "inclusion_criteria", "includes", "keywords"))
+    layers = [scope_raw]
+    for nk in ("screening", "criteria", "eligibility", "rules", "protocol_detail"):
+        nv = scope_raw.get(nk)
+        if isinstance(nv, dict):
+            layers.append(nv)
+        elif isinstance(nv, list):
+            add_inc, add_exc = _split_protocol_entries(nv)
+            list_inc.extend(add_inc)
+            list_exc.extend(add_exc)
+    if not protocol_text:
+        for k in ("protocol_status", "protocol_note", "status", "review_status", "registration", "prisma"):
+            val = scope_raw.get(k)
+            if isinstance(val, str) and val.strip():
+                protocol_text = val.strip()
+                break
+    inc_raw = exc_raw = None
+    for layer in layers:
+        if inc_raw is None:
+            _, inc_raw = _pick(layer, ("include_keywords", "inclusion", "include", "inclusion_criteria",
+                                       "includes", "keywords", "include_terms", "inclusion_keywords",
+                                       "must_include", "纳入关键词", "纳入标准", "核心关键词"))
+        if exc_raw is None:
+            _, exc_raw = _pick(layer, ("exclude_keywords", "exclusion", "exclude", "exclusion_criteria",
+                                       "excludes", "exclude_terms", "exclusion_keywords",
+                                       "must_exclude", "排除关键词", "排除标准", "剔除标准"))
+    if inc_raw is None and list_inc:
+        inc_raw = list_inc
+    if exc_raw is None and list_exc:
+        exc_raw = list_exc
     if inc_raw is None:
         inc_raw = _first(raw, ("inclusion_criteria", "include_criteria"))
-    _, exc_raw = _pick(scope_raw, ("exclude_keywords", "exclusion", "exclude", "exclusion_criteria", "excludes"))
     if exc_raw is None:
         exc_raw = _first(raw, ("exclusion_criteria", "exclude_criteria"))
+    if isinstance(inc_raw, str) and exc_raw is None and ("排除" in inc_raw or "exclude" in inc_raw.lower()):
+        pos_i, pos_e = [], []
+        for line in re.split(r"[\n;；]+", inc_raw):
+            s = line.strip()
+            if not s:
+                continue
+            if s.lower().startswith(("exclude", "exclusion", "排除", "剔除")):
+                t = re.sub(r"^(?:exclude|exclusion|排除|剔除)\s*(?:criteria|标准|条件)?\s*[:：]?\s*", "", s, flags=re.I)
+                if t:
+                    pos_e.append(t)
+            else:
+                t = re.sub(r"^(?:include|inclusion|纳入)\s*(?:criteria|标准|条件)?\s*[:：]?\s*", "", s, flags=re.I)
+                if t:
+                    pos_i.append(t)
+        if pos_i or pos_e:
+            inc_raw, exc_raw = pos_i, pos_e
+    for nm in ("inc_raw", "exc_raw"):
+        v = inc_raw if nm == "inc_raw" else exc_raw
+        if isinstance(v, str) and re.search(r"[\n;；]", v):
+            v = [x.strip() for x in re.split(r"[\n;；]+", v) if x.strip()]
+            if nm == "inc_raw":
+                inc_raw = v
+            else:
+                exc_raw = v
+
+    def _scope_val(keys):
+        for layer in layers:
+            _, v = _pick(layer, keys)
+            if v not in (None, "", []):
+                return v
+        return None
+
+    queries_raw = _scope_val(("queries", "search_queries", "query", "search_strings", "search_terms", "检索式", "检索词"))
+    databases_raw = _scope_val(("databases", "database", "sources_searched", "source_types", "search_engines", "数据库", "检索库"))
+    language_raw = _scope_val(("language", "languages", "语言"))
+    protocol_status = _scope_val(("protocol_status", "review_status", "registration", "prisma", "status", "协议状态"))
+    date_range = _txt(_scope_val(("date_range", "years", "time_window", "year_range", "published",
+                                  "year_filter", "date_filter", "publication_years", "时间范围")))
     scope = {
         "include_keywords": _keywords(inc_raw),
         "exclude_keywords": _keywords(exc_raw),
-        "date_range": _txt(_first(scope_raw, ("date_range", "years", "time_window", "year_range", "时间范围"))),
+        "date_range": date_range,
         "inclusion_raw": inc_raw if isinstance(inc_raw, (str, list)) else _txt(inc_raw),
         "exclusion_raw": exc_raw if isinstance(exc_raw, (str, list)) else _txt(exc_raw),
+        "queries": _str_list(queries_raw),
+        "databases": _keywords(databases_raw),
+        "language": _txt(language_raw),
+        "protocol_status": _txt(protocol_status) or ("reported" if protocol_text else ""),
+        "protocol_note": protocol_text,
     }
 
     cont_key, contract_raw = _pick(raw, ("output_contract", "outputContract", "contract"))
@@ -568,6 +819,7 @@ def normalize_case(raw):
             "question": question_txt,
             "text": proposal_text,
             "components": components,
+            "boundaries": boundaries,
         },
         "claims": claims,
         "premises": premises,

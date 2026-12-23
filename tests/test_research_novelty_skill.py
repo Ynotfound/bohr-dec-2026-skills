@@ -501,5 +501,334 @@ class ResultContractTests(DemoMixin, unittest.TestCase):
         self.assertTrue(any("case_id mismatch" in e for e in nv_result.validate_result_file(case, bad3)["errors"]))
 
 
+class PolicyLayerTests(DemoMixin, unittest.TestCase):
+    def test_novelty_classes_confidence_and_alt_case(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            demo = self.make_demo(tmp)["analysis"]
+        dclaims = {c["claim_id"]: c for c in demo["novelty_assessment"]["claims"]}
+        self.assertEqual({k: v["novelty_class"] for k, v in dclaims.items()}, {
+            "C1": "duplicate", "C2": "cross_domain_transfer", "C3": "duplicate", "C4": "duplicate",
+            "C5": "new_in_scope", "C6": "new_in_scope", "C7": "undetermined"})
+        self.assertEqual(demo["novelty_assessment"]["novelty_classes"],
+                         {"new_in_scope": 2, "incremental": 0, "duplicate": 3,
+                          "cross_domain_transfer": 1, "undetermined": 1})
+        for c in dclaims.values():
+            conf = c["confidence"]
+            self.assertIn(conf["level"], ("high", "medium", "low"))
+            self.assertGreaterEqual(conf["score"], 0.05)
+            self.assertLessEqual(conf["score"], 0.95)
+            self.assertTrue(conf["basis"])
+            self.assertIn("keywords", c["followup_search"])
+            self.assertTrue(c["followup_search"]["queries"])
+        self.assertEqual(dclaims["C7"]["confidence"]["level"], "low")
+        self.assertLessEqual(dclaims["C1"]["confidence"]["score"], 0.75)
+        alt_case = nv_model.normalize_case(load_asset("case_demo_alt.json"))
+        alt = nv_audit.audit(alt_case)
+        self.assertEqual(alt["status"], "complete")
+        self.assertEqual(alt["decision"]["recommendation"], "proceed_conditional")
+        self.assertEqual(alt["feasibility"]["verdict"], "feasible_conditional")
+        self.assertEqual(alt["conflicts"], [])
+        self.assertEqual(alt["novelty_assessment"]["novelty_classes"],
+                         {"new_in_scope": 2, "incremental": 0, "duplicate": 2,
+                          "cross_domain_transfer": 1, "undetermined": 0})
+        aclaims = {c["claim_id"]: c for c in alt["novelty_assessment"]["claims"]}
+        self.assertEqual((aclaims["K3"]["type"], aclaims["K3"]["verdict"], aclaims["K3"]["novelty_class"]),
+                         ("scenario_transfer", "partially_covered", "cross_domain_transfer"))
+        self.assertEqual(aclaims["K4"]["type"], "conclusion_revision")
+        self.assertEqual(aclaims["K5"]["type"], "method")
+        self.assertEqual(alt["screening"]["counts"],
+                         {"included": 4, "excluded": 1, "unclear": 0, "unclassified": 0})
+        self.assertTrue(alt["research_question"]["testable"])
+        self.assertEqual(len(alt["research_question"]["boundaries"]), 2)
+        self.assertNotEqual(demo["summary"], alt["summary"])
+        self.assertNotEqual(demo["decision"]["recommendation"], alt["decision"]["recommendation"])
+
+
+    def test_overlap_differences_and_grounded_backlinks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            analysis = self.make_demo(tmp)["analysis"]
+        claims = {c["claim_id"]: c for c in analysis["novelty_assessment"]["claims"]}
+        c1 = claims["C1"]
+        self.assertEqual(c1["overlap"]["nearest_source_id"], c1["nearest_sources"][0]["source_id"])
+        self.assertTrue(c1["overlap"]["evidence"])
+        self.assertIn("evidence_id", c1["overlap"]["evidence"][0])
+        self.assertIn("matched_field", c1["overlap"]["evidence"][0])
+        self.assertTrue(c1["difference_statement"])
+        self.assertIn("全球首创", claims["C5"]["difference_statement"])
+        self.assertEqual(claims["C7"]["followup_search"]["keywords"], [])
+        self.assertIn("补写", " ".join(claims["C7"]["followup_search"]["queries"]))
+        raw = {
+            "case_id": "T-GROUNDED",
+            "proposal": {"question": "问题"},
+            "sources": [{"id": "S1", "title": "负荷预测", "body": "实验显示负荷预测误差降低 11%。",
+                         "passages": [{"id": "P1", "locator": "sec2", "quote": "实验显示负荷预测误差降低 11%",
+                                       "field": "conclusion"}]}],
+            "claims": [{"id": "C1", "text": "提出负荷预测新方法",
+                        "evidence": [{"source": "S1", "locator": "sec9", "quote": "不存在的引文"}]}],
+        }
+        a = nv_audit.audit(nv_model.normalize_case(raw))
+        c = a["novelty_assessment"]["claims"][0]
+        self.assertTrue(c["ref_issues"])
+        if c["nearest_sources"]:
+            ns = c["nearest_sources"][0]
+            self.assertNotEqual(ns["evidence_basis"], "claim_ref")
+            self.assertEqual(ns["evidence_id"], "P1")
+        self.assertIn("QUOTE_NOT_FOUND", [i["code"] for i in a["issues"]])
+
+
+    def test_search_coverage_and_nested_protocol_aliases(self):
+        alt = nv_audit.audit(nv_model.normalize_case(load_asset("case_demo_alt.json")))
+        cov = alt["search_coverage"]
+        self.assertEqual(cov["queries"], ["(钙钛矿 AND 稳定性) AND (钝化 OR 老化)"])
+        self.assertEqual(cov["databases"], ["Scopus", "Web of Science"])
+        self.assertEqual(cov["language"], "English/Chinese")
+        self.assertEqual(cov["protocol_status"], "prospective (虚构样例)")
+        self.assertEqual(cov["date_coverage"]["target"], "2020-2026")
+        self.assertEqual(cov["date_coverage"]["outside_target"], ["A5"])
+        self.assertEqual(cov["date_coverage"]["min_source_year"], 2019)
+        self.assertEqual(cov["pool_composition"]["pool_size"], 4)
+        self.assertEqual(set(cov["field_coverage"].keys()),
+                         {"task", "method", "data", "evaluation", "conclusion"})
+        self.assertEqual(cov["field_coverage"]["method"]["present"], 5)
+        self.assertTrue(cov["reproduce_steps"])
+        inc_terms = {x["term"]: x["matched_sources"] for x in cov["criteria"]["include"]}
+        self.assertIn("A1", inc_terms["钙钛矿"])
+        self.assertEqual(cov["criteria"]["exclude"][0]["matched_sources"], ["A5"])
+        raw = {
+            "case_id": "T-PROTO",
+            "proposal": {"question": "研究校园微电网负荷预测"},
+            "search_protocol": {
+                "queries": "微电网 AND 负荷预测; 图神经网络",
+                "databases": ["Scopus", "CNKI"],
+                "language": "zh",
+                "status": "prospective",
+                "date_range": "2020-2023",
+                "screening": [
+                    {"type": "include", "criterion": "研究校园微电网负荷预测的论文"},
+                    {"type": "exclude", "criterion": "居民楼场景"},
+                ],
+            },
+            "sources": [
+                {"id": "S1", "year": "2022", "title": "校园微电网负荷预测",
+                 "body": "本文研究校园微电网负荷预测方法。"},
+                {"id": "S2", "year": "2018", "title": "居民楼场景负荷分析",
+                 "body": "本文分析居民楼场景负荷预测。"},
+            ],
+        }
+        a = nv_audit.audit(nv_model.normalize_case(raw))
+        disp = {r["source_id"]: r["disposition"] for r in a["screening"]["records"]}
+        self.assertEqual(disp, {"S1": "included", "S2": "excluded"})
+        cov2 = a["search_coverage"]
+        self.assertEqual(cov2["queries"], ["微电网 AND 负荷预测", "图神经网络"])
+        self.assertEqual(cov2["databases"], ["Scopus", "CNKI"])
+        self.assertEqual(cov2["protocol_status"], "prospective")
+        self.assertIn("S1", cov2["criteria"]["include"][0]["matched_sources"])
+        rec2 = {r["source_id"]: r for r in a["screening"]["records"]}
+        self.assertEqual(rec2["S1"]["year"], "2022")
+        self.assertTrue(rec2["S1"]["date_in_range"])
+        self.assertFalse(rec2["S2"]["date_in_range"])
+
+
+    def test_records_dict_verbatim_false_and_source_aliases(self):
+        raw = {
+            "case_id": "T-REC",
+            "proposal": {
+                "question": "在标准场景下考察方法A相对基线的提升，预期指标下降，若不下降则证伪。",
+                "boundary": "仅限仿真条件，不声称全球首创",
+                "components": {"object": "对象X", "outcome": "指标Y", "comparator": "基线Z",
+                               "hypothesis": "预期下降", "falsifier": "若不下降则证伪"},
+            },
+            "scope": {"screening": {"include": "纳入标准：方法A", "exclude": ["排除：居民楼"]}},
+            "papers": [{
+                "paper_id": "S1", "title": "方法A研究", "fulltext": "实验显示方法A使指标下降 10%。",
+                "fields": [{"field": "method", "value": "方法A"},
+                           {"dimension": "evaluation", "text": "指标下降 10%"}],
+            }, {"paper_id": "S2", "title": "居民楼方法A", "fulltext": "居民楼场景分析", "excluded": True}],
+            "records": {"R1": {"source_id": "S1", "exact_quote": "实验显示方法A使指标下降 10%",
+                               "locator": "sec2", "field": "evaluation", "verbatim": False}},
+            "claims": [{"id": "C1", "text": "提出方法A"}],
+            "premises": {
+                "data": {"text": "公开数据可获取",
+                         "evidence": [{"source": "S1", "locator": "sec2",
+                                       "quote": "实验显示方法A使指标下降 10%"}]},
+                "compute": "假设有GPU",
+            },
+        }
+        case = nv_model.normalize_case(raw)
+        self.assertEqual([s["id"] for s in case["sources"]], ["S1", "S2"])
+        self.assertEqual(case["sources"][0]["fields"]["method"], "方法A")
+        self.assertEqual(case["sources"][0]["fields"]["evaluation"], "指标下降 10%")
+        self.assertEqual(case["sources"][1]["explicit_disposition"], "excluded")
+        self.assertEqual(case["scope"]["include_keywords"], ["方法A"])
+        self.assertEqual(case["scope"]["exclude_keywords"], ["居民楼"])
+        rec = case["sources"][0]["passages"][0]
+        self.assertEqual((rec["id"], rec["source"], rec["quote"], rec["verbatim"], rec["locator"]),
+                         ("R1", "S1", "实验显示方法A使指标下降 10%", False, "sec2"))
+        self.assertEqual(case["proposal"]["boundaries"], ["仅限仿真条件，不声称全球首创"])
+        self.assertEqual({p["category_explicit"] for p in case["premises"]}, {"data", "compute"})
+        a = nv_audit.audit(case)
+        rq = a["research_question"]
+        self.assertTrue(rq["testable"])
+        self.assertIn("仅限仿真条件", rq["boundary_note"])
+        self.assertEqual([r["disposition"] for r in a["screening"]["records"]], ["included", "excluded"])
+        row = [r for r in a["evidence_matrix"] if r["evidence_id"] == "R1"][0]
+        self.assertEqual(row["quote_status"], "not_verbatim")
+        self.assertTrue(row["grounded"])
+        self.assertEqual(sorted((p["category"], p["status"]) for p in a["feasibility"]["premises"]),
+                         [("compute", "assumption"), ("data", "supported_by_material")])
+
+
+    def test_contract_missing_status_decision_and_alias(self):
+        case = load_asset("case_demo_alt.json")
+        case["output_contract"]["required_fields"] = (
+            list(case["output_contract"]["required_fields"]) + ["检索覆盖", "funding_statement_xyz"])
+        with tempfile.TemporaryDirectory() as tmp:
+            cpath = Path(tmp) / "case.json"
+            cpath.write_text(json.dumps(case, ensure_ascii=False), encoding="utf-8")
+            out = Path(tmp) / "out"
+            cp = run_cli("run", cpath, out)
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            res = json.loads((out / "result.json").read_text(encoding="utf-8"))
+            ana = json.loads((out / "analysis.json").read_text(encoding="utf-8"))
+            cc = res["contract_check"]
+            self.assertEqual(cc["missing"], ["funding_statement_xyz"])
+            self.assertEqual(cc["aliases"].get("检索覆盖"), "search_coverage")
+            self.assertEqual(res["检索覆盖"], res["search_coverage"])
+            self.assertEqual(res["status"], "partial")
+            self.assertTrue(ana["status_flags"]["contract_missing"])
+            self.assertEqual(res["decision"]["recommendation"], "fix_contract")
+            gate = {g["gate"]: g for g in res["decision"]["gate_checks"]}
+            self.assertFalse(gate["output_contract"]["ok"])
+            self.assertTrue(any("funding_statement_xyz" in a for a in res["decision"]["required_actions"]))
+            self.assertTrue(any(u["code"] == "CONTRACT_FIELD_UNMAPPED" for u in res["uncertainties"]))
+            self.assertTrue(any(i["code"] == "CONTRACT_FIELD_UNMAPPED" for i in res["issues"]))
+            self.assertFalse(res["verification"]["ok"])
+            self.assertIn("contract_fields_present", res["verification"]["failed"])
+            vr = run_cli("validate-result", out / "result.json", cpath)
+            self.assertEqual(vr.returncode, 3)
+            self.assertIn("contract field missing: funding_statement_xyz", json.loads(vr.stdout)["errors"])
+
+    def test_decision_deliverable_check_and_verify_new_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            demo = self.make_demo(tmp)["analysis"]
+        self.assertEqual(demo["decision"]["recommendation"], "revise_question")
+        self.assertEqual([g["gate"] for g in demo["decision"]["gate_checks"]],
+                         ["evidence_base", "testable_question", "novelty_boundary",
+                          "feasibility_premises", "output_contract"])
+        self.assertFalse(demo["decision"]["gate_checks"][1]["ok"])
+        self.assertTrue(demo["decision"]["rationale"])
+        dc = demo["deliverable_check"]
+        self.assertTrue(dc["all_four_deliverables_present"])
+        self.assertTrue(dc["all_six_content_items_present"])
+        self.assertEqual(set(dc["deliverables"]),
+                         {"problem_definition", "prior_work_comparison",
+                          "innovation_identification", "feasibility_judgment"})
+        self.assertEqual(set(dc["content_coverage"]),
+                         {"question_decomposition", "search_coverage", "evidence_backlinks",
+                          "conflicting_evidence", "synthesis", "research_gaps"})
+        self.assertEqual(demo["feasibility"]["next_steps"][0]["premise_id"], "P2")
+        self.assertEqual(demo["feasibility"]["premises"][0]["next_step"], "")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            cp = run_cli("run", ASSETS / "case_demo_alt.json", out)
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            res = json.loads((out / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(res["verification"]["checks"]), 21)
+            names = {c["name"] for c in res["verification"]["checks"]}
+            self.assertTrue({"novelty_classes_consistent", "search_coverage_matches_recomputation",
+                             "decision_matches_recomputation",
+                             "deliverable_check_matches_recomputation"} <= names)
+            self.assertTrue((out / "report.md").is_file())
+            tamp = json.loads(json.dumps(res))
+            tamp["decision"]["recommendation"] = "proceed"
+            (out / "result.json").write_text(json.dumps(tamp, ensure_ascii=False), encoding="utf-8")
+            bad = run_cli("verify", ASSETS / "case_demo_alt.json", out)
+            self.assertEqual(bad.returncode, 3)
+            self.assertIn("decision_matches_recomputation", json.loads(bad.stdout)["failed"])
+            tamp2 = json.loads(json.dumps(res))
+            tamp2["novelty_assessment"]["novelty_classes"]["duplicate"] = 0
+            (out / "result.json").write_text(json.dumps(tamp2, ensure_ascii=False), encoding="utf-8")
+            bad2 = run_cli("verify", ASSETS / "case_demo_alt.json", out)
+            self.assertEqual(bad2.returncode, 3)
+            failed2 = json.loads(bad2.stdout)["failed"]
+            self.assertIn("novelty_classes_consistent", failed2)
+            self.assertIn("novelty_matches_recomputation", failed2)
+            tamp3 = json.loads(json.dumps(res))
+            tamp3["deliverable_check"]["all_four_deliverables_present"] = False
+            (out / "result.json").write_text(json.dumps(tamp3, ensure_ascii=False), encoding="utf-8")
+            bad3 = run_cli("verify", ASSETS / "case_demo_alt.json", out)
+            self.assertIn("deliverable_check_matches_recomputation", json.loads(bad3.stdout)["failed"])
+
+
+    def test_two_synthetic_inputs_drive_different_outputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outs = {}
+            for name in ("case_demo.json", "case_demo_alt.json"):
+                out = Path(tmp) / name.replace(".json", "")
+                cp = run_cli("run", ASSETS / name, out)
+                self.assertEqual(cp.returncode, 0, cp.stderr)
+                for fname in ("analysis.json", "result.json", "verification.json", "report.md"):
+                    self.assertTrue((out / fname).is_file(), fname)
+                res = json.loads((out / "result.json").read_text(encoding="utf-8"))
+                self.assertTrue(res["verification"]["ok"])
+                outs[name] = (res, (out / "report.md").read_bytes())
+            r1, rep1 = outs["case_demo.json"]
+            r2, rep2 = outs["case_demo_alt.json"]
+            self.assertEqual((r1["case_id"], r2["case_id"]),
+                             ("SYN-NOVELTY-001", "SYN-NOVELTY-002"))
+            self.assertNotEqual(r1["status"], r2["status"])
+            self.assertNotEqual(r1["decision"]["recommendation"], r2["decision"]["recommendation"])
+            self.assertNotEqual(r1["novelty_assessment"]["novelty_classes"],
+                                r2["novelty_assessment"]["novelty_classes"])
+            self.assertNotEqual(r1["search_coverage"]["queries"], r2["search_coverage"]["queries"])
+            self.assertNotEqual(r1["summary"], r2["summary"])
+            self.assertNotEqual(rep1, rep2)
+
+    def test_match_terms_and_top_terms(self):
+        terms = ["研究校园微电网负荷预测的论文"]
+        self.assertEqual(nv_text.match_terms("本文研究校园微电网负荷预测方法", terms, {}, 2), terms)
+        self.assertEqual(nv_text.match_terms("完全无关的文本", terms, {}, 2), [])
+        self.assertEqual(nv_text.match_terms("abc def", ["abc"], {}, 1), ["abc"])
+        self.assertEqual(nv_text.match_terms("abc def", ["abcdef"], {}, 1), [])
+        idf = {"alpha": 1.0, "beta": 0.5, "gamma": 0.2}
+        top = nv_text.top_terms("alpha beta gamma alpha", idf, 2, k=2)
+        self.assertEqual(top, ["alpha", "beta"])
+
+
+    def test_protocol_list_entries_and_long_criteria_fallback(self):
+        raw = {
+            "case_id": "T-LIST",
+            "proposal": {"question": "研究校园微电网负荷预测"},
+            "protocol": [
+                {"type": "include", "criterion": "研究校园微电网负荷预测的论文"},
+                "排除标准：居民楼",
+            ],
+            "sources": [
+                {"id": "S1", "year": "2022", "title": "校园微电网负荷预测",
+                 "body": "本文研究校园微电网负荷预测方法。"},
+                {"id": "S2", "year": "2022", "title": "居民楼微电网",
+                 "body": "分析居民楼负荷预测场景。"},
+            ],
+        }
+        norm = nv_model.normalize_case(raw)
+        self.assertEqual(norm["scope"]["include_keywords"], ["研究校园微电网负荷预测的论文"])
+        self.assertEqual(norm["scope"]["exclude_keywords"], ["居民楼"])
+        a = nv_audit.audit(norm)
+        recs = {r["source_id"]: r for r in a["screening"]["records"]}
+        self.assertEqual(recs["S1"]["disposition"], "included")
+        self.assertEqual(recs["S1"]["matched_terms"], ["研究校园微电网负荷预测的论文"])
+        self.assertEqual(recs["S2"]["disposition"], "excluded")
+        self.assertEqual(recs["S2"]["matched_terms"], ["居民楼"])
+        self.assertEqual(a["search_coverage"]["queries"], ["研究校园微电网负荷预测的论文"])
+        self.assertEqual(a["screening"]["counts"],
+                         {"included": 1, "excluded": 1, "unclear": 0, "unclassified": 0})
+
+    def test_contract_required_fields_dict_wrapper_names(self):
+        raw = {"output_contract": {"required_fields": [
+            {"name": "case_id"}, {"field": "decision"}, {"key": "summary"}]}}
+        got = nv_model.extract_required_fields(raw)
+        self.assertEqual(got, ["case_id", "decision", "summary"])
+
+
 if __name__ == "__main__":
     unittest.main()

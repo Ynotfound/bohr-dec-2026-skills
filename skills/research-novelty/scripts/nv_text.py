@@ -6,6 +6,7 @@ polarity cues, claim-type cues, question component cues and premise cues.
 """
 import math
 import re
+import unicodedata
 from collections import Counter
 
 _LATIN_RE = re.compile(r"[a-z0-9]+")
@@ -23,11 +24,12 @@ COMPONENT_LABELS = {
 }
 
 COMPONENT_CUES = {
-    "object": ["研究对象", "针对", "面向", "目标", "object", "target", "we study", "we consider"],
-    "variables": ["变量", "指标", "参数", "误差", "精度", "variable", "metric", "loss", "accuracy", "latency"],
-    "baseline": ["基线", "对照", "相比", "对比", "baseline", "compared with", "compared to", "versus", " vs "],
-    "expected": ["预期", "预计", "假设", "hypothes", "expect", "we predict"],
-    "falsification": ["可证伪", "证伪", "推翻", "若不", "如果不", "若不足", "否则不成立", "falsif", "reject if", "would reject", "would refute", "refute if"],
+    "object": ["研究对象", "针对", "面向", "目标", "应用场景", "object", "target", "we study", "we consider", "domain", "population"],
+    "variables": ["变量", "指标", "参数", "误差", "精度", "损失", "方差", "准确率", "召回率", "分位数", "阈值", "延迟", "吞吐", "成本", "得分",
+                  "variable", "metric", "loss", "accuracy", "latency", "error", "score", "rmse", "mae", "mape", "auc", "f1", "precision", "recall", "pinball", "cost", "throughput"],
+    "baseline": ["基线", "对照", "相比", "对比", "相对", "较", "参照", "baseline", "compared with", "compared to", "versus", " vs ", "against", "relative to"],
+    "expected": ["预期", "预计", "假设", "期望", "目标", "期待", "拟", "hypothes", "expect", "we predict", "aim", "goal", "target"],
+    "falsification": ["可证伪", "证伪", "推翻", "若不", "如果不", "若未", "若低", "若高", "若不能", "若无法", "若不足", "否则", "不成立", "未达到", "falsif", "reject if", "would reject", "would refute", "refute if", "if not", "otherwise"],
 }
 
 CLAIM_TYPES = ["method", "data", "scenario_transfer", "conclusion_revision", "unspecified"]
@@ -46,21 +48,24 @@ _TYPE_EXPLICIT = {
 }
 
 _TYPE_CUES = [
-    ("data", ["数据集", "数据资源", "基准数据集", "语料库", "dataset", "benchmark", "corpus"]),
-    ("scenario_transfer", ["首次将", "首次在", "应用于", "应用到", "迁移到", "场景迁移", "新场景", "场景", "applied to", "application of", "transfer to", "first study"]),
-    ("conclusion_revision", ["修正", "纠正", "反驳", "推翻", "重新评估", "挑战", "revise", "refute", "re-evaluate", "reexamine", "challenge"]),
-    ("method", ["提出", "设计了", "方法", "模块", "框架", "算法", "架构", "propose", "method", "module", "framework", "algorithm", "architecture", "mechanism"]),
+    ("data", ["数据集", "数据资源", "基准数据集", "语料库", "dataset", "benchmark", "corpus", "构建", "发布", "收集", "标注", "collect", "release"]),
+    ("scenario_transfer", ["首次将", "首次在", "应用于", "应用到", "应用在", "迁移到", "迁移", "场景迁移", "新场景", "跨领域", "跨场景", "场景", "applied to", "application of", "transfer to", "first study"]),
+    ("conclusion_revision", ["修正", "纠正", "反驳", "推翻", "重新评估", "挑战", "revise", "refute", "re-evaluate", "reexamine", "challenge", "reassess"]),
+    ("method", ["提出", "设计了", "方法", "模块", "框架", "算法", "架构", "propose", "method", "module", "framework", "algorithm", "architecture", "mechanism", "design", "introduce"]),
 ]
 
 _NEG_CUES = [
-    "没有显著提升", "无显著提升", "没有显著", "未提升", "没有提升", "无提升", "未改善", "无改善",
-    "无效", "不成立", "未优于", "低于基线", "反而下降", "未能提升", "没有提高", "未提高",
+    "没有显著提升", "无显著提升", "没有显著", "未显著", "未见显著", "不显著", "未提升", "没有提升",
+    "无提升", "未改善", "无改善", "没有改善", "未能改善", "未降低", "未见降低", "无明显", "无效",
+    "不成立", "未优于", "不优于", "低于基线", "劣于", "反而下降", "未能提升", "没有提高", "未提高",
     "no significant", "no improvement", "no gain", "not significant", "did not improve",
-    "does not improve", "fails to", "failed to", "ineffective", "no better", "worse than",
+    "does not improve", "does not significantly", "fails to", "failed to", "ineffective",
+    "no better", "not better", "worse than", "no benefit",
 ]
 _POS_CUES = [
-    "显著提升", "显著改善", "显著优于", "提升", "改善", "优于", "降低", "减少", "提高", "缩短",
-    "outperform", "improves", "improved", "improvement", "reduces", "reduce", "gain", "better than", "higher",
+    "显著提升", "显著改善", "显著优于", "提升", "改善", "优于", "降低", "下降", "减少", "提高", "缩短",
+    "达到", "有效", "outperform", "improves", "improved", "improvement", "reduces", "reduce",
+    "decrease", "increase", "gain", "better than", "higher", "lower",
 ]
 
 _POL_POS = {"support", "supports", "supporting", "positive", "pro", "yes", "true", "支持", "正面", "一致", "+1", "1"}
@@ -170,11 +175,17 @@ def similarity(claim, title, body, idf, n):
     return round(0.5 * whole + 0.5 * best, 4)
 
 
+def _quote_key(text):
+    s = unicodedata.normalize("NFKC", str(text or ""))
+    s = _WS_RE.sub(" ", s).strip().lower()
+    return s.strip("“”\"'‘’")
+
+
 def quote_found(source_text, quote):
-    q = squash(quote).lower()
+    q = _quote_key(quote)
     if not q:
         return False
-    return q in squash(source_text).lower()
+    return q in _quote_key(source_text)
 
 
 def polarity(text, explicit=None):
@@ -256,3 +267,43 @@ def screen_hit(text, terms):
         if term and term.lower() in low and term not in hits:
             hits.append(term)
     return hits
+
+
+def match_terms(text, terms, idf, n_docs, min_cover=0.6):
+    """Keyword substring match, plus coverage fallback for long criterion sentences."""
+    low = str(text or "").lower()
+    have = None
+    hits = []
+    for t in terms:
+        term = str(t or "").strip()
+        if not term:
+            continue
+        hit = term.lower() in low
+        if not hit and len(term) >= 12:
+            tt = set(tokens(term))
+            if len(tt) >= 3:
+                if have is None:
+                    have = set(tokens(text))
+                shared = len(tt & have)
+                if shared >= 3 and shared / len(tt) >= min_cover:
+                    hit = True
+        if hit and term not in hits:
+            hits.append(term)
+    return hits
+
+
+_STOP = set(
+    "的 了 和 与 及 在 对 为 是 以 并 或 等 中 上 下 通过 基于 一种 用于 进行 研究 方法 结果 工作 问题 分析 任务 模型 数据 提出 使用 可以 能够 实现 提升 提高 降低 改善 首次 我们 本文 该 其 此 这 那 一个 不同 以及 相对 相比 关于 面向 针对 "
+    "the and for with from that this into using based on of in to is are be as an by we our method methods results paper study data approach model new novel via can may not no than then also such".split()
+)
+
+
+def top_terms(text, idf, n_docs, k=6):
+    toks = [t for t in tokens(text) if len(t) >= 2 and t not in _STOP]
+    if not toks:
+        return []
+    tf = Counter(toks)
+    default_idf = math.log(n_docs + 1.0) + 1.0 if n_docs else 1.0
+    scored = [(tf[t] * idf.get(t, default_idf), t) for t in tf]
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    return [t for _, t in scored[:k]]

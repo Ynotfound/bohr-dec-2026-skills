@@ -2,48 +2,30 @@
 import json
 
 from nv_audit import natural_key, source_full_text
+from nv_policy import NOVELTY_CLASSES, alias_canonical as _policy_alias
 from nv_text import quote_found
 
 VERDICTS = ("covered", "partially_covered", "not_found_in_scope", "cannot_determine")
 PREMISE_STATUSES = ("supported_by_material", "assumption", "unsupported", "unverified")
 
-ALIAS_RULES = [
-    (("case",), "case_id"),
-    (("status", "状态"), "status"),
-    (("novel", "创新", "增量", "新颖", "coverage", "覆盖"), "novelty_assessment"),
-    (("feasib", "可行", "premise", "前提", "constraint"), "feasibility"),
-    (("conflict", "冲突", "contradict"), "conflicts"),
-    (("uncertain", "不确定", "limitation", "限制", "bias", "偏倚"), "uncertainties"),
-    (("gap", "空白"), "research_gaps"),
-    (("screen", "filter", "检索", "筛选", "纳排"), "screening"),
-    (("evidence", "证据", "回链", "source", "locator", "citation", "引用"), "evidence_matrix"),
-    (("matrix", "compar", "比较", "对比"), "comparison_matrix"),
-    (("question", "problem", "定义", "拆解", "testab", "研究问题", "topic", "proposal"), "research_question"),
-    (("summary", "conclusion", "主结果", "产物", "结论", "assessment", "verdict", "overview", "摘要"), "summary"),
-    (("issue", "diagnos", "问题"), "issues"),
-    (("change", "record", "更新", "记录"), "change_log"),
-]
-
 
 def alias_canonical(name, result):
     if name in result:
         return name
-    low = str(name).lower()
-    for needles, canonical in ALIAS_RULES:
-        if any(n in low for n in needles) and canonical in result:
-            return canonical
-    return None
+    canonical = _policy_alias(name)
+    return canonical if (canonical is not None and canonical in result) else None
 
 
 def build_result(case, analysis, contract):
     result = {
         "case_id": case["case_id"],
-        "schema_version": "research-novelty/1.0",
-        "skill": {"name": "research-novelty", "version": "1.0.0", "deterministic": True},
+        "schema_version": "research-novelty/1.1",
+        "skill": {"name": "research-novelty", "version": "1.1.0", "deterministic": True},
         "status": analysis["status"],
         "input_summary": analysis["input_summary"],
         "research_question": analysis["research_question"],
         "screening": analysis["screening"],
+        "search_coverage": analysis["search_coverage"],
         "comparison_matrix": analysis["comparison_matrix"],
         "evidence_matrix": analysis["evidence_matrix"],
         "novelty_assessment": analysis["novelty_assessment"],
@@ -53,6 +35,8 @@ def build_result(case, analysis, contract):
         "uncertainties": analysis["uncertainties"],
         "issues": analysis["issues"],
         "summary": analysis["summary"],
+        "decision": analysis["decision"],
+        "deliverable_check": analysis["deliverable_check"],
         "sources": analysis["sources"],
         "method_meta": analysis["method_meta"],
         "change_log": analysis["change_log"],
@@ -62,7 +46,7 @@ def build_result(case, analysis, contract):
     required = list(contract.get("required_fields") or [])
     present, missing, aliases = [], [], {}
     for name in required:
-        if name in result:
+        if name in result or name in ("contract_check", "verification"):
             present.append(name)
             continue
         canonical = alias_canonical(name, result)
@@ -90,7 +74,8 @@ def validate_result_file(case, result):
     for name in result.get("contract_check", {}).get("missing", []):
         errors.append("contract field missing: " + str(name))
     for key, typ in (("research_question", dict), ("comparison_matrix", list), ("evidence_matrix", list),
-                     ("novelty_assessment", dict), ("feasibility", dict), ("conflicts", list), ("uncertainties", list)):
+                     ("novelty_assessment", dict), ("feasibility", dict), ("conflicts", list), ("uncertainties", list),
+                     ("search_coverage", dict), ("decision", dict), ("deliverable_check", dict)):
         if key not in result:
             errors.append("missing section: " + key)
         elif not isinstance(result[key], typ):
@@ -132,6 +117,20 @@ def verify_result(case, result, recomputed=None):
         if c.get("verdict") == "cannot_determine" and not str(c.get("caveat", "")).strip():
             bad_claims.append(cid + ":missing_reason")
     chk("claim_verdicts_grounded_and_bounded", not bad_claims, ",".join(bad_claims[:8]))
+    derived_classes = {k: 0 for k in NOVELTY_CLASSES}
+    bad_cls = []
+    for c in claims:
+        cls = c.get("novelty_class")
+        if cls in derived_classes:
+            derived_classes[cls] += 1
+        else:
+            bad_cls.append(str(c.get("claim_id", "?")) + ":bad_class")
+    classes = nov.get("novelty_classes")
+    if not isinstance(classes, dict) or set(classes.keys()) != set(NOVELTY_CLASSES):
+        bad_cls.append("summary_keys")
+    elif any(classes.get(k) != derived_classes[k] for k in NOVELTY_CLASSES):
+        bad_cls.append("summary_counts")
+    chk("novelty_classes_consistent", not bad_cls, ",".join(bad_cls[:8]))
     not_found_ids = {c.get("claim_id") for c in claims if c.get("verdict") == "not_found_in_scope"}
     unc_absence = set()
     for u in result.get("uncertainties", []):
@@ -187,7 +186,8 @@ def verify_result(case, result, recomputed=None):
     chk("contract_fields_present", not cc.get("missing", []), ",".join(map(str, cc.get("missing", []))))
     chk("required_sections_present",
         all(k in result for k in ("research_question", "comparison_matrix", "evidence_matrix",
-                                  "novelty_assessment", "feasibility", "conflicts", "uncertainties")),
+                                  "novelty_assessment", "feasibility", "conflicts", "uncertainties",
+                                  "search_coverage", "decision", "deliverable_check")),
         "")
     if recomputed is not None:
         chk("status_matches_recomputation", result.get("status") == recomputed.get("status"),
@@ -200,6 +200,11 @@ def verify_result(case, result, recomputed=None):
         chk("conflicts_match_recomputation", same("conflicts"), "recompute conflicts from input differs")
         chk("novelty_matches_recomputation", same("novelty_assessment"), "recompute novelty from input differs")
         chk("feasibility_matches_recomputation", same("feasibility"), "recompute feasibility from input differs")
+        chk("search_coverage_matches_recomputation", same("search_coverage"),
+            "recompute search coverage from input differs")
+        chk("decision_matches_recomputation", same("decision"), "recompute decision from input differs")
+        chk("deliverable_check_matches_recomputation", same("deliverable_check"),
+            "recompute deliverable check from input differs")
         chk("question_matches_recomputation", same("research_question"), "recompute question from input differs")
         chk("evidence_matches_recomputation", same("evidence_matrix"), "recompute evidence matrix from input differs")
         chk("summary_matches_recomputation", result.get("summary") == recomputed.get("summary"),

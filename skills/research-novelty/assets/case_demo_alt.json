@@ -1,0 +1,121 @@
+{
+  "case_id": "SYN-NOVELTY-002",
+  "task": "虚构合成案例（synthetic，SYN-NOVELTY-002）：仅用于自测输入驱动变化，不代表官方固定案例或正式评分。本案例所有文献、数据、结论与机构均为虚构。",
+  "proposal": {
+    "title": "虚构样例：钙钛矿器件稳定性评估",
+    "question": "在标准光照老化条件下，考察界面钝化处理相对未钝化基线对钙钛矿器件稳定性的提升，预期钝化组衰减速率下降，若衰减速率未下降则该设想被证伪。",
+    "components": {
+      "object": "钙钛矿光伏器件",
+      "variables": "老化1000小时后的效率保持率与衰减速率",
+      "baseline": "未钝化器件",
+      "expected": "钝化组效率保持率提升、衰减速率下降",
+      "falsification": "若1000小时效率保持率相对基线未提升则证伪"
+    },
+    "boundaries": [
+      "仅评估小面积器件在标准光照老化条件下的稳定性，不外推到组件级量产",
+      "不声称全球首创，结论仅限给定证据范围"
+    ]
+  },
+  "scope": {
+    "include_keywords": ["钙钛矿", "稳定性"],
+    "exclude_keywords": ["柔性"],
+    "date_range": "2020-2026",
+    "queries": ["(钙钛矿 AND 稳定性) AND (钝化 OR 老化)"],
+    "databases": ["Scopus", "Web of Science"],
+    "language": "English/Chinese",
+    "protocol_status": "prospective (虚构样例)",
+    "inclusion_criteria": "纳入标准：研究钙钛矿稳定性并经同行评议的论文",
+    "exclusion_criteria": "排除标准：柔性衬底研究"
+  },
+  "sources": [
+    {
+      "id": "A1",
+      "title": "虚构文献A1：界面钝化提升钙钛矿器件稳定性",
+      "year": "2021",
+      "venue": "虚构期刊 Journal of Synthetic Perovskite",
+      "body": "本文（虚构文献A1）研究钙钛矿光伏器件的稳定性问题。提出基于界面钝化的钙钛矿稳定性提升方法，构建标准老化测试流程。实验显示界面钝化显著提升器件稳定性并降低衰减速率。",
+      "task": "提升钙钛矿光伏器件稳定性",
+      "method": "提出基于界面钝化的钙钛矿稳定性提升方法",
+      "data": "标准老化测试批次数据",
+      "evaluation": "老化1000小时效率保持率",
+      "conclusion": "界面钝化显著提升器件稳定性并降低衰减速率",
+      "passages": [
+        {"id": "A1-Q1", "locator": "sec2", "quote": "提出基于界面钝化的钙钛矿稳定性提升方法", "field": "method"},
+        {"id": "A1-Q2", "locator": "p4", "quote": "实验显示界面钝化显著提升器件稳定性并降低衰减速率", "field": "conclusion"}
+      ]
+    },
+    {
+      "id": "A2",
+      "title": "虚构文献A2：钙钛矿稳定性老化数据集与公开评价口径",
+      "year": "2022",
+      "venue": "虚构会议 Synthetic Energy Proceedings",
+      "body": "本文（虚构文献A2）构建钙钛矿器件稳定性老化数据集并公开评价口径，覆盖多种封装与光照条件。数据包含 5000 条老化记录，评价采用效率保持率与衰减速率。",
+      "task": "构建钙钛矿稳定性老化数据集",
+      "method": "多批次老化实验采集流程",
+      "data": "5000条钙钛矿器件稳定性老化记录",
+      "evaluation": "效率保持率与衰减速率",
+      "conclusion": "公开数据与评价口径便于复现稳定性比较",
+      "passages": [
+        {"id": "A2-Q1", "locator": "data", "quote": "5000条钙钛矿器件稳定性老化记录", "field": "data"}
+      ]
+    },
+    {
+      "id": "A3",
+      "title": "虚构文献A3：钙钛矿稳定性评价流程综述",
+      "year": "2023",
+      "venue": "虚构综述期刊 Reviews of Synthetic Materials",
+      "body": "本文（虚构文献A3）综述钙钛矿稳定性评价流程，比较湿热老化与光照老化两类条件，并讨论封装材料的差异。",
+      "task": "综述钙钛矿稳定性评价流程",
+      "method": "文献综述与流程归纳",
+      "data": "公开文献中的老化条件汇总",
+      "evaluation": "湿热与光照老化条件对照",
+      "conclusion": "评价条件差异导致稳定性结果不可直接比较"
+    },
+    {
+      "id": "A4",
+      "title": "虚构文献A4：钙钛矿器件湿热老化实验报告",
+      "year": "2024",
+      "venue": "虚构实验报告集 Synthetic Lab Reports",
+      "body": "本文（虚构文献A4）报告钙钛矿器件湿热老化实验结果，观察到温度与湿度加速条件下器件稳定性下降明显，并给出封装改进建议。",
+      "task": "评估湿热条件下钙钛矿器件稳定性",
+      "method": "双85湿热加速老化实验",
+      "data": "湿热老化批次记录",
+      "evaluation": "老化1000小时效率保持率",
+      "conclusion": "湿热加速条件明显降低器件稳定性"
+    },
+    {
+      "id": "A5",
+      "title": "虚构文献A5：柔性钙钛矿器件稳定性探索",
+      "year": "2019",
+      "venue": "虚构期刊 Flexible Synthetic Devices",
+      "body": "本文（虚构文献A5）探索柔性钙钛矿器件的稳定性，讨论弯曲循环后的效率变化。",
+      "task": "柔性钙钛矿器件稳定性",
+      "method": "弯曲循环老化测试",
+      "data": "柔性器件老化记录",
+      "evaluation": "弯曲后的效率保持率",
+      "conclusion": "弯曲循环影响柔性器件效率"
+    }
+  ],
+  "claims": [
+    {"id": "K1", "text": "提出基于界面钝化的钙钛矿稳定性提升方法",
+     "evidence": [{"source": "A1", "locator": "sec2", "quote": "提出基于界面钝化的钙钛矿稳定性提升方法", "field": "method"}]},
+    {"id": "K2", "text": "构建钙钛矿器件稳定性老化数据集并公开评价口径",
+     "evidence": [{"source": "A2", "locator": "data", "quote": "5000条钙钛矿器件稳定性老化记录", "field": "data"}]},
+    {"id": "K3", "text": "将钙钛矿稳定性评价流程迁移到叠层电池场景，比较湿热与光照两类老化条件"},
+    {"id": "K4", "text": "推翻铅卤钙钛矿器件衰减由水氧侵入主导的结论，改判为离子输运主导"},
+    {"id": "K5", "text": "提出一种自修复分子网络以延长器件日历寿命"}
+  ],
+  "premises": [
+    {"id": "Q1", "category": "data", "status": "supported", "text": "钙钛矿稳定性老化数据集可获取",
+     "evidence": [{"source": "A2", "locator": "data", "quote": "5000条钙钛矿器件稳定性老化记录", "field": "data"}]},
+    {"id": "Q2", "category": "experimental", "status": "assumption", "text": "假设实验室可提供双85湿热老化箱与标准光照设备"},
+    {"id": "Q3", "category": "time", "status": "supported", "text": "老化周期在项目时间内可完成",
+     "evidence": [{"source": "A1", "locator": "p4", "quote": "实验显示界面钝化显著提升器件稳定性并降低衰减速率", "field": "conclusion"}]},
+    {"id": "Q4", "category": "personnel", "status": "assumption", "text": "假设团队具备薄膜器件制备经验"}
+  ],
+  "output_contract": {
+    "required_fields": ["case_id", "status", "research_question", "search_coverage", "comparison_matrix",
+                        "evidence_matrix", "novelty_assessment", "conflicts", "feasibility", "decision",
+                        "deliverable_check", "summary"]
+  }
+}

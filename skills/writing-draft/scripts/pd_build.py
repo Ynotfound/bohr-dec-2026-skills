@@ -220,7 +220,52 @@ def _norm_field(name):
     return re.sub(r"[^a-z0-9]+", "_", str(name).lower()).strip("_")
 
 
+CJK_RULES = [
+    (("案例编号", "任务编号", "输入标识", "案例", "编号"), "case_id"),
+    (("标题", "题目", "篇名"), "title"),
+    (("摘要",), "abstract"),
+    (("关键词",), "keywords"),
+    (("译文", "翻译", "双语"), "translation"),
+    (("字数", "词数"), "word_count"),
+    (("评审意见", "审稿意见", "批注", "修改意见", "评审"), "review_notes"),
+    (("稿件", "成稿", "初稿", "修订稿", "正文", "论文全文", "论文"), "manuscript"),
+    (("章节", "结构", "目录", "覆盖"), "sections"),
+    (("参考文献", "参考书目", "文献列表", "文献"), "references"),
+    (("引用",), "citations"),
+    (("证据", "事实来源", "来源映射", "事实映射", "溯源", "出处"), "evidence_map"),
+    (("局限", "不足"), "limitations"),
+    (("缺口", "缺失", "待补", "未支持"), "gaps"),
+    (("人工", "待确认", "待核", "复核", "确认项"), "needs_human_review"),
+    (("不确定", "置信"), "uncertainty"),
+    (("修改记录", "变更", "改动", "修订记录", "修改", "版本", "差异"), "changes"),
+    (("状态", "完成度"), "status"),
+    (("来源", "材料"), "sources"),
+    (("检查", "校验", "核查", "质检", "一致性"), "checks"),
+]
+CJK_TOKENS = {
+    "case_id": "@case_id", "title": "@title", "abstract": "@abstract", "keywords": "@keywords",
+    "translation": "@translation", "word_count": "@word_count", "review_notes": "@review_notes",
+    "manuscript": "@manuscript", "sections": "@sections", "references": "@references",
+    "citations": "@citations", "evidence_map": "@evidence_map", "limitations": "@limitations",
+    "gaps": "@gaps", "needs_human_review": "@needs_human_review", "uncertainty": "@uncertainty",
+    "changes": "@changes", "status": "@status", "sources": "@sources", "checks": "@checks",
+}
+
+
+def _cjk_key(name):
+    raw = str(name or "").strip().lower()
+    if not re.search(r"[\u4e00-\u9fff]", raw):
+        return None
+    for words, key in CJK_RULES:
+        if any(w in raw for w in words):
+            return key
+    return None
+
+
 def auto_map(name, ctx):
+    cj = _cjk_key(name)
+    if cj:
+        return auto_map("_" + cj, ctx)
     n = _norm_field(name)
     toks = set(n.split("_"))
     has = lambda *words: any(w in n for w in words)
@@ -237,6 +282,12 @@ def auto_map(name, ctx):
         return ctx.get("translation"), "translation"
     if has("word_count", "wordcount") or ("word" in n and "count" in n):
         return ctx.get("word_count"), "word_count"
+    if has("caption", "figure_list", "figures") and not has("count", "check", "status"):
+        return (ctx.get("captions") or None), "captions"
+    if has("constraint"):
+        return (ctx.get("constraints") or None), "constraints"
+    if has("diff"):
+        return ctx.get("revision"), "revision"
     if has("review_comment", "review_note", "critique", "reviewer"):
         return ctx.get("review_notes"), "review_notes"
     if has("manuscript", "draft", "paper", "article", "document", "revised", "final_text"):
@@ -286,6 +337,9 @@ def auto_map(name, ctx):
 
 def token_for_field(name):
     """Suggest a notes contract token for a contract field name."""
+    cj = _cjk_key(name)
+    if cj:
+        return CJK_TOKENS.get(cj, "")
     n = _norm_field(name)
     has = lambda *words: any(w in n for w in words)
     if ("case" in n and "id" in n) or n in ("caseid", "id"):
@@ -298,6 +352,12 @@ def token_for_field(name):
         return "@keywords"
     if has("translat", "bilingual"):
         return "@translation"
+    if has("caption", "figures"):
+        return "@captions"
+    if has("constraint"):
+        return "@constraints"
+    if has("diff"):
+        return "@revision"
     if has("manuscript", "draft", "paper", "article", "document", "revised", "final_text"):
         return "@manuscript" if not has("section") else "@sections"
     if has("section", "coverage", "outline"):
@@ -335,7 +395,7 @@ def resolve_token(value, tokens):
     return value
 
 
-def auto_required_sections(case, notes):
+def auto_required_sections(case, notes, task_text=None):
     if isinstance(notes.get("sections_required"), list):
         out = []
         for raw in notes["sections_required"]:
@@ -344,7 +404,9 @@ def auto_required_sections(case, notes):
             if key and key not in out:
                 out.append(key)
         return out, "notes"
-    detected = pd_io.detect_required_sections(pd_io.collect_task_text(case))
+    if task_text is None:
+        task_text = pd_io.collect_task_text(case)
+    detected = pd_io.detect_required_sections(task_text)
     return detected, ("task_text" if detected else "none_detected")
 
 
@@ -358,13 +420,23 @@ def _claim_numbers(claim_text, idx, cite_style):
     return out
 
 
-def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"):
+def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md",
+                  task_text=None, base_text=None, base_name=None):
     notes = notes or {}
     idx = pd_check.index_cards(cards_obj)
     parsed = pd_io.parse_markdown_sections(draft_text)
-    cite_style = str(notes.get("cite_style") or "numeric").lower()
+    if task_text is None:
+        task_text = pd_io.collect_task_text(case)
+    constraints = pd_io.detect_constraints(task_text)
+    for key, val in (notes.get("constraints") or {}).items():
+        if val is not None:
+            constraints[key] = val
+    cite_style = str(notes.get("cite_style") or constraints.get("cite_style") or "numeric").lower()
+    if cite_style == "auto":
+        cite_style = str(constraints.get("cite_style") or "numeric")
     if cite_style not in ("numeric", "author-year"):
         cite_style = "numeric"
+    required, required_source = auto_required_sections(case, notes, task_text)
     render_citation, cit_state = make_citation_renderer(idx, cite_style)
     state = {"markers": 0, "citations": 0, "render_citation": render_citation}
     sections_clean, all_claims, gaps = [], [], []
@@ -386,14 +458,32 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
 
     cited_keys = list(cit_state["order"])
     missing_keys = list(cit_state["missing"])
-    has_refs_section = any("references" in s["canonical"] for s in sections_clean)
-    if cited_keys and not has_refs_section:
-        ref_heading = "参考文献" if cjk_ratio(draft_text) > 0.15 else "References"
-        lines = [format_reference(idx["refs"][k], cit_state["numbers"].get(k) if cite_style == "numeric" else None)
+    refs_sec = next((s for s in sections_clean if "references" in s["canonical"]), None)
+    ref_heading = "参考文献" if cjk_ratio(draft_text) > 0.15 else "References"
+    refs_listed_only = []
+    refs_filled_count = 0
+    if cited_keys:
+        lines = [format_reference(idx["refs"][k],
+                                  cit_state["numbers"].get(k) if cite_style == "numeric" else None)
                  for k in cited_keys]
-        sections_clean.append({"heading": ref_heading, "canonical": ["references"], "text": "\n".join(lines)})
+        if refs_sec is None:
+            sections_clean.append({"heading": ref_heading, "canonical": ["references"],
+                                   "text": "\n".join(lines)})
+        elif not (refs_sec.get("text") or "").strip():
+            refs_sec["text"] = "\n".join(lines)
+            refs_filled_count = len(cited_keys)
+    elif "references" in required and idx["refs"]:
+        lines = [format_reference(c, (i + 1) if cite_style == "numeric" else None)
+                 for i, (k, c) in enumerate(idx["refs"].items())]
+        if refs_sec is None:
+            sections_clean.append({"heading": ref_heading, "canonical": ["references"],
+                                   "text": "\n".join(lines)})
+            refs_listed_only = list(idx["refs"].keys())
+        elif not (refs_sec.get("text") or "").strip():
+            refs_sec["text"] = "\n".join(lines)
+            refs_listed_only = list(idx["refs"].keys())
+            refs_filled_count = len(idx["refs"])
 
-    required, required_source = auto_required_sections(case, notes)
     for item in notes.get("gaps") or []:
         if isinstance(item, dict):
             gaps.append({"text": str(item.get("text") or item.get("gap") or ""),
@@ -408,9 +498,16 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
             "section": "", "origin": "material_conflict", "cards": conf["cards"],
         })
 
+    terms = notes.get("terms") or notes.get("terminology")
+    limits = {}
+    for key in ("abstract_word_limit", "abstract_word_min", "min_words", "max_words"):
+        if constraints.get(key) is not None:
+            limits[key] = constraints[key]
+    flags = {"ignore_citation_support": bool(notes.get("ignore_citation_support"))}
     report = pd_check.run_all(cards_obj, sections_clean, all_claims, required,
                               cite_style=cite_style, cited_keys=cited_keys,
-                              ignore_abbr=notes.get("ignore_abbreviations"), gaps=gaps)
+                              ignore_abbr=notes.get("ignore_abbreviations"), gaps=gaps,
+                              terms=terms, limits=limits, flags=flags)
     title = parsed["title"] or str(notes.get("title") or "")
     lines = []
     if title:
@@ -429,6 +526,13 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
                 section_text[key] = sec["text"]
     if notes.get("keywords") and "keywords" not in section_text:
         section_text["keywords"] = notes["keywords"]
+    captions = pd_check.list_captions(sections_clean)["definitions"]
+    revision = None
+    if base_text is not None and base_text != draft_text:
+        base_comp = compile_draft(case, cards_obj, base_text, notes,
+                                  draft_name=base_name or "base.md", task_text=task_text)
+        revision = diff_texts(base_comp["manuscript_text"], manuscript_text)
+        revision["base_draft"] = base_name or "base"
 
     refs_cited = []
     for key in cited_keys:
@@ -491,6 +595,22 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
     }]
     if status_note:
         changes.append({"version": 1, "action": status_note})
+    if refs_filled_count:
+        changes.append({"version": 1,
+                        "action": "filled an empty References section with %d cited reference entries"
+                                  % refs_filled_count})
+    if refs_listed_only:
+        changes.append({"version": 1,
+                        "action": "References lists all %d supplied reference entries because no citations "
+                                  "were placed in the draft; verify which entries are actually cited"
+                                  % len(refs_listed_only),
+                        "listed_references": refs_listed_only})
+    if revision:
+        rs = revision["summary"]
+        changes.append({"version": 1,
+                        "action": "diff against base draft %r: %d changed, %d added, %d removed sentences"
+                                  % (revision.get("base_draft"), rs["changed"], rs["added"], rs["removed"]),
+                        "revision_summary": rs})
     for item in notes.get("changes") or []:
         changes.append(item if isinstance(item, dict) else {"action": str(item)})
 
@@ -502,6 +622,9 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
         uncertainty.append("material note: " + str(warn))
     if missing_keys:
         uncertainty.append("unresolved citation keys: " + ", ".join(missing_keys))
+    if refs_listed_only:
+        uncertainty.append("no citations were placed in the draft; the References section lists supplied "
+                           "entries only (uncited entries are flagged REFERENCE_UNCITED)")
     if required_source == "none_detected":
         uncertainty.append("required sections were not detected from task wording; none enforced "
                            "(set sections_required in notes.json to enforce a template)")
@@ -529,8 +652,7 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
         "evidence_cards": len(cards_obj.get("cards", [])),
         "warnings": (cards_obj.get("summary") or {}).get("warnings", []),
     }
-    word_count = len(re.findall(r"[A-Za-z0-9]+(?:['-][A-Za-z0-9]+)*", manuscript_text)) + \
-        len(re.findall(r"[\u4e00-\u9fff]", manuscript_text))
+    word_count = pd_io.count_words(manuscript_text)
     ctx = {
         "manuscript_text": manuscript_text, "abstract_text": abstract_text,
         "sections_list": [s["heading"] for s in sections_clean],
@@ -546,6 +668,9 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
         "review_notes": notes.get("review_notes"),
         "section_text": section_text,
         "word_count": word_count,
+        "captions": captions,
+        "constraints": constraints,
+        "revision": revision,
         "all_references": [format_reference(c, (i + 1) if cite_style == "numeric" else None)
                            for i, (k, c) in enumerate(idx["refs"].items())],
     }
@@ -553,6 +678,7 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
         "case_id": ctx["case_id"],
         "status": status,
         "title": title,
+        "word_count": word_count,
         "deliverables": {"manuscript": "manuscript.md", "evidence_map": "evidence_map.json",
                          "check_report": "check_report.json"},
         "sections": [{"heading": s["heading"], "canonical": s["canonical"],
@@ -564,8 +690,12 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
         "uncertainty": uncertainty,
         "needs_human_review": needs_review,
         "changes": changes,
+        "constraints": constraints,
+        "captions": captions,
         "contract_fill": {},
     }
+    if revision is not None:
+        result["revision"] = revision
     tokens = {"@" + k: v for k, v in ctx.items() if v is not None}
     for sk, sv in section_text.items():
         if sv is not None:
@@ -578,12 +708,14 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
         "@human_review": "needs_human_review", "@all_references": "all_references",
         "@keywords": "keywords", "@translation": "translation",
         "@review_notes": "review_notes", "@word_count": "word_count",
+        "@captions": "captions", "@revision": "revision", "@constraints": "constraints",
     }
     for alias, key in aliases.items():
         if ctx.get(key) is not None:
             tokens[alias] = ctx[key]
     values = notes.get("contract_values") or {}
-    fields = list(pd_io.contract_fields(case))
+    fields, _contract_source = pd_io.resolve_contract(case, task_text)
+    fields = list(fields)
     known = {f["field"] for f in fields}
     for name in values:
         if name not in known:
@@ -597,6 +729,9 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
         else:
             val, rule = auto_map(name, ctx)
             src = ("auto:" + rule) if rule else "missing"
+        if name == "sections" and isinstance(result.get("sections"), list) and result["sections"] \
+                and isinstance(result["sections"][0], dict) and isinstance(checks_obj, dict):
+            checks_obj["sections_detail"] = result["sections"]
         if val is None:
             fill[name] = {"source": "missing", "required": fld["required"],
                           "description": (fld.get("description") or "")[:200]}
@@ -630,13 +765,15 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
             "check_report": report, "gaps": gaps, "required_source": required_source}
 
 
-def build_brief(case, cards_obj, max_numbers=120, max_passages=60):
+def build_brief(case, cards_obj, max_numbers=120, max_passages=60, task_text=None):
     """Compact writer brief: contract fields, sections, numbers, passages, refs, conflicts."""
     idx = pd_check.index_cards(cards_obj)
     summary = cards_obj.get("summary") or {}
-    fields = pd_io.contract_fields(case)
-    task_text = pd_io.collect_task_text(case)
+    if task_text is None:
+        task_text = pd_io.collect_task_text(case)
+    fields, _contract_source = pd_io.resolve_contract(case, task_text)
     required = pd_io.detect_required_sections(task_text)
+    constraints = pd_io.detect_constraints(task_text)
     lines = ["# Writing brief (%s)" % (pd_io.find_case_id(case) or "no case_id"), ""]
     lines.append("## Contract fields (%d)" % len(fields))
     if fields:
@@ -652,6 +789,13 @@ def build_brief(case, cards_obj, max_numbers=120, max_passages=60):
     lines.append("## Required sections detected from task wording")
     lines.append("- " + (", ".join(required) if required else
                          "none detected; set notes.sections_required explicitly from task.md"))
+    lines.append("")
+    lines.append("## Constraints detected from task wording")
+    if constraints:
+        for key in sorted(constraints):
+            lines.append("- %s: %s" % (key, constraints[key]))
+    else:
+        lines.append("- none detected (add explicit limits under notes.constraints if the task states them)")
     lines.append("")
     lines.append("## Materials: %d cards, %d numeric tokens, %d references, %d conflicts, %d warnings" % (
         summary.get("cards", 0), summary.get("numbers", 0), summary.get("references", 0),
@@ -702,10 +846,19 @@ def build_brief(case, cards_obj, max_numbers=120, max_passages=60):
         lines.append("- %s -> values %s (cards %s)" % (conf["window"], ", ".join(conf["values"]),
                                                      ", ".join(conf["cards"])))
     lines.append("")
-    lines.append("## Compose /app/work/draft.md")
+    lines.append("## Figure/table captions extracted (%d)" % sum(
+        1 for c in cards_obj.get("cards", []) if c.get("kind") == "caption"))
+    for c in cards_obj.get("cards", []):
+        if c.get("kind") == "caption":
+            lines.append("- %s | %s" % (c["id"], pd_io.norm_space(c.get("raw") or "")[:160]))
+    lines.append("")
+    lines.append("## Compose /app/work/draft.md (or refine /app/work/draft.md from `run`)")
     lines.append("- Start with `# Title`, then `## Section` headings for every required section.")
-    lines.append("- Mark sentences that use numbers/passages with `[E###]`, citations with `[@key]`,")
-    lines.append("  unresolved or conflicting content with `[[GAP: reason]]`. Never invent numbers or refs.")
+    lines.append("- Write prose in your own words; mark every sentence carrying numbers with `[E###]`,")
+    lines.append("  citations with `[@key]`, unresolved or conflicting content with `[[GAP: reason]]`.")
+    lines.append("  Never invent numbers, statistics or references.")
+    lines.append("- Captions: write `Figure 1. ...` / `Table 1. ...` (or `图 1：...`) lines and reference")
+    lines.append("  them in the text; keep numbering consecutive.")
     lines.append("- Then run: build -> check; fix high findings; verify for byte-identical rebuild.")
     return "\n".join(lines) + "\n"
 
@@ -719,3 +872,319 @@ def write_outputs(out_dir, compilation):
     pd_io.dump_json(out / names[2], compilation["check_report"])
     pd_io.dump_json(out / names[3], compilation["result"])
     return [str(out / n) for n in names]
+
+AUTO_SECTION_WORDS = {
+    "abstract": ("abstract", "摘要"),
+    "keywords": ("keyword", "关键词"),
+    "introduction": ("introduction", "background", "leaching", "concern", "引言", "背景", "前言"),
+    "methods": ("method", "protocol", "procedure", "experimental", "synthesis", "preparation",
+                "amend", "pot", "replicate", "assay", "measured", "sample", "soil",
+                "材料", "方法", "步骤", "实验", "处理", "样品", "合成", "制备", "测定", "培养"),
+    "results": ("result", "retention", "concentration", "increased", "decreased", "yield",
+                "significant", "table", "figure", "caption", "data", "结果", "数据", "产率",
+                "浓度", "保留", "含量", "提高", "降低", "值"),
+    "discussion": ("discussion", "consistent", "suggest", "mechanism", "previous", "compare",
+                   "讨论", "机制", "一致", "表明"),
+    "conclusion": ("conclusion", "in summary", "结论", "结语"),
+    "limitations": ("limitation", "not recorded", "no error", "caveat", "局限", "不足",
+                    "未记录", "仅有"),
+    "data_availability": ("data availability", "data_availability", "数据可得", "数据可用"),
+    "funding": ("funding", "资助", "基金"),
+    "ethics": ("ethic", "伦理", "consent"),
+    "acknowledgements": ("acknowledg", "致谢"),
+    "author_contributions": ("author contribution", "作者贡献"),
+    "conflict_of_interest": ("conflict of interest", "competing interest", "利益冲突"),
+}
+SECTION_DISPLAY = {
+    "abstract": ("Abstract", "摘要"), "keywords": ("Keywords", "关键词"),
+    "introduction": ("Introduction", "引言"), "methods": ("Materials and Methods", "材料与方法"),
+    "results": ("Results", "结果"), "discussion": ("Discussion", "讨论"),
+    "conclusion": ("Conclusion", "结论"), "limitations": ("Limitations", "局限性"),
+    "data_availability": ("Data Availability", "数据可得性"), "funding": ("Funding", "基金资助"),
+    "ethics": ("Ethics Statement", "伦理声明"), "acknowledgements": ("Acknowledgements", "致谢"),
+    "author_contributions": ("Author Contributions", "作者贡献"),
+    "conflict_of_interest": ("Conflict of Interest", "利益冲突"),
+    "references": ("References", "参考文献"),
+}
+
+
+def _auto_tokens(text):
+    toks = set()
+    raw = str(text or "")
+    for word in re.findall(r"[A-Za-z][A-Za-z-]{3,}", raw.lower()):
+        for part in word.split("-"):
+            if len(part) >= 4 and part not in pd_check.STOP_SUPPORT:
+                toks.add(part[:6])
+    for run in re.findall(r"[\u4e00-\u9fff]{2,}", raw):
+        for i in range(len(run) - 1):
+            toks.add(run[i:i + 2])
+    return toks
+
+
+def _auto_citations(sentence, ref_cards, max_refs=2):
+    st = _auto_tokens(sentence)
+    if not st or not ref_cards:
+        return []
+    scored = []
+    low = str(sentence).lower()
+    for card in ref_cards:
+        f = card.get("fields") or {}
+        ref_text = " ".join([str(f.get("title") or ""), str(f.get("journal") or ""),
+                             str(f.get("authors") or ""), str(card.get("ref_key") or "")])
+        score = len(st & _auto_tokens(ref_text))
+        for surname in re.findall(r"[A-Z][A-Za-z-]{2,}|[\u4e00-\u9fff]{2,}", str(f.get("authors") or "")):
+            if surname.lower() in low:
+                score += 2
+        if score >= 2:
+            scored.append((score, str(card.get("ref_key") or "")))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    return [k for _, k in scored[:max_refs] if k]
+
+
+def _auto_card_section(card):
+    kind = card.get("kind") or "passage"
+    if kind == "caption":
+        return "results"
+    hint = str(card.get("source") or "").lower()
+    if kind == "row":
+        if any(w in hint for w in ("method", "protocol", "材料", "方法", "synthes", "prepar")):
+            return "methods"
+        return "results"
+    blob = " ".join([hint, str((card.get("locator") or {}).get("json_path") or ""),
+                     str(card.get("raw") or "")[:300]]).lower()
+    scores = {}
+    for sec, words in AUTO_SECTION_WORDS.items():
+        scores[sec] = sum(1 for w in words if w in blob)
+    best_score = max(scores.values()) if scores else 0
+    if best_score <= 0:
+        return "results" if any(ch.isdigit() for ch in str(card.get("raw") or "")) else "discussion"
+    pref = ["results", "methods", "discussion", "limitations", "introduction", "conclusion"]
+    order = pref + [k for k in scores if k not in pref]
+    for sec in order:
+        if scores.get(sec, 0) == best_score:
+            return sec
+    return "results"
+
+
+def _lookup_json_path(obj, path):
+    cur = obj
+    for tok in re.findall(r"[A-Za-z0-9_$-]+|\[\d+\]", re.sub(r"^\$\.", "", str(path or ""))):
+        if tok.startswith("["):
+            idx = int(tok[1:-1])
+            if isinstance(cur, list) and 0 <= idx < len(cur):
+                cur = cur[idx]
+            else:
+                return None
+        elif isinstance(cur, dict) and tok in cur:
+            cur = cur[tok]
+        else:
+            return None
+    return cur
+
+
+def _caption_label(card, case=None):
+    fields = card.get("fields") if isinstance(card.get("fields"), dict) else {}
+    for key in ("label", "caption_label", "name"):
+        val = str(fields.get(key) or "").strip()
+        if re.match(r"(?i)^(?:Figure|Fig\.?|Table|图|表)\s*S?\d+$", val):
+            return re.sub(r"(?i)^Fig\.?$", "Figure", val)
+    raw = str(card.get("raw") or "")
+    m = re.match(r"(?i)^\s*(Figure|Fig\.?|Table|图|表)\s*S?(\d+)\s*[.:：]?", raw)
+    if m:
+        word = re.sub(r"(?i)^Fig\.?$", "Figure", m.group(1))
+        return "%s %s" % (word, m.group(2))
+    path = str((card.get("locator") or {}).get("json_path") or "")
+    if case is not None and path:
+        parent = re.sub(r"\.(?:caption|raw|text)$", "", path)
+        obj = _lookup_json_path(case, parent)
+        if isinstance(obj, dict):
+            val = str(obj.get("label") or obj.get("name") or "").strip()
+            if re.match(r"(?i)^(?:Figure|Fig\.?|Table|图|表)\s*S?\d+$", val):
+                return re.sub(r"(?i)^Fig\.?$", "Figure", val)
+    m = re.search(r"figures?\[(\d+)\]", path)
+    if m:
+        return "Figure %d" % (int(m.group(1)) + 1)
+    m = re.search(r"tables?\[(\d+)\]", path)
+    if m:
+        return "Table %d" % (int(m.group(1)) + 1)
+    return None
+
+
+def _auto_sentences(raw, card_id, ref_cards, lang, prefix=""):
+    out = []
+    text = str(raw or "").strip()
+    for idx, (a, b) in enumerate(pd_extract.split_sentences(text)):
+        sent = text[a:b].strip()
+        if not sent:
+            continue
+        if idx == 0 and prefix:
+            sent = prefix + " " + sent
+        keys = _auto_citations(sent, ref_cards)
+        tail = ""
+        m = re.search(r"([.!?。！？])\s*$", sent)
+        if m:
+            tail = m.group(1)
+            sent = sent[:m.start()].rstrip()
+        else:
+            tail = "."
+        marks = ""
+        if keys:
+            marks += " [@%s]" % "; @".join(keys)
+        marks += " [%s]" % card_id
+        out.append("%s%s%s" % (sent, marks, tail))
+    if not out and text:
+        out.append("%s [%s]." % (text.rstrip("."), card_id))
+    return out
+
+
+def compose_auto_draft(case, cards_obj, notes=None, task_text=None):
+    """Deterministic baseline draft built from evidence cards (to refine, not final prose)."""
+    notes = notes or {}
+    if task_text is None:
+        task_text = pd_io.collect_task_text(case)
+    required, _ = auto_required_sections(case, notes, task_text)
+    if not required:
+        required = ["abstract", "methods", "results", "discussion"]
+    if "abstract" not in required:
+        required = ["abstract"] + list(required)
+    constraints = pd_io.detect_constraints(task_text)
+    for key, val in (notes.get("constraints") or {}).items():
+        if val is not None:
+            constraints[key] = val
+    lang = constraints.get("language") or ("zh" if cjk_ratio(task_text) > 0.2 else "en")
+    if not constraints.get("language") and cjk_ratio(str(notes.get("language") or "")) > 0.5:
+        lang = "zh"
+    cards = cards_obj.get("cards") or []
+    refs = [c for c in cards if c.get("kind") == "reference"]
+    text_cards = [c for c in cards if c.get("kind") in ("passage", "note", "caption", "row")]
+    buckets = {sec: [] for sec in required if sec not in ("references",)}
+    seen_raw, used_ids, used_sources = set(), set(), set()
+    i = 0
+    while i < len(text_cards):
+        card = text_cards[i]
+        raw = str(card.get("raw") or "").strip()
+        nxt = text_cards[i + 1] if i + 1 < len(text_cards) else None
+        if re.fullmatch(r"(?i)(?:Figure|Fig\.?|Table|图|表)\s*S?\d+", raw) and nxt is not None \
+                and nxt.get("kind") == "caption":
+            sec = "results"
+            line = "%s. %s [%s,%s]" % (raw, str(nxt.get("raw") or "").strip(), card["id"], nxt["id"])
+            if sec not in buckets:
+                sec = "results" if "results" in buckets else (next(iter(buckets)) if buckets else "")
+            if sec:
+                buckets[sec].append(line)
+            used_ids.update([card["id"], nxt["id"]])
+            used_sources.update([card.get("source"), nxt.get("source")])
+            i += 2
+            continue
+        if raw and raw not in seen_raw:
+            seen_raw.add(raw)
+            sec = _auto_card_section(card)
+            if sec not in buckets:
+                sec = "results" if "results" in buckets else (next(iter(buckets)) if buckets else "")
+            prefix = ""
+            if card.get("kind") == "caption":
+                label = _caption_label(card, case)
+                if label and not re.match(r"(?i)(?:Figure|Fig\.?|Table|图|表)\s*S?\d+", raw):
+                    prefix = label + "."
+            if sec:
+                for sent in _auto_sentences(raw, card["id"], refs, lang, prefix):
+                    buckets[sec].append(sent)
+                used_ids.add(card["id"])
+                used_sources.add(card.get("source"))
+        i += 1
+    for card in cards:
+        if card.get("value") is not None and card.get("source") not in used_sources:
+            sec = "results" if "results" in buckets else (next(iter(buckets)) if buckets else "")
+            if not sec:
+                break
+            unit = str(card.get("unit") or "")
+            buckets[sec].append("Reported value %s%s [%s]." % (card["value"], (" " + unit) if unit else "",
+                                                               card["id"]))
+            used_ids.add(card["id"])
+    cap = 40
+    for sec in list(buckets):
+        if len(buckets[sec]) > cap:
+            rest = len(buckets[sec]) - cap
+            buckets[sec] = buckets[sec][:cap]
+            buckets[sec].append("[[GAP: %d further material sentences were not incorporated; expand before submission]]"
+                                % rest)
+    if "abstract" in buckets and not buckets["abstract"] and buckets.get("results"):
+        buckets["abstract"] = list(buckets["results"][:2])
+    gap_text = ("输入材料中未提供该章节的依据" if lang == "zh"
+                else "no material in the inputs supports this section")
+    title = str(notes.get("title") or "").strip()
+    if not title:
+        title = ("Manuscript draft (%s)" if lang != "zh" else "论文初稿（%s）") % \
+            (pd_io.find_case_id(case) or "unnamed case")
+    order = [s for s in pd_io.CANONICAL_ORDER if s in buckets] + \
+            [s for s in buckets if s not in pd_io.CANONICAL_ORDER]
+    lines = ["# " + title, ""]
+    for sec in order:
+        entries = buckets.get(sec) or []
+        head = SECTION_DISPLAY.get(sec, (sec.title(), sec))
+        lines.extend(["## " + (head[1] if lang == "zh" else head[0]), ""])
+        if entries:
+            lines.extend(entries)
+        else:
+            lines.append("[[GAP: %s]]" % gap_text)
+        lines.append("")
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def _diff_units(text):
+    units = []
+    for block in re.split(r"\n\s*\n", str(text or "").replace("\r\n", "\n").replace("\r", "\n")):
+        block = block.strip()
+        if not block:
+            continue
+        if block.startswith("#"):
+            units.extend(line.strip() for line in block.split("\n") if line.strip())
+            continue
+        for a, b in pd_extract.split_sentences(block):
+            seg = block[a:b].strip()
+            if seg:
+                units.append(seg)
+    return units
+
+
+def diff_texts(base_text, revised_text, max_edits=400):
+    """Deterministic sentence-level diff between a base and a revised draft."""
+    import difflib
+    a = _diff_units(base_text)
+    b = _diff_units(revised_text)
+    sm = difflib.SequenceMatcher(a=a, b=b, autojunk=False)
+    edits = []
+    stats = {"added": 0, "removed": 0, "changed": 0, "unchanged": 0}
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            stats["unchanged"] += i2 - i1
+            continue
+        if tag == "insert":
+            for unit in b[j1:j2]:
+                edits.append({"type": "added", "after": unit})
+                stats["added"] += 1
+            continue
+        if tag == "delete":
+            for unit in a[i1:i2]:
+                edits.append({"type": "removed", "before": unit})
+                stats["removed"] += 1
+            continue
+        n = min(i2 - i1, j2 - j1)
+        for k in range(n):
+            edits.append({"type": "changed", "before": a[i1 + k], "after": b[j1 + k]})
+            stats["changed"] += 1
+        for unit in a[i1 + n:i2]:
+            edits.append({"type": "removed", "before": unit})
+            stats["removed"] += 1
+        for unit in b[j1 + n:j2]:
+            edits.append({"type": "added", "after": unit})
+            stats["added"] += 1
+    return {"generated_by": "writing-draft/paperdraft", "summary": stats,
+            "edits_total": len(edits), "edits": edits[:max_edits]}
+
+
+def revision_track(base_text, revised_text):
+    track = diff_texts(base_text, revised_text)
+    track["base_units"] = len(_diff_units(base_text))
+    track["revised_units"] = len(_diff_units(revised_text))
+    return track

@@ -98,7 +98,7 @@ def evaluate(case, cards_obj, result, text, cite_style="numeric"):
     codes = report["summary"]["counts_by_code"]
     conflicts = (cards_obj.get("summary") or {}).get("material_conflicts") or []
     surfaced = sum(1 for g in gaps if isinstance(g, dict) and g.get("origin") == "material_conflict")
-    fields = pd_io.contract_fields(case)
+    fields, _src = pd_io.resolve_contract(case, pd_io.gather_task_text(case, None))
     present, filled = 0, 0
     for fld in fields:
         if pd_io.has_path(result, fld["field"]):
@@ -197,6 +197,62 @@ def run_conformance():
         pd_build.GAP_MARK_RE.search("[[GAP missing n]]").group(1) == "missing n")
     add("evidence_shorthand",
         pd_build.canonical_ev_id("E9") == "E009" and pd_build.canonical_ev_id("E1234") == "E1234")
+    cons = pd_io.detect_constraints(
+        "Write in English with numbered citations. Abstract must be 150 words or fewer. "
+        "The manuscript should be 2000-3000 words.")
+    add("constraints_detection",
+        cons.get("abstract_word_limit") == 150 and cons.get("min_words") == 2000
+        and cons.get("max_words") == 3000 and cons.get("cite_style") == "numeric"
+        and cons.get("language") == "en", cons)
+    nf = pd_io.parse_contract({"output_contract": {"type": "object",
+        "properties": {"result": {"type": "object", "properties": {
+            "manuscript": {"type": "string"}, "notes": {"type": "array"}}},
+            "case_id": {"type": "string"}}, "required": ["result", "case_id"]}})
+    add("contract_nested_flatten",
+        sorted(f["field"] for f in nf) == ["case_id", "result", "result.manuscript", "result.notes"],
+        [f["field"] for f in nf])
+    tf = pd_io.parse_contract_from_text(
+        "Output fields:\n\n| Field | Description |\n| --- | --- |\n| manuscript | full draft |\n"
+        "| citations | list of refs |\n")
+    add("contract_markdown_table",
+        sorted(f["field"] for f in tf) == ["citations", "manuscript"],
+        [f["field"] for f in tf])
+    add("count_words_mixed",
+        pd_io.count_words("Draft text [GAP: pending] with 12 numbers.") == 5 and
+        pd_io.count_words("\u8349\u7a3f\u6587\u672c with two words") == 7,
+        pd_io.count_words("Draft text [GAP: pending] with 12 numbers."))
+    caps = pd_check.check_captions([
+        {"heading": "Results", "canonical": ["results"],
+         "text": "Figure 1. Caption one.\nFigure 2. Caption two.\nSee Figure 1 and Figure 3."}])
+    cap_codes = sorted(set(f["code"] for f in caps))
+    add("caption_checks",
+        "CAPTION_UNCITED" in cap_codes and "CAPTION_UNDEFINED" in cap_codes
+        and "CAPTION_SEQUENCE_GAP" not in cap_codes, cap_codes)
+    hs = pd_check.check_heading_structure([
+        {"heading": "Results", "canonical": ["results"], "text": "Text."},
+        {"heading": "Methods", "canonical": ["methods"], "text": ""},
+        {"heading": "Results", "canonical": ["results"], "text": "More."}])
+    hcodes = sorted(set(f["code"] for f in hs))
+    add("heading_structure_checks",
+        "EMPTY_SECTION" in hcodes and "DUPLICATE_SECTION" in hcodes and "SECTION_ORDER" in hcodes,
+        hcodes)
+    wl = pd_check.check_word_limits([
+        {"heading": "Abstract", "canonical": ["abstract"], "text": " ".join(["word"] * 30)},
+        {"heading": "Body", "canonical": ["methods"], "text": " ".join(["word"] * 60)}],
+        {"abstract_word_limit": 20, "max_words": 70})
+    add("word_limit_checks", any(f["code"] == "WORD_LIMIT_EXCEEDED" for f in wl),
+        sorted(set(f["code"] for f in wl)))
+    tl = pd_check.check_terminology([
+        {"heading": "Body", "canonical": ["results"], "text": "Nitrate loss fell. nitrate loss stayed low."}],
+        {"nitrate loss": ["nitrate loss"]})
+    add("terminology_checks", len(tl) == 0, tl)
+    tl2 = pd_check.check_terminology([
+        {"heading": "Body", "canonical": ["results"], "text": "Nitrate loss fell. N-loss stayed low."}],
+        {"nitrate loss": ["N-loss"]})
+    add("terminology_variant_detected", any(f["code"] == "TERM_INCONSISTENT" for f in tl2), tl2)
+    dt = pd_build.diff_texts("Alpha one. Beta two.\n", "Alpha one. Gamma three.\nDelta four.\n")
+    add("diff_tracking",
+        dt["summary"] == {"added": 1, "removed": 0, "changed": 1, "unchanged": 1}, dt["summary"])
     failed = [c["name"] for c in checks if not c["passed"]]
     return {"passed": len(checks) - len(failed), "total": len(checks),
             "failed": failed, "checks": checks}
@@ -205,17 +261,20 @@ def run_conformance():
 def render_summary(report):
     p = report["evidence_mapped_pipeline"]
     n = report["naive_template_fill"]
+    a = report.get("auto_draft_scaffold") or {}
     lines = [
         "# Fictional synthetic demo report",
         "",
         "All study data, references and DOIs below are invented for self-testing.",
         "The baseline column simulates a template-filling answer with typical drift errors.",
+        "The auto-draft scaffold column is the deterministic evidence-card baseline (a starting "
+        "point for refinement, not finished prose).",
         "",
-        "| metric | naive template fill | evidence-mapped pipeline |",
-        "| --- | ---: | ---: |",
+        "| metric | naive template fill | evidence-mapped pipeline | auto-draft scaffold |",
+        "| --- | ---: | ---: | ---: |",
     ]
     for key in METRIC_KEYS:
-        lines.append("| %s | %s | %s |" % (key, n[key], p[key]))
+        lines.append("| %s | %s | %s | %s |" % (key, n[key], p[key], a.get(key, "-")))
     conf = report.get("conformance_checks") or {}
     if conf:
         lines += ["", "## Conformance checks", "",
@@ -232,8 +291,10 @@ def format_report(report):
     card = report["cards_summary"]
     lines = ["fictional demo: cards=%d numbers=%d references=%d conflicts=%d" % (
         card["cards"], card["numbers"], card["references"], len(card["material_conflicts"]))]
+    auto = report.get("auto_draft_scaffold")
     for key in METRIC_KEYS:
-        lines.append("%-40s naive=%-8s pipeline=%s" % (key, n[key], p[key]))
+        extra = (" auto=%s" % auto[key]) if auto else ""
+        lines.append("%-40s naive=%-8s pipeline=%s%s" % (key, n[key], p[key], extra))
     conf = report.get("conformance_checks")
     if conf:
         lines.append("conformance checks passed: %d/%d%s" % (
@@ -253,19 +314,28 @@ def run_demo(outdir, assets=None):
     pd_io.dump_json(out / "cards.json", cards_obj)
     pd_io.write_text(out / "draft_used.md", draft)
     pd_io.dump_json(out / "notes_used.json", notes)
-    comp = pd_build.compile_draft(case, cards_obj, draft, notes, draft_name="sample_draft.md")
+    task_text = pd_io.gather_task_text(case, assets_dir / "sample_case.json")
+    comp = pd_build.compile_draft(case, cards_obj, draft, notes, draft_name="sample_draft.md",
+                                  task_text=task_text)
     pd_build.write_outputs(out / "pipeline", comp)
+    auto_text = pd_build.compose_auto_draft(case, cards_obj, notes, task_text=task_text)
+    pd_io.write_text(out / "auto" / "draft.md", auto_text)
+    auto_comp = pd_build.compile_draft(case, cards_obj, auto_text, notes, draft_name="auto_draft.md",
+                                       task_text=task_text)
+    pd_build.write_outputs(out / "auto" / "pipeline", auto_comp)
     naive_text = NAIVE_MANUSCRIPT
     naive_res = naive_result(case, naive_text)
     pd_io.write_text(out / "naive" / "manuscript.md", naive_text)
     pd_io.dump_json(out / "naive" / "result.json", naive_res)
     naive_metrics = evaluate(case, cards_obj, naive_res, naive_text)
     pipe_metrics = evaluate(case, cards_obj, comp["result"], comp["manuscript_text"])
+    auto_metrics = evaluate(case, cards_obj, auto_comp["result"], auto_comp["manuscript_text"])
     report = {
         "note": "All case data are fictional and written for self-testing; not an official benchmark.",
         "cards_summary": cards_obj["summary"],
         "naive_template_fill": naive_metrics,
         "evidence_mapped_pipeline": pipe_metrics,
+        "auto_draft_scaffold": auto_metrics,
         "conformance_checks": run_conformance(),
     }
     pd_io.dump_json(out / "demo_report.json", report)

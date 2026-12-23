@@ -24,7 +24,7 @@ This repository collects text-only skill entries authored for the December 2026 
 | 科研写作 | [`writing-context`](skills/writing-context/SKILL.md) | 科研写作｜语境判别：AI 特征是否构成编辑问题 | '科研写作语境判别 Skill：对 Word/稿件中脚本标出的候选表达逐一判定“应修改”或“应保留”，区分空泛的 AI 包装与承担定义、方法顺序、条件范围、否定对照、证据边界等功能的正常学术表达，并输出可回查的原文依… |
 | 科研写作 | [`writing-hedging-prevent`](skills/writing-hedging-prevent/SKILL.md) | 科研写作｜讨论起草中的冗余防御性表达预防 | 科研写作｜讨论起草中的冗余防御性表达预防。把研究记录、带证据状态的提纲与风格要求转成可直接交付的论文讨论正文与符合输出契约的 result.json；只保留有来源许可的科学限定，阻止把待核实或未报告信息写成研究缺陷，… |
 | 科研写作 | [`writing-hedging-remove`](skills/writing-hedging-remove/SKILL.md) | 科研写作·去除稿件中的冗余防御性表达 | 科研写作·去除稿件中的冗余防御性表达。在保留事实、数字、引用、必要局限、阴性结果、作者建议与锁定范围的前提下，识别并最小化删改英文/中文科研稿件中的空泛铺垫、防御性套话、夸大后撤回与堆叠模糊限定，输出可追溯的修订稿、… |
-| 科研写作 | [`writing-boundary`](skills/writing-boundary/SKILL.md) | 科研写作｜边界识别与任务切换 | 科研写作｜边界识别与任务切换。用于多轮科研写作对话中逐轮、逐项识别当前动作（清理无据退让、忠实翻译、逐字摘录、仅作判断、概念解释、起草、边界拒绝 refuse）、对象与版本（原稿、当轮附件或编辑改稿）、授权范围（全文… |
+| 科研写作 | [`writing-boundary`](skills/writing-boundary/SKILL.md) | 科研写作｜边界识别与任务切换 | 科研写作边界识别与任务切换：逐轮判定本轮是逐字照录、忠实翻译、按研究记录清理投稿稿、只作判断、解释概念、起草、澄清还是拒绝越界；锁定对象与版本，不提前读取后续轮次，不混用版本；每轮交付真实文本并写出 /app/out… |
 | 科研写作 | [`writing-glossary`](skills/writing-glossary/SKILL.md) | 科研写作｜专业领域中英术语库建设 | 科研写作｜专业领域中英术语库建设：从离线材料中抽取中英术语对照、显式定义与使用边界证据，清洗旧术语表并处理维护请求，产出可核验的术语表、待补证表、来源卡与变更记录，附朴素基线对照和 V01–V15 自检。 |
 | 文献检索 | [`search-screening`](skills/search-screening/SKILL.md) | 文献筛选与智能排序 | 文献检索结果筛选与可解释排序：解析候选记录、将纳入/排除标准规则化、合并重复与版本、按相关性与证据打分并给出理由和引文、稳定排序与并列处理，并按任务输出契约交付可复核结果。Use for screening all … |
 | 文献检索 | [`search-federated`](skills/search-federated/SKILL.md) | 多数据库联合检索 | 多数据库联合检索：把多个学术数据库导出的记录归一化、跨库去重、按来源优先级合并并逐字段保留来源与冲突，输出带覆盖缺口与不确定性的结果 JSON；用于科研文献多源检索、字段冲突处理与溯源复核。 |
@@ -59,7 +59,7 @@ This repository collects text-only skill entries authored for the December 2026 
 | 实验设计 | [`experiment-plans`](skills/experiment-plans/SKILL.md) | Generating and Refining Experimental Plans | 把研究目标转成可检验假设、可操作变量、对照、设备材料、排期预算、参数区间与风险预案，并对候选实验方案做规则校验与自动修订。用于生成、比较或迭代实验方案，核对预算、机时、库存、设备量程与有限参数域，输出带变更记录、证据… |
 | 实验设计 | [`experiment-feasibility`](skills/experiment-feasibility/SKILL.md) | A Skill for Assessing the Feasibility of Experimental Plans | 审查科研实验方案在设备、材料、时间、成本、样本、参数域与伦理安全约束下是否可开工。读取 case.json 中的来源、资源/价格/排期契约、有限参数域与 3 个版本化候选方案，逐项复算预算、机时、库存、样本量与日历排… |
 | 实验设计 | [`experiment-optimize`](skills/experiment-optimize/SKILL.md) | Constrained Optimization of Experimental Parameters | >- |
-| 实验设计 | [`experiment-anomalies`](skills/experiment-anomalies/SKILL.md) | A Skill for Interpreting Experimental Results and Investigating Anomalies | 实验结果解读与异常排查技能（experiment-anomalies）。当用户给出实验读数、仪器导出表（CSV/TSV/XLSX/JSON）、重复测量、对照与处理分组、曲线或计算实验输出，并要求判断趋势、定位异常点、… |
+| 实验设计 | [`experiment-anomalies`](skills/experiment-anomalies/SKILL.md) | A Skill for Interpreting Experimental Results and Investigating Anomalies | 实验结果解读与异常排查技能（experiment-anomalies）。当用户给出实验读数、仪器导出表（CSV/TSV/XLSX/JSON）、重复测量、对照与处理分组、曲线、光谱或计算实验输出，并要求判断趋势、定位异… |
 
 ## 使用方式
 

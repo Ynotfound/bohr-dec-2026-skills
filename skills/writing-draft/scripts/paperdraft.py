@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """paperdraft: evidence-traceable scientific paper drafting toolkit (stdlib only).
 
-Subcommands: inspect, cards, brief, notes-init, build, check, verify, demo.
+Subcommands: run, inspect, cards, brief, notes-init, autodraft, build, check, verify, diff, demo.
 """
 from __future__ import annotations
 import argparse
@@ -26,8 +26,8 @@ def cmd_inspect(args):
     case = pd_io.load_json(case_path)
     input_dir = Path(args.input_dir) if args.input_dir else case_path.parent
     cards_obj = pd_extract.build_cards(case, input_dir=input_dir if input_dir.is_dir() else None)
-    fields = pd_io.contract_fields(case)
-    task_text = pd_io.collect_task_text(case)
+    task_text = pd_io.gather_task_text(case, case_path)
+    fields, contract_source = pd_io.resolve_contract(case, task_text)
     sibs = []
     if input_dir.is_dir():
         sibs = sorted(p.name for p in input_dir.iterdir()
@@ -39,8 +39,10 @@ def cmd_inspect(args):
         "top_level_keys": list(case.keys()) if isinstance(case, dict) else type(case).__name__,
         "contract_path": pd_io.find_contract(case)[1],
         "contract_fields": fields,
+        "contract_source": contract_source,
         "task_text_excerpt": task_text[:900],
         "detected_sections": pd_io.detect_required_sections(task_text),
+        "detected_constraints": pd_io.detect_constraints(task_text),
         "materials": {"cards": summary["cards"], "by_kind": summary["by_kind"],
                       "numbers": summary["numbers"], "references": summary["references"],
                       "sources": summary["sources"],
@@ -48,8 +50,8 @@ def cmd_inspect(args):
                       "warnings": summary.get("warnings", [])},
         "sibling_files": sibs,
         "next_steps": [
-            "cards CASE --out cards.json --list",
-            "brief CASE --cards cards.json --out brief.md",
+            "quick path: run  (cards -> brief -> notes -> draft scaffold -> build into /app/output)",
+            "manual path: cards CASE --out cards.json --list; brief CASE --cards cards.json --out brief.md",
             "write /app/work/draft.md with [E###] / [@refkey] / [[GAP: ...]] markers",
             "build --case CASE --cards cards.json --draft draft.md --notes notes.json --out /app/output",
             "check --case CASE --cards cards.json --result /app/output/result.json",
@@ -67,22 +69,24 @@ def cmd_brief(args):
         input_dir = Path(args.input_dir) if args.input_dir else case_path.parent
         cards_obj = pd_extract.build_cards(case, input_dir=input_dir if input_dir.is_dir() else None,
                                            extras=args.extra or [])
-    brief = pd_build.build_brief(case, cards_obj)
+    task_text = pd_io.gather_task_text(case, case_path)
+    brief = pd_build.build_brief(case, cards_obj, task_text=task_text)
     if args.out:
         pd_io.write_text(args.out, brief)
+        fields, contract_source = pd_io.resolve_contract(case, task_text)
         print(json.dumps({"brief": args.out, "characters": len(brief),
-                          "contract_fields": [f["field"] for f in pd_io.contract_fields(case)],
-                          "required_sections": pd_io.detect_required_sections(pd_io.collect_task_text(case)),
+                          "contract_fields": [f["field"] for f in fields],
+                          "contract_source": contract_source,
+                          "required_sections": pd_io.detect_required_sections(task_text),
+                          "constraints": pd_io.detect_constraints(task_text),
                           "cards": (cards_obj.get("summary") or {}).get("cards", 0)},
                          ensure_ascii=False, indent=2))
     else:
         print(brief)
 
 
-def cmd_notes_init(args):
-    case_path = Path(args.case)
-    case = pd_io.load_json(case_path)
-    fields = pd_io.contract_fields(case)
+def _init_notes(case, task_text):
+    fields, contract_source = pd_io.resolve_contract(case, task_text)
     values, unmapped = {}, []
     for fld in fields:
         tok = pd_build.token_for_field(fld["field"])
@@ -91,26 +95,38 @@ def cmd_notes_init(args):
         else:
             values[fld["field"]] = "@" + fld["field"]
             unmapped.append(fld["field"])
-    detected = pd_io.detect_required_sections(pd_io.collect_task_text(case))
+    detected = pd_io.detect_required_sections(task_text)
+    constraints = pd_io.detect_constraints(task_text)
     notes = {
         "contract_values": values,
         "sections_required": detected,
-        "cite_style": "numeric",
+        "cite_style": constraints.get("cite_style") or "numeric",
         "gaps": [],
         "uncertainty": [],
         "changes": [],
     }
+    if constraints:
+        notes["constraints"] = constraints
+    meta = {"contract_values": values, "unmapped_fields": unmapped,
+            "sections_required": detected, "contract_source": contract_source,
+            "sections_source": "task_text" if detected else "none_detected",
+            "constraints": constraints}
+    return notes, meta
+
+
+def cmd_notes_init(args):
+    case_path = Path(args.case)
+    case = pd_io.load_json(case_path)
+    task_text = pd_io.gather_task_text(case, case_path)
+    notes, meta = _init_notes(case, task_text)
     if args.out:
         pd_io.dump_json(args.out, notes)
-    print(json.dumps({"notes_out": args.out or "",
-                      "contract_values": values,
-                      "tokens_to_fill_in_draft": sorted({v for v in values.values() if isinstance(v, str)}),
-                      "unmapped_fields": unmapped,
-                      "sections_required": detected,
-                      "sections_source": "task_text" if detected else "none_detected",
-                      "hint": "tokens such as @section:<name>, @gaps_text, @translation, @word_count "
-                              "and literal values are also accepted in contract_values"},
-                     ensure_ascii=False, indent=2))
+    meta["notes_out"] = args.out or ""
+    meta["tokens_to_fill_in_draft"] = sorted({v for v in meta["contract_values"].values()
+                                              if isinstance(v, str)})
+    meta["hint"] = ("tokens such as @section:<name>, @gaps_text, @translation, @word_count, "
+                    "@captions, @revision and literal values are also accepted in contract_values")
+    print(json.dumps(meta, ensure_ascii=False, indent=2))
 
 
 def cmd_cards(args):
@@ -143,13 +159,41 @@ def _load_notes(path):
     return pd_io.load_json(path) if path else {}
 
 
+def _section_headings(res):
+    secs = res.get("sections")
+    if isinstance(secs, list) and secs and isinstance(secs[0], dict):
+        return [s.get("heading") for s in secs]
+    checks = res.get("checks") if isinstance(res.get("checks"), dict) else {}
+    detail = checks.get("sections_detail")
+    if isinstance(detail, list) and detail and isinstance(detail[0], dict):
+        return [s.get("heading") for s in detail]
+    if isinstance(secs, list) and all(isinstance(x, str) for x in secs):
+        return list(secs)
+    cov = checks.get("covered_sections")
+    return list(cov) if isinstance(cov, list) else []
+
+
+def _task_text_for(case, case_path, task_path=None):
+    task_text = pd_io.gather_task_text(case, case_path)
+    if task_path:
+        extra = pd_io.read_text(task_path)
+        if extra.strip() and extra.strip() not in task_text:
+            task_text = (task_text.rstrip() + "\n" + extra).strip()
+    return task_text
+
+
 def cmd_build(args):
-    case = pd_io.load_json(args.case)
+    case_path = Path(args.case)
+    case = pd_io.load_json(case_path)
     cards_obj = pd_io.load_json(args.cards)
     draft_text = pd_io.read_text(args.draft)
     notes = _load_notes(args.notes)
+    task_text = _task_text_for(case, case_path, getattr(args, "task", None))
+    base_text = pd_io.read_text(args.base_draft) if getattr(args, "base_draft", None) else None
     comp = pd_build.compile_draft(case, cards_obj, draft_text, notes,
-                                  draft_name=Path(args.draft).name)
+                                  draft_name=Path(args.draft).name,
+                                  task_text=task_text, base_text=base_text,
+                                  base_name=Path(args.base_draft).name if args.base_draft else None)
     files = pd_build.write_outputs(args.out, comp)
     res = comp["result"]
     out = {
@@ -157,21 +201,35 @@ def cmd_build(args):
         "status": res["status"],
         "out": args.out,
         "files": [Path(f).name for f in files],
-        "sections": [s["heading"] for s in res["sections"]],
+        "sections": _section_headings(res),
         "findings": res["checks"]["summary"]["counts_by_code"],
         "severity": res["checks"]["summary"]["counts_by_severity"],
         "gaps": len(res["gaps"]),
         "contract_fill": {k: v["source"] for k, v in res["contract_fill"].items()},
         "traceability": res["checks"]["summary"].get("traceability"),
+        "constraints": res.get("constraints") or {},
     }
+    if res.get("revision"):
+        out["revision_summary"] = res["revision"]["summary"]
     print(json.dumps(out, ensure_ascii=False, indent=2))
 
 
-def _manuscript_from_result(result):
+def _manuscript_from_result(result, fields=None):
     for key in MANUSCRIPT_KEYS:
         val = result.get(key)
         if isinstance(val, str) and len(val.strip()) > 40 and ("#" in val or "\n" in val):
             return val
+    if fields and isinstance(result, dict):
+        for fld in fields:
+            name = fld.get("field")
+            try:
+                if pd_build.token_for_field(name) != "@manuscript":
+                    continue
+            except Exception:
+                continue
+            val = pd_io.get_path(result, name)
+            if isinstance(val, str) and len(val.strip()) > 40 and ("#" in val or "\n" in val):
+                return val
     for val in result.values():
         if isinstance(val, str) and len(val) > 120 and ("\n## " in val or val.lstrip().startswith("# ")):
             return val
@@ -182,7 +240,10 @@ def cmd_check(args):
     case = pd_io.load_json(args.case)
     cards_obj = pd_io.load_json(args.cards)
     result = pd_io.load_json(args.result)
-    text = pd_io.read_text(args.manuscript) if args.manuscript else _manuscript_from_result(result)
+    task_text = _task_text_for(case, Path(args.case), getattr(args, "task", None))
+    fields, contract_source = pd_io.resolve_contract(case, task_text)
+    text = (pd_io.read_text(args.manuscript) if args.manuscript
+            else _manuscript_from_result(result, fields))
     findings = []
     expected = pd_io.find_case_id(case)
     actual = result.get("case_id")
@@ -193,7 +254,6 @@ def cmd_check(args):
     elif actual != expected:
         findings.append(pd_check.finding("CASE_ID_MISMATCH", "high",
                                          "result case_id %r does not equal case.json %r" % (actual, expected)))
-    fields = pd_io.contract_fields(case)
     present, non_empty = 0, 0
     for fld in fields:
         name = fld["field"]
@@ -241,6 +301,7 @@ def cmd_check(args):
     out = {
         "result_file": Path(args.result).name,
         "case_id": actual,
+        "contract_source": contract_source,
         "contract_fields": {"total": len(fields), "present": present, "non_empty": non_empty},
         "status_in_result": status,
         "checks_summary": summary["counts_by_code"],
@@ -257,12 +318,16 @@ def cmd_verify(args):
     cards_obj = pd_io.load_json(args.cards)
     draft_text = pd_io.read_text(args.draft)
     notes = _load_notes(args.notes)
+    task_text = _task_text_for(case, Path(args.case), getattr(args, "task", None))
+    base_text = pd_io.read_text(args.base_draft) if getattr(args, "base_draft", None) else None
     names = ["manuscript.md", "evidence_map.json", "check_report.json", "result.json"]
     out_dir = Path(args.out)
     ok, lines = True, []
     with tempfile.TemporaryDirectory() as tmp:
         comp = pd_build.compile_draft(case, cards_obj, draft_text, notes,
-                                      draft_name=Path(args.draft).name)
+                                      draft_name=Path(args.draft).name,
+                                      task_text=task_text, base_text=base_text,
+                                      base_name=Path(args.base_draft).name if args.base_draft else None)
         pd_build.write_outputs(tmp, comp)
         for name in names:
             fresh = Path(tmp, name).read_bytes()
@@ -281,6 +346,122 @@ def cmd_verify(args):
     raise SystemExit(0 if ok else 1)
 
 
+def cmd_autodraft(args):
+    case_path = Path(args.case)
+    case = pd_io.load_json(case_path)
+    if args.cards:
+        cards_obj = pd_io.load_json(args.cards)
+    else:
+        input_dir = Path(args.input_dir) if args.input_dir else case_path.parent
+        cards_obj = pd_extract.build_cards(case, input_dir=input_dir if input_dir.is_dir() else None,
+                                           extras=args.extra or [])
+    notes = _load_notes(args.notes)
+    task_text = _task_text_for(case, case_path, args.task)
+    draft = pd_build.compose_auto_draft(case, cards_obj, notes, task_text=task_text)
+    if args.out:
+        pd_io.write_text(args.out, draft)
+    else:
+        print(draft)
+    if args.out:
+        heads = re.findall(r"(?m)^##\s+(.+)$", draft)
+        print(json.dumps({"draft_out": args.out, "characters": len(draft), "sections": heads,
+                          "hint": "baseline scaffold only: rewrite prose, resolve [[GAP]] items, "
+                                  "then build -> check -> verify"},
+                         ensure_ascii=False, indent=2))
+
+
+def cmd_diff(args):
+    base = pd_io.read_text(args.base)
+    revised = pd_io.read_text(args.revised)
+    track = pd_build.revision_track(base, revised)
+    track["base"] = Path(args.base).name
+    track["revised"] = Path(args.revised).name
+    if args.out:
+        pd_io.dump_json(args.out, track)
+    print(json.dumps(track, ensure_ascii=False, indent=2))
+    raise SystemExit(0)
+
+
+def cmd_run(args):
+    case_path = Path(args.case)
+    input_dir = Path(args.input_dir) if args.input_dir else case_path.parent
+    work_dir = Path(args.work)
+    out_dir = Path(args.out)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    case = pd_io.load_json(case_path)
+    task_text = _task_text_for(case, case_path, args.task)
+    cards_obj = pd_extract.build_cards(case, input_dir=input_dir if input_dir.is_dir() else None,
+                                       extras=args.extra or [])
+    cards_path = work_dir / "cards.json"
+    pd_io.dump_json(cards_path, cards_obj)
+    brief_path = work_dir / "brief.md"
+    pd_io.write_text(brief_path, pd_build.build_brief(case, cards_obj, task_text=task_text))
+    notes_path = Path(args.notes) if args.notes else (work_dir / "notes.json")
+    if notes_path.is_file():
+        notes = pd_io.load_json(notes_path)
+        notes_source = notes_path.name
+    else:
+        notes, _meta = _init_notes(case, task_text)
+        pd_io.dump_json(notes_path, notes)
+        notes_source = "generated:" + notes_path.name
+    auto_path = work_dir / "autodraft.md"
+    draft_path = Path(args.draft) if args.draft else (work_dir / "draft.md")
+    auto_written = False
+    if not draft_path.is_file():
+        draft_path = work_dir / "draft.md"
+        auto_text = pd_build.compose_auto_draft(case, cards_obj, notes, task_text=task_text)
+        pd_io.write_text(auto_path, auto_text)
+        pd_io.write_text(draft_path, auto_text)
+        draft_source = "auto_generated"
+        auto_written = True
+    else:
+        draft_source = "existing"
+    base_path = None
+    if not auto_written:
+        if args.base_draft:
+            base_path = Path(args.base_draft)
+        elif auto_path.is_file() and auto_path.resolve() != draft_path.resolve():
+            base_path = auto_path
+    base_text = pd_io.read_text(base_path) if base_path and base_path.is_file() else None
+    draft_text = pd_io.read_text(draft_path)
+    if base_text is not None and base_text == draft_text:
+        base_text = None
+    comp = pd_build.compile_draft(case, cards_obj, draft_text, notes,
+                                  draft_name=draft_path.name, task_text=task_text,
+                                  base_text=base_text,
+                                  base_name=base_path.name if base_text is not None else None)
+    files = pd_build.write_outputs(out_dir, comp)
+    res = comp["result"]
+    summary = res["checks"]["summary"]
+    out = {
+        "case_id": res["case_id"],
+        "status": res["status"],
+        "draft": str(draft_path),
+        "draft_source": draft_source,
+        "notes_source": notes_source,
+        "work_files": [str(cards_path), str(brief_path), str(notes_path)],
+        "out_dir": str(out_dir),
+        "files": [Path(f).name for f in files],
+        "sections": _section_headings(res),
+        "findings": summary["counts_by_code"],
+        "severity": summary["counts_by_severity"],
+        "gaps": len(res["gaps"]),
+        "traceability": summary.get("traceability"),
+        "contract_fields": len(res["contract_fill"]),
+        "contract_fill": {k: v["source"] for k, v in res["contract_fill"].items()},
+        "constraints": res.get("constraints") or {},
+    }
+    if res.get("revision"):
+        out["revision_summary"] = res["revision"]["summary"]
+    if auto_written:
+        out["note"] = ("No draft existed: a deterministic scaffold was built from evidence cards and "
+                       "compiled. Rewrite /app/work/draft.md with proper prose, resolve [GAP] items, "
+                       "then re-run `run` (it reuses your draft and diffs against autodraft.md).")
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    raise SystemExit(0)
+
+
 def cmd_demo(args):
     import pd_demo
     report = pd_demo.run_demo(args.out, args.assets)
@@ -296,6 +477,17 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="paperdraft",
                                  description="Evidence-traceable scientific paper drafting toolkit")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("run", help="one-command pipeline: cards -> brief -> notes -> draft scaffold -> build")
+    p.add_argument("--case", default="/input/case.json")
+    p.add_argument("--input-dir")
+    p.add_argument("--work", default="/app/work")
+    p.add_argument("--out", default="/app/output")
+    p.add_argument("--notes")
+    p.add_argument("--draft")
+    p.add_argument("--base-draft")
+    p.add_argument("--task")
+    p.add_argument("--extra", action="append", default=[])
+    p.set_defaults(func=cmd_run)
     p = sub.add_parser("inspect", help="summarize case.json, contract fields, materials and references")
     p.add_argument("case")
     p.add_argument("--input-dir")
@@ -323,6 +515,8 @@ def main(argv=None):
     p.add_argument("--cards", required=True)
     p.add_argument("--draft", required=True)
     p.add_argument("--notes")
+    p.add_argument("--task")
+    p.add_argument("--base-draft")
     p.add_argument("--out", default="/app/output")
     p.set_defaults(func=cmd_build)
     p = sub.add_parser("check", help="validate result.json against the contract and re-run checks")
@@ -330,6 +524,7 @@ def main(argv=None):
     p.add_argument("--cards", required=True)
     p.add_argument("--result", required=True)
     p.add_argument("--manuscript")
+    p.add_argument("--task")
     p.add_argument("--cite-style", choices=["numeric", "author-year"], default="numeric")
     p.set_defaults(func=cmd_check)
     p = sub.add_parser("verify", help="rebuild in a temp dir and compare bytes with --out")
@@ -337,8 +532,24 @@ def main(argv=None):
     p.add_argument("--cards", required=True)
     p.add_argument("--draft", required=True)
     p.add_argument("--notes")
+    p.add_argument("--task")
+    p.add_argument("--base-draft")
     p.add_argument("--out", required=True)
     p.set_defaults(func=cmd_verify)
+    p = sub.add_parser("autodraft", help="deterministic baseline draft composed from evidence cards")
+    p.add_argument("case")
+    p.add_argument("--cards")
+    p.add_argument("--notes")
+    p.add_argument("--input-dir")
+    p.add_argument("--task")
+    p.add_argument("--extra", action="append", default=[])
+    p.add_argument("--out")
+    p.set_defaults(func=cmd_autodraft)
+    p = sub.add_parser("diff", help="sentence-level diff between a base and revised draft")
+    p.add_argument("--base", required=True)
+    p.add_argument("--revised", required=True)
+    p.add_argument("--out")
+    p.set_defaults(func=cmd_diff)
     p = sub.add_parser("demo", help="run the fictional synthetic demo")
     p.add_argument("out")
     p.add_argument("--assets")

@@ -44,7 +44,13 @@ FIELD_NAME_KEYS = ["name", "field", "key", "id", "path", "title"]
 
 TASK_TEXT_KEYS = {"task", "tasks", "instruction", "instructions", "prompt", "prompts",
                   "brief", "requirement", "requirements", "description", "goal",
-                  "objective", "user_request", "request"}
+                  "objective", "user_request", "request", "constraint", "constraints",
+                  "format", "formats", "deliverable", "deliverables", "rules", "spec",
+                  "word_limit", "word_count", "length", "section_requirements",
+                  "paper_type", "genre", "venue", "style", "language", "audience"}
+
+MATERIAL_CONTAINERS = {"materials", "material", "references", "bibliography", "figures",
+                       "tables", "datasets", "data", "records", "inputs", "supplementary"}
 
 REQUIREMENT_CUES = [
     "包含", "包括", "含", "需", "须", "要求", "附", "至少", "至少含", "写明", "给出",
@@ -54,7 +60,8 @@ REQUIREMENT_CUES = [
     "section", "sections", "format", "template", "comprise", "comprising", "consist",
 ]
 
-SCHEMA_WRAPPERS = ("fields", "schema", "outputs", "required_fields", "items", "result_fields")
+SCHEMA_WRAPPERS = ("fields", "schema", "outputs", "required_fields", "items", "result_fields",
+                   "output_contract", "outputContract", "contract")
 
 
 def read_text(path):
@@ -218,6 +225,22 @@ def _parse_field_spec(name, spec, default_req=True):
     return {"field": str(name), "required": req, "description": str(desc)[:400]}
 
 
+def _flatten_props(prefix, node, out, depth=0):
+    """Flatten nested JSON-Schema object properties into dotted field paths."""
+    if depth > 3 or not isinstance(node, dict):
+        return
+    props = node.get("properties") if isinstance(node.get("properties"), dict) else None
+    if not props:
+        return
+    req_list = node.get("required") if isinstance(node.get("required"), list) else None
+    for name, spec in props.items():
+        path = prefix + "." + str(name) if prefix else str(name)
+        req = True if req_list is None else (name in req_list)
+        out.append(_parse_field_spec(path, spec, req))
+        if isinstance(spec, dict) and isinstance(spec.get("properties"), dict):
+            _flatten_props(path, spec, out, depth + 1)
+
+
 def parse_contract(value, _depth=0):
     fields = []
     if _depth > 3 or value is None:
@@ -226,9 +249,15 @@ def parse_contract(value, _depth=0):
         props = value.get("properties") if isinstance(value.get("properties"), dict) else None
         req_list = value.get("required") if isinstance(value.get("required"), list) else None
         if props:
-            for name, spec in props.items():
-                req = (True if req_list is None else name in req_list)
-                fields.append(_parse_field_spec(name, spec, req))
+            if any(isinstance(spec, dict) and isinstance(spec.get("properties"), dict)
+                   for spec in props.values()):
+                nested = []
+                _flatten_props("", value, nested, _depth + 1)
+                fields.extend(nested)
+            else:
+                for name, spec in props.items():
+                    req = (True if req_list is None else name in req_list)
+                    fields.append(_parse_field_spec(name, spec, req))
         elif any(k in value and isinstance(value[k], (dict, list)) for k in SCHEMA_WRAPPERS) and all(
                 k in SCHEMA_WRAPPERS or k in ("notes", "note", "description", "title", "version",
                                               "instructions", "hints") for k in value):
@@ -292,8 +321,12 @@ def collect_task_text(case):
 
     def walk(node, key=""):
         if isinstance(node, dict):
+            if key in MATERIAL_CONTAINERS:
+                return
             for k, v in node.items():
                 kl = str(k).lower()
+                if kl in MATERIAL_CONTAINERS:
+                    continue
                 if kl in TASK_TEXT_KEYS or kl in ("output_contract", "outputcontract", "contract"):
                     walk(v, kl)
                 elif isinstance(v, (dict, list)):
@@ -313,6 +346,169 @@ def collect_task_text(case):
         if fld.get("description"):
             parts.append(fld["description"])
     return "\n".join(parts)
+
+
+def gather_task_text(case, case_path):
+    """Instruction text from case.json plus a sibling task.md (never evidence)."""
+    text = collect_task_text(case)
+    task_md = Path(case_path).parent / "task.md" if case_path else None
+    if task_md is not None and task_md.is_file():
+        try:
+            extra = read_text(task_md).strip()
+        except Exception:
+            extra = ""
+        if extra:
+            text = (text + "\n" + extra).strip()
+    return text
+
+
+def parse_contract_from_text(text):
+    """Best-effort conservative contract extraction from task.md wording."""
+    raw = str(text or "")
+    fields = []
+    for m in re.finditer(r"```(?:json)?\s*(\{.*?\})\s*```", raw, re.S):
+        try:
+            obj = json.loads(m.group(1))
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and ("output_contract" in obj or "properties" in obj):
+            cand = obj.get("output_contract", obj)
+            fields = parse_contract(cand)
+            if fields:
+                return fields
+    header = None
+    for line in raw.splitlines():
+        if not line.strip().startswith("|"):
+            header = None
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        low = [c.lower() for c in cells]
+        if header is None and any(re.search(r"字段|field|字段名|key|输出", c) for c in low) and \
+                any(re.search(r"说明|description|要求|含义|类型|格式", c) for c in low):
+            header = low
+            continue
+        if header is not None and any(re.fullmatch(r"-{2,}:?", c) for c in cells):
+            continue
+        if header is not None and cells:
+            name = cells[0].strip("`* ")
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{1,40}|[\u4e00-\u9fff_]{2,20}", name):
+                desc = cells[1] if len(cells) > 1 else ""
+                req = not ("optional" in desc.lower() or "可选" in desc)
+                fields.append({"field": name, "required": req, "description": desc[:400]})
+    m = re.search(r"(?:输出字段|输出契约|output_contract|输出要求|Output fields)[:：]\s*([^\n]+)", raw, re.I)
+    if not fields and m:
+        for tok in re.findall(r"`([^`]+)`", m.group(1)):
+            fields.append({"field": tok.strip(), "required": True, "description": ""})
+    seen, uniq = set(), []
+    for fld in fields:
+        if fld["field"] not in seen:
+            seen.add(fld["field"])
+            uniq.append(fld)
+    return uniq
+
+
+def resolve_contract(case, task_text=""):
+    fields = contract_fields(case)
+    if fields:
+        return fields, find_contract(case)[1]
+    if task_text:
+        parsed = parse_contract_from_text(task_text)
+        if parsed:
+            return parsed, "task_text"
+    return [], None
+
+
+_ABSTRACT_LIMIT_PATTERNS = [
+    r"(?:abstract|abstracts|摘要)[^.\n]{0,40}?(?:≤|<=|不超过|最多|at most|no more than|max(?:imum)?(?:\s+of)?|within|限(?:于)?|控制在)\s*(\d[\d,]*)\s*(?:words?|词|字)",
+    r"(?:abstract|abstracts|摘要)[^.\n]{0,40}?(\d[\d,]*)\s*(?:words?|词|字)\s*(?:or (?:less|fewer)|max(?:imum)?|以内|以下|内)",
+    r"(?:abstract|abstracts|摘要)[^.\n]{0,40}?(?:must|should|shall)\s+(?:be\s+)?(?:no more than\s+|under\s+|within\s+|at most\s+)?(\d[\d,]*)\s*(?:words?|词|字)",
+]
+_RANGE_PATTERNS = [
+    r"(\d[\d,]*)\s*(?:[-–—~至到]|to)\s*(\d[\d,]*)\s*(?:words?|词|字)",
+    r"between\s+(\d[\d,]*)\s+and\s+(\d[\d,]*)\s+words?",
+]
+_MAX_WORDS_PATTERNS = [
+    r"(?:total|manuscript|paper|全文|正文|稿件)?[^.\n]{0,24}?(?:≤|<=|不超过|at most|no more than|within|no longer than)\s*(\d[\d,]*)\s*(?:words?|词|字)",
+    r"(?:total|manuscript|paper|全文|正文|稿件)[^.\n]{0,24}?(\d[\d,]*)\s*(?:words?|词|字)\s*(?:or (?:less|fewer)|max(?:imum)?|以内|以下|内)",
+]
+_MIN_WORDS_PATTERNS = [
+    r"[^.\n]{0,24}?(?:≥|>=|不少于|至少|at least|no fewer than|no less than)\s*(\d[\d,]*)\s*(?:words?|词|字)",
+]
+
+
+def _clause_before(raw, pos):
+    seg = raw[max(0, pos - 30):pos]
+    seg = re.split(r"[，,。.;；\n]", seg)[-1]
+    return seg.lower()
+
+
+def _clause_at(raw, pos):
+    seg = re.split(r"[，,。.;；\n]", raw[:pos])[-1]
+    return seg.lower()
+
+
+def detect_constraints(text):
+    """Detect explicit, deterministic constraints stated in task wording."""
+    raw = str(text or "")
+    out = {}
+    for pat in _ABSTRACT_LIMIT_PATTERNS:
+        m = re.search(pat, raw, re.I)
+        if m:
+            out["abstract_word_limit"] = int(m.group(1).replace(",", ""))
+            break
+    for pat in _RANGE_PATTERNS:
+        m = re.search(pat, raw, re.I)
+        if m:
+            pre = _clause_before(raw, m.start())
+            if "abstract_word_limit" not in out and re.search(r"abstract|摘要", _clause_at(raw, m.end())):
+                out.setdefault("abstract_word_min", int(m.group(1).replace(",", "")))
+                out.setdefault("abstract_word_limit", int(m.group(2).replace(",", "")))
+            else:
+                out.setdefault("min_words", int(m.group(1).replace(",", "")))
+                out.setdefault("max_words", int(m.group(2).replace(",", "")))
+            break
+    if "max_words" not in out:
+        done = False
+        for pat in _MAX_WORDS_PATTERNS:
+            for m in re.finditer(pat, raw, re.I):
+                pre = _clause_at(raw, m.end())
+                val = int(m.group(1).replace(",", ""))
+                if re.search(r"abstract|摘要", pre):
+                    if "abstract_word_limit" not in out:
+                        out["abstract_word_limit"] = val
+                    continue
+                out.setdefault("max_words", val)
+                done = True
+                break
+            if done:
+                break
+    if "min_words" not in out:
+        for pat in _MIN_WORDS_PATTERNS:
+            m = re.search(pat, raw, re.I)
+            if m:
+                pre = _clause_at(raw, m.end())
+                if not re.search(r"abstract|摘要", pre):
+                    out.setdefault("min_words", int(m.group(1).replace(",", "")))
+                break
+    if re.search(r"作者[-－—]年份|著者[-－—]出版年|author[-\s]?year|harvard|\bAPA\b", raw, re.I):
+        out["cite_style"] = "author-year"
+    elif re.search(r"数字(?:编号|顺序|上标)?(?:制|格式)|顺序编码|numeric|vancouver|numbered\s+citations?|"
+                   r"引用(?:格式|风格)[^\n]{0,12}(?:数字|\[\d|方括号)", raw, re.I):
+        out["cite_style"] = "numeric"
+    if re.search(r"(?:用|以|使用|撰写|写作|write|written|draft|prepare)[^\n]{0,14}(?:中文|汉语)|"
+                 r"Chinese\s+(?:manuscript|paper|abstract|draft)", raw, re.I):
+        out["language"] = "zh"
+    elif re.search(r"(?:用|以|使用|撰写|写作|in|write|written|draft|prepare)[^\n]{0,20}?\b(?:英文|English)\b|"
+                   r"English\s+(?:manuscript|paper|abstract|draft)", raw, re.I):
+        out["language"] = "en"
+    return out
+
+
+def count_words(text):
+    """Deterministic word count: ASCII words plus one per CJK character."""
+    body = re.sub(r"\[GAP:[^\]]*\]", " ", str(text or ""))
+    return len(re.findall(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*", body)) + \
+        len(re.findall(r"[\u4e00-\u9fff]", body))
 
 
 def has_path(obj, path):

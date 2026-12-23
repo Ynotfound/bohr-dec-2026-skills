@@ -883,5 +883,597 @@ class TestRobustness(Base):
             self.assertEqual(res["checks"]["summary"]["counts_by_severity"]["high"], 0)
 
 
+class TestSearchAndDocsChecks(unittest.TestCase):
+    def test_constraints_and_count_words(self):
+        cons = pd_io.detect_constraints(
+            "Write in English with numbered citations [1]. Abstract must be 250 words or fewer. "
+            "The manuscript should be 2000-3000 words.")
+        self.assertEqual(cons, {"abstract_word_limit": 250, "min_words": 2000, "max_words": 3000,
+                                "cite_style": "numeric", "language": "en"})
+        zh = pd_io.detect_constraints("摘要不超过300字，全文不少于3000字，采用作者-年份引用格式。")
+        self.assertEqual(zh.get("abstract_word_limit"), 300)
+        self.assertEqual(zh.get("min_words"), 3000)
+        self.assertNotIn("max_words", zh)
+        self.assertEqual(zh.get("cite_style"), "author-year")
+        none = pd_io.detect_constraints("This helper improves the method for writing papers.")
+        self.assertEqual(none, {})
+        self.assertEqual(pd_io.count_words("Draft text [GAP: pending] with 12 numbers."), 5)
+        self.assertEqual(pd_io.count_words("草稿文本 with two words"), 7)
+
+    def test_nested_contract_and_task_md_contract(self):
+        nf = pd_io.parse_contract({"output_contract": {"type": "object",
+            "properties": {"result": {"type": "object", "properties": {
+                "manuscript": {"type": "string"}, "notes": {"type": "array"}}},
+                "case_id": {"type": "string"}}, "required": ["result", "case_id"]}})
+        self.assertEqual(sorted(f["field"] for f in nf),
+                         ["case_id", "result", "result.manuscript", "result.notes"])
+        table = ("Output fields:\n\n| Field | Description |\n| --- | --- |\n"
+                 "| manuscript | full draft |\n| citations | list of refs |\n")
+        self.assertEqual(sorted(f["field"] for f in pd_io.parse_contract_from_text(table)),
+                         ["citations", "manuscript"])
+        fenced = ('```json\n{"output_contract": {"properties": {"draft": {"type": "string"}, '
+                  '"checks": {"type": "array"}}, "required": ["draft"]}}\n```\n')
+        self.assertEqual([f["field"] for f in pd_io.parse_contract_from_text(fenced)],
+                         ["draft", "checks"])
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "case.json").write_text(json.dumps({
+                "case_id": "t-1", "task": "Draft a paper.",
+                "materials": {"notes": ["Abstract wording in materials must not be treated as instruction."]},
+            }), encoding="utf8")
+            (tmp / "task.md").write_text("Task instructions.\n\n" + table, encoding="utf8")
+            case = pd_io.load_json(tmp / "case.json")
+            text = pd_io.gather_task_text(case, tmp / "case.json")
+            self.assertNotIn("Abstract wording in materials", text)
+            self.assertIn("Output fields", text)
+            fields, source = pd_io.resolve_contract(case, text)
+            self.assertEqual(source, "task_text")
+            self.assertEqual(sorted(f["field"] for f in fields), ["citations", "manuscript"])
+            (tmp / "task.md").write_text(fenced, encoding="utf8")
+            fields2, source2 = pd_io.resolve_contract(case, pd_io.gather_task_text(case, tmp / "case.json"))
+            self.assertEqual(source2, "task_text")
+            self.assertEqual([f["field"] for f in fields2], ["draft", "checks"])
+
+    def test_cjk_field_token_mapping(self):
+        expect = {"稿件全文": "@manuscript", "摘要": "@abstract", "覆盖章节": "@sections",
+                  "引用文献": "@references", "证据映射": "@evidence_map",
+                  "待人工确认事项": "@needs_human_review", "不确定说明": "@uncertainty",
+                  "完成状态": "@status", "修改记录": "@changes"}
+        for name, tok in expect.items():
+            self.assertEqual(pd_build.token_for_field(name), tok, name)
+        self.assertEqual(pd_build.token_for_field("revision_log"), "@changes")
+        self.assertEqual(pd_build.token_for_field("final_text"), "@manuscript")
+
+
+class TestNewQualityChecks(unittest.TestCase):
+    def test_caption_checks(self):
+        caps = pd_check.check_captions([
+            {"heading": "Results", "canonical": ["results"],
+             "text": "Figure 1. Caption one.\nFigure 2. Caption two.\nSee Figure 1 and Figure 3."}])
+        codes = sorted(set(f["code"] for f in caps))
+        self.assertIn("CAPTION_UNCITED", codes)
+        self.assertIn("CAPTION_UNDEFINED", codes)
+        self.assertNotIn("CAPTION_SEQUENCE_GAP", codes)
+        seq = pd_check.check_captions([
+            {"heading": "Results", "canonical": ["results"],
+             "text": "Figure 1. Caption one.\nFigure 3. Caption three.\nSee Figure 1 and Figure 3."}])
+        self.assertIn("CAPTION_SEQUENCE_GAP", [f["code"] for f in seq])
+        dup = pd_check.check_captions([
+            {"heading": "Results", "canonical": ["results"],
+             "text": "Table 1. First caption.\nTable 1. Second caption.\nTable 1 shows it."}])
+        self.assertIn("CAPTION_DUPLICATE", [f["code"] for f in dup])
+
+    def test_heading_word_limit_and_terminology(self):
+        hs = pd_check.check_heading_structure([
+            {"heading": "Results", "canonical": ["results"], "text": "Text."},
+            {"heading": "Methods", "canonical": ["methods"], "text": ""},
+            {"heading": "Results", "canonical": ["results"], "text": "More."}])
+        codes = set(f["code"] for f in hs)
+        self.assertTrue({"EMPTY_SECTION", "DUPLICATE_SECTION", "SECTION_ORDER"} <= codes, codes)
+        wl = pd_check.check_word_limits([
+            {"heading": "Abstract", "canonical": ["abstract"], "text": " ".join(["word"] * 30)},
+            {"heading": "Body", "canonical": ["methods"], "text": " ".join(["word"] * 60)}],
+            {"abstract_word_limit": 20, "max_words": 70})
+        self.assertIn("WORD_LIMIT_EXCEEDED", [f["code"] for f in wl])
+        wl2 = pd_check.check_word_limits([
+            {"heading": "Abstract", "canonical": ["abstract"], "text": "too short"}],
+            {"abstract_word_min": 5})
+        self.assertIn("WORD_LIMIT_BELOW", [f["code"] for f in wl2])
+        ok = pd_check.check_terminology([
+            {"heading": "Body", "canonical": ["results"], "text": "Nitrate loss fell. nitrate loss stayed low."}],
+            {"nitrate loss": ["nitrate loss"]})
+        self.assertEqual(ok, [])
+        bad = pd_check.check_terminology([
+            {"heading": "Body", "canonical": ["results"], "text": "Nitrate loss fell. N-loss stayed low."}],
+            {"nitrate loss": ["N-loss"]})
+        self.assertEqual(bad[0]["code"], "TERM_INCONSISTENT")
+        self.assertEqual(bad[0]["severity"], "low")
+
+    def test_duplicate_reference_abbr_order_and_citation_support(self):
+        idx = pd_check.index_cards({"cards": [
+            {"id": "E001", "kind": "reference", "ref_key": "R1", "raw": "ref one",
+             "fields": {"title": "A sufficiently distinctive wetland study title", "year": "2020",
+                        "doi": "10.1000/dup"}},
+            {"id": "E002", "kind": "reference", "ref_key": "R2", "raw": "ref two",
+             "fields": {"title": "Another sufficiently distinctive wetland study", "year": "2021",
+                        "doi": "10.1000/dup"}},
+            {"id": "E003", "kind": "reference", "ref_key": "R3", "raw": "ref three",
+             "fields": {"title": "Biochar surface chemistry and anion retention", "year": "2022",
+                        "doi": "10.1000/other"}},
+        ]})
+        dup = pd_check.check_duplicate_references(idx)
+        self.assertEqual([f["code"] for f in dup], ["DUPLICATE_REFERENCE"])
+        self.assertEqual(dup[0]["severity"], "medium")
+        ab = pd_check.check_abbreviations([
+            {"heading": "Body", "canonical": ["results"],
+             "text": "The DOC value rose. Dissolved organic carbon (DOC) increased."}])
+        codes = [f["code"] for f in ab]
+        self.assertIn("ABBR_USED_BEFORE_DEFINITION", codes)
+        weak = pd_check.check_citation_support([
+            {"section": "Intro", "claim": "Weather patterns shifted over the decade.", "citations": ["R3"]}], idx)
+        self.assertEqual(weak[0]["code"], "CITATION_WEAK_MATCH")
+        report_ok = pd_check.run_all({"cards": [
+            {"id": "E001", "kind": "reference", "ref_key": "R3", "raw": "ref three",
+             "fields": {"title": "Biochar surface chemistry and anion retention", "year": "2022"}}]},
+            [{"heading": "Intro", "canonical": ["introduction"],
+              "text": "Weather patterns shifted over the decade [1]."}],
+            [{"section": "Intro", "claim": "Weather patterns shifted over the decade.",
+              "evidence": [], "citations": ["R3"]}], [], flags={"ignore_citation_support": True})
+        self.assertNotIn("CITATION_WEAK_MATCH", report_ok["summary"]["counts_by_code"])
+        report_bad = pd_check.run_all({"cards": [
+            {"id": "E001", "kind": "reference", "ref_key": "R3", "raw": "ref three",
+             "fields": {"title": "Biochar surface chemistry and anion retention", "year": "2022"}}]},
+            [{"heading": "Intro", "canonical": ["introduction"],
+              "text": "Weather patterns shifted over the decade [1]."}],
+            [{"section": "Intro", "claim": "Weather patterns shifted over the decade.",
+              "evidence": [], "citations": ["R3"]}], [])
+        self.assertIn("CITATION_WEAK_MATCH", report_bad["summary"]["counts_by_code"])
+
+
+class TestAutoDraftAndRevision(Base):
+    def test_compose_auto_draft_is_deterministic_and_compiles(self):
+        case = load_sample()
+        cards = pd_extract.build_cards(case, input_dir=None)
+        notes = json.loads((ASSETS / "sample_notes.json").read_text("utf8"))
+        d1 = pd_build.compose_auto_draft(case, cards, notes)
+        d2 = pd_build.compose_auto_draft(case, cards, notes)
+        self.assertEqual(d1, d2)
+        for needle in ("## Abstract", "## Materials and Methods", "## Results", "[E", "[@",
+                       "Figure 1.", "[[GAP:"):
+            self.assertIn(needle, d1)
+        self.assertNotIn("## References", d1)  # build adds References from cited keys
+        out = pd_build.compile_draft(case, cards, d1, notes, draft_name="draft.md")
+        res = out["result"]
+        self.assertEqual(res["checks"]["summary"]["counts_by_severity"]["high"], 0)
+        self.assertEqual(res["checks"]["summary"]["traceability"]["ratio"], 1.0)
+        self.assertEqual(res["checks"]["missing_sections"], [])
+        self.assertTrue(any(c["label"] == "Figure 1" for c in res["captions"]))
+        out2 = pd_build.compile_draft(case, cards, d1, notes, draft_name="draft.md")
+        self.assertEqual(out["manuscript_text"], out2["manuscript_text"])
+        self.assertIn("References", out["manuscript_text"])
+
+    def test_revision_tracking_and_refs_fallback(self):
+        case = load_sample()
+        cards = pd_extract.build_cards(case, input_dir=None)
+        notes = json.loads((ASSETS / "sample_notes.json").read_text("utf8"))
+        auto = pd_build.compose_auto_draft(case, cards, notes)
+        gap = "[[GAP: no material in the inputs supports this section]]"
+        ev = next(c["id"] for c in cards["cards"]
+                  if c["kind"] == "note" and "41.8%" in (c.get("raw") or ""))
+        revised = auto.replace(gap, f"Nitrate retention at 14 d was 41.8% under 2% biochar [{ev}].", 1)
+        out = pd_build.compile_draft(case, cards, revised, notes, draft_name="draft.md",
+                                     task_text=pd_io.gather_task_text(case, None),
+                                     base_text=auto, base_name="autodraft.md")
+        res = out["result"]
+        self.assertIn("revision", res)
+        self.assertEqual(res["revision"]["base_draft"], "autodraft.md")
+        s = res["revision"]["summary"]
+        self.assertGreaterEqual(s["changed"] + s["added"] + s["removed"], 1)
+        self.assertTrue(any("revision_summary" in c for c in res["changes"]))
+        self.assertIn("diff against base draft", " ".join(c.get("action", "") for c in res["changes"]))
+        self.assertEqual(pd_build.diff_texts("A one. B two.\n", "A one. C three.\nD four.\n")["summary"],
+                         {"added": 1, "removed": 0, "changed": 1, "unchanged": 1})
+
+        def nid(needle):
+            return next(c["id"] for c in cards["cards"]
+                        if c["kind"] == "note" and needle in (c.get("raw") or ""))
+
+        draft = (
+            "# T\n\n## Abstract\nNitrate retention at 14 d was 41.8%% under 2%% biochar [%s].\n\n"
+            "## Methods\nSynthetic sandy loam soil was amended with walnut-shell biochar at 0%%, 2%%, "
+            "and 5%% (w/w) [%s].\n\n## Results\nNitrate retention at 14 d was 41.8%% under 2%% biochar "
+            "[%s].\n\n## Discussion\nReplicate counts for the 2%% treatment were not recorded [%s].\n\n"
+            "## Limitations\nMicrobial biomass carbon increased from 112 to 168 mg/kg [%s].\n"
+            % (nid("41.8%"), nid("Synthetic sandy loam"), nid("41.8%"),
+               nid("Replicate counts"), nid("Microbial biomass")))
+        notes2 = {"sections_required": ["abstract", "methods", "results", "discussion",
+                                         "limitations", "references"],
+                  "cite_style": "numeric"}
+        out2 = pd_build.compile_draft(case, cards, draft, notes2, draft_name="draft.md",
+                                      task_text=pd_io.gather_task_text(case, None))
+        res2 = out2["result"]
+        self.assertIn("References", [s["heading"] for s in res2["sections"]])
+        self.assertIn("Zhang, L.", out2["manuscript_text"])
+        self.assertIn("Ibrahim, S.", out2["manuscript_text"])
+        self.assertTrue(any(c.get("listed_references") == ["R1", "R2", "R3", "R4"]
+                            for c in res2["changes"] if isinstance(c, dict)))
+        self.assertTrue(any("no citations were placed" in u for u in res2["uncertainty"]))
+        self.assertEqual(res2["checks"]["summary"]["counts_by_code"].get("REFERENCE_UNCITED"), 4)
+        self.assertEqual(res2["checks"]["summary"]["counts_by_severity"]["high"], 0)
+        self.assertEqual(res2["word_count"], pd_io.count_words(out2["manuscript_text"]))
+
+
+def _battery_case():
+    case = {
+        "meta": {"case_id": "synth-battery-02", "note": "fictional synthetic case"},
+        "task": "根据材料撰写一篇中文研究简报初稿，包含摘要、方法、结果、讨论与参考文献；"
+                "引用采用作者-年份格式；摘要不超过80字。",
+        "materials": {
+            "notes": [
+                "Fictional lab record: 钠离子电池硬碳负极在 0.5 C 倍率下首圈库仑效率为 82.4%，"
+                "循环 200 圈后容量保持率为 91.3%。",
+                "Fictional lab record: 对照样首圈库伦效率为 74.1%，循环 200 圈后容量保持率为 78.6%。",
+                "Fictional lab record: 电解液添加量为 2.0 wt%，测试温度为 25 °C；"
+                "首圈库仑效率在 3.0 wt% 条件下为 85.1%。",
+            ],
+            "figures": [{"label": "图 1", "caption": "不同添加剂含量下首圈库仑效率的变化（虚构示意）。"}],
+            "references": [
+                {"key": "C1", "authors": "陈明, 李华", "year": "2022",
+                 "title": "硬碳负极首圈库仑效率的测试方法", "journal": "虚构电池学报",
+                 "doi": "10.0000/fbj.2022.01"},
+                {"key": "C2", "authors": "Wang, Q.; Ito, R.", "year": "2021",
+                 "title": "Sodium-ion hard carbon electrolytes and initial Coulombic efficiency",
+                 "journal": "Fictional Energy Letters"},
+            ],
+        },
+        "output_contract": {"properties": {
+            "稿件全文": {"type": "string"}, "摘要": {"type": "string"},
+            "覆盖章节": {"type": "array", "items": {"type": "string"}},
+            "引用文献": {"type": "array"}, "证据映射": {"type": "array"},
+            "待人工确认事项": {"type": "array"}, "不确定说明": {"type": "array"},
+            "完成状态": {"type": "string"}},
+            "required": ["稿件全文", "摘要", "覆盖章节", "引用文献", "证据映射",
+                         "待人工确认事项", "不确定说明", "完成状态"]},
+    }
+    return case
+
+
+def _battery_draft(cards):
+    def nid(needle):
+        return next(c["id"] for c in cards["cards"]
+                    if c["kind"] == "note" and needle in (c.get("raw") or ""))
+    n1, n2, n3 = nid("82.4"), nid("74.1"), nid("2.0 wt%")
+    return (
+        "# 硬碳负极添加剂对首圈库仑效率的影响（虚构样例）\n\n"
+        "## 摘要\n在 0.5 C 倍率下，含 2.0 wt% 添加剂的硬碳负极首圈库仑效率为 82.4%，"
+        f"循环 200 圈后容量保持率为 91.3% [{n1},{n3}] [@C1]。\n\n"
+        f"## 方法\n电解液添加量为 2.0 wt%，测试温度为 25 °C [{n3}]。\n\n"
+        f"## 结果\n对照样首圈库伦效率为 74.1%，循环 200 圈后容量保持率为 78.6% [{n2}]。\n"
+        f"在 3.0 wt% 条件下首圈库仑效率为 85.1% [{n3}]。\n"
+        f"在 0.5 C 倍率下，2.0 wt% 添加剂样品循环 200 圈后容量保持率为 91.3% [{n1},{n3}]。\n\n"
+        f"## 讨论\n添加剂使首圈库仑效率从 74.1% 提高到 82.4%，与已有报道一致 [{n1},{n2}] [@C2]。\n\n"
+        "## 参考文献\n")
+
+
+def _wetland_case():
+    return {
+        "case_id": "synth-wetland-03",
+        "instructions": "Draft a short research note in English with sections Abstract, Introduction, "
+                        "Methods, Results, Discussion. Use numeric citations. Include a Table 1 caption "
+                        "and cite it in the text. Abstract must be 40 words or fewer. Keep the manuscript "
+                        "within 100-600 words.",
+        "materials": {
+            "field_notes": [
+                "Fictional wetland record: nitrous oxide flux from restored plots was 3.4 mg m-2 d-1 "
+                "in 2023, compared with 5.8 mg m-2 d-1 in drained plots.",
+                "Fictional wetland record: water table depth averaged 12 cm in restored plots and 38 cm "
+                "in drained plots during the 2023 survey.",
+                "Fictional wetland record: the 2024 resampling covered only two restored plots, and no "
+                "error estimate was recorded.",
+            ],
+            "tables": {"flux_summary": [{"plot": "restored", "flux": 3.4, "wt_cm": 12},
+                                        {"plot": "drained", "flux": 5.8, "wt_cm": 38}]},
+            "figures": [{"label": "Table 1",
+                         "caption": "Nitrous oxide flux and water table depth by plot type (fictional)."}],
+            "references": [
+                {"key": "W1", "authors": "Lopez, M.; Chen, Y.", "year": "2020",
+                 "title": "Water table depth controls nitrous oxide flux in restored wetlands",
+                 "journal": "Fictional Wetlands", "doi": "10.0000/fw.2020.03"},
+                {"key": "W2", "authors": "Ahmed, S.", "year": "2019",
+                 "title": "Nitrous oxide emissions after wetland restoration",
+                 "journal": "Fictional Biogeochemistry", "doi": "10.0000/fb.2019.11"},
+            ],
+        },
+        "output_contract": {"properties": {
+            "final_text": {"type": "string"}, "abstract": {"type": "string"},
+            "sections": {"type": "array"}, "references": {"type": "array"},
+            "checks_note": {"type": "object"}, "revision_log": {"type": "array"},
+            "status": {"type": "string"}},
+            "required": ["final_text", "abstract", "sections", "references", "status"]},
+    }
+
+
+def _wetland_draft(cards):
+    def cid(kind, needle):
+        return next(c["id"] for c in cards["cards"]
+                    if c["kind"] == kind and needle in (c.get("raw") or ""))
+    n1, n2, n3 = cid("note", "3.4 mg"), cid("note", "12 cm"), cid("note", "2024")
+    cap = next(c["id"] for c in cards["cards"] if c["kind"] == "caption")
+    return (
+        "# Wetland restoration and nitrous oxide flux (fictional note)\n\n"
+        f"## Abstract\nRestored plots showed lower nitrous oxide flux (3.4 mg m-2 d-1) than drained "
+        f"plots (5.8 mg m-2 d-1) in 2023 [{n1}] [@W1].\n\n"
+        "## Introduction\nWetland restoration may reduce nitrous oxide emissions [@W2]. Water table "
+        "depth is a candidate control on nitrous oxide flux [@W1].\n\n"
+        f"## Methods\nWe surveyed restored and drained plots in 2023, when water table depth averaged "
+        f"12 cm and 38 cm respectively [{n2}].\n\n"
+        f"## Results\nTable 1. Nitrous oxide flux and water table depth by plot type (fictional) [{cap}].\n"
+        "Table 1 reports nitrous oxide flux and water table depth by plot type.\n"
+        f"Nitrous oxide flux from restored plots was 3.4 mg m-2 d-1, compared with 5.8 mg m-2 d-1 in "
+        f"drained plots [{n1}].\nThe 2024 resampling covered only two restored plots and no error estimate "
+        f"was recorded [{n3}].\n\n"
+        "## Discussion\nLower nitrous oxide flux in restored plots is consistent with water table depth "
+        "as a control [@W1].\n")
+
+
+class TestSyntheticCases(Base):
+    def test_two_distinct_fictional_cases_drive_their_own_outputs(self):
+        b_case = _battery_case()
+        c_case = _wetland_case()
+        results = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            for tag, case in (("battery", b_case), ("wetland", c_case)):
+                base = tmp / tag
+                inp = self.make_input(base, case=case)
+                cp = run_cli("run", "--case", inp / "case.json", "--work", base / "work",
+                             "--out", base / "out")
+                self.assertEqual(cp.returncode, 0, cp.stderr)
+                info = json.loads(cp.stdout)
+                self.assertEqual(info["case_id"], case.get("case_id") or case["meta"]["case_id"])
+                self.assertEqual(info["draft_source"], "auto_generated")
+                res = json.loads((base / "out" / "result.json").read_text("utf8"))
+                results[tag] = (info, res, (base / "out" / "manuscript.md").read_text("utf8"))
+            b_info, b_res, b_ms = results["battery"]
+            c_info, c_res, c_ms = results["wetland"]
+            self.assertEqual(b_res["case_id"], "synth-battery-02")
+            self.assertEqual(c_res["case_id"], "synth-wetland-03")
+            self.assertIn("82.4%", b_ms)
+            self.assertIn("91.3%", b_ms)
+            self.assertNotIn("3.4 mg", b_ms)
+            self.assertNotIn("field_notes", json.dumps(b_res, ensure_ascii=False))
+            self.assertIn("3.4 mg", c_ms)
+            self.assertIn("Table 1. Nitrous oxide flux", c_ms)
+            self.assertNotIn("82.4%", c_ms)
+            self.assertNotIn("硬碳", c_ms)
+            for name in ("稿件全文", "摘要", "覆盖章节", "引用文献", "证据映射",
+                         "待人工确认事项", "不确定说明", "完成状态"):
+                self.assertIn(name, b_res)
+                self.assertTrue(str(b_res[name]).strip() not in ("", "None"), name)
+            for name in ("final_text", "abstract", "sections", "references",
+                         "checks_note", "revision_log", "status"):
+                self.assertIn(name, c_res)
+                self.assertTrue(str(c_res[name]).strip() not in ("", "None"), name)
+            self.assertEqual(b_res["checks"]["summary"]["counts_by_severity"]["high"], 0)
+            self.assertEqual(c_res["checks"]["summary"]["counts_by_severity"]["high"], 0)
+            self.assertEqual(b_res["constraints"].get("abstract_word_limit"), 80)
+            self.assertEqual(b_res["constraints"].get("cite_style"), "author-year")
+            self.assertEqual(c_res["constraints"],
+                             {"abstract_word_limit": 40, "min_words": 100, "max_words": 600,
+                              "cite_style": "numeric", "language": "en"})
+            b_map = json.dumps(b_res["evidence_map"], ensure_ascii=False)
+            c_map = json.dumps(c_res["evidence_map"], ensure_ascii=False)
+            self.assertIn("$.materials.notes", b_map)
+            self.assertNotIn("field_notes", b_map)
+            self.assertIn("$.materials.field_notes", c_map)
+            self.assertNotIn("study_notes", c_map)
+            self.assertIn("稿件全文", b_res)
+            self.assertNotIn("final_text", b_res)
+            self.assertIn("final_text", c_res)
+            self.assertNotIn("稿件全文", c_res)
+            self.assertEqual(b_info["out_dir"], str(tmp / "battery" / "out"))
+
+    def test_chinese_case_build_math_without_notes(self):
+        case = _battery_case()
+        cards = pd_extract.build_cards(case, None)
+        draft = _battery_draft(cards)
+        with tempfile.TemporaryDirectory() as tmp:
+            cp, tmp, inp, _, _ = self.build(tmp, draft, case=case, cards_obj=cards)
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            res = self.read_result(tmp)
+            self.assertEqual(res["case_id"], "synth-battery-02")
+            self.assertEqual(res["checks"]["summary"]["counts_by_severity"]["high"], 0)
+            self.assertNotIn("CLAIM_EVIDENCE_MISMATCH", res["checks"]["summary"]["counts_by_code"])
+            self.assertNotIn("EMPTY_SECTION", res["checks"]["summary"]["counts_by_code"])
+            for name in ("稿件全文", "摘要", "覆盖章节", "引用文献", "证据映射",
+                         "待人工确认事项", "不确定说明", "完成状态"):
+                self.assertTrue(res["contract_fill"][name]["source"].startswith("auto:"), name)
+            self.assertIn("(陈明 & 李华, 2022)", res["稿件全文"])
+            self.assertIn("(Wang & Ito, 2021)", res["稿件全文"])
+            ms = (tmp / "out" / "manuscript.md").read_text("utf8")
+            self.assertIn("## 参考文献", ms)
+            self.assertIn("陈明, 李华. (2022)", ms)
+            self.assertIn("Wang, Q.; Ito, R. (2021)", ms)
+            self.assertTrue(any("filled an empty References section" in c.get("action", "")
+                                for c in res["changes"]))
+            self.assertEqual(res["完成状态"], res["status"])
+
+    def test_english_case_build_with_caption_terms_and_revision(self):
+        case = _wetland_case()
+        cards = pd_extract.build_cards(case, None)
+        draft = _wetland_draft(cards)
+        base = draft.replace("Water table depth is a candidate control on nitrous oxide flux [@W1].",
+                             "Water table depth may influence nitrous oxide flux [@W1].")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            inp = self.make_input(tmp, case=case)
+            cards_path = tmp / "cards.json"
+            cards_path.write_text(json.dumps(cards, ensure_ascii=False), encoding="utf8")
+            draft_path = tmp / "draft.md"
+            draft_path.write_text(draft, encoding="utf8")
+            base_path = tmp / "base.md"
+            base_path.write_text(base, encoding="utf8")
+            notes = {"terms": {"nitrous oxide": ["N2O"]}, "cite_style": "numeric"}
+            notes_path = tmp / "notes.json"
+            notes_path.write_text(json.dumps(notes), encoding="utf8")
+            cp = run_cli("build", "--case", inp / "case.json", "--cards", cards_path,
+                         "--draft", draft_path, "--base-draft", base_path, "--notes", notes_path,
+                         "--out", tmp / "out")
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            res = self.read_result(tmp)
+            self.assertEqual(res["checks"]["required_sections"],
+                             ["abstract", "introduction", "methods", "results", "discussion"])
+            self.assertEqual(res["checks"]["summary"]["counts_by_severity"]["high"], 0)
+            self.assertNotIn("TERM_INCONSISTENT", res["checks"]["summary"]["counts_by_code"])
+            self.assertNotIn("CAPTION_UNDEFINED", res["checks"]["summary"]["counts_by_code"])
+            self.assertNotIn("CAPTION_UNCITED", res["checks"]["summary"]["counts_by_code"])
+            self.assertEqual(res["constraints"].get("abstract_word_limit"), 40)
+            self.assertEqual(res["sections"], ["Abstract", "Introduction", "Methods", "Results",
+                                               "Discussion", "References"])
+            self.assertEqual(res["final_text"], (tmp / "out" / "manuscript.md").read_text("utf8"))
+            self.assertIn("Table 1. Nitrous oxide flux and water table depth",
+                          res["final_text"])
+            self.assertEqual(res["revision"]["base_draft"], "base.md")
+            self.assertGreaterEqual(res["revision"]["summary"]["changed"], 1)
+            self.assertTrue(any("diff against base draft" in c.get("action", "")
+                                for c in res["revision_log"]))
+            self.assertEqual(res["contract_fill"]["revision_log"]["source"], "auto:changes")
+            self.assertEqual(res["contract_fill"]["checks_note"]["source"], "auto:checks")
+            self.assertEqual(len(res["sections"]), 6)
+            # a terminology variant is flagged low once notes supply the preference pair
+            draft_bad = draft.replace("Lower nitrous oxide flux in restored plots",
+                                      "Lower N2O flux in restored plots")
+            draft_path.write_text(draft_bad, encoding="utf8")
+            cp2 = run_cli("build", "--case", inp / "case.json", "--cards", cards_path,
+                          "--draft", draft_path, "--notes", notes_path, "--out", tmp / "out2")
+            self.assertEqual(cp2.returncode, 0, cp2.stderr)
+            res2 = json.loads((tmp / "out2" / "result.json").read_text("utf8"))
+            self.assertIn("TERM_INCONSISTENT", res2["checks"]["summary"]["counts_by_code"])
+            self.assertEqual(res2["checks"]["summary"]["counts_by_severity"]["high"], 0)
+
+    def test_task_md_contract_fallback_end_to_end(self):
+        case = {"case_id": "taskmd-1", "task": "根据材料撰写中文摘要与结果章节初稿。",
+                "materials": {"notes": ["Fictional record: 保留率为 41.8%。"],
+                              "references": [{"key": "P1", "authors": "李明", "year": "2020",
+                                              "title": "虚构测试研究", "journal": "虚构期刊"}]}}
+        task_md = ("# 任务\n请输出以下字段：\n\n| 字段 | 说明 |\n| --- | --- |\n"
+                   "| 稿件全文 | 完整初稿 |\n| 摘要 | 摘要段落 |\n| 引用文献 | 引用列表 |\n"
+                   "| 数据来源映射 | 证据映射 |\n| 完成状态 | 状态 |\n\n"
+                   "引用采用作者-年份格式；摘要不超过 60 字。\n")
+        cards = pd_extract.build_cards(case, None)
+        ev = next(c["id"] for c in cards["cards"]
+                  if c["kind"] == "note" and "41.8%" in (c.get("raw") or ""))
+        draft = ("# 虚构测试初稿\n\n## 摘要\n保留率为 41.8%% [%s] [@P1]。\n\n"
+                 "## 结果\n保留率为 41.8%% [%s]。\n" % (ev, ev))
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            inp = self.make_input(tmp, case=case, extra_files={"task.md": task_md})
+            cp = run_cli("inspect", inp / "case.json")
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            info = json.loads(cp.stdout)
+            self.assertEqual(info["contract_source"], "task_text")
+            self.assertIn("稿件全文", [f["field"] for f in info["contract_fields"]])
+            self.assertEqual(info["detected_constraints"].get("abstract_word_limit"), 60)
+            self.assertEqual(info["detected_constraints"].get("cite_style"), "author-year")
+            notes_path = tmp / "notes.json"
+            cp = run_cli("notes-init", inp / "case.json", "--out", notes_path)
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            notes = json.loads(notes_path.read_text("utf8"))
+            self.assertEqual(notes["contract_values"]["稿件全文"], "@manuscript")
+            self.assertEqual(notes["contract_values"]["数据来源映射"], "@evidence_map")
+            self.assertEqual(notes["contract_values"]["完成状态"], "@status")
+            self.assertEqual(notes["cite_style"], "author-year")
+            self.assertEqual(notes.get("constraints", {}).get("abstract_word_limit"), 60)
+            cards_path = tmp / "cards.json"
+            cards_path.write_text(json.dumps(cards, ensure_ascii=False), encoding="utf8")
+            draft_path = tmp / "draft.md"
+            draft_path.write_text(draft, encoding="utf8")
+            cp = run_cli("build", "--case", inp / "case.json", "--cards", cards_path,
+                         "--draft", draft_path, "--notes", notes_path, "--out", tmp / "out")
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            res = json.loads((tmp / "out" / "result.json").read_text("utf8"))
+            self.assertIn("(李明, 2020)", res["稿件全文"])
+            self.assertEqual(res["摘要"], "保留率为 41.8% (李明, 2020)。")
+            self.assertEqual(res["完成状态"], res["status"])
+            self.assertEqual(res["contract_fill"]["数据来源映射"]["source"], "notes")
+            cp = run_cli("check", "--case", inp / "case.json", "--cards", cards_path,
+                         "--result", tmp / "out" / "result.json")
+            self.assertEqual(cp.returncode, 0, cp.stdout[-800:])
+            data = json.loads(cp.stdout)
+            self.assertEqual(data["contract_source"], "task_text")
+            self.assertEqual(data["contract_fields"]["non_empty"], 5)
+
+
+class TestRunCommand(Base):
+    def test_run_scaffold_then_revision_verify_and_helpers(self):
+        task_md = ("Write an English research article with sections Abstract, Introduction, Methods, "
+                   "Results, Discussion, Limitations, References. Use numeric citations [1]. "
+                   "Abstract must be 60 words or fewer. The manuscript should be 80-4000 words.\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            inp = self.make_input(tmp, extra_files={"task.md": task_md})
+            work = tmp / "work"
+            out = tmp / "out"
+            cp = run_cli("run", "--case", inp / "case.json", "--work", work, "--out", out)
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            info = json.loads(cp.stdout)
+            self.assertEqual(info["case_id"], "synthetic-writing-case-01")
+            self.assertEqual(info["draft_source"], "auto_generated")
+            self.assertEqual(info["contract_fields"], 7)
+            self.assertEqual(info["constraints"], {"abstract_word_limit": 60, "min_words": 80,
+                                                   "max_words": 4000, "cite_style": "numeric",
+                                                   "language": "en"})
+            for name in ("cards.json", "brief.md", "notes.json", "autodraft.md", "draft.md"):
+                self.assertTrue((work / name).is_file(), name)
+            for name in ("manuscript.md", "evidence_map.json", "check_report.json", "result.json"):
+                self.assertTrue((out / name).is_file(), name)
+            res = json.loads((out / "result.json").read_text("utf8"))
+            self.assertEqual(res["status"], "partial")
+            self.assertEqual(res["checks"]["summary"]["counts_by_severity"]["high"], 0)
+            self.assertEqual(res["constraints"]["abstract_word_limit"], 60)
+            brief = (work / "brief.md").read_text("utf8")
+            self.assertIn("Constraints detected from task wording", brief)
+            self.assertIn("abstract_word_limit: 60", brief)
+            cards = json.loads((work / "cards.json").read_text("utf8"))
+            ev = next(c["id"] for c in cards["cards"]
+                      if c["kind"] == "note" and "41.8%" in (c.get("raw") or ""))
+            draft = (work / "draft.md").read_text("utf8")
+            gap = "[[GAP: no material in the inputs supports this section]]"
+            self.assertIn(gap, draft)
+            edited = draft.replace(gap, f"Nitrate retention at 14 d was 41.8% under 2% biochar [{ev}].", 1)
+            (work / "draft.md").write_text(edited, encoding="utf8")
+            cp2 = run_cli("run", "--case", inp / "case.json", "--work", work, "--out", out)
+            self.assertEqual(cp2.returncode, 0, cp2.stderr)
+            info2 = json.loads(cp2.stdout)
+            self.assertEqual(info2["draft_source"], "existing")
+            self.assertIn("revision_summary", info2)
+            self.assertGreaterEqual(info2["revision_summary"]["changed"]
+                                    + info2["revision_summary"]["added"], 1)
+            res2 = json.loads((out / "result.json").read_text("utf8"))
+            self.assertEqual(res2["revision"]["base_draft"], "autodraft.md")
+            self.assertIn("Nitrate retention at 14 d was 41.8% under 2% biochar.",
+                          res2["manuscript_md"])
+            cp3 = run_cli("verify", "--case", inp / "case.json", "--cards", work / "cards.json",
+                          "--draft", work / "draft.md", "--notes", work / "notes.json",
+                          "--task", inp / "task.md", "--base-draft", work / "autodraft.md",
+                          "--out", out)
+            self.assertEqual(cp3.returncode, 0, cp3.stdout)
+            self.assertNotIn("DIFFERS", cp3.stdout)
+            auto_out = tmp / "auto_cli.md"
+            cp4 = run_cli("autodraft", inp / "case.json", "--cards", work / "cards.json",
+                          "--out", auto_out)
+            self.assertEqual(cp4.returncode, 0, cp4.stderr)
+            self.assertIn("## Abstract", auto_out.read_text("utf8"))
+            self.assertEqual(json.loads(cp4.stdout)["draft_out"], str(auto_out))
+            cp5 = run_cli("diff", "--base", work / "autodraft.md", "--revised", work / "draft.md")
+            self.assertEqual(cp5.returncode, 0, cp5.stderr)
+            diff = json.loads(cp5.stdout)
+            self.assertIn("summary", diff)
+            self.assertGreaterEqual(diff["edits_total"], 1)
+            cp6 = run_cli("inspect", inp / "case.json")
+            self.assertEqual(cp6.returncode, 0, cp6.stderr)
+            self.assertEqual(json.loads(cp6.stdout)["contract_source"], "$.output_contract")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -89,6 +89,8 @@ MASK_PATTERNS = [
     r"\b(?:Supplementary\s+)?(?:Extended\s+Data\s+)?(?:Figure|Fig\.?|Table|Note|Eq\.?)\s*S?\d+[A-Za-z]?",
     r"(?:补充表|补充图|图|表)\s*S?\d+[A-Za-z]?",
     r"\([A-Z][^()]{0,80}?(?:19|20)\d{2}[a-z]?[^()]{0,20}\)",
+    r"\([^().\n]{0,80}?(?:19|20)\d{2}[a-z]?"
+    r"(?:\s*[;,][^().\n]{0,80}?(?:19|20)\d{2}[a-z]?)*\)",
     r"\b[A-Z][A-Za-z'-]+(?:\s+et\s+al\.)?\s*\((?:19|20)\d{2}[a-z]?\)",
 ]
 
@@ -209,14 +211,25 @@ USE_ABBR_RE = re.compile(r"\b([A-Z]{2,6})\b")
 def check_abbreviations(sections, ignore=None):
     ign = set(IGNORE_ABBR) | set(ignore or [])
     text = "\n".join((s.get("text") or "") for s in sections)
-    defined = {m.group(2) for m in DEF_ABBR_RE.finditer(text)} | ign
-    used = {}
+    def_pos = {}
+    for m in DEF_ABBR_RE.finditer(text):
+        def_pos.setdefault(m.group(2), m.start())
+    defined = set(def_pos) | ign
+    used, before = {}, {}
     for m in USE_ABBR_RE.finditer(text):
         abbr = m.group(1)
-        if abbr.isalpha() and abbr not in defined and abbr not in used:
+        if not abbr.isalpha():
+            continue
+        if abbr in def_pos and m.start() < def_pos[abbr] and abbr not in before:
+            before[abbr] = pd_io.norm_space(text[max(0, m.start() - 40):m.end() + 20])
+        if abbr not in defined and abbr not in used:
             used[abbr] = pd_io.norm_space(text[max(0, m.start() - 40):m.end() + 20])
-    return [finding("ABBR_UNDEFINED", "low", "abbreviation %r is used but never defined" % a,
-                    snippet=sn[:120]) for a, sn in list(used.items())[:20]]
+    findings = [finding("ABBR_UNDEFINED", "low", "abbreviation %r is used but never defined" % a,
+                        snippet=sn[:120]) for a, sn in list(used.items())[:20]]
+    findings += [finding("ABBR_USED_BEFORE_DEFINITION", "low",
+                         "abbreviation %r is used before its definition" % a, snippet=sn[:120])
+                 for a, sn in list(before.items())[:20]]
+    return findings
 
 
 def check_references(sections, idx, cited_keys=None, cite_style="numeric"):
@@ -232,7 +245,7 @@ def check_references(sections, idx, cited_keys=None, cite_style="numeric"):
             findings.append(finding("REFERENCE_FIELD_MISSING", "low",
                                     "reference %s lacks fields: %s" % (key, ", ".join(missing)),
                                     ref_key=key, missing=missing))
-    if refs and cited:
+    if refs and cited_keys is not None:
         for key in refs:
             if key not in cited:
                 findings.append(finding("REFERENCE_UNCITED", "low",
@@ -384,20 +397,261 @@ def summarize(findings, gaps=None, traceability=None):
     return out
 
 
+STOP_SUPPORT = {"with", "from", "that", "this", "were", "have", "been", "into", "under", "over",
+                "between", "among", "their", "these", "those", "which", "while", "using", "used",
+                "show", "shows", "shown", "than", "then", "also", "more", "most", "such", "only",
+                "both", "each", "after", "before", "during", "study", "results", "result", "method",
+                "methods", "model", "models", "data", "value", "values", "effect", "effects",
+                "analysis", "based", "however", "therefore", "whereas", "about", "compared",
+                "significant", "significantly", "reported", "observed", "found", "higher", "lower"}
+
+CAPTION_DEF_RE = re.compile(
+    r"(?im)^\s*(?:[-*+]\s+)?(?:\*\*)?(Figure|Fig\.?|Table|图|表)\s*(S?\d+)\b(?:\*\*)?\s*"
+    r"[.:：—–-]\s*(?:\*\*)?\s*\S")
+CAPTION_REF_RE = re.compile(r"(?i)(Figure|Fig\.?|Table)\s*(S?\d+)\b|(图|表)\s*(S?\d+)")
+
+
+def list_captions(sections):
+    defs, refs = [], []
+    for sec in sections:
+        if "references" in (sec.get("canonical") or []):
+            continue
+        heading = sec.get("heading") or ""
+        text = sec.get("text") or ""
+        spans = []
+        for m in CAPTION_DEF_RE.finditer(text):
+            kind = "figure" if m.group(1).lower().startswith(("fig", "图")) else "table"
+            num = m.group(2).lstrip("S")
+            defs.append({"kind": kind, "number": num, "label": "%s %s" % (m.group(1), m.group(2)),
+                         "section": heading})
+            spans.append((m.start(1), m.end(2)))
+        for m in CAPTION_REF_RE.finditer(text):
+            if any(a <= m.start() < b for a, b in spans):
+                continue
+            label = m.group(1) or m.group(3) or ""
+            kind = "figure" if label.lower().startswith(("fig", "图")) else "table"
+            num = (m.group(2) or m.group(4) or "").lstrip("sS")
+            refs.append({"kind": kind, "number": num, "section": heading})
+    return {"definitions": defs, "references": refs}
+
+
+def check_captions(sections):
+    caps = list_captions(sections)
+    findings, seen = [], {}
+    for d in caps["definitions"]:
+        key = (d["kind"], d["number"])
+        if key in seen:
+            findings.append(finding("CAPTION_DUPLICATE", "medium",
+                                    "caption %s %s is defined more than once" % key,
+                                    section=d["section"]))
+        else:
+            seen[key] = d
+    referenced = {(r["kind"], r["number"]) for r in caps["references"]}
+    for key, d in seen.items():
+        if key not in referenced:
+            findings.append(finding("CAPTION_UNCITED", "low",
+                                    "caption %s %s is never referenced in the text" % key,
+                                    section=d["section"]))
+    for kind in ("figure", "table"):
+        nums = sorted(int(d["number"]) for d in seen.values()
+                      if d["kind"] == kind and str(d["number"]).isdigit())
+        if nums:
+            missing = [n for n in range(1, max(nums) + 1) if n not in nums]
+            if missing:
+                findings.append(finding("CAPTION_SEQUENCE_GAP", "low",
+                                        "%s captions are not consecutive; missing %s" % (
+                                            kind, ", ".join(str(x) for x in missing[:8]))))
+    seen_refs = set()
+    for r in caps["references"]:
+        key = (r["kind"], r["number"])
+        if key not in seen and key not in seen_refs:
+            seen_refs.add(key)
+            findings.append(finding("CAPTION_UNDEFINED", "medium",
+                                    "%s %s is referenced but no caption defines it" % key,
+                                    section=r["section"]))
+    return findings
+
+
+def check_heading_structure(sections):
+    findings, seen, order = [], {}, []
+    for sec in sections:
+        heading = sec.get("heading") or ""
+        if heading == "(preamble)":
+            continue
+        if not (sec.get("text") or "").strip():
+            findings.append(finding("EMPTY_SECTION", "medium",
+                                    "section %r has no text" % heading, section=heading))
+        for key in sec.get("canonical") or []:
+            if key in seen:
+                findings.append(finding("DUPLICATE_SECTION", "low",
+                                        "section key %r appears in both %r and %r" % (key, seen[key], heading),
+                                        section=heading))
+            else:
+                seen[key] = heading
+                if key in pd_io.CANONICAL_ORDER:
+                    order.append((pd_io.CANONICAL_ORDER.index(key), heading))
+    for (ia, ha), (ib, hb) in zip(order, order[1:]):
+        if ib < ia:
+            findings.append(finding("SECTION_ORDER", "low",
+                                    "section %r is placed after %r although the conventional order is earlier"
+                                    % (hb, ha)))
+            break
+    return findings
+
+
+def check_duplicate_references(idx):
+    findings, seen = [], {}
+    for key, card in idx["refs"].items():
+        f = card.get("fields") or {}
+        doi = re.sub(r"\s+", "", str(f.get("doi") or "")).lower()
+        title = re.sub(r"[^a-z0-9]+", "", str(f.get("title") or "").lower())
+        sig = ("doi", doi) if doi else (("title", title, str(f.get("year") or "")) if len(title) >= 12 else None)
+        if not sig:
+            continue
+        if sig in seen:
+            findings.append(finding("DUPLICATE_REFERENCE", "medium",
+                                    "references %s and %s look like the same entry" % (seen[sig], key),
+                                    ref_key=key))
+        else:
+            seen[sig] = key
+    return findings
+
+
+def _support_tokens(text):
+    toks = set()
+    for word in re.findall(r"[A-Za-z][A-Za-z-]{3,}", str(text or "").lower()):
+        for part in word.split("-"):
+            if len(part) >= 4 and part not in STOP_SUPPORT:
+                toks.add(part[:6])
+    return toks
+
+
+def check_citation_support(claims, idx):
+    findings = []
+    refs = idx["refs"]
+    for cl in claims:
+        cites = cl.get("citations") or []
+        if not cites:
+            continue
+        ctoks = _support_tokens(cl.get("claim", ""))
+        if not ctoks:
+            continue
+        for key in cites:
+            card = refs.get(key)
+            if not card:
+                continue
+            f = card.get("fields") or {}
+            rtoks = _support_tokens(" ".join([str(f.get("title") or ""), str(f.get("journal") or ""),
+                                              str(f.get("authors") or ""), key]))
+            if rtoks and not (ctoks & rtoks):
+                findings.append(finding("CITATION_WEAK_MATCH", "low",
+                                        "citation @%s shares no keywords with its sentence (heuristic check)"
+                                        % key, section=cl.get("section"),
+                                        snippet=cl.get("claim", "")[:140], ref_key=key))
+    return findings[:20]
+
+
+def _term_count(body, term):
+    if not term:
+        return 0
+    if re.search(r"[\u4e00-\u9fff]", term):
+        return body.count(term)
+    return len(re.findall(r"(?<![A-Za-z])" + re.escape(term) + r"(?![A-Za-z])", body, re.I))
+
+
+def check_terminology(sections, terms=None):
+    if not terms:
+        return []
+    pairs = []
+    if isinstance(terms, dict):
+        for pref, variants in terms.items():
+            if isinstance(variants, str):
+                variants = [variants]
+            pairs.append((str(pref), [str(v) for v in (variants or [])]))
+    elif isinstance(terms, list):
+        for item in terms:
+            if isinstance(item, dict):
+                pref = item.get("preferred") or item.get("term")
+                variants = item.get("variants") or item.get("avoid") or []
+                if pref:
+                    pairs.append((str(pref), [str(v) for v in (
+                        variants if isinstance(variants, list) else [variants])]))
+    body = "\n".join(s.get("text") or "" for s in sections
+                     if "references" not in (s.get("canonical") or []))
+    findings = []
+    for pref, variants in pairs:
+        pref_count = _term_count(body, pref)
+        for var in variants:
+            if var == pref:
+                continue
+            vcount = _term_count(body, var)
+            if vcount:
+                findings.append(finding("TERM_INCONSISTENT", "low",
+                                        "term variant %r used %d time(s); preferred term %r used %d time(s)"
+                                        % (var, vcount, pref, pref_count),
+                                        preferred=pref, variant=var))
+    return findings
+
+
+def check_word_limits(sections, limits=None):
+    if not limits:
+        return []
+    findings = []
+    abs_limit = limits.get("abstract_word_limit")
+    abs_min = limits.get("abstract_word_min")
+    abstract = next((s.get("text") or "" for s in sections if "abstract" in (s.get("canonical") or [])), None)
+    if abstract is not None:
+        n_abs = pd_io.count_words(abstract)
+        try:
+            if abs_limit and n_abs > int(abs_limit):
+                findings.append(finding("WORD_LIMIT_EXCEEDED", "medium",
+                                        "abstract has %d words; limit is %s" % (n_abs, abs_limit),
+                                        scope="abstract"))
+            if abs_min and n_abs < int(abs_min):
+                findings.append(finding("WORD_LIMIT_BELOW", "low",
+                                        "abstract has %d words; minimum is %s" % (n_abs, abs_min),
+                                        scope="abstract"))
+        except (TypeError, ValueError):
+            pass
+    body_text = "\n".join(s.get("text") or "" for s in sections
+                          if "references" not in (s.get("canonical") or []))
+    total = pd_io.count_words(body_text)
+    try:
+        if limits.get("max_words") and total > int(limits["max_words"]):
+            findings.append(finding("WORD_LIMIT_EXCEEDED", "medium",
+                                    "manuscript has %d words; limit is %s" % (total, limits["max_words"]),
+                                    scope="total"))
+        if limits.get("min_words") and total < int(limits["min_words"]):
+            findings.append(finding("WORD_LIMIT_BELOW", "low",
+                                    "manuscript has %d words; minimum is %s" % (total, limits["min_words"]),
+                                    scope="total"))
+    except (TypeError, ValueError):
+        pass
+    return findings
+
+
 def run_all(cards_obj, sections, claims, required, cite_style="numeric",
-            cited_keys=None, ignore_abbr=None, gaps=None):
+            cited_keys=None, ignore_abbr=None, gaps=None, terms=None, limits=None, flags=None):
     idx = index_cards(cards_obj)
     claims = normalize_claims(claims)
+    flags = flags or {}
     findings = []
     f_sec, covered, missing = check_sections(sections, required or [])
     findings += f_sec
+    findings += check_heading_structure(sections)
+    findings += check_captions(sections)
+    findings += check_word_limits(sections, limits)
     f_num, tokens = check_manuscript_numbers(sections, idx, cite_style)
     findings += f_num
     findings += check_abstract_body(sections, cite_style)
     findings += check_sample_sizes(sections)
     findings += check_abbreviations(sections, ignore_abbr)
     findings += check_references(sections, idx, cited_keys, cite_style)
+    findings += check_duplicate_references(idx)
     findings += check_claims(claims, idx, cite_style)
+    if not flags.get("ignore_citation_support"):
+        findings += check_citation_support(claims, idx)
+    findings += check_terminology(sections, terms)
     findings += check_material_conflicts(cards_obj)
     trace = traceability_stats(claims)
     summary = summarize(findings, gaps=gaps, traceability=trace)

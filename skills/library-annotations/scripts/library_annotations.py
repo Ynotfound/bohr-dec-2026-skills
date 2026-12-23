@@ -44,7 +44,29 @@ def build_version_info(docs, extracted):
         if ref is None:
             return None
         did, st = resolve_doc_ref(docs, lookup, ref)
-        return did
+        if did:
+            return did
+        s = str(ref).strip().lower()
+        prefix = None
+        inner = None
+        for idx, d in enumerate(docs):
+            for field in ('id', 'name', 'stem'):
+                c = str(d.get(field) or '').strip().lower()
+                if len(c) < 2:
+                    continue
+                if s.startswith(c) and (len(s) == len(c) or not s[len(c)].isalnum()):
+                    cand = (len(c), -idx, d['id'])
+                    if prefix is None or cand > prefix:
+                        prefix = cand
+                if c in s:
+                    cand = (len(c), -idx, d['id'])
+                    if inner is None or cand > inner:
+                        inner = cand
+        if prefix:
+            return prefix[2]
+        if inner:
+            return inner[2]
+        return None
 
     for d in docs:
         if d.get('alias_of_field'):
@@ -643,6 +665,202 @@ def write_artifacts(out_dir, index):
     return {'manifest': 'manifest.json', 'checksums': 'checksums.sha256', 'index_file': 'index.json', 'files': files, 'total_artifact_bytes': sum(f['bytes'] for f in files), 'manifest_sha256': sha256_file(man_path), 'checksums_sha256': sha256_file(ck_path)}
 
 
+def _md_cell(x, limit=120):
+    s = str('' if x is None else x)
+    s = s.replace('|', '/').replace('\r', ' ').replace('\n', ' ').strip()
+    s = ' '.join(s.split())
+    if len(s) > limit:
+        s = s[:limit - 3] + '...'
+    return s
+
+
+def build_report_md(result):
+    res = result if isinstance(result, dict) else {}
+    summ = res.get('summary') if isinstance(res.get('summary'), dict) else {}
+    lines = ['# Library Annotations Report', '']
+    lines.append('- case_id: ' + str(res.get('case_id')))
+    lines.append('- status: ' + str(res.get('status')))
+    lines.append('- extractor: ' + str(res.get('extractor')))
+    skeys = ['document_count', 'readable_document_count', 'restricted_document_count', 'annotation_count', 'annotation_verified_count', 'note_count', 'provided_note_count', 'version_group_count', 'duplicate_count', 'merged_group_count', 'accepted_link_count', 'suppressed_link_count', 'query_count', 'queries_answered', 'queries_not_found', 'operation_count', 'operations_completed', 'operations_unsupported', 'operations_skipped', 'conflict_count', 'uncertainty_count', 'skipped_count', 'resumed_count', 'pending_prior_count', 'hash_mismatch_count', 'unreadable_document_count', 'unanchored_annotation_count']
+    lines.append('- summary: ' + ', '.join(k + '=' + str(summ.get(k)) for k in skeys))
+    lines.append('')
+    docs = [d for d in (res.get('documents') or []) if isinstance(d, dict)]
+    lines.append('## Documents (' + str(len(docs)) + ')')
+    lines.append('')
+    if docs:
+        lines.append('| doc_id | path | type | pages | origin | sha256 | access | flags |')
+        lines.append('| --- | --- | --- | --- | --- | --- | --- | --- |')
+        for d in docs[:40]:
+            cells = [_md_cell(d.get('id'), 24), _md_cell(d.get('path'), 60), _md_cell(d.get('doc_type'), 20), str(d.get('page_count')), _md_cell(d.get('content_origin'), 30), _md_cell(str(d.get('sha256') or '')[:12], 12), _md_cell(d.get('access'), 16), _md_cell(','.join(d.get('flags') or []), 80)]
+            lines.append('| ' + ' | '.join(cells) + ' |')
+        if len(docs) > 40:
+            lines.append('')
+            lines.append('(' + str(len(docs) - 40) + ' more documents omitted)')
+    else:
+        lines.append('No documents loaded.')
+    lines.append('')
+    vs = res.get('versions') if isinstance(res.get('versions'), dict) else {}
+    lines.append('## Versions and Duplicates')
+    lines.append('')
+    groups = [g for g in (vs.get('groups') or []) if isinstance(g, dict)]
+    if groups:
+        for g in groups[:20]:
+            vids = ','.join(str(v.get('doc_id')) for v in (g.get('versions') or []) if isinstance(v, dict))
+            dids = ','.join(str(d.get('doc_id')) for d in (g.get('duplicates') or []) if isinstance(d, dict)) or 'none'
+            lines.append('- group ' + _md_cell(g.get('group_id'), 24) + ': canonical=' + _md_cell(g.get('canonical_doc'), 24) + ', versions=' + vids + ', duplicates=' + dids)
+    else:
+        lines.append('- no multi-version groups')
+    dups = (res.get('duplicates') or {}).get('items') if isinstance(res.get('duplicates'), dict) else []
+    for d in [x for x in (dups or []) if isinstance(x, dict)][:20]:
+        lines.append('- duplicate ' + _md_cell(d.get('doc_id'), 24) + ' of ' + _md_cell(d.get('duplicate_of'), 24) + ' (' + _md_cell(d.get('role'), 24) + ', ' + _md_cell(d.get('reason'), 80) + ')')
+    lines.append('')
+    anns = [a for a in (res.get('annotations') or []) if isinstance(a, dict)]
+    lines.append('## Annotations (' + str(len(anns)) + ')')
+    lines.append('')
+    if anns:
+        lines.append('| id | doc | page | span | type | color | verified | match_mode | quote |')
+        lines.append('| --- | --- | --- | --- | --- | --- | --- | --- | --- |')
+        for a in anns[:80]:
+            anc = a.get('anchor') if isinstance(a.get('anchor'), dict) else {}
+            span = ''
+            if anc.get('char_start') is not None and anc.get('char_end') is not None:
+                span = str(anc.get('char_start')) + '-' + str(anc.get('char_end'))
+            pg = a.get('page') if a.get('page') is not None else anc.get('page')
+            cells = [_md_cell(a.get('id'), 24), _md_cell(a.get('doc_id'), 24), str(pg if pg is not None else ''), span, _md_cell(a.get('annotation_type'), 20), _md_cell(a.get('color_name'), 16), 'yes' if a.get('verified') else 'no', _md_cell(anc.get('match_mode'), 20), _md_cell(a.get('quote_raw'), 90)]
+            lines.append('| ' + ' | '.join(cells) + ' |')
+        if len(anns) > 80:
+            lines.append('')
+            lines.append('(' + str(len(anns) - 80) + ' more annotations omitted)')
+    else:
+        lines.append('No annotations extracted.')
+    lines.append('')
+    notes = [n for n in (res.get('notes') or []) if isinstance(n, dict)]
+    lines.append('## Notes (' + str(len(notes)) + ')')
+    lines.append('')
+    if notes:
+        lines.append('| id | annotation | doc | category | evidence_status | page | span | claim |')
+        lines.append('| --- | --- | --- | --- | --- | --- | --- | --- |')
+        for n in notes[:80]:
+            ea = n.get('evidence_anchor') if isinstance(n.get('evidence_anchor'), dict) else {}
+            span = ''
+            if ea.get('char_start') is not None and ea.get('char_end') is not None:
+                span = str(ea.get('char_start')) + '-' + str(ea.get('char_end'))
+            cells = [_md_cell(n.get('id'), 24), _md_cell(n.get('annotation_id'), 24), _md_cell(n.get('doc_id'), 24), _md_cell(n.get('category'), 16), _md_cell(n.get('evidence_status'), 16), str(n.get('page') if n.get('page') is not None else ''), span, _md_cell(n.get('claim'), 100)]
+            lines.append('| ' + ' | '.join(cells) + ' |')
+        if len(notes) > 80:
+            lines.append('')
+            lines.append('(' + str(len(notes) - 80) + ' more notes omitted)')
+    else:
+        lines.append('No notes built.')
+    lines.append('')
+    ls = res.get('link_summary') if isinstance(res.get('link_summary'), dict) else {}
+    links = [l for l in (res.get('links') or []) if isinstance(l, dict)]
+    lines.append('## Links')
+    lines.append('')
+    lines.append('- total=' + str(ls.get('total')) + ', accepted=' + str(ls.get('accepted')) + ', suppressed=' + str(ls.get('suppressed')))
+    for l in links[:30]:
+        lines.append('- ' + str(l.get('source')) + ' <-> ' + str(l.get('target')) + ' [' + _md_cell(l.get('status'), 12) + '] type=' + _md_cell(l.get('type'), 24) + ' weight=' + str(l.get('weight')) + ' reason=' + _md_cell(l.get('reason'), 40))
+    if len(links) > 30:
+        lines.append('- (' + str(len(links) - 30) + ' more links omitted)')
+    lines.append('')
+    qs = [q for q in (res.get('query_results') or []) if isinstance(q, dict)]
+    lines.append('## Query Results (' + str(len(qs)) + ')')
+    lines.append('')
+    if qs:
+        lines.append('| query_id | intent | intent_source | status | hits | answer |')
+        lines.append('| --- | --- | --- | --- | --- | --- |')
+        for q in qs[:60]:
+            cells = [_md_cell(q.get('query_id'), 24), _md_cell(q.get('intent'), 16), _md_cell(q.get('intent_source'), 16), _md_cell(q.get('status'), 16), str(len(q.get('hits') or [])), _md_cell(q.get('answer'), 160)]
+            lines.append('| ' + ' | '.join(cells) + ' |')
+    else:
+        lines.append('No queries were provided.')
+    lines.append('')
+    ops = [o for o in (res.get('operations') or []) if isinstance(o, dict)]
+    lines.append('## Operations (' + str(len(ops)) + ')')
+    lines.append('')
+    if ops:
+        for o in ops[:40]:
+            lines.append('- ' + _md_cell(o.get('op'), 32) + ': ' + _md_cell(o.get('status'), 16) + ' - ' + _md_cell(o.get('detail'), 140))
+    else:
+        lines.append('- no operations requested')
+    lines.append('')
+    rec = res.get('recovery') if isinstance(res.get('recovery'), dict) else {}
+    lines.append('## Recovery')
+    lines.append('')
+    lines.append('- resumed=' + str(rec.get('resumed_count')) + ', already_complete=' + str(rec.get('completed_count')) + ', pending_unresolved=' + str(rec.get('pending_count')))
+    for e in [x for x in (rec.get('entries') or []) if isinstance(x, dict)][:40]:
+        lines.append('- ' + _md_cell(e.get('kind'), 16) + ' ' + _md_cell(e.get('ref'), 40) + ': ' + _md_cell(e.get('action'), 24) + ' -> ' + _md_cell(e.get('resolved_id'), 24))
+    lines.append('')
+    for title, key, cap in [('Conflicts', 'conflicts', 30), ('Uncertainty', 'uncertainty', 40), ('Skipped', 'skipped', 40)]:
+        items = [x for x in (res.get(key) or []) if isinstance(x, dict)]
+        lines.append('## ' + title + ' (' + str(len(items)) + ')')
+        lines.append('')
+        if items:
+            for x in items[:cap]:
+                extra = []
+                for kk in ('doc_id', 'annotation_id', 'note_id', 'query_id', 'field', 'ref', 'section', 'operation'):
+                    if x.get(kk) is not None:
+                        extra.append(kk + '=' + str(x.get(kk)))
+                lines.append('- ' + _md_cell(x.get('code'), 48) + ((' [' + ', '.join(extra) + ']') if extra else '') + ': ' + _md_cell(x.get('detail'), 160))
+            if len(items) > cap:
+                lines.append('- (' + str(len(items) - cap) + ' more omitted)')
+        else:
+            lines.append('- none')
+        lines.append('')
+    arts = res.get('artifacts') if isinstance(res.get('artifacts'), dict) else {}
+    lines.append('## Artifacts')
+    lines.append('')
+    for f in (arts.get('files') or []):
+        if isinstance(f, dict):
+            lines.append('- ' + _md_cell(f.get('path'), 40) + ' (' + _md_cell(f.get('kind'), 24) + '): ' + str(f.get('bytes')) + ' bytes, sha256 ' + str(f.get('sha256')))
+    src = res.get('sources') if isinstance(res.get('sources'), dict) else {}
+    inp = src.get('inputs') if isinstance(src.get('inputs'), dict) else {}
+    rsrc = inp.get('resources') if isinstance(inp.get('resources'), dict) else {}
+    lines.append('')
+    lines.append('## Sources')
+    lines.append('')
+    lines.append('- extractor: ' + str(src.get('extractor')) + ', skill_version: ' + str(src.get('skill_version')))
+    lines.append('- case_file: ' + str(inp.get('case_file')) + ', contract_declared: ' + str(inp.get('contract_declared')) + ', resources: ' + _md_cell(rsrc.get('path') if rsrc else inp.get('resources'), 60))
+    lines.append('- input_files: ' + str(len(src.get('input_files') or [])) + ', documents: ' + str(len(src.get('documents') or [])))
+    lines.append('')
+    return chr(10).join(lines)
+
+
+def finalize_artifacts(out_dir, artifacts, result):
+    if not os.path.isdir(out_dir):
+        os.makedirs(out_dir)
+    md = build_report_md(result)
+    rp = os.path.join(out_dir, 'report.md')
+    write_text(rp, md)
+    files = []
+    ip = os.path.join(out_dir, 'index.json')
+    if os.path.isfile(ip):
+        files.append({'path': 'index.json', 'kind': 'retrieval_index', 'bytes': os.path.getsize(ip), 'sha256': sha256_file(ip)})
+    files.append({'path': 'report.md', 'kind': 'summary_report', 'bytes': os.path.getsize(rp), 'sha256': sha256_file(rp)})
+    manifest = {'schema': 'library-annotations/artifacts/1', 'skill': EXTRACTOR, 'files': files}
+    man_path = os.path.join(out_dir, 'manifest.json')
+    write_json(man_path, manifest)
+    ck_lines = []
+    for rel in sorted(['index.json', 'manifest.json', 'report.md']):
+        fp = os.path.join(out_dir, rel)
+        if os.path.isfile(fp):
+            ck_lines.append(sha256_file(fp) + '  ' + rel)
+    ck_path = os.path.join(out_dir, 'checksums.sha256')
+    write_text(ck_path, chr(10).join(ck_lines) + chr(10))
+    artifacts['files'] = files
+    artifacts['report_file'] = 'report.md'
+    artifacts['total_artifact_bytes'] = sum(f['bytes'] for f in files)
+    artifacts['manifest_sha256'] = sha256_file(man_path)
+    artifacts['checksums_sha256'] = sha256_file(ck_path)
+    for op in (result.get('operations') or []):
+        if isinstance(op, dict) and isinstance(op.get('result'), dict) and 'files' in op['result']:
+            op['result']['files'] = list(files)
+    for ent in (result.get('change_log') or []):
+        if isinstance(ent, dict) and ent.get('action') == 'write_artifacts':
+            ent['detail'] = 'index.json, report.md, manifest.json, checksums.sha256'
+    return artifacts
+
+
 def build_structured(ctx):
     vs = ctx['versions_section']
     v_items = []
@@ -1016,6 +1234,20 @@ def run_case(case, case_dir, out_dir, text_dir=None):
             continue
         src = mapped.get(f)
         result[f] = canonical.get(src) if src else None
+    try:
+        finalize_artifacts(out_dir, artifacts, result)
+    except Exception as e:
+        err_u = {'code': 'report_artifact_failed', 'detail': truncate(type(e).__name__ + ': ' + str(e), 200), 'severity': 'warning'}
+        uncertainties.append(err_u)
+        if status == 'complete':
+            status = 'partial'
+            summary['status'] = 'partial'
+            result['status'] = 'partial'
+        result['uncertainty'] = uncertainties
+        summary['uncertainty_count'] = len(uncertainties)
+    summary['artifact_count'] = len(artifacts.get('files') or [])
+    result['artifacts'] = artifacts
+    result['archive'] = artifacts
     report = verify_result(result, case, index)
     art_rep = verify_artifacts(out_dir)
     combined = {'ok': bool(report['ok'] and art_rep['ok']), 'passed': report['passed'] + art_rep['passed'], 'failed': report['failed'] + art_rep['failed'], 'checks': report['checks'] + art_rep['checks']}
@@ -1105,8 +1337,11 @@ def cmd_run(args):
     sm = result.get('summary') or {}
     print('library-annotations: case=%s status=%s documents=%s annotations=%s notes=%s links_accepted=%s queries=%s/%s' % (result.get('case_id'), result.get('status'), sm.get('document_count'), sm.get('annotation_count'), sm.get('note_count'), sm.get('accepted_link_count'), sm.get('queries_answered'), sm.get('query_count')))
     rp = os.path.join(out_dir, 'result.json')
+    extra = ''
+    if os.path.isfile(os.path.join(out_dir, 'report.md')):
+        extra = ', report.md, index.json, manifest.json, checksums.sha256'
     try:
-        print('wrote ' + rp + ' (' + str(os.path.getsize(rp)) + ' bytes)')
+        print('wrote ' + rp + ' (' + str(os.path.getsize(rp)) + ' bytes)' + extra)
     except Exception:
         print('wrote ' + rp)
     if report.get('ok'):
@@ -1208,7 +1443,7 @@ def cmd_demo(args):
         for k in ['anchor_accuracy', 'type_accuracy', 'color_meaning_rate', 'category_accuracy', 'merge_f1', 'link_f1', 'query_pass_rate', 'note_evidence_support']:
             print('  %s: skill=%s naive=%s' % (k, skill_metrics.get(k), base_metrics.get(k)))
     rp = os.path.join(out_dir, 'result.json')
-    print('wrote ' + rp + ' (' + str(os.path.getsize(rp)) + ' bytes), index.json, manifest.json, checksums.sha256')
+    print('wrote ' + rp + ' (' + str(os.path.getsize(rp)) + ' bytes), report.md, index.json, manifest.json, checksums.sha256')
     print('self-check: %s (%d passed, %d failed)' % ('OK' if report['ok'] else 'FAILED', report['passed'], report['failed']))
     return 0 if report['ok'] else 1
 

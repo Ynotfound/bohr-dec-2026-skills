@@ -53,26 +53,41 @@ def norm_type(raw):
     return 'other:' + key, 'unknown'
 
 
+def _clean_tag_item(x):
+    t = clean_ws(x).strip()
+    while len(t) >= 2 and t[0] == t[-1] and t[0] in (chr(34), chr(39)):
+        t = t[1:-1].strip()
+    t = t.lstrip('#').strip()
+    if len(t) >= 2 and t[0] == t[-1] and t[0] in (chr(34), chr(39)):
+        t = t[1:-1].strip()
+    return t
+
+
 def split_tags(v):
     if v is None:
         return []
     if isinstance(v, list):
         out = []
         for x in v:
-            t = clean_ws(x).lstrip('#').strip()
-            if t and t not in out:
-                out.append(t)
-        return out
-    if isinstance(v, str):
-        parts = v.replace('；', ';').replace('，', ',').replace('、', ',').replace('|', ',').replace(NEWLINE, ',').split(';')
-        out = []
-        for chunk in parts:
-            for t in chunk.split(','):
-                t = clean_ws(t).lstrip('#').strip()
+            items = split_tags(x) if isinstance(x, str) else [_clean_tag_item(x)]
+            for t in items:
                 if t and t not in out:
                     out.append(t)
         return out
-    return [clean_ws(v)]
+    if isinstance(v, str):
+        s = v.strip()
+        if len(s) >= 2 and ((s[0] == '[' and s[-1] == ']') or (s[0] == '{' and s[-1] == '}')):
+            s = s[1:-1]
+        s = s.replace('；', ';').replace('，', ',').replace('、', ',').replace('|', ',').replace(NEWLINE, ',')
+        out = []
+        for chunk in s.split(';'):
+            for t in chunk.split(','):
+                t = _clean_tag_item(t)
+                if t and t not in out:
+                    out.append(t)
+        return out
+    t = _clean_tag_item(v)
+    return [t] if t else []
 
 
 def read_frontmatter(text):
@@ -87,13 +102,33 @@ def read_frontmatter(text):
     if end is None:
         return {}, text
     meta = {}
+    cur = None
     for ln in lines[1:end]:
+        s = ln.strip()
+        if not s or s.startswith('#'):
+            continue
+        if s.startswith('- ') and cur is not None:
+            item = s[2:].strip()
+            if len(item) >= 2 and item[0] == item[-1] and item[0] in (chr(34), chr(39)):
+                item = item[1:-1]
+            prev = str(meta.get(cur) or '').strip()
+            if item:
+                meta[cur] = (prev + ', ' + item) if prev else item
+            continue
         if ':' in ln:
             k, v = ln.split(':', 1)
+            k = norm_key(k)
             v = v.strip()
             if len(v) >= 2 and v[0] == v[-1] and v[0] in (chr(34), chr(39)):
                 v = v[1:-1]
-            meta[norm_key(k)] = v
+            elif ' #' in v:
+                v = v.split(' #', 1)[0].strip()
+            if v.startswith('[') and v.endswith(']') and not v[1:-1].strip():
+                v = ''
+            meta[k] = v
+            cur = k
+        else:
+            cur = None
     return meta, NEWLINE.join(lines[end + 1:])
 
 
@@ -739,26 +774,132 @@ def pdf_text_fallback(raw):
     return NEWLINE.join(texts)
 
 
-def pdf_text_best(raw):
-    txt = None
-    backend = None
+MAX_PDF_PAGES = 500
+
+
+def _pdf_join_pages(pages, max_pages=MAX_PDF_PAGES):
+    chunks = []
+    for i, t in enumerate(pages):
+        if i >= max_pages:
+            break
+        s = str(t or '')
+        chunks.append('--- page ' + str(i + 1) + ' ---' + NEWLINE + s)
+    return NEWLINE.join(chunks)
+
+
+def _pdf_text_pypdf(raw, modname):
+    import io
+    mod = __import__(modname)
+    reader_cls = getattr(mod, 'PdfReader', None)
+    if reader_cls is None:
+        return None
+    reader = reader_cls(io.BytesIO(raw))
     try:
-        import io
-        for modname in ('pypdf', 'PyPDF2'):
+        if getattr(reader, 'is_encrypted', False):
             try:
-                mod = __import__(modname)
-                reader = mod.PdfReader(io.BytesIO(raw))
-                txt = NEWLINE.join((pg.extract_text() or '') for pg in reader.pages)
-                if txt.strip():
-                    backend = modname
-                    break
-                txt = None
+                reader.decrypt('')
             except Exception:
-                txt = None
+                return None
     except Exception:
-        txt = None
-    if txt and txt.strip():
-        return txt, backend
+        pass
+    pages = []
+    try:
+        for pg in reader.pages:
+            try:
+                pages.append(pg.extract_text() or '')
+            except Exception:
+                pages.append('')
+    except Exception:
+        if not pages:
+            return None
+    return _pdf_join_pages(pages)
+
+
+def _pdf_text_pdfplumber(raw):
+    import io
+    import pdfplumber
+    pages = []
+    with pdfplumber.open(io.BytesIO(raw)) as pdf:
+        for pg in pdf.pages:
+            try:
+                pages.append(pg.extract_text() or '')
+            except Exception:
+                pages.append('')
+    return _pdf_join_pages(pages)
+
+
+def _pdf_text_fitz(raw):
+    import fitz
+    pages = []
+    doc = fitz.open(stream=raw, filetype='pdf')
+    try:
+        for pg in doc:
+            if len(pages) >= MAX_PDF_PAGES:
+                break
+            try:
+                pages.append(pg.get_text('text') or '')
+            except Exception:
+                pages.append('')
+    finally:
+        try:
+            doc.close()
+        except Exception:
+            pass
+    return _pdf_join_pages(pages)
+
+
+def _pdf_text_pdfminer(raw):
+    import io
+    from pdfminer.high_level import extract_text
+    txt = extract_text(io.BytesIO(raw))
+    return txt or ''
+
+
+def _pdf_text_cli(raw):
+    import os as _os
+    import shutil as _sh
+    import subprocess as _sp
+    import tempfile as _tf
+    exe = _sh.which('pdftotext')
+    if not exe:
+        return None
+    tmpdir = _tf.mkdtemp(prefix='la_pdf_')
+    try:
+        src = _os.path.join(tmpdir, 'in.pdf')
+        dst = _os.path.join(tmpdir, 'out.txt')
+        with open(src, 'wb') as fh:
+            fh.write(raw)
+        cp = _sp.run([exe, '-q', '-enc', 'UTF-8', src, dst], stdout=_sp.PIPE, stderr=_sp.PIPE, timeout=30)
+        if cp.returncode != 0 or not _os.path.isfile(dst):
+            return None
+        with open(dst, 'rb') as fh:
+            return fh.read().decode('utf-8', errors='ignore')
+    finally:
+        try:
+            _sh.rmtree(tmpdir, ignore_errors=True)
+        except Exception:
+            pass
+
+
+def pdf_text_best(raw):
+    if not isinstance(raw, (bytes, bytearray)) or not raw:
+        return '', None
+    raw = bytes(raw)
+    backends = (
+        ('pypdf', lambda r: _pdf_text_pypdf(r, 'pypdf')),
+        ('PyPDF2', lambda r: _pdf_text_pypdf(r, 'PyPDF2')),
+        ('pdfplumber', _pdf_text_pdfplumber),
+        ('fitz', _pdf_text_fitz),
+        ('pdfminer', _pdf_text_pdfminer),
+        ('pdftotext', _pdf_text_cli),
+    )
+    for bname, fn in backends:
+        try:
+            t = fn(raw)
+        except Exception:
+            continue
+        if t and t.strip():
+            return t, bname
     try:
         t2 = pdf_text_fallback(raw)
     except Exception:
@@ -794,7 +935,128 @@ def _pdf_string(body, key):
     return None
 
 
+_PDF_NATIVE_TYPE_MAP = {'Highlight': 'highlight', 'Underline': 'underline', 'StrikeOut': 'strikethrough', 'Squiggly': 'underline', 'Text': 'margin_note', 'FreeText': 'margin_note', 'Popup': 'margin_note', 'Ink': 'handwritten', 'Square': 'highlight', 'Line': 'highlight', 'Circle': 'highlight', 'Polygon': 'highlight', 'PolyLine': 'highlight'}
+
+
+def _pdf_color_rgb(c):
+    if isinstance(c, (list, tuple)) and len(c) >= 3:
+        try:
+            return [int(max(0.0, min(1.0, float(x))) * 255) for x in c[:3]]
+        except Exception:
+            return None
+    return None
+
+
+def pdf_native_annotations_fitz(raw):
+    try:
+        import fitz
+    except Exception:
+        return []
+    out = []
+    try:
+        doc = fitz.open(stream=raw, filetype='pdf')
+    except Exception:
+        return []
+    try:
+        for pidx in range(len(doc)):
+            if len(out) >= 200:
+                break
+            try:
+                page = doc[pidx]
+                annots = list(page.annots() or [])
+            except Exception:
+                continue
+            for an in annots:
+                if len(out) >= 200:
+                    break
+                try:
+                    tname = None
+                    try:
+                        tinfo = an.type
+                        tname = tinfo[1] if isinstance(tinfo, (list, tuple)) and len(tinfo) > 1 else None
+                    except Exception:
+                        tname = None
+                    if tname not in _PDF_NATIVE_TYPE_MAP:
+                        continue
+                    info = {}
+                    try:
+                        info = an.info or {}
+                    except Exception:
+                        info = {}
+                    comment = info.get('content')
+                    author = info.get('title') or info.get('author') or info.get('creator')
+                    date = info.get('modDate') or info.get('creationDate')
+                    subject = info.get('subject')
+                    colors = {}
+                    try:
+                        colors = an.colors or {}
+                    except Exception:
+                        colors = {}
+                    color = _pdf_color_rgb(colors.get('stroke') or colors.get('fill'))
+                    rect = None
+                    try:
+                        r = an.rect
+                        rect = [round(float(r.x0), 2), round(float(r.y0), 2), round(float(r.x1), 2), round(float(r.y1), 2)]
+                    except Exception:
+                        rect = None
+                    quote = None
+                    if tname in ('Highlight', 'Underline', 'StrikeOut', 'Squiggly', 'Square', 'Circle'):
+                        try:
+                            quads = an.vertices or []
+                            pieces = []
+                            for qi in range(0, len(quads) - 3, 4):
+                                qr = fitz.Rect(quads[qi], quads[qi + 1], quads[qi + 2], quads[qi + 3])
+                                t = page.get_textbox(qr)
+                                if t and t.strip():
+                                    pieces.append(t.strip())
+                            if pieces:
+                                quote = clean_ws(' '.join(pieces))
+                        except Exception:
+                            quote = None
+                        if not quote and rect:
+                            try:
+                                t = page.get_textbox(fitz.Rect(rect))
+                                if t and t.strip():
+                                    quote = clean_ws(t)
+                            except Exception:
+                                quote = None
+                    item = {'type': _PDF_NATIVE_TYPE_MAP[tname], 'page': pidx + 1, 'author': author, 'date': date, 'color': color, 'bbox': rect, 'tags': [subject] if subject else [], 'comment': None}
+                    if quote:
+                        item['quote'] = quote
+                    if comment and str(comment).strip():
+                        item['comment'] = str(comment).strip()
+                    elif quote:
+                        item['comment'] = None
+                    else:
+                        item['comment'] = '[' + tname + ' annotation]'
+                    out.append(item)
+                except Exception:
+                    continue
+    finally:
+        try:
+            doc.close()
+        except Exception:
+            pass
+    return out
+
+
 def pdf_native_annotations(raw):
+    if not isinstance(raw, (bytes, bytearray)) or not raw:
+        return []
+    raw = bytes(raw)
+    try:
+        fitz_out = pdf_native_annotations_fitz(raw)
+    except Exception:
+        fitz_out = []
+    if fitz_out:
+        return fitz_out
+    try:
+        return _pdf_native_annotations_regex(raw)
+    except Exception:
+        return []
+
+
+def _pdf_native_annotations_regex(raw):
     txt = raw.decode('latin-1', errors='ignore')
     objs = {}
     for m in re.finditer(r'(\d+)\s+(\d+)\s+obj\b(.*?)endobj', txt, re.S):
@@ -952,6 +1214,49 @@ def _rel_display(fp, case_dir):
         return str(fp).replace(chr(92), '/').split('/')[-1]
 
 
+NON_MATERIAL_NAMES = {'case.json', 'task.md', 'task.txt', 'readme.md', 'readme.txt', 'resources.yaml', 'resources.yml', 'gold.json', 'expected.json', 'answer.json', 'answers.json', 'rubric.json', 'rubric.yaml', 'manifest.json', 'submission.md', 'skill.md', 'license.txt', 'license', 'dockerfile', 'environment.yaml', 'environment.yml', 'requirements.txt', 'pyproject.toml', 'package.json'}
+NON_MATERIAL_PREFIXES = ('gold', 'golden', 'expected', 'answer', 'rubric', 'grading', 'oracle', 'solution')
+RESOURCE_SKIP_DIRS = {'environment', 'tools', 'tool', 'bin', 'scripts', 'script', '.git', '__pycache__', 'node_modules', 'skills', '.venv', 'venv', 'site-packages', 'gold', 'answers', 'expected', 'rubric', 'grading', 'oracle'}
+NON_MATERIAL_SUFFIXES = {'.py', '.pyc', '.pyo', '.sh', '.bat', '.cmd', '.ps1', '.js', '.mjs', '.ts', '.css', '.exe', '.dll', '.so', '.bin', '.whl', '.tar', '.gz', '.zip'}
+
+
+def _material_rel(fp, case_dir=None):
+    p = Path(fp)
+    if case_dir is not None:
+        try:
+            return p.resolve().relative_to(Path(case_dir).resolve()).as_posix().lower()
+        except Exception:
+            pass
+        try:
+            return p.absolute().relative_to(Path(case_dir).absolute()).as_posix().lower()
+        except Exception:
+            pass
+    return p.name.lower()
+
+
+def is_material_file(fp, case_dir=None):
+    try:
+        p = Path(fp)
+        name = p.name.lower()
+        suffix = p.suffix.lower()
+    except Exception:
+        return False
+    if not name or name.startswith('.') or name in NON_MATERIAL_NAMES:
+        return False
+    if suffix in NON_MATERIAL_SUFFIXES or suffix not in (TEXT_EXT | OFFICE_EXT | {'.pdf'}):
+        return False
+    if suffix in ('.json', '.yaml', '.yml') and name.startswith(NON_MATERIAL_PREFIXES):
+        return False
+    rel = _material_rel(p, case_dir)
+    segs = [x for x in rel.replace(chr(92), '/').split('/') if x]
+    for seg in segs[:-1]:
+        if seg in RESOURCE_SKIP_DIRS:
+            return False
+    if segs and segs[-1] in NON_MATERIAL_NAMES:
+        return False
+    return True
+
+
 def load_resources(case_dir):
     info = {'path': None, 'base_dir': None, 'files': [], 'declared': False}
     rf = find_resources_file(case_dir)
@@ -975,7 +1280,7 @@ def load_resources(case_dir):
             for bb in (base, Path(case_dir)):
                 try:
                     for fp in sorted(bb.glob(v)):
-                        if fp.is_file():
+                        if fp.is_file() and is_material_file(fp, case_dir):
                             cand.append(fp)
                 except Exception:
                     pass
@@ -987,20 +1292,31 @@ def load_resources(case_dir):
             except (OSError, ValueError):
                 continue
             if isf:
-                files.append(fp)
-                break
+                if is_material_file(fp, case_dir):
+                    files.append(fp)
+                    break
+                continue
             if isd:
+                dsegs = [x for x in _material_rel(fp, case_dir).replace(chr(92), '/').split('/') if x]
+                if any(x in RESOURCE_SKIP_DIRS for x in dsegs):
+                    continue
                 try:
+                    walked = 0
                     for sub in sorted(fp.rglob('*')):
-                        if sub.is_file() and sub.suffix.lower() in (TEXT_EXT | OFFICE_EXT | {'.pdf'}):
+                        walked += 1
+                        if walked > 600:
+                            break
+                        if sub.is_file() and is_material_file(sub, case_dir):
                             files.append(sub)
                 except OSError:
                     pass
                 break
     uniq = []
     seen = set()
+    filtered_out = 0
     for fp in files:
-        if fp.suffix.lower() not in (TEXT_EXT | OFFICE_EXT | {'.pdf'}):
+        if not is_material_file(fp, case_dir):
+            filtered_out += 1
             continue
         try:
             key = str(fp.resolve())
@@ -1014,6 +1330,8 @@ def load_resources(case_dir):
     info['base_dir'] = str(base)
     info['files'] = uniq
     info['declared'] = bool(vals)
+    info['candidate_count'] = len(vals)
+    info['filtered_non_material'] = filtered_out
     return info
 
 
@@ -1137,7 +1455,7 @@ def extract_docs(case, case_dir, text_dir=None):
             if base.is_dir():
                 raw_items = []
                 for fp in sorted(base.rglob('*')):
-                    if fp.is_file() and fp.suffix.lower() in (TEXT_EXT | OFFICE_EXT | {'.pdf'}):
+                    if fp.is_file() and is_material_file(fp, case_dir):
                         raw_items.append({'path': fp.relative_to(Path(case_dir)).as_posix()})
         if raw_items is None and res_info.get('files'):
             raw_items = [{'path': _rel_display(fp, case_dir), 'from_resources': True} for fp in res_info['files']]
@@ -1145,14 +1463,13 @@ def extract_docs(case, case_dir, text_dir=None):
         if raw_items is None:
             base = Path(case_dir)
             cand = []
-            skip = {'case.json', 'task.md', 'readme.md', 'gold.json', 'expected.json', 'answer.json', 'answers.json', 'rubric.json'}
             for fp in sorted(base.rglob('*')):
                 if not fp.is_file():
                     continue
                 rel = fp.relative_to(base).as_posix()
-                if '/' in rel or rel.lower() in skip or rel.startswith('.'):
+                if '/' in rel or rel.startswith('.'):
                     continue
-                if fp.suffix.lower() in (TEXT_EXT | OFFICE_EXT | {'.pdf'}):
+                if is_material_file(fp, case_dir):
                     cand.append({'path': rel})
             if cand:
                 raw_items = cand
@@ -1185,6 +1502,8 @@ def extract_docs(case, case_dir, text_dir=None):
         added = 0
         for fp in res_info['files']:
             if fp.name.lower() in known_names:
+                continue
+            if not is_material_file(fp, case_dir):
                 continue
             items.append((None, {'path': _rel_display(fp, case_dir), 'from_resources': True}))
             known_names.add(fp.name.lower())
@@ -1353,10 +1672,19 @@ def extract_docs(case, case_dir, text_dir=None):
             putm('title', truncate(title_inf, 160), 'inferred_heading')
         for kk, vv in fm.items():
             nk = norm_key(kk)
-            if nk in ('tags', 'keywords', 'labels'):
-                putm('tags', split_tags(vv), 'frontmatter')
-            else:
-                putm(nk, vv, 'frontmatter')
+            ck = nk
+            for c_name, c_aliases in META_FIELDS.items():
+                if nk == c_name or nk in c_aliases:
+                    ck = c_name
+                    break
+            if ck == 'tags':
+                tv = split_tags(vv)
+                if tv:
+                    putm('tags', tv, 'frontmatter')
+            elif ck == 'year' and isinstance(vv, str) and vv.strip().isdigit():
+                putm('year', int(vv.strip()), 'frontmatter')
+            elif vv not in (None, '', []):
+                putm(ck, vv, 'frontmatter')
         for canon, aliases in META_FIELDS.items():
             if canon == 'doc_type':
                 continue

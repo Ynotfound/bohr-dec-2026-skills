@@ -98,18 +98,41 @@ class DemoPipelineTests(unittest.TestCase):
             self.assertIn(f, res)
             self.assertIsNotNone(res[f], f)
         self.assertEqual(res['contract']['unmapped'], [])
-        for name in ['result.json', 'index.json', 'manifest.json', 'checksums.sha256']:
+        for name in ['result.json', 'index.json', 'report.md', 'manifest.json', 'checksums.sha256']:
             self.assertTrue(os.path.isfile(os.path.join(self.out, name)), name)
         rep = verify_result(res, self.case)
         self.assertTrue(rep['ok'], [c for c in rep['checks'] if not c['ok']])
         self.assertTrue(verify_artifacts(self.out)['ok'])
+        art = res['artifacts']
+        self.assertEqual(art['report_file'], 'report.md')
+        self.assertEqual([f['path'] for f in art['files']], ['index.json', 'report.md'])
+        self.assertEqual(res['archive']['files'], art['files'])
+        self.assertEqual(res['summary']['artifact_count'], 2)
+        self.assertEqual(res['self_check']['artifact_files'], ['index.json', 'report.md'])
+        with open(os.path.join(self.out, 'report.md'), encoding='utf-8') as f:
+            md = f.read()
+        self.assertIn('# Library Annotations Report', md)
+        self.assertIn('demo-annot-2026', md)
+        self.assertIn('## Documents (', md)
+        self.assertIn('| A01 |', md)
+        self.assertIn('## Query Results (', md)
+        self.assertEqual(os.path.getsize(os.path.join(self.out, 'report.md')), art['files'][1]['bytes'])
+        with open(os.path.join(self.out, 'manifest.json'), encoding='utf-8') as f:
+            man = json.load(f)
+        self.assertEqual([(x['path'], x['kind']) for x in man['files']], [('index.json', 'retrieval_index'), ('report.md', 'summary_report')])
+        with open(os.path.join(self.out, 'checksums.sha256'), encoding='utf-8') as f:
+            ck = f.read()
+        for nm in ['index.json', 'manifest.json', 'report.md']:
+            self.assertIn('  ' + nm, ck)
+        wl = [c for c in res['change_log'] if c.get('action') == 'write_artifacts']
+        self.assertIn('report.md', wl[0]['detail'])
 
     def test_demo_rerun_is_byte_identical(self):
         out2 = os.path.join(self.tmp, 'out2')
         res2, rep2 = la.run_case(self.case, ASSETS_DIR, out2)
         self.assertEqual(res2['case_id'], self.result['case_id'])
         self.assertTrue(rep2['ok'])
-        for name in ['result.json', 'index.json', 'manifest.json', 'checksums.sha256']:
+        for name in ['result.json', 'index.json', 'report.md', 'manifest.json', 'checksums.sha256']:
             with open(os.path.join(self.out, name), 'rb') as f:
                 b1 = f.read()
             with open(os.path.join(out2, name), 'rb') as f:
@@ -1117,6 +1140,177 @@ class HarnessV3RobustnessTests(unittest.TestCase):
         self.assertEqual(failed[0]['section'], 'links')
         self.assertEqual(res['links'], [])
         self.assertEqual(res['summary']['link_count'], 0)
+        self.assertTrue(rep['ok'], [c for c in rep['checks'] if not c['ok']])
+
+
+class ReportParsingBackendTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='la_rpb_')
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _write(self, cdir, rel, txt):
+        fp = os.path.join(cdir, rel.replace('/', os.sep))
+        d = os.path.dirname(fp)
+        if d and not os.path.isdir(d):
+            os.makedirs(d)
+        with open(fp, 'w', encoding='utf-8', newline=chr(10)) as f:
+            f.write(txt)
+
+    def test_resources_yaml_excludes_non_material_and_keeps_documents(self):
+        import la_extract as le
+        cdir = os.path.join(self.tmp, 'resf')
+        for d in ['materials', 'environment', 'tools']:
+            os.makedirs(os.path.join(cdir, d))
+        self._write(cdir, 'materials/paper_a.md', '# Paper A\n\nFindings about membranes and fouling.\n')
+        self._write(cdir, 'materials/paper_b.txt', 'Paper B discusses cross-flow velocity thresholds.\n')
+        self._write(cdir, 'environment/notes.md', 'runtime notes decoy\n')
+        self._write(cdir, 'tools/helper.py', 'print("decoy")\n')
+        self._write(cdir, 'gold.json', '{"gold": true}\n')
+        self._write(cdir, 'task.md', '# Task decoy\n')
+        self._write(cdir, 'case.json', '{"case_id": "resf-1"}\n')
+        self._write(cdir, 'environment/resources.yaml', 'files:\n  - materials/\n  - materials/paper_a.md\n  - materials/paper_b.txt\n  - case.json\n  - task.md\n  - gold.json\n  - environment/resources.yaml\n  - environment/notes.md\n  - tools/helper.py\n  - environment/\n  - tools/\n')
+        info = le.load_resources(cdir)
+        self.assertEqual(sorted(f.name for f in info['files']), ['paper_a.md', 'paper_b.txt'])
+        self.assertEqual(info['candidate_count'], 11)
+        case = {'case_id': 'resf-1', 'documents': [{'id': 'D1', 'path': 'materials/paper_a.md'}]}
+        cp = os.path.join(cdir, 'case.json')
+        write_json(cp, case)
+        res, rep = la.run_case(load_case(cp), cdir, os.path.join(self.tmp, 'resf_out'))
+        self.assertEqual(sorted(d['id'] for d in res['documents']), ['D02', 'D1'])
+        self.assertEqual(sorted(d['path'] for d in res['documents']), ['materials/paper_a.md', 'materials/paper_b.txt'])
+        self.assertTrue(rep['ok'], [c for c in rep['checks'] if not c['ok']])
+
+    def test_frontmatter_variants_and_loose_version_refs(self):
+        cdir = os.path.join(self.tmp, 'fmcase')
+        self._write(cdir, 'materials/handbook_v1.md', '---\ntitle: "Handling Handbook"\nauthor: Wei Zhang\nyear: 2022\ntags:\n  - policy\n  - membrane\n---\n# Handling Handbook\n\nArticle 12 requires cross-flow velocity above 0.12 m/s.\n')
+        self._write(cdir, 'materials/handbook_v2.md', '---\ntitle: Handling Handbook\nauthor: "Wei Zhang"\nyear: "2023"\ntags: [policy, "membrane", sampling]\n---\n# Handling Handbook\n\nArticle 12 requires cross-flow velocity above 0.15 m/s.\n')
+        case = {'case_id': 'fm-1', 'documents': [{'id': 'D1', 'path': 'materials/handbook_v1.md'}, {'id': 'D2', 'path': 'materials/handbook_v2.md', 'annotations': [{'id': 'A1', 'quote': 'cross-flow velocity above 0.15 m/s', 'note': 'threshold raised'}]}], 'admin_version_notes': ['handbook_v2.md is the newer version of handbook_v1.md']}
+        cp = os.path.join(cdir, 'case.json')
+        write_json(cp, case)
+        res, rep = la.run_case(load_case(cp), cdir, os.path.join(self.tmp, 'fm_out'))
+        self.assertTrue(rep['ok'], [c for c in rep['checks'] if not c['ok']])
+        docs = {d['id']: d for d in res['documents']}
+        self.assertEqual(docs['D1']['metadata']['tags'], ['policy', 'membrane'])
+        self.assertEqual(docs['D1']['metadata']['year'], 2022)
+        self.assertEqual(docs['D1']['metadata']['author'], 'Wei Zhang')
+        self.assertEqual(docs['D2']['metadata']['tags'], ['policy', 'membrane', 'sampling'])
+        self.assertEqual(docs['D2']['metadata']['year'], 2023)
+        self.assertEqual(res['versions']['group_count'], 1)
+        g = res['versions']['groups'][0]
+        self.assertEqual(g['canonical_doc'], 'D2')
+        self.assertEqual([v['doc_id'] for v in g['versions']], ['D1', 'D2'])
+        self.assertNotIn('version_note_unresolved', {w['code'] for w in res['warnings']})
+
+    def test_pdf_optional_backend_and_page_markers(self):
+        import types
+        import la_extract as le
+        self.assertEqual(le.pdf_text_best(b''), ('', None))
+        self.assertEqual(le.pdf_text_best(None), ('', None))
+        fake = types.ModuleType('pypdf')
+
+        class _Page(object):
+            def __init__(self, t):
+                self._t = t
+
+            def extract_text(self):
+                return self._t
+
+        class _Reader(object):
+            is_encrypted = False
+
+            def __init__(self, stream):
+                self.pages = [_Page('First page about membranes.'), _Page('Second page: cross-flow velocity above 0.15 m/s.')]
+
+        fake.PdfReader = _Reader
+        old = sys.modules.get('pypdf')
+        sys.modules['pypdf'] = fake
+        try:
+            txt, backend = le.pdf_text_best(b'%PDF-1.4 fake')
+            self.assertEqual(backend, 'pypdf')
+            self.assertTrue(txt.startswith('--- page 1 ---'))
+            self.assertIn('--- page 2 ---', txt)
+            cdir = os.path.join(self.tmp, 'pdfcase')
+            os.makedirs(cdir)
+            with open(os.path.join(cdir, 'paper.pdf'), 'wb') as f:
+                f.write(b'%PDF-1.4 fake binary')
+            case = {'case_id': 'pdf-1', 'documents': [{'id': 'D1', 'path': 'paper.pdf', 'annotations': [{'id': 'A1', 'page': 2, 'quote': 'cross-flow velocity above 0.15 m/s', 'note': 'threshold'}]}]}
+            cp = os.path.join(cdir, 'case.json')
+            write_json(cp, case)
+            res, rep = la.run_case(load_case(cp), cdir, os.path.join(self.tmp, 'pdf_out'))
+        finally:
+            if old is None:
+                sys.modules.pop('pypdf', None)
+            else:
+                sys.modules['pypdf'] = old
+        d = res['documents'][0]
+        self.assertEqual(d['content_origin'], 'disk_pdf_best_effort')
+        self.assertEqual(d['page_count'], 2)
+        self.assertIn('pdf_backend_pypdf', d['flags'])
+        a = ann_map(res)['A1']
+        self.assertTrue(a['verified'])
+        self.assertEqual(a['page'], 2)
+        self.assertEqual(a['anchor']['match_mode'], 'exact')
+        self.assertTrue(rep['ok'], [c for c in rep['checks'] if not c['ok']])
+
+    def test_fitz_pdf_native_annotation_extraction(self):
+        try:
+            import fitz
+        except Exception:
+            self.skipTest('PyMuPDF not installed')
+        import la_extract as le
+        doc = fitz.open()
+        doc.new_page()
+        doc.new_page()
+        p1 = doc[0]
+        p2 = doc[1]
+        p1.insert_text((72, 72), 'Zeolite membrane flux review')
+        p1.insert_text((72, 100), 'Fouling layer reached 22 um after 6 hours.')
+        p2.insert_text((72, 72), 'Recovery protocol requires rinsing.')
+        quads = p1.search_for('Zeolite membrane flux')
+        self.assertTrue(quads)
+        an = p1.add_highlight_annot(quads[0])
+        an.set_info(content='Key flux finding', title='Wei Zhang')
+        an.set_colors(stroke=(1, 1, 0))
+        an.update()
+        raw = doc.tobytes()
+        doc.close()
+        items = le.pdf_native_annotations(raw)
+        self.assertTrue(items)
+        it = items[0]
+        self.assertEqual(it['type'], 'highlight')
+        self.assertEqual(it['page'], 1)
+        self.assertIn('Zeolite membrane flux', it['quote'])
+        self.assertEqual(it['comment'], 'Key flux finding')
+        self.assertEqual(it['author'], 'Wei Zhang')
+        self.assertEqual(it['color'], [255, 255, 0])
+        txt, backend = le.pdf_text_best(raw)
+        self.assertIn('--- page 2 ---', txt)
+        self.assertTrue(backend)
+        cdir = os.path.join(self.tmp, 'fitzcase')
+        os.makedirs(cdir)
+        with open(os.path.join(cdir, 'paper.pdf'), 'wb') as f:
+            f.write(raw)
+        case = {'case_id': 'fitz-1', 'documents': [{'id': 'D1', 'path': 'paper.pdf', 'annotations': [{'id': 'A1', 'page': 2, 'quote': 'Recovery protocol requires rinsing', 'note': 'rinse step'}]}]}
+        cp = os.path.join(cdir, 'case.json')
+        write_json(cp, case)
+        res, rep = la.run_case(load_case(cp), cdir, os.path.join(self.tmp, 'fitz_out'))
+        d = res['documents'][0]
+        self.assertEqual(d['content_origin'], 'disk_pdf_best_effort')
+        self.assertEqual(d['page_count'], 2)
+        self.assertIn('pdf_native_annotations_extracted', d['flags'])
+        a = ann_map(res)['A1']
+        self.assertTrue(a['verified'])
+        self.assertEqual(a['page'], 2)
+        nat = [x for x in res['annotations'] if 'pdf_native' in str(x.get('origin') or '')]
+        self.assertEqual(len(nat), 1)
+        self.assertEqual(nat[0]['annotation_type'], 'highlight')
+        self.assertEqual(nat[0]['color_name'], 'yellow')
+        self.assertTrue(nat[0]['verified'])
+        self.assertEqual(nat[0]['page'], 1)
+        self.assertIn('Zeolite membrane flux', nat[0]['resolved_quote'])
+        self.assertEqual(nat[0]['comment'], 'Key flux finding')
         self.assertTrue(rep['ok'], [c for c in rep['checks'] if not c['ok']])
 
 

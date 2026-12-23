@@ -3,7 +3,7 @@
 ## 1. 运行约定
 
 - 入口：`python3 -B /skills/weekly-skill/scripts/library_annotations.py`（零参数默认读 `/input/case.json`、写 `/app/output/result.json` 与产物）；也可显式 `<command>`（`inspect/run/verify/demo/baseline`），直接传案例路径按 `run` 处理，默认输出目录 `/app/output`，中间文件放 `/app/work`，不写 Skill 安装目录。`inspect`、`run`、`verify` 支持 `--text-dir DIR`（别名 `--ocr-dir`）指定 OCR 旁车文本目录。
-- 输入：`/input/case.json`、`/input/task.md` 与材料捆绑清单 `/input/environment/resources.yaml`（兼容 `case.json` 同目录 `environment/resources.yaml`/`resources.yaml`，相对该清单目录解析）；输出：`/app/output/result.json` 及同目录 `index.json`、`manifest.json`、`checksums.sha256`。`demo` 额外写 `demo_report.json`；`baseline` 写 `baseline_result.json`。
+- 输入：`/input/case.json`、`/input/task.md` 与材料捆绑清单 `/input/environment/resources.yaml`（兼容 `case.json` 同目录 `environment/resources.yaml`/`resources.yaml`，相对该清单目录解析）；输出：`/app/output/result.json` 及同目录 `report.md`、`index.json`、`manifest.json`、`checksums.sha256`。`demo` 额外写 `demo_report.json`；`baseline` 写 `baseline_result.json`。
 - 退出码：0 成功且自查通过；1 已写出结果但自查失败、管线内部异常（写 `internal_error_fallback` 回退结果）或 `verify` 失败；2 参数或输入错误（`case.json` 不可读/损坏时仍写 `case_load_error` 回退结果），stderr 给出可读诊断且不输出 traceback。任何异常都保证落盘合法 `result.json`（`self_check.fallback=true`）。
 - 全部输出为 UTF-8、无 BOM、换行 `\n`、稳定排序；同一输入重复运行应逐字节一致。
 
@@ -39,11 +39,11 @@
 | `contract` | 声明的契约字段、映射表与未映射字段 |
 | `self_check` | 自查结果：`ok`、`passed`、`failed`、`failed_checks`、`artifact_files`；回退结果另含 `fallback: true` |
 
-`index.json`、`manifest.json`、`checksums.sha256` 为独立产物；`checksums.sha256` 以 `sha256  path` 两空格格式列出 `index.json` 与 `manifest.json`，`manifest.json` 列出 `index.json` 的字节数与哈希；`result.json` 在自查后写出，不列入自身清单。
+`index.json`、`report.md`、`manifest.json`、`checksums.sha256` 为独立产物；`report.md` 为人读摘要（状态、摘要计数、文档表、批注表、笔记表、关联、问答、操作、恢复、冲突、不确定项、跳过项与产物哈希），`artifacts.report_file` 为 `report.md`；`checksums.sha256` 以 `sha256  path` 两空格格式列出 `index.json`、`manifest.json` 与 `report.md`，`manifest.json` 列出 `index.json` 与 `report.md` 的字节数与哈希，`summary.artifact_count` 与 `self_check.artifact_files` 与清单文件数一致；`result.json` 在自查后写出，不列入自身清单。
 
 ## 3. 主要子结构
 
-**文档 `documents[]`**：`id`、`path`、`name`、`title`、`doc_type`、`content_origin`（`inline_pages`/`inline_content`/`disk`/`disk_docx`/`disk_xlsx`/`disk_pptx`/`disk_pdf_best_effort`/`inline_ocr`/`ocr_sidecar`/`disk_binary`/`unreadable`/`missing` 等）、`content_available`、`page_count`、`sha256`、`declared_sha256`、`hash_status`（仅 `match`/`mismatch`/`not_declared`/`unverifiable`）、`version`、`version_label`、`doc_group`、`access`、`restricted`、`alias_of`、`metadata`、`metadata_sources`、`flags`（如 `docx_text_extracted`、`xlsx_text_extracted`、`pptx_text_extracted`、`from_resources_yaml`、`pdf_best_effort_text`、`pdf_backend_stdlib_streams`、`pdf_native_annotations_extracted`、`utf16_decoded`、`inline_ocr_text`、`ocr_sidecar_text`、`missing_file`、`hash_mismatch`、`path_resolved_by_basename`）。
+**文档 `documents[]`**：`id`、`path`、`name`、`title`、`doc_type`、`content_origin`（`inline_pages`/`inline_content`/`disk`/`disk_docx`/`disk_xlsx`/`disk_pptx`/`disk_pdf_best_effort`/`inline_ocr`/`ocr_sidecar`/`disk_binary`/`unreadable`/`missing` 等）、`content_available`、`page_count`、`sha256`、`declared_sha256`、`hash_status`（仅 `match`/`mismatch`/`not_declared`/`unverifiable`）、`version`、`version_label`、`doc_group`、`access`、`restricted`、`alias_of`、`metadata`、`metadata_sources`、`flags`（如 `docx_text_extracted`、`xlsx_text_extracted`、`pptx_text_extracted`、`from_resources_yaml`、`pdf_best_effort_text`、`pdf_backend_*`（如 `pdf_backend_pypdf`/`pdf_backend_fitz`/`pdf_backend_stdlib_streams`）、`pdf_native_annotations_extracted`、`utf16_decoded`、`inline_ocr_text`、`ocr_sidecar_text`、`missing_file`、`hash_mismatch`、`path_resolved_by_basename`）。
 
 **批注 `annotations[]`**：
 

@@ -429,5 +429,87 @@ class DeterminismAndDemoTests(SkillTestBase):
         self.assertIn('fictional', demo['title'].lower())
 
 
+class OutputBudgetAndScopeTests(SkillTestBase):
+    def _bulk_case(self, n, contract=None, config=None):
+        recs = []
+        for i in range(n):
+            recs.append(crossref_rec(doi=f'10.1000/bulk.{i}', title=f'Graph neural networks for molecular property prediction study {i}', year=2020 + i % 5, abstract=('Graph neural networks are benchmarked for molecular property prediction. ' * 40)))
+        pubs = [pubmed_rec(pmid=str(2000 + i), doi=f'10.1000/bulk.{i}', title=f'Graph neural networks for molecular property prediction study {i}', year=str(2020 + i % 5), abstract=('Graph neural networks are benchmarked for molecular property prediction. ' * 40)) for i in range(n)]
+        case = {'case_id': f'bulk-{n}', 'research_question': 'graph neural networks molecular property prediction', 'sources': {'crossref': {'items': recs}, 'pubmed': {'records': pubs}}}
+        if contract:
+            case['output_contract'] = {'required_fields': contract}
+        if config:
+            case['config'] = config
+        return case
+
+    def test_output_budget_compaction_and_verify(self):
+        case = self._bulk_case(30, ['case_id', 'status', 'records', 'candidates', 'evidence', 'gaps', 'final_report'])
+        res = fs_core.run_case(case, None, None, False)
+        text = fs_core.dumps_out(res)
+        self.assertLessEqual(len(text.encode('utf-8')), res['output_budget']['limit_bytes'])
+        self.assertEqual(json.loads(text)['case_id'], 'bulk-30')
+        self.assertEqual(len(res['records']), len(res['candidates']))
+        self.assertEqual(res['summary']['total_merged'], len(res['records']) + res['output_budget']['omitted_records'])
+        self.assertEqual(res['summary']['total_merged'], 30)
+        for rec in res['records']:
+            self.assertLessEqual(len(rec['fields']['abstract']), 620)
+            self.assertNotIn('method', rec['provenance'].get('title', {}))
+            self.assertIsInstance(rec['field_states'], dict)
+        p = self.write_case(case, name='bulk.json', sub='budget')
+        out = self.tmp / 'budgetout'
+        r = run_cli(['run', str(p), '--out', str(out), '--no-scan'], self.tmp)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        self.assertLess(len(r.stdout.encode('utf-8')), 2048)
+        self.assertLessEqual((out / 'result.json').stat().st_size, 120000)
+        v = run_cli(['verify', str(p), str(out / 'result.json')], self.tmp)
+        self.assertEqual(v.returncode, 0, v.stdout[-400:])
+        self.assertTrue(json.loads(v.stdout)['ok'])
+
+    def test_small_budget_truncates_records_honestly(self):
+        case = self._bulk_case(24, config={'output_budget': 40000})
+        res = fs_core.run_case(case, None, None, False)
+        ob = res['output_budget']
+        self.assertTrue(ob['truncated'])
+        self.assertGreater(ob['omitted_records'], 0)
+        self.assertIn('drop_tail_records', ob['steps'])
+        self.assertLessEqual(len(fs_core.dumps_out(res).encode('utf-8')), ob['limit_bytes'])
+        self.assertEqual(res['summary']['total_merged'], len(res['records']) + ob['omitted_records'])
+        self.assertEqual([r['rank'] for r in res['records']], list(range(1, len(res['records']) + 1)))
+        self.assertEqual([c['merged_id'] for c in res['candidates']], [r['merged_id'] for r in res['records']])
+        self.assertTrue(any(u.get('type') == 'output_size_budget' for u in res['uncertainty']))
+        p = self.write_case(case, name='small.json', sub='smallbudget')
+        out = self.tmp / 'smallout'
+        r = run_cli(['run', str(p), '--out', str(out), '--no-scan'], self.tmp)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        v = run_cli(['verify', str(p), str(out / 'result.json')], self.tmp)
+        self.assertEqual(v.returncode, 0, v.stdout[-400:])
+        self.assertTrue(json.loads(v.stdout)['ok'])
+
+    def test_nested_reference_lists_not_counted_as_records(self):
+        refs = [{'key': f'r{j}', 'article-title': f'Cited catalysts paper {j}', 'DOI': f'10.1000/ref.{j}', 'year': 2010 + j, 'journal-title': 'J Catal'} for j in range(25)]
+        c = crossref_rec(doi='10.1000/main.1', title='Graph neural networks for catalysts')
+        c['reference'] = refs
+        c['reference-count'] = len(refs)
+        res = fs_core.run_case({'case_id': 'refs-1', 'research_question': 'graph neural networks catalysts', 'sources': {'crossref': {'items': [c]}}}, None, None, False)
+        self.assertEqual(res['summary']['total_raw_records'], 1)
+        self.assertEqual(res['summary']['total_merged'], 1)
+        self.assertEqual(len(res['records']), 1)
+        self.assertLess(len(fs_core.dumps_out(res).encode('utf-8')), 12000)
+
+    def test_compact_serializer_round_trip_and_stdout_cap(self):
+        case = self._bulk_case(6)
+        res = fs_core.run_case(case, None, None, False)
+        text = fs_core.dumps_out(res)
+        self.assertEqual(json.loads(text), json.loads(json.dumps(res, ensure_ascii=False)))
+        self.assertLess(len(text.encode('utf-8')), len(json.dumps(res, ensure_ascii=False, indent=2).encode('utf-8')))
+        p = self.write_case(case, name='compact.json', sub='compact')
+        i = run_cli(['inspect', str(p)], self.tmp)
+        self.assertEqual(i.returncode, 0, i.stderr[-300:])
+        self.assertLess(len(i.stdout.encode('utf-8')), 2048)
+        r = run_cli(['run', str(p), '--out', str(self.tmp / 'cout'), '--no-scan'], self.tmp)
+        self.assertEqual(r.returncode, 0, r.stderr[-300:])
+        self.assertLess(len(r.stdout.encode('utf-8')), 2048)
+
+
 if __name__ == '__main__':
     unittest.main()

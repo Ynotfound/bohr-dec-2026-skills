@@ -1,4 +1,4 @@
 interface:
   display_name: "Search Federated"
   short_description: "多数据库联合检索：字段归一、跨库去重、可信合并、来源回溯与覆盖缺口报告"
-  default_prompt: "读取 /input/case.json 与 task.md，运行 scripts/fedsearch.py 的 inspect、run、verify，把含 case_id 与全部契约字段的合并结果写到 /app/output/result.json，并如实说明缺口与不确定性。"
+  default_prompt: "读取 /input/case.json 对应任务：运行 python3 -B /skills/weekly-skill/scripts/fedsearch.py run（自动用 /input/case.json 与 /app/output）并 verify；不要整读输入或结果 JSON；只汇报 case_id、status、summary 关键计数、gaps/uncertainty 类型、verify 结果与 result.json 路径，控制在 20 行内。"

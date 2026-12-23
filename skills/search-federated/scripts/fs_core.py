@@ -6,7 +6,7 @@ V='1.0.0'
 CF='title authors year journal doi pmid pmcid arxiv_id abstract type volume issue pages language url keywords'.split()
 QF='title authors year journal doi abstract type'.split()
 _t=set('a an the of and or for in on with to from by as at is are was were be been being this that these those we our its it into via using use used study studies review systematic meta analysis between vs not no than also may can should about across within without over under more most less least new based'.split())
-_C={_0m:'crossref pubmed europepmc openalex semanticscholar arxiv scopus wos ieee springer elsevier other'.split(),'dedupe':{_2t:0.86,_1I:0.62,'weights':{_04:0.62,_1e:0.20,_0J:0.13,'venue':0.05}},'ranking':{_0G:0.55,_1B:0.25,_1o:0.20,_2c:0.08,_1N:False},_23:2000000,_24:40}
+_C={_0m:'crossref pubmed europepmc openalex semanticscholar arxiv scopus wos ieee springer elsevier other'.split(),'dedupe':{_2t:0.86,_1I:0.62,'weights':{_04:0.62,_1e:0.20,_0J:0.13,'venue':0.05}},'ranking':{_0G:0.55,_1B:0.25,_1o:0.20,_2c:0.08,_1N:False},_23:500000,_24:24,'output_budget':120000}
 _h=re.compile(r'^10\.\d{4,9}/\S+$');_u=re.compile(r'^[A-Z]\.?$|^[A-Z]{1,2}$')
 _e=set('records record items item hits results result documents docs entries papers works articles data list rows response output'.split())
 _i=set('sources databases dbs exports responses search_results results_by_database per_source by_source records_by_source payload body blocks runs queries batches imports snapshots'.split())
@@ -22,7 +22,7 @@ LK='language lang'.split();UK='url link landing_page html_url fulltext_url doi_l
 _j=((_04,TK),(_1e,AU),(_0J,YK),(_0Z,JK+[_1Q,_2u,_2m,_2q,_0Z]),(_0v,DK),(_0T,PK),(_10,CK),(_0B,AK),('abstract',_s),(_0a,TY),('volume',VK),('issue',IK),('pages',_y),('language',LK),('url',UK),('keywords',_z))
 _D={k for _,ks in _j for k in ks}|set('id uid record_id key source database db'.split())
 _E={_1t,'crossref','openalex',_1F,'europe pmc','semantic scholar',_1b,_0X,'scopus','wos','web of science','ieee','doaj','core','scholar','google scholar','springer','elsevier','wiley',_03,'other'}
-_k=('expected','answer','ground_truth','gold','rubric','whiteboard','example','contract','scoring','evaluation')
+_k=('expected','answer','ground_truth','gold','rubric','whiteboard','example','contract','scoring','evaluation','reference','citation','cited','bibliograph')
 _v=(_0h,'fail','rate','limit','timeout','denied','unauthor','forbidden','permission','quota','expired','unavailable','throttl','429','500','503')
 _l=(('medline',_1t),('europe_pmc',_1F),('semantic',_1b),('web_of_science','wos'))
 CN=('crossref',_1t,_1F,'openalex',_1b,_0X,'scopus','wos','ieee','doaj','springer','elsevier')
@@ -258,13 +258,13 @@ def bm(m):
   v=m.get(k)
   if isinstance(v,list)and v:v=v[0]
   if isinstance(v,dict):v=v.get(_25)
-  if isinstance(v,str)and v.strip():o[_0h]=v.strip()[:240];break
+  if isinstance(v,str)and v.strip():o[_0h]=v.strip()[:160];break
  v=m.get(_25)
- if _0h not in o and isinstance(v,str)and any(w in v.lower()for w in(_0h,'fail','timeout','rate limit','denied','unauthorized','forbidden','429')):o[_0h]=v.strip()[:240]
- v=next((m[k].strip()[:300]for k in(_0f,_2o,_5,'search_query','q',_12,'query_used')if isinstance(m.get(k),str)and m[k].strip()),'')
+ if _0h not in o and isinstance(v,str)and any(w in v.lower()for w in(_0h,'fail','timeout','rate limit','denied','unauthorized','forbidden','429')):o[_0h]=v.strip()[:160]
+ v=next((m[k].strip()[:200]for k in(_0f,_2o,_5,'search_query','q',_12,'query_used')if isinstance(m.get(k),str)and m[k].strip()),'')
  if v:o[_0f]=v
  if m.get(_26)is not None:
-  r=m[_26];o[_26]=r[:300]if isinstance(r,str)else json.dumps(r,ensure_ascii=False,default=str)[:300]
+  r=m[_26];o[_26]=r[:160]if isinstance(r,str)else json.dumps(r,ensure_ascii=False,default=str)[:160]
  v=next((m[k]for k in(_22,'total_count',_0Q,'hit_count','num_found','totalresults')if isinstance(m.get(k),int)),None)
  if v is not None:o['reported_total']=v
  return o
@@ -362,7 +362,7 @@ def _b(i,o,b=None):
     v=len(q);_d(a,_a(p.stem),[e['file']],q)
     for g in q[v:]:
      e[_1R]+=len(g.get(_00)or[])
-     if g.get(_8)not in e[_2j]:e[_2j].append(g.get(_8))
+     if g.get(_8)not in e[_2j]and len(e[_2j])<8:e[_2j].append(g.get(_8))
   except Exception as ex:e[_1g]=type(ex).__name__
   l.append(e)
  return q,l
@@ -408,18 +408,18 @@ def _o(a,b):
       q=x.get(_5)or x.get(_0f)or x.get(_2o)or x.get('q')or x.get('text')
       g=x.get(_01)or x.get(_1)or x.get('db')or ''
       e=x.get(_9)if isinstance(x.get(_9),int)else(x.get(_0Q)if isinstance(x.get(_0Q),int)else None)
-      if isinstance(q,str)and q.strip():o.append({_0N:_0L,_01:_a(g)if g else '',_5:q.strip()[:500],_0:str(x.get(_0)or '')[:80],_9:e})
+      if isinstance(q,str)and q.strip():o.append({_0N:_0L,_01:_a(g)if g else '',_5:q.strip()[:200],_0:str(x.get(_0)or '')[:80],_9:e})
    elif isinstance(v,dict):
     for h,c in v.items():
-     if isinstance(c,str)and c.strip():o.append({_0N:_0L,_01:_a(h),_5:c.strip()[:500],_0:'',_9:None})
+     if isinstance(c,str)and c.strip():o.append({_0N:_0L,_01:_a(h),_5:c.strip()[:200],_0:'',_9:None})
      elif isinstance(c,list):
       for x in c:
        if isinstance(x,dict):
         q=x.get(_5)or x.get(_0f)or x.get('q')or x.get('text');e=x.get(_9)if isinstance(x.get(_9),int)else None
-        if isinstance(q,str)and q.strip():o.append({_0N:'derived' if False else _0L,_01:_a(h),_5:q.strip()[:500],_0:str(x.get(_0)or '')[:80],_9:e})
+        if isinstance(q,str)and q.strip():o.append({_0N:'derived' if False else _0L,_01:_a(h),_5:q.strip()[:200],_0:str(x.get(_0)or '')[:80],_9:e})
  for d in b:
   for f in d['block'].get(_1x)or[]:
-   if isinstance(f.get(_0f),str)and f[_0f].strip():o.append({_0N:'source_block',_01:d[_8],_5:f[_0f].strip()[:300],_0:d[_0],_9:d[_0r]})
+   if isinstance(f.get(_0f),str)and f[_0f].strip():o.append({_0N:'source_block',_01:d[_8],_5:f[_0f].strip()[:200],_0:d[_0],_9:d[_0r]})
  return o
 def _p(c,a=None,d=None,l=True):
  e=load_config(None)
@@ -517,7 +517,7 @@ def cluster_records(records,cfg):
  m=sorted([sorted(v)for v in n.values()],key=lambda x:min(x));g=[]
  for(i,j),e in sorted(h.items()):
   if e[_16]==_1I and f(i)!=f(j):
-   g.append({_2r:records[i][_0k],'left_source':records[i][_1],'left_title':records[i][_2][_04],_2p:records[j][_0k],'right_source':records[j][_1],'right_title':records[j][_2][_04],_0l:e[_0l],_0y:e[_0y],_0A:e[_0A],'suggested_action':'human review; not auto-merged'})
+   g.append({_2r:records[i][_0k],'left_source':records[i][_1],'left_title':records[i][_2][_04][:200],_2p:records[j][_0k],'right_source':records[j][_1],'right_title':records[j][_2][_04][:200],_0l:e[_0l],_0y:e[_0y],_0A:e[_0A],'suggested_action':'human review; not auto-merged'})
  return m,h,g
 def _q(e,l,f):
  if len(e)==1:return 'single'
@@ -544,7 +544,8 @@ def _G(c,p):
   if not i:g[f]=None;h[f]=t[0]if t else _0i;continue
   i.sort(key=lambda x:(x[0],x[1],x[2]));C,_,l,b=i[0];z=b[_2][f];g[f]=z;h[f]=_1y
   w=sorted({r[_1]for A,_,m,r in i[1:]})
-  y[f]={_1:b[_1],_0k:l,'raw_field':b.get(_20,{}).get(f)or 'nested',_18:_0m,'also_sources':w}
+  y[f]={_1:b[_1],_0k:l,'raw_field':b.get(_20,{}).get(f)or 'nested'}
+  if w:y[f]['also_sources']=w
   d=[]
   for A,_,m,r in i:
    j=r[_2][f];key=tuple(sorted(set(r[_0E])))if(f==_1e and r.get(_0E))else(tuple(sorted(fold(x)for x in j))if isinstance(j,list)else fold(str(j)))
@@ -622,34 +623,35 @@ def run_case(case,case_path=None,config=None,scan=True):
  d=[];by={r[_0k]:r for r in u}
  for i,m in enumerate(v):
   f=m[_2];W='M%03d'%(i+1)
-  d.append({_07:W,_1z:i+1,_0o:m[_0o],_0z:m[_0z],_19:m[_19],'flags':m['flags'],_2:f,_1q:m[_1q],_0U:m[_0U],_0b:m[_0b],_0p:{_0c:m[_0c],'n_records':len(m[_02]),'n_sources':len(m[_3]),_3:m[_3],_02:m[_02],_0q:m[_0q],_0w:m[_0w],_6:m[_6]},_0G:m[_0G],'raw_members':[{_0k:C,_1:by[C][_1]}for C in m[_02]if C in by]})
+  d.append(_rec_out(m,W,i+1,by))
  D=[{_07:r[_07],_1z:r[_1z],_0o:r[_0o],_04:r[_2].get(_04),_0J:r[_2].get(_0J),_0v:r[_2].get(_0v),_0z:r[_0z],_0c:r[_0p][_0c],_3:r[_0p][_3]}for r in d]
  n=len(d);E={}
  for m in I:
   for s in m[_3]:E[s]=E.get(s,0)+1
  e=[{_8:z[_8],_0:z[_0],_0h:z[_0h]or None,_0r:z[_0r],_1s:len(z[_1H]),_0s:len(z[_1j]),_1A:E.get(z[_8],0)}for z in p[_13]]
- A={x:{_1h:c,_0i:n-c,_22:n,_1Z:round(c/n,4)if n else 0.0}for x in CF for c in[sum(m[_2].get(x)not in(None,'',[])for m in I)]}
+ A={x:{_1h:c,_0i:n-c,_22:n}for x in CF for c in[sum(m[_2].get(x)not in(None,'',[])for m in I)]}
  w=[x for x in QF if n and not A[x][_1h]];l=[r[_07]for r in d if len(r[_0p][_3])==1];K=len(u)-n
  X={_0e:n,_7:K,'field_fill':A,_1n:w,_09:len(l),'single_source_merged_ids':l,'multi_source_records':n-len(l),'source_contributions':{s[_8]:s[_1A]for s in e}}
- P=_o(case,p[_13]);L={q[_01]for q in P if q.get(_5)and q.get(_01)}
+ P=_o(case,p[_13]);qt=len(P);P=P[:60];L={q[_01]for q in P if q.get(_5)and q.get(_01)}
  for s in e:
   if s[_8]not in L and(H or b):P.append({_0N:_1d,_01:s[_8],_5:(H[:300]if H else ' '.join(b[:8])),_0:'not_executed_offline',_9:s[_0r]or None})
  g=[]
  for s in e:
   Y=s[_0];Z=s[_8];er=s[_0h]
   if Y in(_0D,_0O,_0Y,'not_available'):g.append({_0a:'source_'+Y,_1:Z,_0C:er or('zero records provided' if Y==_0Y else 'no records or failure status')})
-  if s[_0s]:g.append({_0a:'records_skipped',_1:Z,_0Q:s[_0s],'items':[x for x in p[_1j]if x[_1]==Z][:10]})
+  if s[_0s]:g.append({_0a:'records_skipped',_1:Z,_0Q:s[_0s],'items':[x for x in p[_1j]if x[_1]==Z][:5]})
  for db in p[_2i]:
   if db not in{s[_8]for s in e}:g.append({_0a:'source_not_provided',_1:db,_0C:'expected database has no data block'})
  if w:g.append({_0a:_1n,_2:w,_0C:'absent from every merged record'})
  for x in QF:
-  if n and 0<A[x][_1h]<n and A[x][_1Z]<.5:g.append({_0a:'low_field_coverage',_1l:x,_1h:A[x][_1h],_22:n,_1Z:A[x][_1Z]})
+  if n and 0<A[x][_1h]<n and A[x][_1h]<.5*n:g.append({_0a:'low_field_coverage',_1l:x,_1h:A[x][_1h],_22:n})
  if l:g.append({_0a:_09,_0Q:len(l),_2w:l})
- if h:g.append({_0a:'arbitration_pending',_0Q:len(h),'pairs':[{'left':a[_2r],'right':a[_2p],_0l:a[_0l]}for a in h]})
+ if h:g.append({_0a:'arbitration_pending',_0Q:len(h),'pairs':[{'left':a[_2r],'right':a[_2p],_0l:a[_0l]}for a in h[:24]]})
  for q in P:
   if q[_0N]!=_1d and _A(q.get(_0)or ''):g.append({_0a:'query_failed',_01:q.get(_01),_5:q.get(_5),_0:q.get(_0)})
- Q=[{_07:r[_07],_1l:c[_1l],_0W:c.get(_0W),_1C:c.get(_1C),_1L:c.get(_1L),_1a:c.get(_1a)}for r in d for c in r[_0b]]
+ Q=[{_07:r[_07],_1l:c[_1l],_0W:c.get(_0W),_1C:c.get(_1C),'n_values':len(c.get(_1L)or[]),_1a:c.get(_1a)}for r in d for c in r[_0b]]
  o=[]
+ if qt>60:o.append({_0a:'queries_truncated',_0Q:qt,'kept':60})
  if h:o.append({_0a:'possible_duplicates_unmerged',_0Q:len(h),_2h:'evidence.arbitration_queue'})
  if Q:o.append({_0a:'field_conflicts_resolved_by_priority',_0Q:len(Q),_2h:_1G})
  for ty,M in((_1w,lambda r:r[_0p][_0c]in(_2k,_1W)),(_08,lambda r:r[_0p][_6]),('encoding_anomalies_repaired',lambda r:r[_0p][_0q])):
@@ -665,10 +667,10 @@ def run_case(case,case_path=None,config=None,scan=True):
  lim=['offline; no live query','Relevance and fuzzy dedupe are heuristics.','conflicts follow source priority','unmapped fields flagged, never fabricated']
  O=sum(r[_0o]=='include' for r in d)
  sm={_0x:p[_1J],_0F:len(u),_0t:G,_0e:n,_7:K,_2e:len(e),_2y:sum(s[_0]==_1y for s in e),_21:F,_2d:ne,_27:nf,_0b:len(Q),_11:len(h),_08:sum(r[_0p][_6]is True for r in d),_1w:sum(r[_0p][_0c]in(_2k,_1W)for r in d),_09:len(l),'included_candidates':O,'excluded_candidates':n-O,_12:len(b),'reconciliation':'raw=parsed+skipped; parsed=merged+duplicate_removed'}
- ev={'arbitration_queue':h,_0b:Q,'pair_scores_evaluated':len(ps)}
+ ev={'arbitration_queue':h[:24],'arbitration_queue_total':len(h),_0b:Q,'pair_scores_evaluated':len(ps)}
  md={_1D:'all sources parsed; no gaps',_0O:'usable result; input has gaps or arbitration pending',_0Y:'no usable records; see gaps',_0D:_1O}
- res={_05:p[_05],_0:t,_0d:{'meaning':md.get(t,''),_0A:sr},_06:sm,_4:{_5:H,'terms':b,_2z:len(b),_0N:R},_0P:P,_3:e,_0R:X,_00:d,_0j:D,_0S:ev,_1r:g,_0g:o,_0I:lim,_08:[r[_07]for r in d if r[_0p][_6]],_17:{_1k:p['sections'],_0K:p['materials']},_18:{'skill':_1S,'version':V,_29:True,'offline':True,_0m:[_a(x)for x in y.get(_0m,[])],'relevance_formula':'title=3 keywords=2 abstract=1 / (3*terms)','ranking_formula':_0u},_0n:{},_1f:[{'step':'pipeline',_0:'done',_0C:'deterministic offline run'}]}
- return ac(res,_r(case))
+ res={_05:p[_05],_0:t,_0d:{'meaning':md.get(t,''),_0A:sr},_06:sm,_4:{_5:H[:600],'terms':b[:40],_2z:len(b),_0N:R},_0P:P,_3:e,_0R:X,_00:d,_0j:D,_0S:ev,_1r:g,_0g:o,_0I:lim,_08:[r[_07]for r in d if r[_0p][_6]],_17:{_1k:dict(list(p['sections'].items())[:24]),_0K:p['materials']},_18:{'skill':_1S,'version':V,_29:True,'offline':True,_0m:[_a(x)for x in y.get(_0m,[])],'relevance_formula':'title=3 keywords=2 abstract=1 / (3*terms)','ranking_formula':_0u},_0n:{},_1f:[{'step':'pipeline',_0:'done',_0C:'deterministic offline run'}]}
+ return _fit(ac(res,_r(case)),y.get('output_budget',OUT_BUDGET_DEFAULT))
 def _r(b):
  if not isinstance(b,dict):return[]
  c=b.get(_1Y)if b.get(_1Y)is not None else b.get('output_schema')
@@ -718,7 +720,7 @@ def compare_naive(case,case_path=None,config=None):
  return{'disclaimer':'Computed by search-federated; not an official score.',_05:a[_05],'naive_concatenation':{'records_after_concat':c,'distinct_after_exact_id_or_title_dedupe':e,'duplicates_left_after_exact_dedupe':c-e,'field_level_provenance':False,_15:False},'skill_pipeline':{'merged_records':g,'duplicates_removed':c-g,'conflicts_explained':a[_06][_0b],'arbitration_pairs_kept_separate':a[_06][_11],'records_with_field_provenance':h,'single_source_records_identified':a[_06][_09],_15:f,'gaps_reported':len(a[_1r]),'uncertainty_items':len(a[_0g])}}
 def inspect_case(case,case_path=None,config=None):
  r=run_case(case,case_path,config,True)
- return{_05:r[_05],_0:r[_0],'top_level_sections':r[_17][_1k],'contract_required_fields':r[_0n].get(_0H),'contract_unmapped_fields':r[_0n].get(_1c),_4:r[_4],_3:[{_8:s[_8],_0:s[_0],_0r:s[_0r],_1s:s[_1s],_0s:s[_0s],_0h:s[_0h]}for s in r[_3]],_0K:r[_17][_0K],_06:r[_06],'gap_types':[g.get(_0a)for g in r[_1r]],'uncertainty_types':[u.get(_0a)for u in r[_0g]],'titles_preview':[c.get(_04)for c in r[_0j][:5]],_1g:'same pipeline as run; writes nothing'}
+ return{_05:r[_05],_0:r[_0],'top_level_sections':r[_17][_1k],'contract_required_fields':(r[_0n].get(_0H)or[])[:20],'contract_unmapped_fields':(r[_0n].get(_1c)or[])[:8],_4:{_0f:r[_4].get(_0f),'term_count':r[_4].get(_2z),_0N:r[_4].get(_0N)},_3:[{_8:s[_8],_0:s[_0],_0r:s[_0r],_1s:s[_1s],_0s:s[_0s],_0h:(s[_0h]or'')[:80]or None}for s in r[_3]],_0K:[f.get('file')for f in(r[_17][_0K]or[])[:8]],_06:{k:v for k,v in r[_06].items()if k!='reconciliation'},'gap_types':_uniq([g.get(_0a)for g in r[_1r]])[:10],'uncertainty_types':_uniq([u.get(_0a)for u in r[_0g]])[:10],'titles_preview':[str(c.get(_04)or'')[:70]for c in r[_0j][:3]],'truncated':bool(r.get('output_budget',{}).get('truncated')),_1g:'summary only; writes nothing'}
 def verify(case_path,result_path,skip_recompute=False,config_path=None):
  e=[];n=0
  def c(x,m):
@@ -734,10 +736,12 @@ def verify(case_path,result_path,skip_recompute=False,config_path=None):
   try:o=json.loads(Path(config_path).read_text(encoding='utf-8'))
   except Exception as ex:e.append('config: '+str(ex)[:100])
  p=_r(d);a=b.get(_00)if isinstance(b.get(_00),list)else[];g=b.get(_0j)if isinstance(b.get(_0j),list)else[]
+ ob=b.get('output_budget')if isinstance(b.get('output_budget'),dict)else{}
+ om=ob.get('omitted_records',0);om=om if isinstance(om,int)and not isinstance(om,bool)and om>=0 else 0
  t=b.get(_06)or{};ks=(_0x,_0F,_0t,_0e,_7);u,q,v,s,w=[t.get(k)for k in ks]
  c(b.get(_05)==_n(d,case_path),'case_id mismatch');c(b.get(_0)in(_1D,_0O,_0Y,_0D),'bad status');c(not[f for f in p if f not in b],'missing contract fields')
  if c(all(isinstance(x,int)for x in(u,q,v,s,w)),'summary counts not integers'):
-  c(u==q+v,'total_raw_records != total_parsed + total_skipped');c(q==s+w,'total_parsed != total_merged + duplicate_records_removed');c(s==len(a),'summary.total_merged != len(records)')
+  c(u==q+v,'total_raw_records != total_parsed + total_skipped');c(q==s+w,'total_parsed != total_merged + duplicate_records_removed');c(s==len(a)+om,'summary.total_merged != len(records)')
  l=[r.get(_07)for r in a if isinstance(r,dict)];h=[x for r in a if isinstance(r,dict)for x in((r.get(_0p)or{}).get(_02)or[])]
  c(len(l)==len(set(l))==len(a),'merged_id duplicate/missing');c(len(g)==len(a)and[r.get(_1z)for r in a if isinstance(r,dict)]==list(range(1,len(a)+1)),'ranks not 1..N');c(set(l)=={x.get(_07)for x in g if isinstance(x,dict)},'candidate/record ids differ');c(len(h)==len(set(h)),'raw record assigned twice')
  for k in(_3,_1r,_0g,_0I,_0P,_08,_1f):c(k in b,'missing section: '+k)
@@ -753,4 +757,251 @@ def verify(case_path,result_path,skip_recompute=False,config_path=None):
    c([z(r)for r in a]==[z(r)for r in j.get(_00,[])],'records differ from recomputation')
    c(b.get(_0)==j.get(_0),'status differs from recomputation');c(all(f in j for f in p),'recomputed result misses contract fields')
   y['recomputed']=j is not None
- return{_1y:not e,'mode':i,_2f:n,_1E:e[:30],_1T:[],_1i:y}
+ return{_1y:not e,'mode':i,_2f:n,'error_count':len(e),_1E:[str(x)[:160]for x in e[:8]],_1T:[],_1i:y}
+
+# --- output compaction and deterministic size budget (readable helpers) ---
+TRUNC_MARK=' [truncated]'
+OUT_LIMITS={'title':300,'journal':200,'abstract':600,'url':300,'type':80,'volume':60,'issue':60,'pages':80,'language':40}
+OUT_FALLBACK_LIMIT=240
+OUT_AUTHORS_MAX=30
+OUT_KEYWORDS_MAX=20
+OUT_KEYWORD_LEN=80
+OUT_CONFLICT_MAX=160
+OUT_BUDGET_DEFAULT=120000
+
+def dumps_out(o):
+ def enc(v):
+  return json.dumps(v,ensure_ascii=False,separators=(',',':'))
+ if not isinstance(o,dict):
+  return enc(o)+'\n'
+ keys=list(o.keys())
+ lines=['{']
+ for i,k in enumerate(keys):
+  v=o[k]
+  comma=',' if i<len(keys)-1 else ''
+  kn=json.dumps(k,ensure_ascii=False)
+  if isinstance(v,list)and v and all(isinstance(x,dict)for x in v):
+   lines.append('  '+kn+': [')
+   for j,x in enumerate(v):
+    lines.append('    '+enc(x)+(',' if j<len(v)-1 else ''))
+   lines.append('  ]'+comma)
+  else:
+   lines.append('  '+kn+': '+enc(v)+comma)
+ lines.append('}')
+ return '\n'.join(lines)+'\n'
+
+def out_size(o):
+ return len(dumps_out(o).encode('utf-8'))
+
+def _cut(v,n):
+ if isinstance(v,str)and len(v)>n:
+  return v[:n].rstrip()+TRUNC_MARK,True
+ return v,False
+
+def _cut_any(v,n):
+ if isinstance(v,str):
+  return _cut(v,n)[0]
+ if isinstance(v,list):
+  return [_cut(x,n)[0]if isinstance(x,str)else x for x in v[:30]]
+ return v
+
+def _tight_conflicts(cs,nv,ref=None):
+ out=[]
+ for c in cs or[]:
+  if not isinstance(c,dict):
+   continue
+  d=dict(c)
+  if 'chosen'in d:
+   fd=d.get('field')
+   if isinstance(ref,dict)and fd in ref and d['chosen']==ref.get(fd):
+    d.pop('chosen',None)
+   else:
+    d['chosen']=_cut_any(d['chosen'],nv)
+  vals=[]
+  for x in (d.get('values')or[])[:12]:
+   if isinstance(x,dict):
+    y=dict(x)
+    if 'value'in y:
+     y['value']=_cut_any(y['value'],nv)
+    vals.append(y)
+   else:
+    vals.append(x)
+  d['values']=vals
+  out.append(d)
+ return out
+
+def _uniq(xs):
+ out=[]
+ for x in xs:
+  if x not in out:
+   out.append(x)
+ return out
+
+def _rec_out(m,W,rank,by):
+ f=dict(m[_2])
+ trunc=[]
+ for k in list(f.keys()):
+  v=f.get(k)
+  if isinstance(v,str):
+   lim=OUT_LIMITS.get(k,OUT_FALLBACK_LIMIT)
+   nv,ch=_cut(v,lim)
+   if ch:
+    f[k]=nv
+    trunc.append(k)
+ a=f.get('authors')
+ if isinstance(a,list):
+  if len(a)>OUT_AUTHORS_MAX:
+   trunc.append('authors')
+  f['authors']=[_cut_any(x,160)for x in a[:OUT_AUTHORS_MAX]]
+ ks=f.get('keywords')
+ if isinstance(ks,list):
+  if len(ks)>OUT_KEYWORDS_MAX:
+   trunc.append('keywords')
+  f['keywords']=[_cut_any(x,OUT_KEYWORD_LEN)for x in ks[:OUT_KEYWORDS_MAX]]
+ st=m[_1q];groups={}
+ for s in('missing','unknown','invalid'):
+  xs=[k for k in CF if st.get(k)==s]
+  if xs:
+   groups[s]=xs
+ mg={_0c:m[_0c],'n_records':len(m[_02]),'n_sources':len(m[_3]),_3:m[_3],_02:m[_02],_0q:list(m[_0q]),_0w:m[_0w],_6:m[_6]}
+ flags=list(m.get('flags')or[])
+ if trunc:
+  if 'content_truncated'not in flags:
+   flags.append('content_truncated')
+  if 'content_truncated'not in mg[_0q]:
+   mg[_0q].append('content_truncated')
+ rel=m[_0G]
+ if isinstance(rel,dict):
+  rel=dict(rel)
+  mt=rel.get('matched_terms')
+  if isinstance(mt,list)and len(mt)>8:
+   rel['matched_terms']=mt[:8]
+ return{_07:W,_1z:rank,_0o:m[_0o],_0z:m[_0z],_19:m[_19],'flags':flags,_2:f,_1q:groups,_0U:dict(m[_0U]),_0b:_tight_conflicts(m[_0b],OUT_CONFLICT_MAX,f),_0p:mg,_0G:rel,'raw_members':[{_0k:C,_1:by[C][_1]}for C in m[_02]if C in by]}
+
+def _fit(res,budget):
+ try:
+  budget=int(budget)
+ except Exception:
+  budget=OUT_BUDGET_DEFAULT
+ if budget<20000:
+  budget=OUT_BUDGET_DEFAULT
+ ob={'limit_bytes':budget,'truncated':False,'steps':[],'omitted_records':0,'omitted_conflicts':0}
+ res['output_budget']=ob
+ if out_size(res)<=budget:
+  return res
+ ob['truncated']=True
+ soft=budget-800
+ lim=res.get('limitations')
+ if isinstance(lim,list):
+  lim.append('result compacted to fit the output size budget; see output_budget')
+ unc=res.get('uncertainty')
+ if isinstance(unc,list):
+  unc.append({'type':'output_size_budget','detail':'see output_budget','limit_bytes':budget})
+ recs=res.get('records')if isinstance(res.get('records'),list)else[]
+ for r in recs:
+  if not isinstance(r,dict):
+   continue
+  f=r.get('fields')
+  if isinstance(f,dict):
+   for k in('abstract','url'):
+    nv,ch=_cut(f.get(k),160)
+    if ch:
+     f[k]=nv
+   a=f.get('authors')
+   if isinstance(a,list)and len(a)>8:
+    f['authors']=a[:8]
+   ks=f.get('keywords')
+   if isinstance(ks,list)and len(ks)>5:
+    f['keywords']=ks[:5]
+  r['conflicts']=_tight_conflicts(r.get('conflicts'),80,r.get('fields')or{})
+  rel=r.get('relevance')
+  if isinstance(rel,dict):
+   mt=rel.get('matched_terms')
+   if isinstance(mt,list)and len(mt)>5:
+    rel['matched_terms']=mt[:5]
+  fl=r.get('flags')
+  if isinstance(fl,list)and 'content_truncated'not in fl:
+   fl.append('content_truncated')
+ ob['steps'].append('trim_long_text')
+ if out_size(res)<=soft:
+  return res
+ for r in recs:
+  if not isinstance(r,dict):
+   continue
+  r['raw_members']=[]
+  pv=r.get('provenance')
+  if isinstance(pv,dict):
+   for k,v in pv.items():
+    if isinstance(v,dict):
+     v.pop('also_sources',None)
+     if v.get('raw_field')==k:
+      v.pop('raw_field',None)
+  rc=r.get('rank_components')
+  if isinstance(rc,dict):
+   rc.pop('formula',None)
+  mg=r.get('merge')
+  if isinstance(mg,dict):
+   mg.pop('n_records',None)
+  rel=r.get('relevance')
+  if isinstance(rel,dict):
+   rel.pop('query_terms',None)
+   mt=rel.get('matched_terms')
+   if isinstance(mt,list)and len(mt)>3:
+    rel['matched_terms']=mt[:3]
+  cs=r.get('conflicts')
+  if isinstance(cs,list):
+   for c in cs:
+    if isinstance(c,dict)and isinstance(c.get('values'),list):
+     vs=[v for v in c['values']if isinstance(v,dict)][:4]
+     for v in vs:
+      v['value']=_cut_any(v.get('value'),60)
+     c['values']=vs
+ ev=res.get('evidence')
+ if isinstance(ev,dict):
+  aq=ev.get('arbitration_queue')
+  if isinstance(aq,list)and len(aq)>8:
+   ev['arbitration_queue']=aq[:8]
+   ev['arbitration_queue_truncated']=len(aq)-8
+ qs=res.get('queries')
+ if isinstance(qs,list)and len(qs)>30:
+  del qs[30:]
+ ob['steps'].append('slim_details')
+ if out_size(res)<=soft:
+  return res
+ cands=res.get('candidates')if isinstance(res.get('candidates'),list)else[]
+ omitted=[];omc=0
+ while len(recs)>1 and out_size(res)>soft:
+  k=max(1,int(len(recs)*0.85))
+  if k>=len(recs):
+   k=len(recs)-1
+  omitted.extend(x.get('merged_id')for x in recs[k:]if isinstance(x,dict))
+  del recs[k:]
+  keep={x.get('merged_id')for x in recs if isinstance(x,dict)}
+  cands[:]=[c for c in cands if isinstance(c,dict)and c.get('merged_id')in keep]
+  if isinstance(ev,dict):
+   cf=ev.get('conflicts')
+   if isinstance(cf,list):
+    nv=[x for x in cf if isinstance(x,dict)and x.get('merged_id')in keep]
+    omc+=len(cf)-len(nv)
+    cf[:]=nv
+ ob['omitted_records']=len(omitted)
+ ob['omitted_record_ids']=omitted[:40]
+ ob['omitted_conflicts']=omc
+ if omitted:
+  ob['steps'].append('drop_tail_records')
+ if out_size(res)>budget:
+  ob['steps'].append('minimal_sections')
+  if isinstance(ev,dict):
+   ev['arbitration_queue']=[]
+   ev['conflicts']=[]
+  for k in('gaps','uncertainty'):
+   xs=res.get(k)
+   if isinstance(xs,list)and len(xs)>10:
+    del xs[10:]
+  if isinstance(qs,list)and len(qs)>10:
+   del qs[10:]
+  for r in recs:
+   if isinstance(r,dict):
+    r['provenance']={}
+    r['conflicts']=[]
+ return res

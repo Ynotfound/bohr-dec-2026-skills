@@ -1,14 +1,28 @@
 import csv,hashlib,html,io,json,re,zlib
 from pathlib import Path
 SKILL="reading-nanopubs"
-VERSION="3.0.0"
+VERSION="3.1.0"
 RELATION_VOCAB=["causes","leads_to","increases","decreases","no_effect","enhances","inhibits","activates","contains","has_value","equals","outperforms","associated_with","suggests","indicates","shows","states"]
 RELATION_GROUPS={"causal":["causes","leads_to"],"quantitative":["increases","decreases","no_effect","enhances","inhibits","activates","has_value"],"comparative":["outperforms","equals","associated_with"],"descriptive":["contains","shows","indicates","states"],"epistemic":["suggests"]}
 STATUSES=["success","partial","cannot_determine","failed"]
 SOURCE_FIELDS=["title","authors","year","doi","venue","version"]
-gq={"title":["title","paper_title","name"],"authors":["authors","author","creators"],"year":["year","publication_year","pub_year","date"],"doi":["doi","DOI"],"venue":["venue","journal","container_title"],"version":["version","edition","revision"],"url":["url","link","source_url"],"identifier":["identifier","id","paper_id"]}
-gE=["paragraphs","passages","blocks","materials","pages","page_texts","sections","documents","corpus","chunks"]
-gd={"claims":"claims","assertions":"claims","claim_list":"claims","断言":"claims","nanopublications":"nanopublications","nanopubs":"nanopublications","纳米出版物":"nanopublications","evidence":"evidence_index","evidence_index":"evidence_index","evidence_spans":"evidence_index","证据":"evidence_index","sources":"sources","provenance":"sources","来源":"sources","status":"status","状态":"status","uncertainties":"uncertainties","limitations":"uncertainties","不确定性":"uncertainties","summary":"summary","摘要":"summary","case_id":"case_id","checks":"checks","检查":"checks","paragraphs":"paragraphs","段落":"paragraphs","run":"run","task":"task","paper":"paper","duplicates":"duplicate_groups","ingestion":"ingestion"}
+CORE_SOURCE=("title","authors","year")
+gq={"title":["title","paper_title","name","article_title"],"authors":["authors","author","creators","author_list"],"year":["year","publication_year","pub_year","date","published_year","publication_date","published"],"doi":["doi","DOI"],"venue":["venue","journal","container_title","journal_name","publication_title","booktitle","proceedings"],"version":["version","edition","revision"],"url":["url","link","source_url"],"identifier":["identifier","id","paper_id","pmid","pmcid","arxiv"]}
+gE=["paragraphs","passages","blocks","materials","pages","page_texts","sections","documents","corpus","chunks","article","article_text","body_text","main_text","text_blocks","abstracts"]
+gP1=re.compile(r"(?i)^(it|they|this|these|he|she)\b\s*")
+gP2=re.compile(r"(?i)^(its|their|his|her)\b\s*")
+def compose_text(subj,sn):
+	s=str(subj or"").strip().strip(" ,;:")
+	if not s:
+		return sn
+	m=gP1.match(sn)
+	if m:
+		return s+" "+sn[m.end():]
+	m=gP2.match(sn)
+	if m:
+		return s+("'"if s.endswith("s")else"'s")+" "+sn[m.end():]
+	return s+" "+sn
+gd={"claims":"claims","assertions":"claims","claim_list":"claims","断言":"claims","nanopublications":"nanopublications","nanopubs":"nanopublications","纳米出版物":"nanopublications","evidence":"evidence_index","evidence_index":"evidence_index","evidence_spans":"evidence_index","证据":"evidence_index","sources":"sources","provenance":"sources","来源":"sources","status":"status","状态":"status","uncertainties":"uncertainties","limitations":"uncertainties","不确定性":"uncertainties","summary":"summary","摘要":"summary","case_id":"case_id","checks":"checks","检查":"checks","paragraphs":"paragraphs","段落":"paragraphs","run":"run","task":"task","paper":"paper","duplicates":"duplicate_groups","ingestion":"ingestion","nanopublication":"nanopublications","statement":"claims","statements":"claims","findings":"claims","metadata":"paper","source_metadata":"sources","uncertainty":"uncertainties","gaps":"uncertainties","results":"claims"}
 gD=(".txt",".md",".markdown",".text",".rst",".tex")
 gC=(".html",".htm",".xhtml")
 gb=8000
@@ -389,7 +403,7 @@ def build_workorder(raw,base_dir=None,source_label=None):
 		_r.append(U("LONG_PARAGRAPH_SPLIT","info","%d long paragraph(s) split at sentence boundaries"%_g))
 	if not _i:
 		_r.append(U("NO_TEXT_MATERIAL","warn","no paragraph text was found in the input"))
-	_r+=[U("SOURCE_FIELD_MISSING","warn","source metadata field missing: %s"%f)for f in _h["missing_fields"]]
+	_r+=[U("SOURCE_FIELD_MISSING","warn"if f in CORE_SOURCE else"info","source metadata field missing: %s"%f)for f in _h["missing_fields"]]
 	return{"case_id":_d,"task":_p,"paper":_h,"paragraphs":_i,"output_contract":_e,"ingestion":{"norm_rule":"collapse_whitespace","blocks_found":len(_b),"paragraphs":len(_i),"skipped":_o,"long_paragraphs_split":_g},"ingestion_uncertainties":_r,"source_label":source_label}
 def looks_like_workorder(obj):
 	return isinstance(obj,dict)and isinstance(obj.get("paragraphs"),list)and isinstance(obj.get("paper"),dict)and "ingestion_uncertainties" in obj
@@ -465,6 +479,8 @@ gT=re.compile(r"\bpH\s*(?:(?:exceeded|exceeds|above|below|over|under|was|reached
 gN=re.compile(r"\d+(?:\.\d+)?\s*(?:sec|min|hr|days?|weeks?|months?|years?|cycles?|h|d|s)\b|\b(?:two|three|four|five|six|seven|eight|nine|ten)\s+(?:cycles?|days?|hours?|weeks?|months?|years?)\b",re.I)
 gH=re.compile(r"\d+(?:\.\d+)?\s*(?:mg/g|mg/L|g/L|mL/g|m2/g|wt%|%|mg|kg|µg|μg|ug|ng|mL|ml|mM|µM|μM|uM|nM|ppm|mol|L|g|M)\b",re.I)
 gJ=re.compile(r"\b(under|in|at|during|after|before|upon|with|without|using|when|for|from)\s+((?:(?!\b(?:under|in|at|during|after|before|upon|with|without|using|when|for|from)\b)[^,;.]|[.](?=[0-9])){1,60})",re.I)
+gX=re.compile(r"\b(?:compared\s+(?:with|to)|relative\s+to|versus|vs\.?)\s+([^,;.]{1,50})",re.I)
+gY=re.compile(r"\b(?:attributed\s+to|due\s+to|because\s+of|owing\s+to)\s+([^,;.]{1,60})",re.I)
 gz={"this study","this work","addition","contrast","summary","general","particular","detail"}
 gj={"and","but","which","that","who","was","were","is","are","has","have","had","shows","showed","remains","remained","may","might","although"}
 def gi(tok):
@@ -531,6 +547,19 @@ def extract_qualifiers(text,abs_start):
 		_b.append({"type":gc(m.group(1),_c),"text":_c,"char_start":abs_start+m.start(0),"char_end":abs_start+m.start(2)+len(_c)})
 		if len(_b)>=4:
 			break
+	for _pm,_pt in((gX,"comparison"),(gY,"cause")):
+		for m in _pm.finditer(text):
+			if len(_b)>=4:
+				break
+			_raw=m.group(1)
+			_c=_raw.strip(" ,;")
+			_a=_c.lower()
+			if len(_c)<2 or _a in _d:
+				continue
+			_off=_raw.find(_c)
+			_st=abs_start+m.start(1)+(_off if _off>=0 else 0)
+			_d.add(_a)
+			_b.append({"type":_pt,"text":_c,"char_start":_st,"char_end":_st+len(_c)})
 	for m in gU.finditer(text):
 		if len(_b)>=4:
 			break
@@ -546,9 +575,11 @@ def check_claim(claim,para_text):
 	ev,_e=claim["evidence"],claim["text"]
 	sn=ev["snippet"]
 	_b=claim.get("context_span")
+	_ps=(_b or {}).get("subject")
+	_ctx_ok=bool(claim.get("subject_inherited")and _ps and _e==compose_text(_ps,sn))
 	_d=set(numbers_in((_b["snippet"]+" "+sn)if(claim.get("subject_inherited")and _b)else sn))
 	_a=_uniq([n for n in numbers_in(_e)if n not in _d])
-	_c=[(not sn,"EMPTY_EVIDENCE","error","empty snippet"),(para_text[ev["char_start"]:ev["char_end"]]!=sn,"EVIDENCE_NOT_AT_OFFSETS","error","snippet differs from text at offsets"),(not(_e==sn or(claim.get("subject_inherited")and _e.endswith(sn))),"CLAIM_NOT_VERBATIM","warn","claim text not verbatim"),(bool(_a),"NUMBER_UNSUPPORTED","warn","unsupported numbers: "+", ".join(_a)),(claim["relation"]=="states","RELATION_GENERIC","info","no relation cue; states"),(claim["evidence_type"]=="indirect","INFERENCE_INDIRECT","info","inference or hedge cue; indirect"),(bool(claim.get("subject_inherited")),"SUBJECT_INHERITED","info","subject inherited from previous clause"),(len(_e)>260,"OVERBROAD_CLAIM","warn","claim exceeds 260 chars"),(len(sn)>320,"EVIDENCE_TOO_LONG","warn","snippet exceeds 320 chars"),(bool(claim.get("hedges")),"HEDGE_PRESENT","info","hedges: "+", ".join(claim.get("hedges")or[])),(bool(gR.search(_e)),"REPORTED_GAP","info","text reports uncertainty or gap"),]
+	_c=[(not sn,"EMPTY_EVIDENCE","error","empty snippet"),(para_text[ev["char_start"]:ev["char_end"]]!=sn,"EVIDENCE_NOT_AT_OFFSETS","error","snippet differs from text at offsets"),(not(_e==sn or _ctx_ok),"CLAIM_NOT_VERBATIM","warn","claim text not verbatim"),(bool(_a),"NUMBER_UNSUPPORTED","warn","unsupported numbers: "+", ".join(_a)),(claim["relation"]=="states","RELATION_GENERIC","info","no relation cue; states"),(claim["evidence_type"]=="indirect","INFERENCE_INDIRECT","info","inference or hedge cue; indirect"),(bool(claim.get("subject_inherited")),"SUBJECT_INHERITED","info","subject inherited from previous clause"),(len(_e)>260,"OVERBROAD_CLAIM","info","claim exceeds 260 chars"),(len(sn)>320,"EVIDENCE_TOO_LONG","info","snippet exceeds 320 chars"),(bool(claim.get("hedges")),"HEDGE_PRESENT","info","hedges: "+", ".join(claim.get("hedges")or[])),(bool(gR.search(_e)),"REPORTED_GAP","info","text reports uncertainty or gap"),]
 	return[{"code":c,"severity":s,"message":m}for hit,c,s,m in _c if hit]
 def confidence_for(claim):
 	sn,_j=claim["evidence"]["snippet"],claim["text"]

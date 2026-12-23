@@ -1,6 +1,6 @@
 # writing-latex 技能提交说明
 
-> 说明：文中所有数字均来自本技能自带的虚构合成样例（`assets/sample_project`、`assets/sample.log`、`assets/spec.json`）上的真实自测输出与 25 个单元测试，属于自造样例，不代表官方评分。
+> 说明：文中所有数字均来自本技能自带的虚构合成样例（`assets/sample_project`、`assets/sample_log.txt`、`assets/spec.json`）上的真实自测输出与 25 个单元测试，属于自造样例，不代表官方评分。样例文献库以纯文本 `assets/sample_project/refs_bib.txt` 随包保存，`demo` 与测试在临时副本中将其恢复为 `refs.bib` 后再审计，因此下列数字保持有效。
 
 ## 好任务
 
@@ -22,6 +22,7 @@
 - **源保持可逆修复**（`tex_repair.py`）：4 条修复规则（去重宏包、cleveref 调序、补宏包并去重、补 `\end{document}`），在原始行坐标上记录 `start/end/new/orig`，降序应用、升序反向回放可逐字节还原；保留 BOM 与 CRLF/LF；`verify` 校验 manifest 哈希、反向回放、无剩余可修复项、无新增错误。
 - **构建计划与结果发射**（`tex_build.py`）：按 spec > 魔数注释 > 宏包启发（fontspec/xeCJK/unicode-math → xelatex）推断引擎，按 biblatex 选项/`.bib`/`\bibitems` 推断参考文献后端，输出 diagnose → bibliography → build → resolve-references 步骤、latexmk 备选与输入 sha256 清单；`emit` 解析任意形态的 `output_contract`（dict / 列表 / 包装器），按关键字自动填充并保留 `case_id`，未匹配字段置空并列明。
 - **CLI 与资料**：`latexcheck.py` 的 inspect/check/repair/verify/log/plan/emit/compare/demo；`references/rules.md` 与 `references/workflow.md` 完整记录规则码、spec 键、状态机与作业流程。
+- **虚构样例资产**：`assets/sample_project/`、`assets/sample_log.txt`、`assets/spec.json` 均为自造虚构样例；样例文献库以纯文本 `assets/sample_project/refs_bib.txt` 保存（提交包仅接受白名单文本扩展名），`demo` 与测试在临时副本中将它恢复为 `refs.bib` 后再审计。
 
 ## 好效果
 

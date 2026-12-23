@@ -1,6 +1,6 @@
 ---
 name: writing-latex
-description: 面向 LaTeX 写作与编译任务：离线静态审计源码与模板要求（数学、表格、交叉引用、参考文献、文档结构），解析编译日志定位错误到文件与行号并区分级联根因，做源保持的最小可逆修复并反向回放验证，生成可复现构建计划，并按任意输出契约产出 result.json。触发场景：LaTeX、TeX、pdflatex、xelatex、latexmk、BibTeX、biber、编译报错、论文模板、Overleaf、.tex、.bib。English keywords include latex, tex, pdflatex, xelatex, lualatex, latexmk, bibtex, biber, latex compilation, compile log, tex log, paper template, manuscript, bibliography, cross-reference, tabular, math mode, offline linter, reproducible build.
+description: "面向 LaTeX 写作与编译任务：离线静态审计源码与模板要求（数学、表格、交叉引用、参考文献、文档结构），解析编译日志定位错误到文件与行号并区分级联根因，做源保持的最小可逆修复并反向回放验证，生成可复现构建计划，并按任意输出契约产出 result.json。触发场景：LaTeX、TeX、pdflatex、xelatex、latexmk、BibTeX、biber、编译报错、论文模板、Overleaf、.tex、.bib。English keywords include latex, tex, pdflatex, xelatex, lualatex, latexmk, bibtex, biber, latex compilation, compile log, tex log, paper template, manuscript, bibliography, cross-reference, tabular, math mode, offline linter, reproducible build."
 ---
 
 # writing-latex
@@ -22,7 +22,7 @@ description: 面向 LaTeX 写作与编译任务：离线静态审计源码与模
 - `scripts/tex_build.py` — 引擎/参考文献后端推断、构建计划、契约解析与自动填充、朴素基线对比。
 - `references/rules.md` — 规则码、spec 键、修复规则、日志告警码、result 状态与自动填充映射。
 - `references/workflow.md` — 面向任务的完整作业流程与限制。
-- `assets/sample_project/`、`assets/sample.log`、`assets/spec.json` — 自造虚构样例（非官方任务或评分集），用于自检与演示。
+- `assets/sample_project/`、`assets/sample_log.txt`、`assets/spec.json` — 自造虚构样例（非官方任务或评分集），用于自检与演示。受提交包文本扩展名白名单限制，样例编译日志保存为 `assets/sample_log.txt`，样例文献库以纯文本 `assets/sample_project/refs_bib.txt` 保存（内容与 `.bib` 完全一致）；`demo` 与测试会把样例工程复制到临时目录并把该文件恢复为 `refs.bib` 后再审计，若直接对样例目录运行 `check` 请先自行复制并改名。
 
 ## 快速开始
 

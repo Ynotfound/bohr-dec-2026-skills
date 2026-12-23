@@ -7,6 +7,7 @@ Exit codes: 0 ok, 1 blocking errors / failed verification, 2 bad input, 3 strict
 from __future__ import annotations
 
 import argparse
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -45,6 +46,14 @@ def _read_text(path, what):
 def _maybe_json(obj, path):
     if path:
         dump_json(path, obj)
+
+
+def materialize_sample(dest):
+    """Copy the bundled fictional project to dest and restore its .bib text asset as refs.bib."""
+    dest = Path(dest)
+    shutil.copytree(ASSETS / "sample_project", dest)
+    (dest / "refs_bib.txt").rename(dest / "refs.bib")
+    return dest
 
 
 def report_lines(report):
@@ -237,17 +246,18 @@ def cmd_compare(args):
 def cmd_demo(args):
     workdir = Path(args.workdir) if args.workdir else Path(tempfile.mkdtemp(prefix="writing-latex-demo-"))
     out = workdir / "output"
-    sample = ASSETS / "sample_project"
     spec = normalize_spec(load_json(ASSETS / "spec.json"))
-    pre = audit_project(str(sample), spec=spec)
-    res = repair_project(str(sample), spec=spec, out_dir=str(out))
-    ver = verify_repair(str(out), spec=spec)
-    plan = build_plan(str(sample), spec=spec)
-    dump_json(out / "plan.json", plan)
-    log_text = _read_text(ASSETS / "sample.log", "log")
-    lr = parse_log(log_text, pre["project_files"])
-    correlate_errors(lr, str(sample))
-    cmp_ = run_compare(str(sample), spec=spec, log_text=log_text)
+    log_text = _read_text(ASSETS / "sample_log.txt", "log")
+    with tempfile.TemporaryDirectory(prefix="writing-latex-sample-") as scratch:
+        sample = materialize_sample(Path(scratch) / "sample_project")
+        pre = audit_project(str(sample), spec=spec)
+        res = repair_project(str(sample), spec=spec, out_dir=str(out))
+        ver = verify_repair(str(out), spec=spec)
+        plan = build_plan(str(sample), spec=spec)
+        dump_json(out / "plan.json", plan)
+        lr = parse_log(log_text, pre["project_files"])
+        correlate_errors(lr, str(sample))
+        cmp_ = run_compare(str(sample), spec=spec, log_text=log_text)
     case = {"case_id": "synthetic-sample-demo",
             "output_contract": {"fixed_project_dir": "path to the repaired project directory",
                                 "change_log": "list of applied changes",

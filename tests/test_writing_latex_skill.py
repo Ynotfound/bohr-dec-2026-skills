@@ -42,6 +42,13 @@ def _write(root, files):
     return root
 
 
+def _sample_project(parent):
+    dest = Path(parent) / "sample_project"
+    shutil.copytree(SAMPLE, dest)
+    (dest / "refs_bib.txt").rename(dest / "refs.bib")
+    return dest
+
+
 def _doc(body, preamble=None):
     lines = list(preamble or [BS + "documentclass{article}"])
     lines += [BS + "begin{document}", body, BS + "end{document}"]
@@ -58,11 +65,12 @@ class _Base(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(_tmpdir())
         self.addCleanup(shutil.rmtree, str(self.tmp), True)
+        self.sample = _sample_project(self.tmp)
 
 
 class SampleAuditTests(_Base):
     def test_sample_audit_counts(self):
-        rep = audit_project(str(SAMPLE), spec=SPEC)
+        rep = audit_project(str(self.sample), spec=SPEC)
         self.assertEqual(rep["main"], "main.tex")
         self.assertEqual(rep["summary"]["counts"], {"error": 17, "warning": 3, "info": 5})
         self.assertEqual(rep["summary"]["fixable"], 10)
@@ -74,7 +82,7 @@ class SampleAuditTests(_Base):
         self.assertEqual(len(ids), len(set(ids)))
 
     def test_issue_locations(self):
-        rep = audit_project(str(SAMPLE), spec=SPEC)
+        rep = audit_project(str(self.sample), spec=SPEC)
         got = {(i["code"], i["file"], i["line"]) for i in rep["issues"]}
         expected = [
             ("TEXT_SPECIAL_CHAR", "sections/methods.tex", 4),
@@ -97,14 +105,13 @@ class SampleAuditTests(_Base):
         self.assertEqual(len(template), 3)
 
     def test_deterministic_across_directories(self):
-        rep1 = audit_project(str(SAMPLE), spec=SPEC)
-        copy = _write(self.tmp / "copy", {p.relative_to(SAMPLE).as_posix(): p.read_bytes()
-                                           for p in SAMPLE.rglob("*") if p.is_file()})
+        rep1 = audit_project(str(self.sample), spec=SPEC)
+        copy = _sample_project(self.tmp / "copy")
         rep2 = audit_project(str(copy), spec=SPEC)
         self.assertEqual(canon(rep1), canon(rep2))
         self.assertNotIn(str(self.tmp), canon(rep2))
         out1, out2 = self.tmp / "o1", self.tmp / "o2"
-        r1 = repair_project(str(SAMPLE), spec=SPEC, out_dir=str(out1))
+        r1 = repair_project(str(self.sample), spec=SPEC, out_dir=str(out1))
         r2 = repair_project(str(copy), spec=SPEC, out_dir=str(out2))
         self.assertEqual(canon(r1["changes"]), canon(r2["changes"]))
         for name in ("changes.json", "manifest.json", "report.json"):
@@ -113,7 +120,7 @@ class SampleAuditTests(_Base):
 
     def test_repair_verify_and_repaired_content(self):
         out = self.tmp / "out"
-        res = repair_project(str(SAMPLE), spec=SPEC, out_dir=str(out))
+        res = repair_project(str(self.sample), spec=SPEC, out_dir=str(out))
         ver = verify_repair(str(out))
         self.assertTrue(ver["ok"], ver["errors"])
         self.assertEqual(ver["checks"], {"manifest_match": True, "replay_match": True,
@@ -138,7 +145,7 @@ class SampleAuditTests(_Base):
 
     def test_verify_detects_tampering(self):
         out = self.tmp / "out"
-        repair_project(str(SAMPLE), spec=SPEC, out_dir=str(out))
+        repair_project(str(self.sample), spec=SPEC, out_dir=str(out))
         p = out / "repaired" / "main.tex"
         p.write_text(p.read_text("utf-8") + "\n% edited after repair\n", encoding="utf-8")
         ver = verify_repair(str(out))
@@ -148,18 +155,18 @@ class SampleAuditTests(_Base):
 
     def test_repair_refuses_nonempty_output(self):
         out = self.tmp / "out"
-        repair_project(str(SAMPLE), spec=SPEC, out_dir=str(out))
+        repair_project(str(self.sample), spec=SPEC, out_dir=str(out))
         with self.assertRaises(ValueError):
-            repair_project(str(SAMPLE), spec=SPEC, out_dir=str(out))
+            repair_project(str(self.sample), spec=SPEC, out_dir=str(out))
         with self.assertRaises(ValueError):
-            repair_project(str(SAMPLE), spec=SPEC, out_dir=str(self.tmp))
+            repair_project(str(self.sample), spec=SPEC, out_dir=str(self.tmp))
 
 
 class LogTests(_Base):
     def _report(self):
         files = ["main.tex", "sections/methods.tex", "sections/results.tex"]
-        rep = parse_log((ASSETS / "sample.log").read_text("utf-8"), files)
-        return correlate_errors(rep, str(SAMPLE))
+        rep = parse_log((ASSETS / "sample_log.txt").read_text("utf-8"), files)
+        return correlate_errors(rep, str(self.sample))
 
     def test_sample_log_counts_and_flags(self):
         rep = self._report()
@@ -212,7 +219,7 @@ class LogTests(_Base):
 
 class PlanEmitTests(_Base):
     def test_plan_from_spec_and_magic_comment(self):
-        plan = build_plan(str(SAMPLE), spec=SPEC)
+        plan = build_plan(str(self.sample), spec=SPEC)
         self.assertEqual((plan["engine"], plan["engine_source"]), ("pdflatex", "spec"))
         self.assertEqual((plan["bib_backend"], plan["bib_source"]), ("bibtex", "bibliography database present"))
         self.assertEqual([s["name"] for s in plan["steps"]],
@@ -221,7 +228,7 @@ class PlanEmitTests(_Base):
         self.assertEqual(plan["inputs"]["file_count"], 4)
         self.assertTrue(plan["reproducibility"])
         self.assertEqual(plan["latexmk_alternative"]["tool"], "latexmk")
-        plan2 = build_plan(str(SAMPLE))
+        plan2 = build_plan(str(self.sample))
         self.assertEqual((plan2["engine"], plan2["engine_source"]), ("pdflatex", "magic comment"))
 
     def test_plan_engine_heuristic_for_fontspec(self):
@@ -271,7 +278,7 @@ class PlanEmitTests(_Base):
 
     def test_emit_explicit_fields_and_blocked(self):
         out = self.tmp / "out"
-        res = repair_project(str(SAMPLE), spec=SPEC, out_dir=str(out))
+        res = repair_project(str(self.sample), spec=SPEC, out_dir=str(out))
         ver = verify_repair(str(out))
         case = {"case_id": "c-blocked", "output_contract": {"change_log": "x", "manual_review": "x",
                                                              "repaired_dir": "x", "flavour": "x"}}
@@ -292,8 +299,8 @@ class PlanEmitTests(_Base):
         self.assertEqual(loaded["case_id"], "c-blocked")
 
     def test_compare_naive_vs_full(self):
-        log_text = (ASSETS / "sample.log").read_text("utf-8")
-        cmp_ = run_compare(str(SAMPLE), spec=SPEC, log_text=log_text)
+        log_text = (ASSETS / "sample_log.txt").read_text("utf-8")
+        cmp_ = run_compare(str(self.sample), spec=SPEC, log_text=log_text)
         ns, fs = cmp_["naive_static"], cmp_["full_static"]
         self.assertEqual((ns["static_error_count"], ns["located_error_count"]), (2, 0))
         self.assertEqual(ns["codes"], ["ENV_COUNT_MISMATCH", "REF_UNDEFINED"])
@@ -315,11 +322,11 @@ class PlanEmitTests(_Base):
 
 class CliTests(_Base):
     def test_cli_check_and_repair_flow(self):
-        rc, out = _run_cli("check", "--project", SAMPLE, "--spec", ASSETS / "spec.json")
+        rc, out = _run_cli("check", "--project", self.sample, "--spec", ASSETS / "spec.json")
         self.assertEqual(rc, 1)
         self.assertIn("gate: blocked", out)
         outdir = self.tmp / "rep"
-        rc, out = _run_cli("repair", "--project", SAMPLE, "--spec", ASSETS / "spec.json", "--out", outdir, "--verify")
+        rc, out = _run_cli("repair", "--project", self.sample, "--spec", ASSETS / "spec.json", "--out", outdir, "--verify")
         self.assertEqual(rc, 0, out)
         self.assertIn("verify: ok=True", out)
         rc, out = _run_cli("verify", "--out", outdir)
@@ -329,7 +336,7 @@ class CliTests(_Base):
                                      ["fixed_project_dir", "build_plan", "log_findings", "mystery"]}), encoding="utf-8")
         resultp = self.tmp / "result.json"
         rc, out = _run_cli("emit", "--case", casep, "--out", resultp, "--repair-out", outdir,
-                           "--log", ASSETS / "sample.log", "--spec", ASSETS / "spec.json")
+                           "--log", ASSETS / "sample_log.txt", "--spec", ASSETS / "spec.json")
         self.assertEqual(rc, 0, out)
         data = json.loads(resultp.read_text("utf-8"))
         self.assertEqual(data["case_id"], "cli-demo")
@@ -361,9 +368,9 @@ class CliTests(_Base):
         self.assertIn("error:", out)
         bad = self.tmp / "bad.json"
         bad.write_text("{not json", encoding="utf-8")
-        rc, out = _run_cli("check", "--project", SAMPLE, "--spec", bad)
+        rc, out = _run_cli("check", "--project", self.sample, "--spec", bad)
         self.assertEqual(rc, 2)
-        rc, out = _run_cli("plan", "--project", SAMPLE, "--main", "nope.tex")
+        rc, out = _run_cli("plan", "--project", self.sample, "--main", "nope.tex")
         self.assertEqual(rc, 2)
         rc, out = _run_cli("emit", "--case", bad, "--out", self.tmp / "r.json")
         self.assertEqual(rc, 2)
@@ -451,7 +458,7 @@ class EdgeCaseTests(_Base):
     def test_invalid_spec_reports_template_invalid(self):
         with self.assertRaises(ValueError):
             normalize_spec({"required_sections": 5})
-        rep = audit_project(str(SAMPLE), spec={"required_sections": 5})
+        rep = audit_project(str(self.sample), spec={"required_sections": 5})
         self.assertIn("TEMPLATE_INVALID", {i["code"] for i in rep["issues"]})
 
     def test_encoding_bom_crlf_preserved_in_repair(self):

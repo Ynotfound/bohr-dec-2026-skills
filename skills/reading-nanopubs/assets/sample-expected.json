@@ -1,12 +1,11 @@
 {
   "fictional": true,
-  "note": "Expected projection for the fictional sample assets/sample-case.json, produced by an actual run of scripts/nanopubs.py 1.0.0 and reviewed by hand. Rows are [claim_id, relation, evidence_type, confidence, text]. Synthetic demo only; not an official case or score.",
+  "note": "虚构样例的期望投影（fictional）；非官方评分。",
   "case_id": "demo-nanopub-001",
   "status": "success",
   "claims_count": 12,
   "duplicates_removed": 1,
   "naive_claims_count": 4,
-  "truthy_relations": ["decreases", "decreases", "increases", "increases", "decreases", "shows", "suggests", "no_effect", "outperforms", "indicates", "suggests", "states"],
   "claims": [
     ["C001", "decreases", "direct", "high", "The ZnO-biochar composite (ZBC-3) removed 92.4% of methylene blue within 60 min under visible-light irradiation"],
     ["C002", "decreases", "direct", "high", "In contrast, pristine biochar removed only 41.0% under the same conditions"],

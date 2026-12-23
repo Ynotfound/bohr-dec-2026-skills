@@ -1,9 +1,9 @@
 {
   "case_id": "demo-nanopub-001",
   "fictional": true,
-  "note": "Synthetic demo case for reading-nanopubs. The paper, authors, numbers and DOI are invented and must not be treated as real scientific data.",
-  "task": "Split each paragraph into atomic verifiable claims, bind the minimal verbatim evidence span with char offsets, record source metadata, and export machine-readable nanopublications. Mark inference, duplicates and gaps honestly.",
-  "question": "Which claims about ZBC-3 are directly reported in the text, and which are inferences or gaps?",
+  "note": "虚构合成样例（fictional）：论文、作者、数值与 DOI 均属虚构，仅用于演示，不代表真实科研数据或官方评分。",
+  "task": "Split each paragraph into atomic claims with verbatim evidence offsets, export nanopublications, and mark inferences, duplicates and gaps.",
+  "question": "Which claims are directly reported, inferred, or not reported?",
   "paper": {
     "title": "Visible-light photocatalytic removal of methylene blue by a ZnO-biochar composite (fictional demo paper)",
     "authors": ["Demo Author A", "Demo Author B"],

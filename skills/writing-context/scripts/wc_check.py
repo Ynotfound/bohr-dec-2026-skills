@@ -172,7 +172,7 @@ def check_result(case, result_obj, worksheet=None, base_dir=None):
     if str(result_obj.get("case_id", "")) != str(case_id):
         add_finding(findings, "CASE_ID_MISMATCH", "high",
                     "case_id=%r 与输入 %r 不一致" % (str(result_obj.get("case_id"))[:40], case_id))
-    contract = find_contract(case)
+    contract = find_contract(case, base_dir)
     if contract:
         for name in contract_top_fields(contract):
             if name not in result_obj:

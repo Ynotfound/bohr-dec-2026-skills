@@ -411,7 +411,7 @@ def _questions_for(ai_span, strong_sent, strong_overlap, scope):
 def build_worksheet(case, base_dir=None, config=None, manuscript_override=None):
     from wc_io import find_case_id, load_manuscript
     from wc_io_candidates import (extract_candidates, extract_scope, extract_notes,
-                                  find_contract, contract_top_fields)
+                                  find_contract, contract_top_fields, requirements_doc)
     case_id = find_case_id(case, base_dir)
     ms = manuscript_override or load_manuscript(case, base_dir)
     paragraphs = ms["paragraphs"]
@@ -419,9 +419,30 @@ def build_worksheet(case, base_dir=None, config=None, manuscript_override=None):
     candidates, cwarn = extract_candidates(case, base_dir, case_id)
     scope = extract_scope(case)
     notes = extract_notes(case)
-    contract = find_contract(case)
+    contract = find_contract(case, base_dir)
+    req_doc = requirements_doc(base_dir)
     config = config or {}
     hl_list = [(p["index"], s, e) for p in paragraphs for s, e in (p.get("highlights") or [])]
+    cand_source = "list"
+    if not candidates and hl_list:
+        # no explicit candidate list: derive candidates from Word yellow highlights in document order
+        offs = paragraph_offsets(paragraphs)
+        synth = []
+        for hp, hs, he in hl_list:
+            ptext = paragraphs[hp - 1]["text"]
+            hq = ptext[hs:he].strip()
+            if not hq:
+                continue
+            synth.append({"id": "%s-%d" % (case_id, len(synth) + 1), "quote": hq,
+                          "trigger": "Word 黄色高亮（文档脚本标出的候选）",
+                          "hints": {"start": offs[hp - 1] + hs}})
+        if synth:
+            cwarn = [w for w in cwarn if "no candidate list" not in w]
+            cwarn.append("no explicit candidate list; candidates derived from %d Word highlights" % len(synth))
+            candidates = synth
+            cand_source = "highlights"
+    elif not candidates:
+        cand_source = "none"
     entries = []
     for i, cand in enumerate(candidates):
         highlight = hl_list[i] if i < len(hl_list) else None
@@ -528,7 +549,9 @@ def build_worksheet(case, base_dir=None, config=None, manuscript_override=None):
         "scope": scope,
         "notes": notes,
         "contract": {"found": contract is not None,
-                     "top_fields": contract_top_fields(contract) if contract else []},
+                     "top_fields": contract_top_fields(contract) if contract else [],
+                     "requirements_doc": req_doc or {}},
+        "candidate_source": cand_source,
         "candidate_count": len(entries),
         "candidates": entries,
         "summary": summary,

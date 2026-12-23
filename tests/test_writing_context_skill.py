@@ -16,6 +16,7 @@ ASSETS = SKILL / "assets"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
+import wc_auto
 import wc_build
 import wc_check
 import wc_context
@@ -38,6 +39,45 @@ def run_cli(*args):
 
 def codes_of(findings):
     return {f["code"] for f in findings}
+
+
+def _parse_frontmatter_block(block):
+    """Minimal YAML frontmatter parser used when PyYAML is unavailable."""
+    data, key = {}, None
+    for line in block.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        item = line.lstrip()[2:].strip() if line.lstrip().startswith("- ") else ""
+        if item and key and data.get(key) == []:
+            if len(item) >= 2 and item[0] in (chr(39), chr(34)) and item[-1] == item[0]:
+                item = item[1:-1]
+            data[key].append(item)
+            continue
+        if ":" not in line:
+            raise ValueError("frontmatter line is not a mapping entry: " + line)
+        k, v = line.split(":", 1)
+        key = k.strip()
+        v = v.strip()
+        if v == "":
+            data[key] = []
+        elif len(v) >= 2 and v[0] in (chr(39), chr(34)) and v[-1] == v[0]:
+            data[key] = v[1:-1]
+        else:
+            if ": " in v:
+                raise ValueError("plain scalar contains invalid colon-space: " + line)
+            data[key] = v
+    return data
+
+
+def load_frontmatter(text):
+    head = text.split("---", 2)[1]
+    try:
+        import yaml
+    except ImportError:
+        yaml = None
+    if yaml is not None:
+        return yaml.safe_load(head)
+    return _parse_frontmatter_block(head)
 
 
 SMALL_PARAS = [
@@ -76,14 +116,39 @@ def sample_result():
     return case, ws, res, report
 
 
+CASES = [("S01", "sample_case.json", "sample_labels.json"),
+         ("S02", "sample_ecology_case.json", "sample_ecology_labels.json"),
+         ("S03", "sample_sociology_case.json", "sample_sociology_labels.json"),
+         ("S04", "sample_english_case.json", "sample_english_labels.json")]
+
+
+def case_auto(cfile, lfile):
+    case = load_asset(cfile)
+    labels = load_asset(lfile)["labels"]
+    ws = wc_context.build_worksheet(case, base_dir=ASSETS)
+    auto = wc_auto.auto_decisions(ws)
+    res, report = wc_build.build(case, auto, worksheet=ws, base_dir=ASSETS)
+    return case, labels, ws, auto, res, report
+
+
 class TestPackaging(unittest.TestCase):
     def test_frontmatter_and_required_files(self):
         text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         self.assertTrue(text.startswith("---\n"))
         head = text.split("---", 2)[1]
-        self.assertIn("name: writing-context", head)
-        self.assertIn("description:", head)
-        self.assertIn("keywords:", head)
+        meta = load_frontmatter(text)
+        self.assertIsInstance(meta, dict)
+        self.assertEqual(meta.get("name"), "writing-context")
+        self.assertIsInstance(meta.get("description"), str)
+        desc = meta["description"]
+        self.assertTrue(any(0x4e00 <= ord(ch) <= 0x9fff for ch in desc))
+        self.assertNotIn("keywords", desc)
+        self.assertIsInstance(meta.get("keywords"), list)
+        self.assertGreaterEqual(len(meta["keywords"]), 4)
+        self.assertIn("writing-context", meta["keywords"])
+        self.assertIn("wctx.py solve", text)
+        self.assertIn("wc_auto.py", text)
+        self.assertIn("candidate_source", text)
         self.assertRegex(head, "[\u4e00-\u9fff]")
         gh = (SKILL / "GITHUB_URL.txt").read_text(encoding="utf-8").strip().splitlines()
         self.assertEqual(gh, ["https://github.com/Ynotfound/bohr-dec-2026-skills/tree/main/skills/writing-context", "SKILL.md"])
@@ -134,6 +199,29 @@ class TestPackaging(unittest.TestCase):
         for v in (labels["labels"][k]["verdict"] for k in labels["labels"]):
             self.assertIn(v, ("应修改", "应保留"))
         self.assertIsInstance(cfg["extra_protected"], list)
+
+    def test_new_synthetic_cases_and_labels(self):
+        cases = [("S02", "sample_ecology_case.json", "sample_ecology_labels.json", 12, 4, True),
+                 ("S03", "sample_sociology_case.json", "sample_sociology_labels.json", 12, 5, False),
+                 ("S04", "sample_english_case.json", "sample_english_labels.json", 14, 6, True)]
+        for cid, cf, lf, total, revise, has_contract in cases:
+            case = load_asset(cf)
+            labels = load_asset(lf)
+            self.assertEqual(case["case_id"], cid)
+            self.assertIn("虚构", json.dumps(case, ensure_ascii=False))
+            self.assertIn("不代表官方评分", labels["note"])
+            ids = [c["id"] for c in case["candidates"]]
+            self.assertEqual(ids, ["%s-%d" % (cid, i) for i in range(1, total + 1)])
+            self.assertEqual(sorted(labels["labels"].keys()), sorted(ids))
+            verdicts = [labels["labels"][k]["verdict"] for k in ids]
+            self.assertEqual(verdicts.count("应修改"), revise)
+            self.assertEqual(verdicts.count("应保留"), total - revise)
+            for k in ids:
+                self.assertTrue(labels["labels"][k]["function"].strip())
+            self.assertEqual("output_contract" in case, has_contract)
+            self.assertTrue(case["locked"])
+            for c in case["candidates"]:
+                self.assertTrue(c["quote"].strip() and c["trigger"].strip())
 
 
 class TestDocxAndIO(unittest.TestCase):
@@ -512,10 +600,11 @@ class TestBuildCheck(unittest.TestCase):
             text, doc = wc_demo.run_demo(td, ASSETS)
             acc = {m["method"]: m["correct"] for m in doc["methods"]}
             self.assertEqual(acc, {"all_revise": 4, "all_keep": 8, "paragraph_protect": 10,
-                                   "lens": 11, "decisions": 12})
+                                   "lens": 11, "auto": 12, "decisions": 12})
             wrong = {m["method"]: m["wrong_ids"] for m in doc["methods"]}
             self.assertEqual(wrong["lens"], ["S01-9"])
             self.assertEqual(wrong["paragraph_protect"], ["S01-2", "S01-9"])
+            self.assertEqual(wrong["auto"], [])
             self.assertEqual(wrong["decisions"], [])
             self.assertEqual(doc["check_summary"]["high"], 0)
             self.assertEqual(doc["check_summary"]["total"], 0)
@@ -526,8 +615,265 @@ class TestBuildCheck(unittest.TestCase):
             self.assertEqual((rt["docx_only_located"], rt["docx_only_total"]), (12, 12))
             self.assertEqual((rt["docx_only_lens_agree"], rt["docx_only_total"]), (12, 12))
             self.assertEqual(rt["highlights_built"], 12)
-            for name in ("worksheet.json", "result.json", "checks.json", "evaluation.json",
-                         "demo_digest.txt", "build_report.json"):
+            for name in ("worksheet.json", "auto_decisions.json", "result.json", "checks.json",
+                         "evaluation.json", "demo_digest.txt", "build_report.json"):
                 self.assertTrue((td / name).is_file(), name)
             self.assertIn("all_revise", text)
             self.assertIn("decisions", text)
+
+
+class TestAutoEngine(unittest.TestCase):
+    def test_auto_matches_gold_all_cases(self):
+        expected = {"S01": (12, 4), "S02": (12, 4), "S03": (12, 5), "S04": (14, 6)}
+        for cid, cf, lf in CASES:
+            case, labels, ws, auto, res, report = case_auto(cf, lf)
+            total, revise = expected[cid]
+            self.assertEqual(auto["engine"], "wc_auto/1")
+            self.assertEqual(auto["status"], "成功")
+            self.assertEqual(auto["uncertainties"], [])
+            ds = auto["decisions"]
+            self.assertEqual([d["id"] for d in ds], [c["id"] for c in ws["candidates"]])
+            self.assertEqual(len(ds), total)
+            for d in ds:
+                self.assertEqual(d["verdict"], labels[d["id"]]["verdict"], d["id"])
+                self.assertIn(d["verdict"], ("应修改", "应保留"))
+                self.assertIn(d["certainty"], ("高", "中", "低"))
+                for key in ("features", "context_function", "evidence", "handling", "rule"):
+                    self.assertTrue(d[key].strip(), (d["id"], key))
+                self.assertIn("「", d["evidence"])
+                self.assertIn("」", d["evidence"])
+            verdicts = [d["verdict"] for d in ds]
+            self.assertEqual(verdicts.count("应修改"), revise)
+            self.assertEqual(verdicts.count("应保留"), total - revise)
+            fsum = wc_check.check_result(case, res, worksheet=ws, base_dir=ASSETS)[1]
+            self.assertEqual(fsum["high"], 0)
+            self.assertEqual(fsum["total"], 0)
+            self.assertEqual(report["contract_found"], bool(case.get("output_contract")))
+            self.assertTrue(res["status"].startswith("成功"))
+            self.assertEqual(res["uncertainties"], [])
+            ws2 = wc_context.build_worksheet(case, base_dir=ASSETS)
+            self.assertEqual(wc_auto.auto_decisions(ws2), auto)
+
+    def test_auto_rule_ids_on_traps(self):
+        tail = ["future_research_agenda", "packaging_form", "practice_prescription_overreach", "scope_locked"]
+        rules = {
+            "S01": ["degree_inflation", "packaging_outside_protected"] + ["protected_overlap"] * 6 + tail,
+            "S02": ["degree_inflation", "packaging_outside_protected"] + ["protected_overlap"] * 2
+                   + ["enumeration_in_methods"] + ["protected_overlap"] * 3 + tail,
+            "S03": ["packaging_outside_protected"] + ["protected_overlap"] * 4
+                   + ["packaging_outside_protected", "decorative_enumeration", "protected_overlap"] + tail,
+            "S04": ["packaging_outside_protected", "protected_overlap", "degree_inflation",
+                    "decorative_enumeration"] + ["protected_overlap"] * 5
+                   + ["future_research_agenda", "packaging_form", "practice_prescription_overreach",
+                      "packaging_form", "scope_locked"],
+        }
+        for cid, cf, lf in CASES:
+            auto = case_auto(cf, lf)[3]
+            self.assertEqual([d["rule"] for d in auto["decisions"]], rules[cid], cid)
+
+    def test_contract_variants_and_default_outer(self):
+        expected = {"S01": (True, 12), "S02": (True, 12), "S03": (False, 12), "S04": (True, 14)}
+        for cid, cf, lf in CASES:
+            case, labels, ws, auto, res, report = case_auto(cf, lf)
+            found, total = expected[cid]
+            self.assertEqual(sorted(res.keys()),
+                             ["case_id", "evidence", "result", "status", "uncertainties"])
+            self.assertEqual(sorted(res["result"].keys()), ["judgments", "summary"])
+            self.assertEqual(len(res["result"]["judgments"]), total)
+            self.assertEqual(len(res["evidence"]), total)
+            self.assertEqual(report["contract_found"], found, cid)
+            s = res["result"]["summary"]
+            self.assertEqual(s["total"], total)
+            self.assertEqual(s["revise"], sum(1 for k in labels if labels[k]["verdict"] == "应修改"))
+            self.assertEqual(s["missing"], 0)
+
+    def test_merge_override(self):
+        case, labels, ws, auto, _, _ = case_auto("sample_case.json", "sample_labels.json")
+        ov = {"case_id": "S01", "decisions": [
+            {"id": "S01-9", "verdict": "应修改", "features": "人工覆盖：包装",
+             "context_function": "人工覆盖测试语境功能", "evidence": "第16段第1句「未来研究」：人工覆盖测试依据",
+             "handling": "仅清理包装，保留原文事实。", "certainty": "中"},
+            {"id": "S01-99", "verdict": "应修改", "features": "清单外", "context_function": "清单外",
+             "evidence": "无", "handling": "仅清理。", "certainty": "低"}]}
+        merged = wc_auto.merge_decisions(auto, ov)
+        self.assertEqual(merged["engine"], "wc_auto/1+override")
+        self.assertEqual(len(merged["decisions"]), 13)
+        by_id = {d["id"]: d for d in merged["decisions"]}
+        self.assertEqual(by_id["S01-9"]["rule"], "manual_override")
+        self.assertEqual(by_id["S01-9"]["verdict"], "应修改")
+        self.assertEqual(by_id["S01-99"]["rule"], "manual_extra")
+        res, rep = wc_build.build(case, merged, worksheet=ws, base_dir=ASSETS)
+        self.assertEqual(rep["unknown_ids"], ["S01-99"])
+        self.assertEqual(len(res["result"]["judgments"]), 12)
+        verdicts = {j["id"]: j["verdict"] for j in res["result"]["judgments"]}
+        self.assertEqual(verdicts["S01-9"], "应修改")
+        self.assertTrue(res["status"].startswith("部分完成"))
+        self.assertTrue(any("S01-99" in u for u in res["uncertainties"]))
+
+
+class TestDemoMetrics(unittest.TestCase):
+    def test_demo_multi_case_aggregate_and_highlight_only(self):
+        with tempfile.TemporaryDirectory() as td:
+            text, doc = wc_demo.run_demo(Path(td), ASSETS)
+        self.assertEqual(doc["note"], "自造样例，不代表官方评分")
+        self.assertEqual(doc["labels_total"], 12)
+        self.assertEqual([(c["case_id"], c["total"], c["gold_revise"], c["auto_review_flags"])
+                          for c in doc["cases"]],
+                         [("S01", 12, 4, 0), ("S02", 12, 4, 0), ("S03", 12, 5, 0), ("S04", 14, 6, 0)])
+        agg = doc["aggregate"]
+        auto = agg["auto"]
+        self.assertEqual((auto["correct"], auto["total"]), (50, 50))
+        self.assertEqual((auto["precision"], auto["recall"], auto["f1"]), (1.0, 1.0, 1.0))
+        self.assertEqual((auto["protected_total"], auto["protected_false_revise"]), (26, 0))
+        self.assertEqual(auto["wrong_ids"], [])
+        ar = agg["all_revise"]
+        self.assertEqual((ar["correct"], ar["total"]), (19, 50))
+        self.assertEqual((ar["precision"], ar["recall"], ar["f1"]), (0.38, 1.0, 0.5507))
+        self.assertEqual(ar["protected_false_revise"], 26)
+        ak = agg["all_keep"]
+        self.assertEqual((ak["correct"], ak["total"], ak["f1"]), (31, 50, 0.0))
+        pp = agg["paragraph_protect"]
+        self.assertEqual((pp["correct"], pp["total"]), (40, 50))
+        self.assertEqual((pp["precision"], pp["recall"], pp["f1"]), (0.7368, 0.7368, 0.7368))
+        self.assertEqual(pp["protected_false_revise"], 0)
+        ln = agg["lens"]
+        self.assertEqual((ln["correct"], ln["total"]), (45, 50))
+        self.assertEqual((ln["precision"], ln["recall"], ln["f1"]), (0.7917, 1.0, 0.8837))
+        self.assertEqual(ln["wrong_ids"], ["S01-9", "S02-5", "S02-9", "S03-9", "S04-10"])
+        rt = doc["docx_roundtrip"]
+        self.assertEqual((rt["docx_bytes"], rt["paragraphs"], rt["highlights_built"]), (2198, 18, 12))
+        self.assertEqual((rt["quotes_matched"], rt["quotes_total"]), (12, 12))
+        self.assertEqual((rt["docx_only_located"], rt["docx_only_total"]), (12, 12))
+        self.assertEqual((rt["docx_only_lens_agree"], rt["docx_only_total"]), (12, 12))
+        hl = doc["highlight_only"]
+        self.assertEqual(hl["candidate_source"], "highlights")
+        self.assertEqual((hl["candidates_from_highlights"], hl["located"]), (12, 12))
+        self.assertEqual((hl["auto_correct"], hl["total"]), (12, 12))
+        self.assertEqual(hl["check_high"], 0)
+        self.assertEqual(hl["first_ids"], ["S01-hl-1", "S01-hl-2", "S01-hl-3"])
+        self.assertEqual(doc["check_summary"], {"high": 0, "medium": 0, "low": 0, "total": 0})
+        self.assertIn("multi-case aggregate (synthetic)", text)
+        self.assertIn("highlight-only docx (no candidate list)", text)
+
+
+class TestCliAutoSolve(unittest.TestCase):
+    def test_solve_end_to_end_and_determinism(self):
+        case_file = ASSETS / "sample_ecology_case.json"
+        labels = load_asset("sample_ecology_labels.json")["labels"]
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            rc, out, err = run_cli("solve", case_file, "--out", td / "out1", "--work", td / "w1")
+            self.assertEqual(rc, 0, err)
+            self.assertIn("findings: high=0", out)
+            for name in ("result.json", "build_report.json", "checks.json"):
+                self.assertTrue((td / "out1" / name).is_file(), name)
+            for name in ("worksheet.json", "auto_decisions.json"):
+                self.assertTrue((td / "w1" / name).is_file(), name)
+            res = json.loads((td / "out1" / "result.json").read_text(encoding="utf-8"))
+            self.assertTrue(res["status"].startswith("成功"))
+            verdicts = {j["id"]: j["verdict"] for j in res["result"]["judgments"]}
+            self.assertEqual(verdicts, {k: labels[k]["verdict"] for k in labels})
+            chk = json.loads((td / "out1" / "checks.json").read_text(encoding="utf-8"))
+            self.assertEqual(chk["summary"]["high"], 0)
+            rc, out, err = run_cli("solve", case_file, "--out", td / "out2", "--work", td / "w2")
+            self.assertEqual(rc, 0, err)
+            self.assertEqual((td / "out1" / "result.json").read_bytes(),
+                             (td / "out2" / "result.json").read_bytes())
+            rc, out, err = run_cli("auto", case_file, "--out", td / "auto.json")
+            self.assertEqual(rc, 0, err)
+            self.assertIn("auto decisions: 12", out)
+            rc, out, err = run_cli("build", case_file, "--decisions", td / "auto.json",
+                                   "--worksheet", td / "w1" / "worksheet.json", "--out", td / "out3")
+            self.assertEqual(rc, 0, err)
+            self.assertEqual((td / "out3" / "result.json").read_bytes(),
+                             (td / "out1" / "result.json").read_bytes())
+            rc, out, err = run_cli("check", case_file, "--result", td / "out1" / "result.json",
+                                   "--worksheet", td / "w1" / "worksheet.json")
+            self.assertEqual(rc, 0, err)
+            self.assertIn("high=0", out)
+            rc, out, err = run_cli("verify", case_file, "--decisions", td / "w1" / "auto_decisions.json",
+                                   "--worksheet", td / "w1" / "worksheet.json", "--out", td / "out1")
+            self.assertEqual(rc, 0, err)
+            self.assertIn("verify OK", out)
+
+    def test_solve_with_override(self):
+        case_file = ASSETS / "sample_ecology_case.json"
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            ov = {"case_id": "S02", "decisions": [
+                {"id": "S02-10", "verdict": "应保留", "features": "人工覆盖：保留原句包装",
+                 "context_function": "人工覆盖测试为保留",
+                 "evidence": "第16段第1句「未来研究」：人工覆盖测试依据，保留原句。",
+                 "handling": "保留原样，不作修改。", "certainty": "中"}]}
+            ovp = td / "override.json"
+            ovp.write_text(json.dumps(ov, ensure_ascii=False), encoding="utf-8")
+            rc, out, err = run_cli("solve", case_file, "--out", td / "out", "--work", td / "w",
+                                   "--decisions", ovp)
+            self.assertEqual(rc, 0, err)
+            res = json.loads((td / "out" / "result.json").read_text(encoding="utf-8"))
+            verdicts = {j["id"]: j["verdict"] for j in res["result"]["judgments"]}
+            self.assertEqual(verdicts["S02-10"], "应保留")
+            self.assertIn("应修改 3，应保留 9", res["status"])
+            chk = json.loads((td / "out" / "checks.json").read_text(encoding="utf-8"))
+            self.assertEqual(chk["summary"]["high"], 0)
+
+    def test_directory_highlight_only_and_requirements_doc(self):
+        case = load_asset("sample_case.json")
+        ws = wc_context.build_worksheet(case, base_dir=ASSETS)
+        docx_bytes = wc_demo._docx_with_highlights(case, ws)
+        hl_case = {"case_id": "S01-hl", "docx_base64": base64.b64encode(docx_bytes).decode("ascii"),
+                   "notes": case.get("notes"), "edit_scope": case.get("edit_scope"),
+                   "locked": case.get("locked"), "output_contract": case.get("output_contract")}
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            hl_dir = td / "hl"
+            hl_dir.mkdir()
+            (hl_dir / "case.json").write_text(json.dumps(hl_case, ensure_ascii=False),
+                                              encoding="utf-8")
+            rc, out, err = run_cli("inspect", hl_dir)
+            self.assertEqual(rc, 0, err)
+            self.assertIn("case_id: S01-hl", out)
+            self.assertIn("candidates fallback: 12 Word highlights", out)
+            rc, out, err = run_cli("solve", hl_dir, "--out", td / "out", "--work", td / "w")
+            self.assertEqual(rc, 0, err)
+            ws2 = json.loads((td / "w" / "worksheet.json").read_text(encoding="utf-8"))
+            self.assertEqual(ws2["candidate_source"], "highlights")
+            self.assertEqual([c["id"] for c in ws2["candidates"]][:3],
+                             ["S01-hl-1", "S01-hl-2", "S01-hl-3"])
+            res = json.loads((td / "out" / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(res["result"]["judgments"]), 12)
+            self.assertTrue(res["status"].startswith("成功"))
+            chk = json.loads((td / "out" / "checks.json").read_text(encoding="utf-8"))
+            self.assertEqual(chk["summary"]["high"], 0)
+            req_dir = td / "req"
+            (req_dir / "common").mkdir(parents=True)
+            small = small_case()
+            small.pop("output_contract")
+            (req_dir / "case.json").write_text(json.dumps(small, ensure_ascii=False),
+                                               encoding="utf-8")
+            (req_dir / "common" / "output-requirements.md").write_text(
+                "输出字段：case_id、result、evidence、status、uncertainties。每条 judgment 含 id、features、"
+                "verdict、context_function、evidence、handling；summary 说明计数。只判断，不要改写稿。",
+                encoding="utf-8")
+            rc, out, err = run_cli("inspect", req_dir)
+            self.assertEqual(rc, 0, err)
+            self.assertIn("requirements_doc: output-requirements.md", out)
+            self.assertIn("contract: found=True", out)
+            rc, out, err = run_cli("solve", req_dir, "--out", td / "out4", "--work", td / "w4")
+            self.assertEqual(rc, 0, err)
+            res4 = json.loads((td / "out4" / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(sorted(res4.keys()),
+                             ["case_id", "evidence", "result", "status", "uncertainties"])
+            self.assertTrue(res4["status"].startswith("成功"))
+
+    def test_bad_inputs_exit_two(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            empty = td / "empty"
+            empty.mkdir()
+            rc, out, err = run_cli("inspect", empty)
+            self.assertEqual(rc, 2)
+            self.assertIn("ERROR", err)
+            rc, out, err = run_cli("solve", td / "nope.json", "--out", td / "o")
+            self.assertEqual(rc, 2)
+            self.assertIn("ERROR", err)

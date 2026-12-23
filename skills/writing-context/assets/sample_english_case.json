@@ -1,0 +1,171 @@
+{
+  "case_id": "S04",
+  "title": "Urban Tree Canopy and Summer Surface Temperature: A Cross-sectional Survey (fictional example)",
+  "notes": {
+    "genre": "环境科学/城市生态 cross-sectional observational survey（fictional；全部内容为虚构，仅用于演示 Skill）",
+    "author_scope": "Author's own draft; candidates flagged by script/highlight, verdict not pre-judged",
+    "terminology": "Canopy cover: fraction of ground covered by tree crowns; surface temperature: land surface temperature measured at noon",
+    "reminders": [
+      "Judge each given candidate only as 应修改 or 应保留; do not rewrite the text or extend beyond the candidate list",
+      "Locked and out-of-scope paragraphs must not be judged 应修改"
+    ]
+  },
+  "edit_scope": [
+    {
+      "start": 1,
+      "end": 17,
+      "label": "Body paragraphs 1-17 (including headings)"
+    }
+  ],
+  "locked": [
+    {
+      "paragraphs": [
+        18
+      ],
+      "label": "Ethics statement paragraph: verify only, do not rewrite"
+    }
+  ],
+  "manuscript_paragraphs": [
+    {
+      "text": "1. Introduction",
+      "style": "Heading1"
+    },
+    {
+      "text": "Urban heat islands increasingly challenge public health planning. It is worth noting that canopy cover complements, rather than replaces, building-level cooling, and its effect may vary by district."
+    },
+    {
+      "text": "Moreover, urban greening plays a vital role in climate adaptation. First, it provides shade; second, it supports biodiversity; third, it improves stormwater retention."
+    },
+    {
+      "text": "2. Methods",
+      "style": "Heading1"
+    },
+    {
+      "text": "Field measurements followed this order: first, 30 plots were sampled along transects; subsequently, canopy cover was estimated from fisheye photographs; finally, surface temperature was recorded at noon."
+    },
+    {
+      "text": "Only plots with complete records were included (n = 30)."
+    },
+    {
+      "text": "3. Results",
+      "style": "Heading1"
+    },
+    {
+      "text": "After adjusting for building age, surface temperature in high-canopy plots was significantly lower than in low-canopy plots (P < 0.01)."
+    },
+    {
+      "text": "Moreover, two independent measurements (field loggers and satellite thermal data) were consistent with each other."
+    },
+    {
+      "text": "4. Discussion",
+      "style": "Heading1"
+    },
+    {
+      "text": "This cross-sectional survey only shows an association between canopy cover and surface temperature; it cannot establish causality, and the findings should be interpreted with caution."
+    },
+    {
+      "text": "Future research should prioritize longitudinal designs and include socioeconomic covariates."
+    },
+    {
+      "text": "In conclusion, urban tree canopy is crucial for climate adaptation and should be expanded in all neighborhoods."
+    },
+    {
+      "text": "Therefore, municipal governments must require all districts to plant at least 40% canopy cover by next year."
+    },
+    {
+      "text": "Overall, the present survey provides valuable insights into urban canopy planning."
+    },
+    {
+      "text": "5. Conclusion",
+      "style": "Heading1"
+    },
+    {
+      "text": "The association between canopy cover and surface temperature requires further research across seasons."
+    },
+    {
+      "text": "Ethics statement: This survey used publicly available satellite data and did not involve human participants or informed consent."
+    }
+  ],
+  "candidates": [
+    {
+      "id": "S04-1",
+      "quote": "It is worth noting",
+      "trigger": "Emphasis/highlight phrase (script rule R-EMP-01)"
+    },
+    {
+      "id": "S04-2",
+      "quote": "canopy cover complements, rather than replaces, building-level cooling",
+      "trigger": "Contrast phrase (script rule R-NEG-01)"
+    },
+    {
+      "id": "S04-3",
+      "quote": "plays a vital role in climate adaptation",
+      "trigger": "Degree/value inflation (script rule R-DEG-01)"
+    },
+    {
+      "id": "S04-4",
+      "quote": "First, it provides shade; second, it supports biodiversity; third, it improves stormwater retention",
+      "trigger": "Ordinal enumeration (script rule R-ENUM-02)"
+    },
+    {
+      "id": "S04-5",
+      "quote": "first, 30 plots were sampled along transects; subsequently, canopy cover was estimated from fisheye photographs; finally, surface temperature was recorded at noon",
+      "trigger": "Ordinal enumeration (script rule R-ENUM-03)"
+    },
+    {
+      "id": "S04-6",
+      "quote": "Only plots with complete records were included (n = 30)",
+      "trigger": "Scope/absolute term (script rule R-SCP-01)"
+    },
+    {
+      "id": "S04-7",
+      "quote": "significantly lower than in low-canopy plots (P < 0.01)",
+      "trigger": "Comparison/degree term (script rule R-DEG-02)"
+    },
+    {
+      "id": "S04-8",
+      "quote": "two independent measurements (field loggers and satellite thermal data) were consistent with each other",
+      "trigger": "Transition phrase (script rule R-TRA-01)"
+    },
+    {
+      "id": "S04-9",
+      "quote": "it cannot establish causality, and the findings should be interpreted with caution",
+      "trigger": "Negation/limitation phrase (script rule R-NEG-01)"
+    },
+    {
+      "id": "S04-10",
+      "quote": "Future research should prioritize longitudinal designs and include socioeconomic covariates",
+      "trigger": "Value claim (script rule R-CLM-03)"
+    },
+    {
+      "id": "S04-11",
+      "quote": "In conclusion, urban tree canopy is crucial for climate adaptation and should be expanded in all neighborhoods",
+      "trigger": "Summary wrap-up (script rule R-WRAP-01)"
+    },
+    {
+      "id": "S04-12",
+      "quote": "Therefore, municipal governments must require all districts to plant at least 40% canopy cover by next year",
+      "trigger": "Causal connector and value claim (script rule R-CAU-02)"
+    },
+    {
+      "id": "S04-13",
+      "quote": "Overall, the present survey provides valuable insights into urban canopy planning",
+      "trigger": "Summary wrap-up (script rule R-WRAP-02)"
+    },
+    {
+      "id": "S04-14",
+      "quote": "did not involve human participants or informed consent",
+      "trigger": "Scope/negation phrase (script rule R-SCP-01)"
+    }
+  ],
+  "output_contract": {
+    "case_id": "string: carry the input case_id unchanged",
+    "result": {
+      "items": "array: each entry has id, features (observed expression features), verdict (strictly 应修改 or 应保留), context_function, evidence (traceable quote-based basis), handling (direction, no rewriting)",
+      "summary": "object: totals, 应修改 count, 应保留 count and an overall note"
+    },
+    "evidence": "array: one traceable source basis per candidate (candidate_id, quote, basis, locator)",
+    "status": "string: 成功/部分完成/无法判断/失败及原因",
+    "uncertainties": "array: unresolved uncertainties or items needing manual review"
+  }
+}

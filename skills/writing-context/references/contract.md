@@ -15,14 +15,15 @@
   5. 兜底：扫描 case.json 同目录下的 `.docx`/`.txt` 文件。
   6. 仍失败：返回空稿件并附 warnings；不抛异常、不编造文本。
 - 候选清单：`candidates` / `items` / `expressions` / `anchors` 等，元素为字符串或对象；字段别名：id（`id`/`candidate_id`/`编号`）、quote（`quote`/`text`/`anchor`/`highlight`/`highlighted`/`excerpt`/`matched_text`）、trigger（`trigger`/`feature`/`features`/`pattern`/`rule`/`reason`）、定位提示（`paragraph`/`start`/`end`/`offset` 等）。也可指向外部 `candidate_file`（`.json`/`.csv`）。重复 ID 自动追加 `#2`、`#3`；缺 ID 用 `{case_id}-{序号}`。
+- 无候选清单但有 Word 黄色高亮：`context`/`auto`/`solve` 按文档顺序把高亮区间派生为候选（id 为 `{case_id}-{序号}`，trigger 为“Word 黄色高亮（文档脚本标出的候选）”，`candidate_source=highlights`）。
 - 编辑范围：`edit_scope` / `scope` / `edit_range` 等；条目形式：段落号列表 `{"paragraphs": [1, 3, 5]}`，或段落区间 `{"start": 1, "end": 18}`，或文本/标题匹配 `{"text": "二、方法"}`。
 - 锁定范围：`locked` / `do_not_edit` / `protected_ranges` 等，条目形式同编辑范围；锁定优先于编辑范围。
 - 说明：`notes` / `instructions` / `terminology` / `design_notes` 等，展开为 `{key, text}` 列表。
-- 输出契约：`output_contract` / `contract` / `output_schema` 等；可给出顶层字段名列表/字典，以及 `result` 下的子字段说明。
+- 输出契约：`output_contract` / `contract` / `output_schema` 等；可给出顶层字段名列表/字典，以及 `result` 下的子字段说明（如 `judgments`/`summary`，或 `items`/`summary` 等变体）。若缺少显式契约，会读取同目录/上级的 `common/output-requirements.md`：当其中至少出现 3 个统一字段且包含 `result` 时合成规范契约（顶层 `case_id`/`result`/`evidence`/`status`/`uncertainties`，`result` 含 `judgments`/`summary`）；`inspect` 的 `requirements_doc` 行会报告识别到的字段与判定字段。
 
 ## 2. 语境工作表 worksheet（schema `writing-context-worksheet/1`）
 
-顶层：`schema`、`case_id`、`tool`、`manuscript`（`source`/`format`/`paragraph_count`/`char_count`/`highlight_count`/`warnings`）、`config`、`scope`、`notes`、`contract`（`found`/`top_fields`）、`candidate_count`、`candidates`、`summary`、`warnings`。
+顶层：`schema`、`case_id`、`tool`、`manuscript`（`source`/`format`/`paragraph_count`/`char_count`/`highlight_count`/`warnings`）、`config`、`scope`、`notes`、`contract`（`found`/`top_fields`/`requirements_doc`）、`candidate_source`（`list` / `highlights` / `none`）、`candidate_count`、`candidates`、`summary`、`warnings`。
 
 `summary`：`total`、`located`、`unlocated`、`lens_keep`、`lens_revise`、`needs_review`、`locked`、`trigger_not_reproduced`。
 
@@ -50,6 +51,10 @@
 ```
 
 别名：`verdict` 亦可写 `judgment`/`label`/`decision`/`判断`；`features` 亦可写 `observed_features`；`context_function` 亦可写 `function`/`context`；`evidence` 亦可写 `basis`/`依据`/`理由`；`handling` 亦可写 `direction`/`action`/`处理方向`。`verdict` 归一：应修改/修改/revise/remove 等 → `应修改`；应保留/保留/keep/protect 等 → `应保留`；其他值保留原样并计入 `invalid_verdict`。
+
+### auto_decisions.json 与 override
+
+`wctx.py auto` 输出与 decisions 同形：`{"case_id","status":"成功","uncertainties":[...],"decisions":[{id,verdict,features,context_function,evidence,handling,certainty,rule,review}],"engine":"wc_auto/1"}`。`solve --decisions override.json`（或 `merge_decisions(auto, override)`）按 ID 覆盖：只取覆盖条目提供的字段，`rule` 记为 `manual_override`；覆盖文件中不在候选清单内的 ID 追加为 `manual_extra` 并由 `build` 忽略且写入 `uncertainties`；`case_id`/`status`/`status_detail` 取覆盖文件的值，`uncertainties` 为自动项与覆盖项去重合并。
 
 ## 4. result.json 与契约映射
 
@@ -98,11 +103,13 @@
 
 | 命令 | 作用 | 退出码 |
 | --- | --- | --- |
-| `inspect <case.json>` | 概览 case 结构：case_id、稿件、候选、范围、说明、契约、warnings | 0；不可读/非 JSON 对象为 2 |
-| `context <case.json> [--out ws.json] [--config cfg.json] [--print digest\|json\|none]` | 生成语境工作表并输出 digest | 同上 |
-| `build <case.json> --decisions d.json [--worksheet ws.json] --out /app/output` | 写出 `result.json` 与 `build_report.json` | 0；输入错误为 2 |
-| `check <case.json> --result result.json [--worksheet ws.json] [--out checks.json]` | 自查并打印 findings | 存在 high 为 1，否则 0；输入错误为 2 |
-| `verify <case.json> --decisions d.json [--worksheet ws.json] --out /app/output` | 用临时目录重新 build 并与现有 result.json 字节比对 | 一致为 0，不一致为 1，输入错误为 2 |
-| `demo [--out dir] [--assets dir]` | 运行合成样例演示与基线对照 | 0 |
+| `inspect <case.json \| dir>` | 概览 case 结构：case_id、稿件、候选/高亮派生、范围、说明、契约、requirements_doc、warnings | 0；不可读/非 JSON 对象/目录缺少 case.json 为 2 |
+| `context <case.json \| dir> [--out ws.json] [--config cfg.json] [--print digest\|json\|none]` | 生成语境工作表并输出 digest | 同上 |
+| `auto <case.json \| dir> [--out auto.json] [--config cfg.json]` | 用 `wc_auto` 从 worksheet 自动推导每个候选的判定并打印摘要 | 0；输入错误为 2 |
+| `solve <case.json \| dir> [--out /app/output] [--work /app/work] [--config cfg.json] [--decisions override.json]` | 一键：worksheet → auto →（可选 merge override）→ build → check，写出 `result.json`、`build_report.json`、`checks.json`，可选写出 `worksheet.json`、`auto_decisions.json` | 无 high 为 0，存在 high 为 1；输入错误为 2 |
+| `build <case.json \| dir> --decisions d.json [--worksheet ws.json] --out /app/output` | 写出 `result.json` 与 `build_report.json` | 0；输入错误为 2 |
+| `check <case.json \| dir> --result result.json [--worksheet ws.json] [--out checks.json]` | 自查并打印 findings | 存在 high 为 1，否则 0；输入错误为 2 |
+| `verify <case.json \| dir> --decisions d.json [--worksheet ws.json] --out /app/output` | 用临时目录重新 build 并与现有 result.json 字节比对 | 一致为 0，不一致为 1，输入错误为 2 |
+| `demo [--out dir] [--assets dir]` | 运行合成样例演示、四案例指标与基线对照、纯高亮派生校验 | 0 |
 
-所有 JSON 以 UTF-8 无 BOM 写出（`ensure_ascii=False`、缩进 2、结尾换行）。
+`case` 参数既可是 JSON 文件，也可是包含 `case.json`/`input.json` 的目录（如 `/input`）；`base_dir` 取文件所在目录或该目录，用于解析相对稿件路径与 `common/output-requirements.md`。所有 JSON 以 UTF-8 无 BOM 写出（`ensure_ascii=False`、缩进 2、结尾换行）。

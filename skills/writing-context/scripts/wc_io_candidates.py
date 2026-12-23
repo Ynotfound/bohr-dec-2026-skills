@@ -197,18 +197,70 @@ def extract_notes(case, depth=0):
     return out
 
 
-def find_contract(case):
-    if not isinstance(case, dict):
+_REQ_FIELDS = ["case_id", "result", "evidence", "status", "uncertainties"]
+_REQ_JUDGMENT_HINTS = [
+    ("id", r"\bid\b|candidate_id|编号"),
+    ("verdict", r"verdict|judg|判断"),
+    ("features", r"features|表达特征|特征"),
+    ("context_function", r"context_function|语境功能|功能"),
+    ("evidence", r"evidence|依据"),
+    ("handling", r"handling|处理方向|处理"),
+]
+
+
+def requirements_doc(base_dir):
+    """Read common/output-requirements.md next to the case when the task shares one."""
+    if base_dir is None:
         return None
-    _, val = pick(case, CONTRACT_KEYS)
-    if isinstance(val, (dict, list, str)) and val:
-        return val
-    for nest in ("meta", "metadata", "task", "output", "submission", "spec"):
-        sub = case.get(nest)
-        if isinstance(sub, dict):
-            _, val = pick(sub, CONTRACT_KEYS)
-            if isinstance(val, (dict, list, str)) and val:
-                return val
+    base = Path(base_dir)
+    for path in (base / "common" / "output-requirements.md", base / "output-requirements.md",
+                 base.parent / "common" / "output-requirements.md"):
+        try:
+            if path.is_file():
+                text = read_text(path)
+                break
+        except OSError:
+            continue
+    else:
+        return None
+    fields = [f for f in _REQ_FIELDS if re.search(r"`?\b%s\b`?" % f, text)]
+    judgment_fields = [name for name, rx in _REQ_JUDGMENT_HINTS if re.search(rx, text, re.I)]
+    return {"file": path.name, "fields": fields, "judgment_fields": judgment_fields,
+            "chars": len(text),
+            "mentions_rewrite": bool(re.search(r"改写稿|rewritten|rewrite", text, re.I))}
+
+
+def find_contract(case, base_dir=None):
+    contract = None
+    if isinstance(case, dict):
+        _, val = pick(case, CONTRACT_KEYS)
+        if isinstance(val, (dict, list, str)) and val:
+            contract = val
+        if contract is None:
+            for nest in ("meta", "metadata", "task", "output", "submission", "spec"):
+                sub = case.get(nest)
+                if isinstance(sub, dict):
+                    _, val = pick(sub, CONTRACT_KEYS)
+                    if isinstance(val, (dict, list, str)) and val:
+                        contract = val
+                        break
+    if contract is not None:
+        return contract
+    doc = requirements_doc(base_dir)
+    if doc and len(doc["fields"]) >= 3 and "result" in doc["fields"]:
+        spec = {}
+        if "case_id" in doc["fields"]:
+            spec["case_id"] = "字符串：原样带回输入 case_id"
+        spec["result"] = {
+            "judgments": "数组：逐候选判断（%s）" % "、".join(doc["judgment_fields"] or ["id", "verdict"]),
+            "summary": "对象：候选计数与应修改/应保留数量"}
+        if "evidence" in doc["fields"]:
+            spec["evidence"] = "数组：每条候选可回查依据（candidate_id、quote、basis、locator）"
+        if "status" in doc["fields"]:
+            spec["status"] = "字符串：成功/部分完成/无法判断/失败及原因"
+        if "uncertainties" in doc["fields"]:
+            spec["uncertainties"] = "数组：未解决的不确定点"
+        return spec
     return None
 
 

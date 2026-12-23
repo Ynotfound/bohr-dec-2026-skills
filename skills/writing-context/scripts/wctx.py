@@ -8,13 +8,14 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+from wc_auto import auto_decisions, format_auto, merge_decisions
 from wc_build import build, load_decisions
 from wc_check import check_result, format_findings
 from wc_context import build_worksheet, format_digest
 from wc_demo import run_demo
 from wc_io import dump_json, load_json, write_text, read_text
 from wc_io_candidates import (contract_top_fields, extract_candidates, extract_notes,
-                              extract_scope, find_contract)
+                              extract_scope, find_contract, requirements_doc)
 
 SKILL_DIR = HERE.parent
 ASSETS = SKILL_DIR / "assets"
@@ -42,23 +43,38 @@ def _load_case(path):
     return obj
 
 
+def _resolve_case(path):
+    p = Path(path)
+    if p.is_dir():
+        for name in ("case.json", "input.json"):
+            if (p / name).is_file():
+                return _load_case(p / name), p.resolve()
+        raise ValueError("目录中未找到 case.json/input.json: %s" % path)
+    return _load_case(p), p.resolve().parent
+
+
 def inspect_case(case, base_dir):
     import wc_io
     ms = wc_io.load_manuscript(case, base_dir)
     items, cwarn = extract_candidates(case, base_dir)
     scope = extract_scope(case)
     notes = extract_notes(case)
-    contract = find_contract(case)
+    contract = find_contract(case, base_dir)
+    req = requirements_doc(base_dir)
     highlight_count = sum(len(p.get("highlights") or []) for p in ms["paragraphs"])
     lines = ["case_id: " + str(wc_io.find_case_id(case, base_dir)),
              "top-level keys: " + ", ".join(sorted(case.keys()))]
     lines.append("manuscript: source=%s format=%s paragraphs=%d chars=%d highlights=%d"
                  % (ms["source"], ms["format"], len(ms["paragraphs"]), len(ms["text"]), highlight_count))
     lines.append("candidates: %d  ids=%s" % (len(items), ", ".join(c["id"] for c in items) or "-"))
+    if not items and highlight_count:
+        lines.append("candidates fallback: %d Word highlights -> candidates in document order" % highlight_count)
     lines.append("scope: edit_scope=%d locked=%d" % (len(scope["edit_scope"]), len(scope["locked"])))
     for n in notes:
         lines.append("note[%s]: %s" % (n["key"], n["text"][:120].replace("\n", " ")))
     lines.append("contract: found=%s top_fields=%s" % (bool(contract), ", ".join(contract_top_fields(contract)) or "-"))
+    if req:
+        lines.append("requirements_doc: %s fields=%s judgment_fields=%s" % (req["file"], ",".join(req["fields"]) or "-", ",".join(req["judgment_fields"]) or "-"))
     for w in list(ms["warnings"]) + list(cwarn):
         lines.append("warning: " + str(w))
     return "\n".join(lines)
@@ -66,8 +82,7 @@ def inspect_case(case, base_dir):
 
 def verify_case(case_path, decisions_path, out_dir, worksheet_path=None):
     import tempfile
-    case = _load_case(case_path)
-    base_dir = Path(case_path).resolve().parent
+    case, base_dir = _resolve_case(case_path)
     decisions = _read_json(decisions_path, "decisions")
     ws = _read_json(worksheet_path, "worksheet") if worksheet_path else None
     out = Path(out_dir)
@@ -85,6 +100,35 @@ def verify_case(case_path, decisions_path, out_dir, worksheet_path=None):
     return "verify FAILED: result.json 与重新构建的内容不一致"
 
 
+def solve_case(case_path, out_dir, work_dir=None, config_path=None, decisions_path=None):
+    case, base_dir = _resolve_case(case_path)
+    config = _read_json(config_path, "config") if config_path else None
+    ws = build_worksheet(case, base_dir=base_dir, config=config)
+    auto = auto_decisions(ws, config)
+    dec = merge_decisions(auto, _read_json(decisions_path, "decisions")) if decisions_path else auto
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    if work_dir:
+        wd = Path(work_dir)
+        wd.mkdir(parents=True, exist_ok=True)
+        dump_json(wd / "worksheet.json", ws)
+        dump_json(wd / "auto_decisions.json", auto)
+    result_obj, report = build(case, dec, worksheet=ws, base_dir=base_dir)
+    dump_json(out / "result.json", result_obj)
+    dump_json(out / "build_report.json", report)
+    findings, fsum, stats = check_result(case, result_obj, worksheet=ws, base_dir=base_dir)
+    dump_json(out / "checks.json", {"findings": findings, "summary": fsum, "stats": stats})
+    s = report.get("summary", {})
+    lines = ["wrote %s (%d bytes)" % (out / "result.json", (out / "result.json").stat().st_size),
+             "status=%s candidates=%d revise=%d keep=%d missing=%d unknown=%d uncertainties=%d"
+             % (report.get("status"), report.get("candidate_total", 0), s.get("revise", 0), s.get("keep", 0),
+                s.get("missing", 0), s.get("unknown_ids", 0), len(result_obj.get("uncertainties") or []))]
+    for w in report.get("warnings", []):
+        lines.append("warning: " + str(w))
+    lines.append(format_findings(findings, fsum))
+    return "\n".join(lines), fsum
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="wctx", description="writing-context skill CLI")
     sub = parser.add_subparsers(dest="cmd")
@@ -96,6 +140,16 @@ def main(argv=None):
     p.add_argument("--out")
     p.add_argument("--config")
     p.add_argument("--print", dest="mode", choices=["digest", "json", "none"], default="digest")
+    p = sub.add_parser("auto", help="derive per-candidate decisions automatically from context")
+    p.add_argument("case")
+    p.add_argument("--out")
+    p.add_argument("--config")
+    p = sub.add_parser("solve", help="auto-derive decisions and write result.json end to end")
+    p.add_argument("case")
+    p.add_argument("--out", default="/app/output")
+    p.add_argument("--work", default=None)
+    p.add_argument("--config")
+    p.add_argument("--decisions", default=None)
     p = sub.add_parser("build", help="assemble result.json from decisions")
     p.add_argument("case")
     p.add_argument("--decisions", required=True)
@@ -120,13 +174,13 @@ def main(argv=None):
         return 0
     try:
         if args.cmd == "inspect":
-            case = _load_case(args.case)
-            print(inspect_case(case, Path(args.case).resolve().parent))
+            case, base_dir = _resolve_case(args.case)
+            print(inspect_case(case, base_dir))
             return 0
         if args.cmd == "context":
-            case = _load_case(args.case)
+            case, base_dir = _resolve_case(args.case)
             config = _read_json(args.config, "config") if args.config else None
-            ws = build_worksheet(case, base_dir=Path(args.case).resolve().parent, config=config)
+            ws = build_worksheet(case, base_dir=base_dir, config=config)
             if args.out:
                 dump_json(args.out, ws)
             if args.mode == "json":
@@ -134,11 +188,25 @@ def main(argv=None):
             elif args.mode == "digest":
                 print(format_digest(ws))
             return 0
+        if args.cmd == "auto":
+            case, base_dir = _resolve_case(args.case)
+            config = _read_json(args.config, "config") if args.config else None
+            ws = build_worksheet(case, base_dir=base_dir, config=config)
+            auto = auto_decisions(ws, config)
+            if args.out:
+                dump_json(args.out, auto)
+            print(format_auto(auto))
+            return 0
+        if args.cmd == "solve":
+            text_out, fsum = solve_case(args.case, args.out, work_dir=args.work,
+                                        config_path=args.config, decisions_path=args.decisions)
+            print(text_out)
+            return 1 if fsum.get("high", 0) > 0 else 0
         if args.cmd == "build":
-            case = _load_case(args.case)
+            case, base_dir = _resolve_case(args.case)
             decisions = _read_json(args.decisions, "decisions")
             ws = _read_json(args.worksheet, "worksheet") if args.worksheet else None
-            result_obj, report = build(case, decisions, worksheet=ws, base_dir=Path(args.case).resolve().parent)
+            result_obj, report = build(case, decisions, worksheet=ws, base_dir=base_dir)
             out = Path(args.out)
             dump_json(out / "result.json", result_obj)
             dump_json(out / "build_report.json", report)
@@ -151,10 +219,10 @@ def main(argv=None):
                 print("warning: " + str(w))
             return 0
         if args.cmd == "check":
-            case = _load_case(args.case)
+            case, base_dir = _resolve_case(args.case)
             result_obj = _read_json(args.result, "result")
             ws = _read_json(args.worksheet, "worksheet") if args.worksheet else None
-            findings, fsum, stats = check_result(case, result_obj, worksheet=ws, base_dir=Path(args.case).resolve().parent)
+            findings, fsum, stats = check_result(case, result_obj, worksheet=ws, base_dir=base_dir)
             if args.out:
                 dump_json(args.out, {"findings": findings, "summary": fsum, "stats": stats})
             print(format_findings(findings, fsum))

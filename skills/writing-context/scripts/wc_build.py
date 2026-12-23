@@ -294,7 +294,18 @@ def build(case, decisions_obj, worksheet=None, base_dir=None):
     else:
         cands, cwarn = extract_candidates(case, base_dir, find_case_id(case, base_dir))
         warnings.extend(cwarn)
-        order = [c["id"] for c in cands]
+        if not cands:
+            try:
+                from wc_context import build_worksheet
+                worksheet = build_worksheet(case, base_dir=base_dir)
+                order = [e["id"] for e in worksheet.get("candidates", [])]
+                ws_entries = {e["id"]: e for e in worksheet.get("candidates", [])}
+                if order:
+                    warnings.append("candidate order taken from worksheet fallback (highlights)")
+            except Exception as exc:
+                warnings.append("worksheet fallback failed: %s" % str(exc)[:80])
+        if not order:
+            order = [c["id"] for c in cands]
     case_id = (worksheet or {}).get("case_id") or find_case_id(case, base_dir)
     if dec["case_id"] and dec["case_id"] != case_id:
         warnings.append("decisions.case_id (%s) differs from input case_id (%s); input kept." % (dec["case_id"], case_id))
@@ -370,7 +381,7 @@ def build(case, decisions_obj, worksheet=None, base_dir=None):
         uncertainties.append("字段不全：" + ", ".join("%s(%s)" % (i["id"], "/".join(i["missing"])) for i in incomplete))
     if unknown:
         uncertainties.append("决策中包含清单外候选 ID（已忽略，不越出候选范围）：" + ", ".join(unknown))
-    contract = find_contract(case)
+    contract = find_contract(case, base_dir)
     full = {"case_id": case_id, "judgments": judgments, "summary": summary,
             "evidence": evidence, "status": status, "uncertainties": uncertainties,
             "manuscript_source": (worksheet or {}).get("manuscript", {}).get("source", "") if worksheet else ""}

@@ -1,6 +1,6 @@
 # 语境判别规则参考
 
-本文件是 `scripts/wc_features.py` 与 `scripts/wc_context.py` 中规则的说明，供语境复核时查阅。规则只提供线索与参考透镜（lens），最终判定必须结合原句、原段、章节与全文约束。
+本文件是 `scripts/wc_features.py`、`scripts/wc_context.py` 与 `scripts/wc_auto.py` 中规则的说明，供语境复核时查阅。特征目录与参考透镜（lens）只提供线索；自动语境引擎（第 8 节）给出可审计的默认判定，最终交付前仍应结合原句、原段、章节与全文约束复核。
 
 ## 1. 判定总则
 
@@ -21,7 +21,7 @@
 
 | 键 | 名称 | 典型字面（示例） | 语境中的可能性质 |
 | --- | --- | --- | --- |
-| F1_degree | 比较/程度拔高 | 日益受到关注、具有重要意义、极大地、显著提高、pivotal | 引言/结论拔高（可修改）；统计学显著表述、比较基线（保护） |
+| F1_degree | 比较/程度拔高 | 日益受到关注、日益凸显、具有重要意义、极大地、显著提高、significantly lower、pivotal | 引言/结论拔高（可修改）；统计学显著表述、比较基线（保护） |
 | F2_enum | 编号/序数结构 | 首先…其次…最后、第一…第二、一是…二是、first…second | 空泛分点（可修改）；方法步骤/流程顺序（保护） |
 | F3_emphasis | 强调与断言 | 值得注意的是、需要指出的是、不容忽视、it is worth noting | 强调外壳（可修改，但同句受保护内容须原样保留） |
 | F4_wrap | 总结包装 | 综上所述、总而言之、由此可见、in conclusion | 收束套语（可修改）；若句内含新命题或限定需逐项核对 |
@@ -40,7 +40,7 @@
 | --- | --- | --- |
 | P1_definition | 正式定义/命名 | 是指、定义为、称为、记作、refers to、is defined as |
 | P2_method_order | 方法步骤/顺序 | 首先…然后/最后、按以下顺序、按预设标准、依次、step 1、subsequently |
-| P3_condition_scope | 条件/适用边界 | 在…条件下、在未…前、仅纳入/仅适用于、对于…人群、当…时、unless |
+| P3_condition_scope | 条件/适用边界 | 在…条件下、在未…前、仅纳入/仅适用于、对于…人群、当…时、unless、only … were included |
 | P4_negation_contrast | 否定/对照范围 | 并非、而非、不宜、不能推断/视为、无法证明、并未发现、rather than、does not |
 | P5_evidence_limit | 证据/外推边界 | 本研究/本综述…仅/提示、样本量、观察性研究、仅提示、不足以、有待验证、局限性、因果关系、谨慎、cannot establish |
 | P6_conclusion_limit | 结论强度限定 | 提示、暗示、与…一致、支持…假设、尚不明确、consistent with、remains unclear |
@@ -104,3 +104,35 @@
 - 生态学/环境科学：重点保护物种名、样地/实验设计、条件范围（温度、浓度、时间窗）与不确定性区间；警惕“具有重要意义”“表明生态系统将崩溃”类外推。
 - 社会学/人文学论证：重点保护概念定义、理论框架、研究命题与限定条件；序数结构若承载论证层次（其一/其二为并列论点）需结合段落功能判断，不因形式机械删除。
 - 英文论文：注意 however/therefore/moreover/in conclusion/should 等对应家族；首次定义与条件从句（unless/only if）优先保护。
+
+## 8. 自动语境引擎 wc_auto（从 worksheet 到判定）
+
+`scripts/wc_auto.py` 的 `decide_entry` 按固定顺序执行下列规则（每条都输出 `rule`、`certainty` 与可回查 `evidence`；`review=true` 的条目会写入 `uncertainties` 建议人工复核）：
+
+| 顺序 | 规则 ID | 触发条件 | 判定 |
+| --- | --- | --- | --- |
+| 1 | `anchor_not_located` | 候选锚点未能定位 | 应保留（低，需复核） |
+| 2 | `scope_locked` | 位于锁定段 | 应保留（高） |
+| 3 | `scope_out_of_scope` | 超出编辑范围 | 应保留（中，需复核） |
+| 4 | `protected_overlap` | 候选跨度内命中强保护功能 | 应保留（高） |
+| 5 | `packaging_outside_protected` / `packaging_form` | 跨度内为 F3/F4/F5 包装（同句有受保护陈述时前者） | 应修改（中/高） |
+| 6 | `future_research_agenda` | 同句为未来研究议程且命中 F8/F2/F1/F6/F7 | 应保留（高） |
+| 7 | `procedural_requirement` | F8 位于方法/程序语境 | 应保留（中，需复核） |
+| 8 | `practice_prescription_overreach` | F8 面向实践对象且有实践指令动词，材料为观察性/定性/综述类 | 应修改（高） |
+| 9 | `claim_without_protection` | 其他 F8 断言 | 应修改（中，需复核） |
+| 10 | `enumeration_in_methods` / `decorative_enumeration` | F2 编号在方法章节（保留）/在其他章节（修改） | 应保留（中）/ 应修改（中或低） |
+| 11 | `hedge_epistemic` | F6 模糊限制 | 应保留（中） |
+| 12 | `degree_with_data` / `degree_inflation` | F1 程度词同句有统计量/数据/基线（保留）/无（修改） | 应保留（中）/ 应修改（高） |
+| 13 | `causal_overreach_observational` / `causal_connective` | F7 因果动词在观察性材料且无统计支撑（修改）/常规连接（保留） | 应修改（中，需复核）/ 应保留（中/低） |
+| 14 | `ai_form_outside_span` | 仅同句其他位置有 AI 形式 | 应保留（中，需复核） |
+| 15 | `no_ai_form` | 锚点上下文未检测到 AI 形式 | 应保留（高/中） |
+
+`auto_decisions(worksheet)` 按候选原顺序输出 `{"case_id","status":"成功","uncertainties":[...],"decisions":[...],"engine":"wc_auto/1"}`；`merge_decisions(auto, override)` 用人工覆盖条目按 ID 覆盖字段（`rule=manual_override`），清单外 ID 记为 `manual_extra`（build 会忽略并告警）。
+
+实现细节与边界（由 S01–S04 合成用例回归覆盖）：
+
+- 观察性/定性/综述判定来自 `notes` 或候选句中的体裁标记（如“横断面”“定性访谈”“cross-sectional”“observational”）。
+- 方法章节标题由 `detect_heading` 回溯最近的标题行（如“二、研究方法”“2. Methods”）；引言/讨论等回溯标题决定编号是否属装饰性。
+- `practice_prescription_overreach` 要求同时满足：实践对象（部门/社区/政府/机构/municipal governments 等）+ 实践指令动词（推广/要求/require/mandate 等）+ 观察性指标；三者缺一回落为 `claim_without_protection`。
+- 分句按 `。！？!?；;` 切分；英文句点不单独断句，因此同段中的 `rather than`、`cannot`、`consistent with` 等仍可与候选处于同一句。
+- 证据格式为“第P段第S句「原文片段」所在句「同句片段」：理由”；引号内片段均取自候选原文与其所在句，且经过 `wc_check` 回查，保证可在稿件中定位。

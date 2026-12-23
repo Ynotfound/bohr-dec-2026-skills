@@ -22,6 +22,7 @@ AI_FEATURES = [
         r'显著地?(?:提高|提升|改善|增强|促进|推动|降低|减少|高于|低于)',
         r'\b(?:remarkably|pivotal|crucial|paramount)\b',
         r'significantly\s+(?:improve[sd]?|enhance[sd]?|increase[sd]?|boost(?:s|ed)?)',
+        r'significantly\s+(?:higher|lower|greater|smaller|larger)\b',
     ])},
     {"key": "F2_enum", "label": "编号/序数结构", "patterns": _rx([
         r'首先[^。\n]{0,100}?(?:其次|然后|再次|最后)',
@@ -87,6 +88,7 @@ PROTECT_FEATURES = [
         r'适用于|对于[^。\n]{0,25}(?:患者|人群|样本|地区|物种|个体|机构|参与者|学生|老年人|儿童)',
         r'(?<![应相恰])当[^。\n，]{0,20}时|若[^。\n]{0,15}则',
         r'\bunless\b|\bonly\s+(?:if|when|for|in|among|applies)\b|\bin\s+patients\s+with\b',
+        r'\bonly\s+(?:[a-z]+\s+){0,4}(?:were|was)\s+(?:included|retained|analy[sz]ed|selected|considered|used)\b',
         r'\bunder\s+[^.,\n]{0,25}conditions\b|\bwithin\s+the\s+scope\b',
     ])},
     {"key": "P4_negation_contrast", "label": "否定/对照范围", "strength": "strong", "patterns": _rx([

@@ -11,6 +11,7 @@
 | `status` / `status_detail` | `ok` / `partial` / `failed` 与原因 |
 | `language` | 案例语言（zh/en） |
 | `research_question` | `{text, language, source, is_empty}`；来源 case / task_text / missing |
+| `executive_summary` | 中英双语确定性执行摘要（计数、纳入、冲突、空白与语料边界） |
 | `protocol` | 研究问题分解、纳入排除标准（含版本哈希、派生规则、未机器判定条款） |
 | `search_strategy` | 检索式解析结果、命中/未命中、检索覆盖与缺口 |
 | `deduplication` | 去重记录、合并明细、疑似重复 |
@@ -22,6 +23,8 @@
 | `confidence` | 证据置信度概览（总体、分布、推断与不确定主张） |
 | `conflicts` | 方向性冲突与混合/无效并存冲突 |
 | `research_gaps` | 空白清单（仅限所给语料） |
+| `constraints` | 约束登记 `[{id, type, constraint, source, effect}]`（如年份/语言/全文/离线检索/来源不可用/冲突） |
+| `bounded_proposal` | 仅基于所给语料的下一步方案 `{proposal_type, basis, question, evidence_status, proposed_next_steps, not_claimed, approval_gates}` |
 | `uncertainty` | 不确定性登记列表与类型统计 |
 | `sources` | 输入与产物来源清单 |
 | `records` | 规范化后的记录摘要（含筛选结果、合并关系、定位器计数） |
@@ -32,17 +35,19 @@
 
 ## 2. 输出契约解析（`parse_contract` / `resolve_contract`）
 
-- 契约来源：案例中的 `output_contract` / `required_fields` / `required_sections`（字段列表，元素可为字符串或 `{name, required}`）；`overrides.contract_fields` 可补充。
+- 契约来源：案例中的 `output_contract` / `required_fields` / `required_sections`（字段列表，元素可为字符串或 `{name, required}`）；`overrides.contract_fields` 可补充。字典形式支持 `properties`+`required`、列表键（`required_sections`/`sections`/`fields`/`keys`/`outputs`/`items`/`required_fields`/`mandatory_sections`/`output_sections`/`required_outputs`）与同级字段简写；布尔 `required` 等元数据不会被误当作字段。
 - 对每个声明字段按如下顺序解析并写入 `contract.fields[]`（`name/required/present/mapped_to/origin`）：
   1. `overrides.contract_fields` 直接提供 → `origin="overrides.contract_fields"`；
   2. 顶层同名键 → `direct`；
   3. 键名规范化（小写、去空格/下划线/连字符）后匹配 → `direct_normalized`；
   4. `CONTRACT_MAP` 同义词表（中英文，如 纳入研究→`evidence_matrix`、未解问题→`research_gaps`、筛选标准→`protocol`、参考文献→`sources`、证据等级→`confidence`、关键发现→`synthesis`、不确定性登记→`uncertainty`、质量评价表→`quality_appraisal` 等）→ `synonym`，并把目标值复制到 `result[name]`；
   5. 点号路径（如 `prisma.included`）→ `dotted_path`；
-  6. 仍未解析 → 顶层写入 `null`，记录 `origin="unresolved_null"` 并列入 `contract.unresolved_fields`。
+  6. 关键词模糊别名规则（如 `summary`→`executive_summary`、`research_proposal_draft`→`bounded_proposal`，仅当目标区块已存在）→ `fuzzy_alias`；
+  7. 输入案例顶层或 `input/case/task/scenario/proposal/scope/meta` 容器内同名字段（排除规格说明文本）→ `input_case_field`；
+  8. 仍未解析 → 顶层写入 `null`，记录 `origin="unresolved_null"` 并列入 `contract.unresolved_fields`。
 - 未解析的必需字段会让自检 `contract_fields_present` 失败，最终 `status="partial"`。
 
-## 3. 自检（`verify_result`，13 项）
+## 3. 自检（`verify_result`，14 项）
 
 | id | 检查内容 |
 | --- | --- |
@@ -50,6 +55,7 @@
 | `case_id_present` | `case_id` 非空 |
 | `prisma_identities` | 三条 PRISMA 恒等式成立且 `consistent=true` |
 | `prisma_counts_match_rounds` | PRISMA 各计数与实际筛选/去重明细一致 |
+| `prisma_flow_consistent` | `prisma.flow` 10 个框的 `n` 与计数一致，框内 `ids`/`by_reason` 与去重、两轮筛选明细及 `excluded_ids` 一致 |
 | `included_consistency` | `included_ids` 与纳入记录、证据矩阵、质量评价一致 |
 | `decisions_have_reasons` | 每条排除/不确定决定有 `reason_code` 与说明 |
 | `dedupe_accounting` | 去重计数与保留/合并明细一致 |
@@ -65,12 +71,12 @@
 
 ## 4. CLI 行为与退出码
 
-- `slr.py run <case> --output <result.json> [--work <dir>] [--overrides <json>] [--protocol <json>] [--task-text <file>]`：自动读取 `<work>/overrides.json`、`<work>/protocol.json`（若存在）；`--work` 同时写出 10 个工作文件（`protocol.json`、`search.json`、`deduplication.json`、`screening.json`、`prisma.json`、`quality_appraisal.json`、`evidence_matrix.json`、`synthesis.json`、`gaps_uncertainty.json`、`verification.json`）。退出码 0（ok/partial）/ 2（failed）。
-- 失败结果（`failed_result`）：保持同一套顶层字段，`status="failed"`、`status_detail` 写明异常、`uncertainty` 含 `pipeline_failed`、`verification.checks` 仅含失败的 `case_parsed`，便于上层稳定读取。
+- `slr.py run <case> <result.json>` 或 `slr.py run --case <case.json> --output <result.json>`（`-o/--output/--out/--input` 均可）`[--work <dir>] [--overrides <json>] [--protocol <json>] [--task <file>] [--task-text <text|file>]`：自动读取 `<work>/overrides.json`、`<work>/protocol.json`（若存在）；`--task-text` 可传含「研究问题」的文本或路径（文件读取失败且长度>60 或含换行时按内联文本处理）；`--work` 同时写出 10 个工作文件（`protocol.json`、`search.json`、`deduplication.json`、`screening.json`、`prisma.json`、`quality_appraisal.json`、`evidence_matrix.json`、`synthesis.json`、`gaps_uncertainty.json`、`verification.json`）。退出码 0（ok/partial）/ 2（failed）。CLI 在 Windows/重定向管道下也强制 UTF-8 输出。
+- 失败结果（`failed_result`）：保持同一套顶层字段（含空的 PRISMA/flow 框、`executive_summary` 字符串、`constraints=[]` 与 `bounded_proposal` 骨架），`status="failed"`、`status_detail` 写明异常、`uncertainty` 含 `pipeline_failed`、`verification.checks` 仅含失败的 `case_parsed`，便于上层稳定读取。
 - `slr.py verify <result.json>` 校验已有结果；`inspect <case>` 摘要打印；`demo <dir>` 运行内置合成样例并与 `assets/demo_expected.json` 对比，全部一致输出 PASS 并退出 0。
 - 全流程纯标准库、离线、确定性：同一输入与 overrides 产生相同结果（除 `sources` 中路径与生成时间类字段外，所有计数、ID、哈希稳定）。
 
 ## 5. 报告与来源
 
-- `report` 为 Markdown：标题、状态概要、研究问题、方法（协议/检索/去重/筛选）、PRISMA 数字、纳入研究表、质量评价、证据矩阵摘要、综合与置信度、冲突、空白、不确定性、自检、复核提示、限制声明。
-- `sources` 列明输入案例、overrides/protocol 文件、内置 rubric 及派生产物；不访问网络、不引用外部数据库。
+- `report` 为 Markdown：`## 0. Executive summary`、研究问题、方法（协议/检索/去重/筛选）、PRISMA 数字与 flow 框、纳入研究表、质量评价、证据矩阵摘要、综合与置信度、冲突、空白、不确定性、`## 7. Bounded proposal and constraints`、`## 8. Self-verification`、限制声明。
+- `sources` 列明输入案例、overrides/protocol 文件、内置 rubric 及派生产物，并含每条记录的 `retrieval_status`/`retrieval_error`；不访问网络、不引用外部数据库。

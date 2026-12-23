@@ -26,6 +26,7 @@
 - `doi_norm`：去 `https://doi.org/`、`doi:` 前缀并小写；仅当匹配 `^10\.\d{4,9}/\S+$` 才视为有效 DOI。
 - `language` 规范化为 `en/zh/de/fr/es/ja/ru/pt` 等短码（支持 English/中文/英文 等写法）；`type_norm` 识别 rct/cohort/case_control/cross_sectional/systematic_review/meta_analysis/protocol/experiment 等及中文（随机对照试验、队列研究、动物实验 等）；缺失时尝试从文本推断。
 - `fulltext_path` 指向的本地文件不存在时记录标记 `fulltext_path_unreadable:<name>`，`has_fulltext=false`，并进入不确定性，不会导致崩溃。
+- 来源读取错误：输入记录带 `status`/`retrieval_status` 为 error/fail/unavailable 或 `error`/`retrieval_error` 时，规范记录写入 `retrieval_status="error"`、`retrieval_error` 及标记 `source_error:<detail>`、`fulltext_unavailable_at_source`；缺失全文不会被当作可评价全文，筛选按 `D-fulltext`（E6）处理，并登记 `source_unavailable` 不确定性。`sources` 与 `records` 均保留检索状态与错误文本，供人工复核。
 - `_provided`：记录自带的人工筛选决定（`screening.title_abstract`、`screening.fulltext`、`screening_decision`、`decision`、`eligibility`、`eligible`、`title_abstract_decision`、`fulltext_decision` 等）被规范化保存，供筛选阶段使用。
 
 ## 2. 去重（`deduplicate`）
@@ -35,7 +36,7 @@
   - 同年且作者兼容 → 合并，`reason = "same_title_compatible"`；
   - 同年但作者明确冲突 → 只标记 possible duplicate；
   - 不同年份 → 不合并，仅记入 `possible_duplicates`（如 `same_title_different_year`）。
-- 合并时保留首条为规范记录（`merged_into`），被合并记录的全文/摘要等可补全字段会并入；`duplicates` 列出 `{id, merged_into, reason, title}`。
+- 合并时保留信息更完整的记录为主记录（`kept_id`），被合并记录中主记录缺失的字段会补入并记录来源；`duplicates` 列出 `{id, merged_into, reason, match_basis, merged_fields, title}`（`match_basis` 为 `doi` 或 `title`），`method_counts` 汇总各匹配依据次数，`clusters[]` 给出 `{kept_id, merged_ids, merged_field_provenance:[{id, merged_fields}]}` 追溯补全字段来源。
 - 去重守恒：`identified = unique + duplicates_removed`，由自检 `dedupe_accounting` 复核。
 
 ## 3. 检索式解析与语料评测（`slr_query.py`）
@@ -48,7 +49,7 @@
 
 ## 4. 两轮筛选（`screen_records`）
 
-- 第一轮 `title_abstract`：对所有去重后记录执行排除类标准（含显式与 D-year/D-lang/D-type/D-topic），未排除者若存在纳入类规则且不满足则排除；无法求值（缺元数据）判 `uncertain`。
+- 第一轮 `title_abstract`：对所有去重后记录执行排除类标准（含显式与 D-year/D-lang/D-type/D-topic/D-question-topics），未排除者若存在纳入类规则且不满足则排除；无法求值（缺元数据）判 `uncertain`。输出的 `screening.reason_catalog` 列出各理由代码含义与条数，`excluded_reason_ids` 按理由代码汇总被排除/存疑记录 ID。
 - 第二轮 `fulltext`：仅对第一轮 `include` 的记录执行全文类标准（如 `D-fulltext`）；`uncertain` 不进入第二轮。
 - 决定结构：`{record_id, stage, decision, reason_code, reason, reviewer, rule_ids, evidence, caveats}`；`reviewer` 取值 `rule_engine`、`case_provided`、`agent_override`。
 - 排除/存疑决定必须带 `reason_code` 与 `reason`（自检 `decisions_have_reasons`）；规则证据 `evidence` 例如 `year:value` 或 `type:value`。
@@ -63,7 +64,9 @@
 
 ## 5. PRISMA 计数（`compute_prisma`）
 
-输出字段：`identified`、`duplicates_removed`、`screened`、`title_abstract_excluded`、`title_abstract_uncertain`、`fulltext_assessed`、`fulltext_excluded`、`fulltext_uncertain`、`included`、`excluded_reasons{title_abstract:{code:count}, fulltext:{code:count}}`、`identities`、`consistent`、`included_ids`、`uncertain_ids`。
+输出字段：`identified`、`duplicates_removed`、`screened`、`title_abstract_excluded`、`title_abstract_uncertain`、`fulltext_assessed`、`fulltext_excluded`、`fulltext_uncertain`、`included`、`excluded_reasons{title_abstract:{code:count}, fulltext:{code:count}}`、`excluded_reason_ids`、`excluded_ids`、`fulltext_missing`、`fulltext_missing_ids`、`duplicate_ids`、`flow`、`identities`、`consistent`、`included_ids`、`uncertain_ids`。
+
+`flow` 为 10 个顺序框（`identification`、`duplicates_removed`、`screened`、`title_abstract_excluded`、`title_abstract_uncertain`、`fulltext_assessed`、`fulltext_missing`、`fulltext_excluded`、`fulltext_uncertain`、`included`），每框含 `{box, label, n, ids?, by_reason?}`，与计数及明细一一对应，由 `prisma_flow_consistent` 自检核验。
 
 恒等式（自检逐条核对并重算）：
 

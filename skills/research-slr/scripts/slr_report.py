@@ -9,11 +9,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from slr_util import clean_text
 
 SKILL = 'research-slr'
-SKILL_VERSION = '1.0.0'
-TOP_KEYS = ['case_id', 'skill', 'skill_version', 'status', 'status_detail', 'research_question',
+SKILL_VERSION = '1.1.0'
+TOP_KEYS = ['case_id', 'skill', 'skill_version', 'status', 'status_detail', 'research_question', 'executive_summary',
             'protocol', 'search_strategy', 'deduplication', 'screening', 'prisma',
             'quality_appraisal', 'evidence_matrix', 'synthesis', 'confidence', 'conflicts', 'research_gaps',
-            'uncertainty', 'sources', 'records', 'report', 'verification', 'contract', 'change_log']
+            'constraints', 'bounded_proposal', 'uncertainty', 'sources', 'records', 'report', 'verification',
+            'contract', 'change_log']
 
 
 _LOC_RE = re.compile(r'^(title|abstract|fulltext|keywords)#s(\d+)(?::L(\d+))?\[(\d+):(\d+)\]$')
@@ -95,6 +96,25 @@ def verify_result(result, records=None):
               'included': sum(1 for d in ft if d.get('decision') == 'include')}
     match_ok = all(pr.get(k) == v for k, v in recomp.items())
     chk('prisma_counts_match_rounds', match_ok, 'recomputed ' + json.dumps(recomp, ensure_ascii=False))
+
+    flow = pr.get('flow') or []
+    flow_by = {b.get('box'): b for b in flow if isinstance(b, dict)}
+    expect = {'identification': pr.get('identified'), 'duplicates_removed': pr.get('duplicates_removed'),
+              'screened': pr.get('screened'), 'title_abstract_excluded': pr.get('title_abstract_excluded'),
+              'title_abstract_uncertain': pr.get('title_abstract_uncertain'),
+              'fulltext_assessed': pr.get('fulltext_assessed'), 'fulltext_excluded': pr.get('fulltext_excluded'),
+              'fulltext_uncertain': pr.get('fulltext_uncertain'), 'included': pr.get('included')}
+    flow_ok = bool(flow) and all(flow_by.get(k, {}).get('n') == v for k, v in expect.items())
+    ex_ids = pr.get('excluded_ids') or {}
+    ta_exc_ids = sorted(d.get('record_id') for d in ta if d.get('decision') == 'exclude')
+    ft_exc_ids = sorted(d.get('record_id') for d in ft if d.get('decision') == 'exclude')
+    flow_ok = flow_ok and sorted(ex_ids.get('title_abstract') or []) == ta_exc_ids
+    flow_ok = flow_ok and sorted(ex_ids.get('fulltext') or []) == ft_exc_ids
+    flow_ok = flow_ok and sorted(flow_by.get('included', {}).get('ids') or []) == sorted(d.get('record_id') for d in ft if d.get('decision') == 'include')
+    flow_ok = flow_ok and sorted(flow_by.get('title_abstract_excluded', {}).get('ids') or []) == ta_exc_ids
+    flow_ok = flow_ok and sorted(flow_by.get('fulltext_excluded', {}).get('ids') or []) == ft_exc_ids
+    chk('prisma_flow_consistent', flow_ok,
+        'flow_boxes=' + str(len(flow)) + ', excluded_ids_ta=' + str(len(ex_ids.get('title_abstract') or [])) + ', excluded_ids_ft=' + str(len(ex_ids.get('fulltext') or [])))
 
     inc_ids = list(pr.get('included_ids') or [])
     ft_inc = [d.get('record_id') for d in ft if d.get('decision') == 'include']
@@ -239,6 +259,10 @@ def build_report(result):
         lines.append('- **Title**: ' + _cell(proto.get('title'), 200))
     lines.append(('- **研究问题**: ' if zh else '- **Research question**: ') + (_cell(rq, 400) if rq else ('未提供（见不确定性）' if zh else 'not provided (see uncertainty)')))
     lines.append('')
+    if result.get('executive_summary'):
+        lines.append('## 0. ' + ('执行摘要' if zh else 'Executive summary'))
+        lines.append(_cell(result.get('executive_summary'), 1600))
+        lines.append('')
     lines.append('## 1. ' + ('方案与标准' if zh else 'Protocol and criteria'))
     if zh:
         lines.append('- 显式标准 ' + str(proto.get('explicit_criteria_count')) + ' 条，派生标准 ' + str(proto.get('derived_criteria_count')) + ' 条；版本 ' + str(proto.get('criteria_version')))
@@ -324,8 +348,17 @@ def build_report(result):
     else:
         lines.append('- Uncertainty items: ' + str(len(unc)) + ' (' + ', '.join(str(k) + '=' + str(v) for k, v in sorted(types.items())) + ')')
     lines.append('')
+    bp = result.get('bounded_proposal') or {}
+    cons = result.get('constraints') or []
+    if bp or cons:
+        lines.append('## 7. ' + ('有界建议与约束（仅限所给语料）' if zh else 'Bounded proposal and constraints (supplied corpus only)'))
+        for st in (bp.get('proposed_next_steps') or [])[:12]:
+            lines.append('- [' + str(st.get('id')) + '][' + str(st.get('kind')) + '] ' + _cell(st.get('action'), 300) + ' -> ' + ', '.join(str(x) for x in (st.get('linked_to') or [])[:6]))
+        for k in cons[:14]:
+            lines.append('- (' + str(k.get('type')) + ') ' + _cell(k.get('constraint'), 220))
+        lines.append('')
     ver = result.get('verification') or {}
-    lines.append('## 7. ' + ('自检' if zh else 'Self-verification'))
+    lines.append('## 8. ' + ('自检' if zh else 'Self-verification'))
     lines.append('- ' + ('检查通过 ' if zh else 'checks passed ') + str(ver.get('checks_passed')) + '/' + str(ver.get('checks_total')) + ('，失败: ' if zh else ', failed: ') + (', '.join(ver.get('failed') or []) or 'none'))
     return '\n'.join(lines) + '\n'
 
@@ -336,18 +369,23 @@ def failed_result(case_path, error, overrides=None):
     empty_pr = {'identified': 0, 'duplicates_removed': 0, 'screened': 0, 'title_abstract_excluded': 0,
                 'title_abstract_uncertain': 0, 'fulltext_assessed': 0, 'fulltext_excluded': 0,
                 'fulltext_uncertain': 0, 'included': 0, 'excluded_reasons': {'title_abstract': {}, 'fulltext': {}},
+                'excluded_reason_ids': {'title_abstract': {}, 'fulltext': {}},
+                'excluded_ids': {'title_abstract': [], 'fulltext': []},
+                'fulltext_missing': 0, 'fulltext_missing_ids': [], 'duplicate_ids': [], 'flow': [],
                 'identities': [], 'consistent': False, 'included_ids': [], 'uncertain_ids': []}
     out = {
         'case_id': stem, 'skill': SKILL, 'skill_version': SKILL_VERSION, 'status': 'failed',
         'status_detail': 'Case could not be processed: ' + str(error)[:400], 'language': 'en',
         'research_question': {'text': '', 'language': 'en', 'source': 'missing', 'is_empty': True},
+        'executive_summary': 'No review was produced because the case could not be parsed: ' + str(error)[:300],
         'protocol': {'review_type': 'systematic_literature_review', 'criteria': [], 'unchecked_clauses': []},
         'search_strategy': {'provided_queries': [], 'proposed_query': None, 'execution_status': 'not_run', 'notes': ['Pipeline did not run.']},
-        'deduplication': {'identified': 0, 'unique': 0, 'duplicates_removed': 0, 'duplicates': [], 'possible_duplicates': [], 'clusters': []},
-        'screening': {'rounds': {'title_abstract': [], 'fulltext': []}, 'disagreements': [], 'override_issues': [], 'override_changes': [], 'deduplicated_input_ids': []},
+        'deduplication': {'identified': 0, 'unique': 0, 'duplicates_removed': 0, 'duplicates': [], 'possible_duplicates': [], 'clusters': [], 'method_counts': {}},
+        'screening': {'rounds': {'title_abstract': [], 'fulltext': []}, 'disagreements': [], 'override_issues': [], 'override_changes': [], 'reason_catalog': {}, 'excluded_reason_ids': {'title_abstract': {}, 'fulltext': {}}, 'deduplicated_input_ids': []},
         'prisma': empty_pr, 'quality_appraisal': {'assessments': [], 'summary': {'included_appraised': 0, 'grades': {}, 'basis_counts': {}, 'provisional_ids': []}},
         'evidence_matrix': [], 'synthesis': {'claims': [], 'summary': {'included': 0}},
         'confidence': {'level': 'uncertain', 'inference_claim_confidence': {}}, 'conflicts': [], 'research_gaps': [],
+        'constraints': [], 'bounded_proposal': {'proposal_type': 'evidence_bounded_next_step_proposal', 'basis': 'supplied_corpus_only', 'proposed_next_steps': [], 'not_claimed': ['No review was produced.'], 'approval_gates': []},
         'uncertainty': [{'id': 'U01', 'type': 'pipeline_failed', 'detail': str(error)[:400], 'record_ids': [], 'effect_on_conclusion': 'No review was produced.'}],
         'sources': [], 'records': [], 'report': '# Systematic Literature Review Report\n\nStatus: failed. ' + str(error)[:300] + '\n',
         'verification': {'ok': False, 'checks_total': 1, 'checks_passed': 0, 'failed': ['case_parsed'], 'skipped': [], 'checks': [{'id': 'case_parsed', 'ok': False, 'detail': str(error)[:300]}]},

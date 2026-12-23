@@ -80,6 +80,11 @@
     "research_gaps": "array; evidence gaps detected within the supplied corpus",
     "uncertainty": "array; explicit limitations and unresolved issues",
     "sources": "array; per-record provenance and grounded quote locators",
+    "required_sections": ["research_question", "prisma", "screening", "quality_appraisal", "evidence_matrix", "synthesis", "research_gaps", "executive_summary", "constraints", "bounded_proposal", "uncertainty", "sources"],
+    "prisma_flow": "array; PRISMA flow boxes with counts and record ids",
+    "executive_summary": "string; bounded summary with actual PRISMA counts and no external claims",
+    "constraints": "array; explicit scope, evidence, source-availability and inference constraints",
+    "bounded_proposal": "object; next-step proposal strictly bounded to the supplied corpus with linked gap/conflict/uncertainty ids",
     "status": "string; ok | partial | failed"
   },
   "records": [
@@ -244,6 +249,67 @@
       "comparison": "Non-time-restricted eating",
       "outcome": "Working memory accuracy",
       "setting": "Synthetic health survey (fictional)"
+    },
+    {
+      "id": "R013",
+      "title": "TIME-RESTRICTED EATING AND WORKING MEMORY IN HEALTHY ADULTS - A RANDOMIZED TRIAL",
+      "abstract": "Objective: Duplicate title-variant export of the same randomized trial without a DOI. Results: Working memory accuracy improved after time-restricted eating (p = 0.02).",
+      "authors": "Demo Author C",
+      "year": 2022,
+      "venue": "Synthetic Journal of Nutrition Trials (fictional)",
+      "language": "en",
+      "type": "rct",
+      "note": "Fictional duplicate record: same normalized title as R003, no DOI, used to test title-based dedupe provenance."
+    },
+    {
+      "id": "R014",
+      "title": "Intermittent fasting and working memory in healthy adults: a crossover pilot study",
+      "abstract": "Objective: To assess intermittent fasting and working memory in healthy adults. Methods: Randomized crossover pilot in 20 healthy adults (n = 20). Results: Working memory accuracy did not differ after intermittent fasting (p = 0.44).",
+      "authors": "Demo Author N",
+      "year": null,
+      "venue": "Synthetic Journal of Pilot Trials (fictional)",
+      "doi": "10.5555/demo.0014",
+      "language": "en",
+      "type": "rct",
+      "note": "Fictional record with missing publication year: must become uncertain at title/abstract screening instead of silently excluded."
+    },
+    {
+      "id": "R015",
+      "title": "Intermittent fasting and working memory in healthy adults: a pilot feasibility trial",
+      "authors": "Demo Author O",
+      "year": 2022,
+      "venue": "Synthetic Journal of Feasibility Studies (fictional)",
+      "doi": "10.5555/demo.0015",
+      "language": "en",
+      "type": "rct",
+      "status": "error",
+      "error": "pdf_text_layer_missing",
+      "note": "Fictional record whose source PDF has no text layer: passes title/abstract on metadata, has no full text, excluded at full text (E6) and flagged source_unavailable."
+    },
+    {
+      "id": "R016",
+      "title": "Intermittent fasting and working memory in healthy adults: a randomized parallel-group trial",
+      "abstract": "Objective: To test intermittent fasting and working memory in healthy adults. Methods: Randomized parallel-group trial in 90 healthy adults (n = 90). Results: Working memory improved after intermittent fasting (p = 0.03).",
+      "authors": "Demo Author P",
+      "year": 2023,
+      "venue": "Synthetic Journal of Trial Reports (fictional)",
+      "doi": "10.5555/demo.0016",
+      "language": "en",
+      "type": "rct",
+      "screening": {"title_abstract": {"decision": "exclude", "reason_code": "E7", "reason": "Overlapping publication of R001 (case-provided exclusion)", "reviewer": "case_provided"}},
+      "note": "Fictional record with a case-provided exclusion that disagrees with the rule engine; tests disagreement recording and E7 reason catalog."
+    },
+    {
+      "id": "R017",
+      "title": "Intermittent fasting and working memory in healthy adults: a prospective cohort study (preprint version)",
+      "abstract": "Objective: Preprint version of the prospective cohort study on intermittent fasting and working memory in healthy adults. Results: Working memory accuracy declined after intermittent fasting (p = 0.04).",
+      "authors": "Demo Author D",
+      "year": 2019,
+      "venue": "Synthetic Preprint Server (fictional)",
+      "doi": "https://dx.doi.org/10.5555/DEMO.0004",
+      "language": "en",
+      "type": "cohort",
+      "note": "Fictional duplicate record: DOI URL variant of R004 with a different title; must merge by DOI."
     }
   ]
 }

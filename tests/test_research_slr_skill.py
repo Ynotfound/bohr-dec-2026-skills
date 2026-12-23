@@ -205,12 +205,12 @@ class CriteriaAndScreeningTests(unittest.TestCase):
     def test_criteria_derived_rules_and_unchecked_clauses(self):
         ci = slr_core.build_criteria(self._scope(), 'In healthy adults, does intermittent fasting affect working memory?')
         by_id = {c['id']: c for c in ci['criteria']}
-        self.assertEqual(set(by_id), {'D-year', 'D-lang', 'D-type', 'D-fulltext'})
+        self.assertEqual(set(by_id), {'D-year', 'D-lang', 'D-type', 'D-fulltext', 'D-question-topics'})
         self.assertEqual(by_id['D-year']['rules'][0]['value'], [2015, 2024])
         self.assertEqual(by_id['D-year']['stage'], 'title_abstract')
         self.assertEqual(by_id['D-fulltext']['stage'], 'fulltext')
         self.assertEqual(ci['explicit_count'], 0)
-        self.assertEqual(ci['derived_count'], 4)
+        self.assertEqual(ci['derived_count'], 5)
         self.assertEqual(len(ci['version']), 16)
         clauses = {u['clause'] for u in ci['unchecked_clauses']}
         self.assertEqual(clauses, {'animal study', 'healthy adults'})
@@ -440,7 +440,7 @@ class CaseAssemblyTests(unittest.TestCase):
         self.assertEqual(res['status'], 'ok')
         v = res['verification']
         self.assertTrue(v['ok'])
-        self.assertEqual((v['checks_passed'], v['checks_total'], v['failed']), (13, 13, []))
+        self.assertEqual((v['checks_passed'], v['checks_total'], v['failed']), (14, 14, []))
         grounding = [c for c in v['checks'] if c['id'] == 'evidence_grounding'][0]
         self.assertEqual(grounding['detail'], 'verified_quotes=29, mismatches=0')
         pr = res['prisma']
@@ -503,7 +503,7 @@ class CaseAssemblyTests(unittest.TestCase):
                 break
         v_counts = slr_report.verify_result(bad_counts, recs)
         self.assertFalse(v_counts['ok'])
-        self.assertEqual(sorted(v_counts['failed']), ['decisions_have_reasons', 'prisma_counts_match_rounds', 'prisma_identities'])
+        self.assertEqual(sorted(v_counts['failed']), ['decisions_have_reasons', 'prisma_counts_match_rounds', 'prisma_flow_consistent', 'prisma_identities'])
 
     def test_chinese_case_and_contract_synonyms_are_copied_to_top_level(self):
         raw = {
@@ -609,18 +609,18 @@ class CliTests(unittest.TestCase):
             inc = m['inclusion']
             self.assertEqual((inc['precision'], inc['recall'], inc['f1']), (1.0, 1.0, 1.0))
             self.assertEqual((inc['tp'], inc['fp'], inc['fn']), (4, 0, 0))
-            self.assertEqual((m['duplicates_removed'], m['duplicates_match']), (1, True))
-            self.assertEqual((m['reason_correct'], m['reason_total']), (7, 7))
+            self.assertEqual((m['duplicates_removed'], m['duplicates_match']), (3, True))
+            self.assertEqual((m['reason_correct'], m['reason_total']), (9, 9))
             self.assertEqual((m['grades_correct'], m['grades_total']), (4, 4))
             self.assertEqual((m['directions_correct'], m['directions_total']), (4, 4))
             self.assertEqual((m['conflicts_found'], m['conflicts_match']), (2, True))
-            self.assertEqual((m['gaps_found'], m['gaps_match']), (5, True))
+            self.assertEqual((m['gaps_found'], m['gaps_match']), (6, True))
             self.assertTrue(m['uncertainty_types_match'])
             self.assertTrue(m['prisma_consistent'])
             self.assertEqual(m['quotes_verified'], 33)
-            self.assertEqual(m['self_check'], {'ok': True, 'passed': 13, 'total': 13, 'failed': []})
+            self.assertEqual(m['self_check'], {'ok': True, 'passed': 14, 'total': 14, 'failed': []})
             ninc = naive['inclusion']
-            self.assertEqual((ninc['tp'], ninc['fp'], ninc['fn']), (3, 6, 1))
+            self.assertEqual((ninc['tp'], ninc['fp'], ninc['fn']), (3, 10, 1))
             self.assertLess(ninc['f1'], inc['f1'])
             self.assertEqual((naive['reason_correct'], naive['grades_correct'], naive['quotes_verified']), (0, 0, 0))
             self.assertFalse(naive['prisma_consistent'])
@@ -651,7 +651,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             info = json.loads(r.stdout)
             self.assertEqual(info['case_id'], 'demo-synthetic-if-wm-001')
-            self.assertEqual(info['records_found'], 12)
+            self.assertEqual(info['records_found'], 17)
             self.assertEqual(info['record_list_path'], ['records'])
             self.assertTrue(info['contract_declared'])
             out = td / 'out' / 'result.json'
@@ -666,7 +666,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             v = json.loads(r.stdout)
             self.assertTrue(v['ok'])
-            self.assertEqual((v['checks_passed'], v['checks_total'], v['failed']), (13, 13, []))
+            self.assertEqual((v['checks_passed'], v['checks_total'], v['failed']), (14, 14, []))
             tampered = copy.deepcopy(res)
             for field in tampered['evidence_matrix'][0]['fields'].values():
                 if isinstance(field, dict) and field.get('quote'):
@@ -751,3 +751,261 @@ class CliTests(unittest.TestCase):
             res3 = json.loads(missing_out.read_text('utf8'))
             self.assertEqual(res3['status'], 'failed')
             self.assertIn('not found', res3['status_detail'])
+
+
+class ImprovementFeatureTests(unittest.TestCase):
+    def _demo(self):
+        return slr_case.build_result(demo_case(), 'case.json')
+
+    def test_prisma_flow_boxes_ids_and_tamper_detection(self):
+        res = self._demo()
+        pr = res['prisma']
+        flow = {b['box']: b for b in pr['flow']}
+        self.assertEqual(len(pr['flow']), 10)
+        self.assertEqual(flow['identification']['n'], pr['identified'])
+        self.assertEqual(flow['screened']['n'], pr['screened'])
+        self.assertEqual(flow['title_abstract_excluded']['n'], pr['title_abstract_excluded'])
+        self.assertEqual(flow['fulltext_assessed']['n'], pr['fulltext_assessed'])
+        self.assertEqual(flow['included']['n'], pr['included'])
+        self.assertEqual(flow['duplicates_removed']['ids'], ['R002', 'R013', 'R017'])
+        self.assertEqual(pr['duplicate_ids'], ['R002', 'R013', 'R017'])
+        self.assertEqual(pr['excluded_ids']['title_abstract'], ['R005', 'R006', 'R007', 'R008', 'R009', 'R010', 'R016'])
+        self.assertEqual(pr['excluded_ids']['fulltext'], ['R011', 'R015'])
+        self.assertEqual(pr['excluded_reason_ids']['fulltext'], {'E6': ['R011', 'R015']})
+        self.assertEqual(pr['excluded_reason_ids']['title_abstract']['E7'], ['R016'])
+        self.assertEqual(pr['fulltext_missing'], 2)
+        self.assertEqual(pr['fulltext_missing_ids'], ['R011', 'R015'])
+        self.assertEqual(flow['title_abstract_excluded']['by_reason'], pr['excluded_reason_ids']['title_abstract'])
+        self.assertTrue(pr['consistent'])
+        items, _ = slr_case.find_record_items(demo_case())
+        recs, _, _ = slr_core.normalize_records(items, '.')
+        bad = copy.deepcopy(res)
+        bad['prisma']['flow'][2]['n'] = 99
+        v = slr_report.verify_result(bad, recs)
+        self.assertFalse(v['ok'])
+        self.assertIn('prisma_flow_consistent', v['failed'])
+
+    def test_dedup_provenance_and_duplicate_basis(self):
+        res = self._demo()
+        ded = res['deduplication']
+        self.assertEqual(ded['method_counts'], {'doi': 2, 'title': 1})
+        by_id = {d['id']: d for d in ded['duplicates']}
+        self.assertEqual(by_id['R002']['match_basis'], 'doi')
+        self.assertEqual(by_id['R013']['match_basis'], 'title')
+        self.assertEqual(by_id['R013']['reason'], 'same_title_compatible')
+        self.assertEqual(by_id['R017']['match_basis'], 'doi')
+        for d in ded['duplicates']:
+            self.assertIn('merged_fields', d)
+            self.assertIn('merged_into', d)
+        clusters = {c['kept_id']: c for c in ded['clusters']}
+        self.assertEqual(sorted(clusters), ['R001', 'R003', 'R004'])
+        self.assertEqual(clusters['R003']['merged_ids'], ['R013'])
+        self.assertTrue(all('merged_fields' in p for c in ded['clusters'] for p in c['merged_field_provenance']))
+
+    def test_source_error_uncertainty_and_fulltext_missing(self):
+        res = self._demo()
+        rec = [r for r in res['records'] if r['record_id'] == 'R015'][0]
+        self.assertEqual(rec['retrieval_status'], 'error')
+        self.assertEqual(rec['retrieval_error'], 'pdf_text_layer_missing')
+        self.assertIn('source_error:pdf_text_layer_missing', rec['flags'])
+        self.assertIn('fulltext_unavailable_at_source', rec['flags'])
+        self.assertEqual((rec['screening_decision'], rec['reason_code']), ('exclude', 'E6'))
+        src = [s for s in res['sources'] if s['record_id'] == 'R015'][0]
+        self.assertEqual((src['retrieval_status'], src['retrieval_error']), ('error', 'pdf_text_layer_missing'))
+        unc = [u for u in res['uncertainty'] if u['type'] == 'source_unavailable']
+        self.assertEqual(len(unc), 1)
+        self.assertEqual(unc[0]['record_ids'], ['R015'])
+        self.assertIn('pdf_text_layer_missing', unc[0]['detail'])
+
+    def test_contract_dict_required_sections_fuzzy_and_input_fallback(self):
+        raw = {'case_id': 'contract-dict-1', 'title': 'Contract dict', 'research_question': 'Does fasting affect memory?',
+               'output_contract': {'required_sections': ['executive_summary', 'prisma', 'synthesis'],
+                                   'properties': {'executive_summary': {'type': 'string', 'description': 'brief'},
+                                                  'prisma': {'type': 'object'}},
+                                   'custom_score_note': 'string', 'research_proposal_draft': 'object'},
+               'custom_score_note': {'a': 1}, 'records': []}
+        res = slr_case.build_result(raw, 'case.json')
+        self.assertEqual((res['status'], res['verification']['ok']), ('ok', True))
+        self.assertEqual(res['contract']['unresolved_fields'], [])
+        origins = {f['name']: (f['origin'], f['mapped_to']) for f in res['contract']['fields']}
+        self.assertEqual(origins['executive_summary'], ('direct', 'executive_summary'))
+        self.assertEqual(origins['prisma'], ('direct', 'prisma'))
+        self.assertEqual(origins['synthesis'], ('direct', 'synthesis'))
+        self.assertEqual(origins['custom_score_note'], ('input_case_field', 'custom_score_note'))
+        self.assertEqual(res['custom_score_note'], {'a': 1})
+        self.assertEqual(origins['research_proposal_draft'], ('fuzzy_alias', 'bounded_proposal'))
+        self.assertEqual(res['research_proposal_draft'], res['bounded_proposal'])
+
+    def test_prose_protocol_scan_and_search_strategy_string(self):
+        raw = {'case_id': 'prose-1', 'title': 'Prose',
+               'research_question': 'In healthy adults, does intermittent fasting affect working memory?',
+               'protocol_text': 'Eligible studies were randomised controlled trials only published between 2015 and 2024 in English only, and full text must be available for inclusion. We excluded animal studies.',
+               'records': [
+                   {'id': 'A1', 'title': 'Intermittent fasting working memory trial', 'abstract': 'Randomized trial in healthy adults; working memory improved (p=0.02).', 'year': 2021, 'study_type': 'rct', 'language': 'en', 'fulltext': 'Full text.'},
+                   {'id': 'A2', 'title': 'Intermittent fasting working memory old trial', 'abstract': 'Randomized trial in healthy adults; working memory improved (p=0.02).', 'year': 2010, 'study_type': 'rct', 'language': 'en', 'fulltext': 'Full text.'}]}
+        res = slr_case.build_result(raw, 'case.json')
+        scope = res['protocol']['scope']
+        self.assertEqual((scope['year_min'], scope['year_max']), (2015, 2024))
+        self.assertEqual(scope['language'], ['en'])
+        self.assertEqual(scope['study_types'], ['rct'])
+        self.assertTrue(scope['fulltext_required'])
+        self.assertEqual(res['prisma']['included_ids'], ['A1'])
+        self.assertEqual(res['prisma']['excluded_reasons']['title_abstract'], {'E4': 1})
+        raw2 = copy.deepcopy(raw)
+        raw2.pop('protocol_text')
+        raw2['search_strategy'] = ('We searched PubMed and Embase using a structured Boolean strategy combined with citation chasing and manual screening of reference lists for eligible randomized trials published between 2015 and 2024 in English only across two databases.')
+        res2 = slr_case.build_result(raw2, 'case.json')
+        scope2 = res2['protocol']['scope']
+        self.assertEqual((scope2['year_min'], scope2['year_max']), (2015, 2024))
+        self.assertEqual(scope2['language'], ['en'])
+        self.assertEqual(len(res2['protocol']['provided_protocol_text']), 1)
+
+    def test_derived_question_topics_criterion(self):
+        scope = {'year_min': 2015, 'year_max': 2024, 'language': ['en'], 'study_types': ['rct', 'cohort'],
+                 'fulltext_required': True, 'inclusion_criteria': ['healthy adults'], 'exclusion_criteria': ['animal study']}
+        q = 'In healthy adults, does intermittent fasting affect working memory?'
+        ci = slr_core.build_criteria(scope, q)
+        by_id = {c['id']: c for c in ci['criteria']}
+        self.assertIn('D-question-topics', by_id)
+        self.assertEqual(by_id['D-question-topics']['source'], 'derived_question_terms')
+        self.assertEqual(ci['derived_count'], 5)
+        recs, _, _ = slr_core.normalize_records([
+            {'id': 'U1', 'title': 'Chocolate consumption and sleep quality among nurses', 'abstract': 'Randomized trial of 50 nurses; sleep quality improved (p=0.04).', 'year': 2021, 'study_type': 'rct', 'language': 'en', 'fulltext': 'Full text about chocolate and sleep only.'},
+            {'id': 'U2', 'title': 'Intermittent fasting and working memory', 'abstract': 'Randomized trial in healthy adults; working memory improved.', 'year': 2021, 'study_type': 'rct', 'language': 'en', 'fulltext': 'Full text.'}], '.')
+        sc = slr_core.screen_records(recs, ci, None)
+        ta = {d['record_id']: d for d in sc['rounds']['title_abstract']}
+        self.assertEqual((ta['U1']['decision'], ta['U1']['reason_code'], ta['U1']['rule_ids']), ('exclude', 'E1', ['D-question-topics']))
+        self.assertTrue(ta['U1']['evidence'][0]['quote'].startswith('Chocolate'))
+        self.assertEqual(ta['U2']['decision'], 'include')
+        ci2 = slr_core.build_criteria(scope, '')
+        self.assertNotIn('D-question-topics', {c['id'] for c in ci2['criteria']})
+        ci3 = slr_core.build_criteria(dict(scope, topic_terms=['fasting', 'memory']), q)
+        ids3 = {c['id'] for c in ci3['criteria']}
+        self.assertIn('D-topic', ids3)
+        self.assertNotIn('D-question-topics', ids3)
+
+    def test_demo_comparison_and_inspect_new_metrics(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / 'demo out'
+            r = cli('demo', out)
+            self.assertEqual(r.returncode, 0, r.stdout[-1500:] + r.stderr[-1000:])
+            comp = json.loads((out / 'comparison.json').read_text('utf8'))
+            m = comp['method']
+            self.assertEqual((m['flow_boxes'], m['proposal_steps'], m['constraints_count']), (10, 9, 12))
+            self.assertTrue(m['executive_summary_present'])
+            self.assertEqual(m['self_check']['total'], 14)
+            res = json.loads((out / 'result.json').read_text('utf8'))
+            self.assertIsInstance(res['executive_summary'], str)
+            self.assertIn('17 records identified', res['executive_summary'])
+            self.assertGreaterEqual(len(res['constraints']), 3)
+            for c in res['constraints']:
+                self.assertTrue(all(k in c for k in ('id', 'type', 'constraint', 'source', 'effect')))
+            bp = res['bounded_proposal']
+            self.assertEqual(bp['basis'], 'supplied_corpus_only')
+            self.assertEqual(bp['proposal_type'], 'evidence_bounded_next_step_proposal')
+            self.assertGreaterEqual(len(bp['proposed_next_steps']), 1)
+            self.assertTrue(bp['not_claimed'])
+            self.assertTrue(bp['approval_gates'])
+            for heading in ('## 0. Executive summary', '## 7. Bounded proposal and constraints', '## 8. Self-verification'):
+                self.assertIn(heading, res['report'])
+            case_path = write_json(Path(td) / 'case.json', demo_case())
+            ri = cli('inspect', case_path)
+            self.assertEqual(ri.returncode, 0, ri.stderr)
+            info = json.loads(ri.stdout)
+            self.assertEqual(info['retrieval_error_records'], 1)
+            self.assertEqual(info['records_found'], 17)
+            self.assertTrue(info['contract_declared'])
+
+    def test_cli_option_form_task_text_and_spaced_paths(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            d = td / '案例 目录'
+            d.mkdir()
+            raw = {'case_id': 'cli-opt-1', 'title': 'CLI options',
+                   'scope': {'year_min': 2015, 'year_max': 2024, 'language': ['en'], 'study_types': ['rct'], 'fulltext_required': False},
+                   'records': [{'id': 'C1', 'title': 'Intermittent fasting working memory trial', 'abstract': 'Randomized trial in healthy adults. Results: working memory improved (p=0.02).', 'year': 2021, 'study_type': 'rct', 'language': 'en'}]}
+            cp = write_json(d / 'case file.json', raw)
+            out_dir = td / '输出 结果'
+            out_dir.mkdir()
+            op = out_dir / 'result file.json'
+            task = '综述任务' + chr(10) + '研究问题：在健康成人中，间歇性禁食是否影响工作记忆？'
+            r = cli('run', '--case', cp, '--output', op, '--task-text', task)
+            self.assertEqual(r.returncode, 0, r.stdout[-1000:] + r.stderr[-800:])
+            res = json.loads(op.read_text('utf8'))
+            self.assertEqual((res['status'], res['verification']['ok']), ('ok', True))
+            self.assertEqual(res['research_question']['source'], 'task_text')
+            self.assertEqual(res['research_question']['text'], '在健康成人中，间歇性禁食是否影响工作记忆？')
+            self.assertEqual(res['prisma']['included_ids'], ['C1'])
+            r2 = cli('run', cp, '-o', out_dir / 'result2.json')
+            self.assertEqual(r2.returncode, 0, r2.stdout[-800:] + r2.stderr[-800:])
+            self.assertTrue((out_dir / 'result2.json').is_file())
+
+    def test_missing_metadata_is_uncertain_not_fabricated(self):
+        raw = {'case_id': 'missing-1', 'title': 'Missing metadata',
+               'research_question': 'In healthy adults, does intermittent fasting affect working memory?',
+               'scope': {'year_min': 2015, 'year_max': 2024, 'language': ['en'], 'study_types': ['rct'], 'fulltext_required': False},
+               'records': [{'id': 'M1', 'title': 'Intermittent fasting working memory trial', 'abstract': 'Randomized trial in healthy adults. Results: working memory improved (p=0.02).', 'study_type': 'rct', 'language': 'en'}]}
+        res = slr_case.build_result(raw, 'case.json')
+        self.assertEqual((res['status'], res['verification']['ok']), ('ok', True))
+        dec = res['screening']['rounds']['title_abstract'][0]
+        self.assertEqual((dec['decision'], dec['reason_code']), ('uncertain', 'U-metadata'))
+        self.assertEqual(res['prisma']['title_abstract_uncertain'], 1)
+        self.assertEqual(res['prisma']['included_ids'], [])
+        self.assertEqual(res['prisma']['excluded_reasons'], {'title_abstract': {}, 'fulltext': {}})
+        self.assertEqual(res['evidence_matrix'], [])
+        self.assertEqual(res['synthesis']['claims'], [])
+        self.assertTrue(any(u['type'] == 'screening_uncertain' and 'M1' in u['record_ids'] for u in res['uncertainty']))
+
+    def test_error_only_corpus_is_uncertain_not_included(self):
+        raw = {'case_id': 'err-1', 'title': 'Err',
+               'research_question': 'In healthy adults, does intermittent fasting affect working memory?',
+               'scope': {'year_min': 2015, 'year_max': 2024, 'language': ['en'], 'study_types': ['rct'], 'fulltext_required': True},
+               'records': [{'id': 'E1', 'title': 'Intermittent fasting and working memory trial', 'abstract': 'Randomized trial in healthy adults. Results: working memory improved (p=0.01).', 'year': 2022, 'study_type': 'rct', 'language': 'en', 'status': 'error', 'error': 'timeout_fetching_fulltext'}]}
+        res = slr_case.build_result(raw, 'case.json')
+        self.assertEqual((res['status'], res['verification']['ok']), ('ok', True))
+        self.assertEqual(res['prisma']['included_ids'], [])
+        self.assertEqual(res['prisma']['excluded_reasons']['fulltext'], {'E6': 1})
+        self.assertEqual([g['type'] for g in res['research_gaps']], ['no_included_studies'])
+        types = [u['type'] for u in res['uncertainty']]
+        self.assertIn('source_unavailable', types)
+        rec = res['records'][0]
+        self.assertIn('source_error:timeout_fetching_fulltext', rec['flags'])
+        self.assertEqual((rec['retrieval_status'], rec['retrieval_error']), ('error', 'timeout_fetching_fulltext'))
+        self.assertEqual(res['quality_appraisal']['assessments'], [])
+
+    def test_dedup_merge_fills_missing_fields_with_provenance(self):
+        raw = {'case_id': 'fill-1', 'title': 'Fill',
+               'research_question': 'In healthy adults, does intermittent fasting affect working memory?',
+               'scope': {'year_min': 2015, 'year_max': 2024, 'language': ['en'], 'study_types': ['rct'], 'fulltext_required': True},
+               'records': [
+                   {'id': 'A1', 'title': 'Intermittent fasting and working memory trial', 'abstract': 'Randomized trial in healthy adults. Results: working memory improved (p=0.01). Limitations: small sample.', 'fulltext': 'Full text of the randomized trial in healthy adults with results and limitations.', 'doi': '10.5555/xyz.1'},
+                   {'id': 'A2', 'title': 'Intermittent fasting and working memory trial duplicate record', 'abstract': 'Randomized trial in healthy adults; working memory improved.', 'year': 2021, 'study_type': 'rct', 'language': 'en', 'authors': ['Li X'], 'venue': 'Journal of Tests', 'doi': '10.5555/xyz.1'}]}
+        res = slr_case.build_result(raw, 'case.json')
+        self.assertEqual((res['status'], res['verification']['ok']), ('ok', True))
+        ded = res['deduplication']
+        self.assertEqual(ded['duplicates_removed'], 1)
+        dup = ded['duplicates'][0]
+        self.assertEqual((dup['id'], dup['merged_into']), ('A1', 'A2'))
+        self.assertEqual(dup['merged_fields'], ['fulltext'])
+        cluster = ded['clusters'][0]
+        self.assertEqual((cluster['kept_id'], cluster['merged_ids']), ('A2', ['A1']))
+        self.assertEqual(cluster['merged_field_provenance'], [{'id': 'A1', 'merged_fields': ['fulltext']}])
+        primary = [r for r in res['records'] if r['record_id'] == 'A2'][0]
+        self.assertTrue(primary['has_fulltext'])
+        self.assertEqual(res['prisma']['included_ids'], ['A2'])
+
+    def test_overrides_keep_prisma_flow_consistent(self):
+        overrides = {'screening': {'R011': {'stage': 'fulltext', 'decision': 'include',
+                                            'reason': 'Manual override: abstract reports a null result relevant to the review question',
+                                            'evidence': [{'field': 'abstract', 'locator': 'abstract#s3[142:232]', 'quote': 'Results: Working memory accuracy was not associated with alternate-day fasting (p = 0.31).'}]}}}
+        res = slr_case.build_result(demo_case(), 'case.json', overrides)
+        self.assertEqual((res['status'], res['verification']['ok']), ('ok', True))
+        self.assertIn('R011', res['prisma']['included_ids'])
+        self.assertEqual(len(res['prisma']['included_ids']), 5)
+        flow = {b['box']: b for b in res['prisma']['flow']}
+        self.assertEqual(flow['included']['n'], 5)
+        self.assertIn('R011', flow['included']['ids'])
+        self.assertEqual(flow['fulltext_excluded']['ids'], ['R015'])
+        self.assertEqual(res['prisma']['excluded_ids']['fulltext'], ['R015'])
+        self.assertTrue(res['prisma']['consistent'])
+        self.assertTrue(all(i['ok'] for i in res['prisma']['identities']))

@@ -141,6 +141,51 @@ def _resolve_fulltext(value, case_dir, flags):
     return ''
 
 
+_PATH_KEYS = ('fulltext_path', 'full_text_path', 'file_path', 'filepath', 'file', 'filename',
+              'path', 'txt_path', 'text_path', 'source_file', 'material_path')
+_STATUS_KEYS = ('status', 'retrieval_status', 'fetch_status', 'availability', 'state', 'source_status')
+_ERROR_KEYS = ('error', 'retrieval_error', 'fetch_error', 'download_error', 'load_error',
+               'failure_reason', 'failure', 'missing_reason')
+_FAIL_WORDS = ('error', 'fail', 'unavailable', 'missing', 'not_found', 'timeout', 'denied',
+               'forbidden', 'not_retrieved', 'unreadable', 'locked')
+
+
+def _boolish(v):
+    if isinstance(v, bool):
+        return v
+    s = clean_text(v, False).lower()
+    if s in ('true', 'yes', '1', 'available', 'ok', 'success', 'retrieved'):
+        return True
+    if s in ('false', 'no', '0', 'unavailable', 'missing', 'error', 'failed'):
+        return False
+    return None
+
+
+def _retrieval_info(flat):
+    status = clean_text(_lookup(flat, list(_STATUS_KEYS)), False)
+    err = ''
+    for k in _ERROR_KEYS:
+        val = _lookup(flat, [k])
+        if val is None:
+            continue
+        s = clean_text(val, False)
+        if not s and isinstance(val, dict):
+            s = clean_text(val.get('message') or val.get('detail') or val.get('reason') or val.get('code') or '', False)
+        if s:
+            err = s
+            break
+    avail = None
+    for k in ('available', 'accessible', 'retrieved', 'fulltext_available', 'text_available'):
+        if k in flat:
+            avail = _boolish(flat.get(k))
+            if avail is not None:
+                break
+    low = (status + ' ' + err).lower()
+    failed = bool(err) or avail is False or any(w in low for w in _FAIL_WORDS)
+    return {'status': status, 'error': err, 'failed': failed,
+            'available': False if failed else (True if avail is True else None)}
+
+
 _TYPE_PATTERNS = [
     ('protocol', r'\bprotocol\b|study protocol|研究方案'),
     ('meta_analysis', r'\bmeta[- ]analys'),
@@ -244,9 +289,10 @@ def normalize_records(raw_items, case_dir):
             'language': _lookup(flat, ALIASES['language']) or '',
             'type': _lookup(flat, ALIASES['type']) or '',
             'keywords': _lookup(flat, ALIASES['keywords']) or '',
-            'fulltext': _resolve_fulltext(_lookup(flat, ALIASES['fulltext']), case_dir, flags),
+            'fulltext': _resolve_fulltext((_lookup(flat, ALIASES['fulltext']) or _lookup(flat, list(_PATH_KEYS))), case_dir, flags),
             'quality': _lookup(flat, ALIASES['quality']) or '',
             '_provided': extract_provided(flat),
+            '_retrieval': _retrieval_info(flat),
             'extra': {},
         }
         for k, v in flat.items():
@@ -258,6 +304,13 @@ def normalize_records(raw_items, case_dir):
             else:
                 rec['extra'][str(k)] = clean_text(v, False)
         _refresh_derived(rec)
+        ret = rec.get('_retrieval') or {}
+        if ret.get('failed'):
+            detail = ret.get('error') or ret.get('status') or 'unavailable'
+            if 'source_error:' + detail not in flags:
+                flags.append('source_error:' + detail)
+            if not rec.get('fulltext') and 'fulltext_unavailable_at_source' not in flags:
+                flags.append('fulltext_unavailable_at_source')
         records.append(rec)
     return records, issues, remap
 
@@ -340,14 +393,23 @@ def deduplicate(records):
             if idx == ordered[0]:
                 continue
             other = records[idx]
+            filled = []
             for f in ('abstract', 'fulltext', 'year', 'doi', 'authors', 'venue', 'language', 'type', 'keywords', 'url'):
                 if not primary.get(f) and other.get(f):
                     primary[f] = other[f]
+                    filled.append(f)
+            if filled and other.get('_retrieval') and not other['_retrieval'].get('failed'):
+                if (primary.get('_retrieval') or {}).get('failed'):
+                    primary['_retrieval'] = other['_retrieval']
+                    primary['_flags'] = [fl for fl in primary.get('_flags', []) if not fl.startswith('source_error:')]
             primary['_merged_ids'].append(other['id'])
             if other.get('_provided'):
                 for stage, pe in other['_provided'].items():
                     primary['_provided'].setdefault(stage, pe)
-            duplicates.append({'id': other['id'], 'merged_into': primary['id'], 'reason': dup_reason.get(idx, 'duplicate_group'), 'title': other.get('title', '')})
+            reason = dup_reason.get(idx, 'duplicate_group')
+            duplicates.append({'id': other['id'], 'merged_into': primary['id'], 'reason': reason,
+                               'match_basis': 'doi' if reason.startswith('same_doi') else 'title',
+                               'merged_fields': filled, 'title': other.get('title', '')})
         _refresh_derived(primary)
         kept.append(primary)
     kept.sort(key=lambda r: r['_order'])
@@ -452,6 +514,40 @@ def _fulltext_rule(text, typ):
     return None
 
 
+_QUESTION_STOP = set('''what which whether does did how why when where who whom whose will would could should may might can about among between within during across after before under over into onto from without versus vs compared comparison compare effect effects impact impacts influence influences affect affects association associations relationship relationships literature review reviews evidence research studies study systematic article articles paper papers source sources finding findings result results outcome outcomes population intervention context question questions problem evaluate evaluating assessment role roles using used use based report reports reported data analysis'''.split())
+
+
+def _term_variants(t):
+    vs = [t]
+    for suf in ('ing', 'ed', 'es', 's'):
+        if t.endswith(suf) and len(t) - len(suf) >= 4:
+            vs.append(t[:-len(suf)])
+    return vs
+
+
+def _question_terms(question):
+    q = clean_text(question, False)
+    if not q:
+        return []
+    terms = []
+    if has_cjk(q):
+        chunks = re.split(r'[，。；：、！？\s（）()\[\]“”]+', q)
+        lead = re.compile(r'^(是否在|是否对|是否|对于|关于|如何|哪些|什么|能否|以及|和|与|及|对|在)')
+        for c in chunks:
+            c2 = lead.sub('', c).strip()
+            if 2 <= len(c2) <= 12 and c2 not in terms:
+                terms.append(c2)
+        return terms[:8]
+    for w in re.findall(r"[A-Za-z][A-Za-z0-9-]{2,}", q):
+        lw = w.lower()
+        if lw in _QUESTION_STOP or len(lw) < 4 or lw in terms:
+            continue
+        terms.append(lw)
+        if len(terms) >= 10:
+            break
+    return terms
+
+
 def build_criteria(scope, question):
     raw = []
     for key, typ in (('exclusion_criteria', 'exclude'), ('exclude_criteria', 'exclude'), ('exclusions', 'exclude'),
@@ -511,6 +607,13 @@ def build_criteria(scope, question):
     if topic_terms and not has_text_rules:
         derived.append({'id': 'D-topic', 'type': 'exclude', 'clause': 'No overlap with research-question topic terms (derived filter; review manually)',
                         'rules': [{'field': 'searchable', 'op': 'not_contains_any', 'value': topic_terms}], 'priority': 90, 'source': 'derived_topic_filter', 'stage': 'title_abstract'})
+    elif not topic_terms and not has_text_rules and question and unchecked:
+        qterms = _question_terms(question)
+        if len(qterms) >= 2:
+            derived.append({'id': 'D-question-topics', 'type': 'exclude',
+                            'clause': 'No overlap with question terms derived automatically from the research question (no machine-checkable topical rule was supplied; review manually)',
+                            'rules': [{'field': 'searchable', 'op': 'not_contains_any_variants', 'value': qterms}],
+                            'priority': 90, 'source': 'derived_question_terms', 'stage': 'title_abstract'})
     criteria_all = sorted(criteria + derived, key=lambda c: (0 if c['type'] == 'exclude' else 1, c['priority'], c['id']))
     return {'criteria': criteria_all, 'explicit_count': len(criteria), 'derived_count': len(derived), 'unchecked_clauses': unchecked,
             'version': sha16(json.dumps(criteria_all, ensure_ascii=False, sort_keys=True)),
@@ -595,6 +698,8 @@ def evaluate_rule(rule, rec):
             return all(v in low for v in vals) if vals else None
         if op == 'not_contains_any':
             return not any(v in low for v in vals) if vals else None
+        if op == 'not_contains_any_variants':
+            return (not any(any(v in low for v in _term_variants(t)) for t in vals)) if vals else None
         if op == 'regex':
             try:
                 return re.search(value if isinstance(value, str) else '', low, re.I) is not None
@@ -874,11 +979,34 @@ def screen_records(records, criteria_info, overrides):
                 ft_entry = new_ft
                 override_changes.append({'record_id': rid, 'stage': 'fulltext', 'from': prev['decision'], 'to': want, 'reason': (valid_o.get('reason_code') + ': ' + valid_o.get('reason')) if want == 'exclude' else (valid_o.get('note') or valid_o.get('reason'))})
         ft_round.append(ft_entry)
+    catalog = {}
+    for c in criteria:
+        code = _criterion_reason_code(c, (c.get('rules') or [{}])[0])
+        ent = catalog.setdefault(code, {'code': code, 'criterion_ids': [], 'clause': c.get('clause') or '',
+                                        'criterion_type': c.get('type') or '', 'stage': _criterion_stage(c)})
+        ent['criterion_ids'].append(c['id'])
+    for stage, entries in (('title_abstract', ta_round), ('fulltext', ft_round)):
+        for d in entries:
+            code = d.get('reason_code')
+            if not code:
+                continue
+            ent = catalog.setdefault(code, {'code': code, 'criterion_ids': [], 'clause': '',
+                                            'criterion_type': 'exclude' if d['decision'] == 'exclude' else '', 'stage': stage})
+            if not ent.get('clause') and d['decision'] == 'exclude':
+                ent['clause'] = d.get('reason') or ''
+            if d.get('reviewer') != 'rule_engine' and not ent.get('origin'):
+                ent['origin'] = d.get('reviewer')
+    excl_reason_ids = {'title_abstract': {}, 'fulltext': {}}
+    for stage, entries in (('title_abstract', ta_round), ('fulltext', ft_round)):
+        for d in sorted([x for x in entries if x['decision'] == 'exclude'], key=lambda x: (x.get('reason_code') or '', x['record_id'])):
+            k = d.get('reason_code') or 'unspecified'
+            excl_reason_ids[stage].setdefault(k, []).append(d['record_id'])
     return {'rounds': {'title_abstract': ta_round, 'fulltext': ft_round}, 'disagreements': disagreements,
-            'override_issues': override_issues, 'override_changes': override_changes}
+            'override_issues': override_issues, 'override_changes': override_changes,
+            'reason_catalog': catalog, 'excluded_reason_ids': excl_reason_ids}
 
 
-def compute_prisma(identified, duplicates, rounds):
+def compute_prisma(identified, duplicates, rounds, records=None):
     ta = rounds.get('title_abstract', [])
     ft = rounds.get('fulltext', [])
     ta_exc = [d for d in ta if d['decision'] == 'exclude']
@@ -904,15 +1032,55 @@ def compute_prisma(identified, duplicates, rounds):
         {'id': 'fulltext_partition', 'expression': 'fulltext_assessed = fulltext_excluded + fulltext_uncertain + included', 'ok': counts['fulltext_assessed'] == counts['fulltext_excluded'] + counts['fulltext_uncertain'] + counts['included']},
         {'id': 'round_sizes', 'expression': 'len(title_abstract_round) = screened and len(fulltext_round) = fulltext_assessed', 'ok': len(ta) == counts['screened'] and len(ft) == counts['fulltext_assessed']},
     ]
+
+    def _ordered(entries):
+        return sorted(entries, key=lambda x: ((x.get('reason_code') or ''), x['record_id']))
+
     def breakdown(entries):
         out = {}
-        for d in sorted(entries, key=lambda x: ((x.get('reason_code') or ''), x['record_id'])):
+        for d in _ordered(entries):
             k = d.get('reason_code') or 'unspecified'
             out[k] = out.get(k, 0) + 1
         return out
+
+    def ids_by_reason(entries):
+        out = {}
+        for d in _ordered(entries):
+            k = d.get('reason_code') or 'unspecified'
+            out.setdefault(k, []).append(d['record_id'])
+        return out
+
+    dup_ids = sorted([d.get('id') for d in duplicates if isinstance(d, dict) and d.get('id')])
+    ta_exc_ids = sorted(d['record_id'] for d in ta_exc)
+    ft_exc_ids = sorted(d['record_id'] for d in ft_exc)
+    ft_inc_ids = [d['record_id'] for d in ft_inc]
+    missing_ids = []
+    if records is not None:
+        by_id = {}
+        for r in records:
+            if isinstance(r, dict) and r.get('id'):
+                by_id[r['id']] = r
+        missing_ids = sorted(d['record_id'] for d in ft if d['record_id'] in by_id and not by_id[d['record_id']].get('has_fulltext'))
     counts['excluded_reasons'] = {'title_abstract': breakdown(ta_exc), 'fulltext': breakdown(ft_exc)}
+    counts['excluded_reason_ids'] = {'title_abstract': ids_by_reason(ta_exc), 'fulltext': ids_by_reason(ft_exc)}
+    counts['excluded_ids'] = {'title_abstract': ta_exc_ids, 'fulltext': ft_exc_ids}
+    counts['fulltext_missing'] = len(missing_ids)
+    counts['fulltext_missing_ids'] = missing_ids
+    counts['duplicate_ids'] = dup_ids
+    counts['flow'] = [
+        {'box': 'identification', 'label': 'Records identified from supplied material', 'n': counts['identified']},
+        {'box': 'duplicates_removed', 'label': 'Duplicate records removed', 'n': counts['duplicates_removed'], 'ids': dup_ids},
+        {'box': 'screened', 'label': 'Records screened at title/abstract', 'n': counts['screened']},
+        {'box': 'title_abstract_excluded', 'label': 'Records excluded at title/abstract', 'n': counts['title_abstract_excluded'], 'ids': ta_exc_ids, 'by_reason': ids_by_reason(ta_exc)},
+        {'box': 'title_abstract_uncertain', 'label': 'Records uncertain at title/abstract (not advanced)', 'n': counts['title_abstract_uncertain'], 'ids': sorted(d['record_id'] for d in ta_unc)},
+        {'box': 'fulltext_assessed', 'label': 'Full-text reports assessed', 'n': counts['fulltext_assessed'], 'ids': sorted(d['record_id'] for d in ft)},
+        {'box': 'fulltext_missing', 'label': 'Assessed records without full text in supplied material', 'n': len(missing_ids), 'ids': missing_ids},
+        {'box': 'fulltext_excluded', 'label': 'Records excluded after full-text assessment', 'n': counts['fulltext_excluded'], 'ids': ft_exc_ids, 'by_reason': ids_by_reason(ft_exc)},
+        {'box': 'fulltext_uncertain', 'label': 'Records uncertain after full-text assessment', 'n': counts['fulltext_uncertain'], 'ids': sorted(d['record_id'] for d in ft_unc)},
+        {'box': 'included', 'label': 'Studies included in synthesis', 'n': counts['included'], 'ids': ft_inc_ids},
+    ]
     counts['identities'] = checks
     counts['consistent'] = all(c['ok'] for c in checks)
-    counts['included_ids'] = [d['record_id'] for d in ft_inc]
+    counts['included_ids'] = ft_inc_ids
     counts['uncertain_ids'] = [d['record_id'] for d in ta_unc] + [d['record_id'] for d in ft_unc]
     return counts

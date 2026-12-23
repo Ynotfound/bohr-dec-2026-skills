@@ -50,6 +50,6 @@
 
 ## 5. 研究空白（`detect_gaps`）与不确定性
 
-- 空白类型：`no_included_studies`（无纳入研究）、`temporal_gap`（scope 年份范围内有空缺年份）、`language_coverage`（纳入语料未覆盖 scope 允许语言）、`aspect_coverage`（scope 主题词/方面在纳入研究中缺失）、`extraction_gaps`（多个纳入研究缺少可提取字段，如 population/comparison/effect/limitations）、`conflicting_evidence`（存在未解决冲突）；每条含 `{id, type, detail, basis, scope:"within_supplied_corpus_only"}`。
-- 不确定性登记 `uncertainty`（`{id, type, detail, record_ids, effect_on_conclusion}`）覆盖：`question_missing`、`records_not_found`、`criteria_missing`、`unchecked_criterion`、`search_not_executed`、`search_query_missing`、`search_zero_hit_terms`、`search_misses_included`、`appraised_without_fulltext`、`not_assessable_quality`、`conflicting_evidence`、`override_issue`、`pipeline_failed` 等。
+- 空白类型：`no_included_studies`（无纳入研究）、`temporal_gap`（scope 年份范围内有空缺年份）、`language_coverage`（纳入语料未覆盖 scope 允许语言）、`aspect_coverage`（scope 主题词/方面在纳入研究中缺失）、`extraction_gaps`（多个纳入研究缺少可提取字段，如 population/comparison/effect/limitations）、`conflicting_evidence`（存在未解决冲突）、`screening_uncertainty`（存在未解决的不确定筛选决定）；每条含 `{id, type, detail, basis, scope:"within_supplied_corpus_only"}`。
+- 不确定性登记 `uncertainty`（`{id, type, detail, record_ids, effect_on_conclusion}`）覆盖：`question_missing`、`records_not_found`、`criteria_missing`、`unchecked_criterion`、`search_not_executed`、`search_query_missing`、`search_zero_hit_terms`、`search_misses_included`、`appraised_without_fulltext`、`not_assessable_quality`、`conflicting_evidence`、`screening_disagreement`、`screening_uncertain`、`source_unavailable`、`override_issue`、`pipeline_failed` 等。其中 `source_unavailable` 对应来源读取错误，`screening_disagreement`/`screening_uncertain` 对应案例自带决定与规则分歧或待人工判定的记录。
 - 所有空白与不确定性均限定「仅基于所给语料」，不推断外部文献是否存在。

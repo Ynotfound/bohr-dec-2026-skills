@@ -7,6 +7,12 @@ import re
 import sys
 from pathlib import Path
 
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding='utf-8')
+    except (AttributeError, ValueError):
+        pass
+
 HERE = Path(__file__).resolve().parent
 SKILL_ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
@@ -62,7 +68,9 @@ def _write_work(result, work_dir):
         'prisma.json': {'case_id': cid, 'prisma': result.get('prisma')},
         'quality_appraisal.json': {'case_id': cid, 'quality_appraisal': result.get('quality_appraisal')},
         'evidence_matrix.json': {'case_id': cid, 'rows': result.get('evidence_matrix')},
-        'synthesis.json': {'case_id': cid, 'synthesis': result.get('synthesis'), 'confidence': result.get('confidence'), 'conflicts': result.get('conflicts')},
+        'synthesis.json': {'case_id': cid, 'executive_summary': result.get('executive_summary'), 'synthesis': result.get('synthesis'),
+                           'confidence': result.get('confidence'), 'conflicts': result.get('conflicts'),
+                           'constraints': result.get('constraints'), 'bounded_proposal': result.get('bounded_proposal')},
         'gaps_uncertainty.json': {'case_id': cid, 'research_gaps': result.get('research_gaps'), 'uncertainty': result.get('uncertainty')},
         'verification.json': {'case_id': cid, 'verification': result.get('verification'), 'contract': result.get('contract')},
     }
@@ -80,6 +88,10 @@ def _summary(result, output=None, work_files=None):
                                               'title_abstract_uncertain', 'fulltext_assessed', 'fulltext_excluded',
                                               'fulltext_uncertain', 'included')},
             'prisma_consistent': pr.get('consistent'), 'included_ids': pr.get('included_ids') or [],
+            'flow_boxes': len(pr.get('flow') or []),
+            'proposal_steps': len((result.get('bounded_proposal') or {}).get('proposed_next_steps') or []),
+            'constraints': len(result.get('constraints') or []),
+            'contract_unresolved': list((result.get('contract') or {}).get('unresolved_fields') or []),
             'verification': {'ok': v.get('ok'), 'checks_passed': v.get('checks_passed'),
                              'checks_total': v.get('checks_total'), 'failed': v.get('failed') or []},
             'output': str(output) if output else None, 'work_files': work_files or []}
@@ -93,15 +105,21 @@ def cmd_inspect(args):
     scope, notes = collect_scope(raw)
     contract = parse_contract(raw)
     embedded = 0
+    retrieval_errors = 0
     for it in items:
         if isinstance(it, dict):
             for k, v in it.items():
                 if str(k).lower() in ('fulltext', 'full_text', 'text', 'content') and isinstance(v, str) and len(v.strip()) >= 60:
                     embedded += 1
                     break
+            low = {str(k).lower(): v for k, v in it.items()}
+            st = str(low.get('status') or low.get('retrieval_status') or '').lower()
+            if low.get('error') or low.get('retrieval_error') or any(w in st for w in ('error', 'fail', 'unavailable')):
+                retrieval_errors += 1
     summary = {'case_id': _peek_case_id(raw, args.case), 'records_found': len(items),
                'record_list_path': (info.get('found_at') or [None])[0], 'aux_merge': info.get('aux'),
-               'embedded_fulltext_records': embedded, 'question': scope.get('question'),
+               'embedded_fulltext_records': embedded, 'retrieval_error_records': retrieval_errors,
+               'question': scope.get('question'),
                'scope': {k: v for k, v in scope.items() if k != 'question'}, 'scope_notes': notes,
                'contract_declared': bool(contract.get('declared')),
                'contract_fields': [f['name'] for f in contract.get('fields', [])],
@@ -112,11 +130,32 @@ def cmd_inspect(args):
     return 0
 
 
+def _run_paths(args):
+    case_opt = getattr(args, 'case_opt', None)
+    out_opt = getattr(args, 'output_opt', None)
+    p1, p2 = args.case, args.output
+    case_path, out_path = case_opt, out_opt
+    if case_path and not out_path:
+        out_path = p2 or p1
+    elif out_path and not case_path:
+        case_path = p1
+    elif not case_path and not out_path:
+        case_path, out_path = p1, p2
+    if not case_path or not out_path:
+        raise SlrError('usage: slr.py run <case.json> <result.json> or slr.py run --case <case.json> --output <result.json>')
+    return case_path, out_path
+
+
 def cmd_run(args):
+    try:
+        case_path, out_path = _run_paths(args)
+    except SlrError as e:
+        print(json.dumps({'ok': False, 'error': str(e)}, ensure_ascii=False))
+        return 2
     overrides = {}
     work_files = []
     try:
-        raw = _load_json(args.case, 'case')
+        raw = _load_json(case_path, 'case')
         if not isinstance(raw, (dict, list)):
             raise SlrError('case JSON must be an object or an array of records')
         overrides_path = _default_path(args.overrides, '/app/work/overrides.json')
@@ -132,16 +171,16 @@ def cmd_run(args):
             try:
                 task_text = Path(task_path).read_text(encoding='utf-8-sig')
             except (OSError, UnicodeDecodeError):
-                task_text = None
-        res = build_result(raw, args.case, overrides, protocol, task_text)
+                task_text = task_path if (len(str(task_path)) > 60 or chr(10) in str(task_path)) else None
+        res = build_result(raw, case_path, overrides, protocol, task_text)
     except SlrError as e:
-        res = failed_result(args.case, str(e), overrides if isinstance(overrides, dict) else None)
+        res = failed_result(case_path, str(e), overrides if isinstance(overrides, dict) else None)
     except Exception as e:  # defensive: always emit an honest result file instead of crashing
-        res = failed_result(args.case, type(e).__name__ + ': ' + str(e)[:300], overrides if isinstance(overrides, dict) else None)
-    write_json(args.output, res)
+        res = failed_result(case_path, type(e).__name__ + ': ' + str(e)[:300], overrides if isinstance(overrides, dict) else None)
+    write_json(out_path, res)
     if args.work:
         work_files = _write_work(res, args.work)
-    print(json.dumps(_summary(res, args.output, work_files), ensure_ascii=False, indent=2))
+    print(json.dumps(_summary(res, out_path, work_files), ensure_ascii=False, indent=2))
     return 0 if res.get('status') in ('ok', 'partial') else 2
 
 
@@ -206,6 +245,10 @@ def _result_facts(res):
             'gap_types': sorted(g.get('type') for g in (res.get('research_gaps') or [])),
             'uncertainty_types': sorted(set(u.get('type') for u in (res.get('uncertainty') or []))),
             'quotes_verified': quotes, 'prisma_consistent': bool((res.get('prisma') or {}).get('consistent')),
+            'flow_boxes': len((res.get('prisma') or {}).get('flow') or []),
+            'proposal_steps': len(((res.get('bounded_proposal') or {}).get('proposed_next_steps')) or []),
+            'constraints_count': len(res.get('constraints') or []),
+            'executive_summary_present': bool(res.get('executive_summary')),
             'self_check': {'ok': v.get('ok'), 'passed': v.get('checks_passed'), 'total': v.get('checks_total'), 'failed': v.get('failed') or []},
             'status': res.get('status')}
 
@@ -232,6 +275,9 @@ def _score(facts, expected):
             'gaps_match': facts['gap_types'] == sorted(expected.get('gap_types') or []),
             'uncertainty_types_match': all(t in facts['uncertainty_types'] for t in (expected.get('uncertainty_types_present') or [])),
             'quotes_verified': facts['quotes_verified'], 'prisma_consistent': facts['prisma_consistent'],
+            'flow_boxes': facts.get('flow_boxes', 0), 'proposal_steps': facts.get('proposal_steps', 0),
+            'constraints_count': facts.get('constraints_count', 0),
+            'executive_summary_present': bool(facts.get('executive_summary_present')),
             'self_check': facts['self_check']}
 
 
@@ -245,7 +291,8 @@ def _naive_facts(raw, expected):
                 naive_ids.append(str(it.get('id') or ('N' + str(i + 1))))
     return {'included_ids': list(naive_ids), 'duplicates': {}, 'duplicates_removed': 0, 'reasons': {}, 'grades': {},
             'directions': {}, 'conflict_types': [], 'gap_types': [], 'uncertainty_types': [], 'quotes_verified': 0,
-            'prisma_consistent': False,
+            'prisma_consistent': False, 'flow_boxes': 0, 'proposal_steps': 0, 'constraints_count': 0,
+            'executive_summary_present': False,
             'self_check': {'ok': False, 'passed': 0, 'total': 0, 'failed': ['not_run']}, 'status': 'naive_baseline'}
 
 
@@ -262,7 +309,9 @@ def compare_demo(res, expected, raw):
                               and m['duplicates_match'] and m['reason_accuracy'] == 1.0
                               and m['grades_correct'] == m['grades_total'] and m['directions_correct'] == m['directions_total']
                               and m['conflicts_match'] and m['gaps_match'] and m['uncertainty_types_match']
-                              and m['quotes_verified'] > 0 and m['prisma_consistent'])
+                              and m['quotes_verified'] > 0 and m['prisma_consistent']
+                              and m.get('flow_boxes', 0) >= 10 and m.get('proposal_steps', 0) >= 1
+                              and m.get('constraints_count', 0) >= 3 and m.get('executive_summary_present'))
     else:
         comp['passed'] = bool(res.get('status') == 'ok' and facts['self_check']['ok'])
     return comp
@@ -289,6 +338,9 @@ def _print_demo(comp, res, out_dir):
         ('Gap types found (match expected)', '{} ({})'.format(m.get('gaps_found'), m.get('gaps_match')), '{} ({})'.format(n.get('gaps_found'), n.get('gaps_match'))),
         ('Evidence quotes verified against text', m.get('quotes_verified'), n.get('quotes_verified')),
         ('PRISMA identities hold', m.get('prisma_consistent'), n.get('prisma_consistent')),
+        ('PRISMA flow boxes with record ids', m.get('flow_boxes', 0), n.get('flow_boxes', 0)),
+        ('Bounded proposal next steps', m.get('proposal_steps', 0), n.get('proposal_steps', 0)),
+        ('Recorded constraints', m.get('constraints_count', 0), n.get('constraints_count', 0)),
         ('Deterministic self-check', '{}/{} ok={}'.format((m.get('self_check') or {}).get('passed'), (m.get('self_check') or {}).get('total'), (m.get('self_check') or {}).get('ok')), 'not run'),
     ]
     for name, a, b in rows:
@@ -322,12 +374,14 @@ def main(argv=None):
     p.add_argument('--out')
     p.set_defaults(func=cmd_inspect)
     p = sub.add_parser('run', help='run the SLR pipeline on a case JSON and write result.json')
-    p.add_argument('case')
-    p.add_argument('output')
+    p.add_argument('case', nargs='?', help='case JSON path (positional form: run CASE OUTPUT)')
+    p.add_argument('output', nargs='?', help='output result JSON path (positional form or --output)')
+    p.add_argument('-c', '--case', '--input', dest='case_opt', help='case JSON path (option form: run --case CASE --output OUT)')
+    p.add_argument('-o', '--output', '--out', dest='output_opt', help='output result JSON path (option form)')
     p.add_argument('--work', help='directory for per-stage JSON artifacts')
     p.add_argument('--overrides', help='agent decisions / contract field overrides JSON (default: /app/work/overrides.json if present)')
     p.add_argument('--protocol', help='protocol overlay JSON (default: /app/work/protocol.json if present)')
-    p.add_argument('--task', help='task text markdown, used only if the case has no research question (default: /input/task.md if present)')
+    p.add_argument('--task', '--task-text', dest='task', help='task text markdown or its path, used only if the case has no research question (default: /input/task.md if present)')
     p.set_defaults(func=cmd_run)
     p = sub.add_parser('verify', help='re-verify a result.json against its case records')
     p.add_argument('output')

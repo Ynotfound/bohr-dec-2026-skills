@@ -21,8 +21,9 @@
 | `topic_terms` | `keywords`、`terms`、`search_terms`、`concepts`；`主题词` |
 | `search_queries` | `queries`、`search_strings`；`检索式` |
 | `databases` | `database`、`information_sources`；`数据库` |
+| `protocol_text` | `protocol_description`、`screening_protocol_text`、`review_protocol_text`；`筛选流程说明`；也接受 `protocol`/`search_protocol`/`screening_protocol`/`prospective_protocol`/`methodology`/`methods`/`protocols` 容器中的长文本 |
 
-扫描规则：在 case JSON 的 dict 容器（深度 ≤3）中收集；跳过记录字典（含 title/abstract 等记录字段的 dict）、含 `properties` 的契约/模式字典、路径中含 `output_contract` 等契约键名的分支，以及数字下标的列表元素。因此 `output_contract` 中的字段说明不会被误当作 scope。
+扫描规则：在 case JSON 的 dict 容器（深度 ≤3）中收集；跳过记录字典（含 title/abstract 等记录字段的 dict）、含 `properties` 的契约/模式字典、路径中含 `output_contract` 等契约键名的分支，以及数字下标的列表元素。因此 `output_contract` 中的字段说明不会被误当作 scope。若 `protocol`/`screening_protocol`/`prospective_protocol`/`methodology`/`methods` 或 `search_strategy` 为长字符串（>160 字符且不含大写 AND/OR/NOT），按 `protocol_text` 解析：识别年份区间（`2015-2024`、`2015 to 2024`、`between 2015 and 2024`、`2015至2024`）、`English only`/`仅英文`、`Chinese only`/`仅中文`、全文必需（`full text must be available`/`全文必需` 等）以及 `RCTs only`/`仅限随机对照` 等表述，并在 `protocol.provided_protocol_text` 保留原文。
 
 ## 3. 标准编译（`build_criteria`）
 
@@ -41,10 +42,11 @@
 | `D-type` | `study_types` | `type not_in [..]`（类型规范化后模糊匹配） | title_abstract | E3 | 22 |
 | `D-fulltext` | `fulltext_required=true` | `has_fulltext eq false` | fulltext | E6 | 23 |
 | `D-topic` | `topic_terms`（且无其他文本类规则） | `searchable not_contains_any topic_terms` | title_abstract | E1 | 90 |
+| `D-question-topics` | 无 `topic_terms`、无其他文本类规则、研究问题非空且存在 `unchecked_clauses` | `searchable not_contains_any_variants`（词形变体：单复数/ing/ed） | title_abstract | E1 | 90 |
 
 - 评估顺序：排除类条款优先，按 `(priority, id)` 升序，首个触发的排除成为记录的理由；其次是纳入类条款。
 - 规则查询字段：`year`、`language`、`type`、`has_fulltext`、`searchable`（标题+摘要+关键词）、`title_abstract`、`any_text`（含全文）、`title`/`abstract`/`fulltext`/`keywords` 以及任意扩展字段。
-- 运算符：`outside`、`between`、`gte`、`lte`、`gt`、`lt`、`eq`、`ne`、`in`、`not_in`、`contains_any`、`contains_all`、`not_contains_any`、`regex`、`exists`、`missing`。
+- 运算符：`outside`、`between`、`gte`、`lte`、`gt`、`lt`、`eq`、`ne`、`in`、`not_in`、`contains_any`、`contains_all`、`not_contains_any`、`not_contains_any_variants`、`regex`、`exists`、`missing`。
 - 元数据缺失：当规则依赖的字段缺失（如年份未知、语言未知、类型未知），求值返回 `None` 而非 False/True，在无其他规则决定时该记录判为 `uncertain`（理由代码 `U-metadata`），绝不静默排除。
 - `unchecked_clauses` 中每条含 `id`、`type`、`clause`、`reason`、`handling`，并原样出现在结果的 `protocol.unchecked_clauses`，同时在 `uncertainty` 登记 `unchecked_criterion`。
 

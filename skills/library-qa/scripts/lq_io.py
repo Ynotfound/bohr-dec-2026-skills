@@ -25,7 +25,7 @@ OPERATION_KEYS = ('operations', 'operation_requests', 'requested_operations', 'i
 CONTRACT_KEYS = ('output_contract', 'contract', 'output', 'output_schema', 'required_outputs', 'deliverables')
 PATH_KEYS = ('path', 'file', 'filename', 'relpath', 'rel_path', 'file_path', 'source_path', 'name', 'key', 'href')
 Q_TEXT_KEYS = ('question', 'query', 'q', 'text', 'prompt', 'ask', 'request', 'question_text', 'query_text', 'prompt_text', 'title')
-Q_ID_KEYS = ('id', 'qid', 'query_id', 'question_id', 'name', 'key')
+Q_ID_KEYS = ('id', 'qid', 'query_id', 'question_id', 'search_id', 'request_id', 'item_id', 'name', 'key')
 Q_K_KEYS = ('top_k', 'k', 'limit', 'n')
 Q_SCOPE_KEYS = ('scope', 'path', 'file', 'files', 'dir', 'directory', 'filter', 'source_scope')
 NOTE_TEXT_KEYS = ('note', 'text', 'message', 'comment', 'detail', 'summary', 'description')
@@ -65,11 +65,77 @@ def ci_get(d, names):
             return d[k], k
     return None, None
 
+def _inline_json(v, limit):
+    try:
+        s = json.dumps(v, ensure_ascii=False, separators=(', ', ': '))
+    except (TypeError, ValueError):
+        return None
+    return s if len(s) <= limit and '\n' not in s else None
+
+def _render_kv(k, v, indent, comma, out):
+    pad = '  ' * indent
+    key = json.dumps(str(k), ensure_ascii=False)
+    compact = _inline_json({str(k): v}, 260 - len(pad))
+    if compact is not None:
+        out.append(pad + compact[1:-1] + comma)
+        return
+    if isinstance(v, dict) and v:
+        out.append(pad + key + ': {')
+        keys = list(v.keys())
+        for i, kk in enumerate(keys):
+            _render_kv(kk, v[kk], indent + 1, ',' if i < len(keys) - 1 else '', out)
+        out.append(pad + '}' + comma)
+    elif isinstance(v, list) and v:
+        out.append(pad + key + ': [')
+        for i, x in enumerate(v):
+            _render_item(x, indent + 1, ',' if i < len(v) - 1 else '', out)
+        out.append(pad + ']' + comma)
+    else:
+        out.append(pad + key + ': ' + json.dumps(v, ensure_ascii=False) + comma)
+
+def _render_item(v, indent, comma, out):
+    pad = '  ' * indent
+    compact = _inline_json(v, 240 - len(pad))
+    if compact is not None:
+        out.append(pad + compact + comma)
+        return
+    if isinstance(v, dict):
+        out.append(pad + '{')
+        keys = list(v.keys())
+        for i, kk in enumerate(keys):
+            _render_kv(kk, v[kk], indent + 1, ',' if i < len(keys) - 1 else '', out)
+        out.append(pad + '}' + comma)
+    elif isinstance(v, list):
+        out.append(pad + '[')
+        for i, x in enumerate(v):
+            _render_item(x, indent + 1, ',' if i < len(v) - 1 else '', out)
+        out.append(pad + ']' + comma)
+    else:
+        out.append(pad + json.dumps(v, ensure_ascii=False) + comma)
+
+def dumps_readable(obj):
+    # Deterministic JSON: small containers stay on one line, large ones expand, so result files stay compact yet skimmable.
+    out = []
+    if isinstance(obj, dict) and obj:
+        out.append('{')
+        keys = list(obj.keys())
+        for i, k in enumerate(keys):
+            _render_kv(k, obj[k], 1, ',' if i < len(keys) - 1 else '', out)
+        out.append('}')
+    elif isinstance(obj, list) and obj:
+        out.append('[')
+        for i, x in enumerate(obj):
+            _render_item(x, 1, ',' if i < len(obj) - 1 else '', out)
+        out.append(']')
+    else:
+        out.append(json.dumps(obj, ensure_ascii=False))
+    return '\n'.join(out) + '\n'
+
 def write_json(path, obj):
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(p.name + '.tmp')
-    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + '\n', encoding='utf8', newline='\n')
+    tmp.write_text(dumps_readable(obj), encoding='utf8', newline='\n')
     tmp.replace(p)
 
 def clean_rel(raw):
@@ -571,6 +637,20 @@ def _fallback_root(case_dir, st):
             return p
     return case_dir
 
+def _acceptable_root(cand, case_dir):
+    # A library root must not be the filesystem root and must not be a strict ancestor of the case directory
+    # (such a directory would sweep harness inputs or outputs into the inventory); the case directory itself is allowed.
+    try:
+        rp = Path(cand).resolve()
+        cd = Path(case_dir).resolve()
+    except OSError:
+        return False
+    if rp.parent == rp:
+        return False
+    if rp != cd and rp in cd.parents:
+        return False
+    return True
+
 def detect_case(case_path, library_override=None):
     case_path = Path(case_path)
     case = load_json_file(case_path)
@@ -580,10 +660,21 @@ def detect_case(case_path, library_override=None):
     warnings = []
     st = {'raw_entries': [], 'raw_meta': {}, 'raw_aliases': {}, 'raw_permissions': {}, 'questions': [], 'searches': [], 'raw_notes': [], 'op_requests': [], 'contract_raw': None}
     root = None
-    for k in list(case.keys()):
-        lk = str(k).lower()
-        if lk in LIB_KEYS:
-            root = _probe_library_value(case[k], root, case_dir, st, warnings, lk)
+    lower_map = {}
+    for k in case.keys():
+        lower_map.setdefault(str(k).lower(), k)
+    for lk in LIB_KEYS:
+        if lk not in lower_map:
+            continue
+        v = case[lower_map[lk]]
+        if root is None and isinstance(v, str) and v.strip() and len(v) <= 400 and '\n' not in v:
+            cand = Path(v.strip())
+            if not cand.is_absolute():
+                cand = case_dir / cand
+            if cand.is_dir() and not _acceptable_root(cand, case_dir):
+                warnings.append('library_key_skipped_not_library_root: ' + lk)
+                continue
+        root = _probe_library_value(v, root, case_dir, st, warnings, lk)
     _consume_container(case, st, True)
     if library_override is not None:
         root = Path(library_override)
@@ -682,4 +773,12 @@ def detect_case(case_path, library_override=None):
             task_text = None
     if not root.is_dir():
         warnings.append('library_root_not_a_directory')
-    return {'case': case, 'case_id': str(case_id), 'case_dir': case_dir, 'library_root': root, 'entries': entries, 'meta_overrides': meta_overrides, 'aliases': aliases, 'permissions': permissions, 'questions': qs, 'searches': ss, 'notes': st['raw_notes'], 'operation_requests': st['op_requests'], 'contract': contract, 'task_text': task_text, 'manifest_paths': manifest_paths, 'warnings': warnings, 'listed_any': bool(entries)}
+    skip_rel = []
+    try:
+        if root.is_dir() and root.resolve() == case_dir.resolve():
+            for nm in (case_path.name, 'case.json', 'task.md', 'expected.json', 'answers.json', 'schema.json'):
+                if (case_dir / nm).is_file() and nm not in skip_rel:
+                    skip_rel.append(nm)
+    except OSError:
+        skip_rel = []
+    return {'case': case, 'case_id': str(case_id), 'case_dir': case_dir, 'library_root': root, 'entries': entries, 'meta_overrides': meta_overrides, 'aliases': aliases, 'permissions': permissions, 'questions': qs, 'searches': ss, 'notes': st['raw_notes'], 'operation_requests': st['op_requests'], 'contract': contract, 'task_text': task_text, 'manifest_paths': manifest_paths, 'skip_rel': skip_rel, 'warnings': warnings, 'listed_any': bool(entries)}

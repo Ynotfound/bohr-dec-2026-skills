@@ -20,7 +20,7 @@ def _add(checks, errors, warnings, name, errs):
     errors.extend(errs)
 
 
-def verify_result(result, case_path, library_override=None):
+def _verify_impl(result, case_path, library_override=None):
     errors = []
     warnings = []
     checks = []
@@ -63,7 +63,7 @@ def verify_result(result, case_path, library_override=None):
             cov_errs.append('contract_coverage_mismatch: %s: state=unfilled_placeholder but value is present' % (f,))
     _add(checks, errors, warnings, 'contract_coverage', cov_errs)
     swap = []
-    scan = lq_library.scan_library(info['library_root'], info['entries'], info['meta_overrides'], info['aliases'], info['permissions'], swap, info.get('notes') or [])
+    scan = lq_library.scan_library(info['library_root'], info['entries'], info['meta_overrides'], info['aliases'], info['permissions'], swap, info.get('notes') or [], info.get('skip_rel') or [])
     rescan = {r['path']: r for r in scan['files']}
     lib = result.get('library') if isinstance(result.get('library'), dict) else {}
     files = lib.get('files') if isinstance(lib.get('files'), list) else []
@@ -441,3 +441,11 @@ def verify_result(result, case_path, library_override=None):
     stats['errors'] = len(errors)
     stats['warnings'] = len(warnings)
     return {'ok': not errors, 'errors': errors, 'warnings': warnings, 'checks': checks, 'stats': stats}
+
+
+def verify_result(result, case_path, library_override=None):
+    # Any unexpected structure or scanner failure becomes a structured report instead of a crash.
+    try:
+        return _verify_impl(result, case_path, library_override=library_override)
+    except Exception as exc:
+        return {'ok': False, 'errors': ['verify_internal_error: %s: %s' % (type(exc).__name__, exc)], 'warnings': [], 'checks': [], 'stats': {'files_checked': 0, 'citations_checked': 0, 'questions_checked': 0, 'errors': 1, 'warnings': 0}}

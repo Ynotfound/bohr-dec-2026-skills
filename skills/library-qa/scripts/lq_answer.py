@@ -596,6 +596,7 @@ def build_search_results(scan, questions, qresults, search_requests, all_cites):
         q_by_id[q.get('id')] = q
         q_by_text.setdefault(q.get('question'), q.get('id'))
     reqs = []
+    hit_cap = 5 if search_requests else 3
     if search_requests:
         for i, sr in enumerate(search_requests, 1):
             reqs.append({'id': str(sr.get('id') or ('s%d' % i)), 'query': sr.get('question') or '', 'scope': sr.get('scope'), 'top_k': sr.get('top_k'), 'source': 'search_request', 'question_id': None})
@@ -631,6 +632,11 @@ def build_search_results(scan, questions, qresults, search_requests, all_cites):
             qtext = qrec.get('question') or ''
             scope = qrec.get('scope')
             top_k = qrec.get('top_k')
+        try:
+            top_k = int(top_k) if top_k else hit_cap
+        except (TypeError, ValueError):
+            top_k = hit_cap
+        top_k = max(1, min(top_k, hit_cap))
         routed = route_search(qtext, scope, top_k, scan, index)
         qi = routed['qi']
         cov = coverage_report(index, qi, routed['candidates'])
@@ -786,7 +792,7 @@ def answer_question(qrec, index, scan, ctx, cite_state):
         uncertainties.append({'code': 'empty_library', 'level': 'high', 'message': 'no files were found under the library root'})
     uncertainties = _dedupe_uncertainties(uncertainties)
     confidence = confidence_for(status, coverage, historical_used, len(set(c['file'] for c in claims)))
-    qres = {'id': qid, 'question': qtext, 'status': status, 'answer': answer, 'short_answer': short_answer, 'claims': claims, 'citations': [c['id'] for c in cites], 'confidence': confidence, 'coverage': coverage, 'matched_terms': matched_terms, 'missing_terms': missing_terms, 'historical': bool(historical_used or any(c['historical'] for c in cites)), 'evidence_summary': evidence_summary(cites), 'missing_evidence': missing_evidence, 'uncertainties': uncertainties, 'search_log': {'mode': mode, 'explicit_versions': explicit, 'history_intent': bool(qi['history']), 'scope_files': sorted(allowed_files) if allowed_files is not None else None, 'searched_paragraphs': searched, 'skipped_inactive_paragraphs': skipped_inactive, 'suppressed_duplicate_paragraphs': ctx.get('dup_para', 0), 'eligible_candidates': all_count, 'top_candidates': [{'file': c['file'], 'paragraph': c['i'], 'score': c['score'], 'matched_terms': c['matched'], 'authority': c['p']['authority']} for c in candidates[:5]]}}
+    qres = {'id': qid, 'question': qtext, 'status': status, 'answer': answer, 'short_answer': short_answer, 'claims': claims, 'citations': [c['id'] for c in cites], 'confidence': confidence, 'coverage': coverage, 'matched_terms': matched_terms, 'missing_terms': missing_terms, 'historical': bool(historical_used or any(c['historical'] for c in cites)), 'evidence_summary': evidence_summary(cites), 'missing_evidence': missing_evidence, 'uncertainties': uncertainties, 'search_log': {'mode': mode, 'explicit_versions': explicit, 'history_intent': bool(qi['history']), 'scope_files': sorted(allowed_files) if allowed_files is not None else None, 'searched_paragraphs': searched, 'skipped_inactive_paragraphs': skipped_inactive, 'suppressed_duplicate_paragraphs': ctx.get('dup_para', 0), 'eligible_candidates': all_count, 'top_candidates': [{'file': c['file'], 'paragraph': c['i'], 'score': c['score'], 'matched_terms': c['matched'][:8], 'authority': c['p']['authority']} for c in candidates[:3]]}}
     return qres, cites
 
 

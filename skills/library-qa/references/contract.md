@@ -2,7 +2,7 @@
 
 ## 1. 输入识别（case.json）
 
-- 库路径键：`library_root`、`library_dir`、`library_path`、`library`、`materials_dir`、`materials_root`、`materials`、`corpus_dir`、`corpus`、`files_dir`、`documents_dir`、`docs_dir`、`input_dir`、`root_dir`、`root`、`workspace`。值可为目录字符串、清单文件路径、条目列表或 `{root, files, metadata, aliases, permissions, questions}` 对象。
+- 库路径键（按优先级依次尝试，先到先得，大小写不敏感）：`library_root`、`library_dir`、`library_path`、`library`、`materials_dir`、`materials_root`、`materials`、`materials_path`、`corpus_dir`、`corpus`、`files_dir`、`files_root`、`documents_dir`、`docs_dir`、`data_dir`、`input_dir`、`root_dir`、`root`、`workspace`。值可为目录字符串、清单文件路径、条目列表或 `{root, files, metadata, aliases, permissions, questions}` 对象。指向文件系统根或 case 目录严格祖先的目录会被拒绝并记 `library_key_skipped_not_library_root`；根目录即 case 目录时自动跳过 `case.json`、`task.md`、`expected.json`、`answers.json`、`schema.json`。
 - 条目键：`files`、`documents`、`docs`、`entries`、`records`、`library_files`、`items`（元素可为路径字符串或含 `path`/`file`/`filename`/`relpath` 与 `metadata` 的对象）。
 - 元数据键：`metadata`、`meta`、`file_metadata`、`catalog`、`catalog_metadata`（路径→元数据映射）。
 - 别名键：`aliases`、`alias_map`、`duplicate_aliases`。权限键：`permissions`、`access`、`restrictions`、`restricted`、`denied`、`blocked`、`unreadable`、`inaccessible`、`restricted_files`。
@@ -27,8 +27,8 @@
 - `operations[]`：`step`（从 1 连续递增）、`action`（load_case、scan_library、relate_versions_and_duplicates、build_index、answer_question、requested_operation、apply_authored_answer）、`target`、`result`、`detail`（确定性，无时间戳）。
 - `failures_and_recovery`：`failures[]`、`recoveries[]`、`gaps[]`、`skipped[]`、`conflicts[]`、`insufficient[]`。
 - `uncertainty`：`overall_level`（none | low | medium | high）、`items[]`、`questions_with_uncertainty[]`。
-- `contract_coverage`：每个契约字段 → `present` | `aliased_from:<字段>` | `derived_from:<路径>` | `unfilled_placeholder`；`contract_fields` 为契约字段顺序列表。`verify` 校验 state 与顶层值是否一致（`contract_coverage_mismatch`）。
-- `run_log`：`tool`、`schema_version`、`mode`（auto | auto+overlay | overlay）、`case_file`、`question_count`、`library_counts`、`warnings`、`unfilled_contract_fields`、`limitations`、`verify{ok, errors, warnings, checks}`，叠加后另有 `overlay_questions`。
+- `contract_coverage`：每个契约字段 → `present` | `aliased_from:<字段>` | `derived_from:<路径>` | `unfilled_placeholder`；`contract_fields` 为契约字段顺序列表。`verify` 校验 state 与顶层值是否一致（`contract_coverage_mismatch`）。若契约给出模板对象（`{fields: {name: example}}` 或直接以字段名为键的对象），别名/派生值会按模板容器类型改形：模板为列表而值为对象时取主体列表（`entries`/`items`/`actions`/`files`/`citations`/`questions`/`notes`/`groups`/`members`/`unresolved` 中首个列表），模板为对象而值为列表时包为 `{"items": [...]}`。
+- `run_log`：`tool`、`schema_version`、`mode`（auto | auto+overlay | overlay）、`case_file`、`question_count`、`library_counts`、`warnings`、`unfilled_contract_fields`、`limitations`、`verify{ok, errors, warnings, checks}`，叠加后另有 `overlay_questions`；诚实兜底（占位或错误降级）另有 `stage`（in_progress | input_error | internal_error | unhandled_error）与 `error`（错误摘要或 null）。
 - `limitations[]`：本技能已知限制。
 
 ## 3. 契约字段处理
@@ -40,16 +40,17 @@
 
 | 命令 | 作用 | 退出码 |
 |---|---|---|
+| `lq.py`（无参数） | 等价于 `run`：读默认 case、写默认输出（Harness 零参数默认命令） | 同 `run` |
 | `inspect CASE [--library DIR]` | 打印 case 自动识别摘要 | 0；输入错误 2 |
 | `scan CASE [--library DIR] [--out F]` | 打印资料库清单摘要 | 0；输入错误 2 |
-| `run CASE --out DIR [--library DIR] [--answers F]` | 生成 result.json、report.md 并自查 | 自查通过 0，否则 1；输入错误 2 |
+| `run [CASE] [--out DIR] [--library DIR] [--answers F]` | 生成 result.json、report.md 并自查。`CASE` 缺省按 `/input/case.json`、`input/case.json`、`/app/input/case.json`、`case.json`、`work/case.json`、`/app/work/case.json` 取首个存在者（POSIX 才使用 `/...` 绝对路径）；`--out` 缺省为 `/app/output`（无 `/app` 时为 `./output`） | 写出 result.json 即 0（含内部错误降级）；输入错误写诚实兜底并返回 2；参数错误 2 |
 | `overlay CASE --result R --answers A [--library DIR] [--out DIR]` | 叠加人工答案，校验并自查后写回 | 成功 0；校验/自查失败 2（不写回） |
 | `verify CASE --result R [--library DIR]` | 打印自查报告 JSON | 通过 0，发现错误 1，输入错误 2 |
 | `bench CASE [--library DIR] [--expected F] [--out F]` | 朴素基线 vs 本技能 指标表 | 0；输入错误 2 |
 | `demo --out DIR [--sample DIR]` | 运行自带虚构样例并输出基线对照 | 0；输入错误 2 |
 
-- 通用错误：`library-qa error: ...` 写到 stderr，退出码 2（如文件缺失、JSON 语法错误、字段缺失）。
-- `verify` 报告：`{ok, errors[], warnings[], checks[{name, ok, errors}], stats{files_checked, citations_checked, questions_checked, errors, warnings}}`；`checks` 名称依次为 `case_id`、`contract_fields`、`contract_coverage`、`library_inventory`、`citations`、`questions`、`structure`、`derived_sections`。
+- 通用错误：`library-qa error: ...` 写到 stderr，退出码 2（如文件缺失、JSON 语法错误、字段缺失）。`run` 遇输入错误时仍写出诚实兜底 `result.json`（`blocked` 或 `partial`，不确定项 `input_error`，契约字段 null 占位）并提示；遇未预期异常写 `partial` 兜底（`skill_internal_error`），兜底写出成功时返回 0，stderr 打印异常类型与消息。
+- `verify` 报告：`{ok, errors[], warnings[], checks[{name, ok, errors}], stats{files_checked, citations_checked, questions_checked, errors, warnings}}`；`checks` 名称依次为 `case_id`、`contract_fields`、`contract_coverage`、`library_inventory`、`citations`、`questions`、`structure`、`derived_sections`。`verify` 自身异常被包装为 `{ok: false, errors: ["verify_internal_error: ..."]}` 而不崩溃；`run` 的自查若为此类内部错误，保留原状态并追加 `verify_unavailable`，若是真实自查错误，状态降为 `partial` 并追加 `self_verify_failed`（同步更新 `summary.status`）。
 
 ## 5. answers.json（overlay）
 

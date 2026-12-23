@@ -3,6 +3,7 @@
 ## 1. 资料扫描与分类
 
 - 遍历：`os.walk` 不跟随符号链接，跳过隐藏文件/目录；资料库根下的 `metadata.json`/`manifest.json`/`index.json`/`library.json`/`inventory.json` 视为角色清单（提供元数据/别名/权限/条目），不计入文档清单。
+- 根目录选择：case 中的库目录键按 `library_root`、`library_dir`、`library_path`、`library`、`materials_dir`/`materials_root`/`materials`/`materials_path`、`corpus_dir`/`corpus`、`files_dir`/`files_root`、`documents_dir`/`docs_dir`、`data_dir`、`input_dir`、`root_dir`/`root`/`workspace` 的固定优先级依次尝试（先到先得，大小写不敏感）；指向文件系统根或 case 目录严格祖先的目录被跳过并记 `library_key_skipped_not_library_root`。资料库根解析为 case 目录本身时，根下的 `case.json`、`task.md`、`expected.json`、`answers.json`、`schema.json` 自动跳过（`skip_rel`）。
 - 文件类型 kind：markdown、text、csv/tsv、json、jsonl、html、xml、docx、xlsx、pptx、pdf、image、other。
 - 元数据字段归一化：title、authors、year、date、version、status、doc_id/doc_group、alias_of、supersedes、superseded_by、tags、source、notes 等。优先级：清单条目 > 侧车 metadata.json > 文档内嵌（YAML front matter / `Key: value` 头部 / Office 属性）> 文件名。
 - 权限：来自清单 `permissions`/`restricted` 或元数据 `restricted`/`readable=false`/`access=restricted` 等。受限文件只做 `stat`，**不读取字节内容**：`sha256=null`、`hash_status=skipped_permission`、`permission=restricted`、`authority=unavailable`，在 `library.gaps` 中记为 `permission_restricted`。
@@ -57,7 +58,7 @@ PDF 抽取顺序：系统 `pdftotext`（若可用）→ 同名 `.txt`/`.ocr.txt`
 ## 6. 不确定项代码
 
 - 问题级：insufficient_evidence、partial_coverage、evidence_conflict、historical_version_used、newer_version_exists、no_historical_version_found、version_not_found、permission_restricted、scanned_no_text、encrypted_pdf、missing_file、empty_file、unreadable_file、scope_not_found、empty_library、question_processing_error。
-- 运行级：contract_field_unfilled、operation_request_limited、empty_library、self_verify_failed、scan_warning。
+- 运行级：contract_field_unfilled、operation_request_limited、empty_library、self_verify_failed、verify_unavailable、run_in_progress、input_error、skill_internal_error、scan_warning。
 - 检索/空问题：empty_query（检索请求为空文本）、empty_question（空问题，问题级附 empty_query 与 insufficient_evidence）、no_search_hits（检索请求无命中）、historical_version_used、no_historical_version_found。
 - 操作请求：不新增问题级代码；被拒绝/不支持的操作在 `operation_requests[]` 中标 `refused`/`unsupported`，并追加运行级 `operation_request_limited`。
 - 每项含 `code`/`level`（low|medium|high）/`message`，可选 `file`、`question_id`、`overlap_terms`、`missing_terms`、`conflicts`。
@@ -65,6 +66,7 @@ PDF 抽取顺序：系统 `pdftotext`（若可用）→ 同名 `.txt`/`.ocr.txt`
 ## 7. 输出卫生
 
 - `result.json` 只写相对路径（资料库根记为 `.`），不写本机绝对路径、时间戳或随机数；同一输入重复运行应得到字节一致的结果。
+- JSON 采用确定性紧凑可读格式（短标量与短容器与键同行，长容器逐键换行，键顺序固定，UTF-8 无 BOM），在保持 diff 可读的同时控制体积（样例 result.json 约 93KB）。
 - 受限文件的内容永不出现在 result.json、report.md、日志或引用中。
 - 回答文本内联引用：`answered`/`partial`/`conflict` 的每个证据句后附 `[cNNN]`（可与多条引用并列 `[c001, c002]`），`verify` 对缺失标记给出 `answer_missing_citation_marker` 警告。
 
@@ -76,11 +78,13 @@ PDF 抽取顺序：系统 `pdftotext`（若可用）→ 同名 `.txt`/`.ocr.txt`
 - 多文档冲突：`conflict`，双方引用都保留并在 `claims[].stance=conflicting` 标注，`answer` 末尾附全部 `[cNNN]`，附 `evidence_conflict`。
 - 超长文档：见 §1 读取上限，登记 `too_large`/`oversized_file` 缺口，不参与检索，问题涉及时按缺口联动给出不确定项。
 - 操作请求：变更类（delete/remove/purge/overwrite/move/rename/edit 等）一律 `refused`；可映射到只读步骤的记 `performed`；其余记 `unsupported`；输入资料库始终只读。
+- 运行兜底：`run` 启动即写诚实占位（`status=partial`、`run_in_progress`、契约字段 null 占位），结束时覆盖；输入错误（缺失/非 JSON/非对象）写诚实兜底（能解析出 case 对象时为 `partial`，否则 `blocked`，不确定项 `input_error`）并返回 2；未预期异常写 `partial` 兜底（`skill_internal_error`）并返回 0（兜底写出成功时）。`verify` 内部异常转为结构化 `verify_internal_error`；`run` 遇此保留原状态并记 `verify_unavailable`（不降级），只有真实自查错误才降为 `partial` 并记 `self_verify_failed`。
+- 检索体积上限：显式 `searches` 请求每个 `top_k` 上限 5；由问题派生的 `s-<qid>` 请求每个上限 3；`search_log.top_candidates` 最多 3 条且每条 `matched_terms` 最多 8 个。
 
 ## 9. 派生章节
 
 - `summary`：问题状态计数、引用总数与逐字子串引用数、文件/可检索/权威/受限计数、重复/别名/版本族/行政备注/缺口/警告计数、文件类型分布。
-- `metadata`：`fields[]`（每字段出现文件数与样例值）、`field_names[]`、`by_file{}`、`sources[]`、`admin_version_notes[]`。
+- `metadata`：`fields[]`（每字段出现文件数与样例值）、`field_names[]`、`by_file{}`（title/authors/date/year/version/status/doc_group/source/doi/tags/type/permission）、`sources[]`、`admin_version_notes[]`。
 - `permissions`：`policy=restricted_sources_are_never_read`、`restricted_files[]`、`unreadable_files[]`、`by_file{}`、`counts{}`。
 - `index`：`query_mode`、`indexed_files[]`（含 sha256/authority/version_state/version/doc_group/paragraphs）、`excluded_files[]`（含 reason）、计数、词表规模、字段列表与阈值。
 - `search_results`：`source`（search_requests | questions）、`requested`、`entries[]`、`counts{requests, with_hits, no_match, total_hits}`；每个命中均可用 `verify` 重新抽取核对。

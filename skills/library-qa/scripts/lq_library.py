@@ -330,7 +330,7 @@ def _diff_family(fam, paras):
         diffs.append({'from': a['path'], 'to': b['path'], 'added': added, 'removed': removed, 'changed': changed, 'changed_total': added + removed + changed, 'sample': samples})
     return diffs
 
-def scan_library(root, entries=None, meta_overrides=None, aliases=None, permissions=None, warnings=None, notes=None):
+def scan_library(root, entries=None, meta_overrides=None, aliases=None, permissions=None, warnings=None, notes=None, skip_rel=None):
     root = Path(root)
     entries = list(entries or [])
     meta_overrides = dict(meta_overrides or {})
@@ -338,6 +338,7 @@ def scan_library(root, entries=None, meta_overrides=None, aliases=None, permissi
     permissions = dict(permissions or {})
     warnings = list(warnings or [])
     input_notes = list(notes or [])
+    skip_set = set(skip_rel or [])
     failures = []
     files = []
     paras = {}
@@ -393,6 +394,8 @@ def scan_library(root, entries=None, meta_overrides=None, aliases=None, permissi
                 failures.append({'code': 'manifest_read_error', 'path': rel, 'message': exc.__class__.__name__})
             continue
         if dir_rel == '.' and low in lq_io.CASE_NAMES:
+            continue
+        if dir_rel == '.' and (low in lq_io.EXTRA_SKIP or rel in skip_set):
             continue
         if name.startswith('.') or any(part.startswith('.') for part in Path(rel).parts):
             failures.append({'code': 'hidden_skipped', 'path': rel, 'message': 'hidden files are not indexed'})

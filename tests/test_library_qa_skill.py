@@ -783,7 +783,17 @@ class TestMechanics(SkillTestBase):
         self.assertEqual(cp.returncode, 2)
         self.assertIn('library-qa error:', cp.stderr)
         self.assertIn('invalid JSON', cp.stderr)
-        self.assertFalse((self.tmp / 'o1' / 'result.json').exists())
+        # v3: an honest fallback result is still written so a valid result.json always exists
+        fb_path = self.tmp / 'o1' / 'result.json'
+        self.assertTrue(fb_path.exists())
+        fb = json.loads(fb_path.read_text('utf8'))
+        self.assertEqual(fb['status'], 'blocked')
+        self.assertEqual(fb['case_id'], 'bad')
+        self.assertEqual(fb['uncertainty']['items'][0]['code'], 'input_error')
+        self.assertEqual(fb['summary']['status'], 'blocked')
+        self.assertEqual(fb['run_log']['stage'], 'input_error')
+        self.assertTrue((self.tmp / 'o1' / 'report.md').exists())
+        self.assertIn('wrote an honest partial result.json', cp.stderr)
         cp = run_lq(['inspect', self.tmp / 'missing_case.json'])
         self.assertEqual(cp.returncode, 2)
         self.assertIn('library-qa error:', cp.stderr)
@@ -1167,6 +1177,191 @@ class TestInputDrivenOutputs(SkillTestBase):
         self.assertNotIn('lib-b', rca)
         self.assertIn('lib-b', rcb)
         self.assertNotIn('lib-a', rcb)
+
+
+class TestHarnessV3Behavior(SkillTestBase):
+    def test_29_zero_arg_default_and_optional_args(self):
+        work = self.tmp / 'work'
+        materialize_sample(work / 'input')
+        cp = run_lq([], cwd=work)
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        out = work / 'output' / 'result.json'
+        self.assertTrue(out.is_file())
+        self.assertTrue((work / 'output' / 'report.md').is_file())
+        first = json.loads(out.read_text('utf8'))
+        self.assertEqual(first['case_id'], 'sample-aldergrove-001')
+        self.assertEqual(first['status'], 'complete')
+        self.assertTrue(first['run_log']['verify']['ok'], first['run_log']['verify'].get('errors'))
+        self.assertEqual(len(first['citations']), 6)
+        # explicit case without --out writes ./output relative to the working directory
+        work2 = self.tmp / 'work2'
+        work2.mkdir()
+        cp2 = run_lq(['run', work / 'input' / 'case.json'], cwd=work2)
+        self.assertEqual(cp2.returncode, 0, cp2.stderr[-600:])
+        second_path = work2 / 'output' / 'result.json'
+        self.assertTrue(second_path.is_file())
+        self.assertEqual(second_path.read_text('utf8'), out.read_text('utf8'))
+
+    def test_30_search_caps_and_compact_result(self):
+        # derived per-question search entries are capped at 3 hits
+        work = self.tmp / 'cap'
+        materialize_sample(work / 'input')
+        out = self.tmp / 'capout'
+        cp = run_lq(['run', work / 'input' / 'case.json', '--out', out])
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        text = (out / 'result.json').read_text('utf8')
+        res = json.loads(text)
+        self.assertTrue(res['run_log']['verify']['ok'], res['run_log']['verify'].get('errors'))
+        self.assertEqual(res['search_results']['source'], 'questions')
+        derived = res['search_results']['entries']
+        self.assertTrue(derived)
+        for e in derived:
+            self.assertLessEqual(len(e.get('hits') or []), 3)
+        for rec in res['metadata']['by_file'].values():
+            self.assertNotIn('keys', rec)
+        self.assertLess(len(text.encode('utf8')), 120000)
+        self.assertGreater(len(text.encode('utf8')), 20000)
+        for q in res['questions']:
+            cands = (q.get('search_log') or {}).get('top_candidates') or []
+            self.assertLessEqual(len(cands), 3)
+            for cand in cands:
+                self.assertLessEqual(len(cand.get('matched_terms') or []), 8)
+        # explicit search requests accept a larger top_k but are capped at 5 hits
+        case = json.loads((work / 'input' / 'case.json').read_text('utf8'))
+        case['searches'] = [{'id': 'sx', 'query': 'soil pH plots', 'top_k': 10}]
+        (work / 'input' / 'case.json').write_text(json.dumps(case, ensure_ascii=False, indent=2), encoding='utf8', newline='\n')
+        out2 = self.tmp / 'capout2'
+        cp2 = run_lq(['run', work / 'input' / 'case.json', '--out', out2])
+        self.assertEqual(cp2.returncode, 0, cp2.stderr[-600:])
+        res2 = json.loads((out2 / 'result.json').read_text('utf8'))
+        self.assertTrue(res2['run_log']['verify']['ok'], res2['run_log']['verify'].get('errors'))
+        entries = {e['id']: e for e in res2['search_results']['entries']}
+        self.assertIn('sx', entries)
+        self.assertLessEqual(len(entries['sx']['hits']), 5)
+        self.assertGreaterEqual(len(entries['sx']['hits']), 1)
+
+
+    def test_31_internal_error_writes_honest_partial(self):
+        case_path, lib = make_case(self.tmp / 'boom', {'a.md': '# A\n\nThe pump pressure was 12 bar.\n'},
+                                   {'case_id': 'boom-1', 'library': 'library', 'questions': ['What was the pump pressure?'],
+                                    'output_contract': {'required_fields': ['case_id', 'status', 'questions', 'citations', 'extra_summary']}})
+        out = self.tmp / 'boomout'
+        code = ("import sys\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "import lq, lq_answer\n"
+                "def boom(*a, **k):\n"
+                "    raise RuntimeError('boom')\n"
+                "lq_answer.answer_questions = boom\n"
+                "sys.exit(lq.main(['run', sys.argv[2], '--out', sys.argv[3]]))\n")
+        cp = subprocess.run([sys.executable, '-B', '-X', 'utf8', '-c', code, str(SCRIPTS), str(case_path), str(out)], capture_output=True, encoding='utf8', timeout=180)
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        self.assertIn('RuntimeError: boom', cp.stderr)
+        self.assertIn('honest partial', cp.stderr)
+        res = json.loads((out / 'result.json').read_text('utf8'))
+        self.assertEqual(res['case_id'], 'boom-1')
+        self.assertEqual(res['status'], 'partial')
+        self.assertEqual(res['summary']['status'], 'partial')
+        codes = [i.get('code') for i in res['uncertainty']['items']]
+        self.assertIn('skill_internal_error', codes)
+        self.assertIn('extra_summary', res)
+        self.assertIsNone(res['extra_summary'])
+        self.assertEqual(res['contract_coverage']['extra_summary'], 'unfilled_placeholder')
+        self.assertEqual(res['contract_coverage']['case_id'], 'present')
+        self.assertEqual(res['run_log']['stage'], 'internal_error')
+        self.assertFalse(res['run_log']['verify']['ok'])
+        self.assertEqual(res['questions'], [])
+        self.assertEqual(res['citations'], [])
+        for key in ('library', 'permissions', 'index', 'metadata', 'recovery', 'search_results', 'summary', 'limitations'):
+            self.assertIn(key, res)
+        vp = run_lq(['verify', case_path, '--result', out / 'result.json'])
+        self.assertEqual(vp.returncode, 1)
+        self.assertNotIn('Traceback', vp.stderr)
+        vrep = json.loads(vp.stdout)
+        self.assertFalse(vrep['ok'])
+
+    def test_32_root_priority_and_ancestor_guard(self):
+        prio = self.tmp / 'prio'
+        write_files(prio, {'workspace/decoy.md': '# Decoy\n\nThe dummy value was 1.\n',
+                           'library/a.md': '# Reactor\n\nThe reactor coolant pressure was 155 bar during the test.\n'})
+        case_path = prio / 'case.json'
+        case_path.write_text(json.dumps({'case_id': 'prio-1', 'workspace': 'workspace', 'library': 'library',
+                                         'questions': ['What was the reactor coolant pressure during the test?']}, ensure_ascii=False, indent=2), encoding='utf8', newline='\n')
+        out = self.tmp / 'prio_out'
+        cp = run_lq(['run', case_path, '--out', out])
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        res = json.loads((out / 'result.json').read_text('utf8'))
+        self.assertTrue(res['run_log']['verify']['ok'], res['run_log']['verify'].get('errors'))
+        self.assertEqual([f['path'] for f in res['library']['files']], ['a.md'])
+        self.assertEqual(res['questions'][0]['status'], 'answered')
+        self.assertIn('155 bar', res['questions'][0]['answer'])
+        guard = self.tmp / 'ancestor'
+        write_files(guard, {'library/b.md': '# Valve\n\nThe valve torque was 45 Nm.\n'})
+        gcase = guard / 'case.json'
+        gcase.write_text(json.dumps({'case_id': 'guard-1', 'root': '..', 'questions': ['What was the valve torque?']}, ensure_ascii=False, indent=2), encoding='utf8', newline='\n')
+        gout = self.tmp / 'guard_out'
+        cp2 = run_lq(['run', gcase, '--out', gout])
+        self.assertEqual(cp2.returncode, 0, cp2.stderr[-600:])
+        gres = json.loads((gout / 'result.json').read_text('utf8'))
+        self.assertIn('library_key_skipped_not_library_root', ' '.join(gres['library']['warnings']))
+        self.assertEqual(gres['library']['counts']['files'], 1)
+        self.assertEqual(gres['questions'][0]['status'], 'answered')
+        self.assertIn('45 Nm', gres['questions'][0]['answer'])
+
+    def test_33_root_equals_case_dir_skips_harness_files(self):
+        flat = self.tmp / 'flat'
+        write_files(flat, {'a.md': '# Notes\n\nThe drying oven temperature was held at 105 C during the test.\n',
+                           'task.md': '# Task\n\nAnswer the question.\n',
+                           'expected.json': '{"status": "answered"}\n'})
+        cpath = flat / 'my_input.json'
+        cpath.write_text(json.dumps({'case_id': 'flat-1', 'library': '.', 'questions': ['What temperature was the drying oven held at during the test?']}, ensure_ascii=False, indent=2), encoding='utf8', newline='\n')
+        out = self.tmp / 'flat_out'
+        cp = run_lq(['run', cpath, '--out', out])
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        res = json.loads((out / 'result.json').read_text('utf8'))
+        self.assertTrue(res['run_log']['verify']['ok'], res['run_log']['verify'].get('errors'))
+        self.assertEqual([f['path'] for f in res['library']['files']], ['a.md'])
+        self.assertEqual(res['questions'][0]['status'], 'answered')
+        self.assertIn('105 C', res['questions'][0]['answer'])
+
+    def test_34_verify_is_structured_when_result_is_malformed(self):
+        case_path, lib = make_case(self.tmp / 'mal', {'a.md': '# A\n\nSample mass was 3 g.\n'}, {'case_id': 'mal-1', 'library': 'library', 'questions': ['What was the sample mass?']})
+        weird = self.tmp / 'weird.json'
+        weird.write_text('[1, 2, 3]', encoding='utf8')
+        cp = run_lq(['verify', case_path, '--result', weird])
+        self.assertEqual(cp.returncode, 1)
+        self.assertNotIn('Traceback', cp.stderr)
+        rep = json.loads(cp.stdout)
+        self.assertFalse(rep['ok'])
+        self.assertTrue(rep['errors'])
+        bad2 = self.tmp / 'bad2.json'
+        bad2.write_text(json.dumps({'case_id': 'mal-1', 'status': 'complete', 'questions': 'oops', 'library': 5, 'citations': {'x': 1}, 'run_log': [], 'uncertainty': 'x', 'summary': 3, 'permissions': [], 'index': 'x', 'metadata': 7, 'recovery': None, 'search_results': []}), encoding='utf8')
+        cp2 = run_lq(['verify', case_path, '--result', bad2])
+        self.assertEqual(cp2.returncode, 1)
+        self.assertNotIn('Traceback', cp2.stderr)
+        rep2 = json.loads(cp2.stdout)
+        self.assertFalse(rep2['ok'])
+        self.assertTrue(rep2['errors'])
+        for key in ('ok', 'errors', 'warnings', 'checks'):
+            self.assertIn(key, rep2)
+        self.assertIsInstance(rep2['warnings'], list)
+        self.assertIsInstance(rep2['checks'], list)
+
+    def test_35_contract_template_container_coercion(self):
+        case_path, lib = make_case(self.tmp / 'coerce', {'a.md': '# A\n\nThe oven was set to 70 C.\n'},
+                                   {'case_id': 'coerce-1', 'library': 'library', 'questions': ['What temperature was the oven set to?'],
+                                    'output_contract': {'fields': {'answers': {}, 'sources': []}}})
+        out = self.tmp / 'coerce_out'
+        cp = run_lq(['run', case_path, '--out', out])
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        res = json.loads((out / 'result.json').read_text('utf8'))
+        self.assertTrue(res['run_log']['verify']['ok'], res['run_log']['verify'].get('errors'))
+        self.assertEqual(res['status'], 'complete')
+        self.assertIsInstance(res['answers'], dict)
+        self.assertEqual(len(res['answers']['items']), 1)
+        self.assertEqual(res['answers']['items'][0]['id'], 'q1')
+        self.assertEqual(res['contract_coverage']['answers'], 'aliased_from:questions')
+        self.assertIsInstance(res['sources'], list)
+        self.assertEqual(res['contract_coverage']['sources'], 'aliased_from:citations')
 
 
 if __name__ == '__main__':

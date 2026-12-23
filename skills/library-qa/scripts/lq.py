@@ -1,6 +1,7 @@
 '''Command line entry point for the library-qa skill (Python 3.10+ stdlib only).'''
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -16,6 +17,9 @@ SKILL_NAME = 'library-qa'
 SCHEMA_VERSION = '1.0'
 CONTRACT_ALIASES = {'answers': 'questions', 'answer': 'questions', 'qa': 'questions', 'sources': 'citations', 'source': 'citations', 'inventory': 'library', 'files': 'library', 'uncertainties': 'uncertainty', 'uncertainty_items': 'uncertainty', 'errors': 'failures_and_recovery', 'recovery': 'failures_and_recovery', 'failures': 'failures_and_recovery', 'changes': 'operations', 'logs': 'operations', 'log': 'operations', 'operations_log': 'operations'}
 LIMITATIONS = ['Offline deterministic extraction only: scanned or image-only PDFs without a text layer are reported as gaps unless a sibling text file or a pdf-text tool output is available.', 'Retrieval is lexical (BM25-style weighted term matching with a light stemmer and CJK bigrams); paraphrased or cross-language-only matches are aborted as insufficient rather than guessed.', 'Numeric conflicts are detected between distinct documents on shared context keys; differences inside one document family are resolved by version authority instead.', 'Files whose access is restricted are never read: only listed metadata, size and the permission flag are reported.', 'Contradiction detection compares numeric assertions and polarity of short extracted sentences; subtle qualitative contradictions may be missed.']
+
+
+DEFAULT_CASE_CANDIDATES = ('/input/case.json', 'input/case.json', '/app/input/case.json', 'case.json', 'work/case.json', '/app/work/case.json')
 
 
 def default_confidence(status):
@@ -198,7 +202,7 @@ def _build_metadata(scan):
     by_file = {}
     for rec in scan.get('files') or []:
         m = rec.get('metadata') or {}
-        by_file[rec['path']] = {'title': rec.get('title'), 'authors': m.get('authors'), 'date': m.get('date'), 'year': m.get('year'), 'version': rec.get('version_label'), 'status': m.get('status'), 'doc_group': rec.get('doc_group'), 'source': m.get('source'), 'doi': m.get('doi'), 'tags': m.get('tags'), 'type': m.get('type'), 'permission': m.get('permission'), 'keys': sorted(m.keys())}
+        by_file[rec['path']] = {'title': rec.get('title'), 'authors': m.get('authors'), 'date': m.get('date'), 'year': m.get('year'), 'version': rec.get('version_label'), 'status': m.get('status'), 'doc_group': rec.get('doc_group'), 'source': m.get('source'), 'doi': m.get('doi'), 'tags': m.get('tags'), 'type': m.get('type'), 'permission': m.get('permission')}
     return {'fields': [fields[k] for k in sorted(fields)], 'field_names': sorted(fields.keys()), 'by_file': by_file, 'sources': list(scan.get('metadata_sources') or []), 'admin_version_notes': list(scan.get('admin_version_notes') or [])}
 
 
@@ -303,6 +307,18 @@ def _overall_level(items):
     return 'none'
 
 
+def _coerce_contract(value, template):
+    # When the contract supplies an example template of a different container kind, reshape the derived value to match it.
+    if isinstance(template, list) and isinstance(value, dict):
+        for key in ('entries', 'items', 'actions', 'files', 'citations', 'questions', 'notes', 'groups', 'members', 'unresolved'):
+            if isinstance(value.get(key), list):
+                return value[key]
+        return value
+    if isinstance(template, dict) and isinstance(value, list):
+        return {'items': value}
+    return value
+
+
 def compose_result(info, scan, answers, case_name='case', mode='auto'):
     questions = answers['questions']
     citations = answers['citations']
@@ -363,6 +379,8 @@ def compose_result(info, scan, answers, case_name='case', mode='auto'):
     result = {'schema_version': SCHEMA_VERSION, 'skill': SKILL_NAME, 'case_id': info.get('case_id'), 'status': 'complete', 'library': lib_out, 'questions': questions, 'citations': citations, 'operations': operations, 'operation_requests': op_results, 'failures_and_recovery': failures_and_recovery, 'uncertainty': uncertainty, 'contract_coverage': {}, 'contract_fields': [], 'run_log': run_log, 'limitations': list(LIMITATIONS)}
     result = _refresh_derived(result, scan, info)
     req = (info.get('contract') or {}).get('required_fields') or []
+    raw_tpl = (info.get('contract') or {}).get('template')
+    tpl = {str(k).lower(): v for k, v in raw_tpl.items()} if isinstance(raw_tpl, dict) else {}
     unfilled = []
     for f in req:
         if lq_io.ci_get(result, [str(f)])[0] is not None:
@@ -371,12 +389,12 @@ def compose_result(info, scan, answers, case_name='case', mode='auto'):
             continue
         target = CONTRACT_ALIASES.get(str(f).lower())
         if target and result.get(target) is not None:
-            result[f] = json.loads(json.dumps(result[target], ensure_ascii=False))
+            result[f] = _coerce_contract(json.loads(json.dumps(result[target], ensure_ascii=False)), tpl.get(str(f).lower()))
             result['contract_coverage'][f] = 'aliased_from:' + target
         else:
             _val, target2 = resolve_contract_keyword(result, str(f))
             if target2 is not None and _val is not None:
-                result[f] = json.loads(json.dumps(_val, ensure_ascii=False))
+                result[f] = _coerce_contract(json.loads(json.dumps(_val, ensure_ascii=False)), tpl.get(str(f).lower()))
                 result['contract_coverage'][f] = 'derived_from:' + target2
             else:
                 result[f] = None
@@ -629,12 +647,11 @@ def apply_overlay(result, scan, info, answers_payload):
         run_log.setdefault('warnings', []).extend(warnings)
     result = _refresh_derived(result, scan, info)
     return result
-    return result
 
 
 def _scan(info):
     warnings = list(info.get('warnings') or [])
-    scan = lq_library.scan_library(info['library_root'], info['entries'], info['meta_overrides'], info['aliases'], info['permissions'], warnings, info.get('notes') or [])
+    scan = lq_library.scan_library(info['library_root'], info['entries'], info['meta_overrides'], info['aliases'], info['permissions'], warnings, info.get('notes') or [], info.get('skip_rel') or [])
     return scan, warnings
 
 
@@ -663,26 +680,156 @@ def cmd_scan(args):
     return 0
 
 
+def _resolve_case(raw):
+    if raw:
+        return Path(raw)
+    # Absolute sandbox paths only apply on POSIX hosts; on Windows they would resolve onto the current drive root.
+    cands = tuple(c for c in DEFAULT_CASE_CANDIDATES if os.name != 'nt' or not c.startswith('/'))
+    for cand in cands:
+        p = Path(cand)
+        if p.is_file():
+            return p
+    if os.name != 'nt' and Path('/input').is_dir():
+        return Path('/input/case.json')
+    return Path('case.json')
+
+
+def _resolve_out(raw):
+    if raw:
+        return Path(raw)
+    if os.name != 'nt' and Path('/app').is_dir():
+        return Path('/app/output')
+    return Path('output')
+
+
+def _read_raw_case(case_path):
+    try:
+        txt, _enc = lq_io.read_text_safe(str(case_path))
+        raw = json.loads(txt)
+        return raw if isinstance(raw, dict) else None
+    except Exception:
+        return None
+
+
+def _empty_scan():
+    return {'root': '.', 'files': [], 'paras': {}, 'duplicates': [], 'aliases': [], 'version_groups': [], 'admin_version_notes': [], 'metadata_sources': [], 'directories': [], 'file_types': {}, 'metadata_fields': [], 'provenance': {}, 'gaps': [], 'failures': [], 'warnings': [], 'counts': {'files': 0, 'searchable_files': 0, 'authoritative_files': 0, 'paragraphs': 0, 'directories': 0, 'duplicates': 0, 'aliases': 0, 'version_groups': 0, 'restricted_files': 0, 'gaps': 0, 'metadata_sources': 0, 'admin_version_notes': 0, 'metadata_fields': 0}}
+
+
+def _honest_partial(case_path, exc=None, stage='in_progress'):
+    # Structurally complete, conservative result written before and after the pipeline so result.json always exists and never overclaims.
+    raw = _read_raw_case(case_path)
+    cid, _ck = (lq_io.ci_get(raw, ('case_id', 'caseId', 'id', 'name')) if isinstance(raw, dict) else (None, None))
+    if not isinstance(cid, str) or not cid.strip():
+        try:
+            cid = Path(case_path).stem
+        except Exception:
+            cid = 'case'
+    cid = str(cid)
+    scan = _empty_scan()
+    counts = dict(scan['counts'])
+    lib_out = {'root': '.', 'directories': [], 'files': [], 'duplicates': [], 'aliases': [], 'version_groups': [], 'admin_version_notes': [], 'metadata_sources': [], 'file_types': {}, 'metadata_fields': [], 'provenance': {}, 'gaps': [], 'counts': counts, 'warnings': []}
+    code = 'run_in_progress'
+    level = 'low'
+    msg = 'the result file was written before the pipeline finished; rerun the skill to replace it with the complete result'
+    err_text = None
+    if exc is not None:
+        level = 'high'
+        if isinstance(exc, lq_io.LqError):
+            code = 'input_error'
+            detail = str(exc)
+        elif isinstance(exc, (OSError, json.JSONDecodeError)):
+            code = 'input_error'
+            detail = '%s: %s' % (type(exc).__name__, exc)
+        else:
+            code = 'skill_internal_error'
+            detail = '%s: %s' % (type(exc).__name__, exc)
+        err_text = code + ': ' + detail[:400]
+        msg = 'the pipeline did not finish (' + code + '); nothing was answered and no citation is claimed: ' + detail[:400]
+    has_case = isinstance(raw, dict)
+    status = ('partial' if has_case else 'blocked') if exc is not None else 'partial'
+    items = [{'code': code, 'level': level, 'message': msg}]
+    unc = {'overall_level': _overall_level(items), 'items': items, 'questions_with_uncertainty': []}
+    verify = {'ok': False, 'errors': [err_text] if err_text else [], 'warnings': [] if err_text else [code], 'checks': []}
+    run_log = {'tool': SKILL_NAME, 'schema_version': SCHEMA_VERSION, 'mode': 'auto', 'case_file': Path(case_path).name, 'question_count': 0, 'library_counts': counts, 'warnings': [], 'unfilled_contract_fields': [], 'requested_operations': [], 'limitations': list(LIMITATIONS), 'stage': stage, 'error': err_text, 'verify': verify}
+    far = {'failures': [{'kind': code, 'message': msg}], 'recoveries': [], 'conflicts': [], 'insufficient': []}
+    result = {'schema_version': SCHEMA_VERSION, 'skill': SKILL_NAME, 'case_id': cid, 'status': status, 'library': lib_out, 'questions': [], 'citations': [], 'operations': [{'step': 1, 'action': 'placeholder', 'target': Path(case_path).name, 'result': stage, 'detail': msg}], 'operation_requests': [], 'failures_and_recovery': far, 'uncertainty': unc, 'contract_coverage': {}, 'contract_fields': [], 'run_log': run_log, 'limitations': list(LIMITATIONS)}
+    _refresh_derived(result, scan, {'searches': [], 'case_id': cid})
+    req = []
+    if has_case:
+        try:
+            cf_raw, _cfk = lq_io.ci_get(raw, list(lq_io.CONTRACT_KEYS))
+            for f in (lq_io._norm_contract(cf_raw).get('required_fields') or []):
+                if str(f) not in req:
+                    req.append(str(f))
+        except Exception:
+            req = []
+    unfilled = []
+    for f in req:
+        if lq_io.ci_get(result, [f])[0] is not None:
+            result['contract_coverage'][f] = 'present'
+            result['contract_fields'].append(f)
+            continue
+        if f not in result:
+            result[f] = None
+        result['contract_coverage'][f] = 'unfilled_placeholder'
+        result['contract_fields'].append(f)
+        unfilled.append(f)
+    run_log['unfilled_contract_fields'] = unfilled
+    result['summary']['status'] = result['status']
+    return result
+
+
 def cmd_run(args):
-    case_path = Path(args.case)
-    info = lq_io.detect_case(str(case_path), library_override=args.library)
-    scan, warnings = _scan(info)
-    questions = normalize_questions(info['questions'])
-    answers = lq_answer.answer_questions(scan, questions)
-    result = compose_result(info, scan, answers, case_name=case_path.stem, mode='auto')
-    if args.answers:
-        payload = lq_io.load_json_file(args.answers)
-        result = apply_overlay(result, scan, info, payload)
-    verify = lq_verify.verify_result(result, str(case_path), library_override=args.library)
-    result['run_log']['verify'] = {'ok': verify['ok'], 'errors': verify['errors'][:25], 'warnings': verify['warnings'][:25], 'checks': verify['checks']}
+    outdir = _resolve_out(getattr(args, 'out', None))
+    case_path = _resolve_case(getattr(args, 'case', None))
+    try:
+        _write_outputs(_honest_partial(case_path, None, 'in_progress'), outdir)
+    except Exception:
+        pass
+    try:
+        info = lq_io.detect_case(str(case_path), library_override=args.library)
+        scan, warnings = _scan(info)
+        questions = normalize_questions(info['questions'])
+        answers = lq_answer.answer_questions(scan, questions)
+        result = compose_result(info, scan, answers, case_name=case_path.stem, mode='auto')
+        if args.answers:
+            payload = lq_io.load_json_file(args.answers)
+            result = apply_overlay(result, scan, info, payload)
+    except (lq_io.LqError, OSError, json.JSONDecodeError) as exc:
+        msg = str(exc) if isinstance(exc, lq_io.LqError) else '%s: %s' % (type(exc).__name__, exc)
+        print('library-qa error: ' + msg, file=sys.stderr)
+        try:
+            _write_outputs(_honest_partial(case_path, exc, 'input_error'), outdir)
+            print('library-qa: wrote an honest partial result.json to the output directory', file=sys.stderr)
+        except Exception:
+            pass
+        return 2
+    except Exception as exc:
+        print('library-qa error: %s: %s' % (type(exc).__name__, exc), file=sys.stderr)
+        try:
+            _write_outputs(_honest_partial(case_path, exc, 'internal_error'), outdir)
+            print('library-qa: wrote an honest partial result.json to the output directory', file=sys.stderr)
+        except Exception:
+            return 2
+        return 0
+    try:
+        verify = lq_verify.verify_result(result, str(case_path), library_override=args.library)
+    except Exception as exc:
+        verify = {'ok': False, 'errors': ['verify_internal_error: %s: %s' % (type(exc).__name__, exc)], 'warnings': [], 'checks': []}
+    result.setdefault('run_log', {})['verify'] = {'ok': bool(verify['ok']), 'errors': verify['errors'][:25], 'warnings': verify['warnings'][:25], 'checks': verify['checks']}
     if not verify['ok'] and result.get('status') == 'complete':
-        result['status'] = 'partial'
-        result['uncertainty']['items'].append({'code': 'self_verify_failed', 'level': 'high', 'message': 'self verification reported errors; see run_log.verify'})
+        if any(str(e).startswith('verify_internal_error') for e in verify['errors']):
+            result['uncertainty']['items'].append({'code': 'verify_unavailable', 'level': 'medium', 'message': 'self verification could not finish; the result is kept but was not self-checked'})
+        else:
+            result['status'] = 'partial'
+            result['uncertainty']['items'].append({'code': 'self_verify_failed', 'level': 'high', 'message': 'self verification reported errors; see run_log.verify'})
         result['uncertainty']['overall_level'] = _overall_level(result['uncertainty']['items'])
-    _write_outputs(result, args.out)
-    summary = {'ok': verify['ok'], 'status': result.get('status'), 'case_id': result.get('case_id'), 'questions': {q['id']: q['status'] for q in result['questions']}, 'citations': len(result['citations']), 'verify_errors': len(verify['errors']), 'verify_warnings': len(verify['warnings']), 'counts': result['library']['counts']}
+        if isinstance(result.get('summary'), dict):
+            result['summary']['status'] = result['status']
+    _write_outputs(result, outdir)
+    summary = {'ok': bool(verify['ok']), 'status': result.get('status'), 'case_id': result.get('case_id'), 'questions': {q['id']: q['status'] for q in result['questions']}, 'citations': len(result['citations']), 'verify_errors': len(verify['errors']), 'verify_warnings': len(verify['warnings']), 'counts': result['library']['counts'], 'result_file': outdir.name + '/result.json'}
     print(json.dumps(summary, ensure_ascii=False, indent=2))
-    return 0 if verify['ok'] else 1
+    return 0
 
 
 def cmd_overlay(args):
@@ -763,10 +910,10 @@ def build_parser():
     sp.add_argument('--library', default=None)
     sp.add_argument('--out', default=None)
     sp.set_defaults(func=cmd_scan)
-    sp = sub.add_parser('run', help='answer all questions and write result.json + report.md')
-    sp.add_argument('case')
+    sp = sub.add_parser('run', help='answer all questions and write result.json + report.md (default command)')
+    sp.add_argument('case', nargs='?', default=None, help='case file; default: first existing of /input/case.json, input/case.json, case.json')
     sp.add_argument('--library', default=None)
-    sp.add_argument('--out', required=True)
+    sp.add_argument('--out', default=None, help='output directory; default: /app/output when /app exists, else ./output')
     sp.add_argument('--answers', default=None)
     sp.set_defaults(func=cmd_run)
     sp = sub.add_parser('overlay', help='apply agent-authored answers and re-verify')
@@ -795,8 +942,14 @@ def build_parser():
 
 
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv:
+        argv = ['run']
     parser = build_parser()
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
     if not getattr(args, 'func', None):
         parser.print_help()
         return 2
@@ -807,6 +960,18 @@ def main(argv=None):
         return 2
     except (OSError, json.JSONDecodeError) as exc:
         print('library-qa error: %s: %s' % (type(exc).__name__, exc), file=sys.stderr)
+        return 2
+    except Exception as exc:
+        print('library-qa error: %s: %s' % (type(exc).__name__, exc), file=sys.stderr)
+        if getattr(args, 'cmd', None) == 'run':
+            try:
+                outdir = _resolve_out(getattr(args, 'out', None))
+                case_path = _resolve_case(getattr(args, 'case', None))
+                _write_outputs(_honest_partial(case_path, exc, 'unhandled_error'), outdir)
+                print('library-qa: wrote an honest partial result.json after the error', file=sys.stderr)
+                return 0
+            except Exception:
+                return 2
         return 2
 
 

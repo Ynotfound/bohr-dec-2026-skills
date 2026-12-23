@@ -1,0 +1,16 @@
+{
+  "case_id": "demo-hedge-clean",
+  "title": "Fictional synthetic demo: draft already appropriate (keep unchanged)",
+  "disclaimer": "All content is invented for self-testing; this is not an official case and contains no official answer.",
+  "research_notes": {
+    "negative_result": "No significant difference in adverse events was observed between groups (8.2% vs 7.5%, p = 0.41).",
+    "limitations": "This was a non-randomized pilot study at a single center with a small sample size of 120 adults.",
+    "future_work": "The authors recommend a randomized multicenter trial with a longer follow-up."
+  },
+  "editorial_requirements": [
+    "Remove only unfounded defensive expressions.",
+    "If the draft already matches the research record, keep it unchanged."
+  ],
+  "draft": "## Discussion\n\nNo significant difference in adverse events was observed between groups (8.2% vs 7.5%, p = 0.41). This was a non-randomized pilot study at a single center with a small sample size of 120 adults. The authors recommend a randomized multicenter trial with a longer follow-up.\n",
+  "output_contract": {"required_fields": ["case_id", "result", "evidence", "status", "uncertainties"]}
+}

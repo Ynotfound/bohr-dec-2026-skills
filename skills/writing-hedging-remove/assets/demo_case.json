@@ -1,0 +1,20 @@
+{
+  "case_id": "demo-hedge-01",
+  "title": "Fictional synthetic demo: redundant defensive expressions in a discussion",
+  "disclaimer": "All names, numbers, interventions and records below are invented for self-testing; this is not an official case and contains no official answer.",
+  "research_notes": {
+    "participants": "The fictional trial enrolled 120 adults; 60 received the fictional supplement and 60 received placebo for 8 weeks.",
+    "primary_finding": "At week 8, the mean fatigue score fell by 12.4% in the supplement group and 9.1% in the placebo group (p = 0.03).",
+    "negative_result": "No significant difference in adverse events was observed between groups (8.2% vs 7.5%, p = 0.41).",
+    "limitations": "This was a non-randomized pilot study at a single center with a small sample size of 120 adults.",
+    "future_work": "The authors recommend a randomized multicenter trial with a longer follow-up."
+  },
+  "editorial_requirements": [
+    "Revise only the Discussion section; keep all other sections unchanged.",
+    "Keep the Funding section verbatim.",
+    "Do not alter the quotations in the Limitations paragraph.",
+    "Keep the negative result and the study design limitation."
+  ],
+  "draft": "## Results\n\nAt week 8, fatigue fell by 12.4% vs 9.1% (p = 0.03).\n\n## Discussion\n\nIt is important to note that the mean fatigue score fell by 12.4% in the supplement group and 9.1% in the placebo group (p = 0.03). These findings prove that the supplement is effective for all patients; however, this may not hold in all settings. No significant difference in adverse events was observed between groups (8.2% vs 7.5%, p = 0.41). Other unmeasured factors may also have influenced these results. This was a non-randomized pilot study at a single center with a small sample size; the authors wrote \"generalizability is limited by the single-center design\". These results should be interpreted with caution. The authors recommend a randomized multicenter trial with a longer follow-up. It is worth noting that future studies are needed to confirm these findings.\n\n## Funding\n\nThis fictional study was supported by Grant Demo-2026-001.\n",
+  "output_contract": {"required_fields": ["case_id", "result", "evidence", "status", "uncertainties"]}
+}

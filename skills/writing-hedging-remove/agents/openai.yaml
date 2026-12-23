@@ -1,0 +1,5 @@
+name: writing-hedging-remove
+display_name: Writing Hedging Remove
+description: Remove redundant defensive expressions from academic drafts while preserving facts, limitations, negative results, recommendations and locked scope.
+version: 1.0.0
+entrypoint: scripts/hedge_scan.py

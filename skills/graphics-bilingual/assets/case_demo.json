@@ -1,0 +1,122 @@
+{
+ "_note": "虚构合成样例（synthetic self-made），不代表任何官方案例或评分。 场景：一张含 5 处标注的科研示意图，需改字并改为中英双语。",
+ "case_id": "synth-g04-001",
+ "challenge_id": "challenge-f2630d48",
+ "language": "中英双语（中文在上，英文在下）",
+ "canvas": {
+  "width": 1200,
+  "height": 800
+ },
+ "fonts": {
+  "zh": "Noto Sans CJK SC",
+  "en": "Arial"
+ },
+ "style": {
+  "line_height": 1.25,
+  "min_ratio": 0.65
+ },
+ "obstacles": [
+  {
+   "id": "plot_area",
+   "box": {
+    "x": 40,
+    "y": 485,
+    "w": 1120,
+    "h": 270
+   },
+   "note": "下方坐标轴与曲线区域，不得覆盖"
+  }
+ ],
+ "labels": [
+  {
+   "id": "L1",
+   "original_text": "H₂SO₄ 浓度 (mg/L)",
+   "zh_text": "H₂SO₄ 浓度（mg/L）",
+   "en_text": "H₂SO₄ concentration (mg/L)",
+   "box": [
+    60,
+    120,
+    300,
+    46
+   ],
+   "font_size": 26,
+   "max_lines": 3,
+   "anchor": [
+    210,
+    185
+   ]
+  },
+  {
+   "id": "L2",
+   "original_text": "反应温度 25 oC +/- 0.5 oC（升温速率 5 oC/min）",
+   "zh_text": "反应温度 25 °C ± 0.5 °C（升温速率 5 °C/min）",
+   "en_text": "Reaction temperature 25 °C ± 0.5 °C (heating rate 5 °C/min)",
+   "box": [
+    60,
+    300,
+    280,
+    40
+   ],
+   "font_size": 24,
+   "max_lines": 4
+  },
+  {
+   "id": "L3",
+   "original_text": "比表面积 12 m2/g",
+   "zh_text": "比表面积 12 m²/g",
+   "en_text": "Specific surface area 12 m²/g",
+   "box": [
+    480,
+    300,
+    300,
+    40
+   ],
+   "font_size": 24,
+   "max_lines": 4
+  },
+  {
+   "id": "L4",
+   "original_text": "decay rate constant k = 1.2 x 10-3 s-1",
+   "zh_text": "衰变速率常数 k = 1.2 × 10⁻³ s⁻¹",
+   "en_text": "Decay rate constant k = 1.2 × 10⁻³ s⁻¹",
+   "box": [
+    820,
+    300,
+    300,
+    120
+   ],
+   "font_size": 20,
+   "max_lines": 4,
+   "align": "left",
+   "anchor": [
+    970,
+    460
+   ]
+  },
+  {
+   "id": "L5",
+   "original_text": "薄膜厚度 120 um",
+   "zh_text": "薄膜厚度 120 μm",
+   "en_text": "Film thickness 120 μm",
+   "box": [
+    420,
+    120,
+    200,
+    44
+   ],
+   "font_size": 22,
+   "max_lines": 2
+  }
+ ],
+ "output_contract": {
+  "required_fields": [
+   "case_id",
+   "output_images",
+   "labels_checked",
+   "verification",
+   "language_version",
+   "custom_notes"
+  ],
+  "notes": "虚构契约示例：演示 required_fields 透传、别名映射与未填字段提示。"
+ }
+}

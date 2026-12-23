@@ -1,0 +1,26 @@
+{
+ "_note": "虚构合成样例（synthetic self-made），不代表任何官方案例或评分。 修正版回读：五个标签均为中文在上、英文在下，且符号与 required 完全一致。",
+ "case_id": "synth-g04-001",
+ "labels": [
+  {
+   "id": "L1",
+   "observed_text": "H₂SO₄ 浓度（mg/L）\nH₂SO₄ concentration (mg/L)"
+  },
+  {
+   "id": "L2",
+   "observed_text": "反应温度 25 °C ± 0.5 °C（升温速率 5 °C/min）\nReaction temperature 25 °C ± 0.5 °C (heating rate 5 °C/min)"
+  },
+  {
+   "id": "L3",
+   "observed_text": "比表面积 12 m²/g\nSpecific surface area 12 m²/g"
+  },
+  {
+   "id": "L4",
+   "observed_text": "衰变速率常数 k = 1.2 × 10⁻³ s⁻¹\nDecay rate constant k = 1.2 × 10⁻³ s⁻¹"
+  },
+  {
+   "id": "L5",
+   "observed_text": "薄膜厚度 120 μm\nFilm thickness 120 μm"
+  }
+ ]
+}

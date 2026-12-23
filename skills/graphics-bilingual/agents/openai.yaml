@@ -1,0 +1,4 @@
+interface:
+  display_name: "Graphics Bilingual"
+  short_description: "Fix scientific figure labels and lay out zh/en/bilingual text"
+  default_prompt: "Use $graphics-bilingual to correct the figure labels from the case input, lay out the requested zh/en/bilingual version, verify the readback and write result.json."

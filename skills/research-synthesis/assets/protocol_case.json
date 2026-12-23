@@ -1,0 +1,119 @@
+{
+  "case_id": "SYN-RS-PROTOCOL-001",
+  "title": "Synthetic battery-materials evidence synthesis with protocol, trend and bounded pilot proposal (fictional data)",
+  "question": "Between 2019 and 2025, does manganese doping improve rate capability of LiFePO4 cathodes compared with undoped LiFePO4, and what are the safety and scale-up boundaries? Summarize the yearly trend and propose one pilot within budget 300000 USD and 18 months.",
+  "time_range": [2019, 2025],
+  "deliverables": ["screening_protocol", "bounded_proposal", "trend_analysis"],
+  "output_contract": {
+    "summary": "string",
+    "required_fields": ["summary", "pilot_recommendation_note"]
+  },
+  "inclusion_criteria": [
+    {"id": "INC1", "field": "study_design", "op": "in", "value": ["experimental", "pilot", "meta-analysis"], "reason": "experimental, pilot or meta-analysis evidence is eligible"},
+    {"id": "INC2", "field": "year", "op": "year_in_range", "value": [2019, 2025], "reason": "published within 2019-2025"}
+  ],
+  "exclusion_criteria": [
+    {"id": "EXC1", "field": "study_design", "op": "eq", "value": "simulation", "reason": "pure simulation without experimental measurement is out of scope"}
+  ],
+  "sources": [
+    {
+      "id": "R1",
+      "year": 2020,
+      "doi": "10.5555/fictional.mn.lfp.001",
+      "study_design": "experimental",
+      "population": "coin cells",
+      "title": "Manganese doping improves rate capability of LiFePO4 coin cells: synthetic study A (fictional)",
+      "text": "In synthetic coin-cell experiments (n = 48), manganese doping improved rate capability of LiFePO4 cathodes compared with undoped LiFePO4 (mean difference 22%, 95% CI 12 to 32; n = 48). Manganese doping may improve lithium diffusion kinetics via a shortened diffusion path."
+    },
+    {
+      "id": "R2",
+      "year": 2022,
+      "study_design": "experimental",
+      "population": "pouch cells",
+      "title": "Manganese doping shows no rate capability gain in LiFePO4 pouch cells: synthetic study B (fictional)",
+      "text": "In synthetic pouch-cell experiments (n = 36), manganese doping showed no significant difference in rate capability of LiFePO4 cathodes compared with undoped LiFePO4 (mean difference 1.5%, 95% CI -4.0 to 7.0; n = 36)."
+    },
+    {
+      "id": "R3",
+      "year": 2023,
+      "study_design": "meta-analysis",
+      "population": "multi-cohort studies",
+      "title": "Meta-analysis of manganese-doped LiFePO4 rate capability: synthetic review C (fictional)",
+      "text": "A synthetic meta-analysis of 14 studies found that manganese doping improved rate capability of LiFePO4 cathodes (weighted mean difference 9%, 95% CI 3 to 15; I2 = 41%; 14 studies). Long-term safety beyond 1000 cycles remains unknown and requires further research."
+    },
+    {
+      "id": "R4",
+      "year": 2021,
+      "study_design": "experimental",
+      "population": "half cells",
+      "title": "Operando XRD reveals lithium diffusion kinetics in manganese-doped LiFePO4: synthetic study D (fictional)",
+      "text": "In synthetic half-cell experiments (n = 24), in situ XRD showed that manganese doping may enhance lithium diffusion kinetics via a shortened diffusion path in LiFePO4 cathodes. No thermal runaway was observed during safety testing up to 60 C."
+    },
+    {
+      "id": "R5",
+      "year": 2024,
+      "study_design": "pilot",
+      "population": "pilot-scale cells",
+      "title": "Pilot-scale manganese-doped LiFePO4 cathodes improve rate capability with scale-up boundaries: synthetic study E (fictional)",
+      "text": "In a synthetic pilot-scale run (n = 120), manganese doping improved rate capability of LiFePO4 cathodes compared with undoped LiFePO4 (mean difference 15%, 95% CI 6 to 24; n = 120). Scale-up was limited by precursor cost and manganese dissolution above 55 C."
+    },
+    {
+      "id": "R6",
+      "year": 2019,
+      "study_design": "experimental",
+      "population": "coin cells",
+      "title": "Manganese doping provides comparable rate capability in early LiFePO4 cells: synthetic study F (fictional)",
+      "text": "In synthetic coin-cell experiments (n = 20), manganese doping provided comparable rate capability of LiFePO4 cathodes compared with undoped LiFePO4 (mean difference -0.5%, 95% CI -5.0 to 4.0; n = 20)."
+    },
+    {
+      "id": "R7",
+      "year": 2021,
+      "study_design": "simulation",
+      "population": "density functional theory model",
+      "title": "Density functional theory simulation predicts manganese-doped LiFePO4 rate capability: synthetic study G (fictional)",
+      "text": "Density functional theory simulations predicted improved rate capability for manganese-doped LiFePO4 cathodes without experimental validation."
+    },
+    {
+      "id": "R8",
+      "year": 2022,
+      "study_design": "experimental",
+      "population": "pouch cells",
+      "status": "error",
+      "error": "pdf_text_layer_missing",
+      "title": "Long-term manganese dissolution in LiFePO4 cathodes: synthetic report H (fictional, unavailable)",
+      "text": ""
+    },
+    {
+      "id": "R9",
+      "year": 2020,
+      "doi": "10.5555/fictional.mn.lfp.001",
+      "study_design": "experimental",
+      "population": "coin cells",
+      "title": "Manganese doping improves rate capability of LiFePO4 coin cells: synthetic study A (fictional)",
+      "text": "In synthetic coin-cell experiments (n = 48), manganese doping improved rate capability of LiFePO4 cathodes compared with undoped LiFePO4 (mean difference 22%, 95% CI 12 to 32; n = 48). Manganese doping may improve lithium diffusion kinetics via a shortened diffusion path."
+    },
+    {
+      "id": "R10",
+      "year": 2025,
+      "study_design": "experimental",
+      "population": "pouch cells",
+      "title": "Manganese-doped LiFePO4 pouch cells show unchanged rate capability: synthetic study J (fictional)",
+      "text": "In synthetic pouch-cell experiments (n = 60), manganese doping showed no significant difference in rate capability of LiFePO4 cathodes compared with undoped LiFePO4 (mean difference 0.8%, 95% CI -2.2 to 3.8; n = 60)."
+    }
+  ],
+  "constraints": [
+    {"id": "C1", "field": "budget_usd", "op": "le", "value": 300000, "unit": "USD", "description": "pilot budget at most 300000 USD"},
+    {"id": "C2", "field": "duration_months", "op": "le", "value": 18, "unit": "months", "description": "pilot duration at most 18 months"},
+    {"id": "C3", "field": "lab_safety", "op": "eq", "value": "passed", "description": "laboratory safety review must be passed"}
+  ],
+  "candidates": [
+    {"id": "P1", "name": "Coin-cell pilot with standard safety review", "description": "Small pilot focused on coin cells with released safety review.", "budget_usd": 250000, "duration_months": 12, "lab_safety": "passed"},
+    {"id": "P2", "name": "Large pouch-cell pilot", "description": "Ambitious pouch-cell pilot exceeding budget and duration limits.", "budget_usd": 900000, "duration_months": 24, "lab_safety": "passed"},
+    {"id": "P3", "name": "Lean pouch-cell pilot with pending safety review", "description": "Lean pouch-cell pilot whose laboratory safety review has not been reported.", "budget_usd": 280000, "duration_months": 14}
+  ],
+  "tool_log": [
+    {"tool": "local.index", "query": "manganese LiFePO4 rate capability", "status": "ok", "records": 10},
+    {"tool": "pdf.fetch", "target": "R8", "status": "pdf_text_layer_missing", "note": "synthetic unavailable full text; no fabricated content"}
+  ],
+  "note": "Fictional synthetic case created for offline self-tests; all studies, numbers, DOIs and candidates are fabricated and do not represent real experiments or official scores."
+}

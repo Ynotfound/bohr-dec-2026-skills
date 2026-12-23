@@ -19,6 +19,7 @@ SYNTH = SCRIPTS / 'synth.py'
 SYNTHETIC = ASSETS / 'synthetic_case.json'
 VARIANT = ASSETS / 'variant_case.json'
 EMPTY = ASSETS / 'empty_case.json'
+PROTOCOL = ASSETS / 'protocol_case.json'
 
 
 def run_cli(*args, timeout=90):
@@ -481,3 +482,559 @@ class TestCoreUnits(Base):
         self.assertEqual(f['failed_sources_logged'], 1)
         self.assertEqual(n['failed_sources_logged'], 0)
         self.assertGreaterEqual(cmp_['naive_contradicting_rows_ignored'], 1)
+
+
+class TestProtocolCase(Base):
+    def _run_protocol(self):
+        out = self.tmp / 'protocol_result.json'
+        r = run_cli('run', PROTOCOL, out)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        return load(out)
+
+    def test_accounting_prisma_and_screening(self):
+        res = self._run_protocol()
+        self.assertEqual(res['case_id'], 'SYN-RS-PROTOCOL-001')
+        self.assertEqual(res['status'], 'partial')
+        self.assertTrue(res['verification']['ok'], res['verification']['errors'])
+        acc = res['evidence_matrix']['accounting']
+        self.assertEqual(acc['total_records'], 10)
+        self.assertEqual(acc['included'], 7)
+        self.assertEqual(acc['excluded_by_criteria'], 1)
+        self.assertEqual(acc['failed_sources'], 1)
+        self.assertEqual(acc['duplicates_removed'], 1)
+        self.assertEqual(acc['accounted_total'], 10)
+        self.assertTrue(acc['balanced'])
+        prisma = res['protocol']['prisma_counts']
+        self.assertEqual(prisma['records_identified'], 10)
+        self.assertEqual(prisma['records_included'], 7)
+        self.assertEqual(prisma['records_excluded'], 1)
+        self.assertEqual(prisma['reports_unavailable'], 1)
+        self.assertEqual(prisma['duplicates_removed'], 1)
+        self.assertEqual(prisma['records_screened'], 8)
+        self.assertEqual(prisma['evidence_rows_extracted'], 10)
+        self.assertTrue(prisma['balanced'])
+        excluded = res['evidence_matrix']['excluded']
+        self.assertEqual([x['source_id'] for x in excluded], ['S7'])
+        self.assertEqual({r['rule_id'] for r in excluded[0]['reasons']}, {'INC1', 'EXC1'})
+        failed = res['evidence_matrix']['failed']
+        self.assertEqual([(f['source_id'], f['reason']) for f in failed], [('S8', 'pdf_text_layer_missing')])
+        dups = res['evidence_matrix']['duplicates']
+        self.assertEqual(len(dups), 1)
+        self.assertEqual(dups[0]['source_id'], 'S9')
+        self.assertEqual(dups[0]['duplicate_of'], 'S1')
+        self.assertIn('doi', dups[0]['matched_by'])
+        decisions = {m['source_id']: m['decision'] for m in res['evidence_matrix']['source_matrix']}
+        self.assertEqual(decisions['S1'], 'included')
+        self.assertEqual(decisions['S7'], 'excluded')
+        self.assertEqual(decisions['S8'], 'failed')
+        self.assertEqual(decisions['S9'], 'duplicate')
+        self.assertEqual(decisions['S10'], 'included')
+
+    def test_evidence_conflict_ci_side_by_side(self):
+        res = self._run_protocol()
+        evs = res['evidence_matrix']['evidence']
+        self.assertEqual(len(evs), 10)
+        self.assertTrue(all(e['span_verified'] for e in evs))
+        first = evs[0]
+        self.assertEqual(first['source_id'], 'S1')
+        self.assertEqual(first['metric'], 'mean_diff')
+        self.assertAlmostEqual(first['value'], 22.0)
+        self.assertEqual(first['unit'], '%')
+        self.assertEqual((first['ci_low'], first['ci_high']), (12.0, 32.0))
+        self.assertEqual(first['sample_size'], 48)
+        self.assertEqual(first['metric_family'], 'capacity')
+        self.assertEqual(first['direction'], 'supports')
+        self.assertIn('SQ3', first['sub_question_ids'])
+        conflicts = res['conflicts']
+        self.assertEqual(len(conflicts), 1)
+        c = conflicts[0]
+        self.assertEqual(c['metric_family'], 'capacity')
+        self.assertIn('direction', c['kind'])
+        self.assertIn('ci_non_overlap', c['kind'])
+        self.assertEqual(c['handling'], 'both_presented_unresolved')
+        self.assertEqual(set(c['supporting_sources']), {'S1', 'S3', 'S5'})
+        self.assertEqual(set(c['contradicting_sources']), {'S2', 'S6', 'S10'})
+        self.assertEqual(len(c['supporting_evidence_ids']), 3)
+        self.assertEqual(len(c['contradicting_evidence_ids']), 3)
+        self.assertEqual(len(c['evidence_ids']), 6)
+        self.assertTrue(all(eid in [e['evidence_id'] for e in evs] for eid in c['evidence_ids']))
+        self.assertTrue({'population', 'study_design', 'publication_year'}.issubset(set(c['scope_factors'])))
+        self.assertIn('mean_diff', c['supporting_side'])
+        self.assertIn('mean_diff', c['contradicting_side'])
+        qc = c['quantitative_comparison']
+        self.assertTrue(qc['any_ci_disjoint'])
+        self.assertTrue(any(p['ci_disjoint'] for p in qc['ci_pairs']))
+        self.assertIn('do not overlap', qc['assessment'])
+        ev_by_id = {e['evidence_id']: e for e in evs}
+        for eid in c['evidence_ids']:
+            self.assertIn(c['conflict_id'], ev_by_id[eid]['conflict_ids'])
+
+    def test_protocol_trend_and_structured_review(self):
+        res = self._run_protocol()
+        proto = res['protocol']
+        self.assertTrue(proto['prospective'])
+        self.assertEqual(len(proto['required_sections']), 8)
+        self.assertEqual(proto['quality_appraisal']['summary']['sources_appraised'], 7)
+        self.assertEqual(len(proto['screening_log']), 10)
+        self.assertEqual(len(proto['deviations']), 2)
+        self.assertTrue(any('duplicate' in d.lower() for d in proto['deviations']))
+        self.assertTrue(any('unavailable' in d.lower() for d in proto['deviations']))
+        trend = res['trend']
+        self.assertTrue(trend['requested'])
+        self.assertEqual(trend['time_window'], [2019, 2025])
+        self.assertEqual(trend['years'], [2019, 2020, 2021, 2022, 2023, 2024, 2025])
+        self.assertEqual(trend['missing_years'], [])
+        self.assertEqual(trend['observed_years_with_sources'], trend['years'])
+        self.assertEqual([x['included_sources'] for x in trend['series']], [1] * 7)
+        self.assertIn(trend['trend_direction'], ['increasing_support_over_time', 'decreasing_support_over_time', 'stable_or_mixed', 'insufficient_evidence'])
+        cap = next(x for x in trend['family_trends'] if x['metric_family'] == 'capacity')
+        self.assertEqual((cap['rows'], cap['supporting_rows'], cap['contradicting_rows']), (6, 3, 3))
+        review = res['review']
+        self.assertEqual(len(review['themes']), 5)
+        self.assertGreaterEqual(len(review['outcome_themes']), 1)
+        self.assertEqual(len(review['method_comparison']), 7)
+        self.assertTrue(all(m['source_id'] and m['study_design'] and m['risk_of_bias'] for m in review['method_comparison']))
+        self.assertEqual(len(review['consensus_and_disagreement']['disagreement']), 1)
+        self.assertEqual(len(review['research_agenda']), 4)
+        self.assertTrue(review['narrative'])
+        self.assertTrue(review['citation_policy'])
+        gap_types = [g['type'] for g in res['gaps']]
+        self.assertIn('no_quantitative_gap', gap_types)
+        self.assertIn('source_unavailable_gap', gap_types)
+        self.assertIn('candidate_data_gap', gap_types)
+        self.assertNotIn('temporal_coverage_gap', gap_types)
+        self.assertTrue(all(g['basis'] and g['counts'] and g['data_based'] for g in res['gaps']))
+        for g in res['gaps']:
+            if g['type'] == 'no_quantitative_gap':
+                self.assertEqual(g['counts']['quantitative_rows'], 0)
+
+    def test_bounded_proposal_constraints_and_placeholder(self):
+        res = self._run_protocol()
+        prop = res['bounded_proposal']
+        self.assertTrue(prop['requested'])
+        self.assertEqual([c['constraint_id'] for c in prop['constraints']], ['C1', 'C2', 'C3'])
+        self.assertEqual([c['canonical_field'] for c in prop['constraints']], ['budget_usd', 'duration_months', 'safety'])
+        self.assertTrue(all(c['evaluable'] for c in prop['constraints']))
+        cands = {c['candidate_id']: c for c in prop['candidates']}
+        self.assertEqual(set(cands), {'P1', 'P2', 'P3'})
+        self.assertEqual(cands['P1']['feasibility'], 'within_constraints')
+        self.assertTrue(cands['P1']['recommended'])
+        self.assertEqual(cands['P2']['feasibility'], 'violates_constraints')
+        self.assertEqual(set(cands['P2']['failed_constraint_ids']), {'C1', 'C2'})
+        self.assertFalse(cands['P2']['recommended'])
+        self.assertEqual(cands['P3']['feasibility'], 'needs_verification')
+        self.assertEqual(cands['P3']['unknown_constraint_ids'], ['C3'])
+        self.assertFalse(cands['P3']['recommended'])
+        self.assertEqual(prop['recommended_id'], 'P1')
+        self.assertEqual(prop['feasible_candidate_ids'], ['P1'])
+        self.assertEqual(prop['summary']['within_constraints'], 1)
+        self.assertEqual(prop['summary']['violates_constraints'], 1)
+        self.assertEqual(prop['summary']['needs_verification'], 1)
+        self.assertEqual(prop['summary']['constraint_checks'], 9)
+        self.assertIn('P1', prop['bounded_statement'])
+        self.assertIn('not a new experiment', prop['bounded_statement'])
+        self.assertTrue(any('missing candidate data' in r for r in prop['rules']))
+        self.assertTrue(any('Conflicting evidence on capacity' in x for x in prop['derived_implications']))
+        unc_types = {x['type'] for x in res['uncertainty']['cannot_determine']}
+        self.assertIn('unresolved_conflict', unc_types)
+        self.assertIn('source_unavailable', unc_types)
+        self.assertIn('no_quantitative_estimate', unc_types)
+        self.assertIn('candidate_feasibility_unknown', unc_types)
+        self.assertEqual(res['uncertainty']['missing_contract_fields'], ['pilot_recommendation_note'])
+        self.assertIsNone(res['pilot_recommendation_note'])
+        self.assertEqual(res['summary'], 'string')
+        self.assertIn('10', res['synthesis']['summary'])
+        self.assertEqual(res['run_meta']['input_records'], 10)
+        self.assertEqual(res['run_meta']['included_sources'], 7)
+        self.assertTrue(res['verification']['ok'], res['verification']['errors'])
+
+
+class TestMoreV2Cases(Base):
+    def test_generic_non_biomedical_conflict_fallback(self):
+        case = self.write_json('coat.json', {
+            'case_id': 'GEN-COAT-1',
+            'question': 'Does plasma treatment improve coating adhesion compared with untreated surfaces?',
+            'sources': [
+                {'id': 'C1', 'year': 2021, 'study_design': 'experimental', 'population': 'steel coupons',
+                 'title': 'Plasma coating trial A (fictional)',
+                 'text': 'Plasma treatment improved coating adhesion compared with untreated surfaces (mean difference 0.8 N/mm, 95% CI 0.4 to 1.2; n = 30).'},
+                {'id': 'C2', 'year': 2023, 'study_design': 'experimental', 'population': 'aluminium panels',
+                 'title': 'Plasma coating trial B (fictional)',
+                 'text': 'Plasma treatment improved coating adhesion compared with untreated surfaces, but the trial showed no significant difference (mean difference 0.05 N/mm, 95% CI -0.2 to 0.3; n = 28).'},
+            ],
+        })
+        r, out = self.run_case_file(case)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        res = load(out)
+        evs = res['evidence_matrix']['evidence']
+        self.assertEqual({e['metric_family'] for e in evs}, {'coating_adhesion'})
+        self.assertEqual({e['source_id']: e['direction'] for e in evs}, {'S1': 'supports', 'S2': 'contradicts'})
+        self.assertEqual(res['status'], 'partial')
+        self.assertEqual(len(res['conflicts']), 1)
+        c = res['conflicts'][0]
+        self.assertEqual(c['metric_family'], 'coating_adhesion')
+        self.assertIn('direction', c['kind'])
+        self.assertIn('ci_non_overlap', c['kind'])
+        self.assertTrue(c['quantitative_comparison']['any_ci_disjoint'])
+        self.assertEqual(c['handling'], 'both_presented_unresolved')
+        self.assertTrue(res['verification']['ok'], res['verification']['errors'])
+
+    def test_constraints_unknown_and_qualitative_candidate(self):
+        case = self.write_json('constraints.json', {
+            'case_id': 'CONS-1',
+            'question': 'Does treatment X improve recovery?',
+            'sources': [],
+            'constraints': [
+                {'id': 'C1', 'description': 'must be ready soon'},
+                {'id': 'C2', 'field': 'safety', 'op': 'eq', 'value': 'acceptable'},
+                {'id': 'C3', 'field': 'budget_usd', 'op': 'le', 'value': 100},
+            ],
+            'candidates': [
+                {'id': 'P1', 'budget_usd': 90, 'safety': 'acceptable'},
+                {'id': 'P2', 'budget_usd': 900, 'safety': 'acceptable'},
+                {'id': 'P3', 'budget_usd': 50},
+            ],
+        })
+        r, out = self.run_case_file(case)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        res = load(out)
+        self.assertEqual(res['status'], 'insufficient')
+        self.assertTrue(res['verification']['ok'], res['verification']['errors'])
+        prop = res['bounded_proposal']
+        cons = {c['constraint_id']: c for c in prop['constraints']}
+        self.assertFalse(cons['C1']['evaluable'])
+        self.assertEqual(cons['C1']['canonical_field'], 'unparsed_constraint')
+        self.assertTrue(cons['C2']['evaluable'])
+        self.assertEqual(cons['C2']['canonical_field'], 'safety')
+        self.assertTrue(cons['C3']['evaluable'])
+        self.assertEqual(cons['C3']['canonical_field'], 'budget_usd')
+        cands = {c['candidate_id']: c for c in prop['candidates']}
+        self.assertEqual(cands['P1']['feasibility'], 'needs_verification')
+        self.assertEqual(cands['P1']['unknown_constraint_ids'], ['C1'])
+        self.assertEqual(cands['P2']['feasibility'], 'violates_constraints')
+        self.assertEqual(cands['P2']['failed_constraint_ids'], ['C3'])
+        self.assertEqual(sorted(cands['P2']['unknown_constraint_ids']), ['C1'])
+        self.assertEqual(cands['P3']['feasibility'], 'needs_verification')
+        self.assertEqual(sorted(cands['P3']['unknown_constraint_ids']), ['C1', 'C2'])
+        self.assertIsNone(prop['recommended_id'])
+        self.assertFalse(any(c['recommended'] for c in prop['candidates']))
+        self.assertIn('No supplied candidate is recommended', prop['bounded_statement'])
+        gap_types = {g['type'] for g in res['gaps']}
+        self.assertIn('retrieval_gap', gap_types)
+        self.assertIn('candidate_data_gap', gap_types)
+        cgap = next(g for g in res['gaps'] if g['type'] == 'candidate_data_gap')
+        self.assertEqual(cgap['counts']['unknown_checks'], 4)
+        unc_types = {x['type'] for x in res['uncertainty']['cannot_determine']}
+        self.assertIn('constraint_not_evaluable', unc_types)
+        self.assertIn('candidate_feasibility_unknown', unc_types)
+        self.assertTrue(all(c['status'] == 'insufficient_evidence' for c in res['synthesis']['claims']))
+
+    def test_no_candidates_bounded_proposal(self):
+        case = self.write_json('nocand.json', {
+            'case_id': 'NOCAND-1',
+            'question': 'Does drug Q reduce HbA1c? Propose one pilot within budget 300000 USD and 18 months.',
+            'sources': [{'id': 'A1', 'year': 2021,
+                         'text': 'Drug Q reduced HbA1c compared with placebo (mean difference -0.4%, 95% CI -0.7 to -0.1; n = 90).'}],
+            'constraints': ['budget <= 300000 USD', 'duration <= 18 months'],
+        })
+        r, out = self.run_case_file(case)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        res = load(out)
+        self.assertTrue(res['verification']['ok'], res['verification']['errors'])
+        prop = res['bounded_proposal']
+        self.assertTrue(prop['requested'])
+        self.assertEqual(len(prop['constraints']), 2)
+        self.assertEqual(prop['candidates'], [])
+        self.assertIsNone(prop['recommended_id'])
+        self.assertIsNone(prop['recommended'])
+        self.assertIn('No bounded proposal is made', prop['bounded_statement'])
+        self.assertIn('recommended or invented', prop['bounded_statement'])
+        self.assertTrue(any('No candidate options were supplied' in x for x in prop['derived_implications']))
+        self.assertEqual(prop['summary']['constraints_total'], 2)
+        self.assertEqual(prop['summary']['candidates_total'], 0)
+        self.assertEqual(prop['summary']['constraint_checks'], 0)
+
+    def test_temporal_gap_and_distinct_input_outputs(self):
+        case = self.write_json('trend.json', {
+            'case_id': 'TREND-GAP-1',
+            'question': 'Summarize the yearly trend of intermittent fasting effects on HbA1c from 2018 to 2024.',
+            'time_range': [2018, 2024],
+            'deliverables': ['trend_analysis'],
+            'sources': [{'id': 'A1', 'year': 2021,
+                         'text': 'Intermittent fasting reduced HbA1c compared with control (mean difference -0.3%, 95% CI -0.5 to -0.1; n = 80).'}],
+        })
+        r, out = self.run_case_file(case)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        t = load(out)
+        self.assertTrue(t['verification']['ok'], t['verification']['errors'])
+        self.assertTrue(t['trend']['requested'])
+        self.assertEqual(t['trend']['years'], [2018, 2019, 2020, 2021, 2022, 2023, 2024])
+        self.assertEqual(t['trend']['missing_years'], [2018, 2019, 2020, 2022, 2023, 2024])
+        self.assertEqual(t['trend']['trend_direction'], 'insufficient_evidence')
+        g = next(x for x in t['gaps'] if x['type'] == 'temporal_coverage_gap')
+        self.assertEqual(g['counts']['missing_years'], 6)
+        self.assertEqual(g['counts']['years_in_window'], 7)
+        self.assertEqual(g['counts']['observed_years'], 1)
+        r1, out1 = self.run_case_file(SYNTHETIC, 'dist_syn.json')
+        r2, out2 = self.run_case_file(PROTOCOL, 'dist_proto.json')
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        syn, proto = load(out1), load(out2)
+        self.assertNotEqual(syn['case_id'], proto['case_id'])
+        self.assertEqual(syn['decomposition']['slots']['time_range'], [2018, 2024])
+        self.assertEqual(proto['decomposition']['slots']['time_range'], [2019, 2025])
+        self.assertEqual(syn['conflicts'][0]['metric_family'], 'hba1c')
+        self.assertEqual(proto['conflicts'][0]['metric_family'], 'capacity')
+        self.assertNotEqual(len(syn['evidence_matrix']['evidence']), len(proto['evidence_matrix']['evidence']))
+        syn_text = ' '.join(s.get('text', '') for s in load(SYNTHETIC)['sources'])
+        proto_text = ' '.join(s.get('text', '') for s in load(PROTOCOL)['sources'])
+        self.assertTrue(all(e['quote'] in syn_text for e in syn['evidence_matrix']['evidence']))
+        self.assertTrue(all(e['quote'] in proto_text for e in proto['evidence_matrix']['evidence']))
+        self.assertNotIn('rate capability', ' '.join(e['quote'] for e in syn['evidence_matrix']['evidence']).lower())
+        self.assertNotIn('hba1c', ' '.join(e['quote'] for e in proto['evidence_matrix']['evidence']).lower())
+        self.assertNotEqual({g['type'] for g in syn['gaps']}, {g['type'] for g in proto['gaps']})
+        self.assertEqual(len(syn['review']['themes']), 5)
+        self.assertEqual(len(proto['review']['method_comparison']), 7)
+
+
+class TestSchemaStructure(Base):
+    def test_schema_review_and_claim_citations_structure(self):
+        r, out = self.run_case_file(SYNTHETIC)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        res = load(out)
+        case = load(SYNTHETIC)
+        schema = res['schema']
+        self.assertEqual(schema['schema_name'], 'research-synthesis-result')
+        self.assertEqual(schema['version'], 'research-synthesis/2.0')
+        self.assertTrue(schema['offline'])
+        for key in schema['required_top_level']:
+            self.assertIn(key, res)
+        for key in ['status', 'claim_status', 'evidence_direction', 'strength_grade', 'gap_type', 'conflict_handling', 'feasibility', 'record_decision', 'claim_type']:
+            self.assertIn(key, schema['enumerations'])
+        rm = res['run_meta']
+        self.assertTrue(rm['offline'])
+        self.assertEqual(rm['network_calls'], 0)
+        self.assertTrue(rm['deterministic'])
+        self.assertTrue(rm['stdlib_only'])
+        self.assertIs(rm['fabricated_sources'], False)
+        proto = res['protocol']
+        self.assertTrue(proto['prospective'])
+        self.assertEqual(len(proto['required_sections']), 8)
+        self.assertEqual(len(res['review']['method_comparison']), 4)
+        self.assertEqual(len(res['review']['themes']), 5)
+        self.assertGreaterEqual(len(res['review']['sections']), 8)
+        self.assertTrue(all(s['present'] for s in res['review']['sections']))
+        self.assertTrue(res['review']['required_sections_coverage'])
+        self.assertTrue(all(res['review']['required_sections_coverage'].values()))
+        self.assertEqual(len(res['review']['research_agenda']), 3)
+        self.assertTrue(res['review']['narrative'])
+        self.assertEqual(res['review']['consensus_and_disagreement']['handling'] if 'handling' in res['review']['consensus_and_disagreement'] else 'both_presented_unresolved', 'both_presented_unresolved')
+        src_text = {}
+        for s in case['sources']:
+            if s.get('text'):
+                src_text[s['id']] = s['text']
+        ev_by_id = {e['evidence_id']: e for e in res['evidence_matrix']['evidence']}
+        for cl in res['synthesis']['claims']:
+            self.assertIn(cl['status'], schema['enumerations']['claim_status'])
+            self.assertIn(cl['evidence_strength'], schema['enumerations']['strength_grade'])
+            self.assertIn(cl['claim_type'], schema['enumerations']['claim_type'])
+            self.assertTrue(cl['statement'] and cl['strength_basis'])
+            self.assertEqual(len(cl['citations']), len(cl['evidence_ids']))
+            for cit in cl['citations']:
+                e = ev_by_id[cit['evidence_id']]
+                self.assertTrue(cit['span_verified'])
+                self.assertEqual(cit['quote'], e['quote'])
+                self.assertEqual((cit['char_start'], cit['char_end']), (e['char_start'], e['char_end']))
+                txt = src_text[cit['orig_id']]
+                self.assertEqual(txt[cit['char_start']:cit['char_end']], cit['quote'])
+                self.assertTrue(cit['locator'])
+        ec = res['synthesis']['epistemic_breakdown']
+        self.assertEqual(ec['material_fact'] + ec['inference'] + ec['insufficient'], len(res['synthesis']['claims']))
+        self.assertIn('cannot_determine', res['uncertainty'])
+        self.assertIn('source_unavailable', {x['type'] for x in res['uncertainty']['cannot_determine']})
+
+
+class TestIngestAndTamper(Base):
+    def test_ingest_cli_and_pipeline(self):
+        ing = self.tmp / 'ing'
+        ing.mkdir()
+        base_case = {'case_id': 'ING-ORIG', 'question': 'Does intermittent fasting improve HbA1c compared with control?',
+                     'output_contract': {'summary': 'string'}}
+        (ing / 'case.json').write_text(json.dumps(base_case), encoding='utf8')
+        (ing / 'a.txt').write_text('In a synthetic 2021 trial, intermittent fasting reduced HbA1c compared with control (mean difference -0.3%, 95% CI -0.5 to -0.1; n = 80).', encoding='utf8')
+        (ing / 'b.jsonl').write_text(json.dumps({'id': 'L1', 'year': 2022, 'title': 'Synthetic negative trial (fictional)',
+                                                  'text': 'Intermittent fasting showed no significant difference in HbA1c versus control (p = 0.50).'}) + '\n', encoding='utf8')
+        (ing / 'c.pdf').write_bytes(b'%PDF-1.4\nfictional placeholder\n')
+        (ing / 'empty.txt').write_text('   \n', encoding='utf8')
+        (ing / 'notes.bin').write_bytes(b'\x00\x01')
+        out_case = self.tmp / 'ingested_case.json'
+        r = run_cli('ingest', ing, out_case, '--case-id', 'ING-OVR')
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertIn('pdf_placeholders=1', r.stdout)
+        self.assertIn('records_added=3', r.stdout)
+        self.assertIn('skipped=2', r.stdout)
+        case = load(out_case)
+        self.assertEqual(case['case_id'], 'ING-OVR')
+        self.assertEqual([s['id'] for s in case['sources']], ['F1', 'L1', 'P1'])
+        pdf_src = case['sources'][2]
+        self.assertEqual(pdf_src['status'], 'error')
+        self.assertEqual(pdf_src['error'], 'pdf_text_not_extracted')
+        self.assertIn('PDF', pdf_src['note'])
+        self.assertEqual(case['_ingest']['pdf_placeholders'], 1)
+        self.assertEqual({s['file'] for s in case['_ingest']['skipped']}, {'empty.txt', 'notes.bin'})
+        out_res = self.tmp / 'ingested_result.json'
+        r2 = run_cli('run', out_case, out_res)
+        self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
+        res = load(out_res)
+        self.assertEqual(res['status'], 'partial')
+        self.assertTrue(res['verification']['ok'], res['verification']['errors'])
+        self.assertEqual(res['run_meta']['ingest']['pdf_placeholders'], 1)
+        failed = res['evidence_matrix']['failed']
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(failed[0]['orig_id'], 'P1')
+        self.assertEqual(failed[0]['reason'], 'pdf_text_not_extracted')
+        self.assertGreaterEqual(len(res['evidence_matrix']['evidence']), 2)
+        self.assertTrue(all(e['span_verified'] for e in res['evidence_matrix']['evidence']))
+        self.assertTrue(any('ingested' in str(c.get('note', '')) for c in res['changes']))
+        self.assertEqual(len(res['conflicts']), 1)
+        self.assertEqual(res['conflicts'][0]['metric_family'], 'hba1c')
+        self.assertEqual(res['conflicts'][0]['handling'], 'both_presented_unresolved')
+        copy_out = self.tmp / 'copy_case.json'
+        r3 = run_cli('ingest', ing / 'case.json', copy_out)
+        self.assertEqual(r3.returncode, 0, r3.stderr + r3.stdout)
+        self.assertIn('files=0', r3.stdout)
+        self.assertEqual(load(copy_out), base_case)
+        r4 = run_cli('ingest', self.tmp / 'missing_input', self.tmp / 'x.json')
+        self.assertEqual(r4.returncode, 1)
+        self.assertIn('ingest input not found', r4.stderr)
+
+    def test_cwd_independent_cli(self):
+        r = subprocess.run([sys.executable, '-B', str(SYNTH), 'inspect', str(SYNTHETIC)],
+                           cwd=str(self.tmp), capture_output=True, text=True, encoding='utf8', timeout=90)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('case_id=SYN-RS-001', r.stdout)
+        self.assertIn('failed_sources=1', r.stdout)
+        out = self.tmp / 'cwd_run.json'
+        r2 = subprocess.run([sys.executable, '-B', str(SYNTH), 'run', str(SYNTHETIC), str(out)],
+                            cwd=str(self.tmp), capture_output=True, text=True, encoding='utf8', timeout=90)
+        self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
+        self.assertIn('verify_ok=True', r2.stdout)
+        self.assertTrue(load(out)['verification']['ok'])
+
+    def test_verify_allow_empty_question_cli(self):
+        case = self.write_json('noq_cli.json', {'case_id': 'NOQ-CLI', 'sources': []})
+        out = self.tmp / 'noq_cli_out.json'
+        r = run_cli('run', case, out)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('research question is missing', r.stderr)
+        self.assertFalse(out.exists())
+        r2 = run_cli('run', case, out, '--allow-empty-question')
+        self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
+        r3 = run_cli('verify', out, '--case', case)
+        self.assertEqual(r3.returncode, 1)
+        self.assertIn('research question is missing', r3.stderr + r3.stdout)
+        r4 = run_cli('verify', out, '--case', case, '--allow-empty-question')
+        self.assertEqual(r4.returncode, 0, r4.stderr + r4.stdout)
+        self.assertIn('verify_ok=True', r4.stdout)
+
+    def test_v2_tamper_matrix(self):
+        out = self.tmp / 'base_protocol.json'
+        r = run_cli('run', PROTOCOL, out)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        base = load(out)
+
+        def mut_ci(x):
+            x['conflicts'][0]['quantitative_comparison']['any_ci_disjoint'] = False
+
+        def mut_acc(x):
+            x['evidence_matrix']['accounting']['included'] = 6
+
+        def mut_prisma(x):
+            x['protocol']['prisma_counts']['records_included'] = 8
+
+        def mut_prop(x):
+            x['bounded_proposal']['recommended_id'] = 'P2'
+
+        def mut_theme(x):
+            x['review']['themes'][0]['summary'] = 'tampered summary'
+
+        def mut_schema(x):
+            x['schema']['version'] = '0.0'
+
+        def mut_stored(x):
+            x['verification']['ok'] = False
+
+        def mut_backlink(x):
+            x['evidence_matrix']['evidence'][0]['used_in_claim_ids'] = []
+
+        def mut_cite(x):
+            x['synthesis']['claims'][0]['citations'][0]['quote'] = 'tampered quote'
+
+        def mut_gap(x):
+            x['gaps'][0]['counts']['evidence_rows'] = 99
+
+        def mut_proto_flag(x):
+            x['protocol']['prospective'] = False
+
+        def mut_trend(x):
+            x['trend']['series'][0]['included_sources'] = 3
+
+        mutations = [
+            ('ci', mut_ci, 'any_ci_disjoint'),
+            ('accounting', mut_acc, 'accounting'),
+            ('prisma', mut_prisma, 'prisma'),
+            ('proposal', mut_prop, 'recommended_id'),
+            ('theme', mut_theme, 'review: theme'),
+            ('schema', mut_schema, 'schema: version mismatch'),
+            ('stored', mut_stored, 'stored ok flag'),
+            ('backlink', mut_backlink, 'backlink'),
+            ('citation', mut_cite, 'quote does not match'),
+            ('gap', mut_gap, 'counts mismatch'),
+            ('prospective', mut_proto_flag, 'prospective flag'),
+            ('trend', mut_trend, 'trend:'),
+        ]
+        for name, fn, expected in mutations:
+            res = json.loads(json.dumps(base))
+            fn(res)
+            bad = self.write_json('tamper_' + name + '.json', res)
+            rr = run_cli('verify', bad, '--case', PROTOCOL)
+            self.assertEqual(rr.returncode, 1, name + ' was not rejected')
+            self.assertIn(expected, rr.stdout + rr.stderr, name + ' missing expected error')
+
+
+class TestV2Units(Base):
+    def _core(self):
+        spec = importlib.util.spec_from_file_location('rs_core_for_test_v2', SCRIPTS / 'synth_core.py')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_generic_family_and_constraint_units(self):
+        core = self._core()
+        m = core.extract_metrics('Plasma treatment improved coating adhesion compared with untreated surfaces (mean difference 0.8 N/mm, 95% CI 0.4 to 1.2; n = 30).')
+        self.assertEqual(m['metric'], 'mean_diff')
+        self.assertEqual(m['metric_family'], 'coating_adhesion')
+        self.assertEqual(m['direction'], 'supports')
+        self.assertEqual((m['ci_low'], m['ci_high'], m['sample_size']), (0.4, 1.2, 30))
+        m2 = core.extract_metrics('Plasma treatment improved coating adhesion compared with untreated surfaces, but the trial showed no significant difference (mean difference 0.05 N/mm, 95% CI -0.2 to 0.3; n = 28).')
+        self.assertEqual(m2['metric_family'], 'coating_adhesion')
+        self.assertEqual(m2['direction'], 'contradicts')
+        self.assertEqual((m2['ci_low'], m2['ci_high']), (-0.2, 0.3))
+        cs = core.normalize_constraints([
+            {'id': 'C1', 'description': 'must be ready soon'},
+            {'id': 'C2', 'field': 'safety', 'op': 'eq', 'value': 'acceptable'},
+            {'id': 'C3', 'field': 'budget_usd', 'op': 'le', 'value': 300000, 'unit': 'USD'},
+        ])
+        self.assertEqual([c['constraint_id'] for c in cs], ['C1', 'C2', 'C3'])
+        self.assertEqual([c['evaluable'] for c in cs], [False, True, True])
+        self.assertEqual(cs[0]['canonical_field'], 'unparsed_constraint')
+        self.assertEqual(cs[1]['canonical_field'], 'safety')
+        self.assertEqual(cs[2]['canonical_field'], 'budget_usd')
+        self.assertEqual(cs[2]['op'], 'le')
+        self.assertEqual(cs[2]['value'], 300000.0)
+        shorthand = core.normalize_constraints({'max_budget_usd': 300000})
+        self.assertEqual(len(shorthand), 1)
+        self.assertEqual(shorthand[0]['canonical_field'], 'budget_usd')
+        self.assertEqual(shorthand[0]['op'], 'le')
+        self.assertTrue(shorthand[0]['evaluable'])
+        self.assertEqual(shorthand[0]['value'], 300000.0)

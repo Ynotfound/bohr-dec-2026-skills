@@ -1,6 +1,7 @@
 """Tests for the writing-rewrite skill (synthetic samples only, offline deterministic)."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,7 @@ CLI = SCRIPTS / "rewrite.py"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
+import rewrite as rw_cli  # noqa: E402
 import rw_io  # noqa: E402
 import rw_tells  # noqa: E402
 import rw_protect  # noqa: E402
@@ -29,12 +31,12 @@ def write_json(path, obj):
     Path(path).write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
 
 
-def run_cli(*args):
+def run_cli(*args, cwd=None):
     env = dict(os.environ)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     return subprocess.run(
         [sys.executable, "-B", "-X", "utf8", str(CLI), *[str(a) for a in args]],
-        capture_output=True, text=True, encoding="utf-8", env=env,
+        capture_output=True, text=True, encoding="utf-8", env=env, cwd=cwd,
     )
 
 
@@ -42,8 +44,8 @@ def codes(items):
     return [x["code"] for x in items]
 
 
-def make_docx(path, paragraphs):
-    """paragraphs: list of list of (text, yellow_highlight_bool)."""
+def make_docx(path, paragraphs, shade_fill=None):
+    """paragraphs: list of list of (text, marked_bool); shade_fill marks runs with w:shd instead of w:highlight."""
     ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
     def esc(text):
@@ -53,7 +55,12 @@ def make_docx(path, paragraphs):
     for runs in paragraphs:
         parts = []
         for text, hl in runs:
-            rpr = '<w:rPr><w:highlight w:val="yellow"/></w:rPr>' if hl else ""
+            if hl and shade_fill:
+                rpr = '<w:rPr><w:shd w:val="clear" w:color="auto" w:fill="%s"/></w:rPr>' % shade_fill
+            elif hl:
+                rpr = '<w:rPr><w:highlight w:val="yellow"/></w:rPr>'
+            else:
+                rpr = ""
             parts.append('<w:r>%s<w:t xml:space="preserve">%s</w:t></w:r>' % (rpr, esc(text)))
         body.append("<w:p>%s</w:p>" % "".join(parts))
     doc = (
@@ -91,16 +98,16 @@ class BaseCase(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def vzh(self, original, rewrite, note="", locked=None, target_id="E01", lang="zh"):
+    def vzh(self, original, rewrite, note="", locked=None, target_id="E01", lang="zh", highlights=None):
         return rw_verify.verify_target(
             original, rewrite, note=note, policy=self.policy, lang=lang,
-            locked=locked, target_id=target_id,
+            locked=locked, target_id=target_id, highlights=highlights,
         )
 
-    def ven(self, original, rewrite, note="", locked=None, target_id="E01"):
+    def ven(self, original, rewrite, note="", locked=None, target_id="E01", highlights=None):
         return rw_verify.verify_target(
             original, rewrite, note=note, policy=self.policy, lang="en",
-            locked=locked, target_id=target_id,
+            locked=locked, target_id=target_id, highlights=highlights,
         )
 
 
@@ -299,8 +306,11 @@ class TestVerifyRules(BaseCase):
         self.assertIn("F_HEDGE_REDUCED", codes(v["failures"]))
         v = self.vzh("除砾石组外，其余填料组的除磷效率均随 HRT 延长而升高。", "其余填料组的除磷效率均随 HRT 延长而升高。")
         self.assertIn("F_NEGATION_DROPPED", codes(v["failures"]))
-        v = self.vzh("群落变异由 12.4% 提高到 21.7%。", "群落变异由 12.4% 提升到 21.7%。")
+        v = self.vzh("群落变异由 12.4% 提高到 21.7%。", "群落变异由 12.4% 变为 21.7%。")
         self.assertIn("F_DIRECTION_DROPPED", codes(v["failures"]))
+        v = self.vzh("群落变异由 12.4% 提高到 21.7%。", "群落变异由 12.4% 提升到 21.7%。")
+        self.assertEqual(v["verdict"], "pass", msg=str(v["failures"]) + str(v["warnings"]))
+        self.assertEqual(v["claims"]["directions"]["rewrite"], ["up"])
         v = self.vzh("上述分析仅能说明二者相关。", "上述分析能说明二者相关。")
         self.assertIn("F_SCOPE_DROPPED", codes(v["failures"]))
         v = self.vzh("该机制作为解释候选。", "该机制只能作为解释候选。")
@@ -317,8 +327,9 @@ class TestVerifyRules(BaseCase):
         self.assertTrue(v["kept"])
         note08 = [t["note"] for t in self.case_zh["targets"] if t["id"] == "E08"][0]
         v = self.vzh(self.zh["E08"], self.zh["E08"], note=note08, target_id="E08")
-        self.assertEqual(v["verdict"], "pass")
-        self.assertTrue(v["kept"])
+        self.assertEqual(v["verdict"], "needs_review")
+        self.assertFalse(v["kept"])
+        self.assertIn("W_UNCHANGED_TELLS", codes(v["warnings"]))
         v = self.vzh(self.zh["E02"], self.zh["E02"], note="请改写", target_id="E02")
         self.assertEqual(v["verdict"], "needs_review")
         self.assertIn("W_UNCHANGED_TELLS", codes(v["warnings"]))
@@ -375,8 +386,8 @@ class TestResultAssembly(BaseCase):
         self.assertEqual(len(locked_info["refs"]), 2)
         self.assertTrue(res["evidence"]["deterministic"])
         self.assertFalse(res["evidence"]["external_lookup"])
-        self.assertEqual(res["evidence"]["tool"]["policy"], "rw-policy-v2")
-        self.assertEqual(res["evidence"]["tool"]["catalog"], "tells-v2")
+        self.assertEqual(res["evidence"]["tool"]["policy"], "rw-policy-v3")
+        self.assertEqual(res["evidence"]["tool"]["catalog"], "tells-v3")
         self.assertTrue(all(u["code"] for u in res["uncertainties"]))
 
     def test_flawed_drafts_fallback_and_no_drafts(self):
@@ -634,15 +645,15 @@ class TestEditMapV2(BaseCase):
 
     def test_policy_v2_and_result_edit_map(self):
         defaults = rw_io.load_policy()
-        self.assertEqual(defaults["policy_version"], "rw-policy-v2")
+        self.assertEqual(defaults["policy_version"], "rw-policy-v3")
         self.assertEqual(defaults["masked_recall_min"], 0.55)
         self.assertEqual(defaults["edit_map_limit"], 40)
-        self.assertEqual(self.policy["policy_version"], "rw-policy-v2")
+        self.assertEqual(self.policy["policy_version"], "rw-policy-v3")
         case_adv = rw_io.load_case(ASSETS / "demo_case_adv.json")
         drafts_all = rw_io.load_json_file(ASSETS / "demo_drafts.json")
         res = rw_result.build_result(case_adv, drafts_all[case_adv["case_id"]], self.policy)
         self.assertEqual(res["status"], "成功")
-        self.assertEqual(res["evidence"]["tool"]["catalog"], "tells-v2")
+        self.assertEqual(res["evidence"]["tool"]["catalog"], "tells-v3")
         self.assertEqual(res["evidence"]["policy_snapshot"]["masked_recall_min"], 0.55)
         self.assertEqual(res["evidence"]["policy_snapshot"]["edit_map_limit"], 40)
         self.assertEqual(rw_verify.check_contract(res, case_adv, self.policy), [])
@@ -749,8 +760,9 @@ class TestRunCliV2(BaseCase):
         for name in ("plan.json", "drafts_used.json", "run_record.json"):
             self.assertTrue((work1 / name).is_file(), msg=name)
         plan = json.loads((work1 / "plan.json").read_text(encoding="utf-8"))
-        self.assertEqual(plan["policy_version"], "rw-policy-v2")
-        self.assertEqual(plan["catalog"], "tells-v2")
+        self.assertEqual(plan["policy_version"], "rw-policy-v3")
+        self.assertEqual(plan["catalog"], "tells-v3")
+        self.assertTrue(plan["quality_bar"])
         used = json.loads((work1 / "drafts_used.json").read_text(encoding="utf-8"))
         self.assertEqual(used["source"], "auto")
         self.assertEqual(used["drafts"]["E01"], "生物炭使镉浓度由 0.43 mg/kg 降至 0.12 mg/kg。")
@@ -762,6 +774,25 @@ class TestRunCliV2(BaseCase):
         self.assertEqual(rec1["output"]["status"], "成功")
         self.assertEqual(rec1["steps"], ["inspect", "plan", "drafts", "assemble", "contract"])
         self.assertTrue(rec1["deterministic"])
+        for key in ("tool", "command", "input", "config", "process", "runtime", "model", "operator",
+                    "evidence", "status", "missing", "uncertainties"):
+            self.assertIn(key, rec1, msg=key)
+        self.assertEqual(rec1["input"]["name"], "brief.json")
+        self.assertEqual(len(rec1["input"]["sha256"]), 64)
+        self.assertEqual(rec1["config"]["policy_version"], "rw-policy-v3")
+        self.assertEqual(rec1["config"]["catalog"], "tells-v3")
+        self.assertEqual(rec1["process"]["steps"], rec1["steps"])
+        self.assertTrue(rec1["process"]["deterministic"])
+        self.assertFalse(rec1["process"]["external_lookup"])
+        self.assertIn("python", rec1["runtime"])
+        self.assertIsNone(rec1["model"]["name"])
+        self.assertIsNone(rec1["operator"])
+        self.assertEqual(rec1["evidence"]["result"], "result.json")
+        self.assertEqual(rec1["evidence"]["result_sha256"], rec1["output"]["sha256"])
+        self.assertTrue(rec1["missing"]["human_drafts"])
+        self.assertEqual(rec1["missing"]["pending_review_targets"], [])
+        self.assertEqual(rec1["output"]["summary"]["highlight_total"], 1)
+        self.assertEqual(rec1["output"]["summary"]["highlight_resolved"], 1)
         out2 = self.tmp / "out2" / "renamed.json"
         work2 = self.tmp / "work2"
         r2 = run_cli("run", "--input", inp, "--output", out2, "--work", work2)
@@ -770,6 +801,8 @@ class TestRunCliV2(BaseCase):
         rec2 = json.loads((work2 / "run_record.json").read_text(encoding="utf-8"))
         self.assertNotEqual(rec1["output"].pop("name"), None)
         rec2["output"].pop("name")
+        self.assertEqual(rec1["evidence"].pop("result"), "result.json")
+        rec2["evidence"].pop("result")
         self.assertEqual(rec1, rec2)
 
     def test_run_discovery_priority_guarded_and_errors(self):
@@ -785,11 +818,12 @@ class TestRunCliV2(BaseCase):
         self.assertEqual(rec["input"]["name"], "z.md")
         self.assertTrue(any(w.startswith("W_MULTI_INPUT") for w in rec["warnings"]))
         used = json.loads((work / "drafts_used.json").read_text(encoding="utf-8"))
-        self.assertEqual(used["source"], "guarded_generated")
+        self.assertEqual(used["source"], "polish_generated")
+        self.assertFalse(rec["missing"]["human_drafts"])
         res = json.loads(out.read_text(encoding="utf-8"))
         self.assertEqual(res["case_id"], "z")
         self.assertEqual(res["status"], "成功")
-        self.assertIn("guarded", r.stdout)
+        self.assertIn("polish", r.stdout)
         r = run_cli("run", "--input", self.tmp / "nope", "--output", out, "--work", work)
         self.assertEqual(r.returncode, 2)
         self.assertIn("错误[E_FILE]", r.stdout + r.stderr)
@@ -836,32 +870,55 @@ class TestDemoAndRobustnessV2(BaseCase):
         r = run_cli("demo", out)
         self.assertEqual(r.returncode, 0, msg=(r.stdout + r.stderr)[-1500:])
         summary = json.loads((out / "demo_summary.json").read_text(encoding="utf-8"))
-        self.assertEqual(summary["catalog"], "tells-v2")
-        self.assertEqual(summary["policy_version"], "rw-policy-v2")
+        self.assertEqual(summary["catalog"], "tells-v3")
+        self.assertEqual(summary["policy_version"], "rw-policy-v3")
         self.assertEqual([c["case_id"] for c in summary["cases"]],
                          ["SYN-ZH-01", "SYN-EN-01", "SYN-ADV-01", "SYN-STRESS-01"])
         cases = {c["case_id"]: {r["method"]: r for r in c["rows"]} for c in summary["cases"]}
+        zh = cases["SYN-ZH-01"]["curated"]
+        self.assertEqual((zh["pass"], zh["needs_review"], zh["fail"], zh["kept"]), (8, 0, 0, 1))
+        self.assertEqual(zh["tell_before_mean"], 30.5)
+        self.assertEqual(zh["tell_after_mean"], 0.0)
+        self.assertEqual(zh["hits_after"], 0)
+        self.assertEqual(zh["information_recall_mean"], 0.874)
+        self.assertEqual(zh["protected_total"], 51)
+        self.assertEqual((zh["highlight_resolved"], zh["highlight_total"]), (13, 13))
+        self.assertEqual(zh["edits_mean"], 2.6)
         en = cases["SYN-EN-01"]["curated"]
-        self.assertEqual((en["pass"], en["fail"]), (3, 0))
+        self.assertEqual((en["pass"], en["fail"], en["kept"]), (3, 0, 0))
+        self.assertEqual(en["tell_before_mean"], 76.0)
+        self.assertEqual(en["tell_after_mean"], 0.0)
+        self.assertEqual(en["information_recall_mean"], 0.81)
+        self.assertEqual(en["protected_total"], 19)
+        self.assertEqual((en["highlight_resolved"], en["highlight_total"]), (7, 7))
         adv = cases["SYN-ADV-01"]["curated"]
-        self.assertEqual((adv["pass"], adv["needs_review"], adv["fail"]), (8, 0, 0))
+        self.assertEqual((adv["pass"], adv["needs_review"], adv["fail"], adv["kept"]), (8, 0, 0, 1))
         self.assertEqual(adv["tell_before_mean"], 43.2)
         self.assertEqual(adv["tell_after_mean"], 0.0)
         self.assertEqual(adv["hits_after"], 0)
         self.assertEqual(adv["information_recall_mean"], 0.979)
         self.assertEqual(adv["max_protected_touch"], 0)
+        self.assertEqual((adv["highlight_resolved"], adv["highlight_total"]), (13, 13))
+        self.assertEqual(adv["warn_items"], 0)
         st = cases["SYN-STRESS-01"]["curated"]
-        self.assertEqual((st["pass"], st["needs_review"], st["fail"]), (7, 0, 0))
+        self.assertEqual((st["pass"], st["needs_review"], st["fail"], st["kept"]), (7, 0, 0, 1))
         self.assertEqual(st["tell_before_mean"], 24.8)
         self.assertEqual(st["tell_after_mean"], 0.0)
-        self.assertEqual(st["information_recall_mean"], 0.938)
-        self.assertEqual(st["protected_total"], 57)
+        self.assertEqual(st["information_recall_mean"], 0.951)
+        self.assertEqual(st["protected_total"], 69)
+        self.assertEqual((st["highlight_resolved"], st["highlight_total"]), (12, 12))
+        self.assertEqual(st["warn_items"], 0)
+        for cid in ("SYN-ZH-01", "SYN-EN-01", "SYN-ADV-01", "SYN-STRESS-01"):
+            self.assertIn("polish", cases[cid])
+            self.assertEqual(cases[cid]["polish"]["fail"], 0, msg=cid)
+            self.assertEqual(cases[cid]["polish"]["max_protected_touch"], 0, msg=cid)
         for cid, want_fail in (("SYN-ADV-01", 7), ("SYN-STRESS-01", 6)):
             fl = cases[cid]["flawed"]
             self.assertEqual(fl["fail"], want_fail)
             self.assertGreater(fl["fail_items"], 0)
         self.assertEqual(cases["SYN-ADV-01"]["naive"]["pass"], 7)
         self.assertEqual(cases["SYN-STRESS-01"]["flawed+guarded回退"]["fail"], 0)
+        self.assertEqual(cases["SYN-ZH-01"]["flawed"]["fail"], 6)
         checks = summary["checks"]
         entries = {e["case_id"]: e for e in checks["flawed_expected_fail_codes"]}
         self.assertEqual(set(entries), {"SYN-ZH-01", "SYN-ADV-01", "SYN-STRESS-01"})
@@ -871,9 +928,13 @@ class TestDemoAndRobustnessV2(BaseCase):
         self.assertIn("F_EXAMPLE_ERASED", entries["SYN-ADV-01"]["observed"])
         self.assertIn("F_ORDER_REVERSED", entries["SYN-ADV-01"]["observed"])
         self.assertIn("F_CITATION_MOVED", entries["SYN-ADV-01"]["observed"])
+        self.assertIn("F_NEGATION_CLASS_DROPPED", entries["SYN-ADV-01"]["observed"])
         self.assertIn("F_CN_NUM_MISSING", entries["SYN-STRESS-01"]["observed"])
+        self.assertIn("F_CN_NUM_ADDED", entries["SYN-STRESS-01"]["observed"])
         self.assertIn("F_QUOTE_CHANGED", entries["SYN-STRESS-01"]["observed"])
         self.assertIn("F_DEFINITION_DROPPED", entries["SYN-STRESS-01"]["observed"])
+        self.assertIn("F_BOUNDARY_DROPPED", entries["SYN-ZH-01"]["observed"])
+        self.assertIn("F_STATUS_PLAN_ERASED", entries["SYN-ZH-01"]["observed"])
         rt = checks["docx_roundtrip"]
         self.assertTrue(rt)
         self.assertTrue(all(rt.values()), msg=str(rt))
@@ -913,7 +974,7 @@ class TestTellsV2(BaseCase):
         seq = [h for h in rw_tells.analyze("Firstly, we coded the data.", "en")["hits"] if h["rule"] == "en_sequence"][0]
         self.assertTrue(seq["deletable"])
         self.assertIn("F_ORDER_REVERSED", seq["directive"])
-        self.assertEqual(rw_tells.CATALOG_VERSION, "tells-v2")
+        self.assertEqual(rw_tells.CATALOG_VERSION, "tells-v3")
 
     def test_overclaim_downgrade_is_allowed(self):
         orig = "该结论可推广到所有酸性土壤，并显著提高作物产量。"
@@ -922,6 +983,521 @@ class TestTellsV2(BaseCase):
         self.assertEqual(v["verdict"], "pass", msg=str(v["failures"]) + str(v["warnings"]))
         self.assertEqual([h["rule"] for h in v["hits_before"]], ["zh_generalize"])
         self.assertEqual(v["hits_after"], [])
+
+
+class TestTellsV3(BaseCase):
+    def test_v3_zh_and_en_rules(self):
+        zh = {
+            "zh_attention": "该结果受到了广泛关注。",
+            "zh_both_sides": "任务一方面提升了效率，另一方面增加了成本。",
+            "zh_insight_plain": "该结果为后续研究提供了参考。",
+            "zh_summary": "总体来看，该方法有效。",
+            "zh_further": "进一步地，我们扩大了样本。",
+        }
+        for rule, text in zh.items():
+            rules = {h["rule"] for h in rw_tells.analyze(text, "zh")["hits"]}
+            self.assertIn(rule, rules, msg=text)
+        both = [h for h in rw_tells.analyze("任务一方面提升了效率，另一方面增加了成本。", "zh")["hits"] if h["rule"] == "zh_both_sides"][0]
+        self.assertFalse(both["deletable"])
+        further = [h for h in rw_tells.analyze("进一步地，我们扩大了样本。", "zh")["hits"] if h["rule"] == "zh_further"][0]
+        self.assertTrue(further["deletable"])
+        en = {
+            "en_attention": "This has attracted widespread attention.",
+            "en_obvious": "The tool is easy to use and it is clear that it works.",
+            "en_worth_noting": "It is important to note that the sample was small.",
+        }
+        for rule, text in en.items():
+            rules = {h["rule"] for h in rw_tells.analyze(text, "en")["hits"]}
+            self.assertIn(rule, rules, msg=text)
+        ana = rw_tells.analyze("总体来看，该结果受到了广泛关注。", "zh")
+        self.assertGreater(ana["score"], 0)
+        self.assertTrue({"zh_summary", "zh_attention"} <= {h["rule"] for h in ana["hits"]})
+
+    def test_rhythm_profile_and_plan_v3_fields(self):
+        long_text = "一。" + "这是一个非常长的句子" * 12 + "。短句。短句。"
+        rp = rw_tells.rhythm_profile(long_text, "zh")
+        self.assertEqual((rp["lang"], rp["sentences"]), ("zh", 4))
+        self.assertEqual(len(rp["long_sentences"]), 1)
+        self.assertEqual(rp["long_sentences"][0]["index"], 2)
+        self.assertEqual(rp["long_sentences"][0]["length"], 120)
+        self.assertIn("短句。", rp["repeated_openers"])
+        self.assertEqual(rp["passive_markers"], 0)
+        en = rw_tells.rhythm_profile("We coded the transcripts. We coded the notes. We coded the logs.", "en")
+        self.assertEqual(en["sentences"], 3)
+        self.assertIn("we coded", en["repeated_openers"])
+        self.assertEqual(rw_tells.rhythm_profile("The data were analyzed carefully.", "en")["passive_markers"], 1)
+        plan = rw_cli.build_plan(self.case_zh, self.policy)
+        self.assertEqual(plan["catalog"], "tells-v3")
+        self.assertEqual(plan["policy_version"], "rw-policy-v3")
+        self.assertEqual(len(plan["quality_bar"]), 5)
+        self.assertTrue(any("highlights" in q for q in plan["quality_bar"]))
+        self.assertIn("不是交付答案", plan["note"])
+        by_id = {t["id"]: t for t in plan["targets"]}
+        e02 = by_id["E02"]
+        goals = {g["text"]: g for g in e02["highlight_goals"]}
+        self.assertTrue(goals)
+        self.assertTrue(all(g["matched"] for g in e02["highlight_goals"]))
+        self.assertIn("zh_worth_noting", goals["值得注意的是"]["rules"])
+        self.assertTrue({"lang", "sentences", "mean_length", "long_sentences", "repeated_openers", "passive_markers"} <= set(e02["rhythm"]))
+        joined = "\n".join(e02["rewrite_steps"])
+        for word in ("highlights", "polish", "verify", "公式", "边界"):
+            self.assertIn(word, joined, msg=word)
+        self.assertTrue(e02["highlight_goals"])
+        self.assertTrue(e02["protections"])
+
+
+class TestProtectionV3(BaseCase):
+    def test_formula_code_url_extraction(self):
+        hard = rw_protect.extract_hard("衍射角为 2θ = 26.6°；模型拟合度 R^2 = 0.86。")
+        self.assertEqual([x["token"] for x in hard["formulas"]], ["2θ = 26.6°", "R^2 = 0.86"])
+        self.assertEqual([x["token"] for x in rw_protect.extract_hard("运行 `make all` 进行构建。")["code"]], ["`make all`"])
+        urls = rw_protect.extract_hard("数据见 https://example.org/data/soil.csv。文献 DOI 为 10.1234/abcd.5678。")["urls"]
+        self.assertEqual([x["token"] for x in urls], ["https://example.org/data/soil.csv", "10.1234/abcd.5678"])
+        self.assertEqual(rw_protect.extract_hard("没有特殊记号。")["formulas"], [])
+
+    def test_formula_code_url_changes_fail(self):
+        orig = "衍射角为 2θ = 26.6°；模型拟合度 R^2 = 0.86。"
+        v = self.vzh(orig, "衍射角为 2θ = 26.6°；模型拟合度 R2 = 0.86。")
+        self.assertEqual(v["verdict"], "fail")
+        self.assertIn("F_FORMULA_CHANGED", codes(v["failures"]))
+        v = self.vzh(orig, "测得衍射角 2θ = 26.6°，模型拟合度 R^2 = 0.86。")
+        self.assertEqual(v["verdict"], "pass", msg=str(v["failures"]) + str(v["warnings"]))
+        v = self.vzh(orig, orig)
+        self.assertEqual(v["verdict"], "pass")
+        self.assertTrue(v["kept"])
+        v = self.vzh("运行 `make all` 进行构建。", "运行 make all 进行构建。")
+        self.assertEqual(v["verdict"], "fail")
+        self.assertIn("F_FORMULA_CHANGED", codes(v["failures"]))
+        v = self.vzh("数据见 https://example.org/data/soil.csv。", "数据见公开站点。")
+        self.assertEqual(v["verdict"], "fail")
+        self.assertIn("F_URL_CHANGED", codes(v["failures"]))
+        v = self.vzh("文献 DOI 为 10.1234/abcd.5678。", "文献 DOI 为 10.1234/abcd.9999。")
+        self.assertEqual(v["verdict"], "fail")
+        self.assertIn("F_URL_CHANGED", codes(v["failures"]))
+
+    def test_negation_classes(self):
+        v = self.vzh("除砾石组外，其余填料组的除磷效率均随 HRT 延长而升高。", "其余填料组的除磷效率均随 HRT 延长而升高。")
+        self.assertEqual(v["verdict"], "fail")
+        self.assertIn("F_NEGATION_CLASS_DROPPED", codes(v["failures"]))
+        self.assertEqual(v["claims"]["negation_classes"], {"original": ["except"], "rewrite": []})
+        v = self.vzh("样本中未发现显著差异。", "样本中有显著差异。")
+        self.assertIn("F_NEGATION_CLASS_DROPPED", codes(v["failures"]))
+        self.assertEqual(set(v["claims"]["negation_classes"]["original"]), {"absence", "ns"})
+        v = self.vzh("该处理不能提高产量。", "该处理无法提高产量。")
+        self.assertEqual(v["verdict"], "pass", msg=str(v["failures"]) + str(v["warnings"]))
+        self.assertEqual(v["claims"]["negation_classes"], {"original": ["cannot"], "rewrite": ["cannot"]})
+        v = self.ven("All groups rose except the control.", "All groups rose.")
+        self.assertEqual(v["verdict"], "fail")
+        self.assertIn("F_NEGATION_CLASS_DROPPED", codes(v["failures"]))
+        self.assertEqual(v["claims"]["negation_classes"]["original"], ["except"])
+
+    def test_causal_consequence_contrast_boundary(self):
+        v = self.vzh("施用生物炭导致有效态镉下降。", "施用生物炭后有效态镉下降。")
+        self.assertEqual(v["verdict"], "fail")
+        self.assertIn("F_CAUSAL_DROPPED", codes(v["failures"]))
+        self.assertEqual(v["claims"]["causal"], {"original": ["导致"], "rewrite": []})
+        v = self.vzh("施用生物炭后有效态镉下降。", "施用生物炭导致有效态镉下降。")
+        self.assertEqual(v["verdict"], "needs_review")
+        self.assertIn("W_CAUSAL_ADDED", codes(v["warnings"]))
+        self.assertEqual(v["claims"]["causal"]["rewrite"], ["导致"])
+        v = self.ven("Biochar reduced Cd because it raised pH.", "Biochar reduced Cd and raised pH.")
+        self.assertEqual(v["verdict"], "fail")
+        self.assertIn("F_CAUSAL_DROPPED", codes(v["failures"]))
+        v = self.ven("Biochar reduced Cd and raised pH.", "Biochar reduced Cd because it raised pH.")
+        self.assertEqual(v["verdict"], "needs_review")
+        self.assertIn("W_CAUSAL_ADDED", codes(v["warnings"]))
+        v = self.vzh("因此，该处理更优。", "该处理更优。")
+        self.assertEqual(v["verdict"], "needs_review")
+        self.assertIn("W_CONSEQ_DROPPED", codes(v["warnings"]))
+        self.assertEqual(v["claims"]["consequence"], {"original": ["因此"], "rewrite": []})
+        v = self.vzh("该处理更优。", "因此，该处理更优。")
+        self.assertEqual(v["verdict"], "needs_review")
+        self.assertIn("W_CONSEQ_ADDED", codes(v["warnings"]))
+        v = self.ven("The sample was small; therefore the estimates are uncertain.", "The sample was small; the estimates are uncertain.")
+        self.assertIn("W_CONSEQ_DROPPED", codes(v["warnings"]))
+        v = self.vzh("该处理成本较低。", "该处理成本较低，但效率较高。")
+        self.assertEqual(v["verdict"], "needs_review")
+        self.assertIn("W_CONTRAST_ADDED", codes(v["warnings"]))
+        self.assertEqual(v["claims"]["contrast"], {"original": [], "rewrite": ["但"]})
+        v = self.vzh("该处理成本较低，但效率较高。", "该处理成本较低，效率较高。")
+        self.assertEqual(v["verdict"], "pass", msg=str(v["failures"]) + str(v["warnings"]))
+        self.assertEqual(v["claims"]["contrast"], {"original": ["但"], "rewrite": []})
+        v = self.vzh("结论仅适用于本试验条件。", "结论适用于本试验条件。")
+        self.assertEqual(v["verdict"], "fail")
+        self.assertIn("F_BOUNDARY_DROPPED", codes(v["failures"]))
+        self.assertEqual(v["claims"]["boundary"], {"original": ["only_scope"], "rewrite": []})
+        v = self.vzh("该结果可解释本试验现象。", "该结果可解释本试验现象，其外推能力有限。")
+        self.assertNotEqual(v["verdict"], "fail", msg=str(v["failures"]))
+        self.assertEqual(v["claims"]["boundary"], {"original": [], "rewrite": ["generalization"]})
+
+    def test_direction_lexicon_and_reversal(self):
+        v = self.vzh("群落变异由 12.4% 提高到 21.7%。", "群落变异由 12.4% 提升到 21.7%。")
+        self.assertEqual(v["verdict"], "pass")
+        self.assertEqual(v["claims"]["directions"], {"original": ["up"], "rewrite": ["up"]})
+        v = self.vzh("有效态镉由 0.43 mg/kg 降至 0.12 mg/kg。", "有效态镉由 0.43 mg/kg 升至 0.12 mg/kg。")
+        c = codes(v["failures"])
+        self.assertIn("F_DIRECTION_DROPPED", c)
+        self.assertIn("F_DIRECTION_ADDED", c)
+        self.assertEqual(v["claims"]["directions"], {"original": ["down"], "rewrite": ["up"]})
+        v = self.ven("Yield increased by 12%.", "Yield decreased by 12%.")
+        c = codes(v["failures"])
+        self.assertIn("F_DIRECTION_DROPPED", c)
+        self.assertIn("F_DIRECTION_ADDED", c)
+        self.assertEqual(v["claims"]["directions"], {"original": ["up"], "rewrite": ["down"]})
+
+
+class TestPolishAndHighlightsV3(BaseCase):
+    def test_polish_mode_rules_and_guards(self):
+        zh_orig = "值得注意的是，由于样本量较小的原因，截至目前为止我们已完成全部试验。"
+        zh = rw_rewrite.rewrite_text(zh_orig, "polish", self.policy, "zh")
+        self.assertEqual(zh["text"], "由于样本量较小，目前我们已完成全部试验。")
+        labels = [o["label"] for o in zh["operations"] if o["rule"] == "polish_wordy"]
+        self.assertIn("由于X的原因 -> 由于X", labels)
+        self.assertIn("截至目前为止 -> 目前", labels)
+        v = self.vzh(zh_orig, zh["text"])
+        self.assertEqual(v["failures"], [])
+        self.assertLess(v["tell_after"], v["tell_before"])
+        en = rw_rewrite.rewrite_text("In order to test the effect, we conducted an analysis of the data prior to the survey.", "polish", self.policy, "en")
+        self.assertEqual(en["text"], "To test the effect, we analyzed the data before the survey.")
+        rules = {o["rule"] for o in en["operations"]}
+        self.assertTrue({"polish_wordy", "en_wordy1", "en_wordy10"} <= rules)
+        ops = {(o["span"], o["replacement"]) for o in en["operations"] if o["rule"] == "polish_wordy"}
+        self.assertIn(("conducted an analysis of", "analyzed"), ops)
+        en2 = rw_rewrite.rewrite_text("She made a contribution to the field and performed an analysis of the results.", "polish", self.policy, "en")
+        self.assertEqual(en2["text"], "She contributed to the field and analyzed the results.")
+        ops2 = {(o["span"], o["replacement"]) for o in en2["operations"] if o["rule"] == "polish_wordy"}
+        self.assertEqual(ops2, {("made a contribution to", "contributed to"), ("performed an analysis of", "analyzed")})
+        en3 = rw_rewrite.rewrite_text("The method has the ability to reduce error. A considerable number of samples were unusable. We utilized the data at the present time.", "polish", self.policy, "en")
+        self.assertEqual(en3["text"], "The method can reduce error. Many samples were unusable. We used the data currently.")
+        prot = rw_rewrite.rewrite_text("Keep the phrase `in order to` unchanged in the list.", "polish", self.policy, "en")
+        self.assertEqual(prot["text"], "Keep the phrase `in order to` unchanged in the list.")
+        self.assertTrue(any(s["action"] == "skip_protected" for s in prot["skipped"]))
+        self.assertTrue(rw_rewrite._cue_ok("由于成本较低的原因", "由于成本较低"))
+        self.assertFalse(rw_rewrite._cue_ok("用于分析", "用于因此分析"))
+        self.assertFalse(rw_rewrite._cue_ok("仅用于分析", "用于分析"))
+        self.assertFalse(rw_rewrite._cue_ok("不能用于分析", "能用于分析"))
+        for case in (self.case_zh, self.case_en):
+            pol = rw_rewrite.rewrite_case(case, "polish", self.policy)["drafts"]
+            for t in case["targets"]:
+                v = rw_verify.verify_target(t["paragraph"], pol[t["id"]], note=t["note"], policy=self.policy,
+                                            lang=case["language"], locked=t["locked"], target_id=t["id"],
+                                            highlights=t["highlights"])
+                self.assertEqual(v["failures"], [], msg=f"{case['case_id']}:{t['id']}")
+                self.assertLessEqual(v["tell_after"], v["tell_before"], msg=f"{case['case_id']}:{t['id']}")
+
+    def test_highlight_resolution_and_exemptions(self):
+        orig = "值得注意的是，该结果具有重要意义。"
+        v = self.vzh(orig, "该结果具有重要意义。", highlights=["值得注意的是", "具有重要意义"])
+        self.assertEqual((v["highlights"]["total"], v["highlights"]["resolved"]), (2, 1))
+        self.assertEqual(v["highlights"]["unresolved"], ["具有重要意义"])
+        self.assertIn("W_HIGHLIGHT_UNCHANGED", codes(v["warnings"]))
+        v = self.vzh(orig, "该结果具有实际意义。", highlights=["值得注意的是", "具有重要意义"])
+        self.assertEqual((v["highlights"]["total"], v["highlights"]["resolved"]), (2, 2))
+        self.assertEqual(v["highlights"]["unresolved"], [])
+        self.assertNotIn("W_HIGHLIGHT_UNCHANGED", codes(v["warnings"]))
+        v = self.vzh(orig, orig, highlights=["具有重要意义"])
+        self.assertIn("W_HIGHLIGHT_UNCHANGED", codes(v["warnings"]))
+        self.assertIn("W_UNCHANGED_TELLS", codes(v["warnings"]))
+        v = self.vzh("本中试在 3 座装置中进行。", "本中试在 3 座装置中进行。", note="可原样保留并说明理由", highlights=["本中试"])
+        self.assertEqual(v["verdict"], "pass")
+        self.assertTrue(v["kept"])
+        self.assertEqual(v["highlights"]["unresolved"], ["本中试"])
+        self.assertNotIn("W_HIGHLIGHT_UNCHANGED", codes(v["warnings"]))
+        case = {"case_id": "CASE-HL", "language": "zh", "title": "", "instructions": "",
+                "source": {"kind": "json", "name": "x.json", "sha256": "0" * 64},
+                "targets": [{"id": "E01", "paragraph": orig, "highlights": ["值得注意的是"], "locked": [], "note": ""}],
+                "locked_paragraphs": [], "warnings": []}
+        res = rw_result.build_result(case, {"E01": "该结果具有重要意义。"}, self.policy)
+        s = res["result"]["summary"]
+        self.assertEqual((s["highlight_total"], s["highlight_resolved"], s["highlight_unresolved"]), (1, 1, 0))
+        self.assertIn("高亮表达处理 1/1", res["result"]["deliverables"][0]["fidelity_checklist"]["ai_style_fix"]["summary"])
+
+    def test_keep_hint_is_narrow(self):
+        orig = self.zh["E08"]
+        for note in ("保留全部实验条件", "请保留数字与术语"):
+            v = self.vzh(orig, orig, note=note, target_id="E08")
+            self.assertEqual(v["verdict"], "needs_review", msg=note)
+            self.assertFalse(v["kept"], msg=note)
+            self.assertIn("W_UNCHANGED_TELLS", codes(v["warnings"]), msg=note)
+        for note in ("可原样保留并说明理由", "keep as is"):
+            v = self.vzh(orig, orig, note=note, target_id="E08")
+            self.assertEqual(v["verdict"], "pass", msg=note)
+            self.assertTrue(v["kept"], msg=note)
+            self.assertTrue(v["kept_reason"])
+
+
+class TestContractV3(BaseCase):
+    def test_result_v3_fields_and_checklist_items(self):
+        res = rw_result.build_result(self.case_zh, self.drafts_zh, self.policy)
+        self.assertEqual(rw_verify.check_contract(res, self.case_zh, self.policy), [])
+        result = res["result"]
+        ids = ["E0%d" % i for i in range(1, 9)]
+        self.assertEqual(list(result["replacements"]), ids)
+        for d in result["deliverables"]:
+            self.assertEqual(result["replacements"][d["id"]], d["rewrite"])
+        locked = result["locked_paragraphs"]
+        self.assertEqual([lp["text"] for lp in locked], [lp["text"] for lp in self.case_zh["locked_paragraphs"]])
+        self.assertTrue(all(lp["changed"] is False for lp in locked))
+        self.assertEqual(len(result["locked_paragraphs_untouched"]["items"]), 2)
+        self.assertEqual(result["pending_review"], [])
+        e02 = [d for d in result["deliverables"] if d["id"] == "E02"][0]
+        fc = e02["fidelity_checklist"]
+        for g, row in fc.items():
+            self.assertIsInstance(row["items"], list, msg=g)
+            self.assertTrue(row["items"], msg=g)
+        self.assertIn("公式/代码/链接", fc["facts_and_terms"]["summary"])
+        self.assertIn("因果", fc["evidence_and_claim"]["summary"])
+        self.assertIn("边界", fc["evidence_and_claim"]["summary"])
+        self.assertIn("高亮表达处理", fc["ai_style_fix"]["summary"])
+        self.assertIn("内容单元保持率", fc["scope_and_length"]["summary"])
+        row = [r for r in result["fidelity_checklist"] if r["id"] == "E02"][0]
+        self.assertEqual(row["highlight_unresolved"], 0)
+        self.assertEqual(e02["metrics"]["highlight_unresolved"], 0)
+        self.assertGreater(e02["metrics"]["highlight_total"], 0)
+        self.assertGreater(e02["metrics"]["highlight_resolved"], 0)
+
+    def test_contract_detects_replacements_and_locked_problems(self):
+        res = rw_result.build_result(self.case_zh, self.drafts_zh, self.policy)
+
+        def broken(fn):
+            obj = json.loads(json.dumps(res))
+            fn(obj)
+            return rw_verify.check_contract(obj, self.case_zh, self.policy)
+
+        p = broken(lambda o: o["result"]["replacements"].__setitem__("E02", "被篡改"))
+        self.assertTrue(any("replacements[E02]" in x for x in p), p)
+        p = broken(lambda o: o["result"]["replacements"].__setitem__("E99", "多出"))
+        self.assertTrue(any("未知编号" in x for x in p), p)
+        p = broken(lambda o: o["result"]["locked_paragraphs"][0].__setitem__("changed", True))
+        self.assertTrue(any("locked_paragraphs.changed" in x for x in p), p)
+        p = broken(lambda o: o["result"].__setitem__("locked_paragraphs", o["result"]["locked_paragraphs"][:1]))
+        self.assertTrue(any("锁定段落不一致" in x for x in p), p)
+        p = broken(lambda o: o["result"].__setitem__("pending_review", "none"))
+        self.assertTrue(any("pending_review" in x for x in p), p)
+        case = {"case_id": "CASE-P", "language": "zh", "title": "", "instructions": "",
+                "source": {"kind": "json", "name": "x.json", "sha256": "0" * 64},
+                "targets": [{"id": "E01", "paragraph": "施用生物炭导致有效态镉下降。", "highlights": [], "locked": [], "note": ""}],
+                "locked_paragraphs": [], "warnings": []}
+        r2 = rw_result.build_result(case, {"E01": "施用生物炭后有效态镉下降。"}, self.policy)
+        self.assertEqual(r2["result"]["replacements"], {})
+        self.assertTrue(r2["result"]["pending_review"])
+        self.assertIn("E01", r2["result"]["pending_review"][0])
+        self.assertEqual(r2["status"], "失败")
+        self.assertEqual(rw_verify.check_contract(r2, case, self.policy), [])
+
+
+class TestLoadingV3(BaseCase):
+    def test_nested_targets_markup_and_derived_notes(self):
+        raw = {
+            "task": {
+                "meta": {"case_id": "CASE-NEST", "language": "zh", "title": "嵌套样例"},
+                "payload": {
+                    "readonly": [{"ref": "L01", "text": "锁定段落保持不变。"}],
+                    "paragraphs": {
+                        "e01": {"body": "值得注意的是，<mark>生物炭</mark>使镉浓度由 0.43 mg/kg 降至 0.12 mg/kg。",
+                                "note_zh": "去掉开场标签"},
+                        "e02": "本试验在 3 座装置中进行，周期为 60 d。",
+                    },
+                },
+            },
+            "instructions": "只改写 E01；E02 可原样保留并说明理由。",
+        }
+        p = self.tmp / "nested.json"
+        write_json(p, raw)
+        case = rw_io.load_case(p)
+        self.assertEqual(case["case_id"], "CASE-NEST")
+        self.assertEqual(case["language"], "zh")
+        self.assertEqual(case["title"], "嵌套样例")
+        self.assertEqual([t["id"] for t in case["targets"]], ["E01", "E02"])
+        e01, e02 = case["targets"]
+        self.assertEqual(e01["paragraph"], "值得注意的是，生物炭使镉浓度由 0.43 mg/kg 降至 0.12 mg/kg。")
+        self.assertEqual(e01["highlights"], ["生物炭"])
+        self.assertEqual(e01["note"], "去掉开场标签")
+        self.assertEqual(e02["paragraph"], "本试验在 3 座装置中进行，周期为 60 d。")
+        self.assertIn("可原样保留", e02["note"])
+        self.assertEqual([lp["text"] for lp in case["locked_paragraphs"]], ["锁定段落保持不变。"])
+        self.assertEqual(case["warnings"], [])
+
+    def test_text_markup_and_instruction_notes(self):
+        md = self.tmp / "notes.md"
+        md.write_text(
+            "case_id: CASE-MDV3\n\n[E01] The method has the ability to reduce error.\n\n"
+            "未编号的说明段落保持不变。\n\n"
+            "[E02] 值得注意的是，==生物炭==使镉浓度由 0.43 mg/kg 降至 0.12 mg/kg。\n",
+            encoding="utf-8")
+        case = rw_io.load_case(md, notes={"E02": "去掉开场标签", "_instructions": "E01 可原样保留并说明理由。"})
+        self.assertEqual(case["case_id"], "CASE-MDV3")
+        self.assertEqual([t["id"] for t in case["targets"]], ["E01", "E02"])
+        e01, e02 = case["targets"]
+        self.assertEqual(e01["note"], "E01 可原样保留并说明理由")
+        self.assertEqual(e02["highlights"], ["生物炭"])
+        self.assertEqual(e02["paragraph"], "值得注意的是，生物炭使镉浓度由 0.43 mg/kg 降至 0.12 mg/kg。")
+        self.assertEqual(e02["note"], "去掉开场标签")
+        self.assertEqual([lp["text"] for lp in case["locked_paragraphs"]], ["未编号的说明段落保持不变。"])
+
+    def test_wrapper_rglob_shade_and_nested_refs(self):
+        self.assertGreaterEqual(len(rw_io.SHADE_VALUES), 12)
+        self.assertIn("fff59d", rw_io.SHADE_VALUES)
+        deep = self.tmp / "nested" / "deep"
+        deep.mkdir(parents=True)
+        make_docx(deep / "manuscript with space.docx", [
+            [("E01: ", False), ("值得注意的是，", True), ("生物炭使镉浓度由 0.43 mg/kg 降至 0.12 mg/kg。", False)],
+            [("锁定段落。", False)],
+        ], shade_fill="FFF59D")
+        wrapper = self.tmp / "wr.json"
+        write_json(wrapper, {"task": {"meta": {"case_id": "CASE-RGL", "language": "zh"},
+                                      "input": {"docx": "moved/manuscript with space.docx"}}})
+        case = rw_io.load_case(wrapper)
+        self.assertEqual(case["case_id"], "CASE-RGL")
+        self.assertEqual(case["source"]["kind"], "docx")
+        self.assertEqual(case["source"]["name"], "manuscript with space.docx")
+        self.assertEqual(case["source"]["wrapper"], "wr.json")
+        self.assertEqual([t["id"] for t in case["targets"]], ["E01"])
+        self.assertEqual(case["targets"][0]["highlights"], ["值得注意的是，"])
+        self.assertEqual([lp["text"] for lp in case["locked_paragraphs"]], ["锁定段落。"])
+
+
+class TestP01DevCaseV3(BaseCase):
+    def test_p01_assets_and_run_record(self):
+        case = rw_io.load_case(ASSETS / "p01_dev_case.json")
+        self.assertEqual(case["case_id"], "P01-SYN-EDU-01")
+        self.assertEqual(case["language"], "zh")
+        self.assertEqual([t["id"] for t in case["targets"]], ["E0%d" % i for i in range(1, 10)])
+        self.assertEqual([lp["ref"] for lp in case["locked_paragraphs"]], ["L01", "L02"])
+        self.assertIn("自造虚构", case["title"])
+        self.assertIn("自造虚构", case["instructions"])
+        self.assertEqual(case["warnings"], [])
+        drafts = rw_io.load_drafts(ASSETS / "p01_dev_drafts.json", case["case_id"])
+        self.assertEqual(sorted(drafts), ["E0%d" % i for i in range(1, 10)])
+        self.assertEqual(drafts["E01"], case["targets"][0]["paragraph"])
+        v = rw_verify.verify_case(case, drafts, self.policy)
+        self.assertEqual(v["counts"], {"targets": 9, "pass": 9, "needs_review": 0, "fail": 0, "kept": 1})
+        self.assertEqual(sum(len(r["warnings"]) for r in v["results"]), 0)
+        self.assertEqual([r["target_id"] for r in v["results"] if r["kept"]], ["E01"])
+        self.assertEqual(sum(r["highlights"]["total"] for r in v["results"]), 18)
+        self.assertEqual(sum(r["highlights"]["resolved"] for r in v["results"]), 18)
+        res = rw_result.build_result(case, drafts, self.policy, source_cmd="rewrite.py run")
+        self.assertEqual(res["status"], "成功")
+        self.assertEqual(rw_verify.check_contract(res, case, self.policy), [])
+        rw_io.write_json(res, self.tmp / "result.json")
+        out_sha = rw_io.sha256_bytes((self.tmp / "result.json").read_bytes())
+        rec = rw_io.load_json_file(ASSETS / "p01_dev_run_record.json")
+        self.assertEqual(rec["output"]["sha256"], out_sha)
+        self.assertEqual(rec["evidence"]["result_sha256"], out_sha)
+        self.assertEqual(rec["tool"], "writing-rewrite")
+        self.assertEqual(rec["command"], "rewrite.py run")
+        self.assertEqual(rec["case_id"], "P01-SYN-EDU-01")
+        self.assertEqual(rec["input"]["name"], "p01_dev_case.json")
+        self.assertEqual(rec["input"]["sha256"], rw_io.sha256_bytes((ASSETS / "p01_dev_case.json").read_bytes()))
+        self.assertEqual(rec["config"], {"policy_version": "rw-policy-v3", "catalog": "tells-v3", "fallback": None,
+                                         "input": "p01_dev_case.json", "notes": None})
+        self.assertEqual(rec["process"]["steps"], ["inspect", "plan", "drafts", "assemble", "contract"])
+        self.assertEqual(rec["process"]["command"], "rewrite.py run")
+        self.assertTrue(rec["process"]["deterministic"])
+        self.assertFalse(rec["process"]["external_lookup"])
+        self.assertIn("python", rec["runtime"])
+        self.assertIsNone(rec["model"]["name"])
+        self.assertIsNone(rec["operator"])
+        self.assertEqual(rec["output"]["name"], "result.json")
+        self.assertEqual(rec["output"]["status"], "成功")
+        self.assertEqual(rec["output"]["counts"], {"targets": 9, "pass": 9, "needs_review": 0, "fail": 0, "kept": 1, "fallback_used": 0})
+        self.assertEqual(rec["output"]["summary"]["highlight_total"], 18)
+        self.assertEqual(rec["output"]["summary"]["highlight_resolved"], 18)
+        self.assertEqual(rec["output"]["summary"]["highlight_unresolved"], 0)
+        self.assertEqual(rec["output"]["summary"]["tell_after_mean"], 0.0)
+        self.assertEqual(rec["output"]["summary"]["edits_total"], 28)
+        self.assertEqual(rec["output"]["summary"]["protected_touch_total"], 0)
+        self.assertEqual(rec["evidence"]["plan"], "plan.json")
+        self.assertEqual(rec["evidence"]["drafts_used"], "drafts_used.json")
+        self.assertEqual(rec["evidence"]["result"], "result.json")
+        self.assertEqual(rec["evidence"]["run_record"], "run_record.json")
+        self.assertEqual(rec["status"], "成功")
+        self.assertEqual(rec["steps"], rec["process"]["steps"])
+        self.assertEqual(rec["warnings"], [])
+        self.assertEqual(rec["missing"]["pending_review_targets"], [])
+        self.assertTrue(rec["missing"]["human_drafts"])
+        self.assertTrue(rec["missing"]["note"])
+        self.assertTrue(rec["deterministic"])
+        self.assertFalse(rec["external_lookup"])
+        result = res["result"]
+        self.assertEqual([lp["text"] for lp in result["locked_paragraphs"]], [lp["text"] for lp in case["locked_paragraphs"]])
+        self.assertEqual(list(result["replacements"]), ["E0%d" % i for i in range(1, 10)])
+        self.assertEqual(result["pending_review"], [])
+        doc = (SKILL / "references" / "p01_dev_run.md").read_text(encoding="utf-8")
+        self.assertIn("自造样例", doc)
+        self.assertIn("p01_dev_case.json", doc)
+        self.assertIn("p01_dev_run_record.json", doc)
+        self.assertIn(rec["output"]["sha256"][:12], doc)
+
+
+class TestPackageHygieneV3(BaseCase):
+    ALLOWED_EXT = {".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".csv", ".tex", ".py", ".sh", ".js", ".html", ".css", ".svg"}
+    FORBIDDEN_EXT = {".pyc", ".pyo", ".jsonl", ".zip", ".png", ".jpg", ".jpeg", ".pdf", ".docx", ".pptx", ".xlsx"}
+    BANNED = [
+        r"(?<![A-Za-z])[A-Za-z]:[\\/]", r"/mnt/e", r"/home/", r"/users/", r"\\Users\\", r"\\document\\",
+        r"\.local/share/", r"@hotmail", r"@outlook", r"TOKEN=", r"PASSWORD=", r"sk-[A-Za-z0-9]{16,}",
+        r"PRIVATE KEY", r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
+    ]
+
+    def test_skill_package_limits_and_hygiene(self):
+        files = sorted(p for p in SKILL.rglob("*") if p.is_file())
+        self.assertLessEqual(len(files), 50)
+        self.assertGreaterEqual(len(files), 2)
+        total = 0
+        for p in files:
+            rel = p.relative_to(SKILL).as_posix()
+            self.assertNotIn("__pycache__", rel)
+            self.assertNotIn(p.suffix.lower(), self.FORBIDDEN_EXT, msg=rel)
+            self.assertIn(p.suffix.lower(), self.ALLOWED_EXT, msg=rel)
+            data = p.read_bytes()
+            self.assertLessEqual(len(data), 500 * 1024, msg=rel)
+            total += len(data)
+            text = data.decode("utf-8")
+            for pat in self.BANNED:
+                self.assertIsNone(re.search(pat, text), msg=f"{rel}: {pat}")
+        self.assertLessEqual(total, 2 * 1024 * 1024)
+        names = {p.relative_to(SKILL).as_posix() for p in files}
+        for name in ("SKILL.md", "SUBMISSION.md", "LICENSE.txt", "GITHUB_URL.txt", "agents/openai.yaml",
+                     "assets/policy.json", "assets/p01_dev_case.json", "assets/p01_dev_drafts.json",
+                     "assets/p01_dev_run_record.json", "references/p01_dev_run.md", "scripts/rewrite.py"):
+            self.assertIn(name, names, msg=name)
+
+    def test_skill_frontmatter_and_submission_sections(self):
+        skill_md = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        self.assertTrue(skill_md.startswith("---\n"))
+        front = skill_md.split("---", 2)[1]
+        self.assertRegex(front, r"(?m)^name:\s*writing-rewrite\s*$")
+        lines = front.splitlines()
+        desc_idx = [i for i, line in enumerate(lines) if line.startswith("description:")]
+        self.assertEqual(len(desc_idx), 1)
+        first = lines[desc_idx[0]].split(":", 1)[1].strip()
+        desc_parts = [] if first in {"", ">", ">-", "|", "|-"} else [first]
+        for line in lines[desc_idx[0] + 1:]:
+            if line.startswith((" ", "\t")):
+                desc_parts.append(line.strip())
+            else:
+                break
+        desc_text = " ".join(desc_parts)
+        self.assertTrue(re.search(r"[\u4e00-\u9fff]", desc_text), msg=desc_text[:80])
+        self.assertGreater(len(desc_text), 40)
+        for word in ("tells-v3", "rw-policy-v3", "W_HIGHLIGHT_UNCHANGED", "F_BOUNDARY_DROPPED", "polish", "自造样例"):
+            self.assertIn(word, skill_md, msg=word)
+        sub = (SKILL / "SUBMISSION.md").read_text(encoding="utf-8")
+        for head in ("## 好任务", "## 好作品", "## 好效果"):
+            self.assertIn(head, sub)
+        self.assertIn("自造样例，不代表官方评分", sub)
+        for word in ("tells-v3", "rw-policy-v3", "P01", "verify"):
+            self.assertIn(word, sub, msg=word)
+
+    def test_scripts_run_from_other_cwd(self):
+        r = run_cli("inspect", ASSETS / "demo_case_zh.json", cwd=str(self.tmp))
+        self.assertEqual(r.returncode, 0, msg=(r.stdout + r.stderr)[-600:])
+        self.assertIn("SYN-ZH-01", r.stdout)
+        out = self.tmp / "polish.json"
+        r = run_cli("draft", ASSETS / "demo_case_zh.json", out, cwd=str(self.tmp))
+        self.assertEqual(r.returncode, 0, msg=(r.stdout + r.stderr)[-600:])
+        self.assertIn("polish", r.stdout)
+        self.assertTrue(out.is_file())
 
 
 if __name__ == "__main__":

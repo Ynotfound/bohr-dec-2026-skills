@@ -20,7 +20,7 @@ def _clip(text):
 def _protected_spans(text, extra_terms=None):
     hard = extract_hard(text, extra_terms or [])
     spans = []
-    for key in ('numbers', 'citations', 'quotes', 'locators', 'terms', 'cn_numbers'):
+    for key in ('numbers', 'citations', 'quotes', 'locators', 'terms', 'cn_numbers', 'formulas', 'code', 'urls'):
         for item in hard.get(key, []):
             spans.append((item['start'], item['end'], key))
     for term in hard.get('extra_terms', []):

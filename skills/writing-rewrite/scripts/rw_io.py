@@ -16,7 +16,7 @@ WORD_RE = re.compile(r"[A-Za-z]{2,}")
 TARGET_ID_RE = re.compile(r"^E\d{1,3}$")
 MARK_RE = re.compile(r"<mark>(.*?)</mark>|==(.+?)==", re.S)
 HL_VALUES = {"yellow", "darkyellow", "gold"}
-SHADE_VALUES = {"ffff00", "fff200", "ffeb3b", "fff176"}
+SHADE_VALUES = {"ffff00", "fff200", "ffeb3b", "fff176", "ffe600", "ffd966", "f4e842", "fff59d", "ffff99", "ffed6f", "ffe082", "ffca28"}
 
 
 class CaseError(Exception):
@@ -86,6 +86,39 @@ def _highlight_list(raw) -> list[str]:
     return out
 
 
+KEEP_HINT_TEXT_RE = re.compile(
+    r"(原样保留|保持原样|保持不变|原封不动|无需(?:改动|修改|改写|处理|调整)|不做(?:任何)?(?:改动|修改)|可原样|可保留|保留原文|不改动|直接保留|"
+    r"keep as is|keep it as is|keep it unchanged|leave as is|leave unchanged|no change|retain as is)", re.I)
+SENT_SPLIT_RE = re.compile(r"[。；;\n]+")
+
+
+def _strip_mark(text: str) -> tuple[str, list[str]]:
+    marks: list[str] = []
+
+    def _cap(m):
+        inner = m.group(1) if m.group(1) is not None else m.group(2)
+        marks.append(inner.strip())
+        return inner
+
+    return MARK_RE.sub(_cap, text), marks
+
+
+def _derive_notes(instructions: str, notes: dict) -> dict:
+    out = dict(notes or {})
+    if not instructions:
+        return out
+    for sentence in SENT_SPLIT_RE.split(instructions):
+        seg = sentence.strip()
+        if not seg or not KEEP_HINT_TEXT_RE.search(seg):
+            continue
+        ids = [m.upper() for m in re.findall(r"\bE\d{1,3}\b", seg)]
+        for tid in ids:
+            if str(out.get(tid, "") or "").strip():
+                continue
+            out[tid] = seg
+    return out
+
+
 def _check_ids(ids: list[str], warnings: list[str]) -> None:
     if len(set(ids)) != len(ids):
         dup = sorted({x for x in ids if ids.count(x) > 1})
@@ -109,25 +142,26 @@ def _normalise_targets(raw_targets, notes: dict, warnings: list[str], source: st
     for idx, item in enumerate(raw_targets):
         if not isinstance(item, dict):
             raise CaseError("E_TARGET", f"{source} 第 {idx + 1} 个目标不是对象")
-        raw_id = _pick(item, ("id", "target_id", "label", "target", "name"))
+        raw_id = _pick(item, ("id", "target_id", "targetId", "label", "target", "name", "key", "code"))
         tid = str(raw_id).strip().upper() if raw_id is not None else ""
         if not TARGET_ID_RE.match(tid):
             raise CaseError("E_TARGET", f"{source} 第 {idx + 1} 个目标的编号非法: {raw_id!r}（应形如 E01）")
         if tid in seen:
             raise CaseError("E_DUPLICATE", f"{source} 中目标编号重复: {tid}")
         seen.add(tid)
-        raw_text = _pick(item, ("paragraph", "text", "original", "passage", "source"))
+        raw_text = _pick(item, ("paragraph", "text", "original", "passage", "source", "body", "original_text", "source_text"))
         if not isinstance(raw_text, str) or not raw_text.strip():
             raise CaseError("E_TARGET", f"{source} 目标 {tid} 缺少段落文本（paragraph/text）")
-        paragraph = _clean_text(raw_text)
+        raw_plain, mark_hls = _strip_mark(raw_text)
+        paragraph = _clean_text(raw_plain)
         highlights: list[str] = []
-        for hl in _highlight_list(_pick(item, ("highlights", "highlight", "highlighted", "marked", "spans"))):
+        for hl in mark_hls + _highlight_list(_pick(item, ("highlights", "highlight", "highlighted", "marked", "spans", "marks", "highlight_spans"))):
             if hl in paragraph or (_squash(hl) and _squash(hl) in _squash(paragraph)):
                 highlights.append(hl)
             else:
                 warnings.append(f"W_HIGHLIGHT: 目标 {tid} 的高亮片段未在段落中逐字出现，已忽略该定位: {hl[:24]}")
         locked = _highlight_list(_pick(item, ("locked", "locked_segments", "fixed", "must_keep")))
-        note = _pick(item, ("note", "edit_note", "requirement", "instruction", "goal", "brief"), "")
+        note = _pick(item, ("note", "edit_note", "requirement", "instruction", "goal", "brief", "note_zh", "brief_note", "requirement_text"), "")
         if not note and tid in notes:
             note = notes[tid]
         targets.append({
@@ -161,23 +195,79 @@ def _locked_paragraphs(raw, warnings: list[str]) -> list[dict]:
     return out
 
 
+_TARGET_KEYS = ("targets", "passages", "numbered_targets", "items", "paragraphs", "segments", "edits", "edit_targets")
+_NEST_KEYS = ("case", "meta", "metadata", "task", "input", "case_info", "info", "settings", "data", "material", "source",
+              "manuscript", "document", "content", "payload")
+
+
+def _as_target_list(val):
+    if isinstance(val, list) and val:
+        return val
+    if isinstance(val, dict) and val:
+        ids = [str(k).strip().upper() for k in val]
+        if all(TARGET_ID_RE.match(x) for x in ids):
+            out = []
+            for k, v in val.items():
+                if isinstance(v, str):
+                    out.append({"id": k, "paragraph": v})
+                elif isinstance(v, dict):
+                    d = dict(v)
+                    d.setdefault("id", k)
+                    out.append(d)
+            return out
+    return None
+
+
+def _find_targets(raw, depth: int = 0):
+    if not isinstance(raw, dict) or depth > 4:
+        return None
+    for key in _TARGET_KEYS:
+        if key in raw:
+            lst = _as_target_list(raw[key])
+            if lst:
+                return lst
+    for key in _NEST_KEYS:
+        sub = raw.get(key)
+        if isinstance(sub, dict):
+            lst = _find_targets(sub, depth + 1)
+            if lst:
+                return lst
+    return None
+
+
+def _deep_pick(obj, keys, default=None, depth: int = 0):
+    if not isinstance(obj, dict) or depth > 4:
+        return default
+    val = _pick(obj, keys)
+    if val is not None:
+        return val
+    for k in _NEST_KEYS:
+        sub = obj.get(k)
+        if isinstance(sub, dict):
+            v = _deep_pick(sub, keys, None, depth + 1)
+            if v is not None:
+                return v
+    return default
+
+
 def _normalise_case(raw: dict, source_name: str, source_kind: str, source_sha: str,
                      notes: dict | None = None, case_id_override: str | None = None) -> dict:
     notes = notes or {}
     warnings: list[str] = []
-    raw_id = case_id_override or _pick(raw, ("case_id", "caseId", "id"))
+    raw_id = case_id_override or _deep_pick(raw, ("case_id", "caseId", "id"))
     case_id = str(raw_id).strip() if raw_id is not None else ""
     if not case_id and isinstance(notes.get("_case_id"), str):
         case_id = notes["_case_id"].strip()
     if not case_id:
         raise CaseError("E_INPUT", "输入缺少 case_id（可在输入 JSON 提供 case_id 或用 --case-id 指定）")
-    raw_targets = _pick(raw, ("targets", "passages", "numbered_targets", "items"))
+    title = _deep_pick(raw, ("title", "manuscript_title"), "")
+    instructions = _deep_pick(raw, ("instructions", "instruction", "task", "edit_requirements", "brief", "task_instruction"), "")
+    notes = _derive_notes(str(instructions), notes)
+    raw_targets = _find_targets(raw)
     targets = _normalise_targets(raw_targets, notes, warnings, "输入文件")
-    locked = _locked_paragraphs(_pick(raw, ("locked_paragraphs", "locked_context", "context", "readonly")), warnings)
-    title = _pick(raw, ("title", "manuscript_title"), "")
-    instructions = _pick(raw, ("instructions", "instruction", "task", "edit_requirements", "brief"), "")
+    locked = _locked_paragraphs(_deep_pick(raw, ("locked_paragraphs", "locked_context", "context", "readonly")), warnings)
     all_text = " ".join([str(title), str(instructions)] + [t["paragraph"] for t in targets])
-    language = _norm_lang(raw.get("language")) or infer_language(all_text)
+    language = _norm_lang(_deep_pick(raw, ("language", "lang"))) or infer_language(all_text)
     return {
         "case_id": case_id,
         "language": language,
@@ -245,6 +335,7 @@ def _load_docx(path: Path, data: bytes, notes: dict, case_id_override: str | Non
     except zipfile.BadZipFile as exc:
         raise CaseError("E_DOCX", f"{source_name} 无法作为 docx（zip）打开: {exc}") from exc
     paras = _docx_paragraphs(doc_xml)
+    notes = _derive_notes(str(notes.get("_instructions", "")), notes)
     warnings: list[str] = []
     targets: list[dict] = []
     locked: list[dict] = []
@@ -305,6 +396,7 @@ def _load_text(path: Path, data: bytes, notes: dict, case_id_override: str | Non
         raise CaseError("E_ENCODING", f"{source_name} 不是合法的 UTF-8 文本: {exc}") from exc
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     blocks = [b.strip() for b in re.split(r"\n\s*\n", text) if b.strip()]
+    notes = _derive_notes(str(notes.get("_instructions", "")), notes)
     case_id = case_id_override
     targets: list[dict] = []
     locked: list[dict] = []
@@ -430,10 +522,18 @@ def _ref_strings(value) -> list[str]:
     return out
 
 
-def _wrapper_refs(raw: dict) -> list[str]:
+def _wrapper_refs(raw: dict, depth: int = 0) -> list[str]:
+    if not isinstance(raw, dict) or depth > 4:
+        return []
     for key in _WRAPPER_KEYS:
         if key in raw:
             refs = [r for r in _ref_strings(raw[key]) if Path(r).suffix.lower() in _SUPPORTED_INPUT]
+            if refs:
+                return refs
+    for key in _NEST_KEYS + ("files", "attachments", "materials"):
+        sub = raw.get(key)
+        if isinstance(sub, dict):
+            refs = _wrapper_refs(sub, depth + 1)
             if refs:
                 return refs
     return []
@@ -451,7 +551,7 @@ def _wrapper_extras(raw: dict, note_map: dict) -> dict:
             ("_instructions", ("instructions", "instruction", "task", "edit_requirements", "brief", "task_instruction", "description")))
     for meta_key, aliases in meta:
         if meta_key not in out:
-            val = _pick(raw, aliases)
+            val = _deep_pick(raw, aliases)
             if val is not None:
                 out[meta_key] = val
     return out
@@ -471,6 +571,10 @@ def _load_wrapper(p: Path, raw: dict, refs: list[str], note_map: dict, case_id: 
             alt = p.parent / Path(ref).name
             if alt.is_file():
                 cand = alt
+            else:
+                hits = sorted(x for x in p.parent.rglob(Path(ref).name) if x.is_file())
+                if hits:
+                    cand = hits[0]
         if not cand.is_file():
             last_err = CaseError("E_FILE", f"包装 JSON 引用的材料不存在: {ref}")
             continue
@@ -511,7 +615,7 @@ def load_case(path, notes=None, case_id=None) -> dict:
             raise CaseError("E_JSON", f"{p.name} JSON 解析失败（第 {exc.lineno} 行）: {exc.msg}") from exc
         if not isinstance(raw, dict):
             raise CaseError("E_INPUT", f"{p.name} 顶层必须是 JSON 对象")
-        if not _pick(raw, ("targets", "passages", "numbered_targets", "items")):
+        if not _find_targets(raw):
             refs = _wrapper_refs(raw)
             if refs:
                 return _load_wrapper(p, raw, refs, note_map, case_id)
@@ -585,7 +689,7 @@ def brief_case(case: dict) -> str:
 
 
 DEFAULT_POLICY = {
-    "policy_version": "rw-policy-v2",
+    "policy_version": "rw-policy-v3",
     "keep_threshold": 8.0,
     "keep_hint_threshold": 18.0,
     "min_tell_drop_ratio": 0.2,

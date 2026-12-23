@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import platform
 import re
 import sys
 import zipfile
@@ -16,7 +17,7 @@ from rw_io import (CaseError, brief_case, load_case, load_drafts, load_json_file
 from rw_protect import protection_snapshot
 from rw_result import GROUP_CODES, GROUP_ORDER, build_result, protected_count, summarize_result
 from rw_rewrite import rewrite_case
-from rw_tells import CATALOG_VERSION, analyze, directive_groups
+from rw_tells import CATALOG_VERSION, analyze, directive_groups, rhythm_profile
 from rw_verify import KEEP_HINT_RE, check_contract, drafts_from_result, verify_case
 
 
@@ -28,8 +29,10 @@ def _rewrite_steps(ana: dict, can_keep: bool) -> list[str]:
         steps.append(f"[{g['label']}] {'；'.join(g['directives'])}")
     if not steps:
         steps.append("未命中规则特征：只核对事实与表达顺畅度，必要时轻改或原样保留。")
-    steps.append("改写时逐项保留 protections.hard 与 protections.soft：数字与单位、引文及其相邻主张、引语、研究状态、限定、否定、方向与范围量词。")
-    steps.append("改完运行 verify：无 F_* 失败项才可交付；仍有 W_* 复核项时写入 uncertainties。")
+    steps.append("逐项满足 highlights：每个高亮表达都要在改稿中被改写、删除或合并；确需原样保留的必须命中 keep 提示并在 result 中说明理由，否则 verify 报 W_HIGHLIGHT_UNCHANGED。")
+    steps.append("改写时逐项保留 protections.hard 与 protections.soft：数字与单位、公式与等式、行内代码、链接/DOI、引文及其相邻主张、引语、定位、缩写/配置术语、研究状态、限定、否定及其类型、方向与范围量词、因果/结果/转折连接、适用边界、条件、比较基准、示例、序次。")
+    steps.append("guarded/polish 规则稿只是保真下限与回退稿；必须按 directives 逐段人工重写 drafts.json，不得照抄规则稿，再运行 verify / assemble。")
+    steps.append("改完运行 verify：无 F_* 失败项才可交付；仍有 W_* 复核项时写入 uncertainties 并逐条复核。")
     return steps
 
 
@@ -39,6 +42,15 @@ def build_plan(case: dict, policy: dict) -> dict:
     for t in case["targets"]:
         ana = analyze(t["paragraph"], lang)
         snap = protection_snapshot(t["paragraph"], policy.get("extra_terms", []))
+        highlight_goals = []
+        for hl in t["highlights"]:
+            idx = t["paragraph"].find(hl)
+            rules: list[str] = []
+            if idx >= 0:
+                for h in ana["hits"]:
+                    if h["start"] < idx + len(hl) and h["end"] > idx and h["rule"] not in rules:
+                        rules.append(h["rule"])
+            highlight_goals.append({"text": hl, "rules": rules, "matched": bool(rules)})
         score = ana["score"]
         keep_hint = bool(t["note"] and KEEP_HINT_RE.search(t["note"]))
         can_keep = (not ana["hits"]) or score <= float(policy.get("keep_threshold", 8.0)) or (keep_hint and score <= float(policy.get("keep_hint_threshold", 18.0)))
@@ -49,6 +61,8 @@ def build_plan(case: dict, policy: dict) -> dict:
             "paragraph": t["paragraph"],
             "keep_allowed": can_keep,
             "keep_hint_in_note": keep_hint,
+            "highlight_goals": highlight_goals,
+            "rhythm": rhythm_profile(t["paragraph"], lang),
             "tell": {
                 "score": score, "units": ana["units"], "by_category": ana["by_category"],
                 "hits": [{"rule": h["rule"], "category": h["category"], "match": h["match"], "weight": h["weight"],
@@ -62,11 +76,18 @@ def build_plan(case: dict, policy: dict) -> dict:
         "case_id": case["case_id"],
         "language": lang,
         "catalog": CATALOG_VERSION,
-        "policy_version": policy.get("policy_version", "rw-policy-v2"),
+        "policy_version": policy.get("policy_version", "rw-policy-v3"),
         "source": case["source"],
+        "quality_bar": [
+            "不新增数字、引文、因果或断言强度；不删限定、否定、边界与比较方向",
+            "每个 highlights 表达都在改稿中被处理（改写/删除/合并），原样保留须命中 keep 提示并说明理由",
+            "句长与句首有变化（参考 targets[].rhythm），避免连续同构长句与套话开头",
+            "长度保持率不低于 policy.length_ratio_min，信息保持率不低于 content_recall_min",
+            "交付前运行 rewrite.py verify：F_* 必须为 0，W_* 逐条复核并写入 uncertainties",
+        ],
         "targets": targets,
         "warnings": case.get("warnings", []),
-        "note": "本文件是改写计划，不是交付答案。按 targets[].directives 与 protections 逐段撰写替换稿，再用 assemble/verify 核对。",
+        "note": "本文件是改写计划，不是交付答案。按 targets[].directives、highlight_goals 与 protections 逐段撰写替换稿；guarded/polish 规则稿仅为保真下限，再用 assemble/verify 核对。",
     }
 
 
@@ -103,6 +124,8 @@ def _row(method: str, v: dict) -> dict:
         "protected_total": sum(protected_count(r["facts"], r["claims"]) for r in rs),
         "content_recall_mean": round(sum((r["content"]["recall"] if r["rewrite"].strip() else 0.0) for r in rs) / n, 3),
         "information_recall_mean": round(sum(r["information"]["recall"] for r in rs) / n, 3),
+        "highlight_resolved": sum((r.get("highlights") or {}).get("resolved", 0) for r in rs),
+        "highlight_total": sum((r.get("highlights") or {}).get("total", 0) for r in rs),
         "length_ratio_mean": round(sum(r["length_ratio"] for r in rs) / n, 3),
         "edits_mean": round(sum(r["edit_map"]["edits_total"] for r in rs) / n, 1),
         "max_protected_touch": max((r["edit_map"]["stats"]["protected_touch_count"] for r in rs), default=0),
@@ -182,7 +205,8 @@ def cmd_verify(args) -> int:
     for r in v["results"]:
         fails = "；".join(f"{x['code']}: {x['detail']}" for x in r["failures"]) or "无"
         warns = "；".join(f"{x['code']}: {x['detail']}" for x in r["warnings"]) or "无"
-        print(f"  {r['target_id']} [{r['verdict']}] tell {r['tell_before']}→{r['tell_after']} | 失败: {fails} | 警告: {warns}")
+        hls = r.get("highlights") or {}
+        print(f"  {r['target_id']} [{r['verdict']}] tell {r['tell_before']}→{r['tell_after']} | 高亮 {hls.get('resolved', 0)}/{hls.get('total', 0)} | 失败: {fails} | 警告: {warns}")
     for note in v["notes"]:
         print("  提示: " + note)
     c = v["counts"]
@@ -289,8 +313,8 @@ def cmd_run(args) -> int:
                 except CaseError as exc:
                     drafts_source = "auto_invalid:" + exc.code
     if not drafts:
-        drafts = rewrite_case(case, "guarded", policy)["drafts"]
-        drafts_source = drafts_source + "+guarded_generated" if drafts_source.startswith("auto_invalid") else "guarded_generated"
+        drafts = rewrite_case(case, "polish", policy)["drafts"]
+        drafts_source = drafts_source + "+polish_generated" if drafts_source.startswith("auto_invalid") else "polish_generated"
     write_json({"case_id": case["case_id"], "source": drafts_source, "drafts": drafts}, workdir / "drafts_used.json")
     obj = build_result(case, drafts, policy, fallback=args.fallback, source_cmd="rewrite.py run")
     result_path = write_json(obj, out_path)
@@ -307,25 +331,36 @@ def cmd_run(args) -> int:
         "catalog": CATALOG_VERSION,
         "drafts": {"source": drafts_source, "file": drafts_path.name if drafts_path else None},
         "fallback": args.fallback,
+        "config": {"policy_version": policy.get("policy_version"), "catalog": CATALOG_VERSION, "fallback": args.fallback,
+                   "input": inp.name, "notes": notes_path.name if notes_path else None},
+        "process": {"steps": ["inspect", "plan", "drafts", "assemble", "contract"], "command": "rewrite.py run",
+                    "deterministic": True, "randomness": "none (deterministic)", "external_lookup": False},
+        "runtime": {"python": platform.python_version(), "implementation": platform.python_implementation(), "platform": sys.platform},
+        "model": {"name": None, "note": "脚本不调用模型；由执行代理在复跑记录中填写模型名或人工操作者"},
+        "operator": None,
         "output": {
             "name": out_path.name, "sha256": sha256_bytes(result_bytes), "status": obj["status"],
             "counts": obj["status_detail"]["counts"],
-            "summary": {k: summary.get(k) for k in ("tell_before_mean", "tell_after_mean", "tell_drop_ratio_mean", "fidelity_pass_rate", "information_recall_mean", "edits_total", "protected_touch_total")},
+            "summary": {k: summary.get(k) for k in ("tell_before_mean", "tell_after_mean", "tell_drop_ratio_mean", "fidelity_pass_rate", "information_recall_mean", "edits_total", "protected_touch_total", "highlight_total", "highlight_resolved", "highlight_unresolved")},
         },
+        "evidence": {"plan": "plan.json", "drafts_used": "drafts_used.json", "result": out_path.name, "result_sha256": sha256_bytes(result_bytes), "run_record": "run_record.json"},
+        "status": obj["status"],
         "steps": ["inspect", "plan", "drafts", "assemble", "contract"],
         "warnings": case.get("warnings", []),
         "uncertainties": sorted({u["code"] for u in obj.get("uncertainties", [])}),
+        "missing": {"human_drafts": bool(drafts_path), "pending_review_targets": [d["id"] for d in obj["result"]["deliverables"] if d["verdict"] != "pass"],
+                    "note": "drafts.json 由执行代理按 plan 撰写" if drafts_path else "未提供人工 drafts.json：当前结果使用 polish 规则回退稿，仅为保真下限"},
         "deterministic": True,
         "external_lookup": False,
     }
     record_path = write_json(record, workdir / "run_record.json")
     print(summarize_result(obj))
     print(f"计划: {plan_path}")
-    print(f"草稿: {drafts_path.name if drafts_path else '(guarded 自动生成)'} [{drafts_source}]")
+    print(f"草稿: {drafts_path.name if drafts_path else '(polish 规则回退稿自动生成)'} [{drafts_source}]")
     print(f"结果: {result_path} ({obj['status']})")
     print(f"运行记录: {record_path}")
     if not drafts_path:
-        print("提示: 未找到 drafts.json，已使用 guarded 规则回退稿；建议按 plan.json 撰写 drafts.json 后重跑 run。")
+        print("提示: 未找到 drafts.json，已使用 polish 规则回退稿（仅保真下限）；请按 plan.json 撰写 drafts.json 后重跑 run，再用 verify 核对。")
     if summary["fail"] or summary["needs_review"]:
         print("提示: 按 unresolved 修订 drafts.json 后重跑 run；逐处改动见 deliverables[].edit_map。")
     return 0
@@ -423,7 +458,8 @@ def cmd_demo(args) -> int:
         curated = curated_all.get(case["case_id"], {})
         methods = [("identity", rewrite_case(case, "identity", policy)["drafts"]),
                    ("naive", rewrite_case(case, "naive", policy)["drafts"]),
-                   ("guarded", rewrite_case(case, "guarded", policy)["drafts"])]
+                   ("guarded", rewrite_case(case, "guarded", policy)["drafts"]),
+                   ("polish", rewrite_case(case, "polish", policy)["drafts"])]
         for method, drafts in methods:
             v = verify_case(case, drafts, policy)
             write_json(make_report(case["case_id"], method, v), out / f"verify_{tag}_{method}.json")
@@ -475,7 +511,7 @@ def cmd_demo(args) -> int:
         "checks": {"flawed_expected_fail_codes": expected_checks, "docx_roundtrip": rt_checks},
     }, out / "demo_summary.json")
     print(f"输出目录: {out}")
-    print("说明: identity=原样不动；naive=无条件删套话+近义词替换；guarded=带保护检查的规则回退稿；curated=按编辑目标撰写并经 verify 的示例稿；flawed=植入缺陷的草稿；flawed+guarded回退=assemble --fallback guarded。")
+    print("说明: identity=原样不动；naive=无条件删套话+近义词替换；guarded=带保护检查的规则回退稿；polish=在 guarded 上做安全的去冗词润色（仍为下限）；curated=按编辑目标撰写并经 verify 的示例稿；flawed=植入缺陷的草稿；flawed+guarded回退=assemble --fallback guarded。")
     return 0 if ok else 1
 
 
@@ -492,10 +528,10 @@ def main(argv=None) -> int:
     p.add_argument("--policy")
     p.add_argument("--notes")
     p.add_argument("--case-id", dest="case_id")
-    p = sub.add_parser("draft", help="用确定性规则生成草稿")
+    p = sub.add_parser("draft", help="用确定性规则生成草稿（polish 为默认的保真下限稿）")
     p.add_argument("input")
     p.add_argument("out")
-    p.add_argument("--mode", default="guarded", choices=["identity", "naive", "guarded"])
+    p.add_argument("--mode", default="polish", choices=["identity", "naive", "guarded", "polish"])
     p.add_argument("--policy")
     p.add_argument("--notes")
     p.add_argument("--case-id", dest="case_id")
@@ -504,7 +540,7 @@ def main(argv=None) -> int:
     p.add_argument("drafts")
     p.add_argument("out")
     p.add_argument("--policy")
-    p.add_argument("--fallback", choices=["guarded"], default=None)
+    p.add_argument("--fallback", choices=["guarded", "polish"], default=None)
     p.add_argument("--notes")
     p.add_argument("--case-id", dest="case_id")
     p = sub.add_parser("verify", help="核对草稿或 result.json")
@@ -525,7 +561,7 @@ def main(argv=None) -> int:
     p.add_argument("--notes")
     p.add_argument("--case-id", dest="case_id")
     p.add_argument("--drafts", default=None)
-    p.add_argument("--fallback", choices=["guarded"], default=None)
+    p.add_argument("--fallback", choices=["guarded", "polish"], default=None)
     p = sub.add_parser("demo", help="在内置虚构样例上运行完整对照")
     p.add_argument("outdir")
     args = parser.parse_args(argv)

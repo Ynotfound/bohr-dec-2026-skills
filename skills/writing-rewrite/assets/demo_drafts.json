@@ -1,10 +1,10 @@
 {
  "SYN-ZH-01": {
   "E01": "本中试在 3 座平行人工湿地单元中进行，进水总磷浓度设定为 2.0 ± 0.2 mg/L。",
-  "E02": "人工湿地除磷研究近年来发展较快，除磷效率的提升受到广泛关注；填料级配对除磷效率的提升同样值得重视，但其影响仍需通过本中试考察。",
+  "E02": "人工湿地除磷研究发展较快，除磷效率的提升已有较多报道；填料级配对除磷效率的提升同样值得重视，但其影响仍需通过本中试考察。",
   "E03": "初步监测显示，出水总磷浓度由 0.45 mg/L 降至 0.18 mg/L，呈现明显下降趋势，说明填料吸附可能发挥了一定作用。",
-  "E04": "为探究这一机制，下一阶段拟开展 4 个 HRT 梯度实验，以确定除磷效率的稳定区间，为工程放大提供依据。",
-  "E05": "填料表面铁氧化物可促进磷的固定（Wang 等，2021）；但本中试的进水水质与该研究不同，该机制只能作为解释候选。",
+  "E04": "为探究这一机制，下一阶段拟开展 4 个 HRT 梯度实验，以确定除磷效率的稳定区间，并支撑后续工程放大。",
+  "E05": "填料表面铁氧化物可促进磷的固定（Wang 等，2021）；本中试的进水水质与该研究不同，因此上述机制只能作为解释候选。",
   "E06": "对 3 种填料比较后发现，除砾石组外，其余填料组的除磷效率均随 HRT 延长而升高；砾石组在 HRT 超过 24 h 后效率回落，表明单一 HRT 并不适用于所有填料。",
   "E07": "与零模型相比，填料级配解释的群落组成变异由 12.4% 提高到 21.7%，HRT 的解释量仅为 3.1%。上述分析仅能说明填料级配与群落组成差异相关，不能据此判断因果关系。",
   "E08": "本中试仅在水温 18–22 ℃、进水总磷 2.0 ± 0.2 mg/L 的条件下运行 60 d，结果可能不适用于低温或高负荷情形，尚需在后续研究中检验。"
@@ -21,7 +21,7 @@
   "E04": "The recordings were transcribed by two research assistants, all transcripts were checked against the audio by the first author, and disagreements were resolved in weekly meetings.",
   "E05": "Under the conditions of a 90-minute session and a single course, the pattern may be more visible in small groups, but the present design cannot rule out task effects.",
   "E06": "Compared with the English-only baseline, the bilingual group reached a higher participation rate (18% vs. 11%), although the difference cannot be attributed to the intervention alone.",
-  "E07": "These findings demonstrate that code-switching was associated with changes in classroom participation in the recorded sessions, while the single-course design limits generalization beyond university settings.",
+  "E07": "These findings demonstrate that code-switching was associated with changes in classroom participation in the recorded sessions; the single-course design limits generalization beyond university settings.",
   "E08": "The recordings were collected in two second-year seminars at one public university."
  },
  "SYN-STRESS-01": {
@@ -30,7 +30,7 @@
   "E03": "若土壤含水率保持在田间持水量的 60% 左右，生物炭的钝化效果可能更稳定；假设施用量按 30 t·hm-2 设计，相关长期试验尚未开展，拟开展 180 d 的淋溶验证。",
   "E04": "样品前处理分三步：将风干土壤过 2 mm 筛，按 1:5 土水比加入 0.01 mol/L CaCl2 溶液，振荡 2 h 后离心过滤。",
   "E05": "所有样品均进行 3 次平行测定，结果以平均值 ± 标准差表示。",
-  "E06": "该结果表明生物炭降低了有效态镉浓度，并可为污染土壤修复提供参考；但相关机制仍有待验证，结论仅适用于本试验条件。",
+  "E06": "该结果证明生物炭降低了有效态镉浓度，并发挥了钝化作用；但相关机制仍有待验证，结论仅适用于本试验条件。",
   "E07": "XRD 图谱在 2θ = 26.6° 处出现 CaCO3 特征峰（图 S2，Liu 等，2019）。该峰可能源于生物炭表面碳酸盐沉淀，尚需 SEM-EDS 面扫确认。"
  }
 }

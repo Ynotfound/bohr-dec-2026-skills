@@ -5,7 +5,7 @@ import re
 import unicodedata
 from functools import lru_cache
 
-CATALOG_VERSION = "tells-v2"
+CATALOG_VERSION = "tells-v3"
 CATEGORY_ORDER = ["boilerplate", "repetition", "mechanical", "hedge_vague", "overclaim"]
 CATEGORY_LABELS = {
     "boilerplate": "套话与空泛表态",
@@ -17,17 +17,17 @@ CATEGORY_LABELS = {
 
 # (rule_id, category, lang, weight, deletable, swap, pattern, directive)
 _RULES = [
-    ("zh_worth_noting", "boilerplate", "zh", 1.0, True, "", r"(?:值得(?:注意|一提|关注)的是|需要(?:指出|注意|强调)的是|必须(?:指出|承认)的是)[，,：:]?", "删除开场标签，直接给出命题"),
+    ("zh_worth_noting", "boilerplate", "zh", 1.0, True, "", r"(?:值得(?:注意|一提|关注|重视)的是|值得一提的是|需要(?:指出|注意|强调)的是|必须(?:指出|承认)的是|不可(?:忽视|否认)的是)[，,：:]?", "删除开场标签，直接给出命题"),
     ("zh_background", "boilerplate", "zh", 1.2, True, "", r"(?:在当今|随着)[^，。；]{2,30}?(?:的)?(?:快速发展|不断深入|持续推进|日益普及|广泛应用|背景下)[，,]?", "删除宏观背景铺垫，保留与对象直接相关的条件"),
     ("zh_significance", "boilerplate", "zh", 1.2, True, "", r"(?:具有|有着|拥有)(?:重要|深远|重大|突出)的?[\u4e00-\u9fff]{0,4}?(?:意义|价值|作用)", "删除空泛意义评价，改写为具体命题"),
     ("zh_insight", "boilerplate", "zh", 1.0, True, "", r"(?:为|给)[^，。；]{0,25}?(?:提供|带来)了?(?:新|全新|有益|重要|有力)的?(?:思路|视角|参考|启示|契机|理论依据|实践指导|新方向)", "删除空泛价值承诺，写出具体用途或限制"),
     ("zh_foundation", "boilerplate", "zh", 1.0, True, "", r"(?:为|给)[^，。；]{0,25}?(?:奠定|打下)了?[^，。；]{0,12}?(?:坚实基础|扎实基础|重要基础|基础)", "删除套式收尾，保留实际用途"),
-    ("zh_role", "boilerplate", "zh", 1.1, False, "", r"(?:发挥|起到|扮演)(?:着)?[^，。；]{0,8}?(?:的(?:作用|角色)|(?:至关重要的|不可替代的|重要的|关键的|积极的|突出的|巨大的)(?:作用|角色))", "保留事实命题，删去角色拔高；确为结论时写出具体效应"),
-    ("zh_summary", "boilerplate", "zh", 1.0, True, "", r"(?:综上所述|总而言之|总的来说|综上|由此可见|不难(?:看出|发现)|可以看出)[，,：:]?", "删除总结标签，直接陈述要点"),
+    ("zh_role", "boilerplate", "zh", 1.1, False, "", r"(?:(?:发挥|起到|扮演)(?:着|了)?|(?<!引)起(?:着|了)?)[^，。；]{0,8}?(?:的(?:作用|角色)|(?:至关重要的|不可替代的|重要的|关键的|积极的|突出的|巨大的|核心的)(?:作用|角色))", "保留事实命题，删去角色拔高；确为结论时写出具体效应"),
+    ("zh_summary", "boilerplate", "zh", 1.0, True, "", r"(?:综上所述|总而言之|总的来说|总体来看|总体而言|综上|由此可见|不难(?:看出|发现)|可以看出)[，,：:]?", "删除总结标签，直接陈述要点"),
     ("zh_obvious", "boilerplate", "zh", 1.1, True, "", r"(?:众所周知|毋庸置疑|不可否认|显而易见|毫无疑问)(?:的是)?[，,]?", "删除常识性套话"),
-    ("en_worth_noting", "boilerplate", "en", 1.0, True, "", r"\b(?:it is worth noting that|it should be noted that|it is important to (?:note|emphasize|stress|highlight) that|it should be (?:emphasized|stressed|highlighted) that|notably,|importantly,)\s*", "删去提示标签，直接陈述发现"),
+    ("en_worth_noting", "boilerplate", "en", 1.0, True, "", r"\b(?:it is worth noting that|it is worth mentioning that|it is worth pointing out that|it should be noted that|it should be stressed that|it must be noted that|it is important to (?:note|emphasize|stress|highlight|mention) that|it should be (?:emphasized|stressed|highlighted) that|notably,|importantly,)\s*", "删去提示标签，直接陈述发现"),
     ("en_background", "boilerplate", "en", 1.2, True, "", r"\b(?:in today'?s [^,.;]{1,40}|with the (?:rapid|continuous|growing) (?:development|growth|advancement) of\b[^,.;]{0,60})[,.;]?", "删除宏观背景铺垫"),
-    ("en_role", "boilerplate", "en", 1.1, False, "", r"\b(?:plays?|played|playing) (?:a |an )?(?:crucial|pivotal|vital|key|critical|indispensable|significant) role\b", "保留具体效应，删去角色拔高"),
+    ("en_role", "boilerplate", "en", 1.1, False, "", r"\b(?:plays?|played|playing) (?:a |an )?(?:crucial|pivotal|vital|key|critical|indispensable|significant|important|central|major|essential|fundamental) role\b", "保留具体效应，删去角色拔高"),
     ("en_significance", "boilerplate", "en", 1.1, True, "", r"\b(?:holds?|has|have) (?:great|significant|profound|important) (?:significance|value|implications)\b", "删除空泛意义评价"),
     ("en_insight", "boilerplate", "en", 1.0, True, "", r"\b(?:provides?|offers?|sheds?) (?:new |valuable |important )?(?:insights?|perspectives?|implications?) (?:into|for|on)\b", "删除空泛价值承诺"),
     ("en_summary", "boilerplate", "en", 1.0, True, "", r"\b(?:in conclusion|in summary|overall,|taken together,|needless to say,|it is undeniable that)\s*", "删除总结标签"),
@@ -36,7 +36,7 @@ _RULES = [
     ("zh_paraphrase", "repetition", "zh", 0.9, True, "", r"(?:也就是说|换句话说|换言之|简而言之|简言之|一言以蔽之|如前所述|正如前文所述|正如上文所述)[，,：:]?", "删除重述连接语，保留一次最清楚的说法"),
     ("en_paraphrase", "repetition", "en", 0.9, True, "", r"\b(?:in other words|that is to say|simply put|as mentioned (?:above|earlier)|as noted (?:above|earlier))\b[,]?\s*", "删除重述连接语"),
     ("zh_sequence", "mechanical", "zh", 0.7, True, "", r"(?:首先|其次|再次|最后|第一|第二|第三)[，,、]", "删去机械序次词并保持原有先后；若颠倒步骤顺序将判 F_ORDER_REVERSED"),
-    ("zh_further", "mechanical", "zh", 0.35, True, "", r"进一步(?=[\u4e00-\u9fff])", "删除无信息量的“进一步”"),
+    ("zh_further", "mechanical", "zh", 0.35, True, "", r"进一步(?:地)?(?=[\u4e00-\u9fff])", "删除无信息量的“进一步”"),
     ("zh_nominal", "mechanical", "zh", 0.5, True, "", r"(?:进行|加以|给予)(?:了)?(?=[\u4e00-\u9fff]{2})", "轻动词结构改为直接动词"),
     ("zh_very", "mechanical", "zh", 0.6, True, "", r"(?:非常|十分|相当|极其|格外|尤为)(?:的)?", "删除空泛程度副词"),
     ("zh_effective", "mechanical", "zh", 0.7, True, "", r"(?:有效地|高效地|顺利地|切实地?|深入地|全面地|充分地|最大限度地|尽可能地)", "删除无证据的修饰副词"),
@@ -64,6 +64,19 @@ _RULES = [
     ('en_in_depth', 'mechanical', 'en', 0.5, True, '', r'\b(?:deeply|systematically|comprehensively|thoroughly)\s+(?=(?:investigate[sd]?|examine[sd]?|explore[sd]?|analy[sz]e[sd]?|evaluate[sd]?|study|studied|assess(?:ed)?))\b', '删除无证据的修饰副词，保留动词'),
     ('zh_generalize', 'overclaim', 'zh', 1.3, False, '', r'(?:可|可以|能够|有望)(?:推广|外推|应用)(?:到|至|于)?[^，。；]{0,16}?(?:所有|各类|各种|任意|一切|其他)[^，。；]{0,14}', '删除无限外推，改写为数据支持的具体适用范围；不得保留“推广到所有”类断言'),
     ('en_generalize', 'overclaim', 'en', 1.3, False, '', r'\b(?:can|could|may) be (?:generalized|extrapolated|applied) to (?:all|any|every|other|various)\b[^,.;]{0,40}', '删除无限外推，改写为数据支持的具体适用范围；不得保留“推广到所有”类断言'),
+    ('zh_attention', 'boilerplate', 'zh', 1.0, True, '', r'(?:受到|引起|引发|赢得)(?:了)?(?:广泛|普遍|高度|持续|极大|越来越多的?)?的?关注|成为[^，。；]{0,12}?(?:研究)?热点|备受关注|广受关注', '删除“受到关注/成为热点”式背景评价，直接给出与对象相关的具体命题'),
+    ('zh_both_sides', 'mechanical', 'zh', 0.7, False, '', r'(?:一方面|一则)[^。；]{1,40}?(?:另一方面|二则)', '拆解机械对举，直接陈述两方面事实'),
+    ('zh_insight_plain', 'boilerplate', 'zh', 1.0, True, '', r'(?:为|给)[^，。；]{0,20}?(?:提供|带来)了?(?:参考|借鉴|依据|支撑|支持|指导)', '删去空泛价值收尾，保留实际用途或限制'),
+    ('en_attention', 'boilerplate', 'en', 1.0, True, '', r'\b(?:has|have|is|are|was|were) (?:attracted|drawn) (?:increasing|considerable|widespread|growing|much) attention\b|\bhas (?:become|emerged as) (?:a )?(?:hot|central|key|important) (?:topic|issue|focus)\b', '删除“受到关注/成为热点”式背景评价，直接给出研究问题'),
+    ('en_additive', 'mechanical', 'en', 0.5, True, '', r'\b(?:furthermore|moreover|additionally|in addition),?\s+', '删除空泛递进连接词，直接陈述事实或必要衔接'),
+    ('en_obvious', 'boilerplate', 'en', 1.0, True, '', r'\b(?:it is (?:clear|obvious|evident) that|obviously,|clearly,|it goes without saying that)\b\s*', '删除“显而易见”式套话，直接陈述命题'),
+    ('en_both_sides', 'mechanical', 'en', 0.7, False, '', r'\bon the one hand\b[^.;]{1,80}\bon the other hand\b', '拆解机械对举，直接陈述两方面事实'),
+    ('en_wordy5', 'mechanical', 'en', 0.5, True, 'regarding', r'\bwith regard to\b', 'with regard to 改为 regarding'),
+    ('en_wordy6', 'mechanical', 'en', 0.5, True, 'can', r'\b(?:has|have|had) the ability to\b|\bis able to\b', '改为 can'),
+    ('en_wordy7', 'mechanical', 'en', 0.5, True, 'many', r'\ba considerable number of\b', '简化为 many'),
+    ('en_wordy8', 'mechanical', 'en', 0.5, True, 'for', r'\bfor the purpose of\b', '简化为 for'),
+    ('en_wordy9', 'mechanical', 'en', 0.5, True, 'currently', r'\bat (?:the present time|this point in time)\b', '改为 currently'),
+    ('en_wordy10', 'mechanical', 'en', 0.5, True, 'before', r'\bprior to\b', '改为 before'),
 ]
 
 STOP_UNITS = {
@@ -211,6 +224,41 @@ def soft_mask_spans(analysis: dict) -> list[tuple[int, int]]:
         if (h["deletable"] and h["category"] != "hedge_vague") or h["rule"] in OVERCLAIM_REWRITE_RULES:
             out.append((h["start"], h["end"]))
     return out
+
+
+def rhythm_profile(text: str, lang: str | None = None) -> dict:
+    mode = _mode(text, lang)
+    spans = sentence_spans(text, mode)
+    lengths = []
+    long_sents = []
+    openers: dict[str, int] = {}
+    for idx, (a, b) in enumerate(spans):
+        raw = text[a:b].strip()
+        if mode == "en":
+            words = re.findall(r"[A-Za-z][A-Za-z0-9\-']*", raw)
+            n = len(words)
+            opener = " ".join(w.lower() for w in words[:2])
+            long_mark = n >= 34
+        else:
+            n = len(re.findall(r"[\u4e00-\u9fff]", raw))
+            opener = raw[:4]
+            long_mark = n >= 65
+        lengths.append(n)
+        if opener:
+            openers[opener] = openers.get(opener, 0) + 1
+        if long_mark:
+            long_sents.append({"index": idx + 1, "length": n, "excerpt": raw[:36] + ("…" if len(raw) > 36 else "")})
+    repeated = [k for k, v in sorted(openers.items(), key=lambda kv: (-kv[1], kv[0])) if v >= 2][:5]
+    count = len(lengths)
+    mean = round(sum(lengths) / count, 1) if count else 0.0
+    mx = max(lengths) if lengths else 0
+    mn = min(lengths) if lengths else 0
+    passive = len(re.findall(r"\b(?:is|are|was|were|be|been|being)\s+(?:[a-z]+ed|done|made|shown|found|given|taken|seen)\b", text)) if mode == "en" else 0
+    return {
+        "lang": mode, "sentences": count, "mean_length": mean, "min_length": mn, "max_length": mx,
+        "lengths": lengths, "long_sentences": long_sents[:6], "repeated_openers": repeated,
+        "passive_markers": passive,
+    }
 
 
 def directive_groups(analysis: dict) -> list[dict]:

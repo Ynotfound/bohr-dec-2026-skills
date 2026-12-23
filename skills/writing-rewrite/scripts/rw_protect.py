@@ -31,23 +31,48 @@ ACRONYM_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9\-²³]*(?![A-Za-z0-
 
 PLAN_RE = re.compile(r"(?:(?<![模虚])拟|计划|拟将|尚未开展|未开展|尚未进行|尚未验证|待验证|有待验证|待测试|待冻结|尚需验证|尚需|有待|将在|将开展|将验证|下一步|后续将|后续工作|仍需|仍需通过|\bplan(?:s|ned)? to\b|\baims? to\b|\bintends? to\b|\bwill (?:be )?(?:test|verify|validate|conduct|perform|examine|explore|evaluate)\b|\bproposed\b|\bto be (?:tested|verified|validated|determined|confirmed)\b|\bnot yet\b|\bhas not been\b|\bhave not been\b|\bfuture work\b|\bwe will\b)", re.I)
 DONE_RE = re.compile(r"(?:已完成|已开展|已实施|已实现|已证实|已证明|实验结果表明|结果表明|结果证明|实测|已确认|已经验证|已得到验证|证实|证明|\bwe (?:found|show|showed|demonstrated|observed|measured)\b|\bresults (?:show|showed|indicate|indicated|demonstrate|demonstrated)\b|\bwas (?:conducted|performed|measured|tested|validated)\b|\bwere (?:conducted|performed|observed|measured)\b|\bhas been (?:completed|verified|validated|confirmed)\b|\bconfirmed that\b|\bproves?\b|\bproved\b|\bestablished that\b)", re.I)
-TENTATIVE_RE = re.compile(r"(?:初步|提示|可能|似乎|倾向于|探索性|小试|预实验|\bpilot\b|\btentative\b|\bappear(?:s)? to\b|\bseem(?:s)? to\b|\bcould\b|\bmight\b)", re.I)
+TENTATIVE_RE = re.compile(r"(?:初步|提示|可能|似乎|倾向于|探索性|小试|预实验|推测|解释候选|候选解释|可能的解释|一种解释|尚不确定|尚无定论|\bpilot\b|\btentative\b|\bappear(?:s)? to\b|\bseem(?:s)? to\b|\bcould\b|\bmight\b|\bcandidate explanation\b|\bplausible explanation\b|\bpossible explanation\b)", re.I)
 HEDGE_RE = re.compile(r"(?:初步|在一定程度上|在某种程度上|有所|部分|可能|或许|有望|似乎|倾向于|有助于|提示|暗示|\bpartly\b|\bsomewhat\b|\bmay\b|\bmight\b|\bcould\b|\bpossibly\b|\blikely\b|\bprobably\b|\bapproximately\b|\broughly\b|\bsuggest(?:s|ed)?\b|\bindicate(?:s|d)?\b|\bappear(?:s|ed)?\b|\bseem(?:s|ed)?\b|\btends? to\b|\btentative\b|\bpotential(?:ly)?\b|\bto (?:a certain|some) extent\b)", re.I)
-NEG_RE = re.compile(r"(?:并不|并非|不是|不会|不能|不可|不应|不足|未发现|未见|未显著|未达到|未开展|尚未|并未|无明显|无显著|无法|缺乏|没有|无关|不显著|不相关|不适用|不(?!仅|但|论|断|同|少|久|管)|未(?!来|知)|除[^，。；]{1,12}(?:之)?外|\bnot\b|\bno\b|\bnever\b|\bwithout\b|\bneither\b|\bnor\b|\bnone\b|\bfail(?:s|ed)? to\b|\black(?:s|ed)?\b|\bcannot\b|\bcan't\b)", re.I)
+NEG_RE = re.compile(r"(?:并不能|并不|并非|不是|不会|不能|不可|不宜|不应|不足|未发现|未见|未显著|未达到|未开展|尚未|尚无|并未|无明显|无显著|无法|难以|缺乏|缺少|少有|没有|无关|不显著|不相关|不适用|不(?!仅|但|论|断|同|少|久|管)|未(?!来|知)|除[^，。；]{1,12}(?:之)?外|\bnot\b|\bno\b|\bnever\b|\bwithout\b|\bneither\b|\bnor\b|\bnone\b|\bfail(?:s|ed)? to\b|\black(?:s|ed)?\b|\bcannot\b|\bcan't\b|\bunable to\b)", re.I)
 
 DIRECTION_CLASSES = {
-    "pos_corr": re.compile(r"(?:正相关|正向(?:关联|关系)|\bpositive(?:ly)?(?: correlated| associated| related)?\b)", re.I),
-    "neg_corr": re.compile(r"(?:负相关|负向(?:关联|关系)|\bnegative(?:ly)?(?: correlated| associated| related)?\b)", re.I),
-    "up": re.compile(r"(?:升高|提高|上升|增加|增大|增多|延长|\bincreas(?:e|es|ed|ing)\b|\braise[sd]?\b|\bhigher\b)", re.I),
-    "down": re.compile(r"(?:降低|下降|减少|减小|回落|缩短|走低|\bdecreas(?:e|es|ed|ing)\b|\breduc(?:e|es|ed|ing)\b|\blower\b|\bdeclin(?:e|es|ed|ing)\b)", re.I),
+    "pos_corr": re.compile(r"(?:正相关|正向(?:关联|关系)|呈(?:显著)?正相关|\bpositive(?:ly)?(?: correlated| associated| related)?\b|\bpositively (?:correlated|associated|related)\b)", re.I),
+    "neg_corr": re.compile(r"(?:负相关|负向(?:关联|关系)|呈(?:显著)?负相关|\bnegative(?:ly)?(?: correlated| associated| related)?\b|\bnegatively (?:correlated|associated|related)\b)", re.I),
+    "up": re.compile(r"(?:升高|提高|提升|抬升|攀升|增长|增至|升至|增加|增大|增多|扩大|增强|加剧|多出|高于|多于|大于|超过|超出|延长|\bincreas(?:e|es|ed|ing)\b|\braise[sd]?\b|\bhigher\b|\bimprov(?:e|es|ed|ing|ement)\b|\bgrow(?:s|ing)?\b|\bgrew\b|\bgrown\b|\bgrowth\b|\bexceed(?:s|ed|ing)?\b|\bexpan(?:d(?:s|ed|ing)?|sion|sions)\b|\benhanc(?:e|es|ed|ing|ement)\b|\bboost(?:s|ed|ing)?\b|\bris(?:e|es|ing)\b|\brose\b|\brisen\b|\bgreater\b|\bupregulat\w*\b)", re.I),
+    "down": re.compile(r"(?:降低|下降|降至|减至|跌至|减少|减小|缩小|回落|缩短|走低|下滑|减弱|减轻|缓解|压低|低于|少于|小于|不及|\bdecreas(?:e|es|ed|ing)\b|\breduc(?:e|es|ed|ing|tion)\b|\blower\b|\bdeclin(?:e|es|ed|ing)\b|\bfall(?:s|ing)?\b|\bfell\b|\bfallen\b|\bdrop(?:s|ped|ping)?\b|\bshrink(?:s|ing)?\b|\bshrank\b|\bmitigat(?:e|es|ed|ing|ion)\b|\bweaken(?:s|ed|ing)?\b|\bdiminish\w*\b|\balleviat\w*\b|\blesser\b|\bdownregulat\w*\b)", re.I),
     "promote": re.compile(r"(?:促进|有利于|推动|\bpromot(?:e|es|ed|ing)\b|\bfacilitat(?:e|es|ed|ing)\b)", re.I),
-    "inhibit": re.compile(r"(?:抑制|阻碍|\binhibit(?:s|ed|ing)?\b|\bsuppress(?:es|ed|ing)?\b)", re.I),
+    "inhibit": re.compile(r"(?:抑制|阻碍|\binhibit(?:s|ed|ing)?\b|\bsuppress(?:es|ed|ing)?\b|\bcurb(?:s|ed|ing)?\b)", re.I),
 }
 SCOPE_CLASSES = {
     "all": re.compile(r"(?:所有|全部|均|一律|每|\ball\b|\bevery\b|\beach\b|\bentire\b)", re.I),
     "only": re.compile(r"(?:只能|只|仅|只有|仅仅|\bonly\b|\bsolely\b|\bexclusively\b)", re.I),
     "some": re.compile(r"(?:部分|一些|少数|若干|\bsome\b|\bseveral\b|\bfew\b)", re.I),
 }
+
+CAUSAL_RE = re.compile(r"(?:导致|致使|造成|引发|引起|归因于|归咎于|源于|源自|由于|因为|之所以|其原因(?:是|在于)?|原因在于|取决于|使得|促使|迫使|驱使|(?<!即)使(?![用得])|\bcause[sd]?\b|\bcausing\b|\bdue to\b|\bbecause(?: of)?\b|\bas a result of\b|\bresult(?:s|ed|ing)? (?:in|from)\b|\blead(?:s|ing)? to\b|\bled to\b|\battribut(?:e[sd]?|able|ing) to\b|\bowing to\b|\bsince\b|\bstem(?:s|med)? from\b|\bdriv(?:e[s]?|ing|en) by\b|\bgive rise to\b|\bgives rise to\b|\barising from\b|\barises from\b|\bresponsible for\b|\bunderl(?:y|ying|ie[sd]?)\b)", re.I)
+CONSEQ_RE = re.compile(r"(?:因此|因而|所以|故而|从而|进而|于是|由此(?:可见|可知|得出|说明)?|以致|\btherefore\b|\bthus\b|\bhence\b|\bconsequently\b|\bas a result\b|\baccordingly\b|\bfor this reason\b|\bso that\b)", re.I)
+CONTRAST_RE = re.compile(r"(?:但是|(?<!不)但|然而|却|不过|虽然|尽管|反而|相反|相比之下|与之相对|与此相反|\bhowever\b|\bbut\b|\byet\b|\balthough\b|\bthough\b|\bwhereas\b|\bwhile\b|\bin contrast\b|\bby contrast\b|\bconversely\b|\bnonetheless\b|\bnevertheless\b|\bdespite\b|\binstead\b|\bon the contrary\b)", re.I)
+BOUNDARY_PATTERNS = [
+    ("only_scope", re.compile(r"(?:只|仅)(?:能|可|够)?(?:作为|作|用于|说明|表明|提示|反映|适用|针对|限于|限)|仅限(?:于)?|局限于|受限于|\blimited to\b|\brestricted to\b|\bconfined to\b|\bonly (?:apply|applies|applicable|valid|tested|examined|observed|measured|holds?|in|for|within|to these)\b|\bnot necessarily\b", re.I)),
+    ("generalization", re.compile(r"(?:不能|不宜|不可|难以|无法|尚难|尚不能|不应)(?:直接|简单|随意|轻易)?(?:外推|推广)(?:到|至|于)?|外推(?:性|能力|到|至)?|(?:结论|结果|发现)(?:的)?(?:外推|推广)|推广(?:到|至|于)[^，。；]{1,12}|generaliz\w*|extrapolat\w*|beyond the scope|scope of (?:this|the) (?:study|paper|work)|cannot be (?:generalized|extrapolated)|should not be (?:generalized|extrapolated)", re.I)),
+]
+BOUNDARY_LABELS = {"only_scope": "限定为唯一用途/仅作某用的边界表述", "generalization": "外推或推广的边界"}
+NEG_CLASS_PATTERNS = [
+    ("ns", re.compile(r"(?:不显著|不相关|无关|无显著|无明显|未(?:发现|见|观察到|检测到)?显著|\bnot (?:statistically )?significantly\b|\bno (?:statistically )?significant\b|\bnon-?significant\b)", re.I)),
+    ("except", re.compile(r"(?:除[^，。；]{1,12}(?:之)?外|\bexcept\b|\bunless\b|\bapart from\b|\bother than\b)", re.I)),
+    ("cannot", re.compile(r"(?:并不能|不能|不可|不宜|无法|不应|不足以?|难以|尚难|\bcannot\b|\bcan't\b|\bcould not\b|\bfail(?:s|ed)? to\b|\bunable to\b|\bnot able to\b)", re.I)),
+    ("absence", re.compile(r"(?:未发现|未见|未达到|未开展|尚未|尚无|并未|缺乏|缺少|少有|没有|无显著|无明显|\bno\b|\bwithout\b|\bnone\b|\black(?:s|ed)?\b|\babsent\b|\bneither\b|\bnor\b)", re.I)),
+]
+NEG_CLASS_LABELS = {"ns": "统计不显著/无关联", "except": "例外或排除", "cannot": "不能或无法", "absence": "未发现/尚未/缺乏"}
+FORMULA_RE = re.compile(
+    r"(?<![A-Za-z0-9])"
+    r"(?:[A-Za-zΔδθμ][A-Za-z0-9′'’]{0,3}(?:\^\d+)?(?:\s*[+\-−/]\s*[A-Za-z0-9′'’]{1,3}(?:\^\d+)?){0,2}|\d+(?:\.\d+)?\s*[A-Za-zθμ]+)"
+    r"\s*(?:=|≈|≤|≥|≠|→|⇌|↔|<|>)\s*"
+    r"(?:\d+(?:\.\d+)?(?:\s*[A-Za-z%‰°℃μ]+(?:/[A-Za-z0-9]+)?)?|[A-Za-zΔδθμ][A-Za-z0-9′'’]*(?:\^\d+|\d+)?(?:/[A-Za-z0-9]+)?)"
+    r"(?:\s*[+\-−*/×·]\s*(?:\d+(?:\.\d+)?(?:\s*[A-Za-z%‰°℃μ]+(?:/[A-Za-z0-9]+)?)?|[A-Za-zΔδθμ][A-Za-z0-9′'’]*(?:\^\d+|\d+)?(?:/[A-Za-z0-9]+)?)){0,5}"
+)
+CODE_RE = re.compile(r"`[^`\n]{1,160}`")
+URL_RE = re.compile(r"(?<![\w/])(?:https?://[^\s，。；、）)]+|www\.[^\s，。；、）)]+|\b10\.\d{4,9}/[^\s，。；、）)]+)", re.I)
 
 
 CN_DIGITS = {'零': 0, '〇': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
@@ -293,6 +318,33 @@ def extract_terms(text: str) -> list[dict]:
     return out
 
 
+def _protected_strings(text: str, rx) -> list[dict]:
+    out = []
+    for m in rx.finditer(text):
+        if m.group(0).strip():
+            out.append({"token": m.group(0), "key": re.sub(r"\s+", "", _nfkc(m.group(0))), "start": m.start(), "end": m.end()})
+    return out
+
+
+def extract_code(text: str) -> list[dict]:
+    return _protected_strings(text, CODE_RE)
+
+
+def extract_urls(text: str) -> list[dict]:
+    return _protected_strings(text, URL_RE)
+
+
+def extract_formulas(text: str) -> list[dict]:
+    blocked = [(x["start"], x["end"]) for x in extract_code(text) + extract_urls(text)]
+    out = []
+    for m in FORMULA_RE.finditer(text):
+        tok = m.group(0).strip()
+        if not tok or any(not (m.end() <= a or m.start() >= b) for a, b in blocked):
+            continue
+        out.append({"token": tok, "key": re.sub(r"\s+", "", _nfkc(tok)), "start": m.start(), "end": m.end()})
+    return out
+
+
 def extract_hard(text: str, extra_terms=None) -> dict:
     extra = [t for t in (extra_terms or []) if isinstance(t, str) and t.strip()]
     return {
@@ -302,6 +354,9 @@ def extract_hard(text: str, extra_terms=None) -> dict:
         "locators": extract_locators(text),
         "terms": extract_terms(text),
         "cn_numbers": extract_cn_numbers(text),
+        "formulas": extract_formulas(text),
+        "code": extract_code(text),
+        "urls": extract_urls(text),
         "extra_terms": extra,
     }
 
@@ -315,12 +370,17 @@ def extract_soft(text: str) -> dict:
         },
         "hedges": [m.group(0) for m in HEDGE_RE.finditer(text)],
         "negations": [m.group(0) for m in NEG_RE.finditer(text)],
+        "negation_classes": sorted(k for k, rx in NEG_CLASS_PATTERNS if rx.search(text)),
         "directions": sorted(k for k, rx in DIRECTION_CLASSES.items() if rx.search(text)),
         "scope": sorted(k for k, rx in SCOPE_CLASSES.items() if rx.search(text)),
         "conditions": extract_conditions(text),
         "comparators": extract_comparators(text),
         "definitions": extract_definitions(text),
         "examples": extract_examples(text),
+        "causal": [m.group(0) for m in CAUSAL_RE.finditer(text)],
+        "consequence": [m.group(0) for m in CONSEQ_RE.finditer(text)],
+        "contrast": [m.group(0) for m in CONTRAST_RE.finditer(text)],
+        "boundary": sorted(k for k, rx in BOUNDARY_PATTERNS if rx.search(text)),
     }
 
 
@@ -341,6 +401,9 @@ def protection_snapshot(original: str, extra_terms=None) -> dict:
             "locators": [x["token"] for x in hard["locators"]],
             "terms": sorted({x["token"] for x in hard["terms"]}),
             "cn_numbers": [x["token"] for x in hard["cn_numbers"]],
+            "formulas": [x["token"] for x in hard["formulas"]],
+            "code": [x["token"] for x in hard["code"]],
+            "urls": [x["token"] for x in hard["urls"]],
             "extra_terms": hard["extra_terms"],
         },
         "soft": soft,
@@ -480,6 +543,22 @@ def compare(original: str, rewrite: str, extra_terms=None) -> dict:
         if nt not in rw_raw and nt.lower() not in rw_norm:
             fail("F_TERM_MISSING", term)
 
+    rw_nospace = re.sub(r"\s+", "", _nfkc(rewrite))
+    code_r = {x["key"] for x in hard_r["code"]}
+    formula_changed = []
+    for x in hard_o["code"]:
+        if x["key"] not in code_r and x["key"] not in rw_nospace:
+            formula_changed.append(x["token"][:30])
+            fail("F_FORMULA_CHANGED", "行内代码未原样保留: " + x["token"][:40])
+    for x in hard_o["formulas"]:
+        if x["key"] not in rw_nospace:
+            formula_changed.append(x["token"][:30])
+            fail("F_FORMULA_CHANGED", "公式或等式未原样保留: " + x["token"][:40])
+    url_r = {x["key"] for x in hard_r["urls"]}
+    for x in hard_o["urls"]:
+        if x["key"] not in url_r and x["key"] not in rw_nospace:
+            fail("F_URL_CHANGED", "链接或 DOI 未原样保留: " + x["token"][:40])
+
     for k in sorted(cn_keys_o - cn_keys_r):
         fail("F_CN_NUM_MISSING", cn_o.get(k, k))
     for k in sorted(cn_keys_r - cn_keys_o):
@@ -508,6 +587,10 @@ def compare(original: str, rewrite: str, extra_terms=None) -> dict:
         fail("F_NEGATION_DROPPED", f"否定/例外由 {len(n_o)} 处减为 {len(n_r)} 处（原稿: {'、'.join(sorted(set(n_o)))}；改稿: {'、'.join(sorted(set(n_r))) or '无'}）")
     elif len(n_r) > len(n_full):
         fail("F_NEGATION_ADDED", f"否定/例外由 {len(n_full)} 处增为 {len(n_r)} 处（改稿: {'、'.join(sorted(set(n_r)))}）")
+    nc_o, nc_r = soft_o["negation_classes"], soft_r["negation_classes"]
+    for c in nc_o:
+        if c not in nc_r:
+            fail("F_NEGATION_CLASS_DROPPED", f"否定类型丢失: {c}（{NEG_CLASS_LABELS.get(c, c)}；原稿: {'、'.join(sorted(set(n_o)))}；改稿: {'、'.join(sorted(set(n_r))) or '无'}）")
 
     dir_o, dir_r = soft_o["directions"], soft_r["directions"]
     dir_full = soft_full["directions"]
@@ -554,6 +637,23 @@ def compare(original: str, rewrite: str, extra_terms=None) -> dict:
     for k in ex_r:
         if k not in soft_full["examples"]:
             warn("W_EXAMPLE_ADDED", f"新增原稿没有的示例/假想标记: {k}")
+    cz_o, cz_r, cz_full = soft_o["causal"], soft_r["causal"], soft_full["causal"]
+    if cz_o and not cz_r:
+        fail("F_CAUSAL_DROPPED", "原稿的因果表述在改稿中消失（不得把因果改成并列或仅相关）: " + "、".join(sorted(set(cz_o))[:4]))
+    elif cz_r and not cz_full:
+        warn("W_CAUSAL_ADDED", "改稿新增原稿没有的因果表述（核对是否把相关或并列改成因果）: " + "、".join(sorted(set(cz_r))[:4]))
+    cq_o, cq_r, cq_full = soft_o["consequence"], soft_r["consequence"], soft_full["consequence"]
+    if cq_o and not cq_r:
+        warn("W_CONSEQ_DROPPED", "原稿的结果或推论连接在改稿中消失: " + "、".join(sorted(set(cq_o))[:4]))
+    elif cq_r and not cq_full:
+        warn("W_CONSEQ_ADDED", "改稿新增原稿没有的结果或推论连接: " + "、".join(sorted(set(cq_r))[:4]))
+    ct_o, ct_r, ct_full = soft_o["contrast"], soft_r["contrast"], soft_full["contrast"]
+    if ct_r and not ct_full:
+        warn("W_CONTRAST_ADDED", "改稿新增原稿没有的转折或对比连接: " + "、".join(sorted(set(ct_r))[:4]))
+    bd_o, bd_r = soft_o["boundary"], soft_r["boundary"]
+    for b in bd_o:
+        if b not in bd_r:
+            fail("F_BOUNDARY_DROPPED", f"适用边界线索丢失: {b}（{BOUNDARY_LABELS.get(b, b)}）")
 
     ord_o = [x["ordinal"] for x in extract_order(original)]
     ord_r = [x["ordinal"] for x in extract_order(rewrite)]
@@ -578,6 +678,9 @@ def compare(original: str, rewrite: str, extra_terms=None) -> dict:
             "locators": {"total": len(hard_o["locators"])},
             "terms": {"total": len(hard_o["terms"]), "extra": len(hard_o["extra_terms"])},
             "cn_numbers": {"total": len(cn_keys_o), "missing": sorted(cn_o.get(k, k) for k in cn_keys_o - cn_keys_r), "added": sorted(cn_r.get(k, k) for k in cn_keys_r - cn_keys_o)},
+            "formulas": {"total": len(hard_o["formulas"]), "changed": sorted(set(formula_changed))},
+            "code": {"total": len(hard_o["code"])},
+            "urls": {"total": len(hard_o["urls"])},
         },
         "claims": {
             "plan": {"original": sorted(set(mo_o["plan"])), "rewrite": sorted(set(mo_r["plan"]))},
@@ -591,6 +694,11 @@ def compare(original: str, rewrite: str, extra_terms=None) -> dict:
             "comparators": {"original": comp_o, "rewrite": comp_r},
             "definitions": {"original": def_o, "rewrite": def_r},
             "examples": {"original": ex_o, "rewrite": ex_r},
+            "causal": {"original": sorted(set(cz_o)), "rewrite": sorted(set(cz_r))},
+            "consequence": {"original": sorted(set(cq_o)), "rewrite": sorted(set(cq_r))},
+            "contrast": {"original": sorted(set(ct_o)), "rewrite": sorted(set(ct_r))},
+            "boundary": {"original": bd_o, "rewrite": bd_r},
+            "negation_classes": {"original": nc_o, "rewrite": nc_r},
             "order": {"original": ord_o, "rewrite": ord_r},
         },
         "soft_window": soft_masked,

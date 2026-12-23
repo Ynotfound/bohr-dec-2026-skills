@@ -7,7 +7,7 @@ from rw_diff import build_edit_map
 from rw_protect import compare
 from rw_tells import analyze, content_units, mask_spans, soft_mask_spans
 
-KEEP_HINT_RE = re.compile(r"(原样|保留|不改|无需|保持不变|保持原样|keep as is|keep it|unchanged|no change|leave as)", re.I)
+KEEP_HINT_RE = re.compile(r"(原样保留|保持原样|保持不变|原封不动|无需(?:改动|修改|改写|处理|调整)|不做(?:任何)?(?:改动|修改)|可原样|可保留|保留原文|不改动|直接保留|keep as is|keep it as is|keep it unchanged|leave as is|leave unchanged|unchanged|no change|can be kept|retain as is)", re.I)
 REQUIRED_TOP = ("case_id", "result", "evidence", "status", "uncertainties")
 DEFAULT_STATUS = ["成功", "部分完成", "无法判断", "失败"]
 
@@ -64,21 +64,25 @@ EMPTY_FACTS = {
     "citations": {"total": 0, "missing": [], "added": []}, "citation_checks": [],
     "quotes": {"total": 0}, "locators": {"total": 0}, "terms": {"total": 0, "extra": 0},
     "cn_numbers": {"total": 0, "missing": [], "added": []},
+    "formulas": {"total": 0, "changed": []}, "code": {"total": 0}, "urls": {"total": 0},
 }
 EMPTY_CLAIMS = {
     "plan": {"original": [], "rewrite": []}, "done": {"original": [], "rewrite": []},
     "tentative": {"original": [], "rewrite": []},
     "hedges": {"original": 0, "rewrite": 0}, "negations": {"original": 0, "rewrite": 0},
+    "negation_classes": {"original": [], "rewrite": []},
     "directions": {"original": [], "rewrite": []}, "scope": {"original": [], "rewrite": []},
     "conditions": {"original": {}, "rewrite": {}}, "comparators": {"original": {}, "rewrite": {}},
     "definitions": {"original": {}, "rewrite": {}}, "examples": {"original": {}, "rewrite": {}},
+    "causal": {"original": [], "rewrite": []}, "consequence": {"original": [], "rewrite": []},
+    "contrast": {"original": [], "rewrite": []}, "boundary": {"original": [], "rewrite": []},
     "order": {"original": [], "rewrite": []},
 }
 
 
 def verify_target(original: str, rewrite: str, *, note: str = "", policy: dict | None = None,
                   lang: str | None = None, locked: list[str] | None = None,
-                  target_id: str | None = None) -> dict:
+                  target_id: str | None = None, highlights: list[str] | None = None) -> dict:
     policy = policy or {}
     extra_terms = policy.get("extra_terms", [])
     lang_code = _lang_code(original, lang)
@@ -180,6 +184,22 @@ def verify_target(original: str, rewrite: str, *, note: str = "", policy: dict |
         if information["recall"] < mfloor:
             warn("W_LOW_INFORMATION_RECALL", f"屏蔽可删 AI 套话后的信息单元保持率 {information['recall']} 低于阈值 {mfloor}；可能丢失: {'、'.join(information['dropped'][:6])}")
 
+    hl_total = hl_resolved = 0
+    hl_unresolved: list[str] = []
+    if highlights and rewrite_s.strip():
+        low_rw = rewrite_s.lower()
+        for raw_hl in highlights:
+            hl = (raw_hl or "").strip().strip("，,。.；;：:、 ")
+            if not hl:
+                continue
+            hl_total += 1
+            if hl.lower() in low_rw:
+                hl_unresolved.append(hl)
+            else:
+                hl_resolved += 1
+        if hl_unresolved and not (unchanged and kept):
+            warn("W_HIGHLIGHT_UNCHANGED", "改稿仍逐字包含高亮表达（应改写或删除）: " + "、".join(hl_unresolved[:5]))
+
     edit_map = build_edit_map(original, rewrite_s, ana_b["hits"], ana_c["hits"], extra_terms, lang_code,
                               max_edits=int(policy.get("edit_map_limit", 40)))
 
@@ -214,6 +234,7 @@ def verify_target(original: str, rewrite: str, *, note: str = "", policy: dict |
         "edit_map": edit_map,
         "language_ok": language_ok,
         "length_ratio": length_ratio,
+        "highlights": {"total": hl_total, "resolved": hl_resolved, "unresolved": hl_unresolved},
         "locked_ok": locked_ok,
         "failures": failures,
         "warnings": warnings,
@@ -229,13 +250,13 @@ def verify_case(case: dict, drafts: dict, policy: dict | None = None) -> dict:
     extra_drafts = sorted(set(drafts) - set(target_ids))
     for t in case["targets"]:
         if t["id"] not in drafts:
-            r = verify_target(t["paragraph"], "", note=t["note"], policy=policy, lang=case.get("language"), locked=t.get("locked"), target_id=t["id"])
+            r = verify_target(t["paragraph"], "", note=t["note"], policy=policy, lang=case.get("language"), locked=t.get("locked"), target_id=t["id"], highlights=t.get("highlights"))
             r["failures"].insert(0, {"code": "F_MISSING_DRAFT", "detail": f"草稿中缺少目标 {t['id']} 的改写文本"})
             r["verdict"] = "fail"
             results.append(r)
             continue
         results.append(verify_target(t["paragraph"], drafts[t["id"]], note=t["note"], policy=policy,
-                                     lang=case.get("language"), locked=t.get("locked"), target_id=t["id"]))
+                                     lang=case.get("language"), locked=t.get("locked"), target_id=t["id"], highlights=t.get("highlights")))
     counts = {
         "targets": len(results),
         "pass": sum(r["verdict"] == "pass" for r in results),
@@ -255,6 +276,10 @@ def drafts_from_result(obj: dict) -> dict:
         for d in res["deliverables"]:
             if isinstance(d, dict) and isinstance(d.get("id"), str) and isinstance(d.get("rewrite"), str):
                 out[d["id"].strip().upper()] = d["rewrite"]
+    if isinstance(res, dict) and isinstance(res.get("replacements"), dict):
+        for k, v in res["replacements"].items():
+            if isinstance(k, str) and isinstance(v, str) and k.strip().upper() not in out:
+                out[k.strip().upper()] = v
     return out
 
 
@@ -324,6 +349,32 @@ def check_contract(obj, case: dict | None = None, policy: dict | None = None) ->
                 want = [t["id"] for t in case["targets"]]
                 if seen != want:
                     problems.append(f"deliverables 编号与输入不一致: 结果={seen} 输入={want}")
+        reps = res.get("replacements")
+        if reps is not None:
+            if not isinstance(reps, dict):
+                problems.append("result.replacements 必须是对象")
+            elif isinstance(dlist, list):
+                by_id = {d.get("id"): d for d in dlist if isinstance(d, dict)}
+                for rid, d in by_id.items():
+                    if d.get("verdict") != "fail" and reps.get(rid) != d.get("rewrite"):
+                        problems.append(f"result.replacements[{rid}] 与 deliverables 的 rewrite 不一致")
+                extra = sorted(set(reps) - set(by_id))
+                if extra:
+                    problems.append(f"result.replacements 含未知编号: {extra}")
+        lps = res.get("locked_paragraphs")
+        if lps is not None:
+            if not isinstance(lps, list) or any(not isinstance(x, dict) for x in lps):
+                problems.append("result.locked_paragraphs 必须是对象数组")
+            else:
+                if case is not None:
+                    want_l = [lp["text"] for lp in case.get("locked_paragraphs", [])]
+                    got_l = [lp.get("text") for lp in lps]
+                    if got_l != want_l:
+                        problems.append("result.locked_paragraphs 与输入的锁定段落不一致")
+                if any(lp.get("changed") not in (False, None) for lp in lps):
+                    problems.append("result.locked_paragraphs.changed 必须为 false")
+        if "pending_review" in res and not isinstance(res.get("pending_review"), list):
+            problems.append("result.pending_review 必须是数组")
         if not isinstance(res.get("fidelity_checklist"), list):
             problems.append("result.fidelity_checklist 必须是数组")
         else:

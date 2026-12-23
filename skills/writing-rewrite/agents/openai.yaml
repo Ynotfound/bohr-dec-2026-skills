@@ -1,4 +1,4 @@
 interface:
   display_name: "Writing Rewrite · 科研保真改写"
-  short_description: "改写被标记的科研段落以消除 AI 式套话、重复与拔高，同时核对数字、引文、研究状态、限定与论断强度；交付逐段替换稿与保真核对表。"
-  default_prompt: "读取 /input/case.json 与 task.md，先用 scripts/rewrite.py inspect/plan 分析编号目标，再逐段保真改写，用 assemble/verify 自查后写出含全部契约字段与 case_id 的 /app/output/result.json。"
+  short_description: "按 tells-v3 定位 AI 式套话、重复与拔高，按保真不变量（数字/引文/公式/代码/链接/否定类别/因果/边界/高亮）核对改写，交付逐段替换稿、保真核对表与可复核运行记录。"
+  default_prompt: "读取 /input/case.json 与 task.md；用 scripts/rewrite.py plan 读取 quality_bar、highlight_goals、rhythm 与 protections，按 references/rules.md 撰写覆盖全部高亮句的保真草稿；verify 确认无 F_* 失败后 assemble --fallback polish、contract 自检，写出含全部契约字段与 case_id 的 /app/output/result.json 及 run_record.json。"

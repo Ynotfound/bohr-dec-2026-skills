@@ -1,0 +1,103 @@
+{
+ "tool": "writing-rewrite",
+ "command": "rewrite.py run",
+ "case_id": "P01-SYN-EDU-01",
+ "input": {
+  "name": "p01_dev_case.json",
+  "kind": "json",
+  "sha256": "b7d96c5273634a48307685ec58e9a1f854d8ef1da98d180c1cafac3c45020d6d"
+ },
+ "wrapper": null,
+ "notes": null,
+ "policy_version": "rw-policy-v3",
+ "catalog": "tells-v3",
+ "drafts": {
+  "source": "explicit",
+  "file": "p01_dev_drafts.json"
+ },
+ "fallback": null,
+ "config": {
+  "policy_version": "rw-policy-v3",
+  "catalog": "tells-v3",
+  "fallback": null,
+  "input": "p01_dev_case.json",
+  "notes": null
+ },
+ "process": {
+  "steps": [
+   "inspect",
+   "plan",
+   "drafts",
+   "assemble",
+   "contract"
+  ],
+  "command": "rewrite.py run",
+  "deterministic": true,
+  "randomness": "none (deterministic)",
+  "external_lookup": false
+ },
+ "runtime": {
+  "python": "3.11.1",
+  "implementation": "CPython",
+  "platform": "win32"
+ },
+ "model": {
+  "name": null,
+  "note": "脚本不调用模型；由执行代理在复跑记录中填写模型名或人工操作者"
+ },
+ "operator": null,
+ "output": {
+  "name": "result.json",
+  "sha256": "b651f216adc7bc4b30662e0d39e86c105ed0db30fab6fd7745d313afb4e68b1b",
+  "status": "成功",
+  "counts": {
+   "targets": 9,
+   "pass": 9,
+   "needs_review": 0,
+   "fail": 0,
+   "kept": 1,
+   "fallback_used": 0
+  },
+  "summary": {
+   "tell_before_mean": 27.41,
+   "tell_after_mean": 0.0,
+   "tell_drop_ratio_mean": 1.0,
+   "fidelity_pass_rate": 1.0,
+   "information_recall_mean": 0.83,
+   "edits_total": 28,
+   "protected_touch_total": 0,
+   "highlight_total": 18,
+   "highlight_resolved": 18,
+   "highlight_unresolved": 0
+  }
+ },
+ "evidence": {
+  "plan": "plan.json",
+  "drafts_used": "drafts_used.json",
+  "result": "result.json",
+  "result_sha256": "b651f216adc7bc4b30662e0d39e86c105ed0db30fab6fd7745d313afb4e68b1b",
+  "run_record": "run_record.json"
+ },
+ "status": "成功",
+ "steps": [
+  "inspect",
+  "plan",
+  "drafts",
+  "assemble",
+  "contract"
+ ],
+ "warnings": [],
+ "uncertainties": [
+  "U_EDIT_MAP",
+  "U_NOT_CHECKED",
+  "U_SCOPE",
+  "U_TOOL_SCOPE"
+ ],
+ "missing": {
+  "human_drafts": true,
+  "pending_review_targets": [],
+  "note": "drafts.json 由执行代理按 plan 撰写"
+ },
+ "deterministic": true,
+ "external_lookup": false
+}

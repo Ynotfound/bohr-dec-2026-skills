@@ -1,0 +1,11 @@
+{
+  "case_id": "synthetic-slides-001",
+  "title": "Synthetic self-test case for slides-paper",
+  "note": "Fictional synthetic sample for self-test only; not an official case.",
+  "paper": "sample_paper.md",
+  "template": "sample_template.json",
+  "constraints": {"minutes": 10, "audience": "academic peers (group meeting)", "language": "auto"},
+  "output_contract": {
+    "required_fields": ["case_id", "status", "mainline", "slide_outline", "evidence_map", "render_record", "deliverables", "uncertainty", "limitations", "changes", "verification"]
+  }
+}

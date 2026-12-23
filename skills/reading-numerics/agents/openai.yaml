@@ -1,0 +1,4 @@
+interface:
+  display_name: "Reading Numerics"
+  short_description: "Run candidate numerical methods and validate paper claims against pre-registered tolerances"
+  default_prompt: "Use $reading-numerics to inspect /input/case.json, run the candidate methods under the recorded environment, reconcile parameter provenance, compare metrics with pre-registered tolerances, attribute differences and write /app/output/result.json preserving all contract fields and case_id."

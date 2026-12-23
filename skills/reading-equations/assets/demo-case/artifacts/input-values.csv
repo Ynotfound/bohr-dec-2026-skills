@@ -1,0 +1,5 @@
+symbol,value,unit,note
+T,300,K,fictional room-temperature value
+p,101.325,kPa,fictional ambient pressure
+d,3.7e-10,m,fictional molecular diameter
+m,4,u,fictional test-particle mass

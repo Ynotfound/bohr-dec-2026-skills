@@ -1,0 +1,7 @@
+Synthetic demo: claims without formulas (fictional)
+
+This fictional abstract reports that a toy material reached a conversion of 91 percent
+in 4 hours at 350 kelvin, and that the same material retained 80 percent of that
+conversion after 10 cycles. No equation, no per-item prediction table and no raw
+time series are provided. All numbers here are invented for self-tests and must not
+be treated as real measurements or as an official challenge case.

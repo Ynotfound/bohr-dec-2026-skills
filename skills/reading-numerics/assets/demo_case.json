@@ -1,0 +1,61 @@
+{
+  "case_id": "SYN-QUAD-001",
+  "title": "Composite quadrature reproduction (fictional synthetic demo)",
+  "synthetic_notice": "本案例完全虚构，仅用于演示与自测，不是官方固定案例、不是原作者代码、不是真实论文数据。",
+  "paper": {
+    "name": "Composite Quadrature Notes (fictional)",
+    "locators_note": "所有 locator 指向虚构论文页码与虚构仓库路径。"
+  },
+  "methods": [
+    {"id": "A", "title": "Composite Simpson rule (synthetic candidate)", "path": "methods/simpson.py", "params": ["n_panels"], "version": "synthetic-v1", "timeout": 30},
+    {"id": "B", "title": "Composite 3-point Gauss-Legendre rule (synthetic candidate)", "path": "methods/gauss3.py", "params": ["n_panels"], "version": "synthetic-v1", "timeout": 30}
+  ],
+  "parameters": [
+    {"name": "n_panels", "value": 64, "unit": "panels", "source": "paper_body", "locator": {"source": "synthetic paper", "page": 5, "section": "Sec. 3.2", "table": "Table 2"}},
+    {"name": "n_panels", "value": 128, "unit": "panels", "source": "appendix", "locator": {"source": "synthetic paper", "page": 12, "table": "Table A1"}},
+    {"name": "n_panels", "value": 256, "unit": "panels", "source": "repo_config", "locator": {"source": "synthetic repo", "path": "configs/quad.yaml", "line": 4}},
+    {"name": "n_panels", "value": 32, "unit": "panels", "source": "code_default", "locator": {"source": "synthetic repo", "path": "simpson.py", "line": 18}},
+    {"name": "domain", "value": "[0, 1]", "source": "paper_body", "locator": {"source": "synthetic paper", "page": 4, "section": "Sec. 3.1"}},
+    {"name": "domain", "value": "[0,1]", "source": "repo_config", "locator": {"source": "synthetic repo", "path": "configs/quad.yaml", "line": 3}},
+    {"name": "precision", "value": "float64", "source": "paper_body", "locator": {"source": "synthetic paper", "page": 5, "section": "Sec. 3.2"}},
+    {"name": "precision", "value": "float64", "source": "repo_config", "locator": {"source": "synthetic repo", "path": "configs/quad.yaml", "line": 5}},
+    {"name": "seed", "value": 0, "source": "repo_config", "locator": {"source": "synthetic repo", "path": "configs/quad.yaml", "line": 6}, "note": "fictional paper does not report a seed; both candidates are deterministic"}
+  ],
+  "required_params": ["n_panels", "domain"],
+  "tolerance_policy": {"default": {"abs": 1e-08, "rel": 0, "mode": "sum", "direction": "two_sided"}},
+  "claims": [
+    {"id": "C1", "method": "A", "metric": "integral_sin10", "value": 0.1839072, "value_text": "0.1839072", "tolerance": {"abs": 2e-07}, "locator": {"source": "synthetic paper", "page": 6, "table": "Table 2", "row": "sin(10x), Simpson"}, "note": "reported with n_panels=64 in Sec. 3.2 but the table value matches n_panels=128"},
+    {"id": "C2", "method": "A", "metric": "integral_exp", "value": 0.6321206, "value_text": "0.6321206", "tolerance": {"abs": 1e-06}, "locator": {"source": "synthetic paper", "page": 6, "table": "Table 2", "row": "exp(-x), Simpson"}},
+    {"id": "C3", "method": "B", "metric": "integral_sin10", "value": 0.18390715, "value_text": "0.18390715", "tolerance": {"abs": 5e-09}, "locator": {"source": "synthetic paper", "page": 6, "table": "Table 2", "row": "sin(10x), Gauss-3"}},
+    {"id": "C4", "method": "B", "metric": "abs_error_exp", "value": 1e-12, "value_text": "1e-12", "tolerance": {"abs": 0, "rel": 0, "direction": "upper_bound"}, "locator": {"source": "synthetic paper", "page": 7, "table": "Table 3", "row": "exp(-x) error bound"}, "note": "paper reports an upper bound, not an equality"},
+    {"id": "C5", "method": "B", "metric": "integral_exp", "value": 0.63212055883, "value_text": "0.63212055883", "tolerance": {"abs": 1e-12}, "locator": {"source": "synthetic paper", "page": 7, "section": "Sec. 4.1", "paragraph": 2}},
+    {"id": "C6", "method": "A", "metric": "iterations_to_converge", "value": 9, "value_text": "9", "tolerance": {"abs": 0}, "locator": {"source": "synthetic paper", "page": 8, "table": "Table 4", "row": "iteration count"}}
+  ],
+  "environment": {
+    "required": {
+      "python": {"spec": ">=3.10,<3.12", "severity": "high", "locator": {"source": "synthetic paper", "page": 5, "section": "Sec. 3.3"}},
+      "packages.numpy": {"spec": "==1.26.4", "severity": "high", "note": "fictional paper pins numpy; synthetic candidates are stdlib-only"},
+      "seed": {"spec": "2024", "severity": "medium"},
+      "float_mode": {"spec": "ieee754-binary64", "severity": "high"}
+    },
+    "observed": {"python": "3.11.9", "packages": {"numpy": "2.1.0"}, "seed": null, "float_mode": "ieee754-binary64"}
+  },
+  "materials": [
+    {"id": "paper", "kind": "paper", "status": "provided", "locator": "assets/demo_case.json (fictional synthetic paper fixture)", "note": "虚构论文 Composite Quadrature Notes"},
+    {"id": "author_repo", "kind": "repo", "status": "missing", "blocking": false, "note": "原作者仓库未随包提供；不要用合成试验冒充作者代码"},
+    {"id": "raw_dataset", "kind": "dataset", "status": "missing", "blocking": false, "note": "原始数据缺失；本演示只用解析可积函数"}
+  ],
+  "audit_expected": {
+    "synthetic": true,
+    "note": "自造样例标注，仅用于对照自测，不代表官方评分",
+    "overall_verdict": "partially_reproduced",
+    "claims": {
+      "C1": {"status": "mismatch", "cause": "parameter_conflict_sensitive"},
+      "C2": {"status": "match", "cause": null},
+      "C3": {"status": "match", "cause": null},
+      "C4": {"status": "match", "cause": null},
+      "C5": {"status": "indeterminate_within_paper_rounding", "cause": "paper_rounding"},
+      "C6": {"status": "missing_measurement", "cause": "missing_implementation_output"}
+    }
+  }
+}

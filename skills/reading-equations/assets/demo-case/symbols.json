@@ -1,0 +1,19 @@
+{
+  "synthetic": true,
+  "note": "Fictional symbol table for the synthetic demo case; written by hand for self-tests, not taken from any real paper.",
+  "symbols": [
+    {"symbol": "v_rms", "definition": "root-mean-square speed of the fictional gas particles", "unit": "m/s", "range": "v_rms > 0", "origin": "stated", "locator": {"source_id": "eq-0001", "anchor": "Synthetic demo article (fictional), Methods, sentence before equation (1)"}},
+    {"symbol": "k_B", "definition": "Boltzmann constant (toy reference value used across the demo)", "unit": "J/K", "range": "k_B > 0", "origin": "stated", "locator": {"source_id": "eq-0001", "anchor": "Synthetic demo article (fictional), Methods, symbol list"}},
+    {"symbol": "T", "definition": "absolute temperature of the fictional gas", "unit": "K", "range": "T > 0", "origin": "stated", "locator": {"source_id": "eq-0001", "anchor": "Synthetic demo article (fictional), Methods, symbol list"}},
+    {"symbol": "m", "definition": "mass of one fictional gas particle", "unit": "kg", "range": "m > 0", "origin": "stated", "locator": {"source_id": "eq-0001", "anchor": "Synthetic demo article (fictional), Methods, symbol list"}},
+    {"symbol": "D", "definition": "translational diffusivity of the fictional particles", "unit": "m^2/s", "range": "D > 0", "origin": "stated", "locator": {"source_id": "eq-0002", "anchor": "Synthetic demo article (fictional), Methods, sentence before equation (2)"}},
+    {"symbol": "π", "definition": "ratio of a circle circumference to its diameter", "unit": "1", "range": "exact mathematical constant", "origin": "common_knowledge", "locator": {"reference": "standard mathematics, constant pi"}},
+    {"symbol": "η", "definition": "dynamic viscosity of the fictional medium", "unit": "Pa s", "range": "η > 0", "origin": "stated", "locator": {"source_id": "eq-0002", "anchor": "Synthetic demo article (fictional), Methods, symbol list"}},
+    {"symbol": "r", "definition": "radius of a fictional spherical particle", "unit": "m", "range": "r > 0", "origin": "stated", "locator": {"source_id": "eq-0002", "anchor": "Synthetic demo article (fictional), Methods, symbol list"}},
+    {"symbol": "λ", "definition": "mean free path of the fictional gas particles", "unit": "m", "range": "λ > 0", "origin": "stated", "locator": {"source_id": "eq-0003", "anchor": "Synthetic demo article (fictional), Methods, sentence before equation (3)"}},
+    {"symbol": "d", "definition": "effective diameter of a fictional gas particle", "unit": "m", "range": "d > 0", "origin": "stated", "locator": {"source_id": "eq-0003", "anchor": "Synthetic demo article (fictional), Methods, symbol list"}},
+    {"symbol": "p", "definition": "pressure of the fictional gas", "unit": "Pa", "range": "p > 0", "origin": "stated", "locator": {"source_id": "eq-0003", "anchor": "Synthetic demo article (fictional), Methods, symbol list"}},
+    {"symbol": "F", "definition": "toy force acting on a fictional test particle", "unit": "N", "range": "F real", "origin": "stated", "locator": {"source_id": "eq-0004", "anchor": "Synthetic demo article (fictional), Results, sentence before equation (4)"}},
+    {"symbol": "a", "definition": "toy acceleration of the fictional test particle", "unit": "m/s^2", "range": "a real", "origin": "stated", "locator": {"source_id": "eq-0004", "anchor": "Synthetic demo article (fictional), Results, symbol list"}}
+  ]
+}

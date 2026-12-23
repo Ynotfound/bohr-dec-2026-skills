@@ -1,0 +1,18 @@
+{
+  "name": "synthetic-academic-16x9",
+  "description": "Fictional 16:9 academic template used only for self-testing (not an official template).",
+  "slide_width_emu": 12192000,
+  "slide_height_emu": 6858000,
+  "fonts": {"title": "Georgia", "body": "Arial", "latin": "Arial", "ea": "Microsoft YaHei"},
+  "colors": {"accent": "1F3864", "text": "222222", "muted": "666666", "panel": "F2F4F8"},
+  "required_placeholders": ["title", "body", "footer"],
+  "placeholders": {
+    "title": {"x": 609600, "y": 420000, "w": 10972800, "h": 860000, "size_pt": 30, "min_pt": 20, "bold": true, "color": "1F3864"},
+    "body": {"x": 609600, "y": 1480000, "w": 6900000, "h": 4300000, "size_pt": 16, "min_pt": 11, "color": "222222"},
+    "evidence": {"x": 7800000, "y": 1480000, "w": 3700000, "h": 4300000, "size_pt": 11, "min_pt": 9, "color": "333333"},
+    "footer": {"x": 609600, "y": 6360000, "w": 9000000, "h": 300000, "size_pt": 10, "color": "777777"},
+    "pagenum": {"x": 10800000, "y": 6360000, "w": 780000, "h": 300000, "size_pt": 10, "color": "777777"}
+  },
+  "density": {"max_title_units": 68, "max_claim_units": 150, "max_bullet_units": 92, "max_bullets": 4, "notes_min_chars": 30, "notes_max_trigram_dup": 0.30},
+  "footer_format": "{paper} | {page}/{total}"
+}

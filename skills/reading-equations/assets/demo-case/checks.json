@@ -1,0 +1,15 @@
+{
+  "synthetic": true,
+  "note": "Fictional numeric checks for the synthetic demo. 'checks' are the paper-style substitutions; 'probes' are deliberately wrong or incomplete substitutions used only for baseline contrast and tests (expect_verdict and probe are test labels, not paper content).",
+  "checks": [
+    {"id": "chk-vrms-pass", "source_id": "eq-0001", "probe": "numeric_pass", "assignments": {"k_B": {"value": "1.380649e-23", "unit": "J/K"}, "T": {"value": "300", "unit": "K"}, "m": {"value": "4", "unit": "u"}}, "expected": {"value": "1367.76", "unit": "m/s"}, "tolerance": {"rel": "1e-4"}},
+    {"id": "chk-diffusion-unit", "source_id": "eq-0002", "probe": "unit_conversion", "assignments": {"k_B": {"value": "1.380649e-23", "unit": "J/K"}, "T": {"value": "300", "unit": "K"}, "η": {"value": "1", "unit": "mPa s"}, "r": {"value": "1", "unit": "nm"}}, "expected": {"value": "219.74", "unit": "μm²/s"}, "tolerance": {"rel": "1e-4"}},
+    {"id": "chk-mfp-unit", "source_id": "eq-0003", "probe": "unit_conversion", "assignments": {"k_B": {"value": "1.380649e-23", "unit": "J/K"}, "T": {"value": "300", "unit": "K"}, "d": {"value": "3.7e-10", "unit": "m"}, "p": {"value": "101.325", "unit": "kPa"}}, "expected": {"value": "67.22", "unit": "nm"}, "tolerance": {"rel": "5e-4"}},
+    {"id": "chk-force-pass", "source_id": "eq-0004", "probe": "numeric_pass", "assignments": {"m": {"value": "2", "unit": "kg"}, "a": {"value": "5", "unit": "m/s^2"}}, "expected": {"value": "10", "unit": "N"}}
+  ],
+  "probes": [
+    {"id": "chk-force-sign", "source_id": "eq-0004", "probe": "sign_flip", "expect_verdict": "fail", "assignments": {"m": {"value": "2", "unit": "kg"}, "a": {"value": "5", "unit": "m/s^2"}}, "expected": {"value": "-10", "unit": "N"}},
+    {"id": "chk-force-unit-trap", "source_id": "eq-0004", "probe": "unit_mismatch", "expect_verdict": "fail", "assignments": {"m": {"value": "2", "unit": "kg"}, "a": {"value": "5", "unit": "m/s^2"}}, "expected": {"value": "10", "unit": "J"}},
+    {"id": "chk-force-missing", "source_id": "eq-0004", "probe": "missing_value", "expect_verdict": "insufficient_evidence", "assignments": {"m": {"value": "2", "unit": "kg"}}, "expected": {"value": "10", "unit": "N"}}
+  ]
+}

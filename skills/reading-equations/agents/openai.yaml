@@ -1,0 +1,4 @@
+interface:
+  display_name: "Reading Equations"
+  short_description: "Parse MathML equations into LaTeX, symbol tables and numeric checks"
+  default_prompt: "Use $reading-equations to parse the paper's MathML equations, build a source-located symbol table, and verify numeric substitutions with units, preserving case_id and every output_contract field."

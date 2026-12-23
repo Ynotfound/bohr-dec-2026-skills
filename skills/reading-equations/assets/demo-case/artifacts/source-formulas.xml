@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<formulas source="artifacts/publisher-source.xml" note="Derived subset of MathML formula nodes from the fictional demo article; synthetic example, not real research.">
+  <formula id="eq-0001" label="(1)"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><msub><mi>v</mi><mi>rms</mi></msub><mo>=</mo><msqrt><mfrac><mrow><mn>3</mn><msub><mi>k</mi><mi>B</mi></msub><mi>T</mi></mrow><mi>m</mi></mfrac></msqrt></mrow></math></formula>
+  <formula id="eq-0002" label="(2)"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><mi>D</mi><mo>=</mo><mfrac><mrow><msub><mi>k</mi><mi>B</mi></msub><mi>T</mi></mrow><mrow><mn>6</mn><mi>&#960;</mi><mi>&#951;</mi><mi>r</mi></mrow></mfrac></mrow></math></formula>
+  <formula id="eq-0003" label="(3)"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><mi>&#955;</mi><mo>=</mo><mfrac><mrow><msub><mi>k</mi><mi>B</mi></msub><mi>T</mi></mrow><mrow><msqrt><mn>2</mn></msqrt><mi>&#960;</mi><msup><mi>d</mi><mn>2</mn></msup><mi>p</mi></mrow></mfrac></mrow></math></formula>
+  <formula id="eq-0004" label="(4)"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><mi>F</mi><mo>=</mo><mi>m</mi><mi>a</mi></mrow></math></formula>
+</formulas>

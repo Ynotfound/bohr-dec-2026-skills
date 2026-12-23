@@ -1,0 +1,4 @@
+interface:
+  display_name: "Nanopub Claims"
+  short_description: "Split paper paragraphs into atomic claims with verbatim evidence"
+  default_prompt: "Use $reading-nanopubs to split the paper paragraphs in the case into atomic nanopublication claims with verbatim evidence locators, source metadata and an honest machine-readable result."

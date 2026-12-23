@@ -10,13 +10,16 @@ This repository collects text-only skill entries authored for the December 2026 
 | --- | --- | --- | --- |
 | 科研数据分析 | [`analysis-stats`](skills/analysis-stats/SKILL.md) | 统计分析与结果解读 | 对科研数据完成可复核的统计分析与结果解读：先做缺失/重复/离群值/单位/SQLite 字段清洗台账，再按正态性与方差齐性检验自动选择检验方法，给出效应量、95% 置信区间、多重比较校正、图表选择理由与中文解读，并输出… |
 | 科研数据分析 | [`analysis-viz`](skills/analysis-viz/SKILL.md) | Research Data Visualization | 科研数据可视化：从原始数据表到可投稿图件和可复核结果。用于探查表格结构与单位、按规则选择图型（柱状、分组柱、折线、散点、箱线、直方图、相关热图）、用标准库确定性生成 SVG 与 HTML 文本图稿、校验坐标轴/单位/… |
+| 科研阅读 | [`reading-pdf-parse`](skills/reading-pdf-parse/SKILL.md) | Reading 01 · Research PDF Parsing | '离线解析研究论文 PDF 并产出可回溯、可自查的结构化阅读结果：恢复多栏版式阅读顺序，剔除页眉页脚，识别标题、作者与单位、摘要、关键词、章节层级、表格、图与图注、公式编号与符号、参考文献和脚注，并为每项结果保留页码… |
 | 科研阅读 | [`reading-figures`](skills/reading-figures/SKILL.md) | Research Reading 02: Interpreting Scientific Figures | 解读科研图像并给出可复核的定量读数。把图上的像素读数表转成带残差与不确定度的坐标轴标定（自动判别线性与对数轴）、峰值、趋势、柱高、误差棒、双轴、比例尺测量，并逐条回算 result.json 的声明。Use for … |
 | 科研阅读 | [`reading-translate`](skills/reading-translate/SKILL.md) | Reading 03 · Research Paper Translation | 科研文献英译中的术语锁定、段落对齐与译文核验。用于把论文原文翻译成中文双语对照结果：切分跨页与跨栏段落、按锚点对齐原译段号、强制执行术语表、核对数字/单位/文献引用/公式/图表编号/否定与模糊语，并产出可复核的 re… |
 | 科研阅读 | [`reading-synthesis`](skills/reading-synthesis/SKILL.md) | Comparing and Synthesizing Multiple Research Papers | 多篇研究论文的可追溯比较与综合：读取 /input 下的工作单与语料（JSON/JSONL/TXT/Markdown，PDF 需先提取文本），按统一字段字典逐篇抽取并保留 source_document_id、par… |
 | 科研阅读 | [`reading-equations`](skills/reading-equations/SKILL.md) | A Skill for Parsing, Explaining, and Checking Equations in Papers | 论文公式解析、变量解释、符号一致性与数值复算核验。用于从出版商 XML/MathML 公式节点保留分式、上下标与括号层级，生成可回查原文的 LaTeX、变量表与分步核验记录；对缺少公式表示或可复算数据的材料如实报告 … |
 | 科研阅读 | [`reading-numerics`](skills/reading-numerics/SKILL.md) | Running and Validating Numerical Methods from Research Papers | 复现并验证研究论文中的数值方法：对来源冲突的参数做溯源裁定与单位换算，在离线确定性环境中运行候选实现，按预注册容差逐条比对论文报告值，并给出可复核的归因、结论与自查。Use to reconcile paramete… |
 | 科研阅读 | [`reading-nanopubs`](skills/reading-nanopubs/SKILL.md) | Reading 14 · Nanopublications | 把论文段落拆成可独立判真假的原子科研断言，并为每条断言绑定最小充分证据片段、原文位置、受控关系词表与来源元数据，导出可机器读取的纳米出版物（Nanopublication）结构与自查记录；识别并列、对比、因果与推论子… |
+| 科研阅读 | [`reading-kg`](skills/reading-kg/SKILL.md) | Reading 15 · Knowledge Graphs from Research Literature | 把两篇独立研究论文的段落索引与原文整理成证据可回溯的知识图谱：逐条绑定段落短引文、守卫式判定跨论文合并与冲突、执行可复算查询，并输出保留 output_contract 全部字段且带 case_id 的 result… |
 | 科研写作 | [`writing-draft`](skills/writing-draft/SKILL.md) | A Skill for Writing Scientific Papers from Research Materials | 基于实验记录、数据表、图注、笔记与参考文献撰写可逐条回溯的科研论文初稿：抽取带定位的证据卡，把每句论断绑定到具体材料与文献，按章节编译成可编辑稿件，检查数值、单位、样本量、引用、章节一致性与 output_contr… |
+| 科研写作 | [`writing-rewrite`](skills/writing-rewrite/SKILL.md) | 科研写作｜保真改写：AI 特征如何改得更好 | >- |
 | 文献检索 | [`search-screening`](skills/search-screening/SKILL.md) | 文献筛选与智能排序 | 文献检索结果筛选与可解释排序：解析候选记录、将纳入/排除标准规则化、合并重复与版本、按相关性与证据打分并给出理由和引文、稳定排序与并列处理，并按任务输出契约交付可复核结果。Use for screening all … |
 | 文献检索 | [`search-federated`](skills/search-federated/SKILL.md) | 多数据库联合检索 | 多数据库联合检索：把多个学术数据库导出的检索记录归一化、跨库去重、按字段来源优先级合并并逐字段保留来源，输出可排序筛选、可回溯、带覆盖缺口与不确定性的结果 JSON。用于科研文献多源检索、去重合并、字段冲突处理、覆盖… |
 | 文献检索 | [`search-tracking`](skills/search-tracking/SKILL.md) | 最新文献发现与追踪 | 最新文献发现与追踪：围绕科研主题订阅，在固定时间窗内对 Crossref、EuropePMC、arXiv 等多来源的增量导入快照做归一化去重、版本链合并、撤稿/更正识别、相关性筛选与提醒抑制，产出可独立复算、可回放的… |
@@ -28,6 +31,7 @@ This repository collects text-only skill entries authored for the December 2026 
 | 论文审阅 | [`review-citations`](skills/review-citations/SKILL.md) | Checking Citations and Factual Claims in Research Papers | 论文引文与事实主张核查：对科研论文全文做可复核的审查，提取参考文献与正文引用并做编号/作者-年份对齐，拆解事实主张，核查引文支持度（支持/部分支持/不支持/无法判定）、来源版本与撤稿/更正、跨章节数值与统计一致性、方… |
 | 论文审阅 | [`review-methods`](skills/review-methods/SKILL.md) | Reviewing Research Methods and Statistics | 对科研稿件做可复核的研究方法与统计审查。读取 /input/case.json 与 task.md，抽取可核对数值（样本量、百分比、检验统计量、自由度、p 值、置信区间、均值±标准差），用确定性规则复算并检查内部一致… |
 | 科研绘图 | [`graphics-xrd`](skills/graphics-xrd/SKILL.md) | 科研绘图·XRD 图稿自查与修复 | XRD 双面板图稿自查与修复：按 data.json 自动核对样品名、峰位/卡片标注、化学式下标、字号、配色、刻度、文字压线/重叠/越界与 PNG 300 dpi 元数据，只修正错误并输出 figure.svg、fi… |
+| 学术演示 | [`slides-paper`](skills/slides-paper/SKILL.md) | From Research Paper to Academic Presentation | 把学术论文（Markdown / LaTeX / 纯文本 / JSON / PDF 文本层）转成可编辑的学术汇报 PPT：确定性抽取“问题—空白—方法—证据—限制—结论”主线，按页数预算与密度上限规划页面，用纯标准库… |
 | 实验设计 | [`experiment-plans`](skills/experiment-plans/SKILL.md) | Generating and Refining Experimental Plans | 把研究目标转成可检验假设、可操作变量、对照、设备材料、排期预算、参数区间与风险预案，并对候选实验方案做规则校验与自动修订。用于生成、比较或迭代实验方案，核对预算、机时、库存、设备量程与有限参数域，输出带变更记录、证据… |
 
 ## 使用方式

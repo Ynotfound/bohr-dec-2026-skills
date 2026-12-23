@@ -1,0 +1,15 @@
+{
+  "synthetic": false,
+  "note": "Copy into the work directory. Each check substitutes values into one extracted formula and compares with an expected value stated in the paper; omit expected to only compute. Missing values must stay missing (never fill with 0).",
+  "checks": [
+    {
+      "id": "check-01",
+      "source_id": "eq-0001",
+      "assignments": {
+        "x": {"value": "1.5", "unit": "m/s"}
+      },
+      "expected": {"value": "2.25", "unit": "1"},
+      "tolerance": {"rel": "1e-6", "abs": "0"}
+    }
+  ]
+}

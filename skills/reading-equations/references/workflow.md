@@ -1,0 +1,66 @@
+# 端到端流程（workflow）
+
+配合 `SKILL.md` 的步骤使用。变量约定：`S=/skills/weekly-skill`、`W=/app/work`、`IN=/input`。始终先通读 `$IN/task.md` 与 `$IN/case.json`：题面是唯一权威，`output_contract` 决定 `result.json` 必须保留哪些字段，`case_id` 必须原样带入结果。
+
+## 第 1 步：巡检材料
+
+```sh
+python3 -B "$S/scripts/equations.py" inspect "$IN" --work "$W"
+```
+
+- 结果为 `$W/inspection.json`，含每个文件的字节数、sha256、XML 内 `<math>` 节点数、CSV/TSV/JSON 可复算行数、PDF 列表。
+- `availability.formula_representation`：是否存在真实 MathML 公式节点；`availability.recomputable_data_rows`：是否存在可复算的数值表；`pdf_files` 只登记，不做 OCR。
+- `recommended_status` 取值与含义：
+  - `ready`：公式节点与数值记录都有 → 走分支 A 全流程。
+  - `partial_numeric_data_missing`：有公式节点但没有数值表 → 解析与解释公式，只对原文明确给出的数值做核验，否则在结果里说明是 `partial`。
+  - `partial_formula_representation_missing`：有数值记录但没有公式表示 → 只核验显式指标与条件，公式推导与复算一律标 `partial` 或 `insufficient_evidence`。
+  - `insufficient_evidence_for_formula_or_recompute`：两者都没有 → 只核对显式声明，推导/复算位置标 `partial` 或 `insufficient_evidence`，列出缺失对象与 handoff 点。
+- `forbidden_actions`（始终有效）：不得从结果或叙述反推公式；不得以 0 填充未知或缺失值；不得把猜测的定义/推导写成原文所述事实。
+
+## 第 2 步（分支 A）：有公式表示
+
+1. 抽取公式（优先派生子集，保留分式/上下标/来源 id）：
+   ```sh
+   python3 -B "$S/scripts/equations.py" extract artifacts/source-formulas.xml --work "$W" --input "$IN"
+   ```
+   若不存在 `artifacts/source-formulas.xml`，改用 `artifacts/publisher-source.xml`；两者都没有则不要运行 extract，进入分支 B/C。
+2. 审阅 `$W/formulas.json`：逐条检查 `latex`、`linear`、`eval_ready` 与 `diagnostics`。`eval_ready=false` 的公式（矩阵、分段、极限/求和、重音、文本或带单位表达式、多关系式等）只做 LaTeX 解释与符号说明，不猜测数值语义；在 `uncertainty` 写明原因。
+3. 建符号表：以 `$S/assets/symbols.template.json` 为模板写 `$W/symbols.json`。定义、单位、范围、来源必须来自原文；原文未明确时 `origin` 写 `inferred` 或 `unspecified`，不得写 `stated`；`stated` 必须带可回查的 `locator`（`source_id` + `anchor`）。单位无量纲写 `"1"`。`π` 可省略或用 `common_knowledge`。然后：
+   ```sh
+   python3 -B "$S/scripts/equations.py" symbols "$W/formulas.json" --table "$W/symbols.json" --work "$W"
+   ```
+   修复所有 `E_*`（如 `E_UNDEFINED`、`E_STATED_NO_LOCATOR`、`E_CONFLICT_DEFINITION`、`E_BAD_UNIT`）；`W_*` 无法消除时保留并在结果 `uncertainty`/`limitations` 说明。
+4. 写数值核验：以 `$S/assets/checks.template.json` 为模板写 `$W/checks.json`。只代入原文给出的数值与单位（可换算单位，如 `kPa`、`nm`、`mPa s`、`u`）；不要为凑齐公式而编造输入；原文未给的输入就不写，脚本会给出 `insufficient_evidence` 并列出 `missing_symbols`。期望值必须来自原文的明确数值/表格；没有期望值时省略 `expected` 只做计算。然后：
+   ```sh
+   python3 -B "$S/scripts/equations.py" substitute "$W/formulas.json" --checks "$W/checks.json" --symbols "$W/symbols.json" --work "$W"
+   ```
+   逐条查看 `status` 与 `reason`：`fail` 按 `unit_mismatch`、`sign_mismatch`、`order_of_magnitude`、`value_mismatch` 解释，保留原始差异数值，不悄悄修正原文或改单位迁就结果。
+5. 组装并自查：
+   ```sh
+   python3 -B "$S/scripts/equations.py" assemble "$IN/case.json" --work "$W" --out /app/output/result.json
+   python3 -B "$S/scripts/equations.py" check-result /app/output/result.json --case "$IN/case.json"
+   python3 -B "$S/scripts/equations.py" verify --work "$W" --input "$IN" --result /app/output/result.json
+   ```
+   如需综合中文摘要或补充原文事实，写 `$W/analysis.json`（可覆盖 `summary`、`status`、`status_reasons`、`fields`、`evidence`、`uncertainty`、`limitations`、`change_log`）后重新 assemble。`check-result` 与 `verify` 都必须退出码 0；若 `verify` 报摘要或重抽不一致，应修正 `$W` 下输入并重新运行对应步骤与 assemble，禁止手改 `result.json`。
+
+## 第 3 步（分支 B）：有数值记录但无公式表示
+
+- 不运行 extract；不要根据数值反推公式。
+- 可运行 inspect 并在 `$W` 保留 `inspection.json`；只核验显式指标、条件与声明（可用 `analysis.json` 的 `fields` 写入核对表）。
+- 如原文给出了明确的符号定义表，可手工写 `$W/symbols.json` 并用最小 `formulas.json`（无公式时不要伪造）——更简单的做法是直接通过 `analysis.json` 说明。
+- assemble 会自动给出 `insufficient_evidence`（若存在显式符号表报告则为 `partial`）；在 `uncertainty`、`limitations`、`status_reasons` 中列明缺少公式表示、无法复算的项目、需人工或补充材料（公式节点、逐项预测、原始数据）的 handoff 点。
+
+## 第 4 步（分支 C）：既无公式也无逐项可复算数据
+
+- 运行 inspect 记录全部输入与 `inspection.json`；不要创建 `formulas.json` 或编造公式/数值。
+- 只核对原文明确写出的指标、条件与断言，写入 `analysis.json` 的 `fields` 与 `summary`；`status` 至少为 `partial` 或 `insufficient_evidence`（按题面要求与材料实际情况选择），`status_reasons` 写明原因，`uncertainty`/`limitations` 说明缺失对象与不能完成的推导/复算。
+- 参考 `assets/demo-absent/` 的合成示例（虚构材料，仅用于自测）。
+
+## 人工 handoff 与不确定性记录
+
+以下情况必须写入 `uncertainty`/`limitations`/`status_reasons`，而不是静默处理：仅有 PDF 或扫描件；XML 缺公式节点或命名空间异常；符号定义含糊、单位缺失或与公式量纲冲突；公式为结构型不可数值化；原文期望值与复算不一致；输入值缺失或来源存疑；题面字段无对应产物（填 `null` 并在 `missing_fields` 与说明中体现）。
+
+## 预算与确定性
+
+- 运行环境预算：64 次请求、900 秒、16384 tokens；脚本完全离线、仅用 Python 3.10+ 标准库，不联网、不写缓存。
+- 全部中间文件放在 `$W`，最终结果写 `/app/output/result.json`；每次运行结果不含时间戳，重复运行字节一致，便于 `verify` 自查。

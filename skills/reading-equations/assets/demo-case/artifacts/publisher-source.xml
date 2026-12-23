@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<article article-type="research-article" dtd-version="1.3">
+  <front>
+    <journal-meta><journal-title-group><journal-title>Synthetic Demo Journal (Fictional)</journal-title></journal-title-group></journal-meta>
+    <article-meta>
+      <title-group><article-title>Transport Estimates for a Toy Ideal Gas: A Synthetic Demonstration Document</article-title></title-group>
+      <abstract><p>This document is fictional and exists only to exercise equation parsing and checking. The values are toy numbers.</p></abstract>
+    </article-meta>
+  </front>
+  <body>
+    <sec id="sec-methods"><title>Methods</title>
+      <p>The root-mean-square speed of the fictional gas follows equation (1), where every symbol is defined in the accompanying symbol table.</p>
+      <disp-formula id="eq-0001"><label>(1)</label><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><msub><mi>v</mi><mi>rms</mi></msub><mo>=</mo><msqrt><mfrac><mrow><mn>3</mn><msub><mi>k</mi><mi>B</mi></msub><mi>T</mi></mrow><mi>m</mi></mfrac></msqrt></mrow></math></disp-formula>
+      <p>The translational diffusivity is written as equation (2).</p>
+      <disp-formula id="eq-0002"><label>(2)</label><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><mi>D</mi><mo>=</mo><mfrac><mrow><msub><mi>k</mi><mi>B</mi></msub><mi>T</mi></mrow><mrow><mn>6</mn><mi>&#960;</mi><mi>&#951;</mi><mi>r</mi></mrow></mfrac></mrow></math></disp-formula>
+      <p>The mean free path is estimated with equation (3).</p>
+      <disp-formula id="eq-0003"><label>(3)</label><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><mi>&#955;</mi><mo>=</mo><mfrac><mrow><msub><mi>k</mi><mi>B</mi></msub><mi>T</mi></mrow><mrow><msqrt><mn>2</mn></msqrt><mi>&#960;</mi><msup><mi>d</mi><mn>2</mn></msup><mi>p</mi></mrow></mfrac></mrow></math></disp-formula>
+    </sec>
+    <sec id="sec-results"><title>Results</title>
+      <p>The toy force in equation (4) is used for a simple substitution check.</p>
+      <disp-formula id="eq-0004"><label>(4)</label><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><mi>F</mi><mo>=</mo><mi>m</mi><mi>a</mi></mrow></math></disp-formula>
+      <p>All quantities are fictitious and rounded; see the synthetic input table for the toy inputs.</p>
+    </sec>
+  </body>
+</article>

@@ -1,0 +1,14 @@
+{
+  "synthetic": false,
+  "note": "Copy into the work directory and fill from the paper. Use origin=stated only with a real locator; never mark guessed definitions or derivations as stated.",
+  "symbols": [
+    {
+      "symbol": "x",
+      "definition": "what the symbol means in the paper",
+      "unit": "m/s",
+      "range": "x > 0",
+      "origin": "stated",
+      "locator": {"source_id": "eq-0001", "anchor": "section, paragraph or sentence where the symbol is defined"}
+    }
+  ]
+}

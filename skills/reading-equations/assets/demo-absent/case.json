@@ -1,0 +1,10 @@
+{
+  "case_id": "synthetic-absent-002",
+  "synthetic": true,
+  "title": "Synthetic demo: claims without formulas (fictional)",
+  "note": "Fictional material created for self-tests only; not an official challenge case and not real research.",
+  "task": "Summarize the reported claims and conditions. The material provides no formula representation and no per-item predictions; state clearly what cannot be derived or recomputed instead of guessing.",
+  "output_contract": {
+    "required_fields": ["summary", "status", "sources", "uncertainty", "limitations"]
+  }
+}

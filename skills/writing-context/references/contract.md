@@ -1,0 +1,108 @@
+# 输入、工作表与输出契约
+
+本文件说明 `scripts/wc_io.py`、`wc_io_candidates.py`、`wc_context.py`、`wc_build.py`、`wc_check.py` 实际识别和产出的结构，供排查与二次开发使用。
+
+## 1. 输入 case.json 的常见形态
+
+键名大小写与下划线不敏感，按别名列表归一（见 `wc_io.py` 常量）。
+
+- case_id：`case_id` / `caseId` / `id` / `编号` 等；缺失时从目录名或 `unknown` 兜底。
+- 稿件（按优先级尝试）：
+  1. 段落列表：`manuscript_paragraphs` / `paragraphs` / `document.paragraphs` / `manuscript` / `content` 等；元素可为字符串或 `{text, style, highlights}` 对象，或 `{highlighted: true}` 片段。
+  2. base64 docx：`docx_base64` / `docx` / `document_base64` 等，或任意值以 `UEsDB` 开头的字符串字段。
+  3. 内联文本：`manuscript_text` / `text` / `content` 等，按换行分段。
+  4. 文件路径：`manuscript_path` / `docx_path` / `file` 等（相对 case.json 目录解析），支持 `.docx`、`.txt`、`.md`、`.json`（段落数组）。
+  5. 兜底：扫描 case.json 同目录下的 `.docx`/`.txt` 文件。
+  6. 仍失败：返回空稿件并附 warnings；不抛异常、不编造文本。
+- 候选清单：`candidates` / `items` / `expressions` / `anchors` 等，元素为字符串或对象；字段别名：id（`id`/`candidate_id`/`编号`）、quote（`quote`/`text`/`anchor`/`highlight`/`highlighted`/`excerpt`/`matched_text`）、trigger（`trigger`/`feature`/`features`/`pattern`/`rule`/`reason`）、定位提示（`paragraph`/`start`/`end`/`offset` 等）。也可指向外部 `candidate_file`（`.json`/`.csv`）。重复 ID 自动追加 `#2`、`#3`；缺 ID 用 `{case_id}-{序号}`。
+- 编辑范围：`edit_scope` / `scope` / `edit_range` 等；条目形式：段落号列表 `{"paragraphs": [1, 3, 5]}`，或段落区间 `{"start": 1, "end": 18}`，或文本/标题匹配 `{"text": "二、方法"}`。
+- 锁定范围：`locked` / `do_not_edit` / `protected_ranges` 等，条目形式同编辑范围；锁定优先于编辑范围。
+- 说明：`notes` / `instructions` / `terminology` / `design_notes` 等，展开为 `{key, text}` 列表。
+- 输出契约：`output_contract` / `contract` / `output_schema` 等；可给出顶层字段名列表/字典，以及 `result` 下的子字段说明。
+
+## 2. 语境工作表 worksheet（schema `writing-context-worksheet/1`）
+
+顶层：`schema`、`case_id`、`tool`、`manuscript`（`source`/`format`/`paragraph_count`/`char_count`/`highlight_count`/`warnings`）、`config`、`scope`、`notes`、`contract`（`found`/`top_fields`）、`candidate_count`、`candidates`、`summary`、`warnings`。
+
+`summary`：`total`、`located`、`unlocated`、`lens_keep`、`lens_revise`、`needs_review`、`locked`、`trigger_not_reproduced`。
+
+每个 candidate 条目：
+
+| 字段 | 含义 |
+| --- | --- |
+| `id`、`quote`、`trigger` | 候选标识、锚点原文、脚本触发说明 |
+| `located`、`locator` | 是否定位成功；`locator` 含 `paragraph`（段号）、`start`/`end`（全文偏移）、`start_in_paragraph`/`end_in_paragraph`、`method`、`occurrences`、`sentence_numbers`、`fuzzy_ratio`、`matched_text` |
+| `heading`、`sentence`、`prev_sentence`、`next_sentence`、`paragraph`、`prev_paragraph`、`next_paragraph`、`far_context` | 章节标题与上下文 |
+| `observed_features` | 段落内 AI 形式命中：`{key,label,match,span,in_candidate}`（`in_candidate` 表示是否与候选跨度重叠） |
+| `protective_signals` | 段落内保护功能命中：`{key,label,match,span,strength,relation}`，`relation` 为 `overlaps_span`（落在候选跨度内）或 `same_sentence`（仅在候选句内） |
+| `trigger_check` | `{families, reproduced, note}`；`reproduced=false` 表示 trigger 家族未在原段复现 |
+| `scope` | `{status, evidence}`；`status` ∈ `in_scope` / `locked` / `out_of_scope` / `unknown` |
+| `lens` | `{suggested, confidence, basis, note}`；`suggested` ∈ `keep` / `revise`，仅供复核参考 |
+| `questions` | 该候选需回答的复核问题（来自规则命中与保护信号） |
+
+`locator.method` 取值：`exact`（精确）、`normalized`（全半角/空白/标点归一）、`fuzzy`（difflib 近似，带 `fuzzy_ratio`）、`offset_hint`（按偏移提示）、`highlight`（仅按 Word 高亮顺序兜底；此情形要求候选清单按文档顺序给出）。
+
+## 3. decisions.json
+
+```json
+{"case_id": "S01", "status": "成功", "status_detail": "可选说明", "uncertainties": [],
+ "decisions": [{"id": "S01-1", "verdict": "应修改", "features": "…", "context_function": "…", "evidence": "…", "handling": "…", "certainty": "可选"}]}
+```
+
+别名：`verdict` 亦可写 `judgment`/`label`/`decision`/`判断`；`features` 亦可写 `observed_features`；`context_function` 亦可写 `function`/`context`；`evidence` 亦可写 `basis`/`依据`/`理由`；`handling` 亦可写 `direction`/`action`/`处理方向`。`verdict` 归一：应修改/修改/revise/remove 等 → `应修改`；应保留/保留/keep/protect 等 → `应保留`；其他值保留原样并计入 `invalid_verdict`。
+
+## 4. result.json 与契约映射
+
+外层统一字段：`case_id`、`result`、`evidence`、`status`、`uncertainties`。
+
+- 若 `output_contract` 给出顶层字段列表，按列表及别名映射（`result` 或主结果名 → 结果核心；`evidence` → 证据数组；`case_id` → 原样；`status` → 状态；`uncertainties` → 不确定点）；契约未列出的统一外层字段仍会补齐。
+- `result` 子字段：`judgments`（或等价名）→ 判断数组；`summary` → 汇总对象；若出现改写稿字段（rewrite/new_text/改写稿等）→ 置 null 并记录“任务禁止改写原文”。未识别的子字段 → null 并写入 `uncertainties`。
+- `judgments[i]`：`id`、`verdict`（严格 `应修改` 或 `应保留`）、`features`、`context_function`、`evidence`、`handling`，以及 `locator`（`第N段第M句（字符a-b，method）`）与可选 `certainty`。
+- `summary`：`total`、`judged`、`revise`、`keep`、`missing`、`invalid_verdict`、`incomplete_fields`、`unknown_ids`。
+- `evidence[i]`：`candidate_id`、`verdict`、`locator`、`quote`、`basis`、`source`。
+- `status`：`成功` / `部分完成` / `无法判断` / `失败及原因` 前缀 + 说明文本。声明的 `成功` 在缺候选、非法 verdict、字段不全或未知 ID 时自动降级为 `部分完成`；无候选时为 `无法判断`。缺项、非法值与未知 ID 会自动追加到 `uncertainties`。
+
+## 5. check 的 finding 代码
+
+`wctx.py check` 以退出码 1 表示存在 high 级 finding，0 表示无 high。
+
+| 代码 | 级别 | 含义 |
+| --- | --- | --- |
+| `RESULT_NOT_OBJECT` | high | result.json 顶层不是 JSON 对象 |
+| `OUTER_FIELD_MISSING` | high/medium | 缺少统一外层字段（case_id/result/status 为 high，evidence/uncertainties 为 medium） |
+| `CASE_ID_MISMATCH` | high | 输出 case_id 与输入不一致 |
+| `CONTRACT_FIELD_MISSING` | high | 契约要求的顶层字段缺失 |
+| `STATUS_INVALID` | high | status 不以 成功/部分完成/无法判断/失败 开头 |
+| `STATUS_OVERSTATED` | medium | 声明成功但覆盖或字段不全 |
+| `REWRITE_PRODUCED` | high | 输出中出现改写稿/新文本字段 |
+| `JUDGMENTS_MISSING` | high | 找不到逐候选判断数组 |
+| `JUDGMENT_ID_MISSING` | high | 某条判断缺少 id |
+| `CANDIDATE_DUPLICATE` | high | 同一候选出现多条判断 |
+| `CANDIDATE_UNKNOWN` | high | 判断中出现清单外候选 ID |
+| `CANDIDATE_MISSING` | high | 某个候选没有任何判断 |
+| `VERDICT_INVALID` | high | verdict 不是严格的 应修改/应保留 |
+| `FIELD_EMPTY` | high | 必填字段（features/context_function/evidence/handling）为空 |
+| `EVIDENCE_NO_QUOTE` | medium | 依据中未用「」或“”引出原文 |
+| `EVIDENCE_NOT_IN_SOURCE` | high | 引用的原文片段在稿件中找不到 |
+| `EVIDENCE_OUT_OF_CONTEXT` | medium | 引用片段离候选段落过远（疑似张冠李戴） |
+| `HANDLING_REWRITE_RISK` | high | 处理方向含整段重写/整段删除等高风险措辞 |
+| `PRESERVE_UNDECLARED` | medium | 判应修改但未声明必须保留什么 |
+| `LOCK_VIOLATION` | high | 锁定段候选被判应修改 |
+| `OUT_OF_SCOPE_REVISE` | medium | 超范围候选被判应修改 |
+| `PROTECTED_REVISE_RISK` | high/medium | 候选跨度内有强保护功能却被判应修改（未声明保留为 high，已声明为 medium） |
+| `KEEP_HANDLING_UNCLEAR` | low | 判应保留但处理方向未明确保留/不改 |
+| `KEEP_FUNCTION_EMPTY` | medium | 判应保留但语境功能未说明保护了什么 |
+| `WORKSHEET_FALLBACK` | low | 无法生成工作表时的兜底提示 |
+
+## 6. 命令行与退出码
+
+| 命令 | 作用 | 退出码 |
+| --- | --- | --- |
+| `inspect <case.json>` | 概览 case 结构：case_id、稿件、候选、范围、说明、契约、warnings | 0；不可读/非 JSON 对象为 2 |
+| `context <case.json> [--out ws.json] [--config cfg.json] [--print digest\|json\|none]` | 生成语境工作表并输出 digest | 同上 |
+| `build <case.json> --decisions d.json [--worksheet ws.json] --out /app/output` | 写出 `result.json` 与 `build_report.json` | 0；输入错误为 2 |
+| `check <case.json> --result result.json [--worksheet ws.json] [--out checks.json]` | 自查并打印 findings | 存在 high 为 1，否则 0；输入错误为 2 |
+| `verify <case.json> --decisions d.json [--worksheet ws.json] --out /app/output` | 用临时目录重新 build 并与现有 result.json 字节比对 | 一致为 0，不一致为 1，输入错误为 2 |
+| `demo [--out dir] [--assets dir]` | 运行合成样例演示与基线对照 | 0 |
+
+所有 JSON 以 UTF-8 无 BOM 写出（`ensure_ascii=False`、缩进 2、结尾换行）。

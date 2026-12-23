@@ -1,0 +1,26 @@
+{
+  "schema": "reading-kg-corpus-manifest/1",
+  "note": "Synthetic demo corpus for the reading-kg skill. Both papers, authors, DOIs and numeric results are fictional and were written for self-testing only.",
+  "papers": [
+    {
+      "source_id": "S1",
+      "role": "primary",
+      "doi": "10.5555/synth.rk.2026.001",
+      "title": "Sintered Vanadium Xerogel Electrodes for Ammonia Oxidation (synthetic example)",
+      "authors": ["L. Moreau", "K. Sato"],
+      "license": "CC-BY-4.0 (fictional example text)",
+      "file": "primary-material.json",
+      "sha256": "756e58f3a97753fa4f2c11de6ff737a73fd142389b28ecea50d9a587fc18496a"
+    },
+    {
+      "source_id": "S2",
+      "role": "secondary",
+      "doi": "10.5555/synth.rk.2026.002",
+      "title": "Vinyl Xanthene Films as Low-Cost Ammonia Oxidation Catalysts (synthetic example)",
+      "authors": ["M. Ibarra", "T. Okafor"],
+      "license": "CC-BY-4.0 (fictional example text)",
+      "file": "secondary-material.json",
+      "sha256": "d9beda5b8395980134b1bf65fa51f7151f3a517eaf74920e19781823eb375926"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "schema": "reading-kg-material-index/1",
+  "note": "Aggregate paragraph index for the synthetic demo corpus; paragraph text is filled from the two paper files. Paragraph ids are organizer paragraph ids, not PDF page numbers.",
+  "paragraphs": [
+    {"source_id": "S1", "paragraph_id": "S1-p01", "section": "Abstract"},
+    {"source_id": "S1", "paragraph_id": "S1-p02", "section": "Introduction"},
+    {"source_id": "S1", "paragraph_id": "S1-p03", "section": "Methods"},
+    {"source_id": "S1", "paragraph_id": "S1-p04", "section": "Results"},
+    {"source_id": "S1", "paragraph_id": "S1-p05", "section": "Discussion"},
+    {"source_id": "S1", "paragraph_id": "S1-p06", "section": "Conclusion"},
+    {"source_id": "S1", "paragraph_id": "S1-p07", "section": "Acknowledgement"},
+    {"source_id": "S2", "paragraph_id": "S2-p01", "section": "Abstract"},
+    {"source_id": "S2", "paragraph_id": "S2-p02", "section": "Introduction"},
+    {"source_id": "S2", "paragraph_id": "S2-p03", "section": "Methods"},
+    {"source_id": "S2", "paragraph_id": "S2-p04", "section": "Results"},
+    {"source_id": "S2", "paragraph_id": "S2-p05", "section": "Discussion"},
+    {"source_id": "S2", "paragraph_id": "S2-p06", "section": "Acknowledgement"}
+  ]
+}

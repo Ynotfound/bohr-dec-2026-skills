@@ -1,0 +1,42 @@
+{
+  "source_id": "S1",
+  "title": "Sintered Vanadium Xerogel Electrodes for Ammonia Oxidation (synthetic example)",
+  "note": "Fictional text written for the reading-kg skill demo; it is not a real paper, material or experiment.",
+  "paragraphs": [
+    {
+      "paragraph_id": "S1-p01",
+      "section": "Abstract",
+      "text": "Vanadium xerogel (VX) electrodes were tested for ammonia oxidation in alkaline electrolyte. The VX-17 electrode reached a Tafel slope of 78 mV dec-1 at 60 degrees C in 0.5 M KOH."
+    },
+    {
+      "paragraph_id": "S1-p02",
+      "section": "Introduction",
+      "text": "Ammonia oxidation is a model reaction for electrocatalysis. Porous oxide electrodes are widely used as anode materials for this reaction."
+    },
+    {
+      "paragraph_id": "S1-p03",
+      "section": "Methods",
+      "text": "The fabrication route is the sintered electrode protocol (SEP): the vanadium xerogel powder was pressed and sintered at 450 degrees C for 2 h. The resulting VX-17 electrode was mounted on a nickel wire."
+    },
+    {
+      "paragraph_id": "S1-p04",
+      "section": "Results",
+      "text": "The VX-17 electrode showed a Tafel slope of 78 mV dec-1 at 60 degrees C in 0.5 M KOH. The slope stayed near 80 mV dec-1 after 500 cycles."
+    },
+    {
+      "paragraph_id": "S1-p05",
+      "section": "Discussion",
+      "text": "Whether porosity alone explains the improvement over flat foils remains unclear. No comparison with molecular catalysts was performed in this work."
+    },
+    {
+      "paragraph_id": "S1-p06",
+      "section": "Conclusion",
+      "text": "Sintered VX-17 electrodes are stable anodes for ammonia oxidation. The sintered electrode protocol uses only a vanadium xerogel powder and a 450 degrees C anneal."
+    },
+    {
+      "paragraph_id": "S1-p07",
+      "section": "Acknowledgement",
+      "text": "This is a synthetic example text written for the reading-kg skill demo. It does not describe a real material or experiment."
+    }
+  ]
+}

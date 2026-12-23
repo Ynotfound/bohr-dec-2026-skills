@@ -1,0 +1,41 @@
+# reading-kg 提交说明
+
+> 重要说明：本包 `assets/` 中的两篇论文、claims 与 gold 全部是自造虚构样例；以下所有数字都来自本包脚本在这些样例上的实际自测。自造样例，不代表官方评分，也不代表任何官方案例或官方得分。
+
+## 好任务
+
+- 题目：Reading 15 · Knowledge Graphs from Research Literature（challenge id `product-arena-10-760d1a0b`，人工评审）。
+- 难点在“证据约束”：两篇独立论文合成一张图；每个节点提及与每条边都要带独立的 `source_id`、JATS 段落编号与原文短引文；跨论文合并既要给证据又要克制（同名不等于同物）；冲突、不合并与原文未报告项必须显式保留；至少 3 个查询要真实执行并带证据；`result.json` 要保留题面 `output_contract` 全部字段并带 `case_id`。
+- 本 skill 把这套要求做成可执行、可自检、可复算的流水线，而不是清单式建议。
+
+## 好作品
+
+- 组成：`SKILL.md`（YAML frontmatter、操作流程、规则与限制）、`references/schema.md`（claims 字段与守卫表、查询类型）、`references/evidence.md`（引文绑定与跨论文证据判据）、`references/workflow.md`（从 `/input/case.json` 到 `/app/output/result.json` 的步骤与排错）、`scripts/`（`kg.py` 命令行与 6 个 Python 标准库模块，离线、确定性、稳定排序、UTF-8 无 BOM）、`assets/`（自造双论文合成样例与演示 gold）、`SUBMISSION.md`、`GITHUB_URL.txt`、`LICENSE.txt`、`agents/openai.yaml`。
+- 核心算法：
+  1. **语料适配与哈希核对**（`kgcorpus.py`）：解析清单/段落索引/材料文件，算出语料摘要 `digest`，自动检测“全称（缩写）”定义与跨论文缩略语冲突（演示中 VX 在 S1、S2 展开不同 → 自动进入不合并对象）。
+  2. **证据绑定**（`kgbind.py`）：规范化（Unicode 引号、连字符、NBSP、空白、大小写）后在声明段落定位并给出 `char_start`/`char_end`；同来源唯一命中可修复段落并记 `repaired_from`；跨来源只给 `suggested_source`/`suggested_paragraph`，绝不静默改写；找不到则 `unverified` 并附模糊候选诊断。
+  3. **守卫式构图**（`kgbuild.py`）：合并只接受 `definition_in_text`、`cross_reference`、`metadata_identifier`、`same_paper_context` 四类依据，且要求类型一致、引文提及成员名称、`keep_separate` 阻断、未 `qualified` 只进待定；关系校验类型、悬空引用、合并后自环、归因白名单（拒绝 inferred/cooccurrence）、提示词警告、hedge 降级为 `hedged`、条件证据绑定；写出 `graph.json`、`queries.json`、`nodes.csv`、`edges.csv`、`report.md`；`--previous` 支持增量更新并保留 `N###`/`E###` 编号。
+  4. **查询执行**（`kgquery.py`）：9 种查询（neighbors、search、cross_paper、undetermined、evidence、node、path、conflicts、sources），结果含 `evidence` 与 `undetermined`，状态为 answered / no_result / ambiguous_ref / error。
+  5. **自检与交付**（`kgverify.py`）：`verify` 重绑全部引文、重算查询、核对 CSV 与报告小节、重跑构建比对字节一致；`emit` 写出 `result.json`，保留 `output_contract` 全部字段（别名映射）和全部核心字段及 `case_id`，无法映射的字段置 `null` 并列入 `_contract.unmapped`。
+  6. **朴素对照**（`kgbaseline.py`）：在同一 claims 上构造“不校验、全局按名称归并、接受全部关系、逐段共现 RELATED 边、整段原文当引文”的朴素基线，用 gold 计分对照。
+- 自测：24 个 unittest 用例全部通过，覆盖语料/哈希/缩略语、绑定 exact/normalized/repair/跨来源建议/未验证诊断、合并与关系各项守卫、查询语义与运行时状态、输出与 verify 篡改检测、emit 契约字段、朴素基线与对照、CLI 端到端、坏输入可读诊断、确定性字节一致、增量更新保留编号。
+
+## 好效果
+
+- 演示端到端（自造样例）：`python -B scripts/kg.py demo --out /tmp/reading-kg-demo` → `verify` 返回 `ok: true`、0 error、0 warning、重建字节一致；图含 9 节点、16 条提及、8 条边、5 个查询（4 个 answered + 1 个 ambiguous_ref）；文件大小：graph.json 54850 B、queries.json 21864 B、nodes.csv 509 B、edges.csv 1900 B、report.md 14199 B、result.json 155256 B。
+- 绑定体检：17 条节点声明 + 11 条关系声明中 26 条 verified、1 条 repaired（故意写错段落，被同来源修复到 S1-p04）、1 条 unverified（故意伪造的引文，被拒绝并进入 `rejected`）。
+- 守卫结果：9 次合并应用（M1–M6 加自动归并）、2 条不合并（NR1 保留分开，AUTO-ACR-VX 缩略语冲突）、2 条被拒合并（M7 名称相似非证据、M8 类型不一致）、1 条待定合并（M9 通用词 ammonia oxidation）、4 条被拒声明（伪造引文、inferred 归因、合并后自环、悬空端点）、3 个跨论文候选（VX、Tafel slope、ammonia oxidation）。
+- 对照数字（同一演示 claims、同一 gold；自造样例，不代表官方评分）：
+
+| 指标 | 本方法 | 朴素基线 |
+| --- | --- | --- |
+| 实体 precision / recall / F1 | 1.0 / 1.0 / 1.0 | 0.9 / 0.7778 / 0.8344 |
+| 重复节点 / 错误合并 / 多余节点 | 0 / 0 / 0 | 2 / 3 / 1 |
+| 关系 precision / recall / F1 | 1.0 / 1.0 / 1.0 | 0.087 / 0.75 / 0.1558 |
+| 边总数 / 多余边 / 整段引文边 | 8 / 0 / 0 | 69 / 63 / 59 |
+| 可定位节点提及 | 16 / 16 | 15 / 17 |
+| 查询状态匹配（共 5 个） | 5 | 4 |
+| 查询事实 precision / recall | 1.0 / 1.0 | 0.5933 / 0.6333 |
+
+- 解读：两种做法的“边引文可定位率”都是 1.0，因为朴素基线直接整段复制原文也能被定位；差距体现在粒度与归属——朴素基线有 59 条整段引文、把 1 条伪造节点当真、2 处提及位置/引文不可定位（15/17），且全局同名归并把 S2 的 Tafel slope、ammonia oxidation 并到 S1 实体，关系 recall 降到 0.75。逐查询看，本方法 5 个查询 precision/recall 均为 1.0；朴素基线 Q1 precision 0.3333（多 4 条）、Q2 误判为 answered（0.5 / 0.5）、Q3 precision 0.1333（多 13 条、缺 1 条）、Q4 recall 0.3333（缺 4 条）、Q5 recall 0.6667（缺条件证据事实）。
+- 泛化与边界：对隐藏案例按 `/input/case.json` 指向的语料运行 `kg.py inspect → bind → build → verify → emit` 即可；语料缺失、JSON 损坏、哈希不符、空节点声明、有效查询少于 3 个、手改输出等情况都会被非零退出码与可读诊断拦下。限制：只依据给定段落文本，不读图像像素、补充材料或底层数据；段落编号不是页码；公式按线性化文本引用；仅标准库实现，完全离线。

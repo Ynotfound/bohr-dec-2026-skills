@@ -1,0 +1,178 @@
+"""Command line entry for the writing-context skill (stdlib only, offline, deterministic)."""
+from __future__ import annotations
+import argparse
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from wc_build import build, load_decisions
+from wc_check import check_result, format_findings
+from wc_context import build_worksheet, format_digest
+from wc_demo import run_demo
+from wc_io import dump_json, load_json, write_text, read_text
+from wc_io_candidates import (contract_top_fields, extract_candidates, extract_notes,
+                              extract_scope, find_contract)
+
+SKILL_DIR = HERE.parent
+ASSETS = SKILL_DIR / "assets"
+
+
+def _fail(msg):
+    sys.stderr.write("ERROR: " + msg + "\n")
+    return 2
+
+
+def _read_json(path, label):
+    p = Path(path)
+    if not p.exists():
+        raise ValueError("%s 文件不存在: %s" % (label, path))
+    try:
+        return load_json(p)
+    except Exception as exc:
+        raise ValueError("%s 不是合法 JSON (%s): %s" % (label, path, exc))
+
+
+def _load_case(path):
+    obj = _read_json(path, "case")
+    if not isinstance(obj, dict):
+        raise ValueError("case 顶层必须是 JSON 对象: %s" % path)
+    return obj
+
+
+def inspect_case(case, base_dir):
+    import wc_io
+    ms = wc_io.load_manuscript(case, base_dir)
+    items, cwarn = extract_candidates(case, base_dir)
+    scope = extract_scope(case)
+    notes = extract_notes(case)
+    contract = find_contract(case)
+    highlight_count = sum(len(p.get("highlights") or []) for p in ms["paragraphs"])
+    lines = ["case_id: " + str(wc_io.find_case_id(case, base_dir)),
+             "top-level keys: " + ", ".join(sorted(case.keys()))]
+    lines.append("manuscript: source=%s format=%s paragraphs=%d chars=%d highlights=%d"
+                 % (ms["source"], ms["format"], len(ms["paragraphs"]), len(ms["text"]), highlight_count))
+    lines.append("candidates: %d  ids=%s" % (len(items), ", ".join(c["id"] for c in items) or "-"))
+    lines.append("scope: edit_scope=%d locked=%d" % (len(scope["edit_scope"]), len(scope["locked"])))
+    for n in notes:
+        lines.append("note[%s]: %s" % (n["key"], n["text"][:120].replace("\n", " ")))
+    lines.append("contract: found=%s top_fields=%s" % (bool(contract), ", ".join(contract_top_fields(contract)) or "-"))
+    for w in list(ms["warnings"]) + list(cwarn):
+        lines.append("warning: " + str(w))
+    return "\n".join(lines)
+
+
+def verify_case(case_path, decisions_path, out_dir, worksheet_path=None):
+    import tempfile
+    case = _load_case(case_path)
+    base_dir = Path(case_path).resolve().parent
+    decisions = _read_json(decisions_path, "decisions")
+    ws = _read_json(worksheet_path, "worksheet") if worksheet_path else None
+    out = Path(out_dir)
+    target = out / "result.json"
+    if not target.exists():
+        raise ValueError("目标 result.json 不存在，无法核对: %s" % target)
+    existing = read_text(target)
+    with tempfile.TemporaryDirectory(prefix="wctx_verify_") as td:
+        result_obj, report = build(case, decisions, worksheet=ws, base_dir=base_dir)
+        dump_json(Path(td) / "result.json", result_obj)
+        fresh = read_text(Path(td) / "result.json")
+    if fresh == existing:
+        return "verify OK: result.json 与重新构建的字节一致 (%d bytes); status=%s; candidates=%d" % (
+            len(fresh.encode("utf-8")), result_obj.get("status"), report.get("candidate_total", 0))
+    return "verify FAILED: result.json 与重新构建的内容不一致"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="wctx", description="writing-context skill CLI")
+    sub = parser.add_subparsers(dest="cmd")
+
+    p = sub.add_parser("inspect", help="summarize case.json structure")
+    p.add_argument("case")
+    p = sub.add_parser("context", help="build the context worksheet")
+    p.add_argument("case")
+    p.add_argument("--out")
+    p.add_argument("--config")
+    p.add_argument("--print", dest="mode", choices=["digest", "json", "none"], default="digest")
+    p = sub.add_parser("build", help="assemble result.json from decisions")
+    p.add_argument("case")
+    p.add_argument("--decisions", required=True)
+    p.add_argument("--worksheet")
+    p.add_argument("--out", default="/app/output")
+    p = sub.add_parser("check", help="audit a result.json against the contract and context")
+    p.add_argument("case")
+    p.add_argument("--result", required=True)
+    p.add_argument("--worksheet")
+    p.add_argument("--out")
+    p = sub.add_parser("verify", help="rebuild deterministically and byte-compare result.json")
+    p.add_argument("case")
+    p.add_argument("--decisions", required=True)
+    p.add_argument("--out", default="/app/output")
+    p.add_argument("--worksheet")
+    p = sub.add_parser("demo", help="run synthetic demo with baselines")
+    p.add_argument("--out", default="/app/work/demo")
+    p.add_argument("--assets", default=str(ASSETS))
+    args = parser.parse_args(argv)
+    if not args.cmd:
+        parser.print_help()
+        return 0
+    try:
+        if args.cmd == "inspect":
+            case = _load_case(args.case)
+            print(inspect_case(case, Path(args.case).resolve().parent))
+            return 0
+        if args.cmd == "context":
+            case = _load_case(args.case)
+            config = _read_json(args.config, "config") if args.config else None
+            ws = build_worksheet(case, base_dir=Path(args.case).resolve().parent, config=config)
+            if args.out:
+                dump_json(args.out, ws)
+            if args.mode == "json":
+                print(__import__("json").dumps(ws, ensure_ascii=False, indent=2))
+            elif args.mode == "digest":
+                print(format_digest(ws))
+            return 0
+        if args.cmd == "build":
+            case = _load_case(args.case)
+            decisions = _read_json(args.decisions, "decisions")
+            ws = _read_json(args.worksheet, "worksheet") if args.worksheet else None
+            result_obj, report = build(case, decisions, worksheet=ws, base_dir=Path(args.case).resolve().parent)
+            out = Path(args.out)
+            dump_json(out / "result.json", result_obj)
+            dump_json(out / "build_report.json", report)
+            print("wrote %s (%d bytes)" % (out / "result.json", (out / "result.json").stat().st_size))
+            print("status=%s candidates=%d missing=%d unknown=%d invalid=%d incomplete=%d warnings=%d"
+                  % (report.get("status"), report.get("candidate_total", 0), len(report.get("missing_ids", [])),
+                     len(report.get("unknown_ids", [])), len(report.get("invalid_verdict_ids", [])),
+                     len(report.get("incomplete_fields", [])), len(report.get("warnings", []))))
+            for w in report.get("warnings", []):
+                print("warning: " + str(w))
+            return 0
+        if args.cmd == "check":
+            case = _load_case(args.case)
+            result_obj = _read_json(args.result, "result")
+            ws = _read_json(args.worksheet, "worksheet") if args.worksheet else None
+            findings, fsum, stats = check_result(case, result_obj, worksheet=ws, base_dir=Path(args.case).resolve().parent)
+            if args.out:
+                dump_json(args.out, {"findings": findings, "summary": fsum, "stats": stats})
+            print(format_findings(findings, fsum))
+            return 1 if fsum.get("high", 0) > 0 else 0
+        if args.cmd == "verify":
+            msg = verify_case(args.case, args.decisions, args.out, args.worksheet)
+            print(msg)
+            return 0 if msg.startswith("verify OK") else 1
+        if args.cmd == "demo":
+            text_out, doc = run_demo(args.out, args.assets)
+            print(text_out)
+            return 0
+    except ValueError as exc:
+        return _fail(str(exc))
+    except OSError as exc:
+        return _fail("文件读写失败: %s" % exc)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

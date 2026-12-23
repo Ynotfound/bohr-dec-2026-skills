@@ -1,0 +1,37 @@
+{
+  "source_id": "S2",
+  "title": "Vinyl Xanthene Films as Low-Cost Ammonia Oxidation Catalysts (synthetic example)",
+  "note": "Fictional text written for the reading-kg skill demo; it is not a real paper, material or experiment.",
+  "paragraphs": [
+    {
+      "paragraph_id": "S2-p01",
+      "section": "Abstract",
+      "text": "Vinyl xanthene (VX) films were tested for ammonia oxidation in alkaline electrolyte. The VX film on nickel foam reached a Tafel slope of 61 mV dec-1 at 25 degrees C in 1.0 M KOH."
+    },
+    {
+      "paragraph_id": "S2-p02",
+      "section": "Introduction",
+      "text": "Ammonia oxidation is a model reaction for electrocatalysis. In contrast, a Tafel slope of 78 mV dec-1 was reported by Moreau and Sato for a vanadium xerogel electrode using a sintered route. Vinyl xanthene films are cheaper alternatives."
+    },
+    {
+      "paragraph_id": "S2-p03",
+      "section": "Methods",
+      "text": "We followed the sintered electrode protocol (SEP) of Moreau and Sato, except that annealing was replaced by room-temperature drying. The vinyl xanthene powder was dissolved and dried on nickel foam to form the VX film."
+    },
+    {
+      "paragraph_id": "S2-p04",
+      "section": "Results",
+      "text": "The VX film on nickel foam reached a Tafel slope of 61 mV dec-1 at 25 degrees C in 1.0 M KOH. Under these conditions, the VX film outperformed the vanadium xerogel benchmark, which was measured at 60 degrees C."
+    },
+    {
+      "paragraph_id": "S2-p05",
+      "section": "Discussion",
+      "text": "The lower Tafel slope may reflect the higher surface area of the film. It is not known whether the same mechanism operates on both catalysts."
+    },
+    {
+      "paragraph_id": "S2-p06",
+      "section": "Acknowledgement",
+      "text": "This is a synthetic example text written for the reading-kg skill demo. It does not describe a real material or experiment."
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Reading KG"
+  short_description: "Evidence-bound knowledge graph from two research papers; guarded merges, executed queries, self-verified result.json."
+  default_prompt: "Use $reading-kg to turn the /input corpus into an evidence-bound knowledge graph with executed queries, run verify, and write /app/output/result.json carrying all output_contract fields plus case_id."

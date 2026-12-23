@@ -1,0 +1,32 @@
+{
+  "schema": "reading-kg-gold/1",
+  "note": "Hand-written gold set for the synthetic demo corpus only; papers, entities and numbers are fictional and these numbers are not an official score.",
+  "entities": [
+    {"id": "g_vxgel", "name": "vanadium xerogel", "type": "material", "aliases": ["VX"], "sources": ["S1"]},
+    {"id": "g_vx17", "name": "VX-17", "type": "material", "aliases": ["VX-17 electrode"], "sources": ["S1"]},
+    {"id": "g_vxfilm", "name": "VX film", "type": "material", "aliases": ["VX"], "sources": ["S2"]},
+    {"id": "g_sep", "name": "SEP", "type": "method", "aliases": ["sintered electrode protocol"], "sources": ["S1", "S2"]},
+    {"id": "g_tafel_s1", "name": "Tafel slope", "type": "metric", "aliases": [], "sources": ["S1"]},
+    {"id": "g_tafel_s2", "name": "Tafel slope", "type": "metric", "aliases": [], "sources": ["S2"]},
+    {"id": "g_nh3_s1", "name": "ammonia oxidation", "type": "task", "aliases": [], "sources": ["S1"]},
+    {"id": "g_nh3_s2", "name": "ammonia oxidation", "type": "task", "aliases": [], "sources": ["S2"]},
+    {"id": "g_porosity", "name": "porosity", "type": "other", "aliases": [], "sources": ["S1"]}
+  ],
+  "relations": [
+    {"type": "PREPARED_BY", "subject": "g_vxgel", "object": "g_sep", "sources": ["S1"]},
+    {"type": "HAS_METRIC", "subject": "g_vx17", "object": "g_tafel_s1", "sources": ["S1"]},
+    {"type": "APPLIES_TO", "subject": "g_vxgel", "object": "g_nh3_s1", "sources": ["S1"]},
+    {"type": "PREPARED_BY", "subject": "g_vxfilm", "object": "g_sep", "sources": ["S2"]},
+    {"type": "HAS_METRIC", "subject": "g_vxfilm", "object": "g_tafel_s2", "sources": ["S2"]},
+    {"type": "APPLIES_TO", "subject": "g_vxfilm", "object": "g_nh3_s2", "sources": ["S2"]},
+    {"type": "OUTPERFORMS", "subject": "g_vxfilm", "object": "g_vxgel", "sources": ["S2"]},
+    {"type": "COMPARES_WITH", "subject": "g_vxfilm", "object": "g_vxgel", "sources": ["S2"]}
+  ],
+  "queries": {
+    "Q1": {"status": "answered", "facts": ["edge:g_vxgel|PREPARED_BY|g_sep", "edge:g_vxfilm|PREPARED_BY|g_sep"]},
+    "Q2": {"status": "ambiguous_ref", "facts": ["node:g_vxgel@S1", "node:g_vxfilm@S2"]},
+    "Q3": {"status": "answered", "facts": ["edge:g_vx17|HAS_METRIC|g_tafel_s1", "edge:g_vxfilm|HAS_METRIC|g_tafel_s2", "edge:g_vxfilm|COMPARES_WITH|g_vxgel"]},
+    "Q4": {"status": "answered", "facts": ["ne:g_porosity|g_tafel_s1", "ne:g_vxfilm|g_vxgel", "pm:M9", "cpc:VX", "cpc:Tafel slope", "cpc:ammonia oxidation"]},
+    "Q5": {"status": "answered", "facts": ["edge:g_vxfilm|OUTPERFORMS|g_vxgel", "edge:g_vxfilm|OUTPERFORMS|g_vxgel@S2:S2-p04", "cond:edge:g_vxfilm|OUTPERFORMS|g_vxgel@S2:S2-p04"]}
+  }
+}

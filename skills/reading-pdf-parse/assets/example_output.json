@@ -1,0 +1,32 @@
+{
+ "_note": "虚构示例（自造样例节选），不代表官方评分：在自造 two_col.pdf 上运行 run --case assets/example_case.json 后的 result.json 节选，只展示问答与交接字段；字段值以实际运行输出为准。",
+ "schema": "rpp.result.v1",
+ "tool": "reading-pdf-parse",
+ "case_id": "example-fictional-001",
+ "status": "partial",
+ "state_reason": "partial extraction: open questions: q3",
+ "questions": [
+  {"id": "q1", "question": "How many pages does the document have?", "required": true, "source": "case.questions"},
+  {"id": "q2", "question": "How many references are listed?", "required": true, "source": "case.questions"},
+  {"id": "q3", "question": "Who is the corresponding author?", "required": true, "source": "case.questions"}
+ ],
+ "answers": [
+  {"id": "q1", "question": "How many pages does the document have?", "status": "answered", "answer": "2", "value": 2, "evidence_class": "direct", "method": "rule:page_count", "reason": null,
+   "evidence": [{"page": 1, "block_id": "p1-b001", "locator": "pages 1..2", "quote": "Layered Oxide Electrodes: A Synthetic Two-Column Study"}]},
+  {"id": "q2", "question": "How many references are listed?", "status": "answered", "answer": "3: [1] Rivera, A., and Chen, B. (2024). Fictional layered oxide models. J. Synth. Mat. 12, 1-9.; [2] Okafor, C. (2025). Synthetic electrodes: a parser fixture. Imaginary Reviews 3, 45-52.; [3] Sample, D., and Example, E. (2026). Text grids without real data. Fake Press, 7, 100-110.", "value": 3, "evidence_class": "direct", "method": "rule:reference_count", "reason": null,
+   "evidence": [{"page": 2, "block_id": "p2-b020", "quote": "[1] Rivera, A., and Chen, B. (2024). Fictional layered oxide models. J. Synth. Mat. 12, 1-9."}]},
+  {"id": "q3", "question": "Who is the corresponding author?", "status": "open", "answer": null, "value": null, "evidence_class": null, "evidence": [], "method": null, "reason": "no automatic rule matched; locate evidence and attach an answer or mark undetermined"}
+ ],
+ "open_questions": ["q3"],
+ "handoff": [
+  {"page": null, "kind": "open_question", "detail": "question has no grounded answer yet: q3", "action": "locate evidence with the locate command, then attach an answer quoting a block verbatim, or mark it undetermined with a reason"}
+ ],
+ "verification": {"total": 17, "passed": 17, "failed": 0},
+ "result_verification": {"total": 7, "passed": 6, "failed": 1},
+ "_next_steps": [
+  "python3 -B scripts/pdfparse.py locate result.json --query corresponding author",
+  "python3 -B scripts/pdfparse.py locate result.json --exact \"some verbatim sentence\" --block BLOCK_ID",
+  "python3 -B scripts/pdfparse.py answer result.json --id q3 --undetermined --reason 'the document names no corresponding author'"
+ ],
+ "_answer_note": "虚构示例：answered 条目必须附带逐字 quote 或真实 block_id（否则 verify_result 的 answers 检查失败）；证据不足时用 --undetermined 加 reason，所有问题解决后状态升回 success 且 result_verification 7/7。"
+}

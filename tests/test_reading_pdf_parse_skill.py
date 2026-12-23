@@ -24,6 +24,7 @@ if SCRIPTS not in sys.path:
 import rpp_backends
 import rpp_compose
 import rpp_io
+import rpp_native
 import rpp_struct
 import rpp_synth
 import rpp_verify
@@ -916,7 +917,8 @@ class ComposeContractCliTests(unittest.TestCase):
         rc, out, err = _run_cli('run', '--case', case_dir, '--out-dir', work)
         self.assertEqual(rc, 0, err[-400:])
         summary = _json_from_cli(out)
-        self.assertEqual(summary['status'], 'success')
+        self.assertEqual(summary['status'], 'partial')
+        self.assertEqual(summary['parsed_status'], 'success')
         self.assertEqual(summary['contract_gaps'], ['custom_note'])
         res0 = rpp_io.read_json(os.path.join(work, 'result.json'))
         self.assertEqual(res0['status'], 'partial')
@@ -977,6 +979,744 @@ class ComposeContractCliTests(unittest.TestCase):
         res2 = rpp_io.read_json(os.path.join(work2, 'result.json'))
         self.assertEqual(res2['case_id'], 'glob-1')
         self.assertTrue(res2['result_verification']['ok'])
+
+
+class QaDiscoveryAndAutoAnswerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix='rpp-qa-')
+        cls.cfg = rpp_io.load_config(CONFIG)
+        cls.two_pdf = os.path.join(cls.tmp, 'two_col.pdf')
+        with open(cls.two_pdf, 'wb') as f:
+            f.write(rpp_synth.build_two_col(compress=True))
+        cls.hard_pdf = os.path.join(cls.tmp, 'hard.pdf')
+        with open(cls.hard_pdf, 'wb') as f:
+            f.write(rpp_synth.build_hard())
+        cls.two = rpp_struct.build_document(
+            rpp_backends.extract_document(cls.two_pdf, backend='native', ocr='off'), cls.cfg)
+        cls.hard = rpp_struct.build_document(
+            rpp_backends.extract_document(cls.hard_pdf, backend='native', ocr='off'), cls.cfg)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_question_discovery_shapes_and_required_filter(self):
+        case = {'case_id': 'qa-1',
+                'questions': [{'id': 'q1', 'question': 'How many pages?'}, 'What is the title?'],
+                'required_answers': ['q1', 'answers', 'q9']}
+        qs = rpp_compose.discover_questions(case)
+        ids = [q['id'] for q in qs]
+        self.assertEqual(ids[:2], ['q1', 'Q2'])
+        self.assertIn('q9', ids)
+        self.assertNotIn('answers', ids)
+        by = {q['id']: q for q in qs}
+        self.assertTrue(by['q1']['required'])
+        self.assertTrue(by['q9']['required'])
+        self.assertFalse(by['Q2']['required'])
+        self.assertEqual(by['q1']['question'], 'How many pages?')
+        self.assertIsNone(by['q9']['question'])
+        self.assertEqual(by['q9']['source'], 'required_answers')
+        lines = rpp_compose.discover_questions({'questions': 'First question here?\nSecond question here?'})
+        self.assertEqual([q['question'] for q in lines], ['First question here?', 'Second question here?'])
+        self.assertEqual([q['id'] for q in lines], ['Q1', 'Q2'])
+        dm = rpp_compose.discover_questions({'questions': {'a1': 'Question A?', 'a2': 'Question B?'}})
+        self.assertEqual([(q['id'], q['question']) for q in dm], [('a1', 'Question A?'), ('a2', 'Question B?')])
+        dup = rpp_compose.discover_questions({'questions': [{'id': 'x', 'question': 'One?'}, {'id': 'x', 'question': 'Two?'}]})
+        self.assertEqual([q['id'] for q in dup], ['x', 'x-2'])
+        self.assertEqual(rpp_compose.discover_questions({'case_id': 'none'}), [])
+        self.assertEqual(rpp_compose.discover_questions(None), [])
+
+    def test_auto_answer_objects_and_guards(self):
+        p = self.two
+        truth = rpp_synth.truth_two_col()
+        ids = {b['id'] for b in p['blocks']}
+
+        def ask(q):
+            return rpp_compose.auto_answer(q, p)
+
+        a = ask('How many pages does the paper contain?')
+        self.assertEqual((a['answer'], a['value'], a['method']), ('2', 2, 'rule:page_count'))
+        self.assertEqual(a['evidence_class'], 'direct')
+        self.assertTrue(a['evidence'] and a['evidence'][0]['block_id'] in ids)
+        a = ask('List all section titles.')
+        self.assertEqual(a['method'], 'rule:section_list')
+        self.assertIn('Methods', a['answer'])
+        self.assertEqual(len(a['evidence']), len(p['sections']))
+        self.assertEqual(ask('How many sections are there?')['value'], len(p['sections']))
+        self.assertEqual(ask('How many tables are in the document?')['value'], len(p['tables']))
+        self.assertEqual(ask('How many tables are in the document?')['method'], 'rule:table_count')
+        self.assertEqual(ask('How many figures are included?')['value'], len(p['figures']))
+        self.assertEqual(ask('How many equations are present?')['value'], len(p['equations']))
+        a = ask('How many references are listed?')
+        self.assertEqual((a['value'], a['method']), (len(p['references']), 'rule:reference_count'))
+        self.assertTrue(a['evidence'] and a['evidence'][0]['page'] in (1, 2))
+        self.assertEqual(ask('List the references.')['method'], 'rule:reference_list')
+        self.assertEqual(ask('What is the first author?')['answer'], truth['authors'][0])
+        self.assertEqual(ask('How many authors are there?')['value'], len(truth['authors']))
+        self.assertIn('Department of Fictional Materials', ask('What are the author affiliations?')['answer'])
+        self.assertIn(truth['abstract_contains'], ask('What does the abstract say?')['answer'])
+        self.assertEqual(ask('What are the keywords?')['value'], truth['keywords'])
+        self.assertEqual(ask('What is the paper title?')['answer'], truth['title'])
+        self.assertIsNone(ask('What is the year of the measurement campaign?'))
+        self.assertIsNone(ask('What do the authors conclude about the electrode?'))
+        self.assertIsNone(ask('Who is the corresponding author?'))
+        self.assertIsNone(ask('What is the title of the table?'))
+        self.assertIsNone(ask(''))
+        self.assertIsNone(ask('Unrelated question about quantum gravity?'))
+
+    def test_auto_answer_metadata_fields(self):
+        p = self.hard
+        m = p['metadata']
+        self.assertEqual(m['doi'], '10.9999/fict.2026.0001')
+        a = rpp_compose.auto_answer('What is the DOI of this paper?', p)
+        self.assertEqual((a['answer'], a['method']), (m['doi'], 'rule:doi'))
+        self.assertEqual(a['evidence'][0]['block_id'], m['doi_block'])
+        a = rpp_compose.auto_answer('In which year was the article published?', p)
+        self.assertEqual((a['answer'], a['method']), ('2026', 'rule:year'))
+        self.assertEqual(a['evidence_class'], 'direct')
+        self.assertIn('banner', a['reason'])
+        a = rpp_compose.auto_answer('Which journal or venue published this work?', p)
+        self.assertEqual((a['answer'], a['method']), ('Synthetic Preprints in Materials', 'rule:venue'))
+        a = rpp_compose.auto_answer('What is the title of the paper?', p)
+        self.assertEqual((a['answer'], a['method']), (rpp_synth.TITLE_H, 'rule:title'))
+        # arXiv-only metadata: the year is inferred from the identifier, not quoted
+        fake = _clone(p)
+        fake['metadata'].update({'arxiv': 'arXiv:2501.00003', 'arxiv_block': None, 'year': 2025,
+                                 'year_basis': 'arXiv identifier', 'year_block': None})
+        a = rpp_compose.auto_answer('What is the arXiv identifier?', fake)
+        self.assertEqual((a['answer'], a['method']), ('arXiv:2501.00003', 'rule:arxiv'))
+        self.assertEqual(a['evidence'], [{'page': 1, 'locator': 'metadata.arxiv'}])
+        a = rpp_compose.auto_answer('In which year was it published?', fake)
+        self.assertEqual(a['evidence_class'], 'inferred')
+        self.assertIn('arXiv', a['reason'])
+        self.assertEqual(a['evidence'], [{'page': 1, 'locator': 'metadata.year'}])
+
+    def test_finalize_auto_answers_grounded(self):
+        case = {'case_id': 'auto-ok', 'questions': [
+            {'id': 'q1', 'question': 'How many pages are there?'},
+            {'id': 'q2', 'question': 'What is the DOI?'},
+            {'id': 'q3', 'question': 'In which year was the article published?'},
+            {'id': 'q4', 'question': 'Which journal published this paper?'},
+            {'id': 'q5', 'question': 'How many references are listed?'},
+            {'id': 'q6', 'question': 'What is the title of the paper?'}]}
+        res = rpp_compose.finalize(self.hard, case=case)
+        self.assertEqual(res['status'], 'success')
+        self.assertEqual(res['open_questions'], [])
+        self.assertEqual(res['result_verification']['summary'], {'total': 7, 'passed': 7, 'failed': 0})
+        self.assertEqual([a['status'] for a in res['answers']], ['answered'] * 6)
+        self.assertTrue(all(a['evidence_class'] == 'direct' and a['evidence'] for a in res['answers']))
+        self.assertEqual([a['method'] for a in res['answers']],
+                         ['rule:page_count', 'rule:doi', 'rule:year', 'rule:venue',
+                          'rule:reference_count', 'rule:title'])
+        self.assertNotIn('contract_gaps', res)
+        self.assertEqual(res['handoff'], [])
+
+    def test_finalize_open_questions_gaps_and_computed_fields(self):
+        case = {'case_id': 'qa-open', 'questions': [
+                    {'id': 'q1', 'question': 'How many pages are there?'},
+                    {'id': 'q2', 'question': 'Explain the underlying physical mechanism.'}],
+                'output_contract': {'fields': ['answers', 'title']}}
+        res = rpp_compose.finalize(self.two, case=case)
+        self.assertEqual(res['status'], 'partial')
+        self.assertEqual(res['open_questions'], ['q2'])
+        self.assertEqual([a['status'] for a in res['answers']], ['answered', 'open'])
+        self.assertIsNone(res['answers'][1]['answer'])
+        self.assertIsNone(res['answers'][1]['evidence_class'])
+        self.assertEqual(res['answers'][1]['evidence'], [])
+        self.assertNotIn('contract_gaps', res)
+        self.assertEqual(res['contract_resolution']['answers'], 'answers')
+        self.assertIn('open questions: q2', res['state_reason'])
+        self.assertEqual([h['kind'] for h in res['handoff']], ['open_question'])
+        self.assertEqual(res['handoff'][0]['action'], rpp_compose.HANDOFF_ACTIONS['open_question'])
+        self.assertFalse(res['result_verification']['ok'])
+        failed = [c['name'] for c in res['result_verification']['checks'] if not c['passed']]
+        self.assertEqual(failed, ['answers'])
+        self.assertIn(':open', res['result_verification']['checks'][-1]['detail'])
+        res2 = rpp_compose.finalize(self.two, case={'case_id': 'qa-none', 'output_contract': ['answers', 'word_count', 'char_count']})
+        self.assertEqual(res2['status'], 'partial')
+        self.assertEqual(res2['answers'], [])
+        self.assertEqual(res2['contract_gaps'], ['answers'])
+        self.assertIsNone(res2['contract_resolution']['answers'])
+        self.assertEqual(res2['word_count'], len(self.two['full_text'].split()))
+        self.assertEqual(res2['char_count'], len(self.two['full_text']))
+        self.assertEqual(res2['contract_resolution']['word_count'], 'len(full_text.split())')
+        self.assertEqual(res2['contract_resolution']['char_count'], 'len(full_text)')
+
+    def test_answers_alias_contract_key_refresh(self):
+        case = {'case_id': 'qa-alias', 'output_contract': ['question_answers']}
+        res = rpp_compose.finalize(self.two, case=case)
+        self.assertEqual(res['contract_gaps'], ['question_answers'])
+        self.assertEqual(res['status'], 'partial')
+        blk = res['blocks'][0]['id']
+        upd = rpp_compose.attach(res, {'answers': {'a1': {'answer': 'Fictional scalar answer.',
+                                                        'evidence': [{'block_id': blk}]}}}, case=case)
+        self.assertNotIn('contract_gaps', upd)
+        self.assertEqual(upd['question_answers'], upd['answers'])
+        self.assertEqual(upd['status'], 'success')
+        self.assertEqual(upd['answers'][0]['id'], 'a1')
+        self.assertEqual(upd['answers'][0]['evidence_class'], 'direct')
+        self.assertEqual(upd['answers'][0]['method'], 'attached')
+        self.assertEqual(upd['result_verification']['summary'], {'total': 7, 'passed': 7, 'failed': 0})
+        self.assertEqual(upd['contract_resolution']['question_answers'], 'attached')
+
+
+class QaVerifyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.cfg = rpp_io.load_config(CONFIG)
+        cls.tmp = tempfile.mkdtemp(prefix='rpp-qav-')
+        pdf = os.path.join(cls.tmp, 'two_col.pdf')
+        with open(pdf, 'wb') as f:
+            f.write(rpp_synth.build_two_col(compress=False))
+        cls.parsed = rpp_struct.build_document(
+            rpp_backends.extract_document(pdf, backend='native', ocr='off'), cls.cfg)
+        cls.case = {'case_id': 'qav-1', 'questions': [
+            {'id': 'q1', 'question': 'How many pages does the document have?'},
+            {'id': 'q2', 'question': 'Who is the corresponding author?'}],
+            'required_answers': ['q2']}
+        cls.res = rpp_compose.finalize(cls.parsed, case=cls.case)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def _ans_detail(self, res, case=None, keys=None):
+        rv = rpp_verify.verify_result(res, contract_keys=keys, case=case or self.case)
+        chk = [c for c in rv['checks'] if c['name'] == 'answers']
+        self.assertEqual(len(chk), 1)
+        return chk[0]
+
+    def _ok_result(self):
+        ok = _clone(self.res)
+        ok['answers'][1].update({'status': 'undetermined', 'answer': None, 'value': None,
+                                 'evidence_class': 'undetermined', 'evidence': [],
+                                 'reason': 'the fixture names no corresponding author'})
+        ok['open_questions'] = []
+        ok['status'] = 'success'
+        return ok
+
+    def test_answers_check_only_when_applicable(self):
+        plain = rpp_compose.finalize(self.parsed, case={'case_id': 'plain'})
+        self.assertEqual(len(plain['result_verification']['checks']), 6)
+        self.assertTrue(plain['result_verification']['ok'])
+        self.assertEqual(len(self.res['result_verification']['checks']), 7)
+        self.assertEqual(self.res['open_questions'], ['q2'])
+        chk = self._ans_detail(self.res)
+        self.assertFalse(chk['passed'])
+        self.assertIn('answers[1]:open', chk['detail'])
+        self.assertTrue(self._ans_detail(self._ok_result())['passed'])
+
+    def test_answers_tampering_detected(self):
+        ok = self._ok_result()
+        cases = []
+        bad = _clone(ok)
+        bad['answers'][0]['evidence'] = [{'page': 1, 'block_id': bad['answers'][0]['evidence'][0]['block_id'],
+                                         'quote': 'invented words not in the text'}]
+        cases.append((bad, 'quote_not_found'))
+        bad = _clone(ok)
+        bad['answers'][0]['evidence'] = [{'page': 1, 'block_id': 'p9-b999', 'quote': 'x'}]
+        cases.append((bad, ':block_missing'))
+        bad = _clone(ok)
+        bad['answers'][0]['evidence'][0]['page'] = 99
+        cases.append((bad, ':page'))
+        bad = _clone(ok)
+        e0 = bad['answers'][0]['evidence'][0]
+        e0['page'] = 2 if e0['page'] == 1 else 1
+        cases.append((bad, ':page_mismatch'))
+        bad = _clone(ok)
+        bad['answers'][0]['evidence'] = []
+        cases.append((bad, ':evidence_missing'))
+        bad = _clone(ok)
+        bad['answers'][0]['evidence'] = [{'page': 1}]
+        cases.append((bad, ':no_quote_or_locator'))
+        bad = _clone(ok)
+        bad['answers'][0]['evidence'] = [{'locator': 'metadata.year'}]
+        cases.append((bad, ':no_quote_or_locator'))
+        bad = _clone(ok)
+        bad['answers'][1]['reason'] = None
+        cases.append((bad, 'undetermined_reason_missing'))
+        bad = _clone(ok)
+        bad['answers'][1]['answer'] = 'Somebody Fictional'
+        cases.append((bad, 'undetermined_with_answer'))
+        bad = _clone(ok)
+        bad['answers'][0]['evidence_class'] = None
+        bad['answers'][0]['reason'] = None
+        cases.append((bad, 'evidence_class_missing'))
+        bad = _clone(ok)
+        bad['answers'][0]['evidence_class'] = 'rumoured'
+        cases.append((bad, ':evidence_class'))
+        bad = _clone(ok)
+        bad['answers'].append(_clone(bad['answers'][0]))
+        cases.append((bad, ':duplicate_id:q1'))
+        bad = _clone(ok)
+        bad['answers'] = [bad['answers'][0]]
+        cases.append((bad, 'missing_answers:q2'))
+        bad = _clone(self.res)
+        bad['status'] = 'success'
+        cases.append((bad, 'status_success_with_open_questions'))
+        cases.append((bad, 'open_questions_with_success'))
+        for res, tag in cases:
+            chk = self._ans_detail(res)
+            self.assertFalse(chk['passed'], tag)
+            self.assertIn(tag, chk['detail'])
+        good = self._ok_result()
+        good['answers'][0]['evidence'] = [{'page': 1, 'locator': 'pages 1..2'}]
+        self.assertTrue(self._ans_detail(good)['passed'])
+        good = self._ok_result()
+        b0 = good['answers'][0]['evidence'][0]
+        good['answers'][0]['evidence'] = [b0['quote']]
+        self.assertTrue(self._ans_detail(good)['passed'])
+
+    def test_contract_answers_empty_and_shape(self):
+        res = _clone(self._ok_result())
+        res['answers'] = []
+        res['questions'] = []
+        res['open_questions'] = []
+        chk = self._ans_detail(res, case={'case_id': 'qav-1'}, keys=['answers'])
+        self.assertFalse(chk['passed'])
+        self.assertIn('contract_field_empty:answers', chk['detail'])
+        bad = _clone(self._ok_result())
+        bad['answers'] = ['not an object']
+        chk = self._ans_detail(bad)
+        self.assertFalse(chk['passed'])
+        self.assertIn('list of objects', chk['detail'])
+        bad = _clone(self._ok_result())
+        bad['answers'][0]['id'] = ''
+        self.assertIn(':id', self._ans_detail(bad)['detail'])
+
+
+class QaCliFlowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix='rpp-qacli-')
+        cls.pdf = os.path.join(cls.tmp, 'two_col.pdf')
+        with open(cls.pdf, 'wb') as f:
+            f.write(rpp_synth.build_two_col(compress=False))
+        cls.case = {'case_id': 'qacli-1',
+                    'questions': [
+                        {'id': 'q1', 'question': 'How many pages does the document have?'},
+                        {'id': 'q2', 'question': 'What do we sweep in the fictional measurement protocol?'},
+                        {'id': 'q3', 'question': 'Who is the corresponding author?'}],
+                    'required_answers': ['q1', 'q2', 'q3'],
+                    'output_contract': ['case_id', 'status', 'parsed_document', 'answers']}
+        cls.case_path = os.path.join(cls.tmp, 'case.json')
+        rpp_io.write_json(cls.case_path, cls.case)
+        cls.run_dir = os.path.join(cls.tmp, 'run')
+        rc, out, err = _run_cli('run', '--pdf', cls.pdf, '--case', cls.case_path,
+                                '--out-dir', cls.run_dir, '--backend', 'native',
+                                '--ocr', 'off', '--config', CONFIG)
+        assert rc == 0, err or out
+        cls.summary = _json_from_cli(out)
+        cls.result_path = os.path.join(cls.run_dir, 'result.json')
+        cls.quote2 = 'We sweep a control parameter and record the response of the fictional electrode.'
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def _copy(self):
+        p = os.path.join(self.tmp, 'work-%s.json' % self._testMethodName)
+        shutil.copyfile(self.result_path, p)
+        return p
+
+    def test_run_summary_auto_answers_and_open_questions(self):
+        s = self.summary
+        self.assertEqual(s['status'], 'partial')
+        self.assertEqual(s['parsed_status'], 'success')
+        self.assertEqual(s['questions'], 3)
+        self.assertEqual(s['answers_answered'], 1)
+        self.assertEqual(s['open_questions'], ['q2', 'q3'])
+        self.assertEqual(s['contract_gaps'], [])
+        self.assertEqual(s['verification']['failed'], 0)
+        self.assertEqual(s['result_verification']['total'], 7)
+        self.assertEqual(s['result_verification']['failed'], 1)
+        res = rpp_io.read_json(self.result_path)
+        self.assertEqual(res['status'], 'partial')
+        self.assertEqual([a['id'] for a in res['answers']], ['q1', 'q2', 'q3'])
+        self.assertEqual(res['answers'][0]['method'], 'rule:page_count')
+        self.assertEqual(res['answers'][0]['status'], 'answered')
+        self.assertEqual(res['answers'][1]['status'], 'open')
+        self.assertEqual(res['answers'][2]['status'], 'open')
+        self.assertIn('open questions: q2, q3', res['state_reason'])
+        kinds = [h.get('kind') for h in res['handoff']]
+        self.assertEqual(kinds.count('open_question'), 2)
+        self.assertTrue(any('q2' in str(h.get('detail')) for h in res['handoff']))
+        rv = rpp_verify.verify_result(res, contract_keys=self.case['output_contract'], case=self.case)
+        self.assertFalse(rv['ok'])
+        failed = [c for c in rv['checks'] if not c['passed']]
+        self.assertEqual([c['name'] for c in failed], ['answers'])
+        self.assertIn('answers[1]:open', failed[0]['detail'])
+        self.assertIn('answers[2]:open', failed[0]['detail'])
+
+    def test_locate_query_exact_and_errors(self):
+        rc, out, err = _run_cli('locate', self.result_path, '--query',
+                                'sweep control parameter fictional response', '--top', '3')
+        self.assertEqual(rc, 0, err or out)
+        loc = _json_from_cli(out)
+        self.assertEqual(loc['mode'], 'query')
+        self.assertGreaterEqual(loc['count'], 1)
+        top = loc['matches'][0]
+        self.assertEqual(top['block_id'], 'p1-b014')
+        self.assertEqual(top['page'], 1)
+        self.assertIn('control parameter', top['quote'])
+        self.assertIn('control', top['matched_terms'])
+        self.assertIn('sweep', loc['terms'])
+        self.assertIn('sweep', top['matched_terms'])
+        rc, out, err = _run_cli('locate', self.result_path, '--exact', self.quote2)
+        self.assertEqual(rc, 0, err or out)
+        ex = _json_from_cli(out)
+        self.assertEqual(ex['mode'], 'exact')
+        self.assertEqual(ex['count'], 1)
+        self.assertEqual(ex['matches'][0]['block_id'], 'p1-b014')
+        self.assertEqual(ex['matches'][0]['page'], 1)
+        self.assertEqual(ex['matches'][0]['quote'], self.quote2)
+        rc, out, err = _run_cli('locate', self.result_path, '--exact', 'a sentence absent from the fixture')
+        self.assertEqual(rc, 0)
+        self.assertEqual(_json_from_cli(out)['count'], 0)
+        rc, out, err = _run_cli('locate', self.result_path, '--exact', 'control parameter', '--block', 'p2-b015')
+        self.assertEqual(rc, 0)
+        self.assertEqual(_json_from_cli(out)['count'], 0)
+        rc, out, err = _run_cli('locate', self.result_path, '--exact', 'control parameter', '--block', 'p1-b014')
+        self.assertEqual(rc, 0)
+        ex = _json_from_cli(out)
+        self.assertEqual(ex['count'], 1)
+        self.assertEqual(ex['matches'][0]['block_id'], 'p1-b014')
+        rc, out, err = _run_cli('locate', self.result_path)
+        self.assertEqual(rc, 2)
+        self.assertIn('--query', _json_from_cli(out)['error'])
+
+    def test_answer_quote_then_undetermined_reaches_success(self):
+        wp = self._copy()
+        rc, out, err = _run_cli('answer', wp, '--id', 'q2', '--text',
+                                'The protocol sweeps a control parameter and records the fictional response.',
+                                '--quote', self.quote2, '--class', 'direct')
+        self.assertEqual(rc, 0, err or out)
+        o1 = _json_from_cli(out)
+        self.assertEqual(o1['answered_id'], 'q2')
+        self.assertEqual(o1['status'], 'partial')
+        self.assertEqual(o1['open_questions'], ['q3'])
+        self.assertEqual(o1['contract_gaps'], [])
+        self.assertEqual(len(o1['result_failed_checks']), 1)
+        self.assertIn('answers[2]:open', o1['result_failed_checks'][0]['detail'])
+        res = rpp_io.read_json(wp)
+        a2 = [a for a in res['answers'] if a['id'] == 'q2'][0]
+        self.assertEqual(a2['status'], 'answered')
+        self.assertEqual(a2['evidence_class'], 'direct')
+        self.assertEqual(a2['evidence'][0]['block_id'], 'p1-b014')
+        self.assertEqual(a2['evidence'][0]['page'], 1)
+        self.assertEqual(a2['evidence'][0]['quote'], self.quote2)
+        rc, out, err = _run_cli('answer', wp, '--id', 'q3', '--undetermined',
+                                '--reason', 'The fictional fixture names no corresponding author.')
+        self.assertEqual(rc, 0, err or out)
+        o2 = _json_from_cli(out)
+        self.assertEqual(o2['status'], 'success')
+        self.assertEqual(o2['open_questions'], [])
+        self.assertEqual(o2['contract_gaps'], [])
+        self.assertEqual(o2['result_failed_checks'], [])
+        self.assertEqual(o2['result_verification']['total'], 7)
+        self.assertEqual(o2['result_verification']['failed'], 0)
+        res = rpp_io.read_json(wp)
+        self.assertEqual(res['status'], 'success')
+        self.assertEqual(res['handoff'], [])
+        self.assertIn('no uncertainty', res['state_reason'])
+        self.assertTrue(rpp_verify.verify_result(res, contract_keys=self.case['output_contract'],
+                                                case=self.case)['ok'])
+
+    def test_answer_refuses_ungrounded_input_and_keeps_file(self):
+        wp = self._copy()
+        with open(wp, 'rb') as f:
+            before = f.read()
+        bad = [
+            (['--id', 'q9', '--text', 'x', '--quote', self.quote2], 'unknown question id'),
+            (['--id', 'q2', '--text', 'x', '--quote', 'a sentence absent from the fixture'], 'quote not found'),
+            (['--id', 'q2', '--text', 'x'], 'grounded evidence'),
+            (['--id', 'q2', '--quote', self.quote2], '--text'),
+            (['--id', 'q3', '--undetermined'], '--reason'),
+            (['--id', 'q2', '--text', 'x', '--block', 'p9-b999', '--page', '1'], 'block_id not found'),
+            (['--id', 'q2', '--text', 'x', '--block', 'p1-b014', '--page', '2'], 'not page 2'),
+        ]
+        for extra, needle in bad:
+            rc, out, err = _run_cli('answer', wp, *extra)
+            self.assertEqual(rc, 2, extra)
+            self.assertIn(needle, _json_from_cli(out)['error'], extra)
+            with open(wp, 'rb') as f:
+                self.assertEqual(f.read(), before, extra)
+        parsed_path = os.path.join(self.run_dir, 'parsed.json')
+        rc, out, err = _run_cli('answer', parsed_path, '--id', 'q2', '--text', 'x', '--quote', self.quote2)
+        self.assertEqual(rc, 2)
+        self.assertIn('result.json', _json_from_cli(out)['error'])
+
+    def test_answer_by_block_allow_new_alias_and_overview(self):
+        case2 = _clone(self.case)
+        case2['output_contract'] = ['case_id', 'status', 'parsed_document', 'answers', 'question_answers']
+        case2_path = os.path.join(self.tmp, 'case-alias.json')
+        rpp_io.write_json(case2_path, case2)
+        d2 = os.path.join(self.tmp, 'run-alias')
+        rc, out, err = _run_cli('run', '--pdf', self.pdf, '--case', case2_path, '--out-dir', d2,
+                                '--backend', 'native', '--ocr', 'off', '--config', CONFIG)
+        self.assertEqual(rc, 0, err or out)
+        s2 = _json_from_cli(out)
+        self.assertNotIn('question_answers', s2['contract_gaps'])
+        wp = os.path.join(d2, 'result.json')
+        s2r = rpp_io.read_json(wp)
+        self.assertEqual(s2r['question_answers'], s2r['answers'])
+        rc, out, err = _run_cli('answer', wp, '--id', 'q2', '--text',
+                                'The protocol sweeps a control parameter and records the fictional response.',
+                                '--block', 'p1-b014', '--page', '1', '--class', 'inferred', '--case', case2_path)
+        self.assertEqual(rc, 0, err or out)
+        o1 = _json_from_cli(out)
+        self.assertEqual(o1['open_questions'], ['q3'])
+        self.assertEqual(o1['contract_gaps'], [])
+        res = rpp_io.read_json(wp)
+        a2 = [a for a in res['answers'] if a['id'] == 'q2'][0]
+        self.assertEqual(a2['evidence_class'], 'inferred')
+        self.assertEqual(a2['evidence'][0]['block_id'], 'p1-b014')
+        self.assertTrue(a2['evidence'][0]['quote'].startswith('We sweep a control parameter'))
+        self.assertEqual(res['question_answers'], res['answers'])
+        rc, out, err = _run_cli('answer', wp, '--id', 'q3', '--undetermined',
+                                '--reason', 'The fictional fixture names no corresponding author.',
+                                '--case', case2_path)
+        self.assertEqual(rc, 0, err or out)
+        self.assertEqual(_json_from_cli(out)['status'], 'success')
+        rc, out, err = _run_cli('answer', wp, '--id', 'extra', '--text',
+                                'The electrodes store charge in stacked sheets.',
+                                '--quote', 'Layered oxide electrodes store charge in stacked sheets.',
+                                '--class', 'direct', '--allow-new', '--case', case2_path)
+        self.assertEqual(rc, 0, err or out)
+        o3 = _json_from_cli(out)
+        self.assertEqual(o3['status'], 'success')
+        self.assertEqual(o3['result_failed_checks'], [])
+        rc, out, err = _run_cli('answer', wp, '--id', 'another', '--text', 'x',
+                                '--quote', 'Layered oxide electrodes store charge in stacked sheets.',
+                                '--case', case2_path)
+        self.assertEqual(rc, 2)
+        self.assertIn('--allow-new', _json_from_cli(out)['error'])
+        rc, out, err = _run_cli('overview', wp)
+        self.assertEqual(rc, 0, err or out)
+        ov = _json_from_cli(out)
+        self.assertEqual(ov['counts']['questions'], 3)
+        self.assertEqual(ov['counts']['answers'], 4)
+        self.assertEqual(ov['counts']['open_questions'], 0)
+        self.assertEqual([a['id'] for a in ov['answers']], ['q1', 'q2', 'q3', 'extra'])
+        self.assertEqual(ov['answers'][1]['evidence_class'], 'inferred')
+        self.assertEqual(ov['answers'][1]['evidence'][0]['block_id'], 'p1-b014')
+        self.assertEqual(ov['answers'][2]['status'], 'undetermined')
+        self.assertEqual(ov['title'], 'Layered Oxide Electrodes: A Synthetic Two-Column Study')
+        self.assertEqual(ov['status'], 'success')
+
+
+def _build_lines_pdf(lines, font_objs=None):
+    st = rpp_synth.Stream()
+    for x, y, text, size, font in lines:
+        st.text(x, y, text, size, font=font)
+    c = rpp_synth._stream_obj('', st.data(), compress=False)
+    f1 = rpp_synth._shared_font_objs()[0]
+    objs = [b'<< /Type /Catalog /Pages 2 0 R >>', b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>', b'', c, f1]
+    fmap = '/F1 5 0 R'
+    for name in sorted(font_objs or {}):
+        objs.append(font_objs[name])
+        fmap += ' /%s %d 0 R' % (name, len(objs))
+    res = '/Resources << /Font << ' + fmap + ' >> >>'
+    page = ('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] ' + res + ' /Contents 4 0 R >>').encode('ascii')
+    objs[2] = page
+    return rpp_synth.build_pdf(objs)
+
+
+class LayoutAndRegexUnitTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix='rpp-lay-')
+        cls.cfg = rpp_io.load_config(CONFIG)
+        left = ['Left column line one synthetic text.',
+                'Left column line two synthetic text.',
+                'Left column line three synthetic text.',
+                'Left column line four synthetic text.',
+                'Left column line five synthetic text.']
+        right = ['Right column line one synthetic text.',
+                 'Right column line two synthetic text.',
+                 'Right column line three synthetic text.',
+                 'Right column line four synthetic text.',
+                 'Right column line five synthetic text.']
+        center_lines = [(210.0, 80.0, 'Centered Synthetic Title', 16.0, 'F1')]
+        for i in range(5):
+            center_lines.append((54.0, 130.0 + 14.0 * i, left[i], 10.0, 'F1'))
+            center_lines.append((330.0, 130.0 + 14.0 * i, right[i], 10.0, 'F1'))
+        cap_lines = [
+            (72.0, 60.0, 'Synthetic Caption Merge Fixture', 16.0, 'F1'),
+            (72.0, 100.0, 'Abstract', 12.0, 'F1'),
+            (72.0, 116.0, 'This fictional abstract introduces the caption merge fixture.', 10.0, 'F1'),
+            (72.0, 150.0, '1. Introduction', 12.0, 'F1'),
+            (72.0, 166.0, 'We study a fictional sample in this synthetic note.', 10.0, 'F1'),
+            (72.0, 220.0, 'Figure 2. Synthetic response curve of the', 10.0, 'F1'),
+            (72.0, 234.0, 'fictional model with no measured data.', 10.0, 'F1'),
+            (72.0, 262.0, 'The next paragraph starts here and continues.', 10.0, 'F1')]
+        cls.centered_pdf = os.path.join(cls.tmp, 'centered.pdf')
+        with open(cls.centered_pdf, 'wb') as f:
+            f.write(_build_lines_pdf(center_lines))
+        cls.caption_pdf = os.path.join(cls.tmp, 'caption.pdf')
+        with open(cls.caption_pdf, 'wb') as f:
+            f.write(_build_lines_pdf(cap_lines))
+        cls.centered = _parse_native(cls.centered_pdf, cfg=cls.cfg)
+        cls.caption = _parse_native(cls.caption_pdf, cfg=cls.cfg)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_centered_title_keeps_column_order(self):
+        p = self.centered
+        self.assertEqual(p['status'], 'success')
+        self.assertEqual(p['uncertainties'], [])
+        rob = p['reading_order_basis']
+        self.assertEqual(rob[0]['method'], 'column_gutter_xy')
+        self.assertEqual(rob[0]['columns'], 2)
+        self.assertEqual(rob[0]['page'], 1)
+        self.assertEqual(len(rob[0]['gutters']), 1)
+        g = rob[0]['gutters'][0]
+        self.assertLessEqual(g[0], 250.0)
+        self.assertEqual(g[1], 330.0)
+        self.assertEqual(p['metadata']['title'], 'Centered Synthetic Title')
+        self.assertEqual(p['blocks'][0]['role'], 'title')
+        self.assertEqual(p['blocks'][0]['text'], 'Centered Synthetic Title')
+        self.assertEqual(len([b for b in p['blocks'] if 'Left column line' in b['text']]), 1)
+        self.assertEqual(len([b for b in p['blocks'] if 'Right column line' in b['text']]), 1)
+        text = p['full_text']
+        self.assertEqual(text.count('Left column line'), 5)
+        self.assertEqual(text.count('Right column line'), 5)
+        lpos = [text.index('Left column line ' + w) for w in ('one', 'two', 'three', 'four', 'five')]
+        rpos = [text.index('Right column line ' + w) for w in ('one', 'two', 'three', 'four', 'five')]
+        self.assertEqual(lpos, sorted(lpos))
+        self.assertEqual(rpos, sorted(rpos))
+        self.assertLess(text.index('Centered Synthetic Title'), lpos[0])
+        self.assertLess(lpos[-1], rpos[0])
+
+    def test_caption_continuation_merge_and_link(self):
+        p = self.caption
+        self.assertEqual(p['status'], 'success')
+        self.assertEqual(p['uncertainties'], [])
+        cap_blocks = [b for b in p['blocks'] if b['role'] == 'caption']
+        self.assertEqual(len(cap_blocks), 1)
+        full = 'Figure 2. Synthetic response curve of the fictional model with no measured data.'
+        self.assertEqual(cap_blocks[0]['text'], full)
+        nxt = [b for b in p['blocks'] if b['text'].startswith('The next paragraph')][0]
+        self.assertEqual(nxt['role'], 'body')
+        self.assertNotEqual(nxt['id'], cap_blocks[0]['id'])
+        self.assertEqual(len(p['captions']), 1)
+        c = p['captions'][0]
+        self.assertEqual((c['kind'], c['label'], c['page']), ('figure', 'Figure 2', 1))
+        self.assertEqual(c['text'], full)
+        self.assertEqual(c['target']['id'], 'fig-01')
+        self.assertEqual(len(p['figures']), 1)
+        fg = p['figures'][0]
+        self.assertEqual((fg['label'], fg['source']), ('Figure 2', 'caption_only'))
+        self.assertEqual(fg['caption'], full)
+        self.assertIn(full, p['full_text'])
+
+    def test_caption_equation_and_front_matter_units(self):
+        ci = rpp_struct.caption_info
+        c = ci('Figure 2. Synthetic response curve.')
+        self.assertEqual((c['kind'], c['label'], c['number']), ('figure', 'Figure 2', '2'))
+        self.assertEqual(c['rest'], 'Synthetic response curve.')
+        c = ci('Extended Data Fig. 3 | Synthetic map')
+        self.assertEqual((c['kind'], c['label'], c['number']), ('figure', 'Figure 3', '3'))
+        c = ci('Extended Data Table 2: Synthetic values')
+        self.assertEqual((c['kind'], c['label'], c['number']), ('table', 'Table 2', '2'))
+        self.assertEqual(c['rest'], 'Synthetic values')
+        c = ci('Supplementary Table S2. Synthetic values')
+        self.assertEqual((c['kind'], c['label'], c['number']), ('table', 'Table S2', 'S2'))
+        c = ci('表 1 合成参数汇总')
+        self.assertEqual((c['kind'], c['label'], c['number']), ('table', 'Table 1', '1'))
+        self.assertEqual(c['rest'], '合成参数汇总')
+        c = ci('Fig. 4. Something synthetic.')
+        self.assertEqual((c['kind'], c['label']), ('figure', 'Figure 4'))
+        self.assertIsNone(ci('Table 1 shows the synthetic values.'))
+        self.assertIsNone(ci('Figure 3 lists the fictional samples.'))
+        self.assertIsNone(ci('This sentence is not a caption.'))
+        eq = rpp_struct.equation_info
+        e = eq('y = 2x + 1 (3)')
+        self.assertEqual((e['number'], e['text']), ('3', 'y = 2x + 1'))
+        e = eq('α = β + γ')
+        self.assertEqual(e['number'], None)
+        self.assertEqual(e['text'], 'α = β + γ')
+        self.assertEqual(e['symbols'], ['α', 'β', 'γ'])
+        self.assertIsNone(eq('the value equals two (4)'))
+        am = rpp_struct.ABSTRACT_RE.match
+        self.assertEqual(am('Abstract: We study a fictional model.').group(1), 'We study a fictional model.')
+        self.assertEqual(am('摘要：本文研究虚构模型。').group(1), '本文研究虚构模型。')
+        self.assertIsNone(am('Abstracts are not headings.'))
+        km = rpp_struct.KEYWORDS_RE.match
+        self.assertEqual(km('Keywords: alpha; beta; gamma').group(1), 'alpha; beta; gamma')
+        self.assertEqual(km('Key words — alpha; beta').group(1), 'alpha; beta')
+        self.assertEqual(km('关键词: 甲; 乙').group(1), '甲; 乙')
+        self.assertEqual(km('Index Terms: alpha').group(1), 'alpha')
+        self.assertIsNone(km('Keywords are listed below'))
+
+
+class NativeGlyphTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix='rpp-glyph-')
+        cls.cfg = rpp_io.load_config(CONFIG)
+        f9 = (b'<< /Type /Font /Subtype /Type1 /BaseFont /FictionalGlyph /Encoding << '
+              b'/Type /Encoding /BaseEncoding /WinAnsiEncoding '
+              b'/Differences [65 /alpha /uni00E9 /eacute.sc /zqxunknown /eacute] >> >>')
+        f10 = b'<< /Type /Font /Subtype /Type1 /BaseFont /FictSymbol /Encoding /WinAnsiEncoding >>'
+        lines = [
+            (72.0, 60.0, 'Synthetic Glyph Decoding Fixture', 16.0, 'F1'),
+            (72.0, 100.0, 'This fictional page exercises encoded glyph names.', 11.0, 'F1'),
+            (72.0, 200.0, 'ABCDE', 11.0, 'F9'),
+            (72.0, 230.0, 'abg', 11.0, 'F10')]
+        cls.pdf = os.path.join(cls.tmp, 'glyph.pdf')
+        with open(cls.pdf, 'wb') as f:
+            f.write(_build_lines_pdf(lines, {'F9': f9, 'F10': f10}))
+        cls.doc = rpp_backends.extract_document(cls.pdf, backend='native', ocr='off')
+        cls.parsed = rpp_struct.build_document(cls.doc, cls.cfg)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_glyph_unicode_and_symbol_map_units(self):
+        u = rpp_native.glyph_unicode
+        self.assertEqual(u('alpha'), chr(0x3b1))
+        self.assertEqual(u('eacute.sc'), chr(0xe9))
+        self.assertEqual(u('uni2264'), chr(0x2264))
+        self.assertEqual(u('u1F600'), chr(0x1F600))
+        self.assertEqual(u('x'), 'x')
+        self.assertIsNone(u('zqxunknown'))
+        self.assertIsNone(u('uniD800'))
+        self.assertIsNone(u(''))
+        self.assertIsNone(u(None))
+        sm = rpp_native.SYMBOL_MAP
+        self.assertEqual(sm[0x61], chr(0x3b1))
+        self.assertEqual(sm[0x62], chr(0x3b2))
+        self.assertEqual(sm[0x67], chr(0x3b3))
+        self.assertEqual(sm[0x41], chr(0x391))
+        self.assertEqual(sm[0x30], chr(0x2208))
+        self.assertEqual(sm[0x2d], chr(0x2212))
+
+    def test_native_differences_symbol_fallback_and_garbled_flag(self):
+        doc = self.doc
+        lines = doc['pages'][0]['lines']
+        self.assertEqual(doc['stats']['garbled_chars'], 5)
+        self.assertEqual([ln['text'] for ln in lines], [
+            'Synthetic Glyph Decoding Fixture',
+            'This fictional page exercises encoded glyph names.',
+            'αéé' + chr(0xfffd) + 'é',
+            'αβγ'])
+        self.assertEqual(lines[2]['flags'], ['garbled'])
+        self.assertEqual(lines[3]['flags'], [])
+        self.assertEqual(lines[2]['font'], 'FictionalGlyph')
+        self.assertEqual(lines[3]['font'], 'FictSymbol')
+        p = self.parsed
+        self.assertEqual(p['status'], 'partial')
+        self.assertEqual([u['kind'] for u in p['uncertainties']], ['garbled_font'])
+        self.assertEqual(p['diagnostics']['garbled_chars'], 5)
+        self.assertEqual(p['metadata']['title'], 'Synthetic Glyph Decoding Fixture')
+        self.assertIn('αéé' + chr(0xfffd) + 'é', p['full_text'])
+        self.assertIn('αβγ', p['full_text'])
+        self.assertEqual(p['full_text'].count(chr(0xfffd)), 1)
 
 
 if __name__ == '__main__':

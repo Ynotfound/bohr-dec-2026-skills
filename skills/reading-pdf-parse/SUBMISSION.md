@@ -1,6 +1,6 @@
 # reading-pdf-parse · 研究论文 PDF 结构化解析
 
-作品目录见 `GITHUB_URL.txt`。离线、确定性、核心仅依赖 Python 3.10+ 标准库（PyMuPDF / pdfplumber / poppler / tesseract 为可选增强）；用法见 `SKILL.md`，规则见 `references/algorithm.md` 与 `references/output_contract.md`，契约示例见 `assets/example_case.json`。
+作品目录见 `GITHUB_URL.txt`。离线、确定性、核心仅依赖 Python 3.10+ 标准库（PyMuPDF / pdfplumber / poppler / tesseract 为可选增强）；用法见 `SKILL.md`，规则见 `references/algorithm.md` 与 `references/output_contract.md`，契约示例见 `assets/example_case.json` 与 `assets/example_output.json`（虚构问答字段节选，非正式案例）。
 
 ## 好任务
 
@@ -8,7 +8,7 @@
 
 ## 好作品
 
-核心入口是 `scripts/pdfparse.py`（`backends` / `probe` / `extract` / `parse` / `verify` / `finalize` / `run` / `overview` / `attach` / `demo`）。在运行环境中的完整流程：
+核心入口是 `scripts/pdfparse.py`（`backends` / `probe` / `extract` / `parse` / `verify` / `finalize` / `run` / `overview` / `attach` / `locate` / `answer` / `demo`）。在运行环境中的完整流程：
 
 ```sh
 python3 -B /skills/weekly-skill/scripts/pdfparse.py backends
@@ -17,6 +17,9 @@ python3 -B /skills/weekly-skill/scripts/pdfparse.py run --case /input/case.json 
 python3 -B /skills/weekly-skill/scripts/pdfparse.py verify /app/output/result.json
 python3 -B /skills/weekly-skill/scripts/pdfparse.py overview /app/output/result.json
 python3 -B /skills/weekly-skill/scripts/pdfparse.py attach /app/output/result.json --patch /app/work/patch.json --case /input/case.json
+python3 -B /skills/weekly-skill/scripts/pdfparse.py locate /app/output/result.json --query "corresponding author"
+python3 -B /skills/weekly-skill/scripts/pdfparse.py answer /app/output/result.json --id q3 --text "..." --quote "verbatim sentence" --class direct
+python3 -B /skills/weekly-skill/scripts/pdfparse.py answer /app/output/result.json --id q3 --undetermined --reason "the document does not name a corresponding author"
 python3 -B /skills/weekly-skill/scripts/pdfparse.py demo --out-dir /app/work/demo
 ```
 
@@ -29,7 +32,8 @@ python3 -B /skills/weekly-skill/scripts/pdfparse.py demo --out-dir /app/work/dem
 - **结构识别**：首页前 10 块中最大字号块满足 `≥ 1.35×` 正文即标题（`title_basis` 记倍数，如 `1.60x`）；作者、单位、摘要、关键词按版式与句式判定；编号标题按点数给层级并用栈维护 `parent`/`children`，无编号标题按字号 `≥ 1.12×` 或加粗短行判定；表格优先后端网格，否则同基线合成行后按列锚点恢复文本网格（含 `numeric_cols`、表注绑定与去重）；图注就近绑定图片 bbox（无图片信息时 `caption_only`、`bbox: null`）；公式抽编号、表达式、符号集合与 `superscripts`/`subscripts`；参考文献按行首 `[n]`/`n.`/作者行分组并解析 `label`/`year`/`doi`/`authors`/`title`/`venue`/`url`/`arxiv`；相邻页同章节的 `body` 块按句末标点/大小写规则互记 `continued_to`/`continued_from`。
 - **契约与证据**：`result.json` 保留 `output_contract`（支持嵌套 `task.contract.required_fields` 等 10 种容器键）请求的全部字段并必有 `case_id`；契约字段按“精确键 → 别名表 → 启发式关键词”解析（`paper_title`→`title`、`bibliography`→`references`、`page_count`→`len(pages)` 等），`contract_resolution` 记录每个字段来源；映射不到写 `null`、记 `contract_gaps` 并把 `success` 降为 `partial`。`evidence` 为标题、章节、表、公式、图、图注、参考文献逐项给出 `page`、`block_id`、`bbox`；`state_reason` 一句话说明状态，`handoff` 把每条不确定性/缺口转成 `{page, kind, detail, action}` 人工接管建议；`result.json` 内嵌完整 `parsed_document` 与 `reading_markdown`。
 - **overview 与 attach**：`overview` 输出紧凑摘要（状态、计数、缺口、handoff、检查计数）；题面要求但未直接计算的字段，依据证据写入 `patch.json` 后用 `attach` 回填并重跑 6 项结果自检，补全缺口自动把 `partial` 升回 `success`；`attach` 拒绝改动流水线自有字段（`schema`/`tool`/`parsed_document`/`verification`/`result_verification`/`source`）与无 `--force` 覆盖非空旧值（返回 2 且原文件不变），仍有缺口时把 `success` 降为 `partial`。
-- **自查**：`verify` 对 `parsed.json` 跑 17 项结构检查（含 `cross_page_links` 续接互链、`scripts_traceable` 上下标可回溯），对 `result.json` 再跑 6 项契约检查（含 `evidence_links` 证据索引），共 23 项；测试对篡改页码、重复块 id、改 `n_rows`、坏 caption 目标、假状态、打乱阅读顺序、打断续接互链、改上下标文本/bbox、伪证据 `block_id` 均能报出对应失败检查。
+- **问答与证据作答**：case 提供 `questions`/`required_answers` 等键时，`run`/`finalize` 自动发现问题并按规则回答客观题（页数、章节计数/清单、表格/图/公式/参考文献计数、标题、作者、单位、摘要、关键词、年份、DOI、arXiv、会议/期刊），每条答案带 `method: rule:<名称>` 与逐字证据（`page`、`block_id`、`bbox`、`quote`）；规则未命中的问题保持 `open`，写入 `open_questions`、`state_reason`（`open questions: ...`）与 `handoff`（`kind: open_question`），状态降为 `partial`。`locate --query` 按词项/CJK 二元组打分返回候选块与摘录，`locate --exact` 逐字定位引文（可加 `--block`/`--page`）；`answer` 用 `--quote` 或 `--block` 附加有据答案，`--undetermined --reason` 如实标注无法回答，全部解决后 `result_verification` 的 `answers` 检查通过、状态自动升回 `success`；伪造引文、不存在的块、越界或错配页码、缺证据、无理由 undetermined、未知问题 id（未加 `--allow-new`）均返回 2 且原文件不变。`attach` 合并 `answers` 后刷新 `question_answers` 等别名并重算 `open_questions`；`overview` 增加 `doi`/`year`/`venue`/`arxiv`、`counts.questions/answers/open_questions` 与答案摘要。
+- **自查**：`verify` 对 `parsed.json` 跑 17 项结构检查（含 `cross_page_links` 续接互链、`scripts_traceable` 上下标可回溯），对 `result.json` 再跑 6 项契约检查（含 `evidence_links` 证据索引），case 含问题时自动追加第 7 项 `answers` 答案证据检查（逐字引文、块存在与页码一致、`evidence_class`、undetermined 理由、id 唯一与完整覆盖、`success` 不遗留 open 问题、answers 类契约字段非空），共 23 项（有问答案例 24 项）；测试对篡改页码、重复块 id、改 `n_rows`、坏 caption 目标、假状态、打乱阅读顺序、打断续接互链、改上下标文本/bbox、伪证据 `block_id`、伪造引文、错块/错页、重复或缺失答案、无理由 undetermined 均能报出对应失败检查。
 - **异常与复用**：扫描件无文字层且无 OCR 引擎 → `status: failed`、`uncertainty: no_text_layer`、`blocks: []`；有 `tesseract` 时才尝试 OCR 并标 `ocr_text`；有图但文字层 < 40 字符记 `sparse_text_layer`；0 页 PDF 记 `no_pages`；`--max-pages` 截断记 `truncated`；空文件、非 PDF、缺文件、坏 JSON 均给可读诊断；阈值集中在 `assets/config.json`，`--config` 可覆盖；`scripts/rpp_synth.py` 可现场生成 10 个自造 PDF 供复测；`references/` 写明算法规则与输出契约。
 
 ## 好效果
@@ -55,5 +59,6 @@ python3 -B /skills/weekly-skill/scripts/pdfparse.py demo --out-dir /app/work/dem
 - **边界（均为实测）**：扫描件 → `status: failed`、`uncertainty: [no_text_layer]`、`blocks: 0`；加密件 → `encrypted PDF: password required`（`probe`/`parse` 退出码 2，`run` 落 `failed` 结果并返回 0）；损坏件 → `not a PDF (missing %PDF- header)`；空文件 → `PDF is empty (0 bytes)`；缺文件 → `PDF not found`；0 页文档 → `no_pages`；截断 → `truncated` + `partial`；稀疏文字层页 → `sparse_text_layer`；无文字层不伪造文本，缺标题记 `title_missing`。
 - **契约缺口与回填（实测）**：`output_contract` 含未命中字段 `mystery_score` 时 `contract_gaps: [mystery_score]`、状态 `partial`、`handoff[0].kind: contract_gap`；`attach` 写入补丁后缺口清空、状态升回 `success`、`contract_resolution.mystery_score: attached`；无 `--force` 改非空字段或改 `schema` 返回 2 并保留原值。
 - **篡改可发现**：`verify_parsed` 对页号越界、块 id 重复、`n_rows` 不符、caption 目标不存在、`partial` 却无不确性、阅读顺序对调、打断续接互链、篡改 `scripts` 文本或 bbox 分别报出 `page_references`、`unique_block_ids`、`tables`、`captions_figures`、`status_consistency`、`reading_order`、`cross_page_links`、`scripts_traceable` 失败；`verify_result` 对伪证据 `block_id` 报 `evidence_links` 失败。
-- **单元测试**：仓库 `tests/test_reading_pdf_parse_skill.py` 的 33 项 unittest 全部通过（约 10 秒），覆盖后端探测与 OCR 诚实性、原生行规范化、元数据、章节层级与父子关系、阅读顺序对朴素基线、页眉页脚剔除、脚注、表格与表注、公式编号与符号、图与图注、参考文献标签与年份（含行级分组与 8 字段）、文本规范化辅助函数、Flate 与非压缩 PDF 解析等价、扫描件/加密/坏与缺失输入、verify 篡改检测（含续接/上下标/证据）、finalize 契约与缺口、嵌套契约键与启发式字段名、attach 回填/保护/`--force`/`--require` 降级、overview 与 CLI `--case` 目录/空格路径/glob 发现、CLI 端到端与边界、确定性与 `reading.md` 卫生、朴素基线指标、可选后端与 native 一致、对齐两栏/三栏阅读顺序与栏沟依据、零页/稀疏/截断降级、硬特性全链路、Form XObject 与 UCS2 字体、跨页续接/上下标/证据篡改检测。
-- **已知限制**：扫描件需外部 `tesseract` 才能出文本，否则如实 `failed`；多栏检测上限 3 栏，四栏以上、通栏图表穿过栏沟或极窄栏距可能使判定退化，单页截断的多栏文档因缺少跨页页眉证据可能退化，`reading_order_basis` 与 `truncated` 会如实记录；合并单元格、斜线表头、跨页表格不重建或合并（相邻页同一张表是两条记录）；图片型表格只有在后端给出网格时才有；公式只识别带编号行与符号集合，不做 LaTeX 或语义还原；原生后备不做 `/Rotate` 重排、不识别竖排，未嵌入 ToUnicode 且非 UCS2 编码的 CID 字体输出 U+FFFD 并记 `garbled_font`；不同后端在块边界换行上可能存在一个换行的差异，`scripts` 阈值因后端而异。以上结果只反映自造合成样例，没有使用任何官方案例、白板或预写答案，也不代表任何官方得分。
+- **问答（自造样例，虚构问题）**：给两栏样例加 3 个问题（页数、参考文献数、通讯作者）后，`run` 自动答出 2 题（`rule:page_count` 值 2、`rule:reference_count` 值 3，各带逐字证据），通讯作者题保持 open，状态 `partial`、`state_reason: partial extraction: open questions: q3`、`result_verification` 6/7（`answers` 检查报 `answers[2]:open`）；`locate --query` 将含 sweep/control/parameter/response/fictional 的句子排到首位（`p1-b014`），`locate --exact` 返回该块与逐字引文；`answer --quote` 后 6/7，`answer --undetermined --reason` 后 `status: success`、`result_verification` 7/7、`handoff: []`；答案别名契约键 `question_answers` 随 `answer` 刷新且与 `answers` 相同；`overview` 返回 `counts.questions/answers/open_questions` 与每条答案摘要（虚构节选见 `assets/example_output.json`）。
+- **单元测试**：仓库 `tests/test_reading_pdf_parse_skill.py` 的 52 项 unittest 全部通过（约 26 秒），覆盖后端探测与 OCR 诚实性、原生行规范化、元数据、章节层级与父子关系、阅读顺序对朴素基线、页眉页脚剔除、脚注、表格与表注、公式编号与符号、图与图注、参考文献标签与年份（含行级分组与 8 字段）、文本规范化辅助函数、Flate 与非压缩 PDF 解析等价、扫描件/加密/坏与缺失输入、verify 篡改检测（含续接/上下标/证据）、finalize 契约与缺口、嵌套契约键与启发式字段名、attach 回填/保护/`--force`/`--require` 降级、overview 与 CLI `--case` 目录/空格路径/glob 发现、CLI 端到端与边界、确定性与 `reading.md` 卫生、朴素基线指标、可选后端与 native 一致、对齐两栏/三栏阅读顺序与栏沟依据、零页/稀疏/截断降级、硬特性全链路、Form XObject 与 UCS2 字体、跨页续接/上下标/证据篡改检测、问答问题发现（多种容器键、required 过滤 answers 类键）、规则自动作答与守卫（页数/章节/表/图/公式/参考文献/元数据）、open 问题降级与计算字段（word_count/char_count）、answers 别名契约键刷新、答案自检失败标签（伪造引文、伪块、越界/错配页码、缺证据、无理由 undetermined、重复/缺失 id、success 遗留 open、非法 class、空 answers 契约字段）、CLI locate/answer 全流程与拒绝路径、居中标题两栏、多行图注合并与图文绑定、图表/摘要/关键词正则与符号、原生 Differences/Symbol 字体回退与乱码标记。
+- **已知限制**：扫描件需外部 `tesseract` 才能出文本，否则如实 `failed`；多栏检测上限 3 栏，四栏以上、通栏图表穿过栏沟或极窄栏距可能使判定退化，单页截断的多栏文档因缺少跨页页眉证据可能退化，`reading_order_basis` 与 `truncated` 会如实记录；合并单元格、斜线表头、跨页表格不重建或合并（相邻页同一张表是两条记录）；图片型表格只有在后端给出网格时才有；公式只识别带编号行与符号集合，不做 LaTeX 或语义还原；原生后备不做 `/Rotate` 重排、不识别竖排，未嵌入 ToUnicode 且非 UCS2 编码的 CID 字体输出 U+FFFD 并记 `garbled_font`；不同后端在块边界换行上可能存在一个换行的差异，`scripts` 阈值因后端而异。问答自动规则只覆盖可由解析结果直接计算的客观题（计数、清单、元数据字段），主观或跨块推断题保持 open 交由 `locate`/`answer` 处理；`answer --quote` 只接受逐字引文，跨块事实需用 `--class inferred` 加多段引文或块证据。以上结果只反映自造合成样例，没有使用任何官方案例、白板或预写答案，也不代表任何官方得分。

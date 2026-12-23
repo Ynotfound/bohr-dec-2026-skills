@@ -9,24 +9,24 @@ KNOWN_HEADINGS = {
     'abstract': 'abstract', 'summary': 'abstract', '摘要': 'abstract',
     'introduction': 'introduction', 'background': 'introduction', '引言': 'introduction', '前言': 'introduction',
     'methods': 'methods', 'method': 'methods', 'materials and methods': 'methods', 'methodology': 'methods',
-    'experimental': 'methods', 'experimental section': 'methods', '方法': 'methods', '材料与方法': 'methods',
+    'experimental': 'methods', 'experimental section': 'methods', 'experimental procedures': 'methods', 'online methods': 'methods', '方法': 'methods', '材料与方法': 'methods',
     'results': 'results', 'results and discussion': 'results', '结果': 'results',
     'discussion': 'discussion', '讨论': 'discussion',
-    'conclusion': 'conclusion', 'conclusions': 'conclusion', 'concluding remarks': 'conclusion', '结论': 'conclusion',
-    'references': 'references', 'reference': 'references', 'bibliography': 'references', '参考文献': 'references',
+    'conclusion': 'conclusion', 'conclusions': 'conclusion', 'concluding remarks': 'conclusion', 'conclusions and outlook': 'conclusion', '结论': 'conclusion',
+    'references': 'references', 'reference': 'references', 'bibliography': 'references', 'literature cited': 'references', 'works cited': 'references', '参考文献': 'references',
     'acknowledgments': 'acknowledgments', 'acknowledgements': 'acknowledgments', 'acknowledgment': 'acknowledgments',
     'acknowledgement': 'acknowledgments', '致谢': 'acknowledgments',
-    'keywords': 'keywords', 'key words': 'keywords', '关键词': 'keywords',
+    'keywords': 'keywords', 'key words': 'keywords', 'index terms': 'keywords', 'key terms': 'keywords', '关键词': 'keywords',
     'appendix': 'appendix', 'supplementary information': 'appendix', 'supporting information': 'appendix', '附录': 'appendix',
     'author contributions': 'back_matter', 'funding': 'back_matter', 'data availability': 'back_matter',
     'conflict of interest': 'back_matter', 'competing interests': 'back_matter',
 }
 NUM_HEAD_RE = re.compile(r'^([0-9]{1,2}(?:\.[0-9]{1,2}){0,3})\.?[ \t]+([A-Za-z' + chr(0x4e00) + '-' + chr(0x9fff) + r'][^.;!?]{0,88})$')
 ROMAN_HEAD_RE = re.compile(r'^([IVXLC]{1,5})\.?[ \t]+([A-Z][^.;!?]{0,88})$')
-CAPTION_RE = re.compile(r'^(Figure|Fig\.?|Table|Scheme|Chart|Extended Data Fig(?:ure)?\.?|Supplementary (?:Table|Fig(?:ure)?\.?)|图|表)[ \t]*([A-Z]?[0-9]{1,3}[A-Za-z]?)(?:[.:：|][ \t]*|[ \t]+|$)(.*)$')
+CAPTION_RE = re.compile(r'^(Figure|Fig\.?|Table|Scheme|Chart|Extended Data Fig(?:ure)?\.?|Extended Data Table|Supplementary (?:Table|Fig(?:ure)?\.?)|图|表)[ \t]*([A-Z]?[0-9]{1,3}[A-Za-z]?|[IVXLC]{1,4})(?:[.:：|][ \t]*|[ \t]+|$)(.*)$')
 EQUATION_NUM_RE = re.compile(r'\(([0-9]{1,3}(?:\.[0-9]{1,3})?[a-z]?)\)[ \t]*$')
-KEYWORDS_RE = re.compile(r'^(?:Keywords?|Key words|关键词)[ \t]*[:：][ \t]*(.+)$')
-ABSTRACT_RE = re.compile(r'^(?:Abstract|摘要)[ \t]*[.:：—–-]?[ \t]*(.*)$')
+KEYWORDS_RE = re.compile(r'^(?i:Key\s?words?|Index\s+Terms|关键词)[ \t]*[:：—–-][ \t]*(.+)$')
+ABSTRACT_RE = re.compile(r'^(?:(?i:Abstract)\b|摘要)[ \t]*[.:：—–-]?[ \t]*(.*)$')
 REF_BRACKET_RE = re.compile(r'\[([0-9]{1,3})\][ \t]*')
 DOI_RE = re.compile(r'10\.[0-9]{4,9}/[^ \t]+')
 YEAR_RE = re.compile(r'\((?:19|20)[0-9]{2}[a-z]?\)|(?<![0-9])(?:19|20)[0-9]{2}[a-z]?(?![0-9])')
@@ -45,7 +45,7 @@ def caption_info(text):
     raw_label, num, rest = m.group(1), m.group(2), (m.group(3) or '').strip()
     if CAPTION_VERB_RE.match(rest):
         return None
-    if raw_label.startswith(('Table', '表', 'Supplementary Table')):
+    if raw_label.startswith('表') or 'Table' in raw_label:
         kind = 'table'
         base = 'Table'
     else:
@@ -865,6 +865,68 @@ def build_document(doc, cfg):
                'abstract_blocks': list(front['abstract']), 'keyword_blocks': list(front['keywords']),
                'front_matter': [block_by_id[i]['text'] for i in front_blocks if i in block_by_id],
                'front_blocks': list(front_blocks)}
+    doi = None
+    year = None
+    year_basis = None
+    venue = None
+    arxiv = None
+    meta_blocks = [b for b in blocks if b.get('page') in (1, 2) and b.get('role') not in ('reference', 'footnote', 'table') and (b.get('text') or '').strip()]
+    for b in meta_blocks:
+        if doi is None:
+            md = DOI_RE.search(b['text'])
+            if md:
+                cand = md.group(0).rstrip('.,;:)]}>')
+                if len(cand) >= 8 and cand.split('/', 1)[1]:
+                    doi = cand
+                    docmeta['doi_block'] = b['id']
+        if arxiv is None:
+            ma = ARXIV_RE.search(b['text'])
+            if ma:
+                arxiv = 'arXiv:' + ma.group(1)
+                docmeta['arxiv_block'] = b['id']
+    year_re = re.compile(r'(?<![0-9])((?:19|20)[0-9]{2})(?![0-9])')
+    front_roles = ('front', 'title', 'authors', 'affiliation', 'keywords', 'abstract', 'heading')
+    for b in meta_blocks:
+        t = b['text']
+        mc = re.search(r'(?:©|\(c\)|copyright)[ \t]*((?:19|20)[0-9]{2})', t, re.I)
+        if mc:
+            year, year_basis = int(mc.group(1)), 'copyright line'
+            docmeta['year_block'] = b['id']
+            break
+        if b.get('role') in front_roles:
+            mp = re.search(r'(?i)(?:published(?: online)?|publication date|available online|received|accepted)[^0-9]{0,40}((?:19|20)[0-9]{2})', t)
+            if mp:
+                year, year_basis = int(mp.group(1)), 'date phrase'
+                docmeta['year_block'] = b['id']
+                break
+    if year is None and arxiv:
+        yy = int(arxiv[6:8])
+        year, year_basis = (2000 + yy if yy < 90 else 1900 + yy), 'arXiv identifier'
+    if year is None:
+        for b in meta_blocks:
+            if b.get('role') == 'front':
+                my = year_re.search(b['text'])
+                if my:
+                    year, year_basis = int(my.group(1)), 'year in page-1 banner'
+                    docmeta['year_block'] = b['id']
+                    break
+    venue_re = re.compile(r'(?i)(journal of|proceedings of|transactions on|conference on|symposium on|workshop on|advances in|annals of|bulletin of|letters on|letters in|review of|communications in|preprints? in|arxiv)')
+    for b in meta_blocks:
+        if b.get('role') in ('front', 'title', 'authors', 'affiliation', 'abstract'):
+            t = rpp_io.norm_ws(ARXIV_RE.sub(' ', DOI_RE.sub(' ', b['text']))).strip(' ,;|-·')
+            t = re.split(r'(?i)\bdoi\b', t)[0].strip(' ,;|-·')
+            if 4 <= len(t) <= 140 and venue_re.search(t) and 'keyword' not in t.lower():
+                venue = t.rstrip(' .')
+                docmeta['venue_block'] = b['id']
+                break
+    if venue is None and arxiv:
+        venue = 'arXiv preprint'
+    docmeta['doi'] = doi
+    docmeta['year'] = year
+    docmeta['year_basis'] = year_basis
+    docmeta['venue'] = venue
+    docmeta['arxiv'] = arxiv
+
     total_extracted = int((doc.get('stats') or {}).get('text_chars', 0))
     garbled_blocks = []
     for ps in layout['page_stats']:

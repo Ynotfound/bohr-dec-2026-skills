@@ -1,5 +1,6 @@
 '''Layout analysis: header/footer stripping, gutter-aware column reading order, block grouping.'''
 from __future__ import annotations
+import bisect
 import re
 import rpp_io
 
@@ -11,7 +12,7 @@ PN_PATTERNS = [re.compile('^[0-9]{1,4}$'),
                re.compile('^[0-9]{1,4} [\u00b7\u2022|]$'),
                re.compile('^[\u00b7\u2022|]?[ \t]*[0-9]{1,4}[ \t]*[\u00b7\u2022|]?$')]
 UNIT_HEAD_RE = re.compile(r'^(?:[0-9]{1,2}(?:\.[0-9]{1,2}){0,3}\.?|[IVXLC]{1,5}\.)[ \t]+[A-Z]')
-CAPTION_START_RE = re.compile(r'^(?:Figure|Fig\.?|Table|Scheme|Chart|Extended Data|Supplementary|图|表)[ \t]*[A-Z]?[0-9]')
+CAPTION_START_RE = re.compile(r'^(?:Figure|Fig\.?|Scheme|Chart|Extended Data Fig(?:ure)?\.?|Supplementary Fig(?:ure)?\.?|图)[ \t]*[A-Z]?[0-9]|^(?:Table|Extended Data Table|Supplementary Table|表)[ \t]*(?:[A-Z]?[0-9]|[IVXLC]{1,4}(?=[.:：\s]|$))')
 FOOT_MARK_RE = re.compile('^[\u2020\u2021\u00a7\u00b6\u2217*\u2709]')
 
 def _norm_key(s):
@@ -112,46 +113,75 @@ def _content_bounds(lines, width):
     hi = float(xs1[min(n - 1, int(n * 0.98))])
     return lo, max(hi, lo + 1.0)
 
-def _sub_gaps(ivs, lo, hi, cfg, c_margin=0.22):
+def _sub_gaps(ivs, lo, hi, cfg, c_margin=0.18):
+    '''Find column gutters by scanning split centres: lines ending left of the centre must be
+    balanced by lines starting right of it; a few spanning lines (titles, full-width notes)
+    are tolerated as long as they stay a minority.'''
     W = hi - lo
     if len(ivs) < 6 or W <= 40:
         return []
     min_gap = max(cfg['col_gap_pt'], cfg['col_gap_frac'] * W)
-    ivs = sorted(ivs, key=lambda t: (t[0], t[1]))
-    cur_end = ivs[0][1]
-    left_count = 1
-    cands = []
-    for k in range(1, len(ivs)):
-        x0, x1 = ivs[k][0], ivs[k][1]
-        if x0 - cur_end >= min_gap:
-            cands.append((cur_end, x0, left_count, len(ivs) - left_count))
-        cur_end = max(cur_end, x1)
-        left_count = k + 1
-    out = []
-    for g0, g1, nl, nr in cands:
-        center = (g0 + g1) / 2.0
-        if center < lo + c_margin * W or center > hi - c_margin * W:
-            continue
+    half = min_gap / 2.0
+    x0s = sorted(t[0] for t in ivs)
+    x1s = sorted(t[1] for t in ivs)
+    n = len(ivs)
+    start = int(lo + c_margin * W) + 1
+    stop = int(hi - c_margin * W)
+    if stop <= start:
+        return []
+    ok_pts = []
+    for c in range(start, stop + 1):
+        nl = bisect.bisect_right(x1s, c - half)
+        nr = n - bisect.bisect_left(x0s, c + half)
         if nl < 3 or nr < 3:
             continue
-        left = [t for t in ivs if t[1] <= g0 + 0.5]
-        right = [t for t in ivs if t[0] >= g1 - 0.5]
+        span = n - nl - nr
+        if span > nl + nr:
+            continue
+        narrow_cross = sum(1 for t in ivs if t[1] > c - half and t[0] < c + half and (t[1] - t[0]) < 0.55 * W)
+        if narrow_cross > max(2, int(0.25 * min(nl, nr))):
+            continue
+        left = [t for t in ivs if t[1] <= c - half]
+        right = [t for t in ivs if t[0] >= c + half]
         if sum(1 for t in left if t[3] >= 24) < 3 or sum(1 for t in right if t[3] >= 24) < 3:
             continue
         pairs = sum(1 for r in right if any(abs(r[2] - l2[2]) <= 2.0 for l2 in left))
         med_l = rpp_io.median([t[3] for t in left]) or 0
         med_r = rpp_io.median([t[3] for t in right]) or 0
-        if pairs > 0.5 * max(1, min(len(left), len(right))) and min(med_l, med_r) < 20:
+        if pairs > 0.5 * max(1, min(nl, nr)) and min(med_l, med_r) < 20:
             continue
-        out.append((g0, g1))
-    return out
+        ok_pts.append((c, nl, nr))
+    valleys = []
+    for c, nl, nr in ok_pts:
+        if valleys and c - valleys[-1][-1][0] <= 1:
+            valleys[-1].append((c, nl, nr))
+        else:
+            valleys.append([(c, nl, nr)])
+    out = []
+    for run in valleys:
+        mid = (run[0][0] + run[-1][0]) / 2.0
+        c_best, nl, nr = max(run, key=lambda t: (t[1] + t[2], -abs(t[1] - t[2]), -abs(t[0] - mid)))
+        left = [t for t in ivs if t[1] <= c_best - half]
+        right = [t for t in ivs if t[0] >= c_best + half]
+        g0 = max(t[1] for t in left)
+        g1 = min(t[0] for t in right)
+        if g1 - g0 >= min_gap * 0.999:
+            out.append((g0, g1))
+    out.sort()
+    merged = []
+    for g in out:
+        if merged and g[0] <= merged[-1][1] + 1.0:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], g[1]))
+        else:
+            merged.append(g)
+    return merged
 
 
 def _find_gutters(lines, lo, hi, cfg, max_cols=3):
     W = hi - lo
     if len(lines) < 6 or W <= 40:
         return []
-    wide_thresh = 0.55 * W
+    wide_thresh = 0.80 * W
     ivs = []
     for l in lines:
         b = l['bbox']
@@ -161,23 +191,9 @@ def _find_gutters(lines, lo, hi, cfg, max_cols=3):
     cands = _sub_gaps(ivs, lo, hi, cfg)
     if not cands:
         return []
-    cands.sort(key=lambda g: (-(g[1] - g[0]), g[0]))
-    gutters = [cands[0]]
-    if max_cols <= 2 or len(lines) < 12:
-        return gutters
-    best_extra = None
-    for g0, g1 in list(gutters):
-        left_ivs = [t for t in ivs if t[1] <= g0 + 0.5]
-        right_ivs = [t for t in ivs if t[0] >= g1 - 0.5]
-        for sub, slo, shi in ((left_ivs, lo, g0), (right_ivs, g1, hi)):
-            if len(sub) < 6 or shi - slo <= 40:
-                continue
-            for sg in _sub_gaps(sub, slo, shi, cfg, 0.14):
-                if best_extra is None or (sg[1] - sg[0]) > (best_extra[1] - best_extra[0]):
-                    best_extra = sg
-    if best_extra is not None:
-        gutters.append(best_extra)
-    return sorted(gutters)
+    if len(cands) > max_cols - 1:
+        cands = sorted(cands, key=lambda g: (-(g[1] - g[0]), g[0]))[:max_cols - 1]
+    return sorted(cands)
 
 def _simple_order(lines, cfg):
     ls = sorted(lines, key=lambda l: (l['bbox'][1], l['bbox'][0]))
@@ -290,28 +306,38 @@ def layout_document(doc, cfg):
         prev_unit = False
         for ln in ordered:
             unit = _starts_unit(ln.get('text'))
-            start_new = cur is None or prev_unit or bool(unit)
-            if not start_new and prev and prev.get('bbox') and ln.get('bbox'):
+            start_new = cur is None or bool(unit)
+            if cur is not None and prev is not None and prev.get('bbox') and ln.get('bbox'):
                 pb = prev['bbox']
                 lb = ln['bbox']
                 ps = float(prev.get('size') or body_size)
                 ls = float(ln.get('size') or body_size)
                 gap = lb[1] - pb[3]
-                if gap > max(1.5, cfg['block_gap_ratio'] * max(ps, ls)):
+                tight = gap <= max(1.5, cfg['block_gap_ratio'] * max(ps, ls))
+                sz_same = abs(ps - ls) <= 0.13 * max(ps, ls)
+                same_indent = (lb[0] >= pb[0] - 6.0) and (lb[0] - pb[0] <= 0.95 * max(ps, ls))
+                same_weight = bool(prev.get('bold')) == bool(ln.get('bold'))
+                if prev_unit == 'heading' and not start_new:
+                    strong = bool(prev.get('bold')) or ps >= 1.08 * body_size
+                    if not (strong and sz_same and tight and same_indent and same_weight):
+                        start_new = True
+                elif prev_unit == 'caption' and not start_new:
+                    prev_open = not re.search(r'[.!?\u3002\uff01\uff1f][ \t]*$', prev.get('text') or '')
+                    if not (prev_open and sz_same and tight and same_indent):
+                        start_new = True
+                elif prev_unit and not start_new:
                     start_new = True
-                elif abs(ps - ls) > 0.13 * max(ps, ls):
+                elif not start_new and not (tight and sz_same and same_indent):
                     start_new = True
-                elif lb[0] < pb[0] - 6.0:
-                    start_new = True
-                elif lb[0] - pb[0] > 0.95 * max(ps, ls):
-                    start_new = True
+            elif cur is not None and prev_unit:
+                start_new = True
             if start_new:
                 cur = {'page': pno, 'lines': [ln], 'hint': unit or ''}
                 page_blocks.append(cur)
             else:
                 cur['lines'].append(ln)
             prev = ln
-            prev_unit = bool(unit)
+            prev_unit = unit
         foots_sorted = sorted(foots, key=lambda l: ((l.get('bbox') or [0, 0, 0, 0])[1], (l.get('bbox') or [0, 0, 0, 0])[0]))
         for f in foots_sorted:
             page_blocks.append({'page': pno, 'lines': [f], 'hint': 'footnote'})

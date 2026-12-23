@@ -148,3 +148,52 @@
 | `run` 的 `--case` 读不出（非法 JSON 等） | 在 `change_log` 追加 `note`，按无 case 继续（仍用 `--pdf` 或尝试从 case 发现 PDF） |
 
 契约示例见 `assets/example_case.json`（自造虚构示例，非正式案例）。
+
+## 8. 问答字段与命令（增补）
+
+### result.json 问答字段（case 含问题时写入）
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `questions` | list | `{id, question, required, source}`，来自 case 的 questions 等键与 required_answers 必答集合 |
+| `answers` | list | 每条 `{id, question, status, answer, value, evidence_class, evidence[{page, block_id, bbox, quote, locator}], method, reason}`；`status` 为 `answered` / `undetermined` / `open`；`method` 为 `rule:<名称>`（自动）或 `attached`（经 attach/answer 写入） |
+| `open_questions` | list | 尚未回答且未标 undetermined 的问题 id；为空且自检通过时状态可为 `success` |
+
+- `evidence_class`：`direct`（原文直接陈述）、`inferred`（跨块/推导，建议写 `reason`）、`undetermined`（文档不回答，必须写 `reason` 且不得带 `answer`）。
+- answers 类契约字段别名（`answers`、`question_answers`、`answer_list`、`qa_answers`、`answer_map`）自动指向同一份答案列表；`attach` 合并答案后会刷新这些别名。
+- 存在 open 问题或 answers 字段为空时状态降为 `partial`；解决后自动升回 `success`。
+
+### `verify_result` 的 `answers` 检查（第 7 项）
+
+触发条件：case 含问题（questions 等键或 required_answers）或契约字段含 answers 别名；无问答案例仍为 6 项检查（共 23 项，有问答案例 24 项）。失败标签：
+
+| 标签 | 含义 |
+| --- | --- |
+| `answers must be a list of objects` | `answers` 不是对象列表 |
+| `answers[i]:id` | 缺少非空字符串 id |
+| `answers[i]:duplicate_id:<id>` | 同一 id 出现多次 |
+| `answers[i]:open` | 条目未回答（status 为 open 或缺少答案文本） |
+| `answers[i]:evidence_missing` | answered 但 evidence 不是非空列表 |
+| `answers[i]:evidence[j]:block_missing` | `block_id` 不在 parsed_document 中 |
+| `answers[i]:evidence[j]:page` | 页码不是 1..N 的整数 |
+| `answers[i]:evidence[j]:page_mismatch` | 页码与块所在页不一致 |
+| `answers[i]:evidence[j]:quote_not_found` | 引文规范化后不是块文本或全文的子串 |
+| `answers[i]:evidence[j]:no_quote_or_locator` | 只有 block_id/page 而无 quote，也无 locator 落点 |
+| `answers[i]:ungrounded` | 该条没有任何合格证据 |
+| `answers[i]:evidence_class` | `evidence_class` 不是 direct/inferred（undetermined 走专门分支） |
+| `answers[i]:evidence_class_missing` | `evidence_class` 为空且未写 `reason` |
+| `answers[i]:undetermined_with_answer` | undetermined 却带答案文本 |
+| `answers[i]:undetermined_reason_missing` | undetermined 未写 `reason` |
+| `missing_answers:<ids>` | 问题列表中的 id 没有对应答案条目 |
+| `status_success_with_open_questions` | `status: success` 却有 open 或缺失问题 |
+| `open_questions_with_success` | `open_questions` 非空却 `status: success` |
+| `contract_field_empty:<key>` | 契约字段为 answers 别名但值为空 |
+
+- 证据定位方式：带 `block_id` 时引文须在块文本中（page 若给须与块一致）；不带 `block_id` 时引文须在全文或块文本中；仅给 `locator` 时必须同时给出有效 `page`（1..N）或存在的 `block_id`；字符串形式的证据视为逐字引文。
+
+### CLI：`locate` 与 `answer`
+
+- `locate result.json --query 关键词 [--page n] [--top k] [--out f]`：输出 `{mode: query, query, terms, count, matches[{block_id, page, role, section_id, section_title, bbox, score, matched_terms, quote, block_chars}]}`；`--exact 引文 [--block id] [--page n]`：输出 `{mode: exact, query, terms: [], count, matches[...]}`（找不到时 `count: 0`，退出码仍为 0）。缺 `--query`/`--exact` 或目标不可读返回 2。
+- `answer result.json --id qN (--text 答案 --quote 引文 ... [--class direct|inferred] [--value v] | --block id [--page n] | --undetermined --reason 原因) [--allow-new] [--case case.json] [--require a,b] [--out f]`：输出 `{status, case_id, answered_id, open_questions, contract_gaps, result_verification, result_failed_checks, out}`。
+- `answer` 拒绝并返回 2（原文件不变）的情形：目标不是 `result.json`（`rpp.result.v1`）；缺 `--id`（且无法从唯一问题推断）；id 不在已知问题中且未加 `--allow-new`；`--quote` 未逐字出现在原文；`--block` 不存在或与 `--page` 不一致；回答缺少 `--text`；无 `--quote`/`--block` 证据；`--undetermined` 未给 `--reason`。
+- 虚构示例见 `assets/example_case.json`（含 3 个虚构问题）与 `assets/example_output.json`（问答字段节选，不代表官方评分）。

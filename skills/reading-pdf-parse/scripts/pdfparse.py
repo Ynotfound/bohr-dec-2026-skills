@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-'''reading-pdf-parse CLI: probe, extract, parse, verify, finalize, run, overview, attach, demo.'''
+'''reading-pdf-parse CLI: probe, extract, parse, verify, finalize, run, overview, attach, locate, answer, demo.'''
 import argparse
 import os
 import sys
@@ -123,7 +123,10 @@ def cmd_finalize(args):
     _print_json({'status': result.get('status'), 'case_id': result.get('case_id'),
                  'verification': result.get('verification', {}).get('summary'),
                  'result_verification': result.get('result_verification', {}).get('summary'),
-                 'contract_gaps': result.get('contract_gaps', []), 'out': args.out})
+                 'contract_gaps': result.get('contract_gaps', []),
+                 'questions': len(result.get('questions') or []),
+                 'answers_answered': sum(1 for a in (result.get('answers') or []) if a.get('status') == 'answered'),
+                 'open_questions': result.get('open_questions', []), 'out': args.out})
     return 0
 
 
@@ -187,6 +190,8 @@ def cmd_run(args):
     rpp_io.write_json(rp, result)
     pj, md = _write_parse_outputs(parsed, out_dir, 'reading.md')
     s = _summary(parsed)
+    s['parsed_status'] = parsed.get('status')
+    s['status'] = result.get('status')
     s['state_reason'] = result.get('state_reason')
     s['result_json'] = rp
     s['parsed_json'] = pj
@@ -194,6 +199,9 @@ def cmd_run(args):
     s['verification'] = result.get('verification', {}).get('summary')
     s['result_verification'] = result.get('result_verification', {}).get('summary')
     s['contract_gaps'] = result.get('contract_gaps', [])
+    s['questions'] = len(result.get('questions') or [])
+    s['answers_answered'] = sum(1 for a in (result.get('answers') or []) if a.get('status') == 'answered')
+    s['open_questions'] = result.get('open_questions', [])
     if err:
         s['error'] = err
     _print_json(s)
@@ -209,10 +217,110 @@ def cmd_attach(args):
     rpp_compose.attach(result, patch, case=case, require=extra, force=bool(args.force))
     out = args.out or args.result
     rpp_io.write_json(out, result)
+    rv = result.get('result_verification') or {}
     _print_json({'status': result.get('status'), 'case_id': result.get('case_id'),
                  'updated_keys': sorted(patch.keys()),
                  'contract_gaps': result.get('contract_gaps', []),
-                 'result_verification': (result.get('result_verification') or {}).get('summary'),
+                 'open_questions': result.get('open_questions', []),
+                 'result_verification': rv.get('summary'),
+                 'result_failed_checks': [c for c in rv.get('checks', []) if not c.get('passed')],
+                 'out': out})
+    return 0
+
+
+def _load_parsed_for_qa(path):
+    data = rpp_io.read_json(path)
+    if not isinstance(data, dict):
+        raise rpp_io.RppError('expected a parsed.json or result.json object')
+    pd = data.get('parsed_document')
+    if isinstance(pd, dict):
+        return data, pd
+    if data.get('schema') == rpp_io.SCHEMA_RESULT:
+        raise rpp_io.RppError('this result.json has no parsed_document; rerun run or finalize first')
+    return data, data
+
+
+def cmd_locate(args):
+    data, parsed = _load_parsed_for_qa(args.target)
+    if args.exact is not None:
+        found = rpp_compose.locate_quote(parsed, args.exact, page=args.page, block_id=args.block)
+        matches = [found] if found else []
+        out = {'mode': 'exact', 'query': args.exact, 'terms': [], 'count': len(matches), 'matches': matches}
+    else:
+        if not args.query:
+            raise rpp_io.RppError('locate needs --query TEXT (ranked search) or --exact TEXT (verbatim quote)')
+        matches = rpp_compose.locate_blocks(parsed, args.query, page=args.page, exact=False, top=args.top)
+        terms = sorted({t for m in matches for t in (m.get('matched_terms') or [])})
+        out = {'mode': 'query', 'query': args.query, 'terms': terms, 'count': len(matches), 'matches': matches}
+    if args.out:
+        rpp_io.write_json(args.out, out)
+    _print_json(out)
+    return 0
+
+
+def cmd_answer(args):
+    result = rpp_io.read_json(args.result)
+    if not isinstance(result, dict) or result.get('schema') != rpp_io.SCHEMA_RESULT:
+        raise rpp_io.RppError('answer expects a result.json object (schema rpp.result.v1)')
+    parsed = result.get('parsed_document') if isinstance(result.get('parsed_document'), dict) else {}
+    case = None
+    case_path = _resolve_case_path(args.case) if args.case else None
+    if case_path:
+        case = rpp_io.read_json(case_path)
+    questions = result.get('questions') if isinstance(result.get('questions'), list) else []
+    if not questions and case is not None:
+        found_qs = rpp_compose.discover_questions(case)
+        if found_qs:
+            questions = found_qs
+            result['questions'] = found_qs
+            if not result.get('answers'):
+                result['answers'] = rpp_compose.build_answers(found_qs, parsed)
+    known = [q.get('id') for q in questions if isinstance(q, dict) and q.get('id')]
+    qid = args.id
+    if qid is None and len(known) == 1:
+        qid = known[0]
+    if not qid:
+        raise rpp_io.RppError('answer needs --id ID (known ids: %s)' % (', '.join(str(x) for x in known) or 'none'))
+    if known and qid not in known and not args.allow_new:
+        raise rpp_io.RppError('unknown question id %s (known ids: %s); pass --allow-new to add a new question' % (qid, ', '.join(str(x) for x in known)))
+    evidence = []
+    for q in (args.quote or []):
+        found = rpp_compose.locate_quote(parsed, q, page=args.page, block_id=args.block)
+        if found is None:
+            raise rpp_io.RppError('quote not found verbatim in the parsed text; refusing to attach an ungrounded quote: %s' % str(q)[:80])
+        if found not in evidence:
+            evidence.append(found)
+    if args.block and not evidence:
+        e = rpp_compose._block_evidence(parsed, args.block)
+        if e is None:
+            raise rpp_io.RppError('block_id not found in parsed_document: %s' % args.block)
+        if args.page is not None and e.get('page') != args.page:
+            raise rpp_io.RppError('block %s is on page %s, not page %s' % (args.block, e.get('page'), args.page))
+        evidence.append(e)
+    if args.undetermined:
+        if not (args.reason or '').strip():
+            raise rpp_io.RppError('--undetermined requires --reason explaining why the document does not answer the question')
+        entry = {'id': qid, 'status': 'undetermined', 'answer': None, 'evidence_class': 'undetermined',
+                 'reason': args.reason}
+    else:
+        if not (args.text or '').strip():
+            raise rpp_io.RppError('answer needs --text (or --undetermined with --reason)')
+        if not evidence:
+            raise rpp_io.RppError('answer needs grounded evidence: pass --quote TEXT (verbatim) or --block BLOCK_ID')
+        entry = {'id': qid, 'answer': args.text, 'evidence': evidence, 'evidence_class': args.cls,
+                 'reason': args.reason}
+        if args.value is not None:
+            entry['value'] = args.value
+    extra = [x.strip() for x in (args.require or '').split(',') if x.strip()]
+    rpp_compose.attach(result, {'answers': [entry]}, case=case, require=extra)
+    out = args.out or args.result
+    rpp_io.write_json(out, result)
+    rv = result.get('result_verification') or {}
+    _print_json({'status': result.get('status'), 'case_id': result.get('case_id'), 'answered_id': qid,
+                 'open_questions': result.get('open_questions', []),
+                 'contract_gaps': result.get('contract_gaps', []),
+                 'result_verification': rv.get('summary'),
+                 'result_failed_checks': [c for c in rv.get('checks', []) if not c.get('passed')],
                  'out': out})
     return 0
 
@@ -292,6 +400,31 @@ def build_parser():
     p.add_argument('target')
     p.add_argument('--out', default=None)
     p.set_defaults(func=cmd_overview)
+    p = sub.add_parser('locate', help='find evidence blocks or a verbatim quote in parsed.json or result.json')
+    p.add_argument('target')
+    p.add_argument('--query', default=None, help='search terms: words and CJK bigrams')
+    p.add_argument('--exact', default=None, help='find this verbatim quote')
+    p.add_argument('--page', type=int, default=None)
+    p.add_argument('--block', default=None, help='restrict --exact to this block id')
+    p.add_argument('--top', type=int, default=5)
+    p.add_argument('--out', default=None)
+    p.set_defaults(func=cmd_locate)
+    p = sub.add_parser('answer', help='attach one grounded (or undetermined) answer to result.json')
+    p.add_argument('result')
+    p.add_argument('--id', default=None)
+    p.add_argument('--text', default=None)
+    p.add_argument('--quote', action='append', default=None, help='verbatim quote that must exist in parsed text (repeatable)')
+    p.add_argument('--block', default=None)
+    p.add_argument('--page', type=int, default=None)
+    p.add_argument('--class', dest='cls', default=None, choices=['direct', 'inferred'])
+    p.add_argument('--value', default=None)
+    p.add_argument('--reason', default=None)
+    p.add_argument('--undetermined', action='store_true')
+    p.add_argument('--allow-new', action='store_true')
+    p.add_argument('--case', default=None)
+    p.add_argument('--require', default=None)
+    p.add_argument('--out', default=None)
+    p.set_defaults(func=cmd_answer)
     p = sub.add_parser('demo', help='generate synthetic PDFs, compare with a naive baseline, write report')
     p.add_argument('--out-dir', default=None)
     p.add_argument('--quiet', action='store_true')

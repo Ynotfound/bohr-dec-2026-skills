@@ -2,10 +2,17 @@
  "_note": "Fictional self-test example for reading-pdf-parse; not an official case and not a prepared answer.",
  "case_id": "example-fictional-001",
  "pdf": "two_col.pdf",
- "task": "Parse the supplied research PDF and report front matter, sections, tables, figures, captions, equations, references, evidence locations and uncertainties.",
+ "task": "Parse the supplied research PDF, report front matter, sections, tables, figures, captions, equations, references, evidence locations and uncertainties, and answer the reading questions with grounded evidence.",
  "output_contract": {
-  "fields": ["title", "authors", "affiliations", "abstract", "keywords", "sections", "tables", "figures", "equations", "captions", "references", "full_text", "evidence", "uncertainty", "status", "change_log"]
+  "fields": ["title", "authors", "affiliations", "abstract", "keywords", "sections", "tables", "figures", "equations", "captions", "references", "full_text", "evidence", "uncertainty", "status", "change_log", "answers"]
  },
- "usage": "python3 -B scripts/pdfparse.py demo --out-dir /app/work/demo && python3 -B scripts/pdfparse.py run --case assets/example_case.json --pdf /app/work/demo/two_col.pdf --out-dir /app/work/example-out && python3 -B scripts/pdfparse.py overview /app/work/example-out/result.json",
+ "questions": [
+  {"id": "q1", "question": "How many pages does the document have?", "required": true},
+  {"id": "q2", "question": "How many references are listed?", "required": true},
+  {"id": "q3", "question": "Who is the corresponding author?", "required": true}
+ ],
+ "required_answers": ["q1", "q2", "q3"],
+ "usage": "python3 -B scripts/pdfparse.py demo --out-dir /app/work/demo && python3 -B scripts/pdfparse.py run --case assets/example_case.json --pdf /app/work/demo/two_col.pdf --out-dir /app/work/example-out && python3 -B scripts/pdfparse.py overview /app/work/example-out/result.json && python3 -B scripts/pdfparse.py locate /app/work/example-out/result.json --query corresponding author && python3 -B scripts/pdfparse.py answer /app/work/example-out/result.json --id q3 --undetermined --reason 'the fictional fixture names no corresponding author'",
+ "_qa_note": "Fictional QA example: run answers objective questions by rule (q1 page_count, q2 reference_count); unmatched questions stay open and keep status partial until locate/answer attaches a grounded answer (verbatim quote or real block_id) or marks the question undetermined with a reason. See assets/example_output.json for a fictional excerpt of the QA fields.",
  "_attach_note": "Fictional self-test hint: a requested contract field with no computed value is listed in contract_gaps; fill it from evidence with python3 -B scripts/pdfparse.py attach result.json --patch patch.json [--force] and re-run verify."
 }

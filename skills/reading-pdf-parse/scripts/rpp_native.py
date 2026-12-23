@@ -42,7 +42,70 @@ GLYPH_MAP = {
     'fl': 'fl', 'ff': 'ff', 'ffi': 'ffi', 'ffl': 'ffl', 'nbspace': ' ', 'Euro': chr(0x20ac),
     'copyright': chr(0xa9), 'registered': chr(0xae), 'trademark': chr(0x2122),
     'quotedblleft': chr(0x201c), 'quotedblright': chr(0x201d),
+    'quotesinglbase': chr(0x201a), 'quotedblbase': chr(0x201e), 'guillemotleft': chr(0xab),
+    'guillemotright': chr(0xbb), 'guilsinglleft': chr(0x2039), 'guilsinglright': chr(0x203a),
+    'exclamdown': chr(0xa1), 'questiondown': chr(0xbf), 'cent': chr(0xa2), 'sterling': chr(0xa3),
+    'yen': chr(0xa5), 'fraction': chr(0x2044), 'onehalf': chr(0xbd), 'onequarter': chr(0xbc),
+    'threequarters': chr(0xbe), 'florin': chr(0x192), 'circumflex': chr(0x2c6), 'tilde': chr(0x2dc),
+    'macron': chr(0xaf), 'breve': chr(0x2d8), 'dotaccent': chr(0x2d9), 'dieresis': chr(0xa8),
+    'ring': chr(0x2da), 'cedilla': chr(0xb8), 'hungarumlaut': chr(0x2dd), 'ogonek': chr(0x2db),
+    'caron': chr(0x2c7), 'perthousand': chr(0x2030), 'minute': chr(0x2032), 'second': chr(0x2033),
+    'dotlessi': chr(0x131), 'germandbls': chr(0xdf), 'AE': chr(0xc6), 'ae': chr(0xe6), 'OE': chr(0x152),
+    'oe': chr(0x153), 'Oslash': chr(0xd8), 'oslash': chr(0xf8), 'Lslash': chr(0x141), 'lslash': chr(0x142),
+    'ordfeminine': chr(0xaa), 'ordmasculine': chr(0xba), 'logicalnot': chr(0xac), 'brokenbar': chr(0xa6),
+    'currency': chr(0xa4), 'twosuperior': chr(0xb2), 'threesuperior': chr(0xb3), 'onesuperior': chr(0xb9),
+    'sfthyphen': '-',
+    'aacute': chr(0xe1), 'agrave': chr(0xe0), 'acircumflex': chr(0xe2), 'adieresis': chr(0xe4),
+    'atilde': chr(0xe3), 'aring': chr(0xe5), 'ccedilla': chr(0xe7), 'eacute': chr(0xe9), 'egrave': chr(0xe8),
+    'ecircumflex': chr(0xea), 'edieresis': chr(0xeb), 'iacute': chr(0xed), 'igrave': chr(0xec),
+    'icircumflex': chr(0xee), 'idieresis': chr(0xef), 'ntilde': chr(0xf1), 'oacute': chr(0xf3),
+    'ograve': chr(0xf2), 'ocircumflex': chr(0xf4), 'odieresis': chr(0xf6), 'otilde': chr(0xf5),
+    'uacute': chr(0xfa), 'ugrave': chr(0xf9), 'ucircumflex': chr(0xfb), 'udieresis': chr(0xfc),
+    'yacute': chr(0xfd), 'ydieresis': chr(0xff), 'Aacute': chr(0xc1), 'Agrave': chr(0xc0),
+    'Acircumflex': chr(0xc2), 'Adieresis': chr(0xc4), 'Atilde': chr(0xc3), 'Aring': chr(0xc5),
+    'Ccedilla': chr(0xc7), 'Eacute': chr(0xc9), 'Egrave': chr(0xc8), 'Ecircumflex': chr(0xca),
+    'Edieresis': chr(0xcb), 'Iacute': chr(0xcd), 'Ntilde': chr(0xd1), 'Oacute': chr(0xd3),
+    'Odieresis': chr(0xd6), 'Otilde': chr(0xd5), 'Uacute': chr(0xda), 'Udieresis': chr(0xdc),
+    'arrowright': chr(0x2192), 'arrowleft': chr(0x2190), 'arrowup': chr(0x2191), 'arrowdown': chr(0x2193),
+    'lessequal': chr(0x2264), 'greaterequal': chr(0x2265), 'notequal': chr(0x2260),
+    'approxequal': chr(0x2248), 'infinity': chr(0x221e), 'proportional': chr(0x221d),
+    'element': chr(0x2208), 'summation': chr(0x2211), 'product': chr(0x220f), 'integral': chr(0x222b),
+    'radical': chr(0x221a), 'partialdiff': chr(0x2202), 'nabla': chr(0x2207), 'therefore': chr(0x2234),
+    'epsilon': chr(0x3b5), 'zeta': chr(0x3b6), 'eta': chr(0x3b7), 'theta': chr(0x3b8), 'iota': chr(0x3b9),
+    'kappa': chr(0x3ba), 'lambda': chr(0x3bb), 'nu': chr(0x3bd), 'xi': chr(0x3be), 'rho': chr(0x3c1),
+    'tau': chr(0x3c4), 'upsilon': chr(0x3c5), 'phi': chr(0x3c6), 'chi': chr(0x3c7), 'psi': chr(0x3c8),
+    'Gamma': chr(0x393), 'Theta': chr(0x398), 'Lambda': chr(0x39b), 'Xi': chr(0x39e), 'Pi': chr(0x3a0),
+    'Upsilon': chr(0x3a5), 'Phi': chr(0x3a6), 'Psi': chr(0x3a8), 'phi1': chr(0x3d5), 'theta1': chr(0x3d1),
+    'sigma1': chr(0x3c2), 'omega1': chr(0x3d6), 'epsilon1': chr(0x3f5), 'Upsilon1': chr(0x3d2),
 }
+
+_GREEK_LO = [0x3b1, 0x3b2, 0x3c7, 0x3b4, 0x3b5, 0x3c6, 0x3b3, 0x3b7, 0x3b9, 0x3d5, 0x3ba, 0x3bb,
+             0x3bc, 0x3bd, 0x3bf, 0x3c0, 0x3b8, 0x3c1, 0x3c3, 0x3c4, 0x3c5, 0x3d6, 0x3c9, 0x3be, 0x3c8, 0x3b6]
+_GREEK_UP = [0x391, 0x392, 0x3a7, 0x394, 0x395, 0x3a6, 0x393, 0x397, 0x399, 0x3d1, 0x39a, 0x39b,
+             0x39c, 0x39d, 0x39f, 0x3a0, 0x398, 0x3a1, 0x3a3, 0x3a4, 0x3a5, 0x3d2, 0x3a9, 0x39e, 0x3a8, 0x396]
+SYMBOL_MAP = dict([(0x61 + i, chr(c)) for i, c in enumerate(_GREEK_LO)] +
+                  [(0x41 + i, chr(c)) for i, c in enumerate(_GREEK_UP)] +
+                  [(0x30, chr(0x2208)), (0xb1, chr(0xb1)), (0xb4, chr(0xd7)), (0xb8, chr(0xf7)),
+                   (0xa3, chr(0x2264)), (0xb3, chr(0x2265)), (0x2d, chr(0x2212))])
+
+
+def glyph_unicode(name):
+    '''Map a PDF glyph name (Differences array) to unicode text; None when unrecognized.'''
+    if not isinstance(name, str) or not name:
+        return None
+    if name in GLYPH_MAP:
+        return GLYPH_MAP[name]
+    n = name.split('.', 1)[0]
+    if n in GLYPH_MAP:
+        return GLYPH_MAP[n]
+    if len(n) == 1:
+        return n
+    m = re.fullmatch(r'uni([0-9A-Fa-f]{4,6})', n) or re.fullmatch(r'u([0-9A-Fa-f]{4,6})', n)
+    if m:
+        cp = int(m.group(1), 16)
+        if 0 < cp <= 0x10ffff and not (0xd800 <= cp <= 0xdfff):
+            return chr(cp)
+    return None
 
 class Parser:
     '''Recursive-descent parser for PDF object syntax and content-stream operands.'''
@@ -623,9 +686,14 @@ class NativePdf:
                         if isinstance(item, (int, float)):
                             code = int(item)
                         elif isinstance(item, str):
-                            if str(item) in GLYPH_MAP:
-                                font['diff'][code] = GLYPH_MAP[str(item)]
+                            g = glyph_unicode(str(item))
+                            if g is not None:
+                                font['diff'][code] = g
+                            elif re.fullmatch(r'[A-Za-z][A-Za-z0-9_.]{1,40}', str(item)):
+                                font['diff'][code] = None
                             code += 1
+            if not font['diff'] and 'symbol' in font['name'].lower() and font['base_enc'] == 'cp1252':
+                font['diff'].update(SYMBOL_MAP)
             fc = self.resolve(fd.get('FirstChar'))
             ws = self.resolve(fd.get('Widths'))
             if isinstance(fc, (int, float)) and isinstance(ws, list):
@@ -732,6 +800,9 @@ def interpret_content(data, fonts, box, state0=None, xobjects=None, depth=0):
                     garbled = True
                 elif code in diff:
                     ch = diff[code]
+                    if ch is None:
+                        ch = chr(0xfffd)
+                        garbled = True
                 else:
                     try:
                         ch = bytes([code & 255]).decode(base_enc)

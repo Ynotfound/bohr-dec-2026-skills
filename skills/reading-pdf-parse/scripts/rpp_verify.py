@@ -1,5 +1,6 @@
 '''Verification for reading-pdf-parse: structural self-checks of parsed documents and final results.'''
 import math
+import re
 import rpp_io
 
 ALLOWED_ROLES = {'title', 'authors', 'affiliation', 'abstract', 'keywords', 'heading', 'body', 'caption',
@@ -246,6 +247,143 @@ def verify_parsed(parsed):
     return {'ok': summ['failed'] == 0, 'scope': 'parsed', 'checks': checks, 'summary': summ}
 
 
+ANSWER_FIELD_NAMES = {'answers', 'required_answers', 'question_answers', 'answer_list', 'qa_answers', 'answer_map'}
+QUESTION_FIELD_NAMES = {'questions', 'question_list', 'question_items', 'qa', 'qa_list', 'queries', 'asks', 'reading_questions', 'answer_questions', 'question_set', 'research_questions'}
+
+
+def _vnorm(k):
+    return re.sub(r'[^a-z0-9]+', '_', str(k).strip().lower()).strip('_')
+
+
+def answers_check_needed(result, contract_keys=None, case=None):
+    if result.get('answers') or result.get('questions') or result.get('open_questions'):
+        return True
+    for k in (contract_keys or []):
+        if _vnorm(k) in ANSWER_FIELD_NAMES:
+            return True
+    if isinstance(case, dict):
+        stack = [(case, 0)]
+        seen = set()
+        while stack:
+            node, depth = stack.pop()
+            if depth > 4 or not isinstance(node, (dict, list)) or id(node) in seen:
+                continue
+            seen.add(id(node))
+            items = list(node.items()) if isinstance(node, dict) else [(None, v) for v in node]
+            for k, v in items:
+                if k is not None and _vnorm(k) in QUESTION_FIELD_NAMES and v:
+                    return True
+                if isinstance(v, (dict, list)):
+                    stack.append((v, depth + 1))
+    return False
+
+
+def verify_answers(result, contract_keys=None):
+    '''Check that answers are grounded: verbatim quotes inside existing blocks, valid pages, honest undetermined.'''
+    ans = result.get('answers')
+    if ans is None:
+        ans = []
+    if not isinstance(ans, list) or any(not isinstance(a, dict) for a in ans):
+        return _check('answers', False, 'answers must be a list of objects')
+    qs = result.get('questions') if isinstance(result.get('questions'), list) else []
+    qids = [q.get('id') for q in qs if isinstance(q, dict) and q.get('id')]
+    pd = result.get('parsed_document') if isinstance(result.get('parsed_document'), dict) else {}
+    pblocks = {b.get('id'): b for b in (pd.get('blocks') or []) if isinstance(b, dict)}
+    pages = result.get('pages') if isinstance(result.get('pages'), list) else []
+    npages = len(pages)
+    norm_full = rpp_io.norm_ws(result.get('full_text') or pd.get('full_text') or '')
+    bad = []
+    seen = []
+    grounded = 0
+    open_ids = []
+    for i, a in enumerate(ans):
+        tag = 'answers[%d]' % i
+        aid = a.get('id')
+        if not isinstance(aid, str) or not aid.strip():
+            bad.append(tag + ':id')
+            continue
+        if aid in seen:
+            bad.append(tag + ':duplicate_id:' + aid)
+        seen.append(aid)
+        cls = a.get('evidence_class')
+        status = a.get('status')
+        txt = a.get('answer')
+        if txt is None:
+            txt = a.get('value')
+        has_txt = txt is not None and str(txt).strip() != ''
+        if cls == 'undetermined' or status == 'undetermined':
+            if has_txt:
+                bad.append(tag + ':undetermined_with_answer')
+            if not str(a.get('reason') or '').strip():
+                bad.append(tag + ':undetermined_reason_missing')
+            continue
+        if cls not in (None, 'direct', 'inferred'):
+            bad.append(tag + ':evidence_class')
+        if status == 'open' or not has_txt:
+            bad.append(tag + ':open')
+            open_ids.append(aid)
+            continue
+        if cls is None and not str(a.get('reason') or '').strip():
+            bad.append(tag + ':evidence_class_missing')
+        ev = a.get('evidence')
+        if not isinstance(ev, list) or not ev:
+            bad.append(tag + ':evidence_missing')
+            continue
+        item_ok = False
+        for j, item in enumerate(ev):
+            et = tag + ':evidence[%d]' % j
+            if isinstance(item, str):
+                item = {'quote': item}
+            if not isinstance(item, dict):
+                bad.append(et + ':shape')
+                continue
+            bid = item.get('block_id')
+            p = item.get('page')
+            quote = item.get('quote')
+            if quote is None:
+                quote = item.get('text')
+            loc = item.get('locator')
+            if bid is not None and pblocks and bid not in pblocks:
+                bad.append(et + ':block_missing')
+                continue
+            if p is not None and (not isinstance(p, int) or isinstance(p, bool) or p < 1 or (npages and p > npages)):
+                bad.append(et + ':page')
+                continue
+            if bid is not None and p is not None and bid in pblocks and pblocks[bid].get('page') != p:
+                bad.append(et + ':page_mismatch')
+                continue
+            if quote is not None and str(quote).strip():
+                nq = rpp_io.norm_ws(str(quote))
+                ref = rpp_io.norm_ws(pblocks[bid].get('text') or '') if (bid is not None and bid in pblocks) else norm_full
+                if nq and nq in ref:
+                    item_ok = True
+                else:
+                    bad.append(et + ':quote_not_found')
+            elif loc and (bid is not None or p is not None):
+                item_ok = True
+            else:
+                bad.append(et + ':no_quote_or_locator')
+        if item_ok:
+            grounded += 1
+        else:
+            bad.append(tag + ':ungrounded')
+    missing = [q for q in qids if q not in seen]
+    if missing:
+        bad.append('missing_answers:' + ','.join(str(x) for x in missing[:8]))
+    open_ids.extend([q for q in qids if q not in seen and q not in open_ids])
+    if result.get('status') == 'success' and open_ids:
+        bad.append('status_success_with_open_questions')
+    st_open = result.get('open_questions')
+    if isinstance(st_open, list) and st_open and result.get('status') == 'success':
+        bad.append('open_questions_with_success')
+    for k in (contract_keys or []):
+        if _vnorm(k) in ANSWER_FIELD_NAMES:
+            v = result.get(k)
+            if v is None or (isinstance(v, (list, dict)) and len(v) == 0):
+                bad.append('contract_field_empty:' + str(k))
+    return _check('answers', not bad, 'answers=%d grounded=%d open=%d bad=%s' % (len(ans), grounded, len(open_ids), bad[:10]))
+
+
 def verify_result(result, contract_keys=None, case=None):
     '''Check a finalized result.json against the contract and embedded verification.'''
     if not isinstance(result, dict):
@@ -298,5 +436,7 @@ def verify_result(result, contract_keys=None, case=None):
                 if bb is not None and not (isinstance(bb, list) and len(bb) == 4 and all(_num(v) for v in bb)):
                     ev_bad.append('evidence[%d]:bbox' % i)
     checks.append(_check('evidence_links', not ev_bad, 'items=%s bad=%s' % (len(ev) if isinstance(ev, list) else None, ev_bad[:8])))
+    if answers_check_needed(result, contract_keys, case):
+        checks.append(verify_answers(result, contract_keys))
     summ = _summary(checks)
     return {'ok': summ['failed'] == 0, 'scope': 'result', 'checks': checks, 'summary': summ}

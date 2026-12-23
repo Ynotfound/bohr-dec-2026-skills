@@ -8,7 +8,7 @@ from pathlib import Path
 SCHEMA_EXTRACT = 'rpp.extract.v1'
 SCHEMA_PARSE = 'rpp.parsed.v1'
 SCHEMA_RESULT = 'rpp.result.v1'
-TOOL = 'reading-pdf-parse 1.1'
+TOOL = 'reading-pdf-parse 1.2'
 
 class RppError(Exception):
     '''Readable, user-facing failure.'''

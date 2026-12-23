@@ -1,0 +1,123 @@
+{
+  "case_id": "SYN-NOVELTY-001",
+  "task": "对校园微电网概率负荷预测设想做选题与创新性评估（虚构合成样例，仅用于演示接口与算法）。",
+  "proposal": {
+    "title": "面向校园微电网的轻量级概率负荷预测",
+    "question": "在校园微电网 15 分钟负荷数据上，与持久性基线和 LSTM 基线相比，加入稀疏注意力模块是否能把 24 小时分位数预测的 pinball loss 降低至少 8%？",
+    "object": "校园微电网 15 分钟负荷序列（3 个校区、两年）",
+    "variables": "pinball loss、24 小时分位数预测校准误差",
+    "baseline": "持久性基线（persistence）与 LSTM 基线",
+    "expected_outcome": "相对 LSTM 基线 pinball loss 降低至少 8%",
+    "claims": [
+      {
+        "id": "C1",
+        "type": "method",
+        "text": "提出稀疏注意力模块用于概率负荷预测",
+        "evidence": [
+          {"source": "S01", "locator": "sec3.2", "quote": "pinball loss 相对 LSTM 基线降低 11%", "field": "pinball_loss_improvement"},
+          {"source": "S01", "locator": "sec3.2", "quote": "稀疏注意力将 pinball loss 降低 12%", "field": "latency_reduction"},
+          {"source": "S99", "locator": "p.5", "quote": "稀疏注意力在公开基准上达到最优", "field": "benchmark_rank"}
+        ]
+      },
+      {"id": "C2", "type": "scenario_transfer", "text": "首次将稀疏注意力应用于校园微电网 15 分钟负荷预测"},
+      {"id": "C3", "type": "data", "text": "构建首个校园微电网 15 分钟分辨率公开负荷数据集"},
+      {
+        "id": "C4",
+        "type": "conclusion_revision",
+        "text": "修正稀疏注意力在高噪声负荷上必然提升精度的结论",
+        "evidence": [
+          {"source": "S05", "locator": "abstract", "quote": "稀疏注意力相对持久性基线没有显著提升", "field": "pinball_loss_improvement"},
+          {"source": "S06", "locator": "abstract", "quote": "稀疏注意力在含噪声负荷上仍显著提升", "field": "pinball_loss_improvement"}
+        ]
+      },
+      {"id": "C5", "type": "method", "text": "提出量子退火优化分位数损失的方法"},
+      {"id": "C6", "type": "scenario_transfer", "text": "提升模型可解释性以支持调度员决策"},
+      {"id": "C7", "type": "method", "text": ""}
+    ],
+    "premises": [
+      {
+        "id": "P1", "category": "data", "text": "校园微电网15分钟负荷数据可直接获取",
+        "evidence": [{"source": "S04", "locator": "sec1", "quote": "公开校园微电网15分钟分辨率负荷数据", "field": "data_availability"}]
+      },
+      {"id": "P2", "category": "compute", "status": "assumption", "text": "单张 16GB GPU 可在 48 小时内完成 3 个校区训练"},
+      {"id": "P3", "category": "time", "text": "项目周期 6 个月覆盖数据审批与 3 轮实验"},
+      {
+        "id": "P4", "category": "personnel", "text": "团队具备概率预测与注意力模型开发经验",
+        "evidence": [{"source": "S02", "locator": "sec4", "quote": "本团队此前完成校园微电网 TCN 预测与部署", "field": "team_experience"}]
+      },
+      {"id": "P5", "category": "experimental", "text": "假设无需现场传感器即可完成验证"},
+      {
+        "id": "P6", "category": "personnel", "status": "supported", "text": "已有标注人员可在 2 周内完成数据清洗",
+        "evidence": [{"source": "S01", "locator": "sec3.3", "quote": "训练时间缩短 30%", "field": "training_clock"}]
+      }
+    ]
+  },
+  "scope": {
+    "include_keywords": ["微电网", "负荷"],
+    "exclude_keywords": ["居民楼"],
+    "date_range": "2019-2026"
+  },
+  "sources": [
+    {
+      "id": "S01", "title": "稀疏注意力概率负荷预测方法", "year": "2021",
+      "text": "我们在区域电网小时级负荷上提出稀疏注意力模块，并采用分位数损失进行概率预测。实验显示 pinball loss 相对 LSTM 基线降低 11%。",
+      "fields": {"task": "区域电网小时级概率负荷预测", "method": "稀疏注意力模块 + 分位数损失", "data": "区域电网小时级负荷", "evaluation": "pinball loss", "conclusion": "相对 LSTM 基线降低 11%"},
+      "passages": [
+        {"id": "R01", "locator": "sec3.2", "quote": "pinball loss 相对 LSTM 基线降低 11%", "field": "pinball_loss_improvement"},
+        {"id": "R02", "locator": "sec2.1", "quote": "提出稀疏注意力模块", "field": "method"}
+      ]
+    },
+    {
+      "id": "S02", "title": "校园微电网 TCN 短期负荷预测", "year": "2022",
+      "text": "针对校园微电网，使用时间卷积网络 TCN 做确定性点预测，未涉及注意力机制与概率分位数输出。本团队此前完成校园微电网 TCN 预测与部署。",
+      "fields": {"task": "校园微电网短期负荷预测", "method": "时间卷积网络 TCN（点预测）", "data": "校园微电网 15 分钟负荷", "evaluation": "RMSE", "conclusion": "点预测误差降低"},
+      "passages": [
+        {"id": "R03", "locator": "sec1", "quote": "使用时间卷积网络 TCN 做确定性点预测", "field": "method"},
+        {"id": "R04", "locator": "sec4", "quote": "本团队此前完成校园微电网 TCN 预测与部署", "field": "team_experience"}
+      ]
+    },
+    {
+      "id": "S03", "title": "公开校园微电网小时级负荷数据", "year": "2020",
+      "text": "发布小时级校园微电网负荷数据集，覆盖两个校区一年。",
+      "fields": {"task": "发布负荷数据集", "data": "小时级校园微电网负荷", "evaluation": "不适用", "conclusion": "数据集可公开获取"},
+      "passages": [{"id": "R05", "locator": "sec1", "quote": "发布小时级校园微电网负荷数据集", "field": "data"}]
+    },
+    {
+      "id": "S04", "title": "校园微电网15分钟分辨率公开负荷数据集", "year": "2023",
+      "text": "公开校园微电网15分钟分辨率负荷数据，覆盖 3 个校区、两年，可直接下载。分位数预测任务可直接使用该数据构建 24 小时预测窗口。",
+      "fields": {"task": "数据发布与预测任务构建", "method": "无（数据资源）", "data": "校园微电网15分钟、3校区、两年", "evaluation": "覆盖范围与可获取性", "conclusion": "公开可下载"},
+      "passages": [
+        {"id": "R06", "locator": "sec1", "quote": "公开校园微电网15分钟分辨率负荷数据", "field": "data"},
+        {"id": "R07", "locator": "sec3", "quote": "分位数预测任务可直接使用该数据构建 24 小时预测窗口", "field": "task"}
+      ]
+    },
+    {
+      "id": "S05", "title": "高噪声负荷上稀疏注意力的负结果", "year": "2024",
+      "text": "在高噪声负荷序列上，稀疏注意力相对持久性基线没有显著提升，pinball loss 改善仅 1%，且在不同随机种子间不稳定。",
+      "fields": {"task": "高噪声负荷概率预测", "method": "稀疏注意力", "data": "高噪声负荷序列", "evaluation": "pinball loss 改善", "conclusion": "无显著提升且不稳定"},
+      "passages": [{"id": "R08", "locator": "abstract", "quote": "稀疏注意力相对持久性基线没有显著提升", "field": "pinball_loss_improvement"}]
+    },
+    {
+      "id": "S06", "title": "稀疏注意力在噪声负荷上的改进", "year": "2025",
+      "text": "稀疏注意力在含噪声负荷上仍显著提升，pinball loss 改善 9%。",
+      "fields": {"task": "含噪声负荷预测", "method": "稀疏注意力", "data": "含噪声负荷", "evaluation": "pinball loss 改善", "conclusion": "改善 9%"},
+      "passages": [{"id": "R09", "locator": "abstract", "quote": "稀疏注意力在含噪声负荷上仍显著提升", "field": "pinball_loss_improvement"}]
+    },
+    {
+      "id": "S07", "title": "联邦学习跨建筑负荷迁移训练", "year": "2022",
+      "text": "提出联邦学习跨建筑负荷迁移训练，用于居民楼负荷预测。",
+      "fields": {"task": "居民楼负荷预测", "method": "联邦学习迁移", "data": "居民楼负荷", "evaluation": "RMSE", "conclusion": "跨建筑迁移有效"},
+      "passages": [{"id": "R10", "locator": "sec2", "quote": "提出联邦学习跨建筑负荷迁移训练", "field": "method"}]
+    },
+    {
+      "id": "S08", "title": "气象因素对光伏出力影响分析", "year": "2019",
+      "text": "讨论温度与云量对光伏出力的影响，采用回归分析。",
+      "fields": {"task": "光伏出力影响因素", "method": "回归分析", "data": "气象与光伏出力", "evaluation": "拟合优度", "conclusion": "云量影响最大"},
+      "passages": []
+    }
+  ],
+  "output_contract": {
+    "format": "json",
+    "required_fields": ["case_id", "status", "research_question", "comparison_matrix", "evidence_matrix", "novelty_assessment", "conflicts", "feasibility", "uncertainties", "summary"]
+  }
+}

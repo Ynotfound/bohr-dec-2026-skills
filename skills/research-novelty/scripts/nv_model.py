@@ -1,0 +1,582 @@
+"""Schema-tolerant normalization for research-novelty case inputs.
+
+Accepts dict/list layouts and common field aliases (English and Chinese).
+Every guess is recorded in mapping/issues; nothing is invented silently.
+"""
+import json
+import re
+
+class InputError(Exception):
+    pass
+
+
+def _issue(code, detail, refs=None):
+    return {"code": code, "detail": detail, "refs": list(refs or [])}
+
+
+def load_json(path):
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+    except OSError as exc:
+        raise InputError("cannot read input file: %s" % (exc.strerror or exc)) from None
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise InputError("input file is not valid UTF-8 text: %s" % exc) from None
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise InputError("invalid JSON at line %d column %d: %s" % (exc.lineno, exc.colno, exc.msg)) from None
+
+
+def _txt(value):
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, list):
+        parts = [_txt(x) for x in value]
+        return "，".join(p for p in parts if p)
+    return ""
+
+
+def _first(d, keys):
+    if not isinstance(d, dict):
+        return None
+    for k in keys:
+        if k in d and d[k] not in (None, ""):
+            return d[k]
+    return None
+
+
+def _pick(d, keys):
+    if not isinstance(d, dict):
+        return None, None
+    for k in keys:
+        if k in d and d[k] not in (None, ""):
+            return k, d[k]
+    return None, None
+
+
+def _norm_ref(ref):
+    if isinstance(ref, str):
+        s = ref.strip()
+        if not s:
+            return None
+        return {"source": s, "locator": "", "quote": "", "field": "",
+                "polarity_raw": None, "contradicts": "", "note": ""}
+    if isinstance(ref, dict):
+        src = _txt(_first(ref, ("source", "source_id", "sourceId", "ref", "record", "record_id",
+                                "doc", "document", "paper", "paper_id", "id")))
+        loc = _txt(_first(ref, ("locator", "location", "where", "section", "page", "pages",
+                                "passage_id", "anchor", "span")))
+        quote = _txt(_first(ref, ("quote", "text", "excerpt", "passage", "evidence_text",
+                                  "snippet", "content")))
+        field = _txt(_first(ref, ("field", "metric", "aspect", "dimension", "claim_field", "indicator")))
+        pol = _first(ref, ("polarity", "direction", "stance", "sign"))
+        if pol is None and isinstance(ref.get("supports"), (bool, str, int)):
+            pol = ref.get("supports")
+        contra_raw = _first(ref, ("contradicts", "contradict", "opposes", "conflicts_with"))
+        contra = "" if isinstance(contra_raw, bool) else _txt(contra_raw)
+        note = _txt(_first(ref, ("note", "reason", "comment", "remark")))
+        return {"source": src, "locator": loc, "quote": quote, "field": field,
+                "polarity_raw": pol, "contradicts": contra, "note": note}
+    return None
+
+
+def _refs(raw):
+    if raw is None or raw == "":
+        return []
+    if isinstance(raw, (str, dict)):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for item in raw:
+        r = _norm_ref(item)
+        if r is not None:
+            out.append(r)
+    return out
+
+
+def _keywords(value):
+    if value is None:
+        return []
+    items = []
+    if isinstance(value, str):
+        items = re.split(r"[,，;；\n]+", value)
+    elif isinstance(value, list):
+        for x in value:
+            if isinstance(x, str):
+                items.extend(re.split(r"[,，;；\n]+", x))
+            elif isinstance(x, dict):
+                items.append(_txt(_first(x, ("term", "keyword", "text", "criterion", "rule", "name"))))
+    elif isinstance(value, dict):
+        items = [str(k) for k in value.keys()]
+    else:
+        return []
+    out = []
+    for it in items:
+        s = str(it).strip().strip("。.;；")
+        if s and s not in out:
+            out.append(s)
+    return out
+
+
+def _norm_passage(p, default_verbatim):
+    if isinstance(p, str):
+        return {"id": "", "locator": "", "quote": p.strip(), "field": "",
+                "polarity_raw": None, "contradicts": "", "note": "",
+                "verbatim": bool(default_verbatim)}
+    if not isinstance(p, dict):
+        return None
+    quote_keys = ("quote", "excerpt", "passage", "evidence_text", "snippet")
+    quote = _txt(_first(p, ("quote", "excerpt", "passage", "evidence_text", "snippet",
+                            "text", "content", "finding", "statement", "claim")))
+    locator = _txt(_first(p, ("locator", "location", "where", "section", "page", "pages",
+                              "passage_id", "anchor", "span")))
+    pid = _txt(_first(p, ("id", "evidence_id", "record_id", "key", "ref_id")))
+    field = _txt(_first(p, ("field", "metric", "aspect", "dimension", "indicator")))
+    pol = _first(p, ("polarity", "direction", "stance", "sign"))
+    if pol is None and isinstance(p.get("supports"), (bool, str, int)):
+        pol = p.get("supports")
+    contra_raw = _first(p, ("contradicts", "contradict", "opposes", "conflicts_with"))
+    contra = "" if isinstance(contra_raw, bool) else _txt(contra_raw)
+    note = _txt(_first(p, ("note", "reason", "comment", "remark")))
+    verbatim = p.get("verbatim") if isinstance(p.get("verbatim"), bool) else None
+    if verbatim is None:
+        verbatim = bool(default_verbatim) or any(k in p for k in quote_keys)
+    return {"id": pid, "locator": locator, "quote": quote, "field": field,
+            "polarity_raw": pol, "contradicts": contra, "note": note, "verbatim": verbatim}
+
+
+def _norm_claim(c, idx, issues):
+    if isinstance(c, str):
+        c = {"text": c}
+    if not isinstance(c, dict):
+        issues.append(_issue("CLAIM_BAD_ENTRY", "第 %d 条创新陈述不是对象或字符串，已跳过。" % (idx + 1), ["index:%d" % idx]))
+        return None
+    raw_id = _first(c, ("id", "claim_id", "claimId", "key"))
+    cid = _txt(raw_id) or "C%d" % (idx + 1)
+    if not _txt(raw_id):
+        issues.append(_issue("GENERATED_CLAIM_ID", "第 %d 条创新陈述缺少 id，已生成 %s。" % (idx + 1, cid), [cid]))
+    text = _txt(_first(c, ("text", "statement", "claim", "description", "title", "content", "创新点")))
+    ctype = _first(c, ("type", "category", "kind", "novelty_type", "类型"))
+    refs_raw = None
+    for rk in ("evidence", "links", "prior_work", "prior_works", "supports", "sources", "refs", "references", "citations"):
+        if rk in c:
+            refs_raw = c[rk]
+            break
+    return {"id": cid, "text": text, "type_explicit": _txt(ctype), "refs": _refs(refs_raw)}
+
+
+def _norm_premise(x, idx, issues):
+    if isinstance(x, str):
+        x = {"text": x}
+    if not isinstance(x, dict):
+        issues.append(_issue("PREMISE_BAD_ENTRY", "第 %d 条可行性前提不是对象或字符串，已跳过。" % (idx + 1), ["index:%d" % idx]))
+        return None
+    raw_id = _first(x, ("id", "premise_id", "key"))
+    pid = _txt(raw_id) or "P%d" % (idx + 1)
+    if not _txt(raw_id):
+        issues.append(_issue("GENERATED_PREMISE_ID", "第 %d 条前提缺少 id，已生成 %s。" % (idx + 1, pid), [pid]))
+    text = _txt(_first(x, ("text", "statement", "premise", "description", "constraint", "condition", "item", "内容")))
+    status = _first(x, ("status", "state", "assessment", "support_status"))
+    if status is None and isinstance(x.get("assumption"), bool):
+        status = "assumption" if x["assumption"] else None
+    category = _first(x, ("category", "type", "kind", "dimension"))
+    refs_raw = None
+    for rk in ("evidence", "support", "supports", "basis", "sources", "refs", "references", "grounds"):
+        if rk in x and not isinstance(x[rk], bool):
+            refs_raw = x[rk]
+            break
+    return {"id": pid, "text": text, "status_explicit": _txt(status), "category_explicit": _txt(category),
+            "refs": _refs(refs_raw)}
+
+
+def _norm_source(item, idx, issues):
+    if isinstance(item, str):
+        item = {"id": item, "title": item, "text": ""}
+    if not isinstance(item, dict):
+        raise InputError("source entry %d must be an object or string; got %s" % (idx + 1, type(item).__name__))
+    raw_id = _first(item, ("id", "source_id", "sourceId", "ref", "key", "record_id", "paper_id"))
+    sid = _txt(raw_id) or "S%02d" % (idx + 1)
+    if not _txt(raw_id):
+        issues.append(_issue("GENERATED_SOURCE_ID", "第 %d 个来源缺少 id，已生成 %s。" % (idx + 1, sid), [sid]))
+    title = _txt(_first(item, ("title", "name", "heading")))
+    body_parts = []
+    for bk in ("text", "abstract", "content", "full_text", "body", "excerpt", "summary", "snippet", "正文", "摘要"):
+        val = item.get(bk)
+        joined = _txt(val) if not isinstance(val, (dict,)) else ""
+        if joined and joined not in body_parts:
+            body_parts.append(joined)
+    secs = item.get("sections")
+    if isinstance(secs, list):
+        for sec in secs:
+            if isinstance(sec, dict):
+                st = _txt(_first(sec, ("text", "content", "body")))
+                if st and st not in body_parts:
+                    body_parts.append(st)
+    body = "\n".join(body_parts)
+    fields = {}
+    f_raw = _first(item, ("fields", "comparison", "matrix", "attributes", "comparison_fields"))
+    if isinstance(f_raw, dict):
+        for fk, fv in f_raw.items():
+            v = _txt(fv)
+            if v:
+                fields[str(fk)] = v
+    top_field_keys = {
+        "task": ("task", "research_task", "任务"),
+        "method": ("method", "methods", "approach", "方法"),
+        "data": ("data", "dataset", "datasets", "数据"),
+        "evaluation": ("evaluation", "evaluation_metric", "evaluation_methods", "metric", "metrics", "评价", "评价方式"),
+        "conclusion": ("conclusion", "findings", "finding", "result", "results", "结论"),
+    }
+    for canon, keys in top_field_keys.items():
+        if canon in fields:
+            continue
+        _, v = _pick(item, keys)
+        if _txt(v) and not isinstance(v, (list, dict)):
+            fields[canon] = _txt(v)
+    disp = None
+    reason = ""
+    inc_flag = item.get("included")
+    if isinstance(inc_flag, bool):
+        disp = "included" if inc_flag else "excluded"
+        reason = "explicit included flag"
+    if disp is None:
+        for ek in ("decision", "eligibility", "status", "disposition", "screening", "screen"):
+            val = item.get(ek)
+            if isinstance(val, str) and val.strip():
+                low = val.strip().lower()
+                if any(w in low for w in ("exclud", "ineligib", "reject", "排除", "不纳入")):
+                    disp = "excluded"
+                elif any(w in low for w in ("includ", "eligib", "纳入", "合格")):
+                    disp = "included"
+                elif any(w in low for w in ("maybe", "uncertain", "unclear", "待定", "不确定", "可能")):
+                    disp = "unclear"
+                if disp is not None:
+                    reason = "explicit %s=%s" % (ek, low[:40])
+                    break
+    explicit_reason = _txt(_first(item, ("reason", "decision_reason", "exclusion_reason", "screen_reason",
+                                         "eligibility_reason", "纳排理由")))
+    if explicit_reason:
+        reason = explicit_reason
+    passages = []
+    lists = (("passages", "evidence", "quotes", "excerpts", "spans", "snippets"), True), (("findings", "results", "claims"), False)
+    for keys, default_verb in lists:
+        for pk in keys:
+            v = item.get(pk)
+            if isinstance(v, list):
+                for entry in v:
+                    p = _norm_passage(entry, default_verb)
+                    if p is not None and (p["quote"] or p["locator"]):
+                        passages.append(p)
+            elif isinstance(v, dict):
+                p = _norm_passage(v, default_verb)
+                if p is not None and (p["quote"] or p["locator"]):
+                    passages.append(p)
+    return {
+        "id": sid, "title": title, "body": body, "fields": fields,
+        "year": _txt(_first(item, ("year", "publication_year", "published", "date"))),
+        "venue": _txt(_first(item, ("venue", "journal", "conference", "publisher"))),
+        "explicit_disposition": disp, "explicit_reason": reason,
+        "passages": passages, "order": idx,
+    }
+
+
+def extract_required_fields(contract):
+    names = []
+
+    def add(n):
+        n = str(n).strip()
+        if n and n not in names:
+            names.append(n)
+
+    wrapper_keys = ("required_fields", "required", "fields", "properties", "sections", "keys",
+                    "required_keys", "output_fields", "top_level_fields")
+
+    def walk(obj, depth=0):
+        if depth > 5:
+            return
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                kl = str(k).lower()
+                if kl in wrapper_keys:
+                    if isinstance(v, list):
+                        for x in v:
+                            if isinstance(x, str):
+                                add(x)
+                            elif isinstance(x, dict):
+                                for kk in x.keys():
+                                    add(kk)
+                    elif isinstance(v, dict):
+                        for kk in v.keys():
+                            add(kk)
+                    elif isinstance(v, str):
+                        for tok in re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)`", v):
+                            add(tok)
+                else:
+                    walk(v, depth + 1)
+        elif isinstance(obj, list):
+            for x in obj[:100]:
+                if isinstance(x, str):
+                    add(x)
+                else:
+                    walk(x, depth + 1)
+        elif isinstance(obj, str):
+            for tok in re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)`", obj):
+                add(tok)
+            if not names:
+                for tok in re.findall(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b", obj):
+                    add(tok)
+
+    walk(contract)
+    if not names and isinstance(contract, dict):
+        skip = {"format", "version", "schema", "description", "notes", "note", "language", "type", "required_output"}
+        for k in contract.keys():
+            if str(k) not in skip and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(k)):
+                add(k)
+    return names
+
+
+def _to_items(raw, what, issues):
+    if isinstance(raw, dict):
+        items = []
+        for k, v in raw.items():
+            if isinstance(v, dict):
+                d = dict(v)
+                d.setdefault("id", k)
+                items.append(d)
+            else:
+                items.append({"id": k, "text": _txt(v)})
+        issues.append(_issue(what.upper() + "_OBJECT_FORMAT", "%s 以对象映射给出，已按输入顺序转为列表。" % what, []))
+        return items
+    if isinstance(raw, list):
+        return raw
+    issues.append(_issue(what.upper() + "_NOT_LIST", "%s 字段类型为 %s，应为列表；已按空列表处理。" % (what, type(raw).__name__), []))
+    return []
+
+
+def normalize_case(raw):
+    if not isinstance(raw, dict):
+        raise InputError("case JSON root must be an object with proposal/sources fields; got " + type(raw).__name__)
+    issues = []
+    mapping = {}
+
+    ckey, cval = _pick(raw, ("case_id", "caseId", "id", "slug", "task_id"))
+    case_id = _txt(cval)
+    if ckey:
+        mapping["case_id"] = ckey
+    if not case_id:
+        issues.append(_issue("MISSING_CASE_ID", "输入缺少 case_id；结果中 case_id 留空并列入不确定性。", []))
+    task_text = _txt(_first(raw, ("task", "task_description", "instruction", "brief", "background")))
+
+    pkey, p_raw = _pick(raw, ("proposal", "research_proposal", "idea", "topic", "study", "研究设想", "选题", "submission"))
+    p = {}
+    if pkey:
+        mapping["proposal"] = pkey
+    if isinstance(p_raw, str):
+        p = {"text": p_raw}
+    elif isinstance(p_raw, dict):
+        p = dict(p_raw)
+        inner = p.get("proposal")
+        if isinstance(inner, (dict, str)) and "text" not in p and "question" not in p:
+            p = dict(inner) if isinstance(inner, dict) else {"text": _txt(inner)}
+    q_src = p if p else raw
+    _, question_val = _pick(q_src, ("question", "research_question", "研究问题"))
+    question_txt = _txt(question_val)
+    text_parts = []
+    for k in ("question", "research_question", "研究问题", "text", "statement", "description",
+              "summary", "background", "title", "topic"):
+        if k in q_src:
+            val = _txt(q_src.get(k))
+            if val and val not in text_parts:
+                text_parts.append(val)
+    if not p:
+        for k in ("question", "research_question", "研究问题", "text", "statement", "title", "summary"):
+            if k in raw:
+                val = _txt(raw.get(k))
+                if val and val not in text_parts:
+                    text_parts.append(val)
+    proposal_text = "\n".join(text_parts)
+    if not proposal_text and not p:
+        issues.append(_issue("MISSING_PROPOSAL", "未找到研究设想或研究问题字段；问题拆解与创新性判断将标为无法确定。", []))
+
+    comp_src = p.get("components") if isinstance(p.get("components"), dict) else {}
+    comp_keys = {
+        "object": ("object", "research_object", "target", "研究对象", "对象"),
+        "variables": ("variables", "key_variables", "metrics", "variables_of_interest", "变量", "关键变量"),
+        "baseline": ("baseline", "comparator", "comparison_baseline", "controls", "基线", "比较基线", "对照"),
+        "expected": ("expected", "expected_outcome", "expectation", "hypothesis", "预期", "预期结论", "预期结果"),
+        "falsification": ("falsification", "falsification_condition", "falsifier", "falsification_criteria", "可证伪条件", "证伪条件"),
+    }
+    components = {}
+    for name, keys in comp_keys.items():
+        val = ""
+        for container in (comp_src, p):
+            _, hit = _pick(container, keys)
+            if _txt(hit):
+                val = _txt(hit)
+                break
+        components[name] = val
+
+    c_key, c_raw = _pick(p, ("claims", "novelty_claims", "innovations", "contributions", "创新点", "创新陈述"))
+    if c_raw is None:
+        c_key, c_raw = _pick(raw, ("claims", "novelty_claims", "innovations", "contributions", "创新点"))
+    if c_key:
+        mapping["claims"] = c_key
+    c_items = _to_items([] if c_raw is None else c_raw, "claims", issues)
+    claims = []
+    seen = set()
+    for idx, c in enumerate(c_items):
+        cl = _norm_claim(c, idx, issues)
+        if cl is None:
+            continue
+        if cl["id"] in seen:
+            new_id = "%s_%d" % (cl["id"], idx + 1)
+            issues.append(_issue("DUPLICATE_CLAIM_ID", "创新陈述 id 重复：%s，已改名为 %s。" % (cl["id"], new_id), [cl["id"]]))
+            cl["id"] = new_id
+        seen.add(cl["id"])
+        claims.append(cl)
+
+    feas_obj = _first(p, ("feasibility", "可行性"))
+    if feas_obj is None:
+        feas_obj = _first(raw, ("feasibility", "可行性"))
+    pr_key, prem_raw = _pick(p, ("premises", "feasibility_premises", "constraints", "conditions", "assumptions", "前提", "约束条件", "约束"))
+    if prem_raw is None and isinstance(feas_obj, dict):
+        pr_key, prem_raw = _pick(feas_obj, ("premises", "constraints", "conditions", "assumptions", "items", "前提"))
+    if prem_raw is None:
+        pr_key, prem_raw = _pick(raw, ("premises", "feasibility_premises", "constraints_list", "前提"))
+    if pr_key:
+        mapping["premises"] = pr_key
+    pr_items = _to_items([] if prem_raw is None else prem_raw, "premises", issues)
+    premises = []
+    seen_p = set()
+    for idx, x in enumerate(pr_items):
+        pm = _norm_premise(x, idx, issues)
+        if pm is None:
+            continue
+        if pm["id"] in seen_p:
+            new_id = "%s_%d" % (pm["id"], idx + 1)
+            issues.append(_issue("DUPLICATE_PREMISE_ID", "前提 id 重复：%s，已改名为 %s。" % (pm["id"], new_id), [pm["id"]]))
+            pm["id"] = new_id
+        seen_p.add(pm["id"])
+        premises.append(pm)
+
+    s_key, src_raw = _pick(raw, ("sources", "papers", "literature", "documents", "references", "evidence_base", "corpus", "文献", "资料"))
+    records_raw = None
+    for rk in ("records", "evidence_records", "evidence"):
+        if isinstance(raw.get(rk), list):
+            records_raw = raw.get(rk)
+            break
+    if src_raw is None:
+        s_key, src_raw = _pick(raw, ("records", "items", "entries"))
+        records_raw = None
+    if src_raw is None:
+        raise InputError("no sources found: expected a list/dict under sources, records, papers, literature or documents")
+    if s_key:
+        mapping["sources"] = s_key
+    if not isinstance(src_raw, (list, dict)):
+        raise InputError("sources must be a list or object; got %s" % type(src_raw).__name__)
+    if isinstance(src_raw, dict):
+        s_items = []
+        for k, v in src_raw.items():
+            if isinstance(v, dict):
+                d = dict(v)
+                d.setdefault("id", k)
+                s_items.append(d)
+            else:
+                s_items.append({"id": k, "text": _txt(v)})
+    else:
+        s_items = list(src_raw)
+    sources = []
+    seen_s = set()
+    for idx, item in enumerate(s_items):
+        s = _norm_source(item, idx, issues)
+        if s["id"] in seen_s:
+            new_id = "%s_%d" % (s["id"], idx + 1)
+            issues.append(_issue("DUPLICATE_SOURCE_ID", "来源 id 重复：%s，已改名为 %s。" % (s["id"], new_id), [s["id"]]))
+            s["id"] = new_id
+        seen_s.add(s["id"])
+        sources.append(s)
+
+    orphan = []
+    records_count = 0
+    if records_raw:
+        by_id = {s["id"]: s for s in sources}
+        by_id_fold = {s["id"].casefold(): s for s in sources}
+        for idx, rec in enumerate(records_raw):
+            r = _norm_ref(rec)
+            if r is None:
+                issues.append(_issue("RECORD_BAD_ENTRY", "第 %d 条 record 无法解析，已跳过。" % (idx + 1), ["index:%d" % idx]))
+                continue
+            rid = _txt(_first(rec, ("id", "record_id", "evidence_id", "key"))) if isinstance(rec, dict) else ""
+            if rid:
+                r["id"] = rid
+            else:
+                r["id"] = "R%02d" % (idx + 1)
+            r["verbatim"] = True
+            records_count += 1
+            target = by_id.get(r["source"]) or by_id_fold.get(r["source"].casefold())
+            if target is not None:
+                target["passages"].append(r)
+            else:
+                orphan.append(dict(r, ref_kind="record"))
+    if records_count == 0:
+        records_count = sum(len(s["passages"]) for s in sources)
+
+    sc_key, scope_raw = _pick(raw, ("scope", "retrieval", "search_scope", "protocol", "review_scope", "检索范围"))
+    if scope_raw is not None and not isinstance(scope_raw, dict):
+        issues.append(_issue("SCOPE_NOT_OBJECT", "scope 字段不是对象，已忽略其内容。", []))
+        scope_raw = {}
+    scope_raw = scope_raw or {}
+    if sc_key:
+        mapping["scope"] = sc_key
+    _, inc_raw = _pick(scope_raw, ("include_keywords", "inclusion", "include", "inclusion_criteria", "includes", "keywords"))
+    if inc_raw is None:
+        inc_raw = _first(raw, ("inclusion_criteria", "include_criteria"))
+    _, exc_raw = _pick(scope_raw, ("exclude_keywords", "exclusion", "exclude", "exclusion_criteria", "excludes"))
+    if exc_raw is None:
+        exc_raw = _first(raw, ("exclusion_criteria", "exclude_criteria"))
+    scope = {
+        "include_keywords": _keywords(inc_raw),
+        "exclude_keywords": _keywords(exc_raw),
+        "date_range": _txt(_first(scope_raw, ("date_range", "years", "time_window", "year_range", "时间范围"))),
+        "inclusion_raw": inc_raw if isinstance(inc_raw, (str, list)) else _txt(inc_raw),
+        "exclusion_raw": exc_raw if isinstance(exc_raw, (str, list)) else _txt(exc_raw),
+    }
+
+    cont_key, contract_raw = _pick(raw, ("output_contract", "outputContract", "contract"))
+    if cont_key:
+        mapping["output_contract"] = cont_key
+    contract = {
+        "present": cont_key is not None,
+        "raw": contract_raw,
+        "required_fields": extract_required_fields(contract_raw),
+    }
+    return {
+        "case_id": case_id,
+        "task": task_text,
+        "proposal": {
+            "title": _txt(_first(p, ("title", "name", "topic"))),
+            "question": question_txt,
+            "text": proposal_text,
+            "components": components,
+        },
+        "claims": claims,
+        "premises": premises,
+        "sources": sources,
+        "orphan_evidence": orphan,
+        "records_total": records_count,
+        "scope": scope,
+        "contract": contract,
+        "issues": issues,
+        "mapping": mapping,
+        "raw_top_keys": sorted(str(k) for k in raw.keys()),
+    }

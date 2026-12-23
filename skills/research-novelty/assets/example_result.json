@@ -1,0 +1,1593 @@
+{
+  "case_id": "SYN-NOVELTY-001",
+  "schema_version": "research-novelty/1.0",
+  "skill": {
+    "name": "research-novelty",
+    "version": "1.0.0",
+    "deterministic": true
+  },
+  "status": "partial",
+  "input_summary": {
+    "case_id": "SYN-NOVELTY-001",
+    "task": "对校园微电网概率负荷预测设想做选题与创新性评估（虚构合成样例，仅用于演示接口与算法）。",
+    "sources_total": 8,
+    "sources_in_pool": 6,
+    "evidence_records_total": 10,
+    "evidence_rows": 18,
+    "claims_total": 7,
+    "premises_total": 6,
+    "mapping": {
+      "case_id": "case_id",
+      "proposal": "proposal",
+      "claims": "claims",
+      "premises": "premises",
+      "sources": "sources",
+      "scope": "scope",
+      "output_contract": "output_contract"
+    },
+    "raw_top_keys": [
+      "case_id",
+      "output_contract",
+      "proposal",
+      "scope",
+      "sources",
+      "task"
+    ],
+    "contract_present": true,
+    "contract_required_fields": [
+      "case_id",
+      "status",
+      "research_question",
+      "comparison_matrix",
+      "evidence_matrix",
+      "novelty_assessment",
+      "conflicts",
+      "feasibility",
+      "uncertainties",
+      "summary"
+    ]
+  },
+  "research_question": {
+    "original": "在校园微电网 15 分钟负荷数据上，与持久性基线和 LSTM 基线相比，加入稀疏注意力模块是否能把 24 小时分位数预测的 pinball loss 降低至少 8%？",
+    "components": {
+      "object": {
+        "status": "explicit",
+        "text": "校园微电网 15 分钟负荷序列（3 个校区、两年）"
+      },
+      "variables": {
+        "status": "explicit",
+        "text": "pinball loss、24 小时分位数预测校准误差"
+      },
+      "baseline": {
+        "status": "explicit",
+        "text": "持久性基线（persistence）与 LSTM 基线"
+      },
+      "expected": {
+        "status": "explicit",
+        "text": "相对 LSTM 基线 pinball loss 降低至少 8%"
+      },
+      "falsification": {
+        "status": "missing",
+        "text": ""
+      }
+    },
+    "missing": [
+      "falsification"
+    ],
+    "weak": [],
+    "testable": false,
+    "score": "4/5",
+    "rewrite": "在校园微电网 15 分钟负荷序列（3 个校区、两年）上，考察pinball loss、24 小时分位数预测校准误差相对持久性基线（persistence）与 LSTM 基线的变化；预期相对 LSTM 基线 pinball loss 降低至少 8%；若【待补充：可证伪条件】，则该设想被证伪。",
+    "notes": [
+      "可检验问题应同时给出研究对象、关键变量/指标、比较基线、预期结论与可证伪条件；",
+      "status=explicit 来自输入字段；cue 表示在问题文本中检测到线索词（较弱，需人工确认）；missing 在 rewrite 中以【待补充】标出，未编造内容。"
+    ]
+  },
+  "screening": {
+    "criteria": {
+      "include_keywords": [
+        "微电网",
+        "负荷"
+      ],
+      "exclude_keywords": [
+        "居民楼"
+      ],
+      "date_range": "2019-2026"
+    },
+    "records": [
+      {
+        "source_id": "S01",
+        "title": "稀疏注意力概率负荷预测方法",
+        "disposition": "included",
+        "reason": "matched inclusion keyword(s): 负荷",
+        "matched_terms": [
+          "负荷"
+        ]
+      },
+      {
+        "source_id": "S02",
+        "title": "校园微电网 TCN 短期负荷预测",
+        "disposition": "included",
+        "reason": "matched inclusion keyword(s): 微电网, 负荷",
+        "matched_terms": [
+          "微电网",
+          "负荷"
+        ]
+      },
+      {
+        "source_id": "S03",
+        "title": "公开校园微电网小时级负荷数据",
+        "disposition": "included",
+        "reason": "matched inclusion keyword(s): 微电网, 负荷",
+        "matched_terms": [
+          "微电网",
+          "负荷"
+        ]
+      },
+      {
+        "source_id": "S04",
+        "title": "校园微电网15分钟分辨率公开负荷数据集",
+        "disposition": "included",
+        "reason": "matched inclusion keyword(s): 微电网, 负荷",
+        "matched_terms": [
+          "微电网",
+          "负荷"
+        ]
+      },
+      {
+        "source_id": "S05",
+        "title": "高噪声负荷上稀疏注意力的负结果",
+        "disposition": "included",
+        "reason": "matched inclusion keyword(s): 负荷",
+        "matched_terms": [
+          "负荷"
+        ]
+      },
+      {
+        "source_id": "S06",
+        "title": "稀疏注意力在噪声负荷上的改进",
+        "disposition": "included",
+        "reason": "matched inclusion keyword(s): 负荷",
+        "matched_terms": [
+          "负荷"
+        ]
+      },
+      {
+        "source_id": "S07",
+        "title": "联邦学习跨建筑负荷迁移训练",
+        "disposition": "excluded",
+        "reason": "matched exclusion keyword(s): 居民楼",
+        "matched_terms": [
+          "居民楼"
+        ]
+      },
+      {
+        "source_id": "S08",
+        "title": "气象因素对光伏出力影响分析",
+        "disposition": "unclear",
+        "reason": "no inclusion keyword matched; kept for manual screening",
+        "matched_terms": []
+      }
+    ],
+    "counts": {
+      "included": 6,
+      "excluded": 1,
+      "unclear": 1,
+      "unclassified": 0
+    },
+    "pool_size": 6,
+    "note": "筛后状态决定覆盖判定候选池；excluded/unclear 不进入自动覆盖打分但保留在矩阵中。未给出纳排规则时，提供在证据范围内的来源默认纳入。"
+  },
+  "comparison_matrix": [
+    {
+      "source_id": "S01",
+      "title": "稀疏注意力概率负荷预测方法",
+      "year": "2021",
+      "venue": "",
+      "task": "区域电网小时级概率负荷预测",
+      "method": "稀疏注意力模块 + 分位数损失",
+      "data": "区域电网小时级负荷",
+      "evaluation": "pinball loss",
+      "conclusion": "相对 LSTM 基线降低 11%",
+      "extra_fields": {},
+      "disposition": "included",
+      "disposition_reason": "matched inclusion keyword(s): 负荷",
+      "evidence_count": 2,
+      "nearest_claims": [
+        "C1",
+        "C4",
+        "C5"
+      ],
+      "comparability_notes": [
+        "涉及冲突字段：pinball_loss_improvement。"
+      ]
+    },
+    {
+      "source_id": "S02",
+      "title": "校园微电网 TCN 短期负荷预测",
+      "year": "2022",
+      "venue": "",
+      "task": "校园微电网短期负荷预测",
+      "method": "时间卷积网络 TCN（点预测）",
+      "data": "校园微电网 15 分钟负荷",
+      "evaluation": "RMSE",
+      "conclusion": "点预测误差降低",
+      "extra_fields": {},
+      "disposition": "included",
+      "disposition_reason": "matched inclusion keyword(s): 微电网, 负荷",
+      "evidence_count": 2,
+      "nearest_claims": [
+        "C2",
+        "C3",
+        "C5"
+      ],
+      "comparability_notes": []
+    },
+    {
+      "source_id": "S03",
+      "title": "公开校园微电网小时级负荷数据",
+      "year": "2020",
+      "venue": "",
+      "task": "发布负荷数据集",
+      "method": "",
+      "data": "小时级校园微电网负荷",
+      "evaluation": "不适用",
+      "conclusion": "数据集可公开获取",
+      "extra_fields": {},
+      "disposition": "included",
+      "disposition_reason": "matched inclusion keyword(s): 微电网, 负荷",
+      "evidence_count": 1,
+      "nearest_claims": [
+        "C3"
+      ],
+      "comparability_notes": [
+        "比较字段缺失：method；缺失维度不能直接比较。"
+      ]
+    },
+    {
+      "source_id": "S04",
+      "title": "校园微电网15分钟分辨率公开负荷数据集",
+      "year": "2023",
+      "venue": "",
+      "task": "数据发布与预测任务构建",
+      "method": "无（数据资源）",
+      "data": "校园微电网15分钟、3校区、两年",
+      "evaluation": "覆盖范围与可获取性",
+      "conclusion": "公开可下载",
+      "extra_fields": {},
+      "disposition": "included",
+      "disposition_reason": "matched inclusion keyword(s): 微电网, 负荷",
+      "evidence_count": 2,
+      "nearest_claims": [
+        "C2",
+        "C3",
+        "C5"
+      ],
+      "comparability_notes": []
+    },
+    {
+      "source_id": "S05",
+      "title": "高噪声负荷上稀疏注意力的负结果",
+      "year": "2024",
+      "venue": "",
+      "task": "高噪声负荷概率预测",
+      "method": "稀疏注意力",
+      "data": "高噪声负荷序列",
+      "evaluation": "pinball loss 改善",
+      "conclusion": "无显著提升且不稳定",
+      "extra_fields": {},
+      "disposition": "included",
+      "disposition_reason": "matched inclusion keyword(s): 负荷",
+      "evidence_count": 1,
+      "nearest_claims": [
+        "C1",
+        "C4",
+        "C6"
+      ],
+      "comparability_notes": [
+        "涉及冲突字段：pinball_loss_improvement。"
+      ]
+    },
+    {
+      "source_id": "S06",
+      "title": "稀疏注意力在噪声负荷上的改进",
+      "year": "2025",
+      "venue": "",
+      "task": "含噪声负荷预测",
+      "method": "稀疏注意力",
+      "data": "含噪声负荷",
+      "evaluation": "pinball loss 改善",
+      "conclusion": "改善 9%",
+      "extra_fields": {},
+      "disposition": "included",
+      "disposition_reason": "matched inclusion keyword(s): 负荷",
+      "evidence_count": 1,
+      "nearest_claims": [
+        "C1",
+        "C2",
+        "C4",
+        "C6"
+      ],
+      "comparability_notes": [
+        "涉及冲突字段：pinball_loss_improvement。"
+      ]
+    },
+    {
+      "source_id": "S07",
+      "title": "联邦学习跨建筑负荷迁移训练",
+      "year": "2022",
+      "venue": "",
+      "task": "居民楼负荷预测",
+      "method": "联邦学习迁移",
+      "data": "居民楼负荷",
+      "evaluation": "RMSE",
+      "conclusion": "跨建筑迁移有效",
+      "extra_fields": {},
+      "disposition": "excluded",
+      "disposition_reason": "matched exclusion keyword(s): 居民楼",
+      "evidence_count": 1,
+      "nearest_claims": [],
+      "comparability_notes": [
+        "被纳排规则排除，不参与自动覆盖判定。"
+      ]
+    },
+    {
+      "source_id": "S08",
+      "title": "气象因素对光伏出力影响分析",
+      "year": "2019",
+      "venue": "",
+      "task": "光伏出力影响因素",
+      "method": "回归分析",
+      "data": "气象与光伏出力",
+      "evaluation": "拟合优度",
+      "conclusion": "云量影响最大",
+      "extra_fields": {},
+      "disposition": "unclear",
+      "disposition_reason": "no inclusion keyword matched; kept for manual screening",
+      "evidence_count": 0,
+      "nearest_claims": [],
+      "comparability_notes": [
+        "未命中纳入关键词，待人工筛选。",
+        "无逐条证据记录（passages），回链只能定位到来源级。"
+      ]
+    }
+  ],
+  "evidence_matrix": [
+    {
+      "evidence_id": "R01",
+      "source_id": "S01",
+      "locator": "sec3.2",
+      "quote": "pinball loss 相对 LSTM 基线降低 11%",
+      "field": "pinball_loss_improvement",
+      "polarity": 1,
+      "polarity_label": "supports",
+      "linked_to": "source:S01",
+      "ref_kind": "source_passage",
+      "quote_status": "verified",
+      "grounded": true,
+      "verbatim": true,
+      "contradicts": "",
+      "note": ""
+    },
+    {
+      "evidence_id": "R02",
+      "source_id": "S01",
+      "locator": "sec2.1",
+      "quote": "提出稀疏注意力模块",
+      "field": "method",
+      "polarity": 0,
+      "polarity_label": "neutral",
+      "linked_to": "source:S01",
+      "ref_kind": "source_passage",
+      "quote_status": "verified",
+      "grounded": true,
+      "verbatim": true,
+      "contradicts": "",
+      "note": ""
+    },
+    {
+      "evidence_id": "R03",
+      "source_id": "S02",
+      "locator": "sec1",
+      "quote": "使用时间卷积网络 TCN 做确定性点预测",
+      "field": "method",
+      "polarity": 0,
+      "polarity_label": "neutral",
+      "linked_to": "source:S02",
+      "ref_kind": "source_passage",
+      "quote_status": "verified",
+      "grounded": true,
+      "verbatim": true,
+      "contradicts": "",
+      "note": ""
+    },
+    {
+      "evidence_id": "R04",
+      "source_id": "S02",
+      "locator": "sec4",
+      "quote": "本团队此前完成校园微电网 TCN 预测与部署",
+      "field": "team_experience",
+      "polarity": 0,
+      "polarity_label": "neutral",
+      "linked_to": "source:S02",
+      "ref_kind": "source_passage",
+      "quote_status": "verified",
+      "grounded": true,
+      "verbatim": true,
+      "contradicts": "",
+      "note": ""
+    },
+    {
+      "evidence_id": "R05",
+      "source_id": "S03",
+      "locator": "sec1",
+      "quote": "发布小时级校园微电网负荷数据集",
+      "field": "data",
+      "polarity": 0,
+      "polarity_label": "neutral",
+      "linked_to": "source:S03",
+      "ref_kind": "source_passage",
+      "quote_status": "verified",
+      "grounded": true,
+      "verbatim": true,
+      "contradicts": "",
+      "note": ""
+    },
+    {
+      "evidence_id": "R06",
+      "source_id": "S04",
+      "locator": "sec1",
+      "quote": "公开校园微电网15分钟分辨率负荷数据",
+      "field": "data",
+      "polarity": 0,
+      "polarity_label": "neutral",
+      "linked_to": "source:S04",
+      "ref_kind": "source_passage",
+      "quote_status": "verified",
+      "grounded": true,
+      "verbatim": true,
+      "contradicts": "",
+      "note": ""
+    },
+    {
+      "evidence_id": "R07",
+      "source_id": "S04",
+      "locator": "sec3",
+      "quote": "分位数预测任务可直接使用该数据构建 24 小时预测窗口",
+      "field": "task",
+      "polarity": 0,
+      "polarity_label": "neutral",
+      "linked_to": "source:S04",
+      "ref_kind": "source_passage",
+      "quote_status": "verified",
+      "grounded": true,
+      "verbatim": true,
+      "contradicts": "",
+      "note": ""
+    },
+    {
+      "evidence_id": "R08",
+      "source_id": "S05",
+      "locator": "abstract",
+      "quote": "稀疏注意力相对持久性基线没有显著提升",
+      "field": "pinball_loss_improvement",
+      "polarity": -1,
+      "polarity_label": "opposes",
+      "linked_to": "source:S05",
+      "ref_kind": "source_passage",
+      "quote_status": "verified",
+      "grounded": true,
+      "verbatim": true,
+      "contradicts": "",
+      "note": ""
+    },
+    {
+      "evidence_id": "R09",
+      "source_id": "S06",
+      "locator": "abstract",
+      "quote": "稀疏注意力在含噪声负荷上仍显著提升",
+      "field": "pinball_loss_improvement",
+      "polarity": 1,
+      "polarity_label": "supports",
+      "linked_to": "source:S06",
+      "ref_kind": "source_passage",
+      "quote_status": "verified",
+      "grounded": true,
+      "verbatim": true,
+      "contradicts": "",
+      "note": ""
+    },
+    {
+      "evidence_id": "R10",
+      "source_id": "S07",
+      "locator": "sec2",
+      "quote": "提出联邦学习跨建筑负荷迁移训练",
+      "field": "method",
+      "polarity": 0,
+      "polarity_label": "neutral",
+      "linked_to": "source:S07",
+      "ref_kind": "source_passage",
+      "quote_status": "verified",
+      "grounded": true,
+      "verbatim": true,
+      "contradicts": "",
+      "note": ""
+    },
+    {
+      "evidence_id": "E01",
+      "source_id": "S01",
+      "locator": "sec3.2",
+      "quote": "pinball loss 相对 LSTM 基线降低 11%",
+      "field": "pinball_loss_improvement",
+      "polarity": 1,
+      "polarity_label": "supports",
+      "linked_to": "claim:C1",
+      "ref_kind": "claim_ref",
+      "quote_status": "verified",
+      "grounded": true,
+      "verbatim": true,
+      "contradicts": "",
+      "note": ""
+    },
+    {
+      "evidence_id": "E02",
+      "source_id": "S01",
+      "locator": "sec3.2",
+      "quote": "稀疏注意力将 pinball loss 降低 12%",
+      "field": "latency_reduction",
+      "polarity": 1,
+      "polarity_label": "supports",
+      "linked_to": "claim:C1",
+      "ref_kind": "claim_ref",
+      "quote_status": "mismatch",
+      "grounded": false,
+      "verbatim": true,
+      "contradicts": "",
+      "note": ""
+    },
+    {
+      "evidence_id": "E03",
+      "source_id": "S99",
+      "locator": "p.5",
+      "quote": "稀疏注意力在公开基准上达到最优",
+      "field": "benchmark_rank",
+      "polarity": 0,
+      "polarity_label": "neutral",
+      "linked_to": "claim:C1",
+      "ref_kind": "claim_ref",
+      "quote_status": "unknown_source",
+      "grounded": false,
+      "verbatim": true,
+      "contradicts": "",
+      "note": ""
+    },
+    {
+      "evidence_id": "E04",
+      "source_id": "S05",
+      "locator": "abstract",
+      "quote": "稀疏注意力相对持久性基线没有显著提升",
+      "field": "pinball_loss_improvement",
+      "polarity": -1,
+      "polarity_label": "opposes",
+      "linked_to": "claim:C4",
+      "ref_kind": "claim_ref",
+      "quote_status": "verified",
+      "grounded": true,
+      "verbatim": true,
+      "contradicts": "",
+      "note": ""
+    },
+    {
+      "evidence_id": "E05",
+      "source_id": "S06",
+      "locator": "abstract",
+      "quote": "稀疏注意力在含噪声负荷上仍显著提升",
+      "field": "pinball_loss_improvement",
+      "polarity": 1,
+      "polarity_label": "supports",
+      "linked_to": "claim:C4",
+      "ref_kind": "claim_ref",
+      "quote_status": "verified",
+      "grounded": true,
+      "verbatim": true,
+      "contradicts": "",
+      "note": ""
+    },
+    {
+      "evidence_id": "E06",
+      "source_id": "S04",
+      "locator": "sec1",
+      "quote": "公开校园微电网15分钟分辨率负荷数据",
+      "field": "data_availability",
+      "polarity": 0,
+      "polarity_label": "neutral",
+      "linked_to": "premise:P1",
+      "ref_kind": "premise_ref",
+      "quote_status": "verified",
+      "grounded": true,
+      "verbatim": true,
+      "contradicts": "",
+      "note": ""
+    },
+    {
+      "evidence_id": "E07",
+      "source_id": "S02",
+      "locator": "sec4",
+      "quote": "本团队此前完成校园微电网 TCN 预测与部署",
+      "field": "team_experience",
+      "polarity": 0,
+      "polarity_label": "neutral",
+      "linked_to": "premise:P4",
+      "ref_kind": "premise_ref",
+      "quote_status": "verified",
+      "grounded": true,
+      "verbatim": true,
+      "contradicts": "",
+      "note": ""
+    },
+    {
+      "evidence_id": "E08",
+      "source_id": "S01",
+      "locator": "sec3.3",
+      "quote": "训练时间缩短 30%",
+      "field": "training_clock",
+      "polarity": 1,
+      "polarity_label": "supports",
+      "linked_to": "premise:P6",
+      "ref_kind": "premise_ref",
+      "quote_status": "mismatch",
+      "grounded": false,
+      "verbatim": true,
+      "contradicts": "",
+      "note": ""
+    }
+  ],
+  "novelty_assessment": {
+    "claims": [
+      {
+        "claim_id": "C1",
+        "text": "提出稀疏注意力模块用于概率负荷预测",
+        "type": "method",
+        "type_basis": "explicit",
+        "declared_type": "method",
+        "verdict": "covered",
+        "best_score": 0.4214,
+        "nearest_sources": [
+          {
+            "source_id": "S01",
+            "score": 0.4214,
+            "locator": "sec3.2",
+            "evidence_id": "E01",
+            "evidence_basis": "claim_ref",
+            "matched_text": "pinball loss 相对 LSTM 基线降低 11%"
+          },
+          {
+            "source_id": "S06",
+            "score": 0.3124,
+            "locator": "abstract",
+            "evidence_id": "R09",
+            "evidence_basis": "source_passage",
+            "matched_text": "稀疏注意力在含噪声负荷上仍显著提升"
+          },
+          {
+            "source_id": "S05",
+            "score": 0.2908,
+            "locator": "abstract",
+            "evidence_id": "R08",
+            "evidence_basis": "source_passage",
+            "matched_text": "稀疏注意力相对持久性基线没有显著提升"
+          }
+        ],
+        "shared_dimensions": [
+          "task",
+          "method",
+          "data"
+        ],
+        "different_dimensions": [
+          "evaluation",
+          "conclusion"
+        ],
+        "unknown_dimensions": [],
+        "boundary_note": "与 S01 相似度 0.421 处于部分区间（部分阈值 0.32 / 覆盖阈值 0.55），但陈述引用了该来源的已核实逐字引文（来源：S01）：当前证据下按覆盖处理，不能直接当作独立创新点；需说明与之不同的实验条件或可检验差异。重合维度 task、method、data，差异维度 evaluation、conclusion。 最接近证据包含方向相反的记录（S01），该判断有争议。",
+        "caveat": "词面仅部分重合，但存在已逐字核实并回链到近似来源的引文，按覆盖处理；仍需人工确认引文是否支持该陈述的增量部分。",
+        "contested": true,
+        "contested_refs": [
+          "E01",
+          "E02"
+        ],
+        "ref_issues": [
+          "mismatch:E02",
+          "unknown_source:E03"
+        ]
+      },
+      {
+        "claim_id": "C2",
+        "text": "首次将稀疏注意力应用于校园微电网 15 分钟负荷预测",
+        "type": "scenario_transfer",
+        "type_basis": "explicit",
+        "declared_type": "scenario_transfer",
+        "verdict": "partially_covered",
+        "best_score": 0.406,
+        "nearest_sources": [
+          {
+            "source_id": "S02",
+            "score": 0.406,
+            "locator": "sec4",
+            "evidence_id": "R04",
+            "evidence_basis": "source_passage",
+            "matched_text": "本团队此前完成校园微电网 TCN 预测与部署"
+          },
+          {
+            "source_id": "S04",
+            "score": 0.2899,
+            "locator": "sec1",
+            "evidence_id": "R06",
+            "evidence_basis": "source_passage",
+            "matched_text": "公开校园微电网15分钟分辨率负荷数据"
+          },
+          {
+            "source_id": "S06",
+            "score": 0.2549,
+            "locator": "abstract",
+            "evidence_id": "R09",
+            "evidence_basis": "source_passage",
+            "matched_text": "稀疏注意力在含噪声负荷上仍显著提升"
+          }
+        ],
+        "shared_dimensions": [
+          "task",
+          "method",
+          "data",
+          "conclusion"
+        ],
+        "different_dimensions": [
+          "evaluation"
+        ],
+        "unknown_dimensions": [],
+        "boundary_note": "与 S02 部分重合（相似度 0.406，部分阈值 0.32 / 覆盖阈值 0.55）：重合维度 task、method、data、conclusion，差异维度 evaluation；需说明增量类型（method/data/scenario_transfer/conclusion_revision）并给出差异维度的证据。 该陈述属于场景迁移：重合的是应用做法，不能表述为原理或方法创新。",
+        "caveat": "部分重合提示需要明确增量边界；重合/差异维度来自词面匹配，需人工复核。",
+        "contested": false,
+        "contested_refs": [],
+        "ref_issues": []
+      },
+      {
+        "claim_id": "C3",
+        "text": "构建首个校园微电网 15 分钟分辨率公开负荷数据集",
+        "type": "data",
+        "type_basis": "explicit",
+        "declared_type": "data",
+        "verdict": "covered",
+        "best_score": 0.7196,
+        "nearest_sources": [
+          {
+            "source_id": "S04",
+            "score": 0.7196,
+            "locator": "sec1",
+            "evidence_id": "R06",
+            "evidence_basis": "source_passage",
+            "matched_text": "公开校园微电网15分钟分辨率负荷数据"
+          },
+          {
+            "source_id": "S03",
+            "score": 0.4038,
+            "locator": "sec1",
+            "evidence_id": "R05",
+            "evidence_basis": "source_passage",
+            "matched_text": "发布小时级校园微电网负荷数据集"
+          },
+          {
+            "source_id": "S02",
+            "score": 0.3254,
+            "locator": "sec4",
+            "evidence_id": "R04",
+            "evidence_basis": "source_passage",
+            "matched_text": "本团队此前完成校园微电网 TCN 预测与部署"
+          }
+        ],
+        "shared_dimensions": [
+          "task",
+          "method",
+          "data",
+          "conclusion"
+        ],
+        "different_dimensions": [
+          "evaluation"
+        ],
+        "unknown_dimensions": [],
+        "boundary_note": "与 S04 相似度 0.720，达到覆盖阈值 0.55：该陈述在当前证据中已有对应工作，不能直接当作独立创新点；如要坚持，需写出与之不同的实验条件或可检验差异，并补充最新文献。 数据类创新需核对数据范围（分辨率、样本量、许可、时间窗）是否与已有数据不同。",
+        "caveat": "覆盖判断基于给定证据范围内的词面相似与字段重合；不排除范围外工作。",
+        "contested": false,
+        "contested_refs": [],
+        "ref_issues": []
+      },
+      {
+        "claim_id": "C4",
+        "text": "修正稀疏注意力在高噪声负荷上必然提升精度的结论",
+        "type": "conclusion_revision",
+        "type_basis": "explicit",
+        "declared_type": "conclusion_revision",
+        "verdict": "covered",
+        "best_score": 0.3517,
+        "nearest_sources": [
+          {
+            "source_id": "S06",
+            "score": 0.3517,
+            "locator": "abstract",
+            "evidence_id": "E05",
+            "evidence_basis": "claim_ref",
+            "matched_text": "稀疏注意力在含噪声负荷上仍显著提升"
+          },
+          {
+            "source_id": "S05",
+            "score": 0.3381,
+            "locator": "abstract",
+            "evidence_id": "E04",
+            "evidence_basis": "claim_ref",
+            "matched_text": "稀疏注意力相对持久性基线没有显著提升"
+          },
+          {
+            "source_id": "S01",
+            "score": 0.1393,
+            "locator": "sec2.1",
+            "evidence_id": "R02",
+            "evidence_basis": "source_passage",
+            "matched_text": "提出稀疏注意力模块"
+          }
+        ],
+        "shared_dimensions": [
+          "task",
+          "method",
+          "data"
+        ],
+        "different_dimensions": [
+          "evaluation",
+          "conclusion"
+        ],
+        "unknown_dimensions": [],
+        "boundary_note": "与 S06 相似度 0.352 处于部分区间（部分阈值 0.32 / 覆盖阈值 0.55），但陈述引用了该来源的已核实逐字引文（来源：S05、S06）：当前证据下按覆盖处理，不能直接当作独立创新点；需说明与之不同的实验条件或可检验差异。重合维度 task、method、data，差异维度 evaluation、conclusion。 最接近证据包含方向相反的记录（S06），该判断有争议。",
+        "caveat": "词面仅部分重合，但存在已逐字核实并回链到近似来源的引文，按覆盖处理；仍需人工确认引文是否支持该陈述的增量部分。",
+        "contested": true,
+        "contested_refs": [
+          "E04",
+          "E05"
+        ],
+        "ref_issues": []
+      },
+      {
+        "claim_id": "C5",
+        "text": "提出量子退火优化分位数损失的方法",
+        "type": "method",
+        "type_basis": "explicit",
+        "declared_type": "method",
+        "verdict": "not_found_in_scope",
+        "best_score": 0.207,
+        "nearest_sources": [
+          {
+            "source_id": "S01",
+            "score": 0.207,
+            "locator": "sec2.1",
+            "evidence_id": "R02",
+            "evidence_basis": "source_passage",
+            "matched_text": "提出稀疏注意力模块"
+          },
+          {
+            "source_id": "S04",
+            "score": 0.0373,
+            "locator": "sec3",
+            "evidence_id": "R07",
+            "evidence_basis": "source_passage",
+            "matched_text": "分位数预测任务可直接使用该数据构建 24 小时预测窗口"
+          },
+          {
+            "source_id": "S02",
+            "score": 0.0315,
+            "locator": "sec1",
+            "evidence_id": "R03",
+            "evidence_basis": "source_passage",
+            "matched_text": "使用时间卷积网络 TCN 做确定性点预测"
+          }
+        ],
+        "shared_dimensions": [
+          "method"
+        ],
+        "different_dimensions": [
+          "task",
+          "data",
+          "evaluation",
+          "conclusion"
+        ],
+        "unknown_dimensions": [],
+        "boundary_note": "在给定 6 篇证据内最高相似度 0.207 低于部分阈值 0.32（最接近：S01）；在给定证据范围内未找到覆盖，不等于全球首创；需在更广检索范围复核。",
+        "caveat": "在给定证据范围内未找到覆盖，不等于全球首创；需在更广检索范围复核。",
+        "contested": false,
+        "contested_refs": [],
+        "ref_issues": []
+      },
+      {
+        "claim_id": "C6",
+        "text": "提升模型可解释性以支持调度员决策",
+        "type": "scenario_transfer",
+        "type_basis": "explicit",
+        "declared_type": "scenario_transfer",
+        "verdict": "not_found_in_scope",
+        "best_score": 0.0403,
+        "nearest_sources": [
+          {
+            "source_id": "S05",
+            "score": 0.0403,
+            "locator": "abstract",
+            "evidence_id": "R08",
+            "evidence_basis": "source_passage",
+            "matched_text": "稀疏注意力相对持久性基线没有显著提升"
+          },
+          {
+            "source_id": "S06",
+            "score": 0.0284,
+            "locator": "abstract",
+            "evidence_id": "R09",
+            "evidence_basis": "source_passage",
+            "matched_text": "稀疏注意力在含噪声负荷上仍显著提升"
+          }
+        ],
+        "shared_dimensions": [
+          "conclusion"
+        ],
+        "different_dimensions": [
+          "task",
+          "method",
+          "data",
+          "evaluation"
+        ],
+        "unknown_dimensions": [],
+        "boundary_note": "在给定 6 篇证据内最高相似度 0.040 低于部分阈值 0.32（最接近：S05）；在给定证据范围内未找到覆盖，不等于全球首创；需在更广检索范围复核。",
+        "caveat": "在给定证据范围内未找到覆盖，不等于全球首创；需在更广检索范围复核。",
+        "contested": false,
+        "contested_refs": [],
+        "ref_issues": []
+      },
+      {
+        "claim_id": "C7",
+        "text": "",
+        "type": "method",
+        "type_basis": "explicit",
+        "declared_type": "method",
+        "verdict": "cannot_determine",
+        "best_score": 0.0,
+        "nearest_sources": [],
+        "shared_dimensions": [],
+        "different_dimensions": [],
+        "unknown_dimensions": [],
+        "boundary_note": "创新陈述为空，无法判断是否被覆盖；请先写出可检验的增量陈述。",
+        "caveat": "创新陈述为空，无法判断是否被覆盖；请先写出可检验的增量陈述。",
+        "contested": false,
+        "contested_refs": [],
+        "ref_issues": []
+      }
+    ],
+    "summary": {
+      "covered": 3,
+      "partially_covered": 1,
+      "not_found_in_scope": 2,
+      "cannot_determine": 1
+    },
+    "by_type": {
+      "conclusion_revision": 1,
+      "data": 1,
+      "method": 3,
+      "scenario_transfer": 2
+    },
+    "thresholds": {
+      "high_sim": 0.55,
+      "partial_sim": 0.32
+    },
+    "scope_caveat": "在给定证据范围内未找到覆盖，不等于全球首创；需在更广检索范围复核。"
+  },
+  "research_gaps": [
+    {
+      "claim_id": "C5",
+      "text": "提出量子退火优化分位数损失的方法",
+      "type": "method",
+      "nearest_source_id": "S01",
+      "nearest_score": 0.207,
+      "note": "仅在给定证据范围内未找到覆盖；作为候选空白，需扩展检索与概念复核后再立项。"
+    },
+    {
+      "claim_id": "C6",
+      "text": "提升模型可解释性以支持调度员决策",
+      "type": "scenario_transfer",
+      "nearest_source_id": "S05",
+      "nearest_score": 0.0403,
+      "note": "仅在给定证据范围内未找到覆盖；作为候选空白，需扩展检索与概念复核后再立项。"
+    }
+  ],
+  "conflicts": [
+    {
+      "field": "pinball_loss_improvement",
+      "positions": [
+        {
+          "source_id": "S01",
+          "evidence_id": "R01",
+          "polarity": "supports",
+          "locator": "sec3.2",
+          "quote": "pinball loss 相对 LSTM 基线降低 11%",
+          "quote_status": "verified"
+        },
+        {
+          "source_id": "S05",
+          "evidence_id": "R08",
+          "polarity": "opposes",
+          "locator": "abstract",
+          "quote": "稀疏注意力相对持久性基线没有显著提升",
+          "quote_status": "verified"
+        },
+        {
+          "source_id": "S06",
+          "evidence_id": "R09",
+          "polarity": "supports",
+          "locator": "abstract",
+          "quote": "稀疏注意力在含噪声负荷上仍显著提升",
+          "quote_status": "verified"
+        },
+        {
+          "source_id": "S01",
+          "evidence_id": "E01",
+          "polarity": "supports",
+          "locator": "sec3.2",
+          "quote": "pinball loss 相对 LSTM 基线降低 11%",
+          "quote_status": "verified"
+        },
+        {
+          "source_id": "S05",
+          "evidence_id": "E04",
+          "polarity": "opposes",
+          "locator": "abstract",
+          "quote": "稀疏注意力相对持久性基线没有显著提升",
+          "quote_status": "verified"
+        },
+        {
+          "source_id": "S06",
+          "evidence_id": "E05",
+          "polarity": "supports",
+          "locator": "abstract",
+          "quote": "稀疏注意力在含噪声负荷上仍显著提升",
+          "quote_status": "verified"
+        }
+      ],
+      "resolution": "retained_both_no_average",
+      "note": "同一字段/口径出现方向相反的记录；保留双方，不按多数或平均值裁决，相关判断标为有争议。"
+    }
+  ],
+  "feasibility": {
+    "verdict": "blocked_on_unverified_or_unsupported_premises",
+    "premises": [
+      {
+        "premise_id": "P1",
+        "text": "校园微电网15分钟负荷数据可直接获取",
+        "category": "data",
+        "category_basis": "explicit",
+        "status": "supported_by_material",
+        "basis": "grounded evidence reference(s)",
+        "verified_evidence": [
+          {
+            "evidence_id": "E06",
+            "source_id": "S04",
+            "locator": "sec1",
+            "quote_status": "verified"
+          }
+        ],
+        "rejected_evidence": [],
+        "contested": false,
+        "issues": []
+      },
+      {
+        "premise_id": "P2",
+        "text": "单张 16GB GPU 可在 48 小时内完成 3 个校区训练",
+        "category": "compute",
+        "category_basis": "explicit",
+        "status": "assumption",
+        "basis": "explicit assumption",
+        "verified_evidence": [],
+        "rejected_evidence": [],
+        "contested": false,
+        "issues": []
+      },
+      {
+        "premise_id": "P3",
+        "text": "项目周期 6 个月覆盖数据审批与 3 轮实验",
+        "category": "time",
+        "category_basis": "explicit",
+        "status": "unsupported",
+        "basis": "no evidence reference and no assumption cue",
+        "verified_evidence": [],
+        "rejected_evidence": [],
+        "contested": false,
+        "issues": []
+      },
+      {
+        "premise_id": "P4",
+        "text": "团队具备概率预测与注意力模型开发经验",
+        "category": "personnel",
+        "category_basis": "explicit",
+        "status": "supported_by_material",
+        "basis": "grounded evidence reference(s)",
+        "verified_evidence": [
+          {
+            "evidence_id": "E07",
+            "source_id": "S02",
+            "locator": "sec4",
+            "quote_status": "verified"
+          }
+        ],
+        "rejected_evidence": [],
+        "contested": false,
+        "issues": []
+      },
+      {
+        "premise_id": "P5",
+        "text": "假设无需现场传感器即可完成验证",
+        "category": "experimental",
+        "category_basis": "explicit",
+        "status": "assumption",
+        "basis": "assumption cue: 假设",
+        "verified_evidence": [],
+        "rejected_evidence": [],
+        "contested": false,
+        "issues": []
+      },
+      {
+        "premise_id": "P6",
+        "text": "已有标注人员可在 2 周内完成数据清洗",
+        "category": "personnel",
+        "category_basis": "explicit",
+        "status": "unverified",
+        "basis": "explicit supported status downgraded: evidence not grounded/verified",
+        "verified_evidence": [],
+        "rejected_evidence": [
+          {
+            "evidence_id": "E08",
+            "source_id": "S01",
+            "locator": "sec3.3",
+            "quote_status": "mismatch",
+            "reason": "ungrounded evidence"
+          }
+        ],
+        "contested": false,
+        "issues": [
+          "PREMISE_EVIDENCE_UNVERIFIED"
+        ]
+      }
+    ],
+    "status_counts": {
+      "supported_by_material": 2,
+      "assumption": 2,
+      "unsupported": 1,
+      "unverified": 1
+    },
+    "category_counts": {
+      "data": 1,
+      "compute": 1,
+      "time": 1,
+      "personnel": 2,
+      "experimental": 1
+    },
+    "conditions": [
+      "需在启动前核实的假设（P2）：单张 16GB GPU 可在 48 小时内完成 3 个校区训练",
+      "需在启动前核实的假设（P5）：假设无需现场传感器即可完成验证"
+    ],
+    "blocking_premises": [
+      "P3（unsupported）：项目周期 6 个月覆盖数据审批与 3 轮实验 — no evidence reference and no assumption cue",
+      "P6（unverified）：已有标注人员可在 2 周内完成数据清洗 — explicit supported status downgraded: evidence not grounded/verified"
+    ],
+    "failure_risks": [
+      {
+        "premise_id": "P2",
+        "risk": "假设未成立将阻断计划：单张 16GB GPU 可在 48 小时内完成 3 个校区训练"
+      },
+      {
+        "premise_id": "P5",
+        "risk": "假设未成立将阻断计划：假设无需现场传感器即可完成验证"
+      },
+      {
+        "premise_id": "P3",
+        "risk": "前提缺少有效材料支持（unsupported），需补齐来源或调整方案：项目周期 6 个月覆盖数据审批与 3 轮实验"
+      },
+      {
+        "premise_id": "P6",
+        "risk": "前提缺少有效材料支持（unverified），需补齐来源或调整方案：已有标注人员可在 2 周内完成数据清洗"
+      }
+    ],
+    "note": "supported_by_material 仅表示给定材料中存在可核实来源，不等于现实条件已获独立证实；assumption 必须作为条件显式写出。"
+  },
+  "uncertainties": [
+    {
+      "code": "CONFLICTING_EVIDENCE",
+      "detail": "字段 pinball_loss_improvement 存在方向相反的记录：S01、S05、S06；保留双方，未做多数裁决。",
+      "refs": [
+        "R01",
+        "R08",
+        "R09",
+        "E01",
+        "E04",
+        "E05"
+      ]
+    },
+    {
+      "code": "CONTESTED_CLAIM",
+      "detail": "创新陈述 C1 的最接近证据/引用包含相反记录，判断有争议。",
+      "refs": [
+        "C1"
+      ]
+    },
+    {
+      "code": "CONTESTED_CLAIM",
+      "detail": "创新陈述 C4 的最接近证据/引用包含相反记录，判断有争议。",
+      "refs": [
+        "C4"
+      ]
+    },
+    {
+      "code": "SCOPE_BOUNDED_ABSENCE",
+      "detail": "创新陈述 C5 在给定证据范围内未找到覆盖；不能推断全球首创。",
+      "refs": [
+        "C5"
+      ]
+    },
+    {
+      "code": "SCOPE_BOUNDED_ABSENCE",
+      "detail": "创新陈述 C6 在给定证据范围内未找到覆盖；不能推断全球首创。",
+      "refs": [
+        "C6"
+      ]
+    },
+    {
+      "code": "UNDETERMINED_CLAIM",
+      "detail": "创新陈述 C7 无法判断：创新陈述为空，无法判断是否被覆盖；请先写出可检验的增量陈述。",
+      "refs": [
+        "C7"
+      ]
+    },
+    {
+      "code": "UNVERIFIED_QUOTE",
+      "detail": "证据 E02 的引文未能逐字核实（mismatch，来源 S01）。",
+      "refs": [
+        "E02",
+        "S01"
+      ]
+    },
+    {
+      "code": "UNKNOWN_SOURCE_REFERENCE",
+      "detail": "证据 E03 引用了不存在的来源 S99。",
+      "refs": [
+        "E03"
+      ]
+    },
+    {
+      "code": "UNVERIFIED_QUOTE",
+      "detail": "证据 E08 的引文未能逐字核实（mismatch，来源 S01）。",
+      "refs": [
+        "E08",
+        "S01"
+      ]
+    },
+    {
+      "code": "UNSCREENED_SOURCE",
+      "detail": "来源 S08 未命中纳入关键词，未进入自动覆盖打分，需人工筛选。",
+      "refs": [
+        "S08"
+      ]
+    },
+    {
+      "code": "UNTESTABLE_QUESTION",
+      "detail": "研究问题缺少可检验要素：可证伪条件；rewrite 中以【待补充】标出。",
+      "refs": [
+        "falsification"
+      ]
+    },
+    {
+      "code": "UNVERIFIED_ASSUMPTION",
+      "detail": "可行性前提 P2 为假设，尚未由材料支持：单张 16GB GPU 可在 48 小时内完成 3 个校区训练",
+      "refs": [
+        "P2"
+      ]
+    },
+    {
+      "code": "PREMISE_NOT_GROUNDED",
+      "detail": "可行性前提 P3 状态为 unsupported：项目周期 6 个月覆盖数据审批与 3 轮实验",
+      "refs": [
+        "P3"
+      ]
+    },
+    {
+      "code": "UNVERIFIED_ASSUMPTION",
+      "detail": "可行性前提 P5 为假设，尚未由材料支持：假设无需现场传感器即可完成验证",
+      "refs": [
+        "P5"
+      ]
+    },
+    {
+      "code": "PREMISE_NOT_GROUNDED",
+      "detail": "可行性前提 P6 状态为 unverified：已有标注人员可在 2 周内完成数据清洗",
+      "refs": [
+        "P6"
+      ]
+    }
+  ],
+  "issues": [
+    {
+      "code": "QUOTE_NOT_FOUND",
+      "detail": "证据 E02 的引文未在来源 S01 原文中逐字匹配，需回看原文或标为转述。",
+      "refs": [
+        "E02",
+        "S01"
+      ]
+    },
+    {
+      "code": "UNKNOWN_SOURCE",
+      "detail": "证据 E03 引用了不存在的来源 id：S99",
+      "refs": [
+        "E03",
+        "S99"
+      ]
+    },
+    {
+      "code": "QUOTE_NOT_FOUND",
+      "detail": "证据 E08 的引文未在来源 S01 原文中逐字匹配，需回看原文或标为转述。",
+      "refs": [
+        "E08",
+        "S01"
+      ]
+    },
+    {
+      "code": "UNTESTABLE_MISSING_COMPONENT",
+      "detail": "研究问题缺少可检验要素：可证伪条件（falsification）。",
+      "refs": [
+        "falsification"
+      ]
+    },
+    {
+      "code": "MISSING_CLAIM_TEXT",
+      "detail": "创新陈述 C7 文本为空，标为无法确定。",
+      "refs": [
+        "C7"
+      ]
+    },
+    {
+      "code": "PREMISE_EVIDENCE_UNVERIFIED",
+      "detail": "前提 P6 声称有据，但引文/定位未通过核实，降级为 unverified。",
+      "refs": [
+        "P6"
+      ]
+    }
+  ],
+  "summary": "案例 SYN-NOVELTY-001：给定证据 8 篇，筛后可用 6 篇（排除 1、待定 1、未分类 0）；研究问题可检验性 4/5（缺失：可证伪条件）；创新陈述 7 条：covered 3、partially_covered 1、not_found_in_scope 2、cannot_determine 1；冲突 1 组；可行性：存在未核实或无依据前提，当前材料下不可行/需先补证（前提 6 条：有据 2、假设 2、未支持/未核实 2）；总体状态 partial。not_found_in_scope 仅表示给定证据范围内未见覆盖，不等于全球首创；supported_by_material 仅表示材料中有可核实来源，不代表现实条件已独立证实。",
+  "sources": [
+    {
+      "source_id": "S01",
+      "title": "稀疏注意力概率负荷预测方法",
+      "year": "2021",
+      "venue": "",
+      "disposition": "included",
+      "passage_count": 2
+    },
+    {
+      "source_id": "S02",
+      "title": "校园微电网 TCN 短期负荷预测",
+      "year": "2022",
+      "venue": "",
+      "disposition": "included",
+      "passage_count": 2
+    },
+    {
+      "source_id": "S03",
+      "title": "公开校园微电网小时级负荷数据",
+      "year": "2020",
+      "venue": "",
+      "disposition": "included",
+      "passage_count": 1
+    },
+    {
+      "source_id": "S04",
+      "title": "校园微电网15分钟分辨率公开负荷数据集",
+      "year": "2023",
+      "venue": "",
+      "disposition": "included",
+      "passage_count": 2
+    },
+    {
+      "source_id": "S05",
+      "title": "高噪声负荷上稀疏注意力的负结果",
+      "year": "2024",
+      "venue": "",
+      "disposition": "included",
+      "passage_count": 1
+    },
+    {
+      "source_id": "S06",
+      "title": "稀疏注意力在噪声负荷上的改进",
+      "year": "2025",
+      "venue": "",
+      "disposition": "included",
+      "passage_count": 1
+    },
+    {
+      "source_id": "S07",
+      "title": "联邦学习跨建筑负荷迁移训练",
+      "year": "2022",
+      "venue": "",
+      "disposition": "excluded",
+      "passage_count": 1
+    },
+    {
+      "source_id": "S08",
+      "title": "气象因素对光伏出力影响分析",
+      "year": "2019",
+      "venue": "",
+      "disposition": "unclear",
+      "passage_count": 0
+    }
+  ],
+  "method_meta": {
+    "version": "1.0.0",
+    "deterministic": true,
+    "similarity": "0.5*idf_cosine(claim, title+body)+0.5*max_chunk_cosine",
+    "thresholds": {
+      "high_sim": 0.55,
+      "partial_sim": 0.32
+    },
+    "tokenization": "latin alnum words len>=2 + CJK bigrams"
+  },
+  "change_log": [
+    {
+      "step": "1",
+      "note": "读取并规范化输入，记录字段映射与输入诊断（生成/重复 id 处理均写入 issues）。"
+    },
+    {
+      "step": "2",
+      "note": "按 scope 关键词或显式纳排状态筛选来源；未命中纳入关键词者标为 unclear/unclassified，不静默丢弃。"
+    },
+    {
+      "step": "3",
+      "note": "对每条证据回链做来源存在性与引文逐字校验；校验失败降级为 ungrounded，不计入前提支持。"
+    },
+    {
+      "step": "4",
+      "note": "用混合中英文词元 IDF 余弦（全文 + 最佳句/标题）给创新陈述打分，按固定阈值给出覆盖结论与边界说明。"
+    },
+    {
+      "step": "5",
+      "note": "同一字段上的相反极性证据全部保留并登记冲突；涉及判断标为 contested，不做多数裁决。"
+    },
+    {
+      "step": "6",
+      "note": "逐条核查可行性前提，区分 supported_by_material / assumption / unsupported / unverified，输出条件、阻断项与失败风险。"
+    },
+    {
+      "step": "7",
+      "note": "汇总状态、不确定性、研究空白与输出契约字段；verify 可从头复算核对。"
+    }
+  ],
+  "limitations": [
+    "覆盖与相似度为词面/字段层面的确定性启发式，不做语义推理；结论用于筛选与边界提示，须由领域研究者复核。",
+    "未连接外部数据库：not_found_in_scope 仅代表给定证据范围内未见覆盖，不能推断全球首创。",
+    "创新类型、可检验要素与前提类别部分依赖中英文线索词，跨语言或术语差异可能漏检；弱证据标记需人工确认。",
+    "可行性 supported_by_material 仅表示材料中存在可核实引文/定位，不代表现实条件已经独立验证。",
+    "未给出纳排关键词时默认将给定来源纳入；关键词为长句无法词面命中时保留为 unclassified 并标注。"
+  ],
+  "output_contract": {
+    "format": "json",
+    "required_fields": [
+      "case_id",
+      "status",
+      "research_question",
+      "comparison_matrix",
+      "evidence_matrix",
+      "novelty_assessment",
+      "conflicts",
+      "feasibility",
+      "uncertainties",
+      "summary"
+    ]
+  },
+  "contract_check": {
+    "required": [
+      "case_id",
+      "status",
+      "research_question",
+      "comparison_matrix",
+      "evidence_matrix",
+      "novelty_assessment",
+      "conflicts",
+      "feasibility",
+      "uncertainties",
+      "summary"
+    ],
+    "present": [
+      "case_id",
+      "status",
+      "research_question",
+      "comparison_matrix",
+      "evidence_matrix",
+      "novelty_assessment",
+      "conflicts",
+      "feasibility",
+      "uncertainties",
+      "summary"
+    ],
+    "aliases": {},
+    "missing": []
+  },
+  "verification": {
+    "ok": true,
+    "failed": [],
+    "checks": [
+      {
+        "name": "case_id_matches_input",
+        "ok": true
+      },
+      {
+        "name": "screening_counts_reconcile",
+        "ok": true
+      },
+      {
+        "name": "claim_verdict_partition",
+        "ok": true
+      },
+      {
+        "name": "claim_verdicts_grounded_and_bounded",
+        "ok": true
+      },
+      {
+        "name": "absence_claims_registered_as_uncertainty",
+        "ok": true
+      },
+      {
+        "name": "conflicts_have_opposing_positions",
+        "ok": true
+      },
+      {
+        "name": "premise_status_grounded",
+        "ok": true
+      },
+      {
+        "name": "quote_verification_recomputed",
+        "ok": true
+      },
+      {
+        "name": "contract_fields_present",
+        "ok": true
+      },
+      {
+        "name": "required_sections_present",
+        "ok": true
+      },
+      {
+        "name": "status_matches_recomputation",
+        "ok": true
+      },
+      {
+        "name": "conflicts_match_recomputation",
+        "ok": true
+      },
+      {
+        "name": "novelty_matches_recomputation",
+        "ok": true
+      },
+      {
+        "name": "feasibility_matches_recomputation",
+        "ok": true
+      },
+      {
+        "name": "question_matches_recomputation",
+        "ok": true
+      },
+      {
+        "name": "evidence_matches_recomputation",
+        "ok": true
+      },
+      {
+        "name": "summary_matches_recomputation",
+        "ok": true
+      }
+    ]
+  }
+}

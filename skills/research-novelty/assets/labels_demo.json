@@ -1,0 +1,38 @@
+{
+  "note": "synthetic self-test labels authored for the fictional demo case; not official",
+  "testable": false,
+  "missing_components": ["falsification"],
+  "claims": {
+    "C1": "covered",
+    "C2": "partially_covered",
+    "C3": "covered",
+    "C4": "covered",
+    "C5": "not_found_in_scope",
+    "C6": "not_found_in_scope",
+    "C7": "cannot_determine"
+  },
+  "premises": {
+    "P1": "supported_by_material",
+    "P2": "assumption",
+    "P3": "unsupported",
+    "P4": "supported_by_material",
+    "P5": "assumption",
+    "P6": "unverified"
+  },
+  "conflicts": ["pinball_loss_improvement"],
+  "quote_issues": [
+    {"source_id": "S01", "quote_contains": "12%"},
+    {"source_id": "S01", "quote_contains": "缩短 30%"},
+    {"source_id": "S99", "quote_contains": "最优"}
+  ],
+  "screening": {
+    "S01": "included",
+    "S02": "included",
+    "S03": "included",
+    "S04": "included",
+    "S05": "included",
+    "S06": "included",
+    "S07": "excluded",
+    "S08": "unclear"
+  }
+}

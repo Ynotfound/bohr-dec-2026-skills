@@ -1,0 +1,505 @@
+"""Tests for the research-novelty skill (synthetic demo data only)."""
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1] / "skills" / "research-novelty"
+SCRIPTS = ROOT / "scripts"
+ASSETS = ROOT / "assets"
+sys.path.insert(0, str(SCRIPTS))
+
+import nv_audit  # noqa: E402
+import nv_model  # noqa: E402
+import nv_result  # noqa: E402
+import nv_text  # noqa: E402
+
+
+def run_cli(*args):
+    cmd = [sys.executable, "-B", str(SCRIPTS / "novelty.py")] + [str(a) for a in args]
+    return subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8")
+
+
+def load_asset(name):
+    return json.loads((ASSETS / name).read_text(encoding="utf-8"))
+
+
+class DemoMixin:
+    def make_demo(self, tmp):
+        cp = run_cli("demo", tmp)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        out = Path(tmp)
+        data = {"stdout": cp.stdout}
+        for name in ("analysis", "result", "verification", "comparison", "report"):
+            if name == "report":
+                data[name] = (out / "report.md").read_text(encoding="utf-8")
+            else:
+                data[name] = json.loads((out / (name + ".json")).read_text(encoding="utf-8"))
+        return data
+
+
+class TextLayerTests(unittest.TestCase):
+    def test_tokens_and_similarity_bounds(self):
+        toks = nv_text.tokens("稀疏注意力 Sparse Attention a v2")
+        self.assertIn("稀疏", toks)
+        self.assertIn("attention", toks)
+        self.assertNotIn("a", toks)
+        self.assertNotIn("稀疏注意力", toks)
+        idf, n_docs = nv_text.build_idf([nv_text.tokens("稀疏注意力 负荷预测"), nv_text.tokens("图神经网络 负荷")])
+        self.assertEqual(n_docs, 2)
+        exact = nv_text.similarity("稀疏注意力负荷预测", "稀疏注意力负荷预测方法", "", idf, n_docs)
+        other = nv_text.similarity("量子退火组合优化", "稀疏注意力负荷预测方法", "", idf, n_docs)
+        self.assertGreater(exact, 0.8)
+        self.assertLess(other, 0.2)
+        self.assertEqual(nv_text.similarity("", "标题", "正文", idf, n_docs), 0.0)
+        self.assertTrue(0.0 <= other <= exact <= 1.0)
+
+    def test_quote_found_normalizes_whitespace_only(self):
+        src = "实验显示 pinball loss 相对 LSTM 基线降低 11%。"
+        self.assertTrue(nv_text.quote_found(src, "pinball  loss\n相对 LSTM 基线降低 11%"))
+        self.assertFalse(nv_text.quote_found(src, "稀疏注意力将 pinball loss 降低 12%"))
+        self.assertFalse(nv_text.quote_found("", "任何引文"))
+        self.assertFalse(nv_text.quote_found(src, "   "))
+
+    def test_polarity_and_claim_type_rules(self):
+        self.assertEqual(nv_text.polarity("pinball loss 改善 9%"), 1)
+        self.assertEqual(nv_text.polarity("稀疏注意力相对持久性基线没有显著提升"), -1)
+        self.assertEqual(nv_text.polarity("pinball loss 改善 9%", explicit=False), -1)
+        self.assertEqual(nv_text.polarity("普通描述文字"), 0)
+        self.assertEqual(nv_text.claim_type("提出稀疏注意力模块"), ("method", "cue:提出"))
+        self.assertEqual(nv_text.claim_type("构建首个公开数据集"), ("data", "cue:数据集"))
+        self.assertEqual(nv_text.claim_type("首次将方法应用于校园场景")[0], "scenario_transfer")
+        self.assertEqual(nv_text.claim_type("修正高噪声下必然提升的结论"), ("conclusion_revision", "cue:修正"))
+        self.assertEqual(nv_text.claim_type("任意文本", "method"), ("method", "explicit"))
+        self.assertEqual(nv_text.claim_type("任意文本"), ("unspecified", "no_cue"))
+
+    def test_screening_and_cue_helpers(self):
+        self.assertEqual(nv_text.screen_hit("校园微电网负荷预测", ["微电网", "负荷", "居民楼"]), ["微电网", "负荷"])
+        self.assertEqual(nv_text.assumption_cue("假设无需现场传感器即可完成验证"), "假设")
+        self.assertEqual(nv_text.assumption_cue("团队直接拥有全部数据"), "")
+        self.assertIn("证伪", nv_text.cue_snippet("falsification", "若 pinball loss 不低于 8% 则该设想被证伪"))
+        self.assertEqual(nv_text.premise_category("单张 16GB GPU 训练", "compute"), ("compute", "explicit"))
+        self.assertEqual(nv_text.premise_category("团队具备开发经验"), ("personnel", "cue:团队"))
+        self.assertEqual(nv_text.premise_category("周期覆盖若干阶段"), ("time", "cue:周期"))
+
+
+class ModelLayerTests(unittest.TestCase):
+    def test_normalize_aliases_dict_sources_and_contract(self):
+        raw = {
+            "caseId": "T-ALIAS",
+            "task": "示范",
+            "idea": {
+                "research_question": "针对校园微电网负荷预测，与 LSTM 基线相比，预期 pinball loss 降低 8%，若不降低则证伪。",
+                "components": {"variables": "pinball loss"},
+            },
+            "papers": {
+                "P1": {"title": "稀疏注意力负荷预测", "abstract": "实验显示 pinball loss 降低 11%。",
+                       "fields": {"method": "稀疏注意力"}}
+            },
+            "records": [{"id": "R1", "source": "P1", "quote": "pinball loss 降低 11%", "locator": "sec1", "field": "gain"}],
+            "claims": {"C1": {"text": "提出稀疏注意力方法",
+                              "refs": [{"source": "P1", "quote": "pinball loss 降低 11%", "locator": "sec1"}]}},
+            "premises": ["团队具备概率预测经验"],
+            "inclusion_criteria": "微电网, 负荷",
+            "output_contract": {"required_fields": ["case_id", "novelty_audit", "summary"]},
+        }
+        case = nv_model.normalize_case(raw)
+        self.assertEqual(case["case_id"], "T-ALIAS")
+        self.assertEqual([s["id"] for s in case["sources"]], ["P1"])
+        self.assertEqual([c["id"] for c in case["claims"]], ["C1"])
+        self.assertEqual(len(case["premises"]), 1)
+        self.assertEqual(case["scope"]["include_keywords"], ["微电网", "负荷"])
+        self.assertEqual(case["contract"]["required_fields"], ["case_id", "novelty_audit", "summary"])
+        self.assertEqual(case["mapping"]["case_id"], "caseId")
+        self.assertEqual(case["mapping"]["sources"], "papers")
+        self.assertEqual(case["mapping"]["claims"], "claims")
+        self.assertEqual(case["mapping"]["proposal"], "idea")
+        self.assertIn(len(case["sources"][0]["passages"]), (1, 2))
+
+    def test_normalize_duplicate_ids_missing_fields_and_bad_shapes(self):
+        raw = {
+            "sources": [{"id": "S1", "text": "负荷预测 稀疏注意力"}],
+            "claims": [{"id": "C1", "text": "提出方法"}, {"id": "C1", "text": "提出另一方法"}],
+            "premises": [{"id": "P1", "text": "假设可以完成"}],
+        }
+        case = nv_model.normalize_case(raw)
+        self.assertEqual(case["case_id"], "")
+        self.assertEqual([c["id"] for c in case["claims"]], ["C1", "C1_2"])
+        codes = [i["code"] for i in case["issues"]]
+        self.assertIn("MISSING_CASE_ID", codes)
+        self.assertIn("MISSING_PROPOSAL", codes)
+        self.assertIn("DUPLICATE_CLAIM_ID", codes)
+        with self.assertRaises(nv_model.InputError):
+            nv_model.normalize_case([])
+        with self.assertRaises(nv_model.InputError):
+            nv_model.normalize_case({"case_id": "x"})
+        with self.assertRaises(nv_model.InputError):
+            nv_model.normalize_case({"sources": "not-a-list"})
+        self.assertIn("sources must be", str(self._raise_input(lambda: nv_model.normalize_case({"sources": 3}))))
+
+    @staticmethod
+    def _raise_input(fn):
+        try:
+            fn()
+        except nv_model.InputError as exc:
+            return str(exc)
+        return ""
+
+    def test_contract_extraction_from_list_and_load_json_utf8(self):
+        raw = {
+            "case_id": "T-C",
+            "sources": [{"id": "S1", "text": "内容"}],
+            "output_contract": ["case_id", "status", "summary"],
+        }
+        case = nv_model.normalize_case(raw)
+        self.assertEqual(case["contract"]["required_fields"], ["case_id", "status", "summary"])
+        self.assertTrue(case["contract"]["present"])
+        with tempfile.TemporaryDirectory() as tmp:
+            bom = Path(tmp) / "bom.json"
+            bom.write_bytes(b"\xef\xbb\xbf" + json.dumps({"case_id": "B"}, ensure_ascii=False).encode("utf-8"))
+            self.assertEqual(nv_model.load_json(bom)["case_id"], "B")
+            bad_utf = Path(tmp) / "bad_utf.json"
+            bad_utf.write_bytes(b"\xff\xfe{")
+            with self.assertRaises(nv_model.InputError) as ctx:
+                nv_model.load_json(bad_utf)
+            self.assertIn("not valid UTF-8", str(ctx.exception))
+            bad_json = Path(tmp) / "bad.json"
+            bad_json.write_text("{broken", encoding="utf-8")
+            with self.assertRaises(nv_model.InputError) as ctx2:
+                nv_model.load_json(bad_json)
+            self.assertIn("invalid JSON", str(ctx2.exception))
+            with self.assertRaises(nv_model.InputError):
+                nv_model.load_json(Path(tmp) / "missing.json")
+
+class AuditLayerTests(DemoMixin, unittest.TestCase):
+    def test_demo_novelty_verdicts_and_scope_caveat(self):
+        labels = load_asset("labels_demo.json")
+        with tempfile.TemporaryDirectory() as tmp:
+            data = self.make_demo(tmp)
+        analysis = data["analysis"]
+        claims = {c["claim_id"]: c for c in analysis["novelty_assessment"]["claims"]}
+        got = {cid: c["verdict"] for cid, c in claims.items()}
+        self.assertEqual(got, labels["claims"])
+        caveat = analysis["novelty_assessment"]["scope_caveat"]
+        self.assertIn("不等于全球首创", caveat)
+        for cid in ("C5", "C6"):
+            self.assertEqual(claims[cid]["caveat"], caveat)
+            self.assertTrue(claims[cid]["boundary_note"])
+            self.assertIn("给定", claims[cid]["boundary_note"])
+        self.assertTrue(claims["C1"]["contested"])
+        self.assertTrue(claims["C4"]["contested"])
+        self.assertFalse(claims["C2"]["contested"])
+        self.assertFalse(claims["C5"]["contested"])
+        self.assertEqual(sorted(g["claim_id"] for g in analysis["research_gaps"]), ["C5", "C6"])
+        self.assertEqual(analysis["novelty_assessment"]["summary"],
+                         {"covered": 3, "partially_covered": 1, "not_found_in_scope": 2, "cannot_determine": 1})
+        self.assertEqual(analysis["status"], "partial")
+        self.assertTrue(all(r["caveat"] for r in analysis["novelty_assessment"]["claims"]))
+
+    def test_conflicts_retained_both_without_majority(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            analysis = self.make_demo(tmp)["analysis"]
+        self.assertEqual(len(analysis["conflicts"]), 1)
+        conf = analysis["conflicts"][0]
+        self.assertEqual(conf["field"], "pinball_loss_improvement")
+        self.assertEqual(conf["resolution"], "retained_both_no_average")
+        labels = {p["polarity"] for p in conf["positions"]}
+        self.assertEqual(labels, {"supports", "opposes"})
+        sources = {p["source_id"] for p in conf["positions"]}
+        self.assertEqual(sources, {"S01", "S05", "S06"})
+        self.assertTrue(any(u["code"] == "CONFLICTING_EVIDENCE" for u in analysis["uncertainties"]))
+        contested_claims = sorted(u["refs"][0] for u in analysis["uncertainties"] if u["code"] == "CONTESTED_CLAIM")
+        self.assertEqual(contested_claims, ["C1", "C4"])
+
+    def test_premise_statuses_and_downgrade_rules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            analysis = self.make_demo(tmp)["analysis"]
+        premises = {p["premise_id"]: p for p in analysis["feasibility"]["premises"]}
+        got = {pid: p["status"] for pid, p in premises.items()}
+        self.assertEqual(got, load_asset("labels_demo.json")["premises"])
+        self.assertEqual(premises["P6"]["verified_evidence"], [])
+        self.assertEqual([e["quote_status"] for e in premises["P6"]["rejected_evidence"]], ["mismatch"])
+        self.assertEqual(analysis["feasibility"]["verdict"], "blocked_on_unverified_or_unsupported_premises")
+        raw = {
+            "case_id": "T-PREM",
+            "sources": [{"id": "S1", "text": "实验显示训练时间缩短 30%。"}],
+            "proposal": {"question": "示范问题"},
+            "premises": [
+                {"id": "P1", "category": "data", "status": "supported", "text": "有据但引文错",
+                 "evidence": [{"source": "S1", "locator": "sec1", "quote": "缩短 50%"}]},
+                {"id": "P2", "category": "data", "status": "supported", "text": "声称有据但无引用"},
+                {"id": "P3", "category": "compute", "text": "估计 48 小时可完成训练"},
+                {"id": "P4", "category": "time", "text": "周期覆盖若干阶段"},
+                {"id": "P5", "category": "personnel", "status": "assumption", "text": "假设无需传感器"},
+                {"id": "P6", "category": "data", "text": "有据前提",
+                 "evidence": [{"source": "S1", "locator": "sec1", "quote": "训练时间缩短 30%"}]},
+            ],
+        }
+        a2 = nv_audit.audit(nv_model.normalize_case(raw))
+        st = {p["premise_id"]: p["status"] for p in a2["feasibility"]["premises"]}
+        self.assertEqual(st, {"P1": "unverified", "P2": "unsupported", "P3": "assumption",
+                              "P4": "unsupported", "P5": "assumption", "P6": "supported_by_material"})
+        codes = [i["code"] for i in a2["issues"]]
+        self.assertIn("PREMISE_EVIDENCE_UNVERIFIED", codes)
+        self.assertIn("PREMISE_SUPPORT_UNGROUNDED", codes)
+        self.assertEqual(a2["feasibility"]["status_counts"],
+                         {"supported_by_material": 1, "assumption": 2, "unsupported": 2, "unverified": 1})
+
+    def test_quote_issues_mismatch_and_unknown_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = self.make_demo(tmp)
+        analysis = data["analysis"]
+        bad = {r["evidence_id"]: r["quote_status"] for r in analysis["evidence_matrix"]
+               if r["quote_status"] not in ("verified", "locator_only")}
+        self.assertEqual(sorted(bad.values()), ["mismatch", "mismatch", "unknown_source"])
+        self.assertEqual(bad["E02"], "mismatch")
+        self.assertEqual(bad["E03"], "unknown_source")
+        c1 = [c for c in analysis["novelty_assessment"]["claims"] if c["claim_id"] == "C1"][0]
+        self.assertEqual(len(c1["ref_issues"]), 2)
+        codes = {i["code"] for i in analysis["issues"]}
+        self.assertTrue({"QUOTE_NOT_FOUND", "UNKNOWN_SOURCE"} <= codes)
+        labels = load_asset("labels_demo.json")
+        mismatched_rows = [r for r in analysis["evidence_matrix"] if "mismatch" in r["quote_status"]]
+        self.assertEqual(len(mismatched_rows), len(labels["quote_issues"]) - 1)
+        self.assertEqual(data["verification"]["ok"], True)
+
+    def test_screening_dispositions_and_explicit_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            analysis = self.make_demo(tmp)["analysis"]
+        got = {r["source_id"]: r["disposition"] for r in analysis["screening"]["records"]}
+        self.assertEqual(got, load_asset("labels_demo.json")["screening"])
+        self.assertEqual(analysis["screening"]["pool_size"], 6)
+        self.assertEqual(analysis["screening"]["counts"],
+                         {"included": 6, "excluded": 1, "unclear": 1, "unclassified": 0})
+        raw = {
+            "case_id": "T-SCREEN",
+            "sources": [
+                {"id": "S1", "text": "居民楼负荷预测", "decision": "included"},
+                {"id": "S2", "text": "居民楼负荷预测"},
+                {"id": "S3", "text": "微电网负荷预测", "decision": "excluded"},
+            ],
+            "scope": {"include_keywords": ["负荷"], "exclude_keywords": ["居民楼"]},
+        }
+        a2 = nv_audit.audit(nv_model.normalize_case(raw))
+        disp = {r["source_id"]: r["disposition"] for r in a2["screening"]["records"]}
+        self.assertEqual(disp, {"S1": "included", "S2": "excluded", "S3": "excluded"})
+        self.assertEqual(a2["screening"]["pool_size"], 1)
+
+    def test_research_question_testability_and_rewrite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            analysis = self.make_demo(tmp)["analysis"]
+        rq = analysis["research_question"]
+        self.assertFalse(rq["testable"])
+        self.assertEqual(rq["missing"], ["falsification"])
+        self.assertEqual(rq["score"], "4/5")
+        self.assertIn("【待补充：可证伪条件】", rq["rewrite"])
+        self.assertEqual(rq["components"]["falsification"]["status"], "missing")
+        raw = {
+            "case_id": "T-Q",
+            "sources": [{"id": "S1", "text": "材料"}],
+            "proposal": {"question": "完整问题", "components": {
+                "object": "对象", "variables": "变量", "baseline": "基线",
+                "expected": "预期", "falsification": "若指标不降则证伪"}},
+        }
+        a2 = nv_audit.audit(nv_model.normalize_case(raw))
+        self.assertTrue(a2["research_question"]["testable"])
+        self.assertEqual(a2["research_question"]["missing"], [])
+        self.assertEqual(a2["research_question"]["score"], "5/5")
+        self.assertNotIn("【待补充", a2["research_question"]["rewrite"])
+
+    def test_empty_sources_and_missing_material_edge_cases(self):
+        raw = {"case_id": "T-EMPTY", "sources": [], "proposal": {"question": "稀疏注意力是否提升负荷预测？"},
+               "claims": [{"id": "C1", "text": "提出新方法"}]}
+        a = nv_audit.audit(nv_model.normalize_case(raw))
+        self.assertEqual(a["status"], "insufficient_evidence")
+        self.assertEqual(a["research_gaps"], [])
+        self.assertEqual(a["novelty_assessment"]["claims"][0]["verdict"], "cannot_determine")
+        self.assertEqual(a["feasibility"]["verdict"], "cannot_determine")
+        self.assertTrue(any(i["code"] == "NO_SOURCES_IN_SCOPE" for i in a["issues"]))
+        self.assertTrue(any(u["code"] == "UNDETERMINED_CLAIM" for u in a["uncertainties"]))
+        self.assertTrue(any(i["code"] == "NO_PREMISES" for i in a["issues"]))
+        raw2 = {"case_id": "T-NOCLAIM", "sources": [{"id": "S1", "text": "微电网负荷预测材料"}],
+                "proposal": {"question": "问题"}, "scope": {"include_keywords": ["不存在的词"]}}
+        a2 = nv_audit.audit(nv_model.normalize_case(raw2))
+        self.assertEqual(a2["screening"]["records"][0]["disposition"], "unclassified")
+        self.assertEqual(a2["novelty_assessment"]["claims"], [])
+        self.assertTrue(any(i["code"] == "INCLUDE_CRITERIA_UNMATCHED" for i in a2["issues"]))
+
+class ResultContractTests(DemoMixin, unittest.TestCase):
+    def test_result_preserves_contract_fields_and_aliases(self):
+        case = load_asset("case_demo.json")
+        extra = ["question", "comparison_table", "novelty_audit", "evidence_table",
+                 "risks_and_uncertainties", "feasibility_notes"]
+        case["output_contract"]["required_fields"] = list(case["output_contract"]["required_fields"]) + extra
+        with tempfile.TemporaryDirectory() as tmp:
+            cpath = Path(tmp) / "case.json"
+            cpath.write_text(json.dumps(case, ensure_ascii=False), encoding="utf-8")
+            out = Path(tmp) / "out"
+            cp = run_cli("run", cpath, out, "--labels", ASSETS / "labels_demo.json")
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            result = json.loads((out / "result.json").read_text(encoding="utf-8"))
+            cc = result["contract_check"]
+            self.assertEqual(cc["missing"], [])
+            self.assertEqual(cc["aliases"], {
+                "question": "research_question",
+                "comparison_table": "comparison_matrix",
+                "novelty_audit": "novelty_assessment",
+                "evidence_table": "evidence_matrix",
+                "risks_and_uncertainties": "uncertainties",
+                "feasibility_notes": "feasibility",
+            })
+            for alias, canonical in cc["aliases"].items():
+                self.assertEqual(result[alias], result[canonical])
+            self.assertEqual(result["case_id"], "SYN-NOVELTY-001")
+            self.assertEqual(result["output_contract"], case["output_contract"])
+            self.assertTrue(result["verification"]["ok"])
+            vr = run_cli("validate-result", out / "result.json", cpath)
+            self.assertEqual(vr.returncode, 0, vr.stdout + vr.stderr)
+            self.assertTrue(json.loads(vr.stdout)["ok"])
+
+    def test_unmappable_contract_field_is_reported(self):
+        case = load_asset("case_demo.json")
+        case["output_contract"]["required_fields"] = ["case_id", "summary", "funding_statement_xyz"]
+        with tempfile.TemporaryDirectory() as tmp:
+            cpath = Path(tmp) / "case.json"
+            cpath.write_text(json.dumps(case, ensure_ascii=False), encoding="utf-8")
+            out = Path(tmp) / "out"
+            cp = run_cli("run", cpath, out)
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            result = json.loads((out / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(result["contract_check"]["missing"], ["funding_statement_xyz"])
+            self.assertFalse(result["verification"]["ok"])
+            self.assertIn("contract_fields_present", result["verification"]["failed"])
+            vr = run_cli("validate-result", out / "result.json", cpath)
+            self.assertEqual(vr.returncode, 3)
+            report = json.loads(vr.stdout)
+            self.assertFalse(report["ok"])
+            self.assertIn("contract field missing: funding_statement_xyz", report["errors"])
+
+    def test_verify_detects_tampering(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.make_demo(tmp)
+            out = Path(tmp)
+            ok = run_cli("verify", ASSETS / "case_demo.json", out)
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            self.assertTrue(json.loads(ok.stdout)["ok"])
+            original = json.loads((out / "result.json").read_text(encoding="utf-8"))
+            tampered = json.loads(json.dumps(original))
+            tampered["case_id"] = "TAMPERED"
+            (out / "result.json").write_text(json.dumps(tampered, ensure_ascii=False), encoding="utf-8")
+            bad = run_cli("verify", ASSETS / "case_demo.json", out)
+            self.assertEqual(bad.returncode, 3)
+            report = json.loads(bad.stdout)
+            self.assertFalse(report["ok"])
+            self.assertIn("case_id_matches_input", report["failed"])
+            vr = run_cli("validate-result", out / "result.json", ASSETS / "case_demo.json")
+            self.assertEqual(vr.returncode, 3)
+            self.assertTrue(any("case_id mismatch" in e for e in json.loads(vr.stdout)["errors"]))
+            tampered2 = json.loads(json.dumps(original))
+            tampered2["novelty_assessment"]["claims"][0]["verdict"] = "not_found_in_scope"
+            (out / "result.json").write_text(json.dumps(tampered2, ensure_ascii=False), encoding="utf-8")
+            bad2 = run_cli("verify", ASSETS / "case_demo.json", out)
+            self.assertEqual(bad2.returncode, 3)
+            self.assertIn("novelty_matches_recomputation", json.loads(bad2.stdout)["failed"])
+
+    def test_demo_deterministic_and_example_matches(self):
+        with tempfile.TemporaryDirectory() as t1, tempfile.TemporaryDirectory() as t2:
+            self.make_demo(t1)
+            self.make_demo(t2)
+            for name in ("result.json", "analysis.json", "verification.json", "comparison.json", "report.md"):
+                self.assertEqual((Path(t1) / name).read_bytes(), (Path(t2) / name).read_bytes(), name)
+            example = (ASSETS / "example_result.json").read_bytes()
+            self.assertEqual(example, (Path(t1) / "result.json").read_bytes())
+            self.assertNotIn(b"\r\n", example)
+            self.assertFalse(example.startswith(b"\xef\xbb\xbf"))
+
+    def test_cli_error_diagnostics_are_readable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            bad = tmp / "bad.json"
+            bad.write_text("{not json", encoding="utf-8")
+            cp = run_cli("inspect", bad)
+            self.assertEqual(cp.returncode, 2)
+            self.assertIn("INPUT ERROR:", cp.stderr)
+            self.assertIn("invalid JSON", cp.stderr)
+            self.assertNotIn("Traceback", cp.stderr)
+            arr = tmp / "array.json"
+            arr.write_text("[1, 2]", encoding="utf-8")
+            cp = run_cli("run", arr, tmp / "out")
+            self.assertEqual(cp.returncode, 2)
+            self.assertIn("root must be an object", cp.stderr)
+            bad_utf = tmp / "bad_utf.json"
+            bad_utf.write_bytes(b"\xff\xfe")
+            cp = run_cli("inspect", bad_utf)
+            self.assertEqual(cp.returncode, 2)
+            self.assertIn("not valid UTF-8", cp.stderr)
+            cp = run_cli("run", tmp / "missing.json", tmp / "out")
+            self.assertEqual(cp.returncode, 2)
+            self.assertIn("cannot read input file", cp.stderr)
+            cp = run_cli("validate-result", tmp / "missing.json", ASSETS / "case_demo.json")
+            self.assertEqual(cp.returncode, 2)
+            self.assertIn("INPUT ERROR:", cp.stderr)
+            cp = run_cli("inspect", ASSETS / "case_demo.json")
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            payload = json.loads(cp.stdout)
+            self.assertEqual(payload["case_id"], "SYN-NOVELTY-001")
+            self.assertEqual(payload["mapping"]["sources"], "sources")
+            self.assertEqual(payload["contract_required_fields"][0], "case_id")
+
+    def test_naive_baseline_comparison_numbers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cmp_ = self.make_demo(tmp)["comparison"]
+        claims = cmp_["claims"]
+        self.assertEqual(claims["total"], 7)
+        self.assertEqual(claims["full"]["correct"], 7)
+        self.assertEqual(claims["naive"]["correct"], 2)
+        self.assertAlmostEqual(claims["full"]["accuracy"], 1.0)
+        self.assertAlmostEqual(claims["naive"]["accuracy"], 0.2857, places=4)
+        self.assertEqual(claims["novel_without_boundary"], {"full": 0, "naive": 7})
+        t = cmp_["testability"]
+        self.assertFalse(t["expected_testable"])
+        self.assertTrue(t["full_testable_correct"])
+        self.assertFalse(t["naive_testable_correct"])
+        self.assertEqual(t["full_missing"], ["falsification"])
+        self.assertTrue(t["full_missing_match"])
+        self.assertFalse(t["naive_missing_match"])
+        self.assertEqual(cmp_["premises"]["total"], 6)
+        self.assertEqual(cmp_["premises"]["full"]["correct"], 6)
+        self.assertEqual(cmp_["premises"]["naive"]["correct"], 5)
+        self.assertEqual(cmp_["conflicts"]["full_recall"]["recall"], 1.0)
+        self.assertEqual(cmp_["conflicts"]["naive_recall"]["recall"], 0.0)
+        self.assertEqual(cmp_["quote_issues"]["expected"], 3)
+        self.assertEqual(cmp_["quote_issues"]["full"]["matched"], 3)
+        self.assertEqual(cmp_["quote_issues"]["full"]["recall"], 1.0)
+        self.assertEqual(cmp_["quote_issues"]["naive"]["recall"], 0.0)
+        self.assertEqual(cmp_["screening"]["full"], {"correct": 8, "total": 8, "accuracy": 1.0})
+        self.assertEqual(cmp_["screening"]["naive"], {"correct": 6, "total": 8, "accuracy": 0.75})
+
+    def test_result_validation_and_synthetic_marking(self):
+        demo = load_asset("case_demo.json")
+        labels = load_asset("labels_demo.json")
+        self.assertIn("虚构", demo["task"])
+        self.assertIn("synthetic", labels["note"])
+        self.assertIn("not official", labels["note"])
+        case = nv_model.normalize_case(demo)
+        example = json.loads((ASSETS / "example_result.json").read_text(encoding="utf-8"))
+        self.assertEqual(example["case_id"], "SYN-NOVELTY-001")
+        self.assertEqual(example["contract_check"]["missing"], [])
+        self.assertTrue(nv_result.validate_result_file(case, example)["ok"])
+        bad = json.loads(json.dumps(example))
+        del bad["conflicts"]
+        report = nv_result.validate_result_file(case, bad)
+        self.assertFalse(report["ok"])
+        self.assertIn("missing section: conflicts", report["errors"])
+        bad2 = json.loads(json.dumps(example))
+        bad2["status"] = "unknown-status"
+        self.assertTrue(any("status not in vocabulary" in e for e in nv_result.validate_result_file(case, bad2)["errors"]))
+        bad3 = json.loads(json.dumps(example))
+        bad3["case_id"] = ""
+        self.assertTrue(any("case_id mismatch" in e for e in nv_result.validate_result_file(case, bad3)["errors"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

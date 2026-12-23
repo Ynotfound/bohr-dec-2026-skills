@@ -1,0 +1,4 @@
+interface:
+  display_name: "Research Novelty · 科研选题与创新性评估"
+  short_description: "对研究设想做可检验性拆解、来源筛选、引文逐字核对、范围受限的覆盖判断、冲突登记与可行性前提审计，输出保留契约字段与 case_id 的结果。"
+  default_prompt: "先读 /input/task.md 与 /input/case.json，用 /skills/weekly-skill/scripts/novelty.py 的 inspect 核对字段映射，再 run 生成评估、verify 自查并将保留全部契约字段与 case_id 的 result.json 写到 /app/output/result.json。"

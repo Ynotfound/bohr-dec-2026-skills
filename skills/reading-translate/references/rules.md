@@ -1,0 +1,129 @@
+# 规则表 · reading-translate
+
+本文件说明 `scripts/rt_lib.py` 与 `scripts/rt_cli.py` 的全部判定规则。规则面向英文原文到中文译文的双语对照；其他语言方向可复用切分、对齐、术语与标记保护，但否定/模糊语启发性需人工复核。
+
+## 1. 原文切分
+
+| 现象 | 规则 |
+| --- | --- |
+| 页码标记 | 行匹配 `=== PAGE 3 ===`、`[[page 3]]` 或 `[page 3]`（不区分大小写）时切换当前页码；行本身不进入段落。 |
+| Markdown 标题 | `#` 到 `######` 开头的行单独成段，`kind=heading`，并更新后续段落的 `section`。 |
+| 编号标题 | 段落起始位置匹配 `^\d+(\.\d+)*\.\s+[A-Z]`，长度 ≤ 84 且不含句末标点，视为 heading。 |
+| 题注 | 以 `Figure`/`Fig.`/`Table`/`Tab.`/`Scheme`/`Box`/`Algorithm` 加编号加 `.` `:` `|` 开头的行为 caption，可跨多行直到空行。 |
+| 页眉页脚 | 同一条规范化短行（≤120 字符、无句末标点、不以 `#` 开头）出现在 ≥2 个不同页码，判为 boilerplate 删除并列入 `boilerplate_removed`。 |
+| 断词连字符 | 行尾 `-` 且下一行小写开头：若连字符前的词干在全文（排除行尾断词）出现过，保留连字符连接（`membrane-` + `based` → `membrane-based`）；否则去连字符合并（`contami-` + `nation` → `contamination`）并计入 `dehyphenated`。 |
+| 跨页段落 | 翻页不强制分段；空行或标题才分段，段落的 `pages` 记录首末页。 |
+| 跨栏 | PDF 文字层中的栏间空行会自然分段；若两栏文字粘连，先用环境工具按栏重排再切分。 |
+| 段号 | 段落按阅读顺序编号 `P001`、`P002`…，`id` 只由顺序决定，重跑稳定。 |
+
+原文为 PDF 时不要直接把二进制交给脚本（`read_text` 会报 `looks like a PDF`）。先在 `/app/work` 提取 UTF-8 文本层，并在页与页之间插入 `=== PAGE n ===`。
+
+## 2. 译文块格式
+
+- 块之间用空行分隔；块首可写 `[P001]` 声明对应原文段号。未写标记时自动编号 `D001`、`D002`…。
+- 译文换行若两侧都是中日韩字符，直接拼接（不加空格）；否则加一个空格。
+- 声明段号与锚点对齐结果不一致会报 `CLAIM_MISMATCH`（warn），提示检查是否漏段、串段或标记写错。
+
+## 3. 术语表
+
+```json
+{
+  "schema": "reading-translate.glossary/1",
+  "terms": [
+    {
+      "source": "layered membrane sensor",
+      "target": "层状膜传感器",
+      "aliases": ["layered membrane sensors"],
+      "forbidden": ["层叠膜传感器"],
+      "case_sensitive": false,
+      "note": "核心器件名"
+    }
+  ]
+}
+```
+
+- 也可直接写术语对象数组。`source` 与 `target` 必填且非空；`source` 重复、缺字段记 `GLOSSARY_ERROR`，该条目跳过。
+- 匹配规则：英文数字开头的术语加词边界（`(?<![A-Za-z0-9])…(?![A-Za-z0-9])`），默认忽略大小写；中文术语为子串匹配。
+- 重叠消解：条目按 `source` 长度降序排列后依次匹配，已被更长术语占用的跨度不再计入短术语（`layered membrane sensor` 内的 `membrane sensor` 不重复计数，标题中独立的 `Membrane Sensor` 仍计入）。
+- 别名（复数、连字符变体）应与 `source` 写在同一 `aliases` 列表；`forbidden` 用于登记要避免的旧译名/误译，命中即报 `TERM_VARIANT`。
+- 段落级要求：源段出现术语（任一别名）时，译文该段必须包含 `target` 原文子串，否则 `TERM_MISSING`。仅在已对齐段落上统计；漏译段中的术语列入 `untranslated_paragraphs`。
+- 术语一致率 `term_consistency = term_ok / term_requirements`；`term_requirements` 按“段 × 术语”计一次。
+
+## 4. 锚点对齐
+
+原文段与译文块各抽取锚点集合：
+
+- `numbers:<归一化数字>`、`citations:<归一化引用>`、`math:<去空格公式>`、`refs:<类型:编号>`、`acronyms:<缩写>`。
+- 原文侧 `term:<小写 source>`（命中术语）；译文侧当 `target` 子串出现时加入同一 token。
+
+匹配得分：`score(i,j) = 2·|A∩B| − 1.0 − 0.5·|A△B|`（`A△B` 为对称差）。动态规划在匹配（得分）与跳段（每题 `−0.45`）间取最大；因无锚点匹配得分为 `−1.0` 低于双向跳段 `−0.9`，零锚点段落不会被硬配。回溯在并列时优先舍弃尾部译文块，使重复块落到 `EXTRA_DRAFT`。
+
+对齐后，两段已被锚点匹配之间的“原文空档”和“译文空档”按顺序一一配对，`method=context_order`（置信度 0.4），用于标题等无锚点短段；多出的原文段记 `UNTRANSLATED`，多出的译文块记 `EXTRA_DRAFT`。锚点对置信度 `min(0.99, 0.5 + 0.1·shared_anchors)`。
+
+## 5. 受保护标记
+
+按以下顺序抽取并将已匹配跨度遮蔽为空格，避免重复计数（例如 `Fig. 2` 的 2 不再计入数字，`LMS-7` 的 7 不再计入数字）：
+
+1. **公式**：`$$…$$`、`$…$`、`\(…\)`、`\[…\]`；去掉空白后逐字比较，缺失记 `MATH_MISSING`，多出记 `MATH_EXTRA`。
+2. **方括号引用**：`[1, 2]`、`[1-3]`、全角括号与逗号同样识别；展开为 `cite:1,2` 形式（区间保留 `1-3`）。
+3. **作者-年份引用**：`Lee et al. (2024)`、`Lee 等（2024）`、`Lee (2024)` → `etal:lee:2024`。
+4. **图表/公式/章节引用**：`Fig. 2`、`Figure 1`、`Table 1`、`Eq. 1`、`Section 2`、`Appendix A` 与中文 `图 2`、`表 1`、`式 1`、`公式 1`、`方程 1`、`第 2 节`、`附录 1` 归一化为 `fig:2`、`table:1`、`eq:1`、`sec:2`、`app:1`。只取编号后的首项（`Figs. 2 and 3` 仅捕获 2，需人工核对 3）。
+5. **缩写**：连续 ≥2 个大写字母开头的词，可含数字、`-`、`/`（如 `LMS-7`、`UV/VIS`）；排除罗马数字 `II`、`III`、`IV` 等。
+6. **数字**：可带前置正负号（仅当位于行首或空白、左括号、逗号、分号、冒号、破折号、波浪号、中文标点之后，避免把 `0.05-5` 的区间符号当负号），可带可选 `%`/`‰`；归一化：全角转半角、`−` 转 `-`、去前导 `+`、千分位逗号去除（`1,000` → `1000`）、其余逗号视为小数点、去内部空格（`50 %` → `50%`）。
+
+比较按多重集：缺失为 `*_MISSING`（error），多出为 `*_EXTRA`（warn/info）。`protected_recall = Σ保留数 / Σ源跨度数`，按类别另给分项。
+
+## 6. 否定与模糊语（启发式）
+
+| 规则 | 说明 |
+| --- | --- |
+| 否定线索（英） | `not, no, never, neither, nor, without, cannot, can't, doesn't, don't, didn't, isn't, aren't, wasn't, weren't, unable, fail(s/ed) to, lack(s/ed), absent`；`not only` 不计。 |
+| 否定线索（中） | `并未, 尚未, 并非, 无法, 不能, 不会, 不要, 不得, 不需, 无需, 无须, 未见, 没有, 缺乏, 缺失, 未, 无, 没, 不, 非, 否, 勿`；先剔除 `不得不, 无论, 无疑, 非常, 非但, 不同, 不仅, 不但, 不只, 不管, 不乏, 不亚于`。 |
+| 否定判定 | 源有否定而译无 → `NEG_MISSING`（error）；源比译多 ≥1 → `NEG_COUNT`（warn）；译比源多 ≥2 → `NEG_EXTRA`（info）。 |
+| 模糊线索（英） | `may, might, could, possibly, probably, likely, unlikely, suggest(s/ed), seem(s) to, appear(s/ed) to, potentially, presumably, tend(s/ed) to, approximately, roughly, partially, partly`。 |
+| 模糊线索（中） | `可能, 或许, 也许, 大概, 大致, 大约, 约为, 左右, 提示, 表明, 似乎, 看似, 倾向, 有望, 潜在, 推测, 估计, 近似, 初步`。 |
+| 模糊判定 | 源有而译无 → `HEDGE_MISSING`（warn）；源比译多 ≥2 → `HEDGE_COUNT`（info）。 |
+| 语言检查 | 译文段落去空白后 ≥20 字符且中文字符比例 < 0.10 → `LANG_SUSPECT`（warn）。 |
+
+以上线索为词面计数，会漏掉双重否定、跨句指代、`far from`、`by no means` 等结构；所有相关条目会进入 `human_review` 并标注 `heuristic: true`，必须回读原句确认。
+
+## 7. 检查码总表
+
+| code | severity | category | 触发 | 处理 |
+| --- | --- | --- | --- | --- |
+| `UNTRANSLATED` | error | alignment | 原文段无对齐译文块 | 补译该段，保持段号 |
+| `EXTRA_DRAFT` | error | alignment | 译文块无对应原文段 | 删除或并入正确段 |
+| `DUPLICATE_DRAFT` | warn | alignment | 译文块与更早块完全相同 | 删除重复块 |
+| `DUPLICATE_SOURCE` | info | alignment | 原文出现重复段 | 确认是否为排版重复 |
+| `CLAIM_MISMATCH` | warn | alignment | 块首 `[Pxxx]` 与实际对齐不一致 | 核对段号 |
+| `TERM_MISSING` | error | term | 源段术语在译段缺锁定译名 | 替换为 glossary 的 target |
+| `TERM_VARIANT` | error | term | 译段出现 forbidden 变体 | 改为锁定译名 |
+| `NUM_MISSING` / `NUM_EXTRA` | error / warn | numbers | 数字多重集缺/多 | 对照原文改数字或单位 |
+| `CITE_MISSING` / `CITE_EXTRA` | error / warn | citations | 引用标记缺/多 | 恢复原编号 |
+| `MATH_MISSING` / `MATH_EXTRA` | error / warn | math | `$…$` 公式缺/多 | 原样复制公式 |
+| `REF_MISSING` / `REF_EXTRA` | error / warn | refs | 图/表/式/节编号缺/多 | 改编号 |
+| `ACRONYM_MISSING` / `ACRONYM_EXTRA` | warn / info | acronyms | 缩写缺/多 | 首次出现保留原文缩写 |
+| `NEG_MISSING` | error | negation | 源有否定、译无否定线索 | 补出否定（启发式，人工确认） |
+| `NEG_COUNT` | warn | negation | 否定线索数源多于译 | 核对每处否定（启发式） |
+| `NEG_EXTRA` | info | negation | 译比源多 ≥2 个否定线索 | 核对是否误加否定 |
+| `HEDGE_MISSING` | warn | hedging | 源有模糊限定、译无 | 恢复可能/提示等语气（启发式） |
+| `HEDGE_COUNT` | info | hedging | 模糊线索源比译多 ≥2 | 核对结论强度 |
+| `LANG_SUSPECT` | warn | language | 译段中文比例 < 0.10 | 检查是否漏译或抄原文 |
+| `GLOSSARY_ERROR` | error | glossary | 术语条目非法/重复 | 修正 glossary 后重跑 |
+| `GLOSSARY_EMPTY` | warn | glossary | 术语表为空 | 补术语或说明不做术语锁定 |
+
+## 8. 状态与恒等式
+
+- `status=ok`：有译文、无 error、无漏段、无多余块（启发式 warn 不降级，但仍在 `human_review`）。
+- `status=partial`：有译文但存在 error、漏段或多余块。
+- `status=untranslated`：译文为空或没有可解析块。
+- 恒等式（`verify` 检查）：`aligned + untranslated = source_paragraphs`；`aligned + extra_draft = draft_blocks`；`errors + warnings + infos = issues_total = len(issues)`；issue 的 `paragraph` 必须指向存在的 `P…`、`D…`、`G` 或多余块 id。
+
+## 9. 已知局限
+
+- 断词合并依赖“词干是否在全文出现”，专有名词或全文只出现一次的断词可能误判，需人工抽查 `dehyphenated` 计数对应段落。
+- 页眉页脚识别只处理逐行重复；双栏混排的文字层若把左右栏同一行拼在一起，需要先按栏重排。
+- 数字比对不判断数值语义（`5 → 10` 会同时报缺失与多出；`0.42 → 0.420` 归一化后视为相同）。化学式（如 `H2O` 写成文本而非公式）不会被完整保护，建议在原文中用 `$…$` 或保留原样。
+- `Figs. 2 and 3`、`Eqs. (1)–(3)` 这类并列引用只捕获首项；`[1-3]` 不展开为 1、2、3。
+- 否定与模糊语为词面启发式，必须人工确认；`may` 表示许可、`could` 表示过去能力等用法可能产生假阳性。
+- 对齐假设译文块顺序与原文一致；大幅重排（如把 Methods 移到 Discussion 之后）会产生 `CLAIM_MISMATCH` 或错配，应先按原文顺序整理译文再审计。

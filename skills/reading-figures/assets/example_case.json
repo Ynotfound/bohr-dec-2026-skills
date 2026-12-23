@@ -1,0 +1,28 @@
+{
+  "case_id": "syn-figures-001",
+  "note": "Fictional synthetic case bundled with this skill for self-tests and demos; it is not an official case and contains no real research data.",
+  "figure_id": "Fig. S1",
+  "task": "Read the synthetic figure described by assets/example_reading.json and answer Q1-Q7 with evidence, units, uncertainty and an explicit evidence class (direct, inferred or undetermined).",
+  "materials": {
+    "reading_sheet": "assets/example_reading.json",
+    "figure_description": "Fig. S1 has five panels. A: dual-axis time series. B: bar chart with SD error bars and one significance bracket. C: absorbance spectrum with an automatically detected axis. D: micrograph with a 2 um scale bar. E: cropped inset with only two y tick labels."
+  },
+  "questions": [
+    {"id": "Q1", "panel": "C", "text": "What is the y-axis scale of panel C and which ticks support it?"},
+    {"id": "Q2a", "panel": "C", "text": "Peak position of the absorbance band in nm."},
+    {"id": "Q2b", "panel": "C", "text": "Peak height of the absorbance band in a.u."},
+    {"id": "Q3a", "panel": "B", "text": "Bar height of the 'drug' group above its baseline in mV."},
+    {"id": "Q3b", "panel": "B", "text": "Upper error bar of the 'drug' bar in mV (caption: +/- SD)."},
+    {"id": "Q4", "panel": "D", "text": "Length of the dashed feature in nm, calibrated from the 2 um scale bar."},
+    {"id": "Q5", "panel": "A", "text": "Trend class of the 'signal' series."},
+    {"id": "Q6", "panel": "E", "text": "Peak position in panel E in nm."},
+    {"id": "Q7", "panel": "A", "text": "Reading of the 'current' series at its last point in uA (right-hand axis)."}
+  ],
+  "output_contract": {
+    "required_fields": ["case_id", "status", "status_reason", "results", "evidence", "uncertainty", "missing", "verification"],
+    "required_answers": ["Q1", "Q2a", "Q2b", "Q3a", "Q3b", "Q4", "Q5", "Q6", "Q7"],
+    "status_values": ["success", "partial", "unable", "refused"],
+    "evidence_classes": ["direct", "inferred", "undetermined"],
+    "note": "A real case may add fields; keep every original output_contract field plus case_id."
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "schema": "reading-translate.glossary/1",
+  "notice": "Fictional synthetic glossary for the bundled demo; not domain advice.",
+  "terms": [
+    {"source": "layered membrane sensor", "target": "层状膜传感器", "aliases": ["layered membrane sensors"], "forbidden": ["层叠膜传感器", "层状薄膜传感器"], "note": "core device name; keep one rendering in title, body, captions and conclusion"},
+    {"source": "membrane-based sensor", "target": "膜基传感器", "aliases": ["membrane-based sensors"], "note": "distinct from the plain membrane sensor"},
+    {"source": "membrane sensor", "target": "膜传感器", "note": "short form used in the title"},
+    {"source": "limit of detection", "target": "检出限", "note": "LOD"},
+    {"source": "response time", "target": "响应时间"},
+    {"source": "calibration curve", "target": "校准曲线"},
+    {"source": "colorimetric probe", "target": "比色探针", "aliases": ["colorimetric probes"]},
+    {"source": "analyte", "target": "分析物"}
+  ]
+}

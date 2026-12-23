@@ -1,0 +1,12 @@
+{
+  "case_id": "demo-fiction-001",
+  "title": "Fictional demo: bilingual translation audit",
+  "notice": "Synthetic example created for self-testing; not an official case.",
+  "instructions": "Translate the source into Chinese as a paragraph-aligned bilingual output; lock glossary targets and preserve numbers, citations, formulas and references.",
+  "language": {"source": "en", "target": "zh"},
+  "output_contract": {
+    "required_fields": ["case_id", "status", "translation", "issues", "evidence", "uncertainty"],
+    "notes": "Preserve every input field and attach audit fields produced by rt_cli.py build-result."
+  },
+  "materials": {"source": "sample_source.txt", "glossary": "sample_glossary.json"}
+}

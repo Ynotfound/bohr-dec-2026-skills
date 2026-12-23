@@ -1,0 +1,4 @@
+interface:
+  display_name: "Reading Figures"
+  short_description: "Calibrate scientific axes, extract values and audit figure evidence"
+  default_prompt: "Use $reading-figures to read the case figures from the actual inputs, calibrate axes in pixels, report values with units, uncertainty and evidence class, and write result.json."

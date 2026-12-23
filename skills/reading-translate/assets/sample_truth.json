@@ -1,0 +1,19 @@
+{
+  "notice": "Hand-labelled seeded issues for the fictional sample draft; not an official answer.",
+  "issues": [
+    {"paragraph": "P003", "code": "TERM_MISSING"},
+    {"paragraph": "P003", "code": "TERM_VARIANT"},
+    {"paragraph": "P003", "code": "NEG_COUNT"},
+    {"paragraph": "P003", "code": "HEDGE_MISSING"},
+    {"paragraph": "P005", "code": "NUM_MISSING"},
+    {"paragraph": "P005", "code": "NUM_EXTRA"},
+    {"paragraph": "P005", "code": "CITE_MISSING"},
+    {"paragraph": "P005", "code": "MATH_MISSING"},
+    {"paragraph": "P007", "code": "UNTRANSLATED"},
+    {"paragraph": "P010", "code": "REF_MISSING"},
+    {"paragraph": "P010", "code": "REF_EXTRA"},
+    {"paragraph": "P012", "code": "HEDGE_MISSING"},
+    {"paragraph": "D012", "code": "EXTRA_DRAFT"},
+    {"paragraph": "D012", "code": "DUPLICATE_DRAFT"}
+  ]
+}

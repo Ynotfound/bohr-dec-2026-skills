@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "figure_id": "Fig. S1",
+  "case_id": "syn-figures-001",
+  "note": "Fictional synthetic reading sheet: tick pixels, curve pixels, bar tops and scale bars were authored for this demo, not measured from any real figure.",
+  "options": {"px_sigma": 0.5, "smooth_window": 5, "min_prominence_rel": 0.08, "rdp_tol": 0.01},
+  "panels": [
+    {
+      "id": "A",
+      "kind": "line",
+      "caption_locator": "Fig. S1 caption, panel A: dual y axes; 'signal' traces potential (left axis), 'current' traces current (right axis).",
+      "x_axis": {"label": "Time", "unit": "s", "scale": "linear",
+                 "ticks": [[100, 0], [220, 10], [340, 20], [460, 30]]},
+      "y_axis": {"label": "Potential", "unit": "mV", "scale": "linear",
+                 "ticks": [[360, -100], [260, 0], [160, 100], [60, 200]]},
+      "y2_axis": {"label": "Current", "unit": "uA", "scale": "linear",
+                  "ticks": [[360, 0.0], [260, 0.5], [160, 1.0], [60, 1.5]]},
+      "series": [
+        {"name": "signal", "legend": "black solid line", "axis": "y",
+         "pixels": [[100, 340], [150, 304], [200, 268], [250, 232], [300, 196], [350, 160], [400, 123], [460, 80]]},
+        {"name": "current", "legend": "grey dashed line", "axis": "y2",
+         "pixels": [[100, 340], [220, 290], [340, 230], [460, 160]]},
+        {"name": "brace trace", "pixels": [[100, 300], [200, 240], [300, 180], [400, 120], [460, 84]]}
+      ]
+    },
+    {
+      "id": "B",
+      "kind": "bar",
+      "caption_locator": "Fig. S1 caption, panel B: bars show peak potential; error bars are +/- SD (n=5); * p<0.05 (two-sided t-test).",
+      "x_axis": {"label": "Condition", "scale": "categorical", "categories": ["ctrl", "drug", "wash"]},
+      "y_axis": {"label": "Peak potential", "unit": "mV", "scale": "linear",
+                 "ticks": [[300, 0], [200, 20], [100, 40]]},
+      "bars": [
+        {"name": "ctrl", "top_px": 200, "baseline_px": 280, "error_px": {"top": 185, "bottom": 215}, "err_kind": "sd"},
+        {"name": "drug", "top_px": 120, "baseline_px": 280, "error_px": {"top": 105, "bottom": 135}, "err_kind": "sd"},
+        {"name": "wash", "top_px": 190, "baseline_px": 280, "error_px": {"top": 180, "bottom": 200}, "err_kind": "sd"}
+      ],
+      "annotations": [
+        {"type": "significance", "symbol": "*", "pair": ["ctrl", "drug"],
+         "p_definition": "p<0.05, two-sided t-test", "p_definition_locator": "Fig. S1 caption, panel B",
+         "locator": "panel B, bracket spanning ctrl and drug"}
+      ]
+    },
+    {
+      "id": "C",
+      "kind": "spectrum",
+      "caption_locator": "Fig. S1 caption, panel C: absorbance spectrum; y tick labels 0.1, 1 and 10 are equally spaced.",
+      "x_axis": {"label": "Wavelength", "unit": "nm", "scale": "linear",
+                 "ticks": [[80, 400], [180, 450], [280, 500], [380, 550]]},
+      "y_axis": {"label": "Absorbance", "unit": "a.u.", "scale": "auto",
+                 "ticks": [[300, "0.1"], [200, "1"], [100, "10"]]},
+      "series": [
+        {"name": "Absorbance", "legend": "black solid curve", "axis": "y",
+         "pixels": [[80, 300.0], [100, 300.0], [120, 300.0], [140, 298.6], [160, 272.2], [180, 196.3], [200, 133.9], [220, 107.3], [240, 118.7], [260, 167.5], [280, 244.3], [300, 294.4], [320, 299.9], [340, 300.0], [360, 300.0], [380, 300.0]]}
+      ]
+    },
+    {
+      "id": "D",
+      "kind": "micrograph",
+      "caption_locator": "Fig. S1 caption, panel D: representative micrograph; scale bar 2 um; dashed outline marks the measured feature.",
+      "scale_bar": {"px": 100, "label": "2 um", "locator": "panel D, bottom-right scale bar"},
+      "measurements": [
+        {"label": "feature length", "px": 84, "to_unit": "nm", "locator": "panel D, dashed outline, left edge to right edge"}
+      ]
+    },
+    {
+      "id": "E",
+      "kind": "line",
+      "caption_locator": "Fig. S1 caption, panel E: cropped inset; only two y tick labels are visible and the right frame is cut off.",
+      "x_axis": {"label": "Point index", "scale": "index"},
+      "y_axis": {"label": "Intensity", "unit": "a.u.", "scale": "auto",
+                 "ticks": [[200, 1], [100, 100]]},
+      "series": [
+        {"name": "trace", "legend": "black solid line", "axis": "y",
+         "pixels": [[1, 150], [2, 120], [3, 90]]}
+      ]
+    }
+  ]
+}

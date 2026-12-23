@@ -1,0 +1,43 @@
+=== PAGE 1 ===
+# A Lightweight Membrane Sensor for Aqueous Lead Detection
+
+## Abstract
+We present a layered membrane sensor, termed LMS-7, for the detection of lead ions
+in water. The sensor reaches a limit of detection of 0.42 µg/L and a response time
+of 35 s. Unlike conventional colorimetric probes, LMS-7 does not require heating, and
+its signal remains stable over 30 days. These results suggest that LMS-7 may be
+suitable for field screening, although interference from copper ions was not fully
+excluded.
+
+## 1. Introduction
+Lead contami-
+nation in drinking water remains a persistent public-health concern [1, 2]. Optical
+probes have improved greatly in sensitivity, yet they often fail to operate below
+5 °C or in turbid samples [3]. Membrane-based sensors narrow this gap by concentrating
+the analyte at the interface, where the response follows a simple linear relation
+$R = kC$.
+
+Journal of Fictional Sensing 12 (2026) 101-109
+
+## 2. Materials and Methods
+Layered membrane sensors were cast on glassy carbon electrodes. Each membrane
+contained 10 mM of the fictional ligand LMP-3 in a pH 6.5 buffer. All measurements
+were performed at 25 °C under a constant flow of 2 mL/min. Each sample was measured
+three times, and the mean value was reported.
+
+=== PAGE 2 ===
+Journal of Fictional Sensing 12 (2026) 101-109
+
+## 3. Results
+As shown in Fig. 2 and summarized in Table 1, the calibration curve of LMS-7 remained
+linear from 0.05 to 5 mg/L, with $R^2 = 0.998$. The limit of detection was 0.42 µg/L,
+which is comparable to that of mass-spectrometry methods [4]. The response time of
+35 s was not affected by turbidity.
+
+Figure 1. Calibration of the layered membrane sensor. The dashed line marks the limit of
+detection at 0.42 µg/L.
+
+## 4. Conclusion
+We have described a layered membrane sensor that operates without external power. Its
+response is stable for 30 days, and the sensing mechanism may be transferred to other
+heavy-metal ions.

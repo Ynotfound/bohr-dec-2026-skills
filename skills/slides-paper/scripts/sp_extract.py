@@ -808,17 +808,32 @@ def build_index(load, source_name="paper", source_path=""):
     authors_span = None
     if title_block is not None:
         idx = blocks.index(title_block)
-        for b in blocks[idx + 1:idx + 4]:
+        scan = 0
+        for b in blocks[idx + 1:idx + 9]:
             if b["kind"] != "para":
-                break
-            clean = _clean_md(b["text"])
+                continue
+            raw = b["text"]
+            clean = _clean_md(raw).strip()
+            if not clean:
+                continue
             if len(clean) > 320:
                 break
-            if re.search(r"universit|institut|department|school|college|journal|conference|proceedings|et al|大学|学院|研究所|实验室|期刊|会议", clean, re.I):
+            scan += 1
+            low = clean.lower()
+            if re.search(r"[\w.+-]+@[\w-]+\.[\w.]+", clean):
+                break
+            if "abstract" in low or low.startswith("摘要") or low.startswith("keywords") or low.startswith("关键词"):
+                break
+            aff = re.search(r"universit|institut|department|school|college|journal|conference|proceedings|et al|correspond|大学|学院|研究所|实验室|期刊|会议", clean, re.I)
+            latin = re.match(r"^[A-Z][A-Za-z.'\-]*(?:\s+[A-Z][A-Za-z.'\-]*){0,3}(?:\s*(?:,|;|and|&)\s*[A-Z][A-Za-z.'\-]*(?:\s+[A-Z][A-Za-z.'\-]*){0,3})+", clean)
+            cjk = re.match(r"^[\u4e00-\u9fff·]{2,4}(?:\s*[、,，;；和与]\s*[\u4e00-\u9fff·]{2,4})+", clean)
+            if aff or latin or cjk:
                 authors = clean
                 authors_span = [b["start"], b["end"]]
-                authors_quote = b["text"]
-            break
+                authors_quote = raw
+                break
+            if scan >= 3:
+                break
     return {
         "schema": SCHEMA, "language": lang, "title": title, "title_quote": title_quote, "title_span": title_span,
         "authors": authors, "authors_quote": authors_quote, "authors_span": authors_span,

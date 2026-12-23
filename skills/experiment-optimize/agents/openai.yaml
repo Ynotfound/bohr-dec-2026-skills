@@ -1,0 +1,4 @@
+interface:
+  display_name: "Experiment Optimize"
+  short_description: "Constrained experimental parameter optimization with cost and search planning"
+  default_prompt: "Use $experiment-optimize to validate candidate plans, optimize parameters within explicit constraints and resource contracts, and write result.json with evidence, risks and next-batch search points."

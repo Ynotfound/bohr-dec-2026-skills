@@ -4,17 +4,19 @@
 
 ## 1. 输入读取与解析
 
-- `case.json` 字段见 `contract.md`。`paper` 路径解析顺序：相对 case 所在目录 → cwd → 绝对路径。
+- `case.json` 字段见 `contract.md`。`paper` 路径解析顺序：相对 case 所在目录 → cwd → 绝对路径；缺失 `paper` 时自动发现 case 目录中唯一合理的 `.md/.txt/.tex/.pdf/.json`（排除输出名、`case.json`、`task.md`、`template.json`，优先 paper/manuscript/source 命名）并记 `paper_auto_discovered`；也支持内联 `paper_text`（记 `paper_inline_text_used`）。起始模板同理可自动发现唯一 `.pptx/.potx`。
 - `load_paper_source` 处理顺序：空文件 → `paper_empty`；`%PDF-` 或 `.pdf` → 纯标准库 FlateDecode 文本流抽取（`parse_mode=pdf_naive`），遇 `/Encrypt` → `pdf_encrypted`，可读文本不足 80 字符 → `pdf_text_unavailable`；前 4KB 含 NUL 的非 PDF → `binary_input`；`.json` 取 `text/paper/content/body/full_text` 字段，失败给 `paper_json_invalid` / `paper_json_no_text`；其余按 UTF-8（含 BOM）→ UTF-16（BOM）→ GB18030 → latin-1 解码。
+- PDF 回退：当朴素 PDF 抽取失败或文本过弱时，`discover_environment` 从环境 `resources.yaml` 与 PATH 发现 `pdf-text-tool`/`pdftotext` 并尝试抽取；成功记 `parse_mode=pdf_tool` 与 `pdf_text_tool_used`，仍失败才 `needs_input`。
 - 归一化：`\r\n`→`\n`、不间断/窄空格→普通空格、Unicode 减号与短横→`-`。所有 `span`/`quote` 均指向归一化文本，并写出 `paper_normalized.txt` 供 `verify --dir` 复算。
-- 解析模式：`markdown` / `latex` / `text` / `json` / `pdf_naive`。
+- 解析模式：`markdown` / `latex` / `text` / `json` / `pdf_naive` / `pdf_tool`。
+- 作者识别：标题块后最多扫描 3 个非空段落，跳过标题/邮箱/摘要/关键词类段落，接受机构关键词、拉丁多作者列表或中文顿号/逗号多姓名列表，保存 `authors`/`authors_span`/`authors_quote`；无法确认则保持 `null`，不猜测。
 
 ## 2. 主线提取（问题 → 空白 → 方法 → 证据 → 限制 → 结论）
 
 - 章节识别：Markdown 标题、LaTeX `\section{}`、编号标题、中英文常见节名（摘要/引言/前言/背景/方法/材料与方法/结果/讨论/局限/结论/参考文献/致谢 等）。
 - 句子切分保留偏移；`Fig.`、`et al.`、`e.g.`、`vs.` 等缩写不切句；中文按 `。！？` 切句。
 - 六个角色按中英文线索词 + 章节加权打分，选取最高分且未被占用的句子；`evidence` 偏好带图表引用或数字的句子，按 `(key, panel)` 去重并按原文顺序排页。
-- `problem` 与 `gap` 落到同一句时 `gap` 置 `null`；角色缺失时保持 `null`，写入 `mainline.gaps`、`outline.mainline_gaps` 与 `uncertainty`（`mainline_role_missing`），不生成该页、不编造内容。
+- `problem` 与 `gap` 落到同一句时 `gap` 置 `null`；角色缺失时保持 `null`，写入 `mainline.gaps`、`outline.mainline_gaps` 与 `uncertainty`（`mainline_role_missing`），不生成该页、不编造内容；构建页面对缺失角色做空值保护，不会因稀疏论文崩溃。
 
 ## 3. 图表、示意图与引用完整性
 
@@ -26,10 +28,10 @@
 - 正文提及但清单中不存在的图表 → `dangling_refs`；绝不作为证据，记入 `uncertainty(dangling_reference)` 并在备份页如实列出。
 - 每个证据条目同时保存 `caption_quote/span` 与 `mention_quote/span`（正文引用原句），`verify` 逐条核对为归一化原文的精确子串。
 
-## 4. 页结构、密度与长标题
+## 4. 页结构、页数约束、密度与长标题
 
-- 页序：`title → problem → gap(可选) → method → evidence×N → limitations(可选) → conclusion → backup(有余量预算时)`。
-- 预算 `budget = max_slides`（若给出），否则 `clamp(round(minutes*0.9)+1, 5, 16)`；证据页数受预算余量约束。预算不足时按 `evidence → limitations → gap → method → conclusion → problem → title` 的次序舍弃并记录 `dropped_pages` 与 `warnings(slide_budget_truncation)`，同时写入 `uncertainty`；缺失证据条目用 `evidence_pages_omitted_due_to_budget` 记录。
+- 默认页序：`title → problem → gap(可选) → method → evidence×N → limitations(可选) → conclusion → backup(有余量预算时)`；若存在固定目标页数，可依次加入 `agenda`（议程）、`quantities`（关键数值）、`discussion`（讨论/展望）、`backup`（备份/参考）补足，并按 `title/agenda/problem/gap/method/evidence/quantities/discussion/limitations/conclusion/backup` 稳定排序后重编号与页脚。
+- 预算：若设置 `target_slides`（来自 case、override 或 `task.md` 的“固定为/恰好/exactly N 页/slides”）则 `budget=target_slides` 且必须精确达到；否则 `budget=max_slides`；否则 `clamp(round(minutes*0.9)+1, 5, 16)`。预算不足时按 `evidence → limitations → gap → method → conclusion → problem → title` 的次序舍弃并记录 `dropped_pages` 与 `warnings(slide_budget_truncation)`；固定目标仍无法补足时记 `warnings(slide_count_target_shortfall)` 与 `constraint.slide_count_satisfied=false`，不编造页面充数。
 - 默认密度（可由模板 `density` 覆盖）：标题 ≤ 68 显示单位，主张 ≤ 150，每条要点 ≤ 92，每页要点 ≤ 4 条，`notes` ≥ 30 字符，`notes` 与页面文字三元组重合率 ≤ 0.30。显示单位：CJK 字符记 2，其余非空白字符记 1。
 - 长标题超限：保留完整词/从句并加 `…`，原文完整标题写入 `title_full`，记录 `title_shortened`；`verify` 检查缩短后不超限。
 - 主张与要点是**抽取式压缩**：按 `; ； ,` 切子句后选取不超限的连续子句窗口，优先保留含数字的子句，删去的部分用 `…` 标注；不改写数字、单位或符号；结果记录为 `condensed_claim` / `condensed_bullet`。
@@ -38,33 +40,41 @@
 ## 5. 模板、字体与版式
 
 - 模板 JSON：`name/slide_width_emu/slide_height_emu/fonts{title,body,latin,ea}/colors{accent,text,muted,panel}/placeholders{slot:{x,y,w,h,size_pt,min_pt}}/density/footer_format/required_placeholders`（默认 `title/body/footer`）。
-- 占位符缺口：必需槽不在 `placeholders` → `gaps[{code:"placeholder_missing", slot}]`，几何用默认值兜底，写入 `uncertainty`，`status=partial`，不静默通过。
-- 起始 `.pptx` 基线：`read_pptx_baseline` 读取 zip+XML 的页面尺寸、主题字体（majorFont/minorFont latin+ea）与 accent1、版式名与占位符槽位；不可读抛 `BaselineError(code)` 并回退（`uncertainty` + `changes: template_pptx_fallback`）；成功则覆盖几何/字体/配色并记录 `changes: template_pptx_adapted`；基线缺槽记 `baseline_gaps`。
+- 占位符缺口：必需槽不在 `placeholders` → `gaps[{code:"placeholder_missing", slot}]`，几何用默认值兜底，写入 `uncertainty`，`status=partial`，不静默通过。只提供起始 `.pptx` 时从基线母版/版式占位符派生模板槽位，不因未给 JSON 模板而误报缺口。
+- 起始 `.pptx` 基线：`read_pptx_baseline` 读取 zip+XML 的页面尺寸、主题字体（majorFont/minorFont latin+ea）与主题配色、版式名与占位符槽位；不可读抛 `BaselineError(code)` 并回退（`uncertainty` + `changes: template_pptx_fallback`）；成功则覆盖几何/字体/配色并记录 `changes: template_pptx_adapted`；基线缺槽记 `baseline_gaps`。
+- 模板保留写入：`sp_tpl.build_from_template` 以起始 `.pptx` 为包基础，保留母版、版式、主题、媒体、备注母版及未改动部件，克隆版式占位符 `p:ph` 属性，重建 `presentation.xml` 幻灯片列表、演示关系、备注页与内容类型，固定 zip 时间戳保证确定性；失败抛 `TemplateError` 由管线回退合成写入并记录 `template_preserve_failed` + `template_pptx_fallback(reason=preserve_failed:...)`，不伪装保留成功。`render_record.pptx` 记录 `template_mode`（`preserved`/`synthetic`）、`pptx_writer`、`preserved_theme`、`layout_parts_count`、`preserved_parts/media`。
 - 字体不嵌入（纯标准库无法子集化）。不在安全清单（Arial、Calibri、Times New Roman、Georgia、Cambria、Verdana、Tahoma、Segoe UI、SimSun、Microsoft YaHei、Noto Sans CJK SC、Source Han Sans SC、PingFang SC 等）→ `font_risky` 列出、`font_substitution_risk=high` 并记 `uncertainty`；否则 `low`。
 - 版式：`compute_geometry` 按占位符框推导标题/正文/主张区/要点区/证据侧栏/页脚/页码；字形按字号估算（CJK=字号，拉丁≈0.52–0.56×字号，行距 1.24），`fit_pt` 从模板字号以 0.5pt 步长试排到 `min_pt`；仍溢出记 `overflow_slots` → `uncertainty(possible_text_overflow)`。
 
-## 6. 渲染、诚实性与状态
+## 6. 环境工具发现、预览、诚实性与状态
 
-- `render_previews`：`renderer=auto/office/pdf` 时探测 `soffice`（PATH、常见安装目录、unix 常见目录）；成功则 `soffice --headless --convert-to pdf` + `pdftoppm` 生成 `preview.pdf`/`preview-*.png`（`mode=office_pdf`、`is_office_render=true`）；失败或不可用则写 `preview.html`（`mode=html_fallback`、`is_office_render=false`，顶部横幅注明非 Office 渲染）；`renderer=none` 则 `mode=none`。
-- `status`：`complete` = 自检全部通过且无降级项；`partial` = 自检通过但存在降级项（`template_gaps` / `baseline_gaps` / `baseline_error` / `mainline_gaps`）；`needs_input` = 输入缺失或不可读（`case_missing` / `case_invalid_json` / `paper_missing` / `paper_empty` / `paper_json_*` / `pdf_encrypted` / `pdf_text_unavailable` / `binary_input` / `template_missing` / `template_invalid_json` 等）；`failed` 预留。自检失败也会把状态降为 `partial` 并在 `status_detail.verification_failed` 列出失败项。
-- 预览不可用（`html_fallback`）不是降级项：写入 `uncertainty(office_preview_unavailable)`，`status` 仍可为 `complete`。
-- V01–V15 检查项的名称与判定要点见 `contract.md`。
+- `sp_tools.discover_environment` 读取 `SLIDES_PAPER_RESOURCES`、`/input/environment/resources.yaml`、`/input/resources.yaml`、`/app/work/environment/resources.yaml`、case 目录 `environment/resources.yaml`/`resources.yaml` 与 cwd 同名文件，解析常见工具声明中的命令模板（`{input}/{pptx}/{output}/{output_dir}/{outdir}/{format}` 或 `<...>`）与路径，再结合 PATH 探测 `soffice`/`libreoffice`/`office-renderer`/`pdftoppm`/`pdftocairo`/`pdftotext`/`gs` 等，输出 `declared_tools/resolved/commands`。
+- `render_previews`：`auto/office/pdf` 先尝试 office renderer 转换真实 `.pptx`（命令模板或常见 CLI）→ 校验 PDF 后 `mode=office_pdf`、`is_office_render=true`；失败时 `auto/pdf` 用 `sp_pdf.build_pdf` 生成内置纯标准库版式 PDF（`mode=builtin_pdf`、`is_office_render=false`、notes 声明“不是 Microsoft Office 渲染”）；`builtin` 强制内置 PDF；`auto/html` 在内置也失败或请求 `html` 时写 `preview.html`（`mode=html_fallback`、`is_office_render=false`，顶部横幅注明非 Office 渲染）；`office` 请求失败记 `mode=none` 且不声称预览；`none` 关闭预览。若环境提供栅格化工具则从 `preview.pdf` 生成 `preview-*.png`。
+- `status`：`complete` = 自检全部通过且无降级项；`partial` = 自检通过但存在降级项（`template_gaps` / `baseline_gaps` / `baseline_error` / `mainline_gaps` / `template_preserve_fallback` / 固定页数不足等）；`needs_input` = 输入缺失或不可读（`case_missing` / `case_invalid_json` / `paper_missing` / `paper_empty` / `paper_json_*` / `pdf_encrypted` / `pdf_text_unavailable` / `binary_input` 等）；`failed` 预留。模板 JSON 缺失/无效或 `.pptx` 模板不可用时回退默认并记 `uncertainty`，不直接 fatal；自检失败也会把状态降为 `partial` 并在 `status_detail.verification_failed` 列出失败项。
+- 预览降级（`builtin_pdf`/`html_fallback`/`none`）写入 `uncertainty`（`builtin_pdf_preview`/`office_convert_error`/`html_fallback` 等），但本身不强制 `partial`；V14 强制检查记录与实际产物一致且内置/HTML 不得冒充 Office 渲染。
+- 证据报告与版本记录：`evidence_map.md` 为确定性 Markdown（页表、要点出处、图表/悬空/补充引用、审计计数，不写本机论文路径）；`version_record.json` 记录 `slides-paper.version-record/1`、工具版本、`render_mode/template_mode`、源文件与模板哈希、各产物 sha256/bytes、`changes`、`uncertainty_codes`，V15 复核其与 `deck.pptx`/渲染记录一致性。
+- V01–V16 检查项的名称与判定要点见 `contract.md`。
 
 ## 7. 异常处置速查
 
 | 情况 | 处置 |
 |-|-|
 | PDF 加密 | `needs_input` + `pdf_encrypted`，提示先解密或提供文本 |
-| PDF 无文本层/公式为图片 | `needs_input` + `pdf_text_unavailable`，提示用环境 pdf-text-tool / ocr-tool 转文本 |
+| PDF 无文本层/公式为图片 | 先尝试环境 pdf-text 工具；仍失败 `needs_input` + `pdf_text_unavailable` |
 | 输入为空或二进制 | `needs_input` + `paper_empty` / `binary_input` |
-| case/paper/template 缺失或 JSON 无效 | `needs_input` + 对应 `*_missing` / `*_invalid_json`，仍写出完整骨架 `result.json` |
+| case 缺失/非法 JSON | `needs_input` + 对应错误，仍写出完整骨架 `result.json` |
+| 论文缺失但提供内联文本/唯一候选文件 | 使用内联 `paper_text` 或自动发现并记对应 `changes`/`uncertainty` |
+| 模板 JSON 缺失/无效 | 回退默认模板并记 `template_missing`/`template_invalid_json` 与 `changes`，继续产出 |
+| 起始 `.pptx` 不可读/保留写入失败 | 回退合成写入并记 `template_preserve_failed`/`template_pptx_fallback`，自检仍可独立复核 |
 | 正文提到不存在的图表 | 记 `dangling_refs`，不入证据，备份页与 `uncertainty` 明示 |
 | 示意图被正文当结果提及 | 禁止作数值证据页，仅作方法示意图并加注 |
-| 论文缺少 limitations 等角色 | 不建页，记 `mainline_gaps` + `uncertainty` |
+| 论文缺少 limitations 等角色 | 不建页，记 `mainline_gaps` + `uncertainty`，不崩溃 |
 | 模板缺必需占位符 | 默认几何兜底 + `gaps` + `uncertainty` + `status=partial` |
 | 模板/基线字体不在安全清单 | `font_substitution_risk=high`，写入 `uncertainty` 与 `render_record` |
 | 页数上限小于计划页数 | 按优先级舍弃并记 `dropped_pages` + `uncertainty(slide_budget_truncation)` |
-| 渲染器缺失或失败 | `html_fallback` 预览 + 原因（`uncertainty`），`is_office_render=false` |
+| 固定目标页数内容不足以补足 | 补议程/数值/讨论/备份可回溯页；仍不足记 `slide_count_target_shortfall` 且 `slide_count_satisfied=false` |
+| 渲染器缺失或失败 | 内置版式 PDF（声明非 Office 渲染）或 HTML 兜底 + 原因（`uncertainty`），`is_office_render=false` |
+| 输出契约要求字段未识别/文件缺失 | 置 `null` 或记 `missing_files` + `uncertainty`，不编造文件 |
 
 ## 8. 对照口径
 

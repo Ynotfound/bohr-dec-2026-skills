@@ -2,9 +2,11 @@
 """slides-paper: deterministic paper-to-academic-deck CLI (pure standard library).
 
 Subcommands: inspect | run | verify | demo | version
-Inputs: case.json (+ paper .md/.txt/.tex/.json/.pdf + optional template JSON or .pptx).
-Outputs in --out: deck.pptx, outline.json, evidence_map.json, paper_index.json,
-analysis.json, naive_compare.json, render_record.json, preview.* and result.json.
+Inputs: case.json (+ paper .md/.txt/.tex/.json/.pdf + optional template JSON or .pptx/.potx),
+optional task.md constraints.
+Outputs in --out: deck.pptx, outline.json, evidence_map.json, evidence_map.md,
+version_record.json, paper_index.json, analysis.json, naive_compare.json,
+render_record.json, preview.* and result.json.
 """
 import argparse
 import hashlib
@@ -20,11 +22,16 @@ import sp_check as C
 import sp_extract as E
 import sp_plan as P
 import sp_pptx as X
+import sp_tools
+import sp_tpl
 
-VERSION = "slides-paper/1.0.0"
+VERSION = "slides-paper/1.1.0"
 SKILL_DIR = os.path.dirname(HERE)
 ASSETS_DIR = os.path.join(SKILL_DIR, "assets")
 DECK_NAME = "deck.pptx"
+OUTPUT_NAMES = ("result.json", "outline.json", "evidence_map.json", "evidence_map.md", "paper_index.json",
+                "analysis.json", "naive_compare.json", "render_record.json", "version_record.json", "verify.json",
+                "deck.pptx", "preview.pdf", "preview.html")
 
 
 def _sha(data):
@@ -45,6 +52,11 @@ def _write_json(path, obj):
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
         json.dump(obj, fh, ensure_ascii=False, indent=2)
         fh.write("\n")
+
+
+def _write_text(path, text):
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
 
 
 def _display_path(path):
@@ -69,6 +81,88 @@ def _resolve(base_dir, rel, cwd=None):
     return None
 
 
+def _autodiscover_case_file(case_dir, exts, exclude=()):
+    if not case_dir or not os.path.isdir(case_dir):
+        return None
+    excl = {x.lower() for x in exclude}
+    cands = []
+    for fn in sorted(os.listdir(case_dir)):
+        p = os.path.join(case_dir, fn)
+        if not os.path.isfile(p) or fn.lower() in excl:
+            continue
+        if os.path.splitext(fn)[1].lower() in exts:
+            cands.append(p)
+    if not cands:
+        return None
+    pref = [p for p in cands if any(k in os.path.basename(p).lower() for k in ("paper", "manuscript", "source"))]
+    return (pref or cands)[0]
+
+
+def _task_text(task_arg, case, case_dir):
+    def _from_path(p, display):
+        try:
+            with open(p, "r", encoding="utf-8", errors="replace") as fh:
+                return fh.read(120000), display, _sha_file(p)
+        except OSError:
+            return "", None, None
+
+    if isinstance(task_arg, str) and task_arg.strip():
+        if os.path.isfile(task_arg):
+            return _from_path(task_arg, os.path.basename(task_arg))
+        return task_arg[:120000], "(inline task)", _sha(task_arg.encode("utf-8"))
+    if isinstance(case, dict):
+        for k in ("task_md", "task_text", "task"):
+            v = case.get(k)
+            if isinstance(v, str) and v.strip():
+                if "\n" not in v and len(v) < 260:
+                    p = _resolve(case_dir, v)
+                    if p:
+                        return _from_path(p, os.path.basename(p))
+                if "\n" in v or len(v) > 200:
+                    return v[:120000], "(inline task)", _sha(v.encode("utf-8"))
+    seen = set()
+    for base in (case_dir, "/input"):
+        if not base:
+            continue
+        p = os.path.abspath(os.path.join(base, "task.md"))
+        if p in seen:
+            continue
+        seen.add(p)
+        if os.path.isfile(p):
+            return _from_path(p, os.path.basename(p))
+    return "", None, None
+
+
+def _contract_file_requirements(case):
+    oc = case.get("output_contract") if isinstance(case, dict) else None
+    if isinstance(oc, dict):
+        for key in ("files", "required_files", "artifacts", "deliverables"):
+            v = oc.get(key)
+            if isinstance(v, list):
+                return [str(x) for x in v if isinstance(x, str) and x.strip()]
+    return []
+
+
+def _apply_contract_files(result, case, out_dir):
+    req = _contract_file_requirements(case)
+    if not req:
+        return result
+    present = {d.get("file") for d in (result.get("deliverables") or [])}
+    missing = []
+    for f in req:
+        rel = f.replace("\\", "/").lstrip("/")
+        if f in present or os.path.isfile(os.path.join(out_dir, rel)):
+            continue
+        missing.append(f)
+    rep = result.setdefault("output_contract_report", {})
+    rep["required_files"] = req
+    rep["missing_files"] = missing
+    if missing:
+        result.setdefault("uncertainty", []).append(
+            {"code": "contract_file_missing", "detail": "output files required by output_contract were not produced: " + ", ".join(missing[:8])})
+    return result
+
+
 def _unc(codes, code, detail):
     codes.append({"code": code, "detail": str(detail)[:300]})
 
@@ -77,12 +171,15 @@ def _base_limitations():
     return ["Mainline roles, claims and bullets are selected by deterministic extractive heuristics (cue phrases, section bias, numeric/unit tokens); they are not a semantic proof of the paper's argument.",
             "Condensation removes clauses but never rewrites numbers, units or hedges; omitted clauses are marked with an ellipsis and can be inspected through the recorded spans.",
             "Figures and tables are referenced by caption/panel text and locators only; images are not extracted, re-plotted or embedded, and no experiment was re-run.",
-            "PPTX layout is generated from the template spec or an adapted starting deck; visual overflow is estimated from font metrics, so open the deck in Office for final typographic polish.",
+            "PPTX layout is generated from the template spec, an adapted starting deck, or by preserving a supplied .pptx/.potx package; visual overflow is estimated from font metrics, so open the deck in Office for final typographic polish.",
+            "When no external office renderer is available, preview.pdf is drawn by the builtin layout renderer from outline and template geometry; it is a layout-level preview, not a Microsoft Office render.",
             "Speaker notes are scripted from the outline and locators, not generated from an external model; review them for your own audience and time limit before presenting."]
 
 
-def run_pipeline(case_path, out_dir, overrides=None, renderer="auto", template_pptx=None):
+def run_pipeline(case_path, out_dir, overrides=None, renderer="auto", template_pptx=None, task_text=None):
     overrides = dict(overrides or {})
+    if template_pptx:
+        overrides["template_pptx"] = template_pptx
     out_dir = os.path.abspath(out_dir or ".")
     os.makedirs(out_dir, exist_ok=True)
     uncertainty = []
@@ -103,26 +200,51 @@ def run_pipeline(case_path, out_dir, overrides=None, renderer="auto", template_p
     sources["case"] = {"file": os.path.basename(case_path), "sha256": _sha_file(case_path)}
     paper_arg = case.get("paper") or case.get("paper_path") or case.get("source")
     paper_path = _resolve(case_dir, paper_arg) if isinstance(paper_arg, str) else None
+    paper_display = _display_path(paper_arg) if isinstance(paper_arg, str) else ""
+    inline_text = case.get("paper_text") if isinstance(case.get("paper_text"), str) else None
     if not paper_path:
-        return _fail(out_dir, case_id, "needs_input", "paper_missing", "paper file not found next to case or in cwd", uncertainty, changes, sources)
+        found = _autodiscover_case_file(case_dir, (".md", ".txt", ".tex", ".pdf", ".json"),
+                                        exclude=set(OUTPUT_NAMES) | {"case.json", "task.md", "template.json"})
+        if found and not inline_text:
+            paper_path = found
+            paper_arg = os.path.basename(found)
+            paper_display = os.path.basename(found)
+            changes.append({"code": "paper_auto_discovered", "file": paper_display})
+            _unc(uncertainty, "paper_auto_discovered", "case did not name a paper file; used the only plausible paper source in the case directory: " + paper_display)
+        elif not inline_text:
+            return _fail(out_dir, case_id, "needs_input", "paper_missing", "paper file not found next to case or in cwd, and no inline paper_text was given", uncertainty, changes, sources)
     tpl_spec = case.get("template")
     tpl_path = None
     tpl_kind = "default"
     tpl_display = ""
     tpl_sha = ""
-    if isinstance(tpl_spec, str) and tpl_spec.strip():
+    tpl_obj = {}
+    tpl_is_pptx = isinstance(tpl_spec, str) and os.path.splitext(tpl_spec.strip())[1].lower() in (".pptx", ".potx")
+    if tpl_is_pptx:
+        tpl_path = _resolve(case_dir, tpl_spec)
+        if tpl_path:
+            tpl_display = _display_path(tpl_spec)
+            tpl_sha = _sha_file(tpl_path)
+        else:
+            _unc(uncertainty, "template_missing", "template pptx referenced by case was not found; built-in default layout used")
+            changes.append({"code": "template_pptx_missing_fallback"})
+    elif isinstance(tpl_spec, str) and tpl_spec.strip():
         tpl_path = _resolve(case_dir, tpl_spec)
         if not tpl_path:
-            return _fail(out_dir, case_id, "needs_input", "template_missing", "template file referenced by case not found", uncertainty, changes, sources)
-        try:
-            tpl_obj = _read_json(tpl_path)
-            if not isinstance(tpl_obj, dict):
-                raise ValueError("template root is not an object")
-        except Exception as exc:
-            return _fail(out_dir, case_id, "needs_input", "template_invalid_json", type(exc).__name__ + ": template JSON could not be parsed", uncertainty, changes, sources)
-        tpl_kind = "json"
-        tpl_display = _display_path(tpl_spec)
-        tpl_sha = _sha_file(tpl_path)
+            _unc(uncertainty, "template_missing", "template JSON referenced by case was not found; built-in default template spec used")
+            changes.append({"code": "template_json_missing_fallback"})
+        else:
+            try:
+                tpl_obj = _read_json(tpl_path)
+                if not isinstance(tpl_obj, dict):
+                    raise ValueError("template root is not an object")
+                tpl_kind = "json"
+                tpl_display = _display_path(tpl_spec)
+                tpl_sha = _sha_file(tpl_path)
+            except Exception as exc:
+                tpl_obj = {}
+                _unc(uncertainty, "template_invalid_json", type(exc).__name__ + ": template JSON could not be parsed; built-in default template spec used")
+                changes.append({"code": "template_json_invalid_fallback"})
     elif isinstance(tpl_spec, dict):
         tpl_obj = tpl_spec
         tpl_kind = "inline"
@@ -132,6 +254,13 @@ def run_pipeline(case_path, out_dir, overrides=None, renderer="auto", template_p
         tpl_obj = {}
         _unc(uncertainty, "template_defaulted", "no template given in case; built-in default 16:9 spec used")
     paper_pptx_arg = overrides.get("template_pptx") or case.get("template_pptx") or case.get("pptx_template")
+    if not paper_pptx_arg and tpl_is_pptx and tpl_path:
+        paper_pptx_arg = tpl_spec
+    if not paper_pptx_arg:
+        found_t = _autodiscover_case_file(case_dir, (".pptx", ".potx"), exclude=set(OUTPUT_NAMES) | {"case.json", "task.md"})
+        if found_t:
+            paper_pptx_arg = os.path.basename(found_t)
+            changes.append({"code": "template_pptx_auto_discovered", "file": os.path.basename(found_t)})
     baseline = None
     baseline_pptx_path = _resolve(case_dir, paper_pptx_arg) if isinstance(paper_pptx_arg, str) else None
     baseline_error = None
@@ -142,13 +271,31 @@ def run_pipeline(case_path, out_dir, overrides=None, renderer="auto", template_p
             try:
                 baseline = X.read_pptx_baseline(baseline_pptx_path)
                 tpl_kind = "pptx-baseline"
+                if not tpl_display:
+                    tpl_display = _display_path(paper_pptx_arg)
+                if not tpl_sha:
+                    tpl_sha = baseline.get("sha256") or _sha_file(baseline_pptx_path)
             except X.BaselineError as exc:
                 baseline_error = {"code": exc.code, "detail": exc.detail}
             except Exception as exc:
                 baseline_error = {"code": "pptx_baseline_unreadable", "detail": type(exc).__name__}
     if baseline_error:
-        _unc(uncertainty, baseline_error["code"], "starting deck could not be used; fell back to template spec / built-in layout (" + str(baseline_error.get("detail", "")) + ")")
+        _unc(uncertainty, baseline_error["code"], "starting deck/template could not be used; fell back to template spec / built-in layout (" + str(baseline_error.get("detail", "")) + ")")
         changes.append({"code": "template_pptx_fallback", "reason": baseline_error["code"]})
+    if baseline is not None and not (isinstance(tpl_obj, dict) and isinstance(tpl_obj.get("placeholders"), dict) and tpl_obj.get("placeholders")):
+        _derived = dict(tpl_obj) if isinstance(tpl_obj, dict) else {}
+        _bph = {}
+        for _k, _v in (baseline.get("boxes") or {}).items():
+            if isinstance(_v, dict):
+                _bph[_k] = dict(_v)
+        if "pagenum" in _bph and "footer" not in _bph:
+            _bph["footer"] = dict(_bph["pagenum"])
+        _derived["placeholders"] = _bph
+        if not _derived.get("slide_width_emu") and baseline.get("slide_width_emu"):
+            _derived["slide_width_emu"] = baseline["slide_width_emu"]
+        if not _derived.get("slide_height_emu") and baseline.get("slide_height_emu"):
+            _derived["slide_height_emu"] = baseline["slide_height_emu"]
+        tpl_obj = _derived
     template = P.resolve_template(tpl_obj, tpl_kind, tpl_display, tpl_sha)
     if baseline is not None:
         template["baseline"] = {"name": baseline.get("name"), "sha256": baseline.get("sha256"), "layout_names": baseline.get("layout_names", []),
@@ -171,39 +318,94 @@ def run_pipeline(case_path, out_dir, overrides=None, renderer="auto", template_p
                         "fonts": {k: v for k, v in (baseline.get("fonts") or {}).items() if v}, "colors": baseline.get("colors")})
     if template.get("gaps"):
         changes.append({"code": "template_gaps_recorded", "count": len(template.get("gaps"))})
-    try:
-        load = E.load_paper_source(paper_path)
-    except E.LoadError as exc:
-        return _fail(out_dir, case_id, "needs_input", exc.code, str(exc)[:200], uncertainty, changes, sources, template)
-    except OSError as exc:
-        return _fail(out_dir, case_id, "needs_input", "paper_unreadable", type(exc).__name__, uncertainty, changes, sources, template)
-    paper_display = _display_path(paper_arg) if isinstance(paper_arg, str) else os.path.basename(paper_path)
-    sources["paper"] = {"file": os.path.basename(paper_path), "path": paper_display, "sha256": _sha(load["text"].encode("utf-8")),
+    load = None
+    if paper_path:
+        try:
+            load = E.load_paper_source(paper_path)
+        except E.LoadError as exc:
+            if exc.code in ("pdf_text_unavailable", "pdf_naive_weak"):
+                env = sp_tools.discover_environment(case_dir)
+                try:
+                    txt, eng = sp_tools.extract_pdf_text(paper_path, env, out_dir, timeout=90)
+                except Exception:
+                    txt, eng = "", ""
+                if txt and len(txt.strip()) >= 80:
+                    load = {"text": E.norm_text(txt), "encoding": eng or "pdf-tool", "parse_mode": "pdf_tool",
+                            "pdf_info": {"tool": eng or "pdf-text-tool"}, "notes": []}
+                    changes.append({"code": "pdf_text_tool_used", "engine": eng or "pdf-text-tool"})
+                    _unc(uncertainty, "pdf_text_tool_used", "naive PDF text extraction was insufficient; text was obtained with the discovered environment pdf-text tool")
+            if load is None:
+                return _fail(out_dir, case_id, "needs_input", exc.code, str(exc)[:200], uncertainty, changes, sources, template)
+        except OSError as exc:
+            return _fail(out_dir, case_id, "needs_input", "paper_unreadable", type(exc).__name__, uncertainty, changes, sources, template)
+        paper_display = paper_display or _display_path(paper_arg) if isinstance(paper_arg, str) else os.path.basename(paper_path)
+        source_name = os.path.basename(paper_path)
+    else:
+        txt = E.norm_text(inline_text or "")
+        if not txt.strip():
+            return _fail(out_dir, case_id, "needs_input", "paper_empty", "inline paper_text is empty", uncertainty, changes, sources, template)
+        mode = "markdown" if ("\n#" in txt or txt.lstrip().startswith("#")) else "text"
+        load = {"text": txt, "encoding": "utf-8-inline", "parse_mode": mode, "pdf_info": None,
+                "notes": ["inline paper_text from case.json was used because no paper file was found"]}
+        paper_display = "(inline paper_text)"
+        source_name = "inline_paper"
+        changes.append({"code": "paper_inline_text_used"})
+    sources["paper"] = {"file": source_name, "path": paper_display, "sha256": _sha(load["text"].encode("utf-8")),
                         "parse_mode": load["parse_mode"], "encoding": load["encoding"], "chars": len(load["text"])}
     for nt in load.get("notes") or []:
         _unc(uncertainty, "extraction_note", nt)
     sources["template"] = {"name": template.get("name"), "source_kind": tpl_kind, "file": tpl_display, "sha256": tpl_sha}
-    index = E.build_index(load, os.path.basename(paper_path), paper_display)
-    constraints = P.resolve_constraints(case, template, overrides)
+    index = E.build_index(load, source_name, paper_display)
+    t_text, t_display, t_sha = _task_text(task_text, case, case_dir)
+    if t_display:
+        sources["task_md"] = {"file": t_display, "sha256": t_sha, "chars": len(t_text)}
+    constraints = P.resolve_constraints(case, template, overrides, task_text=t_text)
     outline, evmap = P.build_outline(index, constraints, template, case)
-    data, info = X.render_pptx(outline, template, baseline)
+    pptx_writer = "synthetic"
+    if baseline is not None and baseline_pptx_path:
+        try:
+            data, info = sp_tpl.build_from_template(outline, template, baseline_pptx_path, baseline)
+            pptx_writer = "template_preserved"
+            changes.append({"code": "template_pptx_preserved", "template_sha256": info.get("template_sha256"),
+                            "layouts": info.get("layouts"), "preserved_parts": info.get("preserved_parts"),
+                            "preserved_media": info.get("preserved_media"), "preserved_theme": info.get("preserved_theme")})
+        except sp_tpl.TemplateError as exc:
+            _unc(uncertainty, "template_preserve_failed", "preserving template package failed (%s); fell back to synthetic OOXML writer" % str(exc)[:80])
+            changes.append({"code": "template_pptx_fallback", "reason": "preserve_failed:" + str(exc)[:60]})
+            data, info = X.render_pptx(outline, template, baseline)
+        except Exception as exc:
+            _unc(uncertainty, "template_preserve_failed", "unexpected template writer error (%s); fell back to synthetic OOXML writer" % type(exc).__name__)
+            changes.append({"code": "template_pptx_fallback", "reason": "writer_error:" + type(exc).__name__})
+            data, info = X.render_pptx(outline, template, baseline)
+    else:
+        data, info = X.render_pptx(outline, template, baseline)
+    info.setdefault("template_mode", "synthetic")
+    info["pptx_writer"] = pptx_writer
     pptx_path = os.path.join(out_dir, DECK_NAME)
     with open(pptx_path, "wb") as fh:
         fh.write(data)
-    render_record = C.render_previews(outline, template, pptx_path, out_dir, renderer=renderer)
+
+    render_record = C.render_previews(outline, template, pptx_path, out_dir, renderer=renderer, case_dir=case_dir)
     render_record["pptx"] = {"file": DECK_NAME, "sha256": info["sha256"], "size_bytes": info["size_bytes"], "slide_count": info["slide_count"],
                              "notes_count": info["notes_count"], "fonts": info["fonts"], "fonts_used": info["fonts_used"],
                              "font_risky": info["font_risky"], "font_substitution_risk": info["font_substitution_risk"],
                              "layouts": info["layouts"], "sizes_pt": info["sizes_pt"], "mins_pt": info["mins_pt"], "colors": info["colors"],
                              "geometry": info["geometry"], "overflow_slots": info["overflow_slots"], "warnings": info["warnings"],
-                             "placeholder_mode": info["placeholder_mode"], "deterministic": True}
+                             "placeholder_mode": info["placeholder_mode"], "deterministic": True,
+                             "template_mode": info.get("template_mode"), "pptx_writer": pptx_writer,
+                             "template_sha256": info.get("template_sha256"), "layout_parts_count": info.get("layout_parts_count"),
+                             "preserved_parts": info.get("preserved_parts"), "preserved_media": info.get("preserved_media"),
+                             "preserved_theme": info.get("preserved_theme")}
     render_record["template"] = {k: template.get(k) for k in ("name", "source_kind", "gaps", "fonts", "font_risky", "font_substitution_risk", "density", "colors", "required_placeholders", "footer_format", "baseline")}
-    if render_record.get("mode") == "html_fallback":
-        _unc(uncertainty, "office_preview_unavailable", "no LibreOffice/soffice render was produced; preview.html is an outline-text fallback and is NOT a pixel-accurate Office render")
-    elif render_record.get("mode") == "none":
-        _unc(uncertainty, "preview_disabled", "preview rendering was disabled by request")
-    if render_record.get("office_error"):
-        _unc(uncertainty, "office_convert_error", "LibreOffice conversion failed with code " + str(render_record["office_error"]))
+    mode = render_record.get("mode")
+    if mode == "html_fallback":
+        _unc(uncertainty, "office_preview_unavailable", "no office renderer or builtin PDF renderer produced preview.pdf; preview.html is an outline-text fallback and is NOT a pixel-accurate Office render")
+    elif mode == "builtin_pdf":
+        _unc(uncertainty, "builtin_pdf_preview", "preview.pdf was drawn by the builtin pure-stdlib layout renderer from outline and template geometry; it is a layout-level preview, not a Microsoft Office render of the pptx")
+    elif mode == "none":
+        _unc(uncertainty, "preview_disabled", "no preview was produced (renderer disabled or requested office renderer unavailable)")
+    if render_record.get("office_error") and renderer not in ("none", "html", "builtin"):
+        _unc(uncertainty, "office_convert_error", "external office conversion failed with: " + str(render_record["office_error"]))
     for o in info.get("overflow_slots") or []:
         _unc(uncertainty, "possible_text_overflow", "page %s: text may overflow at the minimum font size in slot(s) %s" % (o.get("page"), o.get("slots")))
     for w in outline.get("warnings") or []:
@@ -211,6 +413,8 @@ def run_pipeline(case_path, out_dir, overrides=None, renderer="auto", template_p
             _unc(uncertainty, "evidence_pages_omitted", "slide budget kept %d of %d evidence items" % (w.get("used", 0), w.get("available", 0)))
         elif w.get("code") == "slide_budget_truncation":
             _unc(uncertainty, "slide_budget_truncation", "slide budget forced dropping %d planned page(s)" % len(w.get("dropped") or []))
+        elif w.get("code") == "slide_count_target_shortfall":
+            _unc(uncertainty, "slide_count_target_shortfall", "exact slide target %s could not be met; produced %s pages" % (w.get("target"), w.get("produced")))
     for g in outline.get("mainline_gaps") or []:
         _unc(uncertainty, g.get("code", "mainline_gap"), g.get("detail", ""))
     for pg in outline.get("pages", []):
@@ -227,16 +431,42 @@ def run_pipeline(case_path, out_dir, overrides=None, renderer="auto", template_p
     metrics = comparison["ours"]
     for ch in outline.get("changes") or []:
         changes.append(ch)
-    if changes and any(c.get("code") == "title_shortened" for c in changes):
-        pass
-    with open(os.path.join(out_dir, "paper_normalized.txt"), "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(load["text"])
+    _write_text(os.path.join(out_dir, "paper_normalized.txt"), load["text"])
     _write_json(os.path.join(out_dir, "paper_index.json"), index)
     _write_json(os.path.join(out_dir, "outline.json"), outline)
     _write_json(os.path.join(out_dir, "evidence_map.json"), evmap)
+    _write_text(os.path.join(out_dir, "evidence_map.md"), C.evidence_markdown(outline, evmap, template))
     _write_json(os.path.join(out_dir, "analysis.json"), analysis)
     _write_json(os.path.join(out_dir, "naive_compare.json"), comparison)
     _write_json(os.path.join(out_dir, "render_record.json"), render_record)
+    vr_outputs = {}
+    for fn in ("deck.pptx", "outline.json", "evidence_map.json", "evidence_map.md", "paper_index.json",
+               "analysis.json", "naive_compare.json", "render_record.json"):
+        fp = os.path.join(out_dir, fn)
+        if os.path.isfile(fp):
+            vr_outputs[fn] = {"sha256": _sha_file(fp), "bytes": os.path.getsize(fp)}
+    for fn in sorted(os.listdir(out_dir)):
+        fp = os.path.join(out_dir, fn)
+        if os.path.isfile(fp) and (fn == "preview.pdf" or fn == "preview.html" or (fn.startswith("preview-") and fn.endswith(".png"))):
+            vr_outputs[fn] = {"sha256": _sha_file(fp), "bytes": os.path.getsize(fp)}
+    version_record = {
+        "schema": "slides-paper.version-record/1", "tool": "slides-paper", "tool_version": VERSION,
+        "case_id": case_id, "render_mode": mode, "template_mode": info.get("template_mode") or pptx_writer,
+        "deterministic": True,
+        "source": {"name": source_name, "sha256": _sha(load["text"].encode("utf-8")), "parse_mode": load["parse_mode"],
+                   "encoding": load["encoding"], "chars": len(load["text"])},
+        "template": {"name": template.get("name"), "source_kind": tpl_kind, "sha256": tpl_sha, "writer": pptx_writer,
+                     "preserved_theme": info.get("preserved_theme"), "layouts": info.get("layouts"),
+                     "layout_parts_count": info.get("layout_parts_count")},
+        "constraints": {"minutes": constraints.get("minutes"), "max_slides": constraints.get("max_slides"),
+                        "target_slides": constraints.get("target_slides"), "budget": constraints.get("budget"),
+                        "language": outline.get("language"), "audience": constraints.get("audience"),
+                        "sources": constraints.get("sources")},
+        "outputs": vr_outputs,
+        "changes": [c.get("code") for c in changes if isinstance(c, dict)][:64],
+        "uncertainty_codes": sorted({u.get("code") for u in uncertainty if isinstance(u, dict)}),
+    }
+    _write_json(os.path.join(out_dir, "version_record.json"), version_record)
     verification = C.verify_all(outline, evmap, template, index, pptx_path, render_record=render_record, norm_text=load["text"], artifact_dir=out_dir)
     degrade = []
     if template.get("gaps"):
@@ -247,8 +477,12 @@ def run_pipeline(case_path, out_dir, overrides=None, renderer="auto", template_p
         degrade.append("mainline_gaps")
     if baseline_error:
         degrade.append("baseline_error")
+    if any(c.get("code") == "template_pptx_fallback" and str(c.get("reason", "")).startswith("preserve_failed") for c in changes):
+        degrade.append("template_preserve_fallback")
     status = "complete" if (verification["ok"] and not degrade) else "partial"
     result = _assemble_result(case, case_id, status, out_dir, outline, evmap, render_record, verification, metrics, analysis, comparison, sources, template, uncertainty, changes, degrade, index)
+    result["verification"]["degradations"] = degrade
+    _apply_contract_files(result, case, out_dir)
     _write_json(os.path.join(out_dir, "result.json"), result)
     return result
 
@@ -278,30 +512,59 @@ def _fail(out_dir, case_id, status, code, detail, uncertainty, changes, sources,
     return result
 
 
+_CONTRACT_ALIASES = {"outline": "slide_outline", "slides": "slide_outline", "slide_outline": "slide_outline",
+                     "evidence": "evidence_map", "evidence_map": "evidence_map", "evmap": "evidence_map",
+                     "compare": "naive_comparison", "naive": "naive_comparison", "naive_comparison": "naive_comparison",
+                     "previews": "preview", "preview": "preview", "render": "render_record", "render_record": "render_record",
+                     "verification": "verification", "checks": "verification", "template": "template",
+                     "metrics": "metrics", "sources": "sources", "findings": "mainline", "mainline": "mainline"}
+
+
 def _apply_contract(result, case):
     oc = case.get("output_contract") if isinstance(case, dict) else None
     required = []
     preserved = []
     if isinstance(oc, dict):
-        rf = oc.get("required_fields")
-        if isinstance(rf, list):
-            required = [str(x) for x in rf]
-        for k, v in oc.items():
-            if k == "required_fields":
-                continue
-            result[k] = v
-            preserved.append(k)
+        for key in ("required_fields", "required", "must_include"):
+            v = oc.get(key)
+            if isinstance(v, list):
+                required = [str(x) for x in v]
+                break
+        if not required and isinstance(oc.get("fields"), list):
+            required = [str(x) for x in oc["fields"]]
+        if isinstance(oc.get("fields"), dict):
+            for k, v in oc["fields"].items():
+                result[k] = v
+                preserved.append(k)
+        nested = None
+        for key in ("result", "output", "schema"):
+            if isinstance(oc.get(key), dict):
+                nested = oc[key]
+                break
+        for src in [x for x in (oc, nested) if isinstance(x, dict)]:
+            for key in ("required_fields", "required", "must_include"):
+                if src is not oc and isinstance(src.get(key), list) and not required:
+                    required = [str(x) for x in src[key]]
+            for k, v in src.items():
+                if k in ("required_fields", "required", "must_include", "fields", "files", "required_files", "artifacts", "deliverables"):
+                    continue
+                if isinstance(v, dict) and src is nested:
+                    continue
+                if k not in result:
+                    result[k] = v
+                    preserved.append(k)
     elif isinstance(oc, list):
         required = [str(x) for x in oc]
     missing = []
     for name in required:
-        if name in result:
+        if name in result and result[name] is not None:
             continue
-        tgt = {"outline": "slide_outline", "compare": "naive_comparison"}.get(name, name)
-        if tgt in result and result[tgt] is not None:
+        tgt = _CONTRACT_ALIASES.get(name)
+        if tgt and tgt in result and result[tgt] is not None:
             result[name] = result[tgt]
         else:
-            result[name] = None
+            if name not in result:
+                result[name] = None
             missing.append(name)
     if missing:
         result["uncertainty"].append({"code": "contract_field_unmapped", "detail": "required output_contract fields without a pipeline value: " + ", ".join(missing)})
@@ -311,16 +574,22 @@ def _apply_contract(result, case):
 
 
 def _deliverables(out_dir):
-    roles = {"deck.pptx": "editable OOXML presentation (slides + speaker notes)", "outline.json": "page outline with spans, quotes and notes",
-             "evidence_map.json": "page-to-source evidence map and audit", "paper_index.json": "parsed paper index with spans",
-             "analysis.json": "deterministic paper analysis", "naive_compare.json": "metrics vs naive paragraph-dump baseline",
-             "render_record.json": "render honesty record (office render or html fallback)",
-             "preview.html": "non-Office preview generated from outline text only", "preview.pdf": "Office-rendered PDF preview",
+    roles = {"deck.pptx": "editable OOXML presentation (slides + speaker notes)",
+             "outline.json": "page outline with spans, quotes and notes",
+             "evidence_map.json": "page-to-source evidence map and audit",
+             "evidence_map.md": "human-readable evidence map with page, bullet and figure provenance",
+             "version_record.json": "deterministic source/output hash and render-mode record",
+             "paper_index.json": "parsed paper index with spans",
+             "analysis.json": "deterministic paper analysis",
+             "naive_compare.json": "metrics vs naive paragraph-dump baseline",
+             "render_record.json": "render honesty record (office render, builtin layout PDF, html fallback or none)",
+             "preview.html": "non-Office preview generated from outline text only",
+             "preview.pdf": "PDF preview (external office render when available, otherwise builtin layout renderer)",
              "paper_normalized.txt": "normalized paper text used to re-verify quotes and numbers"}
     out = []
     for fn in sorted(os.listdir(out_dir)):
         if fn.endswith(".png") and fn.startswith("preview-"):
-            role = "Office-rendered PNG preview"
+            role = "PNG preview rasterized from preview.pdf"
         else:
             role = roles.get(fn)
         if not role:
@@ -335,9 +604,13 @@ def _deliverables(out_dir):
 def _assemble_result(case, case_id, status, out_dir, outline, evmap, render_record, verification, metrics, analysis, comparison,
                      sources, template, uncertainty, changes, degrade, index):
     pages = outline.get("pages") or []
+    cons = outline.get("constraints") or {}
     slide_outline = {"file": "outline.json", "language": outline.get("language"),
-                     "budget": (outline.get("constraints") or {}).get("budget"),
-                     "minutes": (outline.get("constraints") or {}).get("minutes"),
+                     "budget": cons.get("budget"), "minutes": cons.get("minutes"),
+                     "target_slides": cons.get("target_slides"), "max_slides": cons.get("max_slides"),
+                     "slide_count_satisfied": cons.get("slide_count_satisfied"),
+                     "constraint_sources": cons.get("sources") or {},
+                     "audience": cons.get("audience"),
                      "pages": [{"index": pg.get("index"), "id": pg.get("id"), "kind": pg.get("kind"), "title": pg.get("title"),
                                 "claim": pg.get("claim") or "", "claim_source": pg.get("claim_source"),
                                 "bullets": [{"text": b.get("text"), "meta": bool(b.get("meta")), "trimmed": bool(b.get("trimmed")),
@@ -352,13 +625,19 @@ def _assemble_result(case, case_id, status, out_dir, outline, evmap, render_reco
     figs = [{"key": k, "type": e.get("type"), "kind": e.get("kind"), "label": e.get("label_en"), "label_zh": e.get("label_zh"),
              "caption_para": e.get("caption_para"), "caption_span": e.get("caption_span"),
              "panels": sorted((e.get("panels") or {}).keys()), "citations": len(e.get("mentions") or [])} for k, e in inv.items()]
-    evidence_map = {"file": "evidence_map.json", "audit": evmap.get("audit"), "figures_tables": figs,
+    evidence_map = {"file": "evidence_map.json", "markdown": "evidence_map.md", "audit": evmap.get("audit"), "figures_tables": figs,
                     "dangling_refs": evmap.get("dangling_refs") or [], "supplementary_refs": evmap.get("supplementary_refs") or [],
                     "mention_warnings": evmap.get("mention_warnings") or [], "normalization": evmap.get("normalization")}
+    pv = render_record.get("pptx") or {}
     rr = {"file": "render_record.json", "mode": render_record.get("mode"), "is_office_render": render_record.get("is_office_render"),
           "office_available": render_record.get("office_available"), "office_renderer": render_record.get("office_renderer"),
           "office_ok": render_record.get("office_ok"), "office_error": render_record.get("office_error"),
-          "previews": render_record.get("previews"), "notes": render_record.get("notes")}
+          "environment": render_record.get("environment"), "previews": render_record.get("previews"),
+          "slides": pv.get("slide_count"), "pptx_sha256": pv.get("sha256"),
+          "template_mode": pv.get("template_mode"), "pptx_writer": pv.get("pptx_writer"),
+          "layout_parts_count": pv.get("layout_parts_count"), "preserved_theme": pv.get("preserved_theme"),
+          "preserved_media": pv.get("preserved_media"), "preserved_parts": pv.get("preserved_parts"),
+          "notes": render_record.get("notes")}
     deliverables = _deliverables(out_dir)
     deliverables.append({"file": "result.json", "role": "final result object (this file)", "bytes": None, "sha256": None})
     summary = "%s: %d slides, %d/%d checks passed, preview=%s" % (status, len(pages), verification.get("passed", 0), verification.get("total", 0), render_record.get("mode"))
@@ -372,6 +651,9 @@ def _assemble_result(case, case_id, status, out_dir, outline, evmap, render_reco
               "naive_comparison": {"file": "naive_compare.json", "ours": comparison["ours"], "naive": comparison["naive"],
                                    "notes": comparison["notes"]},
               "preview": render_record.get("previews"), "template": _tpl_public(template),
+              "version_record": {"file": "version_record.json", "schema": "slides-paper.version-record/1",
+                                 "tool_version": VERSION, "render_mode": render_record.get("mode"),
+                                 "template_mode": (render_record.get("pptx") or {}).get("template_mode")},
               "status_detail": {"degradations": degrade, "verification_failed": verification.get("failures") or []}}
     _apply_contract(result, case if isinstance(case, dict) else {})
     return result
@@ -411,8 +693,8 @@ def inspect_paper(paper_path):
         nm = (s.get("title") or s.get("heading") or s.get("name") or "") if isinstance(s, dict) else str(s)
         if nm:
             secs.append(nm)
-    out = {"ok": True, "title": idx.get("title"), "language": idx.get("language"), "sentence_count": idx.get("sentence_count"),
-           "sections": secs,
+    out = {"ok": True, "title": idx.get("title"), "authors": idx.get("authors"), "language": idx.get("language"),
+           "sentence_count": idx.get("sentence_count"), "sections": secs,
            "figures_tables": [{"key": k, "type": e.get("type"), "kind": e.get("kind"), "panels": sorted((e.get("panels") or {}).keys()),
                                "citations": len(e.get("mentions") or [])} for k, e in (idx.get("figures_tables") or {}).items()],
            "dangling_refs": [{"label": d.get("label"), "para_id": d.get("para_id")} for d in idx.get("dangling_refs") or []],
@@ -434,27 +716,40 @@ def _summary(result):
             "error": result.get("error")}
 
 
+def _run_once(case_path, out_dir, overrides, renderer, task_text=None):
+    try:
+        res = run_pipeline(case_path, out_dir, overrides=overrides, renderer=renderer, task_text=task_text)
+    except Exception as exc:
+        print(json.dumps({"status": "failed", "error": {"code": "internal_error", "detail": type(exc).__name__}}))
+        return 2
+    print(json.dumps(_summary(res), ensure_ascii=False, indent=2))
+    return 0 if res.get("status") in ("complete", "partial") else 2
+
+
 def build_parser():
     ap = argparse.ArgumentParser(prog="slides-paper", description="Deterministic paper-to-academic-pptx pipeline (pure stdlib, offline).")
     ap.add_argument("--version", action="version", version=VERSION)
     sub = ap.add_subparsers(dest="cmd")
     r = sub.add_parser("run", help="paper + case.json -> deck.pptx, evidence artifacts and result.json")
-    r.add_argument("--case", required=True)
-    r.add_argument("--out", required=True)
-    r.add_argument("--renderer", default="auto", choices=["auto", "office", "pdf", "none"])
+    r.add_argument("--case", default="/input/case.json")
+    r.add_argument("--out", default="/app/output")
+    r.add_argument("--renderer", default="auto", choices=["auto", "office", "pdf", "builtin", "html", "none"])
     r.add_argument("--template-pptx", default=None)
+    r.add_argument("--task", default=None, help="task.md path or inline task text supplying constraints")
     r.add_argument("--minutes", type=float, default=None)
     r.add_argument("--max-slides", type=int, default=None)
+    r.add_argument("--target-slides", type=int, default=None)
     r.add_argument("--audience", default=None)
     r.add_argument("--language", default=None, choices=["auto", "zh", "en"])
     i = sub.add_parser("inspect", help="parse a paper and print mainline / figure inventory summary")
     i.add_argument("--paper", required=True)
-    v = sub.add_parser("verify", help="re-run V01-V15 checks on an existing output directory")
-    v.add_argument("--dir", required=True)
+    v = sub.add_parser("verify", help="re-run V01-V16 checks on an existing output directory")
+    v.add_argument("--dir", default="/app/output")
     d = sub.add_parser("demo", help="run the pipeline on the bundled fictional sample assets")
-    d.add_argument("--out", required=True)
-    d.add_argument("--renderer", default="auto", choices=["auto", "office", "pdf", "none"])
+    d.add_argument("--out", default="/app/output")
+    d.add_argument("--renderer", default="auto", choices=["auto", "office", "pdf", "builtin", "html", "none"])
     d.add_argument("--template-pptx", default=None)
+    d.add_argument("--task", default=None)
     sub.add_parser("version", help="print version")
     return ap
 
@@ -479,26 +774,16 @@ def main(argv=None):
         return 0 if res.get("ok") else 1
     if cmd == "demo":
         overrides = {"template_pptx": args.template_pptx} if args.template_pptx else {}
-        try:
-            res = run_pipeline(os.path.join(ASSETS_DIR, "sample_case.json"), args.out, overrides=overrides, renderer=args.renderer)
-        except Exception as exc:
-            print(json.dumps({"status": "failed", "error": {"code": "internal_error", "detail": type(exc).__name__}}))
-            return 2
-        print(json.dumps(_summary(res), ensure_ascii=False, indent=2))
-        return 0 if res.get("status") in ("complete", "partial") else 2
+        return _run_once(os.path.join(ASSETS_DIR, "sample_case.json"), args.out, overrides, args.renderer, task_text=args.task)
     if cmd == "run":
         overrides = {}
-        for k in ("minutes", "max_slides", "audience", "language", "template_pptx"):
+        for k in ("minutes", "max_slides", "target_slides", "audience", "language", "template_pptx"):
             v = getattr(args, k, None)
             if v is not None:
                 overrides[k] = v
-        try:
-            res = run_pipeline(args.case, args.out, overrides=overrides, renderer=args.renderer)
-        except Exception as exc:
-            print(json.dumps({"status": "failed", "error": {"code": "internal_error", "detail": type(exc).__name__}}))
-            return 2
-        print(json.dumps(_summary(res), ensure_ascii=False, indent=2))
-        return 0 if res.get("status") in ("complete", "partial") else 2
+        return _run_once(args.case, args.out, overrides, args.renderer, task_text=args.task)
+    if cmd is None and os.path.isfile("/input/case.json"):
+        return _run_once("/input/case.json", "/app/output", {}, "auto", task_text=None)
     ap.print_help()
     return 2
 

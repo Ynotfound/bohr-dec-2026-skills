@@ -1,0 +1,69 @@
+{
+  "case_id": "demo-ec02b694-fictional-001",
+  "title": "Fictional demo: constrained screening of a model reaction (虚构样例)",
+  "fictional": true,
+  "disclaimer": "Synthetic demo case (虚构样例). Parameters, prices, rules and the response surface are invented for illustration only; they are not actual laboratory data, vendor quotes or safety approvals.",
+  "objective_text": "Maximize model reaction yield_pct under cost, safety and scheduling constraints (fictional demo).",
+  "parameters": [
+    {"name": "solvent", "unit": "", "type": "categorical", "values": ["ethanol", "toluene", "acetone"], "source": "Fictional protocol P-1"},
+    {"name": "temperature_c", "unit": "degC", "min": 40, "max": 80, "step": 10, "source": "Fictional hotplate range 40-80 degC, 10 degC steps"},
+    {"name": "time_min", "unit": "min", "min": 15, "max": 60, "step": 15, "source": "Fictional scheduler slot 15 min"},
+    {"name": "catalyst_pct", "unit": "mol%", "min": 1.0, "max": 2.0, "step": 0.5, "source": "Fictional catalyst stock"}
+  ],
+  "response": {
+    "name": "yield_pct",
+    "unit": "%",
+    "direction": "maximize",
+    "expression": "38 + (8 if solvent == 'acetone' else (3 if solvent == 'toluene' else 0)) + (12 - 0.3 * (70 - temperature_c) if temperature_c < 70 else 12 - 0.8 * (temperature_c - 70)) + 9 * time_min / (time_min + 15) + 6 * (catalyst_pct - 1.0)",
+    "tolerance": 2.0,
+    "uncertainty": 1.5,
+    "measurement": "Fictional GC-FID peak-area ratio against an internal standard (demo protocol).",
+    "source": "Fictional demo response surface, not measured data."
+  },
+  "resource": {
+    "currency": "CNY",
+    "budget": 200,
+    "total_budget": 2000,
+    "time_budget_hours": 1.5,
+    "booking": {"max_runs": 8, "instrument": "Fictional GC station"},
+    "terms": [
+      {"id": "T1", "item": "solvent ethanol", "unit": "L", "unit_price": 40, "quantity": "0.12 if solvent == 'ethanol' else 0", "source": "Fictional price list PL-1"},
+      {"id": "T2", "item": "solvent toluene", "unit": "L", "unit_price": 65, "quantity": "0.12 if solvent == 'toluene' else 0", "source": "Fictional price list PL-1"},
+      {"id": "T3", "item": "solvent acetone", "unit": "L", "unit_price": 110, "quantity": "0.12 if solvent == 'acetone' else 0", "source": "Fictional price list PL-1"},
+      {"id": "T4", "item": "catalyst", "unit": "g", "unit_price": 180, "quantity": "0.4 * catalyst_pct", "source": "Fictional price list PL-1"},
+      {"id": "T5", "item": "heating energy", "unit": "kWh", "unit_price": 6, "quantity": "0.02 * (temperature_c - 25) * (time_min / 60) * 2", "source": "Fictional utility tariff PL-2"},
+      {"id": "T6", "item": "instrument time", "unit": "h", "unit_price": 35, "quantity": "time_min / 60", "source": "Fictional booking tariff PL-2"},
+      {"id": "T7", "item": "run setup fee", "unit": "run", "unit_price": 20, "quantity": 1, "source": "Fictional booking tariff PL-2"}
+    ]
+  },
+  "constraints": [
+    {"id": "K1", "expr": "not (solvent == 'acetone' and temperature_c > 60)", "source": "Fictional safety note S-1: acetone above 60 degC not allowed"},
+    {"id": "K2", "if": {"param": "solvent", "op": "==", "value": "acetone"}, "then": {"param": "time_min", "op": "<=", "value": 45}, "source": "Fictional stability note S-2: acetone runs are limited to 45 min"},
+    {"id": "K3", "a": {"param": "catalyst_pct", "op": ">=", "value": 2.0}, "b": {"param": "temperature_c", "op": ">=", "value": 75}, "source": "Fictional compatibility note S-3: full catalyst loading not with temperatures 75 degC or higher"},
+    {"id": "K4", "expr": "temperature_c <= 70", "severity": "soft", "source": "Fictional preference S-4: limit side reactions above 70 degC"}
+  ],
+  "candidate_plans": [
+    {"id": "plan-a", "version": "v1", "params": {"solvent": "toluene", "temperature_c": 70, "time_min": 45, "catalyst_pct": 1.5}, "notes": "Fictional candidate v1: mid-cost toluene run", "source": "Fictional review R-1"},
+    {"id": "plan-b", "version": "v2", "params": {"solvent": "acetone", "temperature_c": 70, "time_min": 45, "catalyst_pct": 2.0}, "notes": "Fictional candidate v2: aggressive acetone run that breaks K1 and the budget", "source": "Fictional review R-1"},
+    {"id": "plan-c", "version": "v3", "params": {"solvent": "acetone", "temperature_c": 55, "time_min": 45, "catalyst_pct": 1.5}, "notes": "Fictional candidate v3: off-grid temperature", "source": "Fictional review R-1"}
+  ],
+  "search": {"run_budget": 8, "batch_size": 3, "max_rounds": 3, "improvement_tolerance": 0.5},
+  "evidence": [
+    {"item": "Fictional demo: all prices, rules and the response surface are synthetic and marked as such.", "source": "assets/demo_case.json (fictional)"}
+  ],
+  "risks": [
+    {"id": "RK1", "text": "Synthetic values; do not use for real laboratory or procurement decisions (fictional demo).", "severity": "high", "mitigation": "Treat every number as illustrative and replace the case with sourced data before use.", "source": "Fictional demo note"}
+  ],
+  "confirmations": [
+    {"category": "safety", "item": "Confirm solvent compatibility with the actual reactor before any real run (fictional demo).", "owner": "lab owner"}
+  ],
+  "exceptions": [
+    {"condition": "A measured yield differs from the predicted yield_pct by more than the declared tolerance", "action": "Pause the staged search, append the measured record, re-solve and re-fit before the next round (fictional demo).", "trigger": "measured yield_pct outside predicted value +/- tolerance"}
+  ],
+  "controls": [
+    "Fictional control arm: the same protocol with the catalyst omitted, run once at 60 degC for 30 min in ethanol to bound the uncatalyzed background yield (fictional demo)."
+  ],
+  "assumptions": [
+    "All prices, rules, domains and the response surface in this case are fictional demo values, not measured data or vendor quotes."
+  ]
+}

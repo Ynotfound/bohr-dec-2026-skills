@@ -101,25 +101,33 @@ class SlidesPaperTests(unittest.TestCase):
         self.assertEqual(r['status'], 'complete', r.get('status_detail'))
         v = r['verification']
         self.assertTrue(v['ok'])
-        self.assertEqual((v['passed'], v['failed'], v['total']), (15, 0, 15))
+        self.assertEqual((v['passed'], v['failed'], v['total']), (16, 0, 16))
         names = [d['file'] for d in r['deliverables']]
-        for f in ('deck.pptx', 'outline.json', 'evidence_map.json', 'paper_index.json', 'analysis.json',
-                  'naive_compare.json', 'render_record.json', 'paper_normalized.txt', 'result.json'):
+        for f in ('deck.pptx', 'outline.json', 'evidence_map.json', 'evidence_map.md', 'version_record.json',
+                  'paper_index.json', 'analysis.json', 'naive_compare.json', 'render_record.json',
+                  'paper_normalized.txt', 'result.json'):
             self.assertIn(f, names)
             self.assertTrue(os.path.isfile(os.path.join(self.demo_out, f)), f)
         on_disk = rj(os.path.join(self.demo_out, 'result.json'))
         self.assertEqual(on_disk['case_id'], 'synthetic-slides-001')
         rr = r['render_record']
         pv = rr['previews'] or {}
-        if rr['mode'] == 'html_fallback':
+        self.assertIn(rr['mode'], ('office_pdf', 'builtin_pdf', 'html_fallback'))
+        self.assertTrue(os.path.isfile(os.path.join(self.demo_out, 'preview.pdf')))
+        if rr['mode'] == 'office_pdf':
+            self.assertTrue(rr['is_office_render'])
+            self.assertIn('preview.pdf', names)
+        elif rr['mode'] == 'builtin_pdf':
+            self.assertFalse(rr['is_office_render'])
+            self.assertIn('preview.pdf', names)
+            self.assertTrue(any('not a Microsoft Office render' in n for n in rr.get('notes', [])))
+            self.assertTrue(C.sp_pdf.validate_pdf(os.path.join(self.demo_out, 'preview.pdf'),
+                                                 expected_pages=len(self.outline['pages']))['ok'])
+        else:
             self.assertFalse(rr['is_office_render'])
             self.assertEqual(pv.get('html_fallback'), 'preview.html')
             self.assertIn('preview.html', names)
             self.assertTrue(os.path.isfile(os.path.join(self.demo_out, 'preview.html')))
-        else:
-            self.assertEqual(rr['mode'], 'office_pdf')
-            self.assertTrue(rr['is_office_render'])
-            self.assertTrue(os.path.isfile(os.path.join(self.demo_out, 'preview.pdf')))
 
     def test_02_pptx_package_valid(self):
         with zipfile.ZipFile(self.deck) as z:
@@ -274,7 +282,11 @@ class SlidesPaperTests(unittest.TestCase):
         cp2, out2 = self.make_case('notpl', 'p.md', '# T\n\nSome text with 42 units.\n\n## Conclusion\n\nWe conclude 42 units work.\n',
                                    template='ghost_template.json')
         r2 = S.run_pipeline(cp2, out2, renderer='none')
-        self.assertEqual((r2['status'], r2['error']['code']), ('needs_input', 'template_missing'))
+        self.assertIn(r2['status'], ('partial', 'complete'), r2.get('status_detail'))
+        self.assertTrue(r2['verification']['ok'], r2['verification'].get('failures'))
+        self.assertIn('template_missing', [u['code'] for u in r2['uncertainty']])
+        self.assertIn('template_json_missing_fallback', [c['code'] for c in r2['changes']])
+        self.assertEqual(r2['render_record']['template_mode'], 'synthetic')
 
     def test_11_paper_formats(self):
         cp, out = self.make_case('tex', 'paper.tex', paper_tex(EN_SECS))
@@ -314,11 +326,17 @@ class SlidesPaperTests(unittest.TestCase):
         res = S.run_pipeline(cp, out, renderer='none')
         self.assertIn(res['status'], ('complete', 'partial'), res.get('status_detail'))
         self.assertTrue(res['verification']['ok'], res['verification'].get('failures'))
-        self.assertIn('template_pptx_adapted', [c['code'] for c in res['changes']])
+        codes = [c['code'] for c in res['changes']]
+        self.assertIn('template_pptx_adapted', codes)
+        self.assertIn('template_pptx_preserved', codes)
         rr = rj(os.path.join(out, 'render_record.json'))
         self.assertEqual(rr['template']['source_kind'], 'pptx-baseline')
         self.assertTrue(rr['template'].get('baseline'))
         self.assertGreaterEqual(len(rr['template']['baseline'].get('layout_names') or []), 1)
+        rp = rr['pptx']
+        self.assertEqual(rp['template_mode'], 'preserved')
+        self.assertTrue(str(rp.get('preserved_theme') or '').startswith('ppt/theme/'))
+        self.assertGreaterEqual(rp.get('layout_parts_count') or 0, 1)
         bad = os.path.join(d, 'junk.pptx')
         wt(bad, 'not a zip')
         cp2 = os.path.join(d, 'case2.json')
@@ -369,6 +387,13 @@ class SlidesPaperTests(unittest.TestCase):
         v2 = S.verify_dir(d)
         self.assertFalse(v2['ok'])
         self.assertIn('V05', [c['id'] for c in v2['checks'] if c['status'] == 'fail'])
+        shutil.copyfile(os.path.join(self.demo_out, 'outline.json'), os.path.join(d, 'outline.json'))
+        vr = rj(os.path.join(d, 'version_record.json'))
+        vr['outputs']['deck.pptx']['sha256'] = '0' * 64
+        wj(os.path.join(d, 'version_record.json'), vr)
+        v3 = S.verify_dir(d)
+        self.assertFalse(v3['ok'])
+        self.assertIn('V15', [c['id'] for c in v3['checks'] if c['status'] == 'fail'])
 
     def test_16_output_contract_alias_and_unmapped(self):
         d = self.newdir('contract')
@@ -389,8 +414,9 @@ class SlidesPaperTests(unittest.TestCase):
         self.assertEqual(res['status'], 'complete')
 
     def test_17_outputs_have_no_private_paths(self):
-        names = ['result.json', 'outline.json', 'evidence_map.json', 'paper_index.json', 'analysis.json',
-                 'naive_compare.json', 'render_record.json', 'paper_normalized.txt']
+        names = ['result.json', 'outline.json', 'evidence_map.json', 'evidence_map.md', 'version_record.json',
+                 'paper_index.json', 'analysis.json', 'naive_compare.json', 'render_record.json',
+                 'paper_normalized.txt']
         if os.path.isfile(os.path.join(self.demo_out, 'preview.html')):
             names.append('preview.html')
         for fn in names:
@@ -471,6 +497,288 @@ class SlidesPaperTests(unittest.TestCase):
         self.assertEqual(self.res['analysis']['file'], 'analysis.json')
         self.assertEqual(self.res['sources']['paper']['parse_mode'], 'markdown')
         self.assertEqual(self.res['sources']['template']['source_kind'], 'json')
+
+
+    def test_22_task_md_slide_targets(self):
+        def md():
+            return ('# Salt-Templated Carbon Electrodes for Low-Temperature Sodium Storage\n\n'
+                    'Alice Zhang, Bob Li\n\n'
+                    + '\n\n'.join('## %s\n\n%s' % (h, b) for h, b in EN_SECS) + '\n')
+        cp, out = self.make_case('target8', 'paper.md', md(), template=SAMPLE_TEMPLATE)
+        wt(os.path.join(os.path.dirname(cp), 'task.md'), '目标：固定为 8 页。听众：研究生。')
+        r = S.run_pipeline(cp, out, renderer='none')
+        self.assertEqual(r['status'], 'complete', r.get('status_detail'))
+        self.assertTrue(r['verification']['ok'], r['verification'].get('failures'))
+        so = r['slide_outline']
+        self.assertEqual(so['target_slides'], 8)
+        self.assertEqual(len(so['pages']), 8)
+        self.assertTrue(so['slide_count_satisfied'])
+        self.assertEqual(so['constraint_sources']['target_slides'], 'task_md')
+        self.assertIn('研究生', so['audience'])
+        o = rj(os.path.join(out, 'outline.json'))
+        self.assertEqual(o['constraints']['budget'], 8)
+        self.assertEqual(o['constraints']['target_slides'], 8)
+        idx = rj(os.path.join(out, 'paper_index.json'))
+        self.assertEqual(idx.get('authors'), 'Alice Zhang, Bob Li')
+        cp2, out2 = self.make_case('target12', None, None, paper=SAMPLE_PAPER, template=SAMPLE_TEMPLATE)
+        wt(os.path.join(os.path.dirname(cp2), 'task.md'),
+           'The talk must contain exactly 12 slides. Audience: graduate students.\n')
+        r2 = S.run_pipeline(cp2, out2, renderer='none')
+        so2 = r2['slide_outline']
+        self.assertEqual(len(so2['pages']), 12)
+        self.assertEqual(so2['target_slides'], 12)
+        self.assertTrue(so2['slide_count_satisfied'])
+        self.assertEqual(so2['constraint_sources']['target_slides'], 'task_md')
+        kinds = [p['kind'] for p in so2['pages']]
+        self.assertEqual(kinds[0], 'title')
+        self.assertIn('agenda', kinds)
+        self.assertTrue(r2['verification']['ok'], r2['verification'].get('failures'))
+
+    def test_23_preview_modes_builtin_and_html(self):
+        d = self.newdir('preview')
+        cp = os.path.join(d, 'case.json')
+        wj(cp, {'case_id': 'preview', 'paper': SAMPLE_PAPER, 'template': SAMPLE_TEMPLATE})
+        out_b = os.path.join(d, 'builtin')
+        r = S.run_pipeline(cp, out_b, renderer='builtin')
+        rr = r['render_record']
+        self.assertEqual(rr['mode'], 'builtin_pdf')
+        self.assertFalse(rr['is_office_render'])
+        self.assertIn('preview.pdf', [x['file'] for x in r['deliverables']])
+        pdf = os.path.join(out_b, 'preview.pdf')
+        self.assertTrue(os.path.isfile(pdf))
+        v = C.sp_pdf.validate_pdf(pdf, expected_pages=len(r['slide_outline']['pages']))
+        self.assertTrue(v['ok'], v)
+        self.assertTrue(any('not a Microsoft Office render' in n for n in rr.get('notes', [])))
+        self.assertTrue(r['verification']['ok'], r['verification'].get('failures'))
+        vr = rj(os.path.join(out_b, 'version_record.json'))
+        self.assertEqual(vr['schema'], 'slides-paper.version-record/1')
+        self.assertEqual(vr['render_mode'], 'builtin_pdf')
+        self.assertEqual(vr['outputs']['deck.pptx']['sha256'], rr['pptx_sha256'])
+        out_h = os.path.join(d, 'html')
+        rh = S.run_pipeline(cp, out_h, renderer='html')
+        rrh = rh['render_record']
+        self.assertEqual(rrh['mode'], 'html_fallback')
+        self.assertFalse(rrh['is_office_render'])
+        self.assertTrue(os.path.isfile(os.path.join(out_h, 'preview.html')))
+        self.assertTrue(rh['verification']['ok'], rh['verification'].get('failures'))
+        out_n = os.path.join(d, 'none')
+        rn = S.run_pipeline(cp, out_n, renderer='none')
+        self.assertEqual(rn['render_record']['mode'], 'none')
+        self.assertFalse(os.path.exists(os.path.join(out_n, 'preview.pdf')))
+        self.assertTrue(rn['verification']['ok'], rn['verification'].get('failures'))
+
+    def test_24_author_and_special_title_robustness(self):
+        at = chr(64)
+        email_line = 'Contact: ' + 'alice' + at + 'example.org'
+        md = ('# Fast & Robust <Na+> Storage: "Porous" Electrodes (2026)\n\n'
+              'Alice Zhang, Bob Li, Carol Wu\n\n'
+              'Department of Materials Science, Example University\n\n' + email_line + '\n\n'
+              + '\n\n'.join('## %s\n\n%s' % (h, b) for h, b in EN_SECS) + '\n')
+        cp, out = self.make_case('authors', 'paper.md', md)
+        r = S.run_pipeline(cp, out, renderer='none')
+        self.assertIn(r['status'], ('complete', 'partial'), r.get('status_detail'))
+        self.assertTrue(r['verification']['ok'], r['verification'].get('failures'))
+        idx = rj(os.path.join(out, 'paper_index.json'))
+        self.assertEqual(idx.get('authors'), 'Alice Zhang, Bob Li, Carol Wu')
+        self.assertNotIn(at, idx.get('authors') or '')
+        with zipfile.ZipFile(os.path.join(out, 'deck.pptx')) as z:
+            for n in z.namelist():
+                if n.endswith('.xml') or n.endswith('.rels'):
+                    ET.fromstring(z.read(n))
+        long_title = ('# ' + ('Very Long Synthetic Title About Porous Carbon Electrodes and Low Temperature Sodium Storage ' * 2)
+                      + '2026\n\nAlice Zhang, Bob Li\n\n'
+                      + '\n\n'.join('## %s\n\n%s' % (h, b) for h, b in EN_SECS) + '\n')
+        cp2, out2 = self.make_case('longtitle', 'paper.md', long_title)
+        r2 = S.run_pipeline(cp2, out2, renderer='none')
+        self.assertIn(r2['status'], ('complete', 'partial'), r2.get('status_detail'))
+        self.assertTrue(r2['verification']['ok'], r2['verification'].get('failures'))
+        self.assertIn('title_shortened', [c['code'] for c in r2['changes']])
+        self.assertGreaterEqual(len(r2['slide_outline']['pages']), 4)
+        zh = ('# 盐模板多孔碳电极的低温储钠研究\n\n张三、李四、王五\n\n'
+              '## 摘要\n\n' + ZH_SECS[0][1] + '\n\n## 结论\n\n' + ZH_SECS[5][1] + '\n')
+        cp3, out3 = self.make_case('zhauthors', 'paper.md', zh)
+        r3 = S.run_pipeline(cp3, out3, renderer='none')
+        self.assertTrue(r3['verification']['ok'], r3['verification'].get('failures'))
+        self.assertEqual(rj(os.path.join(out3, 'paper_index.json')).get('authors'), '张三、李四、王五')
+
+
+    def test_25_template_preservation_and_writer_fallback(self):
+        d = self.newdir('preserve')
+        starter = os.path.join(d, 'starter.pptx')
+        shutil.copyfile(self.deck, starter)
+        cp = os.path.join(d, 'case.json')
+        wj(cp, {'case_id': 'preserve', 'paper': SAMPLE_PAPER, 'template': 'starter.pptx'})
+        out = os.path.join(d, 'out')
+        r = S.run_pipeline(cp, out, renderer='none')
+        self.assertEqual(r['status'], 'complete', r.get('status_detail'))
+        self.assertTrue(r['verification']['ok'], r['verification'].get('failures'))
+        rr = rj(os.path.join(out, 'render_record.json'))
+        rp = rr['pptx']
+        self.assertEqual(rp['template_mode'], 'preserved')
+        self.assertTrue(str(rp.get('preserved_theme') or '').startswith('ppt/theme/'))
+        self.assertGreaterEqual(rp.get('layout_parts_count') or 0, 1)
+        codes = [c['code'] for c in r['changes']]
+        self.assertIn('template_pptx_adapted', codes)
+        self.assertIn('template_pptx_preserved', codes)
+        self.assertNotIn('template_gaps_recorded', codes)
+        with zipfile.ZipFile(starter) as a, zipfile.ZipFile(os.path.join(out, 'deck.pptx')) as b:
+            na = {n for n in a.namelist() if n.startswith(('ppt/slideMasters/', 'ppt/slideLayouts/', 'ppt/theme/'))}
+            self.assertTrue(na.issubset(set(b.namelist())))
+            self.assertEqual(a.read('ppt/theme/theme1.xml'), b.read('ppt/theme/theme1.xml'))
+        cp2 = os.path.join(d, 'case2.json')
+        wj(cp2, {'case_id': 'preserve-fail', 'paper': SAMPLE_PAPER, 'template': SAMPLE_TEMPLATE,
+                 'template_pptx': 'starter.pptx'})
+        orig = S.sp_tpl.build_from_template
+        def boom(*args, **kwargs):
+            raise S.sp_tpl.TemplateError('forced_writer_failure')
+        S.sp_tpl.build_from_template = boom
+        try:
+            r2 = S.run_pipeline(cp2, os.path.join(d, 'out2'), renderer='none')
+        finally:
+            S.sp_tpl.build_from_template = orig
+        self.assertIn(r2['status'], ('partial', 'complete'), r2.get('status_detail'))
+        self.assertTrue(r2['verification']['ok'], r2['verification'].get('failures'))
+        ch = {c['code']: c for c in r2['changes']}
+        self.assertIn('template_pptx_fallback', ch)
+        self.assertTrue(str(ch['template_pptx_fallback'].get('reason', '')).startswith('preserve_failed'))
+        self.assertIn('template_preserve_failed', [u['code'] for u in r2['uncertainty']])
+        self.assertEqual(r2['render_record']['template_mode'], 'synthetic')
+
+    def test_26_inline_paper_and_auto_discovery(self):
+        md = ('# Inline Salt-Template Study\n\nAlice Zhang, Bob Li\n\n'
+              + '\n\n'.join('## %s\n\n%s' % (h, b) for h, b in EN_SECS) + '\n')
+        d = self.newdir('inline')
+        cp = os.path.join(d, 'case.json')
+        wj(cp, {'case_id': 'inline', 'paper_text': md, 'template': SAMPLE_TEMPLATE})
+        out = os.path.join(d, 'out')
+        r = S.run_pipeline(cp, out, renderer='none')
+        self.assertIn(r['status'], ('complete', 'partial'), r.get('status_detail'))
+        self.assertTrue(r['verification']['ok'], r['verification'].get('failures'))
+        self.assertIn('paper_inline_text_used', [c['code'] for c in r['changes']])
+        self.assertEqual(rj(os.path.join(out, 'paper_index.json'))['source']['parse_mode'], 'markdown')
+        self.assertGreaterEqual(len(r['slide_outline']['pages']), 4)
+        d2 = self.newdir('auto')
+        wt(os.path.join(d2, 'paper.md'), md)
+        cp2 = os.path.join(d2, 'case.json')
+        wj(cp2, {'case_id': 'auto', 'template': SAMPLE_TEMPLATE})
+        out2 = os.path.join(d2, 'out')
+        r2 = S.run_pipeline(cp2, out2, renderer='none')
+        self.assertIn(r2['status'], ('complete', 'partial'), r2.get('status_detail'))
+        self.assertTrue(r2['verification']['ok'], r2['verification'].get('failures'))
+        self.assertIn('paper_auto_discovered', [c['code'] for c in r2['changes']])
+        self.assertEqual(rj(os.path.join(out2, 'paper_index.json'))['source']['name'], 'paper.md')
+
+    def test_27_environment_discovery_and_office_renderer(self):
+        d = self.newdir('env')
+        fake = os.path.join(d, 'fake_office.py')
+        line = chr(10)
+        fake_src = (
+            'import sys, zipfile' + line +
+            'src, dst = sys.argv[1], sys.argv[2]' + line +
+            'with zipfile.ZipFile(src) as z:' + line +
+            '    n = len([x for x in z.namelist() if x.startswith("ppt/slides/slide") and x.endswith(".xml")])' + line +
+            'pages = "".join(str(i) + " 0 obj" + chr(10) + "<< /Type /Page >>" + chr(10) + "endobj" + chr(10) for i in range(1, n + 1))' + line +
+            'data = "%PDF-1.4" + chr(10) + pages + "trailer" + chr(10) + "<< /Root 1 0 R >>" + chr(10) + "%%EOF" + chr(10)' + line +
+            'open(dst, "wb").write(data.encode("ascii"))' + line)
+        wt(fake, fake_src)
+        py = sys.executable if ' ' not in sys.executable else 'python'
+        rp = os.path.join(d, 'resources.yaml')
+        wt(rp, 'tools:' + line + '  - name: office-renderer' + line + '    command: ' + py + ' "' + fake + '" {input} {output}' + line)
+        old = os.environ.get('SLIDES_PAPER_RESOURCES')
+        os.environ['SLIDES_PAPER_RESOURCES'] = rp
+        try:
+            env = S.sp_tools.discover_environment(d)
+            self.assertTrue(env['resources_yaml_found'])
+            self.assertIn('office-renderer', env['declared_tools'])
+            self.assertTrue(env['commands'].get('office-renderer'))
+            self.assertTrue(S.sp_tools.environment_summary(env)['office_renderer_available'])
+            cp = os.path.join(d, 'case.json')
+            wj(cp, {'case_id': 'fake-office', 'paper': SAMPLE_PAPER, 'template': SAMPLE_TEMPLATE})
+            out = os.path.join(d, 'out')
+            r = S.run_pipeline(cp, out, renderer='auto')
+            rr = r['render_record']
+            self.assertEqual(rr['mode'], 'office_pdf')
+            self.assertTrue(rr['is_office_render'])
+            self.assertTrue(rr['office_ok'])
+            self.assertTrue(rr.get('environment', {}).get('office_renderer_available'))
+            self.assertTrue(r['verification']['ok'], r['verification'].get('failures'))
+            val = C.sp_pdf.validate_pdf(os.path.join(out, 'preview.pdf'),
+                                        expected_pages=len(r['slide_outline']['pages']))
+            self.assertTrue(val['ok'], val)
+        finally:
+            if old is None:
+                os.environ.pop('SLIDES_PAPER_RESOURCES', None)
+            else:
+                os.environ['SLIDES_PAPER_RESOURCES'] = old
+
+    def test_28_contract_files_and_determinism(self):
+        d = self.newdir('contract2')
+        cp = os.path.join(d, 'case.json')
+        wj(cp, {'case_id': 'contract2', 'paper': SAMPLE_PAPER, 'template': SAMPLE_TEMPLATE,
+                'output_contract': {'fields': {'custom_flag': True},
+                                    'files': ['deck.pptx', 'evidence_map.md', 'ghost.bin']}})
+        out = os.path.join(d, 'out')
+        r = S.run_pipeline(cp, out, renderer='builtin')
+        self.assertTrue(r.get('custom_flag'))
+        rep = r['output_contract_report']
+        self.assertEqual(rep['required_fields'], [])
+        self.assertEqual(rep['required_files'], ['deck.pptx', 'evidence_map.md', 'ghost.bin'])
+        self.assertEqual(rep['missing_files'], ['ghost.bin'])
+        self.assertIn('contract_file_missing', [u['code'] for u in r['uncertainty']])
+        self.assertTrue(r['verification']['ok'], r['verification'].get('failures'))
+        d2 = self.newdir('det2')
+        outa = os.path.join(d2, 'a')
+        outb = os.path.join(d2, 'b')
+        ra = S.run_pipeline(SAMPLE_CASE, outa, renderer='none')
+        rb = S.run_pipeline(SAMPLE_CASE, outb, renderer='none')
+        self.assertTrue(ra['verification']['ok'])
+        self.assertTrue(rb['verification']['ok'])
+        for fn in ('deck.pptx', 'outline.json', 'evidence_map.json', 'evidence_map.md',
+                   'version_record.json', 'analysis.json', 'paper_normalized.txt'):
+            with open(os.path.join(outa, fn), 'rb') as fa, open(os.path.join(outb, fn), 'rb') as fb:
+                self.assertEqual(fa.read(), fb.read(), fn)
+
+
+    def test_29_cross_cwd_cli_and_degenerate_inputs(self):
+        import subprocess
+        proj = self.newdir('cwdproj')
+        case_dir = os.path.join(proj, 'case')
+        os.makedirs(case_dir, exist_ok=True)
+        shutil.copyfile(SAMPLE_PAPER, os.path.join(case_dir, 'paper.md'))
+        shutil.copyfile(SAMPLE_TEMPLATE, os.path.join(case_dir, 'tpl.json'))
+        wj(os.path.join(case_dir, 'case.json'),
+           {'case_id': 'cwd', 'paper': 'paper.md', 'template': 'tpl.json'})
+        env = dict(os.environ)
+        env['PYTHONDONTWRITEBYTECODE'] = '1'
+        cp = subprocess.run([sys.executable, '-B', '-X', 'utf8', os.path.join(SCRIPTS, 'slides_paper.py'),
+                             'run', '--case', 'case/case.json', '--out', 'out', '--renderer', 'none'],
+                            cwd=proj, capture_output=True, text=True, timeout=120, env=env)
+        self.assertEqual(cp.returncode, 0, cp.stderr[:400])
+        summ = json.loads(cp.stdout)
+        self.assertEqual(summ['status'], 'complete')
+        res = rj(os.path.join(proj, 'out', 'result.json'))
+        self.assertEqual(res['case_id'], 'cwd')
+        self.assertTrue(res['verification']['ok'], res['verification'].get('failures'))
+        md = '# Empty Sections Demo\n\n## Abstract\n\n## Introduction\n\n## Methods\n\n## Results\n\n## Conclusion\n\n'
+        cp2, out2 = self.make_case('emptysec', 'paper.md', md, template=SAMPLE_TEMPLATE)
+        r = S.run_pipeline(cp2, out2, renderer='none')
+        self.assertIn(r['status'], ('partial', 'complete'), r.get('status_detail'))
+        self.assertTrue(r['verification']['ok'], r['verification'].get('failures'))
+        self.assertGreaterEqual(len(r['slide_outline']['pages']), 1)
+        d3 = self.newdir('badtpl')
+        wt(os.path.join(d3, 'p.md'), '# Weird & <Title>\n\n## Abstract\n\nWe report 42 units at 10 C.\n')
+        wt(os.path.join(d3, 't.json'), '{not valid json')
+        cp3 = os.path.join(d3, 'case.json')
+        wj(cp3, {'case_id': 'badtpl', 'paper': 'p.md', 'template': 't.json'})
+        r3 = S.run_pipeline(cp3, os.path.join(d3, 'out'), renderer='none')
+        self.assertIn(r3['status'], ('partial', 'complete'), r3.get('status_detail'))
+        self.assertTrue(r3['verification']['ok'], r3['verification'].get('failures'))
+        self.assertIn('template_invalid_json', [u['code'] for u in r3['uncertainty']])
+        self.assertIn('template_json_invalid_fallback', [c['code'] for c in r3['changes']])
+        with zipfile.ZipFile(os.path.join(d3, 'out', 'deck.pptx')) as z:
+            for n in z.namelist():
+                if n.endswith('.xml') or n.endswith('.rels'):
+                    ET.fromstring(z.read(n))
 
 
 EN_SECS = [

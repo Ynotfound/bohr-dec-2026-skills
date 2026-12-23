@@ -1,0 +1,10 @@
+{
+  "extra_constraints": [
+    {"id": "K5", "kind": "expr", "expr": "catalyst_pct <= 1.5 or temperature_c <= 60", "severity": "hard", "source": "Example manual constraint added through a spec override (fictional)."},
+    {"id": "K6", "kind": "not_both", "a": {"param": "solvent", "op": "==", "value": "acetone"}, "b": {"param": "time_min", "op": ">", "value": 30}, "severity": "soft", "source": "Example soft preference added through a spec override (fictional)."}
+  ],
+  "controls": ["Example control arm supplied through the spec override (fictional)."],
+  "assumptions": ["Example assumption supplied through the spec override (fictional)."],
+  "search": {"run_budget": 6, "batch_size": 2, "max_rounds": 2, "improvement_tolerance": 0.5},
+  "response": {"tolerance": 2.5}
+}

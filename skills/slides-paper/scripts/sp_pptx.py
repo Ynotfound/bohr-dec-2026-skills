@@ -627,7 +627,8 @@ def _ph_scan(sp_tree):
 
 
 def read_pptx_baseline(path):
-    raw = open(path, "rb").read()
+    with open(path, "rb") as fh:
+        raw = fh.read()
     sha = hashlib.sha256(raw).hexdigest()
     try:
         zf = zipfile.ZipFile(io.BytesIO(raw))

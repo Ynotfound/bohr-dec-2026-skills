@@ -1,0 +1,72 @@
+{
+  "case_id": "fit-ec02b694-fictional-002",
+  "title": "Fictional surrogate demo: extraction yield fitted from synthetic history (虚构样例)",
+  "fictional": true,
+  "disclaimer": "Synthetic demo case (虚构样例). The history rows are invented, including deliberately invalid rows used to exercise data cleaning; they are not measurements from any real laboratory.",
+  "objective_text": "Maximize extraction_pct predicted from the fictional history table under the budget, cost and equipment constraints (fictional demo).",
+  "parameters": [
+    {"name": "flow_rate_ml_min", "unit": "mL/min", "min": 2, "max": 10, "step": 2, "source": "Fictional pump range 2-10 mL/min, 2 mL/min steps"},
+    {"name": "bath_temp_c", "unit": "degC", "min": 30, "max": 60, "step": 10, "source": "Fictional bath range 30-60 degC, 10 degC steps"},
+    {"name": "catalyst_type", "unit": "", "type": "categorical", "values": ["type_a", "type_b"], "source": "Fictional catalyst catalog"}
+  ],
+  "response": {
+    "name": "extraction_pct",
+    "unit": "%",
+    "direction": "maximize",
+    "tolerance": 3.0,
+    "measurement": "Fictional gravimetric recovery after drying (demo protocol).",
+    "source": "Fictional lab notebook LN-2 (synthetic rows, no analytic model)"
+  },
+  "resource": {
+    "currency": "CNY",
+    "budget": 130,
+    "total_budget": 900,
+    "booking": {"max_runs": 6, "instrument": "Fictional extraction station"},
+    "terms": [
+      {"id": "T1", "item": "reagents and consumables", "unit": "run", "unit_price": 35, "quantity": 1, "source": "Fictional price list PL-3"},
+      {"id": "T2", "item": "catalyst type_a", "unit": "run", "unit_price": 18, "quantity": "1 if catalyst_type == 'type_a' else 0", "source": "Fictional price list PL-3"},
+      {"id": "T3", "item": "catalyst type_b", "unit": "run", "unit_price": 55, "quantity": "1 if catalyst_type == 'type_b' else 0", "source": "Fictional price list PL-3"},
+      {"id": "T4", "item": "instrument time", "unit": "h", "unit_price": 40, "quantity": "0.5 + 0.05 * flow_rate_ml_min", "source": "Fictional booking tariff PL-4"},
+      {"id": "T5", "item": "bath heating", "unit": "kWh", "unit_price": 6, "quantity": "0.05 * (bath_temp_c - 20) * (0.5 + 0.05 * flow_rate_ml_min)", "source": "Fictional utility tariff PL-4"}
+    ]
+  },
+  "constraints": [
+    {"id": "K1", "kind": "linear", "terms": {"flow_rate_ml_min": 0.5, "bath_temp_c": 1}, "op": "<=", "rhs": 56, "source": "Fictional equipment limit S-5: 0.5 * flow + temperature <= 56"}
+  ],
+  "history": [
+    {"id": "H1", "params": {"flow_rate_ml_min": 2, "bath_temp_c": 30, "catalyst_type": "type_a"}, "response": 74.9, "sd": 1.2},
+    {"id": "H2", "params": {"flow_rate_ml_min": 2, "bath_temp_c": 50, "catalyst_type": "type_a"}, "response": 76.5, "sd": 1.1},
+    {"id": "H3", "params": {"flow_rate_ml_min": 4, "bath_temp_c": 40, "catalyst_type": "type_a"}, "response": 79.1, "sd": 1.0},
+    {"id": "H4", "params": {"flow_rate_ml_min": 6, "bath_temp_c": 30, "catalyst_type": "type_a"}, "response": 79.2, "sd": 1.3},
+    {"id": "H5", "params": {"flow_rate_ml_min": 8, "bath_temp_c": 50, "catalyst_type": "type_a"}, "response": 81.3, "sd": 1.2},
+    {"id": "H6", "params": {"flow_rate_ml_min": 10, "bath_temp_c": 40, "catalyst_type": "type_a"}, "response": 80.2, "sd": 1.1},
+    {"id": "H7", "params": {"flow_rate_ml_min": 10, "bath_temp_c": 60, "catalyst_type": "type_a"}, "response": 79.6, "sd": 1.4},
+    {"id": "H8", "params": {"flow_rate_ml_min": 2, "bath_temp_c": 60, "catalyst_type": "type_b"}, "response": 79.8, "sd": 1.2},
+    {"id": "H9", "params": {"flow_rate_ml_min": 4, "bath_temp_c": 30, "catalyst_type": "type_b"}, "response": 82.0, "sd": 1.0},
+    {"id": "H10", "params": {"flow_rate_ml_min": 4, "bath_temp_c": 50, "catalyst_type": "type_b"}, "response": 83.7, "sd": 1.3},
+    {"id": "H11", "params": {"flow_rate_ml_min": 6, "bath_temp_c": 40, "catalyst_type": "type_b"}, "response": 84.9, "sd": 1.1},
+    {"id": "H12", "params": {"flow_rate_ml_min": 6, "bath_temp_c": 60, "catalyst_type": "type_b"}, "response": 84.2, "sd": 1.2},
+    {"id": "H13", "params": {"flow_rate_ml_min": 8, "bath_temp_c": 30, "catalyst_type": "type_b"}, "response": 84.1, "sd": 1.5},
+    {"id": "H14", "params": {"flow_rate_ml_min": 8, "bath_temp_c": 40, "catalyst_type": "type_b"}, "response": 85.7, "sd": 1.1},
+    {"id": "H15", "params": {"flow_rate_ml_min": 10, "bath_temp_c": 50, "catalyst_type": "type_b"}, "response": 84.8, "sd": 1.3},
+    {"id": "H16", "params": {"flow_rate_ml_min": 6, "bath_temp_c": 50, "catalyst_type": "type_b"}, "response": 85.3, "sd": 1.4},
+    {"id": "H17", "params": {"flow_rate_ml_min": 4, "bath_temp_c": 40, "catalyst_type": "type_b"}, "response": null, "sd": 1.2, "note": "invalid on purpose: missing response (fictional)"},
+    {"id": "H18", "params": {"flow_rate_ml_min": 6, "bath_temp_c": 40, "catalyst_type": "type_c"}, "response": 82.1, "sd": 1.2, "note": "invalid on purpose: catalyst_type is not a declared level (fictional)"},
+    {"id": "H19", "params": {"flow_rate_ml_min": 8, "bath_temp_c": 30, "catalyst_type": "type_a"}, "response": "pending", "sd": 1.2, "note": "invalid on purpose: non-numeric response (fictional)"}
+  ],
+  "candidate_plans": [
+    {"id": "plan-x", "version": "v1", "params": {"flow_rate_ml_min": 4, "bath_temp_c": 50, "catalyst_type": "type_b"}, "notes": "Fictional candidate v1: low-flow premium catalyst run", "source": "Fictional review R-2"},
+    {"id": "plan-y", "version": "v2", "params": {"flow_rate_ml_min": 8, "bath_temp_c": 50, "catalyst_type": "type_a"}, "notes": "Fictional candidate v2: high-flow standard catalyst run", "source": "Fictional review R-2"},
+    {"id": "plan-z", "version": "v3", "params": {"flow_rate_ml_min": 10, "bath_temp_c": 60, "catalyst_type": "type_b"}, "notes": "Fictional candidate v3: violates K1 and the budget", "source": "Fictional review R-2"}
+  ],
+  "search": {"run_budget": 6, "batch_size": 2, "max_rounds": 2, "improvement_tolerance": 0.6},
+  "evidence": [
+    {"item": "Fictional demo: the 19 history rows are synthetic; rows H17-H19 are intentionally invalid and should be excluded.", "source": "assets/fit_case.json (fictional)"}
+  ],
+  "risks": [
+    {"id": "RK1", "text": "History rows are synthetic; surrogate predictions are only illustrative (fictional demo).", "severity": "high", "mitigation": "Replace the history with real measurements before trusting predictions.", "source": "Fictional demo note"}
+  ],
+  "controls": [
+    "Fictional control arm: extraction with type_a catalyst at 4 mL/min and 40 degC as the reference condition (fictional demo)."
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "case_id": "conflict-ec02b694-fictional-003",
+  "title": "Fictional conflict demo: catalyst requirement versus per-run budget (虚构样例)",
+  "fictional": true,
+  "disclaimer": "Synthetic demo case (虚构样例). The catalyst requirement and the budget are invented to conflict on purpose; this is not a real procurement or safety scenario.",
+  "objective_text": "Maximize fictional yield_pct; the minimum catalyst loading and the per-run budget conflict, so no plan in the domain is feasible (fictional demo).",
+  "parameters": [
+    {"name": "temperature_c", "unit": "degC", "min": 40, "max": 80, "step": 10, "source": "Fictional reactor range 40-80 degC, 10 degC steps"},
+    {"name": "catalyst_pct", "unit": "mol%", "min": 1.0, "max": 2.0, "step": 0.5, "source": "Fictional catalyst stock 1.0-2.0 mol%, 0.5 mol% steps"}
+  ],
+  "response": {
+    "name": "yield_pct",
+    "unit": "%",
+    "direction": "maximize",
+    "expression": "50 + 0.25 * (temperature_c - 40) + 4 * (catalyst_pct - 1.0)",
+    "tolerance": 2.0,
+    "measurement": "Fictional HPLC assay against an external standard.",
+    "source": "Fictional demo response surface, not measured data."
+  },
+  "resource": {
+    "currency": "CNY",
+    "budget": 130,
+    "total_budget": 500,
+    "terms": [
+      {"id": "T1", "item": "run setup fee", "unit": "run", "unit_price": 20, "quantity": 1, "source": "Fictional price list PL-5"},
+      {"id": "T2", "item": "catalyst", "unit": "g", "unit_price": 180, "quantity": "0.4 * catalyst_pct", "source": "Fictional price list PL-5"}
+    ]
+  },
+  "constraints": [
+    {"id": "K1", "param": "temperature_c", "max": 60, "source": "Fictional equipment limit S-6: reactor temperature at most 60 degC"},
+    {"id": "K2", "param": "catalyst_pct", "min": 2.0, "source": "Fictional protocol requirement S-7: full catalyst loading of 2.0 mol%"}
+  ],
+  "candidate_plans": [
+    {"id": "plan-q", "version": "v1", "params": {"temperature_c": 50, "catalyst_pct": 1.5}, "notes": "Fictional candidate v1: violates K2 and cannot be repaired because no feasible plan exists", "source": "Fictional review R-3"}
+  ],
+  "search": {"run_budget": 4, "batch_size": 2, "max_rounds": 2},
+  "evidence": [
+    {"item": "Fictional demo: the catalyst cost (0.4 g per mol% at 180 CNY/g) makes the 2.0 mol% requirement cost 144 CNY, above the 130 CNY per-run budget once the 20 CNY setup fee is added.", "source": "assets/conflict_case.json (fictional)"}
+  ],
+  "risks": [
+    {"id": "RK1", "text": "Synthetic conflict; the numbers are invented (fictional demo).", "severity": "low", "mitigation": "Use the relaxation options only as an illustration.", "source": "Fictional demo note"}
+  ]
+}

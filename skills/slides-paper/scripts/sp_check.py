@@ -6,6 +6,7 @@ written from the outline text. Nothing here claims an HTML fallback is a
 pixel-accurate render of the .pptx.
 """
 import glob
+import hashlib
 import html
 import json
 import os
@@ -15,6 +16,8 @@ import subprocess
 import xml.etree.ElementTree as ET
 import zipfile
 
+import sp_pdf
+import sp_tools
 from sp_extract import display_units, load_paper_source, numeric_set, numeric_tokens
 from sp_plan import SAFE_FONTS, notes_trigram_dup, page_text
 from sp_pptx import esc
@@ -29,7 +32,10 @@ NS = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main",
 REQUIRED_PARTS = ("[Content_Types].xml", "_rels/.rels", "ppt/presentation.xml", "ppt/_rels/presentation.xml.rels",
                   "ppt/slideMasters/slideMaster1.xml", "ppt/slideLayouts/slideLayout1.xml", "ppt/slideLayouts/slideLayout2.xml",
                   "ppt/notesMasters/notesMaster1.xml", "ppt/theme/theme1.xml", "docProps/core.xml", "docProps/app.xml")
-_PRIVACY = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/]|/mnt/[a-z]/|" + "/" + "home/|" + "/" + "users/" + r"|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", re.I)
+_PRIVACY_PATH = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/]|/mnt/[a-z]/|" + "/" + "home/|" + "/" + "users/", re.I)
+_PRIVACY_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", re.I)
+_PRIVACY = re.compile(_PRIVACY_PATH.pattern + "|" + _PRIVACY_EMAIL.pattern, re.I)
+_SOURCE_DERIVED = ("paper_normalized.txt", "paper_index.json")
 
 
 def _which(name):
@@ -117,58 +123,71 @@ def html_preview(outline, template):
     return "\n".join(out)
 
 
-def render_previews(outline, template, pptx_path, out_dir, renderer="auto"):
+def _write_html_preview(outline, template, out_dir, rec):
+    hp = os.path.join(out_dir, "preview.html")
+    with open(hp, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(html_preview(outline, template))
+    rec["previews"]["html_fallback"] = os.path.basename(hp)
+    rec["mode"] = "html_fallback"
+    rec["is_office_render"] = False
+    rec["notes"].append("html_fallback preview is outline text only; it is not an Office render of the pptx")
+
+
+def render_previews(outline, template, pptx_path, out_dir, renderer="auto", case_dir=None):
     rec = {"schema": RENDER_SCHEMA, "requested_renderer": renderer, "office_available": False, "office_renderer": None,
            "office_attempted": False, "office_ok": False, "office_error": None,
            "previews": {"pdf": None, "png": [], "html_fallback": None}, "mode": "none", "is_office_render": False,
-           "notes": []}
+           "environment": None, "notes": []}
     if renderer == "none":
         rec["notes"].append("preview rendering disabled by request")
         return rec
+    env = sp_tools.discover_environment(case_dir)
+    summary = sp_tools.environment_summary(env)
+    rec["environment"] = summary
     probe = probe_office()
-    rec["office_available"] = probe["libreoffice"]
-    pdf_path = None
-    if probe["libreoffice"]:
-        so = find_soffice()
-        rec["office_renderer"] = "libreoffice-headless"
+    rec["office_available"] = bool(probe.get("libreoffice") or summary.get("office_renderer_available"))
+    if renderer == "html":
+        _write_html_preview(outline, template, out_dir, rec)
+        return rec
+    pdf_ok = False
+    if renderer in ("auto", "office", "pdf"):
         rec["office_attempted"] = True
+        conv = sp_tools.convert_pptx_to_pdf(pptx_path, out_dir, env)
+        if conv.get("engine"):
+            rec["office_renderer"] = conv.get("engine")
+        if conv.get("ok"):
+            rec["office_ok"] = True
+            rec["previews"]["pdf"] = "preview.pdf"
+            rec["mode"] = "office_pdf"
+            rec["is_office_render"] = True
+            rec["notes"].append("PDF produced by converting the generated pptx with the discovered local office renderer")
+            pdf_ok = True
+        else:
+            rec["office_error"] = conv.get("error") or "conversion_failed"
+    if not pdf_ok and renderer in ("auto", "builtin", "pdf"):
         try:
-            cp = subprocess.run([so, "--headless", "--norestore", "--convert-to", "pdf", "--outdir", out_dir, pptx_path],
-                                capture_output=True, timeout=240, env=os.environ.copy())
-            cand = os.path.join(out_dir, os.path.splitext(os.path.basename(pptx_path))[0] + ".pdf")
-            if os.path.isfile(cand) and os.path.getsize(cand) > 0:
-                rec["office_ok"] = True
-                pdf_path = cand
-                rec["previews"]["pdf"] = os.path.basename(cand)
-            else:
-                rec["office_error"] = "pdf_not_produced_exit_%d" % int(cp.returncode)
+            data = sp_pdf.build_pdf(outline, template, baseline=None)
+            with open(os.path.join(out_dir, "preview.pdf"), "wb") as fh:
+                fh.write(data)
+            rec["previews"]["pdf"] = "preview.pdf"
+            rec["mode"] = "builtin_pdf"
+            rec["is_office_render"] = False
+            rec["notes"].append("PDF preview produced by the builtin pure-stdlib layout renderer; it is a layout-level preview, not a Microsoft Office render of the pptx")
+            pdf_ok = True
         except Exception as exc:
-            rec["office_error"] = "office_convert_failed_" + type(exc).__name__
-    if not rec["office_ok"] and renderer in ("auto", "office", "pdf"):
-        rec["notes"].append("LibreOffice/soffice not found or failed; PDF/PNG not produced, HTML fallback written instead")
-    if pdf_path:
-        rec["mode"] = "office_pdf"
-        rec["is_office_render"] = True
-        rec["notes"].append("PDF produced by local LibreOffice headless conversion of the generated pptx")
-        pd = find_pdftoppm()
-        if pd:
-            stem = os.path.join(out_dir, "preview")
-            try:
-                subprocess.run([pd, "-png", "-r", "60", pdf_path, stem], capture_output=True, timeout=120, env=os.environ.copy())
-                pngs = sorted(os.path.basename(p) for p in glob.glob(os.path.join(out_dir, "preview-*.png")))
-                rec["previews"]["png"] = pngs
-                if pngs:
-                    rec["notes"].append("PNG previews rendered from the PDF via pdftoppm")
-            except Exception:
-                rec["notes"].append("pdftoppm conversion failed; only PDF preview is available")
-    if not rec["office_ok"]:
-        hp = os.path.join(out_dir, "preview.html")
-        with open(hp, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(html_preview(outline, template))
-        rec["previews"]["html_fallback"] = os.path.basename(hp)
-        rec["mode"] = "html_fallback"
-        rec["is_office_render"] = False
-        rec["notes"].append("html_fallback preview is outline text only; it is not an Office render of the pptx")
+            rec["notes"].append("builtin layout renderer failed: " + type(exc).__name__)
+    if not pdf_ok and renderer in ("auto", "html"):
+        _write_html_preview(outline, template, out_dir, rec)
+    if renderer == "office" and not pdf_ok:
+        rec["mode"] = "none"
+        rec["notes"].append("office renderer was requested but produced no valid PDF; no preview is claimed")
+    if rec["previews"].get("pdf"):
+        ras = sp_tools.rasterize_pdf(os.path.join(out_dir, rec["previews"]["pdf"]), out_dir, env, max_pages=24)
+        if ras.get("ok"):
+            rec["previews"]["png"] = ras.get("pngs") or []
+            rec["notes"].append("PNG previews rasterized from preview.pdf via %s" % ras.get("engine"))
+        elif ras.get("attempted"):
+            rec["notes"].append("PDF rasterization attempted but failed: %s" % (ras.get("error") or "unknown"))
     return rec
 
 
@@ -190,6 +209,72 @@ def _a_texts(xml_bytes):
     return [html.unescape(m) for m in re.findall(r"<a:t>(.*?)</a:t>", txt, re.S)]
 
 
+def evidence_markdown(outline, evmap, template=None):
+    lang = outline.get("language", "en")
+    zh = lang == "zh"
+    lines = ["# Evidence map / \u8bc1\u636e\u6620\u5c04" if zh else "# Evidence map", ""]
+    lines.append("- case_id: %s" % (outline.get("case_id") or evmap.get("case_id") or ""))
+    lines.append("- schema: %s / %s" % (evmap.get("schema", ""), evmap.get("version", "")))
+    paper = evmap.get("paper") or {}
+    lines.append("- source: %s (sha256=%s, parse_mode=%s)" % (paper.get("name", ""), paper.get("sha256", ""), paper.get("parse_mode", "")))
+    cons = outline.get("constraints") or {}
+    lines.append("- slides: %d (budget=%s, target=%s, satisfied=%s)" % (
+        len(outline.get("pages", [])), cons.get("budget"), cons.get("target_slides"), cons.get("slide_count_satisfied")))
+    lines.append("- normalization: %s" % evmap.get("normalization", ""))
+    lines.append("")
+    lines.append("## Pages / \u9875\u9762\u8bc1\u636e" if zh else "## Pages")
+    lines.append("")
+    lines.append("| page | id | kind | title | claim | locator | evidence | bullets |")
+    lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+    for entry in evmap.get("pages", []):
+        cs = entry.get("claim_source") or {}
+        loc = "%s span %s" % (cs.get("para_id", ""), cs.get("span", "")) if cs else "-"
+        evs = []
+        for ev in entry.get("evidence") or []:
+            if ev.get("type") in ("figure", "table"):
+                evs.append("%s%s[%s/%s]" % (ev.get("label") or ev.get("key"), ev.get("panel", ""), ev.get("kind", ""), ev.get("role", "")))
+            elif ev.get("type") == "section":
+                evs.append("sec:%s %s" % (ev.get("section", ""), ev.get("para_id", "")))
+        claim = (entry.get("claim") or "").replace("|", "\\|").replace("\n", " ")
+        title = (entry.get("title") or "").replace("|", "\\|").replace("\n", " ")
+        lines.append("| %s | %s | %s | %s | %s | %s | %s | %d |" % (
+            entry.get("page"), entry.get("slide_id"), entry.get("kind"), title, claim, loc,
+            "; ".join(evs) or "-", len(entry.get("bullet_sources") or [])))
+    lines.append("")
+    lines.append("## Bullet provenance / \u8981\u70b9\u51fa\u5904" if zh else "## Bullet provenance")
+    lines.append("")
+    for entry in evmap.get("pages", []):
+        for bs in entry.get("bullet_sources") or []:
+            src = bs.get("quote") or ""
+            src = " ".join(src.split())
+            if len(src) > 140:
+                src = src[:137] + "..."
+            lines.append("- p%s/%s %s (span %s): %s" % (entry.get("page"), bs.get("para_id"), bs.get("span"),
+                                                         bs.get("span"), src))
+    lines.append("")
+    lines.append("## Figures and tables / \u56fe\u8868\u6e05\u5355" if zh else "## Figures and tables")
+    lines.append("")
+    lines.append("| key | type | kind | caption locator | mentions |")
+    lines.append("| --- | --- | --- | --- | --- |")
+    for fig in evmap.get("figures_tables", []):
+        lines.append("| %s | %s | %s | %s %s | %d |" % (
+            fig.get("key"), fig.get("type"), fig.get("kind"), fig.get("caption_para"), fig.get("caption_span"),
+            len(fig.get("mentions") or [])))
+    dangling = evmap.get("dangling_refs") or []
+    supp = evmap.get("supplementary_refs") or []
+    lines.append("")
+    lines.append("- dangling_refs: %s" % (", ".join("%s(%s)" % (d.get("label"), d.get("para_id")) for d in dangling) or "none"))
+    lines.append("- supplementary_refs: %s" % (", ".join("%s(%s)" % (s.get("label"), s.get("para_id")) for s in supp) or "none"))
+    audit = evmap.get("audit") or {}
+    lines.append("")
+    lines.append("## Audit / \u6838\u5bf9\u8ba1\u6570" if zh else "## Audit")
+    lines.append("")
+    for k in sorted(audit):
+        lines.append("- %s: %s" % (k, audit[k]))
+    lines.append("")
+    return "\n".join(lines)
+
+
 def inspect_pptx(path, outline=None):
     res = {"exists": os.path.isfile(path), "zip_ok": False, "parts": 0, "xml_parts": 0, "slides": 0, "notes_slides": 0,
            "issues": []}
@@ -208,13 +293,30 @@ def inspect_pptx(path, outline=None):
     names = zf.namelist()
     nameset = set(names)
     res["parts"] = len(names)
-    for rp in REQUIRED_PARTS:
+    core_required = ("[Content_Types].xml", "_rels/.rels", "ppt/presentation.xml", "ppt/_rels/presentation.xml.rels")
+    for rp in core_required:
         if rp not in nameset:
             res["issues"].append({"code": "part_missing", "detail": rp})
+    masters = sorted(n for n in names if re.fullmatch(r"ppt/slideMasters/slideMaster[0-9]+\.xml", n))
+    layouts = sorted(n for n in names if re.fullmatch(r"ppt/slideLayouts/slideLayout[0-9]+\.xml", n))
+    themes = sorted(n for n in names if re.fullmatch(r"ppt/theme/theme[0-9]+\.xml", n))
+    res["master_parts"] = masters
+    res["layout_parts"] = layouts
+    res["theme_parts"] = themes
+    if not masters:
+        res["issues"].append({"code": "part_missing", "detail": "slideMaster"})
+    if not layouts:
+        res["issues"].append({"code": "part_missing", "detail": "slideLayout"})
+    if not themes:
+        res["issues"].append({"code": "part_missing", "detail": "theme"})
     slide_files = sorted(n for n in names if re.fullmatch(r"ppt/slides/slide[0-9]+\.xml", n))
     notes_files = sorted(n for n in names if re.fullmatch(r"ppt/notesSlides/notesSlide[0-9]+\.xml", n))
     res["slides"] = len(slide_files)
     res["notes_slides"] = len(notes_files)
+    notes_masters = sorted(n for n in names if re.fullmatch(r"ppt/notesMasters/notesMaster[0-9]+\.xml", n))
+    res["notes_master_parts"] = notes_masters
+    if notes_files and not notes_masters:
+        res["issues"].append({"code": "part_missing", "detail": "notesMaster"})
     parsed = {}
     for n in names:
         if n.endswith(".xml") or n.endswith(".rels"):
@@ -464,7 +566,14 @@ def verify_all(outline, evmap, template, index, pptx_path, render_record=None, n
         bad.append("evmap_refs_mismatch")
     add("V09", "dangling_and_supplementary_refs", not bad,
         "dangling=%d supplementary=%d backup_page=%s issues=%s" % (len(dangling), len(supp), backup is not None, sorted(set(bad))[:6]))
+    cons = outline.get("constraints") or {}
+    target = cons.get("target_slides")
     issues = []
+    if target is not None:
+        if len(pages) != int(target):
+            issues.append("pages_not_exact_target:%d!=%d" % (len(pages), int(target)))
+        if not cons.get("slide_count_satisfied"):
+            issues.append("slide_count_satisfied_false")
     if budget is not None and len(pages) > int(budget):
         issues.append("pages_exceed_budget")
     dropped = outline.get("dropped_pages") or []
@@ -484,7 +593,7 @@ def verify_all(outline, evmap, template, index, pptx_path, render_record=None, n
                 issues.append("unneeded_title_shortening:" + str(pg.get("id")))
         elif tu > max_t:
             issues.append("title_too_long:" + str(pg.get("id")))
-    add("V10", "budget_and_title_rules", not issues, "pages=%d budget=%s dropped=%d issues=%s" % (len(pages), budget, len(dropped), issues[:8]))
+    add("V10", "budget_and_title_rules", not issues, "pages=%d budget=%s target=%s dropped=%d issues=%s" % (len(pages), budget, target, len(dropped), issues[:8]))
 
     tpl_bad = []
     r_pptx = rr.get("pptx") or {}
@@ -497,29 +606,58 @@ def verify_all(outline, evmap, template, index, pptx_path, render_record=None, n
     else:
         zf = zipfile.ZipFile(pptx_path)
         try:
-            th = ET.fromstring(zf.read("ppt/theme/theme1.xml"))
-            mj = th.find(".//a:fontScheme/a:majorFont/a:latin", NS)
-            mn = th.find(".//a:fontScheme/a:minorFont/a:latin", NS)
-            ea = th.find(".//a:fontScheme/a:minorFont/a:ea", NS)
-            if exp_fonts.get("title") and (mj is None or mj.get("typeface") != exp_fonts["title"]):
-                tpl_bad.append("theme_title_font")
-            if exp_fonts.get("body") and (mn is None or mn.get("typeface") != exp_fonts["body"]):
-                tpl_bad.append("theme_body_font")
-            if exp_fonts.get("ea") and (ea is None or ea.get("typeface") != exp_fonts["ea"]):
-                tpl_bad.append("theme_ea_font")
+            zp_names = set(zf.namelist())
+            theme_path = r_pptx.get("preserved_theme") or rr.get("theme_part")
+            if not theme_path or theme_path not in zp_names:
+                theme_c = sorted(n for n in zp_names if re.fullmatch(r"ppt/theme/theme[0-9]+\.xml", n))
+                theme_path = theme_c[0] if theme_c else None
+            if not theme_path:
+                tpl_bad.append("theme_part_missing")
+            else:
+                th = ET.fromstring(zf.read(theme_path))
+                mj = th.find(".//a:fontScheme/a:majorFont/a:latin", NS)
+                mn = th.find(".//a:fontScheme/a:minorFont/a:latin", NS)
+                ea = th.find(".//a:fontScheme/a:minorFont/a:ea", NS)
+                if exp_fonts.get("title") and (mj is None or mj.get("typeface") != exp_fonts["title"]):
+                    tpl_bad.append("theme_title_font")
+                if exp_fonts.get("body") and (mn is None or mn.get("typeface") != exp_fonts["body"]):
+                    tpl_bad.append("theme_body_font")
+                if exp_fonts.get("ea") and (ea is None or ea.get("typeface") != exp_fonts["ea"]):
+                    tpl_bad.append("theme_ea_font")
             pres = ET.fromstring(zf.read("ppt/presentation.xml"))
             sz = pres.find("p:sldSz", NS)
             if sz is None or int(sz.get("cx")) != exp_w or int(sz.get("cy")) != exp_h:
                 tpl_bad.append("slide_size_mismatch")
-            lay = ET.fromstring(zf.read("ppt/slideLayouts/slideLayout1.xml"))
-            types_set = {ph.get("type") for ph in lay.iter() if ph.tag.endswith("}ph")}
-            for need in ("title", "body", "ftr", "sldNum"):
-                if need not in types_set:
+            lay_names = sorted(n for n in zp_names if re.fullmatch(r"ppt/slideLayouts/slideLayout[0-9]+\.xml", n))
+            master_names = sorted(n for n in zp_names if re.fullmatch(r"ppt/slideMasters/slideMaster[0-9]+\.xml", n))
+            if not lay_names:
+                tpl_bad.append("layout_parts_missing")
+            all_types = set()
+            content_ok = False
+            for ln in lay_names:
+                lay = ET.fromstring(zf.read(ln))
+                ts = {(ph.get("type") or "obj") for ph in lay.iter() if ph.tag.endswith("}ph")}
+                all_types |= ts
+                if "title" in ts and ({"body", "obj"} & ts):
+                    content_ok = True
+            for mn_ in master_names:
+                mr = ET.fromstring(zf.read(mn_))
+                all_types |= {(ph.get("type") or "obj") for ph in mr.iter() if ph.tag.endswith("}ph")}
+            if not content_ok:
+                tpl_bad.append("layout_title_body_missing")
+            if "title" not in all_types:
+                tpl_bad.append("layout_placeholder_missing:title")
+            if not ({"body", "obj"} & all_types):
+                tpl_bad.append("layout_placeholder_missing:body")
+            for need in ("ftr", "sldNum"):
+                if need not in all_types:
                     tpl_bad.append("layout_placeholder_missing:" + need)
         except Exception as exc:
             tpl_bad.append("pptx_template_parts_unreadable:" + type(exc).__name__)
     add("V11", "template_layout_theme_compliance", not tpl_bad,
-        "theme_fonts=%s size=%sx%s issues=%s" % ([exp_fonts.get("title"), exp_fonts.get("body"), exp_fonts.get("ea")], exp_w, exp_h, tpl_bad[:6]))
+        "theme_fonts=%s size=%sx%s theme=%s layouts=%s issues=%s" % (
+            [exp_fonts.get("title"), exp_fonts.get("body"), exp_fonts.get("ea")], exp_w, exp_h,
+            r_pptx.get("preserved_theme") or rr.get("theme_part"), r_pptx.get("layout_parts_count"), tpl_bad[:6]))
     risky = sorted({f for k, f in exp_fonts.items() if f and f not in SAFE_FONTS})
     r12 = []
     if r_pptx:
@@ -540,34 +678,113 @@ def verify_all(outline, evmap, template, index, pptx_path, render_record=None, n
         for n in zf.namelist():
             if n.endswith(".xml") or n.endswith(".rels"):
                 hits += len(_PRIVACY.findall(zf.read(n).decode("utf-8", "replace")))
-    for blob in (outline, evmap):
+    for blob in (outline, evmap, rr or {}):
         hits += len(_PRIVACY.findall(json.dumps(blob, ensure_ascii=False)))
-    add("V13", "output_privacy_hygiene", hits == 0, "suspicious_path_or_email_matches=%d" % hits)
+    scanned_files = 0
+    if artifact_dir and os.path.isdir(artifact_dir):
+        text_ext = (".json", ".md", ".html", ".txt", ".csv", ".svg", ".xml", ".rels", ".yaml", ".yml")
+        for fn in sorted(os.listdir(artifact_dir)):
+            fp = os.path.join(artifact_dir, fn)
+            if not os.path.isfile(fp) or os.path.splitext(fn)[1].lower() not in text_ext:
+                continue
+            try:
+                if os.path.getsize(fp) > 600000:
+                    continue
+                with open(fp, "r", encoding="utf-8", errors="replace") as fh:
+                    blob = fh.read()
+                if fn in _SOURCE_DERIVED:
+                    hits += len(_PRIVACY_PATH.findall(blob))
+                else:
+                    hits += len(_PRIVACY.findall(blob))
+                scanned_files += 1
+            except Exception:
+                continue
+    add("V13", "output_privacy_hygiene", hits == 0, "suspicious_path_or_email_matches=%d text_files_scanned=%d" % (hits, scanned_files))
     r14 = []
     mode = rr.get("mode")
     prev = rr.get("previews") or {}
+    notes_low = [str(x).lower() for x in (rr.get("notes") or [])]
     if rr.get("schema") != "slides-paper.render-record/1":
         r14.append("schema")
-    if mode not in ("office_pdf", "html_fallback", "none"):
+    if mode not in ("office_pdf", "builtin_pdf", "html_fallback", "none"):
         r14.append("unknown_mode")
     if rr.get("is_office_render") and mode != "office_pdf":
         r14.append("is_office_render_mismatch")
     if rr.get("office_ok") and mode != "office_pdf":
         r14.append("office_ok_without_office_pdf")
-    if mode == "office_pdf" and not prev.get("pdf"):
-        r14.append("pdf_preview_missing")
+    if mode in ("office_pdf", "builtin_pdf"):
+        if not prev.get("pdf"):
+            r14.append("pdf_preview_missing")
+        elif artifact_dir:
+            pdf_fp = os.path.join(artifact_dir, str(prev["pdf"]))
+            if not os.path.isfile(pdf_fp):
+                r14.append("pdf_file_missing")
+            else:
+                try:
+                    with open(pdf_fp, "rb") as fh:
+                        pdata = fh.read()
+                    val = sp_pdf.validate_pdf(pdata, expected_pages=len(pages))
+                    if not val.get("ok"):
+                        r14.append("pdf_invalid")
+                    if val.get("pages") != len(pages):
+                        r14.append("pdf_page_count_mismatch:%s!=%d" % (val.get("pages"), len(pages)))
+                except Exception as exc:
+                    r14.append("pdf_unreadable:" + type(exc).__name__)
+    if mode == "builtin_pdf":
+        if rr.get("is_office_render"):
+            r14.append("builtin_claims_office_render")
+        if not any("not" in x and ("office" in x or "pixel" in x) for x in notes_low):
+            r14.append("builtin_disclaimer_missing")
     if mode == "html_fallback":
         if not prev.get("html_fallback"):
             r14.append("html_fallback_missing")
-        if not any("not" in str(x).lower() for x in (rr.get("notes") or [])):
+        if not any("not" in x for x in notes_low):
             r14.append("fallback_disclaimer_missing")
         if artifact_dir and prev.get("html_fallback") and not os.path.isfile(os.path.join(artifact_dir, str(prev["html_fallback"]))):
             r14.append("html_fallback_file_missing")
+    if mode == "none" and prev.get("pdf"):
+        r14.append("pdf_present_in_mode_none")
     add("V14", "render_record_honesty", not r14, "mode=%s is_office_render=%s issues=%s" % (mode, rr.get("is_office_render"), r14))
+    r15 = []
+    if not artifact_dir:
+        r15.append("artifact_dir_missing")
+    else:
+        vr_path = os.path.join(artifact_dir, "version_record.json")
+        if not os.path.isfile(vr_path):
+            r15.append("version_record_missing")
+        else:
+            try:
+                with open(vr_path, "r", encoding="utf-8") as fh:
+                    vr = json.load(fh)
+                if vr.get("schema") != "slides-paper.version-record/1":
+                    r15.append("schema")
+                outs = vr.get("outputs") or {}
+                deck = outs.get("deck.pptx") or {}
+                if not deck.get("sha256"):
+                    r15.append("deck_hash_missing")
+                elif os.path.isfile(pptx_path):
+                    with open(pptx_path, "rb") as fh:
+                        h = hashlib.sha256(fh.read()).hexdigest()
+                    if deck.get("sha256") != h:
+                        r15.append("deck_hash_mismatch")
+                if not vr.get("tool_version"):
+                    r15.append("tool_version_missing")
+                if vr.get("render_mode") != mode:
+                    r15.append("render_mode_mismatch")
+                src = vr.get("source") or {}
+                if not src.get("sha256") or not src.get("name"):
+                    r15.append("source_stamp_missing")
+                outs2 = vr.get("outputs") or {}
+                for need in ("evidence_map.md", "outline.json", "evidence_map.json"):
+                    if need not in outs2:
+                        r15.append("output_missing:" + need)
+            except Exception as exc:
+                r15.append("unreadable:" + type(exc).__name__)
+    add("V15", "version_record_integrity", not r15, "issues=%s" % (r15[:6],))
     fails = [c["id"] for c in checks if c["status"] == "fail"]
     warns = [c["id"] for c in checks if c["status"] == "warn"]
     passed = sum(1 for c in checks if c["status"] == "pass")
-    add("V15", "overall_verification", not fails, "pass=%d fail=%d warn=%d failing=%s" % (passed, len(fails), len(warns), fails))
+    add("V16", "overall_verification", not fails, "pass=%d fail=%d warn=%d failing=%s" % (passed, len(fails), len(warns), fails))
     return {"schema": CHECK_SCHEMA, "checks": checks, "passed": sum(1 for c in checks if c["status"] == "pass"),
             "failed": sum(1 for c in checks if c["status"] == "fail"), "warned": sum(1 for c in checks if c["status"] == "warn"),
             "total": len(checks), "ok": not fails, "failures": fails}

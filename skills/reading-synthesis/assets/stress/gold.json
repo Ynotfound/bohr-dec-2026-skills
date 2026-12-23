@@ -1,0 +1,122 @@
+{
+  "note": "Synthetic gold expectations for the bundled stress corpus only. All papers, numbers and authors are fictional; this file is a self-test fixture written for this skill and is not an official case, platform answer or scoring key.",
+  "case_id": "stress-synthetic-001",
+  "status": "success",
+  "documents": [
+    "stress-2020-zno-mb",
+    "stress-2021-zno-mb-copy",
+    "stress-2021-zno-mb-films",
+    "stress-2022-tio2-mb"
+  ],
+  "matrix": {
+    "n_documents": 4,
+    "n_columns": 21,
+    "n_cells": 84,
+    "n_reported": 81,
+    "n_unreported": 3,
+    "unreported_pairs": [
+      ["stress-2021-zno-mb-films", "method"],
+      ["stress-2022-tio2-mb", "sample_size"],
+      ["stress-2022-tio2-mb", "baseline"]
+    ]
+  },
+  "duplicate_content": {
+    "canonical": "stress-2020-zno-mb",
+    "duplicate": "stress-2021-zno-mb-copy",
+    "relation": "same_version_copy",
+    "versions": ["v1", "v1"],
+    "discrepancy": false,
+    "value": 90,
+    "note_code": "identical_content"
+  },
+  "poolable_groups": [
+    {
+      "group_id": "G1",
+      "members": ["stress-2020-zno-mb", "stress-2021-zno-mb-films"],
+      "caveat_contains": "method unreported for: stress-2021-zno-mb-films",
+      "pooled": [
+        {"pooled_id": "P1", "metric_family": "removal_efficiency", "metric": "degradation efficiency",
+         "unit": "percent", "n": 2, "mean": 92, "min": 90, "max": 94},
+        {"pooled_id": "P2", "metric_family": "rate_constant", "metric": "pseudo-first-order rate constant",
+         "unit": "min^-1", "n": 2, "mean": 0.022, "min": 0.02, "max": 0.024}
+      ]
+    }
+  ],
+  "not_pooled": ["stress-2022-tio2-mb"],
+  "pair_status_counts": {"duplicate": 1, "poolable": 2, "comparable_with_conditions": 3},
+  "conflict_topic": {
+    "topic": "mb",
+    "relation": "conflict",
+    "members": ["stress-2020-zno-mb", "stress-2021-zno-mb-films", "stress-2022-tio2-mb"],
+    "positive": ["stress-2020-zno-mb", "stress-2021-zno-mb-films"],
+    "negative": ["stress-2022-tio2-mb"],
+    "conflict_id": "C01",
+    "type": "conclusion_conflict",
+    "attributed": true,
+    "attribution_dimensions": ["material", "conditions", "method", "budget"],
+    "condition_subdimensions": ["ph", "dosage", "time"],
+    "material_values": {"stress-2020-zno-mb": "zno", "stress-2022-tio2-mb": "tio2"},
+    "condition_values": {
+      "stress-2020-zno-mb": {"ph": 7, "dosage": 500, "time": 120},
+      "stress-2022-tio2-mb": {"ph": 4.5, "dosage": 1000, "time": 150}
+    }
+  },
+  "pages": {
+    "stress-2020-zno-mb": {"value": 3, "pH": 2, "time": 2, "cost": 3},
+    "stress-2021-zno-mb-films": {"value": 2, "cost": 3},
+    "stress-2022-tio2-mb": {"value": 2, "direction": 2, "time": 1, "pH": 1, "cost": 2},
+    "stress-2021-zno-mb-copy": {"value": 3}
+  },
+  "evidence_pages": {
+    "E001": 1, "E007": 3, "E020": 2, "E024": 2, "E027": 1, "E028": 1,
+    "E030": 2, "E031": 2, "E032": 2, "E033": 2
+  },
+  "tio2_chinese": {
+    "value": 55.3,
+    "metric": "degradation efficiency",
+    "direction": "negative:strong",
+    "time": 150,
+    "ph": 4.5,
+    "dosage_mg_l": 1000,
+    "temperature_c": 25,
+    "method": "水热",
+    "budget": 2,
+    "budget_unit": "CNY",
+    "rate_constant": 0.008,
+    "rate_unit": "min^-1",
+    "value_quote": "结果表明，TiO2 纳米管对亚甲基蓝的降解率仅为 55.3%。",
+    "rate_quote": "动力学拟合得到的速率常数为 0.008 min⁻¹。"
+  },
+  "coverage": {
+    "overall": {
+      "n_documents": 4, "n_columns": 21, "n_cells": 84, "n_reported_cells": 81, "n_unreported_cells": 3,
+      "reported_cell_ratio": 0.9643, "n_topics": 1, "n_multi_study_topics": 1, "n_single_study_topics": 0,
+      "n_groups_covered": 7, "n_groups_total": 7, "groups_without_any_report": []
+    },
+    "documents": {
+      "total": 4, "usable": 4, "active": 3,
+      "duplicate_versions": ["stress-2021-zno-mb-copy"],
+      "with_page_locators": ["stress-2020-zno-mb", "stress-2021-zno-mb-copy",
+                             "stress-2021-zno-mb-films", "stress-2022-tio2-mb"],
+      "documents_without_conclusion_direction": [],
+      "documents_without_target": []
+    }
+  },
+  "divergences": {
+    "n_items": 11, "n_pairs_with_divergence": 3, "n_hard_blocking": 0, "n_contextual": 11,
+    "by_dimension": {"budget": 3, "conditions": 3, "material": 3, "method": 2}
+  },
+  "counts": {
+    "evidence": 33,
+    "claims_from_papers": 12,
+    "cross_document_inferences": 9,
+    "conflicts": 1,
+    "uncertainty": 8,
+    "human_review": 6,
+    "change_records": 9,
+    "unreported": 3
+  },
+  "uncertainty_kinds": ["unreported_fields", "unreported_fields", "unreported_fields", "unreported_fields",
+                        "unit_note", "duplicate_document", "rule_based_extraction", "scope_limit"],
+  "verification": {"ok": true, "n_checks": 21, "n_failed": 0}
+}

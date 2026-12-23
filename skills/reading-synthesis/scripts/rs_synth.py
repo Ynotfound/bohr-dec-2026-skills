@@ -1,4 +1,5 @@
 """reading-synthesis: pipeline, comparability, conflict attribution and result composition."""
+import hashlib
 import re
 from decimal import Decimal
 
@@ -14,6 +15,20 @@ DEFAULT_TOL = {'relative': 0.10, 'ph': 0.3, 'temperature': 2.0}
 CORE_DIMS = ('task', 'target', 'metric_family', 'unit')
 BLOCKING_DIMS = ('task', 'target', 'metric_family', 'unit', 'dataset')
 SOFT_DIMS = ('material', 'conditions', 'method', 'baseline', 'budget')
+DIVERGENCE_DIMS = ('task', 'material', 'target', 'metric_family', 'metric_term', 'unit',
+                   'dataset', 'conditions', 'method', 'baseline', 'budget')
+COVERAGE_GROUPS = [
+    ('object', '对象 object (question/task/material/target)', ['question', 'task', 'material', 'target']),
+    ('data', '数据 data (dataset/sample_size)', ['dataset', 'sample_size']),
+    ('method', '方法 method (method)', ['method']),
+    ('condition', '条件 condition (pH/temperature/concentration/dosage/time/light/budget)',
+     ['condition_ph', 'condition_temperature', 'condition_concentration', 'condition_dosage',
+      'condition_time', 'condition_energy', 'budget', 'conditions']),
+    ('metric', '指标 metric (metric/value/unit/baseline)', ['metric', 'value', 'unit', 'baseline']),
+    ('conclusion', '结论 conclusion (direction/findings)', ['direction', 'findings']),
+    ('limitation', '局限 limitation (limitations)', ['limitations']),
+]
+FIELD_TO_GROUP = {f: g for g, _label, fields in COVERAGE_GROUPS for f in fields}
 
 FIELD_ALIASES = {
     'pollutant': 'target', 'dye': 'target', 'contaminant': 'target', 'analyte': 'target', 'target_object': 'target',
@@ -258,6 +273,7 @@ def run_extraction(docs, specs, applied_annotations, exchange_rates):
         ex = extract_doc(doc)
         cdict = {k: list(v) for k, v in ex['cells'].items()}
         paras = [(p['paragraph_id'], p['text']) for p in doc.get('paragraphs', [])]
+        page_map = {p['paragraph_id']: p.get('page') for p in doc.get('paragraphs', [])}
         for dn in dyn_names:
             if paras:
                 dc = extract_dynamic_field(paras, doc, dn)
@@ -271,6 +287,8 @@ def run_extraction(docs, specs, applied_annotations, exchange_rates):
                 cdict.setdefault(f, []).append(c)
         for f, cells in cdict.items():
             for c in cells:
+                if c.get('page') is None and page_map.get(c.get('paragraph_id')) is not None:
+                    c['page'] = page_map[c['paragraph_id']]
                 normalize_cell(c, exchange_rates)
         t = cdict.get('condition_time') or []
         if len(t) > 1:
@@ -304,9 +322,12 @@ def attach_evidence(analyses):
         eid = f'E{len(evidence) + 1:03d}'
         rec = {'evidence_id': eid, 'kind': 'cell', 'source_document_id': cell['source_document_id'],
                'paragraph_id': cell['paragraph_id'], 'char_start': cell['char_start'],
-               'char_end': cell['char_end'], 'quote': cell['quote'], 'fields': [cell['field']],
+               'char_end': cell['char_end'], 'quote': cell['quote'],
+               'fields': [cell['field']],
                'extraction_method': cell.get('extraction_method', 'rule'),
                'value_summary': str(cell.get('value'))[:80]}
+        if cell.get('page') is not None:
+            rec['page'] = cell.get('page')
         evidence.append(rec)
         loc_map[key] = eid
         by_id[eid] = rec
@@ -635,8 +656,18 @@ def build_groups(analyses, pmap, tol):
                             'blocking': pr['blocking'], 'soft_divergent': pr['soft_divergent'],
                             'core_unreported': pr['core_unreported']})
         vcell = an['primary'].get('value')
+        refs = []
+        for f in ('value', 'findings', 'limitations', 'direction', 'material', 'target'):
+            c = an['primary'].get(f)
+            if c and c.get('evidence_id') and c['evidence_id'] not in refs:
+                refs.append(c['evidence_id'])
+        if not refs:
+            for cells in an['cells'].values():
+                if cells and cells[0].get('evidence_id'):
+                    refs.append(cells[0]['evidence_id'])
+                    break
         not_pooled.append({'source_document_id': an['doc_id'], 'reasons': reasons,
-                           'evidence_refs': [vcell['evidence_id']] if vcell else [],
+                           'evidence_refs': refs,
                            'note': 'retained in matrix and conclusion alignment; excluded from quantitative pooling',
                            'is_retained_in_matrix': True})
 
@@ -728,6 +759,14 @@ def _attr_evidence(an, dim):
         return ev.get('dataset', [])
     if dim == 'metric_term':
         return ev.get('value', []) + ev.get('metric', [])
+    if dim == 'task':
+        return ev.get('task', [])
+    if dim == 'target':
+        return ev.get('target', [])
+    if dim == 'unit':
+        return ev.get('value', [])
+    if dim == 'metric_family':
+        return ev.get('metric', []) + ev.get('value', [])
     return []
 
 
@@ -809,6 +848,80 @@ def _attributions(an_a, an_b, pr):
             entry['evidence_refs'] = sorted(set(_attr_evidence(an_a, dim) + _attr_evidence(an_b, dim)))
         out.append(entry)
     return out
+
+
+def _cond_text(summary):
+    if not summary:
+        return 'unreported'
+    parts = []
+    for k, v in summary.items():
+        if isinstance(v, dict) and 'value' in v:
+            parts.append(f"{k.replace('condition_', '')}={v.get('value')} {v.get('unit') or ''}".strip())
+        else:
+            parts.append(f"{k.replace('condition_', '')}={_fmt_cond_val(v)}")
+    return '; '.join(parts)
+
+
+def _condition_divergence(an_a, an_b, d):
+    subs, evs, texts = [], [], []
+    for k in ('ph', 'temperature', 'concentration', 'dosage', 'time', 'energy'):
+        dd = (d.get('details') or {}).get(k) or {}
+        if dd.get('status') not in ('divergent', 'conditional'):
+            continue
+        ta, tb = dd.get('a'), dd.get('b')
+        ea = ta.get('ev') if isinstance(ta, dict) else None
+        eb = tb.get('ev') if isinstance(tb, dict) else None
+        if k == 'energy' and an_a and an_b:
+            ea = ea or (an_a['evidence'].get('condition_energy') or [None])[0]
+            eb = eb or (an_b['evidence'].get('condition_energy') or [None])[0]
+        subs.append({'condition': k, 'status': dd['status'], 'a': _fmt_cond_val(ta),
+                     'b': _fmt_cond_val(tb), 'note': dd.get('note', ''),
+                     'evidence': [e for e in (ea, eb) if e]})
+        evs.extend(e for e in (ea, eb) if e)
+        texts.append(f"{k}: {_fmt_cond_val(ta)} vs {_fmt_cond_val(tb)} ({dd['status']})")
+    return subs, sorted(set(evs)), '; '.join(texts)
+
+
+def build_divergences(pairs, analyses_by_id):
+    items = []
+    for pr in pairs:
+        a, b = pr['docs'][0], pr['docs'][1]
+        an_a, an_b = analyses_by_id.get(a), analyses_by_id.get(b)
+        dims = pr.get('dims') or {}
+        for dim in DIVERGENCE_DIMS:
+            d = dims.get(dim)
+            if not d or d.get('status') not in ('divergent', 'conditional'):
+                continue
+            item = {'divergence_id': f'D{len(items) + 1:02d}', 'pair': pr['pair'], 'docs': [a, b],
+                    'pair_status': pr['status'], 'dimension': dim, 'label': DIM_LABEL.get(dim, dim),
+                    'severity': 'hard_blocking' if dim in BLOCKING_DIMS else 'contextual',
+                    'status': d['status'], 'note': d.get('note', '')}
+            if dim == 'conditions':
+                subs, evs, detail = _condition_divergence(an_a, an_b, d)
+                item.update({'a_value': _cond_text(_cond_summary(an_a)) if an_a else 'unreported',
+                             'b_value': _cond_text(_cond_summary(an_b)) if an_b else 'unreported',
+                             'detail': detail, 'subdimensions': subs, 'evidence_refs': evs})
+            else:
+                ev_refs = sorted(set(_attr_evidence(an_a, dim) + _attr_evidence(an_b, dim))) if an_a and an_b else []
+                item.update({'a_value': _simple_fmt(dim, d.get('a')), 'b_value': _simple_fmt(dim, d.get('b')),
+                             'detail': (f"{DIM_LABEL.get(dim, dim)}: {_simple_fmt(dim, d.get('a'))} vs "
+                                        f"{_simple_fmt(dim, d.get('b'))} ({d.get('status')})"
+                                        + (f" [{d.get('note')}]" if d.get('note') else '')),
+                             'evidence_refs': ev_refs})
+            items.append(item)
+    by_dim = {}
+    for it in items:
+        by_dim[it['dimension']] = by_dim.get(it['dimension'], 0) + 1
+    return {
+        'note': ('every dimension-level divergence between document pairs from comparability.pairs '
+                 '(severity hard_blocking = pair is noncomparable; contextual = comparable with conditions); '
+                 'conclusion-level disagreements are listed in result.conflicts'),
+        'items': items,
+        'summary': {'n_items': len(items),
+                    'n_pairs_with_divergence': len({it['pair'] for it in items}),
+                    'n_hard_blocking': sum(1 for it in items if it['severity'] == 'hard_blocking'),
+                    'n_contextual': sum(1 for it in items if it['severity'] == 'contextual'),
+                    'by_dimension': dict(sorted(by_dim.items()))}}
 
 
 def build_version_checks(duplicates, analyses_by_id, pmap):
@@ -977,6 +1090,8 @@ def build_synthesis(analyses, active_ids, groups, topics, conflicts, not_pooled)
                            'quote': c['quote'], 'value': c.get('value'),
                            'unit': c.get('normalized_unit') or c.get('unit'),
                            'evidence_id': c['evidence_id'], 'is_inference': False, 'source_role': role})
+            if c.get('page') is not None:
+                claims[-1]['page'] = c.get('page')
     inferences, pooled_all = [], []
     for g in groups:
         for p in g['pooled']:
@@ -1002,8 +1117,12 @@ def build_synthesis(analyses, active_ids, groups, topics, conflicts, not_pooled)
                     'inference_id': f"I{len(inferences) + 1:02d}", 'kind': 'conflict_attribution',
                     'statement': (f"For target '{tp['topic']}', divergent field '{at['label']}' ({at['detail']}) is a candidate "
                                   f"explanation for the conflicting conclusions ({', '.join(at['pairs'])})."),
-                    'based_on': at.get('evidence_refs', []), 'dimension': at['dimension'], 'is_inference': True})
+                    'based_on': at.get('evidence_refs') or list(tp.get('evidence_refs') or []),
+                    'dimension': at['dimension'], 'is_inference': True})
     for np_ in not_pooled:
+        based = list(np_.get('evidence_refs') or [])
+        if not based:
+            continue
         blocking = sorted({b for r in np_['reasons'] for b in r['blocking']})
         sts = sorted({r['status'] for r in np_['reasons']})
         stmt = (f"{np_['source_document_id']} was not pooled with any other document "
@@ -1011,7 +1130,7 @@ def build_synthesis(analyses, active_ids, groups, topics, conflicts, not_pooled)
                    if np_['reasons'] else "(no other document to compare).")
                 + " Its reported values are retained as single-study evidence only.")
         inferences.append({'inference_id': f"I{len(inferences) + 1:02d}", 'kind': 'context_separation',
-                           'statement': stmt, 'based_on': list(np_.get('evidence_refs') or []),
+                           'statement': stmt, 'based_on': based,
                            'source_document_id': np_['source_document_id'],
                            'is_inference': True})
     single_topics = [t['topic'] for t in topics if t['relation'] == 'single_study']
@@ -1048,6 +1167,8 @@ def _cell_view(c, doc_id=None):
          'quote': c.get('quote'), 'char_start': c.get('char_start'), 'char_end': c.get('char_end'),
          'extraction_method': c.get('extraction_method'), 'rule_id': c.get('rule_id'),
          'evidence_id': c.get('evidence_id')}
+    if c.get('page') is not None:
+        v['page'] = c.get('page')
     if c.get('normalization') is not None:
         v['normalization'] = c.get('normalization')
     if c.get('canonical') is not None:
@@ -1100,6 +1221,8 @@ def build_matrix(analyses, specs, active_ids):
                                    'canonical_field': 'unit', 'paragraph_id': v['paragraph_id'], 'quote': v['quote'],
                                    'char_start': v['char_start'], 'char_end': v['char_end'],
                                    'evidence_id': v['evidence_id'], 'extraction_method': v.get('extraction_method')}
+                    if v.get('page') is not None:
+                        cells[name]['page'] = v.get('page')
                     n_rep += 1
                 else:
                     reason = 'no primary numeric value with a unit'
@@ -1156,6 +1279,215 @@ def build_matrix(analyses, specs, active_ids):
     return matrix, unreported, {'n_reported': n_rep, 'n_unreported': n_unrep}
 
 
+def _ratio(a, b):
+    return round(a / b, 4) if b else 0.0
+
+
+def compute_coverage(result):
+    matrix = result.get('comparison_matrix') or {}
+    specs = matrix.get('column_specs') or []
+    rows = matrix.get('rows') or []
+    inputs = result.get('inputs') or {}
+    docs_in = inputs.get('documents') or []
+    topics = (result.get('conclusion_alignment') or {}).get('topics') or []
+    unreported = result.get('unreported') or []
+    all_ids = [r.get('source_document_id') for r in rows]
+
+    per_doc = {}
+    doc_groups = {d: set() for d in all_ids}
+    group_cells = {}
+    for gid, label, fields in COVERAGE_GROUPS:
+        group_cells[gid] = {'label': label, 'fields': list(fields),
+                            'n_total_cells': 0, 'n_reported_cells': 0}
+    for row in rows:
+        did = row.get('source_document_id')
+        rep_fields, unrep_fields = [], []
+        cells = row.get('cells') or {}
+        for s in specs:
+            canon = s.get('canonical_field') or s['name']
+            cell = cells.get(s['name']) or {}
+            gid = FIELD_TO_GROUP.get(canon)
+            if gid is None:
+                gid = 'other'
+                if gid not in group_cells:
+                    group_cells[gid] = {'label': '其他 other (requested dynamic columns)', 'fields': [],
+                                        'n_total_cells': 0, 'n_reported_cells': 0}
+                if canon not in group_cells[gid]['fields']:
+                    group_cells[gid]['fields'].append(canon)
+            group_cells[gid]['n_total_cells'] += 1
+            if cell.get('status') == 'reported':
+                group_cells[gid]['n_reported_cells'] += 1
+                doc_groups[did].add(gid)
+                if canon not in rep_fields:
+                    rep_fields.append(canon)
+            elif canon not in rep_fields and canon not in unrep_fields:
+                unrep_fields.append(canon)
+        missing_groups = [g for g, _, _ in COVERAGE_GROUPS if g not in doc_groups[did]]
+        per_doc[did] = {'fields_reported': rep_fields, 'fields_unreported': unrep_fields,
+                        'n_columns_reported': sum(1 for s in specs
+                                                  if (cells.get(s['name']) or {}).get('status') == 'reported'),
+                        'n_columns': len(specs),
+                        'coverage_ratio': _ratio(len(rep_fields), len(rep_fields) + len(unrep_fields)),
+                        'missing_groups': missing_groups, 'role': row.get('role')}
+
+    groups_out = {}
+    for gid in [g[0] for g in COVERAGE_GROUPS] + (['other'] if 'other' in group_cells else []):
+        g = group_cells[gid]
+        reporting = sorted(d for d in all_ids if gid in doc_groups[d])
+        missing = sorted(set(all_ids) - set(reporting))
+        groups_out[gid] = {'label': g['label'], 'fields': g['fields'],
+                           'documents_reporting': reporting, 'documents_missing': missing,
+                           'n_documents_reporting': len(reporting), 'n_documents_missing': len(missing),
+                           'n_reported_cells': g['n_reported_cells'], 'n_total_cells': g['n_total_cells'],
+                           'cell_coverage_ratio': _ratio(g['n_reported_cells'], g['n_total_cells']),
+                           'document_coverage_ratio': _ratio(len(reporting), len(all_ids))}
+    by_id = {d.get('source_document_id'): d for d in docs_in}
+    usable_ids = [d for d in all_ids if (by_id.get(d) or {}).get('paragraph_count', 0) > 0]
+    active_ids = [r['source_document_id'] for r in rows if r.get('role') == 'primary']
+    dup_ids = sorted(r['source_document_id'] for r in rows if r.get('role') == 'version_duplicate')
+    page_ids = [d for d in all_ids if (by_id.get(d) or {}).get('page_locator_count', 0) > 0]
+    topics_out = [{'topic': t.get('topic'), 'relation': t.get('relation'),
+                   'n_members': len(t.get('members') or []), 'members': list(t.get('members') or [])}
+                  for t in topics]
+    rel_counts = {}
+    for t in topics:
+        rel_counts[t.get('relation')] = rel_counts.get(t.get('relation'), 0) + 1
+    direction_docs = [d for d in all_ids if 'direction' in per_doc[d]['fields_reported']]
+    target_docs = [d for d in all_ids if 'target' in per_doc[d]['fields_reported']]
+    n_rep = sum(1 for r in rows for c in (r.get('cells') or {}).values() if c.get('status') == 'reported')
+    n_unrep = sum(1 for r in rows for c in (r.get('cells') or {}).values() if c.get('status') != 'reported')
+    return {
+        'note': ('deterministic coverage statistics computed from comparison_matrix, conclusion_alignment.topics '
+                 'and inputs.documents; missing items are listed in result.unreported and per_document.fields_unreported'),
+        'overall': {'n_documents': len(all_ids), 'n_columns': len(specs), 'n_cells': n_rep + n_unrep,
+                    'n_reported_cells': n_rep, 'n_unreported_cells': n_unrep,
+                    'reported_cell_ratio': _ratio(n_rep, n_rep + n_unrep),
+                    'n_topics': len(topics),
+                    'n_multi_study_topics': sum(1 for t in topics if len(t.get('members') or []) > 1),
+                    'n_single_study_topics': sum(1 for t in topics if len(t.get('members') or []) == 1),
+                    'n_groups_covered': sum(1 for gid, g in groups_out.items()
+                                            if gid != 'other' and g['n_documents_reporting'] > 0),
+                    'n_groups_total': len(COVERAGE_GROUPS),
+                    'groups_without_any_report': [g for g in groups_out
+                                                  if g != 'other' and groups_out[g]['n_documents_reporting'] == 0]},
+        'documents': {'total': len(all_ids), 'usable': len(usable_ids), 'active': len(active_ids),
+                      'duplicate_versions': dup_ids, 'with_page_locators': page_ids,
+                      'documents_with_conclusion_direction': direction_docs,
+                      'documents_without_conclusion_direction': [d for d in all_ids if d not in direction_docs],
+                      'documents_with_target': target_docs,
+                      'documents_without_target': [d for d in all_ids if d not in target_docs]},
+        'field_groups': groups_out,
+        'per_document': per_doc,
+        'topics': {'n_topics': len(topics), 'by_relation': dict(sorted(rel_counts.items())),
+                   'items': topics_out, 'covered_targets': sorted({t.get('topic') for t in topics if t.get('topic')}),
+                   'documents_without_target': [d for d in all_ids if d not in target_docs]},
+        'missing': {'n_unreported_cells': len(unreported),
+                    'items': [{'source_document_id': u.get('source_document_id'), 'field': u.get('field'),
+                               'column': u.get('column'), 'reason': u.get('reason')} for u in unreported]},
+    }
+
+
+def build_update_lineage(previous, new):
+    prev_docs = {d.get('source_document_id'): d for d in (previous.get('inputs') or {}).get('documents') or []}
+    new_docs = {d.get('source_document_id'): d for d in (new.get('inputs') or {}).get('documents') or []}
+    added = sorted(d for d in new_docs if d not in prev_docs)
+    removed = sorted(d for d in prev_docs if d not in new_docs)
+    unchanged, changed = [], []
+    for d in sorted(set(prev_docs) & set(new_docs)):
+        old_h = prev_docs[d].get('content_sha1')
+        new_h = new_docs[d].get('content_sha1')
+        if old_h == new_h and old_h:
+            unchanged.append(d)
+        else:
+            changed.append({'source_document_id': d, 'previous_sha1': old_h, 'new_sha1': new_h})
+    prev_ev, new_ev = {}, {}
+    for e in previous.get('evidence') or []:
+        prev_ev.setdefault(e.get('source_document_id'), set()).add(e.get('evidence_id'))
+    for e in new.get('evidence') or []:
+        new_ev.setdefault(e.get('source_document_id'), set()).add(e.get('evidence_id'))
+    reused = [d for d in unchanged if prev_ev.get(d) and prev_ev.get(d) == new_ev.get(d)]
+    reassigned = [d for d in unchanged if d not in reused and (prev_ev.get(d) or new_ev.get(d))]
+    prev_cov = previous.get('coverage') or {}
+    new_cov = new.get('coverage') or {}
+    summary = (f"update from {previous.get('case_id')!r} to {new.get('case_id')!r}: "
+               f"{len(added)} added, {len(removed)} removed, {len(changed)} changed, {len(unchanged)} unchanged; "
+               f"documents {len(prev_docs)} -> {len(new_docs)}; "
+               f"status {previous.get('status')} -> {new.get('status')}")
+    return {
+        'note': ('lineage between a previous result.json and the newly computed result; documents are compared by '
+                 'source_document_id and content_sha1; evidence ids are reassigned deterministically from the new corpus, '
+                 'so unchanged documents should keep identical evidence ids and quotes'),
+        'previous_case_id': previous.get('case_id'), 'new_case_id': new.get('case_id'),
+        'previous_status': previous.get('status'), 'new_status': new.get('status'),
+        'previous_document_count': len(prev_docs), 'new_document_count': len(new_docs),
+        'added_documents': added, 'removed_documents': removed, 'changed_documents': changed,
+        'unchanged_documents': unchanged,
+        'evidence_ids_reused_for_unchanged_documents': reused,
+        'evidence_ids_reassigned_for_unchanged_documents': reassigned,
+        'previous_coverage_overall': {k: (prev_cov.get('overall') or {}).get(k)
+                                      for k in ('n_documents', 'n_reported_cells', 'n_unreported_cells', 'n_topics')},
+        'new_coverage_overall': {k: (new_cov.get('overall') or {}).get(k)
+                                 for k in ('n_documents', 'n_reported_cells', 'n_unreported_cells', 'n_topics')},
+        'summary': summary,
+    }
+
+
+def build_spotcheck(result, docs, n=5, seed=0):
+    docs_by_id = {d['source_document_id']: d for d in docs}
+    ev_by_id = {e.get('evidence_id'): e for e in result.get('evidence') or []}
+    matrix = result.get('comparison_matrix') or {}
+    candidates = []
+    for row in matrix.get('rows') or []:
+        did = row.get('source_document_id')
+        for col, c in (row.get('cells') or {}).items():
+            if c.get('status') != 'reported' or not c.get('evidence_id'):
+                continue
+            candidates.append({'key': f"{did}\u0000{col}", 'source_document_id': did, 'column': col,
+                               'canonical_field': c.get('canonical_field'), 'value': c.get('value'),
+                               'unit': c.get('unit'), 'normalized_value': c.get('normalized_value'),
+                               'normalized_unit': c.get('normalized_unit'),
+                               'paragraph_id': c.get('paragraph_id'), 'char_start': c.get('char_start'),
+                               'char_end': c.get('char_end'), 'quote': c.get('quote'),
+                               'page': c.get('page'), 'evidence_id': c.get('evidence_id'),
+                               'extraction_method': c.get('extraction_method')})
+    ranked = sorted(candidates, key=lambda it: hashlib.sha256(f'{seed}|{it["key"]}'.encode('utf8')).hexdigest())
+    k = min(max(0, int(n)), len(ranked))
+    picked = ranked[:k]
+    items = []
+    for i, it in enumerate(picked, 1):
+        doc = docs_by_id.get(it['source_document_id'])
+        text, page = None, None
+        if doc:
+            if it['paragraph_id'] == '__title__':
+                text = (doc.get('title') or '').strip()
+            else:
+                for p in doc.get('paragraphs') or []:
+                    if p.get('paragraph_id') == it['paragraph_id']:
+                        text = p.get('text')
+                        page = p.get('page')
+                        break
+        quote_ok = bool(text is not None and isinstance(it['char_start'], int) and isinstance(it['char_end'], int)
+                        and text[it['char_start']:it['char_end']] == it['quote'])
+        ev = ev_by_id.get(it['evidence_id']) or {}
+        ev_ok = (ev.get('source_document_id') == it['source_document_id']
+                 and ev.get('paragraph_id') == it['paragraph_id'] and ev.get('quote') == it['quote'])
+        item = dict(it)
+        item.pop('key', None)
+        item.update({'check_id': f'SC{i:02d}', 'expected_quote_matches_paragraph': quote_ok,
+                     'evidence_record_consistent': bool(ev_ok),
+                     'page': page if page is not None else it.get('page'),
+                     'paragraph_text': text if text is not None else '',
+                     'manual_check': ('compare quote and value with paragraph_text, then tick the verification sheet')})
+        items.append(item)
+    ok = bool(all(i['expected_quote_matches_paragraph'] and i['evidence_record_consistent'] for i in items))
+    return {'note': ('deterministic spot-check sample; the same seed, n and result always produce the same sample; '
+                     'every sampled cell is re-checked against the corpus paragraph text'),
+            'seed': seed, 'requested_n': n,
+            'n_candidates': len(candidates), 'n_sampled': len(items), 'ok': ok,
+            'sampling_rule': 'sort all reported cells with an evidence_id by sha256(seed|document|column) and take the first n',
+            'items': items}
+
+
 CONTRACT_ALIASES = {
     'comparison_matrix': 'comparison_matrix', 'comparison_table': 'comparison_matrix', 'matrix': 'comparison_matrix',
     'summary_table': 'comparison_matrix', 'comparison': 'comparison_matrix', 'common_field_matrix': 'comparison_matrix',
@@ -1181,6 +1513,9 @@ CONTRACT_ALIASES = {
     'unreported': 'unreported', 'missing': 'unreported', 'not_reported': 'unreported', 'missing_fields': 'unreported',
     'verification': 'verification', 'checks': 'verification', 'self_check': 'verification',
     'task_summary': 'task_summary', 'task': 'task_summary', 'research_task': 'task_summary',
+    'coverage': 'coverage', 'coverage_summary': 'coverage', 'completeness': 'coverage', 'field_coverage': 'coverage',
+    'divergences': 'divergences', 'divergence': 'divergences', 'divergence_report': 'divergences',
+    'update_lineage': 'update_lineage', 'lineage': 'update_lineage',
     'multi_document_comparison': 'multi_document_comparison', 'annotations_rejected': 'annotations_rejected',
 }
 
@@ -1201,6 +1536,8 @@ def parse_contract_fields(oc):
 
 
 _FUZZY_CONTRACT = (
+    ('divergen', 'divergences'), ('cover', 'coverage'), ('complet', 'coverage'),
+    ('lineage', 'update_lineage'), ('update_from', 'update_lineage'),
     ('comparab', 'comparability'), ('align', 'comparability'),
     ('conflict', 'conflicts'), ('disagree', 'conflicts'),
     ('conclusion', 'conclusion_alignment'), ('consisten', 'conclusion_alignment'), ('agreement', 'conclusion_alignment'),
@@ -1277,6 +1614,9 @@ def determine_status(docs, analyses, usable_count, distinct_studies, rejected, c
             issues.append(f"document {d['source_document_id']} needs text extraction (PDF not supported offline)")
         elif not d.get('paragraphs'):
             issues.append(f"document {d['source_document_id']} has no paragraphs")
+        if d.get('garbled'):
+            issues.append(f"document {d['source_document_id']} contains garbled or replacement characters; "
+                          'extracted cells may be unreliable')
     if not any(a['primary'].get('value') for a in analyses):
         issues.append('no quantitative value extracted; synthesis is qualitative only')
     if issues:
@@ -1324,6 +1664,10 @@ def run_pipeline(workorder_path, corpus_dir=None, annotations_path=None, extra_d
         elif not d.get('paragraphs'):
             uncertainty.append({'kind': 'empty_document', 'source_document_id': d['source_document_id'],
                                 'detail': 'no paragraphs loaded for this document'})
+        if d.get('garbled'):
+            uncertainty.append({'kind': 'garbled_text', 'source_document_id': d['source_document_id'],
+                                'detail': 'text contains replacement or control characters; extraction may be incomplete or wrong',
+                                'suggested_action': 're-extract the source text with the correct encoding and rerun before relying on its cells'})
     for an in analyses:
         if not an['doc'].get('paragraphs'):
             continue
@@ -1351,6 +1695,12 @@ def run_pipeline(workorder_path, corpus_dir=None, annotations_path=None, extra_d
         if tp['relation'] == 'single_study':
             uncertainty.append({'kind': 'single_study_topic', 'topic': tp['topic'], 'source_document_id': tp['members'][0],
                                 'detail': 'conclusion direction for this target rests on one study only; no cross-document corroboration'})
+    direction_ids = {m for tp in topics for m in tp.get('members', [])}
+    for an in analyses:
+        if (an['doc'].get('paragraphs') and an['doc_id'] in active_ids and an['doc_id'] not in direction_ids):
+            uncertainty.append({'kind': 'no_conclusion_direction', 'source_document_id': an['doc_id'],
+                                'detail': 'no positive/negative/neutral conclusion sentence could be extracted; '
+                                          'the document is excluded from topic-level conclusion alignment'})
     for cf in conflicts:
         if not cf.get('attributed'):
             uncertainty.append({'kind': 'unattributed_conflict', 'conflict_id': cf['conflict_id'], 'topic': cf.get('topic'),
@@ -1373,6 +1723,11 @@ def run_pipeline(workorder_path, corpus_dir=None, annotations_path=None, extra_d
                    'no paragraphs loaded; the document cannot be compared',
                    {'source_document_id': d['source_document_id']},
                    'extract PDF/HTML text into UTF-8 .txt or .json and rerun with --extra-dir')
+        if d.get('garbled'):
+            add_hr('high', f"Document {d['source_document_id']} text looks garbled",
+                   'replacement or control characters were detected in the loaded text',
+                   {'source_document_id': d['source_document_id']},
+                   'supply a clean UTF-8 version of the document text and rerun before relying on its cells')
     if ann_rejected:
         for r in ann_rejected:
             add_hr('high', f"Rejected curated annotation at index {r['index']}", '; '.join(r['errors']),
@@ -1468,7 +1823,9 @@ def run_pipeline(workorder_path, corpus_dir=None, annotations_path=None, extra_d
             'documents': [{'source_document_id': d['source_document_id'], 'file': d.get('file'),
                            'title': d.get('title'), 'study_id': d.get('study_id'), 'version': d.get('version'),
                            'paragraph_count': len(d.get('paragraphs') or []),
+                           'page_locator_count': sum(1 for p in (d.get('paragraphs') or []) if p.get('page') is not None),
                            'content_sha1': d.get('content_sha1'), 'needs_text': bool(d.get('needs_text')),
+                           'garbled': bool(d.get('garbled')),
                            'notes': d.get('notes', [])} for d in docs],
             'requested_fields': wo.get('requested_fields') or [],
             'matrix_columns': [s['name'] for s in specs],
@@ -1511,6 +1868,7 @@ def run_pipeline(workorder_path, corpus_dir=None, annotations_path=None, extra_d
         'human_review': hr,
         'change_records': [],
         'annotations_rejected': ann_rejected,
+        'update_lineage': None,
         'multi_document_comparison': {
             'performed': len(active) >= 2, 'document_count': len(docs), 'usable_documents': usable_count,
             'distinct_studies': distinct_studies, 'poolable_groups': len(groups),
@@ -1520,6 +1878,8 @@ def run_pipeline(workorder_path, corpus_dir=None, annotations_path=None, extra_d
                                              'matrix_counts', 'contract_fields'],
                          'note': 'run scripts/synth.py verify <workorder> <result.json> for independent recomputation checks'},
     }
+    result['divergences'] = build_divergences(pairs, analyses_by_id)
+    result['coverage'] = compute_coverage(result)
     mapped, contract_gaps = adapt_contract(result, wo.get('output_contract'))
     result['contract_mapping'] = {'mapped': mapped, 'gaps': contract_gaps,
                                   'contract_fields': parse_contract_fields(wo.get('output_contract'))}

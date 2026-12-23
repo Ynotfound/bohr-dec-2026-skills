@@ -12,7 +12,8 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 from rs_io import load_all
-from rs_synth import run_pipeline, resolve_columns, parse_contract_fields, SKILL_NAME, SKILL_VERSION
+from rs_synth import (run_pipeline, resolve_columns, parse_contract_fields, build_update_lineage,
+                      build_spotcheck, SKILL_NAME, SKILL_VERSION)
 from rs_verify import verify_result, verify_paths
 
 SKILL_DIR = HERE.parent
@@ -73,6 +74,11 @@ def summarize_result(res):
         'human_review_count': len(res.get('human_review') or []),
         'quantitative_synthesis_performed': (syn.get('quantitative_synthesis') or {}).get('performed'),
         'multi_document_comparison': res.get('multi_document_comparison'),
+        'coverage': (res.get('coverage') or {}).get('overall'),
+        'divergences': (res.get('divergences') or {}).get('summary'),
+        'update_lineage': ({k: (res.get('update_lineage') or {}).get(k)
+                            for k in ('summary', 'added_documents', 'removed_documents', 'changed_documents',
+                                      'unchanged_documents')} if res.get('update_lineage') else None),
     }
 
 
@@ -98,6 +104,9 @@ def failure_result(workorder_path, err):
         'human_review': [{'id': 'HR01', 'priority': 'high', 'item': 'Pipeline failed', 'reason': str(err),
                           'where': {}, 'suggested_action': 'check workorder/corpus paths and JSON syntax, then rerun'}],
         'change_records': [{'step': 'run', 'detail': f'failed: {err}'}], 'contract_gaps': [],
+        'coverage': {'note': 'not available for a failed run', 'overall': {}, 'documents': {}, 'field_groups': {},
+                     'per_document': {}, 'topics': {}, 'missing': {}},
+        'divergences': {'note': 'not available for a failed run', 'items': [], 'summary': {'n_items': 0}},
         'multi_document_comparison': {'performed': False, 'document_count': 0,
                                       'note': 'pipeline failed before comparison'},
         'verification': {'embedded_checks': [], 'note': 'not available for a failed run'}}
@@ -134,6 +143,13 @@ def render_matrix_md(res):
         lines.append(f"- Not pooled: {n['source_document_id']} (pair statuses: {', '.join(sts) or 'n/a'}; blocking: {', '.join(blk) or 'none'})")
     for d in comp.get('excluded') or []:
         lines.append(f"- Duplicate study: {d['duplicate']} -> canonical {d['canonical']} ({d['relation']}, discrepancy={d['discrepancy']})")
+    lines += ['', '## Divergences (dimension-level)', '']
+    dvs = (res.get('divergences') or {}).get('items') or []
+    if not dvs:
+        lines.append('- none recorded')
+    for it in dvs:
+        lines.append(f"- {it.get('divergence_id')} `{it.get('dimension')}` [{it.get('severity')}, {it.get('status')}] "
+                     f"{', '.join(it.get('docs') or [])}: {it.get('detail')}")
     lines += ['', '## Conclusion alignment and conflicts', '']
     for t in (res.get('conclusion_alignment') or {}).get('topics') or []:
         lines.append(f"- Topic `{t['topic']}`: {t['relation']} ({', '.join(t.get('members') or [])})")
@@ -141,6 +157,20 @@ def render_matrix_md(res):
         attrs = ', '.join(a.get('dimension') for a in c.get('attributions') or [])
         lines.append(f"- {c.get('conflict_id')} {c.get('type')} [{c.get('topic')}] attributed={c.get('attributed')} "
                      f"({attrs}): {c.get('explanation')}")
+    cov = res.get('coverage') or {}
+    ov = cov.get('overall') or {}
+    if ov:
+        lines += ['', '## Coverage', '',
+                  f"- Documents: {ov.get('n_documents')} (usable {(cov.get('documents') or {}).get('usable')}, "
+                  f"active {(cov.get('documents') or {}).get('active')})",
+                  f"- Cells reported: {ov.get('n_reported_cells')}/{ov.get('n_cells')} (ratio {ov.get('reported_cell_ratio')})",
+                  f"- Topics: {ov.get('n_topics')} (multi-study {ov.get('n_multi_study_topics')}, "
+                  f"single-study {ov.get('n_single_study_topics')})",
+                  f"- Field groups covered: {ov.get('n_groups_covered')}/{ov.get('n_groups_total')}; without any report: "
+                  f"{', '.join(ov.get('groups_without_any_report') or []) or 'none'}"]
+        for gid, g in (cov.get('field_groups') or {}).items():
+            lines.append(f"  - {gid}: documents {g.get('n_documents_reporting')}/{ov.get('n_documents')}, "
+                         f"cells {g.get('n_reported_cells')}/{g.get('n_total_cells')}")
     lines += ['', '## Human review checklist', '']
     for h in res.get('human_review') or []:
         lines.append(f"- [{h['priority']}] {h['id']} {h['item']}")
@@ -156,10 +186,12 @@ def render_evidence_md(res):
         by_doc.setdefault(e.get('source_document_id'), []).append(e)
     for d in docs:
         lines += [f"## {d.get('source_document_id')}", '', f"- Title: {d.get('title')}",
-                  f"- Study: {d.get('study_id')}, version: {d.get('version')}, paragraphs: {d.get('paragraph_count')}", '',
-                  '| evidence_id | paragraph_id | char span | fields | quote |', '|---|---|---|---|---|']
+                  f"- Study: {d.get('study_id')}, version: {d.get('version')}, paragraphs: {d.get('paragraph_count')}, "
+                  f"page locators: {d.get('page_locator_count', 0)}", '',
+                  '| evidence_id | paragraph_id | page | char span | fields | quote |', '|---|---|---|---|---|---|']
         for e in by_doc.get(d.get('source_document_id'), []):
-            lines.append(f"| {e.get('evidence_id')} | {e.get('paragraph_id')} | {e.get('char_start')}-{e.get('char_end')} | "
+            pg = e.get('page') if e.get('page') is not None else '-'
+            lines.append(f"| {e.get('evidence_id')} | {e.get('paragraph_id')} | {pg} | {e.get('char_start')}-{e.get('char_end')} | "
                          f"{', '.join(e.get('fields') or [])} | {_md(e.get('quote'), 160)} |")
         lines.append('')
     return '\n'.join(lines) + '\n'
@@ -183,6 +215,8 @@ def cmd_inspect(args):
            'documents': [{'source_document_id': d['source_document_id'], 'title': d.get('title'),
                           'study_id': d.get('study_id'), 'version': d.get('version'),
                           'paragraph_count': len(d.get('paragraphs') or []), 'needs_text': bool(d.get('needs_text')),
+                          'page_locator_count': sum(1 for p in (d.get('paragraphs') or []) if p.get('page') is not None),
+                          'garbled': bool(d.get('garbled')),
                           'paragraph_ids': [p['paragraph_id'] for p in (d.get('paragraphs') or [])][:60],
                           'notes': d.get('notes', [])} for d in docs],
            'corpus_warnings': meta.get('warnings'), 'missing_documents': meta.get('missing')}
@@ -273,6 +307,47 @@ def cmd_compare(args):
     return 0
 
 
+def cmd_update(args):
+    outdir = Path(args.outdir)
+    try:
+        prev = json.loads(Path(args.previous).read_text(encoding='utf-8-sig'))
+    except Exception as exc:  # noqa: BLE001
+        print(json.dumps({'status': 'failed', 'error': f'cannot read previous result: {exc}'}, ensure_ascii=False))
+        return 1
+    try:
+        res = run_pipeline(args.workorder, corpus_dir=args.corpus, annotations_path=args.annotations,
+                           extra_dir=args.extra_dir)
+    except Exception as exc:  # noqa: BLE001
+        res = failure_result(args.workorder, exc)
+    lineage = build_update_lineage(prev, res)
+    res['update_lineage'] = lineage
+    for m in (res.get('contract_mapping') or {}).get('mapped') or []:
+        if m.get('canonical') == 'update_lineage':
+            res[m['contract_field']] = lineage
+    res['change_records'] = [{'step': 'update_from_previous', 'detail': lineage['summary']}] + list(
+        res.get('change_records') or [])
+    _write_outputs(outdir, res)
+    out = summarize_result(res)
+    out['files'] = {'result': 'result.json', 'matrix_md': 'comparison_matrix.md', 'evidence_md': 'evidence_cards.md'}
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_spotcheck(args):
+    wo, docs, _meta = load_all(args.workorder, corpus_dir=args.corpus)
+    try:
+        res = json.loads(Path(args.result).read_text(encoding='utf-8-sig'))
+    except Exception as exc:  # noqa: BLE001
+        print(json.dumps({'ok': False, 'error': f'cannot read result: {exc}'}, ensure_ascii=False))
+        return 1
+    rep = build_spotcheck(res, docs, n=args.n, seed=args.seed)
+    out_path = Path(args.out) if args.out else Path(args.result).resolve().parent / 'spotcheck.json'
+    _write_json(out_path, rep)
+    print(json.dumps({'ok': rep['ok'], 'n_sampled': rep['n_sampled'], 'n_candidates': rep['n_candidates'],
+                      'seed': rep['seed'], 'report': out_path.name}, ensure_ascii=False, indent=2))
+    return 0 if rep['ok'] else 1
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog='synth.py',
                                 description='reading-synthesis: traceable multi-paper comparison and synthesis (offline stdlib)')
@@ -294,6 +369,20 @@ def build_parser():
     s.add_argument('--corpus')
     s.add_argument('--annotations')
     s.add_argument('--out')
+    s = sub.add_parser('update', help='rerun after adding/changing documents and record the lineage against a previous result')
+    s.add_argument('previous')
+    s.add_argument('workorder')
+    s.add_argument('outdir')
+    s.add_argument('--corpus')
+    s.add_argument('--annotations')
+    s.add_argument('--extra-dir')
+    s = sub.add_parser('spotcheck', help='deterministic trial sample of reported cells with paragraph text for manual checking')
+    s.add_argument('workorder')
+    s.add_argument('result')
+    s.add_argument('--corpus')
+    s.add_argument('-n', type=int, default=5)
+    s.add_argument('--seed', type=int, default=0)
+    s.add_argument('--out')
     s = sub.add_parser('demo', help='run the bundled synthetic demo and verify it')
     s.add_argument('outdir', nargs='?')
     s = sub.add_parser('compare', help='naive baseline vs skill on the synthetic demo')
@@ -311,6 +400,10 @@ def main(argv=None):
             return cmd_run(args)
         if args.cmd == 'verify':
             return cmd_verify(args)
+        if args.cmd == 'update':
+            return cmd_update(args)
+        if args.cmd == 'spotcheck':
+            return cmd_spotcheck(args)
         if args.cmd == 'demo':
             return cmd_demo(args)
         if args.cmd == 'compare':

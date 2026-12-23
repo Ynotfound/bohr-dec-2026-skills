@@ -62,7 +62,17 @@
 每个矩阵单元格（`comparison_matrix.rows[].cells[<column>]`）为以下两种之一：
 
 - 未报告：`{"status": "unreported", "value": null, "canonical_field": "budget", "reason": "not reported in the supplied document text", "source_document_id": "<文档ID>"}`，同时登记到 `result.unreported`，从不插值、不猜测。
-- 已报告：`status: "reported"`，并带 `source_document_id`、`value`、`unit`（原文单位）、`normalized_value`、`normalized_unit`、`canonical_field`、`paragraph_id`、`quote`（逐字原文片段）、`char_start`、`char_end`（0 起始字符偏移，`quote == text[char_start:char_end]`）、`extraction_method`（`rule` 或 `curated`）、`rule_id`、`evidence_id`（指向 `result.evidence`）；数值单元格另带 `normalization: {raw_value, raw_unit, raw_literal, factor, offset, note, normalized_value, normalized_unit, formula}`。
+- 已报告：`status: "reported"`，并带 `source_document_id`、`value`、`unit`（原文单位）、`normalized_value`、`normalized_unit`、`canonical_field`、`paragraph_id`、`quote`（逐字原文片段）、`char_start`、`char_end`（0 起始字符偏移，`quote == text[char_start:char_end]`）、`extraction_method`（`rule` 或 `curated`）、`rule_id`、`evidence_id`（指向 `result.evidence`）；段落带页码时还有 `page`（正整数，1 起始）；数值单元格另带 `normalization: {raw_value, raw_unit, raw_literal, factor, offset, note, normalized_value, normalized_unit, formula}`。
+
+**页码/paged 定位（可选但推荐）**：同一段落或证据的页码按以下优先级确定并原样写入单元格的 `page` 与 `evidence[].page`：
+
+1. JSON/JSONL 段落对象中的显式键：`page`、`page_number`、`page_no`、`pageNum`、`pageNumber`、`page_id`、`pageId`、`页码`（接受正整数或正整数字符串）；
+2. TXT/Markdown 中的换页符 `\f`：每段文本按页切分（第一个 `\f` 之前为第 1 页），多页文档的段落带对应页码；单页 TXT 不写 `page`；
+3. 若无显式页码，段落 ID 形如 `page-3-p1`、`pg-5-p2`、`page_2_p1` 时，从 ID 前缀解析页码。
+
+`evidence[]` 记录 `page`（若有）；矩阵单元格、`synthesis.claims_from_papers[]` 与 `conflicts` 引用的证据均继承同一页码，`verify` 会逐条比对 `evidence[].page` 与语料段落的 `page` 是否一致。
+
+同一段落可产生多个数值单元格（如同一句同时报告降解率与速率常数）：主单元格按指标优先级进入矩阵主列，其余作为该文档同族 `value` 单元格参与证据编目与按 `(metric_family, unit)` 的组内池化。
 
 `source_document_id` 来自文档本身（`source_document_id` 字段；缺省时取文件名主干），`paragraph_id` 来自段落本身（缺省时补 `p001`、`p002`…）。证据 ID（`E001`…）按（文档、段落、偏移、引文）去重后顺序分配；任何单元格、综合推断和冲突都通过 `evidence_id`/`evidence_refs` 回到这些定位。
 
@@ -103,10 +113,10 @@
 
 | 维度 | 归并函数 | 规则与示例 |
 | --- | --- | --- |
-| 材料 `material` | `canon_material` | 下标转数字；去掉 nanoparticles/nanorods/composite/catalyst 等后缀词；`MATERIAL_ALIASES` 命中即返回，如 ZnO、zinc oxide → `zno`，TiO2、P25、titania → `tio2`，g-C3N4、graphitic carbon nitride → `g-c3n4`，否则取首个词或原串 |
-| 目标物 `target` | `canon_target` | 同义词表：methylene blue/亚甲基蓝 → `mb`；methyl orange/甲基橙 → `mo`；rhodamine B → `rhb`；tetracycline → `tc`；Cr(VI) → `cr6`；phenol/苯酚 → `phenol` 等 |
-| 指标 `metric` | `canon_metric` | 归入 `{metric, metric_family, metric_term}`。例：degradation efficiency → `removal_efficiency`/`degradation`；removal efficiency → `removal_efficiency`/`removal`；pseudo-first-order rate constant、rate constant → `rate_constant`；TOC removal → `mineralization`/`toc_removal`； adsorption capacity → `adsorption_capacity`；另有 conversion、yield、selectivity、auc、rmse 等 |
-| 数据来源 `dataset` | `canon_dataset` | 提取 `version/vN`；族归类：deionized water、DI water、ultrapure water → `di_water`；municipal/real wastewater → `municipal_wastewater`；synthetic wastewater → `synthetic_wastewater`；batch、lab-scale → `batch`；pilot-scale → `pilot_scale` 等；保留 `dataset_raw` 原文 |
+| 材料 `material` | `canon_material` | 下标转数字；去掉 nanoparticles/nanorods/nanotubes/nanosheets/quantum dots/microspheres/films 等形貌与催化剂后缀词；`MATERIAL_ALIASES` 命中即返回，如 ZnO、zinc oxide → `zno`，TiO2、P25、titania、anatase、rutile → `tio2`，g-C3N4、graphitic carbon nitride、carbon nitride → `g-c3n4`，Fe3O4、magnetite → `fe3o4`，另有 chitosan、alginate、mxene、zif-8、mil-88、mof、cu/fe/ni 等；否则取首个词或原串 |
+| 目标物 `target` | `canon_target` | 同义词表：methylene blue/亚甲基蓝 → `mb`；methyl orange/甲基橙 → `mo`；rhodamine B/罗丹明 B → `rhb`；tetracycline/四环素及 hydrochloride 形式 → `tc`；Cr(VI) → `cr6`；phenol/苯酚 → `phenol`；另含 methyl red、brilliant green、eosin Y、sulfadiazine、norfloxacin、ofloxacin、doxycycline、atrazine、carbamazepine、2,4-dichlorophenol 及中文铅/铜/锌/镍/镉离子等 |
+| 指标 `metric` | `canon_metric` | 归入 `{metric, metric_family, metric_term}`。例：degradation efficiency、photocatalytic degradation rate → `removal_efficiency`/`degradation`；removal efficiency、photocatalytic removal efficiency → `removal_efficiency`/`removal`；color/colour removal、decolorization → `decolorization`；TOC removal、total organic carbon removal → `mineralization`/`toc_removal`；COD removal → `mineralization`/`cod_removal`；pseudo-first-order rate constant、pseudo-first-order kinetic constant、observed rate constant、k_obs、kapp、rate constant → `rate_constant`； adsorption capacity → `adsorption_capacity`；另有 conversion、yield、selectivity、auc、rmse 等 |
+| 数据来源 `dataset` | `canon_dataset` | 提取 `version/vN`；族归类：deionized water、DI water、ultrapure water、去离子水、超纯水 → `di_water`；municipal/real wastewater、实际废水 → `municipal_wastewater`；synthetic wastewater、模拟废水 → `synthetic_wastewater`；batch、lab-scale → `batch`；pilot-scale、中试 → `pilot_scale` 等；保留 `dataset_raw` 原文 |
 | 对照 `baseline` | `canon_baseline` | 含 P25 或 commercial TiO2 → `tio2_p25`；纯 TiO2 → `tio2`；前三个词含 zno → `zno`；去掉 reference/control/blank 等词后返回 |
 | 任务 `task` | 规则词袋 | degradation、adsorption、synthesis、detection、treatment、prediction、comparison 等动作族 |
 
@@ -132,8 +142,12 @@
 - 通过校验的标注覆盖该（文档, 字段）的规则抽取结果，`extraction_method` 记为 `curated`，并在 `change_records` 中记录覆盖了哪条规则单元格。
 - 任何校验失败（未知文档、段落不存在、引文对不上）都不会被采用：列入 `annotations_rejected`、写入 `human_review`，并使状态降为 `partial`。`verify` 会重新校验每条标注与语料的一致性。
 
-## 6. 语料格式
+## 6. 语料格式与异常文本
 
-- 文档输入支持 JSON（单文档对象、文档数组、`{"documents": [...]}`、`{"papers": [...]}`）、JSONL、TXT/Markdown 与 PDF 占位。常用键：`source_document_id`、`title`、`study_id`、`version`、`year`、`authors`、`venue`、`paragraphs`（`[{"paragraph_id": "p1", "text": "..."}]` 或字符串列表）、`text`、`abstract`、`notes`。
+- 文档输入支持 JSON（单文档对象、文档数组、`{"documents": [...]}`、`{"papers": [...]}`）、JSONL（每行一个文档对象，空行跳过；坏行在警告中记录 `failed to load ...`）、TXT/Markdown 与 PDF 占位。常用键：`source_document_id`、`title`、`study_id`、`version`、`year`、`authors`、`venue`、`paragraphs`（`[{"paragraph_id": "p1", "text": "...", "page": 2}]` 或字符串列表）、`text`、`abstract`、`notes`。TXT/Markdown 的首个 `#` 标题行作为 `title`；含 `\f` 换页符时按页切分成多页段落。输入路径、语料目录与输出目录可以包含空格或非 ASCII 字符（工具全程使用 `pathlib`）。
 - 同一 `study_id`（缺省时取归一后的标题）视为同一研究的不同版本，进入重复/版本检查，只让规范版本参与综合；所有版本仍保留在比较矩阵中。
+- **相同正文副本**：两篇文档 `paragraph_id` 与正文完全相同时，后加载者自动继承前者的 `study_id`（即使没有写 `study_id`），在 `inputs.documents[].notes` 记 `{"code": "identical_content", "message": "identical text content to <文档ID>"}`，并给出警告；比较阶段按 `same_version_copy` 重复处理（数值/方向一致则 `discrepancy: false`，低优先级人工复核），不会把同一正文当成两次独立证据。
+- **空文档与空文件**：零字节或只有空白的 TXT 解析为 `paragraphs: []` 并带 `notes: [{"code": "empty_document", ...}]`；空 JSON/坏 JSON 文件不会中断运行，只记录 `failed to load <文件名>` 警告。无段落文档进入 `uncertainty`（`kind: empty_document`）与高优先级 `human_review`，并使状态降为 `partial`。
+- **乱码/替换字符检测**：段落文本中 Unicode 替换字符 `\ufffd` 或非打印控制字符（除 `\n\r\t\f`）占比超过 5% 时，标记 `garbled: true`，`inputs.documents[].notes` 记 `code: garbled_text`，并写入 `uncertainty`（`kind: garbled_text`）与高优先级 `human_review`，状态降为 `partial`；已抽取单元格仍保留但提示先修复文本再引用。
+- **超长文本**：TXT/JSON 段落按整段处理，不对长度设上限；长段落中的数值句、条件句与结论句仍按句边界定位并给出字符偏移。
 - PDF 不做离线 OCR：遇到 `.pdf` 时生成 `needs_text: true` 的占位文档，状态降为 `partial`，提示先用环境自带工具提取文本后转为 JSON/TXT 再重跑（见 `SKILL.md` 的限制与异常处置）。

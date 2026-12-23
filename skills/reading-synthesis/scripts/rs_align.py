@@ -57,7 +57,9 @@ _TIME = {'min': ('min', Decimal(1), ''), 'mins': ('min', Decimal(1), ''), 'minut
          'hour': ('min', Decimal(60), 'h to min: multiply by 60'), 'hours': ('min', Decimal(60), 'h to min: multiply by 60'),
          's': ('min', _T_FRAC, 's to min: divide by 60'), 'sec': ('min', _T_FRAC, 's to min: divide by 60'),
          'secs': ('min', _T_FRAC, 's to min: divide by 60'), 'second': ('min', _T_FRAC, 's to min: divide by 60'),
-         'seconds': ('min', _T_FRAC, 's to min: divide by 60')}
+         'seconds': ('min', _T_FRAC, 's to min: divide by 60'),
+         'd': ('min', Decimal(1440), 'd to min: multiply by 1440'), 'day': ('min', Decimal(1440), 'd to min: multiply by 1440'),
+         'days': ('min', Decimal(1440), 'd to min: multiply by 1440')}
 _CURRENCY = {'usd': 'USD', 'us$': 'USD', '$': 'USD', 'dollar': 'USD', 'dollars': 'USD',
              'cny': 'CNY', 'rmb': 'CNY', 'yuan': 'CNY', '元': 'CNY', '¥': 'CNY', 'eur': 'EUR', '€': 'EUR'}
 _TEMP = {'°c': ('°C', Decimal(1), Decimal(0), ''), 'c': ('°C', Decimal(1), Decimal(0), ''),
@@ -181,6 +183,9 @@ MATERIAL_ALIASES = {
     'graphene oxide': 'graphene_oxide', 'go': 'graphene_oxide', 'rgo': 'rgo', 'cnt': 'cnt',
     'carbon nanotube': 'cnt', 'carbon nanotubes': 'cnt', 'zeolite': 'zeolite', 'uio-66': 'uio-66',
     'mil-101': 'mil-101', 'hydrogel': 'hydrogel', 'membrane': 'membrane',
+    'p25': 'tio2', 'tio2 p25': 'tio2', 'titania': 'tio2', 'anatase': 'tio2', 'rutile': 'tio2',
+    'carbon nitride': 'g-c3n4', 'magnetite': 'fe3o4', 'chitosan': 'chitosan', 'alginate': 'alginate',
+    'mxene': 'mxene', 'zif-8': 'zif-8', 'mil-88': 'mil-88', 'mof': 'mof', 'cu': 'cu', 'fe': 'fe', 'ni': 'ni',
 }
 
 
@@ -191,7 +196,9 @@ def canon_material(s):
     t = re.sub(r'\s+', ' ', t)
     if t in MATERIAL_ALIASES:
         return MATERIAL_ALIASES[t]
-    t2 = re.sub(r'\b(nanoparticles?|nanorods?|nanocomposites?|composite|catalyst|photocatalyst|adsorbent|material|samples?|film)\b', '', t)
+    t2 = re.sub(r'\b(nanoparticles?|nanorods?|nanotubes?|nanosheets?|nanocomposites?|quantum\s+dots?|microspheres?|'
+                r'microspheres|particles?|composite|catalyst|photocatalyst|adsorbent|material|samples?|films?)\b',
+                '', t)
     t2 = re.sub(r'\s+', ' ', t2).strip(' -,')
     if t2 in MATERIAL_ALIASES:
         return MATERIAL_ALIASES[t2]
@@ -214,6 +221,14 @@ TARGET_ALIASES = {
     'hexavalent chromium': 'cr6', '六价铬': 'cr6', 'pb(ii)': 'pb2', 'cd(ii)': 'cd2', 'hg(ii)': 'hg2',
     'as(iii)': 'as3', 'amoxicillin': 'amox', 'ibuprofen': 'ibu', 'diclofenac': 'dic',
     'nitrate': 'nitrate', 'phosphate': 'phosphate',
+    'methyl red': 'mr', '甲基红': 'mr', 'brilliant green': 'bg', '亮绿': 'bg', 'eosin y': 'eosin_y',
+    'sulfadiazine': 'sdz', '磺胺嘧啶': 'sdz', 'norfloxacin': 'nor', '诺氟沙星': 'nor',
+    'ofloxacin': 'ofl', '氧氟沙星': 'ofl', 'doxycycline': 'doxy', '多西环素': 'doxy',
+    'lead': 'pb2', 'lead(ii)': 'pb2', '铅': 'pb2', 'copper': 'cu2', 'copper(ii)': 'cu2', '铜': 'cu2',
+    'zinc': 'zn2', '锌': 'zn2', 'nickel': 'ni2', '镍': 'ni2', 'cadmium': 'cd2', '镉': 'cd2',
+    'atrazine': 'atr', '阿特拉津': 'atr', 'carbamazepine': 'cbz', '卡马西平': 'cbz',
+    '2,4-dichlorophenol': '24dcp', '2,4-二氯酚': '24dcp', 'tetracycline hydrochloride': 'tc',
+    '盐酸四环素': 'tc', 'methylene blue dye': 'mb', 'methyl orange dye': 'mo',
 }
 
 
@@ -254,6 +269,15 @@ METRIC_TERMS = [
     ('specificity', 'specificity', 'specificity'), ('accuracy', 'accuracy', 'accuracy'),
     ('auc', 'auc', 'auc'), ('f1', 'f1', 'f1'), ('rmse', 'rmse', 'rmse'), ('mae', 'mae', 'mae'),
     ('half-life', 'half_life', 'half_life'),
+    ('photocatalytic degradation rate', 'removal_efficiency', 'degradation'),
+    ('photocatalytic removal efficiency', 'removal_efficiency', 'removal'),
+    ('removal ratio', 'removal_efficiency', 'removal'), ('degradation ratio', 'removal_efficiency', 'degradation'),
+    ('colour removal', 'removal_efficiency', 'decolorization'), ('color removal', 'removal_efficiency', 'decolorization'),
+    ('total organic carbon removal', 'mineralization', 'toc_removal'),
+    ('chemical oxygen demand removal', 'mineralization', 'cod_removal'),
+    ('pseudo-first-order kinetic constant', 'rate_constant', 'rate_constant'),
+    ('observed rate constant', 'rate_constant', 'rate_constant'),
+    ('k_obs', 'rate_constant', 'rate_constant'), ('kapp', 'rate_constant', 'rate_constant'),
 ]
 
 
@@ -277,6 +301,11 @@ DATASET_ALIASES = {
     'batch experiment': 'batch', 'batch experiments': 'batch', 'lab-scale': 'batch', 'lab scale': 'batch',
     'pilot-scale': 'pilot_scale', 'pilot scale': 'pilot_scale', 'field samples': 'field_samples',
     'soil samples': 'soil_samples', 'activated sludge': 'activated_sludge',
+    'milli-q water': 'di_water', 'milliq water': 'di_water', '去离子水': 'di_water', '超纯水': 'di_water',
+    '实际废水': 'municipal_wastewater', '模拟废水': 'synthetic_wastewater', '中试': 'pilot_scale',
+    'lake water': 'lake_water', 'river water': 'river_water', 'tap water': 'tap_water',
+    'groundwater': 'groundwater', 'seawater': 'seawater', 'secondary effluent': 'secondary_effluent',
+    'wastewater effluent': 'wastewater_effluent', 'wwtp effluent': 'wastewater_effluent',
 }
 
 
@@ -358,7 +387,8 @@ def compare_conditions(an_a, an_b, tol):
     if ea is None and eb is None:
         details['energy'] = {'status': 'unreported', 'a': None, 'b': None}
     elif ea is None or eb is None:
-        details['energy'] = {'status': 'unreported', 'a': ea.get('energy'), 'b': eb.get('energy') if eb else None}
+        details['energy'] = {'status': 'unreported', 'a': ea.get('energy') if ea else None,
+                             'b': eb.get('energy') if eb else None}
     else:
         sa, sb = ea.get('energy') or {}, eb.get('energy') or {}
         if not sa or not sb:

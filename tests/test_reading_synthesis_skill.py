@@ -32,6 +32,10 @@ DEMO = SKILL / 'assets' / 'demo'
 DEMO_WO = DEMO / 'workorder.json'
 DEMO_CORPUS = DEMO / 'corpus'
 GOLD = json.loads((DEMO / 'gold.json').read_text('utf8'))
+STRESS = SKILL / 'assets' / 'stress'
+STRESS_WO = STRESS / 'workorder.json'
+STRESS_CORPUS = STRESS / 'corpus'
+STRESS_GOLD = json.loads((STRESS / 'gold.json').read_text('utf8'))
 
 
 def run_cli(*args):
@@ -902,6 +906,8 @@ class ReadingSynthesisTest(unittest.TestCase):
         self.assertIn('/input/case.json', skill_md)
         self.assertIn('/app/output/result.json', skill_md)
         self.assertIn('虚构', skill_md)
+        for token in ('update', 'spotcheck', 'coverage', 'divergences', 'page'):
+            self.assertIn(token, skill_md)
         sub = (SKILL / 'SUBMISSION.md').read_text('utf8')
         for heading in ('## 好任务', '## 好作品', '## 好效果'):
             self.assertIn(heading, sub)
@@ -915,8 +921,13 @@ class ReadingSynthesisTest(unittest.TestCase):
         self.assertTrue((refs / 'fields.md').is_file())
         self.assertTrue((refs / 'comparability.md').is_file())
         for rel in ('scripts/synth.py', 'scripts/rs_io.py', 'scripts/rs_align.py', 'scripts/rs_extract.py',
-                    'scripts/rs_synth.py', 'scripts/rs_verify.py', 'assets/demo/workorder.json', 'assets/demo/gold.json'):
+                    'scripts/rs_synth.py', 'scripts/rs_verify.py', 'assets/demo/workorder.json', 'assets/demo/gold.json',
+                    'assets/stress/workorder.json', 'assets/stress/gold.json'):
             self.assertTrue((SKILL / rel).is_file(), rel)
+        stress_docs = [p for p in STRESS_CORPUS.iterdir() if p.is_file()]
+        self.assertEqual(len(stress_docs), 4)
+        self.assertTrue(any(p.suffix == '.txt' for p in stress_docs))
+        self.assertTrue(any(p.suffix == '.json' for p in stress_docs))
         all_files = [p for p in SKILL.rglob('*') if p.is_file()]
         self.assertGreaterEqual(len(all_files), 2)
         self.assertLessEqual(len(all_files), 50)
@@ -928,6 +939,437 @@ class ReadingSynthesisTest(unittest.TestCase):
             text = p.read_bytes()
             self.assertFalse(text.startswith(b'\xef\xbb\xbf'), str(rel))
             text.decode('utf8')
+
+
+    # ------------------------------------------------------------------ stress corpus
+    def test_23_stress_case_end_to_end_matches_gold(self):
+        out = self.tmp / 'stress'
+        r = run_cli('run', STRESS_WO, out)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        res = read_json(out / 'result.json')
+        g = STRESS_GOLD
+        self.assertEqual(res['case_id'], g['case_id'])
+        self.assertEqual(res['status'], g['status'])
+        self.assertEqual([x['source_document_id'] for x in res['comparison_matrix']['rows']], g['documents'])
+        m = res['comparison_matrix']['summary']
+        for k in ('n_documents', 'n_columns', 'n_cells', 'n_reported', 'n_unreported'):
+            self.assertEqual(m[k], g['matrix'][k], k)
+        self.assertTrue(m['invariant_ok'])
+        self.assertEqual([[u['source_document_id'], u['field']] for u in res['unreported']],
+                         [list(x) for x in g['matrix']['unreported_pairs']])
+        dg = g['duplicate_content']
+        ex = res['comparability']['excluded']
+        self.assertEqual(len(ex), 1)
+        for k in ('canonical', 'duplicate', 'relation', 'versions', 'discrepancy'):
+            self.assertEqual(ex[0][k], dg[k], k)
+        self.assertEqual(ex[0]['value_check']['canonical_value'], dg['value'])
+        self.assertEqual(ex[0]['value_check']['duplicate_value'], dg['value'])
+        self.assertFalse(ex[0]['value_check']['value_differs'])
+        self.assertFalse(ex[0]['value_check']['direction_differs'])
+        docs_in = {d['source_document_id']: d for d in res['inputs']['documents']}
+        self.assertTrue(any(n.get('code') == dg['note_code'] for n in docs_in[dg['duplicate']]['notes']))
+        self.assertTrue(any(dg['duplicate'] in w and 'identical text' in w for w in res['inputs']['corpus_warnings']))
+        eg = g['poolable_groups'][0]
+        self.assertEqual(len(res['comparability']['groups']), 1)
+        grp = res['comparability']['groups'][0]
+        self.assertEqual(grp['group_id'], eg['group_id'])
+        self.assertEqual(grp['members'], eg['members'])
+        self.assertTrue(any(eg['caveat_contains'] in c for c in grp['caveats']))
+        self.assertEqual(len(grp['pooled']), len(eg['pooled']))
+        for got, exp in zip(grp['pooled'], eg['pooled']):
+            for k in ('pooled_id', 'metric_family', 'metric', 'unit', 'n', 'mean', 'min', 'max'):
+                self.assertEqual(got[k], exp[k], (exp['pooled_id'], k))
+            self.assertTrue(got['is_inference'])
+        self.assertEqual([n['source_document_id'] for n in res['comparability']['not_pooled']], g['not_pooled'])
+        self.assertEqual(res['comparability']['summary']['pair_status_counts'], g['pair_status_counts'])
+        ct = g['conflict_topic']
+        tp = next(t for t in res['conclusion_alignment']['topics'] if t['topic'] == ct['topic'])
+        self.assertEqual(tp['relation'], ct['relation'])
+        self.assertEqual(tp['members'], ct['members'])
+        cf = next(c for c in res['conflicts'] if c.get('topic') == ct['topic'])
+        self.assertEqual(cf['conflict_id'], ct['conflict_id'])
+        self.assertEqual(cf['type'], ct['type'])
+        self.assertEqual(cf['positive'], ct['positive'])
+        self.assertEqual(cf['negative'], ct['negative'])
+        self.assertTrue(cf['attributed'])
+        dims = {a['dimension'] for a in cf['attributions']}
+        self.assertTrue(set(ct['attribution_dimensions']).issubset(dims))
+        mat = next(a for a in cf['attributions'] if a['dimension'] == 'material')
+        for did, val in ct['material_values'].items():
+            self.assertEqual(mat['values'][did], val)
+        cond = next(a for a in cf['attributions'] if a['dimension'] == 'conditions')
+        self.assertEqual({s['condition'] for s in cond['subdimensions']}, set(ct['condition_subdimensions']))
+        self.assertIn('ph: 7 pH vs 4.5 pH', cond['detail'])
+        self.assertIn('dosage: 500 mg/L vs 1000 mg/L', cond['detail'])
+        self.assertIn('time: 120 min vs 150 min', cond['detail'])
+        for did, colmap in g['pages'].items():
+            for col, pg in colmap.items():
+                self.assertEqual(cell_of(res, did, col)['page'], pg, (did, col))
+        evs = {e['evidence_id']: e for e in res['evidence']}
+        for eid, pg in g['evidence_pages'].items():
+            self.assertEqual(evs[eid]['page'], pg, eid)
+        t = g['tio2_chinese']
+        tc = 'stress-2022-tio2-mb'
+        vc = cell_of(res, tc, 'value')
+        self.assertEqual(vc['normalized_value'], t['value'])
+        self.assertEqual(vc['normalized_unit'], 'percent')
+        self.assertEqual(vc['metric'], t['metric'])
+        self.assertEqual(vc['quote'], t['value_quote'])
+        dc = cell_of(res, tc, 'direction')
+        self.assertEqual(dc['value'], t['direction'])
+        self.assertEqual(dc['page'], 2)
+        self.assertEqual(cell_of(res, tc, 'time')['normalized_value'], t['time'])
+        self.assertEqual(cell_of(res, tc, 'pH')['normalized_value'], t['ph'])
+        self.assertEqual(cell_of(res, tc, 'dosage')['normalized_value'], t['dosage_mg_l'])
+        self.assertEqual(cell_of(res, tc, 'temperature')['normalized_value'], t['temperature_c'])
+        self.assertEqual(cell_of(res, tc, 'method')['value'], t['method'])
+        cost = cell_of(res, tc, 'cost')
+        self.assertEqual((cost['normalized_value'], cost['normalized_unit']), (t['budget'], t['budget_unit']))
+        self.assertEqual(evs['E031']['quote'], t['rate_quote'])
+        self.assertEqual(evs['E031']['value_summary'], str(t['rate_constant']))
+        self.assertEqual(res['coverage']['overall'], g['coverage']['overall'])
+        for k, v in g['coverage']['documents'].items():
+            self.assertEqual(res['coverage']['documents'][k], v, k)
+        self.assertEqual(res['divergences']['summary'], g['divergences'])
+        self.assertIsNone(res.get('update_lineage'))
+        c = g['counts']
+        self.assertEqual(len(res['evidence']), c['evidence'])
+        self.assertEqual(len(res['synthesis']['claims_from_papers']), c['claims_from_papers'])
+        self.assertEqual(len(res['synthesis']['cross_document_inferences']), c['cross_document_inferences'])
+        self.assertEqual(len(res['conflicts']), c['conflicts'])
+        self.assertEqual(len(res['uncertainty']), c['uncertainty'])
+        self.assertEqual(len(res['human_review']), c['human_review'])
+        self.assertEqual(len(res['change_records']), c['change_records'])
+        self.assertEqual(len(res['unreported']), c['unreported'])
+        self.assertEqual([u['kind'] for u in res['uncertainty']], g['uncertainty_kinds'])
+        ver = out / 'verify.json'
+        rv = run_cli('verify', STRESS_WO, out / 'result.json', '--out', ver)
+        self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
+        rep = read_json(ver)
+        self.assertTrue(rep['ok'])
+        self.assertEqual(rep['n_checks'], g['verification']['n_checks'])
+        self.assertEqual(rep['n_failed'], 0)
+        names = {ch['check'] for ch in rep['checks']}
+        for nm in ('evidence_quotes_verbatim', 'coverage_matches_result', 'divergences_consistent',
+                   'update_lineage_consistent', 'annotations_match_corpus'):
+            self.assertIn(nm, names)
+        md = (out / 'comparison_matrix.md').read_text('utf8')
+        self.assertIn('## Divergences (dimension-level)', md)
+        self.assertIn('## Coverage', md)
+        cards = (out / 'evidence_cards.md').read_text('utf8')
+        self.assertIn('page locators: 4', cards)
+        self.assertIn('| page |', cards)
+
+    def test_24_page_locators_json_numeric_string_and_paragraph_id(self):
+        d = self.tmp / 'pages'
+        corpus = d / 'corpus'
+        corpus.mkdir(parents=True)
+        doc_a = {
+            'source_document_id': 'page-json-a', 'title': 'Synthetic page locator paper A',
+            'study_id': 'page-a', 'version': 'v1',
+            'paragraphs': [
+                {'paragraph_id': 'p1', 'page_number': 2,
+                 'text': 'This study investigates the photocatalytic degradation of methylene blue using ZnO.'},
+                {'paragraph_id': 'page-3-p2',
+                 'text': 'ZnO achieved a degradation efficiency of 81.0%. The pH was 7.0 and the dosage was 0.5 g/L.'}]}
+        doc_b = {
+            'source_document_id': 'page-json-b', 'title': 'Synthetic page locator paper B',
+            'study_id': 'page-b', 'version': 'v1',
+            'paragraphs': [
+                {'paragraph_id': 'p1', 'page': '4',
+                 'text': 'This study investigates photocatalytic degradation of methylene blue using TiO2 prepared by sol-gel.'},
+                {'paragraph_id': 'pg-5-p2',
+                 'text': 'TiO2 achieved a degradation efficiency of 76.0%. In conclusion, TiO2 showed good MB degradation. The pH was 5.0.'}]}
+        write_json(corpus / 'page-a.json', doc_a)
+        write_json(corpus / 'page-b.json', doc_b)
+        wo = {'case_id': 'pages-001', 'task': 'Check page locator extraction from synthetic JSON inputs.',
+              'corpus_dir': 'corpus',
+              'fields': ['material', 'pollutant', 'method', 'pH', 'dosage', 'metric', 'value', 'unit', 'direction'],
+              'output_contract': {'case_id': '', 'status': '', 'comparison_matrix': '', 'comparability': '',
+                                  'synthesis': '', 'evidence': '', 'coverage': ''}}
+        write_json(d / 'workorder.json', wo)
+        r = run_cli('run', d / 'workorder.json', d / 'out')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        res = read_json(d / 'out' / 'result.json')
+        self.assertEqual(res['status'], 'success')
+        self.assertEqual(cell_of(res, 'page-json-a', 'material')['page'], 2)
+        self.assertEqual(cell_of(res, 'page-json-a', 'value')['page'], 3)
+        self.assertEqual(cell_of(res, 'page-json-a', 'pH')['page'], 3)
+        self.assertEqual(cell_of(res, 'page-json-b', 'material')['page'], 4)
+        self.assertEqual(cell_of(res, 'page-json-b', 'value')['page'], 5)
+        self.assertEqual(cell_of(res, 'page-json-b', 'direction')['page'], 5)
+        docs = {x['source_document_id']: x for x in res['inputs']['documents']}
+        self.assertEqual(docs['page-json-a']['page_locator_count'], 2)
+        self.assertEqual(docs['page-json-b']['page_locator_count'], 2)
+        self.assertEqual(res['coverage']['documents']['with_page_locators'], ['page-json-a', 'page-json-b'])
+        for e in res['evidence']:
+            if e['source_document_id'] == 'page-json-a':
+                self.assertIn(e['page'], (2, 3), e['evidence_id'])
+            else:
+                self.assertIn(e['page'], (4, 5), e['evidence_id'])
+        ver = d / 'out' / 'ver.json'
+        rv = run_cli('verify', d / 'workorder.json', d / 'out' / 'result.json', '--out', ver)
+        self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
+        self.assertTrue(read_json(ver)['ok'])
+
+    def test_25_coverage_and_divergences_recomputed_and_tamper_detected(self):
+        out = self.tmp / 'covdiv'
+        r = run_cli('run', STRESS_WO, out)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        res = read_json(out / 'result.json')
+        g = STRESS_GOLD
+        self.assertEqual(res['coverage']['overall'], g['coverage']['overall'])
+        for k, v in g['coverage']['documents'].items():
+            self.assertEqual(res['coverage']['documents'][k], v, k)
+        per_doc = res['coverage']['per_document']
+        self.assertEqual(set(per_doc), set(g['documents']))
+        self.assertEqual(per_doc['stress-2022-tio2-mb']['fields_unreported'], ['sample_size', 'baseline'])
+        self.assertEqual(per_doc['stress-2021-zno-mb-films']['fields_unreported'], ['method'])
+        self.assertEqual(res['coverage']['field_groups']['metric']['n_documents_reporting'], 4)
+        self.assertEqual(res['divergences']['summary'], g['divergences'])
+        items = res['divergences']['items']
+        self.assertEqual(len(items), g['divergences']['n_items'])
+        valid_eids = {e['evidence_id'] for e in res['evidence']}
+        dims = set()
+        for it in items:
+            self.assertIn(it['dimension'], ('task', 'material', 'target', 'metric_family', 'metric_term', 'unit',
+                                           'dataset', 'conditions', 'method', 'baseline', 'budget'))
+            self.assertIn(it['severity'], ('hard_blocking', 'contextual'))
+            self.assertIn(it['status'], ('divergent', 'conditional'))
+            self.assertEqual(len(it['docs']), 2)
+            self.assertTrue(it['evidence_refs'])
+            self.assertTrue(set(it['evidence_refs']).issubset(valid_eids))
+            dims.add(it['dimension'])
+        self.assertEqual(dims, {'material', 'conditions', 'method', 'budget'})
+        # tamper coverage -> recomputation check must fail
+        bad1 = copy.deepcopy(res)
+        bad1['coverage']['overall']['n_reported_cells'] += 1
+        write_json(out / 'bad_cov.json', bad1)
+        r1 = run_cli('verify', STRESS_WO, out / 'bad_cov.json', '--out', out / 'ver_cov.json')
+        self.assertNotEqual(r1.returncode, 0)
+        rep1 = read_json(out / 'ver_cov.json')
+        self.assertFalse(rep1['ok'])
+        self.assertIn('coverage_matches_result', rep1['failed'])
+        # tamper divergences -> divergence consistency check must fail
+        bad2 = copy.deepcopy(res)
+        bad2['divergences']['items'].pop(0)
+        write_json(out / 'bad_div.json', bad2)
+        r2 = run_cli('verify', STRESS_WO, out / 'bad_div.json', '--out', out / 'ver_div.json')
+        self.assertNotEqual(r2.returncode, 0)
+        rep2 = read_json(out / 'ver_div.json')
+        self.assertFalse(rep2['ok'])
+        self.assertIn('divergences_consistent', rep2['failed'])
+        # tamper an evidence page -> quote/page check must fail
+        bad3 = copy.deepcopy(res)
+        bad3['evidence'][0]['page'] = 99
+        write_json(out / 'bad_page.json', bad3)
+        r3 = run_cli('verify', STRESS_WO, out / 'bad_page.json', '--out', out / 'ver_page.json')
+        self.assertNotEqual(r3.returncode, 0)
+        self.assertIn('evidence_quotes_verbatim', read_json(out / 'ver_page.json')['failed'])
+
+    def test_26_spotcheck_deterministic_and_detects_tamper(self):
+        d = self.tmp / 'spot'
+        r = run_cli('run', STRESS_WO, d)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        res = read_json(d / 'result.json')
+        r1 = run_cli('spotcheck', STRESS_WO, d / 'result.json', '-n', '4', '--seed', '7', '--out', d / 'spot1.json')
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        rep1 = read_json(d / 'spot1.json')
+        self.assertTrue(rep1['ok'])
+        self.assertEqual((rep1['seed'], rep1['requested_n'], rep1['n_sampled']), (7, 4, 4))
+        self.assertEqual(rep1['n_candidates'], res['comparison_matrix']['summary']['n_reported'])
+        self.assertEqual([it['check_id'] for it in rep1['items']], ['SC01', 'SC02', 'SC03', 'SC04'])
+        evs = {e['evidence_id']: e for e in res['evidence']}
+        keys = set()
+        for it in rep1['items']:
+            self.assertTrue(it['expected_quote_matches_paragraph'])
+            self.assertTrue(it['evidence_record_consistent'])
+            self.assertIn(it['quote'], it['paragraph_text'])
+            self.assertEqual(it['page'], evs[it['evidence_id']]['page'])
+            keys.add((it['source_document_id'], it['column']))
+        self.assertEqual(len(keys), 4)
+        r2 = run_cli('spotcheck', STRESS_WO, d / 'result.json', '-n', '4', '--seed', '7', '--out', d / 'spot2.json')
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertEqual((d / 'spot1.json').read_bytes(), (d / 'spot2.json').read_bytes())
+        bad = copy.deepcopy(res)
+        eid = rep1['items'][0]['evidence_id']
+        ev = next(e for e in bad['evidence'] if e['evidence_id'] == eid)
+        ev['quote'] = ev['quote'] + ' TAMPER'
+        write_json(d / 'bad_result.json', bad)
+        rb = run_cli('spotcheck', STRESS_WO, d / 'bad_result.json', '-n', '4', '--seed', '7', '--out', d / 'spotbad.json')
+        self.assertNotEqual(rb.returncode, 0)
+        repb = read_json(d / 'spotbad.json')
+        self.assertFalse(repb['ok'])
+        self.assertTrue(any(not it['evidence_record_consistent'] for it in repb['items']))
+
+    def test_27_update_lineage_and_contract_aliases(self):
+        d = self.tmp / 'update'
+        v1 = d / 'v1'
+        c1 = v1 / 'corpus'
+        c1.mkdir(parents=True)
+        for name in ('stress-2020-zno-mb.json', 'stress-2021-zno-mb-copy.json', 'stress-2021-zno-mb-films.json'):
+            shutil.copy(STRESS_CORPUS / name, c1 / name)
+        fields = ['material', 'pollutant', 'dataset', 'pH', 'temperature', 'dosage', 'time', 'metric', 'value',
+                  'direction', 'limitations', 'cost']
+        wo1 = {'case_id': 'update-v1-001', 'task': 'Synthetic v1 corpus for the update lineage test.',
+               'corpus_dir': 'corpus', 'fields': fields}
+        write_json(v1 / 'workorder.json', wo1)
+        r1 = run_cli('run', v1 / 'workorder.json', d / 'out1')
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        prev = read_json(d / 'out1' / 'result.json')
+        self.assertEqual(prev['status'], 'success')
+        self.assertEqual(prev['comparison_matrix']['summary']['n_documents'], 3)
+        v2 = d / 'v2'
+        c2 = v2 / 'corpus'
+        c2.mkdir(parents=True)
+        shutil.copy(STRESS_CORPUS / 'stress-2020-zno-mb.json', c2 / 'stress-2020-zno-mb.json')
+        modified = (STRESS_CORPUS / 'stress-2021-zno-mb-films.json').read_text('utf8').replace('94.0%', '95.0%')
+        (c2 / 'stress-2021-zno-mb-films.json').write_text(modified, encoding='utf8', newline='\n')
+        shutil.copy(STRESS_CORPUS / 'stress-2022-tio2-mb.txt', c2 / 'stress-2022-tio2-mb.txt')
+        wo2 = {'case_id': 'update-v2-001', 'task': 'Synthetic v2 corpus for the update lineage test.',
+               'corpus_dir': 'corpus', 'fields': fields,
+               'output_contract': {'case_id': '', 'status': '', 'comparison_matrix': '', 'comparability': '',
+                                   'synthesis': '', 'coverage_summary': '', 'divergence_report': '', 'lineage': ''}}
+        write_json(v2 / 'workorder.json', wo2)
+        r2 = run_cli('update', d / 'out1' / 'result.json', v2 / 'workorder.json', d / 'out2')
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        res2 = read_json(d / 'out2' / 'result.json')
+        self.assertEqual(res2['case_id'], 'update-v2-001')
+        self.assertEqual(res2['status'], 'success')
+        self.assertEqual(res2['contract_gaps'], [])
+        self.assertEqual(res2['coverage_summary'], res2['coverage'])
+        self.assertEqual(res2['divergence_report'], res2['divergences'])
+        self.assertEqual(res2['lineage'], res2['update_lineage'])
+        lin = res2['update_lineage']
+        self.assertEqual(lin['previous_case_id'], 'update-v1-001')
+        self.assertEqual(lin['new_case_id'], 'update-v2-001')
+        self.assertEqual((lin['previous_document_count'], lin['new_document_count']), (3, 3))
+        self.assertEqual(lin['added_documents'], ['stress-2022-tio2-mb'])
+        self.assertEqual(lin['removed_documents'], ['stress-2021-zno-mb-copy'])
+        self.assertEqual(lin['unchanged_documents'], ['stress-2020-zno-mb'])
+        self.assertEqual([c['source_document_id'] for c in lin['changed_documents']], ['stress-2021-zno-mb-films'])
+        ch = lin['changed_documents'][0]
+        self.assertTrue(ch['previous_sha1'])
+        self.assertTrue(ch['new_sha1'])
+        self.assertNotEqual(ch['previous_sha1'], ch['new_sha1'])
+        self.assertIn('stress-2020-zno-mb', lin['evidence_ids_reused_for_unchanged_documents'])
+        self.assertNotIn('stress-2020-zno-mb', lin['evidence_ids_reassigned_for_unchanged_documents'])
+        self.assertIn('1 added, 1 removed, 1 changed, 1 unchanged', lin['summary'])
+        self.assertEqual(res2['change_records'][0]['step'], 'update_from_previous')
+        self.assertEqual(cell_of(res2, 'stress-2021-zno-mb-films', 'value')['normalized_value'], 95.0)
+        ver = d / 'out2' / 'ver.json'
+        rv = run_cli('verify', v2 / 'workorder.json', d / 'out2' / 'result.json', '--out', ver)
+        self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
+        rep = read_json(ver)
+        self.assertTrue(rep['ok'])
+        self.assertEqual(rep['n_checks'], 21)
+        lin_chk = next(c for c in rep['checks'] if c['check'] == 'update_lineage_consistent')
+        self.assertTrue(lin_chk['ok'])
+        self.assertEqual(lin_chk['detail'], 'ok')
+        bad = copy.deepcopy(res2)
+        bad['update_lineage']['unchanged_documents'].append('ghost-doc')
+        write_json(d / 'out2' / 'bad_lineage.json', bad)
+        rb = run_cli('verify', v2 / 'workorder.json', d / 'out2' / 'bad_lineage.json', '--out', d / 'out2' / 'ver_bad.json')
+        self.assertNotEqual(rb.returncode, 0)
+        repb = read_json(d / 'out2' / 'ver_bad.json')
+        self.assertIn('update_lineage_consistent', repb['failed'])
+
+    def test_28_robust_to_spaces_empty_garbled_long_duplicate_and_jsonl(self):
+        root = self.tmp / 'robust 空格 dir'
+        corpus = root / 'corpus 资料'
+        corpus.mkdir(parents=True)
+        filler = ' '.join(['lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor'] * 120)
+        long_paras = [
+            {'paragraph_id': 'p1', 'page': 1,
+             'text': 'This study investigates the photocatalytic degradation of methylene blue (MB) using ZnO.'},
+            {'paragraph_id': 'p2', 'page': 2,
+             'text': filler + ' The catalyst dosage was 0.5 g/L and the pH was 7.0. The reaction ran for 120 min at 25 °C.'},
+            {'paragraph_id': 'p3', 'page': 3,
+             'text': 'ZnO achieved a degradation efficiency of 88.0% and the estimated cost was 0.9 USD per batch. '
+                     'In conclusion, ZnO showed good MB degradation. The main limitation is reuse stability.'}]
+        self.assertGreater(len(long_paras[1]['text']), 5000)
+        doc_a = {'source_document_id': 'robust-long', 'title': 'Synthetic long robustness paper',
+                 'study_id': 'study-zno', 'version': 'v1', 'paragraphs': long_paras}
+        doc_b = {'source_document_id': 'robust-copy', 'version': 'v1', 'paragraphs': copy.deepcopy(long_paras)}
+        gaps = '\ufffd' * 80
+        doc_c = {'source_document_id': 'robust-garbled', 'title': 'Synthetic garbled robustness paper',
+                 'study_id': 'study-garbled', 'version': 'v1',
+                 'paragraphs': [
+                     {'paragraph_id': 'p1', 'page': 1,
+                      'text': 'This study investigates photocatalytic degradation of methylene blue using TiO2. ' + gaps},
+                     {'paragraph_id': 'p2', 'page': 2,
+                      'text': 'TiO2 achieved a degradation efficiency of 52.0%. In conclusion, TiO2 showed poor MB degradation.'}]}
+        doc_f = {'source_document_id': 'robust-jsonl', 'title': 'Synthetic JSONL robustness paper',
+                 'study_id': 'study-jsonl', 'version': 'v1',
+                 'paragraphs': [
+                     {'paragraph_id': 'p1', 'page': 1,
+                      'text': 'This study investigates photocatalytic degradation of methylene blue using g-C3N4.'},
+                     {'paragraph_id': 'p2', 'page': 2,
+                      'text': 'g-C3N4 achieved a degradation efficiency of 97.0% under visible light. '
+                              'In conclusion, g-C3N4 showed excellent MB degradation.'}]}
+        write_json(corpus / 'a-long-en.json', doc_a)
+        write_json(corpus / 'b-copy-en.json', doc_b)
+        write_json(corpus / 'c-garbled.json', doc_c)
+        (corpus / 'd-empty.txt').write_bytes(b'')
+        (corpus / 'e-empty.json').write_bytes(b'')
+        (corpus / 'f-jsonl.jsonl').write_text(json.dumps(doc_f, ensure_ascii=False) + '\n', encoding='utf8', newline='\n')
+        wo = {'case_id': 'robust-001',
+              'task': 'Robustness check with synthetic inputs: empty file, garbled text, long text, duplicate copy, JSONL, spaces.',
+              'corpus_dir': 'corpus 资料',
+              'fields': ['material', 'pollutant', 'dosage', 'pH', 'time', 'metric', 'value', 'direction', 'cost', 'limitations'],
+              'output_contract': {'case_id': '', 'status': '', 'comparison_matrix': '', 'comparability': '',
+                                  'conclusion_alignment': '', 'synthesis': '', 'evidence': '', 'uncertainty': '',
+                                  'human_review': '', 'unreported': '', 'coverage': '', 'divergences': ''}}
+        write_json(root / 'workorder.json', wo)
+        out = root / 'out dir'
+        r = run_cli('run', root / 'workorder.json', out)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        res = read_json(out / 'result.json')
+        self.assertEqual(res['case_id'], 'robust-001')
+        self.assertEqual(res['status'], 'partial')
+        reason = res['status_reason']
+        self.assertIn('robust-garbled', reason)
+        self.assertIn('garbled', reason)
+        self.assertIn('d-empty', reason)
+        self.assertEqual([x['source_document_id'] for x in res['inputs']['documents']],
+                         ['robust-long', 'robust-copy', 'robust-garbled', 'd-empty', 'robust-jsonl'])
+        warnings = ' | '.join(res['inputs']['corpus_warnings'])
+        self.assertIn('failed to load e-empty.json', warnings)
+        self.assertIn('d-empty', warnings)
+        self.assertIn('identical text to robust-long', warnings)
+        docs_in = {x['source_document_id']: x for x in res['inputs']['documents']}
+        self.assertTrue(docs_in['robust-garbled']['garbled'])
+        self.assertEqual(docs_in['robust-garbled']['page_locator_count'], 2)
+        self.assertEqual(docs_in['d-empty']['paragraph_count'], 0)
+        self.assertTrue(any(n.get('code') == 'empty_document' for n in docs_in['d-empty']['notes']))
+        self.assertEqual(docs_in['robust-copy']['content_sha1'], docs_in['robust-long']['content_sha1'])
+        self.assertEqual(docs_in['robust-copy']['study_id'], 'study-zno')
+        self.assertTrue(any(n.get('code') == 'identical_content' for n in docs_in['robust-copy']['notes']))
+        kinds = [u['kind'] for u in res['uncertainty']]
+        self.assertIn('garbled_text', kinds)
+        self.assertIn('empty_document', kinds)
+        self.assertIn('duplicate_document', kinds)
+        self.assertTrue(any(u['kind'] == 'garbled_text' and u['source_document_id'] == 'robust-garbled'
+                            for u in res['uncertainty']))
+        hr = res['human_review']
+        self.assertTrue(any(h['priority'] == 'high' and 'garbled' in h['item'].lower() and 'robust-garbled' in h['item']
+                            for h in hr))
+        self.assertTrue(any(h['priority'] == 'high' and 'd-empty' in h['item'] for h in hr))
+        ex = res['comparability']['excluded']
+        self.assertEqual(len(ex), 1)
+        self.assertEqual((ex[0]['canonical'], ex[0]['duplicate'], ex[0]['relation'], ex[0]['discrepancy']),
+                         ('robust-long', 'robust-copy', 'same_version_copy', False))
+        self.assertEqual(cell_of(res, 'robust-long', 'value')['normalized_value'], 88.0)
+        self.assertEqual(cell_of(res, 'robust-jsonl', 'value')['normalized_value'], 97.0)
+        self.assertEqual(cell_of(res, 'robust-jsonl', 'material')['canonical'], 'g-c3n4')
+        self.assertEqual(cell_of(res, 'robust-garbled', 'value')['normalized_value'], 52.0)
+        self.assertEqual(res['comparison_matrix']['summary']['n_documents'], 5)
+        ver = out / 'ver.json'
+        rv = run_cli('verify', root / 'workorder.json', out / 'result.json', '--out', ver)
+        self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
+        rep = read_json(ver)
+        self.assertTrue(rep['ok'])
+        self.assertEqual(rep['n_checks'], 21)
 
 
 if __name__ == '__main__':

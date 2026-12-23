@@ -10,6 +10,7 @@ SCAN_SKIP = re.compile(r'(gold|annot|answer|expected|workorder|readme|^task(s)?$
 DOCID_KEYS = ('source_document_id', 'sourceDocumentId', 'document_id', 'documentId',
               'doc_id', 'docId', 'paper_id', 'paperId', 'id')
 PARA_ID_KEYS = ('paragraph_id', 'paragraphId', 'pid', 'para_id', 'paraId', 'label', 'id', 'index')
+PAGE_KEYS = ('page', 'page_number', 'page_no', 'pageNum', 'pageNumber', 'page_id', 'pageId', '页码')
 TEXT_KEYS = ('text', 'content', 'sentence', 'body', 'passage', 'paragraph_text', 'text_en', 'abstract')
 TITLE_KEYS = ('title', 'title_en', 'title_zh', 'name', 'heading')
 PATH_KEYS = ('path', 'file', 'filename', 'file_path', 'filePath', 'source_path')
@@ -64,10 +65,37 @@ def _para_text(d):
     return None
 
 
+def _page_val(v):
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v if v > 0 else None
+    if isinstance(v, float) and v.is_integer():
+        return int(v) if v > 0 else None
+    m = re.search(r'\d+', str(v))
+    if m and int(m.group(0)) > 0:
+        return int(m.group(0))
+    return None
+
+
+def _text_quality(text):
+    if not text:
+        return None
+    n = len(text)
+    bad = text.count('\ufffd')
+    ctrl = sum(1 for ch in text if ord(ch) < 32 and ch not in '\n\r\t\f')
+    ratio = (bad + ctrl) / n
+    if ratio > 0.05:
+        return {'code': 'garbled_text',
+                'message': f'{round(ratio * 100, 1)}% of characters are replacement or control characters; '
+                           'the text may be garbled or wrongly decoded'}
+    return None
+
+
 def _paragraphs(raw, doc_id):
     out, used = [], {}
 
-    def add(pid, text):
+    def add(pid, text, page=None):
         text = (text or '').strip()
         if not text:
             return
@@ -78,20 +106,38 @@ def _paragraphs(raw, doc_id):
         else:
             used[base] = 1
             pid = base
-        out.append({'paragraph_id': str(pid), 'text': text})
+        pg = _page_val(page)
+        if pg is None:
+            m = re.match(r'^(?:page|pg)[-_ ]?(\d+)(?:[-_ ]|\b)', str(pid), re.I)
+            if m:
+                pg = int(m.group(1)) if int(m.group(1)) > 0 else None
+        rec = {'paragraph_id': str(pid), 'text': text}
+        if pg is not None:
+            rec['page'] = pg
+        out.append(rec)
 
     if isinstance(raw, list):
         for item in raw:
             if isinstance(item, str):
                 add(None, item)
             elif isinstance(item, dict):
-                add(_pick(item, PARA_ID_KEYS), _para_text(item))
+                page = None
+                for pk in PAGE_KEYS:
+                    if pk in item:
+                        page = item.get(pk)
+                        break
+                add(_pick(item, PARA_ID_KEYS), _para_text(item), page)
     elif isinstance(raw, dict):
         for k, v in raw.items():
             if isinstance(v, str):
                 add(str(k), v)
             elif isinstance(v, dict):
-                add(str(k), _para_text(v))
+                page = None
+                for pk in PAGE_KEYS:
+                    if pk in v:
+                        page = v.get(pk)
+                        break
+                add(str(k), _para_text(v), page)
     return out
 
 
@@ -116,11 +162,18 @@ def _doc_from_obj(obj, default_id):
         if t:
             paras_raw = [{'paragraph_id': _pick(obj, PARA_ID_KEYS), 'text': t}]
     paras = _paragraphs(paras_raw, doc_id) if paras_raw is not None else []
+    notes, garbled = [], False
+    for p in paras:
+        q = _text_quality(p['text'])
+        if q:
+            notes.append(q)
+            garbled = True
+            break
     return {
         'source_document_id': str(doc_id), 'title': str(title),
         'study_id': str(meta.get('study_id') or meta.get('doi') or title or doc_id),
         'version': str(meta.get('version') or ''),
-        'meta': meta, 'paragraphs': paras, 'notes': [], 'needs_text': False,
+        'meta': meta, 'paragraphs': paras, 'notes': notes, 'needs_text': False, 'garbled': garbled,
     }
 
 
@@ -190,7 +243,7 @@ def load_file(path, forced_id=None):
                  'version': '', 'meta': {}, 'paragraphs': [], 'file': path.name,
                  'notes': [{'code': 'pdf_not_extracted',
                             'message': 'PDF needs text extraction with the environment PDF tool before ingest'}],
-                 'needs_text': True}]
+                 'needs_text': True, 'garbled': False}]
     docs = []
     if suffix == '.json':
         docs = docs_from_data(read_json(path), forced_id or stem)
@@ -206,25 +259,41 @@ def load_file(path, forced_id=None):
                 raise ValueError(f'bad JSONL line {n} in {path.name}: {exc}')
         docs = docs_from_data(items, forced_id or stem)
     else:
-        text = path.read_text('utf-8-sig', errors='replace')
-        title, body = '', []
-        for ln in text.splitlines():
-            s = ln.strip()
-            if s.startswith('#') and not title:
-                title = s.lstrip('#').strip()
-                continue
-            body.append(ln)
-        paras = []
-        for block in re.split(r'\n\s*\n', '\n'.join(body)):
-            t = ' '.join(x.strip() for x in block.splitlines() if x.strip())
-            if t:
-                paras.append(t)
-        if not paras:
-            paras = [x.strip() for x in body if x.strip()]
+        raw_text = path.read_text('utf-8-sig', errors='replace')
+        pages = raw_text.split('\f')
+        multi_page = len(pages) > 1
+        title = ''
+        items = []
+        for pno, page_text in enumerate(pages, 1):
+            body = []
+            for ln in page_text.splitlines():
+                s = ln.strip()
+                if s.startswith('#') and not title:
+                    title = s.lstrip('#').strip()
+                    continue
+                body.append(ln)
+            blocks = []
+            for block in re.split(r'\n\s*\n', '\n'.join(body)):
+                t = ' '.join(x.strip() for x in block.splitlines() if x.strip())
+                if t:
+                    blocks.append(t)
+            if not blocks:
+                blocks = [x.strip() for x in body if x.strip()]
+            for t in blocks:
+                items.append({'text': t, 'page': pno if multi_page else None})
+        paras = _paragraphs(items, forced_id or stem)
+        notes, garbled = [], False
+        if not paras and not raw_text.strip():
+            notes.append({'code': 'empty_document', 'message': 'file is empty or contains only whitespace'})
+        for p in paras:
+            q = _text_quality(p['text'])
+            if q:
+                notes.append(q)
+                garbled = True
+                break
         docs = [{'source_document_id': forced_id or stem, 'title': title, 'study_id': title or stem,
                  'version': '', 'meta': {},
-                 'paragraphs': _paragraphs([{'text': t} for t in paras], forced_id or stem),
-                 'notes': [], 'needs_text': False}]
+                 'paragraphs': paras, 'notes': notes, 'needs_text': False, 'garbled': garbled}]
     for d in docs:
         d['file'] = path.name
         if forced_id:
@@ -345,8 +414,13 @@ def load_corpus(workorder_path, wo, corpus_dir=None, extra_dir=None):
     def add(doc, source):
         doc.setdefault('file', '')
         doc.setdefault('notes', [])
+        doc.setdefault('garbled', False)
         if not doc.get('paragraphs') and not doc.get('needs_text'):
             warnings.append(f"document {doc['source_document_id']} has no paragraphs ({source})")
+            if not any(isinstance(n, dict) and n.get('code') == 'empty_document' for n in doc['notes']):
+                doc['notes'].append({'code': 'empty_document', 'message': 'no paragraphs loaded from this file'})
+        if doc.get('garbled'):
+            warnings.append(f"document {doc['source_document_id']} contains garbled or replacement characters ({source})")
         did = doc['source_document_id']
         if did in seen:
             prev = seen[did]
@@ -360,7 +434,21 @@ def load_corpus(workorder_path, wo, corpus_dir=None, extra_dir=None):
             doc['source_document_id'] = f'{did}-{n}'
             doc['notes'].append('renamed_duplicate_id')
             did = doc['source_document_id']
-        doc['content_sha1'] = _hash(doc)[:16]
+        h_full = _hash(doc)
+        if doc.get('paragraphs'):
+            for other in docs:
+                if other.get('paragraphs') and other.get('_full_hash') == h_full:
+                    warnings.append(f"document {did} has identical text to {other['source_document_id']}; "
+                                    'linked to the same study so it is handled as a duplicate copy')
+                    note = {'code': 'identical_content',
+                            'message': f"identical text content to {other['source_document_id']}"}
+                    if note not in doc['notes']:
+                        doc['notes'].append(note)
+                    if doc.get('study_id') != other.get('study_id'):
+                        doc['study_id'] = other.get('study_id')
+                    break
+        doc['_full_hash'] = h_full
+        doc['content_sha1'] = h_full[:16]
         seen[did] = doc
         docs.append(doc)
         if source:

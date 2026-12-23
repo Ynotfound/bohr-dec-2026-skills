@@ -56,13 +56,21 @@ def boundaries(text):
 
 def sentence_span(text, start, end, limit=300):
     a = start
-    while a > 0 and text[a - 1] not in _SENT_END:
-        if text[a - 1] == '.' and a >= 2 and text[a - 2].isdigit() and a < len(text) and text[a].isdigit():
-            a -= 1
-            continue
+    while a > 0:
+        ch = text[a - 1]
+        if ch in _SENT_END:
+            if ch == '.' and a >= 2 and text[a - 2].isdigit() and a < len(text) and text[a].isdigit():
+                a -= 1
+                continue
+            break
         a -= 1
     b = end
-    while b < len(text) and text[b] not in _SENT_END:
+    while b < len(text):
+        if text[b] in _SENT_END:
+            if text[b] == '.' and 0 < b < len(text) - 1 and text[b - 1].isdigit() and text[b + 1].isdigit():
+                b += 1
+                continue
+            break
         b += 1
     if b < len(text) and text[b] in '.!?。！？;；':
         b += 1
@@ -199,8 +207,13 @@ TARGET_FULL = [
     ('hexavalent chromium', 'cr6'), ('cr(vi)', 'cr6'), ('pb(ii)', 'pb2'), ('cd(ii)', 'cd2'), ('hg(ii)', 'hg2'),
     ('as(iii)', 'as3'), ('amoxicillin', 'amox'), ('ibuprofen', 'ibu'), ('diclofenac', 'dic'),
     ('nitrate', 'nitrate'), ('phosphate', 'phosphate'),
+    ('methyl red', 'mr'), ('brilliant green', 'bg'), ('eosin y', 'eosin_y'), ('sulfadiazine', 'sdz'),
+    ('norfloxacin', 'nor'), ('ofloxacin', 'ofl'), ('doxycycline', 'doxy'), ('atrazine', 'atr'),
+    ('carbamazepine', 'cbz'), ('2,4-dichlorophenol', '24dcp'),
     ('亚甲基蓝', 'mb'), ('甲基橙', 'mo'), ('罗丹明b', 'rhb'), ('刚果红', 'cr'), ('孔雀石绿', 'mg'),
     ('结晶紫', 'cv'), ('四环素', 'tc'), ('苯酚', 'phenol'), ('六价铬', 'cr6'),
+    ('甲基红', 'mr'), ('亮绿', 'bg'), ('磺胺嘧啶', 'sdz'), ('诺氟沙星', 'nor'), ('氧氟沙星', 'ofl'),
+    ('多西环素', 'doxy'), ('阿特拉津', 'atr'), ('卡马西平', 'cbz'), ('2,4-二氯酚', '24dcp'),
 ]
 TARGET_ABBR_RX = re.compile(r'(?<![A-Za-z])(MB|MO|RhB|CR|TC|BPA)(?![A-Za-z])')
 GENERIC_TARGET_RX = re.compile(
@@ -424,7 +437,8 @@ def _extract_temperature(paras, doc):
     return cells
 
 
-TIME_RX = re.compile(r'(\d+(?:\.\d+)?)\s*(?P<unit>min(?:ute)?s?|h|hrs?|hours?|s|secs?|seconds?)\b(?!\s*[-−⁻^]?\s*1)', re.I)
+TIME_RX = re.compile(r'(\d+(?:\.\d+)?)\s*(?P<unit>min(?:ute)?s?|h|hrs?|hours?|s|secs?|seconds?)\b'
+                     r'(?!\s*(?:\^\s*)?[-−⁻^]\s*(?:1|¹))', re.I)
 TIME_CTX = re.compile(r'\b(?:degrad\w*|remov\w*|adsorp\w*|irradiat\w*|illuminat\w*|reaction|experiment|contact|'
                       r'equilib\w*|photocatal\w*|treatment|exposed|stirred|incubat\w*|time)\b|光照|反应|降解|吸附|时间', re.I)
 
@@ -512,9 +526,10 @@ def _extract_mass(paras, doc):
 
 ENERGY_CUE = re.compile(r'\b(?:light|lamp|irradiat\w*|UV|visible|solar|sunlight|xenon|Xe\b|LED|halogen|mercury|'
                         r'dark|photo(?:cataly\w*)?)\b|光照|可见光|紫外|氙灯|太阳光|暗反应', re.I)
-LAMP_MAP = (('xenon', r'\b(?:xenon|Xe)\b'), ('mercury', r'mercury\s+(?:vapor\s+)?lamp|Hg\s+lamp'),
-            ('halogen', r'halogen'), ('led', r'\bLED\b'), ('solar', r'solar|sunlight|simulated\s+sun'),
-            ('uv', r'\bUV\b|ultraviolet'), ('visible', r'\bvisible\b'))
+LAMP_MAP = (('xenon', r'\b(?:xenon|Xe)\b|氙灯'), ('mercury', r'mercury\s+(?:vapor\s+)?lamp|Hg\s+lamp|汞灯'),
+            ('halogen', r'halogen|卤素灯'), ('led', r'\bLED\b|发光二极管'),
+            ('solar', r'solar|sunlight|simulated\s+sun|太阳光|模拟太阳'),
+            ('uv', r'\bUV\b|ultraviolet|紫外'), ('visible', r'\bvisible\b|可见光'))
 LAMP_LABEL = {'xenon': 'Xe lamp', 'mercury': 'mercury lamp', 'halogen': 'halogen lamp', 'led': 'LED',
               'solar': 'solar light', 'uv': 'UV', 'visible': 'visible light', 'dark': 'dark'}
 
@@ -573,12 +588,11 @@ def _extract_energy(paras, doc):
 PERCENT_RX = re.compile(r'(?P<q>≥|<=|≤|>|<|~|≈|about\s+|approximately\s+|up\s+to\s+)?(?P<num>\d+(?:\.\d+)?)\s*(?P<unit>%|percent\b)', re.I)
 EFF_CUE = re.compile(r'\b(?:efficiency|removal|degradation|degraded|degrade|decolo(?:u)?r\w*|discolou?r\w*|'
                      r'elimination|minerali[sz]ation|conversion|yield|inhibition)\b|(?:降解率|去除率|降解|去除|矿化率|转化率|产率|吸附率|抑制率)', re.I)
-RATE_SCI_RX = re.compile(r'(?P<num>\d+(?:\.\d+)?)\s*[×xX*]\s*10\s*(?:[-−–^]\s*)?\{?\s*(?P<exp>\d+)\s*\}?\s*'
-                         r'(?P<unit>(?:min|h|s)\s*[-−⁻^]?\s*1|min⁻¹|h⁻¹|s⁻¹)', re.I)
+RATE_UNIT = r'(?P<unit>(?:min|h|s)\s*(?:\^\s*)?[-−⁻^]\s*(?:1|¹)|(?:min|h|s)⁻¹|/\s*(?:min|h|s))'
+RATE_SCI_RX = re.compile(r'(?P<num>\d+(?:\.\d+)?)\s*[×xX*]\s*10\s*(?:[-−–^]\s*)?\{?\s*(?P<exp>\d+)\s*\}?\s*' + RATE_UNIT, re.I)
 RATE_PLAIN_RX = re.compile(r'(?<![A-Za-z])(?:k(?:_?app|_?obs)?\b|rate\s+constant|速率常数)\s*(?:\([^)]{0,30}\)\s*)?'
-                           r'(?:of|was|were|=|≈|~|:|about|approximately)?\s*(?P<num>\d+(?:\.\d+)?)\s*'
-                           r'(?P<unit>(?:min|h|s)\s*[-−⁻^]?\s*1|min⁻¹|h⁻¹|s⁻¹|/\s*(?:min|h|s))', re.I)
-RATE_CTX = re.compile(r'\b(?:rate\s+constant|kinetic|pseudo[- ]first[- ]order|apparent)\b|k\s*=', re.I)
+                           r'(?:k\s*)?(?:of|was|were|=|≈|~|:|about|approximately|为)?\s*(?P<num>\d+(?:\.\d+)?)\s*' + RATE_UNIT, re.I)
+RATE_CTX = re.compile(r'\b(?:rate\s+constant|kinetic|pseudo[- ]first[- ]order|apparent)\b|速率常数|k\s*=', re.I)
 CAP_RX = re.compile(r'(?:\bq(?:max|e|m)?\b|adsorption\s+capacity|uptake\s+capacity|equilibrium\s+capacity)'
                     r'[^.;\d]{0,25}(?P<num>\d+(?:\.\d+)?)\s*(?P<unit>mg\s*/\s*g|mg\s*g\s*[-−⁻^]?\s*1|mg\s*g⁻¹)', re.I)
 EXPLICIT_METRICS = [
@@ -827,21 +841,23 @@ CONC_CUE = re.compile(
     r'\b(?:in\s+conclusion|conclusions?|we\s+conclude|results?\s+(?:show|showed|indicate|indicated|demonstrate|demonstrated|'
     r'reveal|revealed|suggest|suggested)|findings?\s+(?:show|indicate|suggest|demonstrate)|overall|in\s+summary|'
     r'this\s+(?:study|work|paper)\s+(?:shows|demonstrates|confirms)|these\s+results?\s+(?:show|indicate|demonstrate|suggest)|'
-    r'confirm(?:s|ing)?\s+that)\b|表明|结果表明|说明|结论|综上|由此可见', re.I)
+    r'confirm(?:s|ing)?\s+that)\b|表明|结果表明|说明|结论|综上|总之|由此可见', re.I)
 POS_RX = re.compile(
     r'\b(?:effective(?:ly)?|efficient(?:ly)?|excellent|remarkable|promising|superior|outperform\w*|'
     r'significantly\s+higher|higher\s+than|greater\s+than|\bbest\b|optimal|enhanc\w+|improv\w+|increas\w+|'
     r'high(?:ly)?\s+(?:effective|efficient|removal|degradation|activity|efficiency)|successful(?:ly)?|'
-    r'strong\s+(?:activity|performance))\b|有效|高效|优异|显著提高|增强|优于|最佳', re.I)
+    r'strong\s+(?:activity|performance))\b|有效|高效|优异|显著提高|增强|优于|最佳|良好|出色|突出|高活性', re.I)
 NEG_RX = re.compile(
     r'\b(?:insufficient|ineffective|inefficient|poor(?:ly)?|unsatisfactory|limited\s+(?:efficiency|performance|activity|applicability)|'
     r'inferior|worse|much\s+lower|only\s+\d|failed\s+to|not\s+effective|not\s+suitable|unsuitable|negligible|'
     r'inhibit\w*|suppress\w*|(?:lower|decreas\w+|reduc\w+)\s+(?:efficiency|performance|activity|removal|degradation|yield|rate|conversion|capacity|uptake)|'
-    r'(?:significantly|markedly|much|considerably)\s+(?:lower|decreas\w+|reduc\w+))\b|不足|较差|不适用|显著降低|抑制|效果有限', re.I)
+    r'(?:significantly|markedly|much|considerably)\s+(?:lower|decreas\w+|reduc\w+))\b|不足|较差|不适用|显著降低|抑制|效果有限|'
+    r'仅为\s*\d|只有\s*\d|偏低|不理想|不适合|难以|不及', re.I)
 NEU_RX = re.compile(r'\b(?:no\s+(?:significant\s+)?(?:difference|effect|change)|no\s+improvement|similar(?:ly)?|'
                     r'comparable\s+(?:to|performance)|unchanged)\b|无显著差异|相当', re.I)
 STRONG_RX = re.compile(r'\b(?:significantly|markedly|substantially|dramatically|greatly|considerably|superior|outperform\w*|'
-                       r'excellent|remarkable|\bbest\b|optimal|only\s+\d+(?:\.\d+)?\s*%|insufficient|ineffective|failed|negligible)\b|显著|明显|优异', re.I)
+                       r'excellent|remarkable|\bbest\b|optimal|only\s+\d+(?:\.\d+)?\s*%|insufficient|ineffective|failed|negligible)\b|显著|明显|优异|'
+                       r'仅为|只有|大幅|极高', re.I)
 WEAK_RX = re.compile(r'\b(?:may|might|could|possibly|slightly|marginally|partially|tends?\s+to|seems?\s+to|appears?\s+to)\b|可能|略微|似乎', re.I)
 
 

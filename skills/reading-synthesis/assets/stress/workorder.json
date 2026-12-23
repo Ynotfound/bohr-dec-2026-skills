@@ -1,0 +1,22 @@
+{
+  "case_id": "stress-synthetic-001",
+  "task": "Synthetic stress case for the reading-synthesis skill: compare four fictional paper excerpts (one is an identical-content copy) with page locators, mixed Chinese/English text, unit normalization and a conclusion conflict. All documents are invented for self-testing and are not an official case.",
+  "corpus_dir": "corpus",
+  "fields": ["material", "pollutant", "dataset", "pH", "temperature", "dosage", "time", "metric", "value", "direction", "limitations", "cost"],
+  "output_contract": {
+    "case_id": "string",
+    "status": "string",
+    "comparison_matrix": "object",
+    "comparability": "object",
+    "conclusion_alignment": "object",
+    "conflicts": "array",
+    "synthesis": "object",
+    "evidence": "array",
+    "coverage": "object",
+    "divergences": "object",
+    "uncertainty": "array",
+    "human_review": "array"
+  },
+  "tolerances": {"relative": 0.10, "ph": 0.3, "temperature": 2.0},
+  "note": "Synthetic stress case authored for this skill; fictional papers and numbers, not an official case."
+}

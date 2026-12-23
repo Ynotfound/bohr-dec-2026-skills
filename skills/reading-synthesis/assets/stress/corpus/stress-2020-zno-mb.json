@@ -1,0 +1,13 @@
+{
+  "source_document_id": "stress-2020-zno-mb",
+  "title": "Photocatalytic degradation of methylene blue by ZnO nanoparticles (synthetic stress excerpt A)",
+  "study_id": "stress-zno-mb",
+  "version": "v1",
+  "paragraphs": [
+    {"paragraph_id": "p1", "page": 1, "text": "This study investigates the photocatalytic degradation of methylene blue (MB) using ZnO nanoparticles. ZnO nanoparticles were synthesized by a sol-gel method followed by calcination at 400 °C for 2 h."},
+    {"paragraph_id": "p2", "page": 2, "text": "All experiments used deionized water. The initial MB concentration was 10 mg/L, the ZnO dosage was 0.5 g/L and the pH was 7.0. Reaction tests were carried out at 25 °C for 120 min under a 300 W Xe lamp (n = 3)."},
+    {"paragraph_id": "p3", "page": 3, "text": "ZnO nanoparticles achieved a degradation efficiency of 90.0%, and the pseudo-first-order rate constant was 0.020 min^-1. In conclusion, ZnO nanoparticles achieved rapid MB degradation and were significantly higher than commercial TiO2 P25."},
+    {"paragraph_id": "p4", "page": 3, "text": "The estimated material cost is about 0.8 USD per batch. The main limitation is that the degradation activity decreased by 12% after four reuse cycles."}
+  ],
+  "note": "Fictional synthetic stress document; not a real paper."
+}

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from rs_io import load_all, read_json
 from rs_align import normalize_value, NUMERIC_FIELDS
+from rs_synth import compute_coverage, DIVERGENCE_DIMS
 
 VALID_PAIR = {'poolable', 'comparable_with_conditions', 'noncomparable', 'duplicate', 'insufficient_data'}
 VALID_TOPIC = {'consistent', 'partial', 'conflict', 'incomparable', 'single_study',
@@ -52,8 +53,9 @@ def verify_result(result, wo, docs, annotations_path=None):
                 cf_list.append(str(it.get('name') or it.get('field')))
     missing_cf = [k for k in cf_list if k not in result]
     chk('output_contract_fields_present', not missing_cf, 'missing: ' + ', '.join(missing_cf))
-    sections = ('comparison_matrix', 'comparability', 'conclusion_alignment', 'synthesis', 'evidence',
-                'uncertainty', 'human_review', 'change_records', 'field_definitions')
+    sections = ('comparison_matrix', 'comparability', 'conclusion_alignment', 'conflicts', 'synthesis', 'evidence',
+                'unreported', 'uncertainty', 'human_review', 'change_records', 'field_definitions', 'inputs',
+                'coverage', 'divergences', 'contract_mapping')
     missing_sec = [s for s in sections if s not in result]
     chk('canonical_sections_present', not missing_sec, 'missing: ' + ', '.join(missing_sec))
     gaps = result.get('contract_gaps') or []
@@ -87,6 +89,15 @@ def verify_result(result, wo, docs, annotations_path=None):
             continue
         if text[cs:ce] != q:
             bad_quote.append(f"{e.get('evidence_id')}: quote != text[char_start:char_end]")
+            continue
+        expected_page = None
+        if pid != '__title__':
+            for p in doc.get('paragraphs', []):
+                if p.get('paragraph_id') == pid:
+                    expected_page = p.get('page')
+                    break
+        if e.get('page') != expected_page:
+            bad_quote.append(f"{e.get('evidence_id')}: page {e.get('page')!r} != paragraph page {expected_page!r}")
     chk('evidence_quotes_verbatim', not bad_quote, '; '.join(bad_quote[:5]))
 
     # 3. curated annotations re-validated against corpus text
@@ -142,6 +153,8 @@ def verify_result(result, wo, docs, annotations_path=None):
                         cell_errors.append(f'{rid}.{col}: quote mismatch with evidence')
                     if ev.get('char_start') != c.get('char_start') or ev.get('char_end') != c.get('char_end'):
                         cell_errors.append(f'{rid}.{col}: offsets mismatch with evidence')
+                    if c.get('page') != ev.get('page'):
+                        cell_errors.append(f'{rid}.{col}: page mismatch with evidence')
             elif st == 'unreported':
                 n_unrep += 1
                 if c.get('value') is not None:
@@ -272,8 +285,20 @@ def verify_result(result, wo, docs, annotations_path=None):
         syn_errors.append('a paper claim is not marked is_inference=false')
     if any(i.get('is_inference') is not True for i in infs):
         syn_errors.append('a cross-document inference is not marked is_inference=true')
+    for c in claims:
+        eid = c.get('evidence_id')
+        if eid not in ev_by_id:
+            syn_errors.append(f"{c.get('claim_id')}: unknown evidence {eid}")
+            continue
+        ev = ev_by_id[eid]
+        if (ev.get('quote') != c.get('quote') or ev.get('source_document_id') != c.get('source_document_id')
+                or ev.get('paragraph_id') != c.get('paragraph_id') or ev.get('page') != c.get('page')):
+            syn_errors.append(f"{c.get('claim_id')}: claim locator differs from evidence record")
     for i in infs:
-        for eid in i.get('based_on') or []:
+        based = i.get('based_on') or []
+        if not based:
+            syn_errors.append(f"{i.get('inference_id')}: inference has no evidence reference")
+        for eid in based:
             if eid not in ev_by_id:
                 syn_errors.append(f"{i.get('inference_id')}: unknown evidence {eid}")
     for pe in syn.get('quantitative_synthesis', {}).get('pooled') or []:
@@ -311,6 +336,9 @@ def verify_result(result, wo, docs, annotations_path=None):
             if eid not in ev_by_id:
                 ca_errors.append(f"{t.get('topic')}: unknown evidence {eid}")
     for c in conflicts:
+        for eid in c.get('evidence_refs') or []:
+            if eid not in ev_by_id:
+                ca_errors.append(f"{c.get('conflict_id')}: unknown conflict evidence {eid}")
         if c.get('type') == 'conclusion_conflict':
             for at in c.get('attributions') or []:
                 for eid in at.get('evidence_refs') or []:
@@ -323,7 +351,113 @@ def verify_result(result, wo, docs, annotations_path=None):
                 elif not p.get('blocking') and not p.get('soft_divergent'):
                     # aligned pair with opposite polarities is allowed only if dataset/metric term etc. differ
                     pass
+                for key in ('a_evidence', 'b_evidence'):
+                    if pr.get(key) is not None and pr.get(key) not in ev_by_id:
+                        ca_errors.append(f"{c.get('conflict_id')}: unknown pair evidence {pr.get(key)}")
     chk('conclusion_alignment_consistent', not ca_errors, '; '.join(ca_errors[:6]))
+
+    # 9. coverage statistics recomputed from matrix/topics/inputs
+    cov_errors = []
+    try:
+        expected_cov = compute_coverage(result)
+        if result.get('coverage') != expected_cov:
+            cov_errors.append('coverage section differs from recomputation')
+    except Exception as exc:  # noqa: BLE001
+        cov_errors.append(f'coverage recompute failed: {exc}')
+    chk('coverage_matches_result', not cov_errors, '; '.join(cov_errors[:3]))
+
+    # 10. divergence summary consistent with comparability pairs
+    div = result.get('divergences') or {}
+    div_items = div.get('items') or []
+    div_errors = []
+    expected = set()
+    for p in pairs:
+        dims = p.get('dims') or {}
+        for dim in DIVERGENCE_DIMS:
+            dd = dims.get(dim)
+            if dd and dd.get('status') in ('divergent', 'conditional'):
+                expected.add((frozenset(p.get('docs') or []), dim))
+    got = set()
+    seen_div_ids = set()
+    for it in div_items:
+        did = it.get('divergence_id')
+        if did in seen_div_ids:
+            div_errors.append(f'duplicate divergence id {did}')
+        seen_div_ids.add(did)
+        dim = it.get('dimension')
+        if dim not in DIVERGENCE_DIMS:
+            div_errors.append(f'{did}: unknown dimension {dim!r}')
+        key = (frozenset(it.get('docs') or []), dim)
+        got.add(key)
+        pr = pair_map.get(key[0])
+        if pr is None:
+            div_errors.append(f'{did}: unknown pair')
+        else:
+            if pr.get('pair') != it.get('pair') or pr.get('status') != it.get('pair_status'):
+                div_errors.append(f'{did}: pair/status mismatch')
+            exp_sev = 'hard_blocking' if dim in ('task', 'target', 'metric_family', 'unit', 'dataset') else 'contextual'
+            if it.get('severity') != exp_sev:
+                div_errors.append(f'{did}: severity mismatch')
+        for eid in it.get('evidence_refs') or []:
+            if eid not in ev_by_id:
+                div_errors.append(f'{did}: unknown evidence {eid}')
+    if got != expected:
+        div_errors.append(f'divergence set mismatch: missing={len(expected - got)} extra={len(got - expected)}')
+    div_sum = div.get('summary') or {}
+    if div_sum.get('n_items') != len(div_items):
+        div_errors.append('summary n_items mismatch')
+    if div_sum.get('n_hard_blocking') != sum(1 for it in div_items if it.get('severity') == 'hard_blocking'):
+        div_errors.append('summary n_hard_blocking mismatch')
+    if div_sum.get('n_contextual') != sum(1 for it in div_items if it.get('severity') == 'contextual'):
+        div_errors.append('summary n_contextual mismatch')
+    if div_sum.get('n_pairs_with_divergence') != len({it.get('pair') for it in div_items}):
+        div_errors.append('summary n_pairs_with_divergence mismatch')
+    chk('divergences_consistent', not div_errors, '; '.join(div_errors[:6]))
+
+    # 11. optional update lineage partition
+    lin_errors = []
+    lin = result.get('update_lineage')
+    if lin is not None:
+        if not isinstance(lin, dict):
+            lin_errors.append('update_lineage is not an object')
+        else:
+            added = lin.get('added_documents')
+            removed = lin.get('removed_documents')
+            unchanged = lin.get('unchanged_documents')
+            changed = lin.get('changed_documents')
+            lists_ok = True
+            for key, val in (('added_documents', added), ('removed_documents', removed),
+                             ('unchanged_documents', unchanged), ('changed_documents', changed)):
+                if not isinstance(val, list):
+                    lin_errors.append(f'{key} must be a list')
+                    lists_ok = False
+            if lists_ok:
+                bad_changed = [c for c in changed if not isinstance(c, dict) or not c.get('source_document_id')]
+                if bad_changed:
+                    lin_errors.append('changed_documents entries need source_document_id')
+                    changed_ids = []
+                else:
+                    changed_ids = [c.get('source_document_id') for c in changed]
+                new_ids = set(docs_by_id.keys())
+                if set(added) | set(unchanged) | set(changed_ids) != new_ids:
+                    lin_errors.append('added+unchanged+changed do not equal current documents')
+                for name, group in (('added', added), ('unchanged', unchanged), ('removed', removed)):
+                    if len(set(group)) != len(group):
+                        lin_errors.append(f'{name}_documents contains duplicates')
+                for pid in list(added) + list(unchanged) + list(changed_ids):
+                    if pid in set(removed):
+                        lin_errors.append(f'{pid}: listed as removed and kept')
+                for c in changed:
+                    if isinstance(c, dict) and c.get('source_document_id'):
+                        if c.get('previous_sha1') == c.get('new_sha1'):
+                            lin_errors.append(f"{c.get('source_document_id')}: changed entry with identical sha1")
+                if lin.get('new_document_count') != len(new_ids):
+                    lin_errors.append('new_document_count mismatch')
+                prev_total = lin.get('previous_document_count')
+                if isinstance(prev_total, int) and prev_total != len(set(unchanged) | set(removed) | set(changed_ids)):
+                    lin_errors.append('previous_document_count mismatch')
+    chk('update_lineage_consistent', not lin_errors,
+        '; '.join(lin_errors[:6]) if lin_errors else ('no update lineage section' if lin is None else 'ok'))
 
     failed = [c for c in checks if not c['ok']]
     return {'ok': not failed, 'n_checks': len(checks), 'n_failed': len(failed),

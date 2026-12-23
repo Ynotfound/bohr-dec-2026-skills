@@ -1,4 +1,4 @@
 interface:
   display_name: "Reading Synthesis"
-  short_description: "Traceable multi-paper comparison matrix, comparability checks, conflict attribution and evidence locators"
-  default_prompt: "Use $reading-synthesis to compare the supplied papers field by field with exact source locators, check comparability before any pooling, explain conflicting conclusions, and write the result contract to the output path."
+  short_description: "Traceable multi-paper comparison matrix with page locators, comparability checks, coverage statistics, divergence report, conflict attribution and deterministic spot-checks"
+  default_prompt: "Use $reading-synthesis to compare the supplied papers field by field with exact source locators and page numbers, check comparability before any pooling, explain conflicting conclusions and divergences, report coverage and missing fields, and write the result contract to the output path."

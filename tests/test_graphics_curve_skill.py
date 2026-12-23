@@ -1,9 +1,15 @@
-'''Unit tests for the graphics-curve skill (Python standard library only).
+"""End-to-end tests for the graphics-curve skill.
+
+All charts used here are synthetic samples (虚构样例) rendered by the tiny PNG
+writer + bitmap font defined in this file, so the tests need only the Python
+standard library (no matplotlib, no Pillow, no network).
 
 Run from the repository root:
-    python -B -m unittest discover -s tests -p test_graphics_curve_skill.py -v
-'''
+    python -B -X utf8 -m unittest discover -s tests -p "test_graphics_curve_skill.py" -v
+"""
+import csv
 import json
+import math
 import os
 import shutil
 import struct
@@ -11,828 +17,740 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 import zlib
+from pathlib import Path
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SKILL_DIR = os.path.join(ROOT, 'skills', 'graphics-curve')
-SCRIPTS = os.path.join(SKILL_DIR, 'scripts')
-ASSETS = os.path.join(SKILL_DIR, 'assets')
-if SCRIPTS not in sys.path:
-    sys.path.insert(0, SCRIPTS)
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SKILL_DIR = Path(os.environ.get('GC_SKILL_DIR') or (REPO_ROOT / 'skills' / 'graphics-curve'))
+ROOT_ENTRY = SKILL_DIR / 'digitize.py'
+SCRIPTS_ENTRY = SKILL_DIR / 'scripts' / 'digitize.py'
 
-import curvelib
-import digitize
-import imgio
-import synthviz
+DARK = (30, 30, 30)
+TEXT = (45, 45, 45)
+GRID = (204, 204, 204)
+WHITE = (255, 255, 255)
 
-PNG_SIG = bytes([137, 80, 78, 71, 13, 10, 26, 10])
-
-
-def png_chunk(tag, data):
-    return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
-
-
-def make_png(w, h, bit_depth, color_type, raw_rows, palette=None, trns=None):
-    ihdr = struct.pack('>IIBBBBB', w, h, bit_depth, color_type, 0, 0, 0)
-    out = PNG_SIG + png_chunk(b'IHDR', ihdr)
-    if palette is not None:
-        out += png_chunk(b'PLTE', palette)
-    if trns is not None:
-        out += png_chunk(b'tRNS', trns)
-    raw = b''.join(bytes([0]) + r for r in raw_rows)
-    out += png_chunk(b'IDAT', zlib.compress(raw))
-    out += png_chunk(b'IEND', b'')
-    return out
-
-
-def tiny_gray_jpeg(level):
-    '''Build a minimal baseline 8x8 grey JPEG holding a single DC-only block.'''
-    dc = 8 * (int(level) - 128)
-    if dc == 0:
-        cat = 0
-        val = ''
-    else:
-        cat = abs(dc).bit_length()
-        v = dc if dc > 0 else dc + (1 << cat) - 1
-        val = format(v, '0%db' % cat)
-    bits = ('0' if cat == 0 else '1') + val + '0'
-    while len(bits) % 8:
-        bits += '1'
-    data = bytearray()
-    for i in range(0, len(bits), 8):
-        by = int(bits[i:i + 8], 2)
-        data.append(by)
-        if by == 0xFF:
-            data.append(0)
-
-    def seg(marker, payload):
-        return bytes([0xFF, marker]) + struct.pack('>H', len(payload) + 2) + payload
-
-    out = bytearray([0xFF, 0xD8])
-    out += seg(0xDB, bytes([0] + [1] * 64))
-    out += seg(0xC0, struct.pack('>BHHB', 8, 8, 8, 1) + bytes([1, 0x11, 0]))
-    out += seg(0xC4, bytes([0x00, 2] + [0] * 15 + [0x00, 10]))
-    out += seg(0xC4, bytes([0x10, 1] + [0] * 15 + [0x00]))
-    out += seg(0xDA, bytes([1, 1, 0x00, 0, 63, 0]))
-    out += bytes(data)
-    out += bytes([0xFF, 0xD9])
-    return bytes(out)
+FONT = {
+    ' ': ('00000',) * 7,
+    '0': ('01110', '10001', '10011', '10101', '11001', '10001', '01110'),
+    '1': ('00100', '01100', '00100', '00100', '00100', '00100', '01110'),
+    '2': ('01110', '10001', '00001', '00010', '00100', '01000', '11111'),
+    '3': ('11110', '00001', '00001', '01110', '00001', '00001', '11110'),
+    '4': ('00010', '00110', '01010', '10010', '11111', '00010', '00010'),
+    '5': ('11111', '10000', '11110', '00001', '00001', '10001', '01110'),
+    '6': ('00110', '01000', '10000', '11110', '10001', '10001', '01110'),
+    '7': ('11111', '00001', '00010', '00100', '01000', '01000', '01000'),
+    '8': ('01110', '10001', '10001', '01110', '10001', '10001', '01110'),
+    '9': ('01110', '10001', '10001', '01111', '00001', '00010', '01100'),
+    '.': ('00000', '00000', '00000', '00000', '00000', '01100', '01100'),
+    '-': ('00000', '00000', '00000', '11111', '00000', '00000', '00000'),
+    '(': ('00010', '00100', '01000', '01000', '01000', '00100', '00010'),
+    ')': ('01000', '00100', '00010', '00010', '00010', '00100', '01000'),
+    '%': ('11001', '11010', '00010', '00100', '01000', '01011', '10011'),
+    '/': ('00001', '00001', '00010', '00100', '01000', '10000', '10000'),
+    '#': ('11111', '11111', '11111', '11111', '11111', '11111', '11111'),
+    'A': ('01110', '10001', '10001', '11111', '10001', '10001', '10001'),
+    'B': ('11110', '10001', '10001', '11110', '10001', '10001', '11110'),
+    'C': ('01110', '10001', '10000', '10000', '10000', '10001', '01110'),
+    'D': ('11110', '10001', '10001', '10001', '10001', '10001', '11110'),
+    'E': ('11111', '10000', '10000', '11110', '10000', '10000', '11111'),
+    'F': ('11111', '10000', '10000', '11110', '10000', '10000', '10000'),
+    'G': ('01110', '10001', '10000', '10111', '10001', '10001', '01111'),
+    'H': ('10001', '10001', '10001', '11111', '10001', '10001', '10001'),
+    'I': ('01110', '00100', '00100', '00100', '00100', '00100', '01110'),
+    'J': ('00111', '00010', '00010', '00010', '00010', '10010', '01100'),
+    'K': ('10001', '10010', '10100', '11000', '10100', '10010', '10001'),
+    'L': ('10000', '10000', '10000', '10000', '10000', '10000', '11111'),
+    'M': ('10001', '11011', '10101', '10101', '10001', '10001', '10001'),
+    'N': ('10001', '11001', '10101', '10011', '10001', '10001', '10001'),
+    'O': ('01110', '10001', '10001', '10001', '10001', '10001', '01110'),
+    'P': ('11110', '10001', '10001', '11110', '10000', '10000', '10000'),
+    'Q': ('01110', '10001', '10001', '10001', '10101', '10010', '01101'),
+    'R': ('11110', '10001', '10001', '11110', '10100', '10010', '10001'),
+    'S': ('01111', '10000', '10000', '01110', '00001', '00001', '11110'),
+    'T': ('11111', '00100', '00100', '00100', '00100', '00100', '00100'),
+    'U': ('10001', '10001', '10001', '10001', '10001', '10001', '01110'),
+    'V': ('10001', '10001', '10001', '10001', '10001', '01010', '00100'),
+    'W': ('10001', '10001', '10001', '10101', '10101', '11011', '10001'),
+    'X': ('10001', '10001', '01010', '00100', '01010', '10001', '10001'),
+    'Y': ('10001', '10001', '01010', '00100', '00100', '00100', '00100'),
+    'Z': ('11111', '00001', '00010', '00100', '01000', '10000', '11111'),
+}
 
 
-class TestImageIO(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix='gc-img-')
+def hex_rgb(text):
+    text = text.lstrip('#')
+    return (int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16))
 
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_png_roundtrip_rgb(self):
-        cv = synthviz.Canvas(16, 12, (10, 20, 30))
-        cv.fill_rect(2, 2, 6, 6, (200, 30, 40))
-        data = synthviz.encode_png(16, 12, cv.buf)
-        w, h, rgb = imgio.decode_png(data)
-        self.assertEqual((w, h), (16, 12))
-        self.assertEqual(tuple(rgb[0:3]), (10, 20, 30))
-        j = 3 * (3 * w + 3)
-        self.assertEqual(tuple(rgb[j:j + 3]), (200, 30, 40))
-        path = os.path.join(self.tmp, 'a.png')
+class Canvas(object):
+    def __init__(self, w, h, bg=WHITE):
+        self.w = w
+        self.h = h
+        row = bytes(bg) * w
+        self.buf = [bytearray(row) for _ in range(h)]
+
+    def put(self, x, y, rgb):
+        if 0 <= x < self.w and 0 <= y < self.h:
+            i = 3 * x
+            self.buf[y][i:i + 3] = bytes(rgb)
+
+    def blend(self, x, y, rgb, t):
+        if 0 <= x < self.w and 0 <= y < self.h:
+            i = 3 * x
+            for k in range(3):
+                self.buf[y][i + k] = int(round(255 + (rgb[k] - 255) * t))
+
+    def fill_rect(self, x0, y0, x1, y1, rgb):
+        for y in range(max(0, y0), min(self.h - 1, y1) + 1):
+            for x in range(max(0, x0), min(self.w - 1, x1) + 1):
+                self.put(x, y, rgb)
+
+    def hline(self, x0, x1, y, rgb):
+        for x in range(x0, x1 + 1):
+            self.put(x, y, rgb)
+
+    def vline(self, x, y0, y1, rgb):
+        for y in range(y0, y1 + 1):
+            self.put(x, y, rgb)
+
+    def outline(self, x0, y0, x1, y1, rgb):
+        self.hline(x0, x1, y0, rgb)
+        self.hline(x0, x1, y1, rgb)
+        self.vline(x0, y0, y1, rgb)
+        self.vline(x1, y0, y1, rgb)
+
+    def write_png(self, path):
+        raw = bytearray()
+        for y in range(self.h):
+            raw.append(0)
+            raw.extend(self.buf[y])
+
+        def chunk(tag, data):
+            body = tag + data
+            return struct.pack('>I', len(data)) + body + struct.pack('>I', zlib.crc32(body) & 0xffffffff)
+
+        ihdr = struct.pack('>IIBBBBB', self.w, self.h, 8, 2, 0, 0, 0)
+        blob = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', ihdr)
+                + chunk(b'IDAT', zlib.compress(bytes(raw), 6)) + chunk(b'IEND', b''))
         with open(path, 'wb') as fh:
-            fh.write(data)
-        w2, h2, rgb2 = imgio.load_image(path, prefer_pil=False)
-        self.assertEqual((w2, h2), (16, 12))
-        self.assertEqual(bytes(rgb2), bytes(rgb))
-
-    def test_png_gray_palette_rgba_16bit(self):
-        g = make_png(4, 2, 8, 0, [bytes([0, 128, 255, 77]), bytes([10, 20, 30, 40])])
-        w, h, rgb = imgio.decode_png(g)
-        self.assertEqual((w, h), (4, 2))
-        self.assertEqual(tuple(rgb[0:3]), (0, 0, 0))
-        self.assertEqual(tuple(rgb[3:6]), (128, 128, 128))
-        self.assertEqual(tuple(rgb[6:9]), (255, 255, 255))
-        self.assertEqual(tuple(rgb[15:18]), (20, 20, 20))
-        pal = make_png(2, 1, 8, 3, [bytes([0, 1])], palette=bytes([255, 0, 0, 0, 255, 0]))
-        w, h, rgb = imgio.decode_png(pal)
-        self.assertEqual(tuple(rgb[0:3]), (255, 0, 0))
-        self.assertEqual(tuple(rgb[3:6]), (0, 255, 0))
-        rgba = make_png(1, 1, 8, 6, [bytes([255, 0, 0, 128])])
-        w, h, rgb = imgio.decode_png(rgba)
-        self.assertEqual(rgb[0], 255)
-        self.assertTrue(126 <= rgb[1] <= 129)
-        g16 = make_png(1, 1, 16, 0, [bytes([128, 0])])
-        w, h, rgb = imgio.decode_png(g16)
-        self.assertTrue(125 <= rgb[0] <= 130)
-        self.assertEqual(rgb[0], rgb[1])
-        self.assertEqual(rgb[1], rgb[2])
-
-    def test_jpeg_baseline_dc_only(self):
-        for level in (128, 200, 56):
-            data = tiny_gray_jpeg(level)
-            w, h, rgb = imgio.decode_jpeg(data)
-            self.assertEqual((w, h), (8, 8))
-            for j in range(0, 3 * w * h, 3):
-                for c in range(3):
-                    self.assertLessEqual(abs(rgb[j + c] - level), 1)
-
-    def test_jpeg_progressive_and_garbage_rejected(self):
-        prog = tiny_gray_jpeg(128).replace(bytes([0xFF, 0xC0]), bytes([0xFF, 0xC2]), 1)
-        with self.assertRaises(imgio.ImageError) as ctx:
-            imgio.decode_jpeg(prog)
-        self.assertIn('progressive', str(ctx.exception).lower())
-        with self.assertRaises(imgio.ImageError):
-            imgio.decode_jpeg(b'not a jpeg at all')
-        with self.assertRaises(imgio.ImageError):
-            imgio.decode_jpeg(b'')
-        with self.assertRaises(imgio.ImageError):
-            imgio.decode_png(PNG_SIG + b'junk')
-
-    def test_load_image_dispatch(self):
-        jp = os.path.join(self.tmp, 'tiny.jpg')
-        with open(jp, 'wb') as fh:
-            fh.write(tiny_gray_jpeg(200))
-        w, h, rgb = imgio.load_image(jp, prefer_pil=False)
-        self.assertEqual((w, h), (8, 8))
-        self.assertLessEqual(abs(rgb[0] - 200), 1)
-        with self.assertRaises(imgio.ImageError):
-            imgio.load_image(os.path.join(self.tmp, 'missing.png'), prefer_pil=False)
-        junk = os.path.join(self.tmp, 'junk.bin')
-        with open(junk, 'wb') as fh:
-            fh.write(b'GIF89a-bogus')
-        with self.assertRaises(imgio.ImageError):
-            imgio.load_image(junk, prefer_pil=False)
+            fh.write(blob)
 
 
-class TestMetaParsing(unittest.TestCase):
+def draw_text(cv, x, y, text, rgb=TEXT, anchor='left'):
+    s = str(text).upper()
+    width = len(s) * 6 - 1
+    if anchor == 'center':
+        x = x - width // 2
+    elif anchor == 'right':
+        x = x - width
+    for k, ch in enumerate(s):
+        glyph = FONT.get(ch, FONT['#'])
+        for ry in range(7):
+            row = glyph[ry]
+            for rx in range(5):
+                if row[rx] == '1':
+                    cv.put(x + k * 6 + rx, y + ry, rgb)
+
+
+def draw_legend(cv, lx, ly, items):
+    w = 104
+    h = 12 + 14 * len(items) + 4
+    cv.fill_rect(lx, ly, lx + w, ly + h, WHITE)
+    cv.outline(lx, ly, lx + w, ly + h, GRID)
+    for k, (name, rgb) in enumerate(items):
+        y = ly + 8 + 14 * k
+        cv.fill_rect(lx + 6, y, lx + 26, y + 3, rgb)
+        draw_text(cv, lx + 32, y - 2, name, TEXT, 'left')
+
+
+def tick_fmt(v):
+    return ('%g' % v)
+
+
+def build_line_chart(directory, yscale='linear', grid=False):
+    """Synthetic 2-series line chart (虚构样例). Returns a dict with paths and truth."""
+    w, h = 640, 420
+    left, right, top, bottom = 80, 600, 40, 350
+    cv = Canvas(w, h)
+    xlim = (0.0, 10.0)
+    if yscale == 'log':
+        ylim = (0.1, 100.0)
+        yticks = [0.1, 1.0, 10.0, 100.0]
+        minors = [dec * m for dec in (0.1, 1.0, 10.0) for m in range(2, 10)
+                  if ylim[0] < dec * m < ylim[1]]
+    else:
+        ylim = (0.0, 100.0)
+        yticks = [0.0, 20.0, 40.0, 60.0, 80.0, 100.0]
+        minors = []
+
+    def xpx(v):
+        return int(round(left + (v - xlim[0]) / (xlim[1] - xlim[0]) * (right - left)))
+
+    def ypx(v):
+        if yscale == 'log':
+            t = (math.log10(v) - math.log10(ylim[0])) / (math.log10(ylim[1]) - math.log10(ylim[0]))
+        else:
+            t = (v - ylim[0]) / (ylim[1] - ylim[0])
+        return int(round(bottom - t * (bottom - top)))
+
+    if grid:
+        for v in yticks:
+            y = ypx(v)
+            if top < y < bottom:
+                cv.hline(left + 1, right - 1, y, GRID)
+        for v in (0.0, 2.0, 4.0, 6.0, 8.0, 10.0):
+            x = xpx(v)
+            if left < x < right:
+                cv.vline(x, top + 1, bottom - 1, GRID)
+    cv.outline(left, top, right, bottom, DARK)
+    for v in (0.0, 2.0, 4.0, 6.0, 8.0, 10.0):
+        x = xpx(v)
+        cv.vline(x, bottom + 1, bottom + 5, DARK)
+        draw_text(cv, x, bottom + 10, tick_fmt(v), TEXT, 'center')
+    for v in yticks:
+        y = ypx(v)
+        cv.hline(left - 5, left - 1, y, DARK)
+        draw_text(cv, left - 10, y - 3, tick_fmt(v), TEXT, 'right')
+    for v in minors:
+        y = ypx(v)
+        cv.hline(left - 3, left - 1, y, DARK)
+    if yscale == 'log':
+        series = [('Control', '#1f77b4', lambda x: 0.4 * math.exp(0.38 * x)),
+                  ('Catalyst', '#d62728', lambda x: 0.25 * math.exp(0.5 * x))]
+    else:
+        series = [('Control', '#1f77b4', lambda x: 20.0 + 18.0 * math.sin(x / 2.0) + 2.5 * x),
+                  ('Catalyst', '#d62728', lambda x: 70.0 - 3.0 * x + 6.0 * math.cos(x / 1.5))]
+    for name, color, fn in series:
+        rgb = hex_rgb(color)
+        prev = None
+        for x in range(left + 2, right - 1):
+            xv = xlim[0] + (x - left) / float(right - left) * (xlim[1] - xlim[0])
+            y = ypx(fn(xv))
+            lo, hi = (y, y) if prev is None else (min(prev, y), max(prev, y))
+            for yy in range(max(top + 2, lo - 1), min(bottom - 2, hi + 1) + 1):
+                cv.put(x, yy, rgb)
+            for yy in (lo - 2, hi + 2):
+                if top + 1 < yy < bottom - 1:
+                    cv.blend(x, yy, rgb, 0.45)
+            prev = y
+    draw_legend(cv, 90, 48, [(name, hex_rgb(color)) for name, color, _ in series])
+    draw_text(cv, (left + right) // 2, 16, 'SYNTH LINE', TEXT, 'center')
+    draw_text(cv, (left + right) // 2, bottom + 28, 'TIME (S)', TEXT, 'center')
+    draw_text(cv, 6, (top + bottom) // 2 - 14, 'RATE (A.U.)', TEXT, 'left')
+    img = os.path.join(directory, 'chart.png')
+    cv.write_png(img)
+    meta = {
+        'case_id': 'synth-line-' + yscale + ('-grid' if grid else ''),
+        'title': 'SYNTH LINE',
+        'x_axis': {'label': 'Time (s)', 'scale': 'linear', 'ticks': [0, 2, 4, 6, 8, 10], 'range': [0, 10]},
+        'y_axis': {'label': 'Rate (a.u.)', 'scale': yscale, 'ticks': yticks, 'range': list(ylim)},
+        'series': [{'name': name, 'color': color, 'type': 'line'} for name, color, _ in series],
+    }
+    xs = [i * 10.0 / 40 for i in range(41)]
+    truth = {'kind': 'line', 'yscale': yscale, 'ylim': ylim, 'xlim': xlim,
+             'series': [{'name': name, 'points': [(x, fn(x)) for x in xs]} for name, _, fn in series]}
+    with open(os.path.join(directory, 'meta.json'), 'w', encoding='utf-8') as fh:
+        json.dump(meta, fh, ensure_ascii=False, indent=2)
+    return {'id': 'line-' + yscale + ('-grid' if grid else ''), 'dir': directory, 'image': img,
+            'meta': os.path.join(directory, 'meta.json'), 'truth': truth}
+
+
+BAR_VALUES = [('Yield-A', '#2ca02c', [12.0, 18.0, 9.0, 22.0, 15.0]),
+              ('Yield-B', '#9467bd', [8.0, 14.0, 16.0, 10.0, 19.0])]
+
+
+def build_bar_chart(directory):
+    """Synthetic grouped vertical bar chart with a legend overlapping bar columns (虚构样例)."""
+    w, h = 800, 500
+    left, right, top, bottom = 90, 740, 50, 420
+    cv = Canvas(w, h)
+    xlim = (-0.5, 4.5)
+    ylim = (0.0, 25.0)
+    cats = ['A', 'B', 'C', 'D', 'E']
+    yticks = [0.0, 5.0, 10.0, 15.0, 20.0, 25.0]
+
+    def xpx(v):
+        return int(round(left + (v - xlim[0]) / (xlim[1] - xlim[0]) * (right - left)))
+
+    def ypx(v):
+        return int(round(bottom - (v - ylim[0]) / (ylim[1] - ylim[0]) * (bottom - top)))
+
+    cv.outline(left, top, right, bottom, DARK)
+    for i, cat in enumerate(cats):
+        x = xpx(float(i))
+        cv.vline(x, bottom + 1, bottom + 5, DARK)
+        draw_text(cv, x, bottom + 10, cat, TEXT, 'center')
+    for v in yticks:
+        y = ypx(v)
+        cv.hline(left - 5, left - 1, y, DARK)
+        draw_text(cv, left - 10, y - 3, tick_fmt(v), TEXT, 'right')
+    width_px = int(round(0.36 / (xlim[1] - xlim[0]) * (right - left)))
+    for k, (name, color, vals) in enumerate(BAR_VALUES):
+        rgb = hex_rgb(color)
+        off = -0.18 if k == 0 else 0.18
+        for i, v in enumerate(vals):
+            cx = left + (i + 0.5 + off) / (xlim[1] - xlim[0]) * (right - left)
+            x0 = int(round(cx - width_px / 2.0))
+            y0 = ypx(v)
+            cv.fill_rect(x0, y0, x0 + width_px - 1, bottom - 1, rgb)
+    draw_legend(cv, 620, 58, [(name, hex_rgb(color)) for name, color, _ in BAR_VALUES])
+    draw_text(cv, (left + right) // 2, 18, 'SYNTH BAR', TEXT, 'center')
+    draw_text(cv, (left + right) // 2, bottom + 30, 'BATCH', TEXT, 'center')
+    draw_text(cv, 6, (top + bottom) // 2 - 14, 'YIELD (%)', TEXT, 'left')
+    img = os.path.join(directory, 'chart.png')
+    cv.write_png(img)
+    meta = {
+        'case_id': 'synth-bar-linear',
+        'title': 'SYNTH BAR',
+        'x_axis': {'label': 'Batch', 'scale': 'linear', 'ticks': [0, 1, 2, 3, 4],
+                   'tick_labels': cats, 'range': list(xlim)},
+        'y_axis': {'label': 'Yield (%)', 'scale': 'linear', 'ticks': yticks, 'range': list(ylim)},
+        'series': [{'name': name, 'color': color, 'type': 'bar'} for name, color, _ in BAR_VALUES],
+    }
+    truth = {'kind': 'bar', 'xlim': xlim, 'ylim': ylim,
+             'series': [{'name': name, 'points': [(float(i), v) for i, v in enumerate(vals)]}
+                        for name, _, vals in BAR_VALUES]}
+    with open(os.path.join(directory, 'meta.json'), 'w', encoding='utf-8') as fh:
+        json.dump(meta, fh, ensure_ascii=False, indent=2)
+    return {'id': 'bar-linear', 'dir': directory, 'image': img,
+            'meta': os.path.join(directory, 'meta.json'), 'truth': truth}
+
+
+def run_cli(args, cwd, env=None):
+    cmd = [sys.executable, '-B', '-X', 'utf8'] + [str(a) for a in args]
+    e = dict(os.environ)
+    e.pop('GC_INPUT_DIR', None)
+    e.pop('GC_OUTPUT_DIR', None)
+    if env:
+        e.update(env)
+    return subprocess.run(cmd, cwd=str(cwd), env=e, capture_output=True, text=True,
+                          encoding='utf-8', errors='replace')
+
+
+def load_json(path):
+    with open(path, 'r', encoding='utf-8') as fh:
+        return json.load(fh)
+
+
+def save_json(path, obj):
+    with open(path, 'w', encoding='utf-8') as fh:
+        json.dump(obj, fh, ensure_ascii=False, indent=2)
+
+
+def read_rows(path):
+    with open(path, 'r', encoding='utf-8', newline='') as fh:
+        rows = list(csv.reader(fh))
+    return rows
+
+
+def rows_by_series(rows):
+    header, body = rows[0], rows[1:]
+    out = {}
+    for r in body:
+        out.setdefault(r[0], []).append((float(r[1]), float(r[2])))
+    return header, out
+
+
+def norm_y(truth, y):
+    lo, hi = truth['ylim']
+    if truth.get('yscale') == 'log':
+        return (math.log10(y) - math.log10(lo)) / (math.log10(hi) - math.log10(lo))
+    return (y - lo) / (hi - lo)
+
+
+def accuracy_report(truth, series_rows):
+    """Worst normalized deviation, coverage and per-series details."""
+    report = []
+    for s in truth['series']:
+        pts = s['points']
+        rec = series_rows.get(s['name'], [])
+        xs = [p[0] for p in pts]
+        dx = (xs[-1] - xs[0]) / max(1, len(xs) - 1)
+        tol_x = 0.35 * dx if truth['kind'] == 'line' else 0.25
+        errs = []
+        matched = 0
+        for x, y in pts:
+            cand = [r for r in rec if abs(r[0] - x) <= tol_x]
+            if not cand:
+                continue
+            r = min(cand, key=lambda r: abs(r[0] - x))
+            matched += 1
+            errs.append(abs(norm_y(truth, r[1]) - norm_y(truth, y)))
+        report.append({'name': s['name'], 'n_rec': len(rec), 'n_true': len(pts),
+                       'coverage': matched / float(len(pts)),
+                       'max_err': max(errs) if errs else 1.0,
+                       'mean_err': sum(errs) / len(errs) if errs else 1.0})
+    return report
+
+
+def svg_info(path):
+    root = ET.parse(str(path)).getroot()
+
+    def local(tag):
+        return tag.split('}')[-1]
+
+    texts = [''.join(el.itertext()).strip() for el in root.iter() if local(el.tag) == 'text']
+    series_pts = {}
+    series_bars = {}
+    for el in root.iter():
+        name = el.get('data-series')
+        if name is None:
+            continue
+        if local(el.tag) == 'polyline':
+            series_pts[name] = len((el.get('points') or '').split())
+        elif local(el.tag) == 'rect':
+            series_bars[name] = series_bars.get(name, 0) + 1
+    raw = Path(path).read_text(encoding='utf-8')
+    return {'root': root, 'texts': texts, 'series_pts': series_pts, 'series_bars': series_bars,
+            'raw': raw, 'tags': [local(el.tag) for el in root.iter()]}
+
+
+class GraphicsCurveTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.specs = curvelib._load_json(os.path.join(ASSETS, 'demo_specs.json'))['cases']
-
-    def test_parse_color_variants(self):
-        pc = curvelib.parse_color
-        self.assertEqual(pc('#1f77b4'), (31, 119, 180))
-        self.assertEqual(pc('1F77B4'), (31, 119, 180))
-        self.assertEqual(pc('#f00'), (255, 0, 0))
-        self.assertEqual(pc('tab:blue'), (31, 119, 180))
-        self.assertEqual(pc('c1'), (255, 127, 14))
-        self.assertEqual(pc('rgb(10, 20, 30)'), (10, 20, 30))
-        self.assertEqual(pc('rgba(255, 0, 0, 1)'), (255, 0, 0))
-        self.assertEqual(pc([0.5, 0.0, 1.0]), (128, 0, 255))
-        self.assertEqual(pc([10, 20, 30]), (10, 20, 30))
-        self.assertEqual(pc({'r': 1, 'g': 2, 'b': 3}), (1, 2, 3))
-        self.assertEqual(pc({'hex': '#010203'}), (1, 2, 3))
-        self.assertEqual(pc('\u7ea2\u8272'), (255, 0, 0))
-        self.assertEqual(pc('0x112233'), (17, 34, 51))
-        self.assertIsNone(pc('definitely-not-a-color'))
-        self.assertIsNone(pc(None))
-
-    def test_parse_number_variants(self):
-        pn = curvelib.parse_number
-        self.assertAlmostEqual(pn('0.5'), 0.5)
-        self.assertAlmostEqual(pn('1,200'), 1200.0)
-        self.assertAlmostEqual(pn('\u22125'), -5.0)
-        self.assertAlmostEqual(pn('50%'), 50.0)
-        self.assertAlmostEqual(pn('10^2'), 100.0)
-        self.assertAlmostEqual(pn('2*10^3'), 2000.0)
-        self.assertAlmostEqual(pn('2\u00d710\u00b3'), 2000.0)
-        self.assertAlmostEqual(pn('1.5e-5'), 1.5e-5)
-        self.assertAlmostEqual(pn(7), 7.0)
-        self.assertIsNone(pn(True))
-        self.assertIsNone(pn('abc'))
-        self.assertIsNone(pn(float('nan')))
-
-    def test_classify_scale_tokens(self):
-        cs = curvelib.classify_scale
-        self.assertEqual(cs('log'), 'log')
-        self.assertEqual(cs('\u5bf9\u6570'), 'log')
-        self.assertEqual(cs('Logarithmic'), 'log')
-        self.assertEqual(cs({'log': True}), 'log')
-        self.assertEqual(cs(True), 'log')
-        self.assertEqual(cs('linear'), 'linear')
-        self.assertEqual(cs(None, '', fallback='linear'), 'linear')
-        self.assertEqual(cs('\u9ad8\u5ea6\u6bd4\u4f8b', '', is_y=True), 'height_ratio')
-        self.assertEqual(cs('height_ratio', '', is_y=True), 'height_ratio')
-        self.assertEqual(cs('percent', '', is_y=True), 'height_ratio')
-        self.assertEqual(cs(None, 'Recovery ratio of maximum', is_y=True), 'height_ratio')
-        self.assertEqual(cs('\u9ad8\u5ea6\u6bd4\u4f8b', '', is_y=False), 'linear')
-
-    def test_parse_meta_english(self):
-        meta = synthviz.make_meta(self.specs[0])
-        spec = curvelib.parse_meta(meta)
-        self.assertEqual(spec['case_id'], 'demo-logline')
-        self.assertEqual(spec['title'], 'SYNTHETIC DECAY')
-        self.assertEqual(spec['x']['values'], [0.0, 2.0, 4.0, 6.0, 8.0, 10.0])
-        self.assertEqual(spec['x']['scale'], 'linear')
-        self.assertEqual(spec['y']['scale'], 'log')
-        self.assertEqual(spec['y']['values'], [0.1, 1.0, 10.0, 100.0])
-        self.assertEqual([s['name'] for s in spec['series']], ['Control', 'Catalyst'])
-        self.assertEqual(spec['series'][0]['color'], (31, 119, 180))
-        self.assertEqual(spec['series'][1]['color'], (214, 39, 40))
-        self.assertEqual([s['kind'] for s in spec['series']], ['line', 'line'])
-
-    def test_parse_meta_chinese(self):
-        meta = synthviz.make_meta(self.specs[2])
-        spec = curvelib.parse_meta(meta)
-        self.assertEqual(spec['case_id'], 'demo-bars')
-        self.assertEqual(spec['x']['values'], [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
-        self.assertEqual(spec['y']['scale'], 'height_ratio')
-        self.assertTrue(spec['y']['percent'])
-        self.assertEqual(spec['y']['factor'], 100.0)
-        self.assertEqual(spec['y']['values'], [])
-        self.assertEqual([s['name'] for s in spec['series']], ['Yield-A', 'Yield-B'])
-        self.assertEqual([s['kind'] for s in spec['series']], ['bar', 'bar'])
-        self.assertEqual(spec['series'][1]['color'], (148, 103, 189))
-
-    def test_parse_meta_aliases_lenient(self):
-        meta = {
-            'title': 'Alias Test',
-            'xAxis': {'label': 'X', 'type': 'linear',
-                      'ticks': [{'value': 0, 'label': '0', 'px': 50}, {'value': 10, 'label': '10', 'px': 250}]},
-            'yAxis': {'label': 'Y', 'type': '\u5bf9\u6570', 'ticks': [0.1, 1, 10]},
-            'seriesInfo': [{'name': 'S1', 'colour': 'rgb(0, 128, 255)'}, ['S2', '#ff0000']],
-        }
-        spec = curvelib.parse_meta(meta)
-        self.assertEqual(spec['x']['values'], [0.0, 10.0])
-        self.assertEqual(spec['x']['tick_px'], [50.0, 250.0])
-        self.assertEqual(spec['x']['labels'], ['0', '10'])
-        self.assertEqual(spec['y']['scale'], 'log')
-        self.assertEqual(spec['y']['values'], [0.1, 1.0, 10.0])
-        self.assertEqual([s['name'] for s in spec['series']], ['S1', 'S2'])
-        self.assertEqual(spec['series'][0]['color'], (0, 128, 255))
-        self.assertEqual(spec['series'][1]['color'], (255, 0, 0))
-
-    def test_parse_plot_box_forms_and_override(self):
-        self.assertEqual(curvelib.parse_plot_box({'plot_box': [100, 50, 500, 350]}, 600, 400), [100, 50, 500, 350])
-        frac = curvelib.parse_plot_box({'plot_box': [0.1, 0.1, 0.9, 0.9]}, 600, 400)
-        for got, want in zip(frac, [60.0, 40.0, 540.0, 360.0]):
-            self.assertAlmostEqual(got, want, places=6)
-        area = curvelib.parse_plot_box({'plotArea': {'left': 80, 'top': 40, 'width': 400, 'height': 300}}, 600, 400)
-        self.assertEqual(area, [80.0, 40.0, 480.0, 340.0])
-        self.assertIsNone(curvelib.parse_plot_box({'plot_box': [0, 0, 2, 2]}, 600, 400))
-        self.assertIsNone(curvelib.parse_plot_box({}, 600, 400))
-        base = {'x_axis': {'ticks': [0, 1, 2], 'scale': 'linear'},
-                'series': [{'name': 'A', 'color': '#ff0000', 'type': 'line'}]}
-        over = curvelib.apply_override(base, {'x': {'ticks': [0, 5, 10], 'tick_labels': ['a', 'b', 'c']},
-                                              'plot_box': [10, 20, 110, 120],
-                                              'series': {'A': {'color': '#00ff00'}}})
-        spec = curvelib.parse_meta(over)
-        self.assertEqual(spec['x']['values'], [0.0, 5.0, 10.0])
-        self.assertEqual(spec['x']['labels'], ['a', 'b', 'c'])
-        self.assertEqual(spec['series'][0]['color'], (0, 255, 0))
-        self.assertEqual(curvelib.parse_plot_box(over, 200, 200), [10, 20, 110, 120])
-
-    def test_axes_list_string_ticks_and_pool(self):
-        meta = {
-            'case_id': 'variant-1', 'title': 'Variant', 'chart_type': 'bar',
-            'axes': [
-                {'name': 'x', 'scale': 'linear', 'ticks': '0, 1, 2, 3',
-                 'tick_labels': ['A', 'B', 'C', 'D']},
-                {'name': 'y', 'transform': 'log2', 'range': '0.25 to 16',
-                 'ticks': {'values': [0.25, 1, 4, 16], 'labels': ['0.25', '1', '4', '16']}},
-            ],
-            'colors': ['#1f77b4', '#d62728'],
-            'series': [{'name': 'S1'}, {'name': 'S2'}],
-        }
-        spec = curvelib.parse_meta(meta)
-        self.assertEqual(spec['x']['values'], [0.0, 1.0, 2.0, 3.0])
-        self.assertEqual(spec['x']['labels'], ['A', 'B', 'C', 'D'])
-        self.assertEqual(spec['y']['scale'], 'log2')
-        self.assertEqual(spec['y']['values'], [0.25, 1.0, 4.0, 16.0])
-        self.assertEqual(spec['y']['vmin'], 0.25)
-        self.assertEqual(spec['y']['vmax'], 16.0)
-        self.assertEqual([s['color'] for s in spec['series']], [(31, 119, 180), (214, 39, 40)])
-        self.assertEqual([s['kind'] for s in spec['series']], ['bar', 'bar'])
-
-    def test_categorical_ordinal_and_scale_aliases(self):
-        cs = curvelib.classify_scale
-        self.assertEqual(cs('log2'), 'log2')
-        self.assertEqual(cs('Log2'), 'log2')
-        self.assertEqual(cs({'transform': 'log2'}), 'log2')
-        self.assertEqual(cs('ln'), 'ln')
-        self.assertEqual(cs('natural log'), 'ln')
-        self.assertEqual(cs('自然对数'), 'ln')
-        self.assertEqual(cs({'transform': 'ln'}, '', is_y=True), 'ln')
-        self.assertEqual(cs(None, '以2为底的对数', is_y=True), 'log2')
-        self.assertEqual(cs('normal'), 'linear')
-        self.assertEqual(cs('normal', '', is_y=True), 'linear')
-        meta = {'x_axis': {'ticks': ['Jan', 'Feb', 'Mar']},
-                'y_axis': {'range': '0-10', 'scale': 'normal'},
-                'series': [{'name': 'S', 'color': '#123456', 'type': 'line'}]}
-        spec = curvelib.parse_meta(meta)
-        self.assertEqual(spec['x']['values'], [0.0, 1.0, 2.0])
-        self.assertEqual(spec['x']['labels'], ['Jan', 'Feb', 'Mar'])
-        self.assertIn('categorical', spec['x']['note'])
-        self.assertEqual(spec['y']['scale'], 'linear')
-        self.assertEqual((spec['y']['vmin'], spec['y']['vmax']), (0.0, 10.0))
-        self.assertEqual(spec['series'][0]['kind'], 'line')
-
-    def test_axes_dict_palette_and_range_dict(self):
-        meta = {
-            'axes': {'x': {'scale': 'linear', 'ticks': [0, 10]},
-                     'y': {'scale': 'height_ratio', 'percent': True,
-                           'range': {'min': 0, 'max': 100}}},
-            'palette': {'A': '#00ff00'},
-            'series': [{'name': 'A'}, {'name': 'B', 'color': '#0000ff', 'type': 'bar'}],
-        }
-        spec = curvelib.parse_meta(meta)
-        self.assertEqual(spec['x']['values'], [0.0, 10.0])
-        self.assertEqual(spec['y']['scale'], 'height_ratio')
-        self.assertEqual((spec['y']['vmin'], spec['y']['vmax']), (0.0, 100.0))
-        self.assertTrue(spec['y']['percent'])
-        self.assertEqual(spec['series'][0]['color'], (0, 255, 0))
-        self.assertEqual(spec['series'][1]['color'], (0, 0, 255))
-        self.assertEqual([s['kind'] for s in spec['series']], ['line', 'bar'])
-
-
-class TestCalibration(unittest.TestCase):
-    FRAME = {'top': 40.0, 'bottom': 340.0, 'left': 50.0, 'right': 450.0,
-             'has_top': True, 'has_right': True, 'mode': 'box'}
-
-    def _axis(self, scale='linear', values=None, labels=None, tick_px=None, vmin=None, vmax=None,
-              percent=False, factor=1.0):
-        return {'scale': scale, 'values': list(values or []), 'labels': labels, 'tick_px': tick_px,
-                'vmin': vmin, 'vmax': vmax, 'percent': percent, 'factor': factor}
-
-    def test_fit_detected_ticks_linear_and_subset(self):
-        axis = self._axis(values=[0, 2, 4, 6, 8])
-        warns = []
-        det = [52.0, 152.0, 252.0, 352.0, 452.0]
-        cal = curvelib.fit_calibration(axis, det, self.FRAME, False, warns, 'x')
-        self.assertEqual(cal['method'], 'detected_ticks')
-        self.assertEqual(cal['n_ticks'], 5)
-        self.assertLess(cal['resid_px'], 1e-6)
-        self.assertAlmostEqual(curvelib.cal_px_to_val(cal, 52.0), 0.0, places=6)
-        self.assertAlmostEqual(curvelib.cal_px_to_val(cal, 252.0), 4.0, places=6)
-        self.assertAlmostEqual(curvelib.cal_val_to_px(cal, 6.0), 352.0, places=6)
-        self.assertEqual(warns, [])
-        det2 = [52.0, 102.0, 152.0, 202.0, 252.0, 302.0, 352.0, 402.0, 452.0]
-        cal2 = curvelib.fit_calibration(axis, det2, self.FRAME, False, warns, 'x')
-        self.assertEqual(cal2['method'], 'detected_ticks')
-        self.assertEqual(cal2['n_ticks'], 5)
-        self.assertAlmostEqual(curvelib.cal_px_to_val(cal2, 152.0), 2.0, places=6)
-        self.assertAlmostEqual(curvelib.cal_px_to_val(cal2, 452.0), 8.0, places=6)
-
-    def test_fit_log_and_meta_tick_px(self):
-        axis = self._axis(scale='log', values=[0.1, 1, 10, 100])
-        warns = []
-        det = [400.0, 300.0, 200.0, 100.0]
-        cal = curvelib.fit_calibration(axis, det, self.FRAME, True, warns, 'y')
-        self.assertEqual(cal['method'], 'detected_ticks')
-        self.assertEqual(cal['transform'], 'log')
-        self.assertEqual(cal['n_ticks'], 4)
-        self.assertAlmostEqual(curvelib.cal_px_to_val(cal, 250.0), 10.0 ** 0.5, places=6)
-        self.assertAlmostEqual(curvelib.cal_px_to_val(cal, 100.0), 100.0, places=6)
-        self.assertAlmostEqual(curvelib.cal_val_to_px(cal, 1.0), 300.0, places=6)
-        axis2 = self._axis(scale='log', values=[0.1, 1, 10, 100], tick_px=[400.0, 300.0, 200.0, 100.0])
-        cal2 = curvelib.fit_calibration(axis2, [], self.FRAME, True, [], 'y')
-        self.assertEqual(cal2['method'], 'meta_tick_px')
-        self.assertAlmostEqual(curvelib.cal_px_to_val(cal2, 250.0), 10.0 ** 0.5, places=6)
-
-    def test_height_ratio_frame_range_and_fallback(self):
-        warns = []
-        axis = self._axis(scale='height_ratio', percent=True, factor=100.0)
-        cal = curvelib.fit_calibration(axis, [], self.FRAME, True, warns, 'y')
-        self.assertEqual(cal['method'], 'frame_height_ratio')
-        self.assertAlmostEqual(curvelib.cal_px_to_val(cal, 340.0), 0.0, places=6)
-        self.assertAlmostEqual(curvelib.cal_px_to_val(cal, 40.0), 100.0, places=6)
-        self.assertAlmostEqual(curvelib.cal_px_to_val(cal, 190.0), 50.0, places=6)
-        self.assertTrue(warns)
-        warns3 = []
-        cal3 = curvelib.fit_calibration(self._axis(vmin=10.0, vmax=30.0), [], self.FRAME, True, warns3, 'y')
-        self.assertEqual(cal3['method'], 'frame_range')
-        self.assertAlmostEqual(curvelib.cal_px_to_val(cal3, 340.0), 10.0, places=6)
-        self.assertAlmostEqual(curvelib.cal_px_to_val(cal3, 40.0), 30.0, places=6)
-        self.assertAlmostEqual(curvelib.cal_px_to_val(cal3, 190.0), 20.0, places=6)
-        warns2 = []
-        empty_frame = {'top': None, 'bottom': None, 'left': None, 'right': None}
-        cal2 = curvelib.fit_calibration(self._axis(), [], empty_frame, True, warns2, 'y',
-                                        low_px=340.0, high_px=40.0)
-        self.assertEqual(cal2['method'], 'fallback_normalized')
-        self.assertAlmostEqual(curvelib.cal_px_to_val(cal2, 340.0), 0.0, places=6)
-        self.assertAlmostEqual(curvelib.cal_px_to_val(cal2, 40.0), 1.0, places=6)
-        self.assertEqual(len(warns2), 1)
-
-    def test_log2_ln_and_height_ratio_range(self):
-        warns = []
-        axis = self._axis(scale='log2', values=[1, 2, 4, 8])
-        cal = curvelib.fit_calibration(axis, [400.0, 300.0, 200.0, 100.0], self.FRAME, True, warns, 'y')
-        self.assertEqual(cal['transform'], 'log2')
-        self.assertEqual(cal['method'], 'detected_ticks')
-        self.assertAlmostEqual(curvelib.cal_px_to_val(cal, 250.0), 2.0 ** 1.5, places=6)
-        self.assertAlmostEqual(curvelib.cal_px_to_val(cal, 100.0), 8.0, places=6)
-        axis_ln = self._axis(scale='ln', values=[1.0, 2.718281828459045, 7.38905609893065])
-        cal_ln = curvelib.fit_calibration(axis_ln, [300.0, 200.0, 100.0], self.FRAME, True, [], 'y')
-        self.assertEqual(cal_ln['transform'], 'ln')
-        self.assertAlmostEqual(curvelib.cal_px_to_val(cal_ln, 200.0), 2.718281828459045, places=5)
-        warns2 = []
-        hr_axis = self._axis(scale='height_ratio', percent=True, factor=100.0, vmin=0.0, vmax=100.0)
-        cal_hr = curvelib.fit_calibration(hr_axis, [], self.FRAME, True, warns2, 'y')
-        self.assertEqual(cal_hr['method'], 'frame_height_ratio')
-        self.assertAlmostEqual(curvelib.cal_px_to_val(cal_hr, 340.0), 0.0, places=6)
-        self.assertAlmostEqual(curvelib.cal_px_to_val(cal_hr, 40.0), 100.0, places=6)
-        marks = curvelib._axis_tick_marks(cal_hr, hr_axis, 340.0, 40.0)
-        labels = [lab for _, lab in marks]
-        self.assertTrue(any(lab.endswith('%') for lab in labels))
-        self.assertIn('100%', labels)
-        self.assertEqual(cal_hr.get('ticks_px'), [])
-        warns3 = []
-        hr_frac = self._axis(scale='height_ratio', percent=False, factor=1.0, vmin=0.0, vmax=1.0)
-        cal_hr2 = curvelib.fit_calibration(hr_frac, [], self.FRAME, True, warns3, 'y')
-        self.assertAlmostEqual(curvelib.cal_px_to_val(cal_hr2, 40.0), 1.0, places=6)
-        warns4 = []
-        hr_pct_one = self._axis(scale='height_ratio', percent=True, factor=100.0, vmin=0.0, vmax=1.0)
-        cal_hr3 = curvelib.fit_calibration(hr_pct_one, [], self.FRAME, True, warns4, 'y')
-        self.assertAlmostEqual(curvelib.cal_px_to_val(cal_hr3, 40.0), 100.0, places=6)
-
-
-class TestDemoEndToEnd(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.mkdtemp(prefix='gc-e2e-')
-        specs = curvelib._load_json(os.path.join(ASSETS, 'demo_specs.json'))['cases']
-        cls.cases = {}
-        for spec in specs:
-            name = spec['name']
-            d = os.path.join(cls.tmp, name)
+        cls.tmp = tempfile.mkdtemp(prefix='gc_test_')
+        cls.work = os.path.join(cls.tmp, 'unrelated_cwd')
+        os.makedirs(cls.work)
+        cls.samples = {}
+        for key, kw in (('line', {}), ('grid', {'grid': True}), ('log', {'yscale': 'log'})):
+            d = os.path.join(cls.tmp, 'sample_' + key)
             os.makedirs(d)
-            png = os.path.join(d, name + '.png')
-            truth = synthviz.render_chart(spec, png)
-            meta = synthviz.make_meta(spec)
-            mp = os.path.join(d, 'meta.json')
-            with open(mp, 'w', encoding='utf-8') as fh:
-                json.dump(meta, fh, ensure_ascii=False)
-            out = os.path.join(d, 'out')
-            rc = curvelib.run_pipeline(png, mp, out, quiet=True)
-            cls.cases[name] = {'dir': d, 'png': png, 'meta_path': mp, 'meta': meta, 'out': out,
-                               'rc': rc, 'truth': truth, 'spec': spec}
+            cls.samples[key] = build_line_chart(d, **kw)
+        d = os.path.join(cls.tmp, 'sample_bar')
+        os.makedirs(d)
+        cls.samples['bar'] = build_bar_chart(d)
 
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def _result(self, name):
-        return curvelib._load_json(os.path.join(self.cases[name]['out'], 'result.json'))
+    def out_dir(self, name):
+        path = os.path.join(self.tmp, 'out_' + name)
+        shutil.rmtree(path, ignore_errors=True)
+        return path
 
-    def _metrics(self, name):
-        c = self.cases[name]
-        rows = digitize._read_rows(os.path.join(c['out'], 'data.csv'))
-        tx, ty = digitize._normalizers_from_truth(c['truth'])
-        return digitize._case_metrics(c['truth'], rows, tx, ty), rows
+    def run_sample(self, key, out_name=None, entry=None):
+        sample = self.samples[key]
+        out = self.out_dir(out_name or key)
+        cp = run_cli([entry or ROOT_ENTRY, sample['image'], sample['meta'], out], self.work)
+        self.assertEqual(cp.returncode, 0, cp.stderr[-800:])
+        return out, cp
 
-    def test_logline_accuracy_and_svg(self):
-        c = self.cases['logline']
-        self.assertEqual(c['rc'], 0)
-        res = self._result('logline')
+    def assert_three_artifacts(self, out):
+        for name in ('data.csv', 'figure.svg', 'result.json'):
+            self.assertTrue(os.path.isfile(os.path.join(out, name)), 'missing ' + name)
+        res = load_json(os.path.join(out, 'result.json'))
+        for key in ('case_id', 'status', 'output_files', 'uncertainties'):
+            self.assertIn(key, res)
+        self.assertEqual(sorted(res['output_files']), ['data.csv', 'figure.svg', 'result.json'])
+        return res
+
+    def assert_svg_editable(self, out, res, series_names, expected_labels):
+        info = svg_info(os.path.join(out, 'figure.svg'))
+        root = info['root']
+        self.assertTrue(root.tag.endswith('svg'))
+        self.assertEqual(root.get('viewBox'), '0 0 %s %s' % (res['summary']['image_size'][0],
+                                                            res['summary']['image_size'][1]))
+        self.assertNotIn('image', info['tags'])
+        self.assertNotIn('data:image', info['raw'])
+        self.assertNotIn('base64', info['raw'].lower())
+        for label in expected_labels:
+            self.assertIn(label, info['texts'], 'label %r missing from SVG text' % label)
+        for name in series_names:
+            self.assertTrue(name in info['series_pts'] or name in info['series_bars'],
+                            'series %r has no vector objects' % name)
+        rows = read_rows(os.path.join(out, 'data.csv'))
+        _, by_series = rows_by_series(rows)
+        for name in series_names:
+            n = len(by_series.get(name, []))
+            if name in info['series_pts']:
+                self.assertEqual(info['series_pts'][name], n)
+            else:
+                self.assertEqual(info['series_bars'][name], n)
+        return info
+
+    def test_01_line_linear_end_to_end(self):
+        out, cp = self.run_sample('line')
+        res = self.assert_three_artifacts(out)
         self.assertEqual(res['status'], 'completed')
-        self.assertEqual(res['case_id'], 'demo-logline')
+        self.assertEqual(res['error'], None)
+        self.assertEqual(res['case_id'], 'synth-line-linear')
+        self.assertEqual(res['axes']['x']['method'], 'detected_ticks')
         self.assertEqual(res['axes']['y']['method'], 'detected_ticks')
+        self.assertEqual(res['axes']['x']['tick_values'], [0.0, 2.0, 4.0, 6.0, 8.0, 10.0])
+        self.assertEqual(sorted(res['axes']['y']['tick_values']), [0.0, 20.0, 40.0, 60.0, 80.0, 100.0])
+        self.assertTrue(res['verification']['ok'], res['verification'])
+        rows = read_rows(os.path.join(out, 'data.csv'))
+        self.assertEqual(rows[0], ['series', 'x', 'y'])
+        for r in rows[1:]:
+            self.assertEqual(len(r), 3)
+            self.assertTrue(math.isfinite(float(r[1])) and math.isfinite(float(r[2])))
+        _, by_series = rows_by_series(rows)
+        rep = accuracy_report(self.samples['line']['truth'], by_series)
+        for s in rep:
+            self.assertGreaterEqual(s['coverage'], 0.95, rep)
+            self.assertLess(s['max_err'], 0.02, rep)
+            self.assertLess(s['mean_err'], 0.01, rep)
+            self.assertGreaterEqual(s['n_rec'], 480)
+        self.assertTrue(res['uncertainties'])
+        self.assertTrue(any('视觉估计' in u for u in res['uncertainties']))
+        info = self.assert_svg_editable(out, res, ['Control', 'Catalyst'],
+                                        ['Time (s)', 'Rate (a.u.)', 'SYNTH LINE', 'Control', 'Catalyst',
+                                         '0', '20', '100'])
+        self.assertEqual(info['series_pts'].keys(), {'Control', 'Catalyst'})
+        self.assertIn('verify: OK', cp.stdout)
+
+    def test_02_line_log_with_minor_ticks(self):
+        out, _ = self.run_sample('log')
+        res = self.assert_three_artifacts(out)
+        self.assertEqual(res['status'], 'completed')
+        self.assertEqual(res['axes']['y']['method'], 'detected_ticks')
+        self.assertEqual(res['axes']['y']['n_ticks'], 4)
+        self.assertEqual(res['axes']['y']['tick_values'], [100.0, 10.0, 1.0, 0.1])
         self.assertEqual(res['axes']['y']['transform'], 'log')
-        self.assertTrue(res['verification']['ok'])
-        self.assertLess(res['verification']['max_px_deviation'], 0.05)
-        m, rows = self._metrics('logline')
-        self.assertLess(m['max_err_pct'], 1.0)
-        self.assertEqual(m['coverage_pct'], 100.0)
-        self.assertEqual(m['outlier_pct'], 0.0)
-        for s in c['truth']['series']:
-            self.assertGreater(len(rows[s['name']]), 400)
-        with open(os.path.join(c['out'], 'figure.svg'), encoding='utf-8') as fh:
-            svg = fh.read()
-        self.assertNotIn('<image', svg)
-        self.assertNotIn('base64', svg.lower())
-        self.assertIn('data-line', svg)
-        self.assertIn('class="chart-title"', svg)
-        self.assertIn('SYNTHETIC DECAY', svg)
-        self.assertIn('Time (s)', svg)
+        rows = read_rows(os.path.join(out, 'data.csv'))
+        _, by_series = rows_by_series(rows)
+        rep = accuracy_report(self.samples['log']['truth'], by_series)
+        for s in rep:
+            self.assertGreaterEqual(s['coverage'], 0.95, rep)
+            self.assertLess(s['max_err'], 0.02, rep)
+            self.assertGreater(s['n_rec'], 0.9 * (600 - 80))
+        info = self.assert_svg_editable(out, res, ['Control', 'Catalyst'],
+                                        ['Rate (a.u.)', 'Time (s)', '0.1', '1', '10', '100'])
+        self.assertIn('Control', info['texts'])
 
-    def test_linear2_legend_filter_and_alpha(self):
-        c = self.cases['linear2']
-        self.assertEqual(c['rc'], 0)
-        res = self._result('linear2')
+    def test_03_line_grid_does_not_corrupt(self):
+        out, _ = self.run_sample('grid')
+        res = self.assert_three_artifacts(out)
         self.assertEqual(res['status'], 'completed')
-        self.assertTrue(res['verification']['ok'])
-        m, rows = self._metrics('linear2')
-        self.assertLess(m['max_err_pct'], 1.0)
-        self.assertEqual(m['coverage_pct'], 100.0)
-        self.assertEqual(m['outlier_pct'], 0.0)
-        notes = ' '.join(res.get('notes') or [])
-        self.assertIn('丢弃', notes)
-        for s in c['truth']['series']:
-            xs = [p[0] for p in rows[s['name']]]
-            self.assertGreater(min(xs), -0.5)
-            self.assertLess(max(xs), 12.5)
+        rows = read_rows(os.path.join(out, 'data.csv'))
+        _, by_series = rows_by_series(rows)
+        rep = accuracy_report(self.samples['grid']['truth'], by_series)
+        for s in rep:
+            self.assertGreaterEqual(s['coverage'], 0.95, rep)
+            self.assertLess(s['max_err'], 0.02, rep)
+        # the light grid lines must not leak into the series masks
+        plain = rows_by_series(read_rows(os.path.join(self.run_sample('line', 'grid_ref')[0],
+                                                      'data.csv')))[1]
+        for name in ('Control', 'Catalyst'):
+            self.assertEqual(len(by_series[name]), len(plain[name]))
 
-    def test_bars_height_ratio_and_snap(self):
-        c = self.cases['bars']
-        self.assertEqual(c['rc'], 0)
-        res = self._result('bars')
+    def test_04_bar_grouped_with_legend_regression(self):
+        out, _ = self.run_sample('bar')
+        res = self.assert_three_artifacts(out)
         self.assertEqual(res['status'], 'completed')
-        self.assertEqual(res['axes']['y']['method'], 'frame_height_ratio')
-        self.assertTrue(res['verification']['ok'])
-        m, rows = self._metrics('bars')
-        self.assertLess(m['max_err_pct'], 0.6)
-        self.assertEqual(m['outlier_pct'], 0.0)
+        self.assertEqual(res['axes']['x']['method'], 'detected_ticks')
+        self.assertEqual(res['axes']['y']['method'], 'detected_ticks')
+        rows = read_rows(os.path.join(out, 'data.csv'))
+        _, by_series = rows_by_series(rows)
+        self.assertEqual(len(by_series.get('Yield-A', [])), 5)
+        self.assertEqual(len(by_series.get('Yield-B', [])), 5)
         for name in ('Yield-A', 'Yield-B'):
-            self.assertEqual(len(rows[name]), 6)
-            self.assertEqual([round(p[0], 6) for p in rows[name]], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
-        ys_true = [p[1] for p in c['truth']['series'][0]['points']]
-        for got, want in zip([p[1] for p in rows['Yield-A']], ys_true):
-            self.assertLess(abs(got - want), 1.0)
-        with open(os.path.join(c['out'], 'figure.svg'), encoding='utf-8') as fh:
-            svg = fh.read()
-        self.assertEqual(svg.count('class="data-bar"'), 12)
+            xs = sorted(round(x, 6) for x, _ in by_series[name])
+            self.assertEqual(xs, [0.0, 1.0, 2.0, 3.0, 4.0])
+        rep = accuracy_report(self.samples['bar']['truth'], by_series)
+        for s in rep:
+            self.assertEqual(s['n_rec'], 5)
+            self.assertLess(s['max_err'], 0.02, rep)
+        info = self.assert_svg_editable(out, res, ['Yield-A', 'Yield-B'],
+                                        ['Batch', 'Yield (%)', 'SYNTH BAR', 'Yield-A', 'Yield-B', 'A', 'E'])
+        self.assertEqual(info['series_bars'], {'Yield-A': 5, 'Yield-B': 5})
+        self.assertIn('rect', info['tags'])
 
-    def test_determinism_bytes(self):
-        c = self.cases['linear2']
-        out2 = os.path.join(self.tmp, 'det2')
-        rc = curvelib.run_pipeline(c['png'], c['meta_path'], out2, quiet=True)
-        self.assertEqual(rc, 0)
-        for fn in ('data.csv', 'figure.svg', 'result.json'):
-            with open(os.path.join(c['out'], fn), 'rb') as fh:
-                a = fh.read()
-            with open(os.path.join(out2, fn), 'rb') as fh:
-                b = fh.read()
-            self.assertEqual(a, b, fn)
+    def test_05_bar_height_ratio(self):
+        sample = self.samples['bar']
+        meta = load_json(sample['meta'])
+        meta['case_id'] = 'synth-bar-ratio'
+        meta['y_axis'] = {'label': 'Ratio', 'scale': 'height_ratio', 'vmin': 0.0, 'vmax': 1.0}
+        meta_path = os.path.join(self.tmp, 'bar_ratio_meta.json')
+        save_json(meta_path, meta)
+        out = self.out_dir('bar_ratio')
+        cp = run_cli([ROOT_ENTRY, sample['image'], meta_path, out], self.work)
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        res = self.assert_three_artifacts(out)
+        self.assertEqual(res['axes']['y']['method'], 'frame_height_ratio')
+        rows = read_rows(os.path.join(out, 'data.csv'))
+        _, by_series = rows_by_series(rows)
+        truth = {'kind': 'bar', 'ylim': (0.0, 1.0),
+                 'series': [{'name': name, 'points': [(float(i), v / 25.0) for i, v in enumerate(vals)]}
+                            for name, _, vals in BAR_VALUES]}
+        rep = accuracy_report(truth, by_series)
+        for s in rep:
+            self.assertEqual(s['n_rec'], 5)
+            self.assertLess(s['max_err'], 0.02, rep)
 
-    def test_verify_detects_tampering(self):
-        src = self.cases['logline']['out']
-        bad = os.path.join(self.tmp, 'tamper')
-        shutil.copytree(src, bad)
-        self.assertTrue(curvelib.verify_directory(bad)['ok'])
-        csvp = os.path.join(bad, 'data.csv')
-        with open(csvp, encoding='utf-8') as fh:
-            lines = fh.read().splitlines()
-        parts = lines[5].split(',')
-        parts[2] = repr(float(parts[2]) * 1.5 + 1.0)
-        lines[5] = ','.join(parts)
-        with open(csvp, 'w', encoding='utf-8', newline='') as fh:
-            fh.write('\n'.join(lines) + '\n')
-        info2 = curvelib.verify_directory(bad)
-        self.assertFalse(info2['ok'])
-        self.assertTrue(any('deviates' in t for t in info2['issues']))
-        svgp = os.path.join(bad, 'figure.svg')
-        with open(svgp, encoding='utf-8') as fh:
-            s = fh.read()
-        s = s.replace('</svg>', '<image href="data:image/png;base64,AAAA" width="4" height="4"/></svg>')
-        with open(svgp, 'w', encoding='utf-8', newline='') as fh:
-            fh.write(s)
-        info3 = curvelib.verify_directory(bad)
-        self.assertFalse(info3['ok'])
-        self.assertIn('image', ' '.join(info3['issues']))
+    def test_06_scripts_entry_and_swapped_args(self):
+        sample = self.samples['line']
+        out_a, _ = self.run_sample('line', 'entry_root', entry=ROOT_ENTRY)
+        out_b = self.out_dir('entry_scripts')
+        cp = run_cli([SCRIPTS_ENTRY, sample['meta'], sample['image'], out_b], self.work)
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        for name in ('data.csv', 'figure.svg', 'result.json'):
+            with open(os.path.join(out_a, name), 'rb') as f1, open(os.path.join(out_b, name), 'rb') as f2:
+                self.assertEqual(f1.read(), f2.read(), name)
 
-    def test_contract_case_id_and_override(self):
-        c = self.cases['linear2']
-        case_path = os.path.join(self.tmp, 'case.json')
-        with open(case_path, 'w', encoding='utf-8') as fh:
-            json.dump({'case_id': 'demo-case-777',
-                       'output_contract': {'required': ['case_id', 'status', 'summary', 'series',
-                                                        'artifacts', 'verification']}}, fh)
-        ov_path = os.path.join(self.tmp, 'override.json')
-        with open(ov_path, 'w', encoding='utf-8') as fh:
-            json.dump({'plot_box': [78, 48, 570, 362],
-                       'x': {'ticks': [0, 4, 8, 12], 'tick_labels': ['0', '4', '8', '12']}}, fh)
-        out = os.path.join(self.tmp, 'contract')
-        rc = curvelib.run_pipeline(c['png'], c['meta_path'], out, case_path=case_path,
-                                   override_path=ov_path, quiet=True)
-        self.assertEqual(rc, 0)
-        res = curvelib._load_json(os.path.join(out, 'result.json'))
-        self.assertEqual(res['case_id'], 'demo-case-777')
-        self.assertEqual(res['contract_required_fields'],
-                         ['case_id', 'status', 'summary', 'series', 'artifacts', 'verification'])
-        self.assertEqual(res['contract_missing_fields'], [])
-        self.assertEqual(res['axes']['x']['tick_values'], [0.0, 4.0, 8.0, 12.0])
-        self.assertEqual(res['axes']['y']['tick_values'], [100.0, 80.0, 60.0, 40.0, 20.0, 0.0])
-        self.assertTrue(res['verification']['ok'])
-
-    def test_blank_image_graceful(self):
-        png = os.path.join(self.tmp, 'blank.png')
-        cv = synthviz.Canvas(200, 150, (255, 255, 255))
-        with open(png, 'wb') as fh:
-            fh.write(synthviz.encode_png(200, 150, cv.buf))
-        mp = os.path.join(self.tmp, 'blank_meta.json')
-        with open(mp, 'w', encoding='utf-8') as fh:
-            json.dump({'case_id': 'blank-case', 'title': 'Blank',
-                       'x_axis': {'ticks': [0, 1, 2], 'scale': 'linear'},
-                       'y_axis': {'ticks': [0, 10], 'scale': 'linear'},
-                       'series': [{'name': 'S', 'color': '#1f77b4', 'type': 'line'}]}, fh)
-        out = os.path.join(self.tmp, 'blank_out')
-        rc = curvelib.run_pipeline(png, mp, out, quiet=True)
-        self.assertEqual(rc, 0)
-        res = curvelib._load_json(os.path.join(out, 'result.json'))
-        self.assertEqual(res['status'], 'partial')
-        self.assertTrue(res['verification']['ok'])
-        self.assertIn('坐标框', ' '.join(res['summary']['warnings']))
-        with open(os.path.join(out, 'data.csv'), encoding='utf-8') as fh:
-            self.assertEqual(fh.read(), 'series,x,y\n')
-
-    def test_cli_subprocess_success_and_bad_meta(self):
-        c = self.cases['logline']
-        script = os.path.join(SCRIPTS, 'digitize.py')
-        out_cli = os.path.join(self.tmp, 'cli_out')
-        cp = subprocess.run([sys.executable, '-B', script, c['png'], c['meta_path'], out_cli],
-                            capture_output=True, encoding='utf-8')
-        self.assertEqual(cp.returncode, 0, cp.stderr)
-        for fn in ('data.csv', 'figure.svg', 'result.json'):
-            self.assertTrue(os.path.isfile(os.path.join(out_cli, fn)), fn)
-        res = curvelib._load_json(os.path.join(out_cli, 'result.json'))
-        self.assertEqual(res['case_id'], 'demo-logline')
+    def test_07_no_arg_auto_discovery_with_env_out(self):
+        sandbox = os.path.join(self.tmp, 'auto_case')
+        shutil.rmtree(sandbox, ignore_errors=True)
+        os.makedirs(os.path.join(sandbox, 'input'))
+        sample = self.samples['line']
+        shutil.copyfile(sample['image'], os.path.join(sandbox, 'input', 'chart.png'))
+        shutil.copyfile(sample['meta'], os.path.join(sandbox, 'input', 'meta.json'))
+        out = os.path.join(sandbox, 'results')
+        cp = run_cli([ROOT_ENTRY], sandbox, env={'GC_OUTPUT_DIR': out})
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        res = self.assert_three_artifacts(out)
         self.assertEqual(res['status'], 'completed')
-        self.assertEqual(res['artifacts']['data_csv'], 'data.csv')
-        cp2 = subprocess.run([sys.executable, '-B', script, 'verify', out_cli],
-                             capture_output=True, encoding='utf-8')
-        self.assertEqual(cp2.returncode, 0, cp2.stderr)
-        self.assertTrue(json.loads(cp2.stdout)['ok'])
-        bad_meta = os.path.join(self.tmp, 'bad_meta.json')
+        self.assertEqual(res['case_id'], 'synth-line-linear')
+
+    def test_08_input_dir_option_and_directory_positional(self):
+        sample = self.samples['bar']
+        src = os.path.join(self.tmp, 'bar_input')
+        shutil.rmtree(src, ignore_errors=True)
+        os.makedirs(src)
+        shutil.copyfile(sample['image'], os.path.join(src, 'figure.png'))
+        shutil.copyfile(sample['meta'], os.path.join(src, 'meta.json'))
+        out1 = self.out_dir('bar_opt')
+        cp = run_cli([ROOT_ENTRY, '--input-dir', src, '--out', out1, '--quiet'], self.work)
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        res = self.assert_three_artifacts(out1)
+        self.assertEqual(res['status'], 'completed')
+        self.assertEqual(cp.stdout.strip(), '')
+        out2 = self.out_dir('bar_dirpos')
+        cp = run_cli([ROOT_ENTRY, src, out2], self.work)
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        res2 = self.assert_three_artifacts(out2)
+        self.assertEqual(res2['status'], 'completed')
+
+    def test_09_bad_image_missing_fallback(self):
+        sample = self.samples['line']
+        out = self.out_dir('bad_missing')
+        missing = os.path.join(self.tmp, 'does_not_exist.png')
+        cp = run_cli([ROOT_ENTRY, missing, sample['meta'], out], self.work)
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        res = self.assert_three_artifacts(out)
+        self.assertEqual(res['status'], 'error')
+        self.assertTrue(res['error'])
+        rows = read_rows(os.path.join(out, 'data.csv'))
+        self.assertEqual(rows, [['series', 'x', 'y']])
+        info = svg_info(os.path.join(out, 'figure.svg'))
+        self.assertTrue(info['texts'])
+        self.assertNotIn('image', info['tags'])
+
+    def test_10_corrupt_image_fallback(self):
+        sample = self.samples['line']
+        bad = os.path.join(self.tmp, 'corrupt.png')
+        with open(bad, 'wb') as fh:
+            fh.write(b'this is not a png file at all')
+        out = self.out_dir('bad_corrupt')
+        cp = run_cli([ROOT_ENTRY, bad, sample['meta'], out], self.work)
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        res = self.assert_three_artifacts(out)
+        self.assertEqual(res['status'], 'error')
+        self.assertTrue(res['uncertainties'])
+        info = svg_info(os.path.join(out, 'figure.svg'))
+        self.assertTrue(info['texts'])
+        self.assertEqual(info['tags'].count('image'), 0)
+
+    def test_11_invalid_meta_fallback(self):
+        sample = self.samples['line']
+        bad_meta = os.path.join(self.tmp, 'broken_meta.json')
         with open(bad_meta, 'w', encoding='utf-8') as fh:
             fh.write('{not valid json')
-        out_bad = os.path.join(self.tmp, 'cli_bad')
-        cp3 = subprocess.run([sys.executable, '-B', script, c['png'], bad_meta, out_bad],
-                             capture_output=True, encoding='utf-8')
-        self.assertEqual(cp3.returncode, 0, cp3.stderr)
-        res3 = curvelib._load_json(os.path.join(out_bad, 'result.json'))
-        self.assertEqual(res3['status'], 'error')
-        self.assertTrue(res3['error'].startswith('input error'))
-        for fn in ('data.csv', 'figure.svg', 'result.json'):
-            self.assertTrue(os.path.isfile(os.path.join(out_bad, fn)), fn)
-        with open(os.path.join(out_bad, 'data.csv'), encoding='utf-8') as fh:
-            self.assertEqual(fh.read(), 'series,x,y\n')
-
-
-    def test_root_entry_and_auto_discovery(self):
-        root_entry = os.path.join(SKILL_DIR, 'digitize.py')
-        self.assertTrue(os.path.isfile(root_entry))
-        work = os.path.join(self.tmp, 'rootwork')
-        indir = os.path.join(work, 'in')
-        os.makedirs(indir)
-        img = os.path.join(indir, 'curve_any_name.png')
-        meta_p = os.path.join(indir, 'chart_meta.json')
-        shutil.copyfile(self.cases['logline']['png'], img)
-        shutil.copyfile(self.cases['logline']['meta_path'], meta_p)
-        with open(os.path.join(indir, 'readme.txt'), 'w', encoding='utf-8') as fh:
-            fh.write('not an image')
-        with open(os.path.join(indir, 'truth.json'), 'w', encoding='utf-8') as fh:
-            json.dump({'note': 'decoy not meta'}, fh)
-        with open(os.path.join(self.cases['logline']['out'], 'data.csv'), encoding='utf-8') as fh:
-            ref_csv = fh.read()
-        out1 = os.path.join(work, 'out_explicit')
-        cp = subprocess.run([sys.executable, '-B', root_entry, img, meta_p, out1], cwd=work,
-                            capture_output=True, encoding='utf-8')
-        self.assertEqual(cp.returncode, 0, cp.stderr)
-        for fn in ('data.csv', 'figure.svg', 'result.json'):
-            self.assertTrue(os.path.isfile(os.path.join(out1, fn)), fn)
-        res1 = curvelib._load_json(os.path.join(out1, 'result.json'))
-        self.assertEqual(res1['case_id'], 'demo-logline')
-        self.assertEqual(res1['status'], 'completed')
-        with open(os.path.join(out1, 'data.csv'), encoding='utf-8') as fh:
-            self.assertEqual(fh.read(), ref_csv)
-        cp2 = subprocess.run([sys.executable, '-B', root_entry, '--input-dir', 'in', '--out', 'out_auto'],
-                             cwd=work, capture_output=True, encoding='utf-8')
-        self.assertEqual(cp2.returncode, 0, cp2.stderr)
-        res2 = curvelib._load_json(os.path.join(work, 'out_auto', 'result.json'))
-        self.assertEqual(res2['case_id'], 'demo-logline')
-        with open(os.path.join(work, 'out_auto', 'data.csv'), encoding='utf-8') as fh:
-            self.assertEqual(fh.read(), ref_csv)
-        cp3 = subprocess.run([sys.executable, '-B', root_entry, 'auto', 'in', 'out_pos'],
-                             cwd=work, capture_output=True, encoding='utf-8')
-        self.assertEqual(cp3.returncode, 0, cp3.stderr)
-        res3 = curvelib._load_json(os.path.join(work, 'out_pos', 'result.json'))
-        self.assertEqual(res3['case_id'], 'demo-logline')
-        work2 = os.path.join(self.tmp, 'rootwork2')
-        os.makedirs(work2)
-        env = dict(os.environ)
-        env['GC_INPUT_DIR'] = indir
-        env['GC_OUTPUT_DIR'] = os.path.join(work2, 'envout')
-        cp4 = subprocess.run([sys.executable, '-B', root_entry], cwd=work2, env=env,
-                             capture_output=True, encoding='utf-8')
-        self.assertEqual(cp4.returncode, 0, cp4.stderr)
-        for fn in ('data.csv', 'figure.svg', 'result.json'):
-            self.assertTrue(os.path.isfile(os.path.join(work2, 'envout', fn)), fn)
-        res4 = curvelib._load_json(os.path.join(work2, 'envout', 'result.json'))
-        self.assertEqual(res4['case_id'], 'demo-logline')
-
-    def test_three_distinct_synthetic_charts_differ_and_follow_truth(self):
-        fresh_spec = {
-            'name': 'fresh', 'case_id': 'fresh-solo', 'width': 520, 'height': 360, 'title': 'FRESH SYNTH',
-            'legend': 'bottom-right',
-            'x': {'label': 'X (s)', 'scale': 'linear', 'ticks': [0, 2, 4, 6, 8]},
-            'y': {'label': 'Y (V)', 'scale': 'linear', 'ticks': [0, 10, 20, 30, 40]},
-            'series': [{'name': 'Solo', 'color': '#8c564b', 'rgb': [140, 86, 75], 'kind': 'line',
-                        'points': [[0.0, 5.0], [1.0, 9.0], [2.0, 15.0], [3.0, 22.0], [4.0, 24.0],
-                                   [5.0, 30.0], [6.0, 28.0], [7.0, 35.0], [8.0, 39.0]]}],
-        }
-        d = os.path.join(self.tmp, 'fresh')
-        os.makedirs(d)
-        png = os.path.join(d, 'fresh.png')
-        truth = synthviz.render_chart(fresh_spec, png)
-        mp = os.path.join(d, 'meta.json')
-        with open(mp, 'w', encoding='utf-8') as fh:
-            json.dump(synthviz.make_meta(fresh_spec), fh, ensure_ascii=False)
-        out = os.path.join(d, 'out')
-        rc = curvelib.run_pipeline(png, mp, out, quiet=True)
-        self.assertEqual(rc, 0)
-        res = curvelib._load_json(os.path.join(out, 'result.json'))
-        self.assertEqual(res['status'], 'completed')
-        self.assertEqual([s['name'] for s in res['series']], ['Solo'])
-        rows = digitize._read_rows(os.path.join(out, 'data.csv'))
-        tx, ty = digitize._normalizers_from_truth(truth)
-        m = digitize._case_metrics(truth, rows, tx, ty)
-        self.assertLess(m['max_err_pct'], 1.5)
-        self.assertGreater(m['coverage_pct'], 95.0)
-        pts = rows['Solo']
-        near = min(pts, key=lambda p: abs(p[0] - 4.0))
-        self.assertAlmostEqual(near[0], 4.0, delta=0.1)
-        self.assertAlmostEqual(near[1], 24.0, delta=0.6)
-        texts = {}
-        for name in ('logline', 'bars'):
-            with open(os.path.join(self.cases[name]['out'], 'data.csv'), encoding='utf-8') as fh:
-                texts[name] = fh.read()
-        with open(os.path.join(out, 'data.csv'), encoding='utf-8') as fh:
-            texts['fresh'] = fh.read()
-        with open(os.path.join(self.cases['bars']['out'], 'figure.svg'), encoding='utf-8') as fh:
-            svg_bars = fh.read()
-        with open(os.path.join(self.cases['logline']['out'], 'figure.svg'), encoding='utf-8') as fh:
-            svg_log = fh.read()
-        with open(os.path.join(out, 'figure.svg'), encoding='utf-8') as fh:
-            svg_fresh = fh.read()
-        self.assertEqual(len(set(texts.values())), 3)
-        self.assertEqual(len({svg_bars, svg_log, svg_fresh}), 3)
-        self.assertIn('data-bar', svg_bars)
-        self.assertIn('data-line', svg_fresh)
-        self.assertIn('Solo', svg_fresh)
-        self.assertNotIn('Solo', svg_bars)
-
-    def test_error_paths_always_exit_zero(self):
-        root_entry = os.path.join(SKILL_DIR, 'digitize.py')
-        work = os.path.join(self.tmp, 'errwork')
-        os.makedirs(work)
-        missing_img = os.path.join(work, 'nope.png')
-        out_err = os.path.join(work, 'out_err')
-        cp = subprocess.run([sys.executable, '-B', root_entry, missing_img, self.cases['logline']['meta_path'], out_err],
-                            cwd=work, capture_output=True, encoding='utf-8')
-        self.assertEqual(cp.returncode, 0, cp.stderr)
-        for fn in ('data.csv', 'figure.svg', 'result.json'):
-            self.assertTrue(os.path.isfile(os.path.join(out_err, fn)), fn)
-        res = curvelib._load_json(os.path.join(out_err, 'result.json'))
+        out = self.out_dir('bad_meta')
+        cp = run_cli([ROOT_ENTRY, sample['image'], bad_meta, out], self.work)
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        res = self.assert_three_artifacts(out)
         self.assertEqual(res['status'], 'error')
-        self.assertIn('image decode failed', res['error'])
-        with open(os.path.join(out_err, 'data.csv'), encoding='utf-8') as fh:
-            self.assertEqual(fh.read(), 'series,x,y\n')
-        with open(os.path.join(out_err, 'figure.svg'), encoding='utf-8') as fh:
-            self.assertIn('error-message', fh.read())
-        meta_missing = os.path.join(work, 'no_meta.json')
-        out_m = os.path.join(work, 'out_m')
-        cp2 = subprocess.run([sys.executable, '-B', root_entry, self.cases['logline']['png'], meta_missing, out_m],
-                             cwd=work, capture_output=True, encoding='utf-8')
-        self.assertEqual(cp2.returncode, 0, cp2.stderr)
-        res2 = curvelib._load_json(os.path.join(out_m, 'result.json'))
-        self.assertEqual(res2['status'], 'error')
-        self.assertTrue(res2['error'].startswith('input error'))
-        out_empty = os.path.join(work, 'out_empty')
-        env = dict(os.environ)
-        env['GC_INPUT_DIR'] = os.path.join(work, 'empty_in')
-        env['GC_OUTPUT_DIR'] = out_empty
-        cp3 = subprocess.run([sys.executable, '-B', root_entry], cwd=work, env=env,
-                             capture_output=True, encoding='utf-8')
-        self.assertEqual(cp3.returncode, 0, cp3.stderr)
-        for fn in ('data.csv', 'figure.svg', 'result.json'):
-            self.assertTrue(os.path.isfile(os.path.join(out_empty, fn)), fn)
-        res3 = curvelib._load_json(os.path.join(out_empty, 'result.json'))
-        self.assertEqual(res3['status'], 'error')
+        self.assertEqual(read_rows(os.path.join(out, 'data.csv')), [['series', 'x', 'y']])
 
-    def test_contract_autofill_and_color_rescue(self):
-        case_path = os.path.join(self.tmp, 'case_contract.json')
-        with open(case_path, 'w', encoding='utf-8') as fh:
-            json.dump({'case_id': 'contract-1',
-                       'result_contract': {'required': ['case_id', 'status', 'summary', 'series',
-                                                        'artifacts', 'verification', 'custom_metric']},
-                       'required_fields': ['extra_note']}, fh)
-        out_c = os.path.join(self.tmp, 'contract2')
-        rc = curvelib.run_pipeline(self.cases['bars']['png'], self.cases['bars']['meta_path'], out_c,
-                                   case_path=case_path, quiet=True)
-        self.assertEqual(rc, 0)
-        res_c = curvelib._load_json(os.path.join(out_c, 'result.json'))
-        self.assertEqual(res_c['case_id'], 'contract-1')
-        self.assertEqual(res_c['contract_missing_fields'], ['custom_metric', 'extra_note'])
-        self.assertIn('custom_metric', res_c)
-        self.assertIsNone(res_c['custom_metric'])
-        self.assertIsNone(res_c['extra_note'])
-        self.assertEqual(res_c['output_files'], ['data.csv', 'figure.svg', 'result.json'])
-        c = self.cases['linear2']
-        with open(c['meta_path'], encoding='utf-8') as fh:
-            meta = json.load(fh)
-        meta['series'][0]['color'] = '#00ff00'
-        d = os.path.join(self.tmp, 'rescue')
-        os.makedirs(d)
-        mp = os.path.join(d, 'meta.json')
-        with open(mp, 'w', encoding='utf-8') as fh:
-            json.dump(meta, fh, ensure_ascii=False)
-        out = os.path.join(d, 'out')
-        rc2 = curvelib.run_pipeline(c['png'], mp, out, quiet=True)
-        self.assertEqual(rc2, 0)
-        res = curvelib._load_json(os.path.join(out, 'result.json'))
-        self.assertEqual([s['name'] for s in res['series']], ['Run-A', 'Run-B'])
-        self.assertTrue(any('自动发现颜色' in w for w in res['summary']['warnings']))
-        rows = digitize._read_rows(os.path.join(out, 'data.csv'))
-        self.assertGreater(len(rows.get('Run-A', [])), 100)
-        self.assertGreater(len(rows.get('Run-B', [])), 100)
-        self.assertTrue(res['verification']['ok'])
+    def test_12_deterministic_outputs(self):
+        out1, _ = self.run_sample('line', 'det_a')
+        out2, _ = self.run_sample('line', 'det_b')
+        for name in ('data.csv', 'figure.svg', 'result.json'):
+            a = Path(out1, name).read_bytes()
+            b = Path(out2, name).read_bytes()
+            self.assertEqual(a, b, name)
+
+    def test_13_two_different_charts_differ_clearly(self):
+        out_line, _ = self.run_sample('line', 'diff_line')
+        out_bar, _ = self.run_sample('bar', 'diff_bar')
+        csv_line = Path(out_line, 'data.csv').read_text(encoding='utf-8')
+        csv_bar = Path(out_bar, 'data.csv').read_text(encoding='utf-8')
+        self.assertNotEqual(csv_line, csv_bar)
+        _, line_rows = rows_by_series(read_rows(os.path.join(out_line, 'data.csv')))
+        _, bar_rows = rows_by_series(read_rows(os.path.join(out_bar, 'data.csv')))
+        self.assertEqual(sorted(line_rows), ['Catalyst', 'Control'])
+        self.assertEqual(sorted(bar_rows), ['Yield-A', 'Yield-B'])
+        self.assertGreater(len(line_rows['Control']), 500)
+        self.assertEqual(len(bar_rows['Yield-A']), 5)
+        svg_line = Path(out_line, 'figure.svg').read_text(encoding='utf-8')
+        svg_bar = Path(out_bar, 'figure.svg').read_text(encoding='utf-8')
+        self.assertNotEqual(svg_line, svg_bar)
+        self.assertNotIn('Yield-A', svg_line)
+        self.assertNotIn('Catalyst', svg_bar)
+        res_line = load_json(os.path.join(out_line, 'result.json'))
+        res_bar = load_json(os.path.join(out_bar, 'result.json'))
+        self.assertEqual(res_line['summary']['chart_type'], 'line')
+        self.assertEqual(res_bar['summary']['chart_type'], 'bar')
+
+    def test_14_meta_alias_variants(self):
+        sample = self.samples['line']
+        meta = {
+            'chart': {
+                'chart_title': 'SYNTH LINE',
+                'axes': {
+                    'x': {'name': 'Time (s)', 'type': 'linear', 'tick_values': ['0', '2', '4', '6', '8', '10']},
+                    'y': {'name': 'Rate (a.u.)', 'type': 'linear',
+                          'tick_values': [0, 20, 40, 60, 80, 100]},
+                },
+                'datasets': [
+                    {'label': 'Control', 'color': [31, 119, 180], 'type': 'curve'},
+                    {'label': 'Catalyst', 'color': 'rgb(214, 39, 40)', 'type': 'curve'},
+                ],
+            }
+        }
+        meta_path = os.path.join(self.tmp, 'alias_meta.json')
+        save_json(meta_path, meta)
+        out = self.out_dir('alias')
+        cp = run_cli([ROOT_ENTRY, sample['image'], meta_path, out], self.work)
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        res = self.assert_three_artifacts(out)
+        self.assertEqual(res['status'], 'completed')
+        self.assertEqual([s['name'] for s in res['series']], ['Control', 'Catalyst'])
+        self.assertEqual(res['summary']['title'], 'SYNTH LINE')
+        rows = read_rows(os.path.join(out, 'data.csv'))
+        _, by_series = rows_by_series(rows)
+        rep = accuracy_report(self.samples['line']['truth'], by_series)
+        for s in rep:
+            self.assertGreaterEqual(s['coverage'], 0.95, rep)
+            self.assertLess(s['max_err'], 0.02, rep)
+        info = svg_info(os.path.join(out, 'figure.svg'))
+        self.assertIn('Control', info['texts'])
+        self.assertIn('Rate (a.u.)', info['texts'])
+
+    def test_15_verify_subcommand(self):
+        out, _ = self.run_sample('line', 'verify_ok')
+        cp = run_cli([ROOT_ENTRY, 'verify', out], self.work)
+        self.assertEqual(cp.returncode, 0, cp.stdout[-400:])
+        report = json.loads(cp.stdout)
+        self.assertTrue(report['ok'])
+        self.assertEqual(report['counts']['csv_series'], 2)
+        empty = self.out_dir('verify_empty')
+        os.makedirs(empty)
+        cp2 = run_cli([ROOT_ENTRY, 'verify', empty], self.work)
+        self.assertEqual(cp2.returncode, 3)
+        report2 = json.loads(cp2.stdout)
+        self.assertFalse(report2['ok'])
+        self.assertTrue(report2['issues'])
+
+    def test_16_help_flag(self):
+        cp = run_cli([ROOT_ENTRY, '--help'], self.work)
+        self.assertEqual(cp.returncode, 0)
+        self.assertIn('usage: digitize.py', cp.stdout)
+        self.assertIn('verify', cp.stdout)
 
 
 if __name__ == '__main__':

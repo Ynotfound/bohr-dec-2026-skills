@@ -1,23 +1,21 @@
 #!/usr/bin/env python3
-"""CLI entry point for the graphics-curve skill (Python stdlib only, offline, deterministic).
+# -*- coding: utf-8 -*-
+"""Digitize a 2D line / vertical bar chart image back into editable data + SVG.
 
-Main usage (runtime contract; both <skill>/digitize.py and <skill>/scripts/digitize.py work):
-    digitize.py <image> <meta.json> <output_dir> [--case case.json] [--result result.json]
-                [--override override.json] [--quiet]
-    digitize.py [auto] [<input_dir>] [<output_dir>]
-        no positional arguments: auto-discover the chart image and meta.json under
-        $GC_INPUT_DIR, /input, /app/input, ./input or the current directory, and write to
-        /app/output when /app exists (otherwise ./output).
+Usage:
+    python3 -B digitize.py <image> <meta.json> <output_dir>
+    python3 -B digitize.py [--input-dir DIR] [--out DIR] [--case FILE] [--result FILE] [--quiet]
+    python3 -B digitize.py verify <output_dir>
 
-Extra helpers:
-    digitize.py verify <output_dir>        validate data.csv / figure.svg consistency
-    digitize.py inspect <image> <meta>     print detected frame, ticks and parsed meta
-    digitize.py demo <new_dir>             render synthetic fictional demo charts, digitize
-                                           them and compare against a naive baseline
+With no positional arguments the script looks for one chart image + meta.json
+in /input, ./input, the current directory (and --input-dir / GC_INPUT_DIR), then
+writes data.csv, figure.svg and result.json into /app/output when /app exists,
+otherwise ./output (or --out / GC_OUTPUT_DIR).
+
+The pipeline never raises out of main(): on any failure it still writes the
+three artifacts (with status "error" and an explanatory SVG) and exits 0.
 """
-import csv
 import json
-import math
 import os
 import sys
 
@@ -25,558 +23,338 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-import curvelib
-import imgio
-import synthviz
+import curve_core  # noqa: E402
 
-USAGE = '''usage:
-  digitize.py <image> <meta.json> <output_dir> [options]
-  digitize.py [auto] [<input_dir>] [<output_dir>]
-  digitize.py verify <output_dir>
-  digitize.py inspect <image> <meta.json>
-  digitize.py demo <new_dir>
+IMAGE_EXTS = ('.png', '.jpg', '.jpeg', '.bmp', '.webp', '.gif', '.tif', '.tiff')
+META_KEYS = ('series', 'axes', 'axis', 'chart', 'charttype', 'chart_type', 'xticks', 'yticks', 'xlabel', 'ylabel')
+
+USAGE = """usage: digitize.py <image> <meta.json> <output_dir>
+       digitize.py [--input-dir DIR] [--out DIR] [--case FILE] [--result FILE] [--quiet]
+       digitize.py verify <output_dir>
+
 options:
-  --case <case.json>      platform case metadata (case_id + output contract fields)
-  --result <result.json>  result.json path (default <output_dir>/result.json)
-  --override <file.json>  manual overrides (plot_box, ticks, scale, min/max, ...)
-  --input-dir <dir>       where to auto-find the image and meta.json
-  --out <dir>             output directory (same as the 3rd positional argument)
-  --quiet                 less console output
-'''
+  --input-dir DIR   directory (or file) holding the chart image and meta.json
+  --out DIR         output directory (default: /app/output if /app exists, else ./output)
+  -o DIR            alias of --out
+  --case FILE       case.json / task json that supplies case_id and contract
+  --result FILE     explicit path for result.json (default: <out>/result.json)
+  --quiet           suppress the human readable summary on stdout
+  -h, --help        show this help
+"""
 
 
-def _pop_opt(args, name, default=None):
-    if name in args:
-        k = args.index(name)
-        if k + 1 >= len(args):
-            raise SystemExit('missing value for ' + name)
-        v = args[k + 1]
-        del args[k:k + 2]
-        return v
-    return default
+def _is_image(path):
+    return path.lower().endswith(IMAGE_EXTS)
 
 
-def _pop_flag(args, name):
-    if name in args:
-        args.remove(name)
-        return True
-    return False
+def _is_json(path):
+    return path.lower().endswith('.json')
 
 
-_IMG_EXT = ('.png', '.jpg', '.jpeg')
+def _read_json(path):
+    with open(path, 'r', encoding='utf-8-sig') as fh:
+        return json.load(fh)
 
 
-def _scan_dir(root, max_depth=2):
-    out = []
-    if not root or not os.path.isdir(root):
-        return out
-    base_depth = root.rstrip('/' + chr(92)).count(os.sep)
-    for dp, dn, fn in os.walk(root):
-        depth = dp.rstrip('/' + chr(92)).count(os.sep) - base_depth
-        dn[:] = sorted(d for d in dn if d not in ('__pycache__', '.git', 'node_modules', 'output', 'out')
-                       and not d.startswith('.'))
-        for f in sorted(fn):
-            out.append(os.path.join(dp, f))
-        if depth + 1 >= max_depth:
-            dn[:] = []
-    return out
-
-
-def _read_json_dict(path):
+def _looks_like_meta(path):
     try:
-        with open(path, encoding='utf-8-sig') as fh:
-            d = json.load(fh)
-        return d if isinstance(d, dict) else None
+        if os.path.getsize(path) > 2 * 1024 * 1024:
+            return False
+        data = _read_json(path)
     except Exception:
+        return False
+    if not isinstance(data, dict):
+        return False
+    keys = set()
+    stack = [data]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            for k, v in cur.items():
+                keys.add(str(k).lower().replace('_', '').replace('-', '').replace(' ', ''))
+                if isinstance(v, (dict, list)) and len(stack) < 64:
+                    stack.append(v)
+        elif isinstance(cur, list):
+            for v in cur[:8]:
+                if isinstance(v, (dict, list)):
+                    stack.append(v)
+    return any(k in keys for k in META_KEYS)
+
+
+def _pick_meta(dirpath, files):
+    jsons = [f for f in files if _is_json(f) and f.lower() != 'case.json' and f.lower() != 'task.json']
+    if not jsons:
         return None
+    for name in ('meta.json', 'meta.JSON'):
+        if name in jsons:
+            return os.path.join(dirpath, name)
+    pref = sorted([f for f in jsons if 'meta' in f.lower()])
+    for name in pref:
+        return os.path.join(dirpath, name)
+    for name in sorted(jsons):
+        full = os.path.join(dirpath, name)
+        if _looks_like_meta(full):
+            return full
+    return None
 
 
-def discover_inputs(input_dir=None):
-    """Find chart image + meta.json without hard-coded file names."""
-    roots = []
-    if input_dir:
-        roots.append(input_dir)
-    env_dir = os.environ.get('GC_INPUT_DIR')
-    if env_dir:
-        roots.append(env_dir)
-    roots.extend(['/input', '/app/input', '/data/input', 'input', '.'])
+def _pick_image(dirpath, files):
+    imgs = sorted([f for f in files if _is_image(f)])
+    if not imgs:
+        return None
+    for f in imgs:
+        low = f.lower()
+        if low.startswith('chart') or low.startswith('figure') or low.startswith('plot') or low.startswith('input'):
+            return os.path.join(dirpath, f)
+    return os.path.join(dirpath, imgs[0])
+
+
+def _scan_dir(dirpath, depth, out_dir, skip_dirs):
+    try:
+        names = sorted(os.listdir(dirpath))
+    except OSError:
+        return None
+    files = [n for n in names if os.path.isfile(os.path.join(dirpath, n))]
+    img = _pick_image(dirpath, files)
+    meta = _pick_meta(dirpath, files)
+    if img and meta:
+        return img, meta
+    if depth <= 0:
+        return None
+    for n in names:
+        sub = os.path.join(dirpath, n)
+        low = n.lower()
+        if low.startswith('.') or low in ('__pycache__', 'node_modules', 'calls', 'work', 'repo', 'out') and n != 'out':
+            continue
+        if not os.path.isdir(sub):
+            continue
+        if out_dir and os.path.abspath(sub) == os.path.abspath(out_dir):
+            continue
+        if os.path.abspath(sub) in skip_dirs:
+            continue
+        found = _scan_dir(sub, depth - 1, out_dir, skip_dirs)
+        if found:
+            return found
+    return None
+
+
+def discover(input_hint, out_dir):
+    """Locate (image, meta) without explicit positional arguments."""
+    env_in = os.environ.get('GC_INPUT_DIR')
+    env_out = os.environ.get('GC_OUTPUT_DIR')
+    cwd = os.getcwd()
+    candidates = []
+    for c in (input_hint, env_in, '/input', '/app/input', '/data/input'):
+        if c:
+            candidates.append(c)
+    candidates.append(os.path.join(cwd, 'input'))
+    candidates.append(cwd)
+    # an explicit hint may be an image or meta file itself
+    for c in candidates[:2]:
+        if c and os.path.isfile(c):
+            if _is_image(c):
+                meta = _pick_meta(os.path.dirname(os.path.abspath(c)), os.listdir(os.path.dirname(os.path.abspath(c))))
+                if meta:
+                    return c, meta
+            elif _is_json(c):
+                d = os.path.dirname(os.path.abspath(c))
+                img = _pick_image(d, os.listdir(d))
+                if img:
+                    return img, c
     seen = set()
-
-    def pick_from(files):
-        images = []
-        metas = []
-        seen_f = set()
-        for p in files:
-            ap = os.path.abspath(p)
-            if ap in seen_f:
-                continue
-            seen_f.add(ap)
-            low = os.path.basename(p).lower()
-            if low.endswith(_IMG_EXT):
-                images.append(p)
-            elif low.endswith('.json'):
-                metas.append(p)
-
-        def img_rank(p):
-            b = os.path.basename(p).lower()
-            s = 0
-            for kw in ('meta', 'truth', 'override', 'case', 'spec', 'summary', 'result', 'plan', 'config'):
-                if kw in b:
-                    s += 40
-            for k, kw in enumerate(('chart', 'curve', 'figure', 'plot', 'graph', 'input', 'image', 'data')):
-                if kw in b:
-                    s -= (10 - k)
-            return (s, b, p)
-
-        def meta_rank(p):
-            b = os.path.basename(p).lower()
-            if b == 'meta.json':
-                return (0, b, p)
-            if 'meta' in b:
-                return (1, b, p)
-            return (2, b, p)
-
-        images.sort(key=img_rank)
-        metas.sort(key=meta_rank)
-        meta_pick = None
-        for m in metas:
-            d = _read_json_dict(m)
-            if d is None:
-                continue
-            txt = json.dumps(d, ensure_ascii=False).lower()
-            if any(k in txt for k in ('series', 'axis', 'axes', 'tick', '刻度', '系列', '横轴', '纵轴', '坐标')):
-                meta_pick = m
-                break
-        if meta_pick is None:
-            for m in metas:
-                if _read_json_dict(m) is not None:
-                    meta_pick = m
-                    break
-        return (images[0] if images else None, meta_pick)
-
-    picked = (None, None)
-    for r in roots:
-        if not os.path.isdir(r):
+    skip = set()
+    if out_dir:
+        skip.add(os.path.abspath(out_dir))
+    if env_out:
+        skip.add(os.path.abspath(env_out))
+    for c in candidates:
+        if not c:
             continue
-        rp = os.path.abspath(r)
-        if rp in seen:
+        ap = os.path.abspath(c)
+        if ap in seen or not os.path.isdir(ap):
             continue
-        seen.add(rp)
-        img, meta = pick_from(_scan_dir(r, 2))
-        if img and meta:
-            return img, meta
-        if picked == (None, None) and (img or meta):
-            picked = (img, meta)
-    return picked
+        seen.add(ap)
+        found = _scan_dir(ap, 2, out_dir, skip)
+        if found:
+            return found
+    return None, None
 
 
-def _default_out_dir():
+def default_out_dir(explicit):
+    if explicit:
+        return explicit
     env_out = os.environ.get('GC_OUTPUT_DIR')
     if env_out:
-        try:
-            os.makedirs(env_out, exist_ok=True)
-        except OSError:
-            pass
         return env_out
     if os.path.isdir('/app'):
-        try:
-            os.makedirs('/app/output', exist_ok=True)
-            return '/app/output'
-        except OSError:
-            pass
+        return '/app/output'
     return os.path.join(os.getcwd(), 'output')
 
 
-def cmd_pipeline(argv):
-    args = list(argv)
-    quiet = _pop_flag(args, '--quiet')
-    case_path = _pop_opt(args, '--case')
-    result_path = _pop_opt(args, '--result')
-    override_path = _pop_opt(args, '--override')
-    input_dir = _pop_opt(args, '--input-dir')
-    out_opt = _pop_opt(args, '--out')
-    if len(args) > 3:
-        print(USAGE)
-        return 2
-    image_path = args[0] if len(args) >= 1 else None
-    meta_path = args[1] if len(args) >= 2 else None
-    out_dir = args[2] if len(args) >= 3 else out_opt
-    if image_path and os.path.isdir(image_path):
-        input_dir = image_path
-        image_path = None
-        meta_path = None
-    elif meta_path and os.path.isdir(meta_path):
-        input_dir = os.path.dirname(os.path.abspath(image_path)) if image_path else meta_path
-        meta_path = None
-    if image_path is None or meta_path is None:
-        f_img, f_meta = discover_inputs(input_dir)
-        if image_path is None:
-            image_path = f_img
-        if meta_path is None:
-            meta_path = f_meta
-    if out_dir is None:
-        out_dir = _default_out_dir()
-    if case_path is None:
-        meta_dir = os.path.dirname(os.path.abspath(meta_path)) if meta_path else ''
-        cands = ([os.path.join(meta_dir, 'case.json')] if meta_dir else []) + ['/input/case.json']
-        for cand in cands:
+def parse_args(argv):
+    opts = {'image': None, 'meta': None, 'out': None, 'in_dir': None, 'case': None,
+            'result': None, 'quiet': False, 'verify': None, 'help': False}
+    pos = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        low = a.lower()
+        if a in ('-h', '--help'):
+            opts['help'] = True
+        elif a == '--quiet':
+            opts['quiet'] = True
+        elif low in ('--out', '-o', '--output', '--out-dir', '--outdir'):
+            i += 1
+            if i < len(argv):
+                opts['out'] = argv[i]
+        elif low.startswith('--out=') or low.startswith('--output='):
+            opts['out'] = a.split('=', 1)[1]
+        elif low in ('--input-dir', '--input', '--indir', '--in'):
+            i += 1
+            if i < len(argv):
+                opts['in_dir'] = argv[i]
+        elif low.startswith('--input-dir=') or low.startswith('--input='):
+            opts['in_dir'] = a.split('=', 1)[1]
+        elif low == '--case':
+            i += 1
+            if i < len(argv):
+                opts['case'] = argv[i]
+        elif low.startswith('--case='):
+            opts['case'] = a.split('=', 1)[1]
+        elif low == '--result':
+            i += 1
+            if i < len(argv):
+                opts['result'] = argv[i]
+        elif low.startswith('--result='):
+            opts['result'] = a.split('=', 1)[1]
+        elif a == 'verify':
+            if i + 1 < len(argv):
+                opts['verify'] = argv[i + 1]
+            else:
+                opts['verify'] = '.'
+            i += 1
+        else:
+            pos.append(a)
+        i += 1
+    if opts['verify'] is None and pos:
+        if len(pos) == 1 and os.path.isdir(pos[0]) and not _is_image(pos[0]) and not _is_json(pos[0]):
+            opts['in_dir'] = pos[0]
+        else:
+            first = pos[0]
+            if len(pos) >= 2:
+                if _is_image(first) and _is_json(pos[1]):
+                    opts['image'], opts['meta'] = first, pos[1]
+                elif _is_json(first) and _is_image(pos[1]):
+                    opts['meta'], opts['image'] = first, pos[1]
+                elif os.path.isdir(first):
+                    opts['in_dir'] = first
+                    opts['out'] = pos[1]
+                else:
+                    opts['image'], opts['meta'] = first, pos[1]
+            else:
+                if _is_image(first):
+                    opts['image'] = first
+                elif _is_json(first):
+                    opts['meta'] = first
+                elif os.path.isdir(first):
+                    opts['in_dir'] = first
+            if len(pos) >= 3:
+                opts['out'] = pos[2]
+    return opts
+
+
+def _resolve(opts, out_dir):
+    image, meta = opts['image'], opts['meta']
+    if image and not os.path.isabs(image):
+        image = os.path.abspath(image)
+    if meta and not os.path.isabs(meta):
+        meta = os.path.abspath(meta)
+    case_path = opts['case']
+    result_path = opts['result']
+    if image and meta:
+        if not case_path:
+            cand = os.path.join(os.path.dirname(meta), 'case.json')
             if os.path.isfile(cand):
                 case_path = cand
-                break
-    if not image_path:
-        image_path = os.path.join(input_dir or '/input', 'chart.png')
-    if not meta_path:
-        meta_path = os.path.join(input_dir or '/input', 'meta.json')
-    try:
-        return curvelib.run_pipeline(image_path, meta_path, out_dir, case_path=case_path,
-                                     override_path=override_path, result_path=result_path, quiet=quiet)
-    except Exception as exc:
-        try:
-            os.makedirs(out_dir, exist_ok=True)
-            msg = 'unexpected error: %s: %s' % (type(exc).__name__, exc)
-            result = {'case_id': 'unknown-case', 'task': 'graphics-curve', 'status': 'error',
-                      'error': msg, 'summary': {}, 'axes': {}, 'series': [], 'artifacts': {},
-                      'verification': {}, 'uncertainties': [msg], 'notes': []}
-            rp = result_path if result_path else os.path.join(out_dir, 'result.json')
-            curvelib._fail(result, out_dir, rp, None, 'error', 1, msg, quiet)
-            return 0
-        except Exception:
-            return 0
-
-
-def cmd_verify(argv):
-    if len(argv) != 1:
-        print(USAGE)
-        return 2
-    info = curvelib.verify_directory(argv[0])
-    print(json.dumps(info, ensure_ascii=False, indent=2))
-    return 0 if info['ok'] else 3
-
-
-def cmd_inspect(argv):
-    if len(argv) != 2:
-        print(USAGE)
-        return 2
-    image_path, meta_path = argv
-    try:
-        meta = curvelib._load_json(meta_path)
-        spec = curvelib.parse_meta(meta)
-        w, h, rgb = imgio.load_image(image_path)
-    except Exception as exc:
-        print('inspect error: %s: %s' % (type(exc).__name__, exc))
-        return 2
-    bg = curvelib.estimate_background(w, h, rgb)
-    diff, sat = curvelib.raster_stats(w, h, rgb, bg)
-    ink = curvelib.make_ink(w, h, diff, sat)
-    frame = curvelib.detect_frame(ink, w, h)
-    det = curvelib.detect_ticks(ink, w, h, frame, mode='outward')
-    ax_keys = ('label', 'scale', 'values', 'labels', 'tick_px', 'vmin', 'vmax', 'percent')
-    out = {
-        'image': [w, h],
-        'background': list(bg),
-        'frame': frame,
-        'detected_ticks_px': det,
-        'meta_summary': {
-            'case_id': spec.get('case_id'),
-            'title': spec.get('title'),
-            'x': {k: spec['x'].get(k) for k in ax_keys},
-            'y': {k: spec['y'].get(k) for k in ax_keys},
-            'series': [{'name': s['name'],
-                        'color': curvelib.color_hex(s['color']) if s.get('color') is not None else None,
-                        'kind': s.get('kind')} for s in spec['series']],
-        },
-    }
-    print(json.dumps(out, ensure_ascii=False, indent=2))
-    return 0
-
-
-def _read_rows(csv_path):
-    rows = {}
-    if not os.path.isfile(csv_path):
-        return rows
-    with open(csv_path, encoding='utf-8-sig', newline='') as fh:
-        rd = csv.reader(fh)
-        next(rd, None)
-        for rec in rd:
-            if len(rec) != 3:
-                continue
-            try:
-                rows.setdefault(rec[0].strip(), []).append((float(rec[1]), float(rec[2])))
-            except ValueError:
-                continue
-    return rows
-
-
-def _normalizers_from_truth(truth):
-    def make(scale, vals):
-        vals = [float(v) for v in vals]
-        if scale == 'log':
-            lv = [math.log10(v) for v in vals if v > 0]
-            span = abs(lv[-1] - lv[0]) if len(lv) >= 2 and abs(lv[-1] - lv[0]) > 1e-12 else 1.0
-
-            def f(v):
-                if v is None or not math.isfinite(v) or v <= 0:
-                    return None
-                return math.log10(v) / span
-            return f
-        span = abs(vals[-1] - vals[0]) if len(vals) >= 2 and abs(vals[-1] - vals[0]) > 1e-12 else 1.0
-
-        def g(v):
-            if v is None or not math.isfinite(v):
-                return None
-            return v / span
-        return g
-    tx = make(truth.get('x_scale') or 'linear', truth.get('x_ticks') or [0.0, 1.0])
-    ty = make(truth.get('y_scale') or 'linear', truth.get('y_ticks') or [0.0, 1.0])
-    return tx, ty
-
-
-def _seg_dist(p, a, b):
-    ax, ay = a
-    bx, by = b
-    px, py = p
-    dx = bx - ax
-    dy = by - ay
-    L = dx * dx + dy * dy
-    if L <= 1e-18:
-        return math.hypot(px - ax, py - ay)
-    t = ((px - ax) * dx + (py - ay) * dy) / L
-    if t < 0.0:
-        t = 0.0
-    elif t > 1.0:
-        t = 1.0
-    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
-
-
-def _case_metrics(truth, rows, tx, ty):
-    per = []
-    max_err = 0.0
-    mean_errs = []
-    covs = []
-    outs = []
-    for s in truth['series']:
-        tpts = [(float(p[0]), float(p[1])) for p in s['points']]
-        gpts = rows.get(s['name'], [])
-        T = [(tx(a), ty(b)) for a, b in tpts]
-        G = []
-        invalid = 0
-        for a, b in gpts:
-            gx = tx(a)
-            gy = ty(b)
-            if gx is None or gy is None:
-                invalid += 1
-                continue
-            G.append((gx, gy))
-        errs = []
-        for t in T:
-            if t[0] is None or t[1] is None or not G:
-                errs.append(999.0)
-                continue
-            errs.append(min(max(abs(t[0] - g[0]), abs(t[1] - g[1])) for g in G))
-        cov = sum(1 for e in errs if e <= 0.02) / float(len(errs)) if errs else 0.0
-        poly = [t for t in T if t[0] is not None and t[1] is not None]
-        n_out = invalid
-        for g in G:
-            if len(poly) == 1:
-                dmin = math.hypot(g[0] - poly[0][0], g[1] - poly[0][1])
-            elif len(poly) >= 2:
-                dmin = min(_seg_dist(g, poly[i], poly[i + 1]) for i in range(len(poly) - 1))
-            else:
-                dmin = 9.0
-            if dmin > 0.03:
-                n_out += 1
-        total_g = len(G) + invalid
-        out_frac = n_out / float(total_g) if total_g else 1.0
-        me = round(100.0 * max(errs), 3) if errs else 999.0
-        per.append({'name': s['name'], 'truth_points': len(tpts), 'got_points': len(gpts),
-                    'max_err_pct': me,
-                    'mean_err_pct': round(100.0 * sum(errs) / len(errs), 3) if errs else 999.0,
-                    'coverage_pct': round(100.0 * cov, 2), 'outlier_pct': round(100.0 * out_frac, 2)})
-        max_err = max(max_err, me)
-        mean_errs.append(per[-1]['mean_err_pct'])
-        covs.append(per[-1]['coverage_pct'])
-        outs.append(per[-1]['outlier_pct'])
-    return {'max_err_pct': round(max_err, 3),
-            'mean_err_pct': round(sum(mean_errs) / len(mean_errs), 3) if mean_errs else 999.0,
-            'coverage_pct': round(sum(covs) / len(covs), 2) if covs else 0.0,
-            'outlier_pct': round(sum(outs) / len(outs), 2) if outs else 0.0,
-            'series': per}
-
-
-def _naive_digitize(image_path, meta):
-    """Naive baseline for the demo only: linear tick interpolation (ignores log and
-    height-ratio axes), exact RGB colour equality, no connected-component or legend
-    filtering, and raw pixel height as value when ticks are missing."""
-    w, h, rgb = imgio.load_image(image_path)
-    spec = curvelib.parse_meta(meta)
-    bg = curvelib.estimate_background(w, h, rgb)
-    diff, sat = curvelib.raster_stats(w, h, rgb, bg)
-    ink = curvelib.make_ink(w, h, diff, sat)
-    frame = curvelib.detect_frame(ink, w, h)
-    det = curvelib.detect_ticks(ink, w, h, frame, mode='outward')
-
-    def lin_cal(axis, detected, lo, hi, is_y):
-        vals = axis.get('values') or []
-        if len(vals) >= 2 and len(vals) == len(detected):
-            ps = sorted(detected)
-            if is_y:
-                ps = list(reversed(ps))
-            v0 = float(vals[0])
-            v1 = float(vals[-1])
-            p0 = ps[0]
-            p1 = ps[-1]
-            b = (v1 - v0) / (p1 - p0) if p1 != p0 else 0.0
-            return v0 - b * p0, b
-        if is_y:
-            return float(hi), -1.0
-        return float(lo), 1.0
-
-    left = frame['left'] if frame.get('left') is not None else 0.0
-    right = frame['right'] if frame.get('right') is not None else float(w)
-    top = frame['top'] if frame.get('top') is not None else 0.0
-    bottom = frame['bottom'] if frame.get('bottom') is not None else float(h)
-    ax_a, ax_b = lin_cal(spec['x'], det['x'], left, right, False)
-    ay_a, ay_b = lin_cal(spec['y'], det['y'], top, bottom, True)
-    x0 = int(max(0, math.ceil(left + 2)))
-    x1 = int(min(w, math.floor(right - 2)))
-    y0 = int(max(0, math.ceil(top + 2)))
-    y1 = int(min(h, math.floor(bottom - 2)))
-    out = {}
-    for s in spec['series']:
-        col = s.get('color')
-        if col is None:
-            continue
-        cr, cg, cb = col
-        pts = []
-        if s.get('kind') == 'bar':
-            groups = []
-            for x in range(x0, x1):
-                ys = []
-                for y in range(y0, y1):
-                    j = 3 * (y * w + x)
-                    if rgb[j] == cr and rgb[j + 1] == cg and rgb[j + 2] == cb:
-                        ys.append(y)
-                if ys:
-                    if groups and x - groups[-1][0] <= 1:
-                        if ys[0] < groups[-1][1]:
-                            groups[-1][1] = ys[0]
-                    else:
-                        groups.append([x, ys[0]])
-            pts = [(ax_a + ax_b * (gx + 0.5), ay_a + ay_b * gy) for gx, gy in groups]
-        else:
-            for x in range(x0, x1):
-                ys = []
-                for y in range(y0, y1):
-                    j = 3 * (y * w + x)
-                    if rgb[j] == cr and rgb[j + 1] == cg and rgb[j + 2] == cb:
-                        ys.append(y)
-                if ys:
-                    cy = (ys[0] + ys[-1] + 1) / 2.0
-                    pts.append((ax_a + ax_b * (x + 0.5), ay_a + ay_b * cy))
-        out[s['name']] = pts
-    return out
-
-
-def cmd_demo(argv):
-    if len(argv) != 1:
-        print(USAGE)
-        return 2
-    new_dir = argv[0]
-    if os.path.exists(new_dir) and os.listdir(new_dir):
-        print('demo dir must be new or empty: ' + new_dir)
-        return 2
-    os.makedirs(new_dir, exist_ok=True)
-    specs_path = os.path.join(os.path.dirname(HERE), 'assets', 'demo_specs.json')
-    specs = curvelib._load_json(specs_path)
-    summary = {'note': '自造样例，不代表官方评分 / synthetic fictional demo cases, not official challenge data',
-               'cases': []}
-    all_ok = True
-    for spec in specs['cases']:
-        name = spec['name']
-        cdir = os.path.join(new_dir, name)
-        os.makedirs(cdir, exist_ok=True)
-        png = os.path.join(cdir, 'chart.png')
-        truth = synthviz.render_chart(spec, png)
-        meta = synthviz.make_meta(spec)
-        meta_path = os.path.join(cdir, 'meta.json')
-        with open(meta_path, 'w', encoding='utf-8') as fh:
-            json.dump(meta, fh, ensure_ascii=False, indent=2)
-        truth_path = os.path.join(cdir, 'truth.json')
-        with open(truth_path, 'w', encoding='utf-8') as fh:
-            json.dump(truth, fh, ensure_ascii=False, indent=2)
-        ours_dir = os.path.join(cdir, 'ours')
-        rc = curvelib.run_pipeline(png, meta_path, ours_dir, quiet=True)
-        ver = curvelib.verify_directory(ours_dir)
-        rows = _read_rows(os.path.join(ours_dir, 'data.csv'))
-        tx, ty = _normalizers_from_truth(truth)
-        ours_m = _case_metrics(truth, rows, tx, ty)
-        naive_m = _case_metrics(truth, _naive_digitize(png, meta), tx, ty)
-        case = {'name': name, 'title': spec.get('title'), 'image': [spec['width'], spec['height']],
-                'meta_style': spec.get('meta_style', 'en'),
-                'axes': {'x_scale': spec['x'].get('scale', 'linear'),
-                         'y_scale': spec['y'].get('scale', 'linear')},
-                'ours': dict({'rc': rc, 'verify_ok': ver['ok'],
-                              'max_px_deviation': ver['max_px_deviation']}, **ours_m),
-                'naive': naive_m}
-        summary['cases'].append(case)
-        if (rc != 0 or not ver['ok'] or ours_m['max_err_pct'] > 1.5
-                or ours_m['coverage_pct'] < 99.0 or ours_m['outlier_pct'] > 1.0):
-            all_ok = False
-    summary['all_ok'] = all_ok
-    with open(os.path.join(new_dir, 'summary.json'), 'w', encoding='utf-8') as fh:
-        json.dump(summary, fh, ensure_ascii=False, indent=2)
-    print('DEMO synthetic fictional cases (self-made, not official scoring)')
-    for c in summary['cases']:
-        o = c['ours']
-        n = c['naive']
-        print('case %-7s ours : rc=%d verify=%s max_err=%.3f%% mean=%.3f%% coverage=%.1f%% outliers=%.2f%%' %
-              (c['name'], o['rc'], o['verify_ok'], o['max_err_pct'], o['mean_err_pct'],
-               o['coverage_pct'], o['outlier_pct']))
-        print('        naive: max_err=%.1f%% mean=%.1f%% coverage=%.1f%% outliers=%.1f%%' %
-              (n['max_err_pct'], n['mean_err_pct'], n['coverage_pct'], n['outlier_pct']))
-    print('all_ok:', all_ok)
-    return 0 if all_ok else 1
-
-
-def _main_inner(argv=None):
-    args = list(sys.argv[1:] if argv is None else argv)
-    if args and args[0] in ('-h', '--help', 'help'):
-        print(USAGE)
-        return 0
-    if not args:
-        return cmd_pipeline([])
-    cmd = args[0]
-    if cmd == 'verify':
-        return cmd_verify(args[1:])
-    if cmd == 'inspect':
-        return cmd_inspect(args[1:])
-    if cmd == 'demo':
-        return cmd_demo(args[1:])
-    if cmd == 'pipeline':
-        return cmd_pipeline(args[1:])
-    if cmd == 'auto':
-        rest = list(args[1:])
-        if not rest:
-            return cmd_pipeline([])
-        if len(rest) == 1:
-            if os.path.isdir(rest[0]):
-                return cmd_pipeline(['--input-dir', rest[0]])
-            return cmd_pipeline(['--out', rest[0]])
-        return cmd_pipeline(['--input-dir', rest[0], '--out', rest[1]])
-    return cmd_pipeline(args)
+        return image, meta, case_path, result_path
+    # partial / no positional args -> discovery, keeping explicit hints
+    hint = opts['in_dir']
+    if hint and os.path.isfile(hint):
+        if _is_image(hint) and not image:
+            image = os.path.abspath(hint)
+        elif _is_json(hint) and not meta:
+            meta = os.path.abspath(hint)
+    if image and not meta:
+        d = os.path.dirname(image)
+        m = _pick_meta(d, os.listdir(d))
+        if m:
+            meta = m
+    if meta and not image:
+        d = os.path.dirname(meta)
+        im = _pick_image(d, os.listdir(d))
+        if im:
+            image = im
+    if not (image and meta):
+        d_img, d_meta = discover(hint, out_dir)
+        if not image:
+            image = d_img
+        if not meta:
+            meta = d_meta
+    if image and not meta:
+        d = os.path.dirname(image)
+        m = _pick_meta(d, os.listdir(d))
+        if m:
+            meta = m
+    if image and not case_path:
+        cand = os.path.join(os.path.dirname(image), 'case.json')
+        if os.path.isfile(cand):
+            case_path = cand
+    return image, meta, case_path, result_path
 
 
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    opts = parse_args(argv)
+    if opts['help']:
+        sys.stdout.write(USAGE)
+        return 0
+    out_dir = os.path.abspath(default_out_dir(opts['out']))
     try:
-        rc = _main_inner(argv)
-        return 0 if rc is None else int(rc)
-    except SystemExit:
-        raise
-    except Exception as exc:
+        os.makedirs(out_dir, exist_ok=True)
+    except Exception:
+        pass
+    if opts['verify'] is not None:
+        vdir = opts['verify']
+        report = curve_core.verify_directory(vdir)
+        sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
+        return 0 if report.get('ok') else 3
+    image = meta = None
+    try:
+        image, meta, case_path, result_path = _resolve(opts, out_dir)
+        if not image or not meta:
+            msg = 'No chart image + meta.json found. Pass: digitize.py <image> <meta.json> <out_dir>'
+            curve_core.write_error_artifacts(out_dir, msg)
+            sys.stdout.write('DIGITIZE ERROR: ' + msg + '\n')
+            return 0
+        if not os.path.isfile(image):
+            msg = 'Image file not found: ' + str(image)
+            curve_core.write_error_artifacts(out_dir, msg)
+            sys.stdout.write('DIGITIZE ERROR: ' + msg + '\n')
+            return 0
+        if not os.path.isfile(meta):
+            msg = 'Meta file not found: ' + str(meta)
+            curve_core.write_error_artifacts(out_dir, msg)
+            sys.stdout.write('DIGITIZE ERROR: ' + msg + '\n')
+            return 0
+        return curve_core.run_pipeline(image, meta, out_dir, case_path=case_path,
+                                       result_path=result_path, quiet=bool(opts['quiet']))
+    except Exception as exc:  # never fail the caller: always leave the 3 artifacts
+        msg = 'Unhandled pipeline exception: %s: %s' % (type(exc).__name__, exc)
         try:
-            sys.stderr.write('digitize fallback error: %s: %s' % (type(exc).__name__, exc) + chr(10))
+            curve_core.write_error_artifacts(out_dir, msg)
         except Exception:
             pass
+        sys.stdout.write('DIGITIZE ERROR: ' + msg + '\n')
         return 0
 
 

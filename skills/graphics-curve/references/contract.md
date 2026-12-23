@@ -1,114 +1,83 @@
-# 输入输出契约（references/contract.md）
+# graphics-curve 输入输出契约
 
-本文档定义 `graphics-curve` 技能读取的输入、可接受的 meta 写法、人工修正文件（override）以及三个产物文件的字段。运行时目录按评测约定：技能通常挂载在 `/skills/weekly-skill/`（以本 SKILL.md 所在目录为准），入口为包根目录 `digitize.py`（等价于 `scripts/digitize.py`），输入常见于 `/input/`，输出默认为 `/app/output/`（不存在 `/app` 时为 `./output`，可用 `--out` 或 `GC_OUTPUT_DIR` 覆盖）。全部参数均为位置无关的相对路径，可迁移到任意目录。
+## 1. 命令行
 
-## 1. 输入
-
-| 路径 | 必需 | 说明 |
-| --- | --- | --- |
-| 图像（PNG / 基线 JPEG） | 是 | 传给 `digitize.py` 的第一个参数；含背景、坐标轴、刻度、图例、图内标题与数据元素 |
-| `meta.json` | 是 | 传给第二个参数；描述 case、坐标轴、系列（名称/颜色/类型）等 |
-| `case.json` | 否 | 通过 `--case` 传入；读取 `case_id` 与 `output_contract`（必需字段列表） |
-| `override.json` | 否 | 通过 `--override` 传入；人工指定的坐标框/刻度，优先级最高 |
-| `task.md` | 否 | 用于最终答复要求的人工阅读材料，脚本不解析 |
-
-自动发现：不传图片/meta 时，脚本依次扫描 `--input-dir`、环境变量 `GC_INPUT_DIR`、`/input`、`/app/input`、`/data/input`、`./input`、当前目录（深度 2），返回第一个同时找到图片与 meta 的目录中的结果；图片按文件名关键词打分（`chart/curve/figure/plot/graph/input/image/data` 优先，`meta/truth/case/spec/result/...` 降权），meta 优先 `meta.json` 且内容含 axis/series/tick/刻度/系列/横轴/纵轴/坐标等键。`--case` 省略时自动尝试 meta 同目录的 `case.json` 与 `/input/case.json`。
-
-## 2. meta.json 宽松解析规则
-
-键名归一化：转小写、去掉空格/下划线/连字符/括号与常见标点后比较。查找按“容器 → 全局”的顺序递归进行。
-
-### 2.1 坐标轴
-
-- 轴容器别名：`x_axis` / `xAxis` / `x` / `横轴` / `x轴`；`y_axis` / `yAxis` / `y` / `纵轴` / `y轴`。也支持 `axes` / `axis_list` 列表（按元素 `axis`/`name`/`id`/`which`/`position`/`direction` 中的 `x`/`y`/`横`/`纵` 匹配），或 `axes` 为 `{"x": {...}, "y": {...}}` 字典。
-- 轴内数值与刻度：
-  - `ticks` / `tick_values` / `tickValues` / `刻度` / `刻度值`：可为 `[值, ...]`；逗号/空格/分号分隔的字符串（如 `"0, 1, 2"`）；`[{"px":..,"value":..}, ...]`；或复合字典 `{"values":[...], "labels":[...], "px":[...]}`。
-  - `tick_px` / `tickPx` / `tick_positions` / `px` / `刻度像素`：与刻度等长的像素坐标列表。
-  - `tick_labels` / `tickLabels` / `labels` / `刻度标签`：与刻度等长的文字列表；可与 `ticks` 分开给出，也可合并在刻度字典中。
-  - 分类刻度：若只给出标签（或标签不能全部转成数字），自动映射为序数 `0..n-1`，并在 `notes` 中注明 `categorical labels mapped to ordinal 0..n-1`。
-  - `range` / `limits` / `lim` / `min_max` / `domain` / `extent` / `bounds` / `范围`：`[min, max]`、`{"min":..,"max":..}` 或字符串 `"0 to 100"` / `"0-100"` / `"0, 100"`；也可分别用 `min` / `max` / `vmin` / `vmax`。
-- 轴类型：`scale` / `type` / `scale_type` / `kind` / `axis_type` / `transform` / `log_scale` / `刻度类型` / `类型`；取值别名：
-  - 线性：`linear` / `lin` / `normal` / `regular` / `线性` / `普通` / `数值`（注意 `normal` 归为线性而非高度比例）。
-  - 对数：`log` / `log10` / `logarithmic` / `semilog` / `对数`；`log2`（以 2 为底）；`ln` / `natural log` / `自然对数`（以 e 为底）。
-  - 高度比例：`height_ratio` / `heightratio` / `relative_height` / `ratio` / `percent` / `percentage` / `height` / `relative` / `高度比例` / `按坐标框高度比例` / `比例` / `相对高度`。若给出 `percent: true`、`percentage` 或标签/单位含 `%`，则满量程为 100，否则为 1；若同时给出 `range`，则以范围为准（底框对应最小值、顶框对应最大值）。
-- 若未声明类型但刻度值呈等比（最小值为正、相邻比值近似恒定），自动判为对数刻度。
-
-### 2.2 系列
-
-- 系列容器别名：`series` / `series_list` / `lines` / `curves` / `bars` / `系列` / `数据系列` / `seriesInfo`。
-- 每个系列：
-  - 名称：`name` / `label` / `series_name` / `名称` / `名字` / `系列`。
-  - 颜色：`color` / `colour` / `hex` / `stroke` / `line_color` / `bar_color` / `颜色`；支持 `#rgb`、`#rrggbb`、`rgb(r,g,b)`、`[r,g,b]` 及常见英文色名。
-  - 类型：`type` / `kind` / `chart_type` / `plot_type` / `类型` / `图形类型`：`line`/`curve`/`折线`/`曲线` 或 `bar`/`column`/`bars`/`柱状`/`柱形`/`竖棒`；缺省时采用顶层全局 `chart_type` / `plot_type` / `graph_type` / `图表类型` 作为默认类型，再缺省为 `line`。
-- 颜色池：顶层 `colors` / `palette` / `series_colors` / `line_colors` / `curve_colors` / `系列颜色` 为列表时按系列顺序补全缺失颜色，为 `{"系列名": 颜色}` 字典时按名称补全。
-
-### 2.3 其他
-
-- `case_id` / `caseId` / `id` / `编号` / `案例编号`：缺省时用 `--case` 文件中的 `case_id`，再缺省为主文件名。
-- `title` / `chart_title` / `标题` / `图名`：图中标题文字。
-- `plot_box` / `plotbox` / `axes_box` / `坐标框`：`[left, top, right, bottom]` 像素坐标，可在 meta 或 override 中给出。
-- `labels` 的解析遵循“能转数字的尽量转数字，转不了保留字符串”的规则，例如 `"100%"` → 100。
-
-## 3. override.json
-
-override 是一份与 meta 同构的片段，合并进解析后的 meta 并整体优先。常用字段：
-
-```json
-{
-  "plot_box": [78, 48, 570, 362],
-  "x": {"ticks": [0, 4, 8, 12], "tick_px": [78, 242, 406, 570], "tick_labels": ["0", "4", "8", "12"]},
-  "y": {"scale": "linear", "ticks": [0, 20, 40, 60, 80, 100], "tick_px": [362, 299.2, 236.4, 173.6, 110.8, 48]},
-  "title": "示例",
-  "series": [{"name": "A", "color": "#1f77b4", "type": "line"}]
-}
+```
+python3 -B <skill>/digitize.py <image> <meta.json> <output_dir> [--case FILE] [--result FILE] [--quiet]
+python3 -B <skill>/digitize.py [--input-dir DIR] [--out DIR] [--case FILE] [--result FILE] [--quiet]
+python3 -B <skill>/digitize.py verify <output_dir>
+python3 -B <skill>/digitize.py -h
 ```
 
-注意：y 轴像素坐标通常自上而下递增而数值递减（`tick_px` 与刻度值按同一顺序配对即可）；只给 `ticks` 时脚本会在图像中检测刻度线并与刻度值做最优子集匹配。
+- 位置参数顺序可以写成 `<image> <meta.json> <out>`；若把 meta 与图片写反、或第一个参数传目录（`digitize.py /input /app/output`）也能识别。
+- `--out/-o/--output` 指定输出目录；`--input-dir` 指定输入目录（或某个图片/meta 文件）；`--case` 指定 `case.json`；`--result` 指定 `result.json` 的路径（默认 `<out>/result.json`）。
+- 不带位置参数时自动发现：候选输入目录依次为 `--input-dir`、环境变量 `GC_INPUT_DIR`、`/input`、`/app/input`、`/data/input`、`./input`、当前目录（向下最多 2 层）；在每个目录里优先选 `meta.json`，图片优先取文件名以 `chart` / `figure` / `plot` / `input` 开头的位图。输出目录依次取 `--out`、环境变量 `GC_OUTPUT_DIR`、存在时的 `/app/output`、`./output`。
+- 流水线退出码恒为 0（成功、降级、输入错误都一样，错误写入 `result.json`）；`verify` 通过时退出码 0，不通过时 3。
 
-## 4. 输出文件
+## 2. 输入
 
-### 4.1 data.csv
+### 2.1 图片
+PNG 或 JPEG（亦支持 BMP/GIF/TIFF 等 Pillow 可读格式）。有 Pillow 时用 Pillow 解码，否则走 `scripts/imgio.py` 的纯标准库 PNG / 基线 JPEG 解码器。
 
-- 编码 UTF-8（无 BOM），换行 LF，表头固定 `series,x,y`。
-- 折线：每像素列至多一个点，x 按列递增；y 由标定函数反算，`%.6g` 格式输出。
-- 柱状图：每个柱一个点，x 取对齐后的刻度类别值，y 取柱顶位置反算值。
-- 异常输入（图像损坏或 meta 非法）时仍写出仅含表头的 `data.csv`。
+### 2.2 meta.json（字段别名宽松）
 
-### 4.2 figure.svg
+顶层可以为 `{...}`，也可以把这些字段包在 `meta` / `task` / `input` / `config` / `metadata` / `chart` 之一里。
 
-- 由 `xml.etree.ElementTree` 生成，UTF-8，含 XML 声明。
-- 必须包含的可编辑元素：`rect.background`、`g.axes`（坐标框与轴标签）、`g.x-ticks` / `g.y-ticks`（刻度线与 `text.tick-label`）、`text.chart-title`、`text.axis-label.x-axis-label`、`text.axis-label.y-axis-label`、每个数据系列一个 `g.data-series`（内含 `polyline.data-line` 或 `rect.data-bar`）、`g.legend`。
-- 每个 `g.data-series` 带 `data-series="名称"`、`data-kind="line|bar"`、`data-index` 属性；`polyline` 的 `points` 与 `rect` 的 x/y/width/height 均为真实矢量坐标，可被 SVG 编辑器直接修改。
-- 内嵌 `<metadata id="curve-metadata">` JSON：记录像素尺寸、坐标框、标定参数、刻度与每系列点数，供 `verify` 往返校验。
-- 禁止出现 `<image>` 元素与任何 base64 位图数据。
+| 逻辑字段 | 可接受的键名（规范化后，忽略大小写、下划线、连字符） |
+| --- | --- |
+| 标题 | `title`, `chart_title`, `chart_name`, `标题` |
+| x 轴对象 | `x_axis`, `x_axes`, `x`, `axis_x`, `横轴`, `x轴`, `x坐标轴`（y 轴同理：`y_axis`, `y`, `纵轴`…；也可用扁平键 `x_label`、`x_scale`、`x_ticks`、`y_ticks` 等） |
+| 轴名称 | `label`, `name`, `title`, `axis_label`, `axis_name`, `text`, `名称` |
+| 刻度类型 | `scale`, `axis_type`, `scale_type`, `type`, `kind`, `mode`, `类型`；取值 `linear`、`log`/`log10`、`log2`、`ln`、`height_ratio`/`ratio`/`percent`/`比例` |
+| 刻度值 | `tick_values`, `tick_vals`, `values`, `ticks`, `刻度值`；数字或数字字符串；非数字字符串按序数 0,1,2… 处理（分类轴） |
+| 刻度标签 | `tick_labels`, `labels`, `tick_text`, `刻度标签`；可写在轴对象内，或与 `ticks` 一同写在 `ticks` 列表里（如 `["A","B","C"]` 或 `[{"value":0,"label":"A"}, ...]`） |
+| 刻度像素位置（可选） | `tick_px`, `ticks_px`, `tick_positions_px`, `tick_pixels` |
+| 轴范围（可选） | `range`, `lim`, `limits`, `bounds`, `minmax`, `范围`（`[vmin, vmax]`）；或 `vmin`/`min` 与 `vmax`/`max` |
+| 百分比/系数（可选） | `percent`, `percentage`；`factor`, `scale_factor`, `multiplier`（`height_ratio` 时框顶对应的数值） |
+| 系列 | `series`, `series_list`, `datasets`, `lines`, `bars`, `curves`, `groups`, `系列`；列表元素含 `name`/`label`、`color`（hex、`rgb(...)`、`[r,g,b]`、英文色名或 tab10 色名）、`type`（`line`/`curve`/`折线` 或 `bar`/`column`/`柱`/`竖棒`）；字典形式 `{"Control": "#1f77b4", ...}` 亦可 |
+| 全局颜色表（可选） | `colors`, `series_colors`, `palette` |
+| 图例位置（可选） | `legend_loc`, `legend_position`, `legend`（左上/右上/左下/右下/中右/中左/center 及英文写法） |
+| 图表类型（可选） | `chart_type`, `plot_type`, `graph_type`, `figure_type`, `图表类型` |
+| case_id | `case_id`, `case`, `id`, `task_id`, `sample_id`（也会从 `case.json` 读取） |
 
-### 4.3 result.json
+绘图区矩形（可选）：`plot_box` / `plot_area` / `frame`，可以是 `{"left":..,"top":..,"right":..,"bottom":..}`、`[left, top, right, bottom]` 或 `{"xmin":..,"xmax":..,"ymin":..,"ymax":..}`；取值都 ≤1 时按图像宽高比例解释。
 
+### 2.3 case.json（可选）
+若输入目录存在 `case.json`，脚本用它补充 `case_id`，并读取其中的 `contract_required_fields` / `required_fields` / `required_output_fields` / `required`（字符串列表）。这些字段会原样写入 `result.json` 的 `contract_required_fields`，缺失的字段以 `null` 补位并记录在 `contract_missing_fields`。
+
+## 3. 输出（三个文件，始终都会写出）
+
+### 3.1 data.csv
+- 表头固定为 `series,x,y`。
+- 每行一个点：`series` 为 meta 中的系列名（逗号、换行替换为空格）；`x`、`y` 为恢复出的数值。
+- 折线图：沿 x 方向逐像素列取线中心，换算为数据坐标；断线处做线性插值（≤4% 图宽的小缺口）。因此行数约等于折线覆盖的像素列数。
+- 竖棒图：每根棒一行，`x` 为棒中心（吸附到最近的 x 刻度，容差 0.32 个刻度间距），`y` 为棒顶数值。
+- 数字格式：6 位有效数字；`1e-4 ≤ |v| < 1e7` 用普通小数并去掉多余的 0，否则用 `%g`；不出现 NaN、Inf 或空值。
+
+### 3.2 figure.svg
+- 根元素 `<svg width="W" height="H" viewBox="0 0 W H">`，与输入图片同尺寸；不含 `<image>`、`data:image` 或 base64 位图。
+- `<g id="axes">`：坐标框 `<rect>`、刻度线 `<line>`、刻度标签与轴名称/标题 `<text>`（y 轴名称用 `transform="rotate(-90 ...)"`）。
+- `<g id="data">`：折线为 `<polyline class="series line" data-series="名称" stroke="系列颜色" ... points="...">`；竖棒为 `<rect class="series bar" data-series="名称" fill="系列颜色" ...>`。
+- `<g id="legend">`：图例框、色块与系列名 `<text>`。
+- `<metadata id="curve-metadata">`：一行紧凑 JSON（轴标定方法、系列名/颜色/点数）。所有点坐标都由 `data.csv` 的数值经标定反算得到，与 CSV 一一对应。
+
+### 3.3 result.json
 | 字段 | 说明 |
 | --- | --- |
-| `case_id` | 来自 case.json 或 meta 或文件名；必填 |
-| `status` | `completed`（全流程正常）/ `partial`（有警告或未提取到任何数据）/ `error`（输入或分析失败） |
-| `summary` | 图像宽高、系列数、总点数、`warnings` 列表、`overall` 等 |
-| `axes.x` / `axes.y` | `transform`（linear/log/log2/ln）、`method`（见算法文档）、`resid_px`、`n_ticks`、`tick_values`、`scale` |
-| `series` | 每系列 `name`、`kind`、`color`、`n_points`、`x_range`、`y_range` |
+| `case_id` | 来自 `case.json` / `meta.json`，缺失时为 `unknown-case` |
+| `task` | 固定 `"graphics-curve"` |
+| `status` | `completed`（全部成功） / `partial`（有降级、自检未通过或部分系列缺失） / `error`（输入无法读取） |
+| `error` | 失败原因或 `null` |
+| `summary` | `title`、`chart_type`、`image_size`、`n_series`、`n_points`、`series`（名称/类型/颜色/点数）、`warnings` |
+| `axes.x` / `axes.y` | `label`、`scale`、`transform`、`method`（见 `algorithms.md`）、`n_ticks`、`resid_px`、`tick_values`、`ticks_px` |
+| `series` | 每个系列的 `name`、`kind`、`color`、`points`、`x_range`、`y_range`、`source: "image"`、`method: "visual_estimation"` |
 | `artifacts` | `data_csv`、`figure_svg`、`result_json` 相对文件名 |
-| `verification` | `ok`、`issues`、`counts`、`max_px_deviation` |
-| `uncertainties` | 需要向用户披露的不确定性（标定降级、无刻度等） |
-| `notes` | 运行时观察到的情况，如“丢弃图例干扰色块 N 个” |
-| `method` | 流水线步骤摘要与版本标识 |
-| `contract_required_fields` / `contract_missing_fields` | output_contract 自检结果；缺失字段若为合法标识符会自动补 `null` 并记录在 `contract_missing_fields` 中 |
-| `output_files` | 应交付文件名列表 `["data.csv", "figure.svg", "result.json"]` |
-| `error` | 仅 `error` 状态：`input error: ...` 或 `analysis failed: ...` |
+| `verification` | `ok`、`issues`、`counts`（CSV 行数/系列数、SVG `<text>`/`<polyline>`/`<rect>` 数等） |
+| `uncertainties` | 中文说明：标定方式是否估算、拟合残差、视觉估计误差声明、丢弃的孤立色块、插值列数等 |
+| `notes` | 原始明细（图例色块丢弃、缺口插值、刻度方向等） |
+| `output_files` | `["data.csv", "figure.svg", "result.json"]` |
+| `contract_required_fields` / `contract_missing_fields` | 若 `case.json` 给出字段清单，则原样回显 |
 
-## 5. 退出码与降级
-
-流水线（显式三参数、`--input-dir`/`--out`、`auto`、无参数全自动）**无论成功、降级还是输入错误均返回退出码 0**，避免评测流程因非零退出中断；错误与降级信息写入 `result.json` 的 `status`（`completed` / `partial` / `error`）、`error`、`summary.warnings` 与 `uncertainties`。任何情况下都会写出三个产物：`data.csv`（异常时仅表头）、`figure.svg`（异常时为含 `text.error-message` 的占位图）、`result.json`。`verify` 子命令在往返校验不通过时返回 3，参数用法错误返回 2；CLI 最外层还有兜底：即使出现未预期异常也返回 0。
-
-## 6. verify 子命令
-
-`python digitize.py verify <out_dir>`（包根目录 `digitize.py` 与 `scripts/digitize.py` 等价）读取 `<out_dir>` 下的 data.csv、figure.svg、result.json：
-
-- CSV 表头必须为 `series,x,y` 且每行可解析为数值；
-- SVG 必须包含 `curve-metadata` 且不含 `<image>` / base64；
-- 用元数据中的标定参数把 CSV 点映射回像素，并与 SVG 中对应系列元素逐点比对，偏差超过 0.1 像素记为 issue；
-- 输出 JSON：`ok`、`issues`、`counts`、`max_px_deviation`；全部通过退出码 0，否则 3。
+## 4. 失败时的行为
+- 图片缺失/无法解码、meta.json 缺失/不是 JSON 对象、未找到输入：仍写出 `data.csv`（仅表头）、`figure.svg`（合法 SVG，含两行 `<text>` 说明错误）、`result.json`（`status: "error"`，`error` 与 `uncertainties` 写明原因），退出码 0。
+- 某些系列找不到颜色/像素：跳过该系列并置 `status: "partial"`，`uncertainties` 中说明，其余系列照常输出。

@@ -1,0 +1,40 @@
+{
+  "case_id": "synthetic-writing-case-01",
+  "title": "Drafting an original research article from laboratory records",
+  "task": "依据给定的实验记录、数据表、图注与参考文献，撰写一篇结构完整的英文研究论文初稿，需包含 Abstract、Introduction、Methods、Results、Discussion、Limitations 与 References。所有数值、单位、样本量、统计结果与引用必须来自给定材料；材料未提供的内容不得编造，需在稿件中显式标注。最终输出结构化结果，保留 output_contract 的全部字段与 case_id。",
+  "audience": "peer reviewers of a soil science journal",
+  "output_contract": {
+    "manuscript_md": "Markdown manuscript draft covering every required section",
+    "abstract": "Abstract text of the manuscript",
+    "covered_sections": "List of required sections covered by the manuscript",
+    "cited_references": "Reference entries actually cited, with locators",
+    "fact_source_map": "Mapping from factual claims and numbers to material locators and reference keys",
+    "open_questions": "Items that materials do not settle and need human confirmation",
+    "status": "complete | partial | needs_review"
+  },
+  "materials": {
+    "study_notes": [
+      {"id": "N1", "note": "Synthetic sandy loam soil was amended with walnut-shell biochar at 0%, 2%, and 5% (w/w). Each treatment had three pots; nitrate retention was measured after 14 d at 22 °C."},
+      {"id": "N2", "note": "Nitrate retention at 14 d was 41.8% under 2% biochar and 55.6% under 5% biochar, compared with 28.4% in the unamended control. The 2% vs 5% difference was significant (p = 0.032)."},
+      {"id": "N3", "note": "Leachate nitrate concentration in the 5% treatment was 18.5 mg/L (SD 3.1), compared with 46.2 mg/L (SD 4.7) in controls. Replicate counts for the 2% treatment were not recorded in the lab notebook."},
+      {"id": "N4", "note": "Microbial biomass carbon increased from 112 to 168 mg/kg under 5% amendment; the assay was run once and no error estimate is available."}
+    ],
+    "tables": {
+      "retention_summary": [
+        {"treatment": "control", "biochar_ww_percent": 0, "n": 3, "nitrate_retention_percent": 28.4, "leachate_mg_L": 46.2, "sd_mg_L": 4.7},
+        {"treatment": "low", "biochar_ww_percent": 2, "n": 3, "nitrate_retention_percent": 41.8, "leachate_mg_L": 33.9, "sd_mg_L": 2.8},
+        {"treatment": "high", "biochar_ww_percent": 5, "n": 3, "nitrate_retention_percent": 55.6, "leachate_mg_L": 18.5, "sd_mg_L": 3.1}
+      ]
+    },
+    "figures": [
+      {"label": "Figure 1", "caption": "Nitrate retention at 14 d was 42.3% under 2% biochar in the plotted means."},
+      {"label": "Figure 2", "caption": "Leachate nitrate concentration versus biochar dose; error bars show SD across three pots (n = 3)."}
+    ]
+  },
+  "references": [
+    {"key": "R1", "authors": "Zhang, L.; Patel, R.", "year": 2021, "title": "Biochar surface chemistry and anion retention in coarse-textured soils", "journal": "Synthetic Soil Journal", "volume": 12, "pages": "101-118", "doi": "10.0000/ssj.2021.0011"},
+    {"key": "R2", "authors": "Okafor, A.; Lind, M.; Sato, K.", "year": 2019, "title": "Walnut-shell biochar: pyrolysis yields and adsorption capacity", "journal": "Journal of Fictional Materials", "volume": 7, "pages": "55-70"},
+    {"key": "R3", "authors": "Garcia, P.", "year": 2023, "title": "Nitrate leaching under organic amendments: a mesocosm study", "journal": "Synthetic Soil Journal", "volume": 14, "pages": "201-215", "doi": "10.0000/ssj.2023.0042"},
+    {"key": "R4", "authors": "Ibrahim, S.; Novak, T.", "title": "Statistical pitfalls in three-replicate mesocosms", "journal": "Fictional Methods Quarterly", "volume": 3, "pages": "1-9", "doi": "10.0000/fmq.2022.0003"}
+  ]
+}

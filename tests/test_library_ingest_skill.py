@@ -1,0 +1,507 @@
+"""Regression tests for the library-ingest skill (stdlib only).
+
+Run from the repository root:  python -B -m unittest tests.test_library_ingest_skill
+or directly:                   python -B tests/test_library_ingest_skill.py
+"""
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+SKILL = Path(__file__).resolve().parents[1] / 'skills' / 'library-ingest'
+CLI = SKILL / 'scripts' / 'library_ingest.py'
+DEMO = SKILL / 'assets' / 'demo_case.json'
+if str(SKILL / 'scripts') not in sys.path:
+    sys.path.insert(0, str(SKILL / 'scripts'))
+import common  # noqa: E402
+import versioning  # noqa: E402
+import library_ingest as li  # noqa: E402
+
+_STATE = {}
+
+def cli(*args, cwd=None, env=None):
+    full_env = dict(os.environ)
+    if env:
+        full_env.update(env)
+    return subprocess.run([sys.executable, '-B', '-X', 'utf8', str(CLI)] + [str(a) for a in args],
+                          capture_output=True, text=True, cwd=cwd, env=full_env)
+
+def jload(path):
+    return json.loads(Path(path).read_text(encoding='utf8'))
+
+def sha(text):
+    return hashlib.sha256(text.encode('utf8')).hexdigest()
+
+def write_text(path, text):
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding='utf8', newline='\n')
+
+def minimal_case(files, **extra):
+    case = {'case_id': 't-001', 'as_of': '2026-12-01', 'files': files}
+    case.update(extra)
+    return case
+
+def setUpModule():
+    tmp = tempfile.mkdtemp(prefix='li-demo-')
+    _STATE['tmp'] = tmp
+    out = Path(tmp) / 'demo'
+    p = cli('demo', '--dir', out)
+    if p.returncode != 0:
+        raise RuntimeError('demo failed: ' + p.stderr[:500] + p.stdout[:500])
+    _STATE['dir'] = out
+    _STATE['report'] = json.loads(p.stdout)
+    _STATE['res'] = jload(out / 'output' / 'result.json')
+
+def tearDownModule():
+    shutil.rmtree(_STATE.get('tmp', ''), ignore_errors=True)
+
+class Base(unittest.TestCase):
+    _n = 0
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='li-t-')
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def run_case(self, case, args=(), env=None, name=None):
+        Base._n += 1
+        name = name or ('c%02d' % Base._n)
+        d = Path(self.tmp) / name
+        d.mkdir(parents=True, exist_ok=True)
+        cp = d / 'case.json'
+        cp.write_text(json.dumps(case, ensure_ascii=False), encoding='utf8')
+        out = d / 'out'
+        p = cli('run', cp, '--out', out, *args, env=env)
+        res = None
+        if (out / 'result.json').exists():
+            res = jload(out / 'result.json')
+        return p, out, res
+
+class TestUnits(unittest.TestCase):
+    def test_normalize_filename(self):
+        n = common.normalize_filename
+        self.assertEqual(n('PRJ-2024_报告_终稿.md'), 'prj-2024_报告_终稿.md')
+        self.assertEqual(n('xrd_raw_scan - 副本.csv'), 'xrd_raw_scan_副本.csv')
+        self.assertEqual(n('My File (v2).CSV'), 'my_file_v2.csv')
+        self.assertEqual(n('  spaced   name .TXT '), 'spaced_name_txt')
+        self.assertEqual(n('***', 'file-x'), 'file-x')
+        self.assertEqual(n('report/summary .md'), 'summary.md')
+
+    def test_version_tokens(self):
+        t = versioning.parse_version_tokens('experiment_notes_v2')
+        self.assertEqual((t['base_key'], t['version_num'], t['version_raw'], t['rank']), ('experimentnotes', 2.0, 'v2', 2.0))
+        self.assertTrue(t['version_signal'])
+        t = versioning.parse_version_tokens('experiment_notes_final')
+        self.assertEqual((t['base_key'], t['marker'], t['rank']), ('experimentnotes', 'final', 10 ** 9))
+        self.assertTrue(t['version_signal'])
+        t = versioning.parse_version_tokens('PRJ-2024_report_2024')
+        self.assertEqual((t['base_key'], t['version_num'], t['version_signal']), ('prj2024report2024', None, False))
+        t = versioning.parse_version_tokens('draft plan')
+        self.assertEqual((t['base_key'], t['marker'], t['rank']), ('plan', 'draft', -2.0))
+        t = versioning.parse_version_tokens('notes copy')
+        self.assertEqual((t['marker'], t['rank'], t['version_signal']), ('copy', 0.5, False))
+        t = versioning.parse_version_tokens('实验记录 第2版')
+        self.assertEqual((t['base_key'], t['version_num'], t['rank']), ('实验记录', 2.0, 2.0))
+
+    def test_diff_summary(self):
+        d = versioning.diff_summary(b'a\nb\nc\n', b'a\nx\nc\nd\n')
+        self.assertTrue(d['available'])
+        self.assertTrue(d['changed'])
+        self.assertEqual((d['lines_added'], d['lines_removed'], d['content_mode']), (2, 1, 'text'))
+        self.assertLess(d['similarity'], 1)
+        same = versioning.diff_summary(b'a\n', b'a\n')
+        self.assertFalse(same['changed'])
+
+class TestPipeline(Base):
+    def test_alias_by_hash(self):
+        content = 'sample,value\na,1\nb,2\n'
+        case = minimal_case([
+            {'id': 'F01', 'path': 'raw/scan.csv', 'content': content},
+            {'id': 'F02', 'path': 'raw/scan - 副本.csv', 'content': content},
+            {'id': 'F03', 'path': 'notes/readme.md', 'content': '# Notes\nhello\n'},
+        ], metadata=[{'file': 'F01', 'project': 'PRJ-2024', 'year': 2024, 'doc_type': 'data', 'date': '2024-05-01'},
+                     {'file': 'F03', 'project': 'PRJ-2024', 'year': 2024, 'doc_type': 'document'}])
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(res['status'], 'complete')
+        self.assertEqual(res['summary']['aliases'], 1)
+        self.assertEqual(res['summary']['stored_files'], 2)
+        self.assertEqual(len(res['duplicates']), 1)
+        g = res['duplicates'][0]
+        self.assertEqual(g['primary_file'], 'F01')
+        self.assertEqual(g['alias_files'], ['F02'])
+        self.assertEqual(g['reason'], 'identical_sha256')
+        inv = {r['file_id']: r for r in res['inventory']}
+        self.assertEqual(inv['F02']['status'], 'alias')
+        self.assertEqual(inv['F02']['alias_of'], 'F01')
+        self.assertFalse(inv['F02']['stored'])
+        self.assertTrue(any(s['reason'] == 'alias_of_primary' for s in res['skipped']))
+        self.assertEqual(set(e['file_id'] for e in res['archive']['entries']), {'F01', 'F03'})
+
+    def test_notes_relations_en_zh(self):
+        case = minimal_case([
+            {'id': 'F01', 'path': 'notes/exp_v1.md', 'content': 'step one\nstep two\n'},
+            {'id': 'F02', 'path': 'notes/exp_v2.md', 'content': 'step one\nstep two updated\nstep three\n'},
+            {'id': 'F03', 'path': 'notes/exp_final.md', 'content': 'step one\nfinal\n'},
+            {'id': 'F04', 'path': 'report/old_report.md', 'content': 'draft report body\n'},
+            {'id': 'F05', 'path': 'report/报告终稿.md', 'content': 'final report body\n'},
+        ], metadata=[{'file': f, 'project': 'PRJ-2024', 'year': 2024} for f in ('F01', 'F02', 'F03', 'F04', 'F05')],
+           notes=['exp_v2.md 替代 exp_v1.md', 'exp_final.md 是 exp_v2.md 的新版本', 'report/报告终稿.md replaces old_report.md'])
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        chains = {}
+        for d in res['versions']:
+            ids = tuple(c['primary_file'] for c in d['chain'])
+            if len(ids) > 1:
+                chains[ids] = d
+        self.assertEqual(set(chains), {('F01', 'F02', 'F03'), ('F04', 'F05')})
+        d = chains[('F01', 'F02', 'F03')]
+        self.assertFalse(d['chain'][0]['is_latest'])
+        self.assertTrue(d['chain'][-1]['is_latest'])
+        self.assertEqual(d['chain'][1]['supersedes'], 'F01')
+        self.assertEqual(d['chain'][2]['supersedes'], 'F02')
+        self.assertTrue(d['chain'][1]['evidence'])
+        self.assertEqual(d['latest_file'], 'F03')
+        self.assertEqual(chains[('F04', 'F05')]['chain'][1]['supersedes'], 'F04')
+        self.assertEqual(res['summary']['version_links'], 3)
+
+    def test_chain_order_and_diff(self):
+        case = minimal_case([
+            {'id': 'F01', 'path': 'notes/exp_final.md', 'content': 'a\nc\n'},
+            {'id': 'F02', 'path': 'notes/exp_v1.md', 'content': 'a\nb\n'},
+            {'id': 'F03', 'path': 'notes/exp_v2.md', 'content': 'a\nb\nc\n'},
+        ], metadata=[{'file': f, 'project': 'PRJ-2024', 'year': 2024} for f in ('F01', 'F02', 'F03')])
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        multi = [d for d in res['versions'] if d['version_count'] > 1]
+        self.assertEqual(len(multi), 1)
+        d = multi[0]
+        self.assertEqual([c['primary_file'] for c in d['chain']], ['F02', 'F03', 'F01'])
+        self.assertEqual([c['version_label'] for c in d['chain']], ['v1', 'v2', 'final'])
+        self.assertEqual(d['chain'][1]['diff_from_previous']['lines_added'], 1)
+        self.assertTrue(d['chain'][2]['diff_from_previous']['changed'])
+        self.assertEqual(d['chain'][2]['diff_from_previous']['lines_removed'], 1)
+        self.assertEqual(d['latest_file'], 'F01')
+
+    def test_name_collision_not_version(self):
+        case = minimal_case([
+            {'id': 'F01', 'path': 'report/Summary.md', 'content': '# Report A\ncurrent numbers\n'},
+            {'id': 'F02', 'path': 'report/summary .md', 'content': '# Report B\ndifferent numbers\n'},
+        ], metadata=[{'file': 'F01', 'title': 'Report A', 'project': 'PRJ-2024', 'year': 2024, 'doc_type': 'document'},
+                     {'file': 'F02', 'title': 'Report B', 'project': 'PRJ-2024', 'year': 2024, 'doc_type': 'document'}])
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(res['summary']['documents'], 2)
+        self.assertEqual(res['summary']['duplicate_groups'], 0)
+        self.assertEqual(res['summary']['collisions'], 1)
+        self.assertEqual(res['summary']['stored_files'], 2)
+        conf = [c for c in res['conflicts'] if c['type'] == 'name_collision'][0]
+        self.assertEqual(conf['status'], 'resolved')
+        self.assertEqual(conf['kept_file'], 'F01')
+        self.assertEqual(conf['renamed_files'], ['F02'])
+        paths = sorted(e['archive_path'] for e in res['archive']['entries'])
+        self.assertEqual(paths[0], 'PRJ-2024/2024/document/summary.md')
+        self.assertTrue(paths[1].startswith('PRJ-2024/2024/document/summary__'))
+        self.assertTrue(paths[1].endswith('.md'))
+        self.assertEqual(res['status'], 'complete')
+        self.assertTrue(any(c['action'] == 'path_disambiguated' for c in res['change_log']))
+
+    def test_metadata_precedence_provenance(self):
+        content = '---\nTitle: FM Title\nAuthor: FrontAuthor\nYear: 2023\nAccess: public\nKeywords: a, b\n---\nbody\n'
+        case = minimal_case([
+            {'id': 'F01', 'path': 'docs/note.md', 'content': content},
+        ], metadata=[{'file': 'F01', 'title': 'Table Title', 'author': 'Table_Author', 'date': '2024-03-05',
+                     'project': 'PRJ-2024', 'doc_type': 'document', 'keywords': 'x; y'}])
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        e = res['metadata_catalog']['entries'][0]
+        f = e['fields']
+        prov = e['provenance']
+        self.assertEqual(f['title'], 'Table Title')
+        self.assertEqual(prov['title']['source'], 'case.metadata_table')
+        self.assertEqual(f['authors'], ['Table_Author'])
+        self.assertEqual(prov['authors']['source'], 'case.metadata_table')
+        self.assertEqual(f['year'], 2023)
+        self.assertEqual(prov['year']['source'], 'front_matter')
+        self.assertEqual(f['access'], 'public')
+        self.assertEqual(prov['access']['source'], 'front_matter')
+        self.assertEqual(sorted(f['keywords']), ['x', 'y'])
+        self.assertEqual(prov['keywords']['source'], 'case.metadata_table')
+        self.assertEqual(f['date'], '2024-03-05')
+        self.assertEqual(f['project'], 'PRJ-2024')
+        self.assertGreaterEqual(res['metadata_catalog']['fields_with_explicit_provenance'], 8)
+        self.assertEqual(e['missing_fields'][:1], ['instrument'])
+        self.assertEqual(res['status'], 'complete')
+
+    def test_retention_rules(self):
+        case = minimal_case([
+            {'id': 'F01', 'path': 'data/old.csv', 'content': 'x,y\n1,2\n'},
+            {'id': 'F02', 'path': 'docs/new.md', 'content': '# new\n'},
+            {'id': 'F03', 'path': 'misc/blob.txt', 'content': 'unknown date\n'},
+            {'id': 'F04', 'path': 'docs/conf.md', 'content': '# restricted\n'},
+        ], metadata=[
+            {'file': 'F01', 'project': 'PRJ-2024', 'doc_type': 'data', 'date': '2015-01-01', 'title': 'Old data'},
+            {'file': 'F02', 'project': 'PRJ-2024', 'doc_type': 'document', 'year': 2024, 'title': 'New doc'},
+            {'file': 'F03', 'project': 'PRJ-2024', 'doc_type': 'other', 'title': 'Undated blob'},
+            {'file': 'F04', 'project': 'PRJ-2024', 'doc_type': 'document', 'date': '2024-06-01', 'access': 'confidential', 'title': 'Secret doc'},
+        ])
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        rows = {r['title']: r for r in res['retention']}
+        r1 = rows['Old data']
+        self.assertEqual((r1['retention_class'], r1['retention_years'], r1['retain_until'], r1['status'], r1['expired']), ('long', 10, '2025-01-01', 'expired', True))
+        r2 = rows['New doc']
+        self.assertEqual((r2['retention_class'], r2['retention_years'], r2['retain_until'], r2['status']), ('standard', 5, '2029-12-31', 'active'))
+        self.assertEqual(r2['basis_source'], 'metadata.year')
+        r3 = rows['Undated blob']
+        self.assertEqual((r3['retention_class'], r3['retain_until'], r3['status'], r3['review_after']), ('short', None, 'undetermined', None))
+        r4 = rows['Secret doc']
+        self.assertEqual((r4['access_scope'], r4['access_basis'], r4['retain_until']), ('restricted', 'case.metadata_table', '2029-06-01'))
+        self.assertEqual(res['status'], 'partial')
+        self.assertTrue(any(i['code'] == 'retention_date_undetermined' and i['severity'] == 'warn' for i in res['uncertainty']))
+        self.assertEqual(res['summary']['warnings'], 1)
+
+    def test_custom_template_and_safe_components(self):
+        case = minimal_case([
+            {'id': 'F01', 'path': 'in/report final.md', 'content': '# Annual\nbody\n'},
+            {'id': 'F02', 'path': 'in/raw.csv', 'content': 'a,b\n1,2\n'},
+        ], metadata=[
+            {'file': 'F01', 'title': 'Annual report', 'project': 'PRJ 9/9', 'doc_type': 'document', 'year': 2024, 'access': 'restricted'},
+            {'file': 'F02', 'title': 'Raw data', 'project': 'PRJ 9/9', 'doc_type': 'data', 'year': 2024},
+        ], rules={'directory_template': '{project}/{access}/{doc_type}/{filename}'})
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(res['directory_tree']['template'], '{project}/{access}/{doc_type}/{filename}')
+        paths = sorted(e['archive_path'] for e in res['archive']['entries'])
+        self.assertEqual(paths, ['PRJ_9_9/internal/data/raw.csv', 'PRJ_9_9/restricted/document/report_final.md'])
+        self.assertEqual(common.sanitize_component('a/b\\c..d e'), 'a_b_c_d_e')
+        self.assertNotIn('..', ' '.join(paths))
+        self.assertEqual(res['status'], 'complete')
+
+class TestDemo(Base):
+    def test_demo_deterministic_artifacts(self):
+        rep = _STATE['report']
+        self.assertTrue(rep['ok'])
+        self.assertEqual(rep['status'], 'partial')
+        self.assertIn('result_sha256', rep)
+        d2 = Path(self.tmp) / 'demo2'
+        p = cli('demo', '--dir', d2)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        r2 = json.loads(p.stdout)
+        self.assertEqual(r2['result_sha256'], rep['result_sha256'])
+        for rel in ('output/result.json', 'output/manifest.json', 'output/checksums.sha256', 'output/archive.tar', 'output/index.json'):
+            a = (_STATE['dir'] / rel).read_bytes()
+            b = (d2 / rel).read_bytes()
+            self.assertEqual(a, b, rel)
+
+    def test_demo_archive_manifest_and_checksums(self):
+        out = _STATE['dir'] / 'output'
+        res = _STATE['res']
+        arch = res['archive']
+        mf = jload(out / 'manifest.json')
+        self.assertEqual(mf['entries'], arch['entries'])
+        self.assertEqual(common.sha256_bytes(common.canonical_json(mf).encode('utf8')), arch['manifest_sha256'])
+        lines = (out / 'checksums.sha256').read_text(encoding='utf8').splitlines()
+        self.assertEqual(len(lines), arch['entries_count'])
+        self.assertEqual([l.split('  ')[0] for l in lines], [e['sha256'] for e in arch['entries']])
+        self.assertEqual([l.split('  ')[1] for l in lines], sorted(e['archive_path'] for e in arch['entries']))
+        self.assertEqual(common.sha256_file(out / 'archive.tar'), arch['tar_sha256'])
+        with tarfile.open(out / 'archive.tar', 'r') as tf:
+            members = tf.getmembers()
+            self.assertEqual([m.name for m in members], [e['archive_path'] for e in arch['entries']])
+            self.assertTrue(all(m.mtime == 0 and m.uid == 0 and m.gid == 0 and m.mode == 0o644 for m in members))
+        self.assertEqual(res['summary']['archive_entries'], 11)
+        self.assertEqual(res['summary']['archive_total_bytes'], sum(e['size_bytes'] for e in arch['entries']))
+        self.assertEqual(arch['entries_count'], res['summary']['stored_files'])
+
+    def test_verify_ok_and_tamper_detection(self):
+        rep = _STATE['report']
+        self.assertTrue(rep['verify']['ok'])
+        self.assertEqual(rep['verify']['failed'], [])
+        self.assertGreaterEqual(rep['verify']['checks_passed'], 50)
+        out = _STATE['dir'] / 'output'
+        p = cli('verify', out / 'result.json')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(json.loads(p.stdout)['ok'])
+        copy = Path(self.tmp) / 'tampered'
+        shutil.copytree(out, copy)
+        target = next((copy / 'organized').rglob('*.md'))
+        target.write_text(target.read_text(encoding='utf8') + 'tampered', encoding='utf8')
+        p2 = cli('verify', copy / 'result.json')
+        self.assertEqual(p2.returncode, 1)
+        v = json.loads(p2.stdout)
+        self.assertFalse(v['ok'])
+        self.assertTrue(any(c['check'].startswith('materialized_') and not c['ok'] for c in v['failed']))
+        copy2 = Path(self.tmp) / 'tampered2'
+        shutil.copytree(out, copy2)
+        rp = copy2 / 'result.json'
+        r = jload(rp)
+        r['archive']['manifest_sha256'] = '0' * 64
+        rp.write_text(json.dumps(r, ensure_ascii=False, indent=2), encoding='utf8')
+        p3 = cli('verify', rp)
+        self.assertEqual(p3.returncode, 1)
+        self.assertIn('manifest_sha256_matches', [c['check'] for c in json.loads(p3.stdout)['failed']])
+
+    def test_demo_queries_operations_recovery(self):
+        res = _STATE['res']
+        self.assertEqual([q['kind'] for q in res['query_results']], ['duplicates', 'versions', 'access', 'archive', 'search'])
+        self.assertEqual([q['status'] for q in res['query_results']], ['answered', 'answered', 'answered', 'answered', 'not_found'])
+        q = {x['query_id']: x for x in res['query_results']}
+        self.assertEqual(q['Q5']['matches'], [])
+        self.assertIn('experiment_notes_final.md', q['Q2']['answer'])
+        self.assertEqual(q['Q1']['details']['total_groups'], 2)
+        self.assertEqual(q['Q3']['details']['filter'], 'restricted')
+        self.assertTrue(any(r['access_scope'] == 'restricted' for r in q['Q3']['details']['rows']))
+        self.assertEqual(q['Q4']['details']['manifest_sha256'], res['archive']['manifest_sha256'])
+        ops = res['operations']
+        self.assertEqual([o['op'] for o in ops], ['ingest', 'rebuild_index', 'verify_archive', 'search', 'recover'])
+        self.assertTrue(all(o['status'] == 'ok' for o in ops))
+        idx_path = _STATE['dir'] / 'output' / 'index.json'
+        self.assertTrue(idx_path.exists())
+        idx = jload(idx_path)
+        self.assertEqual(idx['doc_count'], res['summary']['documents'])
+        self.assertEqual(res['search_index']['sha256'], common.sha256_file(idx_path))
+        acts = {a['file_id']: a['action'] for a in res['recovery']}
+        self.assertEqual(acts, {'F01': 'confirmed_existing', 'F04': 'recovered_incomplete', 'F06': 'still_incomplete',
+                                'F07': 'recovered_incomplete', 'F09': 'recovered_incomplete'})
+        self.assertEqual(res['summary']['queries_not_found'], 1)
+        self.assertEqual(res['summary']['operations'], 5)
+        self.assertEqual(res['summary']['contract_fields_missing'], 0)
+        self.assertEqual(set(res['contract']['fields']) <= set(res), True)
+
+    def test_demo_naive_comparison_metrics(self):
+        comp = _STATE['report']['comparison']
+        self.assertEqual(comp['duplicates']['truth'], ['F01+F02', 'F03+F11'])
+        self.assertEqual(comp['duplicates']['tool']['f1'], 1.0)
+        self.assertEqual(comp['duplicates']['naive_flagged'], ['F13+F14'])
+        self.assertEqual(comp['duplicates']['naive']['f1'], 0.0)
+        self.assertEqual(comp['version_links']['truth'], ['F03->F04', 'F04->F05', 'F08->F09'])
+        self.assertEqual(comp['version_links']['tool']['f1'], 1.0)
+        self.assertEqual((comp['version_links']['naive']['tp'], comp['version_links']['naive']['fp']), (1, 1))
+        self.assertEqual(comp['version_links']['naive']['f1'], 0.4)
+        integ = comp['integrity']
+        self.assertEqual((integ['tool_status'], integ['naive_status_claimed']), ('partial', 'complete'))
+        self.assertEqual((integ['tool_missing_detected'], integ['tool_hash_mismatch_detected']), (1, 1))
+        self.assertEqual((integ['naive_missing_detected'], integ['naive_hash_mismatch_detected']), (0, 0))
+        self.assertEqual((integ['tool_stored_files'], integ['naive_stored_files'], integ['naive_overwritten_files']), (11, 13, 1))
+        self.assertEqual(integ['tool_conflicts_recorded'], 2)
+        meta = comp['metadata']
+        self.assertEqual(meta['naive_fields_filled'], 0)
+        self.assertGreaterEqual(meta['tool_fields_with_explicit_provenance'], 100)
+        self.assertEqual(meta['tool_files_with_any_metadata'], 15)
+        self.assertEqual(comp['recovery']['tool_recovery_actions'], 5)
+
+class TestContractAndEdges(Base):
+    def test_contract_mapping_and_unmapped_field(self):
+        case = minimal_case([
+            {'id': 'F01', 'path': 'data/a.csv', 'content': 'a,b\n1,2\n'},
+        ], metadata=[{'file': 'F01', 'project': 'PRJ-2024', 'year': 2024, 'doc_type': 'data'}],
+           output_contract={'fields': ['case_id', 'files', 'queries', 'custom_blob']})
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(res['case_id'], 't-001')
+        self.assertEqual(res['files'], res['inventory'])
+        self.assertEqual(res['queries'], res['query_results'])
+        self.assertIsNone(res['custom_blob'])
+        self.assertEqual(res['contract']['mapping']['files'], 'inventory')
+        self.assertEqual(res['contract']['mapping']['queries'], 'query_results')
+        self.assertEqual(res['contract']['missing'], ['custom_blob'])
+        self.assertEqual(res['status'], 'partial')
+        self.assertTrue(any(i['code'] == 'contract_field_unmapped' and i['scope'] == 'custom_blob' for i in res['uncertainty']))
+        p2, out2, res2 = self.run_case(case, args=('--map-field', 'custom_blob=summary'), name='mapped')
+        self.assertEqual(p2.returncode, 0, p2.stderr)
+        self.assertEqual(res2['contract']['missing'], [])
+        self.assertEqual(res2['custom_blob'], res2['summary'])
+        self.assertEqual(res2['status'], 'complete')
+
+    def test_disk_files_and_roots(self):
+        ws = Path(self.tmp) / 'disk'
+        case_dir = ws / 'input'
+        write_text(case_dir / 'data' / 'a.txt', 'alpha file\n')
+        write_text(case_dir / 'data' / 'sub' / 'b.txt', 'beta file\n')
+        ext_dir = ws / 'extra'
+        write_text(ext_dir / 'nested' / 'c.csv', 'c1,c2\n1,2\n')
+        write_text(ws / 'outside.txt', 'should not be read\n')
+        case = minimal_case([
+            {'id': 'F01', 'path': 'data/a.txt'},
+            {'id': 'F02', 'path': 'b.txt'},
+            {'id': 'F03', 'path': 'c.csv'},
+            {'id': 'F04', 'path': '../outside.txt'},
+            {'id': 'F05', 'path': 'data/not_there.txt'},
+        ], metadata=[{'file': f, 'project': 'PRJ-2024', 'year': 2024} for f in ('F01', 'F02', 'F03', 'F04', 'F05')])
+        cp = case_dir / 'case.json'
+        cp.write_text(json.dumps(case, ensure_ascii=False), encoding='utf8')
+        out = ws / 'out'
+        p = cli('run', cp, '--out', out, env={'LIBRARY_INGEST_ROOTS': str(ext_dir)})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        res = jload(out / 'result.json')
+        inv = {r['file_id']: r for r in res['inventory']}
+        self.assertEqual(inv['F01']['status'], 'verified')
+        self.assertEqual(inv['F01']['source_kind'], 'disk')
+        self.assertEqual(inv['F01']['resolved_from'], 'direct')
+        self.assertEqual(inv['F01']['sha256'], sha('alpha file\n'))
+        self.assertEqual(inv['F02']['status'], 'verified')
+        self.assertEqual(inv['F02']['resolved_from'], 'basename_search')
+        self.assertEqual(inv['F03']['status'], 'verified')
+        self.assertEqual(inv['F03']['sha256'], sha('c1,c2\n1,2\n'))
+        self.assertEqual(inv['F04']['status'], 'missing')
+        self.assertEqual(inv['F05']['status'], 'missing')
+        self.assertEqual(res['status'], 'partial')
+        self.assertEqual(res['summary']['verified'], 3)
+        self.assertEqual(res['summary']['missing'], 2)
+        self.assertTrue(all((out / 'organized').rglob('*')))
+        stored = sorted(e['archive_path'] for e in res['archive']['entries'])
+        self.assertEqual(len(stored), 3)
+        for rel in stored:
+            self.assertTrue((out / 'organized' / rel).exists())
+
+    def test_empty_case_failed_status(self):
+        case = minimal_case([])
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(res['status'], 'failed')
+        self.assertEqual(res['summary']['input_files'], 0)
+        self.assertEqual(res['inventory'], [])
+        self.assertEqual(res['archive']['entries_count'], 0)
+        vp = cli('verify', out / 'result.json')
+        self.assertEqual(vp.returncode, 0, vp.stderr)
+        self.assertTrue(json.loads(vp.stdout)['ok'])
+
+    def test_invalid_case_json_nonzero_exit(self):
+        bad = Path(self.tmp) / 'bad' / 'case.json'
+        bad.parent.mkdir(parents=True, exist_ok=True)
+        bad.write_text('{not json', encoding='utf8')
+        p = cli('run', bad, '--out', bad.parent / 'out')
+        self.assertNotEqual(p.returncode, 0)
+
+    def test_only_missing_files_failed_status(self):
+        case = minimal_case([{'id': 'F01', 'path': 'nope/gone.pdf'}])
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(res['status'], 'failed')
+        self.assertEqual(res['summary']['missing'], 1)
+        self.assertEqual(res['skipped'][0]['reason'], 'file_not_found')
+        self.assertEqual(res['archive']['entries_count'], 0)
+
+    def test_unsupported_operation_reported(self):
+        case = minimal_case([
+            {'id': 'F01', 'path': 'data/a.csv', 'content': 'a,b\n1,2\n'},
+        ], metadata=[{'file': 'F01', 'project': 'PRJ-2024', 'year': 2024, 'doc_type': 'data'}],
+           operations=[{'op': 'teleport'}, {'op': 'dedupe'}])
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        ops = {o['op']: o for o in res['operations']}
+        self.assertEqual(ops['teleport']['status'], 'unsupported')
+        self.assertEqual(ops['dedupe']['status'], 'ok')
+        self.assertTrue(any(i['code'] == 'operation_unsupported' for i in res['uncertainty']))
+        self.assertEqual(res['status'], 'complete')
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

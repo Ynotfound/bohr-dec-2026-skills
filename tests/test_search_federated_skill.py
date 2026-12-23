@@ -1,0 +1,434 @@
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SKILL_DIR = Path(__file__).resolve().parents[1] / 'skills' / 'search-federated'
+SCRIPTS = SKILL_DIR / 'scripts'
+CLI = SCRIPTS / 'fedsearch.py'
+DEMO_CASE = SKILL_DIR / 'assets' / 'demo_case.json'
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+import fs_core
+import fs_verify
+
+
+def run_cli(args, cwd):
+    return subprocess.run([sys.executable, '-B', str(CLI)] + list(args), cwd=str(cwd), capture_output=True, text=True, encoding='utf-8')
+
+
+def crossref_rec(doi='10.1000/demo.1', title='Graph Neural Networks for Molecular Property Prediction', year=2022, authors=None, journal='Journal of Cheminformatics', abstract='Graph neural networks are benchmarked for molecular property prediction.', retracted=None):
+    r = {'title': [title], 'author': authors if authors is not None else [{'given': 'Maria', 'family': 'Lopez'}, {'given': 'Wei', 'family': 'Zhang'}], 'issued': {'date-parts': [[year]]}, 'container-title': [journal], 'type': 'journal-article', 'abstract': abstract}
+    if doi:
+        r['DOI'] = doi
+    if retracted is not None:
+        r['is_retracted'] = retracted
+    return r
+
+
+def pubmed_rec(pmid='11111111', doi='10.1000/demo.1', title='Graph neural networks for molecular property prediction', year='2022', authors='Lopez M, Zhang W', journal='J Cheminform', abstract='Graph neural networks are benchmarked for molecular property prediction across datasets.', retracted=None, **extra):
+    r = {'pmid': pmid, 'title': title, 'authorString': authors, 'pubYear': year, 'journalTitle': journal, 'abstractText': abstract, 'pubtype': 'Journal Article'}
+    if doi:
+        r['doi'] = doi
+    if retracted is not None:
+        r['is_retracted'] = retracted
+    r.update(extra)
+    return r
+
+
+class SkillTestBase(unittest.TestCase):
+    def setUp(self):
+        base = os.environ.get('PUBLIC_TMP') or None
+        self.tmp = Path(tempfile.mkdtemp(prefix='fedskill-', dir=base))
+
+    def tearDown(self):
+        shutil.rmtree(str(self.tmp), ignore_errors=True)
+
+    def write_case(self, obj, name='case.json', sub=None):
+        d = self.tmp / sub if sub else self.tmp
+        d.mkdir(parents=True, exist_ok=True)
+        p = d / name
+        p.write_text(json.dumps(obj, ensure_ascii=False), encoding='utf-8')
+        return p
+
+    def write_text(self, rel, text):
+        p = self.tmp / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding='utf-8')
+        return p
+
+
+class NormalizationTests(SkillTestBase):
+    def test_identifier_and_text_helpers(self):
+        self.assertEqual(fs_core.norm_doi('https://doi.org/10.1000/ABC.101'), '10.1000/abc.101')
+        self.assertEqual(fs_core.norm_doi('doi: 10.1000/demo.2'), '10.1000/demo.2')
+        self.assertEqual(fs_core.norm_doi('not a doi'), '')
+        self.assertEqual(fs_core.norm_pmid('PMID: 12345'), '12345')
+        self.assertEqual(fs_core.norm_pmcid('pmcid: pmc123'), 'PMC123')
+        self.assertEqual(fs_core.norm_arxiv('arXiv:2101.00001v2'), '2101.00001')
+        self.assertEqual(fs_core.fold('Schrodinger Equation'), 'schrodinger equation')
+        self.assertEqual(fs_core.clean_text(None), '')
+        self.assertEqual(fs_core.clean_text(['a', 'b']), 'a; b')
+        self.assertIn('graph', fs_core.tokenize('Graph neural networks for molecules'))
+        self.assertNotIn('for', fs_core.tokenize('Graph neural networks for molecules'))
+
+    def test_year_and_missing_vs_unknown_states(self):
+        self.assertEqual(fs_core.parse_year('2021'), (2021, 'ok'))
+        self.assertEqual(fs_core.parse_year({'date-parts': [[2020, 5, 1]]}), (2020, 'ok'))
+        self.assertEqual(fs_core.parse_year(None), (None, 'missing'))
+        self.assertEqual(fs_core.parse_year('n.d.'), (None, 'unknown'))
+        self.assertEqual(fs_core.parse_year(99), (99, 'unknown'))
+        rec, why = fs_core.normalize_raw({'title': '', 'author': [], 'issued': {'date-parts': [['n.d.']]}}, 'crossref', 0, 'S1')
+        self.assertIsNone(rec)
+        self.assertEqual(why, 'no_title_or_identifier')
+        rec2, why2 = fs_core.normalize_raw({'title': ['A Study of Things'], 'issued': {'date-parts': [['n.d.']]}}, 'crossref', 0, 'S1')
+        self.assertFalse(why2)
+        self.assertEqual(rec2['raw_id'], 'S1-R001')
+        self.assertEqual(rec2['states']['doi'], 'missing')
+        self.assertEqual(rec2['states']['year'], 'unknown')
+        self.assertIsNone(rec2['retracted'])
+
+    def test_author_parsing_variants(self):
+        a = fs_core.parse_authors('Lopez M, Zhang W')
+        self.assertEqual([x['family'] for x in a], ['Lopez', 'Zhang'])
+        b = fs_core.parse_authors([{'family': 'Lopez', 'given': 'Maria'}])
+        self.assertEqual(b[0]['name'], 'Maria Lopez')
+        c = fs_core.parse_authors([{'author': {'display_name': 'Kenji Sato'}}])
+        self.assertEqual(c[0]['family'], 'Sato')
+        d = fs_core.parse_authors('Novak A; Silva P')
+        self.assertEqual([x['family'] for x in d], ['Novak', 'Silva'])
+
+    def test_mojibake_repair(self):
+        fixed, flag = fs_core.fix_mojibake('SchrÃ¶dinger Equation')
+        self.assertTrue(flag)
+        self.assertEqual(fixed, 'Schrödinger Equation')
+        same, flag2 = fs_core.fix_mojibake('plain text')
+        self.assertFalse(flag2)
+        self.assertEqual(same, 'plain text')
+
+
+class DedupeTests(SkillTestBase):
+    def test_exact_doi_merge_across_sources(self):
+        case = {'research_question': 'graph neural networks molecular property prediction', 'sources': {'crossref': {'items': [crossref_rec(doi='10.1000/DEMO.1')]}, 'pubmed': {'records': [pubmed_rec(doi='https://doi.org/10.1000/demo.1')]}}}
+        res = fs_core.run_case(case, None, None, False)
+        s = res['summary']
+        self.assertEqual((s['total_raw_records'], s['total_parsed'], s['total_merged'], s['duplicate_records_removed']), (2, 2, 1, 1))
+        self.assertEqual(res['status'], 'completed')
+        rec = res['records'][0]
+        self.assertEqual(rec['merge']['confidence'], 'exact')
+        self.assertEqual(rec['merge']['sources'], ['crossref', 'pubmed'])
+        self.assertEqual(rec['merge']['member_raw_ids'], ['S1-R001', 'S2-R001'])
+        self.assertEqual(rec['decision'], 'include')
+
+    def test_distinct_dois_never_merged(self):
+        cfg = fs_core.load_config()
+        a = fs_core.normalize_record(crossref_rec(doi='10.1000/demo.1'), 'crossref', 0, 'S1')
+        b = fs_core.normalize_record(crossref_rec(doi='10.1000/demo.2'), 'crossref', 0, 'S1')
+        ps = fs_core.pair_score(a, b, cfg)
+        self.assertEqual(ps['score'], 0.0)
+        self.assertIn('distinct', ps['class'])
+        clusters, pairs, arb = fs_core.cluster_records([a, b], cfg)
+        self.assertEqual(len(clusters), 2)
+
+    def test_fuzzy_merge_without_identifiers(self):
+        a_raw = {'title': ['Quantum Chemistry Benchmarks for Transition Metal Catalysts'], 'author': [{'given': 'Ivan', 'family': 'Petrov'}, {'given': 'Sara', 'family': 'Ahmed'}], 'issued': {'date-parts': [[2019]]}, 'container-title': ['Chemical Science'], 'abstract': 'Benchmark dataset of transition metal catalysts.'}
+        b_raw = {'id': 'https://openalex.org/W1004', 'title': 'Quantum chemistry benchmarks for transition-metal catalysts', 'publication_year': 2019, 'authorships': [{'author': {'display_name': 'Ivan Petrov'}}], 'primary_location': {'source': {'display_name': 'Chemical Science'}}, 'abstract': 'Benchmarks for transition-metal catalysts.'}
+        res = fs_core.run_case({'research_question': 'quantum chemistry catalysts', 'sources': {'crossref': {'items': [a_raw]}, 'openalex': {'results': [b_raw]}}}, None, None, False)
+        self.assertEqual(res['summary']['total_merged'], 1)
+        rec = res['records'][0]
+        self.assertEqual(rec['merge']['confidence'], 'fuzzy')
+        self.assertIn('fuzzy_merge', rec['flags'])
+        self.assertEqual(rec['fields']['title'], 'Quantum Chemistry Benchmarks for Transition Metal Catalysts')
+        self.assertIn('authors', [c['field'] for c in rec['conflicts']])
+
+    def test_arbitration_band_kept_separate(self):
+        p5 = {'pmid': '55555555', 'title': 'Machine learning potentials for simulating water: a review', 'authorString': 'Sato K', 'pubYear': '2023', 'journalTitle': 'Journal of Chemical Physics', 'abstractText': 'Review of machine learning potentials for water simulations.'}
+        o5 = {'id': 'https://openalex.org/W9001', 'doi': 'https://doi.org/10.1000/demo.106', 'title': 'Machine Learning Potentials for Water Simulations', 'publication_year': 2022, 'authorships': [{'author': {'display_name': 'Kenji Sato'}}], 'primary_location': {'source': {'display_name': 'Journal of Chemical Physics'}}, 'abstract': 'Machine learning potentials for water simulations.'}
+        res = fs_core.run_case({'research_question': 'machine learning potentials water', 'sources': {'pubmed': {'records': [p5]}, 'openalex': {'results': [o5]}}}, None, None, False)
+        self.assertEqual(res['summary']['total_merged'], 2)
+        self.assertEqual(res['summary']['arbitration_pairs'], 1)
+        arb = res['evidence']['arbitration_queue']
+        self.assertTrue(0.62 <= arb[0]['score'] < 0.86)
+        self.assertEqual(res['status'], 'partial')
+        self.assertIn('arbitration_pending', [g.get('type') for g in res['gaps']])
+
+
+class MergeAndConflictTests(SkillTestBase):
+    def test_priority_merge_conflicts_and_retraction(self):
+        c = crossref_rec(doi='10.1000/demo.102', title='Retracted: Deep Learning for Protein Folding Kinetics', year=2021, authors=[{'given': 'Anna', 'family': 'Novak'}], journal='Bioinformatics', abstract='Deep learning models predict protein folding kinetics.', retracted=True)
+        p = pubmed_rec(pmid='22222222', doi='10.1000/demo.102', title='Deep Learning for Protein Folding Kinetics', year='2020', authors='Novak A', journal='Bioinformatics', abstract='Deep learning models predict protein folding kinetics.', retracted=False)
+        res = fs_core.run_case({'research_question': 'deep learning protein folding kinetics', 'sources': {'crossref': {'items': [c]}, 'pubmed': {'records': [p]}}}, None, None, False)
+        rec = res['records'][0]
+        self.assertEqual(rec['fields']['year'], 2021)
+        self.assertTrue(rec['fields']['title'].startswith('Retracted:'))
+        self.assertEqual(rec['provenance']['year']['source'], 'crossref')
+        fields = {x['field']: x for x in rec['conflicts']}
+        self.assertIn('year', fields)
+        self.assertIn('retracted', fields)
+        self.assertEqual(fields['retracted']['resolution'], 'safety_any_true')
+        self.assertEqual(fields['year']['resolution'], 'priority_order')
+        self.assertTrue(rec['merge']['retracted'])
+        self.assertIn('crossref', rec['merge']['retraction_signal'])
+        self.assertEqual(rec['decision'], 'exclude_retracted')
+        self.assertEqual(res['retracted_records'], [rec['merged_id']])
+
+    def test_mojibake_repaired_flag_in_merge(self):
+        c = crossref_rec(doi='10.1000/demo.107', title='Schrödinger Equation Solvers for Quantum Chemistry', year=2016, authors=[{'given': 'Elena', 'family': 'Muller'}], journal='Journal of Chemical Physics', abstract='Numerical solvers.')
+        p = pubmed_rec(pmid='66666666', doi='10.1000/demo.107', title='SchrÃ¶dinger Equation Solvers for Quantum Chemistry', year='2016', authors='Muller E', journal='Journal of Chemical Physics', abstract='Numerical solvers.')
+        res = fs_core.run_case({'research_question': 'Schrodinger equation solvers', 'sources': {'crossref': {'items': [c]}, 'pubmed': {'records': [p]}}}, None, None, False)
+        self.assertEqual(res['summary']['total_merged'], 1)
+        rec = res['records'][0]
+        self.assertEqual(rec['fields']['title'], 'Schrödinger Equation Solvers for Quantum Chemistry')
+        self.assertIn('mojibake_repaired', rec['flags'])
+        self.assertIn('mojibake_repaired', rec['merge']['anomalies'])
+        self.assertNotIn('title', [x['field'] for x in rec['conflicts']])
+
+    def test_failed_partial_empty_and_missing_sources(self):
+        case = {'research_question': 'graph neural networks', 'databases': ['crossref', 'pubmed', 'openalex', 'scopus', 'arxiv'], 'sources': {
+            'crossref': {'status': 'ok', 'items': [crossref_rec(doi='10.1000/demo.201', title='Graph neural networks for molecular property prediction')]},
+            'pubmed': {'status': 'rate_limited', 'error': 'HTTP 429 rate limit exceeded', 'records': []},
+            'openalex': {'status': 'ok', 'results': []},
+            'scopus': {'status': 'failed', 'error': 'connection reset after page 1', 'records': [crossref_rec(doi='10.1000/demo.202', title='Federated learning in clinical imaging')]},
+        }}
+        res = fs_core.run_case(case, None, None, False)
+        s = res['summary']
+        self.assertEqual(s['sources_total'], 4)
+        self.assertEqual(s['sources_ok'], 1)
+        self.assertEqual(s['sources_partial'], 1)
+        self.assertEqual(s['sources_empty'], 1)
+        self.assertEqual(s['sources_failed'], 1)
+        self.assertEqual(res['status'], 'partial')
+        gaps = {(g.get('type'), g.get('source')) for g in res['gaps'] if g.get('source')}
+        self.assertIn(('source_failed', 'pubmed'), gaps)
+        self.assertIn(('source_partial', 'scopus'), gaps)
+        self.assertIn(('source_empty', 'openalex'), gaps)
+        self.assertIn(('source_not_provided', 'arxiv'), gaps)
+
+
+class RankingTests(SkillTestBase):
+    def test_ranking_relevance_formula_and_decisions(self):
+        case = {'research_question': 'graph neural networks molecular property prediction', 'sources': {
+            'crossref': {'items': [crossref_rec(doi='10.1000/demo.301')]},
+            'pubmed': {'records': [pubmed_rec(pmid='33333333', doi='10.1000/demo.301', title='Graph neural networks for molecular property prediction', abstract='Graph neural networks for molecular property prediction.'), pubmed_rec(pmid='44444444', doi='10.1000/demo.302', title='CRISPR Screening in Primary T Cells', year='2018', authors='Garcia R', journal='Nature Methods', abstract='Methods review of CRISPR screening in primary T cells.')]},
+        }}
+        res = fs_core.run_case(case, None, None, False)
+        self.assertEqual(len(res['records']), 2)
+        top, other = res['records'][0], res['records'][1]
+        self.assertEqual((top['rank'], other['rank']), (1, 2))
+        self.assertEqual(top['decision'], 'include')
+        self.assertEqual(other['decision'], 'exclude_low_relevance')
+        self.assertGreater(top['rank_score'], other['rank_score'])
+        self.assertIn('0.55*relevance', top['rank_components']['formula'])
+        self.assertEqual(top['relevance']['score'], 1.0)
+        self.assertEqual(top['merge']['sources'], ['crossref', 'pubmed'])
+        self.assertEqual(other['merge']['confidence'], 'single')
+        self.assertIn('single_source', other['flags'])
+
+    def test_config_switches_include_retracted_and_min_relevance(self):
+        case = {'research_question': 'deep learning protein folding kinetics', 'sources': {
+            'crossref': {'items': [crossref_rec(doi='10.1000/demo.102', title='Retracted: Deep Learning for Protein Folding Kinetics', year=2021, authors=[{'given': 'Anna', 'family': 'Novak'}], journal='Bioinformatics', abstract='Deep learning models predict protein folding kinetics.', retracted=True)]},
+            'pubmed': {'records': [pubmed_rec(pmid='22222222', doi='10.1000/demo.102', title='Deep Learning for Protein Folding Kinetics', year='2020', authors='Novak A', journal='Bioinformatics', abstract='Deep learning models predict protein folding kinetics.')]},
+        }}
+        r_def = fs_core.run_case(case, None, None, False)
+        self.assertEqual(r_def['records'][0]['decision'], 'exclude_retracted')
+        r_inc = fs_core.run_case(case, None, {'ranking': {'include_retracted': True}}, False)
+        self.assertEqual(r_inc['records'][0]['decision'], 'include')
+        r_strict = fs_core.run_case(case, None, {'ranking': {'min_relevance': 1.5, 'include_retracted': True}}, False)
+        self.assertEqual(r_strict['records'][0]['decision'], 'exclude_low_relevance')
+
+
+class ContractAndVerifyTests(SkillTestBase):
+    def test_output_contract_mapping_and_unknown_field_flag(self):
+        case = {'case_id': 'contract-1', 'research_question': 'graph neural networks', 'output_contract': {'required_fields': ['case_id', 'status', 'candidates', 'query_plan', 'retrieval_strategy', 'final_report']}, 'sources': {'crossref': {'items': [crossref_rec(doi='10.1000/demo.401')]}}}
+        p = self.write_case(case, sub='c1')
+        out = self.tmp / 'o1'
+        r = run_cli(['run', str(p), '--out', str(out), '--no-scan'], self.tmp)
+        self.assertEqual(r.returncode, 0, r.stderr[-500:])
+        res = json.loads((out / 'result.json').read_text(encoding='utf-8'))
+        self.assertEqual(res['case_id'], 'contract-1')
+        self.assertIn('query_plan', res)
+        self.assertEqual(res['query_plan']['queries'], res['queries'])
+        self.assertIn('retrieval_strategy', res)
+        self.assertEqual(res['final_report']['status'], 'not_directly_mapped')
+        cc = res['contract_check']
+        self.assertIn('final_report', cc['unmapped_fields'])
+        mapped_names = [m['contract_field'] for m in cc['mapped_fields']]
+        self.assertIn('query_plan', mapped_names)
+        self.assertIn('retrieval_strategy', mapped_names)
+        v = run_cli(['verify', str(p), str(out / 'result.json')], self.tmp)
+        self.assertEqual(v.returncode, 0, v.stdout[-800:])
+        rep = json.loads(v.stdout)
+        self.assertTrue(rep['ok'])
+        self.assertEqual(rep['mode'], 'full')
+
+    def test_verify_full_internal_and_tamper_detection(self):
+        case = json.loads(DEMO_CASE.read_text(encoding='utf-8'))
+        res = fs_core.run_case(case, DEMO_CASE, None, True)
+        rp = self.tmp / 'result.json'
+        rp.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding='utf-8')
+        rep = fs_verify.verify(str(DEMO_CASE), str(rp), skip_recompute=False)
+        self.assertTrue(rep['ok'], rep['errors'][:3])
+        self.assertEqual(rep['mode'], 'full')
+        rep2 = fs_verify.verify(str(DEMO_CASE), str(rp), skip_recompute=True)
+        self.assertTrue(rep2['ok'])
+        self.assertEqual(rep2['mode'], 'internal')
+        tampered = json.loads(rp.read_text(encoding='utf-8'))
+        tampered['records'][0]['fields']['title'] = 'Tampered Title'
+        rp2 = self.tmp / 'tampered.json'
+        rp2.write_text(json.dumps(tampered, ensure_ascii=False), encoding='utf-8')
+        rep3 = fs_verify.verify(str(DEMO_CASE), str(rp2), skip_recompute=False)
+        self.assertFalse(rep3['ok'])
+        tampered2 = json.loads(rp.read_text(encoding='utf-8'))
+        tampered2['summary']['total_merged'] = 99
+        rp3 = self.tmp / 'tampered2.json'
+        rp3.write_text(json.dumps(tampered2, ensure_ascii=False), encoding='utf-8')
+        rep4 = fs_verify.verify(str(DEMO_CASE), str(rp3), skip_recompute=True)
+        self.assertFalse(rep4['ok'])
+        self.assertTrue(any('total_merged' in e for e in rep4['errors']))
+
+
+class CliAndInputTests(SkillTestBase):
+    def test_malformed_and_missing_case_failed_result(self):
+        p = self.write_text('bad/case.json', '{not valid json')
+        out = self.tmp / 'badout'
+        r = run_cli(['run', str(p), '--out', str(out)], self.tmp)
+        self.assertEqual(r.returncode, 2)
+        res = json.loads((out / 'result.json').read_text(encoding='utf-8'))
+        self.assertEqual(res['status'], 'failed')
+        self.assertEqual(res['case_id'], 'case')
+        self.assertEqual(res['records'], [])
+        self.assertEqual(res['gaps'][0]['type'], 'input_failed')
+        r2 = run_cli(['run', str(self.tmp / 'missing.json'), '--out', str(self.tmp / 'badout2')], self.tmp)
+        self.assertEqual(r2.returncode, 2)
+        res2 = json.loads((self.tmp / 'badout2' / 'result.json').read_text(encoding='utf-8'))
+        self.assertEqual(res2['status'], 'failed')
+        v = run_cli(['verify', str(p), str(out / 'result.json')], self.tmp)
+        self.assertEqual(v.returncode, 1)
+        self.assertFalse(json.loads(v.stdout)['ok'])
+
+    def test_empty_case_and_skipped_only_records(self):
+        res = fs_core.run_case({}, None, None, False)
+        self.assertEqual(res['status'], 'empty')
+        self.assertEqual(res['case_id'], 'unknown')
+        self.assertEqual(res['summary']['total_merged'], 0)
+        self.assertEqual(res['records'], [])
+        case = {'case_id': 'skip-1', 'research_question': 'graph neural networks', 'sources': {'crossref': {'status': 'ok', 'items': [crossref_rec(doi='10.1000/demo.601'), {'title': '', 'author': [], 'issued': {'date-parts': [['n.d.']]}, 'type': 'journal-article'}]}}}
+        res2 = fs_core.run_case(case, None, None, False)
+        self.assertEqual(res2['status'], 'partial')
+        self.assertEqual(res2['summary']['total_raw_records'], 2)
+        self.assertEqual(res2['summary']['total_parsed'], 1)
+        self.assertEqual(res2['summary']['total_skipped'], 1)
+        self.assertEqual(res2['summary']['total_merged'], 1)
+        self.assertIn('records_skipped', [g.get('type') for g in res2['gaps']])
+        self.assertEqual(res2['sources'][0]['skipped_count'], 1)
+
+    def test_attachment_scan_csv_and_json(self):
+        case = {'case_id': 'scan-1', 'research_question': 'graph neural networks molecular property prediction', 'sources': {'crossref': {'items': [crossref_rec(doi='10.1000/demo.1')]}}}
+        d = self.tmp / 'attached'
+        d.mkdir(parents=True, exist_ok=True)
+        (d / 'case.json').write_text(json.dumps(case), encoding='utf-8')
+        csv_text = 'pmid,doi,title,authorString,pubYear,journalTitle,abstractText\n11111111,10.1000/demo.1,Graph neural networks for molecular property prediction,Lopez M; Zhang W,2022,J Cheminform,Graph neural networks for molecular property prediction.\n22222222,10.1000/demo.2,Federated learning in clinical imaging,Li C,2020,Medical Image Analysis,Review of federated learning.\n'
+        (d / 'pubmed_export.csv').write_text(csv_text, encoding='utf-8')
+        (d / 'openalex_extra.json').write_text(json.dumps({'results': [{'id': 'https://openalex.org/W1', 'doi': 'https://doi.org/10.1000/demo.3', 'title': 'CRISPR screening in primary T cells', 'publication_year': 2018, 'authorships': [{'author': {'display_name': 'Rosa Garcia'}}], 'primary_location': {'source': {'display_name': 'Nature Methods'}}}]}), encoding='utf-8')
+        out = self.tmp / 'scanout'
+        r = run_cli(['run', str(d / 'case.json'), '--out', str(out)], self.tmp)
+        self.assertEqual(r.returncode, 0, r.stderr[-500:])
+        res = json.loads((out / 'result.json').read_text(encoding='utf-8'))
+        names = {s['name']: s for s in res['sources']}
+        self.assertEqual(sorted(names), ['crossref', 'openalex', 'pubmed'])
+        self.assertEqual(names['pubmed']['raw_count'], 2)
+        self.assertEqual(names['openalex']['raw_count'], 1)
+        s = res['summary']
+        self.assertEqual((s['total_raw_records'], s['total_parsed'], s['total_merged'], s['duplicate_records_removed']), (4, 4, 3, 1))
+        att = res['input_scan']['attached_files']
+        parsed_files = sorted(a['file'] for a in att if a.get('parsed'))
+        self.assertEqual(parsed_files, ['openalex_extra.json', 'pubmed_export.csv'])
+        v = run_cli(['verify', str(d / 'case.json'), str(out / 'result.json')], self.tmp)
+        self.assertEqual(v.returncode, 0, v.stdout[-800:])
+        self.assertTrue(json.loads(v.stdout)['ok'])
+
+    def test_inspect_and_compare_cli(self):
+        p = self.write_case({'case_id': 'ins-1', 'research_question': 'graph neural networks', 'sources': {'crossref': {'items': [crossref_rec(doi='10.1000/demo.501')]}}}, sub='ins')
+        r = run_cli(['inspect', str(p)], self.tmp)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        info = json.loads(r.stdout)
+        self.assertEqual(info['case_id'], 'ins-1')
+        self.assertEqual(info['summary']['total_merged'], 1)
+        self.assertEqual([s['name'] for s in info['sources']], ['crossref'])
+        self.assertIn('sources', info['top_level_sections'])
+        c = run_cli(['compare', str(p)], self.tmp)
+        self.assertEqual(c.returncode, 0, c.stderr[-400:])
+        cmp = json.loads(c.stdout)
+        self.assertIn('not an official score', cmp['disclaimer'])
+        self.assertEqual(cmp['naive_concatenation']['records_after_concat'], 1)
+        self.assertEqual(cmp['skill_pipeline']['merged_records'], 1)
+
+
+class DeterminismAndDemoTests(SkillTestBase):
+    def test_determinism_and_input_order_independence(self):
+        case = json.loads(DEMO_CASE.read_text(encoding='utf-8'))
+        r1 = fs_core.run_case(case, DEMO_CASE, None, True)
+        r2 = fs_core.run_case(json.loads(json.dumps(case)), DEMO_CASE, None, True)
+        self.assertEqual(json.dumps(r1, sort_keys=True, ensure_ascii=False), json.dumps(r2, sort_keys=True, ensure_ascii=False))
+        case2 = json.loads(json.dumps(case))
+        case2['sources']['openalex']['results'] = list(reversed(case2['sources']['openalex']['results']))
+        r3 = fs_core.run_case(case2, DEMO_CASE, None, True)
+        key = lambda r: sorted((x['fields']['title'], x['decision'], x['merge']['n_sources'], len(x['merge']['member_raw_ids'])) for x in r['records'])
+        self.assertEqual(key(r1), key(r3))
+        for k in ('total_raw_records', 'total_parsed', 'total_skipped', 'total_merged', 'duplicate_records_removed', 'conflicts', 'arbitration_pairs', 'single_source_records', 'retracted_records'):
+            self.assertEqual(r1['summary'][k], r3['summary'][k])
+
+    def test_demo_cli_end_to_end(self):
+        out = self.tmp / 'demo'
+        r = run_cli(['demo', str(out)], self.tmp)
+        self.assertEqual(r.returncode, 0, r.stderr[-500:])
+        for name in ('result.json', 'compare.json', 'verify.json'):
+            self.assertTrue((out / name).is_file())
+        res = json.loads((out / 'result.json').read_text(encoding='utf-8'))
+        s = res['summary']
+        self.assertEqual(s['total_raw_records'], 17)
+        self.assertEqual(s['total_parsed'], 16)
+        self.assertEqual(s['total_skipped'], 1)
+        self.assertEqual(s['total_merged'], 10)
+        self.assertEqual(s['duplicate_records_removed'], 6)
+        self.assertEqual(s['conflicts'], 12)
+        self.assertEqual(s['arbitration_pairs'], 1)
+        self.assertEqual(s['retracted_records'], 1)
+        self.assertEqual(s['fuzzy_merged_records'], 1)
+        self.assertEqual(s['single_source_records'], 5)
+        self.assertEqual(s['sources_failed'], 1)
+        self.assertEqual((s['included_candidates'], s['excluded_candidates']), (5, 5))
+        self.assertEqual(res['status'], 'partial')
+        self.assertEqual(res['records'][-1]['decision'], 'exclude_retracted')
+        rec0 = res['records'][0]
+        self.assertEqual(rec0['merged_id'], 'M001')
+        self.assertEqual(rec0['merge']['confidence'], 'exact')
+        self.assertEqual(rec0['merge']['sources'], ['crossref', 'openalex', 'pubmed'])
+        self.assertEqual(res['retracted_records'], ['M010'])
+        cmp = json.loads((out / 'compare.json').read_text(encoding='utf-8'))
+        self.assertEqual(cmp['naive_concatenation']['records_after_concat'], 16)
+        self.assertEqual(cmp['naive_concatenation']['distinct_after_exact_id_or_title_dedupe'], 10)
+        sp = cmp['skill_pipeline']
+        self.assertEqual(sp['merged_records'], 10)
+        self.assertEqual(sp['duplicates_removed'], 6)
+        self.assertEqual(sp['conflicts_explained'], 12)
+        self.assertEqual(sp['arbitration_pairs_kept_separate'], 1)
+        self.assertEqual(sp['records_with_field_provenance'], 10)
+        self.assertEqual(sp['single_source_records_identified'], 5)
+        self.assertEqual(sp['failed_or_empty_sources_reported'], 1)
+        self.assertEqual(sp['gaps_reported'], 4)
+        self.assertEqual(sp['uncertainty_items'], 8)
+        rep = json.loads((out / 'verify.json').read_text(encoding='utf-8'))
+        self.assertTrue(rep['ok'], rep['errors'][:3])
+        self.assertEqual(rep['mode'], 'full')
+        demo = json.loads(DEMO_CASE.read_text(encoding='utf-8'))
+        self.assertIn('fictional', demo['title'].lower())
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,23 @@
+{
+  "contract_values": {
+    "manuscript_md": "@manuscript",
+    "abstract": "@abstract",
+    "covered_sections": "@sections",
+    "cited_references": "@references",
+    "fact_source_map": "@evidence_map",
+    "open_questions": "@gaps",
+    "status": "@status"
+  },
+  "sections_required": ["abstract", "introduction", "methods", "results", "discussion", "limitations", "references"],
+  "cite_style": "numeric",
+  "gaps": [
+    "The statistical test and multiple-comparison correction behind p = 0.032 are not documented in the materials.",
+    "The microbial biomass carbon assay (112 to 168 mg/kg) was run once and has no error estimate."
+  ],
+  "uncertainty": [
+    "Fictional sample case: every number and reference is invented for self-testing."
+  ],
+  "changes": [
+    {"version": 2, "action": "added limitations section and explicit [GAP] markers before compiling"}
+  ]
+}

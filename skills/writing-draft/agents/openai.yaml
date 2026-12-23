@@ -1,0 +1,4 @@
+interface:
+  display_name: "Writing Draft"
+  short_description: "Draft evidence-traceable scientific manuscripts from research materials"
+  default_prompt: "Use $writing-draft to turn the research materials in /input/case.json into an editable, evidence-traceable manuscript with claim-to-source mapping, gap markers and a contract-valid result.json."

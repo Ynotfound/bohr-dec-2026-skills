@@ -1,0 +1,385 @@
+{
+  "case_id": "synthetic-demo-001",
+  "title": "Synthetic federated search demo (fictional data, not an official case)",
+  "research_question": "Graph neural networks and deep learning for molecular property prediction and protein folding kinetics",
+  "note": "All records below are invented for self-testing; they are not real publications or official case data.",
+  "output_contract": {
+    "required_fields": [
+      "case_id",
+      "status",
+      "candidates",
+      "records",
+      "evidence",
+      "sources",
+      "coverage",
+      "gaps",
+      "uncertainty",
+      "query_plan"
+    ]
+  },
+  "databases": [
+    "crossref",
+    "pubmed",
+    "openalex",
+    "scopus"
+  ],
+  "queries": [
+    {
+      "database": "crossref",
+      "query": "graph neural networks molecular property prediction",
+      "status": "ok",
+      "returned_count": 6
+    },
+    {
+      "database": "pubmed",
+      "query": "(graph neural networks[tiab]) AND (molecular property prediction[tiab])",
+      "status": "ok",
+      "returned_count": 6
+    }
+  ],
+  "sources": {
+    "crossref": {
+      "status": "ok",
+      "query": "graph neural networks molecular property prediction",
+      "total": 6,
+      "items": [
+        {
+          "DOI": "10.1000/demo.101",
+          "title": [
+            "Graph Neural Networks for Molecular Property Prediction: A Benchmark Study"
+          ],
+          "author": [
+            {
+              "given": "Maria",
+              "family": "Lopez"
+            },
+            {
+              "given": "Wei",
+              "family": "Zhang"
+            }
+          ],
+          "issued": {
+            "date-parts": [
+              [
+                2022,
+                3,
+                1
+              ]
+            ]
+          },
+          "container-title": [
+            "Journal of Cheminformatics"
+          ],
+          "volume": "14",
+          "page": "12-25",
+          "type": "journal-article",
+          "abstract": "Graph neural networks are benchmarked for molecular property prediction across seven public datasets. We compare message passing architectures and show improved accuracy over descriptor baselines.",
+          "URL": "https://doi.org/10.1000/demo.101"
+        },
+        {
+          "DOI": "10.1000/demo.102",
+          "title": [
+            "Retracted: Deep Learning for Protein Folding Kinetics"
+          ],
+          "author": [
+            {
+              "given": "Anna",
+              "family": "Novak"
+            },
+            {
+              "given": "Peter",
+              "family": "Silva"
+            }
+          ],
+          "issued": {
+            "date-parts": [
+              [
+                2021
+              ]
+            ]
+          },
+          "container-title": [
+            "Bioinformatics"
+          ],
+          "type": "journal-article",
+          "is_retracted": true,
+          "abstract": "Deep learning models predict protein folding kinetics from sequence features."
+        },
+        {
+          "DOI": "10.1000/demo.103",
+          "title": [
+            "Federated Learning in Clinical Imaging: A Systematic Review"
+          ],
+          "author": [
+            {
+              "given": "Li",
+              "family": "Chen"
+            },
+            {
+              "given": "Dana",
+              "family": "Kowalski"
+            }
+          ],
+          "issued": {
+            "date-parts": [
+              [
+                2020
+              ]
+            ]
+          },
+          "container-title": [
+            "Medical Image Analysis"
+          ],
+          "volume": "65",
+          "page": "101-118",
+          "type": "journal-article",
+          "abstract": "A systematic review of federated learning methods in clinical imaging, covering privacy constraints and evaluation protocols."
+        },
+        {
+          "title": [
+            "Quantum Chemistry Benchmarks for Transition Metal Catalysts"
+          ],
+          "author": [
+            {
+              "given": "Ivan",
+              "family": "Petrov"
+            },
+            {
+              "given": "Sara",
+              "family": "Ahmed"
+            }
+          ],
+          "issued": {
+            "date-parts": [
+              [
+                2019
+              ]
+            ]
+          },
+          "container-title": [
+            "Chemical Science"
+          ],
+          "volume": "10",
+          "type": "journal-article",
+          "abstract": "Benchmark dataset of transition metal catalysts evaluated with coupled cluster quantum chemistry methods."
+        },
+        {
+          "title": "",
+          "author": [],
+          "issued": {
+            "date-parts": [
+              [
+                "n.d."
+              ]
+            ]
+          },
+          "type": "journal-article"
+        },
+        {
+          "DOI": "10.1000/demo.107",
+          "title": [
+            "Schrödinger Equation Solvers for Quantum Chemistry"
+          ],
+          "author": [
+            {
+              "given": "Elena",
+              "family": "Muller"
+            }
+          ],
+          "issued": {
+            "date-parts": [
+              [
+                2016
+              ]
+            ]
+          },
+          "container-title": [
+            "Journal of Chemical Physics"
+          ],
+          "type": "journal-article",
+          "abstract": "Numerical solvers for the Schrodinger equation in quantum chemistry applications."
+        }
+      ]
+    },
+    "pubmed": {
+      "status": "ok",
+      "query": "(graph neural networks[tiab]) AND (molecular property prediction[tiab])",
+      "total": 6,
+      "records": [
+        {
+          "pmid": "11111111",
+          "doi": "10.1000/DEMO.101",
+          "title": "Graph neural networks for molecular property prediction - a benchmark study.",
+          "authorString": "Lopez M, Zhang W",
+          "pubYear": "2022",
+          "journalTitle": "J Cheminform",
+          "abstractText": "Graph neural networks are benchmarked for molecular property prediction across seven public datasets. Accuracy improves over descriptor baselines.",
+          "pubtype": "Journal Article"
+        },
+        {
+          "pmid": "22222222",
+          "pmcid": "PMC2222222",
+          "doi": "10.1000/demo.102",
+          "title": "Deep Learning for Protein Folding Kinetics",
+          "authorString": "Novak A, Silva P",
+          "pubYear": "2020",
+          "journalTitle": "Bioinformatics",
+          "is_retracted": false,
+          "pubtype": "Journal Article",
+          "abstractText": "Deep learning models predict protein folding kinetics from sequence features."
+        },
+        {
+          "pmid": "33333333",
+          "doi": "10.1000/demo.104",
+          "title": "Multi-Omics Integration for Cancer Subtyping: A Review",
+          "authorString": "Wang Y, Ito H",
+          "pubYear": "2023",
+          "journalTitle": "Briefings in Bioinformatics",
+          "pubtype": "Review",
+          "abstractText": "Review of multi-omics integration methods for cancer subtyping."
+        },
+        {
+          "pmid": "44444444",
+          "title": "CRISPR Screening in Primary T Cells: A Methods Review",
+          "authorString": "Garcia R",
+          "pubYear": "2018",
+          "journalTitle": "Nature Methods",
+          "pubtype": "Review",
+          "abstractText": "Methods review of CRISPR screening in primary T cells."
+        },
+        {
+          "pmid": "55555555",
+          "title": "Machine learning potentials for simulating water: a review",
+          "authorString": "Sato K",
+          "pubYear": "2023",
+          "journalTitle": "Journal of Chemical Physics",
+          "pubtype": "Review",
+          "abstractText": "Review of machine learning potentials for water simulations."
+        },
+        {
+          "pmid": "66666666",
+          "doi": "10.1000/demo.107",
+          "title": "SchrÃ¶dinger Equation Solvers for Quantum Chemistry",
+          "authorString": "Muller E",
+          "pubYear": "2016",
+          "journalTitle": "Journal of Chemical Physics",
+          "pubtype": "Journal Article",
+          "abstractText": "Numerical solvers for the Schrodinger equation in quantum chemistry applications."
+        }
+      ]
+    },
+    "openalex": {
+      "status": "ok",
+      "results": [
+        {
+          "id": "https://openalex.org/W1001",
+          "doi": "https://doi.org/10.1000/demo.101",
+          "title": "Graph Neural Networks for Molecular Property Prediction: A Benchmark Study",
+          "publication_year": 2022,
+          "authorships": [
+            {
+              "author": {
+                "display_name": "Maria Lopez"
+              }
+            },
+            {
+              "author": {
+                "display_name": "Wei Zhang"
+              }
+            }
+          ],
+          "primary_location": {
+            "source": {
+              "display_name": "Journal of Cheminformatics"
+            }
+          },
+          "type": "article",
+          "abstract": "We benchmark graph neural networks for molecular property prediction on seven datasets."
+        },
+        {
+          "id": "https://openalex.org/W1002",
+          "doi": "https://doi.org/10.1000/demo.103",
+          "title": "Federated learning in clinical imaging: a systematic review",
+          "publication_year": 2020,
+          "authorships": [
+            {
+              "author": {
+                "display_name": "Li Chen"
+              }
+            }
+          ],
+          "primary_location": {
+            "source": {
+              "display_name": "Medical Image Analysis"
+            }
+          },
+          "type": "review",
+          "abstract": "Systematic review of federated learning in clinical imaging."
+        },
+        {
+          "id": "https://openalex.org/W1003",
+          "title": "Molecular Dynamics Simulations of Amyloid Aggregation",
+          "publication_year": 2017,
+          "authorships": [
+            {
+              "author": {
+                "display_name": "Yuki Tanaka"
+              }
+            }
+          ],
+          "primary_location": {
+            "source": {
+              "display_name": "PLoS Computational Biology"
+            }
+          },
+          "type": "article",
+          "abstract": "Molecular dynamics simulations reveal pathways of amyloid aggregation."
+        },
+        {
+          "id": "https://openalex.org/W1004",
+          "title": "Quantum chemistry benchmarks for transition-metal catalysts",
+          "publication_year": 2019,
+          "authorships": [
+            {
+              "author": {
+                "display_name": "Ivan Petrov"
+              }
+            }
+          ],
+          "primary_location": {
+            "source": {
+              "display_name": "Chemical Science"
+            }
+          },
+          "type": "article",
+          "abstract": "Benchmarks for transition-metal catalysts using quantum chemistry."
+        },
+        {
+          "id": "https://openalex.org/W9001",
+          "doi": "https://doi.org/10.1000/demo.106",
+          "title": "Machine Learning Potentials for Water Simulations",
+          "publication_year": 2022,
+          "authorships": [
+            {
+              "author": {
+                "display_name": "Kenji Sato"
+              }
+            }
+          ],
+          "primary_location": {
+            "source": {
+              "display_name": "Journal of Chemical Physics"
+            }
+          },
+          "type": "article",
+          "abstract": "Machine learning potentials for water simulations and their accuracy."
+        }
+      ]
+    },
+    "scopus": {
+      "status": "rate_limited",
+      "error": "HTTP 429 rate limit exceeded; retry_after 60",
+      "records": []
+    }
+  }
+}

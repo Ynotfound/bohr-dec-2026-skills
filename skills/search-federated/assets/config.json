@@ -1,0 +1,33 @@
+{
+  "source_priority": [
+    "crossref",
+    "pubmed",
+    "europepmc",
+    "openalex",
+    "semanticscholar",
+    "arxiv",
+    "scopus",
+    "wos",
+    "ieee",
+    "springer",
+    "elsevier",
+    "other"
+  ],
+  "dedupe": {
+    "auto_merge": 0.86,
+    "review": 0.62,
+    "weights": {
+      "title": 0.62,
+      "authors": 0.2,
+      "year": 0.13,
+      "venue": 0.05
+    }
+  },
+  "ranking": {
+    "relevance": 0.55,
+    "agreement": 0.25,
+    "completeness": 0.2,
+    "min_relevance": 0.08,
+    "include_retracted": false
+  }
+}

@@ -23,7 +23,7 @@ python3 -B "$S/scripts/equations.py" inspect "$IN" --work "$W"
    ```sh
    python3 -B "$S/scripts/equations.py" extract artifacts/source-formulas.xml --work "$W" --input "$IN"
    ```
-   若不存在 `artifacts/source-formulas.xml`，改用 `artifacts/publisher-source.xml`；两者都没有则不要运行 extract，进入分支 B/C。
+   若不存在 `artifacts/source-formulas.xml`，改用 `artifacts/publisher-source.xml`；两者都没有则不要运行 extract，进入分支 B/C。XML 文本若以 `.txt` 扩展名提供（随包合成示例即如此），把上面的路径换成该 `.txt` 文件即可，识别与抽取逻辑相同。
 2. 审阅 `$W/formulas.json`：逐条检查 `latex`、`linear`、`eval_ready` 与 `diagnostics`。`eval_ready=false` 的公式（矩阵、分段、极限/求和、重音、文本或带单位表达式、多关系式等）只做 LaTeX 解释与符号说明，不猜测数值语义；在 `uncertainty` 写明原因。
 3. 建符号表：以 `$S/assets/symbols.template.json` 为模板写 `$W/symbols.json`。定义、单位、范围、来源必须来自原文；原文未明确时 `origin` 写 `inferred` 或 `unspecified`，不得写 `stated`；`stated` 必须带可回查的 `locator`（`source_id` + `anchor`）。单位无量纲写 `"1"`。`π` 可省略或用 `common_knowledge`。然后：
    ```sh

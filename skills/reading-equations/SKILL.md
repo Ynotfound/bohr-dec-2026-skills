@@ -17,12 +17,12 @@ W=/app/work
 python3 -B "$S/scripts/equations.py" inspect /input --work "$W"
 ```
 
-`inspect` 生成 `$W/inspection.json`：逐文件字节数、sha256、XML 中 `<math>` 节点数、可复算数据行数与 `recommended_status`。`publisher-source.xml` 是出版商原始 XML，`source-formulas.xml` 是其中公式节点的派生子集；两者都可作为抽取来源，编号（`source_id`）必须保留。PDF 或图像不由本脚本解析：用环境提供的 PDF/OCR 工具读取并将结果记入 `evidence`；文本层缺失或模糊时如实标注不确定。
+`inspect` 生成 `$W/inspection.json`：逐文件字节数、sha256、XML 中 `<math>` 节点数、可复算数据行数与 `recommended_status`。官方案例的 `publisher-source.xml` 是出版商原始 XML，`source-formulas.xml` 是其中公式节点的派生子集；两者都可作为抽取来源，编号（`source_id`）必须保留。脚本按内容识别 XML（`.xml` 或含 XML 文本的 `.txt` 均可），随包合成示例即为 `.txt` 形式的同内容 XML。PDF 或图像不由本脚本解析：用环境提供的 PDF/OCR 工具读取并将结果记入 `evidence`；文本层缺失或模糊时如实标注不确定。
 
 ## 2. 抽取公式：保留结构而非压平文本
 
 ```sh
-# 优先用 source-formulas.xml；相对路径相对 /input
+# 官方输入优先 artifacts/source-formulas.xml（不存在时用 publisher-source.xml）；相对路径相对 /input
 python3 -B "$S/scripts/equations.py" extract artifacts/source-formulas.xml --work "$W" --input /input
 ```
 
@@ -70,6 +70,6 @@ python3 -B "$S/scripts/equations.py" verify --work "$W" --input /input --result 
 - 单位表达式支持 SI 词头、常见导出单位、`*`/`·`/`/`/`^` 与括号；复合分母请写括号或负指数（`J/(mol K)` 或 `J mol^-1 K^-1`），`J/mol K` 按左结合解释。
 - 未提供数值不确定度时不报误差；一阶传播仅覆盖四则运算、整数幂与平方根，三角函数等设为未知。
 - 抽取只读 XML 文本，不做版式推断；PDF 缺失的文本层、OCR 误差、图像模糊与符号严重歧义必须由阅读者标注为不确定。
-- 随附 `assets/demo-case/` 与 `assets/demo-absent/` 为自造合成示例（标注 `synthetic: true`），不代表任何官方案例或评分。
+- 随附 `assets/demo-case/` 与 `assets/demo-absent/` 为自造合成示例（标注 `synthetic: true`），不代表任何官方案例或评分；示例 XML 文本以白名单 `.txt` 保存（`artifacts/publisher-source.txt`、`artifacts/source-formulas.txt`），与官方同名 `.xml` 输入内容等价。
 
 更多说明：[MathML 与 LaTeX 映射](references/mathml.md)、[规则与接口](references/rules.md)、[完整流程与缺失分支](references/workflow.md)。

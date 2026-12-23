@@ -14,7 +14,7 @@
 - 结构完整：`SKILL.md`、`references/rules.md`（格式、单位、判定与结果契约）、`references/mathml.md`（MathML 映射与诊断码）、`references/workflow.md`（含缺公式/缺数据分支与 handoff）、`scripts/`（`eq_core`、`eq_mathml`、`eq_units`、`eq_eval`、`eq_symbols`、`eq_flow`、`equations.py` 共 7 个文件）、`assets/`（`demo-case`、`demo-absent` 合成样例与符号表/核验模板）、`agents/openai.yaml`、`GITHUB_URL.txt`、`LICENSE.txt`。
 - 可执行算法核心：MathML → 规范 LaTeX、无歧义 `linear`、故意丢失括号层级的 `naive`（仅作基线）与 JSON AST；符号键（`k_B`、`v_rms`、`π` 等）与符号表一致性检查（定义、单位、范围、`origin`、`locator`）；精确 `Fraction` 单位表与 7 维 SI 量纲；`Decimal` 34 位复算、一阶不确定度传播；判定 `pass`/`fail`（`unit_mismatch`、`sign_mismatch`、`order_of_magnitude`、`value_mismatch`）/`insufficient_evidence`/`not_applicable`/`error`/`computed`；缺值永不以 0 填充。
 - 契约与自查：`assemble` 保留题面 `output_contract` 全部字段与顶层 `case_id`，给出 `contract_check`、`provenance.analysis_digest`（无时间戳、重复运行字节一致）；`check-result` 校验结果契约；`verify` 重抽公式、重算报告、对比摘要并识别篡改；`inspect` 对无公式/无数据材料给出 `recommended_status` 与 `forbidden_actions`。
-- 工程约束：Python 3.10+ 标准库、离线、稳定排序、UTF-8 无 BOM、坏输入给出带错误码的可读诊断；全部交付文件经 studio 写入，测试过程不产生 `__pycache__`。
+- 工程约束：Python 3.10+ 标准库、离线、稳定排序、UTF-8 无 BOM、坏输入给出带错误码的可读诊断；全部交付文件经 studio 写入，测试过程不产生 `__pycache__`；提交包只含白名单文本扩展名，示例 XML 内容以 `.txt` 保存。
 
 ## 好效果
 

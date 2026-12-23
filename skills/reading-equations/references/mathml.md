@@ -4,7 +4,7 @@
 
 ## 输入选择
 
-- 优先 `artifacts/source-formulas.xml`：它是实际 MathML 公式节点的派生子集，保留 `mfrac`/`msub`/`msup` 与公式 id；缺失时再用 `artifacts/publisher-source.xml`。
+- 运行时输入以实际文件为准：优先 `artifacts/source-formulas.xml`（实际 MathML 公式节点的派生子集，保留 `mfrac`/`msub`/`msup` 与公式 id），缺失时再用 `artifacts/publisher-source.xml`；XML 内容也可存放在 `.txt` 文件中（如随包合成示例 `artifacts/source-formulas.txt`），`inspect`/`extract` 按内容识别并同样处理。
 - 只读取 XML 中真实存在的 `<math>` 节点，不生成、不补写公式。
 - 公式来源 id 判定顺序：最近的祖先 `disp-formula`/`formula`/`equation`/`e` 的 `@id` → `<math>` 的 `@id` → 最近的带 `@id` 祖先 → `formula-0001` 之类的顺序编号。label 取最近祖先的 `<label>` 子元素文本。
 

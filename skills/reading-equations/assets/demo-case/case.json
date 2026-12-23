@@ -3,7 +3,7 @@
   "synthetic": true,
   "title": "Synthetic demo: toy transport estimates (fictional)",
   "note": "Fictional material created for self-tests only; not an official challenge case and not real research.",
-  "task": "Extract equations from artifacts/source-formulas.xml, explain the symbols listed in symbols.json, and verify the numeric checks in checks.json while keeping every output contract field.",
+  "task": "Extract equations from artifacts/source-formulas.txt, explain the symbols listed in symbols.json, and verify the numeric checks in checks.json while keeping every output contract field.",
   "output_contract": {
     "required_fields": ["summary", "equations", "symbols", "checks", "status", "sources"]
   }

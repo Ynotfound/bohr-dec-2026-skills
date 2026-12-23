@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import re
 from pathlib import Path
 
 from eq_core import (TOOL, VERSION, STATUSES, EqError, canon, load_json, local, parse_xml, sha256_file,
@@ -62,6 +63,17 @@ def _xml_summary(path: Path, rel: str) -> dict:
     return info
 
 
+XML_START = re.compile(r"^<\?xml|^<[A-Za-z][\w:.-]*(\s|>)")
+
+
+def _looks_like_xml(path: Path) -> bool:
+    try:
+        text = path.read_bytes()[:512].decode("utf-8-sig", "ignore").lstrip()
+    except OSError:
+        return False
+    return bool(XML_START.match(text))
+
+
 def inspect_input(root) -> dict:
     root = Path(root)
     if not root.exists():
@@ -81,7 +93,7 @@ def inspect_input(root) -> dict:
         files.append({"path": rel, "bytes": p.stat().st_size, "sha256": sha256_file(p), "suffix": suffix})
         if suffix == ".pdf":
             pdf_files.append(rel)
-        elif suffix == ".xml":
+        elif suffix == ".xml" or (suffix == ".txt" and _looks_like_xml(p)):
             info = _xml_summary(p, rel)
             if info["parse_error"]:
                 warnings.append(f"{rel}: {info['parse_error']}")
@@ -570,7 +582,7 @@ def _naive_verdict(check, eq):
 def bench(assets_dir=None) -> dict:
     base = Path(assets_dir) if assets_dir else ASSETS
     case_dir = base / "demo-case"
-    xml_rel = "artifacts/source-formulas.xml"
+    xml_rel = "artifacts/source-formulas.txt"
     symbols_doc = load_json(case_dir / "symbols.json")
     checks_doc = load_json(case_dir / "checks.json")
     formulas = extract_formulas(case_dir / xml_rel, xml_rel)
@@ -640,7 +652,7 @@ def run_demo(outdir) -> dict:
     shutil.copytree(case_dir / "artifacts", input_dir / "artifacts")
     shutil.copyfile(case_dir / "case.json", input_dir / "case.json")
     work = out / "work"
-    run_pipeline(input_dir, "artifacts/source-formulas.xml", case_dir / "symbols.json", case_dir / "checks.json", work)
+    run_pipeline(input_dir, "artifacts/source-formulas.txt", case_dir / "symbols.json", case_dir / "checks.json", work)
     result = assemble(input_dir / "case.json", work)
     write_json(work / "result.json", result)
     verification = verify_work(work, input_dir, work / "verification.json")

@@ -57,7 +57,7 @@ def extract_inline(items):
 
 
 def demo_formulas():
-    return eq_mathml.extract_formulas(DEMO / "artifacts" / "source-formulas.xml", "artifacts/source-formulas.xml")
+    return eq_mathml.extract_formulas(DEMO / "artifacts" / "source-formulas.txt", "artifacts/source-formulas.txt")
 
 
 def codes_of(eq):
@@ -92,6 +92,8 @@ class ManifestTests(unittest.TestCase):
                      "scripts/equations.py", "scripts/eq_core.py", "scripts/eq_mathml.py", "scripts/eq_units.py",
                      "scripts/eq_eval.py", "scripts/eq_symbols.py", "scripts/eq_flow.py",
                      "assets/demo-case/case.json", "assets/demo-absent/case.json",
+                     "assets/demo-case/artifacts/source-formulas.txt",
+                     "assets/demo-case/artifacts/publisher-source.txt",
                      "assets/symbols.template.json", "assets/checks.template.json", "agents/openai.yaml"):
             self.assertTrue((SKILL / name).is_file(), name)
         for case_dir in (DEMO, ABSENT):
@@ -101,7 +103,8 @@ class ManifestTests(unittest.TestCase):
 
     def test_package_hygiene(self):
         banned_dirs = {"__pycache__", ".pytest_cache"}
-        banned_suffix = {".pyc", ".pyo", ".jsonl", ".zip", ".png", ".jpg", ".jpeg", ".pdf", ".docx", ".pptx", ".xlsx"}
+        allowed_suffix = {"", ".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".csv", ".tex",
+                          ".py", ".sh", ".js", ".html", ".css", ".svg"}
         files = [p for p in SKILL.rglob("*") if p.is_file()]
         self.assertLessEqual(len(files), 50)
         self.assertGreaterEqual(len(files), 10)
@@ -109,7 +112,7 @@ class ManifestTests(unittest.TestCase):
         for p in files:
             rel = p.relative_to(SKILL).as_posix()
             self.assertFalse(set(p.relative_to(SKILL).parts) & banned_dirs, rel)
-            self.assertNotIn(p.suffix.lower(), banned_suffix, rel)
+            self.assertIn(p.suffix.lower(), allowed_suffix, rel)
             self.assertFalse(p.is_symlink(), rel)
             data = p.read_bytes()
             self.assertLessEqual(len(data), 500 * 1024, rel)
@@ -124,7 +127,7 @@ class ExtractionTests(unittest.TestCase):
     def test_demo_formulas(self):
         doc = demo_formulas()
         self.assertEqual(doc["tool"], "reading-equations")
-        self.assertEqual(doc["source"]["file"], "artifacts/source-formulas.xml")
+        self.assertEqual(doc["source"]["file"], "artifacts/source-formulas.txt")
         self.assertEqual(len(doc["source"]["sha256"]), 64)
         self.assertEqual(doc["count"], 4)
         eqs = {e["source_id"]: e for e in doc["equations"]}
@@ -435,7 +438,7 @@ class TriageTests(unittest.TestCase):
         rep = eq_flow.inspect_input(DEMO)
         av = rep["availability"]
         self.assertTrue(av["formula_representation"])
-        self.assertIn("artifacts/source-formulas.xml", av["formula_files"])
+        self.assertIn("artifacts/source-formulas.txt", av["formula_files"])
         self.assertGreaterEqual(av["recomputable_data_rows"], 4)
         self.assertEqual(av["pdf_files"], 0)
         self.assertEqual(rep["recommended_status"], "ready")
@@ -561,7 +564,7 @@ class VerifyTests(unittest.TestCase):
             rep = eq_flow.verify_work(work, inp)
             self.assertFalse(rep["ok"])
             self.assertTrue(any("result.json" in p and ("differs" in p or "analysis_digest" in p) for p in rep["problems"]), rep["problems"])
-            eq_flow.run_pipeline(inp, "artifacts/source-formulas.xml", DEMO / "symbols.json", DEMO / "checks.json", work)
+            eq_flow.run_pipeline(inp, "artifacts/source-formulas.txt", DEMO / "symbols.json", DEMO / "checks.json", work)
             eq_flow.assemble(inp / "case.json", work)
             write_json(work / "result.json", eq_flow.assemble(inp / "case.json", work))
             rep = eq_flow.verify_work(work, inp)
@@ -572,7 +575,7 @@ class VerifyTests(unittest.TestCase):
             rep = eq_flow.verify_work(work, inp)
             self.assertFalse(rep["ok"])
             self.assertTrue(any("checks_report.json" in p for p in rep["problems"]), rep["problems"])
-            eq_flow.run_pipeline(inp, "artifacts/source-formulas.xml", DEMO / "symbols.json", DEMO / "checks.json", work)
+            eq_flow.run_pipeline(inp, "artifacts/source-formulas.txt", DEMO / "symbols.json", DEMO / "checks.json", work)
             rep = eq_flow.verify_work(work, inp)
             self.assertTrue(rep["ok"], rep["problems"])
             f = load_json(work / "formulas.json")
@@ -581,8 +584,8 @@ class VerifyTests(unittest.TestCase):
             rep = eq_flow.verify_work(work, inp)
             self.assertFalse(rep["ok"])
             self.assertTrue(any("formulas.json" in p for p in rep["problems"]), rep["problems"])
-            eq_flow.run_pipeline(inp, "artifacts/source-formulas.xml", DEMO / "symbols.json", DEMO / "checks.json", work)
-            xml = inp / "artifacts" / "source-formulas.xml"
+            eq_flow.run_pipeline(inp, "artifacts/source-formulas.txt", DEMO / "symbols.json", DEMO / "checks.json", work)
+            xml = inp / "artifacts" / "source-formulas.txt"
             xml.write_text(xml.read_text("utf-8").replace("eq-0004", "eq-0009"), encoding="utf-8")
             rep = eq_flow.verify_work(work, inp)
             self.assertFalse(rep["ok"])
@@ -669,11 +672,11 @@ class CliTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertEqual(json.loads(r.stdout)["recommended_status"], "ready")
             self.assertTrue((work / "inspection.json").is_file())
-            r = run_cli("extract", "artifacts/source-formulas.xml", "--work", work, "--input", DEMO)
+            r = run_cli("extract", "artifacts/source-formulas.txt", "--work", work, "--input", DEMO)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             out = json.loads(r.stdout)
             self.assertEqual(out["count"], 4)
-            self.assertEqual(out["source"]["file"], "artifacts/source-formulas.xml")
+            self.assertEqual(out["source"]["file"], "artifacts/source-formulas.txt")
             self.assertTrue((work / "formulas.json").is_file())
             r = run_cli("symbols", work / "formulas.json", "--table", DEMO / "symbols.json", "--work", work)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

@@ -1,0 +1,86 @@
+{
+  "note": "Fictional synthetic deck specification for slides-edit demo and self-test only.",
+  "template": {
+    "theme": {"name": "Demo Template", "major": "Calibri Light", "minor": "Calibri", "accent": "1F4E79", "text": "1F1F1F"},
+    "slides": [],
+    "layouts": [
+      {"name": "Title Slide", "type": "title", "placeholders": [
+        {"type": "ctrTitle", "x": 0.85, "y": 1.55, "cx": 11.65, "cy": 1.5, "sz": 3600},
+        {"type": "subTitle", "x": 0.85, "y": 3.35, "cx": 11.65, "cy": 1.3, "sz": 2200},
+        {"type": "ftr", "x": 0.85, "y": 6.95, "cx": 9.5, "cy": 0.35, "sz": 1000, "text": "FICTIONAL DEMO · slides-edit sample"},
+        {"type": "sldNum", "x": 11.15, "y": 6.95, "cx": 1.35, "cy": 0.35, "sz": 1000}]},
+      {"name": "Title and Content", "type": "obj", "placeholders": [
+        {"type": "title", "x": 0.85, "y": 0.45, "cx": 11.65, "cy": 1.35, "sz": 3200},
+        {"type": "body", "x": 0.85, "y": 1.95, "cx": 11.65, "cy": 4.4, "sz": 2000},
+        {"type": "ftr", "x": 0.85, "y": 6.95, "cx": 9.5, "cy": 0.35, "sz": 1000, "text": "FICTIONAL DEMO · slides-edit sample"},
+        {"type": "sldNum", "x": 11.15, "y": 6.95, "cx": 1.35, "cy": 0.35, "sz": 1000}]},
+      {"name": "Section Header", "type": "secHead", "placeholders": [
+        {"type": "title", "x": 0.85, "y": 2.2, "cx": 11.65, "cy": 1.5, "sz": 3200},
+        {"type": "body", "x": 0.85, "y": 3.9, "cx": 11.65, "cy": 1.8, "sz": 2000},
+        {"type": "ftr", "x": 0.85, "y": 6.95, "cx": 9.5, "cy": 0.35, "sz": 1000, "text": "FICTIONAL DEMO · slides-edit sample"},
+        {"type": "sldNum", "x": 11.15, "y": 6.95, "cx": 1.35, "cy": 0.35, "sz": 1000}]}
+    ]
+  },
+  "starting": {
+    "theme": {"name": "Old Lab Theme", "major": "Times New Roman", "minor": "Arial", "accent": "7F3F00", "text": "222222"},
+    "layouts": [
+      {"name": "Title Slide", "type": "title", "placeholders": [
+        {"type": "ctrTitle", "x": 0.7, "y": 1.5, "cx": 11.9, "cy": 1.5, "sz": 3600},
+        {"type": "subTitle", "x": 0.7, "y": 3.3, "cx": 11.9, "cy": 1.3, "sz": 2200},
+        {"type": "ftr", "x": 0.7, "y": 6.9, "cx": 9.2, "cy": 0.35, "sz": 1000, "text": "Old Lab 2025 group meeting"},
+        {"type": "sldNum", "x": 11.3, "y": 6.9, "cx": 1.2, "cy": 0.35, "sz": 1000}]},
+      {"name": "Title and Content", "type": "obj", "placeholders": [
+        {"type": "title", "x": 0.7, "y": 0.45, "cx": 11.9, "cy": 1.35, "sz": 3200},
+        {"type": "body", "x": 0.7, "y": 1.95, "cx": 11.9, "cy": 4.4, "sz": 2000},
+        {"type": "ftr", "x": 0.7, "y": 6.9, "cx": 9.2, "cy": 0.35, "sz": 1000, "text": "Old Lab 2025 group meeting"},
+        {"type": "sldNum", "x": 11.3, "y": 6.9, "cx": 1.2, "cy": 0.35, "sz": 1000}]},
+      {"name": "Section Header", "type": "secHead", "placeholders": [
+        {"type": "title", "x": 0.7, "y": 2.2, "cx": 11.9, "cy": 1.5, "sz": 3200},
+        {"type": "body", "x": 0.7, "y": 3.9, "cx": 11.9, "cy": 1.8, "sz": 2000},
+        {"type": "ftr", "x": 0.7, "y": 6.9, "cx": 9.2, "cy": 0.35, "sz": 1000, "text": "Old Lab 2025 group meeting"},
+        {"type": "sldNum", "x": 11.3, "y": 6.9, "cx": 1.2, "cy": 0.35, "sz": 1000}]}
+    ],
+    "slides": [
+      {"layout": "Title Slide", "title": "Porous carbon electrodes: group meeting draft",
+       "body": ["Old Lab weekly meeting, 2025", "Draft summary of HPC electrodes"],
+       "footer": "Old Lab 2025 group meeting", "sldnum": true,
+       "title_style": {"font": "Times New Roman", "color": "7F3F00", "sz": 3600},
+       "body_style": {"font": "Arial", "color": "7F3F00", "sz": 2400},
+       "picture": {"name": "logo.png", "x": 12.05, "y": 0.45, "cx": 0.95, "cy": 0.95, "crop": 15000}},
+      {"layout": "Title and Content", "title": "Introduction and methods",
+       "body": [
+         "Grid-scale sodium-ion batteries require low-cost electrodes with fast charge transfer, and porous carbons are attractive because of their abundance, low cost and tunable texture, yet the trade-off between specific surface area and initial coulombic efficiency (ICE) remains unresolved in our fictional screening study.",
+         "In this fictional work we prepared hierarchical porous carbon HPC-2 from a sucrose template at 750 °C for 2 h under argon and compared it with HPC-1 and Sample A; electrodes contained 80 wt% active material, 10 wt% carbon black and 10 wt% binder with a mass loading of 1.9 mg cm-2 on aluminium foil.",
+         "Cryogenic nitrogen adsorption gave a surface area of 1240 m2 g-1 and a pore volume of 0.86 cm3 g-1 for HPC-2, while the control Sample A showed an ICE of only 61.4% despite a surface area of 1850 m2 g-1, highlighting how pore structure and surface chemistry jointly control first-cycle losses.",
+         "Coin cells used sodium metal counter electrodes and 1.0 M NaPF6 in diglyme, and all cells were assembled in an argon glovebox with less than 0.5 ppm oxygen and moisture to keep the fictional comparison reproducible across batches.",
+         "We note that the protocol description above is intentionally verbose, mirroring raw manuscript paragraphs that overflow a slide when pasted without selection or compression, which is exactly the failure mode this skill is designed to prevent."],
+       "footer": "Old Lab 2025 group meeting", "sldnum": true,
+       "title_style": {"font": "Times New Roman", "color": "7F3F00", "sz": 3200},
+       "body_style": {"font": "Arial", "color": "7F3F00", "sz": 2400}},
+      {"layout": "Title and Content", "title": "Rate performance",
+       "body": [
+         "At current densities of 0.2, 0.5, 1.0, and 2.0 A g-1, HPC-2 delivered capacities of 312, 268, 224, and 171 mAh g-1, respectively (Fig. 1, Table 1).",
+         "Table 1 compares HPC-2 with HPC-1 and Sample A; Sample A showed the lowest initial coulombic efficiency of 61.4%, whereas HPC-2 reached 88.2% ICE and a discharge capacity of 312 mAh g-1 at 0.2 A g-1, consistent with the trend reported in the fictional source text."],
+       "footer": "Old Lab 2025 group meeting", "sldnum": true,
+       "title_style": {"font": "Times New Roman", "color": "7F3F00", "sz": 3200},
+       "body_style": {"font": "Arial", "color": "7F3F00", "sz": 2400}},
+      {"layout": "Title and Content", "title": "Cycling stability",
+       "body": ["After 1200 cycles at 1.0 A g-1, HPC-2 retained 87.3% of its capacity (Fig. 2)."],
+       "footer": "Old Lab 2025 group meeting", "sldnum": true,
+       "title_style": {"font": "Times New Roman", "color": "7F3F00", "sz": 3200},
+       "body_style": {"font": "Arial", "color": "7F3F00", "sz": 2400}},
+      {"layout": "Title and Content", "title": "Limitations and conclusion",
+       "body": [
+         "The fictional dataset covers only coin cells and a single electrolyte, so pouch-cell behavior is untested, and the cycling test lasted 1200 cycles, which does not establish long-term stability beyond six months; furthermore, the carbon yield of 34.6% limits practical scalability.",
+         "The HPC-2 electrode combined a surface area of 1240 m2 g-1 with an initial coulombic efficiency of 88.2%, and its capacity of 312 mAh g-1 at 0.2 A g-1 and retention of 87.3% after 1200 cycles support further investigation of hierarchical porous carbons for sodium-ion storage.",
+         "Future work should test pouch cells, lean electrolytes and higher mass loadings so that the fictional claims can be validated beyond the coin-cell format used in this demonstration."],
+       "title_style": {"font": "Times New Roman", "color": "7F3F00", "sz": 3200},
+       "body_style": {"font": "Arial", "color": "7F3F00", "sz": 2400}},
+      {"layout": "Title and Content", "title": "Backup / Appendix",
+       "body": ["Extra control data for questions."],
+       "footer": "Old Lab 2025 group meeting", "sldnum": true,
+       "title_style": {"font": "Times New Roman", "color": "7F3F00", "sz": 3200},
+       "body_style": {"font": "Arial", "color": "7F3F00", "sz": 2400}}
+    ]
+  }
+}

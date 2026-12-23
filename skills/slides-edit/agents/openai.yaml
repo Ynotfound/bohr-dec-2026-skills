@@ -1,0 +1,5 @@
+name: slides-edit
+interface:
+  display_name: slides-edit
+  short_description: Template-faithful editing of editable PPTX academic decks with page-level evidence maps, revision snapshots, rollback and render checks.
+  default_prompt: Read /input/case.json and task.md, inspect the starting deck and template, apply an evidence-mapped edit plan (or deterministic auto plan), then verify the output directory.

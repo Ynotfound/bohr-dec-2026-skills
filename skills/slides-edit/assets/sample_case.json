@@ -1,0 +1,12 @@
+{
+  "case_id": "slides-edit-synthetic-001",
+  "title": "Synthetic self-test case for slides-edit (fictional)",
+  "note": "Fictional synthetic sample for demo and self-test only; not an official case.",
+  "instruction": "Adapt the starting deck to the provided master/layout template, trim it to the fixed 5-slide budget, compress each page to one claim with at most four bullets, add speaker notes and a page-level evidence map for every page, and preserve template fonts, colors and footer style.",
+  "source": "sample_source.md",
+  "starting_deck": "starting.pptx",
+  "template_pptx": "template.pptx",
+  "plan": "sample_plan.json",
+  "constraints": {"audience": "fictional group meeting", "minutes": 8, "slide_count": 5, "max_bullets": 4, "max_bullet_chars": 95, "max_title_chars": 64, "notes_min_chars": 60, "language": "auto"},
+  "output_contract": {"required_fields": ["case_id", "status", "slide_outline", "evidence_map", "revision", "render_record", "deliverables", "uncertainty", "limitations", "changes", "verification"]}
+}

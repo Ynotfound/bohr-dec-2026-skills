@@ -1,0 +1,4 @@
+interface:
+  display_name: "Academic Slides Template Adaptation"
+  short_description: "Adapt academic decks or papers to a PPT template with layout fit, figure, evidence and V01-V16 verification reports"
+  default_prompt: "Use slides-template to migrate my deck to the provided template, fix overflow and image distortion, and verify the outputs."

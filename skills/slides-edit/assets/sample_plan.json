@@ -1,0 +1,61 @@
+{
+  "schema": "slides-edit.plan/1",
+  "title": "Fictional demo edit plan for slides-edit",
+  "note": "Fictional synthetic plan for demo and self-test only; quotes come from assets/sample_source.md.",
+  "slides": [
+    {"slide": 1, "action": "edit", "role": "title",
+     "title": "Hierarchical porous carbon electrodes for sodium-ion storage",
+     "bullets": ["Fictional group-meeting report", "HPC-2: 312 mAh g-1 at 0.2 A g-1"],
+     "notes": "Open with the single takeaway: a fictional hierarchical porous carbon electrode delivers 312 mAh g-1 at 0.2 A g-1. Point to the Abstract as the source of the headline numbers and flag that all data in this sample are invented for demonstration.",
+     "evidence": [{"section": "Abstract", "quote": "We report a fictional hierarchical porous carbon (HPC) electrode for sodium-ion storage. The optimized HPC-2 electrode delivered a reversible capacity of 312 mAh g-1 at 0.2 A g-1 and retained 87.3% of its capacity after 1200 cycles at 1.0 A g-1.", "locator": "Abstract"}],
+     "reason": "Replace the draft title and stale meeting subtitle with the paper topic and headline number."},
+    {"slide": 2, "action": "edit", "role": "method",
+     "title": "Why porous carbon, and how was HPC-2 made?",
+     "bullets": [
+       "Porous carbons are abundant, but high surface area can lower initial efficiency (ICE).",
+       "HPC-2 was carbonized from a sucrose template at 750 °C for 2 h under argon.",
+       "Electrodes: 80 wt% active material, 10 wt% carbon black, 10 wt% binder (1.9 mg cm-2).",
+       "BET surface area 1240 m2 g-1; coin cells with 1.0 M NaPF6 in diglyme."],
+     "notes": "Explain the design trade-off first, then walk through the 750 °C carbonization and the 1240 m2 g-1 surface area. Remind the audience that electrode loading was 1.9 mg cm-2 and that coin cells used 1.0 M NaPF6 in diglyme. Transition to the rate data on the next slide.",
+     "evidence": [
+       {"section": "2.1", "quote": "HPC-2 was synthesized from a fictional sucrose template at 750 °C for 2 h under argon."},
+       {"section": "2.1", "quote": "Electrodes contained 80 wt% active material, 10 wt% carbon black, and 10 wt% binder. Mass loading was 1.9 mg cm-2."},
+       {"section": "2.2", "quote": "Cryogenic nitrogen adsorption gave a surface area of 1240 m2 g-1 and a pore volume of 0.86 cm3 g-1."},
+       {"section": "2.2", "quote": "Coin cells used sodium metal counter electrodes and 1.0 M NaPF6 in diglyme."}],
+     "reason": "Compress the dense introduction and methods paragraph into four checkable bullets."},
+    {"slide": 3, "action": "edit", "role": "result",
+     "title": "HPC-2 delivers 312 mAh g-1 at 0.2 A g-1",
+     "claim": "Rate capability decreases smoothly as current density rises.",
+     "bullets": [
+       "Reversible capacities: 312, 268, 224 and 171 mAh g-1 at 0.2, 0.5, 1.0 and 2.0 A g-1.",
+       "HPC-2 reached 88.2% initial coulombic efficiency.",
+       "Sample A showed only 61.4% ICE despite its 1850 m2 g-1 surface area.",
+       "Table 1 compares HPC-1 and HPC-2 with Sample A."],
+     "notes": "State the claim: capacity falls smoothly with current density. Read the 312 to 171 mAh g-1 cascade from Fig. 1 and Table 1, then contrast HPC-2 (88.2% ICE) with Sample A (61.4% ICE). Note that Fig. 1 is not embedded and is referenced by its table values.",
+     "evidence": [
+       {"section": "3.1", "figure": "Fig. 1", "table": "Table 1", "quote": "At current densities of 0.2, 0.5, 1.0, and 2.0 A g-1, HPC-2 delivered capacities of 312, 268, 224, and 171 mAh g-1, respectively (Fig. 1, Table 1)."},
+       {"section": "3.3", "quote": "Table 1 compares HPC-2 with HPC-1 and Sample A."},
+       {"section": "3.3", "quote": "Sample A showed the lowest initial coulombic efficiency of 61.4%, whereas HPC-2 reached 88.2% ICE and a discharge capacity of 312 mAh g-1 at 0.2 A g-1."}],
+     "reason": "Turn the rate paragraph into a claim-led result page with exact values."},
+    {"slide": 4, "action": "keep", "role": "result",
+     "notes": "Keep this page unchanged in wording. Highlight 87.3% retention after 1200 cycles at 1.0 A g-1 and the 99.6% coulombic efficiency. Mention that Fig. 2 is a schematic from the source and is not embedded in the deck, so quote the caption instead.",
+     "evidence": [{"section": "3.2", "figure": "Fig. 2", "quote": "After 1200 cycles at 1.0 A g-1, the HPC-2 electrode retained 87.3% of its initial capacity, with a coulombic efficiency of 99.6% (Fig. 2)."}],
+     "reason": "Content already fits the template; only notes and evidence are added."},
+    {"slide": 5, "action": "edit", "role": "conclusion",
+     "title": "Limitations and outlook",
+     "claim": "Coin-cell performance is promising but scalability is not yet established.",
+     "bullets": [
+       "Only coin cells and a single electrolyte were tested; pouch cells remain untested.",
+       "The 1200-cycle test does not establish stability beyond six months.",
+       "A carbon yield of 34.6% limits practical scalability.",
+       "Outlook: hierarchical porous carbons merit further investigation for sodium-ion storage."],
+     "notes": "Close on the limitations before the outlook: coin cells only, a single electrolyte, and a 34.6% carbon yield. End with the conclusion that hierarchical porous carbons merit further investigation, and invite questions about pouch-cell validation.",
+     "evidence": [
+       {"section": "4", "quote": "The fictional dataset covers only coin cells and a single electrolyte, so pouch-cell behavior is untested."},
+       {"section": "4", "quote": "The cycling test lasted 1200 cycles, which does not establish long-term stability beyond six months."},
+       {"section": "4", "quote": "Furthermore, the carbon yield of 34.6% limits practical scalability."},
+       {"section": "5", "quote": "Its capacity of 312 mAh g-1 at 0.2 A g-1 and retention of 87.3% after 1200 cycles support further investigation of hierarchical porous carbons for sodium-ion storage."}],
+     "reason": "Separate limitations from the conclusion and compress to four bullets."},
+    {"slide": 6, "action": "delete", "reason": "Backup slides exceed the fixed 5-slide budget."}
+  ]
+}

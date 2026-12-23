@@ -1,0 +1,4 @@
+interface:
+  display_name: "Graphics Microscopy"
+  short_description: "荧光显微组图与比例尺：多页 16 位 TIFF 按通道名对齐乱序页、按波长升序排通道、跨样品共用显示范围、伪彩 Merge 与 1/2/5 整值比例尺，输出 SVG/PDF/300dpi PNG 与 figure_info.json"
+  default_prompt: "读取 /input/task.md 与 /input/case.json，运行 make_figure.py 生成 figure.svg、figure.pdf、figure.png、figure_info.json，按 output_contract 写出 /app/output/result.json 并用 audit_figure.py 复核"

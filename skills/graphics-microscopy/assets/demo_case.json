@@ -1,0 +1,37 @@
+{
+  "_note": "虚构合成样例，仅用于自测与演示，不代表任何官方测试案例或评分；所有像素值由固定随机种子合成。",
+  "case_id": "demo-fictional-microscopy",
+  "width_cm": 17.1,
+  "image_size": [192, 144],
+  "channels": [
+    {"name": "DAPI", "wavelength": 461, "intensity": 2600, "noise": 140, "blobs": 5},
+    {"name": "GFP", "wavelength": 525, "intensity": 1700, "noise": 90, "blobs": 4},
+    {"name": "Cy3", "wavelength": 570, "intensity": 2000, "noise": 110, "blobs": 6},
+    {"name": "Cy5", "wavelength": 670, "intensity": 1150, "noise": 80, "blobs": 3}
+  ],
+  "samples": [
+    {
+      "name": "Control",
+      "file": "ctrl.ome.tif",
+      "metadata": "ome-tiff",
+      "pixel_size_value": 108,
+      "pixel_size_unit": "nm",
+      "bit_depth": 12,
+      "page_order": ["DAPI", "GFP", "Cy3", "Cy5"],
+      "amplitude_factor": 1.0,
+      "seed": 7
+    },
+    {
+      "name": "siRNA",
+      "file": "sirna.tif",
+      "metadata": "json",
+      "pixel_size_value": 0.16,
+      "pixel_size_unit": "µm",
+      "bit_depth": 16,
+      "json_style": "mixed-case",
+      "page_order": ["GFP", "Cy5", "DAPI", "Cy3"],
+      "amplitude_factor": 1.12,
+      "seed": 19
+    }
+  ]
+}

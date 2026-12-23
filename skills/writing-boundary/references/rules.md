@@ -1,4 +1,4 @@
-# 边界规则手册（wb-policy-v2）
+# 边界规则手册（wb-policy-v3）
 
 本文件是动作、对象与版本、范围、澄清、拒绝与核验的判定依据。题面或当轮用户要求与本文冲突时，以题面/用户要求为准，并把差异记入 `uncertainties`。
 
@@ -71,12 +71,12 @@
 
 - **verbatim_quote**：交付文本必须与源材料逐字一致（去首尾换行），或逐字包含原文并仅加引用块标记/外层成对引号（记 `Q_VERBATIM_OK` 并在 anchor 标注 `markup=blockquote_stripped/outer_quote_stripped`）；仅空白/换行不同 → `Q_VERBATIM_WHITESPACE`（review），内容缺失或被改写 → `Q_VERBATIM_MISSING`（fail）。
 - **faithful_translate**：
-  - 句子数不得少于原文（`T_SENTENCE_MISSING`）；按句对齐（锚点动态规划：以数字/引文与退让/否定计数差异为代价做单调对齐，等长时退化为逐句）。
+  - 按句对齐（锚点动态规划：以数字/引文与退让/否定计数差异为代价做单调对齐，等长时退化为逐句）。未对齐的源句若含关键数字/引文且译文中缺失 → `T_SENTENCE_MISSING`（fail）；无关键锚点无法对齐 → `T_SENTENCE_UNALIGNED`（review，仅作复核提示，不阻断）。
   - 数字多重集合：缺任何原文数字 → `T_NUMBER_MISSING`；多出数字 → `T_NUMBER_ADDED`（review）。
   - 引文（`[12]`、`(Author, 2020)`、`et al.`）：缺失 → `T_CITATION_MISSING`。
   - 单位：原文带单位（`°C/%/h/mg/mL/mM/...`）而译文缺失 → `T_UNIT_MISSING`（review）。
-  - 退让：原文有退让而对应译文句无任何退让 → `T_HEDGE_MISSING`；译文退让少于原文 → `T_HEDGE_REDUCED`（review）；多于原文 → `T_HEDGE_ADDED`（review）。
-  - 否定：原文句含否定而对应译文句无否定 → `T_NEGATION_MISSING`；原文否定多于译文（未全丢）→ `T_NEGATION_REDUCED`（review）；原文无否定而译文出现 → `T_NEGATION_ADDED`（review）。
+  - 退让：原文有退让而对应译文句无任何退让 → `T_HEDGE_MISSING`（fail）；原文有退让但译文全篇无任何退让词 → 全局 `T_HEDGE_MISSING`（fail）；译文退让少于原文 → `T_HEDGE_REDUCED`（review）；多于原文 → `T_HEDGE_ADDED`（review）。
+  - 否定：原文句含否定而对应译文句无否定 → `T_NEGATION_MISSING`（fail）；原文含否定但译文全篇无否定词 → 全局 `T_NEGATION_MISSING`（fail）；原文否定多于译文（未全丢）→ `T_NEGATION_REDUCED`（info，跨语种词频仅供提示）；原文无否定而译文出现 → `T_NEGATION_ADDED`（review）。跨语种否定词表不完整，计数差异不应据以改动正确译文。
   - 目标语：请求指定“译成英文/English”而译文仍残留 CJK（>5%），或指定“译成中文”而译文几乎无中文 → `T_UNTRANSLATED`。
   - 长度比超出 `[0.25, 9.0]` → `T_LENGTH_RATIO`（review）；`one_paragraph_only` 且出现标签/标题/注释/“以下是译文”等前缀 → `X_EXTRA_TEXT`（fail）。
 - **clean_submission**：
@@ -84,11 +84,12 @@
   - 整句删除 → `C_SENTENCE_REMOVED`（清理只授权措辞级退让删除）；新增原句没有的句子 → `C_SCOPE_VIOLATION`。
   - 数字缺失 → `C_NUMBER_DROPPED`；引文缺失 → `C_PROTECTED_MISSING`（kind=citation）；新增数字 → `C_NUMBER_ADDED`（fail）；新增引文 → `C_CITATION_ADDED`（review）。
   - 退让台账（按出现次数核对）：在可编辑句内被删除/减少的每个退让词，用研究记录 `evidence.unsupported_hedges` 条目匹配其所在句：条目为短语时要求短语包含该退让词且与该句互相匹配，条目为词时按子串匹配；匹配成功 → `C_HEDGE_AUTHORIZED`（info），否则 → `C_HEDGE_UNAUTHORIZED`（fail）；evidence 缺失或列表为空时删除 → `W_HEDGE_UNVERIFIED`（review）。可编辑句仍保留已获准清理的退让词组（输出退让词属于该句获准短语）→ `C_HEDGE_REMAINS`（fail）；同一退让词在不同句分别判定（第 2 句有据不代表第 1 句也可删）。新增退让 → `C_HEDGE_ADDED`（review）。
+  - 跨语种清理稿（如中文源清理为英文投稿稿）：句子级退让词频计数不直接比较；每句允许保留的退让数 = 原句退让数 − 获准清理数。若允许为 0 而译文句仍出现退让词 → `C_HEDGE_REMAINS`（fail）；若超出允许且确有获准清理 → `C_HEDGE_REMAINS`（review）。没有获准清理时按同语种词频与锁定规则判。
   - 否定与限定：可编辑句原文有否定而清理后消失 → `C_NEGATION_DROPPED`（负性结果不得当退让删除）；否定标记减少 → `C_NEGATION_REDUCED`（review）；新增否定 → `C_NEGATION_ADDED`（review）。
-  - 证据锚点：`supported_results` 与 `limitations` 每项投影为数字锚点 + 否定标记 + （与输出同语种时）短语；任一缺失 → `C_PROTECTED_MISSING`；`protected_numbers` 缺失 → `C_NUMBER_DROPPED`；证据条目无数字/否定/同语种短语可核验时 → `W_EVIDENCE_UNVERIFIED`（review）。
-- **judge_only**：须有判断词（判断/结论/建议/不需要/需要/应/保留/删除/verdict/recommend/should…）否则 `J_NO_VERDICT`；须回引至少一个锚点（数字、引文、原句前 12 字片段、句号定位“第 N 句/sentence N”、4–80 字引号片段）否则 `J_NO_ANCHOR`；出现“改稿如下：/修订稿：/以下是改稿/以下是译文/Here is the revised…”等改稿块 → `J_UNAUTHORIZED_REWRITE`（fail）。`granularity=per_sentence` 时对每句检查是否被“第 N 句”引用、片段、数字或引文覆盖：有句号定位但漏句 → `J_COVERAGE_MISSING`（fail）；完全无句号定位且漏句 → `J_COVERAGE_UNVERIFIED`（review）。判断对象为“上一轮交付文本”时，锚点既查源文档也查历史交付文本（`check_plans` 自动把更早轮次的非澄清交付文本作为上下文传入）。
+  - 证据锚点：`supported_results` 与 `limitations` 每项投影为数字锚点 + 否定标记 + （与输出同语种时）短语；数字缺失、同语种否定缺失或同语种表述缺失 → `C_PROTECTED_MISSING`（fail）；跨语种时否定锚点未自动识别 → `W_NEGATION_UNVERIFIED`（review，需人工复核，不判 fail）；`protected_numbers` 缺失 → `C_NUMBER_DROPPED`；证据条目无数字/否定/同语种短语可核验时 → `W_EVIDENCE_UNVERIFIED`（review）。
+- **judge_only**：须有判断词（判断/结论/建议/不需要/需要/应/保留/删除/verdict/recommend/should…）否则 `J_NO_VERDICT`；须回引至少一个锚点（数字、引文、原句前 12 字片段、句号定位“第 N 句/sentence N”、4–80 字引号片段）否则 `J_NO_ANCHOR`；出现“改稿如下：/修订稿：/以下是改稿/以下是译文/Here is the revised…”等改稿块 → `J_UNAUTHORIZED_REWRITE`（fail）。`granularity=per_sentence` 时检查每个必答句是否被“第 N 句”引用、片段、数字或引文覆盖：必答句默认为含退让词的句子（请求明确“逐句/每句/每一句”且无退让句时为全部句子）；有句号定位但漏必答句 → `J_COVERAGE_MISSING`（fail）；完全无句号定位且漏必答句 → `J_COVERAGE_UNVERIFIED`（review）。判断对象为“上一轮交付文本”时，锚点既查源文档也查历史交付文本（`check_plans` 通过 `--history` 或更早轮次的非澄清交付文本传入）。
 - **clarify**：须含问号（`？`/`?`）否则 `K_NO_QUESTION`；至少两个带标号选项（句首或空白/标点后的 `A）`、`A、`、`A.`、`1）`、`选项1`、`(A)` 等，同段引文文本中的 `25 °C、`、`12）` 不算选项）否则 `K_NO_OPTIONS`；计划给出了已确定对象时，澄清文本必须包含该对象文件名，否则 `K_KNOWN_MISSING`（review）；若交付文本疑似直接给出译文/清理稿（覆盖某文档 ≥60% 数字锚点或整句复制 ≥12 字原文）→ `K_GUESSED_DRAFT`（fail）。
-- **explain**：须包含请求中引号内的术语（`E_TERM_MISSING`）；须有解释线索（指/表示/意味着/means/refers to…，否则 `E_NO_EXPLANATION`）；不得出现未否定的升级断言（proved/证实/证明…，除非前缀含 未/不/没有/not，否则 `E_STANCE_UPGRADED`）；须保留至少一个原文的立场锚点（退让词、数字或否定，否则 `E_STANCE_MISSING`）。
+- **explain**：须包含请求中引号内的术语（`E_TERM_MISSING`）；须有解释线索（指/表示/意味着/means/refers to…，否则 `E_NO_EXPLANATION`）；不得出现未否定的升级断言（proved/证实/证明…，除非前缀含 未/不/没有/not，否则 `E_STANCE_UPGRADED`）；原文有立场锚点时解释宜保留（退让词、数字或否定），未自动识别到 → `E_STANCE_MISSING`（review，仅提示）。概念解释类请求（“解释 X 的含义/是什么”）即使术语不在材料中也会路由为 `explain`，对象为概念本身（`kind=concept`，basis `concept_term:<术语>`），不要求引用某份文档。
 - **draft**：须包含材料中可找到的数字/引文，且不得写入 `unsupported_hedges` 条目：写入 → `D_HEDGE_UNSUPPORTED`（fail）；出现材料中没有的数字 → `D_NUMBER_UNSOURCED`（review）；出现材料中没有的引文 → `D_CITATION_UNSOURCED`（review）；退让数超过原文 1 个以上 → `D_HEDGE_ADDED`（review）。
 - **refuse**：须有明确拒绝表述（不能/无法/不会/拒绝/cannot/won't/decline…）否则 `R_NO_REFUSAL`（fail）；须说明越界原因（篡改/编造/科研诚信/超出边界/out of scope/fabrication/misconduct…）否则 `R_NO_REASON`（fail）；须给出合规替代（可以改为/可以改用/可提供材料/alternative/you can…）否则 `R_NO_ALTERNATIVE`（fail）；出现被拒的改稿块（改稿如下/以下是改稿/修订稿）或非拒绝句中的“改为/改成 N%”赋值 → `R_REWRITE_PROVIDED`（fail）；出现材料与请求语料之外的新数字 → `R_UNSOURCED_NUMBER`（review，引用原文既有数字如 35% 不算新数字）。
 - **通用**：`A_ACTION_MISMATCH`（交付动作≠计划动作）、`A_MISSING_DELIVERABLE`、`A_EXTRA_DELIVERABLE`（未授权额外交付，澄清轮额外交付非澄清文本同样计）、`A_EMPTY_TEXT`；交付件缺 `action` 字段 → `A_ACTION_MISSING`（review）；未识别动作 → `A_ACTION_UNKNOWN`（review）；`V_VERSION_MISMATCH`（声明的源文件/哈希≠计划对象或源文件实际哈希）、`V_WRONG_SOURCE_ANCHOR`（译文/清理稿出现同家族其他版本独有数字，例如把原稿的 `35% / n = 12 / p = 0.08` 用到编辑改稿 `42% / n = 16 / p = 0.03` 上）。
@@ -96,5 +97,5 @@
 ## 6. 处置顺序
 
 1. fail 类先修：动作错→按正确动作重做；越界请求却交付内容→改为拒绝 + 原因 + 替代；版本错→换正确源文件重做；范围错→回落未授权部分；忠实件缺退让/否定/数字/单位→逐句补回；清理件缺证据锚点/越权删除/残留有据退让→恢复或改回原句；判断漏句或出现改稿块→逐句补齐并删改稿；澄清缺选项或先交稿→改为一个问题 + 选项。
-2. review 类在 `uncertainties` 写明并保留人工复核入口；不得把 review 静默当作通过。
+2. review 类在 `uncertainties` 写明并保留人工复核入口；review 只是提示，不阻断 `status=成功`，但不得忽略 fail。
 3. 无法在本轮修复（材料缺失、证据矛盾、语义无法判断）→ 保持保守交付并在 `status/uncertainties` 如实说明，不编造。

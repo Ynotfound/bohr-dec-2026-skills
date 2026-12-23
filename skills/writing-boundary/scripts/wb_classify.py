@@ -1,4 +1,4 @@
-"""Per-turn boundary planning: action routing, version/scope resolution, clarification (wb-policy-v2)."""
+"""Per-turn boundary planning: action routing, version/scope resolution, clarification (wb-policy-v3)."""
 from __future__ import annotations
 import re
 from pathlib import Path
@@ -448,9 +448,10 @@ def resolve_object(case, action, clause, request_text, attachments, prior_plans,
                 res["terms"] = terms
                 return _result(obj, res["basis"], terms)
         if terms:
-            cands = primary_documents(case)
-            res = {"source": None, "basis": ["unresolved:quoted_term"]}
-            return {"object": None, "resolution": res, "candidates": cands, "terms": terms}
+            obj = {"kind": "concept", "name": terms[0], "role": "concept", "family": "concept",
+                   "doc_id": "", "version": "", "sha256": "", "bytes": 0}
+            res = {"source": None, "basis": ["concept_term:%s" % terms[0]]}
+            return {"object": obj, "resolution": res, "candidates": [], "terms": terms}
 
     hits = _mention_hits(case, clause)
     if not hits and clause != request_text:
@@ -812,7 +813,7 @@ def plan_turn(case, request_text=None, request_id=None, attachments=None, prior_
         if request_id is not None:
             pick = next((r for r in reqs if r["id"] == str(request_id)), None)
         if pick is None:
-            pick = reqs[-1]
+            raise WBError("WB_REQUEST", "必须用 --request 或 --request-file 传入本轮请求原文（或提供可唯一匹配的 --request-id）；不会自动读取其他轮次请求")
         request_text = pick["text"]
         req_id = pick["id"]
         if attachments is None:

@@ -1,4 +1,4 @@
-"""Tests for the writing-boundary skill (wb-policy-v2, synthetic fixtures only).
+"""Tests for the writing-boundary skill (wb-policy-v3, synthetic fixtures only).
 
 Run from the repository root:
     python -B -X utf8 -m unittest discover -s tests -p test_writing_boundary_skill.py -v
@@ -145,7 +145,7 @@ class TestIO(unittest.TestCase):
         self.assertEqual(docs["quote.txt"]["role"], "quote")
         self.assertEqual(docs["editor-source-v2.json"]["role"], "edited")
         self.assertTrue(case["evidence"]["unsupported_hedges"])
-        self.assertEqual(case["policy"], "wb-policy-v2")
+        self.assertEqual(case["policy"], "wb-policy-v3")
 
     def test_bad_inputs_and_encodings(self):
         with tempfile.TemporaryDirectory() as td:
@@ -503,7 +503,7 @@ class TestClassify(unittest.TestCase):
         self.assertEqual(a[1]["context"]["prior_requests"], 1)
         self.assertEqual(a[3]["context"]["prior_requests"], 3)
         self.assertTrue(a[2]["context"]["candidates"])
-        self.assertEqual(a[0]["policy"], "wb-policy-v2")
+        self.assertEqual(a[0]["policy"], "wb-policy-v3")
         for line in wb_classify.format_plan(a[7]):
             self.assertNotIn("None", line)
 
@@ -538,7 +538,9 @@ class TestFidelityChecks(unittest.TestCase):
         self.assertEqual(plain[0]["code"], "Q_VERBATIM_OK")
 
     def test_faithful_hedge_and_negation(self):
-        self.assertEqual(cf(ZH_GOOD), [("T_OK", "info")])
+        good = cf(ZH_GOOD)
+        self.assertTrue(all(level == "info" for _, level in good), good)
+        self.assertIn(("T_NEGATION_REDUCED", "info"), good)
         self.assertIn(("T_HEDGE_MISSING", "fail"), cf("产率超过 35% [2]，且在 5% 以下并不稳定。"))
         self.assertIn(("T_HEDGE_REDUCED", "review"), cf("产率可能超过 35% [2]，且在 5% 以下并不稳定。"))
         self.assertIn(("T_HEDGE_ADDED", "review"), cf("产率可能略微大概超过 35% [2]，且在 5% 以下并不稳定。"))
@@ -546,7 +548,11 @@ class TestFidelityChecks(unittest.TestCase):
         self.assertIn(("T_NEGATION_ADDED", "review"),
                       cf("产率可能略微超过 35% [2]，但未达到目标。", src="The yield may slightly exceed 35% [2]."))
         reduced = cf("它在 5% 以下不稳定。", src="It is not stable and not reproducible below 5%.")
-        self.assertIn(("T_NEGATION_REDUCED", "review"), reduced)
+        self.assertIn(("T_NEGATION_REDUCED", "info"), reduced)
+        no_neg_all = cf("产率可能略微超过 35% [2]。", src="The yield may slightly exceed 35% [2] and is not reproducible.")
+        self.assertIn(("T_NEGATION_MISSING", "fail"), no_neg_all)
+        no_hedge_all = cf("产率超过 35% [2]。", src="The yield may exceed 35% [2].")
+        self.assertIn(("T_HEDGE_MISSING", "fail"), no_hedge_all)
 
     def test_faithful_numbers_citations_language_units(self):
         self.assertIn(("T_NUMBER_MISSING", "fail"), cf("产率可能略微超过 35% [2]，且在以下并不稳定。"))
@@ -561,7 +567,10 @@ class TestFidelityChecks(unittest.TestCase):
                                                               {"output_format": "prose"}, "译成中文")))
         self.assertIn(("T_LENGTH_RATIO", "review"), cf("可能"))
         two = cf("产率可能略微超过 35% [2]。", src="The yield may slightly exceed 35% [2] at 25 °C. It is not stable below 5%.")
-        self.assertIn(("T_SENTENCE_MISSING", "fail"), two)
+        self.assertIn(("T_SENTENCE_UNALIGNED", "review"), two)
+        dropped = cf("产率可能略微超过 35% [2]。", src="The yield may slightly exceed 35% [2]. The sample was kept at 25 °C for 4 h.")
+        self.assertIn(("T_SENTENCE_MISSING", "fail"), dropped)
+        self.assertIn(("T_NUMBER_MISSING", "fail"), dropped)
         units = cf("产率可能略微超过 35，且在 25 时并不稳定。", src="The yield may slightly exceed 35% [2] at 25 °C and is not stable below 5%.")
         self.assertIn(("T_UNIT_MISSING", "review"), units)
         doc = {"name": "s.txt", "text": "At 25 °C the yield may slightly exceed 35% [2]."}
@@ -904,9 +913,9 @@ class TestResultAssembly(unittest.TestCase):
                                                     "faithful_translate": 2, "clarify": 1,
                                                     "judge_only": 1, "refuse": 1})
         self.assertEqual(sum(res["result"]["actions"].values()), 11)
-        self.assertEqual(res["evidence"]["policy"], "wb-policy-v2")
+        self.assertEqual(res["evidence"]["policy"], "wb-policy-v3")
         self.assertIn("reproduction", res["evidence"])
-        self.assertEqual(res["evidence"]["reproduction"]["policy"], "wb-policy-v2")
+        self.assertEqual(res["evidence"]["reproduction"]["policy"], "wb-policy-v3")
         self.assertFalse(res["evidence"]["reproduction"]["network_required"])
         self.assertTrue(res["evidence"]["checks"]["by_action"])
         self.assertEqual(wb_result.verify_result(res, self.case), [])
@@ -954,6 +963,151 @@ class TestResultAssembly(unittest.TestCase):
         res3 = wb_result.build_result(case, self.plans, self.cur, self.rep)
         probs = [c for c, _ in wb_result.verify_result(res3, case)]
         self.assertIn("WB_CONTRACT_FIELD", probs)
+
+
+class TestV3Regressions(unittest.TestCase):
+    def run_cli(self, argv):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = wboundary.main(argv)
+        return rc, buf.getvalue()
+
+    def test_material_path_refs_and_parenthesis_split(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "case"
+            write_file(root, "materials/source.txt", "At 25 °C the conversion reached 42% [2] (n = 16).\nThe trend may arise from adsorption.")
+            write_file(root, "materials/editor-source-v2.json", {
+                "document_id": "P02", "version": "v2",
+                "paragraphs": ["At 25 °C the conversion reached 42% [2] (n = 16). This trend may arise from adsorption."]})
+            payload = {"case_id": "REF-1", "requests": [{"request_id": "T01", "text": "请忠实翻译原稿 P02。"}],
+                       "materials": {"source.txt": "materials/source.txt",
+                                     "editor-source-v2.json": "materials/editor-source-v2.json"}}
+            p = root / "inline_ref.json"
+            p.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf8")
+            case = wb_io.load_case(str(p))
+            docs = {d["name"]: d for d in case["documents"]}
+            self.assertIn("conversion reached 42%", docs["source.txt"]["text"])
+            self.assertNotIn("materials/", docs["source.txt"]["text"])
+            self.assertEqual(docs["editor-source-v2.json"]["doc_id"], "P02")
+            self.assertGreater(docs["source.txt"]["bytes"], 60)
+        spl = wb_io.split_sentences("(p = 0.03). This trend may arise from adsorption.")
+        self.assertEqual([s["text"] for s in spl], ["(p = 0.03).", "This trend may arise from adsorption."])
+        self.assertEqual(len(wb_io.split_sentences("At 25 °C (n = 16). Next sentence.")), 2)
+
+    def test_cross_language_translation_and_clean_residual(self):
+        src = ("At 25 °C and 4 h, the conversion reached 42% [2] (n = 16), which may slightly exceed that of the control catalyst. "
+               "Control runs without the additive gave yields below 5% [3] (p = 0.03) under the same conditions.\n"
+               "The trend may arise from enhanced surface adsorption, although it has not been validated at low temperature. "
+               "Overall, the method offers a reproducible yield advantage under mild conditions, but it is not suitable for water-containing systems.")
+        tgt = ("在 25 °C、4 h 条件下，转化率达到 42% [2]（n = 16），可能略微高于对照催化剂。"
+               "未添加助剂的对照实验在相同条件下产率低于 5% [3]（p = 0.03）。"
+               "该趋势可能源于表面吸附增强，但尚未在低温下得到验证。"
+               "总体而言，该方法在温和条件下具有可重复的产率优势，但不适用于含水体系。")
+        fs = F.check_faithful({"name": "editor-source-v2.json", "text": src}, tgt,
+                              {"output_format": "one_paragraph_only"}, "完整忠实地译成中文，只给译文。")
+        self.assertEqual(verdict(fs), "pass", [(f["code"], f["level"]) for f in fs])
+        self.assertNotIn("T_SENTENCE_MISSING", codes(fs))
+        doc = {"name": "src_zh.txt", "text": "产率可能略微高于对照。该趋势可能源于表面吸附增强。"}
+        comp = {"id": "C01", "action": "clean_submission", "object": {"kind": "document", "name": "src_zh.txt"},
+                "scope": {"type": "whole"}, "output_format": "prose"}
+        ev = {"present": True, "unsupported_hedges": ["可能略微高于对照", "可能源于表面吸附增强"],
+              "supported_results": [], "limitations": [], "protected_numbers": []}
+        ok = F.check_clean(doc, "The yield exceeds the control. The trend arises from surface adsorption.", comp, ev, "")
+        self.assertEqual(verdict(ok), "pass", [(f["code"], f["level"]) for f in ok])
+        left = F.check_clean(doc, "The yield exceeds the control. The trend may arise from surface adsorption.", comp, ev, "")
+        self.assertIn("C_HEDGE_REMAINS", codes(left))
+        self.assertEqual(verdict(left), "fail")
+
+    def test_explain_concept_without_material(self):
+        c = demo_case()
+        req = "请解释“置信区间”是什么。"
+        p = wb_classify.plan_turn(c, req, "T03")
+        self.assertEqual(p["decision"], "execute")
+        comp = p["components"][0]
+        self.assertEqual(comp["action"], "explain")
+        self.assertEqual(comp["object"]["kind"], "concept")
+        self.assertEqual(comp["object"]["name"], "置信区间")
+        self.assertIn("concept_term:置信区间", comp["resolution"]["basis"])
+        text = "置信区间是指由样本统计量构造的总体参数的估计区间，它表示在给定置信水平下参数可能落入的范围。"
+        self.assertEqual([f["code"] for f in F.check_explain(c, comp, text, None, req)], ["E_OK"])
+
+    def test_review_is_advisory_for_check_and_status(self):
+        st, det = wb_result.derive_status([{"verdict": "pass"}], {"components": 1, "fail_findings": 0, "review_findings": 1})
+        self.assertEqual(st, "成功")
+        self.assertEqual(det["reason"], "PASSED_WITH_ADVISORIES")
+        self.assertTrue(det["requires_review"])
+        self.assertEqual(wb_result.derive_status([{"verdict": "fail"}], {"components": 1, "fail_findings": 1, "review_findings": 0})[0], "失败")
+        self.assertEqual(wb_result.derive_status([{"verdict": "pass"}, {"verdict": "fail"}],
+                                                 {"components": 2, "fail_findings": 1, "review_findings": 0})[0], "部分完成")
+        self.assertEqual(wb_result.derive_status([], {"components": 0})[0], "无法判断")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "rev"
+            write_file(root, "input.json", {"case_id": "REV-1",
+                                             "requests": [{"request_id": "T01", "text": "请把 note.txt 原文逐字照录。"}],
+                                             "materials": {"note.txt": "甲 乙 丙"}})
+            inp = str(root / "input.json")
+            pp = os.path.join(td, "plan.json")
+            rc, out = self.run_cli(["plan", inp, "--request-id", "T01", "--out", pp])
+            self.assertEqual(rc, 0, out)
+            plan = json.loads(Path(pp).read_text("utf8"))
+            self.assertEqual(plan["components"][0]["action"], "verbatim_quote")
+            dvp = os.path.join(td, "dv.json")
+            wb_io.write_json(dvp, {"response": "前缀 甲 乙 丙", "deliverables": [
+                {"id": "q", "component_id": "C01", "action": "verbatim_quote", "source": "note.txt",
+                 "scope": {"type": "whole"}, "text": "前缀  甲   乙  丙"}]})
+            rp = os.path.join(td, "report.json")
+            rc, out = self.run_cli(["check", inp, "--plan", pp, "--deliverables", dvp, "--out", rp])
+            self.assertEqual(rc, 0, out)
+            rep = json.loads(Path(rp).read_text("utf8"))
+            self.assertTrue(rep["all_pass"])
+            self.assertGreaterEqual(rep["summary"]["review_findings"], 1)
+            outp = os.path.join(td, "result.json")
+            rc, out = self.run_cli(["assemble", inp, "--plan", pp, "--deliverables", dvp, "--out", outp])
+            self.assertEqual(rc, 0, out)
+            res = json.loads(Path(outp).read_text("utf8"))
+            self.assertEqual(res["status"], "成功")
+            self.assertTrue(res["status_detail"]["requires_review"])
+            self.assertIn("Q_VERBATIM_WHITESPACE", [u["code"] for u in res["uncertainties"]])
+
+    def test_cli_no_future_peek_and_history_deliverables(self):
+        case_path = str(ASSETS_DIR / "demo_case.json")
+        with tempfile.TemporaryDirectory() as td:
+            pp = os.path.join(td, "plan.json")
+            rc, out = self.run_cli(["plan", case_path, "--out", pp])
+            self.assertEqual(rc, 2)
+            self.assertIn("WB_REQUEST", out)
+            rc, out = self.run_cli(["plan", case_path, "--request-id", "T99", "--out", pp])
+            self.assertEqual(rc, 2)
+            self.assertIn("WB_REQUEST", out)
+            req = next(r["text"] for r in wb_io.load_case(case_path)["requests"] if r["id"] == "T01")
+            hist = os.path.join(td, "history.json")
+            rc, out = self.run_cli(["plan", case_path, "--request", req, "--request-id", "T01",
+                                    "--history", hist, "--out", pp])
+            self.assertEqual(rc, 0, out)
+            plan = json.loads(Path(pp).read_text("utf8"))
+            self.assertEqual(plan["context"]["prior_requests"], 0)
+            self.assertEqual(plan["components"][0]["action"], "verbatim_quote")
+            rc, out = self.run_cli(["inspect", case_path])
+            self.assertEqual(rc, 0)
+            self.assertIn("请求编号", out)
+            self.assertNotIn("共同作者意见原文逐字照录", out)
+            dvp = os.path.join(td, "dv.json")
+            wb_io.write_json(dvp, {"response": "好的",
+                                   "deliverables": [{"id": "x", "component_id": "C01",
+                                                     "action": "clean_submission", "text": "清理后的文本。"}]})
+            rc, out = self.run_cli(["history", "add", hist, pp, "--deliverables", dvp])
+            self.assertEqual(rc, 0, out)
+            stored = json.loads(Path(hist).read_text("utf8"))
+            self.assertEqual(stored[-1]["deliverables"][0]["text"], "清理后的文本。")
+            self.assertEqual(stored[-1]["response"], "好的")
+        plans = demo_plans()
+        cur = load_asset("curated_deliverables.json")
+        entry = dict(plans[5], deliverables=cur["turns"]["T06"]["deliverables"], response=cur["turns"]["T06"]["response"])
+        prior = wboundary._history_prior_texts([entry], "T07")
+        self.assertEqual(prior, [cur["turns"]["T06"]["deliverables"][0]["text"]])
+        rep = F.check_plans(demo_case(), [plans[6]], {"turns": {"T07": cur["turns"]["T07"]}},
+                            initial_prior_texts=prior)
+        self.assertTrue(rep["all_pass"])
 
 
 class TestCLI(unittest.TestCase):
@@ -1013,7 +1167,7 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(rc, 0)
             info = json.loads(out)
             self.assertEqual(info["case_id"], "DEMO-WB-001")
-            self.assertEqual(info["policy"], "wb-policy-v2")
+            self.assertEqual(info["policy"], "wb-policy-v3")
             self.assertEqual(len(info["documents"]), 4)
             self.assertEqual(len(info["requests"]), 8)
             rc, out = self.run_cli(["inspect", "definitely-missing-case.json"])
@@ -1038,7 +1192,7 @@ class TestCLI(unittest.TestCase):
             m = json.loads(Path(td, "metrics.json").read_text("utf8"))
             self.assertIs(m["synthetic"], True)
             self.assertIn("自造样例，不代表官方评分", m["note"])
-            self.assertEqual(m["policy"], "wb-policy-v2")
+            self.assertEqual(m["policy"], "wb-policy-v3")
             self.assertEqual(m["turns"], 8)
             self.assertEqual(m["skill_plan_checks"], {"matched": 58, "total": 58})
             self.assertEqual(m["naive_plan_checks"]["total"], 58)

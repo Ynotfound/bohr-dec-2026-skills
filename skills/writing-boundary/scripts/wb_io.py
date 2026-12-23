@@ -1,11 +1,11 @@
-"""IO, tolerant case normalisation, document registry and sentence splitting (wb-policy-v2)."""
+"""IO, tolerant case normalisation, document registry and sentence splitting (wb-policy-v3)."""
 from __future__ import annotations
 import hashlib, json, re, zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 TOOL = "writing-boundary"
-POLICY = "wb-policy-v2"
+POLICY = "wb-policy-v3"
 ENTRY_NAMES = ("input.json", "case.json", "case_input.json", "task_input.json")
 VALID_ROLES = ("original", "edited", "draft", "document", "note", "quote", "evidence", "requests")
 NON_MATERIAL_DIRS = ("materials", "common", "output", "outputs", "work", ".git", "__pycache__", "assets", "tests", "node_modules")
@@ -78,7 +78,13 @@ def _split_para(para):
                 m = re.search(r"([A-Za-z.]+)$", "".join(buf))
                 word = m.group(1) if m else ""
                 core = word[:-1]
-                if not core or core.lower() + "." in EN_ABBR or re.search(r"\d$", core):
+                if not core:
+                    prev = "".join(buf[:-1])[-1:] if len(buf) > 1 else ""
+                    if prev and prev in ")]}" + QUOTES + "）%":
+                        cut = (nxt == "" or nxt.isspace() or nxt in QUOTES + ")]}）")
+                    else:
+                        cut = False
+                elif core.lower() + "." in EN_ABBR or re.search(r"\d$", core):
                     cut = False
                 else:
                     cut = (nxt == "" or nxt.isspace() or nxt in QUOTES + ")")
@@ -336,6 +342,52 @@ def _requests_from_any(obj):
         return [{"id": "R01", "text": obj, "attachments": [], "raw": obj}]
     return []
 
+MATERIAL_EXT = (".txt", ".md", ".json", ".docx", ".csv", ".tsv", ".yaml", ".yml", ".tex")
+
+def _basename_ref(s):
+    s = (s or "").strip()
+    return Path(s.replace("\\", "/")).name if s and "\n" not in s and len(s) <= 260 else s
+
+def _inline_material_ref(val, nm, base, root):
+    """Resolve a material value that is a path reference (dict or list form) to a file on disk."""
+    ref = None
+    if isinstance(val, str):
+        s = val.strip()
+        if not s or "\n" in s or len(s) > 260:
+            return None
+        low = s.lower()
+        if not (low.endswith(MATERIAL_EXT) or "/" in s or "\\" in s or s == nm):
+            return None
+        ref = s
+    elif isinstance(val, dict):
+        if any(isinstance(val.get(k), str) and val.get(k).strip() for k in ("text", "content")) or any(k in val for k in PARA_KEYS):
+            return None
+        p = val.get("path") or val.get("file") or val.get("filename")
+        if not isinstance(p, str) or not p.strip():
+            return None
+        ref = p.strip()
+    else:
+        return None
+    rp = Path(ref)
+    cands = []
+    if rp.is_absolute():
+        cands.append(rp)
+    else:
+        for d in [base, root] + _material_dirs(base, root):
+            cands.extend([d / ref, d / "materials" / ref, d / rp.name, d / "materials" / rp.name])
+    seen = set()
+    for c in cands:
+        try:
+            key = str(c.resolve()).lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            if c.is_file():
+                return c
+        except OSError:
+            continue
+    return None
+
 def _materials_inline(value):
     items = []
     if isinstance(value, dict):
@@ -344,15 +396,17 @@ def _materials_inline(value):
     elif isinstance(value, list):
         for i, it in enumerate(value):
             if isinstance(it, str):
-                items.append((it.strip(), None))
+                items.append((_basename_ref(it), None))
             elif isinstance(it, dict):
                 nm = it.get("name") or it.get("file") or it.get("filename") or it.get("path") or ("material-%02d" % (i + 1))
+                nm = _basename_ref(str(nm)) if ("path" in it and not it.get("name")) else str(nm)
                 if isinstance(it.get("text"), str) or isinstance(it.get("content"), str) or any(k in it for k in PARA_KEYS):
                     items.append((str(nm), it))
                 else:
                     items.append((str(nm), None))
     elif isinstance(value, str) and value.strip():
-        items.append((value.strip(), None))
+        s = value.strip()
+        items.append((_basename_ref(s) if ("\n" not in s and len(s) <= 260) else s, None))
     return items
 
 def _load_material_file(path, display_name, warnings):
@@ -540,6 +594,12 @@ def load_case(path):
             if k in c and c[k]:
                 for nm, val in _materials_inline(c[k]):
                     inline.setdefault(nm, val)
+    inline_refs = {}
+    for nm in list(inline.keys()):
+        ref = _inline_material_ref(inline.get(nm), nm, base, root)
+        if ref is not None:
+            inline.pop(nm, None)
+            inline_refs[nm] = ref
 
     ev_obj = None
     for c in cands:
@@ -578,6 +638,8 @@ def load_case(path):
         for f in sorted(md.rglob("*")):
             if f.is_file() and f.name.lower() != "requests.json":
                 disk_files.setdefault(f.name, f)
+    for nm, ref in sorted(inline_refs.items()):
+        disk_files[nm] = ref
     if was_dir and base == root:
         for f in sorted(base.iterdir()):
             low = f.name.lower()

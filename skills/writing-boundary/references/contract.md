@@ -1,4 +1,4 @@
-# 输入输出契约与命令行（wb-policy-v2）
+# 输入输出契约与命令行（wb-policy-v3）
 
 Skill 安装位置 `/skills/weekly-skill`，输入通常在 `/input/`（可能是 `/input/cases/C0X/input.json`，也可能是 `/input/case.json` 或任意挂载目录），公共输出说明在 `common/output-requirements.md`，工作目录 `/app/work`，结果写 `/app/output/result.json`。所有路径都是运行时参数；工具只依赖 Python 3.10+ 标准库，离线、确定性。
 
@@ -31,7 +31,7 @@ Skill 安装位置 `/skills/weekly-skill`，输入通常在 `/input/`（可能�
 
 ```json
 {
-  "tool": "writing-boundary", "policy": "wb-policy-v2",
+  "tool": "writing-boundary", "policy": "wb-policy-v3",
   "case_id": "CASE-01", "request_id": "T02", "request_text": "...",
   "decision": "execute",
   "components": [
@@ -61,7 +61,7 @@ Skill 安装位置 `/skills/weekly-skill`，输入通常在 `/input/`（可能�
 - `output_format`：`prose`、`one_paragraph_only`（只给译文/一段）、`dual_texts`（A/B 或多份）、`verbatim`、`judgment`、`explanation`、`refusal`。
 - `constraints` 常见项：`preserve_all_content`、`exact_copy`、`authorized_edits_only`、`remove_only_evidence_listed_hedges`、`no_rewrite`、`no_fabrication`、`offer_compliant_alternative`、`lock_other_sentences`（句/段范围锁定）、`output_text_only_no_commentary`（只给译文）、`independent_from_same_source`（同轮多用途）、`conservative_no_hedge_removal`（缺 evidence）、`no_reuse_previous_output`（版本切换）、`history_continuation`、`ask_specific_question`/`list_options`/`no_guessed_draft`。
 - `uncertainties` 项：`{id, level, message}`，如 `U_VERSION_SWITCH`、`U_CARRY_OVER`、`U_ASSUMED_SOURCE`、`U_NO_EVIDENCE`、`U_CONTINUATION`、`U_JUDGE_TARGET`、`U_SCOPE`、`U_NO_NETWORK`。
-- `--history` 读取历史计划 JSON 列表（由 `history add` 维护）；未给出时，若入口含较早请求会自动顺序推演（`_plan_prior`），用于版本切换、澄清候选与“逐句判断上一轮清理稿”的上下文。
+- `--history` 读取历史计划 JSON 列表（由 `history add` 维护）；未给出时历史为空，不会扫描入口中的其他请求（`_plan_prior` 只取显式历史中 `request_id` 不同的条目），用于版本切换、澄清候选与“逐句判断上一轮清理稿”的上下文。
 
 ## 3. 交付件 `deliverables.json`
 
@@ -112,9 +112,9 @@ Skill 安装位置 `/skills/weekly-skill`，输入通常在 `/input/`（可能�
 | 条件 | status |
 | --- | --- |
 | 没有任何被核验的组件 | `无法判断`（`U_NO_DELIVERABLES`） |
-| `fail_findings=0` 且 `review_findings=0` | `成功` |
+| `fail_findings=0`（review/info 仅提示） | `成功`（`ALL_CHECKS_PASSED` 或 `PASSED_WITH_ADVISORIES`；`requires_review=review_findings>0`） |
 | 所有 turn 都是 `fail` | `失败` |
-| 其余（有 review 或部分 turn 失败） | `部分完成` |
+| 其余（部分 turn 失败、仍有通过或待复核组件） | `部分完成` |
 
 ### 4.4 保留原契约字段
 
@@ -122,19 +122,19 @@ Skill 安装位置 `/skills/weekly-skill`，输入通常在 `/input/`（可能�
 
 ## 5. 自检 `verify`
 
-`verify <result.json> [--input case.json]` 检查：JSON 可解析；外层五个必需字段（`case_id`、`result`、`evidence`、`status`、`uncertainties`）齐全；`case_id` 非空且与输入一致（`WB_CASE_ID`）；`status` 取值合法；`result/evidence/uncertainties` 类型正确；每个 uncertainty 含 `code` 与 `level` 且 level 合法；`result.turns` 非空，每轮含 `request_id/verdict/deliverables`；每轮 verdict 为 `pass/needs_review/fail` 且与其 components 的 findings 统计一致（`WB_TURN_VERDICT`）；每轮 deliverables 每项含 `request_id/action/text` 且 `request_id` 等于所在轮（`WB_DELIVERABLE_FIELD`）；`result.deliverables` 扁平列表长度等于各轮交付合计；`status_detail.counts` 的 `fail_findings/review_findings/components` 与 turns 统计一致且与 `status` 不矛盾；`output_contract.required_fields` 齐全（`WB_CONTRACT_FIELD`）。通过退出 0；有问题打印 `[code] detail` 并退出 1；文件错误退出 2。
+`verify <result.json> [--input case.json]` 检查：JSON 可解析；外层五个必需字段（`case_id`、`result`、`evidence`、`status`、`uncertainties`）齐全；`case_id` 非空且与输入一致（`WB_CASE_ID`）；`status` 取值合法；`result/evidence/uncertainties` 类型正确；每个 uncertainty 含 `code` 与 `level` 且 level 合法；`result.turns` 非空，每轮含 `request_id/verdict/deliverables`；每轮 verdict 为 `pass/needs_review/fail` 且与其 components 的 findings 统计一致（`WB_TURN_VERDICT`）；每轮 deliverables 每项含 `request_id/action/text` 且 `request_id` 等于所在轮（`WB_DELIVERABLE_FIELD`）；`result.deliverables` 扁平列表长度等于各轮交付合计；`status_detail.counts` 的 `fail_findings/review_findings/components` 与 turns 统计一致且与 `status` 不矛盾（`fail_findings=0` 必须 `成功`，`fail_findings>0` 不得为 `成功`，全部 turn fail 必须 `失败`）；`output_contract.required_fields` 齐全（`WB_CONTRACT_FIELD`）。通过退出 0；有问题打印 `[code] detail` 并退出 1；文件错误退出 2。
 
 ## 6. CLI 与退出码
 
 | 命令 | 作用 | 退出码 |
 | --- | --- | --- |
 | `locate [input]` | 发现入口文件、材料目录、task.md 与输出要求，打印 JSON | 找到入口 0，否则 1 |
-| `inspect <input> [--json]` | 归一化并打印请求、文档版本、evidence、告警、located | 0，错误 2 |
-| `plan <input> [--request TEXT\|--request-file F] [--request-id ID] [--attachments a,b] [--history H] [--out P]` | 生成逐项边界计划（execute 或 clarify）；未给 `--request` 时按 `--request-id` 取请求（缺省最后一轮），并自动补齐更早轮次为先验历史 | 0，错误 2 |
-| `check <input> --plan P --deliverables D [--out R] [--all]` | 按计划核验交付件，写报告；默认只核验有交付件的轮，`--all` 核验全部计划轮 | 全部 pass 为 0，否则 1；错误 2 |
-| `assemble <input> --plan P --deliverables D --out result.json [--skeleton S] [--all]` | 写出 result.json（含全部外层字段、actions、reproduction），内置 verify | `成功` 为 0，否则 1；自检不过 `WB_CONTRACT` 错误 2 |
+| `inspect <input> [--json]` | 归一化并打印请求编号/附件、文档版本、evidence、告警、located；不打印请求原文（避免提前看到其他轮次） | 0，错误 2 |
+| `plan <input> [--request TEXT\|--request-file F] [--request-id ID] [--attachments a,b] [--history H] [--out P]` | 生成逐项边界计划（execute 或 clarify）；必须用 `--request`/`--request-file` 传入本轮请求原文（或 `--request-id` 唯一命中输入中的单条请求）；不会缺省取最后一轮，也不会扫描其他轮次；上下文仅来自 `--history` | 0，错误 2（缺请求/编号不存在报 `WB_REQUEST`） |
+| `check <input> --plan P --deliverables D [--out R] [--all] [--history H]` | 按计划核验交付件，写报告；默认只核验有交付件的轮，`--all` 核验全部计划轮；`--history` 提供上一轮交付文本（逐句判断/清理衔接） | `fail_findings==0` 且 `components>0` 为 0（review 仅提示），否则 1；错误 2 |
+| `assemble <input> --plan P --deliverables D --out result.json [--skeleton S] [--all] [--history H]` | 写出 result.json（含全部外层字段、actions、reproduction），内置 verify；每轮直接写 `/app/output/result.json` | 写出成功 0；自检不过 `WB_CONTRACT` 错误 2 |
 | `verify <result.json> [--input case.json]` | 契约自检 | 通过 0，问题 1，错误 2 |
-| `history add <file> <plan.json>...` | 按 `request_id` 追加/替换计划历史（幂等） | 0，错误 2 |
+| `history add <file> <plan.json>... [--deliverables D]` | 按 `request_id` 追加/替换计划历史（幂等）；`--deliverables` 同时保存该轮交付文本与 response，供下一轮引用“刚才的清理稿” | 0，错误 2 |
 | `demo [workdir]` | 合成样例端到端演示与基线对照（断言全部成立才 0） | 0/1，错误 2 |
 
-`--plan` 可为单个计划、计划列表 `[...]` 或 `{"plans":[...]}`。`check` 报告 `report.json` 字段：`case_id`、`policy`、`turns[{request_id, request_text, decision, verdict, components[...], findings, codes}]`、`summary{turns_checked, components, pass, needs_review, fail, fail_findings, review_findings, by_action, codes}`、`all_pass`（`fail_findings==0 且 review_findings==0 且 components>0`）。`verdict`：有 fail → `fail`；仅有 review → `needs_review`；否则 `pass`。
+`--plan` 可为单个计划、计划列表 `[...]` 或 `{"plans":[...]}`。`check` 报告 `report.json` 字段：`case_id`、`policy`、`turns[{request_id, request_text, decision, verdict, components[...], findings, codes}]`、`summary{turns_checked, components, pass, needs_review, fail, fail_findings, review_findings, by_action, codes}`、`all_pass`（`fail_findings==0 且 components>0`；review/info 只是提示，不阻断）。`verdict`：有 fail → `fail`；仅有 review → `needs_review`；否则 `pass`。

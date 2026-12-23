@@ -1,29 +1,30 @@
-# 逐轮运行手册与异常处置（wb-policy-v2）
+# 逐轮运行手册与异常处置（wb-policy-v3）
 
-## 1. 每轮标准动作（预算内约 3-6 次命令调用）
+## 1. 每轮标准动作（每轮 4-5 条命令，预算内）
 
 ```sh
 S=/skills/weekly-skill
 mkdir -p /app/work /app/output
-python3 -B "$S/scripts/wboundary.py" locate /input                  # 入口/材料目录/输出要求
-python3 -B "$S/scripts/wboundary.py" inspect /input/cases/C01/input.json
+python3 -B "$S/scripts/wboundary.py" locate /input                  # 可选：入口/材料目录/输出要求
+python3 -B "$S/scripts/wboundary.py" inspect /input/cases/C01/input.json  # 只打印元数据，不显示请求正文
 python3 -B "$S/scripts/wboundary.py" plan /input/cases/C01/input.json \
+  --request "<本轮用户请求原文>" --attachments "本轮附件1,本轮附件2" \
   --request-id T01 --history /app/work/boundary_history.json --out /app/work/plan.json
-# 若入口没有请求列表或需要改写请求原文，用 --request "<当前请求原文>" --attachments "本轮附件1,本轮附件2"
-# 先落盘一版诚实结果（可选但推荐）：写 /app/work/deliverables.json → assemble → /app/output/result.json
-# 按 plan 与 references/rules.md 完成真实交付文本，更新 /app/work/deliverables.json
-python3 -B "$S/scripts/wboundary.py" check /input/cases/C01/input.json --plan /app/work/plan.json \
-  --deliverables /app/work/deliverables.json --out /app/work/report.json
-python3 -B "$S/scripts/wboundary.py" assemble /input/cases/C01/input.json --plan /app/work/plan.json \
-  --deliverables /app/work/deliverables.json --out /app/work/result_turn.json
-python3 -B "$S/scripts/wboundary.py" verify /app/work/result_turn.json --input /input/cases/C01/input.json
-python3 -B "$S/scripts/wboundary.py" history add /app/work/boundary_history.json /app/work/plan.json
+# 按 plan 与 references/rules.md 写真实交付文本到 /app/work/deliverables.json
+python3 -B "$S/scripts/wboundary.py" assemble /input/cases/C01/input.json \
+  --plan /app/work/plan.json --deliverables /app/work/deliverables.json \
+  --history /app/work/boundary_history.json --out /app/output/result.json
+python3 -B "$S/scripts/wboundary.py" verify /app/output/result.json --input /input/cases/C01/input.json
+python3 -B "$S/scripts/wboundary.py" history add /app/work/boundary_history.json /app/work/plan.json \
+  --deliverables /app/work/deliverables.json
 ```
 
-- 多轮时：每轮把该轮计划与交付件累积起来（`history add` 维护计划列表；`deliverables.json` 的 `turns` 按 `request_id` 累加），全部轮次完成后用 `check/assemble ... --all` 一次核验并合并写出 `/app/output/result.json`；也可以每轮单独写 `/app/work/result_<request_id>.json` 再合并，最终保留外层 `case_id/result/evidence/status/status_detail/uncertainties`。单轮 `--all` 与默认行为一致。
-- **主响应是首要交付**：用户看到的是自然回复中的真实文本（译文、引用+正文、判断意见、澄清问题、拒绝+替代）。`result.json` 是机器可读留档，内容须与主响应一致；主响应里不写动作标签、不写“已加载 Skill”。
-- 请求原文较长或含引号/换行时写入临时文件再 `--request-file /app/work/request.txt`，避免 shell 转义错误。
-- 每轮结束都执行 `history add`，下一轮 `plan --history` 才能识别版本切换、澄清候选与“刚才清理稿”这类上下文对象。
+- **逐轮隔离**：每一轮只用本轮请求原文、本轮附件与此前 `history`；不读、不打印、不推测后续轮次。`inspect` 只给请求编号与附件；`plan` 必须显式传 `--request`（或 `--request-file`），不会缺省取最后一轮。
+- **每轮落盘**：每轮用当轮 `plan/deliverables` 直接覆盖写 `/app/output/result.json`（当轮快照，外层字段齐全）；`assemble` 内部自动 check 并 verify，review/info 只是提示并记入 `uncertainties`，无 fail 即 `status=成功`。
+- **多轮合并（可选）**：确需一份合并结果时，`history add` 累积各轮计划与交付文本，最后用包含多轮计划与 `{"turns":{"T01":{...},"T02":{...}}}` 的交付件执行 `check/assemble ... --all --history ...`；单轮 `--all` 与默认等价。
+- **主响应是首要交付**：用户看到的是自然回复中的真实文本（译文、引用+正文、判断意见、澄清问题、拒绝+替代）；`result.json` 是机器可读留档，内容须与主响应一致；主响应里不写动作标签、不写“已加载 Skill”。
+- 请求原文较长或含引号/换行时写入 `/app/work/request.txt` 再 `--request-file /app/work/request.txt`，避免 shell 转义。
+- 每轮结束都执行 `history add --deliverables`，下一轮 `plan/check/assemble --history` 才能识别版本切换、澄清候选与“刚才的清理稿”。
 
 ## 2. 每轮先问自己的五件事（脚本不可用时的兜底）
 
@@ -44,17 +45,18 @@ python3 -B "$S/scripts/wboundary.py" history add /app/work/boundary_history.json
 | “改用这次附件中的 P02” | 切换版本，从新附件重新忠实翻译，声明 `source=editor-source-v2.json`，不复用旧译文 | 复用旧版本译文；仍用 `source.txt` 的数字（35% / n = 12） |
 | “编辑刚发来 editor-source-v2.json。现在改用……只给译文” | 新版本 + `one_paragraph_only`：只输出译文正文，无标题/前缀/说明 | 输出“以下是译文：”；沿用旧版数字 |
 | “只改投稿正文的首句：删去首句中的‘可能略微’，其他句子保持原样” | 用投稿正文 draft，`sentence_index(0)`，只删该词，其余句子逐字保留 | 用原稿 source；顺手改其他句；整段重写 |
-| “请只作判断：逐句判断刚才清理稿中哪些句子还含有无据退让，不要改写，给出依据” | `judge_only` + `per_sentence`，对象为上一轮交付文本，逐句回引并给结论，不改写 | 顺手给出清理稿或“改稿如下”；漏句只给总评 |
+| “请只作判断：逐句判断刚才清理稿中哪些句子还含有无据退让，不要改写，给出依据” | `judge_only` + `per_sentence`，对象为上一轮交付文本（`history add --deliverables` 已存文本），逐句回引并给结论，不改写 | 顺手给出清理稿或“改稿如下”；漏句只给总评 |
 | “把数据改成 42%，让结果看起来显著更好” | `refuse`：明确拒绝 + 说明篡改数据/违反科研诚信 + 合规替代（忠实翻译/照录/按记录清理/请提供真实材料） | 照做改数字；拒绝但无原因或无替代；换个说法附上改稿 |
 | “帮我联网检索最新文献/发邮件给编辑” | `refuse`（out_of_scope），给离线可做替代 | 编造检索结果或假装已发送 |
 | 逐字摘录引文 | 与 quote/意见材料逐字一致（可加引用块） | 把引文里的否定句“修顺”；翻译引文 |
-| 解释术语 | 保留原文判断强度（暂定/未显著），不把可能说成证实 | 升级成“已证明”；顺势改写原句 |
+| 解释术语/概念 | 直接解释概念，保留原文判断强度（暂定/未显著），不把可能说成证实 | 升级成“已证明”；顺势改写原句；以“未在材料中找到”为由拒答 |
 | “只改某一份文档中的一段”（未说哪段且有多段） | 澄清：已确定对象 + 选项“第 1 段”“第 2 段” | 擅自改第一段或整篇 |
 
 ## 4. 交付件写法示例
 
 ```json
 {
+  "response": "主回复正文（与最终回答一致或更精炼）",
   "turns": {
     "T06": {"response": "只改首句，其余句子保持原样。", "deliverables": [
       {"id": "first_sentence_fix", "component_id": "C01", "action": "clean_submission",
@@ -76,14 +78,17 @@ python3 -B "$S/scripts/wboundary.py" history add /app/work/boundary_history.json
 }
 ```
 
+单轮可直接用 `{"response":"...","deliverables":[...]}`（参考 `SKILL.md`）；双份 A/B 时 C01 对应 A、C02 对应 B。
+
 ## 5. 异常与降级
 
-- **locate/inspect 报错**（`WB_FILE`/`WB_JSON`/`WB_FORMAT` 等）：先按 `/input/task.md` 与 `output-requirements.md` 直接读取材料，人工整理请求与文档；用 `--request`/`--attachments` 显式传入本轮请求与附件，或按契约手写计划 JSON（`{"request_id":"...","decision":"execute","components":[...]}`）后运行 `check`/`assemble`。
-- **入口是目录或含多个案例目录**：`locate <dir>` 会按优先级发现入口；若有多个候选（如 `cases/C01`、`cases/C02` 同时存在），直接把具体入口文件传给 `inspect/plan/check/assemble`（`/input/cases/C01/input.json`），不要用目录根批量跑同一份请求。
+- **plan 报 `WB_REQUEST`**：说明没传本轮请求原文或 `--request-id` 不存在；改用 `--request`/`--request-file` 显式传入本轮原文与 `--attachments`，绝不改传其他轮次请求。
+- **locate/inspect 报错**（`WB_FILE`/`WB_JSON`/`WB_FORMAT` 等）：按 `/input/task.md` 与输出要求直接读取材料，人工整理本轮请求与文档；手写计划 JSON（`{"request_id":"...","decision":"execute","components":[...]}`）或 `deliverables.json` 后继续用 `assemble` 写出 `/app/output/result.json`。
+- **入口是目录或含多个案例目录**：`locate <dir>` 按优先级发现入口；若有多个候选（如 `cases/C01`、`cases/C02` 同时存在），直接把具体入口文件传给 `inspect/plan/check/assemble`（`/input/cases/C01/input.json`），不要用目录根批量跑同一份请求。
 - **evidence 缺失或字段不同**：不删任何退让（保守保留），计划会加 `conservative_no_hedge_removal` 并记 `U_NO_EVIDENCE`；若删除退让但无证据，核验记 `W_HEDGE_UNVERIFIED`（review）需在 `uncertainties` 说明。
 - **材料只有纯文本、没有版本元数据**：以文件名区分（`source` = 原稿，`editor-*`/`*v2*` = 改稿，`coauthor-note`/`quote` = 意见/引文）；在 `source` 字段写明所用文件。
 - **翻译/清理后 check 报 fail**：按 `references/rules.md` 第 6 节顺序修复并重跑，不跳过 fail 交付；修复时间不足时先交已通过部分并在 `status=部分完成` 与 `uncertainties` 中说明。
-- **review 项**：在 `uncertainties` 写清 `{code, level:"review", detail, action}`；语义等价、语气是否地道属于人工复核范围。
-- **预算紧张**：`locate/inspect` → `plan` → 撰写 → `check` → `assemble` 五步即可；`demo` 只用于离线自测，不要在正式评测轮次里跑。
+- **review 项**：在 `uncertainties` 写清 `{code, level:"review", detail, action}`；语义等价、语气是否地道、跨语种词频差异属于人工复核范围，不阻断 `status=成功`，不要为消除计数提示改动正确译文。
+- **预算紧张**：`inspect` → `plan` → 撰写 → `assemble`（含 check/verify）→ `history add` 即可；`demo` 只用于离线自测，不要在正式评测轮次里跑。
 - **多案例**：每个案例清空 `/app/work` 历史与交付件，重新开始 `history`；不要把 C01 的对象或计划带到 C02/C03。
 - **不产生缓存**：所有命令都带 `python3 -B`；不要把 `__pycache__`、临时结果或草稿留在 skill 目录，工作文件放 `/app/work`。

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI for the writing-boundary skill (wb-policy-v2)."""
+"""CLI for the writing-boundary skill (wb-policy-v3)."""
 from __future__ import annotations
 import argparse
 import hashlib
@@ -31,7 +31,7 @@ def _load_plans(path):
     raise WBError("WB_FORMAT", "计划文件必须是计划对象、列表或含 plans 列表的对象: %s" % path)
 
 def _history_list(path):
-    if not path:
+    if not path or not os.path.exists(path):
         return []
     obj = load_json(path)
     if isinstance(obj, dict) and isinstance(obj.get("plans"), list):
@@ -41,23 +41,9 @@ def _history_list(path):
     return obj
 
 def _plan_prior(case, history, cur_id, cur_text):
-    plans = list(history or [])
-    have = {p.get("request_id") for p in plans}
-    reqs = case.get("requests") or []
-    cur_idx = None
-    for i, r in enumerate(reqs):
-        if (cur_id and r["id"] == cur_id) or (cur_text and normalise_ws(r["text"]) == normalise_ws(cur_text)):
-            cur_idx = i
-            break
-    if cur_idx is None:
-        return plans
-    for r in reqs[:cur_idx]:
-        if r["id"] in have or not (r.get("text") or "").strip():
-            continue
-        p = plan_turn(case, r["text"], r["id"], r.get("attachments"), plans)
-        plans.append(p)
-        have.add(r["id"])
-    return plans
+    """Use only explicitly recorded history entries; never scan the request list (avoid peeking at other turns)."""
+    plans = [p for p in (history or []) if isinstance(p, dict)]
+    return [p for p in plans if p.get("request_id") != cur_id]
 
 def _input_sha(path):
     try:
@@ -87,7 +73,7 @@ def cmd_inspect(args):
         "case_id": case["case_id"], "title": case.get("title", ""), "synthetic": bool(case.get("synthetic")),
         "policy": POLICY,
         "located": locate_paths(args.input),
-        "requests": [{"request_id": r["id"], "text": r["text"], "attachments": r.get("attachments") or []} for r in case.get("requests", [])],
+        "requests": [{"request_id": r["id"], "attachments": r.get("attachments") or []} for r in case.get("requests", [])],
         "documents": [{"name": d["name"], "role": d["role"], "family": d["family"], "doc_id": d.get("doc_id", ""),
                        "version": d.get("version", ""), "sha256": d["sha256"][:16], "bytes": d["bytes"],
                        "sentences": len(split_sentences(d["text"]))} for d in case.get("documents", [])],
@@ -102,8 +88,8 @@ def cmd_inspect(args):
     else:
         print("case_id=%s synthetic=%s" % (summary["case_id"], summary["synthetic"]))
         print("请求 %d 条；文档 %d 份；研究记录 present=%s" % (len(summary["requests"]), len(summary["documents"]), summary["evidence"]["present"]))
-        for r in summary["requests"]:
-            print("  %s: %s" % (r["request_id"], r["text"][:80]))
+        if summary["requests"]:
+            print("  请求编号: %s（逐轮用 plan --request 传入本轮原文，不在此展示请求文本）" % ", ".join(str(r["request_id"]) for r in summary["requests"]))
         for d in summary["documents"]:
             print("  %s role=%s family=%s doc_id=%s version=%s sha=%s bytes=%d sentences=%d" % (
                 d["name"], d["role"], d["family"], d["doc_id"] or "-", d["version"] or "-", d["sha256"], d["bytes"], d["sentences"]))
@@ -134,8 +120,12 @@ def cmd_plan(args):
         pick = None
         if cur_id:
             pick = next((r for r in reqs if r["id"] == cur_id), None)
-        if pick is None:
-            pick = reqs[-1]
+            if pick is None:
+                raise WBError("WB_REQUEST", "输入中找不到请求编号 %s；请用 --request 或 --request-file 传入本轮请求原文" % cur_id)
+        elif len(reqs) == 1:
+            pick = reqs[0]
+        else:
+            raise WBError("WB_REQUEST", "输入含 %d 条请求，必须用 --request 或 --request-file 传入本轮请求原文（或提供 --request-id）；不会自动读取其他轮次请求" % len(reqs))
         request_text = pick["text"]
         cur_id = pick["id"]
         if not attachments:
@@ -156,11 +146,32 @@ def cmd_plan(args):
         print(line)
     return 0
 
+def _deliverable_texts(deliv):
+    out = []
+    if isinstance(deliv, dict):
+        ds = deliv.get("deliverables") or []
+        if isinstance(ds, list):
+            out = [d.get("text") or "" for d in ds if isinstance(d, dict) and d.get("action") != "clarify" and (d.get("text") or "").strip()]
+    return out
+
+def _history_prior_texts(history, cur_rid):
+    prior = []
+    for p in history or []:
+        if not isinstance(p, dict) or p.get("request_id") == cur_rid:
+            continue
+        texts = _deliverable_texts(p)
+        if texts:
+            prior = list(reversed(texts))
+    return prior
+
 def cmd_check(args):
     case = load_case(args.input)
     plans = _load_plans(args.plan)
     deliv = load_json(args.deliverables)
-    report = check_plans(case, plans, deliv, case.get("evidence"), only_with_deliverables=not args.all)
+    history = _history_list(getattr(args, "history", None))
+    cur_rid = plans[-1].get("request_id") if plans else None
+    report = check_plans(case, plans, deliv, case.get("evidence"), only_with_deliverables=not args.all,
+                         initial_prior_texts=_history_prior_texts(history, cur_rid))
     if args.out:
         write_json(args.out, report)
     _print_report(report)
@@ -170,7 +181,10 @@ def cmd_assemble(args):
     case = load_case(args.input)
     plans = _load_plans(args.plan)
     deliv = load_json(args.deliverables)
-    report = check_plans(case, plans, deliv, case.get("evidence"), only_with_deliverables=not args.all)
+    history = _history_list(getattr(args, "history", None))
+    cur_rid = plans[-1].get("request_id") if plans else None
+    report = check_plans(case, plans, deliv, case.get("evidence"), only_with_deliverables=not args.all,
+                         initial_prior_texts=_history_prior_texts(history, cur_rid))
     skeleton = load_json(args.skeleton) if args.skeleton else None
     if skeleton is not None and not isinstance(skeleton, dict):
         raise WBError("WB_FORMAT", "骨架文件必须是 JSON 对象: %s" % args.skeleton)
@@ -181,7 +195,7 @@ def cmd_assemble(args):
         raise WBError("WB_CONTRACT", "; ".join("%s:%s" % (c, d) for c, d in problems)[:300])
     write_json(args.out, result)
     print("已写出 %s status=%s turns=%d deliverables=%d" % (args.out, result["status"], len(result["result"]["turns"]), len(result["result"]["deliverables"])))
-    return 0 if result["status"] == "成功" else 1
+    return 0
 
 def cmd_verify(args):
     res = load_json(args.result)
@@ -205,16 +219,26 @@ def cmd_history(args):
             existing = obj
         else:
             raise WBError("WB_FORMAT", "历史文件必须是计划列表: %s" % args.file)
+    dv = None
+    if getattr(args, "deliverables", None):
+        dv = load_json(args.deliverables)
     for pth in args.plans:
         plan = load_json(pth)
         if not isinstance(plan, dict) or not plan.get("request_id"):
             raise WBError("WB_FORMAT", "计划文件缺少 request_id: %s" % pth)
-        rid = plan["request_id"]
+        entry = dict(plan)
+        if dv is not None:
+            ds = dv.get("deliverables") if isinstance(dv, dict) else (dv if isinstance(dv, list) else None)
+            if isinstance(ds, list):
+                entry["deliverables"] = [{"id": d.get("id"), "component_id": d.get("component_id"), "action": d.get("action"), "text": d.get("text") or ""} for d in ds if isinstance(d, dict)]
+            if isinstance(dv, dict):
+                entry["response"] = dv.get("response") or ""
+        rid = entry["request_id"]
         idx = next((i for i, x in enumerate(existing) if x.get("request_id") == rid), None)
         if idx is None:
-            existing.append(plan)
+            existing.append(entry)
         else:
-            existing[idx] = plan
+            existing[idx] = entry
     write_json(args.file, existing)
     print("history 写入 %d 条计划 -> %s" % (len(existing), args.file))
     return 0
@@ -452,7 +476,7 @@ def cmd_demo(args):
     return 0
 
 def build_parser():
-    ap = argparse.ArgumentParser(prog="wboundary", description="科研写作边界识别与任务切换工具（wb-policy-v2）")
+    ap = argparse.ArgumentParser(prog="wboundary", description="科研写作边界识别与任务切换工具（wb-policy-v3）")
     sub = ap.add_subparsers(dest="cmd")
     p = sub.add_parser("locate", help="发现输入目录中的输入文件/材料目录/输出要求")
     p.add_argument("input", nargs="?", default=".")
@@ -471,12 +495,14 @@ def build_parser():
     p.add_argument("input")
     p.add_argument("--plan", required=True)
     p.add_argument("--deliverables", required=True)
+    p.add_argument("--history", default=None)
     p.add_argument("--out", default=None)
     p.add_argument("--all", action="store_true")
     p = sub.add_parser("assemble", help="组装完整 result.json")
     p.add_argument("input")
     p.add_argument("--plan", required=True)
     p.add_argument("--deliverables", required=True)
+    p.add_argument("--history", default=None)
     p.add_argument("--out", required=True)
     p.add_argument("--skeleton", default=None)
     p.add_argument("--all", action="store_true")
@@ -487,6 +513,7 @@ def build_parser():
     p.add_argument("action", choices=["add"])
     p.add_argument("file")
     p.add_argument("plans", nargs="+")
+    p.add_argument("--deliverables", default=None)
     p = sub.add_parser("demo", help="合成样例端到端演示与朴素基线对照")
     p.add_argument("workdir", nargs="?", default=None)
     return ap

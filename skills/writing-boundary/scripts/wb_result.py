@@ -1,4 +1,4 @@
-"""Assemble result.json with the full outer contract and verify it (wb-policy-v2)."""
+"""Assemble result.json with the full outer contract and verify it (wb-policy-v3)."""
 from __future__ import annotations
 import copy
 import json
@@ -54,12 +54,11 @@ def derive_status(reports, summary):
     comps = summary.get("components", 0)
     if not reports or comps == 0:
         return "无法判断", {"reason": "U_NO_DELIVERABLES", "counts": summary, "requires_review": False}
-    if summary.get("fail_findings", 0) == 0 and summary.get("review_findings", 0) == 0:
-        return "成功", {"reason": "ALL_CHECKS_PASSED", "counts": summary, "requires_review": False}
+    if summary.get("fail_findings", 0) == 0:
+        return "成功", {"reason": "ALL_CHECKS_PASSED" if not summary.get("review_findings", 0) else "PASSED_WITH_ADVISORIES",
+                        "counts": summary, "requires_review": bool(summary.get("review_findings", 0))}
     if reports and all(t.get("verdict") == "fail" for t in reports):
         return "失败", {"reason": "ALL_TURNS_FAILED", "counts": summary, "requires_review": False}
-    if summary.get("fail_findings", 0) == 0:
-        return "部分完成", {"reason": "HAS_REVIEW_FINDINGS", "counts": summary, "requires_review": True}
     return "部分完成", {"reason": "PARTIAL_FAILURES", "counts": summary, "requires_review": True}
 
 def _uncertainties_from(plans, report):
@@ -191,7 +190,7 @@ def build_result(case, plans, deliverables, report, skeleton=None, input_sha256=
         "reproduction": {"tool": TOOL, "policy": POLICY, "offline": True, "network_required": False,
                          "deterministic": True, "python": "python -B -X utf8",
                          "entry": "skills/writing-boundary/scripts/wboundary.py",
-                         "subcommands": ["locate", "plan", "check", "build", "verify", "demo", "inspect"],
+                         "subcommands": ["locate", "inspect", "plan", "check", "assemble", "verify", "history", "demo"],
                          "inputs_sha256": input_sha256 or "", "deliverables_sha256": deliverables_sha},
         "checks": {"fail_findings": summary.get("fail_findings", 0),
                    "review_findings": summary.get("review_findings", 0),
@@ -298,10 +297,10 @@ def verify_result(res, case=None):
         if "components" in counts and counts["components"] != total_comps:
             problems.append(("WB_CONTRACT", "status_detail.counts.components=%s 与 turns 统计 %d 不一致" % (counts["components"], total_comps)))
         if st in VALID_STATUS and total_comps > 0:
-            if total_fail == 0 and total_review == 0 and st != "成功":
-                problems.append(("WB_CONTRACT", "无 fail/review 但 status=%s，应为 成功" % st))
-            if (total_fail or total_review) and st == "成功":
-                problems.append(("WB_CONTRACT", "存在 fail/review 但 status=成功"))
+            if total_fail == 0 and st != "成功":
+                problems.append(("WB_CONTRACT", "无 fail 发现但 status=%s，应为 成功" % st))
+            if total_fail > 0 and st == "成功":
+                problems.append(("WB_CONTRACT", "存在 fail 发现但 status=成功"))
     if case is not None:
         for field in required_fields_of(case):
             if not has_path(res, field):

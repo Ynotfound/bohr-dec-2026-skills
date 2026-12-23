@@ -58,6 +58,7 @@ This repository collects text-only skill entries authored for the December 2026 
 | 学术演示 | [`slides-template`](skills/slides-template/SKILL.md) | Academic Presentation Template and Layout Adaptation | 学术演示模板与版式适配（slides-template）。当用户提供新的 PPT 模板（.pptx 或 JSON 版式描述）并要求把已有演示文稿、大纲或论文内容迁移到该模板，统一标题/正文/页脚/页码版式，消除文字溢… |
 | 实验设计 | [`experiment-plans`](skills/experiment-plans/SKILL.md) | Generating and Refining Experimental Plans | 把研究目标转成可检验假设、可操作变量、对照、设备材料、排期预算、参数区间与风险预案，并对候选实验方案做规则校验与自动修订。用于生成、比较或迭代实验方案，核对预算、机时、库存、设备量程与有限参数域，输出带变更记录、证据… |
 | 实验设计 | [`experiment-feasibility`](skills/experiment-feasibility/SKILL.md) | A Skill for Assessing the Feasibility of Experimental Plans | 审查科研实验方案在设备、材料、时间、成本、样本、参数域与伦理安全约束下是否可开工。读取 case.json 中的来源、资源/价格/排期契约、有限参数域与 3 个版本化候选方案，逐项复算预算、机时、库存、样本量与日历排… |
+| 实验设计 | [`experiment-anomalies`](skills/experiment-anomalies/SKILL.md) | A Skill for Interpreting Experimental Results and Investigating Anomalies | 实验结果解读与异常排查技能（experiment-anomalies）。当用户给出实验读数、仪器导出表（CSV/TSV/XLSX/JSON）、重复测量、对照与处理分组、曲线或计算实验输出，并要求判断趋势、定位异常点、… |
 
 ## 使用方式
 

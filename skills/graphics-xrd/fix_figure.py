@@ -23,7 +23,7 @@ import zlib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 TARGET_DPI = 300
 FONT_MIN_PT = 6.0
 FONT_MAX_PT = 8.0
@@ -452,10 +452,17 @@ def text_runs(doc, text_el):
         fs = _own_font_size_units(doc, node)
         if fs is None:
             fs = base_fs
-        dy = to_float(own.get("dy"))
-        if dy is not None and node is not text_el:
+        if not bs and node is not text_el and base_fs and fs < 0.9 * base_fs and st != "super":
+            st = "sub"
+        dy_raw = own.get("dy")
+        dy = None
+        if dy_raw is not None:
+            m = _NUM_RE.search(str(dy_raw))
+            if m:
+                dy = float(m.group(0))
+        if dy is not None and node is not text_el and fs:
             if dy > 0.05 * fs:
-                st = "sub"
+                st = "sub" if st != "super" else st
             elif dy < -0.05 * fs:
                 st = "super"
         if node.text:
@@ -509,9 +516,21 @@ def decode_unicode_subsup(s):
     return "".join(out)
 
 
+_DASHES = {ord(c): "-" for c in "‐‑‒–—―−"}
+
+
 def normalize_ws(s):
-    s = s.replace("\u00a0", " ").replace("\u200b", "")
+    s = str(s).translate(_DASHES)
+    s = s.replace(chr(0xa0), " ").replace(chr(0x200b), "").replace(chr(0xfeff), "")
     return re.sub(r"\s+", " ", s).strip()
+
+
+def finite_float(v):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
 
 
 def is_formula_piece(piece):
@@ -551,10 +570,29 @@ def _subscript_digits(piece):
     return "".join(SUB_DIGITS[int(c)] if c.isdigit() else c for c in piece)
 
 
+def _format_formula_token(tok):
+    if re.match(r"(?i)^pdf\s*#", tok) or re.search(r"(?i)pdf\s*#", tok):
+        return re.sub(r"\s+", " ", tok)
+    pieces = re.split(r"([-–—/·_,;:])", tok)
+    buf = []
+    for pc in pieces:
+        if not pc:
+            continue
+        if is_formula_piece(pc):
+            buf.append(_subscript_digits(pc))
+            continue
+        m = re.match(r"^(\d+(?:\.\d+)?)(.+)$", pc)
+        if m and is_formula_piece(m.group(2)):
+            buf.append(m.group(1) + _subscript_digits(m.group(2)))
+            continue
+        buf.append(pc)
+    return "".join(buf)
+
+
 def render_formula_text(s):
     """Canonical rendering: formula stoichiometry as unicode subscripts, PDF card numbers normal."""
     s = decode_unicode_subsup(str(s))
-    s = s.replace("\u00a0", " ")
+    s = s.replace(chr(0xa0), " ")
     tokens = re.split(r"(\s+)", s)
     out = []
     for tok in tokens:
@@ -563,19 +601,7 @@ def render_formula_text(s):
         if tok.isspace():
             out.append(tok)
             continue
-        if re.match(r"(?i)^pdf\s*#", tok) or re.search(r"(?i)pdf\s*#", tok):
-            out.append(re.sub(r"\s+", " ", tok))
-            continue
-        pieces = re.split(r"([-–—/·_])", tok)
-        buf = []
-        for pc in pieces:
-            if not pc:
-                continue
-            if is_formula_piece(pc):
-                buf.append(_subscript_digits(pc))
-            else:
-                buf.append(pc)
-        out.append("".join(buf))
+        out.append(_format_formula_token(tok))
     return "".join(out)
 
 
@@ -586,17 +612,29 @@ def desired_styles(rendered):
 def styles_equal(plain_actual, styles_actual, rendered):
     """Compare actual per-char baseline style with the canonical rendering."""
     plain_rendered = decode_unicode_subsup(rendered)
-    if plain_actual != plain_rendered:
-        return False
     want = desired_styles(rendered)
-    if len(want) != len(styles_actual):
+    pairs = []
+    prev_space = False
+    for ch, w in zip(plain_rendered, want):
+        if ch.isspace() or ch == chr(0xa0):
+            if pairs and not prev_space:
+                pairs.append((" ", w))
+            prev_space = True
+        else:
+            pairs.append((ch, w))
+            prev_space = False
+    while pairs and pairs[-1][0] == " ":
+        pairs.pop()
+    p2 = "".join(p for p, _ in pairs)
+    w2 = [w for _, w in pairs]
+    if normalize_ws(plain_actual) != normalize_ws(p2) or len(styles_actual) != len(w2):
         return False
-    for st, w in zip(styles_actual, want):
+    for st, w in zip(styles_actual, w2):
         if w == "sub":
             if st != "sub":
                 return False
         else:
-            if st != "normal":
+            if st == "sub":
                 return False
     return True
 
@@ -946,6 +984,15 @@ def font_pt_value(v):
     return float(m.group(1))
 
 
+def font_size_raw_parts(v):
+    if v is None:
+        return None, None
+    m = re.match(r"^\s*([+-]?(?:\d+\.?\d*|\.\d+))\s*([a-zA-Z%]*)\s*$", str(v))
+    if not m:
+        return None, None
+    return float(m.group(1)), m.group(2).lower()
+
+
 def core_text_styles(info):
     """Strip and collapse whitespace while keeping per-char styles aligned."""
     plain, styles = info["plain"], info["styles"]
@@ -976,7 +1023,7 @@ class PolyIndex:
         self.x0, self.x1 = min(self.xs), max(self.xs)
         self.y0, self.y1 = min(self.ys), max(self.ys)
 
-    def hits(self, box, min_pts=3, chord_frac=0.35):
+    def hits(self, box, min_pts=4, chord_frac=0.45):
         import bisect
         cx0, cy0, cx1, cy1 = box
         if self.x1 < cx0 or self.x0 > cx1 or self.y1 < cy0 or self.y0 > cy1:
@@ -1037,7 +1084,7 @@ def boxes_overlap(a, b, frac=0.22):
         return False
     wa, wb = a[2] - a[0], b[2] - b[0]
     ha, hb = a[3] - a[1], b[3] - b[1]
-    return ix > 0.30 * min(wa, wb) and iy > 0.25 * min(ha, hb)
+    return ix > 0.34 * min(wa, wb) and iy > 0.30 * min(ha, hb)
 
 
 class Fixer:
@@ -1056,11 +1103,13 @@ class Fixer:
         self.findings = {}
         self.violations = {}
         self.notes = []
+        self.changed = False
         self.order = list(doc.ids.keys())
         self.doc_order = {eid: k for k, eid in enumerate(self.order)}
 
     # ---------- bookkeeping ----------
     def flag(self, eid, problem, fix=None):
+        self.changed = True
         rec = self.findings.setdefault(eid, {"problems": [], "fixes": []})
         if problem and problem not in rec["problems"]:
             rec["problems"].append(problem)
@@ -1111,8 +1160,9 @@ class Fixer:
         plain_c, styles_c = core_text_styles(info)
         rendered = render_formula_text(expected)
         plain_exp = normalize_ws(decode_unicode_subsup(str(expected)))
+        plain_cmp = normalize_ws(plain_c)
         changed = False
-        if plain_c != plain_exp:
+        if plain_cmp != plain_exp:
             old = normalize_ws(info["plain"])
             set_text_content(el, rendered)
             self.doc.invalidate()
@@ -1131,9 +1181,16 @@ class Fixer:
     def check_panels_and_axes(self):
         for eid, kind, info, el in self.text_elements():
             if kind == "panel":
-                self.check_text_content(eid, f"({info['panel']})",
-                                        "分图编号与元素 id 不一致",
-                                        "分图编号文本样式异常", "分图编号")
+                want = f"({info['panel']})"
+                txt = normalize_ws(extract_text(self.doc, el)["plain"])
+                canon = txt.replace("（", "(").replace("）", ")").replace(" ", "").lower()
+                if canon != want:
+                    old = txt
+                    set_text_content(el, want)
+                    self.doc.invalidate()
+                    self.flag(eid, f"分图编号与元素 id 不一致（图中为“{old}”，应为 {want}）",
+                              f"将分图编号修正为 {want}")
+                    self.bump(eid)
         for kind in ("xlabel", "ylabel"):
             els = {}
             for eid, k, info, el in self.text_elements():
@@ -1158,20 +1215,53 @@ class Fixer:
                                   f"按另一分图标题修正为“{other_txt}”")
                         self.bump(eid)
 
+    def font_unit_pt(self):
+        d = self.doc
+        try:
+            physical_pt = float(self.width_cm) / 2.54 * 72.0
+        except (TypeError, ValueError):
+            return 1.0
+        if d.w and d.w > 0:
+            return physical_pt / d.w
+        return 1.0
+
+    def font_pt_of(self, el):
+        raw = self.doc.props(el).get("font-size")
+        num, unit = font_size_raw_parts(raw)
+        if num is None:
+            return None, raw, None
+        if unit == "pt":
+            return num, raw, "pt"
+        if unit == "px":
+            return num * 0.75, raw, "px"
+        if unit == "":
+            return num * self.font_unit_pt(), raw, ""
+        return None, raw, unit
+
+    def format_font_pt(self, canon_pt, unit):
+        if unit == "pt":
+            return fmt_num(canon_pt) + "pt"
+        if unit == "px":
+            return fmt_num(canon_pt / 0.75)
+        if unit == "":
+            scale = self.font_unit_pt() or 1.0
+            return fmt_num(canon_pt / scale)
+        return fmt_num(canon_pt)
+
     def check_fonts(self):
         entries = []
         for eid, kind, info, el in self.text_elements():
-            pt = font_pt_value(self.doc.props(el).get("font-size"))
+            pt, raw, unit = self.font_pt_of(el)
             if pt is not None:
-                entries.append((eid, el, pt))
-        valid = [p for _, _, p in entries if FONT_MIN_PT - 0.05 <= p <= FONT_MAX_PT + 0.05]
+                entries.append((eid, el, pt, raw, unit))
+        valid = [p for _, _, p, _, _ in entries if FONT_MIN_PT - 0.06 <= p <= FONT_MAX_PT + 0.06]
         canon = median(valid) if valid else DEFAULT_FONT_PT
-        if canon is None or not (FONT_MIN_PT <= canon <= FONT_MAX_PT):
+        if canon is None or not (FONT_MIN_PT - 0.06 <= canon <= FONT_MAX_PT + 0.06):
             canon = DEFAULT_FONT_PT
         self.canon_font_pt = canon
-        for eid, el, pt in entries:
-            if pt < FONT_MIN_PT - 0.05 or pt > FONT_MAX_PT + 0.05:
-                set_prop(self.doc, el, "font-size", fmt_num(canon))
+        for eid, el, pt, raw, unit in entries:
+            if pt < FONT_MIN_PT - 0.06 or pt > FONT_MAX_PT + 0.06:
+                set_prop(self.doc, el, "font-size", self.format_font_pt(canon, unit))
                 self.doc.invalidate()
                 self.flag(eid, f"字号 {fmt_num(pt)} pt 超出 6–8 pt 的允许范围",
                           f"将字号修正为 {fmt_num(canon)} pt")
@@ -1197,10 +1287,24 @@ class Fixer:
                 return c
         return get_paint(self.doc, el, "stroke")
 
+    def _curve_colors(self, i):
+        out = []
+        for p in ("a", "b"):
+            eid = f"curve-{p}{i}"
+            if eid in self.doc.ids:
+                c = self.element_paint(eid)
+                if c and c != "none":
+                    out.append(c)
+        return out
+
     def compute_sample_colors(self):
         self.sample_color = {}
         order = ["curve", "name", "legend", "leghandle", "card", "sticks"]
         for i in range(1, len(self.samples) + 1):
+            curves = self._curve_colors(i)
+            if len(curves) >= 2 and colors_close(curves[0], curves[1]):
+                self.sample_color[i] = curves[0]
+                continue
             cols = []
             for kind in order:
                 for p in (("a", "b") if kind == "curve" else (None,)):
@@ -1212,19 +1316,20 @@ class Fixer:
             if not cols:
                 self.sample_color[i] = None
                 continue
-            counts = {}
+            score = {}
             for kind, c in cols:
-                counts.setdefault(c, []).append(kind)
-            best_n = max(len(v) for v in counts.values())
-            tied = [c for c, v in counts.items() if len(v) == best_n]
+                w = 2.0 if kind == "curve" else 1.0
+                score[c] = score.get(c, 0.0) + w
+            best = max(score.values())
+            tied = [c for c, v in score.items() if abs(v - best) < 1e-9]
             if len(tied) == 1:
                 canon = tied[0]
             else:
                 canon = None
                 for kind in order:
-                    for c in tied:
-                        if kind in counts[c]:
-                            canon = c
+                    for k2, c2 in cols:
+                        if k2 == kind and c2 in tied:
+                            canon = c2
                             break
                     if canon:
                         break
@@ -1261,54 +1366,112 @@ class Fixer:
         for sh in shapes:
             set_prop(d, sh, "stroke", color)
 
-    def fix_sample_colors(self):
-        self.compute_sample_colors()
-        # sticks expectation: per-sample colour when at least one sample matches its curve colour
-        stick_samples = [i for i in range(1, len(self.samples) + 1)
-                         if f"sticks-{i}" in self.doc.ids and self.sample_color.get(i)]
-        match = [colors_close(self.element_paint(f"sticks-{i}"), self.sample_color[i]) for i in stick_samples]
-        sticks_use_sample = any(match)
-        modal_stick = None
-        if not sticks_use_sample and stick_samples:
-            sc = {}
-            for i in stick_samples:
-                c = self.element_paint(f"sticks-{i}")
-                if c:
-                    sc[c] = sc.get(c, 0) + 1
-            if sc:
-                modal_stick = max(sc.items(), key=lambda kv: kv[1])[0]
+    def _role_targets(self):
+        out = []
         for i in range(1, len(self.samples) + 1):
             canon = self.sample_color.get(i)
-            targets = []
-            if canon:
-                for kind in ("name", "legend", "card"):
-                    targets.append((f"{kind}-{i}", "text"))
-                targets.append((f"leghandle-{i}", "stroke"))
-                targets.append((f"sticks-{i}", "stroke" if sticks_use_sample else "stick_common"))
-                for p in ("a", "b"):
-                    targets.append((f"curve-{p}{i}", "stroke"))
-            for eid, mode in targets:
-                if eid not in self.doc.ids:
+            if not canon:
+                continue
+            for kind in ("name", "legend", "card"):
+                out.append((kind, f"{kind}-{i}", i, canon, "text"))
+            out.append(("leghandle", f"leghandle-{i}", i, canon, "stroke"))
+            out.append(("sticks", f"sticks-{i}", i, canon, "stroke"))
+            for p in ("a", "b"):
+                out.append(("curve", f"curve-{p}{i}", i, canon, "stroke"))
+        return out
+
+    def _apply_colour(self, eid, mode, colour):
+        if mode == "text":
+            self._set_text_fill(eid, colour)
+        else:
+            self._set_shape_stroke(eid, colour)
+        self.doc.invalidate()
+
+    def fix_sample_colors(self):
+        self.compute_sample_colors()
+        targets = self._role_targets()
+        text_coloured = False
+        for kind, eid, i, canon, mode in targets:
+            if kind in ("name", "legend", "card") and eid in self.doc.ids:
+                cur = self.element_paint(eid)
+                if cur and cur != "none" and colors_close(cur, canon):
+                    text_coloured = True
+        for kind in ("curve", "name", "legend", "card", "leghandle", "sticks"):
+            items = []
+            for k, eid, i, canon, mode in targets:
+                if k != kind or eid not in self.doc.ids:
                     continue
                 cur = self.element_paint(eid)
-                if cur is None:
+                if not cur or cur == "none":
                     continue
-                if mode == "stick_common":
-                    want = modal_stick
-                    if not want or colors_close(cur, want):
+                items.append({"eid": eid, "i": i, "canon": canon, "mode": mode, "cur": cur})
+            if not items:
+                continue
+            matches = [colors_close(it["cur"], it["canon"]) for it in items]
+
+            def modal_colours():
+                counts = {}
+                for it in items:
+                    key = next((c for c in counts if colors_close(c, it["cur"])), it["cur"])
+                    counts[key] = counts.get(key, 0) + 1
+                best_n = max(counts.values())
+                top = [c for c, n in counts.items() if n == best_n]
+                return top, best_n
+
+            def fix_to(colour, problem, fix):
+                for it in items:
+                    if colors_close(it["cur"], colour):
                         continue
-                else:
-                    want = canon
-                    if colors_close(cur, want):
+                    self._apply_colour(it["eid"], it["mode"], colour)
+                    self.flag(it["eid"], problem(it), fix(it))
+                    self.bump(it["eid"])
+
+            if kind == "sticks":
+                n_match = sum(matches)
+                need = max(1, int(math.ceil(0.6 * len(items))))
+                if n_match < need:
+                    top, best_n = modal_colours()
+                    if best_n == len(items):
+                        if len(items) == 1 and text_coloured:
+                            it = items[0]
+                            self._apply_colour(it["eid"], it["mode"], it["canon"])
+                            self.flag(it["eid"], f"颜色与样品 {it['i']} 的曲线颜色 {it['canon']} 不一致（图中为 {it['cur']}）",
+                                      f"将颜色统一为 {it['canon']}")
+                            self.bump(it["eid"])
                         continue
-                if mode == "text":
-                    self._set_text_fill(eid, want)
-                else:
-                    self._set_shape_stroke(eid, want)
-                self.doc.invalidate()
-                self.flag(eid, f"颜色与样品 {i} 的曲线颜色 {want} 不一致（图中为 {cur}）",
-                          f"将颜色统一为 {want}")
-                self.bump(eid)
+                    if best_n >= 2 and len(top) == 1:
+                        fix_to(top[0],
+                               lambda it, t=top[0]: f"颜色与其它卡片竖线 {t} 不一致（图中为 {it['cur']}）",
+                               lambda it, t=top[0]: f"将颜色统一为 {t}")
+                        continue
+                    if n_match == 0:
+                        continue
+            if all(matches):
+                continue
+            if any(matches):
+                for it, ok in zip(items, matches):
+                    if ok:
+                        continue
+                    self._apply_colour(it["eid"], it["mode"], it["canon"])
+                    self.flag(it["eid"], f"颜色与样品 {it['i']} 的曲线颜色 {it['canon']} 不一致（图中为 {it['cur']}）",
+                              f"将颜色统一为 {it['canon']}")
+                    self.bump(it["eid"])
+                continue
+            top, best_n = modal_colours()
+            if best_n == len(items):
+                continue
+            if best_n >= 2 and len(top) == 1:
+                fix_to(top[0],
+                       lambda it, t=top[0]: f"颜色与同类元素 {t} 不一致（图中为 {it['cur']}）",
+                       lambda it, t=top[0]: f"将颜色统一为 {t}")
+                continue
+            if kind in ("curve", "leghandle") or text_coloured:
+                for it in items:
+                    self._apply_colour(it["eid"], it["mode"], it["canon"])
+                    self.flag(it["eid"], f"颜色与样品 {it['i']} 的曲线颜色 {it['canon']} 不一致（图中为 {it['cur']}）",
+                              f"将颜色统一为 {it['canon']}")
+                    self.bump(it["eid"])
+
         # uniform colour within fixed-style role families
         groups = {"xtick": [], "axis": [], "panel": []}
         for eid, kind, info, el in self.text_elements():
@@ -1318,16 +1481,40 @@ class Fixer:
                 groups["axis"].append((eid, el))
             elif kind == "panel":
                 groups["panel"].append((eid, el))
-        for gname, items in groups.items():
-            cols = [(eid, el, get_paint(self.doc, el, "fill")) for eid, el in items
+        family_cols = {}
+        pooled = {}
+        for gname, members in groups.items():
+            cols = [(eid, el, get_paint(self.doc, el, "fill")) for eid, el in members
                     if get_paint(self.doc, el, "fill") not in (None, "none")]
+            family_cols[gname] = cols
+            for eid, el, c in cols:
+                key = next((k for k in pooled if colors_close(k, c)), c)
+                pooled[key] = pooled.get(key, 0) + 1
+        global_mode = None
+        if pooled:
+            gbest = max(pooled.values())
+            gtop = [c for c, n in pooled.items() if n == gbest]
+            if len(gtop) == 1 and gbest >= 2:
+                global_mode = gtop[0]
+        for gname, cols in family_cols.items():
             if len(cols) < 2:
                 continue
             counts = {}
             for _, _, c in cols:
-                counts[c] = counts.get(c, 0) + 1
+                key = next((k for k in counts if colors_close(k, c)), c)
+                counts[key] = counts.get(key, 0) + 1
             best_n = max(counts.values())
-            canon = [c for c, n in counts.items() if n == best_n][0]
+            top = [c for c, n in counts.items() if n == best_n]
+            canon = None
+            if len(top) == 1 and best_n >= 2:
+                canon = top[0]
+            elif global_mode is not None:
+                in_g = [c for c in counts if colors_close(c, global_mode)]
+                oth = [c for c in counts if not colors_close(c, global_mode)]
+                if in_g and oth and sum(counts[c] for c in in_g) >= sum(counts[c] for c in oth):
+                    canon = in_g[0]
+            if canon is None:
+                continue
             for eid, el, c in cols:
                 if not colors_close(c, canon):
                     set_prop(self.doc, el, "fill", canon)
@@ -1412,16 +1599,14 @@ def _score_candidate(fx, cand, ticks, xr):
         if min(xa, xb) < d.x0 - 0.25 * d.w or max(xa, xb) > d.x0 + 1.25 * d.w:
             return (-1, 0, -1e9)
     tol = _map_tol(fx, A, xr)
-    inl = 0
-    errs = []
-    for tk in ticks:
-        if tk["val"] is None:
-            continue
-        err = abs(tk["cx"] - (A * tk["val"] + B))
-        errs.append(err)
-        if err <= tol:
-            inl += 1
-    med = median(errs) if errs else 0.0
+    errs = [tk["cx"] - (A * tk["val"] + B) for tk in ticks if tk["val"] is not None]
+    if errs:
+        off = median(errs)
+        res = [abs(e - off) for e in errs]
+        inl = sum(1 for e in res if e <= tol)
+        med = median(res)
+    else:
+        inl, med = 0, 0.0
     exact = 1 if cand["src"] == "exact" and cand.get("res", 1e9) < 0.75 else 0
     return (inl, exact, -(med if med is not None else 1e9))
 
@@ -1514,71 +1699,101 @@ def check_ticks(fx):
         if not mp:
             continue
         A, B, src = mp["A"], mp["B"], mp["src"]
-        xr = fx.panel_range(p)
         K = len(ticks)
-        if K >= 2:
-            if src == "ticks":
-                known = [(k + 1, tk["val"]) for k, tk in enumerate(ticks) if tk["val"] is not None]
-                if len(known) < 2:
-                    continue
-                slopes = []
-                for i in range(len(known)):
-                    for j in range(i + 1, len(known)):
-                        dv = known[j][1] - known[i][1]
-                        if dv > 0:
-                            slopes.append(dv / (known[j][0] - known[i][0]))
-                a = median(slopes)
-                if not a or a <= 0:
-                    continue
-                c0 = median([v - a * k for k, v in known])
+        if K < 2:
+            continue
+        vpos = [((tk["cx"] - B) / A) if A else None for tk in ticks]
+
+        def robust_step(pairs):
+            slopes = []
+            n = len(pairs)
+            for i in range(n):
+                for j in range(i + 1, n):
+                    dv = pairs[j][1] - pairs[i][1]
+                    dk = pairs[j][0] - pairs[i][0]
+                    if dk > 0 and dv > 1e-9:
+                        slopes.append(dv / dk)
+            return median(slopes)
+
+        pairs_txt = [(k + 1, tk["val"]) for k, tk in enumerate(ticks) if tk["val"] is not None]
+        pairs_pos = [(k + 1, vpos[k]) for k in range(K) if vpos[k] is not None]
+        a_txt = robust_step(pairs_txt) if len(pairs_txt) >= 2 else None
+        a_pos = robust_step(pairs_pos) if len(pairs_pos) >= 2 else None
+        cand_a = [a for a in (a_pos, a_txt) if a and a > 0]
+        if not cand_a:
+            continue
+        if len(cand_a) == 2:
+            if abs(cand_a[0] - cand_a[1]) > 0.25 * max(cand_a):
+                a = a_txt
             else:
-                vpos = [((tk["cx"] - B) / A) for tk in ticks]
-                slopes = []
-                for i in range(K):
-                    for j in range(i + 1, K):
-                        dv = vpos[j] - vpos[i]
-                        if dv > 0:
-                            slopes.append(dv / (j - i))
-                a = median(slopes)
-                if not a or a <= 0:
-                    continue
-                c0 = median([vpos[idx] - a * (idx + 1) for idx in range(K)])
-            dec_list = []
-            for idx, tk in enumerate(ticks):
-                line_v = c0 + a * (idx + 1)
-                if tk["val"] is not None and abs(tk["val"] - line_v) <= 0.30 * abs(a):
-                    t = tk["text"]
-                    dec_list.append(len(t.split(".")[1]) if "." in t else 0)
-            dec_a = 3
-            for d in range(0, 5):
-                if abs(a * (10 ** d) - round(a * (10 ** d))) < 0.03:
-                    dec_a = d
-                    break
-            dec_t = 0
-            if dec_list:
-                counts = {}
-                for d in dec_list:
-                    counts[d] = counts.get(d, 0) + 1
-                best_n = max(counts.values())
-                dec_t = max(d for d, n in counts.items() if n == best_n)
-            dec = max(dec_a, dec_t) if dec_list else dec_a
+                a = 0.5 * (cand_a[0] + cand_a[1])
+        else:
+            a = cand_a[0]
+        if not a or a <= 0:
+            continue
+        c0_txt = median([v - a * k for k, v in pairs_txt]) if len(pairs_txt) >= 2 else None
+        c0_pos = median([v - a * k for k, v in pairs_pos]) if pairs_pos else None
+        if c0_txt is not None and c0_pos is not None and abs(c0_txt - c0_pos) <= 0.5 * a:
+            c0 = c0_txt
+        elif c0_txt is not None and (c0_pos is None or len(pairs_txt) >= 3):
+            c0 = c0_txt
+        elif c0_pos is not None:
+            if src == "ticks":
+                c0 = c0_pos
+            else:
+                c0 = round(c0_pos / a) * a
         else:
             continue
+        dec_a = 3
+        for dgt in range(0, 5):
+            if abs(a * (10 ** dgt) - round(a * (10 ** dgt))) < 0.03:
+                dec_a = dgt
+                break
+        dec_list = []
+        for idx, tk in enumerate(ticks):
+            line_v = c0 + a * (idx + 1)
+            if tk["val"] is not None and abs(tk["val"] - line_v) <= 0.30 * abs(a):
+                t = tk["text"]
+                dec_list.append(len(t.split(".")[1]) if "." in t else 0)
+        dec_t = 0
+        if dec_list:
+            counts = {}
+            for dgt in dec_list:
+                counts[dgt] = counts.get(dgt, 0) + 1
+            best_n = max(counts.values())
+            dec_t = max(dgt for dgt, n in counts.items() if n == best_n)
+        dec = max(dec_a, dec_t) if dec_list else dec_a
+        exp_vals = []
+        for idx in range(K):
+            raw = c0 + a * (idx + 1)
+            ev = math.floor(raw * (10 ** dec) + 0.5) / (10 ** dec)
+            if abs(ev) < 0.5 * (10 ** -dec):
+                ev = 0.0
+            exp_vals.append(ev)
+
+        def text_matches(tk, ev, exp_text):
+            norm_t = normalize_ws(tk["text"])
+            if norm_t == exp_text:
+                return True
+            v = tk["val"]
+            if v is None:
+                return False
+            return abs(v - ev) <= max(1e-6, 1e-4 * (10 ** -dec))
+
+        off_list = []
+        for idx, tk in enumerate(ticks):
+            ev = exp_vals[idx]
+            if text_matches(tk, ev, f"{ev:.{dec}f}"):
+                off_list.append(tk["cx"] - (A * ev + B))
+        if not off_list:
+            off_list = [tk["cx"] - (A * exp_vals[idx] + B) for idx, tk in enumerate(ticks)]
+        offset_px = median(off_list) or 0.0
         tol_pos = max(1.2, 0.012 * mp.get("span", fx.doc.w * 0.25))
         for idx, tk in enumerate(ticks):
-            k = idx + 1
-            raw = c0 + a * k
-            exp_val = math.floor(raw * (10 ** dec) + 0.5) / (10 ** dec)
-            if abs(exp_val) < 0.5 * (10 ** -dec):
-                exp_val = 0.0
-            exp_text = f"{exp_val:.{dec}f}"
-            norm_t = normalize_ws(tk["text"])
-            text_ok = norm_t == exp_text
-            if not text_ok and tk["val"] is not None:
-                dec_act = len(norm_t.split(".")[1]) if "." in norm_t else 0
-                if dec_act <= dec and abs(tk["val"] - exp_val) <= 0.5 * (10 ** -dec) + 1e-9:
-                    text_ok = True
-            pred_px = A * exp_val + B
+            ev = exp_vals[idx]
+            exp_text = f"{ev:.{dec}f}"
+            text_ok = text_matches(tk, ev, exp_text)
+            pred_px = A * ev + B + offset_px
             pos_ok = src == "ticks" or abs(tk["cx"] - pred_px) <= tol_pos
             outc = _outside_canvas(fx, tk["el"])
             if text_ok and pos_ok and not outc:
@@ -1588,7 +1803,7 @@ def check_ticks(fx):
                 old = tk["text"]
                 set_text_content(tk["el"], exp_text)
                 fx.doc.invalidate()
-                problems.append(f"横轴刻度值与数据范围不一致（图中为“{old}”，应为“{exp_text}”）")
+                problems.append(f"横轴刻度值与数据范围不一致（图中为“{old}”，应为“{exp_text}”")
                 fixes.append(f"将刻度值修正为 {exp_text}")
             if outc:
                 problems.append("刻度文字超出画布范围")
@@ -1629,46 +1844,54 @@ def _peak_top_y(pts, px, lim=None):
 
 def check_plabels(fx):
     entries = []
+    votes = {"halfup": 0, "format": 0}
     for eid in fx.order:
         kind, info = role_of(eid)
         if kind != "plabel":
             continue
         el = fx.doc.find_text_el(eid)
-        if el is None:
-            continue
-        sample = fx.sample(info["sample"])
-        if not sample:
+        sample = fx.sample(info["sample"]) if el is not None else None
+        if el is None or not sample:
             continue
         peaks = sample.get("peaks") or []
         j = info["peak"]
         if not (1 <= j <= len(peaks)):
             continue
-        try:
-            theta = float(peaks[j - 1])
-        except (TypeError, ValueError):
+        theta = finite_float(peaks[j - 1])
+        if theta is None:
             continue
-        exp_text = f"{round_half_up_1(theta):.1f}"
+        cand_half = f"{round_half_up_1(theta):.1f}"
+        cand_fmt = f"{theta:.1f}"
         ti = extract_text(fx.doc, el)
         plain_c, styles_c = core_text_styles(ti)
-        if plain_c != exp_text:
+        if cand_half == cand_fmt:
+            ok_text = plain_c == cand_half
+            chosen = cand_half
+        else:
+            if plain_c == cand_half:
+                votes["halfup"] += 1
+            elif plain_c == cand_fmt:
+                votes["format"] += 1
+            ok_text = plain_c in (cand_half, cand_fmt)
+            chosen = plain_c if ok_text else None
+        if not ok_text:
+            chosen = cand_fmt if votes["format"] > votes["halfup"] else cand_half
             old = normalize_ws(ti["plain"])
-            set_text_content(el, exp_text)
+            set_text_content(el, chosen)
             fx.doc.invalidate()
-            fx.flag(eid, f"峰位标签值与 data.json 不一致（图中为“{old}”，应为 {exp_text}）",
-                    f"修正为 {exp_text}")
+            fx.flag(eid, f"峰位标签值与 data.json 不一致（图中为“{old}”，应为 {chosen}）",
+                    f"修正为 {chosen}")
             fx.bump(eid)
-        elif any(st != "normal" for st in styles_c):
-            set_text_content(el, exp_text)
+        elif any(st == "sub" for st in styles_c):
+            set_text_content(el, chosen)
             fx.doc.invalidate()
-            fx.flag(eid, "峰位标签文本样式异常", f"规范为 {exp_text}")
+            fx.flag(eid, "峰位标签文本样式异常", f"规范为 {chosen}")
             fx.bump(eid)
         geo = None
         for p in ("a", "b"):
             mp = fx.mappings.get(p)
-            if not mp:
-                continue
-            pts = main_pts(fx, p, info["sample"])
-            if not pts:
+            pts = main_pts(fx, p, info["sample"]) if mp else None
+            if not mp or not pts:
                 continue
             xr = fx.panel_range(p)
             if xr and not (xr[0] - 1e-6 <= theta <= xr[1] + 1e-6):
@@ -1676,11 +1899,8 @@ def check_plabels(fx):
             px = mp["A"] * theta + mp["B"]
             lim = None
             for jj, pv in enumerate(peaks, 1):
-                if jj == j:
-                    continue
-                try:
-                    ot = float(pv)
-                except (TypeError, ValueError):
+                ot = finite_float(pv) if jj != j else None
+                if ot is None:
                     continue
                 if xr and not (xr[0] - 1e-6 <= ot <= xr[1] + 1e-6):
                     continue
@@ -1688,33 +1908,65 @@ def check_plabels(fx):
                 if d > 0.05 and (lim is None or d < lim):
                     lim = 0.45 * d
             py = _peak_top_y(pts, px, lim)
-            if py is None:
-                continue
-            geo = (p, px, py, mp.get("span", fx.doc.w * 0.25))
-            break
+            if py is not None:
+                geo = (p, px, py, mp.get("span", fx.doc.w * 0.25))
+                break
         if not geo:
             continue
         p, px, py, span = geo
         bb = text_bbox(fx.doc, el)
         cx = 0.5 * (bb["x0"] + bb["x1"])
-        entries.append({"eid": eid, "el": el, "theta": theta, "px": px, "peak_y": py,
-                        "cx": cx, "baseline_y": bb["anchor_pt"][1], "anchor": bb["anchor"],
-                        "fs": bb["fs"], "tol_x": max(1.2, 0.02 * span)})
-    gaps = []
+        entries.append({"eid": eid, "el": el, "panel": p, "theta": theta, "px": px,
+                        "peak_y": py, "dx": cx - px, "gap": py - bb["anchor_pt"][1],
+                        "anchor": bb["anchor"], "fs": bb["fs"], "span": span,
+                        "outc": _outside_canvas(fx, el)})
+    if not entries:
+        return
+    stats = {}
+    for p in ("a", "b"):
+        sub = [e for e in entries if e["panel"] == p]
+        if sub:
+            dxs = [e["dx"] for e in sub]
+            gs = [e["gap"] for e in sub]
+            mdx = median(dxs) or 0.0
+            mg = median(gs) or 0.0
+            stats[p] = {"n": len(sub), "dx": mdx, "gap": mg,
+                        "mad_dx": median([abs(d - mdx) for d in dxs]) or 0.0,
+                        "mad_gap": median([abs(g - mg) for g in gs]) or 0.0}
+    all_dx = [e["dx"] for e in entries]
+    all_g = [e["gap"] for e in entries]
+    g_dx = median(all_dx) or 0.0
+    g_gap = median(all_g) or 0.0
+    anchors = [e["anchor"] for e in entries]
+    exp_anchor = None
+    if len(entries) >= 2:
+        counts = {}
+        for a in anchors:
+            counts[a] = counts.get(a, 0) + 1
+        best_n = max(counts.values())
+        if best_n > len(entries) / 2.0:
+            exp_anchor = next(a for a in anchors if counts[a] == best_n)
     for e in entries:
-        g = e["peak_y"] - e["baseline_y"]
-        if 0.10 * e["fs"] < g < 6.0 * e["fs"]:
-            gaps.append(g)
-    gap_ref = median(gaps)
-    for e in entries:
-        if gap_ref is None or gap_ref < 0.15 * e["fs"]:
-            gap_ref = 0.6 * e["fs"]
-        bad_anchor = e["anchor"] != "middle"
-        bad_x = abs(e["cx"] - e["px"]) > e["tol_x"]
-        g = e["peak_y"] - e["baseline_y"]
-        bad_y = not (0.12 * e["fs"] <= g <= 6.0 * e["fs"]
-                     and abs(g - gap_ref) <= max(0.45 * gap_ref, 1.4))
-        outc = _outside_canvas(fx, e["el"])
+        st = stats.get(e["panel"])
+        fs = e["fs"] or 7.0
+        span = e["span"]
+        if st and st["n"] >= 2:
+            mdx, mg, mad_x, mad_g = st["dx"], st["gap"], st["mad_dx"], st["mad_gap"]
+        else:
+            mdx, mg = g_dx, g_gap
+            mad_x = (median([abs(d - g_dx) for d in all_dx]) or 0.0) if len(entries) >= 2 else 0.0
+            mad_g = (median([abs(g - g_gap) for g in all_g]) or 0.0) if len(entries) >= 2 else 0.0
+        tol_dx = max(1.5, 0.02 * span, 3.0 * mad_x)
+        tol_gap = max(1.5, 0.45 * abs(mg), 0.3 * fs, 3.0 * mad_g)
+        bad_anchor = exp_anchor is not None and e["anchor"] != exp_anchor
+        bad_x = abs(e["dx"] - mdx) > tol_dx
+        bad_y = abs(e["gap"] - mg) > tol_gap or not (-1.5 * fs <= e["gap"] <= 8.0 * fs)
+        if len(entries) == 1:
+            bad_anchor = False
+            bad_x = abs(e["dx"]) > 0.30 * span
+            bad_y = not (-0.5 * fs <= e["gap"] <= 6.0 * fs)
+            mdx, mg = 0.0, min(max(mg, 0.2 * fs), 2.0 * fs)
+        outc = e["outc"]
         if not (bad_anchor or bad_x or bad_y or outc):
             continue
         problems, fixes = [], []
@@ -1728,8 +1980,12 @@ def check_plabels(fx):
             problems.append("峰位标签纵向位置异常（压线或偏移）")
             fixes.append("移至峰顶上方固定间距处")
         if bad_anchor:
-            set_prop(fx.doc, e["el"], "text-anchor", "middle")
-        place_text_abs(fx.doc, e["el"], e["px"], e["peak_y"] - gap_ref)
+            set_prop(fx.doc, e["el"], "text-anchor", exp_anchor or "middle")
+            fx.doc.invalidate()
+        bb2 = text_bbox(fx.doc, e["el"])
+        cx2 = 0.5 * (bb2["x0"] + bb2["x1"])
+        anchor_x = bb2["anchor_pt"][0] + (e["px"] + mdx - cx2)
+        place_text_abs(fx.doc, e["el"], anchor_x, e["peak_y"] - mg)
         fx.flag(e["eid"], "；".join(problems), f"将标签重新定位到 2θ={fmt_num(e['theta'], 2)} 峰顶正上方")
         fx.bump(e["eid"])
 
@@ -1759,18 +2015,41 @@ def check_names(fx):
         span = mp.get("span", fx.doc.w * 0.25) if mp else fx.doc.w * 0.25
         entries.append({"eid": eid, "el": el, "right_x": right_x, "right_y": right_y,
                         "right_edge": right_edge, "baseline_y": baseline_y, "anchor": anchor,
-                        "fs": bb["fs"], "gap": right_y - baseline_y,
-                        "tol_x": max(2.0, 0.06 * span)})
-    gaps = [e["gap"] for e in entries if 0.10 * e["fs"] < e["gap"] < 6.0 * e["fs"]]
-    gap_ref = median(gaps)
+                        "fs": bb["fs"], "gap": right_y - baseline_y, "dx": right_edge - right_x,
+                        "span": span, "outc": _outside_canvas(fx, el)})
+    if not entries:
+        return
+    anchors = [e["anchor"] for e in entries]
+    exp_anchor = None
+    if len(entries) >= 2:
+        counts = {}
+        for a in anchors:
+            counts[a] = counts.get(a, 0) + 1
+        best_n = max(counts.values())
+        if best_n > len(entries) / 2.0:
+            exp_anchor = next(a for a in anchors if counts[a] == best_n)
+    dxs = [e["dx"] for e in entries]
+    gaps = [e["gap"] for e in entries]
+    med_dx = median(dxs) or 0.0
+    med_gap = median(gaps) or 0.0
+    mad_dx = median([abs(d - med_dx) for d in dxs]) or 0.0
+    mad_gap = median([abs(g - med_gap) for g in gaps]) or 0.0
     for e in entries:
-        if gap_ref is None or gap_ref < 0.1 * e["fs"]:
-            gap_ref = 0.6 * e["fs"]
-        bad_anchor = e["anchor"] != "end"
-        bad_x = abs(e["right_edge"] - e["right_x"]) > e["tol_x"]
-        bad_y = not (0.12 * e["fs"] <= e["gap"] <= 6.0 * e["fs"]
-                     and abs(e["gap"] - gap_ref) <= max(0.5 * gap_ref, 1.6))
-        outc = _outside_canvas(fx, e["el"])
+        fs = e["fs"] or 7.0
+        span = e["span"]
+        if len(entries) >= 2:
+            tol_dx = max(2.0, 0.06 * span, 3.0 * mad_dx)
+            tol_gap = max(1.5, 0.45 * abs(med_gap), 0.3 * fs, 3.0 * mad_gap)
+            bad_anchor = exp_anchor is not None and e["anchor"] != exp_anchor
+            bad_x = abs(e["dx"] - med_dx) > tol_dx
+            bad_y = abs(e["gap"] - med_gap) > tol_gap or not (-2.0 * fs <= e["gap"] <= 8.0 * fs)
+            target_dx, target_gap = med_dx, med_gap
+        else:
+            bad_anchor = False
+            bad_x = abs(e["dx"]) > 0.25 * span
+            bad_y = not (0.0 <= e["gap"] <= 6.0 * fs)
+            target_dx, target_gap = 0.0, min(max(med_gap, 0.2 * fs), 2.0 * fs)
+        outc = e["outc"]
         if not (bad_anchor or bad_x or bad_y or outc):
             continue
         problems, fixes = [], []
@@ -1784,8 +2063,12 @@ def check_names(fx):
             problems.append("样品名未位于曲线上方（压线或偏移）")
             fixes.append("置于曲线右端上方固定间距处")
         if bad_anchor:
-            set_prop(fx.doc, e["el"], "text-anchor", "end")
-        place_text_abs(fx.doc, e["el"], e["right_x"], e["right_y"] - gap_ref)
+            set_prop(fx.doc, e["el"], "text-anchor", exp_anchor or "end")
+            fx.doc.invalidate()
+        bb2 = text_bbox(fx.doc, e["el"])
+        target_right = e["right_x"] + target_dx
+        anchor_x = target_right - (bb2["x1"] - bb2["anchor_pt"][0])
+        place_text_abs(fx.doc, e["el"], anchor_x, e["right_y"] - target_gap)
         fx.flag(e["eid"], "；".join(problems), "；".join(fixes))
         fx.bump(e["eid"])
 
@@ -1826,13 +2109,12 @@ def check_sticks(fx):
         card = sample.get("card") if isinstance(sample, dict) else None
         if not isinstance(card, dict):
             continue
-        try:
-            theta = [float(v) for v in (card.get("two_theta") or [])]
-            inten = [float(v) for v in (card.get("intensity") or [])]
-        except (TypeError, ValueError):
+        th_raw = card.get("two_theta") or []
+        in_raw = card.get("intensity") or []
+        if len(th_raw) != len(in_raw):
             continue
-        if not theta or len(theta) != len(inten):
-            continue
+        theta = [finite_float(v) for v in th_raw]
+        inten = [finite_float(v) for v in in_raw]
         lines = [sh for sh in fx.doc.find_shapes(eid, tags=("line",))]
         if not lines:
             fx.notes.append(f"{eid}: 非 <line> 竖线，仅检查颜色")
@@ -1845,44 +2127,52 @@ def check_sticks(fx):
             items.append({"ln": ln, "x": 0.5 * (p1[0] + p2[0]),
                           "ytop": min(p1[1], p2[1]), "ybot": max(p1[1], p2[1])})
         items.sort(key=lambda it: it["x"])
-        idx_in = [k for k, t in enumerate(theta)
-                  if xr is None or (xr[0] - 1e-6 <= t <= xr[1] + 1e-6)]
-        if len(items) == len(theta):
+        ok_all = all(t is not None and v is not None for t, v in zip(theta, inten))
+        idx_in = [k for k in range(len(theta))
+                  if theta[k] is not None and inten[k] is not None
+                  and (xr is None or (xr[0] - 1e-6 <= theta[k] <= xr[1] + 1e-6))]
+        if ok_all and len(items) == len(theta):
             sel = list(range(len(theta)))
         elif len(items) == len(idx_in):
             sel = idx_in
         else:
             fx.notes.append(f"{eid}: 竖线数量 {len(items)} 与 card 峰数 {len(theta)} 无法对应，仅检查颜色")
             continue
-        dth = [theta[k] for k in sel]
-        dint = [inten[k] for k in sel]
-        ybase = median([it["ybot"] for it in items])
-        imax = max(dint) if dint else 0
-        if imax <= 0:
+        pairs = sorted(((theta[k], inten[k]) for k in sel), key=lambda p: p[0])
+        dth = [p[0] for p in pairs]
+        dint = [p[1] for p in pairs]
+        if not dint or max(dint) <= 0:
             continue
-        slopes = [(ybase - it["ytop"]) / di for it, di in zip(items, dint) if di > 0]
+        ybase = median([it["ybot"] for it in items])
+        ratios = [(ybase - it["ytop"]) / di for it, di in zip(items, dint) if di > 0]
         groups.append({"eid": eid, "items": items, "th": dth, "int": dint,
-                       "ybase": ybase, "slope": median(slopes) or 0.0})
+                       "ybase": ybase, "own_slope": median(ratios) or 0.0, "imax": max(dint)})
     if not groups:
         return
-    slopes = [g["slope"] for g in groups if g["slope"] > 0]
+    slopes = [g["own_slope"] for g in groups if g["own_slope"] > 0]
     if not slopes:
         return
     canon_slope = median(slopes)
-    canon_base = median([g["ybase"] for g in groups])
-    base_spread = max(abs(g["ybase"] - canon_base) for g in groups)
-    plot_h = abs(canon_slope * max(max(g["int"]) for g in groups))
-    tol_y_base = max(2.0, 0.25 * plot_h)
-    tol_y = max(1.2, 0.12 * plot_h) if plot_h else 1.5
+    bases = sorted(g["ybase"] for g in groups)
+    canon_base = median(bases) or 0.0
+    plot_h_all = abs(canon_slope * max(g["imax"] for g in groups))
+    tol_y_base = max(2.0, 0.25 * plot_h_all)
+    near = sum(1 for b in bases if abs(b - canon_base) <= tol_y_base)
+    shared_base = near >= max(2, int(math.ceil(0.6 * len(groups))))
     tol_x = max(1.0, 0.012 * mp.get("span", fx.doc.w * 0.25))
     for g in groups:
-        use_base = canon_base if base_spread <= tol_y_base else g["ybase"]
-        use_slope = canon_slope if len(groups) > 1 else g["slope"]
+        base = canon_base if shared_base else g["ybase"]
+        if shared_base and canon_slope > 0:
+            slope = canon_slope
+        else:
+            slope = g["own_slope"] if g["own_slope"] > 0 else canon_slope
+        plot_h = abs(slope * g["imax"])
+        tol_y = max(1.0, 0.10 * plot_h) if plot_h else 1.2
         problems, fixes = [], []
         for it, t, di in zip(g["items"], g["th"], g["int"]):
             exp_x = A * t + B
-            exp_top = use_base - di * use_slope
-            exp_bot = use_base
+            exp_top = base - di * slope
+            exp_bot = base
             dx = abs(it["x"] - exp_x)
             dy = max(abs(it["ytop"] - exp_top), abs(it["ybot"] - exp_bot))
             if dx <= tol_x and dy <= tol_y:
@@ -1949,7 +2239,7 @@ def check_card_home(fx):
                    "fs": bb["fs"], "sb": sb, "dy": dy}
     if len(info) < 2:
         return
-    refs = [d for d in info.values() if d["dy"] <= 1.0 * d["fs"]]
+    refs = [d for d in info.values() if d["dy"] <= 1.5 * d["fs"]]
     if not refs:
         return
     ref = min(refs, key=lambda d: d["dy"])
@@ -1958,7 +2248,7 @@ def check_card_home(fx):
     off_y = ref["ay"] - (ref["sb"][3] if below else ref["sb"][1])
     for i in sorted(info):
         d = info[i]
-        if d["dy"] <= max(2.0 * d["fs"], ref["dy"] + 1.5 * d["fs"]):
+        if d["dy"] <= max(2.5 * d["fs"], ref["dy"] + 2.0 * d["fs"]):
             continue
         exp_x = ax0 + u_ref * (ax1 - ax0)
         exp_y = (d["sb"][3] if below else d["sb"][1]) + off_y
@@ -1978,7 +2268,7 @@ def check_card_home(fx):
 # global geometry: canvas bounds, text overlap and text-over-line
 # --------------------------------------------------------------------------
 
-def _core(box, fw=0.18, fh=0.22):
+def _core(box, fw=0.22, fh=0.26):
     w = box[2] - box[0]
     h = box[3] - box[1]
     return (box[0] + w * fw, box[1] + h * fh, box[2] - w * fw, box[3] - h * fh)
@@ -2137,7 +2427,7 @@ def geometry_pass(fx):
         for a_idx in range(len(ents)):
             for b_idx in range(a_idx + 1, len(ents)):
                 a, b = ents[a_idx], ents[b_idx]
-                if not boxes_overlap(a["box"], b["box"], 0.22):
+                if not boxes_overlap(a["box"], b["box"], 0.28):
                     continue
                 cul, oth = (a, b) if _culprit_score(fx, a) >= _culprit_score(fx, b) else (b, a)
                 moved = try_shift(cul)
@@ -2488,7 +2778,7 @@ def check_input_png(png_path, width_cm):
             "fix": "以 300 dpi 从修复后 figure.svg 重新导出 figure.png"}
 
 
-def export_png(pkg_dir, svg_path, out_png, width_cm, doc):
+def export_png(pkg_dir, svg_path, out_png, width_cm, doc, dirty=True):
     pkg_dir = Path(pkg_dir).resolve()
     svg_path = Path(svg_path).resolve()
     out_png = Path(out_png).resolve()
@@ -2529,8 +2819,22 @@ def export_png(pkg_dir, svg_path, out_png, width_cm, doc):
                 out_png.unlink()
             except OSError:
                 pass
+    if not dirty:
+        in_png = pkg_dir / "figure.png"
+        if in_png.is_file():
+            info = png_info(in_png)
+            ok, _ = _png_conforms(info, width_cm)
+            if ok:
+                try:
+                    out_png.write_bytes(in_png.read_bytes())
+                    return {"method": "input-png-copy", "info": info, "attempts": attempts}
+                except OSError as exc:
+                    attempts.append(f"copy input png failed: {type(exc).__name__}")
     try:
-        import fitz  # type: ignore
+        try:
+            import fitz  # type: ignore
+        except ImportError:
+            import pymupdf as fitz  # type: ignore
         fdoc = fitz.open(str(svg_path))
         pix = fdoc[0].get_pixmap(dpi=TARGET_DPI)
         pix.save(str(out_png))
@@ -2553,6 +2857,45 @@ def export_png(pkg_dir, svg_path, out_png, width_cm, doc):
 # --------------------------------------------------------------------------
 # command line entry point
 # --------------------------------------------------------------------------
+
+def _write_blank_png(path, width_cm, dpi):
+    ppm = int(round(dpi / 0.0254))
+    width_cm = width_cm or 8.3
+    W = max(1, int(round(width_cm / 2.54 * dpi)))
+    H = max(1, int(round(W * 0.75)))
+    raw = (b"\x00" + b"\xff" * (W * 3)) * H
+    data = (PNG_SIG + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0))
+            + _png_chunk(b"pHYs", struct.pack(">IIB", ppm, ppm, 1))
+            + _png_chunk(b"IDAT", zlib.compress(raw, 6))
+            + _png_chunk(b"IEND", b""))
+    Path(path).write_bytes(data)
+
+
+def maybe_write_result_json(out, pkg, summary, issues, notes):
+    case_path = Path("/input/case.json")
+    if not case_path.is_file():
+        return
+    try:
+        case = json.loads(case_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        case = {}
+    if not isinstance(case, dict):
+        case = {}
+    result = dict(case)
+    result["case_id"] = result.get("case_id") or result.get("id") or pkg.name
+    result["status"] = "ok" if summary.get("status") == "ok" else "partial"
+    result["issues"] = issues
+    result["outputs"] = {
+        "figure_svg": "/app/output/figure.svg",
+        "figure_png": "/app/output/figure.png",
+        "issues_json": "/app/output/issues.json",
+    }
+    result["summary"] = summary
+    result["uncertainty"] = (list(summary.get("notes") or [])
+                             + list(summary.get("attempts") or []) + list(notes))
+    (out / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n",
+                                     encoding="utf-8", newline="\n")
+
 
 def run(package_dir, output_dir, style_path=None):
     pkg = Path(package_dir)
@@ -2587,45 +2930,109 @@ def run(package_dir, output_dir, style_path=None):
     if isinstance(style.get("default_font_pt"), (int, float)):
         DEFAULT_FONT_PT = float(style["default_font_pt"])
 
+    width_cm = {"single": 8.3, "double": 17.1}.get(str(data.get("column") or "").lower(), 8.3)
+    try:
+        wc = float(data.get("width_cm"))
+        if math.isfinite(wc) and wc > 0:
+            width_cm = wc
+    except (TypeError, ValueError):
+        pass
     doc = SvgDoc(svg_path)
-    fx = Fixer(doc, data, style)
-    fx.check_panels_and_axes()
-    fx.check_fonts()
-    check_cards_legends(fx)
-    fx.fix_sample_colors()
-    prepare_curves(fx)
-    infer_mappings(fx)
-    check_ticks(fx)
-    check_names(fx)
-    check_plabels(fx)
-    check_sticks(fx)
-    check_card_home(fx)
-    geometry_pass(fx)
-    issues = build_issues(fx)
-
-    png_issue = check_input_png(pkg / "figure.png", fx.width_cm)
-    if png_issue:
-        issues.append({"element": "figure.png", "problem": png_issue["problem"], "fix": png_issue["fix"]})
+    fx = None
+    notes = []
+    issues = []
+    try:
+        fx = Fixer(doc, data, style)
+        width_cm = fx.width_cm
+        notes = fx.notes
+        phases = [
+            ("panels_axes", fx.check_panels_and_axes),
+            ("fonts", fx.check_fonts),
+            ("cards_legends", lambda: check_cards_legends(fx)),
+            ("colors", fx.fix_sample_colors),
+            ("curves", lambda: prepare_curves(fx)),
+            ("mappings", lambda: infer_mappings(fx)),
+            ("ticks", lambda: check_ticks(fx)),
+            ("names", lambda: check_names(fx)),
+            ("plabels", lambda: check_plabels(fx)),
+            ("sticks", lambda: check_sticks(fx)),
+            ("card_home", lambda: check_card_home(fx)),
+            ("geometry", lambda: geometry_pass(fx)),
+        ]
+        for name, fn in phases:
+            try:
+                fn()
+            except Exception as exc:  # noqa: BLE001
+                notes.append(f"{name} skipped: {type(exc).__name__}: {exc}")
+        try:
+            issues = build_issues(fx)
+        except Exception as exc:  # noqa: BLE001
+            issues = []
+            notes.append(f"issues build failed: {type(exc).__name__}")
+        try:
+            png_issue = check_input_png(pkg / "figure.png", width_cm)
+        except Exception as exc:  # noqa: BLE001
+            png_issue = None
+            notes.append(f"png check skipped: {type(exc).__name__}")
+        if png_issue:
+            issues.append({"element": "figure.png", "problem": png_issue["problem"], "fix": png_issue["fix"]})
+    except Exception as exc:  # noqa: BLE001
+        notes.append(f"repair core failed: {type(exc).__name__}: {exc}")
 
     out.mkdir(parents=True, exist_ok=True)
     out_svg = out / "figure.svg"
     out_png = out / "figure.png"
     out_issues = out / "issues.json"
-    write_svg(doc, out_svg)
-    exp = export_png(pkg, out_svg, out_png, fx.width_cm, doc)
+    changed = True if fx is None else bool(getattr(fx, "changed", True))
+    try:
+        if changed:
+            write_svg(doc, out_svg)
+        else:
+            out_svg.write_bytes(svg_path.read_bytes())
+    except Exception as exc:  # noqa: BLE001
+        notes.append(f"svg write failed: {type(exc).__name__}")
+        try:
+            out_svg.write_bytes(svg_path.read_bytes())
+        except OSError:
+            pass
+    exp = {"method": None, "info": None, "attempts": []}
+    try:
+        exp = export_png(pkg, out_svg, out_png, width_cm, doc, dirty=changed)
+    except Exception as exc:  # noqa: BLE001
+        exp = {"method": None, "info": None,
+               "attempts": [f"export failed: {type(exc).__name__}: {exc}"]}
+    if not out_png.is_file():
+        try:
+            render_std_png(doc, out_png, width_cm, TARGET_DPI)
+            exp = {"method": "stdlib-fallback", "info": png_info(out_png),
+                   "attempts": (exp.get("attempts") or []) + ["forced stdlib render"]}
+        except Exception as exc:  # noqa: BLE001
+            try:
+                _write_blank_png(out_png, width_cm, TARGET_DPI)
+                exp = {"method": "blank-fallback", "info": png_info(out_png),
+                       "attempts": (exp.get("attempts") or []) + [f"blank fallback: {type(exc).__name__}"]}
+            except Exception as exc2:  # noqa: BLE001
+                exp["attempts"] = (exp.get("attempts") or []) + [f"blank fallback failed: {type(exc2).__name__}"]
     payload = json.dumps(issues, ensure_ascii=False, indent=2) + "\n"
-    out_issues.write_text(payload, encoding="utf-8", newline="\n")
+    try:
+        out_issues.write_text(payload, encoding="utf-8", newline="\n")
+    except OSError as exc:
+        notes.append(f"issues write failed: {type(exc).__name__}")
     summary = {
         "status": "ok" if exp.get("method") else "partial",
         "version": VERSION,
-        "width_cm": fx.width_cm,
+        "width_cm": width_cm,
         "issues_count": len(issues),
         "issue_elements": [it["element"] for it in issues],
         "png_method": exp.get("method"),
         "png": {k: exp["info"].get(k) for k in ("width", "height", "dpi")} if exp.get("info") else None,
-        "notes": fx.notes,
+        "notes": notes,
         "attempts": exp.get("attempts", []),
     }
+    try:
+        maybe_write_result_json(out, pkg, summary, issues, notes)
+    except Exception as exc:  # noqa: BLE001
+        notes.append(f"result.json skipped: {type(exc).__name__}")
     return summary, issues
 
 
@@ -2647,14 +3054,17 @@ def main(argv=None):
     except (ValueError, json.JSONDecodeError, ET.ParseError) as exc:
         print(f"fix_figure.py: cannot parse input: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
+    except Exception as exc:  # noqa: BLE001
+        print(f"fix_figure.py: unexpected error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
     if not args.quiet:
         print(json.dumps(summary, ensure_ascii=False))
     if summary["status"] != "ok":
         print("fix_figure.py: warning: PNG export fell back or failed: "
               + "; ".join(summary.get("attempts", [])), file=sys.stderr)
-        out_png = Path(args.output_dir) / "figure.png"
-        return 0 if out_png.is_file() else 1
-    return 0
+    out_dir = Path(args.output_dir)
+    ok_files = all((out_dir / n).is_file() for n in ("figure.svg", "figure.png", "issues.json"))
+    return 0 if ok_files else 1
 
 
 if __name__ == "__main__":

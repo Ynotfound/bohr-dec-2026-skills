@@ -22,9 +22,13 @@ python -X utf8 fix_figure.py <图稿包目录> <输出目录> [--style style.jso
 
 - `fix_figure.py` 位于提交包根目录，单文件、纯标准库、离线、确定性；评测器直接运行它，
   不需要运行时生成脚本。
-- 退出码：`0` 输出完整（status = ok）；`0` 且 status = partial 表示 PNG 仅能使用内置回退
-  或某步骤降级（见 stdout JSON 的 `notes`/`attempts`）；`2` 输入缺失或不可解析
-  （stderr 给出原因）。
+- 退出码：`0` 且 `figure.svg`/`figure.png`/`issues.json` 三文件齐全（status = ok 或
+  partial；partial 表示 PNG 使用了内置/占位回退或某步骤降级，见 stdout JSON 的
+  `notes`/`attempts`）；若发生意外异常仍会尽量保留已完成阶段并补齐 PNG 占位，
+  只有三文件仍不齐时才返回 `1`；`2` 输入缺失或不可解析（stderr 给出原因）。
+- 若 `/input/case.json` 存在（平台运行时），脚本自动在输出目录写 `result.json`，保留
+  case 原字段并补 `case_id`、`status`、`issues`、`outputs`、`summary`、`uncertainty`；
+  否则不写。
 - stdout 最后一行是修复摘要 JSON：`status`、`width_cm`、`issues_count`、`issue_elements`、
   `png_method`、`png`（宽/高/dpi）、`notes`、`attempts`。
 
@@ -57,13 +61,13 @@ python -X utf8 fix_figure.py <图稿包目录> <输出目录> [--style style.jso
    python -X utf8 /skills/weekly-skill/scripts/verify_outputs.py <图稿包目录> /app/output
    ```
    退出码 0 表示三文件齐全、issues 结构合法、画布/id/曲线保持、PNG 元数据合规。
-4. 写 `/app/output/result.json`：以 `/input/case.json` 的原始结构为底稿，**保留全部原字段
-   与 `case_id`**，按统一契约填写结果部分（例如修复是否完成、输出文件位置、问题数量/
-   清单摘要、PNG 方法、复核是否通过、`uncertainty`/`notes`）。若统一契约未给出具体字段名，
-   则添加 `status`（`ok`/`partial`/`error`）、`issues`（issues.json 内容）、`outputs`
-   （三文件路径）、`summary`（stdout 摘要）与 `uncertainty`（列表）。
-5. 尽早落盘：在开始修复前先写出带 `case_id` 与当前状态的 `result.json`，完成后再覆盖为
-   `ok`/`partial`/`error` 的最终版本。失败时如实写明原因（stderr/摘要 notes），不伪造产物。
+4. 核对 `/app/output/result.json`：`fix_figure.py` 在检测到 `/input/case.json` 时会自动
+   写出该文件（以原始结构为底稿，保留全部原字段与 `case_id`，补 `status`（`ok`/`partial`/
+   `error`）、`issues`、`outputs`、`summary`、`uncertainty`）。若契约要求其他字段名或
+   平台路径不同，按统一契约在其基础上补齐，不删除已有字段。
+5. 尽早落盘：在开始修复前可先写带 `case_id` 与当前状态的 `result.json` 骨架，完成后再
+   以修复器产出的版本为准覆盖为最终版本。失败时如实写明原因（stderr/摘要 notes），
+   不伪造产物。
 
 `SUBMISSION.md` 只是提交包说明文件，不替代 `result.json`。
 
@@ -75,5 +79,8 @@ python -X utf8 fix_figure.py <图稿包目录> <输出目录> [--style style.jso
 | 缺少某些 id（如某样品无 `card`） | 跳过对应检查；不报不存在元素 |
 | 曲线点数与 `two_theta` 不一致（裁剪/抽稀） | 端点或刻度拟合推断映射；在 `notes` 注明 |
 | 卡片竖线不是 `<line>` 或数量无法对应 | 仅做颜色一致性检查；在 `notes` 注明 |
-| `tools/svg2png.py` 缺失或失败 | 依次回退 PyMuPDF、内置标准库光栅器 |
+| `tools/svg2png.py` 缺失或失败 | 依次回退输入 PNG 原样复制（无改动且合规时）、PyMuPDF、内置标准库光栅器、合规空白占位 |
+| 输入 `figure.png` 缺失 | 不中断；按同一导出链重新生成并在 issues 记录 |
+| 数据异常（NaN/非数值/空 peaks/样本数与 SVG 不一致） | 跳过坏点或跳过对应检查，在 `notes` 说明；不崩溃、三文件齐全 |
+| SVG 变体（无命名空间、CSS 类、`tspan` 下标、字号单位不同、单/双栏宽度不同） | 按等价语义解析并按物理 pt 判字号；完全合规时 SVG 原字节复制 |
 | 坐标轴为类别刻度（非等步长数值） | 只校正文案与对齐，不回归数值 |

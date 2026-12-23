@@ -22,7 +22,7 @@ description: "XRD 双面板图稿自查与修复：按 data.json 自动核对样
 
 | 路径 | 作用 |
 |---|---|
-| `fix_figure.py` | **可执行入口**（单文件、纯标准库、离线、确定性）。评测器直接运行它，无需运行时写脚本 |
+| `fix_figure.py` | **可执行入口**（单文件、纯标准库、离线、确定性，v1.1.0；共识式几何/配色/刻度判定 + 分阶段降级，异常数据也能保证三文件齐全）。评测器直接运行它，无需运行时写脚本 |
 | `scripts/verify_outputs.py` | 独立复核器：三文件齐全、issues 契约、画布/id/曲线保持、PNG dpi 与宽度 |
 | `scripts/demo_pack.py` | 自造合成图稿包生成器 + 缺陷注入（虚构数据，仅演示/自测） |
 | `scripts/demo_bench.py` | 离线基准：逐例修复、独立验收、幂等/确定性、朴素基线对照 |
@@ -45,9 +45,11 @@ description: "XRD 双面板图稿自查与修复：按 data.json 自动核对样
    ```
    python -X utf8 /skills/weekly-skill/fix_figure.py <图稿包目录> /app/output
    ```
-   退出码 0 表示三文件已生成；stdout 最后一行为修复摘要 JSON（`status`、`issues_count`、
+   退出码 0 表示三文件已生成（`status=ok/partial`；partial 表示 PNG 走了回退/占位，见
+   `notes`/`attempts`）；stdout 最后一行为修复摘要 JSON（`status`、`issues_count`、
    `issue_elements`、`png_method`、`png`、`notes`、`attempts`）。退出码 2 表示输入缺失/不可
-   解析（读 stderr，把原因写入 result.json，状态设为 error）。
+   解析（读 stderr，把原因写入 result.json，状态设为 error）；其他内部异常降级后若三文件
+   仍不齐返回 1。
    若实际安装路径不是 `/skills/weekly-skill`，用本文件所在目录定位脚本，不要复制/改写逻辑。
 3. **复核**：
    ```
@@ -55,23 +57,23 @@ description: "XRD 双面板图稿自查与修复：按 data.json 自动核对样
    ```
    退出码 0 表示产物的契约不变量全部通过；非 0 时把 stderr/JSON 中的错误如实写入
    `result.json` 的 `uncertainty`/`notes`，必要时重跑步骤 2。
-4. **写 result.json**：以 `/input/case.json` 的原始结构为底稿，保留所有原字段与 `case_id`，
-   按统一契约填入结果部分（若契约未规定具体字段名，则补 `status`、`issues`
+4. **核对 result.json**：若 `/input/case.json` 存在，`fix_figure.py` 已自动在输出目录写出
+   `result.json`（以原始结构为底稿，保留所有原字段与 `case_id`，补 `status`、`issues`
    （issues.json 内容）、`outputs`（三个文件路径）、`summary`（修复摘要）与 `uncertainty`）。
-   不伪造任何未实际执行的检查或产物。
+   检查并按其要求补齐字段；不伪造任何未实际执行的检查或产物。
 
 ## 修复规则速查
 
 | 类别 | 判定 | 修复 |
 |---|---|---|
 | 文案 | `name-i`/`legend-i` ← `samples[i-1].name`；`card-i` ← `card.name`；`plabel-i-j` ← `peaks[j-1]` 1 位小数；`panel-*` ← `(a)`/`(b)`；轴标题含 `θ/deg/°`、`intens` | 改文本为数据/规范值 |
-| 化学式排版 | 元素+计量数 token（≥2 元素且含数字）计量数须为下标；`PDF#...` 不可下标；按逐字符 normal/sub/super 样式比较 | 规范渲染为 Unicode 下标（如 `Co₉S₈`、`CoS₂ PDF#99-0102`） |
-| 字号 | `<text>` 字号须在 6–8 pt（下标可更小） | 改为合规字号中位数（默认 7 pt） |
-| 配色 | 同一样品在曲线 (a)/(b)、样品名、图例、图例句柄、卡片、竖线颜色一致；刻度/轴标题/分图编号族内统一 | 按多数投票得到的样品目标色/族色改写 |
-| 位置 | 样品名右对齐贴齐 (a) 曲线右端上方固定间距；峰位标签居中于峰顶正上方固定间距；刻度位置与曲线映射一致；卡片名称贴近自身竖线 | 按锚点与学习中位间距归位 |
-| 竖线 | 与 `card.two_theta/intensity` 的映射 x、基线、相对高度一致 | 保留局部坐标系重写端点 |
-| 几何 | 文本不得超出画布、压线（曲线/竖线/图例句柄）、压字 | 最小步长搜索最近无冲突位置 |
-| PNG | ≥300 dpi、含 `pHYs`、`width/dpi×2.54 == width_cm` | 从修复后 SVG 经包内 `tools/svg2png.py` 重导；必要时重写 `pHYs` 或回退 PyMuPDF/内置光栅器 |
+| 化学式排版 | 元素+计量数 token（≥2 元素且含数字）计量数须为下标；`PDF#...` 不可下标；`tspan` 的 `baseline-shift`/`dy`/更小 `font-size` 与 Unicode 上下标均可作下标线索；按逐字符 normal/sub/super 样式比较，忽略空白/破折号差异 | 规范渲染为 Unicode 下标（如 `Co₉S₈`、`CoS₂ PDF#99-0102`、`6H₂O`） |
+| 字号 | `<text>` 物理字号须在 6–8 pt（±0.06；下标可更小）。`pt` 原值、`px`×0.75、无单位数值×`width_cm/viewBox宽` | 按合法字号中位数（默认 7 pt）写回并保持原单位风格 |
+| 配色 | 同一样品在曲线 (a)/(b)、样品名、图例、图例句柄、卡片、竖线颜色一致；刻度/轴标题/分图编号族内统一。按角色族取众数（≥2 才改离群），全族一致跳过 | 按加权投票得到的样品目标色/族色改写 |
+| 位置 | 样品名/峰位标签按面板内多数锚点约定 + 中位偏移/间距（±3×MAD）判定；刻度位置与曲线映射一致并吸收整组偏移；卡片名称贴近自身竖线 | 按多数锚点与共识间距归位，只改超差项 |
+| 竖线 | 与 `card.two_theta/intensity` 的映射 x、基线、相对高度一致；各样品可各自斜率，多数共享基线时才用统一基线 | 保留局部坐标系重写端点 |
+| 几何 | 文本不得超出画布、压线（曲线/竖线/图例句柄）、压字（核心框 x22%/y26%，重叠阈值 34%/30%） | 最小步长搜索最近无冲突位置 |
+| PNG | ≥300 dpi、含 `pHYs`、`width/dpi×2.54 == width_cm` | 无改动且输入合规时原字节复制；否则从修复后 SVG 经包内 `tools/svg2png.py` 重导，再依次回退 `pHYs` 归一/PyMuPDF/内置光栅器/合规占位 |
 
 不检查、不改动：实验曲线 `d` 数据与位置、画布尺寸、任意 id 的增删、未知 id 元素、
 未涉及的文本内容。
@@ -100,15 +102,17 @@ python -B scripts/demo_bench.py
 
 - `fix_figure.py <包> <输出> [--style style.json] [--quiet]`；也可把 `style.json` 放在
   图稿包内。支持 `dpi`(≥300)、`font_min_pt`、`font_max_pt`、`default_font_pt`。
-- 单案例离线运行时间通常 1–3 秒（120 秒限额内），仅用 Python 标准库；PNG 回退链按
-  “包内 `tools/svg2png.py` → `pHYs` 归一 → PyMuPDF → 内置标准库光栅器”执行。
+- 单案例离线运行时间通常 1–3 秒（120 秒限额内），仅用 Python 标准库；PNG 导出链按
+  “无改动且输入合规：原字节复制 → 包内 `tools/svg2png.py` → `pHYs` 归一 → PyMuPDF →
+  内置标准库光栅器 → 合规空白占位”执行。SVG 无缺陷时原字节复制，不重排文件。
 
 ## 异常与限制
 
 - 缺 `data.json`/`figure.svg` 或解析失败：退出码 2 并给出可读原因，不写半成品。
-- 缺某 id（如无 `card` 的样品）：跳过相关检查，不误报不存在元素。
-- 曲线被裁剪/抽稀：用端点或刻度拟合映射并在摘要 `notes` 说明；卡片竖线非 `<line>` 或
-  数量无法对应时只检查颜色并注明。
+- 缺某 id（如无 `card` 的样品）或 `tools/svg2png.py`、缺 `figure.png`：跳过或降级，不误报、
+  不崩溃；三文件最终补齐。
+- 数据异常（NaN/非数值/空 peaks/样本数不一致）与曲线裁剪/抽稀：跳过坏点或退化拟合，在
+  摘要 `notes` 说明；卡片竖线非 `<line>` 或数量无法对应时只检查颜色并注明。
 - 仅适用于题面 id 约定的双面板模板；非常规排版（例如卡片远离竖线且所有样品都远离）
-  只做兜底几何微移；内置标准库 PNG 光栅器仅作最后回退（字形简化，尺寸与 dpi 正确）。
+  只做兜底几何微移；内置标准库 PNG 光栅器与空白占位仅作最后回退（尺寸与 dpi 正确）。
 - 包内不含任何账号、令牌、密码或 API Key。

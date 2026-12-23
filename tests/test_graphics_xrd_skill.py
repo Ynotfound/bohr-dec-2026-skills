@@ -39,6 +39,40 @@ def _tag(el):
     return el.tag.split("}")[-1] if isinstance(el.tag, str) else ""
 
 
+def _text_el_of(root, eid):
+    byid = {el.get("id"): el for el in root.iter() if el.get("id")}
+    el = byid[eid]
+    return el if _tag(el) == "text" else next(d for d in el.iter() if _tag(d) == "text")
+
+
+def _edit_svg(svg_path, fn):
+    ET.register_namespace("", "http://www.w3.org/2000/svg")
+    root = ET.parse(svg_path).getroot()
+    fn(root)
+    ET.ElementTree(root).write(svg_path, encoding="utf-8", xml_declaration=True)
+
+
+def _alt_cleanify_svg(svg_path):
+    """Rewrite a clean single3 SVG into an alternate-but-valid template style."""
+    def alter(root):
+        byid = {el.get("id"): el for el in root.iter() if el.get("id")}
+        for i in (1, 2, 3):
+            te = _text_el_of(root, f"name-{i}")
+            te.set("x", str(float(te.get("x")) - 3.0))
+        for i in (1, 2, 3):
+            if f"legend-{i}" in byid:
+                _text_el_of(root, f"legend-{i}").set("fill", "#000000")
+            if f"card-{i}" in byid:
+                _text_el_of(root, f"card-{i}").set("fill", "#000000")
+        for el in root.iter():
+            eid = el.get("id") or ""
+            if _tag(el) == "text" and eid.startswith("xtick-"):
+                el.set("text-anchor", "start")
+            if _tag(el) == "text" and eid.startswith("plabel-"):
+                el.set("y", str(float(el.get("y")) + 1.5))
+    _edit_svg(svg_path, alter)
+
+
 def _ids(svg_path):
     root = ET.parse(svg_path).getroot()
     return {el.get("id"): el for el in root.iter() if el.get("id")}
@@ -364,19 +398,20 @@ class GraphicsXrdSkillTest(unittest.TestCase):
     def test_23_stdlib_png_fallback_without_tool_or_fitz(self):
         pkg = self.tmp / "notool_pkg"
         shutil.rmtree(pkg, ignore_errors=True)
-        shutil.copytree(self.case("single3", [])["pkg"], pkg)
+        demo_pack.build_package(pkg, "single3", ["font_big"])
         shutil.rmtree(pkg / "tools", ignore_errors=True)
         out = self.tmp / "notool_out"
         shutil.rmtree(out, ignore_errors=True)
         code = (
             "import json, sys\n"
             "sys.modules['fitz'] = None\n"
+            "sys.modules['pymupdf'] = None\n"
             f"sys.path.insert(0, {str(SKILL)!r})\n"
             "import fix_figure\n"
             f"summary, issues = fix_figure.run({str(pkg)!r}, {str(out)!r})\n"
             f"sys.path.insert(0, {str(SCRIPTS)!r})\n"
             "import verify_outputs\n"
-            f"rep = verify_outputs.verify({str(pkg)!r}, {str(out)!r})\n"
+            f"rep = verify_outputs.verify({str(pkg)!r}, {str(out)!r}, expect_elements={{'card-1'}})\n"
             "print(json.dumps({'method': summary['png_method'], 'ok': rep['ok'],"
             " 'errors': rep['errors'], 'issues': issues}))\n"
         )
@@ -385,7 +420,7 @@ class GraphicsXrdSkillTest(unittest.TestCase):
         self.assertEqual(cp.returncode, 0, cp.stderr[-500:])
         data = json.loads(cp.stdout.strip().splitlines()[-1])
         self.assertEqual(data["method"], "stdlib-fallback")
-        self.assertEqual(data["issues"], [])
+        self.assertEqual([i["element"] for i in data["issues"]], ["card-1"])
         self.assertTrue(data["ok"], data["errors"])
 
     def test_24_translated_stage_group_variant(self):
@@ -432,6 +467,164 @@ class GraphicsXrdSkillTest(unittest.TestCase):
                                     expect_elements={"xtick-a3"})
         self.assertFalse(rep["ok"])
         self.assertTrue(any("curve-a1" in e for e in rep["errors"]), rep["errors"])
+
+    # ---------- alternate template conventions / adversarial inputs ----------
+
+    def test_26_alternate_conventions_clean_no_false_positives(self):
+        pkg = self.tmp / "alt_clean"
+        out = self.tmp / "alt_clean_out"
+        demo_pack.build_package(pkg, "single3", [])
+        _alt_cleanify_svg(pkg / "figure.svg")
+        before = (pkg / "figure.svg").read_bytes()
+        rc, summ, issues, err = _run_fix(pkg, out)
+        self.assertEqual(rc, 0, err[-400:])
+        self.assertEqual(issues, [])
+        self.assertEqual((out / "figure.svg").read_bytes(), before)
+        rep = verify_outputs.verify(pkg, out)
+        self.assertTrue(rep["ok"], rep["errors"])
+
+    def test_27_alternate_conventions_faults_detected(self):
+        refp = self.tmp / "alt_ref_pkg"
+        refo = self.tmp / "alt_ref_out"
+        demo_pack.build_package(refp, "single3", [])
+        _alt_cleanify_svg(refp / "figure.svg")
+        rc, _, issues, err = _run_fix(refp, refo)
+        self.assertEqual(rc, 0, err[-400:])
+        self.assertEqual(issues, [])
+        pkg = self.tmp / "alt_fault_pkg"
+        out = self.tmp / "alt_fault_out"
+        faults = ["name_pos", "plabel_pos", "tick_pos", "tick_text", "sticks_pos", "font_big"]
+        demo_pack.build_package(pkg, "single3", faults)
+        _alt_cleanify_svg(pkg / "figure.svg")
+        rc2, _, issues2, err2 = _run_fix(pkg, out)
+        self.assertEqual(rc2, 0, err2[-400:])
+        want = sorted(_expected(faults))
+        self.assertEqual(sorted(i["element"] for i in issues2), want)
+        rep = verify_outputs.verify(pkg, out, ref_svg=refo / "figure.svg",
+                                    expect_elements=set(want))
+        self.assertTrue(rep["ok"], rep["errors"])
+
+    def test_28_heterogeneous_card_scale_not_flagged(self):
+        pkg = self.tmp / "hscale_pkg"
+        out = self.tmp / "hscale_out"
+        demo_pack.build_package(pkg, "double4", [])
+        dp = pkg / "data.json"
+        data = json.loads(dp.read_text(encoding="utf-8"))
+        data["samples"][1]["card"]["intensity"] = [v * 0.8 for v in data["samples"][1]["card"]["intensity"]]
+        dp.write_text(json.dumps(data), encoding="utf-8")
+
+        def rescale(root):
+            grp = next(el for el in root.iter() if el.get("id") == "sticks-2")
+            lines = [d for d in grp.iter() if _tag(d) == "line"]
+            bots = [max(float(l.get("y1")), float(l.get("y2"))) for l in lines]
+            base = sorted(bots)[len(bots) // 2]
+            for l in lines:
+                y1, y2 = float(l.get("y1")), float(l.get("y2"))
+                top = min(y1, y2)
+                nt = base - (base - top) * 0.8
+                if y1 <= y2:
+                    l.set("y1", f"{nt:.3f}")
+                    l.set("y2", f"{base:.3f}")
+                else:
+                    l.set("y1", f"{base:.3f}")
+                    l.set("y2", f"{nt:.3f}")
+        _edit_svg(pkg / "figure.svg", rescale)
+        rc, summ, issues, err = _run_fix(pkg, out)
+        self.assertEqual(rc, 0, err[-400:])
+        self.assertEqual(issues, [])
+
+    def test_29_missing_tool_and_png_fallback(self):
+        pkg = self.tmp / "notool_clean_pkg"
+        out = self.tmp / "notool_clean_out"
+        shutil.rmtree(pkg, ignore_errors=True)
+        shutil.copytree(self.case("single3", [])["pkg"], pkg)
+        shutil.rmtree(pkg / "tools", ignore_errors=True)
+        rc, summ, issues, err = _run_fix(pkg, out)
+        self.assertEqual(rc, 0, err[-400:])
+        self.assertEqual(issues, [])
+        self.assertEqual(summ["png_method"], "input-png-copy")
+        self.assertEqual((out / "figure.png").read_bytes(), (pkg / "figure.png").read_bytes())
+        (pkg / "figure.png").unlink()
+        rc2, summ2, issues2, err2 = _run_fix(pkg, out)
+        self.assertEqual(rc2, 0, err2[-400:])
+        self.assertEqual(issues2, [])
+        self.assertIn(summ2["png_method"], ("pymupdf-fallback", "stdlib-fallback"))
+        self.assertTrue((out / "figure.png").is_file())
+        rep = verify_outputs.verify(pkg, out)
+        self.assertTrue(rep["ok"], rep["errors"])
+
+    def test_30_abnormal_data_does_not_crash(self):
+        pkg = self.tmp / "abnormal_pkg"
+        out = self.tmp / "abnormal_out"
+        demo_pack.build_package(pkg, "double4", [])
+        dp = pkg / "data.json"
+        data = json.loads(dp.read_text(encoding="utf-8"))
+        data["samples"][0]["two_theta"][5] = float("nan")
+        data["samples"][0]["intensity"][5] = float("nan")
+        data["samples"][2]["peaks"] = []
+        data["samples"].pop()
+        dp.write_text(json.dumps(data), encoding="utf-8")
+        rc, summ, issues, err = _run_fix(pkg, out)
+        self.assertEqual(rc, 0, err[-400:])
+        self.assertEqual(issues, [])
+        for name in ("figure.svg", "figure.png", "issues.json"):
+            self.assertTrue((out / name).is_file(), name)
+
+    def test_31_single_sample_scenario_clean(self):
+        demo_pack.SCENARIOS["single1"] = dict(demo_pack.SCENARIOS["single3"])
+        demo_pack.SCENARIOS["single1"]["samples"] = demo_pack.SCENARIOS["single3"]["samples"][:1]
+        pkg = self.tmp / "single1_pkg"
+        out = self.tmp / "single1_out"
+        demo_pack.build_package(pkg, "single1", [])
+        rc, summ, issues, err = _run_fix(pkg, out)
+        self.assertEqual(rc, 0, err[-400:])
+        self.assertEqual(issues, [])
+        rep = verify_outputs.verify(pkg, out)
+        self.assertTrue(rep["ok"], rep["errors"])
+
+    def test_32_card_moved_to_empty_area_restored(self):
+        pkg = self.tmp / "far_card_pkg"
+        out = self.tmp / "far_card_out"
+        demo_pack.build_package(pkg, "single3", [])
+
+        def move_card(root):
+            te = _text_el_of(root, "card-2")
+            te.set("y", str(float(te.get("y")) - 60))
+        _edit_svg(pkg / "figure.svg", move_card)
+        rc, summ, issues, err = _run_fix(pkg, out)
+        self.assertEqual(rc, 0, err[-400:])
+        self.assertEqual([i["element"] for i in issues], ["card-2"])
+        clean = _text_info(self.refs["single3"], "card-2")
+        fixed = _text_info(out / "figure.svg", "card-2")
+        self.assertAlmostEqual(float(clean["x"]), float(fixed["x"]), delta=0.75)
+        self.assertAlmostEqual(float(clean["y"]), float(fixed["y"]), delta=0.75)
+
+    def test_33_namespace_free_and_tspan_subscript_variants(self):
+        pkg = self.tmp / "nsfree_pkg"
+        out = self.tmp / "nsfree_out"
+        demo_pack.build_package(pkg, "single3", [])
+        p = pkg / "figure.svg"
+        t = p.read_text(encoding="utf-8").replace(' xmlns="http://www.w3.org/2000/svg"', "", 1)
+        p.write_text(t, encoding="utf-8")
+        rc, summ, issues, err = _run_fix(pkg, out)
+        self.assertEqual(rc, 0, err[-400:])
+        self.assertEqual(issues, [])
+        self.assertEqual((out / "figure.svg").read_bytes(), p.read_bytes())
+        pkg2 = self.tmp / "tspan_pkg"
+        out2 = self.tmp / "tspan_out"
+        demo_pack.build_package(pkg2, "single3", [])
+        p2 = pkg2 / "figure.svg"
+        t2 = p2.read_text(encoding="utf-8")
+        t2 = t2.replace("Co\u2089S\u2088",
+                        'Co<tspan baseline-shift="sub" font-size="5">9</tspan>'
+                        'S<tspan baseline-shift="sub" font-size="5">8</tspan>', 1)
+        t2 = t2.replace("Co\u2089S\u2088",
+                        'Co<tspan font-size="5" dy="2">9</tspan>'
+                        'S<tspan font-size="5" dy="2">8</tspan>', 1)
+        p2.write_text(t2, encoding="utf-8")
+        rc2, summ2, issues2, err2 = _run_fix(pkg2, out2)
+        self.assertEqual(rc2, 0, err2[-400:])
+        self.assertEqual(issues2, [])
 
 
 if __name__ == "__main__":

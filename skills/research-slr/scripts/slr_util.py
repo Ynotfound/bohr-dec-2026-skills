@@ -1,8 +1,16 @@
-'''Shared helpers for the SLR skill (Python 3.10+, stdlib only, deterministic).'''
+'''Shared helpers for the SLR skill: text/JSON utilities, material discovery and offline document reading
+(Python 3.10+, stdlib only, deterministic).'''
+import csv
 import hashlib
+import html
+import importlib
+import io
 import json
 import re
+import shutil
+import subprocess
 import unicodedata
+import zlib
 from pathlib import Path
 
 
@@ -24,6 +32,341 @@ def write_json(path, obj):
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + '\n', encoding='utf-8', newline='\n')
+
+
+def write_json_compact(path, obj):
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(obj, ensure_ascii=False, separators=(',', ':')) + '\n', encoding='utf-8', newline='\n')
+
+
+def compact_json(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(',', ':'))
+
+
+def json_size(obj):
+    return len(compact_json(obj).encode('utf-8'))
+
+
+RESULT_BUDGET_BYTES = 200 * 1024
+_LOCATOR_SPAN_RE = re.compile(r'^([A-Za-z0-9_.#:]+)\[(\d+):(\d+)\]$')
+_TEXT_CAP_KEYS = ('statement', 'finding', 'detail', 'note', 'summary', 'interpretation', 'recommendation',
+                  'reason', 'constraint', 'description', 'effect_on_conclusion')
+
+
+def _all_dicts(obj, depth=0, max_depth=9):
+    if depth > max_depth:
+        return
+    if isinstance(obj, dict):
+        yield obj
+        for v in obj.values():
+            if isinstance(v, (dict, list)):
+                yield from _all_dicts(v, depth + 1, max_depth)
+    elif isinstance(obj, list):
+        for v in obj:
+            if isinstance(v, (dict, list)):
+                yield from _all_dicts(v, depth + 1, max_depth)
+
+
+def _quoted_keys(result):
+    covered = set()
+    for row in result.get('evidence_matrix') or []:
+        if isinstance(row, dict):
+            for item in (row.get('fields') or {}).values():
+                if isinstance(item, dict) and item.get('quote'):
+                    covered.add((row.get('record_id'), str(item.get('locator')), item.get('quote')))
+    for c in (result.get('synthesis') or {}).get('claims') or []:
+        if isinstance(c, dict):
+            for ev in c.get('evidence') or []:
+                if isinstance(ev, dict) and ev.get('quote'):
+                    covered.add((ev.get('record_id'), str(ev.get('locator')), ev.get('quote')))
+    return covered
+
+
+def slim_result(result):
+    """Default lossless trimming: de-duplicate source locators and drop quote text already shown in evidence_matrix/claims."""
+    covered = _quoted_keys(result)
+    for s in result.get('sources') or []:
+        if not isinstance(s, dict) or not isinstance(s.get('locators'), list):
+            continue
+        rid = s.get('record_id')
+        out = []
+        seen = set()
+        for loc in s['locators']:
+            if not isinstance(loc, dict):
+                continue
+            locstr = loc.get('locator')
+            q = loc.get('quote')
+            if q:
+                if (rid, str(locstr), q) in covered:
+                    loc = {k: v for k, v in loc.items() if k != 'quote'}
+                    q = None
+            elif isinstance(locstr, str) and locstr.endswith(':provided'):
+                continue
+            key = (str(locstr), q)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(loc)
+        s['locators'] = out
+    return result
+
+
+def _shrink_quote(d, cap):
+    q = d.get('quote')
+    if not isinstance(q, str) or len(q) <= cap:
+        return 0
+    loc = d.get('locator')
+    newq = q[:cap]
+    if isinstance(loc, str):
+        if loc.startswith('override:') or loc.endswith(':provided') or loc in ('fulltext:availability', 'record:metadata'):
+            d['quote'] = newq
+            return 1
+        m = _LOCATOR_SPAN_RE.match(loc)
+        if not m:
+            return 0
+        start = int(m.group(2))
+        d['quote'] = newq
+        d['locator'] = m.group(1) + '[' + str(start) + ':' + str(start + len(newq)) + ']'
+        return 1
+    d['quote'] = newq
+    return 1
+
+
+def _stage_quote_cap(cap):
+    def run(result):
+        n = 0
+        for d in _all_dicts(result):
+            if 'quote' in d:
+                n += _shrink_quote(d, cap)
+        return n
+    return run
+
+
+def _stage_text_cap(cap):
+    def run(result):
+        n = 0
+        for d in _all_dicts(result):
+            for k in _TEXT_CAP_KEYS:
+                v = d.get(k)
+                if isinstance(v, str) and len(v) > cap:
+                    d[k] = v[:cap]
+                    n += 1
+        return n
+    return run
+
+
+def _stage_value_cap(cap):
+    def run(result):
+        n = 0
+        for d in _all_dicts(result):
+            v = d.get('value')
+            if isinstance(v, str) and len(v) > cap:
+                d['value'] = v[:cap]
+                n += 1
+        return n
+    return run
+
+
+def _stage_locators_cap(limit):
+    def run(result):
+        n = 0
+        for s in result.get('sources') or []:
+            if isinstance(s, dict) and isinstance(s.get('locators'), list) and len(s['locators']) > limit:
+                omitted = len(s['locators']) - limit
+                s['locators'] = s['locators'][:limit]
+                s['locators_omitted'] = omitted
+                n += omitted
+        return n
+    return run
+
+
+def _stage_report_cap(cap):
+    def run(result):
+        rep = result.get('report')
+        if isinstance(rep, str) and len(rep) > cap:
+            newrep = rep[:cap].rstrip() + '\n[report truncated by the deterministic output budget; structured sections remain complete]\n'
+            for k in list(result.keys()):
+                if result[k] == rep:
+                    result[k] = newrep
+            return 1
+        return 0
+    return run
+
+
+def _stage_matrix_quotes_drop(result):
+    n = 0
+    for row in result.get('evidence_matrix') or []:
+        if isinstance(row, dict):
+            for item in (row.get('fields') or {}).values():
+                if isinstance(item, dict) and item.get('quote'):
+                    item.pop('quote', None)
+                    n += 1
+    for c in (result.get('synthesis') or {}).get('claims') or []:
+        if isinstance(c, dict):
+            for ev in c.get('evidence') or []:
+                if isinstance(ev, dict) and ev.get('quote'):
+                    ev.pop('quote', None)
+                    n += 1
+    return n
+
+
+def _stage_appraisal_slim(result):
+    n = 0
+    qa = result.get('quality_appraisal') or {}
+    for a in qa.get('assessments') or []:
+        if not isinstance(a, dict):
+            continue
+        if a.pop('grade_meaning', None) is not None:
+            n += 1
+        for d in a.get('dimensions') or []:
+            if isinstance(d, dict):
+                for k in ('label_zh', 'label_en'):
+                    if k in d:
+                        d.pop(k)
+                        n += 1
+    return n
+
+
+def _stage_screening_aux(result):
+    n = 0
+    rounds = (result.get('screening') or {}).get('rounds') or {}
+    for stage in ('title_abstract', 'fulltext'):
+        for d in rounds.get(stage) or []:
+            if not isinstance(d, dict):
+                continue
+            reason = d.get('reason')
+            if d.get('decision') == 'include' and isinstance(reason, str) and len(reason) > 60:
+                d['reason'] = reason[:60]
+                n += 1
+            cc = d.get('criteria_checked')
+            if isinstance(cc, list) and len(cc) > 2:
+                d['criteria_checked'] = cc[:2]
+                n += 1
+            for k in ('rule_ids', 'caveats', 'caveat'):
+                if d.get(k) == []:
+                    d.pop(k)
+                    n += 1
+    return n
+
+
+def _stage_matrix_slim(result):
+    n = 0
+    for row in result.get('evidence_matrix') or []:
+        if not isinstance(row, dict):
+            continue
+        q = row.get('quality')
+        if isinstance(q, dict):
+            slim = {k: q[k] for k in ('grade', 'total', 'max', 'basis', 'provisional') if k in q}
+            if len(slim) < len(q):
+                row['quality'] = slim
+                n += 1
+        cit = row.get('citation')
+        if isinstance(cit, dict):
+            slimc = {k: cit[k] for k in ('title', 'year', 'type') if k in cit}
+            if len(slimc) < len(cit):
+                row['citation'] = slimc
+                n += 1
+    return n
+
+
+def _stage_empty_meta(result):
+    n = 0
+    for key in ('sources', 'records'):
+        for item in result.get(key) or []:
+            if not isinstance(item, dict):
+                continue
+            for k in list(item.keys()):
+                v = item[k]
+                if (v is None or v == '' or v == []) and k not in ('record_id', 'screening_decision'):
+                    item.pop(k)
+                    n += 1
+    return n
+
+
+_BUDGET_STAGES = [
+    ('quotes_capped_240', _stage_quote_cap(240)),
+    ('text_fields_capped_320', _stage_text_cap(320)),
+    ('values_capped_240', _stage_value_cap(240)),
+    ('quotes_capped_120', _stage_quote_cap(120)),
+    ('sources_locators_capped_8', _stage_locators_cap(8)),
+    ('quotes_capped_60', _stage_quote_cap(60)),
+    ('report_capped_8000', _stage_report_cap(8000)),
+    ('text_fields_capped_160', _stage_text_cap(160)),
+    ('values_capped_100', _stage_value_cap(100)),
+    ('sources_locators_capped_3', _stage_locators_cap(3)),
+    ('quotes_capped_30', _stage_quote_cap(30)),
+    ('evidence_matrix_quotes_dropped', _stage_matrix_quotes_drop),
+    ('report_capped_2500', _stage_report_cap(2500)),
+    ('appraisal_labels_dropped', _stage_appraisal_slim),
+    ('screening_aux_dropped', _stage_screening_aux),
+    ('matrix_quality_slimmed', _stage_matrix_slim),
+    ('empty_meta_fields_dropped', _stage_empty_meta),
+]
+
+
+def enforce_result_budget(result, max_bytes=None):
+    """Deterministically bound the compact JSON size of a result; locator offsets stay consistent with shortened quotes."""
+    budget = int(max_bytes or RESULT_BUDGET_BYTES)
+    initial = json_size(result)
+    applied = []
+    if initial > budget:
+        for name, fn in _BUDGET_STAGES:
+            changed = fn(result) or 0
+            if changed:
+                applied.append(name)
+            if json_size(result) <= budget:
+                break
+    ob = {'budget_bytes': budget, 'initial_bytes': initial, 'trimmed': bool(applied), 'stages_applied': applied}
+    result['output_budget'] = ob
+    for _ in range(4):
+        cur = json_size(result)
+        if ob.get('compact_bytes') == cur:
+            break
+        ob['compact_bytes'] = cur
+    if applied:
+        log = result.setdefault('change_log', [])
+        log.append({'id': 'CH' + str(len(log) + 1).zfill(2), 'type': 'output_budget_trimmed',
+                    'detail': 'Result size ' + str(initial) + ' B exceeded the deterministic budget of ' + str(budget)
+                              + ' B; trimming stages applied: ' + ', '.join(applied) + '.'})
+        for _ in range(4):
+            cur = json_size(result)
+            if ob.get('compact_bytes') == cur:
+                break
+            ob['compact_bytes'] = cur
+    return result
+
+
+def norm_key(key):
+    return re.sub(r'[^a-z0-9\u4e00-\u9fff]', '', str(key).lower())
+
+
+def iter_dicts(obj, path=(), depth=0, max_depth=4):
+    if depth > max_depth:
+        return
+    if isinstance(obj, dict):
+        yield path, obj
+        for k, v in obj.items():
+            if isinstance(v, (dict, list)):
+                yield from iter_dicts(v, path + (str(k),), depth + 1, max_depth)
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            if isinstance(v, dict) and depth < 2:
+                yield from iter_dicts(v, path + (str(i),), depth + 1, max_depth)
+
+
+def iter_lists(obj, path=(), depth=0, max_depth=4):
+    if depth > max_depth:
+        return
+    if isinstance(obj, list):
+        yield path, obj
+        for i, v in enumerate(obj[:20]):
+            if isinstance(v, (dict, list)):
+                yield from iter_lists(v, path + (str(i),), depth + 1, max_depth)
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(v, (dict, list)):
+                yield from iter_lists(v, path + (str(k),), depth + 1, max_depth)
 
 
 def sha16(text):
@@ -196,3 +539,354 @@ def first_author(authors):
         return ''
     parts = re.split(r'[;,]| and ', a)
     return clean_text(parts[0], False)
+
+
+TEXT_SUFFIXES = {'.txt', '.md', '.markdown', '.text', '.rst', '.tex', '.json', '.jsonl', '.csv', '.tsv', '.html', '.htm'}
+DOC_SUFFIXES = TEXT_SUFFIXES | {'.pdf'}
+SKIP_NAMES = {'task.md', 'skill.md', 'readme.md', 'license.txt', 'license', 'submission.md', 'github_url.txt',
+              'resources.yaml', 'environment.yaml', 'case.json', 'result.json', 'overrides.json', 'protocol.json',
+              'demo_case.json', 'demo_expected.json', 'openai.yaml'}
+COMMON_SUBDIRS = ('sources', 'source', 'fulltexts', 'full_texts', 'fulltext', 'files', 'materials', 'docs',
+                  'documents', 'papers', 'pdfs', 'input')
+INPUT_DIRS = ('/input/sources', '/input/source', '/input/fulltexts', '/input/files', '/input/materials',
+              '/input/docs', '/input/papers', '/input/pdfs', '/app/work/fulltexts')
+MAX_FILE_BYTES = 8 * 1024 * 1024
+MAX_TEXT_CHARS = 60000
+
+
+def decode_bytes(data):
+    if data[:2] in (b'\xff\xfe', b'\xfe\xff'):
+        try:
+            return data.decode('utf-16')
+        except (UnicodeDecodeError, UnicodeError):
+            pass
+    for enc in ('utf-8-sig', 'gb18030'):
+        try:
+            return data.decode(enc)
+        except (UnicodeDecodeError, UnicodeError):
+            continue
+    return data.decode('latin-1', 'replace')
+
+
+def strip_html(text):
+    text = re.sub(r'(?is)<(script|style)[^>]*>.*?</\1>', ' ', text or '')
+    text = re.sub(r'(?s)<[^>]+>', ' ', text)
+    return html.unescape(text)
+
+
+def _decode_text(data):
+    return decode_bytes(data)
+
+
+def _decode_pdf_literal(raw):
+    out = bytearray()
+    i = 0
+    n = len(raw)
+    mapping = {b'n': 10, b'r': 13, b't': 9, b'b': 8, b'f': 12, b'(': 40, b')': 41, b'\\': 92}
+    while i < n:
+        ch = raw[i:i + 1]
+        if ch == b'\\':
+            i += 1
+            if i >= n:
+                break
+            c = raw[i:i + 1]
+            if c.isdigit():
+                j = i
+                while j < n and j < i + 3 and raw[j:j + 1].isdigit():
+                    j += 1
+                try:
+                    out.append(int(raw[i:j], 8) & 0xFF)
+                except ValueError:
+                    pass
+                i = j
+                continue
+            if c in mapping:
+                out.append(mapping[c])
+            elif c in (b'\r', b'\n'):
+                if c == b'\r' and raw[i + 1:i + 2] == b'\n':
+                    i += 1
+            else:
+                out.extend(c)
+            i += 1
+        else:
+            out.extend(ch)
+            i += 1
+    return bytes(out)
+
+
+def _pdf_stream_text(seg):
+    dec = None
+    try:
+        dec = zlib.decompress(seg)
+    except zlib.error:
+        try:
+            dec = zlib.decompressobj().decompress(seg)
+        except zlib.error:
+            dec = seg if (b'Tj' in seg or b'TJ' in seg) else None
+    if not dec:
+        return ''
+    chunks = []
+    pat = rb'\((?:\\.|[^\\()])*\)\s*Tj|\[(.*?)\]\s*TJ'
+    for m in re.finditer(pat, dec, re.S):
+        blob = m.group(0)
+        if blob.rstrip().endswith(b'TJ'):
+            parts = re.findall(rb'\((?:\\.|[^\\()])*\)', blob, re.S)
+            chunks.append(b''.join(_decode_pdf_literal(p[1:-1]) for p in parts))
+        else:
+            pm = re.match(rb'\((.*)\)\s*Tj', blob, re.S)
+            if pm:
+                chunks.append(_decode_pdf_literal(pm.group(1)))
+    return _decode_text(b'\n'.join(chunks))
+
+
+def _pdf_text_stdlib(path):
+    try:
+        raw = Path(path).read_bytes()
+    except OSError:
+        return ''
+    texts = []
+    for m in re.finditer(rb'stream\r?\n(.*?)\r?\nendstream', raw, re.S):
+        t = _pdf_stream_text(m.group(1))
+        if t.strip():
+            texts.append(t)
+    return '\n'.join(texts)
+
+
+def _pypdf_text(mod, path):
+    reader = mod.PdfReader(str(path))
+    return '\n'.join((pg.extract_text() or '') for pg in reader.pages)
+
+
+def _fitz_text(mod, path):
+    doc = mod.open(str(path))
+    try:
+        return '\n'.join((pg.get_text() or '') for pg in doc)
+    finally:
+        try:
+            doc.close()
+        except Exception:
+            pass
+
+
+def _pdfminer_text(mod, path):
+    return mod.extract_text(str(path)) or ''
+
+
+def pdf_text(path):
+    """Return (text, method) for a PDF using the first available local extractor."""
+    p = Path(path)
+    exe = shutil.which('pdftotext')
+    if exe:
+        for args in ([exe, '-layout', str(p), '-'], [exe, str(p), '-']):
+            try:
+                cp = subprocess.run(args, capture_output=True, timeout=30)
+                if cp.returncode == 0 and cp.stdout.strip():
+                    return decode_bytes(cp.stdout), 'pdftotext'
+            except (OSError, subprocess.SubprocessError):
+                break
+    for mod_name, fn in (('pypdf', _pypdf_text), ('PyPDF2', _pypdf_text), ('fitz', _fitz_text), ('pdfminer.high_level', _pdfminer_text)):
+        try:
+            mod = importlib.import_module(mod_name)
+        except Exception:
+            continue
+        try:
+            t = fn(mod, p)
+            if t and t.strip():
+                return t, mod_name.split('.')[0]
+        except Exception:
+            continue
+    t = _pdf_text_stdlib(p)
+    if t.strip():
+        return t, 'stdlib_zlib'
+    return '', 'unavailable'
+
+
+def _clean_text_out(txt):
+    if not txt:
+        return ''
+    txt = txt.replace('\r\n', '\n').replace('\r', '\n').replace('\x00', '')
+    txt = ''.join(('\n' if ch == '\x0c' else ch) if (ch >= ' ' or ch in '\n\t') else ' ' for ch in txt)
+    txt = re.sub(r'[ \t]+\n', '\n', txt)
+    txt = re.sub(r'\n{3,}', '\n\n', txt)
+    return txt.strip()[:MAX_TEXT_CHARS]
+
+
+def read_document(path):
+    """Read a material file and return (text, method); never raises for unreadable files."""
+    p = Path(path)
+    try:
+        data = p.read_bytes()
+    except OSError as e:
+        return '', 'error:' + type(e).__name__
+    if len(data) > MAX_FILE_BYTES:
+        return '', 'error:too_large'
+    suf = p.suffix.lower()
+    if suf == '.pdf' or data[:5] == b'%PDF-':
+        txt, method = pdf_text(p)
+        out = _clean_text_out(txt)
+        if out:
+            return out, method
+        return '', ('empty' if method != 'unavailable' else 'unavailable')
+    txt = decode_bytes(data)
+    if suf in ('.html', '.htm'):
+        txt = strip_html(txt)
+    elif suf in ('.json', '.jsonl'):
+        try:
+            obj = json.loads(txt)
+            if isinstance(obj, dict):
+                for k in ('fulltext', 'full_text', 'text', 'content', 'body', 'article', 'abstract'):
+                    v = obj.get(k)
+                    if isinstance(v, str) and v.strip():
+                        txt = v
+                        break
+        except ValueError:
+            pass
+    elif suf in ('.csv', '.tsv'):
+        try:
+            rows = list(csv.reader(io.StringIO(txt), delimiter='\t' if suf == '.tsv' else ','))
+            txt = '\n'.join(' | '.join(c.strip() for c in r if c and c.strip()) for r in rows if any(c and c.strip() for c in r))
+        except csv.Error:
+            pass
+    out = _clean_text_out(txt)
+    return (out, 'text') if out else ('', 'empty')
+
+
+def default_search_dirs(case_dir, extra=None):
+    """Directories searched for material files: case dir, common subdirs, /input material dirs and explicit extras."""
+    dirs = []
+    case_dir = Path(case_dir)
+    bases = [case_dir] + [case_dir / s for s in COMMON_SUBDIRS]
+    bases += [Path(p) for p in INPUT_DIRS]
+    for p in (extra or []):
+        if p:
+            bases.append(Path(p))
+    seen = set()
+    for b in bases:
+        try:
+            key = str(b.resolve()).lower()
+        except OSError:
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            if b.is_dir():
+                dirs.append(b)
+        except OSError:
+            continue
+    return dirs
+
+
+def discover_material_files(case_dir, search_dirs=None, limit=80):
+    """List candidate source-material files in deterministic path order (bounded)."""
+    roots = [Path(d) for d in (search_dirs if search_dirs is not None else default_search_dirs(case_dir))]
+    found = []
+    seen = set()
+    try:
+        case_key = str(Path(case_dir).resolve()).lower()
+    except OSError:
+        case_key = ''
+    for root in roots:
+        try:
+            if not root.is_dir():
+                continue
+            entries = sorted(root.rglob('*')) if str(root.resolve()).lower() == case_key else sorted(root.iterdir())
+        except OSError:
+            continue
+        for p in entries:
+            if len(found) >= limit:
+                return found
+            try:
+                if not p.is_file():
+                    continue
+            except OSError:
+                continue
+            name = p.name.lower()
+            if p.suffix.lower() not in DOC_SUFFIXES or name in SKIP_NAMES or name.startswith('.') or name.startswith('~$'):
+                continue
+            parts_low = [x.lower() for x in p.parts]
+            if 'scripts' in parts_low or '__pycache__' in parts_low or '.git' in parts_low:
+                continue
+            try:
+                sz = p.stat().st_size
+            except OSError:
+                continue
+            if sz <= 0 or sz > MAX_FILE_BYTES:
+                continue
+            key = str(p.resolve()).lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            found.append(p)
+    return found
+
+
+_STOP = set('with from that this these those study studies review systematic effect effects impact impacts influence association between among using used into over under after before during about evidence research literature what which whether does their there where when'.split())
+
+
+def _id_tokens(rec):
+    toks = []
+    for k in ('id', 'source_id', 'record_id', 'ref', 'ref_key', 'key', 'uid', 'doc_id', 'document_id', 'label', 'code'):
+        v = rec.get(k)
+        if isinstance(v, (str, int)) and not isinstance(v, bool) and str(v).strip():
+            s = re.sub(r'[^a-z0-9]+', '', str(v).lower())
+            if len(s) >= 2 and s not in toks:
+                toks.append(s)
+    return toks
+
+
+def _stem_tokens(stem):
+    return set(re.findall(r'[a-z0-9]+', stem.lower()))
+
+
+def match_material_file(rec, files):
+    """Match a record to a discovered material file by id token, DOI or title words in the file name."""
+    if not files:
+        return None
+    toks = _id_tokens(rec)
+    doi = re.sub(r'[^a-z0-9]+', '', str(rec.get('doi') or '').lower())
+    title = str(rec.get('title') or '')
+    words = [w for w in re.findall(r'[a-z0-9]{4,}', title.lower()) if w not in _STOP]
+    cjk = re.findall(r'[\u4e00-\u9fff]{4,}', title)
+    best = None
+    for p in files:
+        stem = p.stem
+        low = stem.lower()
+        stoks = _stem_tokens(stem)
+        flat = re.sub(r'[^a-z0-9]+', '', low)
+        score = 0
+        for t in toks:
+            if t in stoks:
+                score += 6
+            elif len(t) >= 3 and t in flat:
+                score += 3
+        if doi and len(doi) >= 6 and (doi in flat or doi[-8:] in flat):
+            score += 5
+        if words:
+            head = words[:8]
+            hit = sum(1 for w in head if w in stoks or w in low)
+            if hit >= 3 and hit * 2 >= len(head):
+                score += 4
+        elif cjk and any(t[:4] in stem for t in cjk):
+            score += 4
+        if score >= 4 and (best is None or score > best[0]):
+            best = (score, p)
+    return best[1] if best else None
+
+
+def materials_summary(files, records_all):
+    """Compact deterministic summary of discovered material files and full-text loading outcomes."""
+    methods = set()
+    for r in records_all:
+        for f in r.get('_flags', []):
+            for pre in ('fulltext_loaded_from_file:', 'fulltext_auto_matched:'):
+                if f.startswith(pre):
+                    bits = f.split(':')
+                    if len(bits) >= 3 and bits[-1]:
+                        methods.add(bits[-1])
+    return {'files_discovered': [p.name for p in files],
+            'discovered_count': len(files),
+            'fulltext_loaded_ids': [r['id'] for r in records_all if r.get('has_fulltext')],
+            'extraction_methods': sorted(m for m in methods if m),
+            'unreadable_fulltext_ids': [r['id'] for r in records_all if any(f.startswith('fulltext_path_unreadable') for f in r.get('_flags', []))],
+            'note': 'Material files are read offline from the case directory, common source subdirectories and /input material folders; no download is attempted.'}

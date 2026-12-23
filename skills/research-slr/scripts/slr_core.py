@@ -6,9 +6,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from slr_util import (SlrError, clean_text, first_author, has_cjk, make_locator, norm_doi, norm_lang,
-                      norm_title, norm_type, parse_year, sentences, sha16, type_matches, valid_doi)
-from slr_materials import (discover_material_files, match_material_file, read_document)
+from slr_util import (SlrError, clean_text, discover_material_files, first_author, has_cjk, make_locator,
+                      match_material_file, norm_doi, norm_lang, norm_title, norm_type, parse_year,
+                      read_document, sentences, sha16, type_matches, valid_doi)
 
 
 ALIASES = {

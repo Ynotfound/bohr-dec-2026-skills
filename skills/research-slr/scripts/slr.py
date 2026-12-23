@@ -16,11 +16,11 @@ for _stream in (sys.stdout, sys.stderr):
 HERE = Path(__file__).resolve().parent
 SKILL_ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
-from slr_util import SlrError, clean_text, write_json
+from slr_util import (SlrError, clean_text, compact_json, default_search_dirs, discover_material_files,
+                      write_json, write_json_compact)
 from slr_core import normalize_records
 from slr_case import (SKILL, SKILL_VERSION, build_result, collect_scope, find_record_items,
                       parse_contract, question_breakdown)
-from slr_materials import default_search_dirs, discover_material_files
 from slr_report import failed_result, verify_result
 
 WORK_FILES = ('protocol.json', 'search.json', 'deduplication.json', 'screening.json', 'prisma.json',
@@ -58,6 +58,40 @@ def _peek_case_id(raw, path):
     return Path(path).stem
 
 
+def _cap(v, n):
+    s = v if isinstance(v, str) else ('' if v is None else str(v))
+    return s if len(s) <= n else s[:n - 3] + '...'
+
+
+def _cap_obj(obj, str_cap=240, list_cap=30, depth=0):
+    if isinstance(obj, str):
+        return _cap(obj, str_cap)
+    if isinstance(obj, list):
+        return [_cap_obj(x, str_cap, list_cap, depth + 1) for x in obj[:list_cap]]
+    if isinstance(obj, dict) and depth < 5:
+        return {str(k): _cap_obj(v, str_cap, list_cap, depth + 1) for k, v in obj.items()}
+    if obj is None or isinstance(obj, (int, float, bool)):
+        return obj
+    return _cap(str(obj), str_cap)
+
+
+def _fit_compact(obj, limit=1900):
+    s = compact_json(obj)
+    if len(s.encode('utf-8')) <= limit:
+        return s
+    keep = {}
+    if isinstance(obj, dict) and isinstance(obj.get('case_id'), str):
+        keep['case_id'] = obj['case_id']
+    for str_cap, list_cap in ((120, 12), (60, 6), (40, 4), (28, 3), (18, 2)):
+        tight = _cap_obj(obj, str_cap, list_cap)
+        if keep and isinstance(tight, dict):
+            tight.update(keep)
+        s = compact_json(tight)
+        if len(s.encode('utf-8')) <= limit:
+            return s
+    return s
+
+
 def _write_work(result, work_dir):
     w = Path(work_dir)
     w.mkdir(parents=True, exist_ok=True)
@@ -77,28 +111,34 @@ def _write_work(result, work_dir):
         'verification.json': {'case_id': cid, 'verification': result.get('verification'), 'contract': result.get('contract')},
     }
     for name in WORK_FILES:
-        write_json(str(w / name), parts[name])
+        write_json_compact(str(w / name), parts[name])
     return list(WORK_FILES)
 
 
 def _summary(result, output=None, work_files=None):
     pr = result.get('prisma') or {}
     v = result.get('verification') or {}
-    return {'skill': SKILL, 'version': SKILL_VERSION, 'case_id': result.get('case_id'),
-            'status': result.get('status'), 'status_detail': result.get('status_detail'),
+    inc = list(pr.get('included_ids') or [])
+    unr = list((result.get('contract') or {}).get('unresolved_fields') or [])
+    ob = result.get('output_budget') or {}
+    return {'skill': SKILL, 'version': SKILL_VERSION, 'case_id': _cap(result.get('case_id'), 80),
+            'status': result.get('status'), 'status_detail': _cap(result.get('status_detail'), 200),
             'prisma': {k: pr.get(k) for k in ('identified', 'duplicates_removed', 'screened', 'title_abstract_excluded',
                                               'title_abstract_uncertain', 'fulltext_assessed', 'fulltext_excluded',
                                               'fulltext_uncertain', 'included')},
-            'prisma_consistent': pr.get('consistent'), 'included_ids': pr.get('included_ids') or [],
+            'prisma_consistent': pr.get('consistent'), 'included_ids': inc[:40],
+            'included_ids_omitted': max(0, len(inc) - 40),
             'flow_boxes': len(pr.get('flow') or []),
             'proposal_steps': len((result.get('bounded_proposal') or {}).get('proposed_next_steps') or []),
             'constraints': len(result.get('constraints') or []),
-            'contract_unresolved': list((result.get('contract') or {}).get('unresolved_fields') or []),
+            'contract_unresolved': unr[:10], 'contract_unresolved_omitted': max(0, len(unr) - 10),
             'question_breakdown_status': (result.get('question_breakdown') or {}).get('decomposition_status'),
             'material_files_discovered': (result.get('materials') or {}).get('discovered_count', 0),
             'verification': {'ok': v.get('ok'), 'checks_passed': v.get('checks_passed'),
-                             'checks_total': v.get('checks_total'), 'failed': v.get('failed') or []},
-            'output': str(output) if output else None, 'work_files': work_files or []}
+                             'checks_total': v.get('checks_total'), 'failed': (v.get('failed') or [])[:10]},
+            'output_budget': {'compact_bytes': ob.get('compact_bytes'), 'budget_bytes': ob.get('budget_bytes'),
+                              'trimmed': ob.get('trimmed', False)},
+            'output': _cap(str(output), 160) if output else None, 'work_files': list(work_files or [])}
 
 
 def cmd_inspect(args):
@@ -132,21 +172,22 @@ def cmd_inspect(args):
             st = str(low.get('status') or low.get('retrieval_status') or '').lower()
             if low.get('error') or low.get('retrieval_error') or any(w in st for w in ('error', 'fail', 'unavailable')):
                 retrieval_errors += 1
-    summary = {'case_id': _peek_case_id(raw, case_path), 'records_found': len(items),
-               'record_list_path': (info.get('found_at') or [None])[0], 'aux_merge': info.get('aux'),
+    summary = {'case_id': _cap(_peek_case_id(raw, case_path), 80), 'records_found': len(items),
+               'record_list_path': (info.get('found_at') or [None])[0], 'aux_merge': _cap_obj(info.get('aux')),
                'embedded_fulltext_records': embedded, 'retrieval_error_records': retrieval_errors,
-               'question': scope.get('question'),
-               'scope': {k: v for k, v in scope.items() if k != 'question'}, 'scope_notes': notes,
+               'question': _cap(scope.get('question'), 400),
+               'scope': _cap_obj({k: v for k, v in scope.items() if k != 'question'}),
+               'scope_notes': _cap_obj(notes, 160, 10),
                'contract_declared': bool(contract.get('declared')),
                'contract_source': contract.get('source'),
-               'contract_fields': [f['name'] for f in contract.get('fields', [])],
-               'material_files': [p.name for p in mfiles],
+               'contract_fields': [f['name'] for f in contract.get('fields', [])][:60],
+               'material_files': [p.name for p in mfiles][:20],
                'material_file_count': len(mfiles),
-               'question_breakdown': question_breakdown(scope, scope.get('question') or ''),
-               'top_level_keys': sorted(raw.keys()) if isinstance(raw, dict) else ['<root list>']}
+               'question_breakdown': _cap_obj(question_breakdown(scope, scope.get('question') or ''), 200, 20),
+               'top_level_keys': (sorted(raw.keys()) if isinstance(raw, dict) else ['<root list>'])[:60]}
     if args.out:
-        write_json(args.out, summary)
-    print(json.dumps(summary, ensure_ascii=False, indent=2))
+        write_json_compact(args.out, summary)
+    print(_fit_compact(summary))
     return 0
 
 
@@ -174,7 +215,7 @@ def cmd_run(args):
     try:
         case_path, out_path = _run_paths(args)
     except SlrError as e:
-        print(json.dumps({'ok': False, 'error': str(e)}, ensure_ascii=False))
+        print(compact_json({'ok': False, 'error': _cap(str(e), 240)}))
         return 2
     overrides = {}
     work_files = []
@@ -200,11 +241,11 @@ def cmd_run(args):
     except SlrError as e:
         res = failed_result(case_path, str(e), overrides if isinstance(overrides, dict) else None)
     except Exception as e:  # defensive: always emit an honest result file instead of crashing
-        res = failed_result(case_path, type(e).__name__ + ': ' + str(e)[:300], overrides if isinstance(overrides, dict) else None)
-    write_json(out_path, res)
+        res = failed_result(case_path, type(e).__name__ + ': ' + str(e)[:200], overrides if isinstance(overrides, dict) else None)
+    write_json_compact(out_path, res)
     if args.work:
         work_files = _write_work(res, args.work)
-    print(json.dumps(_summary(res, out_path, work_files), ensure_ascii=False, indent=2))
+    print(compact_json(_summary(res, out_path, work_files)))
     return 0 if res.get('status') in ('ok', 'partial') else 2
 
 
@@ -212,25 +253,31 @@ def cmd_verify(args):
     out_path = args.output or ('/app/output/result.json' if os.path.isdir('/app/output') else 'result.json')
     case_path = args.case or ('/input/case.json' if os.path.isfile('/input/case.json') else None)
     if not case_path:
-        print(json.dumps({'ok': False, 'error': 'usage: slr.py verify <result.json> <case.json> (or provide /input/case.json)'}, ensure_ascii=False, indent=2))
+        print(compact_json({'ok': False, 'error': 'usage: slr.py verify <result.json> <case.json> (or provide /input/case.json)'}))
         return 2
     try:
         res = _load_json(out_path, 'result')
         raw = _load_json(case_path, 'case')
     except SlrError as e:
-        print(json.dumps({'ok': False, 'error': str(e)}, ensure_ascii=False, indent=2))
+        print(compact_json({'ok': False, 'error': _cap(str(e), 240)}))
         return 2
     if not isinstance(res, dict):
-        print(json.dumps({'ok': False, 'error': 'result JSON must be an object'}, ensure_ascii=False, indent=2))
+        print(compact_json({'ok': False, 'error': 'result JSON must be an object'}))
         return 2
     items, _ = find_record_items(raw)
     case_dir = str(Path(case_path).resolve().parent)
     records, _, _ = normalize_records(items, case_dir, default_search_dirs(case_dir, getattr(args, 'fulltext_dir', None)))
     v = verify_result(res, records)
+    checks = [{'id': c.get('id'), 'ok': c.get('ok'), 'skipped': bool(c.get('skipped')), 'detail': _cap(c.get('detail'), 100)}
+              for c in (v.get('checks') or [])]
     out = {'ok': v.get('ok'), 'checks_passed': v.get('checks_passed'), 'checks_total': v.get('checks_total'),
-           'failed': v.get('failed'), 'skipped': v.get('skipped'), 'checks': v.get('checks'),
-           'output': str(out_path), 'case': str(case_path)}
-    print(json.dumps(out, ensure_ascii=False, indent=2))
+           'failed': v.get('failed'), 'skipped': v.get('skipped'), 'checks': checks,
+           'output': _cap(str(out_path), 160), 'case': _cap(str(case_path), 160)}
+    text = _fit_compact(out)
+    if len(text.encode('utf-8')) > 1900:
+        out['checks'] = [{'id': c['id'], 'ok': c['ok']} for c in checks]
+        text = _fit_compact(out)
+    print(text)
     return 0 if v.get('ok') else 1
 
 
@@ -385,12 +432,12 @@ def cmd_demo(args):
     raw = _load_json(str(case_path), 'demo case')
     expected = _load_json(str(expected_path), 'demo expected') if expected_path.is_file() else None
     res = build_result(raw, str(case_path))
-    write_json(str(out_dir / 'result.json'), res)
+    write_json_compact(str(out_dir / 'result.json'), res)
     work_files = _write_work(res, out_dir / 'work' / 'slr')
     comp = compare_demo(res, expected, raw)
     comp['artifacts'] = {'result': str(out_dir / 'result.json'), 'comparison': str(out_dir / 'comparison.json'),
                          'work_dir': str(out_dir / 'work' / 'slr'), 'work_files': work_files}
-    write_json(str(out_dir / 'comparison.json'), comp)
+    write_json_compact(str(out_dir / 'comparison.json'), comp)
     _print_demo(comp, res, out_dir)
     return 0 if comp.get('passed') else 1
 
@@ -427,7 +474,7 @@ def main(argv=None):
     try:
         return args.func(args)
     except SlrError as e:
-        print(json.dumps({'ok': False, 'error': str(e)}, ensure_ascii=False))
+        print(compact_json({'ok': False, 'error': _cap(str(e), 240)}))
         return 2
 
 

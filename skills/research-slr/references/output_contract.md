@@ -1,6 +1,6 @@
 # 输出契约、自检与运行行为
 
-实现位于 `scripts/slr_case.py`（`build_result`、`parse_contract`、`resolve_contract`）、`scripts/slr_report.py`（`verify_result`、`build_report`）、`scripts/slr.py`（CLI）。
+实现位于 `scripts/slr_case.py`（`build_result`）、`scripts/slr_contract.py`（`parse_contract`、`resolve_contract`）、`scripts/slr_report.py`（`verify_result`、`build_report`）、`scripts/slr_util.py`（`slim_result`、`enforce_result_budget`）、`scripts/slr.py`（CLI）。
 
 ## 1. 结果文件顶层字段（默认全部输出）
 
@@ -33,7 +33,8 @@
 | `report` | Markdown 综述报告（中文或英文，随案例语言） |
 | `verification` | 自检结果 `{ok, checks_total, checks_passed, failed, skipped, checks, method}` |
 | `contract` | 契约解析 `{declared, source_path, fields, unresolved_fields, provided_by_override}` |
-| `change_log` | 协议叠加、筛选手工覆盖、问题来源、契约补全等变更记录 |
+| `change_log` | 协议叠加、筛选手工覆盖、问题来源、契约补全、预算裁剪等变更记录 |
+| `output_budget` | 体积预算诊断 `{budget_bytes, initial_bytes, compact_bytes, trimmed, stages_applied}`；结果超出 200KB 确定性预算时记录生效的裁剪阶段，并在 `change_log` 追加 `output_budget_trimmed` |
 
 ## 2. 输出契约解析（`parse_contract` / `resolve_contract`）
 
@@ -79,6 +80,9 @@
 - 失败结果（`failed_result`）：保持同一套顶层字段（含空的 PRISMA/flow 框、`executive_summary` 字符串、`question_breakdown` 与 `materials` 骨架、`constraints=[]` 与 `bounded_proposal` 骨架），`status="failed"`、`status_detail` 写明异常、`uncertainty` 含 `pipeline_failed`、`verification.checks` 仅含失败的 `case_parsed`，便于上层稳定读取。
 - `slr.py verify [<result.json> [<case.json>]]` 校验已有结果（默认 `/app/output/result.json` 与 `/input/case.json`，`--fulltext-dir` 同步材料搜索目录）；`inspect [<case>] [--task FILE] [--fulltext-dir DIR]` 摘要打印（含 `contract_source`、`material_files`、`question_breakdown`）；`demo <dir>` 运行内置合成样例并与 `assets/demo_expected.json` 对比，全部一致输出 PASS 并退出 0。
 - 全流程纯标准库、离线、确定性：同一输入与 overrides 产生相同结果（除 `sources` 中路径与生成时间类字段外，所有计数、ID、哈希稳定）。
+- 紧凑输出：`result.json` 以单行紧凑 JSON（`separators=(',',':')` 加行尾换行）写出；`inspect`/`run`/`verify` 的 stdout 仅打印 ≤2KB 的紧凑 JSON 摘要（`verify` 含 `ok/checks_passed/checks_total/failed/skipped/checks/output/case`，超长时自动收缩并保留 `case_id`）；异常只输出截短到 ≤240 字符的 `{"ok":false,"error":"..."}`。不要整份打印大输入或 `result.json`，用命令摘要或只读所需顶层键；相同输入的输出逐字节一致，复核用 `verify` 而不必重跑。
+- 无损瘦身（`slim_result`，每次 `build_result` 均执行）：`sources[].locators` 按 `(record_id, locator, quote)` 去重；已在 `evidence_matrix` / `synthesis.claims` 展示的相同引文不在 `sources` 重复存 `quote`；省略 `:provided` 且无引文的定位器。演示样例 77→38 个定位器、`sources` 22,901→15,133 B，`verified_quotes` 仍为 36。
+- 确定性体积预算（`enforce_result_budget`，`RESULT_BUDGET_BYTES = 200 * 1024`）：以紧凑 JSON 字节数计量；超出时按固定顺序执行裁剪阶段并记录到 `output_budget.stages_applied`：`quotes_capped_240` → `text_fields_capped_320` → `values_capped_240` → `quotes_capped_120` → `sources_locators_capped_8` → `quotes_capped_60` → `report_capped_8000` → `text_fields_capped_160` → `values_capped_100` → `sources_locators_capped_3` → `quotes_capped_30` → `evidence_matrix_quotes_dropped` → `report_capped_2500` → `appraisal_labels_dropped` → `screening_aux_dropped` → `matrix_quality_slimmed` → `empty_meta_fields_dropped`。引文截短时同步改写定位器 `[start:end]`（`start` 不变，`end = start + 新长度`），保持 `verify` 的 `evidence_grounding` 逐字通过；被裁剪时 `change_log` 追加 `output_budget_trimmed`。演示样例紧凑结果 106,209 B（原缩进版 165,063 B），`trimmed=false`；32 条长文本合成案例 247,433 B → 192,588 B，40 条 302,740 B → 201,829 B，均 ≤200KB 且 15/15 自检通过。
 
 ## 5. 报告与来源
 

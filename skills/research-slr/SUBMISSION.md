@@ -3,7 +3,7 @@
 - 赛题：`challenge-51977f9b`「Systematic Literature Reviews（系统文献综述）」
 - slug：`research-slr`
 - 版本：`skill_version=1.2.0`；纯 Python 标准库、离线、确定性（PDF 抽取可选使用本机 `pdftotext`/已安装 PDF 库，缺失时自动回退标准库）；入口 `scripts/slr.py`。
-- 一句话：把案例给出的结构化文献记录（题录、摘要、可选内嵌全文或本地 PDF/TXT/HTML/JSON/CSV 材料、检索式、研究问题/PICO、纳入排除线索、约束与场景、输出契约，以及 task.md 回退）变成一条可复算、可追溯、可自检的系统文献综述流水线，产出带问题拆解、材料摘要、PRISMA 计数、质量评价、证据矩阵、冲突与不确定性登记的 `result.json`。
+- 一句话：把案例给出的结构化文献记录（题录、摘要、可选内嵌全文或本地 PDF/TXT/HTML/JSON/CSV 材料、检索式、研究问题/PICO、纳入排除线索、约束与场景、输出契约，以及 task.md 回退）变成一条可复算、可追溯、可自检的系统文献综述流水线，产出带问题拆解、材料摘要、PRISMA 计数、质量评价、证据矩阵、冲突与不确定性登记的 `result.json`；输出为单行紧凑 JSON（确定性 200KB 体积预算、诊断键 `output_budget`），CLI 仅打印 ≤2KB 紧凑摘要。
 
 ## 好任务
 
@@ -15,7 +15,7 @@
 
 ## 好作品
 
-**结构**：`SKILL.md` + `references/`（protocol / screening / appraisal / output_contract 四份规则表）+ `scripts/`（8 个仅用 Python 标准库的模块，其中 `slr_materials.py` 负责本地材料发现与离线 PDF/文本抽取）+ `assets/`（虚构合成演示输入与期望值）。
+**结构**：`SKILL.md` + `references/`（protocol / screening / appraisal / output_contract 四份规则表）+ `scripts/`（8 个仅用 Python 标准库的模块：`slr.py` CLI、`slr_util.py` 工具/规范化/定位器/材料发现与离线 PDF/文本抽取/体积预算、`slr_contract.py` 契约解析、`slr_query.py` 检索式、`slr_core.py` 规范化/去重/标准编译/筛选/PRISMA、`slr_appraise.py` 评价/提取/综合/冲突/空白、`slr_case.py` 装配/拆解/覆盖合并/报告、`slr_report.py` 自检/报告/失败骨架）+ `assets/`（虚构合成演示输入与期望值）。共 18 个文件、约 400KB（`slr_materials.py` 已并入 `slr_util.py`，新增 `slr_contract.py`，不再包含 `agents/openai.yaml`）。
 
 **核心设计（规则可执行、证据可定位、结果可复核）**：
 
@@ -30,6 +30,7 @@
 9. **自检与契约**：15 项 `verify_result` 检查（PRISMA 恒等式与重算、PRISMA flow 框、轮次覆盖、去重账目、质量总分、逐字引用、纳入决定条款/证据绑定 `include_decisions_bound`、契约字段等）；契约解析支持字符串/列表/字典（`properties`+`required`、`required_sections`/`fields`/`keys`/`outputs` 等列表键），case 未声明或声明不完整时回退读取 task.md 中的 `output_contract: {...}` JSON 块或「Output contract/输出契约」章节（`contract.source=task/case+task`）；按直接名/规范化名/中英同义词表/点号路径/关键词模糊别名/输入案例同名字段解析并回写顶层，未解析必需字段仍显式置 `null` → `status=partial`；坏输入给出 `failed` 结果（含完整顶层骨架、question_breakdown 与 materials 骨架）与可读诊断而非崩溃。
 10. **分层覆盖与可复核**：支持 `/app/work/overrides.json`（含质量维度覆盖与带证据引用）与 `/app/work/protocol.json` 自动加载；CLI 同时支持位置参数与 `--case/--input`、`--output/--out/-o`、`--task/--task-text`（文本或路径）、`--fulltext-dir`（可重复），并强制 UTF-8 输出；省略参数时默认 `/input/case.json` → `/app/output/result.json`（无 `/app/output` 时当前目录 `result.json`），`inspect`/`verify` 同理；`--work` 写出 10 个中间文件；`verify` 可独立重跑；同一输入结果确定。
 11. **可直接引用的综述产物**：除默认栏目外输出 `question_breakdown`、`executive_summary`（中英双语确定性摘要）、`materials`（发现文件、载入全文记录、抽取方式、不可读文件）、`constraints`（K01… 约束登记：案例给定约束 `case_supplied`/`case_input`、年份/语言/全文/离线检索/来源不可用/冲突等）与 `bounded_proposal`（仅基于所给语料的下一步方案、`supplied_constraints`、`supplied_scenario`、存在案例约束时首步 `constraint_respect`、未主张项与审批门）；Markdown 报告同步含 `0. Executive summary`、`7. Bounded proposal and constraints`、`8. Self-verification`。
+12. **紧凑可评测输出**：`result.json` 以单行紧凑 JSON 写出（演示样例 106,209 B，v3 缩进版为 165,063 B）；无损瘦身 `slim_result` 去重 `sources[].locators` 并省略已在证据矩阵/主张中出现的重复引文与无引文的 `:provided` 定位器（演示 77→38 个定位器、22,901→15,133 B，`verified_quotes` 仍为 36）；确定性 200KB 体积预算 `enforce_result_budget` 按 17 个固定阶段截短引文/文本并同步改写定位器偏移，保持逐字可核验，`output_budget` 记录 `{budget_bytes, initial_bytes, compact_bytes, trimmed, stages_applied}`；`inspect`/`run`/`verify` 的 stdout 均为 ≤2KB 紧凑 JSON 摘要（演示实测 1,664 / 956 / 1,715 B），异常输出截短到 ≤240 字符；SKILL.md 提醒 harness 零参数主命令、尽早写诚实结果、不要 `cat` 整份大输入或 result.json。
 
 ## 好效果
 
@@ -52,9 +53,10 @@
 | 自检通过项 | 15/15，`status=ok` | 未运行 |
 
 - `slr.py demo` 输出 `PASS`（退出码 0），方法纳入 P/R/F1=1.00 且 10 个 PRISMA flow 框与计数一致；`run --work` 生成 10 个中间文件；带 overrides 的手工复核运行：合法纳入覆盖被接受、无理由的排除覆盖被拒绝并登记 `override_issue`，纳入 ID 与 PRISMA flow 同步更新，39 条引用全部逐字核验通过，自检 15/15。带空格/中文路径的 `--case/--output` 与内联 `--task-text` 调用也已通过测试。
+- 紧凑输出与体积预算实测（均为自造样例，不代表官方评分）：demo 的 `result.json` 为单行紧凑 JSON 106,209 B（v3 缩进版 165,063 B，下降约 36%），两次运行逐字节一致；`inspect` / `run` / `verify` stdout 分别为 1,664 / 956 / 1,715 B（均 ≤2KB）；`sources` 去重瘦身后 38 个定位器、15,133 B，15/15 自检且 `verified_quotes=36` 不变。32 条长摘要/全文合成案例初始 247,433 B → 192,588 B（`trimmed=true`，应用 8 个阶段：`quotes_capped_60`、`report_capped_8000`、`text_fields_capped_160`、`sources_locators_capped_3`、`quotes_capped_30`、`evidence_matrix_quotes_dropped`、`report_capped_2500`、`appraisal_labels_dropped`）；40 条案例 302,740 B → 201,829 B（17 个阶段中 12 个生效）；两者均 ≤200KB 且 `verify` 15/15 通过，重复运行逐字节一致。
 - 新功能自测（均为自造虚构样例，不代表官方评分）：(a) 调用 `run case.json --fulltext-dir <extra>` 仅传 case 一项位置参数即可在 cwd 写出 `result.json`，从额外目录匹配并读取 `ext-M1.txt` 作为全文，15/15 通过；`verify`/`inspect` 带 `--fulltext-dir` 同样识别；缺失 case 时仍写 `status=failed` 全部骨架并 exit 2。(b) 本地材料测试：在临时案例目录构造最小 PDF 与 `sources/D2.txt`，自动发现 2 个文件并载入 2 条记录全文，`materials` 摘要与 `change_log` 记录抽取方式，15/15 通过；无真实 case 文件且未传 `--fulltext-dir` 时不做目录扫描，避免误读工作区。(c) 两个明显不同的虚构合成案例：案例 A（英文，间歇性禁食 vs 工作记忆，5 条记录）纳入 4 条、质量 4 条 high、方向 positive/negative/null 混合、冲突 2 类、空白 4 类、`framework=heuristic`；案例 B（中文，PM2.5 与心血管事件队列，3 条记录）纳入 B1/B2 两条、E1 排除 1 条、质量 2 条 moderate、方向 B1=positive/B2=null、冲突 1 类 `mixed_including_null`、空白 5 类（含 `conflicting_evidence`）、`framework=provided`、PICO 逐项来自案例；两者 15/15 自检通过且问题拆解/纳入集合/等级分布/冲突/空白/综合主张/约束/报告均显著不同。
 - 坏输入（非法 JSON）返回 `status=failed`、退出码 2，仍保留全部顶层区块并在 `uncertainty` 登记 `pipeline_failed`；篡改结果后 `verify` 退出码 1 并指出失败检查项。
-- 单元测试 `repo/tests/test_research_slr_skill.py` 共 44 个用例，自测命令 `python -B -X utf8 -m unittest discover -s tests -p "test_research_slr_skill.py" -v`：`Ran 44 tests in ~12s / OK`（退出码 0），覆盖原有 36 项并新增 8 项：PDF 抽取与本地材料自动发现/匹配、来源/文档辅助映射不重复计数、task.md 问题与输出契约回退、规则字段/运算符同义词与 `criteria_inventory`、`include_decisions_bound` 与证据绑定、`question_breakdown` 与案例约束/场景/有界方案、CLI 省略参数与 `--fulltext-dir`/坏输入兜底、两个明显不同的虚构合成案例输出差异。
+- 单元测试 `repo/tests/test_research_slr_skill.py` 共 48 个用例，自测命令 `python -B -X utf8 -m unittest discover -s tests -p "test_research_slr_skill.py" -v`：`Ran 48 tests in ~18s / OK`（退出码 0）。覆盖原有 36 项 + v3 新增 8 项（PDF 抽取与本地材料自动发现/匹配、来源/文档辅助映射不重复计数、task.md 问题与输出契约回退、规则字段/运算符同义词与 `criteria_inventory`、`include_decisions_bound` 与证据绑定、`question_breakdown` 与案例约束/场景/有界方案、CLI 省略参数与 `--fulltext-dir`/坏输入兜底、两个明显不同的虚构合成案例输出差异）+ 4 项紧凑输出/预算测试（demo 紧凑与 sources 瘦身、`_shrink_quote` 定位器偏移一致、强制预算裁剪后 15/15 自检仍通过并记录 `output_budget_trimmed`、32 条长文本案例 CLI 结果 ≤200KB 且 stdout ≤2KB、两次运行逐字节一致）。
 
 **演示命令**：
 
@@ -64,7 +66,7 @@ python -B -X utf8 skills/research-slr/scripts/slr.py demo /tmp/slr_demo
 # 运行环境内
 python -B /skills/weekly-skill/scripts/slr.py demo /tmp/slr_demo
 # 正式运行
-python -B /skills/weekly-skill/scripts/slr.py run /input/case.json --output /app/output/result.json --work /app/work
+python -B /skills/weekly-skill/scripts/slr.py run   # 零参数主命令：默认 /input/case.json → /app/output/result.json
 ```
 
 **已知限制**：
@@ -74,3 +76,4 @@ python -B /skills/weekly-skill/scripts/slr.py run /input/case.json --output /app
 - 规则引擎只能检查元数据可判条款；依赖全文内容的条款保留为 `not_machine_checkable` 并进入不确定性登记。
 - 全文来自案例记录或本地材料文件；不抓取网络。PDF 抽取为尽力而为：优先本机 `pdftotext`、已安装 PDF 库，最后用标准库 zlib 文本流回退；不做 OCR，扫描版/加密/超大 PDF 会标记不可读并登记不确定性，可先抽取为 TXT 后放入 `/app/work/fulltexts/` 重跑。来源读取错误按 `E6`/`source_unavailable` 记录，不解析或猜测缺失全文；prose 方案只解析常见中英文限制表述，复杂规则须结构化给出；结论与空白只针对所给记录集合，不代表真实世界文献全貌。
 - 契约字段只能映射到已实现的区块；声明了未知字段时给出 `unresolved_fields` 并降级为 `partial`，不会编造内容。
+- 体积预算优先截短超长引文/文本并同步改写定位器偏移；极端超大规模案例若 17 个阶段全部用尽仍可能略高于 200KB，实际字节与生效阶段见 `output_budget`（`compact_bytes`/`stages_applied`）。

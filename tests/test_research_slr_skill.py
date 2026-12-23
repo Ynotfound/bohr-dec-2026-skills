@@ -1011,24 +1011,24 @@ class ImprovementFeatureTests(unittest.TestCase):
         self.assertTrue(all(i['ok'] for i in res['prisma']['identities']))
 
     def test_material_pdf_extraction_discovery_and_loading(self):
-        import slr_materials
+        import slr_util
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             stream = b'BT /F1 12 Tf 72 720 Td (Results: Working memory improved with intermittent fasting in healthy adults, p = 0.02.) Tj ET'
             pdf = root / 'R1.pdf'
             pdf.write_bytes(b'%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n2 0 obj\n<< /Length ' + str(len(stream)).encode() + b' >>\nstream\n' + stream + b'\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n')
-            text, method = slr_materials.read_document(pdf)
+            text, method = slr_util.read_document(pdf)
             self.assertIn('Working memory improved', text)
             self.assertNotEqual(method, 'unavailable')
-            missing_text, missing_method = slr_materials.read_document(root / 'missing.pdf')
+            missing_text, missing_method = slr_util.read_document(root / 'missing.pdf')
             self.assertEqual(missing_text, '')
             self.assertTrue(missing_method.startswith('error:'))
             src = root / 'sources'
             src.mkdir()
             (src / 'D2.txt').write_text('Results: Physical activity improved working memory in healthy adults (p = 0.03). Limitations: observational design.', encoding='utf8')
-            files = slr_materials.discover_material_files(root)
+            files = slr_util.discover_material_files(root)
             self.assertEqual(sorted(p.name for p in files), ['D2.txt', 'R1.pdf'])
-            self.assertEqual(slr_materials.match_material_file({'id': 'D2'}, files).name, 'D2.txt')
+            self.assertEqual(slr_util.match_material_file({'id': 'D2'}, files).name, 'D2.txt')
             case = {'case_id': 'mat-case', 'research_question': 'Does intermittent fasting affect working memory?',
                     'scope': {'inclusion_criteria': ['adults'], 'fulltext_required': False},
                     'records': [
@@ -1055,7 +1055,7 @@ class ImprovementFeatureTests(unittest.TestCase):
             self.assertTrue(any(r['record_id'] == 'R1' and r['has_fulltext'] for r in res['records']))
 
     def test_material_match_by_doi_and_title_words(self):
-        import slr_materials
+        import slr_util
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             a = root / '10.1234_abc.567.pdf'
@@ -1063,10 +1063,10 @@ class ImprovementFeatureTests(unittest.TestCase):
             a.write_bytes(b'x')
             b.write_text('text', encoding='utf8')
             files = [a, b]
-            self.assertEqual(slr_materials.match_material_file({'id': 'X1', 'doi': '10.1234/abc.567'}, files).name, '10.1234_abc.567.pdf')
-            hit = slr_materials.match_material_file({'id': 'X2', 'title': 'Physical activity and cardiovascular events in a cohort'}, files)
+            self.assertEqual(slr_util.match_material_file({'id': 'X1', 'doi': '10.1234/abc.567'}, files).name, '10.1234_abc.567.pdf')
+            hit = slr_util.match_material_file({'id': 'X2', 'title': 'Physical activity and cardiovascular events in a cohort'}, files)
             self.assertEqual(hit.name, 'physical-activity-cardiovascular-events-cohort.txt')
-            self.assertIsNone(slr_materials.match_material_file({'id': 'X3', 'title': 'Unrelated fasting trial'}, files))
+            self.assertIsNone(slr_util.match_material_file({'id': 'X3', 'title': 'Unrelated fasting trial'}, files))
 
     def test_aux_sources_merge_no_double_count_and_doc_only_skipped(self):
         with tempfile.TemporaryDirectory() as td:
@@ -1311,3 +1311,113 @@ class ImprovementFeatureTests(unittest.TestCase):
         self.assertEqual(len(sb['supplied_constraints']), 2)
         self.assertEqual(sb['proposed_next_steps'][0]['kind'], 'constraint_respect')
         self.assertNotEqual(res_a['report'], res_b['report'])
+
+
+class CompactBudgetTests(unittest.TestCase):
+    def _big_case(self, n=32):
+        recs = []
+        para = ('Background: intermittent fasting may affect cognition. Methods: randomized trial in healthy adults. '
+                'Results: working memory accuracy improved after time-restricted eating (p = 0.03). Limitations: small sample. ')
+        for i in range(n):
+            rid = 'B%02d' % (i + 1)
+            abstract = ' '.join([para + 'Cohort %d.' % i] * 8) + (' Background filler sentence about diet and sleep quality.' * 60)
+            ft = '\n'.join(para + 'Section %d of study %s.' % (j, rid) for j in range(1, 9))
+            recs.append({'id': rid, 'title': 'Intermittent fasting and working memory study %d' % (i + 1),
+                         'abstract': abstract, 'fulltext': ft, 'year': 2019 + i % 5, 'study_type': 'rct',
+                         'language': 'en', 'authors': ['Author %d' % i]})
+        return {'case_id': 'budget-stress-001', 'title': 'Budget stress case',
+                'research_question': 'In healthy adults, does intermittent fasting affect working memory?',
+                'scope': {'year_min': 2015, 'year_max': 2025, 'language': ['en'], 'study_types': ['rct'],
+                          'inclusion_criteria': ['healthy adults'], 'exclusion_criteria': ['animal study'],
+                          'topic_terms': ['intermittent fasting', 'working memory']},
+                'records': recs}
+
+    def test_demo_result_is_compact_and_sources_are_slimmed(self):
+        res = slr_case.build_result(demo_case(), 'case.json')
+        ob = res['output_budget']
+        self.assertEqual(ob['budget_bytes'], 200 * 1024)
+        self.assertFalse(ob['trimmed'])
+        self.assertEqual(ob['stages_applied'], [])
+        self.assertEqual(ob['compact_bytes'], slr_util.json_size(res))
+        self.assertLessEqual(ob['compact_bytes'], ob['budget_bytes'])
+        keys = [(s['record_id'], str(loc.get('locator')), loc.get('quote'))
+                for s in res['sources'] for loc in s['locators']]
+        self.assertEqual(len(keys), len(set(keys)))
+        self.assertLessEqual(len(keys), 40)
+        self.assertFalse(any(str(loc.get('locator', '')).endswith(':provided')
+                             for s in res['sources'] for loc in s['locators']))
+        items, _ = slr_case.find_record_items(demo_case())
+        recs, _, _ = slr_core.normalize_records(items, '.')
+        v = slr_report.verify_result(res, recs)
+        self.assertTrue(v['ok'], v['failed'])
+        self.assertEqual(v['checks_passed'], 15)
+        g = [c for c in v['checks'] if c['id'] == 'evidence_grounding'][0]
+        self.assertEqual(g['detail'], 'verified_quotes=36, mismatches=0')
+
+    def test_quote_cap_keeps_locator_grounded(self):
+        text = 'The quick brown fox jumps over the lazy dog near the river bank.'
+        d = {'locator': 'abstract[10:45]', 'quote': text[10:45]}
+        self.assertEqual(slr_util._shrink_quote(d, 6), 1)
+        self.assertEqual(d['quote'], text[10:16])
+        self.assertEqual(d['locator'], 'abstract[10:16]')
+        self.assertEqual(text[10:16], d['quote'])
+        d2 = {'locator': 'override:agent', 'quote': 'a long override quote'}
+        self.assertEqual(slr_util._shrink_quote(d2, 4), 1)
+        self.assertEqual(d2['quote'], 'a lo')
+        d3 = {'locator': 'abstract[5:9]', 'quote': 'tiny'}
+        self.assertEqual(slr_util._shrink_quote(d3, 4), 0)
+
+    def test_forced_budget_trim_keeps_verification_and_logs_change(self):
+        res = slr_case.build_result(demo_case(), 'case.json')
+        trimmed = copy.deepcopy(res)
+        slr_util.enforce_result_budget(trimmed, max_bytes=1)
+        ob = trimmed['output_budget']
+        self.assertTrue(ob['trimmed'])
+        self.assertEqual(ob['budget_bytes'], 1)
+        for stage in ('report_capped_2500', 'appraisal_labels_dropped', 'screening_aux_dropped',
+                      'matrix_quality_slimmed', 'empty_meta_fields_dropped'):
+            self.assertIn(stage, ob['stages_applied'])
+        self.assertIn('output_budget_trimmed', [c['type'] for c in trimmed['change_log']])
+        self.assertTrue(trimmed['report'].endswith('structured sections remain complete]\n'))
+        self.assertLess(ob['compact_bytes'], ob['initial_bytes'])
+        items, _ = slr_case.find_record_items(demo_case())
+        recs, _, _ = slr_core.normalize_records(items, '.')
+        v = slr_report.verify_result(trimmed, recs)
+        self.assertTrue(v['ok'], v['failed'])
+        for d in trimmed['screening']['rounds']['title_abstract'] + trimmed['screening']['rounds']['fulltext']:
+            if d['decision'] == 'include':
+                self.assertTrue(d['evidence'] and d['matched_criteria'])
+
+    def test_cli_big_case_stays_within_budget_and_stdout_stays_small(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            case_path = write_json(td / 'big.json', self._big_case())
+            out1 = td / 'out1' / 'result.json'
+            out2 = td / 'out2' / 'result.json'
+            r1 = cli('run', case_path, out1)
+            self.assertEqual(r1.returncode, 0, r1.stdout[-600:] + r1.stderr[-600:])
+            self.assertLessEqual(len(r1.stdout.encode('utf8')), 2048)
+            summary = json.loads(r1.stdout)
+            self.assertEqual(summary['status'], 'ok')
+            self.assertTrue(summary['output_budget']['trimmed'])
+            raw = out1.read_bytes()
+            self.assertLessEqual(len(raw), 200 * 1024 + 1)
+            self.assertEqual(raw.count(b'\n'), 1)
+            self.assertTrue(raw.startswith(b'{"case_id":"budget-stress-001"'))
+            res = json.loads(raw.decode('utf8'))
+            self.assertTrue(res['verification']['ok'])
+            self.assertTrue(res['output_budget']['trimmed'])
+            self.assertLessEqual(res['output_budget']['compact_bytes'], res['output_budget']['budget_bytes'])
+            self.assertEqual(res['output_budget']['compact_bytes'], len(raw) - 1)
+            r2 = cli('run', case_path, out2)
+            self.assertEqual(r2.returncode, 0)
+            self.assertEqual(out1.read_bytes(), out2.read_bytes())
+            v = cli('verify', out1, case_path)
+            self.assertEqual(v.returncode, 0, v.stdout[-600:] + v.stderr[-300:])
+            self.assertLessEqual(len(v.stdout.encode('utf8')), 2048)
+            self.assertTrue(json.loads(v.stdout)['ok'])
+            insp = cli('inspect', case_path)
+            self.assertEqual(insp.returncode, 0)
+            self.assertLessEqual(len(insp.stdout.encode('utf8')), 2048)
+            info = json.loads(insp.stdout)
+            self.assertEqual((info['case_id'], info['records_found']), ('budget-stress-001', 32))

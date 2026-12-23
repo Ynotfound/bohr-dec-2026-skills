@@ -33,9 +33,22 @@ def load_case(path):
 def norm_type(raw):
     if raw is None or clean_ws(raw) == '':
         return None, 'missing'
-    key = clean_ws(str(raw)).lower().replace('-', '_').replace(' ', '_')
+    s = clean_ws(str(raw))
+    key = s.lower().replace('-', '_').replace(' ', '_')
     if key in TYPE_MAP:
         return TYPE_MAP[key], 'mapped'
+    trimmed = re.sub(r'[（(].*?[)）]', '', key).strip('_/')
+    if trimmed in TYPE_MAP:
+        return TYPE_MAP[trimmed], 'mapped'
+    for tok in [t for t in re.split(r'[_/]+', trimmed) if t]:
+        if tok in TYPE_MAP:
+            return TYPE_MAP[tok], 'mapped'
+    for zh, canon in (('高亮', 'highlight'), ('下划', 'underline'), ('删除线', 'strikethrough'), ('页边', 'margin_note'), ('旁注', 'margin_note'), ('手写', 'handwritten'), ('剪藏', 'web_clip')):
+        if zh in s:
+            return canon, 'mapped'
+    for sub, canon in (('highlight', 'highlight'), ('underlin', 'underline'), ('strike', 'strikethrough'), ('handwrit', 'handwritten'), ('webclip', 'web_clip'), ('web_clip', 'web_clip'), ('marginnote', 'margin_note'), ('margin_note', 'margin_note'), ('sidenote', 'margin_note'), ('sticky', 'margin_note')):
+        if sub in trimmed:
+            return canon, 'mapped'
     return 'other:' + key, 'unknown'
 
 
@@ -45,16 +58,16 @@ def split_tags(v):
     if isinstance(v, list):
         out = []
         for x in v:
-            t = clean_ws(x)
+            t = clean_ws(x).lstrip('#').strip()
             if t and t not in out:
                 out.append(t)
         return out
     if isinstance(v, str):
-        parts = v.replace('；', ';').replace('，', ',').split(';')
+        parts = v.replace('；', ';').replace('，', ',').replace('、', ',').replace('|', ',').replace(NEWLINE, ',').split(';')
         out = []
         for chunk in parts:
             for t in chunk.split(','):
-                t = clean_ws(t)
+                t = clean_ws(t).lstrip('#').strip()
                 if t and t not in out:
                     out.append(t)
         return out
@@ -325,7 +338,7 @@ def parse_legend(case):
     colors = {}
     types = {}
     if isinstance(raw, dict):
-        inner = pick(raw, ['colors', 'colours', 'color', 'palette'])
+        inner = pick(raw, ['colors', 'colours', 'color', 'palette', 'color_meanings', 'colour_meanings', 'color_legend'])
         src = inner if isinstance(inner, dict) else raw
         for k, v in src.items():
             kk = norm_key(k)
@@ -337,12 +350,33 @@ def parse_legend(case):
                 meaning = pick(v, ['meaning', 'description', 'label', 'note', 'text', 'semantics'])
             if meaning is not None and name in COLOR_HEX:
                 colors[name] = clean_ws(meaning)
-        tmap = pick(raw, ['types', 'type_legend', 'type_meanings'])
+        tmap = pick(raw, ['types', 'type_legend', 'type_meanings', 'annotation_types'])
         if isinstance(tmap, dict):
             for k, v in tmap.items():
                 meaning = v if not isinstance(v, dict) else pick(v, ['meaning', 'description', 'label', 'note', 'semantics'])
                 if meaning is not None:
                     types[norm_key(k)] = clean_ws(meaning)
+    elif isinstance(raw, list):
+        for it in raw:
+            if not isinstance(it, dict):
+                continue
+            nm = pick(it, ['color', 'colour', 'name', 'key', 'label'])
+            is_type = False
+            if nm is None:
+                nm = pick(it, ['type', 'annotation_type'])
+                is_type = True
+            elif pick(it, ['type', 'annotation_type']) is not None and pick(it, ['color', 'colour']) is None:
+                is_type = True
+            meaning = pick(it, ['meaning', 'description', 'label', 'note', 'text', 'semantics'])
+            if nm is None or meaning is None:
+                continue
+            kk = norm_key(nm)
+            if is_type:
+                types[kk] = clean_ws(meaning)
+            else:
+                name = COLOR_SYNONYMS.get(kk, kk)
+                if name in COLOR_HEX:
+                    colors[name] = clean_ws(meaning)
     t2 = pick(case, ['type_legend', 'type_meanings'])
     if isinstance(t2, dict):
         for k, v in t2.items():
@@ -359,7 +393,18 @@ def parse_entities(case):
     if isinstance(raw, dict):
         for k, v in raw.items():
             name = str(k).strip()
-            aliases = [name] + split_tags(v)
+            if isinstance(v, dict):
+                extra = []
+                for key in ['aliases', 'synonyms', 'variants', 'alt', 'zh', 'name', 'label']:
+                    vv = v.get(key)
+                    if isinstance(vv, str):
+                        extra.append(vv)
+                    elif isinstance(vv, (list, tuple)):
+                        extra.extend(str(x) for x in vv)
+                aliases = [name] + [clean_ws(x) for x in extra if clean_ws(x)]
+            else:
+                aliases = [name] + split_tags(v)
+            aliases = list(dict.fromkeys(aliases))
             key = name.casefold()
             if name and key not in seen:
                 seen.add(key)
@@ -387,7 +432,11 @@ def parse_entities(case):
 def build_doc_lookup(docs):
     idx = {}
     for d in docs:
-        for k in [d['id'], d['path'], d['name'], d['stem']]:
+        keys = [d['id'], d['path'], d['name'], d['stem']]
+        title = (d.get('meta') or {}).get('title')
+        if title:
+            keys.append(str(title))
+        for k in keys:
             if k:
                 idx.setdefault(str(k).lower(), []).append(d['id'])
     return idx
@@ -419,15 +468,425 @@ def resolve_doc_ref(docs, lookup, ref):
     return None, 'not_found'
 
 
-def extract_docs(case, case_dir):
+def _decode_text(raw):
+    flags = []
+    if raw.startswith(bytes([255, 254])) or raw.startswith(bytes([254, 255])):
+        try:
+            return raw.decode('utf-16'), ['utf16_decoded']
+        except Exception:
+            pass
+    if len(raw) % 2 == 0 and raw[:512].count(0) > 8:
+        try:
+            txt = raw.decode('utf-16')
+            if txt.strip():
+                return txt, ['utf16_decoded']
+        except Exception:
+            pass
+    try:
+        return raw.decode('utf-8-sig'), flags
+    except UnicodeDecodeError:
+        return raw.decode('utf-8', errors='replace'), ['non_utf8_replaced']
+
+
+def docx_text(raw):
+    import io
+    import zipfile
+    import xml.etree.ElementTree as ET
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+    except Exception:
+        return None
+    names = set(zf.namelist())
+    parts = ['word/document.xml']
+    for nm in sorted(names):
+        if re.match(r'^word/(header\d*|footer\d*)\.xml$', nm):
+            parts.append(nm)
+    chunks = []
+    for nm in parts:
+        if nm not in names:
+            continue
+        try:
+            root = ET.fromstring(zf.read(nm))
+        except Exception:
+            continue
+        for el in root.iter():
+            tag = el.tag.split('}')[-1]
+            if tag == 'p':
+                txt = ''.join(t.text or '' for t in el.iter() if t.tag.split('}')[-1] == 't')
+                if txt.strip():
+                    chunks.append(txt.strip())
+    return NEWLINE.join(chunks)
+
+
+def _pdf_streams(raw):
+    out = []
+    for m in re.finditer(rb'(?<!end)stream\r?\n', raw):
+        start = m.end()
+        end = raw.find(b'endstream', start)
+        if end < 0:
+            continue
+        data = raw[start:end]
+        if data.endswith(bytes([13, 10])):
+            data = data[:-2]
+        elif data.endswith(bytes([10])):
+            data = data[:-1]
+        dec = None
+        if len(data) < 8000000:
+            try:
+                dec = zlib.decompress(data)
+            except Exception:
+                dec = None
+        out.append(dec if dec is not None else data)
+    return out
+
+
+def _pdf_cmap(streams):
+    cmap = {}
+    for body in streams:
+        if b'beginbfchar' not in body and b'beginbfrange' not in body:
+            continue
+        txt = body.decode('latin-1', errors='ignore')
+        for m in re.finditer(r'beginbfchar(.*?)endbfchar', txt, re.S):
+            for a, b in re.findall(r'<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>', m.group(1)):
+                try:
+                    hx = b if len(b) % 2 == 0 else '0' + b
+                    cmap[a.lower()] = bytes.fromhex(hx).decode('utf-16-be', errors='ignore')
+                except Exception:
+                    pass
+        for m in re.finditer(r'beginbfrange(.*?)endbfrange', txt, re.S):
+            for lo, hi, dst in re.findall(r'<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>', m.group(1)):
+                try:
+                    l0, h0, d0, w = int(lo, 16), int(hi, 16), int(dst, 16), len(lo)
+                    for k in range(min(h0 - l0 + 1, 256)):
+                        cmap[('%0*x' % (w, l0 + k)).lower()] = chr(d0 + k)
+                except Exception:
+                    pass
+    return cmap
+
+
+def pdf_literal_strings(stream, cmap=None):
+    out = []
+    cur = []
+    i = 0
+    n = len(stream)
+    while i < n:
+        c = stream[i]
+        if c == 40:
+            i += 1
+            buf = []
+            depth = 1
+            while i < n and depth > 0:
+                c2 = stream[i]
+                if c2 == 92 and i + 1 < n:
+                    nxt = stream[i + 1]
+                    if nxt in (110, 114, 116):
+                        buf.append(32)
+                    elif nxt in (40, 41, 92):
+                        buf.append(nxt)
+                    else:
+                        buf.append(nxt)
+                    i += 2
+                    continue
+                if c2 == 40:
+                    depth += 1
+                elif c2 == 41:
+                    depth -= 1
+                    if depth == 0:
+                        i += 1
+                        break
+                buf.append(c2)
+                i += 1
+            cur.append(bytes(buf).decode('latin-1'))
+        elif c == 60 and i + 1 < n and stream[i + 1] != 60:
+            j = i + 1
+            hx = []
+            while j < n and stream[j] != 62:
+                ch = chr(stream[j])
+                if ch in '0123456789abcdefABCDEF':
+                    hx.append(ch)
+                j += 1
+            i = j + 1
+            hs = ''.join(hx).lower()
+            txt = ''
+            if cmap and hs:
+                width = 4 if any(len(k) == 4 for k in cmap) else 2
+                for k in range(0, len(hs) - width + 1, width):
+                    txt += cmap.get(hs[k:k + width], '')
+            if not txt and hs:
+                try:
+                    rawb = bytes.fromhex(hs if len(hs) % 2 == 0 else '0' + hs)
+                    enc = 'utf-16-be' if len(rawb) >= 2 and rawb[0] in (0, 254, 255) else 'latin-1'
+                    txt = rawb.decode(enc, errors='ignore')
+                except Exception:
+                    txt = ''
+            cur.append(txt)
+        elif c == 84 and i + 1 < n and stream[i + 1] in (106, 74, 100, 68, 42, 109):
+            if cur:
+                out.append(''.join(cur))
+                cur = []
+            if stream[i + 1] in (100, 68, 42):
+                out.append(NEWLINE)
+            i += 2
+        else:
+            i += 1
+    if cur:
+        out.append(''.join(cur))
+    return ''.join(out)
+
+
+def pdf_text_fallback(raw):
+    streams = _pdf_streams(raw)
+    cmap = _pdf_cmap(streams)
+    texts = []
+    for body in streams:
+        if b'Tj' not in body and b'TJ' not in body:
+            continue
+        piece = pdf_literal_strings(body, cmap)
+        if piece.strip():
+            texts.append(clean_ws(piece))
+    return NEWLINE.join(texts)
+
+
+def pdf_text_best(raw):
+    txt = None
+    backend = None
+    try:
+        import io
+        for modname in ('pypdf', 'PyPDF2'):
+            try:
+                mod = __import__(modname)
+                reader = mod.PdfReader(io.BytesIO(raw))
+                txt = NEWLINE.join((pg.extract_text() or '') for pg in reader.pages)
+                if txt.strip():
+                    backend = modname
+                    break
+                txt = None
+            except Exception:
+                txt = None
+    except Exception:
+        txt = None
+    if txt and txt.strip():
+        return txt, backend
+    try:
+        t2 = pdf_text_fallback(raw)
+    except Exception:
+        t2 = ''
+    return t2, ('stdlib_streams' if t2.strip() else None)
+
+
+def _pdf_string(body, key):
+    m = re.search(r'/' + key + r'\s*\(((?:\\.|[^\\()])*)\)', body)
+    if m:
+        s = m.group(1)
+        s = re.sub(r'\\([()\\])', r'\1', s)
+        s = s.replace('\\n', ' ').replace('\\r', ' ').replace('\\t', ' ')
+        try:
+            b = s.encode('latin-1', errors='ignore')
+            if b.startswith(bytes([254, 255])):
+                return b[2:].decode('utf-16-be', errors='ignore')
+            return s
+        except Exception:
+            return s
+    mh = re.search(r'/' + key + r'\s*<([0-9A-Fa-f]+)>', body)
+    if mh:
+        try:
+            hx = mh.group(1)
+            if len(hx) % 2:
+                hx += '0'
+            b = bytes.fromhex(hx)
+            if b.startswith(bytes([254, 255])):
+                return b[2:].decode('utf-16-be', errors='ignore')
+            return b.decode('latin-1', errors='ignore')
+        except Exception:
+            return None
+    return None
+
+
+def pdf_native_annotations(raw):
+    txt = raw.decode('latin-1', errors='ignore')
+    objs = {}
+    for m in re.finditer(r'(\d+)\s+(\d+)\s+obj\b(.*?)endobj', txt, re.S):
+        objs[m.group(1)] = m.group(3)
+    pages = []
+    for num, body in objs.items():
+        if re.search(r'/Type\s*/Page\b', body) and not re.search(r'/Type\s*/Pages\b', body):
+            pages.append((int(num), body))
+    pages.sort(key=lambda t: t[0])
+    tmap = {'Highlight': 'highlight', 'Underline': 'underline', 'StrikeOut': 'strikethrough', 'Squiggly': 'underline', 'Text': 'margin_note', 'FreeText': 'margin_note', 'Popup': 'margin_note', 'Ink': 'handwritten', 'Square': 'highlight', 'Line': 'highlight'}
+    out = []
+    for pidx, (num, body) in enumerate(pages):
+        am = re.search(r'/Annots\s*\[(.*?)\]', body, re.S)
+        if not am:
+            continue
+        for ref in re.findall(r'(\d+)\s+0\s+R', am.group(1)):
+            ab = objs.get(ref)
+            if not ab:
+                continue
+            sm = re.search(r'/Subtype\s*/(\w+)', ab)
+            if not sm or sm.group(1) not in tmap:
+                continue
+            sub = sm.group(1)
+            contents = _pdf_string(ab, 'Contents')
+            author = _pdf_string(ab, 'T')
+            date = _pdf_string(ab, 'M')
+            subj = _pdf_string(ab, 'Subj')
+            color = None
+            cm = re.search(r'/C\s*\[\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*\]', ab)
+            if cm:
+                try:
+                    color = [int(max(0.0, min(1.0, float(cm.group(k)))) * 255) for k in (1, 2, 3)]
+                except Exception:
+                    color = None
+            rect = None
+            rm = re.search(r'/Rect\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]', ab)
+            if rm:
+                try:
+                    rect = [float(rm.group(k)) for k in (1, 2, 3, 4)]
+                except Exception:
+                    rect = None
+            item = {'type': tmap[sub], 'page': pidx + 1, 'author': author, 'date': date, 'color': color, 'bbox': rect, 'tags': [subj] if subj else []}
+            if contents:
+                item['comment'] = contents
+            elif subj:
+                item['comment'] = subj
+            else:
+                item['comment'] = '[' + sub + ' annotation]'
+            out.append(item)
+            if len(out) >= 200:
+                return out
+    return out
+
+
+def find_sidecar_text(case_dir, text_dir, did, name, stem):
+    dirs = []
+    if text_dir:
+        dirs.append(Path(text_dir))
+        dirs.append(Path(case_dir) / str(text_dir))
+    dirs.extend([Path(case_dir) / 'texts', Path(case_dir) / 'ocr', Path(case_dir)])
+    cands = []
+    for base in (did, stem, name):
+        if not base:
+            continue
+        b = str(base).replace(chr(92), '/').split('/')[-1]
+        for suf in ('.txt', '.ocr.txt', '.text', '.md'):
+            cands.append(b + suf)
+    seen = set()
+    for d in dirs:
+        ds = str(d)
+        if ds in seen:
+            continue
+        seen.add(ds)
+        for c in cands:
+            p = d / c
+            if p.is_file():
+                try:
+                    raw = p.read_bytes()
+                except OSError:
+                    continue
+                txt, fl = _decode_text(raw)
+                if txt.strip():
+                    return txt, fl
+    return None, []
+
+
+def _expand_items(items, case_dir):
+    out = []
+    for key_id, obj in items:
+        if not isinstance(obj, dict) or pick(obj, ['content', 'text', 'body', 'markdown', 'raw_text', 'html', 'pages', 'page_texts', 'page_contents']) is not None:
+            out.append((key_id, obj))
+            continue
+        p = pick(obj, ['path', 'file', 'filename', 'name', 'location', 'relpath', 'filepath'])
+        if not isinstance(p, str) or not p.strip():
+            out.append((key_id, obj))
+            continue
+        disk = Path(case_dir) / p
+        if not disk.is_dir():
+            out.append((key_id, obj))
+            continue
+        k = 0
+        for fp in sorted(disk.rglob('*')):
+            if not fp.is_file() or fp.suffix.lower() not in (TEXT_EXT | {'.pdf', '.docx'}):
+                continue
+            k += 1
+            rel = fp.relative_to(Path(case_dir)).as_posix()
+            nid = (str(key_id) + '_' + str(k)) if key_id else None
+            d2 = dict(obj)
+            for kk in ['content', 'text', 'body', 'pages', 'page_texts', 'page_contents']:
+                d2.pop(kk, None)
+            d2['path'] = rel
+            if nid:
+                d2['id'] = nid
+            d2['from_directory'] = p
+            out.append((nid, d2))
+    return out
+
+
+def scan_input_inventory(case_dir, docs):
+    base = Path(case_dir)
+    if not base.is_dir():
+        return []
+    doc_paths = {str(d.get('path') or '').replace(chr(92), '/') for d in docs if d.get('path')}
+    out = []
+    try:
+        files = sorted(p for p in base.rglob('*') if p.is_file())
+    except OSError:
+        files = []
+    for fp in files[:200]:
+        rel = fp.relative_to(base).as_posix()
+        if rel.startswith('.') or '/.' in rel or '__pycache__' in rel:
+            continue
+        try:
+            raw = fp.read_bytes()
+        except OSError:
+            out.append({'path': rel, 'bytes': None, 'sha256': None, 'role': 'unreadable', 'referenced': False})
+            continue
+        low = rel.lower()
+        if low == 'case.json':
+            role = 'case_file'
+        elif low == 'task.md':
+            role = 'task_brief'
+        elif rel in doc_paths:
+            role = 'document'
+        else:
+            role = 'other'
+        out.append({'path': rel, 'bytes': len(raw), 'sha256': sha256_bytes(raw), 'role': role, 'referenced': role in ('document', 'case_file', 'task_brief')})
+    return out
+
+
+def extract_docs(case, case_dir, text_dir=None):
     raw_items = None
     for key in DOC_KEYS:
         v = pick(case, [key])
         if v:
             raw_items = v
             break
+    extra_warnings = []
     if raw_items is None:
-        return [], []
+        mdir = pick(case, ['documents_dir', 'materials_dir', 'input_dir', 'files_dir', 'library_dir'])
+        if isinstance(mdir, str) and mdir.strip():
+            base = Path(case_dir) / mdir
+            if base.is_dir():
+                raw_items = []
+                for fp in sorted(base.rglob('*')):
+                    if fp.is_file() and fp.suffix.lower() in (TEXT_EXT | {'.pdf', '.docx'}):
+                        raw_items.append({'path': fp.relative_to(Path(case_dir)).as_posix()})
+        if raw_items is None:
+            base = Path(case_dir)
+            cand = []
+            skip = {'case.json', 'task.md', 'readme.md', 'gold.json', 'expected.json', 'answer.json', 'answers.json', 'rubric.json'}
+            for fp in sorted(base.rglob('*')):
+                if not fp.is_file():
+                    continue
+                rel = fp.relative_to(base).as_posix()
+                if '/' in rel or rel.lower() in skip or rel.startswith('.'):
+                    continue
+                if fp.suffix.lower() in (TEXT_EXT | {'.pdf', '.docx'}):
+                    cand.append({'path': rel})
+            if cand:
+                raw_items = cand
+                extra_warnings.append({'code': 'documents_inferred_from_directory', 'detail': 'case declared no documents; %d readable file(s) in the case directory were inventoried' % len(cand)})
+        if raw_items is None:
+            return [], extra_warnings
     items = []
     if isinstance(raw_items, dict):
         if any(pick(raw_items, [k]) is not None for k in ['path', 'file', 'content', 'pages', 'text']):
@@ -444,7 +903,8 @@ def extract_docs(case, case_dir):
                 items.append((None, {'path': it}))
             elif isinstance(it, dict):
                 items.append((None, it))
-    warnings = []
+    items = _expand_items(items, case_dir)
+    warnings = list(extra_warnings)
     docs = []
     used_ids = set()
     for idx, (key_id, obj) in enumerate(items):
@@ -465,11 +925,14 @@ def extract_docs(case, case_dir):
         name = path.replace(chr(92), '/').split('/')[-1] if path else did
         stem = name.rsplit('.', 1)[0] if '.' in name else name
         flags = []
+        if obj.get('from_directory'):
+            flags.append('expanded_from_directory')
         if gen_flag:
             flags.append('generated_doc_id')
         if did != base_did:
             flags.append('duplicate_doc_id_renamed')
             warnings.append({'code': 'duplicate_doc_id', 'doc_id': did, 'detail': 'duplicate document id renamed from ' + base_did})
+        native_ann = []
         content_inline = pick(obj, ['content', 'text', 'body', 'markdown', 'raw_text', 'html'])
         pages_raw = pick(obj, ['pages', 'page_texts', 'page_contents'])
         fm = {}
@@ -493,35 +956,73 @@ def extract_docs(case, case_dir):
             content_available = True
         elif path:
             disk = Path(case_dir) / path
-            if disk.is_file():
-                raw = disk.read_bytes()
-                raw_sha = sha256_bytes(raw)
-                e = ext_of(path)
-                if e in TEXT_EXT or looks_text(raw):
-                    try:
-                        body_text = raw.decode('utf-8-sig')
-                    except UnicodeDecodeError:
-                        body_text = raw.decode('utf-8', errors='replace')
-                    origin = 'disk'
-                    content_available = True
-                elif e == '.pdf':
-                    txt2 = pdf_text_fallback(raw)
-                    if txt2.strip():
-                        body_text = txt2
-                        origin = 'disk_pdf_best_effort'
+            if not disk.is_file():
+                base = path.replace(chr(92), '/').split('/')[-1]
+                cand = Path(case_dir) / base
+                if base and cand.is_file():
+                    disk = cand
+                    flags.append('path_resolved_by_basename')
+            if disk and disk.is_file():
+                try:
+                    raw = disk.read_bytes()
+                except OSError:
+                    raw = None
+                    origin = 'unreadable'
+                    flags.append('file_read_error')
+                if raw is not None:
+                    raw_sha = sha256_bytes(raw)
+                    e = ext_of(path)
+                    if e == '.docx' or raw[:4] == bytes([80, 75, 3, 4]):
+                        txt2 = docx_text(raw)
+                        if txt2 and txt2.strip():
+                            body_text = txt2
+                            origin = 'disk_docx'
+                            content_available = True
+                            flags.append('docx_text_extracted')
+                        else:
+                            origin = 'disk_binary'
+                            flags.append('docx_text_unavailable')
+                    elif e == '.pdf':
+                        txt2, backend = pdf_text_best(raw)
+                        native_ann = pdf_native_annotations(raw)
+                        if txt2.strip():
+                            body_text = txt2
+                            origin = 'disk_pdf_best_effort'
+                            content_available = True
+                            flags.append('pdf_best_effort_text')
+                            if backend:
+                                flags.append('pdf_backend_' + backend)
+                        else:
+                            origin = 'disk_binary'
+                            flags.append('pdf_text_unavailable')
+                    elif e in TEXT_EXT or looks_text(raw):
+                        body_text, dflags = _decode_text(raw)
+                        flags.extend(dflags)
+                        origin = 'disk'
                         content_available = True
-                        flags.append('pdf_best_effort_text')
                     else:
                         origin = 'disk_binary'
-                        flags.append('pdf_text_unavailable')
-                else:
-                    origin = 'disk_binary'
-                    flags.append('binary_content_unsupported')
-            else:
+                        flags.append('binary_content_unsupported')
+            elif 'file_read_error' not in flags:
                 origin = 'missing'
                 flags.append('missing_file')
         else:
             flags.append('no_content_no_path')
+        if body_text is None and pages_raw is None:
+            ocr_inline = pick(obj, ['ocr_text', 'ocr_content', 'text_layer'])
+            if isinstance(ocr_inline, str) and ocr_inline.strip():
+                body_text = ocr_inline
+                origin = 'inline_ocr'
+                content_available = True
+                flags.append('inline_ocr_text')
+            else:
+                stxt, sflags = find_sidecar_text(case_dir, text_dir, did, name, stem)
+                if stxt is not None:
+                    body_text = stxt
+                    flags.extend(sflags)
+                    origin = 'ocr_sidecar'
+                    content_available = True
+                    flags.append('ocr_sidecar_text')
         if body_text is not None:
             if body_text.lstrip().lower().startswith(('<!doctype', '<html', '<body')):
                 is_html = True
@@ -586,11 +1087,15 @@ def extract_docs(case, case_dir):
                 hash_status = 'unverifiable'
                 flags.append('hash_unverifiable')
             elif str(declared).lower() == raw_sha.lower():
-                hash_status = 'ok'
+                hash_status = 'match'
             else:
                 hash_status = 'mismatch'
                 flags.append('hash_mismatch')
         emb = []
+        if native_ann:
+            for j, it in enumerate(native_ann):
+                emb.append(('pdf_native[' + str(j) + ']', it, did))
+            flags.append('pdf_native_annotations_extracted')
         for ek in ['annotations', 'highlights', 'marks']:
             ev = pick(obj, [ek])
             if isinstance(ev, list):
@@ -607,13 +1112,36 @@ def extract_docs(case, case_dir):
             'version': meta.get('version') or pick(obj, ['version', 'edition', 'version_label', 'revision']),
             'group_hint': meta.get('doc_group') or pick(obj, ['doc_group', 'group', 'series', 'work_id']),
             'supersedes_field': as_list(pick(obj, ['supersedes', 'replaces', 'previous', 'prev', 'previous_version'])),
+            'superseded_by_field': pick(obj, ['superseded_by', 'replaced_by', 'next_version', 'next']),
             'alias_of_field': pick(obj, ['alias_of', 'copy_of', 'duplicate_of']),
             'embedded_annotations': emb,
         })
     lookup = build_doc_lookup(docs)
     by_id = {d['id']: d for d in docs}
     meta_rows = pick(case, ['metadata', 'metadata_table', 'doc_metadata'], []) or []
-    for row in as_list(meta_rows):
+    row_list = []
+    if isinstance(meta_rows, dict):
+        if any(norm_key(k) in REF_KEYS for k in meta_rows):
+            row_list = [meta_rows]
+        else:
+            for k, v in meta_rows.items():
+                if isinstance(v, dict):
+                    r2 = dict(v)
+                    r2.setdefault('file', k)
+                    row_list.append(r2)
+    else:
+        for row in as_list(meta_rows):
+            if not isinstance(row, dict):
+                continue
+            fld = pick(row, ['field', 'key', 'property'])
+            if fld is not None and pick(row, ['value']) is not None:
+                base_row = {kk: vv for kk, vv in row.items() if norm_key(kk) not in ('field', 'key', 'property', 'value')}
+                base_row[norm_key(fld)] = pick(row, ['value'])
+                row_list.append(base_row)
+            else:
+                row_list.append(row)
+    rel_field_map = {'supersedes': 'supersedes_field', 'replaces': 'supersedes_field', 'previous_version': 'supersedes_field', 'superseded_by': 'superseded_by_field', 'replaced_by': 'superseded_by_field', 'next_version': 'superseded_by_field', 'alias_of': 'alias_of_field', 'copy_of': 'alias_of_field', 'duplicate_of': 'alias_of_field'}
+    for row in row_list:
         if not isinstance(row, dict):
             continue
         ref = pick(row, ['file', 'file_id', 'doc', 'doc_id', 'document', 'id', 'path', 'name', 'filename'])
@@ -643,6 +1171,12 @@ def extract_docs(case, case_dir):
                 continue
             d['meta'][key] = val
             d['meta_sources'][key] = 'metadata_table'
+            if nk in rel_field_map:
+                fld = rel_field_map[nk]
+                if fld == 'supersedes_field':
+                    d[fld] = list(d.get(fld) or []) + [val]
+                elif d.get(fld) is None:
+                    d[fld] = val
         d['access'] = str(d['meta'].get('access') or d['access'])
     return docs, warnings
 
@@ -653,7 +1187,23 @@ ANN_KEYS = ['annotations', 'highlights', 'marks', 'markup', 'reading_annotations
 def normalize_color(raw):
     if raw is None or clean_ws(raw) == '':
         return None, None, True
+    if isinstance(raw, (list, tuple)) and len(raw) >= 3:
+        try:
+            vals = [float(x) for x in raw[:3]]
+            if all(0 <= x <= 255 for x in vals):
+                raw = '#%02x%02x%02x' % (int(vals[0]), int(vals[1]), int(vals[2]))
+            else:
+                return None, None, False
+        except Exception:
+            return None, None, False
     s = clean_ws(str(raw)).lower()
+    m = re.match(r'^rgba?\(([^)]+)\)$', s)
+    if m:
+        try:
+            vals = [float(x.strip()) for x in m.group(1).split(',')[:3]]
+            s = '#%02x%02x%02x' % (int(vals[0]), int(vals[1]), int(vals[2]))
+        except Exception:
+            pass
     if s in COLOR_SYNONYMS:
         n = COLOR_SYNONYMS[s]
         return n, COLOR_HEX[n], True
@@ -661,6 +1211,17 @@ def normalize_color(raw):
     if k in COLOR_SYNONYMS:
         n = COLOR_SYNONYMS[k]
         return n, COLOR_HEX[n], True
+    cands = [k]
+    if k.endswith('色'):
+        cands.append(k[:-1])
+    for c0 in list(cands):
+        for prefix in ('light', 'dark', 'bright', 'pale', '浅', '淡', '深', '亮', '暗', '鲜'):
+            if c0.startswith(prefix) and len(c0) > len(prefix):
+                cands.append(c0[len(prefix):].lstrip('_'))
+    for c0 in cands:
+        if c0 in COLOR_SYNONYMS:
+            n = COLOR_SYNONYMS[c0]
+            return n, COLOR_HEX[n], True
     hexv = None
     if s.startswith('#'):
         hexv = s
@@ -669,6 +1230,9 @@ def normalize_color(raw):
     if hexv and len(hexv) in (4, 7) and all(c in '0123456789abcdef' for c in hexv[1:]):
         if len(hexv) == 4:
             hexv = '#' + hexv[1] * 2 + hexv[2] * 2 + hexv[3] * 2
+        basics = {'#ff0000': 'red', '#00ff00': 'green', '#0000ff': 'blue', '#ffff00': 'yellow', '#00ffff': 'cyan', '#ff00ff': 'purple', '#ffa500': 'orange', '#ffc0cb': 'pink', '#808080': 'gray', '#000000': 'black', '#ffffff': 'white'}
+        if hexv in basics and basics[hexv] in COLOR_HEX:
+            return basics[hexv], COLOR_HEX[basics[hexv]], True
         r = int(hexv[1:3], 16)
         g = int(hexv[3:5], 16)
         b = int(hexv[5:7], 16)
@@ -688,12 +1252,42 @@ def normalize_color(raw):
     return s, None, False
 
 
+MONTHS = {'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6, 'jul': 7, 'aug': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12}
+
+
 def normalize_date(raw):
     if raw is None:
         return None
     s = clean_ws(str(raw))
-    if len(s) >= 10 and s[4] == '-' and s[7] == '-' and s[:4].isdigit() and s[5:7].isdigit() and s[8:10].isdigit():
-        return s[:10]
+    if not s:
+        return None
+    m = re.match(r'^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})', s)
+    if m:
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if 1 <= mo <= 12 and 1 <= d <= 31:
+            return '%04d-%02d-%02d' % (y, mo, d)
+    m = re.match(r'^(?:D:)?(\d{4})(\d{2})(\d{2})', s)
+    if m:
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if 1 <= mo <= 12 and 1 <= d <= 31:
+            return '%04d-%02d-%02d' % (y, mo, d)
+    m = re.match(r'^(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日?', s)
+    if m:
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if 1 <= mo <= 12 and 1 <= d <= 31:
+            return '%04d-%02d-%02d' % (y, mo, d)
+    m = re.match(r'^(\d{1,2})[ /-]([A-Za-z]{3,9})\.?,?[ /-](\d{4})$', s)
+    if m:
+        mon = MONTHS.get(m.group(2)[:3].lower())
+        if mon:
+            return '%04d-%02d-%02d' % (int(m.group(3)), mon, int(m.group(1)))
+    m = re.match(r'^([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})$', s)
+    if m:
+        mon = MONTHS.get(m.group(1)[:3].lower())
+        if mon:
+            return '%04d-%02d-%02d' % (int(m.group(3)), mon, int(m.group(2)))
+    if re.match(r'^\d{4}(-\d{2})?$', s):
+        return s
     return s
 
 
@@ -705,6 +1299,8 @@ def normalize_annotation(raw, origin, default_doc, idx, docs, lookup, legend_col
         flags.append('generated_annotation_id')
     aid = str(aid)
     doc_ref = pick(raw, ['doc', 'document', 'doc_id', 'document_id', 'file', 'file_id', 'source_document', 'paper', 'paper_id', 'file_path'])
+    if doc_ref is None:
+        doc_ref = pick(raw, ['document_title', 'doc_title', 'file_name', 'filename', 'document_name', 'doc_name', 'path'])
     doc_id = default_doc
     doc_status = 'embedded' if default_doc else 'missing'
     if doc_ref is not None:
@@ -719,6 +1315,8 @@ def normalize_annotation(raw, origin, default_doc, idx, docs, lookup, legend_col
         else:
             flags.append('missing_doc_ref')
     raw_type = pick(raw, ['type', 'kind', 'annotation_type', 'mark_type', 'mode'])
+    if raw_type is None:
+        raw_type = pick(raw, ['markup_type', 'highlight_type', 'annotation_kind', 'subtype'])
     canon_type, type_status = norm_type(raw_type)
     if type_status == 'missing':
         if pick(raw, ['ocr_confidence', 'confidence', 'ocr_score', 'ink', 'stroke', 'handwriting']) is not None:
@@ -728,6 +1326,10 @@ def normalize_annotation(raw, origin, default_doc, idx, docs, lookup, legend_col
         else:
             q0 = pick(raw, ['quote', 'selected_text', 'excerpt', 'selected', 'snippet', 'span_text', 'anchor_quote', 'anchored_text', 'anchored_quote', 'source_text'])
             c0 = pick(raw, ['comment', 'note', 'remark', 'memo', 'comment_text', 'annotation', 'body', 'message'])
+            if q0 is None:
+                q0 = pick(raw, ['quote_text', 'selected_quote', 'snippet_text', 'passage', 'passage_text', 'highlight_text', 'marked_text', 'selection_text'])
+            if c0 is None:
+                c0 = pick(raw, ['notes', 'remarks', 'comment_body', 'annotation_text', 'user_note', 'my_note', 'interpretation'])
             if q0 is not None:
                 canon_type = 'highlight' if pick(raw, ['color', 'colour', 'color_hex', 'colour_hex', 'hex', 'highlight_color']) is not None else 'margin_note'
             elif c0 is not None:
@@ -739,12 +1341,16 @@ def normalize_annotation(raw, origin, default_doc, idx, docs, lookup, legend_col
     elif type_status == 'unknown':
         flags.append('unknown_annotation_type')
     raw_color = pick(raw, ['color', 'colour', 'color_hex', 'colour_hex', 'hex', 'highlight_color', 'color_name'])
+    if raw_color is None:
+        raw_color = pick(raw, ['colour_name', 'color_rgb', 'rgb', 'stroke_color', 'fill_color'])
     color_name, color_hex, color_known = normalize_color(raw_color)
     if raw_color is not None and not color_known:
         flags.append('unknown_color')
     meaning = None
     meaning_source = 'none'
     ann_meaning = pick(raw, ['meaning', 'color_meaning', 'legend_label', 'semantic'])
+    if ann_meaning is None:
+        ann_meaning = pick(raw, ['color_semantics', 'semantic_label', 'legend'])
     if isinstance(ann_meaning, str) and clean_ws(ann_meaning):
         meaning = clean_ws(ann_meaning)
         meaning_source = 'annotation'
@@ -756,6 +1362,10 @@ def normalize_annotation(raw, origin, default_doc, idx, docs, lookup, legend_col
         meaning_source = 'default_color'
     q_field = pick(raw, ['quote', 'selected_text', 'excerpt', 'selected', 'snippet', 'span_text', 'anchor_quote', 'anchored_text', 'anchored_quote', 'source_text'])
     body_field = pick(raw, ['comment', 'note', 'remark', 'memo', 'comment_text', 'annotation', 'body', 'message'])
+    if q_field is None:
+        q_field = pick(raw, ['quote_text', 'selected_quote', 'snippet_text', 'passage', 'passage_text', 'highlight_text', 'marked_text', 'selection_text'])
+    if body_field is None:
+        body_field = pick(raw, ['notes', 'remarks', 'comment_body', 'annotation_text', 'user_note', 'my_note', 'interpretation'])
     text_field = pick(raw, ['text', 'content', 'value', 'quote_text'])
     if canon_type == 'margin_note':
         quote_v = q_field
@@ -775,7 +1385,11 @@ def normalize_annotation(raw, origin, default_doc, idx, docs, lookup, legend_col
         quote_raw = None
     comment = clean_ws(html.unescape(str(comment_v))) if comment_v is not None else ''
     pg_raw = pick(raw, ['page', 'page_number', 'page_num', 'pageno', 'page_no'])
+    if pg_raw is None:
+        pg_raw = pick(raw, ['page_label', 'page_ref', 'pg'])
     pg_idx = pick(raw, ['page_index', 'page_idx', 'page0', 'zero_based_page'])
+    if pg_idx is None:
+        pg_idx = pick(raw, ['page_index_zero'])
     page_basis = 'declared'
     page_claim = None
     if isinstance(pg_raw, bool):
@@ -786,12 +1400,16 @@ def normalize_annotation(raw, origin, default_doc, idx, docs, lookup, legend_col
             page_claim = 1
             page_basis = 'zero_based_detected'
             flags.append('page_zero_shifted')
-    elif isinstance(pg_raw, str) and pg_raw.strip().isdigit():
-        page_claim = int(pg_raw.strip())
-        if page_claim == 0:
-            page_claim = 1
-            page_basis = 'zero_based_detected'
-            flags.append('page_zero_shifted')
+    elif isinstance(pg_raw, str) and pg_raw.strip():
+        ms = re.search(r'\d+', pg_raw)
+        if ms:
+            page_claim = int(ms.group(0))
+            if page_claim == 0:
+                page_claim = 1
+                page_basis = 'zero_based_detected'
+                flags.append('page_zero_shifted')
+            elif not pg_raw.strip().isdigit():
+                page_basis = 'declared_text'
     if page_claim is None and pg_idx is not None and not isinstance(pg_idx, bool):
         try:
             page_claim = int(pg_idx) + 1
@@ -800,11 +1418,13 @@ def normalize_annotation(raw, origin, default_doc, idx, docs, lookup, legend_col
             page_claim = None
     offset_claim = pick(raw, ['char_start', 'start', 'offset', 'char_offset', 'start_offset'])
     try:
-        offset_claim = int(offset_claim) if offset_claim is not None and not isinstance(offset_claim, (bool, str)) else None
+        offset_claim = int(offset_claim) if offset_claim is not None and not isinstance(offset_claim, bool) else None
     except Exception:
         offset_claim = None
     bbox = parse_bbox(pick(raw, ['bbox', 'rect', 'rects', 'position', 'coords', 'bounds', 'box', 'area']))
     ocr_conf = pick(raw, ['ocr_confidence', 'confidence', 'ocr_score'])
+    if ocr_conf is None:
+        ocr_conf = pick(raw, ['ocr_prob', 'recognition_confidence'])
     try:
         ocr_conf = float(ocr_conf)
         if ocr_conf > 1.0:
@@ -814,20 +1434,24 @@ def normalize_annotation(raw, origin, default_doc, idx, docs, lookup, legend_col
         ocr_conf = None
     if ocr_conf is not None and ocr_conf < 0.5:
         flags.append('low_ocr_confidence')
-    tags = split_tags(pick(raw, ['tags', 'labels', 'keywords']))
-    declared_entities = split_tags(pick(raw, ['entities', 'entity', 'terms']))
-    ver = pick(raw, ['version', 'edition', 'version_label', 'doc_version'])
+    tags = split_tags(pick(raw, ['tags', 'tag', 'labels', 'keywords']))
+    declared_entities = split_tags(pick(raw, ['entities', 'entity', 'terms', 'named_entities']))
+    dc_raw = pick(raw, ['category', 'note_category', 'note_type', 'topic_category'])
+    if isinstance(dc_raw, (list, tuple)):
+        dc_raw = dc_raw[0] if dc_raw else None
+    declared_category = clean_ws(dc_raw).lower() if dc_raw is not None and clean_ws(dc_raw) else None
+    ver = pick(raw, ['version', 'edition', 'version_label', 'doc_version', 'version_tag'])
     return {
         'id': aid, 'doc_id': doc_id, 'doc_ref': str(doc_ref) if doc_ref is not None else None, 'doc_status': doc_status,
         'type_raw': str(raw_type) if raw_type is not None else None, 'type': canon_type, 'type_status': type_status,
         'color_raw': str(raw_color) if raw_color is not None else None, 'color_name': color_name, 'color_hex': color_hex, 'color_known': color_known,
         'meaning': meaning, 'meaning_source': meaning_source, 'quote_raw': quote_raw, 'comment': comment,
         'page_claim': page_claim, 'page_basis': page_basis, 'offset_claim': offset_claim, 'bbox': bbox,
-        'tags': tags, 'declared_entities': declared_entities,
-        'author': pick(raw, ['author', 'annotator', 'by', 'user', 'creator']),
-        'date': normalize_date(pick(raw, ['date', 'created', 'created_at', 'modified', 'timestamp', 'added'])),
+        'tags': tags, 'declared_entities': declared_entities, 'declared_category': declared_category,
+        'author': pick(raw, ['author', 'annotator', 'annotator_name', 'added_by', 'created_by', 'by', 'user', 'creator', 'owner', 'reviewer']),
+        'date': normalize_date(pick(raw, ['date', 'created', 'created_at', 'created_on', 'added', 'added_at', 'modified', 'modified_at', 'updated_at', 'timestamp', 'time'])),
         'ocr_confidence': ocr_conf, 'version_label': str(ver) if ver is not None else None,
-        'source_url': pick(raw, ['url', 'source_url', 'href', 'link']),
+        'source_url': pick(raw, ['url', 'source_url', 'source_link', 'href', 'link', 'page_url', 'link_url']),
         'origin': origin, 'index': idx, 'flags': flags,
     }
 
@@ -854,6 +1478,10 @@ def extract_annotations(case, docs, lookup, legend_colors, legend_types):
             for k2, it in v.items():
                 if isinstance(it, dict):
                     raw_list.append((key + '.' + str(k2), it, None))
+                elif isinstance(it, list):
+                    for j, sub in enumerate(it):
+                        if isinstance(sub, dict):
+                            raw_list.append((key + '.' + str(k2) + '[' + str(j) + ']', sub, None))
     for kw in ['notes', 'reading_notes', 'reader_notes']:
         v = pick(case, [kw])
         if isinstance(v, list):
@@ -882,15 +1510,17 @@ def extract_annotations(case, docs, lookup, legend_colors, legend_types):
 
 
 REL_PATTERNS = [
+    ('replaced_by', re.compile('^(.+?) (?:was|has been|is) (?:replaced|superseded|obsoleted) by (.+)$', re.I)),
+    ('replaced_by', re.compile('^(.+?) is (?:a |an |the )?(?:older|previous|earlier|old) version of (.+)$', re.I)),
     ('replaces', re.compile('^(.+?) (?:replaces|supersedes|obsoletes) (.+)$', re.I)),
-    ('replaces', re.compile('^(.+?) is (?:a |the )?(?:new|updated|revised|latest) version of (.+)$', re.I)),
+    ('replaces', re.compile('^(.+?) (?:is )?(?:a |the )?(?:new|updated|revised|latest|newer) version of (.+)$', re.I)),
     ('replaces', re.compile('^(.+?) updates (.+)$', re.I)),
-    ('replaced_by', re.compile('^(.+?) is (?:replaced|superseded|obsoleted) by (.+)$', re.I)),
+    ('alias', re.compile('^(.+?) is (?:a |an |the )?(?:backup |duplicate |exact |identical )?(?:copy|duplicate|alias|backup) (?:of )?(.+)$', re.I)),
     ('alias', re.compile('^(.+?) (?:is )?(?:a )?(?:copy|duplicate|alias|backup) (?:of )?(.+)$', re.I)),
-    ('replaces_cn', re.compile('^(.+?)(?:替代|取代|替换|更新了)(.+)$')),
-    ('replaces_cn', re.compile('^(.+?)是(.+?)的(?:新版本|修订版|更新版本|新版|终版|最终版)$')),
-    ('replaced_by_cn', re.compile('^(.+?)被(.+?)(?:替代|取代|替换)$')),
-    ('alias_cn', re.compile('^(.+?)是(.+?)的(?:副本|拷贝|复制件|备份)$')),
+    ('replaces_cn', re.compile('^(.+?)是(.+?)的(?:新版本|修订版|更新版本|新版|终版|最终版|后续版本)$')),
+    ('alias_cn', re.compile('^(.+?)是(.+?)的(?:副本|拷贝|复制件|备份|复制品|重复文件)$')),
+    ('replaced_by_cn', re.compile('^(.+?)(?:已经?)?被(.+?)(?:所)?(?:替代|取代|替换)$')),
+    ('replaces_cn', re.compile('^(.+?)(?:已经?)?(?:替代|取代|替换|更新)了?(.+)$')),
 ]
 
 
@@ -937,11 +1567,22 @@ def parse_version_note_text(text):
 
 def parse_version_note_dict(d):
     rel = str(pick(d, ['relation', 'type', 'kind'], '') or '').lower()
-    new = pick(d, ['new', 'newer', 'a', 'source', 'new_file'])
-    old = pick(d, ['old', 'older', 'b', 'previous', 'old_file', 'replaces', 'supersedes'])
-    alias = pick(d, ['alias', 'copy', 'duplicate'])
-    target = pick(d, ['target', 'canonical', 'of', 'original', 'primary'])
+    new = pick(d, ['new', 'newer', 'a', 'source', 'new_file', 'newer_version', 'successor', 'new_doc', 'new_file_id'])
+    old = pick(d, ['old', 'older', 'b', 'previous', 'old_file', 'replaces', 'supersedes', 'previous_version', 'predecessor', 'old_doc', 'old_file_id'])
+    alias = pick(d, ['alias', 'copy', 'duplicate', 'duplicate_file', 'alias_file'])
+    target = pick(d, ['target', 'canonical', 'of', 'original', 'primary', 'original_file'])
     out = []
+    if isinstance(alias, (list, tuple)):
+        alias = alias[0] if alias else None
+    if isinstance(target, (list, tuple)):
+        target = target[0] if target else None
+    by = pick(d, ['superseded_by', 'replaced_by', 'next', 'next_file', 'next_version'])
+    if isinstance(by, (list, tuple)):
+        by = by[0] if by else None
+    if by:
+        here = pick(d, ['file', 'doc', 'doc_id', 'new_file', 'new_file_id', 'id'])
+        if here:
+            out.append({'relation': 'replaces', 'new': str(by), 'old': str(here), 'text': None})
     if rel in ('alias', 'copy', 'duplicate') and alias and target:
         out.append({'relation': 'alias', 'alias': str(alias), 'target': str(target), 'text': None})
     if alias and target and rel not in ('alias', 'copy', 'duplicate') and not new:
@@ -950,7 +1591,7 @@ def parse_version_note_dict(d):
         out.append({'relation': 'replaces', 'new': str(new), 'old': str(old), 'text': None})
     elif old and pick(d, ['file', 'new_file_id', 'doc']) is not None and pick(d, ['replaces', 'supersedes']) is not None:
         out.append({'relation': 'replaces', 'new': str(pick(d, ['file', 'new_file_id', 'doc'])), 'old': str(old), 'text': None})
-    txt = pick(d, ['text', 'note', 'message', 'description'])
+    txt = pick(d, ['text', 'note', 'message', 'description', 'claim', 'statement'])
     if not out and isinstance(txt, str):
         out.extend(parse_version_note_text(txt))
     return out
@@ -958,8 +1599,31 @@ def parse_version_note_dict(d):
 
 def collect_version_notes(case):
     out = []
-    for key in ['version_notes', 'admin_notes', 'revision_notes', 'provenance_notes', 'document_notes', 'catalog_notes', 'version_history']:
+    rel_keys = {'new', 'old', 'alias', 'target', 'relation', 'replaces', 'supersedes', 'superseded_by', 'replaced_by', 'file', 'doc', 'doc_id', 'text', 'note', 'message', 'description', 'claim', 'statement'}
+    for key in ['version_notes', 'admin_notes', 'admin_version_notes', 'administrative_notes', 'revision_notes', 'provenance_notes', 'document_notes', 'catalog_notes', 'version_history', 'version_metadata', 'versions_notes']:
         v = pick(case, [key])
+        if isinstance(v, dict):
+            if any(norm_key(k) in rel_keys for k in v):
+                out.append({'kind': 'dict', 'data': v, 'origin': key})
+            else:
+                for k2, vv in v.items():
+                    ks = str(k2)
+                    if isinstance(vv, str) and vv.strip():
+                        txt = vv.strip()
+                        if not re.search(r'[;；,，]', ks):
+                            txt = ks + ' ' + txt
+                        out.append({'kind': 'text', 'text': txt, 'origin': key})
+                    elif isinstance(vv, dict):
+                        d2 = dict(vv)
+                        d2.setdefault('file', k2)
+                        out.append({'kind': 'dict', 'data': d2, 'origin': key})
+                    elif isinstance(vv, (list, tuple)):
+                        for item in vv:
+                            if isinstance(item, str) and item.strip():
+                                out.append({'kind': 'text', 'text': item, 'origin': key})
+                            elif isinstance(item, dict):
+                                out.append({'kind': 'dict', 'data': item, 'origin': key})
+            continue
         for it in as_list(v):
             if isinstance(it, str) and it.strip():
                 out.append({'kind': 'text', 'text': it, 'origin': key})
@@ -969,39 +1633,62 @@ def collect_version_notes(case):
     for it in as_list(v):
         if isinstance(it, str) and it.strip():
             out.append({'kind': 'text', 'text': it, 'origin': 'notes'})
-        elif isinstance(it, dict) and pick(it, ['replaces', 'supersedes', 'new', 'old', 'alias', 'target', 'relation']) is not None:
+        elif isinstance(it, dict) and pick(it, ['replaces', 'supersedes', 'superseded_by', 'replaced_by', 'alias_of', 'copy_of', 'duplicate_of', 'new', 'old', 'alias', 'target', 'relation']) is not None:
             out.append({'kind': 'dict', 'data': it, 'origin': 'notes'})
     return out
 
 
 def collect_aliases(case):
-    raw = pick(case, ['aliases', 'file_aliases', 'duplicate_files'])
+    raw = pick(case, ['aliases', 'file_aliases', 'duplicate_files', 'aliases_map', 'document_aliases'])
     out = []
     if isinstance(raw, dict):
         for a, t in raw.items():
-            out.append({'alias': str(a), 'target': str(t), 'origin': 'aliases'})
+            if isinstance(t, (list, tuple)):
+                for x in t:
+                    out.append({'alias': str(x), 'target': str(a), 'origin': 'aliases'})
+            else:
+                out.append({'alias': str(a), 'target': str(t), 'origin': 'aliases'})
     elif isinstance(raw, list):
         for it in raw:
             if isinstance(it, dict):
-                a = pick(it, ['alias', 'file', 'name', 'copy', 'duplicate'])
-                t = pick(it, ['target', 'canonical', 'of', 'original', 'primary'])
+                a = pick(it, ['alias', 'file', 'name', 'copy', 'duplicate', 'duplicate_file'])
+                t = pick(it, ['target', 'canonical', 'of', 'original', 'primary', 'original_file'])
                 if a and t:
                     out.append({'alias': str(a), 'target': str(t), 'origin': 'aliases'})
+            elif isinstance(it, str) and '=' in it:
+                a, t = it.split('=', 1)
+                if a.strip() and t.strip():
+                    out.append({'alias': a.strip(), 'target': t.strip(), 'origin': 'aliases'})
     return out
 
 
 def extract_prior_state(case):
     raw = pick(case, ['prior_state', 'prior_progress', 'previous_state', 'progress', 'state'])
+    items = []
+    if isinstance(raw, dict):
+        if any(norm_key(k) in ('status', 'state', 'stage', 'ref', 'doc', 'annotation', 'annotation_id', 'note_id') for k in raw):
+            items = [raw]
+        else:
+            for k, v in raw.items():
+                if isinstance(v, dict):
+                    d2 = dict(v)
+                    d2.setdefault('ref', k)
+                    items.append(d2)
+                elif isinstance(v, str):
+                    items.append({'ref': k, 'status': v})
+    else:
+        items = as_list(raw)
     out = []
-    for it in as_list(raw):
+    for it in items:
         if isinstance(it, dict):
-            ann_ref = pick(it, ['annotation', 'annotation_id'])
-            doc_ref = pick(it, ['doc', 'document', 'file', 'file_id', 'doc_id'])
-            ref = ann_ref if ann_ref is not None else doc_ref
+            ann_ref = pick(it, ['annotation', 'annotation_id', 'ann'])
+            note_ref = pick(it, ['note_id'])
+            doc_ref = pick(it, ['doc', 'document', 'file', 'file_id', 'doc_id', 'filename', 'path'])
+            ref = ann_ref if ann_ref is not None else (note_ref if note_ref is not None else doc_ref)
             if ref is None:
-                ref = pick(it, ['item', 'target', 'id', 'name'])
+                ref = pick(it, ['item', 'target', 'id', 'name', 'ref'])
             status = pick(it, ['status', 'state', 'stage'], 'unknown')
-            kind = 'annotation' if ann_ref is not None else ('doc' if doc_ref is not None else 'item')
+            kind = 'annotation' if ann_ref is not None else ('note' if note_ref is not None else ('doc' if doc_ref is not None else 'item'))
             out.append({'kind': kind, 'ref': str(ref) if ref is not None else None, 'status': str(status), 'note': pick(it, ['note', 'detail', 'comment'])})
         elif isinstance(it, str):
             out.append({'kind': 'item', 'ref': it, 'status': 'unknown', 'note': None})
@@ -1015,8 +1702,13 @@ def extract_operations(case):
         if isinstance(it, str):
             out.append({'op': it.strip(), 'args': {}, 'index': i})
         elif isinstance(it, dict):
-            op = pick(it, ['op', 'operation', 'action', 'name', 'type'], 'unknown')
+            op = pick(it, ['op', 'operation', 'action', 'operation_type', 'name', 'type'], 'unknown')
             args = pick(it, ['args', 'arguments', 'params', 'parameters', 'input'], {})
+            if not args and pick(it, ['query', 'query_text']) is not None:
+                args = {'query': pick(it, ['query', 'query_text'])}
+            if isinstance(args, dict) and 'filters' not in args and isinstance(pick(it, ['filters']), dict):
+                args = dict(args)
+                args['filters'] = pick(it, ['filters'])
             out.append({'op': str(op), 'args': args if isinstance(args, dict) else {'value': args}, 'index': i})
     return out
 
@@ -1028,17 +1720,31 @@ def extract_queries(case):
         if v:
             raw = v
             break
+    items = []
+    if isinstance(raw, dict):
+        if any(pick(raw, [k]) is not None for k in ['id', 'query', 'text', 'question', 'q', 'prompt', 'kind', 'intent', 'filters']):
+            items = [raw]
+        else:
+            for k, v in raw.items():
+                if isinstance(v, str):
+                    items.append({'id': k, 'query': v})
+                elif isinstance(v, dict):
+                    d2 = dict(v)
+                    d2.setdefault('id', k)
+                    items.append(d2)
+    else:
+        items = as_list(raw)
     out = []
-    for i, it in enumerate(as_list(raw)):
+    for i, it in enumerate(items):
         if isinstance(it, str):
             out.append({'id': 'Q%02d' % (i + 1), 'query': it, 'kind': None, 'filters': {}})
         elif isinstance(it, dict):
             qid = pick(it, ['id', 'qid', 'query_id', 'key'], 'Q%02d' % (i + 1))
             qtext = pick(it, ['query', 'text', 'question', 'q', 'prompt', 'ask', 'statement'], '')
-            kind = pick(it, ['kind', 'type', 'intent', 'category'])
+            kind = pick(it, ['kind', 'type', 'intent', 'category', 'query_type'])
             filters = pick(it, ['filters', 'filter', 'criteria'], {})
             f2 = dict(filters) if isinstance(filters, dict) else {}
-            for fk in ['tags', 'tag', 'entity', 'entities', 'type', 'annotation_type', 'doc', 'doc_id', 'document', 'category', 'date_from', 'date_to', 'limit', 'author', 'year']:
+            for fk in ['tags', 'tag', 'entity', 'entities', 'type', 'annotation_type', 'doc', 'doc_id', 'document', 'category', 'categories', 'date_from', 'date_to', 'date', 'limit', 'author', 'authors', 'year', 'years', 'page', 'page_from', 'page_to', 'sort', 'order']:
                 vv = pick(it, [fk])
                 if vv is not None and fk not in f2:
                     f2[fk] = vv
@@ -1060,6 +1766,8 @@ def parse_contract(case):
     elif isinstance(oc, list):
         fields = oc
     declared = fields is not None
+    if isinstance(fields, dict):
+        fields = list(fields.keys())
     out = []
     for f in as_list(fields):
         if isinstance(f, str) and f.strip():
@@ -1071,8 +1779,8 @@ def parse_contract(case):
     return {'fields': out, 'declared': declared, 'extras': extras}
 
 
-def extract_case(case, case_dir):
-    docs, doc_warnings = extract_docs(case, case_dir)
+def extract_case(case, case_dir, text_dir=None):
+    docs, doc_warnings = extract_docs(case, case_dir, text_dir)
     lookup = build_doc_lookup(docs)
     legend_colors, legend_types = parse_legend(case)
     entities = parse_entities(case)
@@ -1086,4 +1794,5 @@ def extract_case(case, case_dir):
         'contract': contract, 'queries': extract_queries(case), 'operations': extract_operations(case), 'prior_state': extract_prior_state(case),
         'rules': rules if isinstance(rules, dict) else {}, 'version_notes': collect_version_notes(case), 'aliases': collect_aliases(case),
         'warnings': doc_warnings + ann_warnings, 'case_keys': sorted(str(k) for k in case.keys()),
+        'input_files': scan_input_inventory(case_dir, docs),
     }

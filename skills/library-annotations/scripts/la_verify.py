@@ -65,6 +65,8 @@ def verify_result(result, case=None, index=None):
     docs = [d for d in (result.get('documents') or []) if isinstance(d, dict)]
     doc_ids = [d.get('id') for d in docs]
     _chk(checks, 'document_ids_unique', len(doc_ids) == len(set(doc_ids)), 'docs=%d' % len(doc_ids))
+    bad_hash = [d.get('id') for d in docs if d.get('hash_status') not in ('not_declared', 'match', 'mismatch', 'unverifiable')]
+    _chk(checks, 'hash_statuses_valid', not bad_hash, ','.join(str(x) for x in bad_hash[:5]))
     doc_id_set = set(doc_ids)
     anns = [a for a in (result.get('annotations') or []) if isinstance(a, dict)]
     ann_ids = [a.get('id') for a in anns]
@@ -137,6 +139,45 @@ def verify_result(result, case=None, index=None):
                 if dup.get('doc_id') == g.get('canonical_doc'):
                     grp_problems.append('duplicate_is_canonical:' + str(dup.get('doc_id')))
         _chk(checks, 'version_groups_consistent', (not grp_problems) and len(seen_docs) == len(set(seen_docs)), ','.join(grp_problems[:5]) or 'groups=%d' % len(groups))
+
+    dup_list = []
+    if isinstance(versions, dict):
+        for g in versions.get('groups') or []:
+            for dup in g.get('duplicates') or []:
+                dup_list.append(dup)
+    dup_problems = []
+    for dup in dup_list:
+        did = dup.get('doc_id')
+        dof = dup.get('duplicate_of')
+        if did not in doc_id_set or dof not in doc_id_set or did == dof:
+            dup_problems.append(str(did))
+    dup_sec = result.get('duplicates')
+    if isinstance(dup_sec, dict) and isinstance(dup_sec.get('items'), list) and dup_sec.get('duplicate_count') != len(dup_sec['items']):
+        dup_problems.append('duplicates_count_mismatch')
+    _chk(checks, 'duplicate_documents_consistent', not dup_problems, ','.join(dup_problems[:5]) or 'duplicates=%d' % len(dup_list))
+
+    merged_sec = result.get('merged_annotations')
+    merge_problems = []
+    merged_list = [m for m in merged_sec if isinstance(m, dict)] if isinstance(merged_sec, list) else []
+    seen_members = []
+    for m in merged_list:
+        lid = m.get('logical_id')
+        mem_ids = list(m.get('annotation_ids') or [])
+        mem_aids = [x.get('annotation_id') for x in (m.get('members') or []) if isinstance(x, dict)]
+        if not lid or len(mem_ids) < 2 or set(mem_ids) != set(mem_aids) or m.get('canonical_annotation') not in mem_ids:
+            merge_problems.append(str(lid))
+        seen_members.extend(mem_ids)
+        expect_n = sorted(n.get('id') for n in notes if n.get('annotation_id') in set(mem_ids))
+        if sorted(m.get('note_ids') or []) != expect_n:
+            merge_problems.append('note_ids:' + str(lid))
+    if len(seen_members) != len(set(seen_members)):
+        merge_problems.append('member_reused')
+    merged_lids = {m.get('logical_id') for m in merged_list}
+    for n in notes:
+        lid = n.get('logical_id')
+        if lid and lid not in merged_lids:
+            merge_problems.append('unknown_logical:' + str(n.get('id')))
+    _chk(checks, 'merged_annotations_consistent', not merge_problems, ','.join(merge_problems[:5]) or 'merged=%d' % len(merged_list))
     queries = [q for q in (result.get('query_results') or []) if isinstance(q, dict)]
     qids = [q.get('query_id') for q in queries]
     _chk(checks, 'query_ids_unique', len(qids) == len(set(qids)), 'queries=%d' % len(qids))
@@ -152,7 +193,10 @@ def verify_result(result, case=None, index=None):
                 if not hits or not q.get('answer'):
                     q_problems.append('%s:answered_without_hits' % q.get('query_id'))
                 scores = [h.get('score') for h in hits]
-                if scores != sorted(scores, reverse=True):
+                sort_info = q.get('sort') or {}
+                sby = sort_info.get('by') or (q.get('filters') or {}).get('sort') or 'score'
+                sorder = sort_info.get('order') or (q.get('filters') or {}).get('order') or 'desc'
+                if sby == 'score' and sorder != 'asc' and scores != sorted(scores, reverse=True):
                     q_problems.append('%s:hits_not_sorted' % q.get('query_id'))
                 badh = [h.get('note_id') for h in hits if h.get('note_id') not in note_id_set]
                 if badh:

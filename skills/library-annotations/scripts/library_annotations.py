@@ -426,7 +426,7 @@ def build_public_annotations(anchored):
             'page_corrected': bool(an.get('page_corrected')), 'match_mode': an.get('match_mode'), 'confidence': an.get('confidence', 0.0), 'verified': bool(an.get('verified')),
             'char_start': an.get('char_start'), 'char_end': an.get('char_end'), 'line': an.get('line'), 'column': an.get('column'),
             'block': an.get('block'), 'block_column': an.get('block_column'), 'offset_claim': a.get('offset_claim'), 'bbox': a.get('bbox'),
-            'tags': list(a.get('tags') or []), 'entities': list(a.get('declared_entities') or []), 'declared_entities': list(a.get('declared_entities') or []),
+            'tags': list(a.get('tags') or []), 'entities': list(a.get('entities') if a.get('entities') is not None else (a.get('declared_entities') or [])), 'declared_entities': list(a.get('declared_entities') or []),
             'author': a.get('author'), 'date': a.get('date'), 'ocr_confidence': a.get('ocr_confidence'), 'version_label': a.get('version_label'),
             'source_url': a.get('source_url'), 'origin': a.get('origin'), 'index': a.get('index'), 'flags': list(a.get('flags') or []),
             'anchor': strict, 'anchor_sha256': an.get('anchor_sha256'),
@@ -477,7 +477,7 @@ def apply_version_result(notes, anns_pub, merge_res):
 
 DESTRUCTIVE_HINTS = ('delete', 'remove', 'purge', 'drop', 'erase', 'destroy', 'overwrite', 'reset')
 EXTERNAL_HINTS = ('publish', 'upload', 'sync', 'share', 'email', 'send', 'post', 'tweet', 'external', 'remote', 'deploy', 'submit', 'export_web')
-SUPPORTED_OPS = ('ingest', 'extract', 'load', 'rebuild_index', 'index', 'search', 'query', 'find', 'recover', 'resume', 'verify_checksums', 'checksum', 'verify_index', 'verify', 'self_check', 'permissions', 'links', 'versions', 'notes')
+SUPPORTED_OPS = ('ingest', 'extract', 'load', 'rebuild_index', 'index', 'reindex', 'search', 'query', 'find', 'search_notes', 'recover', 'resume', 'recover_prior_state', 'resume_state', 'verify_checksums', 'checksum', 'checksum_verify', 'verify_checksum', 'verify_index', 'verify', 'self_check', 'permissions', 'links', 'versions', 'notes')
 
 
 def evaluate_operations(ops, ctx):
@@ -503,21 +503,21 @@ def evaluate_operations(ops, ctx):
             docs = ctx['documents']
             rec['result'] = {'documents': len(docs), 'pages': sum(int(d.get('page_count') or 0) for d in docs), 'annotations': len(ctx['annotations']), 'notes': len(ctx['notes']), 'unavailable_documents': sorted(d['id'] for d in docs if not d.get('content_available'))}
             rec['detail'] = 'library ingested from case input'
-        elif base in ('rebuild_index', 'index'):
+        elif base in ('rebuild_index', 'index', 'reindex'):
             s = ctx['index_summary']
             rec['result'] = {'note_count': s.get('note_count'), 'vocab_size': s.get('vocab_size'), 'postings_sha256': s.get('postings_sha256')}
             rec['detail'] = 'retrieval index rebuilt deterministically from notes'
-        elif base in ('search', 'query', 'find'):
+        elif base in ('search', 'query', 'find', 'search_notes'):
             ans = ctx['search_answer'](args)
             rec['result'] = ans
             rec['detail'] = 'search executed against the rebuilt index; status=' + str(ans.get('status'))
             if ans.get('status') == 'not_found':
                 unc.append({'code': 'operation_search_not_found', 'operation': raw, 'query': ans.get('query'), 'detail': 'operation search returned no hits; suggestions are attached in the operation result'})
-        elif base in ('recover', 'resume'):
+        elif base in ('recover', 'resume', 'recover_prior_state', 'resume_state'):
             r = ctx['recovery']
             rec['result'] = {'resumed': r.get('resumed'), 'already_complete': r.get('already_complete'), 'pending_unresolved': r.get('pending_unresolved')}
             rec['detail'] = 'prior progress reconciled with the current library'
-        elif base in ('verify_checksums', 'checksum'):
+        elif base in ('verify_checksums', 'checksum', 'checksum_verify', 'verify_checksum'):
             rec['result'] = {'files': ctx['artifacts'].get('files'), 'algorithm': 'sha256'}
             rec['detail'] = 'sha256 checksums recorded for generated artifacts'
         elif base == 'verify_index':
@@ -544,6 +544,7 @@ def evaluate_operations(ops, ctx):
 
 def evaluate_recovery(prior_state, docs, anns, notes, lookup):
     ann_by_id = {a['id']: a for a in anns}
+    note_by_id = {n['id']: n for n in notes}
     note_by_ann = {}
     doc_notes = {}
     for n in notes:
@@ -584,15 +585,31 @@ def evaluate_recovery(prior_state, docs, anns, notes, lookup):
                 resolved_id = cand['id']
                 doc_id = cand.get('doc_id')
                 resolution = 'resolved_annotation'
-        done = st_low in ('completed', 'complete', 'done', 'finished', '已完成', '完成')
+        if resolved_id is None and kind in ('note', 'item'):
+            cand_n = note_by_id.get(str(ref).strip())
+            if cand_n is None:
+                for n in notes:
+                    if str(n.get('id') or '').casefold() == str(ref or '').strip().casefold():
+                        cand_n = n
+                        break
+            if cand_n:
+                kind2 = 'note'
+                resolved_id = cand_n['id']
+                doc_id = cand_n.get('doc_id')
+                resolution = 'resolved_note'
+        done = st_low in ('completed', 'complete', 'done', 'finished', 'already_complete', 'already_done', '已完成', '完成')
         if done:
-            info = {'kind': kind2, 'ref': str(ref), 'resolved_id': resolved_id, 'prior_status': status, 'action': 'already_complete', 'detail': 'prior item was already complete; no reprocessing'}
+            info = {'kind': kind2, 'ref': str(ref), 'resolved_id': resolved_id, 'prior_status': status, 'action': 'already_complete', 'doc_id': doc_id, 'detail': 'prior item was already complete; no reprocessing'}
             complete.append(info)
         elif resolved_id is not None:
             if kind2 == 'doc':
                 aids = sorted(a['id'] for a in anns if a.get('doc_id') == resolved_id)
                 detail = 'resumed in-progress document; produced %d annotation(s) and %d note(s)' % (len(aids), len(doc_notes.get(resolved_id, [])))
                 info = {'kind': 'doc', 'ref': str(ref), 'resolved_id': resolved_id, 'prior_status': status, 'action': 'resumed', 'doc_id': resolved_id, 'annotation_ids': aids, 'note_ids': sorted(doc_notes.get(resolved_id, [])), 'detail': detail}
+            elif kind2 == 'note':
+                nn = note_by_id.get(resolved_id) or {}
+                detail = 'resumed note; evidence_status=' + str(nn.get('evidence_status'))
+                info = {'kind': 'note', 'ref': str(ref), 'resolved_id': resolved_id, 'prior_status': status, 'action': 'resumed', 'doc_id': doc_id, 'annotation_ids': sorted({nn.get('annotation_id')}) if nn.get('annotation_id') else [], 'note_ids': [resolved_id], 'logical_id': nn.get('logical_id'), 'detail': detail}
             else:
                 an = ann_by_id.get(resolved_id) or {}
                 an_st = (an.get('anchor') or {}).get('match_mode')
@@ -736,8 +753,8 @@ def canon_keys_set(keys):
     return set(keys)
 
 
-def run_case(case, case_dir, out_dir):
-    extracted = extract_case(case, case_dir)
+def run_case(case, case_dir, out_dir, text_dir=None):
+    extracted = extract_case(case, case_dir, text_dir)
     docs = extracted['docs']
     rules = extracted.get('rules') or {}
     case_id = extracted['case_id']
@@ -750,10 +767,10 @@ def run_case(case, case_dir, out_dir):
     anns_restricted = [a['id'] for a in anns_all if a.get('doc_id') in restricted_ids]
     doc_preps = prepare_docs(docs)
     anchored, anchor_unc = resolve_all(anns_use, doc_preps, rules)
-    anns_pub = build_public_annotations(anchored)
     docs_pub = build_public_documents(docs, doc_groups, vi['alias_target'])
     built_notes = build_notes(anchored, docs, doc_groups, extracted['entities'], rules)
-    provided_notes, prov_conflicts = parse_provided_notes(case, docs, doc_preps, extracted['entities'], start_seq=len(built_notes))
+    anns_pub = build_public_annotations(anchored)
+    provided_notes, prov_conflicts = parse_provided_notes(case, docs, doc_preps, extracted['entities'], start_seq=len(built_notes), annotations=anns_pub)
     restricted_prov = []
     kept_provided = []
     for n in provided_notes:
@@ -826,7 +843,7 @@ def run_case(case, case_dir, out_dir):
     for nid in restricted_prov:
         skipped.append({'code': 'restricted_provided_note_not_exposed', 'note_id': nid, 'detail': 'provided note belongs to a restricted document'})
     skipped.extend(op_skipped)
-    sources = {'documents': [{'doc_id': d['id'], 'path': d['path'], 'sha256': d.get('sha256'), 'origin': d.get('content_origin'), 'restricted': d['id'] in restricted_ids} for d in docs], 'extractor': EXTRACTOR, 'skill_version': VERSION, 'inputs': {'case_file': 'case.json', 'contract_declared': bool(extracted['contract'].get('declared'))}}
+    sources = {'documents': [{'doc_id': d['id'], 'path': d['path'], 'sha256': d.get('sha256'), 'origin': d.get('content_origin'), 'restricted': d['id'] in restricted_ids} for d in docs], 'extractor': EXTRACTOR, 'skill_version': VERSION, 'inputs': {'case_file': 'case.json', 'contract_declared': bool(extracted['contract'].get('declared')), 'text_dir_declared': bool(text_dir)}, 'input_files': extracted.get('input_files') or []}
     canonical_keys = ['case_id', 'schema', 'extractor', 'text_encoding', 'status', 'summary', 'documents', 'inventory', 'directory_tree', 'metadata_catalog', 'versions', 'duplicates', 'annotations', 'notes', 'merged_annotations', 'version_specific', 'links', 'link_summary', 'colors', 'types', 'index', 'query_results', 'queries', 'operations', 'recovery', 'change_log', 'skipped', 'conflicts', 'permissions', 'artifacts', 'archive', 'uncertainty', 'sources', 'warnings', 'contract']
     declared = list(extracted['contract'].get('fields') or [])
     mapped, unmapped = map_contract_fields(declared, canonical_keys)
@@ -848,6 +865,7 @@ def run_case(case, case_dir, out_dir):
     q_answered = sum(1 for q in queries_ans if q.get('status') == 'answered')
     q_notfound = sum(1 for q in queries_ans if q.get('status') == 'not_found')
     summary = {'status': status, 'document_count': len(docs), 'readable_document_count': sum(1 for d in docs if d.get('content_available')), 'restricted_document_count': len(restricted_ids), 'annotation_count': len(anns_pub), 'annotation_verified_count': sum(1 for a in anns_pub if a.get('verified')), 'note_count': len(notes_all), 'provided_note_count': len(kept_provided), 'merged_group_count': len(merged_pub), 'merged_annotation_count': sum(len(m['annotation_ids']) for m in merged_pub), 'version_group_count': versions_section['group_count'], 'duplicate_count': duplicates_section['duplicate_count'], 'link_count': link_stats['total'], 'accepted_link_count': link_stats['accepted'], 'suppressed_link_count': link_stats['suppressed'], 'query_count': len(queries_ans), 'queries_answered': q_answered, 'queries_not_found': q_notfound, 'operation_count': len(operations), 'operations_completed': sum(1 for o in operations if o['status'] == 'completed'), 'operations_unsupported': sum(1 for o in operations if o['status'] == 'unsupported'), 'operations_skipped': sum(1 for o in operations if o['status'] == 'skipped'), 'conflict_count': len(conflicts), 'uncertainty_count': len(uncertainties), 'skipped_count': len(skipped), 'resumed_count': recovery['resumed_count'], 'pending_prior_count': recovery['pending_count'], 'artifact_count': len(artifacts['files'])}
+    summary.update({'input_file_count': len(extracted.get('input_files') or []), 'unlisted_input_file_count': sum(1 for f in (extracted.get('input_files') or []) if f.get('role') == 'other' and not f.get('referenced')), 'hash_mismatch_count': sum(1 for d in docs if d.get('hash_status') == 'mismatch'), 'unreadable_document_count': sum(1 for d in docs if d.get('content_origin') == 'unreadable'), 'unanchored_annotation_count': sum(1 for a in anns_pub if not a.get('verified')), 'ocr_corrected_count': sum(1 for a in anns_pub if 'ocr_corrected' in (a.get('flags') or []))})
     structured = build_structured(dict(sections, summary=summary))
     for qi in range(len(queries_ans)):
         if queries_ans[qi].get('intent') == 'summary':
@@ -911,7 +929,7 @@ def cmd_inspect(args):
         sys.stderr.write('inspect error: ' + str(e) + chr(10))
         return 2
     case_dir = os.path.dirname(os.path.abspath(args.case))
-    extracted = extract_case(case, case_dir)
+    extracted = extract_case(case, case_dir, getattr(args, 'text_dir', None))
     vi = build_version_info(extracted['docs'], extracted)
     inv = {
         'case_id': extracted['case_id'], 'title': extracted['title'], 'as_of': extracted['as_of'], 'case_keys': extracted['case_keys'],
@@ -922,6 +940,8 @@ def cmd_inspect(args):
         'queries': [{'id': q['id'], 'query': q['query'], 'kind': q.get('kind')} for q in extracted['queries']],
         'operations': [o['op'] for o in extracted['operations']], 'prior_state_items': len(extracted['prior_state']),
         'contract': {'declared': bool(extracted['contract'].get('declared')), 'fields': extracted['contract'].get('fields'), 'extras_keys': sorted((extracted['contract'].get('extras') or {}).keys())},
+        'input_file_count': len(extracted.get('input_files') or []),
+        'input_files': extracted.get('input_files') or [],
         'warnings': extracted['warnings'],
     }
     if args.json:
@@ -948,7 +968,7 @@ def cmd_run(args):
     out_dir = args.out or '/app/output'
     case_dir = os.path.dirname(os.path.abspath(args.case))
     try:
-        result, report = run_case(case, case_dir, out_dir)
+        result, report = run_case(case, case_dir, out_dir, getattr(args, 'text_dir', None))
     except CaseError as e:
         sys.stderr.write('error: ' + str(e) + chr(10))
         return 2
@@ -999,7 +1019,7 @@ def cmd_verify(args):
             return 2
         td = tempfile.mkdtemp(prefix='la_rerun_')
         try:
-            rerun_res, rerun_rep = run_case(case, os.path.dirname(os.path.abspath(args.case)), td)
+            rerun_res, rerun_rep = run_case(case, os.path.dirname(os.path.abspath(args.case)), td, getattr(args, 'text_dir', None))
             b1 = open(os.path.join(td, 'result.json'), 'rb').read()
             b2 = open(result_path, 'rb').read()
             same = b1 == b2
@@ -1082,15 +1102,18 @@ def main(argv=None):
     p = sub.add_parser('inspect', help='summarize a case adapter view without writing files')
     p.add_argument('case')
     p.add_argument('--json', action='store_true')
+    p.add_argument('--text-dir', '--ocr-dir', dest='text_dir', default=None)
     p.set_defaults(func=cmd_inspect)
     p = sub.add_parser('run', help='run the full pipeline and write result.json plus artifacts')
     p.add_argument('case')
     p.add_argument('--out', default=None)
+    p.add_argument('--text-dir', '--ocr-dir', dest='text_dir', default=None)
     p.set_defaults(func=cmd_run)
     p = sub.add_parser('verify', help='verify a written result.json and its artifacts')
     p.add_argument('result')
     p.add_argument('--case', default=None)
     p.add_argument('--rerun', action='store_true')
+    p.add_argument('--text-dir', '--ocr-dir', dest='text_dir', default=None)
     p.set_defaults(func=cmd_verify)
     p = sub.add_parser('demo', help='run the bundled fictional demo case and compare with the naive baseline')
     p.add_argument('--out', default=None)

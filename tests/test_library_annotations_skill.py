@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 sys.dont_write_bytecode = True
 
@@ -23,6 +24,7 @@ if SCRIPTS_DIR not in sys.path:
 import library_annotations as la
 from la_baseline import naive_pipeline, score_result
 from la_extract import CaseError, load_case, norm_type
+from la_search import answer_query, detect_intent_detail, filter_lists
 from la_verify import verify_artifacts, verify_result
 
 
@@ -476,6 +478,320 @@ class DemoPipelineTests(unittest.TestCase):
         self.assertIn('unverified_notes_present', unc)
 
 
+class CoverageExtractionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='la_cov_')
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_multiformat_fields_categories_and_provided_notes(self):
+        case = {
+            'case_id': 'cov-multiformat-1', 'fictional': True,
+            'documents': [
+                {'id': 'D1', 'path': 'papers/mof_membrane.md', 'meta': {'title': 'MOF Membrane Study', 'authors': ['Wei Zhang', 'Ana Silva'], 'year': 2023}, 'content': 'MOF membranes reached 96 percent rejection in the fictional run.\nA second sentence mentions ZIF-8 loading at 12 percent.'},
+                {'id': 'D2', 'path': 'papers/hkust_note.txt', 'meta': {'title': 'HKUST Notes', 'author': 'Li Chen', 'date': '2024-03-05'}, 'content': 'HKUST-1 stability was tested at 80 C.\nGraphene oxide was compared as control.'},
+            ],
+            'legend': {'color_meanings': [{'color': 'yellow', 'meaning': 'key finding'}, {'color': 'red', 'meaning': 'limitation'}], 'annotation_types': {'highlight': 'key span', 'underline': 'underlined', 'handwritten': 'margin handwriting'}},
+            'entities': {'ZIF-8': ['ZIF8', 'zeolitic imidazolate framework 8'], 'MOF membrane': ['MOF membranes', 'mof membrane'], 'HKUST-1': ['HKUST1']},
+            'annotations': [
+                {'id': 'M1', 'document_title': 'MOF Membrane Study', 'markup_type': 'Highlight', 'quote_text': 'MOF membranes reached 96 percent rejection', 'notes': 'Question: can this be scaled up?', 'colour_name': 'yellow', 'color_rgb': [255, 255, 0], 'color_semantics': 'key finding', 'page_ref': 'p. 1', 'author': 'Wei Zhang', 'date': '2024/3/5', 'tags': 'scaling | mof', 'named_entities': ['ZIF-8', 'MOF'], 'category': 'question'},
+                {'id': 'M2', 'document_title': 'HKUST Notes', 'highlight_type': 'Underline', 'selected_quote': 'HKUST-1 stability was tested at 80 C', 'remarks': 'Limitation: stability only tested up to 80 C', 'color': 'rgb(255, 0, 0)', 'page': '1', 'author': 'Li Chen', 'date': '5 Mar 2024', 'tags': 'stability、thermal', 'category': '局限'},
+                {'id': 'M3', 'doc': 'papers/hkust_note.txt', 'type': 'handwriting', 'quote': 'Graphene oxide was compared as control', 'comment': 'Method: control comparison protocol uses graphene oxide', 'color': 'light red', 'page': 2, 'author': 'Li Chen', 'date': '2024年3月6日', 'tags': ['#control'], 'category': 'protocol'},
+            ],
+            'structured_notes': [
+                {'id': 'PN1', 'claim': 'Rejection reached 96 percent', 'evidence_quote': 'MOF membranes reached 96 percent rejection', 'category': 'result'},
+                {'id': 'PN2', 'claim': 'Unsupported claim here', 'category': 'limitation'},
+                {'id': 'PN3', 'claim': 'Linked by annotation', 'annotation_id': 'M1', 'category': '可复用'},
+            ],
+        }
+        out = os.path.join(self.tmp, 'cov_out')
+        res, rep = la.run_case(case, self.tmp, out)
+        self.assertTrue(rep['ok'], [c for c in rep['checks'] if not c['ok']])
+        self.assertEqual(res['status'], 'partial')
+        anns = ann_map(res)
+        m1, m2, m3 = anns['M1'], anns['M2'], anns['M3']
+        self.assertEqual((m1['annotation_type'], m1['type_status']), ('highlight', 'mapped'))
+        self.assertEqual((m2['annotation_type'], m2['type_status']), ('underline', 'mapped'))
+        self.assertEqual((m3['annotation_type'], m3['type_status']), ('handwritten', 'mapped'))
+        self.assertEqual((m1['color_name'], m1['color_known'], m1['color_meaning']), ('yellow', True, 'key finding'))
+        self.assertEqual((m2['color_name'], m2['color_known']), ('red', True))
+        self.assertEqual((m3['color_name'], m3['color_known']), ('red', True))
+        self.assertEqual((m1['page'], m1['page_basis'], m1['verified']), (1, 'declared_text', True))
+        self.assertEqual((m3['page'], m3['page_corrected']), (1, True))
+        self.assertEqual(m1['date'], '2024-03-05')
+        self.assertEqual(m2['date'], '2024-03-05')
+        self.assertEqual(m3['date'], '2024-03-06')
+        self.assertEqual(m1['tags'], ['scaling', 'mof'])
+        self.assertEqual(m2['tags'], ['stability', 'thermal'])
+        self.assertEqual(m3['tags'], ['control'])
+        for nm in ['MOF', 'MOF membrane', 'ZIF-8']:
+            self.assertIn(nm, m1['entities'])
+        self.assertEqual(m1['author'], 'Wei Zhang')
+        nb = note_by_ann(res)
+        self.assertEqual(nb['M1'][0]['category'], 'question')
+        self.assertEqual(nb['M2'][0]['category'], 'caveat')
+        self.assertEqual(nb['M3'][0]['category'], 'method')
+        self.assertEqual((nb['M1'][0]['doc_year'], nb['M1'][0]['doc_authors']), (2023, ['Wei Zhang', 'Ana Silva']))
+        self.assertEqual((nb['M2'][0]['doc_year'], nb['M2'][0]['doc_authors']), (2024, ['Li Chen']))
+        nm = note_map(res)
+        pn1, pn2, pn3 = nm['PN1'], nm['PN2'], nm['PN3']
+        self.assertEqual((pn1['doc_id'], pn1['evidence_status'], pn1['category']), ('D1', 'verified', 'finding'))
+        self.assertIn('doc_inferred', pn1['flags'])
+        self.assertEqual((pn2['doc_id'], pn2['evidence_status'], pn2['category']), (None, 'not_found', 'caveat'))
+        self.assertIn('evidence_unverified', pn2['flags'])
+        self.assertEqual((pn3['doc_id'], pn3['annotation_ids'], pn3['category'], pn3['evidence_status']), ('D1', ['M1'], 'reusable', 'not_found'))
+        codes = [c['code'] for c in res['conflicts']]
+        self.assertIn('note_without_evidence', codes)
+        self.assertNotIn('note_evidence_not_found', codes)
+        self.assertEqual(res['summary']['provided_note_count'], 3)
+        self.assertEqual(res['summary']['note_count'], 6)
+        self.assertEqual(res['summary']['annotation_count'], 3)
+        self.assertEqual(res['summary']['document_count'], 2)
+
+    def test_real_files_docx_pdf_utf16_sidecar(self):
+        cdir = os.path.join(self.tmp, 'case')
+        os.makedirs(os.path.join(cdir, 'docs'))
+        os.makedirs(os.path.join(cdir, 'texts'))
+        with zipfile.ZipFile(os.path.join(cdir, 'docs', 'paper.docx'), 'w') as zf:
+            zf.writestr('word/document.xml', '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Zeolite membrane flux reached 55 LMH in the fictional run.</w:t></w:r></w:p></w:body></w:document>')
+        with open(os.path.join(cdir, 'docs', 'notes.txt'), 'wb') as f:
+            f.write('Another quote about zeolite stability in the fictional run.'.encode('utf-16'))
+        pdf = b'%PDF-1.4\n1 0 obj << /Type /Page /Annots [3 0 R] >> endobj\n2 0 obj << /Length 70 >>\nstream\nBT /F1 12 Tf 72 720 Td (Zeolite membrane flux reached 55 LMH) Tj ET\nendstream\nendobj\n3 0 obj << /Type /Annot /Subtype /Highlight /Rect [10 10 100 20] /C [1 1 0] /T (Wei Zhang) /M (D:20240305120000Z) /Contents (Check this claim) /Subj (key finding) >> endobj\n%%EOF\n'
+        with open(os.path.join(cdir, 'docs', 'scan.pdf'), 'wb') as f:
+            f.write(pdf)
+        with open(os.path.join(cdir, 'texts', 'S2.txt'), 'w', encoding='utf-8') as f:
+            f.write('Sidecar OCR text mentions zeolite stability clearly.')
+        case = {
+            'case_id': 'real-files-1', 'fictional': True,
+            'documents': [{'id': 'D1', 'path': 'docs/paper.docx'}, {'id': 'D2', 'path': 'docs/notes.txt'}, {'id': 'P1', 'path': 'docs/scan.pdf'}, {'id': 'S2', 'path': 'docs/scanned_missing.pdf'}],
+            'annotations': [
+                {'id': 'A1', 'doc': 'D1', 'type': 'highlight', 'color': 'yellow', 'quote': 'Zeolite membrane flux reached 55 LMH'},
+                {'id': 'A2', 'doc': 'D2', 'type': 'highlight', 'color': 'green', 'quote': 'zeolite stability'},
+                {'id': 'A3', 'doc': 'P1', 'type': 'underline', 'color': 'blue', 'quote': 'Zeolite membrane flux reached 55 LMH'},
+                {'id': 'A4', 'doc': 'S2', 'type': 'underline', 'color': 'blue', 'quote': 'Sidecar OCR text mentions zeolite stability'},
+            ],
+        }
+        out = os.path.join(self.tmp, 'real_out')
+        res, rep = la.run_case(case, cdir, out)
+        self.assertTrue(rep['ok'], [c for c in rep['checks'] if not c['ok']])
+        docs = {d['id']: d for d in res['documents']}
+        self.assertEqual((docs['D1']['content_origin'], docs['D1']['content_available']), ('disk_docx', True))
+        self.assertIn('docx_text_extracted', docs['D1']['flags'])
+        self.assertEqual(docs['D2']['content_origin'], 'disk')
+        self.assertIn('utf16_decoded', docs['D2']['flags'])
+        self.assertEqual(docs['P1']['content_origin'], 'disk_pdf_best_effort')
+        for fl in ['pdf_best_effort_text', 'pdf_backend_stdlib_streams', 'pdf_native_annotations_extracted']:
+            self.assertIn(fl, docs['P1']['flags'])
+        self.assertEqual(docs['S2']['content_origin'], 'ocr_sidecar')
+        self.assertIn('ocr_sidecar_text', docs['S2']['flags'])
+        anns = ann_map(res)
+        for aid in ['A1', 'A2', 'A3', 'A4']:
+            self.assertTrue(anns[aid]['verified'], aid)
+        native = [a for a in res['annotations'] if a.get('comment') == 'Check this claim']
+        self.assertEqual(len(native), 1)
+        na = native[0]
+        self.assertEqual((na['doc_id'], na['annotation_type'], na['color_name']), ('P1', 'highlight', 'yellow'))
+        self.assertEqual((na['author'], na['date'], na['page']), ('Wei Zhang', '2024-03-05', 1))
+        self.assertIn('generated_annotation_id', na['flags'])
+        inv = {f['path']: f['role'] for f in res['sources']['input_files']}
+        self.assertEqual(inv.get('docs/paper.docx'), 'document')
+        self.assertEqual(inv.get('texts/S2.txt'), 'other')
+        self.assertGreaterEqual(res['summary']['input_file_count'], 4)
+        self.assertEqual(res['summary']['unreadable_document_count'], 0)
+        self.assertEqual(res['summary']['hash_mismatch_count'], 0)
+
+
+class SearchMergeOpsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='la_smo_')
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_filters_sort_intents_and_fallback(self):
+        case = {
+            'case_id': 'queries-cov-1', 'fictional': True,
+            'documents': [
+                {'id': 'D1', 'path': 'lib/alpha_paper.md', 'meta': {'title': 'Membrane Scaling Review', 'authors': ['Wei Zhang', 'Ana Silva'], 'year': 2023}, 'content': 'Cross-flow velocity reduced fouling in the fictional test.\nZIF-8 loading improved selectivity at low pressure.\nGraphene oxide membranes showed stable flux.'},
+                {'id': 'D2', 'path': 'lib/beta_notes.txt', 'meta': {'title': 'Catalyst Notes', 'author': 'Li Chen', 'date': '2024-03-05'}, 'content': 'Zeolite catalysts increased yield by 12 percent in the fictional run.\nCatalyst sintering was observed after 40 hours.\nGraphene oxide was used as a control support.'},
+            ],
+            'entities': {'ZIF-8': ['ZIF8', 'zeolitic imidazolate framework 8'], 'Graphene oxide': ['GO'], 'zeolite': ['zeolites']},
+            'annotations': [
+                {'id': 'Q1', 'doc': 'D1', 'type': 'highlight', 'color': 'yellow', 'quote': 'Cross-flow velocity reduced fouling', 'comment': 'Finding: cross-flow velocity method threshold matters.', 'author': 'Wei Zhang', 'date': '2024/3/5', 'tags': ['hydrodynamics', 'method']},
+                {'id': 'Q2', 'doc': 'D1', 'type': 'underline', 'color': 'green', 'quote': 'ZIF-8 loading improved selectivity', 'comment': 'Method: ZIF-8 loading protocol step.', 'author': 'Ana Silva', 'date': '2024-03-04', 'tags': ['synthesis']},
+                {'id': 'Q3', 'doc': 'D2', 'type': 'highlight', 'color': 'red', 'quote': 'Zeolite catalysts increased yield by 12 percent', 'comment': 'Finding: zeolite catalyst yield gain is a caveat for scale-up.', 'author': 'Li Chen', 'date': '2024年3月5日', 'tags': ['catalysis', 'quantitative']},
+                {'id': 'Q4', 'doc': 'D2', 'type': 'margin_note', 'color': 'blue', 'quote': 'Catalyst sintering was observed after 40 hours', 'comment': 'Question: catalyst sintering cause unclear.', 'author': 'Li Chen', 'date': '5 Mar 2024', 'tags': ['stability']},
+                {'id': 'Q5', 'doc': 'D2', 'type': 'margin_note', 'color': 'yellow', 'quote': 'Graphene oxide was used as a control support', 'comment': 'Reusable definition of catalyst control support.', 'author': 'Li Chen', 'date': '2024-03-06', 'tags': ['control']},
+            ],
+            'queries': [
+                {'id': 'f1', 'text': 'membrane scaling'},
+                {'id': 'f2', 'text': 'catalyst', 'filters': {'author': 'Li'}},
+                {'id': 'f3', 'filters': {'year': 2023}},
+                {'id': 'f4', 'filters': {'date_from': '2024/03/01', 'date_to': '2024-03-04'}},
+                {'id': 'f5', 'filters': {'date': '2024年3月5日'}},
+                {'id': 'f6', 'text': 'graphene', 'filters': {'entities': ['GO']}},
+                {'id': 'f7', 'text': 'catalyst', 'filters': {'author': 'Li Chen'}, 'sort': 'date', 'order': 'desc'},
+                {'id': 'f8', 'text': 'catalyst', 'filters': {'author': 'Li Chen'}, 'sort': 'date', 'order': 'asc'},
+                {'id': 'f9', 'text': 'catalyst', 'filters': {'author': 'Li Chen', 'page_from': 1, 'page_to': 1}},
+                {'id': 'f10', 'text': 'catalyst', 'filters': {'tags': ['nonexistent']}},
+                {'id': 'f11', 'text': '图例中的颜色代表什么'},
+                {'id': 'f12', 'text': '有哪些批注提到了颜色'},
+                {'id': 'f13', 'text': '版本关系和重复文件'},
+            ],
+        }
+        out = os.path.join(self.tmp, 'q_out')
+        res, rep = la.run_case(case, self.tmp, out)
+        self.assertTrue(rep['ok'], [c for c in rep['checks'] if not c['ok']])
+        qs = {q['query_id']: q for q in res['query_results']}
+        q1 = qs['f1']
+        self.assertEqual(q1['status'], 'answered')
+        self.assertIn('Q1', [a for h in q1['hits'] for a in h['annotation_ids']])
+        q2 = qs['f2']
+        self.assertEqual(q2['status'], 'answered')
+        self.assertTrue(q2['hits'])
+        self.assertTrue(all(h['doc_id'] == 'D2' for h in q2['hits']))
+        self.assertEqual(sorted(a for h in qs['f3']['hits'] for a in h['annotation_ids']), ['Q1', 'Q2'])
+        self.assertEqual(sorted(a for h in qs['f4']['hits'] for a in h['annotation_ids']), ['Q2'])
+        self.assertEqual(sorted(a for h in qs['f5']['hits'] for a in h['annotation_ids']), ['Q1', 'Q3', 'Q4'])
+        self.assertIn('Q5', [a for h in qs['f6']['hits'] for a in h['annotation_ids']])
+        q7, q8 = qs['f7'], qs['f8']
+        self.assertEqual((q7['sort'], q8['sort']), ({'by': 'date', 'order': 'desc'}, {'by': 'date', 'order': 'asc'}))
+        self.assertEqual(q7['hits'][0]['date'], '2024-03-06')
+        self.assertIn('Q5', q7['hits'][0]['annotation_ids'])
+        self.assertEqual(q8['hits'][0]['date'], '2024-03-05')
+        self.assertNotIn('Q5', q8['hits'][0]['annotation_ids'])
+        self.assertEqual(qs['f9']['status'], 'answered')
+        f10 = qs['f10']
+        self.assertEqual((f10['status'], f10['answer'], f10['hits']), ('not_found', None, []))
+        self.assertIn('tags', f10['suggestions']['too_strict_filters'])
+        self.assertGreater(f10['suggestions']['relaxed_match_count'], 0)
+        self.assertTrue(f10['suggestions']['relaxed_top'])
+        f11 = qs['f11']
+        self.assertEqual((f11['intent'], f11['intent_source'], f11['status']), ('colors', 'text_cues', 'answered'))
+        self.assertTrue(f11['items'])
+        f12 = qs['f12']
+        self.assertEqual((f12['intent'], f12['intent_source']), ('search', 'search_marker'))
+        self.assertIn('colors', f12['alternate_intents'])
+        self.assertEqual(f12['status'], 'not_found')
+        self.assertEqual(f12['suggestions']['intent_alternatives'], ['colors'])
+        f13 = qs['f13']
+        self.assertEqual((f13['intent'], f13['intent_source'], f13['status']), ('versions', 'text_cues', 'answered'))
+        self.assertEqual(detect_intent_detail({'text': '图例中的颜色'}, filter_lists({})), ('colors', 'text_cues', []))
+        self.assertEqual(detect_intent_detail({'text': '哪些批注提到颜色'}, filter_lists({})), ('search', 'search_marker', ['colors']))
+        self.assertEqual(detect_intent_detail({'kind': 'permissions'}, filter_lists({}))[:2], ('permissions', 'explicit'))
+        fl = filter_lists({'authors': ['Li'], 'year': 2024, 'page_from': '1', 'page_to': '2', 'sort': 'date', 'order': 'desc'})
+        self.assertEqual((fl['authors'], fl['years'], fl['page_from'], fl['page_to'], fl['sort'], fl['order']), (['li'], ['2024'], 1, 2, 'date', 'desc'))
+        fb = answer_query({'postings': {}}, res['notes'], res['documents'], {'id': 'X', 'text': '颜色图例'}, [], {})
+        self.assertEqual((fb['intent'], fb['intent_source']), ('search', 'fallback_search'))
+        self.assertIn('colors', fb['alternate_intents'])
+        self.assertIn('structured_section_missing_fallback_search', fb['recall_notes'])
+
+    def test_duplicate_doc_merge_and_singleton_flag(self):
+        case = {
+            'case_id': 'merge-dup-1', 'fictional': True,
+            'documents': [
+                {'id': 'D1', 'path': 'v1.md', 'meta': {'version': 'v1'}, 'content': 'Alpha effect was 10 percent in the fictional test.\nBeta effect was stable across runs.'},
+                {'id': 'D2', 'path': 'v2.md', 'meta': {'version': 'v2'}, 'content': 'Alpha effect was 10 percent in the fictional test.\nGamma effect was new in v2.'},
+                {'id': 'D3', 'path': 'v1_copy.md', 'meta': {'version': 'v1'}, 'content': 'Alpha effect was 10 percent in the fictional test.\nBeta effect was stable across runs.'},
+            ],
+            'version_notes': ['v2.md replaces v1.md', 'v1_copy.md is a copy of v1.md'],
+            'annotations': [
+                {'id': 'A1', 'doc': 'D1', 'type': 'highlight', 'color': 'yellow', 'quote': 'Alpha effect was 10 percent', 'comment': 'Shared alpha finding'},
+                {'id': 'A2', 'doc': 'D2', 'type': 'highlight', 'color': 'yellow', 'quote': 'Alpha effect was 10 percent', 'comment': 'Shared alpha finding'},
+                {'id': 'A3', 'doc': 'D3', 'type': 'highlight', 'color': 'yellow', 'quote': 'Alpha effect was 10 percent', 'comment': 'Shared alpha finding'},
+                {'id': 'A4', 'doc': 'D3', 'type': 'underline', 'color': 'green', 'quote': 'Beta effect was stable', 'comment': 'Copy only beta note'},
+            ],
+        }
+        out = os.path.join(self.tmp, 'm_out')
+        res, rep = la.run_case(case, self.tmp, out)
+        self.assertTrue(rep['ok'], [c for c in rep['checks'] if not c['ok']])
+        g = res['versions']['groups'][0]
+        self.assertEqual((g['canonical_doc'], [v['doc_id'] for v in g['versions']]), ('D2', ['D1', 'D2']))
+        self.assertEqual([(d['doc_id'], d['duplicate_of']) for d in g['duplicates']], [('D3', 'D1')])
+        m = res['merged_annotations'][0]
+        self.assertEqual(m['annotation_ids'], ['A1', 'A2', 'A3'])
+        self.assertEqual(m['canonical_annotation'], 'A2')
+        self.assertEqual([x['doc_id'] for x in m['members']], ['D2', 'D1', 'D3'])
+        self.assertEqual(m['note_ids'], ['N001', 'N002', 'N003'])
+        anns = ann_map(res)
+        self.assertIn('duplicate_doc_annotation', anns['A4']['flags'])
+        self.assertNotIn('only_in_version', anns['A4']['flags'])
+        self.assertNotIn('only_in_version', anns['A1']['flags'])
+        self.assertEqual(res['version_specific'], [])
+        nb = note_by_ann(res)
+        self.assertTrue(all(nb[x][0]['logical_id'] == m['logical_id'] for x in ['A1', 'A2', 'A3']))
+        self.assertIsNone(nb['A4'][0]['logical_id'])
+
+
+    def test_ops_aliases_and_note_recovery(self):
+        case = {
+            'case_id': 'ops-rec-1', 'fictional': True,
+            'documents': [{'id': 'D1', 'path': 'a.md', 'content': 'Zeolite membrane flux reached 55 LMH in the fictional run.\nZeolite stability was good.'}],
+            'annotations': [
+                {'id': 'A1', 'doc': 'D1', 'type': 'highlight', 'color': 'yellow', 'quote': 'Zeolite membrane flux reached 55 LMH'},
+                {'id': 'A2', 'doc': 'D1', 'type': 'underline', 'color': 'green', 'quote': 'Zeolite stability was good'},
+            ],
+            'operations': [{'op': 'reindex'}, {'op': 'recover_prior_state'}, {'op': 'checksum_verify'}, {'op': 'search_notes', 'args': {'query': 'zeolite'}}],
+            'prior_state': [{'note_id': 'N001', 'status': '进行中'}, {'note_id': 'N002', 'status': 'already_complete'}, {'note_id': 'N999', 'status': 'pending'}],
+        }
+        out = os.path.join(self.tmp, 'o_out')
+        res, rep = la.run_case(case, self.tmp, out)
+        self.assertTrue(rep['ok'], [c for c in rep['checks'] if not c['ok']])
+        by = {o['op']: o for o in res['operations']}
+        for nm in ['reindex', 'recover_prior_state', 'checksum_verify', 'search_notes']:
+            self.assertEqual(by[nm]['status'], 'completed', nm)
+        self.assertEqual(by['search_notes']['result']['status'], 'answered')
+        rec = res['recovery']
+        self.assertEqual((rec['resumed_count'], rec['completed_count'], rec['pending_count']), (1, 1, 1))
+        entries = {e['ref']: e for e in rec['entries']}
+        self.assertEqual((entries['N001']['kind'], entries['N001']['action'], entries['N001']['resolved_id']), ('note', 'resumed', 'N001'))
+        self.assertEqual(entries['N001']['note_ids'], ['N001'])
+        self.assertEqual((entries['N002']['action'], entries['N002']['resolved_id']), ('already_complete', 'N002'))
+        self.assertEqual((entries['N999']['action'], entries['N999']['resolved_id']), ('pending_unresolved', None))
+
+    def test_two_different_inputs_produce_different_outputs(self):
+        case_a = {
+            'case_id': 'diff-a-1', 'fictional': True,
+            'documents': [{'id': 'DA', 'path': 'a.md', 'meta': {'title': 'Alpha Study', 'authors': ['Alice']}, 'content': 'Alpha graphene flux reached 20 LMH in the fictional run.'}],
+            'annotations': [{'id': 'A1', 'doc': 'DA', 'type': 'highlight', 'color': 'yellow', 'quote': 'Alpha graphene flux reached 20 LMH', 'comment': 'Finding: graphene flux 20 LMH.', 'date': '2023-01-02', 'author': 'Alice'}],
+            'entities': {'graphene': ['graphene layers']},
+            'queries': [{'id': 'Q1', 'text': 'graphene flux'}],
+        }
+        case_b = {
+            'case_id': 'diff-b-1', 'fictional': True,
+            'documents': [{'id': 'DB', 'path': 'b.md', 'meta': {'title': 'Beta Study', 'authors': ['Bob']}, 'content': 'Beta zeolite selectivity reached 88 percent in the fictional run.'}],
+            'annotations': [{'id': 'B1', 'doc': 'DB', 'type': 'underline', 'color': 'red', 'quote': 'Beta zeolite selectivity reached 88 percent', 'comment': 'Limitation: zeolite selectivity 88 percent.', 'date': '2025-06-07', 'author': 'Bob'}],
+            'entities': {'zeolite': ['zeolite catalysts']},
+            'queries': [{'id': 'Q1', 'text': 'graphene flux'}],
+        }
+        out_a = os.path.join(self.tmp, 'a_out')
+        out_b = os.path.join(self.tmp, 'b_out')
+        res_a, rep_a = la.run_case(case_a, self.tmp, out_a)
+        res_b, rep_b = la.run_case(case_b, self.tmp, out_b)
+        self.assertTrue(rep_a['ok'] and rep_b['ok'])
+        aa, ab = res_a['annotations'][0], res_b['annotations'][0]
+        self.assertEqual((aa['annotation_type'], aa['color_name']), ('highlight', 'yellow'))
+        self.assertEqual((ab['annotation_type'], ab['color_name']), ('underline', 'red'))
+        self.assertNotEqual(aa['comment'], ab['comment'])
+        self.assertEqual((aa['date'], ab['date']), ('2023-01-02', '2025-06-07'))
+        self.assertEqual(res_a['notes'][0]['doc_authors'], ['Alice'])
+        self.assertEqual(res_b['notes'][0]['doc_authors'], ['Bob'])
+        self.assertIn('graphene', res_a['notes'][0]['entities'])
+        self.assertIn('zeolite', res_b['notes'][0]['entities'])
+        self.assertNotIn('zeolite', res_a['notes'][0]['entities'])
+        self.assertNotEqual(res_a['index']['postings_sha256'], res_b['index']['postings_sha256'])
+        qa, qb = res_a['query_results'][0], res_b['query_results'][0]
+        self.assertEqual(qa['status'], 'answered')
+        self.assertEqual(qb['status'], 'not_found')
+        self.assertIn('A1', [x for h in qa['hits'] for x in h['annotation_ids']])
+        with open(os.path.join(out_a, 'result.json'), 'rb') as f:
+            ba = f.read()
+        with open(os.path.join(out_b, 'result.json'), 'rb') as f:
+            bb = f.read()
+        self.assertNotEqual(ba, bb)
+
+
 class RobustnessTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix='la_rob_')
@@ -539,6 +855,20 @@ class RobustnessTests(unittest.TestCase):
                 a['anchor']['verified'] = True
         bad5_names = {c['name'] for c in verify_result(bad5, case)['checks'] if not c['ok']}
         self.assertIn('anchors_consistent', bad5_names)
+        bad6 = copy.deepcopy(res)
+        bad6['merged_annotations'][0]['annotation_ids'] = ['A01']
+        bad6_names = {c['name'] for c in verify_result(bad6, case)['checks'] if not c['ok']}
+        self.assertIn('merged_annotations_consistent', bad6_names)
+        bad7 = copy.deepcopy(res)
+        bad7['documents'][0]['hash_status'] = 'bogus'
+        bad7_names = {c['name'] for c in verify_result(bad7, case)['checks'] if not c['ok']}
+        self.assertIn('hash_statuses_valid', bad7_names)
+        bad8 = copy.deepcopy(res)
+        for g in bad8['versions']['groups']:
+            for d in g.get('duplicates') or []:
+                d['duplicate_of'] = 'D404'
+        bad8_names = {c['name'] for c in verify_result(bad8, case)['checks'] if not c['ok']}
+        self.assertIn('duplicate_documents_consistent', bad8_names)
         tam_dir = os.path.join(self.tmp, 'tampered_out')
         shutil.copytree(out, tam_dir)
         with open(os.path.join(tam_dir, 'index.json'), 'ab') as f:

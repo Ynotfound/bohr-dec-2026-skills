@@ -41,7 +41,7 @@ def _cleanup(text: str, lang: str, ending: str) -> str:
 def _hard_spans(text: str, extra_terms) -> list[tuple[int, int]]:
     hard = extract_hard(text, extra_terms)
     spans: list[tuple[int, int]] = []
-    for key in ("numbers", "citations", "quotes", "locators", "terms"):
+    for key in ("numbers", "citations", "quotes", "locators", "terms", "cn_numbers"):
         for x in hard[key]:
             spans.append((x["start"], x["end"]))
     for term in hard["extra_terms"]:
@@ -74,6 +74,9 @@ def _make_guard(work: str, extra_terms):
             return "skip_protected"
         if s_span["scope"] and not set(s_span["scope"]) <= set(s_repl["scope"]):
             return "skip_protected"
+        for key in ("conditions", "comparators", "definitions", "examples"):
+            if s_span[key] and not set(s_span[key]) <= set(s_repl[key]):
+                return "skip_protected"
         return None
 
     return guard
@@ -149,7 +152,7 @@ def rewrite_case(case: dict, mode: str = "guarded", policy: dict | None = None) 
     return {
         "case_id": case["case_id"],
         "mode": mode,
-        "policy_version": (policy or {}).get("policy_version", "rw-policy-v1"),
+        "policy_version": (policy or {}).get("policy_version", "rw-policy-v2"),
         "drafts": drafts,
         "operations": operations,
         "skipped": skipped,

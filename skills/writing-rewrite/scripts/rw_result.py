@@ -12,9 +12,9 @@ GROUP_STATUS_ZH = {"pass": "通过", "warn": "需复核", "fail": "未通过"}
 GROUP_ORDER = ["facts_and_terms", "citations_and_quotes", "evidence_and_claim", "ai_style_fix", "scope_and_length"]
 GROUP_CODES = {
     "facts_and_terms": {
-        "label": "事实与术语保真（数字、术语、定位、锁定片段）",
-        "fail": {"F_EMPTY", "F_NUMBER_MISSING", "F_NUMBER_ADDED", "F_TERM_MISSING", "F_LOCATOR_MISSING", "F_LOCKED_CHANGED"},
-        "warn": {"W_LOCKED_SPACING"},
+        "label": "事实与术语保真（数字、中文数词、术语、定义、语言、定位、锁定片段）",
+        "fail": {"F_EMPTY", "F_NUMBER_MISSING", "F_NUMBER_ADDED", "F_CN_NUM_MISSING", "F_CN_NUM_ADDED", "F_TERM_MISSING", "F_DEFINITION_DROPPED", "F_LOCATOR_MISSING", "F_LOCKED_CHANGED", "F_LANGUAGE_MISMATCH"},
+        "warn": {"W_LOCKED_SPACING", "W_DEFINITION_ADDED"},
     },
     "citations_and_quotes": {
         "label": "引文、归属与引语",
@@ -22,9 +22,9 @@ GROUP_CODES = {
         "warn": set(),
     },
     "evidence_and_claim": {
-        "label": "研究状态、否定范围与论断强度",
-        "fail": {"F_STATUS_PLAN_ERASED", "F_STATUS_UPGRADED", "F_HEDGE_REDUCED", "F_NEGATION_DROPPED", "F_NEGATION_ADDED", "F_DIRECTION_DROPPED", "F_DIRECTION_ADDED", "F_SCOPE_DROPPED", "F_SCOPE_ADDED"},
-        "warn": {"W_EVIDENCE_WEAKENED", "W_TENTATIVE_REMOVED", "W_HEDGE_ADDED"},
+        "label": "研究状态、条件、比较基准、示例状态、序次、否定范围与论断强度",
+        "fail": {"F_STATUS_PLAN_ERASED", "F_STATUS_UPGRADED", "F_HEDGE_REDUCED", "F_NEGATION_DROPPED", "F_NEGATION_ADDED", "F_DIRECTION_DROPPED", "F_DIRECTION_ADDED", "F_SCOPE_DROPPED", "F_SCOPE_ADDED", "F_CONDITION_DROPPED", "F_COMPARATOR_DROPPED", "F_EXAMPLE_ERASED", "F_ORDER_REVERSED"},
+        "warn": {"W_EVIDENCE_WEAKENED", "W_TENTATIVE_REMOVED", "W_HEDGE_ADDED", "W_CONDITION_ADDED", "W_COMPARATOR_ADDED", "W_EXAMPLE_ADDED", "W_ORDER_SIMPLIFIED", "W_ORDER_ADDED"},
     },
     "ai_style_fix": {
         "label": "AI 特征清理与表达改善",
@@ -32,11 +32,19 @@ GROUP_CODES = {
         "warn": {"W_RESIDUAL_TELLS", "W_TELL_ADDED", "W_NO_IMPROVEMENT", "W_WEAK_IMPROVEMENT", "W_UNCHANGED_TELLS"},
     },
     "scope_and_length": {
-        "label": "锁定范围、长度与内容保持",
+        "label": "锁定范围、长度与信息保持",
         "fail": {"F_LOCKED_CHANGED"},
-        "warn": {"W_LENGTH_OUTLIER", "W_LOW_CONTENT_RECALL", "W_LOCKED_SPACING"},
+        "warn": {"W_LENGTH_OUTLIER", "W_LOW_CONTENT_RECALL", "W_LOW_INFORMATION_RECALL", "W_LOCKED_SPACING"},
     },
 }
+
+
+def protected_count(facts: dict, claims: dict) -> int:
+    hard = sum(facts.get(k, {}).get("total", 0) for k in ("numbers", "citations", "quotes", "locators", "terms", "cn_numbers"))
+    soft = claims.get("hedges", {}).get("original", 0) + claims.get("negations", {}).get("original", 0)
+    soft += sum(len(claims.get(k, {}).get("original", [])) for k in ("directions", "scope", "order"))
+    soft += sum(len(claims.get(k, {}).get("original", {})) for k in ("conditions", "comparators", "definitions", "examples"))
+    return hard + soft
 
 
 def build_checklist(v: dict) -> dict:
@@ -58,31 +66,41 @@ def build_checklist(v: dict) -> dict:
         }
     f = v["facts"]
     num, cit = f["numbers"], f["citations"]
+    cn = f.get("cn_numbers", {"total": 0, "missing": [], "added": []})
     out["facts_and_terms"]["summary"] = (
-        f"数字 {num['total'] - len(num['missing'])}/{num['total']}，术语 {f['terms']['total']}，"
-        f"定位 {f['locators']['total']}；锁定片段{'完好' if v['locked_ok'] else '被改动'}"
+        f"数字 {num['total'] - len(num['missing'])}/{num['total']}，中文数词 {cn['total'] - len(cn['missing'])}/{cn['total']}，"
+        f"术语 {f['terms']['total']}，定位 {f['locators']['total']}，语言{'一致' if v.get('language_ok', True) else '疑似被切换'}；"
+        f"锁定片段{'完好' if v['locked_ok'] else '被改动'}"
     )
     moved = any(c["code"] == "F_CITATION_MOVED" for c in fails)
+    checks = f.get("citation_checks", [])
+    anchor_min = min((c["anchor_overlap"] for c in checks), default=None)
+    anchor_txt = f"（归属锚点重合度最低 {anchor_min}）" if anchor_min is not None else ""
     out["citations_and_quotes"]["summary"] = (
-        f"引文 {cit['total'] - len(cit['missing'])}/{cit['total']} 保留、归属{'异常' if moved else '正常'}；"
+        f"引文 {cit['total'] - len(cit['missing'])}/{cit['total']} 保留、归属{'异常' if moved else '正常'}{anchor_txt}；"
         f"引语 {f['quotes']['total']} 处逐字保留"
     )
     cl = v["claims"]
     out["evidence_and_claim"]["summary"] = (
         f"计划标记 {len(cl['plan']['rewrite'])}/{len(cl['plan']['original'])}，完成标记 {len(cl['done']['rewrite'])}/{len(cl['done']['original'])}，"
         f"限定 {cl['hedges']['rewrite']}/{cl['hedges']['original']}，否定 {cl['negations']['rewrite']}/{cl['negations']['original']}，"
-        f"方向 {cl['directions']['rewrite'] or '无'}，范围 {cl['scope']['rewrite'] or '无'}"
+        f"方向 {cl['directions']['rewrite'] or '无'}，范围 {cl['scope']['rewrite'] or '无'}，"
+        f"条件 {len(cl['conditions']['rewrite'])}/{len(cl['conditions']['original'])}，比较基准 {len(cl['comparators']['rewrite'])}/{len(cl['comparators']['original'])}，"
+        f"定义 {len(cl['definitions']['rewrite'])}/{len(cl['definitions']['original'])}，示例状态 {len(cl['examples']['rewrite'])}/{len(cl['examples']['original'])}，"
+        f"序次 {cl['order']['original']}→{cl['order']['rewrite']}"
     )
     if v["kept"]:
         out["ai_style_fix"]["summary"] = f"原样保留：{v['kept_reason']}（tell {v['tell_before']} → {v['tell_after']}）"
     else:
         out["ai_style_fix"]["summary"] = (
             f"tell {v['tell_before']} → {v['tell_after']}（降幅 {round(v['tell_drop_ratio'] * 100, 1)}%），"
-            f"改稿残留规则命中 {len(v['hits_after'])} 处"
+            f"改稿残留规则命中 {len(v['hits_after'])} 处，逐处改动 {v['edit_map']['edits_total']} 条"
         )
+    em_stats = v["edit_map"]["stats"]
     out["scope_and_length"]["summary"] = (
-        f"长度比 {v['length_ratio']}，内容单元保持率 {v['content']['recall']}，"
-        f"锁定片段{'完好' if v['locked_ok'] else '被改动'}"
+        f"长度比 {v['length_ratio']}，内容单元保持率 {v['content']['recall']}，去套话信息保持率 {v['information']['recall']}，"
+        f"句改动 {em_stats['sentences_modified']}/删 {em_stats['sentences_removed']}/增 {em_stats['sentences_added']}，"
+        f"触及保护项 {em_stats['protected_touch_count']} 处，锁定片段{'完好' if v['locked_ok'] else '被改动'}"
     )
     return out
 
@@ -101,6 +119,7 @@ def build_deliverable(t: dict, v: dict, action: str) -> dict:
         "reason_if_kept": v["kept_reason"] if v["kept"] else None,
         "verdict": v["verdict"],
         "fidelity_checklist": checklist,
+        "edit_map": v["edit_map"],
         "unresolved": unresolved,
         "metrics": {
             "tell_before": v["tell_before"],
@@ -108,6 +127,10 @@ def build_deliverable(t: dict, v: dict, action: str) -> dict:
             "tell_drop_ratio": v["tell_drop_ratio"],
             "length_ratio": v["length_ratio"],
             "content_recall": v["content"]["recall"],
+            "information_recall": v["information"]["recall"],
+            "edit_count": v["edit_map"]["edits_total"],
+            "protected_touch_count": v["edit_map"]["stats"]["protected_touch_count"],
+            "language_ok": v["language_ok"],
             "unchanged": v["unchanged"],
             "kept": v["kept"],
         },
@@ -118,18 +141,23 @@ def _global_uncertainties(case: dict, fallback_used: list[str]) -> list[dict]:
     out = [
         {
             "target": None, "code": "U_SCOPE", "level": "info",
-            "detail": "确定性核对只覆盖可精确比对的项目（数字与单位、引文、引语、定位、缩写/配置术语、研究状态、限定、否定、方向与范围量词、锁定片段）；等义改写、隐含语义等价、领域术语与引文真实性仍需作者或评审复核。",
+            "detail": "确定性核对只覆盖可精确比对的项目（数字与单位、中文数词、引文及其归属锚点、引语、定位、缩写/配置术语与自定义术语、定义/命名句式、研究状态、条件前提、比较基准、示例/假想状态、序次词、限定、否定、方向与范围量词、语言一致性、锁定片段）；等义改写、隐含语义等价、领域术语与引文真实性仍需作者或评审复核。",
             "action": "保留在交付说明中，供复核者定位核对范围",
         },
         {
             "target": None, "code": "U_NOT_CHECKED", "level": "info",
-            "detail": "未联网核验引文与原文献；中文数词（如“三座”“百分之十”）以及不借助线索词的隐含因果、外推与断言强度变化不在脚本比对范围。",
+            "detail": "未联网核验引文与原文献；英文拼写数词（如 three、twelve percent）、公式与符号的语义推导、以及不借助线索词的隐含因果、外推与断言强度变化不在脚本比对范围，需人工比对。",
             "action": "涉及此类改写时由作者人工比对原稿",
         },
         {
             "target": None, "code": "U_TOOL_SCOPE", "level": "info",
             "detail": "规则改写器（guarded）只是保真下限与回退稿，语言质量有限；最终替换稿应由执行代理按编辑目标撰写，并经 verify 核对后交付。",
             "action": "仅作为回退与对照",
+        },
+        {
+            "target": None, "code": "U_EDIT_MAP", "level": "info",
+            "detail": "逐处改动定位（edit_map）由句级对齐与字符级差异自动生成，理由为对应规则/结构的提示，不等同于语义等价证明；触及保护项的改动已标注 protected_kinds，需逐条复核。",
+            "action": "按 deliverables[].edit_map.edits 的 original_span/rewrite_span 定位并人工复核",
         },
     ]
     for w in case.get("warnings", []):
@@ -155,6 +183,12 @@ def build_result(case: dict, drafts: dict, policy: dict | None = None, fallback:
     uncertainties: list[dict] = []
     fallback_used: list[str] = []
     review_ids: list[str] = []
+    fail_codes: dict[str, int] = {}
+    warn_codes: dict[str, int] = {}
+    edits_total = 0
+    protected_total = 0
+    changed_sentences = 0
+    info_recalls: list[float] = []
     for t, v in zip(case["targets"], verify["results"]):
         action = "keep" if v["kept"] else "rewrite"
         chosen = v
@@ -179,6 +213,11 @@ def build_result(case: dict, drafts: dict, policy: dict | None = None, fallback:
             "facts": chosen["facts"],
             "claims": chosen["claims"],
             "content_recall": chosen["content"]["recall"],
+            "information_recall": chosen["information"]["recall"],
+            "edits_total": chosen["edit_map"]["edits_total"],
+            "protected_touch_count": chosen["edit_map"]["stats"]["protected_touch_count"],
+            "sentences_changed": sum(chosen["edit_map"]["stats"].get(k, 0) for k in ("sentences_modified", "sentences_removed", "sentences_added")),
+            "language_ok": chosen["language_ok"],
             "content_units_total": chosen["content"]["total"],
             "content_units_dropped": chosen["content"]["dropped"],
             "length_ratio": chosen["length_ratio"],
@@ -194,10 +233,22 @@ def build_result(case: dict, drafts: dict, policy: dict | None = None, fallback:
             "verdict": d["verdict"],
             "status_zh": VERDICT_ZH[d["verdict"]],
             "group_status": {g: d["fidelity_checklist"][g]["status"] for g in GROUP_ORDER},
+            "tell_before": chosen["tell_before"],
+            "tell_after": chosen["tell_after"],
+            "information_recall": chosen["information"]["recall"],
+            "edit_stats": {k: chosen["edit_map"]["stats"].get(k, 0) for k in ("sentences_modified", "sentences_removed", "sentences_added", "protected_touch_count")},
             "original_excerpt": t["paragraph"][:48] + ("…" if len(t["paragraph"]) > 48 else ""),
             "rewrite_excerpt": d["rewrite"][:48] + ("…" if len(d["rewrite"]) > 48 else ""),
             "review_flags": list(d["unresolved"]),
         })
+        for x in chosen["failures"]:
+            fail_codes[x["code"]] = fail_codes.get(x["code"], 0) + 1
+        for x in chosen["warnings"]:
+            warn_codes[x["code"]] = warn_codes.get(x["code"], 0) + 1
+        edits_total += chosen["edit_map"]["edits_total"]
+        protected_total += chosen["edit_map"]["stats"].get("protected_touch_count", 0)
+        changed_sentences += sum(chosen["edit_map"]["stats"].get(k, 0) for k in ("sentences_modified", "sentences_removed", "sentences_added"))
+        info_recalls.append(chosen["information"]["recall"])
         if chosen["verdict"] != "pass":
             review_ids.append(t["id"])
         for x in chosen["failures"]:
@@ -252,6 +303,14 @@ def build_result(case: dict, drafts: dict, policy: dict | None = None, fallback:
         "fallback_used": len(fallback_used),
         "tell_before_mean": round(sum(tbs) / len(tbs), 2) if tbs else 0.0,
         "tell_after_mean": round(sum(tas) / len(tas), 2) if tas else 0.0,
+        "tell_drop_ratio_mean": round(sum(d["metrics"]["tell_drop_ratio"] for d in deliverables) / len(deliverables), 3) if deliverables else 0.0,
+        "fidelity_pass_rate": round(counts["pass"] / len(deliverables), 3) if deliverables else 0.0,
+        "information_recall_mean": round(sum(info_recalls) / len(info_recalls), 3) if info_recalls else 0.0,
+        "edits_total": edits_total,
+        "sentences_changed_total": changed_sentences,
+        "protected_touch_total": protected_total,
+        "fail_codes": dict(sorted(fail_codes.items())),
+        "warn_codes": dict(sorted(warn_codes.items())),
         "fully_delivered": counts["fail"] == 0 and not no_drafts,
     }
     locked_info = {
@@ -266,10 +325,10 @@ def build_result(case: dict, drafts: dict, policy: dict | None = None, fallback:
         "tool": {
             "name": TOOL_NAME,
             "catalog": CATALOG_VERSION,
-            "policy": policy.get("policy_version", "rw-policy-v1"),
+            "policy": policy.get("policy_version", "rw-policy-v2"),
             "command": source_cmd or "assemble",
         },
-        "policy_snapshot": {k: policy.get(k) for k in ("keep_threshold", "keep_hint_threshold", "min_tell_drop_ratio", "length_ratio_min", "length_ratio_max", "content_recall_min", "extra_terms")},
+        "policy_snapshot": {k: policy.get(k) for k in ("keep_threshold", "keep_hint_threshold", "min_tell_drop_ratio", "length_ratio_min", "length_ratio_max", "content_recall_min", "masked_recall_min", "edit_map_limit", "extra_terms")},
         "targets": evidence_targets,
         "locked_paragraphs": [p["ref"] for p in case["locked_paragraphs"]],
         "deterministic": True,
@@ -305,13 +364,15 @@ def summarize_result(obj: dict) -> str:
         m = d.get("metrics", {})
         lines.append(
             f"  {d['id']} [{d['verdict']}] {d['action']}: tell {m.get('tell_before')}→{m.get('tell_after')} "
-            f"len×{m.get('length_ratio')} recall {m.get('content_recall')} unresolved={len(d.get('unresolved', []))}"
+            f"len×{m.get('length_ratio')} recall {m.get('content_recall')} info {m.get('information_recall')} "
+            f"edits {m.get('edit_count')} protected {m.get('protected_touch_count')} unresolved={len(d.get('unresolved', []))}"
         )
         for u in d.get("unresolved", []):
             lines.append(f"      - {u}")
     s = res.get("summary", {})
     lines.append(
         f"  合计: pass={s.get('pass')} needs_review={s.get('needs_review')} fail={s.get('fail')} "
-        f"kept={s.get('kept')} fallback={s.get('fallback_used')} tell均值 {s.get('tell_before_mean')}→{s.get('tell_after_mean')}"
+        f"kept={s.get('kept')} fallback={s.get('fallback_used')} tell均值 {s.get('tell_before_mean')}→{s.get('tell_after_mean')} "
+        f"保真通过率 {s.get('fidelity_pass_rate')} 信息保持率均值 {s.get('information_recall_mean')} 改动 {s.get('edits_total')} 处"
     )
     return "\n".join(lines)

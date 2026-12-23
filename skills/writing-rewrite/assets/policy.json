@@ -1,12 +1,14 @@
 {
-  "policy_version": "rw-policy-v1",
+  "policy_version": "rw-policy-v2",
   "keep_threshold": 8.0,
   "keep_hint_threshold": 18.0,
   "min_tell_drop_ratio": 0.2,
   "length_ratio_min": 0.45,
   "length_ratio_max": 1.4,
   "content_recall_min": 0.5,
+  "masked_recall_min": 0.55,
+  "edit_map_limit": 40,
   "extra_terms": [],
   "status_vocabulary": ["成功", "部分完成", "无法判断", "失败"],
-  "notes": "阈值只服务于自测与默认保守核对，可按材料与编辑要求调整；extra_terms 可补充必须保留的领域术语。"
+  "notes": "阈值只服务于自测与默认保守核对，可按材料与编辑要求调整；extra_terms 可补充必须保留的领域术语；masked_recall_min 控制屏蔽可删 AI 套话后的信息单元保持率下限；edit_map_limit 控制每个目标输出的逐处改动条数上限。"
 }

@@ -5,10 +5,19 @@ import re
 import unicodedata
 from decimal import Decimal, InvalidOperation
 
-from rw_tells import analyze, content_units, mask_spans, soft_mask_spans
+from rw_tells import analyze, content_units, mask_spans, sentence_spans, soft_mask_spans
 
 NUM_CORE_RE = re.compile(r"(?<![A-Za-z0-9_.])[0-9]+(?:\.[0-9]+)?(?:\s*±\s*[0-9]+(?:\.[0-9]+)?)?(?:\s*[%％‰])?")
-UNIT_RE = re.compile(r"[ \t]*(?:mg/L|μg/L|ug/L|g/L|mg/kg|°C|℃|mg|kg|μg|ng|mL|mM|μM|nM|mol|min|MPa|kPa|cm|mm|km|m²|m2|ha|kWh|kW|Hz|rpm|mV|g|L|h|s|d|W|V)(?![A-Za-z0-9])")
+UNIT_LIST = [
+    'mg·L-1', 'mg·L−1', 'mg·L⁻¹', 'mg/L', 'mg L-1', 'mg L−1', 'mg L⁻¹',
+    'μg·L-1', 'μg·L−1', 'μg/L', 'ug/L', 'g/L', 'mg/kg', 'mg·kg-1', 'mg·kg−1', 'mg·kg⁻¹', 'mg kg-1',
+    'g/kg', 'g·kg-1', 'kg·hm-2', 'kg/hm2', 't·hm-2', 't/hm2', 'μmol·L-1', 'μmol/L', 'mmol/L',
+    'mol/L', 'L·min-1', 'L/min', 'mM', 'μM', 'nM', 'mL', 'mg', 'kg', 'μg', 'ug', 'ng',
+    'm3', 'm³', 'm2', 'm²', 'ha', 'cm', 'mm', 'km', 'min', 'MPa', 'kPa', 'Pa', 'kWh', 'kW',
+    'Hz', 'rpm', 'mV', 'mol', 'mmol', 'μmol', 'kJ', 'ppb', 'ppm', 'wt%', 'vol%',
+    '°C', '℃', '%', '‰', 'g', 'L', 'h', 's', 'd', 'W', 'V', 'A', 'J', 'N', 't', 'm',
+]
+UNIT_RE = re.compile(r'[ \t]*(?:' + '|'.join(re.escape(u) for u in sorted(UNIT_LIST, key=len, reverse=True)) + r')(?![A-Za-z0-9])')
 CIT_RES = [
     re.compile(r"\([^()]{0,120}?(?:19|20)\d{2}[a-z]?[^()]{0,120}?\)"),
     re.compile(r"（[^（）]{0,120}?(?:19|20)\d{2}[a-z]?[^（）]{0,120}?）"),
@@ -41,6 +50,45 @@ SCOPE_CLASSES = {
 }
 
 
+CN_DIGITS = {'零': 0, '〇': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
+CN_UNITS = {'十': 10, '百': 100, '千': 1000, '万': 10000}
+CN_MEASURE_WORDS = ['个月', '阶段', '座', '个', '项', '种', '类', '条', '块', '片', '组', '期', '步', '年', '周', '天', '日', '次', '倍', '成', '千米', '公里', '公斤', '千克', '毫克', '微克', '毫升', '小时', '分钟', '米', '升', '秒', '度', '℃', '%']
+CN_MEASURE_PATTERN = '(?:' + '|'.join(re.escape(m) for m in sorted(CN_MEASURE_WORDS, key=len, reverse=True)) + ')'
+CN_NUMERAL_PATTERN = '[零〇一二两三四五六七八九十百千万]+'
+CN_NUMBER_RE = re.compile('(' + CN_NUMERAL_PATTERN + ')(' + CN_MEASURE_PATTERN + ')')
+CN_PERCENT_RE = re.compile('百分之(' + CN_NUMERAL_PATTERN + '(?:点[零〇一二三四五六七八九]+)?)')
+ARABIC_CN_MEASURES = [m for m in CN_MEASURE_WORDS if m not in ('%', '℃')]
+ARABIC_MEASURE_RE = re.compile(r'(?<![0-9.])[0-9]+(?:\.[0-9]+)?\s*(' + '(?:' + '|'.join(re.escape(m) for m in sorted(ARABIC_CN_MEASURES, key=len, reverse=True)) + ')' + ')')
+COND_PATTERNS = [
+    ('under', re.compile(r'在[^，。；]{1,24}?条件下|在[^，。；]{1,16}?下(?=[，,。；])|\bunder\b[^,.;]{0,40}?\bconditions?\b', re.I)),
+    ('premise', re.compile(r'前提|假设|假定|以[^，。；]{1,12}?为前提|\bpremise\b|\bassum(?:e|es|ed|ing|ption)\b|\bprovided that\b|\bgiven that\b', re.I)),
+    ('if', re.compile(r'若(?![干])|如果|除非|仅当|\bif\b|\bunless\b|\bonly if\b', re.I)),
+]
+COMP_PATTERNS = [
+    ('compare', re.compile(r'相比|相较于?|与[^，。；]{1,20}?相?比|\bcompared (?:with|to)\b|\brelative to\b|\bversus\b|\bvs\.?\b', re.I)),
+    ('control', re.compile(r'对照(?:组)?|\bcontrol (?:group|condition|treatment)?\b', re.I)),
+    ('blank', re.compile(r'空白对照(?:组)?|空白组|\bblank control\b', re.I)),
+    ('baseline', re.compile(r'基准(?:线|组)?|基线|\bbaseline\b', re.I)),
+    ('null_model', re.compile(r'零模型|\bnull model\b', re.I)),
+]
+DEF_PATTERNS = [
+    ('def', re.compile(r'是指|指的是|定义为?|被定义为|\brefers? to\b|\bis defined as\b|\bare defined as\b|\bdefined as\b', re.I)),
+    ('name', re.compile(r'称为|被称作|简称(?:为)?|\btermed\b|\bdenoted (?:as|by)\b|\bknown as\b', re.I)),
+    ('ie', re.compile(r'\bi\.e\.|\bthat is,', re.I)),
+]
+EXAMPLE_PATTERNS = [
+    ('constructed_example', re.compile(r'构造(?:的)?示例|虚构(?:的)?示例|假想(?:的)?示例|\bconstructed example\b|\bhypothetical example\b|\bcontrived example\b|\btoy example\b|\billustrative example\b', re.I)),
+    ('hypothetical', re.compile(r'假设性|假想(?:的)?|思想实验|\bhypothetical(?:ly)?\b|\bthought experiment\b|\bfor illustration only\b', re.I)),
+    ('illustration', re.compile(r'示意性(?:示例|例子)?|\bfor illustration(?: purposes)?\b|\billustrative(?:ly)?\b', re.I)),
+]
+ORDINAL_PATTERNS = [
+    (1, re.compile(r'首先|第一步|第一[，,、]|\bfirstly\b|\bfirst of all\b|\bstep 1\b|\bfirst\b(?=\s*[,:;])', re.I)),
+    (2, re.compile(r'其次|第二步|第二[，,、]|然后|随后|接着|(?<![不])再(?!次)(?=[\u4e00-\u9fff])|\bsecondly\b|\bstep 2\b|\bthen\b(?=\s*[,:;])|\bnext\b(?=\s*[,:;])|\bsecond\b(?=\s*[,:;])', re.I)),
+    (3, re.compile(r'最后|第三步|第三[，,、]|最终|\bthirdly\b|\bstep 3\b|\bfinally\b|\blastly\b|\bthird\b(?=\s*[,:;])', re.I)),
+    (4, re.compile(r'第四步|第四[，,、]|\bfourthly\b|\bstep 4\b', re.I)),
+]
+
+
 def _nfkc(text: str) -> str:
     return unicodedata.normalize("NFKC", text)
 
@@ -60,8 +108,11 @@ def _num_key(core: str, unit: str) -> str:
         if p and p[-1] in "%‰":
             pct, p = p[-1], p[:-1]
         vals.append(_canon_num(p) + pct)
-    u = _nfkc(unit).strip().replace("℃", "°C").replace("μ", "u").replace("µ", "u")
+    u = _nfkc(unit).strip().lower().replace("℃", "°c").replace("μ", "u").replace("µ", "u")
+    u = u.replace("·", "/").replace("⁻¹", "-1").replace("−", "-")
     u = re.sub(r"\s+", "", u)
+    if "/" in u and u.endswith("-1"):
+        u = u[:-2]
     return "±".join(vals) + ("|" + u if u else "")
 
 
@@ -83,9 +134,114 @@ def _locator_key(text: str) -> str:
     return re.sub(r"\s+", "", t)
 
 
+def _fmt_num(value) -> str:
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, float):
+        return format(Decimal(str(round(value, 3))).normalize(), 'f')
+    return str(value)
+
+
+def cn_to_number(text: str):
+    if '点' in text:
+        whole, frac = text.split('点', 1)
+        integer = cn_to_number(whole) if whole else 0
+        digits = ''.join(str(CN_DIGITS[c]) for c in frac if c in CN_DIGITS)
+        return float(str(int(integer)) + '.' + digits) if digits else float(integer)
+    total = section = number = 0
+    for ch in text:
+        if ch in CN_DIGITS:
+            number = CN_DIGITS[ch]
+        elif ch in CN_UNITS:
+            unit = CN_UNITS[ch]
+            if unit == 10000:
+                section = (section + number) * unit
+                total += section
+                section = number = 0
+            else:
+                if number == 0:
+                    number = 1
+                section += number * unit
+                number = 0
+        else:
+            return None
+    return total + section + number
+
+
+def extract_cn_numbers(text: str) -> list[dict]:
+    out = []
+    for m in CN_PERCENT_RE.finditer(text):
+        val = cn_to_number(m.group(1))
+        if val is not None:
+            out.append({'token': m.group(0), 'key': _fmt_num(val) + '%', 'start': m.start(), 'end': m.end()})
+    for m in CN_NUMBER_RE.finditer(text):
+        tok = m.group(0)
+        prev = text[m.start() - 1] if m.start() > 0 else ''
+        if tok == '一步' and prev == '进':
+            continue
+        if tok == '一度' and prev == '曾':
+            continue
+        if tok == '一成' and text[m.end():m.end() + 2] == '不变':
+            continue
+        val = cn_to_number(m.group(1))
+        if val is not None:
+            out.append({'token': tok, 'key': _fmt_num(val) + m.group(2), 'start': m.start(), 'end': m.end()})
+    for m in ARABIC_MEASURE_RE.finditer(text):
+        unit = m.group(1)
+        if unit == '升' and text[m.end():m.end() + 1] in ('至', '高', '低', '到'):
+            continue
+        digits = _canon_num(m.group(0)[:len(m.group(0)) - len(unit)].strip())
+        out.append({'token': m.group(0), 'key': _fmt_num(float(digits)) + unit, 'start': m.start(), 'end': m.end()})
+    out.sort(key=lambda x: (x['start'], x['end']))
+    picked = []
+    for item in out:
+        if any(not (item['end'] <= p['start'] or item['start'] >= p['end']) for p in picked):
+            continue
+        picked.append(item)
+    return picked
+
+
+def _keys_of(patterns, text: str) -> list[str]:
+    return sorted(k for k, rx in patterns if rx.search(text))
+
+
+def extract_conditions(text: str) -> list[str]:
+    return _keys_of(COND_PATTERNS, text)
+
+
+def extract_comparators(text: str) -> list[str]:
+    return _keys_of(COMP_PATTERNS, text)
+
+
+def extract_definitions(text: str) -> list[str]:
+    return _keys_of(DEF_PATTERNS, text)
+
+
+def extract_examples(text: str) -> list[str]:
+    return _keys_of(EXAMPLE_PATTERNS, text)
+
+
+def extract_order(text: str) -> list[dict]:
+    spans = []
+    for ordinal, rx in ORDINAL_PATTERNS:
+        for m in rx.finditer(text):
+            if m.end() > m.start():
+                spans.append((m.start(), m.end(), ordinal, m.group(0)))
+    spans.sort(key=lambda x: (x[0], -(x[1] - x[0]), x[2]))
+    chosen = []
+    for s, e, o, tok in spans:
+        if any(not (e <= c[0] or s >= c[1]) for c in chosen):
+            continue
+        chosen.append((s, e, o, tok))
+    chosen.sort(key=lambda x: x[0])
+    return [{'ordinal': o, 'token': tok, 'start': s, 'end': e} for s, e, o, tok in chosen]
+
+
 def extract_numbers(text: str) -> list[dict]:
     out = []
     for m in NUM_CORE_RE.finditer(text):
+        if m.start() >= 2 and text[m.start() - 1] in "-−" and text[m.start() - 2].isalpha():
+            continue
         end = m.end()
         um = UNIT_RE.match(text, end)
         unit = um.group(0).strip() if um else ""
@@ -145,6 +301,7 @@ def extract_hard(text: str, extra_terms=None) -> dict:
         "quotes": extract_quotes(text),
         "locators": extract_locators(text),
         "terms": extract_terms(text),
+        "cn_numbers": extract_cn_numbers(text),
         "extra_terms": extra,
     }
 
@@ -160,6 +317,10 @@ def extract_soft(text: str) -> dict:
         "negations": [m.group(0) for m in NEG_RE.finditer(text)],
         "directions": sorted(k for k, rx in DIRECTION_CLASSES.items() if rx.search(text)),
         "scope": sorted(k for k, rx in SCOPE_CLASSES.items() if rx.search(text)),
+        "conditions": extract_conditions(text),
+        "comparators": extract_comparators(text),
+        "definitions": extract_definitions(text),
+        "examples": extract_examples(text),
     }
 
 
@@ -179,6 +340,7 @@ def protection_snapshot(original: str, extra_terms=None) -> dict:
             "quotes": [x["token"] for x in hard["quotes"]],
             "locators": [x["token"] for x in hard["locators"]],
             "terms": sorted({x["token"] for x in hard["terms"]}),
+            "cn_numbers": [x["token"] for x in hard["cn_numbers"]],
             "extra_terms": hard["extra_terms"],
         },
         "soft": soft,
@@ -186,10 +348,50 @@ def protection_snapshot(original: str, extra_terms=None) -> dict:
     }
 
 
+CLAUSE_STOPS = set('，,；;。.!?！？\n')
+CITATION_ANCHOR_MIN = 0.34
+SENTENCE_EXPAND_MAX = 140
+
+
+def clause_bounds(text: str, start: int, end: int) -> tuple[int, int]:
+    i = start
+    while i > 0 and text[i - 1] not in CLAUSE_STOPS:
+        i -= 1
+    j = end
+    n = len(text)
+    while j < n and text[j] not in CLAUSE_STOPS:
+        j += 1
+    while i < start and text[i].isspace():
+        i += 1
+    while j > end and text[j - 1].isspace():
+        j -= 1
+    return i, j
+
+
+def _expand_to_sentence(text: str, start: int, end: int) -> tuple[int, int]:
+    for a, b in sentence_spans(text):
+        if a <= start and end <= b:
+            return a, b
+    return start, end
+
+
+def citation_anchor_units(text: str, citation: dict) -> set[str]:
+    i, j = clause_bounds(text, citation['start'], citation['end'])
+    ctx = text[i:citation['start']] + ' ' + text[citation['end']:j]
+    units = content_units(ctx)
+    if len(units) < 3:
+        a, b = _expand_to_sentence(text, citation['start'], citation['end'])
+        if b - a <= SENTENCE_EXPAND_MAX:
+            ctx = text[a:citation['start']] + ' ' + text[citation['end']:b]
+            units = content_units(ctx) or units
+    return units
+
+
 def compare(original: str, rewrite: str, extra_terms=None) -> dict:
     hard_o = extract_hard(original, extra_terms)
     hard_r = extract_hard(rewrite, [])
     soft_masked, soft_o = soft_source(original)
+    soft_full = extract_soft(original)
     soft_r = extract_soft(rewrite)
     rw_norm = _text_key(rewrite)
     failures: list[dict] = []
@@ -209,13 +411,32 @@ def compare(original: str, rewrite: str, extra_terms=None) -> dict:
         tok_r.setdefault(x["key"], x["token"])
     keys_o = {x["key"] for x in hard_o["numbers"]}
     keys_r = {x["key"] for x in hard_r["numbers"]}
-    for k in sorted(keys_o - keys_r):
+    cn_o = {}
+    for x in hard_o["cn_numbers"]:
+        cn_o.setdefault(x["key"], x["token"])
+    cn_r = {}
+    for x in hard_r["cn_numbers"]:
+        cn_r.setdefault(x["key"], x["token"])
+    cn_keys_o, cn_keys_r = set(cn_o), set(cn_r)
+    matched_cn = cn_keys_o & cn_keys_r
+
+    def _covered(hard, key):
+        items = [x for x in hard["numbers"] if x["key"] == key]
+        if not items or not matched_cn:
+            return False
+        return all(any(cn["key"] in matched_cn and cn["start"] <= x["start"] and x["end"] <= cn["end"]
+                       for cn in hard["cn_numbers"]) for x in items)
+
+    num_missing = [k for k in sorted(keys_o - keys_r) if not _covered(hard_o, k)]
+    num_added = [k for k in sorted(keys_r - keys_o) if not _covered(hard_r, k)]
+    for k in num_missing:
         fail("F_NUMBER_MISSING", tok_o.get(k, k))
-    for k in sorted(keys_r - keys_o):
+    for k in num_added:
         fail("F_NUMBER_ADDED", tok_r.get(k, k))
 
     ck_o = {x["key"]: x for x in hard_o["citations"]}
     ck_r = {x["key"]: x for x in hard_r["citations"]}
+    citation_checks = []
     for k in sorted(ck_o):
         if k not in ck_r:
             fail("F_CITATION_MISSING", ck_o[k]["token"])
@@ -224,16 +445,22 @@ def compare(original: str, rewrite: str, extra_terms=None) -> dict:
             fail("F_CITATION_ADDED", ck_r[k]["token"])
     for k in sorted(set(ck_o) & set(ck_r)):
         src = ck_o[k]
-        anchor_units = content_units(original[max(0, src["start"] - 24):src["start"]])
+        anchor_units = citation_anchor_units(original, src)
         if not anchor_units:
             continue
-        attached = False
+        best = 0.0
         for r in [x for x in hard_r["citations"] if x["key"] == k]:
-            win = _text_key(rewrite[max(0, r["start"] - 20):min(len(rewrite), r["end"] + 2)])
-            if len(anchor_units & content_units(win)) / len(anchor_units) >= 0.34:
-                attached = True
-                break
-        if not attached:
+            ri, rj = clause_bounds(rewrite, r["start"], r["end"])
+            ctx = rewrite[ri:r["start"]] + ' ' + rewrite[r["end"]:rj]
+            win_units = content_units(ctx)
+            if len(win_units) < 3:
+                a, b = _expand_to_sentence(rewrite, r["start"], r["end"])
+                if b - a <= SENTENCE_EXPAND_MAX:
+                    win_units = content_units(rewrite[a:r["start"]] + ' ' + rewrite[r["end"]:b]) or win_units
+            ratio = len(anchor_units & win_units) / len(anchor_units)
+            best = max(best, round(ratio, 3))
+        citation_checks.append({"citation": src["token"], "anchor_overlap": best, "placed": best >= CITATION_ANCHOR_MIN})
+        if best < CITATION_ANCHOR_MIN:
             fail("F_CITATION_MOVED", src["token"])
 
     for q in hard_o["quotes"]:
@@ -253,60 +480,118 @@ def compare(original: str, rewrite: str, extra_terms=None) -> dict:
         if nt not in rw_raw and nt.lower() not in rw_norm:
             fail("F_TERM_MISSING", term)
 
+    for k in sorted(cn_keys_o - cn_keys_r):
+        fail("F_CN_NUM_MISSING", cn_o.get(k, k))
+    for k in sorted(cn_keys_r - cn_keys_o):
+        fail("F_CN_NUM_ADDED", cn_r.get(k, k))
+
     mo_o, mo_r = soft_o["modality"], soft_r["modality"]
+    mo_full = soft_full["modality"]
     if mo_o["plan"] and not mo_r["plan"]:
         fail("F_STATUS_PLAN_ERASED", "原稿的计划/待验证标记在改稿中消失: " + "、".join(sorted(set(mo_o["plan"]))[:4]))
-    if not mo_o["done"] and mo_r["done"]:
+    if not mo_full["done"] and mo_r["done"]:
         fail("F_STATUS_UPGRADED", "原稿无已完成/实证标记，改稿新增: " + "、".join(sorted(set(mo_r["done"]))[:4]))
-    if mo_o["done"] and not mo_r["done"]:
-        warn("W_EVIDENCE_WEAKENED", "原稿的已完成/实证标记在改稿中消失: " + "、".join(sorted(set(mo_o["done"]))[:4]))
-    if mo_o["tentative"] and not mo_r["tentative"]:
-        warn("W_TENTATIVE_REMOVED", "原稿的初步/试探性标记消失: " + "、".join(sorted(set(mo_o["tentative"]))[:4]))
+    if mo_full["done"] and not mo_r["done"]:
+        warn("W_EVIDENCE_WEAKENED", "原稿的已完成/实证标记在改稿中消失: " + "、".join(sorted(set(mo_full["done"]))[:4]))
+    if mo_full["tentative"] and not mo_r["tentative"]:
+        warn("W_TENTATIVE_REMOVED", "原稿的初步/试探性标记消失: " + "、".join(sorted(set(mo_full["tentative"]))[:4]))
 
     h_o, h_r = soft_o["hedges"], soft_r["hedges"]
+    h_full = soft_full["hedges"]
     if len(h_r) < len(h_o):
         fail("F_HEDGE_REDUCED", f"限定词由 {len(h_o)} 个减为 {len(h_r)} 个（原稿: {'、'.join(sorted(set(h_o)))}）")
-    elif len(h_r) > len(h_o):
-        warn("W_HEDGE_ADDED", f"限定词由 {len(h_o)} 个增为 {len(h_r)} 个，核对是否削弱了原结论")
+    elif len(h_r) > len(h_full):
+        warn("W_HEDGE_ADDED", f"限定词由 {len(h_full)} 个增为 {len(h_r)} 个，核对是否削弱了原结论")
     n_o, n_r = soft_o["negations"], soft_r["negations"]
+    n_full = soft_full["negations"]
     if len(n_r) < len(n_o):
         fail("F_NEGATION_DROPPED", f"否定/例外由 {len(n_o)} 处减为 {len(n_r)} 处（原稿: {'、'.join(sorted(set(n_o)))}；改稿: {'、'.join(sorted(set(n_r))) or '无'}）")
-    elif len(n_r) > len(n_o):
-        fail("F_NEGATION_ADDED", f"否定/例外由 {len(n_o)} 处增为 {len(n_r)} 处（改稿: {'、'.join(sorted(set(n_r)))}）")
+    elif len(n_r) > len(n_full):
+        fail("F_NEGATION_ADDED", f"否定/例外由 {len(n_full)} 处增为 {len(n_r)} 处（改稿: {'、'.join(sorted(set(n_r)))}）")
 
     dir_o, dir_r = soft_o["directions"], soft_r["directions"]
+    dir_full = soft_full["directions"]
     for d in dir_o:
         if d not in dir_r:
             fail("F_DIRECTION_DROPPED", f"方向/作用类线索丢失: {d}")
     for d in dir_r:
-        if d not in dir_o:
+        if d not in dir_full:
             fail("F_DIRECTION_ADDED", f"新增原稿没有的方向/作用类线索: {d}")
     sc_o, sc_r = soft_o["scope"], soft_r["scope"]
+    sc_full = soft_full["scope"]
     for s in sc_o:
         if s not in sc_r:
             fail("F_SCOPE_DROPPED", f"范围/例外量词丢失: {s}")
     for s in sc_r:
-        if s not in sc_o:
+        if s not in sc_full:
             fail("F_SCOPE_ADDED", f"新增原稿没有的范围量词: {s}")
+
+    cond_o, cond_r = soft_o["conditions"], soft_r["conditions"]
+    for k in cond_o:
+        if k not in cond_r:
+            fail("F_CONDITION_DROPPED", f"条件/前提线索丢失: {k}")
+    for k in cond_r:
+        if k not in soft_full["conditions"]:
+            warn("W_CONDITION_ADDED", f"新增原稿没有的条件/前提线索: {k}")
+    comp_o, comp_r = soft_o["comparators"], soft_r["comparators"]
+    for k in comp_o:
+        if k not in comp_r:
+            fail("F_COMPARATOR_DROPPED", f"比较基准线索丢失: {k}")
+    for k in comp_r:
+        if k not in soft_full["comparators"]:
+            warn("W_COMPARATOR_ADDED", f"新增原稿没有的比较基准线索: {k}")
+    def_o, def_r = soft_o["definitions"], soft_r["definitions"]
+    for k in def_o:
+        if k not in def_r:
+            fail("F_DEFINITION_DROPPED", f"定义/命名线索丢失: {k}")
+    for k in def_r:
+        if k not in soft_full["definitions"]:
+            warn("W_DEFINITION_ADDED", f"新增原稿没有的定义/命名线索: {k}")
+    ex_o, ex_r = soft_o["examples"], soft_r["examples"]
+    for k in ex_o:
+        if k not in ex_r:
+            fail("F_EXAMPLE_ERASED", f"示例/假想状态标记丢失: {k}")
+    for k in ex_r:
+        if k not in soft_full["examples"]:
+            warn("W_EXAMPLE_ADDED", f"新增原稿没有的示例/假想标记: {k}")
+
+    ord_o = [x["ordinal"] for x in extract_order(original)]
+    ord_r = [x["ordinal"] for x in extract_order(rewrite)]
+    if len(ord_o) >= 2:
+        if len(ord_r) >= 2 and ord_o == sorted(ord_o) and ord_r != sorted(ord_r):
+            fail("F_ORDER_REVERSED", f"序次词顺序与原稿不一致: 原稿 {ord_o} → 改稿 {ord_r}")
+        elif ord_r and len(ord_r) < len(ord_o):
+            warn("W_ORDER_SIMPLIFIED", f"序次词由 {len(ord_o)} 个减为 {len(ord_r)} 个，核对步骤顺序未变")
+        elif len(ord_r) > len(ord_o):
+            warn("W_ORDER_ADDED", f"新增序次词（{len(ord_o)} → {len(ord_r)}），核对是否引入机械结构")
+    elif not ord_o and len(ord_r) >= 2:
+        warn("W_ORDER_ADDED", f"新增 {len(ord_r)} 个序次词，核对是否引入机械结构")
 
     return {
         "failures": failures,
         "warnings": warnings,
         "facts": {
-            "numbers": {"total": len(keys_o), "missing": sorted(tok_o.get(k, k) for k in keys_o - keys_r), "added": sorted(tok_r.get(k, k) for k in keys_r - keys_o)},
+            "numbers": {"total": len(keys_o), "missing": sorted(tok_o.get(k, k) for k in num_missing), "added": sorted(tok_r.get(k, k) for k in num_added)},
             "citations": {"total": len(ck_o), "missing": sorted(ck_o[k]["token"] for k in ck_o if k not in ck_r), "added": sorted(ck_r[k]["token"] for k in ck_r if k not in ck_o)},
+            "citation_checks": citation_checks,
             "quotes": {"total": len(hard_o["quotes"])},
             "locators": {"total": len(hard_o["locators"])},
             "terms": {"total": len(hard_o["terms"]), "extra": len(hard_o["extra_terms"])},
+            "cn_numbers": {"total": len(cn_keys_o), "missing": sorted(cn_o.get(k, k) for k in cn_keys_o - cn_keys_r), "added": sorted(cn_r.get(k, k) for k in cn_keys_r - cn_keys_o)},
         },
         "claims": {
             "plan": {"original": sorted(set(mo_o["plan"])), "rewrite": sorted(set(mo_r["plan"]))},
-            "done": {"original": sorted(set(mo_o["done"])), "rewrite": sorted(set(mo_r["done"]))},
-            "tentative": {"original": sorted(set(mo_o["tentative"])), "rewrite": sorted(set(mo_r["tentative"]))},
+            "done": {"original": sorted(set(mo_full["done"])), "rewrite": sorted(set(mo_r["done"]))},
+            "tentative": {"original": sorted(set(mo_full["tentative"])), "rewrite": sorted(set(mo_r["tentative"]))},
             "hedges": {"original": len(h_o), "rewrite": len(h_r)},
             "negations": {"original": len(n_o), "rewrite": len(n_r)},
             "directions": {"original": dir_o, "rewrite": dir_r},
             "scope": {"original": sc_o, "rewrite": sc_r},
+            "conditions": {"original": cond_o, "rewrite": cond_r},
+            "comparators": {"original": comp_o, "rewrite": comp_r},
+            "definitions": {"original": def_o, "rewrite": def_r},
+            "examples": {"original": ex_o, "rewrite": ex_r},
+            "order": {"original": ord_o, "rewrite": ord_r},
         },
         "soft_window": soft_masked,
     }

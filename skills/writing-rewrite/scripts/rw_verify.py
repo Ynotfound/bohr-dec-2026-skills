@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import re
 
+from rw_diff import build_edit_map
 from rw_protect import compare
-from rw_tells import analyze, content_units, soft_mask_spans
+from rw_tells import analyze, content_units, mask_spans, soft_mask_spans
 
 KEEP_HINT_RE = re.compile(r"(原样|保留|不改|无需|保持不变|保持原样|keep as is|keep it|unchanged|no change|leave as)", re.I)
 REQUIRED_TOP = ("case_id", "result", "evidence", "status", "uncertainties")
@@ -30,16 +31,48 @@ def content_recall(original: str, rewrite: str) -> dict:
     return {"recall": round(len(orig_units & rw_units) / len(orig_units), 3), "total": len(orig_units), "dropped": dropped[:12]}
 
 
+def language_check(original: str, rewrite: str) -> str | None:
+    if not rewrite.strip():
+        return None
+    cjk_o = len(re.findall(r"[\u4e00-\u9fff]", original))
+    cjk_r = len(re.findall(r"[\u4e00-\u9fff]", rewrite))
+    en_o = len(re.findall(r"[A-Za-z]{2,}", original))
+    en_r = len(re.findall(r"[A-Za-z]{2,}", rewrite))
+    if cjk_o >= 6:
+        if cjk_r < max(3, int(cjk_o * 0.3)) and en_r > en_o + 4:
+            return f"原稿为中文（汉字 {cjk_o} 个），改稿汉字仅 {cjk_r} 个且英文词增至 {en_r} 个，疑似改变了原文语言"
+    elif en_o >= 4:
+        if en_r < max(2, int(en_o * 0.4)) and cjk_r > cjk_o + 4:
+            return f"原稿为英文（英文词 {en_o} 个），改稿英文词仅 {en_r} 个且汉字增至 {cjk_r} 个，疑似改变了原文语言"
+    return None
+
+
+def information_recall(original: str, rewrite: str, lang: str | None = None) -> dict:
+    sig = _lang_code(original, lang)
+    ana = analyze(original, sig)
+    masked = mask_spans(original, soft_mask_spans(ana))
+    orig_units = content_units(masked)
+    if not orig_units:
+        return {"recall": 1.0, "total": 0, "dropped": []}
+    rw_units = content_units(rewrite)
+    dropped = sorted(orig_units - rw_units)
+    return {"recall": round(len(orig_units & rw_units) / len(orig_units), 3), "total": len(orig_units), "dropped": dropped[:12]}
+
+
 EMPTY_FACTS = {
     "numbers": {"total": 0, "missing": [], "added": []},
-    "citations": {"total": 0, "missing": [], "added": []},
+    "citations": {"total": 0, "missing": [], "added": []}, "citation_checks": [],
     "quotes": {"total": 0}, "locators": {"total": 0}, "terms": {"total": 0, "extra": 0},
+    "cn_numbers": {"total": 0, "missing": [], "added": []},
 }
 EMPTY_CLAIMS = {
     "plan": {"original": [], "rewrite": []}, "done": {"original": [], "rewrite": []},
     "tentative": {"original": [], "rewrite": []},
     "hedges": {"original": 0, "rewrite": 0}, "negations": {"original": 0, "rewrite": 0},
     "directions": {"original": [], "rewrite": []}, "scope": {"original": [], "rewrite": []},
+    "conditions": {"original": {}, "rewrite": {}}, "comparators": {"original": {}, "rewrite": {}},
+    "definitions": {"original": {}, "rewrite": {}}, "examples": {"original": {}, "rewrite": {}},
+    "order": {"original": [], "rewrite": []},
 }
 
 
@@ -72,6 +105,13 @@ def verify_target(original: str, rewrite: str, *, note: str = "", policy: dict |
         warnings.extend(cmp["warnings"])
         facts = cmp["facts"]
         claims = cmp["claims"]
+
+    language_ok = True
+    if rewrite_s.strip():
+        lang_problem = language_check(original, rewrite_s)
+        if lang_problem:
+            language_ok = False
+            fail("F_LANGUAGE_MISMATCH", lang_problem)
 
     locked_ok = True
     for seg in locked or []:
@@ -131,6 +171,17 @@ def verify_target(original: str, rewrite: str, *, note: str = "", policy: dict |
         floor = float(policy.get("content_recall_min", 0.5))
         if content["recall"] < floor:
             warn("W_LOW_CONTENT_RECALL", f"内容单元保持率 {content['recall']} 低于阈值 {floor}；可能丢失: {'、'.join(content['dropped'][:6])}")
+    if rewrite_s.strip():
+        information = information_recall(original, rewrite_s, lang)
+    else:
+        information = {"recall": 0.0, "total": 0, "dropped": []}
+    if rewrite_s.strip() and not unchanged and information["total"]:
+        mfloor = float(policy.get("masked_recall_min", 0.55))
+        if information["recall"] < mfloor:
+            warn("W_LOW_INFORMATION_RECALL", f"屏蔽可删 AI 套话后的信息单元保持率 {information['recall']} 低于阈值 {mfloor}；可能丢失: {'、'.join(information['dropped'][:6])}")
+
+    edit_map = build_edit_map(original, rewrite_s, ana_b["hits"], ana_c["hits"], extra_terms, lang_code,
+                              max_edits=int(policy.get("edit_map_limit", 40)))
 
     if kept and kept_reason:
         infos.append(kept_reason)
@@ -159,6 +210,9 @@ def verify_target(original: str, rewrite: str, *, note: str = "", policy: dict |
         "facts": facts,
         "claims": claims,
         "content": content,
+        "information": information,
+        "edit_map": edit_map,
+        "language_ok": language_ok,
         "length_ratio": length_ratio,
         "locked_ok": locked_ok,
         "failures": failures,
@@ -232,13 +286,38 @@ def check_contract(obj, case: dict | None = None, policy: dict | None = None) ->
                     problems.append(f"result.deliverables[{i}] 不是对象")
                     continue
                 seen.append(d.get("id"))
-                for key in ("id", "original", "rewrite", "fidelity_checklist", "verdict"):
+                for key in ("id", "original", "rewrite", "fidelity_checklist", "verdict", "replace_ready", "action", "unresolved", "metrics", "edit_map"):
                     if key not in d:
                         problems.append(f"deliverables[{i}] 缺少字段 {key}")
                 if d.get("verdict") != "fail" and (not isinstance(d.get("rewrite"), str) or not d["rewrite"].strip()):
                     problems.append(f"{d.get('id')} 的 rewrite 为空但状态不是 fail")
-                if not isinstance(d.get("fidelity_checklist"), dict):
+                if d.get("verdict") not in ("pass", "needs_review", "fail"):
+                    problems.append(f"{d.get('id')} 的 verdict 必须是 pass/needs_review/fail")
+                fc = d.get("fidelity_checklist")
+                if not isinstance(fc, dict):
                     problems.append(f"{d.get('id')} 的 fidelity_checklist 必须是对象")
+                else:
+                    want_groups = {"facts_and_terms", "citations_and_quotes", "evidence_and_claim", "ai_style_fix", "scope_and_length"}
+                    if set(fc) != want_groups:
+                        problems.append(f"{d.get('id')} 的 fidelity_checklist 必须恰好包含 5 个分组: {sorted(want_groups)}")
+                    for g, row in fc.items():
+                        if isinstance(row, dict) and row.get("status") not in ("pass", "warn", "fail"):
+                            problems.append(f"{d.get('id')} 的 fidelity_checklist.{g}.status 非法")
+                if "replace_ready" in d and d.get("replace_ready") != (d.get("verdict") != "fail" and isinstance(d.get("rewrite"), str) and bool(d["rewrite"].strip())):
+                    problems.append(f"{d.get('id')} 的 replace_ready 与 verdict/rewrite 不一致")
+                if "metrics" in d and not isinstance(d.get("metrics"), dict):
+                    problems.append(f"{d.get('id')} 的 metrics 必须是对象")
+                if "edit_map" in d:
+                    em = d.get("edit_map")
+                    if not isinstance(em, dict) or not isinstance(em.get("edits"), list):
+                        problems.append(f"{d.get('id')} 的 edit_map 必须是含 edits 数组的对象")
+                    else:
+                        for k, e in enumerate(em["edits"]):
+                            if not isinstance(e, dict) or not all(x in e for x in ("op", "original_span", "rewrite_span", "rules", "reason")):
+                                problems.append(f"{d.get('id')} 的 edit_map.edits[{k}] 缺少定位或理由字段")
+                                break
+                if "unresolved" in d and not isinstance(d.get("unresolved"), list):
+                    problems.append(f"{d.get('id')} 的 unresolved 必须是数组")
             if len(seen) != len(set(map(str, seen))):
                 problems.append("result.deliverables 中存在重复编号")
             if case is not None:
@@ -247,10 +326,30 @@ def check_contract(obj, case: dict | None = None, policy: dict | None = None) ->
                     problems.append(f"deliverables 编号与输入不一致: 结果={seen} 输入={want}")
         if not isinstance(res.get("fidelity_checklist"), list):
             problems.append("result.fidelity_checklist 必须是数组")
+        else:
+            rows = res["fidelity_checklist"]
+            row_ids = [r.get("id") for r in rows if isinstance(r, dict)]
+            if isinstance(dlist, list) and row_ids != [d.get("id") for d in dlist if isinstance(d, dict)]:
+                problems.append(f"result.fidelity_checklist 编号与 deliverables 不一致: {row_ids}")
+            for j, r in enumerate(rows):
+                if not isinstance(r, dict) or not all(k in r for k in ("id", "verdict", "group_status")):
+                    problems.append(f"result.fidelity_checklist[{j}] 缺少 id/verdict/group_status")
+                    break
     ev = obj.get("evidence")
     if not isinstance(ev, dict) or not ev:
         problems.append("evidence 必须是非空对象")
+    elif isinstance(res, dict) and isinstance(res.get("deliverables"), list):
+        ev_targets = ev.get("targets")
+        if not isinstance(ev_targets, list):
+            problems.append("evidence.targets 必须是数组")
+        elif [x.get("id") for x in ev_targets if isinstance(x, dict)] != [d.get("id") for d in res["deliverables"] if isinstance(d, dict)]:
+            problems.append("evidence.targets 编号与 deliverables 不一致")
     unc = obj.get("uncertainties")
     if not isinstance(unc, list):
         problems.append("uncertainties 必须是数组")
+    else:
+        for i, u in enumerate(unc):
+            if not isinstance(u, dict) or not all(k in u for k in ("target", "code", "level", "detail", "action")):
+                problems.append(f"uncertainties[{i}] 缺少 target/code/level/detail/action")
+                break
     return problems

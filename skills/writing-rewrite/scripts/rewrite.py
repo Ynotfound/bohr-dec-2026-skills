@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import io
+import re
 import sys
+import zipfile
 from pathlib import Path
+from xml.sax.saxutils import escape as xml_escape
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from rw_io import (CaseError, brief_case, load_case, load_drafts, load_json_file, load_policy, write_json)
+from rw_io import (CaseError, brief_case, load_case, load_drafts, load_json_file, load_policy, sha256_bytes, write_json)
 from rw_protect import protection_snapshot
-from rw_result import GROUP_CODES, GROUP_ORDER, build_result, summarize_result
+from rw_result import GROUP_CODES, GROUP_ORDER, build_result, protected_count, summarize_result
 from rw_rewrite import rewrite_case
 from rw_tells import CATALOG_VERSION, analyze, directive_groups
 from rw_verify import KEEP_HINT_RE, check_contract, drafts_from_result, verify_case
@@ -58,7 +62,7 @@ def build_plan(case: dict, policy: dict) -> dict:
         "case_id": case["case_id"],
         "language": lang,
         "catalog": CATALOG_VERSION,
-        "policy_version": policy.get("policy_version", "rw-policy-v1"),
+        "policy_version": policy.get("policy_version", "rw-policy-v2"),
         "source": case["source"],
         "targets": targets,
         "warnings": case.get("warnings", []),
@@ -89,21 +93,29 @@ def _row(method: str, v: dict) -> dict:
         "method": method,
         "pass": v["counts"]["pass"], "needs_review": v["counts"]["needs_review"],
         "fail": v["counts"]["fail"], "kept": v["counts"]["kept"],
+        "pass_rate": round(v["counts"]["pass"] / n, 3),
         "fail_items": sum(len(r["failures"]) for r in rs),
         "warn_items": sum(len(r["warnings"]) for r in rs),
+        "hits_before": sum(len(r["hits_before"]) for r in rs),
+        "hits_after": sum(len(r["hits_after"]) for r in rs),
         "tell_before_mean": round(sum(r["tell_before"] for r in rs) / n, 1),
         "tell_after_mean": round(sum(r["tell_after"] for r in rs) / n, 1),
+        "protected_total": sum(protected_count(r["facts"], r["claims"]) for r in rs),
         "content_recall_mean": round(sum((r["content"]["recall"] if r["rewrite"].strip() else 0.0) for r in rs) / n, 3),
+        "information_recall_mean": round(sum(r["information"]["recall"] for r in rs) / n, 3),
         "length_ratio_mean": round(sum(r["length_ratio"] for r in rs) / n, 3),
+        "edits_mean": round(sum(r["edit_map"]["edits_total"] for r in rs) / n, 1),
+        "max_protected_touch": max((r["edit_map"]["stats"]["protected_touch_count"] for r in rs), default=0),
     }
 
 
 def _print_table(title: str, rows: list[dict]) -> None:
     print(f"== {title} ==")
-    print(f"{'方法':<20}{'通过':>4}{'复核':>4}{'失败':>4}  {'tell均值(前→后)':<18}{'内容保持':>8}{'失败项':>6}{'警告项':>6}")
+    print(f"{'方法':<20}{'通过':>4}{'复核':>4}{'失败':>4}  {'tell均值(前→后)':<18}{'命中(前→后)':<12}{'信息保持':>8}{'失败项':>6}{'警告项':>6}")
     for r in rows:
         print(f"{r['method']:<20}{r['pass']:>4}{r['needs_review']:>4}{r['fail']:>4}  "
-              f"{str(r['tell_before_mean']) + ' → ' + str(r['tell_after_mean']):<18}{r['content_recall_mean']:>8}"
+              f"{str(r['tell_before_mean']) + ' → ' + str(r['tell_after_mean']):<18}"
+              f"{str(r['hits_before']) + ' → ' + str(r['hits_after']):<12}{r['information_recall_mean']:>8}"
               f"{r['fail_items']:>6}{r['warn_items']:>6}")
 
 
@@ -194,6 +206,196 @@ def cmd_contract(args) -> int:
     return 0
 
 
+_INPUT_PRIORITY = {".json": 0, ".docx": 1, ".md": 2, ".markdown": 3, ".txt": 4}
+_SKIP_NAME_RE = re.compile(r"(?:^drafts|^notes|notes\.json$|drafts\.json$|^result|^verify_|^plan_|^run_record|^output)", re.I)
+
+
+def _candidate_files(dirpath: Path) -> list[Path]:
+    out = []
+    for p in sorted(dirpath.iterdir()):
+        if not p.is_file():
+            continue
+        if p.suffix.lower() not in _INPUT_PRIORITY:
+            continue
+        if _SKIP_NAME_RE.search(p.name):
+            continue
+        out.append(p)
+    out.sort(key=lambda x: (_INPUT_PRIORITY.get(x.suffix.lower(), 9), x.name.lower()))
+    return out
+
+
+def discover_input(path: Path) -> tuple[Path, list[str]]:
+    warns: list[str] = []
+    if path.is_file():
+        return path, warns
+    if not path.is_dir():
+        raise CaseError("E_FILE", f"输入路径不存在: {path.name or path}")
+    preferred = ("case.json", "input.json", "case.docx", "input.docx", "case.md", "case.txt")
+    cands = _candidate_files(path)
+    for name in preferred:
+        cand = path / name
+        if cand.is_file():
+            others = [x.name for x in cands if x.name != name]
+            if others:
+                warns.append(f"W_MULTI_INPUT: 目录中另有候选材料 {', '.join(others[:4])}，已按优先级选择 {name}")
+            return cand, warns
+    if not cands:
+        raise CaseError("E_FILE", f"输入目录 {path.name or '.'} 中没有可识别的 case.json/docx/md/txt 材料")
+    if len(cands) > 1:
+        warns.append(f"W_MULTI_INPUT: 目录中有 {len(cands)} 个候选材料，已按类型优先级与文件名选择 {cands[0].name}")
+    return cands[0], warns
+
+
+def discover_notes(input_path: Path, workdir: Path) -> Path | None:
+    seen = set()
+    for base in (workdir, input_path.parent):
+        key = str(base.resolve())
+        if key in seen:
+            continue
+        seen.add(key)
+        for name in ("notes.json", "case_notes.json", "edit_notes.json"):
+            cand = base / name
+            if cand.is_file():
+                return cand
+    return None
+
+
+def cmd_run(args) -> int:
+    policy = load_policy(args.policy)
+    workdir = Path(args.work)
+    out_path = Path(args.output)
+    inp, warns = discover_input(Path(args.input))
+    notes_path = Path(args.notes) if args.notes else discover_notes(inp, workdir)
+    case = load_case(inp, notes=notes_path, case_id=args.case_id)
+    for w in warns:
+        if w not in case["warnings"]:
+            case["warnings"].append(w)
+    plan_path = write_json(build_plan(case, policy), workdir / "plan.json")
+    drafts: dict[str, str] = {}
+    drafts_path = None
+    drafts_source = "none"
+    if args.drafts:
+        drafts_path = Path(args.drafts)
+        drafts = load_drafts(drafts_path, case["case_id"])
+        drafts_source = "explicit"
+    else:
+        for cand in (workdir / "drafts.json", inp.parent / "drafts.json"):
+            if cand.is_file():
+                try:
+                    drafts = load_drafts(cand, case["case_id"])
+                    drafts_path = cand
+                    drafts_source = "auto"
+                    break
+                except CaseError as exc:
+                    drafts_source = "auto_invalid:" + exc.code
+    if not drafts:
+        drafts = rewrite_case(case, "guarded", policy)["drafts"]
+        drafts_source = drafts_source + "+guarded_generated" if drafts_source.startswith("auto_invalid") else "guarded_generated"
+    write_json({"case_id": case["case_id"], "source": drafts_source, "drafts": drafts}, workdir / "drafts_used.json")
+    obj = build_result(case, drafts, policy, fallback=args.fallback, source_cmd="rewrite.py run")
+    result_path = write_json(obj, out_path)
+    result_bytes = out_path.read_bytes()
+    summary = obj["result"]["summary"]
+    record = {
+        "tool": "writing-rewrite",
+        "command": "rewrite.py run",
+        "case_id": case["case_id"],
+        "input": {"name": inp.name, "kind": case["source"]["kind"], "sha256": case["source"]["sha256"]},
+        "wrapper": case["source"].get("wrapper"),
+        "notes": notes_path.name if notes_path else None,
+        "policy_version": policy.get("policy_version"),
+        "catalog": CATALOG_VERSION,
+        "drafts": {"source": drafts_source, "file": drafts_path.name if drafts_path else None},
+        "fallback": args.fallback,
+        "output": {
+            "name": out_path.name, "sha256": sha256_bytes(result_bytes), "status": obj["status"],
+            "counts": obj["status_detail"]["counts"],
+            "summary": {k: summary.get(k) for k in ("tell_before_mean", "tell_after_mean", "tell_drop_ratio_mean", "fidelity_pass_rate", "information_recall_mean", "edits_total", "protected_touch_total")},
+        },
+        "steps": ["inspect", "plan", "drafts", "assemble", "contract"],
+        "warnings": case.get("warnings", []),
+        "uncertainties": sorted({u["code"] for u in obj.get("uncertainties", [])}),
+        "deterministic": True,
+        "external_lookup": False,
+    }
+    record_path = write_json(record, workdir / "run_record.json")
+    print(summarize_result(obj))
+    print(f"计划: {plan_path}")
+    print(f"草稿: {drafts_path.name if drafts_path else '(guarded 自动生成)'} [{drafts_source}]")
+    print(f"结果: {result_path} ({obj['status']})")
+    print(f"运行记录: {record_path}")
+    if not drafts_path:
+        print("提示: 未找到 drafts.json，已使用 guarded 规则回退稿；建议按 plan.json 撰写 drafts.json 后重跑 run。")
+    if summary["fail"] or summary["needs_review"]:
+        print("提示: 按 unresolved 修订 drafts.json 后重跑 run；逐处改动见 deliverables[].edit_map。")
+    return 0
+
+
+def _write_docx_bytes(case: dict) -> bytes:
+    def run(text: str, hl: bool = False) -> str:
+        rpr = '<w:rPr><w:highlight w:val="yellow"/></w:rPr>' if hl else ''
+        return f'<w:r>{rpr}<w:t xml:space="preserve">{xml_escape(text)}</w:t></w:r>'
+    paras = []
+    for t in case["targets"]:
+        text = t["paragraph"]
+        pieces = [run(t["id"] + ": ")]
+        cursor = 0
+        for hl in sorted(t["highlights"], key=lambda h: text.find(h)):
+            idx = text.find(hl, cursor)
+            if idx < 0:
+                continue
+            if idx > cursor:
+                pieces.append(run(text[cursor:idx]))
+            pieces.append(run(hl, True))
+            cursor = idx + len(hl)
+        if cursor < len(text):
+            pieces.append(run(text[cursor:]))
+        paras.append('<w:p>' + ''.join(pieces) + '</w:p>')
+    for lp in case["locked_paragraphs"]:
+        paras.append('<w:p>' + run(lp["text"]) + '</w:p>')
+    xml = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+           '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+           + ''.join(paras) + '</w:body></w:document>')
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        info = zipfile.ZipInfo("word/document.xml", date_time=(2024, 1, 1, 0, 0, 0))
+        zf.writestr(info, xml.encode("utf-8"))
+    return buf.getvalue()
+
+
+def _docx_roundtrip(out: Path, src_case: dict, curated: dict, policy: dict) -> tuple[dict, list[str]]:
+    problems: list[str] = []
+    rt_dir = out / "roundtrip"
+    rt_dir.mkdir(parents=True, exist_ok=True)
+    docx_file = rt_dir / "manuscript with space.docx"
+    docx_file.write_bytes(_write_docx_bytes(src_case))
+    wrapper = {
+        "docx": docx_file.name, "case_id": src_case["case_id"], "language": src_case["language"],
+        "title": src_case["title"], "instructions": src_case["instructions"],
+        "notes": {t["id"]: t["note"] for t in src_case["targets"]},
+    }
+    wrapper_file = write_json(wrapper, rt_dir / "case_wrapper.json")
+    rt_case = load_case(wrapper_file)
+    checks = {
+        "wrapper_resolved": rt_case["source"]["kind"] == "docx" and rt_case["source"].get("wrapper") == "case_wrapper.json",
+        "case_id": rt_case["case_id"] == src_case["case_id"],
+        "language": rt_case["language"] == src_case["language"],
+        "target_ids": [t["id"] for t in rt_case["targets"]] == [t["id"] for t in src_case["targets"]],
+        "paragraphs": all(a["paragraph"] == b["paragraph"] for a, b in zip(rt_case["targets"], src_case["targets"])),
+        "highlights": all(a["highlights"] == b["highlights"] for a, b in zip(rt_case["targets"], src_case["targets"])),
+        "notes": all(a["note"] == b["note"] for a, b in zip(rt_case["targets"], src_case["targets"])),
+        "locked": len(rt_case["locked_paragraphs"]) == len(src_case["locked_paragraphs"]) and all(a["text"] == b["text"] for a, b in zip(rt_case["locked_paragraphs"], src_case["locked_paragraphs"])),
+    }
+    rv = verify_case(rt_case, curated, policy)
+    checks["curated_pass"] = rv["counts"]["pass"] == len(src_case["targets"]) and rv["counts"]["fail"] == 0 and rv["counts"]["needs_review"] == 0
+    rt_obj = build_result(rt_case, curated, policy, source_cmd="rewrite.py assemble <docx-wrapper> <drafts:curated> <out>")
+    checks["contract_ok"] = not check_contract(rt_obj, rt_case, policy) and rt_obj["status"] == "成功"
+    for k, val in checks.items():
+        if not val:
+            problems.append(f"docx_roundtrip.{k}")
+    return checks, problems
+
+
 def cmd_demo(args) -> int:
     out = Path(args.outdir)
     out.mkdir(parents=True, exist_ok=True)
@@ -201,11 +403,20 @@ def cmd_demo(args) -> int:
     policy = load_policy(assets / "policy.json")
     curated_all = load_json_file(assets / "demo_drafts.json")
     flawed_zh = load_json_file(assets / "demo_drafts_flawed.json")
+    flawed_more = load_json_file(assets / "demo_drafts_flawed_more.json")
+    specs = [
+        ("demo_case_zh.json", "zh", flawed_zh, ()),
+        ("demo_case_en.json", "en", None, ()),
+        ("demo_case_adv.json", "adv", flawed_more.get("SYN-ADV-01"), ("F_EXAMPLE_ERASED", "F_CONDITION_DROPPED", "F_COMPARATOR_DROPPED", "F_ORDER_REVERSED", "F_CITATION_MOVED")),
+        ("demo_case_stress.json", "stress", flawed_more.get("SYN-STRESS-01"), ("F_CN_NUM_MISSING", "F_QUOTE_CHANGED", "F_CONDITION_DROPPED", "F_ORDER_REVERSED", "F_DEFINITION_DROPPED", "F_NUMBER_MISSING", "F_CITATION_MOVED")),
+    ]
     summary_rows = []
+    expected_checks = []
     ok = True
-    for name in ("demo_case_zh.json", "demo_case_en.json"):
+    loaded = {}
+    for name, tag, flawed, expected in specs:
         case = load_case(assets / name)
-        tag = "zh" if case["language"] == "zh" else "en"
+        loaded[tag] = case
         write_json(case, out / f"case_{tag}.json")
         write_json(build_plan(case, policy), out / f"plan_{tag}.json")
         rows = []
@@ -226,22 +437,43 @@ def cmd_demo(args) -> int:
         rows.append(_row("curated", v))
         if v["counts"]["fail"] or v["counts"]["needs_review"] or obj["status"] != "成功":
             ok = False
-        if tag == "zh":
-            fv = verify_case(case, flawed_zh, policy)
+        entry = {"case_id": case["case_id"], "expected": sorted(expected), "observed": [], "missing": []}
+        if flawed:
+            fv = verify_case(case, flawed, policy)
             write_json(make_report(case["case_id"], "flawed", fv), out / f"verify_{tag}_flawed.json")
             rows.append(_row("flawed", fv))
-            if fv["counts"]["fail"] == 0:
+            observed = sorted({x["code"] for r in fv["results"] for x in r["failures"]})
+            missing = sorted(set(expected) - set(observed))
+            entry["observed"] = observed
+            entry["missing"] = missing
+            if fv["counts"]["fail"] == 0 or missing:
                 ok = False
-            fb = build_result(case, flawed_zh, policy, fallback="guarded", source_cmd="rewrite.py assemble <input> <drafts:flawed> <out> --fallback guarded")
+            fb = build_result(case, flawed, policy, fallback="guarded", source_cmd="rewrite.py assemble <input> <drafts:flawed> <out> --fallback guarded")
             write_json(fb, out / f"result_{tag}_fallback.json")
             fb_v = verify_case(case, drafts_from_result(fb), policy)
             write_json(make_report(case["case_id"], "flawed+guarded回退", fb_v), out / f"verify_{tag}_fallback.json")
             rows.append(_row("flawed+guarded回退", fb_v))
             if fb_v["counts"]["fail"] != 0:
                 ok = False
+            expected_checks.append(entry)
         _print_table(f"{case['case_id']}（虚构合成示例，不代表官方评分）", rows)
-        summary_rows.append({"case_id": case["case_id"], "rows": rows})
-    write_json({"note": "全部为自造虚构合成示例，不代表官方评分。", "cases": summary_rows}, out / "demo_summary.json")
+        summary_rows.append({
+            "case_id": case["case_id"], "language": case["language"], "targets": len(case["targets"]),
+            "locked_paragraphs": len(case["locked_paragraphs"]), "rows": rows,
+        })
+    rt_checks, rt_problems = _docx_roundtrip(out, loaded["adv"], curated_all.get(loaded["adv"]["case_id"], {}), policy)
+    if rt_problems:
+        ok = False
+        print("docx 往返检查未通过: " + ", ".join(rt_problems))
+    else:
+        print("docx 往返检查: 通过（包装 JSON 引用带空格路径的 docx + notes 元数据，目标逐字一致且 curated 全部通过）")
+    write_json({
+        "note": "全部为自造虚构合成示例，不代表官方评分。",
+        "catalog": CATALOG_VERSION,
+        "policy_version": policy.get("policy_version"),
+        "cases": summary_rows,
+        "checks": {"flawed_expected_fail_codes": expected_checks, "docx_roundtrip": rt_checks},
+    }, out / "demo_summary.json")
     print(f"输出目录: {out}")
     print("说明: identity=原样不动；naive=无条件删套话+近义词替换；guarded=带保护检查的规则回退稿；curated=按编辑目标撰写并经 verify 的示例稿；flawed=植入缺陷的草稿；flawed+guarded回退=assemble --fallback guarded。")
     return 0 if ok else 1
@@ -285,12 +517,21 @@ def main(argv=None) -> int:
     p.add_argument("result")
     p.add_argument("--input", dest="input_path", default=None)
     p.add_argument("--policy")
+    p = sub.add_parser("run", help="一键运行：自动发现输入、notes 与 drafts，输出计划、结果与运行记录")
+    p.add_argument("--input", default="/input")
+    p.add_argument("--output", default="/app/output/result.json")
+    p.add_argument("--work", default="/app/work")
+    p.add_argument("--policy")
+    p.add_argument("--notes")
+    p.add_argument("--case-id", dest="case_id")
+    p.add_argument("--drafts", default=None)
+    p.add_argument("--fallback", choices=["guarded"], default=None)
     p = sub.add_parser("demo", help="在内置虚构样例上运行完整对照")
     p.add_argument("outdir")
     args = parser.parse_args(argv)
     handlers = {
         "inspect": cmd_inspect, "plan": cmd_plan, "draft": cmd_draft, "assemble": cmd_assemble,
-        "verify": cmd_verify, "contract": cmd_contract, "demo": cmd_demo,
+        "verify": cmd_verify, "contract": cmd_contract, "run": cmd_run, "demo": cmd_demo,
     }
     try:
         return handlers[args.cmd](args)

@@ -358,18 +358,37 @@ def _load_text(path: Path, data: bytes, notes: dict, case_id_override: str | Non
     }
 
 
+_META_KEYS = {
+    "CASE_ID": "_case_id", "LANGUAGE": "_language", "TITLE": "_title", "INSTRUCTIONS": "_instructions",
+}
+
+
+def _norm_notes(raw: dict) -> dict:
+    out: dict = {}
+    for k, v in raw.items():
+        key = str(k).strip()
+        up = key.upper().lstrip("_")
+        if up in _META_KEYS:
+            out[_META_KEYS[up]] = v
+        elif key.startswith("_"):
+            out[key.lower()] = v
+        else:
+            out[up] = v
+    return out
+
+
 def load_notes(notes) -> dict:
     if notes is None:
         return {}
     if isinstance(notes, dict):
-        return {str(k).strip().upper(): v for k, v in notes.items()}
+        return _norm_notes(notes)
     p = Path(notes)
     if not p.is_file():
         raise CaseError("E_FILE", f"找不到备注文件: {p.name}")
     raw = load_json_file(p)
     if not isinstance(raw, dict):
         raise CaseError("E_NOTES", f"备注文件必须是 JSON 对象: {p.name}")
-    return {str(k).strip().upper(): v for k, v in raw.items()}
+    return _norm_notes(raw)
 
 
 def load_json_file(path):
@@ -388,6 +407,87 @@ def load_json_file(path):
         return json.loads(text)
     except json.JSONDecodeError as exc:
         raise CaseError("E_JSON", f"{p.name} JSON 解析失败（第 {exc.lineno} 行）: {exc.msg}") from exc
+
+
+_WRAPPER_KEYS = ("docx", "docx_path", "word", "word_file", "document", "document_path", "manuscript", "manuscript_path",
+                 "source_file", "input_file", "file", "files", "materials", "attachments", "documents", "path")
+_NOTE_KEYS = ("notes", "target_notes", "edit_notes", "case_notes", "requirements", "note_map")
+_SUPPORTED_INPUT = (".docx", ".md", ".markdown", ".txt")
+
+
+def _ref_strings(value) -> list[str]:
+    out: list[str] = []
+    if isinstance(value, str):
+        if value.strip():
+            out.append(value.strip())
+    elif isinstance(value, dict):
+        for k in ("path", "file", "filename", "name", "docx", "document", "href", "src", "file_path", "source"):
+            if k in value:
+                out.extend(_ref_strings(value[k]))
+    elif isinstance(value, list):
+        for item in value:
+            out.extend(_ref_strings(item))
+    return out
+
+
+def _wrapper_refs(raw: dict) -> list[str]:
+    for key in _WRAPPER_KEYS:
+        if key in raw:
+            refs = [r for r in _ref_strings(raw[key]) if Path(r).suffix.lower() in _SUPPORTED_INPUT]
+            if refs:
+                return refs
+    return []
+
+
+def _wrapper_extras(raw: dict, note_map: dict) -> dict:
+    out = dict(note_map)
+    for key in _NOTE_KEYS:
+        val = raw.get(key)
+        if isinstance(val, dict):
+            for k, v in _norm_notes(val).items():
+                out.setdefault(k, v)
+    meta = (("_case_id", ("case_id", "caseId", "id")), ("_language", ("language", "lang")),
+            ("_title", ("title", "manuscript_title")),
+            ("_instructions", ("instructions", "instruction", "task", "edit_requirements", "brief", "task_instruction", "description")))
+    for meta_key, aliases in meta:
+        if meta_key not in out:
+            val = _pick(raw, aliases)
+            if val is not None:
+                out[meta_key] = val
+    return out
+
+
+def _load_wrapper(p: Path, raw: dict, refs: list[str], note_map: dict, case_id: str | None) -> dict:
+    extras = _wrapper_extras(raw, note_map)
+    wrapper_warnings = []
+    if len(refs) > 1:
+        wrapper_warnings.append(f"W_WRAPPER_MULTI: 包装 JSON 列出多个材料（{', '.join(refs)}），默认使用第一个可解析文件 {refs[0]}")
+    last_err: CaseError | None = None
+    for ref in refs:
+        cand = Path(ref)
+        if not cand.is_absolute():
+            cand = p.parent / ref
+        if not cand.is_file():
+            alt = p.parent / Path(ref).name
+            if alt.is_file():
+                cand = alt
+        if not cand.is_file():
+            last_err = CaseError("E_FILE", f"包装 JSON 引用的材料不存在: {ref}")
+            continue
+        try:
+            data = cand.read_bytes()
+        except OSError as exc:
+            last_err = CaseError("E_FILE", f"无法读取 {cand.name}: {exc.strerror or exc}")
+            continue
+        suffix = cand.suffix.lower()
+        if suffix == ".docx":
+            case = _load_docx(cand, data, extras, case_id, cand.name)
+        else:
+            case = _load_text(cand, data, extras, case_id, cand.name)
+        case["source"]["wrapper"] = p.name
+        case["warnings"].extend(wrapper_warnings)
+        return case
+    raise last_err or CaseError("E_INPUT", f"{p.name} 未提供可解析的引用材料（docx/md/txt）")
 
 
 def load_case(path, notes=None, case_id=None) -> dict:
@@ -411,6 +511,10 @@ def load_case(path, notes=None, case_id=None) -> dict:
             raise CaseError("E_JSON", f"{p.name} JSON 解析失败（第 {exc.lineno} 行）: {exc.msg}") from exc
         if not isinstance(raw, dict):
             raise CaseError("E_INPUT", f"{p.name} 顶层必须是 JSON 对象")
+        if not _pick(raw, ("targets", "passages", "numbered_targets", "items")):
+            refs = _wrapper_refs(raw)
+            if refs:
+                return _load_wrapper(p, raw, refs, note_map, case_id)
         return _normalise_case(raw, p.name, "json", sha256_bytes(data), note_map, case_id)
     if suffix == ".docx":
         return _load_docx(p, data, note_map, case_id, p.name)
@@ -481,17 +585,19 @@ def brief_case(case: dict) -> str:
 
 
 DEFAULT_POLICY = {
-    "policy_version": "rw-policy-v1",
+    "policy_version": "rw-policy-v2",
     "keep_threshold": 8.0,
     "keep_hint_threshold": 18.0,
     "min_tell_drop_ratio": 0.2,
     "length_ratio_min": 0.45,
     "length_ratio_max": 1.4,
     "content_recall_min": 0.5,
+    "masked_recall_min": 0.55,
+    "edit_map_limit": 40,
     "extra_terms": [],
     "status_vocabulary": ["成功", "部分完成", "无法判断", "失败"],
 }
-_POLICY_NUMBERS = {"keep_threshold", "keep_hint_threshold", "min_tell_drop_ratio", "length_ratio_min", "length_ratio_max", "content_recall_min"}
+_POLICY_NUMBERS = {"keep_threshold", "keep_hint_threshold", "min_tell_drop_ratio", "length_ratio_min", "length_ratio_max", "content_recall_min", "masked_recall_min", "edit_map_limit"}
 
 
 def load_policy(source=None) -> dict:

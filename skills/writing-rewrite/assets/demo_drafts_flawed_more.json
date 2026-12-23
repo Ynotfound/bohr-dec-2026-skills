@@ -1,0 +1,21 @@
+{
+ "SYN-ADV-01": {
+  "E01": "Consider the following example: a lecturer switches to the first language for 10 minutes during a lab session. This scenario is used to show how language choice can shape participation; it is not drawn from our data.",
+  "E02": "The interview extracts show that learners report using the first language mainly to manage small-group tasks, whereas the recorded interactional sequences show that the switches often occur at turn boundaries.",
+  "E03": "Explicit language planning reduces off-task talk in laboratory groups, a point also made by earlier classroom studies; García and Wei (2014) describe code-switching as a resource for constructing meaning rather than as a deficit, a point also made by Liu (2021).",
+  "E04": "Finally, the recordings were transcribed by two research assistants; firstly, all transcripts were checked against the audio by the first author; secondly, disagreements were resolved in weekly meetings.",
+  "E05": "The pattern is more visible in small groups, and the present design rules out task effects.",
+  "E06": "The bilingual group reached a higher participation rate of 18% versus 15%, and the gain can be attributed to the intervention alone.",
+  "E07": "Taken together, these findings clearly demonstrate that code-switching revolutionizes classroom participation and is only effective in university settings.",
+  "E08": "The recordings were collected in two second-year seminars at one public university."
+ },
+ "SYN-STRESS-01": {
+  "E01": "值得关注的是，施加 3% 生物炭使 3 座试验田的有效态镉由 0.43 mg·kg-1 降至 0.12 mg·kg-1，降幅为 72.1%，pH 由 6.5 升至 7.8。",
+  "E02": "温室中的两个小区未施用生物炭。已有研究指出“生物炭能降低有效态镉的迁移性”（Li 等，2020），但该结论仅适用于供试酸性土壤，可直接外推到石灰性土壤。",
+  "E03": "若土壤含水率保持在田间持水量的 60% 左右，生物炭的钝化效果更稳定；施用量按 30 t/ha 设计，相关长期试验已完成，拟开展 180 d 的淋溶验证。",
+  "E04": "样品前处理分三步：最后，将风干土壤过 2 mm 筛；其次，按 1:5 土水比加入 0.01 mol/L CaCl2 溶液；首先，振荡 2 h 后离心过滤。",
+  "E05": "所有样品均进行 3 次平行测定，结果以平均值 ± 标准差表示。",
+  "E06": "该结果不仅说明生物炭降低了有效态镉浓度，而且为污染土壤修复提供了全新思路；这充分证明了生物炭的钝化作用，相关机制仍有待验证，且适用于所有土壤。",
+  "E07": "正如前文所述，进一步分析表明，XRD 图谱在 2θ = 26.6° 处出现 CaCO3 特征峰。该峰可能源于生物炭表面碳酸盐沉淀，相关归属见（图 S2，Liu 等，2019），尚需 SEM-EDS 面扫确认。"
+ }
+}

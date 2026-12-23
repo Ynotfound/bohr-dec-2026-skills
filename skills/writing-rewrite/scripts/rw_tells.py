@@ -5,7 +5,7 @@ import re
 import unicodedata
 from functools import lru_cache
 
-CATALOG_VERSION = "tells-v1"
+CATALOG_VERSION = "tells-v2"
 CATEGORY_ORDER = ["boilerplate", "repetition", "mechanical", "hedge_vague", "overclaim"]
 CATEGORY_LABELS = {
     "boilerplate": "套话与空泛表态",
@@ -20,12 +20,12 @@ _RULES = [
     ("zh_worth_noting", "boilerplate", "zh", 1.0, True, "", r"(?:值得(?:注意|一提|关注)的是|需要(?:指出|注意|强调)的是|必须(?:指出|承认)的是)[，,：:]?", "删除开场标签，直接给出命题"),
     ("zh_background", "boilerplate", "zh", 1.2, True, "", r"(?:在当今|随着)[^，。；]{2,30}?(?:的)?(?:快速发展|不断深入|持续推进|日益普及|广泛应用|背景下)[，,]?", "删除宏观背景铺垫，保留与对象直接相关的条件"),
     ("zh_significance", "boilerplate", "zh", 1.2, True, "", r"(?:具有|有着|拥有)(?:重要|深远|重大|突出)的?[\u4e00-\u9fff]{0,4}?(?:意义|价值|作用)", "删除空泛意义评价，改写为具体命题"),
-    ("zh_insight", "boilerplate", "zh", 1.0, True, "", r"(?:为|给)[^，。；]{0,25}?(?:提供|带来)了?(?:新|有益|重要|有力)的?(?:思路|视角|参考|启示|契机|理论依据|实践指导|新方向)", "删除空泛价值承诺，写出具体用途或限制"),
+    ("zh_insight", "boilerplate", "zh", 1.0, True, "", r"(?:为|给)[^，。；]{0,25}?(?:提供|带来)了?(?:新|全新|有益|重要|有力)的?(?:思路|视角|参考|启示|契机|理论依据|实践指导|新方向)", "删除空泛价值承诺，写出具体用途或限制"),
     ("zh_foundation", "boilerplate", "zh", 1.0, True, "", r"(?:为|给)[^，。；]{0,25}?(?:奠定|打下)了?[^，。；]{0,12}?(?:坚实基础|扎实基础|重要基础|基础)", "删除套式收尾，保留实际用途"),
     ("zh_role", "boilerplate", "zh", 1.1, False, "", r"(?:发挥|起到|扮演)(?:着)?[^，。；]{0,8}?(?:的(?:作用|角色)|(?:至关重要的|不可替代的|重要的|关键的|积极的|突出的|巨大的)(?:作用|角色))", "保留事实命题，删去角色拔高；确为结论时写出具体效应"),
     ("zh_summary", "boilerplate", "zh", 1.0, True, "", r"(?:综上所述|总而言之|总的来说|综上|由此可见|不难(?:看出|发现)|可以看出)[，,：:]?", "删除总结标签，直接陈述要点"),
     ("zh_obvious", "boilerplate", "zh", 1.1, True, "", r"(?:众所周知|毋庸置疑|不可否认|显而易见|毫无疑问)(?:的是)?[，,]?", "删除常识性套话"),
-    ("en_worth_noting", "boilerplate", "en", 1.0, True, "", r"\b(?:it is worth noting that|it should be noted that|it is important to note that|notably,|importantly,)\s*", "删去提示标签，直接陈述发现"),
+    ("en_worth_noting", "boilerplate", "en", 1.0, True, "", r"\b(?:it is worth noting that|it should be noted that|it is important to (?:note|emphasize|stress|highlight) that|it should be (?:emphasized|stressed|highlighted) that|notably,|importantly,)\s*", "删去提示标签，直接陈述发现"),
     ("en_background", "boilerplate", "en", 1.2, True, "", r"\b(?:in today'?s [^,.;]{1,40}|with the (?:rapid|continuous|growing) (?:development|growth|advancement) of\b[^,.;]{0,60})[,.;]?", "删除宏观背景铺垫"),
     ("en_role", "boilerplate", "en", 1.1, False, "", r"\b(?:plays?|played|playing) (?:a |an )?(?:crucial|pivotal|vital|key|critical|indispensable|significant) role\b", "保留具体效应，删去角色拔高"),
     ("en_significance", "boilerplate", "en", 1.1, True, "", r"\b(?:holds?|has|have) (?:great|significant|profound|important) (?:significance|value|implications)\b", "删除空泛意义评价"),
@@ -35,12 +35,12 @@ _RULES = [
     ("en_landscape", "boilerplate", "en", 0.9, True, "", r"\b(?:in the realm of|in the field of|in the landscape of|a growing body of literature)\b", "压缩领域背景套话"),
     ("zh_paraphrase", "repetition", "zh", 0.9, True, "", r"(?:也就是说|换句话说|换言之|简而言之|简言之|一言以蔽之|如前所述|正如前文所述|正如上文所述)[，,：:]?", "删除重述连接语，保留一次最清楚的说法"),
     ("en_paraphrase", "repetition", "en", 0.9, True, "", r"\b(?:in other words|that is to say|simply put|as mentioned (?:above|earlier)|as noted (?:above|earlier))\b[,]?\s*", "删除重述连接语"),
-    ("zh_sequence", "mechanical", "zh", 0.7, False, "", r"(?:首先|其次|再次|最后|第一|第二|第三)[，,、]", "核对是否为真实步骤顺序；非必要时改为自然衔接"),
+    ("zh_sequence", "mechanical", "zh", 0.7, True, "", r"(?:首先|其次|再次|最后|第一|第二|第三)[，,、]", "删去机械序次词并保持原有先后；若颠倒步骤顺序将判 F_ORDER_REVERSED"),
     ("zh_further", "mechanical", "zh", 0.35, True, "", r"进一步(?=[\u4e00-\u9fff])", "删除无信息量的“进一步”"),
     ("zh_nominal", "mechanical", "zh", 0.5, True, "", r"(?:进行|加以|给予)(?:了)?(?=[\u4e00-\u9fff]{2})", "轻动词结构改为直接动词"),
     ("zh_very", "mechanical", "zh", 0.6, True, "", r"(?:非常|十分|相当|极其|格外|尤为)(?:的)?", "删除空泛程度副词"),
     ("zh_effective", "mechanical", "zh", 0.7, True, "", r"(?:有效地|高效地|顺利地|切实地?|深入地|全面地|充分地|最大限度地|尽可能地)", "删除无证据的修饰副词"),
-    ("en_sequence", "mechanical", "en", 0.7, False, "", r"\b(?:Firstly|Secondly|Thirdly|First of all|Last but not least)\b[,]?\s*", "核对是否为真实步骤顺序"),
+    ("en_sequence", "mechanical", "en", 0.7, True, "", r"(?<!at )(?<!and )\b(?:Firstly|Secondly|Thirdly|First of all|Last but not least|First|Second|Third|Finally)\b,\s*", "删去机械序次词并保持原有先后；若颠倒步骤顺序将判 F_ORDER_REVERSED"),
     ("en_notonly", "mechanical", "en", 0.6, False, "", r"\bnot only\b[^.;]{1,60}\bbut also\b", "拆解机械对举，直接陈述两项事实"),
     ("en_wordy1", "mechanical", "en", 0.6, True, "to", r"\bin order to\b", "in order to 改为 to"),
     ("en_wordy2", "mechanical", "en", 0.6, True, "because", r"\bdue to the fact that\b", "改为 because"),
@@ -56,6 +56,14 @@ _RULES = [
     ("en_overclaim", "overclaim", "en", 1.5, False, "", r"\b(?:groundbreaking|paradigm[- ]shifting|revolution(?:ize[sd]?|ising|izing)|game[- ]changing|unprecedented|first[- ]ever|for the first time|transformative (?:role|impact|power))\b", "删除无支撑的拔高措辞"),
     ("en_prove", "overclaim", "en", 1.3, False, "", r"\b(?:conclusively (?:demonstrates?|shows?|proves?)|clearly (?:demonstrates?|shows?|proves?)|definitively (?:shows?|demonstrates?)|(?:proves?|proved|proven) that|undoubtedly|undeniably)\b", "改为与设计相称的表述（suggest/indicate）"),
     ("en_boost", "overclaim", "en", 1.0, False, "", r"\b(?:greatly|dramatically|remarkably|substantially) (?:enhance[sd]?|improve[sd]?|boost(?:s|ed)?|increase[sd]?|promote[sd]?|advance[sd]?)\b", "保留方向与数字，删去夸大程度词；统计显著需与显著检验区分"),
+    ('zh_transition', 'boilerplate', 'zh', 0.6, True, '', r'(?:与此同时|在此基础上|在此背景下|有鉴于此|基于此|在此情形下)[，,]?', '删除空泛过渡语，直接陈述事实或衔接'),
+    ('zh_in_depth', 'mechanical', 'zh', 0.6, True, '', r'(?:深入|系统|全面|细致)(?:地)?(?=(?:探讨|分析|研究|考察|探究|揭示|梳理|评估))', '删除无信息量的修饰副词，保留动词'),
+    ('zh_notonly', 'mechanical', 'zh', 0.6, False, '', r'(?:不仅|不但)[^。；]{1,40}?(?:而且|并且|还)', '拆解机械对举，直接陈述两项事实'),
+    ('zh_promise', 'boilerplate', 'zh', 1.0, False, '', r'(?:以期为|旨在为|有助于为)[^。；]{1,24}?(?:提供|奠定|给出)[^。；]{0,14}?(?:参考|依据|支持|支撑|借鉴|基础)', '删去空泛目的承诺，保留实际用途与条件'),
+    ('en_hedge_frame', 'boilerplate', 'en', 0.8, True, '', r'\b(?:it (?:is|can be|may be) (?:argued|seen|said|noted) that|it is (?:generally|widely) (?:believed|recognized|acknowledged) that)\b\s*', '删去空泛引述框架，直接陈述有依据的命题'),
+    ('en_in_depth', 'mechanical', 'en', 0.5, True, '', r'\b(?:deeply|systematically|comprehensively|thoroughly)\s+(?=(?:investigate[sd]?|examine[sd]?|explore[sd]?|analy[sz]e[sd]?|evaluate[sd]?|study|studied|assess(?:ed)?))\b', '删除无证据的修饰副词，保留动词'),
+    ('zh_generalize', 'overclaim', 'zh', 1.3, False, '', r'(?:可|可以|能够|有望)(?:推广|外推|应用)(?:到|至|于)?[^，。；]{0,16}?(?:所有|各类|各种|任意|一切|其他)[^，。；]{0,14}', '删除无限外推，改写为数据支持的具体适用范围；不得保留“推广到所有”类断言'),
+    ('en_generalize', 'overclaim', 'en', 1.3, False, '', r'\b(?:can|could|may) be (?:generalized|extrapolated|applied) to (?:all|any|every|other|various)\b[^,.;]{0,40}', '删除无限外推，改写为数据支持的具体适用范围；不得保留“推广到所有”类断言'),
 ]
 
 STOP_UNITS = {
@@ -159,7 +167,7 @@ def analyze(text: str, lang: str | None = None) -> dict:
         uj = sent_units[j]
         if len(uj) < 4:
             continue
-        for i in range(j):
+        for i in range(max(0, j - 60), j):
             ui = sent_units[i]
             if len(uj) <= len(ui) * 1.15 and len(uj & ui) / len(uj) >= 0.65:
                 a, b = spans[j]
@@ -193,11 +201,14 @@ def analyze(text: str, lang: str | None = None) -> dict:
     return {"score": score, "units": units, "hits": chosen, "by_category": ordered, "hit_count": len(chosen)}
 
 
+OVERCLAIM_REWRITE_RULES = {"zh_overclaim", "en_overclaim", "zh_generalize", "en_generalize"}
+
+
 def soft_mask_spans(analysis: dict) -> list[tuple[int, int]]:
-    """Spans whose removal must not lower soft fidelity cues (boilerplate/repetition only)."""
+    """Spans exempt from soft-cue protection: deletable tells plus removable overclaim statements."""
     out = []
     for h in analysis.get("hits", []):
-        if h["deletable"] and h["category"] != "hedge_vague":
+        if (h["deletable"] and h["category"] != "hedge_vague") or h["rule"] in OVERCLAIM_REWRITE_RULES:
             out.append((h["start"], h["end"]))
     return out
 

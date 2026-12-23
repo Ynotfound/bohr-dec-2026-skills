@@ -1,0 +1,86 @@
+{
+ "case_id": "SYN-ADV-01",
+ "title": "[FICTIONAL SYNTHETIC SAMPLE] Code-switching in EMI seminars: advanced editing stress case",
+ "language": "en",
+ "instructions": "Edit only the numbered paragraphs E01-E08. Yellow highlights mark expressions to fix; adjacent wording inside the same paragraph may be adjusted for flow. Unnumbered paragraphs are locked context. Preserve constructed-example status, conditions, comparators, step order, citation attribution, hedges, negations and numeric values. Deliver a drop-in replacement, a per-edit map and a fidelity checklist for each target. This is a self-authored synthetic sample with no official case content.",
+ "targets": [
+  {
+   "id": "E01",
+   "paragraph": "It is worth noting that, in today's rapidly changing university classrooms, consider the following constructed example: a lecturer switches to the first language for 10 minutes during a lab session. This scenario is hypothetical and is used only to illustrate how language choice can shape participation; it is not drawn from our data.",
+   "highlights": [
+    "It is worth noting that",
+    "in today's rapidly changing university classrooms"
+   ],
+   "note": "Remove the opening boilerplate and background clause; keep the constructed/hypothetical status, the word only and the limitation that the example is not drawn from the data."
+  },
+  {
+   "id": "E02",
+   "paragraph": "Notably, the interview extracts suggest that learners may report using the first language mainly to manage small-group tasks, whereas the recorded interactional sequences show that the switches often occur at turn boundaries.",
+   "highlights": [
+    "Notably"
+   ],
+   "note": "Remove the label; keep the distinction between self-report and observed interactional sequences and keep the hedge on what learners report."
+  },
+  {
+   "id": "E03",
+   "paragraph": "It is important to emphasize that Liu (2021) reported that explicit language planning reduces off-task talk in laboratory groups, and García and Wei (2014) describe code-switching as a resource for constructing meaning rather than as a deficit.",
+   "highlights": [
+    "It is important to emphasize that"
+   ],
+   "note": "Remove the empty frame; keep both citations attached to the claims they support (fronted and inline author-year citations must not be moved to other clauses)."
+  },
+  {
+   "id": "E04",
+   "paragraph": "Firstly, the recordings were transcribed by two research assistants; secondly, all transcripts were checked against the audio by the first author; finally, disagreements were resolved in weekly meetings.",
+   "highlights": [
+    "Firstly",
+    "secondly",
+    "finally"
+   ],
+   "note": "Remove the mechanical ordinal connectors while keeping the chronological order of the three steps."
+  },
+  {
+   "id": "E05",
+   "paragraph": "It should be emphasized that, under the conditions of a 90-minute session and a single course, the pattern may be more visible in small groups, but the present design cannot rule out task effects.",
+   "highlights": [
+    "It should be emphasized that"
+   ],
+   "note": "Remove the frame; keep the condition under which the pattern holds, the hedge and the negation."
+  },
+  {
+   "id": "E06",
+   "paragraph": "Notably, compared with the English-only baseline, the bilingual group reached a higher participation rate (18% vs. 11%), although the difference cannot be attributed to the intervention alone.",
+   "highlights": [
+    "Notably"
+   ],
+   "note": "Remove the label; keep the comparison baseline, both percentages and the negation about attribution."
+  },
+  {
+   "id": "E07",
+   "paragraph": "Taken together, these findings clearly demonstrate that code-switching revolutionizes classroom participation and can be generalized to all university settings.",
+   "highlights": [
+    "Taken together",
+    "clearly demonstrate",
+    "revolutionizes",
+    "can be generalized to all university settings"
+   ],
+   "note": "Remove the summary label, the inflated claim and the generalized scope; state a bounded interpretation consistent with a single-course design, without adding new negations or hedges."
+  },
+  {
+   "id": "E08",
+   "paragraph": "The recordings were collected in two second-year seminars at one public university.",
+   "highlights": [],
+   "note": "Already clear and neutral; keep as is if no AI tells are found."
+  }
+ ],
+ "locked_paragraphs": [
+  {
+   "ref": "L01",
+   "text": "The course was a compulsory second-year academic English module; all 32 students consented to the recording of seminar discussions."
+  },
+  {
+   "ref": "L02",
+   "text": "Transcripts were anonymized before analysis and shared only within the research team."
+  }
+ ]
+}

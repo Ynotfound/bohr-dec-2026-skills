@@ -145,7 +145,7 @@ def _fmt(rate, num, den):
 
 def run_bench(case_path, library_override=None, expected_path=None, out_path=None):
     info = lq_io.detect_case(case_path, library_override=library_override)
-    scan = lq_library.scan_library(info['library_root'], info['entries'], info['meta_overrides'], info['aliases'], info['permissions'], [])
+    scan = lq_library.scan_library(info['library_root'], info['entries'], info['meta_overrides'], info['aliases'], info['permissions'], [], info.get('notes') or [])
     questions = []
     for i, q in enumerate(info['questions'], 1):
         questions.append({'id': q.get('id') or ('q%d' % i), 'question': q.get('question') or '', 'scope': q.get('scope'), 'top_k': q.get('top_k')})

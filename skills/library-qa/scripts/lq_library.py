@@ -35,8 +35,9 @@ STATUS_DRAFT = {'draft', 'preprint', 'working', 'wip', 'review'}
 RESTRICTED_VALUES = {'restricted', 'denied', 'deny', 'no', 'none', 'false', 'blocked', 'confidential', 'private', 'embargoed', 'unreadable', 'closed', 'forbidden', 'limited'}
 COPY_NAME_RE = re.compile(r'(?:\(\d+\)|\bcopy\b|\bduplicate\b|副本|拷贝)', re.I)
 VERSION_NAME_RE = re.compile(r'(?:^|[_\-\s.])(?:v|ver|rev|version)[_\-\s.]?(\d+(?:[._]\d+)*)(?=$|[_\-\s.])', re.I)
-REL_RE = re.compile(r'(?i)(?:v(?:ersion)?\s*)?(\d+(?:\.\d+)+|\d+)\s+(?:supersedes|replaces)\s+(?:v(?:ersion)?\s*)?(\d+(?:\.\d+)+|\d+)')
-REL_FILE_RE = re.compile(r'([\w.\-]+\.\w+)\s+(?:supersedes|replaces)\s+([\w.\-]+\.\w+)', re.I)
+REL_VERBS = r'(?:supersedes|supersede|replaces|replace|obsoletes|overrides|takes\s+over|in\s+place\s+of|取代|替代|替换|覆盖|代替|更新为|更新)'
+REL_RE = re.compile(r'(?i)(?:版本\s*)?(?:v(?:ersion)?\s*)?(\d+(?:\.\d+)+|\d+)\s*(?:版)?\s*' + REL_VERBS + r'\s*(?:版本\s*)?(?:v(?:ersion)?\s*)?(\d+(?:\.\d+)+|\d+)')
+REL_FILE_RE = re.compile(r'([\w.\-]+\.\w+)\s*(?:版)?\s*' + REL_VERBS + r'\s*([\w.\-]+\.\w+)', re.I)
 
 def normalize_metadata(raw):
     out = {}
@@ -123,6 +124,46 @@ def walk_files(root):
     out.sort(key=lambda x: x[0])
     return out, sorted(symlinks)
 
+MAX_READ_BYTES = 64 * 1024 * 1024
+
+def _build_path_lookup(paths):
+    exact = {}
+    by_lower = {}
+    by_base = {}
+    for p in paths:
+        exact[p] = p
+        by_lower[p.lower()] = p
+        by_base.setdefault(p.split('/')[-1].lower(), []).append(p)
+    return exact, by_lower, by_base
+
+def _remap_path(raw, lookup, warnings, label):
+    # Map manifest or metadata keys written as bare names or foreign prefixes onto real disk paths.
+    if not isinstance(raw, str) or not raw.strip():
+        return raw
+    exact, by_lower, by_base = lookup
+    s = raw.strip().replace('\\', '/')
+    while s.startswith('./'):
+        s = s[2:]
+    s = s.strip('/')
+    if not s:
+        return raw
+    if s in exact:
+        return s
+    low = s.lower()
+    if low in by_lower:
+        if by_lower[low] != s:
+            warnings.append(label + '_resolved_case_insensitive: ' + s)
+        return by_lower[low]
+    cands = sorted(p for p in exact if p.lower().endswith('/' + low))
+    if len(cands) == 1:
+        warnings.append(label + '_resolved_by_suffix: ' + s)
+        return cands[0]
+    cands = by_base.get(low.split('/')[-1], [])
+    if len(cands) == 1:
+        warnings.append(label + '_resolved_by_name: ' + s)
+        return cands[0]
+    return s
+
 def match_file(value, files):
     if not isinstance(value, str) or not value.strip():
         return None
@@ -162,7 +203,45 @@ def _base_record(rel, size, mode):
         'listed': None, 'warnings': [],
     }
 
-def _extract_admin_notes(files, paras):
+def _resolve_note_token(tok, file_path, files):
+    # Resolve a version label or file reference to one library path, preferring the note's document group.
+    if not isinstance(tok, str) or not tok.strip():
+        return None
+    s = tok.strip()
+    file_like = bool(re.search(r'\.\w+$', s)) or ('/' in s)
+    ctx = None
+    if isinstance(file_path, str):
+        for f in files:
+            if f['path'] == file_path:
+                ctx = f.get('doc_group')
+                break
+    mf = match_file(s, files)
+    if mf is not None and file_like:
+        return mf
+    tup = parse_version(s)
+    if tup is not None:
+        cands = [f['path'] for f in files if ver_tuple(f) == tup and not f.get('duplicate_of')]
+        if ctx is not None:
+            in_ctx = [p for p in cands if any(f['path'] == p and f.get('doc_group') == ctx for f in files)]
+            if in_ctx:
+                cands = in_ctx
+        if len(cands) == 1:
+            return cands[0]
+        if len(cands) > 1:
+            return None
+    return mf
+
+def _versionish(text):
+    low = (text or '').lower()
+    for w in ('version', 'supersed', 'replaces', 'replaced', 'authoritative', 'deprecat', 'archiv', 'current', 'active'):
+        if w in low:
+            return True
+    for w in ('版本', '取代', '替代', '替换', '覆盖', '代替', '作废', '现行', '权威', '最新', '旧版', '新版'):
+        if w in (text or ''):
+            return True
+    return False
+
+def _extract_admin_notes(files, paras, input_notes=None):
     notes = []
     for rec in files:
         if rec['path'] not in paras:
@@ -179,6 +258,34 @@ def _extract_admin_notes(files, paras):
             if not found:
                 for m in REL_FILE_RE.finditer(text):
                     notes.append({'file': rec['path'], 'paragraph': p.get('i'), 'quote': m.group(0), 'supersedes_file': m.group(1), 'from_file': m.group(2)})
+    for item in (input_notes or []):
+        if not isinstance(item, dict):
+            continue
+        text = item.get('text') or ''
+        src = item.get('source') or 'input_note'
+        raw = item.get('raw')
+        resolved = match_file(raw, files) if isinstance(raw, str) else None
+        newer = item.get('newer')
+        older = item.get('older')
+        if newer and older:
+            notes.append({'file': resolved, 'paragraph': None, 'quote': text or (str(newer) + ' -> ' + str(older)), 'supersedes': str(newer), 'from': str(older), 'supersedes_token': str(newer), 'from_token': str(older), 'source': src, 'input_note': True})
+            continue
+        matched = False
+        for m in REL_RE.finditer(text):
+            a = parse_version(m.group(1))
+            b = parse_version(m.group(2))
+            if a and b:
+                notes.append({'file': resolved, 'paragraph': None, 'quote': m.group(0), 'supersedes': m.group(1), 'supersedes_tuple': list(a), 'from': m.group(2), 'from_tuple': list(b), 'source': src, 'input_note': True})
+                matched = True
+        if matched:
+            continue
+        for m in REL_FILE_RE.finditer(text):
+            notes.append({'file': resolved, 'paragraph': None, 'quote': m.group(0), 'supersedes_file': m.group(1), 'from_file': m.group(2), 'source': src, 'input_note': True})
+            matched = True
+        if matched:
+            continue
+        if text and _versionish(text):
+            notes.append({'file': resolved, 'paragraph': None, 'quote': text[:240], 'source': src, 'input_note': True, 'informational': True})
     return notes
 
 def _family_sort_key(rec):
@@ -223,13 +330,14 @@ def _diff_family(fam, paras):
         diffs.append({'from': a['path'], 'to': b['path'], 'added': added, 'removed': removed, 'changed': changed, 'changed_total': added + removed + changed, 'sample': samples})
     return diffs
 
-def scan_library(root, entries=None, meta_overrides=None, aliases=None, permissions=None, warnings=None):
+def scan_library(root, entries=None, meta_overrides=None, aliases=None, permissions=None, warnings=None, notes=None):
     root = Path(root)
     entries = list(entries or [])
     meta_overrides = dict(meta_overrides or {})
     aliases = dict(aliases or {})
     permissions = dict(permissions or {})
     warnings = list(warnings or [])
+    input_notes = list(notes or [])
     failures = []
     files = []
     paras = {}
@@ -238,8 +346,38 @@ def scan_library(root, entries=None, meta_overrides=None, aliases=None, permissi
         failures.append({'code': 'library_root_missing', 'path': '.', 'message': 'library root is missing or not a directory'})
         relations = {'duplicates': [], 'aliases': [], 'version_groups': [], 'admin_version_notes': []}
         return _assemble(root, files, paras, relations, metadata_sources, failures, warnings)
-    listed = {e['path'] for e in entries}
     disk_files, symlinks = walk_files(root)
+    lookup = _build_path_lookup([rel for rel, _ in disk_files])
+    remapped = []
+    remapped_seen = set()
+    for e in entries:
+        rel = _remap_path(e.get('path'), lookup, warnings, 'entry_path')
+        if rel and rel not in remapped_seen:
+            ne = dict(e)
+            ne['path'] = rel
+            remapped_seen.add(rel)
+            remapped.append(ne)
+    entries = remapped
+    fixed_meta = {}
+    for k, v in meta_overrides.items():
+        rk = _remap_path(k, lookup, warnings, 'metadata_path')
+        if rk:
+            fixed_meta.setdefault(rk, {}).update(v)
+    meta_overrides = fixed_meta
+    fixed_aliases = {}
+    for a, t in aliases.items():
+        ra = _remap_path(a, lookup, warnings, 'alias_path')
+        rt = _remap_path(t, lookup, warnings, 'alias_target')
+        if ra and rt:
+            fixed_aliases[ra] = rt
+    aliases = fixed_aliases
+    fixed_perms = {}
+    for k, v in permissions.items():
+        rk = _remap_path(k, lookup, warnings, 'permission_path')
+        if rk:
+            fixed_perms[rk] = v
+    permissions = fixed_perms
+    listed = {e['path'] for e in entries}
     for s in symlinks:
         failures.append({'code': 'symlink_skipped', 'path': s, 'message': 'symbolic links are not followed'})
     found = set()
@@ -291,6 +429,12 @@ def scan_library(root, entries=None, meta_overrides=None, aliases=None, permissi
                 rec['warnings'].append('unix_mode_no_read_bits')
             files.append(rec)
             continue
+        if size > MAX_READ_BYTES:
+            rec.update({'text_status': 'too_large', 'readable': False, 'permission': 'allowed', 'hash_status': 'skipped_too_large', 'sha256': None, 'paragraph_count': 0, 'extractor': 'none'})
+            rec['warnings'] = ['file_exceeds_read_limit']
+            files.append(rec)
+            failures.append({'code': 'file_too_large', 'path': rel, 'message': 'file size ' + str(size) + ' exceeds read limit ' + str(MAX_READ_BYTES)})
+            continue
         try:
             data = p.read_bytes()
         except OSError as exc:
@@ -321,10 +465,10 @@ def scan_library(root, entries=None, meta_overrides=None, aliases=None, permissi
         rec.update({'text_status': 'missing', 'hash_status': 'missing', 'permission': 'unknown', 'listed': True, 'warnings': ['listed_in_input_but_missing_on_disk']})
         files.append(rec)
         failures.append({'code': 'missing_file', 'path': rel, 'message': 'listed in case input but not present in library'})
-    relations = _assign_relations(files, paras, aliases, warnings)
+    relations = _assign_relations(files, paras, aliases, warnings, input_notes)
     return _assemble(root, files, paras, relations, metadata_sources, failures, warnings)
 
-def _assign_relations(files, paras, aliases, warnings):
+def _assign_relations(files, paras, aliases, warnings, input_notes=None):
     by_path = {f['path']: f for f in files}
     for rec in files:
         meta = rec['metadata']
@@ -383,7 +527,15 @@ def _assign_relations(files, paras, aliases, warnings):
     for a in sorted(alias_map):
         t, ev = alias_map[a]
         arec = by_path.get(a)
+        if arec is None:
+            am = match_file(a, files)
+            if am is not None:
+                arec = by_path.get(am)
+                if arec is not None:
+                    a = am
         tgt = match_file(t, files)
+        if tgt is None:
+            tgt = _resolve_note_token(t, None, files)
         if arec is None:
             if tgt is None:
                 warnings.append('alias_without_source_file: ' + a)
@@ -404,11 +556,18 @@ def _assign_relations(files, paras, aliases, warnings):
             else:
                 arec['alias_only'] = True
         alias_records.append({'alias': a, 'target': tgt, 'evidence': ev, 'hash_match': bool(arec['sha256'] is not None and arec['sha256'] == trec['sha256'])})
-    notes = _extract_admin_notes(files, paras)
+    notes = _extract_admin_notes(files, paras, input_notes)
     forced = {}
     for rec in files:
         meta = rec['metadata']
         for tok in split_refs(meta.get('supersedes')):
+            if not isinstance(tok, str):
+                continue
+            if re.search(r'\.\w+$', tok.strip()) or '/' in tok:
+                mf = match_file(tok, files)
+                if mf and mf != rec['path'] and by_path[mf]['doc_group'] == rec['doc_group']:
+                    forced.setdefault(mf, rec['path'])
+                continue
             tup = parse_version(tok)
             if tup is None:
                 continue
@@ -419,9 +578,17 @@ def _assign_relations(files, paras, aliases, warnings):
                     forced.setdefault(other['path'], rec['path'])
         for tok in split_refs(meta.get('superseded_by')):
             tgt = match_file(tok, files)
+            if tgt is None:
+                tgt = _resolve_note_token(tok, rec['path'], files)
             if tgt and tgt != rec['path'] and by_path[tgt]['doc_group'] == rec['doc_group']:
                 forced[rec['path']] = tgt
     for note in notes:
+        if 'supersedes_token' in note:
+            newer_path = _resolve_note_token(note.get('supersedes_token'), note.get('file'), files)
+            older_path = _resolve_note_token(note.get('from_token'), note.get('file'), files)
+            if newer_path and older_path and newer_path != older_path and by_path[older_path]['doc_group'] == by_path[newer_path]['doc_group']:
+                forced.setdefault(older_path, newer_path)
+            continue
         if 'supersedes_tuple' not in note:
             fa = match_file(note.get('from_file'), files)
             fb = match_file(note.get('supersedes_file'), files)
@@ -430,15 +597,24 @@ def _assign_relations(files, paras, aliases, warnings):
             continue
         tup_to = tuple(note['supersedes_tuple'])
         tup_from = tuple(note['from_tuple'])
+        ctx = None
+        if isinstance(note.get('file'), str):
+            mf = match_file(note['file'], files)
+            if mf and mf in by_path:
+                ctx = by_path[mf].get('doc_group')
         pairs = []
         for a in files:
-            if ver_tuple(a) != tup_from:
+            if ver_tuple(a) != tup_from or a.get('duplicate_of'):
                 continue
             for b in files:
-                if b is a or ver_tuple(b) != tup_to:
+                if b is a or ver_tuple(b) != tup_to or b.get('duplicate_of'):
                     continue
                 if a['doc_group'] == b['doc_group']:
                     pairs.append((a['path'], b['path']))
+        if ctx:
+            ctx_pairs = [p for p in pairs if by_path[p[0]]['doc_group'] == ctx]
+            if ctx_pairs:
+                pairs = ctx_pairs
         groups = {by_path[x]['doc_group'] for x, _ in pairs}
         if len(groups) == 1 and pairs:
             for x, y in pairs:
@@ -557,7 +733,7 @@ def _assemble(root, files, paras, relations, metadata_sources, failures, warning
     for rec in files:
         if rec.get('duplicate_of') or rec.get('alias_only') or rec['searchable']:
             continue
-        code = {'restricted': 'permission_restricted', 'missing': 'missing_file', 'no_text_layer': 'scanned_no_text', 'encrypted': 'encrypted_pdf', 'empty': 'empty_file', 'unreadable': 'unreadable_file', 'unsupported': 'unsupported_format'}.get(rec['text_status'], 'unreadable_file')
+        code = {'restricted': 'permission_restricted', 'missing': 'missing_file', 'no_text_layer': 'scanned_no_text', 'encrypted': 'encrypted_pdf', 'empty': 'empty_file', 'unreadable': 'unreadable_file', 'unsupported': 'unsupported_format', 'too_large': 'oversized_file'}.get(rec['text_status'], 'unreadable_file')
         gaps.append({'path': rec['path'], 'code': code, 'text_status': rec['text_status'], 'permission': rec['permission'], 'message': '; '.join(rec['warnings']) or rec['text_status']})
     meta_fields = set()
     for rec in files:
@@ -566,7 +742,7 @@ def _assemble(root, files, paras, relations, metadata_sources, failures, warning
     provenance = {}
     for rec in files:
         m = rec['metadata']
-        provenance[rec['path']] = {'title': rec['title'], 'authors': m.get('authors'), 'date': m.get('date'), 'year': m.get('year'), 'version': rec['version_label'], 'doc_group': rec['doc_group'], 'source': m.get('source'), 'doi': m.get('doi'), 'permission': rec['permission']}
+        provenance[rec['path']] = {'title': rec['title'], 'authors': m.get('authors'), 'date': m.get('date'), 'year': m.get('year'), 'version': rec['version_label'], 'doc_group': rec['doc_group'], 'version_state': rec.get('version_state'), 'authority': rec.get('authority'), 'source': m.get('source'), 'doi': m.get('doi'), 'permission': rec['permission']}
     counts = {
         'files': len(files),
         'searchable_files': sum(1 for r in files if r['searchable']),
@@ -579,5 +755,7 @@ def _assemble(root, files, paras, relations, metadata_sources, failures, warning
         'restricted_files': sum(1 for r in files if r['permission'] == 'restricted'),
         'gaps': len(gaps),
         'metadata_sources': len(metadata_sources),
+        'admin_version_notes': len(relations['admin_version_notes']),
+        'metadata_fields': len(meta_fields),
     }
     return {'root': str(root), 'files': files, 'paras': paras, 'duplicates': relations['duplicates'], 'aliases': relations['aliases'], 'version_groups': relations['version_groups'], 'admin_version_notes': relations['admin_version_notes'], 'metadata_sources': metadata_sources, 'directories': dirs, 'file_types': kinds, 'metadata_fields': sorted(meta_fields), 'provenance': provenance, 'gaps': gaps, 'failures': failures, 'warnings': warnings, 'counts': counts}

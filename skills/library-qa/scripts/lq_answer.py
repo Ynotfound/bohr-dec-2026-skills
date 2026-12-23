@@ -481,55 +481,196 @@ def select_evidence(support, qi, index, max_items=3):
     return selected
 
 
+def route_search(qtext, scope, top_k, scan, index):
+    # Shared routing so question answers, search requests and index summaries follow one deterministic policy.
+    qi = analyze_query(qtext)
+    if not str(qtext or '').strip():
+        return {'qi': qi, 'allowed_files': None, 'explicit': [], 'hist_mode': False, 'mode': 'empty_query', 'candidates': [], 'searched': 0, 'skipped_inactive': 0, 'all_count': 0, 'historical_used': False, 'uncertainties': [{'code': 'empty_query', 'level': 'high', 'message': 'the question or search text is empty; nothing was retrieved'}]}
+    uncertainties = []
+    allowed_files = None
+    if scope:
+        allowed_files = resolve_scope(scope, scan)
+        if not allowed_files:
+            uncertainties.append({'code': 'scope_not_found', 'level': 'high', 'message': 'scope matched no listed files: ' + ', '.join(str(s) for s in scope)})
+    explicit = qi['versions']
+    hist_mode = qi['history'] and not explicit
+    top_k = int(top_k or 8)
+    out = {'qi': qi, 'allowed_files': allowed_files, 'explicit': explicit, 'hist_mode': hist_mode, 'mode': 'authoritative', 'candidates': [], 'searched': 0, 'skipped_inactive': 0, 'all_count': 0, 'historical_used': False, 'uncertainties': uncertainties}
+    if explicit:
+        out['mode'] = 'explicit_version'
+        res = search(index, qi, allow_inactive=True, explicit_versions=explicit, top_k=top_k, allowed_files=allowed_files)
+        out.update({'candidates': res['candidates'], 'searched': res['scanned'], 'skipped_inactive': res['skipped_inactive'], 'all_count': res['all_count']})
+        if not res['candidates']:
+            uncertainties.append({'code': 'version_not_found', 'level': 'high', 'message': 'no indexed document with an explicit version matching ' + ', '.join(explicit) + ' contained the query terms'})
+    elif hist_mode:
+        out['mode'] = 'historical'
+        res = search(index, qi, allow_inactive=True, top_k=top_k, allowed_files=allowed_files, authority_subset={'superseded', 'draft'})
+        out.update({'searched': res['scanned'], 'all_count': res['all_count'], 'candidates': res['candidates']})
+        if res['candidates']:
+            out['historical_used'] = True
+            uncertainties.append({'code': 'historical_version_used', 'level': 'medium', 'message': 'the question asks about an earlier or superseded version; evidence is drawn from a non-current document on purpose'})
+        else:
+            res = search(index, qi, allow_inactive=False, top_k=top_k, allowed_files=allowed_files)
+            out.update({'candidates': res['candidates'], 'all_count': res['all_count']})
+            uncertainties.append({'code': 'no_historical_version_found', 'level': 'medium', 'message': 'history intent was detected but no superseded or draft document matched; current authoritative evidence is used instead'})
+    else:
+        res = search(index, qi, allow_inactive=False, top_k=top_k, allowed_files=allowed_files)
+        out.update({'candidates': res['candidates'], 'searched': res['scanned'], 'skipped_inactive': res['skipped_inactive'], 'all_count': res['all_count']})
+    return out
+
+
+def render_answer(claims):
+    # Every answer sentence carries inline [citation_id] markers bound to verifiable extracted quotes.
+    parts = []
+    for cl in claims or []:
+        cids = cl.get('citations') or []
+        text = str(cl.get('text') or '').strip()
+        if not text:
+            continue
+        parts.append(text + (' [' + ', '.join(cids) + ']' if cids else ''))
+    return ' '.join(parts)
+
+
+def evidence_summary(cites):
+    groups = {}
+    order = []
+    for c in cites or []:
+        key = c.get('file')
+        if key not in groups:
+            groups[key] = {'file': key, 'version': c.get('version'), 'version_state': c.get('version_state'), 'doc_group': c.get('doc_group'), 'historical': bool(c.get('historical')), 'paragraphs': [], 'citation_ids': []}
+            order.append(key)
+        g = groups[key]
+        pg = (c.get('locator') or {}).get('paragraph')
+        if pg not in g['paragraphs']:
+            g['paragraphs'].append(pg)
+        if c.get('id') not in g['citation_ids']:
+            g['citation_ids'].append(c['id'])
+    return [groups[k] for k in order]
+
+
+def _locator_of(para):
+    loc = {'paragraph': para['i']}
+    for key in ('line_start', 'line_end', 'page', 'pointer', 'row', 'sheet'):
+        if key in para and para[key] is not None:
+            loc[key] = para[key]
+    return loc
+
+
+def _empty_question_result(qid, qtext, scan, ctx):
+    zh = bool(CJK_RE.search(str(qtext or '')))
+    msg = 'The question is empty, so no answer can be derived; nothing was retrieved from the library.' if not zh else '问题为空，无法从知识库检索证据；请提供包含关键词或文档指代的问题。'
+    unc = [{'code': 'empty_question', 'level': 'high', 'message': 'the question text is empty; no retrieval was attempted'}, {'code': 'insufficient_evidence', 'level': 'high', 'message': 'insufficient evidence in searchable documents: coverage 0.00 (empty question)', 'coverage': 0.0, 'missing_terms': []}]
+    if not scan.get('files'):
+        unc.append({'code': 'empty_library', 'level': 'high', 'message': 'no files were found under the library root'})
+    suggested = [{'file': g['path'], 'code': gap_code(g['code']), 'action_hint': 'inspect or recover this listed source; it was not searchable (' + gap_code(g['code']) + ')'} for g in sorted(scan.get('gaps') or [], key=lambda x: x['path'])[:5]]
+    return {'id': qid, 'question': qtext, 'status': 'insufficient', 'answer': msg, 'short_answer': None, 'claims': [], 'citations': [], 'confidence': 0.0, 'coverage': 0.0, 'matched_terms': [], 'missing_terms': [], 'historical': False, 'uncertainties': _dedupe_uncertainties(unc), 'search_log': {'mode': 'empty_question', 'explicit_versions': [], 'history_intent': False, 'scope_files': None, 'searched_paragraphs': 0, 'skipped_inactive_paragraphs': 0, 'suppressed_duplicate_paragraphs': (ctx or {}).get('dup_para', 0), 'eligible_candidates': 0, 'top_candidates': []}, 'evidence_summary': [], 'missing_evidence': {'coverage': 0.0, 'threshold': TAU_INSUFFICIENT, 'query_terms': [], 'missing_terms': [], 'related_gaps': [], 'suggested_documents': suggested, 'candidate_documents_below_threshold': [], 'searched_documents': []}}, []
+
+
+def build_index_summary(scan, index):
+    indexed = []
+    excluded = []
+    for rec in scan['files']:
+        if rec.get('searchable') and rec.get('authority') in ('active', 'superseded', 'draft'):
+            indexed.append({'file': rec['path'], 'file_id': rec.get('id'), 'sha256': rec.get('sha256'), 'authority': rec.get('authority'), 'version_state': rec.get('version_state'), 'version': rec.get('version_label'), 'doc_group': rec.get('doc_group'), 'paragraphs': len(scan['paras'].get(rec['path'], [])), 'text_status': rec.get('text_status')})
+            continue
+        reason = 'not_searchable'
+        if rec.get('duplicate_of'):
+            reason = 'duplicate'
+        elif rec.get('alias_only'):
+            reason = 'alias'
+        elif rec['permission'] == 'restricted':
+            reason = 'restricted'
+        elif rec.get('text_status') not in (None, 'ok', 'pending'):
+            reason = str(rec.get('text_status'))
+        excluded.append({'file': rec['path'], 'reason': reason, 'text_status': rec.get('text_status'), 'permission': rec.get('permission'), 'duplicate_of': rec.get('duplicate_of'), 'alias_of': rec.get('alias_of')})
+    return {'query_mode': 'bm25_tf_heading_boost', 'indexed_files': indexed, 'excluded_files': excluded, 'indexed_files_count': len(indexed), 'indexed_paragraphs': len(index['paras']), 'vocabulary_terms': len(index['df']), 'fields': ['title', 'path', 'tags', 'paragraph_text', 'heading'], 'thresholds': {'tau_insufficient': TAU_INSUFFICIENT, 'tau_answered': TAU_ANSWERED, 'support_ratio': SUPPORT_RATIO}, 'excluded_duplicates': [r['path'] for r in scan['files'] if r.get('duplicate_of')], 'excluded_aliases': [r['path'] for r in scan['files'] if r.get('alias_only')], 'excluded_restricted': [r['path'] for r in scan['files'] if r['permission'] == 'restricted']}
+
+
+def build_search_results(scan, questions, qresults, search_requests, all_cites):
+    # Explicit search requests (or one derived search per question) are executed with the same routing as answers.
+    index = build_index(scan)
+    questions = questions or []
+    q_by_id = {}
+    q_by_text = {}
+    for q in questions:
+        q_by_id[q.get('id')] = q
+        q_by_text.setdefault(q.get('question'), q.get('id'))
+    reqs = []
+    if search_requests:
+        for i, sr in enumerate(search_requests, 1):
+            reqs.append({'id': str(sr.get('id') or ('s%d' % i)), 'query': sr.get('question') or '', 'scope': sr.get('scope'), 'top_k': sr.get('top_k'), 'source': 'search_request', 'question_id': None})
+    else:
+        for i, q in enumerate(questions, 1):
+            reqs.append({'id': 's-' + str(q.get('id') or i), 'query': q.get('question') or '', 'scope': q.get('scope'), 'top_k': q.get('top_k'), 'source': 'question', 'question_id': q.get('id')})
+    used_qids = set()
+    seen_ids = set()
+    entries = []
+    for req in reqs:
+        rid = req['id']
+        if rid in seen_ids:
+            k = 2
+            while (rid + '-' + str(k)) in seen_ids:
+                k += 1
+            rid = rid + '-' + str(k)
+        seen_ids.add(rid)
+        qid = None
+        cand_qid = req.get('question_id')
+        if cand_qid is None:
+            if req['id'] in q_by_id:
+                cand_qid = req['id']
+            elif req['query'] in q_by_text:
+                cand_qid = q_by_text[req['query']]
+        if cand_qid is not None and cand_qid in q_by_id and cand_qid not in used_qids:
+            qid = cand_qid
+            used_qids.add(qid)
+        qtext = req['query']
+        scope = req['scope']
+        top_k = req['top_k']
+        if qid is not None:
+            qrec = q_by_id[qid]
+            qtext = qrec.get('question') or ''
+            scope = qrec.get('scope')
+            top_k = qrec.get('top_k')
+        routed = route_search(qtext, scope, top_k, scan, index)
+        qi = routed['qi']
+        cov = coverage_report(index, qi, routed['candidates'])
+        hits = []
+        for rank, c in enumerate(routed['candidates'], 1):
+            p = c['p']
+            para = p['para']
+            rec = index['files'][p['file']]
+            quote, s0, s1 = best_sentence(para['text'], qi, index)
+            hits.append({'rank': rank, 'file': p['file'], 'paragraph': para['i'], 'locator': _locator_of(para), 'version': rec.get('version_label'), 'version_state': rec.get('version_state'), 'doc_group': rec.get('doc_group'), 'authoritative': bool(rec.get('is_active')), 'historical': p['authority'] in ('superseded', 'draft'), 'sha256': rec.get('sha256'), 'quote': quote, 'char_start': s0, 'char_end': s1, 'match': 'exact_substring', 'score': c['score'], 'matched_terms': c['matched']})
+        unc = list(routed['uncertainties'])
+        if str(qtext or '').strip():
+            for mg in match_gaps(qi, scan, index):
+                g = mg['gap']
+                code = gap_code(g['code'])
+                lvl = 'high' if code in ('permission_restricted', 'scanned_no_text', 'encrypted_pdf') else 'medium'
+                unc.append(gap_uncertainty(g, mg['overlap'], level=lvl))
+            if not hits:
+                unc.append({'code': 'no_search_hits', 'level': 'medium', 'message': 'no indexed passage matched the retrieval terms'})
+        entries.append({'id': rid, 'query': qtext, 'question_id': qid, 'status': 'hits' if hits else 'no_match', 'mode': routed['mode'], 'explicit_versions': routed['explicit'], 'history_intent': bool(qi['history']), 'scope_files': sorted(routed['allowed_files']) if routed['allowed_files'] is not None else None, 'searched_paragraphs': routed['searched'], 'skipped_inactive_paragraphs': routed['skipped_inactive'], 'eligible_candidates': routed['all_count'], 'coverage': cov['coverage'], 'matched_terms': cov['matched_terms'], 'missing_terms': cov['missing_terms'], 'hit_count': len(hits), 'hits': hits, 'uncertainties': _dedupe_uncertainties(unc)})
+    return {'source': 'search_requests' if search_requests else 'questions', 'requested': len(entries), 'entries': entries, 'counts': {'requests': len(entries), 'with_hits': sum(1 for e in entries if e['status'] == 'hits'), 'no_match': sum(1 for e in entries if e['status'] == 'no_match'), 'total_hits': sum(len(e['hits']) for e in entries)}}
+
+
 def answer_question(qrec, index, scan, ctx, cite_state):
     qid = qrec['id']
     qtext = qrec['question']
     qi = analyze_query(qtext)
     zh = qi['zh']
-    uncertainties = []
-    allowed_files = None
-    if qrec.get('scope'):
-        allowed_files = resolve_scope(qrec['scope'], scan)
-        if not allowed_files:
-            uncertainties.append({'code': 'scope_not_found', 'level': 'high', 'message': 'scope matched no listed files: ' + ', '.join(str(s) for s in qrec['scope'])})
-    explicit = qi['versions']
-    hist_mode = qi['history'] and not explicit
-    top_k = int(qrec.get('top_k') or 8)
-    mode = 'authoritative'
-    candidates = []
-    searched = 0
-    skipped_inactive = 0
-    all_count = 0
-    historical_used = False
-    if explicit:
-        mode = 'explicit_version'
-        res = search(index, qi, allow_inactive=True, explicit_versions=explicit, top_k=top_k, allowed_files=allowed_files)
-        candidates = res['candidates']
-        searched = res['scanned']
-        skipped_inactive = res['skipped_inactive']
-        all_count = res['all_count']
-        if not candidates:
-            uncertainties.append({'code': 'version_not_found', 'level': 'high', 'message': 'no indexed document with an explicit version matching ' + ', '.join(explicit) + ' contained the query terms'})
-    elif hist_mode:
-        mode = 'historical'
-        res = search(index, qi, allow_inactive=True, top_k=top_k, allowed_files=allowed_files, authority_subset={'superseded', 'draft'})
-        searched = res['scanned']
-        all_count = res['all_count']
-        candidates = res['candidates']
-        if candidates:
-            historical_used = True
-            uncertainties.append({'code': 'historical_version_used', 'level': 'medium', 'message': 'the question asks about an earlier or superseded version; evidence is drawn from a non-current document on purpose'})
-        else:
-            res = search(index, qi, allow_inactive=False, top_k=top_k, allowed_files=allowed_files)
-            candidates = res['candidates']
-            all_count = res['all_count']
-            uncertainties.append({'code': 'no_historical_version_found', 'level': 'medium', 'message': 'history intent was detected but no superseded or draft document matched; current authoritative evidence is used instead'})
-    else:
-        res = search(index, qi, allow_inactive=False, top_k=top_k, allowed_files=allowed_files)
-        candidates = res['candidates']
-        searched = res['scanned']
-        skipped_inactive = res['skipped_inactive']
-        all_count = res['all_count']
+    if not str(qtext or '').strip():
+        return _empty_question_result(qid, qtext, scan, ctx)
+    routed = route_search(qtext, qrec.get('scope'), qrec.get('top_k'), scan, index)
+    uncertainties = list(routed['uncertainties'])
+    allowed_files = routed['allowed_files']
+    explicit = routed['explicit']
+    mode = routed['mode']
+    candidates = routed['candidates']
+    searched = routed['searched']
+    skipped_inactive = routed['skipped_inactive']
+    all_count = routed['all_count']
+    historical_used = routed['historical_used']
     cov = coverage_report(index, qi, candidates)
     coverage = cov['coverage']
     matched_terms = cov['matched_terms']
@@ -551,6 +692,7 @@ def answer_question(qrec, index, scan, ctx, cite_state):
     cites = []
     short_answer = None
     answer = ''
+    missing_evidence = None
     if status == 'insufficient':
         msg = 'No supporting evidence was found in the searched library for this question.'
         if zh:
@@ -559,8 +701,34 @@ def answer_question(qrec, index, scan, ctx, cite_state):
             msg += (' Missing query terms: ' + ', '.join(missing_terms) + '.') if not zh else (' \u672a\u5339\u914d\u5230\u7684\u5173\u952e\u8bcd\uff1a' + ', '.join(missing_terms) + '\u3002')
         if coverage < TAU_INSUFFICIENT and candidates:
             msg += (' Best candidates only cover %.0f%% of the weighted query terms, below the sufficiency threshold.' % (coverage * 100)) if not zh else (' \u6700\u4f73\u5019\u9009\u6bb5\u843d\u4ec5\u8986\u76d6\u7ea6 %.0f%% \u7684\u52a0\u6743\u67e5\u8be2\u8bcd\uff0c\u4f4e\u4e8e\u5145\u5206\u6027\u9608\u503c\u3002' % (coverage * 100))
+        related = []
+        seen_gap = set()
+        for mg in matched_gaps:
+            g = mg['gap']
+            related.append({'file': g['path'], 'code': gap_code(g['code']), 'overlap_terms': mg['overlap']})
+            seen_gap.add(g['path'])
+        suggested = [{'file': g['path'], 'code': gap_code(g['code']), 'action_hint': 'inspect or recover this listed source; it was not searchable (' + gap_code(g['code']) + ')'} for g in sorted([x for x in (scan.get('gaps') or []) if x['path'] not in seen_gap], key=lambda x: x['path'])[:5]]
+        cand_docs = []
+        seen_cand = set()
+        for c in candidates[:3]:
+            if c['file'] in seen_cand:
+                continue
+            seen_cand.add(c['file'])
+            cand_docs.append({'file': c['file'], 'paragraph': c['i'], 'score': c['score'], 'matched_terms': c['matched'][:12]})
+        if suggested:
+            if zh:
+                msg += ' 仍需核查的文档（已登记但无法检索内容）：' + '、'.join(x['file'] for x in suggested) + '。'
+            else:
+                msg += ' Documents that still need checking (listed but not searchable): ' + ', '.join(x['file'] for x in suggested) + '.'
+        if cand_docs:
+            if zh:
+                msg += ' 低于阈值的候选段落：' + '、'.join(x['file'] + ' 第' + str(x['paragraph']) + '段' for x in cand_docs) + '。'
+            else:
+                msg += ' Weak candidate passages below threshold: ' + ', '.join(x['file'] + ' paragraph ' + str(x['paragraph']) for x in cand_docs) + '.'
         uncertainties.append({'code': 'insufficient_evidence', 'level': 'high', 'message': 'insufficient evidence in searchable documents: coverage %.2f' % coverage + ('; missing: ' + ', '.join(missing_terms) if missing_terms else ''), 'coverage': coverage, 'missing_terms': missing_terms})
         answer = msg
+        searched_documents = sorted(p for p, r in index['files'].items() if r.get('searchable') and r.get('authority') in ('active', 'superseded', 'draft'))[:30]
+        missing_evidence = {'coverage': coverage, 'threshold': TAU_INSUFFICIENT, 'query_terms': sorted(qi['tokens']), 'missing_terms': missing_terms, 'related_gaps': related, 'suggested_documents': suggested, 'candidate_documents_below_threshold': cand_docs, 'searched_documents': searched_documents}
     elif status == 'conflict':
         for e in conflict['entries']:
             claim_id = '%s-k%d' % (qid, len(claims) + 1)
@@ -580,6 +748,7 @@ def answer_question(qrec, index, scan, ctx, cite_state):
             answer = '\u68c0\u7d22\u5230\u7684\u6743\u5a01\u8d44\u6599\u4e92\u76f8\u77db\u76fe\uff0c\u672a\u4f5c\u88c1\u51b3\uff1a' + summary + '\u3002\u8bf7\u6838\u5bf9\u7248\u672c\u6216\u5b9e\u9a8c\u6761\u4ef6\u3002'
         else:
             answer = 'Authoritative sources disagree; no single value is asserted: ' + summary + '. Check version or experimental conditions.'
+        answer = answer + ' ' + render_answer(claims)
         uncertainties.append({'code': 'evidence_conflict', 'level': 'high', 'message': 'conflicting statements across distinct documents: ' + summary, 'conflicts': conflict['conflicts']})
     else:
         evidence = select_evidence(support, qi, index)
@@ -590,7 +759,9 @@ def answer_question(qrec, index, scan, ctx, cite_state):
             cites.append(cite)
             claims.append({'claim_id': claim_id, 'text': quote, 'basis': 'extract', 'file': c['file'], 'paragraph': c['i'], 'citations': [cite['id']]})
         short_answer = short_answer_from(claims, qi)
-        answer = ' '.join(cl['text'] for cl in claims)
+        if short_answer is None and claims:
+            short_answer = claims[0]['text'][:200]
+        answer = render_answer(claims)
         if status == 'partial':
             uncertainties.append({'code': 'partial_coverage', 'level': 'medium', 'message': 'only partial query coverage (%.2f); some query terms were not found in the supporting evidence: %s' % (coverage, ', '.join(missing_terms) if missing_terms else 'none'), 'coverage': coverage, 'missing_terms': missing_terms})
         if historical_used and claims:
@@ -615,7 +786,7 @@ def answer_question(qrec, index, scan, ctx, cite_state):
         uncertainties.append({'code': 'empty_library', 'level': 'high', 'message': 'no files were found under the library root'})
     uncertainties = _dedupe_uncertainties(uncertainties)
     confidence = confidence_for(status, coverage, historical_used, len(set(c['file'] for c in claims)))
-    qres = {'id': qid, 'question': qtext, 'status': status, 'answer': answer, 'short_answer': short_answer, 'claims': claims, 'citations': [c['id'] for c in cites], 'confidence': confidence, 'coverage': coverage, 'matched_terms': matched_terms, 'missing_terms': missing_terms, 'historical': bool(historical_used or any(c['historical'] for c in cites)), 'uncertainties': uncertainties, 'search_log': {'mode': mode, 'explicit_versions': explicit, 'history_intent': bool(qi['history']), 'scope_files': sorted(allowed_files) if allowed_files is not None else None, 'searched_paragraphs': searched, 'skipped_inactive_paragraphs': skipped_inactive, 'suppressed_duplicate_paragraphs': ctx.get('dup_para', 0), 'eligible_candidates': all_count, 'top_candidates': [{'file': c['file'], 'paragraph': c['i'], 'score': c['score'], 'matched_terms': c['matched'], 'authority': c['p']['authority']} for c in candidates[:5]]}}
+    qres = {'id': qid, 'question': qtext, 'status': status, 'answer': answer, 'short_answer': short_answer, 'claims': claims, 'citations': [c['id'] for c in cites], 'confidence': confidence, 'coverage': coverage, 'matched_terms': matched_terms, 'missing_terms': missing_terms, 'historical': bool(historical_used or any(c['historical'] for c in cites)), 'evidence_summary': evidence_summary(cites), 'missing_evidence': missing_evidence, 'uncertainties': uncertainties, 'search_log': {'mode': mode, 'explicit_versions': explicit, 'history_intent': bool(qi['history']), 'scope_files': sorted(allowed_files) if allowed_files is not None else None, 'searched_paragraphs': searched, 'skipped_inactive_paragraphs': skipped_inactive, 'suppressed_duplicate_paragraphs': ctx.get('dup_para', 0), 'eligible_candidates': all_count, 'top_candidates': [{'file': c['file'], 'paragraph': c['i'], 'score': c['score'], 'matched_terms': c['matched'], 'authority': c['p']['authority']} for c in candidates[:5]]}}
     return qres, cites
 
 
@@ -634,7 +805,7 @@ def answer_questions(scan, questions, ctx=None):
         try:
             qres, cites = answer_question(qrec, index, scan, ctx, cite_state)
         except Exception as exc:
-            qres = {'id': qrec.get('id'), 'question': qrec.get('question'), 'status': 'insufficient', 'answer': 'question failed to process: %s: %s' % (type(exc).__name__, exc), 'short_answer': None, 'claims': [], 'citations': [], 'confidence': 0.0, 'coverage': 0.0, 'matched_terms': [], 'missing_terms': [], 'historical': False, 'uncertainties': [{'code': 'question_processing_error', 'level': 'high', 'message': '%s: %s' % (type(exc).__name__, exc)}], 'search_log': {}}
+            qres = {'id': qrec.get('id'), 'question': qrec.get('question'), 'status': 'insufficient', 'answer': 'question failed to process: %s: %s' % (type(exc).__name__, exc), 'short_answer': None, 'claims': [], 'citations': [], 'confidence': 0.0, 'coverage': 0.0, 'matched_terms': [], 'missing_terms': [], 'historical': False, 'evidence_summary': [], 'missing_evidence': None, 'uncertainties': [{'code': 'question_processing_error', 'level': 'high', 'message': '%s: %s' % (type(exc).__name__, exc)}], 'search_log': {}}
             cites = []
         qresults.append(qres)
         all_cites.extend(cites)

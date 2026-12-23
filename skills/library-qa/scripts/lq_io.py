@@ -5,6 +5,7 @@ LqError with a readable diagnostic instead of crashing.
 '''
 import csv
 import json
+import re
 from pathlib import Path
 
 class LqError(Exception):
@@ -12,16 +13,22 @@ class LqError(Exception):
 
 CASE_NAMES = ('case.json', 'task.md', 'questions.json', 'questions.jsonl', 'questions.csv')
 ROLE_NAMES = ('metadata.json', 'manifest.json', 'index.json', 'library.json', 'inventory.json')
+EXTRA_SKIP = ('expected.json', 'answers.json', 'schema.json')
 LIB_DIR_CANDIDATES = ('library', 'files', 'materials', 'docs', 'documents', 'corpus', 'data')
-LIB_KEYS = ('library_root', 'library_dir', 'library_path', 'library', 'materials_dir', 'materials_root', 'materials', 'corpus_dir', 'corpus', 'files_dir', 'documents_dir', 'docs_dir', 'input_dir', 'root_dir', 'root', 'workspace')
+LIB_KEYS = ('library_root', 'library_dir', 'library_path', 'library', 'materials_dir', 'materials_root', 'materials', 'materials_path', 'corpus_dir', 'corpus', 'files_dir', 'files_root', 'documents_dir', 'docs_dir', 'data_dir', 'input_dir', 'root_dir', 'root', 'workspace')
 ENTRY_KEYS = ('files', 'documents', 'docs', 'entries', 'records', 'library_files', 'items')
 META_KEYS = ('metadata', 'meta', 'file_metadata', 'catalog', 'catalog_metadata')
-QUESTION_KEYS = ('questions', 'queries', 'searches', 'qa', 'qa_pairs', 'asks', 'prompts')
-PATH_KEYS = ('path', 'file', 'filename', 'relpath', 'rel_path', 'name', 'key', 'href')
-Q_TEXT_KEYS = ('question', 'query', 'q', 'text', 'prompt', 'ask', 'title', 'request')
+QUESTION_KEYS = ('questions', 'queries', 'qa', 'qa_pairs', 'asks', 'prompts')
+SEARCH_KEYS = ('searches', 'search_requests', 'retrieval_requests', 'search_tasks', 'retrieval_tasks')
+NOTE_KEYS = ('version_notes', 'administrative_notes', 'admin_notes', 'admin_version_notes', 'version_history', 'revision_notes', 'version_relations')
+OPERATION_KEYS = ('operations', 'operation_requests', 'requested_operations', 'index_operations', 'recovery_operations')
+CONTRACT_KEYS = ('output_contract', 'contract', 'output', 'output_schema', 'required_outputs', 'deliverables')
+PATH_KEYS = ('path', 'file', 'filename', 'relpath', 'rel_path', 'file_path', 'source_path', 'name', 'key', 'href')
+Q_TEXT_KEYS = ('question', 'query', 'q', 'text', 'prompt', 'ask', 'request', 'question_text', 'query_text', 'prompt_text', 'title')
 Q_ID_KEYS = ('id', 'qid', 'query_id', 'question_id', 'name', 'key')
 Q_K_KEYS = ('top_k', 'k', 'limit', 'n')
 Q_SCOPE_KEYS = ('scope', 'path', 'file', 'files', 'dir', 'directory', 'filter', 'source_scope')
+NOTE_TEXT_KEYS = ('note', 'text', 'message', 'comment', 'detail', 'summary', 'description')
 
 def read_text_safe(path):
     p = Path(path)
@@ -82,13 +89,34 @@ def resolve_rel(raw, root, case_dir):
     if rel is None:
         return None
     p = Path(rel)
-    cands = [p] if p.is_absolute() else [Path(root) / p, Path(case_dir) / p]
+    cands = []
+    if p.is_absolute():
+        cands.append(p)
+    else:
+        cands.extend([Path(root) / p, Path(case_dir) / p])
+    raw_s = str(raw).strip().replace('\\', '/')
+    for prefix in ('/input/', 'input/', '/app/input/', '/app/work/'):
+        if raw_s.startswith(prefix):
+            rest = raw_s[len(prefix):]
+            cands.extend([Path(case_dir) / rest, Path(case_dir).parent / rest, Path(root) / rest])
+            break
     for c in cands:
         try:
             if c.exists():
                 return c.resolve().relative_to(Path(root).resolve()).as_posix()
         except (OSError, ValueError):
             continue
+    m = re.search(r'(?:^|/)(?:input|library)/(.+)$', raw_s)
+    if m:
+        for base in (case_dir, Path(root)):
+            c = base / m.group(1)
+            try:
+                if c.exists():
+                    return c.resolve().relative_to(Path(root).resolve()).as_posix()
+            except (OSError, ValueError):
+                continue
+    if p.is_absolute() or raw_s.startswith('/'):
+        return rel.split('/')[-1]
     return rel
 
 def _norm_meta_value(v):
@@ -214,9 +242,11 @@ def _parse_questions(value):
             out.append({'id': None, 'question': item.strip(), 'scope': None, 'top_k': None})
         elif isinstance(item, dict):
             text, _ = ci_get(item, Q_TEXT_KEYS)
-            if not isinstance(text, str) or not text.strip():
-                continue
             qid, _ = ci_get(item, Q_ID_KEYS)
+            if not isinstance(text, str) or not text.strip():
+                if qid is not None and str(qid).strip():
+                    out.append({'id': str(qid), 'question': '', 'scope': None, 'top_k': None})
+                continue
             scope, _ = ci_get(item, Q_SCOPE_KEYS)
             topk, _ = ci_get(item, Q_K_KEYS)
             if isinstance(scope, str):
@@ -231,6 +261,124 @@ def _parse_questions(value):
                 topk = None
             out.append({'id': str(qid) if qid is not None else None, 'question': text.strip(), 'scope': scope, 'top_k': topk})
     return out
+
+NOTE_STRUCT_KEYS = set(NOTE_TEXT_KEYS) | {'newer', 'new_version', 'newer_version', 'new_version_id', 'older', 'old_version', 'older_version', 'old_version_id', 'supersedes', 'replaces', 'replaces_version', 'supersedes_version', 'superseded_by', 'replaced_by', 'file', 'path', 'filename', 'doc', 'document', 'source_file', 'relpath', 'rel_path', 'applies_to', 'doc_path', 'from', 'from_version', 'to', 'to_version', 'version', 'version_id', 'previous', 'previous_version', 'prior_version', 'current_version', 'winner', 'winning_version'}
+NOTE_PATH_KEYS = ('file', 'path', 'filename', 'doc', 'document', 'source_file', 'relpath', 'rel_path', 'applies_to', 'doc_path')
+OP_ACTION_KEYS = ('action', 'operation', 'op', 'task', 'type', 'kind', 'request', 'command', 'name')
+OP_TARGET_KEYS = ('target', 'path', 'file', 'files', 'scope', 'targets', 'directory', 'dir')
+
+def _note_rec(raw, text, newer, older, source, st):
+    rec = {'raw': clean_rel(raw) if isinstance(raw, str) else None, 'text': text if isinstance(text, str) else '', 'newer': newer, 'older': older, 'source': source}
+    if rec['raw'] or rec['text'] or rec['newer'] or rec['older']:
+        st['raw_notes'].append(rec)
+
+def _note_from_dict(item, raw, st, source):
+    # One structured note: optional file path, free text, and newer/older version or file tokens.
+    text, _ = ci_get(item, NOTE_TEXT_KEYS)
+    text = str(text).strip() if isinstance(text, (str, int, float)) else ''
+    if raw is None:
+        pk, _ = ci_get(item, NOTE_PATH_KEYS)
+        if isinstance(pk, str):
+            raw = pk
+    newer = None
+    older = None
+    fwd, _ = ci_get(item, ('newer', 'new_version', 'newer_version', 'new_version_id', 'current_version', 'winner', 'winning_version', 'to', 'to_version'))
+    if fwd is not None and str(fwd).strip():
+        newer = str(fwd).strip()
+    bwd, _ = ci_get(item, ('older', 'old_version', 'older_version', 'old_version_id', 'previous', 'previous_version', 'prior_version', 'loser', 'from', 'from_version'))
+    if bwd is not None and str(bwd).strip():
+        older = str(bwd).strip()
+    sup, _ = ci_get(item, ('supersedes', 'replaces', 'replaces_version', 'supersedes_version'))
+    sby, _ = ci_get(item, ('superseded_by', 'replaced_by'))
+    ver, _ = ci_get(item, ('version', 'version_id'))
+    if sup is not None and str(sup).strip():
+        base = clean_rel(raw) if isinstance(raw, str) else None
+        if newer is None:
+            newer = base
+        if older is None:
+            older = str(sup).strip()
+    if sby is not None and str(sby).strip():
+        if newer is None:
+            newer = str(sby).strip()
+        if older is None and isinstance(raw, str):
+            older = clean_rel(raw)
+    if ver is not None and str(ver).strip() and isinstance(raw, str) is False:
+        if sup is not None and newer is None:
+            newer = str(ver).strip()
+        if sby is not None and older is None:
+            older = str(ver).strip()
+    _note_rec(raw, text, newer, older, source, st)
+
+def _add_notes(value, st, source):
+    # Accepts free text, lists, path -> note maps and structured note objects.
+    if isinstance(value, str):
+        if value.strip():
+            _note_rec(None, value.strip(), None, None, source, st)
+        return
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            if isinstance(item, (list, tuple)) and len(item) == 2 and all(isinstance(x, str) for x in item):
+                _note_rec(None, '', item[0].strip(), item[1].strip(), source, st)
+            else:
+                _add_notes(item, st, source)
+        return
+    if not isinstance(value, dict):
+        return
+    low = {str(k).lower() for k in value.keys()}
+    if low & NOTE_STRUCT_KEYS:
+        _note_from_dict(value, None, st, source)
+        return
+    for k, v in value.items():
+        kr = clean_rel(k) if isinstance(k, str) else None
+        if isinstance(v, dict):
+            _note_from_dict(v, kr, st, source)
+        elif isinstance(v, str) and v.strip():
+            _note_rec(kr, v.strip(), None, None, source, st)
+        elif isinstance(v, (list, tuple)):
+            _add_notes(v, st, source)
+
+def _parse_operations(value, st, source):
+    # Requested operations become auditable step records; unknown actions are reported, never guessed.
+    items = []
+    if isinstance(value, str):
+        items = [value]
+    elif isinstance(value, list):
+        items = value
+    elif isinstance(value, dict):
+        low = {str(k).lower() for k in value.keys()}
+        if low & set(OP_ACTION_KEYS):
+            items = [value]
+        else:
+            for k, v in value.items():
+                if isinstance(v, dict):
+                    cp = dict(v)
+                    cp.setdefault('id', str(k))
+                    items.append(cp)
+                elif isinstance(v, str):
+                    items.append({'id': str(k), 'action': v})
+    for item in items:
+        rec = {'id': None, 'action': '', 'target': None, 'params': {}, 'source': source}
+        if isinstance(item, str):
+            rec['action'] = item.strip().lower()
+        elif isinstance(item, dict):
+            act, _ = ci_get(item, OP_ACTION_KEYS)
+            oid, _ = ci_get(item, Q_ID_KEYS)
+            tgt, _ = ci_get(item, OP_TARGET_KEYS)
+            rec['action'] = str(act).strip().lower() if isinstance(act, str) else ''
+            rec['id'] = str(oid) if oid is not None else None
+            if isinstance(tgt, (str, list)):
+                rec['target'] = tgt
+            skip = set(OP_ACTION_KEYS) | set(Q_ID_KEYS) | set(OP_TARGET_KEYS)
+            params = {}
+            for k, v in item.items():
+                if str(k).lower() not in skip:
+                    params[str(k).lower()] = _norm_meta_value(v)
+            rec['params'] = params
+        if not rec['action']:
+            rec['action'] = 'unspecified'
+        if not rec['id']:
+            rec['id'] = 'op%d' % (len(st['op_requests']) + 1)
+        st['op_requests'].append(rec)
 
 def _consume_container(data, st, is_case):
     if not isinstance(data, dict):
@@ -250,8 +398,16 @@ def _consume_container(data, st, is_case):
             _add_permissions(v, st)
         elif lk in ('restricted', 'denied', 'blocked', 'unreadable', 'inaccessible', 'restricted_files'):
             _add_permissions(v, st)
+        elif lk in NOTE_KEYS:
+            _add_notes(v, st, lk)
+        elif lk in SEARCH_KEYS:
+            st['searches'].extend(_parse_questions(v))
+        elif lk in OPERATION_KEYS:
+            _parse_operations(v, st, lk)
         elif is_case and lk in QUESTION_KEYS:
             st['questions'].extend(_parse_questions(v))
+        elif is_case and lk in CONTRACT_KEYS and st.get('contract_raw') is None:
+            st['contract_raw'] = v
 
 def _probe_library_value(v, root, case_dir, st, warnings, key):
     if isinstance(v, str):
@@ -305,6 +461,15 @@ def _probe_library_value(v, root, case_dir, st, warnings, key):
         pv, _ = ci_get(v, ('permissions', 'access', 'restrictions'))
         if pv is not None:
             _add_permissions(pv, st)
+        nv, _ = ci_get(v, NOTE_KEYS)
+        if nv is not None:
+            _add_notes(nv, st, 'library')
+        sv, _ = ci_get(v, SEARCH_KEYS)
+        if sv is not None:
+            st['searches'].extend(_parse_questions(sv))
+        ov, _ = ci_get(v, OPERATION_KEYS)
+        if ov is not None:
+            _parse_operations(ov, st, 'library')
     return root
 
 def _norm_contract(raw):
@@ -312,14 +477,30 @@ def _norm_contract(raw):
     if raw is None:
         return out
     if isinstance(raw, list):
-        out['required_fields'] = [str(x) for x in raw if isinstance(x, (str, int, float))]
+        names = []
+        for x in raw:
+            if isinstance(x, (str, int, float)):
+                names.append(str(x))
+            elif isinstance(x, dict):
+                nm, _ = ci_get(x, ('name', 'field', 'key', 'id', 'path', 'output'))
+                if isinstance(nm, str) and nm.strip():
+                    names.append(nm.strip())
+        out['required_fields'] = names
         return out
     if not isinstance(raw, dict):
         return out
     ignored = {'notes', 'note', 'description', 'rules', 'example', 'version', 'format', 'comment', 'instructions', 'required_fields', 'required', 'fields', 'must_include', 'keys'}
     holder, _ = ci_get(raw, ('required_fields', 'required', 'fields', 'must_include', 'keys'))
     if isinstance(holder, list):
-        out['required_fields'] = [str(x) for x in holder]
+        names = []
+        for x in holder:
+            if isinstance(x, (str, int, float)):
+                names.append(str(x))
+            elif isinstance(x, dict):
+                nm, _ = ci_get(x, ('name', 'field', 'key', 'id', 'path', 'output'))
+                if isinstance(nm, str) and nm.strip():
+                    names.append(nm.strip())
+        out['required_fields'] = names
     elif isinstance(holder, dict):
         out['required_fields'] = [str(x) for x in holder.keys()]
         out['template'] = {str(k): v for k, v in holder.items()}
@@ -373,7 +554,7 @@ def _load_question_file(path, warnings):
 def _fallback_root(case_dir, st):
     if st['raw_entries'] or st['raw_meta']:
         return case_dir
-    skip = set(CASE_NAMES) | set(ROLE_NAMES)
+    skip = set(CASE_NAMES) | set(ROLE_NAMES) | set(EXTRA_SKIP)
     def has_docs(base):
         try:
             for x in Path(base).rglob('*'):
@@ -397,7 +578,7 @@ def detect_case(case_path, library_override=None):
         raise LqError('case file must contain a JSON object: ' + case_path.name)
     case_dir = case_path.parent
     warnings = []
-    st = {'raw_entries': [], 'raw_meta': {}, 'raw_aliases': {}, 'raw_permissions': {}, 'questions': []}
+    st = {'raw_entries': [], 'raw_meta': {}, 'raw_aliases': {}, 'raw_permissions': {}, 'questions': [], 'searches': [], 'raw_notes': [], 'op_requests': [], 'contract_raw': None}
     root = None
     for k in list(case.keys()):
         lk = str(k).lower()
@@ -440,12 +621,21 @@ def detect_case(case_path, library_override=None):
         single, _ = ci_get(case, ('question', 'query', 'prompt', 'ask'))
         if isinstance(single, str) and single.strip():
             st['questions'].append({'id': None, 'question': single.strip(), 'scope': None, 'top_k': None})
+    if not st['questions'] and st['searches']:
+        st['questions'] = [dict(s) for s in st['searches']]
+        warnings.append('questions_from_searches')
     qs = []
     for i, q in enumerate(st['questions'], 1):
         rec = dict(q)
         if not rec.get('id'):
             rec['id'] = 'q%d' % i
         qs.append(rec)
+    ss = []
+    for i, s in enumerate(st['searches'], 1):
+        rec = dict(s)
+        if not rec.get('id'):
+            rec['id'] = 's%d' % i
+        ss.append(rec)
     entries = []
     seen = {}
     for e in st['raw_entries']:
@@ -479,7 +669,10 @@ def detect_case(case_path, library_override=None):
     case_id, _ = ci_get(case, ('case_id', 'caseId', 'id', 'name'))
     if not isinstance(case_id, str) or not case_id.strip():
         case_id = case_path.stem
-    contract = _norm_contract(ci_get(case, ('output_contract', 'contract', 'output'))[0])
+    raw_contract = st['contract_raw']
+    if raw_contract is None:
+        raw_contract = ci_get(case, CONTRACT_KEYS)[0]
+    contract = _norm_contract(raw_contract)
     task_text = None
     tp = case_dir / 'task.md'
     if tp.is_file():
@@ -489,4 +682,4 @@ def detect_case(case_path, library_override=None):
             task_text = None
     if not root.is_dir():
         warnings.append('library_root_not_a_directory')
-    return {'case': case, 'case_id': str(case_id), 'case_dir': case_dir, 'library_root': root, 'entries': entries, 'meta_overrides': meta_overrides, 'aliases': aliases, 'permissions': permissions, 'questions': qs, 'contract': contract, 'task_text': task_text, 'manifest_paths': manifest_paths, 'warnings': warnings, 'listed_any': bool(entries)}
+    return {'case': case, 'case_id': str(case_id), 'case_dir': case_dir, 'library_root': root, 'entries': entries, 'meta_overrides': meta_overrides, 'aliases': aliases, 'permissions': permissions, 'questions': qs, 'searches': ss, 'notes': st['raw_notes'], 'operation_requests': st['op_requests'], 'contract': contract, 'task_text': task_text, 'manifest_paths': manifest_paths, 'warnings': warnings, 'listed_any': bool(entries)}

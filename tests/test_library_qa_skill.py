@@ -820,5 +820,354 @@ class TestMechanics(SkillTestBase):
         self.assertTrue(vrep['errors'])
 
 
+
+class TestStructuredInputs(SkillTestBase):
+    def test_25_structured_inputs_notes_searches_operations_contract(self):
+        v1 = '# Cold storage protocol\n\nThe cold room temperature was set to -18 C in the first version.\n\nSamples were logged every Monday.\n'
+        v2 = '# Cold storage protocol\n\nThe cold room temperature was set to -80 C in the current version.\n\nSamples were logged every day.\n'
+        flog = '# Freezer log\n\nThe backup freezer was inspected in April.\n\nDoor seals were replaced in May.\n'
+        metadata = {'files': [
+            {'path': 'protocol_v1.md', 'title': 'Cold storage protocol', 'version': '1', 'doc_group': 'cold-storage', 'date': '2023-02-01'},
+            {'path': 'protocol_v2.md', 'title': 'Cold storage protocol', 'version': '2', 'doc_group': 'cold-storage', 'date': '2024-03-15'},
+            {'path': 'freezer_log.md', 'title': 'Freezer log', 'date': '2024-04-12'},
+        ]}
+        files = {'protocol_v1.md': v1, 'protocol_v2.md': v2, 'freezer_log.md': flog,
+                 'metadata.json': json.dumps(metadata, ensure_ascii=False, indent=2) + '\n'}
+        case = {
+            'case_id': 'structured-25',
+            'library': 'library',
+            'version_notes': ['protocol_v2.md supersedes protocol_v1.md (effective 2024-03)',
+                              '\u884c\u653f\u5907\u6ce8\uff1av1.0 \u88ab v2.0 \u53d6\u4ee3'],
+            'searches': [
+                {'id': 's1', 'query': 'cold room temperature', 'top_k': 2},
+                {'id': 's2', 'query': 'CO2 scrubber maintenance schedule', 'top_k': 2},
+            ],
+            'operations': [
+                {'id': 'op1', 'action': 'scan', 'target': 'library'},
+                {'id': 'op2', 'action': 'reindex'},
+                {'id': 'op3', 'action': 'delete_old_versions', 'target': 'protocol_v1.md'},
+                {'id': 'op4', 'action': 'summarize_sentiment'},
+            ],
+            'contract': {'required_fields': ['version_notes', 'search_results', 'permissions', 'recovery_plan', 'summary_stats', 'mystery_blob']},
+            'questions': [
+                {'id': 'q1', 'question': 'What is the cold room temperature?'},
+                {'id': 'q2', 'question': 'What was the cold room temperature in the first version?'},
+                {'id': 'q3', 'question': 'When was the CO2 scrubber last serviced?'},
+                {'id': 'q4', 'question': '   '},
+            ],
+        }
+        case_path, lib = make_case(self.tmp / 'struct', files, case)
+        before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(lib.iterdir()) if p.is_file()}
+        out = self.tmp / 'struct_out'
+        cp = run_lq(['run', case_path, '--out', out])
+        self.assertEqual(cp.returncode, 0, cp.stderr[-900:])
+        after = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(lib.iterdir()) if p.is_file()}
+        self.assertEqual(before, after)
+        res = json.loads((out / 'result.json').read_text('utf8'))
+        self.assertTrue(res['run_log']['verify']['ok'], res['run_log']['verify'].get('errors'))
+        self.assertEqual(res['status'], 'partial')
+        cov = res['contract_coverage']
+        self.assertEqual(cov['version_notes'], 'derived_from:library.admin_version_notes')
+        self.assertEqual(cov['search_results'], 'present')
+        self.assertEqual(cov['permissions'], 'present')
+        self.assertEqual(cov['recovery_plan'], 'derived_from:recovery')
+        self.assertEqual(cov['summary_stats'], 'derived_from:summary')
+        self.assertEqual(cov['mystery_blob'], 'unfilled_placeholder')
+        self.assertIsNone(res['mystery_blob'])
+        self.assertEqual(res['version_notes'], res['library']['admin_version_notes'])
+        notes = res['library']['admin_version_notes']
+        self.assertGreaterEqual(len(notes), 2)
+        self.assertEqual(notes[0]['supersedes_file'], 'protocol_v2.md')
+        self.assertEqual(notes[0]['from_file'], 'protocol_v1.md')
+        self.assertEqual(notes[0]['source'], 'version_notes')
+        groups = res['library']['version_groups']
+        self.assertEqual(groups[0]['active'], 'protocol_v2.md')
+        members = {m['path']: m for m in groups[0]['members']}
+        self.assertEqual(members['protocol_v1.md']['superseded_by'], 'protocol_v2.md')
+        self.assertEqual(members['protocol_v2.md']['version_state'], 'active')
+        q = {x['id']: x for x in res['questions']}
+        self.assertEqual(q['q1']['status'], 'answered')
+        self.assertEqual(q['q2']['status'], 'answered')
+        self.assertIn('-80 C', q['q1']['answer'])
+        self.assertIn('[c0', q['q1']['answer'])
+        self.assertIn('-18 C', q['q2']['answer'])
+        self.assertTrue(q['q2']['historical'])
+        self.assertIn('historical_version_used', {u['code'] for u in q['q2']['uncertainties']})
+        self.assertEqual(q['q3']['status'], 'insufficient')
+        self.assertEqual(q['q3']['citations'], [])
+        me = q['q3']['missing_evidence']
+        self.assertIsInstance(me, dict)
+        for key in ('coverage', 'threshold', 'query_terms', 'missing_terms', 'related_gaps',
+                    'suggested_documents', 'candidate_documents_below_threshold', 'searched_documents'):
+            self.assertIn(key, me)
+        self.assertIn('Missing query terms:', q['q3']['answer'])
+        self.assertEqual(q['q4']['status'], 'insufficient')
+        self.assertIn('empty_question', {u['code'] for u in q['q4']['uncertainties']})
+        self.assertIn('empty', q['q4']['answer'].lower())
+        self.assertEqual(q['q4']['search_log']['mode'], 'empty_question')
+        self.assertIsNone(q['q4']['short_answer'])
+        for qq in res['questions']:
+            if qq['status'] == 'answered':
+                self.assertTrue(qq['evidence_summary'])
+                self.assertIsNone(qq['missing_evidence'])
+                for cid in qq['citations']:
+                    self.assertIn('[' + cid + ']', qq['answer'])
+            else:
+                self.assertEqual(qq['evidence_summary'], [])
+        sr = res['search_results']
+        self.assertEqual(sr['source'], 'search_requests')
+        self.assertEqual(sr['counts'], {'requests': 2, 'with_hits': 1, 'no_match': 1, 'total_hits': 2})
+        entries = {e['id']: e for e in sr['entries']}
+        self.assertEqual(entries['s1']['status'], 'hits')
+        self.assertEqual(entries['s1']['hit_count'], 2)
+        self.assertTrue(all(h['file'] == 'protocol_v2.md' for h in entries['s1']['hits']))
+        self.assertTrue(all(h['match'] == 'exact_substring' and h['quote'] for h in entries['s1']['hits']))
+        self.assertEqual(entries['s2']['status'], 'no_match')
+        self.assertIn('no_search_hits', {u['code'] for u in entries['s2']['uncertainties']})
+        ops = {o['id']: o for o in res['operation_requests']}
+        self.assertEqual(ops['op1']['status'], 'performed')
+        self.assertEqual(ops['op1']['mapped_step'], 'scan_library')
+        self.assertEqual(ops['op2']['mapped_step'], 'build_index')
+        self.assertEqual(ops['op3']['status'], 'refused')
+        self.assertIn('read-only', ops['op3']['detail'])
+        self.assertEqual(ops['op4']['status'], 'unsupported')
+        self.assertEqual(len(res['operations']), 4 + len(res['questions']) + len(res['operation_requests']))
+        self.assertEqual([o['step'] for o in res['operations']], list(range(1, len(res['operations']) + 1)))
+        self.assertTrue(any(o['action'] == 'requested_operation' and o['result'] == 'refused' for o in res['operations']))
+        idx = res['index']
+        self.assertEqual(idx['indexed_files_count'], 3)
+        self.assertEqual(sorted(x['file'] for x in idx['indexed_files']), ['freezer_log.md', 'protocol_v1.md', 'protocol_v2.md'])
+        self.assertEqual(idx['excluded_files'], [])
+        self.assertEqual(res['summary']['status'], 'partial')
+        self.assertEqual(res['summary']['question_statuses'], {'answered': 2, 'insufficient': 2})
+        self.assertEqual(res['summary']['citations'], 2)
+        self.assertEqual(res['summary']['exact_substring_citations'], 2)
+        self.assertEqual(res['summary']['admin_version_notes'], len(notes))
+        rec = res['recovery']
+        self.assertEqual(rec['counts']['actions'], len(rec['actions']))
+        self.assertEqual(rec['counts']['unresolved'], len(rec['unresolved']))
+        self.assertTrue(any(u['kind'] == 'insufficient_evidence' and u.get('question') == 'q3' for u in rec['unresolved']))
+        self.assertTrue(any(a['action'] == 'report_unfulfilled_request' for a in rec['actions']))
+        unc_codes = {u['code'] for u in res['uncertainty']['items']}
+        self.assertIn('operation_request_limited', unc_codes)
+        self.assertIn('contract_field_unfilled', unc_codes)
+        self.assertIn('contract_field_unfilled: mystery_blob', res['run_log']['verify']['warnings'])
+        md = res['metadata']
+        self.assertEqual(md['field_names'], sorted(md['field_names']))
+        for key in ('title', 'date', 'version'):
+            self.assertIn(key, md['field_names'])
+        self.assertEqual(md['by_file']['protocol_v2.md']['title'], 'Cold storage protocol')
+        perms = res['permissions']
+        self.assertEqual(perms['policy'], 'restricted_sources_are_never_read')
+        self.assertEqual(perms['counts']['restricted'], 0)
+        self.assertEqual(perms['counts']['allowed'], 3)
+        report = (out / 'report.md').read_text('utf8')
+        self.assertIn('## Index, search and verification', report)
+
+
+
+
+class TestRigorAndStructure(SkillTestBase):
+    def test_26_abstention_explains_missing_and_empty_question(self):
+        metadata = {'files': [{'path': 'ghost.md', 'title': 'Ghost plot census'}], 'permissions': {'sealed.csv': 'restricted'}}
+        files = {
+            'sensor_notes.md': '# Sensor notes\n\nThe bench thermometer was calibrated in June.\n\nSpare batteries are stored in drawer two.\n',
+            'empty.md': b'',
+            'sealed.csv': b'plot_id,nitrate\nZ-01,42\n',
+            'metadata.json': json.dumps(metadata, ensure_ascii=False, indent=2) + '\n',
+        }
+        questions = [
+            {'id': 'qa', 'question': 'What was the sealed.csv soil nitrate level for plot Z?'},
+            {'id': 'qb', 'question': 'What is the soil nitrate level in plot Z?'},
+            {'id': 'qe', 'question': '   '},
+        ]
+        case_path, lib = make_case(self.tmp / 'abstain', files, {'case_id': 'abstain-26', 'library': 'library', 'questions': questions})
+        out = self.tmp / 'abstain_out'
+        cp = run_lq(['run', case_path, '--out', out])
+        self.assertEqual(cp.returncode, 0, cp.stderr[-800:])
+        res_text = (out / 'result.json').read_text('utf8')
+        res = json.loads(res_text)
+        self.assertTrue(res['run_log']['verify']['ok'], res['run_log']['verify'].get('errors'))
+        self.assertNotIn('Z-01', res_text)
+        q = {x['id']: x for x in res['questions']}
+        qa = q['qa']
+        self.assertEqual(qa['status'], 'insufficient')
+        self.assertEqual(qa['claims'], [])
+        self.assertEqual(qa['citations'], [])
+        self.assertEqual(qa['confidence'], 0.0)
+        me = qa['missing_evidence']
+        self.assertIn('sealed.csv', {d['file'] for d in me['related_gaps']})
+        self.assertTrue(any(d['code'] == 'permission_restricted' for d in me['related_gaps']))
+        self.assertTrue(any(d['code'] == 'missing_file' for d in me['related_gaps']))
+        self.assertIn('empty.md', {d['file'] for d in me['suggested_documents']})
+        self.assertIn('still need checking', qa['answer'])
+        self.assertIn('empty.md', qa['answer'])
+        self.assertIn('Missing query terms:', qa['answer'])
+        self.assertIn('sensor_notes.md', me['searched_documents'])
+        qb = q['qb']
+        self.assertEqual(qb['status'], 'insufficient')
+        self.assertEqual(qb['citations'], [])
+        self.assertTrue(qb['missing_terms'])
+        self.assertIn('Missing query terms:', qb['answer'])
+        self.assertIn('still need checking', qb['answer'])
+        self.assertIn('sealed.csv', qb['answer'])
+        self.assertIn('insufficient_evidence', {u['code'] for u in qb['uncertainties']})
+        qe = q['qe']
+        self.assertEqual(qe['status'], 'insufficient')
+        self.assertEqual(qe['citations'], [])
+        self.assertIn('empty_question', {u['code'] for u in qe['uncertainties']})
+        self.assertIn('empty', qe['answer'].lower())
+        self.assertEqual(qe['search_log']['mode'], 'empty_question')
+        self.assertIsNone(qe['short_answer'])
+        self.assertIsInstance(qe['missing_evidence'], dict)
+        self.assertEqual(qe['missing_evidence']['coverage'], 0.0)
+        self.assertTrue(qe['missing_evidence']['suggested_documents'])
+        self.assertFalse(any('answer_missing_citation_marker' in w for w in res['run_log']['verify']['warnings']))
+
+
+
+class TestDerivedAndTamper(SkillTestBase):
+    def test_27_verify_detects_derived_section_tampering(self):
+        metadata = {'files': [
+            {'path': 'reactor_v1.md', 'title': 'Reactor log', 'version': '1', 'doc_group': 'reactor', 'date': '2023-01-10'},
+            {'path': 'reactor_v2.md', 'title': 'Reactor log', 'version': '2', 'doc_group': 'reactor', 'date': '2024-05-02'},
+        ], 'permissions': {'sealed.csv': 'restricted'}}
+        files = {
+            'reactor_v1.md': '# Reactor log\n\nThe reactor coolant pressure was 12 bar in the first version.\n\nInspections were weekly.\n',
+            'reactor_v2.md': '# Reactor log\n\nThe reactor coolant pressure was 15 bar in the current version.\n\nInspections were daily.\n',
+            'sealed.csv': b'run,reading\nR-1,77\n',
+            'metadata.json': json.dumps(metadata, ensure_ascii=False, indent=2) + '\n',
+        }
+        case = {
+            'case_id': 'tamper-27',
+            'library': 'library',
+            'contract': {'required_fields': ['evidence_pack', 'index_overview']},
+            'searches': [{'id': 's1', 'query': 'reactor coolant pressure', 'top_k': 2}],
+            'questions': [{'id': 'q1', 'question': 'What is the reactor coolant pressure?'}],
+        }
+        case_path, lib = make_case(self.tmp / 'tamper', files, case)
+        out = self.tmp / 'tamper_out'
+        cp = run_lq(['run', case_path, '--out', out])
+        self.assertEqual(cp.returncode, 0, cp.stderr[-800:])
+        base_text = (out / 'result.json').read_text('utf8')
+        res = json.loads(base_text)
+        self.assertTrue(res['run_log']['verify']['ok'], res['run_log']['verify'].get('errors'))
+        self.assertEqual(res['contract_coverage']['evidence_pack'], 'derived_from:citations')
+        self.assertEqual(res['evidence_pack'], res['citations'])
+        self.assertEqual(res['contract_coverage']['index_overview'], 'derived_from:index')
+        self.assertEqual(res['index_overview']['indexed_files_count'], 2)
+        self.assertEqual(res['questions'][0]['status'], 'answered')
+        self.assertEqual(res['permissions']['restricted_files'], ['sealed.csv'])
+        self.assertEqual(res['permissions']['by_file']['sealed.csv']['content_read'], False)
+        self.assertNotIn('R-1', base_text)
+        self.assertEqual(res['search_results']['entries'][0]['status'], 'hits')
+
+        def hit0(d):
+            return d['search_results']['entries'][0]['hits'][0]
+
+        mutations = [
+            ('search_quote', lambda d: hit0(d).__setitem__('quote', hit0(d)['quote'] + ' extra'), 'search_hit_quote_not_substring'),
+            ('search_offset', lambda d: hit0(d).__setitem__('char_end', hit0(d)['char_end'] + 1), 'search_hit_quote_offset_mismatch'),
+            ('search_status', lambda d: d['search_results']['entries'][0].__setitem__('status', 'no_match'), 'search_entry_status_mismatch'),
+            ('search_hitcount', lambda d: d['search_results']['entries'][0].__setitem__('hit_count', 5), 'search_entry_status_mismatch'),
+            ('search_file', lambda d: hit0(d).update({'file': 'sealed.csv'}), 'search_hit_'),
+            ('search_sha', lambda d: hit0(d).__setitem__('sha256', '0' * 64), 'search_hit_sha_mismatch'),
+            ('summary', lambda d: d['summary'].__setitem__('question_count', 9), 'summary_mismatch'),
+            ('permissions', lambda d: d['permissions'].__setitem__('restricted_files', []), 'permissions_section_mismatch'),
+            ('index', lambda d: d['index'].__setitem__('indexed_files_count', 9), 'index_section_mismatch'),
+            ('metadata', lambda d: d['metadata'].__setitem__('field_names', ['bogus']), 'metadata_section_mismatch'),
+            ('recovery', lambda d: d['recovery']['counts'].__setitem__('actions', 99), 'recovery_section_mismatch'),
+            ('coverage', lambda d: d.__setitem__('evidence_pack', None), 'contract_coverage_mismatch'),
+            ('cite_version', lambda d: d['citations'][0].__setitem__('version_state', 'active' if d['citations'][0].get('version_state') != 'active' else 'superseded'), 'citation_version_metadata_mismatch'),
+            ('cite_hist', lambda d: d['citations'][0].__setitem__('historical', not d['citations'][0].get('historical')), 'citation_historical_flag_mismatch'),
+            ('claim_loc', lambda d: d['questions'][0]['claims'][0].__setitem__('paragraph', 99), 'claim_location_mismatch'),
+        ]
+        for name, mutate, prefix in mutations:
+            data = json.loads(base_text)
+            mutate(data)
+            mp = self.tmp / ('mut_' + name + '.json')
+            mp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf8', newline='\n')
+            cpv = run_lq(['verify', case_path, '--result', mp])
+            self.assertEqual(cpv.returncode, 1, name + ': ' + cpv.stdout[-300:])
+            rep = json.loads(cpv.stdout)
+            self.assertFalse(rep['ok'], name)
+            self.assertTrue(any(e.startswith(prefix) for e in rep['errors']), (name, prefix, rep['errors'][:8]))
+        data = json.loads(base_text)
+        q0 = data['questions'][0]
+        q0['answer'] = q0['short_answer']
+        mp = self.tmp / 'mut_marker.json'
+        mp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf8', newline='\n')
+        cpv = run_lq(['verify', case_path, '--result', mp])
+        self.assertEqual(cpv.returncode, 0, cpv.stdout[-300:])
+        rep = json.loads(cpv.stdout)
+        self.assertTrue(rep['ok'])
+        self.assertTrue(any(w.startswith('answer_missing_citation_marker: q1') for w in rep['warnings']), rep['warnings'])
+
+
+
+class TestInputDrivenOutputs(SkillTestBase):
+    def test_28_outputs_follow_input_library(self):
+        a_files = {
+            'battery_notes.md': '# Formation cycle\n\nThe cell voltage plateau was 4.2 V during the formation cycle.\n\nCells were rested for two hours.\n',
+            'packing_list.md': '# Packing list\n\nSpare gaskets are kept in bin seven.\n',
+        }
+        b_files = {
+            'greenhouse.md': '# Germination trial\n\nThe nutrient reservoir temperature was held at 19 C during germination.\n\nTrays were rinsed every evening.\n',
+            'calendar.md': '# Calendar\n\nSeed delivery arrives in February.\n',
+        }
+        pa, liba = make_case(self.tmp / 'lib_a', a_files, {'case_id': 'lib-a', 'library': 'library',
+                              'questions': [{'id': 'q1', 'question': 'What was the cell voltage plateau during the formation cycle?'}]})
+        pb, libb = make_case(self.tmp / 'lib_b', b_files, {'case_id': 'lib-b', 'library': 'library',
+                              'questions': [{'id': 'q1', 'question': 'What was the nutrient reservoir temperature during germination?'}]})
+        outa = self.tmp / 'outa'
+        outb = self.tmp / 'outb'
+        cpa = run_lq(['run', pa, '--out', outa])
+        cpb = run_lq(['run', pb, '--out', outb])
+        self.assertEqual(cpa.returncode, 0, cpa.stderr[-600:])
+        self.assertEqual(cpb.returncode, 0, cpb.stderr[-600:])
+        ta = (outa / 'result.json').read_text('utf8')
+        tb = (outb / 'result.json').read_text('utf8')
+        ra = json.loads(ta)
+        rb = json.loads(tb)
+        self.assertTrue(ra['run_log']['verify']['ok'], ra['run_log']['verify'].get('errors'))
+        self.assertTrue(rb['run_log']['verify']['ok'], rb['run_log']['verify'].get('errors'))
+        self.assertEqual(ra['case_id'], 'lib-a')
+        self.assertEqual(rb['case_id'], 'lib-b')
+        qa = ra['questions'][0]
+        qb = rb['questions'][0]
+        self.assertEqual(qa['status'], 'answered')
+        self.assertEqual(qb['status'], 'answered')
+        self.assertIn('4.2 V', qa['answer'])
+        self.assertNotIn('19 C', qa['answer'])
+        self.assertIn('19 C', qb['answer'])
+        self.assertNotIn('4.2 V', qb['answer'])
+        self.assertNotEqual(qa['answer'], qb['answer'])
+        self.assertEqual([c['file'] for c in ra['citations']], ['battery_notes.md'])
+        self.assertEqual([c['file'] for c in rb['citations']], ['greenhouse.md'])
+        self.assertEqual(ra['index']['indexed_files_count'], 2)
+        self.assertEqual(rb['index']['indexed_files_count'], 2)
+        self.assertEqual(sorted(x['file'] for x in ra['index']['indexed_files']), ['battery_notes.md', 'packing_list.md'])
+        self.assertEqual(sorted(x['file'] for x in rb['index']['indexed_files']), ['calendar.md', 'greenhouse.md'])
+        self.assertEqual(ra['metadata']['field_names'], [])
+        self.assertEqual(rb['metadata']['field_names'], [])
+        self.assertNotEqual(ra['summary'], rb['summary'])
+        self.assertEqual(ra['summary']['citations'], 1)
+        self.assertEqual(rb['summary']['citations'], 1)
+        ha = ra['search_results']['entries'][0]['hits'][0]
+        hb = rb['search_results']['entries'][0]['hits'][0]
+        self.assertIn('4.2 V', ha['quote'])
+        self.assertIn('19 C', hb['quote'])
+        self.assertNotIn('greenhouse', ta)
+        self.assertNotIn('battery', tb)
+        self.assertNotIn('nutrient', ta)
+        self.assertNotIn('voltage', tb)
+        rca = (outa / 'report.md').read_text('utf8')
+        rcb = (outb / 'report.md').read_text('utf8')
+        self.assertIn('lib-a', rca)
+        self.assertNotIn('lib-b', rca)
+        self.assertIn('lib-b', rcb)
+        self.assertNotIn('lib-a', rcb)
+
+
 if __name__ == '__main__':
     unittest.main()

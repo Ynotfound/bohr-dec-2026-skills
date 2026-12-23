@@ -6,6 +6,8 @@
 - 文件类型 kind：markdown、text、csv/tsv、json、jsonl、html、xml、docx、xlsx、pptx、pdf、image、other。
 - 元数据字段归一化：title、authors、year、date、version、status、doc_id/doc_group、alias_of、supersedes、superseded_by、tags、source、notes 等。优先级：清单条目 > 侧车 metadata.json > 文档内嵌（YAML front matter / `Key: value` 头部 / Office 属性）> 文件名。
 - 权限：来自清单 `permissions`/`restricted` 或元数据 `restricted`/`readable=false`/`access=restricted` 等。受限文件只做 `stat`，**不读取字节内容**：`sha256=null`、`hash_status=skipped_permission`、`permission=restricted`、`authority=unavailable`，在 `library.gaps` 中记为 `permission_restricted`。
+- 读取上限：可读非受限文件先 `stat`，大小超过 64MB（`MAX_READ_BYTES`）时不读字节：`text_status=too_large`、`hash_status=skipped_too_large`、`readable=false`，记为 `too_large` 缺口（问题/输出层映射为 `oversized_file`）。
+- 路径重映射：清单/元数据/别名/权限给出的路径按「精确匹配 → 大小写不敏感 → 唯一后缀 → 唯一基名」顺序映射到磁盘实际文件，并记录 `entry_path_resolved_*`/`metadata_path_*`/`alias_path_*`/`alias_target_*`/`permission_path_*` 警告；无法唯一匹配则保持原样并记为 `missing_file` 缺口。
 
 ## 2. 重复文件与别名
 
@@ -20,7 +22,7 @@
 - 判定顺序：
   1. 元数据 `supersedes`/`superseded_by` 显式关系；
   2. 元数据 `status`（active/current/final 等为当前；superseded/archived/old/deprecated 等为旧版；draft 为草稿）；
-  3. 行政备注（如 `Version 2.0 supersedes version 1.0`）仅在无歧义且属于同一 doc_group 时生效；
+  3. 行政备注（如 `Version 2.0 supersedes version 1.0`、`v1.0 被 v2.0 取代`、`report-v2 supersedes report-v1`）仅在无歧义且属于同一 doc_group 时生效；来源包括文档段落与 case 的 `version_notes`/`admin_notes`（输入项带 `source: version_notes`、`input_note: true`，结构项 `{newer, older, file, note}` 优先，否则解析关系句式；仅含版本语汇的备注记为 `informational`）；无文档组上下文的版本号关系仅在唯一匹配时采用；
   4. 否则同族中版本号最高的非副本文档为 active，其余为 superseded，并生成 `diffs`（段落级增删改及样例）。
 - 历史意图：问题含 previous/prior/earlier/old/original/first version/superseded/archived/旧版/历史/上一版/之前/早期/原始版本 等时，仅在 superseded/draft 文档中检索，引用标记 `historical=true`，附 `historical_version_used`；若旧版已有新版取代再附 `newer_version_exists`。旧版不存在时回退当前版并记录 `no_historical_version_found`。
 - 显式版本：问题含 `v1`、`version 2.0`、`ver 3` 等时按版本号过滤；无匹配则 `insufficient` + `version_not_found`。
@@ -35,6 +37,7 @@
 | encrypted_pdf | PDF 含 /Encrypt | medium；命中问题时 high |
 | empty_file | 文本为空 | medium |
 | unreadable_file | 读取/解析失败或不支持格式 | medium |
+| too_large | 文件超过 64MB 读取上限，未读内容（输出层映射为 oversized_file） | medium |
 
 PDF 抽取顺序：系统 `pdftotext`（若可用）→ 同名 `.txt`/`.ocr.txt`/`.pdf.txt` → 内置流文本扫描（尽力而为，并提示需人工核对）。
 
@@ -54,10 +57,32 @@ PDF 抽取顺序：系统 `pdftotext`（若可用）→ 同名 `.txt`/`.ocr.txt`
 ## 6. 不确定项代码
 
 - 问题级：insufficient_evidence、partial_coverage、evidence_conflict、historical_version_used、newer_version_exists、no_historical_version_found、version_not_found、permission_restricted、scanned_no_text、encrypted_pdf、missing_file、empty_file、unreadable_file、scope_not_found、empty_library、question_processing_error。
-- 运行级：contract_field_unfilled、self_verify_failed、scan_warning。
+- 运行级：contract_field_unfilled、operation_request_limited、empty_library、self_verify_failed、scan_warning。
+- 检索/空问题：empty_query（检索请求为空文本）、empty_question（空问题，问题级附 empty_query 与 insufficient_evidence）、no_search_hits（检索请求无命中）、historical_version_used、no_historical_version_found。
+- 操作请求：不新增问题级代码；被拒绝/不支持的操作在 `operation_requests[]` 中标 `refused`/`unsupported`，并追加运行级 `operation_request_limited`。
 - 每项含 `code`/`level`（low|medium|high）/`message`，可选 `file`、`question_id`、`overlap_terms`、`missing_terms`、`conflicts`。
 
 ## 7. 输出卫生
 
 - `result.json` 只写相对路径（资料库根记为 `.`），不写本机绝对路径、时间戳或随机数；同一输入重复运行应得到字节一致的结果。
 - 受限文件的内容永不出现在 result.json、report.md、日志或引用中。
+- 回答文本内联引用：`answered`/`partial`/`conflict` 的每个证据句后附 `[cNNN]`（可与多条引用并列 `[c001, c002]`），`verify` 对缺失标记给出 `answer_missing_citation_marker` 警告。
+
+## 8. 边界情形确定性规则
+
+- 空问题：`status=insufficient`，`confidence=0.0`，无 claim 与引用，`uncertainties` 含 `empty_query`（high）与 `insufficient_evidence`（high），`search_log.mode=empty_question`，`missing_evidence` 列出已登记但不可检索的缺口文档（最多 5 个）。
+- 空检索请求：`search_results` 中该请求 `mode=empty_query`、`status=no_match`、`hit_count=0`，附 `empty_query` 不确定项。
+- 无匹配：问题 `insufficient` 并在 `answer` 中写明缺失查询词、仍需核查的文档（`Documents that still need checking ...` / `仍需核查的文档…`）与低于阈值的弱候选段落；`missing_evidence` 给出同样信息的结构化版本。
+- 多文档冲突：`conflict`，双方引用都保留并在 `claims[].stance=conflicting` 标注，`answer` 末尾附全部 `[cNNN]`，附 `evidence_conflict`。
+- 超长文档：见 §1 读取上限，登记 `too_large`/`oversized_file` 缺口，不参与检索，问题涉及时按缺口联动给出不确定项。
+- 操作请求：变更类（delete/remove/purge/overwrite/move/rename/edit 等）一律 `refused`；可映射到只读步骤的记 `performed`；其余记 `unsupported`；输入资料库始终只读。
+
+## 9. 派生章节
+
+- `summary`：问题状态计数、引用总数与逐字子串引用数、文件/可检索/权威/受限计数、重复/别名/版本族/行政备注/缺口/警告计数、文件类型分布。
+- `metadata`：`fields[]`（每字段出现文件数与样例值）、`field_names[]`、`by_file{}`、`sources[]`、`admin_version_notes[]`。
+- `permissions`：`policy=restricted_sources_are_never_read`、`restricted_files[]`、`unreadable_files[]`、`by_file{}`、`counts{}`。
+- `index`：`query_mode`、`indexed_files[]`（含 sha256/authority/version_state/version/doc_group/paragraphs）、`excluded_files[]`（含 reason）、计数、词表规模、字段列表与阈值。
+- `search_results`：`source`（search_requests | questions）、`requested`、`entries[]`、`counts{requests, with_hits, no_match, total_hits}`；每个命中均可用 `verify` 重新抽取核对。
+- `recovery`：`actions[]`（deduplicate/redirect_alias/record_gap/record_failure/abstain/report_conflict/partial_answer_with_caveat/report_unfulfilled_request 等，状态 auto_recovered | recorded | open）、`counts{}`、`unresolved[]`（source_gap、alias_unresolved、version_ambiguity、insufficient_evidence、evidence_conflict 等）。
+- `operation_requests`：每个请求的 `id`、`requested_action`、`target`、`mapped_step`、`status`（performed | refused | unsupported）、`detail`。

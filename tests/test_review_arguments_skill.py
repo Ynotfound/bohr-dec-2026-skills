@@ -1,0 +1,396 @@
+"""Unit tests for the review-arguments skill (offline, deterministic).
+
+Run from the repository root:
+    python -B -m unittest discover -s tests -p "test_review_arguments_skill.py" -v
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SKILL = ROOT / 'skills' / 'review-arguments'
+SCRIPTS = SKILL / 'scripts'
+ASSETS = SKILL / 'assets'
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+import ra_core as core  # noqa: E402
+import ra_rules as rules  # noqa: E402
+
+
+def write_case(td, payload, name='case.json'):
+    p = Path(td) / name
+    p.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf8')
+    return p
+
+
+def run_payload(payload):
+    with tempfile.TemporaryDirectory() as td:
+        p = write_case(td, payload)
+        case = core.load_case(p)
+        res = rules.review_case(case)
+        ver = rules.verify_result(case, res)
+        return case, res, ver
+
+
+def run_cli(*args):
+    env = dict(os.environ)
+    env['PYTHONDONTWRITEBYTECODE'] = '1'
+    return subprocess.run([sys.executable, '-B', '-X', 'utf8', str(SCRIPTS / 'review_arguments.py'), *args],
+                          capture_output=True, text=True, env=env)
+
+
+def rules_of(res):
+    return sorted(f['rule'] for f in res['findings'])
+
+
+class SkillSurfaceTests(unittest.TestCase):
+    def test_frontmatter_and_required_files(self):
+        skill_md = (SKILL / 'SKILL.md').read_text('utf8')
+        self.assertTrue(skill_md.startswith('---\n'))
+        fm = skill_md.split('---', 2)[1]
+        self.assertIn('name: review-arguments', fm)
+        self.assertIn('description:', fm)
+        self.assertIn('论文', fm)
+        self.assertIn('Use for reviewing argumentation', fm)
+        for rel in ('references/rules.md', 'references/contract.md', 'scripts/ra_core.py', 'scripts/ra_rules.py',
+                    'scripts/review_arguments.py', 'assets/sample_case.json', 'assets/sample_edge.json',
+                    'SUBMISSION.md', 'GITHUB_URL.txt', 'LICENSE.txt'):
+            self.assertTrue((SKILL / rel).is_file(), rel)
+        sub = (SKILL / 'SUBMISSION.md').read_text('utf8')
+        for head in ('## 好任务', '## 好作品', '## 好效果'):
+            self.assertIn(head, sub)
+        url_lines = (SKILL / 'GITHUB_URL.txt').read_text('utf8').splitlines()
+        self.assertEqual(url_lines[0], 'https://github.com/Ynotfound/bohr-dec-2026-skills/tree/main/skills/review-arguments')
+        self.assertEqual(url_lines[1], 'SKILL.md')
+        lic = (SKILL / 'LICENSE.txt').read_text('utf8')
+        self.assertIn('MIT License', lic)
+        self.assertIn('Copyright (c) 2026 Ynotfound', lic)
+
+    def test_no_binary_or_cache_files_in_skill(self):
+        files = [p for p in SKILL.rglob('*') if p.is_file()]
+        self.assertTrue(2 <= len(files) <= 50)
+        for p in files:
+            self.assertNotIn('__pycache__', p.parts)
+            self.assertNotIn(p.suffix.lower(), {'.pyc', '.pyo', '.jsonl', '.png', '.pdf', '.zip'})
+            self.assertLessEqual(p.stat().st_size, 500 * 1024)
+
+
+class SampleCaseTests(unittest.TestCase):
+    def setUp(self):
+        self.case = core.load_case(ASSETS / 'sample_case.json')
+        self.res = rules.review_case(self.case)
+        self.ver = rules.verify_result(self.case, self.res)
+
+    def test_sample_case_rules_and_severities(self):
+        self.assertTrue(self.case['ok'], self.case.get('error'))
+        self.assertEqual(self.res['status'], 'issues')
+        self.assertEqual(len(self.res['findings']), 12)
+        self.assertEqual(set(rules_of(self.res)), {'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10'})
+        self.assertEqual(self.res['summary']['by_severity'],
+                         {'critical': 4, 'major': 3, 'minor': 3, 'needs_review': 2})
+        self.assertTrue(self.ver['ok'], self.ver['errors'])
+
+    def test_sample_case_labels_match_all(self):
+        raw = json.loads((ASSETS / 'sample_case.json').read_text('utf8'))
+        labels = raw['_labels']
+        parsed = core.analyze_text(self.case['text'])
+        naive = rules.baseline_findings(parsed)
+        cmp = rules.compare_table(labels, self.res['findings'], naive)
+        self.assertEqual(cmp['method']['recall'], 1.0)
+        self.assertEqual(cmp['method']['precision'], 1.0)
+        self.assertEqual(cmp['method']['location_exact'], 1.0)
+        self.assertEqual(cmp['method']['actionable_suggestion'], 1.0)
+        self.assertEqual(cmp['baseline']['location_exact'], 0.0)
+        self.assertEqual(cmp['baseline']['actionable_suggestion'], 0.0)
+        self.assertLess(cmp['baseline']['precision'], 1.0)
+
+    def test_sample_case_quotes_offsets_and_report(self):
+        text = self.case['text']
+        for i, f in enumerate(self.res['findings'], 1):
+            self.assertEqual(f['id'], 'F%02d' % i)
+            self.assertEqual(text[f['location']['char_start']:f['location']['char_end']], f['quote'])
+            self.assertEqual(text.find(f['quote']), f['location']['char_start'])
+            self.assertGreater(len(f['suggestion']), 20)
+        self.assertTrue(self.res['verification']['quotes_verified'])
+        md = rules.report_md(self.res)
+        for f in self.res['findings']:
+            self.assertIn(f['id'], md)
+        self.assertIn('## Needs review (2)', md)
+
+    def test_sample_case_contract_fields_preserved(self):
+        cf = self.res['contract_fields']
+        for field in ('case_id', 'status', 'summary', 'findings', 'evidence', 'needs_review',
+                      'unchecked', 'uncertainties', 'verification', 'report'):
+            self.assertIn(field, cf)
+            self.assertIsNotNone(cf[field], field)
+        self.assertEqual(self.res['case_id'], 'sample-argument-review-001')
+        self.assertIn('Review report for case sample-argument-review-001', cf['report'])
+
+    def test_sample_case_guards_prevent_false_positives(self):
+        guards = {g['guard'] for g in self.res['guards']}
+        self.assertIn('hypothesis', guards)
+        self.assertIn('cited_claim', guards)
+        self.assertFalse(any('hypothesize' in f['quote'] for f in self.res['findings']))
+        supported = [f for f in self.res['findings'] if 'Prior work has shown' in f['quote']]
+        self.assertEqual(supported, [])
+        unresolved = [f for f in self.res['findings'] if f['rule'] == 'R2' and f['severity'] == 'needs_review']
+        self.assertEqual(len(unresolved), 1)
+        self.assertIn('[4]', unresolved[0]['quote'])
+
+    def test_edge_sample_clean_pass(self):
+        case = core.load_case(ASSETS / 'sample_edge.json')
+        res = rules.review_case(case)
+        ver = rules.verify_result(case, res)
+        self.assertEqual(res['findings'], [])
+        self.assertEqual(res['status'], 'pass')
+        self.assertTrue(ver['ok'], ver['errors'])
+        self.assertGreaterEqual(len(res['guards']), 2)
+
+    def test_verification_is_deterministic_across_runs(self):
+        a = rules.review_case(core.load_case(ASSETS / 'sample_case.json'))
+        b = rules.review_case(core.load_case(ASSETS / 'sample_case.json'))
+        self.assertEqual(json.dumps(a, ensure_ascii=False, sort_keys=True),
+                         json.dumps(b, ensure_ascii=False, sort_keys=True))
+
+
+class VerifyTamperTests(unittest.TestCase):
+    def _sample(self):
+        case = core.load_case(ASSETS / 'sample_case.json')
+        return case, json.loads(json.dumps(rules.review_case(case)))
+
+    def test_tampered_quote_detected(self):
+        case, res = self._sample()
+        res['findings'][0]['quote'] = res['findings'][0]['quote'].replace('prove', 'suggest')
+        rep = rules.verify_result(case, res)
+        self.assertFalse(rep['ok'])
+        self.assertTrue(any('quotes_locations_suggestions' in e for e in rep['errors']))
+
+    def test_missing_case_id_and_contract_field_detected(self):
+        case, res = self._sample()
+        res['case_id'] = 'wrong-id'
+        rep = rules.verify_result(case, res)
+        self.assertFalse(rep['ok'])
+        self.assertTrue(any(e.startswith('case_id') for e in rep['errors']))
+        case, res = self._sample()
+        res.pop('findings')
+        res['contract_fields'].pop('findings')
+        rep = rules.verify_result(case, res)
+        self.assertFalse(rep['ok'])
+
+    def test_bad_severity_and_generic_suggestion_detected(self):
+        case, res = self._sample()
+        res['findings'][0]['severity'] = 'medium'
+        res['findings'][0]['suggestion'] = '建议补充论证'
+        rep = rules.verify_result(case, res)
+        self.assertFalse(rep['ok'])
+        joined = ' | '.join(rep['errors'])
+        self.assertIn('bad severity', joined)
+        self.assertIn('generic', joined)
+
+    def test_recompute_mismatch_detected(self):
+        case, res = self._sample()
+        res['findings'] = [f for f in res['findings'] if f['rule'] != 'R10']
+        res['summary']['findings_total'] = len(res['findings'])
+        res['summary']['by_severity']['needs_review'] -= 1
+        rep = rules.verify_result(case, res)
+        self.assertFalse(rep['ok'])
+        self.assertIn('deterministic_recompute', [c['name'] for c in rep['checks'] if not c['ok']])
+
+
+class InputHandlingTests(unittest.TestCase):
+    def test_invalid_json_empty_binary_and_missing_manuscript(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / 'bad.json'
+            p.write_text('{not json', encoding='utf8')
+            case = core.load_case(p)
+            self.assertFalse(case['ok'])
+            self.assertIn('invalid JSON', case['error'])
+            res = rules.review_case(case)
+            self.assertEqual(res['status'], 'incomplete')
+            self.assertTrue(rules.verify_result(case, res)['ok'])
+            p2 = Path(td) / 'empty.json'
+            p2.write_text('', encoding='utf8')
+            self.assertIn('empty', core.load_case(p2)['error'])
+            p3 = Path(td) / 'bin.json'
+            p3.write_bytes(b'\xff\xfe\x00\x01')
+            self.assertIn('UTF-8', core.load_case(p3)['error'])
+            p4 = Path(td) / 'nomanu.json'
+            p4.write_text(json.dumps({'case_id': 'x'}), encoding='utf8')
+            self.assertIn('no manuscript text', core.load_case(p4)['error'])
+            p5 = Path(td) / 'missing.json'
+            self.assertIn('cannot read input file', core.load_case(p5)['error'])
+
+    def test_missing_manuscript_keeps_contract_fields(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = write_case(td, {'case_id': 'bad-1', 'output_contract': {'required_fields': ['case_id', 'findings', 'status']}})
+            case = core.load_case(p)
+            res = rules.review_case(case)
+            self.assertEqual(res['status'], 'incomplete')
+            self.assertEqual(res['case_id'], 'bad-1')
+            self.assertEqual(res['contract_fields']['findings'], [])
+            self.assertEqual(res['findings'], [])
+            ver = rules.verify_result(case, res)
+            self.assertTrue(ver['ok'], ver['errors'])
+
+    def test_alias_fields_and_unknown_contract_field(self):
+        payload = {
+            'paper': {'title': 'T', 'sections': [
+                {'heading': 'Abstract', 'text': 'We show that X increases Y.'},
+                {'heading': 'Methods', 'text': 'This was a cross-sectional survey of 30 adults.'},
+                {'heading': 'Results', 'text': 'Y increased by 5% (p = 0.02).'},
+                {'heading': 'Discussion', 'text': 'X may be associated with Y.'}]},
+            'contract': ['findings', 'status', 'novel_field'],
+        }
+        case, res, ver = run_payload(payload)
+        self.assertTrue(case['ok'])
+        self.assertEqual(res['case_id'], 'case')
+        self.assertTrue(res['uncertainties'])
+        self.assertIn('novel_field', res['contract_fields'])
+        self.assertIsNone(res['contract_fields']['novel_field'])
+        self.assertTrue(any(u['item'] == 'contract_field:novel_field' for u in res['uncertainties']))
+        self.assertTrue(ver['ok'], ver['errors'])
+
+    def test_materials_directory_loading(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'materials').mkdir()
+            (root / 'materials' / 'paper.txt').write_text(
+                '### Abstract\n\nPrior work has shown that X causes Y [1].\n\n### Methods\n\nA cross-sectional survey of 40 adults.\n',
+                encoding='utf8')
+            (root / 'materials' / 'refs.txt').write_text('X has no relationship with Y in a study of 12 mice.\n', encoding='utf8')
+            p = root / 'case.json'
+            p.write_text(json.dumps({'case_id': 'mat-1'}), encoding='utf8')
+            case = core.load_case(p)
+            res = rules.review_case(case)
+            self.assertTrue(case['ok'])
+            self.assertEqual(len(case['materials']), 2)
+            self.assertEqual(res['case_id'], 'mat-1')
+            self.assertTrue(any(f['rule'] == 'R2' for f in res['findings']))
+
+    def test_chinese_manuscript_rules(self):
+        text = ('### 摘要\n\n我们证明正念训练导致考试焦虑永久下降。\n\n### 引言\n\n本研究旨在研究睡眠时长对记忆巩固的影响。\n\n'
+                '### 方法\n\n本研究采用横断面问卷调查，共调查 80 名参与者。\n\n### 结果\n\n睡眠时长与记忆巩固呈负相关（r = -0.35）。\n\n'
+                '### 讨论\n\n咖啡因摄入导致记忆巩固改善。\n\n### 结论\n\n结果证实睡眠时长是记忆巩固的主要决定因素。\n')
+        case, res, ver = run_payload({'case_id': 'zh-1', 'manuscript': text})
+        self.assertTrue(case['ok'])
+        rs = rules_of(res)
+        self.assertIn('R1', rs)
+        self.assertIn('R6', rs)
+        self.assertIn('R9', rs)
+        crit = [f for f in res['findings'] if f['rule'] == 'R1' and f['severity'] == 'critical']
+        self.assertTrue(crit)
+        self.assertTrue(ver['ok'], ver['errors'])
+
+    def test_missing_methods_unchecked_and_unknown_design(self):
+        case, res, ver = run_payload({'case_id': 'm-1', 'manuscript': '### Abstract\n\nWe prove that X causes Y.'})
+        items = {u['item'] for u in res['unchecked']}
+        self.assertIn('section:methods', items)
+        self.assertIn('section:results', items)
+        self.assertIn('references', items)
+        self.assertEqual(res['verification']['design'], 'unknown')
+        self.assertTrue(any(f['rule'] == 'R1' for f in res['findings']))
+        self.assertTrue(ver['ok'], ver['errors'])
+
+    def test_direction_mismatch_synthetic(self):
+        text = ('### Abstract\n\nVitamin D increased bone density.\n\n### Methods\n\nA cross-sectional survey of 50 adults.\n\n'
+                '### Results\n\nBone density decreased with vitamin D (r = -0.3).\n\n### Discussion\n\nVitamin D may be associated with bone density.\n\n'
+                '### Conclusion\n\nThese findings suggest a role of vitamin D.\n')
+        case, res, ver = run_payload({'case_id': 'dir-1', 'manuscript': text})
+        r5 = [f for f in res['findings'] if f['rule'] == 'R5']
+        self.assertEqual(len(r5), 1)
+        self.assertEqual(r5[0]['severity'], 'critical')
+        self.assertIn('increased bone density', r5[0]['quote'])
+        self.assertTrue(ver['ok'], ver['errors'])
+
+    def test_guard_sentences_not_flagged(self):
+        text = ('### Abstract\n\nWe hypothesize that X causes Y.\n\n### Methods\n\nA cross-sectional survey of 20 adults.\n\n'
+                '### Results\n\nThe control group showed that X causes Y.\n\n### Discussion\n\nAssuming the model holds, X causes Y in our data.\n\n'
+                '### Conclusion\n\nThese findings suggest an association between X and Y.\n')
+        case, res, ver = run_payload({'case_id': 'g-1', 'manuscript': text})
+        guards = {g['guard'] for g in res['guards']}
+        self.assertIn('hypothesis', guards)
+        self.assertIn('control', guards)
+        self.assertFalse(any(f['rule'] in ('R1', 'R6') for f in res['findings']))
+        self.assertEqual(res['status'], 'pass')
+        self.assertTrue(ver['ok'], ver['errors'])
+
+    def test_cited_claim_without_references_is_needs_review(self):
+        text = ('### Abstract\n\nWe show that X is associated with Y.\n\n### Methods\n\nA cross-sectional survey of 20 adults.\n\n'
+                '### Results\n\nPrevious studies have shown that X causes Y [7].\n\n### Discussion\n\nX may be associated with Y.\n')
+        case, res, ver = run_payload({'case_id': 'c-1', 'manuscript': text})
+        r2 = [f for f in res['findings'] if f['rule'] == 'R2']
+        self.assertEqual(len(r2), 1)
+        self.assertEqual(r2[0]['severity'], 'needs_review')
+        self.assertTrue(any(n.get('finding_id') == r2[0]['id'] for n in res['needs_review']))
+        self.assertEqual(res['status'], 'partial')
+        self.assertTrue(ver['ok'], ver['errors'])
+
+    def test_baseline_is_naive(self):
+        case = core.load_case(ASSETS / 'sample_case.json')
+        naive = rules.baseline_findings(core.analyze_text(case['text']))
+        self.assertEqual(len(naive), 13)
+        self.assertTrue(all(f['severity'] == 'medium' for f in naive))
+        self.assertTrue(all('sentence_index' not in f['location'] for f in naive))
+        self.assertTrue(all('建议补充论证' in f['suggestion'] for f in naive))
+
+
+class CliTests(unittest.TestCase):
+    def test_cli_inspect_run_verify_and_determinism(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / 'out'
+            r = run_cli('inspect', str(ASSETS / 'sample_case.json'))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            info = json.loads(r.stdout)
+            self.assertTrue(info['ok'])
+            self.assertGreater(info['claims'], 0)
+            r = run_cli('run', str(ASSETS / 'sample_case.json'), '--out', str(out))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            for name in ('result.json', 'report.md', 'audit.json'):
+                self.assertTrue((out / name).is_file(), name)
+            r = run_cli('verify', str(ASSETS / 'sample_case.json'), str(out / 'result.json'))
+            self.assertEqual(r.returncode, 0, r.stdout[-500:])
+            self.assertTrue(json.loads(r.stdout)['ok'])
+            out2 = Path(td) / 'out2'
+            run_cli('run', str(ASSETS / 'sample_case.json'), '--out', str(out2))
+            self.assertEqual((out / 'result.json').read_bytes(), (out2 / 'result.json').read_bytes())
+            self.assertEqual((out / 'report.md').read_bytes(), (out2 / 'report.md').read_bytes())
+
+    def test_cli_error_codes_and_tampered_result(self):
+        with tempfile.TemporaryDirectory() as td:
+            bad = Path(td) / 'bad.json'
+            bad.write_text('{oops', encoding='utf8')
+            self.assertEqual(run_cli('inspect', str(bad)).returncode, 2)
+            r = run_cli('run', str(bad), '--out', str(Path(td) / 'o'))
+            self.assertEqual(r.returncode, 2)
+            self.assertEqual(json.loads((Path(td) / 'o' / 'result.json').read_text('utf8'))['status'], 'incomplete')
+            self.assertEqual(run_cli('verify', str(ASSETS / 'sample_case.json'), str(Path(td) / 'missing.json')).returncode, 2)
+            out = Path(td) / 'o2'
+            run_cli('run', str(ASSETS / 'sample_case.json'), '--out', str(out))
+            res = json.loads((out / 'result.json').read_text('utf8'))
+            res['findings'][0]['quote'] = 'fabricated quote not in paper'
+            (out / 'tampered.json').write_text(json.dumps(res, ensure_ascii=False), encoding='utf8')
+            self.assertEqual(run_cli('verify', str(ASSETS / 'sample_case.json'), str(out / 'tampered.json')).returncode, 1)
+
+    def test_cli_demo_and_compare(self):
+        with tempfile.TemporaryDirectory() as td:
+            r = run_cli('demo', td, '--assets', str(ASSETS))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn('verified=True', r.stdout)
+            for name in ('sample_case.result.json', 'sample_edge.result.json', 'compare.json',
+                         'demo.txt', 'naive.result.json', 'sample_case.report.md'):
+                self.assertTrue((Path(td) / name).is_file(), name)
+            cmp = json.loads((Path(td) / 'compare.json').read_text('utf8'))
+            self.assertEqual(cmp['method']['recall'], 1.0)
+            self.assertEqual(cmp['method']['precision'], 1.0)
+            self.assertEqual(cmp['baseline']['location_exact'], 0.0)
+            edge = json.loads((Path(td) / 'sample_edge.result.json').read_text('utf8'))
+            self.assertEqual(edge['status'], 'pass')
+
+
+if __name__ == '__main__':
+    unittest.main()

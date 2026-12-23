@@ -1,0 +1,4 @@
+interface:
+  display_name: "Review Arguments"
+  short_description: "Review paper arguments and cross-section consistency with evidence"
+  default_prompt: "Use $review-arguments to audit this paper's claims, evidence strength, citations and cross-section consistency, and return quote-level findings with severity and actionable revisions."

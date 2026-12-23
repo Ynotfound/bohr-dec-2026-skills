@@ -1,0 +1,8 @@
+{
+  "case_id": "sample-argument-review-edge-002",
+  "_note": "Fictional synthetic clean-control example for self-testing only; all sentences are invented.",
+  "manuscript": "### Abstract\n\nWe hypothesized that the intervention would reduce stress in nurses.\n\n### Introduction\n\nThis study examines the effect of a brief digital intervention on stress over four weeks.\n\n### Methods\n\nWe conducted a randomized controlled trial of a brief digital intervention with 60 participants (n = 60) assigned to an intervention group or a control group.\nStress was measured at baseline and after four weeks using a validated scale.\n\n### Results\n\nThe intervention group showed lower stress than the control group after four weeks.\n\n### Discussion\n\nThese results suggest that the digital intervention may be associated with lower stress.\n\n### Conclusion\n\nThese findings support a modest, time-limited effect in this sample.\n",
+  "references": [],
+  "output_contract": {"required_fields": ["case_id", "status", "findings", "uncertainties"]},
+  "_labels": []
+}

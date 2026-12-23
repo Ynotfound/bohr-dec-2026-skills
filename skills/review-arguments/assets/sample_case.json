@@ -1,0 +1,25 @@
+{
+  "case_id": "sample-argument-review-001",
+  "_note": "Fictional synthetic manuscript and labels created for self-testing only; not a real paper and not an official case.",
+  "manuscript": "### Abstract\n\nWe prove that mindfulness training causes a permanent reduction in exam anxiety [2].\nIn a cross-sectional survey of 96 participants, sleep duration and exam anxiety were measured.\nSleep duration was positively associated with memory consolidation scores.\nMindfulness training was more effective for anxiety reduction.\nMindfulness training reduced anxiety by 37%.\n\n### Introduction\n\nThis study aims to examine the effect of sleep duration on memory consolidation and the role of caffeine intake on exam anxiety.\nPrior work has shown that sleep duration is associated with memory consolidation [1].\nPrevious studies have reported that caffeine eliminates exam anxiety entirely [3].\nIt has been shown that blue light disrupts memory consolidation [4].\nWe hypothesize that caffeine eliminates exam anxiety in students.\n\n### Methods\n\nWe conducted a cross-sectional online survey of 120 participants (n = 120).\nParticipants reported sleep duration and completed a memory consolidation task and an exam anxiety scale.\n\n### Results\n\nMemory consolidation scores were negatively associated with sleep duration (r = -0.41).\nWomen reported significantly greater anxiety than men.\nThe memory consolidation task took 20 minutes.\n\n### Discussion\n\nCaffeine intake drives the improvement in memory consolidation observed in our data.\nThese findings suggest that sleep duration may be associated with memory consolidation.\n\n### Conclusion\n\nThese results confirm that sleep duration is the primary determinant of memory consolidation.\n",
+  "references": [
+    {"id": "1", "text": "Sleep duration is associated with memory consolidation in university students."},
+    {"id": "2", "text": "Mindfulness training and exam anxiety: a pilot study of 30 students."},
+    {"id": "3", "text": "A randomized trial in 30 adults found that moderate coffee intake changed alertness scores slightly."}
+  ],
+  "output_contract": {"required_fields": ["case_id", "status", "summary", "findings", "evidence", "needs_review", "unchecked", "uncertainties", "verification", "report"]},
+  "_labels": [
+    {"label": "L01", "rule": "R1", "contains": "We prove that mindfulness training", "severity": "critical"},
+    {"label": "L02", "rule": "R4", "contains": "96 participants", "severity": "critical"},
+    {"label": "L03", "rule": "R5", "contains": "positively associated", "severity": "critical"},
+    {"label": "L04", "rule": "R7", "contains": "more effective for anxiety", "severity": "minor"},
+    {"label": "L05", "rule": "R10", "contains": "reduced anxiety by 37%", "severity": "needs_review"},
+    {"label": "L06", "rule": "R3", "contains": "This study aims to examine", "severity": "major"},
+    {"label": "L07", "rule": "R2", "contains": "caffeine eliminates exam anxiety entirely [3]", "severity": "major"},
+    {"label": "L08", "rule": "R2", "contains": "blue light disrupts memory consolidation [4]", "severity": "needs_review"},
+    {"label": "L09", "rule": "R8", "contains": "Women reported significantly greater", "severity": "minor"},
+    {"label": "L10", "rule": "R6", "contains": "Caffeine intake drives", "severity": "major"},
+    {"label": "L11", "rule": "R1", "contains": "These results confirm that sleep duration", "severity": "critical"},
+    {"label": "L12", "rule": "R9", "contains": "We prove that mindfulness training", "severity": "minor"}
+  ]
+}

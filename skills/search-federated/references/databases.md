@@ -1,6 +1,6 @@
 # 数据库与离线响应解析（databases.md）
 
-本 Skill 只处理**已导出的离线响应**（`case.json`、同目录附件或 `--no-scan` 关闭扫描），不发起任何网络请求，也不声称已做实时检索、全库覆盖或最新发表核验。版本 1.1.0 的解析层对真实 API 响应结构做了容错适配，但所有结论仍只针对输入中实际提供的记录。
+本 Skill 只处理**已导出的离线响应**（`case.json`、同目录附件或 `--no-scan` 关闭扫描），不发起任何网络请求，也不声称已做实时检索、全库覆盖或最新发表核验。版本 1.2.0 的解析层对真实 API 响应结构做了容错适配，但所有结论仍只针对输入中实际提供的记录。
 
 ## 来源名归一
 
@@ -27,12 +27,13 @@
 ## 容错结构发现
 
 - 支持多种外层包装：`sources`/`exports`/`results`/`records_by_source`/`by_source` 下的每库 `{request, response}`；嵌套 `response.message.items`、`response.resultList.result`、`response.result` 等；有 `records` 与 `status`/`error` 的块。
+- 记录外层包装字典（`metadata`/`bib`/`bibliographic`/`record`/`work`/`paper`/`item`/`document`/`attributes` 等）会先扁平化再归一，包装在其中的记录可直接解析。
 - 列表中被判定为记录的字典（`_looks_record`：可提取标题文本或字符串/字典型标识符）作为一批记录；若列表中多数成员本身还包含来源块（包装文档列表），则递归拆分，不会把整批包装文档误当记录。
 - 字典值中若多数是可识别记录（如 PubMed ESummary 以 UID 为键的 `result`），按字典记录展开；叶子字典若自身像记录且没有嵌套块，也可作为单条记录。
 - 跳过答案/评分/参考类键（`expected`/`answer`/`ground_truth`/`rubric`/`contract`/`scoring` 等），避免把评测答案当作检索结果。
 - 参考文献列表：常规键 `reference`/`citation`/`cited`/`bibliograph` 下的列表默认不当作记录（Crossref `reference` 等）；只有键名同时属于引用追踪语义（`candidate`/`chasing`/`snowball`/`forward`/`backward` 等）且不是普通记录内引用时，才作为 `reference_chasing` 来源解析。
 - 参考图：若输入显式提供 `reference_graph`/`references_graph`/`citation_graph`/`citation_network`/`reference_map`/`citation_map`/`reference_edges`/`reference_links`/`cited_by_map` 等结构（边列表或邻接表），或每条记录带引用/被引列表，则抽取为 `reference_graph` 片段并在输出中如实保留；不会联网验证引文。
-- 附件扫描（`run_case(..., scan=True)`）：读取案例同目录 JSON/JSONL/CSV/TSV（默认最多 24 个文件、单文件 500000 字节），作为补充来源块；`--no-scan` 关闭。
+- 附件扫描（`run_case(..., scan=True)`）：读取案例同目录 JSON/JSONL/CSV/TSV（默认最多 24 个文件、单文件 500000 字节），作为补充来源块；`--no-scan` 关闭。文件名带状态语义（`reference_graph`/`citation`/`import_state`/`query`/`iteration`/`workflow`/`quality`/`audit` 等词根）的 JSON/JSONL 附件标为 `state_file=true`/`role=state_or_index_file`，不解析为记录来源（`records_detected=0`），而用于：外部引用图边 → `reference_graph`（`attached_graph_files`）；导入状态 → `coverage.global_import`/`import_scope` 与 `import_state.attached_state_files`（≤8 键标量字典）；工作流/迭代/查询日志 → `workflows`/`iterations`/`queries`（来源 `attached_state_file`，`executed=false`）。
 
 ## 状态、错误与缺口
 
@@ -51,8 +52,9 @@
 - 组织者本地增量导入（organizer-local incremental import）：
   - 识别 `import_state`/`import_state_local`/`import_status`/`importstatus`/`incremental_import`/`import_meta`/`import_info`/`import`（字符串或字典，字典最多 6 个标量键）；来源块级或案例顶层（含 `meta`/`input`/`context`/`case`）的导入状态会沿来源路径传播到 `sources[].meta.import`。
   - 若任一来源或案例顶层带导入状态：`coverage.import_scope = organizer_local_incremental`；案例顶层导入状态另记 `coverage.global_import`；`uncertainty` 增加 `organizer_local_import_scope`，`limitations` 增加“覆盖仅为组织者本地增量快照，不代表实时或全局数据库覆盖”。
+  - 附件 import_state 类状态文件（如 `import_state.json`）也会被读取：标量字段摘要写入 `coverage.global_import`，置 `organizer_local_incremental`，并在 `import_state.attached_state_files` 记录来源文件；仅代表所提供快照，不代表实时或全局覆盖。
   - 否则 `coverage.import_scope = provided_exports_only`。
-- 输入中的查询记录：`queries`/`query_log`/`queries_executed`/`executed_queries`/`search_queries`/`query_plan`（origin `case_query_log`），`iterations`/`iteration_log`/`rounds`/`query_runs`（`iteration_log`），`query_history`（`query_history`），`search_log`（`search_log`），`steps`/`query_workflow`（`workflow_log`）；以及来源块元数据中的查询文本（`source_block_query`）。每条可带 `filters`/`page`/`offset`/`cursor`/`iteration`/`round`/`step`/`returned_count`/`reported_total`。缺失时按研究问题生成 `derived_template_not_executed` 模板（标注未离线执行，不冒充真实检索）；`queries` 最多保留 60 条，超出记 `uncertainty.queries_truncated`。
+- 输入中的查询记录：`queries`/`query_log`/`queries_executed`/`executed_queries`/`search_queries`/`query_plan`（origin `case_query_log`），`iterations`/`iteration_log`/`rounds`/`query_runs`（`iteration_log`），`query_history`（`query_history`），`search_log`（`search_log`），`steps`/`query_workflow`（`workflow_log`）；以及来源块元数据中的查询文本（`source_block_query`）。每条可带 `filters`/`page`/`offset`/`cursor`/`iteration`/`round`/`step`/`returned_count`/`reported_total`。附件状态文件中的 `queries`/`iterations`/`query_runs`/`steps`/`query_workflow` 也会抽取（origin=`attached_query_log`/`attached_iteration_log`/`attached_workflow_log`，带 `source_file`）；被实际查询覆盖的数据库不再生成派生模板，剩余模板标 `executed=false`/`not_executed_offline`，不冒充真实检索；`queries` 最多保留 60 条，超出记 `uncertainty.queries_truncated`。
 
 ## 新增数据库/来源
 
@@ -63,5 +65,5 @@
 
 ## 版本与限制
 
-- 版本：`method.version = 1.1.0`。
-- 已知限制：来源结构为启发式发现（极深的混合包装或自定义键名可能需要回退到通用 `case_documents`）；不做实时引文/撤稿/全库覆盖核验；引用图只保留输入提供的边；报告 `reported_total` 与分页信息仅作证据提示；所有判断仅基于输入中的离线导出。
+- 版本：`method.version = 1.2.0`。
+- 已知限制：来源结构为启发式发现（极深的混合包装或自定义键名可能需要回退到通用 `case_documents`）；状态文件按文件名词根识别（自定义命名不会自动归为状态文件，可能仅作为普通附件）；不做实时引文/撤稿/全库覆盖核验；引用图只保留输入提供的边；报告 `reported_total` 与分页信息仅作证据提示；所有判断仅基于输入中的离线导出。

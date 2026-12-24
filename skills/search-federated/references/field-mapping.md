@@ -25,7 +25,7 @@
 | `url` | `url`、`URL`、`href`、`link`、`links`、`landing_page`、`html_url`、`fulltext_url`、`doi_link`、`urls`、`fullTextUrlList.fullTextUrl`、`fulltexturl` | 取首个非空 URL（≤300 字符） |
 | `keywords` | `keywords`、`keyword`、`keywordList.keyword`、`meshHeadingList.meshHeading.descriptorName`、`subject`、`subjects` | 拆分为列表、去重保序（≤20 个，每项≤80 字符） |
 
-字段提取统一走别名查找（`fv`）与未映射记录（`raw_field_names`）：输出 `provenance[field].raw_field` 记录实际命中的原始字段名；嵌套来源记为 `nested`，并在 `sources[].fields_seen` / `fields_missing_core` 给出该来源实际提供/缺少的核心字段。
+记录归一前先扁平化外层包装字典（`metadata`/`bib`/`bibliographic`/`record`/`work`/`paper`/`item`/`document`/`attributes` 等，内层已知字段优先补充）；字段提取统一走别名查找（`fv`）与未映射记录（`raw_field_names`）：输出 `provenance[field].raw_field` 记录实际命中的原始字段名；嵌套来源记为 `nested`，并在 `sources[].fields_seen` / `fields_missing_core` 给出该来源实际提供/缺少的核心字段。
 
 ## 状态语义（`field_states`）
 
@@ -47,9 +47,9 @@
 
 ## 标识符与去重
 
-- 身份字段（`method.identity_fields`）：`doi`、`pmid`、`pmcid`、`arxiv_id`。任一身份字段两侧相等且通过格式校验即判 `exact`（得分 1.0，`reasons` 例如 `doi_exact`、`pmid_exact`、`pmcid_exact`、`arxiv_id_exact`）。
-- DOI 冲突：两侧都有合法 DOI 且不同 → `class = distinct`（绝不合并，除非其他身份字段？实现中 DOI 冲突直接判 distinct，不自动合并）。
-- 其他身份字段冲突（如 PMID 不同）会作为模糊匹配的门控，得分封顶 0.50。
+- 身份字段（`method.identity_fields`）：`doi`、`pmid`、`pmcid`、`arxiv_id`，按 doi→pmid→pmcid→arxiv_id 顺序匹配。任一身份字段两侧相等且通过格式校验即判 `exact`（得分 1.0，`reasons` 例如 `doi_exact`、`pmid_exact`、`pmcid_exact`、`arxiv_id_exact`）；同时把其他身份字段冲突追加到该链接的 `reasons` 列表（多原因时链接附 `reasons`，如 `pmid_exact` + `doi_conflict`；`via` 取首个原因，pair_score 内部 `components` 记录 `doi_a`/`doi_b`），合并后的字段冲突仍保留各来源候选值。
+- DOI 冲突：仅当无任何身份字段精确匹配、且两侧都有合法 DOI 且不同 → `class = distinct`（绝不合并）；若同时存在其他身份字段精确匹配（如共享 PMID），按精确匹配合并并标注 `doi_conflict`。
+- 其他身份字段冲突（如 PMID 不同且无其他精确匹配）会作为模糊匹配的门控，得分封顶 0.50。
 - 模糊分：`score = 0.62*title + 0.20*authors + 0.13*year + 0.05*venue`（标题相似度用规范化 token 比例；作者用姓氏/姓名集合 Jaccard；年份按差值衰减；期刊/来源按 token 重合）。
 - 门控：标题相似度 `<0.5` → 封顶 0.35；年份差 `>2` → 封顶 0.35；作者 Jaccard `<0.2` → 封顶 0.55；非 DOI 身份冲突 → 封顶 0.50。
 - 阈值：`>=0.86` 自动合并；`0.62–0.86` 为 `review` 带，不合并，进入 `evidence.arbitration_queue`（保留左右证据、分数、组件、原因与建议动作，输出最多 24 条及 `arbitration_queue_total`）。

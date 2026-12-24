@@ -718,5 +718,203 @@ class RealWorldShapeTests(SkillTestBase):
         self.assertEqual(res['evidence']['arbitration_queue_total'], 0)
 
 
+def _state_case_obj():
+    return {
+        'case_id': 'state-1',
+        'research_question': 'critical care readmission prediction',
+        'workflows': {
+            'query_workflow': {'queries': [{'database': 'crossref', 'query': 'critical care readmission prediction', 'returned_count': 1}]},
+            'iteration_workflow': {'iterations': [{'iteration': 1, 'database': 'crossref', 'query': 'critical care readmission', 'returned_count': 1}, {'iteration': 2, 'database': 'pubmed', 'query': 'readmission prediction models', 'returned_count': 1}]},
+            'reference_workflow': {'screening': 'title then abstract', 'reviewers': 2},
+            'quality_workflow': {'checks': ['prisma', 'dedupe']},
+        },
+        'sources': {
+            'crossref': {'items': [crossref_rec(doi='10.1000/st.1', title='Critical care readmission prediction models', authors=[{'given': 'Ana', 'family': 'Silva'}], journal='Critical Care')]},
+            'pubmed': {'records': [pubmed_rec(pmid='33990002', doi='10.1000/st.2', title='Critical care readmission risk scores', authors='Kim H', journal='Crit Care Res')]},
+        },
+    }
+
+
+def _write_state_bundle(d):
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / 'case.json'
+    p.write_text(json.dumps(_state_case_obj(), ensure_ascii=False), encoding='utf-8')
+    (d / 'reference_graph.json').write_text(json.dumps({'edges': [{'from': '10.1000/st.1', 'to': '10.1000/st.2'}]}), encoding='utf-8')
+    (d / 'import_state.json').write_text(json.dumps({'mode': 'incremental', 'scope': 'organizer_local', 'batch': 2}), encoding='utf-8')
+    return p
+
+
+class StateFilesAndQualityTests(SkillTestBase):
+    def test_attached_state_files_consumed(self):
+        cp = _write_state_bundle(self.tmp / 'state1')
+        res = fs_core.run_case(json.loads(cp.read_text(encoding='utf-8')), str(cp), None, True)
+        s = res['summary']
+        self.assertEqual((s['total_raw_records'], s['total_parsed'], s['total_merged']), (2, 2, 2))
+        self.assertEqual([x['name'] for x in res['sources']], ['crossref', 'pubmed'])
+        att = {a['file']: a for a in res['input_scan']['attached_files']}
+        for fn in ('reference_graph.json', 'import_state.json'):
+            self.assertTrue(att[fn].get('state_file'))
+            self.assertEqual(att[fn].get('role'), 'state_or_index_file')
+            self.assertEqual(att[fn].get('records_detected'), 0)
+        rg = res['reference_graph']
+        self.assertTrue(rg['detected'])
+        self.assertEqual(rg['origin'], 'explicit_graph_sections')
+        self.assertEqual(rg['attached_graph_files'], ['reference_graph.json'])
+        self.assertEqual(rg['resolved_edges'], 1)
+        self.assertEqual(len(rg['resolved_merged_ids']), 2)
+        for rec in res['records']:
+            self.assertIn('reference_graph_linked', rec['flags'])
+        utypes = [u['type'] for u in res['uncertainty']]
+        self.assertIn('organizer_local_import_scope', utypes)
+        self.assertIn('reference_graph_retained', utypes)
+        self.assertEqual(res['coverage']['import_scope'], 'organizer_local_incremental')
+        self.assertIsInstance(res['coverage']['global_import'], dict)
+        imp = res['import_state']
+        self.assertEqual(imp['scope'], 'organizer_local_incremental')
+        self.assertTrue(imp['organizer_local'])
+        self.assertEqual(imp['attached_state_files'], ['import_state.json'])
+        wf = res['workflows']
+        self.assertTrue(wf['detected'])
+        self.assertFalse(wf['executed'])
+        self.assertEqual(wf['iteration_rounds'], 2)
+        names = [i['name'] for i in wf['items']]
+        for n in ('workflows.query_workflow', 'workflows.iteration_workflow', 'workflows.reference_workflow', 'workflows.quality_workflow'):
+            self.assertIn(n, names)
+        self.assertEqual(sorted(wf['attached_state_files']), ['import_state.json', 'reference_graph.json'])
+        its = res['iterations']
+        self.assertEqual([i['iteration'] for i in its], [1, 2])
+        self.assertEqual([i['origin'] for i in its], ['case_iteration_log', 'case_iteration_log'])
+        self.assertEqual([i['databases'] for i in its], [['crossref'], ['pubmed']])
+        self.assertEqual([i['returned_total'] for i in its], [1, 1])
+        q = res['queries']
+        origins = {x['origin'] for x in q}
+        self.assertIn('workflow_log', origins)
+        self.assertIn('iteration_log', origins)
+        self.assertNotIn('derived_template_not_executed', origins)
+        it = [x for x in q if x['origin'] == 'iteration_log'][0]
+        self.assertEqual(it['iteration'], 1)
+        self.assertEqual(it['returned_count'], 1)
+        self.assertEqual(res['method']['state_files_consumed'], ['import_state.json', 'reference_graph.json'])
+        qc = res['quality_checks']
+        self.assertTrue(qc['all_passed'], [c['id'] for c in qc['checks'] if not c['ok']])
+        self.assertEqual(qc['total'], len(qc['checks']))
+        self.assertEqual(qc['failed'], 0)
+        rp = self.tmp / 'state_result.json'
+        rp.write_text(fs_core.dumps_out(res), encoding='utf-8')
+        rep = fs_core.verify(str(cp), str(rp), skip_recompute=False)
+        self.assertTrue(rep['ok'], rep['errors'][:3])
+        self.assertEqual(rep['mode'], 'full')
+        self.assertGreaterEqual(rep['checks'], 38)
+
+    def test_wrapped_metadata_and_identifier_conflict(self):
+        cr = crossref_rec(doi='10.1000/w.1', title='Critical care readmission prediction models', authors=[{'given': 'Ana', 'family': 'Silva'}], journal='Critical Care')
+        cr['pmid'] = '33990001'
+        wrapped = {'metadata': pubmed_rec(pmid='33990001', doi='10.1000/w.2', title='Critical care readmission prediction models', authors='Silva A', journal='Critical Care')}
+        case = {'case_id': 'wrapped-2', 'research_question': 'critical care readmission prediction models', 'sources': {'crossref': {'items': [cr]}, 'pubmed': {'records': [wrapped]}}}
+        res = fs_core.run_case(case, None, None, False)
+        s = res['summary']
+        self.assertEqual((s['total_raw_records'], s['total_parsed'], s['total_merged'], s['duplicate_records_removed']), (2, 2, 1, 1))
+        rec = res['records'][0]
+        self.assertEqual(rec['fields']['doi'], '10.1000/w.1')
+        self.assertEqual(rec['fields']['pmid'], '33990001')
+        self.assertEqual(rec['merge']['confidence'], 'exact')
+        self.assertEqual(sorted(rec['merge']['sources']), ['crossref', 'pubmed'])
+        link = [l for l in rec['merge']['links'] if l.get('via') == 'pmid_exact'][0]
+        self.assertEqual(link['reasons'], ['pmid_exact', 'doi_conflict'])
+        conf = [c for c in rec['conflicts'] if c['field'] == 'doi'][0]
+        self.assertEqual(conf['chosen_source'], 'crossref')
+        self.assertEqual(sorted(v['value'] for v in conf['values']), ['10.1000/w.1', '10.1000/w.2'])
+        self.assertEqual(rec['provenance']['doi']['source'], 'crossref')
+
+    def test_contract_aliases_remap_after_enrichment(self):
+        case = _state_case_obj()
+        case['case_id'] = 'alias-1'
+        case['output_contract'] = {'required_fields': ['case_id', 'status', 'ranked_literature', 'references', 'quality_appraisals', 'workflows', 'iterations', 'import_state', 'evidence_records', 'tracking', 'final_report']}
+        cp = _write_state_bundle(self.tmp / 'alias1')
+        cp.write_text(json.dumps(case, ensure_ascii=False), encoding='utf-8')
+        res = fs_core.run_case(case, str(cp), None, True)
+        self.assertEqual(res['ranked_literature'], res['candidates'])
+        self.assertEqual(res['references'], res['reference_graph'])
+        self.assertEqual(res['quality_appraisals'], res['quality_checks'])
+        self.assertTrue(res['quality_appraisals']['all_passed'])
+        self.assertEqual(res['evidence_records'], res['evidence'])
+        self.assertEqual(res['tracking'], res['workflows'])
+        self.assertEqual(res['final_report']['status'], 'not_directly_mapped')
+        cc = res['contract_check']
+        self.assertIn('final_report', cc['unmapped_fields'])
+        self.assertEqual([m['contract_field'] for m in cc['mapped_fields']], ['ranked_literature', 'references', 'quality_appraisals', 'evidence_records', 'tracking'])
+        self.assertTrue({'workflows', 'iterations', 'import_state'}.issubset(set(cc['already_present'])))
+        for f in case['output_contract']['required_fields']:
+            self.assertIn(f, res)
+        rp = self.tmp / 'alias_result.json'
+        rp.write_text(fs_core.dumps_out(res), encoding='utf-8')
+        rep = fs_core.verify(str(cp), str(rp), skip_recompute=False)
+        self.assertTrue(rep['ok'], rep['errors'][:3])
+
+class VerifyAndFailureShapeTests(SkillTestBase):
+    def test_quality_checks_and_verify_extension_on_demo(self):
+        case = json.loads(DEMO_CASE.read_text(encoding='utf-8'))
+        res = fs_core.run_case(case, DEMO_CASE, None, True)
+        qc = res['quality_checks']
+        self.assertTrue(qc['all_passed'], [c['id'] for c in qc['checks'] if not c['ok']])
+        self.assertEqual(qc['total'], len(qc['checks']))
+        self.assertGreaterEqual(qc['total'], 18)
+        self.assertEqual(qc['failed'], 0)
+        rp = self.tmp / 'demo_result.json'
+        rp.write_text(fs_core.dumps_out(res), encoding='utf-8')
+        rep = fs_core.verify(str(DEMO_CASE), str(rp), skip_recompute=False)
+        self.assertTrue(rep['ok'], rep['errors'][:3])
+        self.assertEqual(rep['mode'], 'full')
+        self.assertGreaterEqual(rep['checks'], 38)
+        rep2 = fs_core.verify(str(DEMO_CASE), str(rp), skip_recompute=True)
+        self.assertTrue(rep2['ok'], rep2['errors'][:3])
+        self.assertEqual(rep2['mode'], 'internal')
+        tampered = json.loads(rp.read_text(encoding='utf-8'))
+        tampered['quality_checks']['all_passed'] = False
+        rp2 = self.tmp / 'demo_tampered.json'
+        rp2.write_text(fs_core.dumps_out(tampered), encoding='utf-8')
+        rep3 = fs_core.verify(str(DEMO_CASE), str(rp2), skip_recompute=True)
+        self.assertFalse(rep3['ok'])
+        self.assertTrue(any('quality_checks' in e for e in rep3['errors']))
+
+    def test_failed_result_has_honest_state_sections(self):
+        p = self.write_text('badstate/case.json', '{not valid json')
+        out = self.tmp / 'badstateout'
+        r = run_cli(['run', str(p), '--out', str(out)], self.tmp)
+        self.assertEqual(r.returncode, 2)
+        res = json.loads((out / 'result.json').read_text(encoding='utf-8'))
+        self.assertEqual(res['status'], 'failed')
+        self.assertFalse(res['workflows']['detected'])
+        self.assertFalse(res['workflows']['executed'])
+        self.assertEqual(res['iterations'], [])
+        self.assertEqual(res['import_state']['scope'], 'not_available')
+        qc = res['quality_checks']
+        self.assertFalse(qc['all_passed'])
+        self.assertEqual(qc['failed'], 1)
+        self.assertEqual(qc['checks'][0]['id'], 'input_readable')
+        v = run_cli(['verify', str(p), str(out / 'result.json')], self.tmp)
+        self.assertEqual(v.returncode, 1)
+        self.assertFalse(json.loads(v.stdout)['ok'])
+
+    def test_state_case_determinism_and_cli(self):
+        cp = _write_state_bundle(self.tmp / 'det')
+        case = json.loads(cp.read_text(encoding='utf-8'))
+        r1 = fs_core.run_case(case, str(cp), None, True)
+        r2 = fs_core.run_case(json.loads(json.dumps(case)), str(cp), None, True)
+        self.assertEqual(json.dumps(r1, sort_keys=True, ensure_ascii=False), json.dumps(r2, sort_keys=True, ensure_ascii=False))
+        out = self.tmp / 'stateout'
+        r = run_cli(['run', str(cp), '--out', str(out)], self.tmp)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        self.assertLessEqual((out / 'result.json').stat().st_size, 120000)
+        v = run_cli(['verify', str(cp), str(out / 'result.json')], self.tmp)
+        self.assertEqual(v.returncode, 0, v.stdout[-600:])
+        rep = json.loads(v.stdout)
+        self.assertTrue(rep['ok'], rep['errors'][:3])
+        self.assertEqual(rep['mode'], 'full')
+        i = run_cli(['inspect', str(cp)], self.tmp)
+        self.assertEqual(i.returncode, 0, i.stderr[-300:])
+        info = json.loads(i.stdout)
+        self.assertIn('workflows', info['top_level_sections'])
+
 if __name__ == '__main__':
     unittest.main()

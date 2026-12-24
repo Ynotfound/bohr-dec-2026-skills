@@ -381,6 +381,20 @@ def run_pipeline(case_path, out_dir, overrides=None, renderer="auto", template_p
                 return _fail(out_dir, case_id, "needs_input", exc.code, str(exc)[:200], uncertainty, changes, sources, template, case=case)
         except OSError as exc:
             return _fail(out_dir, case_id, "needs_input", "paper_unreadable", type(exc).__name__, uncertainty, changes, sources, template, case=case)
+        if load is not None and load.get("parse_mode") == "pdf_naive" and E.text_quality(load.get("text") or "") < 0.65:
+            env = sp_tools.discover_environment(case_dir)
+            try:
+                txt, eng = sp_tools.extract_pdf_text(paper_path, env, out_dir, timeout=90)
+            except Exception:
+                txt, eng = "", ""
+            if txt:
+                q_new = E.text_quality(E.norm_text(txt))
+                q_old = E.text_quality(load.get("text") or "")
+                if q_new > q_old + 0.05:
+                    load = {"text": E.norm_text(txt), "encoding": eng or "pdf-tool", "parse_mode": "pdf_tool",
+                            "pdf_info": load.get("pdf_info"), "notes": []}
+                    changes.append({"code": "pdf_text_tool_used", "engine": eng or "pdf-text-tool"})
+                    _unc(uncertainty, "pdf_text_tool_used", "naive PDF text extraction was weaker than the discovered environment pdf-text tool; the tool text was used")
         paper_display = paper_display or _display_path(paper_arg) if isinstance(paper_arg, str) else os.path.basename(paper_path)
         source_name = os.path.basename(paper_path)
     else:
@@ -672,6 +686,8 @@ def _assemble_result(case, case_id, status, out_dir, outline, evmap, render_reco
                                 "bullets": [{"text": b.get("text"), "meta": bool(b.get("meta")), "trimmed": bool(b.get("trimmed")),
                                              "source": b.get("source"), "evidence": b.get("evidence") or []} for b in pg.get("bullets", [])],
                                 "evidence": pg.get("evidence") or [],
+                                "notes": pg.get("notes") or "",
+                                "notes_parts": pg.get("notes_parts") or {},
                                 "notes_chars": (pg.get("notes_stats") or {}).get("chars", len(pg.get("notes") or "")),
                                 "notes_trigram_dup": (pg.get("notes_stats") or {}).get("trigram_dup"),
                                 "footer": pg.get("footer") or "", "warnings": pg.get("warnings") or []} for pg in pages],
@@ -682,6 +698,7 @@ def _assemble_result(case, case_id, status, out_dir, outline, evmap, render_reco
              "caption_para": e.get("caption_para"), "caption_span": e.get("caption_span"),
              "panels": sorted((e.get("panels") or {}).keys()), "citations": len(e.get("mentions") or [])} for k, e in inv.items()]
     evidence_map = {"file": "evidence_map.json", "markdown": "evidence_map.md", "audit": evmap.get("audit"), "figures_tables": figs,
+                    "pages": evmap.get("pages") or [],
                     "dangling_refs": evmap.get("dangling_refs") or [], "supplementary_refs": evmap.get("supplementary_refs") or [],
                     "mention_warnings": evmap.get("mention_warnings") or [], "normalization": evmap.get("normalization")}
     pv = render_record.get("pptx") or {}

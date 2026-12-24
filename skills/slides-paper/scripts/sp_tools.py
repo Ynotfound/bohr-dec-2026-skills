@@ -86,7 +86,8 @@ def _parse_resources(text):
                 continue
             if cur:
                 ent = entries[cur]
-                if key in ("command", "cmd", "usage", "entry", "entrypoint", "bin", "executable", "path", "script", "run"):
+                if key in ("command", "cmd", "usage", "entry", "entrypoint", "bin", "executable", "path", "script", "run",
+                           "invocation", "invoke", "call", "cli", "program", "binary", "location", "exec", "exe"):
                     if val and val not in ent["commands"]:
                         ent["commands"].append(val)
                 elif key in ("description", "desc", "purpose", "note"):

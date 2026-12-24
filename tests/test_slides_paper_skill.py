@@ -877,6 +877,121 @@ class SlidesPaperTests(unittest.TestCase):
         self.assertIn('\u4e0b\u4e00\u9875', oz['pages'][0]['notes_parts']['transition'])
         self.assertGreaterEqual(len(rz['slide_outline']['pages']), 4)
 
+    def test_33_gap_role_and_author_prefix(self):
+        gap = [pg for pg in self.outline['pages'] if pg['kind'] == 'gap'][0]
+        self.assertNotRegex(gap['claim'], r'^(?:This|These|Such)\s+gap\b')
+        self.assertTrue('remains poorly understood' in gap['claim'] or 'few studies' in gap['claim'], gap['claim'])
+        self.assertEqual(self.index.get('authors'), 'A. Example, B. Sample')
+        self.assertEqual(self.index.get('authors_quote'), 'A. Example, B. Sample')
+        title_pg = self.outline['pages'][0]
+        self.assertEqual(title_pg['bullets'][0]['text'], 'A. Example, B. Sample')
+        self.assertNotIn('Journal', title_pg['bullets'][0]['text'])
+
+    def test_34_bullet_boundaries_role_and_claim_dedupe(self):
+        prob = [pg for pg in self.outline['pages'] if pg['kind'] == 'problem'][0]
+        self.assertGreaterEqual(len(prob['bullets']), 1)
+        for b in prob['bullets']:
+            if b.get('meta'):
+                continue
+            self.assertFalse(P._RESULT_CUE_RE.search(b['text']), b['text'])
+        lim = [pg for pg in self.outline['pages'] if pg['kind'] == 'limitations'][0]
+        for b in lim['bullets']:
+            if b.get('meta'):
+                continue
+            self.assertNotIn(b['text'].rstrip('. '), lim['claim'])
+        for pg in self.outline['pages']:
+            for b in pg['bullets']:
+                if b.get('meta'):
+                    continue
+                t = b['text']
+                self.assertFalse(t.startswith('\u2026') or t.startswith('...'), (pg['id'], t))
+                if b.get('trimmed'):
+                    self.assertIn('\u2026', t, (pg['id'], t))
+                else:
+                    self.assertNotIn('\u2026', t, (pg['id'], t))
+                core = t.rstrip('\u2026 .;)')
+                words = core.split()
+                last = words[-1] if words else ''
+                if last and last.isalpha() and last.isascii():
+                    self.assertNotIn(last.lower(), P._DANGLE_EN, (pg['id'], t))
+
+    def test_35_result_json_notes_and_evidence_map_pages(self):
+        r = self.res
+        pages = r['slide_outline']['pages']
+        ol = self.outline['pages']
+        self.assertEqual(len(pages), len(ol))
+        dens = self.outline['density']
+        for rp, op in zip(pages, ol):
+            self.assertEqual(rp.get('notes'), op.get('notes'))
+            self.assertTrue(rp.get('notes'))
+            self.assertGreaterEqual(len(rp['notes'].strip()), dens['notes_min_chars'])
+            parts = rp.get('notes_parts') or {}
+            self.assertEqual(rp['notes'], parts['transition'] + '\n' + parts['explain'] + '\n' + parts['qa'])
+        evp = r['evidence_map'].get('pages') or []
+        self.assertEqual(len(evp), len(pages))
+        self.assertEqual(evp, self.evmap['pages'])
+        for rp, e in zip(pages, evp):
+            self.assertEqual(rp['index'], e['page'])
+            self.assertEqual(rp['id'], e['slide_id'])
+            self.assertEqual(rp['claim'], e['claim'])
+
+    def test_36_pdf_hex_cmap_and_docx_extract(self):
+        import zlib
+        cmap = (b'/CIDInit /ProcSet findresource begin begincmap 4 beginbfchar '
+                b'<0048> <0048> <0065> <0065> <006C> <006C> <006F> <006F> endbfchar '
+                b'1 beginbfrange <0057> <005A> <0057> endbfrange endcmap')
+        cs1 = b'BT <00480065006C006C006F> Tj ET'
+        cs2 = b'BT [<0057> -20 <0058>] TJ (Plain text 123.) Tj ET'
+        pdf = (b'%PDF-1.4\n1 0 obj << /Filter /FlateDecode >> stream\n' + zlib.compress(cmap) + b'\nendstream endobj\n'
+               b'2 0 obj << >> stream\n' + zlib.compress(cs1) + b'\nendstream endobj\n'
+               b'3 0 obj << >> stream\n' + zlib.compress(cs2) + b'\nendstream endobj\n')
+        text, info = E.pdf_extract(pdf)
+        self.assertEqual(info.get('cmap_entries'), 8)
+        self.assertIn('Hello', text)
+        self.assertIn('WX', text)
+        self.assertIn('Plain text 123.', text)
+        self.assertGreater(E.text_quality('This synthetic paragraph contains enough readable words to score high on quality.'), 0.55)
+        self.assertLess(E.text_quality('\x01\x02\x03\x04' * 40), 0.45)
+        doc = ('<?xml version="1.0"?><w:document xmlns:w="x"><w:body>'
+               '<w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>Synthetic Docx Paper</w:t></w:r></w:p>'
+               '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Abstract</w:t></w:r></w:p>'
+               '<w:p><w:r><w:t>Porous carbon electrodes suffer from sluggish transport at low temperature and few studies report cold operation.</w:t></w:r></w:p>'
+               '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Conclusions</w:t></w:r></w:p>'
+               '<w:p><w:r><w:t>We conclude that the synthetic route is simple &amp; scalable for demonstration.</w:t></w:r></w:p>'
+               '</w:body></w:document>')
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, 'w') as zf:
+            zf.writestr('word/document.xml', doc)
+        d = self.newdir('docxcase')
+        dp = os.path.join(d, 'paper.docx')
+        with open(dp, 'wb') as fh:
+            fh.write(buf.getvalue())
+        load = E.load_paper_source(dp)
+        self.assertEqual(load['parse_mode'], 'docx_markdown')
+        self.assertIn('Synthetic Docx Paper', load['text'])
+        self.assertIn('# Abstract', load['text'])
+        self.assertIn('& scalable', load['text'])
+        idx = E.build_index(load)
+        self.assertIn('Synthetic Docx Paper', idx.get('title') or '')
+        self.assertTrue(any(s.get('canonical') == 'abstract' for s in idx.get('sections', [])))
+
+    def test_37_safe_fonts_potx_content_type_and_tool_keys(self):
+        import sp_tpl as T
+        import sp_tools as TOOLS
+        for f in ('Calibri Light', 'Aptos', 'Aptos Display', 'Consolas', 'Segoe UI Semibold'):
+            self.assertIn(f, P.SAFE_FONTS)
+        ct = ('<Types xmlns="x"><Override PartName="/ppt/presentation.xml" '
+              'ContentType="application/vnd.openxmlformats-officedocument.presentationml.template.main+xml"/>'
+              '<Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>')
+        out = T._update_content_types(ct, 2, True)
+        self.assertIn('presentation.main+xml', out)
+        self.assertNotIn('template.main+xml', out)
+        self.assertIn('/ppt/slides/slide2.xml', out)
+        self.assertEqual(out.count('/ppt/presentation.xml'), 1)
+        ent = TOOLS._parse_resources('name: pdf-text-tool\ninvocation: pdf-text-tool {input} --out {output}\nsummary: extracts text\n')
+        self.assertIn('pdf-text-tool', ent)
+        self.assertTrue(ent['pdf-text-tool']['commands'])
+
 
 
 EN_SECS = [

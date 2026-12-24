@@ -4,8 +4,11 @@ Pure standard library (3.10+), offline and deterministic. Every span and quote r
 to the normalized paper text (see norm_text); verify re-reads the source and re-slices.
 """
 import hashlib
+import html
+import io
 import json
 import re
+import zipfile
 import zlib
 
 SCHEMA = "slides-paper.paper-index/1"
@@ -101,17 +104,134 @@ def _pdf_unescape(s):
     return "".join(out)
 
 
-def _pdf_text_ops(dec):
+_PDF_TOKEN_RE = re.compile(r"\((?:\\.|[^\\()])*\)|<[0-9A-Fa-f\s]+>")
+_PDF_OP_RE = re.compile(
+    r"(\[(?:(?:\((?:\\.|[^\\()])*\))|(?:<[0-9A-Fa-f\s]+>)|[\s\-+0-9.])*\]\s*TJ)"
+    r"|((?:\((?:\\.|[^\\()])*\)|<[0-9A-Fa-f\s]+>)\s*(?:Tj|'|\"))"
+    r"|(T\*|ET|Td|TD|Tm|'|\")")
+
+
+def _cmap_put(maps, lens, src_hex, dst_hex, code=None):
+    try:
+        sl = max(1, len(src_hex) // 2)
+        key = (sl, int(src_hex, 16) if code is None else code)
+        dh = dst_hex if len(dst_hex) % 2 == 0 else dst_hex + "0"
+        txt = bytes.fromhex(dh).decode("utf-16-be", "replace") if dh else ""
+        if sl not in lens:
+            lens.add(sl)
+        if txt:
+            maps[key] = txt
+    except Exception:
+        return
+
+
+def _pdf_cmap_map(data):
+    maps = {}
+    lens = set()
+    for m in re.finditer(rb"stream\r?\n", data):
+        end = data.find(b"endstream", m.end())
+        if end < 0:
+            continue
+        raw = data[m.end():end]
+        dec = None
+        for cand in (raw, raw.rstrip(b"\r\n")):
+            try:
+                dec = zlib.decompress(cand)
+                break
+            except Exception:
+                continue
+        if dec is None:
+            dec = raw
+        if b"beginbfchar" not in dec and b"beginbfrange" not in dec:
+            continue
+        cs = dec.decode("latin-1", "ignore")
+        for blk in re.findall(r"beginbfchar(.*?)endbfchar", cs, re.S):
+            for src, dst in re.findall(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>", blk):
+                _cmap_put(maps, lens, src, dst)
+        for blk in re.findall(r"beginbfrange(.*?)endbfrange", cs, re.S):
+            for m2 in re.finditer(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(<[0-9A-Fa-f]+>|\[[^\]]*\])", blk):
+                lo, hi, dst = m2.group(1), m2.group(2), m2.group(3)
+                try:
+                    a, b = int(lo, 16), int(hi, 16)
+                except ValueError:
+                    continue
+                if b < a or b - a > 4095:
+                    continue
+                if dst.startswith("["):
+                    for off, hx in enumerate(re.findall(r"<([0-9A-Fa-f]+)>", dst)):
+                        if a + off <= b:
+                            _cmap_put(maps, lens, lo, hx, a + off)
+                else:
+                    hx = dst.strip("<>")
+                    if not hx:
+                        continue
+                    try:
+                        base = int(hx, 16)
+                    except ValueError:
+                        continue
+                    width = len(hx)
+                    for off in range(0, b - a + 1):
+                        _cmap_put(maps, lens, lo, ("%0*x" % (width, base + off)), a + off)
+    return maps, tuple(sorted(lens, reverse=True))
+
+
+def _cmap_decode(raw, cmap):
+    maps, lens = cmap
+    out = []
+    i = 0
+    n = len(raw)
+    while i < n:
+        hit = False
+        for L in lens:
+            if i + L <= n:
+                key = (L, int.from_bytes(raw[i:i + L], "big"))
+                if key in maps:
+                    out.append(maps[key])
+                    i += L
+                    hit = True
+                    break
+        if not hit:
+            out.append(chr(raw[i]))
+            i += 1
+    return "".join(out)
+
+
+def _pdf_decode_token(tok, cmap):
+    tok = tok.strip()
+    if tok.startswith("<"):
+        hx = re.sub(r"[^0-9A-Fa-f]", "", tok[1:-1])
+        if len(hx) % 2:
+            hx += "0"
+        try:
+            raw = bytes.fromhex(hx)
+        except ValueError:
+            raw = b""
+        if not raw:
+            return ""
+        if cmap and cmap[0]:
+            return _cmap_decode(raw, cmap)
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return raw.decode("latin-1", "replace")
+    return _pdf_unescape(tok[1:-1])
+
+
+def _pdf_text_ops(dec, cmap=None):
     s = dec.decode("latin-1", "ignore")
     out = []
-    pat = re.compile(r"\((?:\\.|[^\\()])*\)\s*Tj|\[(?:[^\]\\]|\\.)*\]\s*TJ|T\*|ET|Td")
-    for m in pat.finditer(s):
+    for m in _PDF_OP_RE.finditer(s):
         g = m.group(0)
-        if g in ("T*", "ET", "Td"):
+        if m.group(3):
             out.append("\n")
             continue
-        parts = re.findall(r"\(((?:\\.|[^\\()])*)\)", g)
-        out.append(_pdf_unescape("".join(parts)) + " ")
+        if m.group(1):
+            parts = [_pdf_decode_token(t, cmap) for t in _PDF_TOKEN_RE.findall(m.group(1))]
+            out.append("".join(parts) + " ")
+            continue
+        parts = [_pdf_decode_token(t, cmap) for t in _PDF_TOKEN_RE.findall(g)]
+        op = g.rstrip()[-1:]
+        out.append("".join(parts) + ("\n" if op in ("'", '"') else " "))
     txt = "".join(out)
     txt = re.sub(r"[ \t]+", " ", txt)
     txt = re.sub(r"\n\s*\n+", "\n", txt)
@@ -123,6 +243,8 @@ def pdf_extract(data):
             "pages": len(re.findall(rb"/Type\s*/Page\b", data))}
     if info["encrypted"]:
         return None, info
+    cmap = _pdf_cmap_map(data)
+    info["cmap_entries"] = len(cmap[0])
     chunks = []
     for m in re.finditer(rb"stream\r?\n", data):
         end = data.find(b"endstream", m.end())
@@ -137,15 +259,56 @@ def pdf_extract(data):
             except Exception:
                 continue
         if dec is None:
-            if b"Tj" not in raw and b"TJ" not in raw:
+            if b"Tj" not in raw and b"TJ" not in raw and b"'" not in raw:
                 continue
             dec = raw
-        elif b"Tj" not in dec and b"TJ" not in dec:
+        elif b"Tj" not in dec and b"TJ" not in dec and b"'" not in dec:
             continue
-        chunks.append(_pdf_text_ops(dec))
+        chunks.append(_pdf_text_ops(dec, cmap))
     info["streams"] = len(chunks)
     text = "\n\n".join(c for c in chunks if c.strip())
     return text, info
+
+
+def text_quality(text):
+    t = (text or "").strip()
+    if not t:
+        return 0.0
+    good = 0
+    for ch in t:
+        if ch.isalnum() or ch.isspace() or ch in ".,;:()[]%+-/='\"_*&":
+            good += 1
+    alpha = sum(1 for ch in t if ch.isalpha())
+    if alpha < 8:
+        return 0.0
+    words = re.findall(r"[A-Za-z]{2,}|[\u4e00-\u9fff]", t)
+    return round((good / float(len(t))) * min(1.0, len(words) / 20.0), 3)
+
+
+def docx_extract(data):
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+        xml = zf.read("word/document.xml").decode("utf-8", "replace")
+    except Exception:
+        return None
+    paras = []
+    for pm in re.finditer(r"<w:p\b[^>]*>(.*?)</w:p>", xml, re.S):
+        block = pm.group(1)
+        style = re.search(r"<w:pStyle\b[^>]*w:val=['\"]([^'\"]+)['\"]", block)
+        texts = re.findall(r"<w:t\b[^>]*>(.*?)</w:t>", block, re.S)
+        line = html.unescape("".join(texts)).strip()
+        if not line:
+            continue
+        st = (style.group(1) if style else "").lower()
+        if st == "title":
+            paras.append("# " + line)
+        elif st.startswith("heading") or st.startswith("\u6807\u9898"):
+            num = re.search(r"(\d+)", st)
+            lvl = min(6, max(1, int(num.group(1)))) if num else 1
+            paras.append("#" * lvl + " " + line)
+        else:
+            paras.append(line)
+    return norm_text("\n\n".join(paras))
 
 
 def load_paper_source(path):
@@ -160,9 +323,19 @@ def load_paper_source(path):
             raise LoadError("pdf_encrypted", "PDF is encrypted; decrypt it or provide a text version")
         if len(text.strip()) < 80:
             raise LoadError("pdf_text_unavailable", "PDF has no usable text layer; convert it with the environment pdf-text-tool/ocr-tool and pass the resulting text")
+        if text_quality(text) < 0.4:
+            raise LoadError("pdf_naive_weak", "PDF text layer decoded weakly; use the environment pdf-text-tool/ocr-tool for a cleaner extract")
         text = norm_text(text)
         return {"text": text, "encoding": "pdf-streams", "parse_mode": "pdf_naive", "pdf_info": info,
                 "notes": ["pdf_naive extraction: layout, sub/superscripts and figure images are not preserved; cross-check quotes against the PDF"]}
+    if low.endswith(".docx"):
+        dtext = docx_extract(data)
+        if dtext is None:
+            raise LoadError("docx_unreadable", "cannot read docx word/document.xml")
+        if not dtext.strip():
+            raise LoadError("paper_empty", "docx has no paragraph text")
+        return {"text": dtext, "encoding": "docx-xml", "parse_mode": "docx_markdown", "pdf_info": None,
+                "notes": ["docx text extracted from word/document.xml; tables and images are not parsed"]}
     if b"\x00" in data[:4096]:
         raise LoadError("binary_input", "file looks binary and is not a PDF")
     if low.endswith(".json"):
@@ -580,8 +753,10 @@ def numeric_set(text):
 CUES = {
     "problem": ("challenge", "problem", "suffer", "sluggish", "poor", "limits their", "limited by", "difficult", "bottleneck",
                 "however", "问题", "挑战", "瓶颈", "难以", "不足", "受限于", "然而"),
-    "gap": ("few studies", "remains unclear", "remains poorly", "unexplored", "rarely", "not yet", "no report", " gap ", "gap ",
-            "hinders", "缺乏", "空白", "尚未", "鲜有", "仍不清楚", "有待", "很少有人"),
+    "gap": ("few studies", "remains unclear", "remains poorly", "poorly understood", "remains unknown", "unknown", "unclear",
+            "unexplored", "open question", "whether", "rarely", "not yet", "no report", "no consensus", "lack", "lacking",
+            " gap ", "gap ", "hinders", "缺乏", "空白", "尚未", "鲜有", "仍不清楚", "不清楚",
+            "有待", "很少有人", "能否", "是否", "未知", "尚无"),
     "method": ("we develop", "we propose", "we design", "here we", "we report", "we present", "we introduce", "we fabricate",
                "we synthesize", "we prepare", "this work", "was prepared", "were synthesized", "we use", "我们提出", "本文",
                "本研究", "设计了", "构建了", "制备了", "开发了", "采用"),
@@ -629,6 +804,11 @@ def extract_mainline(sentences, inventory, mentions):
         if need_cue and hits == 0:
             return None
         sc = 2.0 * hits + SECTION_BONUS[role].get(st["section"], 0.0)
+        if role == "gap":
+            if re.match(r"^(?:this|these|such|that|the above|the same)\s+(?:gap|limitation|challenge|issue|problem|question|finding|result|shortcoming)", low):
+                sc -= 3.0
+            elif re.match(r"^(?:这一|该|上述|此)(?:空白|缺口|问题|局限|挑战)", low):
+                sc -= 3.0
         if role == "evidence":
             if st["data_keys"]:
                 sc += 2.5
@@ -827,6 +1007,16 @@ def build_index(load, source_name="paper", source_path=""):
             aff = re.search(r"universit|institut|department|school|college|journal|conference|proceedings|et al|correspond|大学|学院|研究所|实验室|期刊|会议", clean, re.I)
             latin = re.match(r"^[A-Z][A-Za-z.'\-]*(?:\s+[A-Z][A-Za-z.'\-]*){0,3}(?:\s*(?:,|;|and|&)\s*[A-Z][A-Za-z.'\-]*(?:\s+[A-Z][A-Za-z.'\-]*){0,3})+", clean)
             cjk = re.match(r"^[\u4e00-\u9fff·]{2,4}(?:\s*[、,，;；和与]\s*[\u4e00-\u9fff·]{2,4})+", clean)
+            head = re.match(r"^(.{2,160}?)\s+[-–—|]\s+\S", clean)
+            if (latin or cjk) and aff and head:
+                pref = head.group(1).rstrip()
+                if (latin and latin.group(0) == pref) or (cjk and cjk.group(0) == pref):
+                    off = raw.find(pref)
+                    if off >= 0:
+                        authors = pref
+                        authors_span = [b["start"] + off, b["start"] + off + len(pref)]
+                        authors_quote = raw[off:off + len(pref)]
+                        break
             if aff or latin or cjk:
                 authors = clean
                 authors_span = [b["start"], b["end"]]

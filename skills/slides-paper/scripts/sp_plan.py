@@ -21,8 +21,11 @@ DEFAULT_PLACEHOLDERS = {
     "footer": {"x": 609600, "y": 6360000, "w": 9000000, "h": 300000, "size_pt": 10, "min_pt": 8, "bold": False, "color": "777777"},
     "pagenum": {"x": 10800000, "y": 6360000, "w": 780000, "h": 300000, "size_pt": 10, "min_pt": 8, "bold": False, "color": "777777"},
 }
-SAFE_FONTS = ("Arial", "Calibri", "Times New Roman", "Georgia", "Cambria", "Verdana", "Tahoma", "Segoe UI",
-              "SimSun", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC")
+SAFE_FONTS = ("Arial", "Arial Black", "Arial Narrow", "Calibri", "Calibri Light", "Aptos", "Aptos Display",
+              "Aptos Narrow", "Times New Roman", "Georgia", "Cambria", "Garamond", "Palatino Linotype", "Book Antiqua",
+              "Trebuchet MS", "Verdana", "Tahoma", "Segoe UI", "Segoe UI Semibold", "Segoe UI Light", "Consolas",
+              "Courier New", "Franklin Gothic Book", "SimSun", "Microsoft YaHei", "Microsoft JhengHei", "DengXian",
+              "KaiTi", "FangSong", "Noto Sans CJK SC", "Noto Serif CJK SC", "Source Han Sans SC", "PingFang SC")
 KIND_LABELS = {"title": ("\u6807\u9898", "Title"), "problem": ("\u80cc\u666f\u4e0e\u95ee\u9898", "Problem"),
                "gap": ("\u7814\u7a76\u7a7a\u767d", "Gap"), "method": ("\u65b9\u6cd5", "Method"),
                "evidence": ("\u5173\u952e\u8bc1\u636e", "Evidence"), "text_evidence": ("\u7ed3\u679c\u8981\u70b9", "Result point"),
@@ -245,7 +248,7 @@ def resolve_constraints(case, template, overrides=None, task_text=""):
             "audience": audience, "language": language, "density": density, "sources": sources}
 
 
-_CLAUSE_SPLIT = re.compile(r"[;\uff1b]|,\s+")
+_CLAUSE_SPLIT = re.compile(r"[;\uff1b]|,\s+|(?<=[.!?])\s+(?=[A-Z(\[\u4e00-\u9fff])|(?<=[\u3002\uff01\uff1f])")
 
 
 def clauses_of(text):
@@ -264,6 +267,15 @@ def clauses_of(text):
         e = last + len(seg.rstrip())
         out.append((s, e))
     return out
+
+
+_DANGLE_EN = frozenset(("a", "an", "the", "and", "or", "but", "nor", "of", "to", "in", "on", "at", "for", "with",
+                        "without", "by", "from", "as", "than", "then", "that", "which", "who", "whom", "whose", "where",
+                        "when", "while", "because", "although", "though", "if", "into", "via", "using", "between",
+                        "among", "after", "before", "during", "under", "over", "per", "within", "across", "about", "is",
+                        "are", "was", "were", "be", "been", "being", "its", "their", "our", "your", "his", "her", "this",
+                        "these", "those", "such", "also", "can", "could", "may", "might", "will", "would", "shall",
+                        "should", "has", "have", "had", "not", "no", "very", "more", "most", "less", "least", "respectively"))
 
 
 def _trim_to_units(s, limit):
@@ -287,6 +299,11 @@ def _trim_to_units(s, limit):
     while cut > 0 and s[cut - 1] in ".-±":
         cut -= 1
     piece = s[:cut].rstrip(" ,;:\uff0c\uff1b\uff1a\u3001-")
+    if piece and not has_cjk(piece):
+        words = piece.split()
+        while len(words) > 1 and re.sub(r"[^a-z-]", "", words[-1].lower()) in _DANGLE_EN:
+            words.pop()
+        piece = " ".join(words).rstrip(" ,;:\uff0c\uff1b\uff1a\u3001-")
     return piece, True
 
 
@@ -312,13 +329,17 @@ def condense(text, limit):
             window = raw[w0:w1].strip()
             pre = "\u2026" if i > 0 else ""
             suf = "\u2026" if j < n else ""
-            full = pre + window + suf
+            w_txt = window[:-1].rstrip() if (suf and window.endswith(".")) else window
+            full = pre + w_txt + suf
             if display_units(full) > limit:
                 if j == i + 1:
-                    piece, _ = _trim_to_units(window, max(1, limit - len(pre) - len(suf) - 1))
-                    full = pre + piece.rstrip(" ,;:\uff0c\uff1b\uff1a\u3001") + suf
+                    suf2 = suf if suf else "\u2026"
+                    piece, _ = _trim_to_units(window, max(1, limit - len(pre) - len(suf2)))
+                    piece = piece.rstrip(" ,;:\uff0c\uff1b\uff1a\u3001")
+                    full = pre + piece + suf2
                     if display_units(full) > limit:
-                        full, _ = _trim_to_units(full, limit)
+                        full, _ = _trim_to_units(full, max(1, limit - 1))
+                        full = full.rstrip(" ,;:") + "\u2026"
                     covered = len([t for t in nums if t in numeric_set(full)])
                     score = 100.0 * covered + display_units(full) * 0.01
                     if best is None or score > best[0]:
@@ -461,15 +482,29 @@ def _overlap(span, spans):
     return False
 
 
-def support_bullets(index, item, limit, evidence=None, max_n=2, used_spans=None):
+_RESULT_CUE_RE = re.compile(r"\b(?:delivered|achieved|retained|exhibited|outperformed)\b|\b(?:these|our|the)\s+results?\b|\bresults?\s+(?:show|indicate|demonstrate|suggest|confirm)\b|\bhere we\b|\bwe\s+(?:report|show|demonstrate|conclude|present|propose|find|found|developed|achieved|design)\b|\bmAh\b|\bWh\s*kg|\u672c\u6587|\u6211\u4eec|\u7ed3\u679c\u8868\u660e|\u5b9e\u73b0\u4e86|\u8fbe\u5230\u4e86|\u5236\u5907\u4e86", re.I)
+_ANAPHORA_RE = re.compile(r"^(?:this|these|such|that|the above|the same)\s+(?:gap|limitation|challenge|issue|problem|question|finding|result|shortcoming|drawback|approach|strategy|method)\b|^(?:\u8fd9\u4e00|\u8be5|\u4e0a\u8ff0|\u6b64)(?:\u7a7a\u767d|\u7f3a\u53e3|\u95ee\u9898|\u5c40\u9650|\u6311\u6218|\u65b9\u6cd5)", re.I)
+_ROLE_CUES = {
+    "problem": re.compile(r"\b(?:suffer|suffers|suffered|challenge|challenges|challenging|limitation|limited|sluggish|poor|difficult|drawback|bottleneck|obstacle|issue|problem|lack|lacks|constraint|unstable|degrad\w*|expensive|costly|hinder|hinders|restrict\w*|obstruct\w*|slow)\b|\u9762\u4e34|\u95ee\u9898|\u6311\u6218|\u53d7\u9650|\u4e0d\u8db3|\u7f13\u6162|\u56f0\u96be|\u74f6\u9888|\u96be\u4ee5", re.I),
+    "gap": re.compile(r"\b(?:few studies|remains?|unclear|unknown|poorly understood|unexplored|rarely|not yet|no report|no consensus|lack|lacking|open question|whether|unresolved|scarce|missing|gap)\b|\u7f3a\u4e4f|\u7a7a\u767d|\u5c1a\u672a|\u9c9c\u6709|\u4e0d\u6e05\u695a|\u6709\u5f85|\u672a\u77e5|\u5c1a\u65e0|\u80fd\u5426|\u662f\u5426", re.I),
+    "limitations": re.compile(r"\b(?:limitation|limited|only|not tested|not examined|not evaluated|did not|does not|future work|further|should|remain|remains|uncertain|unclear|cannot)\b|\u5c40\u9650|\u4ec5|\u5c1a\u672a|\u672a\u6765|\u8fdb\u4e00\u6b65|\u6709\u5f85|\u672a\u80fd|\u4e0d\u8db3", re.I),
+}
+
+
+def support_bullets(index, item, limit, evidence=None, max_n=2, used_spans=None, role=None):
     """Pick complete neighbouring sentences from the same section as supporting bullets.
 
     Used only when clause extraction yields fewer than two fragments; never invents text
-    and skips sentences already used on other pages or on the mainline.
+    and skips sentences already used on other pages or on the mainline. When role is set,
+    problem/gap pages exclude result-like candidates and expand context to the abstract and
+    introduction; role cue words receive a small bonus.
     """
     if max_n <= 0:
         return []
     sec = item.get("section")
+    allow_secs = {sec}
+    if role in ("problem", "gap"):
+        allow_secs.update(("abstract", "introduction"))
     own = tuple(item.get("span") or [])
     avoid = set(tuple(s) for s in (used_spans or ()) if s)
     if own:
@@ -477,7 +512,7 @@ def support_bullets(index, item, limit, evidence=None, max_n=2, used_spans=None)
     raw = (item.get("text") or "").strip()
     cands = []
     for k, s in enumerate(index.get("sentences", [])):
-        if s.get("section") != sec:
+        if s.get("section") not in allow_secs:
             continue
         span = tuple(s.get("span") or [])
         txt = (s.get("text") or "").strip()
@@ -487,11 +522,19 @@ def support_bullets(index, item, limit, evidence=None, max_n=2, used_spans=None)
             continue
         if raw and txt != raw and (txt in raw or raw in txt) and len(txt) < len(raw):
             continue
+        if role in ("problem", "gap") and _RESULT_CUE_RE.search(txt):
+            continue
+        if role != "gap" and _ANAPHORA_RE.match(txt):
+            continue
         score = 0.0
         if numeric_tokens(txt):
-            score += 2.0
+            score += 2.0 if role not in ("problem", "gap", "limitations") else 0.25
         if s.get("para_id") == item.get("para_id"):
             score += 1.0
+        if role and s.get("section") == sec:
+            score += 0.5
+        if role in _ROLE_CUES and _ROLE_CUES[role].search(txt):
+            score += 1.5
         if re.search(r"\b(?:we|our|here|show|shows|shown|found|find|report|reported|demonstrate|demonstrates|indicate|indicates|reveal|reveals|suggest|suggests|result|results|figure|table)\b|\u672c\u6587|\u6211\u4eec|\u7814\u7a76|\u7ed3\u679c|\u8868\u660e|\u53d1\u73b0|\u8bc1\u660e|\u663e\u793a|\u5982\u56fe", txt, re.I):
             score += 0.5
         cands.append((-score, span[0], k, s))
@@ -510,15 +553,18 @@ def support_bullets(index, item, limit, evidence=None, max_n=2, used_spans=None)
     return out
 
 
-def clause_bullets(item, limit, evidence=None, max_n=2, skip_if_full=True):
+def clause_bullets(item, limit, evidence=None, max_n=2, skip_if_full=True, claim_text=None):
     raw = item["text"]
     body0, trimmed0 = condense(raw, limit)
     if skip_if_full and not trimmed0:
         return []
+    claim_norm = re.sub(r"\s+", " ", claim_text or "").strip()
     out = []
     for c0, c1 in clauses_of(raw):
         clause = raw[c0:c1]
         if len(clause.strip()) < 12 or display_units(clause) < 24:
+            continue
+        if claim_norm and re.sub(r"\s+", " ", clause).strip().rstrip(".;,") in claim_norm:
             continue
         if _starts_continuation(clause):
             continue
@@ -586,9 +632,9 @@ def title_page(index, constraints, density, lang, page_id, changes):
 
 def problem_page(index, item, page_id, lang, density, kind, used_spans=None):
     claim, ctrim = condense(item["text"], density["max_claim_units"])
-    bullets = clause_bullets(item, density["max_bullet_units"], evidence=item.get("keys", []), max_n=2)
+    bullets = clause_bullets(item, density["max_bullet_units"], evidence=item.get("keys", []), max_n=2, claim_text=claim)
     if len(bullets) < 2:
-        bullets += support_bullets(index, item, density["max_bullet_units"], evidence=item.get("keys", []), max_n=2 - len(bullets), used_spans=used_spans)
+        bullets += support_bullets(index, item, density["max_bullet_units"], evidence=item.get("keys", []), max_n=2 - len(bullets), used_spans=used_spans, role=kind)
     ev = [ev_section(item, "primary")]
     title = KIND_LABELS[kind][0 if lang == "zh" else 1]
     sec = sec_label(item["section"], lang)
@@ -631,7 +677,7 @@ def method_page(index, ml, inv, page_id, lang, density, changes):
         body, trimmed = condense(s["text"], limit)
         if trimmed:
             changes.append({"code": "condensed_bullet", "page": page_id, "para_id": s["para_id"], "span": s["span"]})
-        bullets.append(make_bullet(body, s["para_id"], s["span"], s["text"], []))
+        bullets.append(make_bullet(body, s["para_id"], s["span"], s["text"], [], trimmed=trimmed))
     ev = [ev_section(item, "primary")]
     warnings = []
     mention_para = set()
@@ -716,7 +762,7 @@ def evidence_page(index, item, inv, page_id, lang, density, changes, used_spans=
     else:
         kind = "text_evidence"
         ev.append(ev_section(item, "primary"))
-        for b in clause_bullets(item, limit, evidence=item.get("keys", []), max_n=2):
+        for b in clause_bullets(item, limit, evidence=item.get("keys", []), max_n=2, claim_text=claim):
             bullets.append(b)
         if len(bullets) < 2:
             bullets.extend(support_bullets(index, item, limit, evidence=item.get("keys", []), max_n=2 - len(bullets), used_spans=used_spans))
@@ -728,7 +774,7 @@ def evidence_page(index, item, inv, page_id, lang, density, changes, used_spans=
             explain = "The claim comes from %s %s (span %d-%d); no numbered figure or table is cited, so only a section locator is attached and the text result is not dressed up as figure evidence." % (sec_label(item["section"], lang), item["para_id"], item["span"][0], item["span"][1])
             qa = "Backup: for provenance go back to %s %s (span %d-%d); locate a figure caption only if a figure is actually cited." % (sec_label(item["section"], lang), item["para_id"], item["span"][0], item["span"][1])
     if not bullets:
-        for b in clause_bullets(item, limit, evidence=item.get("keys", []), max_n=2):
+        for b in clause_bullets(item, limit, evidence=item.get("keys", []), max_n=2, claim_text=claim):
             bullets.append(b)
     if lang == "zh":
         trans = "承接上一页：本页只讲一个证据主张，右侧列出对应图表类型与原文定位。"
@@ -741,9 +787,9 @@ def evidence_page(index, item, inv, page_id, lang, density, changes, used_spans=
 
 def limitations_page(index, item, page_id, lang, density, changes, used_spans=None):
     claim, ctrim = condense(item["text"], density["max_claim_units"])
-    bullets = clause_bullets(item, density["max_bullet_units"], max_n=2)
+    bullets = clause_bullets(item, density["max_bullet_units"], max_n=2, claim_text=claim)
     if len(bullets) < 2:
-        bullets += support_bullets(index, item, density["max_bullet_units"], max_n=2 - len(bullets), used_spans=used_spans)
+        bullets += support_bullets(index, item, density["max_bullet_units"], max_n=2 - len(bullets), used_spans=used_spans, role="limitations")
     if ctrim:
         changes.append({"code": "condensed_claim", "page": page_id, "span": item["span"]})
     ev = [ev_section(item, "primary")]
@@ -772,14 +818,24 @@ def conclusion_page(index, ml, inv, page_id, lang, density, changes):
     ev = [ev_section(item, "primary")]
     for e in ml["evidence"][:3]:
         body, trimmed = condense(e["text"], limit)
+        if trimmed and body.startswith("\u2026"):
+            body, _ = _trim_to_units(e["text"], max(1, limit - 1))
+            body = body.rstrip(" ,;:") + "\u2026"
         key = e.get("primary_key")
         bullets.append(make_bullet(body, e["para_id"], e["span"], e["text"], [key] if key else [], trimmed=trimmed))
         if key and key in inv:
             ev.append(ev_figure(key, inv, "conclusion", e.get("primary_panel") or "", ["bullet:%d" % len(bullets)]))
     if ml.get("limitations") and len(bullets) < density["max_bullets"]:
         lim = ml["limitations"]
-        body, trimmed = condense(lim["text"], limit)
-        bullets.append(make_bullet(body, lim["para_id"], lim["span"], lim["text"], [], trimmed=trimmed))
+        lim_b = clause_bullets(lim, limit, max_n=1)
+        if lim_b:
+            bullets.append(lim_b[0])
+        else:
+            body, trimmed = condense(lim["text"], limit)
+            if trimmed and body.startswith("\u2026"):
+                body, _ = _trim_to_units(lim["text"], max(1, limit - 1))
+                body = body.rstrip(" ,;:") + "\u2026"
+            bullets.append(make_bullet(body, lim["para_id"], lim["span"], lim["text"], [], trimmed=trimmed))
     title = "结论与要点" if lang == "zh" else "Conclusions"
     n_ev = len(ev) - 1
     if lang == "zh":
@@ -805,6 +861,9 @@ def backup_page(index, page_id, lang, density):
         label = label_for(key, inv, lang)
         room = max(20, limit - display_units(label) - 14)
         body, trimmed = condense(e["caption"] or label, room)
+        if trimmed and body.startswith("\u2026"):
+            body, _ = _trim_to_units(e["caption"] or label, max(1, room - 1))
+            body = body.rstrip(" ,;:") + "\u2026"
         text = "%s [%s] %s" % (label, e["kind"], body)
         bullets.append(make_bullet(text, e["caption_para"], e["caption_span"], e["caption_raw"], [key], trimmed=trimmed))
         ev.append(ev_figure(key, inv, "index", "", ["backup"]))

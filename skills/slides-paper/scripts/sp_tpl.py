@@ -458,9 +458,10 @@ def _notes_slide_xml(notes, fonts, lang, notes_ph):
 def _update_content_types(ct, n_slides, notes_master_added):
     for pat in (r"<Override\s+PartName=['\"]/ppt/slides/slide\d+\.xml['\"][^>]*/>",
                 r"<Override\s+PartName=['\"]/ppt/notesSlides/notesSlide\d+\.xml['\"][^>]*/>",
-                r"<Override\s+PartName=['\"]/ppt/comments/comment\d+\.xml['\"][^>]*/>"):
+                r"<Override\s+PartName=['\"]/ppt/comments/comment\d+\.xml['\"][^>]*/>",
+                r"<Override[^>]*PartName=['\"]/ppt/presentation\.xml['\"][^>]*/>"):
         ct = re.sub(pat, "", ct, flags=re.I)
-    extra = []
+    extra = ["<Override PartName='/ppt/presentation.xml' ContentType='%s'/>" % X.MIME["presentation"]]
     if notes_master_added and "/ppt/notesMasters/notesMaster1.xml" not in ct:
         extra.append("<Override PartName='/ppt/notesMasters/notesMaster1.xml' ContentType='%s'/>" % X.MIME["notesMaster"])
     if not re.search(r"Extension=['\"]rels['\"]", ct, re.I):

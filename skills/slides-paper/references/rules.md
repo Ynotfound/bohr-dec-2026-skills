@@ -4,19 +4,19 @@
 
 ## 1. 输入读取与解析
 
-- `case.json` 字段见 `contract.md`。`paper` 路径解析顺序：相对 case 所在目录 → cwd → 绝对路径；缺失 `paper` 时自动发现 case 目录中唯一合理的 `.md/.txt/.tex/.pdf/.json`（排除输出名、`case.json`、`task.md`、`template.json`，优先 paper/manuscript/source 命名）并记 `paper_auto_discovered`；也支持内联 `paper_text`（记 `paper_inline_text_used`）。起始模板同理可自动发现唯一 `.pptx/.potx`。字段别名：论文 `paper`/`paper_path`/`paper_file`/`paper_pdf`/`manuscript`/`pdf`/`article`/`source`，内联 `paper_text`/`paper_markdown`/`paper_content`/`paper_inline`/`paper_md`/`manuscript_text`，模板 `template`/`template_path`/`template_json`/`template_file`/`template_spec`，起始 `.pptx` 用 `template_pptx`/`pptx_template`/`starting_deck`/`starting_slides`/`starter_pptx`/`starter_deck`/`base_pptx`/`template_deck`/`deck_template`，任务文本 `task_md`/`task_text`/`task`/`task_description`/`instructions`/`brief`；这些字段可放在 case 顶层或 `input`/`inputs`/`case_input`/`materials`/`files`/`assets` 子对象中（顶层优先）。
-- `load_paper_source` 处理顺序：空文件 → `paper_empty`；`%PDF-` 或 `.pdf` → 纯标准库 FlateDecode 文本流抽取（`parse_mode=pdf_naive`），遇 `/Encrypt` → `pdf_encrypted`，可读文本不足 80 字符 → `pdf_text_unavailable`；前 4KB 含 NUL 的非 PDF → `binary_input`；`.json` 取 `text/paper/content/body/full_text` 字段，失败给 `paper_json_invalid` / `paper_json_no_text`；其余按 UTF-8（含 BOM）→ UTF-16（BOM）→ GB18030 → latin-1 解码。
-- PDF 回退：当朴素 PDF 抽取失败或文本过弱时，`discover_environment` 从环境 `resources.yaml` 与 PATH 发现 `pdf-text-tool`/`pdftotext` 并尝试抽取；成功记 `parse_mode=pdf_tool` 与 `pdf_text_tool_used`，仍失败才 `needs_input`。
+- `case.json` 字段见 `contract.md`。`paper` 路径解析顺序：相对 case 所在目录 → cwd → 绝对路径；缺失 `paper` 时自动发现 case 目录中唯一合理的 `.md/.txt/.tex/.pdf/.docx/.json`（排除输出名、`case.json`、`task.md`、`template.json`，优先 paper/manuscript/source 命名）并记 `paper_auto_discovered`；也支持内联 `paper_text`（记 `paper_inline_text_used`）。起始模板同理可自动发现唯一 `.pptx/.potx`。字段别名：论文 `paper`/`paper_path`/`paper_file`/`paper_pdf`/`manuscript`/`pdf`/`article`/`source`，内联 `paper_text`/`paper_markdown`/`paper_content`/`paper_inline`/`paper_md`/`manuscript_text`，模板 `template`/`template_path`/`template_json`/`template_file`/`template_spec`，起始 `.pptx` 用 `template_pptx`/`pptx_template`/`starting_deck`/`starting_slides`/`starter_pptx`/`starter_deck`/`base_pptx`/`template_deck`/`deck_template`，任务文本 `task_md`/`task_text`/`task`/`task_description`/`instructions`/`brief`；这些字段可放在 case 顶层或 `input`/`inputs`/`case_input`/`materials`/`files`/`assets` 子对象中（顶层优先）。
+- `load_paper_source` 处理顺序：空文件 → `paper_empty`；`%PDF-` 或 `.pdf` → 纯标准库 FlateDecode 文本流抽取（`parse_mode=pdf_naive`），支持 `(...)` 与 `<hex>` 字符串、`[]TJ` 数组、`Tj/'/"` 文本操作符与 `T*/ET/Td/TD/Tm` 布局换行，并解析 ToUnicode CMap（`beginbfchar`/`beginbfrange`）解码 CID 十六进制文本；遇 `/Encrypt` → `pdf_encrypted`，可读文本不足 80 字符 → `pdf_text_unavailable`，`text_quality` 过低（< 0.4）→ `pdf_naive_weak`；`.docx` → 纯标准库读取 zip 内 `word/document.xml`，把 Title/Heading N 样式转为 Markdown 标题、解码 XML 实体并输出段落（`parse_mode=docx_markdown`），损坏给 `docx_unreadable`；前 4KB 含 NUL 的非 PDF/DOCX → `binary_input`；`.json` 取 `text/paper/content/body/full_text` 字段，失败给 `paper_json_invalid` / `paper_json_no_text`；其余按 UTF-8（含 BOM）→ UTF-16（BOM）→ GB18030 → latin-1 解码。
+- PDF 回退与比较：当朴素 PDF 抽取失败、无文本层或 `text_quality` 过低时，`discover_environment` 从环境 `resources.yaml` 与 PATH 发现 `pdf-text-tool`/`pdftotext`（命令键识别 `command/cmd/usage/entry/bin/path/script/run/invocation/invoke/call/cli/program/binary/location/exec/exe` 等）并尝试抽取，成功记 `parse_mode=pdf_tool` 与 `pdf_text_tool_used`；即使朴素抽取成功，只要 `text_quality < 0.65` 且工具文本质量高出 0.05 以上也改用工具文本并记 `pdf_text_tool_used`；仍失败才 `needs_input`。
 - 归一化：`\r\n`→`\n`、不间断/窄空格→普通空格、Unicode 减号与短横→`-`。所有 `span`/`quote` 均指向归一化文本，并写出 `paper_normalized.txt` 供 `verify --dir` 复算。
-- 解析模式：`markdown` / `latex` / `text` / `json` / `pdf_naive` / `pdf_tool`。
-- 作者识别：标题块后最多扫描 3 个非空段落，跳过标题/邮箱/摘要/关键词类段落，接受机构关键词、拉丁多作者列表或中文顿号/逗号多姓名列表，保存 `authors`/`authors_span`/`authors_quote`；无法确认则保持 `null`，不猜测。
+- 解析模式：`markdown` / `latex` / `text` / `json` / `docx_markdown` / `pdf_naive` / `pdf_tool`。
+- 作者识别：标题块后最多扫描 3 个非空段落，跳过标题/邮箱/摘要/关键词类段落，接受机构关键词、拉丁多作者列表或中文顿号/逗号多姓名列表，保存 `authors`/`authors_span`/`authors_quote`；若作者行形如 `A. Example, B. Sample - Journal ...` 且破折号/连字符/竖线前的前缀与拉丁或中文姓名列表匹配，只保留姓名本身为 `authors`/`span`/`quote`，不把期刊与卷页混入；无法确认则保持 `null`，不猜测。
 
 ## 2. 主线提取（问题 → 空白 → 方法 → 证据 → 限制 → 结论）
 
 - 章节识别：Markdown 标题、LaTeX `\section{}`、编号标题、中英文常见节名（摘要/引言/前言/背景/方法/材料与方法/结果/讨论/局限/结论/参考文献/致谢 等）。
 - 句子切分保留偏移；`Fig.`、`et al.`、`e.g.`、`vs.` 等缩写不切句；中文按 `。！？` 切句。
 - 六个角色按中英文线索词 + 章节加权打分，选取最高分且未被占用的句子；`evidence` 偏好带图表引用或数字的句子，按 `(key, panel)` 去重并按原文顺序排页。
-- `problem` 与 `gap` 落到同一句时 `gap` 置 `null`；角色缺失时保持 `null`，写入 `mainline.gaps`、`outline.mainline_gaps` 与 `uncertainty`（`mainline_role_missing`），不生成该页、不编造内容；构建页面对缺失角色做空值保护，不会因稀疏论文崩溃。
+- `gap` 线索覆盖 `remains poorly understood`、`unknown`、`unclear`、`open question`、`whether`、`lack`、`no consensus` 等；以指代词开头的回指句（`This gap hinders ...`、`上述空白 ...`）在同分时被扣分，避免选中缺少信息量的元话语；`problem` 与 `gap` 落到同一句时 `gap` 置 `null`；角色缺失时保持 `null`，写入 `mainline.gaps`、`outline.mainline_gaps` 与 `uncertainty`（`mainline_role_missing`），不生成该页、不编造内容；构建页面对缺失角色做空值保护，不会因稀疏论文崩溃。
 
 ## 3. 图表、示意图与引用完整性
 
@@ -35,7 +35,7 @@
 - 默认密度（可由模板 `density` 覆盖）：标题 ≤ 68 显示单位，主张 ≤ 150，每条要点 ≤ 92，每页要点 ≤ 4 条，`notes` ≥ 30 字符，`notes` 与页面文字三元组重合率 ≤ 0.30。显示单位：CJK 字符记 2，其余非空白字符记 1。
 - 长标题超限：保留完整词/从句并加 `…`，原文完整标题写入 `title_full`，记录 `title_shortened`；`verify` 检查缩短后不超限。
 - 主张与要点是**抽取式压缩**：按 `; ； ,` 切子句后选取不超限的连续子句窗口，优先保留含数字的子句，删去的部分用 `…` 标注；不改写数字、单位或符号；结果记录为 `condensed_claim` / `condensed_bullet`。
-- 要点筛选：拆出的子句若以小写英文连词（and/or/but/which/that…）或中文续接词（但/而/且/并/因此/其中…）开头、或以逗号/分号/顿号/右括号开头，或子句本身被压缩截断，则不单独成条；可用要点不足两条时，从同一章节中挑选未在主线或其他页用过的完整原句（优先同段落、含数字、含陈述动词），整句超限则跳过，仍不足才允许带省略号的压缩句，全部记录真实 `para_id`/`span`/`quote`。
+- 要点筛选：拆出的子句若以小写英文连词（and/or/but/which/that…）或中文续接词（但/而/且/并/因此/其中…）开头、或以逗号/分号/顿号/右括号开头、子句本身被压缩截断、或子句文字已出现在本页 claim 中，则不单独成条；可用要点不足两条时，从同一章节（problem/gap 页允许摘要与引言上下文）挑选未在主线或其他页用过的完整原句补足：problem/gap 页排除结果/方法腔句子（delivered/achieved/retained/these results/here we 等）且非 gap 页跳过回指句，limitations 页优先局限/未来工作线索，角色线索词加分；整句超限先跳过，仍不足才允许压缩句。压缩或截断文本在删减处用 `…` 标注（删前端/后端均保留，超出限长前重试），英文截断后循环剥离尾部悬挂虚词（a/an/the/and/of/to/in/at/for/after/because/…）；结论页与备份页的压缩要点若以 `…` 开头，改为从原文开头截取并尾部加 `…`；全部记录真实 `para_id`/`span`/`quote`。
 - 备注三段式 `notes_parts{transition, explain, qa}`，`notes = transition + explain + qa`；`notes_stats{chars, trigram_dup}`；除末页外每页 `transition` 末尾追加下一页标题预告（`Next slide: "…".` / `下一页：「…」。`）并重算 `notes_stats`；页脚按模板 `footer_format`（默认 `{paper} | {page}/{total}`），`paper` 为论文短标题。
 
 ## 5. 模板、字体与版式
@@ -43,8 +43,8 @@
 - 模板 JSON：`name/slide_width_emu/slide_height_emu/fonts{title,body,latin,ea}/colors{accent,text,muted,panel}/placeholders{slot:{x,y,w,h,size_pt,min_pt}}/density/footer_format/required_placeholders`（默认 `title/body/footer`）。
 - 占位符缺口：必需槽不在 `placeholders` → `gaps[{code:"placeholder_missing", slot}]`，几何用默认值兜底，写入 `uncertainty`，`status=partial`，不静默通过。只提供起始 `.pptx` 时从基线母版/版式占位符派生模板槽位，不因未给 JSON 模板而误报缺口。
 - 起始 `.pptx` 基线：`read_pptx_baseline` 读取 zip+XML 的页面尺寸、主题字体（majorFont/minorFont latin+ea）与主题配色、版式名与占位符槽位；不可读抛 `BaselineError(code)` 并回退（`uncertainty` + `changes: template_pptx_fallback`）；成功则覆盖几何/字体/配色并记录 `changes: template_pptx_adapted`；基线缺槽记 `baseline_gaps`。
-- 模板保留写入：`sp_tpl.build_from_template` 以起始 `.pptx` 为包基础，保留母版、版式、主题、媒体、备注母版及未改动部件，克隆版式占位符 `p:ph` 属性，重建 `presentation.xml` 幻灯片列表、演示关系、备注页与内容类型，固定 zip 时间戳保证确定性；失败抛 `TemplateError` 由管线回退合成写入并记录 `template_preserve_failed` + `template_pptx_fallback(reason=preserve_failed:...)`，不伪装保留成功。`render_record.pptx` 记录 `template_mode`（`preserved`/`synthetic`）、`pptx_writer`、`preserved_theme`、`layout_parts_count`、`preserved_parts/media`。
-- 字体不嵌入（纯标准库无法子集化）。不在安全清单（Arial、Calibri、Times New Roman、Georgia、Cambria、Verdana、Tahoma、Segoe UI、SimSun、Microsoft YaHei、Noto Sans CJK SC、Source Han Sans SC、PingFang SC 等）→ `font_risky` 列出、`font_substitution_risk=high` 并记 `uncertainty`；否则 `low`。
+- 模板保留写入：`sp_tpl.build_from_template` 以起始 `.pptx` 为包基础，保留母版、版式、主题、媒体、备注母版及未改动部件，克隆版式占位符 `p:ph` 属性，重建 `presentation.xml` 幻灯片列表、演示关系、备注页与内容类型（把 `/ppt/presentation.xml` 的 Override 规范化为 `presentation.main+xml`，`.potx` 的 `template.main+xml` 不会带入输出包），固定 zip 时间戳保证确定性；失败抛 `TemplateError` 由管线回退合成写入并记录 `template_preserve_failed` + `template_pptx_fallback(reason=preserve_failed:...)`，不伪装保留成功。`render_record.pptx` 记录 `template_mode`（`preserved`/`synthetic`）、`pptx_writer`、`preserved_theme`、`layout_parts_count`、`preserved_parts/media`。
+- 字体不嵌入（纯标准库无法子集化）。不在安全清单（Arial/Arial Black/Arial Narrow、Calibri/Calibri Light、Aptos/Aptos Display/Aptos Narrow、Times New Roman、Georgia、Cambria、Garamond、Palatino Linotype、Book Antiqua、Trebuchet MS、Verdana、Tahoma、Segoe UI（含 Semibold/Light）、Consolas、Courier New、Franklin Gothic Book、SimSun、Microsoft YaHei、Microsoft JhengHei、DengXian、KaiTi、FangSong、Noto Sans/Serif CJK SC、Source Han Sans SC、PingFang SC 等）→ `font_risky` 列出、`font_substitution_risk=high` 并记 `uncertainty`；否则 `low`。
 - 版式：`compute_geometry` 按占位符框推导标题/正文/主张区/要点区/证据侧栏/页脚/页码；字形按字号估算（CJK=字号，拉丁≈0.52–0.56×字号，行距 1.24），`fit_pt` 从模板字号以 0.5pt 步长试排到 `min_pt`；仍溢出记 `overflow_slots` → `uncertainty(possible_text_overflow)`。
 
 ## 6. 环境工具发现、预览、诚实性与状态
@@ -62,6 +62,8 @@
 |-|-|
 | PDF 加密 | `needs_input` + `pdf_encrypted`，提示先解密或提供文本 |
 | PDF 无文本层/公式为图片 | 先尝试环境 pdf-text 工具；仍失败 `needs_input` + `pdf_text_unavailable` |
+| PDF 文本层解码质量过低 | `pdf_naive_weak` → 尝试环境 pdf-text 工具并比较 `text_quality`；仍失败 `needs_input` |
+| DOCX 损坏或无段落文本 | `needs_input` + `docx_unreadable` / `paper_empty` |
 | 输入为空或二进制 | `needs_input` + `paper_empty` / `binary_input` |
 | case 缺失/非法 JSON | `needs_input` + 对应错误，仍写出完整骨架 `result.json` |
 | 论文缺失但提供内联文本/唯一候选文件 | 使用内联 `paper_text` 或自动发现并记对应 `changes`/`uncertainty` |

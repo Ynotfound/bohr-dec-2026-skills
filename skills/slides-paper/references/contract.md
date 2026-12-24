@@ -23,7 +23,7 @@ python3 -B "$S/scripts/slides_paper.py" version
 | 键 | 说明 |
 |-|-|
 | `case_id` / `id` | 原样回填到 `result.case_id`；缺失时取 case 文件名 |
-| `paper`（别名 `paper_path`/`paper_file`/`paper_pdf`/`manuscript`/`pdf`/`article`/`source`） | 论文路径：相对 case 所在目录、cwd 或绝对路径；支持 `.md` / `.tex` / `.txt` / `.json`（含 `text` 字段） / `.pdf`。缺失时自动发现 case 目录中唯一合理的论文文件并记 `paper_auto_discovered` |
+| `paper`（别名 `paper_path`/`paper_file`/`paper_pdf`/`manuscript`/`pdf`/`article`/`source`） | 论文路径：相对 case 所在目录、cwd 或绝对路径；支持 `.md` / `.tex` / `.txt` / `.json`（含 `text` 字段） / `.docx`（`word/document.xml` 段落与标题样式） / `.pdf`（文本层流抽取，含十六进制字符串与 ToUnicode CMap）。缺失时自动发现 case 目录中唯一合理的论文文件并记 `paper_auto_discovered` |
 | `paper_text`（别名 `paper_markdown`/`paper_content`/`paper_inline`/`paper_md`/`manuscript_text`） | 可选内联论文全文（无文件时使用，记 `paper_inline_text_used`） |
 | `template`（别名 `template_path`/`template_json`/`template_file`/`template_spec`） | 模板 JSON 对象/文件路径，或起始 `.pptx`/`.potx` 路径（等价于模板 + `template_pptx`）；省略时用内置默认版式并记 `template_defaulted`；JSON 缺失/无效不再致命，回退默认并记 `template_missing` / `template_invalid_json` |
 | `template_pptx` / `pptx_template`（别名 `starting_deck`/`starting_slides`/`starter_pptx`/`starter_deck`/`base_pptx`/`template_deck`/`deck_template`） | 可选，起始 `.pptx` 基线（读取页面尺寸、主题字体/配色、版式占位符；若提供 `.pptx` 则优先模板保留写入） |
@@ -40,7 +40,7 @@ python3 -B "$S/scripts/slides_paper.py" version
 
 | 文件 | 内容 |
 |-|-|
-| `deck.pptx` | 可编辑 OOXML 演示：每页含版式继承的标题/正文/页脚/页码占位符、Claim 与 Claim Marker、证据侧栏（面板底色），每页独立备注页。默认由纯标准库合成写入；提供起始 `.pptx` 时优先由 `sp_tpl.py` 模板保留写入（保留母版/版式/主题/媒体/备注母版，克隆 `p:ph` 属性，重写幻灯片/备注/关系/内容类型） |
+| `deck.pptx` | 可编辑 OOXML 演示：每页含版式继承的标题/正文/页脚/页码占位符、Claim 与 Claim Marker、证据侧栏（面板底色），每页独立备注页。默认由纯标准库合成写入；提供起始 `.pptx` 时优先由 `sp_tpl.py` 模板保留写入（保留母版/版式/主题/媒体/备注母版，克隆 `p:ph` 属性，重写幻灯片/备注/关系/内容类型，`/ppt/presentation.xml` 规范化为 `presentation.main+xml`） |
 | `outline.json` | 页级大纲：`constraints/density/mainline/pages/changes/warnings/dropped_pages/mainline_gaps`；`constraints` 含 `target_slides/max_slides/slide_count_satisfied/sources`；每页 `id/kind/title/title_full/title_shortened/claim/claim_source/bullets/evidence/notes_parts/notes/notes_stats/footer/warnings` |
 | `evidence_map.json` | 图表清单、每页证据条目（caption/mention quote+span）、`dangling_refs`、`supplementary_refs`、`mention_warnings`、`audit` 计数 |
 | `evidence_map.md` | 确定性 Markdown 证据报告：页表、要点出处、图表/悬空/补充引用与审计计数，不写本机论文路径 |
@@ -62,8 +62,8 @@ python3 -B "$S/scripts/slides_paper.py" version
 | `schema` / `version` | `slides-paper.result/1`、`slides-paper/1.1.0` |
 | `case_id` / `status` / `summary` | 输入标识、状态、一行摘要（页数、检查通过数、预览模式） |
 | `mainline` | 六角色原文条目（`role/sentence_id/para_id/span/quote/section/score`）及 `gaps`、`roles_found` |
-| `slide_outline` | `{file:"outline.json", language, budget, minutes, target_slides, max_slides, slide_count_satisfied, constraint_sources, audience, pages[], changes, warnings, dropped_pages, mainline_gaps}` |
-| `evidence_map` | `{file:"evidence_map.json", markdown:"evidence_map.md", audit, figures_tables, dangling_refs, supplementary_refs, mention_warnings, normalization}` |
+| `slide_outline` | `{file:"outline.json", language, budget, minutes, target_slides, max_slides, slide_count_satisfied, constraint_sources, audience, pages[], changes, warnings, dropped_pages, mainline_gaps}`；`pages[]` 每页含 `index/id/kind/title/claim/claim_source/bullets[{text,meta,trimmed,source,evidence}]/evidence/notes/notes_parts{transition,explain,qa}/notes_chars/notes_trigram_dup/footer/warnings` |
+| `evidence_map` | `{file:"evidence_map.json", markdown:"evidence_map.md", audit, figures_tables, pages[], dangling_refs, supplementary_refs, mention_warnings, normalization}`；`pages[]` 与大纲逐页对齐（page/slide_id/kind/title/claim/claim_source/evidence/bullet_sources/notes_locator） |
 | `render_record` | `{file:"render_record.json", mode, is_office_render, office_available, office_renderer, office_ok, office_error, environment, previews, slides, pptx_sha256, template_mode, pptx_writer, layout_parts_count, preserved_theme, preserved_media, preserved_parts, notes}` |
 | `version_record` | `{file:"version_record.json", schema, tool_version, deterministic, render_mode, ...}` 或文件引用；`verify --dir` 用其复核产物哈希 |
 | `deliverables` | `[{file, role, bytes, sha256}]`；`result.json` 自身条目的 `bytes/sha256` 为 `null` |

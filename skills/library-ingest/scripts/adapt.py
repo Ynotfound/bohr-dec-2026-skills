@@ -18,16 +18,16 @@ META_KEYS = ('metadata', 'meta', 'fields', 'properties', 'attributes', 'info', '
 TAG_KEYS = ('tags', 'keywords', 'labels')
 REL_KEYS = ('supersedes', 'replaces', 'previous_version', 'previous', 'prev', 'alias_of', 'duplicate_of', 'same_as', 'copy_of', 'original', 'renamed_from', 'new_version_of', 'is_version_of')
 META_INLINE_KEYS = ('title', 'author', 'authors', 'year', 'project', 'instrument', 'version', 'description', 'doi', 'access', 'doc_type', 'license', 'language', 'retention_class', 'date', 'category', 'type', 'owner', 'series', 'document_id', 'confidentiality', 'visibility')
-QUERY_TEXT_KEYS = ('query', 'question', 'q', 'prompt', 'ask', 'request', 'search')
+QUERY_TEXT_KEYS = ('query', 'question', 'q', 'prompt', 'ask', 'request', 'search', 'query_text', 'question_text', 'search_query', 'ask_text')
 
 FILE_LIST_KEYS = {'files', 'filelist', 'documents', 'docs', 'documentlist', 'documentlibrary', 'libraryfiles', 'library', 'items', 'entries', 'materials', 'resources', 'assets', 'corpus', 'collection', 'records', 'inputfiles', 'inventory', 'fileentries', 'manuscripts'}
 META_TABLE_KEYS = {'metadata', 'metadatatable', 'metadatacatalog', 'metadatafile', 'metadataentries', 'extrametadata', 'supplementarymetadata', 'metadatarecords'}
 NOTE_KEYS = {'versionnotes', 'notes', 'adminnotes', 'administrativenotes', 'versionhistory', 'history', 'relations', 'relationnotes', 'aliases', 'renamehistory', 'auditnotes', 'comments', 'remarks', 'annotations', 'revisions', 'revisionhistory', 'supersedes', 'administrative', 'versioncomments'}
 QUERY_KEYS = {'queries', 'questions', 'searches', 'searchrequests', 'qa', 'querieslist', 'questionslist', 'userqueries', 'asks', 'questionlist', 'querylist'}
 OP_KEYS = {'operations', 'ops', 'actions', 'workflow', 'requests', 'tasks', 'steps', 'operationlist', 'recoveryoperations'}
-STATE_KEYS = {'state', 'priorstate', 'existingindex', 'previousmanifest', 'priorindex', 'resumestate', 'recovery', 'checkpoint', 'index', 'prior', 'existing'}
-CONTRACT_KEYS = {'outputcontract', 'contract', 'outputcontractfields', 'requiredoutput', 'requiredfields', 'outputfields', 'resultcontract', 'expectedoutput', 'outputschema', 'fieldsrequired'}
-ROOT_KEYS = ('inputdir', 'input_dir', 'root', 'librarydir', 'library_dir', 'base_dir', 'basedir', 'paths', 'path', 'workdir', 'filesdir', 'files_dir', 'materialsdir', 'materials_dir', 'datadir', 'data_dir', 'source_dir', 'sourcedir')
+STATE_KEYS = {'state', 'priorstate', 'previousstate', 'priorprogress', 'existingindex', 'previousmanifest', 'priorindex', 'resumestate', 'resumeinfo', 'recovery', 'checkpoint', 'index', 'prior', 'existing'}
+CONTRACT_KEYS = {'outputcontract', 'contract', 'outputcontractfields', 'requiredoutput', 'requiredfields', 'outputfields', 'resultcontract', 'expectedoutput', 'outputschema', 'fieldsrequired', 'requiredoutputfields', 'outputcontractschema', 'outputcontractspec', 'resultfields', 'requiredsections', 'requiredoutputsections', 'expectedfields', 'requiredoutputschema', 'outputcontractspec'}
+ROOT_KEYS = ('inputdir', 'input_dir', 'root', 'librarydir', 'library_dir', 'base_dir', 'basedir', 'paths', 'path', 'workdir', 'filesdir', 'files_dir', 'materialsdir', 'materials_dir', 'datadir', 'data_dir', 'source_dir', 'sourcedir', 'libraryroot', 'library_root', 'filesroot', 'files_root', 'inputroot', 'input_root', 'sourceroot', 'source_root', 'rootdir', 'root_dir', 'basepath', 'base_path', 'librarybase', 'library_base', 'dataroot', 'data_root', 'mount', 'workspace')
 
 def _as_list(v):
     if v is None:
@@ -63,7 +63,7 @@ def _extract_contract_fields(value):
                 if isinstance(nm, str):
                     names.append(nm.strip())
     elif isinstance(value, dict):
-        for sub in ('fields', 'required_fields', 'required', 'requiredfields', 'properties', 'keys', 'output_fields', 'outputfields'):
+        for sub in ('fields', 'required_fields', 'required', 'requiredfields', 'properties', 'keys', 'output_fields', 'outputfields', 'required_sections', 'sections'):
             for k in value:
                 if _nk(k) == _nk(sub):
                     names.extend(_extract_contract_fields(value[k]))
@@ -222,24 +222,29 @@ def discover_file_entries(root):
     return found
 
 def _hash_info(src):
+    cands = []
     for k in src:
         nk = _nk(k)
-        if nk in ('md5', 'sha1') and isinstance(src[k], str) and is_hex(src[k], {32, 40}):
-            return src[k].strip().lower(), nk, None
-    for k in src:
-        if _nk(k) in {_nk(x) for x in HASH_KEYS}:
-            v = src[k]
+        v = src[k]
+        if nk in ('md5', 'sha1') and isinstance(v, str) and is_hex(v, {32, 40}):
+            cands.append((1 if nk == 'sha1' else 2, v.strip().lower(), nk, None))
+            continue
+        if nk in {_nk(x) for x in HASH_KEYS}:
             if not isinstance(v, str) or not v.strip():
                 continue
             raw = v.strip().lower()
             if is_hex(raw, {64}):
-                return raw, 'sha256', None
-            if is_hex(raw, {40}):
-                return raw, 'sha1', None
-            if is_hex(raw, {32}):
-                return raw, 'md5', None
-            return None, None, 'unrecognized_hash_format'
-    return None, None, None
+                cands.append((0, raw, 'sha256', None))
+            elif is_hex(raw, {40}):
+                cands.append((1, raw, 'sha1', None))
+            elif is_hex(raw, {32}):
+                cands.append((2, raw, 'md5', None))
+            else:
+                cands.append((3, None, None, 'unrecognized_hash_format'))
+    if not cands:
+        return None, None, None
+    cands.sort(key=lambda x: x[0])
+    return cands[0][1], cands[0][2], cands[0][3]
 
 def norm_entry(raw, index):
     ctx, src = {}, {}
@@ -502,6 +507,75 @@ def collect_state(root):
                 entries.append({'ref': k, 'status': v.strip().lower(), 'sha256': None})
     return entries
 
+META_FILE_REF_KEYS = {'metadatafile', 'metadatapath', 'metadatafilepath', 'metadatatablefile', 'metadatatablepath',
+                       'metadatacsv', 'metadatajson', 'metadataref', 'metadatareffile'}
+
+def load_metadata_file_rows(root, roots, case_dir):
+    rows, refs = [], []
+    if not isinstance(root, dict):
+        return rows
+    for k, v in root.items():
+        if _nk(k) in META_FILE_REF_KEYS:
+            for item in _as_list(v):
+                if isinstance(item, str) and item.strip():
+                    refs.append(item.strip())
+    if not refs:
+        return rows
+    try:
+        import organize as _org
+        import csv
+        from pathlib import Path as _P
+    except Exception:
+        return rows
+    for ref in refs[:5]:
+        try:
+            found, _how = _org.find_on_disk(ref, [_P(r) for r in roots], case_dir)
+        except Exception:
+            found = None
+        if found is None:
+            continue
+        ext = found.suffix.lower()
+        try:
+            text = found.read_text(encoding='utf-8-sig')
+        except (OSError, UnicodeDecodeError):
+            continue
+        if ext == '.json':
+            try:
+                obj = json.loads(text)
+            except ValueError:
+                continue
+            if isinstance(obj, list):
+                for it in obj:
+                    if isinstance(it, dict):
+                        rows.append(dict(it))
+            elif isinstance(obj, dict):
+                sub = None
+                for k in obj:
+                    if _nk(k) in ('rows', 'entries', 'records', 'items', 'metadata') and isinstance(obj[k], list):
+                        sub = obj[k]
+                        break
+                if sub is not None:
+                    for it in sub:
+                        if isinstance(it, dict):
+                            rows.append(dict(it))
+                else:
+                    for mk, mv in obj.items():
+                        if isinstance(mv, dict):
+                            row = dict(mv)
+                            row['__ref__'] = mk
+                            rows.append(row)
+        else:
+            delim = '\t' if ext == '.tsv' else ','
+            try:
+                rdr = csv.DictReader(text.splitlines(), delimiter=delim)
+                for row in rdr:
+                    clean = {str(k): v for k, v in row.items() if k is not None}
+                    if any(v not in (None, '') for v in clean.values()):
+                        rows.append(clean)
+            except Exception:
+                continue
+    return rows
+
 def collect_rules(root):
     rules = {}
     for k in root:
@@ -582,8 +656,13 @@ def load_case(case_path, env=None):
     if as_of is None:
         as_of = _get(rules, ('as_of', 'asof'))
     roots = collect_roots(root, case_dir, env)
+    meta_rows = collect_metadata_rows(root)
+    try:
+        meta_rows.extend(load_metadata_file_rows(root, roots, case_dir))
+    except Exception:
+        pass
     return {'case_id': case_id, 'title': str(title) if title else None, 'as_of': str(as_of) if as_of is not None else None,
-            'contract': contract, 'files': files, 'roots': [str(r) for r in roots], 'meta_rows': collect_metadata_rows(root),
+            'contract': contract, 'files': files, 'roots': [str(r) for r in roots], 'meta_rows': meta_rows,
             'notes': notes, 'structured_notes': structured, 'alias_pairs': alias_pairs, 'queries': collect_queries(root),
             'operations': collect_operations(root), 'state': collect_state(root), 'rules': rules, 'defaults': defaults,
             'discovery': discovery, 'case_dir': str(case_dir)}

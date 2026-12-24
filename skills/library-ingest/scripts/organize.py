@@ -18,14 +18,15 @@ EXT_TYPES = {
     'ppt': 'slides', 'pptx': 'slides', 'key': 'slides', 'odp': 'slides',
 }
 DOC_TYPE_SYNONYMS = {
-    '数据': 'data', '原始数据': 'data', 'data': 'data', 'raw_data': 'data', 'rawdata': 'data', 'tabular': 'data', '表格': 'data',
-    'document': 'document', 'doc': 'document', '文档': 'document', '报告': 'document', '报告稿': 'document', '笔记': 'document', 'report': 'document', 'note': 'document', 'notes': 'document', 'manuscript': 'document', 'paper': 'document', '论文': 'document', '文献': 'document',
-    'pdf': 'pdf', 'image': 'image', '图片': 'image', '图像': 'image',
-    'code': 'code', '代码': 'code', 'script': 'code', '脚本': 'code',
+    '数据': 'data', '原始数据': 'data', '实验数据': 'data', '测量数据': 'data', '数据文件': 'data', '表格数据': 'data', 'data': 'data', 'raw_data': 'data', 'rawdata': 'data', 'tabular': 'data', '表格': 'data',
+    'document': 'document', 'doc': 'document', '文档': 'document', '报告': 'document', '报告稿': 'document', '实验记录': 'document', '笔记': 'document', '文本': 'document', 'report': 'document', 'note': 'document', 'notes': 'document', 'manuscript': 'document', 'paper': 'document', '论文': 'document', '文献': 'document',
+    'pdf': 'pdf', 'image': 'image', '图片': 'image', '图像': 'image', '照片': 'image',
+    'code': 'code', '代码': 'code', '代码文件': 'code', 'script': 'code', '脚本': 'code',
     'archive': 'archive', '归档': 'archive', 'zip': 'archive',
     'slides': 'slides', '幻灯片': 'slides', '演示': 'slides', 'presentation': 'slides', 'other': 'other', '其他': 'other',
 }
 DEFAULT_TEMPLATE = '{project}/{year}/{doc_type}/{filename}'
+TEXT_EXTS = {'md', 'txt', 'csv', 'tsv', 'json', 'yaml', 'yml', 'tex', 'rst', 'log', 'py', 'r', 'm', 'sh', 'ipynb', 'jl', 'sql', 'js', 'ts', 'html', 'css', 'xml', 'bib', 'ini', 'cfg'}
 
 def _mtime_iso(ts):
     try:
@@ -43,13 +44,11 @@ def find_on_disk(raw_path, roots, case_dir):
     raw = str(raw_path).replace('\\', '/')
     rp = Path(raw)
     cands = []
-    if rp.is_absolute():
-        for r in roots:
-            if _within(rp, r):
-                cands.append(rp)
-                break
-        else:
+    abs_mode = rp.is_absolute()
+    if abs_mode:
+        if '..' in raw.split('/'):
             return None, 'outside_allowed_roots'
+        cands.append(rp)
     else:
         cands.append(Path(case_dir) / raw)
         for r in roots:
@@ -65,6 +64,8 @@ def find_on_disk(raw_path, roots, case_dir):
                 for r in roots:
                     if _within(c, r):
                         return c.resolve(), 'direct'
+                if abs_mode:
+                    return c.resolve(), 'absolute_path'
         except OSError:
             continue
     base = raw.split('/')[-1].lower()
@@ -206,8 +207,8 @@ _reg('series', '系列')
 _reg('document_id', 'doc_key')
 _reg('notes', 'note', 'remark', '备注')
 
-ACCESS_MAP = {'public': 'public', '公开': 'public', '开放': 'public', 'open': 'public', 'internal': 'internal', '内部': 'internal', 'team': 'internal', '组内': 'internal', 'restricted': 'restricted', 'confidential': 'restricted', '机密': 'restricted', '受限': 'restricted', 'private': 'restricted', '私密': 'restricted', 'sensitive': 'restricted', 'secret': 'restricted'}
-RETENTION_MAP = {'long': 'long', '长期': 'long', '永久': 'long', 'permanent': 'long', '10y': 'long', 'standard': 'standard', '标准': 'standard', '中期': 'standard', '5y': 'standard', 'short': 'short', '短期': 'short', '3y': 'short', '临时': 'short'}
+ACCESS_MAP = {'public': 'public', '公开': 'public', '开放': 'public', 'open': 'public', '对外公开': 'public', '完全公开': 'public', '内部公开': 'internal', '内部': 'internal', '仅内部': 'internal', '项目内部': 'internal', 'team': 'internal', '组内': 'internal', 'internal': 'internal', 'restricted': 'restricted', 'confidential': 'restricted', '机密': 'restricted', '机密级': 'restricted', '绝密': 'restricted', '秘密': 'restricted', '受限': 'restricted', '受控': 'restricted', 'controlled': 'restricted', 'private': 'restricted', '私密': 'restricted', 'sensitive': 'restricted', 'secret': 'restricted'}
+RETENTION_MAP = {'long': 'long', '长期': 'long', '长期保存': 'long', '永久': 'long', '永久保存': 'long', 'permanent': 'long', '10y': 'long', '10年': 'long', '10': 'long', 'standard': 'standard', '标准': 'standard', '标准保存': 'standard', '中期': 'standard', '中期保存': 'standard', '5y': 'standard', '5年': 'standard', '5': 'standard', 'short': 'short', '短期': 'short', '短期保存': 'short', '3y': 'short', '3年': 'short', '3': 'short', '临时': 'short'}
 RETENTION_YEARS = {'long': 10, 'standard': 5, 'short': 3}
 RETENTION_REVIEW_YEARS = {'long': 2, 'standard': 1, 'short': 1}
 SOURCE_WEIGHTS = {'case.metadata': 1.0, 'case.metadata_table': 0.98, 'sidecar': 0.96, 'case.record_field': 0.9, 'extension_map': 0.9, 'front_matter': 0.86, 'case.doc_metadata': 0.82, 'content_header': 0.78, 'filename_pattern': 0.6, 'filename_stem': 0.4, 'case.default': 0.3}
@@ -217,7 +218,16 @@ INSTRUMENT_PREFIXES = {'XRD', 'SEM', 'TEM', 'HPLC', 'GCMS', 'LCMS', 'NMR', 'FTIR
 
 def norm_access(v):
     s = nfkc(str(v)).strip()
-    return ACCESS_MAP.get(s.lower()) or ACCESS_MAP.get(s) or s
+    hit = ACCESS_MAP.get(s.lower()) or ACCESS_MAP.get(s)
+    if hit:
+        return hit
+    if re.search(r'绝密|机密|秘密|受限|保密|受控', s):
+        return 'restricted'
+    if re.search(r'内部', s):
+        return 'internal'
+    if re.search(r'公开|开放', s):
+        return 'public'
+    return s
 
 def norm_retention(v):
     s = nfkc(str(v)).strip()
@@ -465,10 +475,11 @@ def build_metadata(model):
             else:
                 for k, v in sc.items():
                     push(fid, k, v, 'sidecar', 1.0)
-        text = content_text_of(f)
-        if text is not None:
-            for k, v, src in parse_front_matter(text):
-                push(fid, k, v, src, SOURCE_WEIGHTS.get(src, 0.5))
+        if f.get('content_text') is not None or f.get('source_kind') == 'inline' or ext in TEXT_EXTS:
+            text = content_text_of(f)
+            if text is not None:
+                for k, v, src in parse_front_matter(text):
+                    push(fid, k, v, src, SOURCE_WEIGHTS.get(src, 0.5))
     for f in files:
         fid = f['file_id']
         best = {}

@@ -130,11 +130,17 @@ def build_index(docs, by_id, out_dir):
 def _infer_kind(q):
     k = (q.get('kind') or '').lower().strip()
     if k:
-        for kk, grp in (('version', 'versions'), ('diff', 'versions'), ('dup', 'duplicates'), ('alias', 'duplicates'), ('access', 'access'), ('permission', 'access'), ('archive', 'archive'), ('checksum', 'archive'), ('retention', 'retention'), ('search', 'search')):
+        for kk, grp in (('version', 'versions'), ('diff', 'versions'), ('dup', 'duplicates'), ('alias', 'duplicates'), ('access', 'access'), ('permission', 'access'), ('archive', 'archive'), ('checksum', 'archive'), ('retention', 'retention'), ('skip', 'skipped'), ('missing', 'skipped'), ('conflict', 'conflicts'), ('recover', 'recovery'), ('search', 'search')):
             if kk in k:
                 return grp
         return 'search'
     t = q['text']
+    if re.search(r'缺失|找不到|缺少|跳过|无法读取|读取失败|无权限|权限不足|上传失败|missing|not found|skipped|unreadable|permission denied|failed|incomplete', t, re.I):
+        return 'skipped'
+    if re.search(r'冲突|同名|重名|collision|conflict|name clash', t, re.I):
+        return 'conflicts'
+    if re.search(r'恢复|续传|中断|先前进度|之前进度|recovery|recover|resume|interrupted|prior state', t, re.I):
+        return 'recovery'
     if re.search(r'版本|version|supersed|替代|取代|最新|latest|修订|revision|变更历史', t, re.I):
         return 'versions'
     if re.search(r'重复|副本|duplicate|alias|相同内容|identical|内容一致', t, re.I):
@@ -252,6 +258,28 @@ def answer_queries(model, ctx, out_dir, issues):
             res['answer'] = '归档清单含 %d 个文件、共 %d 字节；manifest_sha256=%s；checksums_sha256=%s；%s' % (
                 archive.get('entries_count', 0), archive.get('total_bytes', 0), archive.get('manifest_sha256'), archive.get('checksums_sha256'),
                 ('archive.tar sha256=%s' % archive.get('tar_sha256')) if archive.get('tar_sha256') else ('tar 未生成: ' + '; '.join(archive.get('notes', []))))
+        elif kind == 'skipped':
+            rows = ctx.get('skipped') or []
+            res['details'] = {'total': len(rows), 'rows': rows}
+            if rows:
+                res['answer'] = '共有 %d 条跳过/异常记录: %s' % (len(rows), '；'.join('%s（%s，原因 %s）' % (r.get('file_id'), r.get('source_path'), r.get('reason')) for r in rows))
+            else:
+                res['answer'] = '没有缺失、哈希不符或无法读取的文件，skipped 记录为空。'
+        elif kind == 'conflicts':
+            rows = ctx.get('conflicts') or []
+            res['details'] = {'total': len(rows), 'open': sum(1 for c in rows if c.get('status') != 'resolved'), 'rows': rows}
+            if rows:
+                res['answer'] = '共有 %d 条冲突记录（未解决 %d）: %s' % (len(rows), res['details']['open'],
+                    '；'.join('%s（%s，状态 %s）' % (c.get('type'), c.get('target_path') or ','.join(c.get('file_ids', [])), c.get('status')) for c in rows))
+            else:
+                res['answer'] = '没有冲突记录（未发现同名不同内容的目标路径碰撞或声明哈希不符）。'
+        elif kind == 'recovery':
+            acts = ctx.get('state_actions') or []
+            res['details'] = {'total': len(acts), 'rows': acts}
+            if acts:
+                res['answer'] = '先前进度共 %d 条记录: %s' % (len(acts), '；'.join('%s %s -> %s' % (a.get('file_id') or a.get('ref'), a.get('action'), a.get('current_state')) for a in acts))
+            else:
+                res['answer'] = 'case 未提供可匹配的先前进度记录，无恢复动作。'
         elif kind == 'retention':
             want_expired = bool(re.search(r'过期|expire|到期|超期', text, re.I))
             rows = [r for r in ret if (r.get('expired') is True)] if want_expired else ret
@@ -293,12 +321,18 @@ def _resolve_state_refs(ref, files):
                     out.add(f['file_id'])
     return sorted(out)
 
+STATE_ALIASES = {'已完成': 'complete', '完成': 'complete', '已归档': 'archived', '已验证': 'verified', '成功': 'success',
+                 '待处理': 'pending', '进行中': 'in_progress', '未完成': 'incomplete', '失败': 'failed', '错误': 'error',
+                 '中断': 'interrupted', '上传中': 'uploading', '部分完成': 'partial', '已跳过': 'skipped', '已上传': 'complete',
+                 '待上传': 'pending', '处理中': 'in_progress', '未处理': 'pending'}
+
 def process_state(model, by_id, issues):
     actions, seen = [], set()
     for ent in model.get('state', []):
         ref = ent.get('ref')
         sha = ent.get('sha256')
         st = (ent.get('status') or 'unknown')
+        st = STATE_ALIASES.get(st, STATE_ALIASES.get(st.lower(), st.lower()))
         fids = _resolve_state_refs(ref, model['files'])
         key = (tuple(fids), st, sha)
         if key in seen:

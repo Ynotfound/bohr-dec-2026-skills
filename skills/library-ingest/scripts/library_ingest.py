@@ -228,14 +228,28 @@ HEURISTIC = [('metadata', 'metadata_catalog'), ('version', 'versions'), ('duplic
              ('inventor', 'inventory'), ('file', 'inventory'), ('catalog', 'inventory'), ('list', 'inventory'), ('log', 'operations'), ('operation', 'operations'), ('action', 'operations'),
              ('status', 'status'), ('case', 'case_id')]
 
+CJK_HEURISTIC = [('元数据', 'metadata_catalog'), ('版本', 'versions'), ('重复', 'duplicates'), ('副本', 'duplicates'),
+                 ('别名', 'duplicates'), ('去重', 'duplicates'), ('归档', 'archive'), ('校验', 'archive'), ('保留', 'retention'),
+                 ('期限', 'retention'), ('查询', 'query_results'), ('问答', 'query_results'), ('检索', 'query_results'),
+                 ('问题', 'query_results'), ('权限', 'permissions'), ('密级', 'permissions'), ('跳过', 'skipped'),
+                 ('未处理', 'skipped'), ('冲突', 'conflicts'), ('同名', 'conflicts'), ('恢复', 'recovery'), ('续传', 'recovery'),
+                 ('来源', 'sources'), ('证据', 'sources'), ('不确定', 'uncertainty'), ('限制', 'uncertainty'), ('摘要', 'summary'),
+                 ('统计', 'summary'), ('目录', 'directory_tree'), ('操作', 'operations'), ('日志', 'operations'),
+                 ('清单', 'inventory'), ('文件', 'inventory'), ('状态', 'status'), ('案例', 'case_id'), ('编号', 'case_id')]
+
 def map_contract_field(fld, overrides):
     if fld in overrides:
         return overrides[fld]
-    nk = re.sub(r'[^a-z0-9]', '', str(fld).lower())
+    raw = str(fld)
+    nk = re.sub(r'[^a-z0-9]', '', raw.lower())
     if nk in CONTRACT_MAP:
         return CONTRACT_MAP[nk]
     for kw, canon in HEURISTIC:
         if kw in nk:
+            return canon
+    low = raw.lower()
+    for kw, canon in CJK_HEURISTIC:
+        if kw in low:
             return canon
     return None
 
@@ -301,7 +315,8 @@ def run_pipeline(case_path, out_dir, opts=None):
     change_log = build_change_log(plan, docs, files, archive)
     search_index = queries.build_index(docs, by_id, str(out_dir))
     ctx = {'files': files, 'by_id': by_id, 'docs': docs, 'plan': plan, 'retention': retention, 'archive': archive,
-           'duplicates': dups, 'search_index': search_index}
+           'duplicates': dups, 'search_index': search_index, 'skipped': skipped, 'conflicts': conflicts,
+           'state_actions': state_actions}
     query_results = queries.answer_queries(model, ctx, str(out_dir), issues)
     ctx['query_results'] = query_results
     operations_executed = queries.run_operations(model, ctx, state_actions, issues)
@@ -599,6 +614,57 @@ def compare_naive(res, naive):
         'recovery': {'tool_recovery_actions': len(res['recovery']), 'naive_recovery_actions': 0},
     }
 
+def _fallback_result(case_path, out_dir, exc):
+    """Write an honest minimal result.json when the pipeline raises unexpectedly."""
+    case_id = 'unknown-case'
+    contract = []
+    try:
+        raw = json.loads(Path(case_path).read_text(encoding='utf-8-sig'))
+        if isinstance(raw, dict):
+            cid = raw.get('case_id') or raw.get('caseId') or raw.get('id')
+            if cid not in (None, ''):
+                case_id = str(cid)
+            contract = [str(x.get('name') if isinstance(x, dict) else x) for x in adapt.find_contract(raw) if x]
+    except Exception:
+        pass
+    mapping = {f: None for f in contract}
+    msg = ('%s: %s' % (type(exc).__name__, exc))[:400]
+    result = {
+        'schema': SCHEMA, 'case_id': case_id, 'status': 'failed', 'as_of': None,
+        'error': {'type': type(exc).__name__, 'message': msg},
+        'summary': {'input_files': 0, 'verified': 0, 'aliases': 0, 'stored_files': 0, 'missing': 0, 'hash_mismatch': 0,
+                    'permission_denied': 0, 'unreadable': 0, 'documents': 0, 'versioned_documents': 0, 'versions_total': 0,
+                    'version_links': 0, 'duplicate_groups': 0, 'aliases_deduplicated': 0, 'collisions': 0, 'conflicts_total': 0,
+                    'conflicts_open': 0, 'skipped': 0, 'skipped_non_alias': 0, 'metadata_entries': 0, 'metadata_fields': 0,
+                    'metadata_fields_total': 0, 'metadata_fields_with_explicit_provenance': 0, 'queries': 0, 'queries_answered': 0,
+                    'queries_not_found': 0, 'operations': 0, 'operations_unsupported': 0, 'recovery_actions': 0,
+                    'recovered_incomplete': 0, 'confirmed_existing': 0, 'still_incomplete': 0, 'archive_entries': 0,
+                    'archive_total_bytes': 0, 'warnings': 1, 'uncertainty_entries': 1, 'name_changes': 0, 'as_of': None,
+                    'directory_template': None, 'contract_fields_required': len(contract), 'contract_fields_mapped': 0,
+                    'contract_fields_missing': len(contract)},
+        'inventory': [], 'directory_tree': {'template': None, 'directories': [], 'files': [], 'tree_lines': []},
+        'metadata_catalog': {'entries': [], 'summary': {}, 'field_count': 0, 'fields_total': 0, 'fields_with_explicit_provenance': 0},
+        'versions': [], 'duplicates': [], 'permissions': [], 'retention': [],
+        'archive': {'schema': 'library-ingest.manifest.v1', 'manifest_file': None, 'checksums_file': None, 'archive_file': None,
+                    'organized_dir': None, 'entries_count': 0, 'total_bytes': 0, 'manifest_sha256': None, 'checksums_sha256': None,
+                    'tar_sha256': None, 'tar_size_bytes': None, 'entries': [], 'materialized_count': 0,
+                    'materialization_skipped': [], 'notes': ['pipeline failed before archive artifacts were built']},
+        'query_results': [], 'operations': [], 'operation_log': [], 'change_log': [], 'skipped': [], 'conflicts': [],
+        'recovery': [], 'sources': [],
+        'uncertainty': [{'code': 'pipeline_exception', 'scope': 'run', 'detail': 'pipeline aborted before completion: ' + msg, 'severity': 'warn'}],
+        'search_index': {'file': None, 'doc_count': 0, 'term_count': 0, 'sha256': None},
+        'contract': {'fields': contract, 'mapping': mapping, 'missing': list(contract), 'source': 'case.output_contract' if contract else 'default'},
+    }
+    for fld in contract:
+        result[fld] = None
+    try:
+        out = Path(out_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        write_text(out / 'result.json', dump_json(result))
+        return str(out / 'result.json')
+    except Exception:
+        return None
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog='library-ingest', description='Deterministic research file ingestion, versioning and archiving (stdlib only)')
     sub = ap.add_subparsers(dest='cmd')
@@ -621,7 +687,11 @@ def main(argv=None):
     p_dem.add_argument('--no-tar', action='store_true')
     args = ap.parse_args(argv)
     if args.cmd == 'inspect':
-        _emit(cmd_inspect(args.case))
+        try:
+            _emit(cmd_inspect(args.case))
+        except Exception as exc:
+            _emit({'ok': False, 'error': {'type': type(exc).__name__, 'message': str(exc)[:300]}})
+            return 1
         return 0
     if args.cmd == 'run':
         map_fields = {}
@@ -629,16 +699,31 @@ def main(argv=None):
             if '=' in item:
                 a, b = item.split('=', 1)
                 map_fields[a.strip()] = b.strip()
-        out = cmd_run(args.case, args.out, {'as_of': args.as_of, 'tar': not args.no_tar,
-                                            'materialize': not args.no_materialize, 'map_fields': map_fields})
+        opts = {'as_of': args.as_of, 'tar': not args.no_tar,
+                'materialize': not args.no_materialize, 'map_fields': map_fields}
+        try:
+            out = cmd_run(args.case, args.out, opts)
+        except Exception as exc:
+            fallback = _fallback_result(args.case, args.out, exc)
+            _emit({'ok': False, 'status': 'failed', 'error': {'type': type(exc).__name__, 'message': str(exc)[:300]},
+                   'fallback_result': fallback})
+            return 1
         _emit(out)
         return 0
     if args.cmd == 'verify':
-        v = cmd_verify(args.result)
+        try:
+            v = cmd_verify(args.result)
+        except Exception as exc:
+            _emit({'ok': False, 'error': {'type': type(exc).__name__, 'message': str(exc)[:300]}})
+            return 1
         _emit(v)
         return 0 if v['ok'] else 1
     if args.cmd == 'demo':
-        rep = cmd_demo(args.dir, args.case, args.as_of, not args.no_tar)
+        try:
+            rep = cmd_demo(args.dir, args.case, args.as_of, not args.no_tar)
+        except Exception as exc:
+            _emit({'ok': False, 'error': {'type': type(exc).__name__, 'message': str(exc)[:300]}})
+            return 1
         _emit(rep)
         return 0 if rep['ok'] else 1
     ap.print_help()

@@ -309,6 +309,25 @@ def parse_structured_note(item, resolver_index, files, needles, source):
         return [{'type': 'alias', 'newer': a, 'older': b, 'source': source, 'evidence': text[:240], 'confidence': 0.85}], issues
     return [{'type': 'rename', 'newer': b, 'older': a, 'source': source, 'evidence': text[:240], 'confidence': 0.8}], issues
 
+NOTE_FILE_RE = re.compile(r'(admin|administrat|version.?notes?|version.?history|rename|alias|relation|changelog|change.?log|audit|备注|行政|版本记录|版本说明|版本历史|变更|改名|重命名)', re.I)
+NOTE_FILE_EXTS = ('txt', 'md', 'log', 'tsv', 'text')
+
+def _note_file_text(f, cap=131072):
+    txt = f.get('content_text')
+    if txt is not None:
+        return txt[:cap]
+    if f.get('bytes_data') is not None:
+        return decode_text(f['bytes_data'], cap)[0]
+    ap = f.get('abs_path')
+    if ap:
+        try:
+            with open(ap, 'rb') as fh:
+                data = fh.read(cap)
+            return decode_text(data, cap)[0]
+        except OSError:
+            return None
+    return None
+
 def collect_edges(model):
     files = model['files']
     index = build_resolver(files)
@@ -326,6 +345,25 @@ def collect_edges(model):
         e, iss = parse_structured_note(item, index, files, needles, 'structured:' + str(item.get('__source__', '')))
         edges.extend(e)
         issues.extend(iss)
+    for f in files:
+        if f.get('status') != 'verified':
+            continue
+        base = (f.get('path') or f.get('id_hint') or '').replace('\\', '/').split('/')[-1]
+        stem, ext = split_ext(base)
+        if ext not in NOTE_FILE_EXTS or not NOTE_FILE_RE.search(stem):
+            continue
+        text = _note_file_text(f)
+        if not text:
+            continue
+        src = 'note_file:' + (base or f['file_id'])
+        for raw_line in text.splitlines()[:200]:
+            line = raw_line.strip().lstrip('-*\u2022').strip()
+            if len(line) < 8:
+                continue
+            e, iss = parse_text_note(line, needles, src)
+            if e:
+                edges.extend(e)
+                issues.extend(iss)
     for pair in model.get('alias_pairs', []):
         ra = resolve_ref(index, files, pair.get('a'))
         rb = resolve_ref(index, files, pair.get('b'))

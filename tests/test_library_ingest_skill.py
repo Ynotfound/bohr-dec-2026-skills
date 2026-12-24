@@ -503,5 +503,102 @@ class TestContractAndEdges(Base):
         self.assertEqual(res['status'], 'complete')
 
 
+class TestRobustness(Base):
+    def test_exception_fallback_writes_honest_result(self):
+        d = Path(self.tmp) / 'bad2'
+        d.mkdir(parents=True, exist_ok=True)
+        cp = d / 'case.json'
+        cp.write_text('{broken', encoding='utf8')
+        out = d / 'out'
+        p = cli('run', cp, '--out', out)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertTrue((out / 'result.json').exists())
+        res = jload(out / 'result.json')
+        self.assertEqual(res['status'], 'failed')
+        self.assertEqual(res['uncertainty'][0]['code'], 'pipeline_exception')
+        self.assertEqual(res['inventory'], [])
+        self.assertIn('JSON', res['error']['type'])
+        self.assertEqual(res['archive']['entries'], [])
+
+    def test_absolute_path_and_metadata_file(self):
+        ws = Path(self.tmp) / 'abs'
+        case_dir = ws / 'input'
+        ext = ws / 'external'
+        write_text(ext / 'abs.csv', 'a,b\n1,2\n')
+        write_text(case_dir / 'meta.csv',
+                   'file,title,project,year,doc_type,date,access\n'
+                   'F01,Abs data,PRJ-2024,2024,document,2024\u5e745\u67081\u65e5,\u5185\u90e8\u516c\u5f00\n')
+        case = minimal_case([{'id': 'F01', 'path': str((ext / 'abs.csv').resolve())}])
+        case['metadata_file'] = 'meta.csv'
+        case['required_output_fields'] = ['case_id', 'files', 'metadata', 'custom_unknown']
+        cp = case_dir / 'case.json'
+        cp.write_text(json.dumps(case, ensure_ascii=False), encoding='utf8')
+        out = ws / 'out'
+        p = cli('run', cp, '--out', out)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        res = jload(out / 'result.json')
+        inv = res['inventory'][0]
+        self.assertEqual(inv['status'], 'verified')
+        self.assertEqual(inv['resolved_from'], 'absolute_path')
+        e = res['metadata_catalog']['entries'][0]
+        self.assertEqual(e['fields']['title'], 'Abs data')
+        self.assertEqual(e['fields']['date'], '2024-05-01')
+        self.assertEqual(e['fields']['access'], 'internal')
+        self.assertEqual(e['provenance']['title']['source'], 'case.metadata_table')
+        self.assertEqual(res['retention'][0]['retain_until'], '2029-05-01')
+        self.assertEqual(res['files'], res['inventory'])
+        self.assertEqual(res['metadata'], res['metadata_catalog'])
+        self.assertIsNone(res['custom_unknown'])
+        self.assertEqual(res['status'], 'partial')
+
+    def test_chinese_contract_note_file_and_query_kinds(self):
+        notes = '- report_v2.md \u66ff\u4ee3 report_v1.md\n'
+        case = minimal_case([
+            {'id': 'F01', 'path': 'notes/report_v1.md', 'content': '# v1\nline one\n'},
+            {'id': 'F02', 'path': 'notes/report_v2.md', 'content': '# v2\nline one\nline two\n'},
+            {'id': 'F03', 'path': 'admin/version_notes.txt', 'content': notes},
+        ], metadata=[{'file': f, 'project': 'PRJ-2024', 'year': 2024, 'doc_type': 'document'} for f in ('F01', 'F02', 'F03')],
+           queries=['\u54ea\u4e9b\u6587\u4ef6\u7f3a\u5931\u6216\u65e0\u6cd5\u8bfb\u53d6\uff1f',
+                    '\u6709\u54ea\u4e9b\u540c\u540d\u51b2\u7a81\uff1f',
+                    '\u5148\u524d\u8fdb\u5ea6\u6062\u590d\u4e86\u54ea\u4e9b\u6587\u4ef6\uff1f'],
+           prior_state=[{'file': 'F01', 'status': '\u5df2\u5b8c\u6210'}, {'file': 'F02', 'status': 'pending'}],
+           output_contract={'fields': ['\u6587\u4ef6\u6e05\u5355', '\u5143\u6570\u636e\u6e05\u5355', '\u76ee\u5f55\u6811',
+                                       '\u91cd\u590d\u6587\u4ef6', '\u7248\u672c\u5173\u7cfb', '\u6743\u9650\u6e05\u5355',
+                                       '\u5f52\u6863\u6e05\u5355', '\u4fdd\u7559\u671f\u9650', '\u67e5\u8be2\u7ed3\u679c',
+                                       '\u64cd\u4f5c\u65e5\u5fd7', '\u8df3\u8fc7\u6587\u4ef6', '\u51b2\u7a81\u8bb0\u5f55',
+                                       '\u6062\u590d\u8bb0\u5f55', '\u6765\u6e90\u8bc1\u636e', '\u4e0d\u786e\u5b9a\u9879', '\u7edf\u8ba1\u6458\u8981']})
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        multi = [d for d in res['versions'] if d['version_count'] > 1]
+        self.assertEqual(len(multi), 1)
+        self.assertEqual([c['primary_file'] for c in multi[0]['chain']], ['F01', 'F02'])
+        self.assertTrue(any('note_file:' in e.get('source', '') for e in multi[0]['chain'][1]['evidence']))
+        m = res['contract']['mapping']
+        self.assertEqual((m['\u6587\u4ef6\u6e05\u5355'], m['\u5143\u6570\u636e\u6e05\u5355'], m['\u5f52\u6863\u6e05\u5355']), ('inventory', 'metadata_catalog', 'archive'))
+        self.assertEqual((m['\u7248\u672c\u5173\u7cfb'], m['\u91cd\u590d\u6587\u4ef6'], m['\u76ee\u5f55\u6811']), ('versions', 'duplicates', 'directory_tree'))
+        self.assertEqual(res['contract']['missing'], [])
+        self.assertEqual([q['kind'] for q in res['query_results']], ['skipped', 'conflicts', 'recovery'])
+        self.assertTrue(all(q['status'] == 'answered' for q in res['query_results']))
+        acts = {a['file_id']: a['action'] for a in res['recovery']}
+        self.assertEqual(acts, {'F01': 'confirmed_existing', 'F02': 'recovered_incomplete'})
+        self.assertEqual(res['status'], 'complete')
+
+    def test_binary_file_does_not_inject_metadata(self):
+        ws = Path(self.tmp) / 'bin'
+        write_text(ws / 'case.json', '{}')
+        (ws / 'doc.pdf').write_bytes(b'%PDF-1.4\nTitle: Injected\nAuthor: Ghost\n')
+        case = minimal_case([{'id': 'F01', 'path': 'doc.pdf'}],
+                            metadata=[{'file': 'F01', 'project': 'PRJ-2024', 'year': 2024, 'doc_type': 'pdf'}])
+        cp = ws / 'case2.json'
+        cp.write_text(json.dumps(case, ensure_ascii=False), encoding='utf8')
+        out = ws / 'out'
+        p = cli('run', cp, '--out', out)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        res = jload(out / 'result.json')
+        e = res['metadata_catalog']['entries'][0]
+        self.assertEqual(e['provenance']['title']['source'], 'filename_stem')
+        self.assertNotIn('authors', e['fields'])
+        self.assertEqual(res['inventory'][0]['status'], 'verified')
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

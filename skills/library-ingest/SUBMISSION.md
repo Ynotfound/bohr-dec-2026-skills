@@ -18,7 +18,7 @@ python3 -B scripts/library_ingest.py verify /app/output/result.json
 
 `demo` 读取自造样例 `assets/demo_case.json`，依次完成解析、哈希核对、元数据溯源、版本链、去重与冲突裁决、目录规划、保留期、归档、查询、恢复与操作执行，再自动运行 `verify` 并写出 `naive_comparison.json` 对照基线。`demo-out/output/` 下应有 `result.json`、`manifest.json`、`checksums.sha256`、`archive.tar`、`index.json` 与 `organized/` 目录。
 
-**换材料时**　把 `case.json` 交给 `run`；先 `inspect` 看适配器识别到的文件、备注、元数据表、查询与操作。字段规则见 [references/rules.md](references/rules.md)，输出各段落字段见 [references/output-contract.md](references/output-contract.md)，元数据规范名与来源权重见 [assets/field_dictionary.json](assets/field_dictionary.json)。`output_contract` 出现未知字段名时用 `--map-field 名字=canonical` 或 `rules.field_aliases` 指定映射；映射不了就输出 `null` 并在 `uncertainty` 留警告。
+**换材料时**　把 `case.json` 交给 `run`；先 `inspect` 看适配器识别到的文件、备注、元数据表（内联或独立 CSV/JSON 文件）、查询与操作。绝对路径文件、库内行政备注文本文件（文件名含 admin/version_notes/history/rename/备注等）与中文契约字段名/中文日期都会按同一规则处理；运行异常时 `run` 仍写出 `status=failed` 的最小 `result.json`（含 `error` 与 `pipeline_exception`），不会无输出崩溃。字段规则见 [references/rules.md](references/rules.md)，输出各段落字段见 [references/output-contract.md](references/output-contract.md)，元数据规范名与来源权重见 [assets/field_dictionary.json](assets/field_dictionary.json)。`output_contract` 出现未知字段名时用 `--map-field 名字=canonical` 或 `rules.field_aliases` 指定映射；映射不了就输出 `null` 并在 `uncertainty` 留警告。
 
 **关键取舍**　同名不同内容不自动算版本，也不静默覆盖：没有版本证据时各自成文档，落入同一目标路径时保留一个、另一个加 `__sha8` 后缀并记入 `conflicts`。别名（相同哈希）只存一份。声明哈希不符的文件隔离不归档。缺日期无法算保留期的文档保留期为 `null` 并告警。`status` 只在无缺口时为 `complete`，有任何缺失、错哈希、未解冲突或警告即为 `partial`。
 
@@ -49,6 +49,6 @@ python3 -B scripts/library_ingest.py verify /app/output/result.json
 | 带显式来源的元数据字段 | 106 | 0 |
 | 恢复动作 | 5 | 0 |
 
-回归测试在仓库根目录运行 `python -B tests/test_library_ingest_skill.py`，共 21 项全部通过（约 26 秒），覆盖文件名规范化、版本记号与差异、别名去重、中英文备注关系、同名冲突、哈希不符/缺失、元数据优先级与来源、保留期、自定义目录模板与路径消毒、归档清单/校验和/tar 确定性、verify 与篡改检测、查询/操作/恢复、契约映射与未知字段、磁盘文件与根目录、空案例与非法输入、朴素基线对照。
+回归测试在仓库根目录运行 `python -B -X utf8 -m unittest discover -s tests -p "test_library_ingest_skill.py"`，共 25 项全部通过（约 15–30 秒），覆盖文件名规范化、版本记号与差异、别名去重、中英文备注关系、库内备注文本文件关系、同名冲突、哈希不符/缺失、元数据优先级与来源、独立 CSV 元数据表、保留期与中文日期、自定义目录模板与路径消毒、归档清单/校验和/tar 确定性、verify 与篡改检测、查询/操作/恢复（含缺失/冲突/恢复类查询与中文状态）、中英文契约字段映射与未知字段、磁盘/绝对路径文件与根目录、空案例与非法输入、异常兜底 result.json、二进制文件不伪造元数据、朴素基线对照。
 
-上述结果只反映自造样例，不代表官方评分；未使用官方隐藏案例或预写答案。已知限制：二进制文件只做哈希与大小比较，不做内容级差异；归档 tar 与副本物化设有 64MB 上限，超出时只保留清单与校验和；权限拒绝与损坏文件只能依错误类型区分，无法读取内容做进一步判断。作品按 MIT 许可公开。
+上述结果只反映自造样例，不代表官方评分；未使用官方隐藏案例或预写答案。已知限制：二进制文件（含 PDF/DOCX）只做哈希与大小比较，不做内容级差异，也不从二进制字节解析元数据（只采用文件名、元数据表与 sidecar）；归档 tar 与副本物化设有 64MB 上限，超出时只保留清单与校验和；权限拒绝与损坏文件只能依错误类型区分，无法读取内容做进一步判断；异常兜底结果只含完整空段落与错误说明，不伪造归档产物，需人工重跑。作品按 MIT 许可公开。

@@ -99,7 +99,19 @@ def parse_date(value):
     """Return {year, month, day, iso, precision} or None."""
     if value is None or isinstance(value, bool):
         return None
-    s = str(value).strip()
+    s = nfkc(str(value)).strip()
+    m = re.match(r'^((?:19|20)\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日?', s)
+    if m:
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        try:
+            date(y, mo, d)
+        except ValueError:
+            return None
+        return {'year': y, 'month': mo, 'day': d, 'iso': '%04d-%02d-%02d' % (y, mo, d), 'precision': 'day'}
+    m = re.match(r'^((?:19|20)\d{2})\s*年\s*(\d{1,2})\s*月', s)
+    if m and 1 <= int(m.group(2)) <= 12:
+        y, mo = int(m.group(1)), int(m.group(2))
+        return {'year': y, 'month': mo, 'day': None, 'iso': '%04d-%02d' % (y, mo), 'precision': 'month'}
     m = re.match(r'^((?:19|20)\d{2})[-/.](\d{1,2})[-/.](\d{1,2})', s)
     if m:
         y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))

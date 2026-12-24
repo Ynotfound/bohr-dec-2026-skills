@@ -17,7 +17,7 @@
 - `permissions[]`：`doc_id`、`file_id`、`archive_path`、`stored`、`access_scope`、`access_source`、`retain_until`、`status`。
 - `retention[]`：`doc_id`、`title`、`doc_type`、`retention_class`、`retention_years`、`review_every_years`、`basis_date`、`basis_source`、`retain_until`、`review_after`、`expired`、`status`（`active`/`expired`/`undetermined`）、`access_scope`、`access_basis`。
 - `archive`：`schema`、`manifest_file`、`checksums_file`、`archive_file`、`organized_dir`、`entries_count`、`total_bytes`、`manifest_sha256`、`checksums_sha256`、`tar_sha256`、`tar_size_bytes`、`entries[]`（`archive_path`、`file_id`、`doc_id`、`version_index`、`version_label`、`is_latest`、`sha256`、`size_bytes`、`doc_type`、`project`、`year`、`access_scope`、`retention_until`、`original_name`）、`materialized_count`、`materialization_skipped`、`notes`。
-- `query_results[]`：`query_id`、`query`、`kind`（`duplicates`/`versions`/`access`/`archive`/`retention`/`search`）、`status`（`answered`/`not_found`）、`answer`、`matches`、`details`。
+- `query_results[]`：`query_id`、`query`、`kind`（`duplicates`/`versions`/`access`/`archive`/`retention`/`skipped`/`conflicts`/`recovery`/`search`）、`status`（`answered`/`not_found`）、`answer`、`matches`、`details`。
 - `operations[]`：`index`、`op`、`args`、`status`（`ok`/`skipped`/`failed`/`unsupported`）、`detail`，归档校验类附带 `checks`。
 - `operation_log[]` 与 `change_log[]`：带连续 `seq` 的步骤/变更（`rename`、`path_disambiguated`、`alias_deduplicated`、`version_linked`、`archived` 等）。
 - `skipped[]`：`file_id`、`source_path`、`reason`（`alias_of_primary`/`hash_mismatch`/`file_not_found`/`permission_denied`/`unreadable`）、`status`、`detail`、`recovery`。
@@ -46,4 +46,4 @@
 
 ## 5. verify 核对项
 
-`schema`/`case_id`/`status` 合法；必需段落存在；`manifest.json` 存在且哈希与条目一致；`checksums.sha256` 格式与哈希一致；`organized/` 副本哈希一致；`archive.tar` 哈希与成员列表一致；`inventory` 的 `file_id` 唯一且数量等于 `summary.input_files`；`stored` 文件与 `archive.entries` 一一对应；`change_log.seq` 连续；所有契约字段存在于顶层。
+`schema`/`case_id`/`status` 合法；必需段落存在（异常中止时 `run` 仍写出 `status=failed` 的最小 `result.json`，含 `error` 与 `pipeline_exception` 不确定项）；`manifest.json` 存在且哈希与条目一致；`checksums.sha256` 格式与哈希一致；`organized/` 副本哈希一致；`archive.tar` 哈希与成员列表一致；`inventory` 的 `file_id` 唯一且数量等于 `summary.input_files`；`stored` 文件与 `archive.entries` 一一对应；`change_log.seq` 连续；所有契约字段存在于顶层。

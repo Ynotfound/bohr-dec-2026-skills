@@ -20,7 +20,7 @@
 ## 3. 身份、重复与版本
 
 - 内容身份：SHA-256。相同哈希的文件归入同一版本条目，选 `file_id` 最小者为 `primary_file`，其余计入 `alias_files`（别名），不重复存放；`duplicates` 按 `dup-<sha8>` 分组。
-- 版本边：类型 `supersedes` / `alias` / `rename`，来源包括行政备注（中英文句式）、结构化备注、`aliases` 映射、条目字段 `supersedes/replaces/alias_of/copy_of/...`。
+- 版本边：类型 `supersedes` / `alias` / `rename`，来源包括行政备注（中英文句式）、结构化备注、`aliases` 映射、条目字段 `supersedes/replaces/alias_of/copy_of/...`，以及库内行政备注类文本文件（文件名含 admin/version_notes/history/rename/alias/备注/版本说明等且为 txt/md/log/tsv）逐行解析出的关系；这些文件同时照常入库归档。
 - 分组：显式组（`doc_group_id`、`series`、`document_id`）与相同哈希直接合并；中等证据要求去掉版本标记后的主名 `base_key` 相同，并且至少具备一项信号：文件名版本号/标记（v2、rev3、第2版、final、终稿、new、draft 等）、元数据 `version`、显式共同标题。仅有同名而无信号时各自成文档。
 - 排序：对版本边做 Kahn 拓扑排序；可选集合按 `(rank, date, file_id)` 出堆。`rank`：final=1e9、new=1e6、数字版本=数值、revised=数值+0.25、无标记=0.5、old=-1、draft=-2。存在环时对剩余节点按同键回退并写入 `uncertainty`。
 - 版本标签：取文件名版本号（`v2`）、`final`、或元数据 `version`，冲突时追加 `-2` 等后缀。
@@ -34,16 +34,17 @@
 
 ## 5. 源解析与冲突
 
-- 查找顺序：清单路径相对 `case.json` 目录 → case 子目录 → `LIBRARY_INGEST_ROOTS`（或 `LIBRARY_INGEST_ROOT`）；精确路径未命中时按 basename 在允许根目录内做有界搜索（深度 ≤6，条目预算 3000）。`../` 越界路径直接拒绝。
+- 查找顺序：清单路径相对 `case.json` 目录 → case 子目录 → `LIBRARY_INGEST_ROOTS`（或 `LIBRARY_INGEST_ROOT`）；绝对路径（不含 `..`）若存在即直接读取（`resolved_from=absolute_path`）；相对路径精确未命中时按 basename 在允许根目录内做有界搜索（深度 ≤6，条目预算 3000）。`../` 越界相对路径直接拒绝为 missing。
 - 核对声明哈希（`sha256`/`sha1`/`md5`）：一致则 `declared_hash_verified=true`；不一致为 `hash_mismatch`，记 `conflicts(type=hash_mismatch, status=open)`、`skipped(status=quarantined)`，不归档。
 - 其余状态：`missing`（记 `skipped(file_not_found)` 与 warn）、`permission_denied`、`unreadable`（均跳过并告警）。
 - 未解析到版本链的文件仍会生成占位文档（`chain=[]`, `unresolved_members=[...]`），保留其元数据与保留期。
 
 ## 6. 查询、恢复与操作
 
-- 查询类型：显式 `kind` 优先；否则按关键词推断——版本/version/最新/替代 → `versions`；重复/副本/duplicate → `duplicates`；权限/access/confidential/restricted → `access`；归档/archive/manifest/checksum → `archive`；保留/过期/retention → `retention`；其余为全文检索。检索对 ASCII 词与中文二元组打分，直接点名文件有加分。
+- 查询类型：显式 `kind` 优先；否则按关键词推断——缺失/跳过/missing/skipped/failed → `skipped`；冲突/同名/conflict → `conflicts`；恢复/续传/recovery → `recovery`；版本/version/最新/替代 → `versions`；重复/副本/duplicate → `duplicates`；权限/access/confidential/restricted → `access`；归档/archive/manifest/checksum → `archive`；保留/过期/retention → `retention`；其余为全文检索。检索对 ASCII 词与中文二元组打分，直接点名文件有加分。
 - 无命中：`status=not_found`，`matches=[]`，不补造内容。
 - 先前进度 `state`：`complete` 且哈希一致 → `confirmed_existing`；`complete` 但哈希不同 → `content_changed`（保留现内容并告警）；`complete` 但源不可用 → `prior_complete_but_source_*`；`pending/in_progress/failed/...` 且现在通过校验 → `recovered_incomplete`；仍不可用 → `still_incomplete`；引用不匹配 → `unresolved_state_entry`。
+- 先前进度里的中文状态（已完成/完成/已归档、待处理/进行中/失败/中断/上传中/部分完成等）与英文状态同等归一后处理。
 - `operations` 支持：`ingest`、`index/rebuild_index`、`dedupe`、`versions`、`archive/verify_archive/checksum`、`search/query`、`recover/resume`；其他记 `status=unsupported` 并写入 `uncertainty`。
 
 ## 7. 状态判定

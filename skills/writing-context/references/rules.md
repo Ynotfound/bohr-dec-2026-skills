@@ -1,6 +1,6 @@
 # 语境判别规则参考
 
-本文件是 `scripts/wc_features.py`、`scripts/wc_context.py` 与 `scripts/wc_auto.py` 中规则的说明，供语境复核时查阅。特征目录与参考透镜（lens）只提供线索；自动语境引擎（第 8 节）给出可审计的默认判定，最终交付前仍应结合原句、原段、章节与全文约束复核。
+本文件是 `scripts/wc_features.py`、`scripts/wc_context.py` 与 `scripts/wc_auto.py` 中规则的说明，供语境复核时查阅。特征目录与参考透镜（lens）只提供线索；自动语境引擎（第 8 节）给出可审计的默认判定，最终交付前仍应结合原句、原段、章节与全文约束复核：用 `wctx.py review`（或 `solve --work`）生成 `review_packet.md` 与 `review_template.json`，逐候选核对后以 `override.json` 覆盖（见第 9 节）。
 
 ## 1. 判定总则
 
@@ -127,7 +127,7 @@
 | 14 | `ai_form_outside_span` | 仅同句其他位置有 AI 形式 | 应保留（中，需复核） |
 | 15 | `no_ai_form` | 锚点上下文未检测到 AI 形式 | 应保留（高/中） |
 
-`auto_decisions(worksheet)` 按候选原顺序输出 `{"case_id","status":"成功","uncertainties":[...],"decisions":[...],"engine":"wc_auto/1"}`；`merge_decisions(auto, override)` 用人工覆盖条目按 ID 覆盖字段（`rule=manual_override`），清单外 ID 记为 `manual_extra`（build 会忽略并告警）。
+`auto_decisions(worksheet)` 按候选原顺序输出 `{"case_id","status":"成功","uncertainties":[...],"decisions":[...],"engine":"wc_auto/1"}`；`merge_decisions(auto, override)` 用人工覆盖条目按 ID 覆盖字段（`rule=manual_override`），清单外 ID 记为 `manual_extra`（build 会忽略并告警）；只改 `verdict` 而未提供 `features`/`context_function`/`evidence`/`handling` 的部分覆盖会沿用自动文本，并在 `uncertainties` 追加“人工覆盖了判定但未提供…，已沿用自动文本，需核对语境依据。”
 
 实现细节与边界（由 S01–S04 合成用例回归覆盖）：
 
@@ -136,3 +136,12 @@
 - `practice_prescription_overreach` 要求同时满足：实践对象（部门/社区/政府/机构/municipal governments 等）+ 实践指令动词（推广/要求/require/mandate 等）+ 观察性指标；三者缺一回落为 `claim_without_protection`。
 - 分句按 `。！？!?；;` 切分；英文句点不单独断句，因此同段中的 `rather than`、`cannot`、`consistent with` 等仍可与候选处于同一句。
 - 证据格式为“第P段第S句「原文片段」所在句「同句片段」：理由”；引号内片段均取自候选原文与其所在句，且经过 `wc_check` 回查，保证可在稿件中定位。
+- `protected_overlap` 的 `context_function` 按主保护功能给出针对本句的自然语言说明（如“在本句中，「…」交代方法步骤或操作顺序，删改会破坏方法可复现性”），不是泛化标签。
+
+## 9. 语境复核工作流（review packet → override）
+
+1. 生成工作单：`python -B scripts/wctx.py review <case> --out /app/work/review_packet.md`（`solve --work` 已自动生成）；同目录得到 `review_template.json`。
+2. 逐候选阅读工作单中的原句、前句、后句、所在段落与相邻段，对照观察到的形式、保护性信号、触发核对、范围核对，回答五个复核问题并独立判断该短语在本句承担什么功能。
+3. 将复核后的 decisions 写入 `override.json`（可改写模板）；每条人工判定的 `context_function` 写针对本句的自然语言功能说明，`evidence` 写“第P段第S句「原文片段」：理由”，`handling` 写“清理什么、保留什么”。
+4. 重新交付：`python -B scripts/wctx.py solve <case> --out /app/output --work /app/work --decisions /app/work/override.json`，再用 `check` 确认 high=0、用 `verify` 核对字节一致。
+5. 覆盖原则：锁定段/超范围候选保持“应保留”；锚点未定位不臆测；自动基线无法覆盖的反讽、跨句指代、学科专有表达以人工语境判断为准，并在 `uncertainties` 记录原因。

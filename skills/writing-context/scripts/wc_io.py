@@ -13,37 +13,82 @@ from pathlib import Path
 
 from wc_docx import parse_docx_bytes
 
-CASE_ID_KEYS = ["case_id", "caseId", "sample_id", "task_id", "id"]
+CASE_ID_KEYS = ["case_id", "caseId", "sample_id", "task_id", "id", "case_no", "案例编号", "编号"]
 TEXT_KEYS = ["manuscript", "manuscript_text", "full_text", "document_text", "doc_text",
-             "paper_text", "article_text", "word_text", "body", "content", "text", "source_text"]
-PARAGRAPH_KEYS = ["paragraphs", "manuscript_paragraphs", "doc_paragraphs", "sections", "blocks"]
-FILE_KEYS = ["docx_path", "docx", "manuscript_path", "manuscript_file", "document_path",
-             "document_file", "word_file", "word_path", "doc_path", "source_file", "file", "path"]
-B64_KEYS = ["docx_base64", "manuscript_docx_base64", "document_base64", "word_base64", "docx_b64"]
+             "paper_text", "article_text", "word_text", "case_text", "docx_text", "body", "content", "text",
+             "source_text", "正文", "全文", "文本", "稿件", "稿件正文", "材料文本"]
+PARAGRAPH_KEYS = ["paragraphs", "manuscript_paragraphs", "doc_paragraphs", "document_paragraphs",
+                  "text_paragraphs", "sections", "blocks", "段落", "段落列表", "正文段落"]
+FILE_KEYS = ["docx_path", "docx", "docx_file", "doc_file", "word_file", "word_path",
+             "manuscript_path", "manuscript_file", "manuscript_docx", "document_path",
+             "document_file", "material_path", "material_file", "doc_path", "source_file", "source_path",
+             "file", "path", "稿件文件", "稿件路径", "文档文件", "文档路径", "文件", "路径"]
+B64_KEYS = ["docx_base64", "manuscript_docx_base64", "document_base64", "word_base64", "docx_b64",
+            "docx_content", "document_docx_base64"]
 CANDIDATE_KEYS = ["candidates", "candidate_list", "candidate_items", "script_candidates",
-                  "candidate_hits", "flagged", "flags", "hits", "anchors", "markers", "items"]
-CANDIDATE_FILE_KEYS = ["candidates_path", "candidates_file", "candidate_list_path", "flag_file",
-                       "flags_path", "candidate_list_file"]
-SCOPE_KEYS = ["edit_scope", "editing_scope", "author_scope", "author_edit_scope", "scope",
-              "allowed_scope", "edit_range", "author_range"]
-LOCK_KEYS = ["locked", "locks", "locked_segments", "locked_ranges", "lock_requirements",
-             "do_not_edit", "protected_ranges", "locked_text"]
-NOTES_KEYS = ["notes", "case_notes", "study_design", "design_notes", "terminology", "glossary",
-              "background", "context_notes", "editorial_notes", "instructions", "hints", "remarks"]
+                  "candidate_hits", "candidate_expressions", "candidate_spans", "flagged",
+                  "flagged_expressions", "script_flags", "flags", "hits", "anchors", "markers", "items",
+                  "候选", "候选清单", "候选列表", "候选表达", "候选锚点", "待判候选"]
+CANDIDATE_FILE_KEYS = ["candidates_path", "candidates_file", "candidate_list_path", "candidate_path",
+                       "flag_file", "flags_path", "candidate_list_file", "候选文件"]
+SCOPE_KEYS = ["edit_scope", "editing_scope", "author_scope", "author_edit_scope", "author_edit_range",
+              "editable_scope", "allowed_scope", "edit_range", "author_range", "scope",
+              "编辑范围", "作者编辑范围", "修改范围"]
+LOCK_KEYS = ["locked", "locks", "locked_segments", "locked_ranges", "locked_paragraphs",
+             "lock_requirements", "do_not_edit", "protected_ranges", "locked_text",
+             "锁定", "锁定范围", "锁定要求", "锁定段落", "不可修改"]
+NOTES_KEYS = ["notes", "note", "case_notes", "study_design", "design_notes", "study_notes", "task_notes",
+              "terminology", "glossary", "background", "context_notes", "editorial_notes",
+              "case_description", "instructions", "hints", "remarks",
+              "说明", "逐案说明", "案例说明", "术语", "术语说明", "研究设计", "研究设计说明", "背景", "备注", "提示"]
 CONTRACT_KEYS = ["output_contract", "outputContract", "contract", "output_schema",
-                 "output_requirements", "required_outputs", "deliverables"]
-ID_KEYS = ["id", "candidate_id", "candidateId", "cid", "anchor_id", "no", "编号", "key"]
-QUOTE_KEYS = ["text", "quote", "anchor", "span", "highlight", "highlighted", "surface",
-              "excerpt", "matched_text", "expression", "hit", "candidate", "snippet", "原文"]
-TRIGGER_KEYS = ["feature", "features", "trigger", "pattern", "rule", "rule_name", "type",
-                "category", "reason", "script_feature", "matched_pattern", "script_hint", "tag", "kind"]
-LOC_KEYS = ["paragraph", "para", "paragraph_index", "sentence", "offset", "start", "end",
-            "start_offset", "end_offset", "char_start", "char_end", "range", "locator", "position"]
-NEST_KEYS = ["manuscript", "document", "word", "case_material", "material", "paper", "source"]
+                 "output_requirements", "required_outputs", "deliverables", "output_spec", "output_format",
+                 "required_fields", "输出契约", "输出要求", "输出字段", "输出格式"]
+ID_KEYS = ["id", "candidate_id", "candidateId", "cid", "anchor_id", "candidate_no", "no", "序号", "编号", "候选编号", "key"]
+QUOTE_KEYS = ["text", "quote", "anchor", "span", "highlight", "highlighted", "anchor_text", "span_text",
+              "highlight_text", "highlighted_text", "selected_text", "surface_form", "phrase",
+              "excerpt", "matched_text", "expression", "expression_text", "candidate_text",
+              "hit", "candidate", "snippet", "原文", "片段", "高亮文本", "高亮片段", "候选文本", "候选片段", "表达"]
+TRIGGER_KEYS = ["feature", "features", "trigger", "trigger_type", "trigger_desc", "pattern", "rule",
+                "rule_id", "rule_name", "rule_desc", "script_rule", "script_feature", "matched_pattern",
+                "script_hint", "feature_name", "feature_type", "feature_desc", "type", "category",
+                "reason", "tag", "kind", "命中特征", "触发规则", "规则", "特征"]
+LOC_KEYS = ["paragraph", "para", "paragraph_index", "paragraph_number", "para_index", "sentence",
+            "sentence_index", "offset", "start", "end", "start_offset", "end_offset", "char_start",
+            "char_end", "range", "locator", "position", "段落", "段号"]
+NEST_KEYS = ["manuscript", "document", "word", "word_material", "case_material", "material",
+             "case_input", "input", "data", "payload", "paper", "source", "record",
+             "case", "case_data", "task_input", "meta", "metadata", "info", "context", "environment"]
 
 
 def _nk(key):
-    return re.sub(r"[^a-z0-9]", "", str(key).lower())
+    return re.sub(r"[^0-9a-z\u4e00-\u9fff]", "", str(key).lower())
+
+
+def iter_boxes(case, max_depth=3):
+    """Yield (name, dict) boxes: the top-level case plus nested containers that may hold case material."""
+    boxes = []
+    if not isinstance(case, dict):
+        return boxes
+    seen = set()
+    queue = [("case", case, 0)]
+    while queue:
+        name, box, depth = queue.pop(0)
+        if id(box) in seen:
+            continue
+        seen.add(id(box))
+        boxes.append((name, box))
+        if depth >= max_depth:
+            continue
+        for nest in NEST_KEYS:
+            k, v = pick(box, [nest])
+            if k is None:
+                continue
+            if isinstance(v, dict):
+                queue.append((str(k), v, depth + 1))
+            elif isinstance(v, (str, list)):
+                queue.append((str(k), {str(k): v}, depth + 1))
+    return boxes
 
 
 def pick(d, names):
@@ -87,21 +132,27 @@ def find_case_id(case, base_dir=None, fallback="unknown"):
         _, val = pick(case, CASE_ID_KEYS)
         if isinstance(val, (str, int)) and not isinstance(val, bool) and str(val).strip():
             return str(val).strip()
-        for nest in ("meta", "metadata", "case"):
+        for nest in ("meta", "metadata", "case", "info", "task", "input", "case_material"):
             sub = case.get(nest)
             if isinstance(sub, dict):
                 _, val = pick(sub, CASE_ID_KEYS)
                 if isinstance(val, (str, int)) and str(val).strip():
                     return str(val).strip()
     if base_dir is not None:
-        p = Path(base_dir) / "case.json"
-        if p.is_file():
-            try:
-                sub = load_json(p)
-                if isinstance(sub, dict) and sub.get("case_id"):
-                    return str(sub["case_id"]).strip()
-            except Exception:
-                pass
+        for fname in ("case.json", "input.json"):
+            p = Path(base_dir) / fname
+            if p.is_file():
+                try:
+                    sub = load_json(p)
+                    if isinstance(sub, dict):
+                        _, val = pick(sub, CASE_ID_KEYS)
+                        if isinstance(val, (str, int)) and not isinstance(val, bool) and str(val).strip():
+                            return str(val).strip()
+                except Exception:
+                    pass
+        m = re.match(r"^([A-Za-z]{1,3}\d{1,4})$", Path(base_dir).name.strip())
+        if m:
+            return m.group(1)
     return fallback
 
 
@@ -196,15 +247,7 @@ def load_manuscript(case, base_dir=None):
         return {"source": source, "format": fmt, "paragraphs": paras,
                 "text": "\n".join(p["text"] for p in paras), "warnings": warnings}
 
-    containers = []
-    if isinstance(case, dict):
-        containers.append(("case", case))
-        for nest in NEST_KEYS:
-            k, v = pick(case, [nest])
-            if isinstance(v, (str, list)):
-                containers.append((k, {k: v}))
-            elif isinstance(v, dict):
-                containers.append((k, v))
+    containers = iter_boxes(case)
     for _, box in containers:
         key, val = pick(box, PARAGRAPH_KEYS)
         if isinstance(val, list) and val:
@@ -212,6 +255,9 @@ def load_manuscript(case, base_dir=None):
             if paras:
                 return ok(paras, "%s.%s" % (_, key), "paragraphs")
         key, val = pick(box, B64_KEYS)
+        if isinstance(val, dict):
+            _, inner = pick(val, ["base64", "data", "content", "b64", "bytes", "docx_base64"])
+            val = inner if isinstance(inner, str) else None
         if isinstance(val, str) and val.strip():
             try:
                 paras = parse_docx_bytes(base64.b64decode(val))
@@ -224,10 +270,27 @@ def load_manuscript(case, base_dir=None):
                     return ok(parse_docx_bytes(base64.b64decode(v)), k, "docx-base64")
                 except Exception as exc:
                     warnings.append("docx base64 decode failed at %s: %s" % (k, exc))
+            elif isinstance(v, dict):
+                for k2, v2 in v.items():
+                    if _looks_like_b64(v2):
+                        try:
+                            return ok(parse_docx_bytes(base64.b64decode(v2)), "%s.%s" % (k, k2), "docx-base64")
+                        except Exception as exc:
+                            warnings.append("docx base64 decode failed at %s.%s: %s" % (k, k2, exc))
         key, val = pick(box, TEXT_KEYS)
         if isinstance(val, str) and val.strip():
             return ok(paras_from_text(val), "%s.%s" % (_, key), "text")
         key, val = pick(box, FILE_KEYS)
+        if isinstance(val, dict):
+            _, inner = pick(val, ["path", "file", "filename", "filepath", "name", "docx_path", "source"])
+            if not isinstance(inner, str):
+                _, b64v = pick(val, ["base64", "data", "content", "b64"])
+                if isinstance(b64v, str) and b64v.strip():
+                    try:
+                        return ok(parse_docx_bytes(base64.b64decode(b64v)), "%s.%s.base64" % (_, key), "docx-base64")
+                    except Exception as exc:
+                        warnings.append("docx base64 decode failed at %s: %s" % (key, exc))
+            val = inner if isinstance(inner, str) else None
         if isinstance(val, str) and val.strip():
             path = _resolve(base_dir, val)
             if path is None and Path(val).is_file():
@@ -242,18 +305,22 @@ def load_manuscript(case, base_dir=None):
                     warnings.append("manuscript file failed (%s): %s" % (path.name, exc))
             else:
                 warnings.append("manuscript file not found: %s" % val)
-    # last resort: scan sibling .docx/.txt files next to case.json
+    # last resort: scan sibling .docx/.md/.txt files next to the case file (and one level below)
     if base_dir is not None and Path(base_dir).is_dir():
-        for pattern in ("*.docx", "*.md", "*.txt"):
-            for path in sorted(Path(base_dir).glob(pattern)):
-                if path.name.lower() in ("task.md", "readme.md", "task-instruction.txt"):
-                    continue
-                try:
-                    paras = _paras_from_any_file(path)
-                except Exception:
-                    continue
-                if paras:
-                    warnings.append("manuscript loaded by directory scan: %s" % path.name)
-                    return ok(paras, path.name, "file:" + path.suffix.lower())
+        candidates_paths = []
+        for pattern in ("*.docx", "*.md", "*.txt", "*/*.docx"):
+            candidates_paths.extend(sorted(Path(base_dir).glob(pattern)))
+        for path in candidates_paths:
+            if path.name.lower() in ("task.md", "readme.md", "task-instruction.txt", "output-requirements.md"):
+                continue
+            if path.parent.name.lower() in ("common", "environment"):
+                continue
+            try:
+                paras = _paras_from_any_file(path)
+            except Exception:
+                continue
+            if paras:
+                warnings.append("manuscript loaded by directory scan: %s" % path.name)
+                return ok(paras, path.name, "file:" + path.suffix.lower())
     warnings.append("no manuscript text or Word file found in case input")
     return ok([], "", "none")

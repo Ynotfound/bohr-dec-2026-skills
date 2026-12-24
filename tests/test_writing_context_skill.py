@@ -877,3 +877,171 @@ class TestCliAutoSolve(unittest.TestCase):
             rc, out, err = run_cli("solve", td / "nope.json", "--out", td / "o")
             self.assertEqual(rc, 2)
             self.assertIn("ERROR", err)
+
+
+import wc_review
+
+
+class TestReviewAndRobustnessA(unittest.TestCase):
+    def test_nested_chinese_input_and_scope_text(self):
+        nested = {
+            "meta": {"case_id": "C77"},
+            "case_input": {
+                "正文段落": SMALL_PARAS,
+                "候选列表": {"A1": "需要强调的是", "A2": "无需伦理审查"},
+                "编辑范围": "第1段至第3段",
+                "锁定范围": "仅锁定第4段，逐字保留",
+                "说明": "逐案说明：只判断是否修改，不改写原稿。",
+                "输出字段": {"case_id": "str", "result": "obj", "evidence": "list",
+                              "status": "str", "uncertainties": "list"},
+            },
+        }
+        ws = wc_context.build_worksheet(nested)
+        self.assertEqual(ws["case_id"], "C77")
+        self.assertEqual([c["id"] for c in ws["candidates"]], ["A1", "A2"])
+        self.assertEqual([c["quote"] for c in ws["candidates"]], ["需要强调的是", "无需伦理审查"])
+        self.assertEqual(ws["scope"]["edit_scope"], [{"start": 1, "end": 3}])
+        self.assertEqual(ws["scope"]["locked"], [{"paragraphs": [4]}])
+        self.assertTrue(any("只判断是否修改" in n["text"] for n in ws["notes"]))
+        self.assertTrue(ws["contract"]["found"])
+        self.assertIn("result", ws["contract"]["top_fields"])
+        by_id = {c["id"]: c for c in ws["candidates"]}
+        self.assertEqual(by_id["A1"]["scope"]["status"], "in_scope")
+        self.assertEqual(by_id["A2"]["scope"]["status"], "locked")
+        self.assertEqual(by_id["A1"]["locator"]["paragraph"], 3)
+        auto = wc_auto.auto_decisions(ws)
+        verdicts = {d["id"]: d["verdict"] for d in auto["decisions"]}
+        self.assertEqual(verdicts["A2"], "应保留")
+
+    def test_candidate_file_mapping(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            (td / "cands.json").write_text(json.dumps({"A1": "值得注意", "A2": "综上所述"}, ensure_ascii=False),
+                                           encoding="utf-8")
+            case = {"case_id": "T09", "manuscript_text": "值得注意，综上所述，结果一致。",
+                    "candidates_path": "cands.json"}
+            ws = wc_context.build_worksheet(case, base_dir=td)
+            self.assertEqual([c["id"] for c in ws["candidates"]], ["A1", "A2"])
+            self.assertEqual([c["quote"] for c in ws["candidates"]], ["值得注意", "综上所述"])
+
+    def test_scope_string_and_alias_parsing(self):
+        f = wc_io_candidates._scope_entries
+        self.assertEqual(f("第2段至第5段"), [{"start": 2, "end": 5}])
+        self.assertEqual(f("可修改 3-6 段"), [{"start": 3, "end": 6}])
+        self.assertEqual(f("仅锁定第4段，逐字保留"), [{"paragraphs": [4]}])
+        self.assertEqual(f("锁定第2段与第7段，不得修改"), [{"paragraphs": [2, 7]}])
+        self.assertEqual(f([1, 3]), [{"paragraphs": [1, 3]}])
+        self.assertEqual(f([{"start_paragraph": 4, "end_paragraph": 6}]), [{"start": 4, "end": 6}])
+        self.assertEqual(f([{"begin": 2, "to": 3}]), [{"start": 2, "end": 3}])
+
+    def test_review_packet_and_template_deterministic(self):
+        case, labels, ws, auto, res, report = case_auto("sample_case.json", "sample_labels.json")
+        p1, t1 = wc_review.build_review_packet(ws, auto)
+        p2, t2 = wc_review.build_review_packet(ws, auto)
+        self.assertEqual(p1, p2)
+        self.assertEqual(t1, t2)
+        self.assertIn("case_id: S01", p1)
+        self.assertIn("五个复核问题", p1)
+        self.assertIn("review_template.json", p1)
+        ids = [c["id"] for c in ws["candidates"]]
+        self.assertEqual([d["id"] for d in t1["decisions"]], ids)
+        for d in t1["decisions"]:
+            for key in ("verdict", "features", "context_function", "evidence", "handling", "certainty", "auto_rule"):
+                self.assertIn(key, d)
+            self.assertIn("### [%s]" % d["id"], p1)
+            entry = next(c for c in ws["candidates"] if c["id"] == d["id"])
+            self.assertEqual(d["paragraph"], entry["locator"]["paragraph"])
+        rebuilt, rep = wc_build.build(case, t1, worksheet=ws, base_dir=ASSETS)
+        self.assertEqual(rep["missing_ids"], [])
+        self.assertEqual([j["id"] for j in rebuilt["result"]["judgments"]], ids)
+        merged = wc_auto.merge_decisions(auto, t1)
+        self.assertEqual([d["verdict"] for d in merged["decisions"]],
+                         [d["verdict"] for d in auto["decisions"]])
+        self.assertFalse(any("人工覆盖" in u for u in merged["uncertainties"]))
+
+    def test_review_cli_and_solve_workdir_packet(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            case_path = ASSETS / "sample_case.json"
+            rc, out, err = run_cli("review", case_path, "--out", td / "p.md", "--template", td / "t.json")
+            self.assertEqual(rc, 0, err)
+            self.assertIn("review packet: p.md", out)
+            self.assertTrue((td / "p.md").is_file())
+            tpl = json.loads((td / "t.json").read_text(encoding="utf-8"))
+            self.assertEqual(tpl["case_id"], "S01")
+            self.assertEqual(len(tpl["decisions"]), 12)
+            rc2, out2, err2 = run_cli("review", case_path, "--out", td / "p2.md")
+            self.assertEqual(rc2, 0, err2)
+            self.assertTrue((td / "review_template.json").is_file())
+            self.assertEqual((td / "p.md").read_bytes(), (td / "p2.md").read_bytes())
+            rc3, out3, err3 = run_cli("review", case_path)
+            self.assertEqual(rc3, 0, err3)
+            self.assertIn("# Writing-Context 语境复核工作单", out3)
+            rc4, out4, err4 = run_cli("solve", case_path, "--out", td / "out", "--work", td / "w")
+            self.assertEqual(rc4, 0, err4)
+            self.assertTrue((td / "w" / "review_packet.md").is_file())
+            self.assertTrue((td / "w" / "review_template.json").is_file())
+            self.assertIn("review packet: review_packet.md", out4)
+
+
+class TestReviewAndRobustnessB(unittest.TestCase):
+    def test_solve_bad_override_falls_back(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            bad = td / "override_bad.json"
+            bad.write_text("{not json", encoding="utf-8")
+            rc, out, err = run_cli("solve", ASSETS / "sample_case.json", "--out", td / "out", "--decisions", bad)
+            self.assertEqual(rc, 0, err)
+            self.assertIn("warning: override 文件 override_bad.json 无法读取", out)
+            res = json.loads((td / "out" / "result.json").read_text(encoding="utf-8"))
+            self.assertTrue(res["status"].startswith("成功"))
+            self.assertTrue(any("override_bad.json" in u and "自动基线" in u for u in res["uncertainties"]))
+            self.assertNotIn(str(td), " ".join(res["uncertainties"]))
+
+    def test_partial_override_adds_uncertainty(self):
+        case, labels, ws, auto, res, report = case_auto("sample_case.json", "sample_labels.json")
+        first = auto["decisions"][0]
+        second = auto["decisions"][1]
+        other = "应修改" if first["verdict"] == "应保留" else "应保留"
+        merged = wc_auto.merge_decisions(auto, {"case_id": "S01", "decisions": [
+            {"id": first["id"], "verdict": other},
+            {"id": second["id"], "verdict": second["verdict"], "features": "f",
+             "context_function": "c", "evidence": "e", "handling": "h", "certainty": "中"},
+        ]})
+        by_id = {d["id"]: d for d in merged["decisions"]}
+        self.assertEqual(by_id[first["id"]]["verdict"], other)
+        self.assertEqual(by_id[first["id"]]["rule"], "manual_override")
+        self.assertTrue(any(first["id"] in u and "人工覆盖了判定但未提供" in u
+                            for u in merged["uncertainties"]))
+        self.assertFalse(any(second["id"] in u and "人工覆盖" in u for u in merged["uncertainties"]))
+
+    def test_protected_overlap_wording_is_contextual(self):
+        case, labels, ws, auto, res, report = case_auto("sample_case.json", "sample_labels.json")
+        po = [d for d in auto["decisions"] if d["rule"] == "protected_overlap"]
+        self.assertTrue(po)
+        for d in po:
+            self.assertIn("在本句中", d["context_function"])
+            self.assertIn("删改会", d["context_function"])
+
+    def test_recursive_dir_resolution_skips_common(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            common = td / "environment" / "common"
+            common.mkdir(parents=True)
+            (common / "input.json").write_text(json.dumps({"case_id": "COMMON"}), encoding="utf-8")
+            nest = td / "environment" / "cases" / "C07"
+            nest.mkdir(parents=True)
+            payload = small_case()
+            payload["case_id"] = "C07"
+            payload.pop("output_contract")
+            (nest / "input.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            rc, out, err = run_cli("inspect", td / "environment")
+            self.assertEqual(rc, 0, err)
+            self.assertIn("case_id: C07", out)
+            self.assertNotIn("COMMON", out)
+            rc2, out2, err2 = run_cli("solve", nest, "--out", td / "out", "--work", td / "w")
+            self.assertEqual(rc2, 0, err2)
+            res = json.loads((td / "out" / "result.json").read_text(encoding="utf-8"))
+            self.assertTrue(res["status"].startswith("成功"))
+            self.assertTrue((td / "w" / "review_packet.md").is_file())
+            self.assertTrue((td / "w" / "review_template.json").is_file())

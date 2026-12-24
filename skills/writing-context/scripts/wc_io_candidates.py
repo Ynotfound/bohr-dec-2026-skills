@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 from wc_io import (ID_KEYS, QUOTE_KEYS, TRIGGER_KEYS, LOC_KEYS, CANDIDATE_KEYS, CANDIDATE_FILE_KEYS,
-                   SCOPE_KEYS, LOCK_KEYS, NOTES_KEYS, CONTRACT_KEYS, pick, read_text, load_json)
+                   SCOPE_KEYS, LOCK_KEYS, NOTES_KEYS, CONTRACT_KEYS, pick, read_text, load_json, iter_boxes)
 
 FIELD_NAME_KEYS = ["name", "field", "key", "id", "path", "title"]
 
@@ -72,28 +72,44 @@ def _load_candidate_file(path, case_id):
             obj = inner
         elif any(isinstance(v, list) for v in obj.values()):
             obj = next(v for v in obj.values() if isinstance(v, list))
+        elif obj and all(isinstance(v, (str, int, float)) for v in obj.values()):
+            obj = [{"id": k, "text": v} for k, v in obj.items()]
     return obj if isinstance(obj, list) else []
 
 
 def extract_candidates(case, base_dir=None, case_id="unknown"):
     warnings = []
-    raw = None
+    raw, cfile = None, None
     if isinstance(case, dict):
-        _, raw = pick(case, CANDIDATE_KEYS)
-        if raw is None or (isinstance(raw, str) and not raw.strip().startswith("[")):
-            _, cfile = pick(case, CANDIDATE_FILE_KEYS)
-            if isinstance(cfile, str) and cfile.strip():
-                path = Path(base_dir) / cfile if base_dir is not None else Path(cfile)
-                if not path.is_file() and base_dir is not None:
-                    alt = Path(base_dir) / Path(cfile).name
-                    path = alt if alt.is_file() else path
-                if path.is_file():
-                    try:
-                        raw = _load_candidate_file(path, case_id)
-                    except Exception as exc:
-                        warnings.append("candidate file failed (%s): %s" % (path.name, exc))
-                else:
-                    warnings.append("candidate file not found: %s" % cfile)
+        boxes = iter_boxes(case)
+        for _, box in boxes:
+            _, val = pick(box, CANDIDATE_KEYS)
+            if isinstance(val, list) and val:
+                raw = val
+                break
+            if isinstance(val, dict) and val:
+                raw = val
+                break
+            if isinstance(val, str) and val.strip().startswith(("[", "{")):
+                raw = val
+                break
+        for _, box in boxes:
+            _, val = pick(box, CANDIDATE_FILE_KEYS)
+            if isinstance(val, str) and val.strip():
+                cfile = val
+                break
+    if raw is None and isinstance(cfile, str) and cfile.strip():
+        path = Path(base_dir) / cfile if base_dir is not None else Path(cfile)
+        if not path.is_file() and base_dir is not None:
+            alt = Path(base_dir) / Path(cfile).name
+            path = alt if alt.is_file() else path
+        if path.is_file():
+            try:
+                raw = _load_candidate_file(path, case_id)
+            except Exception as exc:
+                warnings.append("candidate file failed (%s): %s" % (path.name, exc))
+        else:
+            warnings.append("candidate file not found: %s" % cfile)
     if isinstance(raw, str) and raw.strip().startswith(("[", "{")):
         try:
             raw = json.loads(raw)
@@ -106,6 +122,8 @@ def extract_candidates(case, base_dir=None, case_id="unknown"):
             raw = inner
         elif any(pick(raw, [k])[1] for k in QUOTE_KEYS):
             raw = [raw]
+        elif raw and all(isinstance(v, (str, int, float)) for v in raw.values()):
+            raw = [{"id": k, "text": v} for k, v in raw.items()]
         else:
             raw = []
     if not isinstance(raw, list):
@@ -132,7 +150,17 @@ def _entry(d):
     _, paras = pick(d, ["paragraphs", "paragraph", "para", "paragraph_index"])
     if paras is not None:
         e["paragraphs"] = paras if isinstance(paras, list) else [paras]
-    for k in ("start", "end", "char_start", "char_end", "offset"):
+    for alias in ("start", "start_paragraph", "start_para", "begin", "from"):
+        _, v = pick(d, [alias])
+        if isinstance(v, (int, float)):
+            e["start"] = int(v)
+            break
+    for alias in ("end", "end_paragraph", "end_para", "to"):
+        _, v = pick(d, [alias])
+        if isinstance(v, (int, float)):
+            e["end"] = int(v)
+            break
+    for k in ("char_start", "char_end", "offset"):
         _, v = pick(d, [k])
         if isinstance(v, (int, float)):
             e[k] = int(v)
@@ -153,7 +181,8 @@ def _as_entries(value):
         for v in value:
             entries.extend(_as_entries(v))
     elif isinstance(value, dict):
-        marker_keys = ["text", "quote", "content", "paragraph", "paragraphs", "range", "start", "end"]
+        marker_keys = ["text", "quote", "content", "paragraph", "paragraphs", "range", "start", "end",
+                       "start_paragraph", "end_paragraph", "begin", "from", "to"]
         if any(pick(value, [k])[0] is not None for k in marker_keys):
             entries.append(_entry(value))
         else:
@@ -164,13 +193,41 @@ def _as_entries(value):
     return [e for e in entries if e.get("text") or e.get("paragraphs") or "start" in e]
 
 
+_RANGE_RX = re.compile(
+    r"第?\s*(\d{1,3})\s*(?:段|paragraphs?|paras?)?\s*(?:-|–|—|~|～|至|到|to)\s*(?:第\s*)?(\d{1,3})\s*(?:段|paragraphs?|paras?)?",
+    re.IGNORECASE)
+_SINGLE_PARA_RX = re.compile(r"第\s*(\d{1,3})\s*段")
+
+
+def _scope_entries(value):
+    if isinstance(value, str):
+        hits = _RANGE_RX.findall(value)
+        if hits:
+            return [{"start": int(a), "end": int(b)} for a, b in hits if int(a) <= int(b)]
+        nums = _SINGLE_PARA_RX.findall(value)
+        if nums and re.search(r"仅|只|范围|锁定|逐字|保留|不得修改|不可修改|paragraph", value, re.I):
+            return [{"paragraphs": sorted({int(n) for n in nums})}]
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return [{"paragraphs": [int(value)]}]
+    if isinstance(value, list) and value and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value):
+        return [{"paragraphs": [int(v) for v in value]}]
+    return _as_entries(value)
+
+
 def extract_scope(case):
     scope, locks = [], []
     if isinstance(case, dict):
-        _, v = pick(case, SCOPE_KEYS)
-        scope = _as_entries(v)
-        _, v = pick(case, LOCK_KEYS)
-        locks = _as_entries(v)
+        for _, box in iter_boxes(case):
+            if not scope:
+                _, v = pick(box, SCOPE_KEYS)
+                if v is not None:
+                    scope = _scope_entries(v)
+            if not locks:
+                _, v = pick(box, LOCK_KEYS)
+                if v is not None:
+                    locks = _scope_entries(v)
+            if scope and locks:
+                break
     return {"edit_scope": scope, "locked": locks}
 
 
@@ -178,22 +235,34 @@ def extract_notes(case, depth=0):
     out = []
     if not isinstance(case, dict) or depth > 2:
         return out
-    _, val = pick(case, NOTES_KEYS)
-    def walk(v, key="notes", d=0):
+    seen = set()
+
+    def walk(v, key, d, sink):
         if v is None or d > 3:
             return
         if isinstance(v, str):
             if v.strip():
-                out.append({"key": key, "text": v.strip()})
+                sink.append({"key": key, "text": v.strip()})
         elif isinstance(v, (int, float)):
-            out.append({"key": key, "text": str(v)})
+            sink.append({"key": key, "text": str(v)})
         elif isinstance(v, list):
             for item in v:
-                walk(item, key, d + 1)
+                walk(item, key, d + 1, sink)
         elif isinstance(v, dict):
             for k, item in v.items():
-                walk(item, str(k), d + 1)
-    walk(val)
+                walk(item, str(k), d + 1, sink)
+
+    for _, box in iter_boxes(case):
+        _, val = pick(box, NOTES_KEYS)
+        if val is None:
+            continue
+        collected = []
+        walk(val, "notes", 0, collected)
+        for n in collected:
+            sig = (n["key"], n["text"])
+            if sig not in seen:
+                seen.add(sig)
+                out.append(n)
     return out
 
 
@@ -213,15 +282,31 @@ def requirements_doc(base_dir):
     if base_dir is None:
         return None
     base = Path(base_dir)
-    for path in (base / "common" / "output-requirements.md", base / "output-requirements.md",
-                 base.parent / "common" / "output-requirements.md"):
+    path = None
+    for cand in (base / "common" / "output-requirements.md", base / "output-requirements.md",
+                 base.parent / "common" / "output-requirements.md",
+                 base / "environment" / "common" / "output-requirements.md",
+                 base.parent / "environment" / "common" / "output-requirements.md",
+                 base.parent / "output-requirements.md"):
         try:
-            if path.is_file():
-                text = read_text(path)
+            if cand.is_file():
+                path = cand
                 break
         except OSError:
             continue
-    else:
+    if path is None:
+        try:
+            cands = (sorted(base.glob("*/output-requirements.md"))
+                     + sorted(base.glob("*/*/output-requirements.md"))
+                     + sorted(base.glob("*/*/*/output-requirements.md")))
+        except OSError:
+            cands = []
+        if not cands:
+            return None
+        path = cands[0]
+    try:
+        text = read_text(path)
+    except OSError:
         return None
     fields = [f for f in _REQ_FIELDS if re.search(r"`?\b%s\b`?" % f, text)]
     judgment_fields = [name for name, rx in _REQ_JUDGMENT_HINTS if re.search(rx, text, re.I)]
@@ -233,11 +318,13 @@ def requirements_doc(base_dir):
 def find_contract(case, base_dir=None):
     contract = None
     if isinstance(case, dict):
-        _, val = pick(case, CONTRACT_KEYS)
-        if isinstance(val, (dict, list, str)) and val:
-            contract = val
+        for _, box in iter_boxes(case):
+            _, val = pick(box, CONTRACT_KEYS)
+            if isinstance(val, (dict, list, str)) and val:
+                contract = val
+                break
         if contract is None:
-            for nest in ("meta", "metadata", "task", "output", "submission", "spec"):
+            for nest in ("task", "output", "submission", "spec"):
                 sub = case.get(nest)
                 if isinstance(sub, dict):
                     _, val = pick(sub, CONTRACT_KEYS)

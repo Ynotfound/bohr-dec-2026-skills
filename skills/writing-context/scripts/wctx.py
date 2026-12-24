@@ -43,12 +43,31 @@ def _load_case(path):
     return obj
 
 
+_SKIP_DIRS = ("common", "output", "outputs", "template", "templates")
+
+
+def _find_case_files(root):
+    for pat in ("*/input.json", "*/case.json", "*/*/input.json", "*/*/case.json",
+                "*/*/*/input.json", "*/*/*/case.json", "*/*/*/*/input.json", "*/*/*/*/case.json"):
+        try:
+            hits = sorted(root.glob(pat))
+        except OSError:
+            hits = []
+        hits = [h for h in hits if h.parent.name.lower() not in _SKIP_DIRS]
+        if hits:
+            return hits
+    return []
+
+
 def _resolve_case(path):
     p = Path(path)
     if p.is_dir():
         for name in ("case.json", "input.json"):
             if (p / name).is_file():
                 return _load_case(p / name), p.resolve()
+        hits = _find_case_files(p)
+        if hits:
+            return _load_case(hits[0]), hits[0].resolve().parent
         raise ValueError("目录中未找到 case.json/input.json: %s" % path)
     return _load_case(p), p.resolve().parent
 
@@ -105,7 +124,17 @@ def solve_case(case_path, out_dir, work_dir=None, config_path=None, decisions_pa
     config = _read_json(config_path, "config") if config_path else None
     ws = build_worksheet(case, base_dir=base_dir, config=config)
     auto = auto_decisions(ws, config)
-    dec = merge_decisions(auto, _read_json(decisions_path, "decisions")) if decisions_path else auto
+    notes = []
+    dec = auto
+    if decisions_path:
+        try:
+            dec = merge_decisions(auto, _read_json(decisions_path, "decisions"))
+        except Exception as exc:
+            dec = dict(auto)
+            msg = "override 文件 %s 无法读取（%s），结果基于自动基线，需复核。" % (
+                Path(str(decisions_path)).name or "?", type(exc).__name__)
+            dec["uncertainties"] = list(auto.get("uncertainties") or []) + [msg]
+            notes.append("warning: " + msg)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     if work_dir:
@@ -113,6 +142,12 @@ def solve_case(case_path, out_dir, work_dir=None, config_path=None, decisions_pa
         wd.mkdir(parents=True, exist_ok=True)
         dump_json(wd / "worksheet.json", ws)
         dump_json(wd / "auto_decisions.json", auto)
+        try:
+            from wc_review import write_review_packet
+            info = write_review_packet(ws, auto, wd / "review_packet.md", wd / "review_template.json")
+            notes.extend(info.get("lines", []))
+        except Exception as exc:
+            notes.append("warning: review packet skipped (%s)" % exc)
     result_obj, report = build(case, dec, worksheet=ws, base_dir=base_dir)
     dump_json(out / "result.json", result_obj)
     dump_json(out / "build_report.json", report)
@@ -125,6 +160,7 @@ def solve_case(case_path, out_dir, work_dir=None, config_path=None, decisions_pa
                 s.get("missing", 0), s.get("unknown_ids", 0), len(result_obj.get("uncertainties") or []))]
     for w in report.get("warnings", []):
         lines.append("warning: " + str(w))
+    lines.extend(notes)
     lines.append(format_findings(findings, fsum))
     return "\n".join(lines), fsum
 
@@ -150,6 +186,12 @@ def main(argv=None):
     p.add_argument("--work", default=None)
     p.add_argument("--config")
     p.add_argument("--decisions", default=None)
+    p = sub.add_parser("review", help="emit a deterministic review packet + override template for contextual review")
+    p.add_argument("case")
+    p.add_argument("--config")
+    p.add_argument("--out", default=None, help="write review_packet.md here (template defaults to sibling review_template.json)")
+    p.add_argument("--template", default=None, help="write review_template.json here")
+    p.add_argument("--print-packet", action="store_true", help="also print the packet when --out is given")
     p = sub.add_parser("build", help="assemble result.json from decisions")
     p.add_argument("case")
     p.add_argument("--decisions", required=True)
@@ -202,6 +244,26 @@ def main(argv=None):
                                         config_path=args.config, decisions_path=args.decisions)
             print(text_out)
             return 1 if fsum.get("high", 0) > 0 else 0
+        if args.cmd == "review":
+            case, base_dir = _resolve_case(args.case)
+            config = _read_json(args.config, "config") if args.config else None
+            ws = build_worksheet(case, base_dir=base_dir, config=config)
+            auto = auto_decisions(ws, config)
+            from wc_review import build_review_packet, write_review_packet
+            if args.out:
+                tpl = args.template or str(Path(args.out).with_name("review_template.json"))
+                info = write_review_packet(ws, auto, args.out, tpl)
+                print("\n".join(info.get("lines", [])))
+                if args.print_packet:
+                    print(build_review_packet(ws, auto)[0])
+            elif args.template:
+                packet, template = build_review_packet(ws, auto)
+                dump_json(args.template, template)
+                print("wrote review template: %s (%d candidates)"
+                      % (Path(args.template).name, len(template["decisions"])))
+            else:
+                print(build_review_packet(ws, auto)[0])
+            return 0
         if args.cmd == "build":
             case, base_dir = _resolve_case(args.case)
             decisions = _read_json(args.decisions, "decisions")
@@ -239,6 +301,8 @@ def main(argv=None):
         return _fail(str(exc))
     except OSError as exc:
         return _fail("文件读写失败: %s" % exc)
+    except Exception as exc:
+        return _fail("内部错误: %s: %s" % (type(exc).__name__, exc))
     return 2
 
 

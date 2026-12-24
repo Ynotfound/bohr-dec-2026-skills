@@ -36,15 +36,16 @@ keywords:
 | 模块 | 作用 |
 | --- | --- |
 | `wc_docx.py` | 用 zipfile + ElementTree 解析 docx 段落、样式与高亮（`w:highlight` yellow、`w:shd` 黄色底纹）；也提供合成 docx 写入用于自测 |
-| `wc_io.py` | 读取 case：键名别名归一、稿件定位（段落/文本/base64 docx/文件路径/邻近文件兜底）、写 JSON/文本 |
-| `wc_io_candidates.py` | 候选清单提取与归一（支持内联、json/csv 文件）、编辑范围/锁定段、说明、输出契约；`requirements_doc` 读取 `common/output-requirements.md` 并在缺少 `output_contract` 时合成契约 |
+| `wc_io.py` | 读取 case：键名别名归一（含中文别名）、`iter_boxes` 遍历嵌套容器、稿件定位（段落/文本/base64 docx/文件路径/邻近文件兜底）、写 JSON/文本 |
+| `wc_io_candidates.py` | 候选清单提取与归一（支持内联、json/csv 文件、id→quote 映射）、编辑范围/锁定段（支持自然语言范围如“第1段至第3段”“仅锁定第4段，逐字保留”）、说明、输出契约；在嵌套容器与中文别名中查找；`requirements_doc` 读取 `common/output-requirements.md`（含邻近目录与递归兜底）并在缺少 `output_contract` 时合成契约 |
 | `wc_features.py` | 双语表达特征目录：AI 形式 F1–F8 与保护功能 P1–P13（强/弱）；`match_trigger` 核对脚本 trigger 是否在原段复现 |
 | `wc_context.py` | 锚点定位（精确 → 归一化 → 模糊 → 偏移提示 → 高亮兜底）、分句、范围/锁定核对、规则透镜 lens（建议+置信度+依据，仅供参考）；无候选清单时按 Word 高亮派生候选 |
-| `wc_auto.py` | 自动语境引擎：按固定规则顺序由 worksheet 推导每个候选的二元判定、特征、语境功能、可回查依据与处理方向（`auto_decisions` / `merge_decisions`） |
+| `wc_auto.py` | 自动语境引擎：按固定规则顺序由 worksheet 推导每个候选的二元判定、特征、针对本句的语境功能、可回查依据与处理方向（`auto_decisions` / `merge_decisions`） |
+| `wc_review.py` | 复核工作单：把自动基线与每个候选的原句/前后句/所在段落/保护信号/触发核对/复核问题排成确定性的 `review_packet.md` 与预填 `review_template.json`，供语境复核后改写为 `override.json` |
 | `wc_build.py` | 把 `decisions.json`（或自动决策）装配为符合契约的 `result.json`；缺项/非法 verdict/未知 ID 自动降级 `status` 并写入 `uncertainties` |
 | `wc_check.py` | 对 `result.json` 做交付前自查（含受保护功能误判、锁定/超范围违规、证据回查），按 high/medium/low 输出 finding 代码 |
 | `wc_demo.py` | 合成样例端到端演示、四个虚构案例的精确率/召回率/F1 与朴素基线对照、docx 高亮往返与纯高亮派生校验 |
-| `wctx.py` | 命令行：`inspect` / `context` / `auto` / `solve` / `build` / `check` / `verify` / `demo` |
+| `wctx.py` | 命令行：`inspect` / `context` / `auto` / `review` / `solve` / `build` / `check` / `verify` / `demo` |
 
 特征目录、保护规则、透镜规则与处理方向模板见 `references/rules.md`；输入形态、工作表字段、check 的 finding 代码见 `references/contract.md`。
 
@@ -54,8 +55,8 @@ keywords:
 
 1. 通读 `/input/task.md` 与 `/input/case.json`（及可能的 `/input/common/output-requirements.md`），确认候选数或 Word 高亮数、判定标签写法、输出契约与特殊说明（术语、作者立场、锁定段）。
 2. 结构检查：`python -B scripts/wctx.py inspect /input`（或 `/input/case.json`），核对稿件段落数、候选数（或高亮派生候选）、范围、契约、requirements_doc 与 warnings。
-3. 一键判定并交付：`python -B scripts/wctx.py solve /input --out /app/output --work /app/work`。该命令依次完成：生成语境工作表 → `wc_auto` 按语境规则逐候选推导判定 → 按契约装配 `/app/output/result.json` → 运行自查；写出 `result.json`、`build_report.json`、`checks.json`，并在 `--work` 目录写出 `worksheet.json` 与 `auto_decisions.json`。存在 high 级 finding 时退出码为 1。
-4. 语境复核（推荐）：阅读 `/app/work/auto_decisions.json` 与 `worksheet.json` 中每个候选的 `sentence`、`prev_sentence`、`next_sentence`、`heading`、`observed_features`、`protective_signals`、`trigger_check`、`scope`、`questions`，回答下节“语境复核五问”。若某条规则判错，只把需要覆盖的条目写入 `/app/work/override.json`（`decisions` 数组，字段同 `decisions.json`），再执行 `python -B scripts/wctx.py solve /input --out /app/output --work /app/work --decisions /app/work/override.json`。`merge_decisions` 按 ID 覆盖自动判定（`rule=manual_override`），未覆盖的候选仍由 `wc_auto` 从输入文本推导。
+3. 一键判定并交付：`python -B scripts/wctx.py solve /input --out /app/output --work /app/work`。该命令依次完成：生成语境工作表 → `wc_auto` 按语境规则逐候选推导判定 → 按契约装配 `/app/output/result.json` → 运行自查；写出 `result.json`、`build_report.json`、`checks.json`，并在 `--work` 目录写出 `worksheet.json`、`auto_decisions.json`、`review_packet.md` 与 `review_template.json`。存在 high 级 finding 时退出码为 1。
+4. 语境复核（必做，不可只交自动基线）：打开 `/app/work/review_packet.md`（未生成时运行 `python -B scripts/wctx.py review /input --out /app/work/review_packet.md`，同时写出 `review_template.json`），逐候选阅读原句、前句、后句、所在段落、观察到的形式、保护性信号、触发核对与范围核对，回答下节“语境复核五问”，独立判断该短语在本句承担什么功能。把复核后的完整 `decisions` 存为 `/app/work/override.json`（可直接改写 `review_template.json`），再执行 `python -B scripts/wctx.py solve /input --out /app/output --work /app/work --decisions /app/work/override.json`。`merge_decisions` 按 ID 覆盖自动基线（`rule=manual_override`）；若只改 `verdict` 而未提供 `features`/`context_function`/`evidence`/`handling`，会沿用自动文本并追加不确定提示，必须补全针对本句的语境依据。
 5. 分步执行（等价）：`context /input --out /app/work/worksheet.json` → `auto /input --out /app/work/auto_decisions.json` → `build /input --decisions /app/work/auto_decisions.json --worksheet /app/work/worksheet.json --out /app/output` → `check ...`（如需自定义学科/术语，可加 `--config /app/work/config.json`，模板见 `assets/config_template.json`）。
 6. 交付自查：`python -B scripts/wctx.py check /input --result /app/output/result.json --worksheet /app/work/worksheet.json`；存在 high 级 finding 时退出码为 1，必须修正 decisions/override 后重新 build，直到 high=0。
 7. 确定性核对：`python -B scripts/wctx.py verify /input --decisions /app/work/auto_decisions.json --worksheet /app/work/worksheet.json --out /app/output`（若使用了 override 则 `--decisions` 指向该文件），确认与重新构建的字节一致。
@@ -97,6 +98,13 @@ keywords:
 
 `lens` 是透明规则给出的参考建议（`suggested`/`confidence`/`basis`/`note`），**不是最终判定**。典型需覆盖情形：面向未来研究的方法学建议（如“未来研究应优先采用纵向设计”命中 F8 规范断言，但属于研究议程而非实践处方，应保留）；同段有保护内容但不在候选跨度内的包装语（应修改，并声明保留同句受保护内容）。
 
+### 复核工作单 review packet 与 override 规则
+
+- `python -B scripts/wctx.py review /input` 将工作单打印到 stdout；加 `--out /app/work/review_packet.md` 写出工作单与同目录 `review_template.json`（`--template` 可指定模板路径）；`solve --work` 会自动写这两份文件。
+- 工作单逐候选给出：自动基线（verdict/rule/certainty）、候选文字与脚本触发、段落与句子定位、编辑范围核对、原句/前句/后句/所在段落/相邻段摘录、观察到的形式、保护性信号、触发核对、自动证据与处理，以及本候选复核问题。
+- `review_template.json` 预填自动文本，字段为 `id`、`verdict`、`features`、`context_function`、`evidence`、`handling`、`certainty`、`auto_rule`、`auto_review`、`quote`、`paragraph`；构建器忽略附加字段，可直接作为 `override.json` 输入。
+- 覆盖时 `context_function` 要写成针对本句的自然语言说明（该短语在句中做什么），`evidence` 要写明段落号并引用原句字词；锁定段与超范围候选一律“应保留”；锚点未定位时保留自动基线并在 `uncertainties` 说明，不臆测语境。
+
 ## 复核与红线
 
 - 严禁把承担定义、方法顺序、条件范围、否定对照、证据或结论边界的表达判为“应修改”并主张删除/削弱其功能（严重伤害）。
@@ -114,7 +122,11 @@ keywords:
 | 候选 quote 无法精确匹配 | 归一化（全半角/标点/空白）与模糊定位会给出 `method`、`matched_text`、`fuzzy_ratio`；仍无法定位时借助高亮或偏移提示；均失败则不臆测 |
 | 候选没有 quote、只有 Word 高亮 | 候选清单须按文档顺序给出，按高亮顺序一一对应定位（`method=highlight`） |
 | 没有候选清单，只有 Word 黄色高亮 | `context`/`auto`/`solve` 自动按文档顺序把高亮片段派生为候选（`candidate_source=highlights`，ID 为 `{case_id}-{序号}`），再逐条判定 |
-| 题面用 `/input/common/output-requirements.md` 说明输出字段 | 自动读取该文档并在缺少 `output_contract` 时合成契约（`case_id`/`result`/`evidence`/`status`/`uncertainties`）；`inspect` 会显示 `requirements_doc` |
+| 题面用 `/input/common/output-requirements.md` 说明输出字段 | 自动读取该文档（含邻近目录与递归兜底）并在缺少 `output_contract` 时合成契约（`case_id`/`result`/`evidence`/`status`/`uncertainties`）；`inspect` 会显示 `requirements_doc` |
+| 目录只给到环境根目录（如 `environment/cases/C01/input.json`） | `_resolve_case` 在目录下按深度递归查找 `*/input.json`、`*/case.json`（最多 4 层，跳过 `common`/`output`/`templates` 等目录），找到即加载；仍无则退出码 2 |
+| 输入用嵌套容器或中文键名 | `iter_boxes` 遍历常见嵌套（如 `case_input`、`input`、`environment`、`material` 等）与中文别名（正文/候选列表/编辑范围/锁定范围/说明/输出要求），提取稿件、候选、范围、说明与契约 |
+| 范围或锁定用自然语言描述 | 解析“第1段至第3段”“3-6 段”为范围，解析“仅锁定第4段，逐字保留”等为锁定段落集合；无法解析时回退结构化条目 |
+| `override.json` 不是合法 JSON 或路径错误 | `solve` 退回自动基线继续生成 `result.json`，`uncertainties` 追加“override 文件…无法读取（错误类型），结果基于自动基线，需复核”，并在输出打印 warning；不会因覆盖文件损坏而丢失交付 |
 | 候选重复 ID / 未知 ID | 重复 ID 自动加 `#n` 后缀并告警；决策中的清单外 ID 被忽略并写入 `uncertainties`，不越出候选范围 |
 | 输出契约含改写稿字段 | 映射为 null 并记录“任务禁止改写原文”，不产出改写稿 |
 | check 报 high | 按 finding 消息修正 decisions 或补全字段后重跑 build/check/verify |
@@ -145,11 +157,11 @@ python -B scripts/wctx.py demo --out /app/work/demo
 
 ## 模型与随机性
 
-脚本层不含随机数、时间戳或哈希遍历：`wc_auto` 完全由输入文本与固定规则推导，同一输入的 `solve`/`auto` 输出字节一致（可用 `verify` 核对）。自动引擎无法覆盖的边界（反讽、跨句指代、学科专有表达）可通过 `--decisions` 写 `override.json` 人工覆盖，`merge_decisions` 保留覆盖来源（`rule=manual_override`）；若调用了模型复核，请在该次运行记录中注明模型名/版本与采样设置。本 Skill 不依赖特定模型，所有判定都落盘在可审计的 `auto_decisions.json`/override 与 `result.json` 中。
+脚本层不含随机数、时间戳或哈希遍历：`wc_auto` 完全由输入文本与固定规则推导，同一输入的 `solve`/`auto` 输出字节一致（可用 `verify` 核对）。`review_packet.md` 与 `review_template.json` 同样是输入的确定性函数（同一输入字节一致）；`merge_decisions` 对“只改判定未给依据”的部分覆盖追加不确定提示。自动引擎无法覆盖的边界（反讽、跨句指代、学科专有表达）可通过 `--decisions` 写 `override.json` 人工覆盖，`merge_decisions` 保留覆盖来源（`rule=manual_override`）；若调用了模型复核，请在该次运行记录中注明模型名/版本与采样设置。本 Skill 不依赖特定模型，所有判定都落盘在可审计的 `auto_decisions.json`/override 与 `result.json` 中。
 
 ## 文件清单
 
 - `SKILL.md`、`SUBMISSION.md`、`GITHUB_URL.txt`、`LICENSE.txt`、`agents/openai.yaml`
-- `scripts/`：`wctx.py`、`wc_docx.py`、`wc_io.py`、`wc_io_candidates.py`、`wc_features.py`、`wc_context.py`、`wc_auto.py`、`wc_build.py`、`wc_check.py`、`wc_demo.py`
+- `scripts/`：`wctx.py`、`wc_docx.py`、`wc_io.py`、`wc_io_candidates.py`、`wc_features.py`、`wc_context.py`、`wc_auto.py`、`wc_review.py`、`wc_build.py`、`wc_check.py`、`wc_demo.py`
 - `references/`：`rules.md`、`contract.md`
 - `assets/`：`sample_case.json`、`sample_decisions.json`、`sample_labels.json`、`sample_ecology_case.json`、`sample_ecology_labels.json`、`sample_sociology_case.json`、`sample_sociology_labels.json`、`sample_english_case.json`、`sample_english_labels.json`、`config_template.json`

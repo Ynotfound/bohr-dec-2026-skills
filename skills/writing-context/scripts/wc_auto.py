@@ -17,6 +17,22 @@ from wc_features import FEATURE_BY_KEY, PACKAGING_KEYS
 VERDICT_REVISE = "应修改"
 VERDICT_KEEP = "应保留"
 
+PROTECT_FUNCTION_TEXT = {
+    "P1_definition": "在句中给出正式定义或命名，是概念成立的基准",
+    "P2_method_order": "交代方法步骤或操作顺序，删改会破坏方法可复现性",
+    "P3_condition_scope": "限定结论成立的条件或适用范围，删改会扩大结论边界",
+    "P4_negation_contrast": "给出否定或对照范围，删改会改变命题方向或边界",
+    "P5_evidence_limit": "框定证据强度与外推边界，删改会把有限证据说成普适结论",
+    "P6_conclusion_limit": "限定结论强度，删改会夸大或削弱作者结论",
+    "P7_measure_corroboration": "说明测量或相互印证方式，删改会损失证据链",
+    "P8_theory_framework": "点明理论或概念框架，删改会切断论证依据",
+    "P9_proposition": "承载研究命题或论证结构，是句子成立的核心信息",
+    "P10_ethical_normative": "给出伦理或价值边界，删改会改变规范性立场",
+    "P13_statistical_significance": "报告统计学显著性表述，删改会误报统计结果",
+    "P11_sorting_comparison": "给出排序或比较基线，删改会使比较失去参照",
+    "P12_result_interpret": "陈述或解释研究结果，删改会改变结果含义",
+}
+
 FUNCTION_TEXT = {
     "P1_definition": "正式定义/命名",
     "P2_method_order": "方法步骤/流程顺序",
@@ -218,7 +234,12 @@ def decide_entry(entry, ctx=None):
                 extras.append("脚本触发「%s」属于形式误触发，锚点语境未复现对应 AI 形式" % _short(trigger_txt, 34))
             features = "同跨度命中保护功能：%s%s" % (detail, ("；" + "；".join(extras)) if extras else "")
         m_short = _short(main.get("match", ""), 30)
-        func = "候选在原句中承担%s功能（%s），属于正常学术表达；删改会损失命题、步骤、条件或证据边界。" % (labels, "、".join(ov_keys))
+        func_desc = PROTECT_FUNCTION_TEXT.get(main.get("key") or "", "")
+        if func_desc:
+            func = "在本句中，「%s」%s；候选与受保护文字重叠，删改会损失%s，属于正常学术表达。" % (
+                m_short, func_desc, labels)
+        else:
+            func = "候选在原句中承担%s功能（%s），属于正常学术表达；删改会损失命题、步骤、条件或证据边界。" % (labels, "、".join(ov_keys))
         reason = "候选与「%s」重叠，承载%s，是句子成立所需的学术信息，不是空泛包装或价值拔高。" % (m_short, labels)
         handling = "保留原样，不作修改；不得按 AI 形式删改或弱化「%s」所承载的%s。" % (m_short, labels)
         return _res(entry, VERDICT_KEEP, "protected_overlap", "高", features, func, _ev(where, quote, reason, ctx_q), handling)
@@ -381,6 +402,13 @@ def auto_decisions(worksheet, config=None):
             "decisions": decisions, "engine": "wc_auto/1"}
 
 
+def merged_auto_verdict(auto, cid):
+    for d in auto.get("decisions", []):
+        if d.get("id") == cid:
+            return d.get("verdict")
+    return None
+
+
 def merge_decisions(auto, override):
     '''Overlay reviewer overrides on the auto decisions; keep coverage complete.'''
     from wc_build import load_decisions, canonical_decision
@@ -403,6 +431,11 @@ def merge_decisions(auto, override):
                     d[key] = c[key]
             d["rule"] = "manual_override"
             d["review"] = False
+            changed = c.get("verdict") and c["verdict"] != merged_auto_verdict(auto, cid)
+            missing = [k for k in ("features", "context_function", "evidence", "handling") if not c.get(k)]
+            if changed and missing:
+                extra_unc.append("%s：人工覆盖了判定但未提供 %s，已沿用自动文本，需核对语境依据。"
+                                 % (cid, "、".join(missing)))
         merged.append(d)
     for cid, c in by_id.items():
         if cid not in seen and c.get("verdict"):

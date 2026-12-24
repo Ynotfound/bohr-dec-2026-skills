@@ -1,4 +1,4 @@
 interface:
   display_name: "Writing Context · AI 特征语境判别"
   short_description: "对脚本标出的 AI 式表达逐候选判断应修改或应保留，给出语境功能、可回查依据与处理方向"
-  default_prompt: "读取 /input/case.json 与 task.md，先运行 scripts/wctx.py context 生成候选语境工作表，按 SKILL.md 逐项判断应修改/应保留并写出符合契约的 /app/output/result.json，最后用 check 自查。"
+  default_prompt: "读取 /input/case.json 与 task.md，先运行 scripts/wctx.py solve /input --out /app/output --work /app/work 生成工作表、自动基线与 review_packet.md，再用 review_template.json 逐候选阅读原句/前后句/所在段落完成语境复核，将覆盖结果写入 override.json 后重跑 solve --decisions，最后用 check 与 verify 自查。"

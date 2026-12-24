@@ -318,18 +318,22 @@ class TestEngine(unittest.TestCase):
         self.assertEqual(len(fields), 11)
         self.assertEqual(r["case_id"], "demo-hydroponic-cd-001")
         self.assertEqual(sorted(r["output_contract_fields"]), sorted(fields))
-        for f in fields:
-            self.assertIn(f, r)
-            self.assertIsNotNone(r[f], f)
-            self.assertEqual(r[f], r["output_contract_fields"][f], f)
         notes = {n["field"]: n for n in r["contract_mapping_notes"]}
         self.assertEqual(set(notes), set(fields))
         for f in fields:
-            self.assertIsNotNone(notes[f]["mapped_to"])
+            self.assertIn(f, r)
+            self.assertIsNotNone(r[f], f)
+            ref = r["output_contract_fields"][f]
+            self.assertIsInstance(ref, str, f)
+            self.assertEqual(notes[f]["mapped_to"], ref, f)
             self.assertNotIn("未自动映射", notes[f]["note"])
-        self.assertEqual(r["output_contract_fields"]["case_id"], "demo-hydroponic-cd-001")
-        self.assertEqual(r["output_contract_fields"]["selected_version"], "v2-conditional")
-        self.assertEqual(r["output_contract_fields"]["status"], "complete")
+            self.assertEqual(r[f], r[ref], f)
+        self.assertEqual(r["output_contract_fields"]["case_id"], "case_id")
+        self.assertEqual(r["output_contract_fields"]["selected_version"], "selected_version")
+        self.assertEqual(r["output_contract_fields"]["status"], "status")
+        self.assertEqual(r["selected_version"], "v2-conditional")
+        self.assertEqual(r["status"], "complete")
+        self.assertEqual(fc.verify_result(r, case), [])
 
     def test_run_and_verify_cli_roundtrip(self):
         with tempfile.TemporaryDirectory() as td:
@@ -419,8 +423,30 @@ class TestEngine(unittest.TestCase):
         note = [n for n in r["contract_mapping_notes"] if n["field"] == "custom_mystery_metric"][0]
         self.assertIsNone(note["mapped_to"])
         self.assertIn("未自动映射", note["note"])
-        self.assertEqual(r["output_contract_fields"]["case_id"], "demo-hydroponic-cd-001")
+        self.assertEqual(r["output_contract_fields"]["case_id"], "case_id")
+        self.assertEqual(r["case_id"], "demo-hydroponic-cd-001")
         self.assertEqual(fc.verify_result(r, case), [])
+        case2 = load_demo()
+        case2["output_contract"]["fields"] = {"exec_notes": "执行说明", "notes": "总结说明"}
+        r2 = fc.review_case(case2)
+        self.assertEqual(r2["exec_notes"], r2["notes"])
+        self.assertEqual(r2["output_contract_fields"]["exec_notes"], "notes")
+        self.assertEqual(fc.verify_result(r2, case2), [])
+        tam = copy.deepcopy(r2)
+        tam["notes"] = "篡改后的说明"
+        self.assertTrue(any("output_contract_fields[notes] differs from recomputed notes value" in e
+                            for e in fc.verify_result(tam, case2)))
+        tam2 = copy.deepcopy(r2)
+        tam2["exec_notes"] = "篡改后的说明"
+        self.assertTrue(any("output_contract_fields[exec_notes] differs from result[notes]" in e
+                            for e in fc.verify_result(tam2, case2)))
+        tam3 = copy.deepcopy(r2)
+        tam3["exec_notes"] = "篡改后的说明"
+        tam3["notes"] = "篡改后的说明"
+        tam3["output_contract_fields"]["exec_notes"] = "篡改后的说明"
+        errs3 = fc.verify_result(tam3, case2)
+        self.assertTrue(any("differs from recomputed notes value" in e for e in errs3))
+        self.assertTrue(any("reference differs from mapped key notes" in e for e in errs3))
 
     def test_failed_and_needs_input_paths(self):
         with tempfile.TemporaryDirectory() as td:
@@ -503,7 +529,7 @@ class TestEngine(unittest.TestCase):
         self.assertEqual([g["id"] for g in case["source_gaps"]], ["S9"])
         self.assertEqual(case["contract_conflicts"], ["eq-icp: price: 40 vs 999"])
         self.assertEqual(r["source_gaps"], case["source_gaps"])
-        self.assertEqual(r["status"], "partial")
+        self.assertEqual(r["status"], "complete")
         self.assertTrue(any("S9" in u for u in r["uncertainty"]))
         self.assertEqual([s["id"] for s in r["sources"] if s.get("quote_truncated")], ["S1"])
         self.assertEqual(r["resource_contract"]["duplicate_conflicts"], ["eq-icp: price: 40 vs 999"])
@@ -563,6 +589,146 @@ class TestEngine(unittest.TestCase):
         self.assertTrue(any("status mismatch" in e for e in errs))
         self.assertTrue(any("status=failed but input case is readable/parseable" in e for e in errs))
 
+
+    def test_source_urls_and_binary_files_are_not_gaps(self):
+        raw = json.loads((ASSETS / "demo_case.json").read_text(encoding="utf-8"))
+        raw["sources"] += [
+            {"id": "S7", "title": "在线补充材料", "path": "https://example.org/s7", "kind": "web"},
+            {"id": "S8", "title": "DOI 记录", "path": "10.1234/abcd.5678", "kind": "paper"},
+            {"id": "S9", "title": "PDF 附件", "file": "protocol.pdf", "pages": "1-2"},
+            {"id": "S10", "title": "子目录笔记", "file": "notes" + chr(92) + "sop.md"},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            Path(td, "attachments").mkdir()
+            Path(td, "notes").mkdir()
+            Path(td, "notes", "sop.md").write_text("SOP: 样品消解后 ICP-MS 测定。", encoding="utf-8")
+            Path(td, "attachments", "protocol.pdf").write_bytes(b"%PDF-1.4\n" + bytes(range(256)) * 8)
+            p = Path(td) / "case.json"
+            p.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+            case, err = fp.load_case(str(p))
+            self.assertIsNone(err)
+            r = fc.review_case(case)
+        self.assertEqual(case["source_gaps"], [])
+        self.assertEqual(r["source_gaps"], [])
+        self.assertEqual(r["status"], "complete")
+        self.assertFalse(any("missing or unreadable" in w for w in case["warnings"]))
+        self.assertTrue(any("binary source files" in w and "S9" in w for w in case["warnings"]))
+        self.assertFalse(any("truncated" in w for w in case["warnings"]))
+        s9 = [s for s in r["sources"] if s["id"] == "S9"][0]
+        self.assertTrue(s9["file_binary"])
+        self.assertFalse(s9["file_missing"])
+        self.assertEqual(s9["quote"], "")
+        self.assertFalse(s9["quote_truncated"])
+        self.assertIn("protocol.pdf", s9["locator"])
+        s10 = [s for s in r["sources"] if s["id"] == "S10"][0]
+        self.assertTrue(s10["file_read"])
+        self.assertFalse(s10["file_missing"])
+        self.assertIn("ICP-MS", s10["quote"])
+        self.assertEqual(fc.verify_result(r, case), [])
+
+    def test_all_sources_missing_forces_partial(self):
+        raw = json.loads((ASSETS / "demo_case.json").read_text(encoding="utf-8"))
+        raw["sources"] = [
+            {"id": "S1", "title": "缺失原文 1", "file": "missing_a.txt"},
+            {"id": "S2", "title": "缺失原文 2", "file": "missing_b.pdf"},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "case.json"
+            p.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+            case, err = fp.load_case(str(p))
+            self.assertIsNone(err)
+            r = fc.review_case(case)
+        self.assertEqual([g["id"] for g in case["source_gaps"]], ["S1", "S2"])
+        self.assertTrue(all(s["file_missing"] for s in r["sources"]))
+        self.assertEqual(r["status"], "partial")
+        self.assertEqual(r["selected_version"], "v2-conditional")
+        self.assertTrue(any("S1" in u and "missing_a.txt" in u for u in r["uncertainty"]))
+        self.assertEqual(fc.verify_result(r, case), [])
+
+    def test_x1_ignores_unit_equivalents_and_groups(self):
+        raw = json.loads((ASSETS / "demo_case.json").read_text(encoding="utf-8"))
+        raw["candidate_plans"][0]["parameters"] += [
+            {"name": "rinse_time", "value": "30 min", "basis": "a"},
+            {"name": "rinse_time", "value": "0.5 h", "basis": "b"},
+            {"name": "soak_time", "value": "30 min", "arm": "A"},
+            {"name": "soak_time", "value": "2 h", "arm": "B"},
+            {"name": "rinse_note", "value": "until clear", "basis": "c"},
+            {"name": "rinse_note", "value": 30, "unit": "min", "basis": "d"},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "case.json"
+            p.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+            case, err = fp.load_case(str(p))
+            self.assertIsNone(err)
+            r = fc.review_case(case)
+        v1 = by_id(r)["v1-paper"]
+        self.assertEqual([f["key"] for f in v1["findings"] if f["code"] == "X1"], [])
+        self.assertEqual(v1["verdict"], "infeasible")
+        self.assertEqual(fc.verify_result(r, case), [])
+        raw2 = json.loads((ASSETS / "demo_case.json").read_text(encoding="utf-8"))
+        raw2["candidate_plans"][0]["parameters"] += [
+            {"name": "rinse_time", "value": "30 min", "arm": "A"},
+            {"name": "rinse_time", "value": "2 h", "arm": "A"},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "case.json"
+            p.write_text(json.dumps(raw2, ensure_ascii=False), encoding="utf-8")
+            case2, err2 = fp.load_case(str(p))
+            self.assertIsNone(err2)
+            r2 = fc.review_case(case2)
+        x1 = [f for f in by_id(r2)["v1-paper"]["findings"] if f["code"] == "X1"]
+        self.assertEqual([f["key"] for f in x1], ["X1:rinse_time"])
+        self.assertEqual(x1[0]["category"], "parameter_range")
+        self.assertIn("[A]", x1[0]["message"])
+        self.assertEqual(fc.verify_result(r2, case2), [])
+
+    def test_contract_mapping_v3_precedence_and_masks(self):
+        case = load_demo()
+        case["output_contract"]["fields"] = {
+            "case_id": "案例编号", "feasibility_status": "可行性状态",
+            "executive_review": "执行审查", "feasibility_summary": "可行性摘要",
+            "resource_summary": "资源摘要", "plant_count": "植株数量",
+            "review_verdict": "审查裁决", "explanation": "文字说明",
+            "tissue_plan": "组织采样计划",
+        }
+        r = fc.review_case(case)
+        notes = {n["field"]: n["mapped_to"] for n in r["contract_mapping_notes"]}
+        self.assertEqual(notes["feasibility_status"], "status")
+        self.assertEqual(notes["executive_review"], "plan_reviews")
+        self.assertEqual(notes["feasibility_summary"], "feasibility_summary")
+        self.assertEqual(notes["resource_summary"], "resource_contract")
+        self.assertEqual(notes["plant_count"], "resource_contract")
+        self.assertEqual(notes["review_verdict"], "overall_verdict")
+        self.assertEqual(notes["explanation"], "notes")
+        self.assertEqual(notes["tissue_plan"], "plan_reviews")
+        self.assertEqual(r["feasibility_status"], r["status"])
+        self.assertEqual(r["output_contract_fields"]["feasibility_status"], "status")
+        self.assertEqual(fc.verify_result(r, case), [])
+
+    def test_run_output_is_compact_and_reports_unmapped(self):
+        raw = json.loads((ASSETS / "demo_case.json").read_text(encoding="utf-8"))
+        raw["output_contract"]["custom_mystery_metric"] = "自定义指标"
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            cp_in = t / "case.json"
+            cp_in.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+            out = t / "result.json"
+            cp = run_cli("run", str(cp_in), "--out", str(out), "--work", str(t / "w"))
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            text = out.read_text(encoding="utf-8")
+            self.assertEqual(len(text.strip().splitlines()), 1)
+            self.assertNotIn("\n  ", text.strip())
+            data = json.loads(cp.stdout)
+            self.assertEqual(data["result_bytes"], out.stat().st_size)
+            self.assertLess(data["result_bytes"], 120000)
+            self.assertEqual(data["unmapped_fields"], ["custom_mystery_metric"])
+            res = json.loads(text)
+            self.assertIsNone(res["custom_mystery_metric"])
+            note = [n for n in res["contract_mapping_notes"] if n["field"] == "custom_mystery_metric"][0]
+            self.assertIn("未自动映射", note["note"])
+            vp = run_cli("verify", str(out), str(cp_in))
+            self.assertEqual(vp.returncode, 0, vp.stdout + vp.stderr)
+            self.assertEqual(json.loads(vp.stdout)["errors"], [])
 
 if __name__ == "__main__":
     unittest.main()

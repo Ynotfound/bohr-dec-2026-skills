@@ -180,12 +180,42 @@ def load_json(path):
         return None, "cannot parse JSON: %s: %s" % (type(exc).__name__, exc)
 
 
+TEXT_FILE_EXTS = {".txt", ".md", ".json", ".csv", ".tsv", ".yaml", ".yml", ".html", ".htm",
+                  ".xml", ".tex", ".bib", ".log", ".py", ".r", ".js", ".rtf"}
+BINARY_FILE_EXTS = {".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".png", ".jpg", ".jpeg",
+                    ".tif", ".tiff", ".gif", ".zip", ".gz", ".tar", ".bin", ".h5", ".parquet"}
+
+
+def is_local_file_ref(ref):
+    """True only when ref plausibly points to a local file (not a URL, DOI or label)."""
+    if not isinstance(ref, str):
+        return False
+    s = ref.strip()
+    if not s or len(s) > 300 or any(ch in s for ch in "\n\t"):
+        return False
+    low = s.lower()
+    if re.match(r"^[a-z][a-z0-9+.\-]*://", low) or low.startswith(("doi:", "www.", "mailto:", "urn:", "#")):
+        return False
+    if re.match(r"^10\.\d{4,9}/\S+$", s):
+        return False
+    base = re.split(r"[#?]", s)[0].replace("\\", "/").rsplit("/", 1)[-1]
+    ext = ("." + base.rsplit(".", 1)[-1].lower()) if "." in base else ""
+    if ext in TEXT_FILE_EXTS or ext in BINARY_FILE_EXTS:
+        return True
+    return ("/" in s or "\\" in s) and " " not in s
+
+
 def load_text(path, limit=8000):
     try:
         p = Path(path)
         if not p.is_file():
             return None
-        txt = p.read_text(encoding="utf-8-sig", errors="replace")
+        data = p.read_bytes()[:max(limit * 4, 8192)]
+        if data.startswith(b"%PDF") or b"\x00" in data[:4096]:
+            return None
+        txt = data.decode("utf-8-sig", errors="replace")
+        if txt.count("�") > max(8, len(txt) // 20):
+            return None
         return txt[:limit]
     except Exception:
         return None
@@ -471,8 +501,8 @@ def extract_sources(obj, base_dir=None):
                 return None
             sid = sp("id", "source_id", "ref", "code", "key")
             quote = as_text(sp("quote", "text", "excerpt", "content", "summary", "passage"))
-            file_ref = sp("file", "path", "source_path")
-            file_ref = str(file_ref).strip() if file_ref is not None and str(file_ref).strip() else None
+            raw_file_ref = sp("file", "path", "source_path")
+            file_ref = str(raw_file_ref).strip() if is_local_file_ref(raw_file_ref) else None
             loc_parts = []
             for k in ("locator", "location", "file", "path", "source_path", "url", "page", "pages", "lines", "section", "doi"):
                 v = sp(k)
@@ -481,23 +511,37 @@ def extract_sources(obj, base_dir=None):
             loc = " | ".join(loc_parts)
             file_read = False
             file_missing = False
+            file_binary = False
             if not quote and file_ref:
-                txt = None
-                if base_dir is not None:
-                    txt = load_text(Path(base_dir) / str(file_ref))
-                if txt is None:
-                    txt = load_text(str(file_ref))
-                if txt:
-                    quote = txt
-                    file_read = True
-                else:
+                rel = file_ref.replace(chr(92), "/")
+                cands = ([Path(base_dir) / rel] if base_dir is not None else []) + [Path(rel), Path(file_ref)]
+                candidate = next((c for c in cands if c.is_file()), None)
+                if candidate is None and base_dir is not None:
+                    name = rel.rsplit("/", 1)[-1]
+                    if name and "." in name:
+                        try:
+                            hits = sorted(q for q in Path(base_dir).rglob(name) if q.is_file())
+                        except Exception:
+                            hits = []
+                        if hits:
+                            candidate = hits[0]
+                if candidate is None:
                     file_missing = True
+                else:
+                    txt = load_text(candidate)
+                    if txt:
+                        quote = txt
+                        file_read = True
+                    elif candidate.stat().st_size > 0:
+                        file_binary = True
+                    else:
+                        file_read = True
             quote, quote_truncated = cap_text(quote)
             rec = {"id": str(sid) if sid is not None else "S%d" % (len(found) + 1),
                    "title": as_text(sp("title", "name", "label")),
                    "locator": loc, "quote": quote, "file_read": file_read,
                    "file_ref": file_ref, "file_missing": file_missing,
-                   "quote_truncated": quote_truncated,
+                   "file_binary": file_binary, "quote_truncated": quote_truncated,
                    "kind": as_text(sp("kind", "type")), "path": path_str(p)}
             key = (rec["id"], rec["locator"], rec["quote"][:120])
             if key not in seen:
@@ -946,13 +990,16 @@ def _norm_parameters(val):
                 unit = u2
             eq = gget(lk, "equipment", "device", "equipment_id")
             basis = as_text(gget(lk, "basis", "source", "reference", "rationale", "justification"))
+            grp = gget(lk, "group", "arm", "condition", "treatment", "stage", "phase", "step",
+                       "step_id", "timepoint", "cohort", "branch")
             out.append({"name": name, "value": fr, "raw": raw_val,
                         "unit": str(unit) if unit is not None else None,
-                        "equipment": str(eq) if eq is not None else None, "basis": basis or None})
+                        "equipment": str(eq) if eq is not None else None, "basis": basis or None,
+                        "group": as_text(grp) if grp is not None else None})
         else:
             fr, u2 = split_num_unit(item)
             out.append({"name": str(key), "value": fr, "raw": item, "unit": u2 or None,
-                        "equipment": None, "basis": None})
+                        "equipment": None, "basis": None, "group": None})
     return out
 
 
@@ -1015,15 +1062,24 @@ def normalize_plan(item, path, index):
     else:
         hyp = [as_text(hyp_raw)] if as_text(hyp_raw) else []
     params = _norm_parameters(g("parameters", "params"))
-    sample_size = parse_fraction(g("sample_size", "n_samples", "total_samples", "sample_count", "samples", "n"))
+    ss_raw = g("sample_size", "n_samples", "total_samples", "sample_count", "samples", "n")
+    sample_size = parse_fraction(ss_raw)
+    ss_per_group = bool(re.search(
+        r"(per\s*(group|arm|condition|treatment|day|batch)|/\s*(group|arm)|each\s+(group|arm|batch)|每组|每臂|每个?(处理|组))",
+        as_text(ss_raw).lower()))
     clean = []
     ns_seen = []
-    if sample_size is not None:
+    if sample_size is not None and not ss_per_group:
         ns_seen.append(("sample_size", sample_size))
     for p in params:
         if norm_key(p["name"]) in ("sample_size", "n_samples", "total_samples"):
+            p_txt = "%s %s %s" % (norm_key(p["name"]), as_text(p.get("raw")).lower(), as_text(p.get("unit")).lower())
+            per_grp = bool(p.get("group")) or bool(re.search(
+                r"(per\s*(group|arm|condition|treatment|day|batch)|/\s*(group|arm)|each\s+(group|arm|batch)|每组|每臂|每组样本)",
+                p_txt))
             if p["value"] is not None:
-                ns_seen.append((p["name"], p["value"]))
+                if not per_grp:
+                    ns_seen.append((p["name"], p["value"]))
                 if sample_size is None:
                     sample_size = p["value"]
             continue
@@ -1221,7 +1277,10 @@ def load_case(path):
     source_gaps = [{"id": s.get("id"), "locator": s.get("locator"), "file_ref": s.get("file_ref")}
                    for s in sources if s.get("file_missing")]
     if source_gaps:
-        warnings.append("referenced source files missing or unreadable: %s" % ", ".join(str(g.get("id")) for g in source_gaps))
+        warnings.append("referenced local source files missing or unreadable: %s" % ", ".join(str(g.get("id")) for g in source_gaps))
+    binary_src = [str(s.get("id")) for s in sources if s.get("file_binary")]
+    if binary_src:
+        warnings.append("binary source files (e.g. PDF) kept by locator only, no text extraction: %s" % ", ".join(binary_src))
     truncated_src = [str(s.get("id")) for s in sources if s.get("quote_truncated")]
     if truncated_src:
         warnings.append("long source quote truncated to %d chars: %s" % (TEXT_LIMIT, ", ".join(truncated_src)))

@@ -10,7 +10,7 @@ CATEGORIES = [
 ]
 RANK = {"feasible": 0, "conditionally_feasible": 1, "insufficient_information": 2, "infeasible": 3}
 SEV_ORDER = {"blocking": 0, "major": 1, "minor": 2}
-TOOL = {"tool": "experiment-feasibility", "version": "1.1.0", "schema": "fr.result.v1"}
+TOOL = {"tool": "experiment-feasibility", "version": "1.2.0", "schema": "fr.result.v1"}
 BOUNDARY = ("资源、价格、库存、机时、排期与审批是组织方前瞻性规划契约，"
             "不代表真实实验室、供应商报价、设备预订、安全批准或未来实测结果。")
 
@@ -1414,6 +1414,39 @@ def _verdict(findings):
     return "feasible"
 
 
+UNIT_FACTORS = {
+    "s": ("time", Fraction(1)), "min": ("time", Fraction(60)), "h": ("time", Fraction(3600)),
+    "day": ("time", Fraction(86400)),
+    "ng": ("mass", Fraction(1, 1000000)), "ug": ("mass", Fraction(1, 1000)), "mg": ("mass", Fraction(1)),
+    "g": ("mass", Fraction(1000)), "kg": ("mass", Fraction(1000000)),
+    "ul": ("vol", Fraction(1)), "ml": ("vol", Fraction(1000)), "l": ("vol", Fraction(1000000)),
+    "nm": ("len", Fraction(1, 1000)), "um": ("len", Fraction(1)), "mm": ("len", Fraction(1000)),
+    "cm": ("len", Fraction(10000)), "m": ("len", Fraction(1000000)),
+}
+
+
+def _param_value_sig(prm):
+    val = prm.get("value")
+    if val is None:
+        t = norm_text(prm.get("raw"))
+        return ("text", t) if t else None
+    return ("num", Fraction(val), norm_unit(prm.get("unit") or ""))
+
+
+def _sigs_conflict(a, b):
+    if a == b or a[0] != b[0]:
+        return False
+    if a[0] == "text":
+        return True
+    va, ua, vb, ub = a[1], a[2], b[1], b[2]
+    if not ua or not ub or ua == ub:
+        return va != vb
+    fa, fb = UNIT_FACTORS.get(ua), UNIT_FACTORS.get(ub)
+    if fa and fb and fa[0] == fb[0]:
+        return va * fa[1] != vb * fb[1]
+    return True
+
+
 def _eval_consistency(ctx):
     plan = ctx["plan"]
     path = plan.get("path", "$")
@@ -1428,28 +1461,36 @@ def _eval_consistency(ctx):
     order = []
     for prm in plan.get("parameters") or []:
         nk = norm_key(prm.get("name") or "")
-        if not nk:
+        sig = _param_value_sig(prm)
+        if not nk or sig is None:
             continue
-        val = prm.get("value")
-        sig = ("v", val, norm_unit(prm.get("unit") or "")) if val is not None else ("r", norm_text(prm.get("raw")))
-        if nk not in groups:
-            groups[nk] = {"name": prm.get("name"), "sigs": [], "texts": []}
-            order.append(nk)
-        g = groups[nk]
+        gkey = (nk, norm_text(prm.get("group") or ""))
+        if gkey not in groups:
+            groups[gkey] = {"name": prm.get("name"), "target": nk, "sigs": [], "texts": []}
+            order.append(gkey)
+        g = groups[gkey]
         if sig not in g["sigs"]:
             g["sigs"].append(sig)
+        val = prm.get("value")
         txt = exact(val) if val is not None else str(prm.get("raw"))
         if prm.get("unit"):
             txt += " " + str(prm.get("unit"))
+        if prm.get("group"):
+            txt += " [%s]" % prm.get("group")
         if txt not in g["texts"]:
             g["texts"].append(txt)
-    for nk in order:
-        g = groups[nk]
-        if len(g["sigs"]) > 1:
+    emitted = {f.get("key") for f in ctx["findings"] if f.get("code") == "X1"}
+    for gkey in order:
+        g = groups[gkey]
+        sigs = g["sigs"]
+        bad = any(_sigs_conflict(sigs[i], sigs[j]) for i in range(len(sigs)) for j in range(i + 1, len(sigs)))
+        key = "X1:" + g["target"]
+        if bad and key not in emitted:
+            emitted.add(key)
             add_finding(ctx, "X1", "major", "fail", "parameter_range",
                         "方案自相矛盾：参数「%s」重复出现且取值冲突：%s。" % (g["name"], "；".join(g["texts"])),
                         path + ".parameters", evidence=[ev_plan(plan, "parameters")],
-                        remediation="删除重复参数并统一取值与单位。", target=nk)
+                        remediation="删除重复参数并统一取值与单位。", target=g["target"])
 
 
 def _plan_confirmations(ctx):
@@ -1771,7 +1812,7 @@ def _assemble_result(case, status, reviews, vc):
         "来源匹配仅建立可核对链接，不新造引文，不裁决跨来源科学冲突。",
         "资源、价格、库存、机时、排期与审批为组织方前瞻性规划契约，不代表真实实验室、供应商报价、设备预订、安全批准或未来实测结果。",
         "缺失信息按未知或条件处理，不默认通过；未声明的上限（预算/工时/截止/样本量）无法核验，已记入不确定性与限制。",
-        "超长来源引文与方案文本按固定上限截断并记入 warnings；引用的来源文件缺失时记入 source_gaps 并将状态降为 partial。",
+        "超长来源引文与方案文本按固定上限截断并记入 warnings；引用的本地来源文件缺失记入 source_gaps 与 uncertainty，二进制文件（如 PDF）仅保留定位不做文本抽取。",
     ]
     feasibility = {r["plan_id"]: _feasibility_summary(r) for r in reviews}
     approvals = {
@@ -1855,7 +1896,7 @@ def review_case(case):
         status = "needs_input"
     elif any((r["missing_info"] or r["verdict"] == "insufficient_information") for r in reviews):
         status = "partial"
-    elif case.get("source_gaps"):
+    elif case.get("source_gaps") and not any(s.get("quote") or s.get("file_read") for s in case.get("sources") or []):
         status = "partial"
     else:
         status = "complete"
@@ -1869,46 +1910,53 @@ def _map_contract_field(name, core_keys):
         if nk == norm_key(k):
             return k
 
-    def has(*words):
-        return any(w in s for w in words)
+    def has(words, exclude=()):
+        t = s
+        for x in exclude:
+            t = t.replace(x, " ")
+        return any(w in t for w in words)
 
     if ("case" in s and ("id" in s or "编号" in s or "标识" in s)) or "案例编号" in s:
         return "case_id"
-    if has("compar", "delta", "change", "rank", "diff", "比较", "差异", "变化"):
+    if has(("compar", "delta", "change", "rank", "diff", "比较", "差异", "变化"), ("exchange",)):
         return "version_comparison"
-    if has("condition", "条件"):
+    if has(("condition", "条件")):
         return "conditions"
-    if has("block", "阻塞"):
+    if has(("block", "阻塞")):
         return "blockers"
-    if has("finding", "issue", "defect", "发现", "问题"):
+    if has(("finding", "issue", "defect", "发现", "问题"), ("tissue",)):
         return "findings"
-    if has("confirm", "确认"):
+    if has(("confirm", "确认")):
         return "confirmations"
-    if has("uncertain", "unknown", "不确定"):
+    if has(("uncertain", "unknown", "不确定")):
         return "uncertainty"
-    if has("limitation", "限制"):
+    if has(("limitation", "限制")):
         return "limitations"
-    if has("source", "evidence", "citation", "locator", "来源", "证据", "定位"):
+    if has(("source", "evidence", "citation", "locator", "来源", "证据", "定位"), ("resource",)):
         return "sources"
-    if has("parameter", "domain", "参数", "域"):
+    if has(("parameter", "domain", "参数", "域")):
         return "parameter_domains"
-    if has("approval", "ethic", "safety", "审批", "伦理", "安全"):
+    if has(("approval", "ethic", "safety", "审批", "伦理", "安全")):
         return "approvals"
-    if has("risk", "风险"):
+    if has(("risk", "风险")):
         return "risks"
-    if has("resource", "contract", "budget", "inventory", "capabil", "资源", "契约", "预算"):
-        return "resource_contract"
-    if has("cost", "time", "schedul", "arithmetic", "feasib", "成本", "时间", "排期", "可行"):
-        return "feasibility_summary"
-    if has("select", "chosen", "recommend", "推荐", "结论"):
+    if has(("select", "chosen", "recommend", "推荐", "结论")):
         return "selected_version"
-    if has("status", "状态"):
+    if has(("status", "状态")):
         return "status"
-    if has("review", "audit", "assess", "candidate", "plan", "check", "category", "七类", "检查", "审查", "评估", "方案"):
-        return "plan_reviews"
-    if has("verdict", "裁决", "判定"):
+    if has(("verdict", "裁决", "判定")):
         return "overall_verdict"
-    if has("summary", "note", "explain", "摘要"):
+    if has(("review", "audit", "assess", "candidate", "plan", "check", "category", "assumption",
+            "variable", "hypothesis", "control", "七类", "检查", "审查", "评估", "方案", "计划",
+            "假设", "变量", "对照"), ("explanation", "plant", "implant", "planet")):
+        return "plan_reviews"
+    if has(("resource", "contract", "budget", "inventory", "capabil", "equipment", "material",
+            "supply", "stock", "sample", "plant", "作物", "植株", "资源", "契约", "预算", "设备",
+            "材料", "耗材", "库存", "机时", "样本")):
+        return "resource_contract"
+    if has(("cost", "time", "schedul", "arithmetic", "feasib", "成本", "时间", "排期", "可行")):
+        return "feasibility_summary"
+    if has(("summary", "note", "explain", "explan", "摘要")):
         return "notes"
     return None
 
@@ -1925,16 +1973,15 @@ def apply_output_contract(result, case):
     for field, desc in oc.items():
         mapped = _map_contract_field(field, core_keys)
         if mapped is not None and mapped in result:
-            val = result[mapped]
-            result[field] = val
-            mapping[field] = val
+            result[field] = result[mapped]
+            mapping[field] = mapped
             notes.append({"field": field, "mapped_to": mapped, "required": desc,
-                          "note": "按字段名/关键词映射到 %s" % mapped})
+                          "note": "按字段名/关键词映射到 %s；output_contract_fields 记录来源键名，值见顶层同名键" % mapped})
         else:
             result[field] = None
             mapping[field] = None
             notes.append({"field": field, "mapped_to": None, "required": desc,
-                          "note": "未自动映射，已置 null，需执行 Agent 按材料补齐"})
+                          "note": "未自动映射，已置 null；请按材料补齐 result[field]，并把同一实际值写入 output_contract_fields[field]"})
     result["output_contract_fields"] = mapping
     result["contract_mapping_notes"] = notes
     return result
@@ -1960,19 +2007,30 @@ def verify_result(result, case):
         if not isinstance(ocf, dict):
             errors.append("output_contract_fields missing or not an object")
             ocf = {}
-        for field in oc:
-            if field not in result:
-                errors.append("output_contract field missing from result: %s" % field)
-            elif field not in ocf:
-                errors.append("output_contract field missing from output_contract_fields: %s" % field)
-            elif result.get(field) != ocf.get(field):
-                errors.append("output_contract_fields[%s] differs from top-level value" % field)
         mapped_notes = {}
         for n in result.get("contract_mapping_notes") or []:
             if isinstance(n, dict) and n.get("field") is not None:
                 mapped_notes[n.get("field")] = n
         for field in oc:
-            if result.get(field) is None:
+            if field not in result:
+                errors.append("output_contract field missing from result: %s" % field)
+                continue
+            if field not in ocf:
+                errors.append("output_contract field missing from output_contract_fields: %s" % field)
+                continue
+            rv = result.get(field)
+            ref = ocf.get(field)
+            mapped = (mapped_notes.get(field) or {}).get("mapped_to")
+            if mapped is not None and mapped in result:
+                if ref != mapped:
+                    errors.append("output_contract_fields[%s] reference differs from mapped key %s" % (field, mapped))
+                if rv != result.get(mapped):
+                    errors.append("output_contract_fields[%s] differs from result[%s]" % (field, mapped))
+                elif mapped in engine and result.get(mapped) != engine.get(mapped):
+                    errors.append("output_contract_fields[%s] differs from recomputed %s value" % (field, mapped))
+            elif rv != ref:
+                errors.append("output_contract_fields[%s] differs from top-level value" % field)
+            if rv is None:
                 n = mapped_notes.get(field)
                 if not n or not n.get("note"):
                     errors.append("unmapped contract field %s lacks mapping note" % field)

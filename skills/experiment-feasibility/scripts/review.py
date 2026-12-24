@@ -17,14 +17,18 @@ LIMITATIONS = [
     "来源匹配仅建立可核对链接，不新造引文，不裁决跨来源科学冲突。",
     "资源、价格、库存、机时、排期与审批为组织方前瞻性规划契约，不代表真实实验室、供应商报价、设备预订、安全批准或未来实测结果。",
     "缺失信息按未知或条件处理，不默认通过。",
-    "超长来源引文与方案文本按固定上限截断并记入 warnings；引用的来源文件缺失时记入 source_gaps 并将状态降为 partial。",
+    "超长来源引文与方案文本按固定上限截断并记入 warnings；引用的本地来源文件缺失记入 source_gaps 与 uncertainty，二进制文件（如 PDF）仅保留定位不做文本抽取。",
 ]
 
 
-def write_json(path, obj):
+def write_json(path, obj, compact=False):
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    if compact:
+        text = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+    else:
+        text = json.dumps(obj, ensure_ascii=False, indent=2)
+    p.write_text(text + "\n", encoding="utf-8", newline="\n")
     return p
 
 
@@ -133,11 +137,11 @@ def cmd_run(args):
     out_path = Path(args.out)
     work_dir = Path(args.work) if args.work else (out_path.parent / "work")
     write_json(out_path, {"schema": "fr.result.v1", "case_id": "unknown", "status": "partial",
-                          "notes": "review in progress", "generated_by": fc.TOOL})
+                          "notes": "review in progress", "generated_by": fc.TOOL}, compact=True)
     case, err = fp.load_case(args.case)
     if err:
         result = build_failed_result(err)
-        write_json(out_path, result)
+        write_json(out_path, result, compact=True)
         write_artifacts(result, work_dir)
         print(json.dumps({"ok": False, "case_id": "unknown", "status": "failed", "error": err,
                           "output": str(out_path), "work": str(work_dir)}, ensure_ascii=False, indent=2))
@@ -147,19 +151,21 @@ def cmd_run(args):
     except Exception as exc:  # noqa: BLE001
         result = build_failed_result("engine error: %s: %s" % (type(exc).__name__, exc))
         result["case_id"] = case.get("case_id") or "unknown"
-        write_json(out_path, result)
+        write_json(out_path, result, compact=True)
         write_artifacts(result, work_dir)
         print(json.dumps({"ok": False, "case_id": result["case_id"], "status": "failed",
                           "error": str(exc), "output": str(out_path)}, ensure_ascii=False, indent=2))
         return 0
-    write_json(out_path, result)
+    write_json(out_path, result, compact=True)
     write_artifacts(result, work_dir)
     print(json.dumps({
         "ok": result.get("status") != "failed", "case_id": result.get("case_id"),
         "status": result.get("status"), "selected_version": result.get("selected_version"),
         "verdicts": {r["plan_id"]: r["verdict"] for r in result.get("plan_reviews") or []},
-        "output": str(out_path), "work": str(work_dir),
+        "output": str(out_path), "work": str(work_dir), "result_bytes": out_path.stat().st_size,
         "output_contract_fields": sorted((result.get("output_contract_fields") or {}).keys()),
+        "unmapped_fields": [str(n.get("field")) for n in result.get("contract_mapping_notes") or []
+                            if isinstance(n, dict) and n.get("mapped_to") is None],
     }, ensure_ascii=False, indent=2))
     return 0
 
@@ -233,7 +239,7 @@ def cmd_demo(args):
     cmp = fc.compare_with_truth(result, naive, truth)
     cmp["expected_verdicts"] = truth.get("expected_verdicts") or {}
     out_dir.mkdir(parents=True, exist_ok=True)
-    write_json(out_dir / "result.json", result)
+    write_json(out_dir / "result.json", result, compact=True)
     write_json(out_dir / "comparison.json", cmp)
     (out_dir / "comparison.md").write_text(render_comparison_md(cmp), encoding="utf-8", newline="\n")
     write_artifacts(result, out_dir / "work")

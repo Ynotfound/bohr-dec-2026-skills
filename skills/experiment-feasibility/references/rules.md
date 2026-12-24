@@ -13,7 +13,7 @@
   2. 任一 `major`/`blocking` 未知 → `insufficient_information`；
   3. 任一 `major` 非阻塞失败或 `major` 条件 → `conditionally_feasible`；
   4. 否则 `feasible`。
-- 整体 `status`：无候选方案 → `needs_input`；存在关键未知、`insufficient_information` 版本或非空 `source_gaps`（引用的来源文件缺失/不可读）→ `partial`；否则 `complete`；输入读取或解析失败 → `failed`。
+- 整体 `status`：无候选方案 → `needs_input`；存在关键未知、`insufficient_information` 版本，或所有来源都既无引文也无可读文件（全部来源缺失）→ `partial`；否则 `complete`；输入读取或解析失败 → `failed`。个别来源文件缺失不单独改变状态（仍记入 `source_gaps` 与 `uncertainty`）。
 
 ## 2. 判定码
 
@@ -106,7 +106,7 @@
 ### 一致性与完整性（X）
 | 码 | 级别 | 决策 | 含义 |
 | --- | --- | --- | --- |
-| X1 | major | fail | 方案自相矛盾：同一参数名重复出现且取值/单位冲突（归 `parameter_range` 类，target 为规范化参数名），或 `sample_size` 字段与参数表中的样本量取值不一致（归 `time_cost` 类，target 为 `sample_size`）；无法确定按哪个值核算 |
+| X1 | major | fail | 方案自相矛盾：同一参数名在同一限定组内重复出现且换算后取值冲突（同量纲单位换算等价如 `30 min` 与 `0.5 h` 不算冲突；按 `group`/`arm`/`condition`/`treatment`/`stage`/`phase`/`step`/`timepoint`/`cohort`/`branch` 限定词区分的不算冲突；文本与数值混用不算冲突）（归 `parameter_range` 类，target 为规范化参数名），或 `sample_size` 字段与参数表中的样本量取值不一致（带 per group/per arm/each group/每组 语义的按组样本量不计入总数冲突）（归 `time_cost` 类，target 为 `sample_size`）；无法确定按哪个值核算 |
 
 ## 3. 算术定义（有理数精确计算）
 
@@ -145,7 +145,7 @@
 - 有限域：按规范化参数名匹配；`value` 不在域内记 P1。无域声明记 P6（仅做量程检查）。
 - 设备量程：参数显式 `equipment` 或唯一与其单位匹配的设备；单位不一致记 P7；`value < lo` 或 `> hi` 记 P2。缺值且无枚举域记 P3。
 - 缺少 `unit` 记 P4（若名称后缀可推断则记假设）；缺少 `basis` 记 P5。参数列表为空记 P0。
-- 重复参数：按规范化参数名分组；同一名称出现多个不同 `(value, 单位)` 或不同原始文本记 X1（`major/fail`，`parameter_range`），不静默取其一。`sample_size`/`n_samples`/`total_samples` 参数并入样本量字段；若与显式 `sample_size` 或其他样本量取值不同记 X1（`major/fail`，`time_cost`）；样本量按显式字段（否则首个样本量参数）继续复算。
+- 重复参数：按 `(规范化参数名, 限定组)` 分组（限定组取 `group`/`arm`/`condition`/`treatment`/`stage`/`phase`/`step`/`timepoint`/`cohort`/`branch`）；同一组内出现换算后不等的取值记 X1（`major/fail`，`parameter_range`），不静默取其一。比较规则：无单位或单位相同直接比较数值；同量纲单位（时间 s/min/h/day、质量 ng/ug/mg/g/kg、体积 ul/ml/l、长度 nm/um/mm/cm/m）换算后相等不算冲突，否则冲突；量纲不同或文本与数值混用不算冲突；重复且完全相同的取值不算冲突。`sample_size`/`n_samples`/`total_samples` 参数并入样本量字段；若与显式 `sample_size` 或其他样本量取值不同记 X1（`major/fail`，`time_cost`）；带 per group/per arm/each per group、`/group`、`/arm`、`each group`、每组、每臂、每个处理等按组语义或带 `group` 限定的样本量不计入总数冲突；样本量按显式字段（否则首个样本量参数）继续复算。
 
 **对照**　按 `type` 与名称关键词识别阴性（空白/溶剂/vehicle/negative/blank）与阳性（阳性/参比/reference/positive/标准物质/CRM）；缺阳性记 C2，缺阴性记 C1，两者皆缺只记 C0。对照材料必须同时存在于契约与方案材料表，否则 C4。
 
@@ -165,5 +165,5 @@
 
 - 每条发现带 `location`（方案字段路径或契约/域路径）、`evidence`（契约资源字段与按关键词自动匹配的来源 ID/定位/引文片段）和 `remediation`。自动匹配只建立可核对链接，不新造引文。
 - `conditions` 汇总所有必须满足的条件（`conditional` 或 `major` 非阻塞失败），写清动作、截止日（如适用）与定位；`confirmations` 额外列出安全、伦理、设备可用性、专家确认与规划边界声明。
-- 资源、价格、排期与审批是组织方前瞻性规划契约，不代表真实实验室、供应商报价、设备预订、安全批准或未来实测结果。不自动做 OCR、自由文本抽取、单位换算推导（仅规范常见别名）、人类语义判定或跨来源科学冲突裁决；这些情况写入 `uncertainty` 与 `limitations`，由执行 Agent 结合原文补齐。
-- 完整性与截断：来源引文上限 4000 字符、方案文本上限 120000 字符，超长截断并分别标记 `quote_truncated`/`text_truncated`；引用的来源文件缺失记 `source_gaps` 并在 `uncertainty` 中说明；重复契约资源条目冲突写入 `contract_conflicts`、warnings 与 `resource_contract.duplicate_conflicts`。这些不改变可计算部分的算术，但会进入 `uncertainty`/`limitations`，来源缺失还会把整体状态降为 `partial`。
+- 资源、价格、排期与审批是组织方前瞻性规划契约，不代表真实实验室、供应商报价、设备预订、安全批准或未来实测结果。不自动做 OCR、自由文本抽取、任意单位换算推导（仅规范常见别名，以及 X1 比较时的同量纲换算）、人类语义判定或跨来源科学冲突裁决；这些情况写入 `uncertainty` 与 `limitations`，由执行 Agent 结合原文补齐。
+- 完整性与截断：来源引文上限 4000 字符、方案文本上限 120000 字符，超长截断并分别标记 `quote_truncated`/`text_truncated`；只有明确指向本地文件的 `file`/`path` 引用（排除 URL、`doi:`、`10.xxxx/` 标识、空串）才尝试读取：可解码文本记 `file_read=true` 并作为引文；二进制文件（PDF/DOCX/图片等扩展名，或含 PDF 头/NUL 字节/替换字符比例过高）记 `file_binary=true`，只保留定位、不做文本抽取也不算缺失；本地文件不存在记 `file_missing=true`，进入 `source_gaps` 并在 `uncertainty` 中说明；个别缺失不改变 `complete` 状态，仅当所有来源都既无引文也无可读文件时整体状态降为 `partial`；重复契约资源条目冲突写入 `contract_conflicts`、warnings 与 `resource_contract.duplicate_conflicts`。这些不改变可计算部分的算术，但会进入 `uncertainty`/`limitations`。

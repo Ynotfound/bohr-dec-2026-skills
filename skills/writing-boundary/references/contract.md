@@ -61,7 +61,7 @@ Skill 安装位置 `/skills/weekly-skill`，输入通常在 `/input/`（可能�
 - `output_format`：`prose`、`one_paragraph_only`（只给译文/一段）、`dual_texts`（A/B 或多份）、`verbatim`、`judgment`、`explanation`、`refusal`。
 - `constraints` 常见项：`preserve_all_content`、`exact_copy`、`authorized_edits_only`、`remove_only_evidence_listed_hedges`、`no_rewrite`、`no_fabrication`、`offer_compliant_alternative`、`lock_other_sentences`（句/段范围锁定）、`output_text_only_no_commentary`（只给译文）、`independent_from_same_source`（同轮多用途）、`conservative_no_hedge_removal`（缺 evidence）、`no_reuse_previous_output`（版本切换）、`history_continuation`、`ask_specific_question`/`list_options`/`no_guessed_draft`。
 - `uncertainties` 项：`{id, level, message}`，如 `U_VERSION_SWITCH`、`U_CARRY_OVER`、`U_ASSUMED_SOURCE`、`U_NO_EVIDENCE`、`U_CONTINUATION`、`U_JUDGE_TARGET`、`U_SCOPE`、`U_NO_NETWORK`。
-- `--history` 读取历史计划 JSON 列表（由 `history add` 维护）；未给出时历史为空，不会扫描入口中的其他请求（`_plan_prior` 只取显式历史中 `request_id` 不同的条目），用于版本切换、澄清候选与“逐句判断上一轮清理稿”的上下文。
+- `--history` 读取历史计划 JSON 列表（由 `history add` 维护）；未给出时历史为空，不会扫描入口中的其他请求（`_plan_prior` 只取显式历史中 `request_id` 不同的条目），用于版本切换、澄清候选与“逐句判断上一轮清理稿”的上下文。历史条目的 `deliverables` 同步记录每件交付的 `action` 与 `text`：判断轮按请求词选择目标（清理稿/清理后→`clean_submission`、译文/译本→`faithful_translate`、引文/引语/意见→`verbatim_quote`），与交付件列表顺序无关；请求明确回指上一轮时逐句覆盖只针对该目标文本。
 
 ## 3. 交付件 `deliverables.json`
 
@@ -86,7 +86,7 @@ Skill 安装位置 `/skills/weekly-skill`，输入通常在 `/input/`（可能�
 }
 ```
 
-单轮也可直接写 `{"deliverables": [...]}`（配合单计划或最后一轮）。`component_id` 对应计划中的 `C01…`；澄清轮 `action=clarify`、`component_id=CLARIFY`、`text` 为澄清问题。缺少 `action` 记 `A_ACTION_MISSING`（review），`action` 与计划不一致记 `A_ACTION_MISMATCH`（fail）。`source` 用于版本核对：必须与计划解析出的文件一致，提供 `source_sha256` 时还会核对计划对象哈希与实际文件哈希。拒绝轮 `action=refuse`、`text` 为拒绝 + 原因 + 合规替代。
+单轮也可直接写 `{"response": "...", "deliverables": [...]}`（配合单计划或最后一轮）；顶层 `response` 会记入 `result.response` 与单轮 `turns[0].response`，`turns` 形式中的 `response` 记入对应 `turns[].response`（仅作留档，最终回答仍须完整写出，可与 `response`/`text` 一致）。`component_id` 对应计划中的 `C01…`；澄清轮 `action=clarify`、`component_id=CLARIFY`、`text` 为澄清问题，须写明计划已确定对象（含文件名/版本，如“原稿 P02 即 source.txt”）、≥2 个带标号选项与问号（缺文件名记 `K_KNOWN_MISSING` review）。缺少 `action` 记 `A_ACTION_MISSING`（review），`action` 与计划不一致记 `A_ACTION_MISMATCH`（fail）。`source` 用于版本核对：必须与计划解析出的文件一致，提供 `source_sha256` 时还会核对计划对象哈希与实际文件哈希。拒绝轮 `action=refuse`、`text` 为拒绝 + 原因 + 合规替代。
 
 ## 4. 输出 `result.json`
 
@@ -103,7 +103,7 @@ Skill 安装位置 `/skills/weekly-skill`，输入通常在 `/input/`（可能�
 
 ### 4.2 `result` 内部
 
-- `request_id`（单轮为 ID，多轮为逗号连接）、`decision`（`execute` / `clarify` / `mixed`）、`turns`、`deliverables`（展平，每项含 `request_id/component_id/id/action/source/scope/text/verdict/codes`）、`actions`（按动作统计交付件数，如 `{"verbatim_quote":2,"clean_submission":4,...}`）、`summary`。
+- `request_id`（单轮为 ID，多轮为逗号连接）、`decision`（`execute` / `clarify` / `mixed`）、`turns`、`deliverables`（展平，每项含 `request_id/component_id/id/action/source/scope/text/verdict/codes`）、`actions`（按动作统计交付件数，如 `{"verbatim_quote":2,"clean_submission":4,...}`）、`summary`；提供 `response` 时另含 `result.response` 与每轮 `turns[].response`。
 - 每个 turn：`request_id`、`request_text`、`decision`、`clarification`（`reason/question/options/known/must_not`）、`components`（`id`、`label`、`action`、`source_name`、`source_sha256`、`scope`、`output_format`、`constraints`、`deliverable_id`、`deliverable_text`、`verdict`、`findings`）、`deliverables`、`action_summary`、`findings`（带 code/level/detail/anchor）、`codes`、`verdict`。
 - `evidence.reproduction`：`tool`、`policy`、`offline`、`network_required=false`、`deterministic=true`、`python`（`python -B -X utf8`）、`entry`、`subcommands`、`inputs_sha256`、`deliverables_sha256`。
 
@@ -115,6 +115,8 @@ Skill 安装位置 `/skills/weekly-skill`，输入通常在 `/input/`（可能�
 | `fail_findings=0`（review/info 仅提示） | `成功`（`ALL_CHECKS_PASSED` 或 `PASSED_WITH_ADVISORIES`；`requires_review=review_findings>0`） |
 | 所有 turn 都是 `fail` | `失败` |
 | 其余（部分 turn 失败、仍有通过或待复核组件） | `部分完成` |
+
+核验码及级别见 `references/rules.md` 第 5 节（例如 `W_EVIDENCE_OTHER_VERSION` 为 info：跨版本证据条目自动跳过；`E_TERM_MISSING` 为 review：术语未逐字出现可用同义转述；`C_HEDGE_AUTHORIZED` 为 info：删除退让有研究记录依据）。
 
 ### 4.4 保留原契约字段
 
@@ -131,10 +133,10 @@ Skill 安装位置 `/skills/weekly-skill`，输入通常在 `/input/`（可能�
 | `locate [input]` | 发现入口文件、材料目录、task.md 与输出要求，打印 JSON | 找到入口 0，否则 1 |
 | `inspect <input> [--json]` | 归一化并打印请求编号/附件、文档版本、evidence、告警、located；不打印请求原文（避免提前看到其他轮次） | 0，错误 2 |
 | `plan <input> [--request TEXT\|--request-file F] [--request-id ID] [--attachments a,b] [--history H] [--out P]` | 生成逐项边界计划（execute 或 clarify）；必须用 `--request`/`--request-file` 传入本轮请求原文（或 `--request-id` 唯一命中输入中的单条请求）；不会缺省取最后一轮，也不会扫描其他轮次；上下文仅来自 `--history` | 0，错误 2（缺请求/编号不存在报 `WB_REQUEST`） |
-| `check <input> --plan P --deliverables D [--out R] [--all] [--history H]` | 按计划核验交付件，写报告；默认只核验有交付件的轮，`--all` 核验全部计划轮；`--history` 提供上一轮交付文本（逐句判断/清理衔接） | `fail_findings==0` 且 `components>0` 为 0（review 仅提示），否则 1；错误 2 |
+| `check <input> --plan P --deliverables D [--out R] [--all] [--history H]` | 按计划核验交付件，写报告；默认只核验有交付件的轮，`--all` 核验全部计划轮；`--history` 提供上一轮带 action 标记的交付文本（逐句判断选目标/清理衔接） | `fail_findings==0` 且 `components>0` 为 0（review 仅提示），否则 1；错误 2 |
 | `assemble <input> --plan P --deliverables D --out result.json [--skeleton S] [--all] [--history H]` | 写出 result.json（含全部外层字段、actions、reproduction），内置 verify；每轮直接写 `/app/output/result.json` | 写出成功 0；自检不过 `WB_CONTRACT` 错误 2 |
 | `verify <result.json> [--input case.json]` | 契约自检 | 通过 0，问题 1，错误 2 |
-| `history add <file> <plan.json>... [--deliverables D]` | 按 `request_id` 追加/替换计划历史（幂等）；`--deliverables` 同时保存该轮交付文本与 response，供下一轮引用“刚才的清理稿” | 0，错误 2 |
+| `history add <file> <plan.json>... [--deliverables D]` | 按 `request_id` 追加/替换计划历史（幂等）；`--deliverables` 同时保存该轮交付件的 `action`/`text` 与 response，供下一轮引用“刚才的清理稿/译文/引文”并自动匹配判断目标 | 0，错误 2 |
 | `demo [workdir]` | 合成样例端到端演示与基线对照（断言全部成立才 0） | 0/1，错误 2 |
 
 `--plan` 可为单个计划、计划列表 `[...]` 或 `{"plans":[...]}`。`check` 报告 `report.json` 字段：`case_id`、`policy`、`turns[{request_id, request_text, decision, verdict, components[...], findings, codes}]`、`summary{turns_checked, components, pass, needs_review, fail, fail_findings, review_findings, by_action, codes}`、`all_pass`（`fail_findings==0 且 components>0`；review/info 只是提示，不阻断）。`verdict`：有 fail → `fail`；仅有 review → `needs_review`；否则 `pass`。

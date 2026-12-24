@@ -164,6 +164,20 @@ def _history_prior_texts(history, cur_rid):
             prior = list(reversed(texts))
     return prior
 
+def _history_prior_items(history, cur_rid):
+    prior = []
+    for p in history or []:
+        if not isinstance(p, dict) or p.get("request_id") == cur_rid:
+            continue
+        ds = p.get("deliverables")
+        items = []
+        if isinstance(ds, list):
+            items = [{"action": d.get("action") or "", "text": d.get("text") or ""} for d in ds
+                     if isinstance(d, dict) and d.get("action") != "clarify" and (d.get("text") or "").strip()]
+        if items:
+            prior = list(reversed(items))
+    return prior
+
 def cmd_check(args):
     case = load_case(args.input)
     plans = _load_plans(args.plan)
@@ -171,7 +185,8 @@ def cmd_check(args):
     history = _history_list(getattr(args, "history", None))
     cur_rid = plans[-1].get("request_id") if plans else None
     report = check_plans(case, plans, deliv, case.get("evidence"), only_with_deliverables=not args.all,
-                         initial_prior_texts=_history_prior_texts(history, cur_rid))
+                         initial_prior_texts=_history_prior_texts(history, cur_rid),
+                         initial_prior_items=_history_prior_items(history, cur_rid))
     if args.out:
         write_json(args.out, report)
     _print_report(report)
@@ -184,7 +199,8 @@ def cmd_assemble(args):
     history = _history_list(getattr(args, "history", None))
     cur_rid = plans[-1].get("request_id") if plans else None
     report = check_plans(case, plans, deliv, case.get("evidence"), only_with_deliverables=not args.all,
-                         initial_prior_texts=_history_prior_texts(history, cur_rid))
+                         initial_prior_texts=_history_prior_texts(history, cur_rid),
+                         initial_prior_items=_history_prior_items(history, cur_rid))
     skeleton = load_json(args.skeleton) if args.skeleton else None
     if skeleton is not None and not isinstance(skeleton, dict):
         raise WBError("WB_FORMAT", "骨架文件必须是 JSON 对象: %s" % args.skeleton)

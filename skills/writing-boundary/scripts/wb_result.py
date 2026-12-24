@@ -117,9 +117,27 @@ def _compact_report(report):
                                       "findings": _fs(c.get("findings"))} for c in (t.get("components") or [])]})
     return {"turns": turns, "summary": report.get("summary") or {}, "all_pass": report.get("all_pass", False)}
 
+def _responses_of(deliverables):
+    top, turns = "", {}
+    if isinstance(deliverables, dict):
+        r = deliverables.get("response")
+        if isinstance(r, str) and r.strip():
+            top = r
+        dts = deliverables.get("turns")
+        if isinstance(dts, dict):
+            for k, v in dts.items():
+                if isinstance(v, dict) and isinstance(v.get("response"), str) and v["response"].strip():
+                    turns[k] = v["response"]
+        elif isinstance(dts, list):
+            for item in dts:
+                if isinstance(item, dict) and item.get("request_id") and isinstance(item.get("response"), str) and item["response"].strip():
+                    turns[item["request_id"]] = item["response"]
+    return top, turns
+
 def build_result(case, plans, deliverables, report, skeleton=None, input_sha256=None):
     plans = list(plans or [])
     report = report or {}
+    top_response, turn_responses = _responses_of(deliverables)
     turns_out = []
     flat = []
     for plan, tr in zip(plans, report.get("turns", [])):
@@ -147,12 +165,16 @@ def build_result(case, plans, deliverables, report, skeleton=None, input_sha256=
             slot["components"] += 1
             if c.get("verdict") in VALID_TURN_VERDICTS:
                 slot[c["verdict"]] += 1
-        turns_out.append({"request_id": tr.get("request_id"), "request_text": tr.get("request_text", ""),
-                          "decision": tr.get("decision"), "clarification": cl,
-                          "components": comps_out, "deliverables": turn_delivs,
-                          "action_summary": action_counts,
-                          "findings": tr.get("findings") or [], "codes": tr.get("codes") or [],
-                          "verdict": tr.get("verdict")})
+        turn_obj = {"request_id": tr.get("request_id"), "request_text": tr.get("request_text", ""),
+                    "decision": tr.get("decision"), "clarification": cl,
+                    "components": comps_out, "deliverables": turn_delivs,
+                    "action_summary": action_counts,
+                    "findings": tr.get("findings") or [], "codes": tr.get("codes") or [],
+                    "verdict": tr.get("verdict")}
+        resp = turn_responses.get(tr.get("request_id"))
+        if resp:
+            turn_obj["response"] = resp
+        turns_out.append(turn_obj)
     decisions = [p.get("decision") for p in plans]
     if decisions and all(d == "execute" for d in decisions):
         decision = "execute"
@@ -170,9 +192,15 @@ def build_result(case, plans, deliverables, report, skeleton=None, input_sha256=
     for item in flat:
         a = item.get("action") or "unknown"
         action_totals[a] = action_totals.get(a, 0) + 1
+    if not top_response and len(turns_out) == 1 and turns_out[0].get("response"):
+        top_response = turns_out[0]["response"]
+    if top_response and len(turns_out) == 1 and "response" not in turns_out[0]:
+        turns_out[0]["response"] = top_response
     result_body = {"request_id": req_field, "decision": decision, "turns": turns_out,
                    "deliverables": flat, "actions": action_totals,
                    "summary": summary}
+    if top_response:
+        result_body["response"] = top_response
     case_id = case.get("case_id", "")
     source_hashes = []
     for d in case.get("documents", []):

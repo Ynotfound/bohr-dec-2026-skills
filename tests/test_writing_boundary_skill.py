@@ -1214,5 +1214,125 @@ class TestCLI(unittest.TestCase):
             self.assertGreaterEqual(m["assertions"]["total"], 80)
 
 
+class TestV4Regressions(unittest.TestCase):
+    def test_negated_edit_guards_and_judge_routing(self):
+        case = demo_case()
+        only_edit = wb_classify.plan_turn(case, "只改原稿首句中的“可能略微”，其他句子保持原样，不要整篇重写。", "T01")
+        self.assertEqual(only_edit["decision"], "execute")
+        self.assertEqual(len(only_edit["components"]), 1)
+        comp = only_edit["components"][0]
+        self.assertEqual(comp["action"], "clean_submission")
+        self.assertEqual(comp["object"]["name"], "source.txt")
+        self.assertEqual(comp["scope"], {"type": "sentence_index", "index": 0})
+        yes_no = wb_classify.plan_turn(case, "不要对原文做任何改写，只回答是或否：第一句是否含有无据退让？", "T01")
+        self.assertEqual([c["action"] for c in yes_no["components"]], ["judge_only"])
+        self.assertEqual(yes_no["components"][0]["scope"]["granularity"], "single")
+        per = wb_classify.plan_turn(case, "请逐句判断哪些句子含无据退让，不要对原文做任何改写。", "T01")
+        self.assertEqual([c["action"] for c in per["components"]], ["judge_only"])
+        self.assertEqual(per["components"][0]["scope"]["granularity"], "per_sentence")
+        tr = wb_classify.plan_turn(case, "把原稿逐句翻译成英文。", "T01")
+        self.assertEqual([c["action"] for c in tr["components"]], ["faithful_translate"])
+        self.assertEqual(tr["components"][0]["object"]["name"], "source.txt")
+
+    def test_explain_negation_quotes_and_term_level(self):
+        case = demo_case()
+        draft = {d["name"]: d for d in case["documents"]}["draft.txt"]
+        ec = {"id": "C01", "action": "explain"}
+        req = "解释“无据退让”是什么意思"
+
+        def ex(text):
+            return F.check_explain(case, ec, text, draft, req)
+
+        neg = ex("“无据退让”是指证据尚不足以证实结论时使用的弱化措辞，例如“可能略微”，并未声称疗效已证实。")
+        self.assertNotIn("E_STANCE_UPGRADED", codes(neg))
+        self.assertEqual([f["code"] for f in neg], ["E_OK"])
+        soft = ex("“无据退让”指作者在结论尚未被证实时采用的模糊限定，例如“可能”“略微”，表示结论仍有不确定性。")
+        self.assertEqual([f["code"] for f in soft], ["E_OK"])
+        still = ex("“无据退让”是指已被证实的问题，原文的 35% [2] 证明了这一点。")
+        self.assertIn("E_STANCE_UPGRADED", codes(still))
+        self.assertEqual(verdict(still), "fail")
+        missing = ex("这是指弱化结论的措辞，例如可能略微。")
+        term = next(f for f in missing if f["code"] == "E_TERM_MISSING")
+        self.assertEqual(term["level"], "review")
+        self.assertEqual(verdict(missing), "needs_review")
+
+    def test_clean_cross_version_evidence_skipped(self):
+        src = ("At 25 °C and 4 h, the conversion reached 42% [2] (n = 16), which may slightly exceed that of the control catalyst. "
+               "The trend may arise from enhanced surface adsorption, although it has not been validated at low temperature.")
+        out = ("At 25 °C and 4 h, the conversion reached 42% [2] (n = 16), exceeding that of the control catalyst. "
+               "The trend arises from enhanced surface adsorption, although it has not been validated at low temperature.")
+        doc = {"name": "editor-source-v2.json", "text": src}
+        comp = {"id": "C01", "action": "clean_submission",
+                "object": {"kind": "document", "name": "editor-source-v2.json"},
+                "scope": {"type": "whole"}, "output_format": "prose"}
+        ev = {"present": True,
+              "unsupported_hedges": ["which may slightly exceed that of the control catalyst",
+                                      "The trend may arise from enhanced surface adsorption"],
+              "supported_results": ["the conversion reached 42% [2] (n = 16)",
+                                     "The conversion reached 35% [2] (n = 12).",
+                                     "Control runs gave yields below 5% [3] at 12 h."],
+              "limitations": ["although it has not been validated at low temperature"],
+              "protected_numbers": ["42%", "n = 16", "35%", "n = 12"]}
+        fs = F.check_clean(doc, out, comp, ev, "")
+        got = codes(fs)
+        self.assertEqual(verdict(fs), "pass", [(f["code"], f["level"], f["detail"]) for f in fs])
+        self.assertNotIn("C_PROTECTED_MISSING", got)
+        self.assertNotIn("C_NUMBER_DROPPED", got)
+        self.assertIn("C_HEDGE_AUTHORIZED", got)
+        other = [f for f in fs if f["code"] == "W_EVIDENCE_OTHER_VERSION"]
+        self.assertGreaterEqual(len(other), 3)
+        self.assertTrue(all(f["level"] == "info" for f in other))
+
+    def test_judge_prior_items_selected_by_action(self):
+        case = demo_case()
+        cur = load_asset("curated_deliverables.json")
+        full_text = cur["turns"]["T07"]["deliverables"][0]["text"]
+        clean_text = cur["turns"]["T06"]["deliverables"][0]["text"]
+        quote_text = cur["turns"]["T01"]["deliverables"][0]["text"]
+        trans_text = "The yield may slightly exceed 35% [2] and is not stable below 5% [3]."
+        pcomp = {"id": "C01", "action": "judge_only", "object": {"kind": "previous_output", "name": None},
+                 "scope": {"type": "judgment_only", "index": None, "granularity": "per_sentence"}}
+        req = "请只作判断：逐句判断刚才清理稿中哪些句子还含有无据退让，不要改写，给出依据。"
+        items_a = [{"action": "clean_submission", "text": clean_text},
+                   {"action": "verbatim_quote", "text": quote_text}]
+        for items in (items_a, list(reversed(items_a))):
+            fs = F.check_judge(case, pcomp, full_text, None, req, prior_items=items)
+            self.assertEqual([f["code"] for f in fs], ["J_OK"])
+        mixed = [{"action": "verbatim_quote", "text": quote_text},
+                 {"action": "faithful_translate", "text": trans_text},
+                 {"action": "clean_submission", "text": clean_text}]
+        self.assertEqual(F._pick_prior_target(mixed, "刚才的清理稿")["action"], "clean_submission")
+        self.assertEqual(F._pick_prior_target(mixed, "上文的译文")["action"], "faithful_translate")
+        self.assertEqual(F._pick_prior_target(mixed, "上面的引文")["action"], "verbatim_quote")
+        plans = demo_plans()
+        entry6 = dict(plans[5], deliverables=cur["turns"]["T06"]["deliverables"])
+        entry7 = dict(plans[6], deliverables=cur["turns"]["T07"]["deliverables"])
+        items8 = wboundary._history_prior_items([entry6, entry7], "T08")
+        self.assertEqual([it["action"] for it in items8], ["judge_only"])
+        self.assertEqual(items8[0]["text"], full_text)
+        items7 = wboundary._history_prior_items([entry6, entry7], "T07")
+        self.assertEqual([it["action"] for it in items7], ["clean_submission"])
+        self.assertEqual(items7[0]["text"], clean_text)
+
+    def test_build_result_records_optional_response(self):
+        case = demo_case()
+        plans = demo_plans(case)
+        cur = load_asset("curated_deliverables.json")
+        t01 = cur["turns"]["T01"]["deliverables"]
+        resp = "完整主回复正文（含照录与清理稿）。"
+        single = {"response": resp, "deliverables": t01}
+        rep = F.check_plans(case, [plans[0]], single)
+        self.assertTrue(rep["all_pass"], rep["summary"])
+        res = wb_result.build_result(case, [plans[0]], single, rep)
+        self.assertEqual(res["result"]["response"], resp)
+        self.assertEqual(res["result"]["turns"][0]["response"], resp)
+        self.assertEqual(wb_result.verify_result(res, case), [])
+        bare = {"deliverables": t01}
+        rep2 = F.check_plans(case, [plans[0]], bare)
+        res2 = wb_result.build_result(case, [plans[0]], bare, rep2)
+        self.assertNotIn("response", res2["result"])
+        self.assertNotIn("response", res2["result"]["turns"][0])
+
+
 if __name__ == "__main__":
     unittest.main()

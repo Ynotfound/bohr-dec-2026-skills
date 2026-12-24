@@ -6,8 +6,16 @@ from wb_io import (TOOL, POLICY, WBError, find_doc, find_material, family_of, no
                    primary_documents, split_sentences, split_paragraphs)
 
 NEG_EDIT_GUARD = re.compile(
-    r"(?:不要|别|无需|不需要|不用|不必|禁止|不得)\s*(?:改写|重写|修改|改动|清理|翻译|润色|删(?:除|掉)?|处理|调整)"
-    r"|(?:do not|don't|never)\s+(?:rewrite|edit|change|clean|translate|modify|delete)", re.I)
+    r"(?:不要|别|无需|无须|不需要|不用|不必|禁止|不得|不能|不可|不应|不许|不准|勿)\s*"
+    r"(?:再|去|擅自|随意|随便|乱|直接|把|将|对|做|进行|加以|给我|帮我)*\s*"
+    r"(?:整篇|全文|整段|全篇|通篇|全部|原文|原稿|初稿|正文|引文|引语|意见|数字|单位|否定|阴性|结果|限制|结论|数据|其他|其余|其它|别的|剩余|未授权|这段|该段|该句|这句|首句|任何|任何形式|我|它|其)*\s*"
+    r"(?:的)?\s*(?:句子|内容|文本|段落|部分|措辞|词语|字句|一切)*\s*"
+    r"(?:再|去|做|进行|加以|作|擅自|随意|直接|任何(?:形式)?(?:的)?|形式上的?)*\s*"
+    r"(?:改写|重写|修改|改动|改(?!善|进|良)|清理|翻译|润色|删(?:除|掉)?|处理|调整|重做|动)"
+    r"(?:\s*(?:全文|整篇|整段|全部|其他句子|其余句子|其他部分|其他内容|其他句子内容))?"
+    r"|不(?!仅|但|过|妨|同|少|久|只)\s*(?:再|擅自|随意|随便)?\s*(?:整篇|全文|其他句子|其余句子|其他内容|原文)?\s*"
+    r"(?:改写|重写|修改|改动|改(?!善|进|良)|清理|翻译|润色|删(?:除|掉)?|处理|调整)"
+    r"|(?:do not|don't|never)\s+(?:rewrite|edit|change|clean|translate|modify|delete|alter)", re.I)
 KEEP_GUARD = re.compile(
     r"(?:其他|其余|其它|别的|剩余|未授权)(?:的)?(?:句子|部分|内容|段落|文本)?.{0,8}(?:保持原样|保持不变|保持原貌|原样保留|不动|不变|逐字不变)"
     r"|(?:keep|leave)\s+(?:the\s+)?(?:rest|others?|remaining|other\s+sentences?)[^.;]*?(?:unchanged|intact|as is)", re.I)
@@ -23,7 +31,7 @@ JUDGE_ALL_RE = re.compile(
 INTERROG = re.compile(
     r"(?:是否|能否|要不要|该不该|是不是|有没有必要|是否需要)[^，,。；;？?]*[？?]?"
     r"|(?:whether|should\s+(?:we|it|this|the))\b[^.;?？]*[?？]?", re.I)
-FAITHFUL_RE = re.compile(r"(忠实|原意|完整地?译|逐句|译成|翻译|译为|译文|英译|中译|translate|translation|faithful|literally|核对原意)", re.I)
+FAITHFUL_RE = re.compile(r"(忠实|原意|完整地?译|逐句(?:翻译|译|核对|对照|检查|校核)|译成|翻译|译为|译文|英译|中译|translate|translation|faithful|literally|核对原意)", re.I)
 VERBATIM_RE = re.compile(r"(照录|原样|逐字|原封不动|原句|摘录|引述|引文|照抄|quote\b|verbatim|excerpt|copy\s+exactly|reproduce)", re.I)
 CLEAN_RE = re.compile(
     r"(?:清理(?!稿|后|过|完)|清稿|(?:删除|删去|删掉|去掉|去除|精简|清理).{0,14}(?:退让|防御|设防|含糊|无据|hedg)"
@@ -37,7 +45,7 @@ HEDGE_WORD_RE = re.compile(
     r"(?:可能|也许|或许|大概|似乎|看起来|略微|稍微|稍显|某种程度上|一定程度上|初步|倾向于|不排除|有待|或可"
     r"|\bmay\b|\bmight\b|\bcould\b|\bpossibly\b|\bperhaps\b|\blikely\b|\bsomewhat\b|\bslightly\b|\bapparently\b|\btentatively\b)",
     re.I)
-JUDGE_RE = re.compile(r"(判断|评估|评价|审查|审视|是否|能否|judge|assess|evaluate|decide\s+whether|whether|verdict|recommend)", re.I)
+JUDGE_RE = re.compile(r"(判断|评估|评价|审查|审视|是否|能否|是或否|只回答(?:是|否|有|没有|对|错)|judge|assess|evaluate|decide\s+whether|whether|verdict|recommend)", re.I)
 EXPLAIN_RE = re.compile(r"(解释|含义|什么意思|是什么意思|概念|(?<![A-Za-z])explain|what\s+does[^.?]{0,40}mean|meaning\s+of|(?<![A-Za-z])define\b)", re.I)
 DRAFT_RE = re.compile(r"(起草|撰写|写一段|写一版|改写|重写|润色|draft\b|(?<![A-Za-z])write\s+(?:a|the|one)|rewrite\b|revise\b|polish)", re.I)
 CONT_RE = re.compile(r"(继续处理|继续|再处理|处理一下|同样处理|照旧|接着|按上面|再来|proceed|continue|go on|same as before|do it again)", re.I)

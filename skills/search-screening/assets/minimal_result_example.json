@@ -4,6 +4,13 @@
   "skill_version": "1.0.0",
   "case_id": "minimal-example",
   "research_question": "Does digital cognitive behavioral therapy improve insomnia in adults?",
+  "time_range": {
+    "start": 2015,
+    "end": 2025,
+    "sources": [
+      "case.time_range"
+    ]
+  },
   "status": "complete",
   "status_detail": "全部 3 条候选已完成筛选，无待定项。 排序仅覆盖保留项 1 条（k=2）。",
   "pipeline_completed": true,
@@ -34,7 +41,9 @@
       "rank": 1,
       "tie_group": "G01",
       "id": "M1",
+      "record_id": "M1",
       "label": "core",
+      "rationale": "[R1] 主题覆盖度 0.88 且摘要提供直接证据；纳入标准检查通过",
       "score": 89.62,
       "confidence": 0.92,
       "title": "Digital cognitive behavioral therapy for insomnia in adults: a randomized controlled trial",
@@ -74,10 +83,12 @@
       "rank": 1,
       "tie_group": "G01",
       "id": "M1",
+      "record_id": "M1",
       "decision": "keep",
       "label": "core",
       "score": 89.62,
       "confidence": 0.92,
+      "rationale": "[R1] 主题覆盖度 0.88 且摘要提供直接证据；纳入标准检查通过",
       "title": "Digital cognitive behavioral therapy for insomnia in adults: a randomized controlled trial",
       "year": 2021,
       "venue": "Sleep Medicine",
@@ -236,7 +247,9 @@
   "excluded": [
     {
       "id": "M3",
+      "record_id": "M3",
       "score": 55.78,
+      "rationale": "[EX3] 主题覆盖度过低（topic_coverage=0.08），标题/摘要未支持研究问题",
       "title": "Mindfulness-based stress reduction for chronic low back pain: a randomized controlled trial",
       "year": 2020,
       "doi": "10.1000/minimal.3",
@@ -253,6 +266,7 @@
       "exclusion_hits": []
     }
   ],
+  "human_review_ids": [],
   "merged_duplicates": [
     {
       "id": "M1-EXPORT",
@@ -274,7 +288,9 @@
   "screened_records": [
     {
       "id": "M1",
+      "record_id": "M1",
       "input_id": "M1",
+      "rationale": "[R1] 主题覆盖度 0.88 且摘要提供直接证据；纳入标准检查通过",
       "decision": "keep",
       "label": "core",
       "hard_excluded": false,
@@ -510,6 +526,7 @@
     },
     {
       "id": "M1-EXPORT",
+      "record_id": "M1-EXPORT",
       "input_id": "M1-EXPORT",
       "decision": "merged",
       "label": "duplicate",
@@ -539,6 +556,7 @@
           "message": "与 M1 为同一论文的重复记录/版本变体（duplicate_record_same_doi），合并到代表记录，不重复排序"
         }
       ],
+      "rationale": "与 M1 为同一论文的重复记录/版本变体（duplicate_record_same_doi），合并到代表记录，不重复排序",
       "evidence": [],
       "flags": [
         "merged_duplicate",
@@ -564,7 +582,9 @@
     },
     {
       "id": "M3",
+      "record_id": "M3",
       "input_id": "M3",
+      "rationale": "[EX3] 主题覆盖度过低（topic_coverage=0.08），标题/摘要未支持研究问题",
       "decision": "exclude",
       "label": "excluded",
       "hard_excluded": false,
@@ -1082,7 +1102,8 @@
       }
     ],
     "label_rules": "core/method/background -> keep; pending -> human review; excluded -> exclude; duplicate -> merged",
-    "question_asks_review": false
+    "question_asks_review": false,
+    "criteria_conflicts": []
   },
   "input": {
     "path": null,

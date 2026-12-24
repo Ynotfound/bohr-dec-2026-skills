@@ -1,0 +1,2 @@
+queue,priority,record_id,label,decision,score,confidence,rank,tie_group,review_priority,title,year,venue,doi,reason_codes,rationale,missing_fields,flags,evidence_locators,human_decision,human_notes
+human_review,1,SYNTH-EX-01,pending,pending,61.5,0.62,,,1,Synthetic example row (fictional; delete before use),2020,Synthetic Journal,10.0000/synth.example.01,P6,[P6] synthetic conflicting opinions escalated to human review,,annotation_conflict,SYNTH-EX-01#abstract[0:48],,示例行，可删除；请填写 keep / exclude / pending / duplicate 与复核理由

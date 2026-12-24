@@ -163,14 +163,24 @@ def verify_result(case, result, top_k_override=None):
     add("evidence_quotes_exact_slices", not ev_bad,
         "evidence_items=%d bad=%d first=%s" % (ev_total, len(ev_bad), ev_bad[0] if ev_bad else None))
 
-    # contract fields present
+    # contract fields present (top-level names and nested entry fields)
     spec = core.extract_contract(case)
     missing_contract = []
     for name in spec["required_fields"]:
         if name not in result:
             missing_contract.append(name)
+    nested_detail = {}
+    for section, fields in spec["nested"].items():
+        target = core.CONTRACT_ALIASES.get(section.lower(), section)
+        items = result.get(target)
+        if not fields or not isinstance(items, list) or not items:
+            continue
+        absent = [f for f in fields if any(not isinstance(e, dict) or f not in e for e in items)]
+        if absent:
+            nested_detail[section] = absent
+            missing_contract.extend("%s[].%s" % (section, f) for f in absent)
     add("output_contract_fields_present", not missing_contract,
-        "required=%s missing=%s" % (spec["required_fields"], missing_contract))
+        "required=%s missing=%s nested_missing=%s" % (spec["required_fields"], missing_contract, nested_detail))
 
     aux_issues = []
     if not isinstance(result.get("queries"), list) or result.get("queries") != fresh.get("queries"):

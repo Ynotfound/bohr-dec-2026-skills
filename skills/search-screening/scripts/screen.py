@@ -5,14 +5,22 @@ Usage:
   python3 -B scripts/screen.py inspect <case.json> [--task-md task.md]
   python3 -B scripts/screen.py run <case.json> <out.json|outdir> [--top-k N] [--task-md task.md]
   python3 -B scripts/screen.py verify <case.json> <result.json> [--task-md task.md]
-  python3 -B scripts/screen.py demo <outdir>
+  python3 -B scripts/screen.py inspect [case.json] [--task-md task.md]
+  python3 -B scripts/screen.py run [case.json] [out.json|outdir] [--top-k N] [--task-md task.md]
+  python3 -B scripts/screen.py verify [case.json] [result.json] [--task-md task.md]
+  python3 -B scripts/screen.py worksheet [result.json] [out.csv]
+  python3 -B scripts/screen.py demo [outdir]
   python3 -B scripts/screen.py evaluate <result.json> <gold.json>
+Omitted paths default to /input/case.json, /app/output/result.json and /app/work/*.
 """
 from __future__ import annotations
 
 import argparse
+import copy
+import csv
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -22,6 +30,10 @@ import ss_core as core  # noqa: E402
 import ss_verify as verify_mod  # noqa: E402
 
 SKILL_DIR = HERE.parent
+DEFAULT_CASE = "/input/case.json"
+DEFAULT_RESULT = "/app/output/result.json"
+DEFAULT_DEMO_OUT = "/app/work/ss-demo"
+DEFAULT_WORKSHEET = "/app/work/review_worksheet.csv"
 
 
 def dump_json(obj, path):
@@ -89,6 +101,7 @@ def error_result(case_path, message):
         "status_detail": "输入文件无法读取或解析：%s；未生成筛选结果，未补造文献。" % message,
         "error": message,
         "research_question": "",
+        "time_range": {"start": None, "end": None, "sources": []},
         "ranking": [],
         "screened_records": [],
         "pending": [],
@@ -97,6 +110,7 @@ def error_result(case_path, message):
         "top_k": 0,
         "top_k_ids": [],
         "top_k_entries": [],
+        "human_review_ids": [],
         "queries": [],
         "summary": {
             "input_records": 0, "unique_records": 0, "merged_duplicates": 0, "kept": 0,
@@ -123,6 +137,7 @@ def error_result(case_path, message):
             "topic_terms": [], "population_terms": [], "design_terms": [], "exclusion_clauses": [],
             "label_rules": "core/method/background -> keep; pending -> human review; excluded -> exclude; duplicate -> merged",
             "question_asks_review": False,
+            "criteria_conflicts": [],
         },
         "input": {"path": None, "filename": None, "sha256": None, "candidate_count": 0,
                   "candidate_container": None, "top_k_source": None, "top_k": 0},
@@ -191,6 +206,7 @@ def cmd_inspect(args):
             "term_counts": {g: len(terms["terms"][g]) for g in ("topic", "population", "design")},
             "exclusion_clause_terms": [c["text"] for c in terms["exclude_clauses"]],
             "criteria_missing": bool(terms.get("no_criteria")),
+            "criteria_conflicts": terms.get("criteria_conflicts", []),
         },
         "query_inputs": {"count": len(query_inputs), "queries": [q["query"] for q in query_inputs[:10]]},
         "top_k": {"k": k, "source": k_source},
@@ -210,6 +226,7 @@ def cmd_inspect(args):
         "available_commands": [
             "run <case.json> /app/output/result.json",
             "verify <case.json> <result.json>",
+            "worksheet /app/output/result.json /app/work/review_worksheet.csv",
             "demo /tmp/ss-demo",
         ],
     }
@@ -373,6 +390,8 @@ def cmd_demo(args):
     }
     dump_json(comparison, outdir / "comparison.json")
     dump_json(naive_result, outdir / "naive_result.json")
+    ablation = run_ablation(case, gold, skill_metrics, naive_metrics, result)
+    dump_json(ablation, outdir / "ablation.json")
     lines = []
     lines.append("demo output: %s" % outdir)
     lines.append("case_id: %s  status: %s  verify_ok: %s" % (result["case_id"], result["status"], report["ok"]))
@@ -386,7 +405,197 @@ def cmd_demo(args):
     for key in ("decision_accuracy", "label_accuracy", "label_accuracy_screened", "top_k_recall",
                 "top_k_precision", "duplicates_resolved", "conflicts_escalated", "pending_rate"):
         lines.append("%-28s %10s %10s" % (key, naive_metrics.get(key), skill_metrics.get(key)))
+    lines.append("ablation (synthetic, full vs ablated variant):")
+    for v in ablation["variants"]:
+        m = v["metrics"]
+        lines.append("%-24s decision_accuracy=%s duplicates_resolved=%s conflicts_escalated=%s pending_count=%s" % (
+            v["name"], m.get("decision_accuracy"), m.get("duplicates_resolved"),
+            m.get("conflicts_escalated"), m.get("pending_count")))
     print("\n".join(lines))
+    return 0
+
+
+WORKSHEET_COLUMNS = [
+    "queue", "priority", "record_id", "label", "decision", "score", "confidence",
+    "rank", "tie_group", "review_priority", "title", "year", "venue", "doi",
+    "reason_codes", "rationale", "missing_fields", "flags", "evidence_locators",
+    "human_decision", "human_notes",
+]
+
+
+ABLATION_METRICS = (
+    "decision_accuracy", "label_accuracy", "label_accuracy_screened", "top_k_recall",
+    "top_k_precision", "key_mean_rank", "duplicates_resolved", "conflicts_escalated",
+    "pending_count", "pending_rate", "reason_coverage", "evidence_coverage_kept",
+)
+
+
+def strip_fixture_annotations(case):
+    c = copy.deepcopy(case)
+    if not isinstance(c, dict):
+        return c
+    for k in list(c.keys()):
+        if str(k).lower() in core.ANNOTATION_LIST_KEYS:
+            del c[k]
+    raw_items, _ = core.find_candidates(c)
+    for raw, _ctx in raw_items:
+        if isinstance(raw, dict):
+            for k in list(raw.keys()):
+                lk = str(k).lower()
+                if lk in core.INLINE_ANNOTATION_KEYS or re.match(r"^(?:reviewer|annotator|rater|opinion)(?:_|$)", lk):
+                    del raw[k]
+    return c
+
+
+def _pick_metrics(metrics):
+    return {k: metrics.get(k) for k in ABLATION_METRICS}
+
+
+def run_ablation(case, gold, full_metrics, naive_metrics, full_result):
+    def drop_keys(keys):
+        def mutate(c):
+            out = copy.deepcopy(c)
+            if isinstance(out, dict):
+                for k in list(out.keys()):
+                    if str(k).lower() in keys:
+                        del out[k]
+            return out
+        return mutate
+
+    def drop_abstracts(c):
+        out = copy.deepcopy(c)
+        raw_items, _ = core.find_candidates(out)
+        for raw, _ctx in raw_items:
+            if isinstance(raw, dict):
+                for k in list(raw.keys()):
+                    if str(k).lower() in ("abstract", "abstracttext", "abstract_text", "summary",
+                                          "abstract_inverted_index", "abstractinvertedindex"):
+                        del raw[k]
+        return out
+
+    def singletons(records):
+        return [[r] for r in records]
+
+    variants = [
+        {"name": "no_fixture_opinions", "feature": "fixture annotation conflict escalation / agreement bonus",
+         "change": "strip screening_annotations and inline reviewer keys from the input",
+         "mutate": strip_fixture_annotations, "patch": None},
+        {"name": "no_deduplication", "feature": "duplicate / version merging",
+         "change": "disable build_dedup_groups so every record is treated as unique",
+         "mutate": None, "patch": ("build_dedup_groups", singletons)},
+        {"name": "no_exclusion_clauses", "feature": "exclusion-clause hard filter",
+         "change": "remove exclude_criteria from the input",
+         "mutate": drop_keys(set(core.EXCLUDE_KEYS)), "patch": None},
+        {"name": "no_time_range", "feature": "publication time-range filter",
+         "change": "remove time_range from the input",
+         "mutate": drop_keys(set(core.TIME_KEYS)), "patch": None},
+        {"name": "title_only_stress", "feature": "abstract evidence (stress test, not a recommendation)",
+         "change": "strip all abstracts so the title_only_mode fallback engages",
+         "mutate": drop_abstracts, "patch": None},
+    ]
+    out = []
+    full_pick = _pick_metrics(full_metrics)
+    for v in variants:
+        variant_case = v["mutate"](case) if v["mutate"] else case
+        original = None
+        if v["patch"] is not None:
+            original = getattr(core, v["patch"][0])
+            setattr(core, v["patch"][0], v["patch"][1])
+        try:
+            res = core.run_pipeline(copy.deepcopy(variant_case))
+        finally:
+            if original is not None:
+                setattr(core, v["patch"][0], original)
+        metrics = core.evaluate(res, gold)
+        pick = _pick_metrics(metrics)
+        delta = {}
+        for key in ("decision_accuracy", "label_accuracy", "top_k_recall", "top_k_precision",
+                    "duplicates_resolved", "conflicts_escalated"):
+            a, b = full_pick.get(key), pick.get(key)
+            if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+                delta[key] = round(a - b, 4)
+        out.append({
+            "name": v["name"], "feature": v["feature"], "change": v["change"],
+            "metrics": pick, "delta_full_minus_variant": delta,
+            "summary": res["summary"], "status": res["status"],
+            "warnings": res.get("warnings", [])[:3],
+        })
+    return {
+        "note": "SYNTHETIC ablation on the bundled fictional demo case; not official cases, not official scores.",
+        "synthetic": True,
+        "k": gold.get("k"),
+        "metrics_tracked": list(ABLATION_METRICS),
+        "full_skill": full_pick,
+        "full_summary": full_result["summary"],
+        "naive_title_keywords": _pick_metrics(naive_metrics),
+        "variants": out,
+    }
+
+
+def cmd_worksheet(args):
+    rp = Path(args.result)
+    if not rp.is_file():
+        print(json.dumps({"ok": False, "error": "result file not found: %s" % args.result}, ensure_ascii=False))
+        return 2
+    try:
+        result = json.loads(rp.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+        print(json.dumps({"ok": False, "error": "result is not valid UTF-8 JSON: %s" % exc}, ensure_ascii=False))
+        return 2
+    if not isinstance(result, dict):
+        print(json.dumps({"ok": False, "error": "result JSON must be an object"}, ensure_ascii=False))
+        return 2
+    out = Path(args.out)
+    if out.exists() and out.is_dir():
+        out = out / "review_worksheet.csv"
+    else:
+        out.parent.mkdir(parents=True, exist_ok=True)
+    screened = {str(r.get("id")): r for r in result.get("screened_records", []) if isinstance(r, dict)}
+    rows = []
+
+    def add_row(queue, priority, item):
+        full = screened.get(str(item.get("id")), {})
+        reasons = item.get("reasons") or full.get("reasons") or []
+        codes = [x.get("rule") for x in reasons if isinstance(x, dict) and x.get("rule")]
+        ev = item.get("evidence") or full.get("evidence") or []
+        locators = [e.get("locator") for e in ev if isinstance(e, dict) and e.get("locator")]
+        rows.append({
+            "queue": queue, "priority": priority if priority is not None else "",
+            "record_id": item.get("record_id") or item.get("id") or "",
+            "label": item.get("label") or full.get("label") or "",
+            "decision": item.get("decision") or full.get("decision") or "",
+            "score": item.get("score") if item.get("score") is not None else "",
+            "confidence": item.get("confidence") if item.get("confidence") is not None else "",
+            "rank": item.get("rank") if item.get("rank") is not None else "",
+            "tie_group": item.get("tie_group") or "",
+            "review_priority": item.get("review_priority") if item.get("review_priority") is not None else "",
+            "title": item.get("title") or "", "year": item.get("year") if item.get("year") is not None else "",
+            "venue": item.get("venue") or "", "doi": item.get("doi") or "",
+            "reason_codes": ";".join(codes),
+            "rationale": item.get("rationale") or full.get("rationale") or "",
+            "missing_fields": ";".join(item.get("missing_fields") or full.get("missing_fields") or []),
+            "flags": ";".join(item.get("flags") or full.get("flags") or []),
+            "evidence_locators": ";".join(locators), "human_decision": "", "human_notes": "",
+        })
+
+    for item in result.get("ranking", []) or []:
+        if isinstance(item, dict):
+            add_row("suggested_keep", item.get("rank"), item)
+    for item in result.get("pending", []) or []:
+        if isinstance(item, dict):
+            add_row("human_review", item.get("review_priority"), item)
+    for item in result.get("excluded", []) or []:
+        if isinstance(item, dict):
+            add_row("suggested_exclude", None, item)
+    with out.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=WORKSHEET_COLUMNS)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow(row)
+    print(json.dumps({"ok": True, "rows": len(rows), "columns": WORKSHEET_COLUMNS,
+                      "queues": {q: sum(1 for r in rows if r["queue"] == q) for q in
+                                 ("suggested_keep", "human_review", "suggested_exclude")}},
+                     ensure_ascii=False))
     return 0
 
 
@@ -394,27 +603,31 @@ def build_parser():
     p = argparse.ArgumentParser(prog="screen.py", description="Literature screening and explainable ranking tool")
     sub = p.add_subparsers(dest="cmd")
     pi = sub.add_parser("inspect")
-    pi.add_argument("case")
+    pi.add_argument("case", nargs="?", default=DEFAULT_CASE)
     pi.add_argument("--task-md", default=None, dest="task_md")
     pi.set_defaults(func=cmd_inspect)
     pr = sub.add_parser("run")
-    pr.add_argument("case")
-    pr.add_argument("out")
+    pr.add_argument("case", nargs="?", default=DEFAULT_CASE)
+    pr.add_argument("out", nargs="?", default=DEFAULT_RESULT)
     pr.add_argument("--top-k", type=int, default=None, dest="top_k")
     pr.add_argument("--task-md", default=None, dest="task_md")
     pr.set_defaults(func=cmd_run)
     pv = sub.add_parser("verify")
-    pv.add_argument("case")
-    pv.add_argument("result")
+    pv.add_argument("case", nargs="?", default=DEFAULT_CASE)
+    pv.add_argument("result", nargs="?", default=DEFAULT_RESULT)
     pv.add_argument("--task-md", default=None, dest="task_md")
     pv.set_defaults(func=cmd_verify)
     pd = sub.add_parser("demo")
-    pd.add_argument("out")
+    pd.add_argument("out", nargs="?", default=DEFAULT_DEMO_OUT)
     pd.set_defaults(func=cmd_demo)
     pe = sub.add_parser("evaluate")
     pe.add_argument("result")
     pe.add_argument("gold")
     pe.set_defaults(func=cmd_evaluate)
+    pw = sub.add_parser("worksheet")
+    pw.add_argument("result", nargs="?", default=DEFAULT_RESULT)
+    pw.add_argument("out", nargs="?", default=DEFAULT_WORKSHEET)
+    pw.set_defaults(func=cmd_worksheet)
     return p
 
 

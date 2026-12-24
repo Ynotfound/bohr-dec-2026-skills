@@ -8,12 +8,16 @@
 S=/skills/weekly-skill            # 普通环境指向本目录
 mkdir -p /app/work /app/output
 python3 -B "$S/scripts/screen.py" inspect /input/case.json
-python3 -B "$S/scripts/screen.py" run /input/case.json /app/work/result.json
-python3 -B "$S/scripts/screen.py" verify /input/case.json /app/work/result.json
+python3 -B "$S/scripts/screen.py" run /input/case.json /app/output/result.json
+python3 -B "$S/scripts/screen.py" verify /input/case.json /app/output/result.json
+# 路径均可省略：inspect/run/verify 默认 /input/case.json 与 /app/output/result.json；demo 默认 /app/work/ss-demo
+python3 -B "$S/scripts/screen.py" run
 # 任务说明不在 case.json 同目录时，inspect/run/verify 均可加 --task-md /input/task.md
+# 导出人工复核工作表（21 列 CSV，只读结果文件）：
+python3 -B "$S/scripts/screen.py" worksheet /app/output/result.json /app/work/review_worksheet.csv
 ```
 
-1. 先读 `/input/task.md` 与 `/input/case.json`，不要假设题目固定字段；记录实际 `case_id`、研究问题、纳入/排除标准、时间范围、候选容器、`top_k`、`output_contract` 与任何 fixture 标注。如还有额外材料文件（标准说明、模板等），一并读取。脚本会自动读取 `case.json` 同目录的 `task.md`（或用 `--task-md` 指定），从 `Research question:` / `Include:` / `Exclude:` / `纳入:` / `排除:` 行与 “top N” 提示补充缺失字段；若解析结果与题面不符，按第 2 节做无损适配后重跑。
+1. 先读 `/input/task.md` 与 `/input/case.json`，不要假设题目固定字段；记录实际 `case_id`、研究问题、纳入/排除标准、时间范围、候选容器、`top_k`、`output_contract` 与任何 fixture 标注。如还有额外材料文件（标准说明、模板等），一并读取。脚本会自动读取 `case.json` 同目录的 `task.md`（或用 `--task-md` 指定），从 `Research question:` / `Include:` / `Exclude:` / `纳入:` / `排除:` 行、`Inclusion criteria:` / `Exclusion criteria:`（`纳入标准` / `排除标准`）标题下的项目符号/编号列表、`eligible if ...` / `excluded if ...` 散文句与 “top N” 提示补充缺失字段；若解析结果与题面不符，按第 2 节做无损适配后重跑。
 2. `inspect` 输出候选数、字段覆盖率、识别到的标准来源、词项组计数、时间范围、`top_k`、标注数量、契约要求字段和 warning。若 `candidate_count` 为 0 或字段覆盖率异常，先检查输入形态；必要时用 Python 读原 JSON 确认容器键，再调整输入适配（仅做无损格式转换，不改内容）。
 3. `run` 生成结果；先用 `inspect`/`run` 的摘要了解状态，再把交付文件写到 `/app/output/result.json`（`run` 可直接指定该路径，或写到工作区后再复制到输出目录；不要依赖仅工作区里的中间文件）。
 4. 检查 `output_contract_check.missing_from_result`。若为空，直接进入 `verify`；若存在缺失字段，按下节“契约回填”处理，回填后重新运行 `verify`。
@@ -27,8 +31,8 @@ python3 -B "$S/scripts/screen.py" verify /input/case.json /app/work/result.json
 | 研究问题 | `research_question`、`query`、`question`、`topic`、`pico`、`title`、`研究问题` | 可为字符串、列表或含 `text`/`question` 的对象 |
 | 候选集 | `candidates`、`records`、`papers`、`documents`、`search_results`、`results`、`items`、`hits`、`queries[].candidates`/`results`、`候选文献` | 支持嵌套 `input`/`data`/`case` 一层；顶层数组也可 |
 | 查询输入 | `queries`、`searches`、`search_queries`、`query_records`、`query_log`、`search_log`、`query_inputs`、`search_requests` | 汇总为结果顶层 `queries`；查询条目中仅含 ID 的候选引用不生成占位记录，能对应完整记录则作为其 `query` 线索，否则忽略并写 warning；无显式研究问题但提供查询文本时以查询文本作为问题来源 |
-| 任务说明 | `task.md`（同目录自动读取）、`--task-md <path>`、`_external_task_text`、`task_text` | 补充研究问题、标准行、时间范围与 top-N 提示 |
-| 纳入标准 | `include_criteria`、`inclusion_criteria`、`criteria`、`population`、`design`、`纳入标准` | 字符串、列表、`{population, design, ...}` 对象、嵌套 `criteria` 对象或字符串；标准对象中未归入 `population`/`design` 的键值作为独立包含条目；`task.md` 的 `纳入:` 行可含多条标准 |
+| 任务说明 | `task.md`（同目录自动读取）、`--task-md <path>`、`_external_task_text`、`task_text` | 补充研究问题、标准行、标题下的项目符号/编号列表、`eligible if`/`excluded if` 散文句、时间范围与 top-N 提示 |
+| 纳入标准 | `include_criteria`、`inclusion_criteria`、`criteria`、`population`、`design`、`纳入标准` | 字符串、列表、`{population, design, ...}` 对象、嵌套 `criteria` 对象或字符串；标准对象中未归入 `population`/`design` 的键值作为独立包含条目；`task.md` 的 `纳入:` 行、`Inclusion criteria:`/`纳入标准` 标题下的列表项与 `eligible if` 散文句均可补充多条标准 |
 | 排除标准 | `exclude_criteria`、`exclusion_criteria`、`排除标准` | 字符串或列表；每条独立成排除条款 |
 | 时间范围 | `time_range`、`year_range`、`publication_year_range`、`year_min`/`year_max`、`时间范围` | 支持字符串、区间数组、起止对象 |
 | `top_k` | `top_k`、`topk`、`k`、`top_n`、`cutoff`、`review_budget`、`budget` | 缺省 10；`--top-k` 可覆盖 |
@@ -41,20 +45,20 @@ python3 -B "$S/scripts/screen.py" verify /input/case.json /app/work/result.json
 
 | 顶层字段 | 内容 |
 | --- | --- |
-| `case_id`、`research_question`、`skill`、`skill_version`、`schema_version` | 身份与版本 |
+| `case_id`、`research_question`、`time_range`、`human_review_ids`、`skill`、`skill_version`、`schema_version` | 身份与版本；`time_range` 为 `{start, end, sources}`（未识别时为 null），`human_review_ids` 为待人工复核记录 ID 列表（与 `pending` 顺序及 `handoff.human_review_ids` 一致） |
 | `status`、`status_detail`、`pipeline_completed` | `empty` / `partial` / `complete` / `error` 及原因；流程是否跑完（`error` 仅由 CLI 输入错误产生，含 `error`、`status_detail`、空清单、`sources=[]` 与 `change_records` 的 `input_error` 条目） |
 | `summary` | 计数：`input_records`、`unique_records`、`merged_duplicates`、`kept`、`core`、`method`、`background`、`pending`、`excluded`、`version_groups`、`conflicts`、`missing_abstract`、`missing_year`、`preprint_records`、`linked_report_groups` |
 | `top_k`、`top_k_source`、`top_k_ids`、`top_k_entries` | k 值、来源（`case` / `default` / `cli_override`）、前 k 个保留项 ID 与简要条目 |
-| `ranking` | 全部保留项（`core`、`method`、`background`），每条含 `rank`、`tie_group`、`id`、`label`、`score`、`confidence`、`title/year/venue/doi/authors/type/url`、`source`、`query`、覆盖率、`matched_terms`（前 8 条预览：`term`/`group`/`field`/`weight`/`factor`/`start`/`end`/`quote`）、`reasons`、`evidence`、`flags`、`merged_record_ids`、`version_note`、`trial_ids`、`score_components` |
-| `pending` | 待人工复核清单（`review_priority`、`id`、`score`、`reasons`、`flags`、`missing_fields`、`opinions`、`evidence`） |
-| `excluded` | 排除清单（`id`、`score`、`reasons`、`flags`、`exclusion_hits`） |
+| `ranking` | 全部保留项（`core`、`method`、`background`），每条含 `rank`、`tie_group`、`id`、`record_id`、`rationale`、`label`、`score`、`confidence`、`title/year/venue/doi/authors/type/url`、`source`、`query`、覆盖率、`matched_terms`（前 8 条预览：`term`/`group`/`field`/`weight`/`factor`/`start`/`end`/`quote`）、`reasons`、`evidence`、`flags`、`merged_record_ids`、`version_note`、`trial_ids`、`score_components`；`record_id` 与 `id` 相同，`rationale` 为带规则码的理由摘要（如 `[R1] 主题覆盖度 0.91 …；[P6] …`） |
+| `pending` | 待人工复核清单（`review_priority`、`id`、`record_id`、`rationale`、`score`、`reasons`、`flags`、`missing_fields`、`opinions`、`evidence`） |
+| `excluded` | 排除清单（`id`、`record_id`、`rationale`、`score`、`reasons`、`flags`、`exclusion_hits`） |
 | `merged_duplicates`、`duplicates` | 合并副本清单与分组策略（代表、成员、关系、去重键） |
 | `conflicts` | 标注冲突/分歧条目及处理动作 |
 | `linked_reports` | 同一注册号的不同报告关联（不合并） |
-| `screened_records` | 全部输入记录逐条去向（含 `decision`、`label`、`score`、`confidence`、`reasons`、`evidence`、`flags`、`missing_fields`、`opinions`、`merged_into`、`rank`、`tie_group`、`review_priority`、`url`、`input_index`）；契约中的 `candidates` 等别名字段指向此列表 |
+| `screened_records` | 全部输入记录逐条去向（含 `record_id`、`rationale`、`decision`、`label`、`score`、`confidence`、`reasons`、`evidence`、`flags`、`missing_fields`、`opinions`、`merged_into`、`rank`、`tie_group`、`review_priority`、`url`、`input_index`）；契约中的 `candidates` 等别名字段指向此列表 |
 | `uncertainty` | `level`、`items`（逐条 `record_id`、`level`、`issue`、`detail`）、`handling` |
 | `handoff` | `human_review_ids`、`review_queue`、`k`、`tie_policy` |
-| `criteria_interpretation` | 研究问题来源、标准键、`criteria_missing`（P0 标记）、时间范围、三组词项计数、词项表、排除条款、标签映射 |
+| `criteria_interpretation` | 研究问题来源、标准键、`criteria_missing`（P0 标记）、`criteria_conflicts`（纳入与排除条款共享词项列表：`term`/`stems`/`clause`/`note`）、时间范围、三组词项计数、词项表、排除条款、标签映射 |
 | `queries` | 查询输入记录：`[{query, sources, record_refs}]`（来自查询容器与记录 `query` 字段） |
 | `limitations` | 非空字符串列表：离线快照、词法匹配、fixture 非金标准、无保留项、无标准（P0）、标题模式等局限说明 |
 | `data_access` | `{mode: "offline_snapshot", network_used: false, credentials_required: false, note}` |
@@ -71,7 +75,10 @@ python3 -B "$S/scripts/screen.py" verify /input/case.json /app/work/result.json
   - 字段→类型/说明映射：`{"case_id": "string", "ranking": {"type": "array", "fields": [...]}}`；
   - 嵌套 `fields` / `properties` / `required` 结构；
   - 分号或逗号分隔字符串。
-- 自动别名（键名匹配不区分大小写）：`query`/`question` → `research_question`；`candidates`/`records`/`screened`/`all_records`/`screened_candidates`/`screening_results`/`screening_result`/`main_results`/`decisions`/`screening_decisions` → `screened_records`；`ranked`/`ranked_records`/`priority`/`ranked_papers`/`priority_list`/`ordering` → `ranking`；`evidence`/`audit`/`evidence_records`/`source_evidence` → `evidence_log`；`stats`/`counts` → `summary`；`manual_review`/`review_queue`/`needs_review`/`review_items`/`human_review` → `pending`；`rejected`/`exclusions`/`excluded_records` → `excluded`；`duplicates`/`duplicate_groups`/`duplicate_records`/`version_groups` → `duplicates`；`queries`/`query_inputs`/`search_queries`/`search_log`/`query_log` → `queries`；`sources`/`source_records`/`source_index`/`provenance`/`source_locations` → `sources`；`change_records`/`changes`/`change_log`/`changelog`/`revision_log`/`audit_trail` → `change_records`；`limitations`/`limitation`/`omissions`/`gaps` → `limitations`；`data_access`/`permissions`/`access_notes` → `data_access` 等。每次别名回填会追加一条 `contract_alias` 变更记录。嵌套字段（如 `ranking[].rank/id/score/label/reasons/evidence`）逐项检查首条记录。
+- 自动别名（键名匹配不区分大小写）：`query`/`question` → `research_question`；`candidates`/`records`/`screened`/`all_records`/`all_candidates`/`candidate_results`/`screened_candidates`/`screening_results`/`screening_result`/`main_results`/`decisions`/`screening_decisions` → `screened_records`；`criteria`/`criteria_used`/`screening_criteria`/`eligibility_criteria` → `criteria_interpretation`；`time_range`/`time_filter` → `time_range`；`status_detail`/`status_notes` → `status_detail`；`next_steps` → `handoff`；`top_k_entries`、`top_k_source`、`linked_reports`、`merged_duplicates`、`skill`、`skill_version`、`pipeline_completed` 直接按同名结果字段提供；`ranked`/`ranked_records`/`priority`/`ranked_papers`/`priority_list`/`ordering` → `ranking`；`evidence`/`audit`/`evidence_records`/`source_evidence` → `evidence_log`；`stats`/`counts` → `summary`；`manual_review`/`review_queue`/`needs_review`/`review_items`/`human_review` → `pending`；`rejected`/`exclusions`/`excluded_records` → `excluded`；`duplicates`/`duplicate_groups`/`duplicate_records`/`version_groups` → `duplicates`；`queries`/`query_inputs`/`search_queries`/`search_log`/`query_log` → `queries`；`sources`/`source_records`/`source_index`/`provenance`/`source_locations` → `sources`；`change_records`/`changes`/`change_log`/`changelog`/`revision_log`/`audit_trail` → `change_records`；`limitations`/`limitation`/`omissions`/`gaps` → `limitations`；`data_access`/`permissions`/`access_notes` → `data_access` 等。每次别名回填会追加一条 `contract_alias` 变更记录。嵌套字段（如 `ranking[].rank/id/score/label/reasons/evidence`）逐项检查首条记录，缺失时按嵌套别名自动回填（`NESTED_FIELD_ALIASES`，键名不区分大小写）：
+  - 直接别名：`record_id`/`paper_id`/`candidate_id`/`document_id` → `id`；`total_score`/`relevance_score`/`final_score` → `score`；`position`/`priority_rank` → `rank`；`tier`/`category`/`screening_label` → `label`；`status`/`final_decision` → `decision`；`link`/`source_url`/`landing_page_url` → `url`；`duplicate_of`/`merged_to` → `merged_into`；`missing`/`missing_metadata` → `missing_fields`；`quotes`/`supporting_evidence`/`evidence_items` → `evidence`。
+  - 派生别名：`rationale`/`reason`/`why`/`explanation`/`justification`/`reasoning` 由 `reasons` 拼接为 `[规则码] 说明；…`；`reason_codes` 由 `reasons` 提取规则码列表。
+  - 某字段若能在该区段全部条目上补齐，则写入条目并追加 `aliased_fields` 记录 `{field: "<区段>[].<字段>", source: "<区段>[].<来源>"}`；任一条目无法补齐则该字段留在 `nested_checks[<区段>].missing` 并列入 `missing_from_result`（形如 `ranking[].<字段>`），`status` 降为 `partial`，`verify` 第 17 项也会失败，直到执行 Agent 补齐。
 - 未自动补齐的必需字段列入 `output_contract_check.missing_from_result`，脚本把 `status` 降为 `partial` 并加 warning。执行 Agent 应依据结果中已有数据补齐这些字段（例如把某个已算出的值映射到任务要求的名字，或按 `task.md` 定义计算后明确注明口径），保留全部既有字段，不得删除字段、不得编造证据或文献内容。补齐后重新运行 `verify`；若确实无法从材料得出，写入如实的缺口说明并在 `uncertainty` 中标注，而不是留空或伪造。
 - 嵌套 `ranking` 条目若缺少契约要求的字段，同样在 `nested_checks` 中报告；可按任务说明在已有条目上补充字段，但不要改变原有排序与判定，除非任务材料明确要求。
 
@@ -93,7 +100,7 @@ python3 -B "$S/scripts/screen.py" verify /input/case.json /app/work/result.json
 14. `ranking_labels_are_keep_tiers`；
 15. `summary_counts_match_recompute`；
 16. `evidence_quotes_exact_slices`：所有 `quote` 为原记录字段的精确切片；
-17. `output_contract_fields_present`；
+17. `output_contract_fields_present`：顶层必需字段与契约要求的嵌套条目字段（`ranking[]`、`screened_records[]` 等，字段名可用别名）均存在；
 18. `queries_limitations_data_access_present`：`queries` 为列表且与重算一致，`limitations` 为非空字符串列表，`data_access.mode` 为非空字符串；
 19. `sources_and_change_records_present`：`sources` 逐条 `record_id`/`input_id`/`locator` 与重算一致，`change_records` 的 `seq`/`type`/`target` 与重算一致（`detail` 中的文件名与哈希随输入路径不同，不参与比对）。
 
@@ -107,9 +114,16 @@ python3 -B "$S/scripts/screen.py" verify /input/case.json /app/work/result.json
 - 重复导出/版本合并没有丢记录；冲突意见没有被多数裁决掩盖；缺失摘要/年份有原因与人工接手位置。
 - 未运行联网检索、未虚构论文或指标、未在公开字段写入本机绝对路径或凭据。
 - `queries`、`limitations`、`data_access`、`sources`、`change_records` 已存在且通过 `verify` 第 18、19 项检查；若 `status=partial`，检查 `uncertainty`/`warnings` 中关于 P0、缺失字段、标题模式或无保留项的说明是否齐全。
+- 存在 `criteria_conflicts` 时，确认已把标准矛盾写入 `uncertainty`/`limitations` 并保持诚实的 `status=partial`，必要时向人工复核交接。
 - 错误输入时结果仍保持契约形态并含 `change_records` 的 `input_error`；不要用正常流程字段冒充已完成的筛选。
 
-## 7. 最小示例
+## 7. 复核工作表（`worksheet`）
+
+- 命令：`python3 -B "$S/scripts/screen.py" worksheet [result.json] [out.csv]`（默认 `/app/output/result.json` 与 `/app/work/review_worksheet.csv`；输出路径为目录时写 `review_worksheet.csv`）。
+- 行为：只读结果 JSON，按 `ranking` → `pending` → `excluded` 顺序写 21 列 UTF-8 CSV；标准输出打印 JSON 摘要 `{ok, rows, columns, queues}`，`queues` 统计 `suggested_keep`/`human_review`/`suggested_exclude` 行数。结果缺失、非法 JSON 或非对象时返回退出码 2 与 `{ok: false, error}`。
+- 列：`queue`、`priority`、`record_id`、`label`、`decision`、`score`、`confidence`、`rank`、`tie_group`、`review_priority`、`title`、`year`、`venue`、`doi`、`reason_codes`、`rationale`、`missing_fields`、`flags`、`evidence_locators`、`human_decision`、`human_notes`；模板 `assets/review_template.csv` 表头与 `WORKSHEET_COLUMNS` 一致。`priority` 在 `suggested_keep` 取 `rank`、在 `human_review` 取 `review_priority`、`suggested_exclude` 留空；`human_decision` 建议填 `keep`/`exclude`/`pending`/`duplicate`，`human_notes` 写依据。工作表不回写结果文件，裁决流程见 [annotation_guide.md](annotation_guide.md)。
+
+## 8. 最小示例
 
 - 输入：`assets/minimal_case.json`（自造合成小样例：3 条候选，含 1 条同 DOI 重复导出与 1 条动物研究排除，`top_k=2`）。
 - 调用：`python3 -B "$S/scripts/screen.py" run assets/minimal_case.json /tmp/ss-min.json`，随后 `python3 -B "$S/scripts/screen.py" verify assets/minimal_case.json /tmp/ss-min.json`。

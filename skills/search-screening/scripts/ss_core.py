@@ -527,6 +527,60 @@ def _collect_strings(value, depth=0):
     return []
 
 
+_TASK_INC_HEAD_RE = re.compile(
+    r'^(?:include|includes|inclusion|inclusion\s+criteria|include\s+criteria|eligible\s+criteria|'
+    r'eligibility\s+criteria|must\s+have|纳入标准|纳入条件|纳入)\s*[:：]?\s*$', re.I)
+_TASK_EXC_HEAD_RE = re.compile(
+    r'^(?:exclude|excludes|exclusion|exclusion\s+criteria|exclude\s+criteria|excluded\s+criteria|'
+    r'not\s+eligible|must\s+not\s+include|排除标准|排除条件|排除)\s*[:：]?\s*$', re.I)
+_TASK_BULLET_RE = re.compile(r'^(?:[-*+•·–—]\s+|\d{1,2}[\.\)、]\s*|\(\d{1,2}\)\s*)(.+)$')
+
+
+def _criteria_sections_from_text(text):
+    '''Parse bullet/numbered lists that follow an Inclusion criteria / Exclusion criteria header line.'''
+    include, exclude = [], []
+    if not isinstance(text, str) or not text.strip():
+        return include, exclude
+    current = None
+    buf = []
+
+    def flush():
+        if current is not None and buf:
+            joined = ' '.join(s.strip() for s in buf if s.strip()).strip()
+            if joined:
+                (include if current == 'include' else exclude).append(joined)
+        buf.clear()
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        indented = raw_line[:1] in (' ', '\t')
+        plain = re.sub(r'^#{1,6}\s*', '', line).replace('**', '').replace('__', '').strip()
+        plain = plain.strip('*_ \t').strip()
+        if not plain:
+            continue
+        if _TASK_INC_HEAD_RE.match(plain):
+            flush()
+            current = 'include'
+            continue
+        if _TASK_EXC_HEAD_RE.match(plain):
+            flush()
+            current = 'exclude'
+            continue
+        if current is None:
+            continue
+        m = _TASK_BULLET_RE.match(line)
+        if m:
+            flush()
+            buf.append(m.group(1))
+        elif buf and indented:
+            buf.append(line)
+        else:
+            flush()
+            current = None
+    flush()
+    return include, exclude
+
+
 def extract_criteria(case):
     """Discover include/exclude criteria and time range from flexible case shapes."""
     include_raw = []
@@ -576,7 +630,7 @@ def extract_criteria(case):
         elif isinstance(nested, str) and nested.strip():
             for label, target in ((r"(?:include|inclusion)(?:\s+criteria)?|纳入标准|纳入", include_raw),
                                   (r"(?:exclude|exclusion)(?:\s+criteria)?|排除标准|排除", exclude_raw)):
-                for m in re.finditer(r"(?:" + label + r")\s*[:：]\s*([^\n]+)", nested, re.I):
+                for m in re.finditer(r"(?:" + label + r")[ \t]*[:：][ \t]*([^\n]+)", nested, re.I):
                     text = m.group(1)
                     if text and text.strip():
                         target.append((cname + "." + str(k3), "criteria_text", text.strip()))
@@ -653,10 +707,25 @@ def extract_criteria(case):
     if task_text:
         for label, target in ((r"(?:include|inclusion)(?:\s+criteria)?|纳入标准|纳入", include_raw),
                               (r"(?:exclude|exclusion)(?:\s+criteria)?|排除标准|排除", exclude_raw)):
-            for m in re.finditer(r"(?:" + label + r")\s*[:：]\s*([^\n]+)", task_text, re.I):
+            for m in re.finditer(r"(?:" + label + r")[ \t]*[:：][ \t]*([^\n]+)", task_text, re.I):
                 text = m.group(1)
                 if text and text.strip():
                     target.append(("task_text", "criteria", text.strip()))
+        inc_bullets, exc_bullets = _criteria_sections_from_text(task_text)
+        if not include_raw:
+            for text in inc_bullets:
+                include_raw.append(("task_text", "criteria_section", text))
+            for m in re.finditer(r"(?:eligible\s+if|included\s+if|were\s+included\s+if|inclusion\s+criteria\s+(?:are|were|include))[ \t]*[:：]?[ \t]*([^\n.;]+)", task_text, re.I):
+                text = m.group(1).strip()
+                if text:
+                    include_raw.append(("task_text", "criteria_prose", text))
+        if not exclude_raw:
+            for text in exc_bullets:
+                exclude_raw.append(("task_text", "criteria_section", text))
+            for m in re.finditer(r"(?:excluded\s+if|were\s+excluded\s+if|not\s+eligible\s+if|exclusion\s+criteria\s+(?:are|were|include))[ \t]*[:：]?[ \t]*([^\n.;]+)", task_text, re.I):
+                text = m.group(1).strip()
+                if text:
+                    exclude_raw.append(("task_text", "criteria_prose", text))
         r = parse_criteria_range_from_text(task_text)
         if r != (None, None):
             time_range = merge_range(time_range, r)
@@ -979,6 +1048,30 @@ def build_terms(case):
         "population": [t for t in all_terms if t["group"] == "population"],
         "design": [t for t in all_terms if t["group"] == "design"],
     }
+    include_stems = set()
+    include_displays = {}
+    for g in ("topic", "population", "design"):
+        for t in groups[g]:
+            for s in t["stems"]:
+                include_stems.add(s)
+                include_displays.setdefault(s, t["display"])
+            for al in t.get("aliases", ()) or ():
+                for s in al:
+                    include_stems.add(s)
+                    include_displays.setdefault(s, t["display"])
+    criteria_conflicts = []
+    seen_conf = set()
+    for c in ex_clauses:
+        for t in c["words"]:
+            for s in t["stems"]:
+                if s in include_stems and s not in seen_conf:
+                    seen_conf.add(s)
+                    criteria_conflicts.append({
+                        "term": include_displays.get(s) or t["display"],
+                        "stems": list(t["stems"]),
+                        "clause": c["text"],
+                        "note": "同一词项同时出现在纳入与排除条款；按硬性排除优先处理，并提示人工确认标准是否冲突",
+                    })
     return {
         "question": question,
         "question_source": qsrc,
@@ -989,6 +1082,7 @@ def build_terms(case):
         "criteria_keys": crit["found_keys"],
         "include_clauses": crit["include"],
         "exclude_clauses_raw": crit["exclude"],
+        "criteria_conflicts": criteria_conflicts,
         "no_criteria": not (groups["topic"] or groups["population"] or groups["design"]),
     }
 
@@ -2369,7 +2463,9 @@ def screen_unique(rec, terms, time_range, opinions, title_only_mode=False):
 
     return {
         "id": rec["id"],
+        "record_id": rec["id"],
         "input_id": rec.get("input_id") or rec["id"],
+        "rationale": "；".join("[%s] %s" % (x.get("rule"), x.get("message")) for x in reasons),
         "decision": decision,
         "label": label,
         "hard_excluded": hard_excluded,
@@ -2683,7 +2779,66 @@ CONTRACT_ALIASES = {
     "main_results": "screened_records", "decisions": "screened_records",
     "screening_decisions": "screened_records",
     "evidence_records": "evidence_log", "source_evidence": "evidence_log",
+    "criteria": "criteria_interpretation", "criteria_used": "criteria_interpretation",
+    "screening_criteria": "criteria_interpretation", "eligibility_criteria": "criteria_interpretation",
+    "time_range": "time_range", "time_filter": "time_range",
+    "status_detail": "status_detail", "status_notes": "status_detail",
+    "next_steps": "handoff",
+    "all_candidates": "screened_records", "candidate_results": "screened_records",
+    "top_k_entries": "top_k_entries", "top_k_source": "top_k_source",
+    "linked_reports": "linked_reports", "merged_duplicates": "merged_duplicates",
+    "skill": "skill", "skill_version": "skill_version",
+    "pipeline_completed": "pipeline_completed",
 }
+
+NESTED_FIELD_ALIASES = {
+    "record_id": "id", "paper_id": "id", "candidate_id": "id", "document_id": "id",
+    "rationale": "@rationale", "reason": "@rationale", "why": "@rationale",
+    "explanation": "@rationale", "justification": "@rationale", "reasoning": "@rationale",
+    "reason_codes": "@reason_codes",
+    "total_score": "score", "relevance_score": "score", "final_score": "score",
+    "position": "rank", "priority_rank": "rank",
+    "tier": "label", "category": "label", "screening_label": "label",
+    "status": "decision", "final_decision": "decision",
+    "link": "url", "source_url": "url", "landing_page_url": "url",
+    "duplicate_of": "merged_into", "merged_to": "merged_into",
+    "missing": "missing_fields", "missing_metadata": "missing_fields",
+    "quotes": "evidence", "supporting_evidence": "evidence", "evidence_items": "evidence",
+}
+
+
+def _nested_field_value(entry, field):
+    '''Derive a contract-required nested field from an existing entry field; returns (value, source).'''
+    alias = NESTED_FIELD_ALIASES.get(str(field).lower())
+    if alias is None:
+        return None, None
+    if alias == "@rationale":
+        reasons = entry.get("reasons")
+        if isinstance(reasons, list) and reasons:
+            parts = []
+            for x in reasons:
+                if isinstance(x, dict):
+                    code = x.get("rule") or x.get("code")
+                    msg = x.get("message") or x.get("detail") or ""
+                    parts.append(("[%s] %s" % (code, msg)).strip() if code else str(msg))
+                else:
+                    parts.append(str(x))
+            text = "；".join(p for p in parts if p)
+            if text:
+                return text, "reasons"
+        if isinstance(entry.get("rationale"), str) and entry.get("rationale"):
+            return entry["rationale"], "rationale"
+        return None, None
+    if alias == "@reason_codes":
+        reasons = entry.get("reasons")
+        if isinstance(reasons, list) and reasons:
+            codes = [x.get("rule") for x in reasons if isinstance(x, dict) and x.get("rule")]
+            if codes:
+                return codes, "reasons"
+        return None, None
+    if alias in entry and entry.get(alias) is not None:
+        return entry[alias], alias
+    return None, None
 
 
 def apply_contract(result, case):
@@ -2715,7 +2870,33 @@ def apply_contract(result, case):
         target = CONTRACT_ALIASES.get(section.lower(), section)
         items = result.get(target)
         if isinstance(items, list) and items and isinstance(items[0], dict):
-            miss = [f for f in fields if f not in items[0]]
+            miss = []
+            for f in fields:
+                if f in items[0]:
+                    continue
+                values = []
+                src_used = None
+                ok = True
+                for entry in items:
+                    if not isinstance(entry, dict):
+                        ok = False
+                        break
+                    if f in entry:
+                        values.append((entry, entry[f]))
+                        continue
+                    val, src = _nested_field_value(entry, f)
+                    if val is None:
+                        ok = False
+                        break
+                    values.append((entry, val))
+                    src_used = src or src_used
+                if ok and len(values) == len(items):
+                    for entry, val in values:
+                        entry[f] = val
+                    added.append({"field": "%s[].%s" % (section, f),
+                                  "source": "%s[].%s" % (section, src_used or f)})
+                else:
+                    miss.append(f)
             nested_report[section] = {"checked": True, "missing": miss}
             if miss:
                 missing.extend("%s[].%s" % (section, f) for f in miss)
@@ -2749,6 +2930,10 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
     no_criteria = bool(terms.get("no_criteria"))
     if records and no_criteria:
         warnings.append("no research question or inclusion criteria recognized; all records kept pending (P0) instead of guessing exclusions")
+    criteria_conflicts = terms.get("criteria_conflicts", []) or []
+    if criteria_conflicts:
+        warnings.append("%d include term(s) also appear in exclude clauses: %s; hard exclusion takes precedence and the conflict is flagged for human confirmation" % (
+            len(criteria_conflicts), ", ".join(c["term"] for c in criteria_conflicts[:5])))
 
     with_abs = sum(1 for r in records if (r.get("abstract") or "").strip())
     title_only_mode = len(records) >= 2 and with_abs == 0
@@ -2855,7 +3040,7 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
                        "与代表记录 %s 合并（%s）；原记录保留在 screened_records/merged_duplicates 供核对" % (
                            rep["id"], rel))
             alias_row = {
-                "id": a["id"], "input_id": a.get("input_id") or a["id"],
+                "id": a["id"], "record_id": a["id"], "input_id": a.get("input_id") or a["id"],
                 "decision": "merged", "label": "duplicate", "hard_excluded": False, "conflict": False,
                 "confidence": 1.0, "score": None, "score_hundredths": None, "score_components": {},
                 "coverage": {}, "title": a.get("title") or "", "year": a.get("year"),
@@ -2865,6 +3050,7 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
                 "matched_terms": [], "matched_counts": {}, "exclusion_hits": [],
                 "reasons": [{"rule": "M1",
                              "message": "与 %s 为同一论文的重复记录/版本变体（%s），合并到代表记录，不重复排序" % (rep["id"], rel)}],
+                "rationale": "与 %s 为同一论文的重复记录/版本变体（%s），合并到代表记录，不重复排序" % (rep["id"], rel),
                 "evidence": [], "flags": sorted(set(a.get("flags", [])) | {"merged_duplicate"}),
                 "missing_fields": [], "opinions": annotations.get(str(a.get("input_id")), []) + annotations.get(str(a["id"]), []),
                 "merged_into": rep["id"], "merged_record_ids": [], "duplicate_relation": rel,
@@ -2931,7 +3117,8 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
 
     top_ids = [r["id"] for r in keep_rows[:k]]
     top_entries = [{
-        "rank": r["rank"], "tie_group": r["tie_group"], "id": r["id"], "label": r["label"],
+        "rank": r["rank"], "tie_group": r["tie_group"], "id": r["id"], "record_id": r["id"],
+        "label": r["label"], "rationale": r.get("rationale") or "",
         "score": r["score"], "confidence": r["confidence"], "title": r["title"],
         "year": r["year"], "doi": r["doi"], "reason_codes": [x["rule"] for x in r["reasons"]],
         "evidence": r["evidence"][:2],
@@ -2981,6 +3168,8 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
             issues.append("全部候选缺摘要，仅按标题证据筛选")
         if no_criteria:
             issues.append("未识别到研究问题或纳入标准，全部记录待人工复核")
+        if criteria_conflicts:
+            issues.append("纳入与排除条款共享词项，需人工确认标准")
         if issues:
             status = "partial"
             status_detail = "已完成全部 %d 条候选的机器筛选；%s，需人工确认后再定稿。" % (len(records), "，".join(issues))
@@ -3014,11 +3203,14 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
     if records and no_criteria:
         uncertainty_items.append({"record_id": None, "level": "high", "issue": "criteria_missing",
                                   "detail": "未识别到研究问题或纳入标准，未执行自动相关性判定；全部记录保留为 pending，需人工补充标准后复核。"})
+    if criteria_conflicts:
+        uncertainty_items.append({"record_id": None, "level": "medium", "issue": "criteria_conflict",
+                                  "detail": "纳入与排除条款共享词项（%s）；硬性排除优先，请人工确认标准是否互相冲突。" % ", ".join(c["term"] for c in criteria_conflicts[:5])})
     if counts["unique_records"] == 0:
         u_level = "unknown"
     elif conflict_records or pending_rows or unmatched:
         u_level = "high" if (conflict_records or counts["pending"] > max(1, counts["unique_records"] // 4)) else "medium"
-    elif missing_total:
+    elif missing_total or criteria_conflicts:
         u_level = "medium"
     else:
         u_level = "low"
@@ -3065,6 +3257,7 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
                               for c in terms["exclude_clauses"]],
         "label_rules": "core/method/background -> keep; pending -> human review; excluded -> exclude; duplicate -> merged",
         "question_asks_review": asks_review,
+        "criteria_conflicts": terms.get("criteria_conflicts", []),
     }
 
     query_entries = collect_query_inputs(case, records)
@@ -3078,6 +3271,8 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
         limitations.append("全部候选缺少摘要，已切换 title_only_mode：仅按标题/元数据匹配，阈值放宽且置信度上限 0.55。")
     if terms.get("no_criteria"):
         limitations.append("未识别到研究问题或纳入标准，未执行自动相关性判定；全部记录进入 pending，需人工补充标准。")
+    if criteria_conflicts:
+        limitations.append("纳入与排除条款共享词项（%s）：按硬性排除优先处理，并在 uncertainty 中提示人工确认标准冲突。" % ", ".join(c["term"] for c in criteria_conflicts[:5]))
     if records and not keep_rows:
         limitations.append("本次运行没有任何记录通过纳入判定，ranking 为空；请检查研究问题与标准解析是否正确。")
     data_access = {
@@ -3091,8 +3286,10 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
     ranking_entries = []
     for r in keep_rows:
         ranking_entries.append({
-            "rank": r["rank"], "tie_group": r["tie_group"], "id": r["id"], "decision": r["decision"],
+            "rank": r["rank"], "tie_group": r["tie_group"], "id": r["id"], "record_id": r["id"],
+            "decision": r["decision"],
             "label": r["label"], "score": r["score"], "confidence": r["confidence"],
+            "rationale": r.get("rationale") or "",
             "title": r["title"], "year": r["year"], "venue": r["venue"], "doi": r["doi"],
             "authors": r["authors"], "type": r["type"],
             "url": r.get("url") or "", "source": r.get("source") or "", "query": r.get("query") or "",
@@ -3106,14 +3303,16 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
         })
 
     pending_entries = [{
-        "review_priority": r["review_priority"], "id": r["id"], "score": r["score"],
+        "review_priority": r["review_priority"], "id": r["id"], "record_id": r["id"],
+        "score": r["score"], "rationale": r.get("rationale") or "",
         "confidence": r["confidence"], "title": r["title"], "year": r["year"], "doi": r["doi"],
         "url": r.get("url") or "", "source": r.get("source") or "", "query": r.get("query") or "",
         "reasons": r["reasons"], "flags": r["flags"], "missing_fields": r["missing_fields"],
         "opinions": r["opinions"], "evidence": r["evidence"][:3],
     } for r in pending_rows]
     excluded_entries = [{
-        "id": r["id"], "score": r["score"], "title": r["title"], "year": r["year"], "doi": r["doi"],
+        "id": r["id"], "record_id": r["id"], "score": r["score"], "rationale": r.get("rationale") or "",
+        "title": r["title"], "year": r["year"], "doi": r["doi"],
         "url": r.get("url") or "", "source": r.get("source") or "", "query": r.get("query") or "",
         "reasons": r["reasons"], "flags": r["flags"], "exclusion_hits": r["exclusion_hits"],
     } for r in excluded_rows]
@@ -3157,6 +3356,8 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
         "skill_version": VERSION,
         "case_id": case_id,
         "research_question": question,
+        "time_range": {"start": terms["time_range"][0], "end": terms["time_range"][1],
+                       "sources": terms["time_sources"]},
         "status": status,
         "status_detail": status_detail,
         "pipeline_completed": True,
@@ -3168,6 +3369,7 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
         "ranking": ranking_entries,
         "pending": pending_entries,
         "excluded": excluded_entries,
+        "human_review_ids": human_review_ids,
         "merged_duplicates": [{
             "id": a["id"], "merged_into": a["merged_into"], "duplicate_relation": a["duplicate_relation"],
             "title": a["title"], "year": a["year"], "doi": a["doi"], "venue": a["venue"],

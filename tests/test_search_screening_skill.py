@@ -6,6 +6,7 @@ Run from the repository root:
 from __future__ import annotations
 
 import copy
+import csv
 import json
 import os
 import re
@@ -24,6 +25,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 import ss_core as core  # noqa: E402
 import ss_verify as verify_mod  # noqa: E402
+import screen as screen_mod  # noqa: E402
 
 
 def run_cli(*args, timeout=120):
@@ -227,6 +229,9 @@ class SearchScreeningSkillTest(unittest.TestCase):
             "references/rules.md", "references/contract.md",
             "scripts/ss_core.py", "scripts/ss_verify.py", "scripts/screen.py",
             "assets/demo_case.json", "assets/demo_gold.json",
+            "assets/minimal_case.json", "assets/minimal_result_example.json",
+            "assets/review_template.csv",
+            "references/annotation_guide.md", "references/changelog.md",
         ]
         for rel in expected:
             self.assertTrue((SKILL / rel).is_file(), rel)
@@ -1282,6 +1287,245 @@ class SearchScreeningSkillTest(unittest.TestCase):
         self.assertTrue(report["ok"], report["errors"])
         self.assertEqual(example["top_k_ids"], ["M1"])
         self.assertEqual(example["summary"]["merged_duplicates"], 1)
+
+
+    # ---- round4: bullet criteria, criteria conflict, nested contract, worksheet, ablation ----
+
+    def test_task_markdown_bullet_lists_and_prose_criteria(self):
+        folder = self.tmp / "task-bullets"
+        folder.mkdir()
+        animal = {"id": "B", "title": "Digital cognitive behavioral therapy for chronic insomnia in mice: an animal model experiment",
+                  "abstract": ABS_ANIMAL, "year": 2021, "venue": "Animal Sleep", "doi": "10.1000/b",
+                  "authors": ["Eve Tan"], "type": "journal article"}
+        off = {"id": "G", "title": "Digital reminders for hypertension control in older adults: a randomized controlled trial",
+               "abstract": ABS_OFF, "year": 2020, "venue": "Cardiology", "doi": "10.1000/g",
+               "authors": ["Grace Li"], "type": "journal article"}
+        case_path = write_json(folder, "case.json", {"case_id": "task-bullets", "candidates": [dict(REC_A), animal, off]})
+        (folder / "task.md").write_text(
+            "# Screening task\n\nResearch question: " + Q + "\n\n"
+            "## Inclusion criteria\n- adults with chronic insomnia\n- digital cognitive behavioral therapy\n"
+            "- randomized controlled trials\n\n"
+            "## Exclusion criteria\n- animal studies\n- study protocols without results\n\n"
+            "Return the top 1 papers.\n", encoding="utf-8")
+        out_path = self.tmp / "task-bullets-out.json"
+        proc = run_cli("run", case_path, out_path)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(out_path.read_text(encoding="utf-8"))
+        ci = res["criteria_interpretation"]
+        self.assertFalse(ci["criteria_missing"])
+        self.assertEqual(ci["groups_present"], {"topic": True, "population": True, "design": True})
+        self.assertEqual([c["text"] for c in ci["exclusion_clauses"]],
+                         ["animal studies", "study protocols without results"])
+        self.assertEqual((res["top_k"], res["top_k_source"], res["top_k_ids"]), (1, "text_hint", ["A"]))
+        got = {r["id"]: (r["label"], r["decision"]) for r in res["screened_records"]}
+        self.assertEqual(got, {"A": ("core", "keep"), "B": ("excluded", "exclude"), "G": ("excluded", "exclude")})
+        vproc = run_cli("verify", case_path, out_path)
+        self.assertEqual(vproc.returncode, 0, vproc.stdout)
+        self.assertTrue(json.loads(vproc.stdout)["ok"])
+
+        prose_md = ("Research question: " + Q + "\n"
+                    "Adults were eligible if they had chronic insomnia and received digital cognitive behavioral therapy "
+                    "in randomized controlled trials.\n"
+                    "Records were excluded if they were animal studies.\n")
+        prose_case = {"case_id": "task-prose", "candidates": [dict(REC_A), animal], "_external_task_text": prose_md}
+        prose = core.run_pipeline(prose_case)
+        self.assertFalse(prose["criteria_interpretation"]["criteria_missing"])
+        self.assertTrue(any("animal studies" in c["text"] for c in prose["criteria_interpretation"]["exclusion_clauses"]))
+        self.assertEqual({r["id"]: r["label"] for r in prose["screened_records"]}, {"A": "core", "B": "excluded"})
+        self.assertTrue(verify_mod.verify_result(prose_case, prose)["ok"])
+
+    def test_criteria_conflict_flags_and_hard_exclusion_precedence(self):
+        case = {
+            "case_id": "criteria-conflict", "research_question": Q,
+            "include_criteria": ["digital cognitive behavioral therapy for chronic insomnia in adults"],
+            "exclude_criteria": ["digital cognitive behavioral therapy"],
+            "time_range": "2015-2025", "candidates": [dict(REC_A)],
+        }
+        res = core.run_pipeline(case)
+        ci = res["criteria_interpretation"]
+        self.assertIn("digital", [c["term"] for c in ci["criteria_conflicts"]])
+        self.assertFalse(ci["criteria_missing"])
+        self.assertTrue(any("exclude clauses" in w for w in res["warnings"]))
+        self.assertTrue(any(u.get("issue") == "criteria_conflict" for u in res["uncertainty"]["items"]))
+        self.assertTrue(any("共享词项" in x for x in res["limitations"]))
+        self.assertEqual(res["uncertainty"]["level"], "medium")
+        self.assertEqual(res["status"], "partial")
+        row = res["screened_records"][0]
+        self.assertEqual((row["label"], row["decision"]), ("excluded", "exclude"))
+        self.assertEqual([x["rule"] for x in row["reasons"]], ["EX1"])
+        self.assertTrue(verify_mod.verify_result(case, res)["ok"])
+        clean = core.run_pipeline({"case_id": "no-conflict", "research_question": Q, "include_criteria": INC,
+                                   "exclude_criteria": EXC, "time_range": "2015-2025", "candidates": [dict(REC_A)]})
+        self.assertEqual(clean["criteria_interpretation"]["criteria_conflicts"], [])
+        self.assertEqual(clean["status"], "complete")
+
+    def test_entry_record_id_rationale_and_top_level_time_fields(self):
+        res = self.result
+        self.assertEqual(res["time_range"]["start"], 2015)
+        self.assertEqual(res["time_range"]["end"], 2025)
+        self.assertTrue(res["time_range"]["sources"])
+        self.assertEqual(res["human_review_ids"], [r["id"] for r in res["pending"]])
+        self.assertEqual(res["human_review_ids"], res["handoff"]["human_review_ids"])
+        for key in ("top_k_entries", "ranking", "pending", "excluded"):
+            self.assertTrue(res[key], key)
+            for entry in res[key]:
+                self.assertEqual(entry["record_id"], entry["id"], key)
+                self.assertIsInstance(entry.get("rationale"), str, key)
+                self.assertTrue(entry["rationale"].strip(), key)
+        self.assertIn("P6", self.by_id["P16"]["rationale"])
+        self.assertIn("[R1]", res["top_k_entries"][0]["rationale"])
+
+    def test_nested_contract_field_aliases_and_missing_report(self):
+        case = {
+            "case_id": "nested-alias", "query": Q, "include_criteria": INC,
+            "exclude_criteria": EXC, "time_range": "2015-2025",
+            "candidates": [dict(REC_A)],
+            "output_contract": {
+                "ranking": {"fields": ["rank", "id", "rationale", "relevance_score", "tier"]},
+                "candidates": {"fields": ["record_id", "rationale", "reason_codes", "why"]},
+            },
+        }
+        result = core.run_pipeline(case)
+        check = result["output_contract_check"]
+        self.assertEqual(check["missing_from_result"], [])
+        self.assertEqual(check["nested_checks"]["ranking"], {"checked": True, "missing": []})
+        self.assertEqual(check["nested_checks"]["candidates"], {"checked": True, "missing": []})
+        top = result["ranking"][0]
+        self.assertEqual(top["relevance_score"], top["score"])
+        self.assertEqual(top["tier"], top["label"])
+        self.assertIn("[R1]", top["rationale"])
+        row = result["screened_records"][0]
+        self.assertEqual(row["record_id"], "A")
+        self.assertEqual(row["reason_codes"], ["R1"])
+        self.assertEqual(row["why"], row["rationale"])
+        added = {(a["field"], a["source"]) for a in check["aliased_fields"]}
+        self.assertIn(("ranking[].relevance_score", "ranking[].score"), added)
+        self.assertIn(("ranking[].tier", "ranking[].label"), added)
+        self.assertIn(("candidates[].reason_codes", "candidates[].reasons"), added)
+        self.assertEqual(result["status"], "complete")
+        self.assertTrue(verify_mod.verify_result(case, result)["ok"])
+
+        bad = copy.deepcopy(case)
+        bad["case_id"] = "nested-missing"
+        bad["output_contract"] = {"ranking": {"fields": ["rank", "id", "nonexistent_metric"]}}
+        res2 = core.run_pipeline(bad)
+        chk2 = res2["output_contract_check"]
+        self.assertEqual(chk2["nested_checks"]["ranking"], {"checked": True, "missing": ["nonexistent_metric"]})
+        self.assertEqual(chk2["missing_from_result"], ["ranking[].nonexistent_metric"])
+        self.assertEqual(res2["status"], "partial")
+        rep2 = verify_mod.verify_result(bad, res2)
+        self.assertFalse(rep2["ok"])
+        self.assertTrue(any("output_contract_fields_present" in e and "nonexistent_metric" in e for e in rep2["errors"]))
+        filled = copy.deepcopy(res2)
+        for entry in filled["ranking"]:
+            entry["nonexistent_metric"] = 0
+        filled["status"] = "complete"
+        self.assertTrue(verify_mod.verify_result(bad, filled)["ok"])
+
+    def test_cli_default_paths_and_worksheet_export(self):
+        self.assertEqual(screen_mod.DEFAULT_CASE, "/input/case.json")
+        self.assertEqual(screen_mod.DEFAULT_RESULT, "/app/output/result.json")
+        self.assertEqual(screen_mod.DEFAULT_DEMO_OUT, "/app/work/ss-demo")
+        self.assertEqual(screen_mod.DEFAULT_WORKSHEET, "/app/work/review_worksheet.csv")
+        p = screen_mod.build_parser()
+        ns = p.parse_args(["run"])
+        self.assertEqual((ns.cmd, ns.case, ns.out, ns.top_k, ns.task_md),
+                         ("run", "/input/case.json", "/app/output/result.json", None, None))
+        self.assertEqual(p.parse_args(["inspect"]).case, "/input/case.json")
+        ns_v = p.parse_args(["verify"])
+        self.assertEqual((ns_v.case, ns_v.result), ("/input/case.json", "/app/output/result.json"))
+        ns_w = p.parse_args(["worksheet"])
+        self.assertEqual((ns_w.result, ns_w.out), ("/app/output/result.json", "/app/work/review_worksheet.csv"))
+        self.assertEqual(p.parse_args(["demo"]).out, "/app/work/ss-demo")
+
+        ws_path = self.tmp / "worksheet.csv"
+        proc = run_cli("worksheet", self.result_path, ws_path)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        info = json.loads(proc.stdout)
+        self.assertTrue(info["ok"])
+        self.assertEqual(info["columns"], screen_mod.WORKSHEET_COLUMNS)
+        self.assertEqual(info["rows"], 23)
+        self.assertEqual(info["queues"], {"suggested_keep": 12, "human_review": 4, "suggested_exclude": 7})
+        with ws_path.open(encoding="utf-8", newline="") as fh:
+            reader = csv.DictReader(fh)
+            self.assertEqual(reader.fieldnames, screen_mod.WORKSHEET_COLUMNS)
+            rows = list(reader)
+        self.assertEqual(len(rows), 23)
+        by_id = {r["record_id"]: r for r in rows}
+        self.assertEqual(by_id["P01"]["queue"], "suggested_keep")
+        self.assertEqual(by_id["P01"]["priority"], "1")
+        self.assertIn("R1", by_id["P01"]["reason_codes"])
+        self.assertTrue(by_id["P01"]["rationale"])
+        self.assertTrue(by_id["P01"]["evidence_locators"])
+        self.assertEqual(by_id["P16"]["queue"], "human_review")
+        self.assertIn("P6", by_id["P16"]["reason_codes"])
+        self.assertEqual(by_id["P16"]["human_decision"], "")
+        self.assertEqual(by_id["P16"]["human_notes"], "")
+        self.assertEqual(by_id["P11"]["queue"], "suggested_exclude")
+        self.assertIn("EX2", by_id["P11"]["reason_codes"])
+        with (ASSETS / "review_template.csv").open(encoding="utf-8", newline="") as fh:
+            self.assertEqual(next(csv.reader(fh)), screen_mod.WORKSHEET_COLUMNS)
+        missing = run_cli("worksheet", self.tmp / "absent.json", self.tmp / "x.csv")
+        self.assertEqual(missing.returncode, 2)
+        self.assertFalse(json.loads(missing.stdout)["ok"])
+        bad_json = self.tmp / "bad-result.json"
+        bad_json.write_text("{not json", encoding="utf-8")
+        broken = run_cli("worksheet", bad_json, self.tmp / "y.csv")
+        self.assertEqual(broken.returncode, 2)
+        self.assertFalse(json.loads(broken.stdout)["ok"])
+
+    def test_demo_ablation_variants_and_json(self):
+        ablation_path = self.demo_dir / "ablation.json"
+        self.assertTrue(ablation_path.is_file())
+        ablation = json.loads(ablation_path.read_text(encoding="utf-8"))
+        self.assertTrue(ablation["synthetic"])
+        self.assertIn("SYNTHETIC", ablation["note"])
+        self.assertEqual(ablation["k"], self.gold["k"])
+        self.assertEqual(len(ablation["metrics_tracked"]), 12)
+        full = ablation["full_skill"]
+        self.assertEqual(full["decision_accuracy"], self.comparison["skill_metrics"]["decision_accuracy"])
+        self.assertEqual(full["duplicates_resolved"], 1.0)
+        self.assertEqual(full["conflicts_escalated"], 1.0)
+        names = [v["name"] for v in ablation["variants"]]
+        self.assertEqual(names, ["no_fixture_opinions", "no_deduplication", "no_exclusion_clauses",
+                                 "no_time_range", "title_only_stress"])
+        variants = {v["name"]: v for v in ablation["variants"]}
+        for v in variants.values():
+            self.assertTrue(set(ablation["metrics_tracked"]).issubset(v["metrics"].keys()), v["name"])
+            self.assertTrue(v["change"] and v["feature"], v["name"])
+        no_fix = variants["no_fixture_opinions"]
+        self.assertEqual(no_fix["metrics"]["conflicts_escalated"], 0.0)
+        self.assertEqual(no_fix["delta_full_minus_variant"]["conflicts_escalated"], 1.0)
+        self.assertLess(no_fix["metrics"]["decision_accuracy"], 1.0)
+        no_dedup = variants["no_deduplication"]
+        self.assertEqual(no_dedup["summary"]["merged_duplicates"], 0)
+        self.assertEqual(no_dedup["metrics"]["duplicates_resolved"], 0.0)
+        self.assertEqual(no_dedup["delta_full_minus_variant"]["duplicates_resolved"], 1.0)
+        no_exc = variants["no_exclusion_clauses"]
+        self.assertLess(no_exc["summary"]["excluded"], self.result["summary"]["excluded"])
+        self.assertLess(no_exc["metrics"]["decision_accuracy"], 1.0)
+        no_time = variants["no_time_range"]
+        self.assertLess(no_time["summary"]["excluded"], self.result["summary"]["excluded"])
+        self.assertLess(no_time["metrics"]["decision_accuracy"], 1.0)
+        title_only = variants["title_only_stress"]
+        self.assertGreater(title_only["summary"]["missing_abstract"], self.result["summary"]["missing_abstract"])
+        self.assertLess(title_only["metrics"]["decision_accuracy"], 1.0)
+
+    def test_round4_docs_and_resources_linked(self):
+        for rel in ("references/annotation_guide.md", "references/changelog.md", "assets/review_template.csv"):
+            self.assertTrue((SKILL / rel).is_file(), rel)
+        skill_md = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        for needle in ("worksheet", "ablation.json", "annotation_guide.md", "changelog.md", "review_template.csv"):
+            self.assertIn(needle, skill_md)
+        sub = (SKILL / "SUBMISSION.md").read_text(encoding="utf-8")
+        for needle in ("worksheet", "ablation.json", "annotation_guide.md", "review_template.csv"):
+            self.assertIn(needle, sub)
+        contract = (SKILL / "references" / "contract.md").read_text(encoding="utf-8")
+        for needle in ("worksheet", "rationale", "relevance_score", "human_review_ids"):
+            self.assertIn(needle, contract)
+        rules = (SKILL / "references" / "rules.md").read_text(encoding="utf-8")
+        for needle in ("criteria_conflict", "criteria_section", "rationale"):
+            self.assertIn(needle, rules)
 
 
 if __name__ == "__main__":

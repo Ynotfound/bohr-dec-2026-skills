@@ -995,5 +995,62 @@ class V4PrecisionAndWorkflowTests(unittest.TestCase):
         self.assertTrue(ver['ok'], ver['errors'])
 
 
+class V5GuardBoundaryRegressionTests(unittest.TestCase):
+    def test_consensus_and_future_work_yield_to_contrastive_author_results(self):
+        self.assertIsNone(core.classify_guard(
+            'Future studies are needed to confirm this, but our results demonstrate that alpha causes beta.', 'discussion'))
+        self.assertIsNone(core.classify_guard(
+            'It is well established that smoking causes lung cancer, but our results show that vaping causes cancer too.', 'discussion'))
+        self.assertIsNone(core.classify_guard(
+            'Although future studies are needed, our results show that alpha causes beta.', 'discussion'))
+        self.assertEqual(core.classify_guard(
+            'It is well established that smoking causes lung cancer.', 'introduction')['guard'], 'attributed')
+        self.assertEqual(core.classify_guard(
+            'It is well established that smoking causes lung cancer, but the mechanism remains unclear.', 'introduction')['guard'], 'attributed')
+        self.assertEqual(core.classify_guard(
+            'Future studies should examine whether sleep causes memory loss.', 'discussion')['guard'], 'future_work')
+
+    def test_masking_stops_at_contrast_and_author_clauses(self):
+        expected = {
+            'It is well established that smoking causes lung cancer, but our data show that vaping causes cancer.': 'causal',
+            'The role of diet is widely recognized, but our results confirm that sugar causes obesity.': 'certain',
+            'Treatment did not cause remission but stress causes relapse.': 'causal',
+            'These findings do not establish causality and our results show that alpha causes beta.': 'causal',
+            'After adjusting for well-known confounders, alpha was significantly higher than beta.': 'comparative',
+            'Future studies are needed to confirm this, but we found no effect.': 'none',
+            '研究者不能说明因果关系，但我们的结果表明压力导致复发。': 'causal',
+            'It is well established that alpha causes beta.': 'none',
+        }
+        for q, want in expected.items():
+            self.assertEqual(core.strength_of(q)[0], want, q)
+
+    def test_composite_guarded_sentence_still_reports_reasoning_jump(self):
+        text = ('### Abstract\n\nWe examined alpha, beta, gamma and delta in adults.\n\n'
+                '### Methods\n\nA cross-sectional survey of 240 adults measured alpha, beta, gamma and delta.\n\n'
+                '### Results\n\nAlpha and beta were measured (p = 0.03).\n\n'
+                '### Discussion\n\nIt is well established that alpha causes beta, but our data show that gamma causes delta. '
+                'Future studies are needed to confirm this, but our results demonstrate that delta causes alpha.\n\n'
+                '### Conclusion\n\nAlpha and gamma were measured in this survey.\n')
+        case, res, ver = run_payload({'case_id': 'v5-guard-1', 'manuscript': text})
+        r6 = [f for f in res['findings'] if f['rule'] == 'R6']
+        self.assertEqual(len(r6), 2, [(f['rule'], f['quote']) for f in res['findings']])
+        self.assertEqual([g for g in res['guards']
+                          if 'It is well established' in g['quote'] or 'Future studies' in g['quote']], [])
+        self.assertTrue(ver['ok'], ver['errors'])
+
+    def test_r7_reports_comparison_with_table_reference(self):
+        text = ('### Abstract\n\nWe examined alpha and beta in adults.\n\n'
+                '### Methods\n\nA cross-sectional survey of 120 adults measured alpha.\n\n'
+                '### Results\n\nAlpha scores were significantly higher in the exposed group (p = 0.02; Table 2).\n\n'
+                '### Discussion\n\nAlpha may be associated with beta.\n\n'
+                '### Conclusion\n\nAlpha may be associated with beta.\n')
+        case, res, ver = run_payload({'case_id': 'v5-r7-1', 'manuscript': text})
+        r7 = [f for f in res['findings'] if f['rule'] == 'R7']
+        self.assertEqual(len(r7), 1, [(f['rule'], f['quote']) for f in res['findings']])
+        self.assertIn('Table 2', r7[0]['quote'])
+        self.assertEqual(r7[0]['severity'], 'minor')
+        self.assertTrue(ver['ok'], ver['errors'])
+
+
 if __name__ == '__main__':
     unittest.main()

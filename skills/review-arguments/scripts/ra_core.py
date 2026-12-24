@@ -82,10 +82,7 @@ CITE_REPORT = re.compile(
 # Attribution without an explicit citation mark ("it has been reported that", "an earlier study showed").
 ATTRIB_ONLY = re.compile(
     r'\b(?:it\s+(?:has|have|had|was|were)\s+(?:\w+\s+){0,2}been\b[^.]{0,80}?\b(?:reported|shown|demonstrated|suggested|found|argued|observed|noted|revealed|established)\b'
-    r'|it\s+(?:is|was)\s+(?:also\s+|further\s+|widely\s+|generally\s+|commonly\s+|broadly\s+|long\s+|now\s+)?(?:reported|shown|suggested|noted|believed|thought|established|known|recognized|recognised|accepted|acknowledged|documented)\b'
-    r'|it\s+has\s+(?:long\s+|now\s+|widely\s+|generally\s+|also\s+)?been\s+(?:established|known|recognized|recognised|accepted|documented|acknowledged|shown|demonstrated|suggested|reported)\s+that\b'
-    r'|\bwell[-\s](?:established|known|recognized|recognised|accepted|documented|acknowledged)\b'
-    r'|\b(?:is|are)\s+(?:widely|generally|commonly|broadly|universally|increasingly)\s+(?:recognized|recognised|accepted|acknowledged|established|known|documented|believed|thought|considered)\b'
+    r'|it\s+(?:is|was)\s+(?:also\s+|further\s+|widely\s+|generally\s+)?(?:reported|shown|suggested|noted|believed|thought)\b'
     r'|(?:previous|prior|earlier|recent)\s+(?:studies|study|work|research|reports?|literature)\b[^.]{0,80}?\b(?:reported|shown|showed|demonstrated|suggested|found|argued|observed|noted|revealed|established|used|employed)\b'
     r'|others\s+have\b[^.]{0,60}?\b(?:shown|reported|demonstrated|suggested|found|argued|observed|noted)\b'
     r'|studies\s+have\s+(?:shown|reported|demonstrated|suggested|found)\b'
@@ -93,7 +90,36 @@ ATTRIB_ONLY = re.compile(
     r'|preclinical\s+(?:data|studies|work)\b[^.]{0,60}?\b(?:shown|showed|reported|demonstrated|suggested|found)\b'
     r'|research\s+(?:has|have)\s+(?:shown|demonstrated|reported|suggested|found)\b'
     r'|(?:was|were|has\s+been|have\s+been)\s+(?:reported|shown|demonstrated|suggested|found)\s+to\b'
-    r'|已有研究|先前研究|既往研究|研究者(?:发现|指出|认为|报告)|据报道|众所周知|(?:人们)?公认)', re.I)
+    r'|已有研究|先前研究|既往研究|研究者(?:发现|指出|认为|报告)|据报道)', re.I)
+# Consensus/established-knowledge framing; guarded only when the sentence carries no
+# contrastive author-result clause (see own_result_after_contrast).
+CONSENSUS_ATTR = re.compile(
+    r'\b(?:it\s+(?:is|was|has\s+(?:long\s+|now\s+|widely\s+|generally\s+|also\s+)?been)\s+'
+    r'(?:(?:also|further|widely|generally|commonly|broadly|universally|long|now|well)[\s-]+){0,3}'
+    r'(?:established|known|recognized|recognised|accepted|documented|acknowledged|agreed)\b'
+    r'|\b(?:is|are|was|were)\s+(?:a\s+|an\s+)?well[-\s](?:established|known|recognized|recognised|accepted|documented|acknowledged)\b'
+    r'|\b(?:is|are)\s+(?:widely|generally|commonly|broadly|universally|increasingly)\s+'
+    r'(?:recognized|recognised|accepted|acknowledged|established|known|documented|believed|thought|considered)\b'
+    r'|(?:the\s+)?(?:role|importance|value|benefit|benefits|effect|effects|impact|association|link|relationship|contribution)\s+'
+    r'of\s+[^,.;]{1,60}?\s+(?:is|are)\s+(?:well|widely|generally|commonly|broadly|universally|increasingly|now)\s+'
+    r'(?:established|known|recognized|recognised|accepted|acknowledged|documented|supported)\b'
+    r'|\bwell[-\s](?:established|known|recognized|recognised|accepted|documented|acknowledged)\s+'
+    r'(?:causes?|risk\s+factors?|determinants?|predictors?|confounders?|contributors?|markers?|targets?|mechanisms?)\b'
+    r'|众所周知|(?:人们)?公认)', re.I)
+CONTRAST = re.compile(r'\b(?:but|however|nevertheless|nonetheless|yet|whereas|while|although|though)\b', re.I)
+AUTHOR_RESULT = re.compile(
+    r'\b(?:we|our|us)\b[^.;]{0,80}?\b(?:show|shows|showed|shown|demonstrate|demonstrates|demonstrated|find|finds|found|'
+    r'reveal|reveals|revealed|confirm|confirms|confirmed|prove|proves|proved|establish|establishes|established|'
+    r'report|reports|reported|observe|observed|conclude|concludes|concluded|identify|identifies|identified)\b'
+    r'|\b(?:this|the\s+present|the\s+current|these|our)\s+(?:study|analysis|trial|results?|findings?|data)\b'
+    r'[^.;]{0,60}?\b(?:show|shows|showed|demonstrate|demonstrates|demonstrated|find|finds|found|reveal|reveals|revealed|'
+    r'confirm|confirms|confirmed|prove|proves|proved|establish|establishes|established|indicate|indicates|indicated)\b'
+    r'|我们发现|结果表明|结果显示|本研究表明|本研究证实|本研究发现', re.I)
+
+
+def own_result_after_contrast(text):
+    """True when a guarded-looking sentence also states the authors' own result after a contrast."""
+    return bool(CONTRAST.search(text) and AUTHOR_RESULT.search(text))
 # Forward-looking sentences: proposals for future work, not assertions about this study's data.
 FUTURE_WORK = re.compile(
     r'\b(?:future|further|additional|more|larger(?:[-\s]scale)?|longer[-\s]term|upcoming)\s+'
@@ -317,9 +343,6 @@ def classify_guard(text, role):
         m = pat.search(text)
         if m:
             return {'guard': name, 'cue': m.group(0)[:60]}
-    fm = FUTURE_WORK.search(text)
-    if fm:
-        return {'guard': 'future_work', 'cue': fm.group(0)[:60]}
     cm = CITE_MARK.search(text)
     rm = CITE_REPORT.search(text)
     if cm and rm:
@@ -327,14 +350,28 @@ def classify_guard(text, role):
     am = ATTRIB_ONLY.search(text)
     if am:
         return {'guard': 'attributed', 'cue': am.group(0)[:60]}
+    if not own_result_after_contrast(text):
+        km = CONSENSUS_ATTR.search(text)
+        if km:
+            return {'guard': 'attributed', 'cue': km.group(0)[:60]}
+        fm = FUTURE_WORK.search(text)
+        if fm:
+            return {'guard': 'future_work', 'cue': fm.group(0)[:60]}
     return None
 
 
 # Spans whose wording looks like certainty/causation but does not assert this study's claim:
 # evidential pointers (Figure/Table, "as shown in"), idioms ("prove useful", "cause of death"),
-# interrogative "whether" clauses and explicit denials of evidence or causation.
+# interrogative "whether" clauses, consensus/attribution clauses and explicit denials of evidence or causation.
+# Spans stop at commas/semicolons/periods, contrastive conjunctions and new author-result clauses, so a real
+# claim after a contrast ("... not cause X, but Y causes Z" / "... and our results demonstrate ...") is kept.
+_SEG = (r'(?:(?!\b(?:but|however|yet|whereas|while|although|though)\b'
+        r'|\band\s+(?:we|our|us|found|showed|shows?|observed|revealed|confirmed|reported|'
+        r'the\s+(?:results?|findings?|data)|these\s+(?:results?|findings?)))[^,.;])*')
+_ZSEG = r'(?:(?!但|然而|不过|却)[^。；])*'
+FUTURE_WORK_SPAN = re.compile(r'(?:' + FUTURE_WORK.pattern + r')' + _SEG, re.I)
 NON_ASSERTION = [re.compile(p, re.I) for p in (
-    r'\bas\s+(?:shown|demonstrated|illustrated|evidenced|indicated|confirmed|suggested|reported|described|detailed|discussed|noted|seen|depicted|presented|summari[sz]ed|outlined)\s+(?:in|by)\b[^,.;]*',
+    r'\bas\s+(?:shown|demonstrated|illustrated|evidenced|indicated|confirmed|suggested|reported|described|detailed|discussed|noted|seen|depicted|presented|summari[sz]ed|outlined)\s+(?:in|by)\b' + _SEG,
     r'\b(?:figures?|figs?\.?|tables?|图|表)\s*S?\d+[A-Za-z]?(?:\s*[A-Za-z])?\s+(?:shows?|showed|shown|demonstrates?|demonstrated|illustrates?|illustrated|reveals?|revealed|presents?|presented|summari[sz]es?|summari[sz]ed|depicts?|depicted|indicates?|indicated|confirms?|confirmed|suggests?|suggested)\b',
     r'\bproof[-\s]of[-\s](?:concept|principle|mechanism)\b',
     r'\b(?:may|might|could|can|will|would|to)\s+prove\s+(?:to\s+be\s+)?(?:useful|valuable|effective|beneficial|important|helpful|promising|superior|successful|safe|feasible)\b',
@@ -342,23 +379,35 @@ NON_ASSERTION = [re.compile(p, re.I) for p in (
     r'\b(?:the\s+)?(?:leading\s+|major\s+|primary\s+|main\s+|common\s+|underlying\s+)?causes?\s+of\s+(?:death|mortality|morbidity|disability|hospitali[sz]ation|injury|disease\s+burden)\b',
     r'\b(?:the|our|these|such|its|their|my)\s+results?\s+in\b',
     r'\bresults?\s+in\s+(?:Table|Fig(?:ure)?s?\.?)\b',
-    r'\b(?:whether|if)\b[^,.;]*',
-    r'\bno\s+(?:clear\s+|direct\s+|strong\s+|conclusive\s+|convincing\s+|significant\s+)?evidence\s+(?:that|for|of)\b[^,.;]*',
-    r'\b(?:cannot|can\s+not|could\s+not|unable\s+to)\s+(?:rule\s+out|prove|confirm|establish|demonstrate|determine|exclude|verify|infer)\b[^,.;]*',
-    r'\bnot\s+(?:a\s+)?proof\b[^,.;]*',
-    r'\bnot\s+necessarily\b[^,.;]*',
-    r'\bnot\s+(?:always|uniquely|by\s+itself|sufficient\s+to|in\s+itself)\b[^,.;]*',
-    r'\b(?:does|do|did|can|could|will|would|may|might|is|are|was|were|has|have|had)\s+not\s+(?:always\s+|directly\s+|necessarily\s+|by\s+itself\s+|in\s+itself\s+|alone\s+)?(?:cause|lead\s+to|result\s+in|drive|increase|decrease|reduce|raise|lower|affect|impact|explain|predict|determine|contribute\s+to|imply|indicate|mean|suggest|show|prove|confirm|establish|demonstrate|guarantee|depend\s+on)\b[^,.;]*',
-    r"\b(?:doesn't|don't|didn't|won't|wouldn't|can't|cannot|couldn't|isn't|aren't|wasn't|weren't|hasn't|haven't|hadn't)\s+(?:always\s+|directly\s+|necessarily\s+|by\s+itself\s+|alone\s+)?(?:cause|lead\s+to|result\s+in|drive|increase|decrease|reduce|raise|lower|affect|impact|explain|predict|determine|contribute\s+to|imply|indicate|mean|suggest|show|prove|confirm|establish|demonstrate|guarantee)\b[^,.;]*",
-    r'\b(?:cannot|can\s+not|could\s+not|unable\s+to|not\s+able\s+to)\s+(?:establish|infer|determine|conclude|demonstrate|prove)\s+(?:a\s+)?caus(?:e|al|ality)\b[^,.;]*',
-    r'\bcausal\s+(?:relationship|association|link|effect|inference|direction|role)\s+(?:cannot|can\s+not|could\s+not|should\s+not)\s+be\s+(?:established|inferred|determined|drawn|made|assessed|ruled\s+out|assumed)\b[^,.;]*',
-    r'\bnot\s+causal(?:ly)?\b[^,.;]*',
-    r'\b(?:is|are|was|were)\s+not\s+(?:due\s+to|because\s+of|caused\s+by|attributable\s+to|the\s+cause)\b[^,.;]*',
-    r'(?:并不能|不能|无法|不可|难以|尚不能|不足以)(?:说明|表明|证明|证实|推断|确定|得出|判断|区分|排除)[^。；]*',
-    r'(?:并非|并非是|不等同于|不等于|不代表|未必|不一定|并不必然|不必然)(?:导致|引起|造成|表明|说明|意味着|是因果|存在因果)[^。；]*',
-    r'(?:没有|无)(?:足够)?(?:的)?证据(?:表明|显示|证明|支持)?[^。；]*',
-    r'未见(?:明显)?(?:因果|证据)[^。；]*',
-    r'(?:相关|关联|相关性)[^。；]{0,10}(?:不等于|并非|不代表|不能说明)[^。；]*',
+    r'\b(?:whether|if)\b' + _SEG,
+    r'\bno\s+(?:clear\s+|direct\s+|strong\s+|conclusive\s+|convincing\s+|significant\s+)?evidence\s+(?:that|for|of)\b' + _SEG,
+    r'\b(?:cannot|can\s+not|could\s+not|unable\s+to)\s+(?:rule\s+out|prove|confirm|establish|demonstrate|determine|exclude|verify|infer)\b' + _SEG,
+    r'\bnot\s+(?:a\s+)?proof\b' + _SEG,
+    r'\bnot\s+necessarily\b' + _SEG,
+    r'\bnot\s+(?:always|uniquely|by\s+itself|sufficient\s+to|in\s+itself)\b' + _SEG,
+    r'\b(?:does|do|did|can|could|will|would|may|might|is|are|was|were|has|have|had)\s+not\s+(?:always\s+|directly\s+|necessarily\s+|by\s+itself\s+|in\s+itself\s+|alone\s+)?(?:cause|lead\s+to|result\s+in|drive|increase|decrease|reduce|raise|lower|affect|impact|explain|predict|determine|contribute\s+to|imply|indicate|mean|suggest|show|prove|confirm|establish|demonstrate|guarantee|depend\s+on)\b' + _SEG,
+    r"\b(?:doesn't|don't|didn't|won't|wouldn't|can't|cannot|couldn't|isn't|aren't|wasn't|weren't|hasn't|haven't|hadn't)\s+(?:always\s+|directly\s+|necessarily\s+|by\s+itself\s+|alone\s+)?(?:cause|lead\s+to|result\s+in|drive|increase|decrease|reduce|raise|lower|affect|impact|explain|predict|determine|contribute\s+to|imply|indicate|mean|suggest|show|prove|confirm|establish|demonstrate|guarantee)\b" + _SEG,
+    r'\b(?:cannot|can\s+not|could\s+not|unable\s+to|not\s+able\s+to)\s+(?:establish|infer|determine|conclude|demonstrate|prove)\s+(?:a\s+)?caus(?:e|al|ality)\b' + _SEG,
+    r'\bcausal\s+(?:relationship|association|link|effect|inference|direction|role)\s+(?:cannot|can\s+not|could\s+not|should\s+not)\s+be\s+(?:established|inferred|determined|drawn|made|assessed|ruled\s+out|assumed)\b' + _SEG,
+    r'\bnot\s+causal(?:ly)?\b' + _SEG,
+    r'\b(?:is|are|was|were)\s+not\s+(?:due\s+to|because\s+of|caused\s+by|attributable\s+to|the\s+cause)\b' + _SEG,
+    r'(?:并不能|不能|无法|不可|难以|尚不能|不足以)(?:说明|表明|证明|证实|推断|确定|得出|判断|区分|排除)' + _ZSEG,
+    r'(?:并非|并非是|不等同于|不等于|不代表|未必|不一定|并不必然|不必然)(?:导致|引起|造成|表明|说明|意味着|是因果|存在因果)' + _ZSEG,
+    r'(?:没有|无)(?:足够)?(?:的)?证据(?:表明|显示|证明|支持)?' + _ZSEG,
+    r'未见(?:明显)?(?:因果|证据)' + _ZSEG,
+    r'(?:相关|关联|相关性)(?:(?!但|然而|不过|却)[^。；]){0,10}(?:不等于|并非|不代表|不能说明)' + _ZSEG,
+    r'(?:\bit\s+(?:is|was|has\s+(?:long\s+|now\s+|widely\s+|generally\s+|also\s+)?been)\s+'
+    r'(?:(?:also|further|widely|generally|commonly|broadly|universally|long|now|well)[\s-]+){0,3}'
+    r'(?:established|known|recognized|recognised|accepted|documented|acknowledged|agreed)\b'
+    r'|\b(?:is|are|was|were)\s+(?:a\s+|an\s+)?well[-\s](?:established|known|recognized|recognised|accepted|documented|acknowledged)\b'
+    r'|\b(?:is|are)\s+(?:widely|generally|commonly|broadly|universally|increasingly)\s+'
+    r'(?:recognized|recognised|accepted|acknowledged|established|known|documented|believed|thought|considered)\b)' + _SEG,
+    r'(?:\b(?:the\s+)?(?:role|importance|value|benefit|benefits|effect|effects|impact|association|link|relationship|contribution)\s+'
+    r'of\s+[^,.;]{1,60}?\s+(?:is|are)\s+(?:well|widely|generally|commonly|broadly|universally|increasingly|now)\s+'
+    r'(?:established|known|recognized|recognised|accepted|acknowledged|documented|supported)\b)' + _SEG,
+    r'\bwell[-\s](?:established|known|recognized|recognised|accepted|documented|acknowledged)\s+'
+    r'(?:causes?|risk\s+factors?|determinants?|predictors?|confounders?|contributors?|markers?|targets?|mechanisms?)\b',
+    r'(?:众所周知|(?:人们)?公认)' + _ZSEG,
 )]
 
 
@@ -367,6 +416,7 @@ def assertion_text(text):
     out = text
     for pat in NON_ASSERTION:
         out = pat.sub(' ', out)
+    out = FUTURE_WORK_SPAN.sub(' ', out)
     return out
 
 

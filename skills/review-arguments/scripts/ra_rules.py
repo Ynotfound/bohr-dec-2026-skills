@@ -354,7 +354,7 @@ def rule_r4(parsed):
         if role not in ('abstract', 'methods', 'results', 'conclusion'):
             continue
         g = s.get('guard')
-        if g in ('hypothesis', 'counterfactual', 'limitation') or (g == 'control' and role == 'methods'):
+        if g in ('hypothesis', 'counterfactual', 'limitation', 'future_work') or (g == 'control' and role == 'methods'):
             continue
         for v in _cohort_vals_in(s['quote']):
             role_vals.setdefault(role, set()).add(v)
@@ -466,18 +466,12 @@ def rule_r6(parsed, design, design_cues, skip_ids):
     return out
 
 
-FIG_TAB = re.compile(
-    r'\b(?:Fig(?:ure)?s?\.?|Tables?)\s*S?\d|\bSupplementary\s+(?:Fig(?:ure)?s?|Tables?)\b|图\s*\d|表\s*\d', re.I)
-
-
 def rule_r7(parsed, has_control):
     out = []
     for c in parsed['claims']:
         s = c['sentence']
         q = c['quote']
         if s['section'] not in ('abstract', 'introduction', 'results', 'discussion', 'conclusion'):
-            continue
-        if FIG_TAB.search(q):
             continue
         comp = sorted(set(m.group(0).lower() for m in core.STRENGTH['comparative'].finditer(core.assertion_text(q))))
         if not comp:

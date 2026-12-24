@@ -710,7 +710,7 @@ class LibraryClassifyTests(unittest.TestCase):
             cp = write_case(root, case)
             out = Path(td) / 'out'
             res = apply_ok(self, cp, out)
-            self.assertEqual(res['skill'], {'name': 'library-classify', 'version': '1.2.0'})
+            self.assertEqual(res['skill'], {'name': 'library-classify', 'version': '1.3.0'})
             self.assertEqual(res['input']['discovery_mode'], 'library_dir')
             self.assertEqual(res['summary']['input_files'], 3)
             self.assertEqual(res['summary']['duplicates'], 1)
@@ -859,7 +859,7 @@ class LibraryClassifyTests(unittest.TestCase):
             self.assertEqual(res['contract_coverage']['files'], 'aliased_from:library')
             rep = json.loads(report_p.read_text('utf-8'))
             self.assertTrue(rep['ok'])
-            self.assertEqual(rep['summary']['checks'], 21)
+            self.assertEqual(rep['summary']['checks'], 23)
             self.assertEqual(rep['summary']['failed_checks'], 0)
             f1 = td / 'fail1' / 'result.json'
             cp_fail = run_cli('run', '--case', td / 'nope.json', '--outdir', td / 'w2', '--result', f1, '--report', td / 'fail1' / 'report.json')
@@ -1141,7 +1141,7 @@ class LibraryClassifyTests(unittest.TestCase):
             self.assertIn('duplicate', q2['matched_terms'])
             cov = res['contract_coverage']
             self.assertEqual(cov['document_inventory'], 'heuristic_alias_from:inventory')
-            self.assertEqual(cov['search_answers'], 'heuristic_alias_from:query_results')
+            self.assertEqual(cov['search_answers'], 'aliased_from:query_results')
             self.assertEqual(cov['version_relationships'], 'heuristic_alias_from:versions')
             self.assertEqual(cov['recovery_history'], 'heuristic_alias_from:recovery_log')
             self.assertEqual(res['document_inventory'], res['inventory'])
@@ -1196,7 +1196,116 @@ class LibraryClassifyTests(unittest.TestCase):
             self.assertIn('perovskite', item['metadata']['abstract'] if item['metadata'].get('abstract') else 'Luminescence of perovskite films')
             rep = json.loads(report_p.read_text('utf-8'))
             self.assertTrue(rep['ok'])
-            vp = run_cli('verify', cp, outdir)
+    def test_27_pdf_cmap_list_case_workorder_aliases_queries_and_derived_files(self):
+        import zlib
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            head = 'Title: Graph Network Catalysis Study'
+            bf = []
+            codes = []
+            for i, ch in enumerate(head):
+                code = 0x0100 + i
+                bf.append('<%04X> <%04X>' % (code, ord(ch)))
+                codes.append('%04X' % code)
+            cmap = ('/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n'
+                    '1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n'
+                    + str(len(bf)) + ' beginbfchar\n' + '\n'.join(bf) + '\nendbfchar\n'
+                    '1 beginbfrange\n<0001> <0004> <0041>\nendbfrange\n'
+                    'endcmap\nend end\n').encode('ascii')
+            content = ('BT /F1 12 Tf <' + ('0001000200030004' * 8) + '> Tj 0 -14 Td <'
+                       + ''.join(codes) + '> Tj ET').encode('ascii')
+            pdf = (b'%PDF-1.5\n'
+                   b'1 0 obj\n<< /Filter /FlateDecode >>\nstream\n' + zlib.compress(cmap) + b'\nendstream\nendobj\n'
+                   b'2 0 obj\n<< /Filter /FlateDecode >>\nstream\n' + zlib.compress(content) + b'\nendstream\nendobj\n%%EOF\n')
+            lroot = td / 'listcase'
+            write_case(lroot, ['papers/scan-cid.pdf', 'notes.txt'],
+                       {'papers/scan-cid.pdf': pdf, 'notes.txt': 'Reading note without fields.\n'})
+            lout = td / 'listwork' / 'library'
+            lres_p = td / 'listfinal' / 'result.json'
+            lrep_p = td / 'listwork' / 'verify-report.json'
+            cp = run_cli('run', '--case', lroot / 'case.json', '--outdir', lout, '--result', lres_p, '--report', lrep_p, '--rules', SKILL_DIR / 'assets' / 'example_rules.json')
+            self.assertEqual(cp.returncode, 0, cp.stderr + cp.stdout)
+            stdout = json.loads(cp.stdout)
+            self.assertTrue(stdout['verify_ok'])
+            for name in ('index.json', 'inventory.json', 'versions.json', 'recovery_log.json'):
+                self.assertIn(name, stdout['artifact_files'])
+                self.assertTrue((lout / name).is_file(), name)
+                self.assertEqual((lout / name).read_bytes(), (td / 'listfinal' / name).read_bytes(), name)
+            lres = json.loads(lres_p.read_text('utf-8'))
+            self.assertEqual(lres['case_id'], 'case')
+            litems = by_path(lres)
+            scan = litems['papers/scan-cid.pdf']
+            self.assertEqual(scan['text_source'], 'pdf_stream')
+            self.assertEqual(scan['metadata']['title'], 'Graph Network Catalysis Study')
+            self.assertNotIn('no_text_layer', scan['warnings'])
+            self.assertEqual(scan['aliases'], [])
+            self.assertEqual(lres['topics'].get('catalysis'), [scan['id']])
+            self.assertEqual(lres['topics'].get('general'), [litems['notes.txt']['id']])
+            self.assertIn('catalysis', scan['tags'])
+            self.assertEqual(lres['artifacts']['index_json'], 'index.json')
+            self.assertEqual(lres['artifacts']['recovery_log_json'], 'recovery_log.json')
+            self.assertEqual(json.loads((lout / 'index.json').read_text('utf-8')), lres['index'])
+            self.assertEqual(json.loads((lout / 'inventory.json').read_text('utf-8')), lres['inventory'])
+            self.assertEqual(json.loads((lout / 'versions.json').read_text('utf-8')), lres['versions'])
+            self.assertEqual(json.loads((lout / 'recovery_log.json').read_text('utf-8')), lres['recovery_log'])
+            rroot = td / 'richcase'
+            files = {
+                'preprint-old.txt': 'Title: Quantum Catalysis Networks\nAuthors: Alice Smith\nYear: 2020\nJournal: arXiv\nDOI: 10.1000/q.1\nKeywords: catalysis; quantum\n',
+                'published-new.txt': 'Title: Quantum Catalysis Networks\nAuthors: Alice Smith\nYear: 2022\nJournal: Nature Catalysis\nDOI: 10.1000/q.2\nKeywords: catalysis; quantum\n',
+                'plain.txt': 'Plain reading notes without structured fields.\n',
+            }
+            case = {
+                'case_id': 'R4-1',
+                'files': sorted(files),
+                'administrative_version_notes': ['The older arXiv record of Quantum Catalysis Networks is the preprint version of the published article.'],
+                'metadata': {'preprint-old.txt': {'title': 'Quantum Catalysis Networks'}, 'published-new.txt': {'title': 'Quantum Catalysis Networks'}},
+                'old_names': {'published-new.txt': 'legacy-published-v2.txt'},
+                'workorder': {'instructions': 'Repair the research library and answer the follow-up questions.',
+                              'questions': ['Which item is the preprint version of the quantum catalysis paper?', 'Where is the legacy published file?']},
+                'name_template': '{first_author}_{year}_{short_title}',
+                'dir_template': '{topic}/{kind}',
+                'rules': {'topics': {'catalysis': ['catalysis', 'quantum']}, 'tag_synonyms': {'qcat': 'catalysis'}},
+                'output_contract': {'fields': ['case_id', 'files', 'topic_index', 'renamed_files', 'question_answers', 'organized_library', 'unknown_zzz']},
+            }
+            cp2 = write_case(rroot, case, files)
+            out2 = td / 'richout'
+            res = apply_ok(self, cp2, out2)
+            ritems = by_path(res)
+            pre = ritems['preprint-old.txt']
+            pub = ritems['published-new.txt']
+            plain = ritems['plain.txt']
+            self.assertEqual(pre['status'], 'archived_version')
+            self.assertEqual(pre['related_to'], pub['id'])
+            self.assertEqual(pub['status'], 'canonical')
+            self.assertTrue(any('note_relation' in n for n in pre['entry_notes']))
+            self.assertEqual(pub['aliases'], ['legacy-published-v2.txt'])
+            self.assertIn('alias: legacy-published-v2.txt', pub['entry_notes'])
+            self.assertEqual(res['task_context']['source'], 'case.workorder.instructions')
+            self.assertEqual(res['task_context']['template_hints']['name_template'], '{first_author}_{year}_{short_title}')
+            self.assertEqual(res['task_context']['template_hints']['dir_template'], '{topic}/{kind}')
+            self.assertTrue(pub['organized_path'].startswith('catalysis/article/smith_2022_'), pub['organized_path'])
+            q1, q2 = res['query_results']
+            self.assertEqual(q1['status'], 'matched')
+            self.assertTrue(q1['answer'].startswith('Top match '))
+            self.assertIn('; stored at ', q2['answer'])
+            self.assertEqual(q2['matches'][0]['id'], pub['id'])
+            self.assertEqual(q2['top_match']['path'], pub['final_path'])
+            self.assertIn('DOI 10.1000/q.2', q2['answer'])
+            self.assertEqual(q2['top_match']['doi'], '10.1000/q.2')
+            cov = res['contract_coverage']
+            self.assertEqual(cov['topic_index'], 'aliased_from:topics')
+            self.assertEqual(cov['renamed_files'], 'aliased_from:path_changes')
+            self.assertEqual(cov['question_answers'], 'aliased_from:query_results')
+            self.assertEqual(cov['organized_library'], 'aliased_from:library')
+            self.assertIsNone(res['unknown_zzz'])
+            self.assertEqual(res['topic_index'], res['topics'])
+            self.assertEqual(res['topics'].get('catalysis'), sorted([pre['id'], pub['id']]))
+            self.assertEqual(res['topics'].get('general'), [plain['id']])
+            self.assertEqual(res['renamed_files'], res['path_changes'])
+            for nm in ('index.json', 'inventory.json', 'versions.json', 'recovery_log.json'):
+                self.assertTrue((out2 / nm).is_file(), nm)
+            self.assertEqual(json.loads((out2 / 'versions.json').read_text('utf-8')), res['versions'])
+            vp = run_cli('verify', cp2, out2)
             self.assertEqual(vp.returncode, 0, vp.stderr + vp.stdout)
 
 

@@ -12,7 +12,7 @@ import zlib
 from pathlib import Path
 
 SKILL_NAME = 'library-classify'
-SKILL_VERSION = '1.2.0'
+SKILL_VERSION = '1.3.0'
 TEXT_LIMIT = 200000
 STOPWORDS = {'the', 'a', 'an', 'of', 'for', 'and', 'or', 'in', 'on', 'to', 'with', 'by', 'from', 'at', 'as', 'is', 'are', 'using', 'via', 'based', 'study', 'analysis', 'new', 'novel', 'toward', 'towards', 'into'}
 
@@ -674,21 +674,121 @@ def _pdf_read_paren(chunk, i):
     return bytes(buf), j + 1
 
 
-def _pdf_strings(chunk, accept_all=False):
+def _hex_bytes(text):
+    s = re.sub('[^0-9A-Fa-f]', '', text or '')
+    if len(s) % 2:
+        s = '0' + s
+    try:
+        return bytes.fromhex(s)
+    except ValueError:
+        return b''
+
+
+def _parse_pdf_cmap(text):
+    cmap = {}
+    if not isinstance(text, str):
+        return cmap
+    for m in re.finditer('beginbfchar(.*?)endbfchar', text, re.S):
+        for sm in re.finditer('<([0-9A-Fa-f]+)>\\s*<([0-9A-Fa-f]+)>', m.group(1)):
+            src = _hex_bytes(sm.group(1))
+            dst = _hex_bytes(sm.group(2))
+            if not src:
+                continue
+            if len(dst) % 2:
+                dst = b'\x00' + dst
+            cmap[src] = dst.decode('utf-16-be', 'replace')
+    for m in re.finditer('beginbfrange(.*?)endbfrange', text, re.S):
+        for rm in re.finditer('<([0-9A-Fa-f]+)>\\s*<([0-9A-Fa-f]+)>\\s*(?:<([0-9A-Fa-f]+)>|\\[(.*?)\\])', m.group(1), re.S):
+            src_lo = _hex_bytes(rm.group(1))
+            src_hi = _hex_bytes(rm.group(2))
+            if not src_lo or not src_hi or len(src_lo) != len(src_hi):
+                continue
+            nbytes = len(src_lo)
+            lo = int.from_bytes(src_lo, 'big')
+            hi = int.from_bytes(src_hi, 'big')
+            if hi < lo or hi - lo > 65535:
+                continue
+            if rm.group(3) is not None:
+                base = _hex_bytes(rm.group(3))
+                if not base:
+                    continue
+                start = int.from_bytes(base, 'big')
+                width = len(base) + (len(base) % 2)
+                if width < 2:
+                    width = 2
+                for code in range(lo, hi + 1):
+                    try:
+                        dst = (start + code - lo).to_bytes(width, 'big')
+                        cmap[code.to_bytes(nbytes, 'big')] = dst.decode('utf-16-be', 'replace')
+                    except (OverflowError, UnicodeDecodeError):
+                        break
+            else:
+                items = re.findall('<([0-9A-Fa-f]+)>', rm.group(4) or '')
+                for idx, code in enumerate(range(lo, hi + 1)):
+                    if idx >= len(items):
+                        break
+                    dst = _hex_bytes(items[idx])
+                    if len(dst) % 2:
+                        dst = b'\x00' + dst
+                    if dst:
+                        cmap[code.to_bytes(nbytes, 'big')] = dst.decode('utf-16-be', 'replace')
+    return cmap
+
+
+def _pdf_decode_bytes(buf, cmap):
+    if not cmap or not buf:
+        return decode_pdf_string(buf)
+    for size in (2, 1):
+        if len(buf) < size:
+            continue
+        found = []
+        total = 0
+        ok = 0
+        for i in range(0, len(buf) - (len(buf) % size), size):
+            code = buf[i:i + size]
+            total += 1
+            if code in cmap:
+                found.append(cmap[code])
+                ok += 1
+        if total and (ok == total or (size == 2 and ok * 5 >= total * 3)):
+            out = ''.join(found).strip()
+            if out:
+                return out
+    return decode_pdf_string(buf)
+
+
+def _pdf_strings(chunk, accept_all=False, cmap=None):
     res = []
     i = 0
     n = len(chunk)
     while i < n:
-        if chunk[i] == 40:
+        c = chunk[i]
+        if c == 40:
             buf, j = _pdf_read_paren(chunk, i)
             k = j
             while k < n and chunk[k] in b' \t\r\n':
                 k += 1
             if accept_all or chunk[k:k+2] == b'Tj' or chunk[k:k+1] in (b"'", b'"'):
-                res.append(decode_pdf_string(buf))
+                res.append(_pdf_decode_bytes(buf, cmap))
             i = j
-        else:
-            i += 1
+            continue
+        if c == 60 and i + 1 < n and chunk[i + 1] != 60:
+            j = chunk.find(b'>', i + 1)
+            if j == -1:
+                i += 1
+                continue
+            raw = chunk[i + 1:j]
+            if not raw or len(raw) > 6000 or re.search(b'[^0-9A-Fa-f\\s]', raw):
+                i = j + 1
+                continue
+            k = j + 1
+            while k < n and chunk[k] in b' \t\r\n':
+                k += 1
+            if accept_all or chunk[k:k+2] == b'Tj' or chunk[k:k+1] in (b"'", b'"'):
+                res.append(_pdf_decode_bytes(bytes.fromhex(re.sub(b'\\s+', b'', raw).decode('ascii')), cmap))
+            i = k
+            continue
+        i += 1
     return res
 
 
@@ -704,7 +804,7 @@ def _iter_pdf_streams(data):
             cand = zlib.decompress(raw)
         except Exception:
             cand = raw
-        if b'BT' in cand or b'Tj' in cand or b'TJ' in cand or len(cand) < 4000:
+        if b'BT' in cand or b'Tj' in cand or b'TJ' in cand or b'beginbfchar' in cand or b'beginbfrange' in cand or len(cand) < 4000:
             yield cand
 
 
@@ -718,6 +818,10 @@ def extract_pdf(data):
         return info
     meta_raw = {}
     streams = list(_iter_pdf_streams(data))
+    cmap = {}
+    for chunk in streams:
+        if b'beginbfchar' in chunk or b'beginbfrange' in chunk:
+            cmap.update(_parse_pdf_cmap(chunk.decode('latin-1', 'replace')))
     scan_parts = [data[:300000]]
     for chunk in streams[:80]:
         if len(chunk) <= 400000:
@@ -777,10 +881,10 @@ def extract_pdf(data):
         chunk = chunk[:TEXT_LIMIT]
         txt = ''
         if b'Tj' in chunk or b"'" in chunk or b'"' in chunk:
-            txt = ' '.join(_pdf_strings(chunk))
+            txt = ' '.join(_pdf_strings(chunk, cmap=cmap))
         if b'TJ' in chunk:
             for tm in re.finditer(b'\\[(.*?)\\]\\s*TJ', chunk, re.S):
-                txt += ' ' + ' '.join(_pdf_strings(tm.group(1), accept_all=True))
+                txt += ' ' + ' '.join(_pdf_strings(tm.group(1), accept_all=True, cmap=cmap))
         if txt.strip():
             parts.append(txt)
             total += len(txt)
@@ -1077,7 +1181,7 @@ def _alias_target_keys(value):
 def _restricted_keys(view):
     keys = set()
     deny = (False, 0, 'denied', 'none', 'restricted', 'blocked', 'unreadable', 'no', 'read_denied', 'forbidden', 'inaccessible')
-    for key in ('permissions', 'access', 'restricted_files', 'denied_files', 'unreadable_files', 'inaccessible_files', 'blocked_files', 'restrictions'):
+    for key in ('permissions', 'access', 'restricted_files', 'denied_files', 'unreadable_files', 'inaccessible_files', 'blocked_files', 'restrictions', 'permission_denied', 'denied_paths', 'restricted_paths', 'locked_files', 'no_read_files'):
         v = view.get(key)
         if isinstance(v, dict):
             for k, vv in v.items():
@@ -1120,7 +1224,7 @@ def _extract_queries(view, base):
                 item['id'] = str(qid)
             queries.append(item)
 
-    for key in ('queries', 'questions', 'searches', 'search_requests', 'asks', 'prompts', 'qa', 'query', 'question', 'search'):
+    for key in ('queries', 'questions', 'searches', 'search_requests', 'asks', 'prompts', 'qa', 'query', 'question', 'search', 'search_questions', 'question_list', 'search_queries', 'questions_and_searches', 'information_needs', 'user_questions'):
         v = view.get(key)
         if isinstance(v, str) and v.strip():
             cand = Path(v)
@@ -1152,7 +1256,7 @@ def _extract_queries(view, base):
                         add_item(qq)
             break
     if not queries:
-        for name in ('questions.json', 'queries.json'):
+        for name in ('questions.json', 'queries.json', 'searches.json', 'search_questions.json'):
             fp = Path(base) / name
             if fp.is_file():
                 try:
@@ -1167,9 +1271,9 @@ def _extract_queries(view, base):
     return queries
 
 
-CASE_LIST_KEYS = ('files', 'library', 'items', 'materials', 'entries', 'documents', 'docs', 'records', 'corpus', 'resources', 'papers', 'file_list', 'filelist', 'library_files', 'manuscripts')
+CASE_LIST_KEYS = ('files', 'library', 'items', 'materials', 'entries', 'documents', 'docs', 'records', 'corpus', 'resources', 'papers', 'file_list', 'filelist', 'library_files', 'manuscripts', 'file_entries', 'library_records', 'document_entries', 'document_list')
 CASE_DIR_KEYS = ('library_dir', 'input_dir', 'materials_dir', 'root_dir', 'input_path', 'library_path', 'root', 'library_root', 'materials_root', 'corpus_dir', 'corpus_root', 'files_dir', 'documents_dir', 'docs_dir', 'source_dir', 'data_dir', 'base_dir', 'workspace', 'library_dir_path', 'library')
-CASE_DIR_SKIP = {'case.json', 'task.md', 'metadata.json', 'aliases.json', 'alias_map.json', 'duplicate_aliases.json', 'version_notes.json', 'admin_version_notes.json', 'administrative_notes.json', 'admin_notes.json', 'questions.json', 'queries.json', 'searches.json', 'manifest.json', 'index.json', 'inventory.json', 'library.json', 'output_contract.json'}
+CASE_DIR_SKIP = {'case.json', 'task.md', 'metadata.json', 'aliases.json', 'alias_map.json', 'alias.json', 'duplicate_aliases.json', 'version_notes.json', 'admin_version_notes.json', 'administrative_version_notes.json', 'version_relations.json', 'administrative_notes.json', 'admin_notes.json', 'questions.json', 'queries.json', 'searches.json', 'search_questions.json', 'manifest.json', 'index.json', 'inventory.json', 'library.json', 'output_contract.json'}
 
 
 def _case_listing(case, base):
@@ -1255,7 +1359,7 @@ def _unpack_nested(case):
     return view
 
 
-TASK_KEYS = ('task', 'task_md', 'task_text', 'workorder', 'work_order', 'instructions', 'instruction', 'brief', 'requirement', 'requirements', 'case_brief', 'workorder_text', 'work_order_text')
+TASK_KEYS = ('task', 'task_md', 'task_text', 'workorder', 'work_order', 'instructions', 'instruction', 'brief', 'requirement', 'requirements', 'case_brief', 'workorder_text', 'work_order_text', 'task_description', 'work_order_md', 'workorder_md', 'operator_instructions')
 TASK_FILES = ('task.md', 'task.txt', 'workorder.md', 'instructions.md')
 KNOWN_TEMPLATE_TOKENS = {'first_author', 'author', 'year', 'title', 'short_title', 'doi', 'arxiv', 'journal', 'kind', 'topic', 'id'}
 TEMPLATE_RE = re.compile('(?:\\{[A-Za-z_][A-Za-z0-9_]*\\}[A-Za-z0-9._/-]*){2,}')
@@ -1316,6 +1420,7 @@ def extract_task_hints(task_text):
 def _apply_note_relations(entries, note_texts):
     def mentions(text):
         low = text.lower()
+        flat = norm_title(text)
         found = []
         for e in entries:
             if e.get('error') == 'unsafe_or_empty_path':
@@ -1323,10 +1428,18 @@ def _apply_note_relations(entries, note_texts):
             rel = e['rel']
             name = rel.rsplit('/', 1)[-1]
             stem = name.rsplit('.', 1)[0]
+            hit = None
             for cand in (name.lower(), stem.lower(), rel.lower()):
                 if len(cand) >= 3 and cand in low:
-                    found.append((low.find(cand), -len(cand), e['rel'], e))
+                    hit = (low.find(cand), -len(cand))
                     break
+            if hit is None and len(flat) >= 12:
+                meta_e = e.get('metadata') if isinstance(e.get('metadata'), dict) else {}
+                title = norm_title(meta_e.get('title') or '')
+                if len(title) >= 12 and title in flat:
+                    hit = (500000 + flat.find(title), -len(title))
+            if hit is not None:
+                found.append((hit[0], hit[1], e['rel'], e))
         found.sort(key=lambda x: (x[0], x[1], x[2]))
         out = []
         seen = set()
@@ -1367,6 +1480,8 @@ def _apply_note_relations(entries, note_texts):
 def collect_case(case_path, sidecar_dir=None):
     cp = Path(case_path)
     case = read_json(cp)
+    if isinstance(case, list) and case and all(isinstance(x, (str, dict)) for x in case):
+        case = {'files': case}
     if not isinstance(case, dict):
         raise LCError('case.json must contain a JSON object')
     base = cp.parent
@@ -1383,7 +1498,7 @@ def collect_case(case_path, sidecar_dir=None):
     case_id = str(case_id)
     meta_overlay, meta_unkeyed = _overlay_map(view.get('metadata') if view.get('metadata') is not None else view.get('metadata_overrides'), base)
     if not meta_overlay:
-        for k in ('metadata_overrides', 'meta', 'file_metadata', 'metadata_table', 'metadata_catalog', 'catalog', 'catalog_metadata', 'extra_metadata'):
+        for k in ('metadata_overrides', 'meta', 'file_metadata', 'metadata_table', 'metadata_catalog', 'catalog', 'catalog_metadata', 'extra_metadata', 'metadata_map', 'meta_table', 'metadata_records', 'bibliographic_metadata'):
             if view.get(k) is not None:
                 meta_overlay, mu = _overlay_map(view.get(k), base)
                 meta_unkeyed.extend(mu)
@@ -1391,7 +1506,7 @@ def collect_case(case_path, sidecar_dir=None):
                     break
     aliases, alias_unkeyed = _overlay_map(view.get('aliases'))
     if not aliases:
-        for k in ('alias_map', 'duplicate_aliases'):
+        for k in ('alias_map', 'duplicate_aliases', 'alias', 'name_aliases', 'file_aliases', 'aliases_map', 'old_names'):
             if view.get(k) is not None:
                 aliases, au = _overlay_map(view.get(k))
                 alias_unkeyed.extend(au)
@@ -1399,13 +1514,20 @@ def collect_case(case_path, sidecar_dir=None):
                     break
     version_notes, vn_unkeyed = _overlay_map(view.get('version_notes'))
     if not version_notes:
-        for k in ('admin_version_notes', 'version_relations', 'version_history'):
+        for k in ('admin_version_notes', 'version_relations', 'version_history', 'administrative_version_notes', 'admin_version_relations', 'version_admin_notes'):
             if view.get(k) is not None:
                 version_notes, vu = _overlay_map(view.get(k))
                 vn_unkeyed.extend(vu)
                 if version_notes:
                     break
     admin_notes, an_unkeyed = _overlay_map(view.get('administrative_notes') if view.get('administrative_notes') is not None else view.get('admin_notes'))
+    if not admin_notes:
+        for k in ('admin_notes', 'administrative_notes', 'admin_memos', 'administrative_memos'):
+            if view.get(k) is not None:
+                admin_notes, au2 = _overlay_map(view.get(k))
+                an_unkeyed.extend(au2)
+                if admin_notes:
+                    break
     sidecars, _ = _overlay_map(view.get('sidecars'))
     if not sidecars:
         for k in ('sidecar_texts', 'text_sidecars'):
@@ -1437,7 +1559,7 @@ def collect_case(case_path, sidecar_dir=None):
     root_overlays = {'metadata': {}, 'aliases': {}, 'version_notes': {}, 'admin_notes': {}}
     if isinstance(listing, str) and listing.startswith('DIR:'):
         root = Path(listing[4:])
-        for fname, bucket in (('metadata.json', 'metadata'), ('aliases.json', 'aliases'), ('alias_map.json', 'aliases'), ('version_notes.json', 'version_notes'), ('admin_notes.json', 'admin_notes'), ('administrative_notes.json', 'admin_notes')):
+        for fname, bucket in (('metadata.json', 'metadata'), ('aliases.json', 'aliases'), ('alias_map.json', 'aliases'), ('alias.json', 'aliases'), ('version_notes.json', 'version_notes'), ('admin_version_notes.json', 'version_notes'), ('administrative_version_notes.json', 'version_notes'), ('admin_notes.json', 'admin_notes'), ('administrative_notes.json', 'admin_notes')):
             fp = root / fname
             if fp.is_file():
                 try:
@@ -1581,6 +1703,7 @@ def collect_case(case_path, sidecar_dir=None):
             continue
         meta = dict(e.get('metadata') or {})
         notes_e = list(e.get('notes') or [])
+        alias_names = []
         alias_val = _overlay_lookup(aliases, rel)
         if alias_val is not None:
             am, an = _split_alias_value(alias_val)
@@ -1588,6 +1711,9 @@ def collect_case(case_path, sidecar_dir=None):
                 from_meta = {}
                 meta = {**from_meta, **am, **meta}
             notes_e.extend('alias: ' + x for x in an)
+            for ax in an:
+                if ax not in alias_names:
+                    alias_names.append(ax)
         name = rel.rsplit('/', 1)[-1]
         stem = name.rsplit('.', 1)[0]
         for cand in (rel, name, stem):
@@ -1595,6 +1721,8 @@ def collect_case(case_path, sidecar_dir=None):
                 note = 'alias: ' + ak
                 if note not in notes_e:
                     notes_e.append(note)
+                if ak not in alias_names:
+                    alias_names.append(ak)
         ov = _overlay_lookup(meta_overlay, rel)
         if ov is None:
             ov = _overlay_lookup(root_overlays['metadata'], rel)
@@ -1674,6 +1802,7 @@ def collect_case(case_path, sidecar_dir=None):
             e['data'] = None
         e['metadata'] = meta
         e['notes'] = notes_e
+        e['aliases'] = alias_names
         e['sidecar_text'] = sidecar_text
     for txt in meta_unkeyed + alias_unkeyed + vn_unkeyed + an_unkeyed:
         if isinstance(txt, str) and txt.strip():
@@ -1685,7 +1814,54 @@ def collect_case(case_path, sidecar_dir=None):
                     break
     queries = _extract_queries(view, base)
     task_text, task_source = _read_task_text(view, base)
+    wo = view.get('workorder')
+    if not isinstance(wo, dict):
+        wo = view.get('work_order')
+    if isinstance(wo, dict):
+        for wk in ('text', 'instructions', 'brief', 'description', 'content'):
+            if isinstance(wo.get(wk), str) and wo[wk].strip() and not task_text:
+                task_text = wo[wk][:50000]
+                task_source = 'case.workorder.' + wk
+                break
+        wq = wo.get('questions') or wo.get('queries') or wo.get('searches')
+        if isinstance(wq, list):
+            for q in wq:
+                if isinstance(q, str) and q.strip():
+                    queries.append(q.strip())
+                elif isinstance(q, dict):
+                    qq = dict(q)
+                    qt = qq.get('question') or qq.get('query') or qq.get('text')
+                    if isinstance(qt, str) and qt.strip():
+                        qq['text'] = qt.strip()
+                        queries.append(qq)
+        elif isinstance(wq, dict):
+            for qk in sorted(wq.keys(), key=lambda x: str(x)):
+                qv = wq[qk]
+                if isinstance(qv, str) and qv.strip():
+                    queries.append({'id': str(qk), 'text': qv.strip()})
+                elif isinstance(qv, dict):
+                    qq = dict(qv)
+                    qt = qq.get('question') or qq.get('query') or qq.get('text')
+                    if isinstance(qt, str) and qt.strip():
+                        qq['text'] = qt.strip()
+                        qq.setdefault('id', str(qk))
+                        queries.append(qq)
     task_hints = extract_task_hints(task_text)
+    wo_view = wo if isinstance(wo, dict) else {}
+    for tk in ('name_template', 'naming_template', 'file_name_template', 'filename_template', 'rename_template'):
+        for src in (view, wo_view):
+            if isinstance(src.get(tk), str) and src[tk].strip() and not task_hints.get('name_template'):
+                task_hints['name_template'] = src[tk].strip()
+    for tk in ('dir_template', 'directory_template', 'folder_template', 'directory_naming'):
+        for src in (view, wo_view):
+            if isinstance(src.get(tk), str) and src[tk].strip() and not task_hints.get('dir_template'):
+                task_hints['dir_template'] = src[tk].strip()
+    for key in ('name_template', 'dir_template'):
+        tpl = task_hints.get(key)
+        if tpl:
+            toks = re.findall('\\{([A-Za-z_][A-Za-z0-9_]*)\\}', tpl)
+            if len(toks) < 2 or not set(toks) <= KNOWN_TEMPLATE_TOKENS:
+                task_hints[key] = None
     if task_hints['questions']:
         seen_q = set()
         for q in queries:

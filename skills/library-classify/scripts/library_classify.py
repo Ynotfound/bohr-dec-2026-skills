@@ -16,7 +16,7 @@ from lc_core import LCError, read_json, write_json, dump_json, sha256_bytes, saf
 from lc_engine import plan_case, verify_output, evaluate_gold, adapt_contract, contract_keys
 
 MARKER = '.library-classify'
-REQUIRED_OUTPUTS = ('result.json', 'manifest.json', 'operations.jsonl', 'rollback.json', 'rules.snapshot.json')
+REQUIRED_OUTPUTS = ('result.json', 'manifest.json', 'operations.jsonl', 'rollback.json', 'rules.snapshot.json', 'index.json', 'inventory.json', 'versions.json', 'recovery_log.json')
 DEFAULT_CASE_PATH = '/input/case.json'
 DEFAULT_WORKDIR = '/app/output/library'
 DEFAULT_RESULT = '/app/output/result.json'
@@ -81,6 +81,10 @@ def apply_case(case_path, outdir, rules_path=None, sidecar_dir=None, result_path
         write_json(stage / 'manifest.json', result['manifest'])
         write_json(stage / 'rollback.json', [{'id': m['id'], 'path': m['output_path'], 'sha256': m['sha256']} for m in result['manifest']])
         write_json(stage / 'rules.snapshot.json', plan['rules'])
+        write_json(stage / 'index.json', result['index'])
+        write_json(stage / 'inventory.json', result['inventory'])
+        write_json(stage / 'versions.json', result['versions'])
+        write_json(stage / 'recovery_log.json', result['recovery_log'])
         ops_text = ''.join(json.dumps(op, ensure_ascii=False, sort_keys=True, separators=(',', ':')) + '\n' for op in result['operations'])
         (stage / 'operations.jsonl').write_text(ops_text, encoding='utf8', newline='\n')
         (stage / MARKER).write_text(SKILL_NAME + ' ' + SKILL_VERSION + '\n', encoding='utf8', newline='\n')
@@ -110,7 +114,7 @@ def apply_case(case_path, outdir, rules_path=None, sidecar_dir=None, result_path
         rp.parent.mkdir(parents=True, exist_ok=True)
         rp.write_bytes((out / 'result.json').read_bytes())
         if rp.parent.resolve() != out.resolve():
-            for name in ('manifest.json', 'operations.jsonl', 'rollback.json', 'rules.snapshot.json'):
+            for name in ('manifest.json', 'operations.jsonl', 'rollback.json', 'rules.snapshot.json', 'index.json', 'inventory.json', 'versions.json', 'recovery_log.json'):
                 src = out / name
                 if src.is_file():
                     try:
@@ -153,7 +157,7 @@ def _failure_payload(case_path, error):
                     'duplicates': 0, 'versions_archived': 0, 'conflict_retained': 0, 'needs_review': 0, 'groups': 0,
                     'conflicts': 0, 'tags': 0, 'directories': 0},
         'output_contract': contract,
-        'library': [], 'manifest': [], 'metadata': [], 'directories': [], 'versions': [], 'tags': {},
+        'library': [], 'manifest': [], 'metadata': [], 'directories': [], 'versions': [], 'tags': {}, 'topics': {},
         'operations': [], 'path_changes': [], 'sources': [], 'skipped': [],
         'failures': [{'id': 'CASE', 'original_path': None, 'stage': 'input', 'reason': msg[:200]}],
         'conflicts': [], 'uncertainty': [{'id': 'CASE', 'issue': 'run_failed', 'detail': msg[:200]}],
@@ -195,8 +199,8 @@ def cmd_run(args):
             'result_path': args.result, 'report_path': args.report,
             'summary': result['summary'], 'verification': check.get('summary'),
             'verify_ok': check.get('ok'),
-            'artifact_files': ['result.json', 'manifest.json', 'operations.jsonl', 'rollback.json', 'rules.snapshot.json'],
-            'next_step': 'read result.json for library, versions, evidence, inventory, index, recovery_log, task_context and operations',
+            'artifact_files': ['result.json', 'manifest.json', 'operations.jsonl', 'rollback.json', 'rules.snapshot.json', 'index.json', 'inventory.json', 'versions.json', 'recovery_log.json'],
+            'next_step': 'read result.json for library, versions, evidence, inventory, index, topics, recovery_log, task_context and operations',
         })
         return 0 if check.get('ok') else 1
     except (LCError, OSError) as exc:

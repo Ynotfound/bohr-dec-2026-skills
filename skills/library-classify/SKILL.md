@@ -1,7 +1,7 @@
 ---
 name: library-classify
 description: >-
-  科研资料库分类、自动命名、去重与版本整理技能。读取 /input/case.json、真实文件与 task.md/工单文本，兼容清单、目录扫描、映射与嵌套输入，以及元数据、别名、版本备注、管理备注、权限等覆盖层；从文件名、正文、PDF（含压缩流 Info 字典与尾部 XMP 元数据）、BibTeX/RIS/JATS/DOCX 和显式元数据中抽取带证据的字段，解析工单里的模板与问题提示及自由文本备注中的版本/重复关系，按可配置规则归类目录、生成标签和模板文件名，识别重复下载、预印本与正式版、补充材料、勘误、旧版本和版本冲突，默认把整理副本写入 /app/output/library 并在 result.json 旁复制审计清单，输出包含 library、versions、inventory、index、recovery_log、query_results（含 answer 与 citations）的 result.json，支持问题扩展检索、契约字段别名与启发式适配、verify 自检、rollback 回滚和一条命令完成整理。
+  科研资料库分类、自动命名、去重与版本整理技能。读取 /input/case.json、真实文件与 task.md/工单文本，兼容清单、目录扫描、映射、嵌套与顶层列表输入，以及元数据、别名、版本备注、管理备注、权限等覆盖层；从文件名、正文、PDF（含压缩流 Info 字典、ToUnicode CMap 与十六进制字符串文本、尾部 XMP 元数据）、BibTeX/RIS/JATS/DOCX 和显式元数据中抽取带证据的字段，解析工单模板键与问题提示及自由文本备注中的版本/重复关系，按可配置规则归类目录、生成标签和模板文件名，识别重复下载、预印本与正式版、补充材料、勘误、旧版本和版本冲突，默认把整理副本写入 /app/output/library 并在 result.json 旁复制审计清单与派生索引，输出包含 library、versions、inventory、index、topics、recovery_log、query_results（含 answer 与 citations）的 result.json，支持问题扩展检索、契约字段别名与启发式适配、verify 自检、rollback 回滚和一条命令完成整理。
   English keywords: literature classification, metadata extraction, automatic file naming, deduplication, version detection, research library organization, evidence and provenance, deterministic pipeline, rollback, audit trail, inventory, search index, query search.
 keywords:
   - literature-classification
@@ -32,7 +32,7 @@ keywords:
 
 - 技能安装位置：`/skills/weekly-skill`（以下命令均在该目录执行）。
 - 输入：`/input/case.json` 及同目录/其声明的实际资料文件、`task.md`（或 case 内 `task`/`workorder`/`instructions` 文本）。
-- 默认输出：`run` 把整理后的文件库副本写到 `/app/output/library`，完整结构化结果写到 `/app/output/result.json`（包含 `case_id` 与输入 `output_contract` 的全部字段），自检报告写到 `/app/work/verify-report.json`；当结果目录与库目录不同时，`manifest.json`、`operations.jsonl`、`rollback.json`、`rules.snapshot.json` 会同步复制到 `result.json` 旁便于直接审计。`/app/work` 仍可用于 plan 等中间产物。
+- 默认输出：`run` 把整理后的文件库副本写到 `/app/output/library`，完整结构化结果写到 `/app/output/result.json`（包含 `case_id` 与输入 `output_contract` 的全部字段），自检报告写到 `/app/work/verify-report.json`；当结果目录与库目录不同时，`manifest.json`、`operations.jsonl`、`rollback.json`、`rules.snapshot.json` 及派生文件 `index.json`、`inventory.json`、`versions.json`、`recovery_log.json` 会同步复制到 `result.json` 旁便于直接审计。`/app/work` 仍可用于 plan 等中间产物。
 - 依赖：Python 3.10+ 标准库；无网络、无第三方包、无需安装步骤。脚本已关闭字节码缓存（`sys.dont_write_bytecode`），可用 `python3 -B` 运行。
 
 ## 快速开始
@@ -65,27 +65,27 @@ python3 -B scripts/library_classify.py rollback /app/output/library
 
 ## 工作流程
 
-1. **盘点**：`inspect` 读取 `case.json`、扫描文件清单、路径映射或目录，识别缺失、无权限、符号链接、损坏/加密/无文本层 PDF，给出 `summary` 与逐文件计划；同时读取 `task.md` 或 case 中的 `task`/`workorder`/`instructions`/`brief` 文本，抽取模板提示（name/dir template）与问题章节（Questions/问题/检索任务）并记入 `task_context`。
-2. **抽取**：按内联文本/sidecar → 编码探测与文本解码 → PDF（正文流 + Info 字典 + XMP，支持 Flate 压缩流内的 Info/XMP 与文件尾部 XMP）/DOCX 文本 → BibTeX/RIS/JATS/KV → 文件名的优先级解析元数据；每个字段记录来源与证据定位。条目自带元数据与 case 级 `metadata`/`aliases`/`version_notes`/`administrative_notes` 覆盖层作为显式元数据优先于正文，正文优先于文件名；别名说明、版本备注、管理备注逐条写入 `entry_notes`；自由文本的版本/管理/别名备注若同时提到两个条目并含“版本/预印本/旧版/duplicate/copy/副本”等线索，会自动推断 `version_of`/`duplicate_of` 关系并记入 `note_relation`。
+1. **盘点**：`inspect` 读取 `case.json`、扫描文件清单、路径映射或目录，识别缺失、无权限、符号链接、损坏/加密/无文本层 PDF，给出 `summary` 与逐文件计划；同时读取 `task.md` 或 case 中的 `task`/`workorder`/`instructions`/`brief` 文本（含 `workorder` 对象的 `instructions` 与 `questions` 列表），抽取或引用顶层/`workorder` 的模板键（`name_template`/`dir_template` 等）与问题章节（Questions/问题/检索任务）并记入 `task_context`。
+2. **抽取**：按内联文本/sidecar → 编码探测与文本解码 → PDF（正文流 + Info 字典 + XMP，支持 Flate 压缩流内的 Info/XMP、文件尾部 XMP、字面量与 `<十六进制>` 字符串，并用流内 ToUnicode CMap 的 bfchar/bfrange 解码 CID 字体文本）/DOCX 文本 → BibTeX/RIS/JATS/KV → 文件名的优先级解析元数据；每个字段记录来源与证据定位。条目自带元数据与 case 级 `metadata`/`aliases`/`version_notes`/`administrative_notes` 覆盖层作为显式元数据优先于正文，正文优先于文件名；别名说明、版本备注、管理备注逐条写入 `entry_notes` 并汇总到逐条目的 `aliases` 字段；自由文本的版本/管理/别名备注若同时提到两个条目（条目名、路径或长度≥12 的规范化标题）并含“版本/预印本/旧版/duplicate/copy/副本”等线索，会自动推断 `version_of`/`duplicate_of` 关系并记入 `note_relation`。
 3. **分类**：按 `declared_type` 与内容信号判定 `kind`（article/preprint/conference/thesis/supplement/erratum/dataset/revision/scanned/misc），按词表加权评分确定 `primary_topic`、`topics` 并归一生成去重标签。
 4. **命名与归档**：按 `dir_template` 与 `name_template` 生成安全文件名（作者缺失 `anon`、年份缺失 `nd`、标题缺失 `untitled`；长度与词数截断；大小写不敏感冲突加 `-2`、`-3`）。
 5. **去重与版本**：用字节 sha256、DOI、related DOI、arXiv（忽略版本后缀）、标题+作者+年份、标题+第一作者等键分组，并支持 `duplicate_of`/`version_of`（含 `same_as`/`identical_to`/`supersedes`/`replaces` 等别名）显式关联以及由自由文本备注推断的关系；按角色优先级与年份选出 canonical，重复项与旧版本分别进入 `_archive/duplicates` 与 `_archive/versions`；同优先级同年份不同内容的冲突双方都保留并标记待复核；补充材料/勘误/数据集作为 `related_material` 正常入库并关联主版本。
-6. **写出与自检**：`apply` 在临时目录构建全部产物并运行内部 `verify`，通过后才原子替换目标目录；输出 `result.json`、`manifest.json`、`operations.jsonl`、`rollback.json`、`rules.snapshot.json`，并派生 `inventory`、`index`、`duplicates`、`file_types`、`recovery_log` 与 `query_results`；结果目录与库目录不同时自动把四个清单复制到 `result.json` 旁。
-7. **复核与恢复**：`verify` 从 `case.json` 与 `rules.snapshot.json` 重算并执行 21 项核对；`rollback` 仅删除 `rollback.json` 中路径安全且哈希仍匹配的受管副本，被修改文件与不安全路径条目会保留并记录在 `rolled_back.json`。
+6. **写出与自检**：`apply` 在临时目录构建全部产物并运行内部 `verify`，通过后才原子替换目标目录；输出 `result.json`、`manifest.json`、`operations.jsonl`、`rollback.json`、`rules.snapshot.json`，并派生 `inventory`、`index`、`topics`、`duplicates`、`file_types`、`recovery_log` 与 `query_results`，同时把 `index.json`、`inventory.json`、`versions.json`、`recovery_log.json` 写为独立文件；结果目录与库目录不同时自动把四个清单与四个派生文件复制到 `result.json` 旁。
+7. **复核与恢复**：`verify` 从 `case.json` 与 `rules.snapshot.json` 重算并执行 23 项核对（含派生分区 `topics` 与 `index.json`/`inventory.json`/`versions.json`/`recovery_log.json` 独立文件的存在性与一致性）；`rollback` 仅删除 `rollback.json` 中路径安全且哈希仍匹配的受管副本，被修改文件与不安全路径条目会保留并记录在 `rolled_back.json`。
 
 ## 输入与输出
 
-输入 `case.json` 支持 `case_id`（或 `id`/`task_id`）、文件清单（`files`/`library`/`items`/`materials`/`entries`/`documents`/`docs`/`records`/`papers` 等，可为路径列表、条目对象列表、`{路径: 条目}` 映射或含 `files` 的嵌套对象）、目录定位（`library_dir`/`input_dir`/`materials_dir`/`library` 等，缺省时自动探测 `library/`、`files/`、`materials/` 等同级目录或唯一子目录）、内联文件条目（`text`/`body` + `render` 便于自测）、`rules`、`sidecars`、`aliases`/`alias_map`、`metadata`/`metadata_overrides`（对象或带 `file`/`path` 的列表）、`version_notes`/`admin_version_notes`、`administrative_notes`/`admin_notes`、权限限制（`permissions`/`restricted_files` 等）、可选的 `queries`/`questions`/`searches`、任务/工单文本（`task`/`workorder`/`instructions`/`brief` 或资料目录 `task.md`，其中模板提示与 Questions 问题章节会被采用）与 `output_contract`（对象、字段列表或逗号分隔字符串）。目录扫描模式还会自动读取资料根目录下的 `metadata.json`、`aliases.json`、`version_notes.json`、`admin_notes.json` 并跳过这些清单文件本身；`version_notes`/`administrative_notes`/`aliases` 中未按文件键控的自由文本说明会按提及的条目名/路径匹配条目并推断版本或重复关系。字段细节、降级规则和边界见 `references/rules.md`。
+输入 `case.json` 支持 `case_id`（或 `id`/`task_id`）、文件清单（`files`/`library`/`items`/`materials`/`entries`/`documents`/`docs`/`records`/`papers`/`file_entries` 等，可为路径列表、条目对象列表、`{路径: 条目}` 映射或含 `files` 的嵌套对象；顶层为字符串/条目对象列表时也按 `files` 读取，其他非法列表仍报错）、目录定位（`library_dir`/`input_dir`/`materials_dir`/`library` 等，缺省时自动探测 `library/`、`files/`、`materials/` 等同级目录或唯一子目录）、内联文件条目（`text`/`body` + `render` 便于自测）、`rules`、`sidecars`、`aliases`/`alias_map`/`alias`/`name_aliases`/`old_names`、`metadata`/`metadata_overrides`/`metadata_map`/`metadata_records`（对象或带 `file`/`path` 的列表）、`version_notes`/`admin_version_notes`/`administrative_version_notes`/`version_relations`、`administrative_notes`/`admin_notes`/`admin_memos`、权限限制（`permissions`/`restricted_files`/`permission_denied`/`restricted_paths` 等）、可选的 `queries`/`questions`/`searches`/`search_questions` 等、任务/工单文本（`task`/`workorder`/`instructions`/`brief` 或资料目录 `task.md`；`workorder` 可为对象并读取其 `instructions` 与 `questions`；顶层或 `workorder` 的 `name_template`/`dir_template` 等模板键经占位符校验后采用；task 文本中的模板提示与 Questions 问题章节会被采用）与 `output_contract`（对象、字段列表或逗号分隔字符串）。目录扫描模式还会自动读取资料根目录下的 `metadata.json`、`aliases.json`、`alias_map.json`、`version_notes.json`、`administrative_version_notes.json`、`admin_notes.json`、`administrative_notes.json` 并跳过这些清单文件本身；`version_notes`/`administrative_notes`/`aliases` 中未按文件键控的自由文本说明会按提及的条目名/路径/长标题匹配条目并推断版本或重复关系。字段细节、降级规则和边界见 `references/rules.md`。
 
 `result.json` 固定包含：
 
 - 标识与状态：`case_id`、`skill`（名称与版本）、`status`（`ok`/`partial`/`failed`）、`status_reasons`、`summary`、`notes`、`limits`；
-- 主结果：`library`（逐文件分类、目录、文件名、标签、元数据、证据、状态、哈希）、`directories`、`manifest`、`metadata`、`tags`、`versions`、`path_changes`、`query_results`（无问题时为空列表；每个问题含 `top_match`、`answer` 与最多 3 条 `citations`，并支持中英文同义词扩展命中）；
-- 派生检索与恢复分区：`inventory`（输入盘点：可读性、权限、来源、sha256）、`index`（倒排词项、按标签/目录/类型/主题索引）、`duplicates`、`file_types`、`recovery_log`（跳过/归档/冲突/复核/回滚事件与建议动作）；
-- 证据与操作：`sources`、`operations`（与 `operations.jsonl` 一致，全部 `reversible`）、`input`、`artifacts`（结果/库目录路径基准与各清单文件名）、`task_context`（任务文本来源、字数、摘录、抽取的问题数与模板提示）；
+- 主结果：`library`（逐文件分类、目录、文件名、标签、`aliases` 别名列表、元数据、证据、状态、哈希）、`directories`、`manifest`、`metadata`、`tags`、`versions`、`path_changes`、`query_results`（无问题时为空列表；每个问题含 `top_match`、`answer` 与最多 3 条 `citations`，并支持中英文同义词扩展命中；`answer` 以 `Top match ` 开头并附带 `stored at` 归档路径、DOI 及 `duplicate_of`/`related_to` 线索）；
+- 派生检索与恢复分区：`inventory`（输入盘点：可读性、权限、来源、sha256）、`index`（倒排词项、按标签/目录/类型/主题索引）、`topics`（主题到条目 id 映射）、`duplicates`、`file_types`、`recovery_log`（跳过/归档/冲突/复核/回滚事件与建议动作）；
+- 证据与操作：`sources`、`operations`（与 `operations.jsonl` 一致，全部 `reversible`）、`input`、`artifacts`（结果/库目录路径基准、各清单与派生文件名）、`task_context`（任务文本来源、字数、摘录、抽取的问题数与模板提示）；
 - 失败、冲突与恢复：`skipped`、`failures`、`conflicts`、`uncertainty`、`recovery`；
 - 覆盖层回显：`aliases`、`version_notes`、`administrative_notes`（未提供时为空对象或空列表），便于核对输入备注是否被采用；
-- 契约：`output_contract` 及契约要求的全部键；常见同义字段（如 `files`/`items`/`documents` → `library`，`stats` → `summary`，`search_index`/`catalog` → `index`，`renames` → `path_changes`，`questions`/`answers` → `query_results`，`recovery_operations` → `recovery_log` 等）自动映射，未知键再按词元启发式匹配已有分区（如 `document_inventory`→`inventory`、`search_answers`→`query_results`、`version_relationships`→`versions`、`recovery_history`→`recovery_log`），并在 `contract_coverage` 标注 `direct`/`aliased_from:<目标>`/`heuristic_alias_from:<目标>`/`null_unmapped`，未映射字段显式置 null 并在 `contract_notes` 说明。
+- 契约：`output_contract` 及契约要求的全部键；常见同义字段（如 `files`/`items`/`documents`/`organized_library` → `library`，`stats` → `summary`，`search_index`/`catalog`/`file_index` → `index`，`topic_index`/`topic_groups` → `topics`，`renames`/`renamed_files` → `path_changes`，`questions`/`answers`/`question_answers` → `query_results`，`recovery_operations` → `recovery_log`，`administrative_version_notes` → `version_notes` 等）自动映射，未知键再按词元启发式匹配已有分区（如 `document_inventory`→`inventory`、`search_answers`→`query_results`、`version_relationships`→`versions`、`recovery_history`→`recovery_log`），并在 `contract_coverage` 标注 `direct`/`aliased_from:<目标>`/`heuristic_alias_from:<目标>`/`null_unmapped`，未映射字段显式置 null 并在 `contract_notes` 说明。
 
 每一项的 `organized_path`/`archive_path` 对应 `library/` 下的真实文件，`manifest.json` 给出输入路径、输出路径、sha256 与大小，可用于独立复核。
 
@@ -99,22 +99,39 @@ python3 -B scripts/library_classify.py rollback /app/output/library
 
 ## 自测与示例
 
+最小调用示例（输入、调用方式、示意输出均随包提供）：
+
 ```bash
 cd /skills/weekly-skill
+
+# 输入：自造合成样例 assets/synthetic_case.json（16 个虚构条目，含内联 PDF/DOCX/文本）
+# 调用方式：一条命令整理并自检；--rules 可复用 assets/example_rules.json
+python3 -B scripts/library_classify.py run --case assets/synthetic_case.json \
+  --outdir /tmp/lc-demo/library --result /tmp/lc-demo/result.json \
+  --report /tmp/lc-demo/verify-report.json --rules assets/example_rules.json
+
+# 离线基线对比演示：输出目录生成 demo-report.json
 python3 -B scripts/library_classify.py demo /tmp/lc-demo
 ```
 
-`assets/synthetic_case.json` 与 `assets/example_rules.json` 为自造虚构样例（16 个条目，覆盖重复副本、预印本、旧版本、冲突版本、补充材料、学位论文、中文论文、扫描件、损坏 PDF、缺失文件），`demo` 会在输出目录生成 `demo-report.json`，其中包含与朴素基线的对比。示例不代表官方评分。
+`assets/example_output.json` 是上述合成样例实际运行后裁剪的示意输出（首字段 `"example_only": true` 并附 `example_note` 中文说明），仅用于展示字段与接口，不是正式案例结果，也不代表官方评分；`assets/tag_vocabulary.json` 提供可复用的标签同义词、主题种子词、命名占位符与模板参考。`assets/synthetic_case.json` 与 `assets/example_rules.json` 为自造虚构样例（16 个条目，覆盖重复副本、预印本、旧版本、冲突版本、补充材料、学位论文、中文论文、扫描件、损坏 PDF、缺失文件），`demo` 会在输出目录生成 `demo-report.json`，其中包含与朴素基线的对比。示例不代表官方评分。
 
 ## 资源清单
 
 | 路径 | 作用 |
 |-|-|
 | `scripts/library_classify.py` | CLI：run / inspect / plan / apply / verify / rollback / demo。 |
-| `scripts/lc_core.py` | IO、规范化、KV/BibTeX/RIS/JATS/PDF（含压缩流 Info 与尾部 XMP）/DOCX/文本解析、多形态 case 收集与覆盖层、任务文本提示抽取、自由文本备注关系推断、规则加载。 |
-| `scripts/lc_engine.py` | 元数据合并、分类、主题标签、命名、去重与版本、计划生成、派生分区（inventory/index/recovery_log）、问题扩展检索与回答引用、契约别名/启发式适配、基线对比、verify。 |
+| `scripts/lc_core.py` | IO、规范化、KV/BibTeX/RIS/JATS/PDF（含压缩流 Info、尾部 XMP、ToUnicode CMap 与十六进制字符串文本）/DOCX/文本解析、多形态 case 收集（含顶层列表与 workorder 对象）与覆盖层、任务模板/问题抽取、自由文本备注关系推断（条目名/路径/标题匹配）、规则加载。 |
+| `scripts/lc_engine.py` | 元数据合并、分类、主题标签、命名、去重与版本、计划生成、派生分区（inventory/index/topics/recovery_log 与独立派生文件）、问题扩展检索与增强回答引用、契约别名/启发式适配、基线对比、23 项 verify。 |
 | `references/rules.md` | 完整输入输出契约、字段映射与别名、规则 JSON 说明、算法、自检项与限制。 |
 | `assets/example_rules.json` | 可直接复用的规则示例（主题词表、模板、同义词、优先级）。 |
 | `assets/synthetic_case.json` | 自造虚构自测样例（含内联真实可解析 PDF/DOCX 生成数据与金标准参考）。 |
+| `assets/example_output.json` | 最小调用示例的示意输出（已标注 `example_only`，非正式案例结果或官方评分）。 |
+| `assets/tag_vocabulary.json` | 可复用标签同义词、主题种子词表、命名占位符与模板参考。 |
 
-版本：1.2.0。规则与代码一致，修改后请运行 `demo` 与单元测试复核。
+## 维护与版本
+
+- 当前版本：1.3.0（`scripts/`、`references/rules.md`、`assets/` 与单元测试同步）。
+- 维护：随公开仓库发布（链接见 `GITHUB_URL.txt`），问题与改进请通过该仓库 issue 反馈；许可证见 `LICENSE.txt`。
+- 变更记录：1.3.0 增加 PDF ToUnicode CMap/十六进制文本抽取、顶层列表与更多输入/模板键兼容、逐条目 `aliases`、`topics` 分区与独立派生文件（verify 23 项）、增强回答证据与契约别名；1.2.0 增加工单模板/问题抽取、自由文本版本关系、问题扩展检索与引用、契约启发式映射、压缩流/尾部 XMP PDF 与默认输出/审计副本；1.1.0 增加覆盖层、PDF 元数据、schema 别名与回滚加固。
+- 维护流程：修改规则或代码前先补单元测试，修改后运行 `python3 -B -m unittest tests.test_library_classify_skill -q`（27 项，仅标准库）与 `demo`；契约字段或行为变更须同步更新 `SKILL.md`、`references/rules.md` 与 `SUBMISSION.md`。

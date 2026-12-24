@@ -1,0 +1,113 @@
+{
+  "naming_tokens": [
+    "first_author",
+    "author",
+    "year",
+    "title",
+    "short_title",
+    "doi",
+    "arxiv",
+    "journal",
+    "kind",
+    "topic",
+    "id"
+  ],
+  "note": "Reusable seed vocabulary for library-classify rules: tag synonyms, starter topic keyword lists and naming tokens. Copy entries into case.rules or pass this file with --rules; extend keywords with your own domain terms.",
+  "tag_synonyms": {
+    "ai": "artificial intelligence",
+    "catalyst": "catalysis",
+    "catalysts": "catalysis",
+    "catalytic": "catalysis",
+    "cv": "computer vision",
+    "dl": "deep learning",
+    "electrocatalysis": "catalysis",
+    "gnn": "graph neural networks",
+    "llm": "large language models",
+    "llms": "large language models",
+    "ml": "machine learning",
+    "nlp": "natural language processing",
+    "perovskites": "perovskite",
+    "photocatalysis": "catalysis",
+    "pv": "photovoltaics",
+    "qds": "quantum dot",
+    "quantum dots": "quantum dot",
+    "rl": "reinforcement learning",
+    "solar cells": "solar cell"
+  },
+  "tags": [
+    "article",
+    "preprint",
+    "conference",
+    "thesis",
+    "revision",
+    "supplement",
+    "erratum",
+    "dataset",
+    "scanned",
+    "misc"
+  ],
+  "templates": {
+    "alternate_name_template": "{first_author}-{year}-{short_title}",
+    "dir_template": "{topic}/{kind}",
+    "name_template": "{first_author}_{year}_{short_title}"
+  },
+  "topics": {
+    "biophysics": [
+      "protein",
+      "protein folding",
+      "enzyme",
+      "genome",
+      "molecular dynamics",
+      "cell"
+    ],
+    "catalysis": [
+      "catalysis",
+      "catalyst",
+      "catalytic",
+      "photocatalysis",
+      "electrocatalysis"
+    ],
+    "chemistry": [
+      "synthesis",
+      "molecule",
+      "ligand",
+      "polymer",
+      "electrochemistry",
+      "reaction"
+    ],
+    "energy": [
+      "solar cell",
+      "photovoltaics",
+      "battery",
+      "photosynthesis",
+      "fuel cell",
+      "hydrogen"
+    ],
+    "machine_learning": [
+      "machine learning",
+      "deep learning",
+      "neural network",
+      "graph neural network",
+      "transformer",
+      "large language model"
+    ],
+    "materials": [
+      "graphene",
+      "perovskite",
+      "quantum dot",
+      "nanoparticle",
+      "thin film",
+      "semiconductor",
+      "materials"
+    ],
+    "physics": [
+      "quantum",
+      "optics",
+      "photon",
+      "spectroscopy",
+      "superconduct",
+      "condensed matter"
+    ]
+  },
+  "version": 1
+}

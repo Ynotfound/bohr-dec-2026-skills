@@ -69,7 +69,7 @@ def build_item(item_id, entry):
         'sha256': None, 'size': 0, 'binary': False, 'garbled': False,
         'text_source': 'none', 'text_encoding': None, 'pdf': None,
         'metadata': {}, 'metadata_sources': {}, 'metadata_evidence': {},
-        'notes': list(entry.get('notes') or []), 'warnings': [], '_body': '',
+        'notes': list(entry.get('notes') or []), 'aliases': list(entry.get('aliases') or []), 'warnings': [], '_body': '',
     }
     if item['error']:
         return item
@@ -601,13 +601,17 @@ CONTRACT_ALIASES = {
     'items': 'library', 'files': 'library', 'file_list': 'library', 'files_result': 'library', 'records': 'library',
     'library_items': 'library', 'classifications': 'library', 'classification': 'library', 'classified': 'library',
     'organized': 'library', 'documents': 'library', 'docs': 'library', 'document_library': 'library',
+    'organized_library': 'library', 'final_library': 'library', 'normalized_library': 'library',
     'versions': 'versions', 'version_relations': 'versions', 'version_groups': 'versions', 'version_map': 'versions',
     'groups': 'versions', 'version_families': 'versions',
+    'administrative_version_notes': 'version_notes', 'admin_version_notes': 'version_notes', 'version_admin_notes': 'version_notes',
     'operations': 'operations', 'operation_log': 'operations', 'logs': 'operations', 'changes': 'operations',
     'change_log': 'operations', 'file_operations': 'operations', 'log': 'operations', 'oplog': 'operations',
     'audit_log': 'operations', 'operation_trail': 'operations', 'actions': 'operations',
+    'audit_trail': 'operations', 'operations_log': 'operations', 'operation_history': 'operations',
     'path_changes': 'path_changes', 'renames': 'path_changes', 'renames_log': 'path_changes', 'moves': 'path_changes',
-    'path_change_log': 'path_changes', 'rename_log': 'path_changes',
+    'path_change_log': 'path_changes', 'rename_log': 'path_changes', 'renamed_files': 'path_changes',
+    'name_changes': 'path_changes', 'file_moves': 'path_changes', 'moves_log': 'path_changes',
     'tags': 'tags', 'tag_index': 'tags', 'tag_map': 'tags', 'tag_index_map': 'tags', 'labels': 'tags',
     'skipped': 'skipped', 'skip': 'skipped', 'skips': 'skipped', 'skipped_items': 'skipped',
     'failures': 'failures', 'errors': 'failures', 'error': 'failures', 'failed': 'failures', 'failure': 'failures',
@@ -616,12 +620,17 @@ CONTRACT_ALIASES = {
     'statistics': 'summary', 'directories': 'directories', 'directory_tree': 'directories', 'folders': 'directories',
     'sources': 'sources', 'evidence': 'sources', 'provenance': 'sources', 'source_records': 'sources',
     'recovery': 'recovery', 'rollback': 'recovery', 'recovery_plan': 'recovery', 'recovery_info': 'recovery',
+    'admin_notes': 'administrative_notes', 'admin_memos': 'administrative_notes',
     'metadata': 'metadata', 'metadata_catalog': 'metadata', 'metadata_table': 'metadata', 'file_metadata': 'metadata',
+    'metadata_records': 'metadata', 'metadata_updates': 'metadata', 'extracted_metadata': 'metadata', 'metadata_map': 'metadata',
     'manifest': 'manifest', 'output_contract': 'output_contract', 'query_results': 'query_results',
     'queries': 'query_results', 'questions': 'query_results', 'searches': 'query_results',
     'search_results': 'query_results', 'answers': 'query_results', 'qa': 'query_results',
+    'search_questions': 'query_results', 'question_answers': 'query_results', 'questions_and_searches': 'query_results',
+    'search_answers': 'query_results', 'user_questions': 'query_results',
     'index': 'index', 'search_index': 'index', 'term_index': 'index', 'inverted_index': 'index',
-    'catalog': 'index', 'document_index': 'index',
+    'catalog': 'index', 'document_index': 'index', 'file_index': 'index', 'library_index': 'index',
+    'topic_index': 'topics', 'topic_groups': 'topics',
     'inventory': 'inventory', 'input_inventory': 'inventory', 'file_inventory': 'inventory',
     'inputs': 'inventory', 'source_files': 'inventory', 'permissions': 'inventory', 'access': 'inventory',
     'recovery_log': 'recovery_log', 'recovery_operations': 'recovery_log', 'recoveries': 'recovery_log',
@@ -690,7 +699,7 @@ CONTRACT_TOKEN_TARGETS = (
     ('directory', 'directories'), ('folder', 'directories'), ('tree', 'directories'), ('hierarch', 'directories'),
     ('summary', 'summary'), ('count', 'summary'), ('stat', 'summary'), ('metric', 'summary'), ('total', 'summary'),
     ('file_type', 'file_types'), ('extension', 'file_types'),
-    ('alias', 'aliases'),
+    ('topic', 'topics'), ('alias', 'aliases'),
     ('limit', 'limits'), ('note', 'notes'), ('status', 'status'), ('case', 'case_id'),
     ('library', 'library'), ('document', 'library'), ('file', 'library'), ('item', 'library'),
     ('record', 'library'), ('paper', 'library'), ('entry', 'library'), ('classif', 'library'), ('organi', 'library'),
@@ -855,7 +864,7 @@ def _query_hay(p):
              ' '.join(meta.get('authors') or []), meta.get('journal'), meta.get('doi'), meta.get('arxiv_id'),
              ' '.join(meta.get('keywords') or []), meta.get('abstract'), str(meta.get('year') or ''),
              ' '.join(p.get('tags') or []), p.get('primary_topic'), p.get('kind'),
-             ' '.join(p.get('entry_notes') or []), p.get('skip_reason')]
+             ' '.join(p.get('aliases') or []), ' '.join(p.get('entry_notes') or []), p.get('skip_reason')]
     return ' '.join(str(x) for x in parts if x).lower()
 
 
@@ -900,7 +909,9 @@ def run_queries(queries, public_items, tag_index=None):
                 entry = {'id': p['id'], 'score': len(hit), 'matched_terms': hit,
                          'path': p.get('final_path') or p.get('archive_path'), 'status': p['status'],
                          'kind': p.get('kind'), 'title': meta.get('title'), 'year': meta.get('year'),
-                         'tags': p.get('tags') or []}
+                         'tags': p.get('tags') or [], 'doi': meta.get('doi'),
+                         'aliases': p.get('aliases') or [], 'duplicate_of': p.get('duplicate_of'),
+                         'related_to': p.get('related_to')}
                 if via:
                     entry['expanded_matches'] = via
                 matches.append(entry)
@@ -913,7 +924,16 @@ def run_queries(queries, public_items, tag_index=None):
             answer = 'Top match ' + top['id'] + ': ' + str(label)
             if top.get('year'):
                 answer += ' (' + str(top['year']) + ')'
-            answer += ' [' + str(top['status']) + ']; ' + str(len(matches)) + ' matching item(s)'
+            answer += ' [' + str(top['status']) + ']'
+            if top.get('path'):
+                answer += '; stored at ' + str(top['path'])
+            if top.get('doi'):
+                answer += '; DOI ' + str(top['doi'])
+            if top.get('duplicate_of'):
+                answer += '; duplicate_of ' + str(top['duplicate_of'])
+            elif top.get('related_to'):
+                answer += '; related_to ' + str(top['related_to'])
+            answer += '; ' + str(len(matches)) + ' matching item(s)'
             if missing:
                 answer += '; unmatched terms: ' + ', '.join(missing[:5])
         else:
@@ -923,7 +943,7 @@ def run_queries(queries, public_items, tag_index=None):
             'unmatched_terms': missing, 'total_matches': len(matches), 'matches': matches[:10],
             'top_match': matches[0] if matches else None, 'citations': citations, 'answer': answer,
             'status': 'matched' if matches else 'no_match',
-            'evidence': 'matched over path, title, authors, journal, doi, arxiv, keywords, abstract, year, tags, topic, kind and notes of the library items',
+            'evidence': 'matched over path, title, authors, journal, doi, arxiv, keywords, abstract, year, tags, aliases, topic, kind and notes of the library items',
         })
     return results
 
@@ -971,8 +991,10 @@ def build_index(public_items, tag_index):
         if p['status'] == 'skipped':
             continue
         meta = p.get('metadata') or {}
-        parts = [str(p.get('original_path') or ''), str(meta.get('title') or ''), ' '.join(meta.get('authors') or []),
-                 str(meta.get('journal') or ''), ' '.join(meta.get('keywords') or [])]
+        parts = [str(p.get('original_path') or ''), str(p.get('final_path') or ''), str(p.get('archive_path') or ''),
+                 str(meta.get('title') or ''), ' '.join(meta.get('authors') or []),
+                 str(meta.get('journal') or ''), ' '.join(meta.get('keywords') or []),
+                 str(meta.get('doi') or ''), ' '.join(p.get('aliases') or [])]
         for part in parts:
             for t in re.findall('[0-9a-z][0-9a-z_.-]*', part.lower()):
                 t = t.strip('.-')
@@ -1016,6 +1038,20 @@ def build_file_types(public_items):
         ext = ('.' + parts[-1].lower()) if len(parts) == 2 and parts[-1] else 'no_extension'
         counts[ext] = counts.get(ext, 0) + 1
     return {k: counts[k] for k in sorted(counts)}
+
+
+def build_topics(public_items):
+    topics = {}
+    for p in public_items:
+        if p['status'] == 'skipped':
+            continue
+        names = list(p.get('topics') or [])
+        if p.get('primary_topic') and p['primary_topic'] not in names:
+            names.insert(0, p['primary_topic'])
+        for t in names:
+            if t:
+                topics.setdefault(t, set()).add(p['id'])
+    return {k: sorted(v) for k, v in sorted(topics.items())}
 
 
 SKIP_ACTIONS = {
@@ -1186,7 +1222,7 @@ def plan_case(case_path, rules_path=None, sidecar_dir=None, rules_override=None)
             'metadata_evidence': it.get('metadata_evidence') or {},
             'kind_evidence': it.get('kind_evidence') or [],
             'topic_evidence': it.get('topic_evidence') or [],
-            'name_notes': it.get('name_notes') or [], 'entry_notes': it.get('notes') or [],
+            'name_notes': it.get('name_notes') or [], 'entry_notes': it.get('notes') or [], 'aliases': it.get('aliases') or [],
             'warnings': it.get('warnings') or [],
             'sha256': it.get('sha256'), 'size': it.get('size', 0),
             'text_source': it.get('text_source'), 'skip_reason': it.get('skip_reason'),
@@ -1278,6 +1314,7 @@ def plan_case(case_path, rules_path=None, sidecar_dir=None, rules_override=None)
     result['index'] = build_index(public_items, tag_index)
     result['duplicates'] = build_duplicates(public_items)
     result['file_types'] = build_file_types(public_items)
+    result['topics'] = build_topics(public_items)
     result['recovery_log'] = build_recovery_log(public_items, conflicts)
     query_results = run_queries(prep.get('queries') or [], public_items, tag_index)
     result['query_results'] = query_results
@@ -1290,23 +1327,38 @@ def plan_case(case_path, rules_path=None, sidecar_dir=None, rules_override=None)
         'version_relations', 'version_history', 'administrative_notes', 'admin_notes', 'queries', 'questions',
         'searches', 'search_requests', 'asks', 'prompts', 'qa', 'query', 'question', 'search', 'permissions', 'access', 'restricted_files',
         'denied_files', 'unreadable_files', 'inaccessible_files', 'blocked_files', 'restrictions',
+        'workorder', 'work_order', 'instructions', 'brief', 'task_md', 'task_text', 'task_description',
+        'workorder_text', 'work_order_text', 'work_order_md', 'workorder_md', 'operator_instructions',
+        'alias', 'name_aliases', 'file_aliases', 'aliases_map', 'old_names',
+        'metadata_map', 'meta_table', 'metadata_records', 'bibliographic_metadata',
+        'administrative_version_notes', 'admin_version_relations', 'version_admin_notes', 'admin_memos', 'administrative_memos',
+        'search_questions', 'question_list', 'search_queries', 'questions_and_searches', 'information_needs', 'user_questions',
+        'permission_denied', 'denied_paths', 'restricted_paths', 'locked_files', 'no_read_files',
+        'name_template', 'naming_template', 'file_name_template', 'filename_template', 'rename_template',
+        'dir_template', 'directory_template', 'folder_template', 'directory_naming',
     ))
     extras = {k: v for k, v in case.items() if k not in consumed}
     if extras:
         result['case_context'] = extras
-    for k in ('aliases', 'alias_map', 'duplicate_aliases', 'version_notes', 'admin_version_notes',
-              'administrative_notes', 'admin_notes', 'permissions', 'restrictions'):
+    for k in ('aliases', 'alias_map', 'duplicate_aliases', 'alias', 'name_aliases', 'file_aliases',
+              'version_notes', 'admin_version_notes', 'administrative_version_notes',
+              'administrative_notes', 'admin_notes', 'admin_memos', 'permissions', 'restrictions',
+              'restricted_files', 'denied_files', 'permission_denied', 'restricted_paths'):
         if k in case and k not in result:
             result[k] = case[k]
+
+    def _first_view(keys):
+        for k in keys:
+            v = view.get(k)
+            if isinstance(v, (dict, list)):
+                return v
+        return {}
     if 'aliases' not in result:
-        aliases_view = view.get('aliases') if isinstance(view.get('aliases'), (dict, list)) else view.get('alias_map')
-        result['aliases'] = aliases_view if isinstance(aliases_view, (dict, list)) else {}
+        result['aliases'] = _first_view(('aliases', 'alias_map', 'alias', 'name_aliases', 'file_aliases', 'aliases_map', 'old_names'))
     if 'version_notes' not in result:
-        vn_view = view.get('version_notes') if isinstance(view.get('version_notes'), (dict, list)) else view.get('admin_version_notes')
-        result['version_notes'] = vn_view if isinstance(vn_view, (dict, list)) else {}
+        result['version_notes'] = _first_view(('version_notes', 'admin_version_notes', 'administrative_version_notes', 'version_relations', 'version_history'))
     if 'administrative_notes' not in result:
-        an_view = view.get('administrative_notes') if isinstance(view.get('administrative_notes'), (dict, list)) else view.get('admin_notes')
-        result['administrative_notes'] = an_view if isinstance(an_view, (dict, list)) else {}
+        result['administrative_notes'] = _first_view(('administrative_notes', 'admin_notes', 'admin_memos', 'administrative_memos'))
     task_text = prep.get('task_text') or ''
     task_hints = prep.get('task_hints') or {}
     result['task_context'] = {
@@ -1323,6 +1375,10 @@ def plan_case(case_path, rules_path=None, sidecar_dir=None, rules_override=None)
         'operations_log': 'operations.jsonl',
         'rollback_manifest': 'rollback.json',
         'rules_snapshot': 'rules.snapshot.json',
+        'index_json': 'index.json',
+        'inventory_json': 'inventory.json',
+        'versions_json': 'versions.json',
+        'recovery_log_json': 'recovery_log.json',
         'path_base': 'organized_path and archive_path are relative to library_dir',
     }
     result = adapt_contract(result, contract)
@@ -1546,9 +1602,23 @@ def verify_output(case_path, outdir, rules_path=None, sidecar_dir=None):
     fail_ids = sorted(f.get('id') for f in (stored.get('failures') or []) if isinstance(f, dict))
     skip_ops = sorted(op.get('id') for op in (stored.get('operations') or []) if isinstance(op, dict) and op.get('action') == 'skip')
     check('skipped_failures_consistent', skip_ids == fail_ids == skip_ops, '', 'skipped list, failures and skip operations disagree')
-    derived_keys = ('inventory', 'index', 'recovery_log', 'duplicates', 'file_types')
+    derived_keys = ('inventory', 'index', 'recovery_log', 'duplicates', 'file_types', 'topics')
     derived_bad = [k for k in derived_keys if stored.get(k) != fresh.get(k)]
     check('derived_sections_match_plan', not derived_bad, ', '.join(derived_bad), 'derived sections differ from recomputation: ' + ', '.join(derived_bad))
+    art_names = ('index.json', 'inventory.json', 'versions.json', 'recovery_log.json')
+    art_missing = [n for n in art_names if not (out / n).is_file()]
+    check('derived_artifact_files_present', not art_missing, ', '.join(art_missing))
+    art_bad = list(art_missing)
+    for an, akey in zip(art_names, ('index', 'inventory', 'versions', 'recovery_log')):
+        ap = out / an
+        if ap.is_file():
+            try:
+                if read_json(ap) != fresh.get(akey):
+                    art_bad.append(an)
+            except LCError:
+                art_bad.append(an)
+    art_bad = sorted(set(art_bad))
+    check('derived_artifact_files_match', not art_bad, ', '.join(art_bad), 'derived artifact files differ from recomputation: ' + ', '.join(art_bad))
     check('status_and_summary_match_plan', (stored.get('status'), stored.get('summary'), stored.get('status_reasons')) == (fresh['status'], fresh['summary'], fresh['status_reasons']), '', 'status/summary differ from recomputation')
     rep = report()
     rep['summary'].update({'library_files': len(actual), 'expected_files': len(expected), 'operations': len(fresh['operations'])})

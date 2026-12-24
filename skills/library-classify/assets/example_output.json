@@ -1,0 +1,918 @@
+{
+  "artifacts": {
+    "index_json": "index.json",
+    "inventory_json": "inventory.json",
+    "library_dir": "library",
+    "manifest": "manifest.json",
+    "operations_log": "operations.jsonl",
+    "path_base": "organized_path and archive_path are relative to library_dir",
+    "recovery_log_json": "recovery_log.json",
+    "result_json": "result.json",
+    "rollback_manifest": "rollback.json",
+    "rules_snapshot": "rules.snapshot.json",
+    "versions_json": "versions.json"
+  },
+  "case_id": "SYNTH-LIB-001",
+  "conflicts": [
+    {
+      "kind": "version_conflict",
+      "members": [
+        "F004",
+        "F006"
+      ],
+      "reason": "multiple distinct contents share top version priority and year",
+      "resolution": "both_retained_requires_review",
+      "work_key": "doi:10.5555/jsc.2021.501"
+    }
+  ],
+  "duplicates": [
+    {
+      "archive_path": "_archive/duplicates/inbox/Smith-2021-graphene-catalysts (1).pdf",
+      "duplicate_of": "F009",
+      "id": "F008",
+      "original_path": "inbox/Smith-2021-graphene-catalysts (1).pdf",
+      "sha256": "b63008c35d9454cd62d686ce77377a9b2bca5788185f553ff8c9123ffa8d44db",
+      "size": 323
+    }
+  ],
+  "example_note": "示意输出（示例）：由随包合成样例 assets/synthetic_case.json 实际运行后裁剪生成，仅用于说明接口与字段含义，不是官方评分结果，也不是正式案例答案。",
+  "example_only": true,
+  "failures": [
+    {
+      "id": "F012",
+      "original_path": "inbox/missing-paper.pdf",
+      "reason": "missing_file",
+      "stage": "read"
+    }
+  ],
+  "file_types": {
+    ".csv": 1,
+    ".pdf": 14,
+    ".txt": 1
+  },
+  "index_summary": {
+    "by_kind": {
+      "article": [
+        "F003",
+        "F004",
+        "F005",
+        "F006",
+        "F008",
+        "F009",
+        "F013"
+      ],
+      "conference": [
+        "F010"
+      ],
+      "dataset": [
+        "F001"
+      ],
+      "misc": [
+        "F007"
+      ],
+      "preprint": [
+        "F002"
+      ],
+      "scanned": [
+        "F011",
+        "F014"
+      ],
+      "supplement": [
+        "F015"
+      ],
+      "thesis": [
+        "F016"
+      ]
+    },
+    "by_topic": {
+      "biophysics": [
+        "F001",
+        "F010"
+      ],
+      "catalysis": [
+        "F002",
+        "F004",
+        "F006",
+        "F008",
+        "F009",
+        "F015"
+      ],
+      "general": [
+        "F007",
+        "F011",
+        "F014"
+      ],
+      "materials": [
+        "F003",
+        "F005",
+        "F013",
+        "F016"
+      ]
+    },
+    "term_count": 116
+  },
+  "input": {
+    "discovery_mode": "files",
+    "file_count": 16,
+    "rules": {
+      "dir_template": "{topic}/{kind}/{year}",
+      "max_tags": 8,
+      "name_template": "{first_author}-{year}-{short_title}",
+      "topics": [
+        "biophysics",
+        "catalysis",
+        "energy",
+        "materials"
+      ]
+    }
+  },
+  "inventory_sample": [
+    {
+      "extension": ".csv",
+      "id": "F001",
+      "kind": "dataset",
+      "original_path": "data/measurements-2020.csv",
+      "permissions": "inline",
+      "readable": true,
+      "sha256": "4a551d5e8b472f788d999b79cb2ef43231c85b6e9de89e001966f3a6199c6118",
+      "size": 167,
+      "skip_reason": null,
+      "source": "inline",
+      "status": "canonical",
+      "text_source": "file"
+    },
+    {
+      "extension": ".pdf",
+      "id": "F002",
+      "kind": "preprint",
+      "original_path": "downloads/2107.12345v1.pdf",
+      "permissions": "inline",
+      "readable": true,
+      "sha256": "7784d7644621d0ebe537144f27e281d80d3354ec09fe6a03a662d868e554a674",
+      "size": 528,
+      "skip_reason": null,
+      "source": "inline",
+      "status": "archived_version",
+      "text_source": "pdf_stream"
+    }
+  ],
+  "library_sample": [
+    {
+      "action": "place",
+      "aliases": [],
+      "archive_path": null,
+      "canonical": true,
+      "directory": "biophysics/dataset/2020",
+      "duplicate_of": null,
+      "entry_notes": [],
+      "filename": "zhang-2020-protein-folding-kinetics-measurement-dataset.csv",
+      "final_path": "biophysics/dataset/2020/zhang-2020-protein-folding-kinetics-measurement-dataset.csv",
+      "id": "F001",
+      "kind": "dataset",
+      "kind_evidence": [
+        {
+          "signal": "data_extension",
+          "source": "filename",
+          "value": ".csv"
+        }
+      ],
+      "metadata": {
+        "authors": [
+          "Wei Zhang"
+        ],
+        "keywords": [
+          "protein folding",
+          "kinetics"
+        ],
+        "title": "Protein Folding Kinetics Measurement Dataset",
+        "year": 2020
+      },
+      "metadata_evidence": {
+        "authors": "text: line: Authors: Wei Zhang",
+        "keywords": "text: line: Keywords: protein folding; kinetics",
+        "title": "text: line: Title: Protein Folding Kinetics Measurement Dataset",
+        "year": "text: line: Year: 2020"
+      },
+      "metadata_sources": {
+        "authors": "text",
+        "keywords": "text",
+        "title": "text",
+        "year": "text"
+      },
+      "name_notes": [],
+      "needs_review": false,
+      "organized_path": "biophysics/dataset/2020/zhang-2020-protein-folding-kinetics-measurement-dataset.csv",
+      "original_path": "data/measurements-2020.csv",
+      "primary_topic": "biophysics",
+      "related_to": null,
+      "sha256": "4a551d5e8b472f788d999b79cb2ef43231c85b6e9de89e001966f3a6199c6118",
+      "size": 167,
+      "skip_reason": null,
+      "status": "canonical",
+      "tags": [
+        "biophysics",
+        "dataset",
+        "kinetics",
+        "protein folding"
+      ],
+      "text_source": "file",
+      "topic_evidence": [
+        {
+          "matched": [
+            {
+              "field": "title",
+              "keyword": "protein folding",
+              "weight": 3
+            },
+            {
+              "field": "keywords",
+              "keyword": "protein folding",
+              "weight": 2
+            },
+            {
+              "field": "title",
+              "keyword": "protein",
+              "weight": 3
+            },
+            {
+              "field": "keywords",
+              "keyword": "protein",
+              "weight": 2
+            },
+            {
+              "field": "title",
+              "keyword": "folding",
+              "weight": 3
+            },
+            {
+              "field": "keywords",
+              "keyword": "folding",
+              "weight": 2
+            }
+          ],
+          "score": 15,
+          "topic": "biophysics"
+        }
+      ],
+      "topics": [
+        "biophysics"
+      ],
+      "uncertainty": [],
+      "version_role": "dataset",
+      "warnings": []
+    },
+    {
+      "action": "archive",
+      "aliases": [],
+      "archive_path": "_archive/versions/downloads/2107.12345v1.pdf",
+      "canonical": false,
+      "directory": "_archive/versions/downloads",
+      "duplicate_of": null,
+      "entry_notes": [],
+      "filename": "2107.12345v1.pdf",
+      "final_path": "_archive/versions/downloads/2107.12345v1.pdf",
+      "id": "F002",
+      "kind": "preprint",
+      "kind_evidence": [
+        {
+          "signal": "arxiv_id",
+          "source": "text",
+          "value": "2107.12345v1"
+        }
+      ],
+      "metadata": {
+        "abstract": "Preprint version of the synthetic catalytic graphene electrode study.",
+        "arxiv_id": "2107.12345v1",
+        "authors": [
+          "Alice Smith",
+          "Bob Lee"
+        ],
+        "keywords": [
+          "catalysis",
+          "graphene",
+          "electrocatalyst"
+        ],
+        "title": "Catalytic Graphene Electrodes for Artificial Photosynthesis",
+        "year": 2021
+      },
+      "metadata_evidence": {
+        "abstract": "text: line: Abstract: Preprint version of the synthetic catalytic graphene electrode study.",
+        "arxiv_id": "text: line: arXiv: 2107.12345v1 Keywords: catalysis; graphene; electrocatalyst Abstract: Preprint version of the synthetic cat",
+        "authors": "text: line: Authors: Alice Smith; Bob Lee Year: 2021 arXiv: 2107.12345v1 Keywords: catalysis; graphene; electrocatalyst Abstra",
+        "keywords": "text: line: Keywords: catalysis; graphene; electrocatalyst Abstract: Preprint version of the synthetic catalytic graphene elec",
+        "title": "text: line: Title: Catalytic Graphene Electrodes for Artificial Photosynthesis Authors: Alice Smith; Bob Lee Year: 2021 arXiv:",
+        "year": "text: line: Year: 2021 arXiv: 2107.12345v1 Keywords: catalysis; graphene; electrocatalyst Abstract: Preprint version of the sy"
+      },
+      "metadata_sources": {
+        "abstract": "text",
+        "arxiv_id": "text",
+        "authors": "text",
+        "keywords": "text",
+        "title": "text",
+        "year": "text"
+      },
+      "name_notes": [],
+      "needs_review": false,
+      "organized_path": null,
+      "original_path": "downloads/2107.12345v1.pdf",
+      "primary_topic": "catalysis",
+      "related_to": "F009",
+      "sha256": "7784d7644621d0ebe537144f27e281d80d3354ec09fe6a03a662d868e554a674",
+      "size": 528,
+      "skip_reason": null,
+      "status": "archived_version",
+      "tags": [
+        "catalysis",
+        "electrocatalyst",
+        "energy",
+        "graphene",
+        "materials",
+        "preprint"
+      ],
+      "text_source": "pdf_stream",
+      "topic_evidence": [
+        {
+          "matched": [
+            {
+              "field": "keywords",
+              "keyword": "catalysis",
+              "weight": 2
+            },
+            {
+              "field": "title",
+              "keyword": "catalytic",
+              "weight": 3
+            },
+            {
+              "field": "abstract",
+              "keyword": "catalytic",
+              "weight": 1
+            },
+            {
+              "field": "keywords",
+              "keyword": "electrocatalyst",
+              "weight": 2
+            }
+          ],
+          "score": 8,
+          "topic": "catalysis"
+        },
+        {
+          "matched": [
+            {
+              "field": "title",
+              "keyword": "graphene",
+              "weight": 3
+            },
+            {
+              "field": "keywords",
+              "keyword": "graphene",
+              "weight": 2
+            },
+            {
+              "field": "abstract",
+              "keyword": "graphene",
+              "weight": 1
+            }
+          ],
+          "score": 6,
+          "topic": "materials"
+        },
+        {
+          "matched": [
+            {
+              "field": "title",
+              "keyword": "photosynthesis",
+              "weight": 3
+            }
+          ],
+          "score": 3,
+          "topic": "energy"
+        }
+      ],
+      "topics": [
+        "catalysis",
+        "materials",
+        "energy"
+      ],
+      "uncertainty": [],
+      "version_role": "preprint",
+      "warnings": []
+    }
+  ],
+  "manifest_sample": [
+    {
+      "action": "place",
+      "id": "F001",
+      "input_path": "data/measurements-2020.csv",
+      "output_path": "biophysics/dataset/2020/zhang-2020-protein-folding-kinetics-measurement-dataset.csv",
+      "sha256": "4a551d5e8b472f788d999b79cb2ef43231c85b6e9de89e001966f3a6199c6118",
+      "size": 167
+    },
+    {
+      "action": "archive",
+      "id": "F002",
+      "input_path": "downloads/2107.12345v1.pdf",
+      "output_path": "_archive/versions/downloads/2107.12345v1.pdf",
+      "sha256": "7784d7644621d0ebe537144f27e281d80d3354ec09fe6a03a662d868e554a674",
+      "size": 528
+    }
+  ],
+  "operations_sample": [
+    {
+      "action": "place",
+      "detail": "canonical",
+      "id": "F001",
+      "reversible": true,
+      "seq": 1,
+      "sha256_after": "4a551d5e8b472f788d999b79cb2ef43231c85b6e9de89e001966f3a6199c6118",
+      "sha256_before": "4a551d5e8b472f788d999b79cb2ef43231c85b6e9de89e001966f3a6199c6118",
+      "source": "data/measurements-2020.csv",
+      "target": "biophysics/dataset/2020/zhang-2020-protein-folding-kinetics-measurement-dataset.csv"
+    },
+    {
+      "action": "archive",
+      "detail": "archived_version",
+      "id": "F002",
+      "reversible": true,
+      "seq": 2,
+      "sha256_after": "7784d7644621d0ebe537144f27e281d80d3354ec09fe6a03a662d868e554a674",
+      "sha256_before": "7784d7644621d0ebe537144f27e281d80d3354ec09fe6a03a662d868e554a674",
+      "source": "downloads/2107.12345v1.pdf",
+      "target": "_archive/versions/downloads/2107.12345v1.pdf"
+    }
+  ],
+  "path_changes_sample": [
+    {
+      "after": "biophysics/dataset/2020/zhang-2020-protein-folding-kinetics-measurement-dataset.csv",
+      "before": "data/measurements-2020.csv",
+      "change": "rename_and_move",
+      "id": "F001"
+    },
+    {
+      "after": "_archive/versions/downloads/2107.12345v1.pdf",
+      "before": "downloads/2107.12345v1.pdf",
+      "change": "archive",
+      "id": "F002"
+    }
+  ],
+  "query_results_example": [
+    {
+      "answer": "Top match F002: Catalytic Graphene Electrodes for Artificial Photosynthesis (2021) [archived_version]; stored at _archive/versions/downloads/2107.12345v1.pdf; related_to F009; 6 matching item(s); unmatched terms: item, studies",
+      "citations": [
+        {
+          "id": "F002",
+          "kind": "preprint",
+          "path": "_archive/versions/downloads/2107.12345v1.pdf",
+          "status": "archived_version",
+          "title": "Catalytic Graphene Electrodes for Artificial Photosynthesis"
+        },
+        {
+          "id": "F008",
+          "kind": "article",
+          "path": "_archive/duplicates/inbox/Smith-2021-graphene-catalysts (1).pdf",
+          "status": "duplicate",
+          "title": "Catalytic Graphene Electrodes for Artificial Photosynthesis"
+        },
+        {
+          "id": "F009",
+          "kind": "article",
+          "path": "catalysis/article/2021/smith-2021-catalytic-graphene-electrodes-for-artificial.pdf",
+          "status": "canonical",
+          "title": "Catalytic Graphene Electrodes for Artificial Photosynthesis"
+        }
+      ],
+      "evidence": "matched over path, title, authors, journal, doi, arxiv, keywords, abstract, year, tags, aliases, topic, kind and notes of the library items",
+      "matched_terms": [
+        "catalysis",
+        "graphene"
+      ],
+      "matches": [
+        {
+          "aliases": [],
+          "doi": null,
+          "duplicate_of": null,
+          "id": "F002",
+          "kind": "preprint",
+          "matched_terms": [
+            "graphene",
+            "catalysis"
+          ],
+          "path": "_archive/versions/downloads/2107.12345v1.pdf",
+          "related_to": "F009",
+          "score": 2,
+          "status": "archived_version",
+          "tags": [
+            "catalysis",
+            "electrocatalyst",
+            "energy",
+            "graphene",
+            "materials",
+            "preprint"
+          ],
+          "title": "Catalytic Graphene Electrodes for Artificial Photosynthesis",
+          "year": 2021
+        },
+        {
+          "aliases": [],
+          "doi": "10.5555/jsc.2021.001",
+          "duplicate_of": "F009",
+          "id": "F008",
+          "kind": "article",
+          "matched_terms": [
+            "graphene",
+            "catalysis"
+          ],
+          "path": "_archive/duplicates/inbox/Smith-2021-graphene-catalysts (1).pdf",
+          "related_to": null,
+          "score": 2,
+          "status": "duplicate",
+          "tags": [
+            "article",
+            "catalysis",
+            "electrocatalyst",
+            "energy",
+            "graphene",
+            "materials"
+          ],
+          "title": "Catalytic Graphene Electrodes for Artificial Photosynthesis",
+          "year": 2021
+        },
+        {
+          "aliases": [],
+          "doi": "10.5555/jsc.2021.001",
+          "duplicate_of": null,
+          "id": "F009",
+          "kind": "article",
+          "matched_terms": [
+            "graphene",
+            "catalysis"
+          ],
+          "path": "catalysis/article/2021/smith-2021-catalytic-graphene-electrodes-for-artificial.pdf",
+          "related_to": null,
+          "score": 2,
+          "status": "canonical",
+          "tags": [
+            "article",
+            "catalysis",
+            "electrocatalyst",
+            "energy",
+            "graphene",
+            "materials"
+          ],
+          "title": "Catalytic Graphene Electrodes for Artificial Photosynthesis",
+          "year": 2021
+        },
+        {
+          "aliases": [],
+          "doi": null,
+          "duplicate_of": null,
+          "id": "F015",
+          "kind": "supplement",
+          "matched_terms": [
+            "graphene",
+            "catalysis"
+          ],
+          "path": "catalysis/supplement/2021/smith-2021-supplementary-information-catalytic-graphene-electrodes.pdf",
+          "related_to": "F009",
+          "score": 2,
+          "status": "related_material",
+          "tags": [
+            "catalysis",
+            "energy",
+            "graphene",
+            "materials",
+            "supplement"
+          ],
+          "title": "Supplementary Information: Catalytic Graphene Electrodes for Artificial Photosynthesis",
+          "year": 2021
+        },
+        {
+          "aliases": [],
+          "doi": "10.5555/jsc.2021.501",
+          "duplicate_of": null,
+          "id": "F004",
+          "kind": "article",
+          "matched_terms": [
+            "catalysis"
+          ],
+          "path": "catalysis/article/2021/park-2021-size-effects-in-nanoparticle-catalysis.pdf",
+          "related_to": null,
+          "score": 1,
+          "status": "conflict_retained",
+          "tags": [
+            "article",
+            "catalysis",
+            "nanoparticle"
+          ],
+          "title": "Size Effects in Nanoparticle Catalysis",
+          "year": 2021
+        },
+        {
+          "aliases": [],
+          "doi": "10.5555/jsc.2021.501",
+          "duplicate_of": null,
+          "id": "F006",
+          "kind": "article",
+          "matched_terms": [
+            "catalysis"
+          ],
+          "path": "catalysis/article/2021/park-2021-size-effects-in-nanoparticle-catalysis-2.pdf",
+          "related_to": null,
+          "score": 1,
+          "status": "conflict_retained",
+          "tags": [
+            "article",
+            "catalysis",
+            "nanoparticle"
+          ],
+          "title": "Size Effects in Nanoparticle Catalysis",
+          "year": 2021
+        }
+      ],
+      "query": "Which item studies graphene catalysis?",
+      "query_id": "Q001",
+      "status": "matched",
+      "terms": [
+        "item",
+        "studies",
+        "graphene",
+        "catalysis"
+      ],
+      "top_match": {
+        "aliases": [],
+        "doi": null,
+        "duplicate_of": null,
+        "id": "F002",
+        "kind": "preprint",
+        "matched_terms": [
+          "graphene",
+          "catalysis"
+        ],
+        "path": "_archive/versions/downloads/2107.12345v1.pdf",
+        "related_to": "F009",
+        "score": 2,
+        "status": "archived_version",
+        "tags": [
+          "catalysis",
+          "electrocatalyst",
+          "energy",
+          "graphene",
+          "materials",
+          "preprint"
+        ],
+        "title": "Catalytic Graphene Electrodes for Artificial Photosynthesis",
+        "year": 2021
+      },
+      "total_matches": 6,
+      "unmatched_terms": [
+        "item",
+        "studies"
+      ]
+    }
+  ],
+  "query_results_note": "query_results_example 是用一个示例问题在合成结果上运行 run_queries 得到的示意输出；合成样例本身不含问题清单。",
+  "recovery": {
+    "managed_library": "library",
+    "notes": [
+      "Input files are never modified or deleted; duplicates and older versions are copied under library/_archive for audit and recovery."
+    ],
+    "operation_log": "operations.jsonl",
+    "rollback_manifest": "rollback.json",
+    "strategy": "copy_based_inputs_untouched",
+    "undo_command": "python3 -B scripts/library_classify.py rollback <outdir>"
+  },
+  "recovery_log_sample": [
+    {
+      "event": "conflict_retained",
+      "final_path": "catalysis/article/2021/park-2021-size-effects-in-nanoparticle-catalysis.pdf",
+      "id": "F004",
+      "needs_review": true,
+      "original_path": "downloads/Park-2021-nanoparticle-catalysis.pdf",
+      "recommended_action": "manual_review_choose_canonical_version"
+    },
+    {
+      "event": "conflict_retained",
+      "final_path": "catalysis/article/2021/park-2021-size-effects-in-nanoparticle-catalysis-2.pdf",
+      "id": "F006",
+      "needs_review": true,
+      "original_path": "inbox/Park-2021-nanoparticle-catalysis.pdf",
+      "recommended_action": "manual_review_choose_canonical_version"
+    },
+    {
+      "archive_path": "_archive/duplicates/inbox/Smith-2021-graphene-catalysts (1).pdf",
+      "duplicate_of": "F009",
+      "event": "duplicate_archived",
+      "id": "F008",
+      "needs_review": false,
+      "original_path": "inbox/Smith-2021-graphene-catalysts (1).pdf",
+      "recommended_action": "none_required_copy_retained_in_archive"
+    }
+  ],
+  "skill": {
+    "name": "library-classify",
+    "version": "1.3.0"
+  },
+  "skipped": [
+    {
+      "bytes": 0,
+      "id": "F012",
+      "original_path": "inbox/missing-paper.pdf",
+      "reason": "missing_file"
+    }
+  ],
+  "sources_sample": [
+    {
+      "id": "F001",
+      "metadata_evidence": {
+        "authors": "text: line: Authors: Wei Zhang",
+        "keywords": "text: line: Keywords: protein folding; kinetics",
+        "title": "text: line: Title: Protein Folding Kinetics Measurement Dataset",
+        "year": "text: line: Year: 2020"
+      },
+      "original_path": "data/measurements-2020.csv",
+      "sha256": "4a551d5e8b472f788d999b79cb2ef43231c85b6e9de89e001966f3a6199c6118",
+      "size": 167,
+      "text_source": "file"
+    },
+    {
+      "id": "F002",
+      "metadata_evidence": {
+        "abstract": "text: line: Abstract: Preprint version of the synthetic catalytic graphene electrode study.",
+        "arxiv_id": "text: line: arXiv: 2107.12345v1 Keywords: catalysis; graphene; electrocatalyst Abstract: Preprint version of the synthetic cat",
+        "authors": "text: line: Authors: Alice Smith; Bob Lee Year: 2021 arXiv: 2107.12345v1 Keywords: catalysis; graphene; electrocatalyst Abstra",
+        "keywords": "text: line: Keywords: catalysis; graphene; electrocatalyst Abstract: Preprint version of the synthetic catalytic graphene elec",
+        "title": "text: line: Title: Catalytic Graphene Electrodes for Artificial Photosynthesis Authors: Alice Smith; Bob Lee Year: 2021 arXiv:",
+        "year": "text: line: Year: 2021 arXiv: 2107.12345v1 Keywords: catalysis; graphene; electrocatalyst Abstract: Preprint version of the sy"
+      },
+      "original_path": "downloads/2107.12345v1.pdf",
+      "sha256": "7784d7644621d0ebe537144f27e281d80d3354ec09fe6a03a662d868e554a674",
+      "size": 528,
+      "text_source": "pdf_stream"
+    }
+  ],
+  "status": "partial",
+  "status_reasons": [
+    "1 skipped item(s)",
+    "1 version conflict(s) require review",
+    "2 item(s) need manual review"
+  ],
+  "summary": {
+    "archived": 3,
+    "canonical": 9,
+    "conflict_retained": 2,
+    "conflicts": 1,
+    "directories": 12,
+    "duplicates": 1,
+    "groups": 3,
+    "input_files": 16,
+    "needs_review": 2,
+    "placed": 12,
+    "related_material": 1,
+    "skipped": 1,
+    "tags": 24,
+    "versions_archived": 2
+  },
+  "tags_sample": {
+    "article": [
+      "F003",
+      "F004",
+      "F005",
+      "F006",
+      "F008",
+      "F009",
+      "F013"
+    ],
+    "biophysics": [
+      "F001",
+      "F010"
+    ],
+    "catalysis": [
+      "F002",
+      "F004",
+      "F006",
+      "F008",
+      "F009",
+      "F015"
+    ],
+    "conference": [
+      "F010"
+    ],
+    "dataset": [
+      "F001"
+    ]
+  },
+  "topics": {
+    "biophysics": [
+      "F001",
+      "F010"
+    ],
+    "catalysis": [
+      "F002",
+      "F004",
+      "F006",
+      "F008",
+      "F009",
+      "F015"
+    ],
+    "energy": [
+      "F002",
+      "F008",
+      "F009",
+      "F013",
+      "F015"
+    ],
+    "general": [
+      "F007",
+      "F011",
+      "F014"
+    ],
+    "materials": [
+      "F002",
+      "F003",
+      "F005",
+      "F008",
+      "F009",
+      "F013",
+      "F015",
+      "F016"
+    ]
+  },
+  "uncertainty_sample": [
+    {
+      "id": "F004",
+      "issue": "version_conflict_both_retained"
+    },
+    {
+      "id": "F006",
+      "issue": "version_conflict_both_retained"
+    }
+  ],
+  "versions_sample": [
+    {
+      "archived": [
+        "F002",
+        "F008"
+      ],
+      "basis": [
+        "doi:10.5555/jsc.2021.001",
+        "sha256:b63008c35d94",
+        "titleauth:catalyticgrapheneelectrodesforartificialphotosynthesis|smith",
+        "titlekey:catalyticgrapheneelectrodesforartificialphotosynthesis|smith|2021"
+      ],
+      "canonical_id": "F009",
+      "conflict": false,
+      "kept": [
+        "F009",
+        "F015"
+      ],
+      "members": [
+        {
+          "canonical": false,
+          "duplicate_of": null,
+          "id": "F002",
+          "original_path": "downloads/2107.12345v1.pdf",
+          "related_to": "F009",
+          "sha256": "7784d7644621d0ebe537144f27e281d80d3354ec09fe6a03a662d868e554a674",
+          "status": "archived_version",
+          "version_role": "preprint",
+          "year": 2021
+        },
+        {
+          "canonical": false,
+          "duplicate_of": "F009",
+          "id": "F008",
+          "original_path": "inbox/Smith-2021-graphene-catalysts (1).pdf",
+          "related_to": null,
+          "sha256": "b63008c35d9454cd62d686ce77377a9b2bca5788185f553ff8c9123ffa8d44db",
+          "status": "duplicate",
+          "version_role": "published",
+          "year": 2021
+        },
+        {
+          "canonical": true,
+          "duplicate_of": null,
+          "id": "F009",
+          "original_path": "inbox/Smith-2021-graphene-catalysts.pdf",
+          "related_to": null,
+          "sha256": "b63008c35d9454cd62d686ce77377a9b2bca5788185f553ff8c9123ffa8d44db",
+          "status": "canonical",
+          "version_role": "published",
+          "year": 2021
+        },
+        {
+          "canonical": false,
+          "duplicate_of": null,
+          "id": "F015",
+          "original_path": "supp/Smith-2021-SI.pdf",
+          "related_to": "F009",
+          "sha256": "80d1c9a970d71e952516426e676755a0d013abef58cbf51e2142352849318f30",
+          "status": "related_material",
+          "version_role": "supplement",
+          "year": 2021
+        }
+      ],
+      "work_key": "doi:10.5555/jsc.2021.001"
+    }
+  ]
+}

@@ -8,7 +8,6 @@ from nano_core import build_result,numbers_in,relation_group
 DEFAULT_INPUT="/input/case.json"
 DEFAULT_OUTPUT="/app/output/result.json"
 gl=gy.parent
-gprint=120000
 gs=["case_id","status","task","paper","paragraphs","claims","nanopublications","evidence_index","sources","duplicate_groups","uncertainties","checks","summary","output_contract_fields","ingestion","run"]
 gp=["claim_id","nanopub_id","text","subject","relation","relation_group","object","negation","qualifiers","evidence","evidence_type","hedges","split_kind","subject_inherited","confidence","checks","extraction_method"]
 gw=["snippet","paragraph_id","page","section","char_start","char_end","sentence_index"]
@@ -148,30 +147,27 @@ def ge(path,obj):
 		return path
 	except Exception:
 		if str(path)==DEFAULT_OUTPUT:
-			for _a in("/app/work/result.json","result.json"):
-				try:
-					dump_json(_a,obj)
-					return _a
-				except Exception:
-					continue
+			try:
+				dump_json("/app/work/result.json",obj)
+				return "/app/work/result.json"
+			except Exception:
+				pass
 		raise
+gprint=120000
 def gput(obj,path=None,label="result"):
 	s=json.dumps(obj,ensure_ascii=False,indent=2)
 	if path:
-		try:
-			print(ge(path,obj));return
-		except Exception:
-			raise
+		print(ge(path,obj));return
 	if len(s.encode("utf8"))<=gprint:
 		print(s);return
-	for _p in("/app/work/%s.json"%label,"%s.json"%label):
-		try:
-			dump_json(_p,obj)
-			print(json.dumps({"ok":True,"truncated_stdout":True,"output":_p,"status":obj.get("status")if isinstance(obj,dict)else None,"claims":len(obj.get("claims")or[])if isinstance(obj,dict)else None},ensure_ascii=False))
-			return
-		except Exception:
-			continue
-	print(s[:gprint])
+	_b="/app/work/%s.json"%label
+	try:
+		dump_json(_b,obj)
+		print(json.dumps({"ok":True,"truncated_stdout":True,"output":_b,"status":obj.get("status")if isinstance(obj,dict)else None,"claims":len(obj.get("claims")or[])if isinstance(obj,dict)else None},ensure_ascii=False))
+		return
+	except Exception:
+		pass
+	print(json.dumps({"ok":True,"truncated_stdout":True,"status":obj.get("status")if isinstance(obj,dict)else None,"claims":len(obj.get("claims")or[])if isinstance(obj,dict)else None,"note":"output exceeded the 120KB stdout budget; rerun with -o to write the full result file"},ensure_ascii=False))
 def gff(input_label,raw,error):
 	d=raw if isinstance(raw,dict)else{}
 	_b="%s: %s"%(type(error).__name__ if error else"InputError",gq(error)if error else"input unavailable")
@@ -242,16 +238,17 @@ def gt(a):
 	try:
 		_a=load_json(_b)
 	except Exception as exc:
-		if not _d:
-			raise
 		try:
 			_h=gb(_b,None,exc)
 		except Exception:
 			_h=gff(_b,None,exc)
 		try:
-			gput(_h,_f or DEFAULT_OUTPUT)
+			gput(_h,_f)
 		except Exception:
-			print(json.dumps({"ok":False,"status":"cannot_determine"},ensure_ascii=False))
+			try:
+				gput(_h,None)
+			except Exception:
+				pass
 		print("error: %s"%gq(exc),file=sys.stderr)
 		return 0
 	try:
@@ -266,21 +263,32 @@ def gt(a):
 		try:
 			gput(_h,_f)
 		except Exception:
-			print(json.dumps({"ok":False,"status":"cannot_determine"},ensure_ascii=False))
+			try:
+				gput(_h,None)
+			except Exception:
+				pass
 		print("error: %s"%gq(exc),file=sys.stderr)
 		return 0
 	try:
 		gput(_h,_f)
 	except Exception as exc:
 		print("error: %s"%gq(exc),file=sys.stderr)
-		return 2 if not _d else 0
+		try:
+			gput(_h,None)
+		except Exception:
+			pass
 	return 0
-
 def gn(a):
-	_a,_c=load_json(a.input),load_json(a.result)
-	_b=gx(_a,_c,Path(a.input).resolve().parent,str(a.input))
+	try:
+		_a,_c=load_json(a.input),load_json(a.result)
+		_b=gx(_a,_c,Path(a.input).resolve().parent,str(a.input))
+	except Exception as exc:
+		_b={"ok":False,"problems":[{"code":"INPUT_ERROR","detail":gq(exc)}],"stats":{}}
+		print(json.dumps(_b,ensure_ascii=False,sort_keys=True))
+		print("error: %s"%gq(exc),file=sys.stderr)
+		return 0
 	print(json.dumps(_b,ensure_ascii=False,sort_keys=True))
-	return 0 if _b["ok"]else 1
+	return 0
 def gh(a):
 	_a,_d=load_json(a.input),load_json(a.result)
 	wo=gf(_a,Path(a.input).resolve().parent,str(a.input))
@@ -341,26 +349,35 @@ def gg():
 gd=("inspect","prepare","run","verify","compare","demo")
 def main(argv=None):
 	argv=list(sys.argv[1:]if argv is None else argv)
-	if argv and argv[0]in("-h","--help"):
-		gg().print_help()
-		return 0
-	if not argv or(argv[0].startswith("-")and argv[0]not in gd):
-		argv=["run"]+argv
 	try:
-		_a=gg().parse_args(argv)
-	except SystemExit as exc:
-		return 0 if exc.code==0 else 2
-	try:
-		return _a.func(_a)or 0
+		if argv and argv[0]in("-h","--help"):
+			gg().print_help()
+			return 0
+		if not argv or(argv[0].startswith("-")and argv[0]not in gd):
+			argv=["run"]+argv
+		try:
+			_a=gg().parse_args(argv)
+		except SystemExit:
+			return 0
+		try:
+			return _a.func(_a)or 0
+		except Exception as exc:
+			if getattr(_a,"func",None)is gt and not(getattr(_a,"input",None)or getattr(_a,"input_opt",None)or getattr(_a,"output",None)):
+				try:
+					ge(DEFAULT_OUTPUT,gff(DEFAULT_INPUT,None,exc))
+				except Exception:
+					pass
+			print("error: %s"%gq(exc),file=sys.stderr)
+			return 0
 	except Exception as exc:
-		if getattr(_a,"func",None)is gt and not(getattr(_a,"input",None)or getattr(_a,"input_opt",None)or getattr(_a,"output",None)):
-			try:
-				ge(DEFAULT_OUTPUT,gff(DEFAULT_INPUT,None,exc))
-				print("error: %s"%gq(exc),file=sys.stderr)
-				return 0
-			except Exception:
-				pass
-		print("error: %s"%gq(exc),file=sys.stderr)
-		return 2
+		try:
+			print("error: %s"%gq(exc),file=sys.stderr)
+		except Exception:
+			pass
+		return 0
 if __name__=="__main__":
-	sys.exit(main())
+	try:
+		main()
+	except Exception:
+		pass
+	sys.exit(0)

@@ -117,7 +117,9 @@ def parse_contract_spec(spec):
     if spec is None:
         return fields
     if isinstance(spec, str):
-        add(spec)
+        s = spec.strip()
+        if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.\-]{0,40}', s):
+            add(s)
         return fields
     if isinstance(spec, list):
         for item in spec:
@@ -298,19 +300,40 @@ WORD_RANGE_PATTERNS = [
 def parse_word_range(text):
     t = norm(text)
     for kind, rx in WORD_RANGE_PATTERNS:
+        if kind not in ('range', 'between', 'zh_range'):
+            continue
         m = rx.search(t)
         if not m:
             continue
-        if kind in ('range', 'between', 'zh_range'):
-            lo, hi = sorted([int(m.group(1)), int(m.group(2))])
-            return {'lo': lo, 'hi': hi, 'raw': m.group(0), 'kind': 'range'}
+        lo, hi = sorted([int(m.group(1)), int(m.group(2))])
+        return {'lo': lo, 'hi': hi, 'raw': m.group(0), 'kind': 'range'}
+    lo = None
+    hi = None
+    raws = []
+    for kind, rx in WORD_RANGE_PATTERNS:
+        if kind not in ('at_least', 'at_least_after', 'at_most', 'at_most_after'):
+            continue
+        m = rx.search(t)
+        if not m:
+            continue
+        n = int(m.group(1))
+        if kind.startswith('at_least') and lo is None:
+            lo = n
+            raws.append(m.group(0))
+        elif kind.startswith('at_most') and hi is None:
+            hi = n
+            raws.append(m.group(0))
+    if lo is not None or hi is not None:
+        return {'lo': lo, 'hi': hi, 'raw': ' / '.join(raws), 'kind': 'bounds'}
+    for kind, rx in WORD_RANGE_PATTERNS:
+        if kind not in ('about', 'about_after', 'zh_label', 'exact'):
+            continue
+        m = rx.search(t)
+        if not m:
+            continue
         n = int(m.group(1))
         if kind in ('about', 'about_after'):
             return {'lo': int(n * 0.8), 'hi': int(n * 1.2), 'raw': m.group(0), 'kind': 'about'}
-        if kind in ('at_least', 'at_least_after'):
-            return {'lo': n, 'hi': None, 'raw': m.group(0), 'kind': 'at_least'}
-        if kind in ('at_most', 'at_most_after'):
-            return {'lo': None, 'hi': n, 'raw': m.group(0), 'kind': 'at_most'}
         return {'lo': int(n * 0.9), 'hi': int(n * 1.1), 'raw': m.group(0), 'kind': 'exact'}
     return {'lo': None, 'hi': None, 'raw': '', 'kind': 'unknown'}
 
@@ -336,27 +359,38 @@ def count_units(text):
     return cjk + len(tokens)
 
 
+def scan_material_dir(input_dir):
+    chunks = []
+    files = []
+    root = Path(input_dir)
+    if not root.is_dir():
+        return '', []
+    for p in sorted(root.rglob('*')):
+        if not p.is_file():
+            continue
+        low = p.name.lower()
+        if low in SKIP_MATERIAL_NAMES or p.suffix.lower() not in ('.md', '.txt', '.csv', '.tsv', '.json'):
+            continue
+        if 'require' in low or 'instruction' in low or 'task' in low:
+            continue
+        try:
+            raw = p.read_bytes()[:200000]
+            txt = raw.decode('utf-8-sig')
+        except (OSError, UnicodeDecodeError):
+            continue
+        chunks.append(txt)
+        files.append(p.name)
+    return '\n'.join(norm(c) for c in chunks if isinstance(c, str) and c.strip()), files
+
+
 def material_text(case, input_dir=None):
     chunks = flatten_strings(case, skip_keys=CONTRACT_KEYS)
     files = []
     if input_dir:
-        root = Path(input_dir)
-        if root.is_dir():
-            for p in sorted(root.rglob('*')):
-                if not p.is_file():
-                    continue
-                low = p.name.lower()
-                if low in SKIP_MATERIAL_NAMES or p.suffix.lower() not in ('.md', '.txt', '.csv', '.tsv', '.json'):
-                    continue
-                if 'require' in low or 'instruction' in low or 'task' in low:
-                    continue
-                try:
-                    raw = p.read_bytes()[:200000]
-                    txt = raw.decode('utf-8-sig')
-                except (OSError, UnicodeDecodeError):
-                    continue
-                chunks.append(txt)
-                files.append(p.name)
+        txt, fl = scan_material_dir(input_dir)
+        if txt.strip():
+            chunks.append(txt)
+        files.extend(fl)
     return '\n'.join(norm(c) for c in chunks if isinstance(c, str) and c.strip()), files
 
 
@@ -376,6 +410,12 @@ def auto_contract_value(name, info):
         return info.get('language')
     if re.search(r'title|heading', key):
         return info.get('title') or None
+    if re.search(r'evidence|provenance|checks?', key):
+        return info.get('evidence')
+    if key == 'result':
+        if info.get('result') is not None:
+            return info.get('result')
+        return info.get('discussion')
     if re.search(r'discussion|正文|讨论|text|body|content|manuscript|draft|answer|output|response|full_?text', key):
         return info.get('discussion')
     return None
@@ -409,6 +449,28 @@ def build_result(fields, info, contract_values=None):
             values[name] = info['case_id']
             fill.append({'field': name, 'source': 'case_id'})
             continue
+        if f.get('children'):
+            sub = {}
+            mapped = 0
+            for child in f['children']:
+                ck = '%s.%s' % (name, child)
+                if ck in contract_values:
+                    sub[child] = contract_values[ck]
+                    mapped += 1
+                    continue
+                cv = auto_contract_value(child, info)
+                if cv is not None:
+                    sub[child] = cv
+                    mapped += 1
+                else:
+                    sub[child] = default_for_type('string')
+            values[name] = sub
+            fill.append({'field': name, 'source': 'auto_nested' if mapped else 'missing_nested'})
+            if not mapped:
+                msg = 'contract field not mapped: %s' % name
+                if msg not in uncertainty:
+                    uncertainty.append(msg)
+            continue
         val = auto_contract_value(name, info)
         if val is not None or name == 'discussion':
             values[name] = val
@@ -432,10 +494,10 @@ def build_result(fields, info, contract_values=None):
     if 'status' not in result:
         result['status'] = info.get('status')
         fill.append({'field': 'status', 'source': 'meta'})
-    if 'uncertainty' not in result:
+    if 'uncertainty' not in result and 'uncertainties' not in result:
         result['uncertainty'] = uncertainty
         fill.append({'field': 'uncertainty', 'source': 'meta'})
-    elif not isinstance(result['uncertainty'], list):
+    elif 'uncertainty' in result and not isinstance(result['uncertainty'], list):
         result['uncertainty'] = uncertainty if result['uncertainty'] in (None, '') else result['uncertainty']
     if 'needs_human_review' not in result:
         result['needs_human_review'] = bool(info.get('needs_human_review'))
@@ -457,11 +519,35 @@ def resolve_case_path(path):
             c = p / nm
             if c.is_file():
                 return c
-        cands = sorted(c for c in p.glob('cases/*/input.json') if c.is_file())
+        patterns = ('cases/*/input.json', 'cases/*/case.json', 'environment/cases/*/input.json',
+                    'environment/cases/*/case.json')
+        cands = []
+        for pat in patterns:
+            cands.extend(c for c in p.glob(pat) if c.is_file())
+        cands = sorted(set(cands))
         if len(cands) == 1:
             return cands[0]
         if len(cands) > 1:
             raise ValueError('multiple case files found: %s' % ', '.join(c.relative_to(p).as_posix() for c in cands))
+        deep = []
+        skip_dirs = ('common', 'output', 'outputs', 'work', 'materials', 'node_modules', '__pycache__', '.git', 'skills')
+        for c in sorted(p.glob('**/*.json')):
+            try:
+                rel = c.relative_to(p).parts
+            except ValueError:
+                continue
+            if len(rel) > 5 or not c.is_file():
+                continue
+            if c.name.lower() in SKIP_MATERIAL_NAMES or any(part.lower() in skip_dirs for part in rel[:-1]):
+                continue
+            deep.append(c)
+        if len(deep) == 1:
+            return deep[0]
+        if len(deep) > 1:
+            named = [c for c in deep if c.name.lower() in CASE_NAMES]
+            if len(named) == 1:
+                return named[0]
+            raise ValueError('multiple case files found: %s' % ', '.join(c.relative_to(p).as_posix() for c in (named or deep)[:8]))
         raise ValueError('no case json found in directory: %s' % p.name)
     raise ValueError('cannot read %s: no such file or directory' % p.name)
 
@@ -489,7 +575,8 @@ def _read_ref_value(value, base_dir):
 def find_requirements_doc(case_dir):
     d = Path(case_dir)
     for _ in range(4):
-        for rel in ('common/output-requirements.md', 'output-requirements.md', 'output_requirements.md'):
+        for rel in ('common/output-requirements.md', 'output-requirements.md', 'output_requirements.md',
+                    'environment/common/output-requirements.md'):
             c = d / rel
             if c.is_file():
                 return c
@@ -497,6 +584,103 @@ def find_requirements_doc(case_dir):
             break
         d = d.parent
     return None
+
+
+CONTRACT_TOKEN_BLOCK = {'json', 'true', 'false', 'null', 'string', 'number', 'integer', 'boolean', 'object',
+                        'array', 'required', 'optional', 'description', 'type', 'properties', 'schema',
+                        'example', 'note', 'notes', 'field', 'fields', 'key', 'name', 'value', 'label', 'desc',
+                        'case.json', 'input.json', 'result.json', 'discussion.md',
+                        'task.md', 'readme', 'markdown', 'python3', 'python', 'utf8', 'skill', 'skills',
+                        'output', 'app', 'work', 'utf-8', 'jsonc'}
+
+
+def _ident_ok(tok):
+    tok = str(tok or '').strip()
+    return bool(re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{1,30}', tok)) and tok.lower() not in CONTRACT_TOKEN_BLOCK
+
+
+def _fields_from_json_sample(obj):
+    out = []
+    for k, v in obj.items():
+        if not _ident_ok(k):
+            continue
+        if isinstance(v, dict):
+            kids = [str(c) for c in v.keys() if _ident_ok(c)]
+            out.append({'field': str(k), 'type': 'object', 'children': kids})
+        elif isinstance(v, list):
+            out.append({'field': str(k), 'type': 'array'})
+        elif isinstance(v, bool):
+            out.append({'field': str(k), 'type': 'boolean'})
+        elif isinstance(v, (int, float)):
+            out.append({'field': str(k), 'type': 'number'})
+        else:
+            out.append({'field': str(k), 'type': 'string'})
+    return out
+
+
+def contract_from_text(text):
+    t = norm(text or '')
+    fields = []
+    seen = set()
+
+    def add(name, typ='string', children=None):
+        name = str(name).strip()
+        if not _ident_ok(name) or name in seen:
+            return
+        seen.add(name)
+        f = {'field': name, 'type': typ or 'string', 'required': True, 'desc': ''}
+        kids = [str(c) for c in (children or []) if _ident_ok(c) and str(c) != name]
+        if kids:
+            f['children'] = kids[:8]
+        fields.append(f)
+
+    for m in re.finditer(r'```[a-zA-Z]*[ \t]*\n?[ \t]*(\{.*?\})[ \t]*\n?```', t, re.S):
+        try:
+            obj = json.loads(m.group(1))
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(obj, dict):
+            continue
+        if isinstance(obj.get('properties'), dict):
+            for f in parse_contract_spec(obj):
+                add(f['field'], f['type'])
+        else:
+            for f in _fields_from_json_sample(obj):
+                add(f['field'], f['type'], f.get('children'))
+    if not fields:
+        for line in t.split('\n'):
+            s = line.strip()
+            mt = re.match(r'^\|\s*`?([A-Za-z_][A-Za-z0-9_]{1,30})`?\s*\|\s*([^|]*)\|?', s)
+            if mt and _ident_ok(mt.group(1)):
+                name = mt.group(1)
+                typ = 'string'
+                if re.search(r'object|dict|对象|嵌套', s, re.I):
+                    typ = 'object'
+                elif re.search(r'array|list|数组|列表', s, re.I):
+                    typ = 'array'
+                kids = [k for k in re.findall(r'`([A-Za-z_][A-Za-z0-9_]{1,30})`', s) if _ident_ok(k) and k != name]
+                if kids:
+                    typ = 'object'
+                add(name, typ, kids or None)
+                continue
+            mb = re.match(r'^[-*+]\s*`?([A-Za-z_][A-Za-z0-9_]{1,30})`?\s*[:：]', s)
+            if mb and _ident_ok(mb.group(1)):
+                kids = [k for k in re.findall(r'`([A-Za-z_][A-Za-z0-9_]{1,30})`', s) if _ident_ok(k) and k != mb.group(1)]
+                add(mb.group(1), 'object' if kids else 'string', kids or None)
+    if not fields:
+        for line in t.split('\n'):
+            if re.search(r'字段|field|必须包含|须包含|包含以下|应包含|result\.json', line, re.I):
+                for k in re.findall(r'`([A-Za-z_][A-Za-z0-9_]{1,30})`', line):
+                    if _ident_ok(k):
+                        add(k, 'string')
+    return fields[:12]
+
+
+def detect_status_vocab(text):
+    t = norm(text or '')
+    if re.search(r'部分完成', t) and re.search(r'成功|失败|无法判断', t) and re.search(r'status|状态', t, re.I):
+        return 'zh'
+    return 'en'
 
 
 def load_case(case_path, input_dir=None):
@@ -513,7 +697,9 @@ def load_case(case_path, input_dir=None):
                 case[k] = resolved_v
     case_id = find_case_id(case)
     fields = contract_fields(case)
+    contract_source = 'case' if fields else 'none'
     req_text = extract_requirements_text(case)
+    doc_text = ''
     doc = find_requirements_doc(base_dir)
     if doc is not None:
         try:
@@ -522,6 +708,11 @@ def load_case(case_path, input_dir=None):
             doc_text = ''
         if doc_text.strip():
             req_text = (req_text + '\n' + doc_text).strip()
+    if not fields and doc_text.strip():
+        fields = contract_from_text(doc_text)
+        if fields:
+            contract_source = 'requirements_doc'
+    vocab = detect_status_vocab(doc_text) if doc_text else 'en'
     outline_raw = _search(case, OUTLINE_KEYS)
     records_raw = _search(case, RECORD_KEYS)
     outline_items = extract_outline_items(outline_raw)
@@ -531,12 +722,25 @@ def load_case(case_path, input_dir=None):
         records_text = '\n'.join(norm(s) for s in flatten_strings(rest) if isinstance(s, str))
     lang = _explicit_language(case) or detect_language(req_text, '\n'.join(i['text'] for i in outline_items) + '\n' + records_text[:3000])
     wrange = parse_word_range(req_text)
-    if input_dir is None:
-        mat = base_dir / 'materials'
-        if mat.is_dir():
-            input_dir = str(mat)
-    mat_text, mat_files = material_text(case, input_dir)
+    if input_dir is not None:
+        mat_text, mat_files = material_text(case, input_dir)
+    else:
+        mat_text, mat_files = material_text(case, None)
+        dirs = []
+        for cand in (base_dir / 'materials', base_dir.parent / 'materials', base_dir.parent.parent / 'materials'):
+            try:
+                if cand.is_dir() and all(cand.resolve() != d.resolve() for d in dirs):
+                    dirs.append(cand)
+            except OSError:
+                continue
+        for d in dirs:
+            txt, fl = scan_material_dir(d)
+            if txt.strip():
+                mat_text = (mat_text + '\n' + txt).strip()
+            mat_files.extend(fl)
+        mat_files = list(dict.fromkeys(mat_files))
     return {'case': case, 'case_id': case_id, 'fields': fields, 'requirements_text': req_text,
             'outline_items': outline_items, 'records_raw': records_raw, 'records_text': records_text,
             'language': lang, 'word_range': wrange, 'materials_text': mat_text,
-            'material_files': mat_files, 'title': str(case.get('title') or case.get('name') or '')}
+            'material_files': mat_files, 'contract_source': contract_source, 'status_vocab': vocab,
+            'title': str(case.get('title') or case.get('name') or '')}

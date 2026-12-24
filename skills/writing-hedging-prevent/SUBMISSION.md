@@ -9,12 +9,13 @@
 - 任务来自真实的科研写作痛点：作者常在讨论中堆砌“可能存在局限/尚需更多研究/应谨慎解读”等空泛防御句，或把“待核实的问题”“记录未报告的信息”误写成研究缺陷。题面要求区分已核实事实、阴性结果、设计边界/真实局限、待核实问题、未报告信息与未来建议，并保留必要的科学限定。
 - 评分维度清晰且可自动核查：R1 防御性表达预防（40）、R2 必要信息与科学边界保留（30）、R3 事实与证据强度（20）、R4 可直接使用（10）；同时有明确输出契约（保留全部字段并带 case_id），适合做成可执行、可复现的 Skill 而不是纯提示词。
 - 难点恰好在“少写”与“写全”的张力：删掉未许可的防御句，但不能删掉提纲中已核实的事实、阴性结果和设计边界；不能把待核实内容升级为缺陷，也不能编造数字或写提纲之外的限制。
+- 适用对象与不处理范围：面向科研写作者与写作辅助流程，输入为研究记录、带来源状态的提纲、文体/范围要求及公共输出说明，期望产出可直接使用的 Discussion 正文与契约完整的 result.json。不处理已有定稿的纯润色/改写、摘要/方法/结果等非讨论章节、PDF/DOCX/图片解析、材料之外的文献检索或事实补充；遇到这类请求如实说明范围，不编造内容。
 
 ## 好作品
 
-- 结构：`SKILL.md`（frontmatter name/description/keywords、操作流程、起草要点、自查与兜底）、`references/rules.md`（whp-rules-v1：七种状态、因果判断、许可规则、待核实问句豁免、标记语法、检查编码表、计划字段）、`references/workflow.md`（输入发现与相对文件引用、契约映射、CLI 流程、异常与限制）、`scripts/`（`hp_io.py` 解析/目录定位与契约、`hp_lexicon.py` 状态/主题/对冲词表、`hp_analyze.py` 台账/计划校验/lint、`hp_plan.py` 默认计划与编译、`hp_build.py` 构建/verify/evaluate、`hp_demo.py` 演示、`hedging.py` 命令行）、`assets/`（自造虚构样例）。
+- 结构：`SKILL.md`（frontmatter name/description/keywords、适用场景与不处理范围、工作流程含交付与回复、成稿铁律与正反例、自查与最后手段兜底）、`references/rules.md`（whp-rules-v1：七种状态、因果判断、许可规则、待核实问句豁免、否定防护、标记语法、检查编码表、计划字段、构建产物）、`references/workflow.md`（输入发现与相对文件引用、公共说明契约推断、契约映射、CLI 流程、异常与限制）、`scripts/`（`hp_io.py` 解析/目录定位/公共说明契约提取、`hp_lexicon.py` 状态/主题/对冲词表、`hp_analyze.py` 台账/计划校验/lint、`hp_plan.py` 默认计划与编译、`hp_build.py` 构建/verify/evaluate、`hp_demo.py` 演示、`hedging.py` 命令行）、`assets/`（自造虚构样例）。
 - 核心设计一句话：把“是否允许限定/缺陷措辞”建立在来源许可之上——只有提纲中的设计边界/真实局限条目与研究记录中的边界句（RLxx）提供主题许可，待核实（O03/未报告）条目不提供任何许可，正文逐句按角色检查并编译为干净正文与契约完整的 result.json。
-- 可执行算法核心：状态分类（元数据 -> 行内标签 -> 文本模式 -> ambiguous）、设计判断（观察性优先的因果许可）、词表与重叠消解的对冲命中、缺陷升级检测（UNVERIFIED_AS_DEFECT / UNLICENSED_DEFECT）、因果夸大与数字溯源、必需条目覆盖、字数/语言/标题/表格风格检查、计划校验与结果契约自动映射（未映射字段置 null 并写入 uncertainty）、临时目录重建逐字节 verify。
+- 可执行算法核心：状态分类（元数据 -> 行内标签 -> 文本模式 -> ambiguous）、设计判断（观察性优先的因果许可）、词表与重叠消解的对冲命中（谨慎类套话带否定防护）、缺陷升级检测（UNVERIFIED_AS_DEFECT / UNLICENSED_DEFECT）、因果夸大与数字溯源、必需条目覆盖、字数（区间优先并合并上下界）/语言/标题（多种“不要小标题”写法）/表格风格检查、计划校验与结果契约自动映射（未映射字段置 null 并写入 uncertainty；支持从公共 output-requirements.md 的字段表/JSON 示例推断契约与 result 嵌套子字段、evidence 自检摘要、中文状态词本地化）、临时目录重建逐字节 verify。
 - 工程性：Python 3.10+ 标准库、离线、无随机性、稳定排序、UTF-8 无 BOM；坏输入给出 `error: ...` 可读诊断并以退出码 2 结束；`lint` 有 high 退出码 1；`demo` 仅在成品 high=0 且 verify 一致时退出码 0。
 
 ## 好效果
@@ -36,10 +37,12 @@
 | verify 重建比对 | - | 一致（result.json 与 discussion.md 字节相同） |
 
 - 朴素草稿被检出 7 类问题：UNVERIFIED_AS_DEFECT、HEDGE_ON_FINDING、CAUSAL_OVERCLAIM、FABRICATED_NUMBER、UNLICENSED_BOILERPLATE（7 处）、UNLICENSED_TOPIC、REQUIRED_ITEM_MISSING。
-- 测试：`tests/test_writing_hedging_prevent_skill.py` 共 25 个 unittest 用例（打包与卫生、契约三种形态、字数范围多种写法与补充写法、目录入口/相对文件引用/common output-requirements 发现、中文状态别名、计数与语言、提纲状态分类与嵌套 sections、主题与设计信号、台账/计划、计划校验编码、成品零问题、朴素草稿问题计数、许可与空泛套话、待核实缺陷升级与疑问框架豁免、数字溯源、风格/语言/标记检查、编译清理、结果契约与未映射字段、显式覆盖、verify 确定性与篡改检测、evaluate/demo、CLI 端到端与错误退出码），本地全部通过。
+- 补充验证（合成临时环境布局 `environment/cases/C01/input.json` + `environment/common/output-requirements.md` + `environment/materials/notes.md`）：自动从公共说明字段表提取 `case_id/result/evidence/status/uncertainties`，`result` 按子字段填充 discussion 与 word_count，上级 materials 被读入，`status` 本地化为“成功”，同时验证“不少于 400 字，不超过 600 字”合并上下界、“无需谨慎解读”不误报为套话、多种“不要使用小标题”写法识别。
+- 测试：`tests/test_writing_hedging_prevent_skill.py` 共 28 个 unittest 用例（打包与卫生、契约三种形态、字数范围多种写法与上下界合并、目录入口/相对文件引用/common output-requirements 发现、环境目录布局与公共说明契约回退、中文状态别名与状态本地化、计数与语言、提纲状态分类与嵌套 sections、主题与设计信号、台账/计划、计划校验编码、成品零问题、朴素草稿问题计数、许可与空泛套话与否定防护、待核实缺陷升级与疑问框架豁免、数字溯源、风格/语言/标记检查、编译清理、结果契约与未映射字段、嵌套子字段与 evidence、显式覆盖、verify 确定性与篡改检测、evaluate/demo、CLI 端到端与错误退出码），本地全部通过。
 
 ## 已知限制
 
 - 状态、缺陷、套话与因果识别基于中英文正则与词元重合，不做语义理解；反讽、复杂从句或新式措辞可能漏检或误报，high 项需人工确认。待核实疑问框架（open_ok）为规则判断，不含疑问/未知线索的断言句仍按缺陷措辞检查。
 - 仅支持中文与英文；不解析 PDF/DOCX/图片；数字检查只验证是否在材料中出现，不核对数值一致性。
+- 公共说明的契约字段推断依赖字段表/JSON 示例/字段清单等常见写法，非标准写法可能识别不全，此时以 case 自带契约与 `plan.contract_values` 为准；中文状态词本地化仅在说明同时出现“部分完成”与成功/失败/无法判断等词时启用。
 - 未在本地接触官方评测用例，全部自测数据来自自造虚构样例（自造样例，不代表官方评分）。

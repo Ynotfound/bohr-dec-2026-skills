@@ -44,6 +44,9 @@
 - 重叠命中：按起点排序，长匹配优先、套话优先于语气词，被覆盖的命中丢弃（`hp_lexicon.find_hedges`）。
 - 待核实问句豁免（`open_ok`）：句子角色为 `open_question`（显式 `[ID:Q]` 或由待核实条目推断）、含疑问/未知框架词（是否、会不会、尚不清楚、尚无法回答、待核实、问号等）且不含缺陷断言（“存在/属于/是…局限/缺陷/偏倚/混杂”等）时，缺陷词不触发 `UNVERIFIED_AS_DEFECT`，topic 防御词按已许可处理（`caution_generic`/`future_generic` 仍受禁）。若句子直接断言“本研究存在…局限/偏倚”，仍报 `UNVERIFIED_AS_DEFECT`（high）。
 
+- 否定防护：谨慎类套话（`谨慎解读`、`需谨慎`）带否定前瞻保护，紧邻“无/不/非/需/必”等否定或承接词时不命中，如“无需谨慎解读”“不必谨慎解读”不计为防御表达。
+- 主题词表补充：`scope` 额外含医院、学校、门诊、住院、抽样、样本来源、招募、机构、场所；`measurement` 额外含自评、自测。
+
 ## 4. 带标记草稿语法
 
 - `[O01:F]`：引用提纲条目 ID + 角色；角色字母 F=finding、N=negative、B=boundary、Q=open_question、R=future、C=context（背景/衔接，不承担事实主张）。
@@ -99,8 +102,8 @@
 
 ## 8. 构建产物与自查
 
-- `out/result.json`：字段顺序为 `case_id` 在最前，随后按 `output_contract` 声明顺序填入全部字段，再补齐 `status`、`uncertainty`、`needs_human_review`（契约已含则复用）。
+- `out/result.json`：字段顺序为 `case_id` 在最前，随后按 `output_contract` 声明顺序填入全部字段，再补齐 `status`、`uncertainty`、`needs_human_review`（契约已含 `uncertainties` 时不重复补 `uncertainty`）。契约可来自 case 的 `output_contract`，也可由 `common/output-requirements.md` 的字段表/JSON 示例/字段清单推断（`loaded['contract_source']` 为 `case`/`requirements_doc`/`none`）；带子字段的 `object` 字段（如 `result` 内含 `discussion`、`word_count`）按子字段自动填充；`evidence` 填充 lint/字数/覆盖/限定自检摘要。若公共说明给出中文状态词（成功/部分完成/无法判断/失败，`loaded['status_vocab']=='zh'`），`status` 输出对应中文词（complete->成功，partial/needs_review->部分完成），lint 报告内部仍保留英文。
 - `out/discussion.md`：`compile_clean` 编译后的干净正文（UTF-8 无 BOM）。
 - `report-dir`（默认 `work/`）：`lint_report.json`、`plan_used.json`、`ledger_used.json`。
 - `verify_build`：在临时目录以相同输入重建并逐字节比较 `result.json` 与 `discussion.md`，返回是否一致及两文件的 sha256 前 16 位摘要。
-- `load_case` 额外支持：目录入口（自动定位 `case.json`/`input.json`，多案例目录报错）、case 字符串字段指向同目录或 `materials/` 的相对文件引用、向上查找 `common/output-requirements.md` 并并入需求文本、默认读取案例目录下 `materials/`。
+- `load_case` 额外支持：目录入口（自动定位 `case.json`/`input.json`；也识别 `cases/*/input.json`、`environment/cases/*/input.json` 与深度限定的唯一 JSON，多案例目录报错并列出候选）、case 字符串字段指向同目录或 `materials/` 的相对文件引用、向上 4 层查找 `common/output-requirements.md`（含 `environment/common/`）并并入需求文本、默认依次扫描案例目录与其上两级的 `materials/` 子目录。

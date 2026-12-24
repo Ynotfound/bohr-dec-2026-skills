@@ -199,7 +199,7 @@ def lint_draft(annotated_text, ledger, plan, loaded):
     req_text = loaded.get('requirements_text') or ''
     no_headings = plan.get('no_headings')
     if no_headings is None:
-        no_headings = bool(re.search(r'不使用?小标题|不要小标题|无小标题|no (?:sub)?headings?', req_text, re.I))
+        no_headings = bool(L.NO_HEADINGS_RE.search(req_text))
     no_tables = plan.get('no_appendix_tables')
     if no_tables is None:
         no_tables = True

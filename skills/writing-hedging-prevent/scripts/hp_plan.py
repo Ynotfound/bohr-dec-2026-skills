@@ -59,7 +59,7 @@ def default_plan(ledger, loaded):
             'word_range_raw': wrange.get('raw', ''),
             'causal_allowed': bool((ledger.get('design') or {}).get('causal_allowed')),
             'licensed_topics': sorted(ledger.get('licensed_topics') or []),
-            'no_headings': bool(re.search(r'不使用?小标题|不要小标题|无小标题|no (?:sub)?headings?', req, re.I)),
+            'no_headings': bool(L.NO_HEADINGS_RE.search(req)),
             'no_appendix_tables': True,
             'markup': {'finding': '[ID:F]', 'negative': '[ID:N]', 'boundary': '[ID:B]',
                        'open_question': '[ID:Q]', 'future': '[ID:R]', 'context': '[C]'},

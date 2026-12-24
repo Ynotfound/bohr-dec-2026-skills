@@ -626,5 +626,86 @@ class DemoAndCliTests(unittest.TestCase):
             self.assertIn('error', r2.stderr.lower())
 
 
+class ContractFallbackTests(unittest.TestCase):
+    def test_word_range_bounds_and_caution_negation(self):
+        r = hp_io.parse_word_range('不少于 400 字，不超过 600 字')
+        self.assertEqual((r['lo'], r['hi']), (400, 600))
+        r = hp_io.parse_word_range('不超过 600 字')
+        self.assertEqual((r['lo'], r['hi']), (None, 600))
+        self.assertEqual(hp_io.parse_contract_spec('please output something readable'), [])
+        self.assertEqual([f['field'] for f in hp_io.parse_contract_spec('discussion')], ['discussion'])
+        loaded, ledger, plan = asset_env()
+        rep = hp_analyze.lint_draft('[O05:B] 横断面设计只能反映同一时点关联，结果应谨慎解读。', ledger, plan, loaded)
+        self.assertIn('UNLICENSED_BOILERPLATE', code_set(rep))
+        rep = hp_analyze.lint_draft('[O05:B] 横断面设计只能反映同一时点关联，无需谨慎解读。', ledger, plan, loaded)
+        self.assertNotIn('UNLICENSED_BOILERPLATE', code_set(rep))
+
+    def test_contract_from_text_table_and_json(self):
+        doc = ('| 字段 | 类型 | 说明 |\n| --- | --- | --- |\n'
+               '| `case_id` | string | 原样带回 |\n'
+               '| `result` | object | 含 `discussion` 与 `word_count` |\n'
+               '| `evidence` | array | 核对记录 |\n'
+               '| `status` | string | 成功/部分完成/无法判断/失败 |\n'
+               '| `uncertainties` | array | 不确定说明 |\n')
+        fs = hp_io.contract_from_text(doc)
+        self.assertEqual([f['field'] for f in fs],
+                         ['case_id', 'result', 'evidence', 'status', 'uncertainties'])
+        self.assertEqual(fs[1]['children'], ['discussion', 'word_count'])
+        self.assertEqual(hp_io.detect_status_vocab(doc), 'zh')
+        sample = '```json\n{"case_id": "C01", "result": {"discussion": "x", "word_count": 3}, "status": "ok", "uncertainties": []}\n```'
+        fs2 = hp_io.contract_from_text(sample)
+        self.assertEqual([f['field'] for f in fs2], ['case_id', 'result', 'status', 'uncertainties'])
+        self.assertEqual(fs2[1]['children'], ['discussion', 'word_count'])
+        self.assertEqual(hp_io.detect_status_vocab('统一输出说明：写入 result.json'), 'en')
+
+    def test_env_layout_contract_fallback_and_localized_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'input'
+            cdir = root / 'environment' / 'cases' / 'C01'
+            cdir.mkdir(parents=True)
+            common = root / 'environment' / 'common'
+            common.mkdir(parents=True)
+            (common / 'output-requirements.md').write_text(
+                '## 输出要求\n结果写入 /app/output/result.json，字段如下：\n\n'
+                '| 字段 | 类型 | 说明 |\n| --- | --- | --- |\n'
+                '| `case_id` | string | 原样带回 |\n'
+                '| `result` | object | 含 `discussion` 与 `word_count` |\n'
+                '| `evidence` | array | 核对记录 |\n'
+                '| `status` | string | 成功/部分完成/无法判断/失败 |\n'
+                '| `uncertainties` | array | 不确定说明 |\n', encoding='utf-8')
+            mat = root / 'environment' / 'materials'
+            mat.mkdir(parents=True)
+            (mat / 'notes.md').write_text('外部材料：原始记录共纳入 412 人。', encoding='utf-8')
+            case = {
+                'case_id': 'env-case-01',
+                'style_requirements': '请用中文撰写讨论，不少于 10 字，不要使用小标题。',
+                'research_records': '单臂观察，共纳入 412 人。',
+                'outline': [{'id': 'O01', 'text': '仅纳入单一中心，样本量较小。', 'source_status': '设计边界'}],
+            }
+            (cdir / 'input.json').write_text(json.dumps(case, ensure_ascii=False), encoding='utf-8')
+            loaded = hp_io.load_case(str(cdir))
+            self.assertEqual(loaded['contract_source'], 'requirements_doc')
+            self.assertEqual(loaded['status_vocab'], 'zh')
+            self.assertEqual([f['field'] for f in loaded['fields']],
+                             ['case_id', 'result', 'evidence', 'status', 'uncertainties'])
+            self.assertIn('412', loaded['materials_text'])
+            self.assertEqual(loaded['material_files'], ['notes.md'])
+            ledger = hp_analyze.build_ledger(loaded)
+            plan = hp_plan.default_plan(ledger, loaded)
+            self.assertTrue(plan['no_headings'])
+            res = hp_build.build_all(str(cdir), ledger, plan, '[O01:B] 本研究仅纳入单一中心，样本量较小。',
+                                     str(Path(tmp) / 'out'), report_dir=str(Path(tmp) / 'work'))
+            result = res['result']
+            self.assertEqual(result['case_id'], 'env-case-01')
+            self.assertEqual(result['status'], '成功')
+            self.assertEqual(result['result']['discussion'], res['clean'])
+            self.assertEqual(result['result']['word_count'], res['report']['metrics']['word_count'])
+            self.assertIsInstance(result['evidence'], list)
+            self.assertEqual(result['evidence'][0]['check'], 'lint')
+            self.assertIn('uncertainties', result)
+            self.assertNotIn('uncertainty', result)
+            self.assertEqual(res['report']['status'], 'complete')
+
+
 if __name__ == '__main__':
     unittest.main()

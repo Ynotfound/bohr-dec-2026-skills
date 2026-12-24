@@ -75,13 +75,16 @@ TOPIC_SOURCES = {
     'design_causal': ['因果', '横断面', '回顾性', '观察性', '时间顺序', '时间先后', '方向性', '反向因果',
                       '随机', '对照', '研究设计', 'causal', 'cross-?sectional', 'observational',
                       'temporal order', 'reverse causation', 'randomi[sz]ed', 'study design'],
-    'measurement': ['测量', '自报', '问卷', '客观', '主观', '误差', '偏倚', '回忆', 'measurement',
+    'measurement': ['测量', '自报', '自评', '自测', '问卷', '客观', '主观', '误差', '偏倚', '回忆', 'measurement',
                     'self[- ]report', 'recall bias', 'misclassification', 'questionnaire', 'objective'],
     'duration': ['随访', '时长', '周期', '短期', '长期', 'follow[- ]up', 'long[- ]term', 'short[- ]term', 'duration'],
     'scope': ['范围', '仅限', '仅来自', '只包括', '单一', '单中心', '城市', '社区', '人群', '年龄', '地区',
+              '医院', '学校', '门诊', '住院', '抽样', '样本来源', '招募', '机构', '场所',
               'scope', 'restricted', 'single[- ]?cent', 'single[- ]?site', 'single city', 'population', 'age range'],
 }
 TOPIC_RES = {k: re.compile('|'.join(v), re.I) for k, v in TOPIC_SOURCES.items()}
+
+NO_HEADINGS_RE = re.compile(r'(?:不(?:要|得|能|应|可以)?|禁止|避免|无需|不用)(?:使用|添加|加|附|带|出现|设|设置)?(?:任何)?(?:小标题|分节标题|子标题|小节标题|章节标题)|无小标题|no (?:sub)?headings?', re.I)
 
 DEFECT_RE = re.compile('|'.join([
     '局限', '限制', '不足(?!以)', '缺陷', '短板', '弱点', '偏差', '偏倚', '混杂', '混淆',
@@ -265,8 +268,8 @@ HEDGE_PATTERNS = [
     ('caution_generic', 'boilerplate', 'treated cautiously', r'(?:treated|approached|interpreted)\s+cautiously'),
     ('caution_generic', 'boilerplate', 'caution is warranted', r'caution\s+(?:is|should be|is therefore|is thus)\s+(?:warranted|needed|advised|urged|required)'),
     ('caution_generic', 'boilerplate', 'results viewed with caution', r'(?:results?|findings?|conclusions?|data)\s+(?:should|must)\s+be\s+(?:viewed|interpreted|treated|read)\s+(?:with|in|more)\s+cautio(?:usly|n)'),
-    ('caution_generic', 'boilerplate', '谨慎解读', r'(?:应|应当|需要|需|必须|可以)?(?:谨慎|慎重)(?:地)?(?:解读|看待|解释|对待|理解)'),
-    ('caution_generic', 'boilerplate', '需谨慎', r'(?:仍需|需要|需|应|应当|应该|必须)(?:更加|保持)?(?:谨慎|慎重)(?:对待|看待|解释|解读|处理)?'),
+    ('caution_generic', 'boilerplate', '谨慎解读', r'(?<![无不非需必])(?:应|应当|需要|需|必须|可以)?(?:谨慎|慎重)(?:地)?(?:解读|看待|解释|对待|理解)'),
+    ('caution_generic', 'boilerplate', '需谨慎', r'(?<![无不非])(?:仍需|需要|需|应|应当|应该|必须)(?:更加|保持)?(?:谨慎|慎重)(?:对待|看待|解释|解读|处理)?'),
     ('caution_generic', 'boilerplate', '存在局限性', r'(?:存在|有|具有)(?:一定|一些|若干|诸多|明显|不可避免)?[^。，；]{0,6}?(?:局限|不足|欠缺)(?:性)?'),
     ('caution_generic', 'boilerplate', '难免不足', r'(?:难免|不可避免|难以避免)(?:地)?(?:存在)?(?:一些|一定的)?不足'),
     ('caution_generic', 'boilerplate', 'several limitations', r'(?:several|some|a number of|a few|multiple|various|inherent)\s+(?:inherent\s+)?limitations?\b'),

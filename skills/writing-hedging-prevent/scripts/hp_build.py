@@ -17,6 +17,15 @@ def _plan_extra_issues(plan, ledger):
     return issues
 
 
+STATUS_ZH = {'complete': '成功', 'partial': '部分完成', 'needs_review': '部分完成'}
+
+
+def _localize_status(status, vocab):
+    if vocab == 'zh':
+        return STATUS_ZH.get(status, status)
+    return status
+
+
 def _status_and_flags(report, plan, ledger):
     high = report['counts']['high']
     plan_status = plan.get('status')
@@ -52,21 +61,34 @@ def build_all(case_path, ledger, plan, annotated_draft, out_dir, input_dir=None,
     status, needs_human, uncertainty = _status_and_flags(report, plan, ledger)
     if not clean.strip() and 'discussion body is empty' not in uncertainty:
         uncertainty.append('discussion body is empty')
+    m = report['metrics']
+    evidence = [
+        {'check': 'lint', 'high': report['counts'].get('high', 0), 'medium': report['counts'].get('medium', 0),
+         'low': report['counts'].get('low', 0), 'status': status},
+        {'check': 'word_count', 'value': m.get('word_count'), 'range': m.get('word_range'), 'ok': m.get('words_ok')},
+        {'check': 'coverage', 'required': m.get('required_total'), 'covered': m.get('required_covered'),
+         'missing': (report.get('coverage') or {}).get('missing', [])},
+        {'check': 'hedges', 'licensed': m.get('licensed_hedges', 0), 'unlicensed': m.get('unlicensed_hedges', 0)},
+    ]
+    status_out = _localize_status(status, loaded.get('status_vocab'))
     info = {'case_id': loaded.get('case_id') or ledger.get('case_id') or '',
             'discussion': clean,
-            'word_count': report['metrics']['word_count'],
-            'status': status,
+            'word_count': m.get('word_count'),
+            'status': status_out,
             'language': report.get('language'),
             'title': loaded.get('title'),
             'uncertainty': uncertainty,
-            'needs_human_review': needs_human}
+            'needs_human_review': needs_human,
+            'evidence': evidence}
     result, fill = IO.build_result(loaded['fields'], info, plan.get('contract_values') or {})
-    result['uncertainty'] = fill['uncertainty']
+    if 'uncertainty' in result or 'uncertainties' not in result:
+        result['uncertainty'] = fill['uncertainty']
     if result.get('status') is None:
-        result['status'] = status
+        result['status'] = status_out
     if 'needs_human_review' in result and result['needs_human_review'] is None:
         result['needs_human_review'] = needs_human
     report['contract_fill'] = fill['fill']
+    report['contract_source'] = loaded.get('contract_source', 'case')
     report['status'] = status
     report['result_keys'] = list(result.keys())
     out = Path(out_dir)

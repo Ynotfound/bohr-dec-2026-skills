@@ -18,7 +18,7 @@ from lc_engine import plan_case, verify_output, evaluate_gold, adapt_contract, c
 MARKER = '.library-classify'
 REQUIRED_OUTPUTS = ('result.json', 'manifest.json', 'operations.jsonl', 'rollback.json', 'rules.snapshot.json')
 DEFAULT_CASE_PATH = '/input/case.json'
-DEFAULT_WORKDIR = '/app/work/library'
+DEFAULT_WORKDIR = '/app/output/library'
 DEFAULT_RESULT = '/app/output/result.json'
 DEFAULT_REPORT = '/app/work/verify-report.json'
 
@@ -109,6 +109,14 @@ def apply_case(case_path, outdir, rules_path=None, sidecar_dir=None, result_path
         rp = Path(result_path)
         rp.parent.mkdir(parents=True, exist_ok=True)
         rp.write_bytes((out / 'result.json').read_bytes())
+        if rp.parent.resolve() != out.resolve():
+            for name in ('manifest.json', 'operations.jsonl', 'rollback.json', 'rules.snapshot.json'):
+                src = out / name
+                if src.is_file():
+                    try:
+                        (rp.parent / name).write_bytes(src.read_bytes())
+                    except OSError:
+                        pass
     return result
 
 
@@ -187,7 +195,8 @@ def cmd_run(args):
             'result_path': args.result, 'report_path': args.report,
             'summary': result['summary'], 'verification': check.get('summary'),
             'verify_ok': check.get('ok'),
-            'next_step': 'read result.json for library, versions, evidence, inventory, index, recovery_log and operations',
+            'artifact_files': ['result.json', 'manifest.json', 'operations.jsonl', 'rollback.json', 'rules.snapshot.json'],
+            'next_step': 'read result.json for library, versions, evidence, inventory, index, recovery_log, task_context and operations',
         })
         return 0 if check.get('ok') else 1
     except (LCError, OSError) as exc:

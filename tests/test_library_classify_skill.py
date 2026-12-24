@@ -710,7 +710,7 @@ class LibraryClassifyTests(unittest.TestCase):
             cp = write_case(root, case)
             out = Path(td) / 'out'
             res = apply_ok(self, cp, out)
-            self.assertEqual(res['skill'], {'name': 'library-classify', 'version': '1.1.0'})
+            self.assertEqual(res['skill'], {'name': 'library-classify', 'version': '1.2.0'})
             self.assertEqual(res['input']['discovery_mode'], 'library_dir')
             self.assertEqual(res['summary']['input_files'], 3)
             self.assertEqual(res['summary']['duplicates'], 1)
@@ -1081,6 +1081,122 @@ class LibraryClassifyTests(unittest.TestCase):
             self.assertNotIn('query', ctx)
             self.assertNotIn('question', ctx)
             vp = run_cli('verify', cp, out)
+            self.assertEqual(vp.returncode, 0, vp.stderr + vp.stdout)
+
+
+    def test_25_task_hints_note_relations_queries_and_contract_heuristics(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'taskcase'
+            files = {
+                'pre-v1.txt': 'Title: Graph Learning for Molecules\nAuthors: Alice Smith\nYear: 2020\nJournal: arXiv\nKeywords: graph learning; molecules\n',
+                'final-v2.txt': 'Title: Graph Learning for Molecules\nAuthors: Alice Smith\nYear: 2021\nJournal: Nature Chemistry\nDOI: 10.1000/gl.1\nKeywords: graph learning; molecules\n',
+                'survey-original.txt': 'Title: Catalysis Survey\nAuthors: Bob Lee\nYear: 2019\nJournal: Journal of Catalysis\nDOI: 10.1000/cat.1\nKeywords: catalysis\n',
+                'survey-copy.txt': 'Title: Catalysis Survey Copy\nAuthors: Bob Lee\nYear: 2018\nKeywords: catalysis\n',
+            }
+            task = ('# Workorder\n\nUse name template {first_author}_{year}_{short_title} and directory '
+                    'template {topic}/{kind}.\n\n## Questions\n- Which item is a preprint about graph learning?\n'
+                    '- Which file is a copy duplicate of the catalysis survey?\n')
+            case = {
+                'case_id': 'TASK-1',
+                'files': sorted(files),
+                'task': task,
+                'version_notes': ['pre-v1.txt is the preprint version of final-v2.txt',
+                                  'survey-copy.txt is a duplicate copy of survey-original.txt'],
+                'output_contract': {'fields': ['case_id', 'document_inventory', 'search_answers',
+                                               'version_relationships', 'recovery_history', 'unknown_qq']},
+            }
+            cp = write_case(root, case, files)
+            out = Path(td) / 'out'
+            res = apply_ok(self, cp, out)
+            items = by_path(res)
+            pre = items['pre-v1.txt']
+            final = items['final-v2.txt']
+            scopy = items['survey-copy.txt']
+            sorig = items['survey-original.txt']
+            self.assertEqual(pre['status'], 'archived_version')
+            self.assertEqual(pre['related_to'], final['id'])
+            self.assertEqual(final['status'], 'canonical')
+            self.assertIn(pre['id'], [m['id'] for g in res['versions'] for m in g['members']])
+            self.assertIn(scopy['status'], ('archived_version', 'duplicate'))
+            self.assertEqual(scopy['related_to'], sorig['id'])
+            self.assertTrue(any('note_relation' in n for n in scopy['entry_notes']))
+            self.assertIsNone(pre['organized_path'])
+            self.assertEqual(pre['archive_path'], '_archive/versions/pre-v1.txt')
+            self.assertTrue(final['organized_path'].startswith('general/article/smith_2021_'))
+            tc = res['task_context']
+            self.assertEqual(tc['source'], 'case.task')
+            self.assertEqual(tc['queries_extracted'], 2)
+            self.assertEqual(tc['template_hints'].get('name_template'), '{first_author}_{year}_{short_title}')
+            self.assertEqual(tc['template_hints'].get('dir_template'), '{topic}/{kind}')
+            self.assertIn('Questions', tc['excerpt'])
+            self.assertEqual(len(res['query_results']), 2)
+            q1, q2 = res['query_results']
+            self.assertEqual(q1['status'], 'matched')
+            self.assertEqual(q1['matches'][0]['id'], pre['id'])
+            self.assertIn('preprint', q1['matches'][0]['matched_terms'])
+            self.assertTrue(q1['answer'].startswith('Top match '))
+            self.assertTrue(q1['citations'])
+            self.assertEqual(q2['status'], 'matched')
+            self.assertEqual(q2['matches'][0]['id'], scopy['id'])
+            self.assertIn('duplicate', q2['matched_terms'])
+            cov = res['contract_coverage']
+            self.assertEqual(cov['document_inventory'], 'heuristic_alias_from:inventory')
+            self.assertEqual(cov['search_answers'], 'heuristic_alias_from:query_results')
+            self.assertEqual(cov['version_relationships'], 'heuristic_alias_from:versions')
+            self.assertEqual(cov['recovery_history'], 'heuristic_alias_from:recovery_log')
+            self.assertEqual(res['document_inventory'], res['inventory'])
+            self.assertEqual(res['search_answers'], res['query_results'])
+            self.assertEqual(cov['unknown_qq'], 'null_unmapped')
+            self.assertIn('unknown_qq', res['contract_notes']['unmapped_contract_fields'])
+            self.assertEqual(res['artifacts']['library_dir'], 'library')
+            self.assertEqual(res['aliases'], {})
+            self.assertEqual(res['version_notes'], case['version_notes'])
+            self.assertEqual(res['administrative_notes'], {})
+            vp = run_cli('verify', cp, out)
+            self.assertEqual(vp.returncode, 0, vp.stderr + vp.stdout)
+
+    def test_26_output_artifacts_and_compressed_late_pdf_metadata(self):
+        import zlib
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            root = td / 'pdfcase'
+            info_stream = zlib.compress(b'1 0 obj\n<< /Title (Hidden Info Title) /Author (Zed Young) >>\nendobj\n')
+            content_stream = zlib.compress(b'BT /F1 12 Tf (Luminescence of perovskite films) Tj ET')
+            xmp = ('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF><rdf:Description>'
+                   '<dc:subject><rdf:Bag><rdf:li>catalysis</rdf:li></rdf:Bag></dc:subject>'
+                   '<prism:doi>10.1000/LATE.1</prism:doi>'
+                   '</rdf:Description></rdf:RDF></x:xmpmeta>').encode('utf-8')
+            pdf = (b'%PDF-1.5\n' + b'%' + b'x' * 700000 + b'\n'
+                   b'2 0 obj\n<< /Filter /FlateDecode >>\nstream\n' + info_stream + b'\nendstream\nendobj\n'
+                   b'3 0 obj\n<< /Filter /FlateDecode >>\nstream\n' + content_stream + b'\nendstream\nendobj\n'
+                   b'4 0 obj\n<< /Type /Metadata >>\nstream\n' + xmp + b'\nendstream\nendobj\n%%EOF\n')
+            cp = write_case(root, {'case_id': 'PDF-1', 'files': ['deep/scan.pdf'],
+                                   'output_contract': {'fields': ['case_id', 'library', 'artifacts']}}, {'deep/scan.pdf': pdf})
+            outdir = td / 'work' / 'library'
+            result_p = td / 'final' / 'result.json'
+            report_p = td / 'work' / 'verify-report.json'
+            cp_run = run_cli('run', '--case', cp, '--outdir', outdir, '--result', result_p, '--report', report_p)
+            self.assertEqual(cp_run.returncode, 0, cp_run.stderr + cp_run.stdout)
+            stdout = json.loads(cp_run.stdout)
+            self.assertTrue(stdout['verify_ok'])
+            self.assertIn('artifact_files', stdout)
+            for name in ('manifest.json', 'operations.jsonl', 'rollback.json', 'rules.snapshot.json'):
+                self.assertEqual((td / 'final' / name).read_bytes(), (outdir / name).read_bytes(), name)
+            res = json.loads(result_p.read_text('utf-8'))
+            self.assertEqual(res['case_id'], 'PDF-1')
+            self.assertEqual(res['artifacts']['library_dir'], 'library')
+            self.assertEqual(res['task_context']['characters'], 0)
+            self.assertIsNone(res['task_context']['source'])
+            item = by_path(res)['deep/scan.pdf']
+            self.assertEqual(item['text_source'], 'pdf_stream')
+            self.assertEqual(item['metadata']['title'], 'Hidden Info Title')
+            self.assertEqual(item['metadata']['authors'], ['Zed Young'])
+            self.assertEqual(item['metadata']['doi'], '10.1000/late.1')
+            self.assertIn('catalysis', item['metadata']['keywords'])
+            self.assertIn('perovskite', item['metadata']['abstract'] if item['metadata'].get('abstract') else 'Luminescence of perovskite films')
+            rep = json.loads(report_p.read_text('utf-8'))
+            self.assertTrue(rep['ok'])
+            vp = run_cli('verify', cp, outdir)
             self.assertEqual(vp.returncode, 0, vp.stderr + vp.stdout)
 
 

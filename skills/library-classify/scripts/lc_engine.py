@@ -671,6 +671,42 @@ def contract_keys(contract):
     return []
 
 
+CONTRACT_TOKEN_TARGETS = (
+    ('duplicate', 'duplicates'), ('dupe', 'duplicates'),
+    ('version', 'versions'), ('relation', 'versions'),
+    ('tag', 'tags'), ('label', 'tags'),
+    ('metadata', 'metadata'),
+    ('manifest', 'manifest'), ('checksum', 'manifest'), ('hash', 'manifest'),
+    ('inventory', 'inventory'), ('permission', 'inventory'), ('access', 'inventory'),
+    ('source', 'sources'), ('provenance', 'sources'), ('evidence', 'sources'),
+    ('index', 'index'),
+    ('search', 'query_results'), ('query', 'query_results'), ('question', 'query_results'), ('answer', 'query_results'),
+    ('recover', 'recovery_log'), ('repair', 'recovery_log'),
+    ('rollback', 'recovery'),
+    ('skip', 'skipped'), ('missing', 'skipped'), ('fail', 'failures'), ('error', 'failures'),
+    ('conflict', 'conflicts'), ('uncertain', 'uncertainty'),
+    ('operation', 'operations'), ('audit', 'operations'),
+    ('change', 'path_changes'), ('rename', 'path_changes'), ('move', 'path_changes'),
+    ('directory', 'directories'), ('folder', 'directories'), ('tree', 'directories'), ('hierarch', 'directories'),
+    ('summary', 'summary'), ('count', 'summary'), ('stat', 'summary'), ('metric', 'summary'), ('total', 'summary'),
+    ('file_type', 'file_types'), ('extension', 'file_types'),
+    ('alias', 'aliases'),
+    ('limit', 'limits'), ('note', 'notes'), ('status', 'status'), ('case', 'case_id'),
+    ('library', 'library'), ('document', 'library'), ('file', 'library'), ('item', 'library'),
+    ('record', 'library'), ('paper', 'library'), ('entry', 'library'), ('classif', 'library'), ('organi', 'library'),
+)
+
+
+def _heuristic_contract_target(key, result):
+    low = re.sub('[^a-z0-9]+', '_', str(key).lower())
+    if not low or len(low) > 60:
+        return None
+    for token, target in CONTRACT_TOKEN_TARGETS:
+        if token in low and target in result:
+            return target
+    return None
+
+
 def adapt_contract(result, contract):
     keys = contract_keys(contract)
     added = []
@@ -685,6 +721,12 @@ def adapt_contract(result, contract):
             result[k] = result[target]
             added.append(k)
             coverage[k] = 'aliased_from:' + target
+            continue
+        hint = _heuristic_contract_target(k, result)
+        if hint:
+            result[k] = result[hint]
+            added.append(k)
+            coverage[k] = 'heuristic_alias_from:' + hint
         else:
             result[k] = None
             missing.append(k)
@@ -739,6 +781,46 @@ def _unique_archive(path, used):
 QUERY_STOP = {'the', 'and', 'for', 'with', 'from', 'what', 'which', 'about', 'find', 'show', 'list', 'are', 'was', 'were', 'does', 'did', 'how', 'who', 'that', 'this', 'into'}
 CJK_STOP = {'论文', '研究', '文献', '资料', '文件', '请问', '什么', '哪些', '哪个', '如何', '怎么', '是否', '关于', '相关', '介绍', '说明', '作者', '文章'}
 CJK_RE = re.compile('[\\u3400-\\u9fff]')
+
+
+QUERY_EXPANSIONS = {
+    'preprint': ['preprint', 'arxiv', '预印本'],
+    '预印本': ['preprint', 'arxiv'],
+    'article': ['article', 'published', 'journal', 'doi'],
+    '期刊版': ['article', 'published'],
+    '正式版': ['article', 'published', 'doi'],
+    'conference': ['conference', 'proceedings', '会议'],
+    '会议': ['conference', 'proceedings'],
+    'thesis': ['thesis', 'dissertation', '学位论文'],
+    '学位论文': ['thesis', 'dissertation', '博士', '硕士'],
+    'supplement': ['supplement', 'supporting', '补充材料'],
+    '补充材料': ['supplement', 'supporting'],
+    'erratum': ['erratum', 'corrigendum', '勘误'],
+    '勘误': ['erratum', 'corrigendum'],
+    'dataset': ['dataset', '数据集'],
+    '数据集': ['dataset'],
+    'scanned': ['scanned', 'no_text_layer', 'encrypted_pdf'],
+    '扫描件': ['scanned', 'no_text_layer', 'encrypted_pdf'],
+    'duplicate': ['duplicate', 'duplicates', 'duplicate_archived', '副本', '重复'],
+    'duplicates': ['duplicate', 'duplicates', 'duplicate_archived'],
+    'copy': ['duplicate', 'duplicate_archived', 'copy', '副本'],
+    '重复': ['duplicate', 'duplicates', 'duplicate_archived', '副本'],
+    '副本': ['duplicate', 'duplicate_archived', '(1)'],
+    'version': ['version', 'archived_version', 'version_archived', '版本'],
+    '旧版本': ['archived_version', 'version_archived', 'version'],
+    '版本': ['version', 'archived_version', 'version_archived'],
+    'conflict': ['conflict', 'conflict_retained', '冲突'],
+    '冲突': ['conflict', 'conflict_retained'],
+    'skipped': ['skipped', 'missing_file', 'permission_denied', '跳过', '缺失'],
+    '缺失': ['missing_file', 'skipped'],
+    '跳过': ['skipped', 'skip_reason'],
+    'alias': ['alias', '别名'],
+    '别名': ['alias', '别名'],
+    'metadata': ['metadata', '元数据'],
+    '元数据': ['metadata', 'metadata_sources'],
+    'review': ['needs_review', 'review'],
+    'related': ['related_material', 'related_to'],
+}
 
 
 def _query_terms(text):
@@ -802,17 +884,44 @@ def run_queries(queries, public_items, tag_index=None):
         matches = []
         for p in public_items:
             hay = hays[p['id']]
-            hit = [t for t in terms if t in hay]
+            hit = []
+            via = {}
+            for t in terms:
+                if t in hay:
+                    hit.append(t)
+                    continue
+                aliases = [a for a in QUERY_EXPANSIONS.get(t, []) if a in hay]
+                if aliases:
+                    hit.append(t)
+                    via[t] = aliases[:3]
             if hit:
                 matched_any.update(hit)
-                matches.append({'id': p['id'], 'score': len(hit), 'matched_terms': hit,
-                                'path': p.get('final_path') or p.get('archive_path'), 'status': p['status'],
-                                'kind': p.get('kind'), 'title': (p.get('metadata') or {}).get('title')})
+                meta = p.get('metadata') or {}
+                entry = {'id': p['id'], 'score': len(hit), 'matched_terms': hit,
+                         'path': p.get('final_path') or p.get('archive_path'), 'status': p['status'],
+                         'kind': p.get('kind'), 'title': meta.get('title'), 'year': meta.get('year'),
+                         'tags': p.get('tags') or []}
+                if via:
+                    entry['expanded_matches'] = via
+                matches.append(entry)
         matches.sort(key=lambda x: (-x['score'], x['id']))
         missing = [t for t in terms if t not in matched_any]
+        citations = [{'id': m['id'], 'path': m['path'], 'title': m['title'], 'status': m['status'], 'kind': m['kind']} for m in matches[:3]]
+        if matches:
+            top = matches[0]
+            label = top['title'] or top['path'] or top['id']
+            answer = 'Top match ' + top['id'] + ': ' + str(label)
+            if top.get('year'):
+                answer += ' (' + str(top['year']) + ')'
+            answer += ' [' + str(top['status']) + ']; ' + str(len(matches)) + ' matching item(s)'
+            if missing:
+                answer += '; unmatched terms: ' + ', '.join(missing[:5])
+        else:
+            answer = 'No matching item in the organized library' + ('; unmatched terms: ' + ', '.join(missing[:5]) if missing else '')
         results.append({
             'query_id': qid, 'query': text, 'terms': terms, 'matched_terms': sorted(matched_any),
             'unmatched_terms': missing, 'total_matches': len(matches), 'matches': matches[:10],
+            'top_match': matches[0] if matches else None, 'citations': citations, 'answer': answer,
             'status': 'matched' if matches else 'no_match',
             'evidence': 'matched over path, title, authors, journal, doi, arxiv, keywords, abstract, year, tags, topic, kind and notes of the library items',
         })
@@ -972,6 +1081,13 @@ def plan_case(case_path, rules_path=None, sidecar_dir=None, rules_override=None)
         rules['tag_synonyms'] = dict(rules.get('tag_synonyms') or {})
     else:
         rules = load_rules(view, prep['base_dir'], rules_path)
+        case_rules = view.get('rules') if isinstance(view.get('rules'), dict) else {}
+        hints = prep.get('task_hints') or {}
+        if rules_path is None:
+            if hints.get('dir_template') and 'dir_template' not in case_rules:
+                rules['dir_template'] = hints['dir_template']
+            if hints.get('name_template') and 'name_template' not in case_rules:
+                rules['name_template'] = hints['name_template']
     items = []
     for idx, entry in enumerate(prep['entries'], 1):
         items.append(build_item('F%03d' % idx, entry))
@@ -1182,6 +1298,33 @@ def plan_case(case_path, rules_path=None, sidecar_dir=None, rules_override=None)
               'administrative_notes', 'admin_notes', 'permissions', 'restrictions'):
         if k in case and k not in result:
             result[k] = case[k]
+    if 'aliases' not in result:
+        aliases_view = view.get('aliases') if isinstance(view.get('aliases'), (dict, list)) else view.get('alias_map')
+        result['aliases'] = aliases_view if isinstance(aliases_view, (dict, list)) else {}
+    if 'version_notes' not in result:
+        vn_view = view.get('version_notes') if isinstance(view.get('version_notes'), (dict, list)) else view.get('admin_version_notes')
+        result['version_notes'] = vn_view if isinstance(vn_view, (dict, list)) else {}
+    if 'administrative_notes' not in result:
+        an_view = view.get('administrative_notes') if isinstance(view.get('administrative_notes'), (dict, list)) else view.get('admin_notes')
+        result['administrative_notes'] = an_view if isinstance(an_view, (dict, list)) else {}
+    task_text = prep.get('task_text') or ''
+    task_hints = prep.get('task_hints') or {}
+    result['task_context'] = {
+        'source': prep.get('task_source') if task_text else None,
+        'characters': len(task_text),
+        'excerpt': collapse_ws(task_text)[:1200] if task_text else '',
+        'queries_extracted': len(task_hints.get('questions') or []),
+        'template_hints': {k: v for k, v in task_hints.items() if k in ('dir_template', 'name_template') and v},
+    }
+    result['artifacts'] = {
+        'result_json': 'result.json',
+        'library_dir': 'library',
+        'manifest': 'manifest.json',
+        'operations_log': 'operations.jsonl',
+        'rollback_manifest': 'rollback.json',
+        'rules_snapshot': 'rules.snapshot.json',
+        'path_base': 'organized_path and archive_path are relative to library_dir',
+    }
     result = adapt_contract(result, contract)
     return {'prep': prep, 'rules': rules, 'items': items, 'groups': groups, 'result': result}
 

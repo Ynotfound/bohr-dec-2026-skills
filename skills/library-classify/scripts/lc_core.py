@@ -12,7 +12,7 @@ import zlib
 from pathlib import Path
 
 SKILL_NAME = 'library-classify'
-SKILL_VERSION = '1.1.0'
+SKILL_VERSION = '1.2.0'
 TEXT_LIMIT = 200000
 STOPWORDS = {'the', 'a', 'an', 'of', 'for', 'and', 'or', 'in', 'on', 'to', 'with', 'by', 'from', 'at', 'as', 'is', 'are', 'using', 'via', 'based', 'study', 'analysis', 'new', 'novel', 'toward', 'towards', 'into'}
 
@@ -717,10 +717,15 @@ def extract_pdf(data):
         info['encrypted'] = True
         return info
     meta_raw = {}
-    head = data[:200000]
+    streams = list(_iter_pdf_streams(data))
+    scan_parts = [data[:300000]]
+    for chunk in streams[:80]:
+        if len(chunk) <= 400000:
+            scan_parts.append(chunk)
+    scan = b'\n'.join(scan_parts)[:2000000]
     for key, field in ((b'Title', 'title'), (b'Author', 'authors'), (b'Subject', 'notes'), (b'Keywords', 'keywords')):
         pat = re.compile(b'/' + key + b'\\s*(?:\\(((?:\\\\.|[^\\\\()])*)\\)|<([0-9A-Fa-f\\s]+)>)')
-        m = pat.search(head)
+        m = pat.search(scan)
         if not m:
             continue
         try:
@@ -732,7 +737,8 @@ def extract_pdf(data):
             val = ''
         if val and not val.startswith('/') and len(val) < 500:
             meta_raw[field] = val
-    xm = re.search(b'<x:xmpmeta.*?</x:xmpmeta>', data[:600000], re.S)
+    xm_area = data if len(data) <= 4000000 else (data[:2000000] + data[-2000000:])
+    xm = re.search(b'<x:xmpmeta.*?</x:xmpmeta>', xm_area, re.S)
     if xm:
         packet = xm.group(0).decode('utf-8', 'replace')
 
@@ -767,7 +773,7 @@ def extract_pdf(data):
     info['meta'] = meta_raw
     parts = []
     total = 0
-    for chunk in _iter_pdf_streams(data):
+    for chunk in streams:
         chunk = chunk[:TEXT_LIMIT]
         txt = ''
         if b'Tj' in chunk or b"'" in chunk or b'"' in chunk:
@@ -1249,6 +1255,115 @@ def _unpack_nested(case):
     return view
 
 
+TASK_KEYS = ('task', 'task_md', 'task_text', 'workorder', 'work_order', 'instructions', 'instruction', 'brief', 'requirement', 'requirements', 'case_brief', 'workorder_text', 'work_order_text')
+TASK_FILES = ('task.md', 'task.txt', 'workorder.md', 'instructions.md')
+KNOWN_TEMPLATE_TOKENS = {'first_author', 'author', 'year', 'title', 'short_title', 'doi', 'arxiv', 'journal', 'kind', 'topic', 'id'}
+TEMPLATE_RE = re.compile('(?:\\{[A-Za-z_][A-Za-z0-9_]*\\}[A-Za-z0-9._/-]*){2,}')
+QUESTION_SECTION_RE = re.compile('(?im)^\\s{0,3}(?:#{1,6}\\s*)?(?:questions?|queries|searches|search\\s+questions|retrieval\\s+questions|检索问题|问题清单|待回答的问题|待回答问题|问题|查询问题)\\s*[:：]?\\s*$')
+REL_DUP_RE = re.compile('(?i)(duplicate|duplicated|copy\\s+of|same\\s+file|same\\s+as|identical|重复|副本|同一文件|同一篇|相同文件|复制)')
+REL_VER_RE = re.compile('(?i)(version|preprint|supersed|replace|earlier|older|newer|latest|revis|updated|更新|取代|替代|旧版|新版|旧版本|新版本|预印本|正式版|修订|版本)')
+
+
+def _read_task_text(view, base):
+    for k in TASK_KEYS:
+        v = view.get(k)
+        if isinstance(v, str) and v.strip():
+            return v[:50000], 'case.' + k
+    for name in TASK_FILES:
+        p = Path(base) / name
+        if p.is_file():
+            try:
+                return p.read_text('utf-8-sig', errors='replace')[:50000], name
+            except OSError:
+                continue
+    return '', None
+
+
+def extract_task_hints(task_text):
+    hints = {'name_template': None, 'dir_template': None, 'questions': []}
+    if not isinstance(task_text, str) or not task_text.strip():
+        return hints
+    dir_tokens = {'kind', 'topic', 'year', 'first_author', 'author', 'journal', 'id'}
+    for m in TEMPLATE_RE.finditer(task_text):
+        raw = m.group(0).rstrip('._/-')
+        tokens = [t for t in re.findall('[A-Za-z_][A-Za-z0-9_]*', raw) if '{' + t + '}' in raw]
+        if len(tokens) < 2 or not set(tokens) <= KNOWN_TEMPLATE_TOKENS:
+            continue
+        if '/' in raw and set(tokens) <= dir_tokens and hints['dir_template'] is None:
+            hints['dir_template'] = raw
+        elif '/' not in raw and hints['name_template'] is None:
+            hints['name_template'] = raw
+    lines = task_text.split('\n')
+    i = 0
+    while i < len(lines):
+        if QUESTION_SECTION_RE.match(lines[i]):
+            i += 1
+            while i < len(lines):
+                ln = lines[i]
+                if re.match('^\\s{0,3}#{1,6}\\s', ln):
+                    break
+                m = re.match('^\\s*(?:[-*+]|\\d+[.)]|\\(\\d+\\)|\\[\\d+\\]|Q\\d+[:：]|问题\\s*\\d+[:：])\\s*(.+)$', ln)
+                if m:
+                    q = re.sub('[*_`]', '', m.group(1)).strip()
+                    if 2 <= len(q) <= 300 and q not in hints['questions'] and len(hints['questions']) < 20:
+                        hints['questions'].append(q)
+                i += 1
+            continue
+        i += 1
+    return hints
+
+
+def _apply_note_relations(entries, note_texts):
+    def mentions(text):
+        low = text.lower()
+        found = []
+        for e in entries:
+            if e.get('error') == 'unsafe_or_empty_path':
+                continue
+            rel = e['rel']
+            name = rel.rsplit('/', 1)[-1]
+            stem = name.rsplit('.', 1)[0]
+            for cand in (name.lower(), stem.lower(), rel.lower()):
+                if len(cand) >= 3 and cand in low:
+                    found.append((low.find(cand), -len(cand), e['rel'], e))
+                    break
+        found.sort(key=lambda x: (x[0], x[1], x[2]))
+        out = []
+        seen = set()
+        for _, _, rel, e in found:
+            if rel not in seen:
+                seen.add(rel)
+                out.append(e)
+        return out
+    added = []
+    for text, owner in note_texts:
+        if not isinstance(text, str) or not text.strip():
+            continue
+        found = mentions(text)
+        if len(found) < 2:
+            continue
+        src = owner if (owner is not None and any(e is owner for e in found)) else found[0]
+        others = [e for e in found if e is not src]
+        is_dup = bool(REL_DUP_RE.search(text))
+        is_ver = bool(REL_VER_RE.search(text))
+        field = 'duplicate_of' if (is_dup and not is_ver) else ('version_of' if (is_ver or is_dup) else None)
+        if not field:
+            continue
+        note = 'version_note: ' + collapse_ws(text)[:160]
+        if note not in src.setdefault('notes', []):
+            src['notes'].append(note)
+        for other in others:
+            meta = src.setdefault('metadata', {})
+            if not meta.get(field) and other['rel'] != src['rel']:
+                meta[field] = other['rel']
+                rel_note = 'note_relation: ' + field + ' -> ' + other['rel']
+                if rel_note not in src['notes']:
+                    src['notes'].append(rel_note)
+                added.append({'source': src['rel'], 'field': field, 'target': other['rel']})
+                break
+    return added
+
+
 def collect_case(case_path, sidecar_dir=None):
     cp = Path(case_path)
     case = read_json(cp)
@@ -1569,10 +1684,67 @@ def collect_case(case_path, sidecar_dir=None):
                     notes.append('case_note: ' + collapse_ws(txt[k])[:200])
                     break
     queries = _extract_queries(view, base)
+    task_text, task_source = _read_task_text(view, base)
+    task_hints = extract_task_hints(task_text)
+    if task_hints['questions']:
+        seen_q = set()
+        for q in queries:
+            if isinstance(q, str):
+                qt = q
+            elif isinstance(q, dict):
+                qt = q.get('text') or q.get('question') or q.get('query') or ''
+            else:
+                qt = ''
+            seen_q.add(collapse_ws(str(qt)).lower())
+        for qt in task_hints['questions']:
+            key = collapse_ws(qt).lower()
+            if key not in seen_q:
+                queries.append(qt)
+                seen_q.add(key)
+        notes.append('questions extracted from task text: ' + str(len(task_hints['questions'])))
+    rel_notes = []
+    for item in vn_unkeyed + an_unkeyed:
+        if isinstance(item, str) and item.strip():
+            rel_notes.append((item.strip(), None))
+        elif isinstance(item, dict):
+            for kk in ('note', 'notes', 'text', 'comment'):
+                vv = item.get(kk)
+                if isinstance(vv, str) and vv.strip():
+                    rel_notes.append((vv.strip(), None))
+                elif isinstance(vv, list):
+                    rel_notes.extend((x.strip(), None) for x in vv if isinstance(x, str) and x.strip())
+    for mapping in (version_notes, admin_notes, root_overlays['version_notes'], root_overlays['admin_notes'], aliases):
+        if not isinstance(mapping, dict):
+            continue
+        for k, v in mapping.items():
+            nk = _norm_key(k)
+            owner = None
+            for e in entries:
+                nm = e['rel'].rsplit('/', 1)[-1]
+                if nk in {_norm_key(e['rel']), _norm_key(nm), _norm_key(nm.rsplit('.', 1)[0])}:
+                    owner = e
+                    break
+            texts = []
+            if isinstance(v, str) and v.strip():
+                texts.append(v.strip())
+            elif isinstance(v, list):
+                texts.extend(x.strip() for x in v if isinstance(x, str) and x.strip())
+            elif isinstance(v, dict):
+                for kk in ('note', 'notes', 'alias', 'aliases', 'alias_note', 'text', 'comment', 'old', 'previous_name', 'renamed_from'):
+                    vv = v.get(kk)
+                    if isinstance(vv, str) and vv.strip():
+                        texts.append(vv.strip())
+                    elif isinstance(vv, list):
+                        texts.extend(x.strip() for x in vv if isinstance(x, str) and x.strip())
+            for t in texts:
+                rel_notes.append((t, owner))
+    rel_added = _apply_note_relations(entries, rel_notes)
+    if rel_added:
+        notes.append('version relations derived from free-text notes: ' + str(len(rel_added)))
     entries.sort(key=lambda x: (x['rel'], str(x.get('error') or '')))
     if not entries:
         notes.append('no input files found; result will be partial')
-    return {'case_id': case_id, 'case': case, 'view': view, 'base_dir': str(base), 'entries': entries, 'notes': notes, 'how': how, 'queries': queries, 'contract': contract}
+    return {'case_id': case_id, 'case': case, 'view': view, 'base_dir': str(base), 'entries': entries, 'notes': notes, 'how': how, 'queries': queries, 'contract': contract, 'task_text': task_text, 'task_source': task_source, 'task_hints': task_hints}
 
 
 def decode_pdf_string(data):

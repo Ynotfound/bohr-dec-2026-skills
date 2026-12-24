@@ -204,6 +204,7 @@ def gf(text,kind="root",has_value=False,lead_cmp=False):
 	return"states"
 gd=re.compile(r"^(?:in\s+contrast(?:\s+to\s+[^,]{1,80})?|however|moreover|furthermore|additionally|meanwhile|overall|" r"in\s+summary|interestingly|notably|finally|first|second|third|next|similarly|consequently|therefore|thus|hence|specifically|" r"in\s+particular|instead|in\s+addition|by\s+comparison|in\s+comparison|in\s+fact|indeed|surprisingly|importantly|" r"consistently|accordingly|then|herein|here|recently|currently|previously|" r"in\s+this\s+(?:study|work|paper|report)|in\s+the\s+present\s+(?:study|work)|to\s+this\s+end|in\s+general|" r"taken\s+together|collectively|for\s+example|for\s+instance|in\s+turn|as\s+a\s+result|further)[,\s]+",re.I)
 LEAD=re.compile(r"^(?:(?:compared\s+(?:with|to)|relative\s+to|in\s+contrast\s+to|in\s+comparison\s+(?:with|to)|unlike|versus|vs\.?)\s+[^,]{1,90}|" r"as\s+(?:shown|reported|described|noted|illustrated|expected|observed)(?:\s+in\s+[^,]{1,30})?|" r"in\s+addition\s+to\s+[^,]{1,60}|given\s+that\s+[^,]{1,80}|despite\s+[^,]{1,80}|according\s+to\s+[^,]{1,60}|"r"(?:after|during|before|over)\s+[^,]{1,50}|" r"(?:when|if|while|after)\s+(?:compared\s+(?:with|to)|tested|measured|evaluated|heated)\s+[^,]{0,60}|" r"(?:solely\s+|mainly\s+|largely\s+|partly\s+|primarily\s+|mostly\s+)?(?:due\s+to|owing\s+to|thanks\s+to|because\s+of|as\s+a\s+(?:result|consequence)\s+of)\s+[^,]{1,90})\s*,\s*",re.I)
+gpc=re.compile(r"\b(?:is|are|was|were|be|been|being|has\s+been|have\s+been|had\s+been|can\s+be|could\s+be|may\s+be|might\s+be|must\s+be|should\s+be|will\s+be|would\s+be|is\s+being|was\s+being|were\s+being)\s+(?:(?:mainly|primarily|largely|partly|partially|mostly|chiefly|principally|also|therefore|thus|hence|then|only|not|further|likely|potentially|apparently|probably|possibly|similarly|consequently|correspondingly|directly|indirectly|strongly|weakly|closely)\s+)*(?:(?:attributed|ascribed|credited)\s+to|due\s+to|owing\s+to|because\s+of|caused\s+by)\b",re.I)
 GSUB=re.compile(r"^(?:although|though|even\s+though|while|whereas|because|since|when|whenever|if|unless|after|before|once)\b\s*",re.I)
 FRE=re.compile(r"^it\s+(?:has|have|had|is|was|are|were|can|could|may|might|must|should|would|will)\b(?:\s+\w+){0,4}?\s+(?:that|to)\s+",re.I)
 DET=set("the a an its their his her our your this that these those some any no every each of with by in on at for from to between among both such other another all more most less least much many few several various which who whom whose where".split())
@@ -356,6 +357,13 @@ def analyze(text,kind,hedges=None):
 	elif subj and subj.lower()=="it":
 		subj=None
 	obj=build_obj(rel,_full,rest)
+	if rel=="causes"and subj and obj and gpc.search(core)and subj.strip().lower()not in("this","that","these","those","it","they","there","which"):
+		_os=subj.strip(" ,;:.")
+		_oo=obj.strip(" ,;:.")
+		if _os and _oo:
+			_m=re.match(r"^(The|This|These|That|Those|Its|Their|Our|A|An)\b",_os)
+			subj=_oo
+			obj=(_m.group(1).lower()+_os[_m.end():])if _m else _os
 	if not subj:
 		if not v and gu.search(core):
 			mn=gu.search(core)

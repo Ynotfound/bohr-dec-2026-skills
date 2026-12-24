@@ -20,12 +20,13 @@
 - 数值支持检查基于数字/单位 token 是否出现在证据片段（或继承上下文），不做单位换算。
 - 中文抽取按字符规则实现，主语/宾语切分较英文粗；适合保守抽取与定位，不保证完整语义。
 - PDF 提取（v3.7.0）：仅适用于带文本层的 PDF，不做 OCR；扫描件仍记 `pdf_text_unavailable`/`NEEDS_TEXT_EXTRACTION`。内置 `nano_pdf.py` 支持 Flate/ASCIIHex/ASCII85/RunLength（含 PNG/TIFF predictor）、ObjStm、Form XObject、ToUnicode/Differences/Type0 字体映射、`Tj`/`TJ`/`'`/`"` 与 `Do`，但版面重建是启发式（按坐标分行/段、跨行连字符合并、重复页眉页脚去除），复杂多栏、表格、脚注混排可能顺序错乱或把相邻栏拼到同一段；连字符合并（fi/fl/ffi 等）会改写原文拼写，导致极少数 snippet 与 PDF 原始字形序列不完全一致（仍与提取文本逐字一致）；无 ToUnicode 且无简单编码名的 CID/CJK 字体、加密 PDF、带密码或损坏交叉引用表的 PDF 可能提取为空或乱码，此时回退旧版流扫描与可选 `pdftotext`；若回退仍失败则记 `pdf_text_unavailable` 并跳过该材料。PDF 解析上限：300 页、3,000 个流、单流 8MB、总解压 64MB、对象数 20,000、引用深度 30；超限部分截断不报错；页间以 `\f` 分隔。
+- 被动因果方向（v3.8.0）：仅当 `rel=causes` 且 `core` 含 be 助动词 + 可选副词 + `attributed/ascribed/credited to`、`due to`、`owing to`、`because of`、`caused by`，且主语不是代词/关系词时交换主宾语；主动语态、无 be 助动词（如 "The catalyst deactivated due to …"）或代词主语（This/That/It/They…）保持原方向，含上述线索但被规则判成其它关系（如 `reduction` 命中 decreases）的句子不交换；嵌套从句或长句中线索归属可能错位，交换后宾语首词为限定词时仅做小写化，不重排修饰语。
 - 外部 `pdftotext` 仅作可选后备（内置提取与旧版流扫描均无有效文本时才尝试，且结果须更长）；不同机器若 pdftotext 版本不同，PDF 后备文本可能不同；标准库解析路径确定，重跑请固定环境。
 - 深度文本回退（v3.7.0）：仅在未发现标准段落字段时启用，从嵌套 JSON 的 `text`/`content`/`paragraph(s)` 等键（跳过 id/url/note 等后缀键与超长无关字段）收集文本并逐段标 `origin=deep_text_fallback`，同时写入 `ingestion.deep_text_fields` 与 `DEEP_TEXT_FALLBACK`(info)；它不判断字段语义（可能混入摘要/说明等非正文文本），仍受 60,000 字符预算、4,000 段与 8,000 字符单段限制。
-- 问答（v3.7.0）：`questions` 来自显式字段或任务/问题中的疑问句行（最多 40 条，可经 `config.json` 的 `defaults.max_questions` 调整）；`answers` 是抽取式单句回答，从候选中按词干化词项覆盖率（`_ans_terms`，轻量词干：复数 s、ing/ed/ly、词尾 e）选最高分句，覆盖不足 `answer_min_coverage`（默认 0.5）则判 `not_reported` 并记 `QUESTION_NOT_REPORTED`(info)。这是词面匹配而非语义蕴含：同义改写、跨句综合、数值计算、指代消解与否定推理都可能漏答或选错句；答案句可能与问题仅共享关键词但答非所问；`linked_claim_ids` 只按证据区间与答案句是否重叠关联，不保证语义对应；不生成材料外内容。
+- 问答（v3.7.0；v3.8.0 增同目录 task.md 兜底与嵌套显式查找）：`questions` 来自显式字段（含不超过 4 层的嵌套显式键，跳过 output_contract/rubric/schema 等契约与评分键）、顶层 `question`、任务/问题中的疑问句行或同目录 `task.md`/`task.txt` 的疑问句行（最多 40 条，可经 `config.json` 的 `defaults.max_questions` 调整）；行提取会跳过 Markdown 表格/标题/引用/围栏/URL 行并清洗编号、`Q1.` 前缀与强调符号，属于启发式：没有疑问线索的长句、纯关键词式问题或表格内问题可能漏提，同目录 `task.md` 仅用于任务文本与问题行（≤4000 字符），case 自带任务文本或显式问题时优先用 case；`answers` 是抽取式单句回答，从候选中按词干化词项覆盖率（`_ans_terms`，轻量词干：复数 s、ing/ed/ly、词尾 e）选最高分句，覆盖不足 `answer_min_coverage`（默认 0.5）则判 `not_reported` 并记 `QUESTION_NOT_REPORTED`(info)。这是词面匹配而非语义蕴含：同义改写、跨句综合、数值计算、指代消解与否定推理都可能漏答或选错句；答案句可能与问题仅共享关键词但答非所问；`linked_claim_ids` 只按证据区间与答案句是否重叠关联，不保证语义对应；不生成材料外内容。
 - 派生字段：`confidence_summary` 只是现有 claim 置信度的聚合计数，`identifiers` 只汇总已给出的 doi/arxiv 等标识与来源计数，不校验外部真实性。
 - `config.json` 仅影响 `questions` 数量上限与答案覆盖率阈值；缺失或非法时静默回落内置默认值（40 / 0.5），不报错；其余上限为固定常量，不可配置。
-- 资产样例（sample/benchmark）均为虚构合成数据，gold 为本版本规则输出的已复核快照（回归参考），不是独立人工标注金标准，也不代表官方评分；v3.7.0 的问答与 PDF 逻辑不改变 20 条 gold 与 11 题答案快照（单元测试守护）。
+- 资产样例（sample/benchmark）均为虚构合成数据，gold 为本版本规则输出的已复核快照（回归参考），不是独立人工标注金标准，也不代表官方评分；v3.7.0 的问答与 PDF 逻辑不改变 20 条 gold 与 11 题答案快照；v3.8.0 仅修正被动因果方向，同步更新 benchmark-expected 第 4 条 gold 的主语/宾语，20 条 gold 与 11 题答案及全部指标保持不变（单元测试守护）。
 
 ## 3. 大输入与失败模式（诚实降级）
 | 场景 | 行为 | status | 关键代码/字段 | 退出码 |
@@ -60,7 +61,7 @@
 - 无时间戳、无随机性：相同输入逐字节相同输出（固定 pdftotext 环境时）。
 
 ## 5. 版本与维护
-- 当前版本：`3.7.0`（见 `result.run.version` 与 `claim.extraction_method`）；脚本为 `nanopubs.py`、`nano_core.py`、`nano_io.py`、`nano_pdf.py` 与根目录 `config.json`。
+- 当前版本：`3.8.0`（见 `result.run.version` 与 `claim.extraction_method`）；脚本为 `nanopubs.py`、`nano_core.py`、`nano_io.py`、`nano_pdf.py` 与根目录 `config.json`。
 - 修改抽取规则时：
   1. 运行 `python3 -B scripts/nanopubs.py demo <空目录>`，人工审阅 14 条 claim 后更新 `assets/sample-expected.json`；
   2. 运行 `python3 -B scripts/nanopubs.py benchmark`，审阅 20 条 claim 与 11 题答案后更新 `assets/benchmark-expected.json`（用 `gproj`/`gans` 快照），保持 `benchmark_id` 或递增版本；

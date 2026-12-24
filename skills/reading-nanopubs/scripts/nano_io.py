@@ -1,7 +1,7 @@
 import csv,hashlib,html,io,json,re,shutil,subprocess,zlib
 from pathlib import Path
 SKILL="reading-nanopubs"
-VERSION="3.7.0"
+VERSION="3.8.0"
 RELATION_VOCAB=["causes","leads_to","increases","decreases","no_effect","enhances","inhibits","activates","contains","has_value","equals","outperforms","associated_with","suggests","indicates","shows","states"]
 RELATION_GROUPS={"causal":["causes","leads_to"],"quantitative":["increases","decreases","no_effect","enhances","inhibits","activates","has_value"],"comparative":["outperforms","equals","associated_with"],"descriptive":["contains","shows","indicates","states"],"epistemic":["suggests"]}
 STATUSES=["success","partial","cannot_determine","failed"]
@@ -217,13 +217,40 @@ def _q_text(it):
 			if isinstance(v,str)and gQ(v):
 				return gQ(v)
 	return None
+gQ_SKIP=set("output_contract output_spec required_fields contract contract_file output_contract_file output_fields deliverable_fields schema properties definitions rubric grading criteria scoring".split())
+def gq_clean(s):
+	t=re.sub(r"[*_`]+","",str(s or""))
+	t=re.sub(r"^(?:[-*•‣●◦–—]+|(?:问题|题目|q|Q)\s*\d*\s*[:.、：)）]|\d+\s*[.)、：:])\s*","",t.strip()).strip()
+	return gQ(t)
+def sibling_task_text(base_dir):
+	if not base_dir:
+		return ""
+	try:
+		bd=Path(base_dir)
+	except Exception:
+		return ""
+	for nm in("task.md","task.txt"):
+		try:
+			p=bd/nm
+			if p.is_file():
+				t=p.read_bytes().decode("utf-8-sig","ignore")
+				t=re.sub(r"\r\n?","\n",t).strip()
+				if t:
+					return t[:4000]
+		except OSError:
+			continue
+	return ""
 def _task_question_lines(task):
 	out=[]
 	for ln in str(task).replace("\r","\n").splitlines():
 		s=ln.strip()
 		if not s or len(s)<6 or len(s)>300:
 			continue
-		s2=re.sub(r"^(?:[-*•]|\d+[.)、]|[Qq]\d*\s*[:.、])\s*","",s).strip()
+		if s.startswith(("#","|",">","```","~~~")) or s.count("|")>=2 or re.fullmatch(r"[-=*_~\s]{3,}",s):
+			continue
+		if re.search(r"https?://|www\.",s,re.I):
+			continue
+		s2=gq_clean(s)
 		if len(s2)<6 or len(s2)>300:
 			continue
 		if not gQ_CUE.search(s2):
@@ -232,13 +259,27 @@ def _task_question_lines(task):
 			continue
 		out.append(s2)
 	return out
-def extract_questions(raw):
+def _deep_questions(obj,depth=3):
+	if depth<0 or not isinstance(obj,dict):
+		return None
+	for k in gQ_KEYS:
+		v=obj.get(k)
+		if isinstance(v,(list,dict))and v:
+			return v
+	for k,v in obj.items():
+		if str(k).lower()in gQ_SKIP or not isinstance(v,dict):
+			continue
+		r=_deep_questions(v,depth-1)
+		if r is not None:
+			return r
+	return None
+def extract_questions(raw,base_dir=None):
 	c=gP(raw)
 	c=c if isinstance(c,dict)else{}
 	out,seen=[],set()
 	_limit=int(load_config().get("max_questions")or 40)
 	def add(txt,src):
-		t=gQ(txt)
+		t=gq_clean(txt)
 		if not t or len(t)<4 or len(t)>400:
 			return
 		k=t.lower()
@@ -271,6 +312,13 @@ def extract_questions(raw):
 			break
 	if not out:
 		for src in srcs:
+			v=_deep_questions(src)
+			if v is not None:
+				walk(v,"explicit")
+				if out:
+					break
+	if not out:
+		for src in srcs:
 			v=src.get("question")
 			if isinstance(v,(str,list)):
 				walk(v,"explicit")
@@ -284,6 +332,9 @@ def extract_questions(raw):
 					add(ln,"task_lines")
 				if out:
 					break
+	if not out:
+		for ln in _task_question_lines(sibling_task_text(base_dir)):
+			add(ln,"task_md")
 	return out
 def resolve_contract(v,base_dir=None):
 	if isinstance(v,dict):
@@ -715,6 +766,7 @@ def build_workorder(raw,base_dir=None,source_label=None):
 	_b,_o=gn(raw,base_dir)
 	_disc=[]
 	_bd=Path(base_dir)if base_dir else None
+	_tm=sibling_task_text(_bd)
 	if not _b and _bd:
 		_ok=set(gD)|set(gC)|{".pdf"}
 		_skip={"case.json","task.md","task.txt","readme.md","resources.yaml","resources.yml","skill.md","license","notice.md"}
@@ -832,6 +884,9 @@ def build_workorder(raw,base_dir=None,source_label=None):
 		_p=_p.get("description")or _p.get("text")or _p.get("task")or _p.get("question")or canon(_p)
 	elif _p is not None and not isinstance(_p,str):
 		_p=canon(_p)
+	_tsrc="case"if _p not in(None,"")else None
+	if _p in(None,"")and _tm:
+		_p,_tsrc=_tm,"task.md"
 	_e=pick_deep(("output_contract","output_spec","required_fields","contract","output_contract_file","contract_file","output_spec_file","output_fields","deliverable_fields"))
 	_e=resolve_contract(_e,_bd)
 	U=lambda c,s,m:{"code":c,"severity":s,"message":m,"related_claim":None}
@@ -842,10 +897,12 @@ def build_workorder(raw,base_dir=None,source_label=None):
 		_r.append(U("DEEP_TEXT_FALLBACK","info","no standard text field matched; used nested text values from: "+", ".join(_deep[:6])))
 	if _disc and _i:
 		_r.append(U("MATERIALS_AUTO_DISCOVERED","info","materials discovered next to the case file: "+", ".join(_disc)))
+	if _tsrc=="task.md":
+		_r.append(U("TASK_MD_FALLBACK","info","task text was read from the sibling task.md/task.txt next to the input"))
 	if not _i:
 		_r.append(U("NO_TEXT_MATERIAL","warn","no paragraph text was found in the input"))
 	_r+=[U("SOURCE_FIELD_MISSING","warn"if f in CORE_SOURCE else"info","source metadata field missing: %s"%f)for f in _h["missing_fields"]]
-	return{"case_id":_d,"task":_p,"paper":_h,"paragraphs":_i,"output_contract":_e,"questions":extract_questions(raw),"ingestion":{"norm_rule":"collapse_whitespace","blocks_found":len(_b),"paragraphs":len(_i),"text_chars":_used,"skipped":_o,"long_paragraphs_split":_g,"discovered_files":_disc,"deep_text_fields":_deep},"ingestion_uncertainties":_r,"source_label":source_label}
+	return{"case_id":_d,"task":_p,"paper":_h,"paragraphs":_i,"output_contract":_e,"questions":extract_questions(raw,_bd),"ingestion":{"norm_rule":"collapse_whitespace","blocks_found":len(_b),"paragraphs":len(_i),"text_chars":_used,"skipped":_o,"long_paragraphs_split":_g,"discovered_files":_disc,"deep_text_fields":_deep,"task_source":_tsrc},"ingestion_uncertainties":_r,"source_label":source_label}
 def looks_like_workorder(obj):
 	return isinstance(obj,dict)and isinstance(obj.get("paragraphs"),list)and isinstance(obj.get("paper"),dict)and "ingestion_uncertainties" in obj
 def gw(s):

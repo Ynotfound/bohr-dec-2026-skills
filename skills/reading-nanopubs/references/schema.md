@@ -55,7 +55,7 @@
 | context_span | object\|null | 继承时的上下文 `{snippet, paragraph_id, char_start, char_end, subject?}` |
 | confidence | object | `{level: high|medium|low, basis: [token...]}`（见 §5.2） |
 | checks | array | 该 claim 的检查项 `{code, severity, message}` |
-| extraction_method | string | `heuristic-rules 3.7.0`（规则抽取）、`agent-curated 3.7.0`（策展绑定）、`auto-fill 3.7.0`（--include-auto 补入） |
+| extraction_method | string | `heuristic-rules 3.8.0`（规则抽取）、`agent-curated 3.8.0`（策展绑定）、`auto-fill 3.8.0`（--include-auto 补入） |
 | curation | object（仅策展 claim） | `{quote, matched: exact\|normalized\|ellipsis, paragraph_repaired: bool, relation_source: provided\|alias\|auto\|auto_fallback, text_mode: verbatim\|composed\|restated, rationale: str\|null}`，记录原文绑定与关系来源 |
 
 ## 5. 受控词表
@@ -146,8 +146,8 @@ Nanopublication：`NANOPUB_MISSING_FIELD`、`NANOPUB_LINK_MISMATCH`、`NANOPUB_A
 - `run-fallback` 路径：`stage=fallback` 的 `input_error`/`internal_error`（或 `curate-fallback` 的 `curation_fallback`）+ `stage=export` 的 `honest_empty_result`（注明 status=cannot_determine、claims 数、无编造内容）。
 - 相同输入逐字节一致；无时间戳/随机数。`verify` 校验 change_log 为对象数组且每条含非空 `stage`/`action`，否则报 `CHANGE_LOG_INVALID`。
 
-## 18. questions[]（v3.7.0）
-`{question_id: Q001..., question: str, source: explicit|task_lines}`。来源优先级：输入显式字段 `questions/question_list/question_items/question_set/queries/evaluation_questions/query_list`（字符串或 `{question/q/query/text/prompt/ask/question_text/content}` 对象）→ 顶层单数 `question` → 任务说明中带疑问线索且长度 6–300 的行（去除编号）。按问题文本小写去重，最多 `defaults.max_questions`（默认 40）条；问题只作为检索查询，不会被改写。
+## 18. questions[]（v3.7.0；v3.8.0 扩展嵌套显式查找、文本清洗与 `task_md` 来源）
+`{question_id: Q001..., question: str, source: explicit|task_lines|task_md}`。来源优先级：输入显式字段 `questions/question_list/question_items/question_set/queries/evaluation_questions/query_list`（字符串或 `{question/q/query/text/prompt/ask/question_text/content}` 对象）→ 嵌套（不超过 4 层）显式问题字段（跳过 output_contract/rubric/schema 等契约与评分键）→ 顶层单数 `question` → 任务说明中带疑问线索且长度 6–300 的行（去编号与 Markdown 强调，跳过表格/标题/引用/围栏/URL 行，`task_lines`）→ 输入同目录 `task.md`/`task.txt` 的疑问句行（`task_md`，仅当 case 未提供任务文本且以上均无问题）。问题文本统一经 `gq_clean` 清洗加粗/斜体/反引号、列表符号、编号与 `Q1.` 前缀；按问题文本小写去重，最多 `defaults.max_questions`（默认 40）条；问题只作为检索查询，不会被改写。
 
 ## 19. answers[]（v3.7.0）
 | 字段 | 类型 | 说明 |

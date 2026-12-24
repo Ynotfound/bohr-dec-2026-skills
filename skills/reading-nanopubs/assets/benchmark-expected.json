@@ -217,9 +217,9 @@
     },
     {
       "text": "The improved capacity was attributed to sintering of Fe nanoparticles",
-      "subject": "The improved capacity",
+      "subject": "sintering of Fe nanoparticles",
       "relation": "causes",
-      "object": "sintering of Fe nanoparticles",
+      "object": "the improved capacity",
       "negation": false,
       "evidence_type": "direct",
       "snippet": "The improved capacity was attributed to sintering of Fe nanoparticles",

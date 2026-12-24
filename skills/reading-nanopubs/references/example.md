@@ -56,7 +56,7 @@ python3 -B "$SKILL_DIR/scripts/nanopubs.py" compare /app/work/mini-case.json /ap
       "evidence": {"snippet": "The Ni catalyst removed 88.5% of dye within 30 min", "paragraph_id": "p1", "page": 1, "section": "Results", "char_start": 0, "char_end": 50, "sentence_index": 0},
       "evidence_type": "direct",
       "confidence": {"level": "high", "basis": ["direct_evidence", "verbatim_evidence", "relation_mapped", "numeric_supported"]},
-      "extraction_method": "heuristic-rules 3.7.0",
+      "extraction_method": "heuristic-rules 3.8.0",
       "split_kind": "root",
       "subject_inherited": false,
       "checks": []
@@ -74,7 +74,7 @@ python3 -B "$SKILL_DIR/scripts/nanopubs.py" compare /app/work/mini-case.json /ap
       "evidence": {"snippet": "In contrast, the bare support removed only 21.0% under the same conditions", "paragraph_id": "p1", "page": 1, "section": "Results", "char_start": 52, "char_end": 126, "sentence_index": 1},
       "evidence_type": "direct",
       "confidence": {"level": "high", "basis": ["direct_evidence", "verbatim_evidence", "relation_mapped", "numeric_supported", "qualifiers:1"]},
-      "extraction_method": "heuristic-rules 3.7.0",
+      "extraction_method": "heuristic-rules 3.8.0",
       "split_kind": "root",
       "subject_inherited": false,
       "checks": []
@@ -95,22 +95,22 @@ python3 -B "$SKILL_DIR/scripts/nanopubs.py" compare /app/work/mini-case.json /ap
   "summary": {"paragraphs": 1, "sentences": 2, "raw_clauses": 2, "claims": 2, "duplicates_removed": 0, "direct": 2, "indirect": 0, "curated": 0, "restated": 0, "questions": 0, "answered": 0, "not_reported_questions": 0, "confidence": {"high": 2, "medium": 0, "low": 0}, "relations": {"decreases": 2}, "evidence_verbatim": 2},
   "questions": [],
   "answers": [],
-  "confidence_summary": {"claims": {"high": 2, "medium": 0, "low": 0}, "answers": {"high": 0, "medium": 0, "low": 0}, "basis_counts": {"direct_evidence": 2, "numeric_supported": 2, "qualifiers": 1, "relation_mapped": 2, "verbatim_evidence": 2}, "note": "heuristic confidence levels, not calibrated probabilities", "method_version": "3.7.0"},
+  "confidence_summary": {"claims": {"high": 2, "medium": 0, "low": 0}, "answers": {"high": 0, "medium": 0, "low": 0}, "basis_counts": {"direct_evidence": 2, "numeric_supported": 2, "qualifiers": 1, "relation_mapped": 2, "verbatim_evidence": 2}, "note": "heuristic confidence levels, not calibrated probabilities", "method_version": "3.8.0"},
   "identifiers": {"source_id": "urn:nanopub:source:fc309d747715", "title": "Fictional Catalysis Note", "doi": "10.0000/fictional.mini.001", "url": null, "paper_identifier": null, "claim_ids": ["C001", "C002"], "nanopub_ids": ["urn:nanopub:claim:b7261e9e7d84", "urn:nanopub:claim:e1e777d5cf40"], "answer_ids": []},
   "change_log": [
     {"change_id": "CH001", "stage": "input", "action": "parse_input", "detail": "case_id=mini-example-001; paragraphs=1; raw_clauses=2; text_chars=127; skipped_materials=0"},
-    {"change_id": "CH002", "stage": "extract", "action": "rule_extraction", "detail": "deterministic rules version=3.7.0; raw_clauses=2; kept=2"},
+    {"change_id": "CH002", "stage": "extract", "action": "rule_extraction", "detail": "deterministic rules version=3.8.0; raw_clauses=2; kept=2"},
     {"change_id": "CH003", "stage": "contract", "action": "backfill_contract_fields", "detail": "2 contract field(s): 2 present; 0 backfilled as null"},
     {"change_id": "CH004", "stage": "answer", "action": "answer_questions", "detail": "questions=0; answered=0; not_reported=0"},
     {"change_id": "CH005", "stage": "export", "action": "write_result", "detail": "status=success; mode=rule-based-extraction; claims=2; nanopublications=2; evidence_verbatim=2; deterministic=true"}
   ],
-  "run": {"skill": "reading-nanopubs", "version": "3.7.0", "command": null, "input": "/app/work/mini-case.json", "deterministic": true, "mode": "rule-based-extraction", "curated": false}
+  "run": {"skill": "reading-nanopubs", "version": "3.8.0", "command": null, "input": "/app/work/mini-case.json", "deterministic": true, "mode": "rule-based-extraction", "curated": false}
 }
 ```
 
 示例自检结果：`{"ok": true, "problems": [], "stats": {"claims": 2, "paragraphs": 1, "problems": 0, "status": "success"}}`（示例；`change_log` 为实际运行输出格式）。
 
-### 1.4 带问题的示例（v3.7.0，虚构合成数据）
+### 1.4 带问题的示例（v3.8.0，虚构合成数据）
 
 输入同上，仅增加 `"questions": ["How much dye did the Ni catalyst remove?", "Why was the bare support less active?", "What is the boiling point of mercury?"]` 并把第二句扩展为 `... under the same conditions because of its low surface area.`，运行 `run` 后新增字段的实测节选：
 
@@ -142,7 +142,7 @@ python3 -B "$SKILL_DIR/scripts/nanopubs.py" compare /app/work/mini-case.json /ap
     }
   ],
   "summary": {"claims": 2, "questions": 3, "answered": 2, "not_reported_questions": 1},
-  "confidence_summary": {"claims": {"high": 2, "medium": 0, "low": 0}, "answers": {"high": 1, "medium": 0, "low": 2}, "method_version": "3.7.0"},
+  "confidence_summary": {"claims": {"high": 2, "medium": 0, "low": 0}, "answers": {"high": 1, "medium": 0, "low": 2}, "method_version": "3.8.0"},
   "identifiers": {"source_id": "urn:nanopub:source:d8914d3eb63e", "claim_ids": ["C001", "C002"], "answer_ids": ["A001", "A002", "A003"]},
   "uncertainties": [{"uid": "U003", "code": "QUESTION_NOT_REPORTED", "severity": "info", "message": "question Q003 not answered from the text (term coverage 0.00): What is the boiling point of mercury?", "related_claim": null}]
 }

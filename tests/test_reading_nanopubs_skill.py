@@ -1539,7 +1539,9 @@ class RobustnessAndChangeLogTests(unittest.TestCase):
 
     def test_docs_mention_version_and_change_log(self):
         skill_md = (SKILL / "SKILL.md").read_text("utf8")
-        self.assertIn("v3.7.0", skill_md)
+        self.assertIn("v3.8.0", skill_md)
+        self.assertIn("task_md", skill_md)
+        self.assertIn("TASK_MD_FALLBACK", skill_md)
         self.assertIn("change_log", skill_md)
         self.assertIn("ellipsis", skill_md)
         self.assertIn("answer_min_coverage", skill_md)
@@ -1547,9 +1549,9 @@ class RobustnessAndChangeLogTests(unittest.TestCase):
         self.assertIn("CHANGE_LOG_INVALID", schema)
         self.assertIn("SOURCE_ID_MISMATCH", schema)
         self.assertIn("ANSWER_EVIDENCE_ROUNDTRIP_FAILED", schema)
-        self.assertEqual(nano_io.VERSION, "3.7.0")
-        self.assertEqual(nano_core.VERSION, "3.7.0")
-        self.assertEqual(nanopubs.VERSION, "3.7.0")
+        self.assertEqual(nano_io.VERSION, "3.8.0")
+        self.assertEqual(nano_core.VERSION, "3.8.0")
+        self.assertEqual(nanopubs.VERSION, "3.8.0")
 
 
 class PdfHelperAndDocsTests(unittest.TestCase):
@@ -1946,9 +1948,135 @@ class V37QaTests(unittest.TestCase):
         self.assertEqual(rel_obj("We infer that the active sites are oxygen vacancies."),
                          ("We", "suggests", "the active sites are oxygen vacancies."))
         self.assertEqual(rel_obj("The high activity was mainly due to the oxygen vacancies."),
-                         ("The high activity", "causes", "the oxygen vacancies."))
+                         ("the oxygen vacancies", "causes", "the high activity"))
         subj, rel, obj = rel_obj("The removal efficiency is high.")
         self.assertEqual((subj, rel, obj), ("The removal efficiency", "states", "high."))
+
+
+class V38TaskAndDirectionTests(unittest.TestCase):
+    PARAS = [
+        "The composite removed 92.4% of arsenate within 45 min at pH 7. The catalyst deactivated due to leaching of iron ions into solution.",
+        "该材料在 25 °C 下保持稳定。",
+    ]
+    TASK_MD = (
+        "# Case Task\n\n"
+        "Read the paper and answer the questions below.\n\n"
+        "## Rubric (do not treat as questions)\n"
+        "| item | check | whether ok? |\n"
+        "| --- | --- | --- |\n"
+        "| completeness | does it cover 是否完整？ | yes |\n\n"
+        "See https://example.org/paper?x=1 for details.\n\n"
+        "**Q1.** How much arsenate was removed?\n"
+        "- Why did the catalyst deactivate?\n"
+        "2. 该材料在多少温度下稳定？\n"
+        "Q3: Read the paper carefully.\n"
+    )
+
+    def test_sibling_task_md_fallback_sources_and_guards(self):
+        case = make_case(self.PARAS)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PUBLIC_TMP")) as td:
+            Path(td, "task.md").write_text(self.TASK_MD, encoding="utf8")
+            wo = nano_io.build_workorder(case, base_dir=td, source_label="case.json")
+            self.assertTrue(wo["task"].startswith("# Case Task"))
+            self.assertEqual(wo["ingestion"]["task_source"], "task.md")
+            self.assertIn("TASK_MD_FALLBACK", [u["code"] for u in wo["ingestion_uncertainties"]])
+            qs = wo["questions"]
+            self.assertEqual([q["question"] for q in qs],
+                             ["How much arsenate was removed?", "Why did the catalyst deactivate?", "该材料在多少温度下稳定？"])
+            self.assertTrue(all(q["source"] == "task_md" for q in qs))
+            res = nano_core.build_result(wo, raw=case, input_label="case.json")
+            self.assertEqual([a["status"] for a in res["answers"]], ["answered", "answered", "answered"])
+            self.assertTrue(nanopubs.gx(case, res, td, "case.json")["ok"])
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PUBLIC_TMP")) as td:
+            Path(td, "task.txt").write_text("1. How much arsenate was removed?\n", encoding="utf8")
+            wo2 = nano_io.build_workorder(case, base_dir=td, source_label="case.json")
+            self.assertEqual(wo2["ingestion"]["task_source"], "task.md")
+            self.assertEqual([(q["question"], q["source"]) for q in wo2["questions"]],
+                             [("How much arsenate was removed?", "task_md")])
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PUBLIC_TMP")) as td:
+            wo3 = nano_io.build_workorder(case, base_dir=td, source_label="case.json")
+            self.assertIn(wo3["task"], (None, ""))
+            self.assertIsNone(wo3["ingestion"]["task_source"])
+            self.assertNotIn("TASK_MD_FALLBACK", [u["code"] for u in wo3["ingestion_uncertainties"]])
+            self.assertEqual(wo3["questions"], [])
+
+    def test_deep_explicit_questions_and_clean_normalization(self):
+        deep_case = {
+            "case_id": "deep-q",
+            "paper": {"title": "Deep Q", "authors": ["D. Q"], "year": 2026},
+            "output_contract": {"questions": "answers to the questions"},
+            "rubric": {"questions": ["Is the rubric row a question? Yes or no?"]},
+            "payload": {"evaluation": {"questions": [
+                {"question": "**Q1.** How much arsenate was removed?", "id": "q1"},
+                {"question": "- Why did the catalyst deactivate?"}]}},
+            "paragraphs": self.PARAS,
+        }
+        wo = nano_io.build_workorder(deep_case)
+        self.assertEqual([q["question"] for q in wo["questions"]],
+                         ["How much arsenate was removed?", "Why did the catalyst deactivate?"])
+        self.assertTrue(all(q["source"] == "explicit" for q in wo["questions"]))
+        self.assertIsNone(wo["ingestion"]["task_source"])
+        norm_case = make_case(["The yield increased by 5%."],
+                              questions=["**Q1.** How much did the yield increase?", "- What is the color?"])
+        qs = nano_io.build_workorder(norm_case)["questions"]
+        self.assertEqual([q["question"] for q in qs], ["How much did the yield increase?", "What is the color?"])
+        task_case = make_case(["The composite removed 92.4% of arsenate within 45 min."],
+                              task="# Task\n| col | Is it a question? |\n| --- | --- |\n> Why is quoted?\n"
+                                   "See https://example.org/q for details.\n**Q1.** How much arsenate was removed?\n"
+                                   "2. 该材料在多少温度下稳定？\nAnswer in 3 steps.")
+        qs2 = nano_io.build_workorder(task_case)["questions"]
+        self.assertEqual([q["question"] for q in qs2], ["How much arsenate was removed?", "该材料在多少温度下稳定？"])
+        self.assertTrue(all(q["source"] == "task_lines" for q in qs2))
+
+    def test_questions_precedence_case_task_over_task_md(self):
+        base = make_case(self.PARAS)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PUBLIC_TMP")) as td:
+            Path(td, "task.md").write_text(self.TASK_MD, encoding="utf8")
+            case_task = dict(base, task="Answer:\n1. How much arsenate was removed?")
+            wo1 = nano_io.build_workorder(case_task, base_dir=td, source_label="case.json")
+            self.assertEqual(wo1["task"], "Answer:\n1. How much arsenate was removed?")
+            self.assertEqual(wo1["ingestion"]["task_source"], "case")
+            self.assertNotIn("TASK_MD_FALLBACK", [u["code"] for u in wo1["ingestion_uncertainties"]])
+            self.assertEqual([(q["question"], q["source"]) for q in wo1["questions"]],
+                             [("How much arsenate was removed?", "task_lines")])
+            case_exp = dict(base, questions=["Why did the catalyst deactivate?"])
+            wo2 = nano_io.build_workorder(case_exp, base_dir=td, source_label="case.json")
+            self.assertTrue(wo2["task"].startswith("# Case Task"))
+            self.assertEqual(wo2["ingestion"]["task_source"], "task.md")
+            self.assertEqual([(q["question"], q["source"]) for q in wo2["questions"]],
+                             [("Why did the catalyst deactivate?", "explicit")])
+            case_plain = dict(base, task="Read the paper and produce a summary.")
+            wo3 = nano_io.build_workorder(case_plain, base_dir=td, source_label="case.json")
+            self.assertEqual(wo3["task"], "Read the paper and produce a summary.")
+            self.assertEqual(wo3["ingestion"]["task_source"], "case")
+            self.assertEqual([q["source"] for q in wo3["questions"]], ["task_md", "task_md", "task_md"])
+
+    def test_passive_causal_direction_reversal(self):
+        def rel_obj(s):
+            r = nano_core.analyze(s, "root")
+            return r[0], r[2], r[1]
+        self.assertEqual(rel_obj("The high activity was mainly due to the oxygen vacancies."),
+                         ("the oxygen vacancies", "causes", "the high activity"))
+        self.assertEqual(rel_obj("The improved capacity was attributed to sintering of Fe nanoparticles."),
+                         ("sintering of Fe nanoparticles", "causes", "the improved capacity"))
+        self.assertEqual(rel_obj("The deactivation was caused by leaching of iron ions into solution."),
+                         ("leaching of iron ions into solution", "causes", "the deactivation"))
+        self.assertEqual(rel_obj("The high activity is partly due to the oxygen vacancies."),
+                         ("the oxygen vacancies", "causes", "the high activity"))
+        self.assertEqual(rel_obj("The improved capacity was mainly attributed to the oxygen vacancies and the high surface area."),
+                         ("the oxygen vacancies and the high surface area", "causes", "the improved capacity"))
+        self.assertEqual(rel_obj("The oxygen vacancies caused the high activity."),
+                         ("The oxygen vacancies", "causes", "the high activity."))
+        self.assertEqual(rel_obj("The catalyst deactivated due to leaching of iron ions into solution."),
+                         ("The catalyst", "causes", "leaching of iron ions into solution."))
+        self.assertEqual(rel_obj("This was attributed to leaching of iron ions."),
+                         ("This", "causes", "leaching of iron ions."))
+        wo, res = build(make_case(["The improved capacity was attributed to sintering of Fe nanoparticles."]))
+        self.assertEqual(len(res["claims"]), 1)
+        c = res["claims"][0]
+        self.assertEqual((c["subject"], c["relation"], c["object"]),
+                         ("sintering of Fe nanoparticles", "causes", "the improved capacity"))
+        self.assertTrue(nanopubs.gx(make_case(["The improved capacity was attributed to sintering of Fe nanoparticles."]), res)["ok"])
 
 
 if __name__ == "__main__":

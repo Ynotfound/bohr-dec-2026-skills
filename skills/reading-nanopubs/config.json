@@ -1,12 +1,12 @@
 {
   "schema": "reading-nanopubs-config",
-  "version": "3.7.0",
+  "version": "3.8.0",
   "defaults": {
     "max_questions": 40,
     "answer_min_coverage": 0.5
   },
   "qa": {
-    "max_questions": "Maximum number of extracted questions to answer (explicit fields first, then interrogative task lines).",
+    "max_questions": "Maximum number of extracted questions to answer (explicit fields first, nested explicit fields, then interrogative lines from the case task text or the sibling task.md/task.txt).",
     "answer_min_coverage": "Minimum share of normalized question terms that must occur in a single sentence for an extractive answer (0-1); below it the answer status is not_reported."
   },
   "fixed_caps": {
@@ -23,6 +23,7 @@
   "notes": [
     "Only the two keys under defaults are read at runtime (see references/schema.md, section configuration).",
     "fixed_caps is documentation of constants compiled into the scripts; edit the scripts to change them.",
-    "Answers are extractive: the answer string is copied verbatim from one sentence of one paragraph; no answer is generated or paraphrased."
+    "Answers are extractive: the answer string is copied verbatim from one sentence of one paragraph; no answer is generated or paraphrased.",
+    "A sibling task.md or task.txt next to the input file is used for task text and interrogative question lines only when the case JSON itself provides neither task text nor explicit questions."
   ]
 }

@@ -2,9 +2,9 @@
 
 Python 3.10+, standard library only, offline and deterministic.
 Usage:
-  python3 -B scripts/screen.py inspect <case.json>
-  python3 -B scripts/screen.py run <case.json> <out.json|outdir> [--top-k N]
-  python3 -B scripts/screen.py verify <case.json> <result.json>
+  python3 -B scripts/screen.py inspect <case.json> [--task-md task.md]
+  python3 -B scripts/screen.py run <case.json> <out.json|outdir> [--top-k N] [--task-md task.md]
+  python3 -B scripts/screen.py verify <case.json> <result.json> [--task-md task.md]
   python3 -B scripts/screen.py demo <outdir>
   python3 -B scripts/screen.py evaluate <result.json> <gold.json>
 """
@@ -39,7 +39,7 @@ def dump_json(obj, path):
     return p
 
 
-def load_case_file(path):
+def load_case_file(path, task_md=None):
     p = Path(path)
     if not p.is_file():
         raise FileNotFoundError("input file not found: %s" % path)
@@ -56,15 +56,75 @@ def load_case_file(path):
         data = {"candidates": data, "case_id": p.stem}
     if not isinstance(data, dict):
         raise ValueError("top-level JSON must be an object or a candidate list")
+    if task_md is not None:
+        tp = Path(task_md)
+        if not tp.is_file():
+            raise FileNotFoundError("task file not found: %s" % task_md)
+        try:
+            text_md = tp.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ValueError("task markdown is not readable UTF-8: %s" % exc)
+        if text_md.strip():
+            data["_external_task_text"] = text_md
+    else:
+        sibling = p.parent / "task.md"
+        if sibling.is_file() and not isinstance(data.get("_external_task_text"), str):
+            try:
+                text_md = sibling.read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeDecodeError):
+                text_md = ""
+            if text_md.strip():
+                data["_external_task_text"] = text_md
     return data, raw_bytes, p
 
 
+def error_result(case_path, message):
+    """Honest minimal result written when the input cannot be read or parsed."""
+    return {
+        "schema_version": "1.0",
+        "skill": "search-screening",
+        "skill_version": core.VERSION,
+        "case_id": Path(str(case_path)).stem or "unknown",
+        "status": "error",
+        "status_detail": "输入文件无法读取或解析：%s；未生成筛选结果，未补造文献。" % message,
+        "error": message,
+        "research_question": "",
+        "ranking": [],
+        "screened_records": [],
+        "pending": [],
+        "excluded": [],
+        "merged_duplicates": [],
+        "top_k": 0,
+        "top_k_ids": [],
+        "top_k_entries": [],
+        "queries": [],
+        "summary": {
+            "input_records": 0, "unique_records": 0, "merged_duplicates": 0, "kept": 0,
+            "core": 0, "method": 0, "background": 0, "pending": 0, "excluded": 0,
+            "version_groups": 0, "conflicts": 0, "missing_abstract": 0, "missing_year": 0,
+            "preprint_records": 0, "linked_report_groups": 0,
+        },
+        "limitations": ["输入文件不可读或不是有效的 UTF-8 JSON，未执行任何筛选；需修正输入后重新运行。"],
+        "data_access": {
+            "mode": "offline_snapshot", "network_used": False, "credentials_required": False,
+            "note": "输入解析失败，未读取或处理任何候选记录，也未访问网络。",
+        },
+        "uncertainty": {
+            "level": "unknown",
+            "items": [{"record_id": None, "level": "high", "issue": "input_error", "detail": message}],
+        },
+        "warnings": [message],
+        "pipeline_completed": False,
+    }
+
+
 def cmd_inspect(args):
-    case, raw_bytes, path = load_case_file(args.case)
+    case, raw_bytes, path = load_case_file(args.case, task_md=getattr(args, "task_md", None))
     case_id = core.result_of_case_input(case, path)
     terms = core.build_terms(case)
     records, meta = core.normalize_candidates(case)
     annotations, unmatched = core.collect_annotations(case, records)
+    query_inputs = core.collect_query_inputs(case, records)
     k, k_source = core.extract_top_k(case)
     contract = core.extract_contract(case)
     field_counts = {}
@@ -96,7 +156,9 @@ def cmd_inspect(args):
             "groups_present": {g: len(terms["terms"][g]) > 0 for g in ("topic", "population", "design")},
             "term_counts": {g: len(terms["terms"][g]) for g in ("topic", "population", "design")},
             "exclusion_clause_terms": [c["text"] for c in terms["exclude_clauses"]],
+            "criteria_missing": bool(terms.get("no_criteria")),
         },
+        "query_inputs": {"count": len(query_inputs), "queries": [q["query"] for q in query_inputs[:10]]},
         "top_k": {"k": k, "source": k_source},
         "annotations": {
             "matched_records": len(annotations),
@@ -122,9 +184,27 @@ def cmd_inspect(args):
 
 
 def cmd_run(args):
-    case, raw_bytes, path = load_case_file(args.case)
-    result = core.run_pipeline(case, case_path=path.name, top_k_override=args.top_k,
-                               input_bytes=raw_bytes.decode("utf-8-sig"))
+    try:
+        case, raw_bytes, path = load_case_file(args.case, task_md=getattr(args, "task_md", None))
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        msg = str(exc)
+        try:
+            dump_json(error_result(args.case, msg), args.out)
+        except OSError:
+            pass
+        print(json.dumps({"ok": False, "error": msg, "status": "error"}, ensure_ascii=False))
+        return 2
+    try:
+        result = core.run_pipeline(case, case_path=path.name, top_k_override=args.top_k,
+                                   input_bytes=raw_bytes.decode("utf-8-sig"))
+    except Exception as exc:  # noqa: BLE001 - never crash without an honest artifact
+        msg = "screening failed: %s: %s" % (type(exc).__name__, exc)
+        try:
+            dump_json(error_result(args.case, msg), args.out)
+        except OSError:
+            pass
+        print(json.dumps({"ok": False, "error": msg, "status": "error"}, ensure_ascii=False))
+        return 2
     out_path = dump_json(result, args.out)
     brief = {
         "written": str(out_path),
@@ -140,7 +220,7 @@ def cmd_run(args):
 
 
 def cmd_verify(args):
-    case, _raw, _path = load_case_file(args.case)
+    case, _raw, _path = load_case_file(args.case, task_md=getattr(args, "task_md", None))
     p = Path(args.result)
     if not p.is_file():
         print(json.dumps({"ok": False, "errors": ["result file not found: %s" % args.result]}, ensure_ascii=False, indent=2))
@@ -281,15 +361,18 @@ def build_parser():
     sub = p.add_subparsers(dest="cmd")
     pi = sub.add_parser("inspect")
     pi.add_argument("case")
+    pi.add_argument("--task-md", default=None, dest="task_md")
     pi.set_defaults(func=cmd_inspect)
     pr = sub.add_parser("run")
     pr.add_argument("case")
     pr.add_argument("out")
     pr.add_argument("--top-k", type=int, default=None, dest="top_k")
+    pr.add_argument("--task-md", default=None, dest="task_md")
     pr.set_defaults(func=cmd_run)
     pv = sub.add_parser("verify")
     pv.add_argument("case")
     pv.add_argument("result")
+    pv.add_argument("--task-md", default=None, dest="task_md")
     pv.set_defaults(func=cmd_verify)
     pd = sub.add_parser("demo")
     pd.add_argument("out")
@@ -311,6 +394,9 @@ def main(argv=None):
         return args.func(args)
     except (FileNotFoundError, ValueError, OSError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        return 2
+    except Exception as exc:  # noqa: BLE001 - CLI must fail with JSON, not a traceback
+        print(json.dumps({"ok": False, "error": "unexpected error: %s: %s" % (type(exc).__name__, exc)}, ensure_ascii=False))
         return 2
 
 

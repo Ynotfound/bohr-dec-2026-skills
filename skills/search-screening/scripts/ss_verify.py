@@ -118,7 +118,7 @@ def verify_result(case, result, top_k_override=None):
         if row is None:
             consistency_bad.append({"id": item.get("id"), "issue": "ranking id missing from screened_records"})
             continue
-        for field in ("rank", "tie_group", "label", "score", "decision"):
+        for field in ("rank", "tie_group", "label", "score", "decision", "url"):
             if item.get(field) != row.get(field):
                 consistency_bad.append({"id": item.get("id"), "field": field,
                                         "ranking": item.get(field), "screened": row.get(field)})
@@ -171,6 +171,17 @@ def verify_result(case, result, top_k_override=None):
             missing_contract.append(name)
     add("output_contract_fields_present", not missing_contract,
         "required=%s missing=%s" % (spec["required_fields"], missing_contract))
+
+    aux_issues = []
+    if not isinstance(result.get("queries"), list) or result.get("queries") != fresh.get("queries"):
+        aux_issues.append("queries missing or differs from recompute")
+    lim = result.get("limitations")
+    if not (isinstance(lim, list) and lim and all(isinstance(x, str) and x.strip() for x in lim)):
+        aux_issues.append("limitations missing, empty or contains non-strings")
+    da = result.get("data_access")
+    if not (isinstance(da, dict) and isinstance(da.get("mode"), str) and da.get("mode").strip()):
+        aux_issues.append("data_access.mode missing")
+    add("queries_limitations_data_access_present", not aux_issues, "; ".join(aux_issues))
 
     errors = []
     for c in checks:

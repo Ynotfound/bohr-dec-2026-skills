@@ -274,7 +274,7 @@ class SearchScreeningSkillTest(unittest.TestCase):
     def test_demo_runs_and_verifies_all_checks(self):
         self.assertEqual(self.demo_proc.returncode, 0, self.demo_proc.stderr)
         self.assertTrue(self.verification["ok"], self.verification.get("errors"))
-        self.assertEqual(len(self.verification["checks"]), 17)
+        self.assertEqual(len(self.verification["checks"]), 18)
         self.assertTrue(all(c["ok"] for c in self.verification["checks"]))
         for name in ("result.json", "verification.json", "comparison.json", "naive_result.json"):
             self.assertTrue((self.demo_dir / name).is_file(), name)
@@ -818,6 +818,241 @@ class SearchScreeningSkillTest(unittest.TestCase):
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["errors"], [])
         self.assertEqual(payload["recomputed_summary"], self.result["summary"])
+
+    def test_openalex_like_fields_queries_and_contract_aliases(self):
+        tokens = re.findall(r"[A-Za-z0-9]+", ABS_GOOD.lower())
+        inv = {}
+        for pos, word in enumerate(tokens):
+            inv.setdefault(word, []).append(pos)
+        oa = {
+            "id": "oa-1",
+            "display_name": "Digital cognitive behavioral therapy for chronic insomnia in adults: a randomized controlled trial",
+            "abstract_inverted_index": inv,
+            "publication_year": 2021,
+            "doi": "https://doi.org/10.1000/OA.1",
+            "authorships": [{"author": {"display_name": "Alice Smith"}}],
+            "primary_location": {"source": {"display_name": "Sleep Journal"}},
+            "type": "article",
+            "keywords": [{"display_name": "insomnia"}, {"display_name": "cbt"}],
+            "landing_page_url": "https://example.org/oa-1",
+        }
+        case = {
+            "case_id": "openalex", "research_question": Q,
+            "include_criteria": INC, "exclude_criteria": EXC, "time_range": "2015-2025",
+            "queries": [{"query": "digital cognitive behavioral therapy insomnia adults",
+                         "candidates": [{"id": "oa-1"}]}],
+            "candidates": [oa],
+            "output_contract": {"required_fields": [
+                "queries", "limitations", "data_access", "ranked_papers",
+                "manual_review", "evidence", "stats", "permissions"]},
+        }
+        records, _meta = core.normalize_candidates(case)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["abstract"], " ".join(tokens))
+        self.assertEqual(records[0]["keywords"], "insomnia; cbt")
+        result = core.run_pipeline(case)
+        self.assertEqual(result["status"], "complete")
+        row = result["screened_records"][0]
+        self.assertEqual((row["id"], row["label"]), ("oa-1", "core"))
+        self.assertEqual(row["title"], oa["display_name"])
+        self.assertEqual(row["year"], 2021)
+        self.assertEqual(row["doi"], "10.1000/oa.1")
+        self.assertEqual(row["venue"], "Sleep Journal")
+        self.assertEqual(row["authors"], ["Alice Smith"])
+        self.assertEqual(row["type"], "article")
+        self.assertEqual(row["url"], "https://example.org/oa-1")
+        self.assertEqual(row["missing_fields"], [])
+        self.assertEqual(row["query"], "digital cognitive behavioral therapy insomnia adults")
+        self.assertEqual(result["summary"]["input_records"], 1)
+        self.assertEqual(result["summary"]["pending"], 0)
+        self.assertEqual(result["queries"], [{
+            "query": "digital cognitive behavioral therapy insomnia adults",
+            "sources": ["case.queries", "record_context"], "record_refs": 1}])
+        check = result["output_contract_check"]
+        self.assertEqual(check["missing_from_result"], [])
+        self.assertEqual({a["field"] for a in check["aliased_fields"]},
+                         {"ranked_papers", "manual_review", "evidence", "stats", "permissions"})
+        self.assertIs(result["ranked_papers"], result["ranking"])
+        self.assertIs(result["manual_review"], result["pending"])
+        self.assertIs(result["permissions"], result["data_access"])
+        self.assertTrue(verify_mod.verify_result(case, result)["ok"])
+
+    def test_no_criteria_keeps_records_pending_without_guessing(self):
+        case = {"case_id": "no-criteria", "candidates": [
+            dict(REC_A),
+            {"id": "Z", "title": "Cooking recipes of the region",
+             "abstract": "Local cooking recipes and ingredients are described in detail. " * 5, "year": 2020},
+        ]}
+        result = core.run_pipeline(case)
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["ranking"], [])
+        self.assertEqual(result["top_k_ids"], [])
+        self.assertEqual(result["summary"]["pending"], 2)
+        self.assertEqual(result["summary"]["excluded"], 0)
+        for row in result["screened_records"]:
+            self.assertEqual(row["label"], "pending")
+            self.assertEqual(row["decision"], "pending")
+            self.assertIn("P0", [r["rule"] for r in row["reasons"]])
+            self.assertIn("criteria_missing", row["flags"])
+            self.assertLessEqual(row["confidence"], 0.32)
+        self.assertTrue(result["criteria_interpretation"]["criteria_missing"])
+        self.assertTrue(any(i["issue"] == "criteria_missing" for i in result["uncertainty"]["items"]))
+        self.assertTrue(any("criteria" in w for w in result["warnings"]))
+        self.assertTrue(any("研究问题" in x for x in result["limitations"]))
+        self.assertIn("无保留项", result["status_detail"])
+        self.assertTrue(verify_mod.verify_result(case, result)["ok"])
+
+        case2 = {"case_id": "no-keep", "research_question": Q, "include_criteria": INC,
+                 "exclude_criteria": EXC, "candidates": [
+                     {"id": "OFF", "title": "Digital reminders for hypertension control in older adults: a randomized controlled trial",
+                      "abstract": ABS_OFF, "year": 2020, "authors": ["Grace Li"], "venue": "Cardiology",
+                      "doi": "10.1000/g", "type": "journal article"}]}
+        r2 = core.run_pipeline(case2)
+        self.assertEqual(r2["ranking"], [])
+        self.assertEqual(r2["excluded"][0]["id"], "OFF")
+        self.assertTrue(any("empty" in w for w in r2["warnings"]))
+        self.assertIn("无保留项", r2["status_detail"])
+        self.assertTrue(verify_mod.verify_result(case2, r2)["ok"])
+
+    def test_acronym_phrase_matching_and_expansion_alias(self):
+        case = {
+            "case_id": "acronym", "research_question": Q,
+            "include_criteria": INC, "exclude_criteria": EXC, "time_range": "2015-2025",
+            "candidates": [{
+                "id": "acr",
+                "title": "dCBT for chronic insomnia in adults: a randomized controlled trial",
+                "abstract": "In this randomized controlled trial, 200 adults with chronic insomnia received dCBT or usual care. "
+                            "dCBT improved sleep outcomes and sleep efficiency significantly at 8 weeks compared with usual care.",
+                "year": 2021, "authors": ["Alice Smith"], "venue": "Sleep",
+                "doi": "10.1000/acr", "type": "journal article"}],
+        }
+        result = core.run_pipeline(case)
+        row = result["screened_records"][0]
+        hits = [m for m in row["matched_terms"] if m["term"] == "digital cognitive behavioral therapy"]
+        self.assertTrue(hits, row["matched_terms"])
+        self.assertIn("dCBT", hits[0]["quote"])
+        terms = core.build_terms({
+            "research_question": "Does dCBT improve sleep outcomes in adults with chronic insomnia?",
+            "include_criteria": INC, "exclude_criteria": EXC, "candidates": [],
+        })
+        words = [t for t in terms["terms"]["topic"] if t["kind"] == "word" and tuple(t["stems"]) == ("dcbt",)]
+        self.assertEqual(len(words), 1)
+        self.assertIn(("digital", "cognitiv", "behavioral", "therapy"), words[0]["aliases"])
+        rec = core.normalize_candidates({"candidates": [dict(REC_A)]})[0][0]
+        views = core.build_views(rec)
+        self.assertIsNotNone(core.match_term_in_field(words[0], views["abstract"]))
+        self.assertTrue(verify_mod.verify_result(case, result)["ok"])
+
+    def test_abstract_near_duplicate_merges_for_same_author_and_year(self):
+        abs_a = ("This randomized controlled trial enrolled 240 adults with chronic insomnia and assigned them to "
+                 "digital cognitive behavioral therapy or usual care. Digital cognitive behavioral therapy significantly "
+                 "improved sleep outcomes and insomnia severity at eight weeks compared with usual care in adults.")
+        case = {"case_id": "abs-dup", "research_question": Q, "include_criteria": INC,
+                "exclude_criteria": EXC, "time_range": "2015-2025", "candidates": [
+                    {"id": "dup1", "title": "Sleep trial report alpha", "abstract": abs_a, "year": 2021,
+                     "authors": ["Alice Smith"], "venue": "Sleep", "doi": "10.1000/d1", "type": "journal article"},
+                    {"id": "dup2", "title": "Sleep trial report beta", "abstract": abs_a + " (n=240)", "year": 2022,
+                     "authors": ["Alice Smith"], "venue": "Sleep", "doi": "10.1000/d2", "type": "journal article"},
+                ]}
+        result = core.run_pipeline(case)
+        self.assertEqual(result["summary"]["merged_duplicates"], 1)
+        self.assertEqual(len(result["duplicates"]["groups"]), 1)
+        group = result["duplicates"]["groups"][0]
+        self.assertEqual(group["representative"], "dup1")
+        self.assertEqual([m["id"] for m in group["members"]], ["dup2"])
+        self.assertEqual(group["members"][0]["relationship"], "near_duplicate_same_study")
+        self.assertEqual(result["merged_duplicates"][0]["merged_into"], "dup1")
+        self.assertTrue(verify_mod.verify_result(case, result)["ok"])
+
+    def test_task_markdown_question_criteria_and_task_md_option(self):
+        folder = self.tmp / "with-task"
+        folder.mkdir()
+        case_path = write_json(folder, "case.json", {"case_id": "task-md-case", "candidates": [dict(REC_A)]})
+        (folder / "task.md").write_text(
+            "# Screening task\n\nResearch question: " + Q + "\n\n"
+            "Include: " + INC[0] + "\nInclude: " + INC[1] + "\nInclude: " + INC[2] + "\n"
+            "Exclude: " + EXC[0] + "\n\nReturn the top 2 papers.\n", encoding="utf-8")
+        out_path = self.tmp / "task-md-out.json"
+        proc = run_cli("run", case_path, out_path)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(out_path.read_text(encoding="utf-8"))
+        self.assertEqual(res["research_question"], Q)
+        self.assertEqual(res["criteria_interpretation"]["research_question_source"], "task.md")
+        self.assertEqual(res["top_k"], 2)
+        self.assertEqual(res["top_k_source"], "text_hint")
+        self.assertFalse(res["criteria_interpretation"]["criteria_missing"])
+        self.assertTrue(res["criteria_interpretation"]["groups_present"]["design"])
+        self.assertEqual([(r["id"], r["label"]) for r in res["screened_records"]], [("A", "core")])
+        vproc = run_cli("verify", case_path, out_path)
+        self.assertEqual(vproc.returncode, 0, vproc.stdout)
+        self.assertTrue(json.loads(vproc.stdout)["ok"])
+
+        other = self.tmp / "explicit-task.md"
+        other.write_text("Research question: " + Q + "\nInclude: " + "\nInclude: ".join(INC) +
+                         "\nExclude: " + EXC[0] + "\nReturn the top 2 papers.\n", encoding="utf-8")
+        plain_dir = self.tmp / "no-task"
+        plain_dir.mkdir()
+        plain = write_json(plain_dir, "case.json", {"case_id": "explicit-task-md", "candidates": [dict(REC_A)]})
+        iproc = run_cli("inspect", plain, "--task-md", other)
+        self.assertEqual(iproc.returncode, 0, iproc.stderr)
+        info = json.loads(iproc.stdout)
+        self.assertEqual(info["research_question"], Q)
+        self.assertFalse(info["criteria"]["criteria_missing"])
+        self.assertEqual(info["top_k"], {"k": 2, "source": "text_hint"})
+        self.assertEqual(info["query_inputs"]["count"], 0)
+        exp_out = self.tmp / "explicit-out.json"
+        rproc = run_cli("run", plain, exp_out, "--task-md", other)
+        self.assertEqual(rproc.returncode, 0, rproc.stderr)
+        exp_res = json.loads(exp_out.read_text(encoding="utf-8"))
+        self.assertEqual(exp_res["research_question"], Q)
+        self.assertEqual([(r["id"], r["label"]) for r in exp_res["screened_records"]], [("A", "core")])
+        v2 = run_cli("verify", plain, exp_out, "--task-md", other)
+        self.assertEqual(v2.returncode, 0, v2.stdout)
+        missing = run_cli("inspect", plain, "--task-md", self.tmp / "nope.md")
+        self.assertEqual(missing.returncode, 2)
+        self.assertIn("not found", missing.stdout)
+
+    def test_invalid_input_run_writes_honest_error_result(self):
+        bad = self.tmp / "broken-run.json"
+        bad.write_text("{not valid json", encoding="utf-8")
+        out_path = self.tmp / "broken-out.json"
+        proc = run_cli("run", bad, out_path)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("not valid JSON", proc.stdout)
+        err = json.loads(out_path.read_text(encoding="utf-8"))
+        self.assertEqual(err["status"], "error")
+        self.assertFalse(err["pipeline_completed"])
+        self.assertEqual(err["ranking"], [])
+        self.assertEqual(err["screened_records"], [])
+        self.assertEqual(err["summary"]["input_records"], 0)
+        self.assertEqual(err["uncertainty"]["level"], "unknown")
+        self.assertEqual(err["data_access"]["mode"], "offline_snapshot")
+        self.assertFalse(err["data_access"]["network_used"])
+        self.assertTrue(err["limitations"])
+        self.assertTrue(err["warnings"])
+        self.assertIn("not valid JSON", err["error"])
+        not_obj = self.tmp / "not-object.json"
+        not_obj.write_text('"hello"', encoding="utf-8")
+        out2 = self.tmp / "not-object-out.json"
+        proc2 = run_cli("run", not_obj, out2)
+        self.assertEqual(proc2.returncode, 2)
+        err2 = json.loads(out2.read_text(encoding="utf-8"))
+        self.assertEqual(err2["status"], "error")
+        self.assertIn("object", err2["error"])
+
+    def test_verify_reports_aux_fields_and_url_consistency(self):
+        self.assertIn("queries_limitations_data_access_present",
+                      [c["name"] for c in self.verification["checks"]])
+        mutated = copy.deepcopy(self.result)
+        mutated["queries"] = "not-a-list"
+        del mutated["limitations"]
+        mutated["data_access"] = {}
+        mutated["ranking"][0]["url"] = "https://example.org/tampered"
+        report = verify_mod.verify_result(self.demo_case, mutated)
+        self.assertFalse(report["ok"])
+        checks = {c["name"]: c for c in report["checks"]}
+        self.assertFalse(checks["queries_limitations_data_access_present"]["ok"])
+        self.assertFalse(checks["ranking_entries_consistent_with_screened_records"]["ok"])
 
     def test_skill_files_contain_no_private_markers(self):
         # assembled from pieces so this test file stays free of the literal markers

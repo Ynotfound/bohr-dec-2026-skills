@@ -55,8 +55,8 @@ NEGATION_CUES = {"no", "not", "without", "never", "neither", "nor", "non"}
 FIELD_SYNONYMS = {
     "id": ["id", "record_id", "paper_id", "candidate_id", "document_id", "uid", "key",
            "recordid", "paperid", "candidateid", "documentid", "编号", "记录id", "文献id"],
-    "title": ["title", "paper_title", "article_title", "name", "papertitle", "articletitle", "标题", "题名", "文献标题", "篇名"],
-    "abstract": ["abstract", "summary", "abstract_text", "abst", "description", "abstracttext", "summary_text", "摘要", "内容摘要"],
+    "title": ["title", "paper_title", "article_title", "name", "papertitle", "articletitle", "display_name", "displayname", "标题", "题名", "文献标题", "篇名"],
+    "abstract": ["abstract", "summary", "abstract_text", "abst", "description", "abstracttext", "summary_text", "snippet", "excerpt", "abstract_inverted_index", "abstractinvertedindex", "摘要", "内容摘要"],
     "year": ["year", "publication_year", "pub_year", "pubyear", "publication_date", "date", "issued",
              "published", "publicationyear", "published_year", "date_published", "publicationdate",
              "年份", "出版年份", "发表年份", "出版年", "发表年"],
@@ -64,7 +64,7 @@ FIELD_SYNONYMS = {
               "booktitle", "publisher", "source_title", "journaltitle", "containertitle", "conferencename",
               "期刊", "来源", "会议", "出版社", "发表期刊"],
     "doi": ["doi", "DOI", "identifier_doi", "doi_url", "doiurl"],
-    "authors": ["authors", "author", "author_names", "creators", "authornames", "author_list", "作者"],
+    "authors": ["authors", "author", "author_names", "creators", "authornames", "author_list", "authorships", "作者"],
     "type": ["type", "publication_type", "pub_type", "document_type", "study_type", "genre", "kind",
              "publicationtype", "documenttype", "studytype", "类型", "文献类型", "研究类型"],
     "keywords": ["keywords", "keyword", "index_terms", "mesh_terms", "mesh", "tags", "indexterms", "关键词"],
@@ -112,12 +112,14 @@ ANNOTATION_LIST_KEYS = [
     "reviews", "judgements", "judgments", "votes", "human_labels", "screening_decisions",
     "screeningannotations", "fixtureopinions", "manual_labels_fixture", "annotation_fixture",
     "opinions_fixture", "conflicting_opinions", "reviewer_opinions", "fixture_annotations",
+    "annotation_conflicts", "conflicting_labels", "search_opinions", "candidate_opinions",
     "人工标注", "标注意见", "筛选意见", "标注结果",
 ]
 INLINE_ANNOTATION_KEYS = [
     "annotations", "labels", "opinions", "votes", "decisions", "screening_decision",
     "decision", "manual_label", "human_label", "reviewers", "assessments", "fixture_label",
     "screeningdecision", "manuallabel", "humanlabel", "fixture_annotations",
+    "reviewer_opinions", "fixture_opinions", "conflicting_opinions", "opinion",
 ]
 
 PREPRINT_DOI_PREFIXES = (
@@ -225,6 +227,26 @@ def stem(word):
 STOP_STEMS = {stem(w) for w in STOP_WORDS} | {w for w in STOP_WORDS}
 EXCLUSION_GENERIC_STEMS = {stem(w) for w in EXCLUSION_GENERIC}
 
+_EQUIV_WORDS = [
+    ("digital", "internet", "online", "web", "electronic", "ehealth", "mhealth", "telehealth", "smartphone", "mobile"),
+]
+
+
+def _build_equiv_stems():
+    table = {}
+    for group in _EQUIV_WORDS:
+        stems = []
+        for w in group:
+            st = stem(w)
+            if st not in stems:
+                stems.append(st)
+        for st in stems:
+            table[st] = tuple(x for x in stems if x != st)
+    return table
+
+
+EQUIV_STEMS = _build_equiv_stems()
+
 
 def raw_tokens(text):
     """Tokenize text with original spans. CJK characters are single tokens."""
@@ -283,7 +305,7 @@ def split_clauses(text, extra_or=True):
     return out
 
 
-def make_term(kind, stems, display, weight, group, source):
+def make_term(kind, stems, display, weight, group, source, aliases=None):
     return {
         "kind": kind,
         "stems": tuple(stems),
@@ -291,7 +313,33 @@ def make_term(kind, stems, display, weight, group, source):
         "weight": float(weight),
         "group": group,
         "source": source,
+        "aliases": tuple(aliases or ()),
     }
+
+
+def _acronym_aliases(latin_tokens):
+    runs = []
+    run = []
+    for t in latin_tokens:
+        if not run or t["idx"] == run[-1]["idx"] + 1:
+            run.append(t)
+        else:
+            if run:
+                runs.append(run)
+            run = [t]
+    if run:
+        runs.append(run)
+    aliases = []
+    for r in runs:
+        for a in range(len(r)):
+            for b in range(a + 3, min(len(r), a + 4) + 1):
+                seq = r[a:b]
+                if all(len(t["raw"]) >= 2 and t["raw"].isalpha() for t in seq):
+                    acr = "".join(t["raw"][0] for t in seq).lower()
+                    stems = (stem(acr),)
+                    if 3 <= len(acr) <= 6 and stems not in aliases:
+                        aliases.append(stems)
+    return tuple(aliases)
 
 
 def build_terms_from_clause(text, base_weight, group, source, drop_generic=False):
@@ -339,7 +387,8 @@ def build_terms_from_clause(text, base_weight, group, source, drop_generic=False
                                    a["raw"] + " " + b["raw"], base_weight + 1, group, source))
     if 2 <= len(content) <= 5:
         terms.append(make_term("phrase", [t["stem"] for t in content],
-                               " ".join(t["raw"] for t in content), base_weight + 2, group, source))
+                               " ".join(t["raw"] for t in content), base_weight + 2, group, source,
+                               aliases=_acronym_aliases(latin)))
     # dedupe inside clause
     seen = {}
     for t in terms:
@@ -485,7 +534,7 @@ def extract_criteria(case):
     found_keys = {}
     containers = []
     containers.append(("case", case))
-    for key in ("input", "data", "task_data", "case", "case_input", "screening", "criteria", "eligibility"):
+    for key in ("input", "data", "task_data", "case", "case_input", "screening", "criteria", "eligibility", "task", "task_spec", "spec", "task_info"):
         v, kk = _get_ci(case, [key])
         if isinstance(v, dict):
             containers.append((key, v))
@@ -551,15 +600,25 @@ def extract_criteria(case):
 
     # task text fallback lines like "Include:" / "排除标准："
     task_text = ""
-    for key in ("task", "task_description", "instructions", "prompt", "description"):
+    for key in ("task", "task_description", "instructions", "prompt", "description",
+                "_external_task_text", "task_md", "task_text"):
         v, _ = _get_ci(case, [key])
         if isinstance(v, str) and len(v) > len(task_text):
             task_text = v
+    for _sub in ("input", "data", "task_spec", "spec"):
+        _sv, _ = _get_ci(case, [_sub])
+        if isinstance(_sv, dict):
+            for _key in ("task", "instructions", "description", "task_text"):
+                _tv, _ = _get_ci(_sv, [_key])
+                if isinstance(_tv, str) and len(_tv) > len(task_text):
+                    task_text = _tv
     if task_text:
         for label, target in ((r"(?:include|inclusion)(?:\s+criteria)?", include_raw),
                               (r"(?:exclude|exclusion)(?:\s+criteria)?|排除标准|排除", exclude_raw)):
-            for m in re.finditer(label + r"\s*[:：]\s*([^\n]+)", task_text, re.I):
-                target.append(("task_text", "criteria", m.group(1).strip()))
+            for m in re.finditer(r"(?:" + label + r")\s*[:：]\s*([^\n]+)", task_text, re.I):
+                text = m.group(1)
+                if text and text.strip():
+                    target.append(("task_text", "criteria", text.strip()))
         r = parse_criteria_range_from_text(task_text)
         if r != (None, None):
             time_range = merge_range(time_range, r)
@@ -628,6 +687,69 @@ def extract_criteria(case):
     }
 
 
+TASK_TEXT_KEYS = ["_external_task_text", "task_md", "task_text", "task_description",
+                  "task_instructions", "instructions", "description", "prompt", "task_prompt"]
+
+_LABEL_Q_RE = re.compile(
+    r"(?:research\s+question|research\s+topic|research\s+aim|objective|研究问题|研究主题|"
+    r"检索问题|研究目的|题目)\s*[:：]\s*(.+)", re.I)
+_PROCEDURAL_RE = re.compile(
+    r"^(?:please\s+)?(?:return|output|write|produce|generate|give|provide|print|list|rank|sort|order|"
+    r"ensure|do not|don't|never|note|use\b|follow\b|read\b|run\b|only\b|json|schema|contract|"
+    r"format|respond|answer|返回|输出|列出|排序|给出|按照|根据|确保|不要|请只|只返回|格式|注意|说明)",
+    re.I)
+_IMPERATIVE_TOPIC_RE = re.compile(
+    r"^(?:please\s+)?(?:screen|select|identify|find|search|collect|retrieve|filter|sift|review|sort|rank)\b"
+    r"[^.:;：；]{0,40}?\b(?:on|about|for|regarding|related\s+to|of|covering)\b\s*", re.I)
+_CN_IMPERATIVE_RE = re.compile(r"^(?:请)?(?:筛选|检索|查找|找出|选出|整理|排序)[^：:。；;]{0,24}?(?:关于|有关|针对|涉及|主题为|主题是)\s*")
+
+
+def _question_from_task_text(text):
+    """Derive a short research-topic phrase from task/instruction prose when no explicit question field exists."""
+    if not isinstance(text, str):
+        return ""
+    lines = []
+    for ln in text.splitlines():
+        ln = ln.strip()
+        if not ln or ln.startswith("```"):
+            continue
+        ln = ln.lstrip("#").strip()
+        ln = re.sub(r"^[\-\*\u2022]+\s*", "", ln)
+        ln = re.sub(r"^\d+[\.\)\u3001]\s*", "", ln)
+        if ln:
+            lines.append(ln)
+    clean_text = "\n".join(lines)
+    mt = _LABEL_Q_RE.search(clean_text)
+    if mt:
+        seg = mt.group(1).strip().split("\n")[0].strip()
+        seg = seg[:320]
+        if len(seg) >= 3:
+            return seg
+    segs = re.split(r"(?<=[.!?。！？])\s+|\n+", clean_text)
+    picked = []
+    total = 0
+    for seg in segs:
+        seg = seg.strip().strip('"').strip("'")
+        if not seg or _PROCEDURAL_RE.match(seg):
+            continue
+        before = seg
+        seg = _IMPERATIVE_TOPIC_RE.sub("", seg)
+        if seg == before:
+            seg = _CN_IMPERATIVE_RE.sub("", seg)
+        seg = seg.strip(" :：-—")
+        if len(seg) < 3 or _PROCEDURAL_RE.match(seg):
+            continue
+        if len(seg) > 260:
+            seg = seg[:260].rsplit(" ", 1)[0] or seg[:260]
+        if total + len(seg) > 320 and picked:
+            break
+        picked.append(seg)
+        total += len(seg)
+        if len(picked) >= 2:
+            break
+    return " ; ".join(picked)
+
+
 def extract_research_question(case):
     q, key = _get_ci(case, QUESTION_KEYS)
     parts = []
@@ -636,7 +758,7 @@ def extract_research_question(case):
             if s.strip():
                 parts.append(s.strip())
     if not parts:
-        for sub in ("input", "data", "case", "task_data"):
+        for sub in ("input", "data", "case", "task_data", "task", "task_spec", "spec"):
             v, _ = _get_ci(case, [sub])
             if isinstance(v, dict):
                 q2, k2 = _get_ci(v, QUESTION_KEYS)
@@ -645,6 +767,31 @@ def extract_research_question(case):
                     for s in _collect_strings(q2):
                         if s.strip():
                             parts.append(s.strip())
+                    if parts:
+                        break
+    if not parts:
+        src_name = None
+        for tk in TASK_TEXT_KEYS:
+            v, k = _get_ci(case, [tk])
+            if isinstance(v, str) and v.strip():
+                src_name = "task.md" if str(k) == "_external_task_text" else str(k)
+                q3 = _question_from_task_text(v)
+                if q3:
+                    parts.append(q3)
+                    key = src_name
+                    break
+        if not parts:
+            for sub in ("input", "data", "case", "task", "task_spec", "spec", "task_info"):
+                v, _ = _get_ci(case, [sub])
+                if isinstance(v, dict):
+                    for tk in TASK_TEXT_KEYS:
+                        v2, k2 = _get_ci(v, [tk])
+                        if isinstance(v2, str) and v2.strip():
+                            q3 = _question_from_task_text(v2)
+                            if q3:
+                                parts.append(q3)
+                                key = "%s.%s" % (sub, k2)
+                                break
                     if parts:
                         break
     text = " ; ".join(dict.fromkeys(parts))
@@ -668,6 +815,8 @@ def build_terms(case):
             old["weight"] = new_weight
             if len(term["display"]) > len(old["display"]):
                 old["display"] = term["display"]
+            if term.get("aliases"):
+                old["aliases"] = tuple(dict.fromkeys(list(old.get("aliases", ())) + list(term.get("aliases", ()))))
         else:
             item = dict(term)
             item["sources"] = [term["source"]]
@@ -700,6 +849,22 @@ def build_terms(case):
             "phrases": phrases,
         })
     all_terms = list(term_map.values())
+    acr_expansions = {}
+    for t in all_terms:
+        for al in t.get("aliases", ()) or ():
+            if len(al) == 1:
+                acr_expansions.setdefault(al[0], [])
+                if tuple(t["stems"]) not in acr_expansions[al[0]]:
+                    acr_expansions[al[0]].append(tuple(t["stems"]))
+    for t in all_terms:
+        if t["kind"] == "word" and len(t["stems"]) == 1:
+            exps = acr_expansions.get(t["stems"][0])
+            if exps:
+                merged = list(t.get("aliases", ()) or ())
+                for e in exps:
+                    if len(e) >= 2 and e not in merged:
+                        merged.append(e)
+                t["aliases"] = tuple(merged)
     groups = {
         "topic": [t for t in all_terms if t["group"] == "topic"],
         "population": [t for t in all_terms if t["group"] == "population"],
@@ -715,6 +880,7 @@ def build_terms(case):
         "criteria_keys": crit["found_keys"],
         "include_clauses": crit["include"],
         "exclude_clauses_raw": crit["exclude"],
+        "no_criteria": not (groups["topic"] or groups["population"] or groups["design"] or ex_clauses),
     }
 
 
@@ -755,23 +921,119 @@ def normalize_doi(v):
     return s
 
 
+def _author_name(x):
+    if isinstance(x, dict):
+        nested = x.get("author") if isinstance(x.get("author"), dict) else None
+        for src in ([nested] if nested else []) + [x]:
+            for key in ("name", "full_name", "fullname", "raw_author_name", "display_name", "displayName"):
+                v = src.get(key)
+                if isinstance(v, str) and v.strip():
+                    return v.strip()
+            family = src.get("family") or src.get("last") or src.get("last_name") or src.get("surname")
+            given = src.get("given") or src.get("first") or src.get("first_name")
+            if family and given:
+                return "%s %s" % (str(given).strip(), str(family).strip())
+            if family:
+                return str(family).strip()
+            if given:
+                return str(given).strip()
+        return ""
+    return "" if x is None else str(x)
+
+
 def normalize_authors(v):
     if v is None:
         return []
     if isinstance(v, (list, tuple)):
         out = []
         for x in v:
-            if isinstance(x, dict):
-                name = x.get("name") or x.get("full_name") or x.get("display_name") or ""
-                out.append(str(name))
-            else:
-                out.append(str(x))
-        return [a for a in out if a.strip()]
+            name = _author_name(x)
+            if name.strip():
+                out.append(name.strip())
+        return out
+    if isinstance(v, dict):
+        single = _author_name(v)
+        return [single] if single.strip() else []
     s = _as_text(v)
     if not s.strip():
         return []
     parts = re.split(r"\s*;\s*|\s+and\s+|\s*\|\s*", s)
     return [p.strip() for p in parts if p.strip()]
+
+
+def _venue_text(v):
+    if isinstance(v, dict):
+        for key in ("display_name", "displayName", "name", "title", "journal", "venue", "source"):
+            x = v.get(key)
+            if isinstance(x, str) and x.strip():
+                return x.strip()
+            if isinstance(x, dict):
+                inner = _venue_text(x)
+                if inner:
+                    return inner
+        return _as_text(v).strip()
+    return _as_text(v).strip()
+
+
+def _keywords_text(v):
+    if isinstance(v, str):
+        return v.strip()
+    parts = []
+    if isinstance(v, (list, tuple)):
+        for item in v:
+            t = _keywords_text(item)
+            if t:
+                parts.append(t)
+    elif isinstance(v, dict):
+        for key in ("display_name", "displayName", "name", "keyword", "term", "value", "text"):
+            x = v.get(key)
+            if isinstance(x, str) and x.strip():
+                parts.append(x.strip())
+                break
+        else:
+            for key in ("keywords", "items", "values", "terms"):
+                x = v.get(key)
+                if isinstance(x, (list, tuple, dict, str)):
+                    t = _keywords_text(x)
+                    if t:
+                        parts.append(t)
+                    break
+    return "; ".join(dict.fromkeys(p for p in parts if p))
+
+
+def _deep_find_scalar(obj, names, depth=0, max_depth=3):
+    if depth > max_depth:
+        return None
+    if isinstance(obj, dict):
+        low = {str(k).lower(): v for k, v in obj.items()}
+        for name in names:
+            v = low.get(name)
+            if v is not None and not isinstance(v, (dict, list)) and str(v).strip():
+                return v
+        for v in obj.values():
+            r = _deep_find_scalar(v, names, depth + 1, max_depth)
+            if r is not None:
+                return r
+    elif isinstance(obj, list):
+        for v in obj[:20]:
+            r = _deep_find_scalar(v, names, depth + 1, max_depth)
+            if r is not None:
+                return r
+    return None
+
+
+def _reconstruct_inverted_index(value):
+    if not isinstance(value, dict) or not value:
+        return ""
+    pairs = []
+    for word, positions in value.items():
+        if not isinstance(positions, (list, tuple)):
+            continue
+        for pos in positions:
+            if isinstance(pos, int):
+                pairs.append((pos, str(word)))
+    pairs.sort(key=lambda x: (x[0], x[1]))
+    return " ".join(w for _, w in pairs)
 
 
 def first_author_surname(authors):
@@ -784,73 +1046,161 @@ def first_author_surname(authors):
     return toks[-1] if toks else ""
 
 
+QUERY_CONTAINER_KEYS = [
+    "queries", "searches", "search_queries", "query_records", "query_log", "search_log",
+    "query_inputs", "search_inputs", "retrieval_queries", "search_requests", "query_runs",
+]
+QUERY_TEXT_KEYS = ["query", "query_text", "querytext", "question", "text", "search_query", "terms", "q"]
+RECORD_MARKER_KEYS = {"title", "abstract", "doi", "paper_title", "article_title", "abstracttext",
+                      "abstract_text", "display_name", "displayname", "abstract_inverted_index"}
+LIST_WRAPPER_KEYS = ("candidates", "records", "papers", "items", "documents", "results", "hits",
+                     "search_results", "candidate_records", "articles", "entries", "corpus")
+
+
+def _looks_like_record(d):
+    if not isinstance(d, dict):
+        return False
+    low = {str(k).lower(): k for k in d}
+    for ck in LIST_WRAPPER_KEYS:
+        if ck in low and isinstance(d[low[ck]], (list, dict)):
+            return False
+    return bool(set(low) & RECORD_MARKER_KEYS)
+
+
+def _query_text(item):
+    if isinstance(item, (list, tuple)):
+        parts = [_query_text(x) for x in item]
+        return "; ".join(dict.fromkeys(p for p in parts if p))
+    if not isinstance(item, dict):
+        return str(item).strip() if isinstance(item, str) else ""
+    for key in QUERY_TEXT_KEYS:
+        v, _ = _get_ci(item, [key])
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return str(v)
+    return ""
+
+
+def _find_record_lists(node, path, out, depth=0):
+    if depth > 5:
+        return
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if isinstance(v, (dict, list)):
+                _find_record_lists(v, path + [str(k)], out, depth + 1)
+    elif isinstance(node, list):
+        dicts = [x for x in node if isinstance(x, dict)]
+        if dicts and len(dicts) * 5 >= len(node) * 4:
+            recs = [x for x in dicts if _looks_like_record(x)]
+            if recs and len(recs) * 5 >= len(dicts) * 4:
+                out.append((path, [x for x in node if isinstance(x, dict)]))
+                return
+        for v in node:
+            if isinstance(v, (dict, list)):
+                _find_record_lists(v, path, out, depth + 1)
+
+
 def find_candidates(case):
     """Return list of (raw_record, context dict)."""
     results = []
     root, key = _get_ci(case, CANDIDATE_CONTAINER_KEYS)
     if root is not None:
         _add_candidates(root, {}, results)
-    for qkey in ("queries", "searches", "search_queries", "query_records"):
+    for qkey in QUERY_CONTAINER_KEYS:
         qv, qk = _get_ci(case, [qkey])
         if isinstance(qv, list):
             for item in qv:
                 if isinstance(item, dict):
-                    qtext = _as_text(item.get("query") or item.get("question") or item.get("text") or "")
+                    qtext = _query_text(item)
                     found = False
                     for ck in CANDIDATE_CONTAINER_KEYS:
                         cv, _ = _get_ci(item, [ck])
-                        if cv is not None:
-                            _add_candidates(cv, {"query": qtext, "query_source": qkey}, results)
+                        if isinstance(cv, (list, dict)):
+                            _add_candidates(cv, {"query": qtext, "query_source": str(qk)}, results)
                             found = True
                             break
-                    if not found and ("title" in item or "abstract" in item):
-                        _add_candidates([item], {"query": qtext, "query_source": qkey}, results)
+                    if not found and _looks_like_record(item):
+                        _add_candidates([item], {"query": qtext, "query_source": str(qk)}, results)
         elif isinstance(qv, dict):
             for qid, sub in qv.items():
                 if isinstance(sub, dict):
-                    qtext = _as_text(sub.get("query") or sub.get("question") or qid)
+                    qtext = _query_text(sub) or str(qid)
+                    found = False
                     for ck in CANDIDATE_CONTAINER_KEYS:
                         cv, _ = _get_ci(sub, [ck])
-                        if cv is not None:
-                            _add_candidates(cv, {"query": qtext, "query_source": qkey}, results)
+                        if isinstance(cv, (list, dict)):
+                            _add_candidates(cv, {"query": qtext, "query_source": str(qk)}, results)
+                            found = True
                             break
+                    if not found and _looks_like_record(sub):
+                        _add_candidates([sub], {"query": qtext, "query_source": str(qk)}, results)
+                elif isinstance(sub, list):
+                    _add_candidates(sub, {"query": str(qid), "query_source": str(qk)}, results)
     if not results:
-        for sub in ("input", "data", "case", "case_input", "payload"):
+        for sub in ("input", "data", "case", "case_input", "payload", "task", "task_spec"):
             sv, sk = _get_ci(case, [sub])
             if isinstance(sv, dict):
                 cv, ck = _get_ci(sv, CANDIDATE_CONTAINER_KEYS)
                 if cv is not None:
-                    found_keys = {"candidate_key": "%s.%s" % (sk, ck)}
-                    _add_candidates(cv, found_keys, results)
+                    _add_candidates(cv, {"candidate_key": "%s.%s" % (sk, ck)}, results)
                     if results:
                         break
     if not results and isinstance(case, dict):
         best = None
         for k, v in case.items():
             if isinstance(v, list) and v and all(isinstance(x, dict) for x in v):
-                if any(("title" in {str(kk).lower() for kk in x} or "abstract" in {str(kk).lower() for kk in x}) for x in v):
+                if any((set(str(kk).lower() for kk in x) & RECORD_MARKER_KEYS) for x in v):
                     if best is None or len(v) > len(best[1]):
                         best = (k, v)
-            elif isinstance(v, list) and v and all(isinstance(x, dict) for x in v):
-                for x in v:
-                    if any(isinstance(xx, list) and xx and isinstance(xx[0], dict) for xx in x.values()):
-                        if best is None or len(v) > len(best[1]):
-                            best = (k, v)
         if best is not None:
             _add_candidates(best[1], {"candidate_key": best[0]}, results)
+    if not results:
+        found_lists = []
+        _find_record_lists(case, [], found_lists)
+        for path, items in found_lists:
+            _add_candidates(items, {"candidate_key": ".".join(path) or "root"}, results)
     container_key = key
     if results and results[0][1].get("_container_key"):
         container_key = results[0][1].get("_container_key")
+    if not container_key:
+        for _raw, ctx in results:
+            if ctx.get("candidate_key"):
+                container_key = ctx["candidate_key"]
+                break
     return results, container_key
 
 
 def _add_candidates(value, context, results):
     if isinstance(value, dict):
-        for inner in ("candidates", "records", "papers", "items", "documents"):
+        if _looks_like_record(value):
+            results.append((value, dict(context)))
+            return
+        for inner in LIST_WRAPPER_KEYS:
             iv, _ = _get_ci(value, [inner])
-            if iv is not None:
+            if isinstance(iv, (list, dict)):
                 _add_candidates(iv, context, results)
                 return
+        list_vals = []
+        for _k, v in value.items():
+            if isinstance(v, list) and v and isinstance(v[0], dict) and any(_looks_like_record(x) for x in v if isinstance(x, dict)):
+                list_vals.append([x for x in v if isinstance(x, dict) and _looks_like_record(x)])
+        if list_vals:
+            for v in list_vals:
+                _add_candidates(v, context, results)
+            return
+        dict_vals = [v for v in value.values() if isinstance(v, dict)]
+        if len(value) >= 2 and len(dict_vals) == len(value) and not (set(str(k).lower() for k in value) & RECORD_MARKER_KEYS):
+            for k, v in value.items():
+                if _looks_like_record(v):
+                    rec = dict(v)
+                    low = {str(x).lower() for x in rec}
+                    if not (low & {"id", "record_id", "paper_id", "candidate_id", "document_id"}):
+                        rec["id"] = str(k)
+                    results.append((rec, dict(context)))
+                else:
+                    _add_candidates(v, context, results)
+            return
         results.append((value, dict(context)))
         return
     if isinstance(value, list):
@@ -859,8 +1209,6 @@ def _add_candidates(value, context, results):
                 results.append((item, dict(context)))
             else:
                 results.append(({"_non_dict": True, "_raw": str(item)}, dict(context)))
-    elif isinstance(value, dict):
-        results.append((value, dict(context)))
 
 
 def normalize_candidates(case):
@@ -868,6 +1216,38 @@ def normalize_candidates(case):
     records = []
     warnings = []
     used_ids = {}
+    # Query containers may list id-only references to candidates that are defined
+    # elsewhere; drop such stubs and remember their query text as a hint.
+    content_ids = set()
+    query_hints = {}
+    for raw, ctx in raw_items:
+        if not isinstance(raw, dict) or "_non_dict" in raw:
+            continue
+        rid_raw, _ = _pick(raw, FIELD_SYNONYMS["id"])
+        if rid_raw is None or not str(rid_raw).strip():
+            continue
+        rid_low = str(rid_raw).strip().lower()
+        has_content = bool(_as_text(_pick(raw, FIELD_SYNONYMS["title"])[0]).strip()
+                           or _pick(raw, FIELD_SYNONYMS["abstract"])[0]
+                           or _pick(raw, FIELD_SYNONYMS["doi"])[0])
+        if has_content:
+            content_ids.add(rid_low)
+        elif ctx.get("query"):
+            query_hints.setdefault(rid_low, ctx.get("query"))
+    ref_keys = {"id", "record_id", "paper_id", "candidate_id", "document_id", "recordid",
+                "paperid", "candidateid", "documentid", "query", "query_id", "search_query",
+                "search_id", "rank", "score", "note", "source"}
+    if query_hints or content_ids:
+        filtered = []
+        for raw, ctx in raw_items:
+            if isinstance(raw, dict) and "_non_dict" not in raw and ctx.get("query"):
+                rid_raw, _ = _pick(raw, FIELD_SYNONYMS["id"])
+                keys_low = {str(k).lower() for k in raw.keys()}
+                if (rid_raw is not None and str(rid_raw).strip().lower() in content_ids
+                        and keys_low <= ref_keys):
+                    continue
+            filtered.append((raw, ctx))
+        raw_items = filtered
     total_raw = len(raw_items)
     for idx, (raw, ctx) in enumerate(raw_items):
         if not isinstance(raw, dict) or "_non_dict" in raw:
@@ -889,6 +1269,7 @@ def normalize_candidates(case):
             continue
         flags = []
         rid_raw, idkey = _pick(raw, FIELD_SYNONYMS["id"])
+        orig_id_low = str(rid_raw).strip().lower() if rid_raw is not None else ""
         if rid_raw is None or str(rid_raw).strip() == "":
             syn = "rec-%03d" % (idx + 1)
             while syn in used_ids:
@@ -909,19 +1290,32 @@ def normalize_candidates(case):
             used_ids[rid] = 1
         title = _as_text(_pick(raw, FIELD_SYNONYMS["title"])[0]).strip()
         abstract_val, abstract_key = _pick(raw, FIELD_SYNONYMS["abstract"])
+        if isinstance(abstract_val, dict) and str(abstract_key).lower() in ("abstract_inverted_index", "abstractinvertedindex"):
+            abstract_val = _reconstruct_inverted_index(abstract_val)
         abstract = _as_text(abstract_val).strip()
+        if not abstract:
+            inv, _ = _pick(raw, ["abstract_inverted_index", "abstractinvertedindex"])
+            if isinstance(inv, dict):
+                abstract = _reconstruct_inverted_index(inv).strip()
         year_raw, _ = _pick(raw, FIELD_SYNONYMS["year"])
         year = _parse_year(year_raw)
         if year_raw is not None and year is None:
             flags.append("unparsed_year")
-        venue = _as_text(_pick(raw, FIELD_SYNONYMS["venue"])[0]).strip()
+        venue = _venue_text(_pick(raw, FIELD_SYNONYMS["venue"])[0])
+        if not venue:
+            venue = _venue_text(_pick(raw, ["primary_location", "host_venue"])[0])
         doi = normalize_doi(_pick(raw, FIELD_SYNONYMS["doi"])[0])
+        if not doi:
+            doi = normalize_doi(_deep_find_scalar(raw, ["doi"]))
         authors = normalize_authors(_pick(raw, FIELD_SYNONYMS["authors"])[0])
+        query_ctx = _as_text(_pick(raw, ["query", "query_id", "search_query", "search_id"])[0]).strip()
         type_raw, type_key = _pick(raw, FIELD_SYNONYMS["type"])
         rtype = _as_text(type_raw).strip()
-        keywords = _as_text(_pick(raw, FIELD_SYNONYMS["keywords"])[0]).strip()
+        keywords = _keywords_text(_pick(raw, FIELD_SYNONYMS["keywords"])[0])
         source = _as_text(_pick(raw, FIELD_SYNONYMS["source"])[0]).strip() or ctx.get("query_source", "")
         url = _as_text(_pick(raw, FIELD_SYNONYMS["url"])[0]).strip()
+        if not url:
+            url = _as_text(_deep_find_scalar(raw, ["landing_page_url", "landingpageurl", "url", "link", "href"])).strip()
         if not title:
             flags.append("missing_title")
         if not abstract:
@@ -960,7 +1354,7 @@ def normalize_candidates(case):
             "keywords": keywords,
             "source": source,
             "url": url,
-            "query": ctx.get("query", ""),
+            "query": query_ctx or ctx.get("query", "") or query_hints.get(orig_id_low, ""),
             "flags": flags,
             "raw_keys": sorted(str(k) for k in raw.keys()),
             "extra": extra,
@@ -1075,21 +1469,38 @@ def collect_annotations(case, records):
             dec_raw, dec_key = _pick(value, ["decision", "label", "verdict", "opinion", "judgement",
                                              "judgment", "vote", "screening", "suggestion", "status", "relevant"])
             local_rid = value.get("record_id") or value.get("id") or value.get("paper_id") or rid
-            if dec_raw is None and rid is None:
-                # dict mapping reviewer -> decision
+            if dec_raw is None:
+                nested = []
+                for nk in ("opinions", "reviews", "annotations", "labels", "votes", "decisions",
+                           "reviewer_opinions", "fixture_opinions", "conflicting_opinions"):
+                    nv, _ = _get_ci(value, [nk])
+                    if nv is not None and nv is not value:
+                        nested.append(nv)
+                if nested:
+                    for nv in nested:
+                        parse_value(nv, local_rid, None, source, note)
+                    return
+                mapped = []
                 for rv, dv in value.items():
-                    parse_value(dv, None, str(rv), source)
+                    if isinstance(dv, str) and opinion_decision(dv) != "unknown":
+                        mapped.append((str(rv), dv))
+                if mapped and (len(mapped) == len(value) or len(mapped) >= 2):
+                    for rv, dv in mapped:
+                        parse_value(dv, local_rid, rv, source, note)
+                    return
+                if rid is None and not mapped:
+                    for rv, dv in value.items():
+                        parse_value(dv, None, str(rv), source)
+                    return
+                add({"record_id": local_rid, "reviewer": reviewer, "decision_raw": _as_text(value),
+                     "decision": opinion_decision(value), "note": _as_text(note),
+                     "source": source})
                 return
             rev = value.get("reviewer") or value.get("annotator") or value.get("rater") or reviewer
             nt = value.get("note") or value.get("comment") or value.get("reason") or value.get("rationale") or note
-            if dec_raw is not None:
-                add({"record_id": local_rid, "reviewer": rev, "decision_raw": _as_text(dec_raw),
-                     "decision": opinion_decision(dec_raw), "note": _as_text(nt),
-                     "source": source})
-            else:
-                add({"record_id": local_rid, "reviewer": rev, "decision_raw": _as_text(value),
-                     "decision": opinion_decision(value), "note": _as_text(nt),
-                     "source": source})
+            add({"record_id": local_rid, "reviewer": rev, "decision_raw": _as_text(dec_raw),
+                 "decision": opinion_decision(dec_raw), "note": _as_text(nt),
+                 "source": source})
             return
         if value is None:
             return
@@ -1107,6 +1518,20 @@ def collect_annotations(case, records):
             if isinstance(v, str) and len(v) > 200:
                 continue
             parse_value(v, rec["input_id"] or rec["id"], None, "inline:%s" % kk)
+        for key, val in raw.items():
+            lk = str(key).lower()
+            if lk in {str(k).lower() for k in INLINE_ANNOTATION_KEYS}:
+                continue
+            if not re.match(r"^(reviewer|annotator|rater|opinion|screening)[_\- ]?\w*$", lk):
+                continue
+            if not isinstance(val, str):
+                continue
+            text_val = val.strip()
+            if not text_val or len(text_val) > 30 or len(text_val.split()) > 3:
+                continue
+            if opinion_decision(text_val) == "unknown":
+                continue
+            parse_value(text_val, rec["input_id"] or rec["id"], key, "inline:%s" % key)
 
     for key in ANNOTATION_LIST_KEYS:
         v, kk = _get_ci(case, [key])
@@ -1178,9 +1603,20 @@ def match_term_in_field(term, view):
         return None
     if term["kind"] == "word":
         target = term["stems"][0]
+        targets = {target}
+        targets.update(EQUIV_STEMS.get(target, ()))
         for t in view["content"]:
-            if t["stem"] == target:
+            if t["stem"] in targets:
                 return t, t
+        for alias in term.get("aliases", ()) or ():
+            al = list(alias)
+            m = len(al)
+            if m < 2 or len(view["content"]) < m:
+                continue
+            seq_w = view["content_stems"]
+            for i in range(0, len(seq_w) - m + 1):
+                if seq_w[i:i + m] == al:
+                    return view["content"][i], view["content"][i + m - 1]
         return None
     stems = list(term["stems"])
     seq = view["content_stems"]
@@ -1193,6 +1629,16 @@ def match_term_in_field(term, view):
             first = view["content"][i]
             last = view["content"][i + n - 1]
             return first, last
+    for alias in term.get("aliases", ()) or ():
+        al = list(alias)
+        m = len(al)
+        if m == 0 or len(seq) < m:
+            continue
+        for i in range(0, len(seq) - m + 1):
+            if seq[i:i + m] == al:
+                first = view["content"][i]
+                last = view["content"][i + m - 1]
+                return first, last
     return None
 
 
@@ -1369,19 +1815,25 @@ def build_dedup_groups(records):
                 title_map[tk] = i
     if n <= 2000:
         tok_cache = [title_tokens_key(r.get("title")) for r in records]
+        abs_cache = [title_tokens_key(r.get("abstract")) for r in records]
+        fa_cache = [first_author_surname(r.get("authors")) for r in records]
         for i in range(n):
             for j in range(i + 1, n):
                 if find(i) == find(j):
                     continue
-                if not tok_cache[i] or not tok_cache[j]:
+                yr_i, yr_j = records[i].get("year"), records[j].get("year")
+                fa_i, fa_j = fa_cache[i], fa_cache[j]
+                author_ok = bool(fa_i and fa_j and fa_i == fa_j)
+                year_ok = (yr_i is None or yr_j is None or abs(yr_i - yr_j) <= 1)
+                title_jac = jaccard(tok_cache[i], tok_cache[j]) if tok_cache[i] and tok_cache[j] else 0.0
+                if title_jac >= 0.92 and (author_ok or year_ok):
+                    union(i, j)
                     continue
-                if jaccard(tok_cache[i], tok_cache[j]) >= 0.92:
-                    yr_i, yr_j = records[i].get("year"), records[j].get("year")
-                    fa_i = first_author_surname(records[i].get("authors"))
-                    fa_j = first_author_surname(records[j].get("authors"))
-                    author_ok = bool(fa_i and fa_j and fa_i == fa_j)
-                    year_ok = (yr_i is None or yr_j is None or abs(yr_i - yr_j) <= 1)
-                    if author_ok or year_ok:
+                if title_jac >= 0.85 and author_ok and year_ok:
+                    union(i, j)
+                    continue
+                if author_ok and year_ok and len(abs_cache[i]) >= 12 and len(abs_cache[j]) >= 12:
+                    if jaccard(abs_cache[i], abs_cache[j]) >= 0.90:
                         union(i, j)
     groups_map = {}
     for i in range(n):
@@ -1452,6 +1904,7 @@ def screen_unique(rec, terms, time_range, opinions, title_only_mode=False):
     exclusion_hits = []
     score_components = {}
     year = rec.get("year")
+    criteria_missing = bool(terms.get("no_criteria"))
     has_abs = bool((rec.get("abstract") or "").strip())
     is_retracted = detect_retracted(rec)
     is_preprint = detect_preprint(rec)
@@ -1523,6 +1976,11 @@ def screen_unique(rec, terms, time_range, opinions, title_only_mode=False):
         flags.add("title_only_evidence")
     if hard_excluded:
         base_label = "excluded"
+    elif criteria_missing:
+        base_label = "pending"
+        flags.add("criteria_missing")
+        reasons.append({"rule": "P0",
+                        "message": "未识别到研究问题或纳入/排除标准，无法可靠判断相关性；不臆测排除，全部交人工复核（criteria_missing）"})
     elif not has_abs and not title_only_mode:
         base_label = "pending"
         reasons.append({"rule": "P1", "message": "缺少摘要/关键文本证据，不能仅凭标题判断（missing_abstract）"})
@@ -1681,6 +2139,8 @@ def screen_unique(rec, terms, time_range, opinions, title_only_mode=False):
     elif label == "pending":
         if conflict:
             confidence = 0.30
+        elif "criteria_missing" in flags:
+            confidence = 0.25
         elif "missing_abstract" in flags:
             confidence = 0.35
         else:
@@ -1744,6 +2204,8 @@ def screen_unique(rec, terms, time_range, opinions, title_only_mode=False):
         "type": rec.get("type") or "",
         "source": rec.get("source") or "",
         "query": rec.get("query") or "",
+        "url": rec.get("url") or "",
+        "input_index": rec.get("input_index"),
         "matched_terms": matched_terms_out,
         "matched_counts": {"topic_hit": cov_topic["terms_hit"], "topic_total": cov_topic["terms_total"],
                            "population_hit": cov_pop["terms_hit"], "population_total": cov_pop["terms_total"],
@@ -1766,6 +2228,72 @@ def screen_unique(rec, terms, time_range, opinions, title_only_mode=False):
     }
 
 
+def collect_query_inputs(case, records):
+    entries = []
+
+    def add(text, source, count=0):
+        text = (text or "").strip()
+        if not text:
+            return
+        low = text.lower()
+        for e in entries:
+            if e["query"].lower() == low:
+                e["record_refs"] += count or 0
+                if source not in e["sources"]:
+                    e["sources"].append(source)
+                return
+        entries.append({"query": text, "sources": [source], "record_refs": count or 0})
+
+    def ref_count(item):
+        if not isinstance(item, dict):
+            return 0
+        for ck in CANDIDATE_CONTAINER_KEYS:
+            cv, _ = _get_ci(item, [ck])
+            if isinstance(cv, list):
+                return len([x for x in cv if isinstance(x, dict)])
+        return 0
+
+    from_records = {}
+    for rec in records:
+        q = rec.get("query")
+        if q:
+            from_records[q] = from_records.get(q, 0) + 1
+    if isinstance(case, dict):
+        for qkey in QUERY_CONTAINER_KEYS:
+            qv, qk = _get_ci(case, [qkey])
+            if isinstance(qv, list):
+                for item in qv:
+                    if isinstance(item, str):
+                        add(item, "case.%s" % qk)
+                    elif isinstance(item, dict):
+                        add(_query_text(item), "case.%s" % qk, ref_count(item))
+                    elif isinstance(item, (list, tuple)):
+                        add(_query_text(item), "case.%s" % qk)
+            elif isinstance(qv, dict):
+                for qid, sub in qv.items():
+                    if isinstance(sub, str):
+                        add(sub, "case.%s" % qk)
+                    elif isinstance(sub, list):
+                        add(_query_text(sub) or str(qid), "case.%s" % qk, len([x for x in sub if isinstance(x, dict)]))
+                    elif isinstance(sub, dict):
+                        add(_query_text(sub) or str(qid), "case.%s" % qk, ref_count(sub))
+            elif isinstance(qv, str):
+                add(qv, "case.%s" % qk)
+        for qkey in ("query", "research_query", "search_query", "query_text", "query_string"):
+            qv, qk = _get_ci(case, [qkey])
+            if isinstance(qv, str) and qv.strip() and qv.strip() != str(case.get("research_question") or "").strip():
+                add(qv, "case.%s" % qk)
+    for q, cnt in from_records.items():
+        add(q, "record_context", 0)
+        for e in entries:
+            if e["query"].lower() == q.strip().lower():
+                e["record_refs"] = max(e["record_refs"], cnt)
+                if "record_context" not in e["sources"]:
+                    e["sources"].append("record_context")
+                break
+    return entries
+
+
 def result_of_case_input(case, case_path=None, raw_bytes=None):
     if isinstance(case, dict):
         case_id = None
@@ -1785,6 +2313,39 @@ def result_of_case_input(case, case_path=None, raw_bytes=None):
     return case_id
 
 
+TOP_K_TEXT_PATTERNS = (
+    r"\btop[_\-\s]?k\s*[:=]\s*(\d{1,3})\b",
+    r"\btop[\s\-](\d{1,3})\b",
+    r"(?:^|[^\w])k\s*=\s*(\d{1,3})\b",
+    r"前\s*(\d{1,3})\s*[篇条名个]",
+    r"返回\s*(\d{1,3})\s*[篇条名个]",
+)
+
+
+def _top_k_from_text(case):
+    texts = []
+    for key in ("task", "task_description", "instructions", "prompt", "description",
+                "note", "notes", "_external_task_text", "task_md", "task_text"):
+        v, _ = _get_ci(case, [key])
+        if isinstance(v, str):
+            texts.append(v)
+    for sub in ("input", "data", "task_spec", "spec"):
+        sv, _ = _get_ci(case, [sub])
+        if isinstance(sv, dict):
+            for key in ("task", "instructions", "description", "note", "notes"):
+                v, _ = _get_ci(sv, [key])
+                if isinstance(v, str):
+                    texts.append(v)
+    for text in texts:
+        for pat in TOP_K_TEXT_PATTERNS:
+            m = re.search(pat, text, re.I)
+            if m:
+                val = int(m.group(1))
+                if 1 <= val <= 100:
+                    return val
+    return None
+
+
 def extract_top_k(case, override=None):
     if override is not None:
         return max(1, int(override)), "cli_override"
@@ -1795,6 +2356,18 @@ def extract_top_k(case, override=None):
                 return int(v), "case.%s" % kk
             if isinstance(v, str) and v.strip().isdigit():
                 return int(v.strip()), "case.%s" % kk
+        for sub in ("input", "data", "case", "task", "task_spec", "spec", "screening"):
+            sv, sk = _get_ci(case, [sub])
+            if isinstance(sv, dict):
+                for key in TOP_K_KEYS:
+                    v, kk = _get_ci(sv, [key])
+                    if isinstance(v, (int, float)) and not isinstance(v, bool) and int(v) > 0:
+                        return int(v), "case.%s.%s" % (sk, kk)
+                    if isinstance(v, str) and v.strip().isdigit():
+                        return int(v.strip()), "case.%s.%s" % (sk, kk)
+        hint = _top_k_from_text(case)
+        if hint is not None:
+            return hint, "text_hint"
     return 10, "default"
 
 
@@ -1808,7 +2381,7 @@ def extract_contract(case):
             key_used = kk
             break
     if spec is None and isinstance(case, dict):
-        for sub in ("input", "data", "case"):
+        for sub in ("input", "data", "case", "task", "task_spec", "spec"):
             sv, _ = _get_ci(case, [sub])
             if isinstance(sv, dict):
                 for key in CONTRACT_KEYS:
@@ -1860,12 +2433,18 @@ def extract_contract(case):
                     nested[str(k)] = list(v)
                 continue
             if isinstance(v, dict):
-                schema_like = any(str(x).lower() in ("fields", "required_fields", "required", "properties", "type", "description") for x in v.keys())
+                schema_like = any(str(x).lower() in ("fields", "required_fields", "required", "properties", "type", "description", "items") for x in v.keys())
                 names = []
                 if schema_like:
                     for fk in ("fields", "required_fields", "required", "properties"):
                         if isinstance(v.get(fk), (list, dict)):
                             add_names(v.get(fk), names)
+                            break
+                if schema_like and not names and isinstance(v.get("items"), dict):
+                    items_spec = v.get("items")
+                    for fk in ("fields", "required_fields", "required", "properties"):
+                        if isinstance(items_spec.get(fk), (list, dict)):
+                            add_names(items_spec.get(fk), names)
                             break
                 elif v and all(isinstance(x, str) for x in v.values()):
                     names = [str(x) for x in v.keys()]
@@ -1896,6 +2475,16 @@ CONTRACT_ALIASES = {
     "case_id": "case_id", "input": "input", "schema_version": "schema_version",
     "criteria_interpretation": "criteria_interpretation",
     "linked_reports": "linked_reports", "warnings": "warnings",
+    "queries": "queries", "query_inputs": "queries", "search_queries": "queries",
+    "search_log": "queries", "query_log": "queries",
+    "limitations": "limitations", "limitation": "limitations", "omissions": "limitations",
+    "omission_notes": "limitations", "gaps": "limitations", "missing_notes": "limitations",
+    "data_access": "data_access", "permissions": "data_access", "access_notes": "data_access",
+    "screened_candidates": "screened_records", "candidate_screening": "screened_records",
+    "ranked_papers": "ranking", "priority_list": "ranking", "ordering": "ranking",
+    "needs_review": "pending", "review_items": "pending", "human_review": "pending",
+    "rejected": "excluded", "exclusions": "excluded", "excluded_records": "excluded",
+    "duplicate_records": "duplicates", "version_groups": "duplicates",
 }
 
 
@@ -1953,6 +2542,9 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
     unmatched = list(unmatched_annotations)
     if unmatched_annotations:
         warnings.append("%d annotation entries reference unknown record ids" % len(unmatched_annotations))
+    no_criteria = bool(terms.get("no_criteria"))
+    if records and no_criteria:
+        warnings.append("no research question or inclusion/exclusion criteria recognized; all records kept pending (P0) instead of guessing exclusions")
 
     with_abs = sum(1 for r in records if (r.get("abstract") or "").strip())
     title_only_mode = len(records) >= 2 and with_abs == 0
@@ -1964,10 +2556,10 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
     for members in groups:
         rep = choose_representative(members)
         aliases = [m for m in members if m is not rep]
-        origin = {f: rep["id"] for f in ("title", "abstract", "keywords", "year", "venue", "doi", "authors", "type") if rep.get(f) not in (None, "", [])}
+        origin = {f: rep["id"] for f in ("title", "abstract", "keywords", "year", "venue", "doi", "authors", "type", "url") if rep.get(f) not in (None, "", [])}
         enriched = dict(rep)
         for alias in aliases:
-            for f in ("title", "abstract", "keywords", "year", "venue", "doi", "authors", "type"):
+            for f in ("title", "abstract", "keywords", "year", "venue", "doi", "authors", "type", "url"):
                 if (enriched.get(f) in (None, "", [])) and alias.get(f) not in (None, "", []):
                     enriched[f] = alias.get(f)
                     origin[f] = alias["id"]
@@ -1984,6 +2576,8 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
         row["type"] = enriched.get("type") or ""
         row["source"] = enriched.get("source") or ""
         row["query"] = enriched.get("query") or ""
+        row["url"] = enriched.get("url") or ""
+        row["input_index"] = rep.get("input_index")
         row["is_preprint"] = detect_preprint(enriched)
         row["is_published"] = detect_published(enriched)
         row["is_review"] = detect_review(enriched) and not asks_review
@@ -2050,6 +2644,7 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
                 "coverage": {}, "title": a.get("title") or "", "year": a.get("year"),
                 "venue": a.get("venue") or "", "doi": a.get("doi") or "", "authors": a.get("authors") or [],
                 "type": a.get("type") or "", "source": a.get("source") or "", "query": a.get("query") or "",
+                "url": a.get("url") or "", "input_index": a.get("input_index"),
                 "matched_terms": [], "matched_counts": {}, "exclusion_hits": [],
                 "reasons": [{"rule": "M1",
                              "message": "与 %s 为同一论文的重复记录/版本变体（%s），合并到代表记录，不重复排序" % (rep["id"], rel)}],
@@ -2082,6 +2677,8 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
     keep_rows = sorted([r for r in unique_rows if r["decision"] == "keep"], key=rank_key)
     pending_rows = sorted([r for r in unique_rows if r["decision"] == "pending"], key=lambda r: (-r["score_hundredths"], r["id"]))
     excluded_rows = sorted([r for r in unique_rows if r["decision"] == "exclude"], key=lambda r: (-r["score_hundredths"], r["id"]))
+    if records and not keep_rows:
+        warnings.append("no record met the inclusion criteria; ranking is empty — check question/criteria parsing before accepting")
 
     # assign tie groups and ranks
     tie_groups = {}
@@ -2165,6 +2762,8 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
             issues.append("%d 条缺失摘要或年份" % missing_total)
         if title_only_mode:
             issues.append("全部候选缺摘要，仅按标题证据筛选")
+        if no_criteria:
+            issues.append("未识别到研究问题或纳入/排除标准，全部记录待人工复核")
         if issues:
             status = "partial"
             status_detail = "已完成全部 %d 条候选的机器筛选；%s，需人工确认后再定稿。" % (len(records), "，".join(issues))
@@ -2172,7 +2771,10 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
             status = "complete"
             status_detail = "全部 %d 条候选已完成筛选，无待定项。" % len(records)
     if len(records) > 0:
-        status_detail = status_detail + " 排序仅覆盖保留项 %d 条（k=%d）。" % (len(keep_rows), k)
+        if keep_rows:
+            status_detail = status_detail + " 排序仅覆盖保留项 %d 条（k=%d）。" % (len(keep_rows), k)
+        else:
+            status_detail = status_detail + " 无保留项（k=%d），ranking 为空；请核对研究问题与标准解析及 pending/excluded 清单。" % k
 
     uncertainty_items = []
     for r in pending_rows:
@@ -2192,6 +2794,9 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
         uncertainty_items.append({"record_id": None, "level": "high", "issue": "title_only_corpus",
                                   "detail": "全部候选均缺少摘要，仅依据标题与元数据筛选（阈值放宽、置信度上限 0.55）；建议人工补读摘要。"})
         warnings.append("title_only_mode: no candidate has an abstract; screening relies on title evidence only")
+    if records and no_criteria:
+        uncertainty_items.append({"record_id": None, "level": "high", "issue": "criteria_missing",
+                                  "detail": "未识别到研究问题或纳入/排除标准，未执行自动相关性判定；全部记录保留为 pending，需人工补充标准后复核。"})
     if counts["unique_records"] == 0:
         u_level = "unknown"
     elif conflict_records or pending_rows or unmatched:
@@ -2227,6 +2832,7 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
         "research_question": question,
         "research_question_source": terms["question_source"],
         "criteria_keys": terms["criteria_keys"],
+        "criteria_missing": bool(terms.get("no_criteria")),
         "time_range": {"start": terms["time_range"][0], "end": terms["time_range"][1],
                        "sources": terms["time_sources"]},
         "groups_present": {g: len(terms["terms"][g]) > 0 for g in ("topic", "population", "design")},
@@ -2244,6 +2850,27 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
         "question_asks_review": asks_review,
     }
 
+    query_entries = collect_query_inputs(case, records)
+    limitations = [
+        "离线有限快照：仅处理输入 /input/case.json 中的候选记录，不连接数据库或在线检索接口，不声称全局召回。",
+        "相关性匹配为词法级（轻量词干、常见缩写与少量同义组、中文二元组），不做语义向量或受控词表扩展；阈值（0.24/0.58 等）为启发式，边界记录保守进入 pending。",
+        "输入中的标注、重复导出、冲突意见等 fixture 只作输入线索，不是人工金标准；未进行或伪造真实人工复核。",
+        "排序只覆盖保留项（core/method/background），待定与排除单列清单，最终科学取舍由人工复核。",
+    ]
+    if title_only_mode:
+        limitations.append("全部候选缺少摘要，已切换 title_only_mode：仅按标题/元数据匹配，阈值放宽且置信度上限 0.55。")
+    if terms.get("no_criteria"):
+        limitations.append("未识别到研究问题或纳入/排除标准，未执行自动相关性判定；全部记录进入 pending，需人工补充标准。")
+    if records and not keep_rows:
+        limitations.append("本次运行没有任何记录通过纳入判定，ranking 为空；请检查研究问题与标准解析是否正确。")
+    data_access = {
+        "mode": "offline_snapshot",
+        "network_used": False,
+        "credentials_required": False,
+        "note": "未连接数据库或外部接口，也不需要访问权限；仅读取输入文件中的候选快照。若输入为空、字段缺失或标注无法匹配，已在 status/uncertainty/warnings 中如实说明，未补造文献或复核结论。",
+    }
+    if not records:
+        data_access["note"] = "输入中未发现任何候选记录（可能为空快照或字段不匹配）；未补造文献，status=empty。"
     ranking_entries = []
     for r in keep_rows:
         ranking_entries.append({
@@ -2251,6 +2878,7 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
             "label": r["label"], "score": r["score"], "confidence": r["confidence"],
             "title": r["title"], "year": r["year"], "venue": r["venue"], "doi": r["doi"],
             "authors": r["authors"], "type": r["type"],
+            "url": r.get("url") or "", "source": r.get("source") or "", "query": r.get("query") or "",
             "topic_coverage": r["coverage"].get("topic"), "combined_coverage": r["coverage"].get("combined"),
             "matched_terms": r["matched_terms"][:6],
             "matched_counts": r["matched_counts"],
@@ -2263,11 +2891,13 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
     pending_entries = [{
         "review_priority": r["review_priority"], "id": r["id"], "score": r["score"],
         "confidence": r["confidence"], "title": r["title"], "year": r["year"], "doi": r["doi"],
+        "url": r.get("url") or "", "source": r.get("source") or "", "query": r.get("query") or "",
         "reasons": r["reasons"], "flags": r["flags"], "missing_fields": r["missing_fields"],
         "opinions": r["opinions"], "evidence": r["evidence"][:3],
     } for r in pending_rows]
     excluded_entries = [{
         "id": r["id"], "score": r["score"], "title": r["title"], "year": r["year"], "doi": r["doi"],
+        "url": r.get("url") or "", "source": r.get("source") or "", "query": r.get("query") or "",
         "reasons": r["reasons"], "flags": r["flags"], "exclusion_hits": r["exclusion_hits"],
     } for r in excluded_rows]
 
@@ -2295,7 +2925,7 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
         } for a in aliases_rows],
         "screened_records": screened_records,
         "duplicates": {
-            "policy": "同一 DOI、规范化标题一致或标题词集合 Jaccard>=0.92（且作者姓氏重叠或年份相近）的记录合并；"
+            "policy": "同一 DOI、规范化标题一致、标题词集合 Jaccard>=0.92（且作者姓氏重叠或年份相近）、Jaccard>=0.85 且第一作者相同与年份±1，或摘要词集合 Jaccard>=0.90 且第一作者相同与年份±1 的记录合并；"
                       "代表记录优先正式发表版本，其次元数据完整度，再按 ID 字典序；合并项不参与排序。",
             "groups": duplicate_groups_out,
         },
@@ -2319,11 +2949,15 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
         },
         "criteria_interpretation": criteria_interp,
         "input": input_info,
+        "queries": query_entries,
+        "limitations": limitations,
+        "data_access": data_access,
         "warnings": warnings,
         "unmatched_annotations": unmatched,
         "violations": [],
         "evidence_log": {
             "query": query_for_log,
+            "query_inputs": query_entries,
             "criteria_sources": terms["criteria_keys"],
             "time_range": {"start": terms["time_range"][0], "end": terms["time_range"][1]},
             "steps": [

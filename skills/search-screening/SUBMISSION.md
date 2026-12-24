@@ -17,9 +17,9 @@ python3 -B scripts/screen.py demo /tmp/ss-demo
 python3 -B scripts/screen.py verify assets/demo_case.json /tmp/ss-demo/result.json
 ```
 
-`demo` 会写出 `result.json`、`verification.json`、`naive_result.json` 与 `comparison.json`，并打印指标对照表。`verify` 从头重算并核对 17 项不变量：逐条去向/标签/分数/名次/理由规则码、排序次序与层级、名次连续、并列组、`top_k_ids`、摘要计数、证据引文精确切片和契约字段。
+`demo` 会写出 `result.json`、`verification.json`、`naive_result.json` 与 `comparison.json`，并打印指标对照表。`verify` 从头重算并核对 18 项不变量：逐条去向/标签/分数/名次/理由规则码、排序次序与层级、名次连续、并列组、`top_k_ids`、摘要计数、证据引文精确切片、契约字段、`ranking`/`screened_records` 的 `url` 一致性，以及 `queries`/`limitations`/`data_access` 辅助字段。
 
-**换材料时**　先用 `inspect` 看实际输入识别出的候选容器、字段覆盖率、标准来源、时间范围、`top_k`、标注数量与契约要求字段，再 `run` 并检查 `output_contract_check.missing_from_result`。输入形态、输出字段表、契约别名和回填步骤见 [契约与复核清单](references/contract.md)；阈值、规则码、评分公式、去重与并列策略见 [规则说明](references/rules.md)。所有候选都有去向，不丢记录、不补造内容。
+**换材料时**　先用 `inspect` 看实际输入识别出的候选容器、字段覆盖率、标准来源、时间范围、`top_k`、标注数量、`query_inputs` 与契约要求字段，再 `run` 并检查 `output_contract_check.missing_from_result`。脚本自动识别常见同义键与 OpenAlex 风格字段（`display_name`、`abstract_inverted_index`、`authorships`、`primary_location`、`publication_year`、`keywords` 对象列表、`landing_page_url`），自动读取同目录 `task.md`（也可 `--task-md` 指定）补充研究问题、标准行与 top-N 提示；查询容器中仅含 ID 的引用不会生成重复占位记录。输入缺失/非法时 `run` 仍写出 `status="error"` 的诚实结果并返回退出码 2。输入形态、输出字段表、契约别名和回填步骤见 [契约与复核清单](references/contract.md)；阈值、规则码、评分公式、去重与并列策略见 [规则说明](references/rules.md)。所有候选都有去向，不丢记录、不补造内容；未识别到研究问题或标准时按 `P0` 全部保守置为 `pending`，不臆测排除。
 
 **可解释与可复核**　每条保留项都带 `score_components`（相关性 45、证据 15、标准契合 15、元数据 10、来源质量 5、类型适配 5、标注一致性 5）、`coverage`、`matched_terms`、带规则码的 `reasons` 和精确回查的 `evidence` 引文（`record_id`、`field`、`start`、`end`、`quote`）。待定、冲突、缺失元数据进入 `pending` 与 `handoff`，不混入排序；同一试验注册号的不同报告只在 `linked_reports` 关联，不误合并。
 
@@ -32,7 +32,7 @@ python3 -B scripts/screen.py verify assets/demo_case.json /tmp/ss-demo/result.js
 | 标题关键词基线 | 0.4615 | 0.3077 | 0.3478 | 0.2500 | 0.3333 | 0.00 | 0.00 |
 | 本 Skill | 1.0000 | 1.0000 | 1.0000 | 0.7500 | 1.0000 | 1.00 | 1.00 |
 
-样例中 26 条输入含 3 条重复/版本导出，合并为 23 条独立记录；保留 12 条（8 `core`、2 `method`、2 `background`），待人工复核 4 条（缺摘要 `P1`、缺年份 `P2`、标注冲突 `P6`），排除 7 条（人群/动物/方案/社论等排除条件 `EX1`、超时间范围 `EX2`、主题不符 `EX3`），1 条冲突意见升级待定，2 条同注册号报告关联不合并。排序前 6 为 `P01`、`D1-PUB`、`R2`、`R1`、`P04`、`P02`。完整仓库中运行 `python -B -m unittest discover -s tests -p test_search_screening_skill.py -v` 可复跑 22 项回归测试，覆盖示例端到端、去重与版本、标注冲突、契约别名与缺口、空输入、畸形记录、中文输入、全标题模式、篡改检测、确定性、CLI 退出码与文件卫生。
+样例中 26 条输入含 3 条重复/版本导出，合并为 23 条独立记录；保留 12 条（8 `core`、2 `method`、2 `background`），待人工复核 4 条（缺摘要 `P1`、缺年份 `P2`、标注冲突 `P6`），排除 7 条（人群/动物/方案/社论等排除条件 `EX1`、超时间范围 `EX2`、主题不符 `EX3`），1 条冲突意见升级待定，2 条同注册号报告关联不合并。排序前 6 为 `P01`、`D1-PUB`、`R2`、`R1`、`P04`、`P02`。完整仓库中运行 `python -B -m unittest discover -s tests -p test_search_screening_skill.py -v` 可复跑 29 项回归测试，覆盖示例端到端、去重与版本、标注冲突、契约别名与缺口、空输入、畸形记录、中文输入、全标题模式、篡改检测、确定性、CLI 退出码与文件卫生，以及 OpenAlex 风格字段与查询容器、缩写/全称匹配、摘要近似去重、无标准时的 P0 保守行为、`task.md`/`--task-md` 解析、错误输入结果与辅助字段校验。
 
 阈值（如主题覆盖 0.24 / 0.58）与词项规则是启发式，仅在自造样例上校准；样例中的“标注”只是输入 fixture，不是官方答案。真实论文的科学质量、受控词表同义关系和最终取舍仍需人工判断；词法匹配不做语义同义词扩展，中文不做分词而依赖连续汉字二元组，全部候选缺摘要时启用标题模式并压低置信度。没有使用官方固定案例或预写正式答案，也没有据此推断相对平台基础 Agent 的收益。
 

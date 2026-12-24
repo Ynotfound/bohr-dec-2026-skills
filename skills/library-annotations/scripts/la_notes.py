@@ -46,51 +46,6 @@ def classify_category(text):
     return 'other'
 
 
-CATEGORY_ALIASES = {
-    'question': 'question', 'issue': 'question', 'open_question': 'question', '疑问': 'question', '待确认': 'question', '问题': 'question',
-    'caveat': 'caveat', 'limitation': 'caveat', 'risk': 'caveat', '局限': 'caveat', '注意事项': 'caveat', '注意': 'caveat',
-    'method': 'method', 'protocol': 'method', '方法': 'method', '步骤': 'method',
-    'reusable': 'reusable', 'definition': 'reusable', 'reuse': 'reusable', '可复用': 'reusable', '复用': 'reusable', '定义': 'reusable',
-    'finding': 'finding', 'result': 'finding', 'conclusion': 'finding', '结论': 'finding', '发现': 'finding', '结果': 'finding',
-    'other': 'other', 'general': 'other', 'misc': 'other', '其他': 'other',
-}
-
-
-def normalize_category_value(raw, fallback_text=''):
-    s = clean_ws(str(raw or '')).lower()
-    if not s:
-        return classify_category(fallback_text)
-    if s in CATEGORY_ALIASES:
-        return CATEGORY_ALIASES[s]
-    for k, target in CATEGORY_ALIASES.items():
-        if k in s:
-            return target
-    return s.replace(' ', '_')
-
-
-def doc_meta_fields(doc):
-    if not isinstance(doc, dict):
-        return {'doc_year': None, 'doc_authors': [], 'doc_title': None}
-    meta = doc.get('meta') or {}
-    year = meta.get('year')
-    y = None
-    if year is not None:
-        m = re.search(r'(19|20)\d{2}', str(year))
-        if m:
-            y = int(m.group(0))
-    if y is None:
-        for key in ('date', 'published', 'created'):
-            v = meta.get(key)
-            if v:
-                m = re.search(r'(19|20)\d{2}', str(v))
-                if m:
-                    y = int(m.group(0))
-                    break
-    authors = split_tags(meta.get('author') or meta.get('authors') or meta.get('creator'))
-    title = meta.get('title')
-    return {'doc_year': y, 'doc_authors': authors, 'doc_title': str(title) if title else None}
-
-
 def build_notes(anns, docs, doc_groups, entity_lex, rules=None):
     by_id = {d['id']: d for d in docs}
     notes = []
@@ -101,7 +56,7 @@ def build_notes(anns, docs, doc_groups, entity_lex, rules=None):
         anchor = ann.get('anchor') or {}
         comment = ann.get('comment') or ''
         quote = anchor.get('resolved_quote') or ann.get('quote_raw') or ''
-        category = normalize_category_value(ann.get('declared_category'), comment if comment else quote)
+        category = classify_category(comment if comment else quote)
         if comment:
             claim = truncate(comment, 300)
             claim_source = 'comment'
@@ -113,8 +68,6 @@ def build_notes(anns, docs, doc_groups, entity_lex, rules=None):
             claim_source = 'none'
         ent_text = ' '.join([comment, quote])
         entities = find_entities(ent_text, entity_lex, ann.get('declared_entities'))
-        ann['entities'] = entities
-        dm = doc_meta_fields(by_id.get(ann.get('doc_id')))
         if anchor.get('verified'):
             ev_status = 'verified'
         elif anchor.get('match_mode') == 'page_level':
@@ -127,8 +80,7 @@ def build_notes(anns, docs, doc_groups, entity_lex, rules=None):
         notes.append({
             'id': nid, 'annotation_id': ann.get('id'), 'annotation_ids': [ann.get('id')] if ann.get('id') else [], 'logical_id': None,
             'doc_id': ann.get('doc_id'), 'doc_group': doc_groups.get(ann.get('doc_id')), 'category': category,
-            'claim': claim, 'claim_source': claim_source, 'comment': comment, 'evidence_quote': quote, 'evidence_status': ev_status,
-            'doc_year': dm['doc_year'], 'doc_authors': dm['doc_authors'], 'doc_title': dm['doc_title'],
+            'claim': claim, 'claim_source': claim_source, 'evidence_quote': quote, 'evidence_status': ev_status,
             'evidence_anchor': {'page': anchor.get('page'), 'char_start': anchor.get('char_start'), 'char_end': anchor.get('char_end'), 'anchor_sha256': anchor.get('anchor_sha256'), 'match_mode': anchor.get('match_mode')},
             'page': anchor.get('page'), 'tags': list(ann.get('tags') or []), 'entities': entities,
             'annotation_type': ann.get('type'), 'color_name': ann.get('color_name'), 'color_meaning': ann.get('meaning'),
@@ -138,7 +90,7 @@ def build_notes(anns, docs, doc_groups, entity_lex, rules=None):
     return notes
 
 
-def parse_provided_notes(case, docs, doc_preps, entity_lex, start_seq=0, annotations=None):
+def parse_provided_notes(case, docs, doc_preps, entity_lex, start_seq=0):
     raw = None
     for key in ['structured_notes', 'provided_notes', 'notes', 'reading_notes']:
         v = pick(case, [key])
@@ -146,7 +98,6 @@ def parse_provided_notes(case, docs, doc_preps, entity_lex, start_seq=0, annotat
             raw = v
             break
     lookup = build_doc_lookup(docs)
-    ann_by_id = {a['id']: a for a in (annotations or [])}
     doc_by_id = {d['id']: d for d in docs}
     notes = []
     conflicts = []
@@ -164,26 +115,19 @@ def parse_provided_notes(case, docs, doc_preps, entity_lex, start_seq=0, annotat
         ev = html.unescape(str(ev)).strip() if ev is not None else None
         if ev == '':
             ev = None
-        doc_ref = pick(it, ['doc', 'document', 'doc_id', 'file', 'file_id', 'source_document', 'doc_title', 'document_title'])
+        doc_ref = pick(it, ['doc', 'document', 'doc_id', 'file', 'file_id', 'source_document'])
         doc_id = None
         if doc_ref is not None:
             doc_id, dstat = resolve_doc_ref(docs, lookup, doc_ref)
             if doc_id is None:
                 conflicts.append({'code': 'provided_note_unknown_doc', 'note_id': nid, 'detail': 'provided note references an unknown document', 'doc_ref': str(doc_ref)})
         annot_ids = [str(x) for x in as_list(pick(it, ['annotation_id', 'annotations', 'annotation_ids', 'from_annotation']))]
-        if doc_id is None and annot_ids:
-            for aid in annot_ids:
-                an = ann_by_id.get(aid)
-                if an is not None and an.get('doc_id'):
-                    doc_id = an.get('doc_id')
-                    break
-        cat_raw = pick(it, ['category', 'type', 'kind', 'note_category'])
-        category = normalize_category_value(cat_raw, claim)
+        cat_raw = pick(it, ['category', 'type', 'kind'])
+        category = str(cat_raw).strip().lower() if cat_raw else classify_category(claim)
         tags = split_tags(pick(it, ['tags', 'labels', 'keywords']))
         declared = split_tags(pick(it, ['entities', 'entity', 'terms']))
         anchor = None
         ev_status = 'missing'
-        inferred_doc = False
         if ev and doc_id:
             prep = doc_preps.get(doc_id)
             miniann = {'id': nid, 'doc_id': doc_id, 'quote_raw': ev, 'page_claim': pick(it, ['page', 'page_number']), 'page_basis': 'declared', 'bbox': None, 'offset_claim': None, 'flags': []}
@@ -198,38 +142,16 @@ def parse_provided_notes(case, docs, doc_preps, entity_lex, start_seq=0, annotat
                 conflicts.append({'code': 'note_evidence_not_found', 'note_id': nid, 'doc_id': doc_id, 'detail': 'provided note evidence quote could not be anchored in the source document', 'evidence_quote': ev, 'anchor_mode': anchor.get('match_mode'), 'best_similarity': anchor.get('similarity', anchor.get('confidence'))})
         elif not ev:
             conflicts.append({'code': 'note_without_evidence', 'note_id': nid, 'detail': 'provided note has no evidence quote', 'severity': 'warning'})
-        if ev and doc_id is None and doc_ref is None:
-            best = None
-            for d in docs:
-                prep = doc_preps.get(d['id'])
-                if not prep:
-                    continue
-                miniann = {'id': nid, 'doc_id': d['id'], 'quote_raw': ev, 'page_claim': pick(it, ['page', 'page_number']), 'page_basis': 'declared', 'bbox': None, 'offset_claim': None, 'flags': []}
-                r = resolve_anchor(miniann, prep, {})
-                a = r['anchor']
-                if a.get('verified') and (best is None or a.get('confidence', 0.0) > best[0]):
-                    best = (a.get('confidence', 0.0), d['id'], a)
-            if best is not None:
-                doc_id = best[1]
-                anchor = best[2]
-                ev_status = 'verified'
-                inferred_doc = True
         if not claim and ev:
             claim = truncate(ev, 300)
-        if ev_status == 'missing':
-            ev_status = 'not_found'
         entities = find_entities(' '.join([claim, ev or '', ' '.join(tags)]), entity_lex, declared)
-        dm = doc_meta_fields(doc_by_id.get(doc_id))
         flags = ['provided_note']
-        if inferred_doc:
-            flags.append('doc_inferred')
         if ev_status != 'verified':
             flags.append('evidence_unverified')
         notes.append({
             'id': nid, 'annotation_id': annot_ids[0] if annot_ids else None, 'annotation_ids': annot_ids, 'logical_id': None,
-            'doc_id': doc_id, 'doc_group': None, 'category': category, 'claim': claim, 'claim_source': 'provided', 'comment': claim,
+            'doc_id': doc_id, 'doc_group': None, 'category': category, 'claim': claim, 'claim_source': 'provided',
             'evidence_quote': ev, 'evidence_status': ev_status,
-            'doc_year': dm['doc_year'], 'doc_authors': dm['doc_authors'], 'doc_title': dm['doc_title'],
             'evidence_anchor': {'page': anchor.get('page') if anchor else None, 'char_start': anchor.get('char_start') if anchor else None, 'char_end': anchor.get('char_end') if anchor else None, 'anchor_sha256': anchor.get('anchor_sha256') if anchor else None, 'match_mode': anchor.get('match_mode') if anchor else None},
             'page': anchor.get('page') if anchor else pick(it, ['page', 'page_number']), 'tags': tags, 'entities': entities,
             'annotation_type': 'provided_note', 'color_name': None, 'color_meaning': None,
@@ -316,17 +238,7 @@ def merge_versions(anns, docs, version_info, rules=None):
         gorder += 1
         vdocs = list(grp.get('versions') or [])
         vrank = {d: k for k, d in enumerate(vdocs)}
-        dups = {}
-        for dd in grp.get('duplicates') or []:
-            dd_id = dd.get('doc_id') if isinstance(dd, dict) else dd
-            dd_of = dd.get('duplicate_of') if isinstance(dd, dict) else None
-            if dd_id:
-                dups[dd_id] = dd_of
-        for dd_id, dd_of in dups.items():
-            base_r = vrank.get(dd_of, vrank.get(grp.get('canonical_doc'), 0))
-            vrank.setdefault(dd_id, base_r + 0.5)
         canon = grp.get('canonical_doc')
-        primary = set(vdocs)
         members = []
         for ann in anns:
             if ann.get('doc_id') not in vrank:
@@ -367,26 +279,20 @@ def merge_versions(anns, docs, version_info, rules=None):
         for ann in members:
             comps.setdefault(find(ann['id']), []).append(ann)
 
-        def mem_key(a):
-            did_a = a.get('doc_id')
-            rk = 0 if did_a == canon else (1 if did_a in primary else 2)
-            return (rk, vrank.get(did_a, 99), a.get('index', 0), a['id'])
-
         def comp_key(pair):
             root, ms = pair
-            first = sorted(ms, key=mem_key)[0]
-            return mem_key(first)
+            first = ms[0]
+            return (vrank.get(first.get('doc_id'), 99), first.get('index', 0), first['id'])
 
         ordered = sorted(comps.items(), key=comp_key)
         lseq = 0
         for root, ms in ordered:
-            ms_sorted = sorted(ms, key=mem_key)
+            ms_sorted = sorted(ms, key=lambda a: (vrank.get(a.get('doc_id'), 99), a.get('index', 0), a['id']))
             if len(ms_sorted) >= 2:
                 lseq += 1
                 lid = 'LA-%02d-%03d' % (gorder, lseq)
                 canon_members = [a for a in ms_sorted if a.get('doc_id') == canon]
-                primary_ms = [a for a in ms_sorted if a.get('doc_id') in primary]
-                canon_ann = canon_members[0] if canon_members else (primary_ms[-1] if primary_ms else ms_sorted[0])
+                canon_ann = canon_members[0] if canon_members else ms_sorted[-1]
                 base_norm = info[canon_ann['id']]['norm']
                 m_list = []
                 for a in ms_sorted:
@@ -399,14 +305,9 @@ def merge_versions(anns, docs, version_info, rules=None):
                 a = ms_sorted[0]
                 if canon and a.get('doc_id') != canon:
                     fl = flags_map.setdefault(a['id'], [])
-                    did_a = a.get('doc_id')
-                    if did_a in dups:
-                        if 'duplicate_doc_annotation' not in fl:
-                            fl.append('duplicate_doc_annotation')
-                    else:
-                        if 'only_in_version' not in fl:
-                            fl.append('only_in_version')
-                        version_specific.append({'annotation_id': a['id'], 'doc_id': did_a, 'doc_group': gid, 'canonical_doc': canon, 'detail': 'no matching annotation in other versions; retained on its own version'})
+                    if 'only_in_version' not in fl:
+                        fl.append('only_in_version')
+                    version_specific.append({'annotation_id': a['id'], 'doc_id': a.get('doc_id'), 'doc_group': gid, 'canonical_doc': canon, 'detail': 'no matching annotation in other versions; retained on its own version'})
     return {'merged': merged, 'conflicts': conflicts, 'version_specific': version_specific, 'logical_map': logical_map, 'flags_map': flags_map}
 
 

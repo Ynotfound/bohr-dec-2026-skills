@@ -4,7 +4,7 @@ import re
 
 from la_common import (as_list, clean_ws, norm_key, round6, sha256_text,
                        tokenize_query, tokens, truncate)
-from la_extract import norm_type, normalize_date
+from la_extract import norm_type
 
 
 def norm_type_name(v):
@@ -13,7 +13,7 @@ def norm_type_name(v):
         return str(r[0])
     return str(r)
 
-INDEX_FIELDS = [('claim', 2.0), ('evidence', 1.0), ('tags', 3.0), ('entities', 2.5), ('doc_title', 1.5), ('category', 1.0), ('author', 1.5), ('doc_year', 0.5)]
+INDEX_FIELDS = [('claim', 2.0), ('evidence', 1.0), ('tags', 3.0), ('entities', 2.5), ('doc_title', 1.5), ('category', 1.0)]
 CATEGORY_SYNONYMS = {
     'question': 'question', 'issue': 'question', 'open_question': 'question', '疑问': 'question', '待确认': 'question', '问题': 'question',
     'caveat': 'caveat', 'limitation': 'caveat', 'risk': 'caveat', '局限': 'caveat', '注意事项': 'caveat', '注意': 'caveat',
@@ -35,8 +35,8 @@ INTENT_KINDS = {
 TEXT_INTENTS = [
     ('artifacts', ('产物', '归档', '清单', 'artifact', 'artifacts', 'manifest', 'checksum', 'checksums')),
     ('index', ('索引', '词表', 'index', 'vocabulary', 'postings')),
-    ('colors', ('颜色', '色标', '图例', 'color legend', 'colors', 'colour', 'color meaning', '哪些颜色', '颜色代表', '颜色含义')),
-    ('types', ('批注类型', '标注类型', 'annotation type', 'annotation types', 'type taxonomy', '标记类型', '高亮类型', '类型分布')),
+    ('colors', ('颜色', '色标', '图例', 'color legend', 'colors', 'colour', 'color meaning')),
+    ('types', ('批注类型', '标注类型', 'annotation type', 'annotation types', 'type taxonomy')),
     ('versions', ('版本', '重复', '副本', '取代', '替换', 'version', 'versions', 'duplicate', 'duplicates', 'copy', 'copies', 'supersede', 'supersedes', 'replaces')),
     ('permissions', ('权限', '保密', '机密', '受限', '访问', 'confidential', 'restricted', 'permission', 'permissions', 'access')),
     ('recovery', ('恢复', '中断', '未完成', '续跑', 'recover', 'recovery', 'resume', 'interrupted', 'pending')),
@@ -70,10 +70,8 @@ def build_index(notes, docs):
             'evidence': tokens(note.get('evidence_quote') or ''),
             'tags': tokens(' '.join(note.get('tags') or [])),
             'entities': tokens(' '.join(note.get('entities') or [])),
-            'doc_title': tokens(str(dv.get('title') or (dv.get('meta') or {}).get('title') or dv.get('name') or '').replace('_', ' ').replace('-', ' ')),
+            'doc_title': tokens(str(dv.get('title') or dv.get('name') or '').replace('_', ' ').replace('-', ' ')),
             'category': tokens(note.get('category') or ''),
-            'author': tokens(' '.join(str(x) for x in ([note.get('author') or ''] + list(note.get('doc_authors') or [])))),
-            'doc_year': tokens(str(note.get('doc_year') or '')),
         }
         tf = {}
         for fname, weight in INDEX_FIELDS:
@@ -154,20 +152,17 @@ def filter_lists(filters):
                     vals.append(v)
         return [str(x).strip() for x in vals if str(x).strip()]
 
-    out = {'tags': [], 'entities': [], 'types': [], 'docs': [], 'categories': [], 'colors': [], 'authors': [], 'years': [], 'dates': [], 'date_from': None, 'date_to': None, 'page': None, 'page_from': None, 'page_to': None, 'doc_group': None, 'sort': 'score', 'order': 'desc', 'active': []}
+    out = {'tags': [], 'entities': [], 'types': [], 'docs': [], 'categories': [], 'colors': [], 'date_from': None, 'date_to': None, 'page': None, 'doc_group': None, 'active': []}
     out['tags'] = _uniq([x.casefold() for x in collect(['tags', 'tag'])])
     out['entities'] = _uniq([x.casefold() for x in collect(['entities', 'entity'])])
     out['types'] = _uniq([norm_type_name(x) for x in collect(['annotation_type', 'type', 'types', 'annotation_types'])])
     out['docs'] = _uniq([x.casefold() for x in collect(['doc', 'doc_id', 'docs', 'document', 'documents', 'file']) ])
     out['categories'] = _uniq([norm_category_filter(x) for x in collect(['category', 'categories'])])
     out['colors'] = _uniq([x.casefold() for x in collect(['color', 'colors', 'color_name'])])
-    out['authors'] = _uniq([x.casefold() for x in collect(['author', 'authors', 'by'])])
-    out['years'] = _uniq([str(x) for x in collect(['year', 'years'])])
-    out['dates'] = _uniq([normalize_date(x) for x in collect(['date', 'dates']) if normalize_date(x)])
     dfrom = collect(['date_from', 'after', 'since'])
     dto = collect(['date_to', 'before', 'until'])
-    out['date_from'] = normalize_date(dfrom[0]) if dfrom else None
-    out['date_to'] = normalize_date(dto[0]) if dto else None
+    out['date_from'] = dfrom[0] if dfrom else None
+    out['date_to'] = dto[0] if dto else None
     grp = collect(['doc_group', 'group', 'group_id'])
     out['doc_group'] = grp[0] if grp else None
     pg = collect(['page'])
@@ -176,33 +171,10 @@ def filter_lists(filters):
             out['page'] = int(pg[0])
         except Exception:
             out['page'] = -1
-    plo = collect(['page_from', 'page_min'])
-    phi = collect(['page_to', 'page_max'])
-    if plo or phi:
-        try:
-            out['page_from'] = int(plo[0]) if plo else None
-            out['page_to'] = int(phi[0]) if phi else None
-            out['page'] = None
-        except Exception:
-            out['page_from'], out['page_to'] = -1, -1
-    sort = collect(['sort', 'sort_by', 'order_by'])
-    if sort:
-        sv = sort[0].casefold()
-        alias = {'date': 'date', 'time': 'date', 'chronological': 'date', 'page': 'page', 'doc': 'doc', 'doc_id': 'doc', 'document': 'doc', 'category': 'category', 'author': 'author', 'score': 'score', 'relevance': 'score', 'rank': 'score'}
-        out['sort'] = alias.get(sv, 'score')
-    order = collect(['order', 'direction'])
-    if order:
-        ov = order[0].casefold()
-        if ov in ('asc', 'ascending', 'oldest', 'earliest', '升序'):
-            out['order'] = 'asc'
-        elif ov in ('desc', 'descending', 'newest', 'latest', '降序'):
-            out['order'] = 'desc'
-    if out['sort'] != 'score' and not order:
-        out['order'] = 'asc'
-    for k in ['tags', 'entities', 'types', 'docs', 'categories', 'colors', 'authors', 'years', 'dates']:
+    for k in ['tags', 'entities', 'types', 'docs', 'categories', 'colors']:
         if out[k]:
             out['active'].append(k)
-    for k in ['date_from', 'date_to', 'page', 'page_from', 'page_to', 'doc_group']:
+    for k in ['date_from', 'date_to', 'page', 'doc_group']:
         if out[k] not in (None, '', []):
             out['active'].append(k)
     return out
@@ -216,18 +188,7 @@ def filter_check(note, fl):
             failed.append('tags')
     if fl.get('entities'):
         have = {str(e).casefold() for e in note.get('entities') or []}
-        amap = fl.get('_alias_map') or {}
-        ok_all = True
-        for fe in fl['entities']:
-            targets = {fe}
-            for a, canon in amap.items():
-                if str(canon).casefold() == fe or a == fe:
-                    targets.add(a)
-                    targets.add(str(canon).casefold())
-            if not (targets & have):
-                ok_all = False
-                break
-        if not ok_all:
+        if not set(fl['entities']).issubset(have):
             failed.append('entities')
     if fl.get('types'):
         if norm_type_name(note.get('annotation_type') or '') not in fl['types']:
@@ -244,22 +205,6 @@ def filter_check(note, fl):
         cn = str(note.get('color_name') or '').casefold()
         if cn not in fl['colors']:
             failed.append('colors')
-    if fl.get('authors'):
-        have_a = []
-        for x in [note.get('author')] + list(note.get('doc_authors') or []):
-            if x:
-                have_a.append(str(x).casefold())
-        if not any(any(fa in ha for ha in have_a) for fa in fl['authors']):
-            failed.append('authors')
-    if fl.get('years'):
-        y = note.get('doc_year')
-        ys = str(y) if y is not None else str(note.get('date') or '')[:4]
-        if ys not in fl['years']:
-            failed.append('years')
-    if fl.get('dates'):
-        nd = normalize_date(note.get('date') or '')
-        if nd not in fl['dates'] and 'date' not in failed:
-            failed.append('date')
     if fl.get('date_from') or fl.get('date_to'):
         d = str(note.get('date') or '')
         ok = bool(d)
@@ -275,57 +220,26 @@ def filter_check(note, fl):
                 failed.append('page')
         except Exception:
             failed.append('page')
-    if fl.get('page_from') is not None or fl.get('page_to') is not None:
-        try:
-            pv = int(note.get('page'))
-            bad_p = False
-            if fl.get('page_from') is not None and pv < int(fl['page_from']):
-                bad_p = True
-            if fl.get('page_to') is not None and pv > int(fl['page_to']):
-                bad_p = True
-            if bad_p and 'page' not in failed:
-                failed.append('page')
-        except Exception:
-            if 'page' not in failed:
-                failed.append('page')
     if fl.get('doc_group'):
         if str(note.get('doc_group') or '') != str(fl['doc_group']):
             failed.append('doc_group')
     return failed
 
 
-SEARCH_MARKERS = ('哪些批注提到', '哪些笔记提到', '批注提到', '批注中提到', '批注提及', '笔记提到', '笔记提及', 'notes about', 'annotations about', 'annotation about', 'notes mentioning', 'annotations mentioning', 'which notes mention', 'which annotations mention', 'find notes', 'find annotations', 'search for', 'search notes', 'search annotations')
-# Weak cues such as mention/提到/关于/about never override a structured intent on
-# their own; when no structured cue exists the fallback is already a search.
-WEAK_SEARCH_CUES = ('mentions', 'mention', '提到', '提及', '关于', 'about')
-
-
-def detect_intent_detail(query_obj, fl):
+def detect_intent(query_obj, fl):
     kind = str(query_obj.get('kind') or query_obj.get('intent') or query_obj.get('type') or '').strip().casefold()
-    text = query_text(query_obj)
-    low = text.casefold()
     if kind:
         if kind in INTENT_KINDS:
-            return INTENT_KINDS[kind], 'explicit', []
-        return 'search', 'explicit_default', []
-    if fl.get('active'):
-        return 'search', 'filters', []
-    cands = []
-    for intent, cues in TEXT_INTENTS:
-        for cue in cues:
-            if cue in low:
-                if intent not in cands:
-                    cands.append(intent)
-                break
-    if not cands:
-        return 'search', 'default', []
-    if any(m in low for m in SEARCH_MARKERS):
-        return 'search', 'search_marker', cands
-    return cands[0], 'text_cues', cands[1:]
-
-
-def detect_intent(query_obj, fl):
-    return detect_intent_detail(query_obj, fl)[0]
+            return INTENT_KINDS[kind]
+        return 'search'
+    text = str(query_obj.get('text') or query_obj.get('query') or query_obj.get('question') or '')
+    low = text.casefold()
+    if not fl.get('active'):
+        for intent, cues in TEXT_INTENTS:
+            for cue in cues:
+                if cue in low:
+                    return intent
+    return 'search'
 
 
 def query_text(query_obj):
@@ -494,13 +408,9 @@ def run_search(index, notes, docs, qtext, fl, entity_lex, limit):
         if inferred and note.get('category') in inferred:
             scores[nid] = scores.get(nid, 0.0) + 0.5
     relaxed = []
-    if not terms and not inferred and fl.get('active'):
-        for note in notes:
-            relaxed.append((0.0, note['id']))
-    else:
-        for nid, s in scores.items():
-            if nid in notes_by_id and s > 0:
-                relaxed.append((round6(s), nid))
+    for nid, s in scores.items():
+        if nid in notes_by_id and s > 0:
+            relaxed.append((round6(s), nid))
     relaxed.sort(key=lambda x: (-x[0], x[1]))
     passed = []
     fail_counts = {}
@@ -522,28 +432,7 @@ def run_search(index, notes, docs, qtext, fl, entity_lex, limit):
             order.append(key)
         else:
             g['members'].append(note)
-    sort_mode = fl.get('sort') or 'score'
-    sort_order = fl.get('order') or ('asc' if sort_mode != 'score' else 'desc')
-    if sort_mode == 'score' and sort_order == 'asc':
-        ordered = sorted([groups[k] for k in order], key=lambda g: (g['score'], g['note']['id']))
-    else:
-        ordered = sorted([groups[k] for k in order], key=lambda g: (-g['score'], g['note']['id']))
-    if sort_mode in ('date', 'page', 'doc', 'category', 'author'):
-        def _mode_val(g):
-            note = g['note']
-            if sort_mode == 'date':
-                return (str(note.get('date') or ''),)
-            if sort_mode == 'page':
-                try:
-                    return (int(note.get('page')),)
-                except Exception:
-                    return (10 ** 9,)
-            if sort_mode == 'doc':
-                return (str(note.get('doc_id') or ''),)
-            if sort_mode == 'author':
-                return (str(note.get('author') or ' '.join(note.get('doc_authors') or [])),)
-            return (str(note.get('category') or ''),)
-        ordered = sorted(ordered, key=_mode_val, reverse=(sort_order == 'desc'))
+    ordered = sorted([groups[k] for k in order], key=lambda g: (-g['score'], g['note']['id']))
     hits = []
     for g in ordered[:limit]:
         note = g['note']
@@ -561,18 +450,17 @@ def run_search(index, notes, docs, qtext, fl, entity_lex, limit):
             'claim': note.get('claim'), 'evidence_quote': note.get('evidence_quote'), 'evidence_status': note.get('evidence_status'),
             'page': note.get('page'), 'tags': note.get('tags') or [], 'entities': note.get('entities') or [],
             'annotation_type': note.get('annotation_type'), 'color_name': note.get('color_name'),
-            'author': note.get('author'), 'date': note.get('date'), 'doc_year': note.get('doc_year'), 'doc_authors': note.get('doc_authors') or [],
         })
     recall_notes = []
     oov = [t for t in terms if t not in postings]
     for t in oov:
         recall_notes.append('term_not_in_vocabulary: ' + t)
-    if not terms and not inferred and not fl.get('active'):
+    if not terms and not inferred:
         recall_notes.append('empty_query_terms')
     if len(terms) == 1 and not inferred:
         recall_notes.append('single_term_query_low_precision')
-    suggestions = {'did_you_mean': suggest_terms(oov or terms, postings.keys()), 'too_strict_filters': [], 'relaxed_match_count': len(relaxed), 'relaxed_top': [{'note_id': nid, 'score': s} for s, nid in relaxed[:limit]]}
-    result = {'terms': terms, 'matched_entities': matched_entities, 'inferred_categories': inferred, 'sort': {'by': sort_mode, 'order': sort_order}}
+    suggestions = {'did_you_mean': suggest_terms(oov or terms, postings.keys()), 'too_strict_filters': [], 'relaxed_match_count': len(relaxed)}
+    result = {'terms': terms, 'matched_entities': matched_entities, 'inferred_categories': inferred}
     if hits:
         top = ', '.join([h['annotation_id'] or h['note_id'] for h in hits[:3]])
         answer = 'Matched %d candidate note(s), returned %d grouped hit(s); top: %s.' % (len(passed), len(hits), top)
@@ -590,42 +478,28 @@ def answer_query(index, notes, docs, query_obj, entity_lex=None, structured=None
     qid = str(query_obj.get('id') or query_obj.get('query_id') or '')
     nested = query_obj.get('filters') if isinstance(query_obj.get('filters'), dict) else {}
     top = {}
-    for k in ['tags', 'tag', 'entities', 'entity', 'annotation_type', 'types', 'type', 'doc', 'doc_id', 'docs', 'category', 'categories', 'color', 'colors', 'author', 'authors', 'year', 'years', 'date', 'dates', 'date_from', 'date_to', 'after', 'before', 'since', 'until', 'page', 'page_from', 'page_to', 'page_min', 'page_max', 'doc_group', 'group', 'sort', 'sort_by', 'order', 'order_by', 'direction']:
+    for k in ['tags', 'tag', 'entities', 'entity', 'annotation_type', 'types', 'type', 'doc', 'doc_id', 'docs', 'category', 'categories', 'color', 'colors', 'date_from', 'date_to', 'page', 'doc_group', 'group']:
         if k in query_obj:
             top[k] = query_obj[k]
     merged = dict(nested)
     for k, v in top.items():
         merged.setdefault(k, v)
     fl = filter_lists(merged)
-    fl['_alias_map'] = entity_alias_map(entity_lex)
     qtext = query_text(query_obj)
-    intent, intent_source, alt_intents = detect_intent_detail(query_obj, fl)
+    intent = detect_intent(query_obj, fl)
     try:
         limit = int(query_obj.get('limit') or query_obj.get('top_k') or merged.get('limit') or merged.get('top_k') or 10)
     except Exception:
         limit = 10
     limit = max(1, min(50, limit))
-    fl_pub = {k: fl[k] for k in ['tags', 'entities', 'types', 'docs', 'categories', 'colors', 'authors', 'years', 'dates', 'date_from', 'date_to', 'page', 'page_from', 'page_to', 'doc_group'] if fl[k] not in (None, '', [])}
-    if fl.get('sort') != 'score' or fl.get('order') != 'desc':
-        fl_pub['sort'] = fl.get('sort')
-        fl_pub['order'] = fl.get('order')
-    out = {'query_id': qid, 'query': qtext, 'intent': intent, 'intent_source': intent_source, 'alternate_intents': alt_intents, 'limit': limit, 'filters': fl_pub}
+    fl_pub = {k: fl[k] for k in ['tags', 'entities', 'types', 'docs', 'categories', 'colors', 'date_from', 'date_to', 'page', 'doc_group'] if fl[k] not in (None, '', [])}
+    out = {'query_id': qid, 'query': qtext, 'intent': intent, 'limit': limit, 'filters': fl_pub}
     if intent == 'search':
         r = run_search(index, notes, docs, qtext, fl, entity_lex, limit)
-        if r.get('status') == 'not_found' and alt_intents and isinstance(r.get('suggestions'), dict):
-            r['suggestions']['intent_alternatives'] = list(alt_intents)
         out.update(r)
         return out
     sec = (structured or {}).get(intent)
     if not sec or not isinstance(sec, dict):
-        if qtext and intent_source == 'text_cues' and index and notes:
-            r = run_search(index, notes, docs, qtext, fl, entity_lex, limit)
-            r['recall_notes'] = ['structured_section_missing_fallback_search'] + list(r.get('recall_notes') or [])
-            out.update(r)
-            out['intent'] = 'search'
-            out['intent_source'] = 'fallback_search'
-            out['alternate_intents'] = list(alt_intents) + [intent]
-            return out
         out.update({'status': 'not_found', 'answer': None, 'hits': [], 'items': [], 'explanation': 'no structured section is available for intent ' + intent, 'suggestions': None, 'recall_notes': ['structured_section_missing']})
         return out
     items = sec.get('items')

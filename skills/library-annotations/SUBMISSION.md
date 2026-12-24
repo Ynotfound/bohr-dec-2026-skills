@@ -19,29 +19,28 @@ python -B scripts/library_annotations.py demo --out /tmp/la_demo
 python -B scripts/library_annotations.py verify /tmp/la_demo/result.json --case assets/demo_case.json --rerun
 ```
 
-正式案例把输入挂到 `/input/case.json`，材料捆绑清单在 `/input/environment/resources.yaml`，结果写到 `/app/output`（安装目录为 `/skills/weekly-skill`）。零参数默认命令即可完成读取与落盘：
+正式案例把输入挂到 `/input/case.json`，结果写到 `/app/output`（安装目录为 `/skills/weekly-skill`）：
 
 ```sh
-python3 -B /skills/weekly-skill/scripts/library_annotations.py
 python3 -B /skills/weekly-skill/scripts/library_annotations.py inspect /input/case.json --json
 python3 -B /skills/weekly-skill/scripts/library_annotations.py run /input/case.json --out /app/output
 python3 -B /skills/weekly-skill/scripts/library_annotations.py verify /app/output/result.json --case /input/case.json --rerun
 ```
 
-零参数等价于 `run /input/case.json --out /app/output`（直接传案例路径也按 `run` 处理）；写出 `result.json`（保留原 `case_id` 与全部 `output_contract` 字段及类型）以及人读摘要 `report.md`、`index.json`、`manifest.json`、`checksums.sha256`；`report.md` 汇总状态、摘要计数、文档表、批注表（页/字符区间/匹配方式/引文）、笔记表、关联、问答、操作、恢复、冲突、不确定项、跳过项与产物哈希，并列入 `manifest.json` 与 `checksums.sha256`。退出码 0 表示自查通过，1 表示自查失败或管线内部异常，2 表示输入错误并给出可读诊断；任何异常都仍写出合法、诚实的回退 `result.json`（`status=failed`，`case_load_error` 或 `internal_error_fallback`），单阶段异常只降级该阶段（`section_failed`），不输出 traceback。
+`run` 写出 `result.json` 以及 `index.json`、`manifest.json`、`checksums.sha256`，退出码 0 表示自查通过，1 表示自查失败或管线异常，2 表示输入错误并给出可读诊断；输入无法加载或管线异常时仍写出诚实回退 `result.json`（`status=failed`，记 `case_load_error`/`internal_error_fallback`，自查标 `fallback`）。
 
 **关键流程**
 
-1. 清点真实文档内容、分页、块与列、哈希、权限与版本说明；支持内联文本、Markdown/HTML、`.docx`/`.xlsx`/`.pptx`（标准库解包 Office XML）、`.pdf`（优先借用运行环境已装的 pypdf/PyPDF2/pdfplumber/PyMuPDF/pdfminer/pdftotext 按页抽取并输出 `--- page N ---` 分页标记，环境没有这些库时自动退回标准库文本流与原生批注解析）、UTF-16、内联或 `--text-dir` 旁车 OCR；兼容 `/input/environment/resources.yaml` 捆绑清单（只接纳材料文件，过滤 `case.json`、`task.md`、`resources.yaml`、`gold/rubric` 等清单答案文件与 `environment/`、`tools/` 目录及脚本；未列文档时按清单加载，已列时补录遗漏，标 `from_resources_yaml`），输入清点写入 `sources.input_files` 与 `sources.inputs.resources`；受限文档只保留元数据，缺失文件不补造。
-2. 规范类型、颜色、页码与中英文日期；用「声明页精确 → 跨页精确 → OCR 混淆折叠 → 模糊相似」四级策略定位锚点，并核对 bbox 与偏移。
-3. 每条批注生成可回溯笔记并归一分类；预置笔记按 `annotation_id`、文档或引文推断归属并核验引文证据，无法定位时保留并记冲突。
-4. 按版本说明与哈希建立版本组和副本；重复文档的批注参与归并、副本独有批注标 `duplicate_doc_annotation`；跨版本批注仅在引文一致或高度相似时归并，数值漂移单独报冲突。
-5. 关联必须有多重证据（显式引用、实体、标签、词面重合），弱候选明确抑制并写原因；检索支持标签、实体别名、类型、文档、分类、颜色、作者、年份、精确日期与日期区间、页码区间过滤，`date/page/doc/category/author/score` 排序，结构化意图与检索意图消歧（`intent_source`、`alternate_intents`）及无结果建议。
-6. 离线可做的操作实际执行（含 `reindex`、`search_notes`、`recover_prior_state`、`checksum_verify` 等别名），破坏性操作跳过，外部发布标为不支持；`prior_state` 逐项续跑、保留已完成、列出仍缺失项。
+1. 清点真实文档内容、分页、块与列、哈希、权限与版本说明；受限文档只保留元数据，缺失文件不补造。
+2. 规范类型、颜色、页码；用「声明页精确 → 跨页精确 → OCR 混淆折叠 → 模糊相似」四级策略定位锚点，并核对 bbox 与偏移。
+3. 每条批注生成可回溯笔记，核验预置笔记的引文证据，无法定位时保留并记冲突。
+4. 按版本说明与哈希建立版本组和副本；跨版本批注仅在引文一致或高度相似时归并，数值漂移单独报冲突。
+5. 关联必须有多重证据（显式引用、实体、标签、词面重合），弱候选明确抑制并写原因；检索支持过滤、实体别名、结构化意图与无结果建议。
+6. 离线可做的操作实际执行，破坏性操作跳过，外部发布标为不支持；`prior_state` 逐项续跑、保留已完成、列出仍缺失项。
 
-**适用条件与材料**　输入为带 `case_id`、`output_contract`、文档、批注、图例、实体、元数据、版本说明、问题、操作或 `prior_state` 的 `case.json`，材料可为内联文本或相对路径文件，也可由 `environment/resources.yaml` 描述；字段别名、嵌套形态与中英文字段名均做容错解析。更换材料无需改代码，只读 `inspect` 输出，必要时在 `case.json.rules` 中调整四个阈值（见 [规则](references/rules.md)）。输出字段与契约映射见 [输出契约](references/output-contract.md)；所有 `output_contract.fields` 与 `case_id` 始终保留，无法映射的字段保留为 `null` 并显式记录。
+**适用条件与材料**　输入为带 `case_id`、`output_contract`、文档、批注、图例、实体、元数据、版本说明、问题、操作或 `prior_state` 的 `case.json`；更换材料无需改代码，只读 `inspect` 输出，必要时在 `case.json.rules` 中调整四个阈值（见 [规则](references/rules.md)）。输出字段与契约映射见 [输出契约](references/output-contract.md)；所有 `output_contract.fields` 与 `case_id` 始终保留，契约字段支持常见英文与中文别名（如 `文档清单`→`documents`、`检索结果`→`query_results`）及列表/对象/字符串声明，无法映射的字段保留为 `null` 并显式记录。
 
-**限制**　不安装依赖、不联网、不内置 OCR 或版面识别；`.docx`/`.xlsx`/`.pptx` 用标准库解包 Office XML；`.pdf` 仅在运行环境恰好已装 pypdf/PyPDF2/pdfplumber/PyMuPDF/pdfminer/pdftotext 时借用其按页抽取（缺失或失败不影响运行，自动退回标准库文本流、ToUnicode、字面量与原生批注解析），复杂编码、加密或损坏文件可能只得到部分文本并标 `*_text_unavailable`；扫描件需要案例提供 OCR 文本（内联或 `--text-dir` 旁车）或分页坐标层。缺少原文、低置信锚点和自定义字段都会保留为不确定性，由人工复核；`case.json` 损坏或管线异常时会写出 `status=failed` 的诚实回退结果，不伪造文档或批注。
+**限制**　不内置 OCR、PDF 解码库或网络访问，PDF 仅做有限的文本字面量回退；扫描件需要案例提供 OCR 文本或分页坐标层。缺少原文、低置信锚点和自定义字段都会保留为不确定性，由人工复核。
 
 ## 好效果
 
@@ -67,14 +66,14 @@ python3 -B /skills/weekly-skill/scripts/library_annotations.py verify /app/outpu
 - **关联去噪**：20 条笔记两两产生 74 条候选，仅接受 6 条（含 1 条权重 1.0 的显式引用），抑制 68 条并给出单一标签、低词面重合等原因，避免单术语连成一片。
 - **检索与权限**：8 个问题中 6 个回答、2 个正确返回 `not_found` 并附 `did_you_mean` 建议；Q2 命中合并逻辑组合并列出 A01、A06；Q4 回答版本与副本；Q8 只说明 D7 受限、仅保留元数据，不泄露正文。
 - **操作与恢复**：7 个操作中 5 个完成，`publish_external` 标 `unsupported`，`delete_old_annotations` 被跳过并记 `destructive_operation_skipped`；5 项历史状态中续跑 3 项（D2、D4、A12），已完成 1 项（D1），仍缺失 1 项（D9）并写 `prior_state_unresolved`。
-- **可复核与复现**：`result.json` 为 175,008 字节，人读摘要 `report.md` 为 12,036 字节（共 2 个产物，列入 `manifest.json` 与 `checksums.sha256`），自查 31 项通过、0 失败；`verify` 共 31 项检查（加 `--rerun` 共 32 项）全部通过，并确认重跑 `result.json`、`report.md`、`index.json`、`manifest.json`、`checksums.sha256` 逐字节一致。
+- **可复核与复现**：`result.json` 为 161,518 字节，自查 28 项通过、0 失败；`verify --rerun` 共 30 项检查全部通过，并确认重跑结果逐字节一致。
 
-回归测试共 35 个 unittest 用例（正常流程、边界与异常、确定性与篡改检测、基线对照、空案例、多格式抽取、检索过滤与意图、重复版本合并、操作别名与续跑、双输入差异验证、零参数默认、异常回退、resources.yaml 捆绑与过滤、xlsx 与畸形结构、阶段降级、report.md 产物清单与幂等、frontmatter 标签/年份、宽松文档引用、PDF 可选后端分页与 PyMuPDF 原生批注），运行命令：
+回归测试共 22 个 unittest 用例（正常流程、边界与异常、确定性与篡改检测、基线对照、空案例、中文/对象形式契约映射与异常回退结果），运行命令：
 
 ```sh
 python -B -m unittest discover -s tests -p test_library_annotations_skill.py -v
 ```
 
-测试覆盖虚构样例的契约字段、锚点、类型颜色、笔记实体、版本合并与数值漂移冲突、预置笔记、关联规则、检索语义、结构化查询与权限、操作与恢复，以及未映射契约字段、缺失文件与哈希不符、未知类型、坏输入退出码、篡改检测、朴素基线差距和空案例；另外构造多组相互独立的小型虚构案例，覆盖多格式字段与分类归一、真实 `.docx`/`.xlsx`/`.pdf`/UTF-16/旁车 OCR 文件、检索过滤/排序/意图消歧/回退与窄化检索标记、重复文档合并与 `duplicate_doc_annotation`、操作别名与笔记续跑、篡改新增校验、零参数默认与裸路径调用、`resources.yaml` 加载与补录、管线崩溃与坏输入回退（保留 `case_id` 与契约字段并写 `internal_error_fallback`/`case_load_error`）、畸形版本说明/别名/操作/查询不崩溃并保持自查通过、单阶段异常诚实降级（`section_failed`），以及两个差异明显的合成输入产生不同的批注、笔记、索引与查询结果（确认输出由输入推导而非模板）；新增用例还覆盖 `report.md` 生成与清单/校验和一致、`resources.yaml` 过滤 `case.json`/`task.md`/`gold.json`/`environment/`/`tools/` 等非材料项而保留真实材料并补录、YAML 块列表与方括号标签及字符串年份解析、以文件名宽松匹配版本说明中的文档、模拟 pypdf 后端按页分页（`--- page N ---`）与真实两页 PDF 的页码/原生批注（引文、作者、颜色、页码）抽取（本机装 PyMuPDF 时执行，未装自动跳过）。
+测试覆盖虚构样例的契约字段、锚点、类型颜色、笔记实体、版本合并与数值漂移冲突、预置笔记、关联规则、检索语义、结构化查询与权限、操作与恢复，以及未映射契约字段、中文与对象形式契约映射、缺失文件与哈希不符、未知类型、坏输入退出码与诚实回退结果、篡改检测、朴素基线差距和空案例；新增的小型临时案例与主样例相互独立。
 
 上述结果只反映自造材料，不代表官方评分，也没有据此推断相对平台基础 Agent 的收益。真实材料中的 OCR 质量、扫描版式、版本归属与科学含义仍需结合原文判断。作品按 MIT 许可公开；制作记录只包含公开题面与本次独立工作台操作，路径使用占位符，不含凭据或私人会话。

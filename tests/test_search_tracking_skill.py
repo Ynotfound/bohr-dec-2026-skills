@@ -690,5 +690,120 @@ class EngineBehaviourTests(unittest.TestCase):
         self.assertFalse(keys & deferred_keys)
 
 
+class RealWorldAdapterTests(unittest.TestCase):
+    def test_europepmc_index_date_and_comment_correction(self):
+        ep = {'id': '99000101', 'source': 'MED', 'pmid': '99000101', 'doi': '10.5555/fict.epmc1',
+              'title': 'Fictional lithium interphase europepmc index sample', 'authorString': 'Tanaka H.',
+              'journalTitle': 'Fictional J Power', 'firstPublicationDate': '2025-04-02',
+              'firstIndexDate': '2025-04-10',
+              'journalInfo': {'volume': '1', 'dateOfPublication': '2025 Apr',
+                              'journal': {'title': 'Fictional J Power'}}}
+        res = track_run.run_case(mini([rnd('R1', 'W2', W2, {'europepmc': [ep]}, OK)]))
+        self.assertEqual(disp(res), {'R0001': 'notified_new_work'})
+        row = res['ledger'][0]
+        self.assertEqual(row['indexed_from'], 'firstIndexDate')
+        self.assertEqual(row['indexed_utc'], '2025-04-10T00:00:00Z')
+        self.assertNotIn('unparsed_date', row['issues'])
+        self.assertEqual(res['works'][0]['venue'], 'Fictional J Power')
+        notice = {'id': '99000102', 'source': 'MED', 'pmid': '99000102',
+                  'doi': '10.5555/fict.epmc1.retract',
+                  'title': 'Retraction: Fictional lithium interphase europepmc index sample',
+                  'authorString': 'Editorial', 'journalTitle': 'Fictional J Power',
+                  'firstPublicationDate': '2025-04-16', 'firstIndexDate': '2025-04-16',
+                  'commentCorrectionList': {'commentCorrection': [
+                      {'id': '99000101', 'source': 'MED', 'type': 'Retraction of'}]}}
+        res2 = track_run.run_case(mini([rnd('R1', 'W2', W2, {'europepmc': [ep]}, OK),
+                                        rnd('R2', 'W3', W3, {'europepmc': [notice]}, OK)]))
+        self.assertEqual(disp(res2), {'R0001': 'notified_new_work', 'R0002': 'notified_retraction'})
+        self.assertEqual(len(res2['works']), 1)
+        self.assertEqual(res2['works'][0]['work_status'], 'retracted')
+        self.assertEqual(track_run.check_invariants(res2), [])
+
+    def test_round_import_timestamp_anchor(self):
+        undated = {'DOI': '10.5555/fict.import1',
+                   'title': ['Fictional lithium interphase undated import'],
+                   'author': [{'family': 'Diaz'}]}
+        old = rec('10.5555/fict.import2', 'Fictional lithium interphase old publication import',
+                  family='Diaz', published='2024-01-05')
+        del old['created']
+        round1 = rnd('R1', 'W1', W1, {'crossref': [undated, old]}, OK)
+        round1['imported_at'] = '2025-04-03T10:00:00Z'
+        res = track_run.run_case(mini([round1]))
+        self.assertEqual(disp(res), {'R0001': 'notified_new_work', 'R0002': 'notified_new_work'})
+        rows = {r['ref']: r for r in res['ledger']}
+        self.assertEqual(rows['R0001']['indexed_from'], 'round_import')
+        self.assertEqual(rows['R0001']['indexed_utc'], '2025-04-03T10:00:00Z')
+        self.assertIn('round_import_time', rows['R0001']['issues'])
+        self.assertNotIn('undated', rows['R0001']['issues'])
+        self.assertEqual(rows['R0002']['indexed_from'], 'round_import')
+        self.assertIn('round_import_window', rows['R0002']['issues'])
+        self.assertEqual(res['status'], 'complete')
+        self.assertIn('round_import_anchor', [n['code'] for n in res['status_notes']])
+        self.assertEqual(res['uncertainty']['round_import_anchor'], ['R0001', 'R0002'])
+        self.assertEqual(track_run.check_invariants(res), [])
+
+    def test_case_file_references_and_assigned_replay(self):
+        tmp = Path(tmpdir())
+        response = {'message': {'items': [
+            rec('10.5555/fict.ref1', 'Fictional lithium interphase referenced file sample', family='Ono')]}}
+        (tmp / 'crossref_r1.json').write_text(json.dumps(response), encoding='utf-8')
+        case = {'case_id': 'fictional-ref-001', 'subscription': {'topic': 'lithium interphase'},
+                'windows': [{'window_id': 'W1', 'start': W1['start'], 'end': W1['end']}],
+                'records': {'crossref': 'crossref_r1.json'}}
+        (tmp / 'case.json').write_text(json.dumps(case), encoding='utf-8')
+        out = tmp / 'out'
+        cp = run_cli('run', tmp / 'case.json', out, '--result', out / 'result.json')
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        written = json.loads((out / 'result.json').read_text(encoding='utf-8'))
+        self.assertEqual(disp(written), {'R0001': 'notified_new_work'})
+        self.assertEqual(written['ledger'][0]['doi'], '10.5555/fict.ref1')
+        cp = run_cli('inspect', tmp / 'case.json')
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        info = json.loads(cp.stdout)
+        self.assertIn('crossref_r1.json', info['available_input_files'])
+        self.assertFalse(any(w.startswith('no_records_recognized') for w in info['warnings']))
+        self.assertTrue(any(w.startswith('no_previous_snapshot') for w in info['warnings']))
+        self.assertIn('contract_fields', info)
+        cp = run_cli('replay', tmp / 'case.json')
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        rep = json.loads(cp.stdout)
+        self.assertTrue(rep['ok'])
+        self.assertEqual(rep['replay_deliveries'], 0)
+
+    def test_zero_records_honesty_and_contract(self):
+        case = {'case_id': 'fictional-empty-001', 'subscription': {'topic': 'lithium interphase'},
+                'records': [],
+                'output_contract': {'required_fields': ['candidates', 'evidence', 'omissions',
+                                                        'new_items', 'custom_field']}}
+        res = track_run.run_case(case)
+        self.assertEqual(res['status'], 'partial')
+        codes = [n['code'] for n in res['status_notes']]
+        self.assertIn('no_records_extracted', codes)
+        self.assertEqual(res['ledger'], [])
+        self.assertEqual(res['candidates'], [])
+        self.assertIn('evidence', res)
+        self.assertIn('omissions', res)
+        self.assertTrue(res['limitations'])
+        self.assertEqual(res['new_items'], res['candidates'])
+        self.assertEqual(res['contract']['declared_fields'],
+                         ['candidates', 'evidence', 'omissions', 'new_items', 'custom_field'])
+        self.assertEqual(res['contract']['unfilled_fields'], ['custom_field'])
+        self.assertEqual(res['contract']['auto_filled_aliases'], {'new_items': 'candidates'})
+        self.assertEqual(track_run.check_invariants(res), [])
+
+    def test_deliverable_sections_on_demo(self):
+        res = track_run.run_case(load('demo_case.json'))
+        self.assertEqual(len(res['candidates']), res['counts']['works_total'])
+        self.assertEqual([c['rank'] for c in res['candidates']], list(range(1, len(res['candidates']) + 1)))
+        self.assertTrue(res['candidates'][0]['decision'].startswith('notified:'))
+        self.assertTrue(res['evidence']['records'])
+        self.assertEqual(len(res['evidence']['reminders']), len(res['reminders']))
+        self.assertEqual(res['omissions']['needs_review'][0]['ref'], 'R0005')
+        self.assertIn('R0003', res['omissions']['out_of_window_future'])
+        self.assertIn('R0007', res['omissions']['out_of_window_past'])
+        self.assertEqual(res['uncertainty']['round_import_anchor'], [])
+        self.assertEqual(track_run.check_invariants(res), [])
+
+
 if __name__ == '__main__':
     unittest.main()

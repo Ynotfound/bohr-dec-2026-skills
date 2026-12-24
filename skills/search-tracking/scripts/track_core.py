@@ -17,12 +17,16 @@ POSTED_KEYS = ('posted', 'posted_date', 'posted-date', 'submitted', 'submission_
                'first_posted', 'received', 'date_received')
 PUBLISHED_KEYS = ('published', 'published_date', 'publication_date', 'pub_date', 'issued',
                   'published-print', 'published-online', 'print_date', 'online_date',
-                  'firstPublicationDate', 'dateOfPublication', 'year')
-UPDATED_KEYS = ('updated', 'updated_date', 'modified', 'revision_date', 'last_updated', 'last_modified', 'revised')
-INDEXED_KEYS = ('indexed', 'indexed_date', 'first_indexed', 'first_seen', 'created', 'deposited',
-                'imported_at', 'added_at', 'ingested_at', 'retrieved_at', 'fetched_at', 'date', 'timestamp')
+                  'firstPublicationDate', 'first_publication_date', 'electronicPublicationDate',
+                  'ePublicationDate', 'dateOfPublication', 'year')
+UPDATED_KEYS = ('updated', 'updated_date', 'modified', 'revision_date', 'last_updated', 'last_modified', 'revised',
+                'dateOfRevision', 'lastUpdateDate', 'last_update_date')
+INDEXED_KEYS = ('firstIndexDate', 'first_index_date', 'firstIndexedDate', 'first_indexed_date',
+                'indexed', 'indexed_date', 'first_indexed', 'first_seen', 'indexedDate', 'entryDate',
+                'dateOfCreation', 'created', 'deposited', 'imported_at', 'added_at', 'ingested_at',
+                'retrieved_at', 'fetched_at', 'date', 'timestamp')
 RECORD_HINT_KEYS = {'title', 'doi', 'arxiv', 'arxiv_id', 'eprint', 'pmid', 'pmcid', 'id', 'identifier', 'identifiers', 'ids'}
-WRAPPER_KEYS = ('records', 'papers', 'items', 'entries', 'results', 'works', 'documents', 'candidates', 'articles', 'publications', 'hits', 'corpus')
+WRAPPER_KEYS = ('records', 'papers', 'items', 'entries', 'results', 'works', 'documents', 'candidates', 'articles', 'publications', 'hits', 'corpus', 'imported', 'fetched')
 
 
 def _keys_lower(d):
@@ -200,20 +204,55 @@ def _type_texts(rec):
     return [t for t in out if t]
 
 
+def _unwrap_entries(val):
+    if isinstance(val, dict):
+        for k in ('commentCorrection', 'comment_correction', 'comment-correction', 'update-to', 'update_to',
+                  'updates', 'items', 'list', 'entries', 'relations', 'relation', 'records', 'results', 'data'):
+            if k in val and isinstance(val[k], (list, dict)):
+                return _unwrap_entries(val[k])
+        return [val]
+    if isinstance(val, list):
+        out = []
+        for item in val:
+            if isinstance(item, dict) and any(k in item for k in ('commentCorrection', 'comment_correction', 'update-to')):
+                out.extend(_unwrap_entries(item))
+            else:
+                out.append(item)
+        return out
+    return as_list(val)
+
+
 def _relation_entries(rec, keys):
     val = _dig(rec, keys)
     out = []
-    for item in as_list(val):
+    for item in _unwrap_entries(val):
         if isinstance(item, str):
-            out.append({'doi': find_doi(item), 'arxiv': split_arxiv(item)[0], 'type': ''})
+            out.append({'doi': find_doi(item), 'arxiv': split_arxiv(item)[0], 'pmid': '', 'pmcid': '', 'type': ''})
         elif isinstance(item, dict):
-            raw_id = first_str(item.get('DOI') or item.get('doi') or item.get('id') or '')
+            raw_id = first_str(item.get('DOI') or item.get('doi') or item.get('id') or item.get('ID')
+                               or item.get('target') or '')
             doi = norm_doi(raw_id) or find_doi(first_str(item.get('url') or item.get('link') or ''))
-            arxiv = split_arxiv(first_str(item.get('arxiv') or ('' if doi else raw_id)))[0]
+            arxiv = split_arxiv(first_str(item.get('arxiv') or item.get('arXiv') or ('' if doi else raw_id)))[0]
+            pmid = ''
+            pmcid = ''
+            if not doi and not arxiv:
+                raw_pmid = item.get('pmid') or item.get('pmId') or item.get('PMID')
+                raw_pmcid = item.get('pmcid') or item.get('pmcId') or item.get('PMCID')
+                src_hint = fold_text(first_str(item.get('source') or item.get('src') or ''))
+                if raw_pmid:
+                    pmid = norm_pmid(first_str(raw_pmid))
+                if raw_pmcid:
+                    pmcid = norm_pmcid(first_str(raw_pmcid))
+                if not pmid and not pmcid and raw_id:
+                    if raw_id.upper().startswith('PMC') or src_hint == 'pmc':
+                        pmcid = norm_pmcid(raw_id)
+                    elif 1 <= len(re.sub(r'\D', '', raw_id)) <= 9:
+                        pmid = norm_pmid(raw_id)
             typ = strip_markup(first_str(item.get('type') or item.get('label') or item.get('update_type')
-                                        or item.get('kind') or item.get('commentType') or ''))
-            out.append({'doi': doi, 'arxiv': arxiv, 'type': typ})
-    return [e for e in out if e['doi'] or e['arxiv']]
+                                        or item.get('update-type') or item.get('kind') or item.get('commentType')
+                                        or item.get('relationshipType') or ''))
+            out.append({'doi': doi, 'arxiv': arxiv, 'pmid': pmid, 'pmcid': pmcid, 'type': typ})
+    return [e for e in out if e['doi'] or e['arxiv'] or e['pmid'] or e['pmcid']]
 
 
 def derive_notice(rec, type_texts, own_doi):
@@ -224,14 +263,16 @@ def derive_notice(rec, type_texts, own_doi):
     for entry in _relation_entries(rec, ('update-to', 'update_to', 'updateTo', 'updates', 'update_to_list')):
         kind = _notice_kind_from_text(entry['type']) or _notice_kind_from_text(joined)
         if kind:
-            notices.append({'kind': kind, 'doi': entry['doi'], 'arxiv': entry['arxiv']})
+            notices.append({'kind': kind, 'doi': entry['doi'], 'arxiv': entry['arxiv'],
+                            'pmid': entry.get('pmid', ''), 'pmcid': entry.get('pmcid', '')})
     for entry in _relation_entries(rec, ('commentCorrectionList', 'comment_correction', 'commentCorrection')):
         kind = _notice_kind_from_text(entry['type'])
         low = fold_text(entry['type'])
         if not kind:
             continue
-        if ' of' in low:
-            notices.append({'kind': kind, 'doi': entry['doi'], 'arxiv': entry['arxiv']})
+        if ' of' in low or ' for' in low:
+            notices.append({'kind': kind, 'doi': entry['doi'], 'arxiv': entry['arxiv'],
+                            'pmid': entry.get('pmid', ''), 'pmcid': entry.get('pmcid', '')})
         elif ' in' in low:
             flags.append(kind)
     for entry in _relation_entries(rec, ('updated-by', 'updated_by', 'updatedBy')):
@@ -265,8 +306,13 @@ def derive_notice(rec, type_texts, own_doi):
         notice_kind = max((n['kind'] for n in notices), key=lambda k: order.get(k, 0))
         total = max(1, len(notices))
         for n in notices:
-            if n['doi'] or n['arxiv']:
-                targets.append({'kind': 'doi' if n['doi'] else 'arxiv', 'value': n['doi'] or n['arxiv']})
+            cand = None
+            for kind_key in ('doi', 'arxiv', 'pmid', 'pmcid'):
+                if n.get(kind_key):
+                    cand = {'kind': kind_key, 'value': n[kind_key]}
+                    break
+            if cand and cand not in targets:
+                targets.append(cand)
         if not targets:
             notices = [{'kind': notice_kind, 'doi': '', 'arxiv': ''}]
     flag = max(flags, key=lambda k: order.get(k, 0)) if flags else ''
@@ -365,7 +411,13 @@ def normalize_record(raw, ref, source_hint, tz, cfg):
     if not authors:
         issues.append('missing_authors')
     first_author = authors[0]['key'] if authors else ''
-    venue = strip_markup(_dig(raw, ('journal', 'journal_title', 'journalTitle', 'container-title', 'container_title', 'venue', 'book_title', 'proceedings', 'source_title', 'journalInfo')) or '')
+    venue_raw = _dig(raw, ('journal', 'journal_title', 'journalTitle', 'container-title', 'container_title',
+                           'venue', 'book_title', 'proceedings', 'source_title', 'journalInfo'))
+    for _ in range(2):
+        if isinstance(venue_raw, dict):
+            venue_raw = (venue_raw.get('title') or venue_raw.get('name')
+                         or _dig(venue_raw, ('journal', 'journal_title', 'journalTitle', 'container-title')) or '')
+    venue = strip_markup(venue_raw or '')
     if venue and 'printPublicationDate' in venue:
         venue = ''
     vkey = title_key(venue)

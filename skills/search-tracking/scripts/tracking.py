@@ -8,12 +8,45 @@ from pathlib import Path
 
 from track_io import read_json, require, serialize, write_json
 from track_run import (
-    build_rounds, extract_case, normalize_record, replay_check, run_case, verify_case, write_outputs,
+    build_rounds, contract_names, extract_case, normalize_record, replay_check, resolve_case_refs, run_case,
+    verify_case, write_outputs,
 )
 from track_naive import evaluate, naive_run
 
 HERE = Path(__file__).resolve().parent
 ASSETS = HERE.parent / 'assets'
+
+
+def load_case(path):
+    return resolve_case_refs(read_json(path), Path(path).resolve().parent)
+
+
+def input_dir_listing(path):
+    base = Path(path).resolve().parent
+    names = []
+    try:
+        for p in sorted(base.iterdir()):
+            if p.is_file() and not p.is_symlink() and p.suffix.lower() in (
+                    '.json', '.jsonl', '.xml', '.html', '.htm', '.txt', '.md', '.yaml', '.yml'):
+                names.append(p.name)
+    except OSError:
+        pass
+    return names[:40]
+
+
+def inspect_warnings(case, info):
+    warns = []
+    total = sum(r.get('records', 0) for r in info.get('rounds', []))
+    if total == 0:
+        warns.append('no_records_recognized: inspect top_level_keys/sample_field_names or pass --config overrides')
+    sub = info.get('subscription', {}) or {}
+    if not sub.get('topic') and not sub.get('include_terms'):
+        warns.append('no_topic_or_terms_configured: relevance stays unscored')
+    if info.get('rounds') and not any(r.get('declared_window') or r.get('windows') for r in info['rounds']):
+        warns.append('windows_not_declared: windows are inferred from record timestamps')
+    if info.get('snapshot') == 'absent':
+        warns.append('no_previous_snapshot: bootstrap run, every in-window work is new')
+    return warns
 
 
 def inspect_case(case):
@@ -108,7 +141,12 @@ def main(argv=None):
     args = cli.parse_args(argv)
     try:
         if args.action == 'inspect':
-            print(serialize(inspect_case(read_json(args.case)), pretty=True), end='')
+            case = load_case(args.case)
+            info = inspect_case(case)
+            info['available_input_files'] = input_dir_listing(args.case)
+            info['contract_fields'] = contract_names(case)
+            info['warnings'] = inspect_warnings(case, info)
+            print(serialize(info, pretty=True), end='')
             return 0
         if args.action == 'demo':
             report = run_demo(args.outdir)
@@ -117,7 +155,7 @@ def main(argv=None):
         overlay = read_json(args.config) if getattr(args, 'config', None) else None
         if overlay is not None:
             require(isinstance(overlay, dict), 'config overlay must be a JSON object')
-        case = read_json(args.case)
+        case = load_case(args.case)
         if args.action == 'run':
             result = run_case(case, overlay)
             files = write_outputs(result, args.outdir, force=args.force)
@@ -136,7 +174,7 @@ def main(argv=None):
         if args.action == 'replay':
             report = replay_check(case, overlay)
             print(serialize({'action': 'replay', **report}, pretty=True), end='')
-            return 0 if report.get('ok') else 1
+            return 0 if report.get('ok') or not report.get('replayed') else 1
         if args.action == 'baseline':
             naive = naive_run(case)
             write_json(args.out, naive)

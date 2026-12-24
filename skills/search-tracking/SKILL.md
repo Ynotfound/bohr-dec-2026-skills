@@ -23,7 +23,7 @@ keywords: [literature-tracking, incremental-search, deduplication, preprint-merg
 python3 -B /skills/weekly-skill/scripts/tracking.py inspect /input/case.json
 ```
 
-`inspect` 只读不改，输出识别到的订阅词、来源清单、快照形态、每个轮次的记录数、字段名样例和声明的窗口，便于发现题面字段与默认键名不一致的情况。
+`inspect` 只读不改，输出识别到的订阅词、来源清单、快照形态、每个轮次的记录数、字段名样例和声明的窗口，便于发现题面字段与默认键名不一致的情况。它还会列出输入目录可用文件（`available_input_files`）、识别到的 `output_contract` 字段（`contract_fields`）与 `warnings`（如 `no_records_recognized`、`windows_not_declared`）。若 `case.json` 中记录值是同目录 JSON/JSONL 文件的相对路径字符串，程序会自动读取并展开（不越出输入目录、不跟随符号链接），无需手工复制内容。
 
 ## 运行步骤
 
@@ -31,14 +31,14 @@ python3 -B /skills/weekly-skill/scripts/tracking.py inspect /input/case.json
 mkdir -p /app/work/tracking /app/output
 # 1) 运行追踪，同时把主结果写到题目要求的位置
 python3 -B /skills/weekly-skill/scripts/tracking.py run /input/case.json /app/work/tracking \
-  --config /app/work/overlay.json --result /app/output/result.json
+  --result /app/output/result.json
 # 2) 字节级自查（重新计算并与输出逐文件比对，同时检查不变量）
-python3 -B /skills/weekly-skill/scripts/tracking.py verify /input/case.json /app/work/tracking --config /app/work/overlay.json
+python3 -B /skills/weekly-skill/scripts/tracking.py verify /input/case.json /app/work/tracking
 # 3) 回放自查：用最终状态重放最后一轮，应零投递且状态不变
-python3 -B /skills/weekly-skill/scripts/tracking.py replay /input/case.json --config /app/work/overlay.json
+python3 -B /skills/weekly-skill/scripts/tracking.py replay /input/case.json
 ```
 
-- `--config` 可省略；它是覆盖层 JSON，会合并在 `case.json` 的订阅配置之上（例如 `timezone`、`max_items`、`exclude_terms`、`sources`、`notify_*`）。
+- `--config <文件>` 可选，仅在文件确实存在时才附加；它是覆盖层 JSON，会合并在 `case.json` 的订阅配置之上（例如 `timezone`、`max_items`、`exclude_terms`、`sources`、`notify_*`）。不要传入不存在的路径。
 - `run` 输出目录需为空目录或不存在；已有内容时加 `--force`。
 - `verify --strict` 在结果状态为 `partial` 时以退出码 3 结束，便于上层判断“已完成但仍有缺口”。
 - 每次运行都只依赖输入文件，同一输入重复运行得到逐字节相同的输出。
@@ -47,8 +47,8 @@ python3 -B /skills/weekly-skill/scripts/tracking.py replay /input/case.json --co
 
 1. **订阅与时间窗**：读取 `subscription`/`config` 中的主题词、排除词、来源清单、时区、调度（`schedule.start/end/step_hours` 或 `step_days`）、`max_items`、`notify_*` 开关。窗口按半开区间 `[start, end)` 在 UTC 下比较，本地时间按订阅时区换算；也接受显式 `windows`、轮次里的 `window` 或锚点推断。
 2. **记录归一化**：从任意嵌套包装中抽取记录，统一得到 DOI（小写、去解析器前缀、抽 URL 内 DOI）、arXiv 基号与版本、PMID/PMCID、标题键（NFKC、去变音符、字母数字词元）、作者、期刊、日期。日期分 posted/published/updated/indexed 并带精度（day/month/year）；缺 indexed 时回退 updated→published→posted 并记 `date_fallback` 问题；完全没有日期记 `undated`。
-3. **窗口判定**：以“首次可见入库时间”（indexed，回退值）归属窗口。早于窗口起点记 `out_of_window_past`（未见过的积压另标 `unseen_backlog`）；不早于终点记 `out_of_window_future`；无日期记录不猜、进 `needs_review` 并使状态为 `partial`。索引晚于出版日（日精度）标 `late_indexed` 与滞后天数。
-4. **去重聚类**：按键做并查集聚类：`doi:`、`arxiv:`（基号，跨版本）、`pmid:`、`pmcid:`、`ta:<标题键>|a:<第一作者>`（标题键字母数字 ≥25）、`ty:`/`tt:` 标题键回退，通知按键 `nt:`；撤稿/更正通知通过 `update-to`/`updated-by`/`commentCorrectionList` 等指向目标记录的键并簇。
+3. **窗口判定**：以“首次可见入库时间”（indexed，回退值）归属窗口；EuropePMC 优先取 `firstIndexDate`，Crossref 取 `indexed`/`created`/`deposited`。早于窗口起点记 `out_of_window_past`（未见过的积压另标 `unseen_backlog`）；不早于终点记 `out_of_window_future`；无日期且轮次也未给导入时间时不猜、进 `needs_review` 并使状态为 `partial`。若轮次显式给出导入时间（`imported_at`/`import_time`/`fetched_at`/`retrieved_at`/`captured_at`/`snapshot_at` 等），无日期记录用该时间定锚并记 `round_import_time`；仅有出版日回退且落在窗外、但导入时间落在窗内的记录改用导入时间并记 `round_import_window`（引用号汇总到 `uncertainty.round_import_anchor` 与状态说明 `round_import_anchor`）。索引晚于出版日（日精度）标 `late_indexed` 与滞后天数。
+4. **去重聚类**：按键做并查集聚类：`doi:`、`arxiv:`（基号，跨版本）、`pmid:`、`pmcid:`、`ta:<标题键>|a:<第一作者>`（标题键字母数字 ≥25）、`ty:`/`tt:` 标题键回退，通知按键 `nt:`；撤稿/更正通知通过 `update-to`/`updated-by`/`commentCorrectionList`（含 EuropePMC 的 `commentCorrectionList.commentCorrection` 嵌套结构与 PMID/PMCID 目标）等指向目标记录的键并簇。
 5. **版本指纹与变更类型**：每条记录生成版本指纹（标签、版本号、标识、日期、标题键、期刊键、第一作者、状态标记、通知类型）。与快照已有指纹、已有标签和状态比较，得到 `new_work`、`published_version`（预印本→正式版）、`revision`（新版本）、`retraction`、`correction`、`concern`、`metadata_update`、`preprint_linked`（已发表后又见预印本）、`already_retracted`、`notice_external`（目标不在订阅范围）。
 6. **提醒决策**：固定优先级 `retraction → concern → correction → published_version → revision → new_work → preprint_linked → metadata_update → already_retracted → notice_external`。重复、仅元数据变化、已发表后再见预印本、目标缺失的外部通知、已提醒过的指纹、命中排除词、低于相关性阈值、通知对象被开关关闭等情况一律抑制，并写入台账原因。
 7. **摘要上限与顺延**：每个窗口按（优先级、是否顺延、相关性分数、日期、工作号）稳定排序，取前 `max_items` 条投递；溢出项标记 `deferred_digest_cap` 存入状态，下一窗口优先投递并标 `carried_over` 与 `since_window`。
@@ -67,7 +67,9 @@ python3 -B /skills/weekly-skill/scripts/tracking.py replay /input/case.json --co
 - `reminders` 新增与变化提醒（工作号、变更类型、优先级、DOI/arXiv/PMID、标题、作者、期刊、日期、版本链、相关性命中与排除、字段冲突、身份置信度、去重键、投递键、证据记录与原始记录引用、flags）。
 - `ledger` 每条原始记录的处置（`notified_*`、`merged_duplicate`、`deferred_digest_cap`、`needs_review`、`out_of_window_*`、`excluded_unsubscribed`、`suppressed_*`）与原因、去重键、窗口与工作号。
 - `works` 归并后的作品档案（标识、版本链、状态、通知引用、冲突、相关性、是否已提醒）；`state` 下一轮快照。
-- `uncertainty`（缺标识、无日期、日期冲突、回退、晚入库、补回、积压、未评分、身份置信度分布等）与 `counts`、`history`。
+- `candidates`（按判定排序的候选清单：作品号、决策 `notified:*`/`suppressed:*`/`deferred_digest_cap`/`screened_out`、窗口、元数据、相关性、来源、引用号与排序序号）、`evidence`（逐记录与逐提醒的证据索引及规则摘要）、`omissions`（窗外、待复核、未订阅、抑制计数、顺延、待补抓来源与未覆盖声明）、`limitations`（限制清单）。
+- 若 `case.json` 声明了 `output_contract`/`output_fields`/`required_fields`，`result.json` 会自动用同名顶层字段或常见别名（如 `new_items`→`candidates`）补齐，并在 `contract` 中报告 `declared_fields`、`present_fields`、`auto_filled_aliases`、`unfilled_fields`；仍未覆盖的字段再由调用方按题面补全。
+- `uncertainty`（缺标识、无日期、日期冲突、回退、晚入库、补回、积压、轮次导入定锚、未评分、身份置信度分布等）与 `counts`、`history`。
 
 **如果题面的 `output_contract` 还要求额外字段**：以题面为准，在 `run --result /app/output/result.json` 之后保留上面的全部字段，再按题面字段名追加；能从结果直接映射的内容（候选清单、证据、状态、不确定性、遗漏说明）从 `result.json`、`ledger.json`、`digests.json` 中摘取，不得编造未运行得到的数据。字段对照与补全示例见 `references/contract.md`。
 
@@ -82,20 +84,22 @@ python3 -B /skills/weekly-skill/scripts/tracking.py replay /input/case.json --co
 
 | 情况 | 行为 |
 |---|---|
-| 输入文件缺失、非法 JSON、非对象、超过 8MB 或带 BOM | 打印 `search-tracking: <可读原因>` 到标准错误，退出码 2，不写任何输出 |
+| 输入文件缺失、非法 JSON、非对象、超过 32MB 或带 BOM | 打印 `search-tracking: <可读原因>` 到标准错误，退出码 2，不写任何输出 |
 | 窗口起止缺失/无法解析、`start >= end` 或倒序 | 退出码 2 并指明窗口；窗口间有间隙或重叠时不报错，照常运行并在 `status_notes` 与 `windows[].notes` 记 `window_gap`/`window_overlap`（重叠区间记录归先出现的窗口） |
 | 来源状态非 ok、来源记录缺失 | 窗口记 `partial`，登记 `pending_sources`，恢复后按时间跨度补回并标 `recovered`；不补造文献 |
-| 记录无标题、无作者、无标识、日期无法解析 | 记 `issues`（`missing_title`、`missing_authors`、`undated`、`unparsed_date`、`date_conflict`、`date_fallback`）；无日期进 `needs_review`，其余照常判定并在提醒证据中保留问题 |
+| 记录无标题、无作者、无标识、日期无法解析 | 记 `issues`（`missing_title`、`missing_authors`、`undated`、`unparsed_date`、`date_conflict`、`date_fallback`）；无日期且轮次无导入时间进 `needs_review`，有导入时间则定锚并标 `round_import_time`，其余照常判定并在提醒证据中保留问题 |
+| 输入中未识别到任何记录 | 状态记为 `partial`，`status_notes` 记 `no_records_extracted`，`omissions.not_covered` 说明未覆盖；不补造文献；先用 `inspect` 的 `warnings`/字段名样例检查输入形态或写覆盖配置 |
 | 时区名无法识别 | 回退 UTC 并在 `status_notes` 与 `uncertainty.timezone_fallback` 说明 |
 | 输出目录非空 | 默认拒绝并退出码 2；确需覆盖用 `--force`；拒绝写符号链接 |
 | `verify` 发现文件不一致或多出文件 | 退出码 2 并列出差异文件；`--strict` 下状态为 `partial` 退出码 3 |
-| 回放出现二次投递或状态漂移 | `replay` 退出码 1 并给出差异摘要 |
+| 回放出现二次投递或状态漂移 | `replay` 退出码 1 并给出差异摘要；输入模式无法回放时输出 `replayed: false` 与原因并以 0 退出 |
 
 ## 限制
 
 - 只处理离线提供的记录与来源状态，不访问网络、不推断未给出的抓取结果、不阅读全文。
 - 相关性是可解释的词项打分（标题×3、关键词×2、摘要×1；排除词只看标题与关键词），不是语义理解；未配置任何词表时不做相关性过滤（`relevance_unscored`）。
 - 日期只精确到日，月/年精度日期不参与晚入库判定；窗口按 UTC 半开区间比较。
+- 轮次导入时间只用于无日期记录或出版日回退落在窗外的记录定锚，且会在 `indexed_from` 与 `issues` 中显式标记为 `round_import`。
 - 通知目标不在快照或本批记录中时仅登记为 `suppressed_notice_target_missing`，等待目标出现后由后续轮次处理。
 - 朴素基线只用于同输入对照，不代表官方评分；`assets/` 里所有样例均为自造虚构数据。
 

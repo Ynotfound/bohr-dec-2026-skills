@@ -7,6 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rt_lib as R
+import rt_extract as X
 
 ASSETS = Path(__file__).resolve().parent.parent / 'assets'
 
@@ -91,6 +92,31 @@ def cmd_bilingual(args):
     summary = {'code': 0, 'format': fmt, 'paragraphs': len(report['paragraphs']), 'out': args.out}
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0
+
+
+def cmd_extract(args):
+    info = X.extract_material(args.input)
+    R.write_text(args.out, info['text'])
+    summary = {
+        'code': 0,
+        'source_format': info['format'],
+        'pages': info['pages'],
+        'characters': len(info['text']),
+        'unreadable_pages': info['unreadable_pages'],
+        'letter_ratio': info.get('letter_ratio'),
+        'warnings': info['warnings'],
+        'out': args.out,
+    }
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_selfcheck(args):
+    result = R.load_json(args.result, 'result')
+    case = R.load_json(args.case, 'case') if args.case else None
+    payload = R.selfcheck_result(result, case)
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0 if payload['ok'] else 3
 
 
 def baseline_table(source_text, draft_text, glossary_obj, truth, report=None):
@@ -268,6 +294,14 @@ def build_parser():
     p.add_argument('report')
     p.add_argument('out')
     p.set_defaults(func=cmd_bilingual)
+    p = sub.add_parser('extract', help='extract UTF-8 text with page markers from a PDF or DOCX material')
+    p.add_argument('input')
+    p.add_argument('out')
+    p.set_defaults(func=cmd_extract)
+    p = sub.add_parser('selfcheck', help='check a built result.json for contract fields and honest status')
+    p.add_argument('result')
+    p.add_argument('--case', default=None)
+    p.set_defaults(func=cmd_selfcheck)
     p = sub.add_parser('demo', help='run the bundled fictional sample end to end')
     p.add_argument('outdir')
     p.set_defaults(func=cmd_demo)

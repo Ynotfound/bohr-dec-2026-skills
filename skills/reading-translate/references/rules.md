@@ -10,13 +10,13 @@
 | Markdown 标题 | `#` 到 `######` 开头的行单独成段，`kind=heading`，并更新后续段落的 `section`。 |
 | 编号标题 | 段落起始位置匹配 `^\d+(\.\d+)*\.\s+[A-Z]`，长度 ≤ 84 且不含句末标点，视为 heading。 |
 | 题注 | 以 `Figure`/`Fig.`/`Table`/`Tab.`/`Scheme`/`Box`/`Algorithm` 加编号加 `.` `:` `|` 开头的行为 caption，可跨多行直到空行。 |
-| 页眉页脚 | 同一条规范化短行（≤120 字符、无句末标点、不以 `#` 开头）出现在 ≥2 个不同页码，判为 boilerplate 删除并列入 `boilerplate_removed`。 |
+| 页眉页脚 | 同一条规范化短行（≤120 字符、无句末标点、不以 `#` 开头）出现在 ≥2 个不同页码，判为 boilerplate 删除并列入 `boilerplate_removed`；若该行同时是编号标题或题注（避免把跨页重复的章节标题当页眉删掉），只保留首次出现，之后重复行删除并记入 `boilerplate_removed`。 |
 | 断词连字符 | 行尾 `-` 且下一行小写开头：若连字符前的词干在全文（排除行尾断词）出现过，保留连字符连接（`membrane-` + `based` → `membrane-based`）；否则去连字符合并（`contami-` + `nation` → `contamination`）并计入 `dehyphenated`。 |
 | 跨页段落 | 翻页不强制分段；空行或标题才分段，段落的 `pages` 记录首末页。 |
 | 跨栏 | PDF 文字层中的栏间空行会自然分段；若两栏文字粘连，先用环境工具按栏重排再切分。 |
 | 段号 | 段落按阅读顺序编号 `P001`、`P002`…，`id` 只由顺序决定，重跑稳定。 |
 
-原文为 PDF 时不要直接把二进制交给脚本（`read_text` 会报 `looks like a PDF`）。先在 `/app/work` 提取 UTF-8 文本层，并在页与页之间插入 `=== PAGE n ===`。
+原文为 PDF 时不要直接把二进制交给 `segment`/`check`（`read_text` 会报 `looks like a PDF`）。先运行 `extract`：PDF 按 `/Catalog → /Pages → /Kids` 顺序取页面内容流（支持 FlateDecode、ASCIIHexDecode、ASCII85Decode 与 ToUnicode CMap），输出带 `=== PAGE n ===` 的 UTF-8 文本；DOCX 取 `word/document.xml` 的 `<w:p>` 段落。无文字层、输出乱码（拉丁字母占比 < 0.35）或字母过少时返回退出码 2 的错误，不写假文本；部分页为空时列在 `unreadable_pages` 警告中。
 
 ## 2. 译文块格式
 
@@ -42,7 +42,7 @@
 }
 ```
 
-- 也可直接写术语对象数组。`source` 与 `target` 必填且非空；`source` 重复、缺字段记 `GLOSSARY_ERROR`，该条目跳过。
+- 也可直接写术语对象数组。`source` 与 `target` 必填且非空（`source` 也接受 `term`/`en`/`source_term`/`src` 等键，`target` 接受 `translation`/`zh`/`target_term`/`tgt` 等键，`aliases` 接受 `variants`/`alternatives`，`forbidden` 接受 `avoid`/`banned`/`deprecated`）；也接受 `{"原文": "译名"}` 或 `{"原文": {"target": "译名", ...}}` 映射、`["原文", "译名"]` 双元素数组；`source` 重复、缺字段记 `GLOSSARY_ERROR`，该条目跳过。
 - 也接受 `{"glossary": [...]}`、`{"glossary": {"terms": [...]}}` 以及内嵌术语表的 `case.json`（读取其 `glossary` 字段）；`aliases`/`forbidden` 可写单个字符串或字符串数组；`case_sensitive` 接受布尔或 `"true"/"false"` 字符串。命令行术语表参数写 `none`、`-` 或 `empty` 表示空术语表（不做术语锁定，仍报 `GLOSSARY_EMPTY`）。
 - 匹配规则：英文数字开头的术语加词边界（`(?<![A-Za-z0-9])…(?![A-Za-z0-9])`），默认忽略大小写；中文术语为子串匹配。
 - 重叠消解：条目按 `source` 长度降序排列后依次匹配，已被更长术语占用的跨度不再计入短术语（`layered membrane sensor` 内的 `membrane sensor` 不重复计数，标题中独立的 `Membrane Sensor` 仍计入）。
@@ -66,6 +66,12 @@
 - `--skeleton out.txt` 另写仅含 `[P001]`… 空块的草稿骨架：`parse_draft` 把空块视为无译文，填入目标语即可直接参与 `check`，保证不漏段、不重段。
 - `bilingual` 从 `report.json` 渲染双语预览：`.tsv` 输出制表符表格（`id/kind/section/page/draft_id/alignment/confidence/source/target/issue_codes`），其他后缀输出 Markdown（逐段原文/译文/对齐方式/问题码 + issues 表 + glossary 表）。导出中的问题码与计数与报告一致，不含时间戳。
 
+## 3.3 材料抽取（extract）
+
+- `extract 输入 输出`：输入为带文字层的 PDF（`%PDF` 头）、DOCX（ZIP 含 `word/document.xml`）或普通 UTF-8 文本；输出统一为 UTF-8、`\n` 换行的文本，PDF 每页前插入 `=== PAGE n ===` 并与 `segment` 的页码标记兼容。
+- PDF 只用标准库解析间接对象、常见压缩过滤与 ToUnicode CMap，按 `BT/ET` 中的 `Tj`、`TJ`、`'`、`"` 与 `Td/TD/Tm/T*` 还原换行；CID/Identity 编码优先查 CMap，简单字体按 cp1252 回退。
+- 诚实降级：无文字层（扫描/纯图/纯矢量）、字符数过少或字母占比 < 0.35 时抛 `RTError`（退出码 2），不输出假文本；部分页面无文字时在 `unreadable_pages` 与 `warnings` 中列出，由调用方写入 `uncertainty`。旧版 `.doc` 二进制提示先转换。
+
 ## 4. 锚点对齐
 
 原文段与译文块各抽取锚点集合：
@@ -84,7 +90,7 @@
 1. **公式**：`$$…$$`、`$…$`、`\(…\)`、`\[…\]`；去掉空白后逐字比较，缺失记 `MATH_MISSING`，多出记 `MATH_EXTRA`。
 2. **方括号引用**：`[1, 2]`、`[1-3]`、全角括号与逗号同样识别；展开为 `cite:1,2` 形式（区间保留 `1-3`）。
 3. **作者-年份引用**：`Lee et al. (2024)`、`Lee 等（2024）`、`Lee (2024)` → `etal:lee:2024`。
-4. **图表/公式/章节引用**：`Fig. 2`、`Figure 1`、`Table 1`、`Eq. 1`、`Section 2`、`Appendix A` 与中文 `图 2`、`表 1`、`式 1`、`公式 1`、`方程 1`、`第 2 节`、`附录 1` 归一化为 `fig:2`、`table:1`、`eq:1`、`sec:2`、`app:1`。只取编号后的首项（`Figs. 2 and 3` 仅捕获 2，需人工核对 3）。
+4. **图表/公式/章节引用**：`Fig. 2`、`Figure 1`、`Table 1`、`Eq. 1`、`Section 2`、`Appendix A` 与中文 `图 2`、`表 1`、`式 1`、`公式 1`、`方程 1`、`第 2 节`、`附录 1` 归一化为 `fig:2`、`table:1`、`eq:1`、`sec:2`、`app:1`。只取编号后的首项（`Figs. 2 and 3` 仅捕获 2，需人工核对 3）。中文单字指代要求前一字不是构词字（`代表 3`、`方式 2`、`列表 1`、`列表`、`正式 2` 等不计为图表/公式引用），减少误报；`如图 2`、`见表 1`、`采用式 (3)` 仍正常识别。
 5. **缩写**：连续 ≥2 个大写字母开头的词，可含数字、`-`、`/`（如 `LMS-7`、`UV/VIS`）；排除罗马数字 `II`、`III`、`IV` 等。
 6. **数字**：可带前置正负号（仅当位于行首或空白、左括号、逗号、分号、冒号、破折号、波浪号、中文标点之后，避免把 `0.05-5` 的区间符号当负号），可带可选 `%`/`‰`；归一化：全角转半角、`−` 转 `-`、去前导 `+`、千分位逗号去除（`1,000` → `1000`）、其余逗号视为小数点、去内部空格（`50 %` → `50%`）。
 

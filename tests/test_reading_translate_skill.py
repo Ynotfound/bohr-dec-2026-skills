@@ -5,6 +5,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
+import zlib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -24,6 +26,26 @@ def sample_bundle():
         R.load_json(ASSETS / 'sample_case.json'),
         R.load_json(ASSETS / 'sample_truth.json')['issues'],
     )
+
+
+
+
+def make_test_pdf(pages):
+    objs = {}
+    objs[1] = b'<< /Type /Catalog /Pages 2 0 R >>'
+    kids = ' '.join('%d 0 R' % (3 + 2 * i) for i in range(len(pages)))
+    objs[2] = ('<< /Type /Pages /Kids [%s] /Count %d >>' % (kids, len(pages))).encode('ascii')
+    for i, content in enumerate(pages):
+        page_num = 3 + 2 * i
+        content_num = page_num + 1
+        objs[page_num] = ('<< /Type /Page /Parent 2 0 R /Contents %d 0 R >>' % content_num).encode('ascii')
+        comp = zlib.compress(content)
+        objs[content_num] = ('<< /Length %d /Filter /FlateDecode >>stream\n' % len(comp)).encode('ascii') + comp + b'\nendstream'
+    out = b'%PDF-1.4\n'
+    for num in sorted(objs):
+        out += ('%d 0 obj\n' % num).encode('ascii') + objs[num] + b'\nendobj\n'
+    out += b'trailer\n<< /Root 1 0 R >>\n%%EOF\n'
+    return out
 
 
 def run_cli(*args):
@@ -511,6 +533,149 @@ class CliWorkflowExtraTests(unittest.TestCase):
             rv = run_cli('verify', broken, ASSETS / 'sample_source.txt', ASSETS / 'sample_draft.txt', ASSETS / 'sample_glossary.json')
             self.assertEqual(rv.returncode, 3)
             self.assertFalse(json.loads(rv.stdout)['ok'])
+
+
+class GlossaryAliasAndRefTests(unittest.TestCase):
+    def test_glossary_key_aliases_and_mapping_forms(self):
+        entries, errors = R.parse_glossary({'terms': [{'term': 'sensor', 'translation': '传感器', 'variants': 'sensors'}]})
+        self.assertEqual(errors, [])
+        self.assertEqual(entries[0]['target'], '传感器')
+        self.assertEqual(entries[0]['aliases'], ['sensors'])
+        by_map, err2 = R.parse_glossary({'membrane sensor': '膜传感器', 'probe': '探针'})
+        self.assertEqual(err2, [])
+        self.assertEqual({e['source']: e['target'] for e in by_map}, {'membrane sensor': '膜传感器', 'probe': '探针'})
+        nested, err3 = R.parse_glossary({'glossary': {'sensor': {'target': '传感器', 'aliases': ['sensors']}}})
+        self.assertEqual(err3, [])
+        self.assertEqual(nested[0]['source'], 'sensor')
+        pair, err4 = R.parse_glossary([['sensor', '传感器']])
+        self.assertEqual(err4, [])
+        self.assertEqual(pair[0]['target'], '传感器')
+
+    def test_chinese_reference_false_positives_blocked(self):
+        sp = R.extract_spans('该方法代表 3 种主要方式 2 的结果，如图 2 和表 1 与式 (3) 及第 2 节所示 [1]。')
+        self.assertEqual(dict(sp['refs']), {'fig:2': 1, 'table:1': 1, 'eq:3': 1, 'sec:2': 1})
+        self.assertEqual(dict(sp['citations']), {'cite:1': 1})
+        sp2 = R.extract_spans('公式 4 与方程 5 和附录 6 分别给出。')
+        self.assertEqual(dict(sp2['refs']), {'eq:4': 1, 'eq:5': 1, 'app:6': 1})
+
+
+class RepeatedHeadingTests(unittest.TestCase):
+    def test_repeated_heading_line_kept_once(self):
+        text = '=== PAGE 1 ===\n# Paper Title\nIntro paragraph with 5 mg/L [1].\n\n=== PAGE 2 ===\n2. Methods\nBody methods text here.\n\n=== PAGE 3 ===\n2. Methods\nMore body text continues.\n'
+        doc = R.segment(text)
+        texts = [p['text'] for p in doc['paragraphs']]
+        self.assertEqual(texts.count('2. Methods'), 1)
+        self.assertEqual(doc['boilerplate_removed'], ['2. Methods'])
+
+
+class ExtractTests(unittest.TestCase):
+    def test_pdf_extraction_pages_text_and_scanned_error(self):
+        p1 = b'BT /F1 12 Tf 72 720 Td (Lead detection in drinking water reaches 0.42 ug/L with a linear response [1].) Tj ET'
+        p2 = b'BT /F1 12 Tf 72 700 Td [(As shown in Fig. 2) -20 ( the calibration curve) -300 (remains linear from 0.05 to 5 mg/L.)] TJ ET'
+        from rt_extract import extract_material
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            pdf = d / 'paper.pdf'
+            pdf.write_bytes(make_test_pdf([p1, p2]))
+            info = extract_material(pdf)
+            self.assertEqual(info['format'], 'pdf')
+            self.assertEqual(info['pages'], 2)
+            self.assertIn('=== PAGE 1 ===', info['text'])
+            self.assertIn('=== PAGE 2 ===', info['text'])
+            self.assertIn('Lead detection in drinking water', info['text'])
+            self.assertIn('Fig. 2', info['text'])
+            self.assertIn('5 mg/L', info['text'])
+            doc = R.segment(info['text'])
+            self.assertEqual(len(doc['paragraphs']), 2)
+            scanned = d / 'scan.pdf'
+            scanned.write_bytes(make_test_pdf([b'q 100 0 0 100 0 0 cm /Im1 Do Q']))
+            with self.assertRaises(R.RTError) as ctx:
+                extract_material(scanned)
+            self.assertIn('text layer', str(ctx.exception))
+
+    def test_docx_extraction_and_cli_commands(self):
+        from rt_extract import extract_material
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            docx = d / 'paper.docx'
+            with zipfile.ZipFile(docx, 'w') as zf:
+                zf.writestr('[Content_Types].xml', '<Types/>')
+                zf.writestr('word/document.xml', '<w:document><w:body><w:p><w:r><w:t>Lead sensors in water</w:t></w:r></w:p><w:p><w:r><w:t>Value 5 mg/L &amp; Fig. 2 works.</w:t></w:r></w:p></w:body></w:document>')
+            info = extract_material(docx)
+            self.assertEqual(info['format'], 'docx')
+            self.assertIn('Value 5 mg/L & Fig. 2 works.', info['text'])
+            self.assertEqual(len(R.segment(info['text'])['paragraphs']), 2)
+            out = d / 'src.txt'
+            r = run_cli('extract', docx, out)
+            self.assertEqual(r.returncode, 0, r.stdout[-400:])
+            self.assertEqual(json.loads(r.stdout)['source_format'], 'docx')
+            self.assertIn('Lead sensors in water', out.read_text('utf8'))
+            bad = d / 'x.docx'
+            with zipfile.ZipFile(bad, 'w') as zf:
+                zf.writestr('other.txt', 'x')
+            r2 = run_cli('extract', bad, d / 'o.txt')
+            self.assertEqual(r2.returncode, 2)
+            self.assertIn('document.xml', json.loads(r2.stdout)['error'])
+            r3 = run_cli('extract', d / 'missing.pdf', d / 'o.txt')
+            self.assertEqual(r3.returncode, 2)
+            self.assertIn('cannot read', json.loads(r3.stdout)['error'])
+
+
+class SelfcheckAndContractTests(unittest.TestCase):
+    def test_selfcheck_flags_dishonest_status_and_missing_fields(self):
+        src, draft, gl, case, _ = sample_bundle()
+        rep = R.audit(src, draft, gl, case['case_id'])
+        res = R.build_result(case, rep)
+        ok = R.selfcheck_result(res, case)
+        self.assertTrue(ok['ok'], ok)
+        self.assertEqual(ok['summary']['empty_targets'], 1)
+        bad = copy.deepcopy(res)
+        bad['status'] = 'ok'
+        sc = R.selfcheck_result(bad, case)
+        self.assertFalse(sc['ok'])
+        self.assertTrue(any('status is ok' in c for c in sc['checks']))
+        bad2 = copy.deepcopy(res)
+        bad2['evidence'] = {}
+        del bad2['issues']
+        sc2 = R.selfcheck_result(bad2, case)
+        self.assertFalse(sc2['ok'])
+        bad3 = copy.deepcopy(res)
+        bad3['case_id'] = 'wrong-id'
+        self.assertFalse(R.selfcheck_result(bad3, case)['ok'])
+
+    def test_build_result_dynamic_notes_and_field_variants(self):
+        src, draft, gl, case, _ = sample_bundle()
+        rep = R.audit(src, draft, gl, case['case_id'])
+        res = R.build_result(case, rep)
+        self.assertTrue(any('P007' in n for n in res['uncertainty']['notes']))
+        stubbed = copy.deepcopy(case)
+        stubbed['output_contract'] = {'fields': ['case_id', 'status', 'bilingual', 'glossary_terms', 'metrics']}
+        res2 = R.build_result(stubbed, rep)
+        self.assertEqual(res2['contract_check']['missing'], [])
+        self.assertEqual(set(res2['contract_check']['aliased']), {'bilingual', 'glossary_terms', 'metrics'})
+        self.assertTrue(R.selfcheck_result(res2, stubbed)['ok'])
+        case_id = {'caseId': 'id-77'}
+        res3 = R.build_result(case_id, R.audit('# T\n\nBody 5 mg/L [1].\n', '[P001] 标题\n\n[P002] 正文 5 mg/L [1]。\n', []))
+        self.assertEqual(res3['case_id'], 'id-77')
+        empty = R.build_result({}, R.audit(src, '', []))
+        self.assertEqual(empty['status'], 'untranslated')
+        self.assertTrue(any('glossary has no usable entries' in n for n in empty['uncertainty']['notes']))
+
+    def test_cli_selfcheck_exit_codes(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            src, draft, gl, case, _ = sample_bundle()
+            rep = R.audit(src, draft, gl, case['case_id'])
+            res = R.build_result(case, rep)
+            path = d / 'result.json'
+            path.write_text(json.dumps(res, ensure_ascii=False), encoding='utf8')
+            r = run_cli('selfcheck', path, '--case', ASSETS / 'sample_case.json')
+            self.assertEqual(r.returncode, 0, r.stdout[-400:])
+            res['status'] = 'ok'
+            path.write_text(json.dumps(res, ensure_ascii=False), encoding='utf8')
+            r2 = run_cli('selfcheck', path)
+            self.assertEqual(r2.returncode, 3)
+            self.assertFalse(json.loads(r2.stdout)['ok'])
 
 
 if __name__ == '__main__':

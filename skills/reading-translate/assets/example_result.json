@@ -1166,36 +1166,18 @@
     "notes": [
       "Checks cover numbers, citations, inline math, figure/table/equation references, acronyms, locked glossary terms, negation/hedging cues and paragraph coverage.",
       "Negation, hedging, acronym and language flags are heuristic; confirm them against the source sentence before publishing.",
-      "Term consistency and protected-span recall are computed over aligned pairs only; untranslated paragraphs are listed separately."
+      "Term consistency and protected-span recall are computed over aligned pairs only; untranslated paragraphs are listed separately.",
+      "status=partial: 1 untranslated source paragraph(s) (P007) keep an empty target; nothing was fabricated for them; 1 extra draft block(s) (D012) match no source paragraph; 8 error-level issue(s) need correction or explicit human review before publishing."
     ]
   },
   "sources": {
-    "tool": "reading-translate 1.1.0",
+    "tool": "reading-translate 1.2.0",
     "schema": "reading-translate.report/1",
     "report_status": "partial"
   },
   "change_log": [
-    "build-result: preserved every input case field, then added audit fields (status, translation, issues, evidence, uncertainty).",
-    "merged 2 extra field(s) from agent-provided JSON"
+    "build-result: preserved every input case field, then added audit fields (status, translation, issues, evidence, uncertainty)."
   ],
-  "example_notice": "Illustrative example output only: generated from the fictional bundled sample assets/sample_*; not an official case result and not a prepared answer.",
-  "example_usage": {
-    "inputs": [
-      "assets/sample_source.txt",
-      "assets/sample_draft.txt",
-      "assets/sample_glossary.json",
-      "assets/sample_case.json"
-    ],
-    "commands": [
-      "python3 -B scripts/rt_cli.py check assets/sample_source.txt assets/sample_draft.txt assets/sample_glossary.json work/report.json --case-id demo-fiction-001",
-      "python3 -B scripts/rt_cli.py verify work/report.json assets/sample_source.txt assets/sample_draft.txt assets/sample_glossary.json",
-      "python3 -B scripts/rt_cli.py build-result assets/sample_case.json work/report.json out/result.json --extra work/example_extra.json"
-    ],
-    "extra_file": {
-      "example_notice": "fictional illustrative example, not an official case result",
-      "example_usage": "same structure as this field"
-    }
-  },
   "contract_check": {
     "required_fields": [
       "case_id",

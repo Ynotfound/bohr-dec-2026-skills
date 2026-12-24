@@ -12,7 +12,7 @@ from collections import Counter
 from pathlib import Path
 
 SCHEMA = 'reading-translate.report/1'
-TOOL_VERSION = '1.1.0'
+TOOL_VERSION = '1.2.0'
 MAX_PARAGRAPHS = 4000
 
 
@@ -137,11 +137,21 @@ def segment(text):
         for ln in plines:
             n = re.sub(r'\s+', ' ', ln.strip())
             if n and len(n) <= 120 and not n.endswith(('.', '!', '?', '。', '！', '？', ':')) and not n.startswith('#'):
-                where.setdefault(n, set()).add(pno)
-    boiler = {n for n, pageset in where.items() if len(pageset) >= 2}
+                rec = where.setdefault(n, [])
+                if pno not in rec:
+                    rec.append(pno)
+    boiler = set()
+    keep_first = set()
+    for n, plist in where.items():
+        if len(plist) >= 2:
+            if HEADING_NUM_RE.match(n) or CAPTION_RE.match(n):
+                keep_first.add(n)
+            else:
+                boiler.add(n)
     words = _doc_words([ln for _, plines in pages for ln in plines])
     blocks = []
     boiler_removed = []
+    kept_once = set()
     cur_block = None
 
     def flush():
@@ -154,11 +164,13 @@ def segment(text):
         for ln in plines:
             s = ln.strip()
             n = re.sub(r'\s+', ' ', s)
-            if n in boiler:
+            if n in boiler or (n in keep_first and n in kept_once):
                 if n not in boiler_removed:
                     boiler_removed.append(n)
                 flush()
                 continue
+            if n in keep_first:
+                kept_once.add(n)
             if not s:
                 flush()
                 continue
@@ -285,28 +297,57 @@ def _str_list(value):
     return [str(a).strip() for a in value if isinstance(a, (str, int, float)) and str(a).strip()]
 
 
-def parse_glossary(obj):
-    errors = []
+SOURCE_KEYS = ('source', 'term', 'source_term', 'sourceTerm', 'en', 'english', 'src', 'original')
+TARGET_KEYS = ('target', 'translation', 'target_term', 'targetTerm', 'zh', 'chinese', 'tgt', 'rendering')
+ALIAS_KEYS = ('aliases', 'alias', 'variants', 'variant', 'alternatives', 'alternative', 'forms')
+FORBID_KEYS = ('forbidden', 'forbid', 'banned', 'avoid', 'deprecated', 'rejected')
+
+
+def _pick(entry, keys, default=''):
+    for key in keys:
+        if key in entry and entry[key] not in (None, ''):
+            return entry[key]
+    return default
+
+
+def _glossary_terms(obj):
+    if isinstance(obj, list):
+        return obj
     if isinstance(obj, dict):
         if 'terms' in obj:
-            terms = obj['terms']
-        elif 'glossary' in obj:
+            return obj['terms']
+        if 'glossary' in obj:
             inner = obj['glossary']
-            terms = inner.get('terms', inner.get('glossary')) if isinstance(inner, dict) else inner
-        else:
-            terms = None
-    else:
-        terms = obj
+            if isinstance(inner, dict) and 'terms' in inner:
+                return inner['terms']
+            return _glossary_terms(inner)
+        if obj and all(isinstance(v, str) for v in obj.values()):
+            return [{'source': k, 'target': v} for k, v in obj.items()]
+        if obj and all(isinstance(v, dict) for v in obj.values()):
+            rows = []
+            for k, v in obj.items():
+                item = dict(v)
+                item.setdefault('source', k)
+                rows.append(item)
+            return rows
+    return None
+
+
+def parse_glossary(obj):
+    errors = []
+    terms = _glossary_terms(obj)
     if not isinstance(terms, list):
-        raise RTError('glossary must be a JSON list of term objects or an object with a terms list')
+        raise RTError('glossary must be a JSON list of term objects, a {source: target} mapping or an object with a terms list')
     entries = []
     seen = {}
     for i, t in enumerate(terms):
+        if isinstance(t, (list, tuple)) and len(t) >= 2:
+            t = {'source': t[0], 'target': t[1]}
         if not isinstance(t, dict):
             errors.append('entry #%d: expected an object with source and target' % (i + 1))
             continue
-        src = str(t.get('source', '')).strip()
-        tgt = str(t.get('target', '')).strip()
+        src = str(_pick(t, SOURCE_KEYS)).strip()
+        tgt = str(_pick(t, TARGET_KEYS)).strip()
         if not src or not tgt:
             errors.append('entry #%d: missing non-empty source or target' % (i + 1))
             continue
@@ -318,9 +359,9 @@ def parse_glossary(obj):
         entries.append({
             'source': src,
             'target': tgt,
-            'aliases': _str_list(t.get('aliases')),
-            'forbidden': _str_list(t.get('forbidden')),
-            'case_sensitive': _as_bool(t.get('case_sensitive', False)),
+            'aliases': _str_list(_pick(t, ALIAS_KEYS, [])),
+            'forbidden': _str_list(_pick(t, FORBID_KEYS, [])),
+            'case_sensitive': _as_bool(_pick(t, ('case_sensitive', 'caseSensitive'), False)),
             'note': str(t.get('note', '')),
         })
     entries.sort(key=lambda e: (-len(e['source']), e['source'].lower()))
@@ -362,7 +403,17 @@ FULLWIDTH = str.maketrans('０１２３４５６７８９％＋－．，（）�
 MATH_RE = re.compile(r'\$\$[^$]+\$\$|\$[^$]+\$|\\\([^)]{1,200}\\\)|\\\[[^\]]{1,200}\\\]')
 CITE_BRACKET_RE = re.compile(r'[\[［]\s*\d+(?:\s*[-–—,，]\s*\d+)*\s*[\]］]')
 CITE_ETAL_RE = re.compile(r'\b([A-Z][A-Za-z-]+)\s*(?:et\s+al\.?|等人?)\s*[（(]?\s*(\d{4})\s*[）)]?|\b([A-Z][A-Za-z-]+)\s*[（(]\s*(\d{4})\s*[）)]')
-REF_RE = re.compile(r'\b(Figs?|Figures?|Tables?|Tabs?|Eqs?|Equations?|Sections?|Secs?|Appendices|Appendix)\b\.?\s*\(?\s*(\d+(?:\.\d+)?[A-Za-z]?)\s*\)?|(图|表|式|方程|公式|附录)\s*\(?\s*(\d+(?:\.\d+)?[A-Za-z]?)\s*\)?|第\s*(\d+(?:\.\d+)?)\s*节')
+NUM_REF = r'\(?\s*(\d+(?:\.\d+)?[A-Za-z]?)\s*\)?'
+REF_RE = re.compile(
+    r'\b(Figs?|Figures?|Tables?|Tabs?|Eqs?|Equations?|Sections?|Secs?|Appendices|Appendix)\b\.?\s*' + NUM_REF +
+    r'|(?<![代列发外仪报表课电水间程])表\s*' + NUM_REF +
+    r'|(?<![方模正形仪试格样])式\s*' + NUM_REF +
+    r'|(?<![意试地])图\s*' + NUM_REF +
+    r'|方程\s*' + NUM_REF +
+    r'|公式\s*' + NUM_REF +
+    r'|附录\s*' + NUM_REF +
+    r'|第\s*(\d+(?:\.\d+)?)\s*节'
+)
 ACRONYM_RE = re.compile(r'\b[A-Z]{2,}[A-Za-z0-9]*(?:[-/][A-Z0-9]+)*\b')
 NUMBER_RE = re.compile(r'(?:^|(?<=[\s(（,;:–—~\-。；：、，]))([-−+]?\d+(?:[.,]\d+)*)(?:\s*([%‰]))?')
 ROMAN = {'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'XI', 'XII', 'XIII', 'XIV', 'XV', 'XVI', 'XVII', 'XVIII', 'XIX', 'XX'}
@@ -396,15 +447,22 @@ def _cite_etal(m):
 
 
 def _ref_token(m):
-    if m.group(1):
-        kind = REF_KIND.get(m.group(1).lower(), 'ref')
-        num = m.group(2)
-    elif m.group(3):
-        kind = REF_KIND.get(m.group(3), 'ref')
-        num = m.group(4)
+    g = m.groups()
+    if g[0]:
+        kind = REF_KIND.get(g[0].lower(), 'ref')
+        num = g[1]
+    elif g[2]:
+        kind, num = 'table', g[2]
+    elif g[3]:
+        kind, num = 'eq', g[3]
+    elif g[4]:
+        kind, num = 'fig', g[4]
+    elif g[5] or g[6]:
+        kind, num = 'eq', g[5] or g[6]
+    elif g[7]:
+        kind, num = 'app', g[7]
     else:
-        kind = 'sec'
-        num = m.group(5)
+        kind, num = 'sec', g[8]
     return '%s:%s' % (kind, num.lower())
 
 
@@ -1034,11 +1092,16 @@ def eval_issue_sets(pred, truth):
 
 CONTRACT_ALIASES = {
     'paragraphs': ('translation', 'paragraphs'),
+    'bilingual': ('translation', 'paragraphs'),
     'bilingual_paragraphs': ('translation', 'paragraphs'),
     'translated_paragraphs': ('translation', 'paragraphs'),
+    'paragraph_translations': ('translation', 'paragraphs'),
+    'translations': ('translation', 'paragraphs'),
     'aligned_paragraphs': ('translation', 'paragraphs'),
     'paragraph_pairs': ('translation', 'paragraphs'),
     'glossary': ('translation', 'glossary'),
+    'glossary_terms': ('translation', 'glossary'),
+    'glossary_table': ('translation', 'glossary'),
     'term_table': ('translation', 'glossary'),
     'terms': ('translation', 'glossary'),
     'issue_list': ('issues',),
@@ -1046,7 +1109,12 @@ CONTRACT_ALIASES = {
     'uncertainties': ('uncertainty',),
     'human_review': ('uncertainty', 'human_review'),
     'summary': ('evidence', 'summary'),
+    'metrics': ('evidence', 'summary'),
+    'statistics': ('evidence', 'summary'),
     'alignment': ('evidence', 'alignment'),
+    'alignment_pairs': ('evidence', 'alignment'),
+    'source_evidence': ('evidence', 'source'),
+    'untranslated_paragraphs': ('translation', 'untranslated'),
 }
 REPORT_REQUIRED = ('status', 'status_reason', 'paragraphs', 'issues', 'glossary', 'source', 'draft', 'alignment', 'summary', 'human_review')
 
@@ -1078,7 +1146,7 @@ def build_result(case_obj, report, extra=None):
     if not isinstance(report['paragraphs'], list) or not isinstance(report['issues'], list) or not isinstance(report['glossary'], dict):
         raise RTError('report paragraphs/issues/glossary fields have unexpected types; re-run check')
     out = json.loads(json.dumps(case_obj)) if isinstance(case_obj, dict) else {}
-    cid = report.get('case_id') or out.get('case_id') or out.get('id') or 'unknown-case'
+    cid = report.get('case_id') or out.get('case_id') or out.get('id') or out.get('caseId') or 'unknown-case'
     out['case_id'] = cid
     out['status'] = report['status']
     out['status_reason'] = report['status_reason']
@@ -1100,6 +1168,23 @@ def build_result(case_obj, report, extra=None):
             'Term consistency and protected-span recall are computed over aligned pairs only; untranslated paragraphs are listed separately.',
         ],
     }
+    unc_notes = out['uncertainty']['notes']
+    if report['status'] != 'ok':
+        bits = []
+        un = report['alignment'].get('untranslated') or []
+        ex = report['alignment'].get('extra_draft') or []
+        if un:
+            bits.append('%d untranslated source paragraph(s) (%s) keep an empty target; nothing was fabricated for them' % (len(un), ', '.join(un[:20]) + ('...' if len(un) > 20 else '')))
+        if ex:
+            bits.append('%d extra draft block(s) (%s) match no source paragraph' % (len(ex), ', '.join(ex[:20]) + ('...' if len(ex) > 20 else '')))
+        if report['summary'].get('errors'):
+            bits.append('%d error-level issue(s) need correction or explicit human review before publishing' % report['summary']['errors'])
+        if bits:
+            unc_notes.append('status=%s: ' % report['status'] + '; '.join(bits) + '.')
+    if not report['glossary'].get('entries'):
+        unc_notes.append('glossary has no usable entries: term locking was not applied to this result.')
+    if report['glossary'].get('errors'):
+        unc_notes.append('%d glossary entry error(s) were reported; fix the glossary and rerun check.' % len(report['glossary']['errors']))
     out['sources'] = {'tool': '%s %s' % (report.get('tool'), report.get('version')), 'schema': report.get('schema'), 'report_status': report.get('status')}
     out['change_log'] = ['build-result: preserved every input case field, then added audit fields (status, translation, issues, evidence, uncertainty).']
     if isinstance(extra, dict):
@@ -1107,7 +1192,15 @@ def build_result(case_obj, report, extra=None):
             out[k] = v
         out['change_log'].append('merged %d extra field(s) from agent-provided JSON' % len(extra))
     contract = out.get('output_contract')
-    required = contract.get('required_fields') if isinstance(contract, dict) else None
+    required = None
+    if isinstance(contract, dict):
+        required = contract.get('required_fields')
+        if required is None:
+            required = contract.get('fields')
+    elif isinstance(contract, list):
+        required = contract
+    if required is None and isinstance(out.get('required_fields'), list):
+        required = out['required_fields']
     if isinstance(required, list):
         required = [str(f).strip() for f in required if isinstance(f, str) and f.strip()]
         aliased = []
@@ -1132,3 +1225,90 @@ def build_result(case_obj, report, extra=None):
                 unc['notes'].append('output_contract required field(s) not produced automatically: %s; add them via --extra if the task asks for them.' % ', '.join(missing))
             out['change_log'].append('output_contract check found missing field(s): %s' % ', '.join(missing))
     return out
+
+
+def selfcheck_result(result, case_obj=None):
+    '''Check a built result.json for contract fields and honest status.'''
+    checks = []
+    warnings = []
+    if not isinstance(result, dict):
+        return {'ok': False, 'checks': ['result root is not an object'], 'warnings': [], 'summary': {}}
+
+    def bad(msg):
+        checks.append(msg)
+
+    cid = result.get('case_id')
+    if not isinstance(cid, str) or not cid.strip():
+        bad('case_id is missing or empty')
+    if isinstance(case_obj, dict):
+        want = case_obj.get('case_id') or case_obj.get('id') or case_obj.get('caseId')
+        if want and cid != want:
+            bad('case_id %r does not match the case input %r' % (cid, want))
+    status = result.get('status')
+    if status not in ('ok', 'partial', 'untranslated'):
+        bad('status must be ok, partial or untranslated (got %r)' % (status,))
+    tr = result.get('translation')
+    paras = tr.get('paragraphs') if isinstance(tr, dict) else None
+    if not isinstance(paras, list) or not paras:
+        bad('translation.paragraphs is missing or empty')
+        paras = []
+    for row in paras:
+        if not isinstance(row, dict) or not row.get('id') or 'source' not in row or 'target' not in row:
+            bad('paragraph row is missing id/source/target')
+            break
+    empty_targets = [row.get('id') for row in paras if isinstance(row, dict) and not str(row.get('target') or '').strip()]
+    if status == 'ok' and empty_targets:
+        bad('status is ok but %d paragraph target(s) are empty: %s' % (len(empty_targets), ', '.join(str(x) for x in empty_targets[:10])))
+    if status == 'untranslated' and paras and len(empty_targets) != len(paras):
+        bad('status is untranslated but %d paragraph(s) carry a target' % (len(paras) - len(empty_targets)))
+    issues = result.get('issues')
+    if not isinstance(issues, list):
+        bad('issues is missing or not a list')
+        issues = []
+    errs = [it for it in issues if isinstance(it, dict) and it.get('severity') == 'error']
+    if status == 'ok' and errs:
+        bad('status is ok but %d error-severity issue(s) are recorded' % len(errs))
+    if status == 'partial' and paras and not empty_targets and not issues:
+        bad('status is partial but every paragraph has a target and no issue is recorded')
+    tr_un = tr.get('untranslated') if isinstance(tr, dict) else None
+    if isinstance(tr_un, list):
+        if set(str(x) for x in tr_un) != set(str(x) for x in empty_targets):
+            bad('translation.untranslated does not match paragraphs with an empty target')
+    elif paras:
+        warnings.append('translation.untranslated is missing')
+    contract = result.get('output_contract')
+    required = None
+    if isinstance(contract, dict):
+        required = contract.get('required_fields')
+        if required is None:
+            required = contract.get('fields')
+    elif isinstance(contract, list):
+        required = contract
+    if isinstance(required, list):
+        req = [str(f).strip() for f in required if isinstance(f, str) and f.strip()]
+        miss = [f for f in req if not _field_present(result, f)]
+        if miss:
+            bad('output_contract field(s) missing from result: %s' % ', '.join(miss))
+        cc = result.get('contract_check')
+        if isinstance(cc, dict) and isinstance(cc.get('missing'), list):
+            if sorted(cc['missing']) != sorted(miss):
+                bad('contract_check.missing %r disagrees with actual missing fields %r' % (cc['missing'], miss))
+    ev = result.get('evidence')
+    summ = ev.get('summary') if isinstance(ev, dict) else None
+    if isinstance(summ, dict):
+        if len(paras) != summ.get('source_paragraphs'):
+            bad('translation.paragraphs count != evidence.summary.source_paragraphs')
+        if summ.get('issues_total') != len(issues):
+            bad('evidence.summary.issues_total != len(issues)')
+        if summ.get('errors') != len(errs):
+            bad('evidence.summary.errors != number of error-severity issues')
+        if any(not isinstance(it, dict) or it.get('severity') not in ('error', 'warn', 'info') for it in issues):
+            bad('issue entries with invalid severity')
+    else:
+        warnings.append('evidence.summary is missing')
+    if not isinstance(result.get('uncertainty'), dict):
+        bad('uncertainty is missing')
+    if not result.get('sources'):
+        warnings.append('sources is missing')
+    summary = {'case_id': cid, 'status': status, 'paragraphs': len(paras), 'empty_targets': len(empty_targets), 'issues': len(issues), 'errors': len(errs)}
+    return {'ok': not checks, 'checks': checks, 'warnings': warnings, 'summary': summary}

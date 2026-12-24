@@ -24,34 +24,65 @@ COMPONENT_LABELS = {
 }
 
 COMPONENT_CUES = {
-    "object": ["研究对象", "针对", "面向", "目标", "应用场景", "object", "target", "we study", "we consider", "domain", "population"],
-    "variables": ["变量", "指标", "参数", "误差", "精度", "损失", "方差", "准确率", "召回率", "分位数", "阈值", "延迟", "吞吐", "成本", "得分",
-                  "variable", "metric", "loss", "accuracy", "latency", "error", "score", "rmse", "mae", "mape", "auc", "f1", "precision", "recall", "pinball", "cost", "throughput"],
-    "baseline": ["基线", "对照", "相比", "对比", "相对", "较", "参照", "baseline", "compared with", "compared to", "versus", " vs ", "against", "relative to"],
-    "expected": ["预期", "预计", "假设", "期望", "目标", "期待", "拟", "hypothes", "expect", "we predict", "aim", "goal", "target"],
-    "falsification": ["可证伪", "证伪", "推翻", "若不", "如果不", "若未", "若低", "若高", "若不能", "若无法", "若不足", "否则", "不成立", "未达到", "falsif", "reject if", "would reject", "would refute", "refute if", "if not", "otherwise"],
+    "object": ["研究对象", "针对", "面向", "目标", "应用场景", "场景", "问题背景",
+               "object", "target", "we study", "we consider", "we investigate", "we examine",
+               "we evaluate", "we test", "domain", "population", "study", "investigate",
+               "examine", "evaluate", "assess"],
+    "variables": ["变量", "指标", "参数", "误差", "精度", "损失", "方差", "准确率", "召回率", "分位数", "阈值", "延迟",
+                  "吞吐", "成本", "得分", "性能", "稳定性", "效率", "校准", "鲁棒", "泛化", "衰减", "速率", "影响", "效果",
+                  "variable", "metric", "loss", "accuracy", "latency", "error", "score", "rmse", "mae", "mape",
+                  "auc", "f1", "precision", "recall", "pinball", "cost", "throughput", "performance", "stability",
+                  "efficiency", "calibration", "robustness", "degradation", "retention", "yield", "impact",
+                  "effect", "runtime", "memory"],
+    "baseline": ["基线", "对照", "相比", "对比", "相对", "较", "参照", "未处理", "未钝化", "传统", "现有", "既有",
+                 "baseline", "compared with", "compared to", "compared against", "versus", " vs ", "against",
+                 "relative to", "than", "control", "reference", "state-of-the-art", "current", "existing",
+                 "traditional", "conventional"],
+    "expected": ["预期", "预计", "假设", "期望", "目标", "期待", "拟", "是否", "能否", "预期效果",
+                 "hypothes", "expect", "we predict", "predict", "anticipat", "aim", "goal", "target",
+                 "whether", "test whether", "investigate whether", "we test", "检验", "验证"],
+    "falsification": ["可证伪", "证伪", "推翻", "反驳", "若不", "如果不", "若未", "若低", "若高", "若不能",
+                      "若无法", "若不足", "若没有", "若低于", "若高于", "若未能", "否则", "不成立", "未达到",
+                      "未下降", "未提升", "未改善", "未优于", "falsif", "refut", "disconfirm", "reject if",
+                      "would reject", "would refute", "refute if", "if not", "otherwise", "unless",
+                      "fail to", "fails to", "failed to", "no improvement", "no significant", "null hypothesis"],
 }
 
 CLAIM_TYPES = ["method", "data", "scenario_transfer", "conclusion_revision", "unspecified"]
 
 _TYPE_EXPLICIT = {
     "method": "method", "methodological": "method", "methodology": "method", "approach": "method",
-    "algorithm": "method", "方法": "method", "算法": "method", "方法创新": "method",
-    "data": "data", "dataset": "data", "benchmark": "data", "corpus": "data",
-    "数据": "data", "数据集": "data", "数据创新": "data",
+    "algorithm": "method", "software": "method", "tool": "method", "framework": "method",
+    "方法": "method", "算法": "method", "方法创新": "method", "模型": "method", "模型创新": "method",
+    "技术创新": "method",
+    "data": "data", "dataset": "data", "benchmark": "data", "corpus": "data", "data_resource": "data",
+    "dataset_release": "data", "benchmark_dataset": "data", "open_data": "data",
+    "数据": "data", "数据集": "data", "数据创新": "data", "数据资源": "data", "数据发布": "data", "开源数据": "data",
     "scenario_transfer": "scenario_transfer", "scenario": "scenario_transfer", "transfer": "scenario_transfer",
-    "application": "scenario_transfer", "domain": "scenario_transfer",
-    "场景迁移": "scenario_transfer", "应用": "scenario_transfer", "迁移": "scenario_transfer", "场景": "scenario_transfer",
+    "application": "scenario_transfer", "domain": "scenario_transfer", "new_scenario": "scenario_transfer",
+    "cross_domain": "scenario_transfer",
+    "场景迁移": "scenario_transfer", "应用": "scenario_transfer", "迁移": "scenario_transfer",
+    "场景": "scenario_transfer", "跨领域": "scenario_transfer",
     "conclusion_revision": "conclusion_revision", "conclusion": "conclusion_revision", "revision": "conclusion_revision",
-    "correction": "conclusion_revision", "refutation": "conclusion_revision",
-    "结论修正": "conclusion_revision", "修正": "conclusion_revision", "反驳": "conclusion_revision", "结论": "conclusion_revision",
+    "correction": "conclusion_revision", "refutation": "conclusion_revision", "conclusion_correction": "conclusion_revision",
+    "negative_result": "conclusion_revision",
+    "结论修正": "conclusion_revision", "修正": "conclusion_revision", "反驳": "conclusion_revision",
+    "结论": "conclusion_revision", "修正结论": "conclusion_revision", "纠错": "conclusion_revision",
 }
 
 _TYPE_CUES = [
-    ("data", ["数据集", "数据资源", "基准数据集", "语料库", "dataset", "benchmark", "corpus", "构建", "发布", "收集", "标注", "collect", "release"]),
-    ("scenario_transfer", ["首次将", "首次在", "应用于", "应用到", "应用在", "迁移到", "迁移", "场景迁移", "新场景", "跨领域", "跨场景", "场景", "applied to", "application of", "transfer to", "first study"]),
-    ("conclusion_revision", ["修正", "纠正", "反驳", "推翻", "重新评估", "挑战", "revise", "refute", "re-evaluate", "reexamine", "challenge", "reassess"]),
-    ("method", ["提出", "设计了", "方法", "模块", "框架", "算法", "架构", "propose", "method", "module", "framework", "algorithm", "architecture", "mechanism", "design", "introduce"]),
+    ("data", ["数据集", "数据资源", "数据资产", "基准数据集", "公开数据集", "语料库", "数据库", "数据发布",
+              "数据收集", "数据标注", "标注数据", "标注语料", "发布数据集", "公开数据", "收集数据", "采集数据",
+              "dataset", "datasets", "benchmark", "corpus", "data resource", "data release", "data collection",
+              "data annotation", "collected data", "open data", "annotated data"]),
+    ("scenario_transfer", ["首次将", "首次在", "应用于", "应用到", "应用在", "迁移到", "迁移", "场景迁移", "新场景",
+                           "跨领域", "跨场景", "场景", "applied to", "application of", "transfer to", "first study",
+                           "new domain", "new scenario", "in the context of"]),
+    ("conclusion_revision", ["修正", "纠正", "反驳", "推翻", "重新评估", "重新检验", "挑战", "revise", "refute",
+                             "re-evaluate", "reexamine", "challenge", "reassess", "revisit"]),
+    ("method", ["提出", "设计了", "构建", "搭建", "开发", "方法", "模块", "框架", "算法", "架构", "机制", "策略",
+                "propose", "method", "module", "framework", "algorithm", "architecture", "mechanism", "design",
+                "introduce", "approach", "pipeline", "we develop", "we present"]),
 ]
 
 _NEG_CUES = [
@@ -71,7 +102,9 @@ _POS_CUES = [
 _POL_POS = {"support", "supports", "supporting", "positive", "pro", "yes", "true", "支持", "正面", "一致", "+1", "1"}
 _POL_NEG = {"oppose", "opposes", "contradict", "contradicts", "negative", "con", "no", "false", "refute", "against", "反对", "相反", "负面", "-1"}
 
-_ASSUME_CUES = ["假设", "假定", "估计", "估算", "预计", "预算", "计划", "希望", "assume", "assumed", "assumption", "estimat", "expect"]
+_ASSUME_CUES = ["假设", "假定", "估计", "估算", "预计", "预算", "计划", "希望", "暂无", "尚未", "待确认", "待核实",
+                "assume", "assumed", "assuming", "assumption", "estimat", "expect", "suppose", "supposed",
+                "presume", "approximately", "roughly", "tentative", "to be confirmed", "pending"]
 
 _CATEGORY_EXPLICIT = {
     "data": "data", "dataset": "data", "数据": "data",
@@ -79,14 +112,17 @@ _CATEGORY_EXPLICIT = {
     "experimental": "experimental", "experiment": "experimental", "实验": "experimental", "实验条件": "experimental",
     "time": "time", "时间": "time", "时间窗口": "time", "schedule": "time",
     "personnel": "personnel", "人员": "personnel", "人员能力": "personnel", "team": "personnel",
-    "other": "other", "其他": "other",
+    "other": "other", "其他": "other", "budget": "other", "funding": "other", "cost": "other",
+    "预算": "other", "经费": "other", "成本": "other",
 }
 _CATEGORY_CUES = [
     ("compute", ["算力", "显存", "计算资源", "gpu", "cpu", "显卡", "compute", "cluster", "a100", "h100"]),
-    ("experimental", ["实验", "设备", "仪器", "传感器", "湿实验", "部署", "instrument", "apparatus", "experiment", "lab"]),
+    ("experimental", ["实验", "设备", "仪器", "传感器", "湿实验", "部署", "场地", "instrument", "apparatus",
+                      "experiment", "lab", "facility"]),
     ("data", ["数据", "样本", "语料", "标注", "dataset", "data"]),
     ("personnel", ["人员", "团队", "工程师", "人力", "staff", "team", "person", "expert", "经验"]),
     ("time", ["时间", "周期", "个月", "deadline", "时间窗", "month", "week", "schedule"]),
+    ("other", ["经费", "预算", "资金", "funding", "budget", "grant", "成本"]),
 ]
 
 
@@ -175,17 +211,63 @@ def similarity(claim, title, body, idf, n):
     return round(0.5 * whole + 0.5 * best, 4)
 
 
+_HYPH_BREAK_RE = re.compile(r"(?<=[A-Za-z])-\s*\n\s*(?=[a-z])")
+_ELLIPSIS_RE = re.compile(r"(?:(?:\.\s*){3,}|…+|⋯+)")
+
+
 def _quote_key(text):
     s = unicodedata.normalize("NFKC", str(text or ""))
+    s = s.replace("\u2010", "-").replace("\u2011", "-").replace("\u2013", "-")
+    s = s.replace("\u2014", "-").replace("\u2015", "-").replace("\u2212", "-")
+    s = s.replace("\u201c", '"').replace("\u201d", '"').replace("\u201e", '"')
+    s = s.replace("\u2018", "'").replace("\u2019", "'").replace("\u201a", "'")
+    s = s.replace("\u00ad", "").replace("\u200b", "").replace("\ufeff", "")
+    s = s.replace("\r\n", "\n").replace("\r", "\n")
+    s = _HYPH_BREAK_RE.sub("", s)
     s = _WS_RE.sub(" ", s).strip().lower()
-    return s.strip("“”\"'‘’")
+    return s.strip("\"'")
+
+
+def _ellipsis_parts(q):
+    parts = [p.strip() for p in _ELLIPSIS_RE.split(q) if p.strip()]
+    if len(parts) < 2:
+        return []
+    strong = [p for p in parts if len(tokens(p)) >= 2 or len(p) >= 6]
+    if not strong:
+        return []
+    return [p for p in parts if len(p) >= 3 or p in strong]
+
+
+def quote_match(source_text, quote):
+    """Return 'exact' | 'ellipsis_fragments' | 'empty' | 'none'.
+
+    Comparison is NFKC + case-folded + whitespace-collapsed; hyphenated line
+    breaks are rejoined. Ellipsis quotes ("..." / "…") are accepted only when
+    every kept fragment (>=3 chars) appears in order inside the source.
+    """
+    q = _quote_key(quote)
+    if not q:
+        return "empty"
+    src = _quote_key(source_text)
+    if q in src:
+        return "exact"
+    parts = _ellipsis_parts(q)
+    if parts:
+        pos = 0
+        ok = True
+        for frag in parts:
+            idx = src.find(frag, pos)
+            if idx < 0:
+                ok = False
+                break
+            pos = idx + len(frag)
+        if ok:
+            return "ellipsis_fragments"
+    return "none"
 
 
 def quote_found(source_text, quote):
-    q = _quote_key(quote)
-    if not q:
-        return False
-    return q in _quote_key(source_text)
+    return quote_match(source_text, quote) not in ("empty", "none")
 
 
 def polarity(text, explicit=None):
@@ -270,7 +352,7 @@ def screen_hit(text, terms):
 
 
 def match_terms(text, terms, idf, n_docs, min_cover=0.6):
-    """Keyword substring match, plus coverage fallback for long criterion sentences."""
+    """Keyword substring match, plus significant-token coverage for long criteria."""
     low = str(text or "").lower()
     have = None
     hits = []
@@ -280,12 +362,15 @@ def match_terms(text, terms, idf, n_docs, min_cover=0.6):
             continue
         hit = term.lower() in low
         if not hit and len(term) >= 12:
-            tt = set(tokens(term))
-            if len(tt) >= 3:
+            sig = {tok for tok in tokens(term) if tok not in _STOP}
+            if len(sig) >= 3:
                 if have is None:
                     have = set(tokens(text))
-                shared = len(tt & have)
-                if shared >= 3 and shared / len(tt) >= min_cover:
+                shared = len(sig & have)
+                need = max(2, int(math.ceil(len(sig) * min_cover)))
+                if len(sig) >= 4:
+                    need = min(need, max(3, int(math.ceil(len(sig) * 0.5))))
+                if shared >= need:
                     hit = True
         if hit and term not in hits:
             hits.append(term)
@@ -294,7 +379,8 @@ def match_terms(text, terms, idf, n_docs, min_cover=0.6):
 
 _STOP = set(
     "的 了 和 与 及 在 对 为 是 以 并 或 等 中 上 下 通过 基于 一种 用于 进行 研究 方法 结果 工作 问题 分析 任务 模型 数据 提出 使用 可以 能够 实现 提升 提高 降低 改善 首次 我们 本文 该 其 此 这 那 一个 不同 以及 相对 相比 关于 面向 针对 "
-    "the and for with from that this into using based on of in to is are be as an by we our method methods results paper study data approach model new novel via can may not no than then also such".split()
+    "the and for with from that this into using based on of in to is are be as an by we our method methods results paper study data approach model new novel via can may not no than then also such "
+    "about above after again all any are because been before being below between both but could did do does doing during each few further had has have having here how if in into itself just more most myself no nor not now off once only or other ought our ours out over own same she should so some such theirs themselves there these they those through too under until up very was we were what when where which while who whom why will with would you your yours papers article articles journal".split()
 )
 
 

@@ -142,7 +142,14 @@ def _keywords(value):
             elif isinstance(x, dict):
                 items.append(_txt(_first(x, ("term", "keyword", "text", "criterion", "rule", "name", "value"))))
     elif isinstance(value, dict):
-        items = [str(k) for k in value.keys()]
+        for ik in ("keywords", "terms", "include", "exclude", "items", "list", "criteria"):
+            if ik in value and isinstance(value[ik], (list, str)):
+                return _keywords(value[ik])
+        one = _first(value, ("term", "keyword", "text", "criterion", "rule", "name", "value"))
+        if isinstance(one, str) and one.strip():
+            items = [one]
+        else:
+            items = [str(k) for k in value.keys()]
     else:
         return []
     out = []
@@ -219,11 +226,14 @@ def _norm_claim(c, idx, issues):
     cid = _txt(raw_id) or "C%d" % (idx + 1)
     if not _txt(raw_id):
         issues.append(_issue("GENERATED_CLAIM_ID", "第 %d 条创新陈述缺少 id，已生成 %s。" % (idx + 1, cid), [cid]))
-    text = _txt(_first(c, ("text", "statement", "claim", "description", "title", "content", "创新点")))
+    text = _txt(_first(c, ("text", "statement", "claim", "claim_text", "description", "title", "content",
+                           "innovation", "novelty_claim", "innovation_claim", "point", "contribution",
+                           "assertion", "summary", "创新点", "创新陈述")))
     ctype = _first(c, ("type", "category", "kind", "novelty_type", "类型"))
     refs_raw = None
     for rk in ("evidence", "links", "prior_work", "prior_works", "supports", "sources", "refs",
-               "references", "citations", "backlinks", "evidence_refs", "prior_evidence", "support_refs"):
+               "references", "citations", "backlinks", "evidence_refs", "prior_evidence", "support_refs",
+               "record_refs", "evidence_ids", "records", "source_ids", "citations_list"):
         if rk in c:
             refs_raw = c[rk]
             break
@@ -240,14 +250,16 @@ def _norm_premise(x, idx, issues):
     pid = _txt(raw_id) or "P%d" % (idx + 1)
     if not _txt(raw_id):
         issues.append(_issue("GENERATED_PREMISE_ID", "第 %d 条前提缺少 id，已生成 %s。" % (idx + 1, pid), [pid]))
-    text = _txt(_first(x, ("text", "statement", "premise", "description", "constraint", "condition", "item", "内容")))
+    text = _txt(_first(x, ("text", "statement", "premise", "premise_text", "description", "constraint",
+                           "condition", "requirement", "assumption", "item", "内容", "前提")))
     status = _first(x, ("status", "state", "assessment", "support_status"))
     if status is None and isinstance(x.get("assumption"), bool):
         status = "assumption" if x["assumption"] else None
     category = _first(x, ("category", "type", "kind", "dimension"))
     refs_raw = None
     for rk in ("evidence", "support", "supports", "sources", "refs", "references",
-               "evidence_refs", "grounding"):
+               "evidence_refs", "grounding", "record_refs", "evidence_ids", "citations", "citation",
+               "records"):
         if rk in x and not isinstance(x[rk], bool):
             refs_raw = x[rk]
             break
@@ -272,8 +284,11 @@ def _norm_source(item, idx, issues):
         issues.append(_issue("GENERATED_SOURCE_ID", "第 %d 个来源缺少 id，已生成 %s。" % (idx + 1, sid), [sid]))
     title = _txt(_first(item, ("title", "name", "heading")))
     body_parts = []
-    for bk in ("text", "abstract", "content", "full_text", "fulltext", "body", "body_text", "excerpt",
-               "summary", "snippet", "paper_text", "extracted_text", "abstract_text", "tldr", "正文", "摘要"):
+    for bk in ("text", "abstract", "content", "full_text", "fulltext", "fullText", "body", "body_text",
+               "bodyText", "excerpt", "summary", "snippet", "paper_text", "paperText", "extracted_text",
+               "extractedText", "abstract_text", "abstractText", "plain_text", "plainText", "raw_text",
+               "rawText", "source_text", "sourceText", "document_text", "paper_content", "full_content",
+               "tldr", "正文", "摘要", "全文"):
         val = item.get(bk)
         joined = _txt(val) if not isinstance(val, (dict, list)) else _deep_text(val)
         if joined and joined not in body_parts:
@@ -372,61 +387,151 @@ def _norm_source(item, idx, issues):
 
 
 def extract_required_fields(contract):
+    """Collect required output field names from many contract shapes.
+
+    Accepts wrapper dicts/lists, json-schema style properties/required,
+    field objects, mapping dicts (field -> description), Chinese field names
+    and free-text contracts (backticked names, snake_case names).
+    """
     names = []
 
     def add(n):
-        n = str(n).strip()
-        if n and n not in names:
+        n = str(n).strip().strip('`').strip()
+        if n and len(n) <= 80 and n not in names:
             names.append(n)
+
+    def alias_ok(tok):
+        try:
+            from nv_policy import alias_canonical as _ac
+        except Exception:
+            return False
+        try:
+            return bool(_ac(str(tok)))
+        except Exception:
+            return False
 
     wrapper_keys = ("required_fields", "required", "fields", "properties", "sections", "keys",
                     "required_keys", "output_fields", "top_level_fields", "required_sections",
-                    "result_fields", "contract_fields")
+                    "result_fields", "contract_fields", "required_output_fields", "output_sections",
+                    "expected_fields", "fields_required", "must_include", "deliverables",
+                    "output_elements", "required_items", "output_contract", "contract",
+                    "output_schema", "result_schema", "schema")
+    name_keys = ("name", "field", "key", "id", "section", "column", "label", "title")
+    skip_words = {"string", "object", "array", "list", "bool", "boolean", "number", "integer",
+                  "int", "float", "null", "true", "false", "required", "optional", "must",
+                  "include", "includes", "should", "and", "or", "the", "with", "fields", "field",
+                  "output", "json", "format", "markdown", "file", "report", "description", "type",
+                  "types", "text", "value", "values"}
+
+    def is_cjk_name(tok):
+        return bool(re.fullmatch(r"[\u4e00-\u9fff]{2,10}", tok)) and alias_ok(tok)
+
+    def add_text(s, direct=False):
+        s = str(s).strip()
+        if not s:
+            return
+        ticks = re.findall(r"`([^`]+)`", s)
+        if ticks:
+            for tok in ticks:
+                tok = tok.strip()
+                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", tok) or is_cjk_name(tok):
+                    add(tok)
+            return
+        if direct:
+            head = re.split(r"[:(（\[]", s, 1)[0].strip().strip("`").strip()
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", head) and head.lower() not in skip_words:
+                add(head)
+                return
+            if is_cjk_name(head):
+                add(head)
+                return
+        before = len(names)
+        for part in re.split(r"[,;\n\u3001\uff0c]+", s):
+            t = part.strip().strip("`").strip().lstrip("*-\u2022").strip()
+            if not t:
+                continue
+            head = re.split(r"[:(（\[]", t, 1)[0].strip().strip("`").strip()
+            head = re.sub(r"^(?:and|or|with|plus)\s+", "", head, flags=re.I)
+            head = re.sub(r"^(?:以及|和|及|与)\s*", "", head)
+            if not head:
+                continue
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", head):
+                if head.lower() not in skip_words:
+                    add(head)
+            elif is_cjk_name(head):
+                add(head)
+        if len(names) == before:
+            for tok in re.findall(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b", s):
+                if tok.lower() not in skip_words:
+                    add(tok)
+            for chunk in re.findall(r"[\u4e00-\u9fff]{2,10}", s):
+                if is_cjk_name(chunk):
+                    add(chunk)
+
+    def walk_list(lst, depth):
+        for x in lst[:100]:
+            if isinstance(x, str):
+                add_text(x, direct=True)
+            elif isinstance(x, dict):
+                nm = _first(x, name_keys)
+                if isinstance(nm, str) and nm.strip():
+                    add(nm)
+                else:
+                    for kk in x.keys():
+                        add(kk)
+                for kk, vv in x.items():
+                    if str(kk).lower() in wrapper_keys or str(kk).lower() == "properties":
+                        walk(vv, depth + 1)
+            else:
+                walk(x, depth + 1)
 
     def walk(obj, depth=0):
-        if depth > 5:
+        if depth > 6:
             return
         if isinstance(obj, dict):
             for k, v in obj.items():
                 kl = str(k).lower()
-                if kl in wrapper_keys:
+                if kl in wrapper_keys or kl == "properties":
                     if isinstance(v, list):
-                        for x in v:
-                            if isinstance(x, str):
-                                add(x)
-                            elif isinstance(x, dict):
-                                nm = _first(x, ("name", "field", "key", "id", "section"))
-                                if isinstance(nm, str) and nm.strip():
-                                    add(nm)
-                                else:
-                                    for kk in x.keys():
-                                        add(kk)
+                        walk_list(v, depth)
                     elif isinstance(v, dict):
-                        for kk in v.keys():
-                            add(kk)
+                        inner = {str(x).lower() for x in v.keys()}
+                        if inner & set(wrapper_keys) or "properties" in inner:
+                            walk(v, depth + 1)
+                        else:
+                            nested_wrappers = set(wrapper_keys) - {"properties", "required"}
+                            for kk, vv in v.items():
+                                add(kk)
+                                if isinstance(vv, dict) and ({str(x).lower() for x in vv.keys()} & nested_wrappers):
+                                    walk(vv, depth + 1)
                     elif isinstance(v, str):
-                        for tok in re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)`", v):
-                            add(tok)
-                else:
+                        add_text(v, direct=False)
+                        if not names:
+                            for tok in re.findall(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b", v):
+                                add(tok)
+                elif kl == "required" and isinstance(v, list):
+                    walk_list(v, depth)
+                elif isinstance(v, (dict, list)):
                     walk(v, depth + 1)
         elif isinstance(obj, list):
-            for x in obj[:100]:
-                if isinstance(x, str):
-                    add(x)
-                else:
-                    walk(x, depth + 1)
+            walk_list(obj, depth + 1)
         elif isinstance(obj, str):
-            for tok in re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)`", obj):
-                add(tok)
+            add_text(obj, direct=False)
             if not names:
                 for tok in re.findall(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b", obj):
                     add(tok)
 
     walk(contract)
     if not names and isinstance(contract, dict):
-        skip = {"format", "version", "schema", "description", "notes", "note", "language", "type", "required_output"}
+        skip = {"format", "version", "schema", "description", "notes", "note", "language", "type",
+                "required_output", "required_output_format", "style", "tone", "audience",
+                "deadline", "grading", "rubric", "constraints", "tips", "instructions",
+                "deliverable", "deliverables", "task", "question"}
         for k in contract.keys():
-            if str(k) not in skip and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(k)):
+            ks = str(k).strip()
+            if ks in skip:
+                continue
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ks) or is_cjk_name(ks):
                 add(k)
     return names
 
@@ -544,8 +649,9 @@ def normalize_case(raw, material_scan=None, pre_issues=None):
 
     boundary_raw = None
     for bk in ("boundaries", "boundary", "scope_boundary", "boundary_statements", "claim_boundary",
-               "bounded_scope", "scope_limits", "not_claiming", "non_claims", "caveats",
-               "boundary_conditions", "边界", "边界声明", "不声称"):
+               "bounded_scope", "bounded_claims", "scope_limits", "not_claiming", "non_claims",
+               "non_claim", "not_claimed", "caveats", "boundary_conditions", "constraints",
+               "scenario_constraints", "边界", "边界声明", "不声称"):
         for container in (q_src, p, raw):
             if bk in container and container[bk] not in (None, ""):
                 boundary_raw = container[bk]
@@ -571,15 +677,22 @@ def normalize_case(raw, material_scan=None, pre_issues=None):
 
     comp_src = p.get("components") if isinstance(p.get("components"), dict) else {}
     comp_keys = {
-        "object": ("object", "research_object", "target", "subject", "population", "研究对象", "对象"),
+        "object": ("object", "research_object", "object_of_study", "study_object", "target", "subject",
+                   "population", "domain", "application", "研究对象", "对象"),
         "variables": ("variables", "key_variables", "metrics", "variables_of_interest", "outcomes",
-                      "measures", "indicators", "outcome", "dependent_variable", "变量", "关键变量", "指标"),
-        "baseline": ("baseline", "comparator", "comparison_baseline", "controls", "control",
-                     "reference", "comparison", "基线", "比较基线", "对照"),
-        "expected": ("expected", "expected_outcome", "expectation", "hypothesis", "expected_result",
-                     "expected_finding", "预期", "预期结论", "预期结果"),
-        "falsification": ("falsification", "falsification_condition", "falsifier", "falsification_criteria",
-                          "refutation_condition", "disconfirm", "可证伪条件", "证伪条件"),
+                      "outcome_variables", "measures", "indicators", "outcome", "primary_outcome",
+                      "endpoints", "evaluation_metrics", "target_metrics", "dependent_variable",
+                      "变量", "关键变量", "指标", "评价指标"),
+        "baseline": ("baseline", "baselines", "baseline_method", "baseline_model", "baseline_system",
+                     "comparator", "comparison_baseline", "comparison_group", "control_group", "controls",
+                     "control", "reference", "comparison", "基线", "比较基线", "对比基线", "对照"),
+        "expected": ("expected", "expected_outcome", "expectation", "hypothesis", "research_hypothesis",
+                     "expected_result", "expected_finding", "expected_effect", "prediction",
+                     "预期", "预期结论", "预期结果", "预期效果"),
+        "falsification": ("falsification", "falsification_condition", "falsification_criteria",
+                          "falsification_criterion", "falsification_test", "falsifier",
+                          "refutation", "refutation_condition", "refutation_criteria",
+                          "disconfirm", "disconfirming_evidence", "可证伪条件", "证伪条件", "证伪标准"),
     }
     components = {}
     for name, keys in comp_keys.items():
@@ -593,9 +706,13 @@ def normalize_case(raw, material_scan=None, pre_issues=None):
                 break
         components[name] = val
 
-    c_key, c_raw = _pick(p, ("claims", "novelty_claims", "innovations", "contributions", "创新点", "创新陈述"))
+    c_key, c_raw = _pick(p, ("claims", "claims_list", "claim_list", "novelty_claims", "innovation_claims",
+                            "innovation_points", "novelty_statements", "innovations", "contributions",
+                            "proposed_contributions", "claimed_contributions", "创新点", "创新陈述", "贡献"))
     if c_raw is None:
-        c_key, c_raw = _pick(raw, ("claims", "novelty_claims", "innovations", "contributions", "创新点"))
+        c_key, c_raw = _pick(raw, ("claims", "claims_list", "claim_list", "novelty_claims", "innovation_claims",
+                                   "innovation_points", "novelty_statements", "innovations", "contributions",
+                                   "proposed_contributions", "claimed_contributions", "创新点", "创新陈述"))
     if c_key:
         mapping["claims"] = c_key
     c_items = _to_items([] if c_raw is None else c_raw, "claims", issues)
@@ -615,11 +732,20 @@ def normalize_case(raw, material_scan=None, pre_issues=None):
     feas_obj = _first(p, ("feasibility", "可行性"))
     if feas_obj is None:
         feas_obj = _first(raw, ("feasibility", "可行性"))
-    pr_key, prem_raw = _pick(p, ("premises", "feasibility_premises", "constraints", "conditions", "assumptions", "前提", "约束条件", "约束"))
+    pr_key, prem_raw = _pick(p, ("premises", "feasibility_premises", "feasibility_constraints",
+                                "feasibility_requirements", "feasibility_conditions", "resource_constraints",
+                                "requirements", "resources", "resource_requirements", "prerequisites",
+                                "constraints", "constraints_list", "conditions", "conditions_list",
+                                "assumptions", "assumptions_list", "limits", "前提", "约束条件", "约束"))
     if prem_raw is None and isinstance(feas_obj, dict):
-        pr_key, prem_raw = _pick(feas_obj, ("premises", "constraints", "conditions", "assumptions", "items", "前提"))
+        pr_key, prem_raw = _pick(feas_obj, ("premises", "constraints", "conditions", "assumptions", "items",
+                                          "requirements", "resources", "resource_requirements", "前提"))
     if prem_raw is None:
-        pr_key, prem_raw = _pick(raw, ("premises", "feasibility_premises", "constraints_list", "前提"))
+        pr_key, prem_raw = _pick(raw, ("premises", "feasibility_premises", "feasibility_constraints",
+                                      "feasibility_requirements", "constraints", "constraints_list",
+                                      "assumptions", "assumptions_list", "requirements", "resources",
+                                      "resource_requirements", "feasibility_conditions", "prerequisites",
+                                      "前提", "约束条件"))
     if pr_key:
         mapping["premises"] = pr_key
     pr_items = _to_items([] if prem_raw is None else prem_raw, "premises", issues, dict_category=True)
@@ -636,9 +762,13 @@ def normalize_case(raw, material_scan=None, pre_issues=None):
         seen_p.add(pm["id"])
         premises.append(pm)
 
-    s_key, src_raw = _pick(raw, ("sources", "papers", "literature", "documents", "references", "evidence_base", "corpus", "文献", "资料"))
+    s_key, src_raw = _pick(raw, ("sources", "sources_list", "source_documents", "papers", "literature",
+                                  "studies", "articles", "documents", "references", "bibliography",
+                                  "evidence_base", "evidence_sources", "corpus", "source_corpus",
+                                  "文献", "资料"))
     records_raw = None
-    for rk in ("records", "evidence_records", "evidence", "records_list"):
+    for rk in ("records", "evidence_records", "evidence", "records_list", "record_list", "evidence_list",
+               "evidence_table", "evidence_items", "quotes", "snippets", "extracted_evidence"):
         if isinstance(raw.get(rk), (list, dict)):
             records_raw = raw.get(rk)
             break
@@ -752,6 +882,16 @@ def normalize_case(raw, material_scan=None, pre_issues=None):
             _, exc_raw = _pick(layer, ("exclude_keywords", "exclusion", "exclude", "exclusion_criteria",
                                        "excludes", "exclude_terms", "exclusion_keywords",
                                        "must_exclude", "排除关键词", "排除标准", "剔除标准"))
+    if isinstance(inc_raw, dict) and exc_raw is None:
+        _d = inc_raw
+        _exc = _first(_d, ("exclude_keywords", "exclusion", "exclude", "excludes", "exclude_terms",
+                           "排除关键词", "排除标准", "排除"))
+        _inc = _first(_d, ("include_keywords", "inclusion", "include", "includes", "include_terms",
+                           "纳入关键词", "纳入标准", "纳入"))
+        if _exc is not None:
+            exc_raw = _exc
+        if _inc is not None:
+            inc_raw = _inc
     if inc_raw is None and list_inc:
         inc_raw = list_inc
     if exc_raw is None and list_exc:
@@ -760,6 +900,16 @@ def normalize_case(raw, material_scan=None, pre_issues=None):
         inc_raw = _first(raw, ("inclusion_criteria", "include_criteria"))
     if exc_raw is None:
         exc_raw = _first(raw, ("exclusion_criteria", "exclude_criteria"))
+    if isinstance(inc_raw, dict):
+        _d = inc_raw
+        _exc = _first(_d, ("exclude_keywords", "exclusion", "exclude", "excludes", "exclude_terms",
+                           "排除关键词", "排除标准", "排除"))
+        _inc = _first(_d, ("include_keywords", "inclusion", "include", "includes", "include_terms",
+                           "纳入关键词", "纳入标准", "纳入"))
+        if _exc is not None and exc_raw is None:
+            exc_raw = _exc
+        if _inc is not None:
+            inc_raw = _inc
     if isinstance(inc_raw, str) and exc_raw is None and ("排除" in inc_raw or "exclude" in inc_raw.lower()):
         pos_i, pos_e = [], []
         for line in re.split(r"[\n;；]+", inc_raw):

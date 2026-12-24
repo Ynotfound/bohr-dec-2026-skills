@@ -2,7 +2,7 @@
 import json
 
 from nv_audit import natural_key, source_full_text
-from nv_policy import NOVELTY_CLASSES, alias_canonical as _policy_alias
+from nv_policy import NOVELTY_CLASSES, alias_canonical as _policy_alias, subalias_target
 from nv_text import COMPONENTS, quote_found
 
 VERDICTS = ("covered", "partially_covered", "not_found_in_scope", "cannot_determine")
@@ -14,6 +14,21 @@ def alias_canonical(name, result):
         return name
     canonical = _policy_alias(name)
     return canonical if (canonical is not None and canonical in result) else None
+
+
+def _alias_payload(name, canonical, result):
+    payload = result[canonical]
+    target = subalias_target(name)
+    if target is not None and target[0] == canonical:
+        sec, sub = target
+        base = result.get(sec)
+        if sub is None:
+            return base
+        if isinstance(base, dict) and sub in base:
+            return base[sub]
+        if isinstance(base, list):
+            return base
+    return payload
 
 
 def build_result(case, analysis, contract):
@@ -51,7 +66,7 @@ def build_result(case, analysis, contract):
             continue
         canonical = alias_canonical(name, result)
         if canonical is not None:
-            result[name] = result[canonical]
+            result[name] = _alias_payload(name, canonical, result)
             aliases[name] = canonical
             present.append(name)
         else:
@@ -306,10 +321,20 @@ def build_fallback_result(case_id="", required_fields=None, error="", material_s
         "output_contract": None,
         "material_scan": [dict(x) for x in (material_scan or []) if isinstance(x, dict)],
     }
-    present = [n for n in required if n in result]
-    missing = [n for n in required if n not in result]
+    present, missing, aliases = [], [], {}
+    for name in required:
+        if name in result or name in ("contract_check", "verification"):
+            present.append(name)
+            continue
+        canonical = alias_canonical(name, result)
+        if canonical is not None:
+            result[name] = _alias_payload(name, canonical, result)
+            aliases[name] = canonical
+            present.append(name)
+        else:
+            missing.append(name)
     result["input_summary"]["contract_missing_fields"] = missing
     result["deliverable_check"]["contract_missing"] = missing
-    result["contract_check"] = {"required": required, "present": present, "aliases": {},
+    result["contract_check"] = {"required": required, "present": present, "aliases": aliases,
                                 "missing": missing, "note": note}
     return result

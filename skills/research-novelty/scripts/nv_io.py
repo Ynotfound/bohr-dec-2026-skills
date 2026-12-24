@@ -12,9 +12,9 @@ import hashlib
 import io
 import json
 import re
-import zlib
 from pathlib import Path
 
+import nv_pdf
 from nv_audit import audit
 from nv_model import InputError, extract_required_fields, load_json, normalize_case
 from nv_result import (
@@ -24,16 +24,23 @@ from nv_result import (
 
 CASE_KEYS = ("sources", "papers", "literature", "records", "evidence_records", "proposal",
              "research_proposal", "claims", "novelty_claims", "output_contract")
-SOURCE_KEYS = ("sources", "papers", "literature", "documents", "references", "evidence_base",
-               "corpus", "studies", "articles", "bibliography", "source_documents")
-RECORD_KEYS = ("records", "evidence_records", "evidence", "records_list", "evidence_table",
-               "evidence_items", "quotes", "snippets", "extracted_evidence")
-CLAIM_KEYS = ("claims", "novelty_claims", "innovations", "contributions", "novelty_claim",
-              "proposed_contributions", "research_contributions")
-PREMISE_KEYS = ("premises", "feasibility_premises", "constraints", "assumptions",
-                "prerequisites", "requirements", "feasibility_conditions")
+SOURCE_KEYS = ("sources", "sources_list", "source_list", "papers", "literature", "documents",
+               "references", "evidence_base", "corpus", "studies", "articles", "bibliography",
+               "source_documents")
+RECORD_KEYS = ("records", "evidence_records", "evidence", "records_list", "record_list",
+               "evidence_list", "evidence_table", "evidence_items", "quotes", "quotes_list",
+               "snippets", "extracted_evidence", "evidence_rows")
+CLAIM_KEYS = ("claims", "claims_list", "claim_list", "novelty_claims", "innovation_claims",
+              "innovation_points", "innovations", "contributions", "claimed_contributions",
+              "proposed_contributions", "novelty_claim", "novelty_statements",
+              "research_contributions")
+PREMISE_KEYS = ("premises", "feasibility_premises", "feasibility_constraints", "constraints",
+                "constraints_list", "assumptions", "assumptions_list", "prerequisites",
+                "requirements", "resources", "resource_requirements", "feasibility_conditions",
+                "feasibility_requirements")
 SCOPE_KEYS = ("scope", "search_protocol", "retrieval", "protocol", "search_scope",
-              "screening_protocol", "review_scope", "search_strategy")
+              "screening_protocol", "review_scope", "search_strategy", "search_plan",
+              "retrieval_plan", "retrieval_protocol", "screening_plan", "protocol_spec")
 CONTRACT_KEYS = ("output_contract", "outputContract", "result_contract",
                  "deliverables_contract", "contract")
 SKIP_FILES = {"task.md", "readme.md", "skill.md", "license.txt", "github_url.txt", "resources.yaml"}
@@ -84,9 +91,11 @@ def _source_text_of(item):
         return ""
     parts = []
     keys = ("text", "abstract", "content", "full_text", "fulltext", "fullText", "body",
-            "body_text", "bodyText", "excerpt", "summary", "snippet", "paper_text",
-            "extracted_text", "abstract_text", "plain_text", "ocr_text", "content_text",
-            "document_text", "article_text", "markdown", "md", "正文", "摘要")
+            "body_text", "bodyText", "excerpt", "summary", "snippet", "paper_text", "paperText",
+            "extracted_text", "extractedText", "abstract_text", "abstractText", "plain_text",
+            "plainText", "ocr_text", "content_text", "document_text", "article_text",
+            "raw_text", "rawText", "source_text", "sourceText", "paper_content", "full_content",
+            "tldr", "markdown", "md", "正文", "摘要", "全文")
     for k in keys:
         v = item.get(k)
         if isinstance(v, str) and v.strip() and v.strip() not in parts:
@@ -154,163 +163,15 @@ def _meaningful_count(text):
     return sum(1 for ch in str(text or "") if ch.isalnum())
 
 
-def _pdf_unescape(raw):
-    out = bytearray()
-    i, n = 0, len(raw)
-    mapping = {ord("n"): 10, ord("r"): 13, ord("t"): 9, ord("b"): 8, ord("f"): 12,
-               ord("("): 40, ord(")"): 41, ord("\\"): 92}
-    while i < n:
-        c = raw[i]
-        if c == 0x5c and i + 1 < n:
-            nxt = raw[i + 1]
-            if nxt in mapping:
-                out.append(mapping[nxt]); i += 2; continue
-            if 48 <= nxt <= 55:
-                j = i + 1; digits = b""
-                while j < n and len(digits) < 3 and 48 <= raw[j] <= 55:
-                    digits += bytes([raw[j]]); j += 1
-                out.append(int(digits, 8) & 0xFF); i = j; continue
-            if nxt in (10, 13):
-                i += 2
-                if nxt == 13 and i < n and raw[i] == 10:
-                    i += 1
-                continue
-            out.append(nxt); i += 2; continue
-        out.append(c); i += 1
-    return bytes(out)
-
-
-def _decode_text_bytes(b):
-    if b.startswith(b"\xfe\xff"):
-        return b[2:].decode("utf-16-be", errors="ignore")
-    if len(b) >= 4 and len(b) % 2 == 0 and b.count(b"\x00") >= len(b) // 3:
-        return b.decode("utf-16-be", errors="ignore")
-    try:
-        return b.decode("utf-8")
-    except UnicodeDecodeError:
-        return b.decode("latin-1", errors="ignore")
-
-
-def _hex_text(hex_bytes):
-    clean = re.sub(rb"[^0-9A-Fa-f]", b"", hex_bytes)
-    if len(clean) % 2:
-        clean += b"0"
-    try:
-        return _decode_text_bytes(bytes.fromhex(clean.decode("ascii")))
-    except Exception:
-        return ""
-
-
-def _pdf_array_text(arr):
-    out = []
-    k, n = 0, len(arr)
-    while k < n:
-        ch = arr[k:k + 1]
-        if ch == b"(":
-            e = k + 1; d = 1
-            while e < n and d:
-                if arr[e:e + 1] == b"\\":
-                    e += 2; continue
-                if arr[e:e + 1] == b"(":
-                    d += 1
-                elif arr[e:e + 1] == b")":
-                    d -= 1
-                e += 1
-            out.append(_decode_text_bytes(_pdf_unescape(arr[k + 1:e - 1])))
-            k = e; continue
-        if ch == b"<":
-            e = arr.find(b">", k)
-            if e < 0:
-                break
-            out.append(_hex_text(arr[k + 1:e]))
-            k = e + 1; continue
-        mnum = re.match(rb"-?\d+(?:\.\d+)?", arr[k:])
-        if mnum:
-            try:
-                if float(mnum.group(0)) < -120:
-                    out.append(" ")
-            except Exception:
-                pass
-            k += mnum.end(); continue
-        k += 1
-    return "".join(out)
-
-
-def _pdf_stream_text(blob):
-    parts = []
-    for m in re.finditer(rb"BT(.*?)ET", blob, re.S):
-        s = m.group(1)
-        i, n = 0, len(s)
-        buf = []
-        while i < n:
-            c = s[i:i + 1]
-            if c == b"(":
-                j = i + 1; depth = 1
-                while j < n and depth:
-                    if s[j:j + 1] == b"\\":
-                        j += 2; continue
-                    if s[j:j + 1] == b"(":
-                        depth += 1
-                    elif s[j:j + 1] == b")":
-                        depth -= 1
-                    j += 1
-                lit = s[i + 1:j - 1] if j <= n else s[i + 1:]
-                buf.append(_decode_text_bytes(_pdf_unescape(lit)))
-                i = j; continue
-            if c == b"<" and s[i:i + 2] != b"<<":
-                j = s.find(b">", i)
-                if j < 0:
-                    break
-                buf.append(_hex_text(s[i + 1:j]))
-                i = j + 1; continue
-            if c == b"[":
-                j = i + 1; depth = 1
-                while j < n and depth:
-                    ch = s[j:j + 1]
-                    if ch == b"\\":
-                        j += 2; continue
-                    if ch == b"[":
-                        depth += 1
-                    elif ch == b"]":
-                        depth -= 1
-                    j += 1
-                buf.append(_pdf_array_text(s[i + 1:j - 1]))
-                i = j; continue
-            if c in (b"T", b"'", b'"'):
-                op = s[i:i + 2]
-                if op in (b"T*", b"Td", b"TD", b"Tm", b"Tj", b"TJ", b"'", b'"'):
-                    buf.append("\n")
-            i += 1
-        text = "".join(buf)
-        if text.strip():
-            parts.append(text)
-    return "\n".join(parts)
-
-
-def _extract_pdf(data, path=None):
-    text = ""
-    if data[:4] == b"%PDF":
-        chunks = []
-        try:
-            for m in re.finditer(rb"stream\r?\n(.*?)endstream", data, re.S):
-                raw = m.group(1).rstrip(b"\r\n")
-                try:
-                    blob = zlib.decompress(raw)
-                except Exception:
-                    blob = raw
-                t = _pdf_stream_text(blob)
-                if t.strip():
-                    chunks.append(t)
-        except Exception:
-            chunks = []
-        text = "\n".join(chunks)
-    return text
-
-
 def pdf_text(data, path=None):
-    """Best-effort deterministic PDF text extraction (stdlib only)."""
+    """Best-effort deterministic PDF text extraction (stdlib only).
+
+    Delegates to nv_pdf: FlateDecode/ASCII85Decode/ASCIIHexDecode/RunLengthDecode
+    streams plus ToUnicode CMap decoding; encrypted PDFs and image-only streams
+    are skipped honestly (empty string), never guessed.
+    """
     try:
-        return _extract_pdf(bytes(data or b""), path)
+        return nv_pdf.extract_text(data)
     except Exception:
         return ""
 
@@ -547,15 +408,17 @@ def load_material(path, rel, state):
             scan["note"] = "超过 4MB 上限未解析（%d 字节）" % size
             return empty
         if suffix == ".pdf":
-            text = _extract_pdf(path.read_bytes(), str(path))
+            text = pdf_text(path.read_bytes(), str(path))
             if _meaningful_count(text) < 20:
                 scan["status"] = "unreadable"
-                scan["note"] = "PDF 文本提取为空（可能为扫描件或嵌入字体编码）；需 OCR 或人工读取，未纳入证据。"
+                scan["note"] = ("PDF 文本提取为空（可能为扫描件、加密 PDF 或未支持编码）；"
+                                "已尝试 Flate/ASCII85/ASCIIHex/RunLength 与 ToUnicode，未猜测内容，"
+                                "需 OCR 或人工读取，未纳入证据。")
                 return empty
             sid = _next_mid(state)
             src = _source_from_text(text, rel, sid)
             scan.update(status="ingested", source_ids=[sid], chars=len(text),
-                        note="PDF 文本提取（best-effort，公式/表格/断行需人工抽查）")
+                        note="PDF 文本提取（标准库 Flate/ASCII85/ToUnicode best-effort；公式/表格/断行需人工抽查）")
             return {"bundle": {"sources": [src], "records": []}, "scan": scan}
         if suffix in (".json", ".jsonl"):
             text = _read_text(path)
@@ -645,9 +508,14 @@ def _extract_case_id(task_text):
 def _extract_task_contract(task_text):
     if not task_text:
         return None
-    for m in re.finditer(r"```(?:json|JSON)?\s*(\{.*?\})\s*```", task_text, re.S):
+    decoder0 = json.JSONDecoder()
+    for m in re.finditer(r"```[A-Za-z0-9_-]*\s*\n?(.*?)```", task_text, re.S):
+        block = m.group(1).strip()
+        if not block or ("{" not in block and "[" not in block):
+            continue
+        starts = [p for p in (block.find("{"), block.find("[")) if p >= 0]
         try:
-            obj = json.loads(m.group(1))
+            obj, _end = decoder0.raw_decode(block[min(starts):])
         except Exception:
             continue
         if isinstance(obj, dict):
@@ -658,7 +526,8 @@ def _extract_task_contract(task_text):
                 return obj
     decoder = json.JSONDecoder()
     low = task_text.lower()
-    for needle in ("output_contract", "required_fields", "输出契约"):
+    for needle in ("output_contract", "required_fields", "required fields", "输出契约",
+                   "输出字段", "交付字段", "必须包含"):
         start = 0
         while True:
             idx = low.find(needle.lower(), start)
@@ -682,8 +551,49 @@ def _extract_task_contract(task_text):
                         return obj[k]
                 if any(k in obj for k in ("required_fields", "required", "fields", "sections")):
                     return obj
-            elif isinstance(obj, list) and needle == "required_fields":
+            elif isinstance(obj, list) and needle in ("required_fields", "required fields"):
                 return obj
+    return _extract_contract_from_prose(task_text)
+
+
+def _known_result_name(tok):
+    try:
+        from nv_policy import RESULT_KEYS, alias_canonical
+    except Exception:
+        return False
+    tok = str(tok or "").strip()
+    if not tok:
+        return False
+    return tok in RESULT_KEYS or bool(alias_canonical(tok))
+
+
+def _extract_contract_from_prose(task_text):
+    """Fallback: pick backticked, schema-known field names near contract markers."""
+    lines = str(task_text or "").splitlines()
+    markers = ("output_contract", "output contract", "required fields", "required_fields",
+               "输出契约", "输出字段", "交付字段", "必须包含", "输出必须")
+    generic = {"json", "true", "false", "null", "string", "object", "array", "number", "text",
+               "markdown", "utf-8", "utf8", "yaml", "csv", "pdf"}
+    for i, ln in enumerate(lines):
+        low = ln.lower()
+        if not any(m in low for m in markers):
+            continue
+        picked = []
+        for j in range(i, min(len(lines), i + 36)):
+            cur = lines[j]
+            if j > i and re.match(r"^\s*#{1,3}\s+", cur):
+                break
+            for tok in re.findall(r"`([^`]+)`", cur):
+                tok = tok.strip()
+                if tok.lower() in generic:
+                    continue
+                if not (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", tok)
+                        or re.fullmatch(r"[\u4e00-\u9fff]{2,10}", tok)):
+                    continue
+                if _known_result_name(tok) and tok not in picked:
+                    picked.append(tok)
+        if picked:
+            return {"required_fields": picked}
     return None
 
 

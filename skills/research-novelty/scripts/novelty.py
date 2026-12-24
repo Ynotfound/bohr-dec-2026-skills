@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Research-novelty CLI: inspect / run / auto / verify / demo / validate-result.
 
-Python 3.10+ standard library only. Deterministic, offline, UTF-8 no BOM.
+Python 3.8+ standard library only. Deterministic, offline, UTF-8 no BOM.
 """
 import argparse
 import json

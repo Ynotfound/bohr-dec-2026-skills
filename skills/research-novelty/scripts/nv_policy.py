@@ -17,21 +17,33 @@ RESULT_KEYS = (
 ALIAS_RULES = (
     (("case",), "case_id"),
     (("status", "状态"), "status"),
-    (("search_cov", "retrieval_cov", "search_coverage", "检索覆盖", "检索式"), "search_coverage"),
-    (("novel", "创新", "增量", "新颖", "覆盖", "coverage"), "novelty_assessment"),
-    (("feasib", "可行", "premise", "前提", "constraint"), "feasibility"),
+    (("search_cov", "retrieval_cov", "search_coverage", "search_plan", "search_strategy",
+      "search_protocol", "retrieval_protocol", "retrieval_plan", "retrieval_strategy",
+      "protocol", "protocol_spec", "query", "queries",
+      "检索覆盖", "检索式", "检索协议", "检索策略", "检索计划", "检索范围", "检索方案",
+      "检索词", "检索关键词"), "search_coverage"),
+    (("novelty_claim", "claim", "innovation_claim", "innovation_point", "claimed_contribution",
+      "proposed_contribution", "contribution", "novel", "创新", "增量", "新颖", "覆盖", "coverage"),
+     "novelty_assessment"),
+    (("feasib", "可行", "premise", "前提", "constraint", "约束", "resource", "资源", "prerequisite"), "feasibility"),
     (("conflict", "冲突", "contradict"), "conflicts"),
-    (("uncertain", "不确定", "limitation", "限制", "bias", "偏倚"), "uncertainties"),
+    (("uncertain", "不确定", "limitation", "限制", "bias", "偏倚", "risk", "风险", "局限", "caveat"), "uncertainties"),
     (("gap", "空白"), "research_gaps"),
-    (("screen", "filter", "检索", "筛选", "纳排"), "screening"),
-    (("evidence", "证据", "回链", "source", "locator", "citation", "引用"), "evidence_matrix"),
-    (("matrix", "compar", "比较", "对比"), "comparison_matrix"),
-    (("question", "problem", "定义", "拆解", "testab", "研究问题", "topic", "proposal"), "research_question"),
-    (("deliverable", "交付", "自查"), "deliverable_check"),
+    (("screen", "filter", "eligib", "inclusion", "exclusion", "检索", "筛选", "纳排", "入选", "排除"), "screening"),
+    (("reference", "bibliography", "参考文献", "文献列表", "资料列表", "source_list", "sources_list",
+      "reference_list"), "sources"),
+    (("evidence", "证据", "回链", "source", "locator", "citation", "quote", "grounding", "records",
+      "record_list", "引用", "引文", "原文", "出处"), "evidence_matrix"),
+    (("matrix", "compar", "比较", "对比", "prior", "related", "文献", "已有工作", "相关工作", "研究现状"),
+     "comparison_matrix"),
+    (("question", "problem", "定义", "拆解", "testab", "研究问题", "topic", "proposal", "hypothesis",
+      "objective", "aim", "假设", "研究目标", "研究假设", "boundar", "边界"), "research_question"),
+    (("deliverable", "交付", "自查", "自检", "verif", "check", "校验", "核验", "checklist"), "deliverable_check"),
     (("decision", "recommend", "建议", "决策"), "decision"),
-    (("summary", "conclusion", "主结果", "产物", "结论", "assessment", "verdict", "overview", "摘要"), "summary"),
+    (("summary", "conclusion", "executive", "abstract", "brief", "主结果", "产物", "结论", "assessment",
+      "verdict", "overview", "摘要", "概览"), "summary"),
     (("issue", "diagnos", "问题"), "issues"),
-    (("change", "record", "更新", "记录"), "change_log"),
+    (("change", "record", "更新", "变更", "修改记录", "记录"), "change_log"),
 )
 
 NOVELTY_CLASSES = ("new_in_scope", "incremental", "duplicate", "cross_domain_transfer", "undetermined")
@@ -69,9 +81,40 @@ def alias_canonical(name):
     if name in RESULT_KEYS:
         return name
     low = str(name).lower()
+    if ("screen" in low or "筛选" in low or "纳排" in low) and "coverage" not in low and "覆盖" not in low:
+        return "screening"
     for needles, canonical in ALIAS_RULES:
         if any(n in low for n in needles) and canonical in RESULT_KEYS:
             return canonical
+    target = subalias_target(name)
+    if target is not None and target[0] in RESULT_KEYS:
+        return target[0]
+    return None
+
+
+SUBALIAS_RULES = (
+    (("novelty_claim", "claim", "innovation_claim", "innovation_point", "claimed_contribution",
+      "proposed_contribution", "claim_audit", "创新陈述", "创新点", "创新贡献", "贡献点", "贡献"),
+     ("novelty_assessment", "claims")),
+    (("feasibility_premise", "premise", "feasibility_constraint", "assumption_audit",
+      "premise_audit", "可行性前提", "约束条件", "前提条件", "前提核查", "前提"), ("feasibility", "premises")),
+    (("boundar", "边界", "研究边界", "边界声明"), ("research_question", "boundaries")),
+    (("evidence_record", "evidence_quote", "evidence_row", "records", "record_list", "quote_list",
+      "quotes_list", "回链记录", "证据行"), ("evidence_matrix", None)),
+    (("retrieval_quer", "search_quer", "queries", "query_list", "检索式", "检索词", "检索关键词"),
+     ("search_coverage", "queries")),
+)
+
+
+def subalias_target(name):
+    """Return (section, subkey) for contract names that ask for a sub-field.
+
+    subkey None means the whole section payload is the answer.
+    """
+    low = str(name).lower()
+    for needles, target in SUBALIAS_RULES:
+        if any(n in low for n in needles):
+            return target
     return None
 
 

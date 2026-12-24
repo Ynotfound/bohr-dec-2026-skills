@@ -984,7 +984,8 @@ class InputDiscoveryTests(unittest.TestCase):
         import nv_io
         case = {"case_id": "T-NOSRC", "proposal": {"question": "问题"},
                 "sources": "not-a-list",
-                "output_contract": {"required_fields": ["case_id", "summary", "novelty_audit"]}}
+                "output_contract": {"required_fields": ["case_id", "summary", "novelty_audit",
+                                                        "funding_statement_xyz"]}}
         with tempfile.TemporaryDirectory() as tmp:
             inp = Path(tmp) / "input"
             out = Path(tmp) / "out"
@@ -995,7 +996,7 @@ class InputDiscoveryTests(unittest.TestCase):
             self.assertTrue(summary["fallback"])
             self.assertFalse(summary["verification_ok"])
             self.assertEqual(summary["verification_failed"], ["analysis_not_completed"])
-            self.assertEqual(summary["contract_missing"], ["novelty_audit"])
+            self.assertEqual(summary["contract_missing"], ["funding_statement_xyz"])
             res = json.loads((out / "result.json").read_text(encoding="utf-8"))
             self.assertEqual(res["case_id"], "T-NOSRC")
             self.assertTrue(res["fallback"]["used"])
@@ -1004,7 +1005,12 @@ class InputDiscoveryTests(unittest.TestCase):
             cc = res["contract_check"]
             self.assertIn("case_id", cc["present"])
             self.assertIn("summary", cc["present"])
-            self.assertEqual(cc["missing"], ["novelty_audit"])
+            self.assertIn("novelty_audit", cc["present"])
+            self.assertEqual(cc["aliases"], {"novelty_audit": "novelty_assessment"})
+            self.assertEqual(cc["missing"], ["funding_statement_xyz"])
+            self.assertEqual(res["novelty_audit"], res["novelty_assessment"])
+            self.assertEqual(res["input_summary"]["contract_missing_fields"], ["funding_statement_xyz"])
+            self.assertEqual(res["deliverable_check"]["contract_missing"], ["funding_statement_xyz"])
             for key in ("input_summary", "research_question", "novelty_assessment", "feasibility",
                         "decision", "deliverable_check", "limitations", "change_log", "issues"):
                 self.assertIn(key, res)
@@ -1053,5 +1059,231 @@ class InputDiscoveryTests(unittest.TestCase):
             res = json.loads((out / "result.json").read_text(encoding="utf-8"))
             self.assertEqual(res["case_id"], "T-AUTO-001")
             self.assertEqual(res["input_discovery"]["case_path"], "case.json")
+class RobustTextAndContractTests(unittest.TestCase):
+    def test_quote_ellipsis_hyphen_and_quotes(self):
+        src = "Experiments show the proposed attention module reduces pinball loss by 11% under noise."
+        self.assertEqual(nv_text.quote_match(src, "attention module reduces pinball loss"), "exact")
+        self.assertEqual(nv_text.quote_match(src, "attention module ... reduces pinball loss"),
+                         "ellipsis_fragments")
+        self.assertTrue(nv_text.quote_found(src, "attention module ... reduces pinball loss"))
+        self.assertFalse(nv_text.quote_found(src, "reduces pinball loss ... attention module"))
+        self.assertTrue(nv_text.quote_found("the proposed esti-\nmation module improves accuracy",
+                                            "estimation module improves accuracy"))
+        self.assertTrue(nv_text.quote_found('the "Sparse Attention" module works',
+                                            "the \u201cSparse Attention\u201d module works"))
+        self.assertFalse(nv_text.quote_found(src, "   "))
+        self.assertFalse(nv_text.quote_found("", "attention module"))
+        self.assertIn(nv_text.quote_match("nothing here", "absent phrase"), ("none",))
+
+    def test_claim_type_cues_and_long_term_match(self):
+        self.assertEqual(nv_text.claim_type("构建稀疏注意力模块"), ("method", "cue:构建"))
+        self.assertEqual(nv_text.claim_type("构建首个公开数据集")[0], "data")
+        self.assertEqual(nv_text.claim_type("We release a benchmark for load forecasting")[0], "data")
+        self.assertEqual(nv_text.claim_type("提出稀疏注意力模块"), ("method", "cue:提出"))
+        term = "papers must be peer-reviewed journal articles about microgrid load forecasting"
+        hit = nv_text.match_terms("A peer-reviewed journal article on microgrid load forecasting.",
+                                  [term], {}, 3)
+        miss = nv_text.match_terms("A study on battery chemistry.", [term], {}, 3)
+        self.assertEqual(hit, [term])
+        self.assertEqual(miss, [])
+
+    def test_components_and_assumption_cues(self):
+        raw = {
+            "caseId": "T-CAMEL",
+            "task": "别名与线索词测试",
+            "idea": {
+                "research_question": "针对校园微电网，与 LSTM 相比，是否稀疏注意力降低 pinball loss？若不降低则证伪。",
+                "object_of_study": "校园微电网负荷预测",
+                "outcome_variables": "pinball loss",
+                "control_group": "LSTM",
+                "research_hypothesis": "We test whether sparse attention reduces pinball loss",
+                "falsification_criterion": "若 pinball loss 未下降则反驳",
+                "bounded_claims": ["仅仿真数据"],
+            },
+            "papers": {"S1": {"title": "T", "fullText": "Sparse attention reduces pinball loss."}},
+            "record_list": [{"id": "E1", "source_id": "S1", "quote": "Sparse attention reduces pinball loss.",
+                             "locator": "sec"}],
+            "claim_list": [{"id": "C1", "claim_text": "提出稀疏注意力模块", "type": "method",
+                            "evidence_ids": ["E1"]}],
+            "feasibility_constraints": [{"id": "P1", "requirement": "团队拥有全部数据",
+                                         "status": "assumption"}],
+        }
+        case = nv_model.normalize_case(raw)
+        self.assertEqual(case["claims"][0]["text"], "提出稀疏注意力模块")
+        self.assertEqual(case["premises"][0]["text"], "团队拥有全部数据")
+        self.assertIn("Sparse attention reduces pinball loss.",
+                      nv_audit.source_full_text(case["sources"][0]))
+        comp = case["proposal"]["components"]
+        self.assertEqual(comp.get("object"), "校园微电网负荷预测")
+        self.assertEqual(comp.get("variables"), "pinball loss")
+        self.assertEqual(comp.get("baseline"), "LSTM")
+        self.assertIn("We test whether", comp.get("expected", ""))
+        self.assertIn("反驳", comp.get("falsification", ""))
+        self.assertEqual(case["proposal"]["boundaries"], ["仅仿真数据"])
+        self.assertEqual(nv_text.assumption_cue("数据获取方式待确认"), "待确认")
+        self.assertEqual(nv_text.assumption_cue("Assuming unlimited budget we proceed"), "assuming")
+
+    def test_required_field_extraction_shapes(self):
+        nested = {"type": "object", "properties": {
+            "case_id": {"type": "string"},
+            "novelty_assessment": {"type": "object", "properties": {"claims": {"type": "array"}}},
+            "summary": {"type": "string"}, "status": {"type": "string"}},
+            "required": ["case_id", "summary", "status"]}
+        names = nv_model.extract_required_fields(nested)
+        self.assertEqual(set(names), {"case_id", "summary", "status", "novelty_assessment"})
+        self.assertNotIn("claims", names)
+        mapping = {"required_fields": {"case_id": "编号", "检索覆盖": "覆盖情况", "custom_xyz": "说明"}}
+        self.assertEqual(nv_model.extract_required_fields(mapping),
+                         ["case_id", "检索覆盖", "custom_xyz"])
+        text = "Return JSON with `case_id`, `status` and `novelty_assessment`; prose is ignored."
+        self.assertEqual(nv_model.extract_required_fields(text),
+                         ["case_id", "status", "novelty_assessment"])
+        wrapped = {"output_contract": "Return `case_id`, `status` and `custom_xyz`"}
+        self.assertEqual(nv_model.extract_required_fields(wrapped),
+                         ["case_id", "status", "custom_xyz"])
+
+    def test_task_prose_contract_only_keeps_schema_names(self):
+        import nv_io
+        prose = ("请输出：必须包含 `case_id`、`summary`、`检索覆盖`、`unknown_abc`。\n"
+                 "## 其他\n`ignored_field` 不属于契约。")
+        self.assertEqual(nv_io._extract_contract_from_prose(prose),
+                         {"required_fields": ["case_id", "summary", "检索覆盖"]})
+        task = ("任务：x\n```json\r\n"
+                "{\"output_contract\": {\"required_fields\": [\"case_id\", \"summary\"]}}\r\n```\n")
+        self.assertEqual(nv_io._extract_task_contract(task),
+                         {"required_fields": ["case_id", "summary"]})
+
+    def test_result_subalias_payloads_and_unknown_missing(self):
+        raw = {
+            "caseId": "T-ALIASES",
+            "task": "多源材料研究新颖性核查",
+            "idea": {
+                "research_question": "针对校园微电网负荷预测，与 LSTM 基线相比，是否稀疏注意力能降低 pinball loss？若不降低则证伪。",
+                "claims": [{"text": "提出稀疏注意力模块", "type": "method",
+                            "refs": [{"source": "S1",
+                                      "quote": "the proposed attention module ... reduces pinball loss",
+                                      "locator": "sec 4"}]}],
+                "constraints": [{"text": "团队拥有全部数据", "status": "assumption"}],
+                "bounded_claims": ["仅仿真数据"],
+            },
+            "sources": [{"id": "S1", "title": "Sparse attention",
+                         "text": "We introduce sparse attention. Experiments show the proposed attention module reduces pinball loss by 11 percent under noise."}],
+            "records": [{"id": "E1", "source_id": "S1",
+                         "quote": "the proposed attention module ... reduces pinball loss", "locator": "sec 4"}],
+            "inclusion_criteria": {"include": ["微电网", "负荷"], "exclude": ["居民楼"]},
+            "output_contract": {"required_fields": [
+                "case_id", "claims", "premises", "boundaries", "records", "核心贡献",
+                "search_protocol", "prior_work", "risks_and_mitigations", "custom_xyz"]},
+        }
+        case = nv_model.normalize_case(raw)
+        res = nv_result.build_result(case, nv_audit.audit(case), case["contract"])
+        cc = res["contract_check"]
+        self.assertEqual(cc["missing"], ["custom_xyz"])
+        self.assertEqual(cc["aliases"], {
+            "claims": "novelty_assessment", "premises": "feasibility",
+            "boundaries": "research_question", "records": "evidence_matrix",
+            "核心贡献": "novelty_assessment", "search_protocol": "search_coverage",
+            "prior_work": "comparison_matrix", "risks_and_mitigations": "uncertainties"})
+        self.assertEqual(res["claims"], res["novelty_assessment"]["claims"])
+        self.assertEqual(res["核心贡献"], res["novelty_assessment"]["claims"])
+        self.assertEqual(res["premises"], res["feasibility"]["premises"])
+        self.assertEqual(res["boundaries"], res["research_question"]["boundaries"])
+        self.assertEqual(res["records"], res["evidence_matrix"])
+        self.assertEqual(res["search_protocol"], res["search_coverage"])
+        self.assertEqual(res["prior_work"], res["comparison_matrix"])
+        self.assertEqual(res["risks_and_mitigations"], res["uncertainties"])
+        crit = res["screening"]["criteria"]
+        self.assertEqual(crit["include_keywords"], ["微电网", "负荷"])
+        self.assertEqual(crit["exclude_keywords"], ["居民楼"])
+        claims_out = {c["claim_id"]: c for c in res["novelty_assessment"]["claims"]}
+        self.assertEqual(claims_out["C1"]["verdict"], "partially_covered")
+
+
+class CompressedPdfRobustnessTests(unittest.TestCase):
+    def _flate_pdf(self, content, extra=b""):
+        import zlib
+        z = zlib.compress(content)
+        return (b"%PDF-1.5\n1 0 obj\n<< /Length " + str(len(z)).encode()
+                + b" /Filter /FlateDecode >>\nstream\n" + z
+                + b"\nendstream\nendobj\n" + extra + b"%%EOF\n")
+
+    def test_nv_pdf_filters_cmap_and_honest_empty(self):
+        import base64
+        import zlib
+        import nv_pdf
+        plain = self._flate_pdf(b"BT /F1 12 Tf 72 720 Td (Sparse attention cuts pinball loss by eleven percent) Tj ET")
+        self.assertIn("Sparse attention cuts pinball loss", nv_pdf.extract_text(plain))
+        enc = base64.a85encode(zlib.compress(b"BT (Compressed chain works) Tj ET")) + b"~>"
+        a85 = (b"%PDF-1.4\n1 0 obj\n<< /Length " + str(len(enc)).encode()
+               + b" /Filter [ /ASCII85Decode /FlateDecode ] >>\nstream\n" + enc
+               + b"\nendstream\nendobj\n%%EOF\n")
+        self.assertIn("Compressed chain works", nv_pdf.extract_text(a85))
+        cmap = (b"begincmap\n2 beginbfchar\n<0001> <0053>\n<0002> <0070>\nendbfchar\n"
+                b"1 beginbfrange\n<0003> <0005> <0061>\nendbfrange\nendcmap")
+        content = b"BT /F1 12 Tf 72 720 Td <00010002000300040005> Tj ET"
+        zc, zx = zlib.compress(cmap), zlib.compress(content)
+        cm = (b"%PDF-1.5\n1 0 obj\n<< /Length " + str(len(zc)).encode() + b" /Filter /FlateDecode >>\nstream\n"
+              + zc + b"\nendstream\nendobj\n2 0 obj\n<< /Length " + str(len(zx)).encode()
+              + b" /Filter /FlateDecode >>\nstream\n" + zx + b"\nendstream\nendobj\n%%EOF\n")
+        self.assertIn("Spabc", nv_pdf.extract_text(cm))
+        hy = self._flate_pdf(b"BT (A sparse atten-) Tj 0 -12 Td (tion module improves accu-) Tj ET "
+                             b"BT (racy pinball loss) Tj ET")
+        self.assertIn("A sparse attention module improves accuracy pinball loss", nv_pdf.extract_text(hy))
+        self.assertEqual(nv_pdf.extract_text(plain + b"\n9 0 obj\n<< /Encrypt 10 0 R >>\nendobj\n"), "")
+        self.assertEqual(nv_pdf.extract_text(b"%PDF-1.4\nstream\n\x00\x01notzlib\nendstream"), "")
+        self.assertEqual(nv_pdf.extract_text(b""), "")
+
+    def test_auto_ingests_compressed_pdf_and_rejects_encrypted(self):
+        import nv_io
+        pdf = self._flate_pdf(b"BT (Sparse attention cuts pinball loss by eleven percent) Tj ET")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "input"
+            case = InputDiscoveryTests._mini_case(self)
+            InputDiscoveryTests._write(self, root, "case.json", json.dumps(case, ensure_ascii=False))
+            (root / "paper.pdf").write_bytes(pdf)
+            (root / "scan.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
+            (root / "locked.pdf").write_bytes(pdf + b"\n9 0 obj\n<< /Encrypt 10 0 R >>\nendobj\n")
+            effective, scan, info = nv_io.build_effective_case(root)
+            by_file = {e["file"]: e for e in scan}
+            self.assertEqual(by_file["paper.pdf"]["status"], "ingested")
+            self.assertEqual(by_file["scan.pdf"]["status"], "unreadable")
+            self.assertEqual(by_file["locked.pdf"]["status"], "unreadable")
+            pdf_sources = [s for s in effective["sources"] if s.get("origin") == "paper.pdf"]
+            self.assertEqual(len(pdf_sources), 1)
+            self.assertIn("Sparse attention cuts pinball loss", pdf_sources[0]["text"])
+            self.assertEqual(len(effective["sources"]), 3)
+
+
+class VerifiedReferenceVerdictTests(unittest.TestCase):
+    def test_low_similarity_with_verified_quote_is_partially_covered(self):
+        raw = {
+            "caseId": "T-VERIFIED-REF",
+            "task": "低词面相似但存在已核实同源引文",
+            "proposal": {"question": "针对校园微电网负荷预测，与 LSTM 基线相比，是否稀疏注意力能降低 pinball loss？若不降低则证伪。"},
+            "sources": [{"id": "S1", "title": "Sparse attention",
+                         "text": "We introduce sparse attention. Experiments show the proposed attention module reduces pinball loss by 11 percent under noise."}],
+            "claims": [
+                {"id": "C1", "text": "量子退火组合优化加速调度", "type": "method",
+                 "refs": [{"source": "S1",
+                           "quote": "the proposed attention module ... reduces pinball loss",
+                           "locator": "sec 4"}]},
+                {"id": "C2", "text": "量子退火组合优化加速调度", "type": "method"},
+            ],
+        }
+        case = nv_model.normalize_case(raw)
+        res = nv_result.build_result(case, nv_audit.audit(case), case["contract"])
+        rows = {c["claim_id"]: c for c in res["novelty_assessment"]["claims"]}
+        self.assertEqual(rows["C1"]["verdict"], "partially_covered")
+        self.assertEqual(rows["C2"]["verdict"], "not_found_in_scope")
+        self.assertIn("逐字核实", rows["C1"]["boundary_note"])
+        self.assertTrue(any(n.get("evidence_basis") == "claim_ref"
+                            for n in rows["C1"]["nearest_sources"]))
+        self.assertEqual(rows["C2"]["nearest_sources"], [])
+        ev = [e for e in res["evidence_matrix"]
+              if e.get("ref_kind") == "claim_ref" and e.get("quote_status") == "verified"]
+        self.assertEqual(len(ev), 1)
+        self.assertEqual(ev[0]["quote_match"], "ellipsis_fragments")
+
+
 if __name__ == "__main__":
     unittest.main()

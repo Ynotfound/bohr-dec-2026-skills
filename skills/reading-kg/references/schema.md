@@ -13,6 +13,7 @@
 | `merges` | list | 合并 / 不合并 / 待定判定 |
 | `relations` | list | 关系边声明 |
 | `not_established` | list | 原文未建立或明确否认的关系 |
+| `conflicts` | list | 原文自相矛盾或跨来源不一致的陈述声明（见下）；原样保留不裁决 |
 | `queries` | list | 查询规格（至少 3 个） |
 
 ## nodes[]：节点提及
@@ -26,10 +27,12 @@
 | `paragraph_id` | 是 | 语料索引中的 JATS 段落编号（如 `S1-p04`），**不是** PDF 页码 |
 | `quote` | 是 | 该段原文的连续短片段，交由绑定器校验 |
 | `preferred` | 否 | 合并后优先展示的名称 |
-| `aliases` | 否 | 其他写法列表（如 `["VX"]`） |
+| `aliases` | 否 | 其他写法列表（如 `["VX"]`）；仅当别名能在所引论文段落原文找到时并入节点 `aliases`，否则列入节点 `dropped_aliases` 并在 `report.md` 提示 |
 | `notes` | 否 | 备注 |
 
 同一实体的每次出现写一条节点提及。拒绝原因：`invalid_node_entry`、`missing_key`、`duplicate_key`、`missing_name`、`unknown_entity_type`、`evidence_unverified`。
+
+字段名兼容（规范字段存在时以规范字段为准）：`src`/`paper_id`/`paper` → `source_id`，`para_id`/`paragraph`/`pid` → `paragraph_id`，`evidence_quote`/`text`/`excerpt` → `quote`，`entity`/`label`/`surface` → `name`，`entity_type`/`node_type` → `type`。
 
 ## merges[]：合并判定
 
@@ -82,6 +85,26 @@
 
 字段：`id`、`a`、`b`（端点 `key` 或编号）、`source_id`、`paragraph_id`、`quote`（说明“未做/未知”的原文）、`reason`（缺省为 `relation not established by the cited text`）。若 `quote` 在所指段落中定位不到，构建结果标记 `evidence_status: unverified` 与 `flags: [evidence_unverified]`，原引文移到 `claimed_quote`、`quote` 清空且不进入 `evidence` 索引，同时保留 `diagnostics` 与 `suggested_source`/`suggested_paragraph`/`suggested_quote`/`fuzzy_suggestion` 供回原文修正。`keep_separate` 不合并证据与边 `condition_evidence` 采用同一处置（见上文）。
 
+## conflicts[]：源冲突声明（原样保留）
+
+用于原文自相矛盾、或转述他人结果与本文结果不一致等需要“明确保留不裁决”的场景；不合并、不改写数值，逐条记录陈述并绑定引文。
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `id` | 否 | 冲突编号（缺省 `CF1`…） |
+| `kind` | 否 | 冲突类别（缺省 `source_conflict`，如 `source_internal_conflict`、`reported_result_conflict`） |
+| `topic` | 否 | 冲突主题（一句话） |
+| `a` / `b` | 否 | 涉及节点：`key` 或唯一节点名称；解析到节点写 `N###`，否则保留原文并标 `subject_ref_unresolved` / `object_ref_unresolved` |
+| `reason` | 否 | 冲突说明（别名 `description`/`basis`/`why`）；缺省为 `conflicting statements kept unreconciled` |
+| `statements` | 是 | 陈述列表，每条 `{source_id, paragraph_id, quote}`（也接受 `evidence` 单对象或列表；引文字段别名同上） |
+| `notes` | 否 | 备注 |
+
+输出写入 `graph.json.source_conflicts` 与 `result.json.source_conflicts`（同时并入 `conflicts` 记录，`decision: kept_unresolved`）：
+
+- 每条 `statements[]` 含 `index`、`source_id`、`paragraph_id`、`quote`、`char_start`、`char_end`、`match`、`status`；已验证引文进入 `evidence` 索引（`kind: source_conflict`），未验证时原引文移到 `claimed_quote`、`quote` 清空并排除证据索引，同时置 `statement_unverified` 标志。
+- `scope`：已验证陈述全属同一篇 → `same_source`；跨两篇 → `cross_source`；没有已验证陈述 → `unknown`。`sources` 列出已验证陈述来源。
+- `conflicts` 查询的 `result.source_conflicts` 返回全部源冲突，`evidence` 收录已验证陈述引文（去重、不含 `claimed_quote`）；`verify` 重绑这些陈述并计入 `checks.rebind_evidence.source_conflict_evidence`，篡改记为 `source_conflict_quote_unverified`。
+
 ## queries[]：查询规格
 
 字段：`id`、`ask`（自然语言问题）、`type`、`params`。
@@ -95,7 +118,7 @@
 | `evidence` | `edge` 或 `node`（也可 `kind`） | 某条边/节点的完整证据链与条件证据（`condition_evidence` 已验证时纳入 `evidence`） |
 | `node` | `node` 或 `name`、`type` 可选、`source_id` 可选 | 节点详情 |
 | `path` | `from`、`to`、`max_hops`、`relation_types`、`directed` | 两实体间路径 |
-| `conflicts` | 无 | 不合并、冲突与缩略语冲突汇总；`evidence` 附带各条不合并证据与缩略语展开引文（按来源/段落/引文去重；未验证的 `claimed_quote` 不列入） |
+| `conflicts` | 无 | 不合并、源冲突与缩略语冲突汇总；`result.source_conflicts` 列出源冲突；`evidence` 附带各条不合并证据、缩略语展开引文与源冲突已验证陈述引文（按来源/段落/引文去重；未验证的 `claimed_quote` 不列入） |
 | `sources` | 无 | 来源论文与统计 |
 
 结果状态 `status`：`answered`（有结果）、`no_result`（合法但为空）、`ambiguous_ref`（引用匹配到多个对象，附候选）、`error`（未知类型或执行失败，`notes` 说明原因）。查询必须**实际执行**：`build` 调用 `kgquery.run_queries` 计算并写入 `queries.json`，`verify` 会重算比对。
@@ -104,8 +127,8 @@
 
 | 文件 | 内容 |
 | --- | --- |
-| `graph.json` | 完整图谱：`sources`、`paragraphs`、`nodes`、`edges`、`merges`、`non_merges`、`refused_merges`、`pending_merges`、`acronym_conflicts`、`cross_paper_candidates`、`not_established`、`rejected`、`queries`、`stats`、`limitations`、`uncertainty`、`update` 等 |
+| `graph.json` | 完整图谱：`sources`、`paragraphs`、`nodes`、`edges`、`merges`、`non_merges`、`refused_merges`、`pending_merges`、`acronym_conflicts`、`cross_paper_candidates`、`not_established`、`source_conflicts`、`rejected`、`queries`、`stats`、`limitations`、`uncertainty`、`update` 等 |
 | `queries.json` | `{"schema": "reading-kg-queries/1", "queries": [...]}`；每条含 `id`、`ask`、`type`、`params`、`status`、`result`、`evidence`、`undetermined`、`notes` |
 | `nodes.csv` | 列：`id,name,type,aliases,sources,mention_count,degree,first_source,first_paragraph,flags` |
 | `edges.csv` | 列：`id,type,subject,object,subject_name,object_name,source_id,paragraph_id,quote,char_start,char_end,match,attribution,strength,condition,flags,claim_ids` |
-| `report.md` | 人读报告：来源、计数、节点、边、已应用合并、不合并/冲突、被拒合并、待定合并、跨论文候选、开放问题、被拒声明、各类型查询、限制 |
+| `report.md` | 人读报告：来源、计数、节点、边、已应用合并、不合并/冲突、源冲突（kept unresolved）、被拒合并、待定合并、跨论文候选、开放问题、被拒声明、各类型查询、限制 |

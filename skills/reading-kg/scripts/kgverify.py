@@ -206,7 +206,7 @@ def verify_directory(outdir, corpus_dir=None, claims_path=None, case_data=None):
                 rebound["edges"] += 1
                 _check_loc("edge", e.get("id"), e.get("source_id"), e.get("paragraph_id"), e.get("quote"), e.get("char_start"), e.get("char_end"))
             checks["rebind"] = rebound
-            extra = {"condition_evidence": 0, "merge_evidence": 0, "non_merge_evidence": 0, "conflict_expansions": 0, "not_established_evidence": 0, "repaired": 0}
+            extra = {"condition_evidence": 0, "merge_evidence": 0, "non_merge_evidence": 0, "conflict_expansions": 0, "not_established_evidence": 0, "source_conflict_evidence": 0, "repaired": 0}
             for e in edges:
                 ce = e.get("condition_evidence")
                 if isinstance(ce, dict) and ce.get("quote"):
@@ -232,6 +232,13 @@ def verify_directory(outdir, corpus_dir=None, claims_path=None, case_data=None):
                 if isinstance(ne, dict) and ne.get("quote"):
                     extra["not_established_evidence"] += 1
                     _check_loc("not_established", ne.get("id"), ne.get("source_id"), ne.get("paragraph_id"), ne.get("quote"), ne.get("char_start"), ne.get("char_end"), extra)
+            for cf in graph.get("source_conflicts", []):
+                if not isinstance(cf, dict):
+                    continue
+                for st in cf.get("statements") or []:
+                    if isinstance(st, dict) and st.get("quote"):
+                        extra["source_conflict_evidence"] += 1
+                        _check_loc("source_conflict", "%s/%s" % (cf.get("id"), st.get("index")), st.get("source_id"), st.get("paragraph_id"), st.get("quote"), st.get("char_start"), st.get("char_end"), extra)
             checks["rebind_evidence"] = extra
             if claims_path and not graph.get("update"):
                 try:
@@ -262,6 +269,7 @@ FIELD_ALIASES = {
     "merges": ("merges", "merged", "merged_entities", "merge_decisions"),
     "non_merges": ("non_merges", "kept_separate", "not_merged", "distinct_objects", "unmerged"),
     "conflicts": ("conflicts", "conflict_list", "conflict_records", "acronym_and_keep_separate_conflicts"),
+    "source_conflicts": ("source_conflicts", "source_conflict", "conflicting_statements", "reported_conflicts", "internal_conflicts", "conflicts_kept_unresolved"),
     "aliases": ("aliases", "node_aliases", "name_variants", "synonyms", "also_known_as"),
     "refused_merges": ("refused_merges", "rejected_merges"),
     "pending_merges": ("pending_merges", "unresolved_merges"),
@@ -280,7 +288,7 @@ FIELD_ALIASES = {
     "approach": ("approach", "method", "workflow"),
 }
 _ALIAS_TO_CANON = {alias: canon for canon, aliases in FIELD_ALIASES.items() for alias in aliases}
-CORE_FIELDS = ("case_id", "status", "schema", "topic", "sources", "graph", "entity_types", "relation_types", "nodes", "aliases", "edges", "merges", "non_merges", "conflicts", "refused_merges", "pending_merges", "acronym_conflicts", "cross_paper_candidates", "not_established", "uncertainty", "rejected", "queries", "evidence", "stats", "limitations", "report", "artifacts", "change_record", "approach")
+CORE_FIELDS = ("case_id", "status", "schema", "topic", "sources", "graph", "entity_types", "relation_types", "nodes", "aliases", "edges", "merges", "non_merges", "conflicts", "source_conflicts", "refused_merges", "pending_merges", "acronym_conflicts", "cross_paper_candidates", "not_established", "uncertainty", "rejected", "queries", "evidence", "stats", "limitations", "report", "artifacts", "change_record", "approach")
 _GLUE_TOKENS = {"the", "and", "for", "of", "in", "to", "on", "at", "by", "with", "from", "a", "an", "all", "per", "final", "full", "main", "top", "level", "info", "details", "detail", "json", "md", "txt", "id", "ids", "new", "extra", "other", "misc"}
 
 
@@ -323,6 +331,13 @@ def evidence_index(graph):
     for ne in graph.get("not_established", []):
         if ne.get("quote"):
             _add("not_established", ne.get("id"), ne.get("reason"), ne.get("source_id"), ne.get("paragraph_id"), ne.get("quote"), ne.get("char_start"), ne.get("char_end"), ne.get("match"))
+    for cf in graph.get("source_conflicts", []):
+        if not isinstance(cf, dict):
+            continue
+        for st in cf.get("statements") or []:
+            if not isinstance(st, dict) or not st.get("quote"):
+                continue
+            _add("source_conflict", cf.get("id"), "%s: %s" % (cf.get("kind") or "source_conflict", cf.get("topic") or cf.get("reason") or ""), st.get("source_id"), st.get("paragraph_id"), st.get("quote"), st.get("char_start"), st.get("char_end"), st.get("match"), {"statement": st.get("index")})
     return items
 
 
@@ -528,6 +543,15 @@ def _conflict_records(graph):
             "node_ids": m.get("node_ids", []), "members": m.get("members", []),
             "reason": m.get("reason") or "", "sources": m.get("sources", []), "evidence": m.get("evidence"),
         })
+    for cf in graph.get("source_conflicts") or []:
+        if not isinstance(cf, dict):
+            continue
+        out.append({
+            "id": cf.get("id"), "kind": cf.get("kind") or "source_conflict", "decision": "kept_unresolved",
+            "topic": cf.get("topic") or "", "scope": cf.get("scope"),
+            "a": cf.get("a"), "a_name": cf.get("a_name"), "b": cf.get("b"), "b_name": cf.get("b_name"),
+            "reason": cf.get("reason") or "", "sources": cf.get("sources", []), "statements": cf.get("statements", []),
+        })
     return out
 
 
@@ -564,6 +588,9 @@ def _uncertainty_payload(graph):
         ref = [x for x in (graph.get("refused_merges") or []) if isinstance(x, dict)]
         if ref:
             items.append("refused merges: %s" % ", ".join(str(x.get("id")) for x in ref))
+        sc = [x for x in (graph.get("source_conflicts") or []) if isinstance(x, dict)]
+        if sc:
+            items.append("conflicting statements kept unresolved: %s" % ", ".join(str(x.get("id")) for x in sc))
         flags = payload.get("flags") or []
         if flags:
             items.append("notable flags: %s" % ", ".join(str(f) for f in flags))
@@ -593,6 +620,26 @@ def _artifact_list(outdir, exclude=None):
     return out
 
 
+def _resolve_case_path(outdir, case_path):
+    """Return the given case file or discover case.json next to the output or under /input."""
+    if case_path:
+        return case_path
+    out = Path(outdir)
+    cands = [
+        out / "case.json",
+        out.resolve().parent / "case.json",
+        out.resolve().parent / "input" / "case.json",
+        Path("/input/case.json"),
+    ]
+    for cand in cands:
+        try:
+            if cand.is_file():
+                return cand
+        except OSError:
+            continue
+    raise kgcorpus.CorpusError("case.json was not found next to the output or under /input; pass --case <case.json>")
+
+
 def emit_result(outdir, case_path, dest=None, corpus_dir=None, claims_path=None, auto=True):
     """Write result.json carrying every declared output_contract field plus case_id.
 
@@ -602,12 +649,13 @@ def emit_result(outdir, case_path, dest=None, corpus_dir=None, claims_path=None,
     written with the same declared fields and the failure recorded in uncertainty).
     """
     outdir = Path(outdir)
+    case_path = _resolve_case_path(outdir, case_path)
     case = kgcorpus.read_json(case_path)
     if not isinstance(case, dict):
         raise kgcorpus.CorpusError("case file must contain a JSON object: %s" % case_path)
     case_id = str(case.get("case_id") or case.get("id") or case.get("slug") or Path(case_path).stem)
     declared = _declared_fields(case.get("output_contract"))
-    dest = Path(dest) if dest else Path("/app/output/result.json")
+    dest = Path(dest) if dest else outdir / "result.json"
     graph = None
     graph_errors = []
     graph_path = outdir / "graph.json"
@@ -660,6 +708,7 @@ def emit_result(outdir, case_path, dest=None, corpus_dir=None, claims_path=None,
             "merges": graph.get("merges", []),
             "non_merges": graph.get("non_merges", []),
             "conflicts": _conflict_records(graph),
+            "source_conflicts": graph.get("source_conflicts", []),
             "refused_merges": graph.get("refused_merges", []),
             "pending_merges": graph.get("pending_merges", []),
             "acronym_conflicts": graph.get("acronym_conflicts", []),
@@ -683,7 +732,7 @@ def emit_result(outdir, case_path, dest=None, corpus_dir=None, claims_path=None,
             "status": "failed",
             "topic": case.get("title") or "",
             "schema": None,
-            "sources": [], "graph": None, "entity_types": [], "relation_types": [], "nodes": [], "aliases": [], "edges": [], "merges": [], "non_merges": [], "conflicts": [],
+            "sources": [], "graph": None, "entity_types": [], "relation_types": [], "nodes": [], "aliases": [], "edges": [], "merges": [], "non_merges": [], "conflicts": [], "source_conflicts": [],
             "refused_merges": [], "pending_merges": [], "acronym_conflicts": [], "cross_paper_candidates": [], "not_established": [],
             "uncertainty": {"items": ["result not produced: %s" % reason], "count": 1, "flags": ["emit_failed"], "rejected_claims": 0},
             "rejected": [], "queries": [], "evidence": [], "stats": {},

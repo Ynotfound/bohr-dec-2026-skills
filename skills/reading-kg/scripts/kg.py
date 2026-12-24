@@ -23,8 +23,17 @@ def _print(obj):
     print(json.dumps(obj, ensure_ascii=False, indent=1))
 
 
+def _require_path(value, default, flag):
+    """Use the given path, else the declared default when it exists, else fail readably."""
+    if value:
+        return value
+    if default and Path(default).exists():
+        return default
+    raise kgcorpus.CorpusError("%s is required and default %s was not found" % (flag, default))
+
+
 def cmd_inspect(args):
-    corpus = kgcorpus.load_corpus(args.corpus)
+    corpus = kgcorpus.load_corpus(_require_path(args.corpus, "/input", "--corpus"))
     sources = []
     for s in corpus["sources"]:
         row = {k: s.get(k) for k in ("source_id", "role", "doi", "title", "authors", "license", "file", "hash_match")}
@@ -45,8 +54,8 @@ def cmd_inspect(args):
 
 
 def cmd_bind(args):
-    corpus = kgcorpus.load_corpus(args.corpus)
-    claims = kgcorpus.read_json(args.claims)
+    corpus = kgcorpus.load_corpus(_require_path(args.corpus, "/input", "--corpus"))
+    claims = kgcorpus.read_json(_require_path(args.claims, "/app/work/claims.json", "--claims"))
     view = kgbind.CorpusView(corpus)
     rows = []
     counts = {"verified": 0, "repaired": 0, "unverified": 0}
@@ -70,12 +79,13 @@ def cmd_bind(args):
 
 def cmd_build(args):
     case = kgcorpus.read_json(args.case) if args.case else None
-    corpus = kgcorpus.load_corpus(args.corpus, case_data=case)
-    claims = kgcorpus.read_json(args.claims)
+    corpus = kgcorpus.load_corpus(_require_path(args.corpus, "/input", "--corpus"), case_data=case)
+    claims = kgcorpus.read_json(_require_path(args.claims, "/app/work/claims.json", "--claims"))
     previous = kgcorpus.read_json(args.previous) if args.previous else None
     graph = kgbuild.build_graph(corpus, claims, previous=previous)
-    files = kgbuild.write_outputs(graph, args.out)
-    _print({"out": str(args.out), "files": files, "stats": graph["stats"], "update": graph.get("update")})
+    out = args.out or "/app/output"
+    files = kgbuild.write_outputs(graph, out)
+    _print({"out": str(out), "files": files, "stats": graph["stats"], "update": graph.get("update")})
     return 0
 
 
@@ -156,16 +166,16 @@ def build_parser():
     p = argparse.ArgumentParser(prog="kg.py", description="reading-kg: evidence-bound literature knowledge graph toolkit (stdlib only).")
     sub = p.add_subparsers(dest="command", required=True)
     s = sub.add_parser("inspect", help="summarise a corpus directory or case file")
-    s.add_argument("--corpus", required=True)
+    s.add_argument("--corpus", help="corpus directory or case file (defaults to /input when it exists)")
     s.set_defaults(func=cmd_inspect)
     s = sub.add_parser("bind", help="check node/relation quote binding without building a graph")
-    s.add_argument("--corpus", required=True)
-    s.add_argument("--claims", required=True)
+    s.add_argument("--corpus", help="corpus directory or case file (defaults to /input when it exists)")
+    s.add_argument("--claims", help="claims JSON file (defaults to /app/work/claims.json when it exists)")
     s.set_defaults(func=cmd_bind)
     s = sub.add_parser("build", help="validate claims and write graph outputs")
-    s.add_argument("--corpus", required=True)
-    s.add_argument("--claims", required=True)
-    s.add_argument("--out", required=True)
+    s.add_argument("--corpus", help="corpus directory or case file (defaults to /input when it exists)")
+    s.add_argument("--claims", help="claims JSON file (defaults to /app/work/claims.json when it exists)")
+    s.add_argument("--out", default="/app/output")
     s.add_argument("--previous", help="previous graph.json for an incremental id-preserving update")
     s.add_argument("--case", help="case.json whose referenced materials should also be loaded")
     s.set_defaults(func=cmd_build)
@@ -174,15 +184,15 @@ def build_parser():
     s.add_argument("--spec", required=True, help="path to a JSON spec file, or an inline JSON object/array")
     s.set_defaults(func=cmd_query)
     s = sub.add_parser("verify", help="self-check an output directory")
-    s.add_argument("--out", required=True)
+    s.add_argument("--out", default="/app/output")
     s.add_argument("--corpus", help="corpus directory for evidence re-binding and rebuild comparison")
     s.add_argument("--claims", help="claims file for deterministic rebuild comparison")
     s.add_argument("--case", help="case.json whose referenced materials should also be loaded")
     s.set_defaults(func=cmd_verify)
     s = sub.add_parser("emit", help="write result.json carrying case_id and all output_contract fields")
-    s.add_argument("--out", required=True)
-    s.add_argument("--case", required=True)
-    s.add_argument("--dest", help="destination result.json path (default /app/output/result.json)")
+    s.add_argument("--out", default="/app/output")
+    s.add_argument("--case", help="case.json with output_contract (auto-detected next to the output or /input when omitted)")
+    s.add_argument("--dest", help="destination result.json path (default <out>/result.json, /app/output/result.json for the default out)")
     s.add_argument("--corpus", help="corpus directory used to self-check before writing status (auto-detected when omitted)")
     s.add_argument("--claims", help="claims file used for the rebuild check (auto-detected when omitted)")
     s.set_defaults(func=cmd_emit)

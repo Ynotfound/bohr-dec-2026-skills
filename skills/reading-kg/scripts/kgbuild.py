@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 from pathlib import Path
 
 from kgcorpus import clean_text, corpus_digest, identity_name
@@ -90,6 +91,66 @@ def _clean_private(obj):
     return obj
 
 
+_EVID_ALIASES = {
+    "source_id": ("src", "paper_id", "paper"),
+    "paragraph_id": ("para_id", "paragraph", "pid"),
+    "quote": ("evidence_quote", "text", "excerpt"),
+}
+_NODE_ALIASES = dict(_EVID_ALIASES)
+_NODE_ALIASES.update({"name": ("entity", "label", "surface"), "type": ("entity_type", "node_type")})
+_REL_ALIASES = dict(_EVID_ALIASES)
+_REL_ALIASES.update({
+    "type": ("relation", "rel", "relation_type", "predicate"),
+    "source": ("subject", "from", "head"),
+    "target": ("object", "to", "tail"),
+    "condition": ("conditions", "context"),
+})
+_MERGE_ALIASES = dict(_EVID_ALIASES)
+_MERGE_ALIASES.update({"members": ("keys", "nodes", "member_keys"), "basis_kind": ("basis_type",), "reason": ("basis",)})
+_ABSENCE_ALIASES = dict(_EVID_ALIASES)
+_ABSENCE_ALIASES.update({"a": ("x", "subject", "from"), "b": ("y", "object", "to")})
+_CONFLICT_ALIASES = {"reason": ("description", "basis", "why"), "topic": ("about", "subject_topic"), "kind": ("conflict_kind", "type")}
+
+
+def _normalize_entry(raw, aliases):
+    # Fill canonical claim fields from common aliases; canonical values always win.
+    if not isinstance(raw, dict) or not aliases:
+        return raw
+    out = dict(raw)
+    for canon, names in aliases.items():
+        cur = out.get(canon)
+        if isinstance(cur, str):
+            cur = cur.strip()
+        if cur not in (None, "", []):
+            continue
+        for name in names:
+            val = raw.get(name)
+            if isinstance(val, str) and val.strip():
+                out[canon] = val.strip()
+                break
+    return out
+
+
+def _split_aliases(value):
+    if value in (None, ""):
+        return []
+    if isinstance(value, str):
+        return [clean_text(p) for p in re.split(r"[;,]", value) if clean_text(p)]
+    if isinstance(value, list):
+        return [clean_text(v) for v in value if isinstance(v, str) and clean_text(v)]
+    return []
+
+
+def _alias_grounded(view, alias, source_id):
+    ident = identity_name(alias)
+    if not ident:
+        return False
+    for para in view.by_source.get(source_id, []):
+        if ident in identity_name(para["text"]):
+            return True
+    return False
+
+
 def build_graph(corpus, claims, previous=None):
     """Validate a claims draft against the corpus and assemble a verified graph dict."""
     if not isinstance(claims, dict):
@@ -115,6 +176,7 @@ def build_graph(corpus, claims, previous=None):
         if not isinstance(raw, dict):
             rejected.append({"claim": "node", "id": label, "reason": "invalid_node_entry", "diagnostics": ["node claim must be an object"]})
             continue
+        raw = _normalize_entry(raw, _NODE_ALIASES)
         if not cid:
             rejected.append({"claim": "node", "id": label, "reason": "missing_key", "diagnostics": ["node claim needs a unique key"]})
             continue
@@ -157,6 +219,7 @@ def build_graph(corpus, claims, previous=None):
             "match": bound["match"],
             "grounding": grounding,
             "preferred": bool(raw.get("preferred")),
+            "declared_aliases": _split_aliases(raw.get("aliases")),
             "notes": clean_text(raw.get("notes") or ""),
             "flags": flags,
             "order": para_order.get((bound["source_id"], bound["paragraph_id"]), 10 ** 6),
@@ -186,6 +249,7 @@ def build_graph(corpus, claims, previous=None):
         if not isinstance(raw, dict):
             refused_merges.append({"id": mid, "members": [], "reason": "invalid_merge_entry", "diagnostics": ["merge claim must be an object"]})
             continue
+        raw = _normalize_entry(raw, _MERGE_ALIASES)
         decision = clean_text(raw.get("decision") or "merge").lower()
         member_keys = [clean_text(k) for k in (raw.get("members") or []) if isinstance(k, str) and clean_text(k)]
         basis_kind = clean_text(raw.get("basis_kind") or "other").lower()
@@ -330,8 +394,18 @@ def build_graph(corpus, claims, previous=None):
                 names_seen.append(mentions[j]["name"])
         srcs = sorted({mentions[j]["source_id"] for j in idxs}, key=lambda s: (source_order.get(s, 10 ** 6), s))
         member_keys = sorted({"%s|%s|%s" % (mentions[j]["source_id"], mentions[j]["type"], mentions[j]["identity"]) for j in idxs})
+        aliases = [n for n in names_seen if n != canonical]
+        dropped_aliases = []
+        for j in idxs:
+            for alias in mentions[j].get("declared_aliases") or []:
+                if alias == canonical or alias in names_seen or alias in aliases or alias in dropped_aliases:
+                    continue
+                if _alias_grounded(view, alias, mentions[j]["source_id"]):
+                    aliases.append(alias)
+                else:
+                    dropped_aliases.append(alias)
         node_groups.append({
-            "root": root, "mentions": idxs, "name": canonical, "aliases": [n for n in names_seen if n != canonical],
+            "root": root, "mentions": idxs, "name": canonical, "aliases": aliases, "dropped_aliases": dropped_aliases,
             "type": mentions[idxs[0]]["type"], "sources": srcs, "member_keys": member_keys,
             "first_order": min(mentions[j]["order"] for j in idxs), "identity": identity_name(canonical), "id": None,
         })
@@ -410,7 +484,10 @@ def build_graph(corpus, claims, previous=None):
             if m.get("notes"):
                 entry["notes"] = m["notes"]
             ms.append(entry)
-        nodes_out.append({"id": g["id"], "name": g["name"], "type": g["type"], "aliases": g["aliases"], "sources": g["sources"], "member_keys": g["member_keys"], "mentions": ms, "degree": 0})
+        node_entry = {"id": g["id"], "name": g["name"], "type": g["type"], "aliases": g["aliases"], "sources": g["sources"], "member_keys": g["member_keys"], "mentions": ms, "degree": 0}
+        if g.get("dropped_aliases"):
+            node_entry["dropped_aliases"] = list(g["dropped_aliases"])
+        nodes_out.append(node_entry)
     nodes_by_id = {n["id"]: n for n in nodes_out}
     node_id_by_ident = {}
     for g in node_groups:
@@ -466,6 +543,7 @@ def build_graph(corpus, claims, previous=None):
         if not isinstance(raw, dict):
             rejected_rel.append({"claim": "relation", "id": label, "reason": "invalid_relation_entry", "diagnostics": ["relation claim must be an object"]})
             continue
+        raw = _normalize_entry(raw, _REL_ALIASES)
         if rid and rid in seen_relation_ids:
             rejected_rel.append({"claim": "relation", "id": rid, "reason": "duplicate_key", "diagnostics": ["relation id already used"]})
             continue
@@ -532,7 +610,7 @@ def build_graph(corpus, claims, previous=None):
         condition = clean_text(raw.get("condition") or "")
         cond_ev = None
         if isinstance(raw.get("condition_evidence"), dict):
-            cb, cok, _cloc = bind_evidence(view, raw["condition_evidence"])
+            cb, cok, _cloc = bind_evidence(view, _normalize_entry(raw["condition_evidence"], _EVID_ALIASES))
             cond_ev = {"source_id": cb["source_id"], "paragraph_id": cb["paragraph_id"], "quote": cb["quote"], "char_start": cb["char_start"], "char_end": cb["char_end"], "match": cb["match"], "status": cb["status"]}
             if cb.get("repaired_from"):
                 cond_ev["repaired_from"] = cb["repaired_from"]
@@ -635,6 +713,7 @@ def build_graph(corpus, claims, previous=None):
     for i, raw in enumerate(claims.get("not_established") or []):
         if not isinstance(raw, dict):
             continue
+        raw = _normalize_entry(raw, _ABSENCE_ALIASES)
         ne_id = clean_text(raw.get("id") or ("NE%d" % (i + 1)))
 
         def _resolve_ref_any(ref):
@@ -682,6 +761,97 @@ def build_graph(corpus, claims, previous=None):
             item["note"] = "claimed quote could not be verified in the cited paragraph; it is kept only as claimed_quote and excluded from evidence"
         not_established_out.append(item)
 
+    conflict_out = []
+    for i, raw in enumerate(claims.get("conflicts") or []):
+        if not isinstance(raw, dict):
+            continue
+        raw = _normalize_entry(raw, _CONFLICT_ALIASES)
+        cf_id = clean_text(raw.get("id") or ("CF%d" % (i + 1)))
+        stmts_raw = raw.get("statements")
+        if stmts_raw is None and isinstance(raw.get("evidence"), list):
+            stmts_raw = raw.get("evidence")
+        if stmts_raw is None and isinstance(raw.get("evidence"), dict):
+            stmts_raw = [raw.get("evidence")]
+        if isinstance(stmts_raw, dict):
+            stmts_raw = [stmts_raw]
+        if not isinstance(stmts_raw, list) or not stmts_raw:
+            stmts_raw = [raw] if (raw.get("quote") or raw.get("paragraph_id")) else []
+        statements = []
+        for st_raw in stmts_raw:
+            if not isinstance(st_raw, dict):
+                continue
+            st_raw = _normalize_entry(st_raw, _EVID_ALIASES)
+            bound, ok, _loc = bind_evidence(view, st_raw)
+            item = {
+                "index": len(statements) + 1,
+                "source_id": bound["source_id"],
+                "paragraph_id": bound["paragraph_id"],
+                "quote": bound["quote"],
+                "char_start": bound["char_start"],
+                "char_end": bound["char_end"],
+                "match": bound["match"],
+                "status": bound["status"],
+            }
+            if bound.get("repaired_from"):
+                item["repaired_from"] = bound["repaired_from"]
+            if not ok:
+                item["diagnostics"] = bound.get("diagnostics", [])
+                for key in ("suggested_source", "suggested_paragraph", "suggested_quote", "suggested_match", "fuzzy_suggestion"):
+                    if key in bound:
+                        item[key] = bound[key]
+                item["claimed_quote"] = item["quote"]
+                item["quote"] = ""
+                item["char_start"] = None
+                item["char_end"] = None
+                item["note"] = "claimed conflict statement quote could not be verified in the cited paragraph; it is kept only as claimed_quote and excluded from evidence"
+            statements.append(item)
+
+        def _resolve_conflict_ref(ref):
+            r = clean_text(ref) if isinstance(ref, str) else ""
+            if not r:
+                return "", False
+            if r in key_to_node:
+                return key_to_node[r], False
+            cands = node_id_by_ident.get(identity_name(r), [])
+            if len(cands) == 1:
+                return cands[0], False
+            return r, True
+
+        ca_raw = raw.get("a")
+        cb_raw = raw.get("b")
+        ca, ca_unresolved = _resolve_conflict_ref(ca_raw)
+        cb, cb_unresolved = _resolve_conflict_ref(cb_raw)
+        verified_sources = sorted({st["source_id"] for st in statements if st.get("quote")}, key=lambda sid: (source_order.get(sid, 10 ** 6), sid))
+        if len(verified_sources) == 1:
+            scope = "same_source"
+        elif len(verified_sources) > 1:
+            scope = "cross_source"
+        else:
+            scope = "unknown"
+        flags = []
+        if not statements:
+            flags.append("statements_missing")
+        if any(st["status"] == "unverified" for st in statements):
+            flags.append("statement_unverified")
+        if isinstance(ca_raw, str) and ca_raw.strip() and ca_unresolved:
+            flags.append("subject_ref_unresolved")
+        if isinstance(cb_raw, str) and cb_raw.strip() and cb_unresolved:
+            flags.append("object_ref_unresolved")
+        conflict_out.append({
+            "id": cf_id,
+            "kind": clean_text(raw.get("kind") or "source_conflict"),
+            "topic": clean_text(raw.get("topic") or ""),
+            "a": ca, "a_name": nodes_by_id[ca]["name"] if ca in nodes_by_id else clean_text(ca_raw),
+            "b": cb, "b_name": nodes_by_id[cb]["name"] if cb in nodes_by_id else clean_text(cb_raw),
+            "reason": clean_text(raw.get("reason") or "conflicting statements kept unreconciled"),
+            "decision": "kept_unresolved",
+            "scope": scope,
+            "statements": statements,
+            "sources": verified_sources,
+            "flags": flags,
+            "notes": clean_text(raw.get("notes") or ""),
+        })
+
     cross_candidates = []
     for ident in sorted(node_id_by_ident):
         ids = sorted(set(node_id_by_ident[ident]), key=lambda x: _num_suffix(x, "N"))
@@ -725,6 +895,7 @@ def build_graph(corpus, claims, previous=None):
         "acronym_conflicts": corpus.get("acronym_conflicts") or [],
         "cross_paper_candidates": cross_candidates,
         "not_established": not_established_out,
+        "source_conflicts": conflict_out,
         "rejected": rejected,
     }
     degree = {}
@@ -736,10 +907,11 @@ def build_graph(corpus, claims, previous=None):
     graph["uncertainty"] = {
         "pending_merges": [p.get("id") for p in pending_out],
         "not_established": [n["id"] for n in not_established_out],
+        "source_conflicts": [c["id"] for c in conflict_out],
         "cross_paper_candidates": [c["identity"] for c in cross_candidates],
         "refused_merges": [r.get("id") for r in refused_out],
         "rejected_claims": len(rejected),
-        "flags": sorted({f for n in nodes_out for m in n["mentions"] for f in m.get("flags", [])} | {f for e in edges_out for f in e.get("flags", [])}),
+        "flags": sorted({f for n in nodes_out for m in n["mentions"] for f in m.get("flags", [])} | {f for e in edges_out for f in e.get("flags", [])} | {f for c in conflict_out for f in c.get("flags", [])}),
     }
     query_results = run_queries(graph, query_specs)
     graph["queries"] = query_results
@@ -757,6 +929,7 @@ def build_graph(corpus, claims, previous=None):
         "pending_merges": len(pending_out),
         "rejected_claims": len(rejected),
         "cross_paper_candidates": len(cross_candidates),
+        "source_conflicts": len(conflict_out),
         "queries": len(query_results),
         "queries_by_status": {s: sum(1 for q in query_results if q["status"] == s) for s in sorted({q["status"] for q in query_results})},
     }
@@ -824,7 +997,7 @@ def render_report(graph):
     lines.append("")
     lines.append("## Counts")
     lines.append("")
-    for key in ("sources", "paragraphs", "node_claims", "relation_claims", "nodes", "mentions", "edges", "merges_applied", "non_merges", "refused_merges", "pending_merges", "rejected_claims", "cross_paper_candidates", "queries"):
+    for key in ("sources", "paragraphs", "node_claims", "relation_claims", "nodes", "mentions", "edges", "merges_applied", "non_merges", "refused_merges", "pending_merges", "rejected_claims", "cross_paper_candidates", "source_conflicts", "queries"):
         if key in stats:
             lines.append("- %s: %s" % (key, stats[key]))
     lines.append("")
@@ -835,6 +1008,9 @@ def render_report(graph):
     for n in graph.get("nodes", []):
         mentions = "<br>".join("%s/%s \"%s\" (%s)" % (_md(m.get("source_id")), _md(m.get("paragraph_id")), _md(m.get("quote")), _md(m.get("match"))) for m in n.get("mentions", []))
         lines.append("| %s | %s | %s | %s | %s | %s |" % (n["id"], _md(n["name"]), _md(n["type"]), _md(_join(n.get("aliases"), "; ")), _md(_join(n.get("sources"), "; ")), mentions))
+    for n in graph.get("nodes", []):
+        if n.get("dropped_aliases"):
+            lines.append("- %s dropped alias(es) not found in their cited paper: %s" % (n.get("id"), _md(_join(n.get("dropped_aliases"), ", "))))
     lines.append("")
     lines.append("## Edges")
     lines.append("")
@@ -861,6 +1037,19 @@ def render_report(graph):
             lines.append("  - evidence: %s/%s \"%s\"" % (_md(ev.get("source_id")), _md(ev.get("paragraph_id")), _md(ev.get("quote"))))
         for exp in m.get("expansions") or []:
             lines.append("  - expansion: %s (%s/%s) \"%s\"" % (_md(exp.get("expansion")), _md(exp.get("source_id")), _md(exp.get("paragraph_id")), _md(exp.get("quote"))))
+    lines.append("")
+    lines.append("## Source conflicts (kept unresolved)")
+    lines.append("")
+    for c in graph.get("source_conflicts", []):
+        lines.append("- %s [%s] scope=%s: %s -- %s | decision=%s" % (c.get("id"), _md(c.get("kind")), _md(c.get("scope")), _md(c.get("a_name")), _md(c.get("b_name")), _md(c.get("decision"))))
+        lines.append("  - topic: %s | reason: %s" % (_md(c.get("topic")), _md(c.get("reason"))))
+        for st in c.get("statements", []):
+            if st.get("quote"):
+                lines.append("  - statement %s: %s/%s \"%s\"" % (st.get("index"), _md(st.get("source_id")), _md(st.get("paragraph_id")), _md(st.get("quote"))))
+            else:
+                lines.append("  - statement %s: unverified claimed_quote \"%s\"" % (st.get("index"), _md(st.get("claimed_quote"))))
+    if not graph.get("source_conflicts"):
+        lines.append("- none")
     lines.append("")
     lines.append("## Refused merges")
     lines.append("")

@@ -366,6 +366,7 @@ def h_conflicts(view, params, out):
         "refused_merges": view.graph.get("refused_merges", []),
         "pending_merges": view.graph.get("pending_merges", []),
         "acronym_conflicts": view.graph.get("acronym_conflicts", []),
+        "source_conflicts": view.graph.get("source_conflicts", []),
     }
     seen = set()
 
@@ -388,6 +389,10 @@ def h_conflicts(view, params, out):
         if isinstance(ac, dict):
             for exp in ac.get("expansions") or []:
                 _add(exp)
+    for cf in out["result"]["source_conflicts"]:
+        if isinstance(cf, dict):
+            for st in cf.get("statements") or []:
+                _add(st)
     if not any(out["result"].values()):
         out["status"] = "no_result"
 

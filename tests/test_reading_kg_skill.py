@@ -20,6 +20,7 @@ GOLD = ASSETS / "demo_gold.json"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
+import kg
 import kgbaseline
 import kgbind
 import kgbuild
@@ -399,7 +400,7 @@ class TestQueries(unittest.TestCase):
         self.assertEqual({s['source_id'] for s in t5['result']['sources']}, {'S1', 'S2'})
         t6 = res['T6']
         self.assertEqual(t6['status'], 'answered')
-        self.assertEqual(set(t6['result']), {'non_merges', 'refused_merges', 'pending_merges', 'acronym_conflicts'})
+        self.assertEqual(set(t6['result']), {'non_merges', 'refused_merges', 'pending_merges', 'acronym_conflicts', 'source_conflicts'})
 
 
 class TestOutputsAndVerify(unittest.TestCase):
@@ -830,7 +831,7 @@ class TestRobustnessAndHonesty(unittest.TestCase):
             v = json.loads(r3.stdout)
             self.assertTrue(v["ok"], v["errors"])
             self.assertEqual(v["checks"]["rebind"], {"mentions": 16, "edges": 8, "repaired": 0})
-            self.assertEqual(v["checks"]["rebind_evidence"], {"condition_evidence": 4, "merge_evidence": 6, "non_merge_evidence": 1, "conflict_expansions": 2, "not_established_evidence": 2, "repaired": 0})
+            self.assertEqual(v["checks"]["rebind_evidence"], {"condition_evidence": 4, "merge_evidence": 6, "non_merge_evidence": 1, "conflict_expansions": 2, "not_established_evidence": 2, "source_conflict_evidence": 0, "repaired": 0})
 
     def test_cli_bad_claims_and_emit_failed_fallback(self):
         with tempfile.TemporaryDirectory() as td:
@@ -1024,6 +1025,136 @@ class TestRobustnessAndHonesty(unittest.TestCase):
             self.assertEqual([p["paragraph_id"] for p in c["paragraphs"] if p["source_id"] == "S2"], [p["paragraph_id"] for p in base["paragraphs"] if p["source_id"] == "S2"])
             self.assertEqual(kgcorpus._build_resolver(c["sources"]).get("primary"), "S1")
             self.assertEqual(kgcorpus._build_resolver(c["sources"]).get("paper2"), "S2")
+
+
+    def test_claim_field_aliases_and_declared_node_aliases(self):
+        claims = demo_claims()
+        claims["nodes"].append({"key": "n_foam", "entity": "nickel foam", "entity_type": "material", "src": "S2", "para_id": "S2-p01", "evidence_quote": "The VX film on nickel foam reached a Tafel slope of 61 mV dec-1 at 25 degrees C in 1.0 M KOH.", "aliases": "VX film on nickel foam; Ni foam support; fictitious alias"})
+        claims["relations"].append({"id": "r_foam", "relation": "HAS_METRIC", "from": "n_foam", "to": "n_tafel2", "src": "S2", "para_id": "S2-p04", "evidence_quote": "The VX film on nickel foam reached a Tafel slope of 61 mV dec-1 at 25 degrees C in 1.0 M KOH.", "attribution": "author"})
+        graph = demo_graph(claims=claims)
+        rejected = rejected_map(graph)
+        self.assertNotIn(("node", "n_foam"), rejected)
+        self.assertNotIn(("relation", "r_foam"), rejected)
+        foam = next(n for n in graph["nodes"] if n["name"] == "nickel foam")
+        self.assertEqual(foam["type"], "material")
+        self.assertIn("VX film on nickel foam", foam["aliases"])
+        self.assertEqual(foam["dropped_aliases"], ["Ni foam support", "fictitious alias"])
+        self.assertEqual(foam["sources"], ["S2"])
+        edge = edge_by_claim(graph, "r_foam")
+        self.assertIsNotNone(edge)
+        tafel2 = next(n for n in graph["nodes"] if any(m["claim_key"] == "n_tafel2" for m in n["mentions"]))
+        self.assertEqual((edge["type"], edge["subject"], edge["object"], edge["source_id"]), ("HAS_METRIC", foam["id"], tafel2["id"], "S2"))
+        self.assertEqual((graph["stats"]["nodes"], graph["stats"]["source_conflicts"]), (10, 0))
+        report = kgbuild.render_report(graph)
+        self.assertIn("dropped alias(es) not found in their cited paper: Ni foam support, fictitious alias", report)
+
+    def test_source_conflicts_build_query_evidence_index_and_verify(self):
+        claims = demo_claims()
+        claims["conflicts"] = [
+            {"id": "CF1", "kind": "reported_result_conflict", "topic": "Tafel slope of vanadium xerogel", "a": "n_vxgel", "b": "n_vxfilm",
+             "description": "S1 reports 78 mV dec-1 for VX-17 while S2 reports 78 mV dec-1 for a sintered vanadium xerogel electrode reported by Moreau and Sato",
+             "statements": [
+                 {"src": "S1", "para_id": "S1-p04", "evidence_quote": "The VX-17 electrode showed a Tafel slope of 78 mV dec-1 at 60 degrees C in 0.5 M KOH."},
+                 {"src": "S2", "para_id": "S2-p02", "evidence_quote": "In contrast, a Tafel slope of 78 mV dec-1 was reported by Moreau and Sato for a vanadium xerogel electrode using a sintered route."},
+             ]},
+            {"id": "CF2", "kind": "source_internal_conflict", "topic": "temperature of VX-17 measurement", "a": "VX-17", "b": "Tafel slope",
+             "statements": [
+                 {"src": "S1", "para_id": "S1-p04", "evidence_quote": "The VX-17 electrode showed a Tafel slope of 78 mV dec-1 at 60 degrees C in 0.5 M KOH."},
+                 {"src": "S1", "para_id": "S1-p04", "evidence_quote": "this conflicting sentence does not exist in S1-p04"},
+             ]},
+        ]
+        graph = demo_graph(claims=claims)
+        cfs = {c["id"]: c for c in graph["source_conflicts"]}
+        self.assertEqual(list(cfs), ["CF1", "CF2"])
+        cf1 = cfs["CF1"]
+        self.assertEqual((cf1["decision"], cf1["scope"], cf1["sources"]), ("kept_unresolved", "cross_source", ["S1", "S2"]))
+        self.assertEqual((cf1["a"], cf1["b"], cf1["a_name"], cf1["b_name"]), ("N002", "N008", "vanadium xerogel", "VX film"))
+        self.assertTrue(cf1["reason"].startswith("S1 reports 78 mV dec-1 for VX-17"))
+        self.assertEqual([st["status"] for st in cf1["statements"]], ["verified", "verified"])
+        self.assertEqual(cf1["flags"], [])
+        cf2 = cfs["CF2"]
+        self.assertEqual((cf2["scope"], cf2["sources"], cf2["reason"]), ("same_source", ["S1"], "conflicting statements kept unreconciled"))
+        self.assertEqual((cf2["a"], cf2["b"], cf2["b_name"]), ("N003", "Tafel slope", "Tafel slope"))
+        self.assertEqual(cf2["flags"], ["statement_unverified", "object_ref_unresolved"])
+        st2 = cf2["statements"][1]
+        self.assertEqual((st2["status"], st2["quote"], st2["char_start"]), ("unverified", "", None))
+        self.assertEqual(st2["claimed_quote"], "this conflicting sentence does not exist in S1-p04")
+        self.assertIn("unverified claimed_quote", kgbuild.render_report(graph))
+        self.assertEqual(graph["stats"]["source_conflicts"], 2)
+        self.assertEqual(graph["uncertainty"]["source_conflicts"], ["CF1", "CF2"])
+        self.assertIn("statement_unverified", graph["uncertainty"]["flags"])
+        items = kgverify.evidence_index(graph)
+        sc = [x for x in items if x["kind"] == "source_conflict"]
+        self.assertEqual(len(sc), 3)
+        self.assertTrue(all(x["quote"] and x["paragraph_id"] and x["doi"] for x in sc))
+        self.assertEqual({x["detail"] for x in sc}, {"reported_result_conflict: Tafel slope of vanadium xerogel", "source_internal_conflict: temperature of VX-17 measurement"})
+        q = kgquery.run_queries(graph, [{"id": "QC", "ask": "conflicts", "type": "conflicts", "params": {}}])[0]
+        self.assertEqual(q["status"], "answered")
+        self.assertEqual([c["id"] for c in q["result"]["source_conflicts"]], ["CF1", "CF2"])
+        self.assertTrue(any(e["quote"] == "In contrast, a Tafel slope of 78 mV dec-1 was reported by Moreau and Sato for a vanadium xerogel electrode using a sintered route." for e in q["evidence"]))
+        self.assertFalse(any("this conflicting sentence" in (e.get("quote") or "") for e in q["evidence"]))
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            out = tmp / "out"
+            kgbuild.write_outputs(graph, out)
+            cp = tmp / "claims.json"
+            cp.write_text(json.dumps(claims), encoding="utf8", newline="\n")
+            v = kgverify.verify_directory(out, corpus_dir=str(CORPUS), claims_path=str(cp))
+            self.assertTrue(v["ok"], v["errors"])
+            self.assertEqual(v["checks"]["rebind_evidence"]["source_conflict_evidence"], 3)
+            case = {"case_id": "conflict-case", "output_contract": ["status", "conflicts", "source_conflicts", "nodes"]}
+            (out / "case.json").write_text(json.dumps(case), encoding="utf8", newline="\n")
+            em = kgverify.emit_result(out, None, dest=out / "result.json", corpus_dir=str(CORPUS), claims_path=str(cp))
+            self.assertEqual((em["status"], em["unmapped"]), ("completed", []))
+            result = json.loads((out / "result.json").read_text(encoding="utf8"))
+            self.assertEqual([c["id"] for c in result["source_conflicts"]], ["CF1", "CF2"])
+            cr = {c["id"]: c for c in result["conflicts"]}
+            self.assertEqual((cr["CF1"]["decision"], cr["CF1"]["scope"], cr["CF1"]["kind"]), ("kept_unresolved", "cross_source", "reported_result_conflict"))
+            self.assertEqual(cr["CF2"]["decision"], "kept_unresolved")
+            self.assertTrue(any("conflicting statements kept unresolved: CF1, CF2" in item for item in result["uncertainty"]["items"]))
+            out2 = tmp / "out2"
+            kgbuild.write_outputs(graph, out2)
+            g2 = json.loads((out2 / "graph.json").read_text(encoding="utf8"))
+            g2["source_conflicts"][0]["statements"][0]["quote"] = "fabricated conflict statement"
+            (out2 / "graph.json").write_text(kgbuild.dumps_json(g2), encoding="utf8", newline="\n")
+            vt = kgverify.verify_directory(out2, corpus_dir=str(CORPUS))
+            self.assertFalse(vt["ok"])
+            self.assertTrue(any(e.startswith("source_conflict_quote_unverified") for e in vt["errors"]), vt["errors"])
+            self.assertEqual(vt["checks"]["rebind_evidence"]["source_conflict_evidence"], 3)
+
+    def test_emit_auto_case_discovery_cli_and_require_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            out = tmp / "out"
+            write_valid(out)
+            case = {"case_id": "auto-parent-case", "output_contract": ["status", "source_conflicts", "nodes", "note_extra"]}
+            (tmp / "case.json").write_text(json.dumps(case), encoding="utf8", newline="\n")
+            res = kgverify.emit_result(out, None, dest=out / "result.json", corpus_dir=str(CORPUS))
+            self.assertEqual((res["status"], res["case_id"]), ("completed", "auto-parent-case"))
+            result = json.loads((out / "result.json").read_text(encoding="utf8"))
+            self.assertEqual(result["source_conflicts"], [])
+            self.assertEqual(result["_contract"]["mapping"]["source_conflicts"], "source_conflicts")
+            self.assertEqual(result["_contract"]["unmapped"], ["note_extra"])
+            r = subprocess.run([sys.executable, "-B", str(SCRIPTS / "kg.py"), "emit", "--out", str(out), "--dest", str(out / "result_cli.json")], cwd=str(ROOT), capture_output=True, text=True, encoding="utf8", errors="replace")
+            self.assertEqual(r.returncode, 0, r.stderr[-400:])
+            data = json.loads(r.stdout)
+            self.assertEqual((data["status"], data["case_id"]), ("completed", "auto-parent-case"))
+            (out / "result.json").unlink()
+            r2 = subprocess.run([sys.executable, "-B", str(SCRIPTS / "kg.py"), "emit", "--out", str(out)], cwd=str(ROOT), capture_output=True, text=True, encoding="utf8", errors="replace")
+            self.assertEqual(r2.returncode, 0, r2.stderr[-400:])
+            data2 = json.loads(r2.stdout)
+            self.assertEqual((data2["status"], data2["case_id"]), ("completed", "auto-parent-case"))
+            self.assertEqual(Path(data2["dest"]).resolve(), (out / "result.json").resolve())
+            self.assertTrue((out / "result.json").is_file())
+            (tmp / "case.json").unlink()
+            if not Path("/input/case.json").is_file():
+                with self.assertRaises(kgcorpus.CorpusError):
+                    kgverify.emit_result(out, None, dest=tmp / "missing" / "result.json")
+            self.assertEqual(kg._require_path(str(out), "/input", "--corpus"), str(out))
+            self.assertEqual(kg._require_path(None, str(tmp), "--corpus"), str(tmp))
+            with self.assertRaises(kgcorpus.CorpusError) as ctx:
+                kg._require_path(None, str(tmp / "absent"), "--claims")
+            self.assertIn("--claims", str(ctx.exception))
 
 
 if __name__ == '__main__':

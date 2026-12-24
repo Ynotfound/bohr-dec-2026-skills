@@ -168,7 +168,7 @@ def _snum(v):
 def _sig_block(block):
     '''Copy one panel significance block with numeric fields rounded for result.json.'''
     out = OrderedDict()
-    for k in ('performed', 'method', 'method_label', 'alpha', 'correction', 'correction_key', 'n_pairs', 'groups', 'untested', 'n_by_group', 'means'):
+    for k in ('performed', 'method', 'method_label', 'structure', 'alpha', 'correction', 'correction_key', 'n_pairs', 'groups', 'untested', 'n_by_group', 'means'):
         if k in block:
             out[k] = _snum(block[k])
     pairs = []
@@ -180,6 +180,8 @@ def _sig_block(block):
     out['pairs'] = pairs
     if block.get('omnibus'):
         out['omnibus'] = _snum(block['omnibus'])
+    if block.get('per_series'):
+        out['per_series'] = _snum(block['per_series'])
     out['letters'] = block.get('letters') or {}
     if block.get('reason'):
         out['reason'] = block['reason']
@@ -828,6 +830,9 @@ def _run_case(case, case_path, input_dir, outdir, task_file=None, title=None, ca
         ebk = (fig.get('stats') or {}).get('error_bar', 'sd')
         if ebk not in ('none', None, ''):
             uncertainty.append('Error bars show +/- 1 %s computed per group; they describe variability of the plotted groups.' % {'sd': 'SD', 'sem': 'SEM', 'ci95': '95% t-based CI'}.get(ebk, str(ebk)))
+        wser = (fig.get('encoding') or {}).get('series')
+        if isinstance(wser, (list, tuple)) and wser:
+            uncertainty.append('Grouped bars place several measures (%s) on one raw value axis: compare bars within a measure series; heights of different measures are not directly comparable when their units or ranges differ.' % ', '.join(str(x) for x in wser))
     if src_errors:
         uncertainty.append('Some candidate sources could not be read: ' + '; '.join(src_errors[:3]))
     uncertainty.append('Figure produced automatically by rule %s from the profiled table; check domain-specific axis limits, units and group definitions before submission.' % pl.get('rule'))
@@ -873,6 +878,8 @@ def _run_case(case, case_path, input_dir, outdir, task_file=None, title=None, ca
         entry = OrderedDict([('path', t['display']), ('n_rows', t['profile']['n_rows']), ('n_columns', t['profile']['n_columns']), ('columns', [c['name'] for c in t['profile']['columns']]), ('format', (t.get('note') or {}).get('format')), ('encoding', (t.get('note') or {}).get('encoding')), ('sha256', digest), ('bytes', nbytes)])
         if src_spec.get('table'):
             entry['table'] = src_spec.get('table')
+        if (t.get('note') or {}).get('header_repairs'):
+            entry['header_repairs'] = (t.get('note') or {}).get('header_repairs')
         src_entries.append(entry)
     res['sources'] = src_entries
     res['palette'] = f0_entry['palette']
@@ -890,6 +897,7 @@ def _run_case(case, case_path, input_dir, outdir, task_file=None, title=None, ca
             ('encoding', note.get('encoding')),
             ('duplicate_rows', prof.get('duplicate_rows', 0)),
             ('ragged_rows', note.get('ragged_rows')),
+            ('header_repairs', note.get('header_repairs') or []),
             ('columns_with_missing', [OrderedDict([('name', c['name']), ('n_missing', c['n_missing'])]) for c in prof['columns'] if c.get('n_missing')]),
             ('numeric_outliers_iqr', [OrderedDict([('name', c['name']), ('n_outliers', c['n_outliers_iqr'])]) for c in prof['columns'] if c.get('kind') == 'numeric' and c.get('n_outliers_iqr')]),
             ('non_numeric_codes', [OrderedDict([('name', c['name']), ('n_unparseable', c['n_unparseable'])]) for c in prof['columns'] if c.get('n_unparseable')]),
@@ -913,6 +921,8 @@ def _run_case(case, case_path, input_dir, outdir, task_file=None, title=None, ca
             notes.append('%s: %d duplicate data rows detected; retained unchanged and reported in cleaning (not dropped silently).' % (t['display'], prof['duplicate_rows']))
         if note.get('ragged_rows'):
             notes.append('%s: %d ragged rows had missing cells padded with empty strings.' % (t['display'], note['ragged_rows']))
+        for hr in (note.get('header_repairs') or []):
+            notes.append('%s: the header row had %d comma-separated cells while every data row has %d fields; joined %s into the single column %r so names and values stay aligned (raw bytes untouched; see cleaning.sources.header_repairs).' % (t['display'], hr.get('header_cells') or 0, hr.get('data_fields') or 0, ' + '.join(str(x) for x in (hr.get('merged_from') or [])), hr.get('merged_name')))
         if note.get('encoding') and note.get('encoding') != 'utf-8':
             notes.append('%s: decoded with encoding fallback (%s); raw bytes are unchanged.' % (t['display'], note['encoding']))
     outl = []
@@ -923,8 +933,12 @@ def _run_case(case, case_path, input_dir, outdir, task_file=None, title=None, ca
     if outl:
         uncertainty.append('IQR outliers (outside 1.5 x IQR) detected and retained as plotted: ' + ', '.join(outl)[:180] + '. Review before drawing conclusions.')
     all_metas = [meta] + ([m for _fid, m in extra['sigs']] if extra else [])
-    if any((p.get('significance') or {}).get('performed') for m in all_metas for p in (m.get('panels') or [])):
-        uncertainty.append('Significance markers: two-sided Welch t-tests on raw observations with Holm adjustment across pairs; observations are assumed independent and approximately normal, groups with n < 3 are not tested, and a non-significant result does not prove equality.')
+    sig_perf = [p.get('significance') for m in all_metas for p in (m.get('panels') or []) if (p.get('significance') or {}).get('performed')]
+    if sig_perf:
+        if any(sg.get('structure') == 'within_series' for sg in sig_perf):
+            uncertainty.append('Significance markers: two-sided Welch t-tests on raw observations within each measure series, with one Holm adjustment across every pair of every series; observations are assumed independent and approximately normal, groups with n < 3 are not tested, and a non-significant result does not prove equality.')
+        else:
+            uncertainty.append('Significance markers: two-sided Welch t-tests on raw observations with Holm adjustment across pairs; observations are assumed independent and approximately normal, groups with n < 3 are not tested, and a non-significant result does not prove equality.')
     if extra:
         uncertainty.extend(extra['uncertainty'])
         notes.extend(extra['notes'])

@@ -1549,5 +1549,224 @@ class TestMultiFigurePipeline(unittest.TestCase):
         self.assertNotIn('figures', res['export'])
         self.assertNotIn('charts', res['contract']['mapped'])
 
+
+class TestRobustPlanningAndCanvas(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='viz_hard_')
+        self.loader = vk_check.make_loader(self.tmp)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_header_comma_inside_brackets_is_repaired(self):
+        p = write_csv(os.path.join(self.tmp, 'mix.csv'), [
+            'group,age,strength (MPa, megapascals)',
+            'A,7,32.5', 'A,14,41.0', 'B,7,28.0', 'B,14,36.5'])
+        header, rows, note = vk_io.load_delimited(p)
+        self.assertEqual(header, ['group', 'age', 'strength (MPa, megapascals)'])
+        self.assertEqual(note['ragged_rows'], 0)
+        self.assertEqual(len(note['header_repairs']), 1)
+        hr = note['header_repairs'][0]
+        self.assertEqual(hr['merged_from'], ['strength (MPa', 'megapascals)'])
+        self.assertEqual(hr['merged_name'], 'strength (MPa, megapascals)')
+        self.assertEqual((hr['header_cells'], hr['data_fields']), (4, 3))
+        self.assertEqual(rows[0]['strength (MPa, megapascals)'], '32.5')
+        p2 = write_csv(os.path.join(self.tmp, 'quoted.csv'), ['"x, y",b', '1,2', '3,4'])
+        header2, rows2, note2 = vk_io.load_delimited(p2)
+        self.assertEqual(header2, ['x, y', 'b'])
+        self.assertFalse(note2.get('header_repairs'))
+
+    def test_short_label_and_auto_title(self):
+        self.assertEqual(S.short_label('Cement (component 1)(kg in a m^3 mixture)'), 'Cement')
+        self.assertEqual(S.short_label('Concrete compressive strength(MPa, megapascals)'), 'Concrete compressive strength')
+        self.assertEqual(S.short_label('od280/od315_of_diluted_wines'), 'od280/od315_of_diluted_wines')
+        self.assertEqual(S.short_label('temp\uff08\u00b0C\uff09'), 'temp')
+        cut = S.short_label('x' * 40, 12)
+        self.assertEqual(len(cut), 12)
+        self.assertTrue(cut.endswith(chr(0x2026)))
+        title = vk_plan.auto_title({'chart': 'bar', 'encoding': {'x': 'Age (day)', 'y': 'Concrete compressive strength(MPa, megapascals)'}})
+        self.assertEqual(title, 'Concrete compressive strength by Age')
+        self.assertEqual(vk_plan.auto_title({'chart': 'grouped_bar', 'encoding': {'x': 'class', 'series': ['alcohol', 'flavanoids']}}), 'alcohol, flavanoids by class')
+
+    def test_target_aware_scatter_keeps_response_on_y(self):
+        lines = ['Age,Cement,Strength']
+        for i in range(20):
+            age = 5 + (i * 7) % 17
+            lines.append('%d,%.2f,%.2f' % (age, (i * 11) % 13 + 0.1 * i, 2.0 * age + (i % 3) * 0.3))
+        t = make_table(self.tmp, 'mix3.csv', lines)
+        text = 'Plot Strength against Age and Cement as a scatter plot.'
+        self.assertEqual(vk_plan.find_target(text, ['Age', 'Cement', 'Strength']), 'Strength')
+        self.assertEqual(vk_plan.find_target('Show how Age and Cement affect Strength.', ['Age', 'Cement', 'Strength']), 'Strength')
+        self.assertEqual(vk_plan.find_target('Strength is the outcome; plot Age versus Strength.', ['Age', 'Cement', 'Strength']), 'Strength')
+        plan = vk_plan.build_plan([t], text=text, unit_hints={})
+        self.assertEqual(plan['chart'], 'scatter')
+        self.assertEqual(plan['encoding']['y'], 'Strength')
+        self.assertEqual(plan['encoding']['x'], 'Age')
+        self.assertEqual(plan['title'], 'Strength vs Age')
+        sc = [c for c in plan['plan_candidates'] if c['chart'] == 'scatter']
+        self.assertEqual(len(sc), 2)
+        self.assertTrue(all(c['encoding']['y'] == 'Strength' for c in sc))
+
+    def test_mentioned_counts_exclude_integer_group_code(self):
+        self.assertEqual(vk_plan.mentioned_counts('Show a correlation heatmap of the three chemical features across class.'), {3})
+        self.assertEqual(vk_plan.mentioned_counts('heatmap of 13 chemical features'), {13})
+        self.assertEqual(vk_plan.mentioned_counts('heatmap of all numeric variables'), set())
+        lines = ['class,a1,a2,a3']
+        for i in range(12):
+            lines.append('%d,%.3f,%.3f,%.3f' % (1 + i % 3, 0.5 * i + 0.1, 3.0 - 0.2 * i, 1.0 + (i % 4) * 0.7))
+        t = make_table(self.tmp, 'wineish.csv', lines)
+        p1 = vk_plan.build_plan([t], text='Show a correlation heatmap of the three numeric features across class.', unit_hints={})
+        self.assertEqual(p1['chart'], 'heatmap_corr')
+        self.assertEqual(p1['options']['fields'], ['a1', 'a2', 'a3'])
+        p2 = vk_plan.build_plan([t], text='Show a correlation heatmap of all numeric variables.', unit_hints={})
+        self.assertEqual(p2['chart'], 'heatmap_corr')
+        self.assertEqual(p2['options']['fields'], ['class', 'a1', 'a2', 'a3'])
+
+    def test_heatmap_canvas_adapts_to_labels_and_size(self):
+        self.assertEqual(vk_plan._heatmap_canvas(['a', 'b', 'c', 'd']), (89.0, 82.0))
+        self.assertEqual(vk_plan._heatmap_canvas(['v%d' % i for i in range(13)]), (183.0, 175.0))
+        conc = ['Cement', 'Blast Furnace Slag', 'Fly Ash', 'Water', 'Superplasticizer', 'Coarse Aggregate', 'Fine Aggregate', 'Age', 'Concrete compressive strength']
+        self.assertEqual(vk_plan._heatmap_canvas(conc), (183.0, 110.0))
+        long_names = ['very_long_measurement_name_%d' % i for i in range(9)]
+        self.assertEqual(vk_plan._heatmap_canvas(long_names)[0], 183.0)
+
+
+class TestWideSeriesVerificationAndCanvas(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='viz_wide_')
+        self.loader = vk_check.make_loader(self.tmp)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_wide_grouped_bar_significance_and_verify(self):
+        lines = ['group,alpha,beta,gamma']
+        for i in range(12):
+            g = ['G1', 'G2', 'G3'][i % 3]
+            lines.append('%s,%.2f,%.2f,%.2f' % (g, 10.0 + (i % 3) * 2.0 + 0.05 * (i % 4), 5.0 + (i % 3) * 0.4 + 0.02 * (i % 5), 2.0 + (i % 2) * 1.5 + 0.03 * (i % 4)))
+        write_csv(os.path.join(self.tmp, 'wide.csv'), lines)
+        spec = {'figure_id': 'figure1', 'title': 'Measures by group', 'chart': 'grouped_bar', 'source': {'path': 'wide.csv'},
+                'encoding': {'x': 'group', 'y': 'alpha', 'series': ['alpha', 'beta', 'gamma']},
+                'stats': {'aggregate': 'mean', 'error_bar': 'sd', 'significance': True}, 'options': {'zero_baseline': True}, 'axes': {},
+                'width_mm': 183.0, 'height_mm': 95.0}
+        fig = vk_chart.render_figure(spec, vk_io.load_source, self.tmp)
+        pm = fig['meta']['panels'][0]
+        self.assertEqual(pm['chart'], 'grouped_bar')
+        self.assertEqual(pm['series_list'], ['alpha', 'beta', 'gamma'])
+        self.assertEqual(pm['encoding'], {'x': 'group', 'y': 'alpha', 'series': ['alpha', 'beta', 'gamma']})
+        sig = pm['significance']
+        self.assertTrue(sig['performed'])
+        self.assertEqual(sig['structure'], 'within_series')
+        self.assertEqual(len(sig['pairs']), 9)
+        self.assertEqual([p['series'] for p in sig['per_series']], ['alpha', 'beta', 'gamma'])
+        self.assertTrue(all(p['performed'] for p in sig['per_series']))
+        self.assertIn('G3|alpha', sig['letters'])
+        adj = vk_stats.holm([q['p_raw'] for q in sig['pairs']])
+        self.assertTrue(all(abs(a - q['p_adj']) < 1e-12 for a, q in zip(adj, sig['pairs'])))
+        svg = fig['svg']
+        self.assertEqual(svg.count('data-role="mark"'), 9)
+        self.assertEqual(svg.count('data-role="errorbar"'), 9)
+        self.assertEqual(svg.count('data-role="sig-letter"'), 9)
+        self.assertEqual(svg.count('data-role="sig-bracket"'), 0)
+        self.assertIn('within each series', fig['meta']['caption'])
+        rep = vk_check.verify_figure(spec, svg, self.loader)
+        self.assertTrue(rep['ok'], [c for c in rep['checks'] if c['status'] == 'FAIL'])
+        self.assertEqual([c['status'] for c in rep['checks'] if c['status'] != 'PASS'], [])
+        v22 = [c for c in rep['checks'] if c['id'] == 'V22']
+        self.assertEqual([c['status'] for c in v22], ['PASS'])
+        self.assertIn('within-series Welch t-tests', v22[0]['detail'])
+        self.assertTrue(any(c['id'] == 'V23' and c['status'] == 'PASS' for c in rep['checks']))
+        bad = re.sub(r'("p_adj":\s*)[0-9.eE+-]+', r'\g<1>0.99', svg, count=1)
+        self.assertNotEqual(bad, svg)
+        rep_bad = vk_check.verify_figure(spec, bad, self.loader)
+        self.assertEqual([c['id'] for c in rep_bad['checks'] if c['status'] == 'FAIL'], ['V22'])
+
+    def test_planned_wide_grouped_bar_uses_double_column_canvas(self):
+        lines = ['site,alpha,beta,gamma']
+        for i in range(15):
+            lines.append('%s,%.2f,%.2f,%.2f' % (['S1', 'S2', 'S3'][i % 3], 4.0 + (i % 3) * 1.2 + 0.1 * (i % 4), 2.0 + (i % 3) * 0.5 + 0.05 * (i % 5), 1.0 + (i % 2) * 0.8 + 0.07 * (i % 4)))
+        t = make_table(self.tmp, 'wideplan.csv', lines)
+        plan = vk_plan.build_plan([t], text='Draw a grouped bar chart of alpha, beta and gamma by site.', unit_hints={})
+        self.assertEqual(plan['chart'], 'grouped_bar')
+        self.assertEqual(plan['encoding']['x'], 'site')
+        self.assertEqual(plan['encoding']['series'], ['alpha', 'beta', 'gamma'])
+        self.assertEqual((plan.get('width_mm'), plan.get('height_mm')), (183.0, 95.0))
+        self.assertEqual(plan['title'], 'alpha, beta, gamma by site')
+        fig = vk_chart.render_figure(plan, vk_io.load_source, self.tmp)
+        rep = vk_check.verify_figure(plan, fig['svg'], self.loader)
+        self.assertTrue(rep['ok'], [c for c in rep['checks'] if c['status'] == 'FAIL'])
+        self.assertTrue(any(c['id'] == 'V23' and c['status'] == 'PASS' for c in rep['checks']))
+
+    def test_heatmap_short_labels_keep_full_names_in_metadata(self):
+        header = '"Cement (component 1)(kg in a m^3 mixture)","Water (kg/m^3)","Strength (MPa)"'
+        lines = [header]
+        for i in range(8):
+            lines.append('%.2f,%.2f,%.2f' % (100 + i * 3.0, 180 - i * 2.5, 20 + i * 2.0 + (i % 3) * 1.5))
+        t = make_table(self.tmp, 'conc.csv', lines)
+        full = ['Cement (component 1)(kg in a m^3 mixture)', 'Water (kg/m^3)', 'Strength (MPa)']
+        plan = vk_plan.build_plan([t], text='Show a correlation heatmap of all numeric variables.', unit_hints={})
+        self.assertEqual(plan['chart'], 'heatmap_corr')
+        self.assertEqual(plan['options']['fields'], full)
+        fig = vk_chart.render_figure(plan, vk_io.load_source, self.tmp)
+        pm = fig['meta']['panels'][0]
+        self.assertEqual(pm['stats']['fields'], full)
+        self.assertEqual(pm['display_labels'], ['Cement', 'Water', 'Strength'])
+        ticks = dict(re.findall(r'data-role="tick-label" data-axis="y" data-value="([^"]+)" data-panel="[^"]*">([^<]+)<', fig['svg']))
+        self.assertEqual(ticks[full[0]], 'Cement')
+        self.assertEqual(ticks[full[1]], 'Water')
+        self.assertEqual(ticks[full[2]], 'Strength')
+        self.assertIn('labels abbreviated', fig['meta']['caption'])
+        rep = vk_check.verify_figure(plan, fig['svg'], self.loader)
+        self.assertTrue(rep['ok'], [c for c in rep['checks'] if c['status'] == 'FAIL'])
+
+    def test_v23_canvas_bounds_detects_overflow(self):
+        lines = ['group,value']
+        for i in range(12):
+            lines.append('%s,%.2f' % (['A', 'B', 'C'][i % 3], 10.0 + (i % 3) * 3.0 + 0.1 * (i % 4)))
+        write_csv(os.path.join(self.tmp, 'grp.csv'), lines)
+        spec = {'figure_id': 'figure1', 'title': 'Value by group', 'chart': 'bar', 'source': {'path': 'grp.csv'}, 'encoding': {'x': 'group', 'y': 'value'}, 'stats': {'aggregate': 'mean', 'error_bar': 'sd'}, 'options': {'zero_baseline': True}, 'axes': {}}
+        fig = vk_chart.render_figure(spec, vk_io.load_source, self.tmp)
+        rep = vk_check.verify_figure(spec, fig['svg'], self.loader)
+        self.assertTrue(rep['ok'])
+        self.assertTrue(any(c['id'] == 'V23' and c['status'] == 'PASS' for c in rep['checks']))
+        bad = fig['svg'].replace('</svg>', '<rect x="900" y="12" width="40" height="10" fill="#333333"></rect></svg>')
+        rep_bad = vk_check.verify_figure(spec, bad, self.loader)
+        self.assertFalse(rep_bad['ok'])
+        fails = [c for c in rep_bad['checks'] if c['status'] == 'FAIL']
+        self.assertEqual([c['id'] for c in fails], ['V23'])
+        self.assertIn('overflows', fails[0]['detail'])
+        bg = fig['svg'].replace('</svg>', '<rect x="-80" y="-40" width="900" height="700" data-role="background" fill="none"></rect></svg>')
+        rep_bg = vk_check.verify_figure(spec, bg, self.loader)
+        self.assertTrue(rep_bg['ok'], [c for c in rep_bg['checks'] if c['status'] == 'FAIL'])
+
+    def test_pipeline_header_repair_wide_bars_and_heatmap(self):
+        inp = os.path.join(self.tmp, 'input')
+        lines = ['group,alpha,beta,score (pts, raw)']
+        for i in range(12):
+            g = ['G1', 'G2', 'G3'][i % 3]
+            lines.append('%s,%.2f,%.2f,%.2f' % (g, 8.0 + (i % 3) * 2.5 + 0.1 * (i % 4), 4.0 + (i % 3) * 0.8 + 0.05 * (i % 5), 50.0 + (i % 3) * 9.0 + 0.7 * (i % 4)))
+        write_csv(os.path.join(inp, 'trial.csv'), lines)
+        task = 'Show a grouped bar chart of alpha and beta by group, and a correlation heatmap of the numeric variables. Report significance tests.'
+        write_text(os.path.join(inp, 'task.md'), task)
+        case = {'case_id': 'wide-1', 'input_files': ['trial.csv'], 'output_contract': ['figure_files', 'chart_type', 'caption', 'summary_statistics', 'verification']}
+        case_path = write_text(os.path.join(inp, 'case.json'), json.dumps(case))
+        out = os.path.join(self.tmp, 'out')
+        res = vizkit.run_case(case, case_path, inp, out)
+        self.assertEqual(res['status'], 'ok', res.get('error'))
+        self.assertEqual([f['chart'] for f in res['figures']], ['grouped_bar', 'heatmap_corr'])
+        self.assertEqual(res['figures'][0]['encoding']['series'], ['alpha', 'beta'])
+        self.assertEqual([(f['width_mm'], f['height_mm']) for f in res['export']['figures']], [(183.0, 95.0), (89.0, 82.0)])
+        self.assertEqual(read_json(os.path.join(out, 'plan2.json'))['options']['fields'], ['alpha', 'beta', 'score (pts, raw)'])
+        self.assertEqual(len(res['sources'][0]['header_repairs']), 1)
+        self.assertEqual(res['cleaning']['sources'][0]['header_repairs'][0]['merged_name'], 'score (pts, raw)')
+        self.assertTrue(any('comma-separated cells' in n for n in res['notes']))
+        self.assertTrue(any('within a measure series' in u for u in res['uncertainty']))
+        self.assertTrue(any('within each measure series' in u for u in res['uncertainty']))
+        sigp = res['significance']['panels'][0]
+        self.assertEqual(sigp.get('structure'), 'within_series')
+        self.assertEqual(sorted(ps['series'] for ps in sigp.get('per_series') or []), ['alpha', 'beta'])
+        self.assertEqual(res['figures'][0]['significance'][0].get('structure'), 'within_series')
+        self.assertTrue(res['verification']['ok'], res['verification']['summary'])
+
 if __name__ == '__main__':
     unittest.main()

@@ -4,7 +4,7 @@ import math
 import os
 import re
 import xml.etree.ElementTree as ET
-from collections import Counter
+from collections import Counter, OrderedDict
 import vk_io
 import vk_chart
 import vk_stats
@@ -216,7 +216,7 @@ def check_bar(rep, pmeta, spec, els, header, rows, pcols):
     xcol, ycol, ccol = enc.get('x'), enc.get('y'), enc.get('color')
     aggregate = pmeta.get('aggregate', 'mean')
     err_kind = pmeta.get('error_bar')
-    cats, seriess, data, dropped, empty = vk_chart.grouped_values(rows, xcol, ycol, ccol)
+    cats, seriess, data, dropped, empty, _wide = vk_chart.bar_values(enc, rows)
     expect = {}
     for c in cats:
         for s in seriess:
@@ -256,7 +256,14 @@ def check_bar(rep, pmeta, spec, els, header, rows, pcols):
     else:
         rep.ok('V10', 'all %d bar marks match recomputed n / %s / error from source rows' % (len(marks), aggregate), pid)
     ns = len(pmeta.get('series_list') or ['all'])
-    base_px = ys.map(0.0 if pmeta['y']['type'] != 'log' else pmeta['y']['min'])
+    ym = pmeta['y']
+    if ym['type'] == 'log':
+        base_v = ym['min']
+    elif ym['min'] <= 0.0 <= ym['max']:
+        base_v = 0.0
+    else:
+        base_v = ym['min'] if ym['min'] > 0.0 else ym['max']
+    base_px = ys.map(base_v)
     geo = []
     for el in marks:
         a = el['a']
@@ -850,22 +857,35 @@ def check_significance(rep, pmeta, spec, els, header, rows, pcols):
     enc = pmeta.get('encoding') or {}
     xcol, ycol, ccol = enc.get('x'), enc.get('y'), enc.get('color') or enc.get('group')
     grouped = chart in ('grouped_bar', 'box') and bool(ccol)
+    wseries = vk_chart.wide_series(enc) if chart in ('bar', 'grouped_bar') else []
     issues = []
+    groups, buckets, names = {}, {}, []
     try:
-        cats, seriess, data, dropped, empty = vk_chart.grouped_values(rows, xcol, ycol, ccol if grouped else None)
+        if wseries:
+            _c, _s, wdata, _d, _e, _w = vk_chart.bar_values(enc, rows)
+            wcats = list((pmeta.get('x') or {}).get('categories') or [])
+            for sr in wseries:
+                buckets[sr] = (list(wcats), {})
+            for (c, sr), cell in wdata.items():
+                if sr in buckets and c in buckets[sr][0]:
+                    buckets[sr][1][c] = list(cell.get('values') or [])
+        else:
+            cats, seriess, data, dropped, empty = vk_chart.grouped_values(rows, xcol, ycol, ccol if grouped else None)
+            for (c, sr), cell in data.items():
+                lab = '%s|%s' % (c, sr) if grouped else c
+                groups[lab] = list(cell.get('values') or [])
+            names = list(st.get('groups') or []) + list(st.get('untested') or [])
     except Exception as e:
         rep.fail('V22', 'significance check cannot regroup the source rows: ' + str(e)[:100], pid)
         return
-    groups = {}
-    for (c, sr), cell in data.items():
-        lab = '%s|%s' % (c, sr) if grouped else c
-        groups[lab] = list(cell.get('values') or [])
-    names = list(st.get('groups') or []) + list(st.get('untested') or [])
     try:
         alpha = float(st.get('alpha') or 0.05)
     except (TypeError, ValueError):
         alpha = 0.05
-    rec = vk_stats.compare_groups(names, groups, alpha=alpha)
+    if wseries:
+        rec = vk_stats.compare_groups_within(wseries, buckets, alpha=alpha)
+    else:
+        rec = vk_stats.compare_groups(names, groups, alpha=alpha)
     if rec is None:
         issues.append('recomputed test is undefined (fewer than two groups with n >= 3)')
     else:
@@ -947,12 +967,44 @@ def check_significance(rep, pmeta, spec, els, header, rows, pcols):
             missing.append('multiplicity adjustment')
         if not re.search(r'(?i)\*|letter', cap):
             missing.append('star/letter threshold definition')
+    kind = 'within-series Welch t-tests' if wseries else 'pairwise Welch t-tests'
     if issues:
         rep.fail('V22', 'significance annotations: ' + '; '.join(issues[:4]), pid)
     elif missing:
-        rep.warn('V22', '%d pairwise Welch t-tests with %s adjustment (alpha = %s) and %d letters / %d brackets match the metadata, but the caption does not define: %s' % (len(st.get('pairs') or []), st.get('correction') or 'Holm', alpha, len(drawn), len(brack), ', '.join(missing)), pid)
+        rep.warn('V22', '%d %s with %s adjustment (alpha = %s) and %d letters / %d brackets match the metadata, but the caption does not define: %s' % (len(st.get('pairs') or []), kind, st.get('correction') or 'Holm', alpha, len(drawn), len(brack), ', '.join(missing)), pid)
     else:
-        rep.ok('V22', '%d pairwise Welch t-tests with %s adjustment (alpha = %s) reproduce from source rows; %d letters and %d brackets match the metadata' % (len(st.get('pairs') or []), st.get('correction') or 'Holm', alpha, len(drawn), len(brack)), pid)
+        rep.ok('V22', '%d %s with %s adjustment (alpha = %s) reproduce from source rows; %d letters and %d brackets match the metadata' % (len(st.get('pairs') or []), kind, st.get('correction') or 'Holm', alpha, len(drawn), len(brack)), pid)
+
+
+def check_canvas_bounds(rep, root, vb):
+    '''V23: every drawn shape must stay inside the viewBox canvas, so nothing is silently clipped.'''
+    if len(vb) != 4 or any(to_float(x) is None for x in vb):
+        return
+    vx, vy, vw, vh = [to_float(x) for x in vb]
+    bad, n = [], [0]
+    skip = ('defs', 'symbol', 'pattern', 'clipPath', 'mask', 'marker')
+
+    def walk(node, hidden):
+        tag = local(node.tag)
+        if tag in skip:
+            hidden = True
+        a = dict(node.attrib)
+        if not hidden and tag in ('rect', 'circle', 'line', 'polygon', 'polyline', 'path') and a.get('data-role') != 'background':
+            bb = element_bbox({'tag': tag, 'a': a})
+            if bb is not None:
+                n[0] += 1
+                over = max(vx - bb[0], bb[2] - (vx + vw), vy - bb[1], bb[3] - (vy + vh))
+                if over > 1.0:
+                    lab = ((str(a.get('data-panel')) + ' ') if a.get('data-panel') else '') + str(a.get('data-role') or tag)
+                    bad.append('%s x %.1f..%.1f y %.1f..%.1f overflows the %.1f x %.1f canvas by %.1f px' % (lab, bb[0], bb[2], bb[1], bb[3], vw, vh, over))
+        for ch in list(node):
+            walk(ch, hidden)
+
+    walk(root, False)
+    if bad:
+        rep.fail('V23', 'geometry extends beyond the viewBox canvas: ' + '; '.join(bad[:4]))
+    elif n[0]:
+        rep.ok('V23', 'all %d shape elements stay inside the %.1f x %.1f viewBox canvas (1 px tolerance)' % (n[0], vw, vh))
 
 
 def verify_figure(fig_spec, svg_text, load_fn):
@@ -1061,6 +1113,7 @@ def verify_figure(fig_spec, svg_text, load_fn):
         common_checks(rep, pmeta, spec, els, meta)
         check_significance(rep, pmeta, spec, els, header, rows, pcols)
         tick_checks(rep, pmeta, els)
+    check_canvas_bounds(rep, root, vb)
     return rep.to_dict()
 
 

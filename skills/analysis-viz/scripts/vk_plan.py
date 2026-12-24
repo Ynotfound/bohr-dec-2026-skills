@@ -3,15 +3,17 @@
 Rules R1-R12 (see references/rules.md) are encoded here so that the choice of
 chart, encodings and statistics is reproducible and explainable.
 '''
+import math
 import re
 from collections import OrderedDict
 import vk_io
+import vk_style as S
 
 RULES = OrderedDict([
     ('R1', 'Identifier-like columns (row ids, unique integer keys) are excluded from every encoding.'),
     ('R2', 'One categorical column + one numeric column with a comparison / ranking / composition question -> bar chart of the mean (or median), with error bars when groups have replicates; a second categorical factor -> grouped bar.'),
     ('R3', 'Two numeric columns with a relationship question -> scatter plot with OLS line, Pearson r and n annotated.'),
-    ('R4', 'Three to sixteen numeric columns with a correlation question -> correlation heatmap (Pearson r on complete pairs, diverging scale, values printed; more than nine columns use the 183 mm canvas so every cell value stays legible).'),
+    ('R4', 'Three to sixteen numeric columns with a correlation question -> correlation heatmap (Pearson r on complete pairs, diverging scale, values printed; more than nine columns or long labels use the 183 mm double-column canvas so every cell value stays legible).'),
     ('R5', 'Date/datetime or monotonic numeric x + numeric y with a trend question -> line chart; never for unordered categories.'),
     ('R6', 'Category + numeric with repeated values and a distribution question -> box plot (median, IQR, 1.5 x IQR whiskers, outliers).'),
     ('R7', 'One numeric column with a distribution question -> histogram (Freedman-Diaconis or Sturges bins).'),
@@ -130,18 +132,81 @@ def detect_intents(text):
     return [name for _, _, name in found]
 
 
-def _mentions(text, name):
+GENERIC_TOKENS = {
+    'component', 'components', 'mixture', 'mixtures', 'value', 'values', 'group', 'groups', 'class', 'classes',
+    'type', 'types', 'level', 'levels', 'total', 'mean', 'average', 'data', 'score', 'scores', 'rate', 'rates',
+    'ratio', 'index', 'count', 'counts', 'number', 'numbers', 'amount', 'measure', 'measures', 'variable',
+    'variables', 'feature', 'features', 'column', 'columns', 'row', 'rows', 'sample', 'samples', 'record',
+    'records', 'item', 'items', 'unit', 'units', 'day', 'days', 'hour', 'hours', 'min', 'mins', 'max', 'sec',
+    'year', 'years', 'month', 'months', 'week', 'weeks', 'per', 'with', 'from', 'that', 'this', 'each', 'and',
+    'for', 'the', 'are', 'was', 'were', 'has', 'have', 'not', 'all', 'any', 'sum', 'new', 'old', 'use', 'used',
+    'labels', 'label', 'names', 'name', 'code', 'codes', 'id', 'ids',
+}
+
+
+def _mention_positions(text, name):
+    """Character spans in text where a column name (full name or a distinctive token) is mentioned."""
     if not text or not name or len(name) < 2:
-        return False
+        return []
     if re.search(r'[\u4e00-\u9fff]', name):
-        return name in text
-    pat = r'(?i)(?<![A-Za-z0-9_])' + re.escape(name) + r'(?:es|s)?(?![A-Za-z0-9_])'
-    if re.search(pat, text) is not None:
-        return True
+        out, k = [], text.find(name)
+        while k >= 0:
+            out.append((k, k + len(name)))
+            k = text.find(name, k + 1)
+        return out
+    spans = []
+
+    def scan(term):
+        pat = r'(?i)(?<![A-Za-z0-9_])' + re.escape(term) + r'(?:es|s)?(?![A-Za-z0-9_])'
+        for m in re.finditer(pat, text):
+            spans.append((m.start(), m.end()))
+
+    scan(name)
     for tok in re.split(r'[^A-Za-z0-9]+', str(name)):
-        if len(tok) >= 4 and re.search(r'(?i)(?<![A-Za-z0-9_])' + re.escape(tok) + r'(?:es|s)?(?![A-Za-z0-9_])', text):
-            return True
-    return False
+        if len(tok) >= 3 and tok.lower() not in GENERIC_TOKENS:
+            scan(tok)
+    spans.sort()
+    return spans
+
+
+def _mentions(text, name):
+    return bool(_mention_positions(text, name))
+
+
+_TARGET_CUE = re.compile(r'(?i)(?:predict(?:s|es|ing|ed)?|explain(?:s|es|ing|ed)?|affect(?:s|ed|ing)?|determin\w*|driv(?:es?|en|ing)|associated\s+with|related\s+to|correlat\w*\s+with|regress(?:es|ed|ing)?|modell?(?:ed|ing|s)?)\s+(?:the\s+|a\s+)?$')
+_TARGET_CUE_X = re.compile(r'(?i)^\s*(?:against|versus\s+|vs\.?\s+)')
+_TARGET_CUE_ON = re.compile(r'(?i)\b(?:effects?|influences?|impacts?)\s+of\s+[^,.;:!?]{2,70}?\s+on\s+(?:the\s+|a\s+)?$')
+_TARGET_AFTER = re.compile(r'(?i)^\s*(?:is|as)\s+(?:the\s+)?(?:response|dependent|target|outcome|result|y)\b')
+_COUNT_RE = re.compile(r'(?i)\b(\d{1,2}|' + '|'.join(['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty']) + r')\s+(?:[a-z]+\s+){0,2}?(?:numeric|numerical|chemical|measurements?|measures?|variables?|features?|columns?|predictors?|attributes?|fields?|dimensions?)\b')
+_NUM_WORDS = {'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10, 'eleven': 11, 'twelve': 12, 'thirteen': 13, 'fourteen': 14, 'fifteen': 15, 'sixteen': 16, 'seventeen': 17, 'eighteen': 18, 'nineteen': 19, 'twenty': 20}
+
+
+def find_target(text, num_names):
+    """Numeric column that the task text casts as the response/target (e.g. 'predictors against strength', 'effect of age on strength'). Returns the column name or None."""
+    if not text:
+        return None
+    best = None
+    for n in num_names or []:
+        for a, b in _mention_positions(text, n):
+            before = text[max(0, a - 56):a]
+            after = text[b:b + 44]
+            hit = _TARGET_CUE_ON.search(before) or _TARGET_CUE.search(before) or _TARGET_CUE_X.match(after) or _TARGET_AFTER.match(after)
+            if hit is not None:
+                key = (a, -len(str(n)))
+                if best is None or key < best[0]:
+                    best = (key, n)
+    return best[1] if best else None
+
+
+def mentioned_counts(text):
+    """Set of small integers stated in the text right before 'numeric variables', 'chemical features', 'measurements', ..."""
+    out = set()
+    for m in _COUNT_RE.finditer(text or ''):
+        tok = m.group(1).lower()
+        v = int(tok) if tok.isdigit() else _NUM_WORDS.get(tok)
+        if v and 2 <= v <= 30:
+            out.add(v)
+    return out
 
 
 def _prioritize(names, text):
@@ -170,6 +235,9 @@ def _axes(cols, enc, unit_hints):
     for role in ('x', 'y'):
         col = enc.get(role)
         if not col:
+            continue
+        if role == 'y' and enc.get('series') and not enc.get('color'):
+            ax[role] = OrderedDict([('label', 'Value'), ('unit', None)])
             continue
         c = by.get(col) or {}
         label = c.get('label') or col
@@ -204,6 +272,40 @@ def _pair_r(rows, a, b):
             xs.append(x)
             ys.append(y)
     return vk_io.pearson(xs, ys) if len(xs) >= 3 else None
+
+
+def _heatmap_canvas(fields):
+    """Pick (width_mm, height_mm) for a correlation heatmap: up to 9 variables start at 89 mm and widen to 183 mm when labels or cells need it; 10-16 variables always get the 183 x 175 mm double-column canvas."""
+    labels = [S.short_label(f, 32) for f in fields]
+    if len(set(labels)) != len(labels):
+        labels = list(fields)
+    n = max(1, len(labels))
+    fpx = 8.0 * 96.0 / 72.0
+    fs_tick = fpx * 0.92
+    fs_title = fpx
+    maxw = max(S.est_text_w(l, fs_tick) for l in labels)
+    left = fs_title * 1.5 + 3.0 + maxw + 8.0
+    cbw = max(S.est_text_w(v, fs_tick * 0.92) for v in ('-1.00', '-0.50', '0.00', '0.50', '1.00'))
+    right = 9.0 + max(12.0 + cbw, S.est_text_w('Pearson r', fs_tick * 0.95)) + 3.0
+    top = fpx * 1.3 + 4.0
+    bottom = 6.5 + maxw * 0.60 + fs_tick * 0.9 + 4.0 + fs_title * 1.45 + 3.0
+    cap_chars = 53 + sum(len(l) + 2 for l in labels) + 90 + (60 if labels != list(fields) else 0)
+    best = None
+    cands = ((89.0, 82.0), (89.0, 110.0), (183.0, 110.0), (183.0, 150.0), (183.0, 175.0)) if n <= 9 else ((183.0, 175.0),)
+    for wmm, hmm in cands:
+        W = wmm * 96.0 / 25.4
+        H = hmm * 96.0 / 25.4
+        cap_fs = fpx * 0.9
+        lines = max(1, int(math.ceil(cap_chars * 0.56 * cap_fs / max(40.0, W - 10.0)))) + 1
+        cap_h = lines * cap_fs * 1.42 + 3.0
+        rect_w = W - 10.0
+        rect_h = H - (5.0 + fpx * 1.6) - 5.0 - cap_h
+        cell = min((rect_w - left - right) / n, (rect_h - top - bottom) / n)
+        if cell >= 15.0:
+            return wmm, hmm
+        if best is None or cell > best[0]:
+            best = (cell, wmm, hmm)
+    return best[1], best[2]
 
 
 def candidates_for_table(tab, text='', unit_hints=None):
@@ -253,9 +355,9 @@ def candidates_for_table(tab, text='', unit_hints=None):
     src = tab['source']
     batch = OrderedDict()
 
-    def add(rule, chart, enc, stats=None, options=None, why='', base=0.0, absr=None):
+    def add(rule, chart, enc, stats=None, options=None, why='', base=0.0, absr=None, target=False, canvas=None):
         if enc:
-            kk = ','.join('%s=%s' % (k, enc[k]) for k in sorted(enc))
+            kk = ','.join('%s=%s' % (k, ('+'.join(enc[k]) if isinstance(enc[k], (list, tuple)) else enc[k])) for k in sorted(enc))
         else:
             kk = 'fields=' + ','.join((options or {}).get('fields') or [])
         key = chart + '|' + kk
@@ -267,6 +369,8 @@ def candidates_for_table(tab, text='', unit_hints=None):
             stats['alpha'] = sig_alpha(text)
             why = (why + '; ' if why else '') + 'task text asks for significance testing: pairwise Welch t-tests with Holm adjustment annotated on the plot'
         spec = OrderedDict([('chart', chart), ('source', src), ('encoding', OrderedDict((k, v) for k, v in enc.items() if v))])
+        if canvas:
+            spec['width_mm'], spec['height_mm'] = canvas
         if stats:
             spec['stats'] = stats
         if options:
@@ -274,7 +378,7 @@ def candidates_for_table(tab, text='', unit_hints=None):
         ax = _axes(cols, enc, unit_hints)
         if ax:
             spec['axes'] = ax
-        batch[key] = {'rule': rule, 'chart': chart, 'spec': spec, 'why': why, 'base': base, 'absr': absr}
+        batch[key] = {'rule': rule, 'chart': chart, 'spec': spec, 'why': why, 'base': base, 'absr': absr, 'target': bool(target), 'target_col': (enc or {}).get('y') if target else None}
 
     agg = _agg_choice(text)
     eb = _err_choice(text)
@@ -286,25 +390,55 @@ def candidates_for_table(tab, text='', unit_hints=None):
             for y in num_o[:2]:
                 add('R2', 'grouped_bar', {'x': cat_g[0], 'y': y, 'color': cat_g[1]}, {'aggregate': agg, 'error_bar': eb}, None,
                     'two categorical factors (%s, %s): grouped bars, one colour + hatch per %s level' % (cat_g[0], cat_g[1], cat_g[1]), 0.8)
+        if re.search(GROUPED_BAR_RE, text or '') and len(num_o) >= 2:
+            named_m = [n for n in num_o if _mentions(text, n)]
+            if len(named_m) >= 2:
+                pick = named_m[:8]
+            elif len(named_m) == 1:
+                pick = (named_m + [n for n in num_o if n not in named_m])[:4]
+            else:
+                pick = list(num_o[:4])
+            if len(pick) >= 2:
+                add('R2', 'grouped_bar', {'x': cat_g[0], 'y': pick[0], 'series': pick},
+                    {'aggregate': agg, 'error_bar': eb, 'wide_series': True}, None,
+                    'task asks for grouped bars: %d numeric measures (%s) melted into series along %s; one colour + hatch per measure' % (len(pick), ', '.join(pick), cat_g[0]), 0.9,
+                    canvas=(183.0, 95.0))
         for y in num_o[:2]:
             add('R6', 'box', {'x': cat_g[0], 'y': y}, None, None,
                 'distribution of numeric %s across %s levels: box shows median, IQR and outliers' % (y, cat_g[0]), 0.6)
     if len(num_o) >= 2:
-        lim = min(len(num_o), 4 if any(_mentions(text, n) for n in num_o[:3]) else 3)
         cc = cat_g[0] if (cat_g and (byname.get(cat_g[0]) or {}).get('n_unique', 99) <= 8) else None
-        for i in range(lim):
-            for j in range(lim):
-                if i == j:
-                    continue
-                r = _pair_r(rows, num_o[i], num_o[j])
-                add('R3', 'scatter', {'x': num_o[i], 'y': num_o[j], 'color': cc}, None, {'regression': True}, None, 0.5, abs(r) if r is not None else None)
+        tgt = find_target(text, num_o)
+        if tgt and tgt in num_o and len(num_o) >= 3:
+            others = [n for n in num_o if n != tgt]
+            named_o = [n for n in others if _mentions(text, n)]
+            pool = (named_o + [n for n in others if n not in named_o])[:8]
+            for xc in pool:
+                r = _pair_r(rows, xc, tgt)
+                add('R3', 'scatter', {'x': xc, 'y': tgt, 'color': cc}, None, {'regression': True},
+                    'task text casts %s as the response: candidate predictor %s (x) against %s (y) with OLS fit' % (tgt, xc, tgt), 0.5, abs(r) if r is not None else None, target=True)
+        else:
+            lim = min(len(num_o), 4 if any(_mentions(text, n) for n in num_o[:3]) else 3)
+            for i in range(lim):
+                for j in range(lim):
+                    if i == j:
+                        continue
+                    r = _pair_r(rows, num_o[i], num_o[j])
+                    add('R3', 'scatter', {'x': num_o[i], 'y': num_o[j], 'color': cc}, None, {'regression': True}, None, 0.5, abs(r) if r is not None else None)
     if len(num) >= 3:
-        hf = num[:16]
-        add('R4', 'heatmap_corr', {}, None, {'fields': hf}, 'pairwise Pearson correlations of %d numeric columns' % len(hf), 0.9)
+        counts = mentioned_counts(text)
+        noncode = [n for n in num if n not in codes]
+        hnum, hnote = list(num), ''
+        if codes and len(noncode) >= 3 and len(noncode) in counts and len(num) not in counts and len(noncode) != len(num):
+            hnum = noncode
+            hnote = '; task text names %d features, so integer group code(s) %s stay group factors and are left out of the matrix' % (len(noncode), ', '.join(codes))
+        hf = hnum[:16]
+        wmm, hmm = _heatmap_canvas(hf)
+        add('R4', 'heatmap_corr', {}, None, {'fields': hf}, 'pairwise Pearson correlations of %d numeric columns%s' % (len(hf), hnote), 0.9)
         hk = 'heatmap_corr|fields=' + ','.join(hf)
-        if len(hf) > 9 and hk in batch:
-            batch[hk]['spec']['width_mm'] = 183.0
-            batch[hk]['spec']['height_mm'] = 150.0 if len(hf) <= 12 else 175.0
+        if hk in batch:
+            batch[hk]['spec']['width_mm'] = wmm
+            batch[hk]['spec']['height_mm'] = hmm
     xcols = _prioritize(dates + mono, text)[:2]
     for xc in xcols:
         isd = xc in dates
@@ -345,8 +479,13 @@ def score_candidates(cands, text='', intents=None, weights=(1.0, 0.45, 0.2)):
         if ('bar' if chart == 'grouped_bar' else chart) in chart_words:
             s += 6.0
             why.append('task text names this chart family (+6.0)')
-        cols_here = [enc.get('x'), enc.get('y'), enc.get('color')] + list((c['spec'].get('options') or {}).get('fields') or [])
-        hits = [cn for cn in cols_here if cn and _mentions(t, cn)]
+        cols_here = [enc.get('x'), enc.get('y'), enc.get('color')] + list(enc.get('series') or []) + list((c['spec'].get('options') or {}).get('fields') or [])
+        hits = []
+        for cn in cols_here:
+            if cn and cn not in hits and _mentions(t, cn):
+                hits.append(cn)
+        if c.get('target') and chart == 'scatter':
+            hits = [cn for cn in hits if cn == c.get('target_col')]
         if hits:
             s += 1.5 * len(hits)
             why.append('column(s) named in task text: ' + ', '.join(hits))
@@ -354,8 +493,9 @@ def score_candidates(cands, text='', intents=None, weights=(1.0, 0.45, 0.2)):
             s += 1.5
             why.append('task asks for a matrix of pairwise relationships (+1.5)')
         if chart == 'scatter' and c.get('absr') is not None:
-            s += 2.0 * c['absr']
-            why.append('|Pearson r| = %.2f for this pair (+%.2f)' % (c['absr'], 2.0 * c['absr']))
+            wr = 4.0 if c.get('target') else 2.0
+            s += wr * c['absr']
+            why.append('|Pearson r| = %.2f for this pair (+%.2f)' % (c['absr'], wr * c['absr']))
             if c['absr'] < 0.15:
                 s -= 1.0
                 why.append('very weak linear association (-1.0)')
@@ -386,10 +526,18 @@ def auto_title(spec):
     c = spec.get('chart')
     enc = spec.get('encoding') or {}
     x, y, col = enc.get('x'), enc.get('y'), enc.get('color')
+    x, y, col = [S.short_label(v, 30) if v else v for v in (x, y, col)]
     if c == 'bar':
         t = '%s by %s' % (y, x)
     elif c == 'grouped_bar':
-        t = '%s by %s and %s' % (y, x, col)
+        if enc.get('series'):
+            names = [S.short_label(str(v), 30) for v in enc.get('series')]
+            joined = ', '.join(names)
+            if len(joined) > 28:
+                joined = '%d measures' % len(names)
+            t = '%s by %s' % (joined, x)
+        else:
+            t = '%s by %s and %s' % (y, x, col)
     elif c == 'line':
         t = '%s over %s' % (y, x) + (' by %s' % col if col else '')
     elif c == 'scatter':

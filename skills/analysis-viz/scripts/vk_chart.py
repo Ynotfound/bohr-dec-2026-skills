@@ -281,6 +281,54 @@ def grouped_values(rows, xcol, ycol, ccol=None):
     return cats, seriess, data, dropped, empty
 
 
+def wide_series(enc):
+    '''Measure columns of a wide-format grouped bar (encoding.series list, no colour column), else [].'''
+    enc = enc or {}
+    ser = enc.get('series')
+    if isinstance(ser, (list, tuple)) and ser and not (enc.get('color') or enc.get('group')):
+        return [str(x) for x in ser if str(x).strip()]
+    return []
+
+
+def bar_values(enc, rows):
+    '''Collect bar cells for bar / grouped_bar / wide grouped bar.
+
+    Returns (cats, seriess, data, dropped, empty, wide). Wide encoding (enc['series'] = measure columns,
+    x = category) melts several numeric columns into series named after the measure column; a row is
+    dropped only when x is missing or none of the measures is numeric.'''
+    enc = enc or {}
+    xcol = enc.get('x')
+    wide = wide_series(enc)
+    if not wide:
+        cats, seriess, data, dropped, empty = grouped_values(rows, xcol, enc.get('y'), enc.get('color') or enc.get('group'))
+        return cats, seriess, data, dropped, empty, False
+    cats, seriess, data, dropped = [], list(wide), {}, 0
+    for idx, r in enumerate(rows):
+        xv = r.get(xcol, '')
+        if vk_io.is_missing(xv):
+            dropped += 1
+            continue
+        c = str(xv).strip()
+        vals = []
+        for sr in wide:
+            v = vk_io.parse_number(r.get(sr, ''))
+            if v is not None:
+                vals.append((sr, v))
+        if not vals:
+            dropped += 1
+            continue
+        if c not in cats:
+            cats.append(c)
+        for sr, v in vals:
+            key = (c, sr)
+            if key not in data:
+                data[key] = {'values': [], 'rows': []}
+            data[key]['values'].append(v)
+            data[key]['rows'].append(idx)
+    empty = [k for k in [(c, sr) for c in cats for sr in seriess] if k not in data]
+    return cats, seriess, data, dropped, empty, True
+
+
 def agg_value(vals, how='mean'):
     if not vals:
         return None
@@ -420,26 +468,44 @@ def sig_sentence(sig, noun='bars'):
     if not sig or not sig.get('performed'):
         return ''
     alpha = float(sig.get('alpha') or 0.05)
-    s = '; significance: two-sided Welch t-tests on raw observations, %s-adjusted' % (sig.get('correction') or 'Holm')
+    within = sig.get('structure') == 'within_series'
+    s = '; significance: two-sided Welch t-tests on raw observations%s, %s-adjusted' % (' within each series' if within else '', sig.get('correction') or 'Holm')
     om = sig.get('omnibus') or {}
-    if om.get('method') == 'one_way_anova':
+    if within:
+        bits = []
+        for ps in sig.get('per_series') or []:
+            omp = ps.get('omnibus') or {}
+            if not ps.get('performed') or not omp:
+                continue
+            if omp.get('method') == 'one_way_anova':
+                bits.append('%s: one-way ANOVA F(%d, %d) = %.4g, p = %s, eta2 = %.2f' % (ps.get('series'), omp.get('df1'), omp.get('df2'), omp.get('F'), fmt_p(omp.get('p')), omp.get('eta2') or 0.0))
+            elif omp.get('method') == 'welch_t':
+                bits.append('%s: Welch t = %.4g, df = %.4g, p = %s' % (ps.get('series'), omp.get('statistic'), omp.get('df'), fmt_p(omp.get('p'))))
+            elif omp.get('method') == 'kruskal_wallis':
+                bits.append('%s: Kruskal-Wallis H(%d) = %.4g, p = %s' % (ps.get('series'), omp.get('df'), omp.get('H'), fmt_p(omp.get('p'))))
+        if bits:
+            s += '; omnibus per series: ' + '; '.join(bits[:3])
+            if len(bits) > 3:
+                s += ' +%d more in result.json' % (len(bits) - 3)
+    elif om.get('method') == 'one_way_anova':
         s += '; omnibus one-way ANOVA F(%d, %d) = %.4g, p = %s, eta2 = %.2f' % (om.get('df1'), om.get('df2'), om.get('F'), fmt_p(om.get('p')), om.get('eta2') or 0.0)
     elif om.get('method') == 'welch_t':
         s += '; omnibus Welch t = %.4g, df = %.4g, p = %s' % (om.get('statistic'), om.get('df'), fmt_p(om.get('p')))
     elif om.get('method') == 'kruskal_wallis':
         s += '; omnibus Kruskal-Wallis H(%d) = %.4g, p = %s' % (om.get('df'), om.get('H'), fmt_p(om.get('p')))
+    labfmt = (lambda x: str(x).replace('|', ' ')) if within else (lambda x: str(x))
     pairs = sig.get('pairs') or []
     sigp = [p for p in pairs if p.get('significant')]
     if sigp:
         shown = sigp[:3]
-        s += '; %d of %d pairs significant (alpha = %s): ' % (len(sigp), len(pairs), fmt_p(alpha)) + ', '.join('%s vs %s %s' % (p['a'], p['b'], p['stars']) for p in shown)
+        s += '; %d of %d pairs significant (alpha = %s): ' % (len(sigp), len(pairs), fmt_p(alpha)) + ', '.join('%s vs %s %s' % (labfmt(p['a']), labfmt(p['b']), p['stars']) for p in shown)
         if len(sigp) > len(shown):
             s += ' +%d more in result.json' % (len(sigp) - len(shown))
     else:
         s += '; 0 of %d pairs significant (alpha = %s)' % (len(pairs), fmt_p(alpha))
     s += '; * p<%s, ** p<%s, *** p<%s adjusted; %s sharing a letter do not differ' % (fmt_p(alpha), fmt_p(alpha / 5.0), fmt_p(alpha / 100.0), noun)
     if sig.get('untested'):
-        s += '; not tested (n < 3): ' + ', '.join(str(g) for g in sig['untested'])
+        s += '; not tested (n < 3): ' + ', '.join(labfmt(g) for g in sig['untested'])
     return s
 
 
@@ -449,20 +515,26 @@ def chart_bar(cnv, spec, rect, pid, letter, header, rows, pcols):
     stats = spec.get('stats') or {}
     xcol = enc.get('x')
     ycol = enc.get('y')
+    scol = wide_series(enc)
     ccol = enc.get('color') or enc.get('group')
     require_col(xcol, header, 'x')
-    require_col(ycol, header, 'y')
-    grouped = bool(ccol)
-    if grouped:
-        require_col(ccol, header, 'color')
+    if scol:
+        for sc in scol:
+            require_col(sc, header, 'series')
+        grouped = True
+    else:
+        require_col(ycol, header, 'y')
+        grouped = bool(ccol)
+        if grouped:
+            require_col(ccol, header, 'color')
     aggregate = str(stats.get('aggregate') or 'mean').lower()
     err_kind = stats.get('error_bar', 'sd')
     err_kind = None if err_kind in (None, '', 'none') else str(err_kind).lower()
     if err_kind not in (None, 'sd', 'sem', 'ci95'):
         raise ChartError('stats.error_bar must be sd, sem, ci95 or none; got %r' % err_kind)
-    cats, seriess, data, dropped, empty = grouped_values(rows, xcol, ycol, ccol)
+    cats, seriess, data, dropped, empty, _wide = bar_values(enc, rows)
     if not cats or not seriess or not data:
-        raise ChartError('no valid (category, numeric value) rows for %s: x=%s y=%s' % (spec.get('chart'), xcol, ycol))
+        raise ChartError('no valid (category, numeric value) rows for %s: x=%s y=%s' % (spec.get('chart'), xcol, ycol or (scol[0] if scol else '')))
     cats = sort_categories(cats, data, seriess, opts.get('sort', 'input'), aggregate)
     if grouped and opts.get('sort_series', 'input') == 'label':
         seriess = sorted(seriess)
@@ -485,12 +557,19 @@ def chart_bar(cnv, spec, rect, pid, letter, header, rows, pcols):
     alpha = _sig_requested(spec)
     sig_labels = []
     if alpha is not None:
-        sig_map = OrderedDict()
-        for b in bars:
-            lab = b['cat'] if not grouped else '%s|%s' % (b['cat'], b['series'])
-            sig_map[lab] = b['values']
-        sig_labels = list(sig_map.keys())
-        sig = vk_stats.compare_groups(sig_labels, sig_map, alpha=alpha)
+        if scol:
+            buckets = OrderedDict((sr, (list(cats), {})) for sr in seriess)
+            for b in bars:
+                buckets[b['series']][1][b['cat']] = b['values']
+            sig_labels = ['%s|%s' % (c, sr) for c in cats for sr in seriess]
+            sig = vk_stats.compare_groups_within(seriess, buckets, alpha=alpha)
+        else:
+            sig_map = OrderedDict()
+            for b in bars:
+                lab = b['cat'] if not grouped else '%s|%s' % (b['cat'], b['series'])
+                sig_map[lab] = b['values']
+            sig_labels = list(sig_map.keys())
+            sig = vk_stats.compare_groups(sig_labels, sig_map, alpha=alpha)
         if sig is None:
             sig = OrderedDict([('performed', False), ('reason', 'fewer than two groups with n >= 3; no significance test computed')])
     zero = bool(opts.get('zero_baseline', True))
@@ -530,9 +609,16 @@ def chart_bar(cnv, spec, rect, pid, letter, header, rows, pcols):
         el = {'sd': '\u00b1 1 SD (error bar)', 'sem': '\u00b1 1 SEM (error bar)', 'ci95': '95% CI (error bar)'}[err_kind]
         legend.append({'label': el, 'color': '#222222', 'shape': 'errorbar'})
     xt, xunit = _title_for(spec, pcols, xcol, 'x')
-    yt, yunit = _title_for(spec, pcols, ycol, 'y')
+    if scol:
+        axy = (_axes_spec(spec).get('y') or {})
+        if axy.get('label'):
+            yt, yunit = _title_for(spec, pcols, ycol, 'y')
+        else:
+            yt, yunit = 'Value', None
+    else:
+        yt, yunit = _title_for(spec, pcols, ycol, 'y')
+        yt = yt or ycol
     xt = xt or 'Category'
-    yt = yt or ycol
     lay = panel_layout(cnv, rect, cats, [lab for _, lab in ax['labels']], xt, yt, legend, 'band')
     xs = S.BandScale(cats, lay['x0'], lay['x1'], 0.74 if grouped else 0.58)
     ys = make_yscale(ax, lay['py0'], lay['py1'])
@@ -542,7 +628,10 @@ def chart_bar(cnv, spec, rect, pid, letter, header, rows, pcols):
     ns = len(seriess)
     sub_w = xs.band / ns
     base_px = ys.lo if ax['type'] == 'log' else 0.0
-    baseline_px = ys.map(0.0 if ax['type'] != 'log' else ax['lo'])
+    base_v = 0.0 if ax['type'] != 'log' else ax['lo']
+    if ax['type'] != 'log' and not (ax['lo'] <= 0.0 <= ax['hi']):
+        base_v = ax['lo'] if ax['lo'] > 0.0 else ax['hi']
+    baseline_px = ys.map(base_v)
     used_colors = []
     for b in bars:
         ci = cats.index(b['cat'])
@@ -610,7 +699,7 @@ def chart_bar(cnv, spec, rect, pid, letter, header, rows, pcols):
                 cnv.text((xa + xb) / 2.0, yp - 1.6, pr['stars'], size=fs_s * 0.92, anchor='middle', fill='#111111', extra=' data-role="sig-stars" data-panel="%s" data-a="%s" data-b="%s"' % (pid, S.esc_attr(pr['a']), S.esc_attr(pr['b'])))
     pmeta = OrderedDict([
         ('panel', pid), ('chart', 'grouped_bar' if grouped else 'bar'),
-        ('encoding', {'x': xcol, 'y': ycol, 'color': ccol}),
+        ('encoding', ({'x': xcol, 'y': ycol, 'series': list(seriess)} if scol else {'x': xcol, 'y': ycol, 'color': ccol})),
         ('x', {'type': 'band', 'categories': cats, 'px': [lay['x0'], lay['x1']], 'band_ratio': 0.74 if grouped else 0.58}),
         ('y', {'type': ax['type'], 'min': ax['lo'], 'max': ax['hi'], 'px': [lay['py0'], lay['py1']], 'zero': ax['zero']}),
         ('series_list', seriess), ('aggregate', aggregate), ('error_bar', err_kind),
@@ -1147,6 +1236,20 @@ def heatmap_fields(spec, pcols):
     return list(fields)
 
 
+def _heatmap_labels(fields, fs_tick, max_px):
+    """Display labels for a heatmap: trailing bracketed units dropped when unambiguous, else full names; truncated to max_px."""
+    out = [S.short_label(f, 32) for f in fields]
+    if len(set(out)) != len(out):
+        out = list(fields)
+    res = []
+    for l in out:
+        t = l
+        while len(t) > 4 and S.est_text_w(t, fs_tick) > max_px:
+            t = t[:-2].rstrip() + chr(0x2026)
+        res.append(t)
+    return res
+
+
 def chart_heatmap_corr(cnv, spec, rect, pid, letter, header, rows, pcols):
     opts = spec.get('options') or {}
     fields = heatmap_fields(spec, pcols)
@@ -1162,20 +1265,35 @@ def chart_heatmap_corr(cnv, spec, rect, pid, letter, header, rows, pcols):
     lim = float(opts.get('limit') or min(1.0, max(0.2, math.ceil(maxabs * 10.0 - 1e-9) / 10.0)))
     off_ns = [nmat[i][j] for i in range(n_cols) for j in range(i + 1, n_cols)]
     fpx = cnv.fpx
-    fs_tick = fpx * 0.92
+    fs_tick = max(fpx * 0.92, 6.0 * 96.0 / 72.0)
     fs_title = fpx * 1.0
-    maxw = max(S.est_text_w(f, fs_tick) for f in fields)
-    left = maxw + 6.0 + (fs_title * 1.5 + 3.0 if opts.get('y_title', True) else 0.0)
-    right = 46.0
-    top = fpx * 1.25 * 2.3
-    bottom = maxw * 0.64 + fs_tick * 1.3 + 3.0 + fs_title * 1.45 + 3.0
+    top = fpx * 1.3 + 4.0
+    cb_ticks_px = [('0' if abs(v) < 1e-12 else '%.2f' % v) for v in (-lim, -lim / 2.0, 0.0, lim / 2.0, lim)]
+    cb_lab_w = max(S.est_text_w(t, fs_tick * 0.92) for t in cb_ticks_px)
+    cb_title = opts.get('colorbar_label') or 'Pearson r'
+    right = 9.0 + max(12.0 + cb_lab_w, S.est_text_w(cb_title, fs_tick * 0.95)) + 3.0
+    labels, maxw, avail_w, avail_h, bottom = None, 0.0, 0.0, 0.0, 0.0
+    left = 0.0
+    for max_px in (None, 240.0, 190.0, 150.0, 115.0, 86.0, 62.0, 44.0):
+        labels = _heatmap_labels(fields, fs_tick, max_px or 1e6)
+        maxw = max(S.est_text_w(l, fs_tick) for l in labels)
+        left = fs_title * 1.5 + 3.0 + maxw + 8.0
+        bottom = 6.5 + maxw * 0.60 + fs_tick * 0.9 + 4.0 + fs_title * 1.45 + 3.0
+        avail_w = rect['w'] - left - right
+        avail_h = rect['h'] - top - bottom
+        if avail_w >= n_cols * 9.0 and avail_h >= n_cols * 9.0:
+            break
+    if avail_w < n_cols * 4.0 or avail_h < n_cols * 4.0:
+        raise ChartError('canvas too small for a %d x %d heatmap: available %.0f x %.0f px after labels and colour bar; use the 183 mm double-column canvas' % (n_cols, n_cols, max(0.0, avail_w), max(0.0, avail_h)))
+    size = min(avail_w, avail_h) / float(n_cols)
     cx0 = rect['x'] + left
     cx1 = rect['x'] + rect['w'] - right
     cy0 = rect['y'] + top
     cy1 = rect['y'] + rect['h'] - bottom
-    size = max(8.0, min(cx1 - cx0, cy1 - cy0) / n_cols)
     ox = (cx0 + cx1) / 2.0 - size * n_cols / 2.0
     oy = (cy0 + cy1) / 2.0 - size * n_cols / 2.0
+    ox = max(cx0, min(ox, cx1 - size * n_cols))
+    oy = max(cy0, min(oy, cy1 - size * n_cols))
     draw_panel_header(cnv, rect, letter, opts.get('panel_title'))
     cnv.rect(ox, oy, size * n_cols, size * n_cols, fill='#FFFFFF', stroke='#333333', sw=0.7, extra=' data-role="plot-bg" data-panel="%s"' % pid)
     fs_cell = max(6.0 * 96.0 / 72.0, min(fs_tick * 0.95, size * 0.34))
@@ -1189,9 +1307,11 @@ def chart_heatmap_corr(cnv, spec, rect, pid, letter, header, rows, pcols):
             lab = 'NA' if r is None else '%.2f' % r
             dark = (r is None) or abs(r / lim) <= 0.62
             cnv.text(x + size / 2.0, y + size / 2.0 + fs_cell * 0.33, lab, size=fs_cell, fill=('#111111' if dark else '#FFFFFF'), extra=' data-role="cell-label" data-panel="%s"' % pid)
-        cnv.text(ox - 4.0, oy + (i + 0.5) * size + fs_tick * 0.33, rf, size=fs_tick, anchor='end', extra=' data-role="tick-label" data-axis="y" data-value="%s" data-panel="%s"' % (S.esc_attr(rf), pid))
+        cnv.text(ox - 4.0, oy + (i + 0.5) * size + fs_tick * 0.33, labels[i], size=fs_tick, anchor='end', extra=' data-role="tick-label" data-axis="y" data-value="%s" data-panel="%s"' % (S.esc_attr(rf), pid))
     for j, cf in enumerate(fields):
-        cnv.text(ox + (j + 0.5) * size + 1.6, oy + size * n_cols + 6.5, cf, size=fs_tick, anchor='end', rotate=-35.0, extra=' data-role="tick-label" data-axis="x" data-value="%s" data-panel="%s"' % (S.esc_attr(cf), pid))
+        xx = ox + (j + 0.5) * size + 1.6
+        ylab = oy + size * n_cols + 6.5
+        cnv.text(xx, ylab, labels[j], size=fs_tick, anchor='end', rotate=-35.0, extra=' data-role="tick-label" data-axis="x" data-value="%s" data-panel="%s"' % (S.esc_attr(cf), pid))
     xtitle = opts.get('x_label') or 'Variable'
     ytitle = opts.get('y_label') or 'Variable'
     cnv.text(ox + size * n_cols / 2.0, oy + size * n_cols + bottom - 2.0, xtitle, size=fs_title, anchor='middle', extra=' data-role="axis-title" data-axis="x" data-panel="%s"' % pid)
@@ -1207,17 +1327,21 @@ def chart_heatmap_corr(cnv, spec, rect, pid, letter, header, rows, pcols):
     for v in cb_ticks:
         py = cby + cbh - (v + lim) / (2.0 * lim) * cbh
         cnv.text(cbx + cbw + 3.0, py + fs_tick * 0.33, ('0' if abs(v) < 1e-12 else '%.2f' % v), size=fs_tick * 0.92, anchor='start', extra=' data-role="colorbar-label" data-panel="%s" data-value="%s"' % (pid, nstr(v)))
-    cnv.text(cbx, cby - 4.0, opts.get('colorbar_label') or 'Pearson r', size=fs_tick * 0.95, anchor='start', extra=' data-role="colorbar-title" data-panel="%s"' % pid)
+    cnv.text(cbx, cby - 4.0, cb_title, size=fs_tick * 0.95, anchor='start', extra=' data-role="colorbar-title" data-panel="%s"' % pid)
+    notes = ['Colour encodes Pearson r, clipped to [-%s, %s]; exact values are printed in every cell.' % (nstr(lim), nstr(lim))]
+    if labels != fields:
+        notes.append('Axis tick labels abbreviate long column names (trailing bracketed units dropped); full names are kept in data-value attributes, stats.fields and result.json.')
     pmeta = OrderedDict([
         ('panel', pid), ('chart', 'heatmap_corr'),
         ('encoding', {'fields': fields}),
+        ('display_labels', labels),
         ('x', {'type': 'band', 'categories': fields, 'px': [ox, ox + size * n_cols], 'band_ratio': 1.0}),
         ('y', {'type': 'band', 'categories': fields, 'px': [oy, oy + size * n_cols], 'band_ratio': 1.0}),
         ('series_list', fields), ('n_source_rows', len(rows)), ('n_cells', n_cols * n_cols),
         ('method', 'Pearson r on complete pairs'), ('limit', lim), ('colorbar_range', [-lim, lim]),
         ('palette', ['#2166AC', '#F7F7F7', '#B2182B']),
         ('stats', {'fields': fields, 'matrix': mat, 'n_pairs': nmat, 'pair_n_min': (min(off_ns) if off_ns else None), 'pair_n_max': (max(off_ns) if off_ns else None)}),
-        ('notes', ['Colour encodes Pearson r, clipped to [-%s, %s]; exact values are printed in every cell.' % (nstr(lim), nstr(lim))]),
+        ('notes', notes),
     ])
     return pmeta
 
@@ -1227,8 +1351,8 @@ def render_panel(cnv, spec, rect, pid, letter, header, rows, pcols):
     if chart == 'bar':
         return chart_bar(cnv, spec, rect, pid, letter, header, rows, pcols)
     if chart == 'grouped_bar':
-        if not ((spec.get('encoding') or {}).get('color') or (spec.get('encoding') or {}).get('group')):
-            raise ChartError('grouped_bar needs encoding.color (the grouping column); use bar for a single series')
+        if not ((spec.get('encoding') or {}).get('color') or (spec.get('encoding') or {}).get('group') or wide_series(spec.get('encoding') or {})):
+            raise ChartError('grouped_bar needs encoding.color (the grouping column) or encoding.series (measure columns); use bar for a single series')
         return chart_bar(cnv, spec, rect, pid, letter, header, rows, pcols)
     if chart == 'line':
         return chart_line(cnv, spec, rect, pid, letter, header, rows, pcols)
@@ -1290,10 +1414,14 @@ def describe_panel(pmeta):
     c = pmeta['chart']
     enc = pmeta.get('encoding') or {}
     if c in ('bar', 'grouped_bar'):
-        s = 'Bar chart of %s%s against %s' % (enc.get('y'), (' (' + pmeta['unit_y'] + ')') if pmeta.get('unit_y') else '', enc.get('x'))
-        if enc.get('color'):
-            s += ', grouped by %s' % enc.get('color')
-        s += '; bar height = %s' % pmeta.get('aggregate')
+        scol = wide_series(enc)
+        if scol:
+            s = 'Grouped bar chart of %d measures (%s) by %s; each bar = %s of one measure within a group; all measures share one raw value axis' % (len(scol), ', '.join(scol), enc.get('x'), pmeta.get('aggregate'))
+        else:
+            s = 'Bar chart of %s%s against %s' % (enc.get('y'), (' (' + pmeta['unit_y'] + ')') if pmeta.get('unit_y') else '', enc.get('x'))
+            if enc.get('color'):
+                s += ', grouped by %s' % enc.get('color')
+            s += '; bar height = %s' % pmeta.get('aggregate')
         eb = pmeta.get('error_bar')
         if eb:
             s += '; error bars = %s' % {'sd': '1 SD (sample SD, n-1 denominator)', 'sem': '1 SEM (SD/sqrt(n))', 'ci95': '95% CI (t-based, mean +/- t*SEM)'}[eb]
@@ -1339,7 +1467,11 @@ def describe_panel(pmeta):
         return 'Histogram of %s: %d bins of width %s (%s rule), n = %d, mean = %s, median = %s, SD = %s' % (enc.get('x'), b.get('k'), nstr(b.get('width')), b.get('rule'), st.get('n', 0), nstr(st.get('mean')), nstr(st.get('median')), nstr(st.get('sd')))
     if c == 'heatmap_corr':
         st = pmeta.get('stats') or {}
-        return 'Correlation heatmap (Pearson r on complete pairs) of %s; pairwise n = %s-%s; colour clipped to +/-%s with exact values printed in every cell' % (', '.join(st.get('fields') or []), st.get('pair_n_min'), st.get('pair_n_max'), nstr(pmeta.get('limit')))
+        labs = pmeta.get('display_labels') or st.get('fields') or []
+        s = 'Correlation heatmap (Pearson r on complete pairs) of %s' % ', '.join(labs)
+        if pmeta.get('display_labels') and pmeta.get('display_labels') != (st.get('fields') or []):
+            s += ' (labels abbreviated; full column names in metadata)'
+        return s + '; pairwise n = %s-%s; colour clipped to +/-%s with exact values printed in every cell' % (st.get('pair_n_min'), st.get('pair_n_max'), nstr(pmeta.get('limit')))
     return c
 
 

@@ -110,6 +110,26 @@ def est_text_w(s, size_px):
     return w
 
 
+_PAREN_TAIL = re.compile(r'^(.*?)\s*[\(\[\uff08][^()\[\]\uff08\uff09]*[\)\]\uff09]\s*$')
+
+
+def short_label(name, max_len=30):
+    """Readable display label for long column names: drop trailing bracketed unit groups when a base name remains, collapse whitespace, optionally truncate with an ellipsis. The original name stays in data-value attributes and metadata."""
+    s = ' '.join(str(name).split())
+    out = s
+    while True:
+        m = _PAREN_TAIL.match(out)
+        if m and len(m.group(1).strip()) >= 2:
+            out = m.group(1).strip()
+        else:
+            break
+    if len(out) < 2:
+        out = s
+    if max_len and len(out) > max_len:
+        out = out[:max_len - 1].rstrip() + chr(0x2026)
+    return out
+
+
 def esc(s):
     return str(s).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
 

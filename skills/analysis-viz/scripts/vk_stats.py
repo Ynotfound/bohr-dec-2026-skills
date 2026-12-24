@@ -381,3 +381,90 @@ def compare_groups(names, groups, alpha=ALPHA, correction='holm'):
         'omnibus': om,
         'letters': letters,
     }
+
+
+def compare_groups_within(series_names, buckets, alpha=ALPHA, correction='holm'):
+    '''Annotate a wide-format grouped layout: several measures (series) share one value axis and each
+    measure is compared across its groups separately (within-series Welch t-tests).
+
+    buckets: series -> (group_names, groups dict name -> raw values). Raw p-values of all series are
+    combined into one Holm adjustment, compact letters are computed inside each series, and the block
+    keeps the same keys as compare_groups (structure = 'within_series', per_series holds the omnibus
+    test and tested/untested labels of every series). Returns None when no series has two testable groups.
+    '''
+    merged = []
+    order_groups, untested, n_by_group, means, per_series = [], [], {}, {}, []
+    for s in list(series_names or []):
+        item = buckets.get(s) or ([], {})
+        names, groups = item[0], item[1]
+        rec = compare_groups(names, groups, alpha=alpha, correction=correction)
+        if rec is None:
+            labs = []
+            for g in names:
+                lab = '%s|%s' % (g, s)
+                labs.append(lab)
+                untested.append(lab)
+                n_by_group[lab] = summarize_vals((groups or {}).get(g) or [])['n']
+            per_series.append({'series': s, 'performed': False, 'groups': [], 'untested': labs, 'omnibus': {},
+                               'reason': 'fewer than two groups with n >= 3'})
+            continue
+        ps = {'series': s, 'performed': True, 'groups': [], 'untested': [], 'omnibus': rec['omnibus'],
+              'n_pairs': len(rec['pairs'])}
+        for g in rec['groups']:
+            lab = '%s|%s' % (g, s)
+            ps['groups'].append(lab)
+            order_groups.append(lab)
+            n_by_group[lab] = rec['n_by_group'].get(g)
+            means[lab] = rec['means'].get(g)
+        for g in rec['untested']:
+            lab = '%s|%s' % (g, s)
+            ps['untested'].append(lab)
+            untested.append(lab)
+            n_by_group[lab] = rec['n_by_group'].get(g)
+        for q0 in rec['pairs']:
+            q = dict(q0)
+            q['a'] = '%s|%s' % (q0['a'], s)
+            q['b'] = '%s|%s' % (q0['b'], s)
+            q['series'] = s
+            merged.append(q)
+        per_series.append(ps)
+    if not merged:
+        return None
+    adj = holm([q['p_raw'] for q in merged])
+    for q, pa in zip(merged, adj):
+        q['p_adj'] = pa
+        q['stars'] = stars(pa, alpha)
+        q['significant'] = bool(pa is not None and pa < alpha)
+    letters = {}
+    for ps in per_series:
+        if not ps.get('performed'):
+            continue
+        gl = list(ps['groups'])
+        sig_pairs = set(frozenset((q['a'], q['b'])) for q in merged if q.get('series') == ps['series'] and q.get('significant'))
+        lt = compact_letters(gl, dict((g, means.get(g)) for g in gl), sig_pairs)
+        for g, v in (lt or {}).items():
+            if v:
+                letters[g] = v
+    first_om = None
+    for ps in per_series:
+        if ps.get('performed') and ps.get('omnibus'):
+            first_om = ps['omnibus']
+            break
+    return {
+        'performed': True,
+        'method': 'welch_t',
+        'method_label': 'two-sided Welch t-test on raw observations within each series',
+        'structure': 'within_series',
+        'alpha': alpha,
+        'correction': 'Holm' if correction == 'holm' else str(correction),
+        'correction_key': correction,
+        'n_pairs': len(merged),
+        'groups': order_groups,
+        'untested': untested,
+        'n_by_group': n_by_group,
+        'means': means,
+        'pairs': merged,
+        'omnibus': first_om or {},
+        'per_series': per_series,
+        'letters': letters,
+    }

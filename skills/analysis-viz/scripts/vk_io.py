@@ -109,6 +109,52 @@ def _read_text_auto(path):
     return data.decode('latin-1'), 'latin-1'
 
 
+_OPEN_BR = '([{'
+_CLOSE_BR = ')]}'
+
+
+def _bracket_balance(s):
+    return sum((1 if c in _OPEN_BR else (-1 if c in _CLOSE_BR else 0)) for c in str(s))
+
+
+def _repair_header_tokens(tokens, data_rows):
+    """Merge trailing header cells that an unquoted delimiter inside brackets split into extra names.
+
+    Fires only when every data row has the same field count D < len(tokens), the first D-1 header
+    tokens are bracket-balanced, and the trailing tokens re-join into one bracket-balanced name whose
+    opening bracket is still unclosed at the split point. Raw file bytes are never modified."""
+    n = len(tokens)
+    if n < 2 or not data_rows:
+        return list(tokens), []
+    width = len(data_rows[0])
+    if width < 1 or width >= n or width < n - 6:
+        return list(tokens), []
+    if any(len(r) != width for r in data_rows):
+        return list(tokens), []
+    head, tail = list(tokens[:width - 1]), list(tokens[width - 1:])
+    if any(_bracket_balance(t) != 0 for t in head):
+        return list(tokens), []
+    if any(not str(t).strip() for t in tail):
+        return list(tokens), []
+    running = 0
+    for t in tail[:-1]:
+        running += _bracket_balance(t)
+        if running <= 0:
+            return list(tokens), []
+    if _bracket_balance(''.join(tail)) != 0:
+        return list(tokens), []
+    joined = ', '.join(str(t).strip() for t in tail)
+    merged = head + [joined]
+    repair = OrderedDict([
+        ('merged_from', [str(t).strip() for t in tail]),
+        ('merged_name', _clean_header(joined, width - 1)),
+        ('header_cells', n),
+        ('data_fields', width),
+        ('reason', 'unquoted delimiter inside brackets in the last header name; trailing header cells were joined so the name count matches the uniform data row width'),
+    ])
+    return merged, [repair]
+
+
 def load_delimited(path, delimiter=None):
     text, enc = _read_text_auto(path)
     sample = text[:8400]
@@ -136,14 +182,18 @@ def load_delimited(path, delimiter=None):
     table = [r for r in table if any(str(c).strip() for c in r)]
     if not table:
         raise SourceError('empty table: ' + os.path.basename(path))
-    header = _dedupe([_clean_header(h, i) for i, h in enumerate(table[0])])
+    raw_header, raw_rows = table[0], table[1:]
+    fixed_header, repairs = _repair_header_tokens(raw_header, raw_rows)
+    header = _dedupe([_clean_header(h, i) for i, h in enumerate(fixed_header)])
     rows = []
     ragged = 0
-    for r in table[1:]:
-        if len(r) != len(header):
+    for r in raw_rows:
+        if len(r) != len(fixed_header):
             ragged += 1
         rows.append(OrderedDict((h, (str(r[i]).strip() if i < len(r) else '')) for i, h in enumerate(header)))
     note = {'format': 'delimited', 'delimiter': delim, 'encoding': enc, 'data_rows': len(rows), 'ragged_rows': ragged}
+    if repairs:
+        note['header_repairs'] = repairs
     return header, rows, note
 
 

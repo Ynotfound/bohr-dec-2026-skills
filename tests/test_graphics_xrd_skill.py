@@ -216,6 +216,83 @@ def _move_stick(root, eid, idx, dx=0.0, dy=0.0):
     p.set("d", f"M {x1 + dx:.6f} {y1:.6f} \nL {x2 + dx:.6f} {y2 + dy:.6f} \n")
 
 
+
+# ---------- representation-variant helpers (v1.4.0 self-made fixtures) ----------
+
+def _mpl_tspan_positions(svg_text, gids):
+    """Move <text x y> onto a wrapping <tspan x y> for the selected element ids."""
+    for gid in gids:
+        m = re.search(r'(<g id="' + re.escape(gid) + r'">)(.*?)(</g>)', svg_text, flags=re.S)
+        if not m:
+            continue
+        inner = m.group(2)
+        tm = re.search(r'<text ([^>]*)>', inner)
+        if not tm:
+            continue
+        attrs = tm.group(1)
+        xm = re.search(r'\bx="([^"]*)"', attrs)
+        ym = re.search(r'\by="([^"]*)"', attrs)
+        if not xm or not ym:
+            continue
+        attrs2 = re.sub(r'\s*\bx="[^"]*"', '', attrs)
+        attrs2 = re.sub(r'\s*\by="[^"]*"', '', attrs2)
+        body = inner[tm.end():].replace('</text>', '</tspan></text>')
+        inner2 = (inner[:tm.start()] + '<text ' + attrs2 + '><tspan x="' + xm.group(1)
+                  + '" y="' + ym.group(1) + '">' + body)
+        svg_text = svg_text[:m.start()] + m.group(1) + inner2 + m.group(3) + svg_text[m.end():]
+    return svg_text
+
+
+def _mpl_css_styled(svg_text):
+    """Replace per-element inline fill/font declarations with descendant CSS + font shorthand."""
+    rules = []
+    for m in re.finditer(r'<g id="([^"]+)"><text style="([^"]*)"', svg_text):
+        gid, style = m.group(1), m.group(2)
+        decls = [d.strip() for d in style.split(";") if d.strip()]
+        keep, moved, fs, fam = [], [], None, None
+        for d in decls:
+            k, _, v = d.partition(":")
+            k, v = k.strip(), v.strip()
+            if k == "font-size":
+                fs = v
+            elif k == "font-family":
+                fam = v
+            elif k in ("fill", "text-anchor"):
+                moved.append(d)
+            else:
+                keep.append(d)
+        if fs is None:
+            continue
+        rules.append("#%s text { font: %s %s; %s }" % (gid, fs, fam or "sans-serif", "; ".join(moved)))
+        svg_text = svg_text.replace('<g id="%s"><text style="%s"' % (gid, style),
+                                    '<g id="%s"><text style="%s"' % (gid, "; ".join(keep)))
+    style_el = "<style>\n" + "\n".join(rules) + "\n</style>\n"
+    return svg_text.replace("</defs>\n", "</defs>\n " + style_el, 1)
+
+
+def _mpl_rect_sticks(svg_text):
+    def repl(m):
+        gid, inner = m.group(1), m.group(2)
+        parts = re.split(r'(<path [^>]*/>\n)', inner)
+        out = []
+        for part in parts:
+            pm = re.search(r'<path d="M ([-\d.]+) ([-\d.]+) \nL ([-\d.]+) ([-\d.]+) \n"[^>]*style="([^"]*)"', part)
+            if not pm:
+                out.append(part)
+                continue
+            x, y0, y1, style = pm.group(1), float(pm.group(2)), float(pm.group(4)), pm.group(5)
+            color = re.search(r'stroke:\s*([^;]+)', style).group(1).strip()
+            out.append('<rect x="%s" y="%s" width="0.8" height="%.3f" style="fill: %s; stroke: none"/>\n'
+                       % (str(float(x) - 0.4), str(y1), y0 - y1, color))
+        return '<g id="' + gid + '">' + "".join(out) + '</g>'
+    return re.sub(r'<g id="(sticks-\d+)">(.*?)</g>', repl, svg_text, flags=re.S)
+
+
+def _mpl_start_ticks(svg_text):
+    return re.sub(r'(<g id="xtick-[ab]\d+"><text style="[^"]*?)text-anchor: middle([^"]*?")',
+                  r'\1text-anchor: start\2', svg_text)
+
+
 class GraphicsXrdSkillTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -1116,6 +1193,202 @@ class GraphicsXrdSkillTest(unittest.TestCase):
         got = _text_info(out, "card-1")
         self.assertAlmostEqual(float(got["x"]), float(ref["x"]), delta=0.3)
         self.assertAlmostEqual(float(got["y"]), float(ref["y"]), delta=0.3)
+
+
+    # ---------- v1.4.0 representation variants ----------
+
+    def test_47_mpl_tspan_positioned_text_clean_and_faults(self):
+        def tspan_clean(pkg):
+            p = pkg / "figure.svg"
+            p.write_text(_mpl_tspan_positions(
+                p.read_text(encoding="utf-8"),
+                ["name-1", "card-2", "plabel-1-1", "legend-1", "panel-a", "xtick-a3"]),
+                encoding="utf-8")
+
+        c = self._mpl_case("single", "tspan_clean", mutate=tspan_clean)
+        self.assertEqual(c["rc"], 0, c["err"][-400:])
+        self.assertEqual(c["issues"], [])
+        self.assertEqual(c["rc2"], 0, c["err2"][-400:])
+        self.assertEqual(c["issues2"], [])
+
+        def tspan_card(pkg):
+            p = pkg / "figure.svg"
+            s = _mpl_tspan_positions(p.read_text(encoding="utf-8"),
+                                     ["name-1", "card-2", "plabel-1-1"])
+            s = re.sub(r'(<g id="card-2">.*?<tspan) x="[^"]*" y="[^"]*"',
+                       lambda m: m.group(1) + ' x="180" y="70"', s, count=1, flags=re.S)
+            p.write_text(s, encoding="utf-8")
+
+        c2 = self._mpl_case("single", "tspan_card_move", mutate=tspan_card)
+        self.assertEqual(c2["rc"], 0, c2["err"][-400:])
+        self.assertEqual([i["element"] for i in c2["issues"]], ["card-2"])
+        lay = mpl_fixture.LAYOUT["single"]
+        info = _text_info(c2["out"] / "figure.svg", "card-2")
+        self.assertAlmostEqual(float(info["x"]), lay["a"][2], delta=1.2)
+        self.assertAlmostEqual(float(info["y"]), lay["card_y0"] - lay["card_step"], delta=1.2)
+        self.assertEqual(info["txt"], "Co₉S₈ PDF#65-6801")
+        self.assertEqual(c2["rc2"], 0, c2["err2"][-400:])
+        self.assertEqual(c2["issues2"], [])
+
+        def tspan_name(pkg):
+            p = pkg / "figure.svg"
+            s = _mpl_tspan_positions(p.read_text(encoding="utf-8"), ["name-1"])
+            s = s.replace(">Vac<", ">VacX<", 1)
+            p.write_text(s, encoding="utf-8")
+
+        c3 = self._mpl_case("single", "tspan_name_text", mutate=tspan_name)
+        self.assertEqual(c3["rc"], 0, c3["err"][-400:])
+        self.assertEqual([i["element"] for i in c3["issues"]], ["name-1"])
+        lay = mpl_fixture.LAYOUT["single"]
+        info3 = _text_info(c3["out"] / "figure.svg", "name-1")
+        self.assertEqual(info3["txt"], "Vac")
+        prof = mpl_fixture._profile(70.0, mpl_fixture.PEAKS["single"][0])
+        exp_y = lay["base_a"][0] - lay["amp_a"] * prof - 2.05
+        self.assertAlmostEqual(float(info3["x"]), lay["a"][2], delta=1.0)
+        self.assertAlmostEqual(float(info3["y"]), exp_y, delta=1.0)
+        self.assertEqual(c3["rc2"], 0, c3["err2"][-400:])
+        self.assertEqual(c3["issues2"], [])
+
+    def test_48_mpl_css_descendant_and_font_shorthand(self):
+        def css_clean(pkg):
+            p = pkg / "figure.svg"
+            p.write_text(_mpl_css_styled(p.read_text(encoding="utf-8")), encoding="utf-8")
+
+        c = self._mpl_case("double", "css_styled", mutate=css_clean)
+        self.assertEqual(c["rc"], 0, c["err"][-400:])
+        self.assertEqual(c["issues"], [])
+        self.assertEqual(c["rc2"], 0, c["err2"][-400:])
+        self.assertEqual(c["issues2"], [])
+
+        def css_legend(pkg):
+            p = pkg / "figure.svg"
+            s = _mpl_css_styled(p.read_text(encoding="utf-8"))
+            s = re.sub(r'(#legend-1 text \{[^}]*fill: )#[0-9a-fA-F]{6}', r'\1#2ca02c', s, count=1)
+            p.write_text(s, encoding="utf-8")
+
+        c2 = self._mpl_case("double", "css_legend_color", mutate=css_legend)
+        self.assertEqual(c2["rc"], 0, c2["err"][-400:])
+        self.assertEqual([i["element"] for i in c2["issues"]], ["legend-1"])
+        self.assertEqual(_paint(c2["out"] / "figure.svg", "legend-1"), "#1f77b4")
+        self.assertEqual(c2["rc2"], 0, c2["err2"][-400:])
+        self.assertEqual(c2["issues2"], [])
+
+        def css_font(pkg):
+            p = pkg / "figure.svg"
+            s = _mpl_css_styled(p.read_text(encoding="utf-8"))
+            s = s.replace("#card-1 text { font: 7px", "#card-1 text { font: 9px", 1)
+            p.write_text(s, encoding="utf-8")
+
+        c3 = self._mpl_case("single", "css_font_shorthand", mutate=css_font)
+        self.assertEqual(c3["rc"], 0, c3["err"][-400:])
+        self.assertEqual([i["element"] for i in c3["issues"]], ["card-1"])
+        t = _text_el_of(ET.parse(c3["out"] / "figure.svg").getroot(), "card-1")
+        self.assertIn("7px", (t.get("style") or "") + (t.get("font-size") or ""))
+        self.assertEqual(c3["rc2"], 0, c3["err2"][-400:])
+        self.assertEqual(c3["issues2"], [])
+
+    def test_49_mpl_rect_sticks_clean_position_and_color(self):
+        def rect_clean(pkg):
+            p = pkg / "figure.svg"
+            p.write_text(_mpl_rect_sticks(p.read_text(encoding="utf-8")), encoding="utf-8")
+
+        c = self._mpl_case("double", "rect_sticks_clean", mutate=rect_clean)
+        self.assertEqual(c["rc"], 0, c["err"][-400:])
+        self.assertEqual(c["issues"], [])
+        self.assertEqual(c["rc2"], 0, c["err2"][-400:])
+        self.assertEqual(c["issues2"], [])
+
+        def rect_move(pkg):
+            p = pkg / "figure.svg"
+            s = _mpl_rect_sticks(p.read_text(encoding="utf-8"))
+            blocks = re.split(r'(<g id="sticks-\d+">.*?</g>)', s, flags=re.S)
+            for k, b in enumerate(blocks):
+                if b.startswith('<g id="sticks-1">'):
+                    rs = list(re.finditer(r'<rect x="([^"]+)"', b))
+                    r = rs[1]
+                    blocks[k] = b[:r.start(1)] + str(float(r.group(1)) + 18.0) + b[r.end(1):]
+            p.write_text("".join(blocks), encoding="utf-8")
+
+        c2 = self._mpl_case("double", "rect_sticks_move", mutate=rect_move)
+        self.assertEqual(c2["rc"], 0, c2["err"][-400:])
+        self.assertEqual([i["element"] for i in c2["issues"]], ["sticks-1"])
+        root = ET.parse(c2["out"] / "figure.svg").getroot()
+        byid = {el.get("id"): el for el in root.iter() if el.get("id")}
+        xs = sorted(float(r.get("x")) for r in byid["sticks-1"] if _tag(r) == "rect")
+        ref = ET.parse(c["pkg"] / "figure.svg").getroot()
+        refby = {el.get("id"): el for el in ref.iter() if el.get("id")}
+        ref_xs = sorted(float(r.get("x")) for r in refby["sticks-1"] if _tag(r) == "rect")
+        for got, want in zip(xs, ref_xs):
+            self.assertAlmostEqual(got, want, delta=0.2)
+        self.assertEqual(c2["rc2"], 0, c2["err2"][-400:])
+        self.assertEqual(c2["issues2"], [])
+
+        def rect_color(pkg):
+            p = pkg / "figure.svg"
+            s = _mpl_rect_sticks(p.read_text(encoding="utf-8"))
+            m = re.search(r'(<g id="sticks-2">)(.*?)(</g>)', s, flags=re.S)
+            inner = m.group(2).replace("fill: #d62728", "fill: #2ca02c")
+            p.write_text(s[:m.start()] + m.group(1) + inner + m.group(3) + s[m.end():],
+                         encoding="utf-8")
+
+        c3 = self._mpl_case("double", "rect_sticks_color", mutate=rect_color)
+        self.assertEqual(c3["rc"], 0, c3["err"][-400:])
+        self.assertEqual([i["element"] for i in c3["issues"]], ["sticks-2"])
+        out_text = (c3["out"] / "figure.svg").read_text(encoding="utf-8")
+        m = re.search(r'<g id="sticks-2">.*?</g>', out_text, flags=re.S)
+        self.assertNotIn("#2ca02c", m.group(0))
+        self.assertIn("#d62728", m.group(0))
+        self.assertEqual(c3["rc2"], 0, c3["err2"][-400:])
+        self.assertEqual(c3["issues2"], [])
+
+    def test_50_mpl_start_anchored_ticks_clean_and_fault(self):
+        def tick_clean(pkg):
+            p = pkg / "figure.svg"
+            p.write_text(_mpl_start_ticks(p.read_text(encoding="utf-8")), encoding="utf-8")
+
+        c = self._mpl_case("double", "start_ticks_clean", mutate=tick_clean)
+        self.assertEqual(c["rc"], 0, c["err"][-400:])
+        self.assertEqual(c["issues"], [])
+        self.assertEqual(c["rc2"], 0, c["err2"][-400:])
+        self.assertEqual(c["issues2"], [])
+
+        def tick_move(pkg):
+            p = pkg / "figure.svg"
+            s = _mpl_start_ticks(p.read_text(encoding="utf-8"))
+            s = re.sub(r'(<g id="xtick-b2"><text[^>]*\bx=")([^"]+)(")',
+                       lambda m: m.group(1) + str(float(m.group(2)) + 25.0) + m.group(3),
+                       s, count=1)
+            p.write_text(s, encoding="utf-8")
+
+        c2 = self._mpl_case("double", "start_ticks_move", mutate=tick_move)
+        self.assertEqual(c2["rc"], 0, c2["err"][-400:])
+        self.assertEqual([i["element"] for i in c2["issues"]], ["xtick-b2"])
+        got = _text_info(c2["out"] / "figure.svg", "xtick-b2")
+        ref = _text_info(c["pkg"] / "figure.svg", "xtick-b2")
+        tel = _text_el_of(ET.parse(c2["out"] / "figure.svg").getroot(), "xtick-b2")
+        anchor = tel.get("text-anchor") or ""
+        if not anchor:
+            m_ta = re.search(r"text-anchor:\s*([a-z]+)", tel.get("style") or "")
+            anchor = m_ta.group(1) if m_ta else ""
+        self.assertEqual(anchor, "start")
+        self.assertAlmostEqual(float(got["x"]), float(ref["x"]), delta=0.4)
+        self.assertEqual(c2["rc2"], 0, c2["err2"][-400:])
+        self.assertEqual(c2["issues2"], [])
+
+    def test_51_mpl_png_fallback_exact_dpi_without_tool(self):
+        def rename(pkg):
+            p = pkg / "figure.svg"
+            p.write_text(p.read_text(encoding="utf-8").replace("Vac", "VacX"), encoding="utf-8")
+
+        c = self._mpl_case("single", "png_fallback_dpi", mutate=rename)
+        self.assertEqual(c["rc"], 0, c["err"][-400:])
+        self.assertEqual(sorted(i["element"] for i in c["issues"]), ["legend-1", "name-1"])
+        self.assertIn(c["summ"]["png_method"], ("pymupdf-fallback", "stdlib-fallback"))
+        self.assertGreaterEqual(c["summ"]["png"]["dpi"], 300.0)
+        self.assertAlmostEqual(c["summ"]["png"]["width"] / c["summ"]["png"]["dpi"] * 2.54,
+                               8.3, delta=0.02)
+        self.assertEqual(c["rc2"], 0, c["err2"][-400:])
+        self.assertEqual(c["issues2"], [])
 
 
 if __name__ == "__main__":

@@ -23,7 +23,7 @@ import zlib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 TARGET_DPI = 300
 FONT_MIN_PT = 6.0
 FONT_MAX_PT = 8.0
@@ -106,7 +106,7 @@ def clean_color(value):
     """Normalise an SVG paint value to '#rrggbb' / 'none' / None."""
     if value is None:
         return None
-    v = str(value).strip().lower()
+    v = re.sub(r"\s*!important\s*$", "", str(value).strip().lower())
     if not v or v in ("none", "transparent"):
         return "none"
     if v in NAMED_COLORS:
@@ -252,7 +252,7 @@ def parse_style_attr(text):
 
 
 def parse_css(root):
-    """Parse simple <style> rules into [(specificity, order, selector, decls)]."""
+    """Parse <style> rules into [(specificity, order, selector, decls)]."""
     rules = []
     order = 0
     for el in root.iter():
@@ -263,21 +263,25 @@ def parse_css(root):
             decls = parse_style_attr(body)
             for sel in sel_group.split(","):
                 sel = sel.strip()
-                if not sel or ":" in sel or ">" in sel:
+                if not sel or ":" in sel or "@" in sel or sel.startswith("*"):
                     continue
-                spec = (sel.count("#") * 100 + sel.count(".") * 10 + (0 if sel.startswith(".") or sel.startswith("#") else 1))
+                spec = (sel.count("#") * 100 + sel.count(".") * 10
+                        + (0 if sel.startswith(".") or sel.startswith("#") else 1)
+                        + sel.count(" ") + 2 * sel.count(">"))
                 rules.append((spec, order, sel, decls))
                 order += 1
     rules.sort(key=lambda r: (r[0], r[1]))
     return rules
 
 
-def css_matches(elem, selector):
-    tag = local_tag(elem.tag)
-    m = re.fullmatch(r"([a-zA-Z][\w-]*)?((?:[.#][\w-]+)*)", selector)
+def _sel_matches_one(elem, token):
+    m = re.fullmatch(r"([a-zA-Z][\w-]*)?((?:[.#][\w-]+)*)", token)
     if not m:
         return False
     stag, rest = m.group(1), m.group(2)
+    if not stag and not rest:
+        return False
+    tag = local_tag(elem.tag)
     if stag and stag != tag:
         return False
     classes = set((elem.get("class") or "").split())
@@ -288,6 +292,58 @@ def css_matches(elem, selector):
         if kind == "." and name not in classes:
             return False
     return True
+
+
+def _split_selector(selector):
+    tokens, rels, pending = [], [], " "
+    for raw in re.split(r"(\s+|>)", selector.strip()):
+        if raw == ">":
+            pending = ">"
+        elif not raw.strip():
+            continue
+        else:
+            if tokens:
+                rels.append(pending if pending == ">" else " ")
+            tokens.append(raw.strip())
+            pending = " "
+    return tokens, rels
+
+
+def css_matches(elem, selector, parent=None):
+    tokens, rels = _split_selector(selector)
+    if not tokens or not _sel_matches_one(elem, tokens[-1]):
+        return False
+    if len(tokens) == 1:
+        return True
+    if parent is None:
+        return False
+    cur = elem
+    for k in range(len(tokens) - 2, -1, -1):
+        anc = parent.get(cur)
+        if anc is None:
+            return False
+        if rels[k] == ">":
+            if not _sel_matches_one(anc, tokens[k]):
+                return False
+            cur = anc
+        else:
+            found = False
+            while anc is not None:
+                if _sel_matches_one(anc, tokens[k]):
+                    cur = anc
+                    found = True
+                    break
+                anc = parent.get(anc)
+            if not found:
+                return False
+    return True
+
+
+def _font_shorthand_size(value):
+    """Extract the size token from a CSS `font` shorthand, e.g. '700 7px/8px sans'."""
+    m = re.search(r"(?:^|\s)(\d*\.?\d+)\s*(px|pt|pc|mm|cm|in|em|rem|%)(?:\s*/\s*[^\s]+)?(?=\s|$)",
+                  str(value or ""))
+    return (m.group(1) + m.group(2)) if m else None
 
 
 class SvgDoc:
@@ -356,11 +412,18 @@ class SvgDoc:
             if v is not None:
                 props[a] = v.strip()
         for _, _, sel, decls in self.css:
-            if css_matches(elem, sel):
+            if css_matches(elem, sel, self.parent):
                 for k, v in decls.items():
-                    if k in PROP_ATTRS:
+                    if k in PROP_ATTRS or k == "font":
                         props[k] = v
-        props.update({k: v for k, v in parse_style_attr(elem.get("style")).items() if k in PROP_ATTRS})
+        st = parse_style_attr(elem.get("style"))
+        for k, v in st.items():
+            if k in PROP_ATTRS or k == "font":
+                props[k] = v
+        if "font" in props:
+            fs = _font_shorthand_size(props["font"])
+            if fs and "font-size" not in st and elem.get("font-size") is None:
+                props["font-size"] = fs
         return props
 
     def props(self, elem):
@@ -623,7 +686,7 @@ def _subscript_digits(piece):
 def _format_formula_token(tok):
     if re.match(r"(?i)^pdf\s*#", tok) or re.search(r"(?i)pdf\s*#", tok):
         return re.sub(r"\s+", " ", tok)
-    pieces = re.split(r"([-–—/·_,;:])", tok)
+    pieces = re.split(r"([-–—/·_,;:@&+])", tok)
     buf = []
     for pc in pieces:
         if not pc:
@@ -693,7 +756,60 @@ def round_half_up_1(v):
     return math.floor(float(v) * 10.0 + 0.5) / 10.0
 
 
+def _first_num(v):
+    if v is None:
+        return None
+    m = _NUM_RE.search(str(v))
+    return float(m.group(0)) if m else None
+
+
+def _text_effective_xy(text_el):
+    """Local (x, y) where the first glyph starts, following tspan fallback + dx/dy."""
+    x = to_float(text_el.get("x"), None)
+    y = to_float(text_el.get("y"), None)
+    dx = to_float(text_el.get("dx"), 0.0) or 0.0
+    dy = to_float(text_el.get("dy"), 0.0) or 0.0
+    x_given = x is not None
+    y_given = y is not None
+    if not x_given or not y_given:
+        for d in text_el.iter():
+            if d is text_el:
+                continue
+            if not x_given and d.get("x") is not None:
+                v = to_float(d.get("x"), None)
+                if v is not None:
+                    x = v
+                    dx += _first_num(d.get("dx")) or 0.0
+                    x_given = True
+            if not y_given and d.get("y") is not None:
+                v = to_float(d.get("y"), None)
+                if v is not None:
+                    y = v
+                    dy += _first_num(d.get("dy")) or 0.0
+                    y_given = True
+            if x_given and y_given:
+                break
+    return (x or 0.0) + dx, (y or 0.0) + dy
+
+
 def set_text_content(text_el, s):
+    # keep the glyph position when the template stored x/y on a child tspan
+    if text_el.get("x") is None or text_el.get("y") is None:
+        x = text_el.get("x")
+        y = text_el.get("y")
+        for d in text_el.iter():
+            if d is text_el:
+                continue
+            if x is None and d.get("x") is not None:
+                x = d.get("x")
+            if y is None and d.get("y") is not None:
+                y = d.get("y")
+            if x is not None and y is not None:
+                break
+        if x is not None and text_el.get("x") is None:
+            text_el.set("x", str(x))
+        if y is not None and text_el.get("y") is None:
+            text_el.set("y", str(y))
     for c in list(text_el):
         text_el.remove(c)
     text_el.text = s
@@ -707,7 +823,7 @@ def set_prop(doc, elem, prop, value):
     if prop in style:
         style[prop] = value
         dirty = True
-    if any(prop in decls and css_matches(elem, sel) for _, _, sel, decls in doc.css):
+    if any(prop in decls and css_matches(elem, sel, doc.parent) for _, _, sel, decls in doc.css):
         style[prop] = value
         dirty = True
     if dirty:
@@ -794,8 +910,7 @@ def text_font_units(doc, text_el):
 
 
 def text_anchor_abs(doc, text_el):
-    x = to_float(text_el.get("x"), 0.0)
-    y = to_float(text_el.get("y"), 0.0)
+    x, y = _text_effective_xy(text_el)
     return mat_apply(doc.matrix(text_el), x, y)
 
 
@@ -812,8 +927,7 @@ def text_bbox(doc, text_el):
     else:
         lx0, lx1 = 0.0, w
     ly0, ly1 = -0.76 * fs, 0.22 * fs
-    x = to_float(text_el.get("x"), 0.0)
-    y = to_float(text_el.get("y"), 0.0)
+    x, y = _text_effective_xy(text_el)
     m = doc.matrix(text_el)
     pts = [mat_apply(m, x + lx0, y + ly0), mat_apply(m, x + lx1, y + ly0),
            mat_apply(m, x + lx1, y + ly1), mat_apply(m, x + lx0, y + ly1)]
@@ -830,8 +944,25 @@ def place_text_abs(doc, text_el, target_x, target_y):
     m = doc.matrix(text_el)
     inv = mat_inv(m)
     nx, ny = mat_apply(inv, target_x, target_y)
-    text_el.set("x", fmt_num(nx))
-    text_el.set("y", fmt_num(ny))
+    old_x, old_y = _text_effective_xy(text_el)
+    dx = nx - old_x
+    dy = ny - old_y
+    tdx = to_float(text_el.get("dx"), 0.0) or 0.0
+    tdy = to_float(text_el.get("dy"), 0.0) or 0.0
+    text_el.set("x", fmt_num(nx - tdx))
+    text_el.set("y", fmt_num(ny - tdy))
+    # move child tspans that carry their own absolute x/y along with the text
+    for d in text_el.iter():
+        if d is text_el:
+            continue
+        if d.get("x") is not None:
+            v = to_float(d.get("x"), None)
+            if v is not None:
+                d.set("x", fmt_num(v + dx))
+        if d.get("y") is not None:
+            v = to_float(d.get("y"), None)
+            if v is not None:
+                d.set("y", fmt_num(v + dy))
     doc.invalidate()
 
 
@@ -1496,6 +1627,11 @@ class Fixer:
                     set_prop(d, sh, "stroke", color)
             return
         for sh in shapes:
+            if local_tag(sh.tag) == "rect":
+                own = d.own_decl(sh)
+                if own.get("fill") not in (None, "none") and own.get("stroke") in (None, "none"):
+                    set_prop(d, sh, "fill", color)
+                    continue
             set_prop(d, sh, "stroke", color)
 
     def _role_targets(self):
@@ -1771,7 +1907,7 @@ def tick_els(fx, p):
             txt = normalize_ws(extract_text(fx.doc, el)["plain"])
             out.append({"eid": eid, "k": info["index"] or 1, "el": el, "text": txt,
                         "val": parse_number_text(txt), "cx": 0.5 * (bb["x0"] + bb["x1"]),
-                        "cy": bb["anchor_pt"][1]})
+                        "ax": bb["anchor_pt"][0], "cy": bb["anchor_pt"][1]})
     out.sort(key=lambda t: t["k"])
     return out
 
@@ -1978,13 +2114,27 @@ def check_ticks(fx):
                 return False
             return abs(v - ev) <= max(1e-6, 1e-4 * (10 ** -dec))
 
+        # templates may centre ticks (anchor=middle) or place the anchor/left edge
+        # on the tick coordinate; pick whichever convention the template follows
+        metric = "cx"
+        base_err = {}
+        for met in ("cx", "ax"):
+            errs = []
+            for idx, tk in enumerate(ticks):
+                ev = exp_vals[idx]
+                if text_matches(tk, ev, f"{ev:.{dec}f}"):
+                    errs.append(abs(tk[met] - (A * ev + B)))
+            base_err[met] = median(errs) if errs else None
+        if (base_err.get("ax") is not None and base_err.get("cx") is not None
+                and base_err["ax"] + 0.25 < base_err["cx"]):
+            metric = "ax"
         off_list = []
         for idx, tk in enumerate(ticks):
             ev = exp_vals[idx]
             if text_matches(tk, ev, f"{ev:.{dec}f}"):
-                off_list.append(tk["cx"] - (A * ev + B))
+                off_list.append(tk[metric] - (A * ev + B))
         if not off_list:
-            off_list = [tk["cx"] - (A * exp_vals[idx] + B) for idx, tk in enumerate(ticks)]
+            off_list = [tk[metric] - (A * exp_vals[idx] + B) for idx, tk in enumerate(ticks)]
         offset_px = median(off_list) or 0.0
         tol_pos = max(1.2, 0.012 * mp.get("span", fx.doc.w * 0.25))
         for idx, tk in enumerate(ticks):
@@ -1992,7 +2142,7 @@ def check_ticks(fx):
             exp_text = f"{ev:.{dec}f}"
             text_ok = text_matches(tk, ev, exp_text)
             pred_px = A * ev + B + offset_px
-            pos_ok = src == "ticks" or abs(tk["cx"] - pred_px) <= tol_pos
+            pos_ok = src == "ticks" or abs(tk[metric] - pred_px) <= tol_pos
             outc = _outside_canvas(fx, tk["el"])
             if text_ok and pos_ok and not outc:
                 continue
@@ -2006,9 +2156,13 @@ def check_ticks(fx):
             if outc:
                 problems.append("刻度文字超出画布范围")
             if not pos_ok or outc:
-                bb2 = text_bbox(fx.doc, tk["el"])
-                cx2 = 0.5 * (bb2["x0"] + bb2["x1"])
-                shift_text_abs(fx.doc, tk["el"], pred_px - cx2, 0.0)
+                if metric == "ax":
+                    bb2 = text_bbox(fx.doc, tk["el"])
+                    shift_text_abs(fx.doc, tk["el"], pred_px - bb2["anchor_pt"][0], 0.0)
+                else:
+                    bb2 = text_bbox(fx.doc, tk["el"])
+                    cx2 = 0.5 * (bb2["x0"] + bb2["x1"])
+                    shift_text_abs(fx.doc, tk["el"], pred_px - cx2, 0.0)
                 if not pos_ok:
                     problems.append("横轴刻度位置与曲线坐标不一致")
                 fixes.append("将刻度移回对应的 2θ 坐标位置")
@@ -2293,10 +2447,11 @@ def check_cards_legends(fx):
 
 
 def _vertical_items(fx, eid):
-    """Extract vertical line items (root user units) from any line/path/polyline shapes."""
+    """Extract vertical line/bar items (root user units) from line/path/polyline/rect shapes."""
     doc = fx.doc
     items = []
-    for sh in doc.find_shapes(eid, tags=("line", "path", "polyline")):
+    for sh in doc.find_shapes(eid, tags=("line", "path", "polyline", "rect")):
+        is_rect = local_tag(sh.tag) == "rect"
         for pl in shape_polylines(doc, sh):
             if len(pl) < 2:
                 continue
@@ -2306,13 +2461,47 @@ def _vertical_items(fx, eid):
             y0, y1 = min(ys), max(ys)
             if y1 - y0 <= 1e-6:
                 continue
-            if x1 - x0 > max(0.2, 0.02 * (y1 - y0)):
+            if not is_rect and x1 - x0 > max(0.2, 0.02 * (y1 - y0)):
                 continue
             v = {"x": 0.5 * (x0 + x1), "ytop": y0, "ybot": y1,
                  "first_top": pl[0][1] <= pl[-1][1]}
             items.append({"sh": sh, "v": v, "x": v["x"], "ytop": v["ytop"], "ybot": v["ybot"]})
     items.sort(key=lambda it: (it["x"], it["ytop"]))
     return items
+
+
+def _match_sticks_panel(fx, items, theta, inten):
+    """Match existing stick items to card data using the panel whose x mapping fits best."""
+    n = len(items)
+    if not n:
+        return None
+    xs = sorted(it["x"] for it in items)
+    best = None
+    for p in ("a", "b"):
+        mp = fx.mappings.get(p)
+        if not mp:
+            continue
+        xr = fx.panel_range(p)
+        A, B = mp["A"], mp["B"]
+        idx_all = [k for k in range(len(theta))
+                   if theta[k] is not None and inten[k] is not None]
+        idx_in = [k for k in idx_all
+                  if xr is None or (xr[0] - 1e-6 <= theta[k] <= xr[1] + 1e-6)]
+        cands = []
+        if len(idx_all) == n:
+            cands.append((idx_all, 0))
+        if len(idx_in) == n and idx_in != idx_all:
+            cands.append((idx_in, 1))
+        for cand, rank in cands:
+            pairs = sorted(((theta[k], inten[k]) for k in cand), key=lambda q: q[0])
+            errs = [abs(xs[j] - (A * pairs[j][0] + B)) for j in range(n)]
+            res = median(errs) or 0.0
+            key = (res, rank, 0 if p == "a" else 1)
+            if best is None or key < best[0]:
+                best = (key, p, pairs)
+    if best is None:
+        return None
+    return best[1], best[2]
 
 
 def _rewrite_vertical_shape(doc, sh, items):
@@ -2341,15 +2530,17 @@ def _rewrite_vertical_shape(doc, sh, items):
         for lx1, ly1, lx2, ly2 in segs:
             parts.append(f"M {fmt_num(lx1)} {fmt_num(ly1)} \nL {fmt_num(lx2)} {fmt_num(ly2)} \n")
         sh.set("d", "".join(parts))
+    elif tag == "rect" and segs:
+        lx1, ly1, lx2, ly2 = segs[0]
+        w_local = to_float(sh.get("width"), 0.0)
+        sh.set("x", fmt_num(min(lx1, lx2) - w_local / 2.0))
+        sh.set("y", fmt_num(min(ly1, ly2)))
+        sh.set("height", fmt_num(abs(ly2 - ly1)))
 
 
 def check_sticks(fx):
-    mp = fx.mappings.get("a")
-    if not mp:
-        return
-    A, B = mp["A"], mp["B"]
-    xr = fx.panel_range("a")
     groups = []
+    fx._sticks_panel = {}
     for i in range(1, len(fx.samples) + 1):
         eid = f"sticks-{i}"
         if eid not in fx.doc.ids:
@@ -2368,26 +2559,23 @@ def check_sticks(fx):
         if not items:
             fx.notes.append(f"{eid}: 未找到竖线形状，跳过几何检查")
             continue
-        ok_all = all(t is not None and v is not None for t, v in zip(theta, inten))
-        idx_in = [k for k in range(len(theta))
-                  if theta[k] is not None and inten[k] is not None
-                  and (xr is None or (xr[0] - 1e-6 <= theta[k] <= xr[1] + 1e-6))]
-        if ok_all and len(items) == len(theta):
-            sel = list(range(len(theta)))
-        elif len(items) == len(idx_in):
-            sel = idx_in
-        else:
+        picked = _match_sticks_panel(fx, items, theta, inten)
+        if picked is None:
             fx.notes.append(f"{eid}: 竖线数量 {len(items)} 与 card 峰数 {len(theta)} 无法对应，仅检查颜色")
             continue
-        pairs = sorted(((theta[k], inten[k]) for k in sel), key=lambda p: p[0])
-        dth = [p[0] for p in pairs]
-        dint = [p[1] for p in pairs]
+        p, pairs = picked
+        fx._sticks_panel[i] = p
+        mp = fx.mappings[p]
+        A, B = mp["A"], mp["B"]
+        dth = [q[0] for q in pairs]
+        dint = [q[1] for q in pairs]
         if not dint or max(dint) <= 0:
             continue
         ybase = median([it["ybot"] for it in items])
         ratios = [(ybase - it["ytop"]) / di for it, di in zip(items, dint) if di > 0]
         groups.append({"eid": eid, "items": items, "th": dth, "int": dint,
-                       "ybase": ybase, "own_slope": median(ratios) or 0.0, "imax": max(dint)})
+                       "panel": p, "mp": mp, "ybase": ybase,
+                       "own_slope": median(ratios) or 0.0, "imax": max(dint)})
     if not groups:
         return
     slopes = [g["own_slope"] for g in groups if g["own_slope"] > 0]
@@ -2400,8 +2588,10 @@ def check_sticks(fx):
     tol_y_base = max(2.0, 0.25 * plot_h_all)
     near = sum(1 for b in bases if abs(b - canon_base) <= tol_y_base)
     shared_base = near >= max(2, int(math.ceil(0.6 * len(groups))))
-    tol_x = max(1.0, 0.012 * mp.get("span", fx.doc.w * 0.25))
     for g in groups:
+        mp = g["mp"]
+        A, B = mp["A"], mp["B"]
+        tol_x = max(1.0, 0.012 * mp.get("span", fx.doc.w * 0.25))
         base = canon_base if shared_base else g["ybase"]
         if shared_base and canon_slope > 0:
             slope = canon_slope
@@ -2449,12 +2639,21 @@ def _sticks_bbox(fx, eid):
 
 def check_card_home(fx):
     """Restore a card label that drifted away from its own reflection sticks."""
-    mp = fx.mappings.get("a")
-    xr = fx.panel_range("a")
-    if not mp or not xr:
-        return
-    A, B = mp["A"], mp["B"]
-    ax0, ax1 = A * xr[0] + B, A * xr[1] + B
+    sticks_panel = getattr(fx, "_sticks_panel", {}) or {}
+    p0 = None
+    for i in sorted(sticks_panel):
+        p0 = sticks_panel.get(i)
+        if p0:
+            break
+    if p0 is None:
+        p0 = "a" if fx.mappings.get("a") else ("b" if fx.mappings.get("b") else None)
+    mp = fx.mappings.get(p0) if p0 else None
+    xr = fx.panel_range(p0) if p0 else None
+    if mp and xr:
+        A, B = mp["A"], mp["B"]
+        ax0, ax1 = A * xr[0] + B, A * xr[1] + B
+    else:
+        ax0, ax1 = fx.doc.x0, fx.doc.x0 + fx.doc.w
     if ax1 - ax0 < 1.0:
         return
     info = {}
@@ -2463,6 +2662,9 @@ def check_card_home(fx):
         if kind != "card":
             continue
         i = sinfo["sample"]
+        if sticks_panel.get(i) not in (None, p0):
+            # cards and sticks of all samples share one panel in a consistent template
+            pass
         s_eid = f"sticks-{i}"
         if s_eid not in fx.doc.ids:
             continue
@@ -2562,7 +2764,30 @@ def check_card_home(fx):
                 safe.add(id(d))
             model = (est[0], est[1], est[2], est[3], True)
         elif regular:
-            # evenly stacked cards with no usable linear fit: intended layout
+            # evenly stacked cards: restore only cards whose anchor drifted off the stack
+            if len(aligned) >= 2:
+                pts = sorted(((d["i"], d["dy"]) for d in aligned), key=lambda q: q[0])
+                (i0, dy0), (i1, dy1) = pts[0], pts[-1]
+                step2 = (dy1 - dy0) / float(i1 - i0) if i1 != i0 else 0.0
+                if step2 > 0.1 * fs_med:
+                    base2 = dy0 - step2 * i0
+                    for d in vals:
+                        if id(d) in safe or id(d) in handled:
+                            continue
+                        if abs(d["ax"] - med_x) <= max(2.0, 0.6 * (d["fs"] or 7.0)):
+                            continue
+                        dy_home = base2 + step2 * d["i"]
+                        if dy_home < -0.5 * fs_med:
+                            continue
+                        home_shift(d, med_x, y_for_dy(d, dy_home))
+                else:
+                    # flat single-row cards: keep the row and restore the shared anchor x
+                    for d in vals:
+                        if id(d) in safe or id(d) in handled:
+                            continue
+                        if abs(d["ax"] - med_x) <= max(2.0, 0.6 * (d["fs"] or 7.0)):
+                            continue
+                        home_shift(d, med_x, d["ay"])
             return
     if model is not None:
         step, base, res, tol = model[0], model[1], model[2], model[3]
@@ -2948,7 +3173,7 @@ def set_png_dpi(path, dpi):
     chunks = png_chunks(data)
     if not chunks:
         return False
-    ppm = int(round(dpi / 0.0254))
+    ppm = int(math.ceil(dpi / 0.0254 - 1e-9))
     out = [PNG_SIG]
     inserted = False
     for typ, body in chunks:
@@ -3070,10 +3295,29 @@ class Raster:
                 y0 += sy
 
 
+def _exact_dpi_for_width(px_width, width_cm, fallback_dpi=TARGET_DPI):
+    try:
+        want = float(px_width) / (float(width_cm) / 2.54)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return float(fallback_dpi)
+    if want >= TARGET_DPI:
+        return want
+    return float(max(fallback_dpi, TARGET_DPI))
+
+
+def _align_phys(path, width_cm):
+    info = png_info(path)
+    if not info or not info.get("width"):
+        return info
+    dpi = _exact_dpi_for_width(info["width"], width_cm)
+    set_png_dpi(path, dpi)
+    return png_info(path)
+
+
 def render_std_png(doc, out_path, width_cm, dpi):
-    ppm = int(round(dpi / 0.0254))
     width_cm = width_cm or 8.3
-    W = max(1, int(round(width_cm / 2.54 * dpi)))
+    W = max(1, int(math.ceil(width_cm / 2.54 * dpi)))
+    ppm = int(round(_exact_dpi_for_width(W, width_cm, dpi) / 0.0254))
     H = max(1, int(round(W * (doc.h / doc.w if doc.w else 1.0))))
     ras = Raster(W, H)
     scale = W / (doc.w or 1.0)
@@ -3206,6 +3450,51 @@ def check_input_png(png_path, width_cm):
             "fix": "以 300 dpi 从修复后 figure.svg 重新导出 figure.png"}
 
 
+def _accept_png(out_png, width_cm):
+    """Validate a freshly exported PNG; repair pHYs metadata when only the ratio drifts."""
+    info = png_info(out_png)
+    if not info or not info.get("width"):
+        return None
+    ok, _ = _png_conforms(info, width_cm)
+    dpi = info.get("dpi")
+    if ok and dpi is not None and dpi >= TARGET_DPI - 1e-9:
+        return info
+    want = _exact_dpi_for_width(info["width"], width_cm)
+    if want >= PNG_DPI_MIN:
+        set_png_dpi(out_png, max(want, float(TARGET_DPI)))
+        info2 = png_info(out_png)
+        ok2, _ = _png_conforms(info2, width_cm)
+        if ok2:
+            return info2
+    if ok:
+        return info
+    return None
+
+
+def _fitz_svg_bytes(doc, svg_path, width_cm):
+    """SVG bytes with explicit physical pt size so MuPDF renders at exact width_cm."""
+    raw = svg_path.read_bytes()
+    if doc is None or not getattr(doc, "viewbox", None) or not doc.w:
+        return raw
+    try:
+        s = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw
+    m = re.search(r"<svg\b[^>]*>", s, flags=re.S | re.I)
+    if not m:
+        return raw
+    tag = m.group(0)
+    w_pt = float(width_cm) / 2.54 * 72.0
+    h_pt = w_pt * (doc.h / doc.w)
+    nt = re.sub(r'\bwidth\s*=\s*("[^"]*"|\'[^\']*\')', f'width="{w_pt:.6f}pt"', tag, count=1)
+    nt = re.sub(r'\bheight\s*=\s*("[^"]*"|\'[^\']*\')', f'height="{h_pt:.6f}pt"', nt, count=1)
+    if nt == tag:
+        nt = re.sub(r"\s*/?>$", f' width="{w_pt:.6f}pt" height="{h_pt:.6f}pt">', tag)
+    if nt == tag:
+        return raw
+    return (s[:m.start()] + nt + s[m.end():]).encode("utf-8")
+
+
 def export_png(pkg_dir, svg_path, out_png, width_cm, doc, dirty=True):
     pkg_dir = Path(pkg_dir).resolve()
     svg_path = Path(svg_path).resolve()
@@ -3224,21 +3513,17 @@ def export_png(pkg_dir, svg_path, out_png, width_cm, doc, dirty=True):
             try:
                 cp = subprocess.run([sys.executable, "-B", "-X", "utf8", str(tool),
                                      str(svg_path), str(out_png)] + extra,
-                                    cwd=str(pkg_dir), capture_output=True, timeout=60)
+                                    cwd=str(pkg_dir), capture_output=True, timeout=30)
             except Exception as exc:  # noqa: BLE001
                 attempts.append(f"tool error {type(exc).__name__}")
                 continue
             info = png_info(out_png) if out_png.is_file() else None
             if info:
+                accepted = _accept_png(out_png, width_cm)
+                if accepted is not None:
+                    return {"method": f"package-tool:{tool.name}", "info": accepted,
+                            "attempts": attempts}
                 ok, why = _png_conforms(info, width_cm)
-                if ok:
-                    return {"method": f"package-tool:{tool.name}", "info": info, "attempts": attempts}
-                if info.get("width"):
-                    eff = info["width"] / (width_cm / 2.54)
-                    if eff >= TARGET_DPI - 1.0 and abs(info["width"] / TARGET_DPI * 2.54 - width_cm) <= max(0.08, 0.01 * width_cm):
-                        set_png_dpi(out_png, TARGET_DPI)
-                        return {"method": f"package-tool+phys:{tool.name}",
-                                "info": png_info(out_png), "attempts": attempts}
                 attempts.append(f"tool output not conforming: {why}")
             else:
                 attempts.append(f"tool produced no PNG (exit {cp.returncode})")
@@ -3263,20 +3548,30 @@ def export_png(pkg_dir, svg_path, out_png, width_cm, doc, dirty=True):
             import fitz  # type: ignore
         except ImportError:
             import pymupdf as fitz  # type: ignore
-        fdoc = fitz.open(str(svg_path))
+        fdoc = fitz.open(stream=_fitz_svg_bytes(doc, svg_path, width_cm), filetype="svg")
         pix = fdoc[0].get_pixmap(dpi=TARGET_DPI)
         pix.save(str(out_png))
-        set_png_dpi(out_png, TARGET_DPI)
         info = png_info(out_png)
-        ok, why = _png_conforms(info, width_cm, tol_cm=max(0.08, 0.01 * width_cm))
-        if ok:
-            return {"method": "pymupdf-fallback", "info": info, "attempts": attempts}
+        if info and info.get("width"):
+            try:
+                want = info["width"] / (float(width_cm) / 2.54)
+            except (TypeError, ValueError, ZeroDivisionError):
+                want = TARGET_DPI
+            if want < TARGET_DPI:
+                pix = fdoc[0].get_pixmap(dpi=TARGET_DPI + 2)
+                pix.save(str(out_png))
+        accepted = _accept_png(out_png, width_cm)
+        if accepted is not None:
+            return {"method": "pymupdf-fallback", "info": accepted, "attempts": attempts}
+        ok, why = _png_conforms(png_info(out_png), width_cm, tol_cm=max(0.08, 0.01 * width_cm))
         attempts.append("pymupdf output not conforming: " + why)
     except Exception as exc:  # noqa: BLE001
         attempts.append(f"pymupdf unavailable: {type(exc).__name__}")
     try:
         render_std_png(doc, out_png, width_cm, TARGET_DPI)
-        return {"method": "stdlib-fallback", "info": png_info(out_png), "attempts": attempts}
+        accepted = _accept_png(out_png, width_cm)
+        return {"method": "stdlib-fallback", "info": accepted or png_info(out_png),
+                "attempts": attempts}
     except Exception as exc:  # noqa: BLE001
         attempts.append(f"stdlib renderer failed: {type(exc).__name__}: {exc}")
     return {"method": None, "info": None, "attempts": attempts}
@@ -3287,9 +3582,9 @@ def export_png(pkg_dir, svg_path, out_png, width_cm, doc, dirty=True):
 # --------------------------------------------------------------------------
 
 def _write_blank_png(path, width_cm, dpi):
-    ppm = int(round(dpi / 0.0254))
     width_cm = width_cm or 8.3
-    W = max(1, int(round(width_cm / 2.54 * dpi)))
+    W = max(1, int(math.ceil(width_cm / 2.54 * dpi)))
+    ppm = int(round(_exact_dpi_for_width(W, width_cm, dpi) / 0.0254))
     H = max(1, int(round(W * 0.75)))
     raw = (b"\x00" + b"\xff" * (W * 3)) * H
     data = (PNG_SIG + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0))

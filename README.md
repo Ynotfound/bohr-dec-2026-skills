@@ -53,7 +53,7 @@ This repository collects text-only skill entries authored for the December 2026 
 | 科研绘图 | [`graphics-counts`](skills/graphics-counts/SKILL.md) | 科研绘图·生物实验样本计数与误差线 | 按 design.json 对生物实验原始长表做样本汇总、技术重复聚合、配对个体剔除，计算线性或对数口径的均值与 SD、SEM 或 95% CI 误差线，并生成带 pts/mean/err/pair gid 的 fi… |
 | 科研绘图 | [`graphics-curve`](skills/graphics-curve/SKILL.md) | 科研绘图·曲线图片的数据恢复与可编辑重绘 | 科研绘图·曲线图片的数据恢复与可编辑重绘。给定一张二维折线图或竖棒柱状图的位图（PNG/JPG）与配套坐标说明（meta.json，或 case.json 内嵌的 meta / 内嵌 base64 图片），把图中曲线… |
 | 科研绘图 | [`graphics-export`](skills/graphics-export/SKILL.md) | 科研绘图·规范导出与文件检查 | 科研绘图规范导出与文件检查（S06）。按 12 字段要求 JSON 把提供 make_figure() 的 matplotlib 作图脚本导出为符合期刊规范的 TIFF/PDF/EPS（物理宽度、高度上限、dpi、R… |
-| 学术演示 | [`slides-paper`](skills/slides-paper/SKILL.md) | From Research Paper to Academic Presentation | 把学术论文（Markdown / LaTeX / 纯文本 / JSON / PDF 文本层）转成可编辑的学术汇报 PPT：确定性抽取“问题—空白—方法—证据—限制—结论”主线，按页数目标/预算与密度上限规划页面，优先… |
+| 学术演示 | [`slides-paper`](skills/slides-paper/SKILL.md) | From Research Paper to Academic Presentation | 把学术论文（Markdown / LaTeX / 纯文本 / JSON / DOCX / PDF 文本层）转成可编辑的学术汇报 PPT：确定性抽取“问题—空白—方法—证据—限制—结论”主线，按页数目标/预算与密度上限… |
 | 学术演示 | [`slides-edit`](skills/slides-edit/SKILL.md) | Academic Presentation Generation and Editing | 学术演示文稿生成与编辑：读取论文来源、起始 PPTX 与真实母版/版式模板，按固定听众、时长与页数约束生成可编辑的 .pptx，保留模板字体配色与页脚，附演讲者备注、逐页证据映射、逐页标准、图表审计、运行日志、版本快… |
 | 学术演示 | [`slides-template`](skills/slides-template/SKILL.md) | Academic Presentation Template and Layout Adaptation | 学术演示模板与版式适配（slides-template）。当用户提供新的 PPT 模板（.pptx 或 JSON 版式描述）并要求把已有演示文稿、大纲或论文内容迁移到该模板，统一标题/正文/页脚/页码版式，消除文字溢… |
 | 实验设计 | [`experiment-plans`](skills/experiment-plans/SKILL.md) | Generating and Refining Experimental Plans | 把研究目标转成可检验假设、可操作变量、对照、设备材料、排期预算、参数区间与风险预案，并对候选实验方案做规则校验与自动修订。用于生成、比较或迭代实验方案，核对预算、机时、库存、设备量程与有限参数域，输出带变更记录、证据… |

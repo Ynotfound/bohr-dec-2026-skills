@@ -93,14 +93,17 @@ def cmd_verify(args):
 
 def cmd_add(args):
     case = core.load_case(args.case)
-    try:
-        existing = json.loads(Path(args.result).read_text('utf8'))
-    except OSError:
-        print(json.dumps({'ok': False, 'error': 'cannot read existing result.json'}, ensure_ascii=False))
-        return 2
-    except json.JSONDecodeError as e:
-        print(json.dumps({'ok': False, 'error': 'result is not valid JSON at line %d column %d: %s' % (e.lineno, e.colno, e.msg)}, ensure_ascii=False))
-        return 2
+    existing = None
+    rp = Path(args.result)
+    if rp.is_file():
+        try:
+            existing = json.loads(rp.read_text('utf8'))
+        except OSError:
+            print(json.dumps({'ok': False, 'error': 'cannot read existing result.json'}, ensure_ascii=False))
+            return 2
+        except json.JSONDecodeError as e:
+            print(json.dumps({'ok': False, 'error': 'result is not valid JSON at line %d column %d: %s' % (e.lineno, e.colno, e.msg)}, ensure_ascii=False))
+            return 2
     try:
         raw = json.loads(Path(args.added).read_text('utf8'))
     except OSError:
@@ -117,7 +120,13 @@ def cmd_add(args):
     if not isinstance(extra_unc, list):
         print(json.dumps({'ok': False, 'error': 'uncertainties must be a list of {item, reason}'}, ensure_ascii=False))
         return 2
-    merged, errors = rules.add_findings(case, existing, added, extra_unc)
+    extra_fields = None
+    if isinstance(raw, dict):
+        extra_fields = raw.get('extra_fields', raw.get('contract_fields'))
+    if extra_fields is not None and not isinstance(extra_fields, dict):
+        print(json.dumps({'ok': False, 'error': 'extra_fields must be an object mapping field names to values'}, ensure_ascii=False))
+        return 2
+    merged, errors = rules.add_findings(case, existing, added, extra_unc, extra_fields)
     if errors:
         print(json.dumps({'ok': False, 'errors': errors}, ensure_ascii=False, indent=2))
         return 2
@@ -139,6 +148,7 @@ def cmd_add(args):
     print(json.dumps({'ok': report['ok'], 'case_id': merged['case_id'], 'status': merged['status'],
                       'findings': len(merged['findings']),
                       'agent_findings': merged['verification'].get('agent_findings', 0),
+                      'agent_reviewed': merged['verification'].get('agent_reviewed', True),
                       'verify_ok': report['ok']}, ensure_ascii=False))
     return 0 if report['ok'] else 1
 
@@ -166,7 +176,7 @@ def build_parser():
     c.add_argument('result')
     c.add_argument('--report', default=None)
     c.set_defaults(func=cmd_verify)
-    e = sub.add_parser('add', help='merge agent-authored findings (verbatim quotes) into result.json')
+    e = sub.add_parser('add', help='merge agent-authored findings (verbatim or whitespace-normalized quotes); a missing result falls back to the recomputed baseline')
     e.add_argument('case')
     e.add_argument('result')
     e.add_argument('added')

@@ -31,9 +31,21 @@ SUBJ_RE = re.compile(
     r'(?<![\d.,])((?:\d{1,3}(?:,\d{3})+|\d+))\s+(?:human\s+|healthy\s+|adult\s+)?(?:adults|participants|patients|subjects|samples|'
     r'individuals|students|mice|rats|volunteers)\b', re.I)
 SUBGROUP_AFTER = re.compile(
-    r'^\s*(?:per\s+(?:group|arm|site|cent(?:er|re))|each\b|respectively\b|of\s+whom\b|in\s+(?:each|the|a)\b[\w-]*\s*(?:group|arm)\b|'
-    r'were\s+analy[sz]ed|completed\b|subgroup\b)', re.I)
-SUBGROUP_BEFORE = re.compile(r'\b(?:each|per|only|among|subgroup\s+of)\s+$', re.I)
+    r'^\s*(?:per\s+(?:group|arm|site|cent(?:er|re))|each\b|respectively\b|of\s+whom\b|'
+    r'(?:in|from|across)\s+(?:each|the|a|two|three|four)\b[\w\s-]{0,20}?\b(?:group|arm|cohort|site)\b|'
+    r'(?:in|from|within)\s+(?:the\s+)?(?:treatment|control|intervention|placebo|sham|experimental|comparison|reference)\s+'
+    r'(?:group|arm|condition)\b|'
+    r'were\s+(?:analy[sz]ed|randomized|assigned|allocated|enrolled)|completed\b|subgroup\b)', re.I)
+SUBGROUP_BEFORE = re.compile(
+    r'\b(?:each|per|only|among|subgroup\s+of)(?:\s+(?:group|arm|condition))?\s*(?:of\s+)?(?:\(\s*)?$|'
+    r'\b(?:treatment|control|intervention|placebo|sham|experimental|comparison|reference|usual[-\s]care)\s+'
+    r'(?:group|arm|condition)?\s*(?:of\s+)?(?:\(\s*)?$|'
+    r'\b(?:in|within|across|of)\s+(?:the\s+)?(?:treatment|control|intervention|placebo|sham|experimental|comparison|reference)\s+'
+    r'(?:group|arm|condition)\s*(?:of\s+)?(?:\(\s*)?$', re.I)
+COHORT_CTX = re.compile(
+    r'\b(?:total|sample|participants?|patients?|subjects?|adults?|students?|individuals?|volunteers?|'
+    r'enrolled|recruited|included|surveyed|cohort|trial|population)\b|共|名|例|位|受试者|参与者|患者', re.I)
+MIN_COHORT_N = 20
 DIR_WORDS = {
     'increase': re.compile(
         r'\b(?:increase[sd]?|increasing|higher|rise[sn]?|rose|elevat(?:e|ed|es|ion)|'
@@ -95,6 +107,25 @@ def _ref_matches(ref, ids, quote):
     return False
 
 
+ASSOC_RE = re.compile(
+    r'\b(?:associat(?:e|es|ed|ion)|correlat(?:e|es|ed|ion)|relationship|linked\s+to|related\s+to|'
+    r'predict(?:s|ed|or|ors|ive)?|risk\s+factor)\b|相关|关联|关系', re.I)
+CAUSAL_SKIP = ('due to', 'because of')
+MODAL_CAUSE = re.compile(
+    r'\b(?:may|might|could|possibly|potentially|likely|probably)\s+(?:\w+\s+){0,2}'
+    r'(?:cause[sd]?|lead\s+to|led\s+to|drive[sd]?|result\s+in|resulted\s+in|contribute\s+to|affect|impact|influence)\b'
+    r'|\b(?:suggest(?:s|ed)?|appear(?:s|ed)?\s+to|seem(?:s|ed)?\s+to|likely\s+to|propose[sd]?)\b[^.;]{0,90}?'
+    r'\b(?:cause[sd]?|lead\s+to|led\s+to|drive[sd]?|result\s+in|resulted\s+in|contribute\s+to)\b'
+    r'|(?:可能|或许|也许|提示|推测)[^。；]{0,15}(?:导致|引起|造成|促使|归因于)',
+    re.I)
+SELF_RE = re.compile(
+    r'\b(?:we|our|us|this\s+(?:study|paper|work|article|analysis|trial|cohort))\b|我们|本研究|本文', re.I)
+
+
+def _causal_hedged(q):
+    return bool(MODAL_CAUSE.search(q))
+
+
 def rule_r1(parsed, design, design_cues):
     out = []
     for c in parsed['claims']:
@@ -104,10 +135,14 @@ def rule_r1(parsed, design, design_cues):
         st = c['strength']
         if st not in ('certain', 'causal'):
             continue
+        if role in ('introduction', 'body') and not SELF_RE.search(q):
+            continue
         cert_cues = core.strength_cues(q, 'certain')
-        caus_cues = core.strength_cues(q, 'causal')
+        caus_cues = [x for x in core.strength_cues(q, 'causal') if x not in CAUSAL_SKIP]
+        if st == 'causal' and not caus_cues:
+            continue
         abs_hit = ABS_CUE.search(q)
-        if st == 'causal' and not cert_cues and core.STRENGTH['hedged'].search(q):
+        if _causal_hedged(q):
             continue
         if design == 'experimental':
             if st != 'certain' or not abs_hit:
@@ -115,6 +150,8 @@ def rule_r1(parsed, design, design_cues):
             sev, dse = 'major', '实验设计支持因果推断，但使用绝对化表述 %s' % abs_hit.group(0)
         elif design == 'correlational':
             if role == 'discussion' and not (cert_cues and abs_hit):
+                continue
+            if not caus_cues and not abs_hit and ASSOC_RE.search(q):
                 continue
             sev = 'critical' if role in ('abstract', 'conclusion') else 'major'
             kind = '确定性' if st == 'certain' else '因果性'
@@ -128,7 +165,7 @@ def rule_r1(parsed, design, design_cues):
             if st == 'certain' and abs_hit:
                 sev, dse = 'major', '未识别到实验设计，但使用绝对化表述 %s' % abs_hit.group(0)
             else:
-                sev, dse = 'needs_review', 'Methods 设计无法确认，需人工核对强表述是否有实验支撑'
+                continue
         cues = sorted(set(cert_cues + caus_cues)) or [c['strength_cue']]
         basis = '%s；触发词：%s；证据句：%s' % (dse, '、'.join(cues), q[:110])
         if cert_cues or st == 'certain':
@@ -141,6 +178,14 @@ def rule_r1(parsed, design, design_cues):
                    '修改后复核 %s 与 Methods 设计描述是否一致。') % ('/'.join(cues[:3]), role)
         out.append(finding('R1', 'evidence_gap', '证据不足', sev, dse, s, basis, sug))
     return out
+
+BIBLIO_RE = re.compile(
+    r'\b(?:19|20)\d{2}\b|\bdoi\b|10\.\d{4}/|[\u201c\u201d]|\bet\s+al\b|\b[A-Z][a-z]{2,}[A-Z]{1,3}\b')
+
+
+def _biblio_only(ref):
+    txt = ref.get('text') or ''
+    return len(txt) < 450 and bool(BIBLIO_RE.search(txt))
 
 
 def rule_r2(parsed, refs):
@@ -171,22 +216,33 @@ def rule_r2(parsed, refs):
             rterms |= core.content_terms(r['text'])
         overlap = sorted(cterms & rterms)
         ratio = (len(overlap) / len(cterms)) if cterms else 1.0
-        if cterms and len(overlap) < 2 and ratio < 0.25:
-            basis = '引用 %s 的提供文本与转述句共享实词过少（重叠：%s；转述关键词：%s）。' % (
-                cite_txt, ', '.join(overlap) or '无', ', '.join(sorted(cterms))[:120])
-            sug = ('核对 %s 原文：若文献未报告“%s”，删除该引用或把转述改写为文献实际报告的结论；'
-                   '若文献确有报告，请在引用文本中补齐对应证据句后再复核。') % (cite_txt, q[:70])
+        if not (cterms and len(overlap) < 2 and ratio < 0.25):
+            continue
+        basis = '引用 %s 的提供文本与转述句共享实词过少（重叠：%s；转述关键词：%s）。' % (
+            cite_txt, ', '.join(overlap) or '无', ', '.join(sorted(cterms))[:120])
+        sug = ('核对 %s 原文：若文献未报告“%s”，删除该引用或把转述改写为文献实际报告的结论；'
+               '若文献确有报告，请在引用文本中补齐对应证据句后再复核。') % (cite_txt, q[:70])
+        if all(_biblio_only(r) for r in matched):
             if not overlap:
-                out.append(finding('R2', 'citation', '证据不足', 'major',
-                                   '转述强结论与所给引用文本没有共同实词，引用文本未报告该转述的核心对象', s, basis, sug))
+                out.append(finding('R2', 'citation', '证据不足', 'needs_review',
+                                   '仅提供引用题录信息（作者/标题/期刊），无法据标题确证是否支持该转述，需核对文献摘要或原文',
+                                   s, basis, sug))
             else:
                 out.append(finding('R2', 'citation', '证据不足', 'needs_review',
-                                   '转述与所给引用文本仅有少量共同实词（%s），词面无法确证支持关系，需人工核对原文' % ', '.join(overlap), s, basis, sug))
+                                   '转述与所给引用题录仅有少量共同实词（%s），题录无法确证支持关系，需人工核对原文' % ', '.join(overlap),
+                                   s, basis, sug))
+        elif not overlap:
+            out.append(finding('R2', 'citation', '证据不足', 'major',
+                               '转述强结论与所给引用文本没有共同实词，引用文本未报告该转述的核心对象', s, basis, sug))
+        else:
+            out.append(finding('R2', 'citation', '证据不足', 'needs_review',
+                               '转述与所给引用文本仅有少量共同实词（%s），词面无法确证支持关系，需人工核对原文' % ', '.join(overlap), s, basis, sug))
     return out
 
-
-def rule_r3(parsed, coverage_terms):
+def rule_r3(parsed, coverage_terms, roles):
     out = []
+    if 'methods' not in roles and 'results' not in roles:
+        return out
     for s in parsed['sentences']:
         if s['section'] not in ('abstract', 'introduction') or s.get('guard'):
             continue
@@ -241,17 +297,18 @@ def _is_subgroup_span(q, start, end):
     return bool(SUBGROUP_AFTER.match(after) or SUBGROUP_BEFORE.search(before))
 
 
-def _sample_vals_in(q):
+def _cohort_vals_in(q):
     vals = []
-    for m in core.extract_sample_sizes(q):
-        if not _is_subgroup_span(q, m['start'], m['end']):
-            vals.append(m['n'])
     for m in SUBJ_RE.finditer(q):
         if _is_subgroup_span(q, m.start(), m.end()):
             continue
         digits = m.group(1).replace(',', '')
-        if digits.isdigit():
+        if digits.isdigit() and int(digits) >= MIN_COHORT_N:
             vals.append(int(digits))
+    if COHORT_CTX.search(q):
+        for m in core.extract_sample_sizes(q):
+            if m['n'] >= MIN_COHORT_N and not _is_subgroup_span(q, m['start'], m['end']):
+                vals.append(m['n'])
     return vals
 
 
@@ -260,35 +317,52 @@ def rule_r4(parsed):
     role_vals = {}
     role_sents = {}
     for s in parsed['sentences']:
-        if s['section'] not in ('abstract', 'methods', 'results', 'conclusion') or s.get('guard'):
+        role = s['section']
+        if role not in ('abstract', 'methods', 'results', 'conclusion'):
             continue
-        for v in _sample_vals_in(s['quote']):
-            role_vals.setdefault(s['section'], set()).add(v)
-            role_sents.setdefault(s['section'], []).append((v, s))
+        g = s.get('guard')
+        if g in ('hypothesis', 'counterfactual', 'limitation') or (g == 'control' and role == 'methods'):
+            continue
+        for v in _cohort_vals_in(s['quote']):
+            role_vals.setdefault(role, set()).add(v)
+            role_sents.setdefault(role, []).append((v, s))
     all_vals = set()
     for v in role_vals.values():
         all_vals |= v
     if len(all_vals) <= 1 or len([r for r in role_vals if role_vals[r]]) < 2:
         return out, all_vals
     summary = '; '.join('%s=%s' % (r, ','.join(str(x) for x in sorted(role_vals[r]))) for r in sorted(role_vals))
-    method_vals = role_vals.get('methods', set())
     anchor = None
-    for role in ('abstract', 'conclusion', 'results'):
-        for v, s in role_sents.get(role, []):
-            if v not in method_vals:
-                anchor = s
+    if 'methods' in role_vals:
+        method_vals = role_vals['methods']
+        for role in ('abstract', 'conclusion', 'results'):
+            for v, s in role_sents.get(role, []):
+                if v not in method_vals:
+                    anchor = s
+                    break
+            if anchor is not None:
                 break
-        if anchor is not None:
-            break
+    else:
+        abs_vals = role_vals.get('abstract', set())
+        out_vals = role_vals.get('results', set()) | role_vals.get('conclusion', set())
+        for role in ('abstract', 'results', 'conclusion'):
+            other = out_vals if role == 'abstract' else abs_vals
+            if not other:
+                continue
+            for v, s in role_sents.get(role, []):
+                if v not in other:
+                    anchor = s
+                    break
+            if anchor is not None:
+                break
     if anchor is None:
         return out, all_vals
-    basis = '同一研究样本量在不同章节取值不一致：%s；涉及原句：%s' % (summary, anchor['quote'][:100])
+    basis = '同一研究样本量（整群口径）在不同章节取值不一致：%s；涉及原句：%s' % (summary, anchor['quote'][:100])
     sug = ('统一样本量口径（当前 %s）：以 Methods 实际纳入/分析人数为准，在 Abstract、Results 与 Conclusion 使用同一数字，并说明排除、缺失或分组人数；'
            '修改后复核摘要、方法与结果中所有 N/n 表述一致。') % summary
     out.append(finding('R4', 'consistency', '口径不一致', 'critical',
                        '样本量在不同章节字面冲突，影响可复现性与结果解释', anchor, basis, sug))
     return out, all_vals
-
 
 def rule_r5(parsed):
     out = []
@@ -316,7 +390,11 @@ def rule_r5(parsed):
                 continue
             tb = core.content_terms(qb) - TOPIC_STOP
             shared = sorted(ta & tb)
-            if len(shared) >= 2 and (best is None or len(shared) > len(best[2])):
+            if len(shared) < 2:
+                continue
+            if len(shared) / max(1, len(ta)) < 0.5 or len(shared) / max(1, len(tb)) < 0.5:
+                continue
+            if best is None or len(shared) > len(best[2]):
                 best = (b, db, shared, qb)
         if best is None:
             continue
@@ -380,6 +458,8 @@ def rule_r8(parsed):
         if s.get('guard') or s['section'] not in ('abstract', 'results', 'discussion', 'conclusion'):
             continue
         q = s['quote']
+        if re.search(r'\b(?:Fig(?:ure)?s?\.?|Tables?)\s*S?\d|图\s*\d|表\s*\d', q):
+            continue
         if not SIGNIFICANT.search(q) or STATS_CUE.search(q):
             continue
         missing = []
@@ -455,12 +535,15 @@ def run_rules(parsed, case):
     results_text = _role_text(parsed, ('results',))
     design, design_cues = core.detect_design(methods_text)
     coverage_terms = core.content_terms(_role_text(parsed, ('methods', 'results')))
-    has_control = bool(re.search(r'control\s+group|placebo|baseline|对照组|空白对照', methods_text + ' ' + results_text, re.I))
+    has_control = bool(re.search(
+        r'\b(?:control|vehicle|sham|untreated|naive)[-\s](?:group|groups|mice|rats|animals|treated|condition|arm|samples?|cells?)\b'
+        r'|\b(?:placebo|baseline|negative\s+control|positive\s+control|reference\s+group|comparison\s+group)\b'
+        r'|对照组|空白对照|基线', methods_text + ' ' + results_text, re.I))
     has_limitations = any(sec['role'] == 'limitations' for sec in parsed['sections']) or any(g['guard'] == 'limitation' for g in parsed['guards'])
     findings = []
     findings += rule_r1(parsed, design, design_cues)
     findings += rule_r2(parsed, case.get('references') or [])
-    findings += rule_r3(parsed, coverage_terms)
+    findings += rule_r3(parsed, coverage_terms, [sec['role'] for sec in parsed['sections']])
     r4, sample_vals = rule_r4(parsed)
     findings += r4
     findings += rule_r5(parsed)
@@ -611,7 +694,7 @@ def _derive_status(findings, unchecked, uncertainties):
     return 'pass'
 
 
-def build_checklist(findings, roles, has_refs, unchecked):
+def build_checklist(findings, roles, has_refs, unchecked, agent_reviewed=False):
     def fstat(fs):
         if any(f.get('severity') != 'needs_review' for f in fs):
             return 'issues'
@@ -629,9 +712,13 @@ def build_checklist(findings, roles, has_refs, unchecked):
             note = '每条 finding 均带 severity_basis 与落到具体句子的 suggestion，禁止泛化短语'
         elif facet == 'agent_review':
             fs = [f for f in findings if f.get('rule') not in DET_RULES and not f.get('facet')]
-            st = fstat(fs) or 'checked'
             count = len(fs)
-            note = '脚本无法判定的稿件特定问题由 Agent 读全文复核后经 add 命令合并，引文逐字校验'
+            if agent_reviewed:
+                st = fstat(fs) or 'checked'
+                note = 'Agent 复核已运行：脚本无法判定的稿件特定发现经 add 命令合并，引文逐字校验'
+            else:
+                st = 'not_checked'
+                note = '尚未运行 add 复核；当前仅为确定性规则基线，agent_review 需由 Agent 读全文后补充并经 add 合并'
         else:
             fs = [f for f in findings if f.get('rule') in rules or f.get('facet') == facet]
             st = fstat(fs)
@@ -726,7 +813,8 @@ def review_case(case):
         'verification': {'quotes_verified': quotes_ok, 'findings_count': len(findings),
                          'deterministic_findings': len(findings), 'agent_findings': 0,
                          'checked_rules': meta['checked_rules'], 'deterministic': True,
-                         'design': meta['design'], 'has_limitations': meta['has_limitations']},
+                         'design': meta['design'], 'has_limitations': meta['has_limitations'],
+                         'agent_reviewed': False},
         'contract_fields': {},
     }
     result['checklist'] = build_checklist(findings, roles, bool(refs), unchecked)
@@ -759,7 +847,52 @@ def review_case(case):
     return result
 
 
+_CHAR_MAP = {'\u2018': "'", '\u2019': "'", '\u201a': "'", '\u201b': "'", '\u201c': '"', '\u201d': '"',
+             '\u2010': '-', '\u2011': '-', '\u2012': '-', '\u2013': '-', '\u2014': '-', '\u2015': '-',
+             '\u2212': '-', '\ufb01': 'fi', '\ufb02': 'fl', '\ufeff': '', '\u200b': '', '\u2009': ' ',
+             '\u202f': ' ', '\u00a0': ' ', '\u00ad': ''}
+
+
+def _norm_stream(text, with_index=False):
+    out = []
+    idx = []
+    prev_space = False
+    for i, ch in enumerate(text):
+        mapped = _CHAR_MAP.get(ch, ch)
+        for mc in mapped:
+            if mc.isspace():
+                if not prev_space:
+                    out.append(' ')
+                    idx.append(i)
+                prev_space = True
+            else:
+                out.append(mc)
+                idx.append(i)
+                prev_space = False
+    if with_index:
+        return ''.join(out), idx
+    return ''.join(out)
+
+
+def _norm_quote(quote):
+    return _norm_stream(quote or '').strip()
+
+
+def _pick_section_offset(parsed, offsets, hint_section):
+    if len(offsets) > 1 and hint_section:
+        for pos in offsets:
+            for sec in parsed['sections']:
+                if sec['role'] == hint_section and sec['start'] <= pos < sec['end']:
+                    return pos
+    return offsets[0]
+
+
 def _locate_quote(text, quote, hint_section, parsed):
+    """Locate quote in text; exact match first, then whitespace/unicode-normalized match.
+
+    Returns (start, end, original_slice) or None; the returned slice always
+    satisfies text[start:end] == original_slice.
+    """
     offsets = []
     start = 0
     while True:
@@ -768,14 +901,27 @@ def _locate_quote(text, quote, hint_section, parsed):
             break
         offsets.append(pos)
         start = pos + 1
+    if offsets:
+        pos = _pick_section_offset(parsed, offsets, hint_section)
+        return pos, pos + len(quote), quote
+    nq = _norm_quote(quote)
+    if len(nq) < 3:
+        return None
+    norm_text, idx = _norm_stream(text, True)
+    offsets = []
+    start = 0
+    while True:
+        pos = norm_text.find(nq, start)
+        if pos < 0:
+            break
+        offsets.append(pos)
+        start = pos + 1
     if not offsets:
         return None
-    if len(offsets) > 1 and hint_section:
-        for pos in offsets:
-            for sec in parsed['sections']:
-                if sec['role'] == hint_section and sec['start'] <= pos < sec['end']:
-                    return pos
-    return offsets[0]
+    npos = _pick_section_offset(parsed, offsets, hint_section)
+    s0 = idx[npos]
+    e0 = idx[npos + len(nq) - 1] + 1
+    return s0, e0, text[s0:e0]
 
 
 def _loc_for_offset(parsed, start, end):
@@ -801,9 +947,10 @@ def normalize_manual_item(item, idx, text, parsed, label='added'):
     if not isinstance(quote, str) or len(quote.strip()) < 3:
         return None, ['%s[%d]: missing verbatim quote' % (label, idx)]
     quote = quote.strip()
-    pos = _locate_quote(text, quote, item.get('section'), parsed)
-    if pos is None:
-        return None, ['%s[%d]: quote does not appear verbatim in manuscript: %s' % (label, idx, quote[:60])]
+    loc = _locate_quote(text, quote, item.get('section'), parsed)
+    if loc is None:
+        return None, ['%s[%d]: quote does not appear verbatim in manuscript (whitespace/unicode-normalized match also failed): %s' % (label, idx, quote[:60])]
+    pos, end, quote = loc
     errs = []
     sev = item.get('severity')
     if sev not in core.VALID_SEVERITIES:
@@ -827,7 +974,7 @@ def normalize_manual_item(item, idx, text, parsed, label='added'):
         return None, errs
     f = {'id': None, 'rule': rule, 'type': typ, 'category': cat, 'severity': sev,
          'severity_basis': str(item.get('severity_basis') or MANUAL_BASIS[sev]).strip(),
-         'location': _loc_for_offset(parsed, pos, pos + len(quote)), 'quote': quote,
+         'location': _loc_for_offset(parsed, pos, end), 'quote': quote,
          'basis': basis, 'suggestion': suggestion,
          'review_status': str(item.get('review_status') or ('needs_review' if sev == 'needs_review' else 'agent_confirmed'))}
     if item.get('facet'):
@@ -835,7 +982,7 @@ def normalize_manual_item(item, idx, text, parsed, label='added'):
     return f, []
 
 
-def finalize_result(case, result, findings, parsed):
+def finalize_result(case, result, findings, parsed, extra_fields=None):
     """Recompute ids, summary, evidence, needs_review, status, checklist and contract fields."""
     for i, f in enumerate(findings, 1):
         f['id'] = 'F%02d' % i
@@ -875,7 +1022,8 @@ def finalize_result(case, result, findings, parsed):
                     text[f['location']['char_start']:f['location']['char_end']] == f['quote'] for f in findings)
     result['status'] = _derive_status(findings, result.get('unchecked') or [], result.get('uncertainties') or [])
     roles = [x['role'] for x in parsed['sections']]
-    result['checklist'] = build_checklist(findings, roles, bool(refs), result.get('unchecked') or [])
+    result['checklist'] = build_checklist(findings, roles, bool(refs), result.get('unchecked') or [],
+                                         bool((result.get('verification') or {}).get('agent_reviewed')))
     ver = result.get('verification') or {}
     det_n = sum(1 for f in findings if f.get('rule') in DET_RULES)
     ver['quotes_verified'] = quotes_ok
@@ -907,16 +1055,40 @@ def finalize_result(case, result, findings, parsed):
         cf_new[field] = value
         if field not in result:
             result[field] = value
+    if isinstance(extra_fields, dict):
+        for k, v in extra_fields.items():
+            key = str(k).strip()
+            if not key or key in result or key in cf_new:
+                continue
+            if v is None:
+                result.setdefault('uncertainties', []).append({
+                    'item': 'contract_field:' + key,
+                    'reason': 'agent marked this field as not determinable from input',
+                    'needs': 'fill manually without fabricating data'})
+                result.setdefault('needs_review', []).append({
+                    'finding_id': None, 'rule': 'CONTRACT', 'item': key,
+                    'reason': 'agent marked this field as not determinable from input',
+                    'needed_action': 'fill manually without fabricating data'})
+                s['needs_review'] = len(result['needs_review'])
+                result['status'] = _derive_status(findings, result.get('unchecked') or [], result.get('uncertainties') or [])
+            result[key] = v
+            cf_new[key] = v
     result['contract_fields'] = cf_new
     return result
 
 
-def add_findings(case, existing, added, extra_uncertainties=None):
-    """Merge agent-authored findings (verbatim quotes) with the deterministic baseline."""
+def add_findings(case, existing, added, extra_uncertainties=None, extra_fields=None):
+    """Merge agent-authored findings (verbatim quotes) with the deterministic baseline.
+
+    existing may be None (baseline is recomputed from the case). Quotes are
+    matched verbatim first, then by whitespace/unicode-normalized text; the
+    stored quote is always the exact manuscript slice.
+    """
     if not case.get('ok'):
         return None, ['input case is not readable: %s' % (case.get('error') or 'unknown')]
     parsed = core.analyze_text(case['text'])
     base = review_case(case)
+    base['verification']['agent_reviewed'] = True
     text = case['text']
     manual = []
     errors = []
@@ -949,10 +1121,12 @@ def add_findings(case, existing, added, extra_uncertainties=None):
         base['uncertainties'].append(entry)
         base['needs_review'].append({'finding_id': None, 'rule': 'INPUT', 'item': entry['item'],
                                      'reason': entry['reason'], 'needed_action': entry.get('needs', 'confirm with task.md')})
+    if extra_fields is not None and not isinstance(extra_fields, dict):
+        errors.append('extra_fields must be an object mapping contract field names to values')
     if errors:
         return None, errors
     manual.sort(key=lambda f: (f['location']['char_start'], f['rule'], f['quote']))
-    return finalize_result(case, base, base['findings'] + manual, parsed), []
+    return finalize_result(case, base, base['findings'] + manual, parsed, extra_fields), []
 
 
 def verify_result(case, result):

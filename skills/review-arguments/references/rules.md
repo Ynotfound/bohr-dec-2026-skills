@@ -2,52 +2,57 @@
 
 本表是 `scripts/ra_core.py`、`scripts/ra_rules.py` 与 Agent 复核层的实现依据。脚本规则是确定性的文本启发式：先定位再判定，每条问题必须绑定原文句子摘录；无法从文本确认的条目不报“事实错误”，改列 `needs_review`。Agent 复核层（`add` 命令）补充脚本无法判断、需要通读全文与 `task.md` 才能发现的论证问题，规则码不使用 R1–R10。
 
-## 1. 章节角色
+## 1. 章节角色与切分
 
 | 角色 | 识别标题（大小写不敏感，中英文） | 用途 |
 | --- | --- | --- |
 | abstract | abstract, summary, 摘要 | 主张与数字对照 |
-| introduction | introduction, background, 引言, 引言与背景 | 承诺与目标 |
-| methods | methods, materials and methods, methodology, experimental, 方法, 材料与方法 | 设计与统计口径 |
-| results | results, findings, 结果 | 证据与交付 |
-| discussion | discussion, 讨论 | 推理、比较、机制 |
-| conclusion | conclusion, conclusions, 结论 | 最终结论强度 |
+| introduction | introduction, background, 引言, 背景 | 承诺与目标 |
+| methods | methods, materials and methods, methods and materials, methodology, experimental, experimental procedures, study design, 方法, 材料与方法 | 设计与统计口径 |
+| results | results, findings, 实验结果, 结果 | 证据与交付 |
+| discussion | discussion, general discussion, 讨论 | 推理、比较、机制 |
+| conclusion | conclusion, conclusions, concluding remarks, 结论 | 最终结论强度 |
 | limitations | limitations, limitation, 局限 | 保护与披露 |
+| backmatter | author contributions, conflicts/competing interests, funding, acknowledg*, supporting/supplementary information, data availability, references, ethics, orcid, abbreviations, keywords, highlights, publisher's note, 致谢/参考文献/利益冲突/作者贡献/基金/补充材料 | 后置部分，不参与主张、保护句与规则判定 |
 
-未识别标题时整篇归为 `body`；缺失章节记入 `unchecked`，不视为作者错误。
+- 标题识别：Markdown `#` 标题（任意级别）与编号标题（`1.`、`2.1`、`2.1.1` 等，要求标题首字母大写或中文、词数 ≤8、不含逗号/分号、不以句末标点结尾），以及短的角色标题行（≤4 词或加冒号/全大写）。无标题的纯文本整篇归为 `body`。
+- 子标题继承：未识别的子标题（级别更深）继承上级章节角色，避免把 Methods/Results 的子标题误当 `body` 或新章节；识别到后置部分标题后其后内容均为 `backmatter`，`analyze_text` 跳过该部分。
+- 结构式摘要：摘要内的短小标题（Background/Methods/Results/Conclusions 等）在检测到后续另有 Introduction 时保持 `abstract` 角色，直到 Conclusions/Conclusions-like 结束；随后的 Introduction 恢复 `introduction`。
+- 缺失章节（abstract/methods/results）记入 `unchecked`，不视为作者错误；无 methods/results 时相关规则按第 3 节降级或跳过。
 
 ## 2. 句子分类与保护（降低误报）
 
 先判定保护类别，保护句不进入 R1/R4/R5/R6 缺陷规则，只记录在 `guards[]`：
 
-- `hypothesis`：`we hypothesize`, `we hypothesised`, `assuming`, `we assume`, `假定`, `假设`, `若`, `if` 开头的条件句。
-- `counterfactual`：`would`, `could have`, `had we`, `反事实`, `若能`。
-- `control`：`control group`, `negative control`, `placebo`, `对照组`, `空白对照`。
-- `cited_claim`：句中出现引用标记（`[12]`、`(Smith et al., 2020)`、`作者等`）且主语为他人/`it has been reported`、`has been shown`、`reported that`；只进入引用支持检查（R2），不当作作者主张。
-- `limitation`：位于 limitations 章节或含 `limitation`, `caveat`, `局限` 的句子，视为作者已披露，不再报“未说明局限”。
+- `hypothesis`：`we hypothesize`, `we hypothesised`, `hypothesis was`, `assuming`, `we assume`, `we speculate`, `假定`, `假设`, `猜想`。
+- `counterfactual`：`would have`, `could have`, `had we`, `if ... were/had/would`, `反事实`, `若能`, `本应`, `假如`。
+- `control`：`control group`, `negative/positive control`, `placebo`, `sham control`, `untreated control`, `对照组`, `空白对照`, `阴性对照`（R4 还跳过 methods 中的 control 保护句）。
+- `cited_claim`：同时出现引用标记与转述动词/短语。引用标记如 `[12]`、`[1,3-5]`、`(Smith et al., 2020)`、`Smith et al. (2020)`；转述短语如 `reported/shown/demonstrated/suggested/found/... that`、`has been shown`、`previous/prior/earlier/recent/other studies|work|reports`、`an earlier study`、`others have`、`studies have shown`、`已有研究/先前研究/既往研究/研究者发现/据报道`。只有此类句子进入 R2 引用支持检查，不当作作者主张。
+- `attributed`：无显式引用标记但明显在转述他人的句子，如 `it has been reported that...`、`it is widely believed that...`、`Previous studies have shown/found...`、`An earlier study found...`、`others have shown...`、`meta-analysis revealed...`、`was reported to...`、`研究表明/据报道`。只保护其不被 R1/R6/R7 误判，不触发 R2。
+- `limitation`：位于 limitations 章节或含 `limitation`, `caveat`, `our study cannot`, `cannot rule out`, `future work should`, `局限`, `不足`, `尚不能`, `无法排除` 的句子，视为作者已披露，不再报“未说明局限”。
 
 ## 3. 规则表
 
-| 规则 | type | category | 触发条件 | 默认严重度 |
-| --- | --- | --- | --- | --- |
-| R1 design_overreach | evidence_gap | 证据不足 | 作者主张含因果/必然/确定词（`prove`, `demonstrate`, `causes`, `confirms`, `always`, `never`, `guarantees`, `证明`, `导致`, `必然`），但方法章节显示为观察/横断面/问卷/相关性设计，或无实验/干预证据。带因果限定（`may`, `might`, `could`, `suggest`, `associated`, `可能`）的句子不报 | critical 若位于摘要/结论且含主结论；否则 major |
-| R2 citation_support | citation | 证据不足 | cited_claim 声称强结论；若提供引用文本且与转述句实词零重叠则报 major；存在重叠但明显不足（<2 个实词且覆盖率 <0.25）报 needs_review（人工复核引用是否支持）；无引用文本则 `needs_review` | major / needs_review |
-| R3 promise_not_delivered | consistency | 论证断裂 | 引言/摘要的目标句（`we aim`, `we investigate`, `this study examines`, `本文旨在`, `研究`）按 and/和/、分句后，关键词在 Methods/Results 覆盖率 < 0.75 且分句至少 2 个实词；覆盖率 <0.5 报 major，0.5–0.75 报 needs_review（可能为同义改写） | major / needs_review |
-| R4 cross_number_mismatch | consistency | 统计/事实口径 | 摘要、方法、结果、结论中同一指标（如 N、样本量、主要数值）字面不同；数字仅在摘要出现而正文完全未出现。千分位数字（`1,234`）按整数识别；方法中声明的分组/各臂/各站点样本量（如 `60 per group`、`each arm`）不被当作与总数的冲突；仅比较非方法角色（摘要/结果/结论）与方法口径不一致时报警，且方法中出现的数值不视为冲突 | critical 若涉及主结论方向或样本量；否则 major |
-| R5 direction_mismatch | consistency | 推理/事实 | 摘要或结论的方向词（increase/decrease/higher/lower/上升/下降）与结果章节报告的方向相反，且涉及同一术语 | critical |
-| R6 causal_language_in_correlational_discussion | reasoning | 推理跳跃 | 讨论/结论用因果表述描述只能说明相关性的设计（且句中未含因果限定 `associated`, `correlated`, `可能`, `may`, `suggest`） | major |
-| R7 unsupported_comparative | reasoning | 推理跳跃 | 比较级（`better`, `superior`, `outperform`, `more effective`, `higher than`, `优于`, `显著高于` 等）没有出现对照/基线词，也不在方法描述对照。单独出现的 `higher/lower/greater`（如 `higher levels of stress`）或带 `than` 的普通比较不单独触发 | minor |
-| R8 stats_reporting | norm | 规范/统计报告 | 宣称 `significant`/`显著` 的句子缺少检验量、p 值、效应量或区间（大小写不敏感的 `p <`, `p =`, `CI`, `d =`, `η²`, `置信区间`）；纯布尔合规检查，不重算 | minor |
-| R9 limitation_missing | norm | 规范 | 存在因果或强主张但全文无 limitations 章节/披露句；仅作建议性意见 | minor |
-| R10 numeric_abstract_only | consistency | 证据不足 | 摘要中的定量结果在结果章节找不到同一数字或同量级表达；需人工确认是否改写（`needs_review` 优先） | needs_review |
+| 规则 | type / category | 触发条件 | 默认严重度 |
+| --- | --- | --- | --- |
+| R1 design_overreach | evidence_gap / 证据不足 | 作者主张含确定性/因果性表述（`prove`, `demonstrate`, `confirm`, `guarantee`, `always`, `never`, `establish`, `证明`, `证实`, `必然`；`cause`, `lead to`, `drive`, `result in`, `attributable to`, `导致`, `引起`, `造成` 等，`due to`/`because of` 不计因果触发）且与设计不匹配。先跳过：非 certain/causal 强度；introduction/body 中无“we/our/this study/本研究/本文”等自指的主张；局部限定（`may/might/could/possibly/likely` 后 0–2 词接因果动词、`suggest/appear to/likely to` 同句接因果动词、中文“可能/或许/提示/推测”15 字内接“导致/引起/造成”）；关联句（无因果触发、无绝对化词且含 `associated/correlated/relationship/related to/risk factor/相关/关联`）。判定：**实验设计**仅“certain+绝对化词（prove/guarantee/always/never/证明/必然等）”报 major，普通因果句由实验设计支持不报；**相关性/观察设计**（横断面、问卷、队列、病例对照、回顾性、流行病学/登记库等）在摘要/结论报 critical（若句为 discussion 则需同时含 certain+绝对化词才报，否则仅关联/无限定因果句跳过，其中带因果触发词者报 major、certain 报 critical）；**混合设计**仅 certain+绝对化词报 major；**未知设计**仅 certain+绝对化词报 major，其余不报（由 R6 降级待复核）。 | critical（摘要/结论）或 major |
+| R2 citation_support | citation / 证据不足 | 仅检查 `cited_claim` 保护句：无引用文本 → needs_review；引用标识在给定 references 中无匹配条目 → needs_review；匹配后比较转述实词（去引用标记与 previous/shown/have/that 等停用词）与匹配引用文本实词：仅当实词重叠 <2 个且覆盖率 <0.25 才报。全部匹配引用都是**题录型**（文本 <450 字符且含年份/doi/引号/et al/作者首字母缩写）时，无论零重叠还是少量重叠均降级为 needs_review（题录不能确证支持关系）；非题录引用且零重叠报 major；非题录且少量重叠报 needs_review。达到重叠阈值不报。 | major / needs_review |
+| R3 promise_not_delivered | consistency / 论证断裂 | 仅当存在 methods 或 results 章节时检查（两者都缺则跳过）；引言/摘要中非保护的目标句（`we aim/investigate/examine/test/assess/...`, `this study aims/...`, `the aim of this study`, `here we`, `本文旨在/本研究...`），按 `and`/`以及`/`并且`/`和`/`、`/`;`/`；` 分句，忽略 `study/effect/investigate/...` 等目标停用词后实词 ≥2 的分句，计算各分句实词在 Methods+Results 文本中的覆盖率；任一分句 <0.75 即报，其中存在 <0.5 的分句报 major，否则报 needs_review（可能为同义改写）。 | major / needs_review |
+| R4 cross_number_mismatch | consistency / 口径不一致 | 仅比较 abstract/methods/results/conclusion 的**整群样本量**：匹配 `N participants/patients/adults/subjects/...`（n≥20）及在样本语境中的 sample-size 表达（n≥20）；方法中声明的分组/各臂/各站点/子组样本量（`per group`, `each arm`, `in the treatment group`, `among ... group`, `subgroup of ...` 等）不计入。跳过 hypothesis/counterfactual/limitation 保护句及 methods 中的 control 保护句。至少两个角色有值且取值不全相同才比较：有 methods 时，摘要/结论/结果中出现 methods 之外的取值即报；无 methods 时比较 abstract 与 results∪conclusion。 | critical（固定） |
+| R5 direction_mismatch | consistency / 口径不一致 | 摘要/结论与结果章节的非保护句、无否定词，各自只含一个方向词且方向相反；共同实词（去主题停用词）≥2 个，且**双向包含率**均 ≥0.5（共同词数/摘要侧词数、共同词数/结果侧词数），防止长结果句与短摘要句仅因泛词重合误报；取重合最多的结果句。 | critical |
+| R6 causal_language_in_correlational_discussion | reasoning / 推理跳跃 | 讨论/结论中的非保护句含因果动词（`cause`, `lead to`, `drive`, `driven by`, `result in`, `due to`, `because of`, `attributable to` 等）且无因果限定词（`may/might/could/suggest/possibly/likely/associated/correlated/consistent with/...`），且该句未被 R1 报出。相关性设计报 major；未知设计（Methods 无可判定设计词）报 needs_review；实验/混合设计不报。 | major / needs_review |
+| R7 unsupported_comparative | reasoning / 推理跳跃 | 摘要/引言/结果/讨论/结论中出现比较级（`better/superior/outperform/more effective`、`significantly higher/lower/...`、`was higher than`、`优于/显著高于` 等），但句中与 Methods/Results 都没有比较对象或基线词（`than`, `compared with/to`, `versus`, `control group`, `baseline`, `placebo`, `reference group`, `比/对照/基线/相比`）。单独出现的 `higher/lower/greater`（如 `higher levels of stress`）不触发。 | minor |
+| R8 stats_reporting | norm / 规范与统计报告 | 摘要/结果/讨论/结论中的非保护句宣称显著（`significantly higher/lower/improved/...`, `significant difference/effect/...`, `显著高于/降低/...`）但缺少检验量/统计线索（`p <`, `p =`, `CI`, `95% interval`, `effect size`, `Cohen`, `d =`, `η²`, `OR =`, `HR =`, `β =`, `r =`, `置信区间`）；引用图表句（`Figure 2`, `Fig. S1`, `Table 1`, `图 2`, `表 1`）跳过；纯布尔合规检查，不重算。 | minor |
+| R9 limitation_missing | norm / 规范 | 存在 certain/causal 强主张但全文无 limitations 章节/披露句；仅作建议性意见。 | minor |
+| R10 numeric_abstract_only | consistency / 证据不足 | 摘要中非保护句含百分比/增减/改善/显著/相关等线索或比较级，其数值（去引用标记后）在 Results 正文数值与样本量中均未出现；忽略非百分比且无小数点的小于 10 的整数及 1900–2100 的年份；每句最多报一条，提示可能位于表格或经换算。 | needs_review |
 
 ## 4. 主张强度与降级建议
 
 | 原表述线索 | 强度 | 可执行替换（示例） |
 | --- | --- | --- |
-| prove, demonstrate, confirms, guarantees, 证明, 必然 | certain | `is consistent with`, `suggests`, `与…一致` |
-| causes, leads to, due to, drives, 导致, 引起 | causal | `is associated with`, `may contribute to`, `与…相关` |
-| significantly higher/better, 显著优于 | comparative | 补报效应量与区间，或写明比较对象与检验 |
+| prove, demonstrate, confirms, guarantees, establish, 证明, 证实, 必然 | certain | `is consistent with`, `suggests`, `与…一致` |
+| causes, leads to, drives, driven by, due to, 导致, 引起, 归因于 | causal | `is associated with`, `may contribute to`, `与…相关` |
+| significantly higher/better, superior, 显著优于 | comparative | 补报效应量与区间，或写明比较对象与检验 |
 | novel, first, 首次 | novelty | 补文献检索范围与日期，或改为 `in this dataset` |
 
 每条建议必须包含：引用原句片段、具体改法（降级词/补何证据/改哪句）、验证方式（复核哪一节）。禁止只写“建议补充论证”。
@@ -57,16 +62,17 @@
 - `critical`：直接动摇主结论或使结论方向/样本量与数据相反；需在修订前解决。
 - `major`：影响核心主张的证据支撑或跨章节对应；可定位并修订。
 - `minor`：报告规范、比较基线、建议性完善，不改变主结论。
-- `needs_review`：文本证据不足以判定（引用原文不可得、数字需对照原表），必须由人工复核，不冒充结论。
+- `needs_review`：文本证据不足以判定（引用原文不可得、数字需对照原表、未知设计下的因果句），必须由人工复核，不冒充结论。
 
 ## 6. Agent 复核层（add 命令）
 
 脚本规则覆盖不到、需要通读全文与 `task.md` 的论证判断由 Agent 补充：
 
-- 条目写入 `added.json`（字段见 [契约](contract.md) 第 4 节），经 `add` 合并；`quote` 必须逐字来自稿件，`rule` 默认 `A` 且不得用 R1–R10 保留编号，`type` ∈ `evidence_gap`/`fact_error`/`citation`/`consistency`/`reasoning`/`norm`/`suggestion`。
+- 条目写入 `added.json`（字段见 [契约](contract.md) 第 4 节），经 `add` 合并；`quote` 必须来自稿件，先逐字匹配，失败后按空白折叠与 Unicode 规范化匹配并回填原文精确切片；`rule` 默认 `A` 且不得用 R1–R10 保留编号，`type` ∈ `evidence_gap`/`fact_error`/`citation`/`consistency`/`reasoning`/`norm`/`suggestion`。
 - 每条需写 `basis`、`severity_basis` 与非泛化的 `suggestion`；无法确认的内容不使用确定缺陷字段，而放入 `uncertainties`（`item`/`reason`/`needs`），合并后同时出现在 `needs_review[]`（`rule: INPUT`）。
+- `extra_fields` 用于提交契约中脚本无法自动映射的额外字段；值为 `null` 时写入 `uncertainties`/`needs_review`（`rule: CONTRACT`）并把 `status` 置为 `partial`。
 - 可选 `facet` 对应第 7 节检查面：填规范 id 时并入该行并参与状态统计，其他名称作为额外检查面追加；`needs_review` 严重度不会把检查面标成 `issues`。
-- 与确定性基线按 `(rule, quote)` 去重，重复调用幂等；校验失败整批不写入（退出码 2）。
+- `result.json` 不存在时以脚本基线为起点重算；与确定性基线按 `(rule, quote)` 去重，重复调用幂等；校验失败整批不写入（退出码 2）。成功合并后 `verification.agent_reviewed` 为 `true`，检查面 `agent_review` 由基线 `not_checked` 变为按 Agent 条目判定的 `checked`/`issues`/`needs_review`。
 
 ## 7. 检查面（checklist）映射
 
@@ -82,10 +88,11 @@
 | academic_norms | 规范与局限披露 | R9 |
 | fact_check | 文内数值/方向一致性 | R4, R5, R10 |
 | severity_revision | 严重度校准与修改建议 | 全部 findings |
-| agent_review | Agent 逐条复核 | 全部 Agent 条目 |
+| agent_review | Agent 逐条复核（基线 `not_checked`；`add` 后按无 facet 的 Agent 条目变为 `checked`/`issues`/`needs_review`） | 全部无 facet Agent 条目 |
 
 ## 8. 已知边界
 
 - 只处理可打印文本；扫描版、空文本、非 UTF-8 进入异常处置。
-- 数字/方向检查基于字面与词表，近义改写、单位换算和表格数值需人工确认（转 `needs_review`）。
+- 标题角色、设计识别与引用转述识别都是标题/词表启发式：子标题继承、结构式摘要与后置部分基于 Markdown/编号/短标题规则；无标题、异常排版或纯文本时可能退化为 `body` 或 `unknown` 设计；`attributed` 句子仅受保护不参与 R2 校验。
+- 数字/方向检查基于字面与词表和双向包含率，近义改写、单位换算、分组/亚组样本量和表格数值需人工确认（转 `needs_review`）。
 - 本技能不重算统计、不做查重与文献真实性核验；引用支持以提供的引用文本或摘要为限，外部事实无法离线确认时写入 `uncertainties`。

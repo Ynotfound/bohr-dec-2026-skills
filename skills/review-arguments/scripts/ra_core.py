@@ -12,12 +12,20 @@ VALID_SEVERITIES = ('critical', 'major', 'minor', 'needs_review')
 ROLE_PATTERNS = [
     ('abstract', r'^(?:abstract|summary)\b|^摘要'),
     ('introduction', r'^(?:introduction|background)\b|^引言|^背景'),
-    ('methods', r'^(?:(?:materials?\s+and\s+)?methods?|methodology|experimental(?:\s+section|\s+procedures?)?)\b|^材料与方法|^方法'),
+    ('methods', r'^(?:(?:materials?\s+and\s+)?methods?|materials?\s+and\s+methods?|methods?\s+and\s+materials?|methodology|'
+                r'experimental(?:\s+(?:section|procedures?|methods?))?|study\s+design)\b|^材料与方法|^方法'),
     ('results', r'^(?:results?|findings)\b|^实验结果|^结果'),
     ('discussion', r'^(?:discussion|general discussion)\b|^讨论'),
     ('conclusion', r'^(?:conclusions?|concluding remarks)\b|^结论'),
     ('limitations', r'^(?:limitations?)\b|^局限'),
 ]
+
+# Unrecognized headings that end the main text; their content must not inherit a claim role.
+BACK_MATTER = re.compile(
+    r'^(?:author\s+contributions?|conflicts?\s+of\s+interest|competing\s+interests?|declaration\s+of\s+interests?|'
+    r'funding|acknowledg\w*|supporting\s+information|supplementary\w*|data\s+availability|references?|bibliography|'
+    r'ethics?\b.*|orcid\b|abbreviations?|keywords?|highlights?|publisher.s\s+note)\b'
+    r'|^(?:致谢|参考文献|利益冲突|作者贡献|基金|补充材料)', re.I)
 
 CLAIM_ROLES = ('abstract', 'introduction', 'results', 'discussion', 'conclusion', 'body')
 
@@ -61,19 +69,44 @@ CITE_MARK = re.compile(
     r'\[\d+(?:\s*[,\-]\s*\d+)*\]|\([A-Z][A-Za-z\-]+(?:\s+et\s+al\.)?,?\s*(?:19|20)\d{2}[a-z]?\)'
     r'|[A-Z][A-Za-z\-]+\s+et\s+al\.\s*\((?:19|20)\d{2}[a-z]?\)')
 CITE_REPORT = re.compile(
-    r'\b(?:reported|shown|showed|demonstrated|suggested|found|argued|proposed|observed|noted)\s+that\b'
-    r'|\b(?:has|have|was|were)\s+(?:been\s+)?(?:reported|shown|demonstrated|suggested|found|argued|observed)\b'
-    r'|\bprevious\s+(?:studies|work|research|literature)\b|\bothers\s+have\b'
-    r'|已有研究|先前研究|研究者(?:发现|指出|认为|报告)|据报道', re.I)
+    r'\b(?:reported|shown|showed|demonstrated|suggested|found|argued|proposed|observed|noted|revealed|established)\s+that\b'
+    r'|\b(?:has|have|was|were|had)\s+(?:been\s+)?(?:reported|shown|demonstrated|suggested|found|argued|observed|noted|revealed|established)\b'
+    r'|\b(?:previous|prior|earlier|recent|other)\s+(?:studies|study|work|research|literature|reports?|investigations?)\b'
+    r'|\b(?:an?|one)\s+(?:earlier|previous|prior|recent|independent)\s+(?:study|report|work)\b'
+    r'|\bothers\s+have\b|\bstudies\s+have\s+(?:shown|reported|demonstrated|suggested|found)\b'
+    r'|已有研究|先前研究|既往研究|研究者(?:发现|指出|认为|报告)|据报道', re.I)
+# Attribution without an explicit citation mark ("it has been reported that", "an earlier study showed").
+ATTRIB_ONLY = re.compile(
+    r'\b(?:it\s+(?:has|have|had|was|were)\s+(?:\w+\s+){0,2}been\b[^.]{0,80}?\b(?:reported|shown|demonstrated|suggested|found|argued|observed|noted|revealed|established)\b'
+    r'|it\s+(?:is|was)\s+(?:also\s+|further\s+|widely\s+|generally\s+)?(?:reported|shown|suggested|noted|believed|thought)\b'
+    r'|(?:previous|prior|earlier|recent)\s+(?:studies|study|work|research|reports?|literature)\b[^.]{0,80}?\b(?:reported|shown|showed|demonstrated|suggested|found|argued|observed|noted|revealed|established|used|employed)\b'
+    r'|others\s+have\b[^.]{0,60}?\b(?:shown|reported|demonstrated|suggested|found|argued|observed|noted)\b'
+    r'|studies\s+have\s+(?:shown|reported|demonstrated|suggested|found)\b'
+    r'|meta-?analys[ei]s\b[^.]{0,40}?\b(?:revealed|showed|shown|demonstrated|suggested|found|reported|indicated)\b'
+    r'|preclinical\s+(?:data|studies|work)\b[^.]{0,60}?\b(?:shown|showed|reported|demonstrated|suggested|found)\b'
+    r'|research\s+(?:has|have)\s+(?:shown|demonstrated|reported|suggested|found)\b'
+    r'|(?:was|were|has\s+been|have\s+been)\s+(?:reported|shown|demonstrated|suggested|found)\s+to\b'
+    r'|已有研究|先前研究|既往研究|研究者(?:发现|指出|认为|报告)|据报道)', re.I)
 
 OBS_DESIGN = re.compile(
     r'\b(?:observational|cross[-\s]sectional|survey|questionnaire|correlational?|retrospective|prospective\s+cohort|'
     r'cohort\s+study|case[-\s]control|secondary\s+analysis|no\s+intervention|without\s+(?:any\s+)?intervention|'
-    r'database\s+records)\b|观察性|横断面|问卷调查|相关性分析|回顾性|未经干预|未进行干预', re.I)
+    r'database\s+records|epidemiological|nationwide\s+registry)\b|观察性|横断面|问卷调查|相关性分析|回顾性|未经干预|未进行干预', re.I)
 EXP_DESIGN = re.compile(
     r'\b(?:randomi[sz]ed|randomly\s+assigned|intervention\s+(?:group|arm|condition)|controlled\s+trial|experimental\s+group|treatment\s+group|'
-    r'we\s+(?:assigned|administered|treated)|placebo[-\s]controlled|in\s+vivo\s+experiment|in\s+vitro\s+assay)\b'
-    r'|随机(?:分组|对照)|干预(?:试验|组)|对照实验|实验组', re.I)
+    r'we\s+(?:assigned|administered|treated|injected|immunized|transfected|implanted|infused|synthesi[sz]ed|prepared|fabricated|'
+    r'cultured|isolated|performed)\b|'
+    r'(?:mice|rats|animals|monkeys|pigs|zebrafish|cells)\s+(?:were|was)\s+(?:randomly\s+)?(?:assigned|divided|treated|administered|'
+    r'injected|immunized|housed|fed|sacrificed|killed|anesthetized|anesthetised|subjected|exposed|transfected|cultured|stimulated|infused)|'
+    r'(?:were|was)\s+(?:treated|injected|administered|immunized|transfected|implanted|infused|anesthetized|sacrificed)\s+with\b|'
+    r'knockout\s+(?:mice|rats|animals|cells)|knock[-‐-―]?out\s+(?:mice|rats|animals|cells)|'
+    r'wild[-\s]type\s+(?:mice|rats|animals|cells)|placebo[-\s]controlled|'
+    r'in\s+vivo\s+(?:experiment|study|treatment|infusion|injection)|in\s+vitro\s+(?:experiment|assay|study|culture)|'
+    r'cell\s+culture|cultured\s+cells|primary\s+culture|'
+    r'(?:samples?|mixtures?|powders?|solutions?|suspensions?|cells?|materials?)\s+(?:were|was)\s+(?:heated|milled|mixed|dissolved|'
+    r'centrifuged|sonicated|dried|ground|dispersed|stirred|washed|incubated|filtered|annealed|sintered|coated)|'
+    r'we\s+conducted\s+(?:a\s+|an\s+)?(?:randomi[sz]ed|experiment|animal|in\s+vivo|in\s+vitro))\b'
+    r'|随机(?:分组|对照)|干预(?:试验|组)|对照实验|实验组|细胞培养|动物实验|小鼠(?:随机|分组)', re.I)
 
 NUM_RE = re.compile(r'(?<![A-Za-z0-9_.])\d+(?:,\d{3})*(?:\.\d+)?%?')
 SAMPLE_RE = re.compile(
@@ -97,32 +130,72 @@ def _role_for_title(title):
 
 
 def _heading_title(line):
+    """Return (title, level) for a markdown/numbered/short heading line, else None."""
     s = line.strip()
     if not s:
         return None
-    m = re.match(r'^#{1,4}\s+(.+?)\s*#*$', s)
+    m = re.match(r'^(#{1,6})\s+(.+?)\s*#*$', s)
     if m:
-        return m.group(1).strip()
-    m = re.match(r'^(\d+(?:\.\d+)*)[.)]?\s+([A-Za-z\u4e00-\u9fff][^:：]{1,60})$', s)
-    if m and _role_for_title(m.group(2)):
-        return m.group(0)
-    if len(s) <= 60 and _role_for_title(s) and (s.endswith(':') or s.isupper() or len(s.split()) <= 4 or re.match(r'^[\u4e00-\u9fff]{2,8}$', s)):
-        return s
+        return m.group(2).strip(), len(m.group(1))
+    if len(s) <= 70:
+        m = re.match(r'^(\d+(?:\.\d+)*)[.)]?\s+(.{1,58})$', s)
+        if m and not s.endswith(('.', ',', ';', '。', '，')):
+            t = m.group(2).strip()
+            if (t[0].isupper() or '\u4e00' <= t[0] <= '\u9fff' or _role_for_title(t)) \
+                    and len(t.split()) <= 8 and not re.search(r'[,;]', t):
+                return s, 1 + m.group(1).count('.')
+        if _role_for_title(s) and (s.endswith(':') or s.isupper() or len(s.split()) <= 4
+                                   or re.match(r'^[\u4e00-\u9fff]{2,8}$', s)):
+            return s, 1
     return None
 
 
 def split_sections(text):
-    """Return sections [{role,title,start,end,text}] with char offsets into text."""
+    """Return sections [{role,title,start,end,text}] with char offsets into text.
+
+    Every markdown/numbered heading starts a new section. Headings without a
+    known role inherit the enclosing role (sub-sections); back-matter headings
+    get role 'backmatter' and are skipped by claim/guard analysis. Structured
+    abstract sub-headings (Background/Methods/Results/Conclusions) stay abstract.
+    """
     lines = text.splitlines(keepends=True)
-    marks = []
+    heads = []
     pos = 0
     for line in lines:
-        title = _heading_title(line.rstrip('\r\n'))
-        if title:
-            role = _role_for_title(title)
-            if role:
-                marks.append((pos, pos + len(line.rstrip('\r\n')), role, title.strip()))
+        stripped = line.rstrip('\r\n')
+        head = _heading_title(stripped)
+        if head:
+            title, level = head
+            raw = re.sub(r'^(?:#{1,6}\s+|\d+(?:\.\d+)*[.)]?\s+)', '', title).strip()
+            heads.append((pos, pos + len(stripped), title.strip(), level, _role_for_title(raw), raw))
         pos += len(line)
+    marks = []
+    cur_role = None
+    cur_level = 0
+    struct_abs = False
+    for idx, (hs, he, title, level, role0, raw) in enumerate(heads):
+        role = role0
+        raw_low = raw.lower()
+        if BACK_MATTER.match(raw):
+            role = 'backmatter'
+            struct_abs = False
+        elif cur_role == 'abstract' and level >= cur_level and len(raw.split()) <= 3 \
+                and role in ('introduction', 'methods', 'results', 'conclusion', 'limitations'):
+            nxt = [h[4] for h in heads[idx + 1: idx + 4]]
+            later = [h[4] for h in heads[idx + 1:]]
+            if struct_abs and role0 == 'introduction' and raw_low.startswith('introduction'):
+                struct_abs = False
+            elif struct_abs or (('conclusion' in nxt or raw_low in ('background', 'objective', 'objectives', 'aim', 'aims', 'purpose'))
+                                and 'introduction' in later):
+                role = 'abstract'
+                struct_abs = (role0 != 'conclusion')
+        if role is None or (cur_role and level > cur_level and cur_role != 'abstract'):
+            role = cur_role or 'body'
+        if role != 'abstract':
+            struct_abs = False
+        marks.append((hs, he, role, title))
+        cur_role = role
+        cur_level = level
     sections = []
     if not marks:
         if text.strip():
@@ -131,7 +204,6 @@ def split_sections(text):
     for i, (hs, he, role, title) in enumerate(marks):
         end = marks[i + 1][0] if i + 1 < len(marks) else len(text)
         body = text[he:end]
-        # trim leading newline only, keep original offsets
         lead = len(body) - len(body.lstrip('\r\n'))
         sections.append({'role': role, 'title': title, 'start': he + lead, 'end': end, 'text': body[lead:]})
     return sections
@@ -211,6 +283,9 @@ def classify_guard(text, role):
     rm = CITE_REPORT.search(text)
     if cm and rm:
         return {'guard': 'cited_claim', 'cue': (cm.group(0) + ' | ' + rm.group(0))[:60]}
+    am = ATTRIB_ONLY.search(text)
+    if am:
+        return {'guard': 'attributed', 'cue': am.group(0)[:60]}
     return None
 
 
@@ -285,6 +360,8 @@ def analyze_text(text):
     claims = []
     guards = []
     for sec in sections:
+        if sec['role'] == 'backmatter':
+            continue
         sents = split_sentences(sec['text'], sec['start'])
         for si, s in enumerate(sents, 1):
             sent = {
@@ -317,8 +394,9 @@ def analyze_text(text):
     return {'sections': sections, 'sentences': sentences, 'claims': claims, 'guards': guards}
 
 
-MANU_KEYS = ('manuscript', 'paper', 'paper_text', 'article', 'text', 'draft', 'full_text', 'content')
-REF_KEYS = ('references', 'bibliography', 'citations', 'reference_texts')
+MANU_KEYS = ('manuscript', 'paper', 'paper_text', 'article', 'text', 'draft', 'full_text', 'content',
+             'main_text', 'paper_content', 'source_text', 'document', 'fulltext', 'body_text')
+REF_KEYS = ('references', 'bibliography', 'citations', 'reference_texts', 'reference_list', 'refs', 'references_text')
 
 
 def _sections_to_text(value):
@@ -427,8 +505,27 @@ def load_case(path):
             break
     if refs_raw is not None:
         info['references'] = _norm_refs(refs_raw)
+    if not manu.strip():
+        cands = sorted(((len(v), str(k)) for k, v in data.items() if isinstance(v, str) and len(v) >= 800), reverse=True)
+        if cands:
+            manu = data[cands[0][1]]
+            info['uncertainties'].append({'item': 'manuscript_field',
+                                          'reason': 'no standard manuscript key found; used longest text field %r' % cands[0][1],
+                                          'needs': 'confirm this field is the full manuscript text'})
     if isinstance(data.get('notes'), list):
         info['notes'] = [str(x) for x in data['notes']]
+    mat_inline = data.get('materials')
+    if isinstance(mat_inline, dict):
+        for mk, mv in mat_inline.items():
+            txt = mv if isinstance(mv, str) else _sections_to_text(mv)
+            low = str(mk).lower()
+            info['materials'].append({'name': str(mk), 'chars': len(txt), 'inline': True})
+            if ('ref' in low or 'cite' in low or 'biblio' in low) and not info['references']:
+                info['references'] = _norm_refs({str(mk): txt})
+            elif not manu.strip() and ('paper' in low or 'manu' in low or 'draft' in low or 'article' in low):
+                manu = txt
+            else:
+                info['notes'].append(txt)
     mat_dir = p.parent / 'materials'
     if mat_dir.is_dir():
         for f in sorted(mat_dir.iterdir()):

@@ -408,7 +408,8 @@ class AgentLayerTests(unittest.TestCase):
                      'agent_review'):
             self.assertIn(name, facets)
         self.assertEqual(facets['citation_support']['status'], 'issues')
-        self.assertEqual(facets['agent_review']['status'], 'checked')
+        self.assertEqual(facets['agent_review']['status'], 'not_checked')
+        self.assertFalse(res['verification']['agent_reviewed'])
         self.assertIn('## Checklist', rules.report_md(res))
         self.assertTrue(rules.verify_result(case, res)['ok'])
         edge = core.load_case(ASSETS / 'sample_edge.json')
@@ -435,10 +436,12 @@ class AgentLayerTests(unittest.TestCase):
             text = core.load_case(ASSETS / 'sample_case.json')['text']
             self.assertEqual(text[manual['location']['char_start']:manual['location']['char_end']], manual['quote'])
             self.assertEqual(manual['location']['section'], 'abstract')
+            self.assertTrue(res['verification']['agent_reviewed'])
             self.assertIn('agent_review', res['verification']['checked_rules'])
             self.assertTrue(any(e.get('source') == 'agent_review' and e.get('finding_id') == 'F13' for e in res['evidence']))
             facets = {c['facet']: c for c in res['checklist']}
             self.assertIn('F13', facets['citation_support']['findings'])
+            self.assertEqual(facets['agent_review']['status'], 'checked')
             self.assertEqual(len(res['checklist']), len(facets))
             self.assertIn('F13', (out / 'report.md').read_text('utf8'))
             self.assertTrue(json.loads((out / 'result.json').read_text('utf8'))['contract_fields']['report'])
@@ -567,6 +570,223 @@ class FalsePositiveGuardTests(unittest.TestCase):
         self.assertEqual(len(r3), 1)
         self.assertEqual(r3[0]['severity'], 'needs_review')
         self.assertTrue(ver['ok'], ver['errors'])
+
+
+class V3StructureAndRulesTests(unittest.TestCase):
+    def test_heading_roles_backmatter_and_structured_abstract(self):
+        text = (
+            '### Abstract\n\nWe show that alpha reduces beta.\n\n'
+            '### Methods\n\nWe conducted a randomized controlled trial. We randomized 40 adults to Drug X and placebo.\n\n'
+            '### Results\n\nDrug X reduced beta (p = 0.01).\n\n'
+            '### Discussion\n\nThese findings suggest that Drug X reduces beta.\n\n'
+            '### Conclusion\n\nDrug X reduces beta in this trial.\n\n'
+            '### Author Contributions\n\nA.B. and C.D. proved that alpha causes beta in all patients.\n\n'
+            '### References\n\nSmith et al. proved that alpha causes beta [1].\n')
+        case, res, ver = run_payload({'case_id': 'head-1', 'manuscript': text})
+        roles = res['summary']['sections_roles']
+        self.assertEqual(roles[-2:], ['backmatter', 'backmatter'])
+        self.assertEqual(res['findings'], [])
+        self.assertTrue(ver['ok'], ver['errors'])
+
+        text2 = (
+            '# Abstract\n## Background\nAlpha may affect beta.\n'
+            '## Methods\nWe conducted a randomized controlled trial of 40 adults.\n'
+            '## Results\nAlpha reduced beta (p = 0.01).\n'
+            '## Conclusions\nAlpha may reduce beta.\n'
+            '## Introduction\nAlpha is common.\n'
+            '## Materials and Methods\n'
+            '### Study design\nWe randomized 40 adults to alpha or placebo.\n'
+            '### Statistical analysis\nWe used t tests.\n'
+            '## Results\nAlpha reduced beta (p = 0.01).\n'
+            '## Discussion\nThese findings suggest alpha may reduce beta.\n'
+            '## Conclusion\nAlpha may reduce beta in this trial.\n')
+        case, res, ver = run_payload({'case_id': 'head-2', 'manuscript': text2})
+        roles = res['summary']['sections_roles']
+        self.assertEqual(roles[:5], ['abstract'] * 5)
+        self.assertEqual(roles[5], 'introduction')
+        self.assertEqual(roles[6:9], ['methods', 'methods', 'methods'])
+        self.assertEqual(roles[9], 'results')
+        self.assertEqual(roles[10:], ['discussion', 'conclusion'])
+        self.assertTrue(ver['ok'], ver['errors'])
+
+    def test_attribution_and_intro_claims_not_overflagged(self):
+        text = (
+            '### Abstract\n\nWe show that alpha is associated with beta.\n\n'
+            '### Introduction\n\nPrevious studies have shown that alpha causes beta. '
+            'It has been reported that alpha causes beta. An earlier study found that alpha causes beta. '
+            'The results demonstrate that alpha causes beta.\n\n'
+            '### Methods\n\nA cross-sectional survey of 40 adults.\n\n'
+            '### Results\n\nAlpha was associated with beta (r = -0.2).\n\n'
+            '### Discussion\n\nAlpha may be associated with beta.\n\n'
+            '### Conclusion\n\nAlpha may be associated with beta.\n')
+        case, res, ver = run_payload({'case_id': 'attr-1', 'manuscript': text})
+        guards = [g['guard'] for g in res['guards']]
+        self.assertGreaterEqual(guards.count('attributed'), 3)
+        self.assertEqual([f for f in res['findings'] if f['rule'] in ('R1', 'R6')], [])
+        self.assertTrue(ver['ok'], ver['errors'])
+
+    def test_correlational_association_vs_causal(self):
+        clean = (
+            '### Abstract\n\nCoffee consumption is associated with lower stress in this cross-sectional survey.\n\n'
+            '### Methods\n\nA cross-sectional survey of 60 adults measured coffee intake and stress.\n\n'
+            '### Results\n\nCoffee intake was associated with stress (r = -0.3).\n\n'
+            '### Discussion\n\nCoffee consumption is associated with lower stress. '
+            'Coffee may cause lower stress in students.\n\n'
+            '### Conclusion\n\nThese findings suggest an association between coffee and stress.\n')
+        case, res, ver = run_payload({'case_id': 'corr-1', 'manuscript': clean})
+        self.assertEqual([f for f in res['findings'] if f['rule'] in ('R1', 'R6')], [])
+        self.assertTrue(ver['ok'], ver['errors'])
+        causal = (
+            '### Abstract\n\nCoffee consumption leads to lower stress in adults.\n\n'
+            '### Methods\n\nA cross-sectional survey of 60 adults measured coffee intake and stress.\n\n'
+            '### Results\n\nCoffee intake was associated with stress (r = -0.3).\n\n'
+            '### Discussion\n\nCoffee may be associated with stress.\n\n'
+            '### Conclusion\n\nThese findings suggest an association between coffee and stress.\n')
+        case, res, ver = run_payload({'case_id': 'corr-2', 'manuscript': causal})
+        r1 = [f for f in res['findings'] if f['rule'] == 'R1']
+        self.assertEqual(len(r1), 1)
+        self.assertEqual(r1[0]['severity'], 'critical')
+        self.assertTrue(ver['ok'], ver['errors'])
+
+    def test_cohort_only_r4_and_r5_containment(self):
+        clean = (
+            '### Abstract\n\nIn this study of 240 adults, alpha improved beta.\n\n'
+            '### Methods\n\nWe randomized 240 adults to treatment (n = 120) and control (n = 120). '
+            'A subgroup analysis of 18 patients was performed. In mice, 8 animals per group were analyzed.\n\n'
+            '### Results\n\nAlpha improved beta in 240 participants (p = 0.01).\n\n'
+            '### Discussion\n\nAlpha may improve beta.\n\n'
+            '### Conclusion\n\nAlpha improved beta in this randomized trial.\n')
+        case, res, ver = run_payload({'case_id': 'r4-1', 'manuscript': clean})
+        self.assertEqual([f for f in res['findings'] if f['rule'] == 'R4'], [])
+        self.assertTrue(ver['ok'], ver['errors'])
+        mismatch = (
+            '### Abstract\n\nIn this study of 120 adults, alpha improved beta.\n\n'
+            '### Methods\n\nWe randomized 240 adults to treatment (n = 120) and control (n = 120).\n\n'
+            '### Results\n\nAlpha improved beta in 240 participants (p = 0.01).\n\n'
+            '### Discussion\n\nAlpha may improve beta.\n\n'
+            '### Conclusion\n\nAlpha improved beta in this randomized trial.\n')
+        case, res, ver = run_payload({'case_id': 'r4-2', 'manuscript': mismatch})
+        r4 = [f for f in res['findings'] if f['rule'] == 'R4']
+        self.assertEqual(len(r4), 1)
+        self.assertEqual(r4[0]['severity'], 'critical')
+        self.assertTrue(ver['ok'], ver['errors'])
+        containment = (
+            '### Abstract\n\nVitamin D increased bone density and muscle strength in older adults.\n\n'
+            '### Methods\n\nA randomized controlled trial of 200 adults.\n\n'
+            '### Results\n\nVitamin D supplementation decreased bone density but improved walking speed, '
+            'balance, grip strength and mood in 200 participants (p = 0.01).\n\n'
+            '### Discussion\n\nThese findings suggest vitamin D may affect bone density.\n\n'
+            '### Conclusion\n\nVitamin D may affect bone density.\n')
+        case, res, ver = run_payload({'case_id': 'r5-1', 'manuscript': containment})
+        self.assertEqual([f for f in res['findings'] if f['rule'] == 'R5'], [])
+        self.assertTrue(ver['ok'], ver['errors'])
+
+    def test_r2_bibliography_only_downgrade_vs_major(self):
+        text = (
+            '### Abstract\n\nWe show that alpha is associated with beta.\n\n'
+            '### Methods\n\nA cross-sectional survey of 40 adults.\n\n'
+            '### Results\n\nPrevious studies have shown that alpha causes beta [2].\n\n'
+            '### Discussion\n\nAlpha may be associated with beta.\n\n'
+            '### Conclusion\n\nThese findings suggest an association between alpha and beta.\n')
+        biblio = [{'id': '2', 'text': 'Smith J, Doe A, et al. Molecular pathways in chronic disease. J Test. 2021;12(3):45-52.'}]
+        case, res, ver = run_payload({'case_id': 'r2-1', 'manuscript': text, 'references': biblio})
+        r2 = [f for f in res['findings'] if f['rule'] == 'R2']
+        self.assertEqual(len(r2), 1)
+        self.assertEqual(r2[0]['severity'], 'needs_review')
+        self.assertTrue(ver['ok'], ver['errors'])
+        long_unrelated = ' '.join(['unrelated cohort measurements of blood pressure and sleep quality were collected across clinics'] * 6)
+        case, res, ver = run_payload({'case_id': 'r2-2', 'manuscript': text,
+                                      'references': [{'id': '2', 'text': long_unrelated}]})
+        r2 = [f for f in res['findings'] if f['rule'] == 'R2']
+        self.assertEqual(len(r2), 1)
+        self.assertEqual(r2[0]['severity'], 'major')
+        self.assertTrue(ver['ok'], ver['errors'])
+
+    def test_r3_skipped_without_methods_or_results_and_r8_skips_figures(self):
+        text = ('# Abstract\n\nWe aim to quantify alpha beta gamma in this study. '
+                'We show that alpha was observed.\n\n# Discussion\n\nAlpha was measured. We conclude alpha matters.\n')
+        case, res, ver = run_payload({'case_id': 'r3m-1', 'manuscript': text})
+        self.assertEqual([f for f in res['findings'] if f['rule'] == 'R3'], [])
+        items = {u['item'] for u in res['unchecked']}
+        self.assertIn('section:methods', items)
+        self.assertIn('section:results', items)
+        self.assertTrue(ver['ok'], ver['errors'])
+        fig = (
+            '### Abstract\n\nWe report that alpha improved beta.\n\n'
+            '### Methods\n\nA randomized controlled trial of 40 adults.\n\n'
+            '### Results\n\nAlpha significantly improved beta compared with control (Figure 2).\n\n'
+            '### Discussion\n\nThese findings suggest alpha improves beta.\n\n'
+            '### Conclusion\n\nAlpha improves beta in this trial.\n')
+        case, res, ver = run_payload({'case_id': 'r8-1', 'manuscript': fig})
+        self.assertEqual([f for f in res['findings'] if f['rule'] == 'R8'], [])
+        self.assertTrue(ver['ok'], ver['errors'])
+
+
+class V3AddRobustnessTests(unittest.TestCase):
+    def test_add_normalized_quote_with_missing_result_fallback(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            text = ('### Abstract\n\nThe \u201c\ufb01rst-line\u201d effect\nof alpha on beta was measured.\n\n'
+                    '### Methods\n\nWe conducted a randomized controlled trial of 40 adults assigned to alpha or placebo.\n\n'
+                    '### Results\n\nAlpha reduced beta (p = 0.01).\n\n'
+                    '### Discussion\n\nThese findings suggest alpha may reduce beta.\n\n'
+                    '### Conclusion\n\nAlpha reduces beta in this trial.\n')
+            case_path = write_case(td, {'case_id': 'norm-1', 'manuscript': text})
+            added = td / 'added.json'
+            added.write_text(json.dumps({'findings': [{
+                'severity': 'major',
+                'quote': 'The "first-line" effect of alpha on beta was measured.',
+                'basis': 'The abstract reports a measurement without stating the outcome.',
+                'suggestion': 'State the measured outcome and sample size explicitly in the abstract.'}]}), encoding='utf8')
+            out = td / 'out'
+            r = run_cli('add', str(case_path), str(out / 'result.json'), str(added), '--out', str(out))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            payload = json.loads(r.stdout)
+            self.assertTrue(payload['ok'])
+            self.assertTrue(payload['agent_reviewed'])
+            self.assertEqual(payload['agent_findings'], 1)
+            res = json.loads((out / 'result.json').read_text('utf8'))
+            manual = [f for f in res['findings'] if f['rule'] == 'A']
+            self.assertEqual(len(manual), 1)
+            q = manual[0]['quote']
+            self.assertIn('\n', q)
+            self.assertIn('\ufb01', q)
+            loc = manual[0]['location']
+            self.assertEqual(text[loc['char_start']:loc['char_end']], q)
+            self.assertEqual(res['status'], 'issues')
+            self.assertTrue(res['verification']['agent_reviewed'])
+            facets = {c['facet']: c for c in res['checklist']}
+            self.assertEqual(facets['agent_review']['status'], 'issues')
+            self.assertTrue(rules.verify_result(core.load_case(case_path), res)['ok'])
+
+    def test_add_extra_fields_on_clean_case(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            added = td / 'extra.json'
+            added.write_text(json.dumps({'findings': [], 'extra_fields': {
+                'custom_note': 'Agent confirmed note', 'unverifiable_field': None}}), encoding='utf8')
+            out = td / 'out'
+            r = run_cli('add', str(ASSETS / 'sample_edge.json'), str(out / 'result.json'), str(added), '--out', str(out))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            res = json.loads((out / 'result.json').read_text('utf8'))
+            self.assertEqual(res['status'], 'partial')
+            self.assertEqual(res['custom_note'], 'Agent confirmed note')
+            self.assertEqual(res['contract_fields']['custom_note'], 'Agent confirmed note')
+            self.assertIsNone(res['contract_fields']['unverifiable_field'])
+            self.assertTrue(any(u['item'] == 'contract_field:unverifiable_field' for u in res['uncertainties']))
+            self.assertTrue(any(n.get('rule') == 'CONTRACT' and n.get('item') == 'unverifiable_field'
+                                for n in res['needs_review']))
+            self.assertTrue(res['verification']['agent_reviewed'])
+            facets = {c['facet']: c for c in res['checklist']}
+            self.assertEqual(facets['agent_review']['status'], 'checked')
+            self.assertTrue(rules.verify_result(core.load_case(ASSETS / 'sample_edge.json'), res)['ok'])
+            before = (out / 'result.json').read_bytes()
+            bad = td / 'bad_extra.json'
+            bad.write_text(json.dumps({'extra_fields': []}), encoding='utf8')
+            r2 = run_cli('add', str(ASSETS / 'sample_edge.json'), str(out / 'result.json'), str(bad), '--out', str(out))
+            self.assertEqual(r2.returncode, 2)
+            self.assertIn('extra_fields', r2.stdout)
+            self.assertEqual(before, (out / 'result.json').read_bytes())
 
 
 if __name__ == '__main__':

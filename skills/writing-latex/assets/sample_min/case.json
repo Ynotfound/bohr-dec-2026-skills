@@ -1,0 +1,15 @@
+{
+  "case_id": "sample-min-001",
+  "output_contract": [
+    "main",
+    "main_tex",
+    "fact_source_map",
+    "word_count",
+    "constraint_checks",
+    "summary"
+  ],
+  "limits": {
+    "words": 60,
+    "abstract_words": 30
+  }
+}

@@ -86,7 +86,7 @@ def gather_materials(roots, exclude_paths=(), case=None, task_text="", warnings=
                 exclude.add(Path(item).resolve())
             except OSError:
                 pass
-    files, parts, notes = [], [], []
+    files, parts, labels, notes = [], [], [], []
     total_chars = 0
     if isinstance(case, dict) and case:
         try:
@@ -95,9 +95,11 @@ def gather_materials(roots, exclude_paths=(), case=None, task_text="", warnings=
             case_text = ""
         if case_text:
             parts.append("case.json:\n" + case_text[:200000])
+            labels.append("case.json")
             total_chars += len(case_text[:200000])
     if task_text:
         parts.append("task.md:\n" + str(task_text)[:100000])
+        labels.append("task.md")
         total_chars += len(str(task_text)[:100000])
     seen = set()
     for root in roots:
@@ -115,7 +117,9 @@ def gather_materials(roots, exclude_paths=(), case=None, task_text="", warnings=
                 rp = p.resolve()
             except OSError:
                 continue
-            if rp in exclude or rp in seen:
+            if rp in seen:
+                continue
+            if any(rp == ex or ex in rp.parents for ex in exclude):
                 continue
             try:
                 rel = p.relative_to(root).as_posix()
@@ -145,13 +149,19 @@ def gather_materials(roots, exclude_paths=(), case=None, task_text="", warnings=
                 break
             chunk = text[:min(room, 120000)]
             parts.append(rel + ":\n" + chunk)
+            labels.append(rel)
             total_chars += len(chunk)
     text = "\n\n".join(parts)
-    return {"files": files, "chars": len(text), "text": text, "notes": notes}
+    ranges, off = [], 0
+    for lbl, part in zip(labels, parts):
+        ranges.append({"label": lbl, "start": off, "end": off + len(part)})
+        off += len(part) + 2
+    return {"files": files, "chars": len(text), "text": text, "notes": notes,
+            "sources": ranges}
 
 
 def extract_constraints(case, task_text="", spec=None):
-    """Find length/language/section constraints in case.json and the task prose."""
+    """Find length constraints in case.json keys and task prose (max/min, total/abstract)."""
     found = []
 
     def add(kind, limit, scope, source, op="max"):
@@ -161,10 +171,9 @@ def extract_constraints(case, task_text="", spec=None):
             return
         if limit <= 0 or limit > 1000000:
             return
-        item = {"kind": kind, "op": op, "limit": limit, "scope": scope, "source": source}
         ckey = (kind, op, limit, scope)
         if not any((c["kind"], c["op"], c["limit"], c["scope"]) == ckey for c in found):
-            found.append(item)
+            found.append({"kind": kind, "op": op, "limit": limit, "scope": scope, "source": source})
 
     def num(v):
         if isinstance(v, bool):
@@ -172,7 +181,7 @@ def extract_constraints(case, task_text="", spec=None):
         if isinstance(v, (int, float)):
             return int(v)
         if isinstance(v, str):
-            m = re.search(r"\d+", v)
+            m = re.search(r"[0-9]+", v)
             return int(m.group(0)) if m else None
         return None
 
@@ -182,48 +191,69 @@ def extract_constraints(case, task_text="", spec=None):
             return None
         if "word" in k:
             return "words"
-        if "char" in k or "length" in k or "token" in k or "zi" in k:
+        if ("char" in k or "length" in k or "token" in k or k in ("zi", "zishu")
+                or k.endswith("zi") or k.endswith("zishu")):
             return "chars"
         return None
 
     drop_keys = {"outputcontract", "outputs", "contract", "deliverables", "expectedoutput",
                  "expectedoutputs", "resultschema"}
+    ops = {"max": "max", "maximum": "max", "limit": "max", "cap": "max", "atmost": "max",
+           "upper": "max", "upperbound": "max", "value": "max", "count": "max", "target": "max",
+           "min": "min", "minimum": "min", "lower": "min", "lowerbound": "min", "atleast": "min"}
+    scope_keys = ("scope", "target", "section", "field", "span", "where")
+
+    def is_abstract(value):
+        t = str(value).lower()
+        return "abstract" in t or "摘要" in t
 
     def walk(node, path=""):
         if isinstance(node, dict):
             keys = list(node.keys())
-            low = {str(k).lower(): k for k in keys}
             if any(str(k).lower() in drop_keys for k in keys):
                 return
-            # wrapper such as {"words": 250, "scope": "abstract"}
+            node_abs = any(is_abstract(node[k]) for k in keys
+                           if str(k).lower() in scope_keys and isinstance(node[k], str))
             for k in keys:
                 kind = key_kind(k)
                 val = node[k]
+                rel = (path + "/" + str(k)).strip("/")
+                scope = "abstract" if (node_abs or is_abstract(rel)) else "total"
                 if kind and not isinstance(val, (dict, list)):
                     n = num(val)
-                    if n is None:
-                        continue
-                    joined = (path + "/" + str(k)).lower()
-                    scope = "abstract" if "abstract" in joined else "total"
-                    op = "min" if re.search(r"min|least|atleast", str(k).lower()) else "max"
-                    add(kind, n, scope, (path + "/" + str(k)).strip("/"), op)
-            if any(key_kind(k) for k in keys) and any(
-                    str(k).lower() in ("scope", "target", "section", "field") for k in keys):
-                scope_val = next((str(node[k]).lower() for k in keys
-                                  if str(k).lower() in ("scope", "target", "section", "field")), "")
-                if "abstract" in scope_val:
-                    for k in keys:
-                        if key_kind(k):
-                            n = num(node[k])
-                            if n:
-                                found.append({"kind": key_kind(k), "op": "max", "limit": n,
-                                              "scope": "abstract", "source": (path + "/" + str(k)).strip("/")})
-            for k in keys:
-                if isinstance(node[k], (dict, list)):
-                    walk(node[k], (path + "/" + str(k)).strip("/"))
+                    if n is not None:
+                        op = "min" if re.search(r"min|least|lower", str(k).lower()) else "max"
+                        add(kind, n, scope, rel, op)
+                elif kind and isinstance(val, dict):
+                    for sk, sv in val.items():
+                        skn = re.sub(r"[^a-z0-9]", "", str(sk).lower())
+                        if skn in ops and not isinstance(sv, (dict, list)):
+                            n = num(sv)
+                            if n is not None:
+                                add(kind, n, scope, rel + "/" + str(sk), ops[skn])
+                elif isinstance(val, (dict, list)):
+                    walk(val, rel)
         elif isinstance(node, list):
             for j, item in enumerate(node):
-                if isinstance(item, (dict, list)):
+                if isinstance(item, dict):
+                    desc = " ".join(str(item[d]) for d in ("unit", "metric", "kind", "name", "type",
+                                                           "scope", "field", "what")
+                                    if isinstance(item.get(d), (str, int))).lower()
+                    dkind = None
+                    if "word" in desc or "词" in desc:
+                        dkind = "words"
+                    elif "char" in desc or "字" in desc or "length" in desc:
+                        dkind = "chars"
+                    if dkind:
+                        dscope = "abstract" if is_abstract(desc) else "total"
+                        for lk, lv in item.items():
+                            lkn = re.sub(r"[^a-z0-9]", "", str(lk).lower())
+                            if lkn in ops and not isinstance(lv, (dict, list)):
+                                n = num(lv)
+                                if n is not None:
+                                    add(dkind, n, dscope, "%s[%d]/%s" % (path, j, lk), ops[lkn])
+                    walk(item, "%s[%d]" % (path, j))
+                elif isinstance(item, list):
                     walk(item, "%s[%d]" % (path, j))
     try:
         walk(case if isinstance(case, dict) else {})
@@ -231,24 +261,60 @@ def extract_constraints(case, task_text="", spec=None):
         pass
 
     text = str(task_text or "")
+
+    def emit(start, end, unit, op, raw, min_hint=False):
+        unit_l = str(unit).lower()
+        kind = "words" if unit_l.startswith(("word", "token")) or "词" in unit_l else "chars"
+        before = text[max(0, start - 80):start].lower()
+        before = re.split(r"[.;。；，,:：]|\band\b|\bbut\b|\bwhile\b", before)[-1]
+        after = re.split(r"[.;。；，,:：\d]|\band\b|\bbut\b",
+                         text[end:end + 60], 1)[0].lower()
+        if min_hint and re.search(r"at least|minimum|no fewer|or more|不少于|至少|以上",
+                                  before[-30:] + " " + after[:30]):
+            op = "min"
+        scope = "abstract" if ("abstract" in before or "摘要" in before
+                               or "abstract" in after or "摘要" in after) else "total"
+        add(kind, raw, scope, "task text", op)
+
     pats = (
-        (re.compile(r"(?i)\b(?:at most|no more than|not exceed|exceed|within|limit(?:ed)?\s+to|"
-                    r"maximum(?:\s+of)?|up to|under|max|<=|≤)\s*(\d{2,6})\s*"
-                    r"(words?|characters?|chars?|tokens?)"), "max"),
+        (re.compile(r"(?i)\b(?:at most|no more than|no longer than|no greater than|no larger than|"
+                    r"not exceed(?:ing)?|exceed(?:ing)?|within|limit(?:ed)?\s+to|maximum(?:\s+of)?|"
+                    r"up to|under|max|<=|≤)\s*([0-9]{2,6})\s*"
+                    r"(words?|characters?|chars?|tokens?)\b"), "max"),
         (re.compile(r"(?i)\b(?:at least|minimum(?:\s+of)?|no fewer than|no less than|>=|≥)\s*"
-                    r"(\d{2,6})\s*(words?|characters?|chars?|tokens?)"), "min"),
-        (re.compile(r"(?i)(\d{2,6})[- ]?(words?|characters?|chars?)\s*(?:max(?:imum)?|limit|"
-                    r"or fewer|or less|or below|上限|limit)"), "max"),
-        (re.compile(r"(?:不超过|不多于|至多|最多|少于|控制在|上限为?|字数限制为?)\s*(\d{2,6})\s*(?:个字|字|词)"), "max"),
-        (re.compile(r"(?:不少于|至少|最低)\s*(\d{2,6})\s*(?:个字|字|词)"), "min"),
+                    r"([0-9]{2,6})\s*(words?|characters?|chars?|tokens?)\b"), "min"),
+        (re.compile(r"(?i)\b([0-9]{2,6})[ -]?(words?|characters?|chars?|tokens?)\s*"
+                    r"(max(?:imum)?|limit|cap|or fewer|or less|or below|or under|at most|at least|"
+                    r"minimum|or more)\b"), "auto"),
+        (re.compile(r"(?i)\b([0-9]{2,6})[\s]*(?:-|–|—|to)[\s]*([0-9]{2,6})[\s]*"
+                    r"(words?|characters?|chars?|tokens?)\b"), "range"),
+        (re.compile(r"(?i)\b((?:word|character|char|token)s?)\s*(?:count|limit|cap|budget)\s*"
+                    r"(?:of|is|at|:|：|=)?\s*([0-9]{2,6})\b"), "count"),
     )
-    for rx, op in pats:
+    for rx, mode in pats:
         for m in rx.finditer(text):
-            unit = m.group(2) if m.lastindex and m.lastindex >= 2 else "字"
-            kind = "chars" if unit.lower().startswith(("char", "字", "词")) else "words"
-            window = text[max(0, m.start() - 80):m.start()].lower()
-            scope = "abstract" if "abstract" in window or "摘要" in window else "total"
-            add(kind, m.group(1), scope, "task text", op)
+            if mode == "range":
+                emit(m.start(), m.end(), m.group(3), "max", m.group(2))
+                emit(m.start(), m.end(), m.group(3), "min", m.group(1))
+            elif mode == "count":
+                emit(m.start(), m.end(), m.group(1), "max", m.group(2), min_hint=True)
+            elif mode == "auto":
+                op = "min" if re.search(r"(?i)least|min|more", m.group(3) or "") else "max"
+                emit(m.start(), m.end(), m.group(2), op, m.group(1))
+            else:
+                emit(m.start(), m.end(), m.group(2), mode, m.group(1))
+    zh_pats = (
+        (re.compile(r"(?:不超过|不多于|至多|最多|(?<!不)少于|控制在|上限为?|字数限制为?|字数上限为?)\s*"
+                    r"([0-9]{2,6})\s*(个字|字|词)"), "max"),
+        (re.compile(r"(?:不少于|至少|最低|不低于)\s*([0-9]{2,6})\s*(个字|字|词)"), "min"),
+        (re.compile(r"([0-9]{2,6})\s*(个字|字|词)\s*(?:以内|以下|之内|为限|上限)"), "max"),
+    )
+    for rx, op in zh_pats:
+        for m in rx.finditer(text):
+            emit(m.start(), m.end(), m.group(2), op, m.group(1))
+    zh_count = re.compile(r"字数\s*(?:[:：=]|为|是|不超过|不多于|至多|最多|控制在)?\s*([0-9]{2,6})")
+    for m in zh_count.finditer(text):
+        emit(m.start(), m.end(), "字", "max", m.group(1))
     for c in found:
         if c["source"] != "task text":
             c["source"] = "case.json:" + c["source"]
@@ -745,19 +811,37 @@ def _number_occurrences(text, label):
     return occ
 
 
-def _material_numbers(text):
-    s = str(text or "")
-    s = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", s)
-    raw, canon = set(), set()
-    for m in _NUM_RE.finditer(s):
-        tok = m.group(0)
-        raw.add(tok)
-        canon.add(_canon_number(tok))
+def _material_sources(text, sources=None):
+    """Index numbers found in the supplied material text; values list the source labels."""
+    raw, canon = {}, {}
+
+    def scan(chunk, label):
+        s = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", str(chunk or ""))
+        for m in _NUM_RE.finditer(s):
+            tok = m.group(0)
+            raw.setdefault(tok, [])
+            if label and label not in raw[tok]:
+                raw[tok].append(label)
+            c = _canon_number(tok)
+            canon.setdefault(c, [])
+            if label and label not in canon[c]:
+                canon[c].append(label)
+
+    full = str(text or "")
+    spans = [r for r in (sources or []) if r.get("end", 0) > r.get("start", 0)]
+    if not spans:
+        scan(full, None)
+        return raw, canon
+    for r in spans:
+        try:
+            scan(full[int(r.get("start", 0)):int(r.get("end", 0))], r.get("label"))
+        except (TypeError, ValueError):
+            continue
     return raw, canon
 
 
 def build_writing_report(project_root, audit, spec=None, constraints=None, materials_text="",
-                         task_text=""):
+                         task_text="", materials_files=None, materials_sources=None):
     """Check length constraints, template sections, citations and number provenance."""
     root = Path(project_root)
     audit = audit or {}
@@ -786,9 +870,16 @@ def build_writing_report(project_root, audit, spec=None, constraints=None, mater
     full = "\n".join(texts[rel] for rel in sorted(texts))
     doc_start = re.search(r"\\begin\{document\}", full)
     body = full[doc_start.end():] if doc_start else full
-    wc_total = count_words(body)
+    body_text = re.sub(r"\\begin\{thebibliography\}.*?\\end\{thebibliography\}",
+                       " ", body, flags=re.S)
+    body_text = re.sub(r"\\bibliography\{[^{}]*\}|\\printbibliography(?:\[[^]]*\])?",
+                       " ", body_text)
+    wc_total = count_words(body_text)
     abstracts = re.findall(r"\\begin\{abstract\}(.*?)\\end\{abstract\}", full, flags=re.S)
     abstract_text = "\n".join(abstracts)
+    title_match = re.search(r"\\title\s*(?:\[[^]]*\])?\s*\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}", full)
+    title_text = re.sub(r"\s+", " ", title_match.group(1)).strip() if title_match else None
+    abstract_clean = re.sub(r"\s+", " ", _strip_for_count(abstract_text)).strip() if abstracts else None
     wc_abstract = count_words(abstract_text) if abstracts else {"latin_words": 0, "cjk_chars": 0,
                                                                 "total_words": 0, "chars": 0}
     cjk = wc_total["cjk_chars"]
@@ -819,18 +910,30 @@ def build_writing_report(project_root, audit, spec=None, constraints=None, mater
         for tok, locs in _number_occurrences(texts[rel], rel).items():
             nums.setdefault(tok, [])
             nums[tok].extend(locs[:2])
-    mat_raw, mat_canon = _material_numbers(str(materials_text or "") + "\n" + str(task_text or ""))
+    mat_all = str(materials_text or "") + "\n" + str(task_text or "")
+    src_ranges = list(materials_sources or [])
+    task_off = len(str(materials_text or "")) + 1
+    if task_text:
+        src_ranges.append({"label": "task.md", "start": task_off, "end": task_off + len(str(task_text))})
+    if not src_ranges and str(materials_text or "").strip():
+        src_ranges.append({"label": "materials", "start": 0, "end": len(str(materials_text))})
+    mat_raw, mat_canon = _material_sources(mat_all, src_ranges)
+    number_map = []
     unverified = []
     for tok in sorted(nums, key=lambda t: (_canon_number(t), t)):
-        if tok in mat_raw or _canon_number(tok) in mat_canon:
+        canon = _canon_number(tok)
+        labels = mat_raw.get(tok) or mat_canon.get(canon) or []
+        if tok in mat_raw or canon in mat_canon:
+            if len(number_map) < 150:
+                number_map.append({"number": tok, "verified": True, "sources": labels[:4],
+                                   "occurrences": nums[tok][:3]})
             continue
         unverified.append({"number": tok, "occurrences": nums[tok][:4]})
+        if len(number_map) < 150:
+            number_map.append({"number": tok, "verified": False, "sources": [],
+                               "occurrences": nums[tok][:3]})
     verified = len(nums) - len(unverified)
     ratio = round(verified / len(nums), 3) if nums else 1.0
-    source_mapping = {"materials_chars": len(str(materials_text or "")), "numbers_total": len(nums),
-                      "numbers_verified": verified, "numbers_unverified": [u["number"] for u in unverified[:40]],
-                      "verified_ratio": ratio,
-                      "note": "numbers are matched against the supplied materials, task text and case JSON"}
 
     # constraint checks
     cchecks = []
@@ -862,6 +965,60 @@ def build_writing_report(project_root, audit, spec=None, constraints=None, mater
     defined = set(bib_keys) | bibitems
     undefined_cites = [k for k in cite_keys if k not in defined] if defined else []
     template_issues = [i for i in audit.get("issues") or [] if str(i.get("code", "")).startswith("TEMPLATE_")]
+    cite_locs = {}
+    for c in info.get("cites") or []:
+        key = c.get("key")
+        if not key or key == "*":
+            continue
+        cite_locs.setdefault(key, [])
+        if len(cite_locs[key]) < 4:
+            cite_locs[key].append({"file": c.get("file"), "line": c.get("line")})
+    bib_locs = {str(b.get("key")): {"file": b.get("file"), "line": b.get("line")}
+                for b in info.get("bib_entries") or [] if b.get("key")}
+    citation_map = []
+    for key in cite_keys:
+        citation_map.append({"key": key, "defined": (key in defined) if defined else None,
+                             "defined_in": bib_locs.get(key) or ({"source": "bibitem"} if key in bibitems else None),
+                             "occurrences": cite_locs.get(key, [])})
+    term_map = []
+    term_rx = re.compile(r"\\new(?:glossaryentry|acronym|abbreviation)[*]?\s*\{([^{}]+)\}")
+    for rel in sorted(texts):
+        if len(term_map) >= 40:
+            break
+        for ln, line in enumerate(_strip_comments(texts[rel]).split("\n"), 1):
+            m = term_rx.search(line)
+            if m and len(term_map) < 40:
+                term_map.append({"term": m.group(1).strip(), "file": rel, "line": ln})
+
+    def _env_locations(pattern):
+        locs = []
+        rx = re.compile(pattern)
+        for rel in sorted(texts):
+            for ln, line in enumerate(_strip_comments(texts[rel]).split("\n"), 1):
+                if rx.search(line) and len(locs) < 60:
+                    locs.append({"file": rel, "line": ln})
+        return locs
+
+    table_locs = _env_locations(r"\\begin\{table[*]?\}|\\begin\{longtable\}")
+    figure_locs = _env_locations(r"\\begin\{figure[*]?\}")
+    equation_locs = _env_locations(r"\\begin\{(?:equation|align|gather|multline|eqnarray|displaymath)[*]?\}")
+    source_mapping = {
+        "materials_files": [str(f) for f in (materials_files or [])][:40],
+        "materials_chars": len(str(materials_text or "")),
+        "numbers_total": len(nums),
+        "numbers_verified": verified,
+        "numbers_unverified": [u["number"] for u in unverified[:40]],
+        "verified_ratio": ratio,
+        "number_map": number_map,
+        "citation_map": citation_map,
+        "section_map": [{"title": s["title"], "file": s["file"], "line": s["line"],
+                         "words": s["words"]} for s in sections_out[:40]],
+        "tables": table_locs, "figures": figure_locs, "equations": equation_locs,
+        "terms": term_map,
+        "note": "numbers are matched against the supplied materials, task text and case JSON; "
+                "number_map links numbers to material labels and manuscript locations and "
+                "citation_map links cite keys to definitions and locations",
+    }
 
     begin_tab = len(re.findall(r"\\begin\{tabular\*?\}|\\begin\{longtable\}", full))
     counts = {
@@ -900,6 +1057,8 @@ def build_writing_report(project_root, audit, spec=None, constraints=None, mater
     report.update({
         "ok": ok,
         "language": language,
+        "title": title_text,
+        "abstract_text": abstract_clean,
         "word_count": dict(wc_total, abstract=wc_abstract["total_words"]),
         "abstract": wc_abstract,
         "sections": sections_out,
@@ -924,11 +1083,18 @@ def compact_writing(report):
         return None
     sm = report.get("source_mapping") or {}
     nums = report.get("numbers") or {}
+    sm_compact = dict(sm)
+    for key, cap in (("number_map", 30), ("citation_map", 20), ("section_map", 20), ("terms", 20),
+                     ("tables", 12), ("figures", 12), ("equations", 12)):
+        if isinstance(sm.get(key), list):
+            sm_compact[key] = sm[key][:cap]
     return {
         "ok": report.get("ok"),
         "language": report.get("language"),
+        "title": report.get("title"),
         "word_count": report.get("word_count"),
         "abstract": report.get("abstract"),
+        "abstract_text": report.get("abstract_text"),
         "counts": report.get("counts"),
         "sections": [{"title": s.get("title"), "words": s.get("words")} for s in (report.get("sections") or [])[:40]],
         "constraint_checks": report.get("constraint_checks") or [],
@@ -937,7 +1103,7 @@ def compact_writing(report):
         "citations": report.get("citations"),
         "numbers": {"total": nums.get("total"), "verified": nums.get("verified"),
                     "unverified": [u.get("number") for u in (nums.get("unverified") or [])[:30]]},
-        "source_mapping": sm,
+        "source_mapping": sm_compact,
         "note": report.get("note"),
     }
 

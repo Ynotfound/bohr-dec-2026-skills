@@ -1027,11 +1027,171 @@ class AuthoringTests(_Base):
         self.assertEqual(r1["reason"], "tools not found in PATH: pdflatex")
         self.assertNotIn("duration_seconds", r1)
         self.assertEqual(sorted(r1.keys()), sorted([
-            "attempted", "engine", "engine_used", "engine_note", "bib_backend", "bib_note",
-            "reason", "steps_run", "passes", "returncodes", "succeeded", "pdf_produced",
+            "attempted", "engine", "engine_used", "engine_note", "engine_version", "bib_backend",
+            "bib_note", "reason", "steps_run", "passes", "returncodes", "succeeded", "pdf_produced",
             "log_file", "pdf_file", "log_summary"]))
         self.assertEqual(r1, r2)
         self.assertIsNone(lr1)
+
+
+class IncrementalTests(_Base):
+    def test_auto_fill_expanded_mappings(self):
+        from tex_build import auto_fill
+        ctx = {
+            "case_id": "c1", "status": "complete", "summary": {"case_id": "c1"},
+            "verification": {"ran": True, "ok": True}, "changes": [], "target_artifacts": ["result.json"],
+            "repaired": {"path": "repaired/"}, "sources": ["main.tex"],
+            "plan": {"toolchain": {"packages": ["amsmath"], "documentclass": "article"}, "engine": "xelatex"},
+            "log": {"counts": {"errors": 0}},
+            "environment": {"engine": "xelatex", "documentclass": "article",
+                            "engine_version": "pdfTeX, Version 3.14"},
+            "manual_review": [], "uncertainty": [], "result_envelope": {"case_id": "c1"},
+            "references": None,
+            "issues": [{"code": "X", "severity": "warning", "file": "a.tex", "line": 1, "message": "m"}],
+            "compile": {"attempted": True, "pdf_file": "out/main.pdf"},
+            "hand_edits": None, "tex": "DELIVERED", "main_tex_path": "repaired/main.tex",
+            "main_file": "main.tex",
+            "writing": {"ok": True, "language": "en", "title": "T",
+                        "word_count": {"total_words": 100, "abstract": 20, "chars": 500},
+                        "abstract_text": "ABS", "counts": {"tables": 1, "figures": 2, "equations": 0},
+                        "sections": [{"title": "Intro", "words": 50}],
+                        "constraint_checks": [{"passed": True}], "required_sections": ["Intro"],
+                        "checks": [{"name": "has_title", "passed": True}],
+                        "citations": {"cite_keys": ["k1"], "undefined": []},
+                        "numbers": {"total": 3, "verified": 2, "unverified": ["99"]},
+                        "source_mapping": {"number_map": [{"number": 1}], "citation_map": [],
+                                           "section_map": [], "materials_files": ["m.txt"],
+                                           "tables": [{"file": "main.tex", "line": 3}]}},
+        }
+        self.assertEqual(auto_fill("source_tex", ctx), ("DELIVERED", True))
+        self.assertEqual(auto_fill("manuscript_content", ctx), ("DELIVERED", True))
+        self.assertEqual(auto_fill("sources", ctx), (["main.tex"], True))
+        self.assertEqual(auto_fill("source_trace", ctx)[1], True)
+        self.assertEqual(auto_fill("source_trace", ctx)[0]["number_map"], [{"number": 1}])
+        self.assertEqual(auto_fill("title", ctx), ("T", True))
+        self.assertEqual(auto_fill("abstract", ctx), ("ABS", True))
+        self.assertEqual(auto_fill("language", ctx), ("en", True))
+        self.assertEqual(auto_fill("word_count", ctx), (100, True))
+        self.assertEqual(auto_fill("word_count_limit", ctx), (100, True))
+        self.assertEqual(auto_fill("abstract_word_count", ctx), (20, True))
+        self.assertEqual(auto_fill("word_count_details", ctx)[0]["total"], 100)
+        self.assertEqual(auto_fill("section_word_counts", ctx), ([{"title": "Intro", "words": 50}], True))
+        self.assertEqual(auto_fill("words_per_section", ctx), ([{"title": "Intro", "words": 50}], True))
+        self.assertEqual(auto_fill("document_class", ctx), ("article", True))
+        self.assertEqual(auto_fill("packages", ctx), (["amsmath"], True))
+        self.assertEqual(auto_fill("engine_version", ctx), ("pdfTeX, Version 3.14", True))
+        self.assertEqual(auto_fill("pdf_file", ctx), ("out/main.pdf", True))
+        self.assertEqual(auto_fill("tables", ctx)[0], {"count": 1, "locations": [{"file": "main.tex", "line": 3}]})
+        self.assertEqual(auto_fill("warnings", ctx)[0][0]["code"], "X")
+        self.assertEqual(auto_fill("requirements", ctx)[0]["required_sections"], ["Intro"])
+        self.assertEqual(auto_fill("checklist", ctx)[0]["writing_checks"][0]["name"], "has_title")
+        self.assertEqual(auto_fill("self_check", ctx), ({"ran": True, "ok": True}, True))
+        self.assertEqual(auto_fill("reproduction_steps", ctx)[0]["engine"], "xelatex")
+        self.assertEqual(auto_fill("unknown_field", ctx), (None, False))
+        self.assertEqual(auto_fill("mystery", ctx), (None, False))
+        bare = dict(ctx, writing=None)
+        self.assertEqual(auto_fill("title", bare), (None, False))
+        self.assertEqual(auto_fill("word_count_limit", bare), (None, False))
+        self.assertEqual(auto_fill("document_class", bare), ("article", True))
+
+    def test_constraint_extraction_nested_list_range_and_chinese(self):
+        nested = extract_constraints({"limits": {"words": {"max": 120, "min": 80}}}, "", None)
+        self.assertEqual(sorted((c["source"], c["op"], c["kind"], c["limit"]) for c in nested), [
+            ("case.json:limits/words/max", "max", "words", 120),
+            ("case.json:limits/words/min", "min", "words", 80)])
+        rng = extract_constraints({}, "Write 80-120 words in total.", None)
+        self.assertEqual(sorted((c["op"], c["kind"], c["limit"], c["scope"]) for c in rng), [
+            ("max", "words", 120, "total"), ("min", "words", 80, "total")])
+        lst = extract_constraints({"constraints": [
+            {"metric": "abstract words", "max": 150},
+            {"field": "title", "unit": "chars", "limit": 90}]}, "", None)
+        trips = [(c["source"], c["scope"], c["op"], c["kind"], c["limit"]) for c in lst]
+        self.assertIn(("case.json:constraints[0]/max", "abstract", "max", "words", 150), trips)
+        self.assertIn(("case.json:constraints[1]/limit", "total", "max", "chars", 90), trips)
+        en = extract_constraints({}, "The abstract must be at most 200 words and the main text at most 500 words.", None)
+        self.assertEqual(sorted((c["scope"], c["limit"]) for c in en), [("abstract", 200), ("total", 500)])
+        zh = extract_constraints({}, "摘要不超过200字，正文不少于100字。", None)
+        self.assertEqual(sorted((c["scope"], c["op"], c["kind"], c["limit"]) for c in zh), [
+            ("abstract", "max", "chars", 200), ("total", "min", "chars", 100)])
+        zh2 = extract_constraints({}, "正文不少于100字，总字数不超过500字。", None)
+        self.assertEqual(sorted((c["scope"], c["op"], c["limit"]) for c in zh2), [
+            ("total", "max", 500), ("total", "min", 100)])
+
+    def test_writing_report_bibliography_excluded_and_itemized_mapping(self):
+        root = self.tmp / "p"
+        root.mkdir()
+        body = "\n".join([
+            BS + "title{Synthetic Title}",
+            BS + "begin{document}",
+            BS + "maketitle",
+            BS + "begin{abstract}",
+            "This abstract reports 42 samples.",
+            BS + "end{abstract}",
+            BS + "section{Introduction}",
+            "Body text uses 1,250 samples" + BS + "cite{alpha2024}.",
+            BS + "begin{thebibliography}{9}",
+            BS + "bibitem{alpha2024} Alpha, A. " + " ".join(["padding"] * 60) + ".",
+            BS + "end{thebibliography}",
+            BS + "end{document}",
+        ])
+        (root / "main.tex").write_text(_doc(body), encoding="utf-8")
+        audit = audit_project(str(root))
+        materials = "The pilot used 1,250 samples. Capacity was 42 units."
+        rep = build_writing_report(
+            str(root), audit, materials_text=materials, materials_files=["materials.txt"],
+            materials_sources=[{"label": "materials.txt", "start": 0, "end": len(materials)}])
+        self.assertEqual(rep["title"], "Synthetic Title")
+        self.assertEqual(rep["abstract_text"], "This abstract reports 42 samples.")
+        self.assertLess(rep["word_count"]["total_words"], 60)
+        sm = rep["source_mapping"]
+        self.assertEqual(sm["materials_files"], ["materials.txt"])
+        nm = {e["number"]: e for e in sm["number_map"]}
+        self.assertTrue(nm["1250"]["verified"])
+        self.assertIn("materials.txt", nm["1250"]["sources"])
+        self.assertTrue(nm["1250"]["occurrences"])
+        cm = {e["key"]: e for e in sm["citation_map"]}
+        self.assertTrue(cm["alpha2024"]["defined"])
+        self.assertEqual(cm["alpha2024"]["defined_in"], {"source": "bibitem"})
+        self.assertTrue(cm["alpha2024"]["occurrences"])
+        self.assertEqual(sm["section_map"][0]["title"], "Introduction")
+        comp = compact_writing(rep)
+        self.assertEqual(comp["title"], "Synthetic Title")
+        self.assertEqual(comp["abstract_text"], "This abstract reports 42 samples.")
+        self.assertIn("number_map", comp["source_mapping"])
+
+    def test_parse_engine_version_and_report_writing_section(self):
+        from latexcheck import parse_engine_version
+        banner = "This is pdfTeX, Version 3.141592653-2.6-1.40.25 (TeX Live 2023) (preloaded format=pdflatex)"
+        self.assertEqual(parse_engine_version(banner),
+                         "pdfTeX, Version 3.141592653-2.6-1.40.25 (TeX Live 2023)")
+        self.assertEqual(parse_engine_version("This is XeTeX, Version 3.141592653-2.6-0.999996"),
+                         "XeTeX, Version 3.141592653-2.6-0.999996")
+        self.assertIsNone(parse_engine_version("no banner here"))
+        self.assertIsNone(parse_engine_version(None))
+        res = emit_result(
+            {"case_id": "inc-1"},
+            compiled={"attempted": False, "succeeded": False, "reason": "tools missing",
+                      "engine_version": "pdfTeX, Version 9"},
+            extra={"writing": {
+                "ok": False, "language": "en", "title": "T",
+                "word_count": {"total_words": 150, "abstract": 20, "chars": 700},
+                "constraint_checks": [{"scope": "total", "op": "max", "kind": "words", "observed": 150,
+                                       "limit": 120, "passed": False, "source": "task text"}],
+                "checks": [{"name": "has_title", "passed": False, "detail": "missing title"}],
+                "citations": {"cite_keys": [], "undefined": []},
+                "numbers": {"total": 1, "verified": 0, "unverified": ["99"]},
+                "source_mapping": {"number_map": [], "citation_map": [], "section_map": [],
+                                   "materials_files": []}}})
+        self.assertEqual(res["environment"]["engine_version"], "pdfTeX, Version 9")
+        self.assertTrue(any("Writing checks failed" in u and "has_title" in u for u in res["uncertainty"]))
+        text = render_report(res)
+        self.assertIn("## Writing checks", text)
+        self.assertIn("constraint total max words: observed 150, limit 120 -> FAIL", text)
+        self.assertIn("failed check: has_title (missing title)", text)
+        self.assertIn("- ok: False", text)
+        bare = render_report({"status": "partial", "uncertainty": []})
+        self.assertIn("## Writing checks", bare)
+        self.assertIn("no writing report was built", bare)
 
 
 if __name__ == "__main__":

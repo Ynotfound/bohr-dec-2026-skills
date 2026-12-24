@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import re
 import shutil
 import subprocess
 import sys
@@ -365,6 +366,13 @@ def _resolve_engine(plan):
     return None, planned, None
 
 
+def parse_engine_version(log_text):
+    """Extract the engine/version banner line from a TeX log (deterministic)."""
+    m = re.search(r"This is\s+([A-Za-z]+TeX,\s*Version\s*[^\s()]+(?:\s*\([^)]*\))?)",
+                  str(log_text or "")[:4000])
+    return re.sub(r"\s+", " ", m.group(1)).strip() if m else None
+
+
 def attempt_compile(repaired_dir, plan, out_dir, work_dir, timeout=60):
     """Run diagnose -> bibliography -> build -> resolve passes when the tools really exist.
 
@@ -376,9 +384,10 @@ def attempt_compile(repaired_dir, plan, out_dir, work_dir, timeout=60):
     main_rel = (plan or {}).get("main") or "main.tex"
     bib_backend = (plan or {}).get("bib_backend") or "none"
     result = {"attempted": False, "engine": planned, "engine_used": None, "engine_note": None,
-              "bib_backend": bib_backend, "bib_note": None, "reason": None, "steps_run": 0,
-              "passes": 0, "returncodes": [], "succeeded": False, "pdf_produced": False,
-              "log_file": None, "pdf_file": None, "log_summary": None}
+              "engine_version": None, "bib_backend": bib_backend, "bib_note": None,
+              "reason": None, "steps_run": 0, "passes": 0, "returncodes": [],
+              "succeeded": False, "pdf_produced": False, "log_file": None, "pdf_file": None,
+              "log_summary": None}
     if not repaired_dir or not Path(repaired_dir).is_dir():
         result["reason"] = "no delivered project directory"
         return result, None
@@ -413,7 +422,8 @@ def attempt_compile(repaired_dir, plan, out_dir, work_dir, timeout=60):
         try:
             exe = shutil.which(tool) or tool
             proc = subprocess.run([exe] + [str(a) for a in tool_args], cwd=str(src),
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, timeout=timeout)
         except subprocess.TimeoutExpired:
             stopped = "%s timed out after %ds" % (tool, timeout)
             return None
@@ -469,6 +479,7 @@ def attempt_compile(repaired_dir, plan, out_dir, work_dir, timeout=60):
                 shutil.copyfile(log_src, out_build / (job + ".log"))
                 result["log_file"] = "build/" + job + ".log"
             text = log_src.read_text("utf-8", errors="replace")
+            result["engine_version"] = parse_engine_version(text)
             compile_log_report = parse_log(text, None)
             c = compile_log_report["counts"]
             result["log_summary"] = {"errors": c["errors"], "root_errors": c["root_errors"],
@@ -902,6 +913,13 @@ def _run_pipeline(args, case, out, case_path, case_error):
             continue
     exclude_paths = [q for q in [case_path if case_path.is_file() else None,
                                  task_path if task_path.is_file() else None, out, work] if q]
+    if disc.get("project_root"):
+        for rel in disc.get("project_files") or []:
+            if str(rel).lower().endswith((".tex", ".bib", ".sty", ".cls", ".bst", ".def", ".clo")):
+                try:
+                    exclude_paths.append(Path(disc["project_root"]) / rel)
+                except (TypeError, ValueError):
+                    continue
     materials = gather_materials(material_roots, exclude_paths=exclude_paths, case=case,
                                  task_text=disc.get("task_text") or "", warnings=disc_warnings)
     constraints = extract_constraints(case, disc.get("task_text") or "", spec)
@@ -911,7 +929,9 @@ def _run_pipeline(args, case, out, case_path, case_error):
             writing_full = build_writing_report(str(delivered_repaired), final_audit, spec=spec,
                                                 constraints=constraints,
                                                 materials_text=materials["text"],
-                                                task_text=disc.get("task_text") or "")
+                                                task_text=disc.get("task_text") or "",
+                                                materials_files=materials.get("files"),
+                                                materials_sources=materials.get("sources"))
             dump_json(out / "writing_report.json", writing_full)
             writing_compact = compact_writing(writing_full)
         except Exception as exc:
@@ -919,7 +939,7 @@ def _run_pipeline(args, case, out, case_path, case_error):
 
     compiled = {"attempted": False, "engine": (plan or {}).get("engine"), "reason": None,
                 "succeeded": False, "pdf_produced": False, "steps_run": 0, "returncodes": [],
-                "log_file": None, "pdf_file": None, "log_summary": None}
+                "engine_version": None, "log_file": None, "pdf_file": None, "log_summary": None}
     compile_artifacts = []
     if args.no_compile:
         compiled["reason"] = "real compilation was skipped (--no-compile)"
@@ -1118,21 +1138,33 @@ def cmd_writing(args):
             except OSError:
                 task_text = ""
     materials_text = ""
+    materials_files = []
+    materials_sources = None
     if args.materials:
         mp = Path(args.materials)
         if mp.is_dir():
-            materials_text = gather_materials([mp], exclude_paths=[], case=case,
-                                              task_text=task_text)["text"]
+            try:
+                mats = gather_materials([mp], exclude_paths=[Path(args.project)], case=case,
+                                        task_text=task_text)
+            except Exception as exc:
+                raise ValueError("materials could not be collected: " + type(exc).__name__) from None
+            materials_text = mats["text"]
+            materials_files = mats["files"]
+            materials_sources = mats.get("sources")
         elif mp.is_file():
             try:
                 materials_text = mp.read_text("utf-8", errors="replace")
             except OSError as exc:
                 raise ValueError("materials could not be read: " + type(exc).__name__) from None
+            materials_files = [mp.name]
+            materials_sources = [{"label": mp.name, "start": 0, "end": len(materials_text)}]
         else:
             raise ValueError("materials path was not found: " + mp.name)
     constraints = extract_constraints(case, task_text, spec)
     report = build_writing_report(args.project, audit, spec=spec, constraints=constraints,
-                                  materials_text=materials_text, task_text=task_text)
+                                  materials_text=materials_text, task_text=task_text,
+                                  materials_files=materials_files,
+                                  materials_sources=materials_sources)
     if args.json:
         dump_json(args.json, report)
     wc = report.get("word_count") or {}
@@ -1140,6 +1172,11 @@ def cmd_writing(args):
     print("writing: ok=%s | main=%s | words=%s chars=%s | abstract words=%s | constraints passed %d/%d"
           % (report.get("ok"), report.get("main"), wc.get("total_words"), wc.get("chars"),
              wc.get("abstract"), len([c for c in checks if c.get("passed")]), len(checks)))
+    sm = report.get("source_mapping") or {}
+    nums = report.get("numbers") or {}
+    print("writing: numbers verified %s/%s | unverified listed %d | citation map entries %d"
+          % (nums.get("verified"), nums.get("total"), len(nums.get("unverified") or []),
+             len(sm.get("citation_map") or [])))
     for chk in report.get("checks") or []:
         if not chk.get("passed"):
             print("  check failed: %s (%s)" % (chk.get("name"), chk.get("detail")))

@@ -130,7 +130,7 @@ _CORE_KEYS = ("schema", "status", "verification", "changes", "case_id")
 LIMITATIONS = [
     "Static analysis only: compilation is unverified unless a compiler log is supplied (log command) or the runtime has a TeX toolchain that ran the build plan.",
     "Package and command tables cover common LaTeX packages; unlisted commands or environments raise advisory issues that may be false positives.",
-    "Repairs are deliberately narrow (duplicate package removal, cleveref reorder, missing package insertion, missing " + BS + "end{document}); structural, math, table and reference errors are reported with file and line for manual editing.",
+    "Repairs are deliberately narrow (six reversible fix rules: duplicate package removal, cleveref reordering, missing package insertion, appended end-of-document, and escaping raw underscore/caret and ampersand text); structural, math, table and reference errors are reported with file and line for manual editing. New manuscripts can also be authored from a structured plan (compose) and reviewed with writing checks.",
     "Log parsing handles classic and -file-line-error output; hard-wrapped lines are joined at 79 characters and unusual multi-file jobnames may need manual inspection.",
 ]
 
@@ -289,7 +289,10 @@ def auto_fill(name, ctx):
         v = ctx.get(key)
         return v, v is not None
 
-    if n in ("caseid",):
+    def writing():
+        return ctx.get("writing")
+
+    if n in ("caseid", "instanceid", "taskid"):
         return ctx["case_id"], True
     if n in ("main", "mainfile", "mainfilename", "maintexname", "mainrel", "mainpath"):
         mf = ctx.get("main_file")
@@ -299,16 +302,42 @@ def auto_fill(name, ctx):
         return ctx["manual_review"], True
     if has("uncertainty", "limitation", "caveat", "risk", "assumption", "openquestion", "unresolved"):
         return ctx["uncertainty"], True
-    if has("verif", "selftest", "checkresult", "validation", "qualitycheck") or n in ("checks", "qa"):
+    if has("verif", "selftest", "checkresult", "validation", "qualitycheck", "selfcheck",
+           "selfassess", "qualityreport", "validationreport") or n in ("checks", "qa"):
         return ctx["verification"], True
-    if has("handedit", "adopted", "manualpatch", "manualdiff"):
+    if has("handedit", "adopted", "manualpatch", "manualdiff", "manualedit", "humanedit"):
         return value("hand_edits")
-    if has("change", "modification", "diff", "editlog", "patch", "delta", "revision", "editrecord"):
+    if has("change", "modification", "diff", "editlog", "patch", "delta", "revision",
+           "editrecord", "editsummary", "editslist", "appliedchange") or n in ("edits", "changeslist"):
         return ctx["changes"], True
+    if has("path") and has("tex", "latex", "manuscript", "draft", "document", "main"):
+        mtp = ctx.get("main_tex_path")
+        return (mtp, True) if mtp else (None, False)
+    tex_exact = ("tex", "latex", "maintex", "finaltex", "fixedtex", "repairedtex", "latexsource",
+                 "texsource", "sourcecode", "document", "manuscript", "article", "paper", "draft",
+                 "content", "code", "finaldocument", "fixeddocument", "revisedtex", "outputtex",
+                 "manuscripttex", "articletex", "drafttex", "papertex", "documenttex", "texcontent",
+                 "latexcontent", "deliverabletex", "deliveredtex", "authoredtex", "cleantex",
+                 "finalmanuscript", "cleanmanuscript", "texfilecontent", "manuscriptsource")
+    if n in tex_exact or has("texsource", "latexcode", "finaldocument", "maindocument",
+                             "manuscripttex", "articletex", "drafttex", "papertex", "documenttex",
+                             "deliverabletex", "deliveredtex", "authoredtex", "revisedtex",
+                             "outputtex", "texcontent", "latexcontent", "finalmanuscript",
+                             "cleanmanuscript"):
+        return value("tex")
+    if has("content") and has("tex", "latex", "manuscript", "article", "paper", "document",
+                             "draft", "main", "final", "fixed", "repaired", "revised",
+                             "authored", "delivered", "output"):
+        return value("tex")
+    if n.endswith("tex") and not has("report", "check", "spec", "log", "path", "file", "dir"):
+        return value("tex")
     if has("artifact", "deliverable", "outputfile", "filelist", "produced", "generatedfile",
-           "outputpath") or n in ("files", "outputs", "output"):
+           "outputpath", "targetfile", "createdfile", "writtenfile") or n in (
+            "files", "outputs", "output"):
         return ctx["target_artifacts"], True
-    if has("repair", "fixedproject", "fixedfile", "corrected", "projectdir", "fixeddir", "repaired"):
+    if has("repair", "fixedproject", "fixedfile", "corrected", "projectdir", "fixeddir", "repaired",
+           "deliveredproject", "deliveredtree", "delivereddir", "finalproject", "outputproject",
+           "deliverydir"):
         return ctx["repaired"], True
     if has("log", "diagnostic", "compileroutput", "errorlog"):
         return ctx["log"], ctx["log"] is not None
@@ -316,25 +345,45 @@ def auto_fill(name, ctx):
         return value("references")
     if has("issue", "problem", "violation", "defect") or n in ("errors", "linter"):
         return value("issues")
+    if n in ("warnings", "warninglist", "auditwarnings"):
+        issues = ctx.get("issues")
+        if issues is None:
+            return None, False
+        return ([i for i in issues if i.get("severity") == "warning"], True)
     if has("factsource", "sourcemap", "sourceloc", "claimmap", "citationmap", "factmap",
-           "evidence", "traceab", "provenance"):
-        w = ctx.get("writing") or {}
+           "evidence", "traceab", "provenance", "sourcetrace", "attribution", "grounding",
+           "numbermap", "claimsource", "factcheck", "traceability"):
+        w = writing() or {}
         if w.get("source_mapping") is not None:
             return w.get("source_mapping"), True
         return ctx["sources"], True
-    if has("wordcount", "wordlimit", "lengthlimit") and not has("check", "report", "constraint",
-                                                               "compliance"):
-        w = ctx.get("writing")
+    if has("sectionword", "wordsper", "sectionlength", "wordcount", "wordlimit", "lengthlimit",
+           "wordcap", "wordbudget", "wordtotal", "totalwords", "wordsnumber", "numberofwords",
+           "wordamount") and not has("check", "report", "compliance"):
+        w = writing()
         if w is None:
             return None, False
         wc = w.get("word_count") or {}
+        if has("section", "perchapter", "persection"):
+            return w.get("sections") or [], True
         if "abstract" in n:
             return wc.get("abstract"), True
-        if n in ("wordcount", "wordcounts", "words", "totalwords", "wordlimit", "length"):
+        if (has("limit", "max", "budget", "cap", "bound", "total", "number", "amount")
+                or n.endswith("count") or n.endswith("counts")
+                or n in ("words", "length", "wordlength", "wordcount", "wordcounts",
+                         "wordlimit", "totalwords", "wordscount")):
             return wc.get("total_words"), True
-        return wc, True
+        return {"total": wc.get("total_words"), "abstract": wc.get("abstract"),
+                "chars": wc.get("chars"), "sections": w.get("sections") or []}, True
+    if has("requirement"):
+        w = writing()
+        if w is None:
+            return None, False
+        return {"constraint_checks": w.get("constraint_checks") or [],
+                "required_sections": w.get("required_sections") or [],
+                "checks": w.get("checks") or []}, True
     if has("constraint", "compliance") and not has("writing"):
-        w = ctx.get("writing")
+        w = writing()
         if w is None:
             return None, False
         if has("check"):
@@ -342,21 +391,61 @@ def auto_fill(name, ctx):
         return w, True
     if has("writingreport", "writingcheck", "constraint", "wordcount", "wordlimit", "compliance",
            "formatcheck", "templatecheck", "lengthcheck"):
-        w = ctx.get("writing")
+        w = writing()
         return (w, True) if w is not None else (None, False)
+    if has("tablelist", "figurelist", "equationlist") or n in ("tables", "figures", "equations"):
+        w = writing()
+        if w is None:
+            return None, False
+        base = "tables" if n.startswith("table") else ("figures" if n.startswith("figure") else "equations")
+        return {"count": (w.get("counts") or {}).get(base),
+                "locations": (w.get("source_mapping") or {}).get(base) or []}, True
+    if has("title"):
+        w = writing()
+        if w is not None and w.get("title") is not None:
+            return w.get("title"), True
+        return None, False
+    if n in ("language", "lang", "manuscriptlanguage"):
+        w = writing()
+        if w is not None and w.get("language") is not None:
+            return w.get("language"), True
+        return None, False
+    if n in ("abstract", "abstracttext", "manuscriptabstract"):
+        w = writing()
+        if w is not None and w.get("abstract_text"):
+            return w.get("abstract_text"), True
+        return ctx["summary"], True
+    if n in ("sections", "sectionlist", "sectionoutline", "outline"):
+        w = writing()
+        if w is None:
+            return None, False
+        return w.get("sections") or [], True
+    if n in ("metadata", "meta", "manuscriptinfo", "documentinfo", "paperinfo", "articleinfo"):
+        w = writing() or {}
+        return {"main": ctx.get("main_file"), "title": w.get("title"), "language": w.get("language"),
+                "word_count": w.get("word_count"), "counts": w.get("counts")}, True
+    if n in ("documentclass", "documentclassname", "docclass", "classname", "documentstyle"):
+        env = ctx.get("environment") or {}
+        if env.get("documentclass") is not None:
+            return env.get("documentclass"), True
+        return None, False
+    if n in ("packages", "packagelist", "requiredpackages", "usedpackages", "package"):
+        plan = ctx.get("plan") or {}
+        pkgs = (plan.get("toolchain") or {}).get("packages")
+        if pkgs is not None:
+            return pkgs, True
+        return None, False
+    if n in ("engineversion", "compilerversion", "texversion", "latexversion"):
+        env = ctx.get("environment") or {}
+        if env.get("engine_version"):
+            return env.get("engine_version"), True
+        return None, False
     if has("source", "inputfile") or n in ("inputs", "input", "original"):
         return ctx["sources"], True
-    if has("path") and has("tex", "latex", "manuscript", "draft", "document", "main"):
-        mtp = ctx.get("main_tex_path")
-        return (mtp, True) if mtp else (None, False)
-    if n in ("tex", "latex", "maintex", "finaltex", "fixedtex", "repairedtex", "latexsource",
-             "texsource", "sourcecode", "document", "manuscript", "article", "paper", "draft",
-             "content", "code", "finaldocument", "fixeddocument", "revisedtex", "outputtex") or has(
-            "texsource", "latexcode", "finaldocument", "maindocument"):
-        return value("tex")
-    if has("buildplan", "plan") or n in ("commands", "reproduce", "reproducibility", "build",
-                                         "buildcommand", "buildcommands", "passes", "compilecommand",
-                                         "compilationsteps", "steps"):
+    if has("buildplan", "plan", "reproduc", "reproduction", "rerun") or n in (
+            "commands", "reproduce", "build", "buildcommand", "buildcommands", "buildsteps",
+            "buildinstructions", "commandslist", "steps", "stepslist", "passes", "compilecommand",
+            "compilationsteps", "howtoreproduce"):
         return ctx["plan"], ctx["plan"] is not None
     if has("compile", "buildresult", "buildstatus", "buildlog", "runstatus", "execution") or n in (
             "compiled", "pdf", "outputpdf", "compilelog"):
@@ -364,12 +453,23 @@ def auto_fill(name, ctx):
         if v is not None:
             return v, True
         return ctx["log"], ctx["log"] is not None
+    if n in ("pdffile", "pdfpath", "outputpdfpath", "pdffilename"):
+        v = ctx.get("compile")
+        if isinstance(v, dict):
+            return v.get("pdf_file"), v.get("pdf_file") is not None
+        return None, False
     if has("environment", "toolchain", "version", "engine", "compiler"):
         return ctx["environment"], True
     if has("status", "outcome", "state", "verdict"):
         return ctx["status"], True
-    if has("summary", "overview", "abstract", "notes", "rationale", "explanation", "approach",
-           "method", "solution", "answer", "analysis", "description"):
+    if n in ("checklist", "selfchecklist", "verificationchecklist"):
+        w = writing()
+        if w is not None:
+            return {"writing_checks": w.get("checks") or [],
+                    "verification": ctx.get("verification")}, True
+        return ctx["verification"], True
+    if has("summary", "overview", "notes", "rationale", "explanation", "approach", "method",
+           "solution", "answer", "analysis", "description"):
         return ctx["summary"], True
     if has("result", "report"):
         return ctx["result_envelope"], True
@@ -442,6 +542,8 @@ def emit_result(case, audit=None, plan=None, log_report=None, repair=None, verif
         compiled_flag = compiled
     environment = {"engine": plan.get("engine") if plan else None,
                    "engine_source": plan.get("engine_source") if plan else None,
+                   "engine_version": (compiled.get("engine_version")
+                                      if isinstance(compiled, dict) else None),
                    "bib_backend": plan.get("bib_backend") if plan else None,
                    "documentclass": ((final_audit or {}).get("info") or {}).get("documentclass"),
                    "tools_available": tools, "compiled": compiled_flag}
@@ -491,6 +593,12 @@ def emit_result(case, audit=None, plan=None, log_report=None, repair=None, verif
                            % (len(unapplied), ", ".join(sorted({u.get("rule") or "?" for u in unapplied}))))
     if hand_count:
         uncertainty.append("Files in repaired/ differ from the automatic repair baseline; the differences are recorded in hand_edits.json.")
+    wr_extra = extras.get("writing")
+    if isinstance(wr_extra, dict) and wr_extra.get("ok") is False:
+        failed_wr = [c.get("name") for c in (wr_extra.get("checks") or []) if not c.get("passed")]
+        if failed_wr:
+            uncertainty.append("Writing checks failed and need manual follow-up: %s"
+                               % ", ".join(str(x) for x in failed_wr[:12]))
     if plan:
         uncertainty.append("Engine choice (%s) comes from %s; if the template documents a different engine, trust the template." % (plan.get("engine"), plan.get("engine_source")))
     if not final_audit or not (final_audit.get("spec") or {}).get("required_sections"):
@@ -702,12 +810,51 @@ def render_report(result):
             lines.append("- unused bib entries: " + ", ".join(refs["unused_bib_entries"][:12]))
     else:
         lines.append("- no reference data")
+    wr = r.get("writing")
+    lines += ["", "## Writing checks", ""]
+    if isinstance(wr, dict):
+        wc = wr.get("word_count") or {}
+        nums = wr.get("numbers") or {}
+        cits = wr.get("citations") or {}
+        sm = wr.get("source_mapping") or {}
+        lines.append("- ok: %s | language: %s | words: %s (abstract %s) | chars: %s"
+                     % (wr.get("ok"), wr.get("language"), wc.get("total_words"),
+                        wc.get("abstract"), wc.get("chars")))
+        if wr.get("title"):
+            lines.append("- title: " + str(wr.get("title")))
+        for c in wr.get("constraint_checks") or []:
+            lines.append("- constraint %s %s %s: observed %s, limit %s -> %s (%s)"
+                         % (c.get("scope"), c.get("op"), c.get("kind"), c.get("observed"),
+                            c.get("limit"), "pass" if c.get("passed") else "FAIL", c.get("source")))
+        checks = wr.get("checks") or []
+        failed = [c for c in checks if not c.get("passed")]
+        lines.append("- checks: %d passed, %d failed" % (len(checks) - len(failed), len(failed)))
+        for c in failed[:12]:
+            lines.append("- failed check: %s (%s)" % (c.get("name"), c.get("detail")))
+        lines.append("- numbers verified: %s/%s | citation keys: %s | undefined citations: %s"
+                     % (nums.get("verified"), nums.get("total"), len(cits.get("cite_keys") or []),
+                        ", ".join(cits.get("undefined") or []) or "none"))
+        for u in (nums.get("unverified") or [])[:10]:
+            if isinstance(u, dict):
+                lines.append("- unverified number: %s" % u.get("number"))
+            else:
+                lines.append("- unverified number: " + str(u))
+        if sm.get("materials_files"):
+            lines.append("- material files: " + ", ".join(str(x) for x in sm.get("materials_files")[:12]))
+        if sm.get("number_map") is not None:
+            lines.append("- traceability: %d number map entries, %d citation map entries, %d section map entries"
+                         % (len(sm.get("number_map") or []), len(sm.get("citation_map") or []),
+                            len(sm.get("section_map") or [])))
+    else:
+        lines.append("- no writing report was built")
     comp = r.get("compile")
     lines += ["", "## Real compilation", ""]
     if isinstance(comp, dict):
         if comp.get("attempted"):
             lines.append("- attempted with %s: succeeded=%s pdf=%s log=%s"
                          % (comp.get("engine"), comp.get("succeeded"), comp.get("pdf_produced"), comp.get("log_file")))
+            if comp.get("engine_version"):
+                lines.append("- engine version: " + str(comp.get("engine_version")))
         else:
             lines.append("- not attempted: " + str(comp.get("reason")))
     else:

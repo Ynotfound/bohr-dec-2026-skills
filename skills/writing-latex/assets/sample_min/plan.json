@@ -1,0 +1,24 @@
+{
+  "language": "en",
+  "title": "A Tiny Synthetic Note",
+  "author": "Sample Author",
+  "abstract": {
+    "en": "We report 1,250 samples and a 4.5 percent gain."
+  },
+  "packages": [],
+  "sections": [
+    {
+      "title": "Introduction",
+      "paragraphs": [
+        "Prior work used 1,250 samples and a 4.5 percent gain.",
+        "Capacity was 42 units."
+      ]
+    },
+    {
+      "title": "Conclusion",
+      "paragraphs": [
+        "The result is consistent with the material."
+      ]
+    }
+  ]
+}

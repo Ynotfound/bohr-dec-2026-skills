@@ -1,5 +1,8 @@
 """Style token normalization, defaults and contrast checks for graphics-series."""
 import json
+import os
+import re
+import xml.etree.ElementTree as ET
 
 SCHEMA = 'graphics-series.style/1'
 ROLES = ['primary', 'secondary', 'accent', 'neutral', 'text', 'muted', 'border', 'surface', 'background']
@@ -282,7 +285,7 @@ def normalize_direction(value):
     return table.get(k)
 
 
-def _collect(raw):
+def _collect(raw, style_texts=None):
     tokens = {'palette': {}, 'family': None, 'sizes': {}, 'stroke_width': None, 'stroke_emphasis': None,
               'corner_radius': None, 'icon_size': None, 'canvas': {}, 'direction': None, 'slots': None}
     dicts = _walk(raw)
@@ -458,7 +461,31 @@ def _collect(raw):
                     if w and h and 'width' not in tokens['canvas'] and 'height' not in tokens['canvas']:
                         tokens['canvas']['width'] = {'value': w, 'path': base + '.' + sk}
                         tokens['canvas']['height'] = {'value': h, 'path': base + '.' + sk}
+    auto_texts = collect_style_texts(raw)
+    if style_texts:
+        auto_texts = auto_texts + list(style_texts)
+    style_texts = auto_texts
+    for tpath, text in style_texts or []:
+        tt = parse_style_text(text, path=tpath)
+        for role, item in (tt.get('palette') or {}).items():
+            if role not in tokens['palette']:
+                tokens['palette'][role] = item
+        fam = tt.get('family')
+        if fam and not tokens.get('family'):
+            tokens['family'] = fam
+        for role, item in (tt.get('sizes') or {}).items():
+            if role not in tokens['sizes']:
+                tokens['sizes'][role] = item
+        for key in ('stroke_width', 'stroke_emphasis', 'corner_radius', 'icon_size', 'direction', 'slots'):
+            val = tt.get(key)
+            if val and not tokens.get(key):
+                tokens[key] = val
+        for dim, item in (tt.get('canvas') or {}).items():
+            if dim not in tokens['canvas']:
+                tokens['canvas'][dim] = item
     return tokens
+
+
 def apply_overrides(tokens, overrides):
     for key, raw_val in (overrides or {}).items():
         val = str(raw_val).strip()
@@ -669,10 +696,12 @@ def _finalize(tokens, case_id):
     return style
 
 
-def build_style(raw, case_id=None, overrides=None):
+def build_style(raw, case_id=None, overrides=None, style_texts=None, layers=None):
     if not isinstance(raw, dict):
         raise ValueError('style source must be a JSON object')
-    tokens = _collect(raw)
+    tokens = _collect(raw, style_texts=style_texts)
+    if layers:
+        tokens = merge_token_layers(list(layers) + [tokens])
     apply_overrides(tokens, overrides)
     return _finalize(tokens, case_id)
 
@@ -735,3 +764,491 @@ def validate_style(style):
             if c < need:
                 problems.append('contrast %s/%s %.2f < %.1f' % (a, b, c, need))
     return problems
+
+
+STYLE_TEXT_HINTS = ('style', '样式', '风格', '视觉', '配色', '颜色', 'color', 'colour', 'palette', 'rule', '规则',
+                    '规范', 'requirement', '要求', 'guide', '指南', 'design', '设计', 'theme', '主题', 'constraint',
+                    '约束', 'font', '字体', 'stroke', '线宽', '圆角', 'canvas', '画布', 'direction', '方向',
+                    'reference', '参考')
+STYLE_TEXT_KEYS = {'style', 'stylerequirements', 'stylerules', 'styleguide', 'styleconfig', 'referencestyle',
+                   'visualstyle', 'theme', 'designrules', 'stylespec', 'styledescription', 'stylenotes', 'stylenote',
+                   'styletext', 'visualrequirements', 'visualrules', '样式', '样式要求', '风格', '参考样式', '视觉规范',
+                   '视觉风格', '样式配置', '设计要求', '样式说明', '风格说明', '视觉要求'}
+ROLE_HINT_WORDS = [
+    ('background', ['背景色', '背景', 'background', 'bg']),
+    ('surface', ['面板', '卡片', '底色', 'surface', 'panel', 'card']),
+    ('border', ['边框', '描边', 'border', 'outline']),
+    ('muted', ['次要文字', '辅助文字', '弱化', 'muted', 'subtle']),
+    ('text', ['文字色', '文字颜色', '字体颜色', '文本色', 'text color', 'text', 'ink']),
+    ('accent', ['强调色', '点缀色', '高亮色', '高亮', 'accent', 'highlight']),
+    ('secondary', ['辅助色', '次要色', '次色', 'secondary', 'sub color']),
+    ('neutral', ['中性色', 'neutral', 'gray', 'grey']),
+    ('primary', ['主色', '主题色', '主色调', '品牌色', '主要颜色', 'primary', 'main color', 'brand']),
+]
+ROLE_SEQ = ['primary', 'secondary', 'accent', 'neutral', 'background', 'surface', 'border', 'text', 'muted']
+COLOR_RE = re.compile(r'(#[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{3}\b|rgb\([^)]{3,24}\))')
+FONT_STOP = {'统一', '一致', '相同', '固定', '不变', '无', 'none', 'default', '默认', '统一字体'}
+FONT_HINT = ('sans', 'serif', 'mono', 'arial', 'helvetica', 'times', 'noto', 'source han', 'yahei', 'simhei',
+             'simsun', 'pingfang', 'calibri', 'verdana', 'georgia', 'cambria', 'roboto', 'inter', 'dejavu',
+             '黑体', '宋体', '楷体', '苹方', '微软雅黑', '等线', '思源', '仿宋', '幼圆', '雅黑')
+
+
+def _empty_tokens():
+    return {'palette': {}, 'family': None, 'sizes': {}, 'stroke_width': None, 'stroke_emphasis': None,
+            'corner_radius': None, 'icon_size': None, 'canvas': {}, 'direction': None, 'slots': None}
+
+
+def collect_style_texts(raw):
+    out = []
+    if not isinstance(raw, dict):
+        return out
+    for path, d in _walk(raw):
+        for k, v in d.items():
+            kk = _key(k)
+            if kk not in STYLE_TEXT_KEYS and not any(h in kk for h in STYLE_TEXT_HINTS):
+                continue
+            base = _path_str(path + (str(k),))
+            if isinstance(v, str) and v.strip():
+                out.append((base, v))
+            elif isinstance(v, (list, tuple)):
+                for i, it in enumerate(v):
+                    if isinstance(it, str) and it.strip():
+                        out.append(('%s[%d]' % (base, i), it))
+    return out
+
+
+def _last_hint(window, words):
+    best = -1
+    for w in words:
+        wl = w.lower()
+        if wl.isascii():
+            for mm in re.finditer(r'(?<![a-z])' + re.escape(wl) + r'(?![a-z])', window):
+                if mm.start() > best:
+                    best = mm.start()
+        else:
+            idx = window.rfind(wl)
+            if idx > best:
+                best = idx
+    return best
+
+
+def parse_style_text(text, path='style_text'):
+    tokens = _empty_tokens()
+    if not isinstance(text, str) or not text.strip():
+        return tokens
+    low = text.lower()
+    occurrences = []
+    for mm in COLOR_RE.finditer(text):
+        hx = normalize_color(mm.group(1))
+        if not hx:
+            continue
+        window = low[max(0, mm.start() - 32):mm.start()]
+        role = None
+        best = -1
+        for cand, words in ROLE_HINT_WORDS:
+            pos = _last_hint(window, words)
+            if pos > best:
+                best = pos
+                role = cand
+        occurrences.append((mm.start(), hx, role if best >= 0 else None))
+    named = sorted((n for n in NAMED if n.isascii()), key=len, reverse=True)
+    for role, words in ROLE_HINT_WORDS:
+        for w in words:
+            hit = None
+            for nm in named:
+                pat = r'(?<![a-z])' + re.escape(w.lower()) + r'[^#\n]{0,12}?(?<![a-z])' + re.escape(nm) + r'(?![a-z])'
+                m2 = re.search(pat, low)
+                if m2:
+                    hit = (m2.start(), NAMED[nm])
+                    break
+            if hit:
+                occurrences.append((hit[0], hit[1], role))
+                break
+    occurrences.sort(key=lambda t: t[0])
+    for pos, hx, role in occurrences:
+        if role is None:
+            for cand in ROLE_SEQ:
+                if cand not in tokens['palette']:
+                    role = cand
+                    break
+        if role is None or role in tokens['palette']:
+            continue
+        tokens['palette'][role] = {'value': hx, 'path': path + '.palette.' + role}
+    m = re.search(r'(?:主字体|字体家族|字体|font[ _-]?family|font|typeface)\s*[:：=]\s*["“\'」]?([^,;，；。\n"”\'|]{1,48})', text, re.I)
+    if m:
+        val = m.group(1).strip().strip('"“”\'')
+        val = re.sub(r'^(?:统一(?:使用|为)?|使用|选用|采用|为|用)\s*', '', val).strip()
+        if val and val.lower() not in FONT_STOP and 2 <= len(val) <= 40:
+            if any(h in val.lower() for h in FONT_HINT) or re.match(r'^[A-Za-z][A-Za-z0-9 \-]{1,39}$', val) or re.match(r'^[\u4e00-\u9fff]{2,12}$', val):
+                tokens['family'] = {'value': val, 'path': path + '.font.family'}
+    size_patterns = [
+        ('title', r'(?:主标题字号|标题字号|标题大小|title[ _-]*(?:font[ _-]*)?size)\s*[:：=]?\s*(\d{1,2})'),
+        ('label', r'(?:标签字号|正文字号|标签大小|文字字号|body[ _-]*(?:font[ _-]*)?size|label[ _-]*(?:font[ _-]*)?size)\s*[:：=]?\s*(\d{1,2})'),
+        ('note', r'(?:图注字号|注释字号|说明字号|小字字号|caption[ _-]*(?:font[ _-]*)?size|note[ _-]*(?:font[ _-]*)?size)\s*[:：=]?\s*(\d{1,2})'),
+        ('label', r'(?:字号|font[ _-]?size)\s*[:：=]\s*(\d{1,2})'),
+    ]
+    for role, pat in size_patterns:
+        if role in tokens['sizes']:
+            continue
+        mm = re.search(pat, text, re.I)
+        if mm:
+            n = _num(mm.group(1), 8, 72, True)
+            if n:
+                tokens['sizes'][role] = {'value': n, 'path': path + '.font.size_' + role}
+    mm = re.search(r'(?:强调线宽|emphasis[ _-]*width|stroke[ _-]*width[ _-]*emphasis)\s*[:：=]?\s*(\d+(?:\.\d+)?)', text, re.I)
+    if mm:
+        n = _num(mm.group(1), 0.5, 16)
+        if n is not None:
+            tokens['stroke_emphasis'] = {'value': n, 'path': path + '.stroke.width_emphasis'}
+    mm = re.search(r'(?:描边宽度|笔画宽度|stroke[ _-]*width|line[ _-]*width|(?<!强调)线宽)\s*[:：=]?\s*(\d+(?:\.\d+)?)', text, re.I)
+    if mm:
+        n = _num(mm.group(1), 0.5, 12)
+        if n is not None:
+            tokens['stroke_width'] = {'value': n, 'path': path + '.stroke.width'}
+    mm = re.search(r'(?:圆角半径|圆角|corner[ _-]*radius|border[ _-]*radius)\s*[:：=]?\s*(\d{1,2})(?:\s*(?:px|pt))?', text, re.I)
+    if mm:
+        n = _num(mm.group(1), 0, 40, True)
+        if n is not None:
+            tokens['corner_radius'] = {'value': n, 'path': path + '.stroke.corner_radius'}
+    mm = re.search(r'(?:图标(?:基准)?(?:尺寸|大小)|icon[ _-]*size|glyph[ _-]*size)\s*[:：=]?\s*(\d{1,3})', text, re.I)
+    if mm:
+        n = _num(mm.group(1), 24, 120, True)
+        if n:
+            tokens['icon_size'] = {'value': n, 'path': path + '.icon.size'}
+    mm = re.search(r'(\d{3,4})\s*(?:px)?\s*[xX×*]\s*(\d{3,4})\s*(?:px)?', text)
+    if mm:
+        w = _num(mm.group(1), 320, 2400, True)
+        h = _num(mm.group(2), 240, 2400, True)
+        if w:
+            tokens['canvas']['width'] = {'value': w, 'path': path + '.canvas.width'}
+        if h:
+            tokens['canvas']['height'] = {'value': h, 'path': path + '.canvas.height'}
+    for tok, val in (('从左到右', 'lr'), ('从左向右', 'lr'), ('left-to-right', 'lr'), ('左到右', 'lr'),
+                     ('从右到左', 'rl'), ('从右向左', 'rl'), ('right-to-left', 'rl'),
+                     ('从上到下', 'tb'), ('从上向下', 'tb'), ('top-to-bottom', 'tb'), ('上到下', 'tb'),
+                     ('从下到上', 'bt'), ('从下向上', 'bt'), ('bottom-to-top', 'bt'), ('下到上', 'bt')):
+        if tok in low:
+            tokens['direction'] = {'value': val, 'path': path + '.rules.direction'}
+            break
+    if not tokens['direction']:
+        mm = re.search(r'(?:方向|direction|orientation)\s*[:：=]\s*([A-Za-z\u4e00-\u9fff\-→↑↓]{2,16})', text, re.I)
+        if mm:
+            dv = normalize_direction(mm.group(1))
+            if dv:
+                tokens['direction'] = {'value': dv, 'path': path + '.rules.direction'}
+    mm = re.search(r'(?:色位|palette[ _-]*slots?|color[ _-]*slots?)\s*[:：=]\s*([A-Za-z\u4e00-\u9fff _，,\-]{2,80})', text, re.I)
+    if mm:
+        vals = []
+        for part in re.split(r'[,，\s]+', mm.group(1)):
+            if not part:
+                continue
+            r = ROLE_ALIASES.get(_key(part))
+            if r is None and _key(part) in ROLES:
+                r = _key(part)
+            if r and r not in vals:
+                vals.append(r)
+        if vals:
+            tokens['slots'] = {'value': vals, 'path': path + '.palette_slots'}
+    return tokens
+
+
+
+def style_to_tokens(style, prefix='base'):
+    tokens = _empty_tokens()
+    if not isinstance(style, dict):
+        return tokens
+    src = style.get('sources') or {}
+
+    def spath(key, fallback):
+        v = src.get(key)
+        return v if isinstance(v, str) and v else fallback
+
+    for role, val in (style.get('palette') or {}).items():
+        hx = normalize_color(val) if isinstance(val, str) else None
+        if hx:
+            role = str(role)
+            tokens['palette'][role] = {'value': hx, 'path': spath('palette.' + role, prefix + '.palette.' + role)}
+    font = style.get('font') or {}
+    if isinstance(font.get('family'), str) and font['family'].strip():
+        tokens['family'] = {'value': font['family'].strip(), 'path': spath('font.family', prefix + '.font.family')}
+    for k, role in (('size_title', 'title'), ('size_label', 'label'), ('size_note', 'note')):
+        n = _num(font.get(k), 8, 72, True)
+        if n:
+            tokens['sizes'][role] = {'value': n, 'path': spath('font.size_' + role, prefix + '.font.size_' + role)}
+    stroke = style.get('stroke') or {}
+    for key, outkey, lo, hi, intg in (('width', 'stroke_width', 0.5, 12, False),
+                                      ('width_emphasis', 'stroke_emphasis', 0.5, 16, False),
+                                      ('corner_radius', 'corner_radius', 0, 40, True)):
+        n = _num(stroke.get(key), lo, hi, intg)
+        if n is not None:
+            tokens[outkey] = {'value': n, 'path': spath('stroke.' + key, prefix + '.stroke.' + key)}
+    n = _num((style.get('icon') or {}).get('size'), 24, 120, True)
+    if n:
+        tokens['icon_size'] = {'value': n, 'path': spath('icon.size', prefix + '.icon.size')}
+    canvas = style.get('canvas') or {}
+    for dim, lo, hi in (('width', 320, 2400), ('height', 240, 2400)):
+        n = _num(canvas.get(dim), lo, hi, True)
+        if n:
+            tokens['canvas'][dim] = {'value': n, 'path': spath('canvas.' + dim, prefix + '.canvas.' + dim)}
+    rules = style.get('rules') or {}
+    dv = normalize_direction(rules.get('direction')) if isinstance(rules.get('direction'), str) else None
+    if dv:
+        tokens['direction'] = {'value': dv, 'path': spath('rules.direction', prefix + '.rules.direction')}
+    slots = style.get('palette_slots')
+    if isinstance(slots, (list, tuple)) and slots:
+        tokens['slots'] = {'value': [str(x) for x in slots], 'path': spath('palette_slots', prefix + '.palette_slots')}
+    return tokens
+
+
+def merge_token_layers(layers):
+    out = _empty_tokens()
+    for layer in layers or []:
+        if not isinstance(layer, dict):
+            continue
+        for role, item in (layer.get('palette') or {}).items():
+            if isinstance(item, dict) and item.get('value'):
+                out['palette'][role] = item
+        if isinstance(layer.get('family'), dict) and layer['family'].get('value'):
+            out['family'] = layer['family']
+        for role, item in (layer.get('sizes') or {}).items():
+            if isinstance(item, dict) and item.get('value'):
+                out['sizes'][role] = item
+        for key in ('stroke_width', 'stroke_emphasis', 'corner_radius', 'icon_size', 'direction', 'slots'):
+            item = layer.get(key)
+            if isinstance(item, dict) and item.get('value') is not None:
+                out[key] = item
+        for dim, item in (layer.get('canvas') or {}).items():
+            if isinstance(item, dict) and item.get('value') is not None:
+                out['canvas'][dim] = item
+    return out
+
+
+
+def _ref_sat(h):
+    r, g, b = [v / 255.0 for v in hex_to_rgb(h)]
+    mx, mn = max(r, g, b), min(r, g, b)
+    return 0.0 if mx == 0 else (mx - mn) / mx
+
+
+def parse_reference_svg(text, source='reference'):
+    tokens = _empty_tokens()
+    warnings = []
+    try:
+        root = ET.fromstring(text.strip())
+    except Exception:
+        return tokens, ['reference SVG could not be parsed: ' + str(source)]
+
+    def local(tag):
+        return tag.split('}')[-1] if isinstance(tag, str) else ''
+
+    def style_map(el):
+        out = {}
+        for part in (el.get('style') or '').split(';'):
+            if ':' in part:
+                k, v = part.split(':', 1)
+                out[k.strip().lower()] = v.strip()
+        return out
+
+    fills = {}
+    strokes = {}
+    rect_strokes = {}
+    text_fills = {}
+    rect_fills = {}
+    sizes = []
+    widths = []
+    radii = []
+    families = []
+    ref = 'reference:%s.' % source
+    W = H = None
+    if local(root.tag) == 'svg':
+        for v in (root.get('width'), root.get('height')):
+            pass
+        try:
+            W = float(str(root.get('width')).lower().replace('px', '').strip())
+            if W <= 0:
+                W = None
+        except (TypeError, ValueError):
+            W = None
+        try:
+            H = float(str(root.get('height')).lower().replace('px', '').strip())
+            if H <= 0:
+                H = None
+        except (TypeError, ValueError):
+            H = None
+        vb = root.get('viewBox') or root.get('viewbox')
+        if (not W or not H) and isinstance(vb, str):
+            nums = []
+            for t in vb.replace(',', ' ').split():
+                try:
+                    nums.append(float(t))
+                except ValueError:
+                    nums = []
+                    break
+            if len(nums) == 4 and nums[2] > 0 and nums[3] > 0:
+                W = W or nums[2]
+                H = H or nums[3]
+    for el in root.iter():
+        tag = local(el.tag)
+        st = style_map(el)
+        fill = el.get('fill') or st.get('fill')
+        stroke = el.get('stroke') or st.get('stroke')
+        fc = None
+        if isinstance(fill, str) and fill.strip().lower() != 'none':
+            fc = normalize_color(fill)
+        sc = None
+        if isinstance(stroke, str) and stroke.strip().lower() != 'none':
+            sc = normalize_color(stroke)
+        if fc:
+            fills[fc] = fills.get(fc, 0) + 1
+            if tag in ('text', 'tspan'):
+                text_fills[fc] = text_fills.get(fc, 0) + 1
+            if tag == 'rect':
+                rect_fills[fc] = rect_fills.get(fc, 0) + 1
+        if sc:
+            strokes[sc] = strokes.get(sc, 0) + 1
+            if tag == 'rect':
+                rect_strokes[sc] = rect_strokes.get(sc, 0) + 1
+        if tag == 'text':
+            fs = el.get('font-size') or st.get('font-size')
+            n = _num(str(fs).replace('px', '').strip(), 8, 72, True) if fs else None
+            if n:
+                sizes.append(n)
+        sw = el.get('stroke-width') or st.get('stroke-width')
+        if sw:
+            n = _num(str(sw).replace('px', '').strip(), 0.5, 12)
+            if n is not None:
+                widths.append(n)
+        if tag == 'rect':
+            rx = el.get('rx') or el.get('ry') or st.get('rx')
+            if rx:
+                n = _num(str(rx).replace('px', '').strip(), 0, 40, True)
+                if n is not None:
+                    radii.append(n)
+        fam = el.get('font-family') or st.get('font-family')
+        if fam:
+            cand = str(fam).split(',')[0].strip().strip('\'"')
+            if cand and cand.lower() not in ('sans-serif', 'serif', 'monospace', 'system-ui', 'inherit') and cand not in families:
+                families.append(cand)
+
+    def by_count(d):
+        return [k for k, _ in sorted(d.items(), key=lambda kv: (-kv[1], kv[0]))]
+
+    pal = {}
+    light = [c for c in by_count(fills) if luminance(c) >= 0.72]
+    bg = light[0] if light else '#FFFFFF'
+    pal['background'] = bg
+    for c in by_count(rect_fills):
+        if c != bg and luminance(c) >= 0.55:
+            pal['surface'] = c
+            break
+    if 'surface' not in pal:
+        for c in light:
+            if c != bg:
+                pal['surface'] = c
+                break
+    tcols = by_count(text_fills)
+    if tcols:
+        pal['text'] = tcols[0]
+    else:
+        dark = [c for c in by_count(fills) if luminance(c) <= 0.35]
+        if dark:
+            pal['text'] = dark[0]
+    rcols = by_count(rect_strokes)
+    scol = by_count(strokes)
+    for c in rcols + scol:
+        if c != bg and c != pal.get('text'):
+            pal['border'] = c
+            break
+    pool = {}
+    for d in (fills, strokes):
+        for k, v in d.items():
+            if k not in (pal.get('background'), pal.get('surface'), pal.get('text'), pal.get('border')):
+                pool[k] = pool.get(k, 0) + v
+    cands = [c for c in by_count(pool) if 0.06 <= luminance(c) <= 0.92]
+    picked = [c for c in cands if _ref_sat(c) >= 0.18][:3]
+    for role, c in zip(('primary', 'secondary', 'accent'), picked):
+        pal[role] = c
+    grays = [c for c in cands if _ref_sat(c) < 0.18]
+    if grays:
+        pal['neutral'] = grays[0]
+    tokens['palette'] = {r: {'value': v, 'path': ref + 'palette.' + r} for r, v in pal.items()}
+    if families:
+        tokens['family'] = {'value': families[0], 'path': ref + 'font.family'}
+    if sizes:
+        uniq = sorted(set(sizes))
+        tokens['sizes']['title'] = {'value': max(uniq), 'path': ref + 'font.size_title'}
+        tokens['sizes']['note'] = {'value': min(uniq), 'path': ref + 'font.size_note'}
+        tokens['sizes']['label'] = {'value': uniq[len(uniq) // 2] if len(uniq) >= 3 else min(uniq),
+                                    'path': ref + 'font.size_label'}
+    if widths:
+        w = sorted(widths, key=lambda v: (-widths.count(v), v))[0]
+        tokens['stroke_width'] = {'value': w, 'path': ref + 'stroke.width'}
+    if radii:
+        r = sorted(radii, key=lambda v: (-radii.count(v), v))[0]
+        tokens['corner_radius'] = {'value': r, 'path': ref + 'stroke.corner_radius'}
+    if W and H:
+        cw = _num(W, 320, 2400, True)
+        ch = _num(H, 240, 2400, True)
+        if cw:
+            tokens['canvas']['width'] = {'value': cw, 'path': ref + 'canvas.width'}
+        if ch:
+            tokens['canvas']['height'] = {'value': ch, 'path': ref + 'canvas.height'}
+    if not tokens['palette']:
+        warnings.append('no colors found in reference style: ' + str(source))
+    return tokens, warnings
+
+
+def parse_reference_raster(path, source='reference'):
+    tokens = _empty_tokens()
+    warnings = []
+    try:
+        from PIL import Image
+    except Exception:
+        return tokens, ['Pillow not available; raster reference style skipped: ' + str(source)]
+    try:
+        im = Image.open(path)
+        im = im.convert('RGB')
+        im.thumbnail((64, 64))
+        pixels = list(im.getdata())
+    except Exception:
+        return tokens, ['raster reference could not be read: ' + str(source)]
+    counts = {}
+    for r, g, b in pixels:
+        q = tuple(max(0, min(255, int(round(v / 16.0) * 16))) for v in (r, g, b))
+        counts[q] = counts.get(q, 0) + 1
+    total = float(sum(counts.values())) or 1.0
+    cols = []
+    for rgb, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
+        if n / total >= 0.02:
+            cols.append((rgb_to_hex(rgb), n))
+    ref = 'reference:%s.' % source
+    pal = {}
+    light = [c for c, n in cols if luminance(c) >= 0.72]
+    if light:
+        pal['background'] = light[0]
+    dark = [c for c, n in cols if luminance(c) <= 0.35]
+    if dark:
+        pal['text'] = dark[0]
+    satc = [c for c, n in cols if _ref_sat(c) >= 0.2 and 0.12 <= luminance(c) <= 0.85 and c not in pal.values()]
+    for role, c in zip(('primary', 'secondary', 'accent'), satc[:3]):
+        pal[role] = c
+    if not pal:
+        return tokens, ['no usable colors found in raster reference: ' + str(source)]
+    tokens['palette'] = {r: {'value': v, 'path': ref + 'palette.' + r} for r, v in pal.items()}
+    return tokens, warnings
+
+
+def parse_reference(path=None, svg_text=None, source='reference'):
+    if isinstance(svg_text, str) and svg_text.strip():
+        return parse_reference_svg(svg_text, source=source)
+    if isinstance(path, str) and path.strip():
+        low = path.lower()
+        if low.endswith('.svg'):
+            try:
+                with open(path, 'r', encoding='utf8', errors='replace') as fh:
+                    return parse_reference_svg(fh.read(), source=source)
+            except OSError:
+                return _empty_tokens(), ['reference SVG unreadable: ' + str(source)]
+        if low.endswith(('.png', '.jpg', '.jpeg', '.webp', '.bmp')):
+            return parse_reference_raster(path, source=source)
+    return _empty_tokens(), ['unsupported reference style input: ' + str(source)]

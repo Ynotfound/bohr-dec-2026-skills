@@ -20,7 +20,7 @@ graphics-series/
 ├── scripts/
 │   ├── series.py            CLI（inspect/style/adopt/map/render/verify/audit/svgscan/contract/result/run/demo/version）
 │   ├── gs_style.py          样式令牌与对比度
-│   ├── gs_icons.py          24 个内置图标与指纹
+│   ├── gs_icons.py          32 个内置图标与指纹
 │   ├── gs_case.py           案例采纳、素材映射、契约解析
 │   ├── gs_scene.py          SVG 渲染器与漂移基线
 │   ├── gs_png.py            PNG 后端（native / pillow / external）
@@ -33,9 +33,9 @@ graphics-series/
 
 | 步骤 | 命令 | 输入 | 输出（`--out`） |
 | --- | --- | --- | --- |
-| 1 采纳摘要 | `inspect` | `--case case.json`，可选 `--input-dir`、`--base-style`、`--base-mapping` | 摘要 JSON：`case_id`、`top_keys`、`series_title`、`direction`、`assets`/`figures`/`objects`/`edges` 计数、`contract_found`、`contract_required`、`contract_files`、`input_files`、`prior_style`、`prior_mapping`、`prior_warnings`、`heuristic_adoption`、`adopt_warnings`、`figure_summary`、`asset_summary` |
+| 1 采纳摘要 | `inspect` | `--case case.json`，可选 `--input-dir`、`--base-style`、`--base-mapping` | 摘要 JSON：`case_id`、`top_keys`、`series_title`、`direction`、`assets`/`figures`/`objects`/`edges` 计数、`contract_found`、`contract_required`、`contract_files`、`input_files`、`prior_style`、`prior_mapping`、`prior_warnings`、`reference_style`、`reference_warnings`、`heuristic_adoption`、`adopt_warnings`、`figure_summary`、`asset_summary` |
 | 2 样式 | `style` | `--case`、可选 `--set KEY=VALUE`（可重复）、`--case-id`、`--base-style FILE`、`--no-reuse` | `style_config.json`（schema `graphics-series.style/1`），见 `style-rules.md` |
-| 3 归一化 | `adopt` | `--case`、可选 `--direction lr\|rl\|tb\|bt` | `scene.json`（schema `graphics-series.scene/1`）：`case_id`、`series_title`、`direction`、`assets`、`figures`（`id/title/caption/layout/direction/objects/edges`）、`adopt_report` |
+| 3 归一化 | `adopt` | `--case`、可选 `--direction lr\|rl\|tb\|bt` | `scene.json`（schema `graphics-series.scene/1`）：`case_id`、`series_title`、`direction`、`assets`、`figures`（`id/title/caption/layout/direction/stem/objects/edges`）、`adopt_report` |
 | 4 映射 | `map` | `--scene` + `--style`（或 `--case` 现场构建样式，可带 `--set`、`--base-style`），可选 `--base-mapping FILE`、`--no-reuse` | `asset_mapping.json`（schema `graphics-series.assets/1`）：`assets` 台账（每件素材的 `id/name/type/icon/glyph/palette_slot/available/used_total/used_by_figures/unused`）、`objects`（每图每对象的绑定与匹配依据）、`unresolved`、`warnings` |
 | 5 渲染 | `render` | `--scene --style --mapping --out DIR`，`--png auto\|pillow\|external\|native\|none`，`--naive` | `figures/<stem>.svg`、`figures/<stem>.png`、`render_manifest.json`（`--naive` 时为 `naive_manifest.json`，仅写 SVG/PNG 不写 style/mapping） |
 | 6 校验 | `verify` | `--out DIR --scene --style --mapping`，可选 `--manifest`、`--no-png`、`--out-json FILE`、`--allow-fail` | 校验报告（schema `graphics-series.verify/1`）：`status`、`checks`、`failed`、`metrics`、`counts`、`figures`、`warnings`、`unresolved` |
@@ -43,7 +43,7 @@ graphics-series/
 
 `--out` 传给 `inspect/style/adopt/map/audit/verify --out-json/svgscan/contract` 时写文件，省略则打印到 stdout。`verify` 失败（`failed` 非空）退出码 1，`result` 状态非 `completed` 退出码 1，二者分别可用 `--allow-fail` / `--allow-partial` 改为 0 仅输出报告。
 
-一键命令 `run` 按顺序执行 adopt → style → map → render → verify → result，默认 `--case /input/case.json`、`--out /app/output`、`--work /app/work`、`--png auto`，并支持 `--set`、`--direction`、`--base-style`、`--base-mapping`、`--no-reuse`、`--no-png`、`--allow-partial`。它会把 `scene.json`、`style_config.json`、`asset_mapping.json` 写入 `--work`，把图件、清单与最终产物写入 `--out`；任一阶段抛出异常时仍向 `--out` 写出一份 `status=failed` 的诚实 `result.json`（含 `run_exception` 检查与 `run failure` 不确定性，契约字段按别名/case 标量/空值补齐），stderr 输出 `error: run aborted during ...`，退出码 1。
+一键命令 `run` 按顺序执行 adopt → style → map → render → verify → result，默认 `--case /input/case.json`、`--out /app/output`、`--work /app/work`、`--png auto`，并支持 `--set`、`--direction`、`--base-style`、`--base-mapping`、`--no-reuse`、`--no-png`、`--allow-partial`，以及恢复参数 `--scene FILE`、`--style-file FILE`、`--mapping-file FILE`（分别替换启发式采纳/样式/映射结果）。渲染后调用 `ensure_contract_files` 把契约要求的预览/导出路径从已生成产物复制到位，复制记录写入 `render_manifest.contract_copies`、`result.notes` 与 `output_files`。它会把 `scene.json`、`style_config.json`、`asset_mapping.json` 写入 `--work`，把图件、清单与最终产物写入 `--out`；任一阶段抛出异常时仍向 `--out` 写出一份 `status=failed` 的诚实 `result.json`（含 `run_exception` 检查与 `run failure` 不确定性，契约字段按别名/case 标量/空值补齐），stderr 输出 `error: run aborted during ...`，退出码 1。
 
 ### 平台上的标准调用（隐藏用例）
 
@@ -67,23 +67,27 @@ python3 $SK/scripts/series.py result --out $O --scene $W/scene.json --style $W/s
 - `--direction` 强制覆盖方向后观察布局变化。
 - 输出还含 `contract_files`（契约必需文件清单）、`input_files`（`--input-dir` 或 case 所在目录前 40 个文件的 `{name, ext, bytes}`）、`prior_style`、`prior_mapping`（case 引用的既有样式/映射来源，或 `--base-style`/`--base-mapping`）与 `prior_warnings`（引用但缺失的文件等）；显式指定的文件无法解析时记为 `error`。
 - `adopt_warnings` 来自 `gs_case.adopt_case` 的 `adopt_report`：启发式采纳（字段别名、布局推断、数量缺失、SVG-only 标签抽取、素材自动合成等）会在此列出；`heuristic_adoption=true` 时该提示也进入 `result.json` 的 `uncertainties`。
+- `reference_style` 为参考样式推断来源（case 的 `reference_style` 类字段或输入目录中匹配 `reference/ref-/ref_/styleref/参考` 的 SVG/PNG/JPG 文件），`reference_warnings` 记录推断告警。
 
 ### style
 - 读取 case 中样式容器（`style_requirements` / `style` / `style_config` / `样式要求` 等别名，见 `gs_style._collect`），兼容扁平与嵌套写法（如 `font.sizes.title`、`stroke.width`、`stroke.width_emphasis`、`icon.size`、`rules.direction`）。
 - 基底复用：默认在 case 中查找既有样式引用（`style_config`、`style_config_path`、`base_style`、`prior_style`、`confirmed_style`、`previous_style`、`existing_style` 等键，或在 `prior/previous/confirmed/base/reuse/existing` 容器内），也可用 `--base-style FILE` 显式指定；既可是样式对象也可是文件路径（相对路径相对 case 所在目录解析）。`build_style_from_case` 先按 case 推导，再把 case 显式给出的令牌（`sources` 非 `default/override/derived...`）叠加到基底的规范令牌上，最后应用 `--set` 并校验；`--no-reuse` 关闭自动复用。case 引用文件不存在时只告警并继续，显式 `--base-style` 不存在则报错退出 2。
 - `--set` 支持 9 角色颜色、字体家族与三档字号、线宽/强调线宽/圆角、图标尺寸、画布宽高、全局方向、`palette_slots`；未知键或越界值直接报错退出 2。
 - 样式生成后立即 `validate_style`，失败即退出 2（正常情况不会失败：含给定色的对比对被跳过，派生角色会被自动微调）。
+- 文字要求解析：`style_requirements` 可为对象或字符串/字符串列表（`task.md` 中的样式文字也会作为额外文本传入）；`parse_style_text` 按颜色前的关键词窗口（主色/辅助色/强调色/背景/文字色等）分配角色，并解析字体家族、标题/标签/图注字号、线宽、强调线宽、圆角、图标尺寸、画布宽高、方向与色位，来源路径写入 `sources`（如 `style_requirements[0].palette.primary`）。
+- 参考样式推断：`parse_reference_svg` 由填色/描边频次、明度与饱和度启发式推出背景/面板/文字/边框/主辅强调色、字体家族、字号（最大=标题、最小=图注、中位或最小=标签）、线宽众数、圆角众数与画布；`parse_reference_raster` 需 Pillow，按 64px 缩略图 16 级量化取色（仅配色）。令牌合并顺序：参考样式 < 基底样式 < case 显式令牌 < `--set`；参考来源与告警写入 `style.reference` 并进入 `notes`/`uncertainties`。
 - case/覆盖显式给出的颜色一律原样保留；对比度不足时记入 `style.contrast_warnings`（`{token, value, background, reason}`）并进入 `result.json` 的 `uncertainties`（`item='contrast warning'`）。仅默认推导/派生角色被微调时 `style.adjustments` 记录 `{token, from, to, reason}`（`item='contrast adjustment'`）。
 
 ### adopt
 - 将中英文字段别名、不同 `figures` 写法（列表/字典 `{id: {...}}`）、`objects` 列表、`edges`（`from/to`、`source/target`、`起点/终点` 等）归一化为统一 scene；对象/图对象内层字段优先按直接键名（含英文与中文别名）查找，避免嵌套同名键误取。
-- 对象字段：`id`、`label`（缺省用 id）、`note`、`count`（归一化 1–12，超出加 `clamped` 警告）、`asset`（可选显式绑定）、`icon`/`icon_hint`、`palette_slot`，以及位置别名 `position/pos/center/centre/xy/coords/coord/位置/坐标/中心`（列表 `[x, y]`、对象 `{x, y}` 或字符串 `x,y`）归一化为 `x`/`y`。
-- 图字段：`id`、`title`、`caption`、`layout`（`flow` / `row` / `grid` / `free`）、`direction`（缺省继承全局）、`cols`（grid 列数）、`action`（`action/operation/change/status/state/操作/变更/状态/任务`）；图上的 `source`/SVG 文件路径字段（如 `file/path/source_file/svg_file/原图` 等）或内联 SVG 字符串也保留在 scene 中备用。
-- 仅有 SVG 的图：当图没有对象列表但提供内联 SVG 或可读的 `source` SVG 文件时，`extract_svg_labels` 解析 XML，跳过 `defs/style/script/metadata/desc/title` 以及 `gs-title/gs-caption/gs-edge` 节点，提取其余 `<text>` 文本（拼接 `<tspan>`、规范空白、最多 48 条、不去重），按 `o1..oN` 生成对象并在 `adopt_report.warnings` 写入核对警告。
+- 对象字段：`id`、`label`（缺省用 id）、`note`、`count`（归一化 1–12，超出加 `clamped` 警告）、`asset`（可选显式绑定）、`icon`/`icon_hint`、`palette_slot`，以及位置别名 `position/pos/center/centre/xy/coords/coord/位置/坐标/中心`（列表 `[x, y]`、对象 `{x, y}` 或字符串 `x,y`）以及 `left`/`top`/`cx`/`cy` 归一化为 `x`/`y`。
+- 图字段：`id`、`title`、`caption`、`layout`（`flow` / `row` / `grid` / `free`）、`direction`（缺省继承全局）、`cols`（grid 列数）、`action`（`action/operation/change/status/state/操作/变更/状态/任务`）、`stem`（`stem/output_file/output/filename/输出文件名` 等，渲染时作为输出文件名）；图上的 `source`/SVG 文件路径字段（如 `file/path/source_file/svg_file/input_file/原文件/输入图` 等）或内联 SVG 字符串也保留在 scene 中备用。
+- 多容器合并：素材与图稿可分散在 `assets`/`additional_assets`/`extra_assets`/`new_assets`/`新增素材` 与 `figures`/`existing_figures`/`new_figure(s)`/`figures_data` 等多个别名容器中，按出现顺序合并；重复图 id 会合并对象/连线并告警。
+- 仅有 SVG 的图：当图没有对象列表但提供内联 SVG 或可读的 `source` SVG 文件时，`extract_svg_texts` 解析 XML（含 `transform="translate(...)"` 偏移），跳过 `defs/style/script/metadata/desc/title` 以及 `gs-title/gs-caption/gs-edge` 节点，提取其余 `<text>` 文本与坐标（拼接 `<tspan>`、规范空白、最多 48 条、不去重），按 `o1..oN` 生成对象；有坐标时按画布宽高（`width/height/viewBox`）换算为 0–1 的 `x/y`，并据坐标跨度推断方向（纵向跨度 > 1.5 倍横向为 `tb`，反之为 `lr`），警告文本带 `with positions`。
 - 边字段：`from`、`to`、`label`（可选）。
 
 ### map
-- 匹配顺序（`gs_case.match_assets`）：既有映射复用（`method='reuse'`，得分 100；来自 `prior_assets` 或 `prior_pairs`/既有 `mappings`，无显式 `asset` 时按 `(figure, object)` 命中，并继承其 `palette_slot`/`icon`）→ 显式 `asset` id → 素材名/别名精确匹配（`exact`）→ 角色/类型匹配（`role`）→ 名称包含（`contain`/`role_contain`）→ 字符重叠（`overlap`）→ 关键词（`keyword`）→ 图标提示回退（`icon`/`icon+text`，阈值 48）；均不命中才进入 `unresolved`。中文单字素材名允许参与包含匹配。
+- 匹配顺序（`gs_case.match_assets`）：既有映射复用（`method='reuse'`，得分 100；来自 `prior_assets` 或 `prior_pairs`/既有 `mappings`，无显式 `asset` 时按 `(figure, object)` 命中，并继承其 `palette_slot`/`icon`）→ 显式 `asset` id → 显式素材名/别名（`explicit_name`）→ 素材名/别名精确匹配（`exact`）→ 角色/类型匹配（`role`）→ 名称包含（`contain`/`role_contain`）→ 字符重叠（`overlap`）→ 关键词（`keyword`）→ 图标提示回退（`icon`/`icon+text`，阈值 48）；均不命中才进入 `unresolved`。中文单字素材名允许参与包含匹配。
 - 既有映射来源：case 中 `base_mapping`、`base_mapping_path`、`prior_mapping`、`confirmed_mapping`、`previous_mapping`、`existing_mapping`、`asset_mapping_path`、`mapping_file`、`asset_mapping` 等键（或 `--base-mapping FILE`）；值为对象（含 `mappings`/`assets`）或文件路径，路径相对 case 所在目录解析；引用文件缺失只告警并继续。
 - 素材台账缺失时：若对象带 `icon_hint`/`asset` 等提示则按提示合成素材；否则按对象标签合成 `auto-01...` 素材，并写 `scene has no assets catalog or hints; synthesized N assets from object labels (verify mapping manually)` 告警。
 - 图标回退：文本匹配失败时用 `gs_icons.match_icon(label + role)` 推断图标；若台账中恰有一个同图标候选则绑定为 `icon`（得分 50），多个候选时取词法得分唯一最高且 >0 者为 `icon+text`（得分至少 48），否则仍进 `unresolved`。
@@ -92,7 +96,7 @@ python3 $SK/scripts/series.py result --out $O --scene $W/scene.json --style $W/s
 - `--set`/`--case-id` 仅在未传 `--style`、现场从 `--case` 构建样式时生效（保证色位与样式一致）；`--base-style` 同上；`--no-reuse` 同时关闭样式与映射的自动复用。
 
 ### render
-- 逐图渲染 `figures/<stem>.svg`（stem 由 `figure_stems` 生成：`<sanitized id>`，冲突加序号）与 `figures/<stem>.png`，并写清单：
+- 逐图渲染 `figures/<stem>.svg`（stem 由 `figure_stems` 生成：优先图对象的 `stem` 字段，否则 `<sanitized id>`，冲突加序号）与 `figures/<stem>.png`，并写清单：
 
 ```json
 {
@@ -135,7 +139,9 @@ python3 $SK/scripts/series.py result --out $O --scene $W/scene.json --style $W/s
 - `contract --case case.json [--result result.json] [--outdir DIR] [--out FILE]`：打印解析出的契约（`found`、`path`、`required`、`files`、`raw`、`warnings`）；给出 `--result` 时检查字段与必需文件（`--outdir` 用于补充实际输出目录文件），输出 `check.required_count/present/missing/files_required/files_present/files_missing/ok`；任一缺失则退出码 1。
 
 ### run
-- `run [--case /input/case.json] [--out /app/output] [--work /app/work] [--png auto] [--no-png] [--set KEY=VALUE ...] [--direction lr|rl|tb|bt] [--base-style FILE] [--base-mapping FILE] [--no-reuse] [--allow-partial]`：一步执行 adopt → style → map → render → verify → result，复用逻辑与 `style`/`map` 相同（case 自动检测既有样式/映射，显式 `--base-style`/`--base-mapping` 优先）；把 `scene.json`/`style_config.json`/`asset_mapping.json` 写入 `--work`，图件、清单与 `result.json` 写入 `--out`，复用与采纳提示写入 `result.notes`。
+- `run [--case /input/case.json] [--out /app/output] [--work /app/work] [--png auto] [--no-png] [--scene FILE] [--style-file FILE] [--mapping-file FILE] [--set KEY=VALUE ...] [--direction lr|rl|tb|bt] [--base-style FILE] [--base-mapping FILE] [--no-reuse] [--allow-partial]`：一步执行 adopt → style → map → render → verify → result，复用逻辑与 `style`/`map` 相同（case 自动检测既有样式/映射，显式 `--base-style`/`--base-mapping` 优先）；把 `scene.json`/`style_config.json`/`asset_mapping.json` 写入 `--work`，图件、清单与 `result.json` 写入 `--out`，复用与采纳提示写入 `result.notes`。
+- 恢复参数：`--scene FILE` 读取人工修订的 scene（须为含 `figures` 列表的对象，跳过启发式采纳）；`--style-file FILE` 读取已确认样式（经 `validate_style` 校验；若同时给 `--set` 则叠加到该样式后重新 finalize）；`--mapping-file FILE` 读取含 `mappings` 列表的映射。三者都不依赖 case 中的内容，产生 `scene loaded from`/`style loaded from`/`asset mapping loaded from` 备注。契约中的 SVG 文件名若与图名不匹配，`_apply_contract_stems` 会按字母数字规范化相等匹配或按顺序回填 `stem`。
+- 契约文件复制：render 后（以及 `result` 命令开始时）调用 `ensure_contract_files`，对展开后的契约文件路径（如 `previews/{figure_id}.png`、`previews/fig1-flow.svg`、`export/style_config.json`）若目标不存在，则从生成产物或输出目录中的 `style_config.json`/`asset_mapping.json`/`render_manifest.json` 复制（`figures/*` 通配路径不做复制，只参与核对）；复制清单写入 `render_manifest.contract_copies`。
 - 任一阶段异常（如 case 不存在、`--set` 取值非法、渲染/校验抛错）都会被捕获：向 `--out` 写出结构完整的失败结果 `result.json`（`status='failed'`、`verification.failed=['run_exception']`、`uncertainties` 含 `run failure`、`contract` 字段按别名/case 标量/`null` 补齐），stderr 输出 `error: run aborted during <stage>: ...`，退出码 1。正常完成后若 `result.status` 非 `completed` 也返回 1（`--allow-partial` 时返回 0）。
 
 ### demo
@@ -147,7 +153,7 @@ python3 $SK/scripts/series.py result --out $O --scene $W/scene.json --style $W/s
 
 ## 4. 复用流程（新增/替换图稿或素材）
 
-1. 在 `case.json` 中追加新图或新对象，沿用已有素材 id/名称；新素材给出 `name`、`icon_hint` 或 `aliases` 以便命中；可把已确认的样式/映射以 `style_config`/`style_config_path`/`base_style` 与 `base_mapping`/`asset_mapping` 等键（或文件路径）写入 case，或用 `--base-style FILE`/`--base-mapping FILE` 指定。
+1. 在 `case.json` 中追加新图或新对象，沿用已有素材 id/名称；新素材给出 `name`、`icon_hint` 或 `aliases` 以便命中；可把已确认的样式/映射以 `style_config`/`style_config_path`/`base_style` 与 `base_mapping`/`asset_mapping` 等键（或文件路径）写入 case，或直接把 `style_config.json`/`asset_mapping.json` 放在输入目录（自动发现），或用 `--base-style FILE`/`--base-mapping FILE` 指定。参考样式可放 `reference_style.svg` 等文件，或通过 `--style-file` 传入已确认样式。
 2. 先跑 `inspect` 查看 `prior_style`/`prior_mapping`/`prior_warnings` 与 `contract_files`；再跑 `map`：新对象若未命中会出现在 `unresolved`，按提示补充 `asset` 或 `aliases` 后重跑。case 显式令牌覆盖基底样式，未给出的令牌沿用基底；已有映射按 `(figure, object)` 复用其素材/图标/色位。
 3. 若需调整已确认的风格（如品牌主色），用 `--set palette.primary=#XXXXXX` 生成新 `style_config.json`；所有图共享同一份配置，角色色位与字体自动沿用；给定颜色不会被自动改写，低对比度告警需人工确认。
 4. 重新 `render → result`（或直接 `run`）；`verify` 的 `icons_consistent` 会保证同一素材跨图仍是同一图标指纹，`palette_locked`/`fonts_locked`/`strokes_locked`/`radii_locked` 保证新图不引入漂移；`contract_fields`/`contract_files` 保证契约字段与必需文件齐全。

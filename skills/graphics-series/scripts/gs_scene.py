@@ -83,7 +83,8 @@ def figure_stems(figures):
     used = set()
     for fig in figures:
         fid = str(fig.get('id'))
-        stem = sanitize_stem(fid)
+        raw = fig.get('stem') or fid
+        stem = sanitize_stem(raw)
         base = stem
         k = 2
         while stem in used:

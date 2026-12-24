@@ -54,6 +54,13 @@
 
 每个令牌在 `style.sources` 中带来源标注：`default`、`derived:...`、case 中的字段路径、或 `override`（来自 `--set`）。当样式以 case 引用的既有 `style_config` 或 `--base-style` 为基底构建时，基底令牌保留原有来源路径，case 显式给出的令牌覆盖基底并记录为 case 字段路径。
 
+### 4.1 文字要求解析与参考样式推断
+
+- **文字要求（`parse_style_text`）**：`style_requirements` 允许为对象或整段文字/字符串列表（`task.md` 中的样式文字同样传入）。对每个颜色（`#RGB`/`#RRGGBB`/`rgb(...)` 或英文/中文色名），取紧邻其前 32 个字符的窗口，用 `ROLE_HINT_WORDS`（主色/辅助色/强调色/背景/文字色/边框/面板等）中最后出现的关键词决定角色，无关键词时按 `primary→secondary→accent→neutral→background→surface→border→text→muted` 顺序取第一个未占用角色。另按正则解析字体家族（`字体/font` 等，需命中字体提示词或纯 ASCII/中文短名）、标题/标签/图注字号（`标题字号/标签字号/图注字号` 等）、线宽（`线宽/line_width/stroke_width`，避开“强调线宽”）、强调线宽、圆角、图标尺寸、画布 `WxH`、方向短语（`从上到下/从左到右/...`）与色位（`色位/palette_slots`）。来源路径写入 `sources`（如 `style_requirements[0].palette.primary`、`style_requirements[2].rules.direction`）。
+- **参考 SVG（`parse_reference_svg`）**：扫描全部元素的 `fill`/`stroke` 频次，明度 ≥ 0.72 且出现最多的颜色作 `background`，矩形填充中明度 ≥ 0.55 且非背景的作 `surface`，`<text>` 填充出现最多者作 `text`，矩形描边（其次任意描边）中出现最多且非背景/文字者作 `border`；其余颜色里取明度 0.06–0.92 且饱和度 ≥ 0.18 的前三个作 `primary`/`secondary`/`accent`，其中低饱和者作 `neutral`。字体取 `<text>` 的 `font-family` 首项，字号去重排序后最大为标题、最小为图注、3 个以上取中位否则同最小为标签；线宽/圆角取众数（圆角仅 `<rect rx/ry>`）；画布取根 `width/height` 或 `viewBox`。来源路径为 `reference:<文件名>.palette.<role>` 等。
+- **参考位图（`parse_reference_raster`）**：需要 Pillow，将图片缩到 ≤64px 后按 16 级量化统计颜色（占比 ≥ 2%），明度 ≥ 0.72 作背景、≤ 0.35 作文字、高饱和中间色前三个作主/辅/强调色；不推断字体、线宽与圆角。
+- **层合并**：`merge_token_layers` 按“参考样式 < 基底样式 < case 显式令牌 < `--set`”顺序后者覆盖前者；参考来源与告警写入 `style.reference={source, warnings}`，并在 `result.notes` 与 `uncertainties`（`item='reference style'`）标注。所有进入合并结果的调色板角色都按“给定色”处理：低对比度只记 `contrast_warnings`，不改写。
+
 ## 5. 样式如何锁定在 SVG 中
 
 渲染器 `gs_scene.build_figure` 把样式令牌落实为结构约定：
@@ -89,4 +96,4 @@
 
 ## 7. 图标指纹
 
-`gs_icons.icon_fingerprint(icon_key, variant='')` 对图标几何（路径/形状序列）做规范化哈希，取 12 位十六进制作为“形状指纹”。同一素材在系列各图中复用同一图标键即得到同一指纹；`apply_drift` 基线会按 `v{i%3}` 轮换图标变体并旋转，导致 `glyph_consistency_pct` 归零，以模拟“图标被改形”的常见漂移。
+`gs_icons.icon_fingerprint(icon_key, variant='')` 对图标几何（路径/形状序列）做规范化哈希，取 12 位十六进制作为“形状指纹”。内置图标键共 32 个：`droplet electrode battery molecule crystal catalyst reactor membrane pump valve laser detector computer database vial microscope heat magnet charge wave process document coating beaker cell wafer gear user cloud chart plate generic`（其中 `beaker cell wafer gear user cloud chart plate` 为较新补充的科研/设备图标，`generic` 为无匹配时的回退图标）。同一素材在系列各图中复用同一图标键即得到同一指纹；`apply_drift` 基线会按 `v{i%3}` 轮换图标变体并旋转，导致 `glyph_consistency_pct` 归零，以模拟“图标被改形”的常见漂移。

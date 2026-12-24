@@ -1,10 +1,11 @@
 name: graphics-series
-version: 1.0.0
+version: 1.1.0
 description: >-
   Unify figure assets and visual style across a series of scientific figures:
-  derive a contrast-checked style config from case.json, reuse assets/icons and
-  palette slots, render editable SVG with PNG previews, and emit a contract-checked
-  result.json with asset mapping and consistency verification.
+  derive a contrast-checked style config from case.json or reference styles, reuse
+  assets/icons and palette slots, render editable SVG with PNG previews, materialize
+  contract-required files, and emit a contract-checked result.json with asset mapping
+  and consistency verification.
 entry: scripts/series.py
 schema: graphics-series.skill/1
 triggers:
@@ -15,6 +16,7 @@ triggers:
   - editable SVG
   - PNG preview
   - scientific figures
+  - reference style
 inputs:
   - /input/case.json
   - /input/task.md

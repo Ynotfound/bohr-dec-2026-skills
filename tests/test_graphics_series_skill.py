@@ -80,7 +80,7 @@ class GraphicsSeriesSkillTests(unittest.TestCase):
         lic = (ROOT / 'LICENSE.txt').read_text(encoding='utf-8')
         self.assertIn('MIT License', lic)
         self.assertIn('Copyright (c) 2026 Ynotfound', lic)
-        stdlib = {'argparse', 'hashlib', 'json', 'math', 'os', 're', 'shutil', 'struct', 'subprocess', 'sys',
+        stdlib = {'argparse', 'fnmatch', 'hashlib', 'json', 'math', 'os', 're', 'shutil', 'struct', 'subprocess', 'sys',
                   'tempfile', 'zlib', 'xml', 'PIL', 'gs_style', 'gs_icons', 'gs_case', 'gs_scene', 'gs_png',
                   'gs_verify', 'gs_result'}
         for py in sorted(SCRIPTS.glob('*.py')):
@@ -807,6 +807,236 @@ class GraphicsSeriesSkillTests(unittest.TestCase):
                         'verification', 'status', 'mystery_field_zz'):
                 self.assertIn(key, fail)
             self.assertTrue(any(u['item'] == 'run failure' for u in fail['uncertainties']))
+
+
+    def test_28_split_containers_and_stems(self):
+        base = series.build_style_from_case(demo_case())
+        case = {'case_id': 'split-01', 'title': 'Split Containers',
+                'assets': [{'id': 'a1', 'name': '光源', 'palette_slot': 'accent'}],
+                'additional_assets': {'a2': {'name': '传感器'}},
+                'existing_figures': [{'id': 'f1', 'title': 'One'}],
+                'new_figure': {'id': 'f2', 'title': 'Two', 'stem': 'custom_f2', 'direction': 'tb',
+                               'objects': [{'id': 'n1', 'label': '传感器', 'asset': '传感器'},
+                                           {'id': 'n2', 'label': '光源', 'asset': 'a1', 'instances': 2,
+                                            'left': 0.2}]}}
+        scene = gs_case.adopt_case(case)
+        self.assertEqual([a['id'] for a in scene['assets']], ['a1', 'a2'])
+        self.assertEqual([f['id'] for f in scene['figures']], ['f1', 'f2'])
+        f2 = scene['figures'][1]
+        self.assertEqual(f2['stem'], 'custom_f2')
+        self.assertEqual(f2['direction'], 'tb')
+        o2 = [o for o in f2['objects'] if o['id'] == 'n2'][0]
+        self.assertEqual(o2['count'], 2)
+        self.assertAlmostEqual(o2['x'], 0.2, delta=0.01)
+        self.assertEqual(gs_scene.figure_stems(scene['figures']), {'f1': 'f1', 'f2': 'custom_f2'})
+        mapping = gs_case.match_assets(scene, base)
+        recs = {(r['figure'], r['object']): r for r in mapping['mappings']}
+        self.assertEqual(recs[('f2', 'n1')]['asset'], 'a2')
+        self.assertEqual(recs[('f2', 'n1')]['method'], 'explicit_name')
+        self.assertEqual(recs[('f2', 'n2')]['asset'], 'a1')
+        self.assertEqual(recs[('f2', 'n2')]['instances'], 2)
+
+    def test_29_style_text_and_reference_inference(self):
+        case = {'case_id': 'prose-01', 'title': 'Prose Style',
+                'style_requirements': [
+                    '统一风格：主色 #1F77B4，辅助色 #FF7F0E，强调色 #2CA02C，背景 #FFFFFF，文字色 #222222',
+                    '字体：Source Han Sans SC；标题字号 24，标签字号 16，图注字号 12',
+                    '线宽 2.5px，圆角 12px，图标尺寸 64，画布 1200x640，方向：从上到下',
+                    '色位：primary, secondary, accent'],
+                'assets': [], 'figures': []}
+        st = series.build_style_from_case(case)
+        pal = st['palette']
+        self.assertEqual(pal['primary'], '#1F77B4')
+        self.assertEqual(pal['secondary'], '#FF7F0E')
+        self.assertEqual(pal['accent'], '#2CA02C')
+        self.assertEqual(pal['background'], '#FFFFFF')
+        self.assertEqual(pal['text'], '#222222')
+        self.assertEqual(st['font']['family'], 'Source Han Sans SC')
+        self.assertEqual((st['font']['size_title'], st['font']['size_label'], st['font']['size_note']),
+                         (24, 16, 12))
+        self.assertEqual(st['stroke']['width'], 2.5)
+        self.assertEqual(st['stroke']['corner_radius'], 12)
+        self.assertEqual(st['icon']['size'], 64)
+        self.assertEqual((st['canvas']['width'], st['canvas']['height']), (1200, 640))
+        self.assertEqual(st['rules']['direction'], 'tb')
+        self.assertEqual(st['palette_slots'], ['primary', 'secondary', 'accent'])
+        self.assertIn('style_requirements[0]', st['sources']['palette.primary'])
+        ref_svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="600" viewBox="0 0 1000 600">'
+                   '<rect x="0" y="0" width="1000" height="600" fill="#FAFAFA"/>'
+                   '<rect x="40" y="40" width="920" height="520" rx="16" fill="#FFFFFF" stroke="#D0D7DE" stroke-width="3"/>'
+                   '<text x="80" y="110" font-size="22" font-family="DejaVu Sans, sans-serif" fill="#1A1A1A">Series Title</text>'
+                   '<text x="80" y="170" font-size="22" font-family="DejaVu Sans, sans-serif" fill="#1A1A1A">Second Title</text>'
+                   '<text x="80" y="260" font-size="14" font-family="DejaVu Sans, sans-serif" fill="#333333">label text</text>'
+                   '<rect x="80" y="300" width="180" height="90" fill="#2A6FBB"/>'
+                   '<rect x="320" y="300" width="180" height="90" fill="#D9822B"/>'
+                   '<line x1="260" y1="345" x2="320" y2="345" stroke="#2A6FBB" stroke-width="3"/>'
+                   '</svg>')
+        with tempfile.TemporaryDirectory() as t:
+            Path(t, 'reference_style.svg').write_text(ref_svg, encoding='utf-8')
+            case2 = {'case_id': 'ref-01', 'title': 'Reference Style',
+                     'style_requirements': '主色 #123456'}
+            ref = series.load_reference_style(case2, t)
+            self.assertEqual(ref['source'], 'reference_style.svg')
+            rp = {k: v['value'] for k, v in ref['tokens']['palette'].items()}
+            self.assertEqual(rp['background'], '#FAFAFA')
+            self.assertEqual(rp['surface'], '#FFFFFF')
+            self.assertEqual(rp['text'], '#1A1A1A')
+            self.assertEqual(rp['border'], '#D0D7DE')
+            self.assertEqual(rp['primary'], '#2A6FBB')
+            self.assertEqual(rp['secondary'], '#D9822B')
+            self.assertEqual(ref['tokens']['family']['value'], 'DejaVu Sans')
+            self.assertEqual(ref['tokens']['stroke_width']['value'], 3)
+            self.assertEqual(ref['tokens']['corner_radius']['value'], 16)
+            self.assertEqual(ref['warnings'], [])
+            st2 = series.build_style_from_case(case2, base_dir=t)
+            self.assertEqual(st2['palette']['primary'], '#123456')
+            self.assertEqual(st2['palette']['background'], '#FAFAFA')
+            self.assertEqual(st2['palette']['surface'], '#FFFFFF')
+            self.assertEqual(st2['palette']['border'], '#D0D7DE')
+            self.assertEqual(st2['font']['family'], 'DejaVu Sans')
+            self.assertEqual((st2['font']['size_title'], st2['font']['size_label'], st2['font']['size_note']),
+                             (22, 14, 14))
+            self.assertEqual(st2['stroke']['width'], 3)
+            self.assertEqual(st2['stroke']['corner_radius'], 16)
+            self.assertEqual((st2['canvas']['width'], st2['canvas']['height']), (1000, 600))
+            self.assertEqual(st2['reference']['source'], 'reference_style.svg')
+            self.assertTrue(st2['sources']['palette.background'].startswith('reference:reference_style.svg'))
+
+    def test_30_svg_only_positions_preserved(self):
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600">'
+               '<text x="400" y="80" font-size="20">上样</text>'
+               '<text x="400" y="300" font-size="20">反应</text>'
+               '<text x="400" y="520" font-size="20">检测</text>'
+               '</svg>')
+        base = series.build_style_from_case(demo_case())
+        with tempfile.TemporaryDirectory() as t:
+            Path(t, 'old_series.svg').write_text(svg, encoding='utf-8')
+            case = {'case_id': 'svg-pos-01', 'figures': [{'id': 'f1', 'source': 'old_series.svg'}]}
+            scene = gs_case.adopt_case(case, base_dir=t)
+            fig = scene['figures'][0]
+            self.assertEqual([o['label'] for o in fig['objects']], ['上样', '反应', '检测'])
+            self.assertEqual(fig['direction'], 'tb')
+            self.assertEqual(scene['direction'], 'tb')
+            o1, o2, o3 = fig['objects']
+            self.assertAlmostEqual(o1['x'], 0.5, delta=0.01)
+            self.assertLess(o1['y'], o2['y'])
+            self.assertLess(o2['y'], o3['y'])
+            self.assertTrue(any('3 text labels' in w and 'with positions' in w for w in scene['adopt_report']['warnings']))
+            mapping = gs_case.match_assets(scene, base)
+            out = os.path.join(t, 'out')
+            manifest = gs_scene.render_dir(scene, base, mapping, out, png='none')
+            stem = manifest['figures'][0]['stem']
+            root = ET.parse(os.path.join(out, 'figures', stem + '.svg')).getroot()
+            tiles = {}
+            for g in svg_objects(root):
+                for e in g.iter():
+                    if 'gs-tile' in (e.get('class') or ''):
+                        tiles[g.get('data-object')] = float(e.get('y'))
+            self.assertEqual(set(tiles), {'o1', 'o2', 'o3'})
+            self.assertLess(tiles['o1'], tiles['o2'])
+            self.assertLess(tiles['o2'], tiles['o3'])
+
+
+    def test_31_contract_nested_glob_copies(self):
+        script = SCRIPTS / 'series.py'
+        case = demo_case()
+        case['output_contract'] = {
+            'required_fields': ['case_id', 'figures', 'style_config.palette.primary', 'figures[0].id',
+                                'reusable_style', 'output_manifest', 'series_overview', 'figure_count'],
+            'required_files': ['figures/*.svg', 'previews/{figure_id}.png', 'previews/fig1-flow.svg',
+                               'result.json', 'export/style_config.json']}
+        with tempfile.TemporaryDirectory() as t:
+            case_path = os.path.join(t, 'case.json')
+            Path(case_path).write_text(json.dumps(case, ensure_ascii=False), encoding='utf-8')
+            out = os.path.join(t, 'out')
+            work = os.path.join(t, 'work')
+            r = subprocess.run([sys.executable, '-B', '-X', 'utf8', str(script), 'run', '--case', case_path,
+                                '--out', out, '--work', work],
+                               capture_output=True, text=True, encoding='utf-8', timeout=240)
+            self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-800:])
+            res = json.loads(Path(out, 'result.json').read_text(encoding='utf-8'))
+            self.assertEqual(res['status'], 'completed')
+            self.assertEqual(res['contract']['missing'], [])
+            self.assertEqual(res['contract']['unfilled'], [])
+            self.assertTrue(res['contract']['ok'])
+            self.assertEqual(res['reusable_style'], res['style_config'])
+            self.assertEqual(res['output_manifest'], res['output_files'])
+            self.assertEqual(res['series_overview'], res['summary'])
+            self.assertEqual(res['figure_count'], 3)
+            self.assertIn('contract_files', [c['id'] for c in res['checks']])
+            for rel in ('previews/fig1-flow.svg', 'previews/fig1-flow.png',
+                        'previews/fig2-electrode.png', 'export/style_config.json'):
+                self.assertTrue(os.path.isfile(os.path.join(out, rel)), rel)
+            manifest = json.loads(Path(out, 'render_manifest.json').read_text(encoding='utf-8'))
+            targets = sorted(c['target'] for c in manifest.get('contract_copies') or [])
+            self.assertIn('previews/fig1-flow.png', targets)
+            self.assertIn('export/style_config.json', targets)
+            self.assertIn('previews/fig1-flow.svg', targets)
+
+    def test_32_run_with_scene_and_style_file(self):
+        script = SCRIPTS / 'series.py'
+        base = series.build_style_from_case(demo_case())
+        case = demo_case()
+        case['output_contract'] = {'required_fields': ['case_id', 'status'], 'required_files': ['result.json']}
+        scene = {'schema': 'graphics-series.scene/1', 'case_id': 'demo-series-01', 'direction': 'lr',
+                 'assets': [{'id': 'a1', 'name': '光源', 'icon_hint': 'laser', 'count': 2,
+                             'palette_slot_hint': 'accent'}],
+                 'figures': [{'id': 'only', 'title': 'Only One', 'objects': [{'id': 'o1', 'label': '光源'}],
+                              'edges': []}]}
+        with tempfile.TemporaryDirectory() as t:
+            cp = os.path.join(t, 'case.json')
+            Path(cp).write_text(json.dumps(case, ensure_ascii=False), encoding='utf-8')
+            sp = os.path.join(t, 'my_style.json')
+            Path(sp).write_text(json.dumps(base, ensure_ascii=False), encoding='utf-8')
+            scp = os.path.join(t, 'scene.json')
+            Path(scp).write_text(json.dumps(scene, ensure_ascii=False), encoding='utf-8')
+            out = os.path.join(t, 'out')
+            work = os.path.join(t, 'work')
+            r = subprocess.run([sys.executable, '-B', '-X', 'utf8', str(script), 'run', '--case', cp,
+                                '--out', out, '--work', work, '--scene', scp, '--style-file', sp,
+                                '--no-reuse', '--png', 'none'],
+                               capture_output=True, text=True, encoding='utf-8', timeout=120)
+            self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-800:])
+            res = json.loads(Path(out, 'result.json').read_text(encoding='utf-8'))
+            self.assertEqual(res['status'], 'completed')
+            self.assertEqual([f['id'] for f in res['figures']], ['only'])
+            self.assertEqual(res['style_config']['palette'], base['palette'])
+            self.assertEqual(res['asset_mapping']['mappings'][0]['asset'], 'a1')
+            self.assertTrue(any('scene loaded from' in n for n in res['notes']))
+            self.assertTrue(any('style loaded from my_style.json' in n for n in res['notes']))
+            work_scene = json.loads(Path(work, 'scene.json').read_text(encoding='utf-8'))
+            self.assertEqual([f['id'] for f in work_scene['figures']], ['only'])
+
+    def test_33_prior_files_autodiscovery_and_new_icons(self):
+        self.assertEqual(gs_icons.match_icon('烧杯'), 'beaker')
+        self.assertEqual(gs_icons.match_icon('gear equipment'), 'gear')
+        self.assertEqual(gs_icons.match_icon('96孔板'), 'plate')
+        self.assertEqual(gs_icons.match_icon('细胞培养'), 'cell')
+        self.assertEqual(gs_icons.match_icon('晶圆衬底'), 'wafer')
+        self.assertEqual(gs_icons.match_icon('云平台'), 'cloud')
+        self.assertEqual(gs_icons.match_icon('用户'), 'user')
+        self.assertEqual(gs_icons.match_icon('柱状图'), 'chart')
+        base = series.build_style_from_case(demo_case())
+        case = {'case_id': 'auto-01', 'title': 'Reuse Discovery',
+                'assets': [{'id': 'a1', 'name': '光源'}],
+                'figures': [{'id': 'f1', 'title': 'F1', 'objects': [{'id': 'o1', 'label': '光源'}], 'edges': []}]}
+        with tempfile.TemporaryDirectory() as t:
+            Path(t, 'style_config.json').write_text(json.dumps(base, ensure_ascii=False), encoding='utf-8')
+            prior_map = {'schema': 'graphics-series.assets/1', 'case_id': 'auto-01',
+                         'assets': [{'id': 'a1', 'name': '光源', 'palette_slot': 'accent', 'icon': 'laser'}],
+                         'mappings': [{'figure': 'f1', 'object': 'o1', 'asset': 'a1'}]}
+            Path(t, 'asset_mapping.json').write_text(json.dumps(prior_map, ensure_ascii=False), encoding='utf-8')
+            ps = series.load_prior_style(case, t)
+            self.assertEqual(ps['source'], 'style_config.json')
+            pm = series.find_prior_mapping(case, t)
+            self.assertEqual(pm['source'], 'asset_mapping.json')
+            st = series.build_style_from_case(case, base_dir=t, base_style=ps['style'])
+            self.assertEqual(st['palette']['primary'], base['palette']['primary'])
+            scene = gs_case.adopt_case(case, base_dir=t)
+            m = gs_case.match_assets(scene, st, prior=pm['mapping'])
+            self.assertEqual(m['mappings'][0]['asset'], 'a1')
+            self.assertEqual(m['mappings'][0]['method'], 'reuse')
+            self.assertEqual(m['mappings'][0]['palette_slot'], 'accent')
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,6 +1,8 @@
 """Case intake: JSON IO, heuristic figure/asset adoption, asset matching, output contract."""
+import fnmatch
 import json
 import os
+import re
 import xml.etree.ElementTree as ET
 
 
@@ -27,8 +29,8 @@ def _norm_keys(names):
     return {_key(x) for x in names}
 
 
-FIGURE_KEYS = _norm_keys(['figures', 'figure_list', 'figurelist', 'figure_specs', 'figure_set', 'panels', 'figures_list', 'drafts', 'images', 'charts', '图稿', '图列表', '图', '子图', '图件', '系列图'])
-ASSET_KEYS = _norm_keys(['assets', 'asset_library', 'asset_catalog', 'available_assets', 'materials', 'material_library', '素材', '可用素材', '素材库', '素材列表', '图标库', 'icon_library'])
+FIGURE_KEYS = _norm_keys(['figures', 'figure_list', 'figurelist', 'figure_specs', 'figure_set', 'panels', 'figures_list', 'drafts', 'images', 'charts', 'existing_figures', 'existing_figure_list', 'new_figure', 'new_figures', 'additional_figures', 'extra_figures', 'figure', 'series_figures', 'figures_data', '图稿', '图列表', '图', '子图', '图件', '系列图', '已有图', '新增图', '新图'])
+ASSET_KEYS = _norm_keys(['assets', 'asset_library', 'asset_catalog', 'available_assets', 'materials', 'material_library', 'additional_assets', 'extra_assets', 'assets_added', 'more_assets', 'new_assets', 'asset_map_library', '素材', '可用素材', '素材库', '素材列表', '图标库', 'icon_library', '新增素材', '附加素材', '额外素材'])
 OBJECT_KEYS = _norm_keys(['objects', 'items', 'elements', 'nodes', 'steps', 'stages', 'components', 'entities', 'object_list', '对象', '元素', '节点', '步骤', '环节', '组件', '素材对象'])
 EDGE_KEYS = _norm_keys(['edges', 'links', 'arrows', 'connections', 'relations', 'transitions', '连线', '关系', '箭头', '连接', '边'])
 STYLE_KEYS = _norm_keys(['style', 'style_requirements', 'style_rules', 'style_guide', 'style_config', 'reference_style', 'visual_style', 'theme', 'design_rules', 'style_spec', '样式', '样式要求', '风格', '参考样式', '视觉规范', '视觉风格', '样式配置', '设计要求'])
@@ -74,30 +76,53 @@ def _first_scalar(obj, keyset):
     return None
 
 
+def _all_keyed(obj, keyset, max_depth=6):
+    hits = list(_iter_keyed(obj, keyset, max_depth=max_depth))
+    if not hits:
+        return []
+    out = []
+    paths = []
+    for k, v, p in sorted(hits, key=lambda h: len(h[2])):
+        parts = [x for x in p if not str(x).startswith('[')]
+        pstr = '.'.join(parts)
+        nested = False
+        for q in paths:
+            if pstr == q or pstr.startswith(q + '.'):
+                nested = True
+                break
+        if nested:
+            continue
+        out.append((k, v, p))
+        paths.append(pstr)
+    return out
+
+
 def extract_assets(case):
     warnings = []
-    found = next(_iter_keyed(case, ASSET_KEYS), None)
-    if found is None:
+    matches = _all_keyed(case, ASSET_KEYS)
+    if not matches:
         return [], None, warnings
-    key, value, path = found
-    pstr = '.'.join(path)
+    pstrs = []
     items = []
-    if isinstance(value, list):
-        items = list(value)
-    elif isinstance(value, dict):
-        scalar = all(not isinstance(v, (dict, list)) for v in value.values())
-        if scalar and any(_key(k) in ('id', 'assetid', 'name', '名称', 'type', '图标') for k in value.keys()):
-            items = [value]
-        else:
-            for k, v in value.items():
-                if isinstance(v, dict):
-                    d = dict(v)
-                    d.setdefault('id', str(k))
-                    items.append(d)
-                elif isinstance(v, str):
-                    items.append({'id': str(k), 'name': v})
-                else:
-                    items.append({'id': str(k)})
+    for key, value, path in matches:
+        pstrs.append('.'.join(path))
+        if isinstance(value, list):
+            items.extend(list(value))
+        elif isinstance(value, dict):
+            scalar = all(not isinstance(v, (dict, list)) for v in value.values())
+            if scalar and any(_key(k) in ('id', 'assetid', 'name', '名称', 'type', '图标') for k in value.keys()):
+                items.append(value)
+            else:
+                for k, v in value.items():
+                    if isinstance(v, dict):
+                        d = dict(v)
+                        d.setdefault('id', str(k))
+                        items.append(d)
+                    elif isinstance(v, str):
+                        items.append({'id': str(k), 'name': v})
+                    else:
+                        items.append({'id': str(k)})
+    pstr = ','.join(pstrs)
     assets = []
     seen = set()
     for idx, item in enumerate(items):
@@ -173,6 +198,8 @@ def extract_assets(case):
                 break
         assets.append({'id': aid, 'name': name, 'aliases': aliases, 'type': typ, 'icon_hint': icon, 'count': count, 'palette_slot_hint': slot, 'source': source})
     return assets, pstr, warnings
+
+
 def _parse_object(o, j, fid):
     warnings = []
     if isinstance(o, str):
@@ -187,7 +214,7 @@ def _parse_object(o, j, fid):
     if not oid:
         oid = 'o%d' % (j + 1)
     label = None
-    for k in ('label', 'name', 'text', 'title', 'display', 'display_text', 'object', '名称', '对象', '标签', '显示文本', '文本', '标题'):
+    for k in ('label', 'name', 'text', 'title', 'display', 'display_text', 'display_name', 'object', '名称', '显示名称', '对象', '标签', '显示文本', '文本', '标题'):
         if isinstance(o.get(k), str) and o[k].strip():
             label = o[k].strip()
             break
@@ -209,7 +236,7 @@ def _parse_object(o, j, fid):
             note = o[k].strip()
             break
     count = 1
-    for k in ('count', 'quantity', 'num', 'n', '数量'):
+    for k in ('count', 'quantity', 'num', 'n', 'instances', 'copies', 'multiplicity', 'amount', 'num_instances', 'required_count', 'need_count', '数量', '个数', '实例数', '份数', '出现次数', '需求数量'):
         if k in o and not isinstance(o[k], bool):
             try:
                 v = int(o[k])
@@ -225,6 +252,9 @@ def _parse_object(o, j, fid):
     for k in ('row', 'col', 'x', 'y'):
         if k in o and isinstance(o[k], (int, float)) and not isinstance(o[k], bool):
             obj[k] = o[k]
+    for src, dst in (('left', 'x'), ('cx', 'x'), ('top', 'y'), ('cy', 'y')):
+        if dst not in obj and isinstance(o.get(src), (int, float)) and not isinstance(o.get(src), bool):
+            obj[dst] = o[src]
     for k in ('position', 'pos', 'center', 'centre', 'xy', 'coords', 'coord', '位置', '坐标', '中心'):
         v = o.get(k)
         if isinstance(v, (list, tuple)) and len(v) >= 2:
@@ -369,12 +399,23 @@ def _parse_figure(fr, i):
                 svg_inline = v
             elif not source and len(v) < 400:
                 source = v.strip()
-    for k in ('file', 'path', 'source_file', 'file_path', 'existing_file', 'source', 'svg_file', 'existing_svg', '原图', '文件', '路径', '源文件'):
+    for k in ('file', 'path', 'source_file', 'file_path', 'existing_file', 'source', 'svg_file', 'existing_svg', 'input_file', 'svg_path', '原图', '原文件', '输入图', '输入文件', '文件', '路径', '源文件'):
         v = fr.get(k)
         if isinstance(v, str) and v.strip() and not source:
             source = v.strip()
     out = {'id': fid, 'title': title, 'caption': caption, 'layout': layout, 'cols': cols, 'direction': fdir,
            'objects': objects, 'edges': edges}
+    stem = None
+    for k in ('stem', 'output_stem', 'output_file', 'output', 'filename', 'file_name', 'save_as', 'target_file', '输出文件名'):
+        v = fr.get(k)
+        if isinstance(v, str) and v.strip():
+            sv = v.strip().replace(chr(92), '/')
+            base = os.path.splitext(os.path.basename(sv))[0]
+            if base and len(base) <= 80:
+                stem = base
+                break
+    if stem:
+        out['stem'] = stem
     if action:
         out['action'] = action
     if source and len(source) < 400:
@@ -388,33 +429,109 @@ def _svg_local(tag):
     return tag.split('}')[-1] if isinstance(tag, str) else ''
 
 
-def extract_svg_labels(text, limit=48):
-    labels = []
+def _svg_parse_translate(e):
+    tr = e.get('transform') or ''
+    m = re.search(r'translate\(\s*(-?[\d.]+)(?:[\s,]+(-?[\d.]+))?\s*\)', tr)
+    if m:
+        try:
+            return float(m.group(1)), float(m.group(2) or 0.0)
+        except ValueError:
+            return 0.0, 0.0
+    return 0.0, 0.0
+
+
+def extract_svg_texts(text, limit=48):
+    out = []
     if not isinstance(text, str) or '<' not in text:
-        return labels
+        return out
     try:
         root = ET.fromstring(text.strip())
     except Exception:
-        return labels
+        return out
 
-    def walk(e):
+    def walk(e, ox, oy):
         tag = _svg_local(e.tag)
         if tag in ('defs', 'style', 'script', 'metadata', 'desc', 'title'):
             return
         cls = (e.get('class') or '').split()
         if any(c in ('gs-title', 'gs-caption', 'gs-edge') for c in cls):
             return
+        tx, ty = _svg_parse_translate(e)
+        ox, oy = ox + tx, oy + ty
         if tag == 'text':
             raw = ''.join(e.itertext())
             txt = ' '.join(raw.replace('\n', ' ').replace('\t', ' ').split())
             if txt:
-                labels.append(txt)
+                x = None
+                y = None
+                for c in [e] + [k for k in e.iter() if k is not e]:
+                    for ax in ('x', 'y'):
+                        v = c.get(ax)
+                        if v is None:
+                            continue
+                        try:
+                            nums = [float(t) for t in v.replace(',', ' ').split() if t]
+                        except ValueError:
+                            continue
+                        if nums:
+                            if ax == 'x' and x is None:
+                                x = nums[0] + ox
+                            elif ax == 'y' and y is None:
+                                y = nums[0] + oy
+                fs = None
+                for c in [e] + [k for k in e.iter() if k is not e]:
+                    v = c.get('font-size')
+                    if v:
+                        try:
+                            fs = float(str(v).replace('px', '').strip())
+                            break
+                        except ValueError:
+                            pass
+                out.append({'text': txt, 'x': x, 'y': y, 'font_size': fs})
             return
         for c in list(e):
-            walk(c)
+            walk(c, ox, oy)
 
-    walk(root)
-    return labels[:limit]
+    walk(root, 0.0, 0.0)
+    return out[:limit]
+
+
+def extract_svg_labels(text, limit=48):
+    return [r['text'] for r in extract_svg_texts(text, limit=limit) if r.get('text')]
+
+
+def _svg_canvas(text):
+    try:
+        root = ET.fromstring(text.strip())
+    except Exception:
+        return None, None
+    if _svg_local(root.tag) != 'svg':
+        return None, None
+
+    def dim(v):
+        if not isinstance(v, str):
+            return None
+        try:
+            f = float(v.strip().lower().replace('px', ''))
+            return f if f > 0 else None
+        except ValueError:
+            return None
+
+    w = dim(root.get('width'))
+    h = dim(root.get('height'))
+    vb = root.get('viewBox') or root.get('viewbox')
+    if (not w or not h) and isinstance(vb, str):
+        nums = []
+        for t in vb.replace(',', ' ').split():
+            try:
+                nums.append(float(t))
+            except ValueError:
+                nums = []
+                break
+        if len(nums) == 4 and nums[2] > 0 and nums[3] > 0:
+            w = w or nums[2]
+            h = h or nums[3]
+    return w, h
 
 
 def _read_source_svg(source, base_dir):
@@ -447,38 +564,87 @@ def adopt_case(case, case_id=None, direction_override=None, base_dir=None):
                 break
     assets, assets_path, aw = extract_assets(case)
     warnings += aw
-    fig_found = next(_iter_keyed(case, FIGURE_KEYS), None)
+    fig_matches = _all_keyed(case, FIGURE_KEYS)
     figures = []
     fig_path = None
-    if fig_found is None:
+    if not fig_matches:
         warnings.append('no figure list found by heuristic keys; inspect case.json and build scene.json manually')
     else:
-        fig_path = '.'.join(fig_found[2])
+        fig_paths = []
         figs_raw = []
-        if isinstance(fig_found[1], list):
-            figs_raw = list(fig_found[1])
-        elif isinstance(fig_found[1], dict):
-            for k, v in fig_found[1].items():
-                if isinstance(v, dict):
-                    d = dict(v)
-                    d.setdefault('id', str(k))
-                    figs_raw.append(d)
+        single_keys = OBJECT_FALLBACK_KEYS | EDGE_KEYS | _norm_keys(['id', 'figureid', 'title', 'caption', 'stem', 'source'])
+        for key, value, path in fig_matches:
+            fig_paths.append('.'.join(path))
+            if isinstance(value, list):
+                figs_raw.extend(list(value))
+            elif isinstance(value, dict):
+                top_norm = {_key(k) for k in value.keys()}
+                if top_norm & single_keys:
+                    figs_raw.append(value)
                 else:
-                    figs_raw.append({'id': str(k), 'title': str(v) if isinstance(v, str) else None})
+                    for k, v in value.items():
+                        if isinstance(v, dict):
+                            d = dict(v)
+                            d.setdefault('id', str(k))
+                            figs_raw.append(d)
+                        else:
+                            figs_raw.append({'id': str(k), 'title': str(v) if isinstance(v, str) else None})
+        fig_path = ','.join(fig_paths)
+        by_id = {}
         for i, fr in enumerate(figs_raw):
             fig, fw = _parse_figure(fr, i)
-            figures.append(fig)
             warnings += fw
+            fid = fig['id']
+            if fid in by_id:
+                prev = by_id[fid]
+                for mkey in ('objects', 'edges'):
+                    if not prev.get(mkey) and fig.get(mkey):
+                        prev[mkey] = fig[mkey]
+                for mkey in ('title', 'caption', 'layout', 'cols', 'direction', 'stem', 'source', 'action'):
+                    if prev.get(mkey) in (None, '') and fig.get(mkey) not in (None, ''):
+                        prev[mkey] = fig[mkey]
+                warnings.append('figure id %s appeared in multiple containers; merged into one entry' % fid)
+                continue
+            by_id[fid] = fig
+            figures.append(fig)
         for fig in figures:
             inline = fig.pop('svg_inline', None)
             if fig.get('objects'):
                 continue
             svg_text = inline if isinstance(inline, str) else _read_source_svg(fig.get('source'), base_dir)
             if isinstance(svg_text, str):
-                labs = extract_svg_labels(svg_text)
+                recs = extract_svg_texts(svg_text)
+                labs = [r['text'] for r in recs if r.get('text')]
                 if labs:
-                    fig['objects'] = [{'id': 'o%d' % (j + 1), 'label': lab, 'asset': None, 'role': None, 'note': None, 'count': 1} for j, lab in enumerate(labs)]
-                    warnings.append('figure %s had no object list; extracted %d text labels from its source SVG (verify manually)' % (fig['id'], len(labs)))
+                    W, H = _svg_canvas(svg_text)
+                    coords = [(r.get('x'), r.get('y')) for r in recs]
+                    have_xy = any(isinstance(x, (int, float)) and isinstance(y, (int, float)) for x, y in coords)
+                    max_x = max([x for x, y in coords if isinstance(x, (int, float))] or [0])
+                    max_y = max([y for x, y in coords if isinstance(y, (int, float))] or [0])
+                    if not W or not H:
+                        W = (max_x * 1.1) if max_x > 0 else None
+                        H = (max_y * 1.1) if max_y > 0 else None
+                    objs = []
+                    for j, r in enumerate(recs[:48]):
+                        o = {'id': 'o%d' % (j + 1), 'label': r['text'], 'asset': None, 'role': None, 'note': None, 'count': 1}
+                        x, y = r.get('x'), r.get('y')
+                        if have_xy and isinstance(x, (int, float)) and isinstance(y, (int, float)) and W and H and W > 0 and H > 0:
+                            o['x'] = round(max(0.0, min(1.0, x / float(W))), 4)
+                            o['y'] = round(max(0.0, min(1.0, y / float(H))), 4)
+                        objs.append(o)
+                    fig['objects'] = objs
+                    if have_xy and not fig.get('direction'):
+                        xs = [o['x'] for o in objs if 'x' in o]
+                        ys = [o['y'] for o in objs if 'y' in o]
+                        if len(xs) >= 2 and len(ys) >= 2:
+                            xspread = max(xs) - min(xs)
+                            yspread = max(ys) - min(ys)
+                            if yspread > xspread * 1.5:
+                                fig['direction'] = 'tb'
+                            elif xspread > yspread * 1.5:
+                                fig['direction'] = 'lr'
+                    warnings.append('figure %s had no object list; extracted %d text labels from its source SVG%s (verify manually)'
+                                    % (fig['id'], len(labs), ' with positions' if have_xy else ''))
     direction = direction_override or _norm_direction_local(_first_scalar(case, DIRECTION_KEYS) or '')
     if direction is None:
         for fr in figures:
@@ -497,7 +663,9 @@ def adopt_case(case, case_id=None, direction_override=None, base_dir=None):
     consumed = set()
     for p in (fig_path, assets_path):
         if p:
-            consumed.add(p.split('.')[0].split('[')[0])
+            for part in str(p).split(','):
+                if part:
+                    consumed.add(part.split('.')[0].split('[')[0])
     unmapped = [k for k in case.keys() if k not in consumed and _key(k) not in META_KEYS]
     scene = {
         'schema': 'graphics-series.scene/1',
@@ -664,6 +832,11 @@ def match_assets(scene, style, prior=None):
             if pic != 'generic':
                 a['icon'] = pic
     asset_index = {a['id']: a for a in assets}
+    asset_lookup = {}
+    for a in assets:
+        for nm in [a.get('id'), a.get('name')] + list(a.get('aliases') or []):
+            if isinstance(nm, str) and nm.strip():
+                asset_lookup.setdefault(_ntext(nm), a)
     ledger = {}
     for a in assets:
         ledger[a['id']] = {'id': a['id'], 'name': a.get('name'), 'type': a.get('type'), 'icon': a['icon'],
@@ -692,6 +865,10 @@ def match_assets(scene, style, prior=None):
                     a = asset_index[str(explicit)]
                     rec = {'figure': fid, 'object': oid, 'label': label, 'asset': a['id'], 'asset_name': a.get('name'),
                            'icon': a['icon'], 'palette_slot': a['palette_slot'], 'method': 'explicit', 'score': 100.0, 'instances': count}
+                elif _ntext(explicit) in asset_lookup:
+                    a = asset_lookup[_ntext(explicit)]
+                    rec = {'figure': fid, 'object': oid, 'label': label, 'asset': a['id'], 'asset_name': a.get('name'),
+                           'icon': a['icon'], 'palette_slot': a['palette_slot'], 'method': 'explicit_name', 'score': 100.0, 'instances': count}
                 else:
                     unresolved.append({'figure': fid, 'object': oid, 'label': label, 'best_candidate': str(explicit), 'best_score': 0, 'reason': 'explicit asset id not found in catalog'})
                     continue
@@ -881,33 +1058,179 @@ def parse_contract(case):
             'case_scalars': scalars}
 
 
+def _path_parts(dotted):
+    raw = str(dotted).replace('[', '.').replace(']', '.')
+    return [p for p in raw.split('.') if p != '' or raw.find('..') >= 0]
+
+
 def _has_path(obj, dotted):
-    cur = obj
-    for part in str(dotted).split('.'):
-        if isinstance(cur, dict) and part in cur:
-            cur = cur[part]
-        else:
+    parts = [p for p in str(dotted).replace('[', '.').replace(']', '.').split('.') if p != '']
+    has_wild = '[]' in str(dotted) or '*' in str(dotted)
+
+    def walk(cur, idx):
+        if idx == len(parts):
+            return True
+        part = parts[idx]
+        if isinstance(cur, dict):
+            if part in cur:
+                return walk(cur[part], idx + 1)
+            nk = _key(part)
+            for k in cur:
+                if _key(str(k)) == nk:
+                    return walk(cur[k], idx + 1)
+            if has_wild:
+                return any(walk(v, idx) for v in cur.values())
             return False
-    return True
+        if isinstance(cur, list):
+            if part.isdigit():
+                i = int(part)
+                return 0 <= i < len(cur) and walk(cur[i], idx + 1)
+            return len(cur) > 0 and any(walk(v, idx) for v in cur)
+        return False
+
+    return walk(obj, 0)
+
+
+def expand_contract_files(files, figures=None):
+    out = []
+    ids = [str(f.get('id')) for f in (figures or []) if isinstance(f, dict) and f.get('id') is not None]
+    for fp in files or []:
+        if not isinstance(fp, str):
+            continue
+        s0 = fp.strip().replace(chr(92), '/')
+        if not s0:
+            continue
+        if re.search(r'<[^>]+>|\{[^}]+\}', s0):
+            tokens = re.findall(r'<([^>]+)>|\{([^}]+)\}', s0)
+            if not ids:
+                if s0 not in out:
+                    out.append(s0)
+                continue
+            for fid in ids:
+                repl = s0
+                for a, b in tokens:
+                    name = (a or b).strip().lower()
+                    if name in ('figure', 'figure_id', 'figureid', 'id', 'fig', 'figid', '图', '图id', '图稿'):
+                        val = fid
+                    else:
+                        val = ''.join(ch if (ch.isalnum() or ch in '._-') else '_' for ch in fid) or 'figure'
+                    repl = repl.replace('<' + a + '>' if a else '{' + b + '}', val)
+                if repl not in out:
+                    out.append(repl)
+        else:
+            if s0 not in out:
+                out.append(s0)
+    return out
+
+
+def _norm_relpath(fp):
+    raw = str(fp).strip().replace(chr(92), '/')
+    while raw.startswith('./'):
+        raw = raw[2:]
+    return raw.lstrip('/')
 
 
 def _file_known(fp, known):
-    fn = str(fp).strip().replace(chr(92), '/').lower()
-    while fn.startswith('./'):
-        fn = fn[2:]
-    fn = fn.lstrip('/')
+    fn = _norm_relpath(fp).lower()
     if not fn:
         return False
+    kn_list = []
     for k in known:
-        kn = str(k).strip().replace(chr(92), '/').lower()
-        while kn.startswith('./'):
-            kn = kn[2:]
-        kn = kn.lstrip('/')
-        if not kn:
-            continue
+        kn = _norm_relpath(k).lower()
+        if kn:
+            kn_list.append(kn)
+    pat = _norm_relpath(re.sub(r'<[^>]+>', '*', re.sub(r'\{[^}]+\}', '*', str(fp).strip()))).lower()
+    ph = '*' in pat
+    for kn in kn_list:
         if fn == kn or fn.endswith('/' + kn) or kn.endswith('/' + fn):
             return True
+    if ph:
+        for kn in kn_list:
+            if fnmatch.fnmatch(kn, pat) or fnmatch.fnmatch(fn, kn):
+                return True
+            if fnmatch.fnmatch(kn.split('/')[-1], pat.split('/')[-1]):
+                return True
     return False
+
+
+def _target_relpath(fp, outdir):
+    raw = str(fp).strip().replace(chr(92), '/')
+    if raw.startswith('/'):
+        out_abs = os.path.abspath(outdir).replace(chr(92), '/').rstrip('/')
+        if raw.lower().startswith(out_abs.lower() + '/'):
+            raw = raw[len(out_abs) + 1:]
+        else:
+            for pre in ('/app/output/', '/output/', '/app/work/'):
+                if raw.lower().startswith(pre):
+                    raw = raw[len(pre):]
+                    break
+            else:
+                raw = raw.lstrip('/')
+    while raw.startswith('./'):
+        raw = raw[2:]
+    if not raw or '*' in raw or '..' in raw.split('/'):
+        return None
+    return raw
+
+
+def ensure_contract_files(outdir, contract, manifest=None, scene=None):
+    copies = []
+    if not isinstance(contract, dict) or not contract.get('found'):
+        return copies
+    files = expand_contract_files(contract.get('files') or [], (scene or {}).get('figures') or [])
+    if not files:
+        return copies
+    entries = [e for e in ((manifest or {}).get('figures') or []) if isinstance(e, dict)]
+
+    def find_src(target):
+        low = target.lower()
+        base = os.path.basename(low)
+        stem, ext = os.path.splitext(base)
+        if ext == '.json':
+            if base in ('style_config.json', 'asset_mapping.json', 'render_manifest.json', 'result.json'):
+                return base
+            return None
+        if ext not in ('.svg', '.png'):
+            return None
+        key = 'svg' if ext == '.svg' else 'png'
+        norm_stem = stem.replace('-', '').replace('_', '')
+        for e in entries:
+            estem = str(e.get('stem') or '').lower()
+            if estem and (estem == stem or estem.replace('-', '').replace('_', '') == norm_stem):
+                if e.get(key):
+                    return e[key]
+        for e in entries:
+            rel = e.get(key)
+            if rel and os.path.basename(str(rel)).lower() == base:
+                return rel
+        if len(entries) == 1 and entries[0].get(key):
+            return entries[0][key]
+        if stem in ('style_config', 'asset_mapping', 'render_manifest'):
+            return stem + '.json'
+        return None
+
+    for fp in files:
+        target = _target_relpath(fp, outdir)
+        if not target:
+            continue
+        ap = os.path.join(outdir, target.replace('/', os.sep))
+        if os.path.isfile(ap):
+            continue
+        src_rel = find_src(target)
+        if not src_rel:
+            continue
+        sp = os.path.join(outdir, src_rel.replace('/', os.sep))
+        if not os.path.isfile(sp):
+            continue
+        d = os.path.dirname(ap)
+        if d and not os.path.isdir(d):
+            os.makedirs(d, exist_ok=True)
+        with open(sp, 'rb') as fh:
+            data = fh.read()
+        with open(ap, 'wb') as fh:
+            fh.write(data)
+        copies.append({'target': target, 'from': src_rel.replace(os.sep, '/'), 'bytes': len(data)})
+    return copies
 
 
 def check_contract(parsed, result, outdir=None):
@@ -921,7 +1244,8 @@ def check_contract(parsed, result, outdir=None):
             present.append(name)
         else:
             missing.append(name)
-    files_req = list(parsed.get('files') or [])
+    figs = result.get('figures') if isinstance(result, dict) else None
+    files_req = expand_contract_files(parsed.get('files') or [], figs if isinstance(figs, list) else [])
     files_present = []
     files_missing = []
     known = set(['result.json'])

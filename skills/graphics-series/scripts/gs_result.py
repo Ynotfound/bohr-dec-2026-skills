@@ -14,6 +14,7 @@ LIMITS = [
     'Canvas defaults to 960x540; figures with many objects or very long labels may trigger overflow warnings but are still rendered.',
     'SVG text is never rasterized: labels stay live text nodes, wrapped with tspans that preserve every character.',
     'Explicitly provided palette colors are kept verbatim; low-contrast given colors are reported as contrast_warnings instead of being altered.',
+    'Reference styles are inferred deterministically from SVG files or prose style rules; raster references are sampled to 64px and need Pillow, so review inferred values before reuse.',
 ]
 
 _ALIASES = {
@@ -37,6 +38,17 @@ _ALIASES = {
     '状态': 'status',
     'outputs': 'output_files', 'output': 'output_files', 'files': 'output_files', 'deliverables': 'output_files',
     'artifacts': 'output_files', '输出文件': 'output_files', '交付文件': 'output_files',
+    'figure_outputs': 'figure_files', 'svg_outputs': 'figure_files', 'svg_files_list': 'figure_files',
+    'png_previews': 'preview_files', 'previews_list': 'preview_files',
+    'generated_files': 'output_files', 'output_manifest': 'output_files', 'delivered_files': 'output_files',
+    'files_written': 'output_files',
+    'reusable_style': 'style_config', 'locked_style': 'style_config', 'reused_style': 'style_config',
+    'asset_table': 'asset_mapping', 'asset_mappings': 'asset_mapping', 'assets_map': 'asset_mapping',
+    'asset_usage': 'assets', 'used_assets': 'assets', 'asset_catalog': 'assets',
+    'validation': 'verification', 'validation_report': 'verification', 'checks_report': 'verification',
+    'summary_report': 'summary', 'series_summary': 'summary', 'result_summary': 'summary', 'overview': 'summary',
+    'limitations_notes': 'limits', 'risk_notes': 'uncertainties', 'issues': 'uncertainties', 'warnings': 'uncertainties',
+    'contract_check': 'contract',
 }
 _ALIASES_NORM = {gs_case._key(k): v for k, v in _ALIASES.items()}
 
@@ -45,6 +57,54 @@ def _alias_source(name):
     if name in _ALIASES:
         return _ALIASES[name]
     return _ALIASES_NORM.get(gs_case._key(str(name)))
+
+
+def _smart_target(name, result):
+    k = gs_case._key(str(name)).lower()
+    if not k:
+        return None
+    if any(t in k for t in ('count', 'num', 'total', '数量', '总数', '个数')):
+        return None
+    rules = [
+        (('style', '样式', '风格', 'palette', '配色'), 'style_config'),
+        (('mapping', '素材对应', '对应关系', '映射'), 'asset_mapping'),
+        (('figurefile', 'svgfile', 'figureoutput', '图稿文件'), 'figure_files'),
+        (('preview', 'png', '预览'), 'preview_files'),
+        (('outputfile', 'deliverable', 'generatedfile', 'writtenfile', 'filelist', 'files', '输出文件', '交付文件'), 'output_files'),
+        (('checks', '检查项', '检查结果'), 'checks'),
+        (('verification', 'validation', 'verify', 'valid', '校验', '验证'), 'verification'),
+        (('uncertain', 'warning', 'issue', 'risk', '不确定', '告警', '风险'), 'uncertainties'),
+        (('limit', 'limitation', '限制'), 'limits'),
+        (('asset', '素材'), 'assets'),
+        (('reuse', '复用'), 'reuse'),
+        (('note', 'remark', '说明', '备注'), 'notes'),
+        (('summary', 'overview', '摘要', '概况', '总结'), 'summary'),
+        (('metric', '指标'), 'metrics'),
+        (('figure', '图稿', '图'), 'figures'),
+        (('contract', '契约'), 'contract'),
+        (('status', '状态'), 'status'),
+        (('caseid', 'case', '案例'), 'case_id'),
+    ]
+    for toks, target in rules:
+        if any(t in k for t in toks) and result.get(target) is not None:
+            return target
+    return None
+
+
+def _count_value(name, result):
+    k = gs_case._key(str(name)).lower()
+    if not any(t in k for t in ('count', 'num', 'total', '数量', '总数', '个数')):
+        return None
+    summ = result.get('summary') or {}
+    if not isinstance(summ, dict):
+        return None
+    table = [('figure', 'figures'), ('图', 'figures'), ('svg', 'svg_files'), ('preview', 'png_files'),
+             ('png', 'png_files'), ('object', 'objects'), ('对象', 'objects'), ('asset', 'assets_total'),
+             ('素材', 'assets_total'), ('unresolved', 'unresolved'), ('mapped', 'mapped')]
+    for tok, key in table:
+        if tok in k and summ.get(key) is not None:
+            return summ[key]
+    return None
 
 
 def _object_count(obj):
@@ -84,7 +144,7 @@ def figures_payload(scene, mapping, manifest):
                          'asset': rec.get('asset'), 'icon': rec.get('icon'), 'palette_slot': rec.get('palette_slot'),
                          'count': _object_count(o)})
         out.append({'id': fid, 'title': fig.get('title') or fid, 'caption': fig.get('caption') or '',
-                    'layout': fig.get('layout'), 'direction': fig.get('direction'),
+                    'layout': fig.get('layout'), 'direction': fig.get('direction'), 'stem': e.get('stem'),
                     'svg': e.get('svg'), 'png': e.get('png'), 'png_backend': e.get('png_backend'),
                     'svg_file': e.get('svg'), 'png_file': e.get('png'),
                     'objects': objs, 'edges': e.get('edges'), 'assets_used': e.get('assets_used') or {}})
@@ -150,6 +210,8 @@ def uncertainties_payload(scene, style, mapping, manifest, contract, verificatio
             out.append({'item': 'contrast warning', 'detail': '%s: %s' % (cw.get('token'), cw.get('reason'))})
         else:
             out.append({'item': 'contrast warning', 'detail': str(cw)})
+    for w in ((style or {}).get('reference') or {}).get('warnings') or []:
+        out.append({'item': 'reference style', 'detail': str(w)})
     for rec in (mapping or {}).get('unresolved', []) or []:
         if isinstance(rec, dict):
             out.append({'item': 'unresolved object', 'detail': 'figure %s object %s (%s) was not matched to any asset'
@@ -195,7 +257,9 @@ def build_result(scene, style, mapping, verification, manifest, contract=None, e
     preview_files = [f['png'] for f in figures if f.get('png')]
     reuse = reuse_payload(style, mapping, scene)
     verification = verification or {}
-    base_files = figure_files + preview_files + ['style_config.json', 'asset_mapping.json', 'render_manifest.json', 'result.json']
+    copies = [c.get('target') for c in ((manifest or {}).get('contract_copies') or [])
+              if isinstance(c, dict) and c.get('target')]
+    base_files = figure_files + preview_files + ['style_config.json', 'asset_mapping.json', 'render_manifest.json', 'result.json'] + copies
     result = {
         'schema': SCHEMA,
         'case_id': case_id,
@@ -219,6 +283,17 @@ def build_result(scene, style, mapping, verification, manifest, contract=None, e
         'summary': {},
         'contract': None,
     }
+    summary = (mapping or {}).get('summary') or {}
+    result['summary'] = {
+        'figures': len(figures), 'svg_files': len(figure_files), 'png_files': len(preview_files),
+        'objects': summary.get('objects', sum(len(f['objects']) for f in figures)),
+        'mapped': summary.get('mapped'), 'unresolved': summary.get('unresolved'),
+        'assets_total': summary.get('assets_total'), 'assets_used': summary.get('assets_used'),
+        'assets_unused': summary.get('assets_unused'),
+        'verification_status': verification.get('status'),
+        'consistency_index': (verification.get('metrics') or {}).get('consistency_index'),
+        'png_backends': sorted(set(f['png_backend'] for f in figures if f.get('png_backend'))),
+    }
     contract_info = None
     unfilled = []
     if isinstance(contract, dict) and contract.get('found'):
@@ -236,8 +311,15 @@ def build_result(scene, style, mapping, verification, manifest, contract=None, e
             elif gs_case._key(str(name)) in scalars:
                 result[name] = scalars[gs_case._key(str(name))]
             else:
-                result[name] = None
-                unfilled.append(name)
+                tgt = _smart_target(name, result)
+                cnt = _count_value(name, result)
+                if tgt is not None:
+                    result[name] = result[tgt]
+                elif cnt is not None:
+                    result[name] = cnt
+                else:
+                    result[name] = None
+                    unfilled.append(name)
         cc = gs_case.check_contract(contract, result)
         missing_now = list(cc.get('missing') or [])
         contract_info = {'found': True, 'path': contract.get('path'), 'required': req_names,
@@ -247,7 +329,7 @@ def build_result(scene, style, mapping, verification, manifest, contract=None, e
         if unfilled:
             detail += '; null-filled for manual completion: ' + ', '.join(unfilled)
         gs_verify.add_check(verification, 'contract_fields', contract_info['ok'], detail)
-        files_req = list(contract.get('files') or [])
+        files_req = gs_case.expand_contract_files(contract.get('files') or [], figures)
         if files_req:
             contract_info['files_required'] = list(files_req)
             known = set(result.get('output_files') or []) | set(figure_files) | set(preview_files)
@@ -274,17 +356,6 @@ def build_result(scene, style, mapping, verification, manifest, contract=None, e
     unc_contract = dict(contract) if isinstance(contract, dict) else {}
     unc_contract['unfilled'] = list(unfilled)
     result['uncertainties'] = uncertainties_payload(scene, style, mapping, manifest, unc_contract, verification)
-    summary = (mapping or {}).get('summary') or {}
-    result['summary'] = {
-        'figures': len(figures), 'svg_files': len(figure_files), 'png_files': len(preview_files),
-        'objects': summary.get('objects', sum(len(f['objects']) for f in figures)),
-        'mapped': summary.get('mapped'), 'unresolved': summary.get('unresolved'),
-        'assets_total': summary.get('assets_total'), 'assets_used': summary.get('assets_used'),
-        'assets_unused': summary.get('assets_unused'),
-        'verification_status': verification.get('status'),
-        'consistency_index': (verification.get('metrics') or {}).get('consistency_index'),
-        'png_backends': sorted(set(f['png_backend'] for f in figures if f.get('png_backend'))),
-    }
     notes = ['case %s: %d figures rendered (svg=%d, png=%d); verification %s.'
              % (case_id, len(figures), len(figure_files), len(preview_files), verification.get('status'))]
     if contract_info is not None:
@@ -296,6 +367,13 @@ def build_result(scene, style, mapping, verification, manifest, contract=None, e
             notes.append('no output_contract block found in case.json; default field set emitted.')
     if scene and (scene.get('adopt_report') or {}).get('heuristic'):
         notes.append('case structure was detected heuristically; labels and counts were preserved verbatim.')
+    ref = (style or {}).get('reference') or {}
+    if ref.get('source'):
+        notes.append('reference style inferred from %s; explicit case style tokens override it.' % ref.get('source'))
+    cps = [c for c in ((manifest or {}).get('contract_copies') or []) if isinstance(c, dict) and c.get('target')]
+    if cps:
+        notes.append('contract files materialized by copying %d generated artifacts: %s.'
+                     % (len(cps), ', '.join(str(c.get('target')) for c in cps)))
     for x in extra_notes or []:
         notes.append(str(x))
     result['notes'] = notes

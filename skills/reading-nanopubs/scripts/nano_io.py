@@ -1,7 +1,7 @@
 import csv,hashlib,html,io,json,re,shutil,subprocess,zlib
 from pathlib import Path
 SKILL="reading-nanopubs"
-VERSION="3.4.0"
+VERSION="3.5.0"
 RELATION_VOCAB=["causes","leads_to","increases","decreases","no_effect","enhances","inhibits","activates","contains","has_value","equals","outperforms","associated_with","suggests","indicates","shows","states"]
 RELATION_GROUPS={"causal":["causes","leads_to"],"quantitative":["increases","decreases","no_effect","enhances","inhibits","activates","has_value"],"comparative":["outperforms","equals","associated_with"],"descriptive":["contains","shows","indicates","states"],"epistemic":["suggests"]}
 STATUSES=["success","partial","cannot_determine","failed"]
@@ -39,6 +39,10 @@ def canon(o):
 	return json.dumps(o,ensure_ascii=False,sort_keys=True,separators=(",",":"))
 def sha12(t):
 	return hashlib.sha256(t.encode("utf8")).hexdigest()[:12]
+_NQ={"‘":"'","’":"'","‚":"'","“":'"',"”":'"',"„":'"',"–":"-","—":"-","−":"-","‑":"-","\u00a0":" ","\u2009":" ","\u202f":" ","\ufeff":""}
+def quote_norm(s):
+	t="".join(_NQ.get(ch,ch)for ch in str(s or""))
+	return re.sub(r"\s+"," ",t).strip().lower()
 def dump_json(path,obj):
 	p=Path(path)
 	p.parent.mkdir(parents=True,exist_ok=True)
@@ -288,14 +292,38 @@ def gn(raw,base_dir=None,depth=0):
 	if depth>4 or not isinstance(c,dict):
 		return _a,_d
 	base_dir=Path(base_dir)if base_dir else None
+	_seen=set()
 	def add_file(name):
 		name=str(name).strip().strip("\"'")
+		if name in _seen:
+			return
+		_seen.add(name)
 		fp=next((cp for cp in ge(name,base_dir)if cp.is_file()),None)
 		if fp:
 			_a.extend(gB(fp,_d,name,depth));return
 		_g=Path(name).suffix.lower()
 		_f="file_not_found" if _g in(".txt",".md",".markdown",".text",".json",".csv",".tsv",".html",".htm")else "needs_text_extraction"
 		_d.append({"source":name,"reason":_f,"ext":_g or "(none)"})
+	def add_dir(path):
+		p=Path(str(path))
+		cands=[p]if p.is_absolute()else([base_dir/p]if base_dir else[])+[p]
+		dp=next((x for x in cands if x.is_dir()),None)
+		if not dp:
+			return
+		ok=set(gD)|set(gC)|{".pdf",".json",".csv",".tsv"}
+		try:
+			files=sorted((x for x in dp.rglob("*")if x.is_file()and x.suffix.lower()in ok),key=lambda x:str(x))
+		except OSError:
+			files=[]
+		for fp in files[:60]:
+			if base_dir:
+				try:
+					nm=fp.relative_to(base_dir).as_posix()
+				except ValueError:
+					nm=str(fp)
+			else:
+				nm=str(fp)
+			add_file(nm)
 	def add_text(txt,sec,page=None):
 		if re.search(r"<(?:p|html|div|br)\b",txt,re.I):
 			txt=gu(txt)
@@ -339,11 +367,38 @@ def gn(raw,base_dir=None,depth=0):
 				add_text(c[_b],"body");break
 	if not _a and isinstance(c.get("paper"),dict)and isinstance(c["paper"].get("abstract"),str):
 		add_text(c["paper"]["abstract"],"abstract")
-	if not _a:
-		for _b in("files","materials_files","corpus_files","attachments","resources"):
-			v=c.get(_b)
-			for it in(v if isinstance(v,list)else([v]if isinstance(v,str)else[])):
-				_c=gr(it)if isinstance(it,dict)else str(it)
+	for _b in("materials_dir","corpus_dir","input_dir"):
+		v=c.get(_b)
+		for it in(v if isinstance(v,list)else([v]if isinstance(v,str)else[])):
+			if isinstance(it,str)and it.strip():
+				add_dir(it)
+	for _b in("files","materials_files","corpus_files","attachments","resources"):
+		v=c.get(_b)
+		if v is None:
+			continue
+		if isinstance(v,dict):
+			items=[]
+			for k,x in v.items():
+				if k in("path","file","filename"):
+					items.append({"path":x}if isinstance(x,str)else x)
+				elif isinstance(x,str):
+					items.append({"name":k,"path":x}if gM.fullmatch(x.strip())else {"name":k,"content":x})
+				else:
+					items.append(x)
+		else:
+			items=v if isinstance(v,list)else([v]if isinstance(v,str)else[])
+		for it in items:
+			if isinstance(it,str):
+				if gM.fullmatch(it.strip()):
+					add_file(it)
+				else:
+					add_text(it,_b)
+			elif isinstance(it,dict):
+				_f=next((it[k]for k in("content","text","body","paragraphs")if isinstance(it.get(k),str)),None)
+				if _f is not None and gQ(_f):
+					add_text(_f,str(it.get("name")or _b),it.get("page"))
+					continue
+				_c=gr(it)
 				if _c:
 					add_file(_c)
 	return _a,_d
@@ -397,6 +452,38 @@ def build_workorder(raw,base_dir=None,source_label=None):
 	c=gP(raw)
 	c=c if isinstance(c,dict)else raw
 	_b,_o=gn(raw,base_dir)
+	_disc=[]
+	if not _b and base_dir:
+		_bd=Path(base_dir)
+		_ok=set(gD)|set(gC)|{".pdf"}
+		_skip={"case.json","task.md","readme.md","resources.yaml"}
+		for _sub in(_bd,_bd/"materials",_bd/"input"):
+			if len(_disc)>=20 or not _sub.is_dir():
+				continue
+			try:
+				_ents=sorted((x for x in _sub.iterdir()if x.is_file()and not x.name.startswith(".")),key=lambda x:x.name.lower())
+			except OSError:
+				_ents=[]
+			for _fp in _ents:
+				if len(_disc)>=20:
+					break
+				if _fp.name.lower()in _skip or _fp.suffix.lower()not in _ok:
+					continue
+				if _sub==_bd:
+					_rel=_fp.name
+				else:
+					try:
+						_rel=_fp.relative_to(_bd).as_posix()
+					except ValueError:
+						_rel=str(_fp)
+				_disc.append(_rel)
+		if _disc:
+			_b2,_o2=gn({"materials":_disc},base_dir)
+			if _b2:
+				_b=_b2
+				_o=_o+[x for x in _o2 if x not in _o]
+			else:
+				_o=_o+_o2
 	_i,_n,_g=[],set(),0
 	_used,_stop=0,False
 	for _f,b in enumerate(_b,1):
@@ -437,10 +524,12 @@ def build_workorder(raw,base_dir=None,source_label=None):
 	_r=[U("NEEDS_TEXT_EXTRACTION" if it.get("reason")in("needs_text_extraction","pdf_text_unavailable")else "MATERIAL_TRUNCATED" if it.get("reason")in("paragraph_limit_exceeded","text_budget_exceeded") else "MATERIAL_SKIPPED","warn","material not used: %s (%s)"%(it.get("source"),it.get("reason")))for it in _o]
 	if _g:
 		_r.append(U("LONG_PARAGRAPH_SPLIT","info","%d long paragraph(s) split at sentence boundaries"%_g))
+	if _disc and _i:
+		_r.append(U("MATERIALS_AUTO_DISCOVERED","info","materials discovered next to the case file: "+", ".join(_disc)))
 	if not _i:
 		_r.append(U("NO_TEXT_MATERIAL","warn","no paragraph text was found in the input"))
 	_r+=[U("SOURCE_FIELD_MISSING","warn"if f in CORE_SOURCE else"info","source metadata field missing: %s"%f)for f in _h["missing_fields"]]
-	return{"case_id":_d,"task":_p,"paper":_h,"paragraphs":_i,"output_contract":_e,"ingestion":{"norm_rule":"collapse_whitespace","blocks_found":len(_b),"paragraphs":len(_i),"text_chars":_used,"skipped":_o,"long_paragraphs_split":_g},"ingestion_uncertainties":_r,"source_label":source_label}
+	return{"case_id":_d,"task":_p,"paper":_h,"paragraphs":_i,"output_contract":_e,"ingestion":{"norm_rule":"collapse_whitespace","blocks_found":len(_b),"paragraphs":len(_i),"text_chars":_used,"skipped":_o,"long_paragraphs_split":_g,"discovered_files":_disc},"ingestion_uncertainties":_r,"source_label":source_label}
 def looks_like_workorder(obj):
 	return isinstance(obj,dict)and isinstance(obj.get("paragraphs"),list)and isinstance(obj.get("paper"),dict)and "ingestion_uncertainties" in obj
 def gw(s):
@@ -628,6 +717,13 @@ def extract_qualifiers(text,abs_start):
 	_b.sort(key=lambda q:q["char_start"])
 	return _b
 gR=re.compile(r"\b(?:remains?\s+(?:uncertain|unclear|unknown)|is\s+not\s+(?:yet\s+)?(?:clear|known)|not\s+(?:yet\s+)?(?:reported|measured|determined|available|evaluated)|has\s+yet\s+to\s+be|further\s+(?:studies|work|research)\s+(?:are|is)\s+(?:needed|required))\b|(?:尚|仍)?未(?:见)?(?:报道|报告|测定|测量|确定|评估|检测|研究)|(?:尚|仍)?不清楚|不确定|有待(?:进一步)?(?:研究|验证|确认)",re.I)
+def _tok(s):
+	return set(re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]",str(s or"").lower()))
+def restatement_overlap(claim_text,snippet):
+	a,b=_tok(claim_text),_tok(snippet)
+	if not a or not b:
+		return 0.0
+	return round(len(a&b)/float(len(a)),4)
 def check_claim(claim,para_text):
 	ev,_e=claim["evidence"],claim["text"]
 	sn=ev["snippet"]
@@ -636,7 +732,11 @@ def check_claim(claim,para_text):
 	_ctx_ok=bool(claim.get("subject_inherited")and _ps and _e==compose_text(_ps,sn))
 	_d=set(numbers_in((_b["snippet"]+" "+sn)if(claim.get("subject_inherited")and _b)else sn))
 	_a=_uniq([n for n in numbers_in(_e)if n not in _d])
-	_c=[(not sn,"EMPTY_EVIDENCE","error","empty snippet"),(para_text[ev["char_start"]:ev["char_end"]]!=sn,"EVIDENCE_NOT_AT_OFFSETS","error","snippet differs from text at offsets"),(not(_e==sn or _ctx_ok),"CLAIM_NOT_VERBATIM","warn","claim text not verbatim"),(bool(_a),"NUMBER_UNSUPPORTED","warn","unsupported numbers: "+", ".join(_a)),(claim["relation"]=="states","RELATION_GENERIC","info","no relation cue; states"),(claim["evidence_type"]=="indirect","INFERENCE_INDIRECT","info","inference or hedge cue; indirect"),(bool(claim.get("subject_inherited")),"SUBJECT_INHERITED","info","subject inherited from previous clause"),(len(_e)>260,"OVERBROAD_CLAIM","info","claim exceeds 260 chars"),(len(sn)>320,"EVIDENCE_TOO_LONG","info","snippet exceeds 320 chars"),(bool(claim.get("hedges")),"HEDGE_PRESENT","info","hedges: "+", ".join(claim.get("hedges")or[])),(bool(gR.search(_e)),"REPORTED_GAP","info","text reports uncertainty or gap"),]
+	_cur=isinstance(claim.get("curation"),dict)
+	_ov=restatement_overlap(_e,sn)if _cur and not(_e==sn or _ctx_ok)else 1.0
+	_restated=bool(_cur and not(_e==sn or _ctx_ok)and not _a and _ov>=0.5)
+	_nv=(not(_e==sn or _ctx_ok))and not _restated
+	_c=[(not sn,"EMPTY_EVIDENCE","error","empty snippet"),(para_text[ev["char_start"]:ev["char_end"]]!=sn,"EVIDENCE_NOT_AT_OFFSETS","error","snippet differs from text at offsets"),(_nv,"CLAIM_NOT_VERBATIM","warn","claim text not verbatim"),(_restated,"CLAIM_RESTATED","info","curated restatement supported by evidence (token overlap %.2f)"%_ov),(bool(_a),"NUMBER_UNSUPPORTED","warn","unsupported numbers: "+", ".join(_a)),(claim["relation"]=="states","RELATION_GENERIC","info","no relation cue; states"),(claim["evidence_type"]=="indirect","INFERENCE_INDIRECT","info","inference or hedge cue; indirect"),(bool(claim.get("subject_inherited")),"SUBJECT_INHERITED","info","subject inherited from previous clause"),(len(_e)>260,"OVERBROAD_CLAIM","info","claim exceeds 260 chars"),(len(sn)>320,"EVIDENCE_TOO_LONG","info","snippet exceeds 320 chars"),(bool(claim.get("hedges")),"HEDGE_PRESENT","info","hedges: "+", ".join(claim.get("hedges")or[])),(bool(gR.search(_e)),"REPORTED_GAP","info","text reports uncertainty or gap"),]
 	return[{"code":c,"severity":s,"message":m}for hit,c,s,m in _c if hit]
 def confidence_for(claim):
 	sn,_j=claim["evidence"]["snippet"],claim["text"]
@@ -646,9 +746,15 @@ def confidence_for(claim):
 	_a=any(n not in _i for n in _h)
 	_d,_g,_e=claim["evidence_type"]=="direct",claim["relation"]!="states",claim.get("hedges")or[]
 	_b=["direct_evidence" if _d else "inference_marker"]
-	_b.append("verbatim_evidence" if _j==sn else("composed_subject_inheritance" if claim.get("subject_inherited")else "non_verbatim_text"))
+	_b.append("verbatim_evidence" if _j==sn else("composed_subject_inheritance" if claim.get("subject_inherited")else("restated_evidence" if claim.get("curation")else "non_verbatim_text")))
 	_b.append("relation_mapped" if _g else "relation_generic")
 	_b.append(("numeric_unsupported" if _a else "numeric_supported")if _h else "no_numeric_values")
 	_b+=["hedge:"+h for h in _e]+(["qualifiers:%d"%len(claim["qualifiers"])]if claim.get("qualifiers")else[])
 	_f="low" if(_a or(not _d and(not _g or _e)))else("high" if(_d and _g and not _e and len(_j)<=220)else "medium")
+	if isinstance(claim.get("curation"),dict):
+		_cu=claim["curation"]
+		_b+=["agent_curated","curated_quote_"+str(_cu.get("matched")or"exact")]
+		_lv=claim.get("_cur_level")
+		if _lv in("high","medium","low")and not _a:
+			_f=_lv
 	return{"level":_f,"basis":_b}

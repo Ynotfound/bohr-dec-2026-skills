@@ -3,10 +3,11 @@ from pathlib import Path
 gy=Path(__file__).resolve().parent
 if str(gy)not in sys.path:
 	sys.path.insert(0,str(gy))
-from nano_io import(SKILL,VERSION,RELATION_VOCAB,STATUSES,SOURCE_FIELDS,NanoError,load_json,dump_json,build_workorder,looks_like_workorder,contract_fields,extract_paper,preserved_fields,canon,sha12,)
-from nano_core import build_result,numbers_in,relation_group
+from nano_io import(SKILL,VERSION,RELATION_VOCAB,STATUSES,SOURCE_FIELDS,NanoError,load_json,dump_json,build_workorder,looks_like_workorder,contract_fields,extract_paper,preserved_fields,canon,sha12,quote_norm,)
+from nano_core import build_result,numbers_in,relation_group,curated_claims
 DEFAULT_INPUT="/input/case.json"
 DEFAULT_OUTPUT="/app/output/result.json"
+CURATION_DEFAULT="/app/work/curation.json"
 gl=gy.parent
 gs=["case_id","status","task","paper","paragraphs","claims","nanopublications","evidence_index","sources","duplicate_groups","uncertainties","checks","summary","output_contract_fields","ingestion","run"]
 gp=["claim_id","nanopub_id","text","subject","relation","relation_group","object","negation","qualifiers","evidence","evidence_type","hedges","split_kind","subject_inherited","confidence","checks","extraction_method"]
@@ -47,6 +48,7 @@ def gx(data,result,base_dir=None,source_label=None):
 	ei=result.get("evidence_index")if isinstance(result.get("evidence_index"),list)else[]
 	_k={p.get("id"):p for p in(result.get("paragraphs")or[])if isinstance(p,dict)and p.get("id")is not None}
 	ep={p["id"]:p["text"]for p in _e["paragraphs"]}
+	_cm=bool(isinstance(result.get("run"),dict)and str(result["run"].get("mode")or"").startswith("curated"))
 	for a,b,x,y in((len(cs),len(ns),"claims","nanopublications"),(len(cs),len(ei),"claims","evidence_index")):
 		if a!=b:
 			_b("COUNT_MISMATCH","%s %d != %s %d"%(x,a,y,b))
@@ -80,13 +82,31 @@ def gx(data,result,base_dir=None,source_label=None):
 			_b("EMPTY_EVIDENCE","claim %s empty snippet"%_c)
 		if _l in ep and pt!=ep[_l]:
 			_b("PARAGRAPH_DRIFT","paragraph %s drifted"%_l)
-	if go(_e["claims"])!=go(cs):
-		_b("RECOMPUTE_DRIFT","claims differ from recompute")
+		cu=c.get("curation")
+		if isinstance(cu,dict):
+			if not(isinstance(cu.get("quote"),str)and cu.get("quote").strip()and quote_norm(cu.get("quote"))==quote_norm(ev.get("snippet")or"")):
+				_b("CURATION_QUOTE_MISMATCH","claim %s curation quote differs from snippet"%_c)
+			if cu.get("matched")not in("exact","normalized"):
+				_b("CURATION_QUOTE_MISMATCH","claim %s curation matched flag invalid"%_c)
+		if _cm:
+			_si,_ei=s if isinstance(s,int)else -1,e if isinstance(e,int)else -1
+			_ni="urn:nanopub:claim:"+sha12("%s|%s|%d|%d|%s"%(_e["case_id"],_l,_si,_ei,c.get("text")or""))
+			if c.get("nanopub_id")!=_ni:
+				_b("NANOPUB_ID_MISMATCH","claim %s nanopub_id does not match content"%_c)
+	_cur_mode=_cm
+	if not _cur_mode:
+		if go(_e["claims"])!=go(cs):
+			_b("RECOMPUTE_DRIFT","claims differ from recompute")
+	elif not isinstance(result.get("run"),dict)or result["run"].get("curated")is not True:
+		_b("CURATION_FLAG_MISSING","curated result must set run.curated=true")
 	sm=result.get("summary")if isinstance(result.get("summary"),dict)else{}
 	_d=[c for c in cs if isinstance(c,dict)]
 	_a={"claims":len(cs),"paragraphs":len(_k),"direct":sum(c.get("evidence_type")=="direct" for c in _d),"indirect":sum(c.get("evidence_type")=="indirect" for c in _d)}
 	for k,v in _a.items():
 		if sm.get(k)!=v:
+			_b("SUMMARY_MISMATCH","summary.%s=%r actual=%d"%(k,sm.get(k),v))
+	for k,v in{"curated":sum(1 for c in _d if isinstance(c.get("curation"),dict)),"restated":sum(1 for c in _d if isinstance(c.get("curation"),dict)and c.get("text")!=((c.get("evidence")or{}).get("snippet"))and not c.get("subject_inherited"))}.items():
+		if k in sm and sm.get(k)!=v:
 			_b("SUMMARY_MISMATCH","summary.%s=%r actual=%d"%(k,sm.get(k),v))
 	if result.get("output_contract")not in(None,{},[])and not isinstance(result.get("output_contract_fields"),dict):
 		_b("CONTRACT_FIELDS_MISSING","output_contract_fields missing")
@@ -416,6 +436,106 @@ def gbm(a):
 		dump_json(a.output,report)
 	print(json.dumps(report,ensure_ascii=False,sort_keys=True))
 	return 0
+def gcan(a):
+	_b=gm(a)
+	_a=load_json(_b)
+	_c=looks_like_workorder(_a)
+	wo=gf(_a,Path(_b).resolve().parent,str(_b))
+	_auto=build_result(wo,raw=None if _c else _a,input_label=str(_b),command="candidates")
+	_out=[]
+	for c in _auto["claims"]:
+		ev=c["evidence"]
+		_out.append({"paragraph_id":ev["paragraph_id"],"char_start":ev["char_start"],"char_end":ev["char_end"],"quote":ev["snippet"],"text":c["text"],"subject":c["subject"],"relation":c["relation"],"object":c["object"],"negation":c["negation"],"evidence_type":c["evidence_type"],"qualifiers":[{"type":q["type"],"text":q["text"]}for q in c["qualifiers"]],"split_kind":c["split_kind"],"confidence":c["confidence"]["level"]})
+	_can={"case_id":_auto["case_id"],"status":_auto["status"],"paragraphs":_auto["paragraphs"],"claims":_out,"how_to_curate":["copy the claims you trust into a list; fix subject/relation/object when wrong; drop or split wrong items","add missed atomic claims as {\"quote\": \"exact words from one paragraph\", \"text\": \"atomic claim\", \"relation\": \"controlled term\", \"subject\": ..., \"object\": ...}","save the list as /app/work/curation.json and run: nanopubs.py curate /input/case.json /app/work/curation.json -o /app/output/result.json"]}
+	if _auto.get("fictional")is not None:
+		_can["fictional"]=_auto["fictional"]
+	gput(_can,getattr(a,"output",None),"candidates")
+	return 0
+def gcur(a):
+	_g,_e=getattr(a,"input",None),getattr(a,"input_opt",None)
+	_b=_g or _e or DEFAULT_INPUT
+	_cp=getattr(a,"claims",None)or getattr(a,"claims_opt",None)or CURATION_DEFAULT
+	_f=getattr(a,"output",None)
+	_d=not(_g or _e)or str(_b).strip()==DEFAULT_INPUT
+	if _d and not _f:
+		_f=DEFAULT_OUTPUT
+	try:
+		_a=load_json(_b)
+	except Exception as exc:
+		try:
+			_h=gb(_b,None,exc)
+		except Exception:
+			_h=gff(_b,None,exc)
+		try:
+			gput(_h,_f)
+		except Exception:
+			try:
+				gput(_h,None)
+			except Exception:
+				pass
+		print("error: %s"%gq(exc),file=sys.stderr)
+		return 0
+	_cerr=None
+	try:
+		_spec=load_json(_cp)
+	except Exception as exc:
+		_spec=None;_cerr=exc
+	try:
+		_c=looks_like_workorder(_a)
+		wo=gf(_a,Path(_b).resolve().parent,str(_b))
+		if _spec is not None:
+			try:
+				_raw,_rej,_meta=curated_claims(wo,_spec,include_auto=bool(getattr(a,"include_auto",False)))
+			except NanoError as _ne:
+				_spec=None;_cerr=_ne
+		if _spec is None:
+			_h=build_result(wo,raw=None if _c else _a,input_label=str(_b),command="curate")
+			_code="CURATION_INPUT_ERROR"
+			_h["uncertainties"].insert(0,{"uid":"U000","code":_code,"severity":"warn","message":("curation file not usable (%s); deterministic auto extraction used instead"%gq(_cerr))[:240],"related_claim":None})
+			for _i,u in enumerate(_h["uncertainties"],1):
+				u["uid"]="U%03d"%_i
+			_h["summary"]["uncertainties"]["warn"]=_h["summary"]["uncertainties"].get("warn",0)+1
+			_ing=dict(_h.get("ingestion")or{})
+			_ing["curation_error"]=gq(_cerr)[:160]
+			_h["ingestion"]=_ing
+			_h["run"]["mode"]="curation-fallback-auto"
+			_h["run"]["curated"]=False
+			_h["run"]["notes"].append("curation input was unusable; claims come from deterministic rule-based extraction only")
+			if _h["status"]=="success":
+				_h["status"]="partial"
+			print("error: %s"%gq(_cerr),file=sys.stderr)
+		else:
+			wo2=dict(wo)
+			if _rej:
+				_extra=[{"code":"CURATION_CLAIM_REJECTED","severity":"warn","message":("curated item #%s rejected (%s): %s"%(r.get("index"),r.get("reason"),str(r.get("quote")or"")[:90]))[:240],"related_claim":None}for r in _rej]
+				wo2["ingestion_uncertainties"]=list(wo.get("ingestion_uncertainties")or[])+_extra
+			_ing=dict(wo.get("ingestion")or{})
+			_ing["curation"]=dict(_meta,rejected_items=_rej[:20])
+			wo2["ingestion"]=_ing
+			_h=build_result(wo2,raw=None if _c else _a,input_label=str(_b),command="curate",_claims=_raw)
+	except Exception as exc:
+		try:
+			_h=gb(_b,_a,exc)
+		except Exception:
+			_h=gff(_b,_a,exc)
+		try:
+			gput(_h,_f)
+		except Exception:
+			try:
+				gput(_h,None)
+			except Exception:
+				pass
+		print("error: %s"%gq(exc),file=sys.stderr)
+		return 0
+	try:
+		gput(_h,_f)
+	except Exception as exc:
+		print("error: %s"%gq(exc),file=sys.stderr)
+		try:
+			gput(_h,None)
+		except Exception:
+			pass
+	return 0
 def gg():
 	p=argparse.ArgumentParser(prog="nanopubs.py",description="Deterministic offline reading-nanopubs CLI. Zero-argument run reads /input/case.json and writes /app/output/result.json.")
 	q=p.add_subparsers(dest="command")
@@ -433,10 +553,17 @@ def gg():
 	sub("compare",gh,(("input",),{}),(("result",),{}),_a)
 	sub("demo",gr,(("outdir",),{}))
 	sub("benchmark",gbm,_a)
+	sub("candidates",gcan,*io,_a)
+	sub("curate",gcur,*io,(("claims",),{"nargs":"?"}),(("-c","--claims"),{"dest":"claims_opt"}),_a,(("--include-auto",),{"action":"store_true"}))
 	return p
-gd=("inspect","prepare","run","verify","compare","demo","benchmark")
+gd=("inspect","prepare","run","verify","compare","demo","benchmark","candidates","curate")
 def main(argv=None):
 	argv=list(sys.argv[1:]if argv is None else argv)
+	for _st in(sys.stdout,sys.stderr):
+		try:
+			_st.reconfigure(encoding="utf-8",errors="replace")
+		except Exception:
+			pass
 	try:
 		if argv and argv[0]in("-h","--help"):
 			gg().print_help()

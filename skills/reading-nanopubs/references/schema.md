@@ -35,7 +35,7 @@
 |---|---|---|
 | claim_id | string | C001、C002…（按出现顺序） |
 | nanopub_id | string | `urn:nanopub:claim:<sha12>`（case_id+段落+偏移+文本） |
-| text | string | 原子断言文本：默认等于 evidence.snippet；主语继承时为组合文本 |
+| text | string | 原子断言文本：默认等于 evidence.snippet；主语继承时为组合文本；策展（curated）时可为忠实重述（见 curation.text_mode） |
 | subject | string\|null | 主语（可能是 of 短语的中心名词等启发式结果） |
 | relation | enum(17) | 受控关系（见 §5） |
 | relation_group | enum(5) | causal/quantitative/comparative/descriptive/epistemic |
@@ -45,12 +45,13 @@
 | evidence | object | `{snippet, paragraph_id, page, section, char_start, char_end, sentence_index}`；`paragraph.text[start:end]==snippet` |
 | evidence_type | enum | `direct` / `indirect`（推断拆分或模糊/推测线索） |
 | hedges | list[str] | 命中的模糊词（may/might/could/likely/可能/推测…） |
-| split_kind | enum | root/semicolon/coord/contrast/concessive/inference/causal |
+| split_kind | enum | root/semicolon/coord/contrast/concessive/inference/causal；策展 claim 固定为 `curated` |
 | subject_inherited | bool | 是否从上一从句继承主语 |
 | context_span | object\|null | 继承时的上下文 `{snippet, paragraph_id, char_start, char_end}` |
 | confidence | object | `{level: high|medium|low, basis: [token...]}`（见 §5.2） |
 | checks | array | 该 claim 的检查项 `{code, severity, message}` |
-| extraction_method | string | 如 `heuristic-rules 3.4.0` |
+| extraction_method | string | `heuristic-rules 3.5.0`（规则抽取）、`agent-curated 3.5.0`（策展绑定）、`auto-fill 3.5.0`（--include-auto 补入） |
+| curation | object（仅策展 claim） | `{quote, matched: exact\|normalized, paragraph_repaired: bool, relation_source: provided\|alias\|auto\|auto_fallback, text_mode: verbatim\|composed\|restated, rationale: str\|null}`，记录原文绑定与关系来源 |
 
 ## 5. 受控词表
 ### 5.1 关系与分组（RELATION_GROUPS）
@@ -63,8 +64,8 @@
 关系线索表见 `references/rules.md` §2。
 
 ### 5.2 confidence.basis 记号
-`direct_evidence` / `inference_marker`；`verbatim_evidence` / `composed_subject_inheritance` / `non_verbatim_text`；`relation_mapped` / `relation_generic`；`numeric_supported` / `numeric_unsupported` / `no_numeric_values`；`hedge:<词>`；`qualifiers:<数量>`。
-级别：low（证据外数值，或 indirect 且无映射关系或有 hedge）→ high（direct+非 states+无 hedge+片段≤220 字符）→ 其余 medium。非校准概率。
+`direct_evidence` / `inference_marker`；`verbatim_evidence` / `composed_subject_inheritance` / `restated_evidence`（策展重述） / `non_verbatim_text`；`relation_mapped` / `relation_generic`；`numeric_supported` / `numeric_unsupported` / `no_numeric_values`；`hedge:<词>`；`qualifiers:<数量>`；策展追加 `agent_curated` 与 `curated_quote_exact` / `curated_quote_normalized`。
+级别：low（证据外数值，或 indirect 且无映射关系或有 hedge）→ high（direct+非 states+无 hedge+片段≤220 字符）→ 其余 medium；策展 claim 若提供 `confidence` 且无证据外数值，采用该等级。非校准概率。
 
 ### 5.3 qualifiers[].type
 `temperature`、`ph`、`duration`、`dose_or_concentration`、`sample_size`、`condition`、`context`、`comparison`、`cause`。
@@ -95,13 +96,13 @@
 `{claim_id, code, severity, message}`；另见 claim.checks（每 claim 的检查列表）。
 
 ## 12. summary
-`paragraphs, sentences, raw_clauses, claims, duplicates_removed, direct, indirect, confidence{high,medium,low}, relations{relation:count}, check_counts{code:count}, uncertainties{info,warn,error}, evidence_verbatim（verbatim 为 true 的条数）, source_missing_fields[]`。
+`paragraphs, sentences, raw_clauses, claims, duplicates_removed, direct, indirect, curated（带 curation 的 claim 数）, restated（其中 text≠snippet 且非继承的条数）, confidence{high,medium,low}, relations{relation:count}, check_counts{code:count}, uncertainties{info,warn,error}, evidence_verbatim（verbatim 为 true 的条数）, source_missing_fields[]`。
 
 ## 13. ingestion
-`norm_rule`（collapse_whitespace）、`blocks_found`、`paragraphs`、`text_chars`（预算内字符数）、`skipped[]`（`{source, reason}`，如 pdf_text_unavailable、needs_text_extraction、unsupported_extension…）、`long_paragraphs_split`；fallback 时含 `fallback: true` 与 `reason`。
+`norm_rule`（collapse_whitespace）、`blocks_found`、`paragraphs`、`text_chars`（预算内字符数）、`skipped[]`（`{source, reason}`，如 pdf_text_unavailable、needs_text_extraction、unsupported_extension…）、`long_paragraphs_split`、`discovered_files[]`（按目录自动发现的同目录材料）；`curate` 时含 `curation: {provided, accepted, rejected, include_auto, auto_added, rejected_items[]}`（策展失败回退时含 `curation_error`）；fallback 时含 `fallback: true` 与 `reason`。
 
 ## 14. run
-`skill=reading-nanopubs`、`version`、`command`（run/demo/benchmark/prepare…）、`input`（相对或输入标签）、`deterministic=true`、`mode`（rule-based-extraction / fallback-honest-empty / naive-one-claim-per-paragraph）、`notes[]`。
+`skill=reading-nanopubs`、`version`、`command`（run/candidates/curate/demo/benchmark/prepare/verify…）、`input`（相对或输入标签）、`deterministic=true`、`curated`（bool）、`mode`（rule-based-extraction / curated-agent+deterministic-export / curation-fallback-auto / fallback-honest-empty / naive-one-claim-per-paragraph）、`notes[]`。
 
 ## 15. output_contract 别名表（契约/文本键）
 - claims：`claims, assertions, claim_list, 断言, statement, statements, findings, results`
@@ -116,6 +117,7 @@
 ## 16. verify 问题代码（problems[].code）
 结构与契约：`NOT_AN_OBJECT`、`SCHEMA_MISSING_FIELD`、`SCHEMA_TYPE`、`BAD_STATUS`、`CASE_ID_MISMATCH`、`CONTRACT_FIELDS_MISSING`、`DUPLICATE_ID`、`COUNT_MISMATCH`、`SUMMARY_MISMATCH`、`PARAGRAPH_DRIFT`、`RECOMPUTE_DRIFT`、`INPUT_ERROR`。
 证据：`EVIDENCE_ROUNDTRIP_FAILED`、`EVIDENCE_OFFSETS_OUT_OF_RANGE`、`EVIDENCE_PARAGRAPH_UNKNOWN`、`EMPTY_EVIDENCE`、`EVIDENCE_INDEX_ROUNDTRIP_FAILED`、`QUALIFIER_OFFSETS_INVALID`。
+策展模式（`run.mode` 以 `curated` 开头）：`CURATION_QUOTE_MISMATCH`（curation.quote 规范化后与 snippet 不一致或 matched 非法）、`CURATION_FLAG_MISSING`（curated 模式但 run.curated≠true）、`NANOPUB_ID_MISMATCH`（claim 内容与 nanopub_id 哈希不一致）；此时以完整性/一致性检查替代规则重算 `RECOMPUTE_DRIFT`。
 Claim：`RELATION_NOT_IN_VOCAB`、`RELATION_GROUP_MISMATCH`、`CONFIDENCE_BASIS_MISSING`。
 Nanopublication：`NANOPUB_MISSING_FIELD`、`NANOPUB_LINK_MISMATCH`、`NANOPUB_ASSERTION_MISMATCH`、`NANOPUB_PROVENANCE_MISMATCH`、`NANOPUB_SOURCE_MISSING`。
 说明：verify 报告 `{ok: bool, problems:[{code, detail}], stats:{claims, paragraphs, problems, status}}`；最多列 80 条 problems；`ok=false` 仍退出 0。

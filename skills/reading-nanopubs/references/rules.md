@@ -1,19 +1,30 @@
 # 抽取规则（rules）
 
 ## 1. 处理流程
-1. 输入规范化：解析包装与文本键，折叠空白 `collapse_whitespace`，页标记分页，超长段按句切分（`LONG_PARAGRAPH_SPLIT`），外部材料按格式读取（PDF 标准库解析 + 可选 `pdftotext` 后备）。
+1. 输入规范化：解析包装与文本键，折叠空白 `collapse_whitespace`，页标记分页，超长段按句切分（`LONG_PARAGRAPH_SPLIT`），外部材料按格式读取（PDF 标准库解析 + 可选 `pdftotext` 后备）。`files/materials_files/corpus_files/attachments/resources` 支持字符串、对象或 `{名: 内容或路径}` dict；`materials_dir/corpus_dir/input_dir` 递归加载（最多 60 个文件）。若输入未声明文本材料且存在 case 所在目录、`materials/` 或 `input/`，自动发现其中的文本/PDF 文件（跳过 case.json、task.md、readme.md、resources.yaml 与隐藏文件，最多 20 个）并记 `MATERIALS_AUTO_DISCOVERED`(info) 与 `ingestion.discovered_files`。
 2. 分句：`split_sentences` 处理常见缩写（et al.、Fig.、e.g.、i.e.、vs. 等）、小数点与单位（如 3.5 mg/L、25 °C），保留原始字符偏移。
 3. 从句拆分（`split_clauses`，最多 128 个边界）：
    - 分号 `;`、`；`；并列 `, and/but/yet`、`and <主语/动词>`；对比 `whereas/while/however/in contrast/by contrast`；让步 `although/though/even though`（`concessive`）；推断 `, suggesting/indicating/confirming/revealing that`（`inference`）；因果 `therefore/thus/hence/leading to/because`（`causal`）；中文逗号引导的 `并且/并/同时/且`（`coord`）、`而/但是/然而/不过`（`contrast`）、`这表明/结果表明/表明/说明/提示/暗示/推测`（`inference`）、`因此/所以/从而/进而/致使`（`causal`）。短于阈值（英文 12 字符、中文 8 字符）或缺少谓语的片段不拆。
-   - 拆分后每段都是独立 claim，`split_kind` 记录 root/semicolon/coord/contrast/concessive/inference/causal；证据片段为该从句在段落中的逐字最小片段（半开偏移）。
+   - 拆分后每段都是独立 claim，`split_kind` 记录 root/semicolon/coord/contrast/concessive/inference/causal；证据片段为该从句在段落中的逐字最小片段（半开偏移）。`as` 从句（如 `As the temperature increased, the size increased`）作为独立 root 处理，不并入后续主句（受 `GLS_SKIP` 约束）。
 4. 主语继承：并列/对比从句以代词或所有格开头（it/they/its/their/he/she/his/her 或中文“其/它/它们”）时，继承上一从句主语，`subject_inherited=true`，`text=compose_text(主语, 从句片段)`（英文代词替换或加主语前缀；中文加前缀），`context_span` 记录来源片段；证据仍只指向当前从句偏移，`check_claim` 允许 `text` 为组合文本，置信度依据含 `composed_subject_inheritance`。
-5. 字段分析（`analyze`）：去除句首连接副词（英文/中文），识别比较/条件引导语（`compared with`、`relative to`、`in contrast to` 等）→ 比较引导含比较级时映射 `outperforms`；`find_verb` 定位谓语（过滤 DET/AUX 与 -ing 开头词），切出 subject 与 rest；中文识别 `_ZH_VB` 谓词表，去掉主语首尾的“在…下/时/中/后/前”介词短语。
+5. 字段分析（`analyze`）：去除句首连接副词/话语标记（英文/中文，含 herein、here、in this study/work/paper/report、in the present study/work、to this end、in general、taken together、collectively、for example/instance、in turn、as a result、further 等），识别比较/条件引导语（`compared with`、`relative to`、`in contrast to` 等）→ 比较引导含比较级时映射 `outperforms`；`find_verb` 定位谓语（过滤 DET/AUX 与 -ing 开头词），切出 subject 与 rest；中文识别 `_ZH_VB` 谓词表，去掉主语首尾的“在…下/时/中/后/前”介词短语。
 6. 关系映射（`gf`，按下列顺序首个命中；推断拆分默认 suggests、因果拆分默认 causes；无命中时若含数值单位用 has_value，否则 states）：
-7. 对象提取（`build_obj`）：has_value 取带单位数值（含 `±`、`%`）；outperforms 取 `than/compared with/relative to/…times that of/优于/高于…` 后的对象；causes 取 `attributed to/due to/because of/owing to/归因于/由于` 后的对象；其余以谓语后文本去掉条件/原因/比较尾巴（under/within/after/before/during/when/for/from/using/by/with 等）得到最小对象，截断至 120 字符。
+7. 对象提取（`build_obj`）：has_value 取带单位数值（含 `±`、`%`）；outperforms 取 `than/compared with/relative to/…times that of/优于/高于…` 后的对象，并优先匹配 `outperform(s/ed/ing)` / `surpass(es/ed/ing)` 的宾语（在 in/under/at/when/after/before/by/for 等条件词前截断）；causes 取 `attributed to/due to/because of/owing to/归因于/由于` 后的对象；其余以谓语后文本去掉条件/原因/比较尾巴（under/within/after/before/during/when/for/from/using/by/with 等）得到最小对象，截断至 120 字符。
 8. 否定、模糊与证据类型：`negation` 由 `gy` 检测（not/no/never/without/fail to/n't/没有/并未/尚未报道/未观察到 等）；`hedges` 由 `gt` 检测（may/might/could/possibly/likely/suggest/proposed/可能/或许/推测 等）；`evidence_type=indirect` 当从句由 inference 拆分或 `ge` 命中（suggest/indicate/likely/may/could/表明/提示/推测/不确定/尚不清楚 等），否则 direct。
-9. qualifiers：从原句与从句提取最多 4 个限定条件，类型 `temperature|ph|duration|dose_or_concentration|sample_size|condition|context|comparison|cause`；`char_start/char_end` 为段落内上下文跨度，且满足 `paragraph.text[char_start:char_end].endswith(q["text"])` 且跨度不超过 `len(text)+30`（含 under/in/at/when 等介词前缀）。
+9. qualifiers：从原句与从句提取最多 4 个限定条件，类型 `temperature|ph|duration|dose_or_concentration|sample_size|condition|context|comparison|cause`（策展 qualifier 以 `at/under/within/during/after/before/when/in/using` 开头或前文为这些介词时归 `condition`）；`char_start/char_end` 为段落内上下文跨度，且满足 `paragraph.text[char_start:char_end].endswith(q["text"])` 且跨度不超过 `len(text)+30`（含 under/in/at/when 等介词前缀）。
 10. 证据与检查：每条 claim 的 `evidence.snippet` 是对应从句的最小逐字片段，`char_start/char_end` 满足 `paragraph.text[start:end]==snippet`；`check_claim` 生成检查代码；重复 claim 归入 `duplicate_groups`；数值冲突只标记不裁决；未报告/不确定句记 `REPORTED_GAP` 并转为 uncertainties 的 `NOT_REPORTED`/`REPORTED_UNCERTAINTY`。
-11. 置信度（`confidence_for`）：`level=low` 当文本含证据片段外数值（number_unsupported）或 indirect 且无映射关系/有 hedge；`high` 当 direct+非 states+无 hedge+片段≤220 字符；其余 `medium`。`basis` 逐项记录 direct_evidence/inference_marker、verbatim_evidence/composed_subject_inheritance/non_verbatim_text、relation_mapped/relation_generic、numeric_supported/numeric_unsupported/no_numeric_values、hedge:*、qualifiers:N。启发式等级非校准概率。
+11. 置信度（`confidence_for`）：`level=low` 当文本含证据片段外数值（number_unsupported）或 indirect 且无映射关系/有 hedge；`high` 当 direct+非 states+无 hedge+片段≤220 字符；其余 `medium`。`basis` 逐项记录 direct_evidence/inference_marker、verbatim_evidence/composed_subject_inheritance/restated_evidence/non_verbatim_text、relation_mapped/relation_generic、numeric_supported/numeric_unsupported/no_numeric_values、hedge:*、qualifiers:N（策展追加 agent_curated、curated_quote_exact/normalized）；策展 claim 提供 `confidence` 且无证据外数值时采用该等级。启发式等级非校准概率。
+12. 人机协同策展（`candidates` → `curate`，见 `references/example.md`）：
+   - `candidates` 输出自动抽取的紧凑候选（paragraph_id、char_start/char_end、quote、text、subject、relation、object、negation、evidence_type、qualifiers、split_kind、confidence）与段落原文，供 Agent 逐条审阅、修正或补充。
+   - `curate` 读取策展文件（list 或 `{claims|assertions|items|edits|curated_claims|statements: [...]}`，可带 `include_auto: true`）；每项接受别名键（quote/snippet/evidence_quote/evidence_text/span/quote_text/evidence；paragraph_id/para/paragraph/pid；text/claim/statement/assertion/claim_text；relation/predicate/relation_type；subject/entity；object/obj/value；qualifiers/conditions；rationale/basis/why/note/reason/comment；occurrence；confidence）。
+   - 原文绑定（`locate_quote`）：先在指定 paragraph_id（未指定则全段落顺序）内按 `occurrence` 做精确子串匹配；失败时用 `quote_norm`（弯引号/连字符/不间断空格归一、空白折叠、小写、去首尾空白）做规范化匹配并回填**原文切片**（`matched=exact|normalized`）；指定 paragraph_id 但只在其它段落找到时记 `paragraph_repaired=true`；仍找不到归入 rejected（`missing_quote` / `quote_not_found`），继续处理其余项。
+   - 关系：提供值先做小写/连字符转下划线校验 17 词表，再查别名表（`REL_ALIAS`，如 increase→increases、boost 类不自动猜，未识别走线索表），否则按 `gf` 线索表或 `auto_fallback`，并记 `relation_source`；自动映射记 `RELATION_AUTO_MAPPED`(info)。若声明 decreases/increases/no_effect 且文本线索给出相反方向，记 `RELATION_CUE_CONFLICT`(warn) 并保留声明值。
+   - 主语/宾语/否定/证据类型/模糊词：缺省时分别由 `analyze`、`build_obj`、`gy`、`ge`、`gt` 补齐；主语/宾语去除首尾标点，object ≤120 字符。
+   - 忠实重述：text 不等于 snippet 且非继承时，计算 token 重叠 `restatement_overlap`；无证据外数值且重叠 ≥ 0.5 → `text_mode=restated` 并记 `CLAIM_RESTATED`(info)，置信度依据含 `restated_evidence`；否则保留 `CLAIM_NOT_VERBATIM`(warn) 与 `NUMBER_UNSUPPORTED`(warn)。
+   - 组合继承：text 以 snippet 结尾且前缀 ≤80 字符时视为同一句主语补全，`subject_inherited=true`、`text_mode=composed`、`context_span.subject` 与前缀一致，未显式提供 subject 时取该前缀。
+   - qualifiers：最多 4 个，逐个在段落文本中查找（先大小写敏感再忽略大小写），计算 `char_start/char_end` 精确切片与类型（`temperature/ph/duration/sample_size/dose_or_concentration/condition/context`）。
+   - 去重与合并：策展 claim 与自动补入 claim 一起经同一规范化去重（`duplicate_groups`）；`--include-auto` 只补入与策展证据区间不重叠且文本未重复的自动候选，`extraction_method=auto-fill 3.5.0`。
+   - 失败项汇总为 `CURATION_CLAIM_REJECTED`(warn) 与 `ingestion.curation.rejected_items`；策展文件不可读/结构错误时回退自动抽取并记 `CURATION_INPUT_ERROR`(warn)、`run.mode=curation-fallback-auto`。
 
 ## 2. 受控关系词表（17 项，5 组）
 | 组 | 关系 | 典型线索（英/中） |
@@ -47,16 +58,18 @@
 - `OVERBROAD_CLAIM`(info)：claim 超过 260 字符；`EVIDENCE_TOO_LONG`(info)：证据片段超过 320 字符。
 - `HEDGE_PRESENT`(info)：存在模糊词；`REPORTED_GAP`(info)：文本报告不确定或未报告。
 - `DUPLICATE_CLAIM`(info)：与已保留 claim 规范化后相同，重复位置记 duplicate_groups。
+- 仅策展 claim：`CLAIM_RESTATED`(info)、`RELATION_AUTO_MAPPED`(info)、`PARAGRAPH_REPAIRED`(info)、`RELATION_CUE_CONFLICT`(warn)。
 - `NUMERIC_CONFLICT`(info)：同一规范化主语+关系的单数值 claim 出现不同数值（仅标记，不裁决）。
 
 ## 4. 不确定性代码（result.uncertainties）
-- 输入/抽取：`INPUT_ERROR`、`INTERNAL_ERROR`、`NO_TEXT_MATERIAL`、`SOURCE_FIELD_MISSING`（title/authors/year 缺失为 warn，其余来源字段为 info）、`MATERIAL_SKIPPED`、`MATERIAL_TRUNCATED`（超长或超预算）、`NEEDS_TEXT_EXTRACTION`（PDF 无文本层/不可解析）、`LONG_PARAGRAPH_SPLIT`、`CLAIM_LIMIT_REACHED`（超过 400 条或结果超 1.2MB 截断）。
+- 输入/抽取：`INPUT_ERROR`、`INTERNAL_ERROR`、`NO_TEXT_MATERIAL`、`SOURCE_FIELD_MISSING`（title/authors/year 缺失为 warn，其余来源字段为 info）、`MATERIAL_SKIPPED`、`MATERIAL_TRUNCATED`（超长或超预算）、`NEEDS_TEXT_EXTRACTION`（PDF 无文本层/不可解析）、`LONG_PARAGRAPH_SPLIT`、`CLAIM_LIMIT_REACHED`（超过 400 条或结果超 1.2MB 截断）、`MATERIALS_AUTO_DISCOVERED`（info，自动发现同目录材料）。
+- 策展：`CURATION_CLAIM_REJECTED`（策展项缺少 quote 或原文找不到）、`CURATION_INPUT_ERROR`（策展文件缺失/非法 JSON/结构错误，已回退自动抽取）。
 - 语义：`NOT_REPORTED`（文本明示未报道/未测定：not reported/not measured/not determined 等或 “尚未报道/未测定/未评估”）、`REPORTED_UNCERTAINTY`（其余不确定表述：remains uncertain/不清楚/可能 等）、`DUPLICATE_CLAIM`、`POSSIBLE_NUMERIC_CONFLICT`（跨 claim 数值冲突，不裁决）。
 - 严重度计数见 `summary.uncertainties{info,warn,error}`。
 
 ## 5. 状态（status）
 - `success`：有 claim 且无 warn/error 级检查与不确定性。
-- `partial`：有 claim，但存在 warn 级项（如必需来源字段缺失、材料截断、超长段切分、解析跳过）。
+- `partial`：有 claim，但存在 warn 级项（如必需来源字段缺失、材料截断、超长段切分、解析跳过、策展项被拒绝、方向线索冲突、策展文件回退）。
 - `cannot_determine`：无可用 claim（无文本、输入错误、PDF 无文本层等）。
 - `failed`：存在 error 级检查（如证据偏移回读失败）。
 

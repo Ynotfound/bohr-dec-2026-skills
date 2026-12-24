@@ -14,8 +14,8 @@
 | --- | --- |
 | `case_id` | 优先取审计报告中的 `case_id`，否则取 case 原有的 `case_id`/`id`，都没有时为 `unknown-case`（应在 `uncertainty.notes` 说明）。 |
 | `status` / `status_reason` | `ok` / `partial` / `untranslated` 及一句计数说明。 |
-| `translation.paragraphs[]` | 每段：`id`、`kind`、`section`、`page`、`draft_id`、`alignment`、`confidence`、`source`、`target`、`spans`、`terms`、`issues`。`target` 为空表示漏译。 |
-| `translation.glossary[]` | 每个术语：`source`、`target`、`occurrences_in_source`、`aligned_paragraphs`、`rendered_ok`、`missing`、`forbidden_hits`、`untranslated_paragraphs`。 |
+| `translation.paragraphs[]` | 每段：`id`、`kind`、`section`、`page`、`draft_id`、`alignment`、`confidence`、`source`、`target`、`spans`、`terms`、`issues`、`basis`（确定性判定依据，见 rules 3.2）。`target` 为空表示漏译。 |
+| `translation.glossary[]` | 每个术语：`source`、`target`、`aliases`、`forbidden`、`note`、`occurrences_in_source`、`aligned_paragraphs`、`rendered_ok`、`missing`、`forbidden_hits`、`untranslated_paragraphs`。 |
 | `translation.untranslated` / `extra_draft` / `extra_draft_blocks` | 漏译段号、多余译文块 id 及其文本。 |
 | `issues[]` | 全部问题：`id`、`paragraph`、`code`、`severity`、`category`、`detail`、`evidence.{source,target}`。 |
 | `evidence` | `source`（段数/页数/删除的页眉页脚/断词合并数）、`draft`（块数/中文比例/重复块）、`alignment`（每对段号、方式、共享锚点数、置信度）、`summary`（全部指标）。 |
@@ -36,7 +36,7 @@
 
 ## 4. 未译与不确定标注
 
-- 未翻译段落：`target` 留空、产生 `UNTRANSLATED`，状态至少为 `partial`；禁止用摘要或改写填充。
+- 未翻译段落：`target` 留空、产生 `UNTRANSLATED`，状态至少为 `partial`；禁止用摘要或改写填充。该段 `basis` 写明没有对齐的译文块且未编造内容。
 - 无法判断处：译文正文保留 `【待核：原文片段】`，并在 `uncertainty.notes` 写明原文位置、两种可能读法与依据缺口；需要人工裁决的问题会进入 `human_review`。
 - 启发式标记（`NEG_*`、`HEDGE_*`、`ACRONYM_*`、`LANG_SUSPECT`）即使人工确认无误，也保留在 `issues` 中并在 `notes` 说明为何接受，不伪装成零问题。
 - 扫描件/无文字层：记录不可读页码到 `uncertainty.notes` 与 `change_log`，只交付可读范围。
@@ -72,6 +72,7 @@ python3 -B "$S/scripts/rt_cli.py" demo /tmp/rt-demo
 - [ ] `selfcheck /app/output/result.json --case case.json` 退出码为 0。
 - [ ] `verify` 返回 `ok: true`，或已说明差异原因。
 - [ ] 需要双语对照文件时，已用 `bilingual` 从同一份 `report.json` 导出 `bilingual.md`/`bilingual.tsv`，内容与报告一致。
+- [ ] `translation.paragraphs[].basis` 与 `evidence.summary` 指标一致，`bilingual.md` 的 `Basis` 行可逐段回读。
 - [ ] 若使用了 `suggest-glossary` 候选，所有保留条目的 `target` 已人工填写、噪声已删除。
 - [ ] `translation.untranslated` 与 `issues` 中的 `UNTRANSLATED` 一致；未译段没有编造内容。
 - [ ] `human_review` 中的启发式条目已逐条回读原文并在 `notes` 给出结论。

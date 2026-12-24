@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import html
+import unicodedata
 import re
 import zipfile
 import zlib
@@ -152,6 +153,253 @@ def _decode_pdf_string(data, is_hex, cmap):
     return ''.join(chars)
 
 
+GLYPH_NAMES = {
+    'ff': 'ff', 'fi': 'fi', 'fl': 'fl', 'ffi': 'ffi', 'ffl': 'ffl',
+    'dotlessi': 'ı', 'dotlessj': 'ȷ', 'germandbls': 'ß', 'Germandbls': 'ẞ',
+    'ae': 'æ', 'AE': 'Æ', 'oe': 'œ', 'OE': 'Œ', 'oslash': 'ø', 'Oslash': 'Ø',
+    'lslash': 'ł', 'Lslash': 'Ł', 'eth': 'ð', 'ETH': 'Ð', 'thorn': 'þ', 'THORN': 'Þ',
+    'quoteleft': '‘', 'quoteright': '’', 'quotedblleft': '“', 'quotedblright': '”',
+    'quotesinglbase': '‚', 'quotedblbase': '„', 'endash': '–', 'emdash': '—',
+    'bullet': '•', 'ellipsis': '…', 'hyphen': '-', 'minus': '−', 'periodcentered': '·',
+    'dagger': '†', 'daggerdbl': '‡', 'section': '§', 'paragraph': '¶', 'degree': '°',
+    'plusminus': '±', 'multiply': '×', 'divide': '÷', 'fraction': '⁄',
+    'guilsinglleft': '‹', 'guilsinglright': '›', 'guillemotleft': '«', 'guillemotright': '»',
+    'exclamdown': '¡', 'questiondown': '¿', 'cent': '¢', 'sterling': '£', 'yen': '¥',
+    'Euro': '€', 'trademark': '™', 'copyright': '©', 'registered': '®', 'perthousand': '‰',
+    'ordmasculine': 'º', 'ordfeminine': 'ª', 'nbspace': ' ', 'sfthyphen': '-', 'space': ' ',
+    'florin': 'ƒ', 'circumflex': '^', 'tilde': '~', 'grave': '`', 'acute': '´',
+    'dieresis': '¨', 'macron': '¯', 'breve': '˘', 'caron': 'ˇ', 'ring': '˚',
+    'cedilla': '¸', 'ogonek': '˛', 'hungarumlaut': '˝', 'dotaccent': '˙',
+    'quotedbl': '"', 'quotesingle': "'", 'backslash': '\\', 'asciitilde': '~',
+    'asciicircum': '^', 'underscore': '_', 'braceleft': '{', 'braceright': '}',
+    'bracketleft': '[', 'bracketright': ']', 'parenleft': '(', 'parenright': ')',
+    'zero': '0', 'one': '1', 'two': '2', 'three': '3', 'four': '4',
+    'five': '5', 'six': '6', 'seven': '7', 'eight': '8', 'nine': '9',
+}
+_ACCENT_WORDS = {
+    'acute': 'ACUTE', 'grave': 'GRAVE', 'circumflex': 'CIRCUMFLEX', 'dieresis': 'DIAERESIS',
+    'tilde': 'TILDE', 'ring': 'RING ABOVE', 'cedilla': 'CEDILLA', 'caron': 'CARON',
+    'breve': 'BREVE', 'macron': 'MACRON', 'ogonek': 'OGONEK', 'dotaccent': 'DOT ABOVE',
+    'hungarumlaut': 'DOUBLE ACUTE',
+}
+_ACCENT_RE = re.compile(r'^([A-Za-z])(acute|grave|circumflex|dieresis|tilde|ring|cedilla|caron|breve|macron|ogonek|dotaccent|hungarumlaut)$')
+
+
+def _glyph_unicode(name):
+    '''Map a PDF glyph name from /Encoding /Differences to Unicode text.'''
+    if name in GLYPH_NAMES:
+        return GLYPH_NAMES[name]
+    if len(name) == 1 and name.isalpha():
+        return name
+    m = _ACCENT_RE.match(name)
+    if m:
+        base, acc = m.group(1), m.group(2)
+        case = 'CAPITAL' if base.isupper() else 'SMALL'
+        try:
+            return unicodedata.lookup('LATIN %s LETTER %s WITH %s' % (case, base.upper(), _ACCENT_WORDS[acc]))
+        except KeyError:
+            return None
+    return None
+
+
+def _decode_font_string(data, is_hex, info):
+    '''Decode a shown string with one font's ToUnicode CMap, /Differences map, then cp1252.'''
+    if not data:
+        return ''
+    cmap = info.get('cmap') or {}
+    enc = info.get('enc') or {}
+    if cmap:
+        if len(data) % 2 == 0 and len(data) >= 2:
+            codes = [int.from_bytes(data[i:i + 2], 'big') for i in range(0, len(data), 2)]
+            if all(c in cmap for c in codes):
+                return ''.join(cmap[c] for c in codes)
+        if all(b in cmap for b in data):
+            return ''.join(cmap[b] for b in data)
+    chars = []
+    for b in data:
+        if b in enc:
+            chars.append(enc[b])
+            continue
+        if b < 0x20:
+            if b in (0x09, 0x0a, 0x0d):
+                chars.append(' ')
+            continue
+        if b < 0x7f:
+            chars.append(chr(b))
+            continue
+        try:
+            chars.append(bytes([b]).decode('cp1252'))
+        except UnicodeDecodeError:
+            chars.append(chr(b))
+    return ''.join(chars)
+
+
+def _show_item(item, font, cmap):
+    if font:
+        return _decode_font_string(item[1], item[2], font)
+    return _decode_pdf_string(item[1], item[2], cmap)
+
+
+def _dict_scan(data, start):
+    '''Return the index just past the matching >> of the dictionary starting at data[start:start+2] == b'<<'.'''
+    depth = 0
+    i = start
+    n = len(data)
+    while i < n - 1:
+        two = data[i:i + 2]
+        if two == b'<<':
+            depth += 1
+            i += 2
+            continue
+        if two == b'>>':
+            depth -= 1
+            i += 2
+            if depth == 0:
+                return i
+            continue
+        if data[i:i + 1] == b'(':
+            d = 1
+            i += 1
+            while i < n and d:
+                c = data[i]
+                if c == 0x5c:
+                    i += 2
+                    continue
+                if c == 0x28:
+                    d += 1
+                elif c == 0x29:
+                    d -= 1
+                i += 1
+            continue
+        i += 1
+    return -1
+
+
+def _dict_value(data, key):
+    '''Value of /Key as (inner_dict_bytes, indirect_ref_number); either may be None.'''
+    idx = 0
+    while True:
+        j = data.find(key, idx)
+        if j < 0:
+            return None, None
+        k = j + len(key)
+        nxt = data[k:k + 1]
+        if nxt.isalnum() or nxt == b'_':
+            idx = k
+            continue
+        while k < len(data) and data[k] in b' \t\r\n\x0c':
+            k += 1
+        if data[k:k + 2] == b'<<':
+            end = _dict_scan(data, k)
+            if end > 0:
+                return data[k + 2:end - 2], None
+            return None, None
+        m = re.match(rb'(\d+)\s+\d+\s+R', data[k:k + 40])
+        if m:
+            return None, int(m.group(1))
+        idx = k
+
+
+def _expand_object_streams(objs):
+    '''Add objects stored inside /Type /ObjStm streams (PDF 1.5+ compressed object streams).'''
+    extra = {}
+    for num in sorted(objs):
+        head, data = objs[num]
+        if data is None or not re.search(rb'/Type\s*/ObjStm\b', head):
+            continue
+        dec = _decode_stream(head, data)
+        if not dec:
+            continue
+        nm = re.search(rb'/N\s+(\d+)', head)
+        fm = re.search(rb'/First\s+(\d+)', head)
+        if not nm or not fm:
+            continue
+        count = int(nm.group(1))
+        first = int(fm.group(1))
+        toks = dec[:first].split()
+        if len(toks) < 2:
+            continue
+        pairs = []
+        try:
+            for i in range(0, min(len(toks), 2 * count), 2):
+                pairs.append((int(toks[i]), int(toks[i + 1])))
+        except ValueError:
+            continue
+        for i, (onum, off) in enumerate(pairs):
+            start = first + off
+            end = first + pairs[i + 1][1] if i + 1 < len(pairs) else len(dec)
+            if start < first or end > len(dec) or end <= start:
+                continue
+            if onum not in objs and onum not in extra:
+                extra[onum] = (dec[start:end], None)
+    objs.update(extra)
+
+
+def _build_font_info(objs, decoded, num):
+    '''Collect one font's ToUnicode CMap and /Encoding /Differences glyph map.'''
+    info = {'cmap': {}, 'enc': {}, 'two_byte': False}
+    if num not in objs:
+        return info
+    head = objs[num][0]
+    if re.search(rb'/Subtype\s*/Type0\b', head):
+        info['two_byte'] = True
+    tm = re.search(rb'/ToUnicode\s+(\d+)\s+\d+\s+R', head)
+    if tm:
+        tu_num = int(tm.group(1))
+        tu = decoded.get(tu_num)
+        if tu is None and tu_num in objs and objs[tu_num][1] is not None:
+            tu = _decode_stream(objs[tu_num][0], objs[tu_num][1])
+        if tu:
+            info['cmap'] = _parse_cmap(tu.decode('latin-1', errors='ignore'))
+    inner, ref = _dict_value(head, b'/Encoding')
+    enc_data = inner
+    if enc_data is None and ref is not None and ref in objs:
+        enc_data = objs[ref][0]
+    if enc_data:
+        dm = re.search(rb'/Differences\s*\[(.*?)\]', enc_data, re.S)
+        if dm:
+            code = 0
+            for tok in re.finditer(rb'/([^\s/\[\]<>()]+)|(\d+)', dm.group(1)):
+                if tok.group(1) is not None:
+                    uni = _glyph_unicode(tok.group(1).decode('latin-1'))
+                    if uni is not None and 0 <= code < 256:
+                        info['enc'][code] = uni
+                    code += 1
+                else:
+                    code = int(tok.group(2))
+    return info
+
+
+def _page_font_map(objs, pnum):
+    '''Resource font name -> font object number for a page, following /Parent for inherited /Resources.'''
+    seen = set()
+    cur = pnum
+    res = None
+    while cur is not None and cur in objs and cur not in seen and len(seen) < 64:
+        seen.add(cur)
+        head = objs[cur][0]
+        inner, ref = _dict_value(head, b'/Resources')
+        if inner is not None:
+            res = inner
+            break
+        if ref is not None and ref in objs:
+            res = objs[ref][0]
+            break
+        pm = re.search(rb'/Parent\s+(\d+)\s+\d+\s+R', head)
+        cur = int(pm.group(1)) if pm else None
+    if not res:
+        return {}
+    inner, ref = _dict_value(res, b'/Font')
+    if inner is None and ref is not None and ref in objs:
+        inner = objs[ref][0]
+    if not inner:
+        return {}
+    fonts = {}
+    for name, num in re.findall(rb'/([A-Za-z0-9_.+-]+)\s+(\d+)\s+\d+\s+R', inner):
+        fonts[name.decode('latin-1')] = int(num)
+    return fonts
+
+
 def _tokens(data):
     n = len(data)
     i = 0
@@ -261,11 +509,12 @@ def _last_string(stack, cmap):
     return ''
 
 
-def _content_text(data, cmap):
+def _content_text(data, cmap, fonts=None):
     out = []
     stack = []
     last_x = None
     last_y = None
+    cur = None
     for kind, val, is_hex in _tokens(data):
         if kind != 'op':
             stack.append((kind, val, is_hex))
@@ -273,20 +522,33 @@ def _content_text(data, cmap):
         op = val
         if op in ('[', ']'):
             continue
-        if op == 'BT':
+        if op == 'Tf':
+            name = None
+            for item in reversed(stack):
+                if item[0] == 'name':
+                    name = item[1]
+                    break
+            cur = (fonts or {}).get(name)
+        elif op == 'BT':
             if out and not out[-1].endswith('\n'):
                 out.append('\n')
         elif op == 'Tj':
-            out.append(_last_string(stack, cmap))
+            for item in reversed(stack):
+                if item[0] == 'str':
+                    out.append(_show_item(item, cur, cmap))
+                    break
         elif op == 'TJ':
             for item in stack:
                 if item[0] == 'str':
-                    out.append(_decode_pdf_string(item[1], item[2], cmap))
+                    out.append(_show_item(item, cur, cmap))
                 elif item[0] == 'num' and item[1] <= -120:
                     out.append(' ')
         elif op in ("'", '"'):
             out.append('\n')
-            out.append(_last_string(stack, cmap))
+            for item in reversed(stack):
+                if item[0] == 'str':
+                    out.append(_show_item(item, cur, cmap))
+                    break
         elif op in ('Td', 'TD'):
             nums = [item[1] for item in stack if item[0] == 'num']
             if len(nums) >= 2:
@@ -348,6 +610,7 @@ def _ordered_pages(objs):
 
 def extract_pdf(raw):
     objs = _load_objects(raw)
+    _expand_object_streams(objs)
     if not objs:
         raise RTError('PDF has no readable indirect objects; cannot extract a text layer')
     decoded = {}
@@ -365,6 +628,13 @@ def extract_pdf(raw):
             for code, txt in _parse_cmap(dec.decode('latin-1', errors='ignore')).items():
                 cmap.setdefault(code, txt)
     page_refs = _ordered_pages(objs)
+    font_cache = {}
+
+    def font_info(num):
+        if num not in font_cache:
+            font_cache[num] = _build_font_info(objs, decoded, num)
+        return font_cache[num]
+
     pages = []
     for pnum in page_refs:
         head = objs[pnum][0]
@@ -378,7 +648,10 @@ def extract_pdf(raw):
                     dec = _decode_stream(objs[ref][0], objs[ref][1])
                 if dec:
                     chunks.append(dec)
-        pages.append(_clean_page_text(_content_text(b'\n'.join(chunks), cmap)))
+        fonts = {}
+        for fname, fnum in _page_font_map(objs, pnum).items():
+            fonts[fname] = font_info(fnum)
+        pages.append(_clean_page_text(_content_text(b'\n'.join(chunks), cmap, fonts)))
     if not any(t.strip() for t in pages):
         fallback = []
         for num in sorted(decoded):

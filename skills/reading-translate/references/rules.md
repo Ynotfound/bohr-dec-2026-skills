@@ -16,7 +16,7 @@
 | 跨栏 | PDF 文字层中的栏间空行会自然分段；若两栏文字粘连，先用环境工具按栏重排再切分。 |
 | 段号 | 段落按阅读顺序编号 `P001`、`P002`…，`id` 只由顺序决定，重跑稳定。 |
 
-原文为 PDF 时不要直接把二进制交给 `segment`/`check`（`read_text` 会报 `looks like a PDF`）。先运行 `extract`：PDF 按 `/Catalog → /Pages → /Kids` 顺序取页面内容流（支持 FlateDecode、ASCIIHexDecode、ASCII85Decode 与 ToUnicode CMap），输出带 `=== PAGE n ===` 的 UTF-8 文本；DOCX 取 `word/document.xml` 的 `<w:p>` 段落。无文字层、输出乱码（拉丁字母占比 < 0.35）或字母过少时返回退出码 2 的错误，不写假文本；部分页为空时列在 `unreadable_pages` 警告中。
+原文为 PDF 时不要直接把二进制交给 `segment`/`check`（`read_text` 会报 `looks like a PDF`）。先运行 `extract`：PDF 按 `/Catalog → /Pages → /Kids` 顺序取页面内容流（支持 FlateDecode、ASCIIHexDecode、ASCII85Decode、`/ObjStm` 对象流与 ToUnicode CMap），并沿页面 `/Parent` 解析 `/Resources /Font` 建立按字体映射，输出带 `=== PAGE n ===` 的 UTF-8 文本；DOCX 取 `word/document.xml` 的 `<w:p>` 段落。无文字层、输出乱码（拉丁字母占比 < 0.35）或字母过少时返回退出码 2 的错误，不写假文本；部分页为空时列在 `unreadable_pages` 警告中，调用方只翻译可读页并登记不可读页码。
 
 ## 2. 译文块格式
 
@@ -49,6 +49,7 @@
 - 别名（复数、连字符变体）应与 `source` 写在同一 `aliases` 列表；`forbidden` 用于登记要避免的旧译名/误译，命中即报 `TERM_VARIANT`。
 - 段落级要求：源段出现术语（任一别名）时，译文该段必须包含 `target` 原文子串，否则 `TERM_MISSING`。仅在已对齐段落上统计；漏译段中的术语列入 `untranslated_paragraphs`。
 - 术语一致率 `term_consistency = term_ok / term_requirements`；`term_requirements` 按“段 × 术语”计一次。
+- 术语统计条目（报告 `glossary.terms`，即结果 `translation.glossary[]`）在计数之外回显 `aliases`、`forbidden`、`note`，便于人工核对锁定口径。
 
 ## 3.1 候选术语抽取（suggest-glossary）
 
@@ -64,12 +65,13 @@
 
 - `worksheet` 依 `segment` 的段号逐段列出：段号、`kind`、页码、章节、原文、该段命中的锁定术语（`source -> target`）与受保护片段（numbers/citations/math/refs/acronyms 的归一化值）。
 - `--skeleton out.txt` 另写仅含 `[P001]`… 空块的草稿骨架：`parse_draft` 把空块视为无译文，填入目标语即可直接参与 `check`，保证不漏段、不重段。
-- `bilingual` 从 `report.json` 渲染双语预览：`.tsv` 输出制表符表格（`id/kind/section/page/draft_id/alignment/confidence/source/target/issue_codes`），其他后缀输出 Markdown（逐段原文/译文/对齐方式/问题码 + issues 表 + glossary 表）。导出中的问题码与计数与报告一致，不含时间戳。
+- `bilingual` 从 `report.json` 渲染双语预览：`.tsv` 输出制表符表格（`id/kind/section/page/draft_id/alignment/confidence/source/target/issue_codes`），其他后缀输出 Markdown（逐段原文/译文/对齐方式/`Basis` 判定依据/问题码 + issues 表 + glossary 表）。导出中的问题码与计数与报告一致，不含时间戳。
+- 每段 `basis` 是确定性字符串：未对齐段写明 `no aligned draft block: target left empty and no content fabricated; listed in uncertainty.human_review`；已对齐段依次写 `<alignment> alignment with N shared anchor(s) (confidence c)`、`locked terms k/n rendered`（含 `applied`/`missing` 术语对）、`protected spans p/t preserved (类别分项)`，以及 `issue codes: ...` 或 `no rule violations detected`。`verify` 重算并逐字段比对 `basis`。
 
 ## 3.3 材料抽取（extract）
 
 - `extract 输入 输出`：输入为带文字层的 PDF（`%PDF` 头）、DOCX（ZIP 含 `word/document.xml`）或普通 UTF-8 文本；输出统一为 UTF-8、`\n` 换行的文本，PDF 每页前插入 `=== PAGE n ===` 并与 `segment` 的页码标记兼容。
-- PDF 只用标准库解析间接对象、常见压缩过滤与 ToUnicode CMap，按 `BT/ET` 中的 `Tj`、`TJ`、`'`、`"` 与 `Td/TD/Tm/T*` 还原换行；CID/Identity 编码优先查 CMap，简单字体按 cp1252 回退。
+- PDF 只用标准库解析间接对象、常见压缩过滤、`/ObjStm` 对象流与 ToUnicode CMap；按页解析 `/Resources /Font`（沿 `/Parent` 继承）并以 `Tf` 跟踪当前字体，依次用该字体的 ToUnicode CMap、`/Encoding /Differences` 字形名表（`/ff` `/fi` `/fl` `/ffi` `/ffl`、破折号/引号/重音名等）与 cp1252 回退解码 `Tj`、`TJ`、`'`、`"`；按 `Td/TD/Tm/T*` 还原换行。无 `/Resources` 的简单 PDF 回退到全局 CMap。
 - 诚实降级：无文字层（扫描/纯图/纯矢量）、字符数过少或字母占比 < 0.35 时抛 `RTError`（退出码 2），不输出假文本；部分页面无文字时在 `unreadable_pages` 与 `warnings` 中列出，由调用方写入 `uncertainty`。旧版 `.doc` 二进制提示先转换。
 
 ## 4. 锚点对齐
@@ -90,7 +92,7 @@
 1. **公式**：`$$…$$`、`$…$`、`\(…\)`、`\[…\]`；去掉空白后逐字比较，缺失记 `MATH_MISSING`，多出记 `MATH_EXTRA`。
 2. **方括号引用**：`[1, 2]`、`[1-3]`、全角括号与逗号同样识别；展开为 `cite:1,2` 形式（区间保留 `1-3`）。
 3. **作者-年份引用**：`Lee et al. (2024)`、`Lee 等（2024）`、`Lee (2024)` → `etal:lee:2024`。
-4. **图表/公式/章节引用**：`Fig. 2`、`Figure 1`、`Table 1`、`Eq. 1`、`Section 2`、`Appendix A` 与中文 `图 2`、`表 1`、`式 1`、`公式 1`、`方程 1`、`第 2 节`、`附录 1` 归一化为 `fig:2`、`table:1`、`eq:1`、`sec:2`、`app:1`。只取编号后的首项（`Figs. 2 and 3` 仅捕获 2，需人工核对 3）。中文单字指代要求前一字不是构词字（`代表 3`、`方式 2`、`列表 1`、`列表`、`正式 2` 等不计为图表/公式引用），减少误报；`如图 2`、`见表 1`、`采用式 (3)` 仍正常识别。
+4. **图表/公式/章节引用**：`Fig. 2`、`Figure 1`、`Table 1`、`Eq. 1`、`Section 2`、`Appendix A` 与中文 `图 2`、`表 1`、`式 1`、`公式 1`、`方程 1`、`第 2 节`、`附录 1` 归一化为 `fig:2`、`table:1`、`eq:1`、`sec:2`、`app:1`。只取编号后的首项（`Figs. 2 and 3` 仅捕获 2，需人工核对 3）。中文单字指代用前一字排除构词字（`代表 3`、`列表 1`、`时间表 5`、`方式 2`、`正式 2`、`意图 3`、`试图 9`、`地图 10` 等不计为图表/公式引用）；`示意图 2` 例外保留为 `fig:2`，`如图 2`、`见表 1`、`采用式 (3)`、`表达式 4`、`公式 8` 仍正常识别。
 5. **缩写**：连续 ≥2 个大写字母开头的词，可含数字、`-`、`/`（如 `LMS-7`、`UV/VIS`）；排除罗马数字 `II`、`III`、`IV` 等。
 6. **数字**：可带前置正负号（仅当位于行首或空白、左括号、逗号、分号、冒号、破折号、波浪号、中文标点之后，避免把 `0.05-5` 的区间符号当负号），可带可选 `%`/`‰`；归一化：全角转半角、`−` 转 `-`、去前导 `+`、千分位逗号去除（`1,000` → `1000`）、其余逗号视为小数点、去内部空格（`50 %` → `50%`）。
 

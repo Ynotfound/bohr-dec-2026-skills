@@ -178,6 +178,8 @@ def render_bilingual(report, notice=''):
         lines.append('- Target: %s' % (p['target'] or '(untranslated)'))
         if p['draft_id']:
             lines.append('- Alignment: %s, shared anchors %s, confidence %s' % (p['alignment'], p['shared_anchors'], p['confidence']))
+        if p.get('basis'):
+            lines.append('- Basis: %s' % p['basis'])
         if p['issues']:
             lines.append('- Issue codes: %s' % ', '.join(p['issues']))
         lines.append('')

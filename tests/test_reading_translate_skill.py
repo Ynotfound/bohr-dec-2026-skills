@@ -678,5 +678,102 @@ class SelfcheckAndContractTests(unittest.TestCase):
             self.assertFalse(json.loads(r2.stdout)['ok'])
 
 
+class ExtractFontEncodingTests(unittest.TestCase):
+    def test_pdf_differences_ligatures_and_punctuation(self):
+        from rt_extract import extract_material
+        content = (b'BT /F1 12 Tf 72 720 Td (Lead detection in drinking water is e) Tj <0b> Tj '
+                   b'(icient and signi) Tj <0c> Tj (cant across 0.05 ) Tj <1b> Tj ( 5 mg/L, and it) Tj <1c> Tj '
+                   b'(s reliable for routine screening [1].) Tj ET')
+        objs = {}
+        objs[1] = b'<< /Type /Catalog /Pages 2 0 R >>'
+        objs[2] = b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>'
+        objs[3] = b'<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>'
+        comp = zlib.compress(content)
+        objs[4] = ('<< /Length %d /Filter /FlateDecode >>stream\n' % len(comp)).encode('ascii') + comp + b'\nendstream'
+        objs[5] = b'<< /Type /Font /Subtype /Type1 /BaseFont /FICTIONAL+CMR10 /Encoding << /Type /Encoding /Differences [ 11 /ff /fi /fl /ffi /ffl 27 /endash 28 /quoteright ] >> >>'
+        out = b'%PDF-1.4\n'
+        for num in sorted(objs):
+            out += ('%d 0 obj\n' % num).encode('ascii') + objs[num] + b'\nendobj\n'
+        out += b'trailer\n<< /Root 1 0 R >>\n%%EOF\n'
+        with tempfile.TemporaryDirectory() as td:
+            pdf = Path(td) / 'lig.pdf'
+            pdf.write_bytes(out)
+            info = extract_material(pdf)
+            text = info['text']
+            self.assertIn('efficient', text)
+            self.assertIn('significant', text)
+            self.assertIn('0.05 \u2013 5 mg/L', text)
+            self.assertIn('it\u2019s reliable', text)
+            self.assertNotIn('\x0b', text)
+            self.assertNotIn('\x0c', text)
+
+    def test_pdf_object_stream_page_and_font(self):
+        from rt_extract import extract_material
+        content = (b'BT /F1 12 Tf 72 720 Td (Lead detection in drinking water is signi) Tj <0c> Tj '
+                   b'(cant and e) Tj <0b> Tj (icient across 0.05 to 5 mg/L [1].) Tj ET')
+        inner_page = b'<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>'
+        inner_font = b'<< /Type /Font /Subtype /Type1 /Encoding << /Type /Encoding /Differences [ 11 /ff /fi ] >> >>'
+        header = ('3 0 5 %d ' % (len(inner_page) + 1)).encode('ascii')
+        body = header + inner_page + b' ' + inner_font
+        objs = {}
+        objs[1] = b'<< /Type /Catalog /Pages 2 0 R >>'
+        objs[2] = b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>'
+        comp4 = zlib.compress(content)
+        objs[4] = ('<< /Length %d /Filter /FlateDecode >>stream\n' % len(comp4)).encode('ascii') + comp4 + b'\nendstream'
+        comp6 = zlib.compress(body)
+        objs[6] = ('<< /Type /ObjStm /N 2 /First %d /Length %d /Filter /FlateDecode >>stream\n' % (len(header), len(comp6))).encode('ascii') + comp6 + b'\nendstream'
+        out = b'%PDF-1.5\n'
+        for num in sorted(objs):
+            out += ('%d 0 obj\n' % num).encode('ascii') + objs[num] + b'\nendobj\n'
+        out += b'trailer\n<< /Root 1 0 R >>\n%%EOF\n'
+        with tempfile.TemporaryDirectory() as td:
+            pdf = Path(td) / 'objstm.pdf'
+            pdf.write_bytes(out)
+            info = extract_material(pdf)
+            self.assertEqual(info['pages'], 1)
+            self.assertIn('=== PAGE 1 ===', info['text'])
+            self.assertIn('significant', info['text'])
+            self.assertIn('efficient', info['text'])
+            self.assertIn('5 mg/L', info['text'])
+
+
+class RefAndBasisTests(unittest.TestCase):
+    def test_chinese_ref_compounds_and_diagram_exception(self):
+        sp = R.extract_spans('\u793a\u610f\u56fe 2 \u4e0e\u610f\u56fe 3 \u7684\u8868\u8fbe\u5f0f 4 \u53ca\u65f6\u95f4\u8868 5 \u8bf4\u660e\u95ee\u9898\uff0c\u89c1\u56fe 6\u3001\u5f0f (7) \u548c\u516c\u5f0f 8\u3002')
+        self.assertEqual(dict(sp['refs']), {'fig:2': 1, 'eq:4': 1, 'fig:6': 1, 'eq:7': 1, 'eq:8': 1})
+        sp2 = R.extract_spans('\u8bd5\u56fe 9 \u4e0e\u5730\u56fe 10 \u5747\u975e\u6307\u4ee3\u3002')
+        self.assertEqual(dict(sp2['refs']), {})
+
+    def test_paragraph_basis_and_glossary_metadata(self):
+        src, draft, gl, case, _ = sample_bundle()
+        rep = R.audit(src, draft, gl, case['case_id'])
+        self.assertEqual(rep, R.audit(src, draft, gl, case['case_id']))
+        for p in rep['paragraphs']:
+            self.assertIsInstance(p.get('basis'), str)
+            self.assertTrue(p['basis'])
+        untr = [p for p in rep['paragraphs'] if not p['draft_id']]
+        self.assertTrue(untr)
+        self.assertIn('no aligned draft block', untr[0]['basis'])
+        aligned = [p for p in rep['paragraphs'] if p['draft_id']]
+        self.assertTrue(any('locked terms' in p['basis'] for p in aligned))
+        self.assertTrue(any('alignment with' in p['basis'] for p in aligned))
+        self.assertTrue(any('protected spans' in p['basis'] for p in aligned))
+        res = R.build_result(case, rep)
+        for p in res['translation']['paragraphs']:
+            self.assertTrue(p.get('basis'))
+        terms = res['translation']['glossary']
+        self.assertTrue(terms)
+        for t in terms:
+            self.assertIn('aliases', t)
+            self.assertIn('forbidden', t)
+            self.assertIn('note', t)
+        self.assertTrue(R.verify(rep, src, draft, gl)['ok'])
+        self.assertTrue(R.selfcheck_result(res, case)['ok'])
+        md = C.render_bilingual(rep)
+        self.assertIn('- Basis: ', md)
+        tsv = C.render_bilingual_tsv(rep)
+        self.assertEqual(len(tsv.splitlines()[0].split('\t')), 10)
+
+
 if __name__ == '__main__':
     unittest.main()

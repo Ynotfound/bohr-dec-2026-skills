@@ -12,7 +12,7 @@ from collections import Counter
 from pathlib import Path
 
 SCHEMA = 'reading-translate.report/1'
-TOOL_VERSION = '1.2.0'
+TOOL_VERSION = '1.3.0'
 MAX_PARAGRAPHS = 4000
 
 
@@ -404,11 +404,14 @@ MATH_RE = re.compile(r'\$\$[^$]+\$\$|\$[^$]+\$|\\\([^)]{1,200}\\\)|\\\[[^\]]{1,2
 CITE_BRACKET_RE = re.compile(r'[\[［]\s*\d+(?:\s*[-–—,，]\s*\d+)*\s*[\]］]')
 CITE_ETAL_RE = re.compile(r'\b([A-Z][A-Za-z-]+)\s*(?:et\s+al\.?|等人?)\s*[（(]?\s*(\d{4})\s*[）)]?|\b([A-Z][A-Za-z-]+)\s*[（(]\s*(\d{4})\s*[）)]')
 NUM_REF = r'\(?\s*(\d+(?:\.\d+)?[A-Za-z]?)\s*\)?'
+TABLE_STOP = ''.join('(?<!%s)' % c for c in '代列发外仪报表课电水间程')
+EQ_STOP = ''.join('(?<!%s)' % c for c in '方模正形仪试格样')
+FIG_STOP = ''.join('(?<!%s)' % c for c in '意试地')
 REF_RE = re.compile(
     r'\b(Figs?|Figures?|Tables?|Tabs?|Eqs?|Equations?|Sections?|Secs?|Appendices|Appendix)\b\.?\s*' + NUM_REF +
-    r'|(?<![代列发外仪报表课电水间程])表\s*' + NUM_REF +
-    r'|(?<![方模正形仪试格样])式\s*' + NUM_REF +
-    r'|(?<![意试地])图\s*' + NUM_REF +
+    r'|' + TABLE_STOP + r'表\s*' + NUM_REF +
+    r'|' + EQ_STOP + r'式\s*' + NUM_REF +
+    r'|(?:(?<=示意)|' + FIG_STOP + r')图\s*' + NUM_REF +
     r'|方程\s*' + NUM_REF +
     r'|公式\s*' + NUM_REF +
     r'|附录\s*' + NUM_REF +
@@ -832,6 +835,46 @@ def align_blocks(src_paras, draft_blocks, entries):
     return records
 
 
+def paragraph_basis(row):
+    """Deterministic one-line translation basis for a result paragraph row."""
+    if not row.get('draft_id'):
+        return 'no aligned draft block: target left empty and no content fabricated; listed in uncertainty.human_review'
+    method = row.get('alignment', '')
+    shared = row.get('shared_anchors', 0)
+    parts = ['%s alignment with %d shared anchor%s (confidence %s)' % (method, shared, '' if shared == 1 else 's', row.get('confidence'))]
+    terms = row.get('terms') or []
+    if terms:
+        used = ['%s -> %s' % (t.get('source'), t.get('target')) for t in terms if t.get('ok')]
+        missing = ['%s -> %s' % (t.get('source'), t.get('target')) for t in terms if not t.get('ok')]
+        parts.append('locked terms %d/%d rendered' % (len(used), len(terms)))
+        if used:
+            parts.append('applied ' + '; '.join(used))
+        if missing:
+            parts.append('missing ' + '; '.join(missing))
+    spans = row.get('spans') or {}
+    tot_s = 0
+    tot_p = 0
+    cats = []
+    for key in sorted(spans):
+        val = spans[key]
+        if not isinstance(val, dict):
+            continue
+        s_total = val.get('source_total', 0) or 0
+        s_keep = val.get('preserved', 0) or 0
+        tot_s += s_total
+        tot_p += s_keep
+        if s_total:
+            cats.append('%s %d/%d' % (key, s_keep, s_total))
+    if tot_s:
+        parts.append('protected spans %d/%d preserved (%s)' % (tot_p, tot_s, ', '.join(cats)))
+    codes = row.get('issues') or []
+    if codes:
+        parts.append('issue codes: ' + ', '.join(str(c) for c in codes))
+    else:
+        parts.append('no rule violations detected')
+    return '; '.join(parts)
+
+
 def audit(source_text, draft_text, glossary_obj, case_id=None):
     src_doc = segment(source_text)
     entries, gerrs = parse_glossary(glossary_obj)
@@ -878,7 +921,9 @@ def audit(source_text, draft_text, glossary_obj, case_id=None):
             issues.append(_issue(p['id'], 'UNTRANSLATED', 'error', 'alignment', 'source paragraph has no aligned draft block (dropped or merged in translation)', _snippet(p['text'], ''), ''))
             for idx in src_term_hits[p['id']]:
                 term_untranslated.setdefault(entries[idx - 1]['source'], []).append(p['id'])
-            paragraphs.append({'id': p['id'], 'kind': p['kind'], 'section': p['section'], 'page': p['page'], 'draft_id': None, 'alignment': 'unmatched', 'shared_anchors': 0, 'confidence': 0.0, 'source': p['text'], 'target': '', 'spans': {}, 'terms': [], 'issues': ['UNTRANSLATED']})
+            row = {'id': p['id'], 'kind': p['kind'], 'section': p['section'], 'page': p['page'], 'draft_id': None, 'alignment': 'unmatched', 'shared_anchors': 0, 'confidence': 0.0, 'source': p['text'], 'target': '', 'spans': {}, 'terms': [], 'issues': ['UNTRANSLATED']}
+            row['basis'] = paragraph_basis(row)
+            paragraphs.append(row)
             continue
         if si is None and dj is not None:
             b = draft_blocks[dj]
@@ -907,7 +952,9 @@ def audit(source_text, draft_text, glossary_obj, case_id=None):
             total_src += val['source_total']
             total_pres += val['preserved']
         conf = round(min(0.99, 0.5 + 0.1 * rec['shared']), 2) if rec['method'] == 'anchors' else 0.4
-        paragraphs.append({'id': p['id'], 'kind': p['kind'], 'section': p['section'], 'page': p['page'], 'draft_id': b['id'], 'alignment': rec['method'], 'shared_anchors': rec['shared'], 'confidence': conf, 'source': p['text'], 'target': b['text'], 'spans': spans, 'terms': term_rows, 'issues': sorted(x['code'] for x in p_issues)})
+        row = {'id': p['id'], 'kind': p['kind'], 'section': p['section'], 'page': p['page'], 'draft_id': b['id'], 'alignment': rec['method'], 'shared_anchors': rec['shared'], 'confidence': conf, 'source': p['text'], 'target': b['text'], 'spans': spans, 'terms': term_rows, 'issues': sorted(x['code'] for x in p_issues)}
+        row['basis'] = paragraph_basis(row)
+        paragraphs.append(row)
     sev_rank = {'error': 0, 'warn': 1, 'info': 2}
     issues.sort(key=lambda x: (x['paragraph'], sev_rank[x['severity']], x['code'], x['detail']))
     for k, it in enumerate(issues, 1):
@@ -930,7 +977,7 @@ def audit(source_text, draft_text, glossary_obj, case_id=None):
                 if v in b['text']:
                     forbidden_hits.append({'variant': v, 'draft': b['id']})
         occ = sum(len(src_term_hits[pid].get(e['index'], [])) for pid in src_term_hits)
-        term_stats.append({'source': e['source'], 'target': e['target'], 'occurrences_in_source': occ, 'aligned_paragraphs': [x for x, _ in rows], 'rendered_ok': [x for x, o in rows if o], 'missing': [x for x, o in rows if not o], 'forbidden_hits': forbidden_hits, 'untranslated_paragraphs': term_untranslated.get(e['source'], [])})
+        term_stats.append({'source': e['source'], 'target': e['target'], 'aliases': e['aliases'], 'forbidden': e['forbidden'], 'note': e['note'], 'occurrences_in_source': occ, 'aligned_paragraphs': [x for x, _ in rows], 'rendered_ok': [x for x, o in rows if o], 'missing': [x for x, o in rows if not o], 'forbidden_hits': forbidden_hits, 'untranslated_paragraphs': term_untranslated.get(e['source'], [])})
     errors = sev.get('error', 0)
     warns = sev.get('warn', 0)
     infos = sev.get('info', 0)
@@ -1151,7 +1198,7 @@ def build_result(case_obj, report, extra=None):
     out['status'] = report['status']
     out['status_reason'] = report['status_reason']
     out['translation'] = {
-        'paragraphs': [{'id': p['id'], 'kind': p['kind'], 'section': p['section'], 'page': p['page'], 'draft_id': p['draft_id'], 'alignment': p['alignment'], 'confidence': p['confidence'], 'source': p['source'], 'target': p['target'], 'spans': p.get('spans', {}), 'terms': p.get('terms', []), 'issues': p['issues']} for p in report['paragraphs']],
+        'paragraphs': [{'id': p['id'], 'kind': p['kind'], 'section': p['section'], 'page': p['page'], 'draft_id': p['draft_id'], 'alignment': p['alignment'], 'confidence': p['confidence'], 'source': p['source'], 'target': p['target'], 'spans': p.get('spans', {}), 'terms': p.get('terms', []), 'issues': p['issues'], 'basis': p.get('basis') or paragraph_basis(p)} for p in report['paragraphs']],
         'glossary': report['glossary']['terms'],
         'untranslated': report['alignment']['untranslated'],
         'extra_draft': report['alignment']['extra_draft'],

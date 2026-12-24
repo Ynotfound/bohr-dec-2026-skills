@@ -64,14 +64,17 @@ def path_str(path):
     return out or "$"
 
 
-def walk(obj, path=()):
-    yield path, obj
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            yield from walk(v, path + (str(k),))
-    elif isinstance(obj, list):
-        for i, v in enumerate(obj):
-            yield from walk(v, path + (str(i),))
+def walk(obj, path=(), max_depth=64):
+    stack = [(path, obj, 0)]
+    while stack:
+        p, cur, depth = stack.pop()
+        yield p, cur
+        if depth >= max_depth:
+            continue
+        if isinstance(cur, dict):
+            stack.extend((p + (str(k),), v, depth + 1) for k, v in reversed(list(cur.items())))
+        elif isinstance(cur, list):
+            stack.extend((p + (str(i),), v, depth + 1) for i, v in reversed(list(enumerate(cur))))
 
 
 def as_text(v):
@@ -90,6 +93,25 @@ def as_text(v):
             if t:
                 parts.append(str(k) + ": " + t)
         return "; ".join(parts)
+    return str(v)
+
+
+TEXT_LIMIT = 4000
+PLAN_TEXT_LIMIT = 120000
+
+
+def cap_text(v, limit=TEXT_LIMIT):
+    s = as_text(v)
+    if len(s) <= limit:
+        return s, False
+    return s[:limit] + " …[truncated]", True
+
+
+def _brief(v):
+    if isinstance(v, Fraction):
+        return str(v)
+    if isinstance(v, list):
+        return [str(x) for x in v]
     return str(v)
 
 
@@ -449,6 +471,8 @@ def extract_sources(obj, base_dir=None):
                 return None
             sid = sp("id", "source_id", "ref", "code", "key")
             quote = as_text(sp("quote", "text", "excerpt", "content", "summary", "passage"))
+            file_ref = sp("file", "path", "source_path")
+            file_ref = str(file_ref).strip() if file_ref is not None and str(file_ref).strip() else None
             loc_parts = []
             for k in ("locator", "location", "file", "path", "source_path", "url", "page", "pages", "lines", "section", "doi"):
                 v = sp(k)
@@ -456,20 +480,24 @@ def extract_sources(obj, base_dir=None):
                     loc_parts.append(str(v).strip() if not loc_parts else "%s=%s" % (k, v))
             loc = " | ".join(loc_parts)
             file_read = False
-            if not quote:
-                fp = sp("file", "path", "source_path")
-                if fp:
-                    txt = None
-                    if base_dir is not None:
-                        txt = load_text(Path(base_dir) / str(fp))
-                    if txt is None:
-                        txt = load_text(str(fp))
-                    if txt:
-                        quote = txt
-                        file_read = True
+            file_missing = False
+            if not quote and file_ref:
+                txt = None
+                if base_dir is not None:
+                    txt = load_text(Path(base_dir) / str(file_ref))
+                if txt is None:
+                    txt = load_text(str(file_ref))
+                if txt:
+                    quote = txt
+                    file_read = True
+                else:
+                    file_missing = True
+            quote, quote_truncated = cap_text(quote)
             rec = {"id": str(sid) if sid is not None else "S%d" % (len(found) + 1),
                    "title": as_text(sp("title", "name", "label")),
                    "locator": loc, "quote": quote, "file_read": file_read,
+                   "file_ref": file_ref, "file_missing": file_missing,
+                   "quote_truncated": quote_truncated,
                    "kind": as_text(sp("kind", "type")), "path": path_str(p)}
             key = (rec["id"], rec["locator"], rec["quote"][:120])
             if key not in seen:
@@ -643,8 +671,16 @@ def extract_resources(obj, skip_prefixes=()):
         if key in by_key:
             tgt = by_key[key]
             for k, v in norm.items():
+                if k == "locator":
+                    continue
                 if tgt.get(k) in (None, "", []) and v not in (None, "", []):
                     tgt[k] = v
+                elif (k in ("price", "stock", "status", "available_hours", "booked_hours", "lead_time_days", "range")
+                      and v not in (None, "", []) and tgt.get(k) not in (None, "", []) and tgt.get(k) != v):
+                    desc = "%s: %s vs %s" % (k, _brief(tgt.get(k)), _brief(v))
+                    tgt.setdefault("merge_conflicts", [])
+                    if desc not in tgt["merge_conflicts"]:
+                        tgt["merge_conflicts"].append(desc)
             continue
         by_key[key] = norm
         resources.append(norm)
@@ -952,11 +988,13 @@ def _claim_num(v):
 def normalize_plan(item, path, index):
     pstr = path_str(path)
     if isinstance(item, str):
+        raw_text, text_truncated = cap_text(item, PLAN_TEXT_LIMIT)
         return {"schema": "fr.plan.v1", "plan_id": "plan-%d" % (index + 1), "version": None, "title": None,
-                "path": pstr, "hypothesis": [item.strip()] if item.strip() else [], "variables": [],
+                "path": pstr, "hypothesis": [item.strip()[:1000]] if item.strip() else [], "variables": [],
                 "controls": [], "equipment": [], "materials": [], "steps": [], "parameters": [],
                 "risks": [], "sample_size": None, "claims": {}, "order_day": None, "start_day": None,
-                "start_date": None, "notes": item, "text": item, "unstructured_text": True,
+                "start_date": None, "notes": cap_text(item, TEXT_LIMIT)[0], "text": raw_text,
+                "text_truncated": text_truncated, "conflicts": [], "unstructured_text": True,
                 "parse_assumptions": [], "_sort_version": (1, index), "_order_index": index}
     if not isinstance(item, dict):
         return None
@@ -979,13 +1017,23 @@ def normalize_plan(item, path, index):
     params = _norm_parameters(g("parameters", "params"))
     sample_size = parse_fraction(g("sample_size", "n_samples", "total_samples", "sample_count", "samples", "n"))
     clean = []
+    ns_seen = []
+    if sample_size is not None:
+        ns_seen.append(("sample_size", sample_size))
     for p in params:
-        if norm_key(p["name"]) in ("sample_size", "n_samples", "total_samples") and p["value"] is not None:
-            if sample_size is None:
-                sample_size = p["value"]
+        if norm_key(p["name"]) in ("sample_size", "n_samples", "total_samples"):
+            if p["value"] is not None:
+                ns_seen.append((p["name"], p["value"]))
+                if sample_size is None:
+                    sample_size = p["value"]
             continue
         clean.append(p)
     params = clean
+    conflicts = []
+    ns_values = sorted({v for _, v in ns_seen})
+    if len(ns_values) > 1:
+        conflicts.append({"kind": "sample_size", "values": [str(v) for v in ns_values],
+                          "locations": [str(n) for n, _ in ns_seen]})
     claims_raw = g("claims", "estimates")
     clk = nlookup(claims_raw) if isinstance(claims_raw, dict) else {}
     c_cost = g("estimated_cost", "total_cost", "cost_estimate", "claimed_cost", "budget_estimate")
@@ -1007,6 +1055,7 @@ def normalize_plan(item, path, index):
     sdate = str(sdate).strip() if isinstance(sdate, str) and re.match(r"^\d{4}-\d{2}-\d{2}", sdate.strip()) else None
     vfr = parse_fraction(version)
     sort_v = (0, vfr) if vfr is not None else (1, index)
+    plan_text, text_truncated = cap_text(item, PLAN_TEXT_LIMIT)
     return {
         "schema": "fr.plan.v1",
         "plan_id": str(plan_id) if plan_id not in (None, "") else "plan-%d" % (index + 1),
@@ -1026,8 +1075,8 @@ def normalize_plan(item, path, index):
         "order_day": parse_fraction(g("order_day", "planned_order_day")),
         "start_day": parse_fraction(g("planned_start_day", "start_day", "day_offset")),
         "start_date": sdate,
-        "notes": as_text(g("notes", "note", "description", "rationale", "assumptions")),
-        "text": as_text(item),
+        "notes": cap_text(g("notes", "note", "description", "rationale", "assumptions"), TEXT_LIMIT)[0],
+        "text": plan_text, "text_truncated": text_truncated, "conflicts": conflicts,
         "unstructured_text": False,
         "parse_assumptions": [],
         "_sort_version": sort_v, "_order_index": index,
@@ -1169,6 +1218,29 @@ def load_case(path):
         warnings.append("no resource or price contract located")
     if not approvals:
         warnings.append("no approval records located")
+    source_gaps = [{"id": s.get("id"), "locator": s.get("locator"), "file_ref": s.get("file_ref")}
+                   for s in sources if s.get("file_missing")]
+    if source_gaps:
+        warnings.append("referenced source files missing or unreadable: %s" % ", ".join(str(g.get("id")) for g in source_gaps))
+    truncated_src = [str(s.get("id")) for s in sources if s.get("quote_truncated")]
+    if truncated_src:
+        warnings.append("long source quote truncated to %d chars: %s" % (TEXT_LIMIT, ", ".join(truncated_src)))
+    truncated_plans = [str(p.get("plan_id")) for p in plans if p.get("text_truncated")]
+    if truncated_plans:
+        warnings.append("long plan text truncated to %d chars: %s" % (PLAN_TEXT_LIMIT, ", ".join(truncated_plans)))
+    contract_conflicts = []
+    for res in contract.get("resources") or []:
+        for desc in res.get("merge_conflicts") or []:
+            contract_conflicts.append("%s: %s" % (res.get("id"), desc))
+    if contract_conflicts:
+        warnings.append("resource contract duplicate entries conflict: %s" % "; ".join(contract_conflicts))
+    try:
+        input_bytes = Path(path).stat().st_size
+    except Exception:
+        input_bytes = None
+    if input_bytes is not None and input_bytes > 2000000:
+        warnings.append("large input JSON (%.1f MB); parsed structurally, source quotes capped at %d chars" % (
+            input_bytes / 1000000.0, TEXT_LIMIT))
     for plan in plans:
         if plan.get("start_date") and contract.get("start_date"):
             sd = parse_iso_days(contract["start_date"], plan["start_date"])
@@ -1193,6 +1265,9 @@ def load_case(path):
         "output_contract": {"fields": oc_fields, "locator": oc_loc},
         "warnings": warnings,
         "assumptions": assumptions,
+        "source_gaps": source_gaps,
+        "contract_conflicts": contract_conflicts,
+        "input_bytes": input_bytes,
         "raw_top_keys": [str(k) for k in raw.keys()],
     }
     return case, None

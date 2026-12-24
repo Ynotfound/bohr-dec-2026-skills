@@ -1,0 +1,432 @@
+{
+ "case_id": "template-example-001",
+ "scenario_note": "输入模板（自造合成样例，不代表官方评分或真实报价/审批）。使用时请替换为实际案例的来源、契约、参数域与候选方案。",
+ "title": "输入模板：虚构的酶抑制剂 IC50 检测实验",
+ "objective": "在预算与截止期内比较候选抑制剂对酶活的影响，并核对两个版本方案的可行性。",
+ "sources": [
+  {
+   "id": "S1",
+   "title": "合成来源：酶动力学标准操作说明",
+   "locator": "synthetic:template/S1",
+   "quote": "虚构说明：反应体系 200 uL，37 degC 孵育后于 450 nm 读取吸光度。"
+  },
+  {
+   "id": "S2",
+   "title": "合成来源：设备与材料清单说明",
+   "locator": "synthetic:template/S2",
+   "quote": "虚构说明：酶标仪按小时计费；底物与抑制剂需 4 degC 避光保存。"
+  }
+ ],
+ "resource_contract": {
+  "currency": "USD",
+  "budget_cap": 400,
+  "time_cap_hours": 16,
+  "deadline_days": 12,
+  "min_samples": 3,
+  "sample_availability": 24,
+  "order_day": 0,
+  "hours_per_day": 8,
+  "note": "虚构组织方资源契约：价格、机时与库存均为规划用合成数值。",
+  "resources": [
+   {
+    "id": "eq-reader",
+    "name": "酶标仪",
+    "kind": "equipment",
+    "model": "M-100",
+    "range": "400-700 nm",
+    "price": 6,
+    "price_unit": "per_hour",
+    "status": "available",
+    "available_hours": 10,
+    "booked_hours": 2
+   },
+   {
+    "id": "mat-substrate",
+    "name": "底物溶液",
+    "kind": "material",
+    "price": 1,
+    "stock": 100,
+    "status": "available",
+    "storage_condition": "4 degC 避光保存"
+   },
+   {
+    "id": "mat-inhibitor",
+    "name": "候选抑制剂",
+    "kind": "material",
+    "price": 2,
+    "stock": 60,
+    "status": "available",
+    "hazard": "虚构危险化学品：需在通风橱内操作并办理化学品使用审批",
+    "storage_condition": "4 degC 避光保存"
+   },
+   {
+    "id": "mat-buffer",
+    "name": "缓冲液",
+    "kind": "material",
+    "price": 0.5,
+    "stock": 200,
+    "status": "available"
+   },
+   {
+    "id": "mat-plate",
+    "name": "96 孔板",
+    "kind": "material",
+    "price": 4,
+    "stock": 8,
+    "status": "available"
+   },
+   {
+    "id": "mat-standard",
+    "name": "参比抑制剂标准品",
+    "kind": "material",
+    "price": 3,
+    "stock": 5,
+    "status": "available",
+    "control_role": "positive",
+    "control_purpose": "验证酶活体系与 IC50 拟合可靠性"
+   }
+  ]
+ },
+ "parameter_domains": {
+  "incubation_temp_c": [
+   25,
+   30,
+   37
+  ],
+  "ph": [
+   6.5,
+   7.0,
+   7.4
+  ],
+  "substrate_uM": [
+   10,
+   50,
+   100
+  ],
+  "sample_size": [
+   3,
+   6,
+   12,
+   24
+  ]
+ },
+ "approvals": [
+  {
+   "id": "AP-CHEM",
+   "type": "chemical_safety",
+   "name": "危险化学品使用审批",
+   "status": "pending",
+   "lead_days": 4,
+   "required_for": [
+    "chemical_safety"
+   ],
+   "documents": [
+    "危险化学品清单"
+   ],
+   "note": "虚构审批：待提交，审查周期 4 天"
+  }
+ ],
+ "output_contract": {
+  "case_id": "案例编号",
+  "status": "整体状态",
+  "selected_version": "推荐版本",
+  "plan_reviews": "逐版本审查",
+  "version_comparison": "版本差异",
+  "conditions": "条件项",
+  "limitations": "限制"
+ },
+ "candidate_plans": [
+  {
+   "plan_id": "v1-range",
+   "version": 1,
+   "title": "版本 1：沿用文献高底物浓度",
+   "hypothesis": [
+    "候选抑制剂处理组的相对酶活显著低于溶剂对照组。"
+   ],
+   "variables": [
+    {
+     "name": "抑制剂浓度",
+     "role": "independent",
+     "unit": "uM",
+     "method": "按设定浓度稀释候选抑制剂",
+     "range": "0-100 uM"
+    },
+    {
+     "name": "相对酶活",
+     "role": "dependent",
+     "unit": "%",
+     "method": "酶标仪 450 nm 吸光度换算",
+     "range": "0-100 %"
+    },
+    {
+     "name": "孵育温度",
+     "role": "confounder",
+     "unit": "degC",
+     "method": "恒温孵育并记录",
+     "range": "25-37 degC"
+    }
+   ],
+   "controls": [
+    {
+     "name": "溶剂空白对照",
+     "type": "negative",
+     "purpose": "扣除缓冲液与底物本底",
+     "material": "mat-buffer"
+    },
+    {
+     "name": "参比抑制剂阳性对照",
+     "type": "positive",
+     "purpose": "验证酶活体系与拟合可靠性",
+     "material": "mat-standard"
+    }
+   ],
+   "equipment": [
+    {
+     "id": "eq-reader",
+     "name": "酶标仪",
+     "model": "M-100",
+     "range": "400-700 nm"
+    }
+   ],
+   "materials": [
+    {
+     "resource_id": "mat-substrate",
+     "qty_per_sample": 1
+    },
+    {
+     "resource_id": "mat-inhibitor",
+     "qty_per_sample": 1
+    },
+    {
+     "resource_id": "mat-buffer",
+     "qty_per_sample": 1
+    },
+    {
+     "resource_id": "mat-plate",
+     "fixed_qty": 1
+    },
+    {
+     "resource_id": "mat-standard",
+     "fixed_qty": 1
+    }
+   ],
+   "steps": [
+    {
+     "id": "S1",
+     "name": "配制反应体系",
+     "duration_min": 30,
+     "per_sample_min": 1
+    },
+    {
+     "id": "S2",
+     "name": "加样与恒温孵育",
+     "duration_min": 20,
+     "per_sample_min": 2
+    },
+    {
+     "id": "S3",
+     "name": "酶标仪读数",
+     "duration_min": 10,
+     "per_sample_min": 1,
+     "equipment": [
+      "eq-reader"
+     ]
+    }
+   ],
+   "parameters": [
+    {
+     "name": "incubation_temp_c",
+     "value": 37,
+     "unit": "degC",
+     "basis": "S1 标准操作温度"
+    },
+    {
+     "name": "ph",
+     "value": 7.4,
+     "unit": "pH",
+     "basis": "S1 生理缓冲条件"
+    },
+    {
+     "name": "substrate_uM",
+     "value": 250,
+     "unit": "uM",
+     "basis": "S1 底物浓度"
+    }
+   ],
+   "risks": [
+    {
+     "mode": "底物污染或空白异常导致质控失败",
+     "criterion": "空白孔吸光度超过 0.1",
+     "action": "更换底物重新配制并复测",
+     "stop_loss": "连续两次空白超标则停机排查"
+    },
+    {
+     "mode": "酶标仪故障或预约冲突导致检测延误",
+     "criterion": "仪器自检失败或无法按预约上机",
+     "action": "改用备用酶标仪并顺延测量",
+     "stop_loss": "延期超过 2 天则暂停并上报"
+    },
+    {
+     "mode": "试剂批次差异导致标准品校准偏差",
+     "criterion": "新批次校准偏差超过 10%",
+     "action": "重新标定并记录批号",
+     "stop_loss": "偏差超过 20% 则停用该批次"
+    },
+    {
+     "mode": "样本损失导致有效复孔不足",
+     "criterion": "有效复孔少于 3 个",
+     "action": "补充配制反应体系",
+     "stop_loss": "补充两次仍不足则终止"
+    }
+   ],
+   "sample_size": 24,
+   "notes": "底物与抑制剂 4 degC 避光保存；在通风橱内操作并佩戴手套与护目镜；步骤按标准流程执行。"
+  },
+  {
+   "plan_id": "v2-validated",
+   "version": 2,
+   "title": "版本 2：底物浓度回到已验证域",
+   "hypothesis": [
+    "候选抑制剂处理组的相对酶活显著低于溶剂对照组。"
+   ],
+   "variables": [
+    {
+     "name": "抑制剂浓度",
+     "role": "independent",
+     "unit": "uM",
+     "method": "按设定浓度稀释候选抑制剂",
+     "range": "0-100 uM"
+    },
+    {
+     "name": "相对酶活",
+     "role": "dependent",
+     "unit": "%",
+     "method": "酶标仪 450 nm 吸光度换算",
+     "range": "0-100 %"
+    },
+    {
+     "name": "孵育温度",
+     "role": "confounder",
+     "unit": "degC",
+     "method": "恒温孵育并记录",
+     "range": "25-37 degC"
+    }
+   ],
+   "controls": [
+    {
+     "name": "溶剂空白对照",
+     "type": "negative",
+     "purpose": "扣除缓冲液与底物本底",
+     "material": "mat-buffer"
+    },
+    {
+     "name": "参比抑制剂阳性对照",
+     "type": "positive",
+     "purpose": "验证酶活体系与拟合可靠性",
+     "material": "mat-standard"
+    }
+   ],
+   "equipment": [
+    {
+     "id": "eq-reader",
+     "name": "酶标仪",
+     "model": "M-100",
+     "range": "400-700 nm"
+    }
+   ],
+   "materials": [
+    {
+     "resource_id": "mat-substrate",
+     "qty_per_sample": 1
+    },
+    {
+     "resource_id": "mat-inhibitor",
+     "qty_per_sample": 1
+    },
+    {
+     "resource_id": "mat-buffer",
+     "qty_per_sample": 1
+    },
+    {
+     "resource_id": "mat-plate",
+     "fixed_qty": 1
+    },
+    {
+     "resource_id": "mat-standard",
+     "fixed_qty": 1
+    }
+   ],
+   "steps": [
+    {
+     "id": "S1",
+     "name": "配制反应体系",
+     "duration_min": 30,
+     "per_sample_min": 1
+    },
+    {
+     "id": "S2",
+     "name": "加样与恒温孵育",
+     "duration_min": 20,
+     "per_sample_min": 2
+    },
+    {
+     "id": "S3",
+     "name": "酶标仪读数",
+     "duration_min": 10,
+     "per_sample_min": 1,
+     "equipment": [
+      "eq-reader"
+     ]
+    }
+   ],
+   "parameters": [
+    {
+     "name": "incubation_temp_c",
+     "value": 37,
+     "unit": "degC",
+     "basis": "S1 标准操作温度"
+    },
+    {
+     "name": "ph",
+     "value": 7.4,
+     "unit": "pH",
+     "basis": "S1 生理缓冲条件"
+    },
+    {
+     "name": "substrate_uM",
+     "value": 50,
+     "unit": "uM",
+     "basis": "S1 底物浓度"
+    }
+   ],
+   "risks": [
+    {
+     "mode": "底物污染或空白异常导致质控失败",
+     "criterion": "空白孔吸光度超过 0.1",
+     "action": "更换底物重新配制并复测",
+     "stop_loss": "连续两次空白超标则停机排查"
+    },
+    {
+     "mode": "酶标仪故障或预约冲突导致检测延误",
+     "criterion": "仪器自检失败或无法按预约上机",
+     "action": "改用备用酶标仪并顺延测量",
+     "stop_loss": "延期超过 2 天则暂停并上报"
+    },
+    {
+     "mode": "试剂批次差异导致标准品校准偏差",
+     "criterion": "新批次校准偏差超过 10%",
+     "action": "重新标定并记录批号",
+     "stop_loss": "偏差超过 20% 则停用该批次"
+    },
+    {
+     "mode": "样本损失导致有效复孔不足",
+     "criterion": "有效复孔少于 3 个",
+     "action": "补充配制反应体系",
+     "stop_loss": "补充两次仍不足则终止"
+    }
+   ],
+   "sample_size": 12,
+   "notes": "底物与抑制剂 4 degC 避光保存；在通风橱内操作并佩戴手套与护目镜；步骤按标准流程执行。"
+  }
+ ]
+}

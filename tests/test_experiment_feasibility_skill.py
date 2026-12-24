@@ -90,7 +90,8 @@ class TestSkillPackage(unittest.TestCase):
         self.assertTrue(any("\u4e00" <= ch <= "\u9fff" for ch in head))
         for rel in ("references/schema.md", "references/rules.md", "scripts/feas_parse.py",
                     "scripts/feas_checks.py", "scripts/review.py", "assets/demo_case.json",
-                    "assets/demo_truth.json", "GITHUB_URL.txt", "LICENSE.txt", "agents/openai.yaml"):
+                    "assets/demo_truth.json", "assets/case_template.json", "assets/example_output.json",
+                    "GITHUB_URL.txt", "LICENSE.txt", "agents/openai.yaml"):
             self.assertTrue((ROOT / rel).is_file(), rel)
         lines = (ROOT / "GITHUB_URL.txt").read_text(encoding="utf-8").strip().splitlines()
         self.assertEqual(lines, ["https://github.com/Ynotfound/bohr-dec-2026-skills/tree/main/skills/experiment-feasibility", "SKILL.md"])
@@ -113,6 +114,33 @@ class TestSkillPackage(unittest.TestCase):
         self.assertEqual(TRUTH["expected_selected"], "v2-conditional")
         self.assertEqual(TRUTH["required_findings"]["v2-conditional"], ["A0", "K3:R2", "P5"])
         self.assertEqual(sum(len(v) for v in TRUTH["required_findings"].values()), 30)
+
+    def test_template_and_example_assets_marked(self):
+        raw = json.loads((ASSETS / "case_template.json").read_text(encoding="utf-8"))
+        self.assertIn("输入模板", raw["scenario_note"])
+        self.assertIn("不代表官方评分", raw["scenario_note"])
+        case, err = fp.load_case(str(ASSETS / "case_template.json"))
+        self.assertIsNone(err)
+        self.assertEqual(case["warnings"], [])
+        r = fc.review_case(case)
+        self.assertEqual(r["status"], "complete")
+        self.assertEqual(r["selected_version"], "v2-validated")
+        self.assertEqual(r["overall_verdict"], "conditionally_feasible")
+        self.assertEqual({x["plan_id"]: x["verdict"] for x in r["plan_reviews"]},
+                         {"v1-range": "infeasible", "v2-validated": "conditionally_feasible"})
+        self.assertEqual(fc.verify_result(r, case), [])
+        ex = json.loads((ASSETS / "example_output.json").read_text(encoding="utf-8"))
+        self.assertTrue(ex["example_only"])
+        self.assertIn("示例输出", ex["example_note"])
+        self.assertIn("不代表官方评分", ex["example_note"])
+        for key in ("case_id", "status", "overall_verdict", "selected_version", "plan_reviews",
+                    "version_comparison", "output_contract_fields_present", "limitations"):
+            self.assertIn(key, ex)
+        self.assertEqual(ex["case_id"], "demo-hydroponic-cd-001")
+        self.assertEqual(ex["overall_verdict"], "conditionally_feasible")
+        self.assertEqual([p["plan_id"] for p in ex["plan_reviews"]],
+                         ["v1-paper", "v2-conditional", "v3-newer-cheaper"])
+        self.assertTrue(all("verdict" in p and "arithmetic_excerpt" in p for p in ex["plan_reviews"]))
 
     def test_inspect_cli(self):
         cp = run_cli("inspect", str(ASSETS / "demo_case.json"))
@@ -454,6 +482,77 @@ class TestEngine(unittest.TestCase):
         blk = {x["key"] for x in rev["blockers"]}
         self.assertTrue({"P1:ph", "P1:chamber_temp_c", "P2:chamber_temp_c"} <= blk)
         self.assertIn("P5", keys_of(rev))
+        self.assertEqual(fc.verify_result(r, case), [])
+
+    def test_source_gaps_duplicate_contract_and_truncation(self):
+        raw = json.loads((ASSETS / "demo_case.json").read_text(encoding="utf-8"))
+        raw["sources"][0]["quote"] = "长引文" * 1600
+        raw["sources"].append({"id": "S9", "title": "缺失页", "file": "missing_pages_3_4.pdf", "pages": "3-4"})
+        dup = dict(raw["resource_contract"]["resources"][0])
+        dup["price"] = 999
+        raw["resource_contract"]["resources"].append(dup)
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "case.json"
+            p.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+            case, err = fp.load_case(str(p))
+            self.assertIsNone(err)
+            r = fc.review_case(case)
+        self.assertTrue(any("missing or unreadable" in w for w in case["warnings"]))
+        self.assertTrue(any("truncated" in w for w in case["warnings"]))
+        self.assertTrue(any("duplicate entries conflict" in w for w in case["warnings"]))
+        self.assertEqual([g["id"] for g in case["source_gaps"]], ["S9"])
+        self.assertEqual(case["contract_conflicts"], ["eq-icp: price: 40 vs 999"])
+        self.assertEqual(r["source_gaps"], case["source_gaps"])
+        self.assertEqual(r["status"], "partial")
+        self.assertTrue(any("S9" in u for u in r["uncertainty"]))
+        self.assertEqual([s["id"] for s in r["sources"] if s.get("quote_truncated")], ["S1"])
+        self.assertEqual(r["resource_contract"]["duplicate_conflicts"], ["eq-icp: price: 40 vs 999"])
+        self.assertEqual(fc.verify_result(r, case), [])
+
+    def test_conflicting_parameters_and_sample_size_x1(self):
+        raw = json.loads((ASSETS / "demo_case.json").read_text(encoding="utf-8"))
+        raw["candidate_plans"][0]["parameters"].append(
+            {"name": "sample_size", "value": 24, "unit": "plants", "basis": "子组抽样"})
+        raw["candidate_plans"][1]["parameters"].append(
+            {"name": "ph", "value": 6.5, "unit": "pH", "basis": "复测设定"})
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "case.json"
+            p.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+            case, err = fp.load_case(str(p))
+            self.assertIsNone(err)
+            r = fc.review_case(case)
+        b = by_id(r)
+        x1_v1 = [f for f in b["v1-paper"]["findings"] if f["code"] == "X1"]
+        self.assertEqual([f["key"] for f in x1_v1], ["X1:sample_size"])
+        self.assertEqual((x1_v1[0]["severity"], x1_v1[0]["decision"], x1_v1[0]["category"]),
+                         ("major", "fail", "time_cost"))
+        self.assertEqual(x1_v1[0]["target"], "sample_size")
+        self.assertIn("24", x1_v1[0]["message"])
+        self.assertIn("96", x1_v1[0]["message"])
+        x1_v2 = [f for f in b["v2-conditional"]["findings"] if f["code"] == "X1"]
+        self.assertEqual([f["key"] for f in x1_v2], ["X1:ph"])
+        self.assertEqual(x1_v2[0]["category"], "parameter_range")
+        self.assertEqual(b["v2-conditional"]["verdict"], "conditionally_feasible")
+        self.assertTrue(any(c["key"] == "X1:ph" for c in b["v2-conditional"]["conditions"]))
+        self.assertEqual(fc.verify_result(r, case), [])
+
+    def test_contract_field_specificity_and_overall_verdict(self):
+        case = load_demo()
+        case["output_contract"]["fields"] = {
+            "case_id": "案例编号", "risk_assessment": "风险评估", "approval_status": "审批状态",
+            "overall_verdict": "总体裁决", "final_verdict": "最终判定",
+            "selected_version": "推荐版本", "plan_reviews": "逐版本审查",
+        }
+        r = fc.review_case(case)
+        self.assertEqual(r["risk_assessment"], r["risks"])
+        self.assertEqual(r["approval_status"], r["approvals"])
+        self.assertEqual(r["overall_verdict"], "conditionally_feasible")
+        self.assertEqual(r["final_verdict"], r["overall_verdict"])
+        notes = {n["field"]: n["mapped_to"] for n in r["contract_mapping_notes"]}
+        self.assertEqual(notes["risk_assessment"], "risks")
+        self.assertEqual(notes["approval_status"], "approvals")
+        self.assertEqual(notes["overall_verdict"], "overall_verdict")
+        self.assertEqual(notes["final_verdict"], "overall_verdict")
         self.assertEqual(fc.verify_result(r, case), [])
 
     def test_verify_rejects_inconsistent_status(self):

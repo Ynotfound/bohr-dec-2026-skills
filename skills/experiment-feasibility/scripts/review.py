@@ -17,6 +17,7 @@ LIMITATIONS = [
     "来源匹配仅建立可核对链接，不新造引文，不裁决跨来源科学冲突。",
     "资源、价格、库存、机时、排期与审批为组织方前瞻性规划契约，不代表真实实验室、供应商报价、设备预订、安全批准或未来实测结果。",
     "缺失信息按未知或条件处理，不默认通过。",
+    "超长来源引文与方案文本按固定上限截断并记入 warnings；引用的来源文件缺失时记入 source_gaps 并将状态降为 partial。",
 ]
 
 
@@ -32,12 +33,12 @@ def build_failed_result(error):
         "schema": "fr.result.v1", "case_id": "unknown", "status": "failed",
         "title": "", "objective": "",
         "inputs_observed": {"top_level_keys": [], "counts": {}, "warnings": [str(error)], "assumptions": []},
-        "sources": [], "resource_contract": {"found": False, "resources": []},
+        "sources": [], "source_gaps": [], "resource_contract": {"found": False, "resources": []},
         "parameter_domains": {}, "approvals": {"items": []}, "plan_reviews": [],
         "version_comparison": {"order": [], "latest": None, "pairs": [], "regressions": [],
                                "latest_is_best": None, "ranking": [], "selected_version": None,
                                "selection_reason": None},
-        "selected_version": None, "selected_version_detail": None, "feasibility_summary": {},
+        "selected_version": None, "overall_verdict": None, "selected_version_detail": None, "feasibility_summary": {},
         "findings": [], "blockers": [], "conditions": [], "missing_info": [], "risks": [],
         "confirmations": [], "uncertainty": ["输入无法读取或解析，审查失败：%s" % error],
         "limitations": LIMITATIONS,
@@ -120,6 +121,9 @@ def cmd_inspect(args):
         "output_contract_fields": sorted((case.get("output_contract") or {}).get("fields") or {}),
         "approvals": [{"id": a.get("id"), "type": a.get("type"), "status": a.get("status"), "lead_days": str(a.get("lead_days"))} for a in case.get("approvals") or []],
         "warnings": case["warnings"], "assumptions": case["assumptions"],
+        "source_gaps": case.get("source_gaps") or [],
+        "contract_conflicts": case.get("contract_conflicts") or [],
+        "input_bytes": case.get("input_bytes"),
     }
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0

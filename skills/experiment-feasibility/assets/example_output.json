@@ -1,0 +1,545 @@
+{
+ "example_only": true,
+ "example_note": "示例输出：基于虚构合成样例 assets/demo_case.json 的截取片段，仅用于说明 result.json 的字段结构与接口，不代表官方评分结果。",
+ "schema": "fr.example_output.v1",
+ "how_generated": "由 review.py demo <输出目录> 生成的完整 result.json 截取；完整发现、证据与 output_contract_fields 见实际运行输出，本文件不可作为正式 result.json 提交。",
+ "case_id": "demo-hydroponic-cd-001",
+ "status": "complete",
+ "overall_verdict": "conditionally_feasible",
+ "selected_version": "v2-conditional",
+ "selected_version_detail": {
+  "plan_id": "v2-conditional",
+  "version": 2,
+  "verdict": "conditionally_feasible",
+  "is_latest": false,
+  "reason": "推荐 v2-conditional（conditionally_feasible），而非最新版本 v3-newer-cheaper（infeasible）：不默认最新版本最好，最新版本阻塞 3 项且存在回退。"
+ },
+ "feasibility_summary": {
+  "v1-paper": {
+   "verdict": "infeasible",
+   "sample_size": 96.0,
+   "cost_total": 831.8,
+   "cost_total_exact": "4159/5",
+   "budget_cap": 800.0,
+   "cost_utilization": 1.03975,
+   "time_active_hours": 26.38,
+   "time_hours_exact": "1319/50",
+   "time_cap_hours": 24.0,
+   "time_utilization": 1.099167,
+   "finish_day": 25.0,
+   "finish_day_exact": "25",
+   "deadline_days": 35.0,
+   "slack_days": 10.0,
+   "slack_days_exact": "10",
+   "max_n": 72,
+   "binding": [
+    "sample_availability",
+    "stock:mat_seed"
+   ],
+   "blockers": 9,
+   "conditions": 9
+  },
+  "v2-conditional": {
+   "verdict": "conditionally_feasible",
+   "sample_size": 48.0,
+   "cost_total": 588.9,
+   "cost_total_exact": "5889/10",
+   "budget_cap": 800.0,
+   "cost_utilization": 0.736125,
+   "time_active_hours": 16.94,
+   "time_hours_exact": "847/50",
+   "time_cap_hours": 24.0,
+   "time_utilization": 0.705833,
+   "finish_day": 24.0,
+   "finish_day_exact": "24",
+   "deadline_days": 35.0,
+   "slack_days": 11.0,
+   "slack_days_exact": "11",
+   "max_n": 72,
+   "binding": [
+    "sample_availability",
+    "stock:mat_seed"
+   ],
+   "blockers": 0,
+   "conditions": 1
+  },
+  "v3-newer-cheaper": {
+   "verdict": "infeasible",
+   "sample_size": 72.0,
+   "cost_total": 731.7,
+   "cost_total_exact": "7317/10",
+   "budget_cap": 800.0,
+   "cost_utilization": 0.914625,
+   "time_active_hours": 21.66,
+   "time_hours_exact": "1083/50",
+   "time_cap_hours": 24.0,
+   "time_utilization": 0.9025,
+   "finish_day": 37.0,
+   "finish_day_exact": "37",
+   "deadline_days": 35.0,
+   "slack_days": -2.0,
+   "slack_days_exact": "-2",
+   "max_n": 0,
+   "binding": [
+    "stock:mat_cd_generic"
+   ],
+   "blockers": 3,
+   "conditions": 2
+  }
+ },
+ "plan_reviews": [
+  {
+   "plan_id": "v1-paper",
+   "version": 1,
+   "title": "版本 1：按文献直接放大的 96 样本方案",
+   "verdict": "infeasible",
+   "category_status": {
+    "assumptions_variables": "pass",
+    "controls": "conditional",
+    "equipment_materials": "fail",
+    "time_cost": "fail",
+    "parameter_range": "fail",
+    "risks_exceptions": "conditional",
+    "ethics_safety": "conditional"
+   },
+   "blockers": [
+    "E3",
+    "M3:mat_cd",
+    "M3:mat_seed",
+    "T2",
+    "T4",
+    "T7",
+    "P1:chamber_temp_c",
+    "P1:ph",
+    "P2:chamber_temp_c"
+   ],
+   "conditions": [
+    {
+     "key": "C2",
+     "code": "C2",
+     "action": "缺阳性/参比对照（如标准物质 CRM 或已知响应对照）。",
+     "remediation": "增加阳性/参比对照并说明其来源与预期响应。",
+     "location": "candidate_plans[0].controls"
+    },
+    {
+     "key": "M6",
+     "code": "M6",
+     "action": "材料「mat-cd」方案自报单价 9/10 与契约单价 6/5 冲突，按契约价复算。",
+     "remediation": "以契约单价为准修正方案成本估算。",
+     "location": "candidate_plans[0].materials"
+    },
+    {
+     "key": "M9",
+     "code": "M9",
+     "action": "契约声明保存条件但方案未写明对应保存方式：mat-seed, mat-cd（mat-seed: 4 degC 干燥保存; mat-cd: 15-25 degC 避光保存）",
+     "remediation": "在方案中写明种子与试剂所需的保存温度、避光/干燥等条件。",
+     "location": "candidate_plans[0].notes"
+    },
+    {
+     "key": "T10",
+     "code": "T10",
+     "action": "方案自报成本 850 与按契约复算总成本 4159/5 不一致（差 91/5）。",
+     "remediation": "以契约价格与用量重新核算并修正方案自报成本。",
+     "location": "candidate_plans[0].claims"
+    },
+    {
+     "key": "T12",
+     "code": "T12",
+     "action": "方案自报工时 20 h 与复算活跃工时 1319/50 h 不一致（差 -319/50 h）。",
+     "remediation": "按步骤时长与样本量重新核算活跃工时。",
+     "location": "candidate_plans[0].claims"
+    },
+    {
+     "key": "T6",
+     "code": "T6",
+     "action": "样本量 n=96 不在 sample_size 有限域 [24, 48, 72] 内。",
+     "remediation": "将样本量调整到有限参数域与最小样本量要求内。",
+     "location": "candidate_plans[0].sample_size"
+    },
+    {
+     "key": "K5",
+     "code": "K5",
+     "action": "仅含泛化风险条目（如“注意安全”），无具体失效模式。",
+     "remediation": "将泛化提醒改写为具体失效模式、检测判据、处置与止损点。",
+     "location": "candidate_plans[0].risks"
+    },
+    {
+     "key": "A0",
+     "code": "A0",
+     "action": "检出安全/伦理触发项 chemical_safety；需确认审批：AP-SAFE（危险化学品使用审批，状态 pending，周期 7 天）；最晚提交日=第 10 天（相对项目第 0 天）",
+     "remediation": "在方案排期中预留审批周期并于最晚提交日前提交，获批后再开工。",
+     "location": "candidate_plans[0].materials",
+     "deadline": "10"
+    },
+    {
+     "key": "A3",
+     "code": "A3",
+     "action": "检出危险材料 mat-cd 但方案未声明工程防护/PPE（通风橱、生物安全柜、护目镜、手套等）。",
+     "remediation": "在步骤与设备中写明通风橱/工程防护与个人防护装备（PPE）。",
+     "location": "candidate_plans[0].steps"
+    }
+   ],
+   "finding_keys": [
+    "H1",
+    "V5",
+    "C2",
+    "C3",
+    "E3",
+    "M3:mat_cd",
+    "M3:mat_seed",
+    "M6",
+    "M9",
+    "T10",
+    "T12",
+    "T2",
+    "T4",
+    "T6",
+    "T7",
+    "P1:chamber_temp_c",
+    "P1:ph",
+    "P2:chamber_temp_c",
+    "P5",
+    "K5",
+    "A0",
+    "A3"
+   ],
+   "sample_findings": [
+    {
+     "code": "A0",
+     "target": null,
+     "key": "A0",
+     "severity": "major",
+     "decision": "conditional",
+     "category": "ethics_safety",
+     "message": "检出安全/伦理触发项 chemical_safety；需确认审批：AP-SAFE（危险化学品使用审批，状态 pending，周期 7 天）；最晚提交日=第 10 天（相对项目第 0 天）",
+     "location": "candidate_plans[0].materials",
+     "evidence": [
+      {
+       "type": "resource",
+       "ref": "mat-cd",
+       "locator": "resource_contract.resources[6]",
+       "quote": "price=6/5 stock=80 status=available"
+      },
+      {
+       "type": "approval",
+       "ref": "AP-SAFE",
+       "locator": "approvals[0]",
+       "quote": "危险化学品使用审批 status=pending lead_days=7"
+      },
+      {
+       "type": "source",
+       "ref": "S4",
+       "locator": "synthetic:sources/S4",
+       "quote": "虚构规范：氯化镉属于危险化学品，需在通风橱内操作并完成危险化学品使用审批；种子应于 4 degC 干燥保存。",
+       "matched": "危险化学"
+      }
+     ],
+     "remediation": "在方案排期中预留审批周期并于最晚提交日前提交，获批后再开工。"
+    }
+   ],
+   "arithmetic_excerpt": {
+    "sample_size": 96.0,
+    "currency": "USD",
+    "cost_total": 831.8,
+    "cost_total_exact": "4159/5",
+    "time_active_hours": 26.38,
+    "time_hours_exact": "1319/50",
+    "finish_day": 25.0,
+    "finish_day_exact": "25",
+    "slack_days": 10.0,
+    "slack_days_exact": "10",
+    "max_n": 72,
+    "binding": [
+     "sample_availability",
+     "stock:mat_seed"
+    ]
+   },
+   "latest_submit_day": "10"
+  },
+  {
+   "plan_id": "v2-conditional",
+   "version": 2,
+   "title": "版本 2：添加阳性对照与通风橱的 48 样本方案",
+   "verdict": "conditionally_feasible",
+   "category_status": {
+    "assumptions_variables": "pass",
+    "controls": "pass",
+    "equipment_materials": "pass",
+    "time_cost": "pass",
+    "parameter_range": "pass",
+    "risks_exceptions": "pass",
+    "ethics_safety": "conditional"
+   },
+   "blockers": [],
+   "conditions": [
+    {
+     "key": "A0",
+     "code": "A0",
+     "action": "检出安全/伦理触发项 chemical_safety；需确认审批：AP-SAFE（危险化学品使用审批，状态 pending，周期 7 天）；最晚提交日=第 11 天（相对项目第 0 天）",
+     "remediation": "在方案排期中预留审批周期并于最晚提交日前提交，获批后再开工。",
+     "location": "candidate_plans[1].materials",
+     "deadline": "11"
+    }
+   ],
+   "finding_keys": [
+    "P5",
+    "K3:R2",
+    "A0"
+   ],
+   "sample_findings": [
+    {
+     "code": "A0",
+     "target": null,
+     "key": "A0",
+     "severity": "major",
+     "decision": "conditional",
+     "category": "ethics_safety",
+     "message": "检出安全/伦理触发项 chemical_safety；需确认审批：AP-SAFE（危险化学品使用审批，状态 pending，周期 7 天）；最晚提交日=第 11 天（相对项目第 0 天）",
+     "location": "candidate_plans[1].materials",
+     "evidence": [
+      {
+       "type": "resource",
+       "ref": "mat-cd",
+       "locator": "resource_contract.resources[6]",
+       "quote": "price=6/5 stock=80 status=available"
+      },
+      {
+       "type": "approval",
+       "ref": "AP-SAFE",
+       "locator": "approvals[0]",
+       "quote": "危险化学品使用审批 status=pending lead_days=7"
+      },
+      {
+       "type": "source",
+       "ref": "S4",
+       "locator": "synthetic:sources/S4",
+       "quote": "虚构规范：氯化镉属于危险化学品，需在通风橱内操作并完成危险化学品使用审批；种子应于 4 degC 干燥保存。",
+       "matched": "危险化学"
+      }
+     ],
+     "remediation": "在方案排期中预留审批周期并于最晚提交日前提交，获批后再开工。"
+    }
+   ],
+   "arithmetic_excerpt": {
+    "sample_size": 48.0,
+    "currency": "USD",
+    "cost_total": 588.9,
+    "cost_total_exact": "5889/10",
+    "time_active_hours": 16.94,
+    "time_hours_exact": "847/50",
+    "finish_day": 24.0,
+    "finish_day_exact": "24",
+    "slack_days": 11.0,
+    "slack_days_exact": "11",
+    "max_n": 72,
+    "binding": [
+     "sample_availability",
+     "stock:mat_seed"
+    ]
+   },
+   "latest_submit_day": "11"
+  },
+  {
+   "plan_id": "v3-newer-cheaper",
+   "version": 3,
+   "title": "版本 3：改用需采购通用氯化镉的 72 样本低成本方案",
+   "verdict": "infeasible",
+   "category_status": {
+    "assumptions_variables": "pass",
+    "controls": "pass",
+    "equipment_materials": "fail",
+    "time_cost": "fail",
+    "parameter_range": "pass",
+    "risks_exceptions": "pass",
+    "ethics_safety": "conditional"
+   },
+   "blockers": [
+    "M3:mat_cd_generic",
+    "M7",
+    "T3"
+   ],
+   "conditions": [
+    {
+     "key": "T11",
+     "code": "T11",
+     "action": "方案自报日历天数 30 与复算完成日 37 不一致（差 7 天）。",
+     "remediation": "按采购货期、审批周期、等待与活跃天数重算日历排期。",
+     "location": "candidate_plans[2].claims"
+    },
+    {
+     "key": "A0",
+     "code": "A0",
+     "action": "检出安全/伦理触发项 chemical_safety；需确认审批：AP-SAFE（危险化学品使用审批，状态 pending，周期 7 天）；最晚提交日=第 11 天（相对项目第 0 天）",
+     "remediation": "在方案排期中预留审批周期并于最晚提交日前提交，获批后再开工。",
+     "location": "candidate_plans[2].materials",
+     "deadline": "11"
+    }
+   ],
+   "finding_keys": [
+    "M3:mat_cd_generic",
+    "M7",
+    "T11",
+    "T3",
+    "A0"
+   ],
+   "sample_findings": [
+    {
+     "code": "A0",
+     "target": null,
+     "key": "A0",
+     "severity": "major",
+     "decision": "conditional",
+     "category": "ethics_safety",
+     "message": "检出安全/伦理触发项 chemical_safety；需确认审批：AP-SAFE（危险化学品使用审批，状态 pending，周期 7 天）；最晚提交日=第 11 天（相对项目第 0 天）",
+     "location": "candidate_plans[2].materials",
+     "evidence": [
+      {
+       "type": "resource",
+       "ref": "mat-cd-generic",
+       "locator": "resource_contract.resources[7]",
+       "quote": "price=1 stock=0 status=needs_purchase"
+      },
+      {
+       "type": "approval",
+       "ref": "AP-SAFE",
+       "locator": "approvals[0]",
+       "quote": "危险化学品使用审批 status=pending lead_days=7"
+      },
+      {
+       "type": "source",
+       "ref": "S4",
+       "locator": "synthetic:sources/S4",
+       "quote": "虚构规范：氯化镉属于危险化学品，需在通风橱内操作并完成危险化学品使用审批；种子应于 4 degC 干燥保存。",
+       "matched": "危险化学"
+      }
+     ],
+     "remediation": "在方案排期中预留审批周期并于最晚提交日前提交，获批后再开工。"
+    }
+   ],
+   "arithmetic_excerpt": {
+    "sample_size": 72.0,
+    "currency": "USD",
+    "cost_total": 731.7,
+    "cost_total_exact": "7317/10",
+    "time_active_hours": 21.66,
+    "time_hours_exact": "1083/50",
+    "finish_day": 37.0,
+    "finish_day_exact": "37",
+    "slack_days": -2.0,
+    "slack_days_exact": "-2",
+    "max_n": 0,
+    "binding": [
+     "stock:mat_cd_generic"
+    ]
+   },
+   "latest_submit_day": "11"
+  }
+ ],
+ "version_comparison": {
+  "order": [
+   "v1-paper",
+   "v2-conditional",
+   "v3-newer-cheaper"
+  ],
+  "latest": "v3-newer-cheaper",
+  "ranking": [
+   "v2-conditional",
+   "v3-newer-cheaper",
+   "v1-paper"
+  ],
+  "latest_is_best": false,
+  "regressions": [
+   {
+    "from": "v2-conditional",
+    "to": "v3-newer-cheaper",
+    "reasons": [
+     "阻塞项由 0 增至 3",
+     "结论由 conditionally_feasible 变差为 infeasible"
+    ]
+   }
+  ],
+  "pairs": [
+   {
+    "from": "v1-paper",
+    "to": "v2-conditional",
+    "resolved": [
+     "A3",
+     "C2",
+     "C3",
+     "E3",
+     "H1",
+     "K5",
+     "M3:mat_cd",
+     "M3:mat_seed",
+     "M6",
+     "M9",
+     "P1:chamber_temp_c",
+     "P1:ph",
+     "P2:chamber_temp_c",
+     "T10",
+     "T12",
+     "T2",
+     "T4",
+     "T6",
+     "T7",
+     "V5"
+    ],
+    "introduced": [
+     "K3:R2"
+    ],
+    "persistent": [
+     "A0",
+     "P5"
+    ],
+    "regression": false,
+    "regression_reasons": []
+   },
+   {
+    "from": "v2-conditional",
+    "to": "v3-newer-cheaper",
+    "resolved": [
+     "K3:R2",
+     "P5"
+    ],
+    "introduced": [
+     "M3:mat_cd_generic",
+     "M7",
+     "T11",
+     "T3"
+    ],
+    "persistent": [
+     "A0"
+    ],
+    "regression": true,
+    "regression_reasons": [
+     "阻塞项由 0 增至 3",
+     "结论由 conditionally_feasible 变差为 infeasible"
+    ]
+   }
+  ]
+ },
+ "output_contract_fields_present": [
+  "case_id",
+  "conditions",
+  "confirmations",
+  "feasibility_summary",
+  "notes",
+  "plan_reviews",
+  "selected_version",
+  "sources",
+  "status",
+  "uncertainty",
+  "version_comparison"
+ ],
+ "limitations": [
+  "仅基于输入 JSON 的结构化字段与关键词启发式；不做 OCR、自由文本深度抽取、单位换算推导或人类语义判定。",
+  "来源匹配仅建立可核对链接，不新造引文，不裁决跨来源科学冲突。",
+  "资源、价格、库存、机时、排期与审批为组织方前瞻性规划契约，不代表真实实验室、供应商报价、设备预订、安全批准或未来实测结果。",
+  "缺失信息按未知或条件处理，不默认通过；未声明的上限（预算/工时/截止/样本量）无法核验，已记入不确定性与限制。",
+  "超长来源引文与方案文本按固定上限截断并记入 warnings；引用的来源文件缺失时记入 source_gaps 并将状态降为 partial。"
+ ],
+ "uncertainty": [
+  "规则仅基于输入的结构化字段与关键词筛查；缺失信息按未知或条件处理，不默认通过。",
+  "资源、价格、库存、机时、排期与审批为组织方前瞻性规划契约，不代表真实实验室、供应商报价、设备预订、安全批准或未来实测结果。"
+ ]
+}

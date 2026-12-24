@@ -10,7 +10,7 @@ CATEGORIES = [
 ]
 RANK = {"feasible": 0, "conditionally_feasible": 1, "insufficient_information": 2, "infeasible": 3}
 SEV_ORDER = {"blocking": 0, "major": 1, "minor": 2}
-TOOL = {"tool": "experiment-feasibility", "version": "1.0.0", "schema": "fr.result.v1"}
+TOOL = {"tool": "experiment-feasibility", "version": "1.1.0", "schema": "fr.result.v1"}
 BOUNDARY = ("资源、价格、库存、机时、排期与审批是组织方前瞻性规划契约，"
             "不代表真实实验室、供应商报价、设备预订、安全批准或未来实测结果。")
 
@@ -45,6 +45,8 @@ def norm_text(s):
 def clean_json(obj):
     if isinstance(obj, Fraction):
         return r6(obj)
+    if isinstance(obj, float) and (obj != obj or obj in (float("inf"), float("-inf"))):
+        return None
     if isinstance(obj, dict):
         return {str(k): clean_json(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
@@ -1412,6 +1414,44 @@ def _verdict(findings):
     return "feasible"
 
 
+def _eval_consistency(ctx):
+    plan = ctx["plan"]
+    path = plan.get("path", "$")
+    for c in plan.get("conflicts") or []:
+        if c.get("kind") == "sample_size":
+            add_finding(ctx, "X1", "major", "fail", "time_cost",
+                        "方案自相矛盾：样本量出现冲突取值 %s（字段 %s），无法确定按哪个样本量核算。" % (
+                            ", ".join(c.get("values") or []), ", ".join(c.get("locations") or [])),
+                        path + ".sample_size", evidence=[ev_plan(plan, "sample_size")],
+                        remediation="统一样本量取值并删除冲突声明。", target="sample_size")
+    groups = {}
+    order = []
+    for prm in plan.get("parameters") or []:
+        nk = norm_key(prm.get("name") or "")
+        if not nk:
+            continue
+        val = prm.get("value")
+        sig = ("v", val, norm_unit(prm.get("unit") or "")) if val is not None else ("r", norm_text(prm.get("raw")))
+        if nk not in groups:
+            groups[nk] = {"name": prm.get("name"), "sigs": [], "texts": []}
+            order.append(nk)
+        g = groups[nk]
+        if sig not in g["sigs"]:
+            g["sigs"].append(sig)
+        txt = exact(val) if val is not None else str(prm.get("raw"))
+        if prm.get("unit"):
+            txt += " " + str(prm.get("unit"))
+        if txt not in g["texts"]:
+            g["texts"].append(txt)
+    for nk in order:
+        g = groups[nk]
+        if len(g["sigs"]) > 1:
+            add_finding(ctx, "X1", "major", "fail", "parameter_range",
+                        "方案自相矛盾：参数「%s」重复出现且取值冲突：%s。" % (g["name"], "；".join(g["texts"])),
+                        path + ".parameters", evidence=[ev_plan(plan, "parameters")],
+                        remediation="删除重复参数并统一取值与单位。", target=nk)
+
+
 def _plan_confirmations(ctx):
     out = []
     triggers = ctx.get("triggers") or []
@@ -1457,6 +1497,7 @@ def review_plan(plan, case, idx):
     _eval_equipment(ctx)
     _eval_materials(ctx)
     _eval_parameters(ctx)
+    _eval_consistency(ctx)
     _eval_risks(ctx)
     _eval_approvals(ctx)
     _eval_time_cost(ctx)
@@ -1657,7 +1698,8 @@ def _resource_contract_public(case):
         "sample_availability_exact": exact(c.get("sample_availability")),
         "start_date": c.get("start_date"), "deadline_date": c.get("deadline_date"),
         "order_day": r6(c.get("order_day")), "hours_per_day": r6(c.get("hours_per_day")),
-        "note": c.get("note"), "resources": res_pub,
+        "note": c.get("note"), "duplicate_conflicts": case.get("contract_conflicts") or [],
+        "resources": res_pub,
     }
 
 
@@ -1701,6 +1743,11 @@ def _collect_aggregates(case, reviews, status, vc):
         for a in r.get("assumptions") or []:
             if a not in assumptions:
                 assumptions.append(a)
+    for gap in case.get("source_gaps") or []:
+        add_unc("来源 %s 引用的文件 %s 缺失或不可读，无法核对原文，相关判断需人工确认。" % (
+            gap.get("id"), gap.get("file_ref")))
+    for desc in case.get("contract_conflicts") or []:
+        add_unc("资源契约重复条目存在冲突取值：%s；已按首个声明值处理，需人工确认。" % desc)
     add_unc("规则仅基于输入的结构化字段与关键词筛查；缺失信息按未知或条件处理，不默认通过。")
     add_unc("资源、价格、库存、机时、排期与审批为组织方前瞻性规划契约，不代表真实实验室、供应商报价、设备预订、安全批准或未来实测结果。")
     conf.append({"type": "planning_boundary", "ref": None, "detail": BOUNDARY})
@@ -1724,6 +1771,7 @@ def _assemble_result(case, status, reviews, vc):
         "来源匹配仅建立可核对链接，不新造引文，不裁决跨来源科学冲突。",
         "资源、价格、库存、机时、排期与审批为组织方前瞻性规划契约，不代表真实实验室、供应商报价、设备预订、安全批准或未来实测结果。",
         "缺失信息按未知或条件处理，不默认通过；未声明的上限（预算/工时/截止/样本量）无法核验，已记入不确定性与限制。",
+        "超长来源引文与方案文本按固定上限截断并记入 warnings；引用的来源文件缺失时记入 source_gaps 并将状态降为 partial。",
     ]
     feasibility = {r["plan_id"]: _feasibility_summary(r) for r in reviews}
     approvals = {
@@ -1760,12 +1808,14 @@ def _assemble_result(case, status, reviews, vc):
         "objective": case.get("objective") or "",
         "inputs_observed": inputs,
         "sources": case.get("sources") or [],
+        "source_gaps": case.get("source_gaps") or [],
         "resource_contract": _resource_contract_public(case),
         "parameter_domains": clean_json(case.get("domains") or {}),
         "approvals": approvals,
         "plan_reviews": reviews,
         "version_comparison": vc,
         "selected_version": selected,
+        "overall_verdict": sel_r.get("verdict") if sel_r else None,
         "selected_version_detail": {
             "plan_id": selected,
             "version": sel_r.get("version") if sel_r else None,
@@ -1805,6 +1855,8 @@ def review_case(case):
         status = "needs_input"
     elif any((r["missing_info"] or r["verdict"] == "insufficient_information") for r in reviews):
         status = "partial"
+    elif case.get("source_gaps"):
+        status = "partial"
     else:
         status = "complete"
     return _assemble_result(case, status, reviews, vc)
@@ -1822,14 +1874,8 @@ def _map_contract_field(name, core_keys):
 
     if ("case" in s and ("id" in s or "编号" in s or "标识" in s)) or "案例编号" in s:
         return "case_id"
-    if "status" in s or "状态" in s:
-        return "status"
-    if has("select", "chosen", "recommend", "推荐", "结论"):
-        return "selected_version"
     if has("compar", "delta", "change", "rank", "diff", "比较", "差异", "变化"):
         return "version_comparison"
-    if has("review", "audit", "assess", "candidate", "plan", "审查", "评估", "方案"):
-        return "plan_reviews"
     if has("condition", "条件"):
         return "conditions"
     if has("block", "阻塞"):
@@ -1848,12 +1894,20 @@ def _map_contract_field(name, core_keys):
         return "parameter_domains"
     if has("approval", "ethic", "safety", "审批", "伦理", "安全"):
         return "approvals"
-    if has("resource", "contract", "budget", "inventory", "capabilit", "资源", "契约", "预算"):
+    if has("risk", "风险"):
+        return "risks"
+    if has("resource", "contract", "budget", "inventory", "capabil", "资源", "契约", "预算"):
         return "resource_contract"
     if has("cost", "time", "schedul", "arithmetic", "feasib", "成本", "时间", "排期", "可行"):
         return "feasibility_summary"
-    if has("risk", "风险"):
-        return "risks"
+    if has("select", "chosen", "recommend", "推荐", "结论"):
+        return "selected_version"
+    if has("status", "状态"):
+        return "status"
+    if has("review", "audit", "assess", "candidate", "plan", "check", "category", "七类", "检查", "审查", "评估", "方案"):
+        return "plan_reviews"
+    if has("verdict", "裁决", "判定"):
+        return "overall_verdict"
     if has("summary", "note", "explain", "摘要"):
         return "notes"
     return None
@@ -1960,6 +2014,10 @@ def verify_result(result, case):
             errors.append("plan %s major/blocking findings differ; missing=%s extra=%s" % (pid, missing, extra))
     if result.get("selected_version") != engine.get("selected_version"):
         errors.append("selected_version mismatch: result=%r recomputed=%r" % (result.get("selected_version"), engine.get("selected_version")))
+    if result.get("overall_verdict") != engine.get("overall_verdict"):
+        errors.append("overall_verdict mismatch: result=%r recomputed=%r" % (result.get("overall_verdict"), engine.get("overall_verdict")))
+    if (result.get("source_gaps") or []) != (engine.get("source_gaps") or []):
+        errors.append("source_gaps mismatch")
     rvc = result.get("version_comparison") or {}
     evc = engine.get("version_comparison") or {}
     for key in ("order", "regressions", "latest_is_best", "ranking"):

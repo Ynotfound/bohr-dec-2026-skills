@@ -274,7 +274,7 @@ class SearchScreeningSkillTest(unittest.TestCase):
     def test_demo_runs_and_verifies_all_checks(self):
         self.assertEqual(self.demo_proc.returncode, 0, self.demo_proc.stderr)
         self.assertTrue(self.verification["ok"], self.verification.get("errors"))
-        self.assertEqual(len(self.verification["checks"]), 18)
+        self.assertEqual(len(self.verification["checks"]), 19)
         self.assertTrue(all(c["ok"] for c in self.verification["checks"]))
         for name in ("result.json", "verification.json", "comparison.json", "naive_result.json"):
             self.assertTrue((self.demo_dir / name).is_file(), name)
@@ -1080,6 +1080,208 @@ class SearchScreeningSkillTest(unittest.TestCase):
                 self.assertNotIn(marker, text, "%s contains a banned marker" % p.name)
             self.assertIsNone(drive_path.search(text), p.name)
             self.assertIsNone(email_re.search(text), p.name)
+
+
+    # ---- round3 hardening regressions ----
+
+    def test_query_id_references_become_hints_not_junk_records(self):
+        case = {
+            "case_id": "refs", "research_question": Q, "include_criteria": INC,
+            "exclude_criteria": EXC, "time_range": "2015-2025",
+            "query_inputs": [
+                {"query": "digital cognitive behavioral therapy insomnia", "candidates": ["A", "GHOST"]},
+                {"query": "insomnia adults trial", "results": [{"id": "A", "rank": 1}]},
+            ],
+            "candidates": [dict(REC_A)],
+        }
+        records, _meta = core.normalize_candidates(case)
+        self.assertEqual([r["id"] for r in records], ["A"])
+        result = core.run_pipeline(case)
+        self.assertEqual(result["summary"]["input_records"], 1)
+        self.assertEqual(len(result["screened_records"]), 1)
+        row = result["screened_records"][0]
+        self.assertEqual(row["label"], "core")
+        self.assertEqual(row["query"], "digital cognitive behavioral therapy insomnia")
+        self.assertTrue(any("query references" in w for w in result["warnings"]))
+        self.assertTrue(verify_mod.verify_result(case, result)["ok"])
+
+        only_refs = {"case_id": "refs-only", "research_question": Q, "include_criteria": INC,
+                     "exclude_criteria": EXC,
+                     "query_inputs": [{"query": "insomnia trial", "candidates": ["P1", "P2"]}]}
+        r2 = core.run_pipeline(only_refs)
+        self.assertEqual(r2["screened_records"], [])
+        self.assertEqual(r2["status"], "empty")
+        self.assertTrue(any("query references" in w for w in r2["warnings"]))
+        self.assertTrue(verify_mod.verify_result(only_refs, r2)["ok"])
+
+    def test_criteria_structured_dict_string_and_chinese_lines(self):
+        case = {"case_id": "crit-dict", "research_question": Q,
+                "criteria": {"population": "adults with chronic insomnia",
+                             "design": "randomized controlled trials",
+                             "exclude": "animal studies", "time_range": "2015-2025"},
+                "candidates": [dict(REC_A)]}
+        terms = core.build_terms(case)
+        self.assertFalse(terms["no_criteria"])
+        self.assertTrue(terms["terms"]["population"])
+        self.assertTrue(terms["terms"]["design"])
+        self.assertEqual(len(terms["exclude_clauses"]), 1)
+        self.assertEqual(terms["time_range"], (2015, 2025))
+        res = core.run_pipeline(case)
+        self.assertEqual(res["screened_records"][0]["label"], "core")
+        self.assertTrue(verify_mod.verify_result(case, res)["ok"])
+
+        case2 = {"case_id": "crit-str", "research_question": Q,
+                 "criteria": "Include: adults with chronic insomnia\nExclude: animal studies",
+                 "time_range": "2015-2025", "candidates": [dict(REC_A)]}
+        crit2 = core.extract_criteria(case2)
+        self.assertTrue(any("chronic insomnia" in c["text"] for c in crit2["include"]))
+        self.assertTrue(any("animal" in c["text"] for c in crit2["exclude"]))
+        terms2 = core.build_terms(case2)
+        self.assertFalse(terms2["no_criteria"])
+        self.assertTrue(terms2["terms"]["population"])
+        res2 = core.run_pipeline(case2)
+        self.assertEqual(res2["screened_records"][0]["label"], "core")
+        self.assertTrue(verify_mod.verify_result(case2, res2)["ok"])
+
+        crit3 = core.extract_criteria({"_external_task_text": "纳入标准：adults with chronic insomnia\n排除标准：animal studies\n"})
+        self.assertTrue(any("chronic insomnia" in c["text"] for c in crit3["include"]))
+        self.assertTrue(any("animal" in c["text"] for c in crit3["exclude"]))
+
+        crit4 = core.extract_criteria({"criteria": "Include: digital cognitive behavioral therapy\nExclude: animal studies"})
+        self.assertTrue(any("digital" in c["text"] for c in crit4["include"]))
+        self.assertTrue(any("animal" in c["text"] for c in crit4["exclude"]))
+
+    def test_sources_change_records_and_verify(self):
+        result = self.result
+        self.assertEqual(len(result["sources"]), result["summary"]["input_records"])
+        src = {s["record_id"]: s for s in result["sources"]}
+        self.assertEqual(len(src), len(result["sources"]))
+        self.assertTrue(src["P01"]["locator"].startswith("candidates["))
+        self.assertEqual(src["P01"]["input_file"], "demo_case.json")
+        changes = result["change_records"]
+        self.assertEqual([c["seq"] for c in changes], list(range(1, len(changes) + 1)))
+        types = [c["type"] for c in changes]
+        for needed in ("merge_duplicate", "input_read", "criteria_interpretation",
+                       "pending_review", "screen_and_rank", "editorial_note", "contract_alias"):
+            self.assertIn(needed, types)
+        for row in result["ranking"]:
+            for ev in row["evidence"]:
+                self.assertEqual(ev["locator"], "%s#%s[%s:%s]" % (
+                    ev["record_id"], ev["field"], ev["start"], ev["end"]))
+        self.assertIn("sources_and_change_records_present",
+                      [c["name"] for c in self.verification["checks"]])
+        mutated = copy.deepcopy(self.result)
+        mutated["change_records"] = mutated["change_records"][:-1]
+        del mutated["sources"]
+        report = verify_mod.verify_result(self.demo_case, mutated)
+        self.assertFalse(report["ok"])
+        checks = {c["name"]: c for c in report["checks"]}
+        self.assertFalse(checks["sources_and_change_records_present"]["ok"])
+
+        enc_case = {"case_id": "enrich", "research_question": Q, "include_criteria": INC,
+                    "exclude_criteria": EXC, "time_range": "2015-2025",
+                    "candidates": [dict(REC_A),
+                                   {"id": "A2", "title": REC_A["title"], "doi": "10.1000/a",
+                                    "year": 2021, "authors": ["Alice Smith"], "type": "journal article",
+                                    "url": "https://example.org/a2"}]}
+        enc = core.run_pipeline(enc_case)
+        enr = [c for c in enc["change_records"] if c["type"] == "metadata_enrichment"]
+        self.assertTrue(enr, enc["change_records"])
+        self.assertEqual(enr[0]["target"], "A")
+        self.assertIn("url", enr[0]["detail"])
+        self.assertIn("A2", enr[0]["detail"])
+        self.assertTrue(verify_mod.verify_result(enc_case, enc)["ok"])
+
+
+    def test_exclusion_only_criteria_stays_pending_p0(self):
+        case = {"case_id": "exc-only", "exclude_criteria": EXC,
+                "candidates": [dict(REC_A),
+                               {"id": "ANIMAL", "title": "Animal study of sleep compounds",
+                                "abstract": "Mice received compound X in this animal study of sleep.",
+                                "year": 2020, "authors": ["Zed"], "venue": "Lab",
+                                "doi": "10.1000/an", "type": "journal article"}]}
+        result = core.run_pipeline(case)
+        self.assertTrue(result["criteria_interpretation"]["criteria_missing"])
+        by_id = {r["id"]: r for r in result["screened_records"]}
+        self.assertEqual(by_id["A"]["decision"], "pending")
+        self.assertIn("P0", [r["rule"] for r in by_id["A"]["reasons"]])
+        self.assertIn("criteria_missing", by_id["A"]["flags"])
+        self.assertEqual(by_id["ANIMAL"]["decision"], "exclude")
+        self.assertEqual(by_id["ANIMAL"]["reasons"][0]["rule"], "EX1")
+        self.assertTrue(verify_mod.verify_result(case, result)["ok"])
+
+    def test_exclusion_clauses_do_not_use_synonym_expansion(self):
+        online = dict(REC_A, id="ONLINE", doi="10.1000/oe1", authors=["Alice Smith"],
+                      title="Digital cognitive behavioral therapy for insomnia in adults: randomized trial of online delivery",
+                      abstract=ABS_GOOD + " Sessions were delivered online during follow-up.")
+        tele = dict(REC_A, id="TELE", doi="10.1000/oe2", authors=["Bob Lee"],
+                    title="Digital cognitive behavioral therapy for insomnia in adults: randomized trial of telehealth delivery",
+                    abstract=ABS_GOOD + " Telehealth delivery was used for all sessions.")
+        case = {"case_id": "excl-equiv", "research_question": Q, "include_criteria": INC,
+                "exclude_criteria": ["telehealth"], "candidates": [online, tele]}
+        result = core.run_pipeline(case)
+        by_id = {r["id"]: r for r in result["screened_records"]}
+        self.assertEqual(by_id["ONLINE"]["decision"], "keep")
+        self.assertEqual(by_id["TELE"]["decision"], "exclude")
+        self.assertEqual(by_id["TELE"]["reasons"][0]["rule"], "EX1")
+        self.assertTrue(verify_mod.verify_result(case, result)["ok"])
+
+    def test_trial_registered_reports_are_linked_not_merged(self):
+        abs_common = (
+            "Adults with chronic insomnia were randomized to digital cognitive behavioral therapy or usual care "
+            "in this randomized controlled trial; sleep outcomes improved at 8 weeks. Trial registration: NCT01234567."
+        )
+        case = {"case_id": "trial-reports", "research_question": Q, "include_criteria": INC,
+                "exclude_criteria": EXC, "time_range": "2015-2025",
+                "candidates": [
+                    {"id": "R-1", "title": "Digital cognitive behavioral therapy for insomnia: primary outcome report",
+                     "abstract": abs_common, "year": 2021, "authors": ["Alice Smith"], "venue": "Sleep",
+                     "doi": "10.1000/tr1", "type": "journal article"},
+                    {"id": "R-2", "title": "Digital cognitive behavioral therapy for insomnia: sleep efficiency outcomes at 12 months",
+                     "abstract": abs_common, "year": 2021, "authors": ["Alice Smith"], "venue": "Sleep",
+                     "doi": "10.1000/tr2", "type": "journal article"},
+                ]}
+        result = core.run_pipeline(case)
+        self.assertEqual(result["summary"]["input_records"], 2)
+        self.assertEqual(result["summary"]["merged_duplicates"], 0)
+        self.assertEqual(result["summary"]["linked_report_groups"], 1)
+        self.assertEqual(result["linked_reports"][0]["trial_id"], "NCT01234567")
+        self.assertEqual(sorted(result["linked_reports"][0]["record_ids"]), ["R-1", "R-2"])
+        self.assertTrue(verify_mod.verify_result(case, result)["ok"])
+
+    def test_inline_annotations_narrow_keys(self):
+        rec = dict(REC_A)
+        rec["screening_status"] = "included"
+        rec["reviewer_note"] = "keep"
+        case = {"case_id": "inline-guard", "research_question": Q, "include_criteria": INC,
+                "exclude_criteria": EXC, "time_range": "2015-2025", "candidates": [rec]}
+        result = core.run_pipeline(case)
+        row = result["screened_records"][0]
+        self.assertEqual(row["opinions"], [])
+        self.assertEqual(row["label"], "core")
+        self.assertNotIn("annotation_agrees", row["flags"])
+        self.assertTrue(verify_mod.verify_result(case, result)["ok"])
+
+        rec2 = dict(REC_A)
+        rec2["reviewer_1"] = "include"
+        case2 = dict(case, case_id="inline-ok", candidates=[rec2])
+        row2 = core.run_pipeline(case2)["screened_records"][0]
+        self.assertEqual(len(row2["opinions"]), 1)
+        self.assertEqual(row2["opinions"][0]["reviewer"], "reviewer_1")
+        self.assertIn("annotation_agrees", row2["flags"])
+
+    def test_minimal_example_assets_match_pipeline_and_verify(self):
+        case = json.loads((ASSETS / "minimal_case.json").read_text(encoding="utf-8"))
+        example = json.loads((ASSETS / "minimal_result_example.json").read_text(encoding="utf-8"))
+        self.assertTrue(example.get("example_only"))
+        self.assertIn("示例", example.get("example_notice", ""))
+        fresh = core.run_pipeline(case)
+        stripped = {k: v for k, v in example.items() if k not in ("example_only", "example_notice")}
+        self.assertEqual(stripped, fresh)
+        report = verify_mod.verify_result(case, example)
+        self.assertTrue(report["ok"], report["errors"])
+        self.assertEqual(example["top_k_ids"], ["M1"])
+        self.assertEqual(example["summary"]["merged_duplicates"], 1)
 
 
 if __name__ == "__main__":

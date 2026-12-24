@@ -1,0 +1,41 @@
+{
+  "case_id": "minimal-example",
+  "research_question": "Does digital cognitive behavioral therapy improve insomnia in adults?",
+  "include_criteria": [
+    "adults with chronic insomnia",
+    "digital cognitive behavioral therapy",
+    "randomized controlled trials"
+  ],
+  "exclude_criteria": ["animal studies"],
+  "time_range": "2015-2025",
+  "top_k": 2,
+  "candidates": [
+    {
+      "id": "M1",
+      "title": "Digital cognitive behavioral therapy for insomnia in adults: a randomized controlled trial",
+      "abstract": "In this randomized controlled trial, 140 adults with chronic insomnia received digital cognitive behavioral therapy or usual care, and sleep outcomes improved at 8 weeks.",
+      "year": 2021,
+      "authors": ["Alice Smith"],
+      "venue": "Sleep Medicine",
+      "doi": "10.1000/minimal.1",
+      "type": "journal article"
+    },
+    {
+      "id": "M1-EXPORT",
+      "title": "Digital cognitive behavioral therapy for insomnia in adults: a randomized controlled trial",
+      "year": 2021,
+      "doi": "https://doi.org/10.1000/MINIMAL.1",
+      "source": "second database export"
+    },
+    {
+      "id": "M3",
+      "title": "Mindfulness-based stress reduction for chronic low back pain: a randomized controlled trial",
+      "abstract": "Adults with chronic low back pain received mindfulness-based stress reduction; pain scores improved at 6 months.",
+      "year": 2020,
+      "authors": ["Bob Lee"],
+      "venue": "Pain",
+      "doi": "10.1000/minimal.3",
+      "type": "journal article"
+    }
+  ]
+}

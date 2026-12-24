@@ -183,6 +183,29 @@ def verify_result(case, result, top_k_override=None):
         aux_issues.append("data_access.mode missing")
     add("queries_limitations_data_access_present", not aux_issues, "; ".join(aux_issues))
 
+    src_issues = []
+    src = result.get("sources")
+    fresh_src = fresh.get("sources", [])
+    if not (isinstance(src, list) and len(src) == len(fresh_src)):
+        src_issues.append("sources missing or length differs from recompute")
+    else:
+        for a, b in zip(src, fresh_src):
+            if (not isinstance(a, dict) or a.get("record_id") != b.get("record_id")
+                    or a.get("input_id") != b.get("input_id") or a.get("locator") != b.get("locator")):
+                src_issues.append("sources entry mismatch for %r" % (b.get("record_id"),))
+                break
+    chg = result.get("change_records")
+    fresh_chg = fresh.get("change_records", [])
+    if not (isinstance(chg, list) and len(chg) == len(fresh_chg)):
+        src_issues.append("change_records missing or length differs from recompute")
+    else:
+        for a, b in zip(chg, fresh_chg):
+            if (not isinstance(a, dict) or a.get("seq") != b.get("seq")
+                    or a.get("type") != b.get("type") or a.get("target") != b.get("target")):
+                src_issues.append("change_records entry mismatch at seq=%r" % (b.get("seq"),))
+                break
+    add("sources_and_change_records_present", not src_issues, "; ".join(src_issues))
+
     errors = []
     for c in checks:
         if not c["ok"]:

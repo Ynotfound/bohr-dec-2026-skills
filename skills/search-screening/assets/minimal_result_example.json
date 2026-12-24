@@ -1,0 +1,1243 @@
+{
+  "schema_version": "1.0",
+  "skill": "search-screening",
+  "skill_version": "1.0.0",
+  "case_id": "minimal-example",
+  "research_question": "Does digital cognitive behavioral therapy improve insomnia in adults?",
+  "status": "complete",
+  "status_detail": "全部 3 条候选已完成筛选，无待定项。 排序仅覆盖保留项 1 条（k=2）。",
+  "pipeline_completed": true,
+  "summary": {
+    "input_records": 3,
+    "unique_records": 2,
+    "merged_duplicates": 1,
+    "kept": 1,
+    "core": 1,
+    "method": 0,
+    "background": 0,
+    "pending": 0,
+    "excluded": 1,
+    "version_groups": 1,
+    "conflicts": 0,
+    "missing_abstract": 0,
+    "missing_year": 0,
+    "preprint_records": 0,
+    "linked_report_groups": 0
+  },
+  "top_k": 2,
+  "top_k_source": "case.top_k",
+  "top_k_ids": [
+    "M1"
+  ],
+  "top_k_entries": [
+    {
+      "rank": 1,
+      "tie_group": "G01",
+      "id": "M1",
+      "label": "core",
+      "score": 89.62,
+      "confidence": 0.92,
+      "title": "Digital cognitive behavioral therapy for insomnia in adults: a randomized controlled trial",
+      "year": 2021,
+      "doi": "10.1000/minimal.1",
+      "reason_codes": [
+        "R1"
+      ],
+      "evidence": [
+        {
+          "record_id": "M1",
+          "field": "abstract",
+          "start": 11,
+          "end": 99,
+          "quote": "domized controlled trial, 140 adults with chronic insomnia received digital cognitive be",
+          "term": "adults chronic insomnia",
+          "role": "population",
+          "weight": 6.0,
+          "locator": "M1#abstract[11:99]"
+        },
+        {
+          "record_id": "M1",
+          "field": "abstract",
+          "start": 0,
+          "end": 65,
+          "quote": "In this randomized controlled trial, 140 adults with chronic inso",
+          "term": "randomized controlled trials",
+          "role": "design",
+          "weight": 5.0,
+          "locator": "M1#abstract[0:65]"
+        }
+      ]
+    }
+  ],
+  "ranking": [
+    {
+      "rank": 1,
+      "tie_group": "G01",
+      "id": "M1",
+      "decision": "keep",
+      "label": "core",
+      "score": 89.62,
+      "confidence": 0.92,
+      "title": "Digital cognitive behavioral therapy for insomnia in adults: a randomized controlled trial",
+      "year": 2021,
+      "venue": "Sleep Medicine",
+      "doi": "10.1000/minimal.1",
+      "authors": [
+        "Alice Smith"
+      ],
+      "type": "journal article",
+      "url": "",
+      "source": "",
+      "query": "",
+      "topic_coverage": 0.875,
+      "combined_coverage": 0.925,
+      "matched_terms": [
+        {
+          "term": "adults chronic insomnia",
+          "group": "population",
+          "field": "abstract",
+          "weight": 6.0,
+          "factor": 1.0,
+          "start": 11,
+          "end": 99,
+          "quote": "domized controlled trial, 140 adults with chronic insomnia received digital cognitive be"
+        },
+        {
+          "term": "behavioral therapy",
+          "group": "topic",
+          "field": "abstract",
+          "weight": 5.0,
+          "factor": 1.0,
+          "start": 67,
+          "end": 145,
+          "quote": "ia received digital cognitive behavioral therapy or usual care, and sleep outc"
+        },
+        {
+          "term": "chronic insomnia",
+          "group": "population",
+          "field": "abstract",
+          "weight": 5.0,
+          "factor": 1.0,
+          "start": 23,
+          "end": 99,
+          "quote": "rolled trial, 140 adults with chronic insomnia received digital cognitive be"
+        },
+        {
+          "term": "cognitive behavioral",
+          "group": "topic",
+          "field": "abstract",
+          "weight": 5.0,
+          "factor": 1.0,
+          "start": 57,
+          "end": 137,
+          "quote": "nic insomnia received digital cognitive behavioral therapy or usual care, and sl"
+        },
+        {
+          "term": "digital cognitive",
+          "group": "topic",
+          "field": "abstract",
+          "weight": 5.0,
+          "factor": 1.0,
+          "start": 49,
+          "end": 126,
+          "quote": "ith chronic insomnia received digital cognitive behavioral therapy or usual c"
+        },
+        {
+          "term": "digital cognitive behavioral therapy",
+          "group": "topic",
+          "field": "abstract",
+          "weight": 5.0,
+          "factor": 1.0,
+          "start": 49,
+          "end": 145,
+          "quote": "ith chronic insomnia received digital cognitive behavioral therapy or usual care, and sleep outc"
+        }
+      ],
+      "matched_counts": {
+        "topic_hit": 11,
+        "topic_total": 13,
+        "population_hit": 5,
+        "population_total": 5,
+        "design_hit": 6,
+        "design_total": 6
+      },
+      "reasons": [
+        {
+          "rule": "R1",
+          "message": "主题覆盖度 0.88 且摘要提供直接证据；纳入标准检查通过"
+        }
+      ],
+      "evidence": [
+        {
+          "record_id": "M1",
+          "field": "abstract",
+          "start": 11,
+          "end": 99,
+          "quote": "domized controlled trial, 140 adults with chronic insomnia received digital cognitive be",
+          "term": "adults chronic insomnia",
+          "role": "population",
+          "weight": 6.0,
+          "locator": "M1#abstract[11:99]"
+        },
+        {
+          "record_id": "M1",
+          "field": "abstract",
+          "start": 0,
+          "end": 65,
+          "quote": "In this randomized controlled trial, 140 adults with chronic inso",
+          "term": "randomized controlled trials",
+          "role": "design",
+          "weight": 5.0,
+          "locator": "M1#abstract[0:65]"
+        },
+        {
+          "record_id": "M1",
+          "field": "abstract",
+          "start": 23,
+          "end": 99,
+          "quote": "rolled trial, 140 adults with chronic insomnia received digital cognitive be",
+          "term": "chronic insomnia",
+          "role": "population",
+          "weight": 5.0,
+          "locator": "M1#abstract[23:99]"
+        },
+        {
+          "record_id": "M1",
+          "field": "abstract",
+          "start": 49,
+          "end": 126,
+          "quote": "ith chronic insomnia received digital cognitive behavioral therapy or usual c",
+          "term": "digital cognitive",
+          "role": "topic",
+          "weight": 5.0,
+          "locator": "M1#abstract[49:126]"
+        }
+      ],
+      "flags": [
+        "version_merged"
+      ],
+      "merged_record_ids": [
+        "M1-EXPORT"
+      ],
+      "version_note": "duplicate_exports_merged",
+      "trial_ids": [],
+      "score_components": {
+        "relevance": 41.62,
+        "evidence": 13.0,
+        "criteria_fit": 15.0,
+        "metadata": 10.0,
+        "source_quality": 5.0,
+        "type_fit": 5.0,
+        "annotation_consistency": 0.0
+      }
+    }
+  ],
+  "pending": [],
+  "excluded": [
+    {
+      "id": "M3",
+      "score": 55.78,
+      "title": "Mindfulness-based stress reduction for chronic low back pain: a randomized controlled trial",
+      "year": 2020,
+      "doi": "10.1000/minimal.3",
+      "url": "",
+      "source": "",
+      "query": "",
+      "reasons": [
+        {
+          "rule": "EX3",
+          "message": "主题覆盖度过低（topic_coverage=0.08），标题/摘要未支持研究问题"
+        }
+      ],
+      "flags": [],
+      "exclusion_hits": []
+    }
+  ],
+  "merged_duplicates": [
+    {
+      "id": "M1-EXPORT",
+      "merged_into": "M1",
+      "duplicate_relation": "duplicate_record_same_doi",
+      "title": "Digital cognitive behavioral therapy for insomnia in adults: a randomized controlled trial",
+      "year": 2021,
+      "doi": "10.1000/minimal.1",
+      "venue": "",
+      "source": "second database export",
+      "reasons": [
+        {
+          "rule": "M1",
+          "message": "与 M1 为同一论文的重复记录/版本变体（duplicate_record_same_doi），合并到代表记录，不重复排序"
+        }
+      ]
+    }
+  ],
+  "screened_records": [
+    {
+      "id": "M1",
+      "input_id": "M1",
+      "decision": "keep",
+      "label": "core",
+      "hard_excluded": false,
+      "conflict": false,
+      "confidence": 0.92,
+      "score": 89.62,
+      "score_hundredths": 8962,
+      "score_components": {
+        "relevance": 41.62,
+        "evidence": 13.0,
+        "criteria_fit": 15.0,
+        "metadata": 10.0,
+        "source_quality": 5.0,
+        "type_fit": 5.0,
+        "annotation_consistency": 0.0
+      },
+      "coverage": {
+        "topic": 0.875,
+        "population": 1.0,
+        "design": 1.0,
+        "combined": 0.925,
+        "parts": {
+          "topic": 0.875,
+          "population": 1.0,
+          "design": 1.0
+        }
+      },
+      "title": "Digital cognitive behavioral therapy for insomnia in adults: a randomized controlled trial",
+      "year": 2021,
+      "venue": "Sleep Medicine",
+      "doi": "10.1000/minimal.1",
+      "authors": [
+        "Alice Smith"
+      ],
+      "type": "journal article",
+      "source": "",
+      "query": "",
+      "url": "",
+      "input_index": 0,
+      "matched_terms": [
+        {
+          "term": "adults chronic insomnia",
+          "group": "population",
+          "field": "abstract",
+          "weight": 6.0,
+          "factor": 1.0,
+          "start": 11,
+          "end": 99,
+          "quote": "domized controlled trial, 140 adults with chronic insomnia received digital cognitive be"
+        },
+        {
+          "term": "behavioral therapy",
+          "group": "topic",
+          "field": "abstract",
+          "weight": 5.0,
+          "factor": 1.0,
+          "start": 67,
+          "end": 145,
+          "quote": "ia received digital cognitive behavioral therapy or usual care, and sleep outc"
+        },
+        {
+          "term": "chronic insomnia",
+          "group": "population",
+          "field": "abstract",
+          "weight": 5.0,
+          "factor": 1.0,
+          "start": 23,
+          "end": 99,
+          "quote": "rolled trial, 140 adults with chronic insomnia received digital cognitive be"
+        },
+        {
+          "term": "cognitive behavioral",
+          "group": "topic",
+          "field": "abstract",
+          "weight": 5.0,
+          "factor": 1.0,
+          "start": 57,
+          "end": 137,
+          "quote": "nic insomnia received digital cognitive behavioral therapy or usual care, and sl"
+        },
+        {
+          "term": "digital cognitive",
+          "group": "topic",
+          "field": "abstract",
+          "weight": 5.0,
+          "factor": 1.0,
+          "start": 49,
+          "end": 126,
+          "quote": "ith chronic insomnia received digital cognitive behavioral therapy or usual c"
+        },
+        {
+          "term": "digital cognitive behavioral therapy",
+          "group": "topic",
+          "field": "abstract",
+          "weight": 5.0,
+          "factor": 1.0,
+          "start": 49,
+          "end": 145,
+          "quote": "ith chronic insomnia received digital cognitive behavioral therapy or usual care, and sleep outc"
+        },
+        {
+          "term": "randomized controlled trials",
+          "group": "design",
+          "field": "abstract",
+          "weight": 5.0,
+          "factor": 1.0,
+          "start": 0,
+          "end": 65,
+          "quote": "In this randomized controlled trial, 140 adults with chronic inso"
+        },
+        {
+          "term": "adults",
+          "group": "population",
+          "field": "abstract",
+          "weight": 4.0,
+          "factor": 1.0,
+          "start": 11,
+          "end": 77,
+          "quote": "domized controlled trial, 140 adults with chronic insomnia receive"
+        }
+      ],
+      "matched_counts": {
+        "topic_hit": 11,
+        "topic_total": 13,
+        "population_hit": 5,
+        "population_total": 5,
+        "design_hit": 6,
+        "design_total": 6
+      },
+      "exclusion_hits": [],
+      "reasons": [
+        {
+          "rule": "R1",
+          "message": "主题覆盖度 0.88 且摘要提供直接证据；纳入标准检查通过"
+        }
+      ],
+      "evidence": [
+        {
+          "record_id": "M1",
+          "field": "abstract",
+          "start": 11,
+          "end": 99,
+          "quote": "domized controlled trial, 140 adults with chronic insomnia received digital cognitive be",
+          "term": "adults chronic insomnia",
+          "role": "population",
+          "weight": 6.0,
+          "locator": "M1#abstract[11:99]"
+        },
+        {
+          "record_id": "M1",
+          "field": "abstract",
+          "start": 0,
+          "end": 65,
+          "quote": "In this randomized controlled trial, 140 adults with chronic inso",
+          "term": "randomized controlled trials",
+          "role": "design",
+          "weight": 5.0,
+          "locator": "M1#abstract[0:65]"
+        },
+        {
+          "record_id": "M1",
+          "field": "abstract",
+          "start": 23,
+          "end": 99,
+          "quote": "rolled trial, 140 adults with chronic insomnia received digital cognitive be",
+          "term": "chronic insomnia",
+          "role": "population",
+          "weight": 5.0,
+          "locator": "M1#abstract[23:99]"
+        },
+        {
+          "record_id": "M1",
+          "field": "abstract",
+          "start": 49,
+          "end": 126,
+          "quote": "ith chronic insomnia received digital cognitive behavioral therapy or usual c",
+          "term": "digital cognitive",
+          "role": "topic",
+          "weight": 5.0,
+          "locator": "M1#abstract[49:126]"
+        },
+        {
+          "record_id": "M1",
+          "field": "abstract",
+          "start": 49,
+          "end": 145,
+          "quote": "ith chronic insomnia received digital cognitive behavioral therapy or usual care, and sleep outc",
+          "term": "digital cognitive behavioral therapy",
+          "role": "topic",
+          "weight": 5.0,
+          "locator": "M1#abstract[49:145]"
+        },
+        {
+          "record_id": "M1",
+          "field": "abstract",
+          "start": 57,
+          "end": 137,
+          "quote": "nic insomnia received digital cognitive behavioral therapy or usual care, and sl",
+          "term": "cognitive behavioral",
+          "role": "topic",
+          "weight": 5.0,
+          "locator": "M1#abstract[57:137]"
+        }
+      ],
+      "flags": [
+        "version_merged"
+      ],
+      "missing_fields": [],
+      "opinions": [],
+      "merged_into": null,
+      "merged_record_ids": [
+        "M1-EXPORT"
+      ],
+      "duplicate_relation": null,
+      "version_note": "duplicate_exports_merged",
+      "trial_ids": [],
+      "is_preprint": false,
+      "is_published": true,
+      "is_review": false,
+      "is_indirect": false,
+      "evidence_origin": {
+        "title": "M1",
+        "abstract": "M1",
+        "year": "M1",
+        "venue": "M1",
+        "doi": "M1",
+        "authors": "M1",
+        "type": "M1"
+      },
+      "rank": 1,
+      "tie_group": "G01",
+      "review_priority": null
+    },
+    {
+      "id": "M1-EXPORT",
+      "input_id": "M1-EXPORT",
+      "decision": "merged",
+      "label": "duplicate",
+      "hard_excluded": false,
+      "conflict": false,
+      "confidence": 1.0,
+      "score": null,
+      "score_hundredths": null,
+      "score_components": {},
+      "coverage": {},
+      "title": "Digital cognitive behavioral therapy for insomnia in adults: a randomized controlled trial",
+      "year": 2021,
+      "venue": "",
+      "doi": "10.1000/minimal.1",
+      "authors": [],
+      "type": "",
+      "source": "second database export",
+      "query": "",
+      "url": "",
+      "input_index": 1,
+      "matched_terms": [],
+      "matched_counts": {},
+      "exclusion_hits": [],
+      "reasons": [
+        {
+          "rule": "M1",
+          "message": "与 M1 为同一论文的重复记录/版本变体（duplicate_record_same_doi），合并到代表记录，不重复排序"
+        }
+      ],
+      "evidence": [],
+      "flags": [
+        "merged_duplicate",
+        "missing_abstract",
+        "missing_authors",
+        "missing_type",
+        "missing_venue"
+      ],
+      "missing_fields": [],
+      "opinions": [],
+      "merged_into": "M1",
+      "merged_record_ids": [],
+      "duplicate_relation": "duplicate_record_same_doi",
+      "version_note": null,
+      "trial_ids": [],
+      "is_preprint": false,
+      "is_published": false,
+      "is_review": false,
+      "is_indirect": false,
+      "rank": null,
+      "tie_group": null,
+      "review_priority": null
+    },
+    {
+      "id": "M3",
+      "input_id": "M3",
+      "decision": "exclude",
+      "label": "excluded",
+      "hard_excluded": false,
+      "conflict": false,
+      "confidence": 0.83,
+      "score": 55.78,
+      "score_hundredths": 5578,
+      "score_components": {
+        "relevance": 10.78,
+        "evidence": 10.0,
+        "criteria_fit": 15.0,
+        "metadata": 10.0,
+        "source_quality": 5.0,
+        "type_fit": 5.0,
+        "annotation_consistency": 0.0
+      },
+      "coverage": {
+        "topic": 0.0833,
+        "population": 0.3478,
+        "design": 0.6,
+        "combined": 0.2395,
+        "parts": {
+          "topic": 0.0833,
+          "population": 0.3478,
+          "design": 0.6
+        }
+      },
+      "title": "Mindfulness-based stress reduction for chronic low back pain: a randomized controlled trial",
+      "year": 2020,
+      "venue": "Pain",
+      "doi": "10.1000/minimal.3",
+      "authors": [
+        "Bob Lee"
+      ],
+      "type": "journal article",
+      "source": "",
+      "query": "",
+      "url": "",
+      "input_index": 2,
+      "matched_terms": [
+        {
+          "term": "adults",
+          "group": "population",
+          "field": "abstract",
+          "weight": 4.0,
+          "factor": 1.0,
+          "start": 0,
+          "end": 36,
+          "quote": "Adults with chronic low back pain re"
+        },
+        {
+          "term": "chronic",
+          "group": "population",
+          "field": "abstract",
+          "weight": 4.0,
+          "factor": 1.0,
+          "start": 0,
+          "end": 49,
+          "quote": "Adults with chronic low back pain received mindfu"
+        },
+        {
+          "term": "randomized controlled trials",
+          "group": "design",
+          "field": "title",
+          "weight": 5.0,
+          "factor": 0.6,
+          "start": 35,
+          "end": 91,
+          "quote": "for chronic low back pain: a randomized controlled trial"
+        },
+        {
+          "term": "controlled trials",
+          "group": "design",
+          "field": "title",
+          "weight": 4.0,
+          "factor": 0.6,
+          "start": 45,
+          "end": 91,
+          "quote": "c low back pain: a randomized controlled trial"
+        },
+        {
+          "term": "randomized controlled",
+          "group": "design",
+          "field": "title",
+          "weight": 4.0,
+          "factor": 0.6,
+          "start": 35,
+          "end": 91,
+          "quote": "for chronic low back pain: a randomized controlled trial"
+        },
+        {
+          "term": "adults",
+          "group": "topic",
+          "field": "abstract",
+          "weight": 2.0,
+          "factor": 1.0,
+          "start": 0,
+          "end": 36,
+          "quote": "Adults with chronic low back pain re"
+        },
+        {
+          "term": "improve",
+          "group": "topic",
+          "field": "abstract",
+          "weight": 2.0,
+          "factor": 1.0,
+          "start": 61,
+          "end": 112,
+          "quote": "stress reduction; pain scores improved at 6 months."
+        },
+        {
+          "term": "controlled",
+          "group": "design",
+          "field": "title",
+          "weight": 3.0,
+          "factor": 0.6,
+          "start": 45,
+          "end": 91,
+          "quote": "c low back pain: a randomized controlled trial"
+        }
+      ],
+      "matched_counts": {
+        "topic_hit": 2,
+        "topic_total": 13,
+        "population_hit": 2,
+        "population_total": 5,
+        "design_hit": 6,
+        "design_total": 6
+      },
+      "exclusion_hits": [],
+      "reasons": [
+        {
+          "rule": "EX3",
+          "message": "主题覆盖度过低（topic_coverage=0.08），标题/摘要未支持研究问题"
+        }
+      ],
+      "evidence": [
+        {
+          "record_id": "M3",
+          "field": "abstract",
+          "start": 0,
+          "end": 36,
+          "quote": "Adults with chronic low back pain re",
+          "term": "adults",
+          "role": "population",
+          "weight": 4.0,
+          "locator": "M3#abstract[0:36]"
+        },
+        {
+          "record_id": "M3",
+          "field": "abstract",
+          "start": 0,
+          "end": 49,
+          "quote": "Adults with chronic low back pain received mindfu",
+          "term": "chronic",
+          "role": "population",
+          "weight": 4.0,
+          "locator": "M3#abstract[0:49]"
+        },
+        {
+          "record_id": "M3",
+          "field": "abstract",
+          "start": 61,
+          "end": 112,
+          "quote": "stress reduction; pain scores improved at 6 months.",
+          "term": "improve",
+          "role": "topic",
+          "weight": 2.0,
+          "locator": "M3#abstract[61:112]"
+        },
+        {
+          "record_id": "M3",
+          "field": "title",
+          "start": 35,
+          "end": 91,
+          "quote": "for chronic low back pain: a randomized controlled trial",
+          "term": "randomized controlled trials",
+          "role": "design",
+          "weight": 5.0,
+          "locator": "M3#title[35:91]"
+        },
+        {
+          "record_id": "M3",
+          "field": "title",
+          "start": 45,
+          "end": 91,
+          "quote": "c low back pain: a randomized controlled trial",
+          "term": "controlled trials",
+          "role": "design",
+          "weight": 4.0,
+          "locator": "M3#title[45:91]"
+        },
+        {
+          "record_id": "M3",
+          "field": "title",
+          "start": 56,
+          "end": 91,
+          "quote": "pain: a randomized controlled trial",
+          "term": "trials",
+          "role": "design",
+          "weight": 3.0,
+          "locator": "M3#title[56:91]"
+        }
+      ],
+      "flags": [],
+      "missing_fields": [],
+      "opinions": [],
+      "merged_into": null,
+      "merged_record_ids": [],
+      "duplicate_relation": null,
+      "version_note": null,
+      "trial_ids": [],
+      "is_preprint": false,
+      "is_published": true,
+      "is_review": false,
+      "is_indirect": false,
+      "evidence_origin": {
+        "title": "M3",
+        "abstract": "M3",
+        "year": "M3",
+        "venue": "M3",
+        "doi": "M3",
+        "authors": "M3",
+        "type": "M3"
+      },
+      "rank": null,
+      "tie_group": null,
+      "review_priority": null
+    }
+  ],
+  "duplicates": {
+    "policy": "同一 DOI、规范化标题一致、标题词集合 Jaccard>=0.92（且作者姓氏重叠或年份相近）、Jaccard>=0.85 且第一作者相同、年份一致且双方均无注册号，或摘要词集合 Jaccard>=0.90 且第一作者相同、年份±1 且双方均无注册号的记录合并（带注册号的多篇报告不视为重复，见 linked_reports）；代表记录优先正式发表版本，其次元数据完整度，再按 ID 字典序；合并项不参与排序。",
+    "groups": [
+      {
+        "representative": "M1",
+        "merged_into": "M1",
+        "members": [
+          {
+            "id": "M1-EXPORT",
+            "input_id": "M1-EXPORT",
+            "relationship": "duplicate_record_same_doi",
+            "is_preprint": false,
+            "year": 2021,
+            "venue": "",
+            "doi": "10.1000/minimal.1",
+            "source": "second database export",
+            "input_index": 1
+          }
+        ],
+        "size": 2,
+        "reason": "同一 DOI/标题/近似标题合并（带注册号的多篇报告不合并）；优先正式发表版本，其次元数据完整度，再按 ID 字典序",
+        "dedup_key": "same_doi"
+      }
+    ]
+  },
+  "conflicts": {
+    "policy": "输入标注（fixture）彼此冲突时不按多数裁决，升级为 pending；与硬性排除冲突时保留排除并记录分歧。",
+    "items": []
+  },
+  "linked_reports": [],
+  "uncertainty": {
+    "level": "low",
+    "items": [
+      {
+        "record_id": "M1-EXPORT",
+        "level": "low",
+        "issue": "merged_duplicate",
+        "detail": "合并到 M1（duplicate_record_same_doi）"
+      }
+    ],
+    "handling": "缺失摘要/年份、标注冲突、低覆盖边界均保守置为 pending；不补造数据。"
+  },
+  "handoff": {
+    "human_review_ids": [],
+    "review_queue": [],
+    "k": 2,
+    "tie_policy": "先按标签层级 core<method<background 排序，再按百分制得分降序；同分按摘要证据数多者、年份新者、ID 字典序升序排；完全同分同层共享 tie_group。"
+  },
+  "criteria_interpretation": {
+    "research_question": "Does digital cognitive behavioral therapy improve insomnia in adults?",
+    "research_question_source": "research_question",
+    "criteria_keys": {
+      "include": "case.include_criteria",
+      "exclude": "case.exclude_criteria"
+    },
+    "criteria_missing": false,
+    "time_range": {
+      "start": 2015,
+      "end": 2025,
+      "sources": [
+        "case.time_range"
+      ]
+    },
+    "groups_present": {
+      "topic": true,
+      "population": true,
+      "design": true
+    },
+    "term_counts": {
+      "topic": 13,
+      "population": 5,
+      "design": 6
+    },
+    "topic_terms": [
+      {
+        "term": "behavioral therapy",
+        "kind": "phrase",
+        "weight": 5.0,
+        "sources": [
+          "question",
+          "include"
+        ]
+      },
+      {
+        "term": "cognitive behavioral",
+        "kind": "phrase",
+        "weight": 5.0,
+        "sources": [
+          "question",
+          "include"
+        ]
+      },
+      {
+        "term": "digital cognitive",
+        "kind": "phrase",
+        "weight": 5.0,
+        "sources": [
+          "question",
+          "include"
+        ]
+      },
+      {
+        "term": "digital cognitive behavioral therapy",
+        "kind": "phrase",
+        "weight": 5.0,
+        "sources": [
+          "include"
+        ]
+      },
+      {
+        "term": "behavioral",
+        "kind": "word",
+        "weight": 4.0,
+        "sources": [
+          "question",
+          "include"
+        ]
+      },
+      {
+        "term": "cognitive",
+        "kind": "word",
+        "weight": 4.0,
+        "sources": [
+          "question",
+          "include"
+        ]
+      },
+      {
+        "term": "digital",
+        "kind": "word",
+        "weight": 4.0,
+        "sources": [
+          "question",
+          "include"
+        ]
+      },
+      {
+        "term": "therapy",
+        "kind": "word",
+        "weight": 4.0,
+        "sources": [
+          "question",
+          "include"
+        ]
+      },
+      {
+        "term": "improve insomnia",
+        "kind": "phrase",
+        "weight": 3.0,
+        "sources": [
+          "question"
+        ]
+      },
+      {
+        "term": "therapy improve",
+        "kind": "phrase",
+        "weight": 3.0,
+        "sources": [
+          "question"
+        ]
+      },
+      {
+        "term": "adults",
+        "kind": "word",
+        "weight": 2.0,
+        "sources": [
+          "question"
+        ]
+      },
+      {
+        "term": "improve",
+        "kind": "word",
+        "weight": 2.0,
+        "sources": [
+          "question"
+        ]
+      },
+      {
+        "term": "insomnia",
+        "kind": "word",
+        "weight": 2.0,
+        "sources": [
+          "question"
+        ]
+      }
+    ],
+    "population_terms": [
+      {
+        "term": "adults chronic insomnia",
+        "kind": "phrase",
+        "weight": 6.0,
+        "sources": [
+          "include"
+        ]
+      },
+      {
+        "term": "chronic insomnia",
+        "kind": "phrase",
+        "weight": 5.0,
+        "sources": [
+          "include"
+        ]
+      },
+      {
+        "term": "adults",
+        "kind": "word",
+        "weight": 4.0,
+        "sources": [
+          "include"
+        ]
+      },
+      {
+        "term": "chronic",
+        "kind": "word",
+        "weight": 4.0,
+        "sources": [
+          "include"
+        ]
+      },
+      {
+        "term": "insomnia",
+        "kind": "word",
+        "weight": 4.0,
+        "sources": [
+          "include"
+        ]
+      }
+    ],
+    "design_terms": [
+      {
+        "term": "randomized controlled trials",
+        "kind": "phrase",
+        "weight": 5.0,
+        "sources": [
+          "include"
+        ]
+      },
+      {
+        "term": "controlled trials",
+        "kind": "phrase",
+        "weight": 4.0,
+        "sources": [
+          "include"
+        ]
+      },
+      {
+        "term": "randomized controlled",
+        "kind": "phrase",
+        "weight": 4.0,
+        "sources": [
+          "include"
+        ]
+      },
+      {
+        "term": "controlled",
+        "kind": "word",
+        "weight": 3.0,
+        "sources": [
+          "include"
+        ]
+      },
+      {
+        "term": "randomized",
+        "kind": "word",
+        "weight": 3.0,
+        "sources": [
+          "include"
+        ]
+      },
+      {
+        "term": "trials",
+        "kind": "word",
+        "weight": 3.0,
+        "sources": [
+          "include"
+        ]
+      }
+    ],
+    "exclusion_clauses": [
+      {
+        "text": "animal studies",
+        "terms": [
+          "animal"
+        ]
+      }
+    ],
+    "label_rules": "core/method/background -> keep; pending -> human review; excluded -> exclude; duplicate -> merged",
+    "question_asks_review": false
+  },
+  "input": {
+    "path": null,
+    "filename": null,
+    "sha256": null,
+    "candidate_count": 3,
+    "candidate_container": "candidates",
+    "top_k_source": "case.top_k",
+    "top_k": 2
+  },
+  "sources": [
+    {
+      "record_id": "M1",
+      "input_id": "M1",
+      "input_index": 0,
+      "input_file": null,
+      "locator": "candidates[0]#M1",
+      "source": "",
+      "query": "",
+      "title": "Digital cognitive behavioral therapy for insomnia in adults: a randomized controlled trial",
+      "year": 2021,
+      "doi": "10.1000/minimal.1",
+      "url": ""
+    },
+    {
+      "record_id": "M1-EXPORT",
+      "input_id": "M1-EXPORT",
+      "input_index": 1,
+      "input_file": null,
+      "locator": "candidates[1]#M1-EXPORT",
+      "source": "second database export",
+      "query": "",
+      "title": "Digital cognitive behavioral therapy for insomnia in adults: a randomized controlled trial",
+      "year": 2021,
+      "doi": "10.1000/minimal.1",
+      "url": ""
+    },
+    {
+      "record_id": "M3",
+      "input_id": "M3",
+      "input_index": 2,
+      "input_file": null,
+      "locator": "candidates[2]#M3",
+      "source": "",
+      "query": "",
+      "title": "Mindfulness-based stress reduction for chronic low back pain: a randomized controlled trial",
+      "year": 2020,
+      "doi": "10.1000/minimal.3",
+      "url": ""
+    }
+  ],
+  "queries": [],
+  "limitations": [
+    "离线有限快照：仅处理输入 /input/case.json 中的候选记录，不连接数据库或在线检索接口，不声称全局召回。",
+    "相关性匹配为词法级（轻量词干、常见缩写与少量同义组、中文二元组），不做语义向量或受控词表扩展；阈值（0.24/0.58 等）为启发式，边界记录保守进入 pending。",
+    "输入中的标注、重复导出、冲突意见等 fixture 只作输入线索，不是人工金标准；未进行或伪造真实人工复核。",
+    "排序只覆盖保留项（core/method/background），待定与排除单列清单，最终科学取舍由人工复核。"
+  ],
+  "data_access": {
+    "mode": "offline_snapshot",
+    "network_used": false,
+    "credentials_required": false,
+    "note": "未连接数据库或外部接口，也不需要访问权限；仅读取输入文件中的候选快照。若输入为空、字段缺失或标注无法匹配，已在 status/uncertainty/warnings 中如实说明，未补造文献或复核结论。"
+  },
+  "change_records": [
+    {
+      "seq": 1,
+      "type": "merge_duplicate",
+      "target": "M1-EXPORT",
+      "detail": "与代表记录 M1 合并（duplicate_record_same_doi）；原记录保留在 screened_records/merged_duplicates 供核对"
+    },
+    {
+      "seq": 2,
+      "type": "input_read",
+      "target": "input",
+      "detail": "读取 3 条候选记录（文件=n/a，容器=candidates，sha256=n/a）；未改写原始记录"
+    },
+    {
+      "seq": 3,
+      "type": "criteria_interpretation",
+      "target": "research_question",
+      "detail": "研究问题来源=research_question；topic=13/population=5/design=6 词项，排除条款=1，时间范围=[2015,2025]"
+    },
+    {
+      "seq": 4,
+      "type": "screen_and_rank",
+      "target": "ranking",
+      "detail": "筛选完成：保留=1 待复核=0 排除=1 合并=1；评分与规则见 screened_records[].reasons/evidence"
+    },
+    {
+      "seq": 5,
+      "type": "editorial_note",
+      "target": "all",
+      "detail": "以上为确定性机器流水：未做人工改写、未伪造复核结论；输入 fixture 标注仅作线索记录于 opinions/conflicts。"
+    }
+  ],
+  "warnings": [],
+  "unmatched_annotations": [],
+  "violations": [],
+  "evidence_log": {
+    "query": "Does digital cognitive behavioral therapy improve insomnia in adults?",
+    "query_inputs": [],
+    "criteria_sources": {
+      "include": "case.include_criteria",
+      "exclude": "case.exclude_criteria"
+    },
+    "time_range": {
+      "start": 2015,
+      "end": 2025
+    },
+    "steps": [
+      {
+        "step": 1,
+        "action": "read_input",
+        "detail": "case_id=minimal-example; candidates=3; container=candidates"
+      },
+      {
+        "step": 2,
+        "action": "interpret_criteria",
+        "detail": "topic=13 population=5 design=6 exclude_clauses=1 time_range=(2015, 2025)"
+      },
+      {
+        "step": 3,
+        "action": "collect_fixture_opinions",
+        "detail": "opinion_entries=0 unmatched=0"
+      },
+      {
+        "step": 4,
+        "action": "deduplicate",
+        "detail": "groups=2 merged_duplicates=1"
+      },
+      {
+        "step": 5,
+        "action": "screen_and_score",
+        "detail": "scoring=0-100 additive (relevance45+evidence15+criteria15+metadata10+source5+type5+consistency5); ranking_tiers=core<method<background; ties shared tie_group"
+      },
+      {
+        "step": 6,
+        "action": "rank_and_handoff",
+        "detail": "k=2 kept=1 pending=0 excluded=1"
+      }
+    ],
+    "ruleset": "references/rules.md; references/contract.md",
+    "tool": "scripts/screen.py (1.0.0)",
+    "deterministic": true
+  },
+  "output_contract_check": {
+    "contract_key": null,
+    "spec_found": false,
+    "required_fields": [],
+    "aliased_fields": [],
+    "missing_from_result": [],
+    "nested_checks": {},
+    "note": "result 顶层保留全部计算字段；契约要求字段缺失时由执行 Agent 依据本结果补齐，不得删除已有字段。"
+  },
+  "example_only": true,
+  "example_notice": "示例输出：由 assets/minimal_case.json（自造合成小样例）离线运行生成，仅演示输入/调用/输出格式，不代表任何真实文献或官方案例结论。"
+}

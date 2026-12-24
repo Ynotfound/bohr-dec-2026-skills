@@ -538,6 +538,8 @@ def extract_criteria(case):
         v, kk = _get_ci(case, [key])
         if isinstance(v, dict):
             containers.append((key, v))
+    meta_keys = {"note", "notes", "description", "source", "version", "comment", "comments",
+                 "rationale", "policy", "label_rules", "unknown", "title"}
     for cname, cont in containers:
         if not isinstance(cont, dict):
             continue
@@ -549,7 +551,8 @@ def extract_criteria(case):
         if exc is not None:
             exclude_raw.append((cname, k2, exc))
             found_keys.setdefault("exclude", "%s.%s" % (cname, k2))
-        nested, k3 = _get_ci(cont, ["criteria", "screening_criteria", "eligibility_criteria", "inclusion_exclusion"])
+        nested, k3 = _get_ci(cont, ["criteria", "screening_criteria", "eligibility_criteria",
+                                    "inclusion_exclusion", "criteria_text"])
         if isinstance(nested, dict):
             inner_inc, ik1 = _get_ci(nested, ["include", "inclusion", "include_criteria", "inclusion_criteria"])
             inner_exc, ik2 = _get_ci(nested, ["exclude", "exclusion", "exclude_criteria", "exclusion_criteria"])
@@ -559,13 +562,48 @@ def extract_criteria(case):
             if inner_exc is not None:
                 exclude_raw.append((cname + "." + str(k3), ik2, inner_exc))
                 found_keys.setdefault("exclude", "%s.%s.%s" % (cname, k3, ik2))
+            # structured criteria dict: {"population": ..., "design": ..., "time_range": ...}
+            for kk, vv in nested.items():
+                lk = str(kk).lower()
+                if lk in ("include", "inclusion", "include_criteria", "inclusion_criteria",
+                          "exclude", "exclusion", "exclude_criteria", "exclusion_criteria"):
+                    continue
+                if vv is None or lk in meta_keys:
+                    continue
+                include_raw.append((cname + "." + str(k3), kk, {kk: vv}))
+                if lk not in TIME_KEYS:
+                    found_keys.setdefault("include", "%s.%s.%s" % (cname, k3, kk))
+        elif isinstance(nested, str) and nested.strip():
+            for label, target in ((r"(?:include|inclusion)(?:\s+criteria)?|纳入标准|纳入", include_raw),
+                                  (r"(?:exclude|exclusion)(?:\s+criteria)?|排除标准|排除", exclude_raw)):
+                for m in re.finditer(r"(?:" + label + r")\s*[:：]\s*([^\n]+)", nested, re.I):
+                    text = m.group(1)
+                    if text and text.strip():
+                        target.append((cname + "." + str(k3), "criteria_text", text.strip()))
+                        found_keys.setdefault("include" if target is include_raw else "exclude",
+                                              "%s.%s" % (cname, k3))
         nested2, k4 = _get_ci(cont, ["pico", "picox", "scope", "constraints"])
         if isinstance(nested2, dict):
             for kk, vv in nested2.items():
                 lk = str(kk).lower()
-                if lk in TIME_KEYS:
+                if vv is None or lk in meta_keys:
                     continue
                 include_raw.append((cname + "." + str(k4), kk, {kk: vv}))
+        if cname == "criteria" and isinstance(cont, dict):
+            # top-level "criteria": {"population": ..., "design": ..., ...}
+            for kk, vv in cont.items():
+                lk = str(kk).lower()
+                if lk in ("include", "inclusion", "include_criteria", "inclusion_criteria",
+                          "exclude", "exclusion", "exclude_criteria", "exclusion_criteria",
+                          "criteria", "screening_criteria", "eligibility_criteria",
+                          "inclusion_exclusion", "criteria_text", "pico", "picox", "scope",
+                          "constraints"):
+                    continue
+                if vv is None or lk in meta_keys:
+                    continue
+                include_raw.append((cname, kk, {kk: vv}))
+                if lk not in TIME_KEYS:
+                    found_keys.setdefault("include", "%s.%s" % (cname, kk))
 
     time_range = (None, None)
     time_sources = []
@@ -613,7 +651,7 @@ def extract_criteria(case):
                 if isinstance(_tv, str) and len(_tv) > len(task_text):
                     task_text = _tv
     if task_text:
-        for label, target in ((r"(?:include|inclusion)(?:\s+criteria)?", include_raw),
+        for label, target in ((r"(?:include|inclusion)(?:\s+criteria)?|纳入标准|纳入", include_raw),
                               (r"(?:exclude|exclusion)(?:\s+criteria)?|排除标准|排除", exclude_raw)):
             for m in re.finditer(r"(?:" + label + r")\s*[:：]\s*([^\n]+)", task_text, re.I):
                 text = m.group(1)
@@ -677,9 +715,20 @@ def extract_criteria(case):
                 for seg in split_clauses(s, extra_or=True):
                     exclude_clauses.append({"text": seg, "source": "exclude",
                                             "origin": "%s.%s" % (cname, k)})
+    def dedupe_clauses(items):
+        seen = set()
+        out = []
+        for c in items:
+            key = (c.get("source"), c.get("text"), c.get("group"))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(c)
+        return out
+
     return {
-        "include": include_clauses,
-        "exclude": exclude_clauses,
+        "include": dedupe_clauses(include_clauses),
+        "exclude": dedupe_clauses(exclude_clauses),
         "time_range": time_range,
         "time_sources": sorted(set(time_sources)),
         "found_keys": found_keys,
@@ -704,8 +753,13 @@ _IMPERATIVE_TOPIC_RE = re.compile(
 _CN_IMPERATIVE_RE = re.compile(r"^(?:请)?(?:筛选|检索|查找|找出|选出|整理|排序)[^：:。；;]{0,24}?(?:关于|有关|针对|涉及|主题为|主题是)\s*")
 
 
-def _question_from_task_text(text):
-    """Derive a short research-topic phrase from task/instruction prose when no explicit question field exists."""
+def _question_from_task_text(text, strict=False):
+    """Derive a short research-topic phrase from task/instruction prose when no explicit question field exists.
+
+    strict=True only accepts an explicitly labeled question, a question mark, or an
+    imperative topic sentence ("Screen candidates on ..."), so generic task headings
+    are not mistaken for a research topic.
+    """
     if not isinstance(text, str):
         return ""
     lines = []
@@ -729,13 +783,18 @@ def _question_from_task_text(text):
     picked = []
     total = 0
     for seg in segs:
+        raw_seg = seg
         seg = seg.strip().strip('"').strip("'")
         if not seg or _PROCEDURAL_RE.match(seg):
             continue
         before = seg
         seg = _IMPERATIVE_TOPIC_RE.sub("", seg)
-        if seg == before:
+        had_imperative = seg != before
+        if not had_imperative:
             seg = _CN_IMPERATIVE_RE.sub("", seg)
+            had_imperative = seg != before
+        if strict and not had_imperative and "?" not in raw_seg and "？" not in raw_seg:
+            continue
         seg = seg.strip(" :：-—")
         if len(seg) < 3 or _PROCEDURAL_RE.match(seg):
             continue
@@ -748,6 +807,63 @@ def _question_from_task_text(text):
         if len(picked) >= 2:
             break
     return " ; ".join(picked)
+
+
+def _task_text_question(case, strict=True):
+    """Return (question_text, source_key) from task prose on the case or nested containers."""
+    for tk in TASK_TEXT_KEYS:
+        v, k = _get_ci(case, [tk])
+        if isinstance(v, str) and v.strip():
+            src_name = "task.md" if str(k) == "_external_task_text" else str(k)
+            q3 = _question_from_task_text(v, strict=strict)
+            if q3:
+                return q3, src_name
+    for sub in ("input", "data", "case", "task", "task_spec", "spec", "task_info"):
+        v, _ = _get_ci(case, [sub])
+        if isinstance(v, dict):
+            for tk in TASK_TEXT_KEYS:
+                v2, k2 = _get_ci(v, [tk])
+                if isinstance(v2, str) and v2.strip():
+                    q3 = _question_from_task_text(v2, strict=strict)
+                    if q3:
+                        return q3, "%s.%s" % (sub, k2)
+    return None
+
+
+def _queries_as_question(case):
+    """Use actual query-input texts as the retrieval topic when no explicit research question exists."""
+    if not isinstance(case, dict):
+        return ""
+    sources = [case]
+    for sub in ("input", "data", "case_input", "task_spec"):
+        v, _ = _get_ci(case, [sub])
+        if isinstance(v, dict):
+            sources.append(v)
+    for src in sources:
+        for qkey in QUERY_CONTAINER_KEYS:
+            qv, _ = _get_ci(src, [qkey])
+            texts = []
+            if isinstance(qv, list):
+                for it in qv:
+                    t = it.strip() if isinstance(it, str) else _query_text(it)
+                    if t and t.strip():
+                        texts.append(t.strip())
+            elif isinstance(qv, dict):
+                for _qid, sub in qv.items():
+                    if isinstance(sub, str):
+                        t = sub.strip()
+                    elif isinstance(sub, (dict, list)):
+                        t = _query_text(sub)
+                    else:
+                        t = ""
+                    if t and t.strip():
+                        texts.append(t.strip())
+            elif isinstance(qv, str) and qv.strip():
+                texts.append(qv.strip())
+            uniq = list(dict.fromkeys(texts))
+            if uniq:
+                return " ; ".join(uniq)[:320]
+    return ""
 
 
 def extract_research_question(case):
@@ -770,30 +886,23 @@ def extract_research_question(case):
                     if parts:
                         break
     if not parts:
-        src_name = None
-        for tk in TASK_TEXT_KEYS:
-            v, k = _get_ci(case, [tk])
-            if isinstance(v, str) and v.strip():
-                src_name = "task.md" if str(k) == "_external_task_text" else str(k)
-                q3 = _question_from_task_text(v)
-                if q3:
-                    parts.append(q3)
-                    key = src_name
-                    break
-        if not parts:
-            for sub in ("input", "data", "case", "task", "task_spec", "spec", "task_info"):
-                v, _ = _get_ci(case, [sub])
-                if isinstance(v, dict):
-                    for tk in TASK_TEXT_KEYS:
-                        v2, k2 = _get_ci(v, [tk])
-                        if isinstance(v2, str) and v2.strip():
-                            q3 = _question_from_task_text(v2)
-                            if q3:
-                                parts.append(q3)
-                                key = "%s.%s" % (sub, k2)
-                                break
-                    if parts:
-                        break
+        # 1) labeled question or interrogative/imperative topic sentence in task prose
+        hit = _task_text_question(case, strict=True)
+        if hit:
+            parts.append(hit[0])
+            key = hit[1]
+    if not parts:
+        # 2) actual query inputs as retrieval topic when no explicit question exists
+        qt = _queries_as_question(case)
+        if qt:
+            parts.append(qt)
+            key = "queries"
+    if not parts:
+        # 3) loose task-prose fallback (may pick descriptive sentences)
+        hit = _task_text_question(case, strict=False)
+        if hit:
+            parts.append(hit[0])
+            key = hit[1]
     text = " ; ".join(dict.fromkeys(parts))
     return text, (key if parts else None)
 
@@ -880,7 +989,7 @@ def build_terms(case):
         "criteria_keys": crit["found_keys"],
         "include_clauses": crit["include"],
         "exclude_clauses_raw": crit["exclude"],
-        "no_criteria": not (groups["topic"] or groups["population"] or groups["design"] or ex_clauses),
+        "no_criteria": not (groups["topic"] or groups["population"] or groups["design"]),
     }
 
 
@@ -1117,7 +1226,7 @@ def find_candidates(case):
                     for ck in CANDIDATE_CONTAINER_KEYS:
                         cv, _ = _get_ci(item, [ck])
                         if isinstance(cv, (list, dict)):
-                            _add_candidates(cv, {"query": qtext, "query_source": str(qk)}, results)
+                            _add_query_candidates(cv, {"query": qtext, "query_source": str(qk)}, results)
                             found = True
                             break
                     if not found and _looks_like_record(item):
@@ -1130,13 +1239,13 @@ def find_candidates(case):
                     for ck in CANDIDATE_CONTAINER_KEYS:
                         cv, _ = _get_ci(sub, [ck])
                         if isinstance(cv, (list, dict)):
-                            _add_candidates(cv, {"query": qtext, "query_source": str(qk)}, results)
+                            _add_query_candidates(cv, {"query": qtext, "query_source": str(qk)}, results)
                             found = True
                             break
                     if not found and _looks_like_record(sub):
                         _add_candidates([sub], {"query": qtext, "query_source": str(qk)}, results)
                 elif isinstance(sub, list):
-                    _add_candidates(sub, {"query": str(qid), "query_source": str(qk)}, results)
+                    _add_query_candidates(sub, {"query": str(qid), "query_source": str(qk)}, results)
     if not results:
         for sub in ("input", "data", "case", "case_input", "payload", "task", "task_spec"):
             sv, sk = _get_ci(case, [sub])
@@ -1169,6 +1278,51 @@ def find_candidates(case):
                 container_key = ctx["candidate_key"]
                 break
     return results, container_key
+
+
+def _add_query_candidates(value, context, results):
+    """Collect candidates listed inside a query container (query log entry).
+
+    Query logs often reference candidates by ID string only (e.g. [{"query": "...",
+    "candidates": ["P1", "P2"]}]). Such references are not records: string refs and
+    id-only dict stubs are passed on as ``_ref_id``/stub entries so
+    normalize_candidates can remember the query text as a hint without inventing
+    placeholder records.
+    """
+    if isinstance(value, list):
+        dicts = [x for x in value if isinstance(x, dict)]
+        if dicts and len(dicts) * 5 >= len(value) * 4:
+            for item in value:
+                if isinstance(item, dict):
+                    results.append((item, dict(context)))
+                elif isinstance(item, str) and item.strip():
+                    results.append(({"_ref_id": item.strip()}, dict(context)))
+        elif dicts:
+            _add_candidates(dicts, context, results)
+            for item in value:
+                if isinstance(item, str) and item.strip():
+                    results.append(({"_ref_id": item.strip()}, dict(context)))
+        else:
+            for item in value:
+                if isinstance(item, str) and item.strip():
+                    results.append(({"_ref_id": item.strip()}, dict(context)))
+        return
+    if isinstance(value, dict):
+        if _looks_like_record(value):
+            results.append((value, dict(context)))
+            return
+        for inner in LIST_WRAPPER_KEYS:
+            iv, _ = _get_ci(value, [inner])
+            if isinstance(iv, (list, dict)):
+                _add_query_candidates(iv, context, results)
+                return
+        if len(value) <= 3 and all(isinstance(v, (str, int, float)) for v in value.values()):
+            results.append((value, dict(context)))
+            return
+        _add_candidates(value, context, results)
+        return
+    if isinstance(value, str) and value.strip():
+        results.append(({"_ref_id": value.strip()}, dict(context)))
 
 
 def _add_candidates(value, context, results):
@@ -1216,12 +1370,19 @@ def normalize_candidates(case):
     records = []
     warnings = []
     used_ids = {}
-    # Query containers may list id-only references to candidates that are defined
-    # elsewhere; drop such stubs and remember their query text as a hint.
+    # Query containers may list id-only references to candidates defined elsewhere.
+    # Such refs/stubs are never real records: remember query text as a hint, drop the
+    # placeholder, and report refs that cannot be resolved to any candidate record.
     content_ids = set()
     query_hints = {}
+    ref_keys = {"id", "record_id", "paper_id", "candidate_id", "document_id", "recordid",
+                "paperid", "candidateid", "documentid", "query", "query_id", "search_query",
+                "search_id", "rank", "score", "note", "source"}
     for raw, ctx in raw_items:
         if not isinstance(raw, dict) or "_non_dict" in raw:
+            continue
+        if "_ref_id" in raw:
+            query_hints.setdefault(str(raw["_ref_id"]).strip().lower(), ctx.get("query", ""))
             continue
         rid_raw, _ = _pick(raw, FIELD_SYNONYMS["id"])
         if rid_raw is None or not str(rid_raw).strip():
@@ -1234,20 +1395,37 @@ def normalize_candidates(case):
             content_ids.add(rid_low)
         elif ctx.get("query"):
             query_hints.setdefault(rid_low, ctx.get("query"))
-    ref_keys = {"id", "record_id", "paper_id", "candidate_id", "document_id", "recordid",
-                "paperid", "candidateid", "documentid", "query", "query_id", "search_query",
-                "search_id", "rank", "score", "note", "source"}
-    if query_hints or content_ids:
-        filtered = []
-        for raw, ctx in raw_items:
-            if isinstance(raw, dict) and "_non_dict" not in raw and ctx.get("query"):
-                rid_raw, _ = _pick(raw, FIELD_SYNONYMS["id"])
-                keys_low = {str(k).lower() for k in raw.keys()}
-                if (rid_raw is not None and str(rid_raw).strip().lower() in content_ids
-                        and keys_low <= ref_keys):
-                    continue
-            filtered.append((raw, ctx))
-        raw_items = filtered
+    filtered = []
+    dropped_refs = 0
+    unresolved_refs = []
+    for raw, ctx in raw_items:
+        if isinstance(raw, dict) and "_ref_id" in raw:
+            rid = str(raw["_ref_id"]).strip()
+            if rid.lower() in content_ids:
+                dropped_refs += 1
+            else:
+                unresolved_refs.append(rid)
+            continue
+        if isinstance(raw, dict) and "_non_dict" not in raw and ctx.get("query"):
+            rid_raw, _ = _pick(raw, FIELD_SYNONYMS["id"])
+            keys_low = {str(k).lower() for k in raw.keys()}
+            if rid_raw is not None and str(rid_raw).strip() != "" and keys_low <= ref_keys:
+                rid = str(rid_raw).strip()
+                if rid.lower() in content_ids:
+                    dropped_refs += 1
+                else:
+                    unresolved_refs.append(rid)
+                continue
+        filtered.append((raw, ctx))
+    if dropped_refs or unresolved_refs:
+        notes = []
+        if dropped_refs:
+            notes.append("%d id-only query references resolved to candidate records" % dropped_refs)
+        if unresolved_refs:
+            notes.append("%d query references without a matching candidate record were ignored: %s" % (
+                len(unresolved_refs), ", ".join(sorted(set(unresolved_refs))[:5])))
+        warnings.append("; ".join(notes))
+    raw_items = filtered
     total_raw = len(raw_items)
     for idx, (raw, ctx) in enumerate(raw_items):
         if not isinstance(raw, dict) or "_non_dict" in raw:
@@ -1261,6 +1439,7 @@ def normalize_candidates(case):
                 "id": syn, "input_id": syn, "title": "", "abstract": "",
                 "year": None, "venue": "", "doi": "", "authors": [], "type": "", "keywords": "",
                 "source": ctx.get("query_source", ""), "url": "", "query": ctx.get("query", ""),
+                "input_index": idx,
                 "flags": ["malformed_record", "missing_id", "missing_title", "missing_abstract",
                           "missing_year", "missing_venue", "missing_doi", "missing_authors", "missing_type"],
                 "raw_keys": [], "extra": {}, "raw": {"_raw": str(raw.get("_raw") if isinstance(raw, dict) else raw)},
@@ -1522,7 +1701,7 @@ def collect_annotations(case, records):
             lk = str(key).lower()
             if lk in {str(k).lower() for k in INLINE_ANNOTATION_KEYS}:
                 continue
-            if not re.match(r"^(reviewer|annotator|rater|opinion|screening)[_\- ]?\w*$", lk):
+            if not re.match(r"^(reviewer|annotator|rater|opinion)([_\- ]?(?:[1-9]\d*|[a-z]))?$", lk):
                 continue
             if not isinstance(val, str):
                 continue
@@ -1604,7 +1783,10 @@ def match_term_in_field(term, view):
     if term["kind"] == "word":
         target = term["stems"][0]
         targets = {target}
-        targets.update(EQUIV_STEMS.get(target, ()))
+        if term.get("group") != "exclude":
+            # equivalence expansion applies to relevance terms only; exclusion clauses
+            # stay literal so e.g. excluding "telehealth" cannot drop a paper saying "online"
+            targets.update(EQUIV_STEMS.get(target, ()))
         for t in view["content"]:
             if t["stem"] in targets:
                 return t, t
@@ -1651,11 +1833,11 @@ def is_negated(view, first_tok, last_tok):
     return any(x in NEGATION_CUES for x in before) or any(x in NEGATION_CUES for x in after)
 
 
-def make_quote(text, start, end, pad=48, max_len=220):
+def make_quote(text, start, end, pad=30, max_len=170):
     s = max(0, start - pad)
     e = min(len(text), end + pad)
     if e - s > max_len:
-        s = max(0, start - 60)
+        s = max(0, start - 40)
         e = min(len(text), s + max_len)
     while s < start and text[s].isspace():
         s += 1
@@ -1817,6 +1999,7 @@ def build_dedup_groups(records):
         tok_cache = [title_tokens_key(r.get("title")) for r in records]
         abs_cache = [title_tokens_key(r.get("abstract")) for r in records]
         fa_cache = [first_author_surname(r.get("authors")) for r in records]
+        trial_cache = [bool(extract_trial_ids(r)) for r in records]
         for i in range(n):
             for j in range(i + 1, n):
                 if find(i) == find(j):
@@ -1825,16 +2008,21 @@ def build_dedup_groups(records):
                 fa_i, fa_j = fa_cache[i], fa_cache[j]
                 author_ok = bool(fa_i and fa_j and fa_i == fa_j)
                 year_ok = (yr_i is None or yr_j is None or abs(yr_i - yr_j) <= 1)
+                year_same = (yr_i is not None and yr_i == yr_j)
+                no_trials = not (trial_cache[i] or trial_cache[j])
                 title_jac = jaccard(tok_cache[i], tok_cache[j]) if tok_cache[i] and tok_cache[j] else 0.0
                 if title_jac >= 0.92 and (author_ok or year_ok):
                     union(i, j)
                     continue
-                if title_jac >= 0.85 and author_ok and year_ok:
+                # looser near-duplicate rules require the exact same year and no trial
+                # registration id: multiple reports of one trial must stay separate
+                # (they are linked through linked_reports instead of being merged)
+                if title_jac >= 0.85 and author_ok and year_same and no_trials:
                     union(i, j)
                     continue
-                if author_ok and year_ok and len(abs_cache[i]) >= 12 and len(abs_cache[j]) >= 12:
-                    if jaccard(abs_cache[i], abs_cache[j]) >= 0.90:
-                        union(i, j)
+                if (no_trials and author_ok and year_ok and len(abs_cache[i]) >= 12
+                        and len(abs_cache[j]) >= 12 and jaccard(abs_cache[i], abs_cache[j]) >= 0.90):
+                    union(i, j)
     groups_map = {}
     for i in range(n):
         groups_map.setdefault(find(i), []).append(i)
@@ -1980,7 +2168,7 @@ def screen_unique(rec, terms, time_range, opinions, title_only_mode=False):
         base_label = "pending"
         flags.add("criteria_missing")
         reasons.append({"rule": "P0",
-                        "message": "未识别到研究问题或纳入/排除标准，无法可靠判断相关性；不臆测排除，全部交人工复核（criteria_missing）"})
+                        "message": "未识别到研究问题或纳入标准，无法可靠判断相关性；不臆测排除或纳入，全部交人工复核（criteria_missing）"})
     elif not has_abs and not title_only_mode:
         base_label = "pending"
         reasons.append({"rule": "P1", "message": "缺少摘要/关键文本证据，不能仅凭标题判断（missing_abstract）"})
@@ -2169,8 +2357,9 @@ def screen_unique(rec, terms, time_range, opinions, title_only_mode=False):
     matched_terms = sorted(rel_matches, key=lambda m: (-m["weight"] * m["factor"], m["field"], m["term"]))
     matched_terms_out = [{
         "term": m["term"], "group": m["group"], "field": m["field"],
-        "weight": m["weight"], "factor": m["factor"], "quote": m["quote"],
-    } for m in matched_terms[:12]]
+        "weight": m["weight"], "factor": m["factor"],
+        "start": m["start"], "end": m["end"], "quote": m["quote"],
+    } for m in matched_terms[:8]]
 
     missing_fields = sorted({f for f in ("title", "abstract", "year", "venue", "doi", "authors", "type")
                              if f in flags or (f == "year" and year is None) or (f == "title" and not rec.get("title"))
@@ -2249,8 +2438,8 @@ def collect_query_inputs(case, records):
             return 0
         for ck in CANDIDATE_CONTAINER_KEYS:
             cv, _ = _get_ci(item, [ck])
-            if isinstance(cv, list):
-                return len([x for x in cv if isinstance(x, dict)])
+            if isinstance(cv, (list, dict)):
+                return len(cv)
         return 0
 
     from_records = {}
@@ -2274,7 +2463,7 @@ def collect_query_inputs(case, records):
                     if isinstance(sub, str):
                         add(sub, "case.%s" % qk)
                     elif isinstance(sub, list):
-                        add(_query_text(sub) or str(qid), "case.%s" % qk, len([x for x in sub if isinstance(x, dict)]))
+                        add(_query_text(sub) or str(qid), "case.%s" % qk, len(sub))
                     elif isinstance(sub, dict):
                         add(_query_text(sub) or str(qid), "case.%s" % qk, ref_count(sub))
             elif isinstance(qv, str):
@@ -2485,6 +2674,15 @@ CONTRACT_ALIASES = {
     "needs_review": "pending", "review_items": "pending", "human_review": "pending",
     "rejected": "excluded", "exclusions": "excluded", "excluded_records": "excluded",
     "duplicate_records": "duplicates", "version_groups": "duplicates",
+    "sources": "sources", "source_records": "sources", "source_index": "sources",
+    "provenance": "sources", "source_locations": "sources",
+    "change_records": "change_records", "changes": "change_records",
+    "change_log": "change_records", "changelog": "change_records",
+    "revision_log": "change_records", "audit_trail": "change_records",
+    "screening_results": "screened_records", "screening_result": "screened_records",
+    "main_results": "screened_records", "decisions": "screened_records",
+    "screening_decisions": "screened_records",
+    "evidence_records": "evidence_log", "source_evidence": "evidence_log",
 }
 
 
@@ -2492,17 +2690,23 @@ def apply_contract(result, case):
     spec = extract_contract(case)
     required = spec["required_fields"]
     present = set(result.keys())
+    low_present = {str(k).lower(): k for k in present}
     added = []
     missing = []
     for name in required:
         if name in present:
             continue
-        target = CONTRACT_ALIASES.get(name.lower())
+        lower = name.lower()
+        if lower in low_present:
+            result[name] = result[low_present[lower]]
+            added.append({"field": name, "source": low_present[lower]})
+            continue
+        target = CONTRACT_ALIASES.get(lower)
         if target and target in result:
             result[name] = result[target]
             added.append({"field": name, "source": target})
-        else:
-            missing.append(name)
+            continue
+        missing.append(name)
     nested_report = {}
     for section, fields in spec["nested"].items():
         if not fields:
@@ -2544,11 +2748,17 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
         warnings.append("%d annotation entries reference unknown record ids" % len(unmatched_annotations))
     no_criteria = bool(terms.get("no_criteria"))
     if records and no_criteria:
-        warnings.append("no research question or inclusion/exclusion criteria recognized; all records kept pending (P0) instead of guessing exclusions")
+        warnings.append("no research question or inclusion criteria recognized; all records kept pending (P0) instead of guessing exclusions")
 
     with_abs = sum(1 for r in records if (r.get("abstract") or "").strip())
     title_only_mode = len(records) >= 2 and with_abs == 0
     groups = build_dedup_groups(records)
+    change_records = []
+
+    def add_change(ctype, target, detail):
+        change_records.append({"seq": len(change_records) + 1, "type": ctype,
+                               "target": target, "detail": detail})
+
     screened_records = []
     duplicate_groups_out = []
     linked_groups_map = {}
@@ -2563,6 +2773,11 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
                 if (enriched.get(f) in (None, "", [])) and alias.get(f) not in (None, "", []):
                     enriched[f] = alias.get(f)
                     origin[f] = alias["id"]
+                    fill = _as_text(enriched[f])
+                    if len(fill) > 60:
+                        fill = fill[:57] + "..."
+                    add_change("metadata_enrichment", rep["id"],
+                               "字段 %s 缺失，按重复组补自记录 %s（值：%s）" % (f, alias["id"], fill))
         enriched["_question_asks_review"] = asks_review
         opinions = group_opinions(members, annotations)
         row = screen_unique(enriched, terms, terms["time_range"], opinions, title_only_mode=title_only_mode)
@@ -2587,8 +2802,7 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
         # fix evidence record ids: evidence was built from enriched but origin may differ
         for ev in row["evidence"]:
             ev["record_id"] = origin.get(ev["field"], rep["id"])
-        for m in row["matched_terms"]:
-            pass
+            ev["locator"] = "%s#%s[%s:%s]" % (ev["record_id"], ev["field"], ev["start"], ev["end"])
         row["merged_record_ids"] = [a["id"] for a in aliases]
         if aliases:
             flags = set(row.get("flags", []))
@@ -2611,7 +2825,7 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
             duplicate_groups_out.append({
                 "representative": rep["id"], "merged_into": rep["id"],
                 "members": dup_members, "size": len(members),
-                "reason": "同一 DOI/标题/近似标题合并；优先正式发表版本，其次元数据完整度，再按 ID 字典序",
+                "reason": "同一 DOI/标题/近似标题合并（带注册号的多篇报告不合并）；优先正式发表版本，其次元数据完整度，再按 ID 字典序",
                 "dedup_key": ("same_doi" if all((a["doi"] and a["doi"] == (enriched["doi"] or "")) for a in aliases) else
                               ("same_title" if all(re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", norm_text(a.get("title") or "")) ==
                                                    re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", norm_text(enriched.get("title") or "")) for a in aliases) else "near_duplicate")),
@@ -2637,6 +2851,9 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
         # alias rows
         for a in aliases:
             rel = duplicate_relation(a, enriched)
+            add_change("merge_duplicate", a["id"],
+                       "与代表记录 %s 合并（%s）；原记录保留在 screened_records/merged_duplicates 供核对" % (
+                           rep["id"], rel))
             alias_row = {
                 "id": a["id"], "input_id": a.get("input_id") or a["id"],
                 "decision": "merged", "label": "duplicate", "hard_excluded": False, "conflict": False,
@@ -2763,7 +2980,7 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
         if title_only_mode:
             issues.append("全部候选缺摘要，仅按标题证据筛选")
         if no_criteria:
-            issues.append("未识别到研究问题或纳入/排除标准，全部记录待人工复核")
+            issues.append("未识别到研究问题或纳入标准，全部记录待人工复核")
         if issues:
             status = "partial"
             status_detail = "已完成全部 %d 条候选的机器筛选；%s，需人工确认后再定稿。" % (len(records), "，".join(issues))
@@ -2796,7 +3013,7 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
         warnings.append("title_only_mode: no candidate has an abstract; screening relies on title evidence only")
     if records and no_criteria:
         uncertainty_items.append({"record_id": None, "level": "high", "issue": "criteria_missing",
-                                  "detail": "未识别到研究问题或纳入/排除标准，未执行自动相关性判定；全部记录保留为 pending，需人工补充标准后复核。"})
+                                  "detail": "未识别到研究问题或纳入标准，未执行自动相关性判定；全部记录保留为 pending，需人工补充标准后复核。"})
     if counts["unique_records"] == 0:
         u_level = "unknown"
     elif conflict_records or pending_rows or unmatched:
@@ -2860,7 +3077,7 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
     if title_only_mode:
         limitations.append("全部候选缺少摘要，已切换 title_only_mode：仅按标题/元数据匹配，阈值放宽且置信度上限 0.55。")
     if terms.get("no_criteria"):
-        limitations.append("未识别到研究问题或纳入/排除标准，未执行自动相关性判定；全部记录进入 pending，需人工补充标准。")
+        limitations.append("未识别到研究问题或纳入标准，未执行自动相关性判定；全部记录进入 pending，需人工补充标准。")
     if records and not keep_rows:
         limitations.append("本次运行没有任何记录通过纳入判定，ranking 为空；请检查研究问题与标准解析是否正确。")
     data_access = {
@@ -2901,6 +3118,39 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
         "reasons": r["reasons"], "flags": r["flags"], "exclusion_hits": r["exclusion_hits"],
     } for r in excluded_rows]
 
+    sources = [{
+        "record_id": r["id"],
+        "input_id": r.get("input_id") or r["id"],
+        "input_index": r.get("input_index"),
+        "input_file": input_info["filename"],
+        "locator": "candidates[%s]#%s" % (
+            r.get("input_index") if r.get("input_index") is not None else "?", r["id"]),
+        "source": r.get("source") or "",
+        "query": r.get("query") or "",
+        "title": r.get("title") or "",
+        "year": r.get("year"),
+        "doi": r.get("doi") or "",
+        "url": r.get("url") or "",
+    } for r in sorted(records, key=lambda x: (
+        x.get("input_index") if isinstance(x.get("input_index"), int) else 10 ** 9, x["id"]))]
+    if records:
+        add_change("input_read", "input",
+                   "读取 %d 条候选记录（文件=%s，容器=%s，sha256=%s）；未改写原始记录" % (
+                       len(records), input_info["filename"] or "n/a", norm_meta.get("container_key"),
+                       (input_info["sha256"] or "")[:12] or "n/a"))
+        add_change("criteria_interpretation", "research_question",
+                   "研究问题来源=%s；topic=%d/population=%d/design=%d 词项，排除条款=%d，时间范围=[%s,%s]" % (
+                       terms["question_source"], len(terms["terms"]["topic"]),
+                       len(terms["terms"]["population"]), len(terms["terms"]["design"]),
+                       len(terms["exclude_clauses"]), terms["time_range"][0], terms["time_range"][1]))
+    for r in pending_rows:
+        add_change("pending_review", r["id"], "转入人工复核：%s" % ", ".join(x["rule"] for x in r["reasons"]))
+    add_change("screen_and_rank", "ranking",
+               "筛选完成：保留=%d 待复核=%d 排除=%d 合并=%d；评分与规则见 screened_records[].reasons/evidence" % (
+                   len(keep_rows), len(pending_rows), len(excluded_rows), len(aliases_rows)))
+    add_change("editorial_note", "all",
+               "以上为确定性机器流水：未做人工改写、未伪造复核结论；输入 fixture 标注仅作线索记录于 opinions/conflicts。")
+
     result = {
         "schema_version": "1.0",
         "skill": "search-screening",
@@ -2925,7 +3175,7 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
         } for a in aliases_rows],
         "screened_records": screened_records,
         "duplicates": {
-            "policy": "同一 DOI、规范化标题一致、标题词集合 Jaccard>=0.92（且作者姓氏重叠或年份相近）、Jaccard>=0.85 且第一作者相同与年份±1，或摘要词集合 Jaccard>=0.90 且第一作者相同与年份±1 的记录合并；"
+            "policy": "同一 DOI、规范化标题一致、标题词集合 Jaccard>=0.92（且作者姓氏重叠或年份相近）、Jaccard>=0.85 且第一作者相同、年份一致且双方均无注册号，或摘要词集合 Jaccard>=0.90 且第一作者相同、年份±1 且双方均无注册号的记录合并（带注册号的多篇报告不视为重复，见 linked_reports）；"
                       "代表记录优先正式发表版本，其次元数据完整度，再按 ID 字典序；合并项不参与排序。",
             "groups": duplicate_groups_out,
         },
@@ -2949,9 +3199,11 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
         },
         "criteria_interpretation": criteria_interp,
         "input": input_info,
+        "sources": sources,
         "queries": query_entries,
         "limitations": limitations,
         "data_access": data_access,
+        "change_records": change_records,
         "warnings": warnings,
         "unmatched_annotations": unmatched,
         "violations": [],
@@ -2985,6 +3237,9 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
     }
     contract_check = apply_contract(result, case)
     result["output_contract_check"] = contract_check
+    for item in contract_check.get("aliased_fields", []) or []:
+        add_change("contract_alias", item["field"],
+                   "按 output_contract 以字段名 %s 提供（内容与 %s 相同）" % (item["field"], item["source"]))
     if contract_check["missing_from_result"]:
         result["warnings"].append("output_contract fields not auto-filled: %s" % ", ".join(contract_check["missing_from_result"]))
         if result["status"] == "complete":

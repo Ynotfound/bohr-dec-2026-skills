@@ -23,7 +23,7 @@ import zlib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 TARGET_DPI = 300
 FONT_MIN_PT = 6.0
 FONT_MAX_PT = 8.0
@@ -147,6 +147,18 @@ def colors_close(a, b):
     ra = tuple(int(ca[i:i + 2], 16) for i in (1, 3, 5))
     rb = tuple(int(cb[i:i + 2], 16) for i in (1, 3, 5))
     return max(abs(x - y) for x, y in zip(ra, rb)) <= 10
+
+
+def is_neutral_color(value):
+    """True for black / dark grey text colours used by some neutral label styles."""
+    c = clean_color(value)
+    if c is None or c == "none":
+        return True
+    try:
+        r, g, b = int(c[1:3], 16), int(c[3:5], 16), int(c[5:7], 16)
+    except ValueError:
+        return False
+    return max(r, g, b) - min(r, g, b) <= 16 and max(r, g, b) <= 96
 
 
 # --------------------------------------------------------------------------
@@ -305,8 +317,10 @@ class SvgDoc:
         self.by_id = {}
         for el in self.root.iter():
             eid = el.get("id")
-            if eid and eid not in self.ids:
-                self.ids[eid] = el
+            if eid:
+                self.by_id.setdefault(eid, []).append(el)
+                if eid not in self.ids:
+                    self.ids[eid] = el
         self.css = parse_css(self.root)
         self._mat_cache = {}
         self._props_cache = {}
@@ -400,27 +414,63 @@ class SvgDoc:
                 yield el
 
     def find_text_el(self, eid):
-        el = self.ids.get(eid)
-        if el is None:
-            return None
-        if local_tag(el.tag) == "text":
-            return el
-        for d in el.iter():
-            if local_tag(d.tag) == "text":
-                return d
+        for el in self.by_id.get(eid, []):
+            if local_tag(el.tag) == "text":
+                return el
+            for d in el.iter():
+                if local_tag(d.tag) == "text":
+                    return d
         return None
 
     def find_shapes(self, eid, tags=("line", "path", "polyline", "rect")):
-        el = self.ids.get(eid)
-        if el is None:
-            return []
         out = []
-        if local_tag(el.tag) in tags:
-            out.append(el)
-        for d in el.iter():
-            if d is not el and local_tag(d.tag) in tags:
-                out.append(d)
+        seen = set()
+        for el in self.by_id.get(eid, []):
+            if local_tag(el.tag) in tags and el not in seen:
+                out.append(el)
+                seen.add(el)
+            for d in el.iter():
+                if d is not el and local_tag(d.tag) in tags and d not in seen:
+                    out.append(d)
+                    seen.add(d)
         return out
+
+    def clip_rect(self, elem):
+        """Axis-aligned root-space clip rectangle from clip-path on elem or ancestors."""
+        cur = elem
+        guard = 0
+        while cur is not None and guard < 60:
+            cp = cur.get("clip-path")
+            if cp:
+                m = re.search(r"#([\w.-]+)", cp)
+                if m:
+                    for cel in self.by_id.get(m.group(1), []):
+                        rects = []
+                        for d in cel.iter():
+                            tag = local_tag(d.tag)
+                            if tag == "rect":
+                                x = to_float(d.get("x"), 0.0)
+                                y = to_float(d.get("y"), 0.0)
+                                w = to_float(d.get("width"), 0.0)
+                                h = to_float(d.get("height"), 0.0)
+                                mm = self.matrix(d)
+                                pts = [mat_apply(mm, x, y), mat_apply(mm, x + w, y),
+                                       mat_apply(mm, x + w, y + h), mat_apply(mm, x, y + h)]
+                                xs = [p[0] for p in pts]
+                                ys = [p[1] for p in pts]
+                                rects.append((min(xs), min(ys), max(xs), max(ys)))
+                            elif tag in ("path", "polygon", "polyline"):
+                                for pl in shape_polylines(self, d):
+                                    if pl:
+                                        xs = [p[0] for p in pl]
+                                        ys = [p[1] for p in pl]
+                                        rects.append((min(xs), min(ys), max(xs), max(ys)))
+                        if rects:
+                            return (min(r[0] for r in rects), min(r[1] for r in rects),
+                                    max(r[2] for r in rects), max(r[3] for r in rects))
+            cur = self.parent.get(cur)
+            guard += 1
+        return None
 
 
 # --------------------------------------------------------------------------
@@ -650,13 +700,18 @@ def set_text_content(text_el, s):
 
 
 def set_prop(doc, elem, prop, value):
-    """Set a presentation property, keeping priority over any matching CSS rule."""
+    """Set a presentation property, keeping priority over inline style and CSS rules."""
     elem.set(prop, value)
-    css_hits = [sel for _, _, sel, decls in doc.css if prop in decls and css_matches(elem, sel)]
-    if css_hits:
-        style = parse_style_attr(elem.get("style"))
+    style = parse_style_attr(elem.get("style"))
+    dirty = False
+    if prop in style:
         style[prop] = value
-        elem.set("style", ";".join(f"{k}:{v}" for k, v in style.items()))
+        dirty = True
+    if any(prop in decls and css_matches(elem, sel) for _, _, sel, decls in doc.css):
+        style[prop] = value
+        dirty = True
+    if dirty:
+        elem.set("style", "; ".join(f"{k}: {v}" for k, v in style.items()))
 
 
 def get_paint(doc, elem, which):
@@ -1073,6 +1128,58 @@ def clip_segment_box(x0, y0, x1, y1, bx0, by0, bx1, by1):
     return math.hypot(dx, dy) * (t1 - t0)
 
 
+def clip_polyline_rect(pts, rect):
+    """Clip a polyline to an axis-aligned rectangle; returns list of polylines."""
+    if not pts:
+        return []
+    if not rect or len(pts) < 2:
+        return [pts]
+    bx0, by0, bx1, by1 = rect
+    out = []
+    cur = []
+    for k in range(len(pts) - 1):
+        ax, ay = pts[k]
+        bx, by = pts[k + 1]
+        dx, dy = bx - ax, by - ay
+        t0, t1 = 0.0, 1.0
+        ok = True
+        for p, q in ((-dx, ax - bx0), (dx, bx1 - ax), (-dy, ay - by0), (dy, by1 - ay)):
+            if abs(p) < 1e-12:
+                if q < 0:
+                    ok = False
+                    break
+                continue
+            r = q / p
+            if p < 0:
+                if r > t1:
+                    ok = False
+                    break
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    ok = False
+                    break
+                if r < t1:
+                    t1 = r
+        if not ok or t1 <= t0:
+            if len(cur) >= 2:
+                out.append(cur)
+            cur = []
+            continue
+        p0 = (ax + dx * t0, ay + dy * t0)
+        p1 = (ax + dx * t1, ay + dy * t1)
+        if cur and abs(cur[-1][0] - p0[0]) < 1e-6 and abs(cur[-1][1] - p0[1]) < 1e-6:
+            cur.append(p1)
+        else:
+            if len(cur) >= 2:
+                out.append(cur)
+            cur = [p0, p1]
+    if len(cur) >= 2:
+        out.append(cur)
+    return out
+
+
 def boxes_overlap(a, b, frac=0.22):
     ix = min(a[2], b[2]) - max(a[0], b[0])
     iy = min(a[3], b[3]) - max(a[1], b[1])
@@ -1232,19 +1339,19 @@ class Fixer:
             return None, raw, None
         if unit == "pt":
             return num, raw, "pt"
-        if unit == "px":
-            return num * 0.75, raw, "px"
-        if unit == "":
-            return num * self.font_unit_pt(), raw, ""
+        if unit in ("", "px"):
+            # px / unitless font sizes are in viewBox user units; convert via
+            # the physical width of the canvas (matplotlib writes 7px for 7pt).
+            return num * self.font_unit_pt(), raw, unit
         return None, raw, unit
 
     def format_font_pt(self, canon_pt, unit):
         if unit == "pt":
             return fmt_num(canon_pt) + "pt"
+        scale = self.font_unit_pt() or 1.0
         if unit == "px":
-            return fmt_num(canon_pt / 0.75)
+            return fmt_num(canon_pt / scale) + "px"
         if unit == "":
-            scale = self.font_unit_pt() or 1.0
             return fmt_num(canon_pt / scale)
         return fmt_num(canon_pt)
 
@@ -1253,18 +1360,26 @@ class Fixer:
         for eid, kind, info, el in self.text_elements():
             pt, raw, unit = self.font_pt_of(el)
             if pt is not None:
-                entries.append((eid, el, pt, raw, unit))
-        valid = [p for _, _, p, _, _ in entries if FONT_MIN_PT - 0.06 <= p <= FONT_MAX_PT + 0.06]
+                entries.append((eid, kind, el, pt, raw, unit))
+        valid = [p for _, _, _, p, _, _ in entries if FONT_MIN_PT - 0.06 <= p <= FONT_MAX_PT + 0.06]
         canon = median(valid) if valid else DEFAULT_FONT_PT
         if canon is None or not (FONT_MIN_PT - 0.06 <= canon <= FONT_MAX_PT + 0.06):
             canon = DEFAULT_FONT_PT
         self.canon_font_pt = canon
-        for eid, el, pt, raw, unit in entries:
+        by_kind = {}
+        for eid, kind, el, pt, raw, unit in entries:
+            if FONT_MIN_PT - 0.06 <= pt <= FONT_MAX_PT + 0.06:
+                by_kind.setdefault(kind, []).append(pt)
+        for eid, kind, el, pt, raw, unit in entries:
             if pt < FONT_MIN_PT - 0.06 or pt > FONT_MAX_PT + 0.06:
-                set_prop(self.doc, el, "font-size", self.format_font_pt(canon, unit))
+                fam = by_kind.get(kind) or []
+                target = median(fam) if fam else canon
+                if target is None or not (FONT_MIN_PT - 0.06 <= target <= FONT_MAX_PT + 0.06):
+                    target = canon
+                set_prop(self.doc, el, "font-size", self.format_font_pt(target, unit))
                 self.doc.invalidate()
                 self.flag(eid, f"字号 {fmt_num(pt)} pt 超出 6–8 pt 的允许范围",
-                          f"将字号修正为 {fmt_num(canon)} pt")
+                          f"将字号修正为 {fmt_num(target)} pt")
                 self.bump(eid)
 
     # ---------- colours ----------
@@ -1287,6 +1402,24 @@ class Fixer:
                 return c
         return get_paint(self.doc, el, "stroke")
 
+    def element_paints(self, eid):
+        """Paints of all shapes of an element (text roles report their text fill)."""
+        kind, info = role_of(eid)
+        if kind in TEXT_ROLES:
+            c = self.element_paint(eid)
+            return [c] if c and c != "none" else []
+        out = []
+        for sh in self.doc.find_shapes(eid):
+            c = get_paint(self.doc, sh, "stroke")
+            if not c or c == "none":
+                c = get_paint(self.doc, sh, "fill")
+            if c and c != "none":
+                out.append(c)
+        if out:
+            return out
+        c = self.element_paint(eid)
+        return [c] if c and c != "none" else []
+
     def _curve_colors(self, i):
         out = []
         for p in ("a", "b"):
@@ -1301,40 +1434,39 @@ class Fixer:
         self.sample_color = {}
         order = ["curve", "name", "legend", "leghandle", "card", "sticks"]
         for i in range(1, len(self.samples) + 1):
-            curves = self._curve_colors(i)
-            if len(curves) >= 2 and colors_close(curves[0], curves[1]):
-                self.sample_color[i] = curves[0]
-                continue
             cols = []
             for kind in order:
+                base = order.index(kind) * 2
                 for p in (("a", "b") if kind == "curve" else (None,)):
                     eid = f"curve-{p}{i}" if kind == "curve" else f"{kind}-{i}"
-                    if eid in self.doc.ids:
-                        c = self.element_paint(eid)
-                        if c and c != "none":
-                            cols.append((kind, c))
+                    if eid not in self.doc.ids:
+                        continue
+                    c = self.element_paint(eid)
+                    if not c or c == "none":
+                        continue
+                    prio = base + (0 if p == "a" else 1) if kind == "curve" else base
+                    cols.append((prio, kind, c))
             if not cols:
                 self.sample_color[i] = None
                 continue
-            score = {}
-            for kind, c in cols:
-                w = 2.0 if kind == "curve" else 1.0
-                score[c] = score.get(c, 0.0) + w
-            best = max(score.values())
-            tied = [c for c, v in score.items() if abs(v - best) < 1e-9]
-            if len(tied) == 1:
-                canon = tied[0]
-            else:
-                canon = None
-                for kind in order:
-                    for k2, c2 in cols:
-                        if k2 == kind and c2 in tied:
-                            canon = c2
-                            break
-                    if canon:
+            clusters = []
+            for prio, kind, c in cols:
+                hit = None
+                for cl in clusters:
+                    if colors_close(cl[0], c):
+                        hit = cl
                         break
-                canon = canon or tied[0]
-            self.sample_color[i] = canon
+                w = 2.0 if kind == "curve" else 1.0
+                if hit is None:
+                    clusters.append([c, w, prio])
+                else:
+                    hit[1] += w
+                    if prio < hit[2]:
+                        hit[2] = prio
+            best = max(cl[1] for cl in clusters)
+            tied = [cl for cl in clusters if abs(cl[1] - best) < 1e-9]
+            tied.sort(key=lambda cl: cl[2])
+            self.sample_color[i] = tied[0][0]
 
     def _set_text_fill(self, eid, color):
         t = self.doc.find_text_el(eid)
@@ -1401,9 +1533,11 @@ class Fixer:
             for k, eid, i, canon, mode in targets:
                 if k != kind or eid not in self.doc.ids:
                     continue
-                cur = self.element_paint(eid)
-                if not cur or cur == "none":
+                paints = self.element_paints(eid)
+                if not paints:
                     continue
+                bad = [c for c in paints if not colors_close(c, canon)]
+                cur = bad[0] if bad else paints[0]
                 items.append({"eid": eid, "i": i, "canon": canon, "mode": mode, "cur": cur})
             if not items:
                 continue
@@ -1445,6 +1579,11 @@ class Fixer:
                                lambda it, t=top[0]: f"将颜色统一为 {t}")
                         continue
                     if n_match == 0:
+                        for it in items:
+                            self._apply_colour(it["eid"], it["mode"], it["canon"])
+                            self.flag(it["eid"], f"颜色与样品 {it['i']} 的曲线颜色 {it['canon']} 不一致（图中为 {it['cur']}）",
+                                      f"将颜色统一为 {it['canon']}")
+                            self.bump(it["eid"])
                         continue
             if all(matches):
                 continue
@@ -1459,6 +1598,16 @@ class Fixer:
                 continue
             top, best_n = modal_colours()
             if best_n == len(items):
+                if kind in ("legend", "card") and is_neutral_color(top[0]):
+                    # all labels of this family use one neutral (e.g. black) style
+                    continue
+                if kind in ("curve", "leghandle", "name", "legend", "card"):
+                    for it in items:
+                        self._apply_colour(it["eid"], it["mode"], it["canon"])
+                        self.flag(it["eid"], f"颜色与样品 {it['i']} 的曲线颜色 {it['canon']} 不一致（图中为 {it['cur']}）",
+                                  f"将颜色统一为 {it['canon']}")
+                        self.bump(it["eid"])
+                    continue
                 continue
             if best_n >= 2 and len(top) == 1:
                 fix_to(top[0],
@@ -1539,18 +1688,50 @@ def curves_of(fx, p):
     return out
 
 
+def _panel_x_clip(fx, p):
+    mp = getattr(fx, "mappings", {}).get(p)
+    xr = fx.panel_range(p)
+    if not mp or not xr:
+        return None
+    A, B = mp.get("A"), mp.get("B")
+    if not A or B is None or abs(A) < 1e-9:
+        return None
+    x0, x1 = A * xr[0] + B, A * xr[1] + B
+    if x1 <= x0 + 1e-6:
+        return None
+    return (x0, -1e12, x1, 1e12)
+
+
 def main_pts(fx, p, i):
     key = (p, i)
     if key in fx._pts:
         return fx._pts[key]
     polys = fx._curves.get(p, {}).get(i) or []
     pts = sorted(max(polys, key=len), key=lambda q: (q[0], q[1])) if polys else None
+    rect = getattr(fx, "_curve_rects", {}).get((p, i))
+    if pts and not rect:
+        rect = _panel_x_clip(fx, p)
+    if pts and rect:
+        clipped = clip_polyline_rect(pts, rect)
+        if clipped:
+            pts = max(clipped, key=len)
     fx._pts[key] = pts
     return pts
 
 
 def prepare_curves(fx):
     fx._curves = {p: curves_of(fx, p) for p in ("a", "b")}
+    fx._curve_rects = {}
+    for p in ("a", "b"):
+        for eid in fx.order:
+            kind, info = role_of(eid)
+            if kind != "curve" or info["panel"] != p:
+                continue
+            for sh in fx.doc.find_shapes(eid):
+                r = fx.doc.clip_rect(sh)
+                if r:
+                    fx._curve_rects[(p, info["index"])] = r
+                    break
     fx._pts = {}
 
 
@@ -2094,6 +2275,57 @@ def check_cards_legends(fx):
                                   "图例文字文本样式异常", "图例文字")
 
 
+def _vertical_items(fx, eid):
+    """Extract vertical line items (root user units) from any line/path/polyline shapes."""
+    doc = fx.doc
+    items = []
+    for sh in doc.find_shapes(eid, tags=("line", "path", "polyline")):
+        for pl in shape_polylines(doc, sh):
+            if len(pl) < 2:
+                continue
+            xs = [p[0] for p in pl]
+            ys = [p[1] for p in pl]
+            x0, x1 = min(xs), max(xs)
+            y0, y1 = min(ys), max(ys)
+            if y1 - y0 <= 1e-6:
+                continue
+            if x1 - x0 > max(0.2, 0.02 * (y1 - y0)):
+                continue
+            v = {"x": 0.5 * (x0 + x1), "ytop": y0, "ybot": y1,
+                 "first_top": pl[0][1] <= pl[-1][1]}
+            items.append({"sh": sh, "v": v, "x": v["x"], "ytop": v["ytop"], "ybot": v["ybot"]})
+    items.sort(key=lambda it: (it["x"], it["ytop"]))
+    return items
+
+
+def _rewrite_vertical_shape(doc, sh, items):
+    tag = local_tag(sh.tag)
+    inv = mat_inv(doc.matrix(sh))
+    segs = []
+    for it in items:
+        ex, et, eb = it.get("new", (it["x"], it["ytop"], it["ybot"]))
+        top_first = it["v"]["first_top"]
+        r1 = (ex, et if top_first else eb)
+        r2 = (ex, eb if top_first else et)
+        l1 = mat_apply(inv, r1[0], r1[1])
+        l2 = mat_apply(inv, r2[0], r2[1])
+        segs.append((l1[0], l1[1], l2[0], l2[1]))
+    if tag == "line" and segs:
+        lx1, ly1, lx2, ly2 = segs[0]
+        sh.set("x1", fmt_num(lx1))
+        sh.set("y1", fmt_num(ly1))
+        sh.set("x2", fmt_num(lx2))
+        sh.set("y2", fmt_num(ly2))
+    elif tag == "polyline" and len(segs) == 1:
+        lx1, ly1, lx2, ly2 = segs[0]
+        sh.set("points", f"{fmt_num(lx1)},{fmt_num(ly1)} {fmt_num(lx2)},{fmt_num(ly2)}")
+    elif tag == "path":
+        parts = []
+        for lx1, ly1, lx2, ly2 in segs:
+            parts.append(f"M {fmt_num(lx1)} {fmt_num(ly1)} \nL {fmt_num(lx2)} {fmt_num(ly2)} \n")
+        sh.set("d", "".join(parts))
+
+
 def check_sticks(fx):
     mp = fx.mappings.get("a")
     if not mp:
@@ -2115,18 +2347,10 @@ def check_sticks(fx):
             continue
         theta = [finite_float(v) for v in th_raw]
         inten = [finite_float(v) for v in in_raw]
-        lines = [sh for sh in fx.doc.find_shapes(eid, tags=("line",))]
-        if not lines:
-            fx.notes.append(f"{eid}: 非 <line> 竖线，仅检查颜色")
+        items = _vertical_items(fx, eid)
+        if not items:
+            fx.notes.append(f"{eid}: 未找到竖线形状，跳过几何检查")
             continue
-        items = []
-        for ln in lines:
-            m = fx.doc.matrix(ln)
-            p1 = mat_apply(m, to_float(ln.get("x1"), 0.0), to_float(ln.get("y1"), 0.0))
-            p2 = mat_apply(m, to_float(ln.get("x2"), 0.0), to_float(ln.get("y2"), 0.0))
-            items.append({"ln": ln, "x": 0.5 * (p1[0] + p2[0]),
-                          "ytop": min(p1[1], p2[1]), "ybot": max(p1[1], p2[1])})
-        items.sort(key=lambda it: it["x"])
         ok_all = all(t is not None and v is not None for t, v in zip(theta, inten))
         idx_in = [k for k in range(len(theta))
                   if theta[k] is not None and inten[k] is not None
@@ -2177,21 +2401,19 @@ def check_sticks(fx):
             dy = max(abs(it["ytop"] - exp_top), abs(it["ybot"] - exp_bot))
             if dx <= tol_x and dy <= tol_y:
                 continue
-            ln = it["ln"]
-            inv = mat_inv(fx.doc.matrix(ln))
-            lx, ly_top = mat_apply(inv, exp_x, exp_top)
-            _, ly_bot = mat_apply(inv, exp_x, exp_bot)
-            top_first = to_float(ln.get("y1"), 0.0) <= to_float(ln.get("y2"), 0.0)
-            ln.set("x1", fmt_num(lx))
-            ln.set("x2", fmt_num(lx))
-            ln.set("y1", fmt_num(ly_top if top_first else ly_bot))
-            ln.set("y2", fmt_num(ly_bot if top_first else ly_top))
+            it["new"] = (exp_x, exp_top, exp_bot)
             if dx > tol_x:
                 problems.append(f"卡片竖线 x 坐标与 card.two_theta 不一致（图中 {fmt_num(it['x'], 2)}，应为 {fmt_num(exp_x, 2)}）")
             if dy > tol_y:
                 problems.append("卡片竖线高度或基线位置与 card.intensity 不一致")
             fixes.append("按 card.two_theta 与相对强度重新定位竖线")
         if problems:
+            by_shape = {}
+            for it in g["items"]:
+                by_shape.setdefault(it["sh"], []).append(it)
+            for sh, sits in by_shape.items():
+                if any("new" in it for it in sits):
+                    _rewrite_vertical_shape(fx.doc, sh, sits)
             fx.doc.invalidate()
             fx.flag(g["eid"], "；".join(dict.fromkeys(problems)), "；".join(dict.fromkeys(fixes)))
             fx.bump(g["eid"])
@@ -2239,7 +2461,27 @@ def check_card_home(fx):
                    "fs": bb["fs"], "sb": sb, "dy": dy}
     if len(info) < 2:
         return
-    refs = [d for d in info.values() if d["dy"] <= 1.5 * d["fs"]]
+    vals = list(info.values())
+    xs = [d["ax"] for d in vals]
+    med_x = median(xs) or 0.0
+    fs_med = median([d["fs"] or 7.0 for d in vals]) or 7.0
+    aligned = [d for d in vals if abs(d["ax"] - med_x) <= max(2.0, 0.6 * (d["fs"] or 7.0))]
+    safe = set()
+    if len(aligned) >= 2:
+        ordered = sorted(aligned, key=lambda d: d["dy"])
+        gaps = [ordered[k + 1]["dy"] - ordered[k]["dy"] for k in range(len(ordered) - 1)]
+        clean_gap = 3.0 * fs_med
+        if all(0.0 <= g <= clean_gap for g in gaps):
+            # cards stacked regularly in one column (e.g. labels above a shared stick band)
+            return
+        small = [g for g in gaps if 0.0 <= g <= clean_gap]
+        if small:
+            g_med = median(small) or 0.0
+            max_ok = ordered[0]["dy"] + (len(ordered) - 1) * max(g_med, 1.0) + 2.0 * fs_med
+            for d in ordered:
+                if d["dy"] <= max(max_ok, 2.5 * fs_med):
+                    safe.add(id(d))
+    refs = [d for d in vals if d["dy"] <= 1.5 * d["fs"]]
     if not refs:
         return
     ref = min(refs, key=lambda d: d["dy"])
@@ -2248,6 +2490,8 @@ def check_card_home(fx):
     off_y = ref["ay"] - (ref["sb"][3] if below else ref["sb"][1])
     for i in sorted(info):
         d = info[i]
+        if id(d) in safe:
+            continue
         if d["dy"] <= max(2.5 * d["fs"], ref["dy"] + 2.0 * d["fs"]):
             continue
         exp_x = ax0 + u_ref * (ax1 - ax0)
@@ -2285,13 +2529,23 @@ def _text_entries(fx):
 
 def _obstacles(fx):
     obs = []
+    d = fx.doc
     for eid in fx.order:
         kind, info = role_of(eid)
         if kind not in ("curve", "sticks", "leghandle"):
             continue
-        for sh in fx.doc.find_shapes(eid):
-            for pl in shape_polylines(fx.doc, sh):
-                if len(pl) >= 2:
+        for sh in d.find_shapes(eid):
+            rect = d.clip_rect(sh)
+            if rect is None and kind == "curve":
+                rect = _panel_x_clip(fx, info["panel"])
+            for pl in shape_polylines(d, sh):
+                if len(pl) < 2:
+                    continue
+                if rect:
+                    for seg in clip_polyline_rect(pl, rect):
+                        if len(seg) >= 2:
+                            obs.append(PolyIndex(seg))
+                else:
                     obs.append(PolyIndex(pl))
     return obs
 
@@ -2357,6 +2611,7 @@ def geometry_pass(fx):
     ents = _text_entries(fx)
     obs = _obstacles(fx)
     margin = 0.4
+    guard = margin + 0.15
 
     def refresh(ent):
         bb = text_bbox(d, ent["el"])
@@ -2372,20 +2627,20 @@ def geometry_pass(fx):
         bx0, by0, bx1, by1 = ent["box"]
         dx = dy = 0.0
         if bx0 < cx0 + margin:
-            dx = (cx0 + margin) - bx0
+            dx = (cx0 + guard) - bx0
         elif bx1 > cx1 - margin:
-            dx = (cx1 - margin) - bx1
+            dx = (cx1 - guard) - bx1
         if by0 < cy0 + margin:
-            dy = (cy0 + margin) - by0
+            dy = (cy0 + guard) - by0
         elif by1 > cy1 - margin:
-            dy = (cy1 - margin) - by1
+            dy = (cy1 - guard) - by1
         if dx or dy:
             shift_ent(ent, dx, dy)
             fx.flag(ent["eid"], "文字超出画布范围", "平移回画布边界内")
             fx.bump(ent["eid"])
 
     def box_ok(box, self_eid):
-        if box[0] < cx0 + 0.3 or box[1] < cy0 + 0.3 or box[2] > cx1 - 0.3 or box[3] > cy1 - 0.3:
+        if box[0] < cx0 + 0.55 or box[1] < cy0 + 0.55 or box[2] > cx1 - 0.55 or box[3] > cy1 - 0.55:
             return False
         core = _core(box)
         for pi in obs:

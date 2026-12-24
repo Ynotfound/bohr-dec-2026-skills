@@ -29,8 +29,8 @@ python -X utf8 fix_figure.py <图稿包目录> <输出目录> [--style style.jso
 - 若 `/input/case.json` 存在（平台运行时），脚本自动在输出目录写 `result.json`，保留
   case 原字段并补 `case_id`、`status`、`issues`、`outputs`、`summary`、`uncertainty`；
   否则不写。
-- stdout 最后一行是修复摘要 JSON：`status`、`width_cm`、`issues_count`、`issue_elements`、
-  `png_method`、`png`（宽/高/dpi）、`notes`、`attempts`。
+- stdout 最后一行是修复摘要 JSON：`status`、`version`、`width_cm`、`issues_count`、
+  `issue_elements`、`png_method`、`png`（宽/高/dpi）、`notes`、`attempts`。
 
 ## 3. 输出目录（必须包含三个文件）
 
@@ -77,10 +77,11 @@ python -X utf8 fix_figure.py <图稿包目录> <输出目录> [--style style.jso
 |---|---|
 | 缺 `data.json` 或 `figure.svg`，或 JSON/XML 解析失败 | 退出码 2，stderr 说明缺哪个文件/哪一行；不写半成品 |
 | 缺少某些 id（如某样品无 `card`） | 跳过对应检查；不报不存在元素 |
-| 曲线点数与 `two_theta` 不一致（裁剪/抽稀） | 端点或刻度拟合推断映射；在 `notes` 注明 |
-| 卡片竖线不是 `<line>` 或数量无法对应 | 仅做颜色一致性检查；在 `notes` 注明 |
+| 曲线点数与 `two_theta` 不一致（裁剪/抽稀） | 端点、裁剪或刻度拟合推断映射；在 `notes` 注明 |
+| 卡片竖线为 `<path>`/`<polyline>`（含单组多条竖线） | 同样提取竖线段核对 x、基线与相对高度，并按局部坐标系重写端点 |
+| 卡片竖线数量与 `card.two_theta` 无法对应 | 仅做颜色一致性检查；在 `notes` 注明 |
 | `tools/svg2png.py` 缺失或失败 | 依次回退输入 PNG 原样复制（无改动且合规时）、PyMuPDF、内置标准库光栅器、合规空白占位 |
 | 输入 `figure.png` 缺失 | 不中断；按同一导出链重新生成并在 issues 记录 |
 | 数据异常（NaN/非数值/空 peaks/样本数与 SVG 不一致） | 跳过坏点或跳过对应检查，在 `notes` 说明；不崩溃、三文件齐全 |
-| SVG 变体（无命名空间、CSS 类、`tspan` 下标、字号单位不同、单/双栏宽度不同） | 按等价语义解析并按物理 pt 判字号；完全合规时 SVG 原字节复制 |
+| SVG 变体（无命名空间、CSS 类与内联 style 优先级、重复 id、`tspan` 下标、`px`/无单位/`pt` 字号、`clip-path` 裁剪曲线、路径/折线竖线、单/双栏宽度不同） | 按等价语义解析，字号按 `(width_cm/2.54×72)/viewBox宽` 换算物理 pt；完全合规时 SVG 原字节复制 |
 | 坐标轴为类别刻度（非等步长数值） | 只校正文案与对齐，不回归数值 |

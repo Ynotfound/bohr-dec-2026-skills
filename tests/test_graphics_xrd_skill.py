@@ -7,6 +7,7 @@ Run from the repository root:
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,8 @@ SKILL = ROOT / "skills" / "graphics-xrd"
 SCRIPTS = SKILL / "scripts"
 FIX = SKILL / "fix_figure.py"
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mpl_fixture  # noqa: E402
 import demo_pack  # noqa: E402
 import verify_outputs  # noqa: E402
 
@@ -106,11 +109,12 @@ def _line_coords(svg_path, eid, k=0):
     return tuple(float(ln.get(a)) for a in ("x1", "y1", "x2", "y2"))
 
 
-def _run_fix(pkg, out):
+def _run_fix(pkg, out, cwd=None):
     shutil.rmtree(out, ignore_errors=True)
     cp = subprocess.run(
         [sys.executable, "-B", "-X", "utf8", str(FIX), str(pkg), str(out)],
-        capture_output=True, text=True, encoding="utf-8", timeout=120)
+        capture_output=True, text=True, encoding="utf-8", timeout=120,
+        cwd=str(cwd) if cwd else None)
     summ = None
     if cp.returncode == 0:
         try:
@@ -128,6 +132,88 @@ def _expected(faults):
     for f in faults:
         out.update(demo_pack.FAULT_SPECS.get(f, []))
     return set(out)
+
+
+def _el(root, eid):
+    return next(el for el in root.iter() if el.get("id") == eid)
+
+
+def _set_text(root, eid, val):
+    t = _text_el_of(root, eid)
+    for c in list(t):
+        t.remove(c)
+    t.text = val
+
+
+def _style_prop(el, prop, val):
+    parts = []
+    found = False
+    for part in (el.get("style") or "").split(";"):
+        if ":" not in part:
+            continue
+        k, _ = part.split(":", 1)
+        if k.strip() == prop:
+            parts.append(f"{prop}: {val}")
+            found = True
+        else:
+            parts.append(part.strip())
+    if not found:
+        parts.append(f"{prop}: {val}")
+    el.set("style", "; ".join(parts))
+
+
+def _style_get(svg_path, eid, prop):
+    el = _ids(svg_path)[eid]
+    for d in el.iter():
+        if _tag(d) in ("text", "path", "line", "polyline", "polygon"):
+            m = re.search(r"(?:^|;)\s*" + re.escape(prop) + r":\s*([^;]+)", d.get("style") or "")
+            if m:
+                return m.group(1).strip().lower()
+    return None
+
+
+def _styled(svg_path, eid, prop):
+    el = _ids(svg_path)[eid]
+    vals = []
+    for d in el.iter():
+        if _tag(d) in ("text", "path", "line", "polyline", "polygon"):
+            m = re.search(r"(?:^|;)\s*" + re.escape(prop) + r":\s*([^;]+)", d.get("style") or "")
+            if m:
+                vals.append(m.group(1).strip().lower())
+    return vals
+
+
+def _shape_points(svg_path, eid):
+    pts = []
+    for d in _ids(svg_path)[eid].iter():
+        if _tag(d) == "path":
+            pts += [(float(a), float(b)) for a, b in
+                    re.findall(r"(-?\d+(?:\.\d+)?) (-?\d+(?:\.\d+)?)", d.get("d") or "")]
+    return pts
+
+
+def _curve_ds(svg_path):
+    root = ET.parse(svg_path).getroot()
+    return {el.get("id"): [p.get("d") for p in el.iter() if _tag(p) == "path"]
+            for el in root.iter() if (el.get("id") or "").startswith("curve-")}
+
+
+def _canvas(svg_path):
+    root = ET.parse(svg_path).getroot()
+    return (root.get("width"), root.get("height"), root.get("viewBox"))
+
+
+def _text_count(svg_path):
+    return sum(1 for el in ET.parse(svg_path).getroot().iter() if _tag(el) == "text")
+
+
+def _move_stick(root, eid, idx, dx=0.0, dy=0.0):
+    grp = _el(root, eid)
+    p = [d for d in grp.iter() if _tag(d) == "path"][idx]
+    nums = re.findall(r"(-?\d+(?:\.\d+)?) (-?\d+(?:\.\d+)?)", p.get("d") or "")
+    x1, y1 = map(float, nums[0])
+    x2, y2 = map(float, nums[1])
+    p.set("d", f"M {x1 + dx:.6f} {y1:.6f} \nL {x2 + dx:.6f} {y2 + dy:.6f} \n")
 
 
 class GraphicsXrdSkillTest(unittest.TestCase):
@@ -164,6 +250,31 @@ class GraphicsXrdSkillTest(unittest.TestCase):
             cls.cache[key] = {"pkg": pkg, "out": out, "rc": rc, "summ": summ,
                               "issues": issues, "err": err, "rep": rep}
         return cls.cache[key]
+
+    def _mpl_case(self, scen, tag, mutate=None):
+        key = ("mpl", scen, tag)
+        if key not in self.cache:
+            pkg = self.tmp / f"mpl_{scen}_{tag}"
+            out = self.tmp / f"mplout_{scen}_{tag}"
+            shutil.rmtree(pkg, ignore_errors=True)
+            shutil.rmtree(out, ignore_errors=True)
+            mpl_fixture.build_package(pkg, scen)
+            if mutate is not None:
+                mutate(pkg)
+            rc, summ, issues, err = _run_fix(pkg, out, cwd=self.tmp)
+            pkg2 = self.tmp / f"mpl_{scen}_{tag}_rerun"
+            out2 = self.tmp / f"mplout_{scen}_{tag}_rerun"
+            rc2, issues2, err2 = None, None, ""
+            if rc == 0 and issues is not None:
+                shutil.rmtree(pkg2, ignore_errors=True)
+                shutil.copytree(pkg, pkg2)
+                shutil.copy2(out / "figure.svg", pkg2 / "figure.svg")
+                shutil.copy2(out / "figure.png", pkg2 / "figure.png")
+                rc2, _summ2, issues2, err2 = _run_fix(pkg2, out2, cwd=self.tmp)
+            self.cache[key] = {"pkg": pkg, "out": out, "rc": rc, "summ": summ,
+                               "issues": issues, "err": err, "rc2": rc2,
+                               "issues2": issues2, "err2": err2}
+        return self.cache[key]
 
     # ---------- clean packages: no false positives ----------
 
@@ -625,6 +736,227 @@ class GraphicsXrdSkillTest(unittest.TestCase):
         rc2, summ2, issues2, err2 = _run_fix(pkg2, out2)
         self.assertEqual(rc2, 0, err2[-400:])
         self.assertEqual(issues2, [])
+
+
+    # ---------- matplotlib-style synthetic fixtures (fictional data) ----------
+
+    def test_34_mpl_style_clean_controls_zero_issues(self):
+        for scen, wcm in (("single", 8.3), ("double", 17.1)):
+            c = self._mpl_case(scen, "clean")
+            self.assertEqual(c["rc"], 0, c["err"][-400:])
+            self.assertEqual(c["issues"], [])
+            self.assertEqual(c["summ"]["notes"], [])
+            self.assertEqual(c["summ"]["issue_elements"], [])
+            self.assertEqual(c["summ"]["png_method"], "input-png-copy")
+            self.assertEqual((c["out"] / "figure.svg").read_bytes(),
+                             (c["pkg"] / "figure.svg").read_bytes(), scen)
+            self.assertAlmostEqual(c["summ"]["width_cm"], wcm, delta=1e-6)
+            png = c["summ"]["png"]
+            self.assertGreaterEqual(png["dpi"], 299.5)
+            self.assertAlmostEqual(png["width"] / png["dpi"] * 2.54, wcm, delta=0.06)
+            self.assertEqual(c["rc2"], 0, c["err2"][-400:])
+            self.assertEqual(c["issues2"], [])
+
+    def test_35_mpl_inline_style_content_and_font_faults(self):
+        def mutate(pkg):
+            def edit(root):
+                _set_text(root, "name-2", "Co9S8")
+                _set_text(root, "card-1", "CoO PDF#00-0000")
+                _style_prop(_text_el_of(root, "legend-3"), "font-size", "5px")
+                _set_text(root, "xlabel-b", "2θ (rad)")
+                _set_text(root, "plabel-1-2", "99.9")
+                _set_text(root, "panel-b", "(x)")
+                _set_text(root, "xtick-b2", "45")
+                _set_text(root, "ylabel-a", "Counts (a.u.)")
+            _edit_svg(pkg / "figure.svg", edit)
+        c = self._mpl_case("single", "content_fonts", mutate)
+        self.assertEqual(c["rc"], 0, c["err"][-400:])
+        self.assertEqual(sorted(i["element"] for i in c["issues"]),
+                         ["card-1", "legend-3", "name-2", "panel-b", "plabel-1-2",
+                          "xlabel-b", "xtick-b2", "ylabel-a"])
+        self.assertEqual(c["rc2"], 0, c["err2"][-400:])
+        self.assertEqual(c["issues2"], [])
+        out = c["out"] / "figure.svg"
+        self.assertEqual(_text_info(out, "name-2")["txt"], "Co₉S₈")
+        self.assertEqual(_text_info(out, "card-1")["txt"], "In₂O₃ PDF#71-2194")
+        self.assertEqual(_style_get(out, "legend-3", "font-size"), "7px")
+        self.assertEqual(_text_info(out, "xlabel-b")["txt"], "2θ (deg)")
+        self.assertEqual(_text_info(out, "plabel-1-2")["txt"], "35.5")
+        self.assertEqual(_text_info(out, "panel-b")["txt"], "(b)")
+        self.assertEqual(_text_info(out, "xtick-b2")["txt"], "30")
+        self.assertEqual(_text_info(out, "ylabel-a")["txt"], "Intensity (a.u.)")
+        self.assertEqual(_curve_ds(out), _curve_ds(c["pkg"] / "figure.svg"))
+        self.assertEqual(_canvas(out), _canvas(c["pkg"] / "figure.svg"))
+        self.assertEqual(_text_count(out), _text_count(c["pkg"] / "figure.svg"))
+        self.assertEqual(set(_ids(out)), set(_ids(c["pkg"] / "figure.svg")))
+
+    def test_36_mpl_colors_shared_groups_and_path_sticks(self):
+        def mutate(pkg):
+            p = pkg / "figure.svg"
+            l1 = _style_get(p, "legend-1", "fill")
+            l2 = _style_get(p, "legend-2", "fill")
+
+            def edit(root):
+                _style_prop(_text_el_of(root, "legend-1"), "fill", l2)
+                _style_prop(_text_el_of(root, "legend-2"), "fill", l1)
+                _style_prop(_text_el_of(root, "name-1"), "fill", "#ff00ff")
+                for d in _el(root, "curve-b2").iter():
+                    if _tag(d) == "path":
+                        _style_prop(d, "stroke", "#9467bd")
+                for d in _el(root, "leghandle-1").iter():
+                    if _tag(d) == "path":
+                        _style_prop(d, "stroke", "#ff7f0e")
+                _move_stick(root, "sticks-3", 1, dx=4.0)
+                _move_stick(root, "sticks-1", 1, dy=-4.0)
+            _edit_svg(p, edit)
+        c = self._mpl_case("single", "colors_sticks", mutate)
+        self.assertEqual(c["rc"], 0, c["err"][-400:])
+        self.assertEqual(sorted(i["element"] for i in c["issues"]),
+                         ["curve-b2", "legend-1", "legend-2", "leghandle-1",
+                          "name-1", "sticks-1", "sticks-3"])
+        self.assertEqual(c["rc2"], 0, c["err2"][-400:])
+        self.assertEqual(c["issues2"], [])
+        out = c["out"] / "figure.svg"
+        self.assertEqual(_style_get(out, "legend-1", "fill"), "#1f77b4")
+        self.assertEqual(_style_get(out, "legend-2", "fill"), "#d62728")
+        self.assertEqual(_style_get(out, "name-1", "fill"), "#1f77b4")
+        self.assertEqual(_style_get(out, "curve-b2", "stroke"), "#d62728")
+        self.assertEqual(_style_get(out, "leghandle-1", "stroke"), "#1f77b4")
+        self.assertEqual(set(_styled(out, "sticks-1", "stroke")), {"#1f77b4"})
+        self.assertEqual(set(_styled(out, "sticks-3", "stroke")), {"#2ca02c"})
+        clean = self._mpl_case("single", "clean")["out"] / "figure.svg"
+        for eid in ("sticks-1", "sticks-3"):
+            got = _shape_points(out, eid)
+            ref = _shape_points(clean, eid)
+            self.assertEqual(len(got), len(ref), eid)
+            for (gx, gy), (rx, ry) in zip(got, ref):
+                self.assertAlmostEqual(gx, rx, delta=0.02)
+                self.assertAlmostEqual(gy, ry, delta=0.02)
+        self.assertEqual(_curve_ds(out), _curve_ds(c["pkg"] / "figure.svg"))
+
+
+    def test_37_mpl_geometry_stacked_cards_and_overlaps(self):
+        def move_card(pkg):
+            def edit(root):
+                t = _text_el_of(root, "card-4")
+                t.set("y", str(float(t.get("y")) - 40.0))
+            _edit_svg(pkg / "figure.svg", edit)
+        c = self._mpl_case("double", "card_move_stacked", move_card)
+        self.assertEqual(c["rc"], 0, c["err"][-400:])
+        self.assertEqual([i["element"] for i in c["issues"]], ["card-4"])
+        self.assertEqual(c["rc2"], 0, c["err2"][-400:])
+        self.assertEqual(c["issues2"], [])
+        self.assertEqual(_curve_ds(c["out"] / "figure.svg"),
+                         _curve_ds(c["pkg"] / "figure.svg"))
+
+        def overlap_and_offcanvas(pkg):
+            def edit(root):
+                t1 = _text_el_of(root, "legend-1")
+                t2 = _text_el_of(root, "legend-2")
+                t2.set("x", t1.get("x"))
+                t2.set("y", t1.get("y"))
+                t3 = _text_el_of(root, "name-3")
+                t3.set("x", str(float(t3.get("x")) + 90.0))
+            _edit_svg(pkg / "figure.svg", edit)
+        c2 = self._mpl_case("single", "overlap_offcanvas", overlap_and_offcanvas)
+        self.assertEqual(c2["rc"], 0, c2["err"][-400:])
+        self.assertEqual(sorted(i["element"] for i in c2["issues"]),
+                         ["legend-2", "name-3"])
+        self.assertEqual(c2["rc2"], 0, c2["err2"][-400:])
+        self.assertEqual(c2["issues2"], [])
+        out2 = c2["out"] / "figure.svg"
+        width = float(_canvas(out2)[0].rstrip("pt"))
+        self.assertLessEqual(float(_text_info(out2, "name-3")["x"]), width)
+
+    def test_38_mpl_png_lowres_unclipped_and_tspan_clean(self):
+        def lowres(pkg):
+            mpl_fixture._blank_png(pkg / "figure.png", 8.3, 205.0 / 235.275591, dpi=96)
+        c = self._mpl_case("single", "png_lowres", lowres)
+        self.assertEqual(c["rc"], 0, c["err"][-400:])
+        self.assertEqual([i["element"] for i in c["issues"]], ["figure.png"])
+        self.assertEqual((c["out"] / "figure.svg").read_bytes(),
+                         (c["pkg"] / "figure.svg").read_bytes())
+        png = c["summ"]["png"]
+        self.assertGreaterEqual(png["dpi"], 299.5)
+        self.assertAlmostEqual(png["width"] / png["dpi"] * 2.54, 8.3, delta=0.06)
+        self.assertEqual(c["rc2"], 0, c["err2"][-400:])
+        self.assertEqual(c["issues2"], [])
+
+        def unclipped(pkg):
+            def edit(root):
+                el = _el(root, "curve-a1")
+                for d in el.iter():
+                    if _tag(d) == "path":
+                        d.attrib.pop("clip-path", None)
+                        pts = re.findall(r"(-?\d+(?:\.\d+)?) (-?\d+(?:\.\d+)?)", d.get("d") or "")
+                        x, y = map(float, pts[-1])
+                        d.set("d", (d.get("d") or "") + f"L {x + 40.0:.6f} {y:.6f} \n")
+            _edit_svg(pkg / "figure.svg", edit)
+        c2 = self._mpl_case("single", "unclipped_curve", unclipped)
+        self.assertEqual(c2["rc"], 0, c2["err"][-400:])
+        self.assertEqual(c2["issues"], [])
+        self.assertEqual(c2["summ"]["notes"], [])
+        self.assertEqual((c2["out"] / "figure.svg").read_bytes(),
+                         (c2["pkg"] / "figure.svg").read_bytes())
+        self.assertEqual(c2["issues2"], [])
+
+        def tspan(pkg):
+            p = pkg / "figure.svg"
+            s = p.read_text(encoding="utf-8")
+            old = ">Co₉S₈<"
+            new = ('>Co<tspan baseline-shift="sub" font-size="5">9</tspan>'
+                   'S<tspan baseline-shift="sub" font-size="5">8</tspan><')
+            self.assertIn(old, s)
+            p.write_text(s.replace(old, new, 1), encoding="utf-8", newline="\n")
+        c3 = self._mpl_case("single", "tspan_clean", tspan)
+        self.assertEqual(c3["rc"], 0, c3["err"][-400:])
+        self.assertEqual(c3["issues"], [])
+        self.assertEqual((c3["out"] / "figure.svg").read_bytes(),
+                         (c3["pkg"] / "figure.svg").read_bytes())
+
+    def test_39_mpl_mixed_faults_and_artifact_preservation(self):
+        def mutate(pkg):
+            p = pkg / "figure.svg"
+
+            def edit(root):
+                _set_text(root, "plabel-1-1", "99.9")
+                _set_text(root, "name-1", "WRONG")
+                _style_prop(_text_el_of(root, "legend-2"), "fill", "#1f77b4")
+                _style_prop(_text_el_of(root, "name-2"), "font-size", "10px")
+                _set_text(root, "xtick-a3", "45")
+                _move_stick(root, "sticks-2", 1, dx=5.0)
+            _edit_svg(p, edit)
+            mpl_fixture._blank_png(pkg / "figure.png", 8.3, 205.0 / 235.275591, dpi=96)
+        c = self._mpl_case("single", "mixed", mutate)
+        self.assertEqual(c["rc"], 0, c["err"][-400:])
+        expected = ["figure.png", "legend-2", "name-1", "name-2",
+                    "plabel-1-1", "sticks-2", "xtick-a3"]
+        self.assertEqual(sorted(i["element"] for i in c["issues"]), expected)
+        self.assertEqual(sorted(c["summ"]["issue_elements"]), expected)
+        self.assertEqual(c["rc2"], 0, c["err2"][-400:])
+        self.assertEqual(c["issues2"], [])
+        out = c["out"] / "figure.svg"
+        clean = self._mpl_case("single", "clean")["out"] / "figure.svg"
+        self.assertEqual(_text_info(out, "plabel-1-1")["txt"], "30.5")
+        self.assertEqual(_text_info(out, "name-1")["txt"], "Vac")
+        self.assertEqual(_style_get(out, "legend-2", "fill"), "#d62728")
+        self.assertEqual(_style_get(out, "name-2", "font-size"), "7px")
+        self.assertEqual(_text_info(out, "xtick-a3")["txt"], "40")
+        got = _shape_points(out, "sticks-2")
+        ref = _shape_points(clean, "sticks-2")
+        self.assertEqual(len(got), len(ref))
+        for (gx, gy), (rx, ry) in zip(got, ref):
+            self.assertAlmostEqual(gx, rx, delta=0.02)
+            self.assertAlmostEqual(gy, ry, delta=0.02)
+        self.assertEqual(_canvas(out), _canvas(c["pkg"] / "figure.svg"))
+        self.assertEqual(_curve_ds(out), _curve_ds(c["pkg"] / "figure.svg"))
+        self.assertEqual(_text_count(out), _text_count(c["pkg"] / "figure.svg"))
+        self.assertEqual(set(_ids(out)), set(_ids(c["pkg"] / "figure.svg")))
+        png = c["summ"]["png"]
+        self.assertGreaterEqual(png["dpi"], 299.5)
+        self.assertAlmostEqual(png["width"] / png["dpi"] * 2.54, 8.3, delta=0.06)
+        for name in ("figure.svg", "figure.png", "issues.json"):
+            self.assertTrue((c["out"] / name).is_file(), name)
 
 
 if __name__ == "__main__":

@@ -41,6 +41,17 @@ def _text_el(group):
     return None
 
 
+def _shape_sig(group, tags=("line", "path", "polyline")):
+    """Tag + attribute signature for line/path/polyline shapes (e.g. sticks)."""
+    out = []
+    for x in group.iter():
+        tag = _tag(x)
+        if tag in tags:
+            attrs = tuple(sorted((k, (v or "").strip()) for k, v in x.attrib.items() if k != "id"))
+            out.append((tag, attrs))
+    return out
+
+
 # --------------------------------------------------------------------------
 # PNG metadata (independent chunk parser)
 # --------------------------------------------------------------------------
@@ -217,12 +228,8 @@ def verify(pkg_dir, out_dir, ref_svg=None, expect_elements=None, ref_out_dir=Non
             if pi != po:
                 errors.append(f"{eid}: 实验曲线数据/位置被改动")
         if eid.startswith("sticks-") and eid in out_ids and eid not in stick_change_ok:
-            li = [(_tag(x), x.get("x1"), x.get("y1"), x.get("x2"), x.get("y2"))
-                  for x in in_ids[eid].iter() if _tag(x) == "line"]
-            lo = [( _tag(x), x.get("x1"), x.get("y1"), x.get("x2"), x.get("y2"))
-                  for x in out_ids[eid].iter() if _tag(x) == "line"]
-            if li != lo:
-                errors.append(f"{eid}: 原本正确的卡片竖线坐标被改动")
+            if _shape_sig(in_ids[eid]) != _shape_sig(out_ids[eid]):
+                errors.append(f"{eid}: 原本正确的卡片竖线坐标/形状被改动")
     # ---- reference comparison (clean fixed SVG produced by the same pipeline)
     if ref_svg is not None:
         ref_root = ET.parse(ref_svg).getroot()

@@ -1062,5 +1062,80 @@ class MergedAuxiliaryTests(unittest.TestCase):
         ReportCliTests()._check_report_markdown_sections()
 
 
+class Round5Tests(unittest.TestCase):
+    def test_r5_compose_missing_fills_domain_and_in_constraints(self):
+        tool = str(SCRIPTS / 'optplan.py')
+
+        def run(args):
+            return subprocess.run([sys.executable, '-B', '-X', 'utf8', tool] + args,
+                                  capture_output=True, text=True, encoding='utf-8', timeout=150)
+
+        raw = load_asset('demo_case.json')
+        raw['output_contract'] = {'format': 'json', 'fields': {'case_id': 'id', 'recommended_plan': 'recommended plan', 'lab_contact_note': 'free text note'}}
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            case = d / 'contract_case.json'
+            case.write_text(json.dumps(raw, ensure_ascii=False), encoding='utf-8')
+            raw_rp = d / 'raw_result.json'
+            p = run(['solve', '--case', str(case), '--out', str(raw_rp), '--no-contract'])
+            self.assertEqual(p.returncode, 0, p.stderr)
+            comp = d / 'composed.json'
+            p = run(['compose', '--case', str(case), '--result', str(raw_rp), '--fills', str(d / 'no_such_fills.json'), '--out', str(comp)])
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertNotIn('Traceback', p.stderr)
+            self.assertIn('warning: fills file not found', p.stdout)
+            self.assertIn('continuing without fills', p.stdout)
+            self.assertIn('contract fields: 3 | gaps: lab_contact_note', p.stdout)
+            self.assertIn('verification: passed', p.stdout)
+            out = json.loads(comp.read_text('utf-8'))
+            self.assertEqual(out['contract_gaps'], ['lab_contact_note'])
+            self.assertEqual(len(out['contract_fields']), 3)
+            self.assertEqual(out['case_id'], 'demo-ec02b694-fictional-001')
+            self.assertIsNotNone(out['recommended_plan'])
+        case2 = {
+            'case_id': 'fictional-r5-domain',
+            'fictional': True,
+            'title': 'Fictional r5 top-level domain dict and in/not-in constraints',
+            'domain': {
+                'temp_c': {'min': 40, 'max': 60, 'step': 10, 'unit': 'C'},
+                'mode': ['batch', 'continuous', 'fed'],
+            },
+            'response': {
+                'name': 'yield_pct', 'unit': '%', 'direction': 'maximize',
+                'expression': "50 + 0.5 * temp_c + (5 if mode == 'continuous' else 0) + (10 if mode == 'fed' else 0)",
+            },
+            'constraints': [
+                {'id': 'C1', 'param': 'mode', 'op': 'in', 'value': ['batch', 'fed']},
+                {'id': 'C2', 'param': 'mode', 'op': 'not in', 'value': ['fed']},
+            ],
+            'required_validation': [{'item': 'calibrate balance'}],
+            'risks': [{'severity': 'low'}],
+        }
+        spec = opt_solver.build_spec(case2, source_name='r5_domain.json')
+        self.assertEqual(opt_normalize.validate_spec(spec), [])
+        params = {x['name']: x for x in spec['parameters']}
+        self.assertEqual((params['temp_c']['min'], params['temp_c']['max'], params['temp_c']['step']), (40, 60, 10))
+        self.assertEqual(params['mode']['values'], ['batch', 'continuous', 'fed'])
+        cs = {c['id']: c for c in spec['constraints']}
+        self.assertEqual((cs['C1']['kind'], cs['C1']['param'], cs['C1']['values']), ('allowed', 'mode', ['batch', 'fed']))
+        self.assertEqual((cs['C2']['kind'], cs['C2']['assign']), ('forbidden', {'mode': ['fed']}))
+        self.assertEqual(spec['unsupported_constraints'], [])
+        v = spec['validation_requirements'][0]
+        self.assertEqual((v['item'], v['method'], v['owner'], v['source']), ('calibrate balance', '', '', ''))
+        self.assertEqual(spec['risks'][0]['text'], '')
+        res, model = opt_solver.solve_case(case2)
+        self.assertEqual(res['status'], 'optimal')
+        rp = res['recommended_plan']
+        self.assertEqual(rp['params'], {'temp_c': 60, 'mode': 'batch'})
+        self.assertEqual(float(rp['response']), 80.0)
+        cst = {c['id']: c['status_on_recommended'] for c in res['constraints']}
+        self.assertEqual((cst['C1'], cst['C2'], cst['D_temp_c']), ('satisfied', 'satisfied', 'satisfied'))
+        req = res['validation']['required_checks'][0]
+        self.assertEqual(req['item'], 'calibrate balance')
+        self.assertNotIn('method', req)
+        self.assertNotIn('owner', req)
+        self.assertNotIn('None', json.dumps(res['validation'], ensure_ascii=False))
+
+
 if __name__ == '__main__':
     unittest.main()

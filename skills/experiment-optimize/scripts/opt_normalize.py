@@ -23,7 +23,7 @@ EVIDENCE_KEYS = ("evidence", "sources", "references", "citations", "source_notes
 RISK_KEYS = ("risks", "risk_register", "hazards", "safety_notes", "risk_list", "risk_assessment")
 CONFIRM_KEYS = ("confirmations", "confirmation_items", "approvals", "required_confirmations", "pending_confirmations", "manual_confirmations", "required_approvals", "expert_confirmations")
 EXCEPTION_KEYS = ("exceptions", "exception_handling", "failure_modes", "contingencies", "error_handling", "failure_handling", "contingency_plans", "degradation_plan")
-SCOPE_KEYS = ("input", "inputs", "case", "task", "problem", "scenario", "data", "specification", "payload", "content", "materials", "source_materials", "case_data", "case_input", "experiment", "experiment_case", "optimization_problem", "problem_spec", "task_spec", "bounded_parameter_optimization", "bounded_parameter_optimisation", "bounded_optimization", "optimization_case", "case_spec", "case_json", "challenge_case", "instance", "problem_data", "input_data")
+SCOPE_KEYS = ("input", "inputs", "case", "task", "problem", "scenario", "data", "specification", "payload", "content", "materials", "source_materials", "case_data", "case_input", "experiment", "experiment_case", "optimization_problem", "problem_spec", "task_spec", "bounded_parameter_optimization", "bounded_parameter_optimisation", "bounded_optimization", "optimization_case", "case_spec", "case_json", "challenge_case", "instance", "problem_data", "input_data", "domain")
 PRICE_KEYS = ("unit_price", "price", "rate", "unit_cost", "cost_per_unit", "cost_per_hour", "price_per_unit", "fee", "unit_rate", "rate_per_unit", "price_per_hour", "per_unit_price", "cost_per_run")
 QTY_KEYS = ("quantity", "qty", "amount", "usage", "consumption", "quantity_expr", "formula", "expression", "count", "multiplier", "per_run")
 BOUND_HINTS = ("max", "maximum", "upper", "at_most", "cap", "min", "minimum", "lower", "at_least", "range", "bound", "limit")
@@ -484,6 +484,19 @@ def _parse_constraint(item, idx, notes):
             return with_base({"kind": "linear", "terms": {str(k): _num_or_str(v) for k, v in lhs.items()}, "op": op, "rhs": _num_or_str(rhs)})
         if isinstance(lhs, str):
             return with_base({"kind": "expr", "expr": f"({lhs}) {op} ({_num_str(rhs) if not isinstance(rhs, str) else rhs})"})
+    if op in ("in", "not in", "==", "!="):
+        p0i = _ci(item, "param", "parameter", "variable", "factor")
+        raw_v = _ci(item, "value", "values", "allowed", "levels", "set", "choices")
+        if isinstance(raw_v, (list, tuple)) and raw_v and all(not isinstance(x, (dict, list)) for x in raw_v):
+            vals_i = [_num_or_str(x) for x in raw_v]
+        elif op in ("in", "not in") and raw_v is not None and not isinstance(raw_v, (dict, list)):
+            vals_i = [_num_or_str(raw_v)]
+        else:
+            vals_i = None
+        if isinstance(p0i, str) and p0i.strip() and vals_i:
+            if op in ("in", "=="):
+                return with_base({"kind": "allowed", "param": p0i.strip(), "values": vals_i})
+            return with_base({"kind": "forbidden", "assign": {p0i.strip(): vals_i}})
     p0 = _ci(item, "param", "parameter", "variable", "factor")
     if isinstance(p0, str) and p0.strip() and (hint in BOUND_HINTS or hint in ("", "bound", "range", "constraint", "limit") or any(k in item for k in ("min", "max", "minimum", "maximum", "low", "high", "upper", "lower", "limit"))):
         lo = _ci(item, "min", "minimum", "low", "lower", "lower_bound", "lo")
@@ -1058,8 +1071,8 @@ def _parse_risks(val):
             sev = _ci(it, "severity", "level", "likelihood", "priority") or ""
             mit = _ci(it, "mitigation", "control", "action", "mitigation_action", "response") or ""
             src = _ci(it, "source", "basis", "reference") or ""
-            out.append({"id": str(rid), "text": text if isinstance(text, str) else json.dumps(text, ensure_ascii=False),
-                        "severity": str(sev), "mitigation": mit if isinstance(mit, str) else json.dumps(mit, ensure_ascii=False), "source": str(src)})
+            out.append({"id": str(rid), "text": text if isinstance(text, str) else ("" if text is None else json.dumps(text, ensure_ascii=False)),
+                        "severity": str(sev), "mitigation": mit if isinstance(mit, str) else ("" if mit is None else json.dumps(mit, ensure_ascii=False)), "source": str(src)})
     return out
 
 
@@ -1221,9 +1234,9 @@ def _parse_validation(val):
         elif not isinstance(text, str):
             text = json.dumps(text, ensure_ascii=False)
         out.append({"id": str(vid), "item": text, "description": str(_ci(it, "details", "detail", "description") or ""),
-                    "method": method if isinstance(method, str) else json.dumps(method, ensure_ascii=False),
-                    "owner": owner if isinstance(owner, str) else str(owner),
-                    "source": src if isinstance(src, str) else json.dumps(src, ensure_ascii=False)})
+                    "method": method if isinstance(method, str) else ("" if method is None else json.dumps(method, ensure_ascii=False)),
+                    "owner": owner if isinstance(owner, str) else ("" if owner is None else str(owner)),
+                    "source": src if isinstance(src, str) else ("" if src is None else json.dumps(src, ensure_ascii=False))})
 
     if isinstance(val, list):
         for it in val:
@@ -1501,6 +1514,18 @@ def normalize_case(raw, source_name=""):
                         hyps.append(x.strip())
     spec["hypothesis_text"] = " ".join(hyps)[:2000]
     _, pval = _pick(raw, PARAM_KEYS)
+    if pval is None:
+        _, dval = _pick(raw, ("domain", "parameter_space", "design_space", "search_space"))
+        if isinstance(dval, dict):
+            inner = _ci(dval, "parameters", "params", "bounded_parameters", "variables", "factors", "decision_variables", "parameter_domains", "inputs")
+            if isinstance(inner, (list, tuple)):
+                pval = list(inner)
+            elif isinstance(inner, dict) and not any(k in inner for k in ("min", "max", "values", "fixed", "step", "domain")):
+                pval = inner
+            else:
+                pval = dval
+        elif isinstance(dval, list) and dval and all(isinstance(x, dict) for x in dval):
+            pval = dval
     if isinstance(pval, dict):
         items = []
         for k, v in pval.items():

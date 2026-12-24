@@ -258,7 +258,12 @@ def cmd_compose(args):
     raw = _load(args.case, 'case')
     override = _load(args.spec, 'spec override') if args.spec else None
     res = _load(args.result, 'result')
-    fills = _load(args.fills, 'fills') if args.fills else None
+    fills = None
+    if args.fills:
+        if Path(args.fills).is_file():
+            fills = _load(args.fills, 'fills')
+        else:
+            print('warning: fills file not found: ' + _clean_msg(args.fills) + '; continuing without fills')
     if not isinstance(res, dict):
         return _fail('result JSON must be an object')
     if fills is not None and not isinstance(fills, dict):
@@ -347,7 +352,7 @@ def main(argv=None):
     p.add_argument('--case', required=True, help='case JSON path (used for case_id and output_contract)')
     p.add_argument('--spec', default=None, help='optional spec override JSON')
     p.add_argument('--result', required=True, help='result JSON produced by solve')
-    p.add_argument('--fills', default=None, help='optional fills JSON: field name -> replacement value')
+    p.add_argument('--fills', default=None, help='optional fills JSON: field name -> replacement value (a missing file only warns and compose continues without fills)')
     p.add_argument('--out', default=None, help='write the composed result JSON to this path')
     p.set_defaults(func=cmd_compose)
     p = sub.add_parser('verify', help='re-solve deterministically and check a result JSON against it')

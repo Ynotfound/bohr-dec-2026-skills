@@ -43,6 +43,9 @@
 `"values": {"levels": [...]}`（或 `allowed/options/choices/grid/items/enum/labels`）会解包为离散取值；
 取值写成对象（`{"value": 60}` 等）时自动解包为标量。若表达式直接写参数 `name`（合法标识符且不与参数符号、
 `cost/total_cost/total_time/time_hours/response` 冲突），求解器会把它作为该参数的别名注入求值环境。
+顶层 `domain`（或 `parameter_space`/`design_space`/`search_space`）字典可作为参数来源的回退：没有参数列表时，
+字典按“参数名 → 域对象/取值列表”展开（如 `{"temp_c": {"min": 40, "max": 80, "step": 10}, "mode": ["batch", "fed"]}`），
+或取其中的 `parameters`/`params`/`bounded_parameters`/`variables` 列表/字典；`domain` 同时作为作用域容器参与同义字段查找。
 
 ## 响应 response
 
@@ -113,7 +116,7 @@
 | `linear` | `{"id": "K5", "terms": {"flow_rate_ml_min": 0.5, "bath_temp_c": 1}, "op": "<=", "rhs": 56}` |
 | `max_cost` | `{"id": "K6", "budget": 150}`（或 `max_cost` / `max_total_cost`） |
 | `max_time` | `{"id": "K7", "max_hours": 2}`（或 `time_budget_hours`） |
-| `allowed` / `forbidden` | `{"id": "K8", "param": "solvent", "allowed": ["ethanol", "acetone"]}` / `{"forbidden": [...]}` |
+| `allowed` / `forbidden` | `{"id": "K8", "param": "solvent", "allowed": ["ethanol", "acetone"]}` / `{"forbidden": [...]}`；也支持 `{"param": "mode", "op": "in", "value": ["batch", "fed"]}`（→ `allowed`）与 `{"param": "mode", "op": "not in", "value": ["fed"]}`（→ `forbidden`） |
 
 - 表达式可放在 `expr`、`expression`、`formula`、`math`、`constraint`、`constraint_expr`、`rule_expr`、`predicate`、`inequality`、
   `constraint_expression`、`condition_expr`、`requirement_expr`、`definition` 等键，或直接把整个约束写成字符串
@@ -143,7 +146,7 @@
 
 支持 `{"fields": {"case_id": "说明", "recommended_plan": "说明", ...}}`、字段名列表、`required_fields` 列表等写法。
 字段名按规范化（小写去符号）匹配内置别名表（含中文别名），未命中再按字段名文本、描述文本匹配（取最长命中）；
-仍无法匹配的字段由 `compose --fills` 补充，否则保持 null 并列入 `contract_gaps`。常见映射：`best_plan`/`optimal_plan`/`chosen_plan`/`recommended_parameters` → `recommended_plan`；`stop_criteria`/`stopping_rules` → `search_strategy`；`plan_audit`/`plan_versions` → `candidate_plans`；`validation_checks` → `validation`；`risk_list` → `risks`；`cost_breakdown`/`costestimate` → `resources`；`change_records` → `provenance`；可行时 `infeasibility` 为 null，映射为 `present_null` 且不计入缺口。
+仍无法匹配的字段由 `compose --fills` 补充，否则保持 null 并列入 `contract_gaps`。常见映射：`best_plan`/`optimal_plan`/`chosen_plan`/`recommended_parameters` → `recommended_plan`；`stop_criteria`/`stopping_rules` → `search_strategy`；`plan_audit`/`plan_versions` → `candidate_plans`；`validation_checks` → `validation`；`risk_list` → `risks`；`cost_breakdown`/`costestimate` → `resources`；`change_records` → `provenance`；可行时 `infeasibility` 为 null，映射为 `present_null` 且不计入缺口。`compose --fills` 指向的文件不存在时只打印 warning 并按无 fills 继续（仍写出结果并把未填字段列入 `contract_gaps`），不会以退出码 1 中断；文件存在但不是合法 JSON 对象才报错。
 `output_contract` 可写成 `{"fields": {...}}` 或字段名列表，可识别的键名还包括 `output_fields`、`required_fields`、`required_output_fields`、`result_contract`、`outputs`、`output_requirements`、`required_outputs`、`deliverable_fields`、`output_schema`、`output_field_list`。
 新增常见映射：`basis_and_risks`/`evidence_and_risks`/`rationale_and_risks`/`依据与风险` → `basis_and_risks`；
 `confirmation_items`/`required_confirmations`/`confirmation_checklist` → `confirmations`；`best_plan` → `recommended_plan`；

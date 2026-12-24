@@ -10,9 +10,9 @@
 ## 好作品
 
 - 交付物：`SKILL.md`、`references/input-spec.md`（输入字段与 spec override）、`references/methods.md`（算法与判定规则）、`references/output-schema.md`（输出字段）、`assets/` 五个虚构资产（`demo_case.json`、`fit_case.json`、`conflict_case.json`、`organizer_case.json` 与 `spec_template.json`）、`scripts/` 七个 Python 标准库脚本、测试文件、许可证与仓库地址。
-- 核心设计：先用 `opt_normalize` 将自由格式 case 规范化为可校验 spec（支持嵌套作用域、响应名/附加响应别名、响应上下限 `R_response_limit*`、`math.`/`ln()`/比较短语/单 `=` 表达式清洗、嵌套预算/预约字典、带单位单价/数量与 `sources` 字典证据；未知参数/变量的约束降级为 unsupported 并保留告警与历史数据清洗），再由 `opt_model` 在有限网格上以 Decimal 精确计算成本/时间/响应/约束，由 `opt_solver` 一次性产出推荐方案、近优区间、成本-响应前沿、候选审计与修复、不可行 MUS 与放宽建议、分轮搜索与预算核对、敏感性、`basis_and_risks`、实验方案（假设/变量/对照/步骤/资源/判读）、`baseline_comparison` 与内部复核；输入含 `output_contract` 时 `solve` 默认自动完成合同字段映射与复核（`--contract` 仅作兼容，`--no-contract` 可关闭）；`compose` 可把规范字段映射到输出合同并补 fills，`verify` 通过独立重算逐项核对；任何输入或内部错误都不会以 traceback 崩溃，而是写出 `status=undetermined` 的诚实结果（`diagnostics.error` 记录原因，合同字段保持 null 并列入 `contract_gaps`），此时 CLI 退出码为 1，避免把回退误当成功；自动映射或复核阶段若抛错只记警告，不会丢弃已求出的方案。
+- 核心设计：先用 `opt_normalize` 将自由格式 case 规范化为可校验 spec（支持嵌套作用域、响应名/附加响应别名、响应上下限 `R_response_limit*`、`math.`/`ln()`/比较短语/单 `=` 表达式清洗、嵌套预算/预约字典、带单位单价/数量、顶层 `domain` 参数字典、`in`/`not in` 约束映射与 `sources` 字典证据；未知参数/变量的约束降级为 unsupported 并保留告警与历史数据清洗），再由 `opt_model` 在有限网格上以 Decimal 精确计算成本/时间/响应/约束，由 `opt_solver` 一次性产出推荐方案、近优区间、成本-响应前沿、候选审计与修复、不可行 MUS 与放宽建议、分轮搜索与预算核对、敏感性、`basis_and_risks`、实验方案（假设/变量/对照/步骤/资源/判读）、`baseline_comparison` 与内部复核；输入含 `output_contract` 时 `solve` 默认自动完成合同字段映射与复核（`--contract` 仅作兼容，`--no-contract` 可关闭）；`compose` 可把规范字段映射到输出合同并补 fills，`verify` 通过独立重算逐项核对；任何输入或内部错误都不会以 traceback 崩溃，而是写出 `status=undetermined` 的诚实结果（`diagnostics.error` 记录原因，合同字段保持 null 并列入 `contract_gaps`），此时 CLI 退出码为 1，避免把回退误当成功；自动映射或复核阶段若抛错只记警告，不会丢弃已求出的方案。
 - 脚本：`opt_expr.py`（AST 白名单安全表达式）、`opt_io.py`（数值/单位/合同字段映射，含 `basis_and_risks` 等新别名）、`opt_normalize.py`、`opt_model.py`、`opt_solver.py`、`opt_report.py`、`optplan.py`（CLI：`inspect/solve/compose/verify/demo`，`solve` 默认在输入含 `output_contract` 时自动映射，支持 `--contract` 兼容、`--no-contract` 与错误回退）。全部仅用标准库，无随机数、无本机时钟、无本地化格式依赖，同一输入重复运行输出一致。
-- 测试：测试文件共 29 个 unittest 用例，覆盖表达式安全、单位换算、规范化校验、约束语义、求解结果、替代模型拟合、冲突诊断、搜索计划、基线、compose/verify、CLI、合同别名与变体输入、带单位数值/`^` 与 Unicode 表达式/引文式证据解析、失败隔离（validation 汇总或合同映射抛错时不丢方案）、错误回退、资产与卫生检查；Round4 新增表达式清洗/响应上下限/嵌套预算预约/未知约束降级隔离、`organizer_case.json` 的规范化-求解-合同映射-基线-确定性，以及 CLI 默认自动映射与 `--no-contract` 组装流程。运行命令与结果：`python -B -X utf8 tests/test_experiment_optimize_skill.py` → `Ran 29 tests ... OK`（约 14 秒，随机器波动）。
+- 测试：测试文件共 30 个 unittest 用例，覆盖表达式安全、单位换算、规范化校验、约束语义、求解结果、替代模型拟合、冲突诊断、搜索计划、基线、compose/verify、CLI、合同别名与变体输入、带单位数值/`^` 与 Unicode 表达式/引文式证据解析、失败隔离（validation 汇总或合同映射抛错时不丢方案）、错误回退、资产与卫生检查；Round4 新增表达式清洗/响应上下限/嵌套预算预约/未知约束降级隔离、`organizer_case.json` 的规范化-求解-合同映射-基线-确定性，以及 CLI 默认自动映射与 `--no-contract` 组装流程；Round5 新增 `compose --fills` 文件缺失只告警并继续、顶层 `domain` 参数字典回退、`in`/`not in` 约束映射为 `allowed`/`forbidden`，以及缺失 `method`/`owner` 的校验项与缺失文本的风险项不再出现 `"null"`/`"None"` 字符串。运行命令与结果：`python -B -X utf8 tests/test_experiment_optimize_skill.py` → `Ran 30 tests ... OK`（约 10–15 秒，随机器波动）。
 
 ## 好效果
 
@@ -80,6 +80,13 @@
 - 求解：30 个网格点、硬可行 16、完全可行 11（`feasible_fraction` 0.3667）；推荐 `temp_c=60`、`flow=3`、`mode=batch` → `yield_pct=81 %`，成本 38.85 USD，机时 1.8 h，紧约束 `R_time`；近优带 2.0 内 2 个方案（占完全可行 0.1818）；关键参数 `temp_c`（impact_ratio 0.7945）、`mode`（0.2055）、`flow`（0.137）；10 条 `constraints`（H1–H4、S1、D_temp_c、R_budget、R_time、R_response_limit、R_response_limit_2）在推荐点全部 `satisfied`。
 - 候选与基线：`v1` 可行、`v2` 违反后修复（1.0 步到 `(60,3,batch)`）、`v3` 可行但违反软约束 S1；同模型基线 `naive_unconstrained_grid_opt` 选 `(80,3,batch)` 预测 89.4%（成本 46.85，超 `temp_c` 上限 10 且超时 0.3 h），`ignore_budget_contract` 选 `(70,3,batch)` 预测 85.6%（成本 42.85，超时 0.05 h），二者 `feasible_in_original=false`。
 - 合同与可复核：`solve` 默认自动映射 14 个合同字段（`basis_and_risks`→`basis_and_risks`、`confirmation_items`→`confirmations`、`best_plan`→`recommended_plan`、`key_parameters`→`parameters`、`cost_and_time`→`resources`、`candidate_plan_audit`→`candidate_plans`、`validation_checks`→`validation` 等），`contract_gaps=[]`，`provenance.verification.passed=true`，结果 JSON 75,575 B；重复求解字节级一致；`--no-contract` 关闭自动映射、`compose` 可随后补齐。
+
+### 8. 末轮精修（缺失 fills 与 `fictional-r5-domain` 变体）
+
+- 缺失 `--fills`：`compose` 传入不存在的 fills 路径时打印 `warning: fills file not found ...; continuing without fills`，仍完成 3 个合同字段映射（`gaps: lab_contact_note`）、`verification: passed`、退出码 0，并写出结果文件。
+- 顶层 `domain` 字典回退：`domain` 写成“参数名 → 域对象/取值列表”（`temp_c` 40–60 步长 10、`mode` 取 `batch/continuous/fed`），在没有参数列表时解析出 2 个参数；约束 `op: in` 映射为 `allowed`、`op: not in` 映射为 `forbidden`，`unsupported_constraints` 为空。
+- 求解：9 个网格点；推荐 `temp_c=60`、`mode=batch` → `yield_pct = 80 %`（`continuous` 得 85、`fed` 得 90 但分别被 C1/C2 排除），C1/C2 与 `D_temp_c` 均为 `satisfied`。
+- 缺省字段卫生：`required_validation` 条目缺 `method`/`owner` 时规范为空字符串（结果 `required_checks` 不出现这两个键），缺文本的 `risks` 条目 `text` 规范为空字符串，不再出现 `"null"`/`"None"` 字符串。
 
 ### 已知限制
 

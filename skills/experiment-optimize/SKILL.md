@@ -33,7 +33,7 @@ description: >-
 - 任务要求分轮搜索计划（每轮新实验点、预算占用、停止判据、自适应规则）、实验执行方案或 output_contract 字段映射与校验。
 - 输入可能把上述内容放在不同层级或同义键名下（如 objective/goal、budget/max_cost、booking/max_runs、
   bounded_parameter_optimization/hypothesis/response_definition/hard_constraints/soft_constraints/
-  resource_contract/booking_contract/candidate_plan_versions/required_validation/domain 字典），
+  resource_contract/booking_contract/candidate_plan_versions/required_validation/参数内或顶层 domain 字典），
   表达式带 math./np. 前缀、ln()、比较短语或单个 `=`，预算/预约写成嵌套字典，证据以 sources 字典 + quote 给出；
   这些写法会先规范化再求解，未知参数或变量的约束降级为 unsupported 并写入风险与确认项。
 
@@ -92,8 +92,9 @@ description: >-
    `compose` 把规范结果字段映射到合同字段名（支持别名与中文名匹配、描述匹配，如 best_plan→recommended_plan、
    stop_criteria→search_strategy、plan_audit→candidate_plans、validation_checks→validation、risk_list→risks、
    basis_and_risks→basis_and_risks、confirmation_items→confirmations、cost_and_time→resources），
-   `fills.json` 用于人工补充无法从结果推导的字段（例如联系人、审批备注）。仍有缺口时输出 `contract_gaps`
-   并在标准输出给出 warning，如实保留 null 并在 `confirmations`/`assumptions` 说明，不要臆造。
+   `fills.json` 用于人工补充无法从结果推导的字段（例如联系人、审批备注）；`--fills` 可省略，若指定文件不存在，
+   compose 只打印 warning 并按无 fills 继续（仍完成映射、复核并写出结果，缺字段留在 `contract_gaps`），不会直接失败。
+   仍有缺口时输出 `contract_gaps` 并在标准输出给出 warning，如实保留 null 并在 `confirmations`/`assumptions` 说明，不要臆造。
 6. **校验**：
    `python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py verify --case /input/case.json --result /app/output/result.json`
    （仅当写了 `/app/work/spec.json` 时才追加 `--spec /app/work/spec.json`）。
@@ -126,7 +127,7 @@ python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py solve --case /input/c
 # 3) 带 spec override（仅在确实写出了 /app/work/spec.json 时使用；文件缺失会以退出码 1 回退）
 python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py solve --case /input/case.json --spec /app/work/spec.json --out /app/work/result.json --report /app/work/report.md
 
-# 4) 按 output_contract 组装、补字段、写出最终结果（仅当有 /app/work/spec.json 时加 --spec）
+# 4) 按 output_contract 组装、补字段、写出最终结果（仅当有 /app/work/spec.json 时加 --spec；fills 文件缺失只告警，可省略 --fills）
 python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py compose --case /input/case.json --result /app/work/result.json --fills /app/work/fills.json --out /app/output/result.json
 
 # 5) 校验结果可复现（仅当有 /app/work/spec.json 时加 --spec）

@@ -41,6 +41,15 @@ def cmd_inspect(args):
         'uncertainties': case['uncertainties'], 'unchecked': case['unchecked'],
         'data_keys': case.get('data_keys', []), 'materials': case.get('materials', []),
     }
+    if getattr(args, 'sentences', False):
+        sheet = []
+        for s in parsed['sentences']:
+            sheet.append({'n': s['index'], 'section': s['section'], 'section_title': s['section_title'],
+                          'sentence_index': s['section_index'], 'paragraph': s.get('paragraph'),
+                          'chars': [s['char_start'], s['char_end']],
+                          'tag': s.get('guard') or s.get('claim_id') or '',
+                          'strength': s.get('strength', ''), 'quote': s['quote']})
+        out['sentence_sheet'] = sheet
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
 
@@ -166,6 +175,8 @@ def build_parser():
     sub = p.add_subparsers(dest='cmd')
     a = sub.add_parser('inspect', help='summarize input case structure')
     a.add_argument('case')
+    a.add_argument('--sentences', action='store_true',
+                   help='also list every sentence with section, char offsets, guard/claim tag and strength')
     a.set_defaults(func=cmd_inspect)
     b = sub.add_parser('run', help='run review and write result.json/report.md/audit.json')
     b.add_argument('case')

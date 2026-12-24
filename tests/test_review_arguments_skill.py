@@ -789,5 +789,211 @@ class V3AddRobustnessTests(unittest.TestCase):
             self.assertEqual(before, (out / 'result.json').read_bytes())
 
 
+class V4PrecisionAndWorkflowTests(unittest.TestCase):
+    def test_future_work_and_attributed_guards(self):
+        for q in ('Future studies should examine whether sleep causes memory loss.',
+                  'Further research is needed to confirm these findings.',
+                  'These findings need to be confirmed in larger trials.',
+                  'A randomized controlled trial is needed to confirm this.',
+                  'It remains to be seen whether the effect is causal.',
+                  '未来研究应进一步探讨这一机制。'):
+            g = core.classify_guard(q, 'discussion')
+            self.assertIsNotNone(g, q)
+            self.assertEqual(g['guard'], 'future_work', q)
+        self.assertEqual(core.classify_guard('It is well established that smoking causes lung cancer.', 'introduction')['guard'], 'attributed')
+        self.assertEqual(core.classify_guard('The role of diet is widely recognized.', 'discussion')['guard'], 'attributed')
+        self.assertIsNone(core.classify_guard('These results confirm that sleep duration is the primary determinant of memory consolidation.', 'discussion'))
+        self.assertIsNone(core.classify_guard('Sleep duration causes memory decline in adults.', 'discussion'))
+        self.assertIsNone(core.classify_guard('Sleep is required to consolidate memory.', 'discussion'))
+
+    def test_non_assertion_masking_keeps_real_overclaims(self):
+        expected = {
+            'As demonstrated in Figure 2, treatment reduced symptoms.': 'none',
+            'Our results in Table 2 show a strong effect.': 'none',
+            'Smoking is the leading cause of death worldwide.': 'none',
+            'This may prove useful for therapy.': 'none',
+            'We examined whether stress causes burnout.': 'none',
+            'There is no evidence that diet causes obesity.': 'none',
+            'These findings do not establish causality.': 'none',
+            'A causal relationship cannot be established from this study.': 'none',
+            '本研究并不能说明二者存在因果关系。': 'none',
+            'Sleep duration causes memory decline.': 'causal',
+            'Figure 2 demonstrates that sleep duration causes memory decline.': 'causal',
+            'Treatment did not cause remission, but stress causes relapse.': 'causal',
+            'These results confirm that sleep duration is the primary determinant.': 'certain',
+        }
+        for q, want in expected.items():
+            self.assertEqual(core.strength_of(q)[0], want, q)
+
+    def test_design_detection_avoids_false_mixed(self):
+        self.assertEqual(core.detect_design('We performed a retrospective cohort study using registry data.')[0], 'correlational')
+        self.assertEqual(core.detect_design('Patients were treated with statins in this retrospective cohort.')[0], 'correlational')
+        self.assertEqual(core.detect_design('Participants were randomly assigned to drug or placebo and completed a questionnaire.')[0], 'mixed')
+        self.assertEqual(core.detect_design('We conducted a randomized controlled trial.')[0], 'experimental')
+        text = ('### Abstract\n\nWe examined alpha and beta in adults.\n\n'
+                '### Methods\n\nWe performed a retrospective cohort study of 240 adults using registry data.\n\n'
+                '### Results\n\nAlpha was associated with beta (p = 0.01).\n\n'
+                '### Discussion\n\nAlpha causes beta in older adults.\n\n'
+                '### Conclusion\n\nAlpha is associated with beta.\n')
+        case, res, ver = run_payload({'case_id': 'design-1', 'manuscript': text})
+        r6 = [f for f in res['findings'] if f['rule'] == 'R6']
+        self.assertEqual(len(r6), 1, [(f['rule'], f['quote']) for f in res['findings']])
+        self.assertEqual(r6[0]['severity'], 'major')
+        self.assertTrue(ver['ok'], ver['errors'])
+
+    def test_r4_flow_and_arm_counts_treated_as_subgroups(self):
+        self.assertEqual(rules._cohort_vals_in('Participants were randomized to drug X (60 patients) or placebo (60 patients).'), [])
+        self.assertEqual(rules._cohort_vals_in('Of 240 patients enrolled, 230 patients were included in the final analysis.'), [240])
+        clean = ('### Abstract\n\nIn this randomized trial of 240 adults, alpha improved beta.\n\n'
+                 '### Methods\n\nWe enrolled 240 patients and randomized them to drug X (60 patients) or placebo (60 patients) '
+                 'and a third arm reviewed care. Of 240 patients enrolled, 230 patients were included in the final analysis.\n\n'
+                 '### Results\n\nAlpha improved beta in 240 participants (p = 0.01).\n\n'
+                 '### Discussion\n\nAlpha may improve beta.\n\n'
+                 '### Conclusion\n\nAlpha improved beta in this randomized trial.\n')
+        case, res, ver = run_payload({'case_id': 'r4v4-1', 'manuscript': clean})
+        self.assertEqual([f for f in res['findings'] if f['rule'] == 'R4'], [])
+        self.assertTrue(ver['ok'], ver['errors'])
+        mismatch = ('### Abstract\n\nIn this randomized trial of 240 adults, alpha improved beta.\n\n'
+                    '### Methods\n\nWe enrolled 240 patients and randomized them to drug X (60 patients) or placebo (60 patients) '
+                    'and a third arm reviewed care. Of 240 patients enrolled, 230 patients were included in the final analysis.\n\n'
+                    '### Results\n\nAlpha improved beta in 230 participants (p = 0.01).\n\n'
+                    '### Discussion\n\nAlpha may improve beta.\n\n'
+                    '### Conclusion\n\nAlpha improved beta in this randomized trial.\n')
+        case, res, ver = run_payload({'case_id': 'r4v4-2', 'manuscript': mismatch})
+        r4 = [f for f in res['findings'] if f['rule'] == 'R4']
+        self.assertEqual(len(r4), 1)
+        self.assertEqual(r4[0]['severity'], 'critical')
+        self.assertTrue(ver['ok'], ver['errors'])
+
+    def test_numbered_reference_strings_and_author_year_citations(self):
+        refs = core._parse_ref_string('1. Smith J. Sleep and memory. Nature 2020;1:1-5.\n2. Lee K. Diet and mood. BMJ 2019;2:10-12.')
+        self.assertEqual([r['id'] for r in refs], ['R1', 'R2'])
+        inline = core._parse_ref_string('1. Smith J. Sleep and memory. Nature 2020. 2. Lee K. Diet and mood. BMJ 2019.')
+        self.assertEqual([r['id'] for r in inline], ['R1', 'R2'])
+        quote = 'Smith et al. (2020) reported that alpha reduced beta.'
+        ids = rules._cite_ids(quote)
+        self.assertIn('smith2020', ids)
+        self.assertTrue(rules._ref_matches({'id': 'Smith2020', 'text': ''}, ids, quote))
+        self.assertIn('smith2020', rules._cite_ids('Prior work (Smith et al., 2020) supports this.'))
+        self.assertTrue(rules._ref_matches({'id': 'R2', 'number': 2, 'text': ''}, rules._cite_ids('Previous work [2].'), 'Previous work [2].'))
+        self.assertFalse(rules._ref_matches({'id': 'R2', 'number': 2, 'text': ''}, {'1'}, '[1]'))
+        text = ('### Abstract\n\nWe report that alpha is associated with beta.\n\n'
+                '### Methods\n\nA cross-sectional survey of 240 adults measured alpha and beta.\n\n'
+                '### Results\n\nAlpha was associated with beta (p = 0.03).\n\n'
+                '### Discussion\n\nThese findings suggest alpha may be associated with beta.\n\n'
+                '### Conclusion\n\nThese findings suggest an association between alpha and beta.\n')
+        case, res, ver = run_payload({'case_id': 'ref-1', 'manuscript': text,
+                                      'references': '1. Smith J. Sleep study. Nature 2020.\n2. Lee K. Diet study. BMJ 2019.'})
+        self.assertEqual([r['id'] for r in case['references']], ['R1', 'R2'])
+        self.assertTrue(ver['ok'], ver['errors'])
+
+    def test_markdown_emphasis_headings_and_sentence_like_lines(self):
+        text = ('# **Abstract**\n\nWe show that alpha reduces beta.\n\n'
+                '## **Methods**\n\nWe conducted a randomized controlled trial of 240 adults assigned to alpha or placebo.\n\n'
+                '**Results**\n\nAlpha reduced beta (p = 0.01). Results were similar.\n\n'
+                '**Discussion**\n\nThese findings suggest alpha may reduce beta.\n\n'
+                '**Conclusion**\n\nAlpha may reduce beta.\n')
+        parsed = core.analyze_text(text)
+        self.assertEqual([s['role'] for s in parsed['sections']],
+                         ['abstract', 'methods', 'results', 'discussion', 'conclusion'])
+        self.assertTrue(any('Results were similar.' in s['quote'] for s in parsed['sentences']))
+
+    def test_add_strips_wrapping_quotes_and_preserves_prior_extras(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            out = td / 'out'
+            a1 = td / 'a1.json'
+            a1.write_text(json.dumps({
+                'findings': [{'severity': 'minor',
+                              'quote': '"The intervention group showed lower stress than the control group after four weeks."',
+                              'basis': 'The result sentence reports no effect size or variability for the group difference.',
+                              'suggestion': 'Add the group means, standard deviations and test statistic to this result sentence.'}],
+                'extra_fields': {'novelty_note': 'method appears incremental'},
+                'uncertainties': [{'item': 'external_lit', 'reason': 'reference originals unavailable', 'needs': 'verify references'}]}),
+                encoding='utf8')
+            r = run_cli('add', str(ASSETS / 'sample_edge.json'), str(out / 'result.json'), str(a1), '--out', str(out))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            res1 = json.loads((out / 'result.json').read_text('utf8'))
+            manual = [f for f in res1['findings'] if f['rule'] == 'A']
+            self.assertEqual(len(manual), 1)
+            self.assertEqual(manual[0]['quote'],
+                             'The intervention group showed lower stress than the control group after four weeks.')
+            self.assertEqual(res1['contract_fields']['novelty_note'], 'method appears incremental')
+            self.assertTrue(any(u['item'] == 'external_lit' for u in res1['uncertainties']))
+            a2 = td / 'a2.json'
+            a2.write_text(json.dumps({'findings': []}), encoding='utf8')
+            r2 = run_cli('add', str(ASSETS / 'sample_edge.json'), str(out / 'result.json'), str(a2), '--out', str(out))
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            res2 = json.loads((out / 'result.json').read_text('utf8'))
+            self.assertEqual(res2['contract_fields']['novelty_note'], 'method appears incremental')
+            self.assertTrue(any(u['item'] == 'external_lit' for u in res2['uncertainties']))
+            self.assertEqual(len([f for f in res2['findings'] if f['rule'] == 'A']), 1)
+            self.assertEqual(len([n for n in res2['needs_review'] if n.get('rule') == 'INPUT']), 1)
+            self.assertTrue(rules.verify_result(core.load_case(ASSETS / 'sample_edge.json'), res2)['ok'])
+
+    def test_inspect_sentences_sheet(self):
+        r = run_cli('inspect', str(ASSETS / 'sample_case.json'))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn('sentence_sheet', json.loads(r.stdout))
+        r2 = run_cli('inspect', str(ASSETS / 'sample_case.json'), '--sentences')
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        data = json.loads(r2.stdout)
+        sheet = data['sentence_sheet']
+        self.assertEqual(len(sheet), data['sentences'])
+        for row in sheet:
+            for key in ('n', 'section', 'section_title', 'sentence_index', 'chars', 'tag', 'strength', 'quote'):
+                self.assertIn(key, row)
+        tags = {row['tag'] for row in sheet}
+        self.assertTrue(any(t.startswith('C') for t in tags))
+        self.assertIn('hypothesis', tags)
+        text = core.load_case(ASSETS / 'sample_case.json')['text']
+        self.assertTrue(all(text[row['chars'][0]:row['chars'][1]] == row['quote'] for row in sheet))
+
+    def test_pdf_inputs_give_extraction_guidance_instead_of_silent_failure(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            (td / 'materials').mkdir()
+            (td / 'materials' / 'paper.pdf').write_bytes(b'%PDF-1.4 fake')
+            case_path = write_case(td, {'case_id': 'pdf-1'})
+            case = core.load_case(case_path)
+            self.assertFalse(case['ok'])
+            self.assertIn('PDF', case['error'])
+            self.assertIn('paper.pdf', case['error'])
+            self.assertTrue(any(u['item'] == 'material:paper.pdf' for u in case['unchecked']))
+            r = run_cli('run', str(case_path), '--out', str(td / 'out'))
+            self.assertEqual(r.returncode, 2)
+            res = json.loads((td / 'out' / 'result.json').read_text('utf8'))
+            self.assertEqual(res['status'], 'incomplete')
+            self.assertTrue(any('paper.pdf' in str(u) for u in res['unchecked']))
+            self.assertTrue(rules.verify_result(case, res)['ok'])
+            inline_path = write_case(td, {'case_id': 'pdf-2', 'materials': {'paper_pdf': 'paper.pdf'}}, name='inline.json')
+            case2 = core.load_case(inline_path)
+            self.assertFalse(case2['ok'])
+            self.assertIn('paper.pdf', case2['error'])
+            self.assertTrue(any(u['item'] == 'material:paper_pdf' for u in case2['unchecked']))
+
+    def test_contract_field_aliases_for_required_outputs(self):
+        edge = json.loads((ASSETS / 'sample_edge.json').read_text('utf8'))
+        payload = {'case_id': 'cf-1', 'manuscript': edge['manuscript'],
+                   'output_contract': {'required_outputs': ['status', 'findings']}}
+        case, res, ver = run_payload(payload)
+        self.assertEqual(case['contract_fields'], ['status', 'findings'])
+        self.assertIn('status', res['contract_fields'])
+        self.assertIn('findings', res['contract_fields'])
+        self.assertTrue(ver['ok'], ver['errors'])
+
+    def test_future_work_guard_prevents_causal_false_positive(self):
+        text = ('### Abstract\n\nWe examined whether alpha is associated with beta in adults.\n\n'
+                '### Methods\n\nA cross-sectional survey of 240 adults measured alpha and beta.\n\n'
+                '### Results\n\nAlpha was associated with beta (p = 0.03).\n\n'
+                '### Discussion\n\nAlpha may be associated with beta. '
+                'Future studies should examine whether alpha causes beta.\n\n'
+                '### Conclusion\n\nAlpha is associated with beta.\n')
+        case, res, ver = run_payload({'case_id': 'fw-1', 'manuscript': text})
+        self.assertEqual([f for f in res['findings'] if f['rule'] in ('R1', 'R6')], [])
+        self.assertIn('future_work', {g['guard'] for g in res['guards']})
+        self.assertTrue(ver['ok'], ver['errors'])
+
+
 if __name__ == '__main__':
     unittest.main()

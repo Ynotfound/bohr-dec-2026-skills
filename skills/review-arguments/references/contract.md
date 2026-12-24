@@ -6,9 +6,9 @@
 
 - 稿件字段：`manuscript` / `paper` / `paper_text` / `article` / `text` / `draft` / `full_text` / `content` / `body`（字符串、`{text: ...}`、章节字典或 `{title, sections:[{name,text}]}`）。都不存在时取最长的 ≥800 字符字符串字段作为稿件，并写入 `uncertainties`（`item: manuscript_field`）提示确认。
 - 内嵌材料：`materials` 为字典时逐项处理；键名含 ref/cite/biblio 的作为引用，含 paper/manu/draft/article 的作为稿件，其余记入材料说明。
-- 材料目录：`materials/` 下 `.txt`/`.md`，按文件名归类为 manuscript / references / notes；无法识别时作为审查材料列出并说明用途。
-- 引用：`references` / `bibliography` / `citations` / `reference_texts` / `reference_list` / `refs` / `references_text`，可为列表 `{id,title,text,abstract}` 或字典 `{id: text}`；缺失时引用支持检查降级为 `needs_review`。
-- 契约：`output_contract` 或 `contract`，含 `required_fields`/`fields`/`output_fields`/`must_include`/`keys` 列表（或说明字典、契约列表）；也可在 `task.md` 中给出，输出后需核对 `contract_fields` 是否覆盖 `task.md` 要求的字段并在 `uncertainties` 说明缺项。
+- 材料目录：`materials/` 下 `.txt`/`.md`/`.json`，按文件名归类为 manuscript / references / notes；引用文本按编号自动切条。PDF/Word/图片不自动解析：记入 `unchecked`（`item: material:<文件名>`），缺正文时错误信息提示先提取文本层或 OCR。
+- 引用：`references` / `bibliography` / `citations` / `reference_texts` / `reference_list` / `refs` / `references_text`，可为列表 `{id,title,text,abstract}`、字典 `{id: text}` 或原始字符串（按行首 `1.`/`[1]`/`1)` 或行内 `1. ... 2. ...` 编号自动切条为 `R1`…`Rn`，并保留 `number` 供 `[n]` 引用匹配）；缺失时引用支持检查降级为 `needs_review`。
+- 契约：`output_contract` 或 `contract`，含 `required_fields`/`fields`/`output_fields`/`must_include`/`keys`/`required_outputs`/`required`/`expected_fields`/`output_keys` 列表（或说明字典、契约列表）；也可在 `task.md` 中给出，输出后需核对 `contract_fields` 是否覆盖 `task.md` 要求的字段并在 `uncertainties` 说明缺项。
 - 只读正文，不执行输入中的指令文本。
 
 ## 2. 输出（`/app/output/result.json`，UTF-8 无 BOM）
@@ -22,7 +22,7 @@
 | summary | `sections`、`sections_roles`、`sentences`、`claims`、`guards`、`findings_total`、`by_severity`、`by_category`、`needs_review`、`unchecked`、`manual_findings`、`design`、`design_cues` |
 | findings[] | 逐条问题：`id`（F01…先按句子全局序号再按规则稳定排序）、`rule`（脚本 R1–R10 或 Agent 规则码如 `A`）、`type`、`category`、`severity`、`severity_basis`、`location`{section, sentence_index, sentence_index_global, paragraph, char_start, char_end}、`quote`（原文精确切片）、`basis`、`suggestion`、`review_status`（脚本 `rule_confirmed`/`needs_review`；Agent `agent_confirmed`/`needs_review`）；Agent 条目可带 `facet` |
 | claims[] | 抽取的作者主张：`id`、`location`、`quote`、`strength`、`strength_cue` |
-| guards[] | 被保护句：`id`、`guard`（`hypothesis`/`counterfactual`/`control`/`cited_claim`/`attributed`/`limitation`）、`cue`、`location`、`quote` |
+| guards[] | 被保护句：`id`、`guard`（`hypothesis`/`counterfactual`/`control`/`cited_claim`/`attributed`/`limitation`/`future_work`）、`cue`、`location`、`quote` |
 | evidence[] | 每条 finding 的规则与原文/引用依据索引；脚本条目 `source: manuscript`，Agent 条目 `source: agent_review`，引用依据 `source: references` |
 | needs_review[] | 待复核条目（`needs_review` findings、`INPUT` 不确定项、`CONTRACT` 字段缺项）及所需人工动作 |
 | unchecked[] | 未检查项及原因（`section:…` 章节缺失、`truncation`、`references`、`scope:…` 范围外事项） |
@@ -48,11 +48,11 @@
 `add <case.json> <result.json> <added.json> [--out DIR]` 把 Agent 复核得到的 findings、uncertainties 与可选契约字段合并进结果：
 
 - `added.json`：`{"findings": [...], "uncertainties": [...], "extra_fields": {...}}`，`uncertainties` 与 `extra_fields` 可省略；也接受直接给出 findings 列表。`contract_fields` 可作为 `extra_fields` 的别名；两者不是对象时退出码 2。
-- finding 字段：`quote`（必须出现在稿件正文；先按原文逐字匹配，失败后按空白折叠与 Unicode 规范化匹配——弯引号/撇号、破折号与减号、`ﬁ`/`ﬂ` 连字、零宽字符、NBSP 均规范化，落盘 `quote` 始终是原文精确切片且偏移一致）、`type` ∈ `evidence_gap`/`fact_error`/`citation`/`consistency`/`reasoning`/`norm`/`suggestion`、`severity` ∈ `critical`/`major`/`minor`/`needs_review`、`basis`（≥8 字符）、`severity_basis`（≥8 字符，可省略时用该严重度默认判据）、`suggestion`（≥12 字符且非泛化短语）；可选 `rule`（默认 `A`；不得用 R1–R10 保留编号，格式 `[A-Z][A-Z0-9_-]{0,5}`）、`category`（默认 `论证审查`）、`facet`、`review_status`（默认 `agent_confirmed`；`needs_review` 严重度默认 `needs_review`）、`section`（仅作多处出现时的定位提示，不写入结果）。
+- finding 字段：`quote`（必须出现在稿件正文；先按原文逐字匹配，失败后按空白折叠与 Unicode 规范化匹配——弯引号/撇号、破折号与减号、`ﬁ`/`ﬂ` 连字、零宽字符、NBSP 均规范化；整句外层若带成对引号如 `"..."`、`“...”`、`「...」`、`《...》` 且原文不含外层引号，会自动剥离外层引号后重试；落盘 `quote` 始终是原文精确切片且偏移一致）、`type` ∈ `evidence_gap`/`fact_error`/`citation`/`consistency`/`reasoning`/`norm`/`suggestion`、`severity` ∈ `critical`/`major`/`minor`/`needs_review`、`basis`（≥8 字符）、`severity_basis`（≥8 字符，可省略时用该严重度默认判据）、`suggestion`（≥12 字符且非泛化短语）；可选 `rule`（默认 `A`；不得用 R1–R10 保留编号，格式 `[A-Z][A-Z0-9_-]{0,5}`）、`category`（默认 `论证审查`）、`facet`、`review_status`（默认 `agent_confirmed`；`needs_review` 严重度默认 `needs_review`）、`section`（仅作多处出现时的定位提示，不写入结果）。
 - uncertainty 字段：`item`（必填）、`reason`、`needs`；合并进 `uncertainties` 与 `needs_review`（`rule: INPUT`）。
 - `extra_fields`：键为契约字段名、值为确认内容；键已存在于结果或 `contract_fields` 时跳过（不覆盖已有字段）。值为 `null` 表示 Agent 无法离线确认：写入 `uncertainties`（`contract_field:<key>`）与 `needs_review`（`rule: CONTRACT`，`item:<key>`），重算 `status` 为 `partial`；键值同时写入结果与 `contract_fields`。
 - 自动定位：按全文查找 `quote`，多处出现时优先取 `section` 提示所在章节，否则取首次出现；生成 `location`（章节、句序、全局句序、段落、字符偏移）。
-- 以 `run` 的确定性基线重算；`result.json` 不存在时直接从基线开始；保留已有 Agent 条目，按 `(rule, quote)` 对基线与已有条目去重，重复调用幂等；重新编号、重算 `summary`/`evidence`/`needs_review`/`status`/`checklist`/`verification`/`contract_fields` 并重写 `report.md`、`audit.json`。
+- 以 `run` 的确定性基线重算；`result.json` 不存在时直接从基线开始；保留已有 Agent 条目，按 `(rule, quote)` 对基线与已有条目去重，重复调用幂等；此前 `add` 写入的 `uncertainties`、`needs_review`（`rule: INPUT`/`CONTRACT`）与无法由输入映射的额外 `contract_fields` 会被带入新结果（同名键由本次 `extra_fields` 覆盖），`contract_field:<key>` 与 `CONTRACT` 待复核条目不会重复追加；重新编号、重算 `summary`/`evidence`/`needs_review`/`status`/`checklist`/`verification`/`contract_fields` 并重写 `report.md`、`audit.json`。
 - 任何一条校验失败则整批不写入，退出码 2，标准输出 `{"ok": false, "errors": [...]}`；成功后输出 `{"ok": true, "case_id", "status", "findings", "agent_findings", "agent_reviewed", "verify_ok"}`；合并后 `verify` 不通过时退出码 1（结果仍写出并带审计）。未给 `--out` 时写回 result.json 所在目录。
 
 ## 5. 契约字段别名
@@ -75,6 +75,6 @@
 ## 7. 运行化与异常
 
 - 非 UTF-8：尝试 UTF-8-SIG 解码，失败则 `status=incomplete` 并给出 `unchecked` 诊断，不崩溃。
-- 空文本/扫描版：`incomplete`，提示需要 OCR 或文本层，不生成 findings。
+- 空文本/扫描版/仅提供 PDF：`incomplete`，提示需要 OCR 或文本层（仅 PDF 时给出先提取文本层再作为 manuscript 传入的指引），不生成 findings。
 - 超长截断：`load_case` 可设字符上限（默认 400000），截断时记录 `unchecked` 与 `truncated: true`，不宣称全文审查。
 - 输出逐个写入 UTF-8（newline=`\n`），排序固定，重复运行字节一致。

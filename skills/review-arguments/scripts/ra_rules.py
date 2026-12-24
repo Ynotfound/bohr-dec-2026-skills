@@ -35,13 +35,19 @@ SUBGROUP_AFTER = re.compile(
     r'(?:in|from|across)\s+(?:each|the|a|two|three|four)\b[\w\s-]{0,20}?\b(?:group|arm|cohort|site)\b|'
     r'(?:in|from|within)\s+(?:the\s+)?(?:treatment|control|intervention|placebo|sham|experimental|comparison|reference)\s+'
     r'(?:group|arm|condition)\b|'
-    r'were\s+(?:analy[sz]ed|randomized|assigned|allocated|enrolled)|completed\b|subgroup\b)', re.I)
+    r'\)\s*(?:or\b|versus\b|vs\.?\s|and\s+(?:the\s+)?(?:control|placebo|comparison|other|remaining)\b)|'
+    r'(?:were|was)\s+(?:analy[sz]ed|randomi[sz]ed|randomly\s+assigned|assigned|allocated|enrolled|included|excluded|retained|'
+    r'followed|consented|screened|approached|invited|recruited|evaluated|assessed|withdrawn|removed|re-?analy[sz]ed|re-?evaluated)\b|'
+    r'(?:included|excluded|retained|enrolled)\s+in\s+the\s+(?:final\s+|main\s+|primary\s+)?analysis\b|'
+    r'(?:were\s+|was\s+)?(?:lost\s+to\s+follow-?up|withdrew|dropped\s+out|available\s+for|eligible\s+for)\b|'
+    r'(?:\([^)]{0,24}\)\s*)?completed\b|subgroup\b)', re.I)
 SUBGROUP_BEFORE = re.compile(
     r'\b(?:each|per|only|among|subgroup\s+of)(?:\s+(?:group|arm|condition))?\s*(?:of\s+)?(?:\(\s*)?$|'
-    r'\b(?:treatment|control|intervention|placebo|sham|experimental|comparison|reference|usual[-\s]care)\s+'
+    r'\b(?:treatment|control|intervention|placebo|sham|experimental|comparison|reference|usual[-\s]care|standard[-\s]care|'
+    r'low[-\s]dose|high[-\s]dose|first|second|third|one|other|either|both)\s+'
     r'(?:group|arm|condition)?\s*(?:of\s+)?(?:\(\s*)?$|'
-    r'\b(?:in|within|across|of)\s+(?:the\s+)?(?:treatment|control|intervention|placebo|sham|experimental|comparison|reference)\s+'
-    r'(?:group|arm|condition)\s*(?:of\s+)?(?:\(\s*)?$', re.I)
+    r'\b(?:in|within|across|of|from)\s+(?:the\s+)?(?:[\w-]+\s+){0,3}(?:group|arm|condition)\s*(?:of\s+)?(?:\(\s*)?$|'
+    r'\b(?:randomi[sz]ed|assigned|allocated)\s+to\s+[^,.;()]{1,30}\(\s*$', re.I)
 COHORT_CTX = re.compile(
     r'\b(?:total|sample|participants?|patients?|subjects?|adults?|students?|individuals?|volunteers?|'
     r'enrolled|recruited|included|surveyed|cohort|trial|population)\b|共|名|例|位|受试者|参与者|患者', re.I)
@@ -87,23 +93,50 @@ def _cite_ids(quote):
         for part in re.split(r'[,\-]', m.group(1)):
             if part.strip().isdigit():
                 ids.add(part.strip())
-    for m in re.finditer(r'([A-Z][A-Za-z\-]+)\s+et\s+al\.', quote):
+    for m in re.finditer(r'([A-Z][A-Za-z\-]+)\s+et\s+al\.,?(?:\s*\(?\s*((?:19|20)\d{2})[a-z]?\)?)?', quote):
         ids.add(m.group(1).lower())
-    for m in re.finditer(r'\(([A-Z][A-Za-z\-]+),?\s*(?:19|20)\d{2}[a-z]?\)', quote):
+        if m.group(2):
+            ids.add((m.group(1) + m.group(2)).lower())
+    for m in re.finditer(r'\(([A-Z][A-Za-z\-]+),?\s*((?:19|20)\d{2})[a-z]?\)', quote):
         ids.add(m.group(1).lower())
+        ids.add((m.group(1) + m.group(2)).lower())
+    for m in re.finditer(r'\b([A-Z][A-Za-z\-]+)\s*\(\s*((?:19|20)\d{2})[a-z]?\s*\)', quote):
+        ids.add(m.group(1).lower())
+        ids.add((m.group(1) + m.group(2)).lower())
     return ids
+
+
+def _alnum(s):
+    return re.sub(r'[^a-z0-9]', '', str(s).lower())
 
 
 def _ref_matches(ref, ids, quote):
     rid = str(ref['id']).strip().lower()
+    qlow = quote.lower()
     if rid in ids:
         return True
+    m = re.fullmatch(r'(?:r|ref|reference)?\s*\[?0*(\d{1,3})\]?', rid)
+    if m and m.group(1) in ids:
+        return True
+    if ref.get('number') is not None and str(ref['number']) in ids:
+        return True
+    rid_key = _alnum(rid)
+    if rid_key:
+        for cid in ids:
+            cid_key = _alnum(cid)
+            if not cid_key:
+                continue
+            if cid_key == rid_key or (len(rid_key) >= 4 and rid_key in cid_key) \
+                    or (len(cid_key) >= 4 and cid_key in rid_key):
+                return True
     if not rid.isdigit():
-        if rid in quote.lower():
+        if rid in qlow:
             return True
         short = rid.split(':')[-1].split('.')[0]
-        if len(short) >= 4 and short in quote.lower():
+        if len(short) >= 4 and short in qlow:
             return True
+    if len(rid_key) >= 4 and rid_key in _alnum(quote):
+        return True
     return False
 
 
@@ -292,8 +325,8 @@ def _role_text(parsed, roles):
 
 
 def _is_subgroup_span(q, start, end):
-    after = q[end:end + 34]
-    before = q[max(0, start - 24):start]
+    after = q[end:end + 40]
+    before = q[max(0, start - 48):start]
     return bool(SUBGROUP_AFTER.match(after) or SUBGROUP_BEFORE.search(before))
 
 
@@ -414,7 +447,8 @@ def rule_r6(parsed, design, design_cues, skip_ids):
         if s['section'] not in ('discussion', 'conclusion') or s.get('guard') or s['index'] in skip_ids:
             continue
         q = s['quote']
-        cms = sorted(set(m.group(0).lower() for m in core.STRENGTH['causal'].finditer(q)))
+        aq = core.assertion_text(q)
+        cms = sorted(set(m.group(0).lower() for m in core.STRENGTH['causal'].finditer(aq)))
         if not cms:
             continue
         if core.STRENGTH['hedged'].search(q):
@@ -432,6 +466,10 @@ def rule_r6(parsed, design, design_cues, skip_ids):
     return out
 
 
+FIG_TAB = re.compile(
+    r'\b(?:Fig(?:ure)?s?\.?|Tables?)\s*S?\d|\bSupplementary\s+(?:Fig(?:ure)?s?|Tables?)\b|图\s*\d|表\s*\d', re.I)
+
+
 def rule_r7(parsed, has_control):
     out = []
     for c in parsed['claims']:
@@ -439,7 +477,9 @@ def rule_r7(parsed, has_control):
         q = c['quote']
         if s['section'] not in ('abstract', 'introduction', 'results', 'discussion', 'conclusion'):
             continue
-        comp = sorted(set(m.group(0).lower() for m in core.STRENGTH['comparative'].finditer(q)))
+        if FIG_TAB.search(q):
+            continue
+        comp = sorted(set(m.group(0).lower() for m in core.STRENGTH['comparative'].finditer(core.assertion_text(q))))
         if not comp:
             continue
         if COMPARATOR.search(q) or has_control:
@@ -949,6 +989,15 @@ def normalize_manual_item(item, idx, text, parsed, label='added'):
     quote = quote.strip()
     loc = _locate_quote(text, quote, item.get('section'), parsed)
     if loc is None:
+        inner = quote
+        for a, b in (('"', '"'), ("'", "'"), ('\u201c', '\u201d'), ('\u2018', '\u2019'),
+                     ('\u300c', '\u300d'), ('\u300e', '\u300f'), ('\u00ab', '\u00bb')):
+            if len(inner) > len(a) + len(b) and inner.startswith(a) and inner.endswith(b):
+                inner = inner[len(a):len(inner) - len(b)].strip()
+                break
+        if inner != quote:
+            loc = _locate_quote(text, inner, item.get('section'), parsed)
+    if loc is None:
         return None, ['%s[%d]: quote does not appear verbatim in manuscript (whitespace/unicode-normalized match also failed): %s' % (label, idx, quote[:60])]
     pos, end, quote = loc
     errs = []
@@ -1061,14 +1110,19 @@ def finalize_result(case, result, findings, parsed, extra_fields=None):
             if not key or key in result or key in cf_new:
                 continue
             if v is None:
-                result.setdefault('uncertainties', []).append({
-                    'item': 'contract_field:' + key,
-                    'reason': 'agent marked this field as not determinable from input',
-                    'needs': 'fill manually without fabricating data'})
-                result.setdefault('needs_review', []).append({
-                    'finding_id': None, 'rule': 'CONTRACT', 'item': key,
-                    'reason': 'agent marked this field as not determinable from input',
-                    'needed_action': 'fill manually without fabricating data'})
+                item_name = 'contract_field:' + key
+                if not any(isinstance(u, dict) and u.get('item') == item_name
+                           for u in result.get('uncertainties') or []):
+                    result.setdefault('uncertainties', []).append({
+                        'item': item_name,
+                        'reason': 'agent marked this field as not determinable from input',
+                        'needs': 'fill manually without fabricating data'})
+                if not any(isinstance(n, dict) and n.get('rule') == 'CONTRACT' and n.get('item') == key
+                           for n in result.get('needs_review') or []):
+                    result.setdefault('needs_review', []).append({
+                        'finding_id': None, 'rule': 'CONTRACT', 'item': key,
+                        'reason': 'agent marked this field as not determinable from input',
+                        'needed_action': 'fill manually without fabricating data'})
                 s['needs_review'] = len(result['needs_review'])
                 result['status'] = _derive_status(findings, result.get('unchecked') or [], result.get('uncertainties') or [])
             result[key] = v
@@ -1089,6 +1143,34 @@ def add_findings(case, existing, added, extra_uncertainties=None, extra_fields=N
     parsed = core.analyze_text(case['text'])
     base = review_case(case)
     base['verification']['agent_reviewed'] = True
+    carried = {}
+    if isinstance(existing, dict):
+        # Keep uncertainties, needs_review notes and extra contract fields from earlier add calls.
+        for u in existing.get('uncertainties') or []:
+            if not isinstance(u, dict) or not str(u.get('item') or '').strip():
+                continue
+            key_u = (u.get('item'), u.get('reason'))
+            if any((x.get('item'), x.get('reason')) == key_u for x in base['uncertainties']):
+                continue
+            entry = {'item': str(u.get('item')).strip(), 'reason': str(u.get('reason') or '').strip()}
+            if u.get('needs'):
+                entry['needs'] = str(u['needs']).strip()
+            base['uncertainties'].append(entry)
+        for n in existing.get('needs_review') or []:
+            if not isinstance(n, dict) or n.get('finding_id') is not None:
+                continue
+            key_n = (n.get('rule'), n.get('item'), n.get('reason'))
+            if any((x.get('rule'), x.get('item'), x.get('reason')) == key_n for x in base['needs_review']):
+                continue
+            base['needs_review'].append(dict(n))
+        if isinstance(existing.get('contract_fields'), dict):
+            declared = set(str(x).strip().lower() for x in (case.get('contract_fields') or []))
+            base_cf = base.get('contract_fields') if isinstance(base.get('contract_fields'), dict) else {}
+            for k, v in existing['contract_fields'].items():
+                ks = str(k)
+                if ks in base_cf or ks in base or ks.lower() in declared or ks.lower() in FIELD_ALIASES:
+                    continue
+                carried[ks] = v
     text = case['text']
     manual = []
     errors = []
@@ -1125,8 +1207,11 @@ def add_findings(case, existing, added, extra_uncertainties=None, extra_fields=N
         errors.append('extra_fields must be an object mapping contract field names to values')
     if errors:
         return None, errors
+    merged_extra = dict(carried)
+    if isinstance(extra_fields, dict):
+        merged_extra.update(extra_fields)
     manual.sort(key=lambda f: (f['location']['char_start'], f['rule'], f['quote']))
-    return finalize_result(case, base, base['findings'] + manual, parsed, extra_fields), []
+    return finalize_result(case, base, base['findings'] + manual, parsed, merged_extra or None), []
 
 
 def verify_result(case, result):

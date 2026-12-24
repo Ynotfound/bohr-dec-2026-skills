@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """slides-template: academic presentation template and layout adaptation CLI (stdlib only)."""
-import argparse, sys, json, re, shutil, subprocess, copy
+import argparse, os, sys, json, re, shutil, subprocess, copy, tempfile
 from pathlib import Path
 import st_core as C
 import st_fit as F
 import st_build as B
 import st_check as K
 
-VERSION = '1.1.0'
+VERSION = '1.2.0'
 TASK_TITLE = 'Academic Presentation Template and Layout Adaptation'
 ROLES = ('title', 'outline', 'section', 'content', 'figure', 'table', 'two-col', 'summary', 'closing')
 
@@ -76,6 +76,117 @@ def _short_val(v):
     return str(v)[:160]
 
 
+_TASK_AT_MOST = [r'(?:at most|no more than|up to|max(?:imum)?)\s*(\d{1,2})\s*(?:[- ]?(?:content\s+|total\s+)?slides?|pages?|\u9875)',
+                 r'(?:\u4e0d\u8d85\u8fc7|\u6700\u591a)\s*(\d{1,2})\s*(?:\u5f20|\u9875)']
+_TASK_FIXED = [r'(?:exactly|precisely|fixed(?:\s+at)?|required)\s*(\d{1,2})\s*(?:[- ]?(?:content\s+|total\s+)?slides?|pages?)',
+               r'(?:\u6070\u597d|\u56fa\u5b9a|\u5171)\s*(\d{1,2})\s*(?:\u9875|\u5f20)',
+               r'(?:slide[_ ]?count|total slides|number of slides|\u5e7b\u706f\u7247\u6570\u91cf|\u9875\u6570)\s*[:\uff1a=]?\s*(\d{1,2})',
+               r'(?m)^\s*(\d{1,2})\s*(?:slides?|pages?)\b',
+               r'(\d{1,2})\s*(?:[- ]?slides?|[- ]?page\b|\u9875\u5e7b\u706f\u7247)']
+
+
+def _task_constraints(text):
+    c = {}
+    if not text:
+        return c
+    def grab(pat):
+        m = re.search(pat, text, re.I)
+        return m.group(1).strip() if m else None
+    for pat in _TASK_AT_MOST:
+        v = grab(pat)
+        if v and 2 <= int(v) <= 80:
+            c['max_slides'] = int(v)
+            break
+    if 'max_slides' not in c:
+        for pat in _TASK_FIXED:
+            v = grab(pat)
+            if v and 2 <= int(v) <= 80:
+                c['slide_count'] = int(v)
+                break
+    v = grab(r'(\d{1,3})\s*(?:minutes?|mins?\b|\u5206\u949f)')
+    if v and 1 <= int(v) <= 240:
+        c['minutes'] = int(v)
+    v = grab(r'audience\s*[:\uff1a]\s*([^\n]{2,80})')
+    if v:
+        c['audience'] = v.strip(' .;')
+    v = grab(r'footer(?:_text)?\s*[:\uff1a]\s*([^\n]{2,80})')
+    if v:
+        c['footer_text'] = v.strip()
+    v = grab(r'language\s*[:\uff1a]\s*([A-Za-z\u4e00-\u9fff-]{2,12})')
+    if v:
+        c['language'] = v.lower()
+    return c
+
+
+def _task_text(base):
+    for p in (Path(base) / 'task.md', Path(base) / 'TASK.md', Path(base) / 'brief.md', Path('/input/task.md')):
+        try:
+            if p.is_file() and p.stat().st_size <= 200000:
+                return p.read_text('utf8', errors='ignore')
+        except Exception:
+            continue
+    return ''
+
+
+def _discover_file(base, kind, taken):
+    dirs = [Path(base)] + [Path(base) / n for n in ('assets', 'input', 'inputs')] + [Path('/input')]
+    files = []
+    for d in dirs:
+        try:
+            if not d.is_dir():
+                continue
+            for c in sorted(d.rglob('*')):
+                try:
+                    if c.is_file() and c.stat().st_size <= 40 * 1024 * 1024:
+                        files.append(c)
+                except Exception:
+                    continue
+        except Exception:
+            continue
+    def key(x):
+        try:
+            return str(x.resolve()).lower()
+        except Exception:
+            return str(x).lower()
+    ex = {key(x) for x in taken if x}
+    nm = lambda x: x.name.lower()
+    def pick(pred):
+        for f in files:
+            if key(f) in ex:
+                continue
+            try:
+                if pred(f):
+                    return f
+            except Exception:
+                continue
+        return None
+    if kind == 'template':
+        f = pick(lambda q: q.suffix.lower() == '.pptx' and re.search(r'templ|tpl|master|theme|layout', nm(q)))
+        if f is None:
+            cands = [q for q in files if q.suffix.lower() == '.pptx' and key(q) not in ex]
+            if len(cands) == 1 and not re.search(r'deck|slide|start|old|draft|source', nm(cands[0])):
+                f = cands[0]
+        return f
+    if kind == 'deck':
+        f = pick(lambda q: q.suffix.lower() == '.pptx' and re.search(r'deck|start|old|draft|origin|source|edit|adapt', nm(q))
+                 and not re.search(r'templ|tpl|master', nm(q)))
+        if f is None:
+            cands = [q for q in files if q.suffix.lower() == '.pptx' and key(q) not in ex]
+            if len(cands) == 1:
+                f = cands[0]
+        return f
+    if kind == 'paper':
+        rank = {'.pdf': 0, '.docx': 1, '.md': 2, '.txt': 3}
+        cands = [q for q in files if q.suffix.lower() in rank and key(q) not in ex
+                 and not re.search(r'^(task|readme|license|skill|submission|case)\b', nm(q))]
+        named = [q for q in cands if re.search(r'paper|manuscript|article|material|source|report|study|abstract|research', nm(q))]
+        pool = named or cands
+        if pool:
+            pool = sorted(pool, key=lambda q: (rank[q.suffix.lower()], nm(q)))
+            return pool[0]
+    return None
+
+
 def load_case(case_path):
     case_path = Path(case_path)
     if not case_path.is_file():
@@ -86,12 +197,32 @@ def load_case(case_path):
     base = case_path.parent
     raw_cons = case.get('constraints')
     cons = dict(raw_cons) if isinstance(raw_cons, dict) else {}
-    for k in ('audience', 'minutes', 'slide_count', 'max_slides', 'footer_text', 'language',
-              'min_body', 'min_title', 'min_ppi', 'min_figure_height', 'renderer'):
-        if k in case and k not in cons:
-            cons[k] = case[k]
-    missing = []
-    tpl_spec = case.get('template_pptx') or case.get('template') or case.get('layout_template') or case.get('template_path')
+    pools = [case]
+    for k in ('source', 'inputs', 'input'):
+        v = case.get(k)
+        if isinstance(v, dict):
+            pools.append(v)
+
+    def pick(keys):
+        for pl in pools:
+            for k in keys:
+                v = pl.get(k)
+                if v not in (None, ''):
+                    return v
+        return None
+
+    for k in ('audience', 'minutes', 'duration_minutes', 'duration', 'slide_count', 'max_slides', 'slide_limit',
+              'footer_text', 'language', 'min_body', 'min_title', 'min_ppi', 'min_figure_height', 'renderer'):
+        v = pick((k,))
+        if v is None:
+            continue
+        kk = {'duration_minutes': 'minutes', 'duration': 'minutes', 'slide_limit': 'max_slides'}.get(k, k)
+        if kk not in cons:
+            cons[kk] = v
+    tc = _task_constraints(_task_text(base))
+    for k, v in tc.items():
+        cons.setdefault(k, v)
+    tpl_spec = pick(('template_pptx', 'template', 'layout_template', 'template_path', 'template_file', 'tpl', 'master_pptx'))
     tpl_path, tpl_inline = None, None
     if isinstance(tpl_spec, dict):
         if tpl_spec.get('path') or tpl_spec.get('file'):
@@ -100,58 +231,72 @@ def load_case(case_path):
             tpl_inline = tpl_spec
     elif tpl_spec:
         tpl_path = _find_file(base, tpl_spec)
+    auto = {}
+    if tpl_spec is None and tpl_path is None and tpl_inline is None:
+        f = _discover_file(base, 'template', [])
+        if f is not None:
+            tpl_path = f
+            auto['template'] = f.name
+    deck_inline, deck_path, declared_deck = None, None, None
+    dv = pick(('source_deck', 'starting_deck', 'deck_pptx', 'source_pptx', 'deck', 'source_file',
+               'deck_file', 'old_deck', 'draft_deck', 'starting_deck_pptx', 'input_deck'))
+    if isinstance(dv, list):
+        deck_inline = {'slides': dv}
+    elif isinstance(dv, dict):
+        if 'slides' in dv:
+            deck_inline = dv
+        elif dv.get('path') or dv.get('file'):
+            declared_deck = dv
+            deck_path = _find_file(base, dv.get('path') or dv.get('file'))
+    elif isinstance(dv, str) and dv:
+        declared_deck = dv
+        deck_path = _find_file(base, dv)
+    if deck_inline is None and deck_path is None and declared_deck is None and isinstance(case.get('slides'), list):
+        deck_inline = {'slides': case['slides']}
+    if deck_inline is None and deck_path is None and declared_deck is None and not isinstance(case.get('slides'), list):
+        if isinstance(case.get('source'), str) and case['source'].lower().endswith(('.pptx', '.json')):
+            declared_deck = case['source']
+            deck_path = _find_file(base, declared_deck)
+    if deck_inline is None and deck_path is None and declared_deck is None and not isinstance(case.get('slides'), list):
+        f = _discover_file(base, 'deck', [tpl_path])
+        if f is not None:
+            deck_path = f
+            auto['deck'] = f.name
+    paper_path, declared_paper = None, None
+    pv = pick(('paper', 'material', 'paper_path', 'source_md', 'manuscript', 'paper_pdf', 'source_paper',
+               'paper_file', 'article', 'source_material'))
+    if isinstance(pv, str) and pv:
+        declared_paper = pv
+        paper_path = _find_file(base, pv)
+    elif isinstance(pv, dict) and (pv.get('path') or pv.get('file')):
+        declared_paper = pv
+        paper_path = _find_file(base, pv.get('path') or pv.get('file'))
+    if paper_path is None and declared_paper is None and isinstance(case.get('source'), str):
+        sv = case['source']
+        if not sv.lower().endswith(('.pptx', '.json')):
+            declared_paper = sv
+            paper_path = _find_file(base, sv)
+    paper_text = case.get('paper_text') if isinstance(case.get('paper_text'), str) else None
+    if paper_text is None:
+        pt = pick(('paper_text',))
+        paper_text = pt if isinstance(pt, str) and pt else None
+    if paper_path is None and declared_paper is None and paper_text is None:
+        f = _discover_file(base, 'paper', [tpl_path, deck_path])
+        if f is not None:
+            paper_path = f
+            auto['paper'] = f.name
+    missing = []
     if tpl_spec is not None and tpl_path is None and tpl_inline is None:
         missing.append({'field': 'template', 'value': _short_val(tpl_spec)})
-    deck_inline = None
-    deck_path = None
-    declared_deck = None
-    for k in ('source_deck', 'starting_deck', 'deck_pptx', 'source_pptx', 'deck', 'source_file'):
-        v = case.get(k)
-        if isinstance(v, list):
-            deck_inline = {'slides': v}
-            break
-        if isinstance(v, dict):
-            if 'slides' in v:
-                deck_inline = v
-                break
-            if v.get('path') or v.get('file'):
-                declared_deck = declared_deck or v
-                deck_path = _find_file(base, v.get('path') or v.get('file'))
-                if deck_path:
-                    break
-        if isinstance(v, str) and v:
-            declared_deck = declared_deck or v
-            deck_path = _find_file(base, v)
-            if deck_path:
-                break
-    if deck_inline is None and deck_path is None:
-        v = case.get('slides')
-        if isinstance(v, list):
-            deck_inline = {'slides': v}
-        elif declared_deck is not None:
-            missing.append({'field': 'deck', 'value': _short_val(declared_deck)})
-    paper_path = None
-    declared_paper = None
-    for k in ('paper', 'material', 'paper_path', 'source_md', 'manuscript'):
-        v = case.get(k)
-        if isinstance(v, str) and v:
-            declared_paper = declared_paper or v
-            paper_path = _find_file(base, v)
-            if paper_path:
-                break
-        elif isinstance(v, dict) and (v.get('path') or v.get('file')):
-            declared_paper = declared_paper or v
-            paper_path = _find_file(base, v.get('path') or v.get('file'))
-            if paper_path:
-                break
-    paper_text = case.get('paper_text') if isinstance(case.get('paper_text'), str) else None
+    if deck_inline is None and deck_path is None and declared_deck is not None:
+        missing.append({'field': 'deck', 'value': _short_val(declared_deck)})
     if declared_paper is not None and paper_path is None and paper_text is None:
         missing.append({'field': 'paper', 'value': _short_val(declared_paper)})
     return {'case_id': case.get('case_id') or case.get('id') or 'unknown-case', 'case': case, 'base': base,
             'constraints': cons, 'output_contract': _norm_contract(case.get('output_contract')),
             'template_path': tpl_path, 'template_inline': tpl_inline, 'deck_path': deck_path,
             'deck_inline': deck_inline, 'paper_path': paper_path, 'paper_text': paper_text,
-            'missing_inputs': missing}
+            'missing_inputs': missing, 'auto_discovered': auto, 'task_constraints': tc}
 
 
 def _bullets(v):
@@ -238,7 +383,7 @@ _ABBR_RE = re.compile(r'(?i)(?:\bfig|\bfigs|\btab|\btable|\beq|\beqs|\bet al|\be
 
 
 def _sentences(text, limit=8):
-    parts = re.split(r'(?<=[.!?\u3002\uff01\uff1f])\s+', (text or '').strip())
+    parts = re.split(r'(?<=[.!?])\s+|(?<=[\u3002\uff01\uff1f])', (text or '').strip())
     out, buf = [], ''
     for p in parts:
         p = p.strip()
@@ -255,37 +400,168 @@ def _sentences(text, limit=8):
     return out[:limit]
 
 
-def deck_from_paper(paper, caseinfo, max_slides=12):
-    secs = paper['sections']
-    h1 = [s for s in secs if s['level'] == 1]
-    h2 = [s for s in secs if s['level'] == 2]
-    title = h1[0]['title'] if h1 else Path(paper['name']).stem
-    first_loc = 'paper.md#' + (h1[0]['id'] if h1 else 'sec-1')
-    slides = [{'role': 'title', 'title': title, 'subtitle': str(caseinfo['constraints'].get('audience') or ''),
-               'bullets': [], 'claim': None, 'figures': [], 'table': None, 'notes': '',
-               'evidence': [{'locator': first_loc, 'quote': None}]}]
-    if h2:
-        slides.append({'role': 'outline', 'title': 'Outline', 'subtitle': '', 'bullets': [s['title'] for s in h2][:8],
-                       'claim': None, 'figures': [], 'table': None, 'notes': '',
-                       'evidence': [{'locator': 'paper.md#' + h2[0]['id'], 'quote': None}]})
-    for s in h2:
-        if re.search(r'(?i)reference|acknowledg|\u53c2\u8003\u6587\u732e|\u81f4\u8c22', s['title']):
+_SKIP_SEC_RE = re.compile(r'(?i)^(references|bibliography|acknowledg|\u53c2\u8003\u6587\u732e|\u81f4\u8c22|funding|conflict|appendix)')
+_KEY_SEC_RE = re.compile(r'(?i)(abstract|summary|conclusion|result|discussion|finding|outlook|\u6458\u8981|\u7ed3\u8bba)')
+_RESULT_SEC_RE = re.compile(r'(?i)(result|finding|evaluat|experiment|efficiency|performance|analysis|measure|effect|comparison|study|\u7ed3\u679c|\u5b9e\u9a8c|\u6027\u80fd)')
+
+
+def _paper_sections(paper):
+    secs = paper.get('sections') or []
+    lv = [s for s in secs if (s.get('text') or '').strip() and (s.get('level') or 0) >= 2]
+    if not lv:
+        lv = [s for s in secs if (s.get('text') or '').strip()]
+    out = []
+    for s in lv:
+        title = (s.get('title') or '').strip()
+        if _SKIP_SEC_RE.match(title):
             continue
-        raw_sents = _sentences(s['text'])
-        sents = [x for x in raw_sents if not K.REF_RE.search(x)]
-        if not sents and raw_sents:
-            sents = [K.REF_RE.sub('the figure', x) for x in raw_sents]
+        out.append({'id': s.get('id') or 'sec-1', 'title': title or 'Section', 'level': s.get('level') or 2,
+                    'text': s.get('text') or ''})
+    return out
+
+
+def _paper_sentences(text, known_fig_nums):
+    raw = _sentences(text, limit=40)
+    kept, dropped = [], []
+    for sent in raw:
+        bad = False
+        for m in K.REF_RE.finditer(sent):
+            tok = m.group(0).lower()
+            if ('fig' in tok or '\u56fe' in tok) and m.group(1) not in known_fig_nums:
+                bad = True
+                break
+        if bad:
+            dropped.append(sent)
+        else:
+            kept.append(sent)
+    if not kept and dropped:
+        kept = [K.REF_RE.sub('the study', x) for x in dropped]
+        dropped = []
+    return kept, dropped
+
+
+def deck_from_paper(paper, caseinfo, media=None, max_slides=None):
+    media = media if media is not None else {}
+    pname = paper.get('name') or 'paper'
+    cons = caseinfo.get('constraints') or {}
+    try:
+        target = int(max_slides or cons.get('slide_count') or cons.get('max_slides') or 0)
+    except Exception:
+        target = 0
+    if target <= 1:
+        target = 12
+    secs = _paper_sections(paper)
+    figs = []
+    for k, f in enumerate(paper.get('figures') or []):
+        ext = f.get('ext') or 'png'
+        part = 'pdfimg%d.%s' % (k + 1, ext)
+        media[part] = f.get('bytes') or b''
+        figs.append({'label': f.get('label') or ('Fig. %d' % (k + 1)), 'caption': f.get('caption') or '',
+                     'ext': ext, 'part': part, 'px_w': f.get('px_w') or 0, 'px_h': f.get('px_h') or 0})
+    known_figs, fig_by_num = set(), {}
+    for f in figs:
+        m = re.search(r'(\d+)', f['label'])
+        if m:
+            known_figs.add(m.group(1))
+            fig_by_num.setdefault(m.group(1), f)
+    h1 = [x for x in paper.get('sections') or [] if x.get('level') == 1]
+    title = (paper.get('title') or '').strip() or (h1[0]['title'] if h1 else '') or Path(pname).stem.replace('_', ' ').replace('-', ' ')
+    first_id = (paper.get('sections') or [{}])[0].get('id') or 'sec-1'
+    flat = paper.get('flat') or ''
+    title_ev = {'locator': '%s#%s' % (pname, first_id), 'quote': title if title and title in flat else None}
+    units, used_fig, used_fids = [], set(), set()
+    for sect in secs:
+        sents, _dropped = _paper_sentences(sect['text'], known_figs)
         if not sents:
             continue
-        claim = sents[0] if sents[0] in paper['flat'] else None
-        slides.append({'role': 'content', 'title': s['title'], 'subtitle': '', 'claim': claim,
-                       'bullets': sents[1:5] or sents[:3], 'figures': [], 'table': None, 'notes': '',
-                       'evidence': [{'locator': 'paper.md#' + s['id'], 'quote': claim}]})
-        if len(slides) >= max_slides - 1:
+        local_figs = []
+        for m in K.REF_RE.finditer(sect['text']):
+            tok = m.group(0).lower()
+            num = m.group(1)
+            if ('fig' in tok or '\u56fe' in tok) and num in fig_by_num and num not in used_fig:
+                used_fig.add(num)
+                local_figs.append(fig_by_num[num])
+        units.append({'section': sect, 'sents': sents, 'figs': local_figs})
+    for f in figs:
+        m = re.search(r'(\d+)', f['label'])
+        num = m.group(1) if m else ''
+        if num and num not in used_fig:
+            used_fig.add(num)
+            units.append({'section': None, 'sents': [f['caption'] or ('Figure %s' % num)], 'figs': [f], 'kind': 'figure'})
+    outline_on = len(secs) >= 2 and target >= 6
+    fixed = 2 + (1 if outline_on else 0)
+    budget = max(1, target - fixed)
+    if len(units) > budget:
+        def score(u):
+            t = u['section']['title'] if u.get('section') else ''
+            sc = 2 if _KEY_SEC_RE.search(t) else 1
+            if t and _RESULT_SEC_RE.search(t):
+                sc += 1
+            if u.get('figs'):
+                sc += 1
+            return sc
+        ranked = sorted(range(len(units)), key=lambda i: (-score(units[i]), i))
+        keep = set(ranked[:budget])
+        units = [u for i, u in enumerate(units) if i in keep]
+    while fixed + len(units) < target:
+        cand = sorted([i for i, u in enumerate(units) if len(u['sents']) >= 3], key=lambda i: (-len(units[i]['sents']), i))
+        if not cand:
             break
+        i = cand[0]
+        sents = units[i]['sents']
+        mid = (len(sents) + 1) // 2
+        cont = units[i].get('_split')
+        first = dict(units[i], sents=sents[:mid], figs=([] if cont else units[i].get('figs') or []))
+        if cont and units[i].get('section'):
+            first['section'] = dict(units[i]['section'])
+        second = {'section': units[i].get('section'), 'sents': sents[mid:], 'figs': [], '_split': True,
+                  'cont': True, 'kind': units[i].get('kind')}
+        units[i:i + 1] = [first, second]
+    slides = [{'role': 'title', 'title': title,
+               'subtitle': paper.get('subtitle') or str(cons.get('audience') or ''),
+               'bullets': [], 'claim': None, 'figures': [], 'table': None, 'notes': '', 'evidence': [title_ev]}]
+    if outline_on:
+        slides.append({'role': 'outline', 'title': 'Outline', 'subtitle': '',
+                       'bullets': [x['title'] for x in secs][:8], 'claim': None, 'figures': [], 'table': None,
+                       'notes': '', 'evidence': [{'locator': '%s#%s' % (pname, secs[0]['id']), 'quote': None}]})
+    for u in units:
+        sect = u.get('section')
+        sents = [x for x in u['sents'] if x]
+        if not sents:
+            continue
+        claim = sents[0]
+        bullets = sents[1:] or sents[:1]
+        loc = '%s#%s' % (pname, sect['id']) if sect else '%s#%s' % (pname, first_id)
+        fds = [{'label': f['label'], 'caption': f['caption'], 'source': loc,
+                'media_part': f['part'], 'px_w': f['px_w'], 'px_h': f['px_h']} for f in (u.get('figs') or [])]
+        role = 'figure' if fds else 'content'
+        if sect:
+            stitle = sect['title'] + (' (cont.)' if u.get('cont') else '')
+        else:
+            stitle = (fds[0]['label'] + ': ' + claim)[:90] if fds else 'Figure overview'
+        slides.append({'role': role, 'title': stitle, 'subtitle': '', 'claim': claim, 'bullets': bullets,
+                       'figures': fds, 'table': None, 'notes': '',
+                       'evidence': [{'locator': loc, 'quote': claim if claim in flat else None}]})
+    used = ' '.join([x.get('title') or '' for x in slides] + [x.get('claim') or '' for x in slides] +
+                    [b for x in slides for b in (x.get('bullets') or [])])
+    extras, seen_e = [], set()
+    for sect in secs:
+        for sent in _sentences(sect['text'], limit=40):
+            if sent in used or sent in seen_e or len(sent) < 20:
+                continue
+            seen_e.add(sent)
+            extras.append(sent)
+    bi = 0
+    while fixed + len(units) + bi < target and bi * 4 < len(extras):
+        chunk = extras[bi * 4:(bi + 1) * 4]
+        bi += 1
+        slides.append({'role': 'content', 'title': 'Backup: source details (%d)' % bi, 'subtitle': '',
+                       'claim': None, 'bullets': chunk, 'figures': [], 'table': None, 'notes': '',
+                       'evidence': [{'locator': '%s#%s' % (pname, secs[0]['id'] if secs else first_id), 'quote': None}]})
+    last_id = secs[-1]['id'] if secs else first_id
     slides.append({'role': 'closing', 'title': 'Summary & Discussion', 'subtitle': title, 'bullets': [], 'claim': None,
                    'figures': [], 'table': None, 'notes': '',
-                   'evidence': [{'locator': 'paper.md#' + (h2[-1]['id'] if h2 else 'sec-1'), 'quote': None}]})
+                   'evidence': [{'locator': '%s#%s' % (pname, last_id), 'quote': None}]})
     return [_norm_slide({'role': s['role'], 'title': s['title'], 'subtitle': s.get('subtitle', ''), 'claim': s.get('claim'),
                          'bullets': s['bullets'], 'figures': s['figures'], 'table': s['table'], 'notes': s['notes'],
                          'evidence': s['evidence']}, i, Path('.')) for i, s in enumerate(slides, 1)]
@@ -314,8 +590,8 @@ def load_source(caseinfo, paper):
             dk = C.load_json(dp)
             raw = dk.get('slides') if isinstance(dk, dict) else dk
             slides = [_norm_slide(s, i, dp.parent, extra_dirs=(base, dp.parent)) for i, s in enumerate(raw or [], 1)]
-    elif paper is not None:
-        slides = deck_from_paper(paper, caseinfo)
+    if not slides and paper is not None:
+        slides = deck_from_paper(paper, caseinfo, media)
         src_meta = {'kind': 'paper', 'name': paper['name'], 'sha256': paper['sha256']}
     return slides, media, src_meta
 
@@ -437,6 +713,127 @@ def _layout_entry(ps):
             'inherited_placeholders': n_inh, 'inherited_refs': refs}
 
 
+def build_source_coverage(case_id, paper, source_meta, outline_slides, source_slides):
+    sel = []
+    for sl in outline_slides:
+        tab = sl.get('table')
+        on = ' '.join([sl.get('title') or '', sl.get('subtitle') or '', sl.get('claim') or ''] +
+                      list(sl.get('bullets') or []) +
+                      [f.get('caption') or '' for f in (sl.get('figures') or [])] +
+                      ([str(c) for c in (tab.get('cells') or [])] if tab else []))
+        sel.append((re.sub(r'\s+', ' ', on), re.sub(r'\s+', ' ', sl.get('notes') or '')))
+    kind = source_meta.get('kind') or 'none'
+    units = []
+    if kind == 'paper' and paper is not None:
+        pname = paper.get('name') or 'paper'
+        for sec in paper.get('sections') or []:
+            title = (sec.get('title') or '').strip()
+            text = sec.get('text') or ''
+            sents = [x.strip() for x in re.split(r'(?<=[.!?])\s+|(?<=[\u3002\uff01\uff1f])', text) if len(x.strip()) >= 8]
+            loc = '%s#%s' % (pname, sec.get('id'))
+            linked = [x['slide_index'] for x in outline_slides if any((e.get('locator') or '') == loc for e in (x.get('evidence') or []))]
+            excluded = bool(_SKIP_SEC_RE.match(title)) or not text.strip()
+            on_cnt = note_cnt = 0
+            unc = []
+            for sent in sents:
+                key = re.sub(r'(?i)^\s*(?:figure|fig\.?)\s*\d{1,2}\s*[.:-]?\s*', '', sent)
+                key = re.sub(r'\s+', ' ', key)[:60]
+                hit_on = bool(key) and any(key in o for o, _ in sel)
+                hit_all = hit_on or (bool(key) and any(key in n for _, n in sel))
+                if hit_on:
+                    on_cnt += 1
+                if hit_all:
+                    note_cnt += 1
+                else:
+                    unc.append(sent[:160])
+            title_hit = bool(title) and any(title.lower() in (o + ' ' + n).lower() for o, n in sel)
+            if excluded:
+                status = 'excluded'
+            elif sents:
+                if on_cnt == len(sents):
+                    status = 'covered'
+                elif note_cnt > 0 or (linked and title_hit):
+                    status = 'partial'
+                else:
+                    status = 'uncovered'
+            else:
+                status = 'covered' if title_hit else ('partial' if linked else 'uncovered')
+            units.append({'id': sec.get('id'), 'title': title, 'level': sec.get('level'), 'chars': len(text),
+                          'status': status, 'slides': linked, 'sentences_total': len(sents),
+                          'on_slides': on_cnt, 'in_notes': note_cnt, 'uncovered': unc[:4]})
+        unit_kind = 'paper_section'
+    else:
+        for sl in source_slides or []:
+            sidx = sl.get('source_index')
+            title = sl.get('title') or ''
+            texts = [title, sl.get('claim') or ''] + list(sl.get('bullets') or []) + \
+                    [f.get('caption') or '' for f in (sl.get('figures') or [])]
+            texts = [re.sub(r'\s+', ' ', str(x)).strip() for x in texts if x and len(str(x).strip()) >= 4]
+            mapped = [x['slide_index'] for x in outline_slides if x.get('source_index') == sidx]
+            sents = [x for x in texts if len(x) >= 8]
+            on_cnt = note_cnt = 0
+            unc = []
+            for sent in sents:
+                key = sent[:60]
+                hit_on = any(key in o for o, _ in sel)
+                hit_all = hit_on or any(key in n for _, n in sel)
+                if hit_on:
+                    on_cnt += 1
+                if hit_all:
+                    note_cnt += 1
+                else:
+                    unc.append(sent[:160])
+            if not sents:
+                status = 'covered' if mapped else 'uncovered'
+            elif on_cnt == len(sents):
+                status = 'covered'
+            elif on_cnt > 0 or note_cnt > 0 or mapped:
+                status = 'partial'
+            else:
+                status = 'uncovered'
+            if not mapped and status != 'covered':
+                status = 'uncovered'
+            units.append({'id': 'slide-%d' % sidx, 'title': title, 'level': 0, 'chars': len(' '.join(texts)),
+                          'status': status, 'slides': mapped, 'sentences_total': len(sents),
+                          'on_slides': on_cnt, 'in_notes': note_cnt, 'uncovered': unc[:4]})
+        unit_kind = 'source_slide'
+    tot = sum(u['sentences_total'] for u in units)
+    on = sum(u['on_slides'] for u in units)
+    nt = sum(u['in_notes'] for u in units)
+    summary = {'units_total': len(units),
+               'covered': sum(1 for u in units if u['status'] == 'covered'),
+               'partial': sum(1 for u in units if u['status'] == 'partial'),
+               'uncovered': sum(1 for u in units if u['status'] == 'uncovered'),
+               'excluded': sum(1 for u in units if u['status'] == 'excluded'),
+               'sentences_total': tot, 'sentences_on_slides': on, 'sentences_in_notes': nt,
+               'sentences_uncovered': max(0, tot - nt),
+               'sentence_coverage_ratio': round(on / tot, 3) if tot else None,
+               'note_coverage_ratio': round(nt / tot, 3) if tot else None,
+               'uncovered_units': [u['id'] for u in units if u['status'] == 'uncovered'],
+               'partial_units': [u['id'] for u in units if u['status'] == 'partial']}
+    return {'case_id': case_id, 'unit_kind': unit_kind, 'source': source_meta,
+            'note': 'coverage maps source units to slide evidence locators and checks whether every source sentence appears on slides or in speaker notes',
+            'summary': summary, 'units': units}
+
+
+def _fuzzy_field(field, result, aliases):
+    f = str(field).lower()
+    table = [('cover', 'source_coverage'), ('evidence', 'evidence_map'), ('citation', 'evidence_map'),
+             ('outline', 'outline'), ('plan', 'outline'), ('slide', 'slides'),
+             ('template', 'template_report'), ('layout', 'layout_report'), ('figure', 'figure_report'),
+             ('render', 'render_record'), ('preview', 'preview'), ('pdf', 'preview'),
+             ('deck', 'deck_pptx'), ('pptx', 'deck_pptx'), ('presentation', 'deck_pptx'),
+             ('note', 'speaker_notes'), ('script', 'speaker_notes'), ('verif', 'verification'),
+             ('metric', 'metrics'), ('uncert', 'uncertainty'), ('deliver', 'deliverables'),
+             ('file', 'deliverables'), ('change', 'changes'), ('limit', 'limitations'),
+             ('font', 'font_plan'), ('color', 'color_plan'), ('material', 'material'),
+             ('constraint', 'constraints')]
+    for key, alias in table:
+        if key in f:
+            return aliases.get(alias, result.get(alias))
+    return None
+
+
 def execute(case_path, outdir, renderer='auto'):
     import st_plan as P
     out = Path(outdir)
@@ -451,18 +848,27 @@ def execute(case_path, outdir, renderer='auto'):
     paper = None
     material_info = None
     if info['paper_text'] is not None:
-        mt = str(info['paper_text'])
+        raw_mt = str(info['paper_text'])
+        mt = C.redact_private(raw_mt)
         paper = C.ensure_paper_sections(C.parse_paper_text(mt, 'material.md'))
         material_info = {'format': 'inline_text', 'method': 'case.paper_text', 'chars': len(mt),
-                         'sections': len(paper['sections']), 'synthetic_sections': bool(paper.get('synthetic'))}
+                         'sections': len(paper['sections']), 'synthetic_sections': bool(paper.get('synthetic')),
+                         'headings_detected': bool(paper.get('headings_detected')), 'title': paper.get('title') or None,
+                         'figures': 0, 'images_total': 0, 'redacted': mt != raw_mt}
     elif info['paper_path'] is not None:
         ppath = Path(info['paper_path'])
         ex = C.extract_paper_bytes(ppath.read_bytes(), ppath.name)
         if ex.get('chars', 0) >= 40:
-            txt = ex['text'].replace('\r\n', '\n').replace('\r', '\n')
+            raw_txt = ex['text'].replace('\r\n', '\n').replace('\r', '\n')
+            txt = C.redact_private(raw_txt)
             paper = C.ensure_paper_sections(C.parse_paper_text(txt, ppath.name))
-            material_info = {'format': ex['format'], 'method': ex['method'], 'chars': ex['chars'],
-                             'sections': len(paper['sections']), 'synthetic_sections': bool(paper.get('synthetic'))}
+            if ex.get('figures'):
+                paper['figures'] = ex['figures']
+            material_info = {'format': ex['format'], 'method': ex['method'], 'chars': len(txt),
+                             'sections': len(paper['sections']), 'synthetic_sections': bool(paper.get('synthetic')),
+                             'headings_detected': bool(paper.get('headings_detected')), 'title': paper.get('title') or None,
+                             'figures': len(ex.get('figures') or []), 'images_total': int(ex.get('images_total') or 0),
+                             'redacted': txt != raw_txt}
         else:
             material_info = {'format': ex.get('format'), 'method': ex.get('method'), 'chars': ex.get('chars', 0),
                              'sections': 0, 'error': 'material_unparsed'}
@@ -502,13 +908,16 @@ def execute(case_path, outdir, renderer='auto'):
                 bs.extend([it['text'] for it in part['items']])
         figs = [{'label': f['label'], 'caption': f['caption'], 'source': f.get('source', '')} for f in ps.get('figures') or []]
         tab = {'label': ps['table']['label'], 'rows': ps['table']['rows'], 'cols': ps['table']['cols']} if ps.get('table') else None
-        outline['slides'].append({'slide_index': ps['index'], 'role': ps['role'], 'layout': ps['layout']['name'],
+        outline['slides'].append({'slide_index': ps['index'], 'source_index': ps.get('source_index'), 'role': ps['role'], 'layout': ps['layout']['name'],
                                   'title': ps['title']['text'], 'title_full': ps['title']['full'],
                                   'subtitle': ps['subtitle']['text'] if ps.get('subtitle') else '',
                                   'claim': ps['claim']['text'] if ps.get('claim') else '',
                                   'bullets': bs, 'figures': figs, 'table': tab,
                                   'footer': (ps.get('footer') or {}).get('text', ''), 'notes': ps['notes'],
                                   'evidence': [{'locator': e['locator'], 'quote': e['quote'], 'quote_verified': e['quote_verified']} for e in ps.get('evidence') or []]})
+    coverage = build_source_coverage(case_id, paper, plan['source'], outline['slides'], slides)
+    C.save_json(out / 'source_coverage.json', coverage)
+    cov_summary = {'file': 'source_coverage.json', 'unit_kind': coverage['unit_kind'], 'summary': coverage['summary']}
     layout_rep = {'case_id': case_id, 'template': template.get('name'), 'ladder': plan['ladder'],
                   'constraints': plan['constraints'], 'footer': plan['footer'], 'slide_count': len(plan['slides']),
                   'slides': [_layout_entry(ps) for ps in plan['slides']],
@@ -546,7 +955,9 @@ def execute(case_path, outdir, renderer='auto'):
                      'format': material_info.get('format'), 'method': material_info.get('method'),
                      'chars': material_info.get('chars'), 'sections': material_info.get('sections'),
                      'synthetic_sections': bool(material_info.get('synthetic_sections')),
-                     'locator_scheme': 'paper.md#<section-id>; ids are parsed headings or synthetic section anchors (sec-N)'}
+                     'headings_detected': bool(paper.get('headings_detected')),
+                     'figures': len(paper.get('figures') or []),
+                     'locator_scheme': '%s#<section-id>; ids are parsed headings or synthetic section anchors (sec-N)' % paper['name']}
     elif material_info is not None:
         mat_entry = {'file': None, 'format': material_info.get('format'), 'method': material_info.get('method'),
                      'chars': material_info.get('chars', 0), 'sections': 0, 'error': 'material_unparsed'}
@@ -622,6 +1033,17 @@ def execute(case_path, outdir, renderer='auto'):
         unc.append({'kind': 'material_unparsed',
                     'detail': '%s material could not be parsed into text (%s, %s chars); no material.txt written and citations fall back to the source deck' % (
                         material_info.get('format'), material_info.get('method'), material_info.get('chars'))})
+    cov_sum = coverage['summary']
+    cov_uncovered = cov_sum.get('uncovered_units') or []
+    if cov_uncovered:
+        unc.append({'kind': 'source_uncovered',
+                    'detail': '%d of %d %s units are not represented on slides or notes: %s' % (
+                        len(cov_uncovered), cov_sum.get('units_total'), coverage['unit_kind'],
+                        ', '.join(str(x) for x in cov_uncovered[:8]))})
+    elif cov_sum.get('sentences_uncovered'):
+        unc.append({'kind': 'source_partial',
+                    'detail': '%d source sentences are not represented on slides or notes; partial units: %s' % (
+                        cov_sum.get('sentences_uncovered'), ', '.join(str(x) for x in (cov_sum.get('partial_units') or [])[:8]))})
     if not render_record.get('is_office_render'):
         unc.append({'kind': 'render_non_office', 'detail': 'soffice/libreoffice not available; preview.html and deterministic vector preview.pdf were generated for layout inspection, not pixel-accurate Office rendering'})
     limitations = ['preview.html and preview.pdf are deterministic layout approximations; preview.pdf is a vector preview rendered by this skill, not a PowerPoint/LibreOffice export (use --renderer soffice for an Office PDF when LibreOffice is installed)',
@@ -629,7 +1051,10 @@ def execute(case_path, outdir, renderer='auto'):
                    'pptx template placeholders without explicit layout/master xfrm fall back to explicit boxes recorded in placeholder_gaps',
                    'images are embedded unchanged; unsupported formats are skipped and reported in uncertainty',
                    'pdf/docx material extraction is heuristic (content streams + ToUnicode maps); scanned, encrypted or image-only PDFs are reported as material_unparsed',
-                   'CJK runs use the theme East Asian font or a Microsoft YaHei fallback; preview.pdf draws CJK text with the STSong-Light CID font']
+                   'CJK runs use the theme East Asian font or a Microsoft YaHei fallback; preview.pdf draws CJK text with the STSong-Light CID font',
+                   'plain-text/pdf/docx heading detection is heuristic (known section names, numbered headings, ALL-CAPS lines); undetected sections fall back to synthetic Section N anchors',
+                   'PDF figure extraction decodes embedded JPEG and non-indexed Flate RGB/gray images with nearby Fig./Figure captions; vector figures and other encodings are reported in images_total only',
+                   'source_coverage.json uses literal sentence containment on slide text and speaker notes; paraphrased or shortened text lowers sentence_coverage_ratio']
     status = 'complete'
     if plan['uncertainty'].get('missing_figures') or plan['uncertainty'].get('unverified_quotes'):
         status = 'partial'
@@ -637,7 +1062,7 @@ def execute(case_path, outdir, renderer='auto'):
         status = 'partial'
     if not plan['slides']:
         status = 'needs_input'
-    files = ['deck.pptx', 'naive_deck.pptx', 'preview.html', 'preview.pdf', 'outline.json', 'layout_report.json', 'template_report.json',
+    files = ['deck.pptx', 'naive_deck.pptx', 'preview.html', 'preview.pdf', 'outline.json', 'source_coverage.json', 'layout_report.json', 'template_report.json',
              'figure_report.json', 'evidence_map.json', 'render_record.json', 'naive_comparison.json']
     if paper is not None:
         files.append('material.txt')
@@ -670,16 +1095,31 @@ def execute(case_path, outdir, renderer='auto'):
                    'naive_comparison': {'file': 'naive_comparison.json', 'naive': naive_cmp['naive']['metrics'],
                                         'adapted': {k: naive_cmp['adapted']['metrics'][k] for k in ('overflow_boxes', 'below_floor', 'distorted_images', 'footer_missing')},
                                         'deltas': naive_cmp['deltas']},
+                   'source_coverage': cov_summary,
                    'deliverables': deliv, 'uncertainty': unc, 'changes': plan['changes'], 'limitations': limitations,
                    'output_contract': info['output_contract']})
+    if info.get('auto_discovered'):
+        result['auto_discovered'] = info['auto_discovered']
+    if info.get('task_constraints'):
+        result['parsed_task_constraints'] = info['task_constraints']
+    notes_list = [{'slide_index': x['slide_index'], 'title': x['title'], 'notes': x['notes']} for x in outline['slides']]
     aliases = {'slides': outline['slides'], 'outline': outline, 'layout_report': layout_rep,
                'template_report': template_report, 'figure_report': figure_report, 'evidence_map': evidence_map,
                'render_record': render_record, 'naive_comparison_full': naive_cmp, 'template_layouts': tpl_entries,
                'material': material_info, 'font_plan': plan.get('font_plan'), 'color_plan': plan.get('palette'),
-               'preview': 'preview.pdf', 'deck_pptx': 'deck.pptx', 'naive_comparison_file': 'naive_comparison.json'}
+               'palette': plan.get('palette'), 'preview': 'preview.pdf', 'deck_pptx': 'deck.pptx',
+               'presentation': 'deck.pptx', 'pptx': 'deck.pptx', 'html': 'preview.html',
+               'pdf': (render_record.get('pdf') or {}).get('file'),
+               'naive_comparison_file': 'naive_comparison.json',
+               'source_coverage': cov_summary, 'coverage': cov_summary,
+               'speaker_notes': notes_list, 'notes': notes_list,
+               'constraints': plan['constraints'], 'footer': plan['footer'],
+               'changes': plan['changes'], 'limitations': limitations,
+               'template': result.get('template'), 'source': plan['source'],
+               'verification': None, 'error': None}
     for f in (info['output_contract'].get('required_fields') or []):
         if f not in result:
-            result[f] = aliases.get(f)
+            result[f] = aliases.get(f) if f in aliases else _fuzzy_field(f, result, aliases)
     C.save_json(out / 'result.json', result)
     ver = K.verify(out)
     result['verification'] = {'passed': ver['passed'], 'failed': ver['failed'], 'all_pass': ver['all_pass'],
@@ -709,9 +1149,13 @@ def _make_render(out, deck_path, html_path, renderer='auto', preview=None):
     if renderer in ('auto', 'soffice', 'libreoffice', 'office'):
         tool = shutil.which('soffice') or shutil.which('libreoffice')
         if tool:
+            prof = None
             try:
-                proc = subprocess.run([tool, '--headless', '--convert-to', 'pdf', '--outdir', str(out), str(deck_path)],
-                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=240)
+                prof = Path(tempfile.gettempdir()) / ('st_lo_profile_%d' % os.getpid())
+                prof.mkdir(parents=True, exist_ok=True)
+                args = [tool, '-env:UserInstallation=' + prof.as_uri(), '--headless', '--norestore',
+                        '--convert-to', 'pdf', '--outdir', str(out), str(deck_path)]
+                proc = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=240)
                 pdf = out / (Path(deck_path).stem + '.pdf')
                 if proc.returncode == 0 and pdf.is_file() and pdf.stat().st_size > 200:
                     if preview and rec.get('pdf') and pdf.name != rec['pdf'].get('file'):
@@ -724,6 +1168,9 @@ def _make_render(out, deck_path, html_path, renderer='auto', preview=None):
                     rec['office_error'] = 'soffice conversion failed (exit %s)' % proc.returncode
             except Exception as exc:
                 rec['office_error'] = '%s: %s' % (type(exc).__name__, str(exc)[:160])
+            finally:
+                if prof is not None:
+                    shutil.rmtree(str(prof), ignore_errors=True)
     return rec
 
 

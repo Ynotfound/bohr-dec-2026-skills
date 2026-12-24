@@ -62,11 +62,18 @@
 
 ## 5. 证据与数字可追溯
 
-- 材料来源：`.md`/`.txt` 按 UTF-8→GB18030→UTF-16（需 BOM）→Latin-1 顺序解码，含 NUL 或大量控制字符的二进制内容判为不可解析；`.pdf` 扫描压缩流（FlateDecode）并按 ToUnicode CMap（bfchar/bfrange）与 `Tj/TJ/'/"`、`Td/TD/T*/Tm` 定位抽取文本（CID 字体走 2 字节编码）；`.docx` 读取 `word/document.xml` 中的 `w:t` 段落。解析文本不足 40 字符视为 `material_unparsed`：不写 `material.txt`、`status=partial` 并记 `uncertainty.kind=material_unparsed`。
+- 材料来源：`.md`/`.txt` 按 UTF-8→GB18030→UTF-16（需 BOM）→Latin-1 顺序解码，含 NUL 或大量控制字符的二进制内容判为不可解析；`.pdf` 扫描压缩流（FlateDecode）并按 ToUnicode CMap（bfchar/bfrange）与 `Tj/TJ/'/"`、`Td/TD/T*/Tm` 定位抽取文本（CID 字体走 2 字节编码），同时解析 `/Subtype /Image` 图像（DCTDecode 原始 JPEG 或 8-bit FlateDecode RGB/Gray，支持 PNG 行滤波还原）并按文档顺序与 `Fig. N`/`Figure N:` 形态的图注配对（要求编号后有 `.`/`:`/`-` 分隔符，避免把正文 “Figure 1 shows…” 误当图注）；`.docx` 读取 `word/document.xml` 中的 `w:t` 段落。解析文本不足 40 字符视为 `material_unparsed`：不写 `material.txt`、`status=partial` 并记 `uncertainty.kind=material_unparsed`。
+- 文本清洗与标题识别：抽取文本先归一化连字（`ﬁ`/`ﬂ` 等）、合并跨行断词（行尾连字符加换行）、折叠空白并丢弃纯页码行；纯文本/PDF 材料用启发式识别标题（Abstract/Introduction/Results/Conclusion/References 等常见章节名、`1.`/`2.1` 编号标题、短大写行），识别到至少两个标题时以前言第一行作标题、下一行作副标题并写入 `paper` 的 `title`/`subtitle`/`headings_detected=true`；否则回退 `ensure_paper_sections` 合成章节（`synthetic_sections=true`）。从材料抽取的邮箱、`ghp_`/`sk-` 令牌、`TOKEN`/`PASSWORD` 类环境变量赋值与盘符路径会脱敏为 `[email]`/`[token]`/`[redacted]`/`[path]`，`material.redacted` 标记是否改动。
 - `material.txt` 是归一化后的材料全文；无二级标题时 `ensure_paper_sections` 生成合成章节锚点，`evidence_map.json#material.locator_scheme` 说明 `paper.md#<section-id>` 的含义（`material.format/method/chars/sections/synthetic_sections` 记录抽取方式）。
-- `evidence_map.json` 每页至少一条 slide 级证据：优先使用源 deck 提供的 locator/quote；缺失时用 paper 章节与标题/要点词重叠度自动匹配，并取该章节首句。每页另有 `elements[]`（title/subtitle/claim/bullet/figure/table 逐元素），每个元素都有非空 locator，能逐字在材料中找到的文本附带 `quote` 与 `quote_verified=true`；V09 核对 slide 级证据齐全、逐元素 locator 非空、元素 quote 均在材料中。
+- `evidence_map.json` 每页至少一条 slide 级证据：优先使用源 deck 提供的 locator/quote；缺失时用 paper 章节与标题/要点词重叠度自动匹配，并取该章节首句。每页另有 `elements[]`（title/subtitle/claim/bullet/figure/table 逐元素），每个元素都有非空 locator，能逐字在材料中找到的文本附带 `quote` 与 `quote_verified=true`；V09 核对 slide 级证据齐全、逐元素 locator 非空、元素 quote 均在材料中。 同时核对 `source_coverage.json` 汇总由 `units[]` 重算一致、与 `result.json#source_coverage` 一致。
 - quote 必须在 `material.txt`（去换行归一化后的材料全文）中逐字出现，否则不写入 quote 并记 `unverified_quote` 不确定性。
 - `material.txt` 存在时，outline 文本（标题+要点+图注）中“数字+单位”逐个到材料里查找：命中记 `traced`，未命中记 `untraced` 列表；无材料时 `numbers.traced = null`。
+
+### 5.1 来源覆盖（source_coverage.json）
+
+- 论文材料分支 `unit_kind=paper_section`：以每个章节（含标题与正文）为单元，按句切分（`。！？` 或 `.?!` 后需空白，避免把 `21.4` 这类小数切开），将 outline/notes/图注中的规范化句子（去 `Fig. N` 前缀）与单元句子做 60 字符前缀字面匹配；章节标题匹配合并忽略类正则（References/Acknowledg/Funding/Conflict/Appendix）或正文为空时记 `excluded`；有句子全部出现在幻灯片或备注记 `covered`，部分出现在备注或与关联幻灯片标题匹配记 `partial`，否则 `uncovered`；无句子的章节仅在标题被关联幻灯片命中时 `covered`，否则有链接为 `partial`、无链接为 `uncovered`。
+- 源 deck 分支 `unit_kind=source_slide`：以源 deck 每页文本为单元，通过 `source_index` 映射到输出页 evidence locator 与文本，统计覆盖/部分/未覆盖。
+- `summary` 含 `units_total/covered/partial/uncovered/excluded/sentences_total/sentences_on_slides/sentences_in_notes/sentences_uncovered/sentence_coverage_ratio/note_coverage_ratio/uncovered_units/partial_units`；`result.json#source_coverage` 回显 `{file, unit_kind, summary}`；V09 重算计数并核对单元列表与 result 一致；存在未覆盖句子/单元时记 `uncertainty.kind=source_uncovered`，仅有部分覆盖时记 `source_partial`（只记录，不降级 `status`）。
 
 ## 6. 朴素基线（naive_deck.pptx）
 
@@ -74,7 +81,14 @@
 
 ## 7. 隐私与诚实性
 
-- 所有输出路径使用相对文件名；报告只记录输入文件名与 sha256，不写绝对路径。
+- 所有输出路径使用相对文件名；报告只记录输入文件名与 sha256，不写绝对路径；材料抽取阶段对邮箱、令牌、凭据赋值与盘符路径脱敏后再写入 `material.txt`/`evidence_map.json`/`source_coverage.json`。
+- `--renderer auto`/`soffice` 调用 LibreOffice 时使用独立临时用户配置目录（`st_lo_profile_<pid>`）隔离并发/全局配置，运行后清理；调用失败回退预览模式。
 - 若系统没有 LibreOffice/soffice，`render_record.json` 记 `mode=preview_pdf, is_office_render=false`：`preview.html` 顶部带“非 Office 渲染 · HTML fallback”横幅；`preview.pdf` 为手写 PDF 1.4 矢量预览（每页底部 18pt 横幅 `non-Office preview | slide i/N | vector layout approximation...` 与 `page i/N`，CJK 使用 STSong-Light CID 字体而非 Office 字体嵌入，固定 Info 日期 `D:20260101000000Z` 保证逐字节可复现）。不允许把 HTML 预览或 `preview.pdf` 标成 Office 渲染；`pdf.office_render` 恒为 `false`，`office_render=true` 仅用于 soffice 实际导出的 `office_pdf`。
 - V13 渲染诚实校验：`preview_pdf` 要求 `preview.pdf` 存在、sha256 与 `render_record.json` 一致、含 `non-Office preview` 横幅、`/Type /Page` 数量等于幻灯片数；`office_pdf` 要求 Office 导出 PDF 存在且 sha256 一致；`html_fallback` 不得带 pdf 记录。
-- `verify` 共 16 项（V01–V16）：包完整性、结构/备注、模板版式继承、占位符覆盖、文本适配与下限、图片不变形与分辨率、编号交叉引用、批次一致性、证据映射、数字可追溯、主题字体/对比度、隐私扫描、渲染诚实、输出契约、指标重算一致、朴素基线可重算。任一不过时 `status` 降为 `partial` 并在 `uncertainty` 记录失败项。
+- `verify` 共 16 项（V01–V16）：包完整性、结构/备注、模板版式继承、占位符覆盖、文本适配与下限、图片不变形与分辨率、编号交叉引用、批次一致性、证据映射（含 `source_coverage.json` 计数与单元校验）、数字可追溯、主题字体/对比度、隐私扫描、渲染诚实、输出契约、指标重算一致、朴素基线可重算。任一不过时 `status` 降为 `partial` 并在 `uncertainty` 记录失败项。
+
+## 8. 自动发现、任务约束与论文自动成稿
+
+- 未显式声明 template/deck/paper 时按文件名自动发现（规则见 `contract.md`），仅在该槽位未声明时触发并记入 `result.json#auto_discovered`；同目录 `task.md`/`TASK.md`/`brief.md`/`/input/task.md` 解析页数/时长/受众/页脚/语言为约束，显式字段优先，结果记 `result.json#parsed_task_constraints`。
+- `deck_from_paper`：标题取论文标题/副标题；章节取 level>=2（过滤 References/Acknowledg/Funding/Conflict/Appendix），按 `slide_count`/`max_slides`（缺省 12）预算，评分 = 关键词章节 2 + 结果类词 1 + 有图 1；页数有余时把长章节按句对半拆续页（标题加 `(cont.)`），仍不足补 `Backup: source details (N)` 页；`slide_count < 6` 不生成目录页；含已知图号 `Fig. N` 引用的章节生成图页，未知图号引用句被过滤（全被过滤时把引用替换为 `the study`）。
+- 输出契约字段映射：先按别名表；未知字段按子串模糊匹配 `coverage`→`source_coverage`、`evidence`→`evidence_map`、`preview`/`pdf`/`html`/`presentation`/`pptx`、`render`、`slides`/`outline`、`template`、`font`/`color`/`palette`、`verification`、`notes` 等类别，仍无则置 null。

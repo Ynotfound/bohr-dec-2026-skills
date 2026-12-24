@@ -319,8 +319,8 @@ def extract_numbers(text):
 
 def verify(outdir):
     out = Path(outdir)
-    required = ['result.json', 'outline.json', 'layout_report.json', 'template_report.json', 'figure_report.json',
-                'evidence_map.json', 'render_record.json', 'preview.html', 'deck.pptx']
+    required = ['result.json', 'outline.json', 'layout_report.json', 'source_coverage.json', 'template_report.json',
+                'figure_report.json', 'evidence_map.json', 'render_record.json', 'preview.html', 'deck.pptx']
     missing = [f for f in required if not (out / f).is_file()]
     if missing:
         return {'checks': [{'id': 'V00', 'name': 'required_files', 'pass': False, 'detail': 'missing: ' + ','.join(missing)}],
@@ -338,6 +338,7 @@ def verify(outdir):
     ev_map = C.load_json(out / 'evidence_map.json')
     render = C.load_json(out / 'render_record.json')
     naive = C.load_json(out / 'naive_comparison.json', default={})
+    cov_rep = C.load_json(out / 'source_coverage.json', default=None)
     ladder = layout_rep.get('ladder') or C.DEFAULT_LADDER
     cons = layout_rep.get('constraints') or {}
     roles = [s.get('role') for s in outline.get('slides', [])]
@@ -446,12 +447,38 @@ def verify(outdir):
                     el_ok += 1
                 elif mat_text is not None:
                     bad_ev.append(es.get('slide_index'))
+    cov_ok = False
+    cov_detail = {}
+    if isinstance(cov_rep, dict):
+        units = cov_rep.get('units') or []
+        summ = cov_rep.get('summary') or {}
+        recount = {'units_total': len(units),
+                   'covered': sum(1 for u in units if u.get('status') == 'covered'),
+                   'partial': sum(1 for u in units if u.get('status') == 'partial'),
+                   'uncovered': sum(1 for u in units if u.get('status') == 'uncovered'),
+                   'excluded': sum(1 for u in units if u.get('status') == 'excluded'),
+                   'sentences_total': sum(int(u.get('sentences_total') or 0) for u in units),
+                   'sentences_on_slides': sum(int(u.get('on_slides') or 0) for u in units),
+                   'sentences_in_notes': sum(int(u.get('in_notes') or 0) for u in units)}
+        rec_cov = result.get('source_coverage') or {}
+        cov_ok = (cov_rep.get('case_id') == result.get('case_id')
+                  and all(summ.get(k) == v for k, v in recount.items())
+                  and sorted(str(x) for x in (summ.get('uncovered_units') or [])) ==
+                  sorted(str(u.get('id')) for u in units if u.get('status') == 'uncovered')
+                  and isinstance(rec_cov, dict) and rec_cov.get('file') == 'source_coverage.json'
+                  and (rec_cov.get('summary') or {}).get('units_total') == len(units)
+                  and (rec_cov.get('summary') or {}).get('uncovered_units') == (summ.get('uncovered_units') or [])
+                  and len(ev_slides) == len(slides))
+        cov_detail = {'units': len(units), 'unit_kind': cov_rep.get('unit_kind'), 'summary_match': cov_ok}
+    else:
+        cov_detail = {'file_missing': True}
     ok = (len(ev_slides) == len(slides) and el_total > 0 and not bad_ev
-          and ev_map.get('case_id') == result.get('case_id'))
+          and ev_map.get('case_id') == result.get('case_id') and cov_ok)
     add('V09', 'evidence_map_provenance', ok, {'slides_with_evidence': len(ev_slides), 'bad': sorted(set(bad_ev)),
                                                'quotes_total': quote_total, 'quotes_verified': quote_ok,
                                                'elements_total': el_total, 'element_quotes': el_quotes,
-                                               'element_quotes_verified': el_ok, 'material_available': mat_text is not None})
+                                               'element_quotes_verified': el_ok, 'material_available': mat_text is not None,
+                                               'coverage': cov_detail})
     # V10 numeric traceability
     nums = extract_numbers(all_text)
     traced, untraced = 0, []

@@ -24,7 +24,7 @@ def auto_evidence(slide, paper, slide_index):
                 best, best_score = s, score
         if best is not None and best_score > 0:
             q = _first_sentence(best['text'])
-            return [{'locator': 'paper.md#' + best['id'], 'quote': q if q in paper['flat'] else None}]
+            return [{'locator': '%s#%s' % (paper.get('name') or 'paper.md', best['id']), 'quote': q if q in paper['flat'] else None}]
     return [{'locator': 'source_deck#slide-%d' % slide_index, 'quote': None}]
 
 
@@ -310,6 +310,7 @@ def plan_deck(template, slides, constraints, footer_text, paper, source_meta, me
                 cf = F.fit_text(cap_text, max(0.5, cell['w'] - 0.16), max(0.15, caption_h - 0.08), _ladder(ladder['caption'], 10), 10, spacing)
                 if cf['shortened']:
                     shortened.append({'slide': idx, 'field': 'figure_caption', 'full': cap_text, 'shown': cf['text'], 'pt': cf['pt']})
+                    notes_extra.append('完整图注：' + (pf['label'] + ' ' + pf['caption']).strip())
                 low = bool(render['ppi'] and render['ppi'] < min_ppi)
                 small = bool(render['ppi'] and render['h'] < min_fig_h)
                 figures_plan.append({'label': pf['label'], 'caption': cf['text'], 'caption_full': cap_text, 'caption_box': cap_box,
@@ -434,7 +435,7 @@ def plan_deck(template, slides, constraints, footer_text, paper, source_meta, me
             loc = (e.get('locator') or '').strip() or ('source_deck#slide-%d' % idx)
             q = e.get('quote')
             entry = {'locator': loc, 'quote': None, 'quote_verified': None,
-                     'source_kind': 'material' if loc.startswith('paper') else 'source_deck'}
+                     'source_kind': 'material' if (loc.startswith('paper') or (paper is not None and not loc.startswith('source_deck#'))) else 'source_deck'}
             if q:
                 if paper is not None:
                     if q in paper['flat']:
@@ -492,7 +493,7 @@ def plan_deck(template, slides, constraints, footer_text, paper, source_meta, me
         if ev_plan:
             nparts.append('\u4f9d\u636e\uff1a' + '\uff1b'.join(sorted({e['locator'] for e in ev_plan})))
         notes = '\n'.join([p for p in nparts if p])
-        plan_slides.append({'index': idx, 'role': role, 'layout': lay_rec, 'title': title_plan, 'subtitle': sub_plan,
+        plan_slides.append({'index': idx, 'source_index': slide.get('source_index'), 'role': role, 'layout': lay_rec, 'title': title_plan, 'subtitle': sub_plan,
                             'claim': claim_plan, 'body': body_plan, 'figures': figures_plan, 'table': table_plan,
                             'footer': footer_plan, 'slidenum': num_plan_n, 'notes': notes, 'evidence': ev_plan,
                             'elements': elements,

@@ -1,5 +1,5 @@
 """Core IO, template/deck parsing and shared helpers for slides-template (Python stdlib only)."""
-import io, json, re, zipfile, hashlib, posixpath, zlib
+import io, json, re, struct, zipfile, hashlib, posixpath, zlib
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -263,7 +263,7 @@ def parse_pptx_deck(path):
             spTree = sroot.find('.//p:cSld/p:spTree', NS)
             if spTree is None:
                 spTree = sroot
-            for sp in spTree.findall('p:sp', NS):
+            for sp in spTree.findall('.//p:sp', NS):
                 ph = sp.find('p:nvSpPr/p:nvPr/p:ph', NS)
                 tx = sp.find('p:txBody', NS)
                 if tx is None:
@@ -310,13 +310,13 @@ def parse_pptx_deck(path):
                 grid = [rows_by_y[k] for k in sorted(rows_by_y)]
                 if grid:
                     table = {'headers': grid[0], 'rows': grid[1:]}
-            for g in spTree.findall('p:graphicFrame', NS):
+            for g in spTree.findall('.//p:graphicFrame', NS):
                 tbl = g.find('.//a:tbl', NS)
                 if tbl is not None and table is None:
                     rows = [[_para_text(tc).strip() for tc in tr.findall('a:tc', NS)] for tr in tbl.findall('a:tr', NS)]
                     if rows:
                         table = {'headers': rows[0], 'rows': rows[1:]}
-            for pic in spTree.findall('p:pic', NS):
+            for pic in spTree.findall('.//p:pic', NS):
                 blip = pic.find('.//a:blip', NS)
                 rid2 = blip.get(NS_R + 'embed') if blip is not None else None
                 if not rid2 or rid2 not in srels:
@@ -380,23 +380,108 @@ def guess_role(ltype, has_fig, has_table):
     return 'content'
 
 
+KNOWN_HEADINGS = {
+    'abstract', 'summary', 'introduction', 'background', 'related work', 'methods', 'method',
+    'methodology', 'materials and methods', 'experimental', 'experimental section', 'results',
+    'results and discussion', 'discussion', 'conclusion', 'conclusions', 'limitations',
+    'future work', 'references', 'bibliography', 'acknowledgements', 'acknowledgments',
+    'acknowledgement', 'acknowledgment', 'appendix', 'supplementary information',
+    'supplementary materials', 'data availability', 'author contributions', 'keywords',
+    'highlights', 'funding', 'conflict of interest', 'competing interests'}
+LIGATURES = {'\ufb00': 'ff', '\ufb01': 'fi', '\ufb02': 'fl', '\ufb03': 'ffi', '\ufb04': 'ffl',
+             '\ufb05': 'st', '\ufb06': 'st', '\u00ad': '', '\u2010': '-', '\u2011': '-'}
+
+
+def clean_extracted_text(text):
+    t = str(text or '')
+    for k, v in LIGATURES.items():
+        t = t.replace(k, v)
+    t = t.replace('\x0c', '\n')
+    t = re.sub(r'([A-Za-z])-\n([a-z])', r'\1\2', t)
+    out = []
+    for ln in t.splitlines():
+        s = re.sub(r'[ \t]+', ' ', ln).strip()
+        if not s or re.fullmatch(r'\d{1,4}', s):
+            continue
+        out.append(s)
+    return '\n'.join(out)
+
+
+def detect_heading(line):
+    s = (line or '').strip()
+    if not (2 <= len(s) <= 90) or s.endswith(('.', ',', ';')):
+        return None
+    if s[0] in '-*\u2022|>#' or '@' in s or 'http' in s.lower():
+        return None
+    core = s.rstrip(':').strip()
+    low = re.sub(r'\s+', ' ', core.lower())
+    if low in KNOWN_HEADINGS:
+        return core, 2
+    m = re.match(r'^(\d+(?:\.\d+)*)[.)]?\s+([A-Z][^.]{1,70})$', core)
+    if m and len(m.group(2).split()) <= 10 and not re.search(r'\d{3,}', m.group(2)):
+        return m.group(2).strip(), min(4, 1 + len(m.group(1).split('.')))
+    if re.fullmatch(r'[A-Z][A-Z0-9 &,/()-]{2,60}', core) and sum(c.isalpha() for c in core) >= 3 and len(core.split()) <= 8:
+        return core, 2
+    return None
+
+
+def _detect_plain_sections(text):
+    lines = [ln.strip() for ln in text.splitlines()]
+    heads = []
+    for i, ln in enumerate(lines):
+        h = detect_heading(ln)
+        if h:
+            heads.append((i, h[0], h[1]))
+    if len(heads) < 2:
+        return None
+    preamble = [ln for ln in lines[:heads[0][0]] if ln]
+    secs = []
+    for k, (ln_i, title, level) in enumerate(heads):
+        stop = heads[k + 1][0] if k + 1 < len(heads) else len(lines)
+        body = ' '.join(ln for ln in lines[ln_i + 1:stop] if ln)
+        secs.append({'id': 'sec-%d' % (len(secs) + 1), 'title': title, 'level': level,
+                     'text': re.sub(r'\s+', ' ', body).strip()})
+    return preamble, secs
+
+
 def parse_paper_text(text, name='paper'):
+    has_md = bool(re.search(r'(?m)^#{1,6}\s+', text or ''))
+    title, subtitle, detected = '', '', False
     sections = []
-    cur = None
-    for line in text.splitlines():
-        m = re.match(r'^(#{1,6})\s+(.*)$', line)
-        if m:
-            cur = {'id': 'sec-%d' % (len(sections) + 1), 'title': m.group(2).strip(), 'level': len(m.group(1)), 'lines': []}
-            sections.append(cur)
-        elif cur is not None:
-            cur['lines'].append(line)
-        else:
-            cur = {'id': 'sec-%d' % (len(sections) + 1), 'title': '', 'level': 0, 'lines': [line]}
-            sections.append(cur)
+    if not has_md:
+        text = clean_extracted_text(text)
+        det = _detect_plain_sections(text)
+        if det is not None:
+            preamble, sections = det
+            detected = True
+            if preamble:
+                title = preamble[0][:200]
+                for ln in preamble[1:4]:
+                    if 2 <= len(ln) <= 120 and not re.search(r'@|\d{3,}', ln):
+                        subtitle = ln[:120]
+                        break
+    if not detected:
+        cur = None
+        for line in text.splitlines():
+            m = re.match(r'^(#{1,6})\s+(.*)$', line)
+            if m:
+                cur = {'id': 'sec-%d' % (len(sections) + 1), 'title': m.group(2).strip(), 'level': len(m.group(1)), 'lines': []}
+                sections.append(cur)
+            elif cur is not None:
+                cur['lines'].append(line)
+            else:
+                cur = {'id': 'sec-%d' % (len(sections) + 1), 'title': '', 'level': 0, 'lines': [line]}
+                sections.append(cur)
     for s in sections:
-        s['text'] = re.sub(r'\s+', ' ', ' '.join(s.pop('lines'))).strip()
+        if 'lines' in s:
+            s['text'] = re.sub(r'\s+', ' ', ' '.join(s.pop('lines'))).strip()
+    if has_md:
+        h1 = [s for s in sections if s.get('level') == 1]
+        if h1:
+            title = h1[0]['title']
     return {'name': name, 'text': text, 'flat': re.sub(r'\s+', ' ', text), 'sha256': sha_bytes(text.encode('utf8')),
-            'sections': sections}
+            'sections': sections, 'title': title, 'subtitle': subtitle,
+            'headings_detected': bool(has_md or detected)}
 
 
 def builtin_layouts(size, m=0.5):
@@ -774,6 +859,163 @@ def _pdf_extract_text(stream_txt, cmap):
     return ''.join(out)
 
 
+def redact_private(text):
+    t = str(text or '')
+    t = re.sub(r'[A-Za-z0-9_+-]+@[\w-]+\.[\w.-]+', '[email]', t)
+    t = re.sub(r'(?i)\b(?:github_pat_\w+|ghp_\w+|sk-[a-zA-Z0-9_-]{19,})\b', '[token]', t)
+    t = re.sub(r'(?i)\b(TOKEN|PASSWORD)\s*=\s*\S+', r'\1=[redacted]', t)
+    t = re.sub(r'(?i)(?<![a-z])[a-z]:\\[\w.]+\\', lambda m: '[path]' + chr(92), t)
+    return t
+
+
+def _png_encode(w, h, data, channels=3):
+    def chunk(tag, d):
+        return struct.pack('>I', len(d)) + tag + d + struct.pack('>I', zlib.crc32(tag + d) & 0xffffffff)
+    row = w * channels
+    raw = b''.join(b'\x00' + data[y * row:(y + 1) * row] for y in range(h))
+    ct = 2 if channels == 3 else 0
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, ct, 0, 0, 0)) +
+            chunk(b'IDAT', zlib.compress(raw, 6)) + chunk(b'IEND', b''))
+
+
+def _png_unfilter(data, w, h, ch):
+    stride = w * ch
+    out = bytearray()
+    prev = bytearray(stride)
+    pos = 0
+    for _ in range(h):
+        if pos + 1 + stride > len(data):
+            break
+        ft = data[pos]
+        pos += 1
+        row = bytearray(data[pos:pos + stride])
+        pos += stride
+        if ft == 1:
+            for i in range(ch, stride):
+                row[i] = (row[i] + row[i - ch]) & 255
+        elif ft == 2:
+            for i in range(stride):
+                row[i] = (row[i] + prev[i]) & 255
+        elif ft == 3:
+            for i in range(stride):
+                left = row[i - ch] if i >= ch else 0
+                row[i] = (row[i] + ((left + prev[i]) >> 1)) & 255
+        elif ft == 4:
+            for i in range(stride):
+                am = row[i - ch] if i >= ch else 0
+                bm = prev[i]
+                cm = prev[i - ch] if i >= ch else 0
+                pa = abs(bm - cm); pb = abs(am - cm); pc = abs(am + bm - 2 * cm)
+                pr = am if (pa <= pb and pa <= pc) else (bm if pb <= pc else cm)
+                row[i] = (row[i] + pr) & 255
+        out.extend(row)
+        prev = row
+    return bytes(out)
+
+
+def _pdf_images(data, max_images=12, min_w=120, min_h=80):
+    out = []
+    seen = set()
+    for m in re.finditer(rb'/Subtype\s*/Image', data):
+        pos = m.start()
+        stream_at = data.find(b'stream', pos, pos + 1600)
+        if stream_at < 0:
+            continue
+        ds = data.rfind(b'<<', max(0, pos - 1200), pos)
+        head = data[ds if ds >= 0 else max(0, pos - 1200):stream_at]
+        wm = re.search(rb'/Width\s+(\d+)', head)
+        hm = re.search(rb'/Height\s+(\d+)', head)
+        if not (wm and hm):
+            continue
+        W, H = int(wm.group(1)), int(hm.group(1))
+        if W < min_w or H < min_h:
+            continue
+        filt = re.search(rb'/Filter\s*(\[[^\]]*\]|/\w+)', head)
+        f = (filt.group(1) if filt else b'').decode('latin-1')
+        start = stream_at + 6
+        if data[start:start + 2] == b'\r\n':
+            start += 2
+        elif data[start:start + 1] in (b'\n', b'\r'):
+            start += 1
+        ln = re.search(rb'/Length\s+(\d+)(?!\s*\d+\s+R)', head)
+        if ln:
+            end = start + int(ln.group(1))
+            if end > len(data) or b'endstream' not in data[end:end + 32]:
+                e = data.find(b'endstream', start)
+                end = e if e > 0 else len(data)
+        else:
+            e = data.find(b'endstream', start)
+            end = e if e > 0 else len(data)
+        raw = data[start:end].rstrip(b'\r\n')
+        if not raw:
+            continue
+        img, ext = None, None
+        if 'DCTDecode' in f:
+            if raw[:2] == b'\xff\xd8':
+                img, ext = raw, 'jpeg'
+        elif 'FlateDecode' in f:
+            cs = re.search(rb'/ColorSpace\s*(/\w+|\[[^\]]*\])', head)
+            cs = cs.group(1) if cs else b''
+            ch = 3 if (b'RGB' in cs) else (1 if b'DeviceGray' in cs else 0)
+            bpc = re.search(rb'/BitsPerComponent\s+(\d+)', head)
+            bits = int(bpc.group(1)) if bpc else 8
+            if ch and bits == 8:
+                try:
+                    dec = zlib.decompress(raw)
+                except Exception:
+                    try:
+                        dec = zlib.decompressobj().decompress(raw)
+                    except Exception:
+                        dec = b''
+                if b'/DecodeParms' in head:
+                    if len(dec) >= H * (W * ch + 1):
+                        dec = _png_unfilter(dec, W, H, ch)
+                if len(dec) >= W * H * ch:
+                    img, ext = _png_encode(W, H, dec[:W * H * ch], ch), 'png'
+        if img is None:
+            continue
+        sha = sha_bytes(img)
+        if sha in seen:
+            continue
+        seen.add(sha)
+        out.append({'bytes': img, 'ext': ext, 'px_w': W, 'px_h': H, 'order': pos})
+        if len(out) >= max_images:
+            break
+    return out
+
+
+_FIG_CAP_RE = re.compile(r'(?i)^\s*(?:figure|fig\.?)\s*(\d{1,2})\s*[.:–—-]\s+(.{4,240})$')
+
+
+def _pdf_figures(text, images):
+    caps = []
+    lines = [ln.strip() for ln in (text or '').splitlines()]
+    for i, ln in enumerate(lines):
+        m = _FIG_CAP_RE.match(ln)
+        if not m:
+            continue
+        cap = m.group(2).strip()
+        for nxt in lines[i + 1:i + 3]:
+            if not nxt or _FIG_CAP_RE.match(nxt) or detect_heading(nxt) or cap.endswith('.') or len(cap) + len(nxt) > 240:
+                break
+            cap = cap + ' ' + nxt
+        caps.append({'num': int(m.group(1)), 'caption': cap})
+    figs = []
+    used = set()
+    if not images or not caps:
+        return figs
+    for k, img in enumerate(images):
+        if k >= len(caps):
+            break
+        c = caps[k]
+        if c['num'] in used:
+            continue
+        used.add(c['num'])
+        figs.append({'label': 'Fig. %d' % c['num'], 'caption': c['caption'], 'ext': img['ext'],
+                     'bytes': img['bytes'], 'px_w': img['px_w'], 'px_h': img['px_h']})
+    return figs
+
+
 def extract_pdf_text(data):
     if not data[:5].startswith(b'%PDF'):
         return {'format': 'pdf', 'method': 'none', 'text': '', 'chars': 0, 'streams': 0}
@@ -788,11 +1030,16 @@ def extract_pdf_text(data):
             continue
         if b'BT' in s and (b'Tj' in s or b'TJ' in s):
             chunks.append(_pdf_extract_text(s, cmap))
-    text = '\n'.join(chunks)
+    text = clean_extracted_text('\n'.join(chunks))
     text = re.sub(r'[ \t]+\n', '\n', text)
     text = re.sub(r'\n{2,}', '\n', text)
     text = re.sub(r'[ \t]{2,}', ' ', text).strip()
-    return {'format': 'pdf', 'method': 'stream_text_decode', 'text': text, 'chars': len(text), 'streams': len(streams)}
+    if len(text) > 400000:
+        text = text[:400000]
+    images = _pdf_images(data)
+    figs = _pdf_figures(text, images)
+    return {'format': 'pdf', 'method': 'stream_text_decode', 'text': text, 'chars': len(text),
+            'streams': len(streams), 'images_total': len(images), 'figures': figs}
 
 
 def extract_docx_text(data):

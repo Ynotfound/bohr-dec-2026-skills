@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+import zlib
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -381,7 +382,8 @@ class DemoPipelineTest(unittest.TestCase):
         names = sorted(p.name for p in run.iterdir())
         expected = ['deck.pptx', 'evidence_map.json', 'figure_report.json', 'layout_report.json',
                     'material.txt', 'media', 'naive_comparison.json', 'naive_deck.pptx', 'outline.json',
-                    'preview.html', 'preview.pdf', 'render_record.json', 'result.json', 'template_report.json']
+                    'preview.html', 'preview.pdf', 'render_record.json', 'result.json', 'source_coverage.json',
+                    'template_report.json']
         self.assertEqual(names, expected)
         rr = C.load_json(run / 'render_record.json')
         self.assertEqual(rr['mode'], 'preview_pdf')
@@ -466,6 +468,14 @@ class DemoPipelineTest(unittest.TestCase):
         v4 = K.verify(bad4)
         self.assertFalse(v4['all_pass'])
         self.assertIn('V13', [c['id'] for c in v4['checks'] if not c['pass']])
+        bad5 = work / 'bad5'
+        shutil.copytree(str(run), str(bad5))
+        cov = C.load_json(bad5 / 'source_coverage.json')
+        cov['summary']['covered'] = 99
+        C.save_json(bad5 / 'source_coverage.json', cov)
+        v5 = K.verify(bad5)
+        self.assertFalse(v5['all_pass'])
+        self.assertIn('V09', [c['id'] for c in v5['checks'] if not c['pass']])
 
 
 class ScenarioTest(unittest.TestCase):
@@ -498,13 +508,24 @@ class ScenarioTest(unittest.TestCase):
         self.assertEqual(res['verification']['passed'], 16)
         self.assertEqual(res['metrics']['slides'], 5)
         self.assertEqual(res['metrics']['inherited_placeholders'], 12)
-        self.assertEqual(res['metrics']['numbers'], {'total': 8, 'traced': 8, 'untraced': []})
+        self.assertEqual(res['metrics']['numbers'], {'total': 7, 'traced': 7, 'untraced': []})
         self.assertTrue((out / 'material.txt').is_file())
         kinds = [u['kind'] for u in res['uncertainty']]
-        self.assertEqual(kinds.count('slide_dropped_by_budget'), 2)
+        self.assertIn('source_uncovered', kinds)
         self.assertIn('render_non_office', kinds)
+        self.assertNotIn('slide_dropped_by_budget', kinds)
         lr = C.load_json(out / 'layout_report.json')
-        self.assertEqual(len(lr['dropped_slides']), 2)
+        self.assertEqual(lr['dropped_slides'], [])
+        cov = C.load_json(out / 'source_coverage.json')
+        self.assertEqual(cov['unit_kind'], 'paper_section')
+        self.assertGreaterEqual(cov['summary']['units_total'], 6)
+        self.assertEqual(cov['summary']['uncovered'], len(cov['summary']['uncovered_units']))
+        self.assertEqual(res['source_coverage']['summary'], cov['summary'])
+        self.assertEqual([u['id'] for u in cov['units'] if u['status'] == 'excluded'], ['sec-4'])
+        self.assertTrue(all(u['slides'] for u in cov['units'] if u['status'] == 'covered'))
+        evm = C.load_json(out / 'evidence_map.json')
+        self.assertTrue(all(loc.startswith('paper.md#sec-')
+                            for s in evm['slides'] for loc in [e['locator'] for e in s['evidence']]))
         self.assertEqual(res['render']['mode'], 'preview_pdf')
         self.assertEqual(res['render']['pdf'], 'preview.pdf')
         self.assertEqual(res['material']['format'], 'text')
@@ -530,6 +551,35 @@ class ScenarioTest(unittest.TestCase):
         tr = C.load_json(out / 'template_report.json')
         self.assertTrue(tr['inheritance']['byte_identical'])
         self.assertEqual(len(tr['layouts']), 6)
+
+    def test_autodiscovery_and_task_constraints(self):
+        base, _ = demo_run()
+        files = {'assets/template_master.pptx': (base / 'assets' / 'sample_template.pptx').read_bytes(),
+                 'assets/starting_deck.pptx': (base / 'run' / 'deck.pptx').read_bytes(),
+                 'assets/sample_paper.md': D.SAMPLE_PAPER,
+                 'task.md': 'Deliver exactly 4 slides. Audience: fictional lab seminar.\nFooter: Fictional autodiscovery footer\n'}
+        _, out, res = run_case('auto-001', {}, files)
+        self.assertEqual(res['status'], 'complete')
+        self.assertEqual(res['verification']['passed'], 16)
+        self.assertEqual(res['source']['kind'], 'pptx')
+        self.assertEqual(res['template']['kind'], 'pptx')
+        self.assertEqual(res['metrics']['slides'], 4)
+        self.assertEqual(res['auto_discovered'], {'template': 'template_master.pptx',
+                                                  'deck': 'starting_deck.pptx', 'paper': 'sample_paper.md'})
+        self.assertEqual(res['parsed_task_constraints']['slide_count'], 4)
+        self.assertEqual(res['parsed_task_constraints']['audience'], 'fictional lab seminar')
+        self.assertEqual(res['parsed_task_constraints']['footer_text'], 'Fictional autodiscovery footer')
+        self.assertGreaterEqual(res['material']['sections'], 2)
+        self.assertEqual(res['source_coverage']['unit_kind'], 'source_slide')
+        tr = C.load_json(out / 'template_report.json')
+        self.assertTrue(tr['inheritance']['byte_identical'])
+        self.assertEqual(len(tr['layouts']), 6)
+        with zipfile.ZipFile(str(out / 'deck.pptx')) as z:
+            self.assertIn('Fictional autodiscovery footer', z.read('ppt/slides/slide2.xml').decode('utf8'))
+        self.assertEqual(res['metrics']['footer_missing'], 0)
+        kinds = [u['kind'] for u in res['uncertainty']]
+        self.assertIn('source_uncovered', kinds)
+        self.assertEqual(kinds.count('slide_dropped_by_budget'), 3)
 
     def test_missing_figure_and_unverified_quote_partial(self):
         base, _ = demo_run()
@@ -592,6 +642,36 @@ def _lit_pdf(lines):
     return out.encode('latin-1')
 
 
+def _figure_pdf(lines, img=(160, 100)):
+
+    def esc(s):
+        return s.replace(chr(92), chr(92) * 2).replace('(', chr(92) + '(').replace(')', chr(92) + ')')
+
+    ops_lines = ['BT /F1 11 Tf 72 720 Td 14 TL ' + ' '.join('(%s) Tj T*' % esc(ln) for ln in lines) + ' ET',
+                 'q 160 0 0 100 72 380 cm /Im1 Do Q']
+    ops = chr(10).join(ops_lines)
+    W, H = img
+    raw = bytes(((x * 3 + y) % 256 for y in range(H) for x in range(W * 3)))
+    comp = zlib.compress(raw, 6)
+    objs = ['<< /Type /Catalog /Pages 2 0 R >>',
+            '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Im1 6 0 R >> >> >>',
+            '<< /Length %d >>' % len(ops) + chr(10) + 'stream' + chr(10) + ops + chr(10) + 'endstream',
+            '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+            '<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length %d >>' % (W, H, len(comp)) + chr(10) + 'stream' + chr(10) + comp.decode('latin-1') + chr(10) + 'endstream']
+    out = '%PDF-1.4' + chr(10)
+    offs = []
+    for i, o in enumerate(objs, 1):
+        offs.append(len(out))
+        out += '%d 0 obj' % i + chr(10) + o + chr(10) + 'endobj' + chr(10)
+    x = len(out)
+    out += 'xref' + chr(10) + '0 %d' % (len(objs) + 1) + chr(10) + '0000000000 65535 f ' + chr(10)
+    for o in offs:
+        out += '%010d 00000 n ' % o + chr(10)
+    out += 'trailer' + chr(10) + '<< /Size %d /Root 1 0 R >>' % (len(objs) + 1) + chr(10) + 'startxref' + chr(10) + '%d' % x + chr(10) + '%%EOF' + chr(10)
+    return out.encode('latin-1')
+
+
 def _min_docx(paragraphs):
     body = ''.join('<w:p><w:r><w:t>%s</w:t></w:r></w:p>' % p for p in paragraphs)
     doc = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -627,7 +707,89 @@ class MaterialExtractionTest(unittest.TestCase):
         self.assertTrue(ev['material']['locator_scheme'])
         locators = [e['locator'] for s in ev['slides'] for e in s['evidence']]
         self.assertTrue(locators)
-        self.assertTrue(all(loc.startswith('paper.md#sec-') for loc in locators))
+        self.assertTrue(all(loc.startswith('paper.pdf#sec-') for loc in locators))
+        self.assertIn('paper.pdf#<section-id>', ev['material']['locator_scheme'])
+
+
+    def test_pdf_headings_figures_and_captions(self):
+        pdf = _figure_pdf([
+            'A Fictional Figure Paper on Damp Heat Stability',
+            'Fictional Author Group, Example Institute',
+            'Abstract',
+            'We test a fictional layered absorber that keeps 91 percent of its initial efficiency after 500 hours.',
+            'The sample series shows stable hysteresis behavior across all measured devices.',
+            '1. Introduction',
+            'Moisture ingress remains a key degradation route in fictional perovskite solar cells.',
+            'Spacer engineering is a promising route to improve the moisture stability of these devices.',
+            'Results',
+            'The champion device reached 22.8 percent efficiency after damp heat aging.',
+            'Figure 1 shows the fictional efficiency curves under damp heat.',
+            'Figure 1: Fictional efficiency curves under damp heat for the treated and control devices.',
+            'Conclusion',
+            'The fictional spacer design combines high efficiency with stable damp heat operation.',
+            'Future work will test larger fictional modules.'])
+        case = {'paper': 'paper.pdf', 'constraints': {'slide_count': 6}, 'footer_text': 'Fictional figure paper'}
+        base, out, res = run_case('pdf-fig', case, {'paper.pdf': pdf})
+        self.assertEqual(res['status'], 'complete')
+        self.assertEqual(res['verification']['passed'], 16)
+        self.assertEqual(res['metrics']['slides'], 6)
+        self.assertEqual(res['metrics']['figures'], 1)
+        self.assertEqual(res['material']['format'], 'pdf')
+        self.assertFalse(res['material']['synthetic_sections'])
+        self.assertTrue(res['material']['headings_detected'])
+        self.assertEqual(res['material']['figures'], 1)
+        self.assertEqual(res['material']['images_total'], 1)
+        self.assertEqual(res['material']['title'], 'A Fictional Figure Paper on Damp Heat Stability')
+        ol = C.load_json(out / 'outline.json')
+        self.assertEqual(ol['slides'][0]['title'], 'A Fictional Figure Paper on Damp Heat Stability')
+        fig_slides = [s for s in ol['slides'] if s['role'] == 'figure']
+        self.assertEqual(len(fig_slides), 1)
+        self.assertEqual(fig_slides[0]['title'], 'Results')
+        self.assertEqual(fig_slides[0]['figures'][0]['label'], 'Fig. 1')
+        self.assertIn('Fictional efficiency curves', fig_slides[0]['figures'][0]['caption'])
+        fr = C.load_json(out / 'figure_report.json')
+        self.assertEqual(len(fr['figures']), 1)
+        self.assertEqual((fr['figures'][0]['px_w'], fr['figures'][0]['px_h']), (160, 100))
+        self.assertTrue((out / 'media' / fr['figures'][0]['out_name']).is_file())
+        self.assertEqual(fr['dangling_refs'], [])
+        evm = C.load_json(out / 'evidence_map.json')
+        locators = [e['locator'] for s in evm['slides'] for e in s['evidence']]
+        self.assertTrue(locators)
+        self.assertTrue(all(loc.startswith('paper.pdf#sec-') for loc in locators))
+        cov = C.load_json(out / 'source_coverage.json')
+        self.assertEqual(cov['unit_kind'], 'paper_section')
+        self.assertEqual(cov['summary']['units_total'], 4)
+        self.assertEqual(cov['summary']['uncovered_units'], ['sec-2'])
+        self.assertEqual(cov['summary']['covered'], 2)
+        self.assertEqual(res['source_coverage']['file'], 'source_coverage.json')
+        kinds = [u['kind'] for u in res['uncertainty']]
+        self.assertIn('source_uncovered', kinds)
+        self.assertIn('render_non_office', kinds)
+        cov_slide = [u for u in cov['units'] if u['id'] == 'sec-3'][0]
+        self.assertEqual(cov_slide['status'], 'partial')
+        self.assertEqual(cov_slide['slides'], [4])
+
+    def test_extracted_text_cleaning_and_heading_detection(self):
+        raw = ('A Fictional Paper Title\nAuthor One\nAbstract\nde\ufb01ned bene\ufb01ts\n'
+               'of a layered absorber are shown here.\n12\n1. Introduction\n'
+               'Moisture ingress is a key degrada-\ntion route in these fictional cells.\n'
+               'RESULTS AND DISCUSSION\nThe champion device reached 22.8 percent efficiency.\n')
+        cleaned = C.clean_extracted_text(raw)
+        self.assertIn('defined benefits', cleaned)
+        self.assertNotIn('\ufb01', cleaned)
+        self.assertNotIn(chr(10) + '12' + chr(10), cleaned)
+        self.assertEqual(C.detect_heading('Abstract'), ('Abstract', 2))
+        self.assertEqual(C.detect_heading('1. Introduction'), ('Introduction', 2))
+        self.assertEqual(C.detect_heading('2.1 Sample preparation'), ('Sample preparation', 3))
+        self.assertEqual(C.detect_heading('RESULTS AND DISCUSSION')[0], 'RESULTS AND DISCUSSION')
+        self.assertIsNone(C.detect_heading('The champion device reached 22.8 percent efficiency.'))
+        pp = C.parse_paper_text(raw, 'note.txt')
+        self.assertTrue(pp['headings_detected'])
+        self.assertEqual(pp['title'], 'A Fictional Paper Title')
+        self.assertEqual(pp['subtitle'], 'Author One')
+        self.assertEqual([x['title'] for x in pp['sections']], ['Abstract', 'Introduction', 'RESULTS AND DISCUSSION'])
+        self.assertIn('degradation route', pp['sections'][1]['text'])
+        self.assertNotIn('synthetic', pp)
 
     def test_docx_paper_material_extraction(self):
         docx = _min_docx(['Fictional polymer membrane report.',

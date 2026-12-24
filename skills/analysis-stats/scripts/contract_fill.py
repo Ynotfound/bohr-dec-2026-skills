@@ -22,7 +22,8 @@ SKIP_KEYS = META_KEYS | {"optional", "optional_fields", "recommended", "hints", 
                          "alias", "aliases", "mapping", "comment", "comments", "guidance",
                          "why", "how", "constraints", "label", "display_name", "priority",
                          "weight", "scope", "applies_to", "purpose",
-                         "file", "files", "filename", "filenames", "file_name", "path", "paths", "file_path"}
+                         "file", "files", "filename", "filenames", "file_name", "path", "paths", "file_path",
+                         "id"}
 
 ALIASES = {
     "case_id": "case_id", "id": "case_id", "status": "status", "run_status": "status",
@@ -196,11 +197,70 @@ def normalize(name):
 
 
 _LIST_MARK = re.compile(r"^\s*(?:[-–—•*]|\(?\d+[\.\)、])\s*")
-_FILELIKE = re.compile(r"\.(json|md|txt|csv|tsv|svg|py|sh|html|ya?ml|log|db|sqlite3?)\b", re.I)
+_EXT_ALT = r"json|jsonl|md|txt|csv|tsv|svg|png|jpe?g|pdf|docx?|pptx?|xlsx?|zip|ya?ml|log|db|sqlite3?|parquet|tex|bib|html?|py|sh"
+_FILELIKE = re.compile(r"\.(?:" + _EXT_ALT + r")\b", re.I)
+_FILE_KEY_RE = re.compile(r"\.(?:" + _EXT_ALT + r")$", re.I)
 _STOPWORDS = {"all", "and", "are", "is", "the", "per", "with", "for", "must", "should", "required",
               "include", "includes", "including", "following", "fields", "field", "output", "outputs",
               "return", "returns", "please", "以下", "包括", "包含", "必须", "需要", "返回", "输出",
-              "以及", "和", "与", "字段"}
+              "以及", "和", "与", "字段", "说明", "备注", "注意", "提示", "要求", "格式", "示例", "例如",
+              "必须包含", "需要包含", "应包含", "应当包含", "应该包含", "至少包含", "必须返回", "需要返回",
+              "必须输出", "需要输出", "请返回", "请输出", "请提供", "输出字段", "返回字段", "包含字段",
+              "以下字段", "如下字段", "字段列表", "字段名", "字段名称"}
+_CN_INSTR_PREFIX = ("必须", "需要", "请", "至少", "以下", "如下", "不要", "不要求", "无需", "不必", "应当", "应该", "应包")
+_CN_LABEL_END = ("包含", "包括", "返回", "输出", "字段", "内容", "要求", "列表", "如下", "所示", "说明", "名称")
+_NOTE_RE = re.compile(r"\s*[（(][^（）()]*[）)]\s*")
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_CJK_IDENT_RE = re.compile(r"[\u4e00-\u9fff]{2,12}")
+
+
+def _is_ident(tok):
+    t = str(tok).strip()
+    return bool(_IDENT_RE.fullmatch(t) or _CJK_IDENT_RE.fullmatch(t))
+
+
+def _is_label(tok):
+    """True when one side of an inline "label: value" looks like an instruction label, not a field."""
+    t = str(tok).strip().lower()
+    if not t or t in META_KEYS or t in _STOPWORDS:
+        return True
+    if t.startswith(_CN_INSTR_PREFIX) or t.endswith(_CN_LABEL_END):
+        return True
+    if "包含" in t or "必须" in t or "需要" in t:
+        return True
+    words = [w for w in re.split(r"\s+", t) if w]
+    return bool(words) and all(w in _STOPWORDS for w in words)
+
+
+def _strip_note(tok):
+    """Drop parenthetical explanations such as "case_id（案例ID）" or "charts (list of file names)"."""
+    t = str(tok).strip()
+    q = re.sub(r"\s+", " ", _NOTE_RE.sub(" ", t)).strip()
+    if q and q != t and (_is_ident(q) or _is_field_token(q)):
+        return q
+    return t
+
+
+def _clean_field_piece(piece):
+    """Clean one delimiter-split piece: list marks, quotes, notes, trailing colons, inline explanations."""
+    p = _LIST_MARK.sub("", str(piece)).strip().strip("`'\"* ").strip()
+    p = _strip_note(p).strip().strip("`'\"* ").rstrip(":：").strip()
+    for sep in ("：", ":"):
+        if sep in p:
+            left, right = [_strip_note(x.strip()).strip() for x in p.split(sep, 1)]
+            if not right:
+                p = left
+            elif not left:
+                p = right
+            elif _is_label(left) and not _is_label(right) and _is_ident(right):
+                p = right
+            elif _is_ident(left):
+                p = left
+            else:
+                p = right
+            p = _strip_note(p).strip().strip("`'\"* ").rstrip(":：").strip()
+            break
+    return p
 
 
 def _split_field_text(text):
@@ -208,11 +268,12 @@ def _split_field_text(text):
     if re.search(r"[,;\n\r\t，；、。]", text):
         parts = []
         for p in re.split(r"[,;\n\r\t，；、。]+", text):
-            p = _LIST_MARK.sub("", p).strip().strip("`'\"* ").rstrip(":：").strip()
+            p = _clean_field_piece(p)
             if p and p.lower() not in META_KEYS:
                 parts.append(p)
         return parts
-    return [text.strip()] if text.strip() else []
+    p = _clean_field_piece(text)
+    return [p] if p else []
 
 
 def _is_field_token(tok):
@@ -227,12 +288,16 @@ def _keep_field(tok):
         return None
     if _FILELIKE.search(t) or "/" in t or "\\" in t:
         return None
+    if ":" in t or "：" in t:
+        return None
     if re.search(r"[。；;!?！？]", t):
         return None
     if not re.search(r"[0-9A-Za-z\u4e00-\u9fff]", t):
         return None
     words = [w for w in re.split(r"\s+", t.lower()) if w]
-    if len(words) > 5 or (len(words) > 1 and any(w in _STOPWORDS for w in words)):
+    if len(words) > 5 or any(w in _STOPWORDS for w in words):
+        return None
+    if t.startswith(_CN_INSTR_PREFIX) and len(t) > 4:
         return None
     return t
 
@@ -250,14 +315,25 @@ def _walk_fields(node, out, depth=0):
                 ik = {normalize(k) for k in item}
                 strong = ik & (CONTAINER_KEYS - {"required", "properties", "items"})
                 fileish = ik & {"file", "filename", "file_name", "path", "file_path"}
-                file_keyed = any(re.search(r"\.(json|md|txt|csv|svg|py)$", str(k), re.I) or "/" in str(k) for k in item)
+                file_keyed = any(_FILE_KEY_RE.search(str(k)) or "/" in str(k) or "\\" in str(k) for k in item)
+                name_val = None
+                for k in ("name", "field", "key"):
+                    if isinstance(item.get(k), str) and item[k].strip():
+                        name_val = item[k].strip()
+                        break
+                named_file = bool(name_val) and bool(_FILELIKE.search(name_val) or "/" in name_val or "\\" in name_val)
+                if name_val and not named_file and "id" not in ik:
+                    out.append(name_val)
+                    if not (strong or fileish or file_keyed):
+                        continue
                 if strong or fileish or file_keyed:
                     _walk_fields(item, out, depth + 1)
                     continue
-                for k in ("name", "field", "key", "id"):
-                    if isinstance(item.get(k), str):
-                        out.append(item[k].strip())
-                        break
+                if name_val and not named_file:
+                    out.append(name_val)
+                    continue
+                if isinstance(item.get("id"), str) and item["id"].strip():
+                    out.append(item["id"].strip())
                 else:
                     _walk_fields(item, out, depth + 1)
     elif isinstance(node, dict):
@@ -265,7 +341,7 @@ def _walk_fields(node, out, depth=0):
             nk = normalize(k)
             if nk in CONTAINER_KEYS:
                 _walk_fields(v, out, depth + 1)
-            elif re.search(r"\.(json|md|txt|csv|svg|py)$", str(k), re.I) or "/" in str(k):
+            elif _FILE_KEY_RE.search(str(k)) or "/" in str(k) or "\\" in str(k):
                 # {"result.json": {"required_fields": [...]}} style file-keyed containers
                 if isinstance(v, (dict, list)):
                     _walk_fields(v, out, depth + 1)

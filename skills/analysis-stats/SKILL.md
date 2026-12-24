@@ -30,7 +30,7 @@ description: "对科研数据完成可复核的统计分析与结果解读：先
 | `scripts/dataclean.py` | 加载 CSV/TSV/TXT/DATA/JSON/SQLite，类型与单位推断（数值编码分类列归一为标签字符串），表头单位标签归一（`kg in a m^3 mixture`→`kg/m^3`、`MPa, megapascals`→`MPa`），缺失/重复/离群/哨兵极端门控/常量/SQLite 字段台账，数值列 `_stable_float` 稳定舍入 |
 | `scripts/statlib.py` | 纯标准库统计库：分布函数、描述统计、Shapiro-Wilk/D'Agostino、Levene、t/Welch/ANOVA/Welch ANOVA/Kruskal-Wallis/Mann-Whitney/Wilcoxon、Pearson/Spearman/Kendall、OLS、卡方/Fisher、二项检验、Wilson/Clopper-Pearson、Cohen d/Hedges g/dz、Bootstrap、Holm/BH；Kendall tau-b 为 Fenwick 树 O(n log n)，非中心 t CDF/分位用向下递推 + 区间二分（用于主效应量与事后 Hedges g 的 95% CI） |
 | `scripts/charts.py` | 自包含 SVG 图表（箱线图、均值±CI 柱状图、直方图、Q-Q 图、散点+OLS、回归残差 vs 拟合值散点、缺失比例图）与选图规则 |
-| `scripts/contract_fill.py` | 把 `case.json` 的 `output_contract` 字段名按别名表 + 关键词规则映射到规范小节（支持嵌套契约、`deliverables` 容器、中英文标点分隔的字符串清单、按 `result.json` 等文件名分组的容器，过滤文件名/路径词元；v4 别名覆盖 `method_selection`、处理策略、`deliverables→artifacts` 与中文统计术语），顶层复制并列出未映射字段 |
+| `scripts/contract_fill.py` | 把 `case.json` 的 `output_contract` 字段名按别名表 + 关键词规则映射到规范小节（支持嵌套契约、`deliverables` 容器、中英文标点分隔的字符串清单并清理 `前缀：字段`/`字段: 说明`/括号注释、对象列表保留父字段名、按 `result.json` 等文件名分组的容器，过滤文件名/路径词元；v4 别名覆盖 `method_selection`、处理策略、`deliverables→artifacts` 与中文统计术语；v5 仅强化契约文本解析容错，别名与输出小节不变），顶层复制并列出未映射字段 |
 | `scripts/verify_result.py` | 复核：结构/台账恒等式/分析自洽/`artifacts` 校验和/`self_check` 一致性/顶层 `method_selection` 与各分析一致/Bootstrap 与非中心 t 区间顺序及覆盖、`--crosscheck` 由清洗表重算、`--rerun` 重跑逐字节比对 |
 | `scripts/baseline_naive.py` | 仅演示对照用的朴素做法，不参与正式结果 |
 | `scripts/contrast.py` | 同数据对照：在同一份输入上并排给出朴素捷径模拟与本管线的 12 项差异（样本量/缺失/异常值/单位与库字段/前提/方法/效应量/区间/多重比较/图表/解读/可核验性）及逐分析 naive vs skill p 值，写出 `baseline_contrast.json` |
@@ -62,7 +62,7 @@ python3 -B "$S/scripts/verify_result.py" --result /app/output/result.json --case
 
 - `--crosscheck` 从 `cleaned_data` 重建数据并复算描述统计、检验、效应量、区间与回归；`--rerun` 重新执行管线并逐字节比对 `result.json` 与图表；退出码 0 且打印 `[verify] PASS` 才算通过。也可加 `--json` 查看明细。
 - 交付前对照契约逐项确认：`case_id` 原样保留；`output_contract.fields_required` 中每个字段在顶层存在且非占位；`status` 为 `ok` 或 `partial`（`partial` 时原因在 `anomalies.failed_queries_or_steps` 或 `output_contract.unmapped`）；`manual_review` 与 `limitations` 原样保留，不删除、不隐瞒。
-- 复核明细：`accounting` 满足 `n_rows_analyzed = n_rows_input − n_exact_duplicates_removed`；每条推断有 `method_selection.reason_zh`、`assumptions`、`primary`、`effect_size`、`ci`，顶层 `method_selection.by_analysis` 的主方法与各分析一致；多组效应量 `effect_size.ci_95` 有序且覆盖点估计，事后 `hedges_g_ci_95` 有序且覆盖 `hedges_g`；`charts` 中每个文件存在于 `result.json` 同目录的 `charts/` 下且为 `<svg` 开头；`code.scripts` 的 sha256 与实际脚本一致；`self_check.all_passed` 为 true，`artifacts.charts` 的 bytes/sha256 与磁盘文件一致。
+- 复核明细：`accounting` 满足 `n_rows_analyzed = n_rows_input − n_exact_duplicates_removed`；每条推断有 `method_selection.reason_zh`、`assumptions`、`primary`、`effect_size`、`ci`，顶层 `method_selection.by_analysis` 的主方法与各分析一致；多组效应量 `effect_size.ci_95` 有序且 `ci_for` 指向主效应（自造样例上实测覆盖点估计），事后 `hedges_g_ci_95` 有序且覆盖 `hedges_g`；`charts` 中每个文件存在于 `result.json` 同目录的 `charts/` 下且为 `<svg` 开头；`code.scripts` 的 sha256 与实际脚本一致；`self_check.all_passed` 为 true，`artifacts.charts` 的 bytes/sha256 与磁盘文件一致。
 - 建议在最终消息中给出一句话结论（最突出的差异/关联、效应量、区间、是否显著）、数据质量告警与人工复核项。若 `status="partial"`，明确说明缺什么。
 
 ## 6. 异常处置与边界

@@ -92,7 +92,7 @@
 
 ## 11. 自测与核验
 
-- `scripts/verify_result.py --crosscheck` 会从 `cleaned_data` 重建组数据并复算 t/Welch/Mann-Whitney/ANOVA/Kruskal、相关、OLS、配对/Wilcoxon、列联表/Fisher、比例/Wilson 与描述统计，与 result.json 比对；`--rerun` 重跑整条管线逐字节比对结果与图表，验证确定性；v4 另校验顶层 `method_selection`（by_analysis 覆盖全部分析 id、主方法与 `primary.method`/`model.method` 一致、各分析 `reason_zh` 非空）、多组 `effect_size.ci_95` 顺序与对点估计的覆盖、事后 `hedges_g_ci_95` 顺序与对 `hedges_g` 的覆盖。
+- `scripts/verify_result.py --crosscheck` 会从 `cleaned_data` 重建组数据并复算 t/Welch/Mann-Whitney/ANOVA/Kruskal、相关、OLS、配对/Wilcoxon、列联表/Fisher、比例/Wilson 与描述统计，与 result.json 比对；`--rerun` 重跑整条管线逐字节比对结果与图表，验证确定性；v4 另校验顶层 `method_selection`（by_analysis 覆盖全部分析 id、主方法与 `primary.method`/`model.method` 一致、各分析 `reason_zh` 非空）、多组 `effect_size.ci_95` 顺序与 `ci_for` 指向、事后 `hedges_g_ci_95` 顺序与对 `hedges_g` 的覆盖。
 - `scripts/baseline_naive.py` 仅用于演示对照（把缺失当 0、直接两两 Student t、不检查假设、不换算单位等朴素做法），不参与正式结果生成。`scripts/contrast.py` 是面向评审的同数据对照脚本：输出独立的 `baseline_contrast.json`（12 个维度 + 逐分析 naive vs skill p 值），naive 端是脚本模拟的捷径做法，不是官方基线 Agent 的原始输出，也不参与 `result.json`。
 
 ## 12. 实现性能与确定性（v4）

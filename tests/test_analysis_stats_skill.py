@@ -1404,5 +1404,56 @@ class TestV4(unittest.TestCase):
             self.assertEqual(rc["n_failed"], 0)
 
 
+class TestV5(unittest.TestCase):
+    def test_v5_contract_free_text_cleanup(self):
+        self.assertEqual(CF.extract_contract_fields(
+            {"output_contract": "必须包含：case_id、status、cleaning_log、数据字典、图表选择"}),
+            ["case_id", "status", "cleaning_log", "数据字典", "图表选择"])
+        self.assertEqual(CF.extract_contract_fields(
+            {"output_contract": "case_id: unique identifier; status: ok/partial; cleaned_data: list"}),
+            ["case_id", "status", "cleaned_data"])
+        self.assertEqual(CF.extract_contract_fields(
+            {"output_contract": "case_id（案例ID）、cleaning_log（清洗记录）、charts（图表）"}),
+            ["case_id", "cleaning_log", "charts"])
+        self.assertEqual(CF.extract_contract_fields(
+            {"output_contract": "Output JSON with fields: case_id, status, cleaning_log"}),
+            ["case_id", "status", "cleaning_log"])
+        self.assertEqual(CF.extract_contract_fields(
+            {"output_contract": "必须包含以下字段：case_id、status、图表选择"}),
+            ["case_id", "status", "图表选择"])
+        self.assertEqual(CF.extract_contract_fields(
+            {"output_contract": "note: do not zero-fill missing values"}), [])
+        self.assertEqual(CF.extract_contract_fields(
+            {"output_contract": "case_id、cleaning_log、charts"}), ["case_id", "cleaning_log", "charts"])
+        result = {"case_id": "v5", "status": "ok", "cleaning": {"rows": 10}, "charts": ["01.svg"],
+                  "dictionary": {"x": "numeric"}}
+        out = CF.apply_contract(result, {"output_contract": "case_id: id; cleaning_log: ledger; "
+                                                         "charts: list; data_dictionary: columns"})
+        oc = out["output_contract"]
+        self.assertEqual(oc["fields_required"], ["case_id", "cleaning_log", "charts", "data_dictionary"])
+        self.assertEqual(oc["unmapped"], [])
+        self.assertEqual(out["cleaning_log"], {"rows": 10})
+        self.assertEqual(out["data_dictionary"], {"x": "numeric"})
+        self.assertEqual(out["status"], "ok")
+
+    def test_v5_contract_list_items_and_file_tokens(self):
+        grouped = {"output_contract": {"required": [
+            {"name": "cleaning", "fields": ["missing", "duplicates"]},
+            {"name": "analysis", "fields": ["tests"]}]}}
+        self.assertEqual(CF.extract_contract_fields(grouped),
+                         ["cleaning", "missing", "duplicates", "analysis", "tests"])
+        files = {"output_contract": ["report.pdf", "chart.png", "log.jsonl", "notes.docx", "cleaning_log"]}
+        self.assertEqual(CF.extract_contract_fields(files), ["cleaning_log"])
+        mixed = {"output_contract": [
+            {"name": "result.json", "required_fields": ["cleaning_log", "charts"]},
+            {"id": "A1", "name": "Group comparison", "required_fields": ["charts"]}]}
+        self.assertEqual(CF.extract_contract_fields(mixed), ["cleaning_log", "charts"])
+        single = {"output_contract": {"required_fields": ["cleaning_log", "charts"],
+                                      "deliverables": [{"name": "output.json", "fields": ["charts"]}]}}
+        self.assertEqual(CF.extract_contract_fields(single), ["cleaning_log", "charts"])
+        size = {"output_contract": ["effect size (Hedges g)", "confidence_intervals"]}
+        self.assertEqual(CF.extract_contract_fields(size), ["effect size", "confidence_intervals"])
+
+
 if __name__ == "__main__":
     unittest.main()

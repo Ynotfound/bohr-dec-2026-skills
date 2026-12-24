@@ -166,6 +166,27 @@ def _doc_from_obj(obj, default_id):
             paras_raw = v
             break
     if paras_raw is None:
+        pages = obj.get('pages')
+        if isinstance(pages, (list, dict)) and pages:
+            built = []
+            if isinstance(pages, dict):
+                pages = [dict(v, page=k) if isinstance(v, dict) else {'page': k, 'text': v} for k, v in pages.items()]
+            for i, pg in enumerate(pages, 1):
+                if isinstance(pg, str) and pg.strip():
+                    built.append({'paragraph_id': f'page-{i}', 'text': pg, 'page': i})
+                elif isinstance(pg, dict):
+                    pno = None
+                    for pk in PAGE_KEYS:
+                        if pk in pg:
+                            pno = _page_val(pg[pk])
+                            break
+                    t = _para_text(pg)
+                    if t:
+                        built.append({'paragraph_id': _pick(pg, PARA_ID_KEYS) or f'page-{pno or i}', 'text': t,
+                                      'page': pno or i})
+            if built:
+                paras_raw = built
+    if paras_raw is None:
         t = _para_text(obj)
         if t:
             paras_raw = [{'paragraph_id': _pick(obj, PARA_ID_KEYS), 'text': t}]
@@ -214,7 +235,8 @@ def docs_from_data(data, default_id):
             return [_doc_from_obj({'paragraphs': data}, default_id)]
         return []
     if isinstance(data, dict):
-        if any(k in data for k in PARA_LIST_KEYS) or any(k in data for k in TEXT_KEYS):
+        if (any(k in data for k in PARA_LIST_KEYS) or any(k in data for k in TEXT_KEYS)
+                or (isinstance(data.get('pages'), (list, dict)) and data.get('pages'))):
             return [_doc_from_obj(data, default_id)]
         if data and all(isinstance(v, str) for v in data.values()) and not any(
                 k in data for k in LIST_KEYS + CONTRACT_KEYS + CASE_KEYS):
@@ -242,39 +264,67 @@ def docs_from_data(data, default_id):
     return []
 
 
+CONTRACT_HARD_META = {'format', 'schema_version', 'version', 'encoding', 'language', 'required', 'optional',
+                      'example', 'examples', 'sample', 'title'}
+CONTRACT_STOPWORDS = {'json', 'utf-8', 'utf8', 'result.json', 'task.md', 'case.json', 'comparison-workorder.json',
+                      'output_contract', 'outputcontract', 'outputs', 'output', 'schema', 'markdown', 'string',
+                      'list', 'dict', 'object', 'array', 'text', 'file'}
+JSON_TYPE_WORDS = {'object', 'array', 'string', 'number', 'integer', 'boolean', 'json', 'dict', 'list', 'str',
+                   'map', 'table', 'float', 'int', 'bool', 'null'}
+
+
+def _contract_meta_value(key, val):
+    k = str(key).lower()
+    if k in CONTRACT_HARD_META:
+        return True
+    if k == 'type' and isinstance(val, str) and val.strip().lower() in JSON_TYPE_WORDS:
+        return True
+    if k in ('description', 'notes', 'note', 'remark', 'remarks', 'comment', 'comments', 'label'):
+        if isinstance(val, str):
+            s = val.strip()
+            if len(s) > 48 or '\n' in s or '。' in s or s.lower() in JSON_TYPE_WORDS:
+                return True
+        elif isinstance(val, (dict, list)) and k in ('description', 'notes', 'note'):
+            return True
+    return False
+
+
 def parse_contract_field_names(oc):
     """Extract requested contract field names from dict/list/string output_contract variants."""
     fields = []
 
-    def add(x):
-        x = str(x).strip()
-        if 1 <= len(x) <= 80 and x not in fields:
-            fields.append(x)
+    def add(x, filtered=False):
+        x = str(x).strip().strip('`*"\'')
+        if not (1 <= len(x) <= 80) or x in fields:
+            return
+        if filtered and x.lower() in CONTRACT_STOPWORDS:
+            return
+        fields.append(x)
 
     if isinstance(oc, dict):
         if isinstance(oc.get('output_contract'), (dict, list)) and all(
-                str(k).lower() in META_CONTRACT_KEYS or str(k).lower() in ('output_contract', 'case_id', 'task', 'title')
-                for k in oc):
+                _contract_meta_value(k, v) or str(k).lower() in ('output_contract', 'case_id', 'task')
+                for k, v in oc.items()):
             return parse_contract_field_names(oc['output_contract'])
         listish = [k for k in LISTISH_CONTRACT_KEYS if k in oc and isinstance(oc[k], (list, dict))]
-        if listish and all(str(k).lower() in META_CONTRACT_KEYS or k in LISTISH_CONTRACT_KEYS for k in oc):
+        if listish and all(_contract_meta_value(k, v) or k in LISTISH_CONTRACT_KEYS for k, v in oc.items()):
             for k in listish:
                 for f in parse_contract_field_names(oc[k]):
                     add(f)
             return fields
         if isinstance(oc.get('required'), (list, dict)) and all(
-                str(k).lower() in META_CONTRACT_KEYS or k == 'required' for k in oc):
+                _contract_meta_value(k, v) or k == 'required' for k, v in oc.items()):
             for f in parse_contract_field_names(oc['required']):
                 add(f)
             return fields
-        for k in oc.keys():
-            if str(k).lower() in ('format', 'type', 'description', 'notes', 'schema_version', 'version'):
+        for k, v in oc.items():
+            if _contract_meta_value(k, v):
                 continue
             add(k)
     elif isinstance(oc, list):
         for item in oc:
             if isinstance(item, str):
-                add(item)
+                add(item, filtered=True)
             elif isinstance(item, dict):
                 nm = item.get('name') or item.get('field') or item.get('key') or item.get('id')
                 if nm:
@@ -287,15 +337,20 @@ def parse_contract_field_names(oc):
             except Exception:
                 pass
         for tok in re.findall(r'[A-Za-z_][A-Za-z0-9_]{1,48}', oc):
-            if tok.lower() not in META_CONTRACT_KEYS:
-                add(tok)
+            add(tok, filtered=True)
     return fields
 
 
-CASE_ID_RX = re.compile(r'(?i)case[_\s-]?id\s*[:=：]\s*["\'`]?([A-Za-z0-9][\w.-]{1,60})')
-CASE_ID_ZH_RX = re.compile(r'案例(?:编号|ID|标识)\s*[:：]\s*["\'`]?([A-Za-z0-9][\w.-]{1,60})')
-OUTPUT_HEADING_RX = re.compile(r'(?i)^\s{0,3}#{1,6}\s*.*(?:输出契约|输出要求|输出字段|output\s+contract|required\s+output|deliverable|交付格式|返回\s*JSON)')
+CASE_ID_RX = re.compile(r'(?i)case[_\s-]?id["\'`]?\s*[:=：]\s*["\'`]?([A-Za-z0-9][\w.-]{1,60})')
+CASE_ID_ZH_RX = re.compile(r'(?:案例|任务)(?:编号|ID|标识|名称)\s*[:：]\s*["\'`]?([A-Za-z0-9][\w.-]{1,60})')
+OUTPUT_HEADING_RX = re.compile(r'(?i)^\s{0,3}#{1,6}\s*.*(?:输出契约|输出要求|输出字段|输出格式|输出说明|返回格式|返回字段|交付格式|交付要求|output\s+contract|required\s+output|output\s+fields|output\s+format|expected\s+output|deliverable|返回\s*JSON)')
 FIELD_BULLET_RX = re.compile(r'^\s*(?:[-*+]|\d+[.)])\s*[*`]{0,2}([A-Za-z_][A-Za-z0-9_.-]{1,48})[*`]{0,2}\s*(?:[:：\-–—]|$)')
+TABLE_ROW_RX = re.compile(r'^\s*\|(.+)\|\s*$')
+TABLE_SEP_RX = re.compile(r'^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$')
+CONTRACT_HEADER_WORDS = {'field', 'fields', 'name', 'names', 'key', 'keys', 'column', 'columns', 'section', 'sections',
+                         'output', 'outputs', 'item', 'items', 'type', 'types', 'format', 'description', 'notes', 'note',
+                         'example', 'examples', 'required', 'required_fields', 'json', 'markdown',
+                         '字段', '字段名', '字段名称', '名称', '键', '列', '说明', '类型', '必填', '是否必填', '输出', '输出字段'}
 
 
 def _balanced_block(text, start, open_ch, close_ch):
@@ -353,7 +408,7 @@ def extract_task_md_contract(text):
                     case_id = obj['case_id'].strip()
             if fields:
                 return {'fields': fields, 'case_id': case_id}
-        m2 = re.match(r'\s*[:：=]\s*', text[idx:])
+        m2 = re.match(r'["\'\`]?\s*[:：=]\s*', text[idx:])
         if m2:
             s = idx + m2.end()
             if s < len(text) and text[s] in '{[':
@@ -385,6 +440,24 @@ def extract_task_md_contract(text):
             if f not in fields:
                 fields.append(f)
 
+    pending_tbl = None
+
+    def _commit_tbl():
+        nonlocal pending_tbl
+        if pending_tbl is None:
+            return
+        cells, pending_tbl = pending_tbl, None
+        if not cells:
+            return
+        first = cells[0].strip().strip('`*"\' ')
+        if not re.match(r'^[A-Za-z_][A-Za-z0-9_.-]{1,48}$', first):
+            return
+        low = first.lower()
+        if low in CONTRACT_HEADER_WORDS or low in CONTRACT_STOPWORDS or _contract_meta_value(first, ''):
+            return
+        if first not in fields:
+            fields.append(first)
+
     for ln in lines:
         stripped = ln.strip()
         if in_fence:
@@ -399,13 +472,24 @@ def extract_task_md_contract(text):
                 fbuf.append(ln)
             continue
         if re.match(r'^\s{0,3}#{1,6}\s', ln):
+            _commit_tbl()
             in_sec = bool(OUTPUT_HEADING_RX.match(ln))
             continue
         if in_sec and stripped.startswith('```'):
+            _commit_tbl()
             in_fence = True
             fbuf = []
             continue
         if in_sec:
+            if TABLE_SEP_RX.match(ln):
+                pending_tbl = None
+                continue
+            tm = TABLE_ROW_RX.match(ln)
+            if tm:
+                _commit_tbl()
+                pending_tbl = [c.strip() for c in tm.group(1).split('|')]
+                continue
+            _commit_tbl()
             bm = FIELD_BULLET_RX.match(ln)
             if bm:
                 name = bm.group(1).strip('`*').strip()
@@ -427,6 +511,7 @@ def extract_task_md_contract(text):
                         _add_obj(json.loads(blk))
                     except Exception:  # noqa: BLE001
                         pass
+    _commit_tbl()
     return {'fields': fields, 'case_id': case_id}
 
 
@@ -461,6 +546,19 @@ def apply_task_md(wo, task_text, task_file):
     return wo
 
 
+def _line_blocks(lines):
+    """Group plain-text lines into paragraph blocks; flush only on wrapped sentence ends."""
+    blocks, cur = [], ''
+    for ln in lines:
+        cur = (cur + ' ' + ln).strip() if cur else ln
+        if len(cur) >= 40 and re.search(r'[.!?。！？:：;；]["\')\]]?\s*$', cur):
+            blocks.append(cur)
+            cur = ''
+    if cur:
+        blocks.append(cur)
+    return blocks or lines
+
+
 def _text_doc(path, raw_text, forced_id=None):
     stem = Path(path).stem
     pages = raw_text.split('\f')
@@ -482,6 +580,11 @@ def _text_doc(path, raw_text, forced_id=None):
                 blocks.append(t)
         if not blocks:
             blocks = [x.strip() for x in body if x.strip()]
+        raw_lines = [x.strip() for x in body if x.strip()]
+        if len(blocks) <= 1 and len(raw_lines) >= 3:
+            lens = sorted(len(x) for x in raw_lines)
+            if lens[len(lens) // 2] >= 30:
+                blocks = _line_blocks(raw_lines)
         for t in blocks:
             items.append({'text': t, 'page': pno if multi_page else None})
     paras = _paragraphs(items, forced_id or stem)
@@ -499,6 +602,18 @@ def _text_doc(path, raw_text, forced_id=None):
             'garbled': garbled}
 
 
+def _pdf_text_ok(txt):
+    if not txt:
+        return False
+    compact = re.sub(r'\s+', '', txt)
+    if len(compact) < 40:
+        return False
+    bad = txt.count('\ufffd') + sum(1 for ch in txt if ord(ch) < 32 and ch not in '\n\r\t\f')
+    if bad / max(1, len(txt)) > 0.1:
+        return False
+    return True
+
+
 def _pdf_text(path):
     """Best-effort offline PDF text extraction using tools that may exist in the runtime."""
     exe = os.environ.get('RS_PDFTOTEXT') or shutil.which('pdftotext')
@@ -507,7 +622,7 @@ def _pdf_text(path):
             cp = subprocess.run([exe, '-layout', str(path), '-'], capture_output=True, timeout=90)
             if cp.returncode == 0:
                 txt = cp.stdout.decode('utf8', 'replace')
-                if len(re.sub(r'\s+', '', txt)) >= 40:
+                if _pdf_text_ok(txt):
                     return txt, 'pdftotext'
         except Exception:
             pass
@@ -516,18 +631,76 @@ def _pdf_text(path):
             m = __import__(mod)
             reader = m.PdfReader(str(path))
             txt = '\f'.join((pg.extract_text() or '') for pg in reader.pages)
-            if len(re.sub(r'\s+', '', txt)) >= 40:
+            if _pdf_text_ok(txt):
                 return txt, mod
         except Exception:
             pass
     try:
+        import fitz  # PyMuPDF
+        with fitz.open(str(path)) as doc:
+            txt = '\f'.join((page.get_text() or '') for page in doc)
+        if _pdf_text_ok(txt):
+            return txt, 'pymupdf'
+    except Exception:
+        pass
+    try:
+        import pdfplumber
+        with pdfplumber.open(str(path)) as pdf:
+            txt = '\f'.join((page.extract_text() or '') for page in pdf.pages)
+        if _pdf_text_ok(txt):
+            return txt, 'pdfplumber'
+    except Exception:
+        pass
+    try:
         from pdfminer.high_level import extract_text as _pm_extract
         txt = _pm_extract(str(path)) or ''
-        if len(re.sub(r'\s+', '', txt)) >= 40:
+        if _pdf_text_ok(txt):
             return txt, 'pdfminer'
     except Exception:
         pass
     return None, None
+
+
+def _flatten_json_doc(data, doc_id):
+    """Fallback for unrecognised JSON shapes: flatten string leaves into paragraphs keyed by their path."""
+    texts = []
+
+    def walk(o, path):
+        if len(texts) >= 5000:
+            return
+        if isinstance(o, str):
+            s = o.strip()
+            if len(s) >= 12:
+                key = '.'.join(p for p in path if p) or 'root'
+                texts.append((key, s))
+        elif isinstance(o, dict):
+            for k, v in o.items():
+                kl = str(k).lower()
+                if kl in ('meta', 'metadata', 'note', 'notes', 'references', 'bibliography', 'doi', 'authors'):
+                    continue
+                walk(v, path + [str(k)])
+        elif isinstance(o, list):
+            for i, v in enumerate(o, 1):
+                walk(v, path + [str(i)])
+
+    walk(data, [])
+    paras, used = [], {}
+    for key, s in texts:
+        pid = re.sub(r'[^A-Za-z0-9_-]+', '-', key).strip('-')[:48] or f'p{len(paras) + 1:03d}'
+        if pid in used:
+            used[pid] += 1
+            pid = f'{pid}-{used[pid]}'
+        else:
+            used[pid] = 1
+        paras.append({'paragraph_id': pid, 'text': s})
+    title = _pick(data, TITLE_KEYS) if isinstance(data, dict) else ''
+    return {
+        'source_document_id': str(doc_id), 'title': str(title or ''), 'study_id': str(title or doc_id),
+        'version': '', 'meta': {}, 'paragraphs': paras, 'needs_text': False, 'garbled': False,
+        'notes': [{'code': 'json_flattened_fallback',
+                   'message': 'JSON document did not match a known document schema; string values were flattened '
+                              'into paragraphs keyed by their JSON path'}],
+    }
 
 
 def load_file(path, forced_id=None):
@@ -550,7 +723,10 @@ def load_file(path, forced_id=None):
                  'needs_text': True, 'garbled': False}]
     docs = []
     if suffix == '.json':
-        docs = docs_from_data(read_json(path), forced_id or stem)
+        data = read_json(path)
+        docs = docs_from_data(data, forced_id or stem)
+        if not docs and data:
+            docs = [_flatten_json_doc(data, forced_id or stem)]
     elif suffix == '.jsonl':
         items = []
         for n, line in enumerate(path.read_text('utf-8-sig').splitlines(), 1):
@@ -562,6 +738,8 @@ def load_file(path, forced_id=None):
             except Exception as exc:
                 raise ValueError(f'bad JSONL line {n} in {path.name}: {exc}')
         docs = docs_from_data(items, forced_id or stem)
+        if not docs and items:
+            docs = [_flatten_json_doc(items, forced_id or stem)]
     else:
         docs = [_text_doc(path, path.read_text('utf-8-sig', errors='replace'), forced_id)]
     for d in docs:
@@ -736,31 +914,52 @@ def load_corpus(workorder_path, wo, corpus_dir=None, extra_dir=None):
     def add_path(path, forced_id=None):
         path = Path(path)
         try:
-            for d in load_file(path, forced_id):
-                add(d, path.name)
+            loaded = load_file(path, forced_id)
         except Exception as exc:
             warnings.append(f'failed to load {path.name}: {exc}')
+            return
+        if not loaded:
+            warnings.append(f'no documents recognised in {path.name}')
+        for d in loaded:
+            add(d, path.name)
 
     def resolve(ref):
         p = Path(ref)
         if p.is_absolute() and p.exists():
             return p
-        cand = base / ref
-        if cand.exists():
-            return cand
-        name = Path(ref).name
+        for c in (base / ref, base / str(ref).lstrip('/')):
+            if c.is_file():
+                return c
+        name = Path(str(ref).replace('\\', '/')).name
+        exts = ('.json', '.jsonl', '.txt', '.md', '.markdown', '.tex', '.pdf')
         search_dirs = [base] + [base / x for x in wo['dirs']]
         if corpus_dir:
             search_dirs.append(Path(corpus_dir).resolve())
+        seen_d = set()
+        ref_has_suffix = bool(Path(name).suffix)
+        ref_stem = Path(name).stem.lower() if ref_has_suffix else name.lower()
+        names_lower = {name.lower()} | {name.lower() + e for e in exts}
         for d in search_dirs:
-            if not d.is_dir():
+            try:
+                rp = d.resolve()
+            except OSError:
                 continue
-            for cand_name in (name, name + '.json', name + '.txt'):
-                hit = d / cand_name
+            if rp in seen_d or not rp.is_dir():
+                continue
+            seen_d.add(rp)
+            for cand_name in (name,) + tuple(name + e for e in exts):
+                hit = rp / cand_name
                 if hit.is_file():
                     return hit
-            for f in sorted(d.rglob(name)):
-                if f.is_file():
+            try:
+                all_files = sorted(x for x in rp.rglob('*') if x.is_file())
+            except OSError:
+                all_files = []
+            for f in all_files:
+                fl = f.name.lower()
+                if fl == name.lower() or fl in names_lower:
+                    return f
+                if not ref_has_suffix and f.stem.lower() == ref_stem and f.suffix.lower() in exts:
                     return f
         return None
 
@@ -845,6 +1044,10 @@ def load_corpus(workorder_path, wo, corpus_dir=None, extra_dir=None):
     for d in scan:
         if d.is_dir():
             scan_dir(d)
+    if not docs and base.is_dir():
+        if str(base.resolve()).lower() not in {str(x.resolve()).lower() for x in scan}:
+            warnings.append('no documents loaded from declared references or directories; scanned the workorder folder')
+        scan_dir(base)
     if extra_dir:
         p = Path(extra_dir).resolve()
         if p.is_dir():

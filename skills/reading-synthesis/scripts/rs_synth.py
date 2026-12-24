@@ -1290,7 +1290,7 @@ def build_cross_document_summary(result):
             gaps.append({'kind': 'pooling_caveat', 'group_id': g.get('group_id'), 'documents': list(g.get('members') or []),
                          'detail': cav})
     for u in uncertainty:
-        if u.get('kind') in ('possibly_off_topic', 'empty_document', 'pdf_not_extracted'):
+        if u.get('kind') in ('possibly_off_topic', 'empty_document', 'pdf_not_extracted', 'sparse_extraction'):
             did = u.get('source_document_id')
             gaps.append({'kind': u.get('kind'), 'documents': [did] if did else [], 'detail': u.get('detail')})
             if u.get('kind') in ('pdf_not_extracted', 'empty_document'):
@@ -1694,6 +1694,24 @@ CONTRACT_ALIASES = {
     'divergences': 'divergences', 'divergence': 'divergences', 'divergence_report': 'divergences',
     'update_lineage': 'update_lineage', 'lineage': 'update_lineage',
     'multi_document_comparison': 'multi_document_comparison', 'annotations_rejected': 'annotations_rejected',
+    'analysis': 'synthesis', 'detailed_analysis': 'synthesis', 'analysis_summary': 'synthesis',
+    'results': 'synthesis', 'key_results': 'synthesis', 'result_summary': 'synthesis',
+    'integrated_analysis': 'synthesis', 'analysis_report': 'synthesis',
+    'conclusion_consistency': 'conclusion_alignment', 'consistency_check': 'conclusion_alignment',
+    'consistency_checks': 'conclusion_alignment', 'agreement_analysis': 'conclusion_alignment',
+    'recommendations': 'cross_document_summary', 'next_steps': 'cross_document_summary',
+    'open_questions': 'cross_document_summary', 'summary_report': 'cross_document_summary',
+    'notes': 'uncertainty', 'note': 'uncertainty', 'remarks': 'uncertainty', 'comments': 'uncertainty',
+    'caveats_and_notes': 'uncertainty', 'risks': 'uncertainty',
+    'description': 'task_summary', 'task_description': 'task_summary', 'question': 'task_summary',
+    'objective': 'task_summary', 'research_question': 'task_summary',
+    'methodology': 'comparability', 'methods_comparison': 'comparability', 'materials': 'comparability',
+    'material_comparison': 'comparability', 'pollutant': 'comparability', 'pollutants': 'comparability',
+    'targets': 'comparability', 'dyes': 'comparability', 'metrics_comparison': 'comparability',
+    'units_comparison': 'comparability', 'conditions_comparison': 'comparability', 'budget': 'comparability',
+    'budget_comparison': 'comparability', 'cost_comparison': 'comparability', 'costs': 'comparability',
+    'dimension_checks': 'comparability', 'comparability_matrix': 'comparability',
+    'quality': 'coverage', 'completeness_summary': 'coverage', 'coverage_gaps': 'unreported',
 }
 
 
@@ -1724,6 +1742,12 @@ _FUZZY_CONTRACT = (
     ('status_reason', 'status_reason'), ('status', 'status'),
     ('input', 'inputs'), ('document', 'inputs'), ('paper', 'inputs'), ('corpus', 'inputs'),
     ('case', 'case_id'),
+    ('analys', 'synthesis'), ('result', 'synthesis'),
+    ('note', 'uncertainty'), ('remark', 'uncertainty'), ('risk', 'uncertainty'),
+    ('method', 'comparability'), ('material', 'comparability'), ('pollutant', 'comparability'),
+    ('dye', 'comparability'), ('condition', 'comparability'), ('budget', 'comparability'), ('cost', 'comparability'),
+    ('recommend', 'cross_document_summary'), ('next_step', 'cross_document_summary'),
+    ('description', 'task_summary'),
 )
 
 
@@ -1813,13 +1837,21 @@ def run_pipeline(workorder_path, corpus_dir=None, annotations_path=None, extra_d
     groups, duplicates, not_pooled, clusters, active = build_groups(analyses, pmap, tol)
     active_ids = {a['doc_id'] for a in active}
     analyses_by_id = {a['doc_id']: a for a in analyses}
-    coreless = []
+    core_fields = ('task', 'material', 'target', 'value', 'direction')
+    coreless, sparse_core = [], []
     for an in analyses:
         if not an['doc'].get('paragraphs') or an['doc_id'] not in active_ids:
             continue
-        if not any(an['primary'].get(f) for f in ('task', 'material', 'target', 'value', 'direction')):
+        if any(an['primary'].get(f) for f in core_fields):
+            continue
+        other_fields = [f for f, cells in an['cells'].items()
+                        if cells and f not in core_fields and f != 'question']
+        if len(other_fields) <= 1:
             coreless.append(an['doc_id'])
+        else:
+            sparse_core.append(an['doc_id'])
     coreless_set = set(coreless)
+    sparse_core_set = set(sparse_core)
     coreless_issues = [f"document {d} shows none of task/material/target/value/direction; it may be off-topic or in an unsupported format" for d in coreless]
     version_checks = build_version_checks(duplicates, analyses_by_id, pmap)
     topics, conflicts = build_conclusion_alignment(active, pmap, version_checks)
@@ -1882,6 +1914,12 @@ def run_pipeline(workorder_path, corpus_dir=None, annotations_path=None, extra_d
                             'detail': 'none of task/material/target/value/direction could be extracted from this document; '
                                       'it may be off-topic or use an unsupported text format',
                             'suggested_action': 'confirm the document belongs to the comparison task; if it does, supply cleaner text or curated annotations'})
+    for did in sparse_core:
+        uncertainty.append({'kind': 'sparse_extraction', 'source_document_id': did,
+                            'detail': 'task/material/target/value/direction were not matched by surface rules for this '
+                                      'document although other fields were extracted; its empty core cells stay unreported',
+                            'suggested_action': 'read the document and supply curated annotations with verbatim quotes '
+                                                'for the missing core cells; do not copy values from other papers'})
     for cf in conflicts:
         if not cf.get('attributed'):
             uncertainty.append({'kind': 'unattributed_conflict', 'conflict_id': cf['conflict_id'], 'topic': cf.get('topic'),
@@ -1914,6 +1952,11 @@ def run_pipeline(workorder_path, corpus_dir=None, annotations_path=None, extra_d
                    'none of task, material, target, value or direction were extracted from this document',
                    {'source_document_id': d['source_document_id']},
                    'confirm the document is on-topic; if it is relevant, check text quality or supply curated annotations')
+        if d['source_document_id'] in sparse_core_set:
+            add_hr('medium', f"Document {d['source_document_id']} has sparse core comparison fields",
+                   'task, material, target, value and direction were not matched by rules even though other fields were extracted',
+                   {'source_document_id': d['source_document_id']},
+                   'read the text and add curated annotations for the missing core cells; keep unreported cells empty')
     if ann_rejected:
         for r in ann_rejected:
             add_hr('high', f"Rejected curated annotation at index {r['index']}", '; '.join(r['errors']),
@@ -2048,7 +2091,8 @@ def run_pipeline(workorder_path, corpus_dir=None, annotations_path=None, extra_d
                         'n_pooled_metrics': sum(len(g['pooled']) for g in groups),
                         'n_noncomparable_pairs': pair_counts.get('noncomparable', 0),
                         'n_duplicate_docs': len(duplicates), 'pair_status_counts': pair_counts,
-                        'documents_without_core_fields': coreless}},
+                        'documents_without_core_fields': coreless,
+                        'documents_with_sparse_core_fields': sparse_core}},
         'conclusion_alignment': {'topics': topics, 'version_checks': version_checks, 'conflicts': conflicts},
         'conflicts': conflicts,
         'synthesis': synthesis,

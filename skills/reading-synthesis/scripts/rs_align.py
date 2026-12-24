@@ -29,7 +29,8 @@ def _fstr(d):
 
 def _clean_unit(u):
     u = str(u or '').strip()
-    for a, b in (('−', '-'), ('–', '-'), ('⁻', '-'), ('¹', '1'), ('·', ' '), ('℃', '°c')):
+    for a, b in (('−', '-'), ('–', '-'), ('‐', '-'), ('⁻', '-'), ('¹', '1'), ('·', ' '), ('•', ' '), ('∙', ' '),
+                 ('⋅', ' '), ('℃', '°c')):
         u = u.replace(a, b)
     return u.lower().strip()
 
@@ -186,6 +187,21 @@ MATERIAL_ALIASES = {
     'p25': 'tio2', 'tio2 p25': 'tio2', 'titania': 'tio2', 'anatase': 'tio2', 'rutile': 'tio2',
     'carbon nitride': 'g-c3n4', 'magnetite': 'fe3o4', 'chitosan': 'chitosan', 'alginate': 'alginate',
     'mxene': 'mxene', 'zif-8': 'zif-8', 'mil-88': 'mil-88', 'mof': 'mof', 'cu': 'cu', 'fe': 'fe', 'ni': 'ni',
+    'reduced graphene oxide': 'rgo', 'titanium(iv) oxide': 'tio2',
+    'bismuth vanadate': 'bivo4', 'bismuth tungstate': 'bi2wo6', 'bismuth oxybromide': 'biobr',
+    'bismuth oxychloride': 'biocl', 'bismuth oxyiodide': 'bioi', 'bismuth oxide': 'bi2o3', 'bismuth sulfide': 'bi2s3',
+    'tungsten trioxide': 'wo3', 'tungsten disulfide': 'ws2', 'molybdenum disulfide': 'mos2',
+    'manganese dioxide': 'mno2', 'cerium oxide': 'ceo2', 'ceria': 'ceo2', 'nickel oxide': 'nio',
+    'cobalt oxide': 'co3o4', 'strontium titanate': 'srtio3', 'tin dioxide': 'sno2', 'tin oxide': 'sno2',
+    'zinc sulfide': 'zns', 'cadmium sulfide': 'cds', 'silver bromide': 'agbr', 'silver chloride': 'agcl',
+    'silver iodide': 'agi', 'silver carbonate': 'ag2co3', 'zinc indium sulfide': 'znin2s4',
+    'carbon dots': 'carbon_dots', 'metal-organic framework': 'mof', 'metal organic framework': 'mof',
+    'mofs': 'mof', 'nh2-mil-125': 'nh2-mil-125', 'mil-125': 'mil-125', 'mil-88a': 'mil-88', 'mil-53': 'mil-53',
+    'mil-100': 'mil-100', 'zif-67': 'zif-67', 'hkust-1': 'hkust-1', 'uio-66-nh2': 'uio-66',
+    'biobr': 'biobr', 'biocl': 'biocl', 'bioi': 'bioi', 'bi2o3': 'bi2o3', 'bi2s3': 'bi2s3', 'znin2s4': 'znin2s4',
+    'agbr': 'agbr', 'agcl': 'agcl', 'agi': 'agi', 'ag2co3': 'ag2co3', 'ceo2': 'ceo2', 'mno2': 'mno2',
+    'co3o4': 'co3o4', 'nio': 'nio', 'srtio3': 'srtio3', 'ws2': 'ws2', 'nb2o5': 'nb2o5', 'in2o3': 'in2o3',
+    'v2o5': 'v2o5', 'cus': 'cus', 'cdse': 'cdse',
 }
 
 

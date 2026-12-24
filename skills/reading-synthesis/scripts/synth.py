@@ -49,6 +49,43 @@ def _cell_md(c, limit=90):
     return _md(txt, limit)
 
 
+def _curation_hints(res):
+    """Tell the caller which documents still lack core cells and how to feed curated annotations back."""
+    rows = ((res.get('comparison_matrix') or {}).get('rows')) or []
+    core_cols = ('question', 'task', 'material', 'target', 'metric', 'value', 'unit', 'conditions')
+    need_core, need_other = [], []
+    for r in rows:
+        cells = r.get('cells') or {}
+        missing = [c for c, cell in cells.items() if (cell or {}).get('status') != 'reported']
+        if not missing:
+            continue
+        if any(c in core_cols for c in missing):
+            need_core.append({'source_document_id': r.get('source_document_id'), 'unreported_columns': missing})
+        else:
+            need_other.append(r.get('source_document_id'))
+    return {
+        'rule_layer_note': ('Rule extraction is the first pass. It can miss paraphrased, table-only or non-English '
+                            'values; every miss stays unreported (never imputed). Read the corpus documents yourself '
+                            'and add curated annotations to fill the important cells.'),
+        'documents_missing_core_cells': need_core,
+        'documents_with_only_optional_gaps': need_other,
+        'annotations_file_hint': '/app/work/annotations.json',
+        'rerun_command_hint': 'python -B -X utf8 /skills/weekly-skill/scripts/synth.py auto',
+        'annotation_schema': {
+            'container': 'JSON list, or {"cells": [...]} / {"annotations": [...]}',
+            'item_fields': ['source_document_id', 'paragraph_id', 'field', 'value', 'unit', 'quote'],
+            'rules': ['quote must be a verbatim substring of that paragraph (copy it exactly)',
+                      'field is a canonical field name from references/fields.md (question, task, material, target, '
+                      'metric, value, unit, conditions, dataset, method, baseline, direction, findings, limitations, '
+                      'budget, condition_ph, condition_temperature, condition_concentration, condition_dosage, '
+                      'condition_time, condition_energy)',
+                      'curated cells override rule cells; rejected items are listed in annotations_rejected with reasons'],
+            'example': {'source_document_id': 'doc-a', 'paragraph_id': 'p003', 'field': 'value', 'value': 92.5,
+                        'unit': '%', 'quote': 'achieved 92.5% degradation of methylene blue within 60 min'},
+        },
+    }
+
+
 def summarize_result(res):
     comp = res.get('comparability') or {}
     syn = res.get('synthesis') or {}
@@ -87,6 +124,9 @@ def summarize_result(res):
         'update_lineage': ({k: (res.get('update_lineage') or {}).get(k)
                             for k in ('summary', 'added_documents', 'removed_documents', 'changed_documents',
                                       'unchanged_documents')} if res.get('update_lineage') else None),
+        'annotations_applied': len(((res.get('inputs') or {}).get('annotations_applied') or [])),
+        'annotations_rejected': len(((res.get('inputs') or {}).get('annotations_rejected') or [])),
+        'curation': _curation_hints(res),
     }
 
 
@@ -395,6 +435,7 @@ def cmd_auto(args):
             if cand.is_file():
                 annotations = str(cand)
                 break
+    explicit_input = getattr(args, 'input', None) is not None
     explicit_wo = getattr(args, 'workorder', None)
     wo_path = Path(explicit_wo) if explicit_wo else None
     corpus = getattr(args, 'corpus', None)
@@ -403,7 +444,14 @@ def cmd_auto(args):
     error = None
     if wo_path is None:
         wo_path = _discover_workorder(indir)
+        if wo_path is None and not explicit_input:
+            for alt_in in (Path('/app/work'), Path('/app/work/input')):
+                if alt_in.is_dir() and _discover_workorder(alt_in) is not None:
+                    indir = alt_in
+                    wo_path = _discover_workorder(alt_in)
+                    break
         if wo_path is None:
+            _tname, task_text = _read_task_text(indir)
             wo_path = _derive_workorder(indir, outdir)
             if wo_path is None:
                 error = f'no workorder ({"/".join(WORKORDER_NAMES[:3])}) and no task/corpus files found in {indir}'

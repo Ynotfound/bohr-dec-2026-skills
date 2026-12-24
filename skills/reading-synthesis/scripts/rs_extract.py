@@ -168,9 +168,18 @@ def _extract_task(paras, doc):
     return [c] if c else []
 
 
-NAMED_MATERIALS = (r'(?:TiO2|TiO₂|ZnO|g-C3N4|g-C₃N₄|BiVO4|BiVO₄|Bi2WO6|Bi₂WO₆|WO3|WO₃|Fe2O3|Fe₂O₃|'
-                   r'Fe3O4|Fe₃O₄|CuO|Cu2O|SnO2|SnO₂|CdS|ZnS|MoS2|MoS₂|Ag3PO4|UiO-66|MIL-101|'
-                   r'activated carbon|biochar|graphene oxide|rGO|CNT|zeolite|hydrogel|membrane)')
+NAMED_MATERIALS = (r'(?:reduced graphene oxide|graphitic carbon nitride|carbon nitride|titanium dioxide|titanium\(IV\) oxide|'
+                   r'zinc oxide|bismuth vanadate|bismuth tungstate|bismuth oxybromide|bismuth oxychloride|bismuth oxide|'
+                   r'bismuth oxyiodide|bismuth sulfide|tungsten trioxide|tungsten disulfide|molybdenum disulfide|'
+                   r'manganese dioxide|cerium oxide|nickel oxide|cobalt oxide|strontium titanate|tin dioxide|tin oxide|'
+                   r'zinc sulfide|cadmium sulfide|silver phosphate|silver bromide|silver chloride|silver iodide|'
+                   r'silver carbonate|zinc indium sulfide|carbon nanotubes?|carbon dots|activated carbon|graphene oxide|'
+                   r'metal[- ]organic framework|UiO-66-NH2|NH2-MIL-125|MIL-88A|MIL-101|MIL-88|MIL-53|MIL-100|MIL-125|'
+                   r'ZIF-8|ZIF-67|HKUST-1|BiVO4|BiVO₄|Bi2WO6|Bi₂WO₆|BiOBr|BiOCl|BiOI|Bi2O3|Bi₂O₃|Bi2S3|ZnIn2S4|ZnIn₂S₄|'
+                   r'TiO2|TiO₂|ZnO|g-C3N4|g-C₃N₄|WO3|WO₃|Fe2O3|Fe₂O₃|Fe3O4|Fe₃O₄|CuO|Cu2O|SnO2|SnO₂|'
+                   r'CdS|ZnS|MoS2|MoS₂|WS2|Ag3PO4|AgBr|AgCl|AgI|Ag2CO3|CeO2|CeO₂|MnO2|MnO₂|Co3O4|Co₃O₄|NiO|'
+                   r'SrTiO3|SrTiO₃|Nb2O5|In2O3|V2O5|CuS|CdSe|UiO-66|MXene|rGO|CNT|biochar|zeolite|hydrogel|membrane|'
+                   r'chitosan|alginate)')
 GENERIC_MATERIAL_RX = re.compile(r'\b(photocatalyst|catalyst|adsorbent|composite|nanocomposite|nanoparticles?|nanorods?)\b', re.I)
 
 
@@ -472,8 +481,10 @@ def _extract_time(paras, doc):
     return cells
 
 
-MASS_RX = re.compile(r'(\d+(?:\.\d+)?)\s*(?P<unit>mg\s*/\s*L|mg\s*L\s*[-−⁻]\s*1|mg\s*·\s*L\s*[-−⁻]\s*1|'
-                     r'g\s*/\s*L|g\s*L\s*[-−⁻]\s*1|µg\s*/\s*mL|μg\s*/\s*mL|ppm|mM|µM|μM)', re.I)
+MASS_UNIT = (r'(?:mg\s*/\s*L|mg\s*[·•∙⋅]\s*L\s*[-−⁻–]\s*1|mg\s*L\s*[-−⁻–]\s*1|mg\s*L\s*[-−⁻–]\s*¹|'
+             r'g\s*/\s*L|g\s*[·•∙⋅]\s*L\s*[-−⁻–]\s*1|g\s*L\s*[-−⁻–]\s*1|'
+             r'µg\s*/\s*mL|μg\s*/\s*mL|ug\s*/\s*mL|ppm|mM|µM|μM|uM)')
+MASS_RX = re.compile(r'(\d+(?:\.\d+)?)\s*(?P<unit>' + MASS_UNIT + r')', re.I)
 CAT_WORDS = r'(?:catalyst|adsorbent|photocatalyst|dosage|loading|dose|ZnO|TiO2|g-C3N4|material|P25|投加量|催化剂)'
 DOSAGE_PRE = re.compile(r'(?:' + CAT_WORDS + r')\s*(?:dosage|loading|dose|concentration)?\s*(?:of|was|were|=|at|:|为)?\s*$', re.I)
 DOSAGE_POST = re.compile(r'^\s*(?:of\s+)?' + CAT_WORDS, re.I)

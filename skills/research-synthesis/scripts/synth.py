@@ -14,15 +14,16 @@ for _stream in (sys.stdout, sys.stderr):
 import synth_core as core
 
 USAGE = '''usage:
-  synth.py                        zero-arg main command: run /input/case.json -> /app/output/result.json
   synth.py run [<case.json> <out.json>] [--case-id ID] [--allow-empty-question]
-  synth.py verify [<result.json>] [--case <case.json>] [--allow-empty-question]
+  synth.py verify <result.json> --case <case.json> [--allow-empty-question]
   synth.py baseline <case.json> <out.json>
   synth.py compare <case.json> <out.json>
   synth.py demo <outdir>
   synth.py inspect <case.json>
   synth.py ingest <input_dir_or_case.json> <out_case.json> [--case-id ID]
-default paths can be overridden with env RS_CASE (default /input/case.json) and RS_OUT (default /app/output/result.json)'''
+default paths: /input/case.json -> /app/output/result.json (env RS_CASE / RS_OUT override)'''
+
+
 DEFAULT_CASE = '/input/case.json'
 DEFAULT_OUT = '/app/output/result.json'
 
@@ -36,9 +37,9 @@ def _default_out():
 
 
 def _fail(msg, code=1):
-    msg = ' '.join(str(msg).split())
-    if len(msg) > 400:
-        msg = msg[:400].rstrip() + ' ... [truncated]'
+    msg = str(msg)
+    if len(msg) > 600:
+        msg = msg[:600].rstrip() + ' ... [truncated]'
     print('error: ' + msg, file=sys.stderr)
     return code
 
@@ -60,14 +61,9 @@ def cmd_run(args):
     elif len(pos) == 1:
         pos = [pos[0], _default_out()]
     elif len(pos) != 2:
-        return _fail('run needs at most <case.json> <out.json>; zero-arg defaults to ' + DEFAULT_CASE + ' -> ' + DEFAULT_OUT, 2)
+        return _fail('run takes at most <case.json> <out.json>\n' + USAGE, 2)
     case = core.load_json(pos[0])
     ingest_meta = case.get('_ingest') if isinstance(case.get('_ingest'), dict) else None
-    out_path = Path(pos[1])
-    try:
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-    except OSError as e:
-        return _fail('cannot create output directory: ' + core.safe_error_text(e))
     try:
         result = core.run_case(case, allow_empty_question=allow_empty, case_id_override=cid, ingest_meta=ingest_meta)
     except core.SynthError:
@@ -82,15 +78,9 @@ def cmd_run(args):
         return 1
     core.dump_json(pos[1], result)
     v = result['verification']
-    ob = result.get('output_budget') if isinstance(result.get('output_budget'), dict) else {}
-    try:
-        out_bytes = out_path.stat().st_size
-    except OSError:
-        out_bytes = 0
     print(f"case_id={result['case_id']} status={result['status']} sub_questions={len(result['decomposition']['sub_questions'])} "
           f"evidence={len(result['evidence_matrix']['evidence'])} conflicts={len(result['conflicts'])} gaps={len(result['gaps'])} "
-          f"claims={len(result['synthesis']['claims'])} verify_ok={v.get('ok')} checks={v.get('checks')} "
-          f"out_bytes={out_bytes} truncated={bool(ob.get('truncated'))}")
+          f"claims={len(result['synthesis']['claims'])} verify_ok={v.get('ok')} checks={v.get('checks')}")
     return 0 if v.get('ok') else 1
 
 
@@ -105,12 +95,8 @@ def cmd_verify(args):
         if args[i].startswith('--'):
             return _fail('unknown option: ' + args[i], 2)
         pos.append(args[i]); i += 1
-    if len(pos) == 0:
-        pos = [_default_out()]
-    if len(pos) != 1:
-        return _fail('verify takes at most one <result.json>; zero-arg defaults to ' + DEFAULT_OUT + ' --case ' + DEFAULT_CASE, 2)
-    if not case_path:
-        case_path = _default_case()
+    if len(pos) != 1 or not case_path:
+        return _fail('verify needs <result.json> --case <case.json>\n' + USAGE, 2)
     v = core.verify_file(pos[0], case_path, allow_empty_question=allow_empty)
     print(f"verify_ok={v['ok']} checks={v.get('checks')} passed_checks={v.get('passed_checks')} error_count={v.get('error_count')}")
     for e in v.get('errors', []):
@@ -178,21 +164,14 @@ def cmd_ingest(args):
 
 
 def main(argv):
-    if len(argv) < 2:
-        try:
-            return cmd_run([])
-        except core.SynthError as e:
-            return _fail(str(e))
-        except Exception as e:
-            return _fail('unexpected error: ' + core.safe_error_text(e), 1)
-    if argv[1] in ('-h', '--help', 'help'):
+    if len(argv) < 2 or argv[1] in ('-h', '--help', 'help'):
         print(USAGE)
-        return 0
+        return 0 if len(argv) >= 2 else 2
     cmd, rest = argv[1], argv[2:]
     table = {'run': cmd_run, 'verify': cmd_verify, 'baseline': cmd_baseline, 'compare': cmd_compare,
              'demo': cmd_demo, 'inspect': cmd_inspect, 'ingest': cmd_ingest}
     if cmd not in table:
-        return _fail('unknown command: ' + cmd + '; valid commands: ' + ', '.join(sorted(table)), 2)
+        return _fail('unknown command: ' + cmd + '\n' + USAGE, 2)
     try:
         return table[cmd](rest)
     except core.SynthError as e:

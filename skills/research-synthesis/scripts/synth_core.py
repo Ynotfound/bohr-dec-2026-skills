@@ -110,49 +110,11 @@ def load_json(path):
     return data
 
 
-OUTPUT_BUDGET_DEFAULT = 500000
-TRUNC_MARK = ' [truncated]'
-
-
-def _jline(obj):
-    return json.dumps(obj, ensure_ascii=False, separators=(',', ':'))
-
-
-def dumps_result(obj):
-    '''Compact deterministic JSON: one top-level key per line, nested object keys one per line,
-    top-level list elements one per line, all remaining values compact on one line.'''
-    if not isinstance(obj, dict):
-        return _jline(obj) + '\n'
-    items = list(obj.items())
-    lines = ['{']
-    for i, (k, v) in enumerate(items):
-        comma = ',' if i < len(items) - 1 else ''
-        key = json.dumps(str(k), ensure_ascii=False)
-        if isinstance(v, list) and v and all(isinstance(x, (dict, list)) for x in v):
-            lines.append(' ' + key + ': [')
-            for j, x in enumerate(v):
-                lines.append('  ' + _jline(x) + (',' if j < len(v) - 1 else ''))
-            lines.append(' ]' + comma)
-        elif isinstance(v, dict) and v:
-            sub = list(v.items())
-            lines.append(' ' + key + ': {')
-            for j, (sk, sv) in enumerate(sub):
-                lines.append('  ' + json.dumps(str(sk), ensure_ascii=False) + ': ' + _jline(sv) + (',' if j < len(sub) - 1 else ''))
-            lines.append(' }' + comma)
-        else:
-            lines.append(' ' + key + ': ' + _jline(v) + comma)
-    lines.append('}')
-    return '\n'.join(lines) + '\n'
-
-
 def dump_json(path, obj):
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_bytes(dumps_result(obj).encode('utf8'))
-
-
-def compact_size(obj):
-    return len(_jline(obj).encode('utf8'))
+    text = json.dumps(obj, ensure_ascii=False, indent=2) + '\n'
+    p.write_bytes(text.encode('utf8'))
 
 
 def first_key(mapping, keys, default=None):
@@ -3141,57 +3103,6 @@ def verify_file(result_path, case_path, allow_empty_question=False):
     return verify_result(result, nc, case_id_override_done=override)
 
 
-def safe_error_text(exc):
-    '''Short, path-free description of an exception for stderr and fallback records.'''
-    try:
-        msg = f'{type(exc).__name__}: {exc}'
-    except Exception:
-        msg = 'Exception'
-    msg = re.sub(r'[A-Za-z]:[\\/][^\s"\']*', '<path>', msg)
-    msg = re.sub(r'/(?:home|users|mnt|tmp|var|opt|root|private)/[^\s"\']*', '<path>', msg)
-    msg = ' '.join(msg.replace('\\', '/').split())
-    if len(msg) > 300:
-        msg = msg[:300].rstrip() + TRUNC_MARK
-    return msg
-
-
-def emergency_result(case, exc, case_id_override=None):
-    '''Honest partial result written when the pipeline hits an unexpected exception.'''
-    case = case if isinstance(case, dict) else {}
-    msg = safe_error_text(exc)
-    cid = case_id_override or case.get('case_id') or 'UNKNOWN-CASE'
-    q = case.get('research_question')
-    if isinstance(q, dict):
-        qobj = dict(q)
-    else:
-        qobj = {'question': str(q or '')}
-    oc = case.get('output_contract') if isinstance(case.get('output_contract'), dict) else {}
-    result = {
-        'case_id': cid,
-        'status': 'insufficient',
-        'research_question': qobj,
-        'output_contract': oc,
-        'error': {'stage': 'run_case', 'type': type(exc).__name__, 'message': msg,
-                  'note': 'pipeline failed before synthesis completed; this is an honest partial record, not a verified answer'},
-        'schema': {'schema_name': 'research-synthesis-result', 'version': VERSION},
-        'evidence_matrix': {'evidence': [], 'source_matrix': [], 'excluded': [], 'failed': [], 'duplicates': [],
-                            'summary': {'evidence_rows': 0, 'span_verified_rows': 0}},
-        'conflicts': [],
-        'gaps': [],
-        'synthesis': {'summary': '\u65e0\u6cd5\u4f5c\u7b54\uff1apipeline failed before synthesis completed (' + msg + ')', 'claims': []},
-        'uncertainty': {'limitations': ['pipeline failed before full synthesis: ' + msg], 'assumptions': [],
-                        'cannot_determine': []},
-        'changes': [{'type': 'emergency_fallback', 'note': 'unexpected exception handled; honest partial result written'}],
-        'verification': {'ok': False, 'errors': ['emergency fallback: ' + msg], 'error_count': 1,
-                         'checks': 0, 'passed_checks': 0, 'version': VERSION},
-        'output_budget': {'limit_bytes': OUTPUT_BUDGET_DEFAULT, 'truncated': True,
-                          'steps': [{'step': 'emergency_fallback'}]},
-    }
-    for k, v in oc.items():
-        result.setdefault(k, v)
-    return result
-
-
 def inspect_case(case):
     '''Human-readable summary printed by the inspect CLI command.'''
     nc = normalize_case(case)
@@ -3200,7 +3111,7 @@ def inspect_case(case):
     included, excluded, failed, duplicates = analysis['included_sources'], analysis['excluded'], analysis['failed'], analysis['duplicates']
     lines = []
     lines.append(f"case_id={nc['case_id']}")
-    lines.append(f"question={_trunc(nc['question'], 300)}")
+    lines.append(f"question={nc['question']}")
     lines.append(f"time_range={format_time_range(nc.get('time_range'))}")
     lines.append(f"concepts={','.join(feats['concepts']) or 'none'}")
     lines.append(f"outcome_families={','.join(feats['outcomes']) or 'none'}")
@@ -3212,8 +3123,7 @@ def inspect_case(case):
     lines.append(f"duplicate_sources={len(duplicates)}")
     lines.append(f"failed_sources={len(failed)}")
     lines.append(f"criteria=include:{len(nc['criteria']['include'])},exclude:{len(nc['criteria']['exclude'])}")
-    shown_sources = nc['sources'][:12]
-    for src in shown_sources:
+    for src in nc['sources']:
         label = src['id'] if src['orig_id'] == src['id'] else f"{src['id']}/{src['orig_id']}"
         if src['failed']:
             lines.append(f"  {label} FAILED reason={src['reason']}")
@@ -3225,10 +3135,8 @@ def inspect_case(case):
                 lines.append(f"  {label} EXCLUDED rules={','.join(r['rule_id'] for r in ex['reasons'])}")
             else:
                 lines.append(f"  {label} INCLUDED year={src['year']} design={get_src_field(src, 'study_design')}")
-    if len(nc['sources']) > len(shown_sources):
-        lines.append(f"  ... {len(nc['sources']) - len(shown_sources)} more record(s) omitted; run the run command for the full accounting")
     contract = nc.get('output_contract') or {}
-    lines.append(f"contract_keys={_trunc(','.join(contract.keys()), 200) or 'none'}")
+    lines.append(f"contract_keys={','.join(contract.keys()) or 'none'}")
     lines.append(f"evidence_rows={len(analysis['evidence'])}")
     lines.append(f"accounting=total:{len(nc['sources'])},included:{len(included)},excluded:{len(excluded)},failed:{len(failed)},duplicates:{len(duplicates)}")
     return '\n'.join(lines)
@@ -3394,10 +3302,14 @@ def apply_contract(nc, result):
 
 
 # ---------------------------------------------------------------------------
-# output size budget: deterministic compaction for harness/judge friendliness
+# output size budget: deterministic guard for oversized results (quotes are never trimmed)
 # ---------------------------------------------------------------------------
+OUTPUT_BUDGET_DEFAULT = 700000
+TRUNC_MARK = ' [truncated]'
+
+
 def dumps_size(obj):
-    return len(dumps_result(obj).encode('utf8'))
+    return len((json.dumps(obj, ensure_ascii=False, indent=2) + chr(10)).encode('utf8'))
 
 
 def _trunc(text, limit):
@@ -3760,7 +3672,7 @@ def _slim_misc_deep(result):
 
 
 def enforce_output_budget(result, limit=None):
-    '''Deterministic size budget: shrink optional detail only when the compact result exceeds limit.
+    '''Deterministic size budget: shrink optional detail only when the indented result exceeds limit.
     Evidence quotes, citation quotes and their char spans are never truncated or dropped.'''
     try:
         limit = int(limit) if limit is not None else OUTPUT_BUDGET_DEFAULT
@@ -3769,7 +3681,8 @@ def enforce_output_budget(result, limit=None):
     if limit < 20000:
         limit = OUTPUT_BUDGET_DEFAULT
     ob = {'limit_bytes': limit, 'truncated': False, 'steps': []}
-    result['output_budget'] = ob
+    contract = result.get('output_contract') if isinstance(result.get('output_contract'), dict) else {}
+    result['output_guard' if 'output_budget' in contract else 'output_budget'] = ob
     margin = 800
     if dumps_size(result) <= limit - margin:
         return result
@@ -3804,6 +3717,58 @@ def enforce_output_budget(result, limit=None):
     if not over():
         return result
     steps.append({'step': 'slim_evidence_core', 'fields_removed': _slim_evidence_core(result)})
+    return result
+
+
+def safe_error_text(exc):
+    '''Short, path-free description of an exception for stderr and fallback records.'''
+    try:
+        msg = type(exc).__name__ + ': ' + str(exc)
+    except Exception:
+        msg = 'Exception'
+    msg = msg.replace(chr(92), '/')
+    msg = re.sub(r'[A-Za-z]:/[^\s]*', '<path>', msg)
+    msg = re.sub(r'/(?:home|users|mnt|tmp|var|opt|root|private)/[^\s]*', '<path>', msg)
+    msg = ' '.join(msg.split())
+    if len(msg) > 300:
+        msg = msg[:300].rstrip() + TRUNC_MARK
+    return msg
+
+
+def emergency_result(case, exc, case_id_override=None):
+    '''Honest partial result written when the pipeline hits an unexpected exception.'''
+    case = case if isinstance(case, dict) else {}
+    msg = safe_error_text(exc)
+    cid = case_id_override or case.get('case_id') or 'UNKNOWN-CASE'
+    q = case.get('research_question')
+    if isinstance(q, dict):
+        qobj = dict(q)
+    else:
+        qobj = {'question': str(q or '')}
+    oc = case.get('output_contract') if isinstance(case.get('output_contract'), dict) else {}
+    result = {
+        'case_id': cid,
+        'status': 'insufficient',
+        'research_question': qobj,
+        'output_contract': oc,
+        'error': {'stage': 'run_case', 'type': type(exc).__name__, 'message': msg,
+                  'note': 'pipeline failed before synthesis completed; this is an honest partial record, not a verified answer'},
+        'schema': {'schema_name': 'research-synthesis-result', 'version': VERSION},
+        'evidence_matrix': {'evidence': [], 'source_matrix': [], 'excluded': [], 'failed': [], 'duplicates': [],
+                            'summary': {'evidence_rows': 0, 'span_verified_rows': 0}},
+        'conflicts': [],
+        'gaps': [],
+        'synthesis': {'summary': '无法作答：pipeline failed before synthesis completed (' + msg + ')', 'claims': []},
+        'uncertainty': {'limitations': ['pipeline failed before full synthesis: ' + msg], 'assumptions': [],
+                        'cannot_determine': []},
+        'changes': [{'type': 'emergency_fallback', 'note': 'unexpected exception handled; honest partial result written'}],
+        'verification': {'ok': False, 'errors': ['emergency fallback: ' + msg], 'error_count': 1,
+                         'checks': 0, 'passed_checks': 0, 'version': VERSION},
+    }
+    gkey = 'output_guard' if 'output_budget' in oc else 'output_budget'
+    result[gkey] = {'limit_bytes': OUTPUT_BUDGET_DEFAULT, 'truncated': True, 'steps': [{'step': 'emergency_fallback'}]}
+    for k, v in oc.items():
+        result.setdefault(k, v)
     return result
 
 
@@ -3930,7 +3895,8 @@ def run_case(case, allow_empty_question=False, case_id_override=None, ingest_met
     result['verification'] = {}
     budget = (nc.get('config') or {}).get('output_budget', OUTPUT_BUDGET_DEFAULT)
     result = enforce_output_budget(result, budget)
-    ob = result.get('output_budget')
+    contract_obj = result.get('output_contract') if isinstance(result.get('output_contract'), dict) else {}
+    ob = result.get('output_guard' if 'output_budget' in contract_obj else 'output_budget')
     if isinstance(ob, dict):
         ob['final_bytes'] = 0
         ob['limit_met'] = False

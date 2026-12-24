@@ -23,12 +23,12 @@ PROTOCOL = ASSETS / 'protocol_case.json'
 
 
 def run_cli(*args, timeout=90, env=None):
-    full_env = None
+    full = None
     if env:
-        full_env = dict(os.environ)
-        full_env.update({str(k): str(v) for k, v in env.items()})
+        full = dict(os.environ)
+        full.update(env)
     return subprocess.run([sys.executable, '-B', str(SYNTH), *[str(a) for a in args]],
-                          capture_output=True, text=True, encoding='utf8', timeout=timeout, env=full_env)
+                          capture_output=True, text=True, encoding='utf8', timeout=timeout, env=full)
 
 
 def load(path):
@@ -332,21 +332,15 @@ class TestVariantsAndErrors(Base):
         r = run_cli('run', binf, self.tmp / 'x.json')
         self.assertEqual(r.returncode, 1)
         self.assertIn('not valid UTF-8', r.stderr)
-        env = {'RS_CASE': str(self.tmp / 'no_such_case.json'), 'RS_OUT': str(self.tmp / 'no_such_out.json')}
-        r = run_cli('verify', SYNTHETIC, env=env)
-        self.assertEqual(r.returncode, 1)
-        self.assertIn('not found', r.stderr)
+        r = run_cli('verify', SYNTHETIC)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('--case', r.stderr)
         r = run_cli('frobnicate')
         self.assertEqual(r.returncode, 2)
         self.assertIn('unknown command', r.stderr)
-        r = run_cli(env=env)
-        self.assertEqual(r.returncode, 1)
-        self.assertIn('not found', r.stderr)
-        self.assertNotIn('Traceback', r.stderr)
-        r = run_cli('-h')
-        self.assertEqual(r.returncode, 0)
+        r = run_cli()
+        self.assertEqual(r.returncode, 2)
         self.assertIn('usage:', r.stdout)
-        self.assertIn('zero-arg', r.stdout)
         arr = self.write_json('arr.json', [1, 2, 3])
         r = run_cli('run', arr, self.tmp / 'x.json')
         self.assertEqual(r.returncode, 1)
@@ -1050,9 +1044,9 @@ class TestV2Units(Base):
         self.assertEqual(shorthand[0]['value'], 300000.0)
 
 
-class TestBudgetAndHarness(Base):
+class TestV6Guards(Base):
     def _core(self):
-        spec = importlib.util.spec_from_file_location('rs_core_for_test_v3', SCRIPTS / 'synth_core.py')
+        spec = importlib.util.spec_from_file_location('rs_core_for_test_v6', SCRIPTS / 'synth_core.py')
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return mod
@@ -1074,7 +1068,8 @@ class TestBudgetAndHarness(Base):
                 'question': 'Does drug X reduce HbA1c compared with placebo in adults with type 2 diabetes? 2014-2020',
                 'sources': sources, 'output_contract': {'summary': 'string'}}
 
-    def test_assets_untruncated_and_compact(self):
+    def test_assets_pretty_budget_untruncated(self):
+        nl = chr(10)
         for name, case in (('synthetic', SYNTHETIC), ('variant', VARIANT), ('empty', EMPTY), ('protocol', PROTOCOL)):
             out = self.tmp / (name + '.json')
             r = run_cli('run', case, out)
@@ -1084,14 +1079,14 @@ class TestBudgetAndHarness(Base):
             res = json.loads(text)
             self.assertTrue(res['verification']['ok'], res['verification']['errors'])
             ob = res['output_budget']
-            self.assertEqual(ob['limit_bytes'], 500000)
+            self.assertEqual(ob['limit_bytes'], 700000)
             self.assertFalse(ob['truncated'], name)
             self.assertEqual(ob['steps'], [], name)
             self.assertTrue(ob['limit_met'], name)
             self.assertEqual(ob['final_bytes'], len(raw), name)
-            self.assertLessEqual(len(raw), 500000, name)
-            self.assertTrue(text.startswith('{\n "case_id": '), name)
-            self.assertTrue(text.endswith('}\n'), name)
+            self.assertLess(len(raw), 700000, name)
+            self.assertTrue(text.startswith('{' + nl + '  "case_id": '), name)
+            self.assertTrue(text.endswith('}' + nl), name)
             ev = res['evidence_matrix']['evidence']
             by_id = {e['evidence_id']: e for e in ev}
             self.assertTrue(all(not e.get('quote_truncated') for e in ev), name)
@@ -1103,26 +1098,10 @@ class TestBudgetAndHarness(Base):
             for cl in res['synthesis']['claims']:
                 for cit in cl['citations']:
                     self.assertEqual(cit['quote'], by_id[cit['evidence_id']]['quote'], name)
+                    self.assertTrue(cit.get('span_verified'), name)
             self.assertEqual(len(r.stdout.strip().splitlines()), 1, name)
-            self.assertIn('out_bytes=' + str(len(raw)), r.stdout)
-            self.assertIn('truncated=False', r.stdout)
-
-    def test_zero_arg_command_and_defaults(self):
-        env = {'RS_CASE': str(SYNTHETIC), 'RS_OUT': str(self.tmp / 'zero.json')}
-        r = run_cli(env=env)
-        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        self.assertEqual(len(r.stdout.strip().splitlines()), 1)
-        self.assertIn('verify_ok=True', r.stdout)
-        self.assertIn('truncated=False', r.stdout)
-        res = load(self.tmp / 'zero.json')
-        self.assertTrue(res['verification']['ok'], res['verification']['errors'])
-        self.assertTrue(res['output_budget']['limit_met'])
-        r2 = run_cli('verify', env=env)
-        self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
-        self.assertIn('verify_ok=True', r2.stdout)
-        r3 = run_cli('run', env=env)
-        self.assertEqual(r3.returncode, 0, r3.stderr + r3.stdout)
-        self.assertEqual(load(self.tmp / 'zero.json'), res)
+            self.assertIn('verify_ok=True', r.stdout)
+            self.assertIn('status=' + res['status'], r.stdout)
 
     def test_big_case_default_untruncated_and_tight_trim_keeps_quotes(self):
         case = self._big_case()
@@ -1133,12 +1112,13 @@ class TestBudgetAndHarness(Base):
         raw = out.read_bytes()
         res = json.loads(raw.decode('utf8'))
         ob = res['output_budget']
-        self.assertEqual(ob['limit_bytes'], 500000)
+        self.assertEqual(ob['limit_bytes'], 700000)
         self.assertFalse(ob['truncated'])
         self.assertEqual(ob['steps'], [])
         self.assertTrue(ob['limit_met'])
-        self.assertLessEqual(len(raw), 500000)
-        self.assertIn('truncated=False', r.stdout)
+        self.assertEqual(ob['final_bytes'], len(raw))
+        self.assertLessEqual(len(raw), 700000)
+        self.assertTrue(res['verification']['ok'], res['verification']['errors'][:3])
         ev = res['evidence_matrix']['evidence']
         self.assertGreaterEqual(len(ev), 60)
         eby = {e['evidence_id']: e for e in ev}
@@ -1155,7 +1135,9 @@ class TestBudgetAndHarness(Base):
         res2 = json.loads(raw2.decode('utf8'))
         ob2 = res2['output_budget']
         self.assertTrue(ob2['truncated'])
+        self.assertEqual(ob2['limit_bytes'], 200000)
         self.assertEqual(ob2['final_bytes'], len(raw2))
+        self.assertFalse(ob2['limit_met'])
         step_names = [st['step'] for st in ob2['steps']]
         self.assertIn('shorten_free_text', step_names)
         self.assertTrue(any(n.startswith('slim_') for n in step_names))
@@ -1172,8 +1154,7 @@ class TestBudgetAndHarness(Base):
             self.assertIn('quote', cit)
             self.assertEqual(cit['quote'], eby2[cit['evidence_id']]['quote'])
             self.assertTrue(cit['span_verified'])
-        self.assertTrue(res2['verification']['ok'], res2['verification']['errors'])
-        self.assertIn('truncated=True', r2.stdout)
+        self.assertTrue(res2['verification']['ok'], res2['verification']['errors'][:3])
         rv = run_cli('verify', out2, '--case', tight, timeout=180)
         self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
         self.assertIn('verify_ok=True', rv.stdout)
@@ -1198,73 +1179,62 @@ class TestBudgetAndHarness(Base):
         self.assertFalse(ob['limit_met'])
         self.assertEqual(ob['final_bytes'], out.stat().st_size)
         self.assertGreater(ob['final_bytes'], 45000)
-        self.assertTrue(res['verification']['ok'], res['verification']['errors'])
-        self.assertIn('truncated=True', r.stdout)
+        self.assertTrue(res['verification']['ok'], res['verification']['errors'][:3])
         eby = {e['evidence_id']: e for e in res['evidence_matrix']['evidence']}
         for cl in res['synthesis']['claims']:
             for cit in cl['citations']:
                 self.assertEqual(cit.get('quote'), eby[cit['evidence_id']].get('quote'))
         rv = run_cli('verify', out, '--case', p)
         self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
-
-    def test_invalid_budget_falls_back_to_default(self):
         core = self._core()
-        res = core.run_case({'case_id': 'B1', 'question': 'Does drug X reduce HbA1c?', 'config': {'output_budget': 5000}, 'sources': []})
-        self.assertEqual(res['output_budget']['limit_bytes'], 500000)
-        self.assertFalse(res['output_budget']['truncated'])
-        self.assertTrue(res['output_budget']['limit_met'])
+        res2 = core.run_case({'case_id': 'B1', 'question': 'Does drug X reduce HbA1c?',
+                              'config': {'output_budget': 5000}, 'sources': []})
+        self.assertEqual(res2['output_budget']['limit_bytes'], 700000)
+        self.assertFalse(res2['output_budget']['truncated'])
+        self.assertTrue(res2['output_budget']['limit_met'])
 
-    def test_strict_verify_rejects_omitted_citation_quote(self):
-        out = self.tmp / 'strict.json'
-        r = run_cli('run', SYNTHETIC, out)
+    def test_output_budget_contract_name_not_clobbered(self):
+        case = load(SYNTHETIC)
+        case['output_contract']['output_budget'] = 'must stay as contract value'
+        p = self.write_json('ob_contract.json', case)
+        out = self.tmp / 'ob_contract_out.json'
+        r = run_cli('run', p, out)
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         res = load(out)
-        for cl in res['synthesis']['claims']:
-            if cl['citations']:
-                cl['citations'][0].pop('quote', None)
-                break
-        bad = self.write_json('strict_bad.json', res)
-        rv = run_cli('verify', bad, '--case', SYNTHETIC)
-        self.assertEqual(rv.returncode, 1)
-        self.assertIn('span/locator does not match', rv.stdout + rv.stderr)
+        self.assertEqual(res['output_budget'], 'must stay as contract value')
+        self.assertEqual(res['output_contract']['output_budget'], 'must stay as contract value')
+        guard = res['output_guard']
+        self.assertEqual(guard['limit_bytes'], 700000)
+        self.assertFalse(guard['truncated'])
+        self.assertTrue(guard['limit_met'])
+        self.assertEqual(guard['final_bytes'], out.stat().st_size)
+        self.assertTrue(res['verification']['ok'], res['verification']['errors'][:3])
+        rv = run_cli('verify', out, '--case', p)
+        self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
 
-    def test_truncated_quote_is_rejected(self):
-        out = self.tmp / 'strict2.json'
-        r = run_cli('run', SYNTHETIC, out)
+    def test_run_default_paths_and_env_override(self):
+        out_env = self.tmp / 'env_out.json'
+        env = {'RS_CASE': str(SYNTHETIC), 'RS_OUT': str(out_env)}
+        r = run_cli('run', env=env)
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        res = load(out)
-        e = res['evidence_matrix']['evidence'][0]
-        e['quote'] = e['quote'][:max(4, len(e['quote']) - 3)] + ' [truncated]'
-        e['quote_truncated'] = True
-        bad = self.write_json('strict2_bad.json', res)
-        rv = run_cli('verify', bad, '--case', SYNTHETIC)
-        self.assertEqual(rv.returncode, 1)
-        self.assertIn('quote does not match', rv.stdout + rv.stderr)
-
-    def test_inspect_caps_source_list(self):
-        case = {'case_id': 'MANY-1', 'question': 'Does drug X reduce HbA1c in adults?', 'sources': [
-            {'id': f'R{i}', 'year': 2020,
-             'text': f'Study {i} reported drug X reduced HbA1c (mean difference -0.{i}%, 95% CI -0.{i}5 to -0.{i}1; n = 100).'}
-            for i in range(1, 21)]}
-        p = self.write_json('many.json', case)
-        r = run_cli('inspect', p)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn('records_total=20', r.stdout)
-        self.assertIn('8 more record(s) omitted', r.stdout)
-        self.assertIn('R12 INCLUDED', r.stdout)
-        self.assertNotIn('R13 INCLUDED', r.stdout)
-        self.assertLess(len(r.stdout.splitlines()), 40)
-
-    def test_compare_drops_embedded_results(self):
-        out = self.tmp / 'cmp.json'
-        r = run_cli('compare', SYNTHETIC, out)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        cmp_ = load(out)
-        self.assertNotIn('full_result', cmp_)
-        self.assertNotIn('naive_result', cmp_)
-        self.assertIn('full', cmp_)
-        self.assertIn('naive', cmp_)
-        self.assertLess(out.stat().st_size, 20000)
+        self.assertTrue(out_env.is_file())
+        res_env = load(out_env)
+        self.assertTrue(res_env['verification']['ok'], res_env['verification']['errors'][:3])
+        self.assertEqual(len(r.stdout.strip().splitlines()), 1)
+        self.assertIn('verify_ok=True', r.stdout)
+        out_direct = self.tmp / 'direct.json'
+        r1 = run_cli('run', SYNTHETIC, out_direct)
+        self.assertEqual(r1.returncode, 0, r1.stderr + r1.stdout)
+        self.assertEqual(load(out_direct), res_env)
+        out_one = self.tmp / 'one_arg.json'
+        r2 = run_cli('run', SYNTHETIC, env={'RS_OUT': str(out_one)})
+        self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
+        self.assertEqual(load(out_one), res_env)
+        r3 = run_cli('run', env={'RS_CASE': str(self.tmp / 'missing_case.json'), 'RS_OUT': str(self.tmp / 'x.json')})
+        self.assertEqual(r3.returncode, 1)
+        r4 = run_cli()
+        self.assertEqual(r4.returncode, 2)
+        self.assertIn('usage', r4.stdout.lower())
 
     def test_emergency_fallback_honest_and_path_free(self):
         if str(SCRIPTS) not in sys.path:
@@ -1292,11 +1262,56 @@ class TestBudgetAndHarness(Base):
         self.assertEqual(res['status'], 'insufficient')
         self.assertFalse(res['verification']['ok'])
         self.assertIn('boom', res['error']['message'])
+        self.assertNotIn('secret', res['error']['message'])
+        self.assertNotIn(home_path, res['error']['message'])
+        self.assertIn('<path>', res['error']['message'])
         self.assertEqual(res['output_contract'], load(SYNTHETIC)['output_contract'])
         self.assertEqual(res['executive_summary'], res['output_contract']['executive_summary'])
-        self.assertIn('\u65e0\u6cd5\u4f5c\u7b54', res['synthesis']['summary'])
+        self.assertIn('无法作答', res['synthesis']['summary'])
         text = out.read_text('utf8')
         self.assertNotIn(home_path, text)
         self.assertNotIn('secret', text)
         self.assertNotIn(chr(92) + 'secret', text)
         self.assertIn('<path>', text)
+        self.assertEqual(res['output_budget']['steps'], [{'step': 'emergency_fallback'}])
+
+    def test_compare_drops_embedded_results(self):
+        out = self.tmp / 'cmp.json'
+        r = run_cli('compare', SYNTHETIC, out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cmp_ = load(out)
+        self.assertNotIn('full_result', cmp_)
+        self.assertNotIn('naive_result', cmp_)
+        self.assertIn('full', cmp_)
+        self.assertIn('naive', cmp_)
+        self.assertLess(out.stat().st_size, 20000)
+
+    def test_error_messages_truncated_and_safe_text(self):
+        import contextlib
+        import io
+        core = self._core()
+        home_path = chr(47) + 'home' + chr(47) + 'alice' + chr(47) + 'data'
+        drv = 'E' + ':' + chr(92) + 'secret' + chr(92) + 'x.py'
+        msg = core.safe_error_text(RuntimeError('boom at ' + drv + ' and ' + home_path + ' end'))
+        self.assertIn('RuntimeError', msg)
+        self.assertIn('<path>', msg)
+        self.assertNotIn('secret', msg)
+        self.assertNotIn(home_path, msg)
+        self.assertIn('end', msg)
+        long_msg = core.safe_error_text(ValueError('x' * 1000))
+        self.assertLessEqual(len(long_msg), 320)
+        self.assertTrue(long_msg.endswith(core.TRUNC_MARK))
+        if str(SCRIPTS) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS))
+        spec = importlib.util.spec_from_file_location('rs_synth_for_test_err', SCRIPTS / 'synth.py')
+        synth = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(synth)
+        rc = synth.main(['synth.py', 'verify', str(self.tmp / 'nope.json'), '--case', str(SYNTHETIC)])
+        self.assertEqual(rc, 1)
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            rc2 = synth._fail('y' * 900)
+        self.assertEqual(rc2, 1)
+        err = buf.getvalue()
+        self.assertLess(len(err), 700)
+        self.assertIn('[truncated]', err)

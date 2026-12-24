@@ -13,7 +13,7 @@
 | `figure_files` | list | 所有 SVG 相对路径，如 `["figures/fig1-flow.svg", ...]`（按 scene 图序） |
 | `preview_files` | list | 所有 PNG 相对路径；某图 PNG 渲染失败时该图缺项并在 `verification.warnings` 与 `uncertainties` 记录 |
 | `output_files` | list | 结果声明的输出文件相对路径（`figure_files` + `preview_files` + `style_config.json` + `asset_mapping.json` + `render_manifest.json` + `result.json`，排序去重），用于契约必需文件核对 |
-| `assets` | list | 素材复用台账（同 `reuse.assets`）：`{id, name, type, icon, glyph, palette_slot, used_total, used_by_figures, unused}`；`glyph` 为 12 位十六进制规范图标指纹，`palette_slot` 为固定角色色位，`unused=true` 表示台账中未被任何对象使用 |
+| `assets` | list | 素材复用台账（同 `reuse.assets`）：`{id, name, type, icon, glyph, palette_slot, used_total, available, used_by_figures, unused}`；`glyph` 为 12 位十六进制规范图标指纹，`palette_slot` 为固定角色色位，`unused=true` 表示台账中未被任何对象使用 |
 | `style_config` | object | 完整样式配置（同 `style_config.json`，schema `graphics-series.style/1`），见 `style-rules.md` |
 | `style_config_path` | string | 固定 `style_config.json` |
 | `asset_mapping` | object | 完整素材映射（同 `asset_mapping.json`，schema `graphics-series.assets/1`）：`threshold`、`assets`（含 `available`/`source` 等台账字段）、`mappings`（每条 `{figure, object, label, asset, icon, palette_slot, score, reason, count, ...}`）、`unresolved`、`warnings`、`summary` |
@@ -23,7 +23,7 @@
 | `metrics` | object | 与 `verification.metrics` 相同的顶层副本（一致性指标） |
 | `checks` | list | 与 `verification.checks` 相同的顶层副本（含 `contract_fields` / `contract_files`） |
 | `uncertainties` | list | `{item, detail}` 列表，见第 4 节 |
-| `limits` | list | 6 条英文限制说明，见第 6 节 |
+| `limits` | list | 7 条英文限制说明，见第 6 节 |
 | `notes` | list | 中文/英文运行说明：渲染数量与校验状态、契约字段与补位/缺失项、基底样式或既有映射复用提示、启发式采纳提示等 |
 | `summary` | object | `{figures, svg_files, png_files, objects, mapped, unresolved, assets_total, assets_used, assets_unused, verification_status, consistency_index, png_backends}` |
 | `contract` | object/null | `{found, path, required, missing, unfilled, filled, ok}`，契约列出必需文件时另含 `{files_required, files_present, files_missing}`；`missing` 为补位后仍不存在的字段（正常为空），`unfilled` 为写为 `null` 的必填字段，`filled = len(required) - len(unfilled)`；case 无契约时为 `found=false`（未传 `--case` 时为 `null`） |
@@ -42,8 +42,8 @@
     "radius_adherence_pct": 100.0, "glyph_consistency_pct": 100.0,
     "label_preservation_pct": 100.0, "count_preservation_pct": 100.0, "consistency_index": 100.0
   },
-  "counts": {"objects": 13, "icons": 13, "color_attributes": 146, "font_attributes": 3,
-             "stroke_width_attributes": 78, "radius_attributes": 18,
+  "counts": {"objects": 13, "icons": 13, "color_attributes": 162, "font_attributes": 3,
+             "stroke_width_attributes": 96, "radius_attributes": 18,
              "expected_instances": 13, "matched_instances": 13, "expected_labels": 13, "matched_labels": 13,
              "extra_instances": 0},
   "figures": [{"figure": "fig1-flow", "svg": "figures/fig1-flow.svg", "png": "figures/fig1-flow.png", "png_backend": "pillow", "stem": "fig1-flow"}],
@@ -52,21 +52,22 @@
 }
 ```
 
-- `checks` 元素为 `{id, ok, detail}`；`failed` 是 `ok=false` 的 `id` 列表；`status` 为 `passed` 当且仅当 `failed` 为空。`add_check` 对同名 `id` 覆盖更新。`verify` 本身产出 15 项（`--no-png` 时 14 项）；`result`/`run` 组装时在末尾追加 `contract_fields`（空值补位仍算通过，`detail` 注明 null-filled），契约 `files` 非空时再追加 `contract_files`。
+- `checks` 元素为 `{id, ok, detail}`；`failed` 是 `ok=false` 的 `id` 列表；`status` 为 `passed` 当且仅当 `failed` 为空。`add_check` 对同名 `id` 覆盖更新。`verify` 本身产出 15 项（`--no-png` 时 14 项）；`result`/`run` 组装时在末尾追加 `contract_fields`（空值补位仍算通过，`detail` 注明 null-filled），契约 `files` 非空时再追加 `contract_files`。渲染文本先做归一（换行/制表符与 XML 非法控制字符转空格），`titles_present` 与 `labels_preserved` 用同一归一函数比较期望值与渲染值；`svg_hygiene` 扫描单引号或双引号形式的 `href/src` 外链、脚本、事件属性、`<image>`、实体声明与 `file://`。
 - `figures` 每项含实际找到的 svg/png 相对路径与 `png_backend`（渲染后端：`pillow`/`external`/`native`）。
 - `warnings` 合并渲染清单的告警与 SVG 解析问题；`unresolved` 来自 `asset_mapping.unresolved`。
 
 ## 3. 契约解析（`gs_case.parse_contract`）
 
 1. **定位契约块**：在 case 顶层键中按规范化键名（忽略大小写、空格、下划线、连字符）查找以下任一别名：`output_contract`、`output_requirements`、`result_contract`、`contract`、`deliverables`、`输出契约`、`输出要求`、`交付要求`、`结果契约`。未找到时 `found=false`、`required=[]`，`notes` 记录“未找到契约，按默认字段集输出”。
-2. **抽取必需字段清单与文件清单**：
-   - 文件清单键（规范化后匹配 `required_files`、`required_outputs`、`required_artifacts`、`required_deliverables`、`output_files`、`files`、`artifacts`、`file_list`、`deliverable_files`、`输出文件`、`必需文件`、`交付文件`、`文件清单`）：其中的字符串/列表/对象（取 `path/file/name/文件/路径/名称`）若看起来像文件路径（不含空格，含 `/`、路径分隔符或 `.svg/.png/.json/.pdf/.md/.csv/.txt/.tif/.tiff/.jpg/.jpeg/.eps` 后缀），收入 `files`；这些键不会再被当作必需字段名。
-   - 若契约对象中出现必需清单键（`required_fields`、`required`、`必须字段`、`必需字段`、`result_fields`）且值为列表：逐项取字符串；元素为对象时取 `name`/`field`/`key`/`字段`/`名称`。此时不再把同层其他键当字段名。
-   - 否则若存在包裹键（`result`、`result_json`、`output`、`outputs`、`fields`、`properties`、`contract`、`result_schema`、`schema_fields`、`output_fields`、`契约`、`字段`、`deliverables`）：递归进入包裹值（不把包裹键本身当字段名；包裹层里的路径字符串同样归入 `files`）。
-   - 其余情况：把同层每个“看起来像字段名”的键（非 `_` 开头、非元信息键 `description/desc/note/notes/type/types/schema/version/format/formats/example/examples/filename/path/comment/说明/备注/格式/文件名/是否必需/title/name/kind/hint/hints/purpose`，且非文件清单键）收入清单。
-   - 字符串列表里的元素若为字段名样式（长度≤60，仅字母数字、`_`、`.`、`-` 或非 ASCII 字符）收入 `required`；看起来像文件路径的字符串则收入 `files`；支持点路径（如 `reuse.style_tokens`）。
+2. **抽取必需字段清单与文件清单**（`parse_contract` 用 `add`/`add_file`/`add_required_value`/`add_files_value`/`walk_spec` 遍历）：
+   - 文件清单键（规范化后匹配 `required_files`、`required_outputs`、`required_artifacts`、`required_deliverables`、`output_files`、`files`、`artifacts`、`file_list`、`deliverable_files`、`输出文件`、`必需文件`、`交付文件`、`文件清单`）：值可为字符串（按逗号/分号/中文逗号/换行拆分）、列表或对象（对象取 `path/file/name/文件/路径/名称`，也识别以 `.svg/.png/.json` 等结尾的键名）；看起来像文件路径（不含空格，含 `/`、路径分隔符或 `.svg/.png/.json/.pdf/.md/.csv/.txt/.tif/.tiff/.jpg/.jpeg/.eps` 后缀）的项收入 `files`，非路径短串按字段名处理；这些键不会再被当作必需字段名。
+   - 必需清单键（`required_fields`、`required`、`must_include`、`mustinclude`、`requirements`、`requirement`、`expected_fields`、`field_list`、`result_fields`、`必须字段`、`必需字段`、`必须包含`、`包含字段`）：值可为列表、对象或以逗号/分号/换行分隔的字符串。列表逐项取字符串，元素为对象时取 `name`/`field`/`key`/`字段`/`名称`；对象值把每个键名收入字段（长描述文本再经 `_scan_prose_fields` 扫描点路径与别名）。字段名保留方括号下标与通配（`figures[0].id`、`figures[*].objects[*].id`、`figures[].id`）。出现必需清单键时不再把同层其他键当字段名。
+   - 自然语言要求键（`instructions`、`instruction`、`guidance`、`criteria`、`rubric`、`checklist`、`expectations`、`expectation`、`constraints`、`要求`、`约束`）：扫描文本中根植于已知结果字段（`case_id/style_config/figures/figure_files/preview_files/output_files/assets/asset_mapping/verification/summary/contract` 等）的点路径，以及 `case id`、`style config`、`asset mapping`、`figure files`、`preview files`、`output files`、`warnings/uncertainties` 等英文别名；若契约块本身是纯文本或只靠文本抽出字段，`contract.warnings` 记录 `output contract is plain text; ...` 提示人工复核。
+   - 包裹键（`result`、`result_json`、`resultjson`、`output`、`outputs`、`fields`、`properties`、`contract`、`result_schema`、`schema_fields`、`output_fields`、`契约`、`字段`、`deliverables`）：递归进入包裹值（不把包裹键本身当字段名；包裹层里的文件清单与自然语言要求同样处理）；若已出现必需清单键，只扫描剩余点路径键后返回。
+   - 其余情况：把同层每个“看起来像字段名”的键收入清单。字段名判定拒绝含空白字符的键；允许字母数字、`_`、`.`、`-`、方括号与 `*`/`?` 通配；排除 `_` 开头与元信息键（`description/desc/note/notes/type/types/schema/version/format/formats/example/examples/filename/path/comment/说明/备注/格式/文件名/是否必需/title/name/kind/hint/hints/purpose`、目录/编码/大小/格式/可选字段/权重等配置键）。
+   - 字符串列表里的元素若为字段名样式（长度≤60，仅字母数字、`_`、`.`、`-`、`[]*?` 或非 ASCII 字符）收入 `required`；看起来像文件路径的字符串则收入 `files`；支持点路径（如 `reuse.style_tokens`）。
    - 另外收集 `case_scalars`：case 顶层的字符串/数字/布尔标量（`str(v)` 长度≤300），供字段补位时按规范化键名匹配。
-3. **字段与文件校验（`gs_case.check_contract`）**：对每个必需名用 `_has_path(result, name)` 检查是否存在——支持顶层键、点路径、方括号下标（`figures[0].id`）、`[]`/通配与键名规范化匹配，列表按宽松方式向下查找（值为 `null`/空列表也算“存在”）。必需文件先经 `expand_contract_files` 把 `<...>`/`{...}` 占位替换为各图 id（如 `previews/{figure_id}.png` 展开为 3 条），再用 `_file_known` 在 `result.json`、`figure_files`、`preview_files`、`output_files`、`style_config_path`/`asset_mapping_path`/`manifest_path` 以及 `--outdir`/`outdir` 目录遍历结果中做相对路径/后缀匹配（忽略大小写与开头的 `./`、`/`，如契约写 `/app/output/figures/a.svg` 可匹配 `figures/a.svg`）；含 `*`/`?` 的路径按 `fnmatch` 通配匹配（如 `figures/*.svg`）。返回 `{parsed, required: <字段数量>, present, missing, files_required: <文件数量>, files_present, files_missing}`。
+3. **字段与文件校验（`gs_case.check_contract`）**：对每个必需名用 `_has_path(result, name)` 检查是否存在——先查字面顶层点路径键，再支持顶层键、点路径、方括号下标（`figures[0].id`）、`[]` 宽松列表查找与通配段（`*`/`?`/`**` 匹配任意字典值或列表项，如 `figures[*].id`、`figures[*].objects[*].id`），字典键按原名/规范化名/通配依次匹配，列表按下标或宽松向下查找（值为 `null`/空列表也算“存在”）。必需文件先经 `expand_contract_files` 把 `<...>`/`{...}` 占位替换为各图 id（如 `previews/{figure_id}.png` 展开为 3 条），再用 `_file_known` 在 `result.json`、`figure_files`、`preview_files`、`output_files`、`style_config_path`/`asset_mapping_path`/`manifest_path` 以及 `--outdir`/`outdir` 目录遍历结果中做相对路径/后缀匹配（忽略大小写与开头的 `./`、`/`，如契约写 `/app/output/figures/a.svg` 可匹配 `figures/a.svg`）；含 `*`/`?` 的路径按 `fnmatch` 通配匹配（如 `figures/*.svg`）。返回 `{parsed, required: <字段数量>, present, missing, files_required: <文件数量>, files_present, files_missing}`。
 
 `check_contract` 的 `required` 是**数量**（int），而 `parse_contract` 的 `required` 是字段名列表；`build_result` 使用后者并据此写 `result.contract` 与 `contract_fields` 检查。
 
@@ -74,13 +75,13 @@
 
 `build_result` 对契约要求的每个字段名按以下顺序补位（已存在于 `result` 的字段直接命中）：
 
-1. **别名补位**：从 `gs_result._ALIASES` 取值，如 `style`/`style_rules`/`style_guide`/`theme`/`样式配置` → `style_config`，`mapping`/`asset_map`/`素材映射` → `asset_mapping`，`previews`/`png_files`/`预览图` → `preview_files`，`svg_files`/`图稿文件` → `figure_files`，`deliverables`/`outputs`/`output_files` → `output_files`，`verify`/`verification_report` → `verification`，`reuse_rules` → `reuse`，`case_no`/`caseId` → `case_id`，`limitations` → `limits`，`note`/`说明` → `notes`，`summary`/`摘要` 等。
+1. **别名补位**：从 `gs_result._ALIASES` 取值（含点路径时按就地嵌套写入，见第 5 条），如 `style`/`style_rules`/`style_guide`/`theme`/`样式配置` → `style_config`，`mapping`/`asset_map`/`素材映射` → `asset_mapping`，`previews`/`png_files`/`预览图` → `preview_files`，`svg_files`/`图稿文件` → `figure_files`，`deliverables`/`outputs`/`output_files` → `output_files`，`verify`/`verification_report` → `verification`，`reuse_rules` → `reuse`，`case_no`/`caseId` → `case_id`，`limitations` → `limits`，`note`/`说明` → `notes`，`summary`/`摘要` 等。
 2. **case 标量补位**：`parse_contract` 收集的 `case_scalars` 中存在同名（规范化键名）条目时取其值，如契约要求 `title` 而 case 顶层有 `title`。
-3. **语义目标补位**：`_smart_target` 按字段名中的关键词映射到已有字段，如含 `overview/summary/摘要` → `summary`，`style/风格/palette` → `style_config`，`mapping/映射` → `asset_mapping`，`preview/png` → `preview_files`，`figurefile/svgfile` → `figure_files`，`outputfile/files/交付文件` → `output_files`（`output_manifest` 也走别名 → `output_files`），`limit` → `limits`，`asset/素材` → `assets`，`reuse/复用` → `reuse`；优先于泛化的 `figure` → `figures`。
+3. **语义目标补位**：`_smart_target` 按字段名中的关键词映射到已有字段（仅用于非嵌套顶层字段名；点路径/方括号字段不会写入容器值，避免自引用或循环引用），如含 `overview/summary/摘要` → `summary`，`style/风格/palette` → `style_config`，`mapping/映射` → `asset_mapping`，`preview/png` → `preview_files`，`figurefile/svgfile` → `figure_files`，`outputfile/files/交付文件` → `output_files`（`output_manifest` 也走别名 → `output_files`），`limit` → `limits`，`asset/素材` → `assets`，`reuse/复用` → `reuse`；优先于泛化的 `figure` → `figures`。
 4. **计数补位**：字段名含 `count/num/total/数量/总数/个数` 时由 `_count_value` 从 `summary` 取值（如 `figure_count`→`summary.figures`、`svg_count`/`png_count`/`object_count`/`asset_count`/`unresolved_count`/`mapped_count`）。
-5. **空值补位**：仍无值则写 `null`，并把字段名加入 `contract.unfilled`；同时向 `uncertainties` 追加 `{item: 'output contract', detail: "required field 'x' has no mapped value; emitted as null for manual completion"}`，`notes` 记录 `null-filled`。
+5. **嵌套补写与空值补位**：`gs_result._set_field` 按点/方括号路径逐段创建或写入嵌套字典/列表（如 `style_config.palette.primary`、`figures[0].id`）；通配段（`*`/`?`/`**`）遍历列表项或字典值，把值写入每个匹配容器；点路径的别名/标量/计数补位值若为 dict/list（容器）会被拒绝并列入 `contract.unfilled`，且禁止把容器自身对象写为自身成员。仍无值写 `null`（嵌套路径写为末端 `null`），并把字段名加入 `contract.unfilled`；同时向 `uncertainties` 追加 `{item: 'output contract', detail: "required field 'x' has no mapped value; emitted as null for manual completion"}`，`notes` 记录 `null-filled`。无法写入的路径（越界下标、非容器中间节点等）同样列入 `contract.unfilled`。
 
-补位后重新用 `check_contract` 检查：字段全部存在即 `contract_fields` 检查通过（`detail` 注明 `null-filled for manual completion: ...`），空值补位**不会**导致 `status=partial`，但提醒人工在 `result.json` 顶层补全或改名为真实字段。`contract` 结构为 `{found, path, required, missing, unfilled, filled, ok}`（`filled = len(required) - len(unfilled)`）。
+补位后重新用 `check_contract` 检查：字段全部存在即 `contract_fields` 检查通过（`detail` 注明 `null-filled for manual completion: ...`），成功写入的空值补位**不会**导致 `status=partial`（越界下标等未能写入的字段仍留在 `missing`，`contract_fields` 失败并使 `status=partial`），但提醒人工在 `result.json` 补全或改名为真实字段。`contract` 结构为 `{found, path, required, missing, unfilled, filled, ok}`（`filled = len(required) - len(unfilled)`）。
 
 契约列出必需文件时（`files` 非空），再追加 `contract_files` 检查：先按 `result.figures` 展开 `{figure_id}` 等占位，再用 `result.output_files`、`figure_files`、`preview_files`、契约复制产物（`manifest.contract_copies`）与输出目录实际文件做相对路径/后缀/`fnmatch` 通配匹配，命中项写入 `contract.files_present`，未命中写入 `contract.files_missing`；有缺失时该项 `ok=false`、`contract.ok=false`、`verification.status='failed'`、`result.status='partial'`，`result` 命令退出码 1（`--allow-partial` 时仍写文件并返回 0）。
 
@@ -100,7 +101,7 @@
 | `asset mapping` | `mapping.warnings` 每条（如素材用量超过可用数量） |
 | `edge skipped` | 渲染清单中 `edge_skips`（未知对象 id、零长度连线） |
 | `png preview` | `png_notes` 含 `native` 或 `fallback` 的条目（如非 ASCII 字形以方框占位、后端回退）；或 `png_error` |
-| `layout` | 渲染清单 `warnings`（如文本块溢出卡片高度） |
+| `layout` | 渲染清单 `warnings`（如文本块溢出卡片高度、网格列数/行数按画布容量收紧、间距收紧、卡片缩放到低于标称尺寸、内容仍超界提示） |
 | `output contract` | 契约解析告警（`contract.warnings`），以及每个空值补位字段（`contract.unfilled`，提示该必填字段写为 `null` 需人工补全） |
 | `failed check` | `verification.checks` 中每个 `ok=false` 的检查 |
 | `run failure` | `run` 中止时生成的失败结果（`detail` 为异常消息） |

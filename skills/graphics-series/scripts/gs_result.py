@@ -160,8 +160,8 @@ def reuse_payload(style, mapping, scene):
         ikey = gs_icons.resolve_icon_key(str(a.get('icon') or 'generic'))
         rec = {'id': a.get('id'), 'name': a.get('name'), 'type': a.get('type'), 'icon': a.get('icon'),
                'glyph': gs_icons.icon_fingerprint(ikey, ''), 'palette_slot': a.get('palette_slot'),
-               'used_total': a.get('used_total', 0), 'used_by_figures': a.get('used_by_figures', []),
-               'unused': bool(a.get('unused'))}
+               'used_total': a.get('used_total', 0), 'available': a.get('available'),
+               'used_by_figures': a.get('used_by_figures', []), 'unused': bool(a.get('unused'))}
         assets.append(rec)
         if rec['unused']:
             unused.append(a.get('id'))
@@ -250,6 +250,68 @@ def uncertainties_payload(scene, style, mapping, manifest, contract, verificatio
     return uniq
 
 
+def _field_is_nested(name):
+    raw = str(name)
+    return '.' in raw or '[' in raw or ']' in raw
+
+
+def _set_field(result, name, value, allow_container=True):
+    raw = str(name)
+    if not _field_is_nested(raw):
+        if not allow_container and isinstance(value, (dict, list)):
+            return False
+        result[raw] = value
+        return True
+    if not allow_container and isinstance(value, (dict, list)):
+        return False
+    parts = [x for x in raw.replace('[', '.').replace(']', '.').split('.') if x != '']
+    if len(parts) <= 1:
+        result[raw] = value
+        return True
+
+    def assign(cur, idx):
+        if idx >= len(parts):
+            return False
+        part = parts[idx]
+        last = idx == len(parts) - 1
+        if part in ('*', '?', '**'):
+            if isinstance(cur, list):
+                ok = False
+                for it in cur:
+                    if isinstance(it, (dict, list)):
+                        ok = assign(it, idx + 1) or ok
+                return ok
+            if isinstance(cur, dict):
+                ok = False
+                for vv in cur.values():
+                    if isinstance(vv, (dict, list)):
+                        ok = assign(vv, idx + 1) or ok
+                return ok
+            return False
+        if isinstance(cur, dict):
+            if last:
+                if value is cur:
+                    return False
+                cur[part] = value
+                return True
+            if part not in cur or cur.get(part) is None:
+                cur[part] = {}
+            nxt = cur.get(part)
+            if isinstance(nxt, (dict, list)):
+                return assign(nxt, idx + 1)
+            return False
+        if isinstance(cur, list):
+            if part.isdigit():
+                i = int(part)
+                if 0 <= i < len(cur) and isinstance(cur[i], (dict, list)):
+                    return assign(cur[i], idx + 1)
+                return False
+            return False
+        return False
+
+    return assign(result, 0)
+
+
 def build_result(scene, style, mapping, verification, manifest, contract=None, extra_notes=None, outdir=None):
     case_id = (scene or {}).get('case_id') or (style or {}).get('case_id') or (mapping or {}).get('case_id') or ''
     figures = figures_payload(scene, mapping, manifest)
@@ -305,20 +367,25 @@ def build_result(scene, style, mapping, verification, manifest, contract=None, e
         for name in list(cc.get('missing') or []):
             if name in result:
                 continue
+            nested = _field_is_nested(name)
             src = _alias_source(name)
             if src and src in result:
-                result[name] = result[src]
+                if not _set_field(result, name, result[src], allow_container=not nested):
+                    unfilled.append(name)
             elif gs_case._key(str(name)) in scalars:
-                result[name] = scalars[gs_case._key(str(name))]
+                if not _set_field(result, name, scalars[gs_case._key(str(name))], allow_container=True):
+                    unfilled.append(name)
             else:
                 tgt = _smart_target(name, result)
                 cnt = _count_value(name, result)
-                if tgt is not None:
-                    result[name] = result[tgt]
+                if tgt is not None and not nested:
+                    if not _set_field(result, name, result[tgt], allow_container=True):
+                        unfilled.append(name)
                 elif cnt is not None:
-                    result[name] = cnt
+                    if not _set_field(result, name, cnt, allow_container=True):
+                        unfilled.append(name)
                 else:
-                    result[name] = None
+                    _set_field(result, name, None, allow_container=True)
                     unfilled.append(name)
         cc = gs_case.check_contract(contract, result)
         missing_now = list(cc.get('missing') or [])

@@ -1038,5 +1038,157 @@ class GraphicsSeriesSkillTests(unittest.TestCase):
             self.assertEqual(m['mappings'][0]['method'], 'reuse')
             self.assertEqual(m['mappings'][0]['palette_slot'], 'accent')
 
+
+    def test_34_contract_parsing_variants_and_nested_fill(self):
+        p1 = gs_case.parse_contract({'output_contract': {
+            'required_fields': {'case_id': 'unique case identifier', 'figures': 'figure list',
+                                'summary.total_figures': 'number of figures'},
+            'required_files': 'result.json, figures/*.svg'}})
+        self.assertEqual(p1['required'], ['case_id', 'figures', 'summary.total_figures'])
+        self.assertEqual(p1['files'], ['result.json', 'figures/*.svg'])
+        p2 = gs_case.parse_contract({'deliverables': {
+            'must_include': ['case_id', 'summary.total_figures'],
+            'requirements': 'Write case_id, style_config and asset_mapping; figures should be listed.',
+            'outputs': ['result.json']}})
+        for name in ('case_id', 'summary.total_figures', 'style_config', 'asset_mapping', 'figures'):
+            self.assertIn(name, p2['required'])
+        self.assertIn('result.json', p2['files'])
+        p3 = gs_case.parse_contract({'output_contract': 'Deliver case_id, style_config, asset_mapping, figures, and warnings.'})
+        for name in ('case_id', 'figures', 'style_config', 'asset_mapping', 'uncertainties'):
+            self.assertIn(name, p3['required'])
+        self.assertTrue(any('plain text' in w for w in p3['warnings']))
+        p4 = gs_case.parse_contract({'output_contract': {
+            'required_fields': ['case_id', 'figures[*].id', 'figures[0].id', 'figures[*].objects[*].id'],
+            'required_files': ['result.json', 'figures/<figure_id>.svg']}})
+        self.assertEqual(p4['required'], ['case_id', 'figures[*].id', 'figures[0].id', 'figures[*].objects[*].id'])
+        self.assertEqual(p4['files'], ['result.json', 'figures/<figure_id>.svg'])
+        case, style, scene, mapping = demo_parts()
+        with tempfile.TemporaryDirectory() as t:
+            manifest = gs_scene.render_dir(scene, style, mapping, t, png='none')
+            ver = gs_verify.verify_output(t, scene, style, mapping, require_png=False)
+            ct = {'found': True, 'path': 'output_contract',
+                  'required': ['case_id', 'figures[0].id', 'figures[*].objects[*].id', 'figures[*].note',
+                               'figures[*].objects[*].note', 'style_config.palette.primary',
+                               'verification.passed', 'title'],
+                  'raw': {}, 'warnings': [], 'case_scalars': {'title': 'Nested Title'}}
+            res = gs_result.build_result(scene, style, mapping, ver, manifest, contract=ct)
+            self.assertEqual(res['title'], 'Nested Title')
+            self.assertTrue(all('note' in f and f['note'] is None for f in res['figures']))
+            self.assertTrue(all('note' in o and o['note'] is None for f in res['figures'] for o in f['objects']))
+            self.assertNotIn('figures[0].id', res)
+            self.assertNotIn('verification.passed', res)
+            self.assertIsNone(res['verification']['passed'])
+            self.assertEqual(res['status'], 'completed')
+            self.assertEqual(sorted(res['contract']['unfilled']),
+                             ['figures[*].note', 'figures[*].objects[*].note', 'verification.passed'])
+            self.assertTrue(all('available' in a for a in res['reuse']['assets']))
+            json.dumps(res, ensure_ascii=False)
+            ct2 = {'found': True, 'path': 'output_contract', 'raw': {}, 'warnings': [], 'case_scalars': {},
+                   'required': ['case_id', 'figures[9].id', 'status.code']}
+            res2 = gs_result.build_result(scene, style, mapping, ver, manifest, contract=ct2)
+            self.assertIn('figures[9].id', res2['contract']['missing'])
+            self.assertIn('status.code', res2['contract']['missing'])
+            self.assertIn('figures[9].id', res2['contract']['unfilled'])
+            self.assertEqual(res2['status'], 'partial')
+            self.assertIsInstance(res2['status'], str)
+            json.dumps(res2, ensure_ascii=False)
+
+    def test_35_text_sanitization_and_grid_fit(self):
+        case = demo_case()
+        case['case_id'] = 'clean-grid-01'
+        case['assets'] = [{'id': 'a1', 'name': '光源', 'icon_hint': 'laser', 'count': 12}]
+        case['figures'] = [
+            {'id': 'text-fig', 'title': 'Line1\nLine2\tTab\x01Ctrl',
+             'objects': [{'id': 'o1', 'label': 'A\nB\x02C', 'asset': 'a1', 'asset_name': '光源'}], 'edges': []},
+            {'id': 'grid-fig', 'title': 'Grid Fit', 'layout': {'type': 'grid', 'cols': 8, 'direction': 'tb'},
+             'objects': [{'id': 'g%d' % i, 'label': 'Node %d' % i, 'asset': 'a1'} for i in range(8)]},
+        ]
+        style = series.build_style_from_case(case)
+        scene = gs_case.adopt_case(case)
+        gfig = [f for f in scene['figures'] if f['id'] == 'grid-fig'][0]
+        self.assertEqual(gfig['layout'], 'grid')
+        self.assertEqual(gfig['cols'], 8)
+        self.assertEqual(gfig['direction'], 'tb')
+        mapping = gs_case.match_assets(scene, style)
+        with tempfile.TemporaryDirectory() as t:
+            manifest = gs_scene.render_dir(scene, style, mapping, t, png='none')
+            ver = gs_verify.verify_output(t, scene, style, mapping, require_png=False)
+            self.assertEqual(ver['status'], 'passed', ver.get('failed'))
+            self.assertEqual(ver['metrics']['label_preservation_pct'], 100.0)
+            troot = ET.parse(os.path.join(t, 'figures', 'text-fig.svg')).getroot()
+            self.assertEqual(joined_texts(troot, 'gs-title'), ['Line1 Line2 Tab Ctrl'])
+            self.assertEqual(joined_texts(troot, 'gs-label'), ['A B C'])
+            grot = ET.parse(os.path.join(t, 'figures', 'grid-fig.svg')).getroot()
+            tiles = [e for e in grot.iter() if 'gs-tile' in (e.get('class') or '')]
+            self.assertEqual(len(tiles), 8)
+            for e in tiles:
+                x, y, w, h = float(e.get('x')), float(e.get('y')), float(e.get('width')), float(e.get('height'))
+                self.assertGreaterEqual(x, 0.0)
+                self.assertGreaterEqual(y, 0.0)
+                self.assertLessEqual(x + w, 960.0 + 0.01)
+                self.assertLessEqual(y + h, 540.0 + 0.01)
+            gmeta = [f for f in manifest['figures'] if f['figure_id'] == 'grid-fig'][0]
+            self.assertTrue(any(('tightened' in w or 'clamped' in w or 'shrunk' in w)
+                                for w in gmeta.get('warnings') or []))
+
+
+    def test_36_prose_style_merge_warnings_and_icons(self):
+        text = ('字体统一使用 Arial，标题 24px，标签 16，注释 12px，stroke 2.5px，radius 12px，'
+                '图标 64px，palette slots primary,secondary,accent')
+        tok = gs_style.parse_style_text(text)
+        self.assertEqual(tok['family']['value'], 'Arial')
+        self.assertEqual({k: v['value'] for k, v in tok['sizes'].items()},
+                         {'title': 24, 'label': 16, 'note': 12})
+        self.assertEqual(tok['stroke_width']['value'], 2.5)
+        self.assertEqual(tok['corner_radius']['value'], 12)
+        self.assertEqual(tok['icon_size']['value'], 64)
+        self.assertEqual(tok['slots']['value'], ['primary', 'secondary', 'accent'])
+        tok2 = gs_style.parse_style_text('无衬线字体 Arial/Helvetica；标题字号 28；label 18；note 13')
+        self.assertEqual(tok2['family']['value'], 'Arial')
+        self.assertEqual({k: v['value'] for k, v in tok2['sizes'].items()},
+                         {'title': 28, 'label': 18, 'note': 13})
+        tok3 = gs_style.parse_style_text('配色统一，字体也不一致。最多 50 个 UTF-8 文本文件，'
+                                         '单文件不超过 500 KB，64 次模型请求、900 秒。')
+        self.assertIsNone(tok3['family'])
+        self.assertEqual(tok3['sizes'], {})
+        self.assertIsNone(tok3['stroke_width'])
+        self.assertIsNone(tok3['corner_radius'])
+        self.assertIsNone(tok3['icon_size'])
+        self.assertIsNone(tok3['slots'])
+        case = {'case_id': 'merge-01', 'style_requirements': {'font': {'family': 'Noto Sans SC'}},
+                'style_notes': text,
+                'assets': [{'id': 'a1', 'name': '光源'}],
+                'figures': [{'id': 'f1', 'title': 'F1',
+                             'objects': [{'id': 'o1', 'label': '光源', 'asset': 'a1'}]}]}
+        self.assertIn('style_notes', series.style_raw_from_case(case))
+        st = series.build_style_from_case(case, use_reference=False)
+        self.assertEqual(st['font']['family'], 'Noto Sans SC')
+        self.assertEqual(st['font']['size_title'], 24)
+        self.assertEqual(st['font']['size_label'], 16)
+        self.assertEqual(st['font']['size_note'], 12)
+        self.assertEqual(st['stroke']['width'], 2.5)
+        self.assertEqual(st['stroke']['corner_radius'], 12)
+        self.assertEqual(st['icon']['size'], 64)
+        self.assertEqual(st['palette_slots'], ['primary', 'secondary', 'accent'])
+        self.assertEqual(st['sources'].get('font.size_title'), 'style_notes.font.size_title')
+        self.assertEqual(st['sources'].get('palette_slots'), 'style_notes.palette_slots')
+        w = gs_case.adopt_case({'case_id': 'warn-01', 'assets': [{'id': 'a1', 'name': '光源'}],
+                                'figures': [{'id': 'raster-empty', 'title': 'R', 'source': 'diagram.png'},
+                                            {'id': 'plain-empty', 'title': 'E'},
+                                            {'id': 'svg-src', 'title': 'S', 'source': 'missing_on_disk.svg'}]})
+        warns = w['adopt_report']['warnings']
+        self.assertTrue(any('diagram.png is raster' in x for x in warns))
+        self.assertTrue(any('plain-empty has no objects after adoption' in x for x in warns))
+        self.assertTrue(any('missing_on_disk.svg' in x for x in warns))
+        alias_expect = {'阳极': 'electrode', '阴极': 'electrode', '真空泵': 'pump', '高压釜': 'reactor',
+                        '手套箱': 'reactor', '紫外灯': 'laser', '光电探测器': 'detector', '工作站': 'computer',
+                        '离心管': 'vial', '拉曼': 'microscope', '烘箱': 'heat', '阳离子': 'charge',
+                        '电磁波': 'wave', '磁控溅射': 'coating', '离子交换膜': 'membrane', '多孔板': 'plate',
+                        '循环泵': 'pump'}
+        for name, key in alias_expect.items():
+            self.assertEqual(gs_icons.match_icon(name), key, name)
+        self.assertEqual(gs_icons.match_icon('阀门'), 'valve')
+        self.assertEqual(gs_icons.match_icon('电极'), 'electrode')
+
 if __name__ == '__main__':
     unittest.main()

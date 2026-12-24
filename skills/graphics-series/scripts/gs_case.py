@@ -178,7 +178,7 @@ def extract_assets(case):
                 icon = raw[k].strip()
                 break
         count = None
-        for k in ('count', 'quantity', 'available', 'max_uses', 'available_count', '数量', '可用数量', '库存'):
+        for k in ('count', 'quantity', 'available', 'max_uses', 'max_count', 'limit', 'quota', 'available_count', 'usable_count', 'available_quantity', '数量', '可用数量', '库存'):
             if k in raw and not isinstance(raw[k], bool):
                 try:
                     count = max(0, int(raw[k]))
@@ -236,7 +236,7 @@ def _parse_object(o, j, fid):
             note = o[k].strip()
             break
     count = 1
-    for k in ('count', 'quantity', 'num', 'n', 'instances', 'copies', 'multiplicity', 'amount', 'num_instances', 'required_count', 'need_count', '数量', '个数', '实例数', '份数', '出现次数', '需求数量'):
+    for k in ('count', 'quantity', 'num', 'number', 'n', 'instances', 'instance_count', 'copies', 'repeats', 'use_count', 'multiplicity', 'amount', 'num_instances', 'required_count', 'need_count', '数量', '个数', '实例数', '份数', '出现次数', '需求数量'):
         if k in o and not isinstance(o[k], bool):
             try:
                 v = int(o[k])
@@ -355,7 +355,7 @@ def _parse_figure(fr, i):
                         b = str(e[k])
                         break
                 if a and b:
-                    for k in ('label', 'text', 'name', '标签', '名称', '说明'):
+                    for k in ('label', 'text', 'name', 'relation', 'relationship', '标签', '名称', '说明'):
                         if isinstance(e.get(k), str) and e[k].strip():
                             lab = e[k].strip()
                             break
@@ -365,26 +365,54 @@ def _parse_figure(fr, i):
             elif isinstance(e, str):
                 warnings.append('figure %s has text edge %r; skipped' % (fid, e[:30]))
     layout = None
+    cols = None
+    fdir = None
+    layout_raw = None
     for k in ('layout', 'arrangement', 'layout_type', '排列', '布局'):
-        if isinstance(fr.get(k), str):
-            lv = _key(fr[k])
-            for cand in ('flow', 'grid', 'row', 'free'):
-                if cand in lv:
-                    layout = cand
-                    break
+        if isinstance(fr.get(k), (str, dict)):
+            layout_raw = fr.get(k)
+            break
+    if isinstance(layout_raw, dict):
+        for k in ('type', 'mode', 'kind', 'layout', 'name', '类型', '模式', '布局'):
+            if isinstance(layout_raw.get(k), str):
+                lv = _key(layout_raw[k])
+                for cand in ('flow', 'grid', 'row', 'free'):
+                    if cand in lv:
+                        layout = cand
+                        break
             if layout:
                 break
-    cols = None
-    for k in ('cols', 'columns', '列数', 'grid_cols'):
-        if isinstance(fr.get(k), int) and not isinstance(fr.get(k), bool) and 1 <= fr[k] <= 8:
-            cols = fr[k]
-            break
-    fdir = None
-    for k in ('direction', 'orientation', '方向', '排版方向'):
-        if isinstance(fr.get(k), str):
-            fdir = _norm_direction_local(fr[k])
-            if fdir:
+        for k in ('cols', 'columns', 'n_cols', 'grid_cols', '列数', '列'):
+            v = layout_raw.get(k)
+            if isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 8:
+                cols = v
                 break
+        for k in ('direction', 'orientation', 'flow', '方向'):
+            if isinstance(layout_raw.get(k), str):
+                fdir = _norm_direction_local(layout_raw[k])
+                if fdir:
+                    break
+    elif isinstance(layout_raw, str):
+        lv = _key(layout_raw)
+        for cand in ('flow', 'grid', 'row', 'free'):
+            if cand in lv:
+                layout = cand
+                break
+    if cols is None:
+        for k in ('cols', 'columns', 'n_cols', 'grid_cols', 'grid_columns', '列数'):
+            v = fr.get(k)
+            if isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 8:
+                cols = v
+                break
+            if isinstance(v, str) and v.strip().isdigit() and 1 <= int(v.strip()) <= 8:
+                cols = int(v.strip())
+                break
+    if fdir is None:
+        for k in ('direction', 'orientation', '方向', '排版方向'):
+            if isinstance(fr.get(k), str):
+                fdir = _norm_direction_local(fr[k])
+                if fdir:
+                    break
     action = None
     for k in ('action', 'operation', 'change', 'status', 'state', '操作', '变更', '状态', '任务'):
         if isinstance(fr.get(k), str) and fr[k].strip():
@@ -612,6 +640,9 @@ def adopt_case(case, case_id=None, direction_override=None, base_dir=None):
             if fig.get('objects'):
                 continue
             svg_text = inline if isinstance(inline, str) else _read_source_svg(fig.get('source'), base_dir)
+            if svg_text is None and isinstance(fig.get('source'), str) and fig.get('source').strip():
+                src_name = os.path.basename(fig['source'].replace(chr(92), '/'))
+                warnings.append('figure %s source could not be read as SVG: %s' % (fig['id'], src_name))
             if isinstance(svg_text, str):
                 recs = extract_svg_texts(svg_text)
                 labs = [r['text'] for r in recs if r.get('text')]
@@ -645,6 +676,14 @@ def adopt_case(case, case_id=None, direction_override=None, base_dir=None):
                                 fig['direction'] = 'lr'
                     warnings.append('figure %s had no object list; extracted %d text labels from its source SVG%s (verify manually)'
                                     % (fig['id'], len(labs), ' with positions' if have_xy else ''))
+        for fig in figures:
+            if not fig.get('objects'):
+                src = fig.get('source')
+                if isinstance(src, str) and src.lower().rsplit('.', 1)[-1] in ('png', 'jpg', 'jpeg', 'tif', 'tiff', 'bmp', 'webp'):
+                    warnings.append('figure %s has no object list and its source %s is raster; only SVG sources are parsed for labels (inspect manually)'
+                                    % (fig['id'], os.path.basename(src.replace(chr(92), '/'))))
+                else:
+                    warnings.append('figure %s has no objects after adoption; inspect case.json or pass a manual --scene' % fig['id'])
     direction = direction_override or _norm_direction_local(_first_scalar(case, DIRECTION_KEYS) or '')
     if direction is None:
         for fr in figures:
@@ -936,11 +975,47 @@ def match_assets(scene, style, prior=None):
                     'assets_total': len(assets_out), 'assets_used': len([x for x in assets_out if not x['unused']]),
                     'assets_unused': len([x for x in assets_out if x['unused']])},
     }
-CONTRACT_META = _norm_keys(['description', 'desc', 'note', 'notes', 'type', 'types', 'schema', 'version', 'format', 'formats', 'example', 'examples', 'filename', 'path', 'comment', '说明', '备注', '格式', '文件名', '是否必需', 'title', 'name', 'kind', 'hint', 'hints', 'purpose'])
+CONTRACT_META = _norm_keys(['description', 'desc', 'note', 'notes', 'type', 'types', 'schema', 'version', 'format', 'formats', 'example', 'examples', 'filename', 'path', 'comment', '说明', '备注', '格式', '文件名', '是否必需', 'title', 'name', 'kind', 'hint', 'hints', 'purpose',
+                             'output_dir', 'output_directory', 'outdir', 'dir', 'directory', 'root', 'base_dir', 'prefix', 'encoding', 'language', 'lang', 'max_files', 'max_size', 'size_limit', 'output_format', 'deliverable_format', 'optional_fields', 'extra_fields', 'optional', 'weight', 'weights', 'scoring'])
 CONTRACT_WRAPPERS = _norm_keys(['result', 'resultjson', 'result_json', 'output', 'outputs', 'fields', 'properties', 'contract', 'result_schema', 'schema_fields', 'output_fields', '契约', '字段', 'deliverables'])
-REQUIRED_LIST_KEYS = _norm_keys(['required_fields', 'requiredfields', 'required', '必须字段', '必需字段', 'result_fields'])
+REQUIRED_LIST_KEYS = _norm_keys(['required_fields', 'requiredfields', 'required', 'must_include', 'mustinclude', 'requirements', 'requirement', 'expected_fields', 'field_list', 'result_fields', '必须字段', '必需字段', '必须包含', '包含字段'])
 CONTRACT_FILE_KEYS = _norm_keys(['required_files', 'required_outputs', 'required_artifacts', 'required_deliverables', 'output_files', 'files', 'artifacts', 'file_list', 'deliverable_files', '输出文件', '必需文件', '交付文件', '文件清单'])
+CONTRACT_PROSE_KEYS = _norm_keys(['instructions', 'instruction', 'guidance', 'criteria', 'rubric', 'checklist', 'expectations', 'expectation', 'constraints', '要求', '约束'])
+KNOWN_RESULT_FIELDS = ['schema', 'case_id', 'status', 'figures', 'figure_files', 'preview_files', 'output_files', 'assets', 'style_config', 'style_config_path', 'asset_mapping', 'asset_mapping_path', 'reuse', 'verification', 'metrics', 'checks', 'uncertainties', 'limits', 'notes', 'summary', 'contract']
+PROSE_ALIASES = [(r'case[ _-]?id', 'case_id'), (r'style[ _-]?(?:config(?:uration)?|guide|rules?|spec)', 'style_config'),
+                 (r'asset[ _-]?mapping', 'asset_mapping'), (r'figure[ _-]?files?', 'figure_files'),
+                 (r'preview[ _-]?(?:files?|images?)', 'preview_files'), (r'output[ _-]?files?', 'output_files'),
+                 (r'uncertaint(?:y|ies)|warnings?', 'uncertainties')]
 FILE_EXTS = ('.svg', '.png', '.json', '.pdf', '.md', '.csv', '.txt', '.tif', '.tiff', '.jpg', '.jpeg', '.eps')
+_DOTTED_PATH_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+')
+
+
+def _scan_prose_fields(text):
+    out = []
+    if not isinstance(text, str) or not text.strip():
+        return out
+    seen = set()
+
+    def push(v):
+        v = str(v).strip()
+        if v and v not in seen and _is_field_name(v) and len(v) <= 80:
+            seen.add(v)
+            out.append(v)
+
+    roots = set(_key(f) for f in KNOWN_RESULT_FIELDS)
+    for m in _DOTTED_PATH_RE.finditer(text):
+        fp = m.group(0)
+        if _key(fp.split('.', 1)[0]) in roots:
+            push(fp)
+    rest = _DOTTED_PATH_RE.sub(lambda m: ' ' if _key(m.group(0).split('.', 1)[0]) in roots else m.group(0), text)
+    low = rest.lower()
+    for name in KNOWN_RESULT_FIELDS:
+        if re.search(r'(?<![a-z0-9_])' + re.escape(name) + r'(?![a-z0-9_])', low):
+            push(name)
+    for pat, name in PROSE_ALIASES:
+        if re.search(r'(?<![a-z])' + pat + r'(?![a-z])', low):
+            push(name)
+    return out
 
 
 def _looks_like_file(s):
@@ -955,7 +1030,9 @@ def _looks_like_file(s):
 def _is_field_name(k):
     if not isinstance(k, str) or not k.strip() or k.startswith('_'):
         return False
-    return all(ord(c) > 0x2E80 or c.isalnum() or c in '_.-' for c in k)
+    if any(c.isspace() for c in k):
+        return False
+    return all(ord(c) > 0x2E80 or c.isalnum() or c in '_.-[]*?' for c in k)
 
 
 def parse_contract(case):
@@ -980,12 +1057,30 @@ def parse_contract(case):
             if fp and len(fp) <= 120 and fp not in files:
                 files.append(fp)
 
+    def add_prose(text):
+        for f in _scan_prose_fields(text):
+            if _looks_like_file(f):
+                add_file(f)
+            else:
+                add(f)
+
+    def _nested_contract(v):
+        return isinstance(v, dict) and any(
+            _key(x) in REQUIRED_LIST_KEYS or _key(x) in CONTRACT_FILE_KEYS or _key(x) in CONTRACT_WRAPPERS for x in v)
+
     def add_files_value(v, depth):
+        if depth > 5:
+            return
         if isinstance(v, str):
-            if _looks_like_file(v):
-                add_file(v)
-            elif _is_field_name(v) and len(v) <= 60:
-                add(v)
+            sv = v.strip()
+            if any(sep in sv for sep in (',', ';', chr(10), '，', '；')):
+                for part in re.split(r'[,;，；' + chr(10) + r']+', sv):
+                    add_files_value(part.strip(), depth + 1)
+                return
+            if _looks_like_file(sv):
+                add_file(sv)
+            elif _is_field_name(sv) and len(sv) <= 80:
+                add(sv)
         elif isinstance(v, (list, tuple)):
             for it in v:
                 add_files_value(it, depth + 1)
@@ -1005,50 +1100,96 @@ def parse_contract(case):
                     if not got and _looks_like_file(kk):
                         add_file(kk)
 
+    def add_required_value(v, depth):
+        if depth > 5:
+            return
+        if isinstance(v, str):
+            sv = v.strip()
+            if not sv:
+                return
+            if any(sep in sv for sep in (',', ';', chr(10), '，', '；')):
+                for part in re.split(r'[,;，；' + chr(10) + r']+', sv):
+                    add_required_value(part.strip(), depth + 1)
+                return
+            if _looks_like_file(sv):
+                add_file(sv)
+            elif _is_field_name(sv) and len(sv) <= 80:
+                add(sv)
+            else:
+                add_prose(sv)
+        elif isinstance(v, (list, tuple)):
+            for it in v:
+                add_required_value(it, depth + 1)
+        elif isinstance(v, dict):
+            for kk, vv in v.items():
+                ks = str(kk)
+                if _looks_like_file(ks):
+                    add_file(ks)
+                elif _is_field_name(ks) and len(ks) <= 80:
+                    add(ks)
+                if isinstance(vv, str) and len(vv.strip()) > 30:
+                    add_prose(vv)
+
     def walk_spec(o, depth=0):
         if depth > 4:
             return
         if isinstance(o, str):
             if _looks_like_file(o):
                 add_file(o)
-            elif _is_field_name(o) and len(o) <= 60:
+            elif _is_field_name(o) and len(o) <= 80:
                 add(o)
+            else:
+                add_prose(o)
             return
         if isinstance(o, list):
             for it in o:
                 walk_spec(it, depth + 1)
             return
         if isinstance(o, dict):
-            done_required = False
             for k, v in o.items():
                 if _key(k) in CONTRACT_FILE_KEYS:
                     add_files_value(v, depth)
+            done_required = False
+            wrappers = []
             for k, v in o.items():
-                if _key(k) in REQUIRED_LIST_KEYS and isinstance(v, list):
-                    for it in v:
-                        if isinstance(it, str):
-                            walk_spec(it, depth + 1)
-                        elif isinstance(it, dict):
-                            for nk in ('name', 'field', 'key', '字段', '名称'):
-                                if isinstance(it.get(nk), str):
-                                    add(it[nk])
-                                    break
+                kk = _key(k)
+                if kk in REQUIRED_LIST_KEYS:
+                    if _nested_contract(v):
+                        walk_spec(v, depth + 1)
+                    else:
+                        add_required_value(v, depth)
                     done_required = True
-            wrappers = [(k, v) for k, v in o.items()
-                        if _key(k) in CONTRACT_WRAPPERS and _key(k) not in REQUIRED_LIST_KEYS and isinstance(v, (list, dict))]
-            if wrappers:
-                for k, v in wrappers:
-                    walk_spec(v, depth + 1)
-                return
-            if done_required:
+                elif kk in CONTRACT_PROSE_KEYS and kk not in CONTRACT_FILE_KEYS:
+                    if isinstance(v, str):
+                        add_required_value(v, depth)
+                    elif _nested_contract(v):
+                        walk_spec(v, depth + 1)
+                    elif isinstance(v, (list, dict)):
+                        add_required_value(v, depth)
+                    done_required = True
+                elif kk in CONTRACT_WRAPPERS and kk not in REQUIRED_LIST_KEYS and isinstance(v, (list, dict)):
+                    wrappers.append((k, v))
+            for k, v in wrappers:
+                walk_spec(v, depth + 1)
+            if done_required or wrappers:
+                for k, v in o.items():
+                    kk = _key(k)
+                    if '.' in str(k) and _is_field_name(k) and kk not in CONTRACT_META and kk not in CONTRACT_FILE_KEYS:
+                        add(str(k).strip())
                 return
             for k, v in o.items():
-                if _key(k) in CONTRACT_META or _key(k) in CONTRACT_FILE_KEYS or k.startswith('_'):
+                kk = _key(k)
+                if kk in CONTRACT_META or kk in CONTRACT_FILE_KEYS or k.startswith('_') or kk in CONTRACT_WRAPPERS:
                     continue
                 if _is_field_name(k):
-                    add(k)
+                    if isinstance(v, str) and len(v) > 40 and (' ' in v or '，' in v):
+                        add_prose(v)
+                    else:
+                        add(k)
 
     walk_spec(spec)
+    if isinstance(spec, str) and (required or files):
+        warnings.append('output contract is plain text; field and file names were extracted by keyword matching')
     scalars = {}
     if isinstance(case, dict):
         for k, v in case.items():
@@ -1064,13 +1205,21 @@ def _path_parts(dotted):
 
 
 def _has_path(obj, dotted):
-    parts = [p for p in str(dotted).replace('[', '.').replace(']', '.').split('.') if p != '']
-    has_wild = '[]' in str(dotted) or '*' in str(dotted)
+    if isinstance(obj, dict) and isinstance(dotted, str) and dotted in obj:
+        return True
+    parts = [x for x in str(dotted).replace('[', '.').replace(']', '.').split('.') if x != '']
+    has_wild = '[]' in str(dotted) or '*' in str(dotted) or '?' in str(dotted)
 
     def walk(cur, idx):
         if idx == len(parts):
             return True
         part = parts[idx]
+        if part in ('*', '?', '**'):
+            if isinstance(cur, dict):
+                return any(walk(v, idx + 1) for v in cur.values())
+            if isinstance(cur, list):
+                return any(walk(v, idx + 1) for v in cur)
+            return False
         if isinstance(cur, dict):
             if part in cur:
                 return walk(cur[part], idx + 1)
@@ -1079,6 +1228,9 @@ def _has_path(obj, dotted):
                 if _key(str(k)) == nk:
                     return walk(cur[k], idx + 1)
             if has_wild:
+                for k in cur:
+                    if fnmatch.fnmatchcase(str(k).lower(), part.lower()):
+                        return walk(cur[k], idx + 1)
                 return any(walk(v, idx) for v in cur.values())
             return False
         if isinstance(cur, list):

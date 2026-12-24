@@ -20,7 +20,20 @@ _BANNED = [
     ('file scheme reference', 'file://'),
 ]
 
-_HREF_RE = re.compile(r'(?:href|src)\s*=\s*"([^"]*)"')
+_HREF_RE = re.compile(r'(?:href|src)\s*=\s*["\']([^"\']*)["\']')
+
+
+def _clean_text(value):
+    out = []
+    for ch in str(value):
+        o = ord(ch)
+        if ch in '\r\n\t':
+            out.append(' ')
+        elif o < 32 or o == 127 or 0xD800 <= o <= 0xDFFF or o in (0xFFFE, 0xFFFF):
+            out.append(' ')
+        else:
+            out.append(ch)
+    return ''.join(out)
 
 
 def scan_svg_text(text):
@@ -254,7 +267,7 @@ def _preservation(raw_list, scene):
                 res['extra_instances'] += rec['count'] - c
             for i in range(c):
                 res['expected_labels'] += 1
-                if i < len(rec['labels']) and rec['labels'][i] == label:
+                if i < len(rec['labels']) and _clean_text(rec['labels'][i]) == _clean_text(label):
                     res['matched_labels'] += 1
     res['count_preservation_pct'] = _pct(res['matched_instances'], res['expected_instances'])
     res['label_preservation_pct'] = _pct(res['matched_labels'], res['expected_labels'])
@@ -433,13 +446,12 @@ def verify_output(outdir, scene, style, mapping, manifest_name='render_manifest.
         expect_title = fig.get('title')
         if not (isinstance(expect_title, str) and expect_title.strip()):
             expect_title = fid
-        else:
-            expect_title = expect_title.strip()
+        expect_title = _clean_text(expect_title.strip())
         raw_probe = scan_svg(text, style, fid=fid)
         if raw_probe.get('parse_error'):
             svg_ok = False
             svg_detail.append('%s: %s' % (fid, raw_probe['parse_error']))
-        elif expect_title not in raw_probe.get('titles', []):
+        elif expect_title not in [_clean_text(t).strip() for t in raw_probe.get('titles', [])]:
             title_ok = False
             title_detail.append('%s: header title text not found' % fid)
         row['svg_bytes'] = len(data)

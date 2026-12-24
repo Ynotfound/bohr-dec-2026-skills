@@ -22,8 +22,22 @@ def fmt(v):
     return str(v)
 
 
-def esc(s, attr=False):
+def clean_text(s):
     s = str(s)
+    out = []
+    for ch in s:
+        o = ord(ch)
+        if ch in '\r\n\t':
+            out.append(' ')
+        elif o < 32 or o == 127 or 0xD800 <= o <= 0xDFFF or o in (0xFFFE, 0xFFFF):
+            out.append(' ')
+        else:
+            out.append(ch)
+    return ''.join(out)
+
+
+def esc(s, attr=False):
+    s = clean_text(s)
     s = s.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
     if attr:
         s = s.replace('"', '&quot;')
@@ -44,7 +58,7 @@ def _char_units(ch):
 
 
 def wrap_text(text, max_units):
-    text = str(text)
+    text = clean_text(text)
     if not text:
         return ['']
     max_units = max(1.0, float(max_units))
@@ -348,16 +362,50 @@ def build_figure(scene, style, mapping, fig, drift_index=None):
                     per_row = 5
                     rows = 1 if n <= per_row else int(math.ceil(n / float(per_row)))
                     cols = int(math.ceil(n / float(rows)))
+            max_cols = max(1, int((cw + 8.0) // 96.0)) if cw >= 88.0 else 1
+            max_rows = max(1, int((chh + 8.0) // 80.0)) if chh >= 72.0 else 1
+            if cols > max_cols:
+                new_cols = max(1, min(max_cols, n))
+                warnings.append('figure %s: layout clamped columns %d -> %d to fit canvas width' % (fig_id, cols, new_cols))
+                cols = new_cols
+                rows = int(math.ceil(n / float(cols)))
+            if rows > max_rows:
+                new_rows = max(1, min(max_rows, n))
+                warnings.append('figure %s: layout clamped rows %d -> %d to fit canvas height' % (fig_id, rows, new_rows))
+                rows = new_rows
+                cols = int(math.ceil(n / float(rows)))
+                if cols > max_cols:
+                    cols = max_cols
+                    rows = int(math.ceil(n / float(cols)))
             gap_x = 48.0 if cols > 1 else 0.0
             gap_y = 30.0 if rows > 1 else 0.0
             if rows >= 4:
                 gap_y = 22.0
-            tw = min(156.0, (cw - gap_x * (cols - 1)) / cols)
-            th = min(196.0, (chh - gap_y * (rows - 1)) / rows)
-            tw = max(88.0, tw)
-            th = max(72.0, th)
+            gap_tight = []
+            if cols > 1 and cols * 88.0 + (cols - 1) * gap_x > cw:
+                new_gap = max(4.0, (cw - cols * 88.0) / (cols - 1))
+                if new_gap < gap_x - 1e-6:
+                    gap_tight.append('x %.0f->%.1f' % (gap_x, new_gap))
+                gap_x = new_gap
+            if rows > 1 and rows * 72.0 + (rows - 1) * gap_y > chh:
+                new_gap = max(4.0, (chh - rows * 72.0) / (rows - 1))
+                if new_gap < gap_y - 1e-6:
+                    gap_tight.append('y %.0f->%.1f' % (gap_y, new_gap))
+                gap_y = new_gap
+            if gap_tight:
+                warnings.append('figure %s: layout gaps tightened to fit canvas (%s)' % (fig_id, ', '.join(gap_tight)))
+            avail_w = max(24.0 * cols, cw - gap_x * (cols - 1))
+            avail_h = max(24.0 * rows, chh - gap_y * (rows - 1))
+            tw = min(156.0, avail_w / cols)
+            th = min(196.0, avail_h / rows)
+            if tw < 88.0 or th < 72.0:
+                warnings.append('figure %s: layout tiles shrunk below nominal size to fit canvas (%.0fx%.0f)' % (fig_id, tw, th))
+            tw = max(24.0, tw)
+            th = max(24.0, th)
             grid_w = cols * tw + gap_x * (cols - 1)
             grid_h = rows * th + gap_y * (rows - 1)
+            if grid_w > cw + 0.5 or grid_h > chh + 0.5:
+                warnings.append('figure %s: layout %.0fx%.0f exceeds content area %.0fx%.0f' % (fig_id, grid_w, grid_h, cw, chh))
             gx0 = content_x0 + max(0.0, (cw - grid_w) / 2.0)
             gy0 = content_y0 + max(0.0, (chh - grid_h) / 2.0)
             for idx, it in enumerate(items):

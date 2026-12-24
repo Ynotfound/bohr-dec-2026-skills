@@ -348,9 +348,20 @@ def style_raw_from_case(case):
     for k, v in case.items():
         norm.setdefault(gs_case._key(k), v)
     for cand in STYLE_ALIASES:
-        hit = norm.get(gs_case._key(cand))
+        ck = gs_case._key(cand)
+        hit = norm.get(ck)
         if isinstance(hit, dict):
-            return hit
+            merged = dict(hit)
+            merged_keys = set(gs_case._key(k) for k in merged.keys())
+            for k, v in case.items():
+                kk = gs_case._key(k)
+                if kk == ck or kk in merged_keys:
+                    continue
+                if kk in gs_style.STYLE_TEXT_KEYS or any(h in kk for h in gs_style.STYLE_TEXT_HINTS):
+                    if isinstance(v, (str, list, tuple)) or (isinstance(v, dict) and any(
+                            h in kk for h in ('style', '样式', '风格', '视觉', '配色', '规范', 'requirements'))):
+                        merged[k] = v
+            return merged
     return case
 
 

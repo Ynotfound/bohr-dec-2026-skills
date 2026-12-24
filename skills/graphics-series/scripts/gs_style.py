@@ -772,8 +772,10 @@ STYLE_TEXT_HINTS = ('style', '样式', '风格', '视觉', '配色', '颜色', '
                     'reference', '参考')
 STYLE_TEXT_KEYS = {'style', 'stylerequirements', 'stylerules', 'styleguide', 'styleconfig', 'referencestyle',
                    'visualstyle', 'theme', 'designrules', 'stylespec', 'styledescription', 'stylenotes', 'stylenote',
-                   'styletext', 'visualrequirements', 'visualrules', '样式', '样式要求', '风格', '参考样式', '视觉规范',
-                   '视觉风格', '样式配置', '设计要求', '样式说明', '风格说明', '视觉要求'}
+                   'styletext', 'visualrequirements', 'visualrules', 'styleinstructions', 'stylepreferences',
+                   'styleconstraints', 'styling', 'stylingrequirements', '样式', '样式要求', '风格', '参考样式', '视觉规范',
+                   '视觉风格', '样式配置', '设计要求', '样式说明', '风格说明', '视觉要求', '风格要求', '视觉风格要求',
+                   '样式规范', '字体规范', '配色要求', '绘图要求'}
 ROLE_HINT_WORDS = [
     ('background', ['背景色', '背景', 'background', 'bg']),
     ('surface', ['面板', '卡片', '底色', 'surface', 'panel', 'card']),
@@ -881,13 +883,41 @@ def parse_style_text(text, path='style_text'):
         if val and val.lower() not in FONT_STOP and 2 <= len(val) <= 40:
             if any(h in val.lower() for h in FONT_HINT) or re.match(r'^[A-Za-z][A-Za-z0-9 \-]{1,39}$', val) or re.match(r'^[\u4e00-\u9fff]{2,12}$', val):
                 tokens['family'] = {'value': val, 'path': path + '.font.family'}
+    if not tokens['family']:
+        font_names = ['Times New Roman', 'Source Han Sans', 'Source Han Serif', 'DejaVu Sans', 'DejaVu Serif',
+                      'Noto Sans', 'Noto Serif', 'Courier New', 'Microsoft YaHei', 'PingFang SC',
+                      'Arial', 'Helvetica', 'Calibri', 'Verdana', 'Georgia', 'Cambria', 'Roboto', 'Inter',
+                      'Consolas', 'SimHei', 'SimSun', 'KaiTi', 'FangSong', 'Noto', 'DejaVu', 'PingFang',
+                      'Times', 'Arial Unicode MS', 'serif', 'sans-serif', 'monospace',
+                      '微软雅黑', '黑体', '宋体', '楷体', '仿宋', '思源黑体', '思源宋体', '苹方', '等线', '幼圆']
+        font_names = sorted(font_names, key=len, reverse=True)
+        ctx_re = re.compile(r'(?:主字体|字体家族|字体|font(?![-_ ]?(?:size|weight|color|colour))|typeface|无衬线字体|有衬线字体|等宽字体|无衬线|sans[ _-]?serif|monospace)', re.I)
+        hit_family = None
+        for fm in re.finditer('|'.join(re.escape(n) for n in font_names), text, re.I):
+            line_start = text.rfind('\n', 0, fm.start()) + 1
+            window = text[max(line_start, fm.start() - 40):fm.start()]
+            if ctx_re.search(window):
+                cand = fm.group(0).strip()
+                if cand.lower() not in FONT_STOP and 2 <= len(cand) <= 40:
+                    hit_family = cand
+                    break
+        if hit_family:
+            tokens['family'] = {'value': hit_family, 'path': path + '.font.family'}
     size_patterns = [
         ('title', r'(?:主标题字号|标题字号|标题大小|title[ _-]*(?:font[ _-]*)?size)\s*[:：=]?\s*(\d{1,2})'),
         ('label', r'(?:标签字号|正文字号|标签大小|文字字号|body[ _-]*(?:font[ _-]*)?size|label[ _-]*(?:font[ _-]*)?size)\s*[:：=]?\s*(\d{1,2})'),
         ('note', r'(?:图注字号|注释字号|说明字号|小字字号|caption[ _-]*(?:font[ _-]*)?size|note[ _-]*(?:font[ _-]*)?size)\s*[:：=]?\s*(\d{1,2})'),
         ('label', r'(?:字号|font[ _-]?size)\s*[:：=]\s*(\d{1,2})'),
     ]
-    for role, pat in size_patterns:
+    size_fallbacks = [
+        ('title', r'\b(?:title|heading)\s*(?:font[-_ ]*size)?\s*[:：=]?\s*(\d{1,2})\s*(?:px|pt)?(?![0-9a-z%])'),
+        ('title', r'(?:主标题|标题)\s*(?:字号|大小)?\s*[:：=]?\s*(\d{1,2})\s*(?:px|pt)?(?![0-9])'),
+        ('label', r'\b(?:label|body)(?:[-_ ]?(?:text|font))?(?:[-_ ]?size)?\s*[:：=]?\s*(\d{1,2})\s*(?:px|pt)?(?![0-9a-z%])'),
+        ('label', r'(?:标签|正文)\s*(?:字号|大小)?\s*[:：=]?\s*(\d{1,2})\s*(?:px|pt)?(?![0-9])'),
+        ('note', r'\b(?:note|caption|footnote)(?:[-_ ]?(?:text|font))?(?:[-_ ]?size)?\s*[:：=]?\s*(\d{1,2})\s*(?:px|pt)?(?![0-9a-z%])'),
+        ('note', r'(?:注释|图注|说明)\s*(?:字号|大小)?\s*[:：=]?\s*(\d{1,2})\s*(?:px|pt)?(?![0-9])'),
+    ]
+    for role, pat in size_patterns + size_fallbacks:
         if role in tokens['sizes']:
             continue
         mm = re.search(pat, text, re.I)
@@ -901,16 +931,22 @@ def parse_style_text(text, path='style_text'):
         if n is not None:
             tokens['stroke_emphasis'] = {'value': n, 'path': path + '.stroke.width_emphasis'}
     mm = re.search(r'(?:描边宽度|笔画宽度|stroke[ _-]*width|line[ _-]*width|(?<!强调)线宽)\s*[:：=]?\s*(\d+(?:\.\d+)?)', text, re.I)
+    if not mm:
+        mm = re.search(r'(?:描边|笔画|stroke|line)(?![-_ ]?(?:color|colour|cap|join|style|width|emphasis))[-_ ]*(?:宽度)?\s*(?:[:：=]|为|是)?\s*(\d+(?:\.\d+)?)\s*(?:px|pt)\b', text, re.I)
     if mm:
         n = _num(mm.group(1), 0.5, 12)
         if n is not None:
             tokens['stroke_width'] = {'value': n, 'path': path + '.stroke.width'}
     mm = re.search(r'(?:圆角半径|圆角|corner[ _-]*radius|border[ _-]*radius)\s*[:：=]?\s*(\d{1,2})(?:\s*(?:px|pt))?', text, re.I)
+    if not mm:
+        mm = re.search(r'(?<![a-z])radius\s*(?:[:：=]|为|是)?\s*(\d{1,2})(?:\s*(?:px|pt))?', text, re.I)
     if mm:
         n = _num(mm.group(1), 0, 40, True)
         if n is not None:
             tokens['corner_radius'] = {'value': n, 'path': path + '.stroke.corner_radius'}
     mm = re.search(r'(?:图标(?:基准)?(?:尺寸|大小)|icon[ _-]*size|glyph[ _-]*size)\s*[:：=]?\s*(\d{1,3})', text, re.I)
+    if not mm:
+        mm = re.search(r'(?:图标|icon|glyph)\s*(?:基准)?(?:尺寸|大小)?\s*(?:[:：=]|为|是)?\s*(\d{2,3})\s*(?:px|pt)?', text, re.I)
     if mm:
         n = _num(mm.group(1), 24, 120, True)
         if n:
@@ -936,7 +972,7 @@ def parse_style_text(text, path='style_text'):
             dv = normalize_direction(mm.group(1))
             if dv:
                 tokens['direction'] = {'value': dv, 'path': path + '.rules.direction'}
-    mm = re.search(r'(?:色位|palette[ _-]*slots?|color[ _-]*slots?)\s*[:：=]\s*([A-Za-z\u4e00-\u9fff _，,\-]{2,80})', text, re.I)
+    mm = re.search(r'(?:色位|palette[ _-]*slots?|color[ _-]*slots?)\s*(?:[:：=]|包括|为|是|are|is)?\s*([A-Za-z\u4e00-\u9fff _，,\-]{2,80})', text, re.I)
     if mm:
         vals = []
         for part in re.split(r'[,，\s]+', mm.group(1)):

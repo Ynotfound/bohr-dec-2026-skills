@@ -32,6 +32,7 @@ def base_plan(**overrides):
     plan = {
         "plan_id": "p-base",
         "hypothesis": "Compound X at 10 uM lowers enzyme activity by more than 50% versus vehicle",
+        "decision_criteria": ["relative activity below 50 percent of vehicle at 10 uM supports inhibition", "positive control must drop below 40 percent for the plate to be valid"],
         "variables": [
             {"name": "dose", "role": "independent", "unit": "uM", "method": "spike", "range": [0, 10]},
             {"name": "activity", "role": "dependent", "unit": "%", "method": "fluorescence readout", "range": [0, 120]},
@@ -450,6 +451,226 @@ class EdgeCaseTests(unittest.TestCase):
         ids = {r["id"] for r in ctx["resources"]}
         self.assertIn("mat-bfc-brandX", ids)
         self.assertNotIn("BFC 底物（品牌X 原装）", ids)
+
+
+class RobustnessTests(unittest.TestCase):
+    def _case(self, plan, contract, **extra):
+        case = {
+            "case_id": "rob-1",
+            "goal": "Check robustness of contract table parsing and revisions",
+            "resource_contract": contract,
+            "domains": extra.pop("domains", {"temperature_c": [4, 25, 37, 42]}),
+            "plans": [plan],
+        }
+        case.update(extra)
+        return case
+
+    def test_separate_price_booking_tables_and_max_booking(self):
+        contract = {
+            "currency": "USD", "budget_cap": 200, "time_cap_hours": 50, "min_samples": 6,
+            "resources": [
+                {"id": "eq-reader", "name": "Reader M1", "kind": "equipment", "model": "M1",
+                 "range": [400, 700], "range_unit": "nm", "available_hours": 60, "booked_hours": 5},
+                {"id": "eq-inc", "name": "Incubator M2", "kind": "equipment", "model": "M2",
+                 "range": [25, 45], "range_unit": "degC", "available_hours": 100},
+                {"id": "mat-k", "name": "assay kit", "kind": "material", "unit": "reaction", "stock": 100},
+            ],
+            "prices": {"eq-reader": {"price": 2, "unit": "per_hour"}, "mat-k": 1.5},
+            "bookings": [{"resource_id": "eq-reader", "hours": 40},
+                         {"resource_id": "eq-reader", "start": "09:00", "end": "11:00"}],
+        }
+        case = self._case(base_plan(sample_size=20), contract)
+        ctx = L.extract_context(case)
+        res = {r["id"]: r for r in ctx["resources"]}
+        self.assertEqual(res["eq-reader"]["price"], 2.0)
+        self.assertEqual(res["eq-reader"]["price_unit"], "per_hour")
+        self.assertEqual(res["eq-reader"]["booked_hours"], 42.0)
+        self.assertEqual(res["eq-reader"]["available_effective_hours"], 18.0)
+        self.assertEqual(res["mat-k"]["price"], 1.5)
+        self.assertTrue(any("booking" in a for a in ctx["assumptions"]))
+        r = L.solve_case(case)
+        self.assertEqual(r["status"], "complete")
+        eq = r["validation"]["feasibility"]["equipment"][0]
+        self.assertEqual(eq["available_effective_hours"], 18.0)
+        self.assertIs(eq["within_hours"], True)
+        self.assertAlmostEqual(r["validation"]["feasibility"]["cost"]["total"], 31.5, places=2)
+        self.assertTrue(L.verify_result(r, case)["ok"])
+
+    def test_day_rate_and_day_time_cap_keys(self):
+        contract = {
+            "currency": "USD", "max_total_cost_usd": 500, "max_lab_days": 2, "min_samples_per_plan": 6,
+            "resources": [
+                {"id": "eq-reader", "name": "Reader M1", "kind": "equipment", "model": "M1",
+                 "range": [400, 700], "range_unit": "nm", "price": 80, "price_unit": "per_day",
+                 "hours_per_day": 8, "available_hours": 100},
+                {"id": "mat-k", "name": "assay kit", "kind": "material", "price": 1, "unit": "reaction", "stock": 1000},
+            ],
+        }
+        case = self._case(base_plan(sample_size=20, steps=[
+            {"id": "S1", "name": "read plate", "duration_min": 30, "per_sample_min": 1, "equipment": "eq-reader"}]), contract)
+        ctx = L.extract_context(case)
+        res = {r["id"]: r for r in ctx["resources"]}
+        self.assertAlmostEqual(res["eq-reader"]["price"], 10.0, places=6)
+        self.assertEqual(res["eq-reader"]["price_unit"], "per_hour")
+        self.assertEqual(ctx["budget_cap"], 500.0)
+        self.assertEqual(ctx["time_cap_hours"], 16.0)
+        self.assertEqual(ctx["min_samples"], 6)
+        self.assertTrue(any("per day converted" in a for a in ctx["assumptions"]))
+        self.assertTrue(any("8 lab hours" in a for a in ctx["assumptions"]))
+        r = L.solve_case(case)
+        self.assertEqual(r["status"], "complete")
+        self.assertAlmostEqual(r["validation"]["feasibility"]["time"]["total_hours"], 50.0 / 60.0, places=4)
+        self.assertTrue(L.verify_result(r, case)["ok"])
+
+    def test_below_min_sample_size_is_raised(self):
+        contract = synthetic_resource_contract(stock=10000, budget=100000, hours=500)
+        case = self._case(base_plan(sample_size=3), contract)
+        r = L.solve_case(case)
+        self.assertEqual(r["revised_plan"]["sample_size"], 6)
+        ch = [c for c in r["changes"] if c["code"] == "T0" and c["location"] == "sample_size"]
+        self.assertEqual(len(ch), 1)
+        self.assertEqual((ch[0]["before"], ch[0]["after"]), (3, 6))
+        self.assertTrue(ch[0]["needs_confirmation"])
+        self.assertEqual(r["status"], "complete")
+        self.assertIs(r["validation"]["checks"]["sample_size_meets_min"], True)
+        self.assertTrue(L.verify_result(r, case)["ok"])
+
+    def test_out_of_stock_material_uses_available_substitute(self):
+        contract = synthetic_resource_contract(stock=10000, budget=100000, hours=500)
+        contract["resources"].append({"id": "mat-k2", "name": "kit alt", "kind": "material", "price": 1.2,
+                                      "unit": "reaction", "stock": 500, "substitute": "mat-k3"})
+        contract["resources"].append({"id": "mat-k3", "name": "kit expired", "kind": "material", "price": 0.9,
+                                      "unit": "reaction", "stock": 500, "status": "expired"})
+        contract["resources"][1]["status"] = "out_of_stock"
+        contract["resources"][1]["substitute"] = ["mat-k3", "mat-k2"]
+        plan = base_plan(sample_size=20, materials=[
+            {"resource_id": "mat-k", "per_sample": True, "qty_per_sample": 1, "substitute": "mat-k3"}])
+        case = self._case(plan, contract)
+        ctx = L.extract_context(case)
+        p = L.normalize_plan(plan, ("plans", "0"), 0)
+        revised, changes, infeasible = L.revise_plan(p, ctx)
+        self.assertEqual(revised["materials"][0]["resource_id"], "mat-k2")
+        self.assertFalse(infeasible)
+        self.assertIn("M2", [c["code"] for c in changes])
+
+    def test_decision_criteria_defect_and_confirmations(self):
+        plan = base_plan()
+        plan.pop("decision_criteria")
+        case = self._case(plan, synthetic_resource_contract())
+        ctx = L.extract_context(case)
+        norm = L.normalize_plan(plan, ("plans", "0"), 0)
+        codes = {d["code"] for d in L.audit_plan(norm, ctx)}
+        self.assertIn("D1", codes)
+        r = L.solve_case(case)
+        self.assertEqual(r["status"], "partial")
+        self.assertIn("D1", {d["code"] for d in r["validation"]["remaining_defects"]})
+        self.assertIs(r["validation"]["checks"]["decision_criteria_present"], False)
+        self.assertTrue(any(c.get("category") == "expert" and "判读" in c.get("item", "") for c in r["confirmations"]))
+        self.assertTrue(any("decision_criteria" in u for u in r["uncertainty"]))
+        report = L.verify_result(r, case)
+        self.assertTrue(report["ok"], report["errors"])
+        self.assertFalse([c for c in report["checks"] if c["name"] == "decision_criteria"][0]["ok"])
+
+    def test_non_numeric_parameter_without_domain_is_major_p2(self):
+        plan = base_plan(parameters=[{"name": "medium", "value": "RPMI", "unit": "name", "basis": "SOP"}])
+        case = self._case(plan, synthetic_resource_contract(), domains={"temperature_c": [4, 25, 37, 42]})
+        ctx = L.extract_context(case)
+        norm = L.normalize_plan(plan, ("plans", "0"), 0)
+        defects = L.audit_plan(norm, ctx)
+        self.assertIn("P2", {d["code"] for d in defects if d["severity"] == "major"})
+        r = L.solve_case(case)
+        self.assertEqual(r["status"], "partial")
+        report = L.verify_result(r, case)
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("non-numeric" in e for e in report["errors"]))
+
+    def test_chinese_roles_and_domain_lookup(self):
+        plan = base_plan(
+            variables=[
+                {"name": "剂量", "role": "自变量", "unit": "uM", "method": "梯度加样", "range": [0, 10]},
+                {"name": "活性", "role": "因变量", "unit": "%", "method": "荧光读数", "range": [0, 120]},
+                {"name": "蛋白浓度", "role": "混杂因素", "unit": "mg/mL", "method": "BCA", "range": [0.1, 0.5]},
+            ],
+            controls=[
+                {"name": "空白", "type": "阴性对照", "material": "mat-k"},
+                {"name": "抑制剂", "type": "阳性对照", "material": "mat-k"},
+            ],
+            parameters=[{"name": "温度", "value": 50, "unit": "degC", "equipment": "eq-inc", "basis": "manual"}],
+            sample_size=25,
+        )
+        case = self._case(plan, synthetic_resource_contract(),
+                          domains={"温度": [4, 25, 37, 42], "样本量": [6, 12, 24, 48]})
+        ctx = L.extract_context(case)
+        self.assertEqual(L.lookup_domain(ctx, "温度")["values"], [4, 25, 37, 42])
+        self.assertEqual(L.lookup_sample_size_domain(ctx)["values"], [6, 12, 24, 48])
+        r = L.solve_case(case)
+        self.assertEqual(r["revised_plan"]["sample_size"], 24)
+        params = {p["name"]: p for p in r["revised_plan"]["parameters"]}
+        self.assertEqual(params["温度"]["value"], 42)
+        roles = {v["name"]: v["role"] for v in r["revised_plan"]["variables"]}
+        self.assertEqual(roles["剂量"], "independent")
+        self.assertEqual(roles["活性"], "dependent")
+        self.assertEqual(roles["蛋白浓度"], "confounder")
+        self.assertEqual({c["type"] for c in r["revised_plan"]["controls"]}, {"negative", "positive"})
+        self.assertTrue(L.verify_result(r, case)["ok"])
+
+    def test_extended_output_contract_mappings(self):
+        case = copy.deepcopy(load_demo())
+        case["output_contract"] = {
+            "case_id": "id", "decision_criteria": "criteria", "assumptions": "assumptions",
+            "limitations": "limitations", "safety_confirmations": "safety items",
+            "version_history": "history", "rationale": "why selected", "plan_id": "id",
+            "mystery_field": "still unmapped",
+        }
+        r = L.solve_case(case)
+        self.assertTrue(r["decision_criteria"])
+        self.assertTrue(r["safety_confirmations"])
+        self.assertTrue(r["version_history"])
+        self.assertTrue(r["rationale"])
+        self.assertEqual(r["plan_id"], r["revised_plan"]["plan_id"])
+        self.assertIsNone(r["mystery_field"])
+        self.assertTrue(any(n["field"] == "mystery_field" for n in r["contract_mapping_notes"]))
+        self.assertFalse(any(n["field"] in ("decision_criteria", "assumptions", "safety_confirmations")
+                             for n in r["contract_mapping_notes"]))
+        self.assertTrue(L.verify_result(r, case)["ok"])
+
+    def test_verify_requires_uncertainty_and_safety_and_valid_status(self):
+        case = load_demo()
+        r = L.solve_case(case)
+        bad = copy.deepcopy(r)
+        bad["uncertainty"] = []
+        rep = L.verify_result(bad, case)
+        self.assertFalse(rep["ok"])
+        self.assertTrue(any("uncertainty" in e for e in rep["errors"]))
+        bad2 = copy.deepcopy(r)
+        bad2["confirmations"] = [c for c in bad2["confirmations"] if c.get("category") != "safety"]
+        rep2 = L.verify_result(bad2, case)
+        self.assertFalse(rep2["ok"])
+        self.assertTrue(any("safety" in e for e in rep2["errors"]))
+        bad3 = copy.deepcopy(r)
+        bad3["status"] = "approved"
+        rep3 = L.verify_result(bad3, case)
+        self.assertFalse(rep3["ok"])
+        self.assertTrue(any("invalid status" in e for e in rep3["errors"]))
+
+    def test_inspect_input_files_and_solve_inputs_observed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            case_path = tmp / "case.json"
+            case_path.write_text(json.dumps(load_demo(), ensure_ascii=False), encoding="utf8")
+            (tmp / "notes.txt").write_text("protocol notes", encoding="utf8")
+            ins = cli(["inspect", str(case_path)])
+            info = json.loads(ins.stdout)
+            names = [f["name"] for f in info["input_files"]]
+            self.assertIn("case.json", names)
+            self.assertIn("notes.txt", names)
+            self.assertEqual(info["candidate_plans"][0]["decision_criteria_count"], 3)
+            out = tmp / "out" / "result.json"
+            r = cli(["solve", str(case_path), "--out", str(out)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            result = json.loads(out.read_text(encoding="utf8"))
+            names2 = [f["name"] for f in result["inputs_observed"]["input_files"]]
+            self.assertIn("notes.txt", names2)
 
 
 class CliTests(unittest.TestCase):

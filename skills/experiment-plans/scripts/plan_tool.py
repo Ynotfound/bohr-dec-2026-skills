@@ -39,6 +39,31 @@ def write_json(path, obj):
     p.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf8", newline="\n")
 
 
+def _list_input_files(case_path, limit=60):
+    try:
+        base = Path(case_path).resolve().parent
+    except Exception:
+        return []
+    out = []
+    try:
+        entries = sorted(base.iterdir(), key=lambda x: x.name.lower())
+    except OSError:
+        return []
+    for p in entries:
+        if len(out) >= limit:
+            break
+        if p.name.startswith('.'):
+            continue
+        try:
+            if p.is_file():
+                out.append({'name': p.name, 'kind': 'file', 'bytes': p.stat().st_size})
+            elif p.is_dir():
+                out.append({'name': p.name + '/', 'kind': 'dir'})
+        except OSError:
+            continue
+    return out
+
+
 def cmd_inspect(args):
     try:
         case = read_json(args.case)
@@ -61,9 +86,11 @@ def cmd_inspect(args):
                        "controls": len(p["controls"]), "equipment": len(p["equipment"]),
                        "materials": len(p["materials"]), "steps": len(p["steps"]),
                        "parameters": len(p["parameters"]), "risks": len(p["risks"])},
+            "decision_criteria_count": len(p.get("decision_criteria") or []),
         })
     out = {
         "ok": True,
+        "input_files": _list_input_files(args.case),
         "context": L._ctx_summary(ctx),
         "resources": [{"id": r["id"], "name": r["name"], "kind": r["kind"], "price": r["price"],
                        "price_unit": r["price_unit"], "stock": r["stock"],
@@ -73,8 +100,12 @@ def cmd_inspect(args):
         "sources": [{"id": s["id"], "title": s["title"], "locator": s["locator"]} for s in ctx["sources"]],
         "candidate_plans": plans,
         "notes": [
+            "read other input files listed in input_files (protocols, price sheets, schedules) before solving; do not invent data",
             "set the actual output_contract fields from the case; solve maps them to result.json top level",
             "write an honest baseline result early, then refine with case materials and rerun verify",
+            "status=complete means the revised plan passed rubric audit and arithmetic validation with a resource contract; it is not execution approval",
+            "resource/price/booking figures are prospective planning inputs from the organizer, not real lab quotes or reservations",
+            "fill null/missing contract fields and plan gaps (e.g. decision_criteria) from /input sources, then rerun verify",
         ],
     }
     print(json.dumps(out, ensure_ascii=False, indent=2))
@@ -195,6 +226,11 @@ def cmd_solve(args):
         write_json(args.out, result)
         print(json.dumps({"ok": False, "status": "failed", "error": result["error"]}, ensure_ascii=False))
         return 1
+    try:
+        if isinstance(result.get("inputs_observed"), dict):
+            result["inputs_observed"]["input_files"] = _list_input_files(args.case)
+    except Exception:
+        pass
     write_json(args.out, result)
     out_dir = Path(args.out).parent
     md_path = out_dir / "revision_notes.md"

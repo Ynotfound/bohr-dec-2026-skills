@@ -58,6 +58,7 @@
       "version": 1,
       "title": "通用四步流程（缺陷较多）",
       "hypothesis": "CX-17 抑制 CYP3A4",
+      "decision_criteria": ["以 535 nm 荧光强度相对溶剂对照的百分比作为相对活性读数", "各浓度组相对活性随浓度升高而下降即判定抑制成立", "复孔 CV 不超过 20% 时该浓度结果可接受"],
       "variables": [
         {"name": "CX-17 concentration", "role": "independent", "unit": "uM", "method": "梯度稀释加样，按荧光信号反推抑制区间", "range": [0, 0.1, 1, 10]},
         {"name": "CYP3A4 relative activity", "role": "dependent", "unit": "%", "method": "535 nm 荧光强度相对溶剂对照归一化", "range": [0, 120]},
@@ -102,6 +103,7 @@
       "version": 2,
       "title": "带双对照的梯度抑制方案（参数与样本量各有一处越界）",
       "hypothesis": "与溶剂对照相比，CX-17 浓度升高会降低 CYP3A4 相对活性，且 50 uM 底物条件下可估计 IC50 区间",
+      "decision_criteria": ["阳性对照相对活性低于 40% 且阴性对照 CV 不超过 10% 时判定体系有效", "相对活性随 CX-17 浓度升高而剂量依赖下降则判定抑制成立", "在 50 uM 底物条件下报告可估计的 IC50 区间"],
       "variables": [
         {"name": "CX-17 concentration", "role": "independent", "unit": "uM", "method": "DMSO 梯度稀释后加样，0/0.1/1/10 uM 四个水平", "range": [0, 0.1, 1, 10]},
         {"name": "CYP3A4 relative activity", "role": "dependent", "unit": "%", "method": "535 nm 荧光强度相对溶剂对照归一化", "range": [0, 120]},
@@ -152,6 +154,7 @@
       "version": 3,
       "title": "长流程方案（超出时间上限）",
       "hypothesis": "CX-17 在 10 uM 以内剂量依赖地降低 CYP3A4 相对活性，且阳性对照可检测到信号下降",
+      "decision_criteria": ["阳性对照相对活性显著低于阴性对照且复孔 CV 不超过 20% 时判定抑制成立", "否则判定该批数据无效并重测"],
       "variables": [
         {"name": "CX-17 concentration", "role": "independent", "unit": "uM", "method": "梯度稀释加样，四个浓度水平", "range": [0, 0.1, 1, 10]},
         {"name": "CYP3A4 relative activity", "role": "dependent", "unit": "%", "method": "535 nm 荧光强度相对溶剂对照归一化", "range": [0, 120]},

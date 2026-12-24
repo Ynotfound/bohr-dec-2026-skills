@@ -66,7 +66,7 @@ python3 -B scripts/library_classify.py rollback /app/output/library
 ## 工作流程
 
 1. **盘点**：`inspect` 读取 `case.json`、扫描文件清单、路径映射或目录，识别缺失、无权限、符号链接、损坏/加密/无文本层 PDF，给出 `summary` 与逐文件计划；同时读取 `task.md` 或 case 中的 `task`/`workorder`/`instructions`/`brief` 文本（含 `workorder` 对象的 `instructions` 与 `questions` 列表），抽取或引用顶层/`workorder` 的模板键（`name_template`/`dir_template` 等）与问题章节（Questions/问题/检索任务）并记入 `task_context`。
-2. **抽取**：按内联文本/sidecar → 编码探测与文本解码 → PDF（正文流 + Info 字典 + XMP，支持 Flate 压缩流内的 Info/XMP、文件尾部 XMP、字面量与 `<十六进制>` 字符串，并用流内 ToUnicode CMap 的 bfchar/bfrange 解码 CID 字体文本）/DOCX 文本 → BibTeX/RIS/JATS/KV → 文件名的优先级解析元数据；每个字段记录来源与证据定位。条目自带元数据与 case 级 `metadata`/`aliases`/`version_notes`/`administrative_notes` 覆盖层作为显式元数据优先于正文，正文优先于文件名；别名说明、版本备注、管理备注逐条写入 `entry_notes` 并汇总到逐条目的 `aliases` 字段；自由文本的版本/管理/别名备注若同时提到两个条目（条目名、路径或长度≥12 的规范化标题）并含“版本/预印本/旧版/duplicate/copy/副本”等线索，会自动推断 `version_of`/`duplicate_of` 关系并记入 `note_relation`。
+2. **抽取**：按内联文本/sidecar → 编码探测与文本解码 → PDF（正文流 + Info 字典 + XMP，支持 Flate 压缩流内的 Info/XMP、文件尾部 XMP、字面量与 `<十六进制>` 字符串，并用流内 ToUnicode CMap 的 bfchar/bfrange 解码 CID 字体文本；流内多个 CMap 按映射一致性分组，互不一致时仅在解码结果唯一时采用，否则该文本留空不猜字；无 CMap 的十六进制字符串仅在字节可读作 ASCII 纯文本时解码）/DOCX 文本 → BibTeX/RIS/JATS/KV → 文件名的优先级解析元数据；每个字段记录来源与证据定位。条目自带元数据与 case 级 `metadata`/`aliases`/`version_notes`/`administrative_notes` 覆盖层作为显式元数据优先于正文，正文优先于文件名；别名说明、版本备注、管理备注逐条写入 `entry_notes` 并汇总到逐条目的 `aliases` 字段；自由文本的版本/管理/别名备注若同时提到两个条目（条目名、路径或长度≥12 的规范化标题）并含“版本/预印本/旧版/duplicate/copy/副本”等线索，会自动推断 `version_of`/`duplicate_of` 关系并记入 `note_relation`；含明确否定表述（如 not a version/unrelated/无关/并非/不是同一版本）的备注会被跳过，不参与推断。
 3. **分类**：按 `declared_type` 与内容信号判定 `kind`（article/preprint/conference/thesis/supplement/erratum/dataset/revision/scanned/misc），按词表加权评分确定 `primary_topic`、`topics` 并归一生成去重标签。
 4. **命名与归档**：按 `dir_template` 与 `name_template` 生成安全文件名（作者缺失 `anon`、年份缺失 `nd`、标题缺失 `untitled`；长度与词数截断；大小写不敏感冲突加 `-2`、`-3`）。
 5. **去重与版本**：用字节 sha256、DOI、related DOI、arXiv（忽略版本后缀）、标题+作者+年份、标题+第一作者等键分组，并支持 `duplicate_of`/`version_of`（含 `same_as`/`identical_to`/`supersedes`/`replaces` 等别名）显式关联以及由自由文本备注推断的关系；按角色优先级与年份选出 canonical，重复项与旧版本分别进入 `_archive/duplicates` 与 `_archive/versions`；同优先级同年份不同内容的冲突双方都保留并标记待复核；补充材料/勘误/数据集作为 `related_material` 正常入库并关联主版本。
@@ -75,7 +75,7 @@ python3 -B scripts/library_classify.py rollback /app/output/library
 
 ## 输入与输出
 
-输入 `case.json` 支持 `case_id`（或 `id`/`task_id`）、文件清单（`files`/`library`/`items`/`materials`/`entries`/`documents`/`docs`/`records`/`papers`/`file_entries` 等，可为路径列表、条目对象列表、`{路径: 条目}` 映射或含 `files` 的嵌套对象；顶层为字符串/条目对象列表时也按 `files` 读取，其他非法列表仍报错）、目录定位（`library_dir`/`input_dir`/`materials_dir`/`library` 等，缺省时自动探测 `library/`、`files/`、`materials/` 等同级目录或唯一子目录）、内联文件条目（`text`/`body` + `render` 便于自测）、`rules`、`sidecars`、`aliases`/`alias_map`/`alias`/`name_aliases`/`old_names`、`metadata`/`metadata_overrides`/`metadata_map`/`metadata_records`（对象或带 `file`/`path` 的列表）、`version_notes`/`admin_version_notes`/`administrative_version_notes`/`version_relations`、`administrative_notes`/`admin_notes`/`admin_memos`、权限限制（`permissions`/`restricted_files`/`permission_denied`/`restricted_paths` 等）、可选的 `queries`/`questions`/`searches`/`search_questions` 等、任务/工单文本（`task`/`workorder`/`instructions`/`brief` 或资料目录 `task.md`；`workorder` 可为对象并读取其 `instructions` 与 `questions`；顶层或 `workorder` 的 `name_template`/`dir_template` 等模板键经占位符校验后采用；task 文本中的模板提示与 Questions 问题章节会被采用）与 `output_contract`（对象、字段列表或逗号分隔字符串）。目录扫描模式还会自动读取资料根目录下的 `metadata.json`、`aliases.json`、`alias_map.json`、`version_notes.json`、`administrative_version_notes.json`、`admin_notes.json`、`administrative_notes.json` 并跳过这些清单文件本身；`version_notes`/`administrative_notes`/`aliases` 中未按文件键控的自由文本说明会按提及的条目名/路径/长标题匹配条目并推断版本或重复关系。字段细节、降级规则和边界见 `references/rules.md`。
+输入 `case.json` 支持 `case_id`（或 `id`/`task_id`）、文件清单（`files`/`library`/`items`/`materials`/`entries`/`documents`/`docs`/`records`/`papers`/`file_entries` 等，可为路径列表、条目对象列表、`{路径: 条目}` 映射或含 `files` 的嵌套对象；顶层为字符串/条目对象列表时也按 `files` 读取，其他非法列表仍报错）、目录定位（`library_dir`/`input_dir`/`materials_dir`/`library` 等，缺省时自动探测 `library/`、`files/`、`materials/` 等同级目录或唯一子目录）、内联文件条目（`text`/`body` + `render` 便于自测）、`rules`、`sidecars`、`aliases`/`alias_map`/`alias`/`name_aliases`/`old_names`、`metadata`/`metadata_overrides`/`metadata_map`/`metadata_records`（对象或带 `file`/`path` 的列表）、`version_notes`/`admin_version_notes`/`administrative_version_notes`/`version_relations`、`administrative_notes`/`admin_notes`/`admin_memos`、权限限制（`permissions`/`restricted_files`/`permission_denied`/`restricted_paths` 等）、可选的 `queries`/`questions`/`searches`/`search_questions` 等、任务/工单文本（`task`/`workorder`/`instructions`/`brief` 或资料目录 `task.md`；`workorder` 可为对象并读取其 `instructions` 与 `questions`；顶层或 `workorder` 的 `name_template`/`dir_template` 等模板键经占位符白名单校验后采用（至少 1 个且无未知占位符，允许单个占位符如 `{year}`；无占位符或含未知占位符的键被忽略；任务文本中的模板提示仍要求至少两个占位符）；task 文本中的模板提示与 Questions 问题章节会被采用）与 `output_contract`（对象、字段列表或逗号分隔字符串）。目录扫描模式还会自动读取资料根目录下的 `metadata.json`、`aliases.json`、`alias_map.json`、`version_notes.json`、`administrative_version_notes.json`、`admin_notes.json`、`administrative_notes.json` 并跳过这些清单文件本身；`version_notes`/`administrative_notes`/`aliases` 中未按文件键控的自由文本说明会按提及的条目名/路径/长标题匹配条目并推断版本或重复关系。字段细节、降级规则和边界见 `references/rules.md`。
 
 `result.json` 固定包含：
 
@@ -93,6 +93,7 @@ python3 -B scripts/library_classify.py rollback /app/output/library
 
 - 缺失文件、无权限、符号链接、不安全路径、损坏或不可读文件进入 `skipped`/`failures` 并在 `operations` 与 `recovery_log` 记录 skip 与建议处理动作，不假装完成。
 - 加密 PDF、无文本层扫描件标记为 `scanned` 或带 `no_text_layer` 警告并置 `needs_review`；可提供 sidecar 文本或覆盖层元数据改善分类。
+- PDF 的 ToUnicode CMap 按字体分组：互不一致的 CMap 不合并成一张表猜字，解码结果不唯一时该文本留空（宁可缺文本也不输出错字）；无 CMap 的十六进制字符串仅在字节可读作 ASCII 纯文本时解码。
 - 元数据仅来自输入文件与显式说明；未命中的主题落入 `unknown_topic`，不编造。
 - 退出码：0 成功（`verify` 通过）；1 `verify` 发现不一致；2 输入、参数或运行错误（错误信息写到 stderr，不含绝对路径与回溯）。`run` 失败时会向 `--result` 写出 `status=failed` 的诚实结果文件。
 - 已存在且非空、非本技能管理的输出目录会被拒绝，需换目录或先回滚/清理；回滚只接受相对、无 `..`、无盘符的清单路径，其余写入 `kept_modified` 而不触碰。
@@ -121,7 +122,7 @@ python3 -B scripts/library_classify.py demo /tmp/lc-demo
 | 路径 | 作用 |
 |-|-|
 | `scripts/library_classify.py` | CLI：run / inspect / plan / apply / verify / rollback / demo。 |
-| `scripts/lc_core.py` | IO、规范化、KV/BibTeX/RIS/JATS/PDF（含压缩流 Info、尾部 XMP、ToUnicode CMap 与十六进制字符串文本）/DOCX/文本解析、多形态 case 收集（含顶层列表与 workorder 对象）与覆盖层、任务模板/问题抽取、自由文本备注关系推断（条目名/路径/标题匹配）、规则加载。 |
+| `scripts/lc_core.py` | IO、规范化、KV/BibTeX/RIS/JATS/PDF（含压缩流 Info、尾部 XMP、ToUnicode CMap 与十六进制字符串文本）/DOCX/文本解析、多形态 case 收集（含顶层列表与 workorder 对象）与覆盖层、任务模板/问题抽取、自由文本备注关系推断（条目名/路径/标题匹配，否定表述屏蔽）、规则加载。 |
 | `scripts/lc_engine.py` | 元数据合并、分类、主题标签、命名、去重与版本、计划生成、派生分区（inventory/index/topics/recovery_log 与独立派生文件）、问题扩展检索与增强回答引用、契约别名/启发式适配、基线对比、23 项 verify。 |
 | `references/rules.md` | 完整输入输出契约、字段映射与别名、规则 JSON 说明、算法、自检项与限制。 |
 | `assets/example_rules.json` | 可直接复用的规则示例（主题词表、模板、同义词、优先级）。 |
@@ -131,7 +132,7 @@ python3 -B scripts/library_classify.py demo /tmp/lc-demo
 
 ## 维护与版本
 
-- 当前版本：1.3.0（`scripts/`、`references/rules.md`、`assets/` 与单元测试同步）。
+- 当前版本：1.3.1（`scripts/`、`references/rules.md`、`assets/` 与单元测试同步）。
 - 维护：随公开仓库发布（链接见 `GITHUB_URL.txt`），问题与改进请通过该仓库 issue 反馈；许可证见 `LICENSE.txt`。
-- 变更记录：1.3.0 增加 PDF ToUnicode CMap/十六进制文本抽取、顶层列表与更多输入/模板键兼容、逐条目 `aliases`、`topics` 分区与独立派生文件（verify 23 项）、增强回答证据与契约别名；1.2.0 增加工单模板/问题抽取、自由文本版本关系、问题扩展检索与引用、契约启发式映射、压缩流/尾部 XMP PDF 与默认输出/审计副本；1.1.0 增加覆盖层、PDF 元数据、schema 别名与回滚加固。
-- 维护流程：修改规则或代码前先补单元测试，修改后运行 `python3 -B -m unittest tests.test_library_classify_skill -q`（27 项，仅标准库）与 `demo`；契约字段或行为变更须同步更新 `SKILL.md`、`references/rules.md` 与 `SUBMISSION.md`。
+- 变更记录：1.3.1 修复/加固 PDF 多字体冲突 CMap 不再合并猜字、无 CMap 的十六进制字符串仅按可读 ASCII 解码、自由文本备注含否定表述时不误判版本/重复关系、显式单占位符模板键（如 `{year}`）可采用；1.3.0 增加 PDF ToUnicode CMap/十六进制文本抽取、顶层列表与更多输入/模板键兼容、逐条目 `aliases`、`topics` 分区与独立派生文件（verify 23 项）、增强回答证据与契约别名；1.2.0 增加工单模板/问题抽取、自由文本版本关系、问题扩展检索与引用、契约启发式映射、压缩流/尾部 XMP PDF 与默认输出/审计副本；1.1.0 增加覆盖层、PDF 元数据、schema 别名与回滚加固。
+- 维护流程：修改规则或代码前先补单元测试，修改后运行 `python3 -B -m unittest tests.test_library_classify_skill -q`（28 项，仅标准库）与 `demo`；契约字段或行为变更须同步更新 `SKILL.md`、`references/rules.md` 与 `SUBMISSION.md`。

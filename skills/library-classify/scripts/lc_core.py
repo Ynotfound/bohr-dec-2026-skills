@@ -12,7 +12,7 @@ import zlib
 from pathlib import Path
 
 SKILL_NAME = 'library-classify'
-SKILL_VERSION = '1.3.0'
+SKILL_VERSION = '1.3.1'
 TEXT_LIMIT = 200000
 STOPWORDS = {'the', 'a', 'an', 'of', 'for', 'and', 'or', 'in', 'on', 'to', 'with', 'by', 'from', 'at', 'as', 'is', 'are', 'using', 'via', 'based', 'study', 'analysis', 'new', 'novel', 'toward', 'towards', 'into'}
 
@@ -735,9 +735,40 @@ def _parse_pdf_cmap(text):
     return cmap
 
 
-def _pdf_decode_bytes(buf, cmap):
-    if not cmap or not buf:
-        return decode_pdf_string(buf)
+def _pdf_cmap_groups(streams):
+    maps = []
+    for chunk in streams:
+        if b'beginbfchar' in chunk or b'beginbfrange' in chunk:
+            parsed = _parse_pdf_cmap(chunk.decode('latin-1', 'replace'))
+            if parsed:
+                maps.append(parsed)
+    groups = []
+    for parsed in maps:
+        target = None
+        for grp in groups:
+            overlap = [k for k in parsed if k in grp]
+            if not overlap:
+                continue
+            same = sum(1 for k in overlap if grp[k] == parsed[k])
+            if same * 5 >= len(overlap) * 4:
+                target = grp
+                break
+        if target is None:
+            groups.append(dict(parsed))
+        else:
+            for k, v in parsed.items():
+                target.setdefault(k, v)
+    return groups
+
+
+def _pdf_ascii_plausible(buf):
+    if not buf:
+        return False
+    good = sum(1 for b in buf if 32 <= b <= 126 or b in (9, 10, 13))
+    return good * 10 >= len(buf) * 9
+
+
+def _pdf_lookup(buf, cmap):
     for size in (2, 1):
         if len(buf) < size:
             continue
@@ -753,8 +784,31 @@ def _pdf_decode_bytes(buf, cmap):
         if total and (ok == total or (size == 2 and ok * 5 >= total * 3)):
             out = ''.join(found).strip()
             if out:
-                return out
-    return decode_pdf_string(buf)
+                return out, ok == total
+    return None
+
+
+def _pdf_decode_bytes(buf, cmaps, literal=True):
+    if not buf:
+        return ''
+    hits = []
+    for cmap in (cmaps or ()):
+        got = _pdf_lookup(buf, cmap)
+        if got is not None:
+            hits.append(got)
+    exact = [out for out, is_exact in hits if is_exact]
+    pool = exact if exact else [out for out, is_exact in hits]
+    uniq = []
+    for out in pool:
+        if out not in uniq:
+            uniq.append(out)
+    if len(uniq) == 1:
+        return uniq[0]
+    if uniq:
+        return decode_pdf_string(buf) if (literal and _pdf_ascii_plausible(buf)) else ''
+    if literal or _pdf_ascii_plausible(buf):
+        return decode_pdf_string(buf)
+    return ''
 
 
 def _pdf_strings(chunk, accept_all=False, cmap=None):
@@ -769,7 +823,7 @@ def _pdf_strings(chunk, accept_all=False, cmap=None):
             while k < n and chunk[k] in b' \t\r\n':
                 k += 1
             if accept_all or chunk[k:k+2] == b'Tj' or chunk[k:k+1] in (b"'", b'"'):
-                res.append(_pdf_decode_bytes(buf, cmap))
+                res.append(_pdf_decode_bytes(buf, cmap, literal=True))
             i = j
             continue
         if c == 60 and i + 1 < n and chunk[i + 1] != 60:
@@ -785,7 +839,7 @@ def _pdf_strings(chunk, accept_all=False, cmap=None):
             while k < n and chunk[k] in b' \t\r\n':
                 k += 1
             if accept_all or chunk[k:k+2] == b'Tj' or chunk[k:k+1] in (b"'", b'"'):
-                res.append(_pdf_decode_bytes(bytes.fromhex(re.sub(b'\\s+', b'', raw).decode('ascii')), cmap))
+                res.append(_pdf_decode_bytes(bytes.fromhex(re.sub(b'\\s+', b'', raw).decode('ascii')), cmap, literal=False))
             i = k
             continue
         i += 1
@@ -818,10 +872,7 @@ def extract_pdf(data):
         return info
     meta_raw = {}
     streams = list(_iter_pdf_streams(data))
-    cmap = {}
-    for chunk in streams:
-        if b'beginbfchar' in chunk or b'beginbfrange' in chunk:
-            cmap.update(_parse_pdf_cmap(chunk.decode('latin-1', 'replace')))
+    cmap = _pdf_cmap_groups(streams)
     scan_parts = [data[:300000]]
     for chunk in streams[:80]:
         if len(chunk) <= 400000:
@@ -1366,6 +1417,7 @@ TEMPLATE_RE = re.compile('(?:\\{[A-Za-z_][A-Za-z0-9_]*\\}[A-Za-z0-9._/-]*){2,}')
 QUESTION_SECTION_RE = re.compile('(?im)^\\s{0,3}(?:#{1,6}\\s*)?(?:questions?|queries|searches|search\\s+questions|retrieval\\s+questions|检索问题|问题清单|待回答的问题|待回答问题|问题|查询问题)\\s*[:：]?\\s*$')
 REL_DUP_RE = re.compile('(?i)(duplicate|duplicated|copy\\s+of|same\\s+file|same\\s+as|identical|重复|副本|同一文件|同一篇|相同文件|复制)')
 REL_VER_RE = re.compile('(?i)(version|preprint|supersed|replace|earlier|older|newer|latest|revis|updated|更新|取代|替代|旧版|新版|旧版本|新版本|预印本|正式版|修订|版本)')
+REL_NEG_RE = re.compile('(?i)(not\\s+(?:a\\s+|an\\s+|the\\s+)?(?:[a-z]+\\s+)?(?:version|duplicate|copy|same|related|relation)|no\\s+(?:version|duplicate|relation|relationship)|unrelated|independent\\s+(?:paper|work|study|article|file|document|record)|different\\s+(?:paper|work|study|article)|不同(?:的)?(?:论文|文献|文件)|无关|并非|没有关系|无关联|不是同一|不是(?:旧|新|一个)?(?:版本|副本|重复))')
 
 
 def _read_task_text(view, base):
@@ -1451,6 +1503,8 @@ def _apply_note_relations(entries, note_texts):
     added = []
     for text, owner in note_texts:
         if not isinstance(text, str) or not text.strip():
+            continue
+        if REL_NEG_RE.search(text):
             continue
         found = mentions(text)
         if len(found) < 2:
@@ -1860,7 +1914,7 @@ def collect_case(case_path, sidecar_dir=None):
         tpl = task_hints.get(key)
         if tpl:
             toks = re.findall('\\{([A-Za-z_][A-Za-z0-9_]*)\\}', tpl)
-            if len(toks) < 2 or not set(toks) <= KNOWN_TEMPLATE_TOKENS:
+            if not toks or not set(toks) <= KNOWN_TEMPLATE_TOKENS:
                 task_hints[key] = None
     if task_hints['questions']:
         seen_q = set()

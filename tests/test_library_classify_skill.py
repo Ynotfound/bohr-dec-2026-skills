@@ -710,7 +710,7 @@ class LibraryClassifyTests(unittest.TestCase):
             cp = write_case(root, case)
             out = Path(td) / 'out'
             res = apply_ok(self, cp, out)
-            self.assertEqual(res['skill'], {'name': 'library-classify', 'version': '1.3.0'})
+            self.assertEqual(res['skill'], {'name': 'library-classify', 'version': '1.3.1'})
             self.assertEqual(res['input']['discovery_mode'], 'library_dir')
             self.assertEqual(res['summary']['input_files'], 3)
             self.assertEqual(res['summary']['duplicates'], 1)
@@ -1307,6 +1307,59 @@ class LibraryClassifyTests(unittest.TestCase):
             self.assertEqual(json.loads((out2 / 'versions.json').read_text('utf-8')), res['versions'])
             vp = run_cli('verify', cp2, out2)
             self.assertEqual(vp.returncode, 0, vp.stderr + vp.stdout)
+
+
+    def test_28_multifont_cmap_negated_note_and_single_token_template(self):
+        sys.path.insert(0, str(SKILL_DIR / 'scripts'))
+        import lc_core
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            cmap_a = ('1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n'
+                      '2 beginbfchar\n<0001> <0041>\n<0002> <0042>\nendbfchar\n').encode('ascii')
+            cmap_b = ('1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n'
+                      '2 beginbfchar\n<0001> <0058>\n<0002> <0059>\nendbfchar\n').encode('ascii')
+            content = b'BT /F1 12 Tf <00010002> Tj ET'
+            pdf_amb = (b'%PDF-1.5\n'
+                       b'1 0 obj\n<< >>\nstream\n' + cmap_a + b'\nendstream\nendobj\n'
+                       b'2 0 obj\n<< >>\nstream\n' + cmap_b + b'\nendstream\nendobj\n'
+                       b'3 0 obj\n<< >>\nstream\n' + content + b'\nendstream\nendobj\n%%EOF\n')
+            info = lc_core.extract_pdf(pdf_amb)
+            self.assertNotIn('AB', info['text'])
+            self.assertNotIn('XY', info['text'])
+            self.assertTrue(info['text_layer_missing'])
+            pdf_one = (b'%PDF-1.5\n1 0 obj\n<< >>\nstream\n' + cmap_a + b'\nendstream\nendobj\n'
+                       b'2 0 obj\n<< >>\nstream\n' + content + b'\nendstream\nendobj\n%%EOF\n')
+            self.assertEqual(lc_core.extract_pdf(pdf_one)['text'], 'AB')
+            ascii_pdf = lc_core.make_simple_pdf('x').replace(b'(x) Tj', b'<48656C6C6F20576F726C64> Tj')
+            self.assertEqual(lc_core.extract_pdf(ascii_pdf)['text'].strip(), 'Hello World')
+            cid_pdf = lc_core.make_simple_pdf('x').replace(b'(x) Tj', b'<0001000200030004> Tj')
+            self.assertEqual(lc_core.extract_pdf(cid_pdf)['text'], '')
+            root = td / 'neg'
+            files = {
+                'a-first.txt': 'Title: Ambient Pressure Synthesis of Ceramic Catalysts\nAuthors: Alice Smith\nYear: 2021\nKeywords: ceramics; catalysts\n',
+                'b-second.txt': 'Title: Cryogenic Electron Microscopy of Alloy Films\nAuthors: Bob Lee\nYear: 2019\nKeywords: alloy; films\n',
+            }
+            case = {
+                'case_id': 'T28-1',
+                'files': sorted(files),
+                'version_notes': ['Administrative note: Ambient Pressure Synthesis of Ceramic Catalysts and Cryogenic Electron Microscopy of Alloy Films are unrelated studies; the second is not a new version of the first.'],
+                'name_template': '{year}',
+                'rules': {'topics': {'materials': ['ceramics', 'catalysts', 'alloy', 'films']}},
+            }
+            cp = write_case(root, case, files)
+            res = apply_ok(self, cp, td / 'negout')
+            items = by_path(res)
+            self.assertEqual(items['a-first.txt']['status'], 'canonical')
+            self.assertEqual(items['b-second.txt']['status'], 'canonical')
+            self.assertEqual(res['versions'], [])
+            for p in res['library']:
+                self.assertFalse(any('note_relation' in n for n in p['entry_notes']), p['entry_notes'])
+            self.assertEqual(res['task_context']['template_hints']['name_template'], '{year}')
+            self.assertEqual(items['a-first.txt']['filename'], '2021.txt')
+            bad = write_case(td / 'bad-tpl', {'case_id': 'T28-2', 'files': ['a-first.txt'], 'name_template': '{bogus}'}, files)
+            res2 = apply_ok(self, bad, td / 'badtplout')
+            self.assertIsNone(res2['task_context']['template_hints'].get('name_template'))
+            self.assertTrue(res2['library'][0]['filename'].startswith('smith-2021-'))
 
 
 if __name__ == '__main__':

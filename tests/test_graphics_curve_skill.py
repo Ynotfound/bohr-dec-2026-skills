@@ -318,6 +318,64 @@ def build_bar_chart(directory):
             'meta': os.path.join(directory, 'meta.json'), 'truth': truth}
 
 
+def build_neg_bar_chart(directory):
+    """Synthetic bar chart with positive and negative bars around a zero baseline (虚构样例)."""
+    w, h = 640, 420
+    left, right, top, bottom = 80, 600, 40, 360
+    cv = Canvas(w, h)
+    xlim = (-0.5, 3.5)
+    ylim = (-10.0, 20.0)
+    vals = [15.0, -6.0, 10.0, -8.0]
+    cats = ['A', 'B', 'C', 'D']
+    yticks = [-10.0, -5.0, 0.0, 5.0, 10.0, 15.0, 20.0]
+
+    def xpx(v):
+        return int(round(left + (v - xlim[0]) / (xlim[1] - xlim[0]) * (right - left)))
+
+    def ypx(v):
+        return int(round(bottom - (v - ylim[0]) / (ylim[1] - ylim[0]) * (bottom - top)))
+
+    cv.outline(left, top, right, bottom, DARK)
+    for i, cat in enumerate(cats):
+        x = xpx(float(i))
+        cv.vline(x, bottom + 1, bottom + 5, DARK)
+        draw_text(cv, x, bottom + 10, cat, TEXT, 'center')
+    for v in yticks:
+        y = ypx(v)
+        cv.hline(left - 5, left - 1, y, DARK)
+        draw_text(cv, left - 10, y - 3, tick_fmt(v), TEXT, 'right')
+    width_px = int(round(0.5 / (xlim[1] - xlim[0]) * (right - left)))
+    y0 = ypx(0.0)
+    rgb = hex_rgb('#1f77b4')
+    for i, v in enumerate(vals):
+        cx = xpx(float(i))
+        x0 = int(round(cx - width_px / 2.0))
+        yv = ypx(v)
+        if v >= 0:
+            cv.fill_rect(x0, yv, x0 + width_px - 1, y0, rgb)
+        else:
+            cv.fill_rect(x0, y0, x0 + width_px - 1, yv, rgb)
+    draw_text(cv, (left + right) // 2, 16, 'SYNTH NEG', TEXT, 'center')
+    draw_text(cv, (left + right) // 2, bottom + 28, 'CAT', TEXT, 'center')
+    draw_text(cv, 6, (top + bottom) // 2 - 14, 'DELTA', TEXT, 'left')
+    img = os.path.join(directory, 'chart.png')
+    cv.write_png(img)
+    meta = {
+        'case_id': 'synth-bar-neg',
+        'title': 'SYNTH NEG',
+        'x_axis': {'label': 'Cat', 'scale': 'linear', 'ticks': [0, 1, 2, 3],
+                   'tick_labels': cats, 'range': list(xlim)},
+        'y_axis': {'label': 'Delta', 'scale': 'linear', 'ticks': yticks, 'range': list(ylim)},
+        'series': [{'name': 'Delta', 'color': '#1f77b4', 'type': 'bar'}],
+    }
+    truth = {'kind': 'bar', 'xlim': xlim, 'ylim': ylim,
+             'series': [{'name': 'Delta', 'points': [(float(i), v) for i, v in enumerate(vals)]}]}
+    with open(os.path.join(directory, 'meta.json'), 'w', encoding='utf-8') as fh:
+        json.dump(meta, fh, ensure_ascii=False, indent=2)
+    return {'id': 'bar-neg', 'dir': directory, 'image': img,
+            'meta': os.path.join(directory, 'meta.json'), 'truth': truth}
+
+
 def run_cli(args, cwd, env=None):
     cmd = [sys.executable, '-B', '-X', 'utf8'] + [str(a) for a in args]
     e = dict(os.environ)
@@ -751,6 +809,144 @@ class GraphicsCurveTest(unittest.TestCase):
         self.assertEqual(cp.returncode, 0)
         self.assertIn('usage: digitize.py', cp.stdout)
         self.assertIn('verify', cp.stdout)
+
+
+    def test_17_number_and_tick_parsing(self):
+        scripts_dir = str(SCRIPTS_ENTRY.parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import curve_core as cc
+        cases = {'10⁻³': 0.001, '10³': 1000.0, '10^3': 1000.0, '1.5×10⁻²': 0.015,
+                 '1.2e-3': 0.0012, '−2.5': -2.5, '-2.5': -2.5, '1,000': 1000.0,
+                 '3/4': 0.75, '2.5k': 2500.0, '0.25': 0.25, '10': 10.0}
+        for raw, want in cases.items():
+            got = cc.parse_number(raw)
+            self.assertIsNotNone(got, raw)
+            self.assertAlmostEqual(got, want, places=9, msg=raw)
+        vals, labels, categorical = cc.parse_ticks(['10⁻¹', '1', '10', '10²'])
+        self.assertFalse(categorical)
+        self.assertEqual([float(v) for v in vals], [0.1, 1.0, 10.0, 100.0])
+        vals2, labels2, _ = cc.parse_ticks({'0.5': 'low', '2': 'high'})
+        self.assertEqual([float(v) for v in vals2], [0.5, 2.0])
+        self.assertEqual(labels2, ['low', 'high'])
+        self.assertEqual(tuple(cc.parse_color('C0')), (31, 119, 180))
+        self.assertEqual(tuple(cc.parse_color('C3')), (214, 39, 40))
+
+    def test_18_superscript_log_ticks_and_color_aliases(self):
+        sample = self.samples['log']
+        meta = {
+            'case_id': 'synth-log-sup',
+            'title': 'SYNTH LINE',
+            'x_axis': {'label': 'Time (s)', 'scale': 'linear', 'ticks': [0, 2, 4, 6, 8, 10]},
+            'y_axis': {'label': 'Rate (a.u.)', 'scale': 'log',
+                       'ticks': ['10⁻¹', '1', '10', '10²']},
+            'series': [{'name': 'Control', 'color': 'C0', 'type': 'line'},
+                       {'name': 'Catalyst', 'color': 'C3', 'type': 'line'}],
+        }
+        meta_path = os.path.join(self.tmp, 'log_sup_meta.json')
+        save_json(meta_path, meta)
+        out = self.out_dir('log_sup')
+        cp = run_cli([ROOT_ENTRY, sample['image'], meta_path, out], self.work)
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        res = self.assert_three_artifacts(out)
+        self.assertEqual(res['status'], 'completed')
+        self.assertEqual(res['axes']['y']['method'], 'detected_ticks')
+        self.assertEqual(res['axes']['y']['n_ticks'], 4)
+        self.assertAlmostEqual(res['axes']['y']['tick_values'][0], 100.0, places=6)
+        self.assertAlmostEqual(res['axes']['y']['tick_values'][-1], 0.1, places=6)
+        self.assertEqual([s['color'].lower() for s in res['series']], ['#1f77b4', '#d62728'])
+        rows = read_rows(os.path.join(out, 'data.csv'))
+        _, by_series = rows_by_series(rows)
+        rep = accuracy_report(sample['truth'], by_series)
+        for s in rep:
+            self.assertGreaterEqual(s['coverage'], 0.95, rep)
+            self.assertLess(s['max_err'], 0.02, rep)
+
+    def test_19_single_series_meta_fallback(self):
+        sample = self.samples['line']
+        meta = {
+            'case_id': 'single-series-meta',
+            'title': 'SYNTH LINE',
+            'name': 'Control',
+            'color': '#1f77b4',
+            'type': 'line',
+            'x_axis': {'label': 'Time (s)', 'scale': 'linear', 'ticks': [0, 2, 4, 6, 8, 10]},
+            'y_axis': {'label': 'Rate (a.u.)', 'scale': 'linear',
+                       'ticks': [0, 20, 40, 60, 80, 100]},
+        }
+        meta_path = os.path.join(self.tmp, 'single_meta.json')
+        save_json(meta_path, meta)
+        out = self.out_dir('single')
+        cp = run_cli([ROOT_ENTRY, sample['image'], meta_path, out], self.work)
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        res = self.assert_three_artifacts(out)
+        self.assertEqual(res['status'], 'completed')
+        self.assertEqual([s['name'] for s in res['series']], ['Control'])
+        rows = read_rows(os.path.join(out, 'data.csv'))
+        _, by_series = rows_by_series(rows)
+        truth = {'kind': 'line', 'yscale': 'linear', 'ylim': [0.0, 100.0], 'xlim': [0.0, 10.0],
+                 'series': [{'name': 'Control', 'points': sample['truth']['series'][0]['points']}]}
+        rep = accuracy_report(truth, by_series)
+        for s in rep:
+            self.assertGreaterEqual(s['coverage'], 0.95, rep)
+            self.assertLess(s['max_err'], 0.02, rep)
+
+    def test_20_image_hint_flags_and_contract(self):
+        sample = self.samples['line']
+        ind = os.path.join(self.tmp, 'hint_in')
+        os.makedirs(ind)
+        shutil.copyfile(sample['image'], os.path.join(ind, 'myplot.png'))
+        with open(os.path.join(ind, 'aaa.png'), 'wb') as fh:
+            fh.write(b'not a real image')
+        meta = load_json(sample['meta'])
+        meta['image'] = 'myplot.png'
+        save_json(os.path.join(ind, 'meta.json'), meta)
+        save_json(os.path.join(ind, 'case.json'), {
+            'case_id': 'hint-contract-case',
+            'output_contract': {'required': ['case_id', 'status', 'axes', 'series',
+                                             'uncertainties', 'verification', 'not_a_field']},
+        })
+        out = self.out_dir('hint')
+        cp = run_cli([ROOT_ENTRY, '--input-dir', ind, '--out', out], self.work)
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        res = self.assert_three_artifacts(out)
+        self.assertEqual(res['status'], 'completed')
+        self.assertEqual(res['case_id'], 'hint-contract-case')
+        for f in ('case_id', 'status', 'axes', 'series', 'uncertainties', 'verification'):
+            self.assertIn(f, res['contract_required_fields'])
+        self.assertIn('not_a_field', res['contract_missing_fields'])
+        self.assertIsNone(res.get('not_a_field'))
+        self.assertEqual(res['files'], res['output_files'])
+        self.assertIsInstance(res['output_contract'], dict)
+        out2 = self.out_dir('hint_flags')
+        cp2 = run_cli([ROOT_ENTRY, '--image', os.path.join(ind, 'myplot.png'),
+                       '--meta', os.path.join(ind, 'meta.json'), out2], self.work)
+        self.assertEqual(cp2.returncode, 0, cp2.stderr[-600:])
+        res2 = self.assert_three_artifacts(out2)
+        self.assertEqual(res2['status'], 'completed')
+        self.assertEqual(res2['summary']['n_series'], 2)
+
+    def test_21_bar_negative_values(self):
+        d = os.path.join(self.tmp, 'sample_bar_neg')
+        os.makedirs(d)
+        sample = build_neg_bar_chart(d)
+        out = self.out_dir('bar_neg')
+        cp = run_cli([ROOT_ENTRY, sample['image'], sample['meta'], out], self.work)
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        res = self.assert_three_artifacts(out)
+        self.assertEqual(res['status'], 'completed')
+        rows = read_rows(os.path.join(out, 'data.csv'))
+        _, by_series = rows_by_series(rows)
+        self.assertEqual(len(by_series.get('Delta', [])), 4)
+        rep = accuracy_report(sample['truth'], by_series)
+        for s in rep:
+            self.assertEqual(s['n_rec'], 4)
+            self.assertLess(s['max_err'], 0.02, rep)
+        ys = sorted(y for _, y in by_series['Delta'])
+        self.assertLess(ys[0], 0.0)
+        self.assertGreater(ys[-1], 0.0)
+        info = self.assert_svg_editable(out, res, ['Delta'], ['Cat', 'Delta', 'SYNTH NEG', '0', '-10'])
+        self.assertEqual(info['series_bars'], {'Delta': 4})
 
 
 if __name__ == '__main__':

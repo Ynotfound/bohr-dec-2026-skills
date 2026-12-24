@@ -77,6 +77,19 @@ def parse_color(raw):
     """Parse '#rgb', '#rrggbb', 'rgb(r,g,b)', [r,g,b], or a common colour name."""
     if raw is None or isinstance(raw, bool):
         return None
+    if isinstance(raw, dict):
+        dn = _norm_dict(raw)
+        for k in ('hex', 'value', 'color', 'colour', 'rgb'):
+            if k in dn:
+                c = parse_color(dn[k])
+                if c is not None:
+                    return c
+        rv = parse_number(_first(dn, ('r', 'red')))
+        gv = parse_number(_first(dn, ('g', 'green')))
+        bv = parse_number(_first(dn, ('b', 'blue')))
+        if rv is not None and gv is not None and bv is not None:
+            return parse_color([rv, gv, bv])
+        return None
     if isinstance(raw, (list, tuple)):
         try:
             vals = [float(v) for v in raw[:3]]
@@ -96,6 +109,10 @@ def parse_color(raw):
     s = raw.strip().lower()
     if not s:
         return None
+    m = re.fullmatch(r'(?:tab10|tab|c)[:_\- ]?(\d)', s)
+    if m:
+        s = ('tab:blue', 'tab:orange', 'tab:green', 'tab:red', 'tab:purple', 'tab:brown',
+             'tab:pink', 'tab:gray', 'tab:olive', 'tab:cyan')[int(m.group(1))]
     if s in _NAMED_COLORS:
         return _NAMED_COLORS[s]
     m = re.fullmatch(r'#([0-9a-f]{3,8})', s)
@@ -141,8 +158,43 @@ def _num_simple(s):
     return v if math.isfinite(v) else None
 
 
+_SUP_MAP = {
+    '⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4',
+    '⁵': '5', '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9',
+    '⁺': '+', '⁻': '-', '⁼': '=', '⁽': '(', '⁾': ')',
+}
+
+
+def _decode_superscript(s):
+    """Turn unicode superscript runs into caret exponents: '10⁻³' -> '10^(-3)'."""
+    out = []
+    found = False
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch in _SUP_MAP:
+            j = i
+            exp = []
+            while j < n and s[j] in _SUP_MAP:
+                exp.append(_SUP_MAP[s[j]])
+                j += 1
+            out.append('^(' + ''.join(exp) + ')')
+            i = j
+            found = True
+        else:
+            out.append(ch)
+            i += 1
+    return ''.join(out), found
+
+
 def parse_number(raw):
-    """Parse a number from int/float or a string with commas, %, unicode minus."""
+    """Parse a number from int/float or a string.
+
+    Handles commas, percent / per-mille, unicode minus signs, superscript
+    exponents ('10⁻³', '1.5×10⁻²'), caret exponents
+    ('10^3', '1.2x10^-3'), 'e' notation, fractions ('3/4') and 'k' suffix.
+    """
     if isinstance(raw, bool) or raw is None:
         return None
     if isinstance(raw, (int, float)):
@@ -151,26 +203,48 @@ def parse_number(raw):
     if not isinstance(raw, str):
         return None
     s = raw.strip()
-    for ch in ('\u2212', '\u2013', '\u2014'):
+    for ch in ('−', '–', '—', '－'):
         s = s.replace(ch, '-')
-    s = s.replace(',', '').replace('\u00a0', '').replace(' ', '')
+    s = s.replace(' ', '').replace(' ', '').replace(' ', '').replace(' ', '')
     if not s:
         return None
+    mult = 1.0
     if s.endswith('%'):
         s = s[:-1]
-    if '/' in s:
+    elif s.endswith('‰'):
+        s = s[:-1]
+        mult = 0.001
+    if not s:
+        return None
+    s, _had_sup = _decode_superscript(s)
+    s = s.replace('×', 'x').replace('⋅', 'x').replace('·', 'x').replace('*', 'x')
+    s = s.replace(',', '')
+    v = _num_simple(s)
+    if v is None:
+        m = re.fullmatch(r'([+-]?(?:\d+\.?\d*|\.\d+)?)x?10\^?\(?([+-]?\d+(?:\.\d+)?)\)?', s)
+        if m:
+            mant = m.group(1)
+            ev = _num_simple(m.group(2))
+            if mant in ('', '+', '-'):
+                mv = -1.0 if mant == '-' else 1.0
+            else:
+                mv = _num_simple(mant)
+            if mv is not None and ev is not None and abs(ev) <= 300:
+                v = mv * (10.0 ** ev)
+    if v is None and '/' in s:
         a, _, b = s.partition('/')
         va = _num_simple(a)
         vb = _num_simple(b)
-        if va is not None and vb not in (None, 0.0):
+        if va is not None and vb not in (None, 0.0) and mult == 1.0:
             return va / vb
         return None
-    v = _num_simple(s)
     if v is None and s.lower().endswith('k'):
         base = _num_simple(s[:-1])
         if base is not None:
             v = base * 1000.0
-    return v
+    if v is None or not math.isfinite(v):
+        return None
+    return v * mult
 
 
 def fmt_num(value, sig=6):
@@ -224,8 +298,24 @@ def parse_ticks(raw):
         return [], None, False
     if isinstance(raw, dict):
         d = _norm_dict(raw)
-        vals_raw = _first(d, ('values', 'ticks', 'tickvalues', 'pos', 'positions'))
-        labs_raw = _first(d, ('labels', 'ticklabels', 'texts', 'names'))
+        vals_raw = _first(d, ('values', 'ticks', 'tickvalues', 'ticknumbers', 'pos', 'positions'))
+        labs_raw = _first(d, ('labels', 'ticklabels', 'ticknames', 'texts', 'names'))
+        if vals_raw is None and labs_raw is None and raw:
+            mp_vals = []
+            mp_labs = []
+            for k, v in raw.items():
+                num = parse_number(k)
+                if num is None:
+                    continue
+                mp_vals.append(num)
+                mp_labs.append(str(v) if v is not None else None)
+            if mp_vals:
+                order = sorted(range(len(mp_vals)), key=lambda i: mp_vals[i])
+                values = [mp_vals[i] for i in order]
+                labels = [mp_labs[i] for i in order]
+                if all(x is not None for x in labels) and len(set(labels)) == len(labels):
+                    return values, labels, any(parse_number(x) is None for x in labels)
+                return values, None, False
         values, labels, _ = parse_ticks(vals_raw) if vals_raw is not None else ([], None, False)
         if labs_raw is not None:
             if isinstance(labs_raw, str):
@@ -322,7 +412,8 @@ def _classify_scale(raw, axis_norm, tag=''):
         return 'ln'
     if any(t in s for t in ('log', '对数')):
         return 'log'
-    if any(t in s for t in ('height', 'ratio', '框高', '高度', '比例', 'relative')):
+    if any(t in s for t in ('height', 'ratio', 'percent', 'fraction', 'boxheight', '框高',
+                            '高度', '比例', '百分比', 'relative', 'normalized_height')):
         return 'height_ratio'
     if log_flag:
         return 'log'
@@ -401,8 +492,8 @@ def _parse_axis(meta_n, tag):
     label = pick(('label', 'name', 'title', 'axislabel', 'axisname', 'labeltext', 'text', '名称', '轴名称'), '')
     scale_raw = pick(('scale', 'axistype', 'scaletype', 'type', 'kind', 'mode', '类型', '刻度类型'), 'linear')
     scale = _classify_scale(scale_raw, ad, tag)
-    values_raw = pick(('tickvalues', 'tickvals', 'values', 'ticks', '刻度值', '刻度'))
-    labels_raw = pick(('ticklabels', 'labels', 'ticktext', '刻度标签'))
+    values_raw = pick(('tickvalues', 'tickvals', 'ticknumbers', 'ticknums', 'values', 'ticks', '刻度值', '刻度'))
+    labels_raw = pick(('ticklabels', 'ticknames', 'labels', 'ticktext', '刻度标签'))
     values = []
     labels = None
     categorical = False
@@ -436,6 +527,8 @@ def _parse_axis(meta_n, tag):
     if vmax is None and rng is not None:
         vmax = rng[1]
     percent = bool(pick(('percent', 'percentage', 'ispercent'), False))
+    if not percent and isinstance(scale_raw, str) and any(t in scale_raw.lower() for t in ('percent', '百分比')):
+        percent = True
     if not percent and labels:
         pct_labels = sum(1 for lab in labels if str(lab).strip().endswith('%'))
         if pct_labels >= max(1, len(labels) // 2):
@@ -500,16 +593,21 @@ def parse_meta(meta):
     y = _parse_axis(mn, 'y')
     chart_type_raw = _first(mn, ('charttype', 'plottype', 'graphtype', 'figuretype', '图表类型', '图型'), '')
     default_kind = _kind_from_text(chart_type_raw)
-    raw_series = _first(mn, ('series', 'serieslist', 'datasets', 'lines', 'bars', 'curves', 'groups', '数据系列', '系列'))
+    raw_series = _first(mn, ('series', 'serieslist', 'seriesdata', 'dataseries', 'datasets', 'datalist',
+                             'plotseries', 'lines', 'bars', 'curves', 'groups', '数据系列', '系列'))
     items = []
     if isinstance(raw_series, dict):
-        for key, val in raw_series.items():
-            if isinstance(val, dict):
-                it = dict(val)
-                it.setdefault('name', key)
-                items.append(it)
-            elif isinstance(val, (str, list, tuple)):
-                items.append({'name': key, 'color': val})
+        rsn = _norm_dict(raw_series)
+        if any(k in rsn for k in ('name', 'label', 'color', 'colour', 'type', 'kind', 'charttype')):
+            items = [dict(raw_series)]
+        else:
+            for key, val in raw_series.items():
+                if isinstance(val, dict):
+                    it = dict(val)
+                    it.setdefault('name', key)
+                    items.append(it)
+                elif isinstance(val, (str, list, tuple)):
+                    items.append({'name': key, 'color': val})
     elif isinstance(raw_series, (list, tuple)):
         items = list(raw_series)
     colors_pool = _first(mn, ('colors', 'seriescolors', 'palette', 'colours'))
@@ -538,7 +636,12 @@ def parse_meta(meta):
         kind = _kind_from_text(kind_raw) or default_kind or 'line'
         series.append({'name': name, 'color_raw': col_raw, 'color': color, 'kind': kind})
     if not series:
-        raise ValueError('meta.json does not define any usable data series')
+        nm0 = _first(mn, ('seriesname', 'name', 'label', '曲线名', '系列名'))
+        col0 = _first(mn, ('seriescolor', 'color', 'colour'))
+        kind0 = _first(mn, ('serieskind', 'kind', 'type'))
+        kind_txt = _kind_from_text(kind0) or default_kind or 'line'
+        series.append({'name': str(nm0) if nm0 else (title or 'series-1'),
+                       'color_raw': col0, 'color': parse_color(col0), 'kind': kind_txt})
     raw_loc = _first(mn, ('legendloc', 'legendposition', 'legendpos', 'legend', '图例位置'), 'upper right')
     if isinstance(raw_loc, dict):
         ld = _norm_dict(raw_loc)
@@ -693,6 +796,8 @@ def _merge_lines(cands):
             if abs(c['pos'] - m['pos']) <= 2.01 and not (c['b'] < m['a'] - 4 or c['a'] > m['b'] + 4):
                 n = m['n'] + 1
                 m['pos'] = m['pos'] + (c['pos'] - m['pos']) / n
+                if 'sf' in m and 'sf' in c:
+                    m['sf'] = (m['sf'] * m['n'] + c['sf']) / n
                 m['n'] = n
                 m['a'] = min(m['a'], c['a'])
                 m['b'] = max(m['b'], c['b'])
@@ -704,75 +809,139 @@ def _merge_lines(cands):
     return merged
 
 
-def detect_frame(ink, w, h):
-    """Locate the plot rectangle from long straight lines (axes spines)."""
+def _strong_frac_h(strong, w, y, a, b):
+    if strong is None:
+        return 1.0
+    tot = b - a + 1
+    if tot <= 0:
+        return 0.0
+    base = y * w
+    cnt = 0
+    for x in range(a, b + 1):
+        if strong[base + x]:
+            cnt += 1
+    return cnt / float(tot)
+
+
+def _strong_frac_v(strong, w, x, a, b):
+    if strong is None:
+        return 1.0
+    tot = b - a + 1
+    if tot <= 0:
+        return 0.0
+    cnt = 0
+    for y in range(a, b + 1):
+        if strong[y * w + x]:
+            cnt += 1
+    return cnt / float(tot)
+
+
+def detect_frame(ink, w, h, strong=None):
+    """Locate the plot rectangle from long straight lines (axes spines).
+
+    When a second, stricter ink map (strong = very dark pixels) is supplied,
+    candidate borders must be mostly covered by strong ink, so light grey
+    grid lines or pastel curves cannot masquerade as spines (falls back to
+    the plain ink map when no strong box exists, e.g. JPEG-blurred spines).
+    """
     min_h = max(24, int(0.28 * w))
     min_v = max(24, int(0.28 * h))
     hc = []
     for y in range(h):
         for a, b in _row_long_runs(ink, w, y, min_h):
-            hc.append({'pos': y + 0.5, 'a': a, 'b': b, 'len': b - a + 1})
+            hc.append({'pos': y + 0.5, 'a': a, 'b': b, 'len': b - a + 1,
+                       'sf': _strong_frac_h(strong, w, y, a, b)})
     vc = []
     for x in range(w):
         for a, b in _col_long_runs(ink, w, h, x, min_v):
-            vc.append({'pos': x + 0.5, 'a': a, 'b': b, 'len': b - a + 1})
+            vc.append({'pos': x + 0.5, 'a': a, 'b': b, 'len': b - a + 1,
+                       'sf': _strong_frac_v(strong, w, x, a, b)})
     hs = _merge_lines(hc)
     vs = _merge_lines(vc)
     hs = sorted(hs, key=lambda l: (-l['len'], l['pos']))[:12]
     vs = sorted(vs, key=lambda l: (-l['len'], l['pos']))[:12]
     tol_px = max(10.0, 0.025 * max(w, h))
-    best = None
-    for tl in hs:
+    sf_min = 0.45 if strong is not None else 0.0
+
+    def pick_box(min_sf):
+        best = None
+        for tl in hs:
+            if tl.get('sf', 1.0) < min_sf:
+                continue
+            for bl in hs:
+                if bl.get('sf', 1.0) < min_sf:
+                    continue
+                if bl['pos'] <= tl['pos'] + 12:
+                    continue
+                for ll in vs:
+                    if ll.get('sf', 1.0) < min_sf:
+                        continue
+                    for rl in vs:
+                        if rl.get('sf', 1.0) < min_sf:
+                            continue
+                        if rl['pos'] <= ll['pos'] + 12:
+                            continue
+                        ww = rl['pos'] - ll['pos']
+                        hh = bl['pos'] - tl['pos']
+                        if ww < 0.2 * w or hh < 0.2 * h:
+                            continue
+                        errs = (abs(tl['a'] - ll['pos']), abs(tl['b'] - rl['pos']),
+                                abs(bl['a'] - ll['pos']), abs(bl['b'] - rl['pos']),
+                                abs(ll['a'] - tl['pos']), abs(ll['b'] - bl['pos']),
+                                abs(rl['a'] - tl['pos']), abs(rl['b'] - bl['pos']))
+                        if max(errs) > tol_px:
+                            continue
+                        score = ww + hh - 0.8 * sum(errs)
+                        if best is None or score > best[0]:
+                            best = (score, {'left': ll['pos'], 'right': rl['pos'], 'top': tl['pos'],
+                                            'bottom': bl['pos'], 'has_top': True, 'has_right': True,
+                                            'mode': 'box', 'score': score})
+        return best
+
+    def pick_L(min_sf):
+        best = None
         for bl in hs:
-            if bl['pos'] <= tl['pos'] + 12:
+            if bl.get('sf', 1.0) < min_sf:
+                continue
+            if bl['len'] < 0.3 * w:
                 continue
             for ll in vs:
-                for rl in vs:
-                    if rl['pos'] <= ll['pos'] + 12:
-                        continue
-                    ww = rl['pos'] - ll['pos']
-                    hh = bl['pos'] - tl['pos']
-                    if ww < 0.2 * w or hh < 0.2 * h:
-                        continue
-                    errs = (abs(tl['a'] - ll['pos']), abs(tl['b'] - rl['pos']),
-                            abs(bl['a'] - ll['pos']), abs(bl['b'] - rl['pos']),
-                            abs(ll['a'] - tl['pos']), abs(ll['b'] - bl['pos']),
-                            abs(rl['a'] - tl['pos']), abs(rl['b'] - bl['pos']))
-                    if max(errs) > tol_px:
-                        continue
-                    score = ww + hh - 0.8 * sum(errs)
-                    if best is None or score > best[0]:
-                        best = (score, {'left': ll['pos'], 'right': rl['pos'], 'top': tl['pos'],
-                                        'bottom': bl['pos'], 'has_top': True, 'has_right': True,
-                                        'mode': 'box', 'score': score})
+                if ll.get('sf', 1.0) < min_sf:
+                    continue
+                if ll['len'] < 0.3 * h:
+                    continue
+                if abs(bl['a'] - ll['pos']) > tol_px or abs(ll['b'] - bl['pos']) > tol_px:
+                    continue
+                if bl['b'] <= ll['pos'] + 0.3 * w or ll['a'] >= bl['pos'] - 0.3 * h:
+                    continue
+                score = bl['len'] + ll['len'] - 0.8 * (abs(bl['a'] - ll['pos']) + abs(ll['b'] - bl['pos']))
+                if best is None or score > best[0]:
+                    best = (score, {'left': ll['pos'], 'right': float(bl['b']), 'top': float(ll['a']),
+                                    'bottom': bl['pos'], 'has_top': False, 'has_right': False,
+                                    'mode': 'L', 'score': score})
+        return best
+
+    best = pick_box(sf_min)
+    if best is None and sf_min > 0.0:
+        best = pick_box(0.0)
     if best is not None:
         return best[1]
-    best = None
-    for bl in hs:
-        if bl['len'] < 0.3 * w:
-            continue
-        for ll in vs:
-            if ll['len'] < 0.3 * h:
-                continue
-            if abs(bl['a'] - ll['pos']) > tol_px or abs(ll['b'] - bl['pos']) > tol_px:
-                continue
-            if bl['b'] <= ll['pos'] + 0.3 * w or ll['a'] >= bl['pos'] - 0.3 * h:
-                continue
-            score = bl['len'] + ll['len'] - 0.8 * (abs(bl['a'] - ll['pos']) + abs(ll['b'] - bl['pos']))
-            if best is None or score > best[0]:
-                best = (score, {'left': ll['pos'], 'right': float(bl['b']), 'top': float(ll['a']),
-                                'bottom': bl['pos'], 'has_top': False, 'has_right': False,
-                                'mode': 'L', 'score': score})
+    best = pick_L(sf_min)
+    if best is None and sf_min > 0.0:
+        best = pick_L(0.0)
     if best is not None:
         return best[1]
-    best = None
-    for bl in hs:
-        if bl['len'] >= 0.3 * w and (best is None or bl['len'] > best[0]):
-            best = (bl['len'], {'left': float(bl['a']), 'right': float(bl['b']), 'top': None,
-                                'bottom': bl['pos'], 'has_top': False, 'has_right': False,
-                                'mode': 'bottom_only', 'score': bl['len']})
-    if best is not None:
-        return best[1]
+    for min_sf in ([sf_min, 0.0] if sf_min > 0.0 else [0.0]):
+        best = None
+        for bl in hs:
+            if bl.get('sf', 1.0) < min_sf:
+                continue
+            if bl['len'] >= 0.3 * w and (best is None or bl['len'] > best[0]):
+                best = (bl['len'], {'left': float(bl['a']), 'right': float(bl['b']), 'top': None,
+                                    'bottom': bl['pos'], 'has_top': False, 'has_right': False,
+                                    'mode': 'bottom_only', 'score': bl['len']})
+        if best is not None:
+            return best[1]
     return {'left': None, 'right': None, 'top': None, 'bottom': None,
             'has_top': False, 'has_right': False, 'mode': 'none', 'score': 0}
 
@@ -1456,11 +1625,15 @@ def extract_line(lm, pw, ph, x0, y0, calx, caly, gap_max=None):
     return points, {'columns': len(xs), 'interpolated': len(interp)}
 
 
-def extract_bars(lm, pw, ph, x0, y0, calx, caly, baseline_local, tol_px=4.0):
-    """Extract vertical bars: columns whose ink run reaches the baseline, grouped by x.
+def extract_bars(lm, pw, ph, x0, y0, calx, caly, baseline_local, tol_px=4.0, allow_float=False):
+    """Extract vertical bars: columns whose ink run touches the baseline, grouped by x.
 
-    Only baseline-reaching runs participate, so legend handles above a bar do
-    not merge into the bar's column group.
+    Positive bars end at the baseline; bars hanging below the baseline (negative
+    values) start at the baseline and are measured at their bottom end.  Only
+    baseline-touching runs participate, so legend handles above a bar do not
+    merge into the bar's column group.  With allow_float=True (fallback when a
+    series has no baseline-touching bars) any tall run above the baseline is
+    accepted and measured from its top edge.
     """
     notes = []
     per_col = {}
@@ -1471,10 +1644,18 @@ def extract_bars(lm, pw, ph, x0, y0, calx, caly, baseline_local, tol_px=4.0):
         best = None
         for (s, e) in runs:
             b_bot = e + 1.0
+            hgt = b_bot - s
+            if hgt < 2.0:
+                continue
+            cand = None
             if abs(b_bot - baseline_local) <= tol_px:
-                hgt = b_bot - s
-                if hgt >= 2.0 and (best is None or hgt > best[2]):
-                    best = (float(s), b_bot, hgt)
+                cand = (float(s), b_bot, hgt, 0, float(s))
+            elif abs(float(s) - baseline_local) <= tol_px and b_bot > baseline_local + 2.0:
+                cand = (float(s), b_bot, hgt, 1, b_bot)
+            elif allow_float and hgt >= 3.0 and b_bot <= baseline_local + tol_px:
+                cand = (float(s), b_bot, hgt, 0, float(s))
+            if cand is not None and (best is None or hgt > best[2]):
+                best = cand
         if best is not None:
             per_col[x] = best
     if not per_col:
@@ -1483,7 +1664,7 @@ def extract_bars(lm, pw, ph, x0, y0, calx, caly, baseline_local, tol_px=4.0):
     groups = []
     cur = [xs[0]]
     for x in xs[1:]:
-        if x - cur[-1] <= 1:
+        if x - cur[-1] <= 1 and per_col[x][3] == per_col[cur[-1]][3]:
             cur.append(x)
         else:
             groups.append(cur)
@@ -1500,9 +1681,10 @@ def extract_bars(lm, pw, ph, x0, y0, calx, caly, baseline_local, tol_px=4.0):
         bottom = bottoms[len(bottoms) // 2]
         if bottom - top < 1.5:
             continue
+        neg = per_col[grp[0]][3]
         cx = sum(x + 0.5 for x in grp) / float(len(grp))
         px_img = x0 + cx
-        py_img = y0 + top
+        py_img = y0 + (bottom if neg else top)
         try:
             vx = cal_px_to_val(calx, px_img)
             vy = cal_px_to_val(caly, py_img)
@@ -1510,9 +1692,7 @@ def extract_bars(lm, pw, ph, x0, y0, calx, caly, baseline_local, tol_px=4.0):
             continue
         if not (math.isfinite(vx) and math.isfinite(vy)):
             continue
-        if bottom < baseline_local - 3.5:
-            notes.append('bar at x=%.4g 未到达基线' % vx)
-        bars.append({'x': vx, 'y': vy, 'px': px_img, 'py': py_img,
+        bars.append({'x': vx, 'y': vy, 'px': px_img, 'py': py_img, 'neg': bool(neg),
                      'px_left': x0 + float(grp[0]), 'px_right': x0 + float(grp[-1] + 1),
                      'top_px': y0 + top, 'bottom_px': y0 + bottom})
     return bars, notes
@@ -1561,6 +1741,7 @@ def analyze(meta, image_path, warnings, notes):
         raise ValueError('image too small: %dx%d' % (w, h))
     bg = estimate_bg(w, h, rgb)
     ink = build_ink(w, h, rgb, bg)
+    ink_strong = build_ink(w, h, rgb, bg, thresh=520)
     plot_box = parse_plot_box(meta, w, h)
     if plot_box is not None:
         x0 = max(0, min(w - 4, int(round(plot_box[0]))))
@@ -1571,7 +1752,13 @@ def analyze(meta, image_path, warnings, notes):
                  'bottom': float(plot_box[3]), 'has_top': True, 'has_right': True, 'mode': 'meta'}
         notes.append('plot box 取自 meta.json')
     else:
-        frame = detect_frame(ink, w, h)
+        frame = detect_frame(ink, w, h, strong=ink_strong)
+        if frame['mode'] == 'none':
+            ink_low = build_ink(w, h, rgb, bg, thresh=120)
+            frame2 = detect_frame(ink_low, w, h)
+            if frame2['mode'] != 'none':
+                frame = frame2
+                notes.append('坐标框按低对比度墨迹重新识别')
         if frame['mode'] == 'none':
             frame = {'left': 0.05 * w, 'right': 0.95 * w, 'top': 0.05 * h, 'bottom': 0.95 * h,
                      'has_top': False, 'has_right': False, 'mode': 'assumed'}
@@ -1673,6 +1860,12 @@ def analyze(meta, image_path, warnings, notes):
         ph_box = y1 - y0
         if kind == 'bar':
             bars, bnotes = extract_bars(lm, pw_box, ph_box, x0, y0, calx, caly, baseline_local)
+            if not bars:
+                bars2, _bn2 = extract_bars(lm, pw_box, ph_box, x0, y0, calx, caly, baseline_local,
+                                           allow_float=True)
+                if bars2:
+                    bars = bars2
+                    warnings.append('系列 %s 的竖棒未触及基线，已按柱顶估计（浮动柱或堆叠柱）' % name)
             bars = snap_bars(bars, calx)
             for nt in bnotes:
                 notes.append('%s: %s' % (name, nt))
@@ -1681,7 +1874,8 @@ def analyze(meta, image_path, warnings, notes):
                 warnings.append('系列 %s 未提取到竖棒（可能被遮挡或基线不匹配）' % name)
                 continue
             pts = [{'x': b['x'], 'y': b['y'], 'px': b['px'], 'py': b['py'],
-                    'px_left': b['px_left'], 'px_right': b['px_right']} for b in bars]
+                    'px_left': b['px_left'], 'px_right': b['px_right'],
+                    'neg': bool(b.get('neg'))} for b in bars]
             kind_used = 'bar'
         else:
             fm, kept_n, dropped_n = filter_line_mask(lm, pw_box, ph_box)
@@ -1838,11 +2032,12 @@ def render_svg(w, h, spec, calx, caly, frame, box, series_out, baseline_px):
                 width = float(p.get('px_right', p.get('px', px_c) + 4.0)) - float(p.get('px_left', p.get('px', px_c) - 4.0))
                 if width < 1.0:
                     width = 1.0
-                hgt = baseline_px - py_top
+                y_top = min(py_top, baseline_px)
+                hgt = abs(py_top - baseline_px)
                 if hgt < 0.0:
                     hgt = 0.0
                 out.append('    <rect class="series bar" data-series="%s" x="%.2f" y="%.2f" width="%.2f" height="%.2f" fill="%s" stroke="none"/>'
-                           % (_esc(s['name']), px_c - width / 2.0, py_top, width, hgt, s['color']))
+                           % (_esc(s['name']), px_c - width / 2.0, y_top, width, hgt, s['color']))
         else:
             pts_svg = []
             for p in s['points']:
@@ -2006,39 +2201,70 @@ def verify_directory(out_dir):
 # ---------------------------------------------------------------------------
 
 def _guess_case_id(case, meta):
+    def scan(obj, keys, depth=0):
+        if depth > 2 or not isinstance(obj, dict):
+            return None
+        on = _norm_dict(obj)
+        for k in keys:
+            v = on.get(k)
+            if isinstance(v, (str, int)) and not isinstance(v, bool) and str(v).strip():
+                return str(v)
+        return None
+
+    for obj in (case, meta):
+        v = scan(obj, ('caseid', 'sampleid', 'taskid'))
+        if v:
+            return v
+    for obj in (case, meta):
+        v = scan(obj, ('case', 'id'))
+        if v:
+            return v
     for obj in (case, meta):
         if isinstance(obj, dict):
-            on = _norm_dict(obj)
-            for k in ('caseid', 'case', 'id', 'taskid', 'sampleid'):
-                v = on.get(k)
-                if isinstance(v, (str, int)) and str(v).strip():
-                    return str(v)
+            for sub in obj.values():
+                if isinstance(sub, dict):
+                    v = scan(sub, ('caseid', 'sampleid', 'taskid', 'id'), 1)
+                    if v:
+                        return v
     return 'unknown-case'
 
 
-def _extract_contract(case):
+def _extract_contract(case, meta=None):
     found = []
+    list_keys = ('contractrequiredfields', 'requiredfields', 'requiredoutputfields', 'required')
+    dict_keys = ('outputcontract', 'contract', 'resultcontract', 'outputspec')
+
+    def add_list(v):
+        if isinstance(v, (list, tuple)) and all(isinstance(x, str) for x in v):
+            for x in v:
+                if x not in found and x.replace('_', '').replace('-', '').isalnum():
+                    found.append(x)
 
     def scan(obj, depth):
         if depth > 3 or not isinstance(obj, dict):
             return
         on = _norm_dict(obj)
-        for k in ('contractrequiredfields', 'requiredfields', 'requiredoutputfields', 'required'):
+        for k in list_keys:
+            add_list(on.get(k))
+        for k in dict_keys:
             v = on.get(k)
-            if isinstance(v, (list, tuple)) and all(isinstance(x, str) for x in v):
-                for x in v:
-                    if x not in found:
-                        found.append(x)
+            if isinstance(v, dict):
+                vn = _norm_dict(v)
+                for kk in list_keys + ('fields', 'requiredcolumns', 'columns'):
+                    add_list(vn.get(kk))
+            elif isinstance(v, (list, tuple)):
+                add_list(v)
         for v in obj.values():
             if isinstance(v, dict):
                 scan(v, depth + 1)
 
     scan(case, 0)
+    scan(meta, 0)
     return found
 
 
-def _finalize_result(result, case):
-    req = _extract_contract(case)
+def _finalize_result(result, case, meta=None):
+    req = _extract_contract(case, meta)
     result['contract_required_fields'] = req
     missing = [f for f in req if f not in result]
     for f in missing:
@@ -2048,6 +2274,8 @@ def _finalize_result(result, case):
     if not result.get('output_files'):
         rname = os.path.basename((result.get('artifacts') or {}).get('result_json') or 'result.json')
         result['output_files'] = ['data.csv', 'figure.svg', rname]
+    if 'files' not in result:
+        result['files'] = list(result['output_files'])
     return result
 
 
@@ -2202,10 +2430,17 @@ def run_pipeline(image_path, meta_path, out_dir, case_path=None, result_path=Non
         uncertainties.append('提示: ' + wtxt)
     result['uncertainties'] = uncertainties
     result['notes'] = notes
-    _finalize_result(result, case)
+    for srcobj in (meta, case):
+        if isinstance(srcobj, dict):
+            on = _norm_dict(srcobj)
+            oc = _first(on, ('outputcontract', 'contract', 'resultcontract'))
+            if isinstance(oc, dict) and 'output_contract' not in result:
+                result['output_contract'] = oc
+    _finalize_result(result, case, meta)
     _dump_result(result_path, result)
     if not quiet:
         print('case_id:', result['case_id'])
+        print('status:', result['status'])
         print('axes: x=%s(%d ticks) y=%s(%d ticks) frame=%s' % (
             calx['method'], calx['n_ticks'], caly['method'], caly['n_ticks'], frame.get('mode')))
         for s in series_out:

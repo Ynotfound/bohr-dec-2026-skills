@@ -8,24 +8,24 @@
 
 | 规范字段 | 常见输入别名（含嵌套/扩展） | 归一与说明 |
 | --- | --- | --- |
-| `title` | `title`、`article-title`、`article_title`、`articletitle`、`primary_title`、Crossref `title` 列表、PubMed `title` | 去 JATS/HTML 标签、反转义 HTML 实体、清理 NBSP/ZWSP；列表取首个非空；限长 300 字符 |
-| `authors` | `author`、`authors`、`authorString`、`authorList`、`authors_list`、`author_list`、`authorships[].author.display_name`、`creator`、`collectiveName` | 输出为展示名列表（≤30 个，每项≤80 字符）；内部另用 `parse_authors` 解析 `family`/`given` 计算作者匹配；支持 `"Family G"`、`"G Family"`、`"Family, G."`、分号/逗号分隔及 `"Van Der Berg J"` 等写法 |
-| `year` | `year`、`pubYear`、`publication_year`、`pubdate`、`issued.date-parts`、`date`、`published` | 取前 4 位合法年份；无法解析时状态为 `unknown`/`invalid`（见下） |
-| `journal` | `journal`、`journaltitle`、`journalTitle`、`container-title`、`container_title`、`publication_title`、`publicationname`、`publication_name`、`series_title`、`venue`、`journal_title`、`source_title`、`primary_location.source.display_name`、`host_venue` | 列表/嵌套字典取名称字符串；限长 200 字符 |
-| `doi` | `doi`、`DOI`、`doi_url` | `norm_doi`：去 `https://doi.org/`、`doi:` 前缀，小写化；格式非法标记 `invalid`，不以非法值去重 |
-| `pmid` | `pmid`、`pubmed_id`、`medline_id`、`pubmedid`、PubMed ESummary `uid`、`articleids` 中 `idtype=pubmed`、`externalIds.PubMed` | `norm_pmid`：去 `PMID:`，仅保留数字串 |
-| `pmcid` | `pmcid`、`pmc_id`、`pmc`、EuropePMC `id=PMCxxxx`、`articleids` 中 `idtype=pmc`、`externalIds.PMC` | `norm_pmcid` 统一为 `PMC`+数字（大写）；EuropePMC `id` 为 `PMCxxxx` 时补充 |
+| `title` | `title`、`article-title`、`article_title`、`articletitle`、`primary_title`、`dc:title`、`prism:title`、Crossref `title` 列表、PubMed `title` | 去 JATS/HTML 标签、反转义 HTML 实体、清理 NBSP/ZWSP；列表取首个非空；限长 300 字符 |
+| `authors` | `author`、`authors`、`authorString`、`authorList`、`authors_list`、`author_list`、`authorships[].author.display_name`、`creator`、`dc:creator`、`dc:contributor`、`collectiveName` | 输出为展示名列表（≤30 个，每项≤80 字符）；内部另用 `parse_authors` 解析 `family`/`given` 计算作者匹配；支持 `"Family G"`、`"G Family"`、`"Family, G."`、分号/逗号分隔及 `"Van Der Berg J"` 等写法 |
+| `year` | `year`、`pubYear`、`publication_year`、`pubdate`、`issued.date-parts`、`date`、`published`、`prism:coverDate`、`prism:publicationDate`、`dc:date` | 取前 4 位合法年份；无法解析时状态为 `unknown`/`invalid`（见下） |
+| `journal` | `journal`、`journaltitle`、`journalTitle`、`container-title`、`container_title`、`publication_title`、`publicationname`、`publication_name`、`series_title`、`venue`、`journal_title`、`source_title`、`primary_location.source.display_name`、`host_venue`、`prism:publicationName`、`dc:source` | 列表/嵌套字典取名称字符串；限长 200 字符 |
+| `doi` | `doi`、`DOI`、`doi_url`、`dc:doi`、`prism:doi`、`prism_doi` | `norm_doi`：从文本/URL/`doi:` 前缀或 `10.xxxx/...` 子串提取 DOI 并小写化；格式非法标记 `invalid`，不以非法值去重 |
+| `pmid` | `pmid`、`pubmed_id`、`medline_id`、`pubmedid`、`pmid_url`、`prism:pmid`、PubMed ESummary `uid`、`articleids` 中 `idtype=pubmed`、`externalIds.PubMed` | `norm_pmid`：去 `PMID:`，从 PubMed URL/`PMID:`/`medline:`/`?term=` 提取数字串 |
+| `pmcid` | `pmcid`、`pmc_id`、`pmc`、`pmc_url`、EuropePMC `id=PMCxxxx`、`articleids` 中 `idtype=pmc`、`externalIds.PMC` | `norm_pmcid` 统一为 `PMC`+数字（大写）；EuropePMC `id` 为 `PMCxxxx` 时补充 |
 | `arxiv_id` | `arxiv_id`、`arxiv`、`arxivId`、`id`（arXiv 来源） | `norm_arxiv` 去 `arXiv:` 与版本号；DOI `10.48550/arxiv.*` 回退提取 |
-| `abstract` | `abstract`、`abstractText`、`abstract_content`、OpenAlex `abstract_inverted_index` | 去 JATS/HTML 标签并反转义；OpenAlex 倒排索引按词位置重建；限长 600 字符 |
-| `type` | `type`、`pubtype`、`pubTypeList.pubType`、`publication_type`、`genre`、`article_type` | 列表取首个；常见值保留原语义（如 `journal-article`、`article`、`Journal Article`） |
-| `volume` | `volume`、`vol`、`journal_volume` | 字符串清理；缺失为 `missing` |
-| `issue` | `issue`、`number`、`journal_issue`、`no` | 同上 |
-| `pages` | `pages`、`page`、`page_range`、`pagination`、`pageinfo`、`first_page`、`fpage`、`article_number`、`article-number` | 保留页码或文章号字符串 |
-| `language` | `language`、`lang` | 字符串清理 |
-| `url` | `url`、`URL`、`href`、`link`、`links`、`landing_page`、`html_url`、`fulltext_url`、`doi_link`、`urls`、`fullTextUrlList.fullTextUrl`、`fulltexturl` | 取首个非空 URL（≤300 字符） |
-| `keywords` | `keywords`、`keyword`、`keywordList.keyword`、`meshHeadingList.meshHeading.descriptorName`、`subject`、`subjects` | 拆分为列表、去重保序（≤20 个，每项≤80 字符） |
+| `abstract` | `abstract`、`abstractText`、`abstract_content`、`dc:description`、`prism:description`、OpenAlex `abstract_inverted_index` | 去 JATS/HTML 标签并反转义；OpenAlex 倒排索引按词位置重建；限长 600 字符 |
+| `type` | `type`、`pubtype`、`pubTypeList.pubType`、`publication_type`、`genre`、`article_type`、`dc:type`、`prism:type` | 列表取首个；常见值保留原语义（如 `journal-article`、`article`、`Journal Article`） |
+| `volume` | `volume`、`vol`、`journal_volume`、`prism:volume` | 字符串清理；缺失为 `missing` |
+| `issue` | `issue`、`number`、`journal_issue`、`no`、`prism:issue` | 同上 |
+| `pages` | `pages`、`page`、`page_range`、`pagination`、`pageinfo`、`first_page`、`fpage`、`start_page`、`end_page`、`prism:pageRange`（`prism_pagerange`）、`prism:startingPage`、`prism:endingPage`、`article_number`、`article-number` | 保留页码或文章号字符串 |
+| `language` | `language`、`lang`、`dc:language`、`prism:language` | 字符串清理 |
+| `url` | `url`、`URL`、`href`、`link`、`links`、`landing_page`、`html_url`、`fulltext_url`、`doi_link`、`urls`、`fullTextUrlList.fullTextUrl`、`fulltexturl`、`prism:url` | 取首个非空 URL（≤300 字符） |
+| `keywords` | `keywords`、`keyword`、`keywordList.keyword`、`meshHeadingList.meshHeading.descriptorName`、`subject`、`subjects`、`dc:subject` | 拆分为列表、去重保序（≤20 个，每项≤80 字符） |
 
-记录归一前先扁平化外层包装字典（`metadata`/`bib`/`bibliographic`/`record`/`work`/`paper`/`item`/`document`/`attributes` 等，内层已知字段优先补充）；字段提取统一走别名查找（`fv`）与未映射记录（`raw_field_names`）：输出 `provenance[field].raw_field` 记录实际命中的原始字段名；嵌套来源记为 `nested`，并在 `sources[].fields_seen` / `fields_missing_core` 给出该来源实际提供/缺少的核心字段。
+记录归一前先扁平化外层包装字典（`metadata`/`bib`/`bibliographic`/`record`/`work`/`paper`/`item`/`document`/`attributes` 等，内层已知字段优先补充）；键名归一会把 `:`/`.`/`-` 等分隔符转下划线并小写（如 `prism:pageRange`→`prism_pagerange`、`dc:creator`→`dc_creator`），并支持出版商 `prism:*`/`dc:*` 别名；字典映射记录在自身无 id 类字段时注入 `doc_id`；非来源嵌套状态区段不参与记录归一。字段提取统一走别名查找（`fv`）与未映射记录（`raw_field_names`）：输出 `provenance[field].raw_field` 记录实际命中的原始字段名；嵌套来源记为 `nested`，并在 `sources[].fields_seen` / `fields_missing_core` 给出该来源实际提供/缺少的核心字段。
 
 ## 状态语义（`field_states`）
 
@@ -70,6 +70,10 @@
 - `agreement = 合并来源数 / 最大来源数`；`completeness = 7 个核心字段（title/authors/year/journal/doi/abstract/type）非空比例`。
 - 决策：撤稿默认 `exclude_retracted`（保留记录、分数 ×0.4、排最后）；有查询词且 `relevance < 0.08` → `exclude_low_relevance`；否则 `include`。`flags` 标注 `retracted`、`markup_stripped`、`mojibake_repaired`、`has_conflicts`、`single_source`、`fuzzy_merge`/`fuzzy_merge_high`、`reference_graph_linked` 等。
 
+## 元数据完整度 appraisal（v1.3）
+
+`quality_appraisals` 是独立于 `quality_checks` 的顶层对象：按固定权重 identifier 0.25、title 0.15、abstract 0.15、year 0.10、venue 0.10、multi_source 0.10、no_conflict 0.10、not_retracted 0.05，对前 60 条合并记录（按输出顺序）离线计算 0–1 分：identifier 需有 doi/pmid/pmcid/arxiv_id 任一；title 非空且≥4 字符；abstract ≥20 字符；year 为 1800–2100 整数；venue 为 journal 非空；multi_source 为合并来源数≥2；no_conflict 为除 retracted 外无冲突；not_retracted 为未撤稿。标签阈值 high≥0.75、medium≥0.50、low<0.50；`records[]` 记 `{merged_id, rank, score, label, missing}`。`note` 明确这是元数据完整度评分而非同行评审；输入质量键仅列入 `input_quality_keys` 提示。它不改变去重、合并、排序或决策结果。
+
 ## 限制
 
-字段别名与结构识别是确定性启发式；遇到未列出的自定义字段会记入未映射/缺失而不猜测；年份、作者、期刊等归一仅用于比较与展示，不保证等同官方元数据；冲突裁决遵循来源优先级且保留全部候选证据。
+字段别名与结构识别是确定性启发式；遇到未列出的自定义字段会记入未映射/缺失而不猜测；年份、作者、期刊等归一仅用于比较与展示，不保证等同官方元数据；冲突裁决遵循来源优先级且保留全部候选证据；`quality_appraisals` 仅是离线元数据完整度启发式，不是同行评审或领域质量评价，输入中的质量评审键只作提示、不冒充评审结论。

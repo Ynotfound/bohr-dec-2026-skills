@@ -835,15 +835,22 @@ class StateFilesAndQualityTests(SkillTestBase):
         res = fs_core.run_case(case, str(cp), None, True)
         self.assertEqual(res['ranked_literature'], res['candidates'])
         self.assertEqual(res['references'], res['reference_graph'])
-        self.assertEqual(res['quality_appraisals'], res['quality_checks'])
-        self.assertTrue(res['quality_appraisals']['all_passed'])
+        self.assertEqual(res['quality_appraisals']['source'], 'computed_by_skill')
+        self.assertEqual(res['quality_appraisals']['scope'], 'per_record_metadata_appraisal')
+        self.assertEqual(res['quality_appraisals']['total_records'], 2)
+        self.assertEqual(res['quality_appraisals']['appraised_records'], 2)
+        self.assertEqual(len(res['quality_appraisals']['records']), 2)
+        self.assertTrue(res['quality_checks']['all_passed'])
         self.assertEqual(res['evidence_records'], res['evidence'])
-        self.assertEqual(res['tracking'], res['workflows'])
+        self.assertEqual(res['tracking']['workflows'], res['workflows'])
+        self.assertEqual(res['tracking']['iterations'], res['iterations'])
+        self.assertEqual(res['tracking']['import_scope'], 'organizer_local_incremental')
+        self.assertFalse(res['tracking']['workflow_executed'])
         self.assertEqual(res['final_report']['status'], 'not_directly_mapped')
         cc = res['contract_check']
         self.assertIn('final_report', cc['unmapped_fields'])
-        self.assertEqual([m['contract_field'] for m in cc['mapped_fields']], ['ranked_literature', 'references', 'quality_appraisals', 'evidence_records', 'tracking'])
-        self.assertTrue({'workflows', 'iterations', 'import_state'}.issubset(set(cc['already_present'])))
+        self.assertEqual([m['contract_field'] for m in cc['mapped_fields']], ['ranked_literature', 'references', 'evidence_records', 'tracking'])
+        self.assertTrue({'quality_appraisals', 'workflows', 'iterations', 'import_state'}.issubset(set(cc['already_present'])))
         for f in case['output_contract']['required_fields']:
             self.assertIn(f, res)
         rp = self.tmp / 'alias_result.json'
@@ -915,6 +922,234 @@ class VerifyAndFailureShapeTests(SkillTestBase):
         self.assertEqual(i.returncode, 0, i.stderr[-300:])
         info = json.loads(i.stdout)
         self.assertIn('workflows', info['top_level_sections'])
+
+class V13RobustnessTests(SkillTestBase):
+    def test_in_case_nested_state_sections_isolated_and_echoed(self):
+        case = {
+            'case_id': 'iso-1',
+            'research_question': 'catalysts graph neural networks',
+            'state_bundle': {
+                'quality_review': {'score': 9, 'notes': ['manual review']},
+                'reference_graph': {'edges': [{'from': '10.1000/iso.a', 'to': '10.1000/iso.b'}]},
+                'workflow_state': {'step': 'done'},
+                'import_state': {'scope': 'organizer_local', 'batch': 2},
+                'iteration_log': [{'iteration': 1, 'database': 'crossref', 'query': 'catalysts graph neural networks', 'returned_count': 1}],
+                'query_log': [{'database': 'crossref', 'query': 'catalysts graph neural networks', 'returned_count': 1}],
+            },
+            'workflows': {'search_workflow': {'query_workflow': {'queries': [{'database': 'crossref', 'query': 'catalysts graph neural networks'}]}}},
+            'sources': {'crossref': {'items': [
+                crossref_rec(doi='10.1000/iso.a', title='Catalysts graph neural networks'),
+                crossref_rec(doi='10.1000/iso.b', title='Catalysts graph neural networks two'),
+            ]}},
+        }
+        res = fs_core.run_case(case, None, None, False)
+        self.assertEqual((res['summary']['total_raw_records'], res['summary']['total_merged'], len(res['records'])), (2, 2, 2))
+        wf = res['workflows']
+        self.assertTrue(wf['detected'])
+        self.assertFalse(wf['executed'])
+        names = [it['name'] for it in wf['items'] if isinstance(it, dict)]
+        self.assertTrue(any(n.endswith('quality_review') for n in names))
+        self.assertTrue(any('search_workflow' in n for n in names))
+        self.assertEqual(res['iterations'][0]['iteration'], 1)
+        self.assertEqual(res['iterations'][0]['origin'], 'case_iteration_log')
+        origins = [q.get('origin') for q in res['queries']]
+        self.assertIn('case_query_log', origins)
+        self.assertIn('workflow_log', origins)
+        imp = res['import_state']
+        self.assertEqual(imp['scope'], 'organizer_local_incremental')
+        self.assertTrue(imp['organizer_local'])
+        self.assertIn('state_bundle.import_state', [x['section'] for x in imp['by_section']])
+        self.assertEqual(res['coverage']['import_scope'], 'organizer_local_incremental')
+        ut = [u.get('type') for u in res['uncertainty']]
+        self.assertIn('organizer_local_import_scope', ut)
+        self.assertIn('reference_graph_retained', ut)
+        self.assertIn('quality_review', res['input_scan']['state_section_keys'])
+        self.assertEqual(res['reference_graph']['edges_total'], 1)
+        self.assertIn('quality_appraisals_consistency', [c['id'] for c in res['quality_checks']['checks']])
+        self.assertTrue(res['quality_checks']['all_passed'])
+        r2 = fs_core.run_case(json.loads(json.dumps(case)), None, None, False)
+        self.assertEqual(fs_core.dumps_out(res), fs_core.dumps_out(r2))
+
+    def test_document_map_ids_and_reference_graph_shapes(self):
+        case = {
+            'case_id': 'map-1',
+            'research_question': 'catalysts gnn',
+            'sources': {'crossref': {'items': {
+                'doc-a': {'DOI': '10.1000/map.a', 'title': 'Catalysts GNN map A', 'type': 'journal-article', 'author': [{'family': 'A', 'given': 'B'}], 'issued': {'date-parts': [[2024]]}},
+                'doc-b': {'DOI': '10.1000/map.b', 'title': 'Catalysts GNN map B', 'type': 'journal-article', 'author': [{'family': 'C', 'given': 'D'}], 'issued': {'date-parts': [[2024]]}},
+            }}},
+        }
+        res = fs_core.run_case(case, None, None, False)
+        self.assertEqual((res['summary']['total_raw_records'], res['summary']['total_merged']), (2, 2))
+        self.assertEqual(sorted(r['fields']['title'] for r in res['records']), ['Catalysts GNN map A', 'Catalysts GNN map B'])
+        rgcase = {
+            'case_id': 'rg-1',
+            'research_question': 'catalysts gnn',
+            'retained_reference_graph': {
+                'nodes': [
+                    {'id': '10.1000/rg.a', 'references': ['10.1000/rg.b', '10.1000/rg.c']},
+                    {'id': '10.1000/rg.b', 'cited_by': ['10.1000/rg.a']},
+                ],
+                'edges': [{'source': '10.1000/rg.a', 'target': '10.1000/rg.c'}],
+            },
+            'sources': {'crossref': {'items': [
+                crossref_rec(doi='10.1000/rg.a', title='Catalysts gnn A'),
+                crossref_rec(doi='10.1000/rg.b', title='Catalysts gnn B'),
+                crossref_rec(doi='10.1000/rg.c', title='Catalysts gnn C'),
+            ]}},
+        }
+        r2 = fs_core.run_case(rgcase, None, None, False)
+        rg = r2['reference_graph']
+        self.assertTrue(rg['detected'])
+        self.assertEqual(rg['origin'], 'explicit_graph_sections')
+        self.assertEqual(rg['edges_total'], 4)
+        self.assertEqual(rg['resolved_edges'], 4)
+        self.assertEqual(len(rg['links']), 3)
+        self.assertEqual(len(rg['resolved_merged_ids']), 3)
+        self.assertTrue(all(str(l['from']).startswith('M') and str(l['to']).startswith('M') for l in rg['links']))
+        self.assertTrue(any('reference_graph_linked' in r['flags'] for r in r2['records']))
+
+    def test_publisher_aliases_id_extraction_and_source_failure_flag(self):
+        raw = {
+            'prism:doi': 'https://doi.org/10.1000/xyz.9',
+            'prism:pmid': 'PMID: 12345678',
+            'dc:title': 'Publisher Alias Paper',
+            'prism:coverDate': '2024-05-01',
+            'prism:publicationName': 'J Test',
+            'dc:creator': 'Doe, J',
+            'prism:volume': '12',
+            'prism:issue': '3',
+            'prism:pageRange': '1-9',
+        }
+        case = {
+            'case_id': 'pub-1',
+            'research_question': 'publisher alias paper',
+            'sources': {'elsevier': {'items': [raw]}, 'pubmed': {'ok': False, 'error': 'timeout', 'items': []}},
+        }
+        res = fs_core.run_case(case, None, None, False)
+        self.assertEqual(res['summary']['total_merged'], 1)
+        f = res['records'][0]['fields']
+        self.assertEqual(f['doi'], '10.1000/xyz.9')
+        self.assertEqual(f['pmid'], '12345678')
+        self.assertEqual(f['title'], 'Publisher Alias Paper')
+        self.assertEqual(f['year'], 2024)
+        self.assertEqual(f['journal'], 'J Test')
+        self.assertEqual(f['authors'], ['J Doe'])
+        self.assertEqual(f['volume'], '12')
+        self.assertEqual(f['issue'], '3')
+        self.assertEqual(f['pages'], '1-9')
+        by = {s['name']: s for s in res['sources']}
+        self.assertEqual(by['pubmed']['status'], 'failed')
+        self.assertEqual(by['pubmed']['error'], 'timeout')
+        self.assertEqual(res['summary']['sources_failed'], 1)
+        self.assertTrue(res['quality_checks']['all_passed'])
+
+    def test_contract_wrapper_forms_metadata_and_tracking(self):
+        case = {
+            'case_id': 'ct-2',
+            'research_question': 'catalysts graph neural networks',
+            'task': {'output_contract': {'result.json': {'required_fields': ['ranked_literature', 'references', 'quality_appraisals', 'tracking', 'final_report']}, 'note': 'ignored metadata'}},
+            'sources': {'crossref': {'items': [crossref_rec(doi='10.1000/ct.a', title='Catalysts graph neural networks')]}},
+        }
+        res = fs_core.run_case(case, None, None, False)
+        cc = res['contract_check']
+        self.assertEqual(cc['required_fields'], ['ranked_literature', 'references', 'quality_appraisals', 'tracking', 'final_report'])
+        self.assertEqual([m['contract_field'] for m in cc['mapped_fields']], ['ranked_literature', 'references', 'tracking'])
+        self.assertEqual(cc['unmapped_fields'], ['final_report'])
+        self.assertIn('quality_appraisals', cc['already_present'])
+        self.assertNotIn('note', res)
+        self.assertEqual(res['ranked_literature'], res['candidates'])
+        self.assertEqual(res['references'], res['reference_graph'])
+        self.assertEqual(res['quality_appraisals']['source'], 'computed_by_skill')
+        tr = res['tracking']
+        self.assertEqual(tr['workflows'], res['workflows'])
+        self.assertEqual(tr['iterations'], res['iterations'])
+        self.assertEqual(tr['reference_graph'], res['reference_graph'])
+        self.assertFalse(tr['workflow_executed'])
+        self.assertEqual(tr['import_scope'], 'provided_exports_only')
+        self.assertEqual(res['final_report']['status'], 'not_directly_mapped')
+
+    def test_companion_contract_and_quality_appraisal_verify_tamper(self):
+        d = self.tmp / 'comp1'
+        d.mkdir(parents=True, exist_ok=True)
+        case = {'case_id': 'comp-1', 'research_question': 'catalysts graph neural networks', 'sources': {'crossref': {'items': [crossref_rec(doi='10.1000/comp.a', title='Catalysts graph neural networks')]}}}
+        cp = d / 'case.json'
+        cp.write_text(json.dumps(case), encoding='utf-8')
+        (d / 'output_contract.json').write_text(json.dumps({'required_fields': ['ranked_literature', 'quality_appraisals', 'tracking', 'final_report'], 'schema_version': '1'}), encoding='utf-8')
+        res = fs_core.run_case(case, str(cp), None, True)
+        self.assertEqual(res['summary']['total_raw_records'], 1)
+        cc = res['contract_check']
+        self.assertIn('output_contract.json', cc['companion_contract_files'])
+        self.assertIn('ranked_literature', cc['required_fields'])
+        self.assertEqual(cc['unmapped_fields'], ['final_report'])
+        qa = res['quality_appraisals']
+        self.assertEqual(qa['source'], 'computed_by_skill')
+        self.assertEqual(qa['total_records'], 1)
+        self.assertEqual(qa['appraised_records'], 1)
+        rec = qa['records'][0]
+        for k in ('merged_id', 'rank', 'score', 'label', 'missing'):
+            self.assertIn(k, rec)
+        self.assertTrue(0 <= rec['score'] <= 1)
+        self.assertIn(rec['label'], ('high', 'medium', 'low'))
+        self.assertEqual(sum(qa['label_counts'].values()), 1)
+        rp = d / 'result.json'
+        rp.write_text(fs_core.dumps_out(res), encoding='utf-8')
+        rep = fs_core.verify(str(cp), str(rp), False)
+        self.assertTrue(rep['ok'], rep['errors'][:3])
+        tam = json.loads(rp.read_text(encoding='utf-8'))
+        tam['quality_appraisals']['records'][0]['score'] = 2
+        tp = d / 'tampered.json'
+        tp.write_text(fs_core.dumps_out(tam), encoding='utf-8')
+        rep2 = fs_core.verify(str(cp), str(tp), skip_recompute=True)
+        self.assertFalse(rep2['ok'])
+        self.assertTrue(any('quality_appraisals' in e for e in rep2['errors']))
+        tam2 = json.loads(rp.read_text(encoding='utf-8'))
+        tam2['quality_appraisals']['label_counts'] = {'high': 0, 'medium': 0, 'low': 0}
+        tp2 = d / 'tampered2.json'
+        tp2.write_text(fs_core.dumps_out(tam2), encoding='utf-8')
+        rep3 = fs_core.verify(str(cp), str(tp2), skip_recompute=True)
+        self.assertFalse(rep3['ok'])
+        self.assertTrue(any('quality_appraisals' in e for e in rep3['errors']))
+
+    def test_quality_workflow_echo_and_input_quality_keys(self):
+        case = {
+            'case_id': 'qw-1',
+            'research_question': 'catalysts graph neural networks',
+            'quality_workflow': {'checks': ['prisma', 'dedupe']},
+            'sources': {'crossref': {'items': [crossref_rec(doi='10.1000/qw.a', title='Catalysts graph neural networks')]}},
+        }
+        res = fs_core.run_case(case, None, None, False)
+        wf = res['workflows']
+        self.assertTrue(wf['detected'])
+        self.assertFalse(wf['executed'])
+        self.assertEqual([it['name'] for it in wf['items']], ['quality_workflow'])
+        self.assertEqual(res['quality_appraisals']['input_quality_keys'], ['quality_workflow'])
+        self.assertTrue(res['quality_checks']['all_passed'])
+        self.assertEqual(res['quality_checks']['total'], 19)
+
+    def test_quality_appraisal_capped_at_sixty_records(self):
+        items = [{'DOI': '10.1000/cap.%d' % i, 'title': 'Catalysts graph neural networks study %d' % i} for i in range(65)]
+        case = {'case_id': 'cap-1', 'research_question': 'catalysts graph neural networks', 'sources': {'crossref': {'items': items}}}
+        res = fs_core.run_case(case, None, None, False)
+        qa = res['quality_appraisals']
+        self.assertEqual(qa['total_records'], 65)
+        self.assertEqual(qa['appraised_records'], 60)
+        self.assertEqual(len(qa['records']), 60)
+        self.assertEqual(sum(qa['label_counts'].values()), 60)
+        self.assertFalse(qa.get('records_compacted'))
+        self.assertTrue(res['quality_checks']['all_passed'])
+        d = self.tmp / 'cap1'
+        d.mkdir(parents=True, exist_ok=True)
+        cp = d / 'case.json'
+        cp.write_text(json.dumps(case), encoding='utf-8')
+        compact = json.loads(fs_core.dumps_out(res))
+        compact['quality_appraisals']['records'] = []
+        compact['quality_appraisals']['records_compacted'] = True
+        rp = d / 'compacted.json'
+        rp.write_text(fs_core.dumps_out(compact), encoding='utf-8')
+        rep = fs_core.verify(str(cp), str(rp), skip_recompute=True)
+        self.assertTrue(rep['ok'], rep['errors'][:3])
+
 
 if __name__ == '__main__':
     unittest.main()

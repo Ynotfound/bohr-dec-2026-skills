@@ -18,7 +18,7 @@
 | `summary` | string | 一段摘要（发现数、严重度分布、缺陷类型分布、来源数、未解析附件数） |
 | `findings` | list | 逐条发现，见下 |
 | `checklist` | list | 每个 facet 的检查状态、对应 finding id、说明 |
-| `uncertainties` | list | `{kind, status, detail}`；含 `material_gap`、`no_text`、`scope_limit`、`contract_field` |
+| `uncertainties` | list | `{kind, status, detail}`；含 `material_gap`、`no_text`、`scope_limit`、`contract_field`、`tool_error` |
 | `sources` | list | `{source, chars, lines, sha256_12}`，只写相对来源标签，不写绝对路径 |
 | `counts` | object | 发现数、严重度/类型/清单状态计数 |
 | `materials` | list | 实际读取的语料来源标签 |
@@ -59,6 +59,7 @@
 | 表格/附件为二进制 | 列为 `material_gap`；若能导出文本/CSV 再传入，不猜测数字 |
 | OCR 错字、符号丢失（±、χ²、负号） | 用 `inspect` 检查漏抽；无法确认时写 `uncertainties`，不要把抽取失败判成作者错误 |
 | 语言混杂 | 正则兼容中英文关键词；漏抽条目由 Agent 人工补读 |
+| 分析阶段未预期异常（脚本内部错误） | `run` 不崩溃：仍写出合法 `result.json`（`status: partial`、9 个 facet 全部 `not_checked`、`findings` 为空、`uncertainties` 记 `kind: tool_error`、`change_record` 记 audit aborted），stdout 打印摘要，退出码 0；Agent 依据 `uncertainties` 如实说明未完成项，再按人工复核清单补读。输入文件缺失或坏 JSON 仍以非零退出并给出原因，不伪装成 partial |
 
 ## 5. 人工复核清单（Agent 交付前）
 
@@ -68,3 +69,5 @@
 4. 补做脚本不能做的判断：设计是否回答问题、变量定义与模型是否匹配、引用是否支持原句、结论强度是否超出数据；能给出处就写 finding，否则写 `uncertainties`。
 5. 所有 9 个 facet 都有状态；不适用或材料不足写 `not_checked`/`to_review` 并说明原因。
 6. 不写绝对路径、账号信息或未授权原文；不声称官方得分。
+7. 若 `uncertainties` 出现 `tool_error`（脚本降级为 partial）：不要声称已做过规则复算，只保留能逐字引原文的人工发现并写明哪些检查面未完成。
+8. 规则报出但语境明显正当的条目（如单侧检验、每组分配数、因果推断方法学措辞）可由 Agent 在 `change_record` 说明后删改，删改后必须重新通过 `verify`。

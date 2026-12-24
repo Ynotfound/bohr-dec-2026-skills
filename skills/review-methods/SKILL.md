@@ -26,13 +26,15 @@ python3 -B "$S/scripts/msaudit.py" demo /app/work/demo
 ```
 
 - `inspect`：列出识别出的章节、设计关键词、抽取到的 p 值/统计量/置信区间/样本量及所在行，用于核对抽取是否落在真实句子上。
-- `run`：写出 `result.json`（契约字段、findings、checklist、uncertainties、sources、status、change_record）和 `review.md` 人读版审查单。`--text` 可重复，按顺序并入语料。
+- `run`：写出 `result.json`（契约字段、findings、checklist、uncertainties、sources、status、change_record）和 `review.md` 人读版审查单。`--text` 可重复，按顺序并入语料。若分析阶段出现未预期异常，`run` 仍写出合法的 `status: partial` 结果（`findings` 为空、9 个 facet 为 `not_checked`、`uncertainties` 记 `tool_error`）并退出 0；输入文件缺失或坏 JSON 仍以非零退出并提示原因。
 - `verify`：重读 result.json 与原文，核对每条 finding 的引文逐字存在于原文、契约字段齐全、检查面覆盖、类型/严重度取值合法；失败返回非零并列出问题。
 - `demo`：自造合成案例（虚构稿件）演示与对照，数字仅用于自测。
 
 ## 3. 规则与判读
 
 见 [rules.md](references/rules.md)：规则表（编号、检查面、缺陷类型、严重度、触发条件与复算公式）与阈值说明。见 [contract.md](references/contract.md)：输出字段、契约字段适配、证据定位规则、`status` 取值、异常处理与人工复核清单。
+
+精度约定（v1.2.0）：单侧检验（one-sided / one-tailed / 单侧）按单侧 p 复算并在证据标注 `[one-sided]`；CI-p 配对取句内最近 CI 且要求效应量语境，百分比/构成比 CI 不判 F06/F07；均值±SD 只与其后的 t 配对；摘要按臂分列的数字不触发 F11；叙述式引用（Author et al. (2020)）、伦理豁免声明、因果推断方法学措辞、`primary objective/aim/hypothesis` 不误报；自称综述/Meta 分析（this systematic review、we searched、we pooled N studies、标题含综述字样）跳过原始研究设计类规则 F12/F14/F17/F18/F20/F21/F27/F31，仅在引用里提到综述的原始研究不豁免。
 
 ## 4. 复核与补全（Agent 必须做）
 
@@ -53,4 +55,5 @@ python3 -B "$S/scripts/msaudit.py" demo /app/work/demo
 - 本 Skill 只做研究方法与统计审查；不做文献检索/综述、翻译润色、代写审稿结论或投稿决策。
 - 无法离线核对外部事实、原始数据、伦理批件、试验注册：标 `to_review`，不得断言造假，不得编造缺失数值。
 - 材料缺失（无稿件、PDF 文本抽取失败、空文件）：写 `status: partial`，在 `uncertainties` 说明缺什么，仍输出合法 JSON。
+- 脚本自身异常时保留诚实降级（`status: partial` + `tool_error`），不编造发现；若看到 `tool_error`，按 contract.md 人工复核清单说明未完成项。
 - 不依赖网络和第三方库。随附示例全部为自造虚构材料，不代表官方评分。

@@ -266,5 +266,127 @@ class ContractAndVerifyTests(unittest.TestCase):
                 self.assertEqual((c1 / name).read_bytes(), (c2 / name).read_bytes(), name)
 
 
+class PrecisionAndRecallTests(unittest.TestCase):
+    def test_between_group_change_and_one_sided_and_truncated(self):
+        text = ('## Methods\nThis single-arm pre-post study had 60 participants and written informed consent. '
+                'The primary outcome was the score. Changes from baseline were compared between groups with independent t-tests.\n'
+                '## Results\nResponse occurred in 1 of 7 (14.2%). The one-sided test gave t(298) = 1.90, p = 0.029.\n'
+                'The one-sided test for the score gave t(298) = 0.50, p = 0.020.\n')
+        with tempfile.TemporaryDirectory() as td:
+            res, _, _ = run_case(td, text)
+            rs = rules_of(res)
+            self.assertNotIn('F12', rs)
+            self.assertNotIn('F08', rs)
+            f03 = [f for f in res['findings'] if f['rule'] == 'F03']
+            self.assertEqual(len(f03), 1)
+            self.assertIn('t(298) = 0.50', f03[0]['evidence'])
+
+    def test_proportion_ci_and_nearest_ci_pairing(self):
+        text = ('## Results\nResponse occurred in 5 of 30 (16.7%, 95% CI 5.6 to 34.7), p = 0.30. '
+                'Mean systolic blood pressure was 145.2 mm Hg (95% CI 142.1 to 148.3), p = 0.30. '
+                'The mean difference was 2.0 (95% CI 0.5 to 3.5), p = 0.30, and the risk difference was '
+                '5.0% (95% CI -1.0 to 11.0), p = 0.10.\n')
+        with tempfile.TemporaryDirectory() as td:
+            res, _, _ = run_case(td, text)
+            f07 = [f for f in res['findings'] if f['rule'] == 'F07']
+            self.assertEqual(len(f07), 1)
+            self.assertIn('0.5 to 3.5', f07[0]['evidence'])
+            self.assertNotIn('F06', rules_of(res))
+
+    def test_baseline_comparability_and_causal_method_wording(self):
+        text = ('## Abstract\nWe examined a prospective cohort of 300 adults with ethics approval and informed consent. '
+                'The primary outcome was the score.\n'
+                '## Results\nBaseline characteristics were not significantly different between groups, confirming that '
+                'randomization was successful and the groups were comparable. Twelve participants had missing exposure data, '
+                'which led to a final analytic sample of 288 participants.\n'
+                '## Discussion\nWe estimated the causal effect of the exposure on the score using target trial emulation '
+                'with inverse probability weighting.\n')
+        with tempfile.TemporaryDirectory() as td:
+            res, _, _ = run_case(td, text)
+            rs = rules_of(res)
+            self.assertNotIn('F16', rs)
+            self.assertNotIn('F19', rs)
+            bad = ('## Results\nThere was no significant difference between groups, which proves that the two treatments '
+                   'are equivalent. The difference was not significantly different between groups, which proves that the '
+                   'treatments are equivalent.\n')
+            res2, _, _ = run_case(td, bad)
+            self.assertIn('F19', rules_of(res2))
+            good = '## Discussion\nThere was no significant difference, which does not prove equivalence.\n'
+            res3, _, _ = run_case(td, good)
+            self.assertNotIn('F19', rules_of(res3))
+
+    def test_abstract_per_arm_numbers_and_narrative_citations(self):
+        text = ('## Abstract\nWe randomly assigned 120 participants to the intervention group and 120 participants to the '
+                'control group.\n'
+                '## Methods\nA total of 240 participants were randomized to the intervention or control group. The primary '
+                'outcome was the score. The ethics committee approved the study.\n'
+                '## Results\nThe score improved (p = 0.03).\n'
+                '## Discussion\nSmith et al. (2020) reported similar findings.\n'
+                '## References\n[1] Smith J. Fictional study. J Test. 2020;1:1-9.\n')
+        with tempfile.TemporaryDirectory() as td:
+            res, _, _ = run_case(td, text)
+            rs = rules_of(res)
+            self.assertNotIn('F11', rs)
+            self.assertNotIn('F28', rs)
+            mismatch = text.replace('120 participants to the intervention group and 120 participants to the control group',
+                                    '150 participants to the two study groups')
+            res2, _, _ = run_case(td, mismatch)
+            self.assertIn('F11', rules_of(res2))
+
+    def test_meansd_only_checked_against_following_t(self):
+        before = ('## Results\nDepression differed between groups (t(78) = 4.90, p < 0.001). '
+                  'Anxiety scores were 12.4 ± 3.1 (n = 40) vs 10.1 ± 2.8 (n = 40).\n')
+        with tempfile.TemporaryDirectory() as td:
+            res, _, _ = run_case(td, before)
+            self.assertNotIn('F10', rules_of(res))
+            after = ('## Results\nAnxiety scores were 12.4 ± 3.1 (n = 40) vs 10.1 ± 2.8 (n = 40); '
+                     'the t-test gave t(78) = 2.31, p = 0.024. Depression differed strongly '
+                     '(t(78) = 4.90, p < 0.001).\n')
+            res2, _, _ = run_case(td, after)
+            self.assertIn('F10', rules_of(res2))
+
+    def test_chisquare_without_parens_and_impossible_p(self):
+        text = ('## Results\nThe event comparison gave chi-square = 3.84, df = 1, p = 0.20. '
+                'The scale gave t(20) = 2.50, p = 1.5.\n')
+        with tempfile.TemporaryDirectory() as td:
+            res, _, _ = run_case(td, text)
+            rs = rules_of(res)
+            self.assertIn('F03', rs)
+            self.assertIn('F02', rs)
+            f03 = [f for f in res['findings'] if f['rule'] == 'F03']
+            self.assertEqual(len(f03), 1)
+            self.assertIn('chi-square', f03[0]['evidence'])
+
+    def test_review_article_skips_primary_study_rules(self):
+        text = ('## Abstract\nThis systematic review examined 20 randomized trials.\n'
+                '## Methods\nWe pooled hazard ratios with random-effects models. The primary outcome was mortality.\n'
+                '## Results\nThe pooled hazard ratio was 0.80 (95% CI 0.70 to 0.92), p = 0.002.\n'
+                '## Discussion\nThe association may be causal.\n')
+        with tempfile.TemporaryDirectory() as td:
+            res, _, _ = run_case(td, text)
+            rs = rules_of(res)
+            for rule in ('F12', 'F14', 'F17', 'F18', 'F21', 'F27', 'F31'):
+                self.assertNotIn(rule, rs)
+            primary = ('## Introduction\nA recent systematic review reported benefit of the exposure.\n'
+                       '## Methods\nWe enrolled 80 adults with ethics approval and informed consent. '
+                       'The primary outcome was the score.\n'
+                       '## Results\nThe score improved (t(78) = 2.10, p = 0.039).\n')
+            res2, _, _ = run_case(td, primary)
+            self.assertIn('F14', rules_of(res2))
+
+
+    def test_fallback_result_is_honest_partial(self):
+        sys.path.insert(0, str(SKILL / 'scripts'))
+        import msaudit
+        res = msaudit._fallback_result('case.json', {'case_id': 'f-1'}, {}, RuntimeError('boom'))
+        self.assertEqual(res['status'], 'partial')
+        self.assertEqual(res['findings'], [])
+        self.assertEqual({c['facet'] for c in res['checklist']}, FACETS)
+        self.assertTrue(all(c['status'] == 'not_checked' for c in res['checklist']))
+        self.assertTrue(any(u['kind'] == 'tool_error' for u in res['uncertainties']))
+        self.assertIn('f-1', msaudit.render_review_md(res))
+        self.assertEqual(json.loads(json.dumps(res, ensure_ascii=False))['case_id'], 'f-1')
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -17,7 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import msstats as ms
 
-VERSION = '1.1.0'
+VERSION = '1.2.0'
 TEXT_EXT = {'.md', '.txt', '.tex', '.csv', '.tsv', '.json', '.rtf', '.text'}
 PDF_EXT = {'.pdf'}
 TEXT_KEYS = {'manuscript', 'text', 'paper', 'article', 'content', 'material', 'materials',
@@ -300,11 +300,11 @@ def build_units(corpus):
     return {'lines': lines, 'segments': segments, 'paragraphs': paragraphs}
 
 
-P_RE = re.compile(r'(?<![A-Za-z])[Pp](?:\s*-?\s*value)?\s*(=|==|<|>|≤|≥|<=|>=)\s*(0?\.\d+|1(?:\.0+)?|0)(?![0-9])')
+P_RE = re.compile(r'(?<![A-Za-z])[Pp](?:\s*-?\s*value)?\s*(=|==|<|>|≤|≥|<=|>=)\s*(0?\.\d+|1(?:\.\d+)?|0)(?![0-9])')
 T_RE = re.compile(r'(?<![A-Za-z])t\s*(?:\(\s*(?:df\s*=\s*)?(\d+(?:\.\d+)?)\s*\))?\s*=\s*(-?\d+(?:\.\d+)?)(?![\w.])')
 F_RE = re.compile(r'(?<![A-Za-z])F\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*([0-9]+(?:\.[0-9]+)?)')
 F_ALT = re.compile(r'(?<![A-Za-z])F\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*[,;]\s*df\s*=\s*(\d+)\s*,\s*(\d+)')
-CHI_RE = re.compile(r'(?:χ\s*2|χ²|χ\^2|chi-?\s*square(?:d)?|chi2|X\s*2|X²)\s*(?:\(\s*(?:df\s*=\s*)?(\d+)[^)]{0,24}\)\s*)?(?:=|:)?\s*([0-9]+(?:\.[0-9]+)?)(?![\w.])')
+CHI_RE = re.compile(r'(?:χ\s*2|χ²|χ\^2|chi-?\s*square(?:d)?|chi2|X\s*2|X²)\s*(?:\(\s*(?:df\s*=\s*)?(\d+)[^)]{0,24}\)\s*)?\s*(?:=|:)?\s*([0-9]+(?:\.[0-9]+)?)(?![\w.])')
 Z_RE = re.compile(r'(?<![A-Za-z])[zZ]\s*=\s*(-?[0-9]+(?:\.[0-9]+)?)(?![\w.])')
 R_RE = re.compile(r'(?<![A-Za-z])r\s*(?:\(\s*(\d+)\s*\))?\s*=\s*(-?0?\.\d+)(?![\w.])')
 CI_RE = re.compile(r'(?:(\d{2})\s*%\s*)?(?:CI|confidence interval)\s*(?:=|:|,)?\s*[\(\[]?\s*(-?\d+(?:\.\d+)?)\s*(?:,|;|\bto\b|至|–|—|~)\s*(-?\d+(?:\.\d+)?)', re.I)
@@ -326,16 +326,17 @@ KW = {
     'missing_data': r'\bmissing\b|imput|complete[- ]case|intention[- ]to[- ]treat|\bITT\b|per[- ]protocol|dropout|drop[- ]out|attrition|lost to follow|缺失|插补',
     'multiplicity': r'bonferroni|holm|tukey|scheff|dunnett|benjamini|hochberg|false discovery|\bFDR\b|multiple compar|multiple test|multiplicity|corrected for|校正|多重比较',
     'effect_size': r'effect size|cohen|hedges|odds ratio|hazard ratio|risk ratio|rate ratio|relative risk|prevalence ratio|mean difference|risk difference|between[- ]group difference|standardized mean difference|regression coefficient|coefficient|eta squared|R2|R²|AUC|(?-i:\b(?:OR|aOR|HR|aHR|RR|aRR|IRR|SMD|PR)\b)|β|效应量',
-    'primary_outcome': r'primary (?:outcome|endpoint|end[ -]?point|efficacy|safety)|primary\b[^.]{0,20}outcome|main (?:outcome|endpoint|end[ -]?point)|主要(?:结局|终点|指标)|首要(?:结局|终点)',
+    'primary_outcome': r'primary (?:outcome|endpoint|end[ -]?point|efficacy|safety|objective|aim|hypothesis)|primary\b[^.]{0,20}(?:outcome|endpoint|objective|aim)|main (?:outcome|endpoint|end[ -]?point)|主要(?:结局|终点|指标)|首要(?:结局|终点)',
     'dichotomize': r'dichotomi|dichotom|median split|cut-?off|cutoff|tertiles?|quartiles?|二分类|切点|中位数(?:分|切)',
     'rationale_cut': r'predefined|pre-specified|prespecified|established|standard|validated|clinical(?:ly)? (?:defined|relevant)|previous(?:ly)?|literature|guideline|recommend|consensus|criteria|既定|预设|公认|文献|指南|共识',
     'significant_word': r'\bsignificant(?:ly)?\b|显著',
-    'nosig_proof': r'(?:no|not)\s+(?:statistically\s+)?significant[^.;]{0,80}(?:prov(?:es?|ing)|confirm(?:s|ing)?|demonstrat(?:es?|ing)? (?:no|that there is no|the absence)|indicat(?:e|es|ing) (?:no|the absence))|(?:proves?|demonstrates?|confirms?|establishes?)\s+(?:that\s+)?(?:there\s+(?:is|was)\s+)?no\s+(?:difference|effect|association)|absence of evidence|无显著差异[^。]{0,25}(?:证明|说明|表明)(?:两组)?(?:无|没有)(?:差异|效果)',
+    'nosig_proof': r'(?:no|not|non|neither)\s+(?:statistically\s+)?significan(?:t|tly)[^.;]{0,70}?(?:prov(?:es?|en|ing)|confirm(?:s|ed|ing)?|demonstrat(?:es?|ed|ing)?|establish(?:es|ed|ing)?|indicat(?:es?|ed|ing)?|show(?:s|ed|ing)?)\s+(?:that\s+)?(?:[\w-]+(?:\s+[\w-]+){0,4}\s+)?(?:no\s+(?:true\s+)?(?:difference|effect|association|relationship|benefit|impact)|(?:the\s+)?absence\s+of\s+(?:an?\s+)?(?:effect|difference|association)|equivalen(?:ce|t)|(?:are|were|is|was)\s+(?:equivalent|equally effective|the same)|(?:had|has|have)\s+no\s+(?:effect|benefit|impact))|(?:proves?|demonstrates?|confirms?|establishes?)\s+(?:that\s+)?(?:there\s+(?:is|was)\s+)?no\s+(?:difference|effect|association)|absence of evidence|无显著差异[^。]{0,25}(?:证明|说明|表明)(?:两组)?(?:无|没有)(?:差异|效果)',
     'trend_sig': r'trend toward(?:s)? significan|marginally significant|borderline significant|approached significance|边缘显著|趋于显著',
     'causal': r'\bcaus(?:e|es|ed|al|ally)\b|led to|resulted in|attributable to|导致|引起|造成|因果',
-    'citation_inline': r'\[\d+(?:[,–-]\s*\d+)*\]|(?<![A-Za-z0-9)²³])\(\s*\d{1,3}(?:\s*[,;–-]\s*\d{1,3})*\s*\)|\([A-Z][A-Za-z-]+(?:\s+et al\.?)?,?\s+(?:19|20)\d{2}[a-z]?\)|（\d+(?:[,，–-]\s*\d+)*）',
-    'ethics': r'\bethic|review board|\bIRB\b|informed consent|\bconsent\b|Helsinki|伦理|知情同意|机构审查|审查委员会',
-    'review_or_sim': r'systematic review|meta-?analys|scoping review|narrative review|simulation study|simulated data|系统综述|荟萃分析|Meta分析|模拟研究',
+    'citation_inline': r'\[\d+(?:[,–-]\s*\d+)*\]|(?<![A-Za-z0-9)²³])\(\s*\d{1,3}(?:\s*[,;–-]\s*\d{1,3})*\s*\)|\([A-Z][A-Za-z-]+(?:\s+et al\.?)?,?\s+(?:19|20)\d{2}[a-z]?\)|\b[A-Z][A-Za-z-]+(?:\s+(?:and|&)\s+[A-Z][A-Za-z-]+)?(?:\s+et al\.?)?\s*\((?:19|20)\d{2}[a-z]?\)|（\d+(?:[,，–-]\s*\d+)*）',
+    'ethics': r'\bethic|review board|\bIRB\b|informed consent|\bconsent\b|Helsinki|伦理|知情同意|机构审查|审查委员会|\bexempt(?:ion)?\b|\bwaiv(?:er|ed)\b|de-?identified|publicly available (?:data|dataset|database)',
+    'review_or_sim': r'systematic review|meta-?analys|scoping review|narrative review|umbrella review|simulation study|simulated data|系统综述|荟萃分析|Meta分析|模拟研究',
+    'review_article': r'(?:this|our|present|current)\s+(?:systematic\s+review|meta-?analys[ie]s|scoping\s+review|narrative\s+review|umbrella\s+review)|we\s+(?:systematic(?:ally)?\s+)?(?:searched|screened)\b|we\s+pooled\s+(?:\d+|the|all|these|those)\s+(?:studies|trials|estimates|results)|we\s+(?:conducted|performed|undertook)\s+(?:a\s+|this\s+)?(?:systematic\s+review|meta-?analys[ie]s|scoping\s+review|umbrella\s+review)|(?:systematic\s+review|meta-?analys[ie]s)(?:\s+and\s+meta-?analys[ie]s)?\s+(?:was|were)\s+(?:conducted|performed|undertaken)|本(?:系统综述|荟萃分析|Meta分析)|本文(?:系统综述|荟萃分析)',
     'trend_claim': r'\b(?:prove[sd]?|definitive(?:ly)?|established fact|首次|填补空白|确凿)\b',
     'unit_kg': r'\d+(?:\.\d+)?\s*(?:kg|kilograms?)\b',
     'unit_lb': r'\d+(?:\.\d+)?\s*(?:lb|lbs|pounds?)\b',
@@ -460,6 +461,14 @@ def extract_facts(corpus):
                                         n=int(m.group(3).replace(',', '')) if m.group(3) else None,
                                         raw=m.group(0).strip(),
                                         quote=quote_of(seg, m.start(), m.end(), corpus)))
+    if 'review_article' not in kw_hits:
+        for doc in corpus['docs'][:1]:
+            first = next((l.strip() for l in doc['lines'] if l.strip()), '')
+            if first and not HEAD_RE.match(first):
+                m = re.search(r'systematic\s+review|meta-?analys|scoping\s+review|narrative\s+review|umbrella\s+review|系统综述|荟萃分析|Meta分析', first, re.I)
+                if m:
+                    kw_hits['review_article'] = {'doc': 0, 'source': doc['source'], 'line': 1, 'section': 'other',
+                                                 'seg': -1, 'start': m.start(), 'end': m.end(), 'quote': first[:160]}
     facts['kw'] = kw_hits
     return facts
 
@@ -517,8 +526,9 @@ def _group_ns(facts, item):
 def _compare_p(t, p, p_calc, df_used, out):
     op, rep = p['op'], p['value']
     loc = _loc(t)
-    ev = 'reported %s with %s; recomputed p = %.3g%s' % (
-        t['raw'], p['raw'], p_calc, (' (df=%g)' % df_used) if df_used else '')
+    ev = 'reported %s with %s; recomputed p = %.3g%s%s' % (
+        t['raw'], p['raw'], p_calc, (' (df=%g)' % df_used) if df_used else '',
+        ' [one-sided]' if t.get('one_sided') else '')
     if rep <= 0:
         return
     if op in ('=', '=='):
@@ -567,7 +577,7 @@ def _check_stat_p(facts, out):
     for t in tests:
         best = None
         for pi, p in enumerate(pvals):
-            if pi in used or p['doc'] != t['doc'] or p['line'] != t['line']:
+            if pi in used or p['doc'] != t['doc'] or p['line'] != t['line'] or p['value'] > 1.0:
                 continue
             gap = _abs(facts, p) - _abs(facts, t)
             if -5 <= gap <= 180 and (best is None or gap < best[0]):
@@ -583,9 +593,11 @@ def _check_stat_p(facts, out):
             p_calc, df_used = ms.t_two_sided_p(t['stat'], t['df1']), t['df1']
         elif t['kind'] == 't' and not t['df1']:
             g = _group_ns(facts, t)
-            if g and not re.search(KW['paired'], facts['segments'][t['seg']]['text'], re.I):
+            seg_t = facts['segments'][t['seg']]['text']
+            if g and not re.search(KW['paired'], seg_t, re.I):
                 df_try = g[0] + g[1] - 2
-                p_calc, df_used = ms.t_two_sided_p(t['stat'], df_try), df_try
+                if df_try >= 1:
+                    p_calc, df_used = ms.t_two_sided_p(t['stat'], df_try), df_try
         elif t['kind'] == 'chi2' and t['df1']:
             p_calc, df_used = ms.chi2_upper_p(abs(t['stat']), t['df1']), t['df1']
         elif t['kind'] == 'F' and t['df1'] and t['df2']:
@@ -596,6 +608,8 @@ def _check_stat_p(facts, out):
             p_calc = ms.r_two_sided_p(t['stat'], t['df1'])
         if p_calc is None:
             continue
+        if t['kind'] in ('t', 'z') and re.search(r'one[- ]sided|one[- ]tailed|单侧', facts['segments'][t['seg']]['text'], re.I):
+            p_calc, t['one_sided'] = p_calc / 2.0, True
         t['p_calc'], t['p_rep'], t['p_op'] = p_calc, p['value'], p['op']
         _compare_p(t, p, p_calc, df_used, out)
 
@@ -605,6 +619,8 @@ def _check_df(facts, out):
         if t['kind'] != 't' or not t['df1'] or abs(t['df1'] - round(t['df1'])) > 1e-9:
             continue
         seg = facts['segments'][t['seg']]['text']
+        if re.search(r'welch|satterthwaite|unequal varianc|one[- ]sample|单样本', seg, re.I):
+            continue
         g = _group_ns(facts, t)
         expect = None
         basis = ''
@@ -658,6 +674,9 @@ def _check_cis(facts, out):
         if re.search(r'[Nn]\s*=\s*\d+(?:\.\d+)?\s*[;,(]?\s*(?:\d{2}\s*%\s*)?$', pre):
             ci['est'] = None
             continue
+        if re.search(r'%[^0-9%]{0,6}$', pre) and not re.search(
+                r'difference|change|reduction|increase|decrease|coefficient|beta|β|effect', pre[-90:], re.I):
+            continue
         if abs(est - ci['lo']) < 1e-9 or abs(est - ci['hi']) < 1e-9:
             continue
         if _ci_is_ratio_scale(pre) and ci['lo'] > 0 and ci['hi'] > 0 and est > 0:
@@ -679,6 +698,12 @@ def _check_cis(facts, out):
                            'Estimate inconsistent with confidence interval'))
 
 
+_EFFECT_CI_RE = re.compile(
+    r'(?-i:\b(?:a?OR|a?HR|a?RR|a?IRR|PR)\b)|\b(?:odds ratio|hazard ratio|risk ratio|rate ratio|relative risk|'
+    r'prevalence ratio|incidence rate ratio|mean difference|risk difference|difference|change|reduction|'
+    r'increase|decrease|effect|coefficient|contrast|slope|ratio)\b|β', re.I)
+
+
 def _check_ci_vs_p(facts, out):
     by_seg = {}
     for ci in facts['cis']:
@@ -696,9 +721,12 @@ def _check_ci_vs_p(facts, out):
         seg = facts['segments'][p['seg']]['text']
         if any(c['level'] and c['level'] != 95 for c in cis):
             continue
-        ratio_scale = bool(_RATIO_MEASURE_RE.search(seg))
+        ci = min(cis, key=lambda c: abs(_abs(facts, p) - _abs(facts, c)))
+        clause = re.split(r'[;,]|\band\b', seg[max(0, ci['start'] - 110): ci['start']])[-1]
+        if not _EFFECT_CI_RE.search(clause):
+            continue
+        ratio_scale = _ci_is_ratio_scale(clause)
         null = 1.0 if ratio_scale else 0.0
-        ci = cis[0]
         excludes = ci['lo'] > null or ci['hi'] < null
         sig = p['value'] < 0.05
         if (excludes and eq and p['value'] > 0.06) or ((not excludes) and p['value'] < 0.04):
@@ -719,7 +747,9 @@ def _check_significant_words(facts, out):
         if not ps:
             continue
         text = seg['text']
-        clean = re.sub(r'clinically significant(?:ly)?|\bsignificant (?:risk|other|amount)\b', ' ', text, flags=re.I)
+        clean = re.sub(r'clinically significant(?:ly)?|\bsignificant (?:risk|other|amount|adverse|safety|comorbid|medical)\b'
+                       r'|\b(?:detect|detecting|detected|show|finding|find|demonstrate|identify)\s+(?:a\s+|an\s+|any\s+)?(?:[\w-]+\s+){0,2}significant(?:ly)?\b',
+                       ' ', text, flags=re.I)
         nosig = re.search(r'\b(?:no|not|non|neither)\s+(?:statistically\s+)?significant(?:ly)?\b|\bnot significantly\b|\bnon[- ]?significant\b|无显著|未见显著|无明显|没有显著|无统计学(?:意义|差异)', clean, re.I)
         residual = clean
         if nosig:
@@ -757,7 +787,7 @@ def _check_percentages(facts, out):
                            'Correct the count or percentage.', 'Count exceeds total'))
             continue
         expected = 100.0 * item['num'] / item['den']
-        tol = 0.55 if abs(item['pct'] - round(item['pct'])) < 1e-9 else 0.08
+        tol = 0.55 if abs(item['pct'] - round(item['pct'])) < 1e-9 else 0.12
         if abs(expected - item['pct']) > tol:
             out.append(_mk('F08', 'fact_check', 'fact_error', 'major', 'high', item,
                            'reported %s; %d/%d = %.1f%%' % (item['raw'], item['num'], item['den'], expected),
@@ -771,6 +801,8 @@ def _check_flow(facts, corpus, out):
     lost_re = re.compile(r'(\d[\d,]*)\s*(?:participants|patients|subjects)?\s*(?:were\s+|was\s+)?(?:lost to follow-?up|dropped out|withdr[ae]w|excluded|missing)', re.I)
     for para in facts['units']['paragraphs']:
         text = para['text']
+        if re.search(r'\bof (?:whom|which|these)\b|\bincluding\b|其中', text, re.I):
+            continue
         me, mas, mls = enroll_re.search(text), list(analyzed_re.finditer(text)), list(lost_re.finditer(text))
         if not (me and mas and mls):
             continue
@@ -796,6 +828,8 @@ def _check_flow(facts, corpus, out):
 
 def _check_meansd_t(facts, out):
     for para in facts['units']['paragraphs']:
+        if re.search(KW['paired'], para['text'], re.I) or re.search(KW['paired_analysis'], para['text'], re.I):
+            continue
         msd = [m for m in facts['meansd'] if m['doc'] == para['doc']
                and para['start_line'] <= m['line'] <= para['end_line'] and m['n']]
         if len(msd) < 2:
@@ -804,9 +838,18 @@ def _check_meansd_t(facts, out):
               and para['start_line'] <= t['line'] <= para['end_line']]
         if not ts:
             continue
-        if re.search(KW['paired'], para['text'], re.I) or re.search(KW['paired_analysis'], para['text'], re.I):
+        a = b = t = None
+        for i in range(len(msd) - 1):
+            ca, cb = msd[i], msd[i + 1]
+            if cb['line'] - ca['line'] > 1:
+                continue
+            follow = [x for x in ts if 0 <= x['line'] - cb['line'] <= 1
+                      and (x['line'] > cb['line'] or _abs(facts, x) >= _abs(facts, cb))]
+            if follow:
+                a, b, t = ca, cb, follow[0]
+                break
+        if t is None:
             continue
-        a, b, t = msd[0], msd[1], ts[0]
         t_calc, df_calc = ms.welch_t(a['m'], a['sd'], a['n'], b['m'], b['sd'], b['n'])
         if t_calc is None:
             continue
@@ -837,28 +880,50 @@ def _check_abstract_n(facts, out):
             return 'enroll'
         return 'analyzed'
 
+    split_after = re.compile(
+        r'^\s*(?:participants|patients|subjects|women|men|individuals|adults|children)?\s*(?:to|into|in)\s+'
+        r'(?:the\s+)?(?:intervention|control|treatment|comparison|placebo|usual care|standard care|each|either|'
+        r'one of|two|both|active|sham|another|\w+\s+(?:group|arm))', re.I)
+
+    def per_arm_split(text, ms):
+        vals = [m.group(1) for m in ms]
+        if len(vals) >= 2 and len(vals) != len(set(vals)):
+            return True
+        for m in ms:
+            if split_after.match(text[m.end(): m.end() + 40]) and len(
+                    re.findall(r'(?<![\d.])%s(?![\d.])' % re.escape(m.group(1)), text)) >= 2:
+                return True
+        return False
+
     buckets = {}
     for seg in facts['segments']:
         if seg['section'] not in ('abstract', 'methods'):
             continue
-        m = noun_re.search(seg['text'])
-        if not m:
+        ms = list(noun_re.finditer(seg['text']))
+        if not ms or per_arm_split(seg['text'], ms):
             continue
-        cat = classify(seg['text'], m)
-        if cat is None:
-            continue
-        source_key = (seg['doc'], seg['source'])
-        slot = buckets.setdefault(source_key, {})
-        if seg['section'] not in slot:
-            slot[seg['section']] = {'value': int(m.group(1).replace(',', '')), 'cat': cat,
-                                    'source': seg['source'], 'section': seg['section'],
-                                    'line': seg['line'],
-                                    'quote': facts['docs'][seg['doc']]['lines'][seg['line'] - 1].strip()[:200]}
+        for m in ms:
+            cat = classify(seg['text'], m)
+            if cat is None:
+                continue
+            slot = buckets.setdefault((seg['doc'], seg['source']), {})
+            slot.setdefault(seg['section'], []).append(
+                {'value': int(m.group(1).replace(',', '')), 'cat': cat,
+                 'source': seg['source'], 'section': seg['section'], 'line': seg['line'],
+                 'quote': facts['docs'][seg['doc']]['lines'][seg['line'] - 1].strip()[:200]})
+            break
     for key, slot in buckets.items():
-        a, m = slot.get('abstract'), slot.get('methods')
-        if not a or not m or a['cat'] != m['cat']:
+        abs_list, met_list = slot.get('abstract') or [], slot.get('methods') or []
+        if not abs_list or not met_list:
             continue
-        if a['value'] != m['value']:
+        common = {(x['value'], x['cat']) for x in abs_list} & {(x['value'], x['cat']) for x in met_list}
+        if common:
+            continue
+        a = abs_list[0]
+        m = next((x for x in met_list if x['cat'] == a['cat']), None)
+        if m is None or m['value'] == a['value']:
+            continue
+        if True:
             out.append(_mk('F11', 'fact_check', 'fact_error', 'major', 'medium', m,
                            'abstract states %d participants while methods state %d (same quantity: %s)'
                            % (a['value'], m['value'], a['cat']),
@@ -876,13 +941,24 @@ def _inline_citation(facts):
     hit = facts['kw'].get('citation_inline')
     if hit and hit['section'] != 'references':
         return hit
-    for si, seg in enumerate(facts['segments']):
-        if seg['section'] == 'references':
-            continue
-        m = re.search(KW['citation_inline'], seg['text'], re.I)
-        if m:
-            return {'source': seg['source'], 'section': seg['section'], 'line': seg['line'],
-                    'quote': quote_of(seg, m.start(), m.end(), {'docs': facts['docs']}), 'seg': si}
+    segs = facts['segments']
+    for d_i, doc in enumerate(facts['docs']):
+        secs = doc.get('line_sections') or []
+        for l_i, line in enumerate(doc['lines']):
+            sec = secs[l_i] if l_i < len(secs) else 'other'
+            if sec == 'references' or HEAD_RE.match(line):
+                continue
+            m = re.search(KW['citation_inline'], line, re.I)
+            if not m:
+                continue
+            for si, seg in enumerate(segs):
+                if seg['doc'] == d_i and seg['line'] == l_i + 1 and seg['start'] <= m.start() < seg['end']:
+                    return {'source': seg['source'], 'section': seg['section'], 'line': seg['line'],
+                            'quote': quote_of(seg, m.start() - seg['start'], m.end() - seg['start'],
+                                              {'docs': facts['docs']}),
+                            'seg': si}
+            return {'source': doc['source'], 'section': sec, 'line': l_i + 1,
+                    'quote': line.strip()[:160], 'seg': -1}
     return None
 
 
@@ -894,13 +970,15 @@ def _check_design_and_reporting(facts, corpus, out):
     p_eq = [p for p in pvals if p['op'] in ('=', '==') and p['value'] > 0]
     p_ineq = [p for p in pvals if p['op'] in ('<', '<=', '>', '>=', '≤', '≥') and p['value'] > 0]
 
-    if 'paired' in kw and 'paired_analysis' not in kw:
+    if 'paired' in kw and 'paired_analysis' not in kw and 'review_article' not in kw:
         for seg in segments:
             m = re.search(r'(?i)(?:independent|unpaired|two[- ]sample)\s+(?:samples?\s+)?t-?test|student\'?s t-?test', seg['text'])
             if not m:
                 continue
             around = seg['text'][max(0, m.start() - 30): m.end() + 12]
             if re.search(r'paired|配对|自身对照', around, re.I):
+                continue
+            if re.search(r'between[- ](?:group|arm)s?|between groups|change(?:s)? (?:from baseline|score)|compared between groups|group comparison', seg['text'], re.I):
                 continue
             out.append(_mk('F12', 'design', 'fact_error', 'major', 'medium', _seg_loc(facts, seg),
                            'design mentions paired/repeated measures (%s) but the analysis reports an independent test (%s)'
@@ -929,13 +1007,13 @@ def _check_design_and_reporting(facts, corpus, out):
                        'State whether any multiplicity correction was applied (e.g. Bonferroni, Holm, FDR) or justify why unadjusted tests are appropriate.',
                        'Multiple comparisons without stated correction'))
 
-    if analytic and 'power' not in kw:
+    if analytic and 'power' not in kw and 'review_article' not in kw:
         out.append(_mk('F14', 'sample_size', 'insufficient_evidence', 'major', 'high',
                        _heading_loc(corpus, facts, 'methods'),
                        'no sample-size justification or power calculation found in the supplied material',
                        'Report an a priori sample-size calculation (assumed effect size, alpha, power) and whether the achieved sample met it; if exploratory, say so explicitly.',
                        'Sample-size justification not reported'))
-    if analytic and 'power' in kw:
+    if analytic and 'power' in kw and 'review_article' not in kw:
         hits = [s for s in segments if re.search(KW['power'], s['text'], re.I)]
         if hits and all(re.search(KW['posthoc_power'], s['text'], re.I) for s in hits):
             out.append(_mk('F20', 'sample_size', 'reporting_norm', 'minor', 'medium', kw['power'],
@@ -953,13 +1031,18 @@ def _check_design_and_reporting(facts, corpus, out):
 
     if 'observational' in kw and 'randomized' not in kw:
         hedge = re.compile(r'cannot|can not|not\s+(?:be\s+)?(?:able to\s+)?(?:establish|infer|determine|claim|prove|exclude)|should not|no causal|unmeasured|\b(?:may|might|could|possibly|potentially|perhaps|likely|unlikely|hypothesi[sz]|speculat)\b|无法|不能|不宜|不作因果|可能', re.I)
+        causal_method = re.compile(r'causal (?:inference|analysis|framework|model|effect|estimate|identif\w*|pathway|diagram|DAG|mediation|relationship)|target trial|marginal structural|instrumental variable|inverse probability|propensity[- ]score|g-compution|g-computation|g-formula|difference-in-differences|regression discontinuity|directed acyclic|counterfactual', re.I)
+        logistics = re.compile(r'exclu|missing|lost to follow|dropout|drop-out|attrition|analytic sample|sample of|analy[sz]|enrol|recruit|non-?response|consent|eligib', re.I)
         hit = None
         for seg in segments:
             if seg['section'] not in ('abstract', 'results', 'discussion', 'conclusion'):
                 continue
             for m in re.finditer(KW['causal'], seg['text'], re.I):
                 window = seg['text'][max(0, m.start() - 60): m.end() + 40]
-                if hedge.search(window):
+                if hedge.search(window) or causal_method.search(window):
+                    continue
+                if re.match(r'(?:led to|resulted in)', m.group(0), re.I) and logistics.search(
+                        seg['text'][m.end(): m.end() + 60]):
                     continue
                 hit = {'source': seg['source'], 'section': seg['section'], 'line': seg['line'],
                        'quote': quote_of(seg, m.start(), m.end(), {'docs': facts['docs']})}
@@ -973,13 +1056,13 @@ def _check_design_and_reporting(facts, corpus, out):
                            'Replace causal verbs with association language, or provide a causal design and explicit confounding control; state residual confounding in limitations.',
                            'Causal wording not supported by observational design'))
 
-    if 'randomized' in kw and 'control' not in kw:
+    if 'randomized' in kw and 'control' not in kw and 'review_article' not in kw:
         out.append(_mk('F17', 'design', 'insufficient_evidence', 'major', 'medium', kw['randomized'],
                        'randomisation is mentioned (%s) but no control/comparator arm is described' % kw['randomized']['quote'][:140],
                        'Describe the control or comparator arm, including what participants received and how allocation was concealed.',
                        'Randomised design without described control arm'))
 
-    if 'randomized' in kw:
+    if 'randomized' in kw and 'review_article' not in kw:
         has_alloc = False
         for seg in segments:
             st = seg['text']
@@ -996,17 +1079,29 @@ def _check_design_and_reporting(facts, corpus, out):
                            'Report the number randomised and analysed per arm, with losses and exclusions for each arm.',
                            'Per-arm allocation numbers not reported'))
 
-    if 'nosig_proof' in kw:
-        hit = kw['nosig_proof']
-        seg_text = segments[hit['seg']]['text']
-        window = seg_text[max(0, hit['start'] - 45): min(len(seg_text), hit['end'] + 12)]
-        if not re.search(r"(?:not|n't|never|neither|without|cannot|can't|fail(?:s|ed)? to|rather than|不能|无法|并非|不等)", window, re.I):
-            out.append(_mk('F19', 'argumentation', 'fact_error', 'major', 'medium', hit,
-                           'non-significance is interpreted as evidence of no effect or equivalence: %s' % hit['quote'][:160],
-                           'Remove proof/equivalence claims based on non-significance; report the confidence interval and, if equivalence is intended, use an equivalence test with a pre-specified margin.',
-                           'Non-significance presented as proof of no effect'))
+    nosig_re = re.compile(KW['nosig_proof'], re.I)
+    neg_re = re.compile(r"(?:\b(?:not|never|neither|without|cannot|can't|fail(?:s|ed)? to|rather than)\b|n't\b|不能|无法|并非|不等)", re.I)
+    hit = None
+    for si, seg in enumerate(segments):
+        for m in nosig_re.finditer(seg['text']):
+            inner = re.sub(r'^(?:no|not|non|neither)\s+(?:statistically\s+)?significan(?:t|tly)\s*', '',
+                           m.group(0), flags=re.I)
+            around = (seg['text'][max(0, m.start() - 45): m.start()] + ' ' + inner + ' '
+                      + seg['text'][m.end(): min(len(seg['text']), m.end() + 30)])
+            if neg_re.search(around):
+                continue
+            hit = {'source': seg['source'], 'section': seg['section'], 'line': seg['line'],
+                   'quote': quote_of(seg, m.start(), m.end(), {'docs': facts['docs']}), 'seg': si}
+            break
+        if hit:
+            break
+    if hit:
+        out.append(_mk('F19', 'argumentation', 'fact_error', 'major', 'medium', hit,
+                       'non-significance is interpreted as evidence of no effect or equivalence: %s' % hit['quote'][:160],
+                       'Remove proof/equivalence claims based on non-significance; report the confidence interval and, if equivalence is intended, use an equivalence test with a pre-specified margin.',
+                       'Non-significance presented as proof of no effect'))
 
-    if analytic and 'missing_data' not in kw:
+    if analytic and 'missing_data' not in kw and 'review_article' not in kw:
         out.append(_mk('F21', 'reporting', 'insufficient_evidence', 'minor', 'medium',
                        _heading_loc(corpus, facts, 'methods'),
                        'no description of missing data, dropout or exclusions from analysis found in the supplied material',
@@ -1039,7 +1134,7 @@ def _check_design_and_reporting(facts, corpus, out):
                        'test statistic %s is reported without any p value' % tests[0]['raw'],
                        'Report the p value and degrees of freedom corresponding to each test statistic.',
                        'Test statistics reported without p values'))
-    if p_eq and not tests:
+    if p_eq and not tests and 'effect_size' not in kw:
         out.append(_mk('F25', 'reporting', 'reporting_norm', 'minor', 'medium', p_eq[0],
                        'p values are reported without test statistics or degrees of freedom (e.g. %s)' % p_eq[0]['raw'],
                        'Report the test name, test statistic and degrees of freedom alongside p values.',
@@ -1075,7 +1170,7 @@ def _check_design_and_reporting(facts, corpus, out):
                            'Use a single unit system or report conversion factors and make sure values are comparable across tables and text.',
                            'Mixed units for the same quantity'))
 
-    if analytic and 'primary_outcome' not in kw:
+    if analytic and 'primary_outcome' not in kw and 'review_article' not in kw:
         out.append(_mk('F27', 'design', 'insufficient_evidence', 'minor', 'medium',
                        _heading_loc(corpus, facts, 'methods'),
                        'no pre-specified primary outcome/endpoint is identified in the supplied material',
@@ -1560,16 +1655,72 @@ def cmd_inspect(args):
     return 0
 
 
+def _fallback_result(case_path, case, corpus, exc):
+    case_id = ''
+    if isinstance(corpus, dict):
+        case_id = corpus.get('case_id') or ''
+    if not case_id and isinstance(case, dict):
+        for k in ('case_id', 'caseId', 'task_id', 'taskId', 'id', 'uid', 'slug'):
+            v = case.get(k)
+            if isinstance(v, (str, int)) and str(v).strip():
+                case_id = str(v).strip()
+                break
+    if not case_id:
+        case_id = Path(str(case_path)).stem
+    reason = type(exc).__name__
+    return {
+        'case_id': case_id,
+        'status': 'partial',
+        'summary': 'audit aborted before completion (%s); no findings were produced; fix the input and rerun' % reason,
+        'findings': [],
+        'checklist': [{'id': 'C-%02d' % (i + 1), 'facet': f, 'face': FACET_FACE[f],
+                       'review_face': FACET_FACE2[f], 'status': 'not_checked',
+                       'finding_ids': [], 'note': 'audit aborted: %s' % reason}
+                      for i, f in enumerate(FACETS)],
+        'uncertainties': [{'kind': 'tool_error', 'status': 'to_review',
+                           'detail': 'the deterministic audit raised %s; no conclusion was produced from it' % reason}],
+        'sources': [],
+        'counts': {'findings': 0, 'severity': {k: 0 for k in SEVS}, 'kind': {k: 0 for k in KINDS},
+                   'checklist': {'not_checked': len(FACETS)}},
+        'materials': [],
+        'change_record': [{'step': '1', 'action': 'audit aborted',
+                           'detail': 'unexpected %s during analysis; honest partial result written' % reason}],
+        'tool': {'name': 'review-methods/msaudit.py', 'version': VERSION,
+                 'offline': True, 'deterministic': True},
+    }
+
+
 def cmd_run(args):
-    corpus = load_corpus(args.case, args.text or [])
-    analysis = analyze(corpus)
-    result = apply_contract(build_result(corpus, analysis), corpus['case'], corpus)
     outdir = Path(args.outdir)
+    try:
+        case_obj = json.loads(Path(args.case).read_text('utf-8-sig'))
+    except Exception:
+        case_obj = None
+    try:
+        corpus = load_corpus(args.case, args.text or [])
+        analysis = analyze(corpus)
+        result = apply_contract(build_result(corpus, analysis), corpus['case'], corpus)
+        facts = analysis['facts']
+    except SystemExit:
+        raise
+    except Exception as exc:
+        fallback = _fallback_result(args.case, case_obj, {}, exc)
+        result = apply_contract(fallback, case_obj if isinstance(case_obj, dict) else {}, {})
+        outdir.mkdir(parents=True, exist_ok=True)
+        rp = outdir / 'result.json'
+        rp.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n', encoding='utf8', newline='\n')
+        try:
+            (outdir / 'review.md').write_text(render_review_md(result), encoding='utf8', newline='\n')
+        except Exception:
+            pass
+        print(json.dumps({'result': str(rp), 'status': result['status'], 'summary': result['summary'],
+                          'contract_fields': result.get('contract_fields', []), 'findings': []},
+                         ensure_ascii=False, indent=1))
+        return 0
     outdir.mkdir(parents=True, exist_ok=True)
     rp = outdir / 'result.json'
     rp.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n', encoding='utf8', newline='\n')
     (outdir / 'review.md').write_text(render_review_md(result), encoding='utf8', newline='\n')
-    facts = analysis['facts']
     pub = {'case_id': corpus['case_id'],
            'counts': {'pvals': len(facts['pvals']), 'tests': len(facts['tests']),
                       'cis': len(facts['cis']), 'ns': len(facts['ns']),

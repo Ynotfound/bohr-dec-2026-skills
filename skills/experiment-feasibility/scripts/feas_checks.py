@@ -10,7 +10,7 @@ CATEGORIES = [
 ]
 RANK = {"feasible": 0, "conditionally_feasible": 1, "insufficient_information": 2, "infeasible": 3}
 SEV_ORDER = {"blocking": 0, "major": 1, "minor": 2}
-TOOL = {"tool": "experiment-feasibility", "version": "1.2.0", "schema": "fr.result.v1"}
+TOOL = {"tool": "experiment-feasibility", "version": "1.3.0", "schema": "fr.result.v1"}
 BOUNDARY = ("资源、价格、库存、机时、排期与审批是组织方前瞻性规划契约，"
             "不代表真实实验室、供应商报价、设备预订、安全批准或未来实测结果。")
 
@@ -140,19 +140,23 @@ def match_res(idx, *keys):
 
 
 TRIGGER_RULES = [
-    ("chemical_safety", ("危险化学", "危化", "毒性", "致癌", "腐蚀", "易燃", "易爆",
+    ("chemical_safety", ("危险化学", "危化", "毒性", "致癌", "腐蚀", "易燃", "易爆", "危险试剂", "剧毒",
                          "hazardous", "toxic", "carcinogen", "corrosive", "flammable", "chemical safety")),
-    ("animal_ethics", ("实验动物", "动物实验", "动物伦理", "animal", "iacuc")),
-    ("human_subjects", ("人体", "受试者", "临床", "human subject", "irb")),
+    ("animal_ethics", ("实验动物", "动物实验", "动物伦理", "小鼠", "大鼠", "斑马鱼", "animal", "iacuc",
+                       "mouse", "mice", "rabbit", "zebrafish")),
+    ("human_subjects", ("人体", "受试者", "临床", "human subject", "human sample", "human blood",
+                        "human tissue", "临床样本", "人体样本", "irb")),
     ("personal_data", ("个人数据", "个人信息", "隐私", "personal data", "privacy")),
-    ("biosafety", ("生物安全", "转基因", "病原", "biosafety", "gmo", "pathogen")),
+    ("biosafety", ("生物安全", "转基因", "病原", "病毒", "慢病毒", "微生物", "biosafety", "gmo",
+                   "pathogen", "virus", "viral", "recombinant", "lentivirus", "microorganism")),
 ]
 APPROVAL_ALIASES = {
-    "chemical_safety": ("chemical", "化学品", "危化", "危险化学品", "ehs", "chemical_safety"),
-    "animal_ethics": ("animal", "动物", "iacuc", "animal_ethics"),
-    "human_subjects": ("human", "人体", "受试者", "irb", "human_subjects"),
-    "personal_data": ("personal", "隐私", "个人数据", "privacy", "personal_data"),
-    "biosafety": ("biosafety", "bio_safety", "生物安全", "gmo", "转基因", "pathogen", "biological"),
+    "chemical_safety": ("chemical", "化学品", "危化", "危险化学品", "ehs", "safety_committee", "chemical_safety"),
+    "animal_ethics": ("animal", "动物", "实验动物", "动物伦理", "iacuc", "animal_ethics", "animal_use"),
+    "human_subjects": ("human", "人体", "受试者", "irb", "human_subjects", "clinical", "clinical_trial"),
+    "personal_data": ("personal", "隐私", "个人数据", "privacy", "personal_data", "data_protection"),
+    "biosafety": ("biosafety", "bio_safety", "生物安全", "gmo", "转基因", "pathogen", "biological",
+                  "iab", "rdna", "recombinant_dna"),
 }
 PROTECTIVE_KEYWORDS = (
     "通风橱", "fume hood", "生物安全柜", "biosafety cabinet", "护目镜", "goggles",
@@ -354,6 +358,13 @@ def _eval_equipment(ctx):
         rec = usage[key]
         res = rec["contract"]
         entry = rec["plan_entry"]
+        eff = res
+        if res is not None and res.get("status") in ("unavailable", "out_of_stock"):
+            sub = res.get("substitute")
+            cand = match_res(ctx["idx"], sub) if isinstance(sub, str) else None
+            if cand is not None and cand.get("status") not in ("unavailable", "out_of_stock"):
+                eff = cand
+        rec["effective"] = eff
         fixed_h = rec["fixed_min"] / 60 + rec["explicit_fixed_h"]
         var_h = rec["var_min"] / 60 + rec["explicit_var_h"]
         occ = fixed_h + var_h * ctx["n"] if ctx["n"] is not None else None
@@ -368,6 +379,8 @@ def _eval_equipment(ctx):
             "status": res.get("status") if res else None,
             "locator": res.get("locator") if res else path + ".equipment",
         }
+        if eff is not None and eff is not res:
+            out["substitute"] = eff.get("id")
         _eq_contract_check(ctx, rec, out, fixed_h, var_h, occ, missing_attr)
         _eq_cost(ctx, rec, out, fixed_h, var_h, occ)
         ctx["eq_records"].append(rec)
@@ -450,15 +463,24 @@ def _eq_contract_check(ctx, rec, out, fixed_h, var_h, occ, missing_attr):
         out["rate_per_hour"] = None
         out["rate_per_hour_exact"] = None
         return
+    eff = rec.get("effective") or res
     status = res.get("status")
     if status in ("unavailable", "out_of_stock"):
-        add_finding(ctx, "E2", "blocking", "fail", cat,
-                    "设备「%s」状态为 %s，不可用。" % (rec["id"], status),
-                    path + ".equipment", evidence=[ev_resource(res)],
-                    remediation="改用可用设备或调整排期。")
-    avail = res.get("available_hours")
-    booked_raw = res.get("booked_hours")
-    bookings = list(res.get("bookings_hours") or [])
+        if eff is not res:
+            add_finding(ctx, "E2", "major", "conditional", cat,
+                        "设备「%s」状态为 %s，必须改用契约替代设备「%s」。" % (rec["id"], status, eff.get("id")),
+                        path + ".equipment", evidence=[ev_resource(res), ev_resource(eff)],
+                        remediation="按契约改用替代设备并重新核对机时、量程与费率。",
+                        target=norm_key(rec["id"]))
+            out["substitute"] = eff.get("id")
+        else:
+            add_finding(ctx, "E2", "blocking", "fail", cat,
+                        "设备「%s」状态为 %s，不可用。" % (rec["id"], status),
+                        path + ".equipment", evidence=[ev_resource(res)],
+                        remediation="改用可用设备或调整排期。")
+    avail = eff.get("available_hours")
+    booked_raw = eff.get("booked_hours")
+    bookings = list(eff.get("bookings_hours") or [])
     if booked_raw is not None and bookings:
         sbook = sum(bookings, Fraction(0))
         booked = max(booked_raw, sbook)
@@ -476,7 +498,7 @@ def _eq_contract_check(ctx, rec, out, fixed_h, var_h, occ, missing_attr):
     if avail is None:
         add_finding(ctx, "E6", "major", "unknown", cat,
                     "设备「%s」未声明可用机时，无法核对占用。" % rec["id"],
-                    path + ".equipment", evidence=[ev_resource(res)],
+                    path + ".equipment", evidence=[ev_resource(eff)],
                     remediation="在资源契约中补充 available_hours 与已预订机时。")
     else:
         free = avail - booked
@@ -492,7 +514,7 @@ def _eq_contract_check(ctx, rec, out, fixed_h, var_h, occ, missing_attr):
                         "设备「%s」占用超过可用机时：占用 %s h，可用 %s h，超额 %s h。" % (
                             rec["id"], exact(occ if occ is not None else fixed_h), exact(free), exact(over)),
                         path + ".equipment",
-                        evidence=[ev_resource(res)] + ev_sources(ctx["case"], [rec["id"], rec["name"]]),
+                        evidence=[ev_resource(eff)] + ev_sources(ctx["case"], [rec["id"], rec["name"], eff.get("name") or ""]),
                         remediation="减少该设备上的步骤/样本量或增加可用机时。")
         out["over_hours"] = r6(over)
         out["over_hours_exact"] = exact(over)
@@ -505,18 +527,20 @@ def _eq_contract_check(ctx, rec, out, fixed_h, var_h, occ, missing_attr):
         out["max_n"] = limit
         if limit is not None:
             ctx["max_n_limits"]["equipment:" + norm_key(rec["id"])] = limit
-    if res.get("model") or res.get("range") is not None:
+    if eff.get("model") or eff.get("range") is not None:
         entry = rec["plan_entry"]
         pe_model = entry.get("model") if entry else None
         pe_range = entry.get("range") if entry else None
-        if entry is None or (res.get("model") and not pe_model) or (res.get("range") is not None and pe_range is None):
+        if entry is None or (eff.get("model") and not pe_model) or (eff.get("range") is not None and pe_range is None):
             missing_attr.append(rec["id"])
 
 
 def _eq_cost(ctx, rec, out, fixed_h, var_h, occ):
-    res = rec["contract"]
+    res = rec.get("effective") or rec["contract"]
     if res is None:
         return
+    if res is not rec["contract"]:
+        ctx["assumptions"].append("设备 %s 改用替代设备 %s 计费" % (rec["id"], res.get("id")))
     price = res.get("price")
     if price is None:
         rate = Fraction(0)
@@ -599,6 +623,12 @@ def _mat_one(ctx, rec):
     cat = "equipment_materials"
     res = match_res(idx, rec.get("resource_id"), rec.get("name"))
     mid = res.get("id") if res else (rec.get("resource_id") or rec.get("name") or "?")
+    eff = res
+    if res is not None and res.get("status") in ("out_of_stock", "unavailable"):
+        sub = res.get("substitute")
+        cand = match_res(idx, sub) if isinstance(sub, str) else None
+        if cand is not None and cand.get("status") not in ("out_of_stock", "unavailable"):
+            eff = cand
     target = norm_key(mid)
     qps = rec.get("qty_per_sample")
     fixed = rec.get("fixed_qty")
@@ -629,9 +659,9 @@ def _mat_one(ctx, rec):
         out["cost_exact"] = None
         ctx["materials_out"][mid] = out
         return
-    _mat_contract(ctx, rec, res, mid, target, out, fixed, qps)
-    _mat_procure_cost(ctx, rec, res, mid, target, out, fixed, qps)
-    _mat_extras(ctx, res, mid)
+    _mat_contract(ctx, rec, res, mid, target, out, fixed, qps, eff)
+    _mat_procure_cost(ctx, rec, eff, mid, target, out, fixed, qps)
+    _mat_extras(ctx, eff, mid)
     ctx["materials_out"][mid] = out
 
 
@@ -645,32 +675,39 @@ def _mat_extras(ctx, res, mid):
         ctx["hazard_texts"].append(haz)
 
 
-def _mat_contract(ctx, rec, res, mid, target, out, fixed, qps):
+def _mat_contract(ctx, rec, res, mid, target, out, fixed, qps, eff=None):
     plan = ctx["plan"]
     n = ctx["n"]
     path = plan.get("path", "$")
     cat = "equipment_materials"
-    price = res.get("price")
+    eff = eff if eff is not None else res
+    price = eff.get("price")
     plan_price = rec.get("price")
     out["price"] = r6(price)
     out["price_exact"] = exact(price)
     out["plan_price"] = r6(plan_price)
     out["status"] = res.get("status")
+    if eff is not res:
+        out["substitute"] = eff.get("id")
     if plan_price is not None and price is not None and plan_price != price:
-        add_finding(ctx, "M6", "major", "fail", cat,
-                    "材料「%s」方案自报单价 %s 与契约单价 %s 冲突，按契约价复算。" % (
-                        mid, exact(plan_price), exact(price)),
-                    path + ".materials", evidence=[ev_resource(res)],
-                    remediation="以契约单价为准修正方案成本估算。")
+        if eff is not res:
+            ctx["assumptions"].append("材料 %s 改用替代料 %s，方案自报价 %s 与替代料价 %s 不一致，按替代料价复算" % (
+                mid, eff.get("id"), exact(plan_price), exact(price)))
+        else:
+            add_finding(ctx, "M6", "major", "fail", cat,
+                        "材料「%s」方案自报单价 %s 与契约单价 %s 冲突，按契约价复算。" % (
+                            mid, exact(plan_price), exact(price)),
+                        path + ".materials", evidence=[ev_resource(res)],
+                        remediation="以契约单价为准修正方案成本估算。")
     if price is None:
         ctx["missing_price"] = True
         ctx["cost_complete"] = False
         add_finding(ctx, "M5", "major", "unknown", cat,
                     "材料「%s」缺单价，成本无法完整核算。" % mid,
-                    path + ".materials", evidence=[ev_resource(res)],
+                    path + ".materials", evidence=[ev_resource(eff)],
                     remediation="在资源契约中补充该材料单价。")
-    stock = res.get("stock")
-    status = res.get("status")
+    stock = eff.get("stock")
+    status = eff.get("status")
     if stock is None and status in ("needs_purchase", "outsourced"):
         stock = Fraction(0)
         ctx["assumptions"].append("材料 %s 状态为 %s 且未给库存，按库存 0 计" % (mid, status))
@@ -686,24 +723,23 @@ def _mat_contract(ctx, rec, res, mid, target, out, fixed, qps):
     out["required_exact"] = exact(required)
     out["over"] = r6(over)
     out["over_exact"] = exact(over)
-    if status in ("out_of_stock", "unavailable"):
-        sub = res.get("substitute")
-        sub_res = match_res(ctx["idx"], sub) if isinstance(sub, str) else None
-        usable = sub_res is not None and sub_res.get("status") not in ("out_of_stock", "unavailable")
-        if usable:
+    orig_status = res.get("status")
+    if orig_status in ("out_of_stock", "unavailable"):
+        if eff is not res:
             add_finding(ctx, "M2", "major", "conditional", cat,
-                        "材料「%s」状态为 %s，必须改用契约替代料「%s」。" % (mid, status, sub_res.get("id")),
-                        path + ".materials", evidence=[ev_resource(res), ev_resource(sub_res)],
+                        "材料「%s」状态为 %s，必须改用契约替代料「%s」（库存/价格/货期按替代料复算）。" % (
+                            mid, orig_status, eff.get("id")),
+                        path + ".materials", evidence=[ev_resource(res), ev_resource(eff)],
                         remediation="将材料替换为契约声明的替代料并核对库存与成本。", target=target)
         else:
             add_finding(ctx, "M2", "blocking", "fail", cat,
-                        "材料「%s」状态为 %s（缺货/停用），且契约未声明可用替代料。" % (mid, status),
+                        "材料「%s」状态为 %s（缺货/停用），且契约未声明可用替代料。" % (mid, orig_status),
                         path + ".materials", evidence=[ev_resource(res)],
                         remediation="更换可用材料或修改实验设计。", target=target)
     if stock is None:
         add_finding(ctx, "M8", "major", "unknown", cat,
                     "材料「%s」库存/可用状态未声明，无法核对。" % mid,
-                    path + ".materials", evidence=[ev_resource(res)],
+                    path + ".materials", evidence=[ev_resource(eff)],
                     remediation="在资源契约中补充 stock 与 status。")
     else:
         if over is not None and over > 0:
@@ -711,7 +747,8 @@ def _mat_contract(ctx, rec, res, mid, target, out, fixed, qps):
                         "材料「%s」需求量 %s 超过现库存 %s（超额 %s）。" % (
                             mid, exact(required), exact(stock), exact(over)),
                         path + ".materials",
-                        evidence=[ev_resource(res)] + ev_sources(ctx["case"], [mid, rec.get("name") or ""]),
+                        evidence=[ev_resource(eff)] + ev_sources(ctx["case"], [mid, rec.get("name") or "",
+                                                                              eff.get("id") or ""]),
                         remediation="减少样本量/用量或采购补足库存。", target=target)
         if qps > 0:
             max_n_stock = floor_f((stock - fixed) / qps)
@@ -787,10 +824,29 @@ def _param_equipment(ctx, prm):
     return None
 
 
-def _param_in_domain(pval, raw, dom):
+def _tok_match(a, b):
+    ta = [x for x in norm_key(a).split("_") if x]
+    tb = [x for x in norm_key(b).split("_") if x]
+    if not ta or not tb:
+        return False
+    sa, sb = set(ta), set(tb)
+    return sa <= sb or sb <= sa
+
+
+def _param_in_domain(pval, raw, dom, punit=None):
     nums = [v.get("num") for v in dom.get("values") or [] if v.get("num") is not None]
     if pval is not None and nums:
-        return pval in nums
+        if pval in nums:
+            return True
+        du = norm_unit(dom.get("unit") or "")
+        pu = norm_unit(punit or "")
+        if du and pu and pu != du:
+            fa = UNIT_FACTORS.get(pu)
+            fb = UNIT_FACTORS.get(du)
+            if fa and fb and fa[0] == fb[0]:
+                base = pval * fa[1]
+                return any(base == n * fb[1] for n in nums)
+        return False
     raws = [norm_text(v.get("raw")) for v in dom.get("values") or []]
     rt = norm_text(raw)
     return bool(rt) and rt in raws
@@ -819,6 +875,10 @@ def _eval_parameters(ctx):
         unit = prm.get("unit")
         basis = prm.get("basis")
         dom = domains.get(nk)
+        if dom is None:
+            hits = [d for k, d in domains.items() if _tok_match(k, nk)]
+            if len(hits) == 1:
+                dom = hits[0]
         base_ev = [ev_plan(plan, "parameters")]
         if not unit:
             missing_unit.append(name)
@@ -830,7 +890,7 @@ def _eval_parameters(ctx):
                         path + ".parameters", evidence=base_ev,
                         remediation="补充该参数的具体取值与来源。", target=nk)
         elif dom is not None:
-            if not _param_in_domain(pval, raw, dom):
+            if not _param_in_domain(pval, raw, dom, unit):
                 add_finding(ctx, "P1", "blocking", "fail", cat,
                             "参数「%s」=%s 不在有限参数域 %s 内。" % (name, raw, dom.get("raw_values")),
                             path + ".parameters",
@@ -1006,6 +1066,61 @@ def _eval_approvals(ctx):
                 else:
                     if a not in pending:
                         pending.append(a)
+    used_ids = set()
+    for m in plan.get("materials") or []:
+        for k in (m.get("resource_id"), m.get("name"), m.get("substitute")):
+            if k:
+                used_ids.add(norm_key(k))
+        res = match_res(ctx["idx"], m.get("resource_id"), m.get("name"), m.get("substitute"))
+        if res is not None:
+            used_ids.add(norm_key(res.get("id")))
+            if res.get("name"):
+                used_ids.add(norm_key(res.get("name")))
+    for e in plan.get("equipment") or []:
+        for k in (e.get("id"), e.get("name")):
+            if k:
+                used_ids.add(norm_key(k))
+        eres = match_res(ctx["idx"], e.get("id"), e.get("name"))
+        if eres is not None:
+            used_ids.add(norm_key(eres.get("id")))
+            if eres.get("name"):
+                used_ids.add(norm_key(eres.get("name")))
+    used_ids.discard("")
+    explicit_ids = sorted({norm_key(x) for x in (plan.get("required_approvals") or []) if str(x).strip()})
+    direct = []
+    for a in approvals:
+        rf = [norm_key(x) for x in (a.get("required_for") or []) if str(x).strip()]
+        hit = any(t in used_ids for t in rf)
+        if not hit and explicit_ids:
+            hit = (norm_key(a.get("id")) in explicit_ids or norm_key(a.get("type")) in explicit_ids
+                   or norm_key(a.get("name")) in explicit_ids)
+        if hit:
+            direct.append(a)
+    missing_explicit = []
+    if explicit_ids:
+        known = set()
+        for a in approvals:
+            for k in ("id", "type", "name"):
+                if a.get(k):
+                    known.add(norm_key(a.get(k)))
+        for x in explicit_ids:
+            if x not in known:
+                missing_explicit.append("approval:%s" % x)
+    for a in direct:
+        if a["id"] not in required_ids:
+            required_ids.append(a["id"])
+        st_a = a.get("status") or "unknown"
+        if st_a in ("denied", "expired"):
+            if a not in denied:
+                denied.append(a)
+        elif st_a in ("approved", "not_required"):
+            pass
+        else:
+            if a not in pending:
+                pending.append(a)
+    for x in missing_explicit:
+        if x not in missing_trig:
+            missing_trig.append(x)
     ctx["required_approval_ids"] = required_ids
     ctx["pending_approvals"] = pending
     ctx["denied_approvals"] = denied
@@ -1038,7 +1153,7 @@ def _eval_approvals(ctx):
         latest = deadline - st["wait_days"] - active_days - approval_lead
     ctx["latest_submit_day"] = latest
     ctx["latest_submit_day_exact"] = exact(latest)
-    if triggers and (pending or missing_trig):
+    if (triggers or direct or missing_explicit) and (pending or missing_trig):
         parts = []
         for a in pending:
             ld = a.get("lead_days")
@@ -1046,8 +1161,11 @@ def _eval_approvals(ctx):
                 a["id"], a.get("name") or "", a.get("status") or "unknown",
                 exact(ld) if ld is not None else "?"))
         for trig in missing_trig:
-            parts.append("触发项 %s 未提供匹配审批条目" % trig)
-        msg = "检出安全/伦理触发项 %s；需确认审批：%s" % (", ".join(triggers), "；".join(parts))
+            parts.append("待确认项 %s 未提供匹配审批条目" % trig)
+        if triggers:
+            msg = "检出安全/伦理触发项 %s；需确认审批：%s" % (", ".join(triggers), "；".join(parts))
+        else:
+            msg = "方案直接要求审批；需确认审批：%s" % "；".join(parts)
         if latest is not None:
             if latest >= 0:
                 msg += "；最晚提交日=第 %s 天（相对项目第 0 天）" % exact(latest)
@@ -1158,7 +1276,11 @@ def _tc_basic(ctx):
             if k in domains:
                 dom = domains[k]
                 break
-        if dom is not None and not _param_in_domain(n, str(n), dom):
+        if dom is None:
+            hits = [d for k, d in domains.items() if _tok_match(k, "sample_size")]
+            if len(hits) == 1:
+                dom = hits[0]
+        if dom is not None and not _param_in_domain(n, str(n), dom, ""):
             reasons.append("不在 sample_size 有限域 %s 内" % (dom.get("raw_values"),))
         if reasons:
             ev = [ev_plan(plan, "sample_size")]
@@ -1500,17 +1622,17 @@ def _plan_confirmations(ctx):
         for t in triggers:
             out.append({"type": "safety_ethics", "ref": t,
                         "detail": "触发项 %s 需按组织方流程确认对应审批与防护。" % t})
-        for a in ctx.get("pending_approvals") or []:
-            out.append({"type": "approval", "ref": a["id"],
-                        "detail": "审批 %s（%s）状态 %s，周期 %s 天；最晚提交日 %s。" % (
-                            a["id"], a.get("name") or "", a.get("status"),
-                            exact(a.get("lead_days")), ctx.get("latest_submit_day_exact") or "未定")})
-        for a in ctx.get("denied_approvals") or []:
-            out.append({"type": "approval", "ref": a["id"],
-                        "detail": "审批 %s 状态 %s，不可开工。" % (a["id"], a.get("status"))})
     else:
         out.append({"type": "safety_ethics", "ref": None,
                     "detail": "关键词筛查未命中安全/伦理触发项，仍需人工确认适用范围。"})
+    for a in ctx.get("pending_approvals") or []:
+        out.append({"type": "approval", "ref": a["id"],
+                    "detail": "审批 %s（%s）状态 %s，周期 %s 天；最晚提交日 %s。" % (
+                        a["id"], a.get("name") or "", a.get("status"),
+                        exact(a.get("lead_days")), ctx.get("latest_submit_day_exact") or "未定")})
+    for a in ctx.get("denied_approvals") or []:
+        out.append({"type": "approval", "ref": a["id"],
+                    "detail": "审批 %s 状态 %s，不可开工。" % (a["id"], a.get("status"))})
     for eid, e in (ctx.get("arith", {}).get("equipment") or {}).items():
         if e.get("available_hours") is not None:
             out.append({"type": "equipment_availability", "ref": eid,
@@ -1542,6 +1664,15 @@ def review_plan(plan, case, idx):
     _eval_risks(ctx)
     _eval_approvals(ctx)
     _eval_time_cost(ctx)
+    approval_validity = []
+    ap_by_id = {a.get("id"): a for a in (case.get("approvals") or [])}
+    for aid in ctx.get("required_approval_ids") or []:
+        a = ap_by_id.get(aid)
+        if a and a.get("status") == "approved" and a.get("valid_days") is not None:
+            fin = ctx.get("finish_day")
+            if fin is not None and fin > a["valid_days"]:
+                approval_validity.append((aid, "审批 %s 已批准但有效期 valid_days=%s 短于计划完成日 %s，需确认在有效期内完成实验。" % (
+                    aid, exact(a["valid_days"]), exact(fin))))
     findings = sorted(ctx["findings"], key=lambda f: (
         CATEGORIES.index(f["category"]), f["code"], f.get("target") or ""))
     category_status = {}
@@ -1572,6 +1703,9 @@ def review_plan(plan, case, idx):
         uncertainty.append("契约未声明 time_cap_hours，无法核验工时约束。")
     if contract.get("deadline_days") is None:
         uncertainty.append("契约未声明 deadline_days，无法核验日历排期。")
+    for aid, msg in approval_validity:
+        uncertainty.append(msg)
+        confirmations.append({"type": "approval_validity", "ref": aid, "detail": msg})
     evidence_refs = []
     seen = set()
     for f in findings:
@@ -1800,6 +1934,63 @@ def _collect_aggregates(case, reviews, status, vc):
     return agg, conf, unc, assumptions
 
 
+def _vstatus(findings, fail_codes, unknown_codes, declared=True):
+    if not declared:
+        return "not_declared"
+    for f in findings:
+        if f.get("code") in fail_codes and f.get("decision") == "fail" and f.get("severity") in ("blocking", "major"):
+            return "fail"
+    for f in findings:
+        if f.get("code") in unknown_codes and f.get("decision") == "unknown":
+            return "unknown"
+    return "pass"
+
+
+def _validation_summary(reviews):
+    per = {}
+    for r in reviews:
+        ar = r.get("arithmetic") or {}
+        fs = r.get("findings") or []
+        cal = ar.get("calendar") or {}
+        sample_declared = ar.get("sample_size_exact") is not None
+        per[r["plan_id"]] = {
+            "budget": {
+                "status": _vstatus(fs, {"T4"}, {"T0", "T5"}, ar.get("budget_cap") is not None),
+                "cost_total_exact": ar.get("cost_total_exact"),
+                "budget_cap_exact": ar.get("budget_cap_exact"),
+            },
+            "time_cap": {
+                "status": _vstatus(fs, {"T2"}, {"T0", "T1"}, ar.get("time_cap_hours") is not None),
+                "time_hours_exact": ar.get("time_hours_exact"),
+                "time_cap_hours_exact": ar.get("time_cap_hours_exact"),
+            },
+            "deadline": {
+                "status": _vstatus(fs, {"T3"}, {"T0", "T1"}, cal.get("deadline_days") is not None),
+                "finish_day_exact": ar.get("finish_day_exact"),
+                "deadline_days_exact": ar.get("deadline_days_exact"),
+                "slack_days_exact": ar.get("slack_days_exact"),
+            },
+            "sample_size": {
+                "status": "not_declared" if not sample_declared else _vstatus(fs, {"T6", "T7"}, {"T0"}),
+                "sample_size_exact": ar.get("sample_size_exact"),
+                "max_n": ar.get("max_n"),
+            },
+            "equipment": {"status": _vstatus(fs, {"E0", "E2", "E3"}, {"E1", "E6"})},
+            "materials": {"status": _vstatus(fs, {"M0", "M2", "M3", "M7"}, {"M1", "M4", "M5", "M8"})},
+            "parameters": {"status": _vstatus(fs, {"P0", "P1", "P2"}, {"P3"})},
+        }
+    hard_failures = {}
+    for pid, checks in per.items():
+        hard_failures[pid] = sorted(k for k, c in checks.items() if c.get("status") == "fail")
+    return {
+        "schema": "fr.validation.v1",
+        "method": "每条候选方案的预算/工时/截止/样本量/设备/材料/参数域约束均由精确有理数复算；verify 重跑引擎并比对裁决、关键算术、重大/阻塞发现、来源缺口与契约字段。",
+        "per_plan": per,
+        "hard_failures": hard_failures,
+        "all_hard_constraints_ok": {pid: not v for pid, v in hard_failures.items()},
+    }
+
+
 def _assemble_result(case, status, reviews, vc):
     contract = case.get("contract") or {}
     resources = contract.get("resources") or []
@@ -1865,6 +2056,7 @@ def _assemble_result(case, status, reviews, vc):
             "reason": vc.get("selection_reason"),
         },
         "feasibility_summary": feasibility,
+        "validation": _validation_summary(reviews),
         "findings": agg["findings"],
         "blockers": agg["blockers"],
         "conditions": agg["conditions"],
@@ -1916,9 +2108,12 @@ def _map_contract_field(name, core_keys):
             t = t.replace(x, " ")
         return any(w in t for w in words)
 
-    if ("case" in s and ("id" in s or "编号" in s or "标识" in s)) or "案例编号" in s:
+    if (("case" in s and ("id" in s or "编号" in s or "标识" in s)) or "案例编号" in s
+            or "input_id" in s or "request_id" in s):
         return "case_id"
-    if has(("compar", "delta", "change", "rank", "diff", "比较", "差异", "变化"), ("exchange",)):
+    if has(("main_result", "primary_result", "overall_result", "主结果", "主要结果", "核心结果")):
+        return "selected_version_detail"
+    if has(("compar", "delta", "change", "rank", "diff", "regression", "回归", "比较", "差异", "变化"), ("exchange",)):
         return "version_comparison"
     if has(("condition", "条件")):
         return "conditions"
@@ -1928,10 +2123,13 @@ def _map_contract_field(name, core_keys):
         return "findings"
     if has(("confirm", "确认")):
         return "confirmations"
-    if has(("uncertain", "unknown", "不确定")):
+    if has(("uncertain", "unknown", "unresolved", "open_question", "follow_up", "待确认", "不确定")):
         return "uncertainty"
-    if has(("limitation", "限制")):
+    if has(("limitation", "boundary", "disclaim", "局限", "限制", "边界", "免责")):
         return "limitations"
+    if has(("valid", "verif", "recomput", "self_check", "selfcheck", "validation", "校验", "复核", "自查", "验证"),
+           ("source",)):
+        return "validation"
     if has(("source", "evidence", "citation", "locator", "来源", "证据", "定位"), ("resource",)):
         return "sources"
     if has(("parameter", "domain", "参数", "域")):
@@ -1944,15 +2142,15 @@ def _map_contract_field(name, core_keys):
         return "selected_version"
     if has(("status", "状态")):
         return "status"
-    if has(("verdict", "裁决", "判定")):
+    if has(("verdict", "decision", "conclusion", "裁决", "判定", "决定")):
         return "overall_verdict"
     if has(("review", "audit", "assess", "candidate", "plan", "check", "category", "assumption",
             "variable", "hypothesis", "control", "七类", "检查", "审查", "评估", "方案", "计划",
             "假设", "变量", "对照"), ("explanation", "plant", "implant", "planet")):
         return "plan_reviews"
-    if has(("resource", "contract", "budget", "inventory", "capabil", "equipment", "material",
-            "supply", "stock", "sample", "plant", "作物", "植株", "资源", "契约", "预算", "设备",
-            "材料", "耗材", "库存", "机时", "样本")):
+    if has(("resource", "contract", "constraint", "budget", "inventory", "capabil", "equipment", "material",
+            "supply", "stock", "sample", "plant", "作物", "植株", "资源", "契约", "约束", "上限", "预算",
+            "设备", "材料", "耗材", "库存", "机时", "样本")):
         return "resource_contract"
     if has(("cost", "time", "schedul", "arithmetic", "feasib", "成本", "时间", "排期", "可行")):
         return "feasibility_summary"
@@ -1985,6 +2183,44 @@ def apply_output_contract(result, case):
     result["output_contract_fields"] = mapping
     result["contract_mapping_notes"] = notes
     return result
+
+
+def _entry_subset(big, small):
+    if not isinstance(big, dict) or not isinstance(small, dict):
+        return big == small
+    return all(k in big and big[k] == v for k, v in small.items())
+
+
+def _field_matches(name, res_val, eng_val):
+    if res_val == eng_val:
+        return True
+    if name in ("uncertainty", "limitations") and isinstance(res_val, list) and isinstance(eng_val, list):
+        return all(x in res_val for x in eng_val)
+    if name == "confirmations" and isinstance(res_val, list) and isinstance(eng_val, list):
+        return all(any(_entry_subset(x, y) for x in res_val) for y in eng_val)
+    if name == "sources" and isinstance(res_val, list) and isinstance(eng_val, list):
+        by_key = {}
+        for src in res_val:
+            if isinstance(src, dict):
+                by_key[(src.get("id"), src.get("locator"))] = src
+        for src in eng_val:
+            if not isinstance(src, dict):
+                continue
+            other = by_key.get((src.get("id"), src.get("locator")))
+            if other is None:
+                return False
+            for k, v in src.items():
+                if k == "quote":
+                    if not v:
+                        continue
+                    ov = other.get(k)
+                    if not (isinstance(ov, str) and ov.startswith(v)):
+                        return False
+                    continue
+                if other.get(k) != v:
+                    return False
+        return True
+    return False
 
 
 def verify_result(result, case):
@@ -2026,7 +2262,7 @@ def verify_result(result, case):
                     errors.append("output_contract_fields[%s] reference differs from mapped key %s" % (field, mapped))
                 if rv != result.get(mapped):
                     errors.append("output_contract_fields[%s] differs from result[%s]" % (field, mapped))
-                elif mapped in engine and result.get(mapped) != engine.get(mapped):
+                elif mapped in engine and not _field_matches(mapped, result.get(mapped), engine.get(mapped)):
                     errors.append("output_contract_fields[%s] differs from recomputed %s value" % (field, mapped))
             elif rv != ref:
                 errors.append("output_contract_fields[%s] differs from top-level value" % field)

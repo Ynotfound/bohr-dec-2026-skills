@@ -43,6 +43,7 @@ def build_failed_result(error):
                                "latest_is_best": None, "ranking": [], "selected_version": None,
                                "selection_reason": None},
         "selected_version": None, "overall_verdict": None, "selected_version_detail": None, "feasibility_summary": {},
+        "validation": {"schema": "fr.validation.v1", "per_plan": {}, "hard_failures": {}, "all_hard_constraints_ok": {}},
         "findings": [], "blockers": [], "conditions": [], "missing_info": [], "risks": [],
         "confirmations": [], "uncertainty": ["输入无法读取或解析，审查失败：%s" % error],
         "limitations": LIMITATIONS,

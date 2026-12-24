@@ -14,19 +14,25 @@ PLAN_FEATURES = (
 )
 PLAN_CONTAINERS = (
     "candidate_plans", "candidate_plan", "plans", "plan_versions", "versions",
-    "candidates", "alternatives", "proposals",
+    "candidates", "alternatives", "proposals", "versioned_candidate_plans",
+    "candidate_plan_versions", "plan_candidates", "plan_revisions",
 )
 RESOURCE_CONTAINERS = (
     "resource_contract", "resources", "resource_catalog", "equipment_catalog",
     "materials_catalog", "inventory", "supplies", "catalog", "price_list",
 )
-SOURCE_KEYS = ("sources", "references", "literature", "evidence", "source_documents")
-DOMAIN_KEYS = ("parameter_domains", "domains", "allowed_values", "finite_domains", "levels", "grid", "value_domains")
+SOURCE_KEYS = ("sources", "references", "literature", "evidence", "source_documents",
+               "scientific_sources", "source_materials", "reference_list", "citation_list", "source_list")
+DOMAIN_KEYS = ("parameter_domains", "domains", "allowed_values", "finite_domains", "levels", "grid",
+               "value_domains", "finite_parameter_domains", "parameter_domain", "domain_constraints",
+               "constrained_parameters", "allowed_parameter_values")
 APPROVAL_KEYS = (
     "approvals", "approval", "approvals_list", "ethics", "safety", "safety_approvals",
-    "ethics_approvals", "permits", "regulatory", "compliance",
+    "ethics_approvals", "permits", "regulatory", "compliance", "required_approvals",
+    "approval_requirements", "regulatory_approvals", "ethical_review", "safety_review",
 )
-CONTRACT_KEYS = ("output_contract", "required_output", "output_schema", "output_fields", "required_fields")
+CONTRACT_KEYS = ("output_contract", "required_output", "output_schema", "output_fields", "required_fields",
+                 "output_contracts", "required_outputs", "return_fields", "result_fields", "submission_fields")
 
 
 def norm_key(s):
@@ -304,6 +310,60 @@ def parse_days(v, unit=""):
     return fr
 
 
+def parse_hours(v):
+    if isinstance(v, dict):
+        lk = nlookup(v)
+        for n in ("hours", "value", "amount", "available", "total", "duration", "duration_hours"):
+            if n in lk:
+                return parse_hours(lk[n][1])
+        return None
+    fr, u = split_num_unit(v)
+    if fr is None:
+        return None
+    uu = norm_unit(u)
+    if uu == "min":
+        return fr / 60
+    if uu == "day":
+        return fr * 24
+    if uu == "s":
+        return fr / 3600
+    return fr
+
+
+def parse_qty(v):
+    if isinstance(v, dict):
+        lk = nlookup(v)
+        for n in ("quantity", "qty", "amount", "value", "count", "units", "on_hand", "stock", "available", "total"):
+            if n in lk:
+                return parse_qty(lk[n][1])
+        return None
+    fr, _ = split_num_unit(v)
+    return fr if fr is not None else parse_fraction(v)
+
+
+def parse_lead_days(v):
+    if isinstance(v, dict):
+        lk = nlookup(v)
+        if "hours" in lk:
+            h = parse_fraction(lk["hours"][1])
+            return None if h is None else h / 24
+        if "weeks" in lk:
+            w = parse_fraction(lk["weeks"][1])
+            return None if w is None else w * 7
+        for n in ("days", "lead_days", "lead_time_days", "value", "duration_days", "amount", "count"):
+            if n in lk:
+                return parse_days(lk[n][1])
+        return None
+    return parse_days(v)
+
+
+def _clock_minutes(s):
+    m = re.search(r"(?:^|[T\s])(\d{1,2}):(\d{2})", str(s))
+    if m:
+        return int(m.group(1)) * 60 + int(m.group(2))
+    return None
+
+
 def parse_iso_days(start, end):
     try:
         a = date.fromisoformat(str(start)[:10])
@@ -344,21 +404,23 @@ def booking_hours(v):
     if isinstance(v, dict):
         lk = nlookup(v)
         if "hours" in lk:
-            return parse_fraction(lk["hours"][1]) or Fraction(0)
+            return parse_hours(lk["hours"][1])
         if "duration_hours" in lk:
-            return parse_fraction(lk["duration_hours"][1]) or Fraction(0)
-        if "start" in lk and "end" in lk:
-            a, b = str(lk["start"][1]), str(lk["end"][1])
-            ma = re.match(r"^(\d{1,2}):(\d{2})$", a)
-            mb = re.match(r"^(\d{1,2}):(\d{2})$", b)
-            if ma and mb:
-                x = int(ma.group(1)) * 60 + int(ma.group(2))
-                y = int(mb.group(1)) * 60 + int(mb.group(2))
+            return parse_hours(lk["duration_hours"][1])
+        if "duration_min" in lk or "duration_minutes" in lk:
+            m = parse_minutes(gget(lk, "duration_min", "duration_minutes"))
+            return None if m is None else m / 60
+        a = gget(lk, "start", "start_time", "from", "begin", "start_at")
+        b = gget(lk, "end", "end_time", "to", "finish", "end_at")
+        if a is not None and b is not None:
+            x = _clock_minutes(a)
+            y = _clock_minutes(b)
+            if x is not None and y is not None:
                 if y < x:
                     y += 24 * 60
                 return Fraction(y - x, 60)
         return None
-    fr = parse_fraction(v)
+    fr = parse_hours(v)
     return fr if fr is not None else None
 
 
@@ -385,9 +447,12 @@ def normalize_resource(item, path=()):
         kind = "material"
     elif any(w in kind_text for w in ("service", "room", "服务", "机时")):
         kind = "service"
-    elif any(k in lk for k in ("available_hours", "booked_hours", "bookings", "range", "range_spec", "model", "price_unit")):
+    elif any(k in lk for k in ("available_hours", "booked_hours", "bookings", "bookings_hours", "booked_slots",
+                               "booking_slots", "range", "range_spec", "model", "price_unit", "hourly_rate",
+                               "rate_per_hour", "price_per_hour", "price_per_day", "operating_hours")):
         kind = "equipment"
-    elif any(k in lk for k in ("stock", "on_hand", "control_role", "hazard", "lead_time_days", "storage_condition")):
+    elif any(k in lk for k in ("stock", "on_hand", "qty_on_hand", "units_in_stock", "control_role", "hazard",
+                               "hazardous", "lead_time_days", "storage_condition", "procurement_required")):
         kind = "material"
     else:
         kind = "resource"
@@ -400,30 +465,46 @@ def normalize_resource(item, path=()):
     else:
         lo, hi, u = parse_range([pick("range_min", "min_value", "min"), pick("range_max", "max_value", "max")])
         unit_r = unit_r or u
-    price_raw = pick("price", "unit_price", "cost", "unit_cost", "fee", "rate")
+    price_raw = None
+    price_key = None
+    for pn in ("price", "unit_price", "cost", "unit_cost", "fee", "rate", "hourly_rate", "rate_per_hour",
+               "price_per_hour", "daily_rate", "price_per_day", "cost_per_hour", "cost_per_unit", "list_price"):
+        if norm_key(pn) in lk:
+            price_key = norm_key(pn)
+            price_raw = lk[price_key][1]
+            break
     price = None
     if isinstance(price_raw, dict):
-        price = parse_fraction(price_raw.get("amount", price_raw.get("value")))
+        price = parse_qty(gget(nlookup(price_raw), "amount", "value", "price", "rate", "unit_price", "cost"))
     else:
         price, _pu = split_num_unit(price_raw)
-    price_unit_raw = pick("price_unit", "billing", "charge_unit", "cost_unit", "fee_unit")
+    price_unit_raw = pick("price_unit", "billing", "charge_unit", "cost_unit", "fee_unit",
+                          "pricing_unit", "charge_basis", "billing_unit")
     if isinstance(price_raw, dict):
-        price_unit_raw = price_unit_raw or price_raw.get("unit") or price_raw.get("price_unit")
+        price_unit_raw = price_unit_raw or gget(nlookup(price_raw), "unit", "price_unit", "per", "billing", "basis")
+    if price_unit_raw is None and price_key:
+        if "hour" in price_key or "hourly" in price_key:
+            price_unit_raw = "per_hour"
+        elif "day" in price_key or "daily" in price_key:
+            price_unit_raw = "per_day"
+    if price_unit_raw is None and kind == "equipment":
+        price_unit_raw = pick("unit", "units", "billing_unit")
     pu_norm = None
     if price_unit_raw is not None:
         ps = str(price_unit_raw).strip().lower()
-        if "per_day" in ps or "per day" in ps:
+        if "day" in ps or ps in ("/d", "d", "d-1"):
             pu_norm = "per_day"
-        elif "hour" in ps or ps in ("/h", "h", "h-1"):
+        elif "hour" in ps or "hr" in ps or ps in ("/h", "h", "h-1"):
             pu_norm = "per_hour"
         else:
             pu_norm = "per_unit"
-    stock_raw = pick("stock", "on_hand", "quantity", "available_qty", "inventory", "qty_available")
-    stock_fr, _ = split_num_unit(stock_raw)
-    lead_raw = pick("lead_time_days", "lead_days", "procurement_days", "delivery_days", "lead_time")
-    lead_days = parse_days(lead_raw) if lead_raw is not None else None
-    booked_raw = pick("booked_hours", "reserved_hours", "hours_booked")
-    bookings_raw = pick("bookings", "reservations", "schedule")
+    stock_fr = parse_qty(pick("stock", "on_hand", "quantity", "available_qty", "inventory", "qty_available",
+                              "stock_units", "units_in_stock", "qty_on_hand", "available_quantity", "remaining"))
+    lead_raw = pick("lead_time_days", "lead_days", "procurement_days", "delivery_days", "lead_time",
+                    "order_lead_days")
+    lead_days = parse_lead_days(lead_raw) if lead_raw is not None else None
+    booked_raw = pick("booked_hours", "reserved_hours", "hours_booked", "occupied_hours")
+    bookings_raw = pick("bookings", "reservations", "schedule", "booking_slots", "booked_slots", "booking_records")
     bookings_list = []
     if isinstance(bookings_raw, list):
         for b in bookings_raw:
@@ -447,15 +528,19 @@ def normalize_resource(item, path=()):
         "price_unit": pu_norm,
         "stock": stock_fr,
         "status": norm_status(pick("status", "availability", "state", "stock_status")),
-        "available_hours": parse_fraction(pick("available_hours", "capacity_hours", "free_hours", "hours_available")),
-        "booked_hours": parse_fraction(booked_raw),
+        "available_hours": parse_hours(pick("available_hours", "capacity_hours", "free_hours", "hours_available",
+                                           "operating_hours", "total_hours", "host_hours")),
+        "booked_hours": parse_hours(booked_raw),
         "bookings_hours": bookings_list,
         "lead_time_days": lead_days,
-        "hazard": as_text(pick("hazard", "hazards", "safety", "danger", "risk_note", "hazard_note")),
+        "hazard": as_text(pick("hazard", "hazards", "hazardous", "hazard_class", "safety", "danger",
+                               "risk_note", "hazard_note", "hazard_description")),
         "control_role": str(pick("control_role", "role_in_design")).strip().lower() if pick("control_role", "role_in_design") else None,
         "control_purpose": as_text(pick("control_purpose", "purpose")),
-        "substitute": pick("substitute", "substitute_id", "alternative", "alternate", "fallback_resource"),
-        "storage_condition": as_text(pick("storage_condition", "storage", "preservation", "store_condition")),
+        "substitute": pick("substitute", "substitute_id", "material_substitute", "equipment_substitute",
+                           "alternative", "alternate", "fallback_resource", "backup_resource"),
+        "storage_condition": as_text(pick("storage_condition", "storage", "storage_requirements",
+                                          "preservation", "store_condition")),
         "procurement_required": truthy(proc_req) if proc_req is not None else None,
         "sensitive": truthy(sens) if sens is not None else None,
         "note": as_text(pick("note", "notes", "description", "constraints")),
@@ -483,11 +568,20 @@ def extract_sources(obj, base_dir=None):
             items = [(path + (str(i),), it) for i, it in enumerate(val)]
         elif isinstance(val, dict):
             lk = nlookup(val)
-            if any(k in lk for k in ("quote", "text", "excerpt", "content", "locator", "title", "id", "source_id")):
+            if any(k in lk for k in ("quote", "text", "excerpt", "content", "locator", "title", "id", "source_id",
+                                     "citation", "snippet", "file", "url")):
                 items = [(path, val)]
             else:
                 for k, v in val.items():
-                    items.append((path + (str(k),), {"id": k, "quote": v} if isinstance(v, str) else v))
+                    if isinstance(v, dict):
+                        vlk = nlookup(v)
+                        if not any(x in vlk for x in ("id", "source_id", "ref", "code", "key")):
+                            nv = dict(v)
+                            nv["id"] = k
+                            v = nv
+                        items.append((path + (str(k),), v))
+                    else:
+                        items.append((path + (str(k),), {"id": k, "quote": v} if isinstance(v, str) else v))
         for p, it in items:
             if isinstance(it, str):
                 it = {"quote": it}
@@ -499,12 +593,14 @@ def extract_sources(obj, base_dir=None):
                     if norm_key(n) in lk:
                         return lk[norm_key(n)][1]
                 return None
-            sid = sp("id", "source_id", "ref", "code", "key")
-            quote = as_text(sp("quote", "text", "excerpt", "content", "summary", "passage"))
-            raw_file_ref = sp("file", "path", "source_path")
+            sid = sp("id", "source_id", "ref", "code", "key", "ref_id")
+            quote = as_text(sp("quote", "text", "excerpt", "content", "summary", "passage",
+                               "citation", "snippet", "abstract", "claim", "verbatim"))
+            raw_file_ref = sp("file", "path", "source_path", "file_path", "document", "attachment", "source_file")
             file_ref = str(raw_file_ref).strip() if is_local_file_ref(raw_file_ref) else None
             loc_parts = []
-            for k in ("locator", "location", "file", "path", "source_path", "url", "page", "pages", "lines", "section", "doi"):
+            for k in ("locator", "location", "file", "path", "source_path", "file_path", "document", "attachment",
+                      "url", "page", "pages", "lines", "section", "doi", "pmid"):
                 v = sp(k)
                 if v is not None and str(v).strip():
                     loc_parts.append(str(v).strip() if not loc_parts else "%s=%s" % (k, v))
@@ -550,9 +646,29 @@ def extract_sources(obj, base_dir=None):
     return found
 
 
+def _range_step_values(d):
+    lk = nlookup(d)
+    lo = parse_fraction(gget(lk, "min", "low", "from", "start", "lower"))
+    hi = parse_fraction(gget(lk, "max", "high", "to", "end", "upper"))
+    step = gget(lk, "step", "increment", "interval", "by")
+    st = parse_fraction(step) if step is not None else None
+    if lo is None or hi is None or st is None or st <= 0 or lo > hi:
+        return None
+    vals = []
+    cur = lo
+    for _ in range(2000):
+        if cur > hi:
+            break
+        vals.append(str(cur))
+        cur += st
+    return vals if vals else None
+
+
 def extract_domains(obj, skip_prefixes=()):
     out = {}
     seen_keys = set()
+    vnames = ("allowed", "values", "domain", "levels", "list", "options", "choices", "set",
+              "allowed_values", "members")
     for path, val in walk(obj):
         if not path or norm_key(path[-1]) not in [norm_key(k) for k in DOMAIN_KEYS]:
             continue
@@ -563,21 +679,28 @@ def extract_domains(obj, skip_prefixes=()):
             for k, v in val.items():
                 if norm_key(k) in ("unit", "units", "note", "notes", "description", "comment"):
                     continue
+                unit = None
                 raw_vals = v
                 if isinstance(v, dict):
                     lk = nlookup(v)
-                    raw_vals = next((lk[n][1] for n in ("allowed", "values", "domain", "levels", "list") if n in lk), None)
+                    unit = gget(lk, "unit", "units", "measure_unit")
+                    raw_vals = next((lk[n][1] for n in vnames if n in lk), None)
+                    if raw_vals is None:
+                        raw_vals = _range_step_values(v)
                 if isinstance(raw_vals, (list, tuple)):
-                    entries.append((str(k), list(raw_vals), path + (str(k),)))
+                    entries.append((str(k), list(raw_vals), path + (str(k),), unit))
         elif isinstance(val, list):
             for i, it in enumerate(val):
                 if isinstance(it, dict):
                     lk = nlookup(it)
-                    nm = next((lk[n][1] for n in ("name", "parameter", "key", "param") if n in lk), None)
-                    raw_vals = next((lk[n][1] for n in ("allowed", "values", "domain", "levels", "list") if n in lk), None)
+                    nm = next((lk[n][1] for n in ("name", "parameter", "key", "param", "variable") if n in lk), None)
+                    unit = gget(lk, "unit", "units", "measure_unit")
+                    raw_vals = next((lk[n][1] for n in vnames if n in lk), None)
+                    if raw_vals is None and ("min" in lk or "low" in lk):
+                        raw_vals = _range_step_values(it)
                     if nm is not None and isinstance(raw_vals, (list, tuple)):
-                        entries.append((str(nm), list(raw_vals), path + (str(i),)))
-        for name, raw_vals, p in entries:
+                        entries.append((str(nm), list(raw_vals), path + (str(i),), unit))
+        for name, raw_vals, p, unit in entries:
             nk = norm_key(name)
             if nk in seen_keys:
                 continue
@@ -587,21 +710,33 @@ def extract_domains(obj, skip_prefixes=()):
                 if isinstance(x, dict):
                     lk = nlookup(x)
                     x = next((lk[n][1] for n in ("value", "name", "label") if n in lk), x)
+                if isinstance(x, Fraction):
+                    x = str(x)
                 vals.append({"raw": x, "num": parse_fraction(x)})
-            out[nk] = {"name": name, "values": vals, "raw_values": raw_vals, "locator": path_str(p)}
+            rec = {"name": name, "values": vals, "raw_values": raw_vals, "locator": path_str(p)}
+            if unit is not None and str(unit).strip():
+                rec["unit"] = str(unit).strip()
+            out[nk] = rec
     return out
 
 
-BUDGET_KEYS = ("budget_cap", "max_cost", "cost_cap", "budget_limit", "budget_usd", "total_budget", "budget")
+BUDGET_KEYS = ("budget_cap", "max_cost", "cost_cap", "budget_limit", "budget_usd", "total_budget", "budget",
+               "cost_budget", "budget_ceiling", "budget_max", "max_budget", "max_budget_usd", "budget_cap_usd",
+               "cost_limit", "spending_cap")
 TIME_KEYS = ("time_cap_hours", "max_hours", "time_limit_hours", "bench_hours_cap", "active_hours_cap",
-             "lab_hours", "time_cap", "time_limit")
-DEADLINE_KEYS = ("deadline_days", "max_days", "deadline_day", "project_deadline_days", "duration_cap_days", "deadline")
-MIN_SAMPLE_KEYS = ("min_samples", "minimum_samples", "min_n")
-AVAIL_SAMPLE_KEYS = ("sample_availability", "available_samples", "samples_available", "n_samples_available")
-START_DATE_KEYS = ("start_date", "planned_start_date", "order_date", "project_start_date")
+             "lab_hours", "time_cap", "time_limit", "max_active_hours", "active_hours_limit", "total_hours_cap",
+             "hours_cap", "max_bench_hours", "max_lab_hours", "bench_time_cap", "time_budget_hours", "hour_cap")
+DEADLINE_KEYS = ("deadline_days", "max_days", "deadline_day", "project_deadline_days", "duration_cap_days",
+                 "deadline", "max_project_days", "days_limit", "total_days_cap", "timeline_cap_days",
+                 "deadline_day_limit", "project_duration_cap_days", "max_calendar_days")
+MIN_SAMPLE_KEYS = ("min_samples", "minimum_samples", "min_n", "min_sample_size", "minimum_sample_size")
+AVAIL_SAMPLE_KEYS = ("sample_availability", "available_samples", "samples_available", "n_samples_available",
+                     "available_sample_count", "sample_pool", "available_n", "samples_available_count", "sample_supply")
+START_DATE_KEYS = ("start_date", "planned_start_date", "order_date", "project_start_date", "project_start")
 END_DATE_KEYS = ("deadline_date", "end_date", "project_end_date", "due_date")
-ORDER_DAY_KEYS = ("order_day", "planned_order_day", "day_zero")
-HOURS_PER_DAY_KEYS = ("hours_per_day", "working_hours_per_day", "bench_hours_per_day")
+ORDER_DAY_KEYS = ("order_day", "planned_order_day", "day_zero", "order_start_day", "day0")
+HOURS_PER_DAY_KEYS = ("hours_per_day", "working_hours_per_day", "bench_hours_per_day", "hours_per_working_day",
+                      "daily_hours", "bench_hours")
 
 
 def search_assignment(obj, names, skip_prefixes=()):
@@ -618,9 +753,30 @@ def search_assignment(obj, names, skip_prefixes=()):
     return hits[0][1], path_str(hits[0][0])
 
 
+def _loose_contract(obj, skip_prefixes, must, any_of, exclude=()):
+    hits = []
+    for p, val in walk(obj):
+        if not p or inside_any(p, skip_prefixes):
+            continue
+        if not isinstance(val, (int, float, str, dict)):
+            continue
+        if any(norm_key(x) in ("candidate_plans", "plans", "candidate_plan", "plan_versions") for x in p):
+            continue
+        nk = norm_key(p[-1])
+        if any(w in nk for w in must) and any(w in nk for w in any_of) and not any(e in nk for e in exclude):
+            hits.append((len(p), p, val))
+    if not hits:
+        return None, None
+    hits.sort(key=lambda x: (x[0], x[1]))
+    return hits[0][2], path_str(hits[0][1])
+
+
 def extract_contract(obj, skip_prefixes=()):
     assumption_hits = []
     budget_raw, budget_loc = search_assignment(obj, BUDGET_KEYS, skip_prefixes)
+    if budget_raw is None:
+        budget_raw, budget_loc = _loose_contract(obj, skip_prefixes, ("budget", "cost"),
+                                                 ("cap", "limit", "max", "ceiling", "total"))
     currency = None
     budget_cap = None
     if isinstance(budget_raw, dict):
@@ -637,22 +793,29 @@ def extract_contract(obj, skip_prefixes=()):
     if cur_raw and not isinstance(cur_raw, (dict, list)):
         currency = currency or str(cur_raw).strip()
     time_raw, time_loc = search_assignment(obj, TIME_KEYS, skip_prefixes)
-    time_cap = parse_fraction(time_raw)
+    if time_raw is None:
+        time_raw, time_loc = _loose_contract(obj, skip_prefixes, ("time", "hour"), ("cap", "limit", "max"),
+                                             ("per_day", "daily", "per_week", "sample", "lead"))
+    time_cap = parse_hours(time_raw)
     if isinstance(time_raw, str) and norm_unit(split_num_unit(time_raw)[1]) == "day":
-        time_cap = parse_days(time_raw)
         assumption_hits.append("time cap given in days converted")
     deadline_raw, deadline_loc = search_assignment(obj, DEADLINE_KEYS, skip_prefixes)
+    if deadline_raw is None:
+        deadline_raw, deadline_loc = _loose_contract(obj, skip_prefixes, ("deadline",),
+                                                     ("day", "days", "limit", "cap", "max"), ("date",))
     deadline_days = parse_fraction(deadline_raw)
     min_raw, _ = search_assignment(obj, MIN_SAMPLE_KEYS, skip_prefixes)
     avail_raw, _ = search_assignment(obj, AVAIL_SAMPLE_KEYS, skip_prefixes)
+    if avail_raw is None:
+        avail_raw, _ = _loose_contract(obj, skip_prefixes, ("sample",), ("avail", "pool", "supply", "stock"))
     sdate_raw, _ = search_assignment(obj, START_DATE_KEYS, skip_prefixes)
     edate_raw, _ = search_assignment(obj, END_DATE_KEYS, skip_prefixes)
     sdate = str(sdate_raw).strip() if isinstance(sdate_raw, str) and re.match(r"^\d{4}-\d{2}-\d{2}", str(sdate_raw).strip()) else None
     edate = str(edate_raw).strip() if isinstance(edate_raw, str) and re.match(r"^\d{4}-\d{2}-\d{2}", str(edate_raw).strip()) else None
     if deadline_days is None and sdate and edate:
         deadline_days = parse_iso_days(sdate, edate)
-    order_day = parse_fraction(search_assignment(obj, ORDER_DAY_KEYS, skip_prefixes)[0])
-    hpd = parse_fraction(search_assignment(obj, HOURS_PER_DAY_KEYS, skip_prefixes)[0])
+    order_day = parse_qty(search_assignment(obj, ORDER_DAY_KEYS, skip_prefixes)[0])
+    hpd = parse_qty(search_assignment(obj, HOURS_PER_DAY_KEYS, skip_prefixes)[0])
     note = ""
     note_raw, _ = search_assignment(obj, ("note", "notes", "contract_note"), skip_prefixes)
     if isinstance(note_raw, str):
@@ -665,8 +828,8 @@ def extract_contract(obj, skip_prefixes=()):
         "budget_cap": budget_cap, "budget_locator": budget_loc,
         "time_cap_hours": time_cap, "time_locator": time_loc,
         "deadline_days": deadline_days, "deadline_locator": deadline_loc,
-        "min_samples": parse_fraction(min_raw),
-        "sample_availability": parse_fraction(avail_raw),
+        "min_samples": parse_qty(min_raw),
+        "sample_availability": parse_qty(avail_raw),
         "start_date": sdate, "deadline_date": edate,
         "order_day": order_day, "hours_per_day": hpd,
         "note": note, "resources": resources,
@@ -688,11 +851,17 @@ def extract_resources(obj, skip_prefixes=()):
         lk = nlookup(val)
         if any(n in lk for n in ("resources", "items", "entries", "catalog", "inventory")):
             continue
-        if any(n in lk for n in ("price", "stock", "available_hours", "booked_hours", "lead_time_days", "range")) and ("id" in lk or "name" in lk):
+        if any(n in lk for n in ("price", "stock", "available_hours", "booked_hours", "lead_time_days", "range",
+                                 "bookings", "hourly_rate", "rate_per_hour", "price_per_hour", "price_per_day")) and ("id" in lk or "name" in lk):
             items.append((path, val))
         else:
             for k, v in val.items():
                 if isinstance(v, dict):
+                    vlk = nlookup(v)
+                    if not any(x in vlk for x in ("id", "resource_id", "code", "key", "resource")):
+                        nv = dict(v)
+                        nv["id"] = k
+                        v = nv
                     items.append((path + (str(k),), v))
                 elif isinstance(v, str):
                     items.append((path + (str(k),), {"name": k, "note": v}))
@@ -701,7 +870,10 @@ def extract_resources(obj, skip_prefixes=()):
             if not path or inside_any(path, skip_prefixes) or not isinstance(val, dict):
                 continue
             lk = nlookup(val)
-            if ("id" in lk or "name" in lk) and any(n in lk for n in ("price", "stock", "available_hours", "booked_hours", "lead_time_days", "range")):
+            if ("id" in lk or "name" in lk) and any(n in lk for n in ("price", "stock", "available_hours", "booked_hours",
+                                                                       "lead_time_days", "range", "bookings", "hourly_rate",
+                                                                       "rate_per_hour", "price_per_hour", "price_per_day",
+                                                                       "booked_slots")):
                 items.append((path, val))
     resources = []
     by_key = {}
@@ -760,7 +932,14 @@ def extract_plans(obj):
                 items.append((path, val))
             else:
                 for k, it in val.items():
-                    if isinstance(it, (dict, str)):
+                    if isinstance(it, dict):
+                        vlk = nlookup(it)
+                        if not any(x in vlk for x in ("plan_id", "id", "candidate_id", "version_id")):
+                            nv = dict(it)
+                            nv["plan_id"] = k
+                            it = nv
+                        items.append((path + (str(k),), it))
+                    elif isinstance(it, str):
                         items.append((path + (str(k),), it))
         if not items:
             continue
@@ -811,7 +990,8 @@ def _pairs(val):
 
 def _infer_role(text, explicit=None):
     s = (str(explicit or "") + " " + str(text or "")).lower()
-    if any(w in s for w in ("indep", "自变量", "treatment", "factor", "dosage", "dose")):
+    if any(w in s for w in ("indep", "自变量", "treatment", "factor", "dosage", "dose",
+                            "predictor", "explanatory", "feature", "exposure")):
         return "independent"
     if any(w in s for w in ("depend", "因变量", "response", "outcome", "readout")):
         return "dependent"
@@ -842,7 +1022,8 @@ def _norm_variables(val):
 
 def _infer_control_type(text, explicit=None):
     s = (str(explicit or "") + " " + str(text or "")).lower()
-    if any(w in s for w in ("positive", "reference", "阳性", "参比", "crm", "标准物质", "标准品")):
+    if any(w in s for w in ("positive", "reference", "阳性", "参比", "crm", "标准物质", "标准品",
+                            "standard", "标准")):
         return "positive"
     if any(w in s for w in ("negative", "blank", "vehicle", "solvent", "空白", "阴性", "溶剂")):
         return "negative"
@@ -884,8 +1065,10 @@ def _norm_equipment(val):
         rng = gget(lk, "range", "range_spec", "measurement_range")
         lo, hi, u = parse_range(rng)
         unit_r = gget(lk, "range_unit", "unit_of_range", "units") or u
-        explicit_fixed = gget(lk, "hours_used", "occupancy_hours", "fixed_hours", "usage_hours")
-        explicit_var = gget(lk, "hours_per_sample", "per_sample_hours", "occupancy_per_sample_hours")
+        explicit_fixed = gget(lk, "hours_used", "occupancy_hours", "fixed_hours", "usage_hours",
+                              "fixed_usage_hours", "planned_hours", "duration_hours")
+        explicit_var = gget(lk, "hours_per_sample", "per_sample_hours", "per_sample_h", "occupancy_per_sample_hours",
+                            "per_sample_usage_hours")
         out.append({"id": str(rid) if rid is not None else name, "name": name,
                     "model": gget(lk, "model", "spec", "specification"),
                     "range": [lo, hi] if lo is not None and hi is not None else None,
@@ -909,10 +1092,15 @@ def _norm_materials(val):
         if not isinstance(item, dict):
             continue
         lk = nlookup(item)
-        rid = gget(lk, "resource_id", "id", "material_id", "resource", "name", "reagent") or key
+        rid = gget(lk, "resource_id", "id", "material_id", "resource", "name", "reagent",
+                   "consumable", "material") or key
         name = as_text(gget(lk, "name", "label")) or str(rid)
-        qps = parse_fraction(gget(lk, "qty_per_sample", "per_sample_qty", "qty_each", "amount_per_sample"))
-        fixed = parse_fraction(gget(lk, "fixed_qty", "fixed", "batch_qty", "qty_fixed", "base_qty"))
+        qps = parse_fraction(gget(lk, "qty_per_sample", "per_sample_qty", "qty_each", "amount_per_sample",
+                                  "quantity_per_sample", "units_per_sample", "per_sample_quantity",
+                                  "qty_per_reaction", "amount_each", "each_qty", "qps"))
+        fixed = parse_fraction(gget(lk, "fixed_qty", "fixed", "batch_qty", "qty_fixed", "base_qty",
+                                    "fixed_amount", "fixed_quantity", "batch_quantity", "qty_batch",
+                                    "total_fixed_qty", "batch_amount"))
         qty = parse_fraction(gget(lk, "qty", "quantity", "amount"))
         ps_flag = gget(lk, "per_sample", "is_per_sample")
         flag = truthy(ps_flag) if ps_flag is not None else None
@@ -926,8 +1114,10 @@ def _norm_materials(val):
             qps = Fraction(1)
         out.append({
             "resource_id": str(rid), "name": name, "qty_per_sample": qps, "fixed_qty": fixed,
-            "price": parse_fraction(gget(lk, "price", "unit_price", "unit_cost")),
-            "substitute": gget(lk, "substitute", "substitute_id", "alternative", "alternate"),
+            "price": parse_fraction(gget(lk, "price", "unit_price", "unit_cost", "price_per_unit",
+                                         "price_each", "list_price")),
+            "substitute": gget(lk, "substitute", "substitute_id", "material_substitute", "alternative",
+                               "alternate", "backup_material"),
             "raw": item, "qty_flag": flag,
         })
     return out
@@ -949,21 +1139,64 @@ def _norm_steps(val):
         if not isinstance(item, dict):
             continue
         lk = nlookup(item)
-        d_raw = gget(lk, "duration_min", "duration", "minutes", "min", "time_min", "duration_mins", "fixed_min")
-        dur = parse_minutes(d_raw, gget(lk, "duration_unit", "time_unit") or "")
+        d_raw = gget(lk, "duration", "time")
+        dur = parse_minutes(
+            gget(lk, "duration_min", "duration_minutes", "minutes", "min", "time_min", "duration_mins",
+                 "fixed_min", "duration", "time"),
+            gget(lk, "duration_unit", "time_unit") or "")
+        d_h = gget(lk, "duration_hours", "duration_h", "hours", "time_hours")
+        if dur is None and d_h is not None:
+            dur = parse_minutes(d_h, "h")
         if isinstance(d_raw, dict):
             dlk = nlookup(d_raw)
-            dur = parse_minutes(gget(dlk, "value", "amount"), gget(dlk, "unit", "units") or "")
-        ps = parse_minutes(gget(lk, "per_sample_min", "per_sample_minutes", "min_per_sample", "per_sample_duration", "time_per_sample"))
-        w_min = parse_minutes(gget(lk, "wait_min", "wait_minutes", "waiting_min"))
-        wd = parse_days(gget(lk, "wait_days", "wait_day", "waiting_days", "incubation_days")) or Fraction(0)
-        w_h = parse_fraction(gget(lk, "wait_hours")) or Fraction(0)
+            unit_d = gget(dlk, "unit", "units") or ("h" if "hours" in dlk else "")
+            cur = parse_minutes(gget(dlk, "value", "amount", "fixed", "base", "total", "minutes", "min",
+                                     "hours", "duration_hours"), unit_d)
+            if cur is not None:
+                dur = cur
+        ps = parse_minutes(
+            gget(lk, "per_sample_min", "per_sample_minutes", "min_per_sample", "per_sample_duration",
+                 "per_sample_min_duration", "time_per_sample"),
+            gget(lk, "per_sample_unit", "time_unit") or "")
+        if ps is None:
+            ps_h = gget(lk, "per_sample_hours", "per_sample_h", "hours_per_sample", "per_sample_time_hours",
+                        "per_sample_duration_hours")
+            if ps_h is not None:
+                ps = parse_minutes(ps_h, "h")
+        if isinstance(d_raw, dict):
+            dlk = nlookup(d_raw)
+            pv = gget(dlk, "per_sample", "variable", "per_sample_min", "per_sample_minutes",
+                      "per_sample_hours", "per_sample_duration")
+            if pv is not None and ps is None:
+                p_unit = gget(dlk, "per_sample_unit") or ("h" if "per_sample_hours" in dlk else "")
+                if isinstance(pv, dict):
+                    pv = gget(nlookup(pv), "value", "minutes", "min", "hours")
+                ps = parse_minutes(pv, p_unit)
+        w_min = parse_minutes(gget(lk, "wait_min", "wait_minutes", "waiting_min", "incubation_min"))
+        wd_raw = gget(lk, "wait_days", "wait_day", "waiting_days", "incubation_days", "incubation_time_days",
+                      "wait", "waiting", "wait_period")
+        if isinstance(wd_raw, dict):
+            wd = parse_days(gget(nlookup(wd_raw), "days", "value"))
+        else:
+            wd = parse_days(wd_raw)
+        if wd is None:
+            wd = Fraction(0)
+        wh_raw = gget(lk, "wait_hours", "waiting_hours", "incubation_hours", "wait_h", "incubation_h")
+        w_h = parse_hours(wh_raw) or Fraction(0)
         wm = w_min if w_min is not None else Fraction(0)
         eq = gget(lk, "equipment", "equipment_id", "device", "instrument")
         if eq is None:
             eqs = []
         elif isinstance(eq, list):
-            eqs = [str(x) for x in eq if x is not None]
+            eqs = []
+            for x in eq:
+                if isinstance(x, dict):
+                    x = gget(nlookup(x), "id", "equipment_id", "name", "resource_id")
+                if x is not None:
+                    eqs.append(str(x))
+        elif isinstance(eq, dict):
+            ev = gget(nlookup(eq), "id", "equipment_id", "name", "resource_id")
+            eqs = [str(ev)] if ev is not None else []
         else:
             eqs = [str(eq)]
         pg = gget(lk, "parallel_group", "group", "parallel")
@@ -1013,11 +1246,17 @@ def _norm_risks(val):
             continue
         lk = nlookup(item)
         out.append({
-            "mode": as_text(gget(lk, "mode", "failure_mode", "risk", "name", "failure", "event", "hazard")),
-            "criterion": as_text(gget(lk, "criterion", "detection", "signal", "trigger", "threshold", "monitor", "indicator")) or None,
-            "action": as_text(gget(lk, "action", "mitigation", "response", "fallback", "contingency", "plan", "control")) or None,
-            "stop_loss": as_text(gget(lk, "stop_loss", "stop_loss_criterion", "abort", "escalation", "stop", "limit", "escalate")) or None,
-            "note": as_text(gget(lk, "note", "notes", "description")) or None,
+            "mode": as_text(gget(lk, "mode", "failure_mode", "risk", "name", "failure", "event", "hazard",
+                                 "risk_description", "failure_event")),
+            "criterion": as_text(gget(lk, "criterion", "detection", "signal", "trigger", "threshold", "monitor",
+                                      "indicator", "detection_method", "metric")) or None,
+            "action": as_text(gget(lk, "action", "mitigation", "mitigation_plan", "mitigation_action", "response",
+                                   "fallback", "contingency", "plan", "control", "remediation", "rescue_plan",
+                                   "corrective_action")) or None,
+            "stop_loss": as_text(gget(lk, "stop_loss", "stop_loss_criterion", "abort", "abort_criterion",
+                                      "stop_criterion", "termination_criterion", "stopping_rule", "go_no_go",
+                                      "escalation", "stop", "limit", "escalate")) or None,
+            "note": as_text(gget(lk, "note", "notes", "description", "rationale")) or None,
             "raw": item,
         })
     return out
@@ -1061,8 +1300,9 @@ def normalize_plan(item, path, index):
         hyp = [t] if t else []
     else:
         hyp = [as_text(hyp_raw)] if as_text(hyp_raw) else []
-    params = _norm_parameters(g("parameters", "params"))
-    ss_raw = g("sample_size", "n_samples", "total_samples", "sample_count", "samples", "n")
+    params = _norm_parameters(g("parameters", "params", "parameter_values", "parameter_settings"))
+    ss_raw = g("sample_size", "n_samples", "total_samples", "sample_count", "samples", "n",
+               "number_of_samples", "total_sample_count")
     sample_size = parse_fraction(ss_raw)
     ss_per_group = bool(re.search(
         r"(per\s*(group|arm|condition|treatment|day|batch)|/\s*(group|arm)|each\s+(group|arm|batch)|每组|每臂|每个?(处理|组))",
@@ -1090,18 +1330,31 @@ def normalize_plan(item, path, index):
     if len(ns_values) > 1:
         conflicts.append({"kind": "sample_size", "values": [str(v) for v in ns_values],
                           "locations": [str(n) for n, _ in ns_seen]})
-    claims_raw = g("claims", "estimates")
+    claims_raw = g("claims", "estimates", "estimated_metrics")
     clk = nlookup(claims_raw) if isinstance(claims_raw, dict) else {}
-    c_cost = g("estimated_cost", "total_cost", "cost_estimate", "claimed_cost", "budget_estimate")
-    c_hours = g("estimated_hours", "total_hours", "duration_hours", "estimated_duration_hours", "time_estimate")
-    c_days = g("estimated_days", "total_days", "duration_days", "timeline_days", "estimated_duration_days")
+    c_cost = g("estimated_cost", "total_cost", "cost_estimate", "claimed_cost", "budget_estimate",
+               "estimated_total_cost", "expected_cost", "projected_cost")
+    c_hours = g("estimated_hours", "total_hours", "duration_hours", "estimated_duration_hours", "time_estimate",
+                "expected_hours", "projected_hours", "estimated_total_hours")
+    c_days = g("estimated_days", "total_days", "duration_days", "timeline_days", "estimated_duration_days",
+               "expected_days", "projected_days", "estimated_total_days")
     if clk:
         if c_cost is None:
-            c_cost = gget(clk, "estimated_cost", "total_cost", "cost")
+            c_cost = gget(clk, "estimated_cost", "estimated_total_cost", "total_cost", "expected_cost", "cost")
         if c_hours is None:
-            c_hours = gget(clk, "estimated_hours", "total_hours", "hours")
+            c_hours = gget(clk, "estimated_hours", "estimated_total_hours", "total_hours", "expected_hours", "hours")
         if c_days is None:
-            c_days = gget(clk, "estimated_days", "total_days", "days")
+            c_days = gget(clk, "estimated_days", "estimated_total_days", "total_days", "expected_days", "days")
+    ra_raw = g("required_approvals", "approvals_required", "approval_ids", "approval_requirements")
+    ra_list = []
+    if isinstance(ra_raw, str):
+        ra_raw = [ra_raw]
+    if isinstance(ra_raw, list):
+        for x in ra_raw:
+            if isinstance(x, dict):
+                x = gget(nlookup(x), "id", "approval_id", "type", "name")
+            if x is not None and str(x).strip():
+                ra_list.append(str(x).strip())
     def _claim(v):
         if isinstance(v, dict):
             vlk = nlookup(v)
@@ -1128,7 +1381,8 @@ def normalize_plan(item, path, index):
         "risks": _norm_risks(g("risks", "risk_register", "failure_modes", "risk")),
         "sample_size": sample_size,
         "claims": {"estimated_cost": _claim(c_cost), "estimated_hours": _claim(c_hours), "estimated_days": _claim(c_days)},
-        "order_day": parse_fraction(g("order_day", "planned_order_day")),
+        "required_approvals": ra_list,
+        "order_day": parse_fraction(g("order_day", "planned_order_day", "order_start_day", "day0")),
         "start_day": parse_fraction(g("planned_start_day", "start_day", "day_offset")),
         "start_date": sdate,
         "notes": cap_text(g("notes", "note", "description", "rationale", "assumptions"), TEXT_LIMIT)[0],
@@ -1143,10 +1397,20 @@ def _norm_approval_item(item, path, idx):
     lk = nlookup(item)
     def g(*names):
         return gget(lk, *names)
-    rf = g("required_for", "covers", "applies_to", "trigger", "triggers")
+    rf = g("required_for", "covers", "applies_to", "trigger", "triggers", "required_for_resources")
     if isinstance(rf, str):
+        rf = [x.strip() for x in re.split(r"[,;，；、]+", rf) if x.strip()]
+    elif isinstance(rf, dict):
         rf = [rf]
-    elif not isinstance(rf, list):
+    if isinstance(rf, list):
+        norm_rf = []
+        for x in rf:
+            if isinstance(x, dict):
+                x = gget(nlookup(x), "id", "name", "type", "resource_id", "resource", "category")
+            if x is not None and str(x).strip():
+                norm_rf.append(str(x).strip().lower())
+        rf = norm_rf
+    else:
         rf = []
     docs = g("documents", "docs", "required_documents", "materials")
     if isinstance(docs, str):
@@ -1159,8 +1423,9 @@ def _norm_approval_item(item, path, idx):
         "type": str(g("type", "approval_type", "category", "kind") or "").strip().lower(),
         "name": as_text(g("name", "title", "label")) or str(aid),
         "status": norm_status(g("status", "state", "approval_status")) or "unknown",
-        "lead_days": parse_days(g("lead_days", "lead_time_days", "review_days", "duration_days")),
-        "valid_days": parse_days(g("valid_days", "validity_days", "valid_for_days")),
+        "lead_days": parse_days(g("lead_days", "lead_time_days", "review_days", "duration_days",
+                                  "processing_days", "turnaround_days", "review_period_days")),
+        "valid_days": parse_days(g("valid_days", "validity_days", "valid_for_days", "expires_in_days")),
         "required_for": [str(x).strip().lower() for x in rf],
         "documents": [as_text(x) for x in docs if as_text(x)],
         "note": as_text(g("note", "notes", "description")),
@@ -1185,10 +1450,18 @@ def extract_approvals(obj, skip_prefixes=()):
             nested = next((lk[n][1] for n in ("items", "records", "approvals", "entries", "list") if n in lk), None)
             if isinstance(nested, list):
                 cand = [(path + (str(i),), it) for i, it in enumerate(nested) if isinstance(it, dict)]
-            elif any(n in lk for n in ("status", "lead_days", "required_for", "approval_type", "documents")):
+            elif any(n in lk for n in ("status", "approval_status", "lead_days", "required_for", "approval_type",
+                                       "type", "documents", "valid_days")):
                 cand = [(path, val)]
             else:
-                cand = [(path + (str(k),), v) for k, v in val.items() if isinstance(v, dict)]
+                for k, v in val.items():
+                    if isinstance(v, dict):
+                        vlk = nlookup(v)
+                        if not any(x in vlk for x in ("id", "approval_id", "code", "key")):
+                            nv = dict(v)
+                            nv["id"] = k
+                            v = nv
+                        cand.append((path + (str(k),), v))
         items.extend(cand)
     if not items:
         appr_states = {"pending", "approved", "denied", "expired", "not_required"}
@@ -1197,7 +1470,8 @@ def extract_approvals(obj, skip_prefixes=()):
                 continue
             lk = nlookup(val)
             st = norm_status(gget(lk, "status", "approval_status"))
-            if st in appr_states and any(n in lk for n in ("lead_days", "required_for", "approval_type", "documents")):
+            if st in appr_states and any(n in lk for n in ("lead_days", "required_for", "approval_type",
+                                                           "documents", "valid_days")):
                 items.append((path, val))
     out = []
     for path, it in items:
@@ -1209,6 +1483,49 @@ def extract_approvals(obj, skip_prefixes=()):
     return out
 
 
+def _contract_meta_keys():
+    return {"description", "note", "notes", "comment", "type", "required", "version", "schema", "format"}
+
+
+def _contract_field_text(v):
+    if isinstance(v, str):
+        return v
+    if isinstance(v, dict):
+        lk = nlookup(v)
+        return as_text(gget(lk, "type", "description", "desc", "requirement", "format")) or ""
+    return as_text(v)
+
+
+def _parse_contract_value(val):
+    fields = {}
+    if isinstance(val, dict):
+        lk = nlookup(val)
+        for n in ("fields", "required_fields", "properties", "keys", "items", "schema", "output_fields"):
+            if n in lk and isinstance(lk[n][1], (dict, list)):
+                inner = _parse_contract_value(lk[n][1])
+                if inner:
+                    return inner
+        for k, v in val.items():
+            if norm_key(k) in ("fields", "required_fields", "properties", "items") and isinstance(v, (dict, list)):
+                inner = _parse_contract_value(v)
+                if inner:
+                    fields.update(inner)
+                continue
+            fields[str(k)] = _contract_field_text(v)
+        return fields
+    if isinstance(val, list):
+        for it in val:
+            if isinstance(it, str):
+                fields[it] = ""
+            elif isinstance(it, dict):
+                lk = nlookup(it)
+                nm = gget(lk, "name", "field", "key", "id")
+                if nm is not None and str(nm).strip():
+                    fields[str(nm)] = _contract_field_text(gget(lk, "description", "desc", "type", "requirement"))
+        return fields
+    return fields
+
+
 def extract_output_contract(obj, skip_prefixes=()):
     keyset = {norm_key(k) for k in CONTRACT_KEYS}
     for path, val in walk(obj):
@@ -1216,28 +1533,10 @@ def extract_output_contract(obj, skip_prefixes=()):
             continue
         if norm_key(path[-1]) not in keyset:
             continue
-        if isinstance(val, dict):
-            fields = {}
-            for k, v in val.items():
-                if isinstance(v, str):
-                    fields[str(k)] = v
-                elif isinstance(v, dict):
-                    lk = nlookup(v)
-                    fields[str(k)] = as_text(gget(lk, "type", "description", "desc", "requirement")) or ""
-                else:
-                    fields[str(k)] = as_text(v)
-            return fields, path_str(path)
-        if isinstance(val, list):
-            fields = {}
-            for it in val:
-                if isinstance(it, str):
-                    fields[it] = ""
-                elif isinstance(it, dict):
-                    lk = nlookup(it)
-                    nm = gget(lk, "name", "field", "key", "id")
-                    if nm is not None:
-                        fields[str(nm)] = as_text(gget(lk, "description", "desc", "type")) or ""
-            return fields, path_str(path)
+        if isinstance(val, (dict, list)):
+            fields = _parse_contract_value(val)
+            if fields:
+                return fields, path_str(path)
     return {}, None
 
 
@@ -1253,10 +1552,10 @@ def load_case(path):
     if not plans:
         warnings.append("no candidate plans detected in input")
     cid = None
-    _, cid = get_any(raw, ("case_id", "caseId", "id"))
+    _, cid = get_any(raw, ("case_id", "caseId", "id", "input_id", "request_id"))
     if cid is None or not str(cid).strip():
         for p, v in walk(raw):
-            if p and norm_key(p[-1]) in ("case_id", "caseid") and isinstance(v, (str, int)):
+            if p and norm_key(p[-1]) in ("case_id", "caseid", "input_id", "request_id") and isinstance(v, (str, int)):
                 cid = v
                 break
     case_id = str(cid).strip() if cid is not None and str(cid).strip() else "unknown"

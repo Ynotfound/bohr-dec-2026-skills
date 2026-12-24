@@ -729,6 +729,298 @@ class TestEngine(unittest.TestCase):
             vp = run_cli("verify", str(out), str(cp_in))
             self.assertEqual(vp.returncode, 0, vp.stdout + vp.stderr)
             self.assertEqual(json.loads(vp.stdout)["errors"], [])
+    def test_contract_nested_fields_and_alias_mappings(self):
+        raw = minimal_case()
+        raw["output_contract"] = {"description": "嵌套契约", "fields": {"case_id": "编号", "validation": "校验"}}
+        raw2 = minimal_case()
+        raw2["output_contract"] = {"required_fields": ["case_id", "validation", "notes"]}
+        raw3 = minimal_case()
+        raw3["output_contract"] = {"output_fields": [{"name": "case_id", "desc": "编号"}, {"key": "validation"}]}
+        outs = []
+        with tempfile.TemporaryDirectory() as td:
+            for i, item in enumerate((raw, raw2, raw3)):
+                p = Path(td) / ("c%d.json" % i)
+                p.write_text(json.dumps(item, ensure_ascii=False), encoding="utf-8")
+                case, err = fp.load_case(str(p))
+                self.assertIsNone(err)
+                outs.append(case["output_contract"]["fields"])
+        self.assertEqual(outs[0], {"case_id": "编号", "validation": "校验"})
+        self.assertEqual(outs[1], {"case_id": "", "validation": "", "notes": ""})
+        self.assertEqual(outs[2], {"case_id": "编号", "validation": ""})
+        case = load_demo()
+        case["output_contract"]["fields"] = {
+            "main_result": "主结果", "validation_summary": "校验摘要", "boundary_notes": "边界声明",
+            "resource_constraints": "资源约束", "decision": "决定", "input_id": "输入标识", "open_questions": "待确认",
+        }
+        r = fc.review_case(case)
+        notes = {n["field"]: n["mapped_to"] for n in r["contract_mapping_notes"]}
+        self.assertEqual(notes, {
+            "main_result": "selected_version_detail", "validation_summary": "validation",
+            "boundary_notes": "limitations", "resource_constraints": "resource_contract",
+            "decision": "overall_verdict", "input_id": "case_id", "open_questions": "uncertainty",
+        })
+        self.assertEqual(r["main_result"], r["selected_version_detail"])
+        self.assertEqual(r["validation_summary"], r["validation"])
+        self.assertEqual(r["boundary_notes"], r["limitations"])
+        self.assertEqual(r["resource_constraints"], r["resource_contract"])
+        self.assertEqual(r["decision"], r["overall_verdict"])
+        self.assertEqual(r["input_id"], r["case_id"])
+        self.assertEqual(r["open_questions"], r["uncertainty"])
+        self.assertEqual(fc.verify_result(r, case), [])
+
+    def test_validation_summary_hard_constraints(self):
+        case = load_demo()
+        r = fc.review_case(case)
+        val = r["validation"]
+        self.assertEqual(val["schema"], "fr.validation.v1")
+        self.assertEqual(val["all_hard_constraints_ok"],
+                         {"v1-paper": False, "v2-conditional": True, "v3-newer-cheaper": False})
+        self.assertEqual(val["per_plan"]["v1-paper"]["budget"]["status"], "fail")
+        self.assertEqual(val["per_plan"]["v1-paper"]["budget"]["cost_total_exact"], "4159/5")
+        self.assertEqual(val["per_plan"]["v1-paper"]["sample_size"]["status"], "fail")
+        self.assertEqual(val["per_plan"]["v2-conditional"]["deadline"]["status"], "pass")
+        self.assertEqual(val["per_plan"]["v3-newer-cheaper"]["materials"]["status"], "fail")
+        self.assertIn("budget", val["hard_failures"]["v1-paper"])
+        self.assertEqual(val["hard_failures"]["v2-conditional"], [])
+        self.assertEqual(fc.verify_result(r, case), [])
+
+    def test_verify_allows_additive_enrichment_and_catches_tamper(self):
+        case = load_demo()
+        base = fc.review_case(case)
+        r = copy.deepcopy(base)
+        r["sources"][0]["quote"] = (r["sources"][0].get("quote") or "") + "（人工核对补充）"
+        r["uncertainty"].append("补充：人工核对原 PDF 后确认温度条件一致。")
+        r["limitations"].append("补充限制说明。")
+        r["confirmations"].append({"type": "manual_check", "ref": "S1", "detail": "已人工核对"})
+        self.assertEqual(fc.verify_result(r, case), [])
+        bad_unc = copy.deepcopy(base)
+        bad_unc["uncertainty"][0] = "篡改后的不确定性"
+        self.assertTrue(any("recomputed uncertainty value" in e for e in fc.verify_result(bad_unc, case)))
+        bad_src = copy.deepcopy(base)
+        bad_src["sources"][0]["quote"] = "完全不同的引用文本"
+        self.assertTrue(any("recomputed sources value" in e for e in fc.verify_result(bad_src, case)))
+        bad_conf = copy.deepcopy(base)
+        bad_conf["confirmations"][0]["detail"] = "篡改后的确认说明"
+        self.assertTrue(any("confirmations" in e for e in fc.verify_result(bad_conf, case)))
+
+    def test_failed_result_includes_validation_stub(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "failed.json"
+            cp = run_cli("run", str(Path(td) / "absent.json"), "--out", str(out))
+            self.assertEqual(cp.returncode, 0)
+            res = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(res["status"], "failed")
+            self.assertEqual(res["validation"]["schema"], "fr.validation.v1")
+            self.assertEqual(res["validation"]["per_plan"], {})
+            self.assertEqual(res["validation"]["hard_failures"], {})
+
+    def test_variant_alias_inputs_and_mapping_ids(self):
+        raw = {
+            "input_id": "t-alias", "scenario_note": "自造样例，不代表官方评分",
+            "resource_contract": {
+                "budget_ceiling": 500, "time_budget_hours": {"hours": 10}, "deadline_in_days": 12,
+                "min_sample_size": 2, "sample_pool": 20,
+                "resources": {
+                    "eq-1": {"kind": "equipment", "name": "设备1", "hourly_rate": 20, "operating_hours": 10,
+                             "bookings": [{"start_time": "2026-01-01T08:00", "end_time": "2026-01-01T10:00"}],
+                             "status": "available"},
+                    "mat-1": {"kind": "material", "name": "材料1", "price": 2,
+                              "stock": {"quantity": 10}, "status": "available"},
+                },
+            },
+            "sources": {"S1": {"citation": "引用文本", "locator": "synthetic:S1", "title": "来源1"}},
+            "approvals": {"AP-1": {"type": "chemical_safety", "status": "pending",
+                                  "required_for": "mat-1", "lead_days": 2}},
+            "parameter_domains": {},
+            "candidate_plans": {"p1": {
+                "version": 1, "title": "别名方案", "hypothesis": ["处理组地上部镉含量显著高于对照组。"],
+                "variables": [
+                    {"name": "剂量", "role": "independent", "unit": "uM", "method": "加入", "range": "0-10 uM"},
+                    {"name": "镉含量", "role": "dependent", "unit": "mg/kg", "method": "测定", "range": "0-100 mg/kg"},
+                    {"name": "光照", "role": "confounder", "unit": "h/day", "method": "记录", "range": "12 h/day"},
+                ],
+                "steps": [{"id": "s1", "name": "step", "duration_hours": 1.5,
+                           "per_sample_hours": 0.25, "equipment_id": "eq-1"}],
+                "materials": [{"resource_id": "mat-1", "quantity_per_sample": 1}],
+                "equipment": [{"id": "eq-1", "name": "设备1"}],
+                "controls": [{"name": "标准物质对照", "type": "standard", "purpose": "校准", "material": "mat-1"}],
+                "parameters": [{"name": "dose", "value": 1, "unit": "uM", "basis": "S1"}],
+                "risks": [{"failure_mode": "污染", "criterion": "超标", "mitigation_plan": "重做",
+                           "abort_criterion": "两次超标终止"}],
+                "sample_size": 4,
+            }},
+        }
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "case.json"
+            p.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+            case, err = fp.load_case(str(p))
+            self.assertIsNone(err)
+            r = fc.review_case(case)
+        self.assertEqual(case["case_id"], "t-alias")
+        self.assertEqual(case["warnings"], [])
+        self.assertEqual(case["source_gaps"], [])
+        contract = case["contract"]
+        self.assertEqual(contract["budget_cap"], 500)
+        self.assertEqual(contract["time_cap_hours"], 10)
+        self.assertEqual(contract["deadline_days"], 12)
+        self.assertEqual(contract["min_samples"], 2)
+        self.assertEqual(contract["sample_availability"], 20)
+        res = {x["id"]: x for x in contract["resources"]}
+        self.assertEqual((res["eq-1"]["price"], res["eq-1"]["price_unit"]), (20, "per_hour"))
+        self.assertEqual(res["eq-1"]["bookings_hours"], [2])
+        self.assertEqual(res["mat-1"]["stock"], 10)
+        plan = case["plans"][0]
+        self.assertEqual(plan["plan_id"], "p1")
+        self.assertEqual(plan["steps"][0]["duration_min"], 90)
+        self.assertEqual(plan["steps"][0]["per_sample_min"], 15)
+        self.assertEqual(plan["materials"][0]["qty_per_sample"], 1)
+        self.assertEqual([s["id"] for s in case["sources"]], ["S1"])
+        self.assertEqual(case["sources"][0]["quote"], "引用文本")
+        self.assertEqual(case["approvals"][0]["required_for"], ["mat-1"])
+        self.assertEqual(r["status"], "complete")
+        self.assertEqual(r["overall_verdict"], "conditionally_feasible")
+        rev = r["plan_reviews"][0]
+        a0 = [f for f in rev["findings"] if f["code"] == "A0"]
+        self.assertEqual(len(a0), 1)
+        self.assertIn("方案直接要求审批", a0[0]["message"])
+        self.assertIn("AP-1", a0[0]["message"])
+        self.assertEqual(a0[0]["severity"], "major")
+        self.assertEqual(a0[0]["decision"], "conditional")
+        ar = rev["arithmetic"]
+        self.assertEqual(ar["cost_total_exact"], "58")
+        self.assertEqual(ar["time_hours_exact"], "5/2")
+        self.assertEqual(ar["equipment"]["eq-1"]["booked_hours_exact"], "2")
+        self.assertEqual(ar["equipment"]["eq-1"]["occupancy_hours_exact"], "5/2")
+        self.assertEqual(ar["max_n"], 10)
+        self.assertEqual(ar["scheduled_start_exact"], "2")
+        self.assertEqual(ar["finish_day_exact"], "3")
+        self.assertEqual(ar["slack_days_exact"], "9")
+        self.assertEqual(fc.verify_result(r, case), [])
+
+    def test_domain_range_step_units_and_fuzzy_match(self):
+        raw = minimal_case()
+        raw["parameter_domains"] = {
+            "chamber_temp": {"min": 20, "max": 30, "step": 5, "unit": "C"},
+            "duration_min": {"allowed": ["30 min", "60 min"], "unit": "min"},
+        }
+        raw["candidate_plans"][0]["parameters"] = [
+            {"name": "temp", "value": 25, "unit": "C", "basis": "S1"},
+            {"name": "duration", "value": "0.5 h", "unit": "h", "basis": "S1"},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "case.json"
+            p.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+            case, err = fp.load_case(str(p))
+            self.assertIsNone(err)
+            r = fc.review_case(case)
+        dom = case["domains"]
+        self.assertEqual([v["raw"] for v in dom["chamber_temp"]["values"]], ["20", "25", "30"])
+        self.assertEqual(dom["chamber_temp"]["unit"], "C")
+        self.assertEqual(dom["duration_min"]["unit"], "min")
+        rev = r["plan_reviews"][0]
+        self.assertEqual([f["key"] for f in rev["findings"] if f["code"] == "P1"], [])
+        self.assertEqual(fc.verify_result(r, case), [])
+        raw2 = copy.deepcopy(raw)
+        raw2["candidate_plans"][0]["parameters"][0]["value"] = 27
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "case.json"
+            p.write_text(json.dumps(raw2, ensure_ascii=False), encoding="utf-8")
+            case2, err2 = fp.load_case(str(p))
+            self.assertIsNone(err2)
+            r2 = fc.review_case(case2)
+        p1 = [f for f in r2["plan_reviews"][0]["findings"] if f["code"] == "P1"]
+        self.assertEqual([f["key"] for f in p1], ["P1:temp"])
+        self.assertEqual(p1[0]["severity"], "blocking")
+        self.assertEqual(r2["plan_reviews"][0]["verdict"], "infeasible")
+        self.assertEqual(fc.verify_result(r2, case2), [])
+
+    def test_material_substitute_is_conditional_not_blocking(self):
+        raw = minimal_case()
+        rc = raw["resource_contract"]
+        for res in rc["resources"]:
+            if res["id"] == "eq-x":
+                res["available_hours"] = 10
+            if res["id"] == "mat-a":
+                res.update({"status": "out_of_stock", "stock": 0, "substitute": "mat-c", "price": 1})
+        rc["resources"].append({"id": "mat-c", "name": "替代试剂 C", "kind": "material",
+                                "price": 2, "stock": 10, "status": "available"})
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "case.json"
+            p.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+            case, err = fp.load_case(str(p))
+            self.assertIsNone(err)
+            r = fc.review_case(case)
+        rev = r["plan_reviews"][0]
+        keys = keys_of(rev)
+        self.assertIn("M2:mat_a", keys)
+        self.assertNotIn("M3:mat_a", keys)
+        self.assertNotIn("M7:mat_a", keys)
+        m2 = [f for f in rev["findings"] if f["key"] == "M2:mat_a"][0]
+        self.assertEqual((m2["severity"], m2["decision"]), ("major", "conditional"))
+        self.assertIn("mat-c", m2["message"])
+        self.assertEqual(rev["arithmetic"]["cost_total_exact"], "49/3")
+        self.assertEqual(rev["verdict"], "conditionally_feasible")
+        self.assertEqual(r["validation"]["all_hard_constraints_ok"]["p1"], True)
+        self.assertEqual(fc.verify_result(r, case), [])
+
+    def test_equipment_substitute_is_conditional_and_recomputed(self):
+        raw = minimal_case()
+        rc = raw["resource_contract"]
+        for res in rc["resources"]:
+            if res["id"] == "eq-x":
+                res.update({"status": "unavailable", "substitute": "eq-y"})
+            if res["id"] == "mat-a":
+                res["stock"] = 10
+        rc["resources"].append({"id": "eq-y", "name": "备用仪器 Y", "kind": "equipment", "price": 5,
+                                "price_unit": "per_hour", "available_hours": 10, "status": "available"})
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "case.json"
+            p.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+            case, err = fp.load_case(str(p))
+            self.assertIsNone(err)
+            r = fc.review_case(case)
+        rev = r["plan_reviews"][0]
+        keys = keys_of(rev)
+        self.assertIn("E2:eq_x", keys)
+        e2 = [f for f in rev["findings"] if f["key"] == "E2:eq_x"][0]
+        self.assertEqual((e2["severity"], e2["decision"]), ("major", "conditional"))
+        ar = rev["arithmetic"]
+        self.assertEqual(ar["equipment"]["eq-x"]["status"], "unavailable")
+        self.assertEqual(ar["equipment"]["eq-x"]["substitute"], "eq-y")
+        self.assertEqual(ar["equipment"]["eq-x"]["price"], 5)
+        self.assertEqual(ar["equipment"]["eq-x"]["cost_exact"], "31/6")
+        self.assertEqual(ar["cost_total_exact"], "55/6")
+        self.assertEqual(rev["verdict"], "conditionally_feasible")
+        self.assertEqual(fc.verify_result(r, case), [])
+
+    def test_explicit_plan_approval_and_valid_days_note(self):
+        raw = json.loads((ASSETS / "demo_case.json").read_text(encoding="utf-8"))
+        raw["candidate_plans"][1]["required_approvals"] = ["AP-CUSTOM"]
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "case.json"
+            p.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+            case, err = fp.load_case(str(p))
+            self.assertIsNone(err)
+            r = fc.review_case(case)
+        v2 = by_id(r)["v2-conditional"]
+        a0 = [f for f in v2["findings"] if f["code"] == "A0"][0]
+        self.assertIn("approval:ap_custom", a0["message"])
+        self.assertEqual(fc.verify_result(r, case), [])
+        raw2 = minimal_case()
+        raw2["approvals"] = [{"id": "AP-A", "type": "chemical_safety", "status": "approved",
+                              "required_for": "mat-a", "valid_days": 0.5, "lead_days": 1}]
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "case2.json"
+            p.write_text(json.dumps(raw2, ensure_ascii=False), encoding="utf-8")
+            case2, err2 = fp.load_case(str(p))
+            self.assertIsNone(err2)
+            r2 = fc.review_case(case2)
+        rev = r2["plan_reviews"][0]
+        self.assertFalse(any(f["code"] == "A0" for f in rev["findings"]))
+        self.assertTrue(any("valid_days=1/2" in u and "AP-A" in u for u in rev["uncertainty"]))
+        self.assertTrue(any(c["type"] == "approval_validity" and c["ref"] == "AP-A" for c in rev["confirmations"]))
+        self.assertEqual(fc.verify_result(r2, case2), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -584,6 +584,9 @@ def _build_uncertainties(findings, claims, links, sources, rules_res):
         out.append(f"{len(nr)} finding(s) are marked requires_review: {', '.join(nr)}.")
     if rules_res.get("is_full_manuscript") is False:
         out.append("The manuscript input appears to be an excerpt; full-manuscript norm and cross-section checks were not asserted.")
+    nc_reasons = {n.get("reason") for n in (rules_res.get("not_checked") or []) if isinstance(n, dict)}
+    if "citation_style_not_detected" in nc_reasons:
+        out.append("In-text citation markers could not be detected automatically (numbered reference list present, no markers recognised); citation support and uncited-reference checks require manual matching.")
     return out
 
 

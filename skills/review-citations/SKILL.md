@@ -90,7 +90,7 @@ description: "论文引文与事实主张核查：对科研论文全文做可复
 
 `result.json` 总是包含核心字段（`case_id`、`status`、`summary`、`findings`、`claims`、`citation_links`、`support_table`、`references`、`sources`、`version_groups`、`numeric_checks`、`norm_checks`、`reference_checks`、`uncertainties`、`not_checked`、`method`、`run_log`、`change_records`），并保证 `case.json` 的 `output_contract` 列出的每个字段都存在且非空。已知别名（如 `issues`→`findings`、`verdicts`/`citation_verification`→`support_table`/`citation_links`、`norms`→`norm_checks`、`methodology`→`method`）会自动补出等价字段，映射写入 `contract_mapping`；未知自定义字段请在 `extra.json` 的 `set_fields` 中填写，否则 `verify` 会报 `contract field is null`。字段规范与枚举见 `references/output-contract.md`。
 
-`status` 取值：`issues_found`（发现至少一个非建议性的实质问题）、`needs_review`（没有已确认的实质问题，但有待人工复核项或存在不确定性的建议项）、`pass`（检查完成、稿件结构完整且未发现实质/待复核问题，允许仅有建议性信息项）、`partial`（草稿、输入缺失/不可解析、只提供摘录或大范围未检查导致结论不完整）。缺失数据不得用推测补齐：缺来源全文→`E01`/`E02` + `undetermined` + `uncertainties`；缺章节/摘录过短→相关规范项进 `not_checked` 而非硬报 `N01`–`N06`；PDF 抽不出文本→`not_checked` + `run_log.warnings`。
+`status` 取值：`issues_found`（发现至少一个非建议性的实质问题）、`needs_review`（没有已确认的实质问题，但有待人工复核项或存在不确定性的建议项）、`pass`（检查完成、稿件结构完整且未发现实质/待复核问题，允许仅有建议性信息项）、`partial`（草稿、输入缺失/不可解析、只提供摘录或大范围未检查导致结论不完整）。缺失数据不得用推测补齐：缺来源全文→`E01`/`E02` + `undetermined` + `uncertainties`（同一规则的多条缺来源 link 合并为一条 E01/E02 finding，列 `ref_ids`/`link_ids`）；缺章节/摘录过短→相关规范项进 `not_checked` 而非硬报 `N01`–`N06`；PDF 抽不出文本→`not_checked` + `run_log.warnings`。
 
 ## 规则覆盖一览
 
@@ -103,7 +103,9 @@ description: "论文引文与事实主张核查：对科研论文全文做可复
 - **JSON 不合法/路径不存在**：CLI 以退出码 2 结束并在 stderr 给出可读错误；修复输入或路径后重试。不要在结果里伪造 `case_id` 或内容。
 - **编码差异**：稿件文本按 UTF-8（可带 BOM）、UTF-16、GB18030 顺序尝试解码并在 `run_log.inputs.documents[].encoding` 记录；无法解码的文件进入 `warnings` 与 `not_checked`。
 - **PDF 无法解析**：尝试本机 `pdftotext` 与 Python PDF 库；仍失败时告警并标 `pdf_text_unavailable`。如环境有可用工具，可先自行提取为文本文件，放到 `/app/work/extracted/` 后用 `--with-dir /app/work/extracted` 重跑；若确实无法获取正文，结果中应保留该 `not_checked` 条目，不臆测 PDF 内容。
-- **来源仅元数据**：只判断存在性与主题，`verdict=undetermined`，finding 状态 `needs_review`，并说明缺少全文；不要根据标题猜“支持/不支持”。
+- **来源仅元数据**：只判断存在性与主题，`verdict=undetermined`，finding 状态 `needs_review`，并说明缺少全文；不要根据标题猜“支持/不支持”。同一规则的多条缺来源 link 合并为一条 `E01`/`E02` finding，列 `ref_ids`/`link_ids`。
+- **真实排版与引文风格**：Vancouver 风格 `1. Author ...` 条目编号前缀会在解析前剥离；`In 2020`、`March and June 2021` 等正文年份短语不当作作者-年份引用；若文献表为编号制而正文无法识别任何引文标记（如纯上标），跳过 `D02` 未引检查并在 `not_checked` 记 `citation_style_not_detected`、在 `uncertainties` 提示人工匹配。
+- **数值与声明去噪**：摘要与匹配结果句 p 值不同但同章其他 Results 句已报告相同 p 值时视为可追溯（不报 `T03`；`T19` 同理检查 Results 其他句的显著 p 值或显著性表述）；`Data are available from ...` 等散文式数据/代码可用性声明计为已声明（不报 `N01`/`N02`）。
 - **`rubric` 点名的检查项**：`inspect` 的 `rubric_requested_facets` 会列出题目显式要求的 facet，`run` 始终检查全部六个 facet；若某 facet 因输入限制未实际检查，`not_checked` 会列出原因（如摘录过短无法检查规范声明、PDF 取不到文本等）。
 - **范围限制**：本 Skill 不做论文润色、综述写作、数据分析建模；不对“世界知识层面的事实错误”做断言（除非稿件内部或所引来源自身矛盾，或有来源元数据如撤稿/更正）。
 

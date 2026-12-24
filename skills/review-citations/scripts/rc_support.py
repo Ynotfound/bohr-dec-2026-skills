@@ -783,17 +783,19 @@ def evaluate_support(bundle, segs, refs, citations, claims, info):
     ctx = SupportContext(bundle, refs, citations, info)
     findings = []
     links = []
+    missing_src = []
     link_counter = 0
     for claim in claims:
         claim["support"] = {"verdict": None, "verdict_label": None, "links": [], "links_detail": [], "notes": []}
         occs = claim.get("_occs") or []
         if not occs:
-            _uncited_claim_checks(claim, findings)
+            if not citations.get("style_undetected"):
+                _uncited_claim_checks(claim, findings)
             continue
         for occ in occs:
             link_counter += 1
             link_id = f"L{link_counter:03d}"
-            link = _evaluate_link(ctx, claim, occ, link_id, findings)
+            link = _evaluate_link(ctx, claim, occ, link_id, findings, missing_src)
             links.append(link)
             claim["support"]["links"].append(link["link_id"])
             claim["support"]["links_detail"].append({
@@ -809,6 +811,40 @@ def evaluate_support(bundle, segs, refs, citations, claims, info):
         claim["support"]["verdict"] = aggregate_verdict([l["verdict"] for l in links
                                                          if l["claim_id"] == claim["claim_id"]])
         claim["support"]["verdict_label"] = VERDICT_ZH.get(claim["support"]["verdict"], claim["support"]["verdict"])
+    # consolidate "no usable source text" into one finding per rule (E01 / E02)
+    for rule_id in ("E01", "E02"):
+        items = [x for x in missing_src if x["rule_id"] == rule_id]
+        if not items:
+            continue
+        ref_ids = dedupe([x["ref_id"] for x in items])
+        link_ids = ", ".join(x["link_id"] for x in items[:12]) + (" ..." if len(items) > 12 else "")
+        refs_txt = ", ".join("[" + str(rid) + "]" for rid in ref_ids[:20]) + (" ..." if len(ref_ids) > 20 else "")
+        first = items[0]
+        if rule_id == "E01":
+            title = "Source text unavailable: citation support cannot be verified"
+            meta_title = (first.get("meta_src") or {}).get("title") or ""
+            reason = (f"{len(items)} citation link(s) to {len(ref_ids)} cited reference(s) ({refs_txt}) could not be verified: "
+                      "the linked source record(s) contain no usable text (metadata only"
+                      + (f", e.g. {meta_title}" if meta_title else "")
+                      + "). Existence and topic can be noted, but support for the claim wording cannot be judged from metadata alone.")
+        else:
+            title = "No source text provided for cited references"
+            reason = (f"{len(items)} citation link(s) to {len(ref_ids)} cited reference(s) ({refs_txt}) have no source record with text in the provided input. "
+                      "Existence and topic can be noted from the reference list, but support for the claim wording cannot be judged from metadata alone.")
+        f = make_finding(
+            rule_id, "citation_support", "insufficient_evidence", "major", title,
+            first["loc"], first["quote"], reason,
+            "Retrieve the source full text (or at least the relevant abstract/section), add it as a source with the passage, and rerun; until then mark the affected claims (" + link_ids + ") as pending verification.",
+            status="needs_review", requires_review=True, confidence="high", evidence=first["evidence"],
+            claim=first["quote"], key_extra=f"{rule_id}:consolidated:{','.join(str(x) for x in ref_ids)}",
+        )
+        f["judgment"] = "undetermined"
+        f["verdict_label"] = VERDICT_ZH["undetermined"]
+        f["claim_id"] = first["claim_id"]
+        f["ref_id"] = first["ref_id"]
+        f["ref_ids"] = ref_ids
+        f["link_ids"] = [x["link_id"] for x in items]
+        findings.append(f)
     # drop internal fields from claims
     for c in claims:
         c.pop("_occs", None)
@@ -865,7 +901,7 @@ def _uncited_claim_checks(claim, findings):
         claim["support"]["notes"].append("specific_claim_without_citation")
 
 
-def _evaluate_link(ctx, claim, occ, link_id, findings):
+def _evaluate_link(ctx, claim, occ, link_id, findings, missing_src=None):
     q = claim["quote"]
     loc = claim["loc"]
     strength = claim["strength"]
@@ -1051,31 +1087,23 @@ def _evaluate_link(ctx, claim, occ, link_id, findings):
 
     src_with_text = [s for s in auth_srcs if _usable_text(s)]
 
-    # ---- E01 / E02: no usable source text ----
+    # ---- E01 / E02: no usable source text (consolidated per rule after all links) ----
     if not src_with_text:
         any_source = bool(auth_srcs)
         meta_src = (auth_srcs[0] if auth_srcs else (cited_srcs[0] if cited_srcs else None))
         ev = [_metadata_evidence(source=meta_src, ref=ref,
                                  note=("source record exists but contains no text" if any_source else "no source record linked to this reference"))]
         rule_id = "E01" if any_source else "E02"
-        title = ("Source text unavailable: citation support cannot be verified" if any_source
-                 else "No source text provided for this cited reference")
-        reason = (f"Reference [{ref.get('ref_id')}] has metadata only"
-                  f" ({meta_src.get('title') if meta_src else ref.get('title') or 'title unavailable'}"
-                  f"{'; ' + str(meta_src.get('venue')) if meta_src and meta_src.get('venue') else ''}"
-                  f"{'; DOI ' + str(meta_src.get('doi')) if meta_src and meta_src.get('doi') else ''}). "
-                  "Existence and topic can be noted, but support for the claim wording cannot be judged from metadata alone.")
-        emit(rule_id, "citation_support", "insufficient_evidence", "major", title, reason,
-             "Retrieve the source full text (or at least the relevant abstract/section), add it as a source with the passage, and rerun; until then mark the claim as pending verification.",
-             status="needs_review", requires_review=True, confidence="high", evidence=ev,
-             key_extra=f"{link_id}:{rule_id}")
+        if rule_id not in link["rule_ids"]:
+            link["rule_ids"].append(rule_id)
+        if missing_src is not None:
+            missing_src.append({"rule_id": rule_id, "claim_id": claim["claim_id"], "link_id": link_id,
+                                "ref_id": ref["ref_id"], "meta_src": meta_src, "loc": loc, "quote": q,
+                                "evidence": ev})
         link["verdict"] = "undetermined"
         link["verdict_label"] = VERDICT_ZH.get("undetermined")
         link["evidence"].extend(ev)
         link["notes"].append("metadata_only" if any_source else "no_source_record")
-        for f in findings[start_i:]:
-            f["judgment"] = "undetermined"
-            f["verdict_label"] = VERDICT_ZH["undetermined"]
         return link
 
     # ---- text-level comparison ----

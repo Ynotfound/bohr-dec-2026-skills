@@ -728,5 +728,137 @@ class ReviewCitationsTest(unittest.TestCase):
         self.assertIn('verification: OK', ve.stdout)
 
 
+    def test_23_real_world_formats_style_guard_and_e02_consolidation(self):
+        def run_case(name, text):
+            case = {'case_id': name, 'manuscript': {'filename': name + '.md', 'text': text}}
+            path = self.make_case(name, case)
+            out = self.tmp / (name + '_out')
+            r = run_cli('run', path, '--out', out, '--fresh')
+            self.assertEqual(r.returncode, 0, r.stdout[-400:] + r.stderr[-300:])
+            v = run_cli('verify', out / 'result.json', path)
+            self.assertEqual(v.returncode, 0, v.stdout[-300:])
+            return load_json(out / 'result.json')
+
+        def by_rule(res, rid):
+            return [f for f in res['findings'] if f['rule_id'] == rid]
+
+        # Vancouver "1. Author..." enumerators, prose dates and author-year resolution
+        vanc = run_case('vanc', (
+            '## Introduction\n\n'
+            'In 2020, we began this review. Between March and June 2021, trial enrollment expanded. '
+            'Previous work by Smith et al. (2020) reported a benefit [1]. '
+            'A later trial by Lee and Park (2021) found a smaller effect [2].\n\n'
+            '## References\n\n'
+            '1. A. Smith, B. Brown (2020). First Vancouver style entry. Journal of Tests 5(1): 1-9. doi:10.5555/vanc.2020.001\n'
+            '2. C. Lee, D. Park (2021). Second Vancouver style entry. Journal of Tests 6(2): 11-19. doi:10.5555/vanc.2021.002\n'
+        ))
+        refs = {x['ref_id']: x for x in vanc['references']}
+        self.assertIn('A. Smith', refs['1']['authors'])
+        self.assertEqual((refs['1']['year'], refs['2']['year']), (2020, 2021))
+        self.assertTrue(refs['1']['title'].startswith('First Vancouver'))
+        self.assertEqual(by_rule(vanc, 'D06'), [])
+        cited = {c['quote']: c['cited_ref_ids'] for c in vanc['claims']}
+        self.assertEqual(next(v for k, v in cited.items() if 'Smith et al. (2020)' in k), ['1'])
+        self.assertEqual(next(v for k, v in cited.items() if 'Lee and Park (2021)' in k), ['2'])
+        self.assertEqual(next(v for k, v in cited.items() if 'In 2020' in k), [])
+        self.assertEqual(next(v for k, v in cited.items() if 'March and June 2021' in k), [])
+        e02 = by_rule(vanc, 'E02')
+        self.assertEqual(len(e02), 1)
+        self.assertEqual(e02[0]['ref_ids'], ['1', '2'])
+
+        # numbered reference list without recognisable in-text markers: no D02 accusations
+        style = run_case('style', (
+            '## Introduction\n\n'
+            'Prior trials established that the treatment lowers blood pressure in adults with hypertension. '
+            'Earlier cohort work also reported fewer hospital admissions after treatment.\n\n'
+            '## Methods\n\nWe reviewed twelve studies of the treatment in primary care.\n\n'
+            '## Results\n\nThe treatment was associated with lower blood pressure across studies.\n\n'
+            '## Discussion\n\nThese findings are consistent with prior trials of the treatment.\n\n'
+            '## References\n\n'
+            '1. A. Smith (2020). First trial of the treatment. Journal of Tests 1(1): 1-9. doi:10.5555/st.2020.001\n'
+            '2. B. Lee (2021). Second trial of the treatment. Journal of Tests 2(1): 1-9. doi:10.5555/st.2021.002\n'
+        ))
+        self.assertEqual(by_rule(style, 'D02'), [])
+        self.assertTrue(any(n.get('reason') == 'citation_style_not_detected' and n.get('facet') == 'citation_support'
+                            for n in style['not_checked']))
+        self.assertTrue(any('In-text citation markers could not be detected' in u for u in style['uncertainties']))
+
+        # no source texts for three cited references: one consolidated E02, links undetermined
+        e02res = run_case('e02multi', (
+            '## Introduction\n\n'
+            'First claim cites one source [1]. Second claim cites another source [2]. Third claim cites a third source [3].\n\n'
+            '## References\n\n'
+            '[1] A. Smith (2020). First source record. Journal of Tests 1(1): 1-9. doi:10.5555/e.2020.001\n'
+            '[2] B. Lee (2021). Second source record. Journal of Tests 2(1): 1-9. doi:10.5555/e.2021.002\n'
+            '[3] C. Kim (2022). Third source record. Journal of Tests 3(1): 1-9. doi:10.5555/e.2022.003\n'
+        ))
+        e02 = by_rule(e02res, 'E02')
+        self.assertEqual(len(e02), 1)
+        self.assertEqual(e02[0]['ref_ids'], ['1', '2', '3'])
+        self.assertEqual(e02[0]['link_ids'], ['L001', 'L002', 'L003'])
+        self.assertEqual(e02[0]['status'], 'needs_review')
+        self.assertTrue(e02[0]['requires_review'])
+        self.assertEqual({l['verdict'] for l in e02res['citation_links']}, {'undetermined'})
+
+    def test_24_numeric_traceability_and_prose_declarations(self):
+        def run_case(name, text):
+            case = {'case_id': name, 'manuscript': {'filename': name + '.md', 'text': text}}
+            path = self.make_case(name, case)
+            out = self.tmp / (name + '_out')
+            r = run_cli('run', path, '--out', out, '--fresh')
+            self.assertEqual(r.returncode, 0, r.stdout[-400:] + r.stderr[-300:])
+            v = run_cli('verify', out / 'result.json', path)
+            self.assertEqual(v.returncode, 0, v.stdout[-300:])
+            return load_json(out / 'result.json')
+
+        def build(extra_p, data_stmt):
+            return (
+                '## Abstract\n\n'
+                'We conducted a randomized controlled trial of a nurse-led intervention in 240 adults with hypertension. '
+                'At 12 months, systolic blood pressure was lower in the intervention group than in the control group (p < 0.001). '
+                'These findings support scaled implementation in primary care.\n\n'
+                '## Introduction\n\n'
+                'Hypertension remains a leading modifiable risk factor for cardiovascular disease in rural populations. '
+                'Previous trials of nurse-led care have shown mixed effects on blood pressure control. '
+                'We therefore evaluated a structured nurse-led programme in a rural primary care network with a pragmatic randomized design.\n\n'
+                '## Methods\n\n'
+                'We randomly assigned 240 adults with hypertension to a nurse-led intervention or usual care. '
+                'The primary outcome was change in systolic blood pressure at 12 months. '
+                'Sample size was calculated assuming a 5 mmHg difference and 10% loss to follow-up.\n\n'
+                '## Results\n\n'
+                'At 12 months, the mean systolic blood pressure was 128.4 mmHg in the intervention group and 134.2 mmHg in the control group (p = 0.012). '
+                + ('In the prespecified mixed model, the between-group difference at 12 months remained significant (p < 0.001). ' if extra_p else '')
+                + 'Adverse events occurred in 4% of participants and did not differ between groups.\n\n'
+                '## Discussion\n\n'
+                'In this randomized trial, nurse-led care lowered systolic blood pressure at 12 months. '
+                + (data_stmt + ' ' if data_stmt else '')
+                + 'The benefits were consistent across prespecified subgroups and the intervention was feasible in rural primary care.\n\n'
+                '## Conclusion\n\n'
+                'The nurse-led intervention improved blood pressure control and should be evaluated in larger implementation studies.\n'
+            )
+
+        def ids(res, rid):
+            return [f for f in res['findings'] if f['rule_id'] == rid]
+
+        prose = 'Data are available from the corresponding author on reasonable request.'
+        traced_text = build(True, prose)
+        self.assertGreaterEqual(len(traced_text), 1200)
+        traced = run_case('traced', traced_text)
+        self.assertEqual(ids(traced, 'T03'), [])
+        self.assertEqual(ids(traced, 'T19'), [])
+        self.assertEqual(ids(traced, 'N01'), [])
+
+        notrace = run_case('notrace', build(False, prose))
+        t03 = ids(notrace, 'T03')
+        self.assertEqual(len(t03), 1)
+        self.assertIn('p-value differs between sections', t03[0]['title'])
+        self.assertEqual(ids(notrace, 'N01'), [])
+
+        missing = run_case('missingdecl', build(True, ''))
+        n01 = ids(missing, 'N01')
+        self.assertEqual(len(n01), 1)
+        self.assertEqual(ids(missing, 'T03'), [])
+
+
 if __name__ == '__main__':
     unittest.main()

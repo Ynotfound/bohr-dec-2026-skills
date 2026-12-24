@@ -689,7 +689,13 @@ def run_checks(bundle, segs, info):
                 elif pa and pb:
                     vals_a = {(q["comparator"], _canon_float(q["value"])) for q in pa}
                     vals_b = {(q["comparator"], _canon_float(q["value"])) for q in pb}
-                    if not (vals_a & vals_b):
+                    reported_elsewhere = any(
+                        P["s"]["doc"] == sa["doc"] and P["section_kind"] == sb["section_kind"]
+                        and P["s"]["sid"] != sb["sid"]
+                        and any((q["comparator"], _canon_float(q["value"])) in vals_a for q in P["pvals"])
+                        for P in B_profiles
+                    )
+                    if not (vals_a & vals_b) and not reported_elsewhere:
                         add_check("T03", False, f"p-values differ across sections: {detail_base}", sid=sa["sid"], pair=pair_key)
                         findings.append(make_finding(
                             "T03", "statistical_report", "insufficient_evidence", "minor",
@@ -701,15 +707,23 @@ def run_checks(bundle, segs, info):
                             evidence=[_ev_from_loc(sb["loc"], sb["quote"], note=f"matched {sb['section']} sentence")],
                             key_extra=f"{sa['sid']}:{sb['sid']}:T03",
                         ))
+                    elif reported_elsewhere:
+                        add_check("T03", True, f"p-values reported elsewhere in {sb['section']}: {detail_base}", sid=sa["sid"], pair=pair_key)
                     else:
                         add_check("T03", True, f"p-values consistent {detail_base}", sid=sa["sid"], pair=pair_key)
                 else:
                     add_check("T03", True, f"no numeric p comparison needed {detail_base}", sid=sa["sid"], pair=pair_key)
             else:
                 # T19: abstract claims significance, matched results give neither p nor statement
+                traceable = any(
+                    P["s"]["doc"] == sa["doc"] and P["section_kind"] == "results"
+                    and (P["st"]["positive"] or P["st"]["statements"]
+                         or any(p_side(q["value"], q["comparator"], alpha) == "sig" for q in P["pvals"]))
+                    for P in B_profiles
+                )
                 if A["section_kind"] == "abstract" and effective_a == "sig" and B["section_kind"] == "results" \
                         and not pb and not st_b["statements"] and (pa or st_a["positive"]) \
-                        and sa["sid"] not in mismatch_sids:
+                        and sa["sid"] not in mismatch_sids and not traceable:
                     add_check("T19", False, f"abstract significance not traceable in matched results: {detail_base}", sid=sa["sid"], pair=pair_key)
                     findings.append(make_finding(
                         "T19", "statistical_report", "insufficient_evidence", "minor",

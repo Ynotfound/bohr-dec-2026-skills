@@ -221,8 +221,8 @@ def parse_reference_entry(raw: str, number=None, origin=None, loc=None, origin_d
     """Parse a raw reference entry into structured fields with low-confidence flags."""
     raw = raw or ""
     text = re.sub(r"\s+", " ", normalize_newlines(raw)).strip()
-    # leading "[n]" markers belong to numbering, not to authors or title
-    text = re.sub(r"^\[\d{1,3}\]\s*", "", text)
+    # leading enumerators ("[n]", "(n)", "n.", "n)") belong to numbering, not to authors/title
+    text = re.sub(r"^\s*(?:[\[(]\d{1,3}[\])]\s*|\d{1,3}[.)][ 	]+)", "", text)
     structured = structured or {}
     low = text.lower()
     quality = []
@@ -520,6 +520,51 @@ _CJK_NON_AUTHORS = {"研究等", "患者等", "作者等", "数据等", "结果�
 _TRAILING_YEARS_RE = re.compile(r"^(.*?)[,\s]+((?:(?:19|20)\d{2}[a-f]?\s*,\s*)*(?:19|20)\d{2}[a-f]?)$")
 
 
+_NON_AUTHOR_WORDS = {
+    "in", "on", "at", "since", "from", "between", "during", "by", "until", "till", "after", "before", "prior",
+    "early", "late", "mid", "around", "about", "approximately", "circa", "over", "under", "nearly", "almost",
+    "more", "less", "than", "overall", "worldwide", "world", "global", "national", "international", "local",
+    "regional", "recent", "recently", "previously", "currently", "today", "now", "then", "when", "while",
+    "whereas", "although", "though", "however", "moreover", "furthermore", "therefore", "thus", "hence",
+    "finally", "first", "second", "third", "last", "next", "the", "this", "these", "those", "that", "there",
+    "here", "it", "its", "we", "our", "us", "they", "their", "as", "of", "for", "to", "with", "within",
+    "without", "and", "or", "but", "not", "all", "some", "many", "most", "few", "several", "both", "each",
+    "every", "other", "another", "such", "same", "only", "also", "just", "even", "still", "yet", "never",
+    "always", "often", "sometimes", "usually", "generally", "typically", "commonly", "table", "figure",
+    "fig", "section", "appendix", "supplement", "chapter", "study", "trial", "group", "cohort", "report",
+    "survey", "review", "analysis", "guideline", "guidelines", "consensus", "statement", "protocol",
+    "registration", "version", "model", "phase", "stage", "wave", "round", "quarter", "spring", "summer",
+    "autumn", "fall", "winter", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+    "january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+    "november", "december", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
+}
+_MONTH_WORDS = {"january", "february", "march", "april", "may", "june", "july", "august", "september",
+                "october", "november", "december", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep",
+                "sept", "oct", "nov", "dec"}
+_STARTER_NON_AUTHORS = {"in", "on", "at", "since", "from", "between", "during", "by", "until", "till",
+                        "after", "before", "the", "this", "these", "those", "there", "when", "while",
+                        "although", "though", "however", "moreover", "furthermore", "finally", "first",
+                        "second", "third", "last", "next", "all", "some", "many", "most", "few", "several",
+                        "both", "each", "every", "overall", "recently", "previously", "currently", "today"}
+
+
+def _marker_author_ok(authors_raw: str) -> bool:
+    """Reject prose date phrases ('In 2020', 'March and June 2021') as author-year markers."""
+    a = fold_diacritics(authors_raw or "").strip()
+    if not a:
+        return False
+    toks = [w for w in re.split(r"[\s.,;]+", a.lower()) if w and w not in ("et", "al")]
+    if not toks:
+        return False
+    if len(toks) == 1:
+        return toks[0] not in _NON_AUTHOR_WORDS
+    if any(t in _MONTH_WORDS for t in toks):
+        return False
+    if toks[0] in _STARTER_NON_AUTHORS:
+        return False
+    return True
+
+
 def _trailing_years(authors_raw: str):
     m = _TRAILING_YEARS_RE.match((authors_raw or "").strip())
     if not m:
@@ -628,7 +673,7 @@ def parse_citation_markers(text: str):
         if overlaps(s, e):
             continue
         authors_raw = m.group(1).strip()
-        if authors_raw.lower() in ("table", "figure", "fig", "section", "eq", "model", "phase", "stage", "week", "day", "month", "year", "study", "trial", "version"):
+        if not _marker_author_ok(authors_raw) or authors_raw.lower() in ("eq", "week", "day", "month", "year"):
             continue
         year = m.group(2)
         suffix = m.group(3) or ""
@@ -667,8 +712,7 @@ def parse_citation_markers(text: str):
         if overlaps(s, e):
             continue
         authors_raw = m.group(1).strip()
-        if authors_raw.lower().split()[0] in ("table", "figure", "fig", "section", "eq", "model", "phase", "stage",
-                                              "week", "day", "month", "year", "study", "trial", "version"):
+        if not _marker_author_ok(authors_raw) or authors_raw.lower().split()[0] in ("eq", "week", "day", "month", "year"):
             continue
         markers.append({
             "start": s, "end": e, "raw": m.group(0), "style": "author_year_bare",
@@ -1069,9 +1113,14 @@ def analyze_citations(bundle, segs, refs, claims_by_sentence=None):
             sent["citation_markers"] = []
             for mk in markers:
                 for item in mk["items"]:
-                    counter += 1
                     res = resolve_item(item, by_num, by_ay, by_sur)
                     ref = res["ref"]
+                    if mk["style"] == "author_year_bare" and not res["resolved"]:
+                        raw_l = str(mk.get("raw") or "").lower()
+                        if " et al" not in raw_l and " and " not in raw_l and "&" not in raw_l:
+                            # bare "Word 2020" whose word is not in the reference list: likely a prose date
+                            continue
+                    counter += 1
                     occ = {
                         "id": f"O{counter:03d}",
                         "doc": sent["doc"],
@@ -1124,8 +1173,11 @@ def analyze_citations(bundle, segs, refs, claims_by_sentence=None):
             num_map[r["number"]].append(r)
     dup_numbers = [g for g in num_map.values() if len(g) > 1]
     uncited = [r for r in refs if not r.get("cited")]
+    numbered_refs = [r for r in refs if r.get("number") is not None]
+    style_undetected = bool(numbered_refs) and len(numbered_refs) >= 2 and not occurrences
     return {
         "occurrences": occurrences,
+        "style_undetected": style_undetected,
         "missing": missing,
         "year_mismatches": year_mismatches,
         "ambiguous": ambiguous,

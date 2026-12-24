@@ -29,8 +29,8 @@ from rc_support import _metadata_evidence
 VERSION = "1.0.0"
 
 DECLARATIONS = [
-    ("N01", "data_availability", "minor", r"\bdata\s+availability\b|\bdata\s+sharing\b|\bavailability\s+of\s+data\b|\u6570\u636e\u53ef\u7528\u6027"),
-    ("N02", "code_availability", "info", r"\bcode\s+availability\b|\bsoftware\s+availability\b|\u4ee3\u7801\u53ef\u7528\u6027"),
+    ("N01", "data_availability", "minor", r"\bdata\s+availability\b|\bdata\s+sharing\b|\bavailability\s+of\s+data\b|\bdata\s+(?:are|is|will\s+be)\s+(?:available|deposited|archived|shared)\b|\bdata\s+(?:available|deposited|archived|shared)\s+(?:from|at|in|upon|on)\b|\bdata\s+(?:may|can)\s+be\s+(?:obtained|requested)\b|\u6570\u636e\u53ef\u7528\u6027"),
+    ("N02", "code_availability", "info", r"\bcode\s+availability\b|\bsoftware\s+availability\b|\bcode\s+(?:is|are|will\s+be)\s+(?:available|deposited|archived|shared)\b|\bcode\s+(?:available|deposited|archived|shared)\s+(?:from|at|in|upon|on)\b|\bsoftware\s+(?:is|are|will\s+be)\s+(?:available|deposited|publicly\s+available)\b|\bcode\s+(?:may|can)\s+be\s+(?:obtained|requested)\b|\u4ee3\u7801\u53ef\u7528\u6027"),
     ("N03", "conflict", "minor", r"conflict[s]?\s+of\s+interest|\bcompeting\s+interests?\b|declaration\s+of\s+interests?|\u5229\u76ca\u51b2\u7a81"),
     ("N04", "funding", "minor", r"\bfunding\b|\bfinancial\s+support\b|\bfunded\s+by\b|\u8d44\u52a9"),
     ("N05", "author_contributions", "minor", r"author[s']?\s+contributions?|\u4f5c\u8005\u8d21\u732e"),
@@ -517,7 +517,15 @@ def run_rules(bundle, segs, refs, citations, claims, links, info, support=None):
         f["ref_ids"] = [r.get("ref_id") for r in group]
         findings.append(f)
 
-    for ref in citations.get("uncited", []):
+    if citations.get("style_undetected"):
+        # numbered reference list but no in-text markers recognised (e.g. superscript or another
+        # non-bracketed numeric style): do not accuse every reference of being uncited
+        not_checked.append({
+            "facet": "citation_support", "item": "in-text citation markers",
+            "reason": "citation_style_not_detected",
+            "detail": "no bracketed numeric or author-year markers were recognised in the manuscript while a numbered reference list is present (likely superscript or another numeric style); uncited-reference checks were skipped and citations must be matched manually",
+        })
+    for ref in ([] if citations.get("style_undetected") else citations.get("uncited", [])):
         loc, q = ref_evidence(ref)
         f = make_finding(
             "D02", "academic_norm", "normative_issue", "minor",
@@ -670,7 +678,7 @@ def run_rules(bundle, segs, refs, citations, claims, links, info, support=None):
     if not bundle.get("sources"):
         not_checked.append({
             "facet": "citation_support", "item": "source_text_verification", "reason": "no_source_texts_provided",
-            "detail": "No source texts were supplied, so citation support can only be judged for reference metadata; per-citation E02 findings are reported instead.",
+            "detail": "No source texts were supplied, so citation support can only be judged for reference metadata; one consolidated E02 finding lists the affected references and every citation link is marked undetermined.",
         })
 
     # findings already attached to claims (support + numeric)

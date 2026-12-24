@@ -29,17 +29,17 @@
 | `C01` | citation_support / fact_error / major | 正文数字引用标记 `[n]`（支持 `[1]`、`[1,2]`、`[1-3]`、`^1`、`1)` 等）在参考文献编号中找不到对应条目 | 补充缺失文献条目或修正正文编号 |
 | `D04` | factual / fact_error / minor | 作者-年份引用解析到同姓氏文献时，引用年份与参考文献年份不一致（选择同姓氏中最接近年份并记录 L001 类 link） | 核对并统一正文年份与文献年份 |
 | `D01` | academic_norm / normative_issue / minor | 两条及以上参考文献指向同一作品：DOI 相同、arXiv 相同、PMID 相同、`work_id` 相同或标题归一后相同（合并组写入 finding 的 notes）；同一作品的预印本/正式版本对（已归入版本组）不计入 D01，由 R04 处理 | 合并重复条目并统一编号 |
-| `D02` | academic_norm / normative_issue / minor | 参考文献条目从未被正文引用 | 删除未用条目或补充引用 |
+| `D02` | academic_norm / normative_issue / minor | 参考文献条目从未被正文引用（若正文完全无法识别引文标记而文献表为编号制，跳过 D02，改在 `not_checked` 记 `citation_style_not_detected` 并在 `uncertainties` 说明） | 删除未用条目或补充引用 |
 | `D03` | academic_norm / normative_issue / minor | 参考文献条目关键字段缺失（作者、标题、年份、出处均无法识别或明显残缺） | 补全文献元数据 |
 | `D05` | academic_norm / normative_issue / minor | 参考文献列表中出现重复编号 | 重新编号，保持唯一 |
-| `D06` | citation_support / insufficient_evidence / major | 作者-年份引用无法解析到任何参考文献条目 | 增加对应文献条目或修正作者/年份 |
+| `D06` | citation_support / insufficient_evidence / major | 作者-年份引用无法解析到任何参考文献条目（解析前过滤 “In 2020”“March and June 2021” 等纯年份/日期短语，不作为引用） | 增加对应文献条目或修正作者/年份 |
 | `D07` | factual / fact_error / minor | 参考文献与其匹配来源记录的元数据不一致：年份、DOI（规范化后）、卷（volume）、期（issue）或页码（pages，规范化连字符后）任一不同；每处比较写入 `reference_checks`（`status: mismatch`），finding 附来源元数据证据 | 以出版社/来源记录为准核对并更正参考文献或改链正确版本 |
 | `D08` | factual / fact_error / major | 强标识符指向不同作品：来源按 DOI/arXiv/PMID 命中但标题词集合 Jaccard < 0.25；或来源按 `ref_hint` 关联而 DOI/arXiv/PMID 与参考文献冲突 | 核对标识符指向的文献与来源记录，更正标识符或重新关联来源 |
 | `D09` | academic_norm / normative_issue / minor | 参考文献标识符为占位符或明显非法（如 `10.xxxx/...`、`TBD`/`pending` 值、坏 DOI/URL 格式） | 换成可解析的真实标识符，无法确认时删除或人工核对 |
 | `D10` | citation_support / insufficient_evidence / minor | 作者-年份标记同时匹配多条不同作品（例如同姓氏同年份且未用 2019a/2019b 后缀区分）；脚本按确定性顺序选一条，但标出候选条目 `ref_ids` 供人工确认 | 改用数字编号，或在正文与文献表统一补年份后缀并核对真正支持句子的条目 |
 | `D11` | academic_norm / normative_issue / minor | 两条及以上参考文献标题高度相似（规范化词集合 Jaccard ≥ 0.75）但非精确重复，且不属于同一作品的预印本/正式版本对（版本对由 R04 处理） | 确认是否重复条目；同一作品则合并并更新正文编号，不同作品则修正标题/标识符/作者以免混淆 |
 
-编号解析优先级：`number`（数字标记精确匹配）→ `author_year` → `author_year_mismatch`（同姓氏年份不一致，并入 `D04`）→ `numeric_not_found`（`C01`）→ `unresolved`（`D06`）。每条正文引用产生一个 `Oxxx` occurrence，一个 occurrence 对一条参考文献产生一个 `Lxxx` link。引用标记识别支持中英文括号、`et al.`、`等`、连接词 `and`/`&`、年份后缀 `a/b` 等常见写法，并支持叙述式 `Smith et al. 2024`、中文 `王伟等（2021）` 与括号内多引用 `(A & B, 2019; C, 2020)`；解析前对拉丁字母做重音折叠（如 Müller→Muller、Öberg→Oberg）。参考文献条目解析卷（volume）、期（issue）、页码（pages）、年份后缀（year_suffix）与标识符问题（identifier_issues），也支持 `case.json` 中的结构化参考文献记录（authors/year/title/venue/volume/issue/pages/doi 等）。
+编号解析优先级：`number`（数字标记精确匹配）→ `author_year` → `author_year_mismatch`（同姓氏年份不一致，并入 `D04`）→ `numeric_not_found`（`C01`）→ `unresolved`（`D06`）。每条正文引用产生一个 `Oxxx` occurrence，一个 occurrence 对一条参考文献产生一个 `Lxxx` link。引用标记识别支持中英文括号、`et al.`、`等`、连接词 `and`/`&`、年份后缀 `a/b` 等常见写法，并支持叙述式 `Smith et al. 2024`、中文 `王伟等（2021）` 与括号内多引用 `(A & B, 2019; C, 2020)`；解析前对拉丁字母做重音折叠（如 Müller→Muller、Öberg→Oberg）。参考文献条目解析卷（volume）、期（issue）、页码（pages）、年份后缀（year_suffix）与标识符问题（identifier_issues），也支持 `case.json` 中的结构化参考文献记录（authors/year/title/venue/volume/issue/pages/doi 等）。Vancouver 风格条目开头的编号前缀（`1. `、`1) `、`[1] `）在解析前会被剥离；正文为纯上标等无法识别标记而文献表为编号制时，会在 `not_checked` 说明并跳过未引检查。
 
 参考文献元数据核对：对每条能匹配到来源记录的参考文献，逐字段比较双方都提供的标题、年份、DOI（规范化后）、卷、期、页码，结果全部写入 `reference_checks`（`match`/`mismatch`/`uncertain`/`not_comparable`）；不一致触发 `D07`，强标识符指向不同作品触发 `D08`。此外识别占位符/非法标识符（`D09`）、作者-年份引用歧义（`D10`）与近重复标题条目（`D11`）。所有比较只使用输入材料中给出的值，不联网查询。
 
@@ -51,7 +51,7 @@
 |---|---|---|
 | `T01` | statistical_report / fact_error / major | 同一稿件的样本量总数在不同章节不一致（摘要 vs 方法、结果 vs 方法、或不同章节的 `N =`/`n = x 例` 总数）；同一节内分组合计不单独算 T01 |
 | `T02` | statistical_report / fact_error / major | 显著性措辞与同句/邻近 p 值矛盾：例如称“显著”但 `p ≥ alpha`，或写“无显著差异/差异无统计学意义/not significantly different”但 `p < alpha` |
-| `T03` | statistical_report / insufficient_evidence / minor | 同一主题的 p 值在摘要/结果/结论之间数值不一致（两侧均有数字且不相等） |
+| `T03` | statistical_report / insufficient_evidence / minor | 同一主题的 p 值在摘要/结果/结论之间数值不一致（两侧均有数字且不相等）；若同一章节其他句子已报告相同 p 值则视为可追溯，不报 T03 |
 | `T04` | statistical_report / fact_error / major | 置信区间与显著性措辞矛盾：CI 跨过无效值（1 或 0）却称显著，或 CI 完全不含无效值却称无显著差异 |
 | `T05` | statistical_report / fact_error / major | 效应估计值落在其自身 95% CI 之外（同句或独立成句的效应+CI 配对） |
 | `T06` | statistical_report / fact_error / minor | 不可能的 p 值：`p <= 0` 或格式不合法（如 `p = -0.01`） |
@@ -67,7 +67,7 @@
 | `T16` | statistical_report / fact_error / major | 比值类效应（OR/HR/RR/IRR）取值不合法（≤ 0），或报告格式明显不合法 |
 | `T17` | statistical_report / fact_error / major | 亚组计数超过总数或与总数/亚组合计矛盾 |
 | `T18` | statistical_report / fact_error / major | 摘要/结论与正文对同一主题的显著性结论相反（摘要称显著结果，正文对应处为阴性结果，或反之） |
-| `T19` | statistical_report / insufficient_evidence / minor | 摘要声称显著的结果在匹配的结果句里既没有 p 值也没有置信区间/显著性表述支撑 |
+| `T19` | statistical_report / insufficient_evidence / minor | 摘要声称显著的结果在匹配的结果句里既没有 p 值也没有置信区间/显著性表述支撑（若同一稿件 Results 其他句已给出显著 p 值或显著性表述则视为可追溯，不报 T19） |
 | `T20` | statistical_report / fact_error / major | 同一类效应估计值（OR/HR/RR/均值差等）在摘要与正文对应句之间数值不一致 |
 | `A02` | argument_chain / insufficient_evidence / major | 结论声称的数值/效应在结果、讨论与表格中均找不到依据 |
 
@@ -87,8 +87,8 @@
 | `R02` | factual / insufficient_evidence / major | 引用来源存在更正/勘误（`corrected: true` 或 `erratum/corrigendum/correction` 元数据）；提示核对更正内容 |
 | `R03` | factual / insufficient_evidence / major（非实质性主张为 minor） | 仅依赖预印本且未提供同行评议版本（引用条目和/或来源标为 preprint/bioRxiv/medRxiv/arXiv/Research Square/SSRN 等，且无正式发表版）；提示标注预印本身份。状态为 `issue`；非实质性主张另标 `requires_review` |
 | `R04` | factual / fact_error（版本数值有实质差异）或 insufficient_evidence / major | 主张引用了属于同一作品分组（共享强标识符或标题高度相似）的预印本，而输入提供了该作品的正式发表版；比较两版本数字，不一致时 `fact_error`，并给出正式版证据与引用建议 |
-| `E01` | citation_support / insufficient_evidence / major | 引用对应来源记录存在，但没有可用全文文本（仅元数据/标题/摘要过短）→ link `undetermined`，状态 `needs_review`，备注 `metadata_only` |
-| `E02` | citation_support / insufficient_evidence / major | 引用没有任何对应来源记录 → link `undetermined`，状态 `needs_review`，备注 `no_source_record` |
+| `E01` | citation_support / insufficient_evidence / major | 引用对应来源记录存在，但没有可用全文文本（仅元数据/标题/摘要过短）→ link `undetermined`，备注 `metadata_only`；全部同类 link 按规则合并为一条 `E01` finding（状态 `needs_review`，列 `ref_ids`/`link_ids`） |
+| `E02` | citation_support / insufficient_evidence / major | 引用没有任何对应来源记录 → link `undetermined`，备注 `no_source_record`；全部同类 link 按规则合并为一条 `E02` finding（状态 `needs_review`，列 `ref_ids`/`link_ids`） |
 | `E03` | citation_support / insufficient_evidence / minor | 来源只提供摘要文本（`text_kind == "abstract"`，即来源只有 `abstract` 字段或没有可用全文文本而仅摘要可用）；仍根据摘要给出判断，但 link 注明 `abstract_only`，状态为 `needs_review`，提醒不能用摘要代表全文 |
 | `S01` | citation_support / insufficient_evidence / major | 主张与引用来源的最佳句没有足够主题重叠（共享词 ≤ 1 且覆盖率 < 0.25，且主张至少 2 个内容词）→ `unsupported` |
 | `S02` | citation_support / insufficient_evidence / minor | 来源只覆盖主张的一部分内容（没有触发任何其他支持类规则且覆盖率低于 0.65）→ `partially_supported` |
@@ -121,7 +121,7 @@ Verdict 聚合（每个 claim 一个 `support.verdict`，每个 link 一个 `ver
 
 ## 6. 学术规范（`_collect_norms`）
 
-完整稿件（至少 3 个规范章节，或同时存在 Methods 与 Results 且正文 ≥ 1200 字符）才检查以下声明；摘录/短文本不会硬报缺失，而是将 6 项写入 `norm_checks` 为 `not_checked` 并在 `not_checked` 中说明。声明检测为大小写不敏感的正则匹配，覆盖英文与中文常见标题/句式。
+完整稿件（至少 3 个规范章节，或同时存在 Methods 与 Results 且正文 ≥ 1200 字符）才检查以下声明；摘录/短文本不会硬报缺失，而是将 6 项写入 `norm_checks` 为 `not_checked` 并在 `not_checked` 中说明。声明检测为大小写不敏感的正则匹配，覆盖英文与中文常见标题/句式；散文化声明也算已声明，例如 `Data are available from ...`、`Data can be obtained ...` 与 `Code is available at ...`。
 
 | ID | item | 默认严重度 | 缺失时 |
 |---|---|---|---|
@@ -147,5 +147,5 @@ Verdict 聚合（每个 claim 一个 `support.verdict`，每个 link 一个 `ver
 - 不联网查询 DOI/撤稿/版本数据库；`R01`–`R04`、`E01`–`E03` 依赖输入中显式提供的元数据字段（`retracted`、`corrected`、`preprint`、`doi`、`arxiv`、`abstract`、`text` 等）。输入没标撤稿或没给正式版本时，脚本不会猜测。
 - `D07`/`D08` 仅把参考文献条目与输入 `sources` 中提供的元数据（年份、DOI、卷、期、页码、标题）逐字段比较，不向出版社或 DOI 注册库核验；某一方缺少某字段时不做该字段比较（不写入 mismatch）。发现不一致时 finding 标 `needs_review` 并在 `uncertainties` 说明列出的是输入记录值、正确值需查出版社记录；`D09` 只按模式识别占位符/明显非法标识符，不能证明一个格式合法的标识符真实存在。
 - 不解析图表坐标/图片中的数字，只解析 Markdown/文本管道表格与正文；扫描版 PDF 无 OCR。
-- 引用与来源匹配采用编号/作者-年份/标题/强标识符启发式（含重音折叠、叙述式/中文作者-年份、年份后缀）；非标准引文格式或严重歧义的作者-年份对应可能无法完全还原，作者-年份歧义会以 `D10` 与候选 `ref_ids` 暴露，供人工复核。
+- 引用与来源匹配采用编号/作者-年份/标题/强标识符启发式（含重音折叠、叙述式/中文作者-年份、年份后缀）；非标准引文格式或严重歧义的作者-年份对应可能无法完全还原，作者-年份歧义会以 `D10` 与候选 `ref_ids` 暴露，供人工复核；正文纯上标等无法识别的数字引用风格会跳过 `D02` 未引检查并在 `not_checked` 记 `citation_style_not_detected`。
 - 规则无法覆盖所有统计报告风格（贝叶斯区间、非标准效应名、表格跨行列合并等），这些情况会在 `not_checked` 或 `uncertainties` 中说明，而不是伪造结论。

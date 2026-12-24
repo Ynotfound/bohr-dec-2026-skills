@@ -11,7 +11,7 @@
 
 ## 2. 类型与有效角色（infer_column）
 
-- 全部非缺失值可解析为数字（支持千分位 `1,234.5`、尾部单位 `1.7 mg/L`、科学计数；单位可带数字如 `kg/m3`、`mg/m^3`、`cm2`，而 `2024-01-05`、`12:30`、`5/6`、`10^3` 仍判为文本）→ `numeric`；仅 {0,1} 两值 → numeric 且 `binary=true`。
+- 全部非缺失值可解析为数字（支持千分位 `1,234.5`、尾部单位 `1.7 mg/L`、科学计数；单位可带数字如 `kg/m3`、`mg/m^3`、`cm2`，而 `2024-01-05`、`12:30`、`5/6`、`10^3` 仍判为文本）→ `numeric`；仅 {0,1} 两值 → numeric 且 `binary=true`。数值列在写入清洗表前统一经 `_stable_float` 稳定舍入（None 透传；0 → 0.0；|x|<1e-4 用 6 位有效数字；其余 `round(x, 6)`），使内存分析与 `cleaned_data` 的 JSON 数值完全一致，避免并列秩/重复显示值在 `--crosscheck` 复算时漂移。
 - 整数、2–10 个取值且列名含 group/class/species/treatment/组/类别/品种/处理 等提示且不含连续量提示 → `categorical`；该列数值在清洗表中统一转为标签字符串（整数存 `"1"`、`"2"`、`"3"`，不出现 `"1.0"`）。
 - 非数值列：≤1 个取值 → `constant`；列名末尾词元为 id 类（`looks_like_identifier_name`：如 `sample_id`、`subject_id`、`SampleID`、`编号`、`sid`）或高基数（>90% 且 n≥10）→ `identifier`；≤12 类（或 ≤30 类且 ≤n/3）→ `categorical`；否则 `text`；全为空 → `empty`。
 - `analyze.py` 的 `effective_role()` 对数值列同样按词元判断标识列（整名 id/index/rowid/no/num/编号/序号/sid 等，或末尾词元为 id/idx/index/no/num/number，或粘连形式如 sampleid/patientid），判为 identifier 后不参与统计；`malic_acid`、`residual_sugar`、`chlorides`、`validity` 等含 id 字母但非标识列名的变量保持 numeric。constant 列只记入 `cleaning.constant_columns`。
@@ -39,12 +39,13 @@
 
 ## 6. 哨兵值与常量列
 
-- 数值恰为 999、9999、99999、−999、−9999、−99999 时登记在 `cleaning.sentinels`，不擅自当缺失；若 -1 只是少量出现且其余值大多为正，也标记为“疑似 -1 缺失哨兵”；同时在 manual_review 与 `anomalies.uninterpretable` 提示人工确认是否为占位码。
+- 候选哨兵码 999、9999、99999、−999、−9999、−99999：先统计命中行，再检查是否落在其余取值（优先非哨兵值）的 1.5×IQR 围栏之外（`_sentinel_is_extreme`；其余值 n<4 时视为可疑；IQR=0 时要求超出其余值范围）；只有“精确哨兵码 + 极端值”同时满足才登记在 `cleaning.tables[*].sentinels`，条目含 `value/rows/count/rule="exact_sentinel_code_and_extreme_vs_rest"`，避免把真实测量范围内的 999（例如 proline 500–1600 中的 999）误报；表格台账同时写 `sentinel_policy` 说明该门控。不擅自当缺失，命中时在 manual_review 与 `anomalies.uninterpretable` 提示人工确认是否为占位码。
+- 若 -1 只是少量出现且其余值大多为正，仍单独标记为“疑似 -1 缺失哨兵”（规则见各列 note），与上述极端门控相互独立。
 - 去重后只有一个不同值的列记入 `cleaning.constant_columns`，不进入推断分析。
 
 ## 7. 单位
 
-- 表头单位：`name (mg/L)`、`name [mg/L]`、`name（mg/L）` 拆出 `base_name` 与 `header_unit`。
+- 表头单位：`name (mg/L)`、`name [mg/L]`、`name（mg/L）` 拆出 `base_name` 与 `header_unit`。特殊写法经 `_normalize_unit_label` 归一：`Cement (component 1)(kg in a m^3 mixture)` → base_name `Cement (component 1)`、unit `kg/m^3`；`Concrete compressive strength(MPa, megapascals)` → base `Concrete compressive strength`、unit `MPa`；普通单位如 `mg/L`、`day` 原样保留。
 - 数值尾部单位：`1.7 mg/L` 解析为数值 1.7、单位 mg/L；`μ` 归一为 `µ`。
 - 可换算维度：质量（ng/ug/µg/mcg/mg/g/kg）、体积（ul/µl/ml/dl/l）、质量/体积、质量/质量、体积/体积。
 - 一列出现多个同维度单位时，统一到“表头单位（若同维度）否则出现最多的单位”；`unit_ledger = {display_unit, dimension, units_seen, conversions, n_values_converted, status}`，清洗表存换算后的数值，`status="converted"`。

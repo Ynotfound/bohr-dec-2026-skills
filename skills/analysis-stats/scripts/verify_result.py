@@ -166,6 +166,11 @@ def _check_group(ck, a):
                 excl = gci[0] > 0 or gci[1] < 0
                 ck.check(excl == (p < a["alpha"]), "%s effect CI excludes 0 iff p<alpha" % aid,
                          "CI=%s p=%r" % (gci, p))
+    ci_k = es.get("ci_95")
+    if ci_k and es.get("ci_for"):
+        ck.check(es.get("ci_for") == es.get("primary"), "%s k>=3 effect ci_for == primary effect key" % aid,
+                 "%r vs %r" % (es.get("ci_for"), es.get("primary")))
+        ck.check(_isnum(ci_k[0]) and _isnum(ci_k[1]) and ci_k[0] <= ci_k[1], "%s k>=3 effect bootstrap CI ordered" % aid, str(ci_k))
     if a.get("primary", {}).get("method") == "mann_whitney":
         ck.check(_isnum(es.get("rank_biserial_r")) and -1.0 <= es["rank_biserial_r"] <= 1.0,
                  "%s rank_biserial_r in [-1,1]" % aid, repr(es.get("rank_biserial_r")))
@@ -190,6 +195,12 @@ def _check_group(ck, a):
             ci = e.get("ci_95_mean_diff") or e.get("ci_95_mean_diff_welch")
             if ci and _isnum(e.get("mean_diff")):
                 ck.check(ci[0] <= e["mean_diff"] <= ci[1], "%s mean_diff inside its CI" % nm, str(ci))
+            gci = e.get("hedges_g_ci_95")
+            if gci:
+                ck.check(_isnum(gci[0]) and _isnum(gci[1]) and gci[0] <= gci[1], "%s hedges_g CI ordered" % nm, str(gci))
+                if _isnum(e.get("hedges_g")):
+                    ck.check(gci[0] - 1e-9 <= e["hedges_g"] <= gci[1] + 1e-9, "%s hedges_g inside its CI" % nm,
+                             "g=%r CI=%s" % (e.get("hedges_g"), gci))
     sens = a.get("sensitivity") or {}
     for sk, sv in sens.items():
         if sv.get("p_value") is None:
@@ -357,6 +368,23 @@ def check_analyses(ck, res):
             _check_mult_adj(ck, it.get("p_raw"), it.get("p_holm"), it.get("p_bh"), "family %s/%s" % (fname, it.get("label")))
             ck.check(it.get("reject_holm_0.05") == (it.get("p_holm") is not None and it["p_holm"] < 0.05),
                      "family %s/%s reject flag" % (fname, it.get("label")))
+    ms = res.get("method_selection")
+    if isinstance(ms, dict):
+        by = ms.get("by_analysis") or {}
+        ck.check(isinstance(by, dict) and {str(k) for k in by} == {str(a.get("id")) for a in analyses},
+                 "method_selection.by_analysis covers every analysis id",
+                 "%d vs %d" % (len(by), len(analyses)))
+        sel_types = ("group_comparison", "correlation", "paired_comparison", "categorical_association", "proportion_test")
+        for a in analyses:
+            ent = by.get(a.get("id")) or {}
+            pm = (a.get("primary") or {}).get("method") or (a.get("model") or {}).get("method")
+            if ent and pm is not None:
+                ck.check(ent.get("primary_method") == pm, "method_selection primary_method matches (%s)" % a.get("id"),
+                         "%r vs %r" % (ent.get("primary_method"), pm))
+            if a.get("type") in sel_types:
+                ck.check(isinstance(ent.get("method_selection"), dict)
+                         and bool((ent.get("method_selection") or {}).get("reason_zh")),
+                         "method_selection reason_zh present (%s)" % a.get("id"))
     interp = res.get("interpretation_zh") or {}
     for k in ("summary", "findings", "ci_meaning", "statistical_vs_practical", "caveats", "manual_review"):
         ck.check(k in interp, "interpretation_zh.%s present" % k)

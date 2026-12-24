@@ -417,7 +417,8 @@ class TestChartsAndContract(unittest.TestCase):
                 self.assertIn("http://www.w3.org/2000/svg", txt)
             self.assertIn("&lt;t&gt;", Path(paths[0]).read_text("utf-8"))
         expected = {"group_compare": "boxplot", "group_mean_ci": "bar_ci", "distribution": "histogram+qq",
-                    "correlation": "scatter_ols", "missing": "missing_bar", "categorical": "bar_ci"}
+                    "correlation": "scatter_ols", "missing": "missing_bar", "categorical": "bar_ci",
+                    "regression_residual": "residual_vs_fitted"}
         self.assertEqual(set(CH.CHART_RULES.keys()), set(expected.keys()))
         for kind, ctype in expected.items():
             sel = CH.select_chart(kind, ["alt_a", "alt_b"])
@@ -1254,6 +1255,153 @@ class TestContrastScript(unittest.TestCase):
                                 cwd=td, capture_output=True, text=True, encoding="utf-8")
             self.assertEqual(r2.returncode, 0)
             self.assertEqual(outp.read_bytes(), outp2.read_bytes())
+
+
+class TestV4(unittest.TestCase):
+    def test_v4_contract_shapes_and_aliases(self):
+        dl = {"output_contract": {"deliverables": ["cleaned_data", "charts",
+                                                   {"name": "method_selection", "required": True}]}}
+        self.assertEqual(CF.extract_contract_fields(dl), ["cleaned_data", "charts", "method_selection"])
+        zh = {"output_contract": "case_id，status；cleaning_log、artifacts"}
+        self.assertEqual(CF.extract_contract_fields(zh), ["case_id", "status", "cleaning_log", "artifacts"])
+        mixed = {"output_contract": {"required_fields": ["result.json", "charts/*.svg", "cleaned_data", "report.md"]}}
+        self.assertEqual(CF.extract_contract_fields(mixed), ["cleaned_data"])
+        fl = {"output_contract": {"deliverables": [
+            {"file": "result.json", "required_fields": ["case_id", "method_selection"]},
+            {"file": "charts/01.svg", "required_fields": ["charts"]}]}}
+        self.assertEqual(CF.extract_contract_fields(fl), ["case_id", "method_selection", "charts"])
+        sections = {k: {} for k in ["method_selection", "multiple_comparisons", "environment", "descriptive_stats",
+                                    "cleaning", "assumptions", "dictionary", "accounting", "self_check", "artifacts",
+                                    "code", "data_quality", "missing_report", "interpretation_zh", "charts"]}
+        pairs = [("method_selection", "method_selection"), ("方法选择", "method_selection"),
+                 ("posthoc_tests", "multiple_comparisons"), ("random_seed", "environment"),
+                 ("missing_handling", "cleaning"), ("data_summary", "descriptive_stats"),
+                 ("样本量", "accounting"), ("统计假设", "assumptions"), ("复现说明", "code"),
+                 ("deliverables", "artifacts"), ("数据质量", "data_quality")]
+        for field, target in pairs:
+            self.assertEqual(CF.resolve_field(field, sections), (target, "alias"), field)
+        self.assertEqual(CF.resolve_field("method_rationale_note", sections), ("method_selection", "rule"))
+        self.assertEqual(CF.resolve_field("missing_value_report", sections), ("missing_report", "alias"))
+        out = CF.apply_contract({"case_id": "v4", "status": "ok", "cleaned_data": [{"a": 1}],
+                                 "method_selection": {"by_analysis": {}}, "charts": ["c.svg"]},
+                                {"output_contract": {"deliverables": ["cleaned_data", "method_selection", "charts"]}})
+        self.assertEqual(out["method_selection"], {"by_analysis": {}})
+        self.assertEqual(out["output_contract"]["unmapped"], [])
+        self.assertEqual(out["status"], "ok")
+
+    def test_v4_sentinel_gating_and_unit_labels(self):
+        self.assertEqual(DC.split_header_unit("Cement (component 1)(kg in a m^3 mixture)"),
+                         ("Cement (component 1)", "kg/m^3"))
+        self.assertEqual(DC.split_header_unit("Concrete compressive strength(MPa, megapascals)"),
+                         ("Concrete compressive strength", "MPa"))
+        self.assertEqual(DC.split_header_unit("conc (mg/L)"), ("conc", "mg/L"))
+        self.assertEqual(DC.split_header_unit("age (day)"), ("age", "day"))
+        in_range = "id,site,grp,proline\n" + "\n".join(
+            "S%03d,lab1,%s,%s" % (i + 1, "A" if i % 2 else "B", v)
+            for i, v in enumerate([500, 700, 800, 900, 999, 1100, 1200, 1300, 1400, 1600])) + "\n"
+        with tempfile.TemporaryDirectory(prefix="as-test-") as td:
+            p = write_text(Path(td) / "inrange.csv", in_range)
+            tc = DC.analyze_table(DC.discover_tables(p)[0])
+            self.assertEqual(tc["cleaning"]["sentinels"]["proline"], [])
+            self.assertIn("sentinel_policy", tc["cleaning"])
+            out_range = ("sample_id,site,grp,reading\n"
+                         "S001,lab1,A,10.2\nS002,lab1,A,999\nS003,lab1,B,12.4\nS004,lab1,B,11.8\n"
+                         "S005,lab1,B,12.1\nS006,lab1,A,10.9\nS007,lab1,A,11.1\nS008,lab1,B,12.0\nS009,lab1,A,10.7\n")
+            p2 = write_text(Path(td) / "outrange.csv", out_range)
+            tc2 = DC.analyze_table(DC.discover_tables(p2)[0])
+            sent = tc2["cleaning"]["sentinels"]["reading"]
+            self.assertEqual(sent[0]["value"], 999.0)
+            self.assertEqual(sent[0]["rule"], "exact_sentinel_code_and_extreme_vs_rest")
+            mixed = ('"Cement (component 1)(kg in a m^3 mixture)","Concrete compressive strength(MPa, megapascals)",age (day)\n'
+                     "540,79.99,7\n332,61.89,14\n265,56.84,28\n310,53.75,56\n")
+            p3 = write_text(Path(td) / "uci.csv", mixed)
+            tc3 = DC.analyze_table(DC.discover_tables(p3)[0])
+            cols = {c["name"]: c for c in tc3["columns"]}
+            cem = cols["Cement (component 1)(kg in a m^3 mixture)"]
+            self.assertEqual((cem["base_name"], cem["header_unit"], cem["unit"]),
+                             ("Cement (component 1)", "kg/m^3", "kg/m^3"))
+            ccs = cols["Concrete compressive strength(MPa, megapascals)"]
+            self.assertEqual((ccs["base_name"], ccs["header_unit"], ccs["unit"]),
+                             ("Concrete compressive strength", "MPa", "MPa"))
+            age = cols["age (day)"]
+            self.assertEqual((age["base_name"], age["unit"]), ("age", "day"))
+
+    def test_v4_pipeline_cis_chart_and_method_summary(self):
+        task = ("比较 group 三组在 post_score 上的差异并报告效应量与置信区间；分析 post_score 与 value 的相关；"
+                "用回归分析 value 对 post_score 的影响；比较配对前后变化；分析 group 与 sex 的关联，并估计 responder 比例。")
+        with tempfile.TemporaryDirectory() as td:
+            case = {"case_id": "syn-v4", "data_files": ["m.csv"],
+                    "output_contract": {"required_fields": ["method_selection", "artifacts", "self_check"]}}
+            res, out_json, cpath, _ = run_case(td, case, files={"m.csv": multi_csv()}, task_text=task, boot=120, name="v4")
+            self.assertEqual(res["status"], "ok")
+            self.assertEqual(res["output_contract"]["mapped"]["method_selection"]["source"], "method_selection")
+            ms = res["method_selection"]
+            self.assertEqual(set(ms["by_analysis"].keys()), {a["id"] for a in res["analyses"]})
+            self.assertTrue(ms["rule"])
+            gcs = [a for a in res["analyses"] if a["type"] == "group_comparison"]
+            self.assertEqual(len(gcs), 3)
+            for a in gcs:
+                cm = ms["by_analysis"][a["id"]]
+                self.assertEqual(cm["primary_method"], a["primary"]["method"])
+                self.assertEqual(cm["type"], "group_comparison")
+                self.assertTrue(cm["method_selection"]["reason_zh"])
+                es = a["effect_size"]
+                self.assertEqual(es["ci_for"], es["primary"])
+                self.assertEqual(es["ci_for"], "eta_squared")
+                self.assertEqual(es["ci_method"], "percentile_bootstrap")
+                self.assertLessEqual(es["bootstrap_reps"], 400)
+                ci = es["ci_95"]
+                self.assertIsNotNone(ci)
+                self.assertLessEqual(ci[0], ci[1])
+                self.assertIn("Bootstrap CI", a["interpretation_zh"])
+                for e in a["posthoc"]["pairs"]:
+                    self.assertEqual(e["effect_ci_method"], "noncentral_t")
+                    gci = e["hedges_g_ci_95"]
+                    self.assertIsNotNone(gci)
+                    self.assertLessEqual(gci[0], e["hedges_g"])
+                    self.assertLessEqual(e["hedges_g"], gci[1])
+                    self.assertIn(e["hedges_g_magnitude"], ("negligible", "small", "medium", "large"))
+                if any(e["significant_holm"] for e in a["posthoc"]["pairs"]):
+                    self.assertIn("95% CI", a["interpretation_zh"])
+            self.assertIn("Bootstrap CI", res["interpretation_zh"]["summary"])
+            rc_charts = [c for c in res["charts"] if c["chart_type"] == "residual_vs_fitted"]
+            self.assertTrue(rc_charts)
+            self.assertEqual(rc_charts[0]["purpose"], "regression_residual")
+            svg = (out_json.parent / rc_charts[0]["file"]).read_text("utf-8")
+            self.assertTrue(svg.lstrip().startswith("<svg") and svg.rstrip().endswith("</svg>"))
+            art_files = [c["file"] for c in res["artifacts"]["charts"]]
+            self.assertIn(rc_charts[0]["file"], art_files)
+            rc = V.verify(str(out_json), str(cpath), do_crosscheck=True)
+            self.assertTrue(rc["ok"], rc["failed"][:3])
+            self.assertEqual(rc["n_failed"], 0)
+            self.assertEqual(rc["crosschecked_analyses"], 10)
+
+    def test_v4_numeric_rounding_stabilizes_ties(self):
+        # values carry binary noise from upstream arithmetic; after cleaning they must equal the
+        # serialized precision so rank-based statistics see the same ties on recomputation
+        xs = ["4.3999999999999995", "4.4", "4.4000000000000004", "4.5", "4.5", "4.6",
+              "4.6", "4.7", "4.8", "4.9", "5.0", "5.1"]
+        ys = ["0.1", "0.15", "0.15000000000000002", "0.2", "0.2", "0.3",
+              "0.3", "0.35", "1.2", "2.5", "4.8", "9.6"]
+        rows = ["id,g,x,y"]
+        for i, (a, b) in enumerate(zip(xs, ys)):
+            rows.append("%d,%s,%s,%s" % (i + 1, "A" if i % 2 else "B", a, b))
+        csv = "\n".join(rows) + "\n"
+        with tempfile.TemporaryDirectory() as td:
+            case = {"case_id": "round", "data_files": ["r.csv"],
+                    "output_contract": {"required_fields": ["cleaned_data", "artifacts"]}}
+            res, out_json, cpath, _ = run_case(td, case, files={"r.csv": csv},
+                                               task_text="分析 x 与 y 的相关性，比较 g 组间 x 的差异。",
+                                               boot=120, name="round")
+            recs = res["cleaned_data"][0]["records"]
+            vals = [r["x"] for r in recs]
+            self.assertEqual(sorted(set(repr(v) for v in vals)), ["4.4", "4.5", "4.6", "4.7", "4.8", "4.9", "5.0", "5.1"])
+            cors = [a for a in res["analyses"] if a["type"] == "correlation"]
+            self.assertEqual(len(cors), 1)
+            self.assertEqual(cors[0]["primary"]["method"], "spearman")
+            rc = V.verify(str(out_json), str(cpath), do_crosscheck=True)
+            self.assertTrue(rc["ok"], rc["failed"][:3])
+            self.assertEqual(rc["n_failed"], 0)
 
 
 if __name__ == "__main__":

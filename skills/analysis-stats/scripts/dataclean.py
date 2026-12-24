@@ -105,6 +105,25 @@ def parse_number(value):
     return f, unit, "ok"
 
 
+def _stable_float(v):
+    """Round floats to result.json serialization precision (6 dp, or 6 sig digits below 1e-4).
+
+    Analyses then run on exactly the values written to cleaned_data, so ties in rank tests are
+    stable and verify_result.py can recompute every statistic from the stored records.
+    """
+    if v is None:
+        return None
+    f = float(v)
+    if not math.isfinite(f):
+        return None
+    if f == 0.0:
+        return 0.0
+    a = abs(f)
+    if a < 1e-4:
+        return float("%.6g" % f)
+    return round(f, 6)
+
+
 def unit_factor(unit):
     """Return (dimension, factor_to_canonical) for a known unit, else (None, None).
 
@@ -129,12 +148,44 @@ def unit_factor(unit):
     return None, None
 
 
+_UNIT_IN_MIXTURE = re.compile(r"^(kg|g|mg|µg|ug|ng)\s+in\s+a\s+m\^?3\s+mixture$", re.I)
+
+
+def _normalize_unit_label(unit):
+    """Compact verbose header unit labels: 'kg in a m^3 mixture' -> 'kg/m^3'; 'MPa, megapascals' -> 'MPa'."""
+    u = str(unit).strip()
+    m = _UNIT_IN_MIXTURE.match(u)
+    if m:
+        return "%s/m^3" % m.group(1)
+    if "," in u:
+        first, rest = u.split(",", 1)
+        first, rest = first.strip(), rest.strip()
+        if (first and len(first) <= 10 and " " not in first
+                and re.fullmatch(r"[A-Za-z0-9µμ%/^0-9.\-]+", first)
+                and re.fullmatch(r"[A-Za-z][A-Za-z\s\-]*", rest)):
+            return first
+    return u
+
+
+def _sentinel_is_extreme(val, rest):
+    """Only flag a sentinel code when it also lies outside the 1.5xIQR fences of the other values."""
+    if len(rest) < 4:
+        return True
+    s = sorted(rest)
+    q1 = S.quantile(s, 0.25)
+    q3 = S.quantile(s, 0.75)
+    iqr = q3 - q1
+    if iqr <= 0:
+        return val < q1 or val > q3
+    return val < q1 - 1.5 * iqr or val > q3 + 1.5 * iqr
+
+
 def split_header_unit(name):
     m = HEADER_UNIT_RE.match(str(name).strip())
     if not m:
         return str(name).strip(), None
     base = (m.group(1) or "").strip() or str(name).strip()
-    unit = (m.group(2) or m.group(3) or m.group(4) or "").strip()
+    unit = _normalize_unit_label((m.group(2) or m.group(3) or m.group(4) or "").strip())
     return base, (unit or None)
 
 
@@ -567,6 +618,7 @@ def analyze_table(table, options=None):
                 typed_cols[cname] = [None if v is None else (str(int(round(v))) if abs(v - round(v)) < 1e-9 else str(v))
                                      for v in values]
             else:
+                values = [_stable_float(v) for v in values]
                 typed_cols[cname] = values
             # numeric outliers / sentinels
             if info["role"] == "numeric":
@@ -575,8 +627,14 @@ def analyze_table(table, options=None):
                 sent = []
                 for val in SENTINEL_VALUES:
                     hits = [rid for rid, v in vwr if v == val]
-                    if hits:
-                        sent.append({"value": val, "rows": hits[:20], "count": len(hits)})
+                    if not hits:
+                        continue
+                    rest = [v for _, v in vwr if v != val]
+                    rest_ns = [v for v in rest if v not in SENTINEL_VALUES]
+                    base_vals = rest_ns if len(rest_ns) >= 4 else rest
+                    if _sentinel_is_extreme(val, base_vals):
+                        sent.append({"value": val, "rows": hits[:20], "count": len(hits),
+                                     "rule": "exact_sentinel_code_and_extreme_vs_rest"})
                 neg = [(rid, v) for rid, v in vwr if v < 0]
                 if neg and len(neg) <= max(1, 0.05 * len(vwr)) and all(v == -1 for _, v in neg):
                     vals_nonneg = [v for _, v in vwr if v >= 0]
@@ -640,6 +698,7 @@ def analyze_table(table, options=None):
         "outliers": outliers,
         "outlier_policy": "flagged only, not removed from primary analysis; rows beyond 3xIQR are re-checked in sensitivity analysis",
         "sentinels": sentinels,
+        "sentinel_policy": "候选哨兵码（999/9999/99999/±999 等）仅在同时落在其余取值 1.5×IQR 围栏之外时才标记为疑似哨兵（避免把真实测量范围内的 999 等误报）；-1 缺失码规则另见各列 note",
         "constant_columns": [c["name"] for c in col_infos if c["role"] == "constant"],
         "identifier_columns": [c["name"] for c in col_infos if c["role"] == "identifier"],
         "units": {c["name"]: c.get("unit_ledger") for c in col_infos if c.get("unit_ledger")},

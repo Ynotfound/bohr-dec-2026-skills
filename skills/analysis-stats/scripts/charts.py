@@ -317,6 +317,7 @@ CHART_RULES = {
     "correlation": ("scatter_ols", "两个连续变量的关系：散点图加最小二乘直线，同时观察线性趋势、离群点和异方差"),
     "missing": ("missing_bar", "各字段缺失比例横向条形图：缺失超过 10% 的列标红，提示在解释结果前先确认缺失机制"),
     "categorical": ("bar_ci", "分类变量关联：以各组比例及 Wilson 95% 区间呈现；列联表检验结果另见 analyses"),
+    "regression_residual": ("residual_vs_fitted", "回归残差 vs 拟合值散点图：点围绕 y=0 水平线随机分布说明线性设定合理；出现漏斗形提示异方差，弯曲趋势提示遗漏非线性项，个别远离点提示强影响观测；与残差正态性/异方差代理检验互相印证"),
 }
 
 

@@ -26,12 +26,12 @@ description: "对科研数据完成可复核的统计分析与结果解读：先
 
 | 文件 | 职责 |
 | --- | --- |
-| `scripts/analyze.py` | 主入口：`inspect` / `plan` / `run` / `demo`，读取 case 与任务，调度清洗、分析、图表、契约回填、自检与产物清单 |
-| `scripts/dataclean.py` | 加载 CSV/TSV/TXT/DATA/JSON/SQLite，类型与单位推断（数值编码分类列归一为标签字符串），缺失/重复/离群/哨兵/SQLite 字段台账 |
-| `scripts/statlib.py` | 纯标准库统计库：分布函数、描述统计、Shapiro-Wilk/D'Agostino、Levene、t/Welch/ANOVA/Welch ANOVA/Kruskal-Wallis/Mann-Whitney/Wilcoxon、Pearson/Spearman/Kendall、OLS、卡方/Fisher、二项检验、Wilson/Clopper-Pearson、Cohen d/Hedges g/dz、Bootstrap、Holm/BH；Kendall tau-b 为 Fenwick 树 O(n log n)，非中心 t CDF/分位用向下递推 + 区间二分 |
-| `scripts/charts.py` | 自包含 SVG 图表（箱线图、均值±CI 柱状图、直方图、Q-Q 图、散点+OLS、缺失比例图）与选图规则 |
-| `scripts/contract_fill.py` | 把 `case.json` 的 `output_contract` 字段名按别名表 + 关键词规则映射到规范小节（支持嵌套契约、逗号/分号/换行分隔的字符串清单、按 `result.json` 等文件名分组的容器），顶层复制并列出未映射字段 |
-| `scripts/verify_result.py` | 复核：结构/台账恒等式/分析自洽/`artifacts` 校验和/`self_check` 一致性、`--crosscheck` 由清洗表重算、`--rerun` 重跑逐字节比对 |
+| `scripts/analyze.py` | 主入口：`inspect` / `plan` / `run` / `demo`，读取 case 与任务，调度清洗、分析、图表、契约回填、自检与产物清单；顶层输出 `method_selection` 方法选择汇总，多组主效应量附百分位 Bootstrap CI，事后 Hedges g 附非中心 t CI，回归附残差 vs 拟合值图 |
+| `scripts/dataclean.py` | 加载 CSV/TSV/TXT/DATA/JSON/SQLite，类型与单位推断（数值编码分类列归一为标签字符串），表头单位标签归一（`kg in a m^3 mixture`→`kg/m^3`、`MPa, megapascals`→`MPa`），缺失/重复/离群/哨兵极端门控/常量/SQLite 字段台账，数值列 `_stable_float` 稳定舍入 |
+| `scripts/statlib.py` | 纯标准库统计库：分布函数、描述统计、Shapiro-Wilk/D'Agostino、Levene、t/Welch/ANOVA/Welch ANOVA/Kruskal-Wallis/Mann-Whitney/Wilcoxon、Pearson/Spearman/Kendall、OLS、卡方/Fisher、二项检验、Wilson/Clopper-Pearson、Cohen d/Hedges g/dz、Bootstrap、Holm/BH；Kendall tau-b 为 Fenwick 树 O(n log n)，非中心 t CDF/分位用向下递推 + 区间二分（用于主效应量与事后 Hedges g 的 95% CI） |
+| `scripts/charts.py` | 自包含 SVG 图表（箱线图、均值±CI 柱状图、直方图、Q-Q 图、散点+OLS、回归残差 vs 拟合值散点、缺失比例图）与选图规则 |
+| `scripts/contract_fill.py` | 把 `case.json` 的 `output_contract` 字段名按别名表 + 关键词规则映射到规范小节（支持嵌套契约、`deliverables` 容器、中英文标点分隔的字符串清单、按 `result.json` 等文件名分组的容器，过滤文件名/路径词元；v4 别名覆盖 `method_selection`、处理策略、`deliverables→artifacts` 与中文统计术语），顶层复制并列出未映射字段 |
+| `scripts/verify_result.py` | 复核：结构/台账恒等式/分析自洽/`artifacts` 校验和/`self_check` 一致性/顶层 `method_selection` 与各分析一致/Bootstrap 与非中心 t 区间顺序及覆盖、`--crosscheck` 由清洗表重算、`--rerun` 重跑逐字节比对 |
 | `scripts/baseline_naive.py` | 仅演示对照用的朴素做法，不参与正式结果 |
 | `scripts/contrast.py` | 同数据对照：在同一份输入上并排给出朴素捷径模拟与本管线的 12 项差异（样本量/缺失/异常值/单位与库字段/前提/方法/效应量/区间/多重比较/图表/解读/可核验性）及逐分析 naive vs skill p 值，写出 `baseline_contrast.json` |
 
@@ -62,7 +62,7 @@ python3 -B "$S/scripts/verify_result.py" --result /app/output/result.json --case
 
 - `--crosscheck` 从 `cleaned_data` 重建数据并复算描述统计、检验、效应量、区间与回归；`--rerun` 重新执行管线并逐字节比对 `result.json` 与图表；退出码 0 且打印 `[verify] PASS` 才算通过。也可加 `--json` 查看明细。
 - 交付前对照契约逐项确认：`case_id` 原样保留；`output_contract.fields_required` 中每个字段在顶层存在且非占位；`status` 为 `ok` 或 `partial`（`partial` 时原因在 `anomalies.failed_queries_or_steps` 或 `output_contract.unmapped`）；`manual_review` 与 `limitations` 原样保留，不删除、不隐瞒。
-- 复核明细：`accounting` 满足 `n_rows_analyzed = n_rows_input − n_exact_duplicates_removed`；每条推断有 `method_selection.reason_zh`、`assumptions`、`primary`、`effect_size`、`ci`；`charts` 中每个文件存在于 `result.json` 同目录的 `charts/` 下且为 `<svg` 开头；`code.scripts` 的 sha256 与实际脚本一致；`self_check.all_passed` 为 true，`artifacts.charts` 的 bytes/sha256 与磁盘文件一致。
+- 复核明细：`accounting` 满足 `n_rows_analyzed = n_rows_input − n_exact_duplicates_removed`；每条推断有 `method_selection.reason_zh`、`assumptions`、`primary`、`effect_size`、`ci`，顶层 `method_selection.by_analysis` 的主方法与各分析一致；多组效应量 `effect_size.ci_95` 有序且覆盖点估计，事后 `hedges_g_ci_95` 有序且覆盖 `hedges_g`；`charts` 中每个文件存在于 `result.json` 同目录的 `charts/` 下且为 `<svg` 开头；`code.scripts` 的 sha256 与实际脚本一致；`self_check.all_passed` 为 true，`artifacts.charts` 的 bytes/sha256 与磁盘文件一致。
 - 建议在最终消息中给出一句话结论（最突出的差异/关联、效应量、区间、是否显著）、数据质量告警与人工复核项。若 `status="partial"`，明确说明缺什么。
 
 ## 6. 异常处置与边界
@@ -76,7 +76,8 @@ python3 -B "$S/scripts/verify_result.py" --result /app/output/result.json --case
 | 组内方差为 0 | 参数检验返回 `p_value=null` 与 `note` | 改用描述性陈述或合并类别，不强行报 p |
 | 缺失比例过高（>40%） | 写入 manual_review | 提醒结果代表性存疑，确认缺失机制 |
 | 混合不可换算单位/单位冲突 | `unit_ledger.status="mixed_incompatible"`，保留原值并写 manual_review | 确认口径前不做跨单位比较 |
-| 疑似哨兵值（999/-1 等） | 登记 `cleaning.sentinels` 并写 manual_review | 请人工确认是否按缺失处理 |
+| 表头单位写法特殊 | `(kg in a m^3 mixture)` 归一为 `kg/m^3`，`(MPa, megapascals)` 取 `MPa`（`_normalize_unit_label`） | 核对单位口径 |
+| 疑似哨兵值（999/-1 等） | 候选码（999/9999/99999/±999 等）仅在落在其余取值 1.5×IQR 围栏外时才登记 `cleaning.tables[*].sentinels`（`rule=exact_sentinel_code_and_extreme_vs_rest`）；-1 少量且其余多为正时单独提示；写 manual_review | 请人工确认是否按缺失处理 |
 | 数据库字段类型/存储不一致 | `database_fields` 给状态与解析计数，写 manual_review | 在报告中说明字段口径与已做的文本→数值解析/单位换算 |
 | 整数编码分组列（如 `segment=0/1/2`、`class=1/2/3`） | 分类角色列归一为标签字符串（`"1"` 而非 `1.0`）；无分类因子且任务有比较语境时，把列名类名或任务点名的 3–10 水平整数列提升为分组因子 | 在解读中说明编码含义 |
 | 设计矩阵奇异（共线） | 回归返回 `status="failed"` 与 error | 删除冗余预测变量或改用相关分析重跑 |
@@ -89,7 +90,7 @@ python3 -B "$S/scripts/analyze.py" demo --work /tmp/analysis-stats-demo
 python3 -B "$S/scripts/verify_result.py" --result /tmp/analysis-stats-demo/demo_output/case1/output/result.json --case /tmp/analysis-stats-demo/demo_input/case1_enzyme/case.json --crosscheck --rerun
 ```
 
-`demo` 生成三个**虚构示例/自造样例**（酶活 CSV、SQLite 化验库、配对队列），并对比朴素做法与本方法的差异，写出 `demo_summary.json`；它们不代表官方测试案例，也不代表官方评分。演示命令与数字见 `SUBMISSION.md`。也可以用 `assets/synthetic_case_example.json`（虚构示例，13 条 inline 记录）练习调用：`run` 后得到 1 项组间比较与 3 张图，`verify_result.py --crosscheck` 通过。
+`demo` 生成三个**虚构示例/自造样例**（酶活 CSV、SQLite 化验库、配对队列），并对比朴素做法与本方法的差异，写出 `demo_summary.json`；它们不代表官方测试案例，也不代表官方评分。演示命令与数字见 `SUBMISSION.md`。也可以用 `assets/synthetic_case_example.json`（虚构示例，13 条 inline 记录）练习调用：`run` 后得到 1 项组间比较与 3 张图，`verify_result.py --crosscheck` 通过 127 项检查、追加 `--rerun` 通过 146 项检查。
 
 ## 8. 已知限制
 
@@ -99,4 +100,4 @@ python3 -B "$S/scripts/verify_result.py" --result /tmp/analysis-stats-demo/demo_
 - 正态性与方差齐性检验在大样本中对微小偏离敏感、在小样本中效能低；自动选择遵循固定规则，不替代研究设计判断。
 - Bootstrap 为百分位法、固定种子；小样本或重尾时区间可能偏窄。图表为静态 SVG，不含交互。
 - `contrast.py` 的 naive 端是脚本模拟的常见捷径做法（缺失补 0、保留重复、固定 Student t/Pearson），不是官方基础 Agent 的原始输出，也不能据此推断官方评分。
-- 全流程纯标准库；千行 × 9 列、含几十项分析的自造样例在普通机器上 `run` 约 1–2 s，`--crosscheck` 约 1 s。
+- 全流程纯标准库；千行 × 9 列、含几十项分析的自造样例在普通机器上 `run` 约 1–2 s（若组间效应极端分离、需计算几十个事后非中心 t 区间，约 5 s），`--crosscheck` 约 1–2 s。

@@ -33,7 +33,7 @@ import dataclean as DC
 import charts as CH
 import contract_fill as CF
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 BOOT_SEED = 20261224
 BOOT_REPS = 1000
 BOOT_REPS_HEAVY = 400
@@ -580,6 +580,32 @@ def _group_caveats(labels, groups, ass, alpha, primary, n_missing, extra=None):
     return cav
 
 
+def _boot_k_effect(ctx, labels, groups, primary, factor, outcome, alpha):
+    """Percentile-bootstrap 95% CI for the primary k>=3 effect size (fixed seed, capped reps)."""
+    if primary == "kruskal_wallis":
+        def stat(*gs):
+            r = S.kruskal([list(g) for g in gs])
+            return r.get("epsilon_squared") if r else None
+        key = "epsilon_squared"
+    elif primary == "welch_anova":
+        def stat(*gs):
+            r = S.anova_oneway([list(g) for g in gs])
+            return r.get("omega_squared") if r else None
+        key = "omega_squared"
+    else:
+        def stat(*gs):
+            r = S.anova_oneway([list(g) for g in gs])
+            return r.get("eta_squared") if r else None
+        key = "eta_squared"
+    reps = min(int(ctx.get("boot") or BOOT_REPS), BOOT_REPS_HEAVY)
+    seed = BOOT_SEED + (sum(ord(ch) for ch in (factor + "|" + outcome)) % 997)
+    try:
+        ci = S.bootstrap_ci(stat, [groups[g] for g in labels], n_boot=reps, alpha=alpha, seed=seed)
+    except Exception:  # noqa: BLE001
+        ci = None
+    return key, ci, reps
+
+
 def build_group_analysis(ctx, tc, records, records_with_dups, factor, outcome, meta_by_name, alpha):
     labels, groups, n_missing = _values_by_group(records, outcome, factor)
     labels = [g for g in labels if len(groups[g]) >= 1]
@@ -692,6 +718,11 @@ def build_group_analysis(ctx, tc, records, records_with_dups, factor, outcome, m
         eff["magnitude"] = S.magnitude_eta2(kw.get("epsilon_squared"))
         eff["magnitude_scale"] = "epsilon^2 = H/(n-1)（Kruskal-Wallis 解释比例），按 eta^2 粗分口径"
         eff["note"] = "epsilon^2 = H/(n-1)，非参数方差解释比例"
+    ci_key, ci_boot, ci_reps = _boot_k_effect(ctx, labels, groups, primary, factor, outcome, alpha)
+    eff["ci_95"] = ci_boot
+    eff["ci_for"] = ci_key
+    eff["ci_method"] = "percentile_bootstrap" if ci_boot else "not_computed"
+    eff["bootstrap_reps"] = ci_reps
     # post-hoc pairwise with Holm and BH
     posthoc = []
     post_method = "mann_whitney" if primary == "kruskal_wallis" else "welch_t"
@@ -699,11 +730,15 @@ def build_group_analysis(ctx, tc, records, records_with_dups, factor, outcome, m
         for j in range(i + 1, k):
             a, b = labels[i], labels[j]
             r = _run_method(post_method, [groups[a], groups[b]])
-            cd = S.cohens_d_point(groups[a], groups[b])
+            cd = S.cohens_d(groups[a], groups[b], with_ci=True)
             entry = {"pair": [a, b], "method": post_method, "method_zh": METHOD_ZH[post_method],
                      "statistic": r["statistic"], "p_raw": r["p_value"],
                      "mean_diff": (S.mean(groups[a]) - S.mean(groups[b])),
-                     "hedges_g": cd["g"] if cd else None}
+                     "hedges_g": cd["g"] if cd else None,
+                     "hedges_g_ci_95": cd["ci_95_g"] if cd else None,
+                     "hedges_g_magnitude": S.magnitude_d(cd["d"]) if cd else None,
+                     "effect_ci_method": cd.get("ci_method") if cd else "not_computed",
+                     "n_pair": [len(groups[a]), len(groups[b])]}
             w = r if post_method == "welch_t" else _run_method("welch_t", [groups[a], groups[b]])
             if w.get("statistic"):
                 df_ = w["statistic"]["df"]
@@ -898,13 +933,20 @@ def _interp_group_k(row, labels, groups):
     elif "H" in st:
         stat_txt = "H(%s)=%s" % (_fmt(st.get("df"), 0), _fmt(st.get("H")))
     eff_txt = "%s=%s（%s）" % (es.get("primary"), _fmt(es.get(es.get("primary") or "")), es.get("magnitude"))
+    if es.get("ci_95"):
+        eff_txt += "，95%% Bootstrap CI [%s, %s]" % (_fmt(es["ci_95"][0]), _fmt(es["ci_95"][1]))
     sig_txt = ("%s 组间差异有统计学意义（%s %s, p=%s<%.2f）" % (row["factor"], prim["method_zh"], stat_txt, _fmt_p(p), row["alpha"]) if sig
                else "%s 组间差异未达统计学显著（%s %s, p=%s≥%.2f）" % (row["factor"], prim["method_zh"], stat_txt, _fmt_p(p), row["alpha"]))
     post = row.get("posthoc") or {}
     ph_txt = ""
     if post.get("pairs"):
-        sig_pairs = [ "%s vs %s (p_holm=%s, g=%s)" % (e["pair"][0], e["pair"][1], _fmt_p(e["p_holm"]), _fmt(e["hedges_g"]))
-                      for e in post["pairs"] if e.get("significant_holm")]
+        def _pair_txt(e):
+            g = _fmt(e.get("hedges_g"))
+            gc = e.get("hedges_g_ci_95")
+            if gc:
+                g += "（95%% CI [%s, %s]）" % (_fmt(gc[0]), _fmt(gc[1]))
+            return "%s vs %s (p_holm=%s, g=%s)" % (e["pair"][0], e["pair"][1], _fmt_p(e["p_holm"]), g)
+        sig_pairs = [_pair_txt(e) for e in post["pairs"] if e.get("significant_holm")]
         nonsig = [ "%s vs %s (p_holm=%s)" % (e["pair"][0], e["pair"][1], _fmt_p(e["p_holm"]))
                    for e in post["pairs"] if not e.get("significant_holm")]
         ph_txt = "。事后两两比较（%s，Holm 校正）：%s%s" % (
@@ -997,7 +1039,7 @@ def build_corr(ctx, tc, records, xcol, ycol, meta_by_name, alpha):
 
 
 # --------------------------------------------------------------- regression
-def build_regression(ctx, tc, records, target, predictors, meta_by_name, alpha):
+def build_regression(ctx, tc, records, target, predictors, meta_by_name, alpha, diag=None):
     preds = [p for p in predictors if p != target]
     if not preds:
         return None
@@ -1014,6 +1056,8 @@ def build_regression(ctx, tc, records, target, predictors, meta_by_name, alpha):
     aid = _next_id(ctx)
     resid = res["residuals"]
     fitted = [a - b for a, b in zip(y, resid)]
+    if diag is not None:
+        diag.append({"fitted": fitted, "residuals": resid})
     sh = S.normality_test(resid)
     hetero = S.spearman([abs(v) for v in resid], fitted)
     sd_r = S.stdev(resid)
@@ -1531,9 +1575,18 @@ def analyse_clean_table(ctx, tc, task_text, mentioned, intents, alpha):
         hit = [c for c in others if c in mentioned]
         ordered = hit + [c for c in others if c not in hit]
         preds = ordered[:10]
-        row = build_regression(ctx, tc, records, target, preds, meta_by_name, alpha)
+        reg_diag = []
+        row = build_regression(ctx, tc, records, target, preds, meta_by_name, alpha, reg_diag)
         if row:
             analyses.append(row)
+            if reg_diag and row.get("status") != "failed":
+                dg = reg_diag[0]
+                rinfo = CH.select_chart("regression_residual", ["residual Q-Q", "scale-location"])
+                _record_chart(ctx, "regression_residual", "%s 残差 vs 拟合值" % target, "residual_vs_fitted",
+                              rinfo["reason"] + "；标注：R²=%s，残差正态性 p=%s" % (
+                                  _fmt(row["model"]["r_squared"]), _fmt_p(row["assumptions"]["residual_normality"]["p_value"])),
+                              rinfo["alternatives"], row["id"],
+                              lambda p, f=dg["fitted"], rr=dg["residuals"], t=target: CH.scatter_ols(f, rr, 0.0, 0.0, "%s 残差 vs 拟合值" % t, p, "拟合值", "残差"))
             dist_done = ctx.get("_dist_done")
             if not dist_done:
                 vals = [float(r[target]) for r in records if r.get(target) is not None]
@@ -1696,6 +1749,8 @@ def build_summary_zh(analyses, families, manual_items, tables_clean):
             e_txt = "Hedges g=%s（%s），95%% CI [%s, %s]" % (_fmt(es["hedges_g"]), es["magnitude"], _fmt(es["ci_95_g"][0]), _fmt(es["ci_95_g"][1]))
         elif es.get("primary") in ("eta_squared", "omega_squared", "epsilon_squared"):
             e_txt = "%s=%s（%s）" % (es["primary"], _fmt(es.get(es["primary"])), es["magnitude"])
+            if es.get("ci_95"):
+                e_txt += "，95%% Bootstrap CI [%s, %s]" % (_fmt(es["ci_95"][0]), _fmt(es["ci_95"][1]))
         else:
             e_txt = _group_phrase(es, best["primary"]["method"])
         parts.append("组间比较中最突出的结果是 %s 在 %s 各组间的差异：%s p=%s（Holm 校正后 p=%s），%s。" % (
@@ -1878,6 +1933,12 @@ def run_pipeline(case_path, task_path=None, input_dir=None, work_dir=None, out_p
                        "policy": "主分析保留全部非缺失观测，离群值只标记；敏感性分析对 3×IQR 极端值剔除后复核并报告结论是否改变"}
     assumptions_sec = {a["id"]: {"type": a["type"], "assumptions": a.get("assumptions"),
                                  "method_selection": a.get("method_selection")} for a in analyses}
+    method_selection_sec = {
+        "by_analysis": {a["id"]: {"type": a["type"],
+                                  "primary_method": (a.get("primary") or {}).get("method") or (a.get("model") or {}).get("method"),
+                                  "method_selection": a.get("method_selection"),
+                                  "model_formula": (a.get("model") or {}).get("formula")} for a in analyses},
+        "rule": "按正态性/方差齐性等前提检验结果选择主方法；逐分析依据见 analyses[*].method_selection.reason_zh，本小节为按分析 id 的汇总视图"}
     hypothesis_tests = [{"id": a["id"], "type": a["type"],
                          **{k: a[k] for k in ("table", "factor", "outcome", "variables", "variable", "primary", "secondary", "posthoc", "multiple_comparison") if k in a}}
                         for a in analyses]
@@ -1925,6 +1986,7 @@ def run_pipeline(case_path, task_path=None, input_dir=None, work_dir=None, out_p
         "cleaned_data": cleaned_records,
         "descriptive_stats": descriptive,
         "assumptions": assumptions_sec,
+        "method_selection": method_selection_sec,
         "hypothesis_tests": hypothesis_tests,
         "effect_sizes": effect_sizes,
         "confidence_intervals": conf_int,
@@ -1937,7 +1999,7 @@ def run_pipeline(case_path, task_path=None, input_dir=None, work_dir=None, out_p
         "charts": ctx["charts"],
         "chart_plan": ctx["chart_plan"],
         "chart_selection": {"rules": CH.CHART_RULES,
-                            "selection_principle": "按分析问题选图：分布比较用箱线图(辅以均值±CI)，单变量分布用直方图+Q-Q，相关用散点+回归线，缺失用缺失比例条图，分类用比例±Wilson CI；每张图记录选择理由与备选图型"},
+                            "selection_principle": "按分析问题选图：分布比较用箱线图(辅以均值±CI)，单变量分布用直方图+Q-Q，相关用散点+回归线，回归诊断用残差vs拟合值散点，缺失用缺失比例条图，分类用比例±Wilson CI；每张图记录选择理由与备选图型"},
         "interpretation_zh": {"summary": summary_zh, "findings": findings,
                               "ci_meaning": CI_MEANING_ZH, "statistical_vs_practical": STAT_PRACTICAL_ZH,
                               "caveats": caveats, "manual_review": manual_items},
@@ -1963,7 +2025,8 @@ def run_pipeline(case_path, task_path=None, input_dir=None, work_dir=None, out_p
                        "inputs_sha256": {fm["name"]: fm.get("sha256") for fm in file_meta},
                        "case_sha256": sha256_file(loaded["case_path"]), "task_sha256": sha256_text(task_text)},
         "change_log": [{"version": "1.0.0", "change": "initial pipeline: cleaning ledger, assumption-driven method selection, effect sizes + CI, multiplicity, charts, interpretation, contract fill"},
-                       {"version": VERSION, "change": "v1.1: artifacts + self_check evidence sections, artifacts/self-check contract aliases, coded-factor promotion, label normalization, fast noncentral-t CI and O(n log n) Kendall"}],
+                       {"version": "1.1.0", "change": "v1.1: artifacts + self_check evidence sections, artifacts/self-check contract aliases, coded-factor promotion, label normalization, fast noncentral-t CI and O(n log n) Kendall"},
+                       {"version": VERSION, "change": "v1.2: top-level method_selection summary, percentile-bootstrap CI for k>=3 effect sizes, noncentral-t CI for post-hoc Hedges g, residual-vs-fitted regression chart, sentinel false-positive gating, header unit label normalization, contract deliverables/Chinese-punctuation extraction and v4 aliases"}],
         "data_quality": {"flags": caveats, "manual_review": manual_items,
                          "quality_checks": ["缺失不补 0（按变量完整个案）", "重复记录逐行列出并保留首条", "离群值只标记不擅删",
                                             "正态性/方差齐性检验后再选主方法", "效应量与 95% CI 与主检验配套",

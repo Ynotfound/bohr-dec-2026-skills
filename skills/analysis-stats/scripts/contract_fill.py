@@ -16,11 +16,13 @@ META_KEYS = {"description", "desc", "note", "notes", "type", "format", "required
              "details", "explanation", "name", "key", "pointer", "target"}
 CONTAINER_KEYS = {"required", "fields", "properties", "outputs", "must_include", "items",
                   "required_fields", "must_include_fields", "required_output_fields",
-                  "output_field_list", "schema_fields", "field_list", "selected_fields"}
+                  "output_field_list", "schema_fields", "field_list", "selected_fields",
+                  "deliverables", "deliverable", "required_deliverables", "output_deliverables"}
 SKIP_KEYS = META_KEYS | {"optional", "optional_fields", "recommended", "hints", "hint", "examples", "example",
                          "alias", "aliases", "mapping", "comment", "comments", "guidance",
                          "why", "how", "constraints", "label", "display_name", "priority",
-                         "weight", "scope", "applies_to", "purpose"}
+                         "weight", "scope", "applies_to", "purpose",
+                         "file", "files", "filename", "filenames", "file_name", "path", "paths", "file_path"}
 
 ALIASES = {
     "case_id": "case_id", "id": "case_id", "status": "status", "run_status": "status",
@@ -138,6 +140,51 @@ ALIASES = {
     "task_id": "case_id", "example_id": "case_id", "analysis_id": "case_id",
     "group_comparisons": "analyses", "group_tests": "analyses", "correlation_results": "analyses",
     "regression_results": "analyses", "statistical_results": "analyses",
+    # --- v4: method-selection summary, handling policies, deliverables, Chinese names ---
+    "method_selection": "method_selection", "method_choice": "method_selection",
+    "method_choices": "method_selection", "method_rationale": "method_selection",
+    "method_reason": "method_selection", "method_reasoning": "method_selection",
+    "methodology": "method_selection", "test_selection": "method_selection",
+    "test_methods": "method_selection", "methods_used": "method_selection",
+    "methods_summary": "method_selection", "statistical_methods": "method_selection",
+    "analysis_methods": "method_selection", "selected_methods": "method_selection",
+    "方法选择": "method_selection", "方法选择理由": "method_selection", "方法选择策略": "method_selection",
+    "检验方法": "method_selection", "统计方法": "method_selection", "方法说明": "method_selection",
+    "deliverables": "artifacts", "deliverable": "artifacts", "deliverable_files": "artifacts",
+    "missing_handling": "cleaning", "missing_value_handling": "cleaning", "missing_values_handling": "cleaning",
+    "missing_handling_rule": "cleaning", "missing_policy": "cleaning", "missing_value_policy": "cleaning",
+    "missing_treatment": "cleaning", "missing_value_analysis": "missing_report",
+    "缺失值处理": "cleaning", "缺失值处理方式": "cleaning", "缺失值处理规则": "cleaning",
+    "outlier_handling": "cleaning", "outlier_policy": "cleaning", "outliers_policy": "cleaning",
+    "outlier_treatment": "cleaning", "outlier_rules": "cleaning",
+    "异常值处理": "cleaning", "异常值处理方式": "cleaning", "离群值处理": "cleaning",
+    "duplicate_handling": "cleaning", "duplicate_policy": "cleaning", "duplicate_treatment": "cleaning",
+    "duplicate_removal": "cleaning", "duplicates_handling": "cleaning",
+    "重复记录处理": "cleaning", "重复值处理": "cleaning", "重复处理": "cleaning",
+    "posthoc_tests": "multiple_comparisons", "post_hoc_tests": "multiple_comparisons",
+    "posthoc_comparisons": "multiple_comparisons", "post_hoc_comparisons": "multiple_comparisons",
+    "pairwise_comparisons": "multiple_comparisons", "pairwise_tests": "multiple_comparisons",
+    "事后检验": "multiple_comparisons", "事后比较": "multiple_comparisons", "两两比较": "multiple_comparisons",
+    "random_seed": "environment", "seed": "environment", "rng_seed": "environment",
+    "environment_info": "environment", "env_info": "environment", "runtime_info": "environment",
+    "environment_versions": "environment", "随机种子": "environment", "运行环境": "environment",
+    "data_summary": "descriptive_stats", "dataset_summary": "descriptive_stats",
+    "descriptive_summary": "descriptive_stats", "table_summary": "descriptive_stats",
+    "variable_summary": "descriptive_stats", "column_summary": "descriptive_stats",
+    "data_overview": "descriptive_stats", "dataset_overview": "descriptive_stats",
+    "数据概览": "descriptive_stats", "数据摘要": "descriptive_stats", "变量汇总": "descriptive_stats",
+    "column_info": "dictionary", "column_profiles": "dictionary", "column_profile": "dictionary",
+    "table_columns": "dictionary", "field_info": "dictionary", "field_profiles": "dictionary",
+    "字段信息": "dictionary", "列信息": "dictionary",
+    "sample_size": "accounting", "row_count": "accounting", "row_counts": "accounting",
+    "n_rows": "accounting", "sample_sizes": "accounting", "样本量": "accounting", "记录数": "accounting",
+    "statistical_hypotheses": "assumptions",
+    "统计假设": "assumptions", "前提检验": "assumptions", "前提假设": "assumptions",
+    "homogeneity_test": "assumptions", "variance_homogeneity": "assumptions", "homoscedasticity": "assumptions",
+    "假设检验结果": "hypothesis_tests", "假设检验结论": "hypothesis_tests",
+    "verifiability": "self_check", "可核验性": "self_check", "核验": "self_check",
+    "复现说明": "code", "复现方式": "code", "复现步骤": "code", "可复现性": "code",
+    "数据质量": "data_quality", "数据质量报告": "data_quality",
 }
 
 
@@ -148,17 +195,46 @@ def normalize(name):
     return s.strip("_")
 
 
+_LIST_MARK = re.compile(r"^\s*(?:[-–—•*]|\(?\d+[\.\)、])\s*")
+_FILELIKE = re.compile(r"\.(json|md|txt|csv|tsv|svg|py|sh|html|ya?ml|log|db|sqlite3?)\b", re.I)
+_STOPWORDS = {"all", "and", "are", "is", "the", "per", "with", "for", "must", "should", "required",
+              "include", "includes", "including", "following", "fields", "field", "output", "outputs",
+              "return", "returns", "please", "以下", "包括", "包含", "必须", "需要", "返回", "输出",
+              "以及", "和", "与", "字段"}
+
+
 def _split_field_text(text):
-    """Field list given as free text: split on comma/semicolon/newline when present."""
-    if re.search(r"[,;\n\r]", text):
-        parts = [p.strip().strip("`'\"* ").rstrip(":：").strip() for p in re.split(r"[,;\n\r]+", text)]
-        return [p for p in parts if p and p.lower() not in META_KEYS]
+    """Field list given as free text: split on ASCII/Chinese comma, semicolon, newline, tab, dunhao."""
+    if re.search(r"[,;\n\r\t，；、。]", text):
+        parts = []
+        for p in re.split(r"[,;\n\r\t，；、。]+", text):
+            p = _LIST_MARK.sub("", p).strip().strip("`'\"* ").rstrip(":：").strip()
+            if p and p.lower() not in META_KEYS:
+                parts.append(p)
+        return parts
     return [text.strip()] if text.strip() else []
 
 
 def _is_field_token(tok):
     tok = tok.strip()
     return bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_ ]*", tok) or re.fullmatch(r"[\u4e00-\u9fff]{2,12}", tok))
+
+
+def _keep_field(tok):
+    """Filter non-field tokens (file names, paths, prose) collected while walking a contract node."""
+    t = str(tok).strip().strip("`'\"* ").rstrip(":：").strip()
+    if not t or len(t) > 60:
+        return None
+    if _FILELIKE.search(t) or "/" in t or "\\" in t:
+        return None
+    if re.search(r"[。；;!?！？]", t):
+        return None
+    if not re.search(r"[0-9A-Za-z\u4e00-\u9fff]", t):
+        return None
+    words = [w for w in re.split(r"\s+", t.lower()) if w]
+    if len(words) > 5 or (len(words) > 1 and any(w in _STOPWORDS for w in words)):
+        return None
+    return t
 
 
 def _walk_fields(node, out, depth=0):
@@ -171,6 +247,13 @@ def _walk_fields(node, out, depth=0):
             if isinstance(item, str) and item.strip():
                 out.extend(_split_field_text(item))
             elif isinstance(item, dict):
+                ik = {normalize(k) for k in item}
+                strong = ik & (CONTAINER_KEYS - {"required", "properties", "items"})
+                fileish = ik & {"file", "filename", "file_name", "path", "file_path"}
+                file_keyed = any(re.search(r"\.(json|md|txt|csv|svg|py)$", str(k), re.I) or "/" in str(k) for k in item)
+                if strong or fileish or file_keyed:
+                    _walk_fields(item, out, depth + 1)
+                    continue
                 for k in ("name", "field", "key", "id"):
                     if isinstance(item.get(k), str):
                         out.append(item[k].strip())
@@ -184,14 +267,12 @@ def _walk_fields(node, out, depth=0):
                 _walk_fields(v, out, depth + 1)
             elif re.search(r"\.(json|md|txt|csv|svg|py)$", str(k), re.I) or "/" in str(k):
                 # {"result.json": {"required_fields": [...]}} style file-keyed containers
-                _walk_fields(v, out, depth + 1)
+                if isinstance(v, (dict, list)):
+                    _walk_fields(v, out, depth + 1)
             elif nk in ("field", "field_name") and isinstance(v, str) and v.strip():
                 out.append(v.strip())
             elif nk not in SKIP_KEYS and not nk.startswith("_"):
                 out.append(str(k).strip())
-                if isinstance(v, dict) and depth < 2:
-                    # nested contract groups: include leaves too (e.g. {"cleaning": {"missing": ...}})
-                    pass
 
 
 CONTRACT_SEARCH_SKIP = ("data", "tables", "columns", "inputs", "files", "resources", "data_files",
@@ -239,6 +320,9 @@ def extract_contract_fields(case):
         _walk_fields(node, out, 0)
     seen, res = set(), []
     for f in out:
+        f = _keep_field(f)
+        if not f:
+            continue
         key = f.lower()
         if key in META_KEYS or key in seen:
             continue
@@ -248,21 +332,23 @@ def extract_contract_fields(case):
 
 
 FUZZY_RULES = [
-    (("artifact", "产物", "output_file", "generated_file", "result_json", "output_json"), "artifacts"),
-    (("self_check", "selfcheck", "self_verif", "verification", "自检"), "self_check"),
+    (("method_sel", "method_choice", "method_rational", "method_reason", "test_select", "methods_used",
+      "statistical_method", "methodolog", "方法选择", "检验方法", "统计方法", "方法说明"), "method_selection"),
+    (("artifact", "产物", "output_file", "generated_file", "result_json", "output_json", "deliverable"), "artifacts"),
+    (("self_check", "selfcheck", "self_verif", "verification", "verif", "自检", "核验"), "self_check"),
     (("cleaning", "清洗"), "cleaning"),
     (("descriptiv", "描述统计", "stat_summary", "summary_stat", "summary_metric", "statistics", "stats"), "descriptive_stats"),
     (("dictionary", "data_dict", "字段说明", "变量说明"), "dictionary"),
     (("accounting", "row_count", "行数核对", "数据核对"), "accounting"),
     (("confidence", "置信", "_ci", "ci_"), "confidence_intervals"),
     (("effect", "效应"), "effect_sizes"),
-    (("multiple", "multiplicity", "p_adjust", "correction", "多重"), "multiple_comparisons"),
+    (("multiple", "multiplicity", "p_adjust", "correction", "posthoc", "post_hoc", "pairwise", "多重", "事后", "两两"), "multiple_comparisons"),
     (("contract", "契约"), "output_contract"),
     (("clean", "清洗"), "cleaned_data"),
     (("missing", "缺失"), "missing_report"),
     (("duplicate", "dedup", "重复"), "duplicates_report"),
     (("outlier", "anomal", "异常", "离群"), "outliers_report"),
-    (("assumption", "normality", "homoscedas", "variance_test", "前提"), "assumptions"),
+    (("assumption", "normality", "homoscedas", "homogen", "variance_test", "levene", "前提", "统计假设", "正态性", "方差齐"), "assumptions"),
     (("interpret", "summar", "conclusion", "narrative", "finding", "解读", "结论", "摘要", "发现"), "interpretation_zh"),
     (("hypothesis", "inferential", "significance", "statistical_test", "推断", "显著性"), "hypothesis_tests"),
     (("chart_plan", "chart_select", "chart_choice", "chart_reason", "图表选择"), "chart_selection"),

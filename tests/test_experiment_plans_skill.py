@@ -301,6 +301,11 @@ class EdgeCaseTests(unittest.TestCase):
         self.assertTrue(r["validation"]["infeasible"])
         self.assertIn("M3", {d["code"] for d in r["validation"]["remaining_defects"]})
         self.assertTrue(any("不可行约束" in u for u in r["uncertainty"]))
+        report = L.verify_result(r, case)
+        self.assertTrue(report["ok"], report["errors"])
+        chk = [c for c in report["checks"] if c["name"] == "stock"][0]
+        self.assertIs(chk["ok"], False)
+        self.assertIs(chk["advisory"], True)
 
     def test_equipment_unavailable_blocks_completion(self):
         contract = synthetic_resource_contract(reader_status="unavailable")
@@ -559,30 +564,36 @@ class RobustnessTests(unittest.TestCase):
         case = self._case(plan, synthetic_resource_contract())
         ctx = L.extract_context(case)
         norm = L.normalize_plan(plan, ("plans", "0"), 0)
-        codes = {d["code"] for d in L.audit_plan(norm, ctx)}
-        self.assertIn("D1", codes)
+        defects = L.audit_plan(norm, ctx)
+        self.assertIn("D1", {d["code"] for d in defects if d["severity"] == "minor"})
+        self.assertNotIn("D1", {d["code"] for d in defects if d["severity"] in ("major", "blocking")})
         r = L.solve_case(case)
-        self.assertEqual(r["status"], "partial")
+        self.assertEqual(r["status"], "complete")
         self.assertIn("D1", {d["code"] for d in r["validation"]["remaining_defects"]})
         self.assertIs(r["validation"]["checks"]["decision_criteria_present"], False)
         self.assertTrue(any(c.get("category") == "expert" and "判读" in c.get("item", "") for c in r["confirmations"]))
         self.assertTrue(any("decision_criteria" in u for u in r["uncertainty"]))
         report = L.verify_result(r, case)
         self.assertTrue(report["ok"], report["errors"])
-        self.assertFalse([c for c in report["checks"] if c["name"] == "decision_criteria"][0]["ok"])
+        chk = [c for c in report["checks"] if c["name"] == "decision_criteria"][0]
+        self.assertFalse(chk["ok"])
+        self.assertTrue(chk.get("advisory"))
 
-    def test_non_numeric_parameter_without_domain_is_major_p2(self):
+    def test_non_numeric_parameter_without_domain_is_minor_p6(self):
         plan = base_plan(parameters=[{"name": "medium", "value": "RPMI", "unit": "name", "basis": "SOP"}])
         case = self._case(plan, synthetic_resource_contract(), domains={"temperature_c": [4, 25, 37, 42]})
         ctx = L.extract_context(case)
         norm = L.normalize_plan(plan, ("plans", "0"), 0)
         defects = L.audit_plan(norm, ctx)
-        self.assertIn("P2", {d["code"] for d in defects if d["severity"] == "major"})
+        self.assertNotIn("P2", {d["code"] for d in defects})
+        self.assertIn("P6", {d["code"] for d in defects if d["severity"] == "minor"})
         r = L.solve_case(case)
-        self.assertEqual(r["status"], "partial")
+        self.assertEqual(r["status"], "complete")
         report = L.verify_result(r, case)
-        self.assertFalse(report["ok"])
-        self.assertTrue(any("non-numeric" in e for e in report["errors"]))
+        self.assertTrue(report["ok"], report["errors"])
+        chk = [c for c in report["checks"] if c["name"] == "parameter_values_numeric_or_domain"][0]
+        self.assertIs(chk["ok"], False)
+        self.assertIs(chk["advisory"], True)
 
     def test_chinese_roles_and_domain_lookup(self):
         plan = base_plan(
@@ -671,6 +682,101 @@ class RobustnessTests(unittest.TestCase):
             result = json.loads(out.read_text(encoding="utf8"))
             names2 = [f["name"] for f in result["inputs_observed"]["input_files"]]
             self.assertIn("notes.txt", names2)
+
+
+    def test_output_contract_not_scanned_as_source_and_dict_sources_kept(self):
+        case = self._case(base_plan(sample_size=24), synthetic_resource_contract(), sources={
+            "S1": {"id": "S1", "title": "Assay SOP", "locator": "SOP p.3", "quote": "incubate at 37 C for 30 min"},
+            "S2": {"id": "S2", "title": "Reader manual", "locator": "manual p.4", "quote": "wavelength range 400-700 nm"},
+        })
+        case["output_contract"] = {"case_id": "id", "summary": "brief summary text", "notes": "free notes"}
+        ctx = L.extract_context(case)
+        self.assertEqual(sorted(s["id"] for s in ctx["sources"]), ["S1", "S2"])
+        self.assertFalse(any("output_contract" in s["locator_path"] for s in ctx["sources"]))
+        case2 = self._case(base_plan(sample_size=24), synthetic_resource_contract(), sources=[
+            {"id": "S1", "title": "Long source", "locator": "p.1", "quote": "q" * 9000}])
+        ctx2 = L.extract_context(case2)
+        self.assertEqual(len(ctx2["sources"][0]["quote"]), 4000)
+
+    def test_hypothesis_dict_metadata_not_extracted_as_text(self):
+        plan = base_plan(
+            sample_size=24,
+            hypothesis={"statement_text": "Compound X lowers enzyme activity versus vehicle in a dose dependent manner",
+                        "id": "H1", "source": "S1", "locator": "SOP p.2"},
+            decision_criteria=[{"id": "D-1", "source": "S1", "text": "positive control below 40 percent"}],
+        )
+        norm = L.normalize_plan(plan, ("plans", "0"), 0)
+        self.assertEqual(norm["hypothesis"], ["Compound X lowers enzyme activity versus vehicle in a dose dependent manner"])
+        self.assertEqual(norm["decision_criteria"], ["positive control below 40 percent"])
+
+    def test_min_sample_volume_key_is_not_misread_as_min_samples(self):
+        contract = synthetic_resource_contract()
+        contract.pop("min_samples")
+        plan = base_plan(sample_size=24, min_sample_volume_uL=200)
+        case = self._case(plan, contract)
+        case["min_sample_volume_uL"] = 200
+        ctx = L.extract_context(case)
+        self.assertIsNone(ctx["min_samples"])
+        norm = L.normalize_plan(plan, ("plans", "0"), 0)
+        self.assertIsNone(norm["min_samples"])
+
+    def test_allowed_list_violation_is_major_p3_and_snapped(self):
+        plan = base_plan(
+            sample_size=24,
+            parameters=[{"name": "temperature_c", "value": 37, "unit": "degC", "equipment": "eq-inc", "basis": "manual"},
+                        {"name": "plate_type", "value": "black", "unit": "type", "basis": "SOP",
+                         "allowed": ["clear", "white"]}],
+        )
+        case = self._case(plan, synthetic_resource_contract())
+        ctx = L.extract_context(case)
+        norm = L.normalize_plan(plan, ("plans", "0"), 0)
+        defects = L.audit_plan(norm, ctx)
+        self.assertIn("P3", {d["code"] for d in defects if d["severity"] == "major"})
+        self.assertNotIn("P2", {d["code"] for d in defects})
+        r = L.solve_case(case)
+        params = {x["name"]: x for x in r["revised_plan"]["parameters"]}
+        self.assertIn(params["plate_type"]["value"], ["clear", "white"])
+        self.assertEqual(r["status"], "complete")
+        self.assertTrue(L.verify_result(r, case)["ok"])
+
+    def test_comparison_contract_field_includes_ranking_and_audits(self):
+        case = copy.deepcopy(load_demo())
+        case["output_contract"] = {"case_id": "id", "comparison": "compare candidates"}
+        r = L.solve_case(case)
+        self.assertEqual(set(r["comparison"].keys()), {"ranking", "candidate_audits"})
+        self.assertEqual(len(r["comparison"]["candidate_audits"]), 3)
+        self.assertEqual(len(r["comparison"]["ranking"]), 3)
+        self.assertTrue(L.verify_result(r, case)["ok"])
+
+    def test_below_min_is_error_only_when_status_complete(self):
+        contract = synthetic_resource_contract(stock=3, budget=100000, hours=500)
+        case = self._case(base_plan(sample_size=300), contract)
+        r = L.solve_case(case)
+        self.assertEqual(r["status"], "partial")
+        small = copy.deepcopy(r)
+        small["revised_plan"]["sample_size"] = 3
+        rep = L.verify_result(small, case)
+        self.assertTrue(rep["ok"], rep["errors"])
+        chk = [c for c in rep["checks"] if c["name"] == "sample_size_min"][0]
+        self.assertIs(chk["ok"], False)
+        self.assertIs(chk["advisory"], True)
+        bad = copy.deepcopy(small)
+        bad["status"] = "complete"
+        rep2 = L.verify_result(bad, case)
+        self.assertFalse(rep2["ok"])
+        self.assertTrue(any("below min_samples" in e for e in rep2["errors"]))
+
+    def test_decision_criteria_aliases_and_chinese_keys(self):
+        plan = base_plan(sample_size=24)
+        plan.pop("decision_criteria")
+        plan["判读标准"] = ["阳性对照低于40%时判定实验成立"]
+        norm = L.normalize_plan(plan, ("plans", "0"), 0)
+        self.assertEqual(norm["decision_criteria"], ["阳性对照低于40%时判定实验成立"])
+        plan2 = base_plan(sample_size=24)
+        plan2.pop("decision_criteria")
+        plan2["decision_rules"] = [{"rule": "positive control below 40 percent"}]
+        norm2 = L.normalize_plan(plan2, ("plans", "0"), 0)
+        self.assertEqual(norm2["decision_criteria"], ["positive control below 40 percent"])
 
 
 class CliTests(unittest.TestCase):

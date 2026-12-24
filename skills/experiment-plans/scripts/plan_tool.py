@@ -100,12 +100,12 @@ def cmd_inspect(args):
         "sources": [{"id": s["id"], "title": s["title"], "locator": s["locator"]} for s in ctx["sources"]],
         "candidate_plans": plans,
         "notes": [
-            "read other input files listed in input_files (protocols, price sheets, schedules) before solving; do not invent data",
+            "input_files lists sibling files with sizes; read only small text files that matter for the task (protocols, price sheets, schedules) and skip large or binary files; never invent data",
             "set the actual output_contract fields from the case; solve maps them to result.json top level",
             "write an honest baseline result early, then refine with case materials and rerun verify",
             "status=complete means the revised plan passed rubric audit and arithmetic validation with a resource contract; it is not execution approval",
             "resource/price/booking figures are prospective planning inputs from the organizer, not real lab quotes or reservations",
-            "fill null/missing contract fields and plan gaps (e.g. decision_criteria) from /input sources, then rerun verify",
+            "decision_criteria is advisory (D1 minor defect, does not block complete): add it only from actual input materials and rerun verify; never fabricate criteria",
         ],
     }
     print(json.dumps(out, ensure_ascii=False, indent=2))

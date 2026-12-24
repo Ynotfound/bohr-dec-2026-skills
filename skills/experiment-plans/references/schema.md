@@ -12,7 +12,7 @@
 | 资源/价格/排期契约 | 递归列表中带 `price`/`unit_cost`/`stock`/`available_hours`/`booked_hours`/`bookings`/`capacity_hours` 等键的对象；按 `id`/`name` 合并 |
 | 预算/时间上限 | `budget`/`budget_cap`/`max_cost`/`cost_cap` 等；`time_cap_hours`/`max_hours`/`deadline_hours`/`lab_hours`/`time_limit` 等（`days` 按 1 天 = 8 实验小时折算并记入假设） |
 | 有限参数域 | `domains`/`parameter_domains`/`allowed_values`/`finite_domains`/`levels`/`grid` 下的字典（参数名 → 取值列表）或 `{name, allowed}` 列表 |
-| 来源 | 带 `id`/`title` 且有 `quote`/`text`/`excerpt`/`locator`/`page`/`path`/`lines` 的列表项或映射 |
+| 来源 | 带 `id`/`title` 且有 `quote`/`text`/`excerpt`/`locator`/`page`/`path`/`lines` 的列表项；字典映射只在来源类容器（`sources`/`references`/`evidence`/`citations`/`literature`/`documents`/`attachments` 等，或带上述定位字段的条目）中收集，跳过 `output_contract`/`resources`/`domains`/`plans` 等子树；`quote` 截断到 4000 字符 |
 | `output_contract` | 顶层或嵌套的 `output_contract`/`required_output`/`output_schema`（字典字段说明或字段名列表） |
 
 无法映射的契约字段仍保留在 `context.warnings` 与结果的 `uncertainty` 中；不静默丢弃。
@@ -33,13 +33,14 @@
   "steps": [{"id": "", "name": "", "duration_min": 30, "per_sample_min": 2, "equipment": null, "parallel_group": null, "parameter_refs": []}],
   "parameters": [{"name": "", "value": 37, "unit": "degC", "allowed": null, "equipment": null, "basis": null}],
   "risks": [{"mode": "", "criterion": null, "action": null, "stop_loss": null}],
+  "decision_criteria": ["how the readout is interpreted / acceptance rule"],
   "sample_size": 120,
   "min_samples": null,
   "extra_fields": []
 }
 ```
 
-输入字段别名：`hypothesis/hypotheses`、`variables/factors`、`controls/control_groups`、`equipment/devices`、`materials/reagents/consumables`、`steps/protocol`、`parameters/params`、`risks/risk_register/failure_modes`、`duration_min/duration/minutes`、`duration_min_per_sample/per_sample_min`、`qty_per_sample/per_sample_qty`、`per_sample`（布尔时配合 `qty`）。字典形式的列表（如 `parameters: {温度: 37}`）也接受。
+输入字段别名：`hypothesis/hypotheses`、`variables/factors`、`controls/control_groups`、`equipment/devices`、`materials/reagents/consumables`、`steps/protocol`、`parameters/params`、`risks/risk_register/failure_modes`、`decision_criteria/acceptance_criteria/success_criteria/decision_rules/judgment_criteria/criteria`（中文键 `判读标准/判定标准/验收标准/成功标准/判定规则` 等也识别）、`duration_min/duration/minutes`、`duration_min_per_sample/per_sample_min`、`qty_per_sample/per_sample_qty`、`per_sample`（布尔时配合 `qty`）、参数级 `allowed` 列表。字典形式的列表（如 `parameters: {温度: 37}`）也接受；假设/判读标准字典里的 `id`、`source`、`locator` 等元数据键不会当作正文。最小样本量识别 `min_samples/min_sample_size/min_samples_per_plan/min_n` 等，不会把 `min_sample_volume` 误读为样本量下限。
 
 ## 3. `result.json` 顶层结构 `ep.result.v1`
 
@@ -48,16 +49,16 @@
 | `case_id` | 保留输入标识 |
 | `status` | `complete` / `partial` / `needs_input` / `failed` |
 | `objective` | 输入目标文本（若有） |
-| `inputs_observed` | 输入顶层键、识别数量、warnings、assumptions |
-| `sources` | 规范化来源定位（id、title、locator、摘录） |
+| `inputs_observed` | 输入顶层键、识别数量、warnings、assumptions；命令行 `solve` 另附 `input_files`（同目录文件名与大小） |
+| `sources` | 规范化来源定位（id、title、locator、excerpt 800 字符、quote 上限 4000 字符、locator_path） |
 | `resource_contract` | 预算/时间上限、货币、规范化资源列表、`has_resource_contract` |
 | `domains` | 有限参数域 |
 | `candidate_audits` | 每个候选：`plan_id`、路径、原始得分、要素状态、缺陷列表、可行性摘要 |
 | `selected_candidate` | 选中方案 ID、原始得分与理由 |
 | `revised_plan` | 修订后的规范化方案（含 `derived_from`、`revision`） |
 | `changes` | 每条：`code`、`element`、`location`、`before`、`after`、`reason`、`evidence`、`auto_fixed`、`needs_confirmation` |
-| `validation` | `rubric_score`、`element_status`、`remaining_defects`、`feasibility`（成本/时间/设备/库存/约束明细）、`checks`、`infeasible` |
-| `confirmations` | 安全、伦理、设备可用性、专家确认、规划边界声明，含 `blocking_for_execution` |
+| `validation` | `rubric_score`、`element_status`、`remaining_defects`、`feasibility`（成本/时间/设备/库存/约束明细）、`checks`（含 `sample_size_meets_min`、`decision_criteria_present`）、`infeasible` |
+| `confirmations` | 安全、伦理、设备可用性、专家确认（含缺失判读标准、自动补对照/自动改参数）、资源契约缺口、不可行约束、规划边界声明，含 `blocking_for_execution` |
 | `uncertainty` | 诚实的不确定性字符串列表 |
 | `output_contract_fields` | 按 `output_contract` 字段映射出的字典（同时以同名字段放在顶层） |
 | `contract_mapping_notes` | 未能自动映射的契约字段及说明 |
@@ -65,19 +66,21 @@
 
 ## 4. `output_contract` 字段映射
 
-`apply_output_contract` 按字段名规范化后的子串匹配：`case_id` → 标识；含 `plan`（非 id/change/audit/select）→ `revised_plan`；含 `chang`/`revis` → `changes`；含 `candidate`/`audit`/`compar`/`rank` → `candidate_audits`；含 `valid`/`check`/`verif` → `validation`；含 `confirm`/`uncertain` → 确认与不确定性；含 `source`/`evidence`/`reference` → `sources`；含 `risk` → 修订方案风险；`status` → 状态；`summary`/`explain` → 摘要；含 `resource`/`contract`/`budget`/`cost`/`time`/`schedule`/`constraint` → 资源契约与可行性；否则与 `result` 同名键精确匹配；仍无则置 `null` 并记录到 `contract_mapping_notes`，由执行 Agent 按实际材料补齐。
+`apply_output_contract` 先把字段名规范化，再按精确别名与子串匹配：`case_id`/`id` → 标识；`plan_id`/`revised_plan_id` → 修订方案 id；含 `plan`（非 candidate/audit/change/select/id）→ `revised_plan`；含 `chang`/`revis`/`diff` → `changes`；`comparison` → `{ranking, candidate_audits}`，`version_history`/`revision_history` → 候选审计与变更；含 `candidate`/`audit`/`rank` → `candidate_audits`；含 `valid`/`check`/`verif` → `validation`（`feasibility`/`remaining_defects`/`checks`/`element_status` 取对应子项）；含 `confirm`/`uncertain` → 确认与不确定性（`safety`/`safety_confirmations`、`ethics`、`expert_confirmations` 及组合字段按命中的全部分类过滤）；含 `source`/`evidence`/`reference`/`citation` → `sources`；含 `risk` → 修订方案风险；`decision_criteria`/`decision_rules`/`acceptance_criteria`/`success_criteria`/`interpretation` 或含 `decision`/`criteri`/`acceptance` → `revised_plan.decision_criteria`；`assumptions` → 假设列表；`limitations`/`gaps` → 不确定性与映射说明；`rationale`/`justification` → 选择理由与变更；`status` → 状态；`summary`/`explain` → 摘要；含 `resource`/`contract`/`budget`/`cost`/`time`/`schedule`/`constraint` → 资源契约与可行性；`hypothesis`/`variables`/`controls`/`equipment`/`materials`/`steps`/`parameters`/`sample_size` → 修订方案对应字段；否则与 `result` 同名键精确匹配；仍无则置 `null` 并记录到 `contract_mapping_notes`，只在实际材料给出依据时补齐。
 
 ## 5. `verify` 复核项
 
 `verify result.json case.json` 重新加载并独立复算：
 
-1. JSON 可解析、`case_id` 与输入一致、`revised_plan` 存在且六要素键齐全。
+1. JSON 可解析、`case_id` 与输入一致、`status` 取值合法（`complete`/`partial`/`needs_input`/`failed`）、`revised_plan` 存在且六要素键齐全；`needs_input` 结果须带 `needs_input=true` 骨架。
 2. `output_contract` 中每个字段都出现在 `result.json` 顶层（值允许为 `null`，但必须记录映射说明）。
-3. 预算：`c_fix + c_var × n ≤ cap`（当上限与成本完整已知）。
-4. 时间：`T(n)/60 ≤ time_cap_hours`（当上限已知且步骤时长完整）。
-5. 设备机时：每台设备累计占用 ≤ 剩余可用机时；契约中不可用设备无占用。
-6. 库存：每项材料需求 ≤ 库存。
-7. 参数：每个数值参数在有限域内、在所属设备量程内；`sample_size` 在有限域内。
-8. 状态一致性：`status=complete` 时不得存在 major/blocking 剩余缺陷。
+3. `uncertainty` 为非空列表；`confirmations` 为非空列表且至少含一条 `category=safety` 的安全确认项。
+4. 预算：`c_fix + c_var × n ≤ cap`（当上限与成本完整已知）；`status!=complete` 且 `validation.infeasible` 已声明不可行时越界只记建议项（`advisory=true`）。
+5. 时间：`T(n)/60 ≤ time_cap_hours`（当上限已知且步骤时长完整）；不可行声明下的越界同上只记建议项。
+6. 设备机时与可用状态：每台设备累计占用 ≤ 剩余可用机时（不可行声明下越界只记建议项）；契约中标注不可用（unavailable/expired/maintenance 等）的设备始终报错。
+7. 库存：每项材料需求 ≤ 库存（不可行声明下越界只记建议项）。
+8. 参数：每个数值参数在有限域内、在 `allowed` 列表内、在所属设备量程内（越界记错误）；无域且无 `allowed` 的非数值字符串参数仅记建议项（`advisory=true`），不算错误；`sample_size` 在有限域内。
+9. 样本量下限：`sample_size < min_samples` 在 `status=complete` 或未声明不可行时记错误；`partial` 且 `validation.infeasible` 非空时只记建议项并在 `detail` 说明。
+10. 状态一致性：`status=complete` 时不得存在 major/blocking 剩余缺陷；`decision_criteria` 缺失只记建议项（`decision_criteria` check，`advisory=true`）。
 
-任一项失败输出可读原因并以非零退出码结束；`verify` 不修改文件。
+任一项错误输出可读原因并以非零退出码结束；标记 `advisory=true` 的建议项只提示、不单独导致失败；`verify` 不修改文件。

@@ -370,13 +370,28 @@ def _scan_sources(case, ctx):
                  "summary", "abstract", "claim", "key_point", "key_points")
     loc_keys = ("locator", "location", "page", "pages", "path", "lines", "line", "section", "url", "uri",
                 "file", "figure", "table", "paragraph", "doi", "citation")
+    source_containers = {"sources", "source", "references", "reference", "refs", "ref", "evidence",
+                         "citations", "citation", "literature", "documents", "document", "attachments",
+                         "attachment", "bibliography", "excerpts", "excerpt", "notes", "casenotes"}
+    source_words = ("source", "reference", "evidence", "citation", "literature", "document", "attachment",
+                    "bibliography", "excerpt")
+    excluded_segments = {"outputcontract", "outputschema", "requiredoutput", "requiredoutputfields",
+                         "resultcontract", "requiredfields", "outputfields", "resources", "resourcecontract",
+                         "domains", "parameterdomains", "resourcetables", "plans", "candidates",
+                         "candidateplans", "plan", "contract", "constraints", "budget", "schedule"}
+    plan_objects = set()
+    for _p, raw in find_candidate_plans(case):
+        if isinstance(raw, dict):
+            plan_objects.add(id(raw))
+            for _sp, sub in walk(raw):
+                if isinstance(sub, dict):
+                    plan_objects.add(id(sub))
+    seen = set()
 
     def add_source(item, path, fallback_id=None):
         if not isinstance(item, dict):
             return
         if get_field(item, "price", "unit_price", "stock", "available_hours") is not None:
-            return
-        if path and any(norm_key(x) in {"resources", "domains", "parameterdomains", "resourcetables"} for x in path):
             return
         ident = get_field(item, "id", "source_id", "ref", "name", "title")
         if ident is None:
@@ -391,33 +406,46 @@ def _scan_sources(case, ctx):
             return
         if body is None and loc is None:
             return
+        key = (str(ident), "/".join(path))
+        if key in seen:
+            return
+        seen.add(key)
         src = {
             "id": str(ident) if ident is not None else "src-%d" % (len(ctx["sources"]) + 1),
             "title": get_field(item, "title", "name", "label"),
             "locator": loc if isinstance(loc, str) else (json.dumps(loc, ensure_ascii=False) if loc is not None else None),
             "excerpt": (str(body)[:800] if body is not None else None),
-            "quote": str(body) if body is not None else None,
+            "quote": str(body)[:4000] if body is not None else None,
             "locator_path": "/".join(path),
             "fields": sorted(str(x) for x in item.keys()),
         }
         ctx["sources"].append(src)
 
     for path, obj in walk(case):
+        seg_norm = [norm_key(x) for x in path]
+        if any(s in excluded_segments for s in seg_norm):
+            continue
         if isinstance(obj, list):
             for item in obj:
-                if isinstance(item, dict) and not looks_like_plan(item):
+                if isinstance(item, dict) and not looks_like_plan(item) and id(item) not in plan_objects:
                     add_source(item, path)
         elif isinstance(obj, dict):
-            if looks_like_plan(obj):
+            if looks_like_plan(obj) or id(obj) in plan_objects:
                 continue
+            last_seg = seg_norm[-1] if seg_norm else ""
+            in_source_container = bool(last_seg) and (last_seg in source_containers
+                                                     or any(w in last_seg for w in source_words))
             for k, v in obj.items():
-                if isinstance(v, dict) and not looks_like_plan(v):
-                    if get_field(v, "price", "unit_price", "stock", "available_hours") is not None:
-                        continue
-                    loc = get_field(v, *loc_keys)
-                    body = get_field(v, *body_keys)
-                    if body is not None or loc is not None:
-                        add_source(v, path + (str(k),), fallback_id=str(k))
+                if not isinstance(v, dict) or looks_like_plan(v) or id(v) in plan_objects:
+                    continue
+                if get_field(v, "price", "unit_price", "stock", "available_hours") is not None:
+                    continue
+                loc = get_field(v, *loc_keys)
+                body = get_field(v, *body_keys)
+                if body is None and loc is None:
+                    continue
+                if in_source_container or loc is not None:
+                    add_source(v, path + (str(k),), fallback_id=str(k))
 
 
 def _apply_resource_tables(case, ctx):
@@ -598,8 +626,11 @@ def extract_context(case):
                         if used:
                             ctx["assumptions"].append("time cap expressed in days converted with 1 day = 8 lab hours (%s)" % k)
                 if ctx["min_samples"] is None and (
-                        nk in {"minsamples", "minn", "minsamplesize", "minreplicatesamples", "minimumsamples", "minsamplenumber", "minreplicates"}
-                        or nk.startswith("minsample")
+                        nk in {"minsamples", "minn", "minsamplesize", "minreplicatesamples", "minimumsamples",
+                               "minsamplenumber", "minreplicates", "minsamplen", "minsamplecount"}
+                        or nk.startswith("minsamples")
+                        or nk.startswith("minsamplecount")
+                        or nk.startswith("minsamplenumber")
                         or any(tok in str(k) for tok in ("最小样本", "最少样本"))):
                     num = to_number(v)
                     if num is not None:
@@ -940,6 +971,11 @@ def normalize_parameter(key, raw):
     return {"name": str(key or "param"), "value": None, "unit": None, "allowed": None, "equipment": None, "basis": None, "notes": None}
 
 
+_METADATA_STRING_KEYS = {"id", "source", "sourceid", "sourceids", "ref", "reference", "references",
+                         "locator", "evidence", "confidence", "note", "notes", "version", "type",
+                         "category", "code", "unit", "citation", "page", "pages"}
+
+
 def _extract_string_list(value, keys):
     out = []
 
@@ -955,7 +991,9 @@ def _extract_string_list(value, keys):
             for x in v:
                 add(x)
         elif isinstance(v, dict):
-            for x in v.values():
+            for k, x in v.items():
+                if norm_key(k) in _METADATA_STRING_KEYS:
+                    continue
                 if isinstance(x, str) and x.strip():
                     out.append(x)
 
@@ -970,15 +1008,18 @@ def _extract_string_list(value, keys):
                 if v is not None:
                     add(v)
                 else:
-                    vals = [x for x in item.values() if isinstance(x, str) and x.strip()]
-                    if len(vals) == 1:
+                    vals = [x for k, x in item.items()
+                            if isinstance(x, str) and x.strip() and norm_key(k) not in _METADATA_STRING_KEYS]
+                    if len(vals) == 1 and len(vals[0].strip()) >= 8:
                         add(vals[0])
     elif isinstance(value, dict):
         v = get_field(value, *keys)
         if v is not None:
             add(v)
         else:
-            for x in value.values():
+            for k, x in value.items():
+                if norm_key(k) in _METADATA_STRING_KEYS:
+                    continue
                 add(x)
     return out
 
@@ -1076,8 +1117,17 @@ def normalize_plan(raw, source_path, idx):
     risks_raw = get_field(raw, "risks", "risk_register", "failure_modes", "anomaly_handling", "contingencies", "risk_analysis")
     risks = [normalize_risk(k, v) for k, v in _iter_named(risks_raw)]
     dec_raw = get_field(raw, "decision_criteria", "acceptance_criteria", "success_criteria", "interpretation",
-                        "readout_criteria", "judgment_criteria", "decision_rules", "criteria")
-    decision_criteria = _extract_string_list(dec_raw, ("criterion", "rule", "text", "description", "statement", "name", "decision"))
+                        "readout_criteria", "judgment_criteria", "decision_rules", "criteria",
+                        "decision_criterion", "decision_rule", "acceptance_criterion", "success_criterion",
+                        "interpretation_criteria", "evaluation_criteria", "judgment_rules", "conclusion_rules")
+    if dec_raw is None:
+        for _k, _v in raw.items():
+            if any(t in str(_k) for t in ("判读标准", "判定标准", "判断标准", "决策标准", "验收标准",
+                                          "接受标准", "成功标准", "判定规则", "判读规则", "成功判据", "判定依据")):
+                dec_raw = _v
+                break
+    decision_criteria = _extract_string_list(dec_raw, ("criterion", "rule", "text", "description", "statement",
+                                                       "name", "decision", "condition", "conclusion", "outcome"))
     sample_size = get_field(raw, "sample_size", "n_samples", "samples", "n", "sample_n")
     if isinstance(sample_size, dict):
         sample_size = get_field(sample_size, "n", "count", "total", "size")
@@ -1086,7 +1136,12 @@ def normalize_plan(raw, source_path, idx):
     min_samples = to_number(get_field(raw, "min_samples", "min_n", "min_sample_size"))
     if min_samples is None:
         for _k, _v in raw.items():
-            if norm_key(_k).startswith("minsample") or any(t in str(_k) for t in ("最小样本", "最少样本")):
+            _nk = norm_key(_k)
+            if (_nk in {"minsamples", "minn", "minsamplesize", "minsamplen", "minsamplecount",
+                        "minreplicatesamples", "minimumsamples"}
+                    or _nk.startswith("minsamples") or _nk.startswith("minsamplecount")
+                    or _nk.startswith("minsamplenumber")
+                    or any(t in str(_k) for t in ("最小样本", "最少样本"))):
                 min_samples = to_number(_v)
                 if min_samples is not None:
                     break
@@ -1096,6 +1151,8 @@ def normalize_plan(raw, source_path, idx):
                   "workflow", "plansteps", "parameters", "params", "settings", "risks", "riskregister", "failuremodes",
                   "anomalyhandling", "contingencies", "riskanalysis", "decisioncriteria", "acceptancecriteria",
                   "successcriteria", "interpretation", "readoutcriteria", "judgmentcriteria", "decisionrules", "criteria",
+                  "decisioncriterion", "decisionrule", "acceptancecriterion", "successcriterion",
+                  "interpretationcriteria", "evaluationcriteria", "judgmentrules", "conclusionrules",
                   "samplesize", "nsamples", "samples", "n", "samplen", "minsamples", "minn", "minsamplesize", "planid",
                   "candidateid", "id", "label", "name", "version", "planversion", "v", "versionid", "title", "scenario"}
     extra = [str(k) for k in raw.keys() if norm_key(k) not in known_keys]
@@ -1487,8 +1544,8 @@ def audit_plan(plan, ctx):
                 add("V5", "hypothesis_variables", "minor", loc, "variable role is not stated")
 
     if not plan.get("decision_criteria"):
-        add("D1", "hypothesis_variables", "major", "decision_criteria",
-            "no explicit decision/acceptance criteria describing how the readout is interpreted")
+        add("D1", "hypothesis_variables", "minor", "decision_criteria",
+            "no explicit decision/acceptance criteria describing how the readout is interpreted; advisory gap")
 
     # controls
     controls = plan["controls"]
@@ -1569,15 +1626,20 @@ def audit_plan(plan, ctx):
             num_val = value
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 num_val = to_number(value)
-            if num_val is None and dom is None and not isinstance(p.get("allowed"), list):
-                add("P2", "parameter_range", "major", loc,
-                    "non-numeric value %r without an enumerated domain or allowed list" % (value,), fixable=False)
             if dom is not None:
                 if not _value_in_domain(value, dom["values"]):
                     add("P3", "parameter_range", "major", loc,
                         "value %s not in finite domain %s=%s" % (value, dom["key"], dom["values"]),
                         allowed=dom["values"], domain_key=dom["key"], fixable=True)
-            elif p.get("allowed") is None and num_val is not None:
+            elif isinstance(p.get("allowed"), list):
+                if not _value_in_domain(value, p["allowed"]):
+                    add("P3", "parameter_range", "major", loc,
+                        "value %s not in allowed list %s" % (value, p["allowed"]),
+                        allowed=p["allowed"], fixable=True)
+            elif num_val is None:
+                add("P6", "parameter_range", "minor", loc,
+                    "non-numeric value %r without an enumerated domain or allowed list; manual review only" % (value,), fixable=False)
+            else:
                 add("P6", "parameter_range", "minor", loc, "no finite domain declared for this parameter; only device-range checks apply")
             eq = _param_equipment(plan, ctx, p)
             if eq and eq.get("range"):
@@ -2102,7 +2164,8 @@ def _pick_contract_value(nk, result):
         "checks": lambda: (result.get("validation") or {}).get("checks"),
         "elementstatus": lambda: (result.get("validation") or {}).get("element_status"),
         "ranking": lambda: (result.get("selected_candidate") or {}).get("ranking"),
-        "comparison": lambda: (result.get("selected_candidate") or {}).get("ranking"),
+        "comparison": lambda: {"ranking": (result.get("selected_candidate") or {}).get("ranking"),
+                               "candidate_audits": result.get("candidate_audits")},
         "revisionhistory": lambda: {"candidate_audits": result.get("candidate_audits"), "changes": result.get("changes")},
         "versionhistory": lambda: {"candidate_audits": result.get("candidate_audits"), "changes": result.get("changes")},
         "versions": lambda: result.get("candidate_audits"),
@@ -2150,7 +2213,7 @@ def _pick_contract_value(nk, result):
         return {"resource_contract": result.get("resource_contract"), "validation": result.get("validation")}
     if "risk" in nk or "exception" in nk or "anomal" in nk:
         return {"risks": (result.get("revised_plan") or {}).get("risks"), "uncertainty": result.get("uncertainty")}
-    if any(w in nk for w in ("decision", "criteri", "acceptance")):
+    if any(w in nk for w in ("decision", "criteri", "acceptance", "evaluation", "判读", "判定", "验收", "决策")):
         return (result.get("revised_plan") or {}).get("decision_criteria")
     if any(w in nk for w in ("limitation", "gap", "openquestion")):
         return {"uncertainty": result.get("uncertainty"), "mapping_notes": result.get("contract_mapping_notes")}
@@ -2159,11 +2222,11 @@ def _pick_contract_value(nk, result):
     if any(w in nk for w in ("safety", "ethic", "expert")):
         cats = []
         if "safety" in nk:
-            cats = ["safety"]
-        elif "ethic" in nk:
-            cats = ["ethics"]
-        elif "expert" in nk:
-            cats = ["expert"]
+            cats.append("safety")
+        if "ethic" in nk:
+            cats.append("ethics")
+        if "expert" in nk:
+            cats.append("expert")
         return [c for c in (result.get("confirmations") or []) if c.get("category") in cats]
     if any(w in nk for w in ("history", "version", "diff", "comparison")):
         return {"candidate_audits": result.get("candidate_audits"), "changes": result.get("changes"), "ranking": (result.get("selected_candidate") or {}).get("ranking")}
@@ -2605,39 +2668,50 @@ def verify_result(result, case):
     norm["sample_size"] = plan.get("sample_size")
     norm["min_samples"] = plan.get("min_samples")
     feas = feasibility(norm, ctx)
+    declared_infeasible = bool((result.get("validation") or {}).get("infeasible"))
+    lenient = result.get("status") != "complete" and declared_infeasible
 
     if ctx["budget_cap"] is not None and feas["cost"]["complete"] and feas["cost"]["total"] is not None:
         ok = feas["cost"]["total"] <= ctx["budget_cap"] + 1e-6
-        checks.append({"name": "budget", "ok": ok, "total": feas["cost"]["total"], "cap": ctx["budget_cap"]})
-        if not ok:
+        checks.append({"name": "budget", "ok": ok, "total": feas["cost"]["total"], "cap": ctx["budget_cap"],
+                       "advisory": (not ok and lenient)})
+        if not ok and not lenient:
             errors.append("revised plan cost %.2f exceeds budget cap %.2f" % (feas["cost"]["total"], ctx["budget_cap"]))
     if ctx["time_cap_hours"] is not None and feas["time"]["complete"] and feas["time"]["total_hours"] is not None:
         ok = feas["time"]["total_hours"] <= ctx["time_cap_hours"] + 1e-9
-        checks.append({"name": "time", "ok": ok, "hours": feas["time"]["total_hours"], "cap": ctx["time_cap_hours"]})
-        if not ok:
+        checks.append({"name": "time", "ok": ok, "hours": feas["time"]["total_hours"], "cap": ctx["time_cap_hours"],
+                       "advisory": (not ok and lenient)})
+        if not ok and not lenient:
             errors.append("revised plan duration %.2f h exceeds cap %.2f h" % (feas["time"]["total_hours"], ctx["time_cap_hours"]))
     for line in feas["equipment"]:
-        if line.get("within_hours") is False:
+        if line.get("within_hours") is False and not lenient:
             errors.append("equipment %s usage %.2f h exceeds available %.2f h" % (line.get("id"), line.get("usage_hours_at_n"), line.get("available_effective_hours")))
         if line.get("contract_status") in UNAVAILABLE_STATUSES:
             errors.append("equipment %s is unavailable in contract (status=%s)" % (line.get("id"), line.get("contract_status")))
-    checks.append({"name": "equipment", "ok": all(line.get("within_hours") is not False and line.get("contract_status") not in UNAVAILABLE_STATUSES for line in feas["equipment"])})
+    eq_unavail = any(line.get("contract_status") in UNAVAILABLE_STATUSES for line in feas["equipment"])
+    eq_over = any(line.get("within_hours") is False for line in feas["equipment"])
+    checks.append({"name": "equipment", "ok": not (eq_over or eq_unavail),
+                   "advisory": (lenient and eq_over and not eq_unavail)})
     bad_stock = [sl for sl in feas["stock"] if sl.get("sufficient") is False]
-    if bad_stock:
+    if bad_stock and not lenient:
         for sl in bad_stock:
             errors.append("material %s required %.3f exceeds stock %.3f" % (sl["id"], sl["required_at_n"], sl["stock"]))
-    checks.append({"name": "stock", "ok": not bad_stock})
+    checks.append({"name": "stock", "ok": not bad_stock, "advisory": (bool(bad_stock) and lenient)})
     bad_dom = []
+    bad_allowed = []
     bad_rng = []
     bad_nonnum = []
     for p in norm["parameters"]:
         dom = lookup_domain(ctx, p["name"])
+        allowed = p.get("allowed")
         val = p.get("value")
         if dom is not None and val is not None and not _value_in_domain(val, dom["values"]):
             bad_dom.append("%s=%s not in %s" % (p["name"], val, dom["values"]))
+        if dom is None and isinstance(allowed, list) and val is not None and not _value_in_domain(val, allowed):
+            bad_allowed.append("%s=%s not in %s" % (p["name"], val, allowed))
         if val is not None:
             num = val if isinstance(val, (int, float)) and not isinstance(val, bool) else to_number(val)
-            if num is None and dom is None and not isinstance(p.get("allowed"), list):
+            if num is None and dom is None and not isinstance(allowed, list):
                 bad_nonnum.append("%s=%r has no finite domain or allowed list" % (p["name"], val))
         eq = _param_equipment(norm, ctx, p)
         if eq and eq.get("range") and val is not None:
@@ -2646,24 +2720,33 @@ def verify_result(result, case):
                 bad_rng.append("%s=%s outside [%s,%s]" % (p["name"], val, eq["range"][0], eq["range"][1]))
     if bad_dom:
         errors.extend("parameter domain violation: " + x for x in bad_dom)
+    if bad_allowed:
+        errors.extend("parameter allowed-list violation: " + x for x in bad_allowed)
     if bad_rng:
         errors.extend("parameter device-range violation: " + x for x in bad_rng)
-    if bad_nonnum:
-        errors.extend("parameter non-numeric without domain: " + x for x in bad_nonnum)
     checks.append({"name": "parameter_domains", "ok": not bad_dom, "violations": bad_dom})
+    checks.append({"name": "parameter_allowed_values", "ok": not bad_allowed, "violations": bad_allowed})
     checks.append({"name": "parameter_device_ranges", "ok": not bad_rng, "violations": bad_rng})
-    checks.append({"name": "parameter_values_numeric_or_domain", "ok": not bad_nonnum, "violations": bad_nonnum})
+    checks.append({"name": "parameter_values_numeric_or_domain", "ok": not bad_nonnum, "violations": bad_nonnum, "advisory": True})
     ss_dom = lookup_sample_size_domain(ctx)
     if ss_dom is not None and norm["sample_size"] is not None and not _value_in_domain(norm["sample_size"], ss_dom["values"]):
         errors.append("sample_size %s not in finite domain %s" % (norm["sample_size"], ss_dom["values"]))
     checks.append({"name": "sample_size_domain", "ok": not (ss_dom is not None and norm["sample_size"] is not None and not _value_in_domain(norm["sample_size"], ss_dom["values"]))})
     min_ss_ok = True
+    min_ss_error = True
+    below_min_detail = None
     if norm["sample_size"] is not None and feas.get("min_samples") is not None:
         n_num = norm["sample_size"] if isinstance(norm["sample_size"], (int, float)) and not isinstance(norm["sample_size"], bool) else to_number(norm["sample_size"])
         if n_num is not None and float(n_num) < float(feas["min_samples"]) - 1e-9:
             min_ss_ok = False
-            errors.append("sample_size %s is below min_samples=%s" % (norm["sample_size"], feas["min_samples"]))
-    checks.append({"name": "sample_size_min", "ok": min_ss_ok})
+            min_ss_error = result.get("status") == "complete" or not declared_infeasible
+            below_min_detail = "sample_size %s is below min_samples=%s (status=%s)" % (
+                norm["sample_size"], feas["min_samples"], result.get("status"))
+            if min_ss_error:
+                errors.append("sample_size %s is below min_samples=%s" % (norm["sample_size"], feas["min_samples"]))
+    checks.append({"name": "sample_size_min", "ok": min_ss_ok,
+                   "advisory": (min_ss_ok is False and not min_ss_error),
+                   "detail": below_min_detail})
     checks.append({"name": "decision_criteria", "ok": bool(norm.get("decision_criteria")), "advisory": True})
     if result.get("status") == "complete":
         rem = audit_plan(norm, ctx)

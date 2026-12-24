@@ -65,7 +65,7 @@
 
 - 每页必须有备注且 ≥ `notes_min_chars`；备注不得复制页面文字（字符三元组重合率 > 0.80 报 `notes_copied_from_slide`）；不同页备注不得完全相同；低多样性（unique ratio < 0.55 且长度 > 120）给 warning。
 - 自动计划在来源句池耗尽时按页序确定性轮换候选句，并通过 `_dedup_notes` 为重复备注追加本页主题标识（仍重复时再加字母后缀 a/b/…，不含任何数字），保证小来源多页时备注仍互不相同且不触发 V09（V07 不误报）。
-- 自动计划为每页从剩余来源句池选取与标题/要点/claim 词重叠最高且未使用的一条来源句（`_slide_context`），作为 source context 传给 `make_notes(context=...)` 写入备注并标记该句已用；该句是来源原文，故备注中的数字仍可追溯。
+- 自动计划为每页从剩余来源句池选取与标题/要点/claim 词重叠最高且未使用的一条来源句（`_slide_context`），作为 source context 传给 `make_notes(context=...)` 写入备注并标记该句已用；该句是来源原文，故备注中的数字仍可追溯。该句同时经 `_with_context_evidence` 以 `supports=speaker note context` 加入该页 evidence，保证上下文句引用的 `Fig./Table/图/表` 也被 V08 证据覆盖（自动计划的 structural/edit/insert 分支均如此，避免备注引用图表却缺证据的 V08 error）。
 
 ## 8. 渲染与预览诚实性（V13）
 
@@ -119,7 +119,7 @@
 - 起始页缺正文/标题占位符时走结构页分支：不生成要点、保留可用标题，从来源选一句作 claim/备注与证据（`supports=speaker note`），reason 说明缺失的槽位。
 - 超出 `slide_count` 时优先删除目录/备份/致谢/低覆盖页；不足时用未使用来源内容 `insert`；随后按占位符几何做密度裁剪。
 - 证据引言由要点反向匹配来源句（词令牌覆盖 ≥ 0.45）得到；匹配不到则回退到来源句本身，不编造引言。
-- 自动计划从剩余来源句池按与标题/要点/claim 的词重叠选一条未使用来源句（`_slide_context`），作为备注 source context 传给 `make_notes(context=...)`（英文 `Add this source context: ...`、中文 `讲解时补充这条来源细节：...`）并标记已用。
+- 自动计划从剩余来源句池按与标题/要点/claim 的词重叠选一条未使用来源句（`_slide_context`），作为备注 source context 传给 `make_notes(context=...)`（英文 `Add this source context: ...`、中文 `讲解时补充这条来源细节：...`）并标记已用；该句同时经 `_with_context_evidence` 作为 `speaker note context` 证据并入该页 evidence，备注中出现的图表编号仍有证据支撑。
 - 自动计划为抽取式（extractive）结果，写入 `uncertainty`（`heuristic_plan`）与 `limitations`，需人工复核措辞。
 - 每页推断叙事角色 `role`（如 `opening/background/method/result/conclusion`）写入 `edit_plan.json`/`outline.json`/`page_standard.json`；自动计划与最终 outline 的每页 `transition` 记录下一页标题或收束说明。
 

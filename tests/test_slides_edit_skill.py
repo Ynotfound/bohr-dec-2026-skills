@@ -1438,6 +1438,53 @@ class Round4PlanAndContractTest(TmpCase):
         vres = PL.validate_plan(plan, constraints, 1, PL.norm_ws(source), baseline_slides=baseline)
         self.assertTrue(vres["ok"], vres["issues"])
 
+    def test_auto_plan_context_figure_evidence_and_v08(self):
+        # Auto-plan notes quote a source-context sentence; if that sentence cites a
+        # figure/table, the same sentence must be attached to the slide evidence.
+        source = ("Electrode A retained 87.3% capacity after 1200 cycles at 1 C.\n"
+                  "The electrode cycling retention curves in Fig. 7 compare electrode performance after 1200 cycles.\n"
+                  "Electrode impedance fell after cycling.\n")
+        baseline = [{"title": "Electrode A retained 87.3% capacity in 1200 cycles test", "body": ["x" * 130],
+                     "notes": "", "layout_name": "Title and Content",
+                     "placeholders": [{"ph": "title"}, {"ph": "body"}]}]
+        constraints = {"slide_count": 1, "max_bullets": 1, "max_bullet_chars": 80,
+                       "max_title_chars": 70, "notes_min_chars": 80, "language": "en"}
+        plan = PL.build_auto_plan(source, baseline, constraints)
+        slide = plan["slides"][0]
+        self.assertIn("Add this source context: The electrode cycling retention curves in Fig. 7", slide["notes"])
+        ctx_ev = [e for e in slide["evidence"] if e.get("supports") == "speaker note context"]
+        self.assertEqual(len(ctx_ev), 1)
+        self.assertIn("Fig. 7", ctx_ev[0]["quote"])
+        self.assertTrue(ctx_ev[0].get("figure"))
+        text = " ".join([slide["title"]] + slide["bullets"] + [slide["notes"]])
+        covered = set()
+        for e in slide["evidence"]:
+            covered |= PL.fig_keys(e.get("quote", ""))
+            for key in ("figure", "table"):
+                if e.get(key):
+                    covered |= PL.fig_keys(str(e[key]))
+        self.assertTrue(PL.fig_keys(text) <= covered, (PL.fig_keys(text), covered))
+        vres = PL.validate_plan(plan, constraints, 1, PL.norm_ws(source), baseline_slides=baseline)
+        self.assertTrue(vres["ok"], vres["issues"])
+
+        source_full = ("Electrode A retained 87.3% capacity after 1200 cycles at 1 C.\n"
+                       "The electrode cycling retention curves in Fig. 7 compare electrode performance after 1200 cycles.\n"
+                       "Electrode impedance fell after cycling.\n"
+                       "Electrode B retained 91.2% capacity after 800 cycles at 2 C.\n"
+                       "The electrode synthesis followed a two-step heating protocol.\n")
+        case_dir = make_case(self.tmp, overrides={
+            "constraints": {"audience": "fictional group meeting", "minutes": 4, "slide_count": 1,
+                            "max_bullets": 2, "max_bullet_chars": 95, "max_title_chars": 64,
+                            "notes_min_chars": 60, "language": "en"}})
+        (case_dir / "sample_source.md").write_text(source_full, encoding="utf8")
+        out = self.tmp / "out"
+        rc, stdout, err = run_cli("run", "--case", case_dir, "--out", out, "--auto")
+        self.assertEqual(rc, 0, stdout + err)
+        res = jload(out / "result.json")
+        self.assertEqual(res["status"], "ok")
+        self.assertTrue(res["verification"]["ok"], res["verification"]["issues"])
+        self.assertNotIn("figure_reference_without_evidence", issue_codes(res["verification"]))
+
     def test_contract_camelcase_fuzzy_and_derived_fields(self):
         fields = ["caseId", "slideTitles", "slideCount", "speakerNotes", "evidenceCount",
                   "finalDeckPath", "renderedPreviewFiles", "verificationOk", "verificationErrors",

@@ -1626,6 +1626,22 @@ def _slide_context(slide_tokens, pool, used):
     return best, best['text']
 
 
+def _with_context_evidence(evidence, ctx_p, slide_no):
+    """Attach the notes source-context sentence to the slide evidence.
+
+    Notes quote the context sentence verbatim, so any Fig./Table mention it
+    carries must also be covered by an evidence quote for that slide (V08).
+    """
+    if ctx_p is None:
+        return evidence
+    have = set(e.get('quote') for e in evidence if isinstance(e, dict))
+    for item in _evidence_from_quotes([('speaker note context', ctx_p)], slide_no):
+        if item.get('quote') not in have:
+            evidence.append(item)
+            have.add(item.get('quote'))
+    return evidence
+
+
 def build_auto_plan(source_text, baseline_slides, constraints, source_meta=None):
     sc = dict(DEFAULT_CONSTRAINTS)
     sc.update(constraints or {})
@@ -1714,7 +1730,7 @@ def build_auto_plan(source_text, baseline_slides, constraints, source_meta=None)
                 bits.append('layout has no body placeholder, bullets left empty')
             result_slides.append({'action': 'edit', 'source_slide': b['index'],
                                   'title': title, 'bullets': [], 'claim': claim, 'notes': notes,
-                                  'evidence': _evidence_from_quotes([('speaker note', chosen_p)], final_no),
+                                  'evidence': _with_context_evidence(_evidence_from_quotes([('speaker note', chosen_p)], final_no), ctx_p, final_no),
                                   'reason': 'Kept as a structural slide (%s); speaker note and evidence still point to the source.' % '; '.join(bits),
                                   'layout': b['layout']})
             last_src = b['index']
@@ -1770,6 +1786,7 @@ def build_auto_plan(source_text, baseline_slides, constraints, source_meta=None)
         ctx_p, ctx_text = _slide_context(tokens(' '.join([title, claim] + bullets)), pool, used)
         if ctx_p is not None:
             used.add(ctx_p['idx'])
+        evidence = _with_context_evidence(evidence, ctx_p, final_no)
         notes = _dedup_notes(make_notes(lang, claim, bullets, notes_min, ctx_text or None), lang, final_no, title, seen_notes)
         bits = []
         if len(b['body']) > max_bullets:
@@ -1807,6 +1824,7 @@ def build_auto_plan(source_text, baseline_slides, constraints, source_meta=None)
         ctx_p, ctx_text = _slide_context(tokens(' '.join([title, claim] + bullets)), pool, used)
         if ctx_p is not None:
             used.add(ctx_p['idx'])
+        evidence = _with_context_evidence(evidence, ctx_p, final_no)
         notes = _dedup_notes(make_notes(lang, claim, bullets, notes_min, ctx_text or None), lang, final_no, title, seen_notes)
         result_slides.append({'action': 'insert', 'source_slide': None, 'after': last_src,
                               'title': title, 'bullets': bullets, 'claim': claim, 'notes': notes,

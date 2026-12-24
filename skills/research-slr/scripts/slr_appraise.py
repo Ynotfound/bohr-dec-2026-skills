@@ -130,6 +130,18 @@ def _weight(grade):
     return {'high': 1.0, 'moderate': 0.75, 'low': 0.5, 'not_assessable': 0.0}.get(grade, 0.0)
 
 
+def _grade_rationale(dims, total, grade, basis, provisional=False):
+    parts = []
+    for d in dims or []:
+        sc = d.get('score')
+        parts.append(str(d.get('id')) + '=' + ('NA' if sc is None else str(sc)))
+    txt = 'SLR-Lite total ' + ('NA' if total is None else str(total)) + '/10 on ' + str(basis) + ' (' + ', '.join(parts) + ') -> ' + str(grade)
+    if provisional and total is not None and total >= 8 and grade == 'moderate':
+        txt += ' (provisional cap: abstract-only evidence downgrades high to moderate)'
+    txt += '; weight ' + str(_weight(grade)) + ' used in synthesis confidence and conflict adjudication.'
+    return txt
+
+
 def appraise_record(rec, rubric=None, override=None):
     rubric = rubric or DEFAULT_RUBRIC
     provided_q = _normalize_provided_quality(rec.get('quality'))
@@ -155,7 +167,7 @@ def appraise_record(rec, rubric=None, override=None):
             dims.append({'id': dim_id, 'label_zh': spec.get('label_zh'), 'label_en': spec.get('label_en'), 'max': 2, 'score': score, 'judgment': judgment, 'evidence': ev, 'matched': []})
         grade = 'high' if total >= 8 else ('moderate' if total >= 5 else 'low')
         notes = [clean_text(override.get('note'), False)] if override.get('note') else []
-        return {'record_id': rec['id'], 'basis': 'agent_override', 'provisional': False, 'dimensions': dims, 'total': total, 'max': 10, 'grade': grade, 'weight': _weight(grade), 'grade_meaning': GRADE_MEANING.get(grade), 'source': 'agent_override', 'provided_quality': provided_q, 'notes': notes}
+        return {'record_id': rec['id'], 'basis': 'agent_override', 'provisional': False, 'dimensions': dims, 'total': total, 'max': 10, 'grade': grade, 'weight': _weight(grade), 'grade_meaning': GRADE_MEANING.get(grade), 'grade_rationale': _grade_rationale(dims, total, grade, 'agent_override', False), 'source': 'agent_override', 'provided_quality': provided_q, 'notes': notes}
     basis, text, field = _choose_basis(rec)
     if basis in ('metadata_only', 'title'):
         dims = [{'id': spec['id'], 'label_zh': spec.get('label_zh'), 'label_en': spec.get('label_en'), 'max': 2, 'score': None, 'judgment': 'not_assessable', 'evidence': [], 'matched': []} for spec in rubric.get('dimensions', [])]
@@ -169,7 +181,7 @@ def appraise_record(rec, rubric=None, override=None):
             total = None
             source = 'rubric'
             note = 'No abstract or full text available; quality cannot be appraised.'
-        return {'record_id': rec['id'], 'basis': basis, 'provisional': True, 'dimensions': dims, 'total': total, 'max': 10, 'grade': grade, 'weight': _weight(grade), 'grade_meaning': GRADE_MEANING.get(grade), 'source': source, 'provided_quality': provided_q, 'notes': [note]}
+        return {'record_id': rec['id'], 'basis': basis, 'provisional': True, 'dimensions': dims, 'total': total, 'max': 10, 'grade': grade, 'weight': _weight(grade), 'grade_meaning': GRADE_MEANING.get(grade), 'grade_rationale': _grade_rationale(dims, total, grade, basis, True), 'source': source, 'provided_quality': provided_q, 'notes': [note]}
     dims = []
     total = 0
     any_signal = False
@@ -201,7 +213,7 @@ def appraise_record(rec, rubric=None, override=None):
         notes.append('No rubric signals found in available text; grade set to not_assessable rather than guessing.')
     if provided_q:
         notes.append('Case-provided quality value present; rubric assessment is reported separately and does not overwrite it.')
-    return {'record_id': rec['id'], 'basis': basis, 'provisional': provisional, 'dimensions': dims, 'total': total, 'max': 10, 'grade': grade, 'weight': _weight(grade), 'grade_meaning': GRADE_MEANING.get(grade), 'source': 'rubric', 'provided_quality': provided_q, 'notes': notes}
+    return {'record_id': rec['id'], 'basis': basis, 'provisional': provisional, 'dimensions': dims, 'total': total, 'max': 10, 'grade': grade, 'weight': _weight(grade), 'grade_meaning': GRADE_MEANING.get(grade), 'grade_rationale': _grade_rationale(dims, total, grade, basis, provisional), 'source': 'rubric', 'provided_quality': provided_q, 'notes': notes}
 
 
 EXTRACT_ALIASES = {
@@ -227,9 +239,18 @@ def classify_direction(text):
     s = text or ''
     if not s.strip():
         return 'unclear', []
-    nulls = _NULL_PAT.findall(s)
-    pos = _POS_PAT.findall(s)
-    neg = _NEG_PAT.findall(s)
+    nulls = list(_NULL_PAT.findall(s))
+    pos, neg = [], []
+    for m in _POS_PAT.finditer(s):
+        if _negated_before(s, m.start()):
+            nulls.append(('not ' + m.group(0))[:40])
+        else:
+            pos.append(m.group(0))
+    for m in _NEG_PAT.finditer(s):
+        if _negated_before(s, m.start()):
+            nulls.append(('not ' + m.group(0))[:40])
+        else:
+            neg.append(m.group(0))
     if nulls:
         return 'null', nulls[:3]
     if pos and neg:
@@ -292,14 +313,38 @@ def _find_sentence(text, field, cue, skip_negated=False):
     return None
 
 
+_FIND_START = re.compile(r'(?i)^\s*(?:results?|findings?|conclusions?|results and conclusions|结果|结果显示|结论)\s*[:：]')
+_FIND_BAD = re.compile(r'(?i)^\s*(?:background|introduction|objective|objectives|aim|aims|purpose|methods?|design|setting|participants?)\s*[:：]|^\s*(?:背景|目的|方法|设计)\s*[:：]')
+_FIND_NUM = re.compile(r'(?i)\bp\s*[=<>≤≥]\s*0?\.\d+|\d+(?:\.\d+)?\s*%|\b(?:a?RR|a?OR|a?HR)\s*[=:]|\bCI\b|提高|降低|改善|升高|增加|下降|减少|无显著|未见')
+
+
 def _find_finding(rec):
+    best = None
     for field in ('abstract', 'fulltext'):
         text = rec.get(field) or ''
-        if text.strip():
-            hit = _find_sentence(text, field, _FINDING_CUE)
-            if hit:
-                return hit
-    return None
+        if not text.strip():
+            continue
+        for i, sent in enumerate(sentences(text)):
+            st = sent['text']
+            if not _FINDING_CUE.search(st):
+                continue
+            score = 0
+            if _FIND_START.search(st):
+                score += 3
+            if _FIND_NUM.search(st):
+                score += 1
+            if _FIND_BAD.search(st):
+                score -= 2
+            if _NULL_PAT.search(st) or _POS_PAT.search(st) or _NEG_PAT.search(st):
+                score += 1
+            if best is None or score > best[0]:
+                quote = st[:320]
+                end = sent['start'] + len(quote)
+                best = (score, {'value': quote, 'quote': quote, 'field': field,
+                                'locator': make_locator(field, i, sent['start'], end, text)})
+        if best and best[0] >= 3:
+            break
+    return best[1] if best else None
 
 
 def _find_sample_size(rec):
@@ -327,9 +372,145 @@ def _find_limitations(rec):
     return None
 
 
-def extract_study(rec):
+def _term_search_forms(term):
+    t = clean_text(term, False).strip().lower()
+    if not t:
+        return []
+    out = [t]
+    if '-' in t:
+        out.append(t.replace('-', ' '))
+    if ' ' in t:
+        words = t.split()
+        if words[-1].endswith('s') and not words[-1].endswith('ss') and len(words[-1]) > 3:
+            out.append(' '.join(words[:-1] + [words[-1][:-1]]))
+    elif t.endswith('s') and not t.endswith('ss') and len(t) > 3:
+        out.append(t[:-1])
+    return out
+
+
+def _match_terms_in_text(text, terms):
+    low = clean_text(text, False).lower()
+    hits = []
+    for t in terms or []:
+        for v in _term_search_forms(t):
+            if v and v in low and v not in [x.lower() for x in hits]:
+                hits.append(v)
+    return hits
+
+
+def _find_text_field(rec, key, terms):
+    """Find the sentence with the most concept-term matches; value = matched phrases, quote = verbatim sentence."""
+    if not terms:
+        return None
+    best = None
+    for field in ('abstract', 'fulltext'):
+        text = rec.get(field) or ''
+        if not text.strip():
+            continue
+        for i, sent in enumerate(sentences(text)):
+            hits = _match_terms_in_text(sent['text'], terms)
+            if not hits:
+                continue
+            if best is None or len(hits) > best[0]:
+                quote = sent['text'][:320]
+                end = sent['start'] + len(quote)
+                best = (len(hits), {'value': '; '.join(hits[:3])[:120], 'quote': quote, 'field': field,
+                                    'locator': make_locator(field, i, sent['start'], end, text),
+                                    'matched_terms': hits[:6]})
+        if best and best[0] >= 2:
+            break
+    return best[1] if best else None
+
+
+_EFFECT_PAT = re.compile(r'(?i)\b(?:a?RR|a?OR|a?HR|IRR|a?IRR|RRR|beta|a?MD|SMD|WMD|RD|NNT)\s*[=:]\s*[-+]?\d+(?:\.\d+)?(?:\s*\((?:[^()]{0,48})\))?|\b(?:p|P)\s*[=<>≤≥]\s*0?\.\d+|\bCI\s*[:=]?\s*\[?[-+]?\d+(?:\.\d+)?\s*[,;–-]\s*[-+]?\d+(?:\.\d+)?\]?|[-+]?\d+(?:\.\d+)?\s*%\s*(?:increase|decrease|reduction|improvement|higher|lower|risk)?|升高|降低|增加|减少|提高|下降\s*\d+(?:\.\d+)?\s*%')
+
+
+def _find_effect(rec, key_finding=None):
+    fields_order = []
+    if isinstance(key_finding, dict) and key_finding.get('field'):
+        fields_order.append(key_finding['field'])
+    for f in ('abstract', 'fulltext'):
+        if f not in fields_order:
+            fields_order.append(f)
+    for field in fields_order:
+        text = rec.get(field) or ''
+        if not text.strip():
+            continue
+        for i, sent in enumerate(sentences(text)):
+            if not _EFFECT_PAT.search(sent['text']):
+                continue
+            quote = sent['text'][:320]
+            end = sent['start'] + len(quote)
+            vals = []
+            for mm in _EFFECT_PAT.finditer(sent['text']):
+                v = clean_text(mm.group(0), False)
+                if v and v.lower() not in [x.lower() for x in vals]:
+                    vals.append(v)
+                if len(vals) >= 3:
+                    break
+            return {'value': '; '.join(vals)[:160], 'quote': quote, 'field': field,
+                    'locator': make_locator(field, i, sent['start'], end, text)}
+    return None
+
+
+_SETTING_RE = re.compile(r'(?i)\b(?:community[- ]dwelling|community[- ]based|community|hospital|clinic|outpatient|inpatient|primary care|secondary care|tertiary care|school|university|rural|urban|national|population[- ]based|multi[- ]?cent(?:er|re)|single[- ]cent(?:er|re)|nursing home|household|workplace|emergency department|intensive care)\b|社区|医院|门诊|住院|基层|农村|城市|多中心|单中心|全国|养老院|家庭')
+_COMP_RE = re.compile(r'(?i)\b(?:compared (?:with|to)|versus|vs\.?)\s+([A-Za-z][A-Za-z0-9 \-]{1,50})')
+
+
+def _find_setting(rec):
+    for field in ('abstract', 'fulltext'):
+        text = rec.get(field) or ''
+        if not text.strip():
+            continue
+        for i, sent in enumerate(sentences(text)):
+            if not _SETTING_RE.search(sent['text']):
+                continue
+            quote = sent['text'][:320]
+            end = sent['start'] + len(quote)
+            vals = []
+            for mm in _SETTING_RE.finditer(sent['text']):
+                v = clean_text(mm.group(0), False)
+                if v and v.lower() not in [x.lower() for x in vals]:
+                    vals.append(v)
+                if len(vals) >= 3:
+                    break
+            return {'value': '; '.join(vals)[:120], 'quote': quote, 'field': field,
+                    'locator': make_locator(field, i, sent['start'], end, text)}
+    return None
+
+
+def _find_comparison(rec, terms=None):
+    hit = _find_text_field(rec, 'comparison', terms) if terms else None
+    if hit:
+        return hit
+    for field in ('abstract', 'fulltext'):
+        text = rec.get(field) or ''
+        if not text.strip():
+            continue
+        for i, sent in enumerate(sentences(text)):
+            m = _COMP_RE.search(sent['text'])
+            if not m:
+                continue
+            cand = ' '.join(clean_text(m.group(1), False).strip(' .,;:').split()[:6])
+            if cand:
+                quote = sent['text'][:320]
+                end = sent['start'] + len(quote)
+                return {'value': cand[:100], 'quote': quote, 'field': field,
+                        'locator': make_locator(field, i, sent['start'], end, text)}
+    return None
+
+
+def extract_study(rec, pico=None):
+    pico = pico if isinstance(pico, dict) else {}
+    pico_terms = {}
+    for pk in ('population', 'intervention', 'comparison', 'outcome', 'context'):
+        try:
+            pico_terms[pk] = _search_terms(pico.get(pk))
+        except Exception:
+            pico_terms[pk] = []
     fields = {}
     missing = []
+
     def put(key, value, source, locator=None, quote=None, field=None, extra=None):
         item = {'value': value, 'source': source, 'locator': locator, 'quote': quote}
         if field:
@@ -341,6 +522,22 @@ def extract_study(rec):
         k, v = _extra_lookup(rec, EXTRACT_ALIASES[key])
         if v is not None:
             put(key, clean_text(v, False), 'provided:' + str(k), str(k) + ':provided')
+            continue
+        hit = None
+        try:
+            if key == 'effect':
+                hit = _find_effect(rec, fields.get('key_finding'))
+            elif key == 'setting':
+                hit = _find_text_field(rec, 'setting', pico_terms.get('context')) or _find_setting(rec)
+            elif key == 'comparison':
+                hit = _find_comparison(rec, pico_terms.get('comparison'))
+            elif pico_terms.get(key):
+                hit = _find_text_field(rec, key, pico_terms.get(key))
+        except Exception:
+            hit = None
+        if hit:
+            put(key, hit['value'], 'text_extraction:' + hit['field'], hit['locator'], hit['quote'], hit['field'],
+                extra={'matched_terms': hit.get('matched_terms', [])})
         else:
             fields[key] = None
             missing.append(key)
@@ -400,22 +597,45 @@ def extract_study(rec):
         missing.append('direction')
     return {'record_id': rec['id'],
             'citation': {'title': rec.get('title', ''), 'authors': clean_text(rec.get('authors'), False), 'year': rec.get('year'), 'venue': clean_text(rec.get('venue'), False), 'doi': rec.get('doi_norm') or '', 'language': rec.get('language', ''), 'type': rec.get('type_raw') or rec.get('type_norm') or '', 'url': clean_text(rec.get('url'), False)},
-            'fields': fields, 'missing_fields': missing}
+            'fields': fields, 'missing_fields': missing,
+            'extraction_notes': 'Fields sourced from case-provided values are marked provided:<field>; fields sourced from text carry verbatim quotes and locators (source=text_extraction:<field>) whose value is the matched phrase(s) from the quoted sentence - verify against the quote. Fields without provided or quoted support stay null and are listed in missing_fields.'}
+
+
+def _assign_outcome_keys(included_recs, ext_by):
+    keys = {}
+    labels = {}
+    for rec in included_recs:
+        rid = rec['id']
+        f = (ext_by.get(rid) or {}).get('fields') or {}
+        out = f.get('outcome')
+        if isinstance(out, dict) and out.get('value'):
+            okey = norm_title(out['value']) or 'overall_finding'
+            keys[rid] = okey
+            labels[okey] = out['value']
+        else:
+            keys[rid] = 'overall_finding'
+            labels.setdefault('overall_finding', 'overall reported finding')
+    explicit = sorted(set(k for k in keys.values() if k != 'overall_finding'))
+    if len(explicit) == 1 and 'overall_finding' in keys.values():
+        for rid in list(keys):
+            if keys[rid] == 'overall_finding':
+                keys[rid] = explicit[0]
+        labels.pop('overall_finding', None)
+    return keys, labels
 
 
 def detect_conflicts(included_recs, extractions):
     ext_by = {e['record_id']: e for e in extractions}
+    keys, labels = _assign_outcome_keys(included_recs, ext_by)
     groups = {}
     for rec in included_recs:
         rid = rec['id']
         f = ext_by[rid]['fields']
-        out = f.get('outcome')
-        label = out['value'] if out and out.get('value') else 'overall reported finding'
-        okey = (norm_title(out['value']) if out and out.get('value') else '') or 'overall_finding'
+        okey = keys.get(rid, 'overall_finding')
         d = f.get('direction')
         dv = d['value'] if d and d.get('value') in ('positive', 'negative', 'null', 'mixed') else 'unclear'
         kf = f.get('key_finding')
-        g = groups.setdefault(okey, {'outcome_label': label, 'items': []})
+        g = groups.setdefault(okey, {'outcome_label': labels.get(okey, 'overall reported finding'), 'items': []})
         g['items'].append({'record_id': rid, 'direction': dv, 'field': (kf.get('field') if kf else None), 'locator': (kf.get('locator') if kf else None), 'quote': (kf.get('quote') if kf else None), 'finding': (kf.get('value') if kf else None), 'grade': ext_by[rid].get('quality_grade')})
     conflicts = []
     for okey in sorted(groups):
@@ -478,13 +698,11 @@ def build_synthesis(zh, included_recs, appraisals, extractions, conflicts):
             add('uncertain', stmt, ev, [rid], 'uncertain', 'Missing finding text; excluded from directional synthesis.')
 
     groups = {}
+    ok_keys, ok_labels = _assign_outcome_keys(included_recs, ext_by)
     for rec in included_recs:
         rid = rec['id']
-        f = ext_by[rid]['fields']
-        out = f.get('outcome')
-        label = out['value'] if out and out.get('value') else 'overall reported finding'
-        okey = (norm_title(out['value']) if out and out.get('value') else '') or 'overall_finding'
-        groups.setdefault(okey, {'label': label, 'rids': []})['rids'].append(rid)
+        okey = ok_keys.get(rid, 'overall_finding')
+        groups.setdefault(okey, {'label': ok_labels.get(okey, 'overall reported finding'), 'rids': []})['rids'].append(rid)
     for okey in sorted(groups):
         g = groups[okey]
         rids = g['rids']
@@ -555,6 +773,103 @@ def build_synthesis(zh, included_recs, appraisals, extractions, conflicts):
     return {'claims': claims, 'summary': {'included': len(included_recs), 'grades': grades, 'directions': dir_counts, 'conflicts': len(conflicts), 'claim_counts': claim_counts, 'scope_note': 'Synthesis is limited to the supplied records and available texts; no external database was queried at runtime.'}}
 
 
+def synthesize_answer(zh, question, included_recs, appraisals, extractions, conflicts, synthesis, gaps):
+    app_by = {a['record_id']: a for a in appraisals}
+    ext_by = {e['record_id']: e for e in extractions}
+    inc_ids = [r['id'] for r in included_recs]
+    dirs = ('positive', 'negative', 'null', 'mixed', 'unclear')
+    dir_counts = dict((k, 0) for k in dirs)
+    dir_ids = dict((k, []) for k in dirs)
+    for rid in inc_ids:
+        d = (ext_by.get(rid) or {}).get('fields', {}).get('direction')
+        dv = d.get('value') if isinstance(d, dict) and d.get('value') in dirs else 'unclear'
+        dir_counts[dv] += 1
+        dir_ids[dv].append(rid)
+    graded_ids = dir_ids['positive'] + dir_ids['negative'] + dir_ids['null'] + dir_ids['mixed']
+    support_weight = sum(app_by[r]['weight'] for r in graded_ids if r in app_by)
+    grades = [app_by[r]['grade'] for r in graded_ids if r in app_by]
+    if not inc_ids:
+        status, certainty = 'no_included_studies', 'uncertain'
+    elif conflicts:
+        status, certainty = 'conflicting_evidence', 'low'
+    elif not graded_ids or all(g == 'not_assessable' for g in grades):
+        status, certainty = 'inconclusive', 'uncertain'
+    elif all(g == 'low' for g in grades):
+        status, certainty = 'consistent_within_corpus', 'low'
+    elif support_weight >= 1.5 and any(g == 'high' for g in grades) and not any(g == 'not_assessable' for g in grades):
+        status, certainty = 'consistent_within_corpus', 'high'
+    elif support_weight >= 0.75:
+        status, certainty = 'consistent_within_corpus', 'moderate'
+    elif support_weight > 0:
+        status, certainty = 'consistent_within_corpus', 'low'
+    else:
+        status, certainty = 'inconclusive', 'uncertain'
+    order = ['positive', 'negative', 'null', 'mixed']
+    ranked = sorted(order, key=lambda k: (-dir_counts[k], order.index(k)))
+    top_dir = ranked[0] if dir_counts[ranked[0]] > 0 else None
+    dominant = top_dir if status == 'consistent_within_corpus' else None
+    if status == 'conflicting_evidence':
+        supporting = dir_ids['positive'] + dir_ids['negative'] + dir_ids['null'] + dir_ids['mixed']
+    elif status == 'consistent_within_corpus' and top_dir:
+        supporting = list(dir_ids[top_dir])
+    else:
+        supporting = []
+    label = 'overall reported finding'
+    for r in included_recs:
+        out = (ext_by.get(r['id']) or {}).get('fields', {}).get('outcome')
+        if isinstance(out, dict) and out.get('value'):
+            label = out['value']
+            break
+    if conflicts:
+        label = conflicts[0].get('outcome') or label
+    zh_dir = {'positive': '\u6b63\u5411', 'negative': '\u8d1f\u5411', 'null': '\u65e0\u663e\u8457\u5dee\u5f02', 'mixed': '\u65b9\u5411\u6df7\u5408', 'unclear': '\u65e0\u6cd5\u5224\u65ad'}
+    en_dir = {'positive': 'positive', 'negative': 'negative', 'null': 'null', 'mixed': 'mixed', 'unclear': 'unclear'}
+    en_leads = {'positive': 'toward a positive/increased outcome', 'negative': 'toward a negative/decreased outcome', 'null': 'toward no significant effect', 'mixed': 'mixed within studies'}
+    zh_leads = {'positive': '\u503e\u5411\u6b63\u5411\u6548\u5e94', 'negative': '\u503e\u5411\u8d1f\u5411\u6548\u5e94', 'null': '\u503e\u5411\u65e0\u663e\u8457\u5dee\u5f02', 'mixed': '\u7814\u7a76\u5185\u65b9\u5411\u6df7\u5408'}
+    if status == 'no_included_studies':
+        stmt = ('\u6ca1\u6709\u7eb3\u5165\u4efb\u4f55\u7814\u7a76\uff0c\u56e0\u6b64\u65e0\u6cd5\u5bf9\u7814\u7a76\u95ee\u9898\u7ed9\u51fa\u7ed3\u8bba\u3002' if zh else 'No eligible study was included from the supplied corpus, so no answer to the research question can be asserted.')
+    elif status == 'conflicting_evidence':
+        ids_txt = ', '.join(inc_ids)
+        counts_txt = ('\u6b63\u5411 ' + str(dir_counts['positive']) + '\u3001\u8d1f\u5411 ' + str(dir_counts['negative']) + '\u3001\u65e0\u663e\u8457\u5dee\u5f02 ' + str(dir_counts['null']) + '\u3001\u65b9\u5411\u6df7\u5408 ' + str(dir_counts['mixed']) + '\u3001\u65e0\u6cd5\u5224\u65ad ' + str(dir_counts['unclear'])) if zh else (str(dir_counts['positive']) + ' positive, ' + str(dir_counts['negative']) + ' negative, ' + str(dir_counts['null']) + ' null, ' + str(dir_counts['mixed']) + ' mixed, ' + str(dir_counts['unclear']) + ' unclear')
+        if zh:
+            stmt = '\u7efc\u5408\u56de\u7b54\uff1a\u6240\u63d0\u4f9b\u6587\u732e\u4e2d\u7eb3\u5165\u7684 ' + str(len(inc_ids)) + ' \u9879\u7814\u7a76\uff08' + ids_txt + '\uff09\u5173\u4e8e\u201c' + label + '\u201d\u7684\u65b9\u5411\u4e3a\uff1a' + counts_txt + '\u3002\u8bc1\u636e\u5b58\u5728\u51b2\u7a81\uff0c\u6682\u4e0d\u80fd\u5224\u5b9a\u51c0\u65b9\u5411\uff1b\u4e0d\u63d0\u4f9b\u5408\u5e76\u6548\u5e94\u4f30\u8ba1\u3002'
+        else:
+            stmt = 'Bottom line: across ' + str(len(inc_ids)) + ' included studies (' + ids_txt + ') on "' + label + '", directions are ' + counts_txt + '. Evidence conflicts, so the net direction cannot be determined from this corpus; no pooled effect is claimed.'
+    elif status == 'consistent_within_corpus' and top_dir:
+        ids_txt = ', '.join(dir_ids[top_dir])
+        if zh:
+            stmt = '\u7efc\u5408\u56de\u7b54\uff1a\u5728\u6240\u63d0\u4f9b\u6587\u732e\u7684 ' + str(len(inc_ids)) + ' \u9879\u7eb3\u5165\u7814\u7a76\uff08' + '\u3001'.join(inc_ids) + '\uff09\u4e2d\uff0c\u6700\u5e38\u89c1\u65b9\u5411\u4e3a' + zh_dir[top_dir] + '\uff08' + str(dir_counts[top_dir]) + '/' + str(len(inc_ids)) + '\uff0c' + ids_txt + '\uff09\uff0c' + zh_leads[top_dir] + '\uff1b\u81ea\u4fe1\u5ea6\u4e3a ' + certainty + '\u3002\u6b64\u4e3a\u57fa\u4e8e\u6240\u63d0\u4f9b\u8bb0\u5f55\u7684\u6709\u9650\u7efc\u5408\uff0c\u4e0d\u662f\u6c47\u5408\u6548\u5e94\u4f30\u8ba1\u3002'
+        else:
+            stmt = 'Bottom line: within the supplied corpus (' + str(len(inc_ids)) + ' included studies: ' + '; '.join(inc_ids) + '), the most frequent direction is ' + en_dir[top_dir] + ' (' + str(dir_counts[top_dir]) + '/' + str(len(inc_ids)) + ': ' + ids_txt + '), leaning ' + en_leads[top_dir] + '; certainty ' + certainty + '. This is a bounded synthesis of the supplied records, not a pooled effect estimate.'
+    else:
+        if zh:
+            stmt = '\u7efc\u5408\u56de\u7b54\uff1a\u7eb3\u5165\u7684 ' + str(len(inc_ids)) + ' \u9879\u7814\u7a76\u4e2d\u6709 ' + str(dir_counts['unclear']) + ' \u9879\u65b9\u5411\u65e0\u6cd5\u5224\u65ad\uff0c\u5c1a\u4e0d\u80fd\u7ed9\u51fa\u65b9\u5411\u6027\u7ed3\u8bba\u3002'
+        else:
+            stmt = 'Bottom line: of ' + str(len(inc_ids)) + ' included studies, direction could not be classified for ' + str(dir_counts['unclear']) + ' (unclear), so no directional answer can be asserted from this corpus.'
+    caveats = ['Corpus-only synthesis of the supplied records; no external database was searched at runtime.',
+               'Descriptive direction counts, not a meta-analytic pooled estimate.', 'Certainty derives from SLR-Lite grades and recorded conflicts, not from GRADE.']
+    if gaps:
+        caveats.append(str(len(gaps)) + ' research gap(s) recorded (see research_gaps).')
+    if dir_counts['unclear']:
+        caveats.append(str(dir_counts['unclear']) + ' included record(s) had an unclear direction (' + ', '.join(dir_ids['unclear']) + ').')
+    low_ids = [r for r in inc_ids if r in app_by and app_by[r]['grade'] in ('low', 'not_assessable')]
+    if low_ids:
+        caveats.append('Low or not-assessable quality grades in: ' + ', '.join(low_ids) + '.')
+    cannot = ['The true effect size or net direction beyond the supplied corpus.',
+              'Generalisations to populations, settings, languages or databases not represented in the included studies.']
+    if status == 'conflicting_evidence':
+        cannot.append('A single pooled net direction for the conflicting outcome.')
+    if status == 'no_included_studies':
+        cannot = ['Any substantive answer to the research question from this corpus.']
+    return {'question': question, 'status': status, 'certainty': certainty,
+            'statement': stmt, 'outcome_label': label, 'dominant_direction': dominant,
+            'direction_counts': dict((k, dir_counts[k]) for k in dirs),
+            'direction_record_ids': dict((k, dir_ids[k]) for k in dirs),
+            'supporting_record_ids': supporting, 'caveats': caveats,
+            'what_cannot_be_concluded': cannot,
+            'scope_note': 'Answer is bounded to the supplied records and available texts.'}
+
+
 STOPWORDS = set('a an the and or of to in for on with without from by is are was were be been being does do did how what which whether among between into than that this these those their there we our study studies review effect effects impact impacts influence influences association associations relationship relationships compared versus using used use can could may might will would should about after before during over under more less most least all any each other such not no yes'.split())
 
 
@@ -598,7 +913,241 @@ def derive_terms(question, scope):
     return {'terms': terms, 'source': source}
 
 
-def build_search(scope, question, records_all, included_ids):
+_LANG_DB = {'en': 'english', 'zh': 'chinese', 'de': 'german', 'fr': 'french', 'es': 'spanish', 'ja': 'japanese', 'ru': 'russian', 'pt': 'portuguese'}
+
+
+def _search_terms(pico):
+    """Split a PICOC element into searchable terms (full phrase first, then components)."""
+    s = clean_text(pico, False).strip(' .,;:')
+    if not s:
+        return []
+    out = []
+
+    def add(t):
+        t = clean_text(t, False).strip(' .,;:')
+        if len(t) >= 2 and t.lower() not in [x.lower() for x in out]:
+            out.append(t)
+    parts = [x for x in re.split(r'\s*(?:;|,|/|\bor\b|\band\b|\u6216|\u548c|\u4e0e|\u53ca)\s*', s, flags=re.I) if clean_text(x, False).strip(' .,;:')]
+    if len(parts) > 1:
+        for part in parts:
+            add(part)
+    else:
+        add(s)
+        if re.search(r'\bwith\b', s, re.I):
+            for part in re.split(r'\s+\bwith\b\s+', s, flags=re.I):
+                add(part)
+    return out[:6]
+
+
+def _word_variants(w):
+    out = [w]
+    low = w.lower()
+    if low.endswith('s') and not low.endswith('ss') and len(w) > 3:
+        cand = w[:-1]
+        if cand.lower() not in [x.lower() for x in out]:
+            out.append(cand)
+    return out
+
+
+def _term_variants(term):
+    t = clean_text(term, False)
+    if not t:
+        return []
+    out = [t]
+
+    def add(x):
+        x = clean_text(x, False)
+        if x and x.lower() not in [y.lower() for y in out]:
+            out.append(x)
+    if '-' in t:
+        add(t.replace('-', ' '))
+        add(t.replace('-', ''))
+    if not has_cjk(t):
+        if ' ' in t:
+            words = t.split()
+            for v in _word_variants(words[-1]):
+                if v.lower() != words[-1].lower():
+                    add(' '.join(words[:-1] + [v]))
+        else:
+            for v in _word_variants(t):
+                add(v)
+    return out
+
+
+def _q(term):
+    t = re.sub(r'["()]', ' ', clean_text(term, False))
+    return '"' + re.sub(r'\s+', ' ', t).strip() + '"'
+
+
+def _build_concepts(scope, derived, pico):
+    pico = pico if isinstance(pico, dict) else {}
+    syn_map = {}
+    free_syn = []
+    for key in ('synonyms', 'term_variants', 'controlled_terms', 'mesh', 'vocabulary'):
+        v = scope.get(key)
+        if isinstance(v, dict):
+            for k, vv in v.items():
+                items = vv if isinstance(vv, list) else [vv]
+                bucket = syn_map.setdefault(str(k).lower(), [])
+                for x in items:
+                    cx = clean_text(x, False)
+                    if cx and cx.lower() not in [y.lower() for y in bucket]:
+                        bucket.append(cx)
+        elif isinstance(v, list):
+            for x in v:
+                if isinstance(x, str):
+                    for part in re.split(r'\s*[;|]\s*', x):
+                        cx = clean_text(part, False)
+                        if cx and cx.lower() not in [y.lower() for y in free_syn]:
+                            free_syn.append(cx)
+    concepts = []
+
+    def make(element, label, text, intent):
+        core = _search_terms(text)
+        if not core:
+            return None
+        cid = 'C' + str(len(concepts) + 1).zfill(2)
+        synonyms = []
+        provided_syn = []
+        for t in core:
+            for key in (t.lower(), element):
+                for cand in syn_map.get(key, []):
+                    if cand.lower() not in [x.lower() for x in core + synonyms + provided_syn]:
+                        provided_syn.append(cand)
+            for v in _term_variants(t):
+                if v.lower() not in [x.lower() for x in core + provided_syn + synonyms] and v.lower() != t.lower():
+                    synonyms.append(v)
+        for cand in free_syn:
+            if cand.lower() not in [x.lower() for x in core + provided_syn + synonyms]:
+                if any(cand.lower() in (t + ' ' + text).lower() or cand.lower() == t.lower() for t in core):
+                    synonyms.append(cand)
+        block_terms = []
+
+        def add_term(x):
+            x = clean_text(x, False)
+            if x and x.lower() not in [y.lower() for y in block_terms]:
+                block_terms.append(x)
+        for x in core + provided_syn + synonyms:
+            add_term(x)
+        ctl = []
+        for key in ('controlled_terms', 'mesh'):
+            v = scope.get(key)
+            if isinstance(v, dict) and key == 'controlled_terms':
+                for kk, vv in v.items():
+                    vals = vv if isinstance(vv, list) else [vv]
+                    for x in vals:
+                        cx = clean_text(x, False)
+                        if cx and cx.lower() in [t.lower() for t in core]:
+                            ctl.append(cx)
+        boolean = '(' + ' OR '.join(_q(x) for x in block_terms) + ')'
+        concepts.append({'id': cid, 'element': element, 'label': label, 'terms': core,
+                         'synonyms': provided_syn + synonyms,
+                         'controlled_terms': {'terms': ctl,
+                                              'status': 'case_provided' if ctl else 'not_provided',
+                                              'note': 'Add database-specific subject headings (MeSH/Emtree/Scopus indexed keywords) before running the search.' if not ctl else 'Controlled terms supplied in the case scope.'},
+                         'intent': intent, 'boolean': boolean, 'term_count': len(block_terms)})
+        return cid
+
+    make('population', 'Population / participants', pico.get('population'),
+         'Restrict to the population or study objects named in the review question.')
+    make('intervention', 'Intervention / exposure', pico.get('intervention'),
+         'Restrict to the intervention or exposure of interest and its synonyms.')
+    make('comparison', 'Comparison / comparator', pico.get('comparison'),
+         'Optional comparator block; omit it from the AND chain when any comparator or single-arm data are eligible.')
+    make('outcome', 'Outcome', pico.get('outcome'),
+         'Restrict to the outcomes named in the review question.')
+    make('context', 'Context / setting', pico.get('context'),
+         'Optional context or setting block; include it only when the question restricts the setting.')
+    if not concepts and derived.get('terms'):
+        make('topic', 'Topic (derived terms)', ' OR '.join(derived.get('terms') or []),
+             'Auto-built topic block from question/scope vocabulary (no PICO elements were available); refine with controlled vocabulary before running.')
+    return concepts
+
+
+
+
+def _render_database_query(db, concepts, limits):
+    core = [c for c in concepts if c['element'] in ('population', 'intervention', 'outcome', 'topic')]
+    optional = [c for c in concepts if c['element'] in ('comparison', 'context')]
+    if not core:
+        core = list(concepts)
+    d = (db or '').lower()
+    langs = [_LANG_DB.get(x, x) for x in (limits.get('languages') or [])]
+    yr = limits.get('date_range') or {}
+    ylo, yhi = yr.get('from'), yr.get('to')
+    if 'pubmed' in d or 'medline' in d:
+        blocks = []
+        for c in core:
+            parts = []
+            for t in c['terms'] + c['synonyms']:
+                parts.append(_q(t) + '[Title/Abstract]')
+                if t not in c['terms'] and c.get('controlled_terms', {}).get('terms'):
+                    pass
+            blocks.append('(' + ' OR '.join(parts) + ')')
+        q = ' AND '.join(blocks)
+        if ylo is not None and yhi is not None:
+            q += ' AND ("' + str(ylo) + '/01/01"[Date - Publication] : "' + str(yhi) + '/12/31"[Date - Publication])'
+        for lg in langs:
+            q += ' AND (' + lg + '[la])'
+        return {'database': 'PubMed', 'query': q,
+                'syntax': 'Field tags [Title/Abstract], [Date - Publication], [la]; add [MeSH Terms] for controlled vocabulary.',
+                'optional_blocks': [{'id': c['id'], 'element': c['element'], 'boolean': c['boolean']} for c in optional], 'executed': False}
+    if 'web of science' in d or d == 'wos':
+        blocks = ['TS=((' + ' OR '.join(_q(t) for t in c['terms'] + c['synonyms']) + '))' for c in core]
+        q = ' AND '.join(blocks)
+        if ylo is not None and yhi is not None:
+            q += ' AND PY=(' + str(ylo) + '-' + str(yhi) + ')'
+        if langs:
+            q += ' AND LA=(' + ' OR '.join(lg.title() for lg in langs) + ')'
+        return {'database': 'Web of Science', 'query': q,
+                'syntax': 'TS= topic field; PY= publication year; LA= language; TS= also covers author keywords and Keywords Plus.',
+                'optional_blocks': [{'id': c['id'], 'element': c['element'], 'boolean': c['boolean']} for c in optional], 'executed': False}
+    if 'scopus' in d:
+        blocks = ['TITLE-ABS-KEY((' + ' OR '.join(_q(t) for t in c['terms'] + c['synonyms']) + '))' for c in core]
+        q = ' AND '.join(blocks)
+        if ylo is not None and yhi is not None:
+            if ylo is not None:
+                q += ' AND PUBYEAR > ' + str(int(ylo) - 1)
+            if yhi is not None:
+                q += ' AND PUBYEAR < ' + str(int(yhi) + 1)
+        for lg in langs:
+            q += ' AND LANGUAGE(' + lg + ')'
+        return {'database': 'Scopus', 'query': q,
+                'syntax': 'TITLE-ABS-KEY field code; PUBYEAR limits; LANGUAGE() limit; use INDEXTERMS() for controlled terms.',
+                'optional_blocks': [{'id': c['id'], 'element': c['element'], 'boolean': c['boolean']} for c in optional], 'executed': False}
+    if 'embase' in d:
+        blocks = ['(' + ' OR '.join("'" + t.replace("'", ' ') + "':ti,ab,kw" for t in c['terms'] + c['synonyms']) + ')' for c in core]
+        q = ' AND '.join(blocks)
+        if ylo is not None and yhi is not None:
+            q += ' AND [' + str(ylo) + '-' + str(yhi) + ']/py'
+        for lg in langs:
+            q += ' AND [' + lg + ']/lim'
+        return {'database': 'Embase', 'query': q,
+                'syntax': "':ti,ab,kw' field codes; [year]/py and [language]/lim limits; use /exp for Emtree terms.",
+                'optional_blocks': [{'id': c['id'], 'element': c['element'], 'boolean': c['boolean']} for c in optional], 'executed': False}
+    if 'cnki' in d or d == 'wanfang':
+        blocks = []
+        for c in core:
+            blocks.append('SU=(' + ' + '.join("'" + t.replace("'", ' ') + "'" for t in c['terms'] + c['synonyms']) + ')')
+        q = ' AND '.join(blocks)
+        if ylo is not None and yhi is not None:
+            q += ' AND 发表时间 BETWEEN ' + str(ylo) + ' AND ' + str(yhi)
+        return {'database': 'CNKI', 'query': q,
+                'syntax': 'SU= subject search with + as OR inside a block; add SU= for each concept; adjust 发表时间/文献类型 limits in the CNKI interface.',
+                'optional_blocks': [{'id': c['id'], 'element': c['element'], 'boolean': c['boolean']} for c in optional], 'executed': False}
+    if 'google scholar' in d:
+        q = ' AND '.join(c['boolean'] for c in core)
+        return {'database': 'Google Scholar', 'query': q,
+                'syntax': 'Plain Boolean and quoted phrases; Google Scholar has no field tags, so apply the date/language limits with the interface filters (custom range ' + str(ylo) + '-' + str(yhi) + ').',
+                'optional_blocks': [{'id': c['id'], 'element': c['element'], 'boolean': c['boolean']} for c in optional], 'executed': False}
+    q = ' AND '.join(c['boolean'] for c in core)
+    return {'database': db or 'Generic', 'query': q, 'syntax': 'Generic Boolean syntax; map each block to the database field tags and apply the recorded limits.',
+            'optional_blocks': [{'id': c['id'], 'element': c['element'], 'boolean': c['boolean']} for c in optional], 'executed': False}
+
+
+
+
+def build_search(scope, question, records_all, included_ids, pico=None):
     provided = []
     raw = scope.get('search_queries') or scope.get('queries') or scope.get('search_strings') or []
     if isinstance(raw, (str, dict)):
@@ -625,23 +1174,99 @@ def build_search(scope, question, records_all, included_ids):
             provided.append(ev)
     derived = derive_terms(question, scope)
     terms = derived['terms']
-    proposed = None
-    if not provided or all(not p.get('ok') for p in provided):
-        if terms:
-            q = 'TS=(' + ' OR '.join('"' + t.replace('"', '') + '"' for t in terms) + ')'
-            ev = evaluate_query(q, records_all)
-            ev['hits_included'] = [r for r in ev['hits'] if r in included_set]
-            ev['misses_included'] = [r for r in (included_ids or []) if r not in ev['hits']]
-            proposed = {'query': q, 'intent': 'Auto-built broad OR query from ' + derived['source'] + '; refine with controlled vocabulary and Boolean blocks before running against a real database.', 'terms': terms, 'term_source': derived['source'], 'evaluation': ev, 'executed': False}
-    databases = scope.get('databases') or []
-    if isinstance(databases, str):
-        databases = [databases]
+    concepts = _build_concepts(scope, derived, pico)
     date_range = None
     if scope.get('year_min') is not None or scope.get('year_max') is not None:
         date_range = {'from': scope.get('year_min'), 'to': scope.get('year_max')}
+    limits = {'date_range': date_range, 'languages': list(scope.get('language') or []),
+              'study_types': list(scope.get('study_types') or []),
+              'fulltext_required': scope.get('fulltext_required'),
+              'apply_limits_in_interface': 'Date and language limits are listed separately and also appended to each database query where the database syntax supports it.'}
+    proposed = None
+    validation = None
+    if not provided or all(not p.get('ok') for p in provided):
+        core = [c for c in concepts if c['element'] in ('population', 'intervention', 'outcome', 'topic')] or concepts
+        if core:
+            q = ' AND '.join(c['boolean'] for c in core)
+        elif terms:
+            q = 'TS=(' + ' OR '.join(_q(t) for t in terms) + ')'
+        else:
+            q = None
+        if q:
+            ev = evaluate_query(q, records_all)
+            ev['hits_included'] = [r for r in ev['hits'] if r in included_set]
+            ev['misses_included'] = [r for r in (included_ids or []) if r not in ev['hits']]
+            proposed = {'query': q, 'intent': 'Auto-built concept-block query (' + ' AND '.join(c['id'] + ':' + c['element'] for c in concepts) + ') from ' + derived['source'] + '. Blocks, synonyms and per-database renderings are listed under concepts/database_queries; refine with database-specific controlled vocabulary before running.', 'terms': terms, 'term_source': derived['source'], 'block_ids': [c['id'] for c in concepts], 'evaluation': ev, 'executed': False}
+    zh = has_cjk(question or '')
+    databases = scope.get('databases') or []
+    if isinstance(databases, str):
+        databases = [databases]
+    rec_db = ['PubMed', 'Web of Science', 'Scopus', 'Embase'] + (['CNKI'] if zh else [])
+    if databases and not any(any(k in str(x).lower() for k in ('pubmed', 'medline', 'scopus', 'embase', 'web of science', 'wos', 'cnki')) for x in databases):
+        rec_db = [str(x) for x in databases] + ['PubMed', 'Web of Science', 'Scopus', 'Embase'] + (['CNKI'] if zh else [])
+    elif databases:
+        names = []
+        for x in databases:
+            xl = str(x).lower()
+            mapped = None
+            for key, name in (('pubmed', 'PubMed'), ('medline', 'PubMed'), ('scopus', 'Scopus'), ('embase', 'Embase'), ('web of science', 'Web of Science'), ('wos', 'Web of Science'), ('cnki', 'CNKI')):
+                if key in xl:
+                    mapped = name
+                    break
+            if mapped and mapped not in names:
+                names.append(mapped)
+        for extra in ('PubMed', 'Web of Science', 'Scopus', 'Embase'):
+            if extra not in names:
+                names.append(extra)
+        if zh and 'CNKI' not in names:
+            names.append('CNKI')
+        rec_db = names
+    db_queries = []
+    if concepts:
+        for db in rec_db:
+            entry = _render_database_query(db, concepts, limits)
+            entry['limits'] = limits
+            entry['note'] = 'Proposed string for the prospective protocol; not executed at runtime (offline skill). Verify local field syntax and filters before running.'
+            db_queries.append(entry)
+        block_eval = []
+        for c in concepts:
+            ev = evaluate_query(c['boolean'], records_all)
+            block_eval.append({'id': c['id'], 'element': c['element'], 'boolean': c['boolean'],
+                               'hits_count': len(ev.get('hits') or []), 'ok': bool(ev.get('ok')),
+                               'hits_included': [r for r in (ev.get('hits') or []) if r in included_set],
+                               'misses_included': [r for r in (included_ids or []) if r not in (ev.get('hits') or [])]})
+        core_c = [c for c in concepts if c['element'] in ('population', 'intervention', 'outcome', 'topic')] or concepts
+        cq = ' AND '.join(c['boolean'] for c in core_c)
+        cev = evaluate_query(cq, records_all)
+        inc_hits = [r for r in (cev.get('hits') or []) if r in included_set]
+        miss_inc = [r for r in (included_ids or []) if r not in inc_hits]
+        relaxed = None
+        secondary = [c for c in concepts if c['element'] in ('intervention', 'outcome', 'topic')]
+        if secondary and len(secondary) < len(concepts):
+            rq = ' AND '.join(c['boolean'] for c in secondary)
+            rev = evaluate_query(rq, records_all)
+            rhits = [r for r in (rev.get('hits') or []) if r in included_set]
+            relaxed = {'query': rq, 'block_ids': [c['id'] for c in secondary],
+                       'hits_included': rhits,
+                       'misses_included': [r for r in (included_ids or []) if r not in rhits],
+                       'included_recall': (round(len(rhits) / len(included_set), 4) if included_set else None)}
+        vnote = 'Offline validation checks only whether the proposed blocks retrieve the supplied records; it is not evidence of recall in external databases.'
+        if miss_inc and relaxed is not None and not relaxed['misses_included']:
+            vnote += ' The strict AND of all core blocks misses included record(s) ' + ', '.join(miss_inc) + ' on the supplied corpus; the intervention+outcome blocks alone retrieve them, so broaden the population/setting block with synonyms or controlled terms before running.'
+        validation = {'scope': 'supplied_corpus_only', 'records_checked': len(records_all or []),
+                      'combined_boolean': cq, 'combined_ok': bool(cev.get('ok')),
+                      'combined_hits': cev.get('hits') or [], 'combined_misses': cev.get('misses') or [],
+                      'included_recall': (round(len(inc_hits) / len(included_set), 4) if included_set else None),
+                      'hits_included': inc_hits, 'misses_included': miss_inc,
+                      'relaxed': relaxed, 'blocks': block_eval,
+                      'zero_hit_terms': [t['term'] for t in (cev.get('term_stats') or []) if t.get('hits') == 0],
+                      'note': vnote}
+    search_date = {'status': 'not_executed_offline',
+                   'value': None,
+                   'note': 'No external database was queried at runtime. When the proposed strings are run, record the execution date, database edition, limits and hit counts here.'}
     notes = []
     if not provided:
-        notes.append('No search string was supplied in the case; a proposed query is given but was not executed against any external database (offline skill).')
+        notes.append('No search string was supplied in the case; a proposed concept-block strategy with per-database renderings is given but was not executed against any external database (offline skill).')
     for p in provided:
         if p.get('ok'):
             zero = [t['term'] for t in p.get('term_stats', []) if t['hits'] == 0]
@@ -651,9 +1276,15 @@ def build_search(scope, question, records_all, included_ids):
                 notes.append('Query misses included records on the supplied corpus: ' + ', '.join(p['misses_included']))
         else:
             notes.append('Query could not be parsed: ' + str(p.get('error')))
-    return {'databases': databases, 'database_declared': bool(databases), 'fields': ['title', 'abstract', 'keywords', 'fulltext'], 'date_range': date_range, 'language': scope.get('language') or [], 'provided_queries': provided, 'proposed_query': proposed, 'derived_terms': derived, 'execution_status': 'not_executed_offline', 'notes': notes}
-
-
+    if concepts:
+        notes.append('Concept blocks derived from the question breakdown and scope vocabulary; synonyms are automatic variants unless supplied in the case; controlled vocabulary is marked not_provided when absent. Add MeSH/Emtree terms before running.')
+    return {'databases': databases, 'database_declared': bool(databases), 'databases_recommended': rec_db,
+            'fields': ['title', 'abstract', 'keywords', 'fulltext'], 'date_range': date_range,
+            'language': scope.get('language') or [], 'limits': limits,
+            'concepts': concepts, 'database_queries': db_queries,
+            'validation': validation, 'search_date': search_date,
+            'provided_queries': provided, 'proposed_query': proposed, 'derived_terms': derived,
+            'execution_status': 'not_executed_offline', 'notes': notes}
 def detect_gaps(zh, question, scope, all_records, included_recs, extractions, conflicts, assessments, prisma):
     gaps = []
 

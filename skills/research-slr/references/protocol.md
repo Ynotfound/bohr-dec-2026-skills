@@ -6,7 +6,7 @@
 
 - 来源优先级：case 顶层或 scope/protocol 容器内的问题字段（`question`、`research_question`、`review_question`、`pico`/`picoc`、`研究问题`、`核心问题`、`综述问题`、`objective` 等）> `task.md` 中「研究问题 / Research question」段（支持标题行后换行正文、`Research question: ...`/`研究问题：...` 行内与多行续写；仅当 case 未提供时，`research_question.source="task_text"`，并写入一条 `question_from_task` 变更记录）> 空值（登记 `question_missing` 不确定性）。
 - 输出：`research_question = {text, language, source, is_empty}`。`language` 由文本是否含中文判定（`zh` / `en`）。
-- `question_breakdown`：`{question, framework, population, intervention, comparison, outcome, context, study_designs, timeframe, languages, concepts, method, decomposition_status}`。优先读取 scope/protocol 中的 PICOC 字段（`population`/`intervention`/`comparison`/`outcome`/`context` 及中英文别名，如 population/人群、intervention/干预、comparison/对照、outcome/结局、context/场景；`pico`/`picoc` 字典会被拆解进 `protocol.question.pico`），`framework="provided"`；未给出时对研究问题做启发式拆解（英文 `In X, does Y affect Z?` / `effect of X on Z in Y`，中文「在…中，…是否影响…」等），`framework="heuristic"` 且 `method` 明确说明需人工复核；拆解状态为 `structured` / `terms_only` / `missing_question`。主题词概念 `concepts` 来自问题词与范围词，用于检索评测与空白分析。
+- `question_breakdown`：`{question, framework, population, intervention, comparison, outcome, context, study_designs, timeframe, languages, concepts, method, decomposition_status}`。优先读取 scope/protocol 中的 PICOC 字段（`population`/`intervention`/`comparison`/`outcome`/`context` 及中英文别名，如 population/人群、intervention/干预、comparison/对照、outcome/结局、context/场景；`pico`/`picoc` 字典会被拆解进 `protocol.question.pico`），`framework="provided"`；未给出时对研究问题做启发式拆解（英文 `In P, does I (compared with C) affect O?`、`Does I affect O in P?`、`effect of I (compared with C) on O in P`；中文「在P中，I（与C相比）是否影响O？」「在P人群中，I是否影响O？」等，支持「对」「与…相比」比较组切分与「人群/患者/对象」后缀），`framework="heuristic"` 且 `method` 明确说明需人工复核；拆解状态为 `structured` / `terms_only` / `missing_question`。主题词概念 `concepts` 来自问题词与范围词，用于检索评测与空白分析。
 
 ## 2. scope 字段与别名（节选）
 
@@ -70,3 +70,20 @@
 - 这些约束原样保留到 `constraints` 的 `case_supplied` 条目（`source="case_input"`），并写入 `bounded_proposal.supplied_constraints`；存在案例约束时，`bounded_proposal.proposed_next_steps` 首步为 `constraint_respect`，明确后续步骤须在给定约束内。
 - `collect_scenario(raw)` 读取顶层 `scenario` / `bounded_scenario` / `proposal_scenario` / `evaluation_scenario` / `场景` 字典，深拷贝保存到 `bounded_proposal.supplied_scenario`，并在变更日志登记 `case_constraints_registered`。
 - `question_breakdown`、`materials`、案例约束与 task 契约回退都会在 `change_log` 留下对应条目（`question_from_task`、`contract_from_task_text`、`case_constraints_registered`、`material_files_discovered`、`source_material_loaded`），不静默改变结论。
+
+## 6. 前瞻性方案流程与模板
+
+结果中的 `protocol` 除条款清单外，还输出可供执行者按序照做的前瞻性方案段落：
+
+| 字段 | 内容 |
+| --- | --- |
+| `version` / `versioning` | 方案版本号（`1.0`）与版本策略：任何 scope/条款/overlay 变化刷新 `criteria_version` 并登记 `change_log` |
+| `question_breakdown` | 内嵌问题拆解快照（与顶层 `question_breakdown` 一致），保证方案自包含 |
+| `search_plan` | 数据库列表、检索概念块 `concept_blocks`（含 `id`/`element`/`boolean` 与词项）、限制条件、字符串引用 `database_queries_ref="search_strategy.database_queries"`（完整逐库检索式在 `search_strategy`，避免重复占体积） |
+| `screening_procedure` | 5 步流程：去重 → 题摘轮（排除/不确定/进入全文）→ 全文轮（含全文缺失处理）→ 人工复核（overrides 仅接受带证据条目）→ PRISMA 复算与报告 |
+| `extraction_form` | 12 个统一提取字段模板（字段名、含义、来源优先级、缺失处理；含 `publication_type`/`funding`） |
+| `appraisal_plan` | SLR-Lite 五维、0–2 分档、等级阈值与权重、暂定规则与人工复核点 |
+| `synthesis_plan` | 按结局分组、方向计数、冲突规则、底线答案状态与确定性规则、空白与有界方案边界 |
+| `human_review_checkpoints` | 检索前 / 筛选前 / 筛选中 / 综合前 / 交付前的检查清单 |
+
+可直接复制改写的空白模板（概念块、逐库语法表、条款、筛选日志、提取表、评分、底线答案与空白、检查点）见 `references/templates.md`。

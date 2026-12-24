@@ -442,7 +442,7 @@ class CaseAssemblyTests(unittest.TestCase):
         self.assertTrue(v['ok'])
         self.assertEqual((v['checks_passed'], v['checks_total'], v['failed']), (15, 15, []))
         grounding = [c for c in v['checks'] if c['id'] == 'evidence_grounding'][0]
-        self.assertEqual(grounding['detail'], 'verified_quotes=29, mismatches=0')
+        self.assertEqual(grounding['detail'], 'verified_quotes=30, mismatches=0')
         pr = res['prisma']
         self.assertTrue(pr['consistent'])
         self.assertEqual((pr['identified'], pr['duplicates_removed'], pr['screened'], pr['title_abstract_excluded'],
@@ -1345,8 +1345,8 @@ class CompactBudgetTests(unittest.TestCase):
         keys = [(rid, str(loc.get('locator')), loc.get('quote'), loc.get('field'), loc.get('stage'), loc.get('purpose'))
                 for rid, loc in locs]
         self.assertEqual(len(keys), len(set(keys)))
-        self.assertEqual(len(keys), 77)
-        self.assertGreaterEqual(sum(1 for _, loc in locs if loc.get('quote')), 55)
+        self.assertEqual(len(keys), 81)
+        self.assertGreaterEqual(sum(1 for _, loc in locs if loc.get('quote')), 59)
         self.assertEqual(sum(1 for _, loc in locs if str(loc.get('locator', '')).endswith(':provided')), 20)
         items, _ = slr_case.find_record_items(demo_case())
         recs, _, _ = slr_core.normalize_records(items, '.')
@@ -1402,8 +1402,8 @@ class CompactBudgetTests(unittest.TestCase):
         for st in ob['stages_applied']:
             self.assertFalse(st.startswith(evidence_stages), st)
         locs = [loc for s in trimmed['sources'] if isinstance(s, dict) for loc in (s.get('locators') or [])]
-        self.assertEqual(len(locs), 77)
-        self.assertEqual(sum(1 for loc in locs if loc.get('quote')), 55)
+        self.assertEqual(len(locs), 81)
+        self.assertEqual(sum(1 for loc in locs if loc.get('quote')), 59)
         self.assertEqual(sum(1 for loc in locs if str(loc.get('locator', '')).endswith(':provided')), 20)
         items, _ = slr_case.find_record_items(demo_case())
         recs, _, _ = slr_core.normalize_records(items, '.')
@@ -1444,3 +1444,147 @@ class CompactBudgetTests(unittest.TestCase):
             self.assertLessEqual(len(insp.stdout.encode('utf8')), 2048)
             info = json.loads(insp.stdout)
             self.assertEqual((info['case_id'], info['records_found']), ('budget-stress-001', 40))
+
+
+class FinalImprovementTests(unittest.TestCase):
+    """Search strategy blocks, PICO/effect text extraction, bottom-line answer, protocol procedures and artifacts."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.res = slr_case.build_result(demo_case(), 'case.json')
+
+    def test_search_concepts_database_queries_and_validation(self):
+        r = self.res
+        qb = r['question_breakdown']
+        self.assertEqual(qb['population'], 'healthy adults')
+        self.assertEqual(qb['intervention'], 'intermittent fasting or time-restricted eating')
+        self.assertEqual(qb['comparison'], 'usual eating patterns')
+        self.assertEqual(qb['outcome'], 'working memory')
+        s = r['search_strategy']
+        self.assertEqual([c['element'] for c in s['concepts']], ['population', 'intervention', 'comparison', 'outcome'])
+        for c in s['concepts']:
+            self.assertTrue(c['boolean'])
+            self.assertTrue(c['terms'])
+            self.assertIn('synonyms', c)
+            self.assertIn(c['controlled_terms']['status'], ('case_provided', 'not_provided'))
+            self.assertTrue(c['intent'])
+        dbs = {d['database']: d for d in s['database_queries']}
+        for name in ('PubMed', 'Web of Science', 'Scopus', 'Embase'):
+            self.assertIn(name, dbs)
+            self.assertFalse(dbs[name]['executed'])
+        self.assertIn('[Title/Abstract]', dbs['PubMed']['query'])
+        self.assertIn('TS=(', dbs['Web of Science']['query'])
+        self.assertIn('TITLE-ABS-KEY', dbs['Scopus']['query'])
+        self.assertIn(':ti,ab,kw', dbs['Embase']['query'])
+        self.assertIn('2024', dbs['PubMed']['query'])
+        v = s['validation']
+        self.assertEqual(v['included_recall'], 1.0)
+        self.assertEqual(v['misses_included'], [])
+        self.assertEqual(v['relaxed']['included_recall'], 1.0)
+        self.assertEqual(s['search_date']['status'], 'not_executed_offline')
+        self.assertIsNone(s['search_date']['value'])
+
+    def test_pico_effect_and_setting_text_extraction(self):
+        # demo case: provided PICO fields plus effect/setting/key_finding extracted with verbatim quotes
+        rows = {m['record_id']: m for m in self.res['evidence_matrix']}
+        r1 = rows['R001']['fields']
+        for k in ('population', 'intervention', 'comparison', 'outcome', 'effect', 'setting'):
+            self.assertIsInstance(r1.get(k), dict, k)
+            self.assertTrue(r1[k].get('value'), k)
+            self.assertTrue(r1[k].get('locator'), k)
+        self.assertTrue(r1['population']['source'].startswith('provided:'))
+        self.assertEqual(r1['population']['locator'], 'population:provided')
+        self.assertTrue(r1['effect']['source'].startswith('text_extraction:'))
+        self.assertIn('8%', r1['effect']['value'])
+        self.assertIn('p = 0.02', r1['effect']['quote'])
+        self.assertTrue(r1['effect']['locator'].startswith('abstract#'))
+        self.assertTrue(r1['setting']['value'])
+        # synth case: no provided PICO fields, so population/intervention/outcome come from text with quotes+locators
+        sres = slr_case.build_result(synth_case(), 'case.json')
+        srows = {m['record_id']: m for m in sres['evidence_matrix']}
+        t1 = srows['T1']['fields']
+        for k in ('population', 'intervention', 'outcome', 'effect'):
+            self.assertIsInstance(t1.get(k), dict, k)
+            self.assertTrue(t1[k]['source'].startswith('text_extraction:'), k)
+            self.assertTrue(t1[k].get('value'), k)
+            self.assertTrue(t1[k].get('quote'), k)
+            self.assertTrue(t1[k].get('locator'), k)
+        self.assertIn('healthy adults', t1['population']['value'])
+        self.assertIn('intermittent fasting', t1['intervention']['value'])
+        self.assertIn('p = 0.02', t1['effect']['quote'])
+        self.assertTrue(sres['verification']['ok'], sres['verification']['failed'])
+        g = [c for c in self.res['verification']['checks'] if c['id'] == 'evidence_grounding'][0]
+        self.assertTrue(g['ok'])
+        self.assertIn('mismatches=0', g['detail'])
+        self.assertEqual(self.res['verification']['checks_passed'], 15)
+
+    def test_synthesis_answer_and_summary(self):
+        syn = self.res['synthesis']
+        ans = syn['answer']
+        self.assertEqual(ans['status'], 'conflicting_evidence')
+        self.assertEqual(ans['certainty'], 'low')
+        self.assertIsNone(ans['dominant_direction'])
+        for rid in ('R001', 'R003', 'R004', 'R012'):
+            self.assertIn(rid, ans['statement'])
+        self.assertTrue(ans['caveats'])
+        self.assertTrue(ans['what_cannot_be_concluded'])
+        self.assertEqual(syn['summary']['answer_status'], 'conflicting_evidence')
+        self.assertEqual(syn['summary']['certainty'], 'low')
+        es = self.res['executive_summary']
+        self.assertIn('17 records identified', es)
+        self.assertIn('Bottom line:', es)
+        self.assertIn('no pooled effect is claimed', es)
+
+    def test_protocol_procedures_and_grade_rationale(self):
+        pr = self.res['protocol']
+        self.assertEqual(pr['version'], '1.0')
+        self.assertGreaterEqual(len(pr['screening_procedure']), 3)
+        ef = {f['field'] for f in pr['extraction_form']}
+        for k in ('population', 'intervention', 'comparison', 'outcome', 'effect', 'setting', 'key_finding', 'limitations', 'direction', 'missing_fields'):
+            self.assertIn(k, ef)
+        self.assertEqual(len(pr['appraisal_plan']['dimensions']), 5)
+        self.assertIn('weight', pr['appraisal_plan']['how_grade_affects_conclusions'])
+        self.assertIn('answer_rule', pr['synthesis_plan'])
+        self.assertGreaterEqual(len(pr['human_review_checkpoints']), 3)
+        self.assertIn('database_queries_ref', pr['search_plan'])
+        self.assertNotIn('database_queries', pr['search_plan'])
+        for a in self.res['quality_appraisal']['assessments']:
+            self.assertIn(a['grade'], a['grade_rationale'])
+            self.assertIn('weight ' + str(a['weight']), a['grade_rationale'])
+        self.assertIn('high=1.0', self.res['quality_appraisal']['summary']['how_grades_affect_conclusions'])
+
+    def test_chinese_and_english_heuristic_breakdown(self):
+        b = slr_case.question_breakdown({}, '在老年人中，间歇性禁食与常规饮食相比是否影响记忆力？')
+        self.assertEqual((b['population'], b['intervention'], b['comparison'], b['outcome']), ('老年人', '间歇性禁食', '常规饮食', '记忆力'))
+        b2 = slr_case.question_breakdown({}, '在2型糖尿病患者中，二甲双胍对血糖控制有何影响？')
+        self.assertEqual((b2['population'], b2['intervention'], b2['outcome']), ('2型糖尿病患者', '二甲双胍', '血糖控制'))
+
+    def test_cli_artifacts_written_and_not_discovered_as_material(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            case_path = write_json(td / 'case.json', demo_case())
+            out = td / 'result.json'
+            r1 = cli('run', case_path, out)
+            self.assertEqual(r1.returncode, 0, r1.stdout[-500:] + r1.stderr[-500:])
+            s1 = json.loads(r1.stdout)
+            expected = ['report.md', 'protocol.md', 'search_strategy.md', 'screening_log.csv', 'evidence_matrix.csv', 'quality_appraisal.csv']
+            self.assertEqual(s1['artifacts'], expected)
+            for name in expected:
+                p = td / name
+                self.assertTrue(p.is_file(), name)
+                self.assertGreater(p.stat().st_size, 100, name)
+            self.assertTrue((td / 'report.md').read_text('utf8').startswith('# Systematic Literature Review Report'))
+            proto_md = (td / 'protocol.md').read_text('utf8')
+            self.assertIn('## 3.', proto_md)
+            self.assertIn('PubMed', proto_md)
+            self.assertIn('TITLE-ABS-KEY', (td / 'search_strategy.md').read_text('utf8'))
+            self.assertTrue((td / 'screening_log.csv').read_text('utf8').startswith('stage,record_id,decision,reason_code,reason,matched_criteria,evidence_locators,reviewer'))
+            self.assertIn('record_id,authors,year,title,publication_type,population', (td / 'evidence_matrix.csv').read_text('utf8'))
+            self.assertIn('record_id,basis,provisional,question_clarity', (td / 'quality_appraisal.csv').read_text('utf8'))
+            r2 = cli('run', case_path, out)
+            self.assertEqual(r2.returncode, 0)
+            insp = cli('inspect', case_path)
+            self.assertEqual(insp.returncode, 0)
+            info = json.loads(insp.stdout)
+            for name in expected + ['result.json']:
+                self.assertNotIn(name, info.get('material_files') or [])

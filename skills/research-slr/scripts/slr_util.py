@@ -276,11 +276,187 @@ def _stage_empty_meta(result):
     return n
 
 
+def _stage_protocol_slim(result):
+    """Secondary stage: protocol.search_plan only references the per-database strings kept in search_strategy."""
+    n = 0
+    proto = result.get('protocol')
+    if isinstance(proto, dict):
+        sp = proto.get('search_plan')
+        if isinstance(sp, dict):
+            if isinstance(sp.get('database_queries'), list) and sp['database_queries']:
+                sp.pop('database_queries', None)
+                sp['database_queries_ref'] = 'search_strategy.database_queries'
+                n += 1
+            for c in sp.get('concept_blocks') or []:
+                if isinstance(c, dict):
+                    for k in ('terms', 'intent'):
+                        if k in c:
+                            c.pop(k)
+                            n += 1
+        pt = proto.get('provided_protocol_text')
+        if isinstance(pt, list) and len(pt) > 1:
+            n += len(pt) - 1
+            proto['provided_protocol_text'] = pt[:1]
+    return n
+
+
+def _stage_extraction_aux(result):
+    """Secondary stage: drop repeated extraction helper keys (matched_terms / note) from evidence-matrix cells."""
+    n = 0
+    for row in result.get('evidence_matrix') or []:
+        if not isinstance(row, dict):
+            continue
+        for item in (row.get('fields') or {}).values():
+            if isinstance(item, dict):
+                for k in ('note', 'matched_terms'):
+                    if k in item:
+                        item.pop(k)
+                        n += 1
+    return n
+
+
+def _stage_matrix_locators_drop(result):
+    """Secondary stage: evidence_locators duplicates the locators already stored on each field cell."""
+    n = 0
+    for row in result.get('evidence_matrix') or []:
+        if isinstance(row, dict) and row.get('evidence_locators'):
+            n += len(row['evidence_locators'])
+            row.pop('evidence_locators', None)
+    return n
+
+
+def _stage_appraisal_rationale_drop(result):
+    """Secondary stage: drop derived rationale text and keyword-match lists from appraisals (scores, judgments and grades stay)."""
+    n = 0
+    qa = result.get('quality_appraisal') or {}
+    for a in qa.get('assessments') or []:
+        if not isinstance(a, dict):
+            continue
+        for k in ('grade_rationale', 'provided_quality'):
+            if a.get(k) not in (None, '', [], {}):
+                a.pop(k, None)
+                n += 1
+        for d in a.get('dimensions') or []:
+            if isinstance(d, dict):
+                for k in ('matched',):
+                    if k in d:
+                        d.pop(k)
+                        n += 1
+    return n
+
+
+def _stage_sources_meta_slim(result):
+    """Secondary stage: keep citation core + locators on sources; drop venue/language/flags bookkeeping."""
+    n = 0
+    for src in result.get('sources') or []:
+        if not isinstance(src, dict):
+            continue
+        for k in ('venue', 'url', 'language', 'flags', 'retrieval_status', 'retrieval_error', 'abstract_chars', 'fulltext_chars'):
+            if k in src and src.get(k) not in (None, '', []):
+                src.pop(k, None)
+                n += 1
+    return n
+
+
+def _stage_appraisal_evidence_drop(result):
+    """Last-resort stage: drop per-dimension evidence quote/locator cells from quality_appraisal (judgment, score, grade stay)."""
+    n = 0
+    qa = result.get('quality_appraisal') or {}
+    for a in qa.get('assessments') or []:
+        if not isinstance(a, dict):
+            continue
+        for d in a.get('dimensions') or []:
+            if isinstance(d, dict) and d.get('evidence'):
+                n += len(d['evidence'])
+                d.pop('evidence', None)
+    return n
+
+
+def _stage_extraction_field_drop(result):
+    """Secondary stage: the source section of an extracted value is encoded in its locator; drop the repeated field key."""
+    n = 0
+    for row in result.get('evidence_matrix') or []:
+        if not isinstance(row, dict):
+            continue
+        for item in (row.get('fields') or {}).values():
+            if isinstance(item, dict) and 'field' in item:
+                item.pop('field', None)
+                n += 1
+    return n
+
+
+def _stage_synthesis_aux_drop(result):
+    """Secondary stage: drop repeated scope notes and redundant field keys in synthesis/screening evidence cells."""
+    n = 0
+    syn = result.get('synthesis') or {}
+    for c in syn.get('claims') or []:
+        if not isinstance(c, dict):
+            continue
+        if 'scope_note' in c:
+            c.pop('scope_note', None)
+            n += 1
+        for ev in c.get('evidence') or []:
+            if isinstance(ev, dict) and 'field' in ev:
+                ev.pop('field', None)
+                n += 1
+    ans = syn.get('answer')
+    if isinstance(ans, dict) and 'question' in ans:
+        ans.pop('question', None)
+        n += 1
+    rounds = (result.get('screening') or {}).get('rounds') or {}
+    for stg in ('title_abstract', 'fulltext'):
+        for d in rounds.get(stg) or []:
+            if isinstance(d, dict):
+                for ev in d.get('evidence') or []:
+                    if isinstance(ev, dict) and 'field' in ev:
+                        ev.pop('field', None)
+                        n += 1
+    return n
+
+
+def _stage_screening_deep_slim(result):
+    """Secondary stage: compact screening entries further (criteria_checked, default reviewer, long include reasons)."""
+    n = 0
+    rounds = (result.get('screening') or {}).get('rounds') or {}
+    for stg in ('title_abstract', 'fulltext'):
+        for d in rounds.get(stg) or []:
+            if not isinstance(d, dict):
+                continue
+            if 'criteria_checked' in d:
+                d.pop('criteria_checked', None)
+                n += 1
+            reason = d.get('reason')
+            if d.get('decision') == 'include' and isinstance(reason, str) and len(reason) > 40:
+                d['reason'] = reason[:40]
+                n += 1
+            if d.get('reviewer') == 'rule_engine':
+                d.pop('reviewer', None)
+                n += 1
+    return n
+
+
+def _stage_locator_aux_drop(result):
+    """Last-resort stage: locator strings already encode their field and stage; drop the redundant keys on source locators."""
+    n = 0
+    for src in result.get('sources') or []:
+        if not isinstance(src, dict):
+            continue
+        for loc in src.get('locators') or []:
+            if isinstance(loc, dict):
+                for k in ('field', 'stage'):
+                    if k in loc:
+                        loc.pop(k, None)
+                        n += 1
+    return n
+
+
 _BUDGET_STAGES = [
     # Phase 1 (default): lossless / secondary-text stages. Evidence quotes and locator counts stay intact.
     ('empty_meta_fields_dropped', _stage_empty_meta),
     ('records_slimmed', _stage_records_slim),
     ('report_capped_12000', _stage_report_cap(12000)),
+    ('protocol_plan_slimmed', _stage_protocol_slim),
+    ('extraction_aux_dropped', _stage_extraction_aux),
     ('text_fields_capped_600', _stage_text_cap(600)),
     ('appraisal_labels_dropped', _stage_appraisal_slim),
     ('matrix_quality_slimmed', _stage_matrix_slim),
@@ -290,8 +466,14 @@ _BUDGET_STAGES = [
     ('text_fields_capped_400', _stage_text_cap(400)),
     ('values_capped_240', _stage_value_cap(240)),
     ('report_capped_5000', _stage_report_cap(5000)),
+    ('matrix_locators_dropped', _stage_matrix_locators_drop),
+    ('extraction_field_dropped', _stage_extraction_field_drop),
     ('text_fields_capped_240', _stage_text_cap(240)),
     ('values_capped_160', _stage_value_cap(160)),
+    ('appraisal_rationale_dropped', _stage_appraisal_rationale_drop),
+    ('synthesis_aux_dropped', _stage_synthesis_aux_drop),
+    ('screening_deep_slimmed', _stage_screening_deep_slim),
+    ('sources_meta_slimmed', _stage_sources_meta_slim),
     ('report_capped_3000', _stage_report_cap(3000)),
     ('text_fields_capped_160', _stage_text_cap(160)),
     ('values_capped_100', _stage_value_cap(100)),
@@ -303,11 +485,13 @@ _BUDGET_STAGES = [
     ('quotes_capped_160', _stage_quote_cap(160)),
     ('quotes_capped_120', _stage_quote_cap(120)),
     ('sources_locators_capped_12', _stage_locators_cap(12)),
+    ('locator_aux_dropped', _stage_locator_aux_drop),
     ('quotes_capped_80', _stage_quote_cap(80)),
     ('quotes_capped_60', _stage_quote_cap(60)),
     ('sources_locators_capped_6', _stage_locators_cap(6)),
     ('quotes_capped_30', _stage_quote_cap(30)),
     ('sources_locators_capped_3', _stage_locators_cap(3)),
+    ('appraisal_evidence_dropped', _stage_appraisal_evidence_drop),
     ('evidence_matrix_quotes_dropped', _stage_matrix_quotes_drop),
     ('report_capped_2500', _stage_report_cap(2500)),
 ]
@@ -553,7 +737,9 @@ TEXT_SUFFIXES = {'.txt', '.md', '.markdown', '.text', '.rst', '.tex', '.json', '
 DOC_SUFFIXES = TEXT_SUFFIXES | {'.pdf'}
 SKIP_NAMES = {'task.md', 'skill.md', 'readme.md', 'license.txt', 'license', 'submission.md', 'github_url.txt',
               'resources.yaml', 'environment.yaml', 'case.json', 'result.json', 'overrides.json', 'protocol.json',
-              'demo_case.json', 'demo_expected.json', 'openai.yaml'}
+              'demo_case.json', 'demo_expected.json', 'openai.yaml',
+              'report.md', 'protocol.md', 'search_strategy.md', 'comparison.json', 'templates.md',
+              'screening_log.csv', 'evidence_matrix.csv', 'quality_appraisal.csv'}
 COMMON_SUBDIRS = ('sources', 'source', 'fulltexts', 'full_texts', 'fulltext', 'files', 'materials', 'docs',
                   'documents', 'papers', 'pdfs', 'input')
 INPUT_DIRS = ('/input/sources', '/input/source', '/input/fulltexts', '/input/files', '/input/materials',

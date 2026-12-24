@@ -13,7 +13,8 @@ from slr_util import (SlrError, clean_text, default_search_dirs, discover_materi
 from slr_core import (ALIASES, build_criteria, compute_prisma, deduplicate,
                       normalize_records, screen_records)
 from slr_appraise import (appraise_record, build_search, build_synthesis,
-                          derive_terms, detect_conflicts, detect_gaps, extract_study, load_rubric)
+                          derive_terms, detect_conflicts, detect_gaps, extract_study, load_rubric,
+                          synthesize_answer)
 from slr_report import SKILL, SKILL_VERSION, TOP_KEYS, build_report, verify_result
 from slr_contract import CONTRACT_KEYS, CONTRACT_MAP, parse_contract, resolve_contract
 
@@ -860,7 +861,7 @@ def _build_uncertainty(zh, question, criteria_info, records_all, rec_info, issue
     return items
 
 
-def _executive_summary(zh, question, prisma, synthesis, conflicts, gaps, uncertainty):
+def _executive_summary(zh, question, prisma, synthesis, conflicts, gaps, uncertainty, answer=None):
     sm = synthesis.get('summary') or {}
     grades = sm.get('grades') or {}
     grade_bits = ', '.join(k + '=' + str(v) for k, v in sorted(grades.items())) or 'none'
@@ -882,6 +883,8 @@ def _executive_summary(zh, question, prisma, synthesis, conflicts, gaps, uncerta
                 + ' 项；研究空白 ' + str(len(gaps)) + ' 项；不确定性条目 ' + str(len(uncertainty)) + ' 条。')
         if not inc_ids:
             text += '由于没有达到纳入标准且可评估的研究，在所给语料范围内无法给出实质性结论。'
+        if answer and answer.get('statement'):
+            text += ' ' + answer['statement'] + '（确定性：' + str(answer.get('certainty')) + '；状态：' + str(answer.get('status')) + '）。'
         text += '所有事实均来自所给记录原文的可核对引文；推断仅限所给语料，不构成元分析合并效应；未在运行时检索外部数据库。'
         return text
     text = ('Research question: ' + (question[:200] if question else 'not provided') + '. Bounded systematic review of the supplied corpus only: '
@@ -895,6 +898,8 @@ def _executive_summary(zh, question, prisma, synthesis, conflicts, gaps, uncerta
             + str(len(uncertainty)) + ' uncertainty item(s).')
     if not inc_ids:
         text += ' No eligible assessable study was included, so no substantive finding is asserted for the supplied corpus.'
+    if answer and answer.get('statement'):
+        text += ' ' + answer['statement'] + ' (certainty=' + str(answer.get('certainty')) + ', status=' + str(answer.get('status')) + ').'
     text += ' Facts are quoted from supplied record text; inferences are bounded to the supplied corpus and are not a meta-analytic pooled estimate; no external database was searched at runtime.'
     return text
 
@@ -1159,6 +1164,22 @@ def collect_scenario(raw):
     return None
 
 
+def _split_comparison(txt):
+    """Split an intervention phrase into (intervention, comparison) on common comparison markers."""
+    t = clean_text(txt, False).strip(' .,;:')
+    t = re.sub(r'(?i)^(?:the\s+|a\s+|an\s+)', '', t)
+    m = re.split(r'(?i)\s*(?:,\s*)?(?:compared\s+(?:with|to)|versus|vs\.?|relative\s+to|against)\s+', t, maxsplit=1)
+    if len(m) == 2 and m[0].strip(' .,;:') and m[1].strip(' .,;:'):
+        return m[0].strip(' .,;:')[:120], m[1].strip(' .,;:')[:120]
+    mc = re.search(r'^(.{1,60}?)\s*(?:与|和)\s*(.{1,60}?)\s*相比$', t)
+    if mc and mc.group(1).strip() and mc.group(2).strip():
+        return mc.group(1).strip()[:120], mc.group(2).strip()[:120]
+    mc = re.search(r'^(.{1,60}?)\s*(?:相比于?|对比)\s*(.{1,60})$', t)
+    if mc and mc.group(1).strip() and mc.group(2).strip():
+        return mc.group(1).strip()[:120], mc.group(2).strip()[:120]
+    return t[:120], ''
+
+
 def question_breakdown(scope, question):
     """Structured decomposition of the research question (PICO/PICOC elements when supplied, else heuristic)."""
     q = clean_text(question, False)
@@ -1167,7 +1188,7 @@ def question_breakdown(scope, question):
           'timeframe': {'from': scope.get('year_min'), 'to': scope.get('year_max')},
           'languages': list(scope.get('language') or []), 'concepts': [], 'method': '',
           'decomposition_status': 'missing_question'}
-    for k in ('population', 'intervention', 'comparison', 'outcome', 'context'):
+    for k in ('population', 'comparison', 'intervention', 'outcome', 'context'):
         v = clean_text(scope.get(k), False)
         if v:
             bd[k] = v[:300]
@@ -1176,25 +1197,49 @@ def question_breakdown(scope, question):
     elif q:
         bd['framework'] = 'heuristic'
         bd['method'] = 'heuristic regex decomposition of the question text; verify elements manually'
+
+        def _clean(x):
+            return clean_text(x, False).strip(' .,;:?!\uff0c\u3002\uff1b\uff1a\uff1f\uff01')
+
         if has_cjk(q):
-            m = re.search(r'在(.{1,40}?)(?:中|人群|患者|对象)[，,]?\s*(.+?)(?:是否|能否|会不会|与|对)(.+?)(?:有|存在)?(?:何|什么)?(?:影响|作用|关联|关系|效果|疗效)', q)
+            m = re.search(r'\u5728(.{1,40}?)(?:(?:\u4eba\u7fa4|\u60a3\u8005|\u5bf9\u8c61)(?!\u4e2d)|\u4e2d)[\uff0c,]?\s*(.+?)\s*(?:\u662f\u5426|\u80fd\u5426|\u4f1a\u4e0d\u4f1a)?\s*(?:\u6709|\u5b58\u5728)?(?:\u4f55|\u4ec0\u4e48)?(\u5f71\u54cd|\u4f5c\u7528|\u5173\u8054|\u5173\u7cfb|\u6548\u679c|\u7597\u6548)(.+)$', q)
             if m:
-                bd['population'], bd['intervention'], bd['outcome'] = m.group(1).strip()[:120], m.group(2).strip()[:120], m.group(3).strip()[:120]
+                raw_iv = _clean(m.group(2))
+                out = _clean(m.group(4))
+                if '\u5bf9' in raw_iv:
+                    a, b = raw_iv.rsplit('\u5bf9', 1)
+                    if a.strip() and b.strip():
+                        raw_iv, out = a, (b + out)
+                iv, cp = _split_comparison(raw_iv)
+                bd['population'], bd['intervention'], bd['comparison'], bd['outcome'] = _clean(m.group(1)), iv, cp, out
             else:
-                parts = [p.strip() for p in re.split(r'[，。；：、！？]', q) if p.strip()]
+                parts = [p.strip() for p in re.split(r'[\uff0c\u3002\uff1b\uff1a\u3001\uff01\uff1f]', q) if p.strip()]
                 if len(parts) >= 2:
                     bd['population'] = parts[0][:120]
                     bd['outcome'] = parts[-1][:120]
         else:
-            m = re.search(r'(?i)\bin\s+([^,;?.]{2,80}?)[,;]?\s*(?:does|do|is|are|can|will|whether)\s+(.{2,80}?)\s+(affect\w*|influenc\w*|impact\w*|improv\w*|reduc\w*|alter\w*|chang\w*|associat\w*|relat\w*|compar\w*|predic\w*)\s+(.{2,100}?)(?:\?|$)', q)
+            verb = r'(affect\w*|influenc\w*|impact\w*|improv\w*|reduc\w*|alter\w*|chang\w*|associat\w*|relat\w*|predic\w*|modif\w*|enhanc\w*)'
+            m = re.search(r'(?i)\bin\s+([^,;?.]{2,80}?)[,;]?\s*(?:does|do|is|are|can|will|could|whether)\s+(.{2,140}?)\s+' + verb + r'\s+(.{2,100}?)(?:\?|$)', q)
             if m:
-                bd['population'], bd['intervention'], bd['outcome'] = m.group(1).strip(), m.group(2).strip(), m.group(4).strip()
+                iv, cp = _split_comparison(_clean(m.group(2)))
+                bd['population'], bd['intervention'], bd['comparison'], bd['outcome'] = _clean(m.group(1)), iv, cp, _clean(m.group(4))
             else:
-                m2 = re.search(r'(?i)(?:effect|effects|impact|influence|role)\s+of\s+(.{2,80}?)\s+on\s+(.{2,100}?)(?:\s+in\s+(.{2,80}?))?(?:\?|$)', q)
-                if m2:
-                    bd['intervention'], bd['outcome'] = m2.group(1).strip(), m2.group(2).strip()
-                    if m2.group(3):
-                        bd['population'] = m2.group(3).strip()
+                m = re.search(r'(?i)^\s*(?:does|do|is|are|can|will|could|whether)\s+(.{2,140}?)\s+' + verb + r'\s+(.{2,100}?)(?:\?|$)', q)
+                if m:
+                    iv, cp = _split_comparison(_clean(m.group(1)))
+                    out = _clean(m.group(3))
+                    m3 = re.search(r'(?i)^(.{2,90}?)\s+in\s+([^,;?.]{2,80})$', out)
+                    if m3:
+                        out = _clean(m3.group(1))
+                        bd['population'] = _clean(m3.group(2))
+                    bd['intervention'], bd['comparison'], bd['outcome'] = iv, cp, out
+                else:
+                    m2 = re.search(r'(?i)(?:effect|effects|impact|influence|role|association|relationship)\s+of\s+(.{2,120}?)\s+on\s+(.{2,100}?)(?:\s+in\s+([^,;?.]{2,80}))?(?:\?|$)', q)
+                    if m2:
+                        iv, cp = _split_comparison(_clean(m2.group(1)))
+                        bd['intervention'], bd['comparison'], bd['outcome'] = iv, cp, _clean(m2.group(2))
+                        if m2.group(3):
+                            bd['population'] = _clean(m2.group(3))
     terms = []
     try:
         terms = derive_terms(q, scope).get('terms') or []
@@ -1255,12 +1300,16 @@ def build_result(raw, case_path='case.json', overrides=None, protocol=None, task
         ov = q_recs.get(r['id']) if isinstance(q_recs, dict) else None
         appraisals.append(appraise_record(r, rubric, ov if isinstance(ov, dict) and isinstance(ov.get('dimensions'), dict) else None))
     app_by = {a['record_id']: a for a in appraisals}
-    extractions = [extract_study(r) for r in included_recs]
+    extractions = [extract_study(r, qbd) for r in included_recs]
     ext_conf = [dict(e, quality_grade=app_by[e['record_id']]['grade']) for e in extractions]
     conflicts = detect_conflicts(included_recs, ext_conf)
     synthesis = build_synthesis(zh, included_recs, appraisals, extractions, conflicts)
-    search = build_search(scope, question, records_all, prisma['included_ids'])
+    search = build_search(scope, question, records_all, prisma['included_ids'], pico=qbd)
     gaps = detect_gaps(zh, question, scope, records_all, included_recs, extractions, conflicts, appraisals, prisma)
+    answer = synthesize_answer(zh, question, included_recs, appraisals, extractions, conflicts, synthesis, gaps)
+    synthesis['answer'] = answer
+    synthesis['summary']['answer_status'] = answer['status']
+    synthesis['summary']['certainty'] = answer['certainty']
     ext_by = {e['record_id']: e for e in extractions}
     matrix = []
     for r in included_recs:
@@ -1269,7 +1318,7 @@ def build_result(raw, case_path='case.json', overrides=None, protocol=None, task
         matrix.append({
             'record_id': r['id'], 'citation': e['citation'], 'fields': e['fields'], 'missing_fields': e['missing_fields'],
             'quality': {'grade': a['grade'], 'total': a['total'], 'max': a['max'], 'basis': a['basis'],
-                        'provisional': a['provisional'], 'weight': a['weight'], 'grade_meaning': a['grade_meaning'],
+                        'provisional': a['provisional'], 'weight': a['weight'], 'grade_meaning': a['grade_meaning'], 'grade_rationale': a.get('grade_rationale'),
                         'dimension_scores': {d['id']: d['score'] for d in a['dimensions']}},
             'evidence_locators': [item.get('locator') for item in e['fields'].values() if isinstance(item, dict) and item.get('locator')]})
     sources = _build_sources(records_all, duplicates, rounds, appraisals, extractions)
@@ -1291,6 +1340,51 @@ def build_result(raw, case_path='case.json', overrides=None, protocol=None, task
         'registration': 'not_registered',
         'deviation_policy': 'Protocol overlays and agent decisions are listed in change_log; a decision never replaces the rule result silently (the overridden value is preserved).',
     }
+    protocol_out.update({
+        'version': '1.0',
+        'versioning': 'Protocol is generated before screening from the case scope/protocol text; overlays and deviations are appended to change_log with the original value preserved; registration=not_registered (no prospective registry entry exists for this offline run).',
+        'question_breakdown': {'framework': qbd.get('framework'), 'decomposition_status': qbd.get('decomposition_status'),
+                               'population': qbd.get('population'), 'intervention': qbd.get('intervention'),
+                               'comparison': qbd.get('comparison'), 'outcome': qbd.get('outcome'),
+                               'context': qbd.get('context'), 'method': qbd.get('method'),
+                               'study_designs': qbd.get('study_designs'), 'timeframe': qbd.get('timeframe'), 'languages': qbd.get('languages')},
+        'search_plan': {'databases_declared': search.get('databases'), 'databases_recommended': search.get('databases_recommended'),
+                        'limits': search.get('limits'),
+                        'concept_blocks': [{'id': c['id'], 'element': c['element'], 'boolean': c['boolean']} for c in search.get('concepts') or []],
+                        'database_queries_ref': 'search_strategy.database_queries (full per-database strings with fields, limits and notes; not duplicated here)',
+                        'validation_summary': {'scope': (search.get('validation') or {}).get('scope'), 'included_recall': (search.get('validation') or {}).get('included_recall'), 'misses_included': (search.get('validation') or {}).get('misses_included'), 'relaxed_recall': ((search.get('validation') or {}).get('relaxed') or {}).get('included_recall')},
+                        'search_date': search.get('search_date'), 'execution_status': search.get('execution_status'),
+                        'prospective_note': 'Search strings are specified prospectively for each database with fields, Boolean blocks, synonyms, limits and per-segment intent; they are NOT executed at runtime (offline corpus-only skill) and search_date stays null.'},
+        'screening_procedure': [
+            'Round 1 title/abstract: rule engine applies every criteria clause in priority order; each record gets include/exclude/uncertain with matched criterion ids, reason code and a text-grounded locator or explicit metadata-only flag.',
+            'Uncertain or conflicting signals pass to round 2 full text rather than being silently excluded; disagreements and override issues are recorded in screening.disagreements.',
+            'Round 2 full text: same rule engine on full-text material (case field or discovered source file); exclusion requires a reason code; missing full text is recorded as an uncertainty item.',
+            'Agent overrides follow precedence override > case-provided decision > rule engine and require a reason; overridden values are preserved in change_log.',
+            'Duplicate records are merged before screening (exact DOI first, then normalized-title + year + first-author match); merged ids and field provenance are recorded.'],
+        'extraction_form': [
+            {'field': 'population', 'type': 'object{value,quote,field,locator}', 'source': 'case-provided field, else verbatim sentence matched on PICO population terms'},
+            {'field': 'intervention', 'type': 'object{value,quote,field,locator}', 'source': 'case-provided field, else verbatim sentence matched on PICO intervention terms'},
+            {'field': 'comparison', 'type': 'object{value,quote,field,locator}', 'source': 'case-provided field, else PICO comparison terms, else "compared with/versus" phrase'},
+            {'field': 'outcome', 'type': 'object{value,quote,field,locator}', 'source': 'case-provided field, else verbatim sentence matched on PICO outcome terms'},
+            {'field': 'effect', 'type': 'object{value,quote,field,locator}', 'source': 'regex for effect sizes/statistics (RR, OR, HR, MD, SMD, %, p=, CI) in abstract then full text'},
+            {'field': 'setting', 'type': 'object{value,quote,field,locator}', 'source': 'case-provided field, else context terms, else setting regex (community/hospital/clinic/multi-center...)'},
+            {'field': 'design', 'type': 'string', 'source': 'case-provided field, else design keyword in abstract/full text'},
+            {'field': 'key_finding', 'type': 'object{value,quote,field,locator}', 'source': 'case-provided field, else highest-scoring results/conclusion sentence with verbatim quote'},
+            {'field': 'sample_size', 'type': 'integer', 'source': 'case-provided field, else "n = ..." regex'},
+            {'field': 'limitations', 'type': 'object{value,quote,field,locator}', 'source': 'case-provided field, else limitation sentence quote'},
+            {'field': 'direction', 'type': 'positive|negative|null|mixed|unclear', 'source': 'classify_direction over the key-finding quote with negation guard; stored with the same quote/locator'},
+            {'field': 'missing_fields', 'type': 'list', 'source': 'fields with no provided value or verbatim support stay null and are listed here; never fabricated'}],
+        'appraisal_plan': {'rubric': rubric.get('name'), 'scale': rubric.get('scale'), 'grade_bands': rubric.get('grade_bands'),
+                           'dimensions': [{'id': dim['id'], 'label_zh': dim.get('label_zh'), 'label_en': dim.get('label_en'), 'max': 2} for dim in rubric.get('dimensions', [])],
+                           'provisional_policy': 'Records with only title/abstract evidence are capped at moderate and marked provisional; metadata-only records are not_assessable; agent overrides must supply dimensions and are logged.',
+                           'how_grade_affects_conclusions': 'grade -> weight high=1.0, moderate=0.75, low=0.5, not_assessable=0; inference confidence uses summed weights within an outcome group (>=1.5 with a high-grade study -> high, >=0.75 -> moderate, >0 -> low); conflicts force conclusion confidence to low; answers report certainty derived from these weights and conflicts.'},
+        'synthesis_plan': {'method': 'Structured narrative synthesis; no meta-analytic pooling.',
+                           'claim_types': ['material_fact (quoted per-study fact with locator)', 'inference (counts by direction per outcome group, weighted by appraisal grade)', 'uncertain (conflicts, missing findings, unclear direction)'],
+                           'conflict_rule': 'Opposite directions or null+directional findings for the same outcome are recorded as conflicts and never averaged; confidence drops to low.',
+                           'answer_rule': 'A bounded bottom-line answer is generated with supporting record ids, caveats and what_cannot_be_concluded; it is limited to the supplied corpus.',
+                           'gap_rule': 'Research gaps are derived from the corpus (time, language, design/aspect coverage, extraction gaps, conflicts, screening uncertainty).'},
+        'human_review_checkpoints': ['Verify heuristic question breakdown when framework=heuristic.', 'Review inherited/provisional grades and extraction quotes flagged in evidence_matrix.missing_fields.', 'Adjudicate every conflict listed in conflicts before any pooled claim.', 'Confirm search strings and controlled vocabulary in search_plan before running them externally.'],
+    })
     screening_out = {
         'design': 'two_round_rule_engine_with_provided_and_override_precedence', 'rounds': rounds,
         'disagreements': screening['disagreements'], 'override_issues': screening['override_issues'],
@@ -1301,7 +1395,7 @@ def build_result(raw, case_path='case.json', overrides=None, protocol=None, task
         'deduplicated_input_ids': [r['id'] for r in kept]}
     uncertainty = _build_uncertainty(zh, question, criteria_info, records_all, rec_info, issues, possible,
                                      screening, prisma, appraisals, conflicts, search, scope_notes, duplicates)
-    summary_text = _executive_summary(zh, question, prisma, synthesis, conflicts, gaps, uncertainty)
+    summary_text = _executive_summary(zh, question, prisma, synthesis, conflicts, gaps, uncertainty, answer)
     constraints = _constraints(zh, scope, criteria_info, search, prisma, records_all, uncertainty, conflicts, case_constraints)
     proposal = _bounded_proposal(zh, question, prisma, synthesis, conflicts, gaps, uncertainty, criteria_info, search, case_constraints, scenario)
     grades = {}
@@ -1315,7 +1409,8 @@ def build_result(raw, case_path='case.json', overrides=None, protocol=None, task
                    'dimensions': [{'id': s['id'], 'label_zh': s.get('label_zh'), 'label_en': s.get('label_en'), 'max': 2} for s in rubric.get('dimensions', [])]},
         'assessments': appraisals,
         'summary': {'included_appraised': len(appraisals), 'grades': grades, 'basis_counts': bases,
-                    'provisional_ids': [a['record_id'] for a in appraisals if a.get('provisional')]},
+                    'provisional_ids': [a['record_id'] for a in appraisals if a.get('provisional')],
+                    'how_grades_affect_conclusions': 'SLR-Lite grade -> weight: high=1.0, moderate=0.75, low=0.5, not_assessable=0. Weights sum over graded records in an outcome group: >=1.5 with at least one high-grade study and no not_assessable -> high confidence; >=0.75 -> moderate; >0 -> low; otherwise uncertain. Any recorded directional conflict forces the conclusion confidence to low/conflicting; provisional abstract-only grades are capped at moderate. Each appraisal carries grade_rationale explaining its band and weight.'},
     }
     method_counts = {}
     for d in duplicates:

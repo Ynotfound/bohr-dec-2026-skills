@@ -1,4 +1,6 @@
 """Deterministic self-verification and Markdown report rendering for the SLR skill."""
+import csv
+import io
 import json
 import os
 import re
@@ -9,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from slr_util import clean_text
 
 SKILL = 'research-slr'
-SKILL_VERSION = '1.2.0'
+SKILL_VERSION = '1.3.0'
 TOP_KEYS = ['case_id', 'skill', 'skill_version', 'status', 'status_detail', 'research_question', 'question_breakdown',
             'executive_summary',
             'protocol', 'search_strategy', 'deduplication', 'screening', 'prisma',
@@ -295,6 +297,10 @@ def build_report(result):
         else:
             tag = 'exclude' if c.get('type') == 'exclude' else 'include'
         lines.append('- [' + str(c.get('id')) + '] ' + tag + ': ' + _cell(c.get('clause'), 160))
+    if proto.get('screening_procedure'):
+        lines.append(('- Protocol v' + str(proto.get('version')) + ': screening procedure steps ' + str(len(proto.get('screening_procedure') or [])) + ', extraction form fields ' + str(len(proto.get('extraction_form') or [])) + ', appraisal dimensions ' + str(len((proto.get('appraisal_plan') or {}).get('dimensions') or [])) + ', synthesis plan=' + str(bool(proto.get('synthesis_plan'))) + '; registration=' + str(proto.get('registration'))))
+    for ck in (proto.get('human_review_checkpoints') or [])[:3]:
+        lines.append('  - ' + ('复核检查点: ' if zh else 'checkpoint: ') + _cell(ck, 130))
     lines.append('')
     lines.append('## 2. ' + ('检索策略' if zh else 'Search strategy'))
     pq = search.get('provided_queries') or []
@@ -303,6 +309,14 @@ def build_report(result):
         lines.append('  - `' + _cell(p.get('query'), 180) + '` -> hits ' + str(len(p.get('hits') or [])) + (', included hits ' if not zh else '，命中纳入 ') + str(len(p.get('hits_included') or [])) + (', misses included ' if not zh else '，漏检纳入 ') + str(len(p.get('misses_included') or [])) + ('' if p.get('ok') else ' (parse error)'))
     if search.get('proposed_query'):
         lines.append(('- 建议检索式（未执行）: ' if zh else '- Proposed query (not executed): ') + '`' + _cell((search.get('proposed_query') or {}).get('query'), 180) + '`')
+    for c in search.get('concepts') or []:
+        ct = c.get('controlled_terms') or {}
+        lines.append(('- 概念块 ' if zh else '- Concept block ') + str(c.get('id')) + ' [' + str(c.get('element')) + '] ' + str(c.get('boolean')) + ' | syn=' + str(len(c.get('synonyms') or [])) + ' controlled=' + str(ct.get('status')) + ' | ' + _cell(c.get('intent'), 110))
+    for dq in (search.get('database_queries') or [])[:6]:
+        lines.append(('- 数据库 ' if zh else '- Database ') + str(dq.get('database')) + ' (executed=' + str(dq.get('executed')) + '): `' + _cell(dq.get('query'), 240) + '`')
+    val = search.get('validation') or {}
+    if val:
+        lines.append(('- 语料内校验 ' if zh else '- Corpus validation ') + 'included_recall=' + str(val.get('included_recall')) + ' misses=' + str(val.get('misses_included') or []) + ' relaxed_recall=' + str((val.get('relaxed') or {}).get('included_recall')) + ' | ' + _cell(val.get('note'), 150))
     lines.append('')
     lines.append('## 3. ' + ('去重、筛选与 PRISMA' if zh else 'Deduplication, screening and PRISMA'))
     if zh:
@@ -334,6 +348,13 @@ def build_report(result):
         lines.append('无纳入研究。' if zh else 'No included studies.')
     lines.append('')
     lines.append('## 5. ' + ('证据综合、冲突与置信度' if zh else 'Synthesis, conflicts and confidence'))
+    ans = syn.get('answer') or {}
+    if ans:
+        lines.append(('- 综合回答 [' if zh else '- Bottom line [') + str(ans.get('status')) + '/' + str(ans.get('certainty')) + ']: ' + _cell(ans.get('statement'), 420))
+        for cv in (ans.get('caveats') or [])[:4]:
+            lines.append('  - ' + _cell(cv, 150))
+        for wc in (ans.get('what_cannot_be_concluded') or [])[:2]:
+            lines.append('  - ' + ('不能得出: ' if zh else 'cannot conclude: ') + _cell(wc, 150))
     for c in syn.get('claims') or []:
         if c.get('type') == 'material_fact':
             tag = '事实' if zh else 'fact'
@@ -372,6 +393,204 @@ def build_report(result):
     lines.append('## 8. ' + ('自检' if zh else 'Self-verification'))
     lines.append('- ' + ('检查通过 ' if zh else 'checks passed ') + str(ver.get('checks_passed')) + '/' + str(ver.get('checks_total')) + ('，失败: ' if zh else ', failed: ') + (', '.join(ver.get('failed') or []) or 'none'))
     return '\n'.join(lines) + '\n'
+
+
+def _csv_text(header, rows):
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator='\n')
+    w.writerow(header)
+    for r in rows:
+        w.writerow([('' if x is None else str(x)) for x in r])
+    return buf.getvalue()
+
+
+def build_protocol_md(result):
+    """Standalone review protocol document (Markdown) generated from the structured protocol."""
+    zh = result.get('language') == 'zh'
+    proto = result.get('protocol') or {}
+    qb = proto.get('question_breakdown') or {}
+    search = result.get('search_strategy') or {}
+    lines = ['# ' + ('研究方案（Protocol）' if zh else 'Review Protocol') + ': ' + str(proto.get('title') or result.get('case_id')), '']
+    lines.append('- Case ID: ' + str(result.get('case_id')) + ' | Protocol version: ' + str(proto.get('version') or '1.0') + ' | Registration: ' + str(proto.get('registration')) + ' | Language: ' + str(proto.get('language')))
+    lines.append('- Citation: ' + str(result.get('skill')) + ' v' + str(result.get('skill_version')) + ' (offline corpus-bounded SLR pipeline)')
+    lines.append('')
+    lines.append('## 1. ' + ('研究问题' if zh else 'Research question'))
+    lines.append(str(proto.get('question') or '(missing)'))
+    lines.append('')
+    lines.append('### ' + ('问题拆解' if zh else 'Question breakdown') + ' (framework=' + str(qb.get('framework')) + ', status=' + str(qb.get('decomposition_status')) + ')')
+    lines.append('| ' + ('要素' if zh else 'Element') + ' | ' + ('内容' if zh else 'Content') + ' |')
+    lines.append('|---|---|')
+    for k in ('population', 'intervention', 'comparison', 'outcome', 'context'):
+        lines.append('| ' + k + ' | ' + _cell(qb.get(k) or '', 220) + ' |')
+    lines.append('| timeframe | ' + str((qb.get('timeframe') or {}).get('from')) + ' - ' + str((qb.get('timeframe') or {}).get('to')) + ' |')
+    lines.append('| languages | ' + ', '.join(str(x) for x in (qb.get('languages') or [])) + ' |')
+    lines.append('| study_designs | ' + ', '.join(str(x) for x in (qb.get('study_designs') or [])) + ' |')
+    lines.append('| method | ' + _cell(qb.get('method') or '', 160) + ' |')
+    lines.append('')
+    lines.append('## 2. ' + ('纳入与排除标准' if zh else 'Eligibility criteria'))
+    lines.append('- Criteria version ' + str(proto.get('criteria_version')) + '; explicit=' + str(proto.get('explicit_criteria_count')) + ', derived=' + str(proto.get('derived_criteria_count')))
+    lines.append('- Priority policy: ' + _cell(proto.get('priority_policy'), 400))
+    for c in proto.get('criteria') or []:
+        lines.append('- [' + str(c.get('id')) + '] (' + str(c.get('type')) + ') ' + str(c.get('clause')))
+    for uc in proto.get('unchecked_clauses') or []:
+        lines.append('- (unchecked) ' + str(uc))
+    lines.append('')
+    lines.append('## 3. ' + ('检索计划（前瞻性设定，离线不执行）' if zh else 'Search plan (prospective, not executed offline)'))
+    sp = proto.get('search_plan') or {}
+    lines.append('- Declared databases: ' + str(sp.get('databases_declared')) + '; recommended renderings: ' + str(sp.get('databases_recommended')))
+    lines.append('- Limits: ' + json.dumps(sp.get('limits') or {}, ensure_ascii=False, sort_keys=True))
+    lines.append('- Execution status: ' + str(sp.get('execution_status')) + '; search_date: ' + json.dumps(sp.get('search_date'), ensure_ascii=False))
+    lines.append('- ' + str(sp.get('prospective_note') or ''))
+    for c in ((search.get('concepts') or sp.get('concept_blocks') or [])):
+        lines.append('- ' + str(c.get('id')) + ' [' + str(c.get('element')) + '] ' + str(c.get('boolean')) + ' -- ' + str(c.get('intent') or ''))
+    dqs = sp.get('database_queries') if isinstance(sp.get('database_queries'), list) else (search.get('database_queries') or [])
+    for dq in dqs:
+        lines.append('')
+        lines.append('### ' + str(dq.get('database')) + ' (executed=' + str(dq.get('executed')) + ')')
+        lines.append('```')
+        lines.append(str(dq.get('query')))
+        lines.append('```')
+    lines.append('')
+    lines.append('## 4. ' + ('筛选流程' if zh else 'Screening procedure'))
+    for i, st in enumerate(proto.get('screening_procedure') or [], 1):
+        lines.append(str(i) + '. ' + str(st))
+    lines.append('')
+    lines.append('## 5. ' + ('数据提取表' if zh else 'Data extraction form'))
+    lines.append('| ' + ('字段' if zh else 'Field') + ' | ' + ('类型' if zh else 'Type') + ' | ' + ('来源规则' if zh else 'Source rule') + ' |')
+    lines.append('|---|---|---|')
+    for ef in proto.get('extraction_form') or []:
+        lines.append('| ' + str(ef.get('field')) + ' | ' + _cell(ef.get('type'), 60) + ' | ' + _cell(ef.get('source'), 140) + ' |')
+    lines.append('')
+    lines.append('## 6. ' + ('质量评价计划' if zh else 'Quality appraisal plan'))
+    ap = proto.get('appraisal_plan') or {}
+    lines.append('- Rubric: ' + str(ap.get('rubric')) + ' (' + str(ap.get('scale')) + '); bands: ' + json.dumps(ap.get('grade_bands') or {}, ensure_ascii=False, sort_keys=True))
+    lines.append('- Dimensions: ' + ', '.join(str(d.get('id')) + ' (' + str(d.get('max')) + ')' for d in (ap.get('dimensions') or [])))
+    lines.append('- Provisional policy: ' + str(ap.get('provisional_policy') or ''))
+    lines.append('- How grades affect conclusions: ' + str(ap.get('how_grade_affects_conclusions') or ''))
+    lines.append('')
+    lines.append('## 7. ' + ('综合计划' if zh else 'Synthesis plan'))
+    sy = proto.get('synthesis_plan') or {}
+    lines.append('- Method: ' + str(sy.get('method') or ''))
+    lines.append('- Claim types: ' + '; '.join(str(x) for x in (sy.get('claim_types') or [])))
+    lines.append('- Conflict rule: ' + str(sy.get('conflict_rule') or ''))
+    lines.append('- Answer rule: ' + str(sy.get('answer_rule') or ''))
+    lines.append('- Gap rule: ' + str(sy.get('gap_rule') or ''))
+    lines.append('')
+    lines.append('## 8. ' + ('人工复核与版本管理' if zh else 'Review checkpoints and versioning'))
+    for ck in proto.get('human_review_checkpoints') or []:
+        lines.append('- ' + str(ck))
+    lines.append('- Versioning: ' + str(proto.get('versioning') or ''))
+    lines.append('- Deviation policy: ' + str(proto.get('deviation_policy') or ''))
+    return '\n'.join(lines) + '\n'
+
+
+def build_search_md(result):
+    """Standalone search strategy document (Markdown) from result.search_strategy."""
+    zh = result.get('language') == 'zh'
+    search = result.get('search_strategy') or {}
+    qb = result.get('question_breakdown') or {}
+    lines = ['# ' + ('检索策略（Search Strategy）' if zh else 'Search Strategy') + ': ' + str(result.get('case_id')), '']
+    lines.append('- ' + ('执行状态' if zh else 'Execution status') + ': ' + str(search.get('execution_status')) + ' | search_date: ' + json.dumps(search.get('search_date'), ensure_ascii=False))
+    lines.append('- ' + ('研究问题' if zh else 'Question') + ': ' + str((result.get('research_question') or {}).get('text') or ''))
+    lines.append('- ' + ('问题拆解' if zh else 'Question breakdown') + ': ' + '; '.join(k + '=' + str(qb.get(k)) for k in ('population', 'intervention', 'comparison', 'outcome', 'context') if qb.get(k)))
+    lines.append('')
+    lines.append('## 1. ' + ('概念块、同义词与受控词' if zh else 'Concept blocks, synonyms and controlled terms'))
+    for c in search.get('concepts') or []:
+        ct = c.get('controlled_terms') or {}
+        lines.append('### ' + str(c.get('id')) + ' [' + str(c.get('element')) + '] ' + str(c.get('label')))
+        lines.append('- Boolean: `' + str(c.get('boolean')) + '`')
+        lines.append('- Terms: ' + ', '.join(str(t) for t in (c.get('terms') or [])))
+        lines.append('- Synonyms: ' + (', '.join(str(t) for t in (c.get('synonyms') or [])) or '(none)'))
+        lines.append('- Controlled vocabulary: ' + str(ct.get('status')) + ' - ' + str(ct.get('note') or ''))
+        lines.append('- Intent: ' + str(c.get('intent') or ''))
+        lines.append('')
+    lines.append('## 2. ' + ('分数据库检索式' if zh else 'Database-specific query strings'))
+    for dq in search.get('database_queries') or []:
+        lines.append('### ' + str(dq.get('database')) + ' (executed=' + str(dq.get('executed')) + ')')
+        lines.append('```')
+        lines.append(str(dq.get('query')))
+        lines.append('```')
+        if dq.get('fields'):
+            lines.append('- Fields: ' + ', '.join(str(x) for x in dq.get('fields') or []))
+        if dq.get('optional_blocks'):
+            lines.append('- Optional blocks: ' + str(dq.get('optional_blocks')))
+        if dq.get('note'):
+            lines.append('- Note: ' + str(dq.get('note')))
+        lines.append('')
+    lines.append('## 3. ' + ('限定条件' if zh else 'Limits'))
+    lines.append('- ' + json.dumps(search.get('limits') or {}, ensure_ascii=False, sort_keys=True))
+    lines.append('')
+    val = search.get('validation') or {}
+    lines.append('## 4. ' + ('语料内召回校验（仅离线语料）' if zh else 'Corpus recall validation (offline corpus only)'))
+    if val:
+        lines.append('- Combined Boolean: `' + str(val.get('combined_boolean')) + '`')
+        lines.append('- included_recall=' + str(val.get('included_recall')) + '; hits_included=' + str(val.get('hits_included') or []) + '; misses_included=' + str(val.get('misses_included') or []))
+        rl = val.get('relaxed') or {}
+        if rl:
+            lines.append('- Relaxed (' + str(rl.get('block_ids')) + '): `' + str(rl.get('query')) + '`; included_recall=' + str(rl.get('included_recall')) + '; misses=' + str(rl.get('misses_included') or []))
+        lines.append('- Zero-hit terms: ' + str(val.get('zero_hit_terms') or []))
+        for b in val.get('blocks') or []:
+            lines.append('  - block ' + str(b.get('id')) + ' [' + str(b.get('element')) + '] hits=' + str(b.get('hits_count')) + ' hits_included=' + str(b.get('hits_included') or []))
+        lines.append('- ' + str(val.get('note') or ''))
+    else:
+        lines.append('- (no validation was recorded)')
+    lines.append('')
+    pq = search.get('provided_queries') or []
+    if pq:
+        lines.append('## 5. ' + ('案例提供的检索式（已在所给语料上校验）' if zh else 'Case-provided queries (validated on the supplied corpus)'))
+        for q in pq:
+            lines.append('- `' + str(q.get('query')) + '` -> hits=' + str(len(q.get('hits') or [])) + ', hits_included=' + str(len(q.get('hits_included') or [])) + ', misses_included=' + str(q.get('misses_included') or []))
+        lines.append('')
+    lines.append('## 6. ' + ('复用说明' if zh else 'Reuse notes'))
+    for n in search.get('notes') or []:
+        lines.append('- ' + str(n))
+    lines.append('- Replace controlled-term placeholders with the target database thesaurus, then run each query, record dates, and update the corpus recall check by re-running slr.py verify on the new case.')
+    return '\n'.join(lines) + '\n'
+
+
+def csv_screening(result):
+    rows = []
+    for stage in ('title_abstract', 'fulltext'):
+        for d in ((result.get('screening') or {}).get('rounds') or {}).get(stage, []) or []:
+            ev = d.get('evidence') or []
+            locs = '; '.join(str(e.get('locator')) for e in ev if isinstance(e, dict) and e.get('locator'))
+            rows.append([stage, d.get('record_id'), d.get('decision'), d.get('reason_code') or '', d.get('reason') or '',
+                         '; '.join(str(x) for x in (d.get('matched_criteria') or [])), locs, d.get('reviewer') or ''])
+    return _csv_text(['stage', 'record_id', 'decision', 'reason_code', 'reason', 'matched_criteria', 'evidence_locators', 'reviewer'], rows)
+
+
+def csv_evidence(result):
+    fields = ['population', 'intervention', 'comparison', 'outcome', 'effect', 'setting', 'design', 'key_finding', 'sample_size', 'limitations', 'direction']
+    rows = []
+    for m in result.get('evidence_matrix') or []:
+        f = m.get('fields') or {}
+        cit = m.get('citation') or {}
+        q = m.get('quality') or {}
+        row = [m.get('record_id'), cit.get('authors') or '', cit.get('year'), cit.get('title'), cit.get('type')]
+        locs = []
+        for k in fields:
+            v = f.get(k)
+            if isinstance(v, dict):
+                row.append(v.get('value') if v.get('value') is not None else '')
+                if v.get('locator'):
+                    locs.append(k + '=' + str(v.get('locator')))
+            else:
+                row.append('' if v is None else v)
+        row += ['; '.join(str(x) for x in (m.get('missing_fields') or [])), q.get('grade'), q.get('total'), q.get('basis'), '; '.join(locs)]
+        rows.append(row)
+    return _csv_text(['record_id', 'authors', 'year', 'title', 'publication_type'] + fields + ['missing_fields', 'grade', 'total', 'basis', 'field_locators'], rows)
+
+
+def csv_appraisal(result):
+    qa = result.get('quality_appraisal') or {}
+    dims = [d.get('id') for d in ((qa.get('rubric') or {}).get('dimensions') or [])]
+    header = ['record_id', 'basis', 'provisional'] + dims + ['total', 'max', 'grade', 'weight', 'grade_rationale', 'notes']
+    rows = []
+    for a in qa.get('assessments') or []:
+        sc = {d.get('id'): d.get('score') for d in a.get('dimensions') or []}
+        rows.append([a.get('record_id'), a.get('basis'), a.get('provisional')] + ['' if sc.get(x) is None else sc.get(x) for x in dims]
+                    + [a.get('total'), a.get('max'), a.get('grade'), a.get('weight'), a.get('grade_rationale') or '', '; '.join(str(x) for x in (a.get('notes') or []))])
+    return _csv_text(header, rows)
 
 
 def failed_result(case_path, error, overrides=None):

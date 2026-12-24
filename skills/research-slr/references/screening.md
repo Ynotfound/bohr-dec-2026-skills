@@ -45,9 +45,12 @@
 
 - 语法：字段前缀 `TI:`/`AB:`/`KW:`/`FT:`/`TS:`/`TX:`/`ALL:`（也接受 `=`），布尔 `AND` / `OR` / `NOT`，括号分组，双引号短语；无字段前缀时用 `TS`（全部字段）。
 - 匹配：小写、空白折叠；单词做整词边界匹配，短语做子串匹配；`term*` 支持前缀通配。
-- 输出：`{query, ok, error, hits, misses, term_stats}`；`term_stats` 给出每个检索词的字段、命中数与命中的记录 id。
+- 输出：`{query, ok, error, hits, misses, term_stats}`；`term_stats` 给出每个检索词的字段、命中数与命中的记录 id。词项拆分先用 `; , / or and 或 和 与 及` 分隔，再补充整短语与带 `with` 子句，避免长检索串被当成单一短语。
 - 检索式语法错误（如未闭合引号）→ `ok=false`、`error` 描述问题、`hits=[]`、`misses` 为全部记录。
 - 检索覆盖：`search_strategy.provided_queries[*]` 附带 `hits_included` / `misses_included`，只针对最终纳入记录；若存在漏检，写入 `search_strategy.notes` 并登记 `search_misses_included` 不确定性。离线评测不代表真实数据库检索，`execution_status="not_executed_offline"`。
+- 概念块与逐库检索式（`build_search`）：`search_strategy.concepts` 每块形如 `{id, element, boolean, synonyms, controlled_terms:[{term, vocabulary, status:"proposed_not_verified"}], intent}`，`element` 取 population/intervention/comparison/outcome/topic/context；`database_queries` 针对 PubMed（`[Title/Abstract]`）、Web of Science（`TS=(...)`）、Scopus（`TITLE-ABS-KEY(...)`）、Embase（`:ti,ab,kw`）、CNKI（`SU=(...)`）、Google Scholar、generic 分别渲染可粘贴完整检索式，并附 `limits`（年份/语言/类型/检索日期说明）与 `database_declared`/`databases_recommended`。
+- 语料验证：`search_strategy.validation` 固定 `scope="supplied_corpus_only"`（只评测所给记录，不代表外部数据库查全率），包含 `combined_boolean`、`hits_included`、`misses_included`、`included_recall`；若严格组合式漏检已纳入研究，另给 `relaxed`（放宽到干预/结局/主题块）的命中、漏检与召回率及说明 `note`。
+- 检索日期诚实标注：`search_strategy.search_date = {status:"not_executed_offline", value:null, note:"..."}`；离线不伪造执行日期。若案例提供 `search_date` 等字段则原样保留并说明来源。
 
 ## 4. 两轮筛选（`screen_records`）
 
@@ -79,3 +82,8 @@
 - 轮次长度：`len(title_abstract_round) = screened`，`len(fulltext_round) = fulltext_assessed`
 
 `uncertain` 记录不计入纳入，且出现在 `uncertain_ids` 与不确定性登记中，等待人工 overrides。
+
+## 6. 筛选日志模板与伴随产物
+
+- 每条决定的字段、两轮流程步骤、无理由覆盖拒绝规则与证据回退顺序见 `references/templates.md` 第 3 节；可直接复制该表核对结果中的 `screening.decisions`。
+- CLI 在同目录额外写出 `screening_log.csv`（每条记录：id、stage、decision、reason_code、reason、matched_criteria、证据定位器/引文、来源），便于在表格软件中复核或作为独立筛选日志交付。

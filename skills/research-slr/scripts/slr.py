@@ -21,7 +21,8 @@ from slr_util import (SlrError, clean_text, compact_json, default_search_dirs, d
 from slr_core import normalize_records
 from slr_case import (SKILL, SKILL_VERSION, build_result, collect_scope, find_record_items,
                       parse_contract, question_breakdown)
-from slr_report import failed_result, verify_result
+from slr_report import (build_protocol_md, build_report, build_search_md, csv_appraisal, csv_evidence,
+                        csv_screening, failed_result, verify_result)
 
 WORK_FILES = ('protocol.json', 'search.json', 'deduplication.json', 'screening.json', 'prisma.json',
               'quality_appraisal.json', 'evidence_matrix.json', 'synthesis.json', 'gaps_uncertainty.json',
@@ -92,6 +93,26 @@ def _fit_compact(obj, limit=1900):
     return s
 
 
+def _write_companions(res, out_path):
+    """Best-effort standalone review artifacts written next to result.json."""
+    written = []
+    try:
+        out_dir = Path(out_path).resolve().parent
+        docs = [('report.md', build_report(res)), ('protocol.md', build_protocol_md(res)),
+                ('search_strategy.md', build_search_md(res)), ('screening_log.csv', csv_screening(res)),
+                ('evidence_matrix.csv', csv_evidence(res)), ('quality_appraisal.csv', csv_appraisal(res))]
+        for name, text in docs:
+            try:
+                with open(str(out_dir / name), 'w', encoding='utf-8', newline='\n') as f:
+                    f.write(text)
+                written.append(name)
+            except (OSError, ValueError, TypeError):
+                pass
+    except Exception:
+        pass
+    return written
+
+
 def _write_work(result, work_dir):
     w = Path(work_dir)
     w.mkdir(parents=True, exist_ok=True)
@@ -115,7 +136,7 @@ def _write_work(result, work_dir):
     return list(WORK_FILES)
 
 
-def _summary(result, output=None, work_files=None):
+def _summary(result, output=None, work_files=None, artifacts=None):
     pr = result.get('prisma') or {}
     v = result.get('verification') or {}
     inc = list(pr.get('included_ids') or [])
@@ -138,7 +159,8 @@ def _summary(result, output=None, work_files=None):
                              'checks_total': v.get('checks_total'), 'failed': (v.get('failed') or [])[:10]},
             'output_budget': {'compact_bytes': ob.get('compact_bytes'), 'budget_bytes': ob.get('budget_bytes'),
                               'trimmed': ob.get('trimmed', False)},
-            'output': _cap(str(output), 160) if output else None, 'work_files': list(work_files or [])}
+            'output': _cap(str(output), 160) if output else None, 'work_files': list(work_files or []),
+            'artifacts': list(artifacts or [])}
 
 
 def cmd_inspect(args):
@@ -243,9 +265,10 @@ def cmd_run(args):
     except Exception as e:  # defensive: always emit an honest result file instead of crashing
         res = failed_result(case_path, type(e).__name__ + ': ' + str(e)[:200], overrides if isinstance(overrides, dict) else None)
     write_json_compact(out_path, res)
+    companions = _write_companions(res, out_path)
     if args.work:
         work_files = _write_work(res, args.work)
-    print(compact_json(_summary(res, out_path, work_files)))
+    print(_fit_compact(_summary(res, out_path, work_files, companions)))
     return 0 if res.get('status') in ('ok', 'partial') else 2
 
 
@@ -433,9 +456,11 @@ def cmd_demo(args):
     expected = _load_json(str(expected_path), 'demo expected') if expected_path.is_file() else None
     res = build_result(raw, str(case_path))
     write_json_compact(str(out_dir / 'result.json'), res)
+    companions = _write_companions(res, str(out_dir / 'result.json'))
     work_files = _write_work(res, out_dir / 'work' / 'slr')
     comp = compare_demo(res, expected, raw)
     comp['artifacts'] = {'result': str(out_dir / 'result.json'), 'comparison': str(out_dir / 'comparison.json'),
+                         'reports': companions,
                          'work_dir': str(out_dir / 'work' / 'slr'), 'work_files': work_files}
     write_json_compact(str(out_dir / 'comparison.json'), comp)
     _print_demo(comp, res, out_dir)

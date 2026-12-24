@@ -639,5 +639,224 @@ class TestInputRubricGraphAndFailure(unittest.TestCase):
             self.assertEqual((res2['status'], res2['case_id']), ('failed_input', 'unknown-case'))
 
 
+class TestV3RobustnessAndTraceability(unittest.TestCase):
+    def _full_text(self):
+        return (('## Methods' + NL + 'Randomized trial of telemonitoring blood pressure. '
+                 'Allocation concealment used concealed web randomization. Outcome assessors were blinded. '
+                 'Sample size was justified by a power calculation. ') * 3)
+
+    def test_companion_state_rubric_workflow_contract_and_input_graph(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            case = {'case_id': 'comp-1', 'candidates': [
+                {'id': 'd1', 'title': 'Telemonitoring blood pressure randomized trial',
+                 'abstract': 'Randomized trial of telemonitoring blood pressure.',
+                 'year': 2021, 'doi': '10.1/d1', 'venue': 'J Test', 'authors': ['A'],
+                 'availability': 'full_text', 'full_text': self._full_text()},
+                {'id': 'd2', 'title': 'Usual care cohort telemonitoring blood pressure',
+                 'abstract': 'Telemonitoring blood pressure usual care cohort.',
+                 'year': 2020, 'doi': '10.1/d2'},
+            ]}
+            write_json(t / 'case.json', case)
+            write_json(t / 'quality_workflow.json', {
+                'queries': ['telemonitoring blood pressure', 'hypertension home monitoring'],
+                'iteration_rounds': [{'round': 1, 'note': 'organizer local'}],
+            })
+            write_json(t / 'own16rubric.json', {'own16rubric': [
+                {'id': 'Q1', 'question': 'Was allocation concealment adequate?',
+                 'keywords': ['allocation concealment', 'concealed']},
+                {'id': 'Q2', 'question': 'Were outcome assessors blinded?', 'keywords': ['blinded']},
+                {'id': 'Q3', 'question': 'Was the sample size justified?', 'keywords': ['sample size']},
+            ]})
+            write_json(t / 'output_contract.json', {
+                'version': '1.0', 'notes': 'meta must be ignored',
+                'required_fields': ['case_id', 'evaluations', 'quality_appraisals',
+                                    'reference_graph', 'scope_limits', 'review_queue']})
+            write_json(t / 'reference_graph.json', {
+                'nodes': [{'id': 'd1'}, {'id': 'd2'}, {'id': 'ext', 'doi': '10.9/ext'}],
+                'edges': [{'source': 'd1', 'target': 'd2'},
+                          {'from': 'd1', 'to': 'ext', 'relation': 'cites'}]})
+            write_json(t / 'import_state.json', {'batch': 2, 'last_imported': '2024-05-01'})
+            out = t / 'out'
+            r = run_cli('run', str(t / 'case.json'), str(out), '--input-dir', tmp)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            d = json.loads(r.stdout)
+            self.assertTrue(d['ok'], d['verify_issues'])
+            res = json.loads((out / 'result.json').read_text(encoding='utf8'))
+            self.assertEqual(res['query_log']['queries_source'], 'input_workflow')
+            self.assertEqual(res['query_log']['queries'],
+                             ['telemonitoring blood pressure', 'hypertension home monitoring'])
+            self.assertEqual(res['run_meta']['rubric_source'], 'input')
+            self.assertEqual((res['rubric']['source'], res['rubric']['checkpoint_count']), ('input', 3))
+            ev = {e['doc_id']: e for e in res['evaluations']}
+            self.assertEqual([c['id'] for c in ev['d1']['checkpoints']], ['Q1', 'Q2', 'Q3'])
+            self.assertEqual(len(ev['d1']['appraisal_dimensions']), 4)
+            tr = res['tracking']
+            for k in ('import_state', 'quality_workflow', 'reference_graph'):
+                self.assertIn(k, tr['input_workflow_present'])
+            self.assertEqual(tr['import_scope'], 'organizer_local_incremental')
+            self.assertFalse(tr['import_state_applied'])
+            self.assertFalse(tr['workflow_executed'])
+            self.assertFalse(tr['reference_graph_applied'])
+            stats = tr['reference_graph']['stats']
+            self.assertTrue(stats['input_graph_present'])
+            self.assertEqual((stats['references_total'], stats['resolved_in_corpus'],
+                              stats['unresolved_external_or_missing'], stats['edges']), (2, 1, 1, 1))
+            ig = stats['input_graph']
+            self.assertEqual((ig['edges_total'], ig['edges_resolved_in_corpus'],
+                              ig['edges_external_or_unresolved']), (2, 1, 1))
+            self.assertFalse(ig['applied'])
+            self.assertTrue(any(r2.get('origin') == 'input_reference_graph' and r2.get('resolved_doc_id') == 'd2'
+                                for r2 in res['references']))
+            self.assertFalse(res['scope_limits']['live_remote_coverage'])
+            self.assertFalse(res['scope_limits']['global_novelty_or_latest_publication_claim'])
+            cf = res['contract_fill']
+            self.assertEqual(cf['quality_appraisals']['source'], 'evaluations')
+            self.assertEqual(cf['reference_graph']['source'], 'references')
+            self.assertEqual(cf['scope_limits']['source'], 'native')
+            self.assertEqual(cf['review_queue']['source'], 'native')
+            self.assertIsInstance(res['review_queue'], list)
+            self.assertIn('d2', [it['doc_id'] for it in res['review_queue']])
+            self.assertTrue(any('organizer_local_incremental_import_state_echoed_not_applied' in u for u in res['uncertainty']))
+            self.assertTrue(any('scope_limits_declared' in u for u in res['uncertainty']))
+            out2 = t / 'out2'
+            self.assertEqual(run_cli('run', str(t / 'case.json'), str(out2), '--input-dir', tmp).returncode, 0)
+            self.assertEqual((out / 'result.json').read_bytes(), (out2 / 'result.json').read_bytes())
+
+    def test_nested_input_container_contract_wrapper_and_dedup_enrichment(self):
+        obj = {'case_id': 'nested-2', 'input': {
+            'research_question': 'telemonitoring blood pressure',
+            'queries': [{'query': 'telemonitoring blood pressure'}],
+            'own16rubric': [{'id': 'Q1', 'question': 'Was allocation concealed?', 'keywords': ['concealed']}],
+            'output_contract': {'version': '2.0', 'note': 'ignore me',
+                                'must_include': ['case_id', 'ranking', 'quality_appraisals']},
+            'records': [
+                {'id': 'keep', 'title': 'Telemonitoring blood pressure randomized trial',
+                 'abstract': 'Randomized trial of telemonitoring blood pressure.', 'year': 2021,
+                 'doi': '10.1/same', 'availability': 'full_text',
+                 'full_text': '## Methods' + NL + 'We randomized 100 adults to telemonitoring blood pressure care. ' * 2},
+                {'id': 'donor', 'title': 'Telemonitoring blood pressure duplicate export', 'year': 2021,
+                 'doi': '10.1/same', 'abstract': 'telemonitoring blood pressure duplicate',
+                 'venue': 'J Filled', 'authors': ['D'], 'keywords': ['telemonitoring']},
+            ]}}
+        case = sq_io.normalize_case(obj)
+        self.assertEqual(case['query'], 'telemonitoring blood pressure')
+        self.assertEqual(case['contract_fields'], ['case_id', 'ranking', 'quality_appraisals'])
+        self.assertEqual([r['id'] for r in case['input_rubric']], ['Q1'])
+        sc = sq_search.screen_case(case)
+        by = {s2['doc_id']: s2 for s2 in sc['screened']}
+        self.assertEqual(by['donor']['duplicate_of'], 'keep')
+        self.assertEqual(by['keep']['venue'], 'J Filled')
+        self.assertEqual(by['keep']['authors'], ['D'])
+        self.assertNotIn('venue', by['keep']['missing_fields'])
+        self.assertNotIn('authors', by['keep']['missing_fields'])
+        self.assertTrue(any('metadata_enriched_from_duplicate_record' in n for n in by['keep']['source']['notes']))
+        self.assertTrue(any(c['type'] == 'same_doi_different_metadata' for c in sc['conflicts']))
+
+    def test_bias_domain_evidence_dimension_counts_and_workflow_queries(self):
+        case = sq_io.normalize_case(sq_io.read_json(ASSET), str(Path(ASSET).parent))
+        ev = sq_eval.evaluate_case(case)
+        for e in ev['evaluations']:
+            self.assertIn('dimension_counts', e['overall'])
+            ids = [x['id'] for x in e['appraisal_dimensions']]
+            self.assertEqual(ids, ['research_design', 'measurement_and_analysis', 'bias_risk', 'evidence_sufficiency'])
+            for dom, info in e['bias_domains'].items():
+                self.assertIn('worst_checkpoint_id', info)
+                self.assertTrue(info['finding'])
+                self.assertIn('checkpoint_details', info)
+                for det in info['checkpoint_details']:
+                    self.assertIn('evidence_quotes', det)
+        ql, src = sq_io.workflow_queries({'quality_workflow': {'queries': ['a b']}})
+        self.assertEqual((ql, src), (['a b'], 'input_workflow'))
+
+class TestV3PdfAndContractVariants(unittest.TestCase):
+    def _cmap_pdf(self):
+        cmap = (b'/CIDInit /ProcSet findresource begin begincmap /CMapName /Test def '
+                b'1 begincodespacerange <0000> <FFFF> endcodespacerange '
+                b'1 beginbfchar <0000> <0020> endbfchar '
+                b'1 beginbfrange <0001> <001A> <0061> endbfrange endcmap end end')
+        base = ('telemonitoring blood pressure randomized trial hypertension sample size '
+                'concealed blinded allocation concealment outcome assessors ')
+        text = (base * 4).strip()
+        codes = []
+        for ch in text:
+            if ch == ' ':
+                codes.append('0000')
+            else:
+                codes.append('%04X' % (ord(ch) - ord('a') + 1))
+        content = ('BT /F1 12 Tf 72 720 Td <' + ''.join(codes) + '> Tj ET').encode('ascii')
+        ccomp = zlib.compress(content)
+        mcomp = zlib.compress(cmap)
+        nl = bytes([10])
+        parts = [b'%PDF-1.4' + nl,
+                 b'1 0 obj' + nl + b'<< /Type /Catalog /Pages 2 0 R >>' + nl + b'endobj' + nl,
+                 b'2 0 obj' + nl + b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>' + nl + b'endobj' + nl,
+                 b'3 0 obj' + nl + b'<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>' + nl + b'endobj' + nl,
+                 b'4 0 obj' + nl + b'<< /Length ' + str(len(ccomp)).encode() + b' /Filter /FlateDecode >>' + nl + b'stream' + nl + ccomp + nl + b'endstream' + nl + b'endobj' + nl,
+                 b'5 0 obj' + nl + b'<< /Type /Font /Subtype /Type0 /BaseFont /TestFont /ToUnicode 6 0 R >>' + nl + b'endobj' + nl,
+                 b'6 0 obj' + nl + b'<< /Length ' + str(len(mcomp)).encode() + b' /Filter /FlateDecode >>' + nl + b'stream' + nl + mcomp + nl + b'endstream' + nl + b'endobj' + nl,
+                 b'%%EOF' + nl]
+        return b''.join(parts)
+
+    def _garble_pdf(self):
+        raw = bytes([0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]) * 20
+        content = b'BT /F1 12 Tf 72 720 Td (' + raw + b') Tj ET'
+        comp = zlib.compress(content)
+        nl = bytes([10])
+        return (b'%PDF-1.4' + nl + b'1 0 obj' + nl + b'<< /Length ' + str(len(comp)).encode() +
+                b' /Filter /FlateDecode >>' + nl + b'stream' + nl + comp + nl + b'endstream' + nl +
+                b'endobj' + nl + b'%%EOF' + nl)
+
+    def test_pdf_tounicode_cmap_and_garble_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            good = t / 'cmap.pdf'
+            good.write_bytes(self._cmap_pdf())
+            text = sq_io.extract_pdf_text(good)
+            self.assertIsNotNone(text)
+            self.assertIn('telemonitoring blood pressure', text)
+            self.assertIn('randomized trial', text)
+            self.assertGreaterEqual(len(text), 200)
+            bad = t / 'garble.pdf'
+            bad.write_bytes(self._garble_pdf())
+            self.assertIsNone(sq_io.extract_pdf_text(bad))
+
+    def test_contract_keyword_variants_and_fixture_flags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            obj = {'case_id': 'variants-1', 'research_question': 'telemonitoring blood pressure',
+                   'queries': ['telemonitoring blood pressure'],
+                   'output_contract': ['literature_items', 'quality_judgments', 'checklist_items',
+                                       'claim_boundaries', 'manual_review_queue', 'reference_workflow',
+                                       'appraisal_rubric'],
+                   'candidates': [
+                       {'id': 'f1', 'title': 'Telemonitoring blood pressure randomized trial',
+                        'abstract': 'Randomized trial of telemonitoring blood pressure.', 'year': 2021,
+                        'doi': '10.1/f1', 'availability': 'full_text',
+                        'full_text': ('## Methods' + NL + 'We randomized 100 adults to telemonitoring blood pressure. ' * 3),
+                        'is_fixture': True, 'synthetic': 'duplicate_export_fixture', 'fixture_note': 'input fixture only'},
+                       {'id': 'f2', 'title': 'Telemonitoring blood pressure usual care cohort study',
+                        'abstract': 'Telemonitoring blood pressure usual care cohort.', 'year': 2020,
+                        'doi': '10.1/f2', 'is_fixture': True},
+                   ]}
+            cp = write_json(Path(tmp) / 'case.json', obj)
+            out = Path(tmp) / 'out'
+            r = run_cli('run', cp, str(out), '--input-dir', tmp)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertTrue(json.loads(r.stdout)['ok'])
+            res = json.loads((out / 'result.json').read_text(encoding='utf8'))
+            by = {c['doc_id']: c for c in res['candidates']}
+            self.assertEqual(by['f1']['identifiers']['is_fixture'], True)
+            self.assertEqual(by['f1']['identifiers']['synthetic'], 'duplicate_export_fixture')
+            self.assertEqual(by['f1']['identifiers']['fixture_note'], 'input fixture only')
+            cf = res['contract_fill']
+            self.assertEqual(cf['literature_items']['source'], 'candidates')
+            self.assertEqual(cf['quality_judgments']['source'], 'evaluations')
+            self.assertEqual(cf['appraisal_rubric']['source'], 'evaluations')
+            self.assertEqual(cf['checklist_items']['source'], 'rubric')
+            self.assertEqual(cf['claim_boundaries']['source'], 'uncertainty')
+            self.assertEqual(cf['manual_review_queue']['source'], 'review_queue')
+            self.assertEqual(cf['reference_workflow']['source'], 'tracking')
+            self.assertEqual(res['scope_limits']['fabricated_full_text_or_citation_or_status_claim'], False)
+
 if __name__ == '__main__':
     unittest.main()

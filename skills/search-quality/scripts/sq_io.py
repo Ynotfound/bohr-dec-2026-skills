@@ -9,7 +9,7 @@ from hashlib import sha256
 SCHEMA = 'search-quality/1.0'
 NL = chr(10)
 CR = chr(13)
-TEXT_SUFFIXES = {'.txt', '.md', '.csv', '.tsv', '.json', '.yaml', '.yml', '.html', '.htm', '.xml'}
+TEXT_SUFFIXES = {'.txt', '.md', '.markdown', '.csv', '.tsv', '.json', '.yaml', '.yml', '.html', '.htm', '.xml'}
 
 def sha(text, n=16):
     return sha256(str(text).encode('utf8')).hexdigest()[:n]
@@ -225,7 +225,7 @@ def _map_availability(raw, source_kind, has_abstract):
         return 'abstract_only'
     return 'metadata_only'
 
-EXTRA_SCALARS = ('pmid', 'pmcid', 'pmc', 'arxiv_id', 'arxiv', 'openalex_id', 'corpus_id', 'language', 'lang', 'publication_type', 'is_preprint', 'access_note', 'source', 'database', 'provider', 'retrieved_at', 'license', 'volume', 'issue', 'pages', 'publisher', 'isOpenAccess', 'is_open_access', 'inEPMC', 'in_pmc', 'hasPDF', 'has_pdf', 'citedByCount', 'cited_by_count', 'is_referenced_by_count', 'publicationStatus', 'publication_status', 'is_retracted', 'isRetracted')
+EXTRA_SCALARS = ('pmid', 'pmcid', 'pmc', 'arxiv_id', 'arxiv', 'openalex_id', 'corpus_id', 'language', 'lang', 'publication_type', 'is_preprint', 'access_note', 'source', 'database', 'provider', 'retrieved_at', 'license', 'volume', 'issue', 'pages', 'publisher', 'isOpenAccess', 'is_open_access', 'inEPMC', 'in_pmc', 'hasPDF', 'has_pdf', 'citedByCount', 'cited_by_count', 'is_referenced_by_count', 'publicationStatus', 'publication_status', 'is_retracted', 'isRetracted', 'is_fixture', 'fixture', 'synthetic', 'synthetic_fixture', 'input_fixture', 'data_origin', 'record_origin')
 
 KNOWN_RAW = set(['id', 'record_id', 'paper_id', 'candidate_id', 'case_id', 'title', 'name', 'abstract', 'summary', 'year', 'pub_year', 'publication_year', 'date', 'issued', 'venue', 'journal', 'source_name', 'publication', 'container', 'publisher', 'authors', 'author', 'doi', 'DOI', 'url', 'urls', 'link', 'links', 'keywords', 'terms', 'concepts', 'passages', 'sections', 'full_text', 'fulltext', 'text', 'content', 'body', 'manuscript', 'file', 'path', 'filename', 'availability', 'access', 'access_status', 'full_text_status', 'fulltext_status', 'evidence_level', 'study_type', 'design', 'article_type', 'doc_type', 'type'])
 
@@ -470,6 +470,12 @@ def _pdf_strings(content):
 
 def extract_pdf_text(path):
     raw = Path(path).read_bytes()
+    try:
+        st = _pdf_extract_structured(raw)
+    except Exception:
+        st = None
+    if st and _pdf_text_ok(st):
+        return st
     chunks = []
     for m in re.finditer(rb'stream\r?\n(.*?)\r?\nendstream', raw, re.S):
         data = m.group(1)
@@ -488,11 +494,7 @@ def extract_pdf_text(path):
     joined = ''.join(ch if (ch in (NL, ' ') or ch.isprintable()) else ' ' for ch in joined)
     joined = re.sub(r'[ \t]+', ' ', joined)
     joined = re.sub(r'[ ]{2,}', ' ', joined).strip()
-    letters = sum(1 for ch in joined if ch.isalpha())
-    if len(joined) < 200 or letters < 80:
-        return None
-    printable = sum(1 for ch in joined if ch.isprintable() or ch in NL)
-    if printable / float(len(joined)) < 0.9:
+    if not _pdf_text_ok(joined):
         return None
     return joined
 
@@ -502,7 +504,7 @@ def normalize_candidate(raw, idx, base_dir=None):
     if not isinstance(raw, dict):
         raw = {'text': str(raw)}
     notes = []
-    cid = str(_first(raw, ['id', 'record_id', 'paper_id', 'candidate_id', 'case_id', 'doi', 'DOI', 'pmid'], '') or '').strip()
+    cid = str(_first(raw, ['id', 'doc_id', 'record_id', 'paper_id', 'candidate_id', 'case_id', 'key', 'slug', 'uid', 'doi', 'DOI', 'pmid'], '') or '').strip()
     if not cid:
         cid = 'rec-%02d' % (idx + 1)
     title = _as_str(_first(raw, ['title', 'name'], '')).strip()
@@ -511,6 +513,24 @@ def normalize_candidate(raw, idx, base_dir=None):
     venue = _venue(raw)
     authors = _authors(_first(raw, ['authors', 'author', 'authorList', 'authorString', 'author_list'], []))
     doi = _as_str(_first(raw, ['doi', 'DOI', 'doi_url'], '')).strip()
+    aid_ids = {}
+    aids = raw.get('articleids') or raw.get('articleIds') or raw.get('article_ids')
+    if isinstance(aids, dict):
+        aids = [aids]
+    if isinstance(aids, list):
+        for a in aids:
+            if not isinstance(a, dict):
+                continue
+            typ = str(a.get('idtype') or a.get('id_type') or a.get('type') or '').lower()
+            val = str(a.get('value') or a.get('id') or '').strip()
+            if not val:
+                continue
+            if 'doi' in typ and not doi:
+                doi = val
+            elif 'pmc' in typ:
+                aid_ids.setdefault('pmcid', val if val.upper().startswith('PMC') else 'PMC' + val)
+            elif 'pubmed' in typ or typ == 'pmid':
+                aid_ids.setdefault('pmid', val)
     urls = _urls(_first(raw, ['url', 'urls', 'link', 'links', 'fullTextUrlList', 'fullTextUrl', 'fullTextURL', 'fulltext_url'], []))
     keywords = _maybe_list(_first(raw, ['keywords', 'terms', 'concepts', 'keywordList', 'keyword_list'], []))
     declared_type = _as_str(_first(raw, ['study_type', 'design', 'article_type', 'doc_type', 'publication_type', 'pub_type', 'pubType', 'type'], '')).strip()
@@ -519,10 +539,12 @@ def normalize_candidate(raw, idx, base_dir=None):
     passages = raw.get('passages')
     sections = raw.get('sections')
     fulltext = _first(raw, ['full_text', 'fulltext', 'text', 'content', 'body', 'manuscript'], None)
-    fpath = _first(raw, ['file', 'path', 'filename', 'file_path', 'fulltext_path', 'full_text_path', 'text_path', 'pdf_path', 'pdf', 'local_path'], None)
+    fpath = _first(raw, ['file', 'path', 'filename', 'file_path', 'fulltext_path', 'full_text_path', 'text_path', 'pdf_path', 'pdf', 'local_path', 'document_path', 'document_file', 'text_file', 'fulltext_file', 'content_path', 'source_path', 'pdf_file', 'local_file'], None)
     if isinstance(fpath, dict):
         fpath = fpath.get('path') or fpath.get('name')
     if isinstance(fpath, str) and base_dir is not None:
+        if chr(92) in fpath and not re.match(r'^[A-Za-z]:', fpath):
+            fpath = fpath.replace(chr(92), '/')
         p = Path(fpath)
         if not p.is_absolute():
             cand = Path(base_dir) / p
@@ -606,7 +628,18 @@ def normalize_candidate(raw, idx, base_dir=None):
     for k in EXTRA_SCALARS:
         if k in raw and isinstance(raw[k], (str, int, float, bool)):
             extra[k] = raw[k]
+    for k, v in raw.items():
+        lk = str(k).lower()
+        if k in extra or not isinstance(v, (str, int, float, bool)):
+            continue
+        if 'fixture' in lk or 'synthetic' in lk:
+            extra[k] = v
+    for k, v in aid_ids.items():
+        if k not in extra:
+            extra[k] = v
     refs = _ref_list(_first(raw, ['reference', 'references', 'referenceList', 'reference_list'], None))
+    if not refs:
+        refs = _ref_list(_first(raw, ['refs', 'cited_references', 'reference_ids', 'reference_list_ids'], None))
     return {
         'doc_id': cid, 'title': title, 'abstract': abstract, 'year': year, 'venue': venue,
         'authors': authors, 'doi': doi, 'urls': urls, 'keywords': keywords,
@@ -643,13 +676,21 @@ def _scan_input_files(base, notes):
     if base is None:
         return []
     out = []
+    root = Path(base)
     try:
-        paths = sorted((p for p in Path(base).iterdir() if p.is_file()), key=lambda p: p.name.lower())
+        paths = sorted((p for p in root.iterdir() if p.is_file()), key=lambda p: p.name.lower())
+        subdirs = sorted((d for d in root.iterdir() if d.is_dir() and not d.name.startswith('.')), key=lambda d: d.name.lower())
+        for d in subdirs:
+            try:
+                paths.extend(sorted((p for p in d.iterdir() if p.is_file()), key=lambda p: p.name.lower()))
+            except OSError:
+                continue
+        paths = paths[:300]
     except OSError as e:
         notes.append('input_dir_unreadable:' + str(e.strerror))
         return []
     skip_names = ('task.md', 'case.json', 'readme.md', 'resources.yaml', 'environment.yaml', 'manifest.json')
-    skip_stems = ('reference', 'query', 'rubric', 'import', 'state', 'criteria', 'log', 'history', 'contract', 'manifest', 'timeline', 'queries')
+    skip_stems = ('reference', 'query', 'rubric', 'import', 'state', 'criteria', 'log', 'history', 'contract', 'manifest', 'timeline', 'queries', 'workflow', 'iteration', 'round', 'rounds', 'graph', 'own16')
     for p in paths:
         low = p.name.lower()
         stem = p.stem.lower()
@@ -665,7 +706,8 @@ def _scan_input_files(base, notes):
             except ValueError:
                 notes.append('unreadable_file:' + p.name)
                 continue
-            out.append({'id': p.stem, 'title': p.stem, 'full_text': body, 'source': 'directory_scan', 'file': p.name})
+            rel = p.relative_to(root).as_posix()
+            out.append({'id': p.stem if p.parent == root else p.parent.name + '-' + p.stem, 'title': p.stem, 'full_text': body, 'source': 'directory_scan', 'file': rel})
             continue
         if suffix == '.json':
             if any(w in stem for w in skip_stems):
@@ -681,7 +723,7 @@ def _scan_input_files(base, notes):
                 for rec in recs:
                     rec2 = dict(rec)
                     rec2.setdefault('source', 'directory_json_scan')
-                    rec2.setdefault('source_file', p.name)
+                    rec2.setdefault('source_file', p.relative_to(root).as_posix())
                     out.append(rec2)
                 notes.append('json_records_loaded:%s:%d' % (p.name, len(recs)))
             else:
@@ -693,7 +735,7 @@ def _scan_input_files(base, notes):
             except Exception:
                 body = None
             if body:
-                out.append({'id': p.stem, 'title': p.stem, 'full_text': body, 'source': 'directory_pdf_scan', 'file': p.name})
+                out.append({'id': p.stem if p.parent == root else p.parent.name + '-' + p.stem, 'title': p.stem, 'full_text': body, 'source': 'directory_pdf_scan', 'file': p.relative_to(root).as_posix()})
                 notes.append('pdf_text_extracted:' + p.name)
             else:
                 notes.append('skipped_unparseable_pdf:' + p.name)
@@ -716,9 +758,12 @@ def _nested_candidates(obj):
     out = []
     seen = set()
 
-    def add(x):
+    def add(x, hint=None):
         if not isinstance(x, dict) or not any(k in x for k in ('title', 'DOI', 'doi', 'abstract', 'abstractText')):
             return
+        if hint and not any(k in x for k in ('id', 'doc_id', 'record_id', 'paper_id', 'candidate_id', 'case_id', 'key', 'slug', 'uid')) and not x.get('DOI') and not x.get('doi'):
+            x = dict(x)
+            x['id'] = hint
         try:
             key = repr(sorted((str(k), repr(v)[:200]) for k, v in x.items()))
         except Exception:
@@ -727,24 +772,29 @@ def _nested_candidates(obj):
             seen.add(key)
             out.append(x)
 
-    def walk(o, depth):
-        if depth > 4:
+    def walk(o, depth, hint=None):
+        if depth > 5:
             return
         if isinstance(o, list):
             for x in o:
-                add(x)
+                walk(x, depth + 1, None)
             return
         if not isinstance(o, dict):
             return
-        if any(k in o for k in ('title', 'DOI', 'doi')) and any(h in o for h in RECORD_HINTS):
-            add(o)
+        if any(k in o for k in ('title', 'DOI', 'doi', 'abstract', 'abstractText')):
+            if any(h in o for h in RECORD_HINTS) or any(k in o for k in ('id', 'DOI', 'doi')):
+                add(o, hint)
         for k, v in o.items():
-            if k in NON_CANDIDATE_KEYS:
+            if k in NON_CANDIDATE_KEYS or str(k).startswith('_'):
                 continue
-            if isinstance(v, (dict, list)):
-                walk(v, depth + 1)
-    walk(obj, 0)
+            if isinstance(v, list):
+                walk(v, depth + 1, None)
+            elif isinstance(v, dict):
+                walk(v, depth + 1, str(k))
+
+    walk(obj, 0, None)
     return out
+
 
 def normalize_case(obj, input_dir=None):
     if not isinstance(obj, dict):
@@ -752,7 +802,9 @@ def normalize_case(obj, input_dir=None):
     base = Path(input_dir) if input_dir else None
     notes = []
     case_id = str(_first(obj, ['case_id', 'caseId', 'id', 'task_id'], '') or 'unknown-case').strip()
-    query = _as_text(_first(obj, ['research_question', 'question', 'research_query', 'search_query', 'search_queries', 'queries', 'query', 'topic', 'objective', 'research_topic', 'information_need', 'title'], '')).strip()
+    query = _as_text(_first(obj, ['research_question', 'research_query', 'question', 'search_query', 'search_queries', 'queries', 'query', 'topic', 'objective', 'research_topic', 'information_need', 'title'], '')).strip()
+    if not query:
+        query = _as_text(_find_nested_key(obj, ('research_question', 'research_query', 'question', 'search_query', 'query', 'topic', 'objective', 'information_need'))).strip()
     raw_cands = None
     found_key = None
     for k in CAND_KEYS:
@@ -785,6 +837,8 @@ def normalize_case(obj, input_dir=None):
         notes.append('candidate_source:' + found_key)
     cands = [normalize_candidate(x, i, base) for i, x in enumerate(raw_cands)]
     crit_src = _first(obj, ['criteria', 'eligibility', 'screening_criteria', 'inclusion_exclusion'], None)
+    if crit_src is None:
+        crit_src = _find_nested_key(obj, ('criteria', 'eligibility', 'screening_criteria', 'inclusion_exclusion'))
     incl = _crit_list(_first(obj, ['inclusion_criteria', 'include_criteria', 'inclusion', 'include_terms', 'must_include'], None))
     excl = _crit_list(_first(obj, ['exclusion_criteria', 'exclude_criteria', 'exclusion', 'exclude_terms', 'exclusions', 'exclude'], None))
     ymin = _to_int(_first(obj, ['year_min', 'min_year', 'year_from', 'from_year', 'start_year'], None))
@@ -815,40 +869,37 @@ def normalize_case(obj, input_dir=None):
                 ymin = _to_int(cr[0])
             if ymax is None:
                 ymax = _to_int(cr[1])
-    contract = _first(obj, ['output_contract', 'outputContract', 'contract', 'required_output', 'required_fields'], None)
-    fields = []
-    if isinstance(contract, dict):
-        inner = contract.get('fields') if isinstance(contract.get('fields'), (dict, list)) else None
-        src = inner if inner is not None else contract
-        if isinstance(src, dict):
-            fields = [str(k) for k in src.keys()]
-        elif isinstance(src, list):
-            for f in src:
-                if isinstance(f, dict):
-                    nm = f.get('name') or f.get('field') or f.get('key')
-                    if nm:
-                        fields.append(str(nm))
-                else:
-                    fields.append(str(f))
-    elif isinstance(contract, list):
-        for f in contract:
-            if isinstance(f, dict):
-                nm = f.get('name') or f.get('field') or f.get('key')
-                if nm:
-                    fields.append(str(nm))
-            else:
-                fields.append(str(f))
+    contract = _find_contract_raw(obj)
     clean = []
     seen = set()
-    for f in fields:
+    for f in _contract_names(contract):
         if f and f not in seen:
             seen.add(f)
             clean.append(f)
-    workflow = {}
-    for k in WORKFLOW_KEYS:
-        if k in obj and obj[k] not in (None, '', [], {}):
-            workflow[k] = obj[k]
-    input_rubric = _normalize_rubric(_first(obj, RUBRIC_KEYS, None))
+    workflow = _capture_workflow(obj)
+    rubric_raw = _find_rubric_raw(obj)
+    rubric_files = []
+    comp = _load_companions(base)
+    notes.extend(comp.get('notes', []))
+    for k, v in comp.get('workflow', {}).items():
+        if k not in workflow:
+            workflow[k] = v
+    if rubric_raw in (None, '', [], {}) and comp.get('rubric'):
+        rubric_raw = comp['rubric'][0].get('data')
+        rubric_files.append(comp['rubric'][0].get('file', 'rubric'))
+    if contract is None and comp.get('contract') is not None:
+        contract = comp['contract']
+        clean = []
+        seen = set()
+        for f in _contract_names(contract):
+            if f and f not in seen:
+                seen.add(f)
+                clean.append(f)
+    if not query:
+        query = _first_query_from_workflow(workflow)
+    input_rubric = _normalize_rubric(rubric_raw)
+    if input_rubric and rubric_files:
+        notes.append('rubric_loaded_from_companion_file:' + ','.join(rubric_files))
     return {
         'schema': SCHEMA, 'case_id': case_id, 'query': query, 'candidates': cands, 'notes': notes,
         'criteria': {'include': incl, 'exclude': excl, 'year_min': ymin, 'year_max': ymax},
@@ -944,7 +995,7 @@ def _normalize_rubric(raw):
         raw = [ln.strip() for ln in raw.splitlines() if ln.strip()]
     if isinstance(raw, dict):
         sub = None
-        for k in ('items', 'checkpoints', 'criteria', 'questions', 'fields', 'dimensions', 'rubric'):
+        for k in ('items', 'checkpoints', 'criteria', 'questions', 'fields', 'dimensions', 'rubric', 'rubric_items', 'own16rubric', 'public_rubric', 'appraisal_rubric', 'quality_rubric', 'checklist', 'statements', 'entries', 'rubrics'):
             if isinstance(raw.get(k), (list, dict)):
                 sub = raw[k]
                 break
@@ -1038,3 +1089,661 @@ def _normalize_rubric(raw):
                       'cues': cues, 'risk_cues': risks[:12], 'bias_domain': bias_domain,
                       'cue_source': cue_source, 'types': ['all']})
     return items
+
+def _find_nested_key(obj, keys, containers=None, depth=0):
+    if not isinstance(obj, dict) or depth > 3:
+        return None
+    for k in keys:
+        if k in obj and obj[k] not in (None, '', [], {}):
+            return obj[k]
+    if containers is None:
+        containers = ('inputs', 'input', 'task', 'requirements', 'requirement', 'materials', 'payload', 'data', 'case', 'context', 'config', 'request', 'project', 'study', 'workspace', 'scope', 'spec', 'specification')
+    for k, v in obj.items():
+        if k in containers and isinstance(v, dict):
+            r = _find_nested_key(v, keys, containers, depth + 1)
+            if r is not None:
+                return r
+    return None
+
+CONTRACT_META_KEYS = set(('version', 'schema', 'description', 'notes', 'note', 'rubric', 'type', 'title', 'name', 'id', 'format', 'purpose', 'explanation', 'hints', 'constraints', 'instructions', 'language', 'status', 'updated_at', 'author', 'source', 'case_id'))
+CONTRACT_WRAP_KEYS = ('fields', 'required_fields', 'output_fields', 'required', 'must_include', 'required_output', 'deliverables', 'items', 'outputs', 'output_contract', 'contract_fields', 'expected_fields')
+
+def _contract_names(contract):
+    if isinstance(contract, str):
+        return [x.strip() for x in re.split(r'[;\n]', contract) if x.strip()]
+    if isinstance(contract, dict):
+        inner = None
+        for wk in CONTRACT_WRAP_KEYS:
+            v = contract.get(wk)
+            if isinstance(v, (list, dict)) and v:
+                inner = v
+                break
+        if inner is not None:
+            return _contract_names(inner)
+        items = []
+        for k in contract.keys():
+            lk = str(k).strip().lower()
+            if lk in CONTRACT_META_KEYS or lk.startswith('_'):
+                continue
+            items.append({'name': str(k)})
+        return _contract_names(items)
+    if isinstance(contract, list):
+        out = []
+        for f in contract:
+            if isinstance(f, dict):
+                nm = None
+                for k in ('name', 'field', 'key', 'id', 'field_name'):
+                    if f.get(k) not in (None, ''):
+                        nm = f[k]
+                        break
+                if nm:
+                    out.append(str(nm))
+            elif f not in (None, ''):
+                out.append(str(f))
+        return out
+    return []
+
+def _find_contract_raw(obj):
+    r = _first(obj, ['output_contract', 'outputContract', 'contract', 'required_output', 'required_fields', 'output_fields', 'must_include'], None)
+    if r is not None:
+        return r
+    return _find_nested_key(obj, ('output_contract', 'outputContract', 'contract', 'required_output', 'required_fields', 'output_fields'))
+
+WF_TOKEN_HINTS = set(('workflow', 'workflows', 'iteration', 'iterations', 'round', 'rounds', 'import', 'imports', 'queries', 'query_log', 'search_log', 'provenance', 'history', 'tracking', 'timeline', 'incremental', 'steps', 'state', 'states'))
+WF_EXCLUDE = set(('candidates', 'records', 'documents', 'papers', 'works', 'articles', 'items', 'results', 'search_results', 'hits', 'corpus', 'library', 'bibliography', 'collection', 'sources', 'docs', 'query', 'research_question', 'question', 'output_contract', 'contract', 'criteria', 'eligibility', 'inclusion_criteria', 'exclusion_criteria', 'rubric', 'quality_rubric', 'rubric_items', 'appraisal_items', 'quality_checklist', 'checklist', 'quality_items', 'assessment_items', 'quality_criteria', 'task', 'title', 'name', 'description', 'notes', 'case_id', 'id', 'metadata'))
+WF_NESTED_CONTAINERS = ('inputs', 'input', 'task', 'requirements', 'requirement', 'materials', 'workspace', 'payload', 'case', 'context', 'config', 'request', 'project', 'study', 'workflow_inputs', 'workflows_input', 'metadata')
+
+def _is_workflow_key(k):
+    low = str(k).strip().lower()
+    if not low or low.startswith('_') or low in WF_EXCLUDE:
+        return False
+    toks = set(t for t in re.split(r'[^a-z0-9]+', low) if t)
+    if toks & WF_TOKEN_HINTS:
+        return True
+    if ('reference' in toks or 'citation' in toks) and 'graph' in toks:
+        return True
+    if 'reference' in toks and 'workflow' in low:
+        return True
+    if 'local' in toks and ('state' in toks or 'import' in toks):
+        return True
+    if low in ('prior_state', 'previous_state', 'local_state', 'prior_import', 'last_import', 'last_imported'):
+        return True
+    return False
+
+def _capture_workflow(obj):
+    wf = {}
+
+    def visit(o, depth):
+        if not isinstance(o, dict) or depth > 2:
+            return
+        for k, v in o.items():
+            if not isinstance(k, str) or k.startswith('_'):
+                continue
+            if _is_workflow_key(k) and v not in (None, '', [], {}):
+                if k not in wf:
+                    wf[k] = v
+                continue
+            if depth < 2 and k.lower() in WF_NESTED_CONTAINERS and isinstance(v, dict):
+                visit(v, depth + 1)
+
+    visit(obj, 0)
+    return wf
+
+def _is_rubric_key(k):
+    low = str(k).strip().lower()
+    if not low or low.startswith('_') or low in ('rubric_version', 'rubric_source'):
+        return False
+    if 'rubric' in low or 'checklist' in low or 'own16' in low:
+        return True
+    return low in ('appraisal_items', 'quality_items', 'assessment_items', 'quality_criteria', 'appraisal_criteria', 'evaluation_items', 'scoring_items')
+
+def _find_rubric_raw(obj):
+    for k in RUBRIC_KEYS:
+        if k in obj and obj[k] not in (None, '', [], {}):
+            return obj[k]
+    for k, v in obj.items():
+        if isinstance(k, str) and _is_rubric_key(k) and v not in (None, '', [], {}):
+            return v
+    return _find_rubric_nested(obj, 0)
+
+def _find_rubric_nested(o, depth):
+    if not isinstance(o, dict) or depth > 3:
+        return None
+    for k, v in o.items():
+        if not isinstance(k, str) or k.startswith('_'):
+            continue
+        low = k.lower()
+        if _is_rubric_key(k) and v not in (None, '', [], {}):
+            return v
+        if isinstance(v, dict) and depth < 3 and (low in WF_NESTED_CONTAINERS or 'workflow' in low or low in ('appraisal', 'evaluation', 'quality_appraisal', 'quality', 'rubrics', 'instruments')):
+            for kk in ('rubric', 'rubric_items', 'public_rubric', 'own16rubric', 'appraisal_rubric', 'quality_rubric', 'checklist', 'items', 'checkpoints', 'questions', 'criteria', 'dimensions'):
+                if kk in v and v[kk] not in (None, '', [], {}):
+                    if kk in ('items', 'checkpoints', 'questions', 'criteria', 'dimensions') and not isinstance(v[kk], (list, dict)):
+                        continue
+                    if kk == 'criteria' and isinstance(v[kk], dict) and any(x in v[kk] for x in ('year_min', 'year_max', 'include', 'exclude', 'inclusion', 'exclusion')):
+                        continue
+                    if kk == 'dimensions' and isinstance(v[kk], dict) and not any(isinstance(x, dict) and any(q in x for q in ('question', 'text', 'name', 'description', 'criterion', 'statement', 'prompt', 'label')) for x in v[kk].values()):
+                        continue
+                    return v[kk]
+            r = _find_rubric_nested(v, depth + 1)
+            if r is not None:
+                return r
+    return None
+def _load_companions(base):
+    res = {'workflow': {}, 'rubric': [], 'contract': None, 'notes': []}
+    if base is None:
+        return res
+    root = Path(base)
+    if not root.is_dir():
+        return res
+    files = []
+    try:
+        for p in sorted(root.iterdir(), key=lambda x: x.name.lower()):
+            if p.is_file() and not p.name.startswith('.'):
+                files.append(p)
+        for d in sorted((x for x in root.iterdir() if x.is_dir() and not x.name.startswith('.')), key=lambda x: x.name.lower()):
+            try:
+                for p in sorted(d.iterdir(), key=lambda x: x.name.lower()):
+                    if p.is_file() and not p.name.startswith('.'):
+                        files.append(p)
+            except OSError:
+                continue
+    except OSError:
+        return res
+    for p in files[:120]:
+        low = p.name.lower()
+        stem = p.stem.lower()
+        if low in ('task.md', 'case.json', 'readme.md', 'resources.yaml', 'environment.yaml', 'environment.yml', 'manifest.json'):
+            continue
+        try:
+            size = p.stat().st_size
+        except OSError:
+            continue
+        if size > 2 * 1024 * 1024:
+            continue
+        suf = p.suffix.lower()
+        interesting_wf = (_is_workflow_key(stem) or 'workflow' in stem or 'queries' in stem or 'query_log' in stem or 'iteration' in stem or 'iterations' in stem or 'import' in stem or 'reference_graph' in stem or ('citation' in stem and 'graph' in stem) or ('round' in stem and 'ground' not in stem) or stem in ('reference_graph', 'citation_graph', 'retained_reference_graph', 'import_state', 'import_states'))
+        interesting_rub = _is_rubric_key(stem) or 'own16' in stem
+        interesting_contract = ('contract' in stem or stem in ('required_fields', 'output_fields', 'result_schema'))
+        if not (interesting_wf or interesting_rub or interesting_contract):
+            continue
+        if suf == '.json':
+            try:
+                obj = read_json(p)
+            except ValueError:
+                res['notes'].append('companion_unreadable:' + p.name)
+                continue
+        elif suf in ('.md', '.txt') and interesting_rub and size <= 200000:
+            try:
+                obj = read_text(p)
+            except ValueError:
+                continue
+            hits = [ln for ln in obj.splitlines() if re.match(r'^[ \t]*(?:\d+[.)、]|[-*+])[ \t]+\S', ln)]
+            if len(hits) < 3:
+                continue
+            obj = [re.sub(r'^[ \t]*(?:\d+[.)、]|[-*+])[ \t]+', '', ln).strip() for ln in hits]
+        else:
+            continue
+        if interesting_rub:
+            res['rubric'].append({'file': p.name, 'data': obj})
+        if interesting_wf and p.stem not in res['workflow']:
+            res['workflow'][p.stem] = obj
+        if interesting_contract and res['contract'] is None and isinstance(obj, dict):
+            res['contract'] = obj
+        res['notes'].append('companion_loaded:' + p.name)
+    return res
+
+def _extract_query_strings(v, depth=0):
+    out = []
+    if depth > 5:
+        return out
+    if isinstance(v, str):
+        t = v.strip()
+        if 2 <= len(t) <= 400 and not t.startswith('{'):
+            out.append(t)
+        return out
+    if isinstance(v, list):
+        for x in v:
+            out.extend(_extract_query_strings(x, depth + 1))
+        return out
+    if isinstance(v, dict):
+        for k in ('query', 'query_string', 'query_text', 'string', 'q', 'text', 'template', 'expression'):
+            if isinstance(v.get(k), str) and v[k].strip():
+                out.append(v[k].strip())
+                return out
+        for k in ('queries', 'query_list', 'steps', 'rounds', 'iterations', 'items', 'log', 'entries', 'history', 'records'):
+            if k in v:
+                out.extend(_extract_query_strings(v[k], depth + 1))
+        return out
+    return out
+
+def workflow_queries(wf):
+    wf = wf or {}
+    for k in ('queries', 'query_log', 'search_log', 'query_history', 'searches'):
+        v = wf.get(k)
+        if isinstance(v, (list, dict, str)) and v not in ('', [], {}):
+            return v, 'input_workflow'
+    for k, v in wf.items():
+        if 'query' in str(k).lower() and isinstance(v, (list, dict, str)) and v not in ('', [], {}):
+            qs = _extract_query_strings(v)
+            return (qs if qs else v), 'input_workflow'
+    for k, v in wf.items():
+        found = _find_query_container(v)
+        if found is not None:
+            if isinstance(found, str):
+                return [found], 'input_workflow'
+            return found, 'input_workflow'
+    return None, None
+
+def _find_query_container(v, depth=0):
+    if depth > 4:
+        return None
+    if isinstance(v, dict):
+        for k in ('queries', 'query_log', 'search_log', 'query_history', 'searches', 'query_list', 'query_strings', 'query'):
+            if k in v and v[k] not in (None, '', [], {}):
+                return v[k]
+        for x in v.values():
+            r = _find_query_container(x, depth + 1)
+            if r is not None:
+                return r
+    elif isinstance(v, list):
+        for x in v:
+            r = _find_query_container(x, depth + 1)
+            if r is not None:
+                return r
+    return None
+
+def _first_query_from_workflow(wf):
+    q, _ = workflow_queries(wf)
+    if q is None:
+        return ''
+    qs = _extract_query_strings(q)
+    if qs:
+        return qs[0]
+    if isinstance(q, str):
+        return q.strip()
+    return ''
+
+def _pdf_text_ok(text):
+    if not text:
+        return False
+    text = text.strip()
+    if len(text) < 200:
+        return False
+    letters = sum(1 for ch in text if ch.isalpha())
+    if letters < 80:
+        return False
+    printable = sum(1 for ch in text if ch.isprintable() or ch in NL)
+    if printable / float(len(text)) < 0.9:
+        return False
+    good = 0
+    for ch in text:
+        o = ord(ch)
+        if ch in (NL, ' ') or 32 <= o < 127 or 0x4e00 <= o <= 0x9fff or 0x3000 <= o <= 0x303f or 0xff00 <= o <= 0xffef:
+            good += 1
+    if good / float(len(text)) < 0.85:
+        return False
+    return True
+
+def _pdf_hex_unicode(hx):
+    hx = re.sub(rb'[^0-9A-Fa-f]', b'', hx)
+    if len(hx) % 2:
+        hx += b'0'
+    try:
+        raw = bytes.fromhex(hx.decode('ascii'))
+    except Exception:
+        return ''
+    if len(raw) >= 2 and len(raw) % 2 == 0:
+        try:
+            dec = raw.decode('utf-16-be')
+            if dec and not all(ord(c) < 32 and c not in (9, 10, 13) for c in dec):
+                return dec
+        except Exception:
+            pass
+    try:
+        return raw.decode('latin-1')
+    except Exception:
+        return ''
+
+def _pdf_cmap_parse(data):
+    cm = {}
+    if not data or b'begincmap' not in data and b'bfchar' not in data and b'bfrange' not in data:
+        return cm
+    for m in re.finditer(rb'beginbfchar(.*?)endbfchar', data, re.S):
+        for pair in re.finditer(rb'<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>', m.group(1)):
+            src = re.sub(rb'[^0-9A-Fa-f]', b'', pair.group(1)).upper()
+            dst = _pdf_hex_unicode(pair.group(2))
+            if src and dst:
+                try:
+                    cm[bytes.fromhex(src.decode('ascii'))] = dst
+                except Exception:
+                    continue
+    for m in re.finditer(rb'beginbfrange(.*?)endbfrange', data, re.S):
+        body = m.group(1)
+        for ent in re.finditer(rb'<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(?:<([0-9A-Fa-f\s]+)>|\[(.*?)\])', body, re.S):
+            lo = ent.group(1).decode('ascii')
+            hi = ent.group(2).decode('ascii')
+            try:
+                a = int(lo, 16)
+                b = int(hi, 16)
+            except Exception:
+                continue
+            if b < a or b - a > 512:
+                continue
+            if ent.group(3):
+                base = _pdf_hex_unicode(ent.group(3))
+                if not base:
+                    continue
+                for i in range(b - a + 1):
+                    key = (a + i).to_bytes(max(1, (len(lo) + 1) // 2), 'big')
+                    if len(base) == 1:
+                        cm[key] = chr(min(0x10ffff, ord(base) + i))
+                    else:
+                        cm[key] = base + chr(ord(base[-1]) + i) if i else base
+            elif ent.group(4):
+                parts = re.findall(rb'<([0-9A-Fa-f\s]+)>', ent.group(4))
+                for i, hx in enumerate(parts):
+                    if a + i > b:
+                        break
+                    dst = _pdf_hex_unicode(hx)
+                    if dst:
+                        cm[(a + i).to_bytes(max(1, (len(lo) + 1) // 2), 'big')] = dst
+    return cm
+
+def _pdf_objects(raw):
+    objs = {}
+    for m in re.finditer(rb'(\d+)\s+(\d+)\s+obj\b', raw):
+        oid = int(m.group(1))
+        start = m.end()
+        end = raw.find(b'endobj', start)
+        if end == -1:
+            end = min(len(raw), start + 400000)
+        objs[oid] = raw[start:end]
+    extra = {}
+    for oid, body in list(objs.items()):
+        if b'/ObjStm' not in body:
+            continue
+        data = _pdf_stream_body(body)
+        if not data:
+            continue
+        mf = re.search(rb'/First\s+(\d+)', body)
+        mn = re.search(rb'/N\s+(\d+)', body)
+        if not mf or not mn:
+            continue
+        try:
+            first = int(mf.group(1))
+            cnt = int(mn.group(1))
+        except Exception:
+            continue
+        header = data[:first].split()
+        pairs = []
+        for i in range(0, min(len(header), cnt * 2), 2):
+            try:
+                pairs.append((int(header[i]), int(header[i + 1])))
+            except Exception:
+                pass
+        for i, (num, off) in enumerate(pairs):
+            end = first + pairs[i + 1][1] if i + 1 < len(pairs) else len(data)
+            if num not in objs:
+                extra[num] = data[first + off:end]
+    objs.update(extra)
+    return objs
+
+def _pdf_stream_body(body):
+    i = body.find(b'stream')
+    if i == -1:
+        return None
+    j = i + 6
+    if body[j:j + 2] == b'\r\n':
+        j += 2
+    elif body[j:j + 1] in (b'\n', b'\r'):
+        j += 1
+    k = body.find(b'endstream', j)
+    data = body[j:k] if k != -1 else body[j:]
+    if data.endswith(b'\r\n'):
+        data = data[:-2]
+    elif data.endswith(b'\n') or data.endswith(b'\r'):
+        data = data[:-1]
+    if b'/FlateDecode' in body[:i] or b'/Fl' in body[:i] and b'/Filter' in body[:i]:
+        try:
+            return zlib.decompress(data)
+        except Exception:
+            try:
+                return zlib.decompressobj().decompress(data)
+            except Exception:
+                return None
+    return data
+
+def _pdf_literal_bytes(tok):
+    content = tok[1:-1]
+    out = bytearray()
+    i = 0
+    n = len(content)
+    while i < n:
+        c = content[i]
+        if c != 92:
+            out.append(c)
+            i += 1
+            continue
+        i += 1
+        if i >= n:
+            break
+        nx = content[i:i + 1]
+        mp = {b'n': 10, b'r': 13, b't': 9, b'b': 8, b'f': 12}
+        if nx in mp:
+            out.append(mp[nx])
+            i += 1
+        elif nx in (b'(', b')', b'\\'):
+            out.append(nx[0])
+            i += 1
+        elif nx == b'\r':
+            i += 2 if content[i:i + 2] == b'\r\n' else 1
+        elif nx == b'\n':
+            i += 1
+        elif nx.isdigit():
+            digs = b''
+            j = i
+            while j < n and len(digs) < 3 and content[j:j + 1] in (b'0', b'1', b'2', b'3', b'4', b'5', b'6', b'7'):
+                digs += content[j:j + 1]
+                j += 1
+            try:
+                out.append(int(digs, 8) & 0xff)
+            except Exception:
+                pass
+            i = j
+        else:
+            out.append(nx[0])
+            i += 1
+    return bytes(out)
+
+def _pdf_decode_bytes(b, cmap):
+    if cmap:
+        klens = set(len(k) for k in cmap.keys())
+        if 2 in klens and len(b) % 2 == 0:
+            out = []
+            hit = 0
+            for i in range(0, len(b), 2):
+                k = b[i:i + 2]
+                if k in cmap:
+                    out.append(cmap[k])
+                    hit += 1
+                elif k[:1] in cmap:
+                    out.append(cmap[k[:1]])
+                    hit += 1
+            if hit and hit >= len(b) // 2 // 2:
+                return ''.join(out)
+        out = []
+        hit = 0
+        for i in range(len(b)):
+            k = b[i:i + 1]
+            if k in cmap:
+                out.append(cmap[k])
+                hit += 1
+            else:
+                try:
+                    out.append(bytes([b[i]]).decode('cp1252'))
+                except Exception:
+                    pass
+        if hit:
+            return ''.join(out)
+    if b[:2] == b'\xfe\xff':
+        try:
+            return b[2:].decode('utf-16-be', 'ignore')
+        except Exception:
+            pass
+    try:
+        return b.decode('utf-8')
+    except Exception:
+        pass
+    try:
+        return b.decode('cp1252')
+    except Exception:
+        return b.decode('latin-1', 'ignore')
+
+PDF_TOK = re.compile(rb'\((?:\\[\s\S]|[^()\\])*\)|<([0-9A-Fa-f\s]+)>|/([A-Za-z0-9_.+#-]+)|(\[)|(\])|(-?\d+(?:\.\d+)?)|([A-Za-z*\'"]+)', re.S)
+
+def _pdf_content_text(data, name_cmaps):
+    out = []
+    ops = []
+    arr = None
+    cur = None
+    for m in PDF_TOK.finditer(data):
+        tok = m.group(0)
+        if tok.startswith(b'(') or tok.startswith(b'<'):
+            val = ('s', tok)
+            if arr is not None:
+                arr.append(val)
+            else:
+                ops.append(val)
+            continue
+        if m.group(2) is not None:
+            val = ('n', m.group(2).decode('latin-1'))
+            if arr is not None:
+                arr.append(val)
+            else:
+                ops.append(val)
+            continue
+        if m.group(3) is not None:
+            arr = []
+            continue
+        if m.group(4) is not None:
+            if arr is not None:
+                ops.append(('a', arr))
+                arr = None
+            continue
+        if m.group(5) is not None:
+            try:
+                val = ('d', float(m.group(5)))
+            except Exception:
+                val = ('d', 0.0)
+            if arr is not None:
+                arr.append(val)
+            else:
+                ops.append(val)
+            continue
+        op = m.group(6).decode('latin-1')
+        if op == 'Tf':
+            nm = None
+            for k, v in reversed(ops):
+                if k == 'n':
+                    nm = v
+                    break
+            cur = name_cmaps.get(nm)
+        elif op in ('Tj', "'", '\"'):
+            s = None
+            for k, v in reversed(ops):
+                if k == 's':
+                    s = v
+                    break
+            if op in ("'", '\"'):
+                out.append(NL)
+            if s is not None:
+                out.append(_pdf_tok_text(s, cur))
+        elif op == 'TJ':
+            arrs = [v for k, v in ops if k == 'a']
+            if arrs:
+                parts = []
+                for k, v in arrs[-1]:
+                    if k == 's':
+                        parts.append(_pdf_tok_text(v, cur))
+                    elif k == 'd' and v <= -180:
+                        parts.append(' ')
+                out.append(''.join(parts))
+        elif op in ('Td', 'TD', 'T*', 'Tm', 'ET'):
+            if out and not out[-1].endswith(NL):
+                out.append(NL)
+        ops = []
+    return ''.join(out)
+
+def _pdf_tok_text(tok, cmap):
+    if tok.startswith(b'('):
+        return _pdf_decode_bytes(_pdf_literal_bytes(tok), cmap)
+    hx = re.sub(rb'[^0-9A-Fa-f]', b'', tok[1:-1])
+    if len(hx) % 2:
+        hx += b'0'
+    try:
+        b = bytes.fromhex(hx.decode('ascii'))
+    except Exception:
+        return ''
+    return _pdf_decode_bytes(b, cmap)
+
+def _pdf_extract_structured(raw):
+    objs = _pdf_objects(raw)
+    cmap_objs = {}
+    name_cmaps = {}
+    for oid, body in objs.items():
+        m = re.search(rb'/ToUnicode\s+(\d+)\s+0\s+R', body)
+        if m:
+            cmap_objs[oid] = int(m.group(1))
+    cmaps = {}
+    for cid in set(cmap_objs.values()):
+        cb = objs.get(cid)
+        if cb is None:
+            continue
+        data = _pdf_stream_body(cb)
+        if data:
+            cm = _pdf_cmap_parse(data)
+            if cm:
+                cmaps[cid] = cm
+    for oid, body in objs.items():
+        for m in re.finditer(rb'/Font\s*<<(.*?)>>', body, re.S):
+            block = m.group(1)
+            for fm in re.finditer(rb'/([A-Za-z0-9_.+-]+)\s+(\d+)\s+0\s+R', block):
+                name = fm.group(1).decode('latin-1')
+                fid = int(fm.group(2))
+                cid = cmap_objs.get(fid)
+                if cid in cmaps:
+                    name_cmaps[name] = cmaps[cid]
+            for fm in re.finditer(rb'/([A-Za-z0-9_.+-]+)\s*<<(.*?)>>', block, re.S):
+                name = fm.group(1).decode('latin-1')
+                tu = re.search(rb'/ToUnicode\s+(\d+)\s+0\s+R', fm.group(2))
+                if tu:
+                    cid = int(tu.group(1))
+                    if cid in cmaps:
+                        name_cmaps[name] = cmaps[cid]
+        for fm in re.finditer(rb'/([A-Za-z0-9_.+-]+)\s+(\d+)\s+0\s+R\s*/ToUnicode', body):
+            name = fm.group(1).decode('latin-1')
+            cid = cmap_objs.get(int(fm.group(2)))
+            if cid in cmaps:
+                name_cmaps[name] = cmaps[cid]
+    chunks = []
+    for oid, body in objs.items():
+        data = _pdf_stream_body(body)
+        if not data or b'begincmap' in data:
+            continue
+        if b'/ObjStm' in body or b'/XRef' in body:
+            continue
+        if not (b'BT' in data or b'Tj' in data or b'TJ' in data or b' Tf' in data):
+            continue
+        if len(data) > 2000000:
+            continue
+        t = _pdf_content_text(data, name_cmaps)
+        if t and t.strip():
+            chunks.append(t)
+    if not chunks:
+        return None
+    text = ' '.join(chunks)
+    text = ''.join(ch if (ch in (NL, ' ') or ch.isprintable()) else ' ' for ch in text)
+    text = re.sub(r'[ \t]+', ' ', text)
+    text = re.sub(r'[ ]{2,}', ' ', text).strip()
+    return text or None

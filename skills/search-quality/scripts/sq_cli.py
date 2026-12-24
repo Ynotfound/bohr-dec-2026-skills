@@ -9,27 +9,39 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from sq_io import SCHEMA, read_json, write_json, normalize_case, compact_case
+from sq_io import SCHEMA, read_json, write_json, normalize_case, compact_case, workflow_queries
 from sq_rules import RUBRIC_VERSION, THRESHOLDS, rubric_summary
 from sq_search import screen_case, naive_screen
-from sq_eval import evaluate_case, naive_evaluate_case, compare_methods
+from sq_eval import evaluate_case, naive_evaluate_case, compare_methods, build_review_queue
 from sq_verify import verify_result
 
 CONTRACT_PATTERNS = [
     ('case_id', ('case_id', 'caseid', 'case id')),
-    ('references', ('reference', 'citation_graph', 'citation graph', 'cited_by', 'cited-by', '参考文献', '引文网络')),
+    ('references', ('reference', 'citation_graph', 'citation graph', 'citation_network', 'cited_by', 'cited-by', 'reference_graph', 'retained_reference', 'literature_graph', '参考文献', '引文网络')),
     ('ranking', ('ranking', 'rank', 'ordering', '排序')),
     ('tracking', ('iteration', 'round', 'import', 'workflow', 'tracking', 'history', 'provenance', 'incremental', 'state', 'transcript', '迭代', '导入', '追踪', '过程')),
     ('query_log', ('query_log', 'queries', 'search_log', '检索式', '查询')),
     ('evidence_index', ('evidence', 'quote', 'anchor', 'citation', '证据', '引用')),
-    ('evaluations', ('evaluat', 'apprais', 'quality', 'rubric', 'assessment', '评价', '质量')),
+    ('evaluations', ('evaluat', 'apprais', 'quality', 'rubric', 'assessment', 'judgment', 'judgement', 'finding', 'rating', 'bias', '评价', '质量')),
     ('omissions', ('omission', 'missing', 'gap', '遗漏', '缺失')),
     ('conflicts', ('conflict', 'duplicate', '冲突', '重复')),
-    ('uncertainty', ('uncertain', 'limitation', '不确定', '局限')),
-    ('candidates', ('candidate', 'screening', 'screen', 'search_result', 'papers', 'literature', 'corpus', '候选', '筛选', '文献')),
+    ('uncertainty', ('uncertain', 'limitation', 'disclaimer', 'abstain', 'claim', '不确定', '局限', '声明')),
+    ('candidates', ('candidate', 'screening', 'screen', 'search_result', 'papers', 'literature', 'corpus', 'records', 'selected', '候选', '筛选', '文献')),
     ('search_summary', ('search', 'scope', 'criteria', '检索', '范围')),
     ('status_detail', ('status', '状态')),
+    ('review_queue', ('review_queue', 'manual_review', 'human_review', 'needs_review', '待复核')),
+    ('scope_limits', ('scope_limit', 'scope', 'boundary', 'coverage', 'claim', '边界', '范围限制')),
 ]
+
+SCOPE_LIMITS = {
+    'live_remote_coverage': False,
+    'global_novelty_or_latest_publication_claim': False,
+    'fabricated_full_text_or_citation_or_status_claim': False,
+    'remote_fetch_or_database_calls': False,
+    'citation_verification': 'only supplied records and their listed references are linked; no external lookup or verification',
+    'input_scope': 'organizer-supplied local materials only; companion workflow, rubric, contract and reference-graph files are echoed and indexed as given',
+    'note': 'deterministic offline pass over supplied materials; output is a screening/appraisal scaffold with explicit abstentions, not a claim of complete coverage or up-to-date status',
+}
 
 def _dedupe(items, limit=80):
     out = []
@@ -74,6 +86,8 @@ def compute_status(case, screening, evalres):
     wf = case.get('workflow_input') or {}
     if wf:
         unc.append('input_workflow_fields_echoed_not_executed:' + ','.join(sorted(wf.keys())))
+        if _has_import_scope(wf):
+            unc.append('organizer_local_incremental_import_state_echoed_not_applied: no incremental import or state mutation is performed')
     else:
         unc.append('no_query_iteration_reference_graph_or_import_state_supplied; single-pass deterministic screening and appraisal only')
     ir = case.get('input_rubric') or []
@@ -84,11 +98,41 @@ def compute_status(case, screening, evalres):
             msg += '; cue_terms_derived_from_item_text_for_' + str(n_derived) + '_items_need_manual_confirmation'
         unc.append(msg)
     unc.append('deterministic_offline_lexical_method: no live database coverage, citation search or novelty claim')
+    unc.append('scope_limits_declared: no live remote coverage, no global novelty/latest-publication claim, no fabricated full-text/citation/status claim')
     if partial:
         return {'status': 'partial', 'detail': 'completed deterministic screening and appraisal; limits: ' + '; '.join(partial),
                 'uncertainty': _dedupe(unc)}
     return {'status': 'complete', 'detail': 'screening, ranking, appraisal and evidence anchoring completed on supplied materials',
             'uncertainty': _dedupe(unc)}
+
+
+
+def _has_import_scope(wf):
+    keys = ' '.join(str(k).lower() for k in (wf or {}).keys())
+    return any(w in keys for w in ('import', 'incremental', 'state', 'batch', 'delta', 'progress'))
+
+def _rubric_overview(case, evalres):
+    ir = case.get('input_rubric') or []
+    if ir:
+        items = []
+        for r in ir:
+            items.append({'id': r.get('id'), 'dimension': r.get('dimension'),
+                          'dimension_label': r.get('dimension_label'), 'question': r.get('question'),
+                          'bias_domain': r.get('bias_domain'), 'cue_source': r.get('cue_source')})
+        return {'version': evalres.get('rubric_version') or 'input-rubric/1.0', 'source': 'input',
+                'checkpoint_count': len(ir), 'items': items, 'thresholds': THRESHOLDS}
+    try:
+        rs = rubric_summary()
+    except Exception:
+        rs = {}
+    items = []
+    for c in rs.get('checkpoints', []):
+        items.append({'id': c.get('id'), 'dimension': c.get('dimension'),
+                      'dimension_label': c.get('dimension_label'), 'question': c.get('question')})
+    return {'version': rs.get('version') or RUBRIC_VERSION, 'source': 'builtin',
+            'checkpoint_count': rs.get('checkpoint_count', len(items)),
+            'dimensions': rs.get('dimensions', []), 'bias_domains': rs.get('bias_domains', []),
+            'items': items, 'thresholds': rs.get('thresholds', THRESHOLDS)}
 
 def build_result(case, screening, evalres):
     st = compute_status(case, screening, evalres)
@@ -100,12 +144,7 @@ def build_result(case, screening, evalres):
                 'decision': s.get('decision'), 'reason_codes': s.get('reason_codes', []),
                 'duplicate_of': s.get('duplicate_of')} for s in screened]
     wf = case.get('workflow_input') or {}
-    q_echo = None
-    for k in ('queries', 'query_log', 'search_log', 'query_history', 'searches'):
-        v = wf.get(k)
-        if isinstance(v, (list, dict, str)) and v not in ('', [], {}):
-            q_echo = v
-            break
+    q_echo, _qsrc = workflow_queries(wf)
     if q_echo is not None:
         queries, q_src = q_echo, 'input_workflow'
     elif case.get('query'):
@@ -121,12 +160,16 @@ def build_result(case, screening, evalres):
         'executed_iterations': 1,
         'note': 'single deterministic offline pass over supplied records only; any input query or iteration log is echoed verbatim, never expanded or regenerated',
     }
+    import_scope = 'organizer_local_incremental' if _has_import_scope(wf) else 'none'
     tracking = {
         'input_workflow_present': sorted(wf.keys()),
         'input_workflow_echo': wf,
         'reference_graph': screening.get('reference_graph', {}),
+        'reference_graph_applied': False,
+        'workflow_executed': False,
+        'import_scope': import_scope,
         'import_state_applied': False,
-        'note': 'no incremental import or state mutation is performed; organizer-local import states are echoed only to avoid fabricating progress',
+        'note': 'no incremental import or state mutation is performed; organizer-local import states, query/reference/iteration/quality workflows are echoed only to avoid fabricating progress',
     }
     result = {
         'schema': SCHEMA, 'case_id': case['case_id'], 'query': case.get('query', ''),
@@ -143,6 +186,11 @@ def build_result(case, screening, evalres):
         'uncertainty': st['uncertainty'],
         'search_summary': search_summary,
         'eval_counts': evalres.get('counts', {}),
+        'rubric': _rubric_overview(case, evalres),
+        'appraisal_dimensions': [{'doc_id': e.get('doc_id'), 'dimensions': e.get('appraisal_dimensions', [])}
+                                 for e in evalres.get('evaluations', [])],
+        'review_queue': build_review_queue(screening, evalres),
+        'scope_limits': dict(SCOPE_LIMITS),
         'contract_fill': {},
         'run_meta': {
             'skill': 'search-quality', 'schema': SCHEMA,
@@ -157,6 +205,7 @@ def build_result(case, screening, evalres):
         'change_log': [
             {'step': 1, 'action': 'deterministic screening, appraisal and verification from input case'},
             {'step': 2, 'action': 'ranking, query log, reference graph and input workflow echo attached without generating new claims'},
+            {'step': 3, 'action': 'quality rubric overview, per-document appraisal dimensions, human review queue and explicit scope limits attached'},
         ],
     }
     return result
@@ -169,6 +218,8 @@ def fill_contract(result, case):
         'uncertainty': result.get('uncertainty'), 'search_summary': result.get('search_summary'),
         'ranking': result.get('ranking'), 'references': result.get('references'),
         'query_log': result.get('query_log'), 'tracking': result.get('tracking'),
+        'rubric': result.get('rubric'), 'scope_limits': result.get('scope_limits'),
+        'review_queue': result.get('review_queue'), 'appraisal_dimensions': result.get('appraisal_dimensions'),
         'status_detail': {'status': result.get('status'), 'detail': result.get('status_detail')},
     }
     fill = {}
@@ -180,10 +231,17 @@ def fill_contract(result, case):
             continue
         low = field.strip().lower()
         target = None
-        for tgt, keys in CONTRACT_PATTERNS:
-            if any(k in low for k in keys):
-                target = tgt
-                break
+        if ('workflow' in low or 'iteration' in low or 'history' in low or 'log' in low or 'incremental' in low) and ('reference' in low or 'citation' in low or 'import' in low):
+            target = 'tracking'
+        elif ('rubric' in low or 'checklist' in low or 'instrument' in low) and not any(w in low for w in ('evaluat', 'apprais', 'assess', 'score', 'quality')):
+            target = 'rubric'
+        elif 'appraisal' in low and ('dimension' in low or 'domain' in low):
+            target = 'appraisal_dimensions'
+        else:
+            for tgt, keys in CONTRACT_PATTERNS:
+                if any(k in low for k in keys):
+                    target = tgt
+                    break
         if target and target in sources:
             result[field] = sources[target]
             fill[field] = {'status': 'mapped', 'source': target, 'value_type': type(result[field]).__name__}
@@ -218,6 +276,8 @@ def build_failure_result(case_path, exc):
         'status_detail': 'input could not be loaded or processed: ' + msg,
         'candidates': [], 'ranking': [], 'evaluations': [], 'evidence_index': [], 'references': [],
         'omissions': [], 'conflicts': [],
+        'rubric': {'version': RUBRIC_VERSION, 'source': 'builtin'},
+        'appraisal_dimensions': [], 'review_queue': [], 'scope_limits': dict(SCOPE_LIMITS),
         'uncertainty': ['input_failed:' + msg,
                         'no screening, appraisal, evidence or ranking was produced; nothing was fabricated',
                         'deterministic_offline_lexical_method: no live database coverage, citation search or novelty claim'],

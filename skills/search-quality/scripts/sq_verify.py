@@ -6,7 +6,8 @@ from sq_locate import verify_evidence
 
 REQUIRED_TOP = ['case_id', 'status', 'query', 'candidates', 'evaluations', 'evidence_index',
                 'omissions', 'conflicts', 'uncertainty', 'run_meta', 'contract_fill', 'search_summary',
-                'ranking', 'query_log', 'references', 'tracking']
+                'ranking', 'query_log', 'references', 'tracking', 'rubric', 'appraisal_dimensions',
+                'review_queue', 'scope_limits']
 VALID_STATUS = ('complete', 'partial', 'empty_no_candidates', 'failed_input')
 VALID_DECISIONS = ('include', 'borderline_review', 'exclude')
 VALID_OVERALL = ('low', 'some_concerns', 'high', 'insufficient_evidence')
@@ -180,6 +181,67 @@ def verify_result(case, result):
     add('uncertainty_list_present', isinstance(unc, list), '')
     run_meta = result.get('run_meta') or {}
     add('run_meta_has_rubric_version', bool(run_meta.get('rubric_version')), '')
+    tr = result.get('tracking') or {}
+    scope_bad = []
+    if tr.get('import_state_applied') is not False:
+        scope_bad.append('import_state_applied_not_false')
+    if tr.get('workflow_executed') not in (None, False):
+        scope_bad.append('workflow_executed_not_false')
+    rg = tr.get('reference_graph') or {}
+    ig = (rg.get('stats') or {}).get('input_graph') if isinstance(rg, dict) else None
+    if isinstance(ig, dict) and ig.get('applied') not in (None, False):
+        scope_bad.append('input_graph_applied_not_false')
+    sl = result.get('scope_limits')
+    if (not isinstance(sl, dict) or sl.get('live_remote_coverage') is not False
+            or sl.get('global_novelty_or_latest_publication_claim') is not False
+            or sl.get('fabricated_full_text_or_citation_or_status_claim') is not False):
+        scope_bad.append('scope_limits_missing_or_overclaim')
+    add('scope_limits_and_echo_flags_valid', not scope_bad, '; '.join(scope_bad[:6]))
+    rb = result.get('rubric')
+    rb_bad = []
+    if not isinstance(rb, dict) or not rb.get('version'):
+        rb_bad.append('rubric_missing')
+    elif rb.get('source') == 'input':
+        if int(rb.get('checkpoint_count') or 0) != len(case.get('input_rubric') or []):
+            rb_bad.append('rubric_input_count_mismatch')
+    elif not int(rb.get('checkpoint_count') or 0):
+        rb_bad.append('rubric_empty')
+    add('rubric_overview_present', not rb_bad, '; '.join(rb_bad[:6]))
+    ad = result.get('appraisal_dimensions')
+    ad_bad = []
+    if not isinstance(ad, list) or len(ad) != len(evals) or set(x.get('doc_id') for x in ad if isinstance(x, dict)) != set(eval_ids):
+        ad_bad.append('appraisal_dimensions_doc_mismatch')
+    else:
+        for x in ad:
+            dims = x.get('dimensions')
+            if not isinstance(dims, list) or not dims:
+                ad_bad.append('missing_dims:' + str(x.get('doc_id')))
+                continue
+            for d in dims:
+                if not isinstance(d, dict) or not d.get('id'):
+                    ad_bad.append('bad_dim:' + str(x.get('doc_id')))
+    add('appraisal_dimensions_present', not ad_bad, '; '.join(ad_bad[:6]))
+    rq = result.get('review_queue')
+    rq_bad = []
+    if not isinstance(rq, list):
+        rq_bad.append('not_list')
+    else:
+        seen_q = set()
+        for it in rq:
+            if not isinstance(it, dict):
+                rq_bad.append('entry_not_object')
+                continue
+            qid = it.get('queue_id')
+            if qid in seen_q:
+                rq_bad.append('duplicate_queue_id:' + str(qid))
+            seen_q.add(qid)
+            did = str(it.get('doc_id') or '')
+            for part in [p2 for p2 in did.split(',') if p2]:
+                if part not in docs:
+                    rq_bad.append('unknown_doc:' + part)
+            if it.get('priority') not in ('high', 'medium', 'low'):
+                rq_bad.append('bad_priority:' + str(qid))
+    add('review_queue_valid', not rq_bad, '; '.join(rq_bad[:6]))
     return {
         'ok': len(issues) == 0, 'case_id': result.get('case_id'), 'checks': checks,
         'issues_count': len(issues), 'issues': issues[:50], 'verified_evidence': ev_checked,

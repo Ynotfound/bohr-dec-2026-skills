@@ -196,6 +196,197 @@ def _reference_graph(case):
              'note': 'only references present in the supplied records were linked; external references are not fetched or verified'}
     return ref_index, {'cites': cites, 'cited_by': cited_by}, edges, stats
 
+
+
+def _graph_values(case):
+    wf = case.get('workflow_input') or {}
+    out = []
+    for k, v in wf.items():
+        low = str(k).lower()
+        if v in (None, '', [], {}):
+            continue
+        if ('reference' in low or 'citation' in low or 'ref_' in low) and ('graph' in low or 'network' in low or low in ('references_index',)):
+            out.append((str(k), v))
+    return out
+
+def _edge_from(e, keys):
+    for k in keys:
+        if k in e and e[k] not in (None, '', [], {}):
+            v = e[k]
+            if isinstance(v, dict):
+                v = v.get('id') or v.get('doc_id') or v.get('node_id') or v.get('key') or ''
+            if isinstance(v, (str, int)):
+                return str(v).strip()
+    return ''
+
+def _merge_input_graph(case, ref_index, ref_maps, ref_edges, ref_stats):
+    gvals = _graph_values(case)
+    if not gvals:
+        return
+    cands = case.get('candidates', [])
+    docs = set(c['doc_id'] for c in cands)
+    doi_map = {}
+    title_map = {}
+    for c in cands:
+        d = _norm_doi(c.get('doi'))
+        if d and d not in doi_map:
+            doi_map[d] = c['doc_id']
+        t = _norm_title(c.get('title'))
+        if len(t) >= 8 and t not in title_map:
+            title_map[t] = c['doc_id']
+    nodes = {}
+    node_total = 0
+    raw_edges = []
+    keys_seen = []
+    for gk, gv in gvals:
+        keys_seen.append(gk)
+        shapes = []
+        if isinstance(gv, list):
+            shapes.append({'edges': gv})
+        elif isinstance(gv, dict):
+            nested = None
+            for wk in ('reference_graph', 'graph', 'citation_graph', 'data', 'graph_data'):
+                if isinstance(gv.get(wk), (dict, list)):
+                    nested = gv[wk]
+                    break
+            if isinstance(nested, list):
+                shapes.append({'edges': nested})
+            elif isinstance(nested, dict):
+                shapes.append(nested)
+            shapes.append(gv)
+        for sh in shapes:
+            nd = sh.get('nodes')
+            if isinstance(nd, dict):
+                for nid, meta in nd.items():
+                    node_total += 1
+                    if isinstance(meta, dict):
+                        nodes[str(meta.get('id') or meta.get('doc_id') or nid)] = meta
+                    else:
+                        nodes[str(nid)] = {}
+            elif isinstance(nd, list):
+                for meta in nd:
+                    if isinstance(meta, dict):
+                        nid = meta.get('id') or meta.get('doc_id') or meta.get('key') or meta.get('doi')
+                        if nid is not None:
+                            node_total += 1
+                            nodes[str(nid)] = meta
+            ed = sh.get('edges') or sh.get('links') or sh.get('relations') or sh.get('citations')
+            if isinstance(ed, dict):
+                ed = [dict(v, **({'from': k} if isinstance(v, dict) and not any(x in v for x in ('from', 'source', 'source_doc_id', 'citing')) else {})) for k, v in ed.items()]
+            if isinstance(ed, list):
+                raw_edges.extend(x for x in ed if isinstance(x, dict))
+
+    def resolve(node_id, meta=None):
+        if not node_id:
+            return None
+        if node_id in docs:
+            return node_id
+        m = meta if isinstance(meta, dict) else nodes.get(node_id) or {}
+        d = _norm_doi(m.get('doi') or m.get('DOI'))
+        if d and d in doi_map:
+            return doi_map[d]
+        t = _norm_title(m.get('title'))
+        if len(t) >= 8 and t in title_map:
+            return title_map[t]
+        return None
+
+    counts = ref_maps.setdefault('input_counts', {})
+    total = 0
+    resolved = 0
+    unresolved = 0
+    self_refs = 0
+    appended = 0
+    ext_source = 0
+    for e in raw_edges:
+        total += 1
+        a_raw = _edge_from(e, ('from', 'from_doc', 'from_doc_id', 'source', 'source_doc_id', 'citing', 'citing_doc_id', 'citer', 'src', 'source_id'))
+        b_raw = _edge_from(e, ('to', 'to_doc', 'to_doc_id', 'target', 'target_doc_id', 'cited', 'cited_doc_id', 'cited_by', 'dst', 'target_id', 'reference', 'ref'))
+        rel = str(e.get('relation') or e.get('type') or e.get('edge_type') or 'cites').lower()
+        direction = 'cites'
+        if 'cited_by' in rel or rel in ('citedby', 'cited-by'):
+            direction = 'cited_by'
+        if direction == 'cited_by':
+            a_raw, b_raw = b_raw, a_raw
+        a = resolve(a_raw)
+        b = resolve(b_raw)
+        if a is None:
+            ext_source += 1
+            continue
+        appended += 1
+        rid = 'G%04d' % appended
+        via = str(e.get('via') or e.get('match_by') or ('id' if a_raw in docs or b_raw in docs else 'input_graph'))
+        is_self = bool(b == a)
+        ref_index.append({'ref_id': rid, 'source_doc_id': a, 'ref_key': e.get('ref_key') or e.get('id'),
+                          'doi': e.get('doi', ''), 'title': e.get('title', ''), 'year': e.get('year'),
+                          'venue': e.get('venue', ''), 'authors': list(e.get('authors', []) or []),
+                          'resolved_doc_id': b, 'match_by': via, 'self_reference': is_self,
+                          'origin': 'input_reference_graph'})
+        counts.setdefault(a, []).append(rid)
+        if is_self:
+            self_refs += 1
+        elif b is not None:
+            resolved += 1
+            if b not in ref_maps['cites'].setdefault(a, []):
+                ref_maps['cites'][a].append(b)
+            if a not in ref_maps['cited_by'].setdefault(b, []):
+                ref_maps['cited_by'][b].append(a)
+            ref_edges.append({'from': a, 'to': b, 'via': via, 'ref_id': rid, 'origin': 'input_reference_graph'})
+        else:
+            unresolved += 1
+    ref_stats['references_total'] = int(ref_stats.get('references_total', 0)) + appended
+    ref_stats['resolved_in_corpus'] = int(ref_stats.get('resolved_in_corpus', 0)) + resolved
+    ref_stats['unresolved_external_or_missing'] = int(ref_stats.get('unresolved_external_or_missing', 0)) + unresolved
+    ref_stats['self_references'] = int(ref_stats.get('self_references', 0)) + self_refs
+    ref_stats['edges'] = len(ref_edges)
+    ref_stats['input_graph_present'] = True
+    ref_stats['input_graph'] = {
+        'source_keys': keys_seen, 'nodes_total': node_total, 'edges_total': total,
+        'edges_indexed': appended, 'edges_resolved_in_corpus': resolved,
+        'edges_external_or_unresolved': unresolved + ext_source,
+        'applied': False,
+        'note': 'input reference graph echoed and indexed as supplied; no new citations fetched, verified or inferred',
+    }
+
+def _enrich_candidate(keeper, donors):
+    changed = False
+    for d in donors:
+        for k in ('abstract', 'study_type_declared'):
+            if not keeper.get(k) and d.get(k):
+                keeper[k] = d[k]
+                changed = True
+        if keeper.get('year') is None and d.get('year') is not None:
+            keeper['year'] = d['year']
+            changed = True
+        for k in ('venue', 'doi'):
+            if not keeper.get(k) and d.get(k):
+                keeper[k] = d[k]
+                changed = True
+        if not keeper.get('title') and d.get('title'):
+            keeper['title'] = d['title']
+            changed = True
+        for k in ('authors', 'keywords', 'urls'):
+            if not keeper.get(k) and d.get(k):
+                keeper[k] = list(d[k])
+                changed = True
+        if not keeper.get('blocks') and d.get('blocks') and d.get('availability') == 'full_text':
+            keeper['blocks'] = list(d['blocks'])
+            keeper['availability'] = d.get('availability', keeper.get('availability'))
+            keeper['source_kind'] = d.get('source_kind', keeper.get('source_kind'))
+            changed = True
+    if changed:
+        missing = list(keeper.get('missing_fields') or [])
+        present = {'title': keeper.get('title'), 'abstract': keeper.get('abstract'), 'year': keeper.get('year'),
+                   'venue': keeper.get('venue'), 'authors': keeper.get('authors'), 'doi': keeper.get('doi')}
+        missing = [m for m in missing if not present.get(m)]
+        if keeper.get('urls') or keeper.get('doi') or any(keeper.get('extra', {}).get(k) for k in ('pmid', 'pmcid', 'pmc', 'arxiv_id', 'arxiv', 'openalex_id')):
+            missing = [m for m in missing if m != 'identifier_url']
+        keeper['missing_fields'] = missing
+        notes = list(keeper.get('notes') or [])
+        if 'metadata_enriched_from_duplicate_record' not in notes:
+            notes.append('metadata_enriched_from_duplicate_record')
+        keeper['notes'] = notes
+    return changed
+
 def screen_case(case):
     query = case.get('query', '')
     q_terms = query_terms(query)
@@ -211,6 +402,7 @@ def screen_case(case):
         notes.append('query_empty_or_no_terms; decisions fall back to borderline_review')
     cands = case.get('candidates', [])
     ref_index, ref_maps, ref_edges, ref_stats = _reference_graph(case)
+    _merge_input_graph(case, ref_index, ref_maps, ref_edges, ref_stats)
     prelim = []
     for c in cands:
         score, matched, _ = score_candidate(c, q_terms)
@@ -228,6 +420,13 @@ def screen_case(case):
         keep = ordered[0]['cand']['doc_id']
         for p in ordered[1:]:
             duplicate_of[p['cand']['doc_id']] = keep
+        if _enrich_candidate(ordered[0]['cand'], [p['cand'] for p in ordered[1:]]):
+            try:
+                sc2, mt2, _ = score_candidate(ordered[0]['cand'], q_terms)
+                ordered[0]['score'] = sc2
+                ordered[0]['matched'] = mt2
+            except Exception:
+                pass
     screened = []
     for p in prelim:
         c = p['cand']
@@ -283,7 +482,7 @@ def screen_case(case):
             'reason_codes': codes, 'reason': '; '.join(reasons), 'duplicate_of': dup,
             'urls': list(c.get('urls', [])), 'identifiers': dict(c.get('extra', {})),
             'keywords': list(c.get('keywords', [])),
-            'reference_count': len(c.get('references') or []),
+            'reference_count': len(c.get('references') or []) + len(ref_maps.get('input_counts', {}).get(did, [])),
             'references_resolved': list(ref_maps['cites'].get(did, [])),
             'cited_by_in_corpus': list(ref_maps['cited_by'].get(did, [])),
             'source': {'kind': c.get('source_kind'), 'notes': c.get('notes', [])},

@@ -54,11 +54,11 @@
 
 `insufficient_evidence` 的检查点不输出任何证据，避免从摘要或元数据推断正文方法。
 
-偏倚领域按检查点归并（最差等级优先）：`selection` 选择（D2/S2/R1/C1/X1/SR1）、`performance_detection` 实施与检测（D3/R2/M2/DG1）、`attrition` 失访（S3/M3/R3/O3）、`detection_measurement` 测量（M1/M2）、`reporting` 报告（A1-A4/B1/SR3）、`funding` 资助（B2）、`other` 其他（D1/S1/O1/SR2/Q1）。领域标签：`low_concern`→未见迹象，`some_concern`→可能存在，`high_concern`→明确存在，`insufficient`（全为 unclear 或 insufficient）→证据不足。
+偏倚领域按检查点归并（最差等级优先）：`selection` 选择（D2/S2/R1/C1/X1/SR1）、`performance_detection` 实施与检测（D3/R2/M2/DG1）、`attrition` 失访（S3/M3/R3/O3）、`detection_measurement` 测量（M1/M2）、`reporting` 报告（A1-A4/B1/SR3）、`funding` 资助（B2）、`other` 其他（D1/S1/O1/SR2/Q1）。领域标签：`low_concern`→未见迹象，`some_concern`→可能存在，`high_concern`→明确存在，`insufficient`（全为 unclear 或 insufficient）→证据不足。每个领域除 `domain`、`label_zh`、`level`、`label`、`checkpoint_ids` 外，还给出 `worst_checkpoint_id`、`worst_status`、`worst_grade`、`finding`（最差检查点的中文摘要）、`evidence_quotes`（最差检查点引句，最多 2 条）与 `checkpoint_details`（逐检查点 `id`/`grade`/`status`/`question`/`rationale`/`evidence_quotes`），便于人工复核领域结论依据。
 
 ## 4. 总体等级阈值
 
-输入为所有适用检查点结果与可得性，规则按顺序执行并写入 `overall.rule_trace`：
+输入为所有适用检查点结果与可得性，规则按顺序执行并写入 `overall.rule_trace`（`overall` 同时含 `counts`、`dimension_counts`、`concern_ratio`、`abstained`）：
 
 1. `availability != full_text` → `insufficient_evidence`（弃权）。
 2. 无适用检查点 → `insufficient_evidence`。
@@ -67,7 +67,35 @@
 5. 任一 `some_concern`，或 `not_reported / applicable > 0.3` → `some_concerns`。
 6. 其余 → `low`。
 
-`concern_ratio = (3*high + 2*some + not_reported + insufficient) / (3*applicable)` 仅作透明展示，不参与判定。
+`concern_ratio = (3*high + 2*some + not_reported + insufficient) / (3*applicable)` 仅作透明展示，不参与判定。`overall.dimension_counts` 按维度给出与 `counts` 同构的计数（`applicable`、`low_concern`、`some_concern`、`high_concern`、`not_reported`、`insufficient`），用于定位薄弱维度。
+
+## 4.1 评价维度汇总（`appraisal_dimensions`）
+
+`sq_eval._appraisal_dimensions` 把逐检查点结果映射为四类可读维度，每篇文献的检查点结果与顶层 `appraisal_dimensions` 各带一份（顶层形如 `[{doc_id, dimensions:[...]}]`；每维含 `id`、`label_zh`、`level`、`level_label`、`checkpoint_ids`、`grade_counts`、`evidence_quotes`、`summary`）：
+
+| 维度 id | 中文 | 来源 | level 规则 |
+| --- | --- | --- | --- |
+| `research_design` | 研究设计与样本 | `design` + `sample` 检查点 | 非全文→`insufficient_evidence`；含 high→`high_concern`；含 some→`some_concern`；含 low→`low_concern`；否则 `not_reported`；无检查点→`not_assessed` |
+| `measurement_and_analysis` | 测量、统计分析与报告完整性 | `measurement` + `analysis_reporting` 检查点 | 同上 |
+| `bias_risk` | 偏倚风险 | `bias_domains` 各领域最差等级 | 非全文→`insufficient_evidence`；按 high/some/low 取最差 |
+| `evidence_sufficiency` | 证据充分性 | `overall.counts` 与可得性 | 非全文或总体弃权→`insufficient_evidence`；已判定检查点 ≥ 适用检查点一半→`sufficient`；否则 `limited` |
+
+## 4.2 人工复核队列（`review_queue`）
+
+`sq_eval.build_review_queue` 将需要人工处理的条目汇总为队列，按优先级（high→medium→low）、`doc_id`、`reason_code` 排序并依次编号 `H0001` 起：
+
+| reason_code | priority | 触发条件 |
+| --- | --- | --- |
+| `borderline_review` | high | 筛选决策为待人工复核 |
+| `high_concern` | high | 总体等级 `high`（需人工全文评价，不单靠自动等级） |
+| `some_concern` | medium | 总体等级 `some_concerns` |
+| `abstained_insufficient_evidence` | medium | 总体等级 `insufficient_evidence`（需取得全文） |
+| `conflict:*` | medium | 元数据冲突，`doc_id` 为逗号分隔的冲突记录 |
+| `not_reported_checkpoints` | low | 已判定但存在未报告检查点（确认确未报告还是供应文本缺失） |
+| `missing_metadata` | low | 纳入文献缺少元数据字段 |
+| `duplicate_merged` | low | 重复记录被合并且进入排除，确认保留者信息更全 |
+
+每条含 `queue_id`、`doc_id`、`reason_code`、`priority`、`detail`、`suggested_action`。
 
 ## 5. 边界与调整
 
@@ -75,4 +103,5 @@
 - D2 的 `no control group` 等严重负向线索同时含正向短语时，按“正向+高风险”记为 high_concern，而不是误判为合格。
 - 预印本通过 venue/标题/摘要线索或 `is_preprint` 识别，只写入不确定性，不单独决定等级。
 - A4 把多个报告项合并为一个检查点：只要求至少出现一项，缺项需在复核时展开说明。
+- 输入量表优先于内置量表：输入顶层/嵌套/伴随文件（`rubric`/`quality_rubric`/`checklist`/`own16` 等键或文件名，`.json` 对象/数组或编号列表 `.md`/`.txt`）会被规范化为检查点条目并记 `rubric_loaded_from_companion_file:<文件名>`，缺少 `cues`/`risk_cues` 时按条目文本派生并标 `cue_source: derived`；顶层 `rubric` 概览标明 `source: input` 与 `checkpoint_count`。
 - 需新增检查点时，修改 `CHECKPOINTS` 并同步本文件；不要删除已有 ID，以保持跨运行可比。

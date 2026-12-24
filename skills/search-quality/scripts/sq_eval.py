@@ -105,8 +105,157 @@ def evaluate_candidate(cand, rubric_items=None):
         'rubric_source': 'input' if rubric_items else 'builtin',
         'missing_fields': list(cand.get('missing_fields', [])),
         'checkpoints': results, 'bias_domains': bias, 'overall': overall,
+        'appraisal_dimensions': _appraisal_dimensions(results, overall, bias, availability),
         'evidence': evidence, 'uncertainty': uncertainty,
     }
+
+
+
+APPRAISAL_LABELS = {
+    'low_concern': '低担忧', 'some_concern': '存在一定担忧', 'high_concern': '高度担忧',
+    'not_reported': '未报告/无法确认', 'insufficient_evidence': '证据不足（已弃权）',
+    'not_assessed': '未评估', 'sufficient': '证据较充分', 'limited': '证据有限',
+}
+
+def _appraisal_dimensions(results, overall, bias, availability):
+    by_dim = {}
+    for cp in results:
+        if cp.get('status') == 'not_applicable':
+            continue
+        by_dim.setdefault(cp.get('dimension') or 'other', []).append(cp)
+
+    def block(did, label, cps, level, extra_summary=None):
+        quotes = []
+        for cp in cps:
+            for ev in (cp.get('risk_evidence') or []) + (cp.get('evidence') or []):
+                q = ev.get('quote')
+                if q and q not in quotes:
+                    quotes.append(q)
+        counts = {}
+        for cp in cps:
+            g = str(cp.get('grade'))
+            counts[g] = counts.get(g, 0) + 1
+        if extra_summary:
+            summ = extra_summary
+        elif cps:
+            summ = '; '.join(sorted(set(str(cp.get('rationale', ''))[:140] for cp in cps if cp.get('rationale')))[:2])
+        else:
+            summ = 'no checkpoints assessed in this dimension'
+        return {'id': did, 'label_zh': label, 'level': level,
+                'level_label': APPRAISAL_LABELS.get(level, level),
+                'checkpoint_ids': [cp['id'] for cp in cps], 'grade_counts': counts,
+                'evidence_quotes': quotes[:3], 'summary': summ}
+
+    def level_from(grades):
+        if availability != 'full_text':
+            return 'insufficient_evidence'
+        if 'high_concern' in grades:
+            return 'high_concern'
+        if 'some_concern' in grades:
+            return 'some_concern'
+        if 'low_concern' in grades:
+            return 'low_concern'
+        return 'not_reported'
+
+    design_cps = by_dim.get('design', []) + by_dim.get('sample', [])
+    measure_cps = by_dim.get('measurement', []) + by_dim.get('analysis_reporting', [])
+    design_lv = level_from([cp.get('grade') for cp in design_cps]) if design_cps else 'not_assessed'
+    measure_lv = level_from([cp.get('grade') for cp in measure_cps]) if measure_cps else 'not_assessed'
+    # bias risk from bias domains
+    order = {'high_concern': 3, 'some_concern': 2, 'low_concern': 1, 'insufficient': 0}
+    bias_lv = 'insufficient_evidence' if availability != 'full_text' else 'not_assessed'
+    bias_quotes = []
+    bias_ids = []
+    worst_rank = -1
+    if bias:
+        for dom, info in bias.items():
+            bias_ids.extend(info.get('checkpoint_ids') or [])
+            lv = info.get('level')
+            r = order.get(lv, 0)
+            if r > worst_rank:
+                worst_rank = r
+                bias_lv = {'high_concern': 'high_concern', 'some_concern': 'some_concern',
+                           'low_concern': 'low_concern', 'insufficient': 'insufficient_evidence'}.get(lv, 'insufficient_evidence')
+                bias_quotes = list(info.get('evidence_quotes') or [])[:3]
+        if availability != 'full_text':
+            bias_lv = 'insufficient_evidence'
+            bias_quotes = []
+    # evidence sufficiency
+    counts = overall.get('counts') or {}
+    app = counts.get('applicable', 0)
+    judged = counts.get('low_concern', 0) + counts.get('some_concern', 0) + counts.get('high_concern', 0)
+    if availability != 'full_text':
+        ev_lv = 'insufficient_evidence'
+        ev_sum = 'only ' + str(availability) + ' available; full-text appraisal abstained'
+    elif overall.get('grade') == 'insufficient_evidence':
+        ev_lv = 'insufficient_evidence'
+        ev_sum = 'insufficient evidence across checklist items; abstained'
+    elif app and judged * 2 >= app:
+        ev_lv = 'sufficient'
+        ev_sum = str(judged) + '/' + str(app) + ' applicable checkpoints resolved from text evidence; concern ratio ' + str(overall.get('concern_ratio'))
+    else:
+        ev_lv = 'limited'
+        ev_sum = str(judged) + '/' + str(app) + ' applicable checkpoints resolved from text evidence; not_reported=' + str(counts.get('not_reported', 0))
+    return [
+        block('research_design', '研究设计与样本', design_cps, design_lv),
+        block('measurement_and_analysis', '测量、统计分析与报告完整性', measure_cps, measure_lv),
+        {'id': 'bias_risk', 'label_zh': '偏倚风险', 'level': bias_lv,
+         'level_label': APPRAISAL_LABELS.get(bias_lv, bias_lv),
+         'checkpoint_ids': sorted(bias_ids), 'grade_counts': {},
+         'evidence_quotes': bias_quotes[:3],
+         'summary': 'worst bias domain level across ' + str(len(bias or {})) + ' domains; concern ratio ' + str(overall.get('concern_ratio'))},
+        {'id': 'evidence_sufficiency', 'label_zh': '证据充分性', 'level': ev_lv,
+         'level_label': APPRAISAL_LABELS.get(ev_lv, ev_lv),
+         'checkpoint_ids': [cp['id'] for cp in results if cp.get('status') != 'not_applicable'],
+         'grade_counts': dict(counts), 'evidence_quotes': [],
+         'summary': ev_sum},
+    ]
+
+def build_review_queue(screening, evalres):
+    items = []
+
+    def add(doc_id, code, priority, detail, action):
+        items.append({'doc_id': doc_id or '', 'reason_code': code, 'priority': priority,
+                      'detail': detail, 'suggested_action': action})
+
+    for s in screening.get('screened', []):
+        did = s.get('doc_id')
+        if s.get('decision') == 'borderline_review':
+            add(did, 'borderline_review', 'high', s.get('reason', ''),
+                'manual title/abstract screening against eligibility criteria')
+        if s.get('decision') == 'include' and s.get('missing_fields'):
+            add(did, 'missing_metadata', 'low', 'missing fields: ' + ','.join(s['missing_fields']),
+                'verify metadata against source record before citing')
+        if s.get('decision') == 'exclude' and s.get('duplicate_of'):
+            add(did, 'duplicate_merged', 'low', 'merged into ' + str(s.get('duplicate_of')),
+                'confirm duplicate grouping keeps the fuller record')
+    for c in screening.get('conflicts', []):
+        add(','.join(c.get('doc_ids') or []), 'conflict:' + str(c.get('type', '')),
+            'medium', str(c.get('detail') or 'conflicting metadata across supplied records'),
+            'resolve conflicting metadata manually; do not silently pick one value')
+    for e in evalres.get('evaluations', []):
+        did = e.get('doc_id')
+        ov = e.get('overall') or {}
+        g = ov.get('grade')
+        if g == 'high':
+            add(did, 'high_concern', 'high', 'overall grade high: ' + '; '.join(ov.get('rule_trace') or [])[:160],
+                'manual full-text appraisal; do not rely on automated grade alone')
+        elif g == 'some_concerns':
+            add(did, 'some_concern', 'medium', 'overall grade some_concerns',
+                'manual check of flagged risk cues and reporting gaps')
+        elif g == 'insufficient_evidence':
+            add(did, 'abstained_insufficient_evidence', 'medium',
+                'availability=' + str(e.get('availability')) + '; appraisal abstained',
+                'obtain full text before judging quality')
+        nr = sum(1 for cp in (e.get('checkpoints') or []) if cp.get('status') == 'not_reported')
+        if nr and g in ('low', 'some_concerns', 'high'):
+            add(did, 'not_reported_checkpoints', 'low', str(nr) + ' checkpoints not reported in supplied text',
+                'confirm whether the item was truly unreported or only absent from supplied text')
+    prio = {'high': 0, 'medium': 1, 'low': 2}
+    items.sort(key=lambda x: (prio.get(x.get('priority'), 3), x.get('doc_id', ''), x.get('reason_code', '')))
+    for i, it in enumerate(items):
+        it['queue_id'] = 'H%04d' % (i + 1)
+    return items
 
 def build_evidence_index(evals):
     flat = []

@@ -316,23 +316,32 @@ def applicable_checkpoints(dtype):
 def aggregate_overall(checkpoint_results, availability):
     counts = {'applicable': 0, 'low_concern': 0, 'some_concern': 0, 'high_concern': 0,
               'not_reported': 0, 'insufficient': 0, 'not_applicable': 0}
+    dim_counts = {}
     for cp in checkpoint_results:
         st = cp.get('status')
         if st == 'not_applicable':
             counts['not_applicable'] += 1
             continue
         counts['applicable'] += 1
+        dim = cp.get('dimension') or 'other'
+        dc = dim_counts.setdefault(dim, {'applicable': 0, 'low_concern': 0, 'some_concern': 0, 'high_concern': 0, 'not_reported': 0, 'insufficient': 0})
+        dc['applicable'] += 1
         g = cp.get('grade')
         if g == 'low_concern':
             counts['low_concern'] += 1
+            dc['low_concern'] += 1
         elif g == 'some_concern':
             counts['some_concern'] += 1
+            dc['some_concern'] += 1
         elif g == 'high_concern':
             counts['high_concern'] += 1
+            dc['high_concern'] += 1
         elif g == 'unclear':
             counts['not_reported'] += 1
+            dc['not_reported'] += 1
         elif g == 'insufficient':
             counts['insufficient'] += 1
+            dc['insufficient'] += 1
     app = counts['applicable']
     trace = []
     if availability != 'full_text':
@@ -357,6 +366,7 @@ def aggregate_overall(checkpoint_results, availability):
     if app:
         ratio = round((3 * counts['high_concern'] + 2 * counts['some_concern'] + counts['not_reported'] + counts['insufficient']) / (3.0 * app), 4)
     return {'grade': grade, 'label': OVERALL_LABELS[grade], 'counts': counts,
+            'dimension_counts': dim_counts,
             'concern_ratio': ratio, 'rule_trace': trace, 'abstained': grade == 'insufficient_evidence'}
 
 def summarize_bias(cp_results):
@@ -365,24 +375,54 @@ def summarize_bias(cp_results):
         if cp.get('status') == 'not_applicable':
             continue
         dom = DOMAIN_OF.get(cp['id']) or cp.get('bias_domain') or 'other'
-        d = grouped.setdefault(dom, {'levels': [], 'ids': []})
-        d['levels'].append(cp.get('grade'))
-        d['ids'].append(cp['id'])
+        d = grouped.setdefault(dom, [])
+        d.append(cp)
+    pref = ('high_concern', 'some_concern', 'low_concern', 'unclear', 'insufficient')
+    level_map = {'high_concern': 'high_concern', 'some_concern': 'some_concern',
+                 'low_concern': 'low_concern', 'unclear': 'insufficient', 'insufficient': 'insufficient'}
     out = {}
     for dom in DOMAIN_ORDER:
         if dom not in grouped:
             continue
-        lv = grouped[dom]['levels']
-        if 'high_concern' in lv:
-            level = 'high_concern'
-        elif 'some_concern' in lv:
-            level = 'some_concern'
-        elif 'low_concern' in lv:
-            level = 'low_concern'
+        cps = grouped[dom]
+        grades = [cp.get('grade') for cp in cps]
+        level = 'insufficient'
+        for want, lvl in (('high_concern', 'high_concern'), ('some_concern', 'some_concern'), ('low_concern', 'low_concern')):
+            if want in grades:
+                level = lvl
+                break
+        details = []
+        worst = None
+        for cp in cps:
+            quotes = []
+            for ev in (cp.get('risk_evidence') or []) + (cp.get('evidence') or []):
+                q = ev.get('quote')
+                if q and q not in quotes:
+                    quotes.append(q)
+            det = {'id': cp['id'], 'grade': cp.get('grade'), 'status': cp.get('status'),
+                   'question': cp.get('question', ''), 'rationale': cp.get('rationale', ''),
+                   'evidence_quotes': quotes[:2]}
+            details.append(det)
+            if cp.get('grade') in pref:
+                rank = pref.index(cp.get('grade'))
+                if worst is None or rank < worst[0]:
+                    worst = (rank, det)
+        worst_det = worst[1] if worst else (details[0] if details else {})
+        wgrade = worst_det.get('grade')
+        if wgrade == 'high_concern':
+            finding = 'high concern in ' + str(worst_det.get('id')) + ': ' + str(worst_det.get('rationale', ''))
+        elif wgrade == 'some_concern':
+            finding = 'some concern in ' + str(worst_det.get('id')) + ': ' + str(worst_det.get('rationale', ''))
+        elif wgrade == 'low_concern':
+            finding = 'no concern flagged in ' + str(worst_det.get('id')) + ': ' + str(worst_det.get('rationale', ''))
         else:
-            level = 'insufficient'
+            finding = 'insufficient evidence or reporting gap: ' + str(worst_det.get('rationale', ''))
         out[dom] = {'domain': dom, 'label_zh': DOMAIN_LABELS.get(dom, dom), 'level': level,
-                    'label': BIAS_LABELS[level], 'checkpoint_ids': grouped[dom]['ids']}
+                    'label': BIAS_LABELS[level], 'checkpoint_ids': [cp['id'] for cp in cps],
+                    'worst_checkpoint_id': worst_det.get('id'), 'worst_status': worst_det.get('status'),
+                    'worst_grade': wgrade, 'finding': finding,
+                    'evidence_quotes': list(worst_det.get('evidence_quotes') or [])[:2],
+                    'checkpoint_details': details}
     return out
 
 def rubric_summary():

@@ -852,6 +852,157 @@ class RobustnessTests(unittest.TestCase):
         self.assertAlmostEqual(norm["steps"][1]["duration_min"], 10.0)
         self.assertAlmostEqual(norm["steps"][1]["per_sample_min"], 2.0)
 
+    def test_caps_detected_when_contract_has_bookings(self):
+        contract = {
+            "currency": "USD", "budget_cap": 200, "time_cap_hours": 50, "min_samples": 6,
+            "resources": [
+                {"id": "eq-reader", "name": "Reader M1", "kind": "equipment", "model": "M1",
+                 "range": [400, 700], "range_unit": "nm", "available_hours": 60, "booked_hours": 5},
+                {"id": "mat-k", "name": "assay kit", "kind": "material", "unit": "reaction", "stock": 100},
+            ],
+            "bookings": [{"resource_id": "eq-reader", "hours": 40}],
+        }
+        ctx = L.extract_context(self._case(base_plan(sample_size=20), contract))
+        self.assertEqual(ctx["budget_cap"], 200.0)
+        self.assertEqual(ctx["time_cap_hours"], 50.0)
+        self.assertEqual(ctx["min_samples"], 6)
+        self.assertEqual(len(ctx["resources"]), 2)
+        root = {"case_id": "root-cap", "goal": "Root level caps with a bookings table present",
+                "budget_cap": 900, "time_cap_hours": 30, "min_samples": 6,
+                "bookings": [{"resource_id": "eq-reader", "hours": 1}]}
+        ctx2 = L.extract_context(root)
+        self.assertEqual(ctx2["budget_cap"], 900.0)
+        self.assertEqual(ctx2["time_cap_hours"], 30.0)
+        self.assertEqual(ctx2["resources"], [])
+
+    def test_annotated_and_chinese_cap_forms(self):
+        contract = {"currency": "USD", "budget_cap": "不超过 900 USD", "time_cap_hours": "at most 2 days",
+                    "min_samples": {"value": 6}, "resources": synthetic_resource_contract()["resources"]}
+        ctx = L.extract_context(self._case(base_plan(sample_size=24), contract))
+        self.assertEqual(ctx["budget_cap"], 900.0)
+        self.assertEqual(ctx["time_cap_hours"], 16.0)
+        self.assertEqual(ctx["min_samples"], 6)
+        contract2 = {"currency": "USD", "budget_cap": "USD 900 total", "time_cap_hours": {"minutes": 180},
+                     "min_samples": "6 replicates", "resources": synthetic_resource_contract()["resources"]}
+        ctx2 = L.extract_context(self._case(base_plan(sample_size=24), contract2))
+        self.assertEqual(ctx2["budget_cap"], 900.0)
+        self.assertEqual(ctx2["time_cap_hours"], 3.0)
+        self.assertEqual(ctx2["min_samples"], 6)
+        ctx3 = L.extract_context({"case_id": "cn", "goal": "Chinese cap keys for planning case",
+                                  "预算上限": 1200, "总时间上限": "3 days", "最少样本量": 8,
+                                  "最长孵育时间_分钟": 45, "单次孵育时间上限": 60})
+        self.assertEqual(ctx3["budget_cap"], 1200.0)
+        self.assertEqual(ctx3["time_cap_hours"], 24.0)
+        self.assertEqual(ctx3["min_samples"], 8)
+        for bad in ("derived from 3 vendor tiers and two pilot runs", "covers 2 plates only",
+                    "spread across 2 days", "report 900 USD projected spend"):
+            self.assertFalse(L._value_like_text(bad))
+        for good in ("≤ 900 USD", "900 USD (含税)", "at most 6 samples", "不超过 900 元"):
+            self.assertTrue(L._value_like_text(good))
+
+    def test_min_samples_forms_and_narratives(self):
+        plan = base_plan(sample_size=24)
+        plan["min_samples"] = {"value": 6}
+        self.assertEqual(L.normalize_plan(plan, ("plans", "0"), 0)["min_samples"], 6)
+        plan2 = base_plan(sample_size=24, min_samples="6 samples")
+        self.assertEqual(L.normalize_plan(plan2, ("plans", "0"), 0)["min_samples"], 6)
+        plan3 = base_plan(sample_size=24, min_samples="covers 2 plates only")
+        self.assertIsNone(L.normalize_plan(plan3, ("plans", "0"), 0)["min_samples"])
+
+    def test_plan_owned_allowed_values_do_not_leak_into_global_domains(self):
+        plan = base_plan(sample_size=24, parameters=[
+            {"name": "temperature_c", "value": 37, "unit": "degC", "equipment": "eq-inc", "basis": "SOP",
+             "allowed": [10, 20]}])
+        case = self._case(plan, synthetic_resource_contract(),
+                          domains={"temperature_c": [4, 25, 37, 42]})
+        ctx = L.extract_context(case)
+        self.assertEqual(ctx["domains"]["temperature_c"]["values"], [4, 25, 37, 42])
+        r = L.solve_case(case)
+        self.assertEqual(r["status"], "complete")
+
+    def test_plain_string_sources_are_captured(self):
+        case = self._case(base_plan(sample_size=24), synthetic_resource_contract(), sources={
+            "S1": "incubate at 37 C for 30 min per assay SOP",
+            "S2": "reader manual states 400-700 nm range for this plate",
+        }, evidence=["independent pilot note stating background signal below 5 percent"])
+        case["output_contract"] = {"case_id": "id", "summary": "free text summary field"}
+        ctx = L.extract_context(case)
+        ids = sorted(s["id"] for s in ctx["sources"])
+        self.assertIn("S1", ids)
+        self.assertIn("S2", ids)
+        self.assertTrue(any("independent pilot note" in (s["quote"] or "") for s in ctx["sources"]))
+        self.assertFalse(any("output_contract" in s["locator_path"] for s in ctx["sources"]))
+
+    def test_step_duration_hour_key_with_minute_text_and_dicts(self):
+        plan = base_plan(sample_size=24, steps=[
+            {"id": "S1", "name": "inc", "duration_hours": "30 min", "equipment": "eq-reader"},
+            {"id": "S2", "name": "inc2", "duration_hours": {"hours": 1.5}, "equipment": "eq-reader"},
+            {"id": "S3", "name": "inc3", "duration_hours": {"minutes": 20}, "equipment": "eq-reader"},
+        ])
+        norm = L.normalize_plan(plan, ("plans", "0"), 0)
+        self.assertEqual([s["duration_min"] for s in norm["steps"]], [30.0, 90.0, 20.0])
+        self.assertEqual(L.parse_minutes({"hours": 2}), 120.0)
+        self.assertEqual(L.parse_minutes("0.5 day"), 720.0)
+
+    def test_quantity_strings_in_numeric_domains_and_verify_normalization(self):
+        plan = base_plan(sample_size=24, parameters=[
+            {"name": "temperature_c", "value": "37 °C", "unit": "degC", "equipment": "eq-inc", "basis": "SOP"}])
+        case = self._case(plan, synthetic_resource_contract())
+        ctx = L.extract_context(case)
+        norm = L.normalize_plan(plan, ("plans", "0"), 0)
+        majors = {d["code"] for d in L.audit_plan(norm, ctx) if d["severity"] in ("major", "blocking")}
+        self.assertNotIn("P3", majors)
+        r = L.solve_case(case)
+        self.assertEqual(r["status"], "complete")
+        self.assertTrue(L.verify_result(r, case)["ok"])
+        relaxed = copy.deepcopy(r)
+        relaxed["revised_plan"]["parameters"] = [{"name": "temperature_c", "value": "37 °C", "unit": "degC"}]
+        relaxed["revised_plan"]["sample_size"] = "24 samples"
+        rep = L.verify_result(relaxed, case)
+        self.assertTrue(rep["ok"], rep["errors"])
+
+    def test_plan_branch_contract_fields_and_cjk_fields(self):
+        case = copy.deepcopy(load_demo())
+        case["output_contract"] = {
+            "case_id": "id", "plan_audit": "candidate audit", "plan_validation": "validation",
+            "plan_changes": "change log", "revision_plan": "revised plan",
+            "最终方案": "final plan", "判读标准": "decision rules", "状态": "status", "未知中文": "mystery",
+        }
+        r = L.solve_case(case)
+        m = r["output_contract_fields"]
+        self.assertEqual(m["plan_audit"], r["candidate_audits"])
+        self.assertEqual(m["plan_validation"], r["validation"])
+        self.assertEqual(m["plan_changes"], r["changes"])
+        self.assertEqual(m["revision_plan"], r["revised_plan"])
+        self.assertEqual(m["最终方案"], r["revised_plan"])
+        self.assertEqual(m["状态"], r["status"])
+        self.assertTrue(m["判读标准"])
+        self.assertIsNone(m["未知中文"])
+        self.assertTrue(any(n["field"] == "未知中文" for n in r["contract_mapping_notes"]))
+        self.assertTrue(L.verify_result(r, case)["ok"])
+
+    def test_resource_table_aliases_and_day_rate_key(self):
+        contract = {
+            "currency": "USD", "budget_cap": 500, "time_cap_hours": 50, "min_samples": 6,
+            "resources": [
+                {"id": "eq-reader", "name": "Reader M1", "kind": "equipment", "model": "M1",
+                 "range": [400, 700], "range_unit": "nm", "day_rate": 80, "hours_per_day": 8,
+                 "available_hours": 100},
+                {"id": "mat-k", "name": "assay kit", "kind": "material", "unit": "reaction", "stock": 1000},
+            ],
+            "pricing_table": {"assay kit": {"price": 1.5, "unit": "per_reaction"}},
+            "slots": [{"equipment_name": "Reader M1", "hours": 20}],
+        }
+        case = self._case(base_plan(sample_size=20), contract)
+        ctx = L.extract_context(case)
+        res = {r["id"]: r for r in ctx["resources"]}
+        self.assertAlmostEqual(res["eq-reader"]["price"], 10.0, places=6)
+        self.assertEqual(res["eq-reader"]["price_unit"], "per_hour")
+        self.assertEqual(res["eq-reader"]["booked_hours"], 20.0)
+        self.assertEqual(res["eq-reader"]["available_effective_hours"], 80.0)
+        self.assertEqual(res["mat-k"]["price"], 1.5)
+        r = L.solve_case(case)
+        self.assertTrue(L.verify_result(r, case)["ok"])
 
 class CliTests(unittest.TestCase):
     def test_cli_solve_inspect_audit_verify(self):

@@ -49,7 +49,7 @@ python3 -B "$S/scripts/plan_tool.py" verify /app/output/result.json /input/case.
 2. **选优与修订**：选原始得分最高的候选（并列取较早版本），执行确定性修订：替换缺货材料 → 修正参数单位/域/量程 → 补对照 → 调整样本量以满足预算、时间、机时、库存、最小样本量与有限域（越界收缩/吸附，低于下限提升到最小可行值）→ 复审计并给出剩余缺陷；判读标准缺失保留 `D1`（minor 提示，不降状态）。
 3. **写清变更与范围影响**：每条变更记录 `code`、要素、位置、修改前后、原因、证据来源和是否自动修复；样本量或材料变化要说明对结论范围的影响并写入 `uncertainty` 或 `confirmations`。
 4. **确认项**：安全、伦理（人体/动物/生物样本）、设备排期、专家确认（自动补的对照、自动改的参数、缺失的判读标准）、不可行约束与缺失资源契约必须列出；`blocking_for_execution=true` 的条目未获确认前不得当作已批准执行。
-5. **契约回填**：`solve` 自动把结果映射到 `output_contract` 声明的字段并放在 `result.json` 顶层；除核心字段外，常见字段（如 `decision_criteria`、`assumptions`、`limitations`、`safety_confirmations`、`version_history`、`rationale`、`plan_id`、`comparison`（含排名与候选审计））也会自动映射。映射不到或含义不明的字段写 `null` 并在 `contract_mapping_notes` / `uncertainty` 说明，只在实际 `/input` 材料给出依据时补齐后重新 `verify`，不要编造。
+5. **契约回填**：`solve` 自动把结果映射到 `output_contract` 声明的字段并放在 `result.json` 顶层；除核心字段外，常见字段（如 `decision_criteria`、`assumptions`、`limitations`、`safety_confirmations`、`version_history`、`rationale`、`plan_id`、`comparison`（含排名与候选审计）、`plan_audit`/`plan_validation`/`plan_changes`/`revision_plan` 等 `plan_*` 变体，以及「最终方案」「判读标准」「状态」「来源」等中文字段名）也会按语义自动映射。映射不到或含义不明的字段写 `null` 并在 `contract_mapping_notes` / `uncertainty` 说明，只在实际 `/input` 材料给出依据时补齐后重新 `verify`，不要编造。
 
 ## 4. 结合材料补充领域内容
 
@@ -73,4 +73,4 @@ python3 -B "$S/scripts/plan_tool.py" demo demo-out
 
 ## 7. 自测与限制
 
-回归测试位于仓库 `tests/test_experiment_plans_skill.py`（56 项），可在仓库根目录运行 `python3 -B -m unittest discover -s tests -p "test_experiment_plans_skill.py" -v`。`verify` 会复核状态取值、`uncertainty` 非空、安全确认项存在、`output_contract` 字段齐全、预算/时间/机时/库存、参数域与 `allowed` 列表越界（错误），并把非数值参数缺域、判读标准缺失，以及 `partial` 结果在 `validation.infeasible` 已声明不可行时的预算/时间/机时/库存/样本量下限越界记为建议项（仅 `status=complete` 或未声明不可行时才计错误）。工具不做文献真实性核验、安全/伦理审批或供应商询价；有限参数域和设备量程须来自输入契约或实际手册；预算/时间上限只从明确的上限键与数值型或「数值+单位/币种」取值识别，叙述性文本、日期字符串以及名称带 `min`/秒/循环/读数等参数语义的键不会被误当作小时上限。启发式键名提取对完全自定义的字段命名可能漏检，遇到未映射字段时按 `inspect` 输出手工映射并保留原始记录。
+回归测试位于仓库 `tests/test_experiment_plans_skill.py`（65 项），可在仓库根目录运行 `python3 -B -m unittest discover -s tests -p "test_experiment_plans_skill.py" -v`。`verify` 会先按规范结构归一化 `revised_plan`（如 `"24 samples"` 解析为 24、`"37 °C"` 与数值域 37 等价，键名别名不再误报），再复核状态取值、`uncertainty` 非空、安全确认项存在、`output_contract` 字段齐全、预算/时间/机时/库存、参数域与 `allowed` 列表越界（错误），并把非数值参数缺域、判读标准缺失，以及 `partial` 结果在 `validation.infeasible` 已声明不可行时的预算/时间/机时/库存/样本量下限越界记为建议项（仅 `status=complete` 或未声明不可行时才计错误）。工具不做文献真实性核验、安全/伦理审批或供应商询价；有限参数域和设备量程须来自输入契约或实际手册；预算/时间/样本量下限只从明确的上限键识别，接受数值、「数值+单位/币种」、带「不超过/at most/≤」前缀或「含税/total」后缀的简洁文本、`{"value": 6}`/`{"hours": 30}`/`{"minutes": 180}` 类字典值与「预算上限/总时间上限/最少样本量」等中文键，含 `bookings`/`slots` 的契约同层上限也会被识别；叙述性文本、日期字符串以及名称带 `min`/秒/循环/读数等参数语义的键不会被误当作小时上限；来源容器中的纯字符串条目也会收作来源。启发式键名提取对完全自定义的字段命名可能漏检，遇到未映射字段时按 `inspect` 输出手工映射并保留原始记录。

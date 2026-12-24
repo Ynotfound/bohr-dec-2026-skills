@@ -76,14 +76,23 @@ def _value_like_text(value):
     if not isinstance(value, str):
         return True
     s = value.strip()
-    if not s or len(s) > 32:
+    if not s or len(s) > 48:
         return False
     if re.search(r"\d{4}[-/]\d{1,2}[-/]\d{1,2}", s) or re.search(r"\d{1,2}:\d{2}", s):
         return False
-    return bool(re.fullmatch(
-        r"[<>=~约≤≥]*\s*(?:[$¥€£]\s*)?(?:usd|cny|rmb|eur|gbp|us\$)?\s*-?\d[\d,]*(?:\.\d+)?\s*"
-        r"(?:usd|cny|rmb|eur|gbp|dollars?|yuan|元|美元|人民币|小时|h|hrs?|hours?|天|days?|day|min|mins|minutes?|samples?|replicates?|%)?"
-        r"\s*(?:max|cap|limit|budget|上限|以内|左右)?\s*", s, re.I))
+    lead = (r"(?:[<>=≤≥~≈]{1,2}\s*)?"
+            r"(?:(?:at\s+most|no\s+more\s+than|not\s+(?:to\s+)?exceed(?:ing)?|up\s+to|max(?:imum)?|"
+            r"cap(?:ped)?\s+at|limit(?:ed)?\s+(?:to|of)|within|under|below|"
+            r"不超过|不多于|不高于|最多|至多|上限|预算|约|大约)\s*)?")
+    cur_pre = r"(?:(?:[$¥€£]|usd|cny|rmb|eur|gbp|us\$)\s*)?"
+    num = r"-?\d[\d,]*(?:\.\d+)?"
+    unit = (r"(?:\s*(?:usd|cny|rmb|eur|gbp|dollars?|yuan|元|美元|人民币|小时|h|hrs?|hours?|天|days?|day|"
+            r"min|mins|minutes?|samples?|replicates?|wells?|plates?|%)"
+            r"(?:\s*/\s*(?:sample|well|plate|day|hour|h|样本|孔|板|天|小时))?)?")
+    tail_word = (r"(?:in\s+total|total|or\s+less|or\s+fewer|max(?:imum)?|cap|limit|budget|approx(?:imately)?|"
+                 r"含税|不含税|税后|税前|总计|合计|上限|以内|以下|左右|约)")
+    tail = (r"(?:\s*" + tail_word + r")*(?:\s*\([^()]{0,20}\))?(?:\s*" + tail_word + r")*\s*")
+    return bool(re.fullmatch(lead + cur_pre + num + unit + tail, s, re.I))
 
 
 def walk(obj, path=()):
@@ -171,6 +180,20 @@ def parse_hours(value):
 def parse_minutes(value):
     if isinstance(value, bool) or value is None:
         return None
+    if isinstance(value, dict):
+        mins = get_field(value, "minutes", "min", "mins")
+        if mins is not None:
+            return parse_minutes(mins)
+        hrs = get_field(value, "hours", "h", "hrs", "hour")
+        if hrs is not None:
+            m = parse_minutes(hrs)
+            if m is not None and not (isinstance(hrs, str) and re.search(r"(?:min|minute|分钟)", hrs.strip().lower())):
+                return m * 60.0
+            return m
+        for kk in ("value", "duration", "amount"):
+            if get_field(value, kk) is not None:
+                return parse_minutes(get_field(value, kk))
+        return None
     if isinstance(value, (int, float)):
         return float(value)
     if isinstance(value, str):
@@ -180,6 +203,8 @@ def parse_minutes(value):
             return None
         num = float(m.group(1))
         rest = s[m.end():].strip()
+        if rest.startswith(("d", "day", "天")):
+            return num * 1440.0
         if rest.startswith(("h", "hour", "小时")):
             return num * 60.0
         if rest.startswith(("s", "sec", "秒")) and not rest.startswith("sample"):
@@ -243,7 +268,8 @@ def normalize_resource(raw, idx, fallback_id=None):
                                   "price_per_hour", "hourly_rate", "hourly_cost", "cost_per_hour", "fee",
                                   "unit_price_usd", "unit_cost_usd", "rate_usd", "hourly_rate_usd",
                                   "price_usd", "cost_usd", "rate_per_hour", "price_per_hour_usd",
-                                  "cost_per_hour_usd", "usd_per_hour"))
+                                  "cost_per_hour_usd", "usd_per_hour", "price_per_day", "day_rate",
+                                  "daily_rate", "cost_per_day", "rate_per_day", "usd_per_day"))
     price_unit = get_field(raw, "price_unit", "pricing", "billing", "billing_unit", "charge_unit", "unit_note")
     kind = get_field(raw, "kind", "type", "category")
     named = "%s %s" % (rid, name)
@@ -251,7 +277,8 @@ def normalize_resource(raw, idx, fallback_id=None):
         get_field(raw, k) is not None
         for k in ("range", "measurement_range", "operating_range", "working_range", "wavelength_range",
                   "available_hours", "hours_available", "booked_hours", "capacity_hours", "model",
-                  "bookings", "slots", "reservations", "rate_per_hour", "price_per_hour")
+                  "bookings", "slots", "reservations", "rate_per_hour", "price_per_hour",
+                  "price_per_day", "daily_rate", "day_rate", "hours_per_day")
     )
     if not kind:
         if has_equip_keys or re.search(r"equipment|device|reader|incubator|centrifuge|pump|microscope|spectrometer|chromatograph|instrument|仪|设备|孵育器|移液器|离心机|检测仪", named, re.I):
@@ -263,17 +290,25 @@ def normalize_resource(raw, idx, fallback_id=None):
         kind = "equipment"
     elif any(w in kind for w in ("material", "reagent", "consum", "supply", "supplies", "chemical", "试剂", "耗材", "材料")):
         kind = "material"
+    if price_unit is None and any(
+            "perday" in norm_key(k) or "daily" in norm_key(k) or "dayrate" in norm_key(k)
+            for k in raw.keys() if isinstance(raw, dict)):
+        price_unit = "per_day"
     if price_unit is None and (kind == "equipment" and price is not None):
         price_unit = "per_hour"
     if price_unit is None and any(
             norm_key(k) == "rate" or "perhour" in norm_key(k) or "hourly" in norm_key(k)
             for k in raw.keys() if isinstance(raw, dict)):
         price_unit = "per_hour"
-    stock = to_number(get_field(raw, "stock", "inventory", "qty_available", "remaining", "on_hand", "available_qty", "quantity"))
+    stock = to_number(get_field(raw, "stock", "inventory", "qty_available", "remaining", "on_hand", "available_qty",
+                               "quantity", "stock_qty", "stock_quantity", "quantity_available", "count_available",
+                               "units_available", "remaining_qty", "remaining_stock"))
     avail = to_number(get_field(raw, "available_hours", "hours_available", "capacity_hours", "weekly_hours",
-                               "total_available_hours", "usable_hours", "available", "capacity"))
-    booked_field = to_number(get_field(raw, "booked_hours", "booked", "reserved_hours", "used_hours", "hours_booked")) or 0.0
-    bookings = get_field(raw, "bookings", "slots", "reservations", "booking_slots")
+                               "total_available_hours", "usable_hours", "available", "capacity",
+                               "available_capacity_hours", "operational_hours", "total_hours"))
+    booked_field = to_number(get_field(raw, "booked_hours", "booked", "reserved_hours", "used_hours", "hours_booked",
+                                       "occupied_hours", "busy_hours", "booking_hours")) or 0.0
+    bookings = get_field(raw, "bookings", "slots", "reservations", "booking_slots", "booked_slots", "reserved_slots")
     booking_sum = 0.0
     if isinstance(bookings, list):
         for b in bookings:
@@ -339,6 +374,14 @@ def _clock_hours(start, end):
 
 
 def _scan_domains(case, ctx):
+    plan_owned = set()
+    for _p, raw_plan in find_candidate_plans(case):
+        if isinstance(raw_plan, dict):
+            plan_owned.add(id(raw_plan))
+            for _sp, sub in walk(raw_plan):
+                if isinstance(sub, (dict, list)):
+                    plan_owned.add(id(sub))
+
     def accepted_values(d):
         vals = {}
         if not isinstance(d, dict) or not d:
@@ -360,6 +403,8 @@ def _scan_domains(case, ctx):
     for path, obj in walk(case):
         if any(norm_key(seg) in OUTPUT_SEGMENTS for seg in path):
             continue
+        if id(obj) in plan_owned:
+            continue
         if isinstance(obj, dict):
             hint = any(norm_key(p) in hint_keys or "domain" in norm_key(p) or "allowed" in norm_key(p) or "finite" in norm_key(p) for p in path)
             vals = accepted_values(obj)
@@ -378,7 +423,9 @@ def _scan_domains(case, ctx):
             for item in obj:
                 if isinstance(item, dict):
                     nm = get_field(item, "name", "parameter", "param", "key")
-                    al = get_field(item, "allowed", "values", "domain", "levels")
+                    al = get_field(item, "allowed", "allowed_values", "values", "domain", "levels",
+                                   "options", "choices", "finite_values", "valid_values", "domain_values",
+                                   "permitted_values", "enum")
                     if nm is not None and isinstance(al, list) and al:
                         ctx["domains"][str(nm)] = {
                             "key": str(nm), "values": list(al),
@@ -408,7 +455,28 @@ def _scan_sources(case, ctx):
             for _sp, sub in walk(raw):
                 if isinstance(sub, dict):
                     plan_objects.add(id(sub))
+    strict_containers = {"sources", "source", "references", "reference", "refs", "ref", "evidence",
+                         "citations", "citation", "literature", "documents", "document", "attachments",
+                         "attachment", "bibliography", "excerpts", "excerpt"}
     seen = set()
+
+    def add_plain_source(text, path, fallback_id=None):
+        s = str(text).strip()
+        if not s:
+            return
+        key = (str(fallback_id) if fallback_id is not None else s[:60], "/".join(path))
+        if key in seen:
+            return
+        seen.add(key)
+        ctx["sources"].append({
+            "id": str(fallback_id) if fallback_id is not None else "src-%d" % (len(ctx["sources"]) + 1),
+            "title": None,
+            "locator": "/".join(path),
+            "excerpt": s[:800],
+            "quote": s[:4000],
+            "locator_path": "/".join(path),
+            "fields": [],
+        })
 
     def add_source(item, path, fallback_id=None):
         if not isinstance(item, dict):
@@ -448,9 +516,12 @@ def _scan_sources(case, ctx):
         if any(s in excluded_segments for s in seg_norm):
             continue
         if isinstance(obj, list):
+            plain_ok = bool(seg_norm) and (seg_norm[-1] in strict_containers or any(w in seg_norm[-1] for w in source_words))
             for item in obj:
                 if isinstance(item, dict) and not looks_like_plan(item) and id(item) not in plan_objects:
                     add_source(item, path)
+                elif plain_ok and isinstance(item, str) and len(item.strip()) >= 8:
+                    add_plain_source(item, path)
         elif isinstance(obj, dict):
             if looks_like_plan(obj) or id(obj) in plan_objects:
                 continue
@@ -458,6 +529,11 @@ def _scan_sources(case, ctx):
             in_source_container = bool(last_seg) and (last_seg in source_containers
                                                      or any(w in last_seg for w in source_words))
             for k, v in obj.items():
+                if (in_source_container and isinstance(v, str) and len(v.strip()) >= 8
+                        and norm_key(k) not in {"note", "notes", "comment", "comments", "description",
+                                                "instructions", "usage", "howto"}):
+                    add_plain_source(v, path + (str(k),), fallback_id=str(k))
+                    continue
                 if not isinstance(v, dict) or looks_like_plan(v) or id(v) in plan_objects:
                     continue
                 if get_field(v, "price", "unit_price", "stock", "available_hours") is not None:
@@ -475,16 +551,31 @@ def _apply_resource_tables(case, ctx):
     """Attach separate price tables / booking tables / per-day rates to resources."""
     idx = ctx["resource_index"]
     booking_hours = {}
+
+    def _res_for(key):
+        if key is None:
+            return None
+        res = idx.get(norm_key(key))
+        if res is not None:
+            return res
+        sk = soft_key(key)
+        for r in ctx["resources"]:
+            names = [r.get("id"), r.get("name")] + list(r.get("aliases") or [])
+            if any(soft_key(x) == sk for x in names if x):
+                return r
+        return None
     for path, obj in walk(case):
         if any(norm_key(seg) in OUTPUT_SEGMENTS for seg in path):
             continue
         last = norm_key(path[-1]) if path else ""
         if isinstance(obj, dict) and (last in {"price", "prices", "pricelist", "unitprices", "unitprice", "priceschedule",
                                               "costs", "costtable", "unitcosts", "unitcost", "pricetable", "pricing",
-                                              "fees", "rates", "resourceprices", "unitcosts"}
-                                      or last.endswith("pricelist") or last.endswith("prices") or last.endswith("pricetable")):
+                                              "fees", "rates", "resourceprices", "ratecard", "hourlyrates", "dayrates",
+                                              "pricingtable", "costlist", "pricemap"}
+                                      or last.endswith("pricelist") or last.endswith("prices") or last.endswith("pricetable")
+                                      or last.endswith("ratecard")):
             for k, v in obj.items():
-                res = idx.get(norm_key(k)) or idx.get(soft_key(k))
+                res = _res_for(k)
                 if res is None:
                     continue
                 pu = None
@@ -506,9 +597,9 @@ def _apply_resource_tables(case, ctx):
                     ctx["warnings"].append("conflicting price for %s: resource entry %s vs price table %s; kept resource entry" % (res["id"], res["price"], price))
                 if res.get("price_unit") is None and pu:
                     res["price_unit"] = str(pu)
-        if isinstance(obj, dict) and ("booking" in last or "reserv" in last):
+        if isinstance(obj, dict) and ("booking" in last or "reserv" in last or last in {"schedule", "calendar", "occupancy"}):
             for k, v in obj.items():
-                res = idx.get(norm_key(k)) or idx.get(soft_key(k))
+                res = _res_for(k)
                 if res is None:
                     continue
                 entries = v if isinstance(v, list) else [v]
@@ -524,12 +615,14 @@ def _apply_resource_tables(case, ctx):
                     if h is not None:
                         key = norm_key(res["id"])
                         booking_hours[key] = booking_hours.get(key, 0.0) + float(h)
-        if isinstance(obj, list) and ("booking" in last or "reserv" in last or "schedule" in last or "slots" in last):
+        if isinstance(obj, list) and ("booking" in last or "reserv" in last or "schedule" in last or "slots" in last
+                                      or last in {"calendar", "occupancy"}):
             for b in obj:
                 if not isinstance(b, dict):
                     continue
-                ref = get_field(b, "resource_id", "equipment_id", "resource", "item_id", "id", "name", "equipment", "device")
-                res = idx.get(norm_key(ref)) if ref is not None else None
+                ref = get_field(b, "resource_id", "equipment_id", "resource", "item_id", "id", "name", "equipment",
+                                "device", "resource_name", "equipment_name")
+                res = _res_for(ref)
                 if res is None:
                     continue
                 h = to_number(get_field(b, "hours", "duration_hours", "duration"))
@@ -620,26 +713,37 @@ def extract_context(case):
                 if isinstance(c, str) and len(c) <= 6:
                     ctx["currency"] = c
             obj_keys = {norm_key(x) for x in obj.keys()}
-            resource_like = bool(obj_keys & {"price", "unitprice", "unitcost", "stock", "availablehours", "bookedhours",
-                                             "capacityhours", "model", "range", "bookings", "slots", "reservations"})
+            res_num_keys = {"price", "unitprice", "unitcost", "stock", "availablehours", "bookedhours",
+                            "capacityhours", "dayrate", "dailyrate", "hoursperday"}
+            res_meta_keys = {"model", "range", "bookings", "slots", "reservations"}
+            res_id_keys = {"id", "resourceid", "itemid", "sku", "code", "name", "reagent", "equipment", "kind"}
+            resource_like = bool(obj_keys & res_id_keys) and bool(obj_keys & (res_num_keys | res_meta_keys))
             plan_like = len(obj_keys & PLAN_SIGNATURE) >= 3
             for k, v in obj.items():
                 nk = norm_key(k)
+                kstr = str(k)
+                cn_budget = ("预算" in kstr and any(w in kstr for w in ("上限", "限额", "总额", "总预算", "最大", "金额", "封顶")))
+                cn_time = (any(w in kstr for w in ("时间", "时长", "工时", "耗时", "周期"))
+                           and any(w in kstr for w in ("上限", "限额", "不超过", "最多", "最大", "总", "预算"))
+                           and not any(w in kstr for w in ("说明", "备注", "每", "孵育", "分钟", "秒", "循环",
+                                                           "单步", "步骤", "间隔", "读数", "扫描", "离心", "静置", "等待", "清洗")))
                 budget_hit = (nk in budget_keys
+                              or cn_budget
                               or ("budget" in nk and not any(w in nk for w in ("currency", "used", "spent", "note", "unit", "per", "remaining")))
                               or (any(w in nk for w in ("cost", "spend", "expense"))
                                   and any(w in nk for w in ("cap", "limit", "max", "ceiling", "budget"))
                                   and not any(w in nk for w in ("currency", "used", "spent", "note", "unit", "per", "remaining"))))
                 if ctx["budget_cap"] is None and not resource_like and not plan_like and budget_hit:
                     if isinstance(v, dict):
-                        braw = get_field(v, "cap", "limit", "max", "amount", "total", "value", "usd", "cny")
+                        braw = get_field(v, "cap", "limit", "max", "amount", "total", "value", "usd", "cny",
+                                         "cap_usd", "limit_usd", "max_usd", "budget", "max_budget", "usd_amount")
                         num = to_number(braw) if _value_like_text(braw) else None
                     else:
                         num = to_number(v) if _value_like_text(v) else None
                     if num is not None:
                         ctx["budget_cap"] = float(num)
                         ctx["budget_cap_key"] = str(k)
-                time_hit = nk in time_keys or (
+                time_hit = nk in time_keys or cn_time or (
                     not plan_like
                     and any(w in nk for w in ("time", "hour", "duration", "deadline", "labday", "projectday", "workingday", "experimentday"))
                     and any(w in nk for w in ("cap", "limit", "max", "budget", "window", "deadline"))
@@ -649,14 +753,23 @@ def extract_context(case):
                     used = False
                     if isinstance(v, (int, float)) and not isinstance(v, bool) and "day" in nk:
                         h, used = float(v) * 8.0, True
-                    elif isinstance(v, dict) and get_field(v, "days", "max_days") is not None and get_field(v, "hours", "limit", "value", "amount") is None:
-                        dnum = to_number(get_field(v, "days", "max_days"))
-                        if dnum is not None:
-                            h, used = float(dnum) * 8.0, True
+                    elif isinstance(v, dict):
+                        d_raw = get_field(v, "days", "max_days")
+                        m_raw = get_field(v, "minutes", "mins")
+                        h_raw = get_field(v, "hours", "limit", "value", "amount", "max")
+                        if d_raw is not None and h_raw is None and m_raw is None:
+                            dnum = to_number(d_raw)
+                            if dnum is not None:
+                                h, used = float(dnum) * 8.0, True
+                        elif m_raw is not None and h_raw is None and d_raw is None:
+                            m = parse_minutes(m_raw)
+                            if m is not None:
+                                h, used = m / 60.0, False
+                        elif h_raw is not None and _value_like_text(h_raw):
+                            h, used = parse_hours(h_raw)
                     else:
-                        raw_t = v if not isinstance(v, dict) else get_field(v, "hours", "limit", "value", "amount", "max")
-                        if _value_like_text(raw_t):
-                            h, used = parse_hours(raw_t)
+                        if _value_like_text(v):
+                            h, used = parse_hours(v)
                     if h is not None:
                         ctx["time_cap_hours"] = float(h)
                         ctx["time_cap_key"] = str(k)
@@ -669,7 +782,10 @@ def extract_context(case):
                         or nk.startswith("minsamplecount")
                         or nk.startswith("minsamplenumber")
                         or any(tok in str(k) for tok in ("最小样本", "最少样本"))):
-                    num = to_number(v) if _value_like_text(v) else None
+                    ms_raw = v
+                    if isinstance(v, dict):
+                        ms_raw = get_field(v, "value", "min", "count", "n", "samples", "min_samples", "amount", "number", "size")
+                    num = to_number(ms_raw) if _value_like_text(ms_raw) else None
                     if num is not None:
                         ctx["min_samples"] = int(num)
             if ctx["output_contract"] is None:
@@ -702,6 +818,8 @@ def extract_context(case):
             return False
         keys = {norm_key(k) for k in item.keys()}
         if keys & skip_keys:
+            return False
+        if keys & {"resources", "resourcecontract", "budgetcap", "timecaphours", "minsamples"}:
             return False
         if keys & {"quote", "excerpt", "text", "passage", "locator"} and not keys & {"price", "stock"}:
             return False
@@ -985,13 +1103,16 @@ def normalize_material(key, raw):
 def normalize_parameter(key, raw):
     if isinstance(raw, dict):
         name = str(get_field(raw, "name", "parameter", "param", "symbol", "key") or key or "param")
-        value = get_field(raw, "value", "setting", "target", "level", "default", default=None)
+        value = get_field(raw, "value", "setting", "target", "level", "default", "planned_value", "setpoint", default=None)
         if isinstance(value, str):
             num = to_number(value)
             if num is not None and re.fullmatch(r"\s*-?\d+(?:\.\d+)?\s*", value):
                 value = num
-        allowed = get_field(raw, "allowed", "allowed_values", "finite_values", "options", "domain", "values", "levels", "candidate_values")
-        eq = get_field(raw, "equipment", "device", "instrument", "equipment_id", "device_id", "instrument_id")
+        allowed = get_field(raw, "allowed", "allowed_values", "allowedvalues", "finite_values", "finite_domain",
+                            "options", "choices", "enum", "domain", "domain_values", "values", "valid_values",
+                            "permitted_values", "levels", "candidate_values", "allowed_set")
+        eq = get_field(raw, "equipment", "device", "instrument", "equipment_id", "device_id", "instrument_id",
+                       "equipment_name", "device_name", "equipment_ref", "device_ref")
         if isinstance(eq, dict):
             eq = get_field(eq, "id", "name", "equipment")
         if isinstance(eq, (list, tuple)):
@@ -999,7 +1120,7 @@ def normalize_parameter(key, raw):
         return {
             "name": name,
             "value": value,
-            "unit": get_field(raw, "unit", "units"),
+            "unit": get_field(raw, "unit", "units", "uom"),
             "allowed": list(allowed) if isinstance(allowed, list) else None,
             "equipment": eq,
             "basis": get_field(raw, "basis", "source", "evidence", "rationale", "reference", "justification", "provenance"),
@@ -1069,10 +1190,14 @@ def _step_minutes(raw, minute_keys, hour_keys):
     if val is not None:
         return parse_minutes(val)
     val = get_field(raw, *hour_keys)
+    if isinstance(val, dict):
+        return parse_minutes(val)
     if val is not None:
         if isinstance(val, str):
             s = val.strip().lower()
-            if s.endswith(("h", "hr", "hrs", "hour", "hours", "小时")):
+            if re.search(r"(?:\d|^)\s*(?:min|mins|minute|minutes|分钟)\s*$", s):
+                return parse_minutes(val)
+            if re.search(r"(?:\d|^)\s*(?:h|hr|hrs|hour|hours|小时|d|day|days|天)\s*$", s):
                 return parse_minutes(val)
         num = to_number(val) if _value_like_text(val) else None
         if num is not None:
@@ -1191,12 +1316,15 @@ def normalize_plan(raw, source_path, idx):
                 break
     decision_criteria = _extract_string_list(dec_raw, ("criterion", "rule", "text", "description", "statement",
                                                        "name", "decision", "condition", "conclusion", "outcome"))
-    sample_size = get_field(raw, "sample_size", "n_samples", "samples", "n", "sample_n")
+    sample_size = get_field(raw, "sample_size", "n_samples", "samples", "n", "sample_n", "sample_count")
     if isinstance(sample_size, dict):
-        sample_size = get_field(sample_size, "n", "count", "total", "size")
+        sample_size = get_field(sample_size, "n", "count", "total", "size", "value")
     num = to_number(sample_size)
     sample_size = int(num) if num is not None and float(num).is_integer() else sample_size
-    min_samples = to_number(get_field(raw, "min_samples", "min_n", "min_sample_size"))
+    _ms0 = get_field(raw, "min_samples", "min_n", "min_sample_size")
+    if isinstance(_ms0, dict):
+        _ms0 = get_field(_ms0, "value", "min", "count", "n", "samples", "min_samples", "amount", "number", "size")
+    min_samples = to_number(_ms0) if _value_like_text(_ms0) else None
     if min_samples is None:
         for _k, _v in raw.items():
             _nk = norm_key(_k)
@@ -1205,7 +1333,10 @@ def normalize_plan(raw, source_path, idx):
                     or _nk.startswith("minsamples") or _nk.startswith("minsamplecount")
                     or _nk.startswith("minsamplenumber")
                     or any(t in str(_k) for t in ("最小样本", "最少样本"))):
-                min_samples = to_number(_v)
+                _mv = _v
+                if isinstance(_mv, dict):
+                    _mv = get_field(_mv, "value", "min", "count", "n", "samples", "min_samples", "amount", "number", "size")
+                min_samples = to_number(_mv) if _value_like_text(_mv) else None
                 if min_samples is not None:
                     break
     known_keys = {"hypothesis", "hypotheses", "hypothesisstatement", "claim", "predictions", "variables", "factors", "keyvariables",
@@ -1527,7 +1658,18 @@ def _value_in_domain(value, values):
             if isinstance(num, (int, float)) and not isinstance(num, bool) and abs(float(num) - float(value)) <= 1e-9:
                 return True
         return False
-    return str(value) in {str(v) for v in values}
+    if str(value) in {str(v) for v in values}:
+        return True
+    if isinstance(value, str):
+        s = value.strip()
+        if re.fullmatch(r"[<>≈~≤≥=]*\s*-?\d[\d,]*(?:\.\d+)?\s*(?:°\s*[cf]|[a-zμµ%/]+|小时|分钟|秒|天|摄氏度)?", s, re.I):
+            num = to_number(s)
+            if num is not None:
+                for v in values:
+                    vn = to_number(v) if isinstance(v, str) else v
+                    if isinstance(vn, (int, float)) and not isinstance(vn, bool) and abs(float(vn) - float(num)) <= 1e-9:
+                        return True
+    return False
 
 
 def _nearest_value(candidates, target, tie_lower=True):
@@ -2168,6 +2310,12 @@ def _feas_summary(feas):
 
 def _contract_fields(contract):
     out = {}
+    if isinstance(contract, dict) and len(contract) == 1:
+        _only_k = list(contract.keys())[0]
+        _only_v = contract[_only_k]
+        if isinstance(_only_v, (dict, list)) and norm_key(_only_k) in {"fields", "required", "requiredfields", "outputs",
+                                                                        "outputfields", "items", "columns"}:
+            return _contract_fields(_only_v)
     if isinstance(contract, dict):
         for k, v in contract.items():
             if isinstance(v, str):
@@ -2181,7 +2329,7 @@ def _contract_fields(contract):
             if isinstance(it, str):
                 out[it] = ""
             elif isinstance(it, dict):
-                name = get_field(it, "name", "field", "key")
+                name = get_field(it, "name", "field", "key", "field_name", "output_field")
                 if name:
                     out[str(name)] = str(get_field(it, "description", "desc", "requirement") or "")
     return out
@@ -2257,14 +2405,37 @@ def _pick_contract_value(nk, result):
         "expertconfirmations": lambda: [c for c in (result.get("confirmations") or []) if c.get("category") == "expert"],
         "rationale": lambda: {"selection_reason": (result.get("selected_candidate") or {}).get("reason"), "changes": result.get("changes")},
         "justification": lambda: {"selection_reason": (result.get("selected_candidate") or {}).get("reason"), "changes": result.get("changes")},
+        "result": lambda: {"case_id": result.get("case_id"), "status": result.get("status"), "selected_plan_id": (result.get("selected_candidate") or {}).get("plan_id")},
+        "mainresult": lambda: {"status": result.get("status"), "selected_plan_id": (result.get("selected_candidate") or {}).get("plan_id"), "revised_plan_id": (result.get("revised_plan") or {}).get("plan_id"), "summary": result.get("summary")},
+        "overview": lambda: {"status": result.get("status"), "selected_plan_id": (result.get("selected_candidate") or {}).get("plan_id"), "summary": result.get("summary"), "changes_count": len(result.get("changes") or [])},
+        "review": lambda: {"validation": result.get("validation"), "candidate_audits": result.get("candidate_audits"), "uncertainty": result.get("uncertainty")},
+        "issues": lambda: result.get("uncertainty"),
+        "planchanges": lambda: result.get("changes"),
+        "planvalidation": lambda: result.get("validation"),
+        "planaudit": lambda: result.get("candidate_audits"),
+        "plancomparison": lambda: {"ranking": (result.get("selected_candidate") or {}).get("ranking"), "candidate_audits": result.get("candidate_audits")},
+        "planranking": lambda: (result.get("selected_candidate") or {}).get("ranking"),
+        "finalplan": lambda: result.get("revised_plan"),
+        "finalplanid": lambda: (result.get("revised_plan") or {}).get("plan_id"),
+        "contract": lambda: result.get("resource_contract"),
+        "budgetcheck": lambda: {"resource_contract": result.get("resource_contract"), "validation": result.get("validation")},
+        "timecheck": lambda: {"resource_contract": result.get("resource_contract"), "validation": result.get("validation")},
     }
     if nk in aliases:
         return aliases[nk]()
-    if "plan" in nk and not any(w in nk for w in ("candidate", "audit", "change", "select", "raw", "id")):
+    if "status" in nk and "plan" in nk:
+        return result.get("status")
+    if "plan" in nk and not any(w in nk for w in ("candidate", "audit", "change", "select", "raw", "id",
+                                                 "valid", "verif", "check", "compar", "rank", "diff", "history",
+                                                 "version", "risk", "confirm", "uncertain", "decision", "criteri",
+                                                 "status")):
         return result.get("revised_plan")
     if "chang" in nk or "revision" in nk or "revisedlog" in nk:
         return result.get("changes")
-    if "candidate" in nk or "compar" in nk or "rank" in nk or ("audit" in nk and "auditfields" not in nk):
+    if "compar" in nk:
+        return {"ranking": (result.get("selected_candidate") or {}).get("ranking"),
+                "candidate_audits": result.get("candidate_audits")}
+    if "candidate" in nk or "rank" in nk or ("audit" in nk and "auditfields" not in nk):
         return result.get("candidate_audits")
     if "valid" in nk or "check" in nk or "verif" in nk or "feasib" in nk:
         return result.get("validation")
@@ -2306,6 +2477,42 @@ def _pick_contract_value(nk, result):
     return _MISS
 
 
+def _pick_cjk_value(field, result):
+    rp = result.get("revised_plan") or {}
+    rules = (
+        (("状态", "运行状态"), lambda: result.get("status")),
+        (("案例", "编号", "标识", "用例"), lambda: result.get("case_id")),
+        (("选定", "选中", "选择"), lambda: {"plan_id": (result.get("selected_candidate") or {}).get("plan_id"),
+                                          "reason": (result.get("selected_candidate") or {}).get("reason")}),
+        (("候选", "排序", "比较", "对比"), lambda: {"ranking": (result.get("selected_candidate") or {}).get("ranking"),
+                                               "candidate_audits": result.get("candidate_audits")}),
+        (("变更", "修改记录", "修订记录", "改动", "变化"), lambda: result.get("changes")),
+        (("验证", "校验", "核验", "检查", "可行性", "预算", "成本", "费用", "时间", "排期", "约束", "预订", "价格", "报价"), lambda: {"resource_contract": result.get("resource_contract"), "validation": result.get("validation")}),
+        (("确认", "待确认", "询价", "待办"), lambda: result.get("confirmations")),
+        (("不确定", "局限", "限制", "遗留"), lambda: result.get("uncertainty")),
+        (("风险",), lambda: {"risks": rp.get("risks"), "uncertainty": result.get("uncertainty")}),
+        (("来源", "证据", "引用", "文献", "出处", "定位"), lambda: result.get("sources")),
+        (("判读", "判定", "决策", "验收", "成功标准", "接受标准"), lambda: rp.get("decision_criteria")),
+        (("假设",), lambda: rp.get("hypothesis")),
+        (("变量",), lambda: rp.get("variables")),
+        (("对照",), lambda: rp.get("controls")),
+        (("设备", "仪器"), lambda: rp.get("equipment")),
+        (("材料", "试剂", "耗材"), lambda: rp.get("materials")),
+        (("步骤", "流程"), lambda: rp.get("steps")),
+        (("参数",), lambda: rp.get("parameters")),
+        (("样本量", "样本数", "样本含量"), lambda: rp.get("sample_size")),
+        (("修订", "修改", "新版", "最终方案", "方案"), lambda: rp),
+        (("摘要", "总结", "概述", "说明", "备注"), lambda: result.get("summary")),
+        (("目标", "目的", "问题"), lambda: result.get("objective")),
+        (("前提", "条件"), lambda: result.get("resource_contract")),
+    )
+    text = str(field)
+    for keys, fn in rules:
+        if any(k in text for k in keys):
+            return fn()
+    return _MISS
+
+
 def apply_output_contract(result, contract):
     if not contract:
         result.setdefault("output_contract_fields", {})
@@ -2315,7 +2522,10 @@ def apply_output_contract(result, contract):
     mapped = {}
     notes = []
     for f, desc in fields.items():
-        v = _pick_contract_value(norm_key(f), result)
+        nk_f = norm_key(f)
+        v = _pick_contract_value(nk_f, result) if nk_f else _MISS
+        if v is _MISS and any("\u4e00" <= ch <= "\u9fff" for ch in str(f)):
+            v = _pick_cjk_value(f, result)
         if v is _MISS:
             mapped[f] = None
             result.setdefault(f, None)
@@ -2723,13 +2933,6 @@ def verify_result(result, case):
     except Exception as exc:  # pragma: no cover - defensive
         errors.append("cannot normalize revised_plan: %s" % exc)
         return {"ok": False, "checks": checks, "errors": errors}
-    # keep canonical fields that normalization might drop (origin flags etc.)
-    norm["controls"] = plan.get("controls", norm["controls"])
-    norm["parameters"] = plan.get("parameters", norm["parameters"])
-    norm["materials"] = plan.get("materials", norm["materials"])
-    norm["equipment"] = plan.get("equipment", norm["equipment"])
-    norm["sample_size"] = plan.get("sample_size")
-    norm["min_samples"] = plan.get("min_samples")
     feas = feasibility(norm, ctx)
     declared_infeasible = bool((result.get("validation") or {}).get("infeasible"))
     lenient = result.get("status") != "complete" and declared_infeasible

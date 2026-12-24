@@ -809,5 +809,86 @@ class RoundFourRegressionTests(unittest.TestCase):
         self.assertEqual([it['meta'].get('section') for it in items], ['发现', '发现', '边界'])
 
 
+class RoundFiveFixTests(unittest.TestCase):
+    def test_file_names_do_not_become_dotted_contract_fields(self):
+        doc = ('## 输出要求\n'
+               '| 字段 | 类型 | 说明 |\n| --- | --- | --- |\n'
+               '| `case_id` | string | 原样带回 |\n'
+               '| `discussion` | string | 讨论正文 |\n'
+               '| `word_count` | integer | 字数 |\n\n'
+               '## 输出文件\n'
+               '| 文件 | 说明 |\n| --- | --- |\n'
+               '| `result.json` | 结果 |\n'
+               '| `discussion.md` | 正文 |\n'
+               '| `notes.txt` | 备注 |\n')
+        fs = hp_io.contract_from_text(doc)
+        self.assertEqual([f['field'] for f in fs], ['case_id', 'discussion', 'word_count'])
+        self.assertEqual(fs[1]['type'], 'string')
+        self.assertNotIn('children', fs[1])
+        doc2 = '必须包含字段 `case_id`、`discussion`，并将正文写入 `discussion.md`、结果写入 `result.json`。'
+        fs2 = hp_io.contract_from_text(doc2)
+        self.assertEqual([f['field'] for f in fs2], ['case_id', 'discussion'])
+        self.assertNotIn('children', fs2[1])
+
+    def test_dotted_child_ignored_for_string_parent(self):
+        doc = ('| 字段 | 类型 | 说明 |\n| --- | --- | --- |\n'
+               '| `discussion` | string | 正文 |\n'
+               '| `discussion.meta` | string | 额外 |\n')
+        fs = hp_io.contract_from_text(doc)
+        self.assertEqual([f['field'] for f in fs], ['discussion'])
+        self.assertEqual(fs[0]['type'], 'string')
+        self.assertNotIn('children', fs[0])
+
+    def test_requirements_mentioning_discussion_md_builds_string_body(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'input'
+            cdir = root / 'environment' / 'cases' / 'C01'
+            cdir.mkdir(parents=True)
+            common = root / 'environment' / 'common'
+            common.mkdir(parents=True)
+            (common / 'output-requirements.md').write_text(
+                '输出要求：结果写入 /app/output/result.json，字段必须包含 `case_id`、`discussion`、`word_count`；'
+                '正文另存为 `discussion.md`，素材说明见 `notes.txt`。\n', encoding='utf-8')
+            case = {
+                'case_id': 'md-mention-01',
+                'style_requirements': '请用中文撰写讨论，不少于 10 字，不要使用小标题。',
+                'research_records': '单臂观察，共纳入 412 人，均为成年人。',
+                'outline': [{'id': 'O01', 'text': '共纳入 412 人且均为成年人。', 'source_status': '已核实'}],
+            }
+            (cdir / 'input.json').write_text(json.dumps(case, ensure_ascii=False), encoding='utf-8')
+            loaded = hp_io.load_case(str(cdir))
+            self.assertEqual(loaded['contract_source'], 'requirements_doc')
+            self.assertEqual([f['field'] for f in loaded['fields']], ['case_id', 'discussion', 'word_count'])
+            ledger = hp_analyze.build_ledger(loaded)
+            plan = hp_plan.default_plan(ledger, loaded)
+            res = hp_build.build_all(str(cdir), ledger, plan, '[O01:F] 本研究共纳入 412 人，均为成年人。',
+                                     str(Path(tmp) / 'out'), report_dir=str(Path(tmp) / 'work'))
+            result = res['result']
+            self.assertIsInstance(result['discussion'], str)
+            self.assertEqual(result['discussion'], res['clean'])
+            self.assertNotIn('md', result)
+            self.assertEqual(result['word_count'], res['report']['metrics']['word_count'])
+            self.assertEqual(res['report']['status'], 'complete')
+
+    def test_status_alias_per_match_negation_and_section_fallback(self):
+        ns = hp_lexicon.normalize_status
+        self.assertEqual(ns('已核实（无改动）'), 'fact')
+        self.assertEqual(ns('已核实事实（非局限）'), 'fact')
+        self.assertEqual(ns('unverified_fact'), 'unverified')
+        self.assertEqual(ns('unconfirmed finding'), 'unverified')
+        self.assertEqual(ns('not reported'), 'unreported')
+        self.assertEqual(ns('未核实'), 'unverified')
+        cs = hp_lexicon.classify_status
+        items = hp_io.extract_outline_items({'已核实事实': ['共纳入 412 人。'],
+                                             '待核实问题': ['工作压力可能影响结果。'],
+                                             '研究局限': ['仅纳入单一中心。']})
+        by = {it['id']: it for it in items}
+        self.assertEqual(cs(by['O01']['text'], by['O01']['meta']), ('fact', 'meta:section'))
+        self.assertEqual(cs(by['O02']['text'], by['O02']['meta']), ('unverified', 'meta:section'))
+        self.assertEqual(cs(by['O03']['text'], by['O03']['meta'])[0], 'boundary')
+        self.assertEqual(cs('x', {'source_status': '已核实', 'section': '待核实问题'})[0], 'fact')
+        self.assertEqual(cs('任意句子。', {'section': '背景'})[0], 'ambiguous')
+
+
 if __name__ == '__main__':
     unittest.main()

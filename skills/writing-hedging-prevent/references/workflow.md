@@ -11,7 +11,7 @@
   2) 字典：`{"discussion": {"type": "string", ...}, ...}`；
   3) JSON Schema 风格：`{"properties": {...}, "required": [...]}`。
   自动跳过 `description`、`required`、`type`、`properties` 等保留键；字段规格统一为 `name/type/required/description`。字符串形态的契约只有整体是一个标识符（如 `discussion`）时才视为单个字段，整句说明文字不再生成伪字段。
-  4) 公共说明推断：case 未声明 `output_contract` 而 `output-requirements.md` 含字段表（`| 字段 | 类型 | ...`）、字段清单（`- case_id: ...`）或 JSON 示例/JSON Schema 代码块时，`contract_from_text` 提取顶层字段（最多 12 个，过滤 `field/type/description/json` 等非字段词）并对 `object` 行记录子字段（如 `result` 内的 `discussion`、`word_count`）；`loaded['contract_source']` 记录来源（`case`/`requirements_doc`/`none`），`loaded['status_vocab']` 记录是否检测到中文状态词表（成功/部分完成/无法判断/失败）。字段表或清单中的点号字段（如 `result.discussion`）归并到父对象 `result` 的子字段。
+  4) 公共说明推断：case 未声明 `output_contract` 而 `output-requirements.md` 含字段表（`| 字段 | 类型 | ...`）、字段清单（`- case_id: ...`）或 JSON 示例/JSON Schema 代码块时，`contract_from_text` 提取顶层字段（最多 12 个，过滤 `field/type/description/json` 等非字段词）并对 `object` 行记录子字段（如 `result` 内的 `discussion`、`word_count`）；`loaded['contract_source']` 记录来源（`case`/`requirements_doc`/`none`），`loaded['status_vocab']` 记录是否检测到中文状态词表（成功/部分完成/无法判断/失败）。字段表或清单中的点号字段（如 `result.discussion`）仅在父字段为 `object` 时归并到父对象子字段；`discussion.md`、`result.json`、`notes.txt` 等文件名 token 的扩展名（md/txt/jsonl/py/yaml/csv 等）在过滤表内，不会被当作点号字段。
 - `case_id` 按顶层 `case_id` -> `id` -> `case.id` -> 嵌套字典广度搜索的顺序兜底，找不到则为空串并在 uncertainty 中说明。
 
 ## 2. 字数、语言与需求解析
@@ -30,7 +30,7 @@
 5. `lint CASE --ledger ... --plan ... --draft DRAFT.md [--out work/lint_report.json]`：迭代修正 high/medium；可加 `--plan PLAN.json` 校验计划本身。待核实问句若已写成明确的疑问/未知框架（见 `rules.md` 第 3 节 `open_ok`），不会因“混杂/局限”等词被误报为缺陷。
 6. `build CASE --ledger ... --plan ... --draft ... --out out/ [--report-dir work/]`：编译正文、执行 lint、写出 `out/result.json` 与 `out/discussion.md`，并把 `lint_report.json`、`plan_used.json`、`ledger_used.json` 与含两输出文件 sha256 的 `run_summary.json` 写入 report-dir（默认 `work/`）。
 7. `verify ...`：在临时目录按同样输入重建并逐字节比较 `result.json` 与 `discussion.md`，输出两者 sha256 前 16 位；不一致退出码 1。
-8. 交付与回复：最终回复逐字放入成品正文（与 `result.json` 的 discussion 一致、无标记），正文内不附来源表、自评表或 lint 计数；运行细节（status、计数、覆盖、verify、哈希）留在 `work/`（`lint_report.json`、`run_summary.json`）供执行器回查，确需说明未决事项时只用一两句客观文字。
+8. 交付与回复：最终回复先逐字放入成品正文（与 `result.json` 的 discussion 一致、无标记），正文内不附来源表、自评表或 lint 计数；正文后另起一段用 2–3 行客观列出运行记录：case_id、status、字数/要求区间、必需条目覆盖（如 4/4）、high/medium/low 计数、verify 是否一致、已写文件与两输出 sha256 前 16 位（见 `work/run_summary.json`）、主要 uncertainty；过程明细留在 `work/`（`lint_report.json`、`plan_used.json`、`ledger_used.json`）供执行器回查。
 
 `demo OUTDIR` 使用 `assets/` 的虚构样例一键跑完 build/verify/evaluate。
 `evaluate CASE --naive NAIVE.md --curated CURATED.md [--out work/eval.json]` 对比朴素草稿与成品在 high/medium 计数、防御套话数量、必需条目覆盖、字数等指标上的差异。
@@ -47,7 +47,7 @@
   - 含 `status`/`state` -> 状态（默认 complete/partial/needs_review；`status_vocab=='zh'` 时输出 成功/部分完成）；
   - 含 `evidence`/`provenance`/`checks` -> 自检摘要列表（lint 计数、字数与区间、条目覆盖、许可/未许可限定数）；字段名恰为 `result` 且无子字段时 -> 编译后的干净正文；
   - 含 `human`/`review` -> `needs_human_review`（布尔）；含 `uncertain`/`open_question`/`limitation`/`risk`/`note` -> 不确定说明字符串或列表。
-  - 带子字段的 `object` 字段（如 `result` 的 `discussion`/`word_count`）：逐个子字段按上述规则自动映射后组装为嵌套字典；若子字段全部未映射则记入 `uncertainty`。`plan.contract_values` 可用 `字段.子字段` 覆盖；公共说明字段表中 `result.discussion` 这类点号写法也会归并到父对象子字段。
+  - 带子字段的 `object` 字段（如 `result` 的 `discussion`/`word_count`）：逐个子字段按上述规则自动映射后组装为嵌套字典；若子字段全部未映射则记入 `uncertainty`。`plan.contract_values` 可用 `字段.子字段` 覆盖；公共说明字段表中 `result.discussion` 这类点号写法仅在父字段为 `object` 时归并到父对象子字段（字符串父字段忽略子字段），文件名 `discussion.md`/`result.json` 不会生成嵌套字段。
 - 未匹配的必填字段：若为字符串填 `null` 并在 `uncertainty` 追加说明；数值/布尔/列表按类型给空值，绝不臆造正文内容。
 - `status` 与复核：`finalize_report` 汇总 high/medium/low；high>0 -> `needs_review`；仅有 medium -> `partial`；全 0 -> `complete`。`needs_human_review` 在构建时确定（`hp_build._status_and_flags`）：状态不是 complete、存在 ambiguous 条目或计划显式设 `needs_human_review=True` 时为 true。计划中显式 `status` 可覆盖推导（但 high>0 时强制降级为 `needs_review` 并在 uncertainty 说明）。
 

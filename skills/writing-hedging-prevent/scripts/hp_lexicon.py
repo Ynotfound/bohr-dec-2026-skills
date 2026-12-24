@@ -29,7 +29,7 @@ STATUS_ALIASES = [
     ('boundary', ('boundary', 'limitation', 'limit', 'design_boundary', 'scope', 'constraint', '设计边界', '边界', '局限', '限制', '真实限制', '设计局限', '研究局限', '边界条件', '范围限制', '方法局限')),
     ('unverified', ('unverified', 'hypothesis', 'open_question', 'unconfirmed', 'question', 'speculation', 'not_verified', 'not verified', 'not_confirmed', 'not confirmed', 'not_established', 'not established', 'unestablished', 'unproven', '待核实', '待确认', '待核实问题', '待定', '待查', '未验证', '未核实', '未确认', '未证实', '假设', '开放问题', '存疑')),
     ('future', ('future', 'recommendation', 'future_work', 'future_direction', '未来', '未来建议', '建议', '后续', '未来工作', '后续研究', '后续工作', '建议方向')),
-    ('unreported', ('unreported', 'not_reported', 'missing', 'not_measured', '未报告', '未记录', '未测量', '缺失')),
+    ('unreported', ('unreported', 'not_reported', 'not reported', 'not_recorded', 'not recorded', 'missing', 'not_measured', 'not measured', 'not_collected', 'not collected', '未报告', '未记录', '未测量', '缺失')),
 ]
 
 STATUS_SOURCES = {
@@ -101,6 +101,9 @@ UNREPORTED_RE = re.compile('|'.join([
 ]), re.I)
 
 
+NEG_PREFIX_RE = re.compile(r'(?:^|[^a-z])(?:un|non|not|no|dis)[ _-]?$|[未无非不没]$')
+
+
 def normalize_status(value):
     if value is None:
         return None
@@ -113,13 +116,17 @@ def normalize_status(value):
         for a in aliases:
             if s == a.lower():
                 return status
-    negated = bool(re.match(r'^(?:un|not|non|no|dis)', s) or re.search(r'未|无|非|不|没', s))
     for status, aliases in sorted(STATUS_ALIASES, key=lambda kv: kv[0] == 'fact'):
-        if status == 'fact' and negated:
-            continue
         for a in aliases:
-            if a.lower() in s:
-                return status
+            al = a.lower()
+            start = 0
+            while True:
+                idx = s.find(al, start)
+                if idx < 0:
+                    break
+                if not NEG_PREFIX_RE.search(s[max(0, idx - 6):idx]):
+                    return status
+                start = idx + 1
     return None
 
 
@@ -173,6 +180,11 @@ def classify_status(text, meta=None):
         m = STATUS_PATTERN_RES[status].search(s)
         if m:
             return status, 'text:' + m.group(0)[:20]
+    for k in ('section', 'section_title', 'group', 'part'):
+        if k in meta:
+            st = normalize_status(meta[k])
+            if st:
+                return st, 'meta:' + k
     return 'ambiguous', 'none'
 
 

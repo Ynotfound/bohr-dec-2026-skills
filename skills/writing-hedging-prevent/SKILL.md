@@ -46,7 +46,7 @@ python3 -B "$S/scripts/hedging.py" demo /app/work/demo   # 一键运行虚构样
    - 必须项（`must_include` 且未 `omit`：已核实事实、阴性结果、设计边界）每条至少一句并带标记；`omit` 的条目（未报告/状态不明）绝不写入。
 5. `lint`：读取 `findings` 的 `code/severity/sentence/detail`，按 high -> medium -> low 改草稿（改正文，不删必需项、不改小 plan）；high 未清零不进入交付，尽量让 medium 也为 0。
 6. `build` + `verify`：`build` 写到 `/app/output` 与 `/app/work`，`verify` 在临时目录重建并逐字节核对；不一致必须排查（通常是 build 后又改了草稿），重新 `build` 再 `verify`。
-7. 交付与回复：确认 `/app/output/result.json` 与 `/app/output/discussion.md` 已落盘且正文一致；**最终回复逐字粘贴成品正文（与 result.json 的 discussion 完全一致、无任何 `[...]` 标记）**。正文内不附来源表、自评表、lint 计数或运行摘要——过程记录留在 `/app/work/`（`lint_report.json`、`run_summary.json` 等）供执行器回查；确有未决事项时，最多在正文后另起一行用一两句客观说明（例如待作者确认的问题），不要罗列检查结果。
+7. 交付与回复：确认 `/app/output/result.json` 与 `/app/output/discussion.md` 已落盘且正文一致；**最终回复先逐字粘贴成品正文（与 result.json 的 discussion 完全一致、无任何 `[...]` 标记），正文内不附来源表、自评表或 lint 计数**；正文后另起一段用 2–3 行客观列出运行记录：case_id、status、字数/要求区间、必需条目覆盖（如 4/4）、high/medium/low 计数、verify 是否一致、已写文件与两输出 sha256 前 16 位（见 `/app/work/run_summary.json`）、主要 uncertainty；过程明细留在 `/app/work/` 供执行器回查。
 
 ## 成稿铁律（按此写讨论正文）
 
@@ -95,5 +95,5 @@ python3 -B "$S/scripts/hedging.py" demo /app/work/demo   # 一键运行虚构样
 
 - 规则基于中英文正则与词元重合，不做语义理解；反讽、复杂从句或高度改写可能漏检/误报，high 项应人工确认。疑问框架的待核实句（含“是否/会不会/有没有”等问法）可豁免缺陷/topic 判定；写成陈述式缺陷断言（如“本研究存在…局限”）仍判 high。
 - 仅支持中文与英文文本；不解析 PDF、DOCX、图片；数字检查只验证“是否在材料中出现”，不核对数值一致性。
-- 从 `output-requirements.md` 推断契约字段依赖字段表、JSON 示例或字段清单等常见写法；非标准写法可能识别不全，此时以 case 的 `output_contract` 为准，必要时用 `plan.contract_values` 显式补值。
+- 从 `output-requirements.md` 推断契约字段依赖字段表、JSON 示例或字段清单等常见写法；非标准写法可能识别不全，此时以 case 的 `output_contract` 为准，必要时用 `plan.contract_values` 显式补值。文件名 token（如 `discussion.md`、`result.json`、`notes.txt`）因扩展名在过滤表内，不会被当作点号嵌套字段；`result.discussion` 这类点号字段仅在父字段类型为 `object` 时归并，不会污染字符串字段。
 - 尚未接触官方评测用例；自测数据均来自自造样例。

@@ -15,11 +15,11 @@
 | ambiguous | 状态不明或超出授权范围 | omit | 否（触发人工复核） |
 
 判定优先级（`hp_lexicon.classify_status`）：
-1. 条目元数据里的状态字段（如 `source_status` / `status` / `evidence_status` / `verification` / `来源状态` / `状态`），支持中英文别名（已核实/verified、阴性/negative、设计边界/局限/boundary、待核实/unverified、未报告/unreported、未来/建议/future 等）；别名先精确匹配再子串匹配，子串匹配时 fact 组最后检查且带否定线索（un-/not/non/未/无/非/不/没）的值不判 fact，因此 `unverified`/`unconfirmed`/`not_verified`/`未核实` 等均判为 unverified；
+1. 条目元数据里的状态字段（如 `source_status` / `status` / `evidence_status` / `verification` / `来源状态` / `状态`），支持中英文别名（已核实/verified、阴性/negative、设计边界/局限/boundary、待核实/unverified、未报告/unreported、未来/建议/future 等）；别名先精确匹配，再做子串匹配：逐一检查每个命中位置，若其前紧邻否定前缀（un-/non-/not-/no-/dis- 或 未/无/非/不/没）则跳过该命中并继续扫描，非 fact 组先于 fact 组检查，因此 `unverified`/`unconfirmed`/`not_verified`/`not reported`/`未核实` 等判 unverified，`unverified_fact`/`unconfirmed finding` 判 unverified，而 `已核实（无改动）`/`已核实事实（非局限）` 仍判 fact；
 2. 文本行内的状态标签（如“（待核实）”）；
 3. 元数据里的类型字段（`type` / `kind` / `tag` / `label` / `category` / `role` / `source_type`，支持 F/N/B/Q/R 及中英文别名）；
 4. 文本模式：先判“未报告/未测量”，再判“待核实/是否疑问句”，再判阴性、设计边界、未来建议，最后才是事实；
-5. 都不命中则记为 ambiguous，不会被当成必须写入的条目。
+5. 以上都不命中时，若条目元数据的 `section` / `section_title` / `group` / `part`（如字典提纲的分组名、列表分组展开的 section）本身能按上述别名规则解析出状态（如“已核实事实”“待核实问题”“研究局限”），按该状态兜底分类（明示的 `source_status` 等仍优先）；仍无法解析才记为 ambiguous，不会被当成必须写入的条目。
 
 ## 2. 设计判断（因果许可）
 
@@ -102,7 +102,7 @@
 
 ## 8. 构建产物与自查
 
-- `out/result.json`：字段顺序为 `case_id` 在最前，随后按 `output_contract` 声明顺序填入全部字段，再补齐 `status`、`uncertainty`、`needs_human_review`（契约已含 `uncertainties` 时不重复补 `uncertainty`）。契约可来自 case 的 `output_contract`，也可由 `common/output-requirements.md` 的字段表/JSON 示例/字段清单推断（`loaded['contract_source']` 为 `case`/`requirements_doc`/`none`）；带子字段的 `object` 字段（如 `result` 内含 `discussion`、`word_count`）按子字段自动填充；`evidence` 填充 lint/字数/覆盖/限定自检摘要。若公共说明给出中文状态词（成功/部分完成/无法判断/失败，`loaded['status_vocab']=='zh'`），`status` 输出对应中文词（complete->成功，partial/needs_review->部分完成），lint 报告内部仍保留英文。字段表或字段清单中的点号字段（如 `result.discussion`）归并到父对象的子字段。
+- `out/result.json`：字段顺序为 `case_id` 在最前，随后按 `output_contract` 声明顺序填入全部字段，再补齐 `status`、`uncertainty`、`needs_human_review`（契约已含 `uncertainties` 时不重复补 `uncertainty`）。契约可来自 case 的 `output_contract`，也可由 `common/output-requirements.md` 的字段表/JSON 示例/字段清单推断（`loaded['contract_source']` 为 `case`/`requirements_doc`/`none`）；带子字段的 `object` 字段（如 `result` 内含 `discussion`、`word_count`）按子字段自动填充；`evidence` 填充 lint/字数/覆盖/限定自检摘要。若公共说明给出中文状态词（成功/部分完成/无法判断/失败，`loaded['status_vocab']=='zh'`），`status` 输出对应中文词（complete->成功，partial/needs_review->部分完成），lint 报告内部仍保留英文。字段表或字段清单中的点号字段（如 `result.discussion`）仅在父字段为 `object` 时归并到父对象的子字段（父字段为 string 等类型时忽略该子字段）；`discussion.md`、`result.json`、`notes.txt` 等文件名 token 的扩展名（md/txt/jsonl/py/yaml/csv 等）在过滤表内，不会被解析为点号字段。
 - `out/discussion.md`：`compile_clean` 编译后的干净正文（UTF-8 无 BOM）。
 - `report-dir`（默认 `work/`）：`lint_report.json`、`plan_used.json`、`ledger_used.json`、`run_summary.json`（规则版本、case_id、status、计数、字数与区间、覆盖、contract_source、`result.json` 与 `discussion.md` 的 sha256；确定性、无时间戳与绝对路径）。
 - `verify_build`：在临时目录以相同输入重建并逐字节比较 `result.json` 与 `discussion.md`，返回是否一致及两文件的 sha256 前 16 位摘要。

@@ -599,7 +599,9 @@ CONTRACT_TOKEN_BLOCK = {'json', 'true', 'false', 'null', 'string', 'number', 'in
                         'example', 'note', 'notes', 'field', 'fields', 'key', 'name', 'value', 'label', 'desc',
                         'case.json', 'input.json', 'result.json', 'discussion.md',
                         'task.md', 'readme', 'markdown', 'python3', 'python', 'utf8', 'skill', 'skills',
-                        'output', 'app', 'work', 'utf-8', 'jsonc'}
+                        'output', 'app', 'work', 'utf-8', 'jsonc',
+                        'md', 'txt', 'jsonl', 'py', 'sh', 'yaml', 'yml', 'toml', 'csv', 'tsv', 'html',
+                        'css', 'svg', 'log', 'xml', 'rst', 'pdf', 'docx', 'pptx', 'png', 'jpg', 'jpeg', 'zip'}
 
 
 def _ident_ok(tok):
@@ -647,8 +649,10 @@ def contract_from_text(text):
                 parent, child = parts
                 for f in fields:
                     if f['field'] == parent:
-                        if child not in f.setdefault('children', []) and len(f['children']) < 8:
-                            f['children'].append(child)
+                        if f.get('type') == 'object':
+                            kids = f.setdefault('children', [])
+                            if child not in kids and len(kids) < 8:
+                                kids.append(child)
                         return
                 seen.add(parent)
                 fields.append({'field': parent, 'type': 'object', 'required': True, 'desc': '', 'children': [child]})

@@ -478,6 +478,10 @@ def parse_editorial(raw_list, draft, sections):
 
     DIRECTIVE_START = re.compile(r"^(?:keep|leave|do\s+not|don'?t|never|avoid|preserve|retain|maintain|revise|edit|modify|change|rewrite|only|outside|except|but|while|and\s+(?:keep|leave|do|preserve|retain|revise|edit)|保持|保留|不要|不得|不能|不可|请勿|其余|其他|除|仅|只|但|而|修改|编辑|改动|润色|修订|锁定)", LX.I)
     REST_MARK = re.compile(r"\b(?:the\s+rest|rest\s+of|remaining|the\s+other|other\s+(?:sections?|parts?|paragraphs?|text|content|material)|all\s+other|everything\s+else|elsewhere)\b|其余|其他(?:章节|部分|内容|段落|文本|地方)|别的", LX.I)
+    EDIT_ACTION = r'(?:\b(?:revise|edit|modify|change|rewrite|update|polish|tighten)\b|修改|修订|润色|编辑|改动|改写|调整)'
+    NEG_EDIT = r"\b(?:not|never|without|avoid|avoiding|excluding|except|instead\s+of)\b|n't|不要|不得|不能|不可|不应|不许|不准|请勿|勿|禁止|无需|不必|无须|不用|而非|而不是|(?:不|未)(?:修改|改动|编辑|润色|改写|修订|改变|调整)"
+    GLOBAL_EDIT = r'(?:\b(?:revise|revising|edit|editing|modify|modifying|change|changing|rewrite|rewriting|update|updating|polish|polishing|tighten|tightening)\b\s+(?:the\s+|this\s+|your\s+|our\s+)?(?:(?:entire|whole|full)\s+)?(?:manuscript|paper|article|text|draft|document)\b|throughout\b|everywhere\b|all\s+sections|all\s+parts|across\s+(?:the\s+)?(?:paper|manuscript|text|draft)\b|(?:修改|修订|润色|编辑|改动|改写|调整)\s*(?:整篇(?:论文|文章)?|全文|论文|文章|稿件|文稿|文本)|全文|整篇(?:论文|文章)?|整篇文章)'
+    DIR_VERB = r'(?:only\s+)?(?:(?:must|should|may|can|will|could|please|then|also)\s+)?(?:revise|revising|edit|editing|modify|modifying|change|changing|rewrite|rewriting|update|updating|polish|polishing|keep|keeping|leave|leaving|do\s+not|don\'?t|never)\b'
 
     def split_commas(seg):
         parts = []
@@ -499,8 +503,11 @@ def parse_editorial(raw_list, draft, sections):
         return [x.strip() for x in parts if x.strip()]
 
     def split_editorial_clauses(line):
-        line = re.sub(r"(?<=[.!?])\s+(?=(?:keep|leave|do\s+not|don'?t|never|avoid|preserve|retain|maintain|revise|edit|change|modify|rewrite|only|the\s+rest|all\s+other|everything\s+else|the\s+other)\b)", '; ', line, flags=LX.I)
+        line = re.sub(r"(?<=[.!?])\s+(?=(?:keep|leave|do\s+not|don'?t|never|avoid|preserve|retain|maintain|revise|edit|change|modify|rewrite|update|polish|only|the\s+rest|all\s+other|everything\s+else|the\s+other)\b)", '; ', line, flags=LX.I)
+        line = re.sub(r',?\s+\band\s+(?=' + DIR_VERB + r')', '; ', line, flags=LX.I)
+        line = re.sub(r',?\s+\b(?:while|whilst|but|whereas)\s+(?=' + DIR_VERB + r')', '; ', line, flags=LX.I)
         line = re.sub(r'。\s*(?=(?:保持|保留|不要|不得|不能|不可|请勿|其余|其他|仅|只|修改|编辑|改动|润色|锁定))', '；', line)
+        line = re.sub(r'\s*(?:并且|并|且|同时)\s*(?=(?:仅|只)?(?:需|须)?(?:要)?(?:修改|修订|润色|编辑|改动|改写|保持|保留|不要|不得|不能|不可|请勿|锁定|逐字))', '；', line)
         out = []
         for seg in re.split(r'[;；]', line):
             seg = seg.strip()
@@ -508,7 +515,7 @@ def parse_editorial(raw_list, draft, sections):
                 continue
             subs = split_commas(seg)
             if len(subs) > 1:
-                has_scope = bool(re.search(LX.SCOPE_HINT, seg, LX.I))
+                has_scope = bool(re.search(LX.SCOPE_HINT, seg, LX.I)) or (bool(re.search(EDIT_ACTION, seg, LX.I)) and not re.search(NEG_EDIT, seg, LX.I))
                 has_lock = bool(re.search(LX.LOCK_HINT, seg, LX.I) or re.search(LX.OUTSIDE_HINT, seg, LX.I) or re.search(LX.OUTSIDE_ZH, seg))
                 if has_scope and has_lock:
                     out.extend(subs)
@@ -547,6 +554,10 @@ def parse_editorial(raw_list, draft, sections):
                 quotes = TX.extract_quoted_spans(clause)
                 secs = [_norm_section(x) for x in _match_section_names(clause)]
                 is_quote = bool(re.search(LX.QUOTE_HINT, clause, LX.I))
+                lock_hit = bool(re.search(LX.LOCK_HINT, clause, LX.I))
+                keep_hit = bool(re.search(LX.KEEP_HINT, clause, LX.I))
+                scope_hit = bool(re.search(LX.SCOPE_HINT, clause, LX.I))
+                plain_edit = bool(re.search(EDIT_ACTION, clause, LX.I)) and not re.search(NEG_EDIT, clause, LX.I) and not re.search(GLOBAL_EDIT, clause, LX.I)
                 if is_quote and not quotes:
                     local = [s for s in secs if s in sec_keys]
                     if local:
@@ -585,7 +596,7 @@ def parse_editorial(raw_list, draft, sections):
                     matched = True
                 else:
                     rest_hit = bool(REST_MARK.search(clause))
-                    if re.search(LX.LOCK_HINT, clause, LX.I):
+                    if lock_hit:
                         for _, _, q in quotes:
                             add_unique('locked_texts', q)
                             bindings.append(('quoted_texts', q))
@@ -601,7 +612,7 @@ def parse_editorial(raw_list, draft, sections):
                                 for actual in add_sec(s, 'locked_sections'):
                                     bindings.append(('locked_sections', actual))
                         matched = True
-                    elif re.search(LX.KEEP_HINT, clause, LX.I):
+                    elif keep_hit:
                         for _, _, q in quotes:
                             add_unique('locked_texts', q)
                             bindings.append(('quoted_texts', q))
@@ -613,7 +624,7 @@ def parse_editorial(raw_list, draft, sections):
                             else:
                                 ed['notes'].append(TX.normalize_ws(clause))
                         matched = True
-                if re.search(LX.SCOPE_HINT, clause, LX.I) and secs:
+                if secs and (scope_hit or (plain_edit and not lock_hit and not keep_hit)):
                     for s in secs:
                         for actual in add_sec(s, 'authorized_sections'):
                             bindings.append(('authorized_sections', actual))

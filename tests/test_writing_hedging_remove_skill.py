@@ -929,5 +929,253 @@ class RoundFourTests(unittest.TestCase):
         self.assertTrue(verify(case, result)["ok"])
 
 
+class RoundFiveTests(unittest.TestCase):
+    KEEP_EN = (
+        "The trial enrolled 120 adults across two clinics. "
+        "Participants were randomized to two groups and followed for 12 weeks. "
+        "The primary outcome was self-reported fatigue measured at baseline and at week 12. "
+        "The study was a single-center retrospective cohort of 120 adults treated between January and March 2024. "
+        "The sample size was small and the follow-up period was short, which limits the generalizability of the findings. "
+    )
+    KEEP_ZH = (
+        "本研究为单中心回顾性队列，共纳入120名成人，随访12周。"
+        "主要结局为基线与第12周自我报告的疲劳评分。"
+        "研究存在若干局限性，样本量较小且随访时间较短。"
+        "观察性设计本身也限制了因果推断。"
+    )
+
+    def test_confounding_boilerplate_variants_removed(self):
+        draft = (
+            DISC + self.KEEP_EN
+            + "The results may have been influenced by unmeasured confounding. "
+            "Our findings may have been affected by residual confounding. "
+            "These results could have been biased by unmeasured confounders.\n"
+        )
+        case, plan, revised, result = analyze(draft, records={"participants": "The trial enrolled 120 adults."})
+        for needle in ("influenced by unmeasured", "affected by residual", "biased by unmeasured"):
+            it = item_with(plan, needle)
+            self.assertEqual(it["action"], "delete", needle)
+            self.assertIn("vague_retreat", it["tags"], needle)
+        self.assertNotIn("confounding", revised.lower())
+        self.assertIn("The sample size was small", revised)
+        self.assertEqual(result["status"], "complete")
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_confounding_boilerplate_driven_and_due_to_removed(self):
+        draft = (
+            DISC + self.KEEP_EN
+            + "The observed association may have been driven by unmeasured confounding. "
+            "The observed differences may have resulted from confounding. "
+            "It is possible that the observed association is due to unmeasured confounding.\n"
+        )
+        case, plan, revised, result = analyze(draft, records={"participants": "The trial enrolled 120 adults."})
+        for needle in ("driven by unmeasured", "resulted from confounding", "is due to unmeasured"):
+            it = item_with(plan, needle)
+            self.assertEqual(it["action"], "delete", needle)
+            self.assertIn("vague_retreat", it["tags"], needle)
+        self.assertNotIn("confounding", revised.lower())
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_remains_to_be_forms_deleted_and_limitation_kept(self):
+        draft = (
+            DISC + self.KEEP_EN
+            + "Whether the effect persists remains to be determined. "
+            "The results must be interpreted with caution because of the observational design.\n"
+        )
+        case, plan, revised, result = analyze(draft, records={"participants": "The trial enrolled 120 adults."})
+        self.assertEqual(item_with(plan, "persists remains to be determined")["action"], "delete")
+        self.assertIn("V10", item_with(plan, "persists remains to be determined")["rules"])
+        prot = item_with(plan, "observational design")
+        self.assertIn("limitation_design", prot["tags"])
+        self.assertIn(prot["action"], ("keep_protected", "trim"))
+        self.assertIn("The sample size was small", revised)
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_long_term_safety_unknown_removed(self):
+        draft = DISC + self.KEEP_EN + "Long-term safety remains unknown.\n"
+        case, plan, revised, result = analyze(draft, records={"participants": "The trial enrolled 120 adults."})
+        it = item_with(plan, "Long-term safety remains unknown")
+        self.assertEqual(it["action"], "delete")
+        self.assertIn("V10", it["rules"])
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_chinese_vague_retreat_variants_deleted(self):
+        draft = "## Discussion\n\n" + self.KEEP_ZH + "结果可能受到影响。结果可能受其他因素的影响。\n"
+        case, plan, revised, result = analyze(draft, records={"participants": "共纳入120名成人。"})
+        for needle in ("结果可能受到影响", "受其他因素的影响"):
+            it = item_with(plan, needle)
+            self.assertEqual(it["action"], "delete", needle)
+            self.assertIn("vague_retreat", it["tags"], needle)
+        self.assertIn("本研究为单中心回顾性队列", revised)
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_chinese_vague_retreat_interference_variants_deleted(self):
+        draft = "## Discussion\n\n" + self.KEEP_ZH + "该结果可能已经对结论产生干扰。这些结果可能已经受到了其他因素的影响。\n"
+        case, plan, revised, result = analyze(draft, records={"participants": "共纳入120名成人。"})
+        for needle in ("已经对结论产生干扰", "受到了其他因素的影响"):
+            it = item_with(plan, needle)
+            self.assertEqual(it["action"], "delete", needle)
+            self.assertIn("vague_retreat", it["tags"], needle)
+        self.assertIn("观察性设计本身也限制了因果推断", revised)
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_overclaim_retraction_has_not_been_confirmed_rewritten(self):
+        draft = DISC + "Our results demonstrate that the program works for every clinic; however, this has not been confirmed in randomized trials.\n"
+        case, plan, revised, result = analyze(draft, records={"design": "The program was piloted at two clinics."})
+        it = item_with(plan, "works for every clinic")
+        self.assertEqual(it["action"], "rewrite")
+        self.assertIn("overclaim_retreat", it["tags"])
+        self.assertIn("Our results demonstrate that the program works for each clinic analyzed.", revised)
+        self.assertNotIn("randomized trials", revised)
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_editorial_allowed_edit_and_lock_rest(self):
+        draft = (
+            "## Abstract\n\nIt is important to note that the trial enrolled 120 adults.\n\n"
+            "## Methods\n\nIt is important to note that 120 adults were enrolled.\n\n"
+            "## Discussion\n\nIt is worth noting that fatigue fell by 12.4% (p = 0.03).\n"
+        )
+        case, plan, revised, result = analyze(
+            draft,
+            records={"participants": "The trial enrolled 120 adults."},
+            editorial=["You are allowed to edit the Discussion; everything else must stay as is."],
+        )
+        self.assertEqual(plan["permissions"]["authorized_sections"], ["discussion"])
+        self.assertEqual(item_with(plan, "trial enrolled 120 adults")["action"], "keep_out_of_scope")
+        self.assertEqual(item_with(plan, "120 adults were enrolled")["action"], "keep_out_of_scope")
+        self.assertIn("It is important to note that the trial enrolled 120 adults.", revised)
+        self.assertIn("It is important to note that 120 adults were enrolled.", revised)
+        self.assertNotIn("It is worth noting", revised)
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_editorial_keep_results_and_only_edit_discussion(self):
+        draft = (
+            "## Results\n\nIt is important to note that fatigue fell by 12.4% (p = 0.03) at week 12.\n\n"
+            "## Discussion\n\nIt is worth noting that fatigue fell by 12.4% (p = 0.03) by week 12.\n"
+        )
+        case, plan, revised, result = analyze(
+            draft,
+            records={"outcomes": "Fatigue fell by 12.4% (p = 0.03) by week 12."},
+            editorial=["Keep the Results section as written and only edit the Discussion."],
+        )
+        self.assertEqual(plan["permissions"]["locked_sections"], ["results"])
+        self.assertEqual(plan["permissions"]["authorized_sections"], ["discussion"])
+        res_item = item_with(plan, "at week 12")
+        self.assertEqual(res_item["action"], "keep_locked")
+        self.assertIn("It is important to note that fatigue fell by 12.4% (p = 0.03) at week 12.", revised)
+        self.assertNotIn("It is worth noting", revised)
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_editorial_revise_discussion_keep_methods_results(self):
+        draft = (
+            "## Methods\n\nIt is important to note that 120 adults were enrolled.\n\n"
+            "## Results\n\nIt is important to note that fatigue fell by 12.4% (p = 0.03).\n\n"
+            "## Discussion\n\nIt is worth noting that fatigue fell by 12.4% (p = 0.03) by week 12.\n"
+        )
+        case, plan, revised, result = analyze(
+            draft,
+            records={"participants": "The trial enrolled 120 adults."},
+            editorial=["Revise the Discussion and keep the Methods and Results unchanged."],
+        )
+        self.assertEqual(plan["permissions"]["locked_sections"], ["methods", "results"])
+        self.assertEqual(plan["permissions"]["authorized_sections"], ["discussion"])
+        self.assertEqual(item_with(plan, "120 adults were enrolled")["action"], "keep_locked")
+        self.assertEqual(item_with(plan, "fatigue fell by 12.4% (p = 0.03).")["action"], "keep_locked")
+        self.assertNotIn("It is worth noting", revised)
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_editorial_update_only_while_leaving_rest_untouched(self):
+        draft = (
+            "## Methods\n\nIt is important to note that 120 adults were enrolled.\n\n"
+            "## Discussion\n\nIt is worth noting that fatigue fell by 12.4% (p = 0.03).\n"
+        )
+        case, plan, revised, result = analyze(
+            draft,
+            records={"participants": "The trial enrolled 120 adults."},
+            editorial=["Update the Discussion only while leaving everything else untouched."],
+        )
+        self.assertEqual(plan["permissions"]["authorized_sections"], ["discussion"])
+        self.assertEqual(item_with(plan, "120 adults were enrolled")["action"], "keep_out_of_scope")
+        self.assertIn("It is important to note that 120 adults were enrolled.", revised)
+        self.assertNotIn("It is worth noting", revised)
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_editorial_preserve_text_exactly_locked(self):
+        draft = DISC + "It is worth noting that fatigue fell by 12.4% (p = 0.03). The trial was observational.\n"
+        case, plan, revised, result = analyze(
+            draft,
+            records={"design": "The trial was observational."},
+            editorial=["Preserve the following text exactly: The trial was observational."],
+        )
+        self.assertIn("The trial was observational.", plan["permissions"]["locked_texts"])
+        self.assertEqual(item_with(plan, "The trial was observational.")["action"], "keep_locked")
+        self.assertNotIn("It is worth noting", revised)
+        self.assertIn("The trial was observational.", revised)
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_editorial_chinese_and_conjunction_split(self):
+        draft = (
+            "## Methods\n\nIt is important to note that 120 adults were enrolled.\n\n"
+            "## Discussion\n\nIt is worth noting that fatigue fell by 12.4% (p = 0.03).\n"
+        )
+        case, plan, revised, result = analyze(
+            draft,
+            records={"participants": "The trial enrolled 120 adults."},
+            editorial=["修改讨论部分，并保持方法部分不变。"],
+        )
+        self.assertEqual(plan["permissions"]["locked_sections"], ["methods"])
+        self.assertEqual(plan["permissions"]["authorized_sections"], ["discussion"])
+        self.assertIn("It is important to note that 120 adults were enrolled.", revised)
+        self.assertNotIn("It is worth noting", revised)
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_editorial_lock_rest_keeps_named_discussion_editable(self):
+        draft = (
+            "## Methods\n\nIt is important to note that 120 adults were enrolled.\n\n"
+            "## Discussion\n\nIt is worth noting that fatigue fell by 12.4% (p = 0.03).\n"
+        )
+        case, plan, revised, result = analyze(
+            draft,
+            records={"participants": "The trial enrolled 120 adults."},
+            editorial=["保持其余部分不变，修改讨论部分。"],
+        )
+        self.assertEqual(plan["permissions"]["authorized_sections"], ["discussion"])
+        self.assertIn("It is important to note that 120 adults were enrolled.", revised)
+        self.assertNotIn("It is worth noting", revised)
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_editorial_plain_edit_names_section(self):
+        draft = (
+            "## Abstract\n\nIt is important to note that the trial enrolled 120 adults.\n\n"
+            "## Discussion\n\nIt is worth noting that fatigue fell by 12.4% (p = 0.03).\n"
+        )
+        case, plan, revised, result = analyze(
+            draft,
+            records={"participants": "The trial enrolled 120 adults."},
+            editorial=["Please revise the Discussion to remove defensive wording."],
+        )
+        self.assertEqual(plan["permissions"]["authorized_sections"], ["discussion"])
+        self.assertEqual(item_with(plan, "trial enrolled 120 adults")["action"], "keep_out_of_scope")
+        self.assertIn("It is important to note that the trial enrolled 120 adults.", revised)
+        self.assertNotIn("It is worth noting", revised)
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_editorial_global_edit_keeps_whole_draft_open(self):
+        draft = (
+            "## Abstract\n\nIt is important to note that the trial enrolled 120 adults.\n\n"
+            "## Discussion\n\nIt is worth noting that fatigue fell by 12.4% (p = 0.03).\n"
+        )
+        case, plan, revised, result = analyze(
+            draft,
+            records={"participants": "The trial enrolled 120 adults."},
+            editorial=["Edit the entire manuscript, including the Discussion, to remove hedging."],
+        )
+        self.assertEqual(plan["permissions"]["authorized_sections"], [])
+        self.assertEqual(plan["permissions"]["locked_sections"], [])
+        self.assertNotIn("It is important to note", revised)
+        self.assertNotIn("It is worth noting", revised)
+        self.assertTrue(verify(case, result)["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

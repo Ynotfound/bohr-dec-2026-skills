@@ -500,7 +500,7 @@ def build_metadata(model):
             else:
                 for k, v in sc.items():
                     push(fid, k, v, 'sidecar', 1.0)
-        if f.get('content_text') is not None or f.get('source_kind') == 'inline' or ext in TEXT_EXTS:
+        if f.get('content_text') is not None or f.get('source_kind') == 'inline' or ext in TEXT_EXTS or ext == '':
             text = content_text_of(f)
             if text is not None:
                 for k, v, src in parse_front_matter(text):

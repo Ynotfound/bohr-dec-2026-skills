@@ -17,7 +17,7 @@
 - `permissions[]`：`doc_id`、`file_id`、`archive_path`、`stored`、`access_scope`、`access_source`、`retain_until`、`status`。
 - `retention[]`：`doc_id`、`title`、`doc_type`、`retention_class`、`retention_years`、`review_every_years`、`basis_date`、`basis_source`、`retain_until`、`review_after`、`expired`、`status`（`active`/`expired`/`undetermined`）、`access_scope`、`access_basis`。
 - `archive`：`schema`、`manifest_file`、`checksums_file`、`archive_file`、`organized_dir`、`entries_count`、`total_bytes`、`manifest_sha256`、`checksums_sha256`、`tar_sha256`、`tar_size_bytes`、`entries[]`（`archive_path`、`file_id`、`doc_id`、`version_index`、`version_label`、`is_latest`、`sha256`、`size_bytes`、`doc_type`、`project`、`year`、`access_scope`、`retention_until`、`original_name`）、`materialized_count`、`materialization_skipped`、`notes`。
-- `query_results[]`：`query_id`、`query`、`kind`（`duplicates`/`versions`/`access`/`archive`/`retention`/`skipped`/`conflicts`/`recovery`/`search`）、`status`（`answered`/`not_found`）、`answer`、`matches`、`details`。`details` 随类型不同：`access` 含 `filter`（`restricted`/`public`/`internal`/`all`）与 `rows`；`skipped` 含 `total`/`shown`/`alias_suppressed`/`rows`（询问缺失或无法读取时只列非别名异常项）；`conflicts`、`recovery` 含 `total`/`rows`；`search` 含 `searched_docs` 与 `tokens`（匹配字段含 `content`，即文本类文件内容）。
+- `query_results[]`：`query_id`、`query`、`kind`（`duplicates`/`versions`/`access`/`archive`/`retention`/`skipped`/`conflicts`/`recovery`/`search`）、`status`（`answered`/`not_found`）、`answer`、`matches`、`details`。`details` 随类型不同：`access` 含 `filter`（`restricted`/`public`/`internal`/`all`）与 `rows`；`skipped` 含 `total`/`shown`/`alias_suppressed`/`rows`（询问缺失或无法读取时只列非别名异常项）；`conflicts`、`recovery` 含 `total`/`rows`；`search` 含 `searched_docs` 与 `tokens`（`matches` 匹配字段可含 `content`，即文本类文件内容，权重 0.5 且仅检索类查询启用；结构类查询只按标题/元数据/文件名/路径打分）。
 - `operations[]`：`index`、`op`、`args`、`status`（`ok`/`skipped`/`failed`/`unsupported`）、`detail`，归档校验类附带 `checks`。
 - `operation_log[]` 与 `change_log[]`：带连续 `seq` 的步骤/变更（`rename`、`path_disambiguated`、`alias_deduplicated`、`version_linked`、`archived` 等）。
 - `skipped[]`：`file_id`、`source_path`、`reason`（`alias_of_primary`/`hash_mismatch`/`file_not_found`/`permission_denied`/`unreadable`）、`status`、`detail`、`recovery`。
@@ -44,7 +44,7 @@
 - `checksums.sha256`：每行 `<sha256>  <archive_path>`，按 `archive_path` 排序；`checksums_sha256` 为该文件字节哈希。
 - `archive.tar`：PAX 格式，成员顺序同 entries，`mtime=0`、`uid/gid=0`、`mode=0644`、`uname/gname` 为空；`tar_sha256` 为文件字节哈希。
 - `organized/<archive_path>`：仅存放通过校验且非别名的文件。
-- `index.json`：`{schema, doc_count, term_count, terms{term: [doc_id]}}`；terms 覆盖标题、元数据、文件名/路径与文本类文件内容。
+- `index.json`：`{schema, doc_count, term_count, terms{term: [doc_id]}}`；terms 覆盖标题、元数据、文件名/路径与文本类文件内容（至多前 10000 字符，不含别名副本）。
 
 ## 5. verify 核对项
 

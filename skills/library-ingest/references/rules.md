@@ -42,8 +42,8 @@
 
 ## 6. 查询、恢复与操作
 
-- 查询类型：显式 `kind` 优先（无法识别的非英文 `kind` 退回按文本推断）；文本推断顺序——`无权限/权限不足/无法访问` 且未提权限范围 → `skipped`；`检索/搜索/查找/search/find/关键词/提到` 等检索意图且无结构类关键词 → `search`；版本/version/最新/替代 → `versions`；重复/副本/duplicate → `duplicates`；权限/密级/access/confidential/restricted/公开 → `access`；归档/archive/manifest/checksum/校验 → `archive`；保留/过期/retention → `retention`；恢复/续传/recovery → `recovery`；冲突/同名/conflict → `conflicts`；缺失/跳过/missing/skipped/failed → `skipped`；其余为全文检索。访问类查询可按 `公开/public`、`内部/internal`、`机密/受限/restricted` 过滤；`哪些文件缺失…` 这类问法只列非别名的异常跳过项（`details.rows`），另记 `details.alias_suppressed`，不把别名去重说成缺失。
-- 检索对标题、元数据、文件名、路径以及文本类文件（md/txt/csv/json/py 等，至多取前 20000 字符；二进制不读入）内容打分，ASCII 词与中文二元组匹配，直接点名文件有加分。
+- 查询类型：显式 `kind` 优先（无法识别的非英文 `kind` 退回按文本推断）；文本推断顺序——带检索意图（`检索/搜索/查找/search/find/关键词/提到/mention` 等）时先剥离引号内容与关键词后的载荷文本，剩余文本不含结构词 → `search`；否则 `无权限/权限不足/无法访问` 且未提权限范围 → `skipped`；版本/version/最新/替代 → `versions`；重复/副本/duplicate → `duplicates`；权限/密级/access/confidential/restricted/公开 → `access`；归档/archive/manifest/checksum/校验 → `archive`；保留/过期/retention → `retention`；恢复/续传/recovery → `recovery`；冲突/同名/conflict → `conflicts`；缺失/跳过/missing/skipped/failed → `skipped`；其余为全文检索。访问类查询可按 `公开/public`、`内部/internal`、`机密/受限/restricted` 过滤，`不公开/非公开/不对外/未公开` 按受限处理、`内部公开` 按内部处理；`哪些文件缺失…` 这类问法只列非别名的异常跳过项（`details.rows`），另记 `details.alias_suppressed`，不把别名去重说成缺失。
+- 内容匹配只用于检索类查询：对标题、元数据、文件名、路径以及文本类文件（md/txt/csv/json/py 等，至多取前 10000 字符，权重 0.5，低于标题/元数据/文件名/路径；二进制与别名副本不读入）内容打分，ASCII 词与中文二元组匹配，直接点名文件有加分；结构类查询（重复/版本/权限/归档/保留/恢复等）的 `matches` 只按标题、元数据、文件名与路径打分，`index.json` 词项仍覆盖文本类文件内容。
 - 无命中：`status=not_found`，`matches=[]`，不补造内容。
 - 先前进度可位于 `state/prior_state/previous_state/prior_progress/recovery/checkpoint/index` 等多个小节（同时存在时按此优先级合并，`index` 等元信息字典里的 `path/schema/generated` 不会被误当状态）：支持条目列表、`{文件: 状态}` 映射、`{文件: {status, sha256}}`、`{files: {文件: 状态}}`、`{completed: [...], pending: [...]}` 等形式；只有像状态值的字符串才会成为状态条目。
 - 先前进度 `state`：`complete` 且哈希一致 → `confirmed_existing`；`complete` 但哈希不同 → `content_changed`（保留现内容并告警）；`complete` 但源不可用 → `prior_complete_but_source_*`；`pending/in_progress/failed/...` 且现在通过校验 → `recovered_incomplete`；仍不可用 → `still_incomplete`；引用不匹配 → `unresolved_state_entry`。

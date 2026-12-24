@@ -6,6 +6,8 @@ from common import canonical_json, decode_text, nfkc, norm_key, sha256_bytes, to
 STOPWORDS = {'the', 'and', 'of', 'is', 'are', 'what', 'which', 'who', 'how', 'find', 'please', 'list', 'files', 'file', 'show', 'for', 'in', 'to', 'with', 'documents', 'document', 'any', 'there', 'about', 'does', 'do', 'where', 'can', 'we', 'you', 'on', 'by', 'or', 'be', 'from', 'this', 'that'}
 STOP_CJK = {'哪些', '哪个', '什么', '文件', '是否', '关于', '一下', '请找', '请问', '材料', '里有', '里面', '的是', '有多', '多少', '如何', '怎么', '以及', '或者', '还是', '分别', '列出', '查找', '找到', '我们', '需要', '所有', '全部', '是谁', '在哪', '哪个', '检索', '搜索', '查询'}
 CONTENT_EXTS = {'md', 'txt', 'text', 'csv', 'tsv', 'json', 'yaml', 'yml', 'tex', 'rst', 'log', 'py', 'r', 'm', 'sh', 'ipynb', 'jl', 'sql', 'js', 'ts', 'html', 'css', 'xml', 'bib', 'ini', 'cfg'}
+CONTENT_CAP = 10000
+CONTENT_WEIGHT = 0.5
 
 def build_tree(plan, files, retention_rows, docs):
     doc_of = {}
@@ -69,13 +71,17 @@ def _doc_content(f, p):
             return None
     return None
 
-def doc_fields(doc, by_id):
+def doc_fields(doc, by_id, include_content=False):
     fields = []
     def add(name, text, weight):
         if text not in (None, ''):
             fields.append((name, nfkc(str(text)).lower(), weight))
     add('title', doc.get('title'), 3.0)
     add('doc_id', doc['doc_id'], 2.0)
+    alias_ids = set()
+    for c in doc.get('chain') or []:
+        if isinstance(c, dict):
+            alias_ids.update(c.get('alias_files') or [])
     lists = {'project': [], 'year': [], 'doc_type': [], 'instrument': [], 'authors': [], 'description': [], 'keywords': [], 'filename': [], 'path': []}
     for fid in doc.get('members', []):
         f = by_id.get(fid) or {}
@@ -85,9 +91,10 @@ def doc_fields(doc, by_id):
         if p:
             lists['path'].append(p)
             lists['filename'].append(p.split('/')[-1])
-        ctext = _doc_content(f, p)
-        if ctext:
-            add('content', ctext[:20000], 1.0)
+        if include_content and fid not in alias_ids:
+            ctext = _doc_content(f, p)
+            if ctext:
+                add('content', ctext[:CONTENT_CAP], CONTENT_WEIGHT)
         for k in ('project', 'year', 'doc_type', 'instrument', 'authors', 'description', 'keywords'):
             v = vals.get(k)
             if isinstance(v, list):
@@ -104,7 +111,7 @@ def doc_fields(doc, by_id):
             add(k, ' '.join(sorted(set(lst))), weights[k])
     return fields
 
-def search_docs(query_text, docs, by_id, limit=5):
+def search_docs(query_text, docs, by_id, limit=5, include_content=False):
     toks = [t for t in tokenize(query_text) if t not in STOPWORDS and t not in STOP_CJK]
     lowq = nfkc(query_text or '').lower()
     direct = set()
@@ -118,7 +125,7 @@ def search_docs(query_text, docs, by_id, limit=5):
                 direct.add(d['doc_id'])
     results = []
     for d in docs:
-        fields = doc_fields(d, by_id)
+        fields = doc_fields(d, by_id, include_content=include_content)
         score = 0.0
         matched, ev = [], []
         for t in toks:
@@ -141,7 +148,7 @@ def search_docs(query_text, docs, by_id, limit=5):
 def build_index(docs, by_id, out_dir):
     terms = {}
     for d in docs:
-        for fname, text, _w in doc_fields(d, by_id):
+        for fname, text, _w in doc_fields(d, by_id, include_content=True):
             for t in tokenize(text):
                 terms.setdefault(t, set()).add(d['doc_id'])
     obj = {'schema': 'library-ingest.index.v1', 'doc_count': len(docs), 'term_count': len(terms),
@@ -149,6 +156,15 @@ def build_index(docs, by_id, out_dir):
     text = json.dumps(obj, ensure_ascii=False, indent=2) + '\n'
     write_text(out_dir + '/index.json', text)
     return {'file': 'index.json', 'doc_count': len(docs), 'term_count': len(terms), 'sha256': sha256_bytes(text.encode('utf8'))}
+
+SEARCH_STRONG = re.compile(r'^(?:请|帮我)?(?:检索|搜索|查找|全文检索|search|find|lookup|retrieve|grep|locate)(?![a-z])|关键词|关键字|keyword[s]?|提到|提及|mention(?:s|ed|ing)?(?![a-z])|grep', re.I)
+STRUCTURAL_HINT = re.compile(r'版本|version|supersed|重复|副本|duplicate|冲突|同名|重名|collision|归档|archive|校验|保留|retention|过期|expire|恢复|recover|resume|缺失|找不到|跳过|missing|skipped|读取失败|无法读取', re.I)
+QUOTED_SPAN = re.compile(r'“[^”]*”|"[^"]*"|' + chr(39) + '[^' + chr(39) + ']*' + chr(39) + r'|「[^」]*」|『[^』]*』|`[^`]*`')
+SEARCH_PAYLOAD = re.compile(r'(?:关键词|关键字|keyword[s]?|提到|提及|mention(?:s|ed|ing)?(?: of)?(?![a-z])|grep|包含(?:关键词|关键字|单词|词语|文本)|contains? (?:the )?(?:keyword|word|text|string))[：: ]*.*$', re.I)
+
+def _strip_search_payload(text):
+    s = QUOTED_SPAN.sub(' ', text or '')
+    return SEARCH_PAYLOAD.sub(' ', s)
 
 def _infer_kind(q):
     k = (q.get('kind') or '').lower().strip()
@@ -159,14 +175,15 @@ def _infer_kind(q):
         if re.fullmatch(r'[a-z0-9_\- ]+', k) and not re.search(r'[\u4e00-\u9fff]', k):
             return 'search'
     t = q['text']
+    ts = t.strip()
+    if SEARCH_STRONG.search(ts):
+        rest = _strip_search_payload(ts)
+        if rest != ts or not STRUCTURAL_HINT.search(rest):
+            return 'search'
     denied = re.search(r'无权限|权限不足|没有权限|无法访问|no permission|permission denied', t, re.I)
     scope = re.search(r'机密|受限|保密|密级|公开|public|restricted|confidential|private|sensitive|access|权限范围|访问范围', t, re.I)
     if denied and not scope:
         return 'skipped'
-    search_intent = re.search(r'^\s*(?:请)?(?:检索|搜索|查找|全文检索|search|find|lookup|retrieve|grep)|关键词|keyword|提到|提及|mentions?\b', t, re.I)
-    structural = re.search(r'版本|version|supersed|重复|副本|duplicate|冲突|同名|重名|collision|归档|archive|校验|保留|retention|过期|expire|恢复|recover|resume|缺失|找不到|跳过|missing|skipped|读取失败|无法读取', t, re.I)
-    if search_intent and not structural:
-        return 'search'
     if re.search(r'版本|version|supersed|替代|取代|最新|latest|修订|revision|变更历史|版本链', t, re.I):
         return 'versions'
     if re.search(r'重复|副本|duplicate|alias|相同内容|identical|内容一致|去重', t, re.I):
@@ -185,6 +202,7 @@ def _infer_kind(q):
         return 'skipped'
     return 'search'
 
+
 def _basename(path, fid):
     if path:
         return path.replace('\\', '/').split('/')[-1]
@@ -202,7 +220,7 @@ def answer_queries(model, ctx, out_dir, issues):
         qid = q.get('id') or ('Q%02d' % i)
         text = q['text']
         kind = _infer_kind(q)
-        hits, toks = search_docs(text, docs, by_id)
+        hits, toks = search_docs(text, docs, by_id, include_content=(kind == 'search'))
         hit_ids = [h['doc_id'] for h in hits]
         res = {'query_id': qid, 'query': text, 'kind': kind, 'status': 'answered', 'answer': '', 'matches': hits}
         if kind == 'duplicates':
@@ -265,23 +283,32 @@ def answer_queries(model, ctx, out_dir, issues):
             else:
                 res['answer'] = '；'.join(lines)
         elif kind == 'access':
-            want_public = bool(re.search(r'公开|public', text, re.I))
-            want_restricted = bool(re.search(r'机密|受限|保密|密级|confidential|restricted|private|敏感', text, re.I))
-            want_internal = bool(re.search(r'内部|internal|组内|课题组', text, re.I))
+            internal_public = bool(re.search(r'内部公开', text))
+            neg_restricted = bool(re.search(r'非公开|不公开|不对外|未公开', text))
+            atext = re.sub(r'内部公开|非公开|不公开|不对外|未公开', ' ', text)
+            want_public = bool(re.search(r'公开|public', atext, re.I))
+            want_restricted = neg_restricted or bool(re.search(r'机密|受限|保密|密级|confidential|restricted|private|敏感', atext, re.I))
+            want_internal = internal_public or bool(re.search(r'内部|internal|组内|课题组', atext, re.I))
+            if want_restricted:
+                allowed = {'restricted', 'confidential'}
+            elif want_internal and want_public:
+                allowed = {'internal', 'public'}
+            elif want_internal:
+                allowed = {'internal'}
+            elif want_public:
+                allowed = {'public'}
+            else:
+                allowed = None
             rows = []
             for d in docs:
                 r = ret_of.get(d['doc_id'])
                 if not r:
                     continue
                 scope = r.get('access_scope') or 'internal'
-                if want_restricted and not want_public and scope not in ('restricted', 'confidential'):
-                    continue
-                if want_public and not want_restricted and scope != 'public':
-                    continue
-                if want_internal and not want_restricted and not want_public and scope != 'internal':
+                if allowed is not None and scope not in allowed:
                     continue
                 rows.append({'doc_id': d['doc_id'], 'title': d['title'], 'access_scope': scope, 'access_basis': r.get('access_basis'), 'files': d['members'], 'retain_until': r.get('retain_until')})
-            flt = 'restricted' if want_restricted and not want_public else ('public' if want_public and not want_restricted else ('internal' if want_internal and not want_restricted and not want_public else 'all'))
+            flt = 'restricted' if allowed == {'restricted', 'confidential'} else ('internal' if allowed == {'internal'} else ('public' if allowed == {'public'} else 'all'))
             res['details'] = {'filter': flt, 'rows': rows}
             if rows:
                 res['answer'] = '权限范围内共有 %d 个文档: %s' % (len(rows), '；'.join('%s（%s）权限为 %s' % (r['title'], r['doc_id'], r['access_scope']) for r in rows))

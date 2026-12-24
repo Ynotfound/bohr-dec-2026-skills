@@ -736,5 +736,91 @@ class TestV3(Base):
         self.assertGreaterEqual(q2['details']['alias_suppressed'], 1)
         self.assertNotIn('alias_of_primary', q2['answer'])
 
+class TestV4(Base):
+    def test_query_intent_strips_search_payload(self):
+        import queries as qm
+        infer = qm._infer_kind
+        cases = [
+            ('哪些文件提到关键词 missing？', 'search'),
+            ('哪些文件提到关键词 version？', 'search'),
+            ("Which files mention the keyword 'version'?", 'search'),
+            ('搜索包含关键词“版本”的文件', 'search'),
+            ('检索无权限的文件', 'search'),
+            ('find duplicate files', 'duplicates'),
+            ('查找包含重复内容的文件', 'duplicates'),
+            ('Which files failed checksum verification?', 'archive'),
+            ('哪些文件无权限读取失败？', 'skipped'),
+            ('哪些文件无法访问是因为机密？', 'access'),
+            ('哪些文件是内部公开的？', 'access'),
+            ('哪个是最新版本？', 'versions'),
+        ]
+        for text, want in cases:
+            self.assertEqual(infer({'text': text, 'kind': None}), want, text)
+
+    def test_content_search_scope_and_low_weight(self):
+        case = minimal_case([
+            {'id': 'F01', 'path': 'notes/report_v1.md', 'content': '---\nTitle: Experiment Notes\n---\nalpha trial data\nline one\n'},
+            {'id': 'F02', 'path': 'notes/report_v2.md', 'content': '---\nTitle: Experiment Notes\n---\nalpha trial data\nline one\nline two\n'},
+            {'id': 'F03', 'path': 'admin/version_notes.txt', 'content': 'experiment notes 最新版本 版本链 version chain; missing keyword appears here\n'},
+        ], metadata=[{'file': f, 'project': 'PRJ-2024', 'year': 2024, 'doc_type': 'document'} for f in ('F01', 'F02', 'F03')],
+           queries=['experiment notes 最新版本 版本链是什么？', '哪些文件提到关键词 missing？', '检索 alpha trial',
+                    '哪些文件提到关键词 version？', '哪些文件提到关键词 report_v2.md？'])
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(res['status'], 'complete')
+        self.assertEqual(res['summary']['warnings'], 0)
+        q1, q2, q3, q4, q5 = res['query_results']
+        self.assertEqual([q['kind'] for q in (q1, q2, q3, q4, q5)], ['versions', 'search', 'search', 'search', 'search'])
+        self.assertEqual(q1['matches'][0]['title'], 'Experiment Notes')
+        self.assertEqual(q1['matches'][0]['score'], 6.0)
+        self.assertEqual(q1['matches'][1]['score'], 3.0)
+        for m in q1['matches']:
+            self.assertFalse(any(e.get('field') == 'content' for e in m.get('evidence', [])))
+        self.assertEqual(q2['matches'][0]['title'], 'version notes')
+        self.assertEqual([e['field'] for e in q2['matches'][0]['evidence'] if e.get('field') == 'content'], ['content'])
+        self.assertEqual((q3['status'], q3['matches'][0]['title']), ('answered', 'Experiment Notes'))
+        self.assertEqual((q4['status'], q4['kind']), ('answered', 'search'))
+        self.assertEqual(q5['matches'][0]['title'], 'Experiment Notes')
+
+    def test_access_phrase_and_negation_filters(self):
+        case = minimal_case([
+            {'id': 'F01', 'path': 'docs/pub.md', 'content': 'public doc\n'},
+            {'id': 'F02', 'path': 'docs/restricted.md', 'content': 'restricted doc\n'},
+            {'id': 'F03', 'path': 'docs/internal.md', 'content': 'internal doc\n'},
+        ], metadata=[
+            {'file': 'F01', 'project': 'PRJ-2024', 'year': 2024, 'doc_type': 'document', 'access': '公开'},
+            {'file': 'F02', 'project': 'PRJ-2024', 'year': 2024, 'doc_type': 'document', 'access': '不公开'},
+            {'file': 'F03', 'project': 'PRJ-2024', 'year': 2024, 'doc_type': 'document', 'access': '内部公开'},
+        ], queries=['哪些文件是内部公开的？', '哪些文件是非公开的？', '哪些文件是公开的？', '哪些文件是机密受限的？'])
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        scopes = {r['title']: r['access_scope'] for r in res['retention']}
+        self.assertEqual(scopes, {'pub': 'public', 'restricted': 'restricted', 'internal': 'internal'})
+        q1, q2, q3, q4 = res['query_results']
+        got = [(q['details']['filter'], sorted(r['access_scope'] for r in q['details']['rows'])) for q in (q1, q2, q3, q4)]
+        self.assertEqual(got, [('internal', ['internal']), ('restricted', ['restricted']), ('public', ['public']), ('restricted', ['restricted'])])
+        self.assertEqual({q['kind'] for q in (q1, q2, q3, q4)}, {'access'})
+
+    def test_demo_structural_matches_clean(self):
+        res = _STATE['res']
+        qs = {q['query_id']: q for q in res['query_results']}
+        self.assertEqual(len(qs['Q1']['matches']), 2)
+        self.assertEqual(qs['Q2']['matches'][0]['title'], 'Photovoltaic film annealing notes')
+        self.assertEqual(qs['Q3']['details']['filter'], 'restricted')
+        for qid in ('Q1', 'Q2', 'Q3', 'Q4'):
+            for m in qs[qid].get('matches', []):
+                self.assertFalse(any(e.get('field') == 'content' for e in m.get('evidence', [])), qid)
+
+    def test_extensionless_file_front_matter_title(self):
+        case = minimal_case([
+            {'id': 'F01', 'path': 'docs/README', 'content': '---\nTitle: Repo Guide\nProject: PRJ-2024\n---\nbody text\n'},
+        ], metadata=[{'file': 'F01', 'project': 'PRJ-2024', 'year': 2024, 'doc_type': 'document'}])
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        e = res['metadata_catalog']['entries'][0]
+        self.assertEqual(e['title'], 'Repo Guide')
+        self.assertEqual(e['provenance']['title']['source'], 'front_matter')
+        self.assertEqual(res['status'], 'complete')
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

@@ -4,7 +4,7 @@
 
 ## 1. 输入读取与解析
 
-- `case.json` 字段见 `contract.md`。`paper` 路径解析顺序：相对 case 所在目录 → cwd → 绝对路径；缺失 `paper` 时自动发现 case 目录中唯一合理的 `.md/.txt/.tex/.pdf/.json`（排除输出名、`case.json`、`task.md`、`template.json`，优先 paper/manuscript/source 命名）并记 `paper_auto_discovered`；也支持内联 `paper_text`（记 `paper_inline_text_used`）。起始模板同理可自动发现唯一 `.pptx/.potx`。
+- `case.json` 字段见 `contract.md`。`paper` 路径解析顺序：相对 case 所在目录 → cwd → 绝对路径；缺失 `paper` 时自动发现 case 目录中唯一合理的 `.md/.txt/.tex/.pdf/.json`（排除输出名、`case.json`、`task.md`、`template.json`，优先 paper/manuscript/source 命名）并记 `paper_auto_discovered`；也支持内联 `paper_text`（记 `paper_inline_text_used`）。起始模板同理可自动发现唯一 `.pptx/.potx`。字段别名：论文 `paper`/`paper_path`/`paper_file`/`paper_pdf`/`manuscript`/`pdf`/`article`/`source`，内联 `paper_text`/`paper_markdown`/`paper_content`/`paper_inline`/`paper_md`/`manuscript_text`，模板 `template`/`template_path`/`template_json`/`template_file`/`template_spec`，起始 `.pptx` 用 `template_pptx`/`pptx_template`/`starting_deck`/`starting_slides`/`starter_pptx`/`starter_deck`/`base_pptx`/`template_deck`/`deck_template`，任务文本 `task_md`/`task_text`/`task`/`task_description`/`instructions`/`brief`；这些字段可放在 case 顶层或 `input`/`inputs`/`case_input`/`materials`/`files`/`assets` 子对象中（顶层优先）。
 - `load_paper_source` 处理顺序：空文件 → `paper_empty`；`%PDF-` 或 `.pdf` → 纯标准库 FlateDecode 文本流抽取（`parse_mode=pdf_naive`），遇 `/Encrypt` → `pdf_encrypted`，可读文本不足 80 字符 → `pdf_text_unavailable`；前 4KB 含 NUL 的非 PDF → `binary_input`；`.json` 取 `text/paper/content/body/full_text` 字段，失败给 `paper_json_invalid` / `paper_json_no_text`；其余按 UTF-8（含 BOM）→ UTF-16（BOM）→ GB18030 → latin-1 解码。
 - PDF 回退：当朴素 PDF 抽取失败或文本过弱时，`discover_environment` 从环境 `resources.yaml` 与 PATH 发现 `pdf-text-tool`/`pdftotext` 并尝试抽取；成功记 `parse_mode=pdf_tool` 与 `pdf_text_tool_used`，仍失败才 `needs_input`。
 - 归一化：`\r\n`→`\n`、不间断/窄空格→普通空格、Unicode 减号与短横→`-`。所有 `span`/`quote` 均指向归一化文本，并写出 `paper_normalized.txt` 供 `verify --dir` 复算。
@@ -30,12 +30,13 @@
 
 ## 4. 页结构、页数约束、密度与长标题
 
-- 默认页序：`title → problem → gap(可选) → method → evidence×N → limitations(可选) → conclusion → backup(有余量预算时)`；若存在固定目标页数，可依次加入 `agenda`（议程）、`quantities`（关键数值）、`discussion`（讨论/展望）、`backup`（备份/参考）补足，并按 `title/agenda/problem/gap/method/evidence/quantities/discussion/limitations/conclusion/backup` 稳定排序后重编号与页脚。
+- 默认页序：`title → problem → gap(可选) → method → evidence×N → limitations(可选) → conclusion → backup(有余量预算时)`；若存在固定目标页数，可依次加入 `agenda`（议程）、`quantities`（关键数值）、`discussion`（讨论/展望）、`backup`（备份/参考）补足；`quantities`/`discussion` 先取未用过的句子，不足 3 句时允许回退复用已引用过的原句（都在原文有 span 可复核），并按 `title/agenda/problem/gap/method/evidence/quantities/discussion/limitations/conclusion/backup` 稳定排序后重编号与页脚。
 - 预算：若设置 `target_slides`（来自 case、override 或 `task.md` 的“固定为/恰好/exactly N 页/slides”）则 `budget=target_slides` 且必须精确达到；否则 `budget=max_slides`；否则 `clamp(round(minutes*0.9)+1, 5, 16)`。预算不足时按 `evidence → limitations → gap → method → conclusion → problem → title` 的次序舍弃并记录 `dropped_pages` 与 `warnings(slide_budget_truncation)`；固定目标仍无法补足时记 `warnings(slide_count_target_shortfall)` 与 `constraint.slide_count_satisfied=false`，不编造页面充数。
 - 默认密度（可由模板 `density` 覆盖）：标题 ≤ 68 显示单位，主张 ≤ 150，每条要点 ≤ 92，每页要点 ≤ 4 条，`notes` ≥ 30 字符，`notes` 与页面文字三元组重合率 ≤ 0.30。显示单位：CJK 字符记 2，其余非空白字符记 1。
 - 长标题超限：保留完整词/从句并加 `…`，原文完整标题写入 `title_full`，记录 `title_shortened`；`verify` 检查缩短后不超限。
 - 主张与要点是**抽取式压缩**：按 `; ； ,` 切子句后选取不超限的连续子句窗口，优先保留含数字的子句，删去的部分用 `…` 标注；不改写数字、单位或符号；结果记录为 `condensed_claim` / `condensed_bullet`。
-- 备注三段式 `notes_parts{transition, explain, qa}`，`notes = transition + explain + qa`；`notes_stats{chars, trigram_dup}`；页脚按模板 `footer_format`（默认 `{paper} | {page}/{total}`），`paper` 为论文短标题。
+- 要点筛选：拆出的子句若以小写英文连词（and/or/but/which/that…）或中文续接词（但/而/且/并/因此/其中…）开头、或以逗号/分号/顿号/右括号开头，或子句本身被压缩截断，则不单独成条；可用要点不足两条时，从同一章节中挑选未在主线或其他页用过的完整原句（优先同段落、含数字、含陈述动词），整句超限则跳过，仍不足才允许带省略号的压缩句，全部记录真实 `para_id`/`span`/`quote`。
+- 备注三段式 `notes_parts{transition, explain, qa}`，`notes = transition + explain + qa`；`notes_stats{chars, trigram_dup}`；除末页外每页 `transition` 末尾追加下一页标题预告（`Next slide: "…".` / `下一页：「…」。`）并重算 `notes_stats`；页脚按模板 `footer_format`（默认 `{paper} | {page}/{total}`），`paper` 为论文短标题。
 
 ## 5. 模板、字体与版式
 
@@ -75,6 +76,7 @@
 | 固定目标页数内容不足以补足 | 补议程/数值/讨论/备份可回溯页；仍不足记 `slide_count_target_shortfall` 且 `slide_count_satisfied=false` |
 | 渲染器缺失或失败 | 内置版式 PDF（声明非 Office 渲染）或 HTML 兜底 + 原因（`uncertainty`），`is_office_render=false` |
 | 输出契约要求字段未识别/文件缺失 | 置 `null` 或记 `missing_files` + `uncertainty`，不编造文件 |
+| `needs_input`（论文缺失/为空等）但输入带 `output_contract` | 失败结果同样应用 `output_contract`：映射/保留字段与 `output_contract_report`、`contract_file_missing` 照常给出 |
 
 ## 8. 对照口径
 

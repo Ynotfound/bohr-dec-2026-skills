@@ -780,6 +780,104 @@ class SlidesPaperTests(unittest.TestCase):
                 if n.endswith('.xml') or n.endswith('.rels'):
                     ET.fromstring(z.read(n))
 
+    def test_30_task_md_language_and_contract_on_failure(self):
+        d = self.newdir('zhtask')
+        wt(os.path.join(d, 'task.md'), '请用中文汇报，听众：本科生，时长 6 分钟，固定为 8 页。\n')
+        wj(os.path.join(d, 'case.json'), {'case_id': 'zhtask', 'paper': SAMPLE_PAPER, 'template': SAMPLE_TEMPLATE})
+        out = os.path.join(d, 'out')
+        r = S.run_pipeline(os.path.join(d, 'case.json'), out, renderer='none')
+        self.assertEqual(r['status'], 'complete', r.get('status_detail'))
+        self.assertTrue(r['verification']['ok'], r['verification'].get('failures'))
+        so = r['slide_outline']
+        self.assertEqual(so['language'], 'zh')
+        self.assertEqual(so['minutes'], 6.0)
+        self.assertIn('本科', so['audience'])
+        self.assertEqual(so['target_slides'], 8)
+        self.assertEqual(len(so['pages']), 8)
+        self.assertEqual(so['constraint_sources'].get('language'), 'task_md')
+        self.assertEqual(so['constraint_sources'].get('audience'), 'task_md')
+        o = rj(os.path.join(out, 'outline.json'))
+        self.assertTrue(any(re.search(r'[\u4e00-\u9fff]', p['notes']) for p in o['pages']))
+        self.assertIn('下一页', o['pages'][0]['notes_parts']['transition'])
+        d2 = self.newdir('failcontract')
+        wj(os.path.join(d2, 'case.json'), {'case_id': 'failcontract', 'paper': 'ghost.md',
+                                           'output_contract': {'required_fields': ['slide_outline', 'mystery_field'],
+                                                               'files': ['deck.pptx']}})
+        r2 = S.run_pipeline(os.path.join(d2, 'case.json'), os.path.join(d2, 'out'), renderer='none')
+        self.assertEqual(r2['status'], 'needs_input')
+        self.assertEqual(r2['error']['code'], 'paper_missing')
+        rep = r2['output_contract_report']
+        self.assertEqual(rep['required_fields'], ['slide_outline', 'mystery_field'])
+        self.assertIn('mystery_field', rep['unmapped'])
+        self.assertEqual(rep['required_files'], ['deck.pptx'])
+        self.assertEqual(rep['missing_files'], ['deck.pptx'])
+        self.assertIn('contract_file_missing', [u['code'] for u in r2['uncertainty']])
+        self.assertTrue(os.path.isfile(os.path.join(d2, 'out', 'result.json')))
+
+    def test_31_input_aliases_nested_contract_and_analysis_sections(self):
+        d = self.newdir('aliases')
+        shutil.copyfile(self.deck, os.path.join(d, 'starter.pptx'))
+        wj(os.path.join(d, 'case.json'), {
+            'case_id': 'aliases',
+            'inputs': {'paper_file': SAMPLE_PAPER},
+            'template_file': SAMPLE_TEMPLATE,
+            'starting_deck': 'starter.pptx',
+            'output_contract': {'result': {'required_fields': ['slides_outline', 'audit', 'ghost_key'], 'marker': 'nested'},
+                                'outer_note': 'kept'}})
+        out = os.path.join(d, 'out')
+        r = S.run_pipeline(os.path.join(d, 'case.json'), out, renderer='none')
+        self.assertEqual(r['status'], 'complete', r.get('status_detail'))
+        self.assertTrue(r['verification']['ok'], r['verification'].get('failures'))
+        self.assertEqual(r.get('marker'), 'nested')
+        self.assertEqual(r.get('outer_note'), 'kept')
+        self.assertNotIn('result', r)
+        self.assertEqual(r.get('slides_outline'), r['slide_outline'])
+        self.assertIsNotNone(r.get('audit'))
+        rep = r['output_contract_report']
+        self.assertEqual(rep['unmapped'], ['ghost_key'])
+        self.assertIn('marker', rep['preserved_contract_keys'])
+        self.assertEqual(r['render_record']['template_mode'], 'preserved')
+        adm = rj(os.path.join(out, 'analysis.json'))
+        self.assertTrue(adm['paper']['sections'])
+        self.assertIn('Introduction', ' '.join(adm['paper']['sections']))
+        d2 = self.newdir('inlinealias')
+        wj(os.path.join(d2, 'case.json'), {'case_id': 'inlinealias', 'paper_content': '# Inline Alias Study\n\n'
+                                                                                 + EN_SECS[0][1] + '\n\n## Conclusion\n\n' + EN_SECS[5][1] + '\n',
+                                           'template': SAMPLE_TEMPLATE})
+        r2 = S.run_pipeline(os.path.join(d2, 'case.json'), os.path.join(d2, 'out'), renderer='none')
+        self.assertTrue(r2['verification']['ok'], r2['verification'].get('failures'))
+        self.assertIn('paper_inline_text_used', [c['code'] for c in r2['changes']])
+
+    def test_32_support_bullets_fragments_and_next_slide_notes(self):
+        pages = self.outline['pages']
+        cont = ('and', 'or', 'but', 'which', 'that', 'whereas', 'while', 'although', 'because', 'with', 'to', 'of',
+                'in', 'for', 'by', 'as', 'than', 'then', 'also', 'however')
+        for pg in pages:
+            for b in pg['bullets']:
+                if b.get('meta'):
+                    continue
+                m = re.match(r'[A-Za-z]+', b['text'])
+                if m:
+                    self.assertFalse(m.group(0).islower() and m.group(0) in cont, (pg['id'], b['text']))
+                self.assertNotIn('...', b['text'] if not b.get('trimmed') else '')
+            self.assertTrue(pg['notes_parts'].get('explain'))
+            self.assertEqual(pg['notes'], pg['notes_parts']['transition'] + '\n' + pg['notes_parts']['explain'] + '\n' + pg['notes_parts']['qa'])
+        dens = self.outline['density']
+        for pg in pages[:-1]:
+            self.assertIn('Next slide:', pg['notes_parts']['transition'])
+            self.assertLessEqual(pg['notes_stats']['trigram_dup'], dens['notes_max_trigram_dup'])
+        self.assertNotIn('Next slide:', pages[-1]['notes_parts']['transition'])
+        zh_md = ('# 盐模板多孔碳电极的低温储钠研究\n\n张三、李四、王五\n\n'
+                 + '\n\n'.join('## %s\n\n%s' % (h, b) for h, b in ZH_SECS) + '\n')
+        cp, out = self.make_case('zhnext', 'paper.md', zh_md, template=SAMPLE_TEMPLATE)
+        rz = S.run_pipeline(cp, out, renderer='none')
+        self.assertTrue(rz['verification']['ok'], rz['verification'].get('failures'))
+        self.assertEqual(rz['slide_outline']['language'], 'zh')
+        oz = rj(os.path.join(out, 'outline.json'))
+        self.assertIn('\u4e0b\u4e00\u9875', oz['pages'][0]['notes_parts']['transition'])
+        self.assertGreaterEqual(len(rz['slide_outline']['pages']), 4)
+
+
 
 EN_SECS = [
     ('Abstract', 'Porous carbon electrodes are promising for low-temperature energy storage. We report a salt-templated porous carbon electrode that delivers 191 mAh g-1 at 0.5 C at -20 C. The electrode retained 88 percent of its initial capacity after 500 cycles in a synthetic test.'),

@@ -23,15 +23,16 @@ python3 -B "$S/scripts/slides_paper.py" version
 | 键 | 说明 |
 |-|-|
 | `case_id` / `id` | 原样回填到 `result.case_id`；缺失时取 case 文件名 |
-| `paper` | 论文路径：相对 case 所在目录、cwd 或绝对路径；支持 `.md` / `.tex` / `.txt` / `.json`（含 `text` 字段） / `.pdf`。缺失时自动发现 case 目录中唯一合理的论文文件并记 `paper_auto_discovered` |
-| `paper_text` | 可选内联论文全文（无文件时使用，记 `paper_inline_text_used`） |
-| `template` | 模板 JSON 对象/文件路径，或起始 `.pptx`/`.potx` 路径（等价于模板 + `template_pptx`）；省略时用内置默认版式并记 `template_defaulted`；JSON 缺失/无效不再致命，回退默认并记 `template_missing` / `template_invalid_json` |
-| `template_pptx` / `pptx_template` | 可选，起始 `.pptx` 基线（读取页面尺寸、主题字体/配色、版式占位符；若提供 `.pptx` 则优先模板保留写入） |
+| `paper`（别名 `paper_path`/`paper_file`/`paper_pdf`/`manuscript`/`pdf`/`article`/`source`） | 论文路径：相对 case 所在目录、cwd 或绝对路径；支持 `.md` / `.tex` / `.txt` / `.json`（含 `text` 字段） / `.pdf`。缺失时自动发现 case 目录中唯一合理的论文文件并记 `paper_auto_discovered` |
+| `paper_text`（别名 `paper_markdown`/`paper_content`/`paper_inline`/`paper_md`/`manuscript_text`） | 可选内联论文全文（无文件时使用，记 `paper_inline_text_used`） |
+| `template`（别名 `template_path`/`template_json`/`template_file`/`template_spec`） | 模板 JSON 对象/文件路径，或起始 `.pptx`/`.potx` 路径（等价于模板 + `template_pptx`）；省略时用内置默认版式并记 `template_defaulted`；JSON 缺失/无效不再致命，回退默认并记 `template_missing` / `template_invalid_json` |
+| `template_pptx` / `pptx_template`（别名 `starting_deck`/`starting_slides`/`starter_pptx`/`starter_deck`/`base_pptx`/`template_deck`/`deck_template`） | 可选，起始 `.pptx` 基线（读取页面尺寸、主题字体/配色、版式占位符；若提供 `.pptx` 则优先模板保留写入） |
 | `constraints` / `requirements` / `spec` / `brief` / `params` / `settings` | `minutes`、`max_slides`、`target_slides`、`audience`、`language`（`auto`/`zh`/`en`）；嵌套桶与 case 顶层字段均识别 |
-| `output_contract` | `required_fields`/`required`/`must_include`（列表）、`fields`（列表或默认值字典）、`files`/`required_files`/`artifacts`/`deliverables`（要求产出的文件名）及任意需原样保留的附加键；支持嵌套 `result`/`output`/`schema` |
-| `task_md` / `task_text` / `task` | 可选任务说明文本；也会读取 `--task` 参数、case 目录/`/input/task.md` |
+| `output_contract`（别名 `contract`/`output_spec`） | `required_fields`/`required`/`must_include`（列表）、`fields`（列表或默认值字典）、`files`/`required_files`/`artifacts`/`deliverables`（要求产出的文件名）及任意需原样保留的附加键；支持嵌套 `result`/`output`/`schema`，嵌套容器键本身不复制进 result |
+| `task_md` / `task_text` / `task`（别名 `task_description`/`instructions`/`brief`） | 可选任务说明文本；也会读取 `--task` 参数、case 目录/`/input/task.md` |
+| `input` / `inputs` / `case_input` / `materials` / `files` / `assets` | 可选嵌套桶：论文、内联文本、模板、起始 `.pptx` 字段可放在这些子对象里（case 顶层优先，子对象其次） |
 
-`task.md` 与约束解析：固定/恰好目标页数（如“固定为 8 页”“恰好 12 页”“exactly 12 slides”“fixed at 8 slides”）、页数上限（“不超过/最多/at most/up to N”）、分钟数、听众（`听众:`/`audience:`）与语言；优先级为命令行覆盖 > case 约束 > case 顶层 > `task.md`。`slide_outline.constraint_sources` 记录每个字段来源（`override`/`case`/`task_md`/`default`）。
+`task.md` 与约束解析：固定/恰好目标页数（如“固定为 8 页”“恰好 12 页”“exactly 12 slides”“fixed at 8 slides”）、页数上限（“不超过/最多/at most/up to N”）、分钟数、听众（`听众:`/`audience:`，或“面向…听众/受众”）、语言（`language:`、`用中文汇报`、`in English`、`English slides` 等，规范为 `zh`/`en`）；优先级为命令行覆盖 > case 约束 > case 顶层 > `task.md`。`slide_outline.constraint_sources` 记录每个字段来源（`override`/`case`/`task_md`/`default`）。
 
 命令行 `--minutes/--max-slides/--target-slides/--audience/--language/--template-pptx/--task` 覆盖 case/task 中的同名字段。
 
@@ -45,7 +46,7 @@ python3 -B "$S/scripts/slides_paper.py" version
 | `evidence_map.md` | 确定性 Markdown 证据报告：页表、要点出处、图表/悬空/补充引用与审计计数，不写本机论文路径 |
 | `paper_index.json` | 归一化文本解析索引：标题/作者/章节/段落（`start/end/text`）/句子/图表清单/主线/源哈希/解析模式 |
 | `paper_normalized.txt` | 实际使用的归一化论文文本，供 `verify --dir` 复算 quote/数字 |
-| `analysis.json` | 确定性论文分析：`mainline`、`evidence_profile`、`key_quantities`（`value/unit/source/figure_or_table`）、`risks`（`schematic_item` / `supplementary_ref` / `font_substitution_risk` 等） |
+| `analysis.json` | 确定性论文分析：`paper`（标题/语言/句数/段落数/图表数/章节名 `sections`）、`mainline`、`evidence_profile`、`key_quantities`（`value/unit/source/figure_or_table`）、`risks`（`schematic_item` / `supplementary_ref` / `font_substitution_risk` 等） |
 | `naive_compare.json` | 与朴素基线在同一分析器下的指标对照：`ours` / `naive` / `notes` |
 | `render_record.json` | 顶层 `schema/mode/is_office_render/office_available/office_renderer/office_attempted/office_ok/office_error/previews{pdf,png,html_fallback}/environment/notes/pptx{...}/template{...}`；`pptx` 含 `template_mode`（`preserved`/`synthetic`）、`pptx_writer`、`preserved_theme`、`layout_parts_count`、`preserved_parts/media` 等 |
 | `version_record.json` | 确定性版本与完整性记录（`schema=slides-paper.version-record/1`）：`tool_version`、`render_mode`、`template_mode`、`source`/`template`/`constraints`、`outputs` 各产物 sha256/字节数、`changes`、`uncertainty_codes` |
@@ -83,9 +84,9 @@ python3 -B "$S/scripts/slides_paper.py" version
 
 ## output_contract 适配规则
 
-1. `required_fields` / `required` / `must_include`（列表，或 `fields` 列表）逐个检查：result 已有同名字段直接保留；别名 `outline` → `slide_outline`、`slides` → `slide_outline`、`evidence` → `evidence_map`、`compare`/`naive` → `naive_comparison`、`previews` → `preview`、`render` → `render_record`、`verification`/`checks` → `verification`、`findings`/`mainline` → `mainline`；其余字段置 `null`，计入 `output_contract_report.unmapped`，并在 `uncertainty` 追加 `contract_field_unmapped`，不编造内容。
-2. `fields` 为字典时，将键值作为默认值写入 result 顶层并记入 `preserved_contract_keys`；`files`/`required_files`/`artifacts`/`deliverables` 列表逐个核对产物是否存在，缺失项写入 `output_contract_report.missing_files` 与 `uncertainty(contract_file_missing)`。
-3. `output_contract` 的其他附加键原样保留；`needs_input` / `failed` 时同样写出完整骨架的 `result.json`。
+1. `required_fields` / `required` / `must_include`（列表，或 `fields` 列表）逐个检查：result 已有同名字段直接保留；别名 `outline` → `slide_outline`、`slides` → `slide_outline`、`evidence` → `evidence_map`、`compare`/`naive` → `naive_comparison`、`previews` → `preview`、`render` → `render_record`、`verification`/`checks` → `verification`、`findings`/`mainline` → `mainline`、`slides_outline`/`outline_json` → `slide_outline`、`audit`/`evidence_map_json` → `evidence_map`、`versions`/`version_record`/`version` → `version_record`、`analysis_json` → `analysis`；其余字段置 `null`，计入 `output_contract_report.unmapped`，并在 `uncertainty` 追加 `contract_field_unmapped`，不编造内容。
+2. `fields` 为字典时，将键值作为默认值写入 result 顶层并记入 `preserved_contract_keys`；`files`/`required_files`/`artifacts`/`deliverables`/`output_files`/`file_outputs`/`attachments` 列表（可在外层或嵌套 `result`/`output` 容器内）逐个核对产物是否存在，缺失项写入 `output_contract_report.missing_files` 与 `uncertainty(contract_file_missing)`。
+3. `output_contract` 的其他附加键原样保留；`needs_input` / `failed` 时同样写出完整骨架的 `result.json`，并照常应用 `output_contract` 的必填字段、附加键与要求文件检查（`output_contract_report` 与 `contract_file_missing` 仍如实给出）。
 
 ## 自检项 V01–V16（verify）
 

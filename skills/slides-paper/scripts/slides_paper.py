@@ -111,7 +111,7 @@ def _task_text(task_arg, case, case_dir):
             return _from_path(task_arg, os.path.basename(task_arg))
         return task_arg[:120000], "(inline task)", _sha(task_arg.encode("utf-8"))
     if isinstance(case, dict):
-        for k in ("task_md", "task_text", "task"):
+        for k in ("task_md", "task_text", "task", "task_description", "instructions", "brief"):
             v = case.get(k)
             if isinstance(v, str) and v.strip():
                 if "\n" not in v and len(v) < 260:
@@ -133,13 +133,28 @@ def _task_text(task_arg, case, case_dir):
     return "", None, None
 
 
+_FILE_KEYS = ("files", "required_files", "artifacts", "deliverables", "output_files", "file_outputs", "attachments")
+
+
+def _contract_obj(case):
+    if not isinstance(case, dict):
+        return None
+    for key in ("output_contract", "contract", "output_spec"):
+        oc = case.get(key)
+        if isinstance(oc, dict):
+            return oc
+    return None
+
+
 def _contract_file_requirements(case):
-    oc = case.get("output_contract") if isinstance(case, dict) else None
+    oc = _contract_obj(case)
     if isinstance(oc, dict):
-        for key in ("files", "required_files", "artifacts", "deliverables"):
-            v = oc.get(key)
-            if isinstance(v, list):
-                return [str(x) for x in v if isinstance(x, str) and x.strip()]
+        nested = [oc.get(k) for k in ("result", "output") if isinstance(oc.get(k), dict)]
+        for src in [oc] + nested:
+            for key in _FILE_KEYS:
+                v = src.get(key)
+                if isinstance(v, list):
+                    return [str(x) for x in v if isinstance(x, str) and x.strip()]
     return []
 
 
@@ -176,6 +191,32 @@ def _base_limitations():
             "Speaker notes are scripted from the outline and locators, not generated from an external model; review them for your own audience and time limit before presenting."]
 
 
+_INPUT_BUCKETS = ("input", "inputs", "case_input", "materials", "files", "assets")
+_PAPER_KEYS = ("paper", "paper_path", "paper_file", "paper_pdf", "manuscript", "pdf", "article", "source")
+_INLINE_KEYS = ("paper_text", "paper_markdown", "paper_content", "paper_inline", "paper_md", "manuscript_text")
+_TEMPLATE_KEYS = ("template", "template_path", "template_json", "template_file", "template_spec")
+_DECK_KEYS = ("template_pptx", "pptx_template", "starting_deck", "starting_slides", "starter_pptx", "starter_deck",
+              "base_pptx", "template_deck", "deck_template")
+
+
+def _case_lookup(case, keys):
+    """Resolve an input field from the case root or from a nested input bucket."""
+    if not isinstance(case, dict):
+        return None, None
+    for k in keys:
+        v = case.get(k)
+        if v is not None and v != "":
+            return v, k
+    for b in _INPUT_BUCKETS:
+        sub = case.get(b)
+        if isinstance(sub, dict):
+            for k in keys:
+                v = sub.get(k)
+                if v is not None and v != "":
+                    return v, b + "." + k
+    return None, None
+
+
 def run_pipeline(case_path, out_dir, overrides=None, renderer="auto", template_pptx=None, task_text=None):
     overrides = dict(overrides or {})
     if template_pptx:
@@ -198,10 +239,11 @@ def run_pipeline(case_path, out_dir, overrides=None, renderer="auto", template_p
         return _fail(out_dir, case_id, "needs_input", "case_invalid_json", type(exc).__name__ + ": case file is not valid JSON", uncertainty, changes, sources)
     case_id = str(case.get("case_id") or case.get("id") or os.path.splitext(os.path.basename(case_path))[0])
     sources["case"] = {"file": os.path.basename(case_path), "sha256": _sha_file(case_path)}
-    paper_arg = case.get("paper") or case.get("paper_path") or case.get("source")
+    paper_arg, _ = _case_lookup(case, _PAPER_KEYS)
     paper_path = _resolve(case_dir, paper_arg) if isinstance(paper_arg, str) else None
     paper_display = _display_path(paper_arg) if isinstance(paper_arg, str) else ""
-    inline_text = case.get("paper_text") if isinstance(case.get("paper_text"), str) else None
+    _inline, _ = _case_lookup(case, _INLINE_KEYS)
+    inline_text = _inline if isinstance(_inline, str) else None
     if not paper_path:
         found = _autodiscover_case_file(case_dir, (".md", ".txt", ".tex", ".pdf", ".json"),
                                         exclude=set(OUTPUT_NAMES) | {"case.json", "task.md", "template.json"})
@@ -212,8 +254,8 @@ def run_pipeline(case_path, out_dir, overrides=None, renderer="auto", template_p
             changes.append({"code": "paper_auto_discovered", "file": paper_display})
             _unc(uncertainty, "paper_auto_discovered", "case did not name a paper file; used the only plausible paper source in the case directory: " + paper_display)
         elif not inline_text:
-            return _fail(out_dir, case_id, "needs_input", "paper_missing", "paper file not found next to case or in cwd, and no inline paper_text was given", uncertainty, changes, sources)
-    tpl_spec = case.get("template")
+            return _fail(out_dir, case_id, "needs_input", "paper_missing", "paper file not found next to case or in cwd, and no inline paper_text was given", uncertainty, changes, sources, case=case)
+    tpl_spec, _ = _case_lookup(case, _TEMPLATE_KEYS)
     tpl_path = None
     tpl_kind = "default"
     tpl_display = ""
@@ -253,7 +295,8 @@ def run_pipeline(case_path, out_dir, overrides=None, renderer="auto", template_p
     else:
         tpl_obj = {}
         _unc(uncertainty, "template_defaulted", "no template given in case; built-in default 16:9 spec used")
-    paper_pptx_arg = overrides.get("template_pptx") or case.get("template_pptx") or case.get("pptx_template")
+    _deck, _ = _case_lookup(case, _DECK_KEYS)
+    paper_pptx_arg = overrides.get("template_pptx") or _deck
     if not paper_pptx_arg and tpl_is_pptx and tpl_path:
         paper_pptx_arg = tpl_spec
     if not paper_pptx_arg:
@@ -335,15 +378,15 @@ def run_pipeline(case_path, out_dir, overrides=None, renderer="auto", template_p
                     changes.append({"code": "pdf_text_tool_used", "engine": eng or "pdf-text-tool"})
                     _unc(uncertainty, "pdf_text_tool_used", "naive PDF text extraction was insufficient; text was obtained with the discovered environment pdf-text tool")
             if load is None:
-                return _fail(out_dir, case_id, "needs_input", exc.code, str(exc)[:200], uncertainty, changes, sources, template)
+                return _fail(out_dir, case_id, "needs_input", exc.code, str(exc)[:200], uncertainty, changes, sources, template, case=case)
         except OSError as exc:
-            return _fail(out_dir, case_id, "needs_input", "paper_unreadable", type(exc).__name__, uncertainty, changes, sources, template)
+            return _fail(out_dir, case_id, "needs_input", "paper_unreadable", type(exc).__name__, uncertainty, changes, sources, template, case=case)
         paper_display = paper_display or _display_path(paper_arg) if isinstance(paper_arg, str) else os.path.basename(paper_path)
         source_name = os.path.basename(paper_path)
     else:
         txt = E.norm_text(inline_text or "")
         if not txt.strip():
-            return _fail(out_dir, case_id, "needs_input", "paper_empty", "inline paper_text is empty", uncertainty, changes, sources, template)
+            return _fail(out_dir, case_id, "needs_input", "paper_empty", "inline paper_text is empty", uncertainty, changes, sources, template, case=case)
         mode = "markdown" if ("\n#" in txt or txt.lstrip().startswith("#")) else "text"
         load = {"text": txt, "encoding": "utf-8-inline", "parse_mode": mode, "pdf_info": None,
                 "notes": ["inline paper_text from case.json was used because no paper file was found"]}
@@ -494,7 +537,7 @@ def _tpl_public(template):
                                          "font_substitution_risk", "required_placeholders", "footer_format", "density", "baseline")}
 
 
-def _fail(out_dir, case_id, status, code, detail, uncertainty, changes, sources, template=None):
+def _fail(out_dir, case_id, status, code, detail, uncertainty, changes, sources, template=None, case=None):
     _unc(uncertainty, code, detail)
     result = {"schema": "slides-paper.result/1", "version": VERSION, "case_id": case_id, "status": status,
               "summary": "%s: %s" % (status, code), "error": {"code": code, "detail": str(detail)[:300]},
@@ -504,7 +547,9 @@ def _fail(out_dir, case_id, status, code, detail, uncertainty, changes, sources,
               "metrics": None, "sources": sources, "analysis": None, "naive_comparison": None, "preview": None,
               "template": _tpl_public(template) if template else None,
               "status_detail": {"degradations": [code], "verification_failed": []}}
-    _apply_contract(result, {})
+    _apply_contract(result, case if isinstance(case, dict) else {})
+    if isinstance(case, dict):
+        _apply_contract_files(result, case, out_dir)
     try:
         _write_json(os.path.join(out_dir, "result.json"), result)
     except OSError:
@@ -513,42 +558,53 @@ def _fail(out_dir, case_id, status, code, detail, uncertainty, changes, sources,
 
 
 _CONTRACT_ALIASES = {"outline": "slide_outline", "slides": "slide_outline", "slide_outline": "slide_outline",
+                     "slides_outline": "slide_outline", "outline_json": "slide_outline",
                      "evidence": "evidence_map", "evidence_map": "evidence_map", "evmap": "evidence_map",
+                     "audit": "evidence_map", "evidence_map_json": "evidence_map",
                      "compare": "naive_comparison", "naive": "naive_comparison", "naive_comparison": "naive_comparison",
                      "previews": "preview", "preview": "preview", "render": "render_record", "render_record": "render_record",
                      "verification": "verification", "checks": "verification", "template": "template",
-                     "metrics": "metrics", "sources": "sources", "findings": "mainline", "mainline": "mainline"}
+                     "metrics": "metrics", "sources": "sources", "findings": "mainline", "mainline": "mainline",
+                     "versions": "version_record", "version_record": "version_record", "version": "version_record",
+                     "analysis_json": "analysis"}
+_REQ_KEYS = ("required_fields", "required", "must_include", "required_outputs", "must_have", "required_keys", "include")
+_CONTRACT_META_KEYS = ("required_fields", "required", "must_include", "required_outputs", "must_have", "required_keys",
+                       "include", "fields", "files", "required_files", "artifacts", "deliverables", "output_files",
+                       "file_outputs", "attachments")
 
 
 def _apply_contract(result, case):
-    oc = case.get("output_contract") if isinstance(case, dict) else None
+    oc = _contract_obj(case)
     required = []
     preserved = []
     if isinstance(oc, dict):
-        for key in ("required_fields", "required", "must_include"):
-            v = oc.get(key)
-            if isinstance(v, list):
-                required = [str(x) for x in v]
-                break
-        if not required and isinstance(oc.get("fields"), list):
-            required = [str(x) for x in oc["fields"]]
-        if isinstance(oc.get("fields"), dict):
-            for k, v in oc["fields"].items():
-                result[k] = v
-                preserved.append(k)
         nested = None
         for key in ("result", "output", "schema"):
             if isinstance(oc.get(key), dict):
                 nested = oc[key]
                 break
-        for src in [x for x in (oc, nested) if isinstance(x, dict)]:
-            for key in ("required_fields", "required", "must_include"):
-                if src is not oc and isinstance(src.get(key), list) and not required:
+        for src in (oc, nested):
+            if not isinstance(src, dict):
+                continue
+            for key in _REQ_KEYS:
+                if not required and isinstance(src.get(key), list):
                     required = [str(x) for x in src[key]]
+            if not required and isinstance(src.get("fields"), list):
+                required = [str(x) for x in src["fields"]]
+            if isinstance(src.get("fields"), dict):
+                for k, v in src["fields"].items():
+                    result[k] = v
+                    if k not in preserved:
+                        preserved.append(k)
+        for src, is_nested in ((oc, False), (nested, True)):
+            if not isinstance(src, dict):
+                continue
             for k, v in src.items():
-                if k in ("required_fields", "required", "must_include", "fields", "files", "required_files", "artifacts", "deliverables"):
+                if k in _CONTRACT_META_KEYS:
                     continue
-                if isinstance(v, dict) and src is nested:
+                if isinstance(v, dict) and k in ("result", "output", "schema"):
+                    continue
+                if is_nested and isinstance(v, dict):
                     continue
                 if k not in result:
                     result[k] = v

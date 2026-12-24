@@ -31,7 +31,7 @@ python3 -B "$S/scripts/slides_paper.py" version
 
 ## 输入与输出
 
-- 输入：`case.json`（`case_id`、`paper` 或内联 `paper_text`；`paper` 缺失时自动发现 case 目录中唯一合理的 `.md/.txt/.tex/.pdf/.json`；可选 `template` 为 JSON 路径/对象或 `.pptx/.potx` 路径、`template_pptx`、`constraints`、`output_contract`）；任务约束还可来自 `task.md`（固定/恰好 N 页、页数上限、minutes、audience、language）与命令行覆盖。
+- 输入：`case.json`（`case_id`、`paper` 或内联 `paper_text`；`paper` 缺失时自动发现 case 目录中唯一合理的 `.md/.txt/.tex/.pdf/.json`；可选 `template` 为 JSON 路径/对象或 `.pptx/.potx` 路径、`template_pptx`、`constraints`、`output_contract`）；任务约束还可来自 `task.md`（固定/恰好 N 页、页数上限、minutes、audience、language）与命令行覆盖。输入字段支持别名与嵌套桶：论文可用 `paper`/`paper_path`/`paper_file`/`manuscript`（或内联 `paper_text`/`paper_content`），模板可用 `template`/`template_path`/`template_json`，起始 `.pptx` 可用 `template_pptx`/`starting_deck`/`starter_pptx`，这些字段也可放在 `input`/`inputs`/`case_input`/`materials`/`files`/`assets` 子对象中；契约可用 `output_contract`/`contract`。
 - 论文支持 `.md`、`.tex`、`.txt`、`.json`（`text` 字段）、`.pdf`（纯标准库文本层抽取；不足时尝试环境发现到的 pdf-text 工具，否则 `needs_input`）；起始模板支持 JSON 版式说明或 `.pptx` 基线。
 - 输出目录：`deck.pptx`、`outline.json`、`evidence_map.json`、`evidence_map.md`（逐页出处报告）、`paper_index.json`、`paper_normalized.txt`、`analysis.json`、`naive_compare.json`、`render_record.json`、`version_record.json`（确定性哈希与版本记录）、`preview.pdf`（Office 渲染或内置版式 PDF；无渲染器且指定 builtin/auto 时生成）、可选 `preview-*.png`、`preview.html`（HTML 兜底）、`result.json`。
 - `result.json` 保留 `case_id`，并包含 `status`（`complete` / `partial` / `needs_input`）、`mainline`、`slide_outline`（含 `target_slides`、`max_slides`、`slide_count_satisfied`、`constraint_sources`）、`evidence_map`（含 `markdown`）、`render_record`、`version_record`、`deliverables`、`uncertainty`、`limitations`、`changes`、`verification`（V01–V16 自检）、`metrics`、`naive_comparison` 与 `output_contract_report`。
@@ -41,14 +41,14 @@ python3 -B "$S/scripts/slides_paper.py" version
 - 16 项自检 V01–V16：pptx 包完整性、页与备注结构、备注质量、密度上限、引文精确性、数字+单位可追溯、证据映射一致、示意图/数据守卫、悬空与补充引用、预算/固定页数与标题规则、模板/主题一致、字体替换风险一致、输出隐私、渲染记录诚实性、版本记录一致性、总检。
 - 模板保留：提供起始 `.pptx` 时优先走 `sp_tpl` 模板保留写入（保留母版、版式、主题、媒体与备注母版，克隆版式占位符 `p:ph` 属性，重写 slide/notes 与关系/内容类型）；保留失败或不可用时回退合成写入并记 `template_preserve_failed` / `template_pptx_fallback`，不伪装成功。
 - 预览诚实：优先调用环境发现的 `office-renderer`/LibreOffice 转换；不可用时用内置纯标准库版式 PDF 渲染器生成 `preview.pdf`，明确记录 `is_office_render=false` 与“非 Microsoft Office 渲染”声明；HTML 兜底同样标注非 Office 渲染；`--renderer none` 不声称任何预览。
-- 不编造：固定页数优先用议程/关键数值/讨论/备份页补足，仍不足时记录 `slide_count_target_shortfall` 并置 `slide_count_satisfied=false`；角色缺失、占位符缺口、悬空引用、无法渲染都写入 `uncertainty` 并体现为 `partial` 或 `needs_input`；`verify --dir` 可对输出目录重新独立复核。
+- 不编造：固定页数优先用议程/关键数值/讨论/备份页补足，仍不足时记录 `slide_count_target_shortfall` 并置 `slide_count_satisfied=false`；主张/要点优先取完整子句或整句，跳过以小写连词或标点开头的续接片段与截断片段，碎片不足两条时从同章节未被占用的完整原句补足（保留真实 span）；备注 `transition` 追加下一页标题预告；角色缺失、占位符缺口、悬空引用、无法渲染都写入 `uncertainty` 并体现为 `partial` 或 `needs_input`；`verify --dir` 可对输出目录重新独立复核。
 
 ## 目录结构
 
 - `scripts/slides_paper.py`：CLI 与管线编排；`sp_extract.py` 解析与索引；`sp_plan.py` 模板/约束/大纲与证据映射；`sp_pptx.py` 合成 OOXML 生成与基线读取；`sp_tpl.py` 模板保留写入；`sp_pdf.py` 内置版式 PDF 渲染/校验；`sp_tools.py` 环境工具发现与 PDF 转换/栅格化/文本抽取；`sp_check.py` 预览、V01–V16、证据 Markdown、指标与朴素基线对照。
 - `references/rules.md`：抽取、图表、密度、模板、渲染与状态规则；`references/contract.md`：命令、输入输出字段、V01–V16 与 `output_contract` 适配。
 - `assets/`：自造虚构样例（`sample_paper.md`、`sample_case.json`、`sample_template.json`），仅用于演示与自测，不代表任何真实论文或官方评分。
-- `../tests/test_slides_paper_skill.py`（仓库 `tests/`）：29 个 unittest 用例（全部为自造虚构输入）。
+- `../tests/test_slides_paper_skill.py`（仓库 `tests/`）：32 个 unittest 用例（全部为自造虚构输入）。
 
 ## 已知限制
 

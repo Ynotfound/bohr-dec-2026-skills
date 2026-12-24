@@ -929,7 +929,7 @@ def analyze_paper(index, outline, evmap, template, case):
         risks.append({"code": g.get("code"), "slot": g.get("slot")})
     secs = []
     for s in (index.get("sections") or [])[:12]:
-        nm = (s.get("title") or s.get("name") or "") if isinstance(s, dict) else str(s)
+        nm = (s.get("title") or s.get("heading") or s.get("name") or s.get("canonical") or "") if isinstance(s, dict) else str(s)
         if nm:
             secs.append(nm)
     return {"schema": ANALYSIS_SCHEMA,

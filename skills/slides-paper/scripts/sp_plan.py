@@ -104,6 +104,10 @@ def parse_task_constraints(text):
     m = re.search(r"(\d+(?:\.\d+)?)\s*(?:\u5206\u949f|minutes?\b|mins?\b)", t, re.I)
     if not m:
         m = re.search(r"(?:\u65f6\u957f|\u65f6\u95f4|\u6c47\u62a5|\u6f14\u8bb2|talk|presentation)[^\n]{0,24}?(\d+(?:\.\d+)?)\s*(?:\u5206\u949f|min\b)", t, re.I)
+    if not m:
+        m = re.search(r"(\d+(?:\.\d+)?)\s*[-\s]?\s*min(?:ute)?s?\s+(?:talk|presentation|slot|long|limit)", t, re.I)
+    if not m:
+        m = re.search(r"(?:\u65f6\u957f|\u6f14\u8bb2|\u6c47\u62a5|\btime\b|\bduration\b)[^0-9\n]{0,12}(\d+(?:\.\d+)?)\s*(?:\u5206\u949f|min)", t, re.I)
     if m:
         try:
             out["minutes"] = float(m.group(1))
@@ -122,11 +126,43 @@ def parse_task_constraints(text):
     ma = re.search(r"(?:\u542c\u4f17|\u53d7\u4f17|\u5bf9\u8c61)\s*:\s*([^\n,;\u3002]{2,40})", t)
     if not ma:
         ma = re.search(r"\baudience\s*:\s*([^\n,;.]{2,50})", t, re.I)
+    if not ma:
+        ma = re.search(r"(?:\u9762\u5411|\u4e3a)\s*([^\n,;\u3002]{2,30}?)\s*(?:\u542c\u4f17|\u53d7\u4f17)\s*(?:\u6c47\u62a5|\u6f14\u8bb2|\u8bb2\u89e3|\u505a|\u5236\u4f5c)?", t)
     if ma:
         aud = ma.group(1).strip(" `\"'\u300c\u300d")
+        aud = re.sub(r"^(?:\u4e00\u573a|\u4e00\u4e2a)", "", aud).strip()
         if aud:
             out["audience"] = aud[:80]
+    lang = None
+    ml = re.search(r"(?:\u8bed\u8a00|language)\s*:\s*([^\n,;\u3002]{1,20})", t, re.I)
+    if not ml:
+        ml = re.search(r"(?:\u7528|\u4ee5|\u91c7\u7528|\u4f7f\u7528)\s*(\u4e2d\u6587|\u4e2d\u56fd\u8bed|\u666e\u901a\u8bdd|\u82f1\u6587|\u82f1\u8bed)\s*(?:\u6c47\u62a5|\u6f14\u8bb2|\u8bb2\u89e3|\u5c55\u793a|\u7ec4\u7ec7|\u8f93\u51fa|\u5236\u4f5c|\u7248|\u5199|\u7ffb\u8bd1)", t)
+    if not ml:
+        ml = re.search(r"\b(?:in|into)\s+(chinese|english)\b", t, re.I)
+    if not ml:
+        ml = re.search(r"\b(chinese|english)\s*(?:language\s*)?(?:slides?|presentation|talk|deck)\b", t, re.I)
+    if not ml:
+        ml = re.search(r"(\u4e2d\u6587|\u82f1\u6587|\u4e2d\u56fd\u8bed|\u82f1\u8bed)\s*(?:PPT|ppt|\u5e7b\u706f\u7247|\u6f14\u793a\u6587\u7a3f|\u7248|\u6c47\u62a5|\u6f14\u8bb2|\u8bb2\u89e3|\u5c55\u793a)", t)
+    if ml:
+        tok = ml.group(1).lower().strip()
+        if tok.startswith("zh") or any(k in tok for k in ("\u4e2d\u6587", "\u4e2d\u56fd\u8bed", "\u666e\u901a\u8bdd", "chinese")):
+            lang = "zh"
+        elif tok.startswith("en") or any(k in tok for k in ("\u82f1\u6587", "\u82f1\u8bed", "english")):
+            lang = "en"
+    if lang:
+        out["language"] = lang
     return out
+
+
+def _as_int(v):
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v
+    if isinstance(v, float):
+        return int(v)
+    m = re.search(r"-?\d+", str(v or ""))
+    return int(m.group(0)) if m else None
 
 
 def resolve_constraints(case, template, overrides=None, task_text=""):
@@ -154,39 +190,33 @@ def resolve_constraints(case, template, overrides=None, task_text=""):
                 return task_c[k], "task_md"
         return None, None
 
-    minutes_val, minutes_src = get("minutes", "duration_minutes", "time_minutes", "duration", "talk_minutes", "time")
+    minutes_val, minutes_src = get("minutes", "duration_minutes", "time_minutes", "duration", "talk_minutes", "time", "duration_min", "talk_time", "presentation_minutes", "time_limit")
     try:
         minutes = float(minutes_val) if minutes_val is not None else 10.0
     except (TypeError, ValueError):
-        minutes = 10.0
+        _mm = re.search(r"\d+(?:\.\d+)?", str(minutes_val or ""))
+        minutes = float(_mm.group(0)) if _mm else 10.0
     if minutes <= 0 or minutes > 600:
         minutes = 10.0
-    raw_target, target_src = get("target_slides", "exact_slides", "fixed_slides")
+    raw_target, target_src = get("target_slides", "exact_slides", "fixed_slides", "slide_target", "target_slide_count", "exact_slide_count", "slides_exact")
     target = None
     if raw_target is not None:
-        try:
-            target = int(raw_target)
-        except (TypeError, ValueError):
-            target = None
-    raw_max, max_src = get("max_slides", "slide_limit", "max_pages", "page_limit")
+        target = _as_int(raw_target)
+    raw_max, max_src = get("max_slides", "slide_limit", "max_pages", "page_limit", "slide_cap", "max_slide_count", "slide_max")
     if raw_max is None and target is None:
-        sc, sc_src = get("slide_count", "slides", "num_slides", "page_count")
+        sc, sc_src = get("slide_count", "slides", "num_slides", "page_count", "total_slides", "slide_total", "deck_size", "number_of_slides")
         if sc is not None:
             exact = bool(re.search(r"(?:\u56fa\u5b9a|\u6070\u597d|\u6b63\u597d|\u5171|\u603b\u5171|\u7cbe\u786e|exactly|fixed|total\s+of)", task_text or "", re.I))
-            exact = exact or bool(isinstance(case, dict) and (case.get("exact_slides") or case.get("fixed_slides") or case.get("target_slides")))
-            if exact:
-                try:
-                    target, target_src = int(sc), sc_src
-                except (TypeError, ValueError):
-                    pass
+            if not exact and isinstance(case, dict):
+                _bk = [case] + [case.get(k) for k in ("constraints", "requirements", "spec", "brief", "params", "settings") if isinstance(case.get(k), dict)]
+                exact = any(isinstance(b, dict) and any(b.get(k) for k in ("exact_slides", "fixed_slides", "target_slides", "exact_slide_count", "slide_target")) for b in _bk)
+            if exact and _as_int(sc) is not None:
+                target, target_src = _as_int(sc), sc_src
             else:
                 raw_max, max_src = sc, sc_src
     max_slides = None
     if raw_max is not None:
-        try:
-            max_slides = int(raw_max)
-        except (TypeError, ValueError):
-            max_slides = None
+        max_slides = _as_int(raw_max)
     if target is not None and target < 1:
         target = None
     if max_slides is not None and max_slides < 1:
@@ -194,10 +224,14 @@ def resolve_constraints(case, template, overrides=None, task_text=""):
     if target is not None and max_slides is not None and max_slides < target:
         target = max_slides
         target_src = max_src
-    audience_val, audience_src = get("audience", "target_audience", "listeners", "for")
+    audience_val, audience_src = get("audience", "target_audience", "listeners", "for", "audience_desc", "audience_type", "target_listener")
     audience = str(audience_val or "academic peers")
-    language_val, language_src = get("language", "lang")
-    language = language_val or "auto"
+    language_val, language_src = get("language", "lang", "output_language", "deck_language", "slide_language")
+    language = str(language_val or "auto").strip().lower()
+    if language in ("zh", "zh-cn", "zh_cn", "cn", "chinese", "\u4e2d\u6587"):
+        language = "zh"
+    elif language in ("en", "en-us", "en_us", "english", "\u82f1\u6587"):
+        language = "en"
     if language not in ("zh", "en"):
         language = "auto"
     density = dict(template["density"])
@@ -400,6 +434,82 @@ def caption_sub_bullet(e, sub, limit, ev_keys):
     return make_bullet(body, e["caption_para"], e["caption_span"], raw_block, ev_keys, trimmed=trimmed)
 
 
+_CONT_EN = ("and", "or", "but", "which", "that", "whereas", "while", "although", "though", "because", "with", "without", "to", "of", "in", "for", "by", "as", "than", "then", "also", "however", "these", "this", "such", "its", "their", "respectively")
+_CONT_ZH = ("\u4f46", "\u800c", "\u4e14", "\u5e76", "\u6216", "\u4ee5\u53ca", "\u56e0\u6b64", "\u6240\u4ee5", "\u4f7f\u5f97", "\u4ece\u800c", "\u4f46\u662f", "\u800c\u662f", "\u5bf9\u6b64", "\u8fd9\u4e9b", "\u8be5", "\u5176", "\u5373", "\u4e5f", "\u8fd8", "\u53c8", "\u5219", "\u6545")
+
+
+def _starts_continuation(clause):
+    s = (clause or "").strip()
+    if not s:
+        return True
+    if s[0] in "\uff0c,\uff1b;\uff1a:\u3001\uff09)":
+        return True
+    m = re.match(r"([A-Za-z]+)\b", s)
+    if m:
+        return m.group(1).islower() and m.group(1) in _CONT_EN
+    for w in _CONT_ZH:
+        if s.startswith(w):
+            return True
+    return False
+
+
+def _overlap(span, spans):
+    a, b = span[0], span[1]
+    for s in spans:
+        if a < s[1] and s[0] < b:
+            return True
+    return False
+
+
+def support_bullets(index, item, limit, evidence=None, max_n=2, used_spans=None):
+    """Pick complete neighbouring sentences from the same section as supporting bullets.
+
+    Used only when clause extraction yields fewer than two fragments; never invents text
+    and skips sentences already used on other pages or on the mainline.
+    """
+    if max_n <= 0:
+        return []
+    sec = item.get("section")
+    own = tuple(item.get("span") or [])
+    avoid = set(tuple(s) for s in (used_spans or ()) if s)
+    if own:
+        avoid.add(own)
+    raw = (item.get("text") or "").strip()
+    cands = []
+    for k, s in enumerate(index.get("sentences", [])):
+        if s.get("section") != sec:
+            continue
+        span = tuple(s.get("span") or [])
+        txt = (s.get("text") or "").strip()
+        if len(span) != 2 or span == own or _overlap(span, avoid):
+            continue
+        if len(txt) < 24 or display_units(txt) < 24 or not re.search(r"[A-Za-z\u4e00-\u9fff]", txt):
+            continue
+        if raw and txt != raw and (txt in raw or raw in txt) and len(txt) < len(raw):
+            continue
+        score = 0.0
+        if numeric_tokens(txt):
+            score += 2.0
+        if s.get("para_id") == item.get("para_id"):
+            score += 1.0
+        if re.search(r"\b(?:we|our|here|show|shows|shown|found|find|report|reported|demonstrate|demonstrates|indicate|indicates|reveal|reveals|suggest|suggests|result|results|figure|table)\b|\u672c\u6587|\u6211\u4eec|\u7814\u7a76|\u7ed3\u679c|\u8868\u660e|\u53d1\u73b0|\u8bc1\u660e|\u663e\u793a|\u5982\u56fe", txt, re.I):
+            score += 0.5
+        cands.append((-score, span[0], k, s))
+    cands.sort(key=lambda x: (x[0], x[1], x[2]))
+    out = []
+    for allow_trimmed in (False, True):
+        for _, _, _, s in cands:
+            if len(out) >= max_n:
+                break
+            body, trimmed = condense(s["text"], limit)
+            if trimmed and not allow_trimmed:
+                continue
+            out.append(make_bullet(body, s["para_id"], s["span"], s["text"], evidence or [], trimmed=trimmed))
+        if out:
+            break
+    return out
+
+
 def clause_bullets(item, limit, evidence=None, max_n=2, skip_if_full=True):
     raw = item["text"]
     body0, trimmed0 = condense(raw, limit)
@@ -410,7 +520,11 @@ def clause_bullets(item, limit, evidence=None, max_n=2, skip_if_full=True):
         clause = raw[c0:c1]
         if len(clause.strip()) < 12 or display_units(clause) < 24:
             continue
+        if _starts_continuation(clause):
+            continue
         cbody, ctrim = condense(clause, limit)
+        if ctrim:
+            continue
         if cbody in body0 and body0 == raw.strip():
             continue
         out.append(make_bullet(cbody, item["para_id"], [item["span"][0] + c0, item["span"][0] + c1], clause, evidence, trimmed=ctrim))
@@ -470,9 +584,11 @@ def title_page(index, constraints, density, lang, page_id, changes):
             "notes_parts": notes_parts, "warnings": []}
 
 
-def problem_page(index, item, page_id, lang, density, kind):
+def problem_page(index, item, page_id, lang, density, kind, used_spans=None):
     claim, ctrim = condense(item["text"], density["max_claim_units"])
     bullets = clause_bullets(item, density["max_bullet_units"], evidence=item.get("keys", []), max_n=2)
+    if len(bullets) < 2:
+        bullets += support_bullets(index, item, density["max_bullet_units"], evidence=item.get("keys", []), max_n=2 - len(bullets), used_spans=used_spans)
     ev = [ev_section(item, "primary")]
     title = KIND_LABELS[kind][0 if lang == "zh" else 1]
     sec = sec_label(item["section"], lang)
@@ -561,7 +677,7 @@ def method_page(index, ml, inv, page_id, lang, density, changes):
             "notes_parts": {"transition": trans, "explain": explain, "qa": qa}, "warnings": warnings}
 
 
-def evidence_page(index, item, inv, page_id, lang, density, changes):
+def evidence_page(index, item, inv, page_id, lang, density, changes, used_spans=None):
     limit = density["max_bullet_units"]
     claim, ctrim = condense(item["text"], density["max_claim_units"])
     if ctrim:
@@ -602,6 +718,8 @@ def evidence_page(index, item, inv, page_id, lang, density, changes):
         ev.append(ev_section(item, "primary"))
         for b in clause_bullets(item, limit, evidence=item.get("keys", []), max_n=2):
             bullets.append(b)
+        if len(bullets) < 2:
+            bullets.extend(support_bullets(index, item, limit, evidence=item.get("keys", []), max_n=2 - len(bullets), used_spans=used_spans))
         title = ("结果要点（%s）" % sec_label(item["section"], lang)) if lang == "zh" else ("Result point (%s)" % sec_label(item["section"], lang))
         if lang == "zh":
             explain = "本页主张来自 %s %s（span %d-%d）；原文没有直接引用编号图表，因此只做章节定位，不把文本结果包装成图表证据。" % (sec_label(item["section"], lang), item["para_id"], item["span"][0], item["span"][1])
@@ -621,9 +739,11 @@ def evidence_page(index, item, inv, page_id, lang, density, changes):
             "evidence": ev, "notes_parts": {"transition": trans, "explain": explain, "qa": qa}, "warnings": warnings}
 
 
-def limitations_page(index, item, page_id, lang, density, changes):
+def limitations_page(index, item, page_id, lang, density, changes, used_spans=None):
     claim, ctrim = condense(item["text"], density["max_claim_units"])
     bullets = clause_bullets(item, density["max_bullet_units"], max_n=2)
+    if len(bullets) < 2:
+        bullets += support_bullets(index, item, density["max_bullet_units"], max_n=2 - len(bullets), used_spans=used_spans)
     if ctrim:
         changes.append({"code": "condensed_claim", "page": page_id, "span": item["span"]})
     ev = [ev_section(item, "primary")]
@@ -821,9 +941,23 @@ def _text_result_page(page_id, kind, sentences, lang, density, title_zh, title_e
             "warnings": ["claim_condensed"] if ctrim else []}
 
 
+def _pick_extra_sentences(index, sections, used_spans, min_chars, need_digit, lim):
+    sents = _pick_sentences(index, sections, used_spans, min_chars, need_digit, lim)
+    if len(sents) >= 3:
+        return sents
+    seen = set(tuple(s["span"]) for s in sents)
+    for s in _pick_sentences(index, sections, set(), min_chars, need_digit, lim):
+        if tuple(s["span"]) not in seen:
+            sents.append(s)
+            seen.add(tuple(s["span"]))
+        if len(sents) >= lim:
+            break
+    return sents
+
+
 def quantities_page(index, ml, lang, density, used_spans):
     lim = max(3, density["max_bullets"]) + 1
-    sents = _pick_sentences(index, ("results", "discussion", "abstract", "conclusion"), used_spans, 25, True, lim)
+    sents = _pick_extra_sentences(index, ("results", "discussion", "abstract", "conclusion"), used_spans, 25, True, lim)
     return _text_result_page(
         "quantities", "quantities", sents, lang, density, "\u5173\u952e\u6570\u636e", "Key numbers",
         ("\u627f\u63a5\u8bc1\u636e\u9875\uff1a\u628a\u6563\u89c1\u4e8e\u7ed3\u679c\u4e0e\u8ba8\u8bba\u4e2d\u7684\u5173\u952e\u6570\u503c\u96c6\u4e2d\u4e00\u9875\uff0c\u4fbf\u4e8e\u5bf9\u7167\u8bb0\u5fc6\u3002",
@@ -836,7 +970,7 @@ def quantities_page(index, ml, lang, density, used_spans):
 
 def discussion_page(index, ml, lang, density, used_spans):
     lim = max(3, density["max_bullets"]) + 1
-    sents = _pick_sentences(index, ("discussion", "limitations", "conclusion"), used_spans, 40, False, lim)
+    sents = _pick_extra_sentences(index, ("discussion", "limitations", "conclusion"), used_spans, 40, False, lim)
     return _text_result_page(
         "discussion", "discussion", sents, lang, density, "\u8ba8\u8bba\u4e0e\u5c55\u671b", "Discussion",
         ("\u627f\u63a5\u7ed3\u8bba\uff1a\u8865\u5145\u8bba\u6587\u5bf9\u7ed3\u679c\u7684\u89e3\u91ca\u4e0e\u9002\u7528\u8fb9\u754c\uff0c\u4fdd\u6301\u4e0e\u4e3b\u7ebf\u4e00\u81f4\u3002",
@@ -917,13 +1051,13 @@ def build_outline(index, constraints, template, case):
         if kind == "title":
             pg = title_page(index, constraints, density, lang, pid, changes)
         elif kind in ("problem", "gap"):
-            pg = problem_page(index, ml[kind], pid, lang, density, kind)
+            pg = problem_page(index, ml[kind], pid, lang, density, kind, used_spans=used_spans)
         elif kind == "method":
             pg = method_page(index, ml, inv, pid, lang, density, changes)
         elif kind == "evidence":
-            pg = evidence_page(index, payload, inv, pid, lang, density, changes)
+            pg = evidence_page(index, payload, inv, pid, lang, density, changes, used_spans=used_spans)
         elif kind == "limitations":
-            pg = limitations_page(index, ml["limitations"], pid, lang, density, changes)
+            pg = limitations_page(index, ml["limitations"], pid, lang, density, changes, used_spans=used_spans)
         elif kind == "conclusion":
             pg = conclusion_page(index, ml, inv, pid, lang, density, changes)
         elif kind == "agenda":
@@ -971,6 +1105,13 @@ def build_outline(index, constraints, template, case):
     for i, pg in enumerate(pages, 1):
         pg["index"] = i
         pg["footer"] = template["footer_format"].format(paper=paper_short, page=i, total=total)
+    for i in range(len(pages) - 1):
+        pg = pages[i]
+        nxt = pages[i + 1]
+        t = ("\u4e0b\u4e00\u9875\uff1a\u300c%s\u300d\u3002" % nxt["title"]) if lang == "zh" else ("Next slide: \"%s\"." % nxt["title"])
+        pg["notes_parts"]["transition"] = pg["notes_parts"]["transition"] + " " + t
+        pg["notes"] = assemble_notes(pg["notes_parts"], lang)
+        pg["notes_stats"] = {"chars": len(pg["notes"]), "trigram_dup": notes_trigram_dup(pg["notes"], page_text(pg))}
     mainline_gaps = [{"code": "mainline_role_missing", "role": role,
                       "detail": "no sentence matched the %s role; no page or claim was fabricated" % role}
                      for role in ml.get("gaps", [])]

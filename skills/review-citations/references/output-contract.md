@@ -140,7 +140,7 @@
 - `uncertainties` 是字符串列表，自动生成以下类别：无法解析到可验证来源内容的 link；仅依据元数据判定的 link；仅依据摘要的 link；低置信度 finding；`requires_review` finding；输入为摘录的提示；编号文献表存在但无法识别正文引文标记时提示需人工匹配。
 - `not_checked` 是对象列表，每项含 `facet`、`item`、`reason`，可有 `detail`/`hint`。常见 reason：
   - `pdf_text_unavailable`（facet `harvest`，`item` 为文件名，`hint` 建议用环境 PDF 工具转文本后 `--with-dir`）；
-  - `no_source_texts_provided`（facet `citation_support`，来源仅元数据，同一规则的多条缺来源引用合并为一条 `E01`/`E02` finding，列 `ref_ids`/`link_ids`，各 link 仍为 `undetermined`）；
+  - `no_source_texts_provided`（facet `citation_support`，来源仅元数据或缺失，每条缺来源引用各出一条 `E01`/`E02` finding（带 `ref_id`/`claim_id` 与文献元数据），各 link 为 `undetermined`）；
   - `citation_style_not_detected`（facet `citation_support`，编号文献表存在但正文未识别出引文标记，跳过 `D02` 未引检查）；
   - `excerpt_only` / `not_full_manuscript`（facet `academic_norm`、`method_design`、`statistical_report` 等的摘录级未检查，见 `rc_rules` 输出）；
   - 各 `norm_checks` 中 `status: "not_checked"` 的规范项。

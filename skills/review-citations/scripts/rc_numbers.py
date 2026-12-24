@@ -714,13 +714,24 @@ def run_checks(bundle, segs, info):
                 else:
                     add_check("T03", True, f"no numeric p comparison needed {detail_base}", sid=sa["sid"], pair=pair_key)
             else:
-                # T19: abstract claims significance, matched results give neither p nor statement
-                traceable = any(
-                    P["s"]["doc"] == sa["doc"] and P["section_kind"] == "results"
-                    and (P["st"]["positive"] or P["st"]["statements"]
-                         or any(p_side(q["value"], q["comparator"], alpha) == "sig" for q in P["pvals"]))
-                    for P in B_profiles
-                )
+                # T19: abstract claims significance, matched results give neither p nor statement.
+                # Traceable only when another Results sentence reports the SAME abstract p-value pair,
+                # or (abstract has no numeric p) a topically overlapping Results sentence is significant.
+                pa_pairs = {(q["comparator"], _canon_float(q["value"])) for q in pa}
+                sa_toks = set(A["tok_set"]) | set(B["tok_set"])
+                traceable = False
+                for P in B_profiles:
+                    if P["s"]["doc"] != sa["doc"] or P["section_kind"] != "results" or P["s"]["sid"] == sb["sid"]:
+                        continue
+                    sig_here = bool(P["st"]["positive"] or P["st"]["statements"]
+                                    or any(p_side(q["value"], q["comparator"], alpha) == "sig" for q in P["pvals"]))
+                    if not sig_here:
+                        continue
+                    same_p = bool(pa_pairs) and any((q["comparator"], _canon_float(q["value"])) in pa_pairs for q in P["pvals"])
+                    same_topic = len(P["tok_set"] & sa_toks) >= 2
+                    if same_p or (not pa_pairs and same_topic):
+                        traceable = True
+                        break
                 if A["section_kind"] == "abstract" and effective_a == "sig" and B["section_kind"] == "results" \
                         and not pb and not st_b["statements"] and (pa or st_a["positive"]) \
                         and sa["sid"] not in mismatch_sids and not traceable:

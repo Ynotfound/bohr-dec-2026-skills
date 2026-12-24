@@ -791,6 +791,9 @@ def normalize_reference(item, number=None, origin="structured", loc=None, origin
         rec["version"] = _text_of(_first(item, ("version", "edition")))
         rec["note"] = _text_of(_first(item, ("note", "notes", "comment", "remark")))
         rec["published_date"] = _text_of(_first(item, ("published", "published_at", "publication_date", "date")))
+        rec["retracted_hint"] = _first(item, ("retracted", "is_retracted"))
+        rec["corrected_hint"] = _first(item, ("corrected", "is_corrected", "has_correction"))
+        rec["preprint_hint"] = _first(item, ("preprint", "is_preprint", "posted_preprint"))
     else:
         rec["raw"] = _text_of(item)
         rec["_structured"] = False
@@ -831,6 +834,8 @@ def normalize_source(item, idx=0, origin="structured"):
             "version": _text_of(_first(item, ("version", "edition", "label"))),
             "retracted": _first(item, ("retracted", "is_retracted")),
             "correction": _text_of(_first(item, ("correction", "erratum", "corrigendum", "expression_of_concern"))),
+            "corrected_hint": _first(item, ("corrected", "is_corrected", "has_correction")),
+            "preprint_hint": _first(item, ("preprint", "is_preprint", "posted_preprint")),
             "ref_hint": _first(item, ("ref_hint", "ref_hints", "ref_id", "ref", "reference", "reference_number", "ref_number", "ref_num", "citation", "citation_number", "cites", "number")),
             "locator_text": _text_of(_first(item, ("locator", "location", "page", "section", "paragraph", "anchor", "where", "position", "line"))),
             "note": _text_of(_first(item, ("note", "notes", "comment", "remark"))),

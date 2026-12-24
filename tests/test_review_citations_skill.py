@@ -728,7 +728,7 @@ class ReviewCitationsTest(unittest.TestCase):
         self.assertIn('verification: OK', ve.stdout)
 
 
-    def test_23_real_world_formats_style_guard_and_e02_consolidation(self):
+    def test_23_real_world_formats_style_guard_and_per_link_e02(self):
         def run_case(name, text):
             case = {'case_id': name, 'manuscript': {'filename': name + '.md', 'text': text}}
             path = self.make_case(name, case)
@@ -763,8 +763,11 @@ class ReviewCitationsTest(unittest.TestCase):
         self.assertEqual(next(v for k, v in cited.items() if 'In 2020' in k), [])
         self.assertEqual(next(v for k, v in cited.items() if 'March and June 2021' in k), [])
         e02 = by_rule(vanc, 'E02')
-        self.assertEqual(len(e02), 1)
-        self.assertEqual(e02[0]['ref_ids'], ['1', '2'])
+        self.assertEqual(len(e02), len(vanc['citation_links']))
+        self.assertEqual(sorted({f['ref_id'] for f in e02}), ['1', '2'])
+        self.assertTrue(all(f['status'] == 'needs_review' and f['requires_review'] for f in e02))
+        self.assertTrue(all('DOI 10.5555/vanc.' in f['reason'] for f in e02))
+        self.assertEqual({l['verdict'] for l in vanc['citation_links']}, {'undetermined'})
 
         # numbered reference list without recognisable in-text markers: no D02 accusations
         style = run_case('style', (
@@ -783,7 +786,7 @@ class ReviewCitationsTest(unittest.TestCase):
                             for n in style['not_checked']))
         self.assertTrue(any('In-text citation markers could not be detected' in u for u in style['uncertainties']))
 
-        # no source texts for three cited references: one consolidated E02, links undetermined
+        # no source texts for three cited references: one E02 finding per citation link, links undetermined
         e02res = run_case('e02multi', (
             '## Introduction\n\n'
             'First claim cites one source [1]. Second claim cites another source [2]. Third claim cites a third source [3].\n\n'
@@ -793,12 +796,16 @@ class ReviewCitationsTest(unittest.TestCase):
             '[3] C. Kim (2022). Third source record. Journal of Tests 3(1): 1-9. doi:10.5555/e.2022.003\n'
         ))
         e02 = by_rule(e02res, 'E02')
-        self.assertEqual(len(e02), 1)
-        self.assertEqual(e02[0]['ref_ids'], ['1', '2', '3'])
-        self.assertEqual(e02[0]['link_ids'], ['L001', 'L002', 'L003'])
-        self.assertEqual(e02[0]['status'], 'needs_review')
-        self.assertTrue(e02[0]['requires_review'])
+        self.assertEqual(len(e02), 3)
+        self.assertEqual([f['ref_id'] for f in e02], ['1', '2', '3'])
+        self.assertEqual([f['claim_id'] for f in e02], ['CL001', 'CL002', 'CL003'])
+        self.assertTrue(all(f['status'] == 'needs_review' and f['requires_review'] and f['judgment'] == 'undetermined'
+                            for f in e02))
+        for f, doi in zip(e02, ('10.5555/e.2020.001', '10.5555/e.2021.002', '10.5555/e.2022.003')):
+            self.assertIn('DOI ' + doi, f['reason'])
+        self.assertEqual([l['link_id'] for l in e02res['citation_links']], ['L001', 'L002', 'L003'])
         self.assertEqual({l['verdict'] for l in e02res['citation_links']}, {'undetermined'})
+        self.assertTrue(all('no_source_record' in l.get('notes', []) for l in e02res['citation_links']))
 
     def test_24_numeric_traceability_and_prose_declarations(self):
         def run_case(name, text):
@@ -858,6 +865,137 @@ class ReviewCitationsTest(unittest.TestCase):
         n01 = ids(missing, 'N01')
         self.assertEqual(len(n01), 1)
         self.assertEqual(ids(missing, 'T03'), [])
+
+    def test_25_metadata_flag_fields_and_t19_traceability(self):
+        def run_case(name, case):
+            path = self.make_case(name, case)
+            out = self.tmp / (name + '_out')
+            r = run_cli('run', path, '--out', out, '--fresh')
+            self.assertEqual(r.returncode, 0, r.stdout[-400:] + r.stderr[-300:])
+            v = run_cli('verify', out / 'result.json', path)
+            self.assertEqual(v.returncode, 0, v.stdout[-300:])
+            self.assertIn('verification: OK', v.stdout)
+            return load_json(out / 'result.json')
+
+        def by_rule(res, rid):
+            return [f for f in res['findings'] if f['rule_id'] == rid]
+
+        # documented boolean metadata hints (corrected / preprint / retracted) on sources drive R01-R03
+        flags = run_case('flags', {
+            'case_id': 'flags-01',
+            'manuscript': {'filename': 'flags.md', 'text': (
+                '## Introduction\n\n'
+                'The first trial reported that compound Z reduced marker X by 12% (Smith et al., 2020) [1]. '
+                'A second trial reported a similar reduction with compound Z (Lee et al., 2021) [2]. '
+                'A third trial reported a smaller reduction with compound Z (Kim et al., 2019) [3]. '
+                'A fourth trial reported a neutral effect with compound Z (Diaz et al., 2018) [4].\n\n'
+                '## References\n\n'
+                '[1] A. Smith, B. Brown (2020). First corrected trial of compound Z. Journal of Tests 1(1): 1-9. doi:10.5555/f.2020.001\n'
+                '[2] C. Lee, D. Park (2021). Second flagged trial of compound Z. Journal of Tests 2(1): 1-9. doi:10.5555/f.2021.002\n'
+                '[3] E. Kim, F. Han (2019). Third retracted trial of compound Z. Journal of Tests 3(1): 1-9. doi:10.5555/f.2019.003\n'
+                '[4] G. Diaz, H. Ruiz (2018). Fourth clean trial of compound Z. Journal of Tests 4(1): 1-9. doi:10.5555/f.2018.004\n'
+            )},
+            'sources': [
+                {'source_id': 'S1', 'ref_hint': '1', 'title': 'First corrected trial of compound Z',
+                 'authors': 'A. Smith, B. Brown', 'year': 2020, 'venue': 'Journal of Tests', 'doi': '10.5555/f.2020.001',
+                 'corrected': True, 'correction': False,
+                 'text': 'In the trial, compound Z reduced marker X by 12% compared with placebo.'},
+                {'source_id': 'S2', 'ref_hint': '2', 'title': 'Second flagged trial of compound Z',
+                 'authors': 'C. Lee, D. Park', 'year': 2021, 'venue': 'Journal of Tests', 'doi': '10.5555/f.2021.002',
+                 'preprint': True,
+                 'text': 'Compound Z reduced marker X by 11% versus control in the second trial.'},
+                {'source_id': 'S3', 'ref_hint': '3', 'title': 'Third retracted trial of compound Z',
+                 'authors': 'E. Kim, F. Han', 'year': 2019, 'venue': 'Journal of Tests', 'doi': '10.5555/f.2019.003',
+                 'retracted': True,
+                 'text': 'Compound Z reduced marker X by 8% in the third trial.'},
+                {'source_id': 'S4', 'ref_hint': '4', 'title': 'Fourth clean trial of compound Z',
+                 'authors': 'G. Diaz, H. Ruiz', 'year': 2018, 'venue': 'Journal of Tests', 'doi': '10.5555/f.2018.004',
+                 'text': 'Compound Z had a neutral effect on marker X in the fourth trial.'},
+            ],
+        })
+        refs = {x['ref_id']: x for x in flags['references']}
+        self.assertTrue(refs['1']['corrected'])
+        self.assertTrue(refs['3']['retracted'])
+        self.assertEqual((refs['4']['corrected'], refs['4']['is_preprint'], refs['4']['retracted']), (False, False, False))
+        src = {s['source_id']: s for s in flags['sources']}
+        self.assertEqual((src['S1']['corrected'], src['S2']['retracted'], src['S3']['retracted']), (True, False, True))
+        r02 = by_rule(flags, 'R02')
+        self.assertEqual({f['ref_id'] for f in r02}, {'1'})
+        self.assertTrue(r02 and all(f['status'] == 'needs_review' for f in r02))
+        # R03 fires from the source-level 'preprint': true flag alone (reference text and venue are neutral)
+        r03 = by_rule(flags, 'R03')
+        self.assertEqual({f['ref_id'] for f in r03}, {'2'})
+        self.assertTrue(r03 and all('(S2)' in f['reason'] for f in r03))
+        r01 = by_rule(flags, 'R01')
+        self.assertEqual({f['ref_id'] for f in r01}, {'3'})
+        self.assertTrue(r01 and all(f['severity'] == 'critical' for f in r01))
+        self.assertEqual([l['verdict'] for l in flags['citation_links'] if l['ref_id'] == '3'], ['unsupported', 'unsupported'])
+        self.assertEqual({l['verdict'] for l in flags['citation_links'] if l['ref_id'] == '4'}, {'supported'})
+
+        # structured reference records: boolean hints reach the same R rules even without a journal-venue hint
+        struct_flags = run_case('flagsref', {
+            'case_id': 'flags-ref-01',
+            'manuscript': {'filename': 'flagsref.md', 'text': (
+                '## Introduction\n\n'
+                'Prior work described the first structured reference [1]. '
+                'Prior work described the second structured reference [2]. '
+                'Prior work described the third structured reference [3].\n'
+            )},
+            'references': [
+                {'number': 1, 'authors': 'A. Smith', 'year': 2020, 'title': 'First structured reference',
+                 'venue': 'Journal of Tests', 'doi': '10.5555/sr.2020.001', 'corrected': True},
+                {'number': 2, 'authors': 'B. Lee', 'year': 2021, 'title': 'Second structured reference',
+                 'venue': 'Journal of Tests', 'doi': '10.5555/sr.2021.002', 'preprint': True},
+                {'number': 3, 'authors': 'C. Kim', 'year': 2019, 'title': 'Third structured reference',
+                 'venue': 'Journal of Tests', 'doi': '10.5555/sr.2019.003', 'retracted': True},
+            ],
+        })
+        srefs = {x['ref_id']: x for x in struct_flags['references']}
+        self.assertTrue(srefs['1']['corrected'])
+        self.assertTrue(srefs['2']['is_preprint'])
+        self.assertTrue(srefs['3']['retracted'])
+        self.assertEqual(sorted(f['rule_id'] for f in struct_flags['findings'] if f['rule_id'] in ('R01', 'R02', 'R03', 'E02')),
+                         ['E02', 'E02', 'R01', 'R02', 'R03'])
+
+        def build19(absline, results_lines):
+            return (
+                '## Abstract\n\n' + absline + '\n\n'
+                '## Introduction\n\n'
+                'Symptom burden remains a major problem in primary care, and existing treatments show modest benefit in adults.\n\n'
+                '## Methods\n\n'
+                'We randomly assigned 240 adults to compound Q or placebo and measured symptom score at 12 weeks.\n\n'
+                '## Results\n\n' + ' '.join(results_lines) + '\n\n'
+                '## Discussion\n\n'
+                'In this randomized trial, compound Q changed symptom score at 12 weeks compared with placebo.\n'
+            )
+
+        pct_line = ('At 12 weeks, 62% of participants receiving compound Q reported symptom improvement '
+                    'compared with 48% receiving placebo.')
+        other_line = ('In a prespecified safety analysis, adverse event rates were 3% with active treatment '
+                      'and 4% with vehicle (p = 0.03).')
+        abs_p = 'In a randomized trial of 240 adults, compound Q reduced symptom score at 12 weeks (p < 0.001).'
+
+        # another significant Results sentence on an unrelated outcome must not hide the untraceable abstract claim
+        t19diff = run_case('t19diff', {'case_id': 't19diff', 'manuscript': {'filename': 't19diff.md',
+                           'text': build19(abs_p, [pct_line, other_line])}})
+        t19 = by_rule(t19diff, 'T19')
+        self.assertEqual(len(t19), 1)
+        self.assertEqual(t19[0]['status'], 'needs_review')
+        self.assertTrue(t19[0]['requires_review'])
+
+        # the same abstract p-value pair reported again in Results keeps T19 silent
+        same_line = ('In the prespecified model, the between-group difference in symptom score remained '
+                     'significant (p < 0.001).')
+        t19same = run_case('t19same', {'case_id': 't19same', 'manuscript': {'filename': 't19same.md',
+                           'text': build19(abs_p, [pct_line, same_line])}})
+        self.assertEqual(by_rule(t19same, 'T19'), [])
+
+        # abstract significance without a numeric p: a topically overlapping significant Results sentence is traceable
+        abs_w = 'In a randomized trial of 240 adults, compound Q significantly reduced symptom score at 12 weeks.'
+        topic_line = ('In the prespecified model, compound Q remained associated with lower symptom score (p = 0.02).')
+        t19topic = run_case('t19topic', {'case_id': 't19topic', 'manuscript': {'filename': 't19topic.md',
+                            'text': build19(abs_w, [pct_line, topic_line])}})
+        self.assertEqual(by_rule(t19topic, 'T19'), [])
 
 
 if __name__ == '__main__':

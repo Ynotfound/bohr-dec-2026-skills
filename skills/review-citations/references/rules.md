@@ -67,7 +67,7 @@
 | `T16` | statistical_report / fact_error / major | 比值类效应（OR/HR/RR/IRR）取值不合法（≤ 0），或报告格式明显不合法 |
 | `T17` | statistical_report / fact_error / major | 亚组计数超过总数或与总数/亚组合计矛盾 |
 | `T18` | statistical_report / fact_error / major | 摘要/结论与正文对同一主题的显著性结论相反（摘要称显著结果，正文对应处为阴性结果，或反之） |
-| `T19` | statistical_report / insufficient_evidence / minor | 摘要声称显著的结果在匹配的结果句里既没有 p 值也没有置信区间/显著性表述支撑（若同一稿件 Results 其他句已给出显著 p 值或显著性表述则视为可追溯，不报 T19） |
+| `T19` | statistical_report / insufficient_evidence / minor | 摘要声称显著的结果在匹配的结果句里既没有 p 值也没有置信区间/显著性表述支撑（仅在以下情形视为可追溯而不报 T19：同一稿件 Results 其他句报告了与摘要相同的 p 值；或摘要未给数字 p 时，Results 中与摘要/匹配句共享 ≥ 2 个主题词且显著的句子。无关结局的显著句不视为可追溯） |
 | `T20` | statistical_report / fact_error / major | 同一类效应估计值（OR/HR/RR/均值差等）在摘要与正文对应句之间数值不一致 |
 | `A02` | argument_chain / insufficient_evidence / major | 结论声称的数值/效应在结果、讨论与表格中均找不到依据 |
 
@@ -83,12 +83,12 @@
 
 | ID | Facet / 类型 / 严重度 | 触发条件与判定 |
 |---|---|---|
-| `R01` | factual / fact_error / critical | 主张引用的参考文献被来源元数据标为撤稿（`retracted: true` 或状态/类型含 retracted/withdrawn/撤稿）；link 判 `unsupported`，状态 `issue` |
-| `R02` | factual / insufficient_evidence / major | 引用来源存在更正/勘误（`corrected: true` 或 `erratum/corrigendum/correction` 元数据）；提示核对更正内容 |
-| `R03` | factual / insufficient_evidence / major（非实质性主张为 minor） | 仅依赖预印本且未提供同行评议版本（引用条目和/或来源标为 preprint/bioRxiv/medRxiv/arXiv/Research Square/SSRN 等，且无正式发表版）；提示标注预印本身份。状态为 `issue`；非实质性主张另标 `requires_review` |
+| `R01` | factual / fact_error / critical | 主张引用的参考文献或来源记录标为撤稿（`retracted: true`/`is_retracted` 布尔字段，或状态/类型/备注含 retracted/withdrawn/撤稿）；link 判 `unsupported`，状态 `issue` |
+| `R02` | factual / insufficient_evidence / major | 引用来源或参考文献记录存在更正/勘误（`corrected: true`/`is_corrected`/`has_correction` 布尔字段，或 `correction`/`erratum`/`corrigendum`/`expression_of_concern` 元数据；`correction: false` 不算）；提示核对更正内容 |
+| `R03` | factual / insufficient_evidence / major（非实质性主张为 minor） | 仅依赖预印本且未提供同行评议版本（引用条目和/或来源标为预印本：`preprint: true`/`is_preprint`/`peer_reviewed: false` 布尔字段，或类型/出处/备注含 preprint/bioRxiv/medRxiv/arXiv/Research Square/SSRN 等，且无正式发表版）；提示标注预印本身份。状态为 `issue`；非实质性主张另标 `requires_review` |
 | `R04` | factual / fact_error（版本数值有实质差异）或 insufficient_evidence / major | 主张引用了属于同一作品分组（共享强标识符或标题高度相似）的预印本，而输入提供了该作品的正式发表版；比较两版本数字，不一致时 `fact_error`，并给出正式版证据与引用建议 |
-| `E01` | citation_support / insufficient_evidence / major | 引用对应来源记录存在，但没有可用全文文本（仅元数据/标题/摘要过短）→ link `undetermined`，备注 `metadata_only`；全部同类 link 按规则合并为一条 `E01` finding（状态 `needs_review`，列 `ref_ids`/`link_ids`） |
-| `E02` | citation_support / insufficient_evidence / major | 引用没有任何对应来源记录 → link `undetermined`，备注 `no_source_record`；全部同类 link 按规则合并为一条 `E02` finding（状态 `needs_review`，列 `ref_ids`/`link_ids`） |
+| `E01` | citation_support / insufficient_evidence / major | 引用对应来源记录存在，但没有可用全文文本（仅元数据/标题/摘要过短）→ 每条 citation link 各出一条 `E01` finding（状态 `needs_review`、`requires_review`，带 `ref_id`、`claim_id` 及文献标题/期刊/DOI），link 判 `undetermined`，备注 `metadata_only` |
+| `E02` | citation_support / insufficient_evidence / major | 引用没有任何对应来源记录 → 每条 citation link 各出一条 `E02` finding（状态 `needs_review`、`requires_review`，带 `ref_id`、`claim_id` 及文献标题/期刊/DOI），link 判 `undetermined`，备注 `no_source_record` |
 | `E03` | citation_support / insufficient_evidence / minor | 来源只提供摘要文本（`text_kind == "abstract"`，即来源只有 `abstract` 字段或没有可用全文文本而仅摘要可用）；仍根据摘要给出判断，但 link 注明 `abstract_only`，状态为 `needs_review`，提醒不能用摘要代表全文 |
 | `S01` | citation_support / insufficient_evidence / major | 主张与引用来源的最佳句没有足够主题重叠（共享词 ≤ 1 且覆盖率 < 0.25，且主张至少 2 个内容词）→ `unsupported` |
 | `S02` | citation_support / insufficient_evidence / minor | 来源只覆盖主张的一部分内容（没有触发任何其他支持类规则且覆盖率低于 0.65）→ `partially_supported` |
@@ -144,7 +144,7 @@ Verdict 聚合（每个 claim 一个 `support.verdict`，每个 link 一个 `ver
 ## 8. 已知限制
 
 - 仅做词法/模式/数值启发式，不做语义蕴含推理或世界知识判断；转述幅度大、隐喻、跨段落推理的主张可能漏报或误报（不确定时进入 `needs_review`/`uncertainties`，但并非所有语义错误都能被捕获）。
-- 不联网查询 DOI/撤稿/版本数据库；`R01`–`R04`、`E01`–`E03` 依赖输入中显式提供的元数据字段（`retracted`、`corrected`、`preprint`、`doi`、`arxiv`、`abstract`、`text` 等）。输入没标撤稿或没给正式版本时，脚本不会猜测。
+- 不联网查询 DOI/撤稿/版本数据库；`R01`–`R04`、`E01`–`E03` 依赖输入中显式提供的元数据字段（`retracted`、`corrected`、`preprint`、`doi`、`arxiv`、`abstract`、`text` 等；来源与结构化参考文献上的布尔字段 `retracted`/`is_retracted`、`corrected`/`is_corrected`/`has_correction`、`preprint`/`is_preprint` 会被识别，`correction: false` 等否定值不误判）。输入没标撤稿或没给正式版本时，脚本不会猜测。
 - `D07`/`D08` 仅把参考文献条目与输入 `sources` 中提供的元数据（年份、DOI、卷、期、页码、标题）逐字段比较，不向出版社或 DOI 注册库核验；某一方缺少某字段时不做该字段比较（不写入 mismatch）。发现不一致时 finding 标 `needs_review` 并在 `uncertainties` 说明列出的是输入记录值、正确值需查出版社记录；`D09` 只按模式识别占位符/明显非法标识符，不能证明一个格式合法的标识符真实存在。
 - 不解析图表坐标/图片中的数字，只解析 Markdown/文本管道表格与正文；扫描版 PDF 无 OCR。
 - 引用与来源匹配采用编号/作者-年份/标题/强标识符启发式（含重音折叠、叙述式/中文作者-年份、年份后缀）；非标准引文格式或严重歧义的作者-年份对应可能无法完全还原，作者-年份歧义会以 `D10` 与候选 `ref_ids` 暴露，供人工复核；正文纯上标等无法识别的数字引用风格会跳过 `D02` 未引检查并在 `not_checked` 记 `citation_style_not_detected`。

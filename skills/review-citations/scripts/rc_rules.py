@@ -678,7 +678,7 @@ def run_rules(bundle, segs, refs, citations, claims, links, info, support=None):
     if not bundle.get("sources"):
         not_checked.append({
             "facet": "citation_support", "item": "source_text_verification", "reason": "no_source_texts_provided",
-            "detail": "No source texts were supplied, so citation support can only be judged for reference metadata; one consolidated E02 finding lists the affected references and every citation link is marked undetermined.",
+            "detail": "No source texts were supplied, so citation support can only be judged for reference metadata; each citation link without a source record is reported as its own E02 finding and marked undetermined.",
         })
 
     # findings already attached to claims (support + numeric)

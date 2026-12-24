@@ -217,6 +217,18 @@ def _identifier_issues(text: str, doi: str, arxiv: str, pmid: str, url: str):
     return sorted(issues)
 
 
+def _hint_true(value):
+    """Interpret boolean-ish metadata hints ('corrected': true / 'yes' / 'retracted' / 'medRxiv')."""
+    if value is True:
+        return True
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("true", "yes", "y", "1", "preprint", "retracted", "retraction", "corrected", "correction", "erratum", "withdrawn"):
+            return True
+        return bool(re.search(r"preprint|medrxiv|biorxiv|arxiv", low))
+    return False
+
+
 def parse_reference_entry(raw: str, number=None, origin=None, loc=None, origin_doc=None, idx=0, structured=None):
     """Parse a raw reference entry into structured fields with low-confidence flags."""
     raw = raw or ""
@@ -448,14 +460,17 @@ def parse_reference_entry(raw: str, number=None, origin=None, loc=None, origin_d
     }
     out["title_key"] = title_key(out["title"] or "")
     # apply hints
-    hint_text = " ".join([out["type_hint"], out["status_hint"], out["note"]]).lower()
-    if re.search(r"\bretract", hint_text):
+    hint_text = " ".join([out["type_hint"], out["status_hint"], out["note"],
+                          str(structured.get("retracted_hint") or ""),
+                          str(structured.get("corrected_hint") or ""),
+                          str(structured.get("preprint_hint") or "")]).lower()
+    if _hint_true(structured.get("retracted_hint")) or re.search(r"\bretract", hint_text):
         flags.add("retracted")
-    if re.search(r"\b(erratum|corrigendum|correction)\b", hint_text):
+    if _hint_true(structured.get("corrected_hint")) or re.search(r"\berrat(?:um|a)\b|\bcorrigend(?:um|a)\b|\bcorrect(?:ion|ed|ions)\b", hint_text):
         flags.add("correction")
     if "expression of concern" in hint_text:
         flags.add("expression_of_concern")
-    if structured.get("peer_reviewed_hint") is False:
+    if _hint_true(structured.get("preprint_hint")) or structured.get("peer_reviewed_hint") is False:
         source_type = "preprint" if source_type in ("unknown", "journal") else source_type
         flags.add("preprint")
     elif structured.get("peer_reviewed_hint") is True and source_type == "preprint" and not is_preprint:
@@ -758,7 +773,8 @@ def collect_references(bundle, segs):
             structured = {k: r.get(k) for k in (
                 "authors", "year", "title", "venue", "doi", "arxiv", "pmid", "url", "abstract", "type_hint",
                 "status_hint", "peer_reviewed_hint", "work_id", "version", "note", "volume", "issue", "pages",
-                "year_suffix", "author_candidates", "identifier_issues") if r.get(k) not in (None, "")}
+                "year_suffix", "author_candidates", "identifier_issues",
+                "retracted_hint", "corrected_hint", "preprint_hint") if r.get(k) not in (None, "")}
             parsed = parse_reference_entry(
                 r.get("raw") or synthetic_raw, number=r.get("number"),
                 origin=r.get("origin") or "structured", loc=r.get("loc"), origin_doc=r.get("origin_doc"),

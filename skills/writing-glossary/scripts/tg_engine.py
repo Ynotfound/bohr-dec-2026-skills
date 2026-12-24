@@ -10,24 +10,51 @@ import tg_ops as O
 import tg_audit as A
 
 
+BRIEF_ALIASES = {
+    'domain': ['domain', 'field', 'discipline', 'area', 'subject', '领域', '学科'],
+    'subfield': ['subfield', 'sub_field', 'subdirection', 'sub_direction', 'direction', 'focus', 'branch', 'specialty',
+                 'subdiscipline', '子方向', '细分领域', '方向'],
+    'scope': ['scope', 'scope_note', 'scopeNote', 'scope_description', 'scopeDescription', 'coverage', '范围'],
+    'target_count': ['target_count', 'targetCount', 'target', 'quantity', 'count', 'expected_count', 'expectedCount',
+                     'target_size', 'targetSize', '目标数量'],
+    'language': ['language', 'lang', '语言'],
+    'concepts': ['concepts', 'concept_list', 'conceptList', 'topics', 'topic_list', 'topicList', 'keywords',
+                 'concept_names', 'conceptNames', '候选概念', '概念'],
+}
+BRIEF_KEYS = ['brief', 'task_brief', 'taskBrief', 'brief_path', 'briefPath', 'task_brief_path', 'taskBriefPath']
+
+
+def _load_brief_file(base, rel, diagnostics):
+    p = base / rel
+    if p.is_file():
+        try:
+            obj = U.read_json(p, 'brief')
+            return (obj if isinstance(obj, dict) else {}), p.name
+        except U.GlossaryError as e:
+            diagnostics.append('brief: ' + e.message)
+            return {}, p.name
+    diagnostics.append('brief: referenced file not found: %s' % Path(rel).name)
+    return None, None
+
+
 def _resolve_brief(case, base, diagnostics):
-    v = U.first(case, ['brief', 'task_brief'])
+    v = U.lookup(case, BRIEF_KEYS)
     brief, name = None, None
     if isinstance(v, dict):
-        brief, name = dict(v), 'inline'
-    elif isinstance(v, str):
-        p = base / v
-        if p.is_file():
-            try:
-                obj = U.read_json(p, 'brief')
-                brief, name = (obj if isinstance(obj, dict) else {}), p.name
-            except U.GlossaryError as e:
-                diagnostics.append('brief: ' + e.message)
-                brief = {}
+        ref = U.unwrap_ref(v)
+        if ref is not None:
+            brief, name = _load_brief_file(base, ref, diagnostics)
         else:
-            diagnostics.append('brief: referenced file not found: %s' % Path(v).name)
-    else:
-        for fn in ('brief.json', 'brief'):
+            brief, name = dict(v), 'inline'
+    elif isinstance(v, str) and v.strip():
+        ref = v.strip()
+        if ref.lower().endswith('.json') or (base / ref).is_file():
+            brief, name = _load_brief_file(base, ref, diagnostics)
+        else:
+            # treated as an absent brief reference; fall back to default files
+            brief = None
+    if brief is None:
+        for fn in ('brief.json', 'brief', 'task-brief.json', 'task_brief.json'):
             p = base / fn
             if p.is_file():
                 try:
@@ -39,9 +66,12 @@ def _resolve_brief(case, base, diagnostics):
                 break
     if brief is None:
         brief = {}
-    for k in ('domain', 'subfield', 'scope', 'target_count', 'target', 'concepts', 'language'):
-        if k not in brief and U.first(case, [k]) is not None:
-            brief[k] = case[k]
+    for canon, aliases in BRIEF_ALIASES.items():
+        cur = U.first(brief, aliases)
+        if cur is None:
+            cur = U.lookup(case, aliases)
+        if cur is not None:
+            brief[canon] = cur
     if not brief.get('domain'):
         brief['domain'] = '未声明领域'
         diagnostics.append('brief: domain not provided; recorded as 未声明领域')
@@ -57,15 +87,25 @@ def _resolve_brief(case, base, diagnostics):
 
 
 def _load_ref_json(case, base, keys, filenames, label, diagnostics):
-    v = U.first(case, keys)
-    if isinstance(v, (dict, list)):
-        return v, 'inline'
-    if isinstance(v, str):
-        p = base / v
+    v = U.lookup(case, keys)
+    if isinstance(v, str) and v.strip():
+        rel = v.strip()
+        p = base / rel
         if p.is_file():
             return U.read_json(p, label), p.name
-        diagnostics.append('%s: referenced file not found: %s' % (label, Path(v).name))
+        diagnostics.append('%s: referenced file not found: %s' % (label, Path(rel).name))
         return None, None
+    if isinstance(v, dict):
+        ref = U.unwrap_ref(v)
+        if ref is not None:
+            p = base / ref
+            if p.is_file():
+                return U.read_json(p, label), p.name
+            diagnostics.append('%s: referenced file not found: %s' % (label, Path(ref).name))
+            return None, None
+        return v, 'inline'
+    if isinstance(v, list):
+        return v, 'inline'
     for fn in filenames:
         p = base / fn
         if p.is_file():
@@ -74,14 +114,24 @@ def _load_ref_json(case, base, keys, filenames, label, diagnostics):
 
 
 def _resolve_existing(case, base, diagnostics):
-    lib, name = _load_ref_json(case, base, ['existing_library', 'existing-library', 'library', 'old_table', 'existing_terms'],
-                               ['existing-library.json', 'existing_library.json', 'existing-library', 'library.json'],
+    lib, name = _load_ref_json(case, base,
+                               ['existing_library', 'existing-library', 'existingLibrary', 'library', 'old_table',
+                                'oldTable', 'existing_terms', 'existingTerms', 'terms_library', 'old-library'],
+                               ['existing-library.json', 'existing_library.json', 'existingLibrary.json',
+                                'old-table.json', 'old_table.json', 'library.json', 'existing-library', 'old-table',
+                                'library'],
                                'existing_library', diagnostics)
     evd, ev_name = None, None
-    if isinstance(lib, dict) and isinstance(lib.get('evidence'), list):
-        evd = lib['evidence']
-    evd2, ev_name2 = _load_ref_json(case, base, ['existing_evidence', 'existing-evidence', 'old_evidence'],
-                                    ['existing-evidence.json', 'existing_evidence.json', 'existing-evidence'],
+    if isinstance(lib, dict):
+        for ek in ('evidence', 'existing_evidence', 'existingEvidence', 'old_evidence'):
+            if isinstance(lib.get(ek), list):
+                evd = lib[ek]
+                break
+    evd2, ev_name2 = _load_ref_json(case, base,
+                                    ['existing_evidence', 'existing-evidence', 'existingEvidence', 'old_evidence',
+                                     'oldEvidence', 'evidence_records', 'evidenceRecords'],
+                                    ['existing-evidence.json', 'existing_evidence.json', 'existingEvidence.json',
+                                     'old-evidence.json', 'old_evidence.json', 'evidence.json', 'existing-evidence'],
                                     'existing_evidence', diagnostics)
     if evd is None and evd2 is not None:
         evd, ev_name = evd2, ev_name2
@@ -89,10 +139,16 @@ def _resolve_existing(case, base, diagnostics):
 
 
 def _resolve_requests(case, base, diagnostics):
-    raw, name = _load_ref_json(case, base, ['change_requests', 'change-requests', 'requests', 'maintenance_requests'],
-                               ['change-requests.json', 'change_requests.json', 'requests.json'], 'change_requests', diagnostics)
+    raw, name = _load_ref_json(case, base,
+                               ['change_requests', 'change-requests', 'changeRequests', 'requests',
+                                'maintenance_requests', 'maintenanceRequests', 'request_list', 'requestList',
+                                'changes_requested', 'changesRequested', 'requests_file'],
+                               ['change-requests.json', 'change_requests.json', 'changeRequests.json', 'requests.json',
+                                'maintenance-requests.json', 'change-requests'],
+                               'change_requests', diagnostics)
     if isinstance(raw, dict):
-        inner = U.first(raw, ['requests', 'change_requests', 'items', 'changes', 'tasks'])
+        inner = U.first(raw, ['requests', 'change_requests', 'changeRequests', 'request_list', 'requestList',
+                              'items', 'list', 'entries', 'changes', 'tasks', 'data'])
         if isinstance(inner, list):
             raw = inner
         elif U.first(raw, ['text', 'request', 'type', 'action']) is not None:
@@ -103,12 +159,33 @@ def _resolve_requests(case, base, diagnostics):
 
 
 def _mode(raw, rows, req_raw):
-    v = str(U.first(raw, ['mode', 'case_type', 'task_type', 'case', 'stage']) or '').strip().lower()
-    m = {'c01': 'audit', 'c02': 'build', 'c03': 'maintain', 'c1': 'audit', 'c2': 'build', 'c3': 'maintain'}
+    vraw = U.first(raw, ['mode', 'case_type', 'caseType', 'task_type', 'taskType', 'case', 'stage', 'scene', 'case_name'])
+    if isinstance(vraw, dict):
+        vraw = U.first(vraw, ['type', 'value', 'name', 'mode'])
+    v = str(vraw or '').strip().lower()
+    m = {'c01': 'audit', 'c02': 'build', 'c03': 'maintain', 'c1': 'audit', 'c2': 'build', 'c3': 'maintain',
+         'audit': 'audit', 'build': 'build', 'maintain': 'maintain', 'maintenance': 'maintain', 'update': 'maintain',
+         'curate': 'audit', 'curation': 'audit', 'library_audit': 'audit', 'build_library': 'build',
+         '审查': 'audit', '审计': 'audit', '核查': 'audit', '建设': 'build', '建库': 'build', '术语库建设': 'build',
+         '维护': 'maintain', '更新': 'maintain', '变更': 'maintain'}
     if v in m:
         return m[v], 'declared'
-    if v in ('build', 'audit', 'maintain'):
-        return v, 'declared'
+    key = v.replace('-', '_').replace(' ', '_')
+    if key in m:
+        return m[key], 'declared'
+    for tok, mode in (('c01', 'audit'), ('c02', 'build'), ('c03', 'maintain'),
+                      ('c1', 'audit'), ('c2', 'build'), ('c3', 'maintain')):
+        if tok in key:
+            return mode, 'declared'
+    for word in ('maintain', 'maintenance', 'update', '维护', '更新', '变更'):
+        if key.startswith(word) or word in key:
+            return 'maintain', 'declared'
+    for word in ('audit', 'review', 'curate', 'check', '审查', '审计', '核查'):
+        if key.startswith(word) or word in key:
+            return 'audit', 'declared'
+    for word in ('build', 'construct', 'create', 'construct', '建设', '建库'):
+        if key.startswith(word) or word in key:
+            return 'build', 'declared'
     if req_raw:
         return 'maintain', 'inferred'
     if rows:
@@ -699,7 +776,7 @@ def run_case(case_path, task_path=None):
     old_evs = O.normalize_existing_evidence(evd_raw)
     srcinfo = S.normalize_sources(raw, base, diagnostics)
     mode, mode_source = _mode(raw, rows, req_raw)
-    case_id = str(U.first(raw, ['case_id', 'caseId', 'case-id']) or base.name or 'case')
+    case_id = str(U.first(raw, ['case_id', 'caseId', 'case-id', 'caseID', 'case_key', 'caseKey', 'case_name']) or base.name or 'case')
     subfield = str(U.first(brief, ['subfield', 'sub_direction', 'direction', 'focus']) or '').strip()
     domain = str(U.first(brief, ['domain']) or '未声明领域').strip()
     target_count = brief.get('target_count')
@@ -861,7 +938,7 @@ def inspect_case(case_path):
     old_evs = O.normalize_existing_evidence(evd_raw)
     srcinfo = S.normalize_sources(raw, base, diag)
     mode, mode_source = _mode(raw, rows, req_raw)
-    return {'case_id': str(U.first(raw, ['case_id', 'caseId', 'case-id']) or base.name or 'case'),
+    return {'case_id': str(U.first(raw, ['case_id', 'caseId', 'case-id', 'caseID', 'case_key', 'caseKey', 'case_name']) or base.name or 'case'),
             'mode': mode, 'mode_source': mode_source, 'domain': brief.get('domain'),
             'fields_present': sorted(raw.keys()), 'brief_file': brief_name or '',
             'existing_library_rows': len(rows), 'existing_library_file': lib_name or '',

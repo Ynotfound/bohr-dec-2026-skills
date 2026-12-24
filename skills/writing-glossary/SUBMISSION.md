@@ -10,9 +10,9 @@
 
 ## 好作品
 
-- 交付内容：`SKILL.md`、`references/rules.md`、`references/contract.md`、8 个仅依赖 Python 3.10+ 标准库的脚本模块（`tg_cli.py`、`tg_engine.py`、`tg_sources.py`、`tg_terms.py`、`tg_audit.py`、`tg_ops.py`、`tg_verify.py`、`tg_util.py`）、完全虚构的自测样例 `assets/synthetic_case.json`、`GITHUB_URL.txt`、`LICENSE.txt`、`agents/openai.yaml`。
+- 交付内容：`SKILL.md`、`references/rules.md`、`references/contract.md`、8 个仅依赖 Python 3.10+ 标准库的脚本模块（`tg_cli.py`、`tg_engine.py`、`tg_sources.py`、`tg_terms.py`、`tg_audit.py`、`tg_ops.py`、`tg_verify.py`、`tg_util.py`）、完全虚构的自测样例 `assets/synthetic_case.json`、由该虚构样例生成的可复核产物示例 `examples/synthetic-demo/`（8 个产物 + `README.md`）、`GITHUB_URL.txt`、`LICENSE.txt`、`agents/openai.yaml`。
 - 核心设计一句话：以“逐字引文 + 实际阅读范围 + 学术来源”三重证据门槛决定收录或待补证，旧表清洗与维护请求全部落成可追溯变更记录，并用 V01–V15 自检锁定输出契约。
-- 演示命令：`python -B -X utf8 skills/writing-glossary/scripts/tg_cli.py demo --case skills/writing-glossary/assets/synthetic_case.json --out /tmp/tg-demo`
+- 演示命令：`python -B -X utf8 skills/writing-glossary/scripts/tg_cli.py run`（默认读 `/input/case.json`、`/input/task.md` 并写 `/app/output`）；自测：`python -B -X utf8 skills/writing-glossary/scripts/tg_cli.py demo --case skills/writing-glossary/assets/synthetic_case.json --out /tmp/tg-demo`
 - 测试命令：`python -B -X utf8 -m unittest discover -s tests -p test_writing_glossary_skill.py -v`
 
 ## 好效果
@@ -35,6 +35,13 @@
 
 - 旧表 7 行全部有归宿：T-005 中英错配修正为 `discharge plateau`；T-002 合并入 T-001；T-004 失效旧引文替换为可核验全文引文；T-006 自放电因仅来自非学术旧笔记转入待补证（`no_academic_source`）；容量保持率仅有摘要（`abstract_only`）；锚定基团因 S6 获取失败列为待补证（`access_failed`）且不引用任何证据。
 - 6 个维护请求 R1–R6 均有对应变更记录与结果（confirmed / already_merged / merged / confirmed / pending_only / reported）；重复构建产物逐字节一致（确定性）。
-- 测试：`repo/tests/test_writing_glossary_skill.py` 共 23 个用例全部通过，覆盖正常流程、边界（空材料、仅关键词提及、缩写与连字符术语、未知请求）、错误输入诊断与确定性。
+- 测试：`repo/tests/test_writing_glossary_skill.py` 共 30 个用例全部通过，覆盖正常流程、边界（空材料、仅关键词提及、缩写与连字符术语、未知请求、非学术/摘要来源不进入 collected 证据与边界）、嵌套路径/Markdown 来源卡/中文字段别名、请求类型同义词与结构化 pairs、内部异常的诚实 partial 兜底、`run` 一键入口，以及 `examples/synthetic-demo/` 与最新 build 产物逐字节一致。
+- 局限与失败条件（诚实声明）：
+  - 官方环境包不在本仓库内，未对官方 C01–C03 实际数据运行；全部示例数字均来自虚构样例。
+  - 仅读取给定离线材料，不联网、不调用模型；非学术来源、仅有摘要/元数据、未读或获取失败的来源不能支撑 collected 术语，只能作为线索或待补证。
+  - 定义与边界只做原文子句抽取或旧表继承，不改写；材料没有显式定义句时只列入待补证（`keyword_only_no_definition`/`gloss_without_definition` 等），没有显式边界时标记 `boundary_unspecified=true` 交人工复核。
+  - 字段别名覆盖常见命名变体，但无法识别的高度异构输入会表现为诊断、`unknown` 请求或待补证原因，不会猜测填补。
+  - 不做词义消歧或跨语言语义推理，配对只依据显式对照写法与归一化字符串。
+  - 内部异常时退出码 1 并写出 `status=partial` 的空结果（`verification.ok=false`、原因写入 `uncertainty.unfinished`），不会伪造术语或引文。
 
 自造样例，不代表官方评分。

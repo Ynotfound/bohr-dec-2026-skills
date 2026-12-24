@@ -1,0 +1,229 @@
+[
+  {
+    "id": "T-001",
+    "zh": "多硫化物",
+    "en": "polysulfide",
+    "subfield": "电化学表征",
+    "definition": "锂硫电池放电过程中形成的一类可溶性中间体",
+    "definition_basis": "explicit_definition",
+    "definition_source": "clause_extracted_from_quote",
+    "definition_inherited": false,
+    "definition_evidence_id": "EXEV-01",
+    "boundary": "穿梭效应（shuttle effect）仅指多硫化物在正负极之间迁移并与锂负极反应的现象",
+    "boundary_source": "quote",
+    "boundary_unspecified": false,
+    "boundary_evidence_id": "EXEV-11",
+    "aliases": [],
+    "acronyms": [],
+    "evidence_ids": [
+      "EXEV-01",
+      "EXEV-11",
+      "EXEV-02",
+      "EXEV-12",
+      "EXEV-13"
+    ],
+    "status": "collected",
+    "review_status": "pending_review",
+    "origin": "existing",
+    "original_id": "T-001",
+    "audit_issues": [
+      {
+        "row_id": "T-002",
+        "code": "duplicate_word_form",
+        "detail": "duplicate word form of T-001; merged into T-001",
+        "merged_into": "T-001"
+      }
+    ],
+    "source_note": "旧术语表 v1"
+  },
+  {
+    "id": "T-003",
+    "zh": "库仑效率",
+    "en": "Coulombic efficiency",
+    "subfield": "电化学表征",
+    "definition": "放电容量与充电容量之比，是评估锂硫电池可逆性的常用指标",
+    "definition_basis": "explicit_definition",
+    "definition_source": "clause_extracted_from_quote",
+    "definition_inherited": false,
+    "definition_evidence_id": "EXEV-03",
+    "boundary": "所读材料未给出显式使用边界，需结合上下文判断",
+    "boundary_source": "none",
+    "boundary_unspecified": true,
+    "boundary_evidence_id": "",
+    "aliases": [],
+    "acronyms": [],
+    "evidence_ids": [
+      "EXEV-03",
+      "EXEV-08"
+    ],
+    "status": "collected",
+    "review_status": "pending_review",
+    "origin": "existing",
+    "original_id": "T-003",
+    "audit_issues": [],
+    "source_note": "旧术语表 v1"
+  },
+  {
+    "id": "T-004",
+    "zh": "穿梭效应",
+    "en": "shuttle effect",
+    "subfield": "电化学表征",
+    "definition": "电解液中可溶性多硫化物在正负极间反复迁移造成的活性物质损失与容量衰减",
+    "definition_basis": "explicit_definition",
+    "definition_source": "clause_extracted_from_quote",
+    "definition_inherited": false,
+    "definition_evidence_id": "EXEV-12",
+    "boundary": "穿梭效应（shuttle effect）仅指多硫化物在正负极之间迁移并与锂负极反应的现象",
+    "boundary_source": "quote",
+    "boundary_unspecified": false,
+    "boundary_evidence_id": "EXEV-11",
+    "aliases": [],
+    "acronyms": [],
+    "evidence_ids": [
+      "EXEV-12",
+      "EXEV-11",
+      "EXEV-13"
+    ],
+    "status": "collected",
+    "review_status": "pending_review",
+    "origin": "existing",
+    "original_id": "T-004",
+    "audit_issues": [
+      {
+        "row_id": "T-004",
+        "code": "quote_not_found",
+        "detail": "existing quote EXEV-04 could not be verified in source S4 (not_found)"
+      }
+    ],
+    "source_note": "旧术语表 v1"
+  },
+  {
+    "id": "T-005",
+    "zh": "放电平台",
+    "en": "discharge plateau",
+    "subfield": "电化学表征",
+    "definition": "放电曲线中电压变化平缓的区段",
+    "definition_basis": "explicit_definition",
+    "definition_source": "clause_extracted_from_quote",
+    "definition_inherited": false,
+    "definition_evidence_id": "EXEV-05",
+    "boundary": "所读材料未给出显式使用边界，需结合上下文判断",
+    "boundary_source": "none",
+    "boundary_unspecified": true,
+    "boundary_evidence_id": "",
+    "aliases": [
+      "discharge capacity"
+    ],
+    "acronyms": [],
+    "evidence_ids": [
+      "EXEV-05",
+      "EXEV-10"
+    ],
+    "status": "collected",
+    "review_status": "pending_review",
+    "origin": "existing",
+    "original_id": "T-005",
+    "audit_issues": [
+      {
+        "row_id": "T-005",
+        "code": "concept_mismatch",
+        "detail": "existing mapping 放电平台 / discharge capacity unsupported; full-text gloss indicates 放电平台 / discharge plateau",
+        "before": {
+          "zh": "放电平台",
+          "en": "discharge capacity"
+        },
+        "after": {
+          "zh": "放电平台",
+          "en": "discharge plateau"
+        },
+        "resolved": true
+      }
+    ],
+    "source_note": "旧术语表 v1"
+  },
+  {
+    "id": "T-007",
+    "zh": "循环伏安法",
+    "en": "cyclic voltammetry",
+    "subfield": "电化学表征",
+    "definition": "通过线性扫描电位并记录响应电流来表征电极反应可逆性的方法",
+    "definition_basis": "explicit_definition",
+    "definition_source": "clause_extracted_from_quote",
+    "definition_inherited": false,
+    "definition_evidence_id": "EXEV-07",
+    "boundary": "所读材料未给出显式使用边界，需结合上下文判断",
+    "boundary_source": "none",
+    "boundary_unspecified": true,
+    "boundary_evidence_id": "",
+    "aliases": [
+      "CV"
+    ],
+    "acronyms": [
+      "CV"
+    ],
+    "evidence_ids": [
+      "EXEV-07",
+      "EXEV-09"
+    ],
+    "status": "collected",
+    "review_status": "pending_review",
+    "origin": "existing",
+    "original_id": "T-007",
+    "audit_issues": [],
+    "source_note": "旧术语表 v1"
+  },
+  {
+    "id": "T-008",
+    "zh": "恒流充放电",
+    "en": "galvanostatic charge–discharge",
+    "subfield": "电化学表征",
+    "definition": "在恒定电流密度下记录电池电压随时间变化的过程",
+    "definition_basis": "explicit_definition",
+    "definition_source": "clause_extracted_from_quote",
+    "definition_inherited": false,
+    "definition_evidence_id": "EXEV-14",
+    "boundary": "所读材料未给出显式使用边界，需结合上下文判断",
+    "boundary_source": "none",
+    "boundary_unspecified": true,
+    "boundary_evidence_id": "",
+    "aliases": [],
+    "acronyms": [],
+    "evidence_ids": [
+      "EXEV-14",
+      "EXEV-15"
+    ],
+    "status": "collected",
+    "review_status": "pending_review",
+    "origin": "new",
+    "original_id": "",
+    "audit_issues": [],
+    "source_note": ""
+  },
+  {
+    "id": "T-009",
+    "zh": "放电比容量",
+    "en": "specific discharge capacity",
+    "subfield": "电化学表征",
+    "definition": "单位质量活性物质在放电过程中释放的容量，通常以 mAh g-1 表示",
+    "definition_basis": "explicit_definition",
+    "definition_source": "clause_extracted_from_quote",
+    "definition_inherited": false,
+    "definition_evidence_id": "EXEV-16",
+    "boundary": "所读材料未给出显式使用边界，需结合上下文判断",
+    "boundary_source": "none",
+    "boundary_unspecified": true,
+    "boundary_evidence_id": "",
+    "aliases": [],
+    "acronyms": [],
+    "evidence_ids": [
+      "EXEV-16",
+      "EXEV-17"
+    ],
+    "status": "collected",
+    "review_status": "pending_review",
+    "origin": "new",
+    "original_id": "",
+    "audit_issues": [],
+    "source_note": ""
+  }
+]

@@ -158,13 +158,30 @@ def _seed_from_text(seeds, text, origin, otype):
     if pairs:
         for zh, en in pairs:
             _add_seed(seeds, zh, en, origin, otype, text)
-        return
+        return len(pairs)
+    n = 0
     for m in re.finditer(r'[「『“"]([^」』”"]{2,40})[」』”"]', text):
         seg = m.group(1).strip()
         if U.has_han(seg) and len(seg) <= 12:
             _add_seed(seeds, seg, '', origin, otype, text)
+            n += 1
         elif re.fullmatch(r"[A-Za-z][A-Za-z\- ]{2,40}", seg):
             _add_seed(seeds, '', seg, origin, otype, text)
+            n += 1
+    return n
+
+
+def _bare_seed(seeds, text, origin, otype):
+    seg = str(text or '').strip().strip('「」『』“”"\'，。,.;；:：')
+    if not seg or re.search(r'[，。；：、]', seg):
+        return
+    if U.has_han(seg):
+        if 2 <= len(seg) <= 12:
+            _add_seed(seeds, seg, '', origin, otype, '')
+    else:
+        words = seg.split()
+        if 1 <= len(words) <= 6 and re.fullmatch(r"[A-Za-z][A-Za-z0-9\-/ ]*", seg):
+            _add_seed(seeds, '', seg, origin, otype, '')
 
 
 def collect_seeds(brief, rows, requests, srcinfo):
@@ -175,12 +192,17 @@ def collect_seeds(brief, rows, requests, srcinfo):
         if isinstance(item, dict):
             zh = str(U.first(item, ['zh', 'cn', 'chinese', 'term_zh']) or '')
             en = str(U.first(item, ['en', 'english', 'term_en']) or '')
+            zh = str(U.first(item, ['zh', 'cn', 'chinese', 'term_zh', '中文']) or '')
+            en = str(U.first(item, ['en', 'english', 'term_en', '英文']) or '')
+            label = str(U.first(item, ['label', 'text', 'name', 'term', 'concept', 'title']) or '')
             if zh or en:
-                _add_seed(seeds, zh, en, origin, 'brief', '')
-            else:
-                _seed_from_text(seeds, str(U.first(item, ['label', 'text', 'name', 'term']) or ''), origin, 'brief')
+                _add_seed(seeds, zh, en, origin, 'brief', label)
+            elif _seed_from_text(seeds, label, origin, 'brief') == 0:
+                _bare_seed(seeds, label, origin, 'brief')
         else:
-            _seed_from_text(seeds, str(item), origin, 'brief')
+            txt = str(item)
+            if _seed_from_text(seeds, txt, origin, 'brief') == 0:
+                _bare_seed(seeds, txt, origin, 'brief')
     for row in rows:
         _add_seed(seeds, row.get('zh', ''), row.get('en', ''), 'existing:' + row['id'], 'existing', '')
     for rq in requests:
@@ -311,7 +333,7 @@ def decide(cluster, evidence):
     abs_acad = [e for e in ev if e['access'] == 'abstract_only' and e['academic']]
     nonacad = [e for e in ev if not e['academic']]
     defs = sorted([e for e in full_acad if e.get('def_hit')], key=lambda x: (x['source_id'], x['locator']))
-    bounds = sorted([e for e in ev if e.get('bound_hit')], key=lambda x: (x['source_id'], x['locator']))
+    bounds = sorted([e for e in full_acad if e.get('bound_hit')], key=lambda x: (x['source_id'], x['locator']))
     works_full = sorted({e['source_id'] for e in full_acad})
     blocked = cluster.get('blocked', [])
     conflict = cluster.get('conflict')

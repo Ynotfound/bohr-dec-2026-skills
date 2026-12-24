@@ -3,6 +3,8 @@
 Run from the repository root:
     python -B -X utf8 -m unittest discover -s tests -p test_writing_glossary_skill.py -v
 '''
+import contextlib
+import io
 import json
 import shutil
 import subprocess
@@ -20,6 +22,8 @@ if str(SCRIPTS) not in sys.path:
 import tg_ops as OPS
 import tg_terms as TERMS
 import tg_util as UTIL
+import tg_cli as CLI
+import tg_engine as ENGINE
 
 
 def run_cli(*args):
@@ -489,6 +493,193 @@ class EdgeCaseTests(unittest.TestCase):
         self.assertEqual(p.returncode, 2)
         self.assertIn('usage', p.stderr)
         self.assertFalse((self.tmp / 'bad-out').exists())
+
+
+    def test_nested_layout_md_cards_and_chinese_fields(self):
+        cdir = self.tmp / 'layout'
+        (cdir / 'cards').mkdir(parents=True)
+        old_quote = '多硫化物（polysulfide）是指含多个硫原子的阴离子。'
+        case = {'caseId': 'layout-1', 'taskType': 'c02', 'inputs': {
+            'brief': {'path': 'brief.json'},
+            'existing-library': 'existing-library.json',
+            'existing_evidence': {'file': 'existing-evidence.json'},
+            'change-requests': {'path': 'requests.json'},
+            'sources': {'items': [{'source_id': 'S1', 'card': 'cards/S1.md'},
+                                   {'sourceId': 'S2', 'card': 'cards/S2.md'}]}}}
+        dump(cdir / 'case.json', case)
+        dump(cdir / 'brief.json', {'domain': '材料化学', 'subfield': '电池', 'concepts': ['多硫化物（polysulfide）']})
+        dump(cdir / 'existing-library.json', {'terms': [
+            {'termId': 'T-001', '中文': '多硫化物', '英文': 'polysulfide', '简要定义': '含多个硫原子的阴离子',
+             '使用边界': '本库仅指锂硫电池中的多硫阴离子', 'status': '已收录', 'evidence_ids': ['EV-OLD-1']}]})
+        dump(cdir / 'existing-evidence.json', [
+            {'evidenceId': 'EV-OLD-1', 'sourceId': 'S1', 'quote': old_quote,
+             'locator': '多硫化物研究#s1', 'read_scope': '全文'}])
+        dump(cdir / 'requests.json', {'requests': [
+            {'requestId': 'R1', 'requestType': 'verify_mapping', 'requestText': '核对 T-001 的中英对应'}]})
+        (cdir / 'cards' / 'S1.md').write_text(
+            '---\nid: S1\ntitle: 多硫化物研究\nkind: journal\nauthors: 张三\nyear: 2021\naccess: 全文\n---\n'
+            '# 多硫化物研究\n\n' + old_quote + '本文中多硫化物仅指锂硫电池电解液中的多硫阴离子。\n', encoding='utf-8')
+        (cdir / 'cards' / 'S2.md').write_text(
+            '---\nid: S2\ntitle: 摘要来源\nkind: journal\nabstract: 多硫化物（polysulfide）在充放电过程中形成可溶性中间体。\n---\n',
+            encoding='utf-8')
+        out = self.tmp / 'layout-out'
+        p = run_cli('build', '--case', cdir / 'case.json', '--out', out)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue(json.loads(p.stdout)['ok'])
+        r = load(out / 'result.json')
+        self.assertEqual((r['case_id'], r['mode'], r['run_log']['mode_source']), ('layout-1', 'build', 'declared'))
+        src = {s['id']: s for s in r['sources']}
+        self.assertEqual((src['S1']['access'], src['S1']['access_inferred'], src['S1']['title']),
+                         ('full_text', False, '多硫化物研究'))
+        self.assertEqual((src['S2']['access'], src['S2']['access_inferred']), ('abstract_only', True))
+        self.assertEqual([(t['id'], t['zh'], t['en']) for t in r['terms']], [('T-001', '多硫化物', 'polysulfide')])
+        self.assertEqual([(c['request_id'], c['action'], c['result']) for c in r['changes']],
+                         [('R1', 'verify_mapping', 'confirmed')])
+        ev = {e['id']: e for e in r['evidence']}
+        for eid in r['terms'][0]['evidence_ids']:
+            self.assertEqual((ev[eid]['quote_status'], ev[eid]['read_scope'], ev[eid]['academic']),
+                             ('verified', 'full_text', True), eid)
+
+    def test_abstract_only_inference_and_term_evidence_eligibility(self):
+        case = self._mini('mini-ev', ['注意力机制'], [
+            self._src('S1', '注意力机制（attention mechanism）是指让模型关注输入关键部分的方法。'),
+            {'id': 'N1', 'title': '笔记', 'kind': 'note', 'access': 'full_text',
+             'text': '注意力机制（attention mechanism）的通俗解释：注意力机制就是加权平均。'},
+            {'id': 'S2', 'title': '摘要文献', 'kind': 'journal',
+             'abstract': '注意力机制（attention mechanism）用于序列建模。'},
+        ])
+        proc, out = self._build('ev', case)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(json.loads(proc.stdout)['ok'])
+        r = load(out / 'result.json')
+        src = {s['id']: s for s in r['sources']}
+        self.assertEqual((src['S2']['access'], src['S2']['access_inferred']), ('abstract_only', True))
+        self.assertEqual(src['N1']['academic'], False)
+        self.assertEqual([(t['zh'], t['en']) for t in r['terms']], [('注意力机制', 'attention mechanism')])
+        ev = {e['id']: e for e in r['evidence']}
+        for eid in r['terms'][0]['evidence_ids']:
+            e = ev[eid]
+            self.assertEqual((e['source_id'], e['read_scope'], e['academic'], e['quote_status']),
+                             ('S1', 'full_text', True, 'verified'), eid)
+
+    def test_boundary_not_taken_from_abstract_or_note(self):
+        case = self._mini('mini-bd', ['库仑效率（Coulombic efficiency）'], [
+            self._src('S1', '库仑效率（Coulombic efficiency）是指放电容量与充电容量之比。'),
+            {'id': 'S2', 'title': '摘要文献', 'kind': 'journal', 'access': 'abstract_only',
+             'abstract': '库仑效率仅指本征效率，不包括极化损失。'},
+            {'id': 'N1', 'title': '笔记', 'kind': 'note', 'access': 'full_text',
+             'text': '库仑效率（Coulombic efficiency）仅指可逆容量比例。'},
+        ])
+        proc, out = self._build('bd', case)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(json.loads(proc.stdout)['ok'])
+        r = load(out / 'result.json')
+        self.assertEqual(len(r['terms']), 1)
+        t = r['terms'][0]
+        self.assertEqual((t['boundary_source'], t['boundary_unspecified'], t['boundary_evidence_id']),
+                         ('none', True, ''))
+        self.assertNotIn('仅指', t['boundary'])
+        ev = {e['id']: e for e in r['evidence']}
+        self.assertEqual({ev[eid]['source_id'] for eid in t['evidence_ids']}, {'S1'})
+
+    def test_request_type_synonyms_and_structured_pairs(self):
+        cases = {'verify-mapping': 'verify_mapping', 'deduplicate_sources': 'dedupe_sources',
+                 'boundary-check': 'check_boundary', 'add_missing': 'add_term',
+                 'access_review': 'access_impact', 'merge_terms': 'merge_duplicates'}
+        for explicit, want in cases.items():
+            self.assertEqual(OPS.classify_request('', explicit), want, explicit)
+        rq = OPS.normalize_request({'requestId': 'RQ9', 'requestType': 'add_term', 'requestText': '补充',
+                                    'term': {'zh': '界面', 'en': 'interface'}}, 0, None)
+        self.assertEqual((rq['id'], rq['type'], rq['pairs']), ('RQ9', 'add_term', [('界面', 'interface')]))
+        rq2 = OPS.normalize_request({'id': 'RQ10', 'type': 'add-term',
+                                     'pairs': [{'zh': '固态电解质', 'en': 'solid electrolyte'}]}, 1, None)
+        self.assertEqual((rq2['id'], rq2['type'], rq2['pairs']),
+                         ('RQ10', 'add_term', [('固态电解质', 'solid electrolyte')]))
+
+    def test_cards_directory_fallback_and_dict_index(self):
+        d = self.tmp / 'cardsdir'
+        (d / 'source-cards').mkdir(parents=True)
+        dump(d / 'case.json', {'case_id': 'cards-1', 'brief': {'domain': '虚构领域', 'concepts': ['多硫化物（polysulfide）']}})
+        (d / 'source-cards' / 'S1.md').write_text(
+            '---\ntitle: 多硫化物来源\nkind: journal\naccess: full_text\n---\n'
+            '# 多硫化物来源\n\n多硫化物（polysulfide）是指含多个硫原子的阴离子。\n', encoding='utf-8')
+        dump(d / 'source-cards' / 'S2.json', {'id': 'S2', 'title': '摘要卡片', 'kind': 'journal',
+                                              'abstract': '多硫化物（polysulfide）常见于锂硫电池。'})
+        out = self.tmp / 'cardsdir-out'
+        p = run_cli('build', '--case', d / 'case.json', '--out', out)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue(json.loads(p.stdout)['ok'])
+        r = load(out / 'result.json')
+        self.assertEqual([(s['id'], s['access']) for s in r['sources']],
+                         [('S1', 'full_text'), ('S2', 'abstract_only')])
+        self.assertEqual([(t['zh'], t['en']) for t in r['terms']], [('多硫化物', 'polysulfide')])
+        d2 = self.tmp / 'dictindex'
+        d2.mkdir()
+        dump(d2 / 'case.json', {'case_id': 'dict-1',
+                                'brief': {'domain': '虚构领域', 'concepts': ['库仑效率（Coulombic efficiency）']},
+                                'sources': {'A1': {'title': '来源一', 'kind': 'journal', 'access': '全文',
+                                                   'text': '库仑效率（Coulombic efficiency）是指放电容量与充电容量之比。'}}})
+        out2 = self.tmp / 'dictindex-out'
+        p2 = run_cli('build', '--case', d2 / 'case.json', '--out', out2)
+        self.assertEqual(p2.returncode, 0, p2.stdout + p2.stderr)
+        r2 = load(out2 / 'result.json')
+        self.assertEqual([(s['id'], s['access'], s['access_inferred']) for s in r2['sources']],
+                         [('A1', 'full_text', False)])
+        self.assertEqual([t['zh'] for t in r2['terms']], ['库仑效率'])
+
+
+    def test_internal_error_writes_honest_partial_result(self):
+        case = self._mini('mini-fb', ['多硫化物（polysulfide）'], [
+            self._src('S1', '多硫化物（polysulfide）是指含多个硫原子的阴离子。')])
+        case_path = self.tmp / 'fb.json'
+        dump(case_path, case)
+        out = self.tmp / 'fb-out'
+        orig = ENGINE.run_case
+
+        def boom(*args, **kwargs):
+            raise RuntimeError('synthetic internal failure')
+
+        ENGINE.run_case = boom
+        try:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = CLI.main(['build', '--case', str(case_path), '--out', str(out)])
+        finally:
+            ENGINE.run_case = orig
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(rc, 1)
+        self.assertFalse(payload['ok'])
+        self.assertEqual(payload['status'], 'partial')
+        self.assertEqual(sorted(p.name for p in out.iterdir()),
+                         ['changes.json', 'evidence.json', 'pending.json', 'result.json', 'run-log.json',
+                          'sources.json', 'summary.md', 'terms.json'])
+        r = load(out / 'result.json')
+        self.assertEqual((r['case_id'], r['status'], r['mode']), ('mini-fb', 'partial', 'build'))
+        self.assertEqual((r['terms'], r['pending'], r['sources'], r['evidence'], r['changes']),
+                         ([], [], [], [], []))
+        self.assertFalse(r['verification']['ok'])
+        self.assertTrue(any('synthetic internal failure' in x for x in r['uncertainty']['unfinished']))
+        self.assertIn('## 待补证表', r['summary_md'])
+
+    def test_run_subcommand_and_examples_match_build(self):
+        out = self.tmp / 'run-out'
+        p = run_cli('run', '--case', ASSET, '--out', out)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        payload = json.loads(p.stdout)
+        self.assertTrue(payload['ok'])
+        self.assertEqual(payload['counts']['terms'], 7)
+        self.assertEqual(payload['verification']['checks_run'], 15)
+        out2 = self.tmp / 'auto-out'
+        p2 = run_cli('--case', ASSET, '--out', out2)
+        self.assertEqual(p2.returncode, 0, p2.stdout + p2.stderr)
+        self.assertTrue(json.loads(p2.stdout)['ok'])
+        ex = SKILL / 'examples' / 'synthetic-demo'
+        for name in ('result.json', 'terms.json', 'pending.json', 'sources.json', 'evidence.json',
+                     'changes.json', 'run-log.json', 'summary.md'):
+            self.assertEqual((ex / name).read_bytes(), (out / name).read_bytes(), name)
+        self.assertTrue((SKILL / 'examples' / 'README.md').is_file())
+        readme = (ex / 'README.md').read_text(encoding='utf-8')
+        self.assertIn('synthetic-demo-maintain', readme)
 
 
 if __name__ == '__main__':

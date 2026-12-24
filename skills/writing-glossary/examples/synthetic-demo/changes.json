@@ -1,0 +1,240 @@
+[
+  {
+    "id": "CH-001",
+    "request_id": "",
+    "action": "correct_mapping",
+    "target_type": "term",
+    "target_id": "T-005",
+    "merged_ids": [],
+    "before": {
+      "zh": "放电平台",
+      "en": "discharge capacity"
+    },
+    "after": {
+      "zh": "放电平台",
+      "en": "discharge plateau"
+    },
+    "reason": "full-text gloss pairs 放电平台 with discharge plateau; old mapping contradicted by evidence",
+    "result": "corrected",
+    "issue_code": "concept_mismatch",
+    "evidence_ids": [
+      "EXEV-19"
+    ]
+  },
+  {
+    "id": "CH-002",
+    "request_id": "",
+    "action": "merge_duplicate",
+    "target_type": "term",
+    "target_id": "T-001",
+    "merged_ids": [
+      "T-002"
+    ],
+    "before": {
+      "survivor_id": "T-001",
+      "merged_id": "T-002",
+      "merged_zh": "多硫化物",
+      "merged_en": "polysulfides"
+    },
+    "after": {
+      "merged_into": "T-001",
+      "aliases_added": [
+        "polysulfides"
+      ]
+    },
+    "reason": "duplicate word form (same normalized zh or en key)",
+    "result": "merged",
+    "issue_code": "duplicate_word_form",
+    "evidence_ids": []
+  },
+  {
+    "id": "CH-003",
+    "request_id": "",
+    "action": "move_to_pending",
+    "target_type": "pending",
+    "target_id": "T-006",
+    "merged_ids": [],
+    "before": {
+      "status": "collected"
+    },
+    "after": {
+      "status": "pending",
+      "reason": "no_academic_source"
+    },
+    "reason": "evidence only from non-academic sources: N1",
+    "result": "pending",
+    "issue_code": "no_academic_source",
+    "evidence_ids": []
+  },
+  {
+    "id": "CH-004",
+    "request_id": "",
+    "action": "replace_evidence",
+    "target_type": "term",
+    "target_id": "T-004",
+    "merged_ids": [],
+    "before": {
+      "evidence_id": "EXEV-04",
+      "quote": "Shuttle effect refers to the migration of polysulfides between the electrodes.",
+      "quote_status": "not_found"
+    },
+    "after": {
+      "source_id": "S4",
+      "locator": "para2#s1",
+      "quote": "Shuttle effect (穿梭效应) refers to the migration of soluble polysulfides between the electrodes and their reaction with the lithium metal anode."
+    },
+    "reason": "existing quote failed verbatim check; replaced with verbatim academic sentence",
+    "result": "replaced",
+    "issue_code": "quote_not_found",
+    "evidence_ids": [
+      "EXEV-13"
+    ]
+  },
+  {
+    "id": "CH-005",
+    "request_id": "R1",
+    "action": "verify_mapping",
+    "target_type": "term",
+    "target_id": "T-003",
+    "merged_ids": [],
+    "before": {
+      "zh": "库仑效率",
+      "en": "Coulombic efficiency",
+      "mapping_status": "supported"
+    },
+    "after": {
+      "zh": "库仑效率",
+      "en": "Coulombic efficiency",
+      "verified": true
+    },
+    "reason": "mapping confirmed by full-text bilingual gloss",
+    "result": "confirmed",
+    "issue_code": "",
+    "evidence_ids": [
+      "EXEV-08"
+    ]
+  },
+  {
+    "id": "CH-006",
+    "request_id": "R2",
+    "action": "merge_duplicate",
+    "target_type": "term",
+    "target_id": "T-001",
+    "merged_ids": [
+      "T-002"
+    ],
+    "before": {
+      "requested_ids": [
+        "T-001",
+        "T-002"
+      ]
+    },
+    "after": {
+      "merged_into": "T-001",
+      "status": "already merged during audit"
+    },
+    "reason": "duplicate already merged by audit; survivor kept stable",
+    "result": "already_merged",
+    "issue_code": "duplicate_word_form",
+    "evidence_ids": []
+  },
+  {
+    "id": "CH-007",
+    "request_id": "R3",
+    "action": "dedupe_sources",
+    "target_type": "sources",
+    "target_id": "sources",
+    "merged_ids": [
+      "S7"
+    ],
+    "before": {
+      "raw_source_entries": 8
+    },
+    "after": {
+      "unique_works": 7,
+      "merged_routes": [
+        {
+          "id": "S7",
+          "merged_into": "S1",
+          "access": "metadata_only"
+        }
+      ]
+    },
+    "reason": "entries sharing DOI or normalized title are one work; citations keep the readable route",
+    "result": "merged",
+    "issue_code": "",
+    "evidence_ids": []
+  },
+  {
+    "id": "CH-008",
+    "request_id": "R4",
+    "action": "check_boundary",
+    "target_type": "term",
+    "target_id": "T-004",
+    "merged_ids": [],
+    "before": {
+      "boundary": "穿梭效应（shuttle effect）仅指多硫化物在正负极之间迁移并与锂负极反应的现象",
+      "boundary_source": "quote"
+    },
+    "after": {
+      "boundary": "穿梭效应（shuttle effect）仅指多硫化物在正负极之间迁移并与锂负极反应的现象",
+      "boundary_unspecified": false
+    },
+    "reason": "boundary confirmed against quoted sentence",
+    "result": "confirmed",
+    "issue_code": "",
+    "evidence_ids": [
+      "EXEV-11"
+    ]
+  },
+  {
+    "id": "CH-009",
+    "request_id": "R5",
+    "action": "add_term",
+    "target_type": "pending",
+    "target_id": "PEND-001",
+    "merged_ids": [],
+    "before": {
+      "zh": "容量保持率",
+      "en": "capacity retention"
+    },
+    "after": {
+      "status": "pending",
+      "pending_id": "PEND-001",
+      "reason": "abstract_only"
+    },
+    "reason": "not added to terms: evidence limited to abstract-level material: S3",
+    "result": "pending_only",
+    "issue_code": "abstract_only",
+    "evidence_ids": [
+      "EXEV-18"
+    ]
+  },
+  {
+    "id": "CH-010",
+    "request_id": "R6",
+    "action": "access_impact",
+    "target_type": "sources",
+    "target_id": "sources",
+    "merged_ids": [],
+    "before": {
+      "blocked_sources": [
+        {
+          "id": "S6",
+          "access": "access_failed",
+          "title": "Anchoring groups for polysulfide confinement in lithium–sulfur batteries (fictional example)"
+        }
+      ]
+    },
+    "after": {
+      "affected_pending": [
+        "PEND-003"
+      ],
+      "affected_terms": []
+    },
+    "reason": "no quotes are fabricated for inaccessible sources; items relying on them stay pending and collected terms are unaffected",
+    "result": "reported",
+    "issue_code": "",
+    "evidence_ids": []
+  }
+]

@@ -1,0 +1,196 @@
+[
+  {
+    "id": "N1",
+    "work_key": "title:旧笔记自放电相关摘录虚构",
+    "title": "旧笔记：自放电相关摘录（虚构）",
+    "authors": [
+      "示例整理者"
+    ],
+    "year": 2024,
+    "language": "zh",
+    "kind": "note",
+    "academic": false,
+    "doi": "",
+    "url": "",
+    "provenance": "旧笔记",
+    "access": "full_text",
+    "access_inferred": false,
+    "section_locators": [
+      "para1"
+    ],
+    "readable_text_chars": 50,
+    "routes": [],
+    "raw_ids": [
+      "N1"
+    ]
+  },
+  {
+    "id": "S1",
+    "work_key": "doi:10.0000/synth.2026.001",
+    "title": "锂硫电池多硫化物电化学表征综述（虚构示例）",
+    "authors": [
+      "示例作者甲",
+      "示例作者乙"
+    ],
+    "year": 2026,
+    "language": "zh",
+    "kind": "journal",
+    "academic": true,
+    "doi": "10.0000/synth.2026.001",
+    "url": "https://example.invalid/synth/2026-001",
+    "provenance": "示例期刊（虚构）",
+    "access": "full_text",
+    "access_inferred": false,
+    "section_locators": [
+      "para1",
+      "para2",
+      "para3",
+      "para4"
+    ],
+    "readable_text_chars": 230,
+    "routes": [
+      {
+        "id": "S7",
+        "access": "metadata_only",
+        "url": "https://example.invalid/mirror/2026-001"
+      }
+    ],
+    "raw_ids": [
+      "S1",
+      "S7"
+    ]
+  },
+  {
+    "id": "S2",
+    "work_key": "doi:10.0000/synth.2026.002",
+    "title": "锂硫电池电化学测试方法（虚构示例）",
+    "authors": [
+      "示例作者丙"
+    ],
+    "year": 2026,
+    "language": "zh",
+    "kind": "journal",
+    "academic": true,
+    "doi": "10.0000/synth.2026.002",
+    "url": "https://example.invalid/synth/2026-002",
+    "provenance": "示例期刊（虚构）",
+    "access": "full_text",
+    "access_inferred": false,
+    "section_locators": [
+      "para1",
+      "para2",
+      "para3",
+      "para4",
+      "para5"
+    ],
+    "readable_text_chars": 260,
+    "routes": [],
+    "raw_ids": [
+      "S2"
+    ]
+  },
+  {
+    "id": "S3",
+    "work_key": "doi:10.0000/synth.2026.003",
+    "title": "锂硫电池容量保持率加速评估方法（虚构示例）",
+    "authors": [
+      "示例作者丁"
+    ],
+    "year": 2026,
+    "language": "zh",
+    "kind": "journal",
+    "academic": true,
+    "doi": "10.0000/synth.2026.003",
+    "url": "https://example.invalid/synth/2026-003",
+    "provenance": "示例期刊（虚构）",
+    "access": "abstract_only",
+    "access_inferred": false,
+    "section_locators": [
+      "Abstract"
+    ],
+    "readable_text_chars": 76,
+    "routes": [],
+    "raw_ids": [
+      "S3"
+    ]
+  },
+  {
+    "id": "S4",
+    "work_key": "doi:10.0000/synth.2025.004",
+    "title": "Polysulfide electrochemistry in lithium–sulfur cells (fictional example)",
+    "authors": [
+      "Example Author A"
+    ],
+    "year": 2025,
+    "language": "en",
+    "kind": "journal",
+    "academic": true,
+    "doi": "10.0000/synth.2025.004",
+    "url": "https://example.invalid/synth/2025-004",
+    "provenance": "fictional journal",
+    "access": "full_text",
+    "access_inferred": false,
+    "section_locators": [
+      "para1",
+      "para2",
+      "para3",
+      "para4"
+    ],
+    "readable_text_chars": 488,
+    "routes": [],
+    "raw_ids": [
+      "S4"
+    ]
+  },
+  {
+    "id": "S5",
+    "work_key": "doi:10.0000/synth.2025.005",
+    "title": "Electrochemical test protocols for lithium–sulfur cells (fictional example)",
+    "authors": [
+      "Example Author B"
+    ],
+    "year": 2025,
+    "language": "en",
+    "kind": "journal",
+    "academic": true,
+    "doi": "10.0000/synth.2025.005",
+    "url": "https://example.invalid/synth/2025-005",
+    "provenance": "fictional journal",
+    "access": "full_text",
+    "access_inferred": false,
+    "section_locators": [
+      "para1",
+      "para2",
+      "para3",
+      "para4"
+    ],
+    "readable_text_chars": 446,
+    "routes": [],
+    "raw_ids": [
+      "S5"
+    ]
+  },
+  {
+    "id": "S6",
+    "work_key": "doi:10.0000/synth.2025.006",
+    "title": "Anchoring groups for polysulfide confinement in lithium–sulfur batteries (fictional example)",
+    "authors": [
+      "Example Author C"
+    ],
+    "year": 2025,
+    "language": "en",
+    "kind": "journal",
+    "academic": true,
+    "doi": "10.0000/synth.2025.006",
+    "url": "https://example.invalid/synth/2025-006",
+    "provenance": "publisher page could not be retrieved (fictional)",
+    "access": "access_failed",
+    "access_inferred": false,
+    "section_locators": [],
+    "readable_text_chars": 0,
+    "routes": [],
+    "raw_ids": [
+      "S6"
+    ]
+  }
+]

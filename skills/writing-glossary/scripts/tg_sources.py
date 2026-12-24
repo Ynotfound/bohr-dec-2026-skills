@@ -12,23 +12,39 @@ NONACADEMIC_KINDS = {'note', 'reading_note', 'webpage', 'blog', 'news', 'slides'
 
 _ACCESS_MAP = {
     'full': 'full_text', 'fulltext': 'full_text', 'full_text': 'full_text', 'read': 'full_text', 'open': 'full_text',
+    'full_text_read': 'full_text', 'complete': 'full_text', 'available': 'full_text',
     'abstract': 'abstract_only', 'abstract_only': 'abstract_only', 'only_abstract': 'abstract_only',
+    'abstract_level': 'abstract_only', 'abstract_text': 'abstract_only',
     'metadata': 'metadata_only', 'metadata_only': 'metadata_only', 'title_only': 'metadata_only', 'toc': 'metadata_only',
+    'catalog_only': 'metadata_only',
     'failed': 'access_failed', 'access_failed': 'access_failed', 'error': 'access_failed', 'blocked': 'access_failed',
-    'paywalled': 'access_failed', 'missing': 'missing', 'absent': 'missing', 'not_provided': 'missing',
-    'unread': 'unread', 'not_read': 'unread', 'to_read': 'unread',
+    'paywalled': 'access_failed', 'fetch_failed': 'access_failed', 'unavailable': 'access_failed',
+    'missing': 'missing', 'absent': 'missing', 'not_provided': 'missing', 'not_included': 'missing',
+    'unread': 'unread', 'not_read': 'unread', 'to_read': 'unread', 'not_consumed': 'unread',
+}
+_ACCESS_ZH = {
+    '全文': 'full_text', '已读全文': 'full_text', '读取全文': 'full_text', '可读全文': 'full_text',
+    '仅摘要': 'abstract_only', '只有摘要': 'abstract_only', '摘要': 'abstract_only', '仅摘要可用': 'abstract_only',
+    '仅元数据': 'metadata_only', '元数据': 'metadata_only', '仅有元数据': 'metadata_only',
+    '未读': 'unread', '尚未读取': 'unread',
+    '未提供': 'missing', '缺失': 'missing', '未收录': 'missing',
+    '获取失败': 'access_failed', '访问失败': 'access_failed', '全文获取失败': 'access_failed',
 }
 
 
-def norm_access(value, has_text=False):
-    raw = str(value or '').strip().lower().replace('-', '_').replace(' ', '_')
-    inferred = False
-    if raw in _ACCESS_MAP:
-        access = _ACCESS_MAP[raw]
-    else:
-        inferred = True
-        access = 'full_text' if has_text else 'metadata_only'
-    return access, inferred
+def norm_access(value, has_body=False, has_abstract=False):
+    raw = str(value or '').strip()
+    key = raw.lower().replace('-', '_').replace(' ', '_')
+    if key in _ACCESS_MAP:
+        return _ACCESS_MAP[key], False
+    if raw in _ACCESS_ZH:
+        return _ACCESS_ZH[raw], False
+    inferred = True
+    if has_body:
+        return 'full_text', inferred
+    if has_abstract:
+        return 'abstract_only', inferred
+    return 'metadata_only', inferred
 
 
 def _cards_dirs(base):
@@ -41,13 +57,101 @@ def _cards_dirs(base):
     return dirs
 
 
+CARD_SUFFIXES = ('.json', '.md', '.markdown', '.txt')
+CARD_SKIP = ('readme', 'index', '_')
+
+
+def _parse_card_markdown(raw):
+    text = raw.lstrip('\ufeff')
+    meta = {}
+    body = text
+    lines = text.splitlines()
+    if lines and lines[0].strip() == '---':
+        end = None
+        for i in range(1, len(lines)):
+            if lines[i].strip() in ('---', '...'):
+                end = i
+                break
+        if end is not None:
+            for ln in lines[1:end]:
+                if ':' in ln and not ln.lstrip().startswith('#'):
+                    k, v = ln.split(':', 1)
+                    k = k.strip().lower().replace('-', '_')
+                    v = v.strip().strip('"').strip("'")
+                    if k and v:
+                        meta[k] = v
+            body = '\n'.join(lines[end + 1:])
+    title = meta.get('title')
+    kept = []
+    for ln in body.splitlines():
+        if title is None and ln.lstrip().startswith('# '):
+            title = ln.lstrip()[2:].strip()
+            continue
+        kept.append(ln)
+    out = dict(meta)
+    if title:
+        out['title'] = title
+    out['text'] = '\n'.join(kept).strip()
+    return out
+
+
+def _read_card_file(cand, diagnostics, label):
+    if cand.suffix.lower() == '.json':
+        try:
+            obj = U.read_json(cand, 'source_card')
+        except U.GlossaryError as e:
+            diagnostics.append('%s: %s' % (label, e.message))
+            return None
+        return obj
+    try:
+        raw = cand.read_text(encoding='utf-8-sig')
+    except UnicodeDecodeError:
+        diagnostics.append('%s: card is not UTF-8 (%s)' % (label, cand.name))
+        return None
+    if cand.suffix.lower() in ('.md', '.markdown'):
+        return _parse_card_markdown(raw)
+    return {'text': raw}
+
+
+def _load_cards_dir(directory, diagnostics):
+    out = []
+    if not directory.is_dir():
+        return out
+    for cand in sorted(directory.iterdir(), key=lambda x: x.name.lower()):
+        if not cand.is_file():
+            continue
+        low = cand.name.lower()
+        if low.startswith(('readme', 'index', '_', '.')):
+            continue
+        if cand.suffix.lower() not in CARD_SUFFIXES:
+            continue
+        obj = _read_card_file(cand, diagnostics, 'card %s' % cand.name)
+        if obj is None:
+            continue
+        items = []
+        if isinstance(obj, list):
+            items = [x for x in obj if isinstance(x, dict)]
+        elif isinstance(obj, dict) and isinstance(U.first(obj, ['cards', 'sources', 'items', 'entries']), list) and not U.first(obj, ['text', 'abstract']):
+            items = [x for x in U.first(obj, ['cards', 'sources', 'items', 'entries']) if isinstance(x, dict)]
+        elif isinstance(obj, dict):
+            items = [obj]
+        for it in items:
+            row = dict(it)
+            sid = U.first(row, ['id', 'source_id', 'sourceId', 'sid', 'card_id', 'cardId'])
+            if not sid:
+                sid = cand.stem
+            row['id'] = str(sid)
+            out.append(row)
+    return out
+
+
 def _load_card(base, sid, card_ref, diagnostics):
     cands = []
     if isinstance(card_ref, str) and card_ref:
         for d in _cards_dirs(base):
             cands.append(d / card_ref)
     for d in _cards_dirs(base):
-        for ext in ('.json', '.md', '.txt'):
+        for ext in ('.json', '.md', '.markdown', '.txt'):
             cands.append(d / (sid + ext))
     for cand in cands:
         if cand.is_file():
@@ -59,7 +163,10 @@ def _load_card(base, sid, card_ref, diagnostics):
                     return {}
                 return obj if isinstance(obj, dict) else {}
             try:
-                return {'text': cand.read_text(encoding='utf-8-sig')}
+                raw = cand.read_text(encoding='utf-8-sig')
+                if cand.suffix.lower() in ('.md', '.markdown'):
+                    return _parse_card_markdown(raw)
+                return {'text': raw}
             except UnicodeDecodeError:
                 diagnostics.append('source %s: card is not UTF-8 (%s)' % (sid, cand.name))
                 return {}
@@ -68,47 +175,113 @@ def _load_card(base, sid, card_ref, diagnostics):
     return {}
 
 
+INDEX_KEYS = ['sources', 'source_index', 'sourceIndex', 'source-index', 'source_cards', 'sourceCards',
+              'source-list', 'sourceList', 'sources_index', 'sourceListPath', 'sourcesPath']
+WRAP_KEYS = ('items', 'sources', 'entries', 'cards', 'list', 'data', 'records')
+CARD_REF_KEYS = ['card', 'card_ref', 'cardRef', 'card_path', 'cardPath', 'card_file', 'cardFile', 'file', 'file_path',
+                 'filePath', 'filename', 'path', 'href', 'ref', 'local_path', 'source']
+
+
+def _looks_like_card(v):
+    low = v.strip().lower()
+    return low.endswith(CARD_SUFFIXES)
+
+
 def _load_sources_index(case, base, diagnostics):
-    v = U.first(case, ['sources', 'source_index', 'source_cards', 'source-list'])
+    v = U.lookup(case, INDEX_KEYS)
     raw = None
     if isinstance(v, (dict, list)):
         raw = v
-    elif isinstance(v, str):
-        p = base / v
+    elif isinstance(v, str) and v.strip():
+        rel = v.strip()
+        p = base / rel
         if p.is_file():
             raw = U.read_json(p, 'sources')
+        elif p.is_dir():
+            raw = _load_cards_dir(p, diagnostics)
         else:
-            diagnostics.append('sources: referenced file not found: %s' % Path(v).name)
+            diagnostics.append('sources: referenced file not found: %s' % Path(rel).name)
     else:
-        for fn in ('sources.json', 'source-index.json', 'sources/index.json'):
+        for fn in ('sources.json', 'source-index.json', 'source_index.json', 'sources/index.json',
+                   'source-cards/index.json', 'index.json'):
             p = base / fn
             if p.is_file():
                 raw = U.read_json(p, 'sources')
                 break
     if raw is None:
+        for dirname in ('source-cards', 'source_cards', 'cards'):
+            d = base / dirname
+            if d.is_dir():
+                for cand in sorted(d.iterdir(), key=lambda x: x.name.lower()):
+                    if cand.is_file() and cand.suffix.lower() in CARD_SUFFIXES and not cand.name.lower().startswith(('readme', 'index', '_')):
+                        raw = _load_cards_dir(d, diagnostics)
+                        break
+            if raw is not None:
+                break
+    if raw is None:
         diagnostics.append('sources: not provided; treated as empty')
         return []
     if isinstance(raw, dict):
-        items = []
-        for k, val in raw.items():
-            if isinstance(val, dict):
-                vv = dict(val)
-                vv.setdefault('id', k)
-                items.append(vv)
-            else:
-                items.append({'id': k, 'title': str(val)})
-        raw = items
+        untag = False
+        for wk in WRAP_KEYS:
+            if wk in raw and isinstance(raw[wk], (list, dict)) and not U.first(raw, ['text', 'abstract', 'title']):
+                raw = raw[wk]
+                untag = True
+                break
+        if not untag:
+            items = []
+            for k, val in raw.items():
+                if isinstance(val, dict):
+                    vv = dict(val)
+                    vv.setdefault('id', k)
+                    items.append(vv)
+                elif isinstance(val, str) and _looks_like_card(val):
+                    ref = U.unwrap_ref({'path': val}) or val
+                    card = _load_card(base, str(k), ref, diagnostics)
+                    row = dict(card)
+                    row['id'] = str(k)
+                    items.append(row)
+                else:
+                    items.append({'id': k, 'title': str(val)})
+            raw = items
     out = []
-    for i, item in enumerate(U.as_list(raw)):
+    if isinstance(raw, list):
+        raw = list(raw)
+    else:
+        raw = U.as_list(raw)
+    for i, item in enumerate(raw):
         if isinstance(item, str):
-            entry = {'id': item}
-        elif isinstance(item, dict):
-            entry = dict(item)
-        else:
+            if _looks_like_card(item):
+                sid = Path(item).stem
+                card = _load_card(base, sid, item, diagnostics)
+                row = dict(card)
+                row['id'] = sid
+                out.append(row)
+            else:
+                entry = {'id': item}
+                sid = str(item or ('S%d' % (i + 1)))
+                card = _load_card(base, sid, None, diagnostics)
+                merged = dict(card)
+                merged['id'] = sid
+                out.append(merged)
+            continue
+        if not isinstance(item, dict):
             diagnostics.append('sources[%d]: unrecognized entry ignored' % i)
             continue
-        sid = str(U.first(entry, ['id', 'source_id', 'sid', 'key']) or ('S%d' % (i + 1)))
-        card_ref = U.first(entry, ['card', 'card_path', 'card_file', 'file', 'path'])
+        entry = dict(item)
+        ref = U.unwrap_ref(entry)
+        if ref is not None:
+            base_name = Path(ref).stem
+            sid = str(U.first(entry, ['id', 'source_id', 'sourceId', 'sid', 'key']) or base_name or ('S%d' % (i + 1)))
+            card = _load_card(base, sid, ref, diagnostics)
+            row = dict(card)
+            row['id'] = sid
+            out.append(row)
+            continue
+        sid = str(U.first(entry, ['id', 'source_id', 'sourceId', 'sid', 'sourceID', 'source-id', 'key']) or ('S%d' % (i + 1)))
+        card_ref = U.first(entry, CARD_REF_KEYS)
+        if isinstance(card_ref, dict):
+            card_ref = U.unwrap_ref(card_ref)
         card = _load_card(base, sid, card_ref, diagnostics)
         merged = dict(card)
         for k, val in entry.items():
@@ -121,6 +294,8 @@ def _load_sources_index(case, base, diagnostics):
 
 def _sections(entry):
     secs = U.first(entry, ['sections', 'segments', 'paragraphs'])
+    if isinstance(secs, dict):
+        secs = [{'locator': k, 'text': v} for k, v in secs.items()]
     out = []
     if isinstance(secs, list) and secs:
         for i, s in enumerate(secs):
@@ -133,7 +308,7 @@ def _sections(entry):
             if txt.strip():
                 out.append((loc, txt))
         return out
-    txt = U.first(entry, ['text', 'content', 'body', 'fulltext', 'full_text'])
+    txt = U.first(entry, ['text', 'content', 'body', 'fulltext', 'fullText', 'full_text', 'markdown'])
     if not txt:
         ab = U.first(entry, ['abstract', 'summary'])
         if ab:
@@ -163,12 +338,19 @@ def _sections(entry):
 
 
 def _kind(entry):
-    raw = str(U.first(entry, ['kind', 'type', 'doc_type', 'category']) or '').strip().lower().replace('-', '_').replace(' ', '_')
-    if raw in ACADEMIC_KINDS or raw in NONACADEMIC_KINDS:
-        return raw
-    prov = str(U.first(entry, ['provenance', 'source_kind', 'origin']) or '').strip().lower()
-    if prov in ('note', 'reading_note', 'blog', 'webpage', '旧笔记', '笔记'):
-        return 'note'
+    raw = str(U.first(entry, ['kind', 'type', 'doc_type', 'category', 'source_type', 'sourceType']) or '').strip()
+    low = raw.lower().replace('-', '_').replace(' ', '_')
+    if low in ACADEMIC_KINDS or low in NONACADEMIC_KINDS:
+        return low
+    prov = str(U.first(entry, ['provenance', 'source_kind', 'origin', 'source_note']) or '').strip().lower()
+    blob = low + ' ' + prov
+    for hint in ('note', 'blog', 'web', 'news', 'slide', 'forum', 'wiki', 'manual', 'handout', 'lecture', 'tweet', '笔记', '博客', '网页', '讲义'):
+        if hint in blob:
+            return 'note'
+    for hint in ('journal', 'review', 'article', 'paper', 'preprint', 'book', 'chapter', 'conference', 'proceeding',
+                 'thesis', 'dissertation', 'report', 'standard', 'monograph', 'dataset', 'research', '期刊', '论文', '综述'):
+        if hint in blob:
+            return 'journal'
     if U.first(entry, ['doi', 'journal', 'venue']):
         return 'journal'
     return 'article'
@@ -186,7 +368,10 @@ def _lang(entry, sections):
 
 
 def _work_key(entry, sid):
-    doi = str(U.first(entry, ['doi']) or '').strip().lower()
+    wk = U.first(entry, ['work_key', 'workKey', 'work_id', 'workId', 'paper_id', 'paperId', 'canonical_work'])
+    if wk not in (None, ''):
+        return 'wk:' + str(wk).strip().lower()
+    doi = str(U.first(entry, ['doi', 'DOI']) or '').strip().lower()
     doi = re.sub(r'^https?://(dx\.)?doi\.org/', '', doi)
     if doi:
         return 'doi:' + doi
@@ -215,40 +400,82 @@ def normalize_sources(case, base, diagnostics):
             diagnostics.append('sources: duplicate entry id %s ignored' % sid)
             continue
         seen.add(sid)
-        sections = _sections(e)
-        has_text = bool(sections)
-        access, inferred = norm_access(U.first(e, ['access', 'access_status', 'status', 'read_status']), has_text)
-        if access == 'full_text' and not has_text:
-            access = 'unread'
-            inferred = True
-            diagnostics.append('source %s: marked full_text but no readable text; treated as unread' % sid)
-        if access == 'abstract_only' and not has_text:
-            ab = U.first(e, ['abstract'])
-            if ab:
-                sections = [('Abstract', str(ab))]
-                has_text = True
-            else:
-                access = 'metadata_only'
+        body_raw = U.first(e, ['text', 'content', 'body', 'fulltext', 'fullText', 'full_text', 'markdown'])
+        body_present = bool(body_raw and str(body_raw).strip())
+        if not body_present:
+            secs_val = U.first(e, ['sections', 'segments', 'paragraphs'])
+            if isinstance(secs_val, dict):
+                secs_val = list(secs_val.values())
+            if isinstance(secs_val, list):
+                for x in secs_val:
+                    t = U.first(x, ['text', 'content', 'body', 'paragraph']) if isinstance(x, dict) else x
+                    if t and str(t).strip():
+                        body_present = True
+                        break
+        abs_raw = U.first(e, ['abstract', 'summary'])
+        has_abstract = bool(abs_raw and str(abs_raw).strip())
+        declared = U.first(e, ['access', 'access_status', 'accessStatus', 'read_status', 'readStatus',
+                               'read_scope', 'readScope', 'access_scope', 'accessScope', 'scope', 'reading_status'])
+        access, inferred = norm_access(declared, body_present, has_abstract)
+        if access == 'full_text' and not body_present:
+            if has_abstract:
+                access = 'abstract_only'
                 inferred = True
+                diagnostics.append('source %s: marked full_text but only abstract readable; treated as abstract_only' % sid)
+            else:
+                access = 'unread'
+                inferred = True
+                diagnostics.append('source %s: marked full_text but no readable text; treated as unread' % sid)
+        if access == 'abstract_only' and not has_abstract:
+            access = 'metadata_only'
+            inferred = True
+            diagnostics.append('source %s: no abstract text available; treated as metadata_only' % sid)
+        if access in ('full_text', 'abstract_only'):
+            sections = _sections(e)
+            if access == 'abstract_only' and has_abstract:
+                sections = [('Abstract', str(abs_raw))]
+            if access == 'full_text' and not sections:
+                sections = [('Body', str(body_raw))] if body_present else []
+        else:
+            sections = []
         kind = _kind(e)
         academic = kind in ACADEMIC_KINDS
+        title = str(U.first(e, ['title', 'name', 'heading']) or '').strip() or ('未命名来源 %s' % sid)
+        aliases = []
+        for ak in ('same_as', 'sameAs', 'duplicate_of', 'duplicateOf', 'canonical_source_id', 'canonicalSourceId',
+                   'canonical', 'canonical_id', 'canonicalId', 'alias_of', 'aliasOf', 'merged_into', 'mergedInto',
+                   'original_source_id', 'originalSourceId', 'replaces', 'replaced_id'):
+            av = U.first(e, [ak])
+            if av not in (None, ''):
+                for x in U.as_list(av):
+                    if isinstance(x, str) and x.strip():
+                        aliases.append(x.strip())
         entries.append({
             'id': sid,
-            'title': str(U.first(e, ['title', 'name']) or '').strip(),
+            'title': title,
             'authors': U.as_list(U.first(e, ['authors', 'author'])),
-            'year': U.first(e, ['year', 'date']),
+            'year': U.first(e, ['year', 'date', 'publication_year', 'pub_year']),
             'language': _lang(e, sections),
             'kind': kind,
             'academic': academic,
-            'doi': str(U.first(e, ['doi']) or '').strip(),
-            'url': str(U.first(e, ['url', 'link']) or '').strip(),
+            'doi': str(U.first(e, ['doi', 'DOI']) or '').strip(),
+            'url': str(U.first(e, ['url', 'link', 'href']) or '').strip(),
             'provenance': str(U.first(e, ['provenance', 'source_note', 'origin']) or '').strip(),
             'access': access,
             'access_inferred': inferred,
             'sections': sections,
             'text_all': '\n'.join(t for _, t in sections),
             'work_key': _work_key(e, sid),
+            '_aliases': aliases,
         })
+    by_id_raw = {e['id']: e for e in entries}
+    for e in entries:
+        for al in e.get('_aliases', []):
+            target = by_id_raw.get(al)
+            if target is not None and target is not e:
+                e['work_key'] = target['work_key']
+                break
+
     groups = {}
     order = []
     for e in entries:
@@ -272,6 +499,10 @@ def normalize_sources(case, base, diagnostics):
     for s in sources:
         if s['routes']:
             diagnostics.append('merged routes of %s: %s' % (s['id'], ', '.join(r['id'] for r in s['routes'])))
+    for s_item in sources:
+        s_item.pop('_aliases', None)
+    for e in entries:
+        e.pop('_aliases', None)
     return {
         'sources': sources,
         'by_id': by_id,

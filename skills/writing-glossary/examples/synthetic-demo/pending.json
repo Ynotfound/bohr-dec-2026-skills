@@ -1,0 +1,62 @@
+[
+  {
+    "id": "PEND-001",
+    "zh": "容量保持率",
+    "en": "capacity retention",
+    "subfield": "电化学表征",
+    "aliases": [],
+    "reason": "abstract_only",
+    "reason_detail": "evidence limited to abstract-level material: S3",
+    "suggested_action": "obtain and read the full text",
+    "evidence_ids": [
+      "EXEV-18"
+    ],
+    "source_refs": [],
+    "status": "pending",
+    "review_status": "pending_review",
+    "original_id": "",
+    "audit_issues": [],
+    "source_note": ""
+  },
+  {
+    "id": "PEND-002",
+    "zh": "自放电",
+    "en": "self-discharge",
+    "subfield": "电化学表征",
+    "aliases": [],
+    "reason": "no_academic_source",
+    "reason_detail": "evidence only from non-academic sources: N1",
+    "suggested_action": "find an academic source with a verifiable quote",
+    "evidence_ids": [
+      "EXEV-06"
+    ],
+    "source_refs": [],
+    "status": "pending",
+    "review_status": "pending_review",
+    "original_id": "T-006",
+    "audit_issues": [],
+    "source_note": "旧笔记（非学术来源）"
+  },
+  {
+    "id": "PEND-003",
+    "zh": "锚定基团",
+    "en": "anchoring group",
+    "subfield": "电化学表征",
+    "aliases": [],
+    "reason": "access_failed",
+    "reason_detail": "no readable evidence; referenced source(s) S6=access_failed",
+    "suggested_action": "retry access to the referenced source; do not quote from title or metadata only",
+    "evidence_ids": [],
+    "source_refs": [
+      {
+        "id": "S6",
+        "access": "access_failed"
+      }
+    ],
+    "status": "pending",
+    "review_status": "pending_review",
+    "original_id": "",
+    "audit_issues": [],
+    "source_note": ""
+  }
+]

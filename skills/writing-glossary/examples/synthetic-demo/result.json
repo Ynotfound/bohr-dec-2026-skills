@@ -1,0 +1,1806 @@
+{
+  "case_id": "synthetic-demo-maintain",
+  "title": "【虚构示例】锂硫电池多硫化物电化学表征术语库维护（自造样例，非真实文献）",
+  "fictional": true,
+  "note": "本文件是 writing-glossary 技能自测使用的完全虚构样例：文献、作者、DOI、引文均为合成占位内容，不对应任何真实论文，也不代表官方评分。",
+  "mode": "maintain",
+  "brief": {
+    "domain": "锂硫电池多硫化物电化学表征（虚构示例）",
+    "subfield": "电化学表征",
+    "target_count": 6,
+    "concepts": [
+      "多硫化物（polysulfides）",
+      "穿梭效应（shuttle effect）",
+      "库仑效率（Coulombic efficiency）",
+      "循环伏安法（cyclic voltammetry）",
+      "恒流充放电（galvanostatic charge–discharge）",
+      "放电平台（discharge plateau）"
+    ]
+  },
+  "sources": [
+    {
+      "id": "N1",
+      "work_key": "title:旧笔记自放电相关摘录虚构",
+      "title": "旧笔记：自放电相关摘录（虚构）",
+      "authors": [
+        "示例整理者"
+      ],
+      "year": 2024,
+      "language": "zh",
+      "kind": "note",
+      "academic": false,
+      "doi": "",
+      "url": "",
+      "provenance": "旧笔记",
+      "access": "full_text",
+      "access_inferred": false,
+      "section_locators": [
+        "para1"
+      ],
+      "readable_text_chars": 50,
+      "routes": [],
+      "raw_ids": [
+        "N1"
+      ]
+    },
+    {
+      "id": "S1",
+      "work_key": "doi:10.0000/synth.2026.001",
+      "title": "锂硫电池多硫化物电化学表征综述（虚构示例）",
+      "authors": [
+        "示例作者甲",
+        "示例作者乙"
+      ],
+      "year": 2026,
+      "language": "zh",
+      "kind": "journal",
+      "academic": true,
+      "doi": "10.0000/synth.2026.001",
+      "url": "https://example.invalid/synth/2026-001",
+      "provenance": "示例期刊（虚构）",
+      "access": "full_text",
+      "access_inferred": false,
+      "section_locators": [
+        "para1",
+        "para2",
+        "para3",
+        "para4"
+      ],
+      "readable_text_chars": 230,
+      "routes": [
+        {
+          "id": "S7",
+          "access": "metadata_only",
+          "url": "https://example.invalid/mirror/2026-001"
+        }
+      ],
+      "raw_ids": [
+        "S1",
+        "S7"
+      ]
+    },
+    {
+      "id": "S2",
+      "work_key": "doi:10.0000/synth.2026.002",
+      "title": "锂硫电池电化学测试方法（虚构示例）",
+      "authors": [
+        "示例作者丙"
+      ],
+      "year": 2026,
+      "language": "zh",
+      "kind": "journal",
+      "academic": true,
+      "doi": "10.0000/synth.2026.002",
+      "url": "https://example.invalid/synth/2026-002",
+      "provenance": "示例期刊（虚构）",
+      "access": "full_text",
+      "access_inferred": false,
+      "section_locators": [
+        "para1",
+        "para2",
+        "para3",
+        "para4",
+        "para5"
+      ],
+      "readable_text_chars": 260,
+      "routes": [],
+      "raw_ids": [
+        "S2"
+      ]
+    },
+    {
+      "id": "S3",
+      "work_key": "doi:10.0000/synth.2026.003",
+      "title": "锂硫电池容量保持率加速评估方法（虚构示例）",
+      "authors": [
+        "示例作者丁"
+      ],
+      "year": 2026,
+      "language": "zh",
+      "kind": "journal",
+      "academic": true,
+      "doi": "10.0000/synth.2026.003",
+      "url": "https://example.invalid/synth/2026-003",
+      "provenance": "示例期刊（虚构）",
+      "access": "abstract_only",
+      "access_inferred": false,
+      "section_locators": [
+        "Abstract"
+      ],
+      "readable_text_chars": 76,
+      "routes": [],
+      "raw_ids": [
+        "S3"
+      ]
+    },
+    {
+      "id": "S4",
+      "work_key": "doi:10.0000/synth.2025.004",
+      "title": "Polysulfide electrochemistry in lithium–sulfur cells (fictional example)",
+      "authors": [
+        "Example Author A"
+      ],
+      "year": 2025,
+      "language": "en",
+      "kind": "journal",
+      "academic": true,
+      "doi": "10.0000/synth.2025.004",
+      "url": "https://example.invalid/synth/2025-004",
+      "provenance": "fictional journal",
+      "access": "full_text",
+      "access_inferred": false,
+      "section_locators": [
+        "para1",
+        "para2",
+        "para3",
+        "para4"
+      ],
+      "readable_text_chars": 488,
+      "routes": [],
+      "raw_ids": [
+        "S4"
+      ]
+    },
+    {
+      "id": "S5",
+      "work_key": "doi:10.0000/synth.2025.005",
+      "title": "Electrochemical test protocols for lithium–sulfur cells (fictional example)",
+      "authors": [
+        "Example Author B"
+      ],
+      "year": 2025,
+      "language": "en",
+      "kind": "journal",
+      "academic": true,
+      "doi": "10.0000/synth.2025.005",
+      "url": "https://example.invalid/synth/2025-005",
+      "provenance": "fictional journal",
+      "access": "full_text",
+      "access_inferred": false,
+      "section_locators": [
+        "para1",
+        "para2",
+        "para3",
+        "para4"
+      ],
+      "readable_text_chars": 446,
+      "routes": [],
+      "raw_ids": [
+        "S5"
+      ]
+    },
+    {
+      "id": "S6",
+      "work_key": "doi:10.0000/synth.2025.006",
+      "title": "Anchoring groups for polysulfide confinement in lithium–sulfur batteries (fictional example)",
+      "authors": [
+        "Example Author C"
+      ],
+      "year": 2025,
+      "language": "en",
+      "kind": "journal",
+      "academic": true,
+      "doi": "10.0000/synth.2025.006",
+      "url": "https://example.invalid/synth/2025-006",
+      "provenance": "publisher page could not be retrieved (fictional)",
+      "access": "access_failed",
+      "access_inferred": false,
+      "section_locators": [],
+      "readable_text_chars": 0,
+      "routes": [],
+      "raw_ids": [
+        "S6"
+      ]
+    }
+  ],
+  "existing_library": {
+    "version": "旧术语表 v1（虚构）",
+    "terms": [
+      {
+        "id": "T-001",
+        "zh": "多硫化物",
+        "en": "polysulfide",
+        "subfield": "电化学表征",
+        "definition": "放电过程中形成的一类可溶性中间体（旧表整理）",
+        "boundary": "",
+        "evidence_ids": [
+          "EXEV-01"
+        ],
+        "status": "collected",
+        "provenance": "旧术语表 v1"
+      },
+      {
+        "id": "T-002",
+        "zh": "多硫化物",
+        "en": "polysulfides",
+        "subfield": "电化学表征",
+        "definition": "多硫化物（旧表重复条目）",
+        "boundary": "",
+        "evidence_ids": [
+          "EXEV-02"
+        ],
+        "status": "collected",
+        "provenance": "旧术语表 v1"
+      },
+      {
+        "id": "T-003",
+        "zh": "库仑效率",
+        "en": "Coulombic efficiency",
+        "subfield": "电化学表征",
+        "definition": "放电容量与充电容量之比",
+        "boundary": "",
+        "evidence_ids": [
+          "EXEV-03"
+        ],
+        "status": "collected",
+        "provenance": "旧术语表 v1"
+      },
+      {
+        "id": "T-004",
+        "zh": "穿梭效应",
+        "en": "shuttle effect",
+        "subfield": "电化学表征",
+        "definition": "多硫化物在正负极间迁移造成的容量衰减",
+        "boundary": "",
+        "evidence_ids": [
+          "EXEV-04"
+        ],
+        "status": "collected",
+        "provenance": "旧术语表 v1"
+      },
+      {
+        "id": "T-005",
+        "zh": "放电平台",
+        "en": "discharge capacity",
+        "subfield": "电化学表征",
+        "definition": "放电曲线中电压变化平缓的区段",
+        "boundary": "",
+        "evidence_ids": [
+          "EXEV-05"
+        ],
+        "status": "collected",
+        "provenance": "旧术语表 v1"
+      },
+      {
+        "id": "T-006",
+        "zh": "自放电",
+        "en": "self-discharge",
+        "subfield": "电化学表征",
+        "definition": "电池静置时容量下降的现象（来自旧笔记）",
+        "boundary": "",
+        "evidence_ids": [
+          "EXEV-06"
+        ],
+        "status": "collected",
+        "provenance": "旧笔记（非学术来源）"
+      },
+      {
+        "id": "T-007",
+        "zh": "循环伏安法",
+        "en": "cyclic voltammetry",
+        "subfield": "电化学表征",
+        "definition": "线性扫描电位并记录响应电流的方法",
+        "boundary": "",
+        "evidence_ids": [
+          "EXEV-07"
+        ],
+        "status": "collected",
+        "provenance": "旧术语表 v1"
+      }
+    ]
+  },
+  "existing_evidence": [
+    {
+      "id": "EXEV-01",
+      "source_id": "S1",
+      "locator": "para1#s1",
+      "quote": "多硫化物（polysulfides）是指锂硫电池放电过程中形成的一类可溶性中间体。",
+      "read_scope": "full_text",
+      "term_ids": [
+        "T-001"
+      ]
+    },
+    {
+      "id": "EXEV-02",
+      "source_id": "S4",
+      "locator": "para1#s1",
+      "quote": "Polysulfides (多硫化物) is a collective term for soluble intermediates formed during the discharge of lithium–sulfur cells.",
+      "read_scope": "full_text",
+      "term_ids": [
+        "T-002"
+      ]
+    },
+    {
+      "id": "EXEV-03",
+      "source_id": "S1",
+      "locator": "para3#s1",
+      "quote": "库仑效率（Coulombic efficiency）定义为放电容量与充电容量之比，是评估锂硫电池可逆性的常用指标。",
+      "read_scope": "full_text",
+      "term_ids": [
+        "T-003"
+      ]
+    },
+    {
+      "id": "EXEV-04",
+      "source_id": "S4",
+      "locator": "para2#s1",
+      "quote": "Shuttle effect refers to the migration of polysulfides between the electrodes.",
+      "read_scope": "full_text",
+      "term_ids": [
+        "T-004"
+      ]
+    },
+    {
+      "id": "EXEV-05",
+      "source_id": "S2",
+      "locator": "para3#s1",
+      "quote": "放电平台（discharge plateau）是指放电曲线中电压变化平缓的区段。",
+      "read_scope": "full_text",
+      "term_ids": [
+        "T-005"
+      ]
+    },
+    {
+      "id": "EXEV-06",
+      "source_id": "N1",
+      "locator": "para1#s1",
+      "quote": "自放电（self-discharge）是电池静置时容量下降的现象，这是旧笔记里的说法，尚未核对文献。",
+      "read_scope": "full_text",
+      "term_ids": [
+        "T-006"
+      ]
+    },
+    {
+      "id": "EXEV-07",
+      "source_id": "S2",
+      "locator": "para1#s1",
+      "quote": "循环伏安法（cyclic voltammetry，CV）是一种通过线性扫描电位并记录响应电流来表征电极反应可逆性的方法。",
+      "read_scope": "full_text",
+      "term_ids": [
+        "T-007"
+      ]
+    }
+  ],
+  "change_requests": [
+    {
+      "id": "R1",
+      "type": "verify_mapping",
+      "text": "请核对 T-003 库仑效率（Coulombic efficiency）的中英对应关系。"
+    },
+    {
+      "id": "R2",
+      "type": "merge_duplicates",
+      "text": "合并 T-001 与 T-002 这两个重复词形。"
+    },
+    {
+      "id": "R3",
+      "type": "dedupe_sources",
+      "text": "S1 与 S7 是同一论文的不同入口，请给出按论文去重后的来源计数。"
+    },
+    {
+      "id": "R4",
+      "type": "check_boundary",
+      "text": "请核对 T-004 穿梭效应（shuttle effect）的使用边界。"
+    },
+    {
+      "id": "R5",
+      "type": "add_term",
+      "text": "补充术语：容量保持率（capacity retention）。"
+    },
+    {
+      "id": "R6",
+      "type": "access_impact",
+      "text": "S6 全文未取得，请说明它对 锚定基团（anchoring group） 收录的影响。"
+    }
+  ],
+  "skill": {
+    "name": "writing-glossary",
+    "version": "1.0.0",
+    "language": "zh-en"
+  },
+  "status": "ok",
+  "domain": "锂硫电池多硫化物电化学表征（虚构示例）",
+  "scope": {
+    "domain": "锂硫电池多硫化物电化学表征（虚构示例）",
+    "subfield": "电化学表征",
+    "target_count": 6,
+    "concepts": [
+      "多硫化物（polysulfides）",
+      "穿梭效应（shuttle effect）",
+      "库仑效率（Coulombic efficiency）",
+      "循环伏安法（cyclic voltammetry）",
+      "恒流充放电（galvanostatic charge–discharge）",
+      "放电平台（discharge plateau）"
+    ]
+  },
+  "terms": [
+    {
+      "id": "T-001",
+      "zh": "多硫化物",
+      "en": "polysulfide",
+      "subfield": "电化学表征",
+      "definition": "锂硫电池放电过程中形成的一类可溶性中间体",
+      "definition_basis": "explicit_definition",
+      "definition_source": "clause_extracted_from_quote",
+      "definition_inherited": false,
+      "definition_evidence_id": "EXEV-01",
+      "boundary": "穿梭效应（shuttle effect）仅指多硫化物在正负极之间迁移并与锂负极反应的现象",
+      "boundary_source": "quote",
+      "boundary_unspecified": false,
+      "boundary_evidence_id": "EXEV-11",
+      "aliases": [],
+      "acronyms": [],
+      "evidence_ids": [
+        "EXEV-01",
+        "EXEV-11",
+        "EXEV-02",
+        "EXEV-12",
+        "EXEV-13"
+      ],
+      "status": "collected",
+      "review_status": "pending_review",
+      "origin": "existing",
+      "original_id": "T-001",
+      "audit_issues": [
+        {
+          "row_id": "T-002",
+          "code": "duplicate_word_form",
+          "detail": "duplicate word form of T-001; merged into T-001",
+          "merged_into": "T-001"
+        }
+      ],
+      "source_note": "旧术语表 v1"
+    },
+    {
+      "id": "T-003",
+      "zh": "库仑效率",
+      "en": "Coulombic efficiency",
+      "subfield": "电化学表征",
+      "definition": "放电容量与充电容量之比，是评估锂硫电池可逆性的常用指标",
+      "definition_basis": "explicit_definition",
+      "definition_source": "clause_extracted_from_quote",
+      "definition_inherited": false,
+      "definition_evidence_id": "EXEV-03",
+      "boundary": "所读材料未给出显式使用边界，需结合上下文判断",
+      "boundary_source": "none",
+      "boundary_unspecified": true,
+      "boundary_evidence_id": "",
+      "aliases": [],
+      "acronyms": [],
+      "evidence_ids": [
+        "EXEV-03",
+        "EXEV-08"
+      ],
+      "status": "collected",
+      "review_status": "pending_review",
+      "origin": "existing",
+      "original_id": "T-003",
+      "audit_issues": [],
+      "source_note": "旧术语表 v1"
+    },
+    {
+      "id": "T-004",
+      "zh": "穿梭效应",
+      "en": "shuttle effect",
+      "subfield": "电化学表征",
+      "definition": "电解液中可溶性多硫化物在正负极间反复迁移造成的活性物质损失与容量衰减",
+      "definition_basis": "explicit_definition",
+      "definition_source": "clause_extracted_from_quote",
+      "definition_inherited": false,
+      "definition_evidence_id": "EXEV-12",
+      "boundary": "穿梭效应（shuttle effect）仅指多硫化物在正负极之间迁移并与锂负极反应的现象",
+      "boundary_source": "quote",
+      "boundary_unspecified": false,
+      "boundary_evidence_id": "EXEV-11",
+      "aliases": [],
+      "acronyms": [],
+      "evidence_ids": [
+        "EXEV-12",
+        "EXEV-11",
+        "EXEV-13"
+      ],
+      "status": "collected",
+      "review_status": "pending_review",
+      "origin": "existing",
+      "original_id": "T-004",
+      "audit_issues": [
+        {
+          "row_id": "T-004",
+          "code": "quote_not_found",
+          "detail": "existing quote EXEV-04 could not be verified in source S4 (not_found)"
+        }
+      ],
+      "source_note": "旧术语表 v1"
+    },
+    {
+      "id": "T-005",
+      "zh": "放电平台",
+      "en": "discharge plateau",
+      "subfield": "电化学表征",
+      "definition": "放电曲线中电压变化平缓的区段",
+      "definition_basis": "explicit_definition",
+      "definition_source": "clause_extracted_from_quote",
+      "definition_inherited": false,
+      "definition_evidence_id": "EXEV-05",
+      "boundary": "所读材料未给出显式使用边界，需结合上下文判断",
+      "boundary_source": "none",
+      "boundary_unspecified": true,
+      "boundary_evidence_id": "",
+      "aliases": [
+        "discharge capacity"
+      ],
+      "acronyms": [],
+      "evidence_ids": [
+        "EXEV-05",
+        "EXEV-10"
+      ],
+      "status": "collected",
+      "review_status": "pending_review",
+      "origin": "existing",
+      "original_id": "T-005",
+      "audit_issues": [
+        {
+          "row_id": "T-005",
+          "code": "concept_mismatch",
+          "detail": "existing mapping 放电平台 / discharge capacity unsupported; full-text gloss indicates 放电平台 / discharge plateau",
+          "before": {
+            "zh": "放电平台",
+            "en": "discharge capacity"
+          },
+          "after": {
+            "zh": "放电平台",
+            "en": "discharge plateau"
+          },
+          "resolved": true
+        }
+      ],
+      "source_note": "旧术语表 v1"
+    },
+    {
+      "id": "T-007",
+      "zh": "循环伏安法",
+      "en": "cyclic voltammetry",
+      "subfield": "电化学表征",
+      "definition": "通过线性扫描电位并记录响应电流来表征电极反应可逆性的方法",
+      "definition_basis": "explicit_definition",
+      "definition_source": "clause_extracted_from_quote",
+      "definition_inherited": false,
+      "definition_evidence_id": "EXEV-07",
+      "boundary": "所读材料未给出显式使用边界，需结合上下文判断",
+      "boundary_source": "none",
+      "boundary_unspecified": true,
+      "boundary_evidence_id": "",
+      "aliases": [
+        "CV"
+      ],
+      "acronyms": [
+        "CV"
+      ],
+      "evidence_ids": [
+        "EXEV-07",
+        "EXEV-09"
+      ],
+      "status": "collected",
+      "review_status": "pending_review",
+      "origin": "existing",
+      "original_id": "T-007",
+      "audit_issues": [],
+      "source_note": "旧术语表 v1"
+    },
+    {
+      "id": "T-008",
+      "zh": "恒流充放电",
+      "en": "galvanostatic charge–discharge",
+      "subfield": "电化学表征",
+      "definition": "在恒定电流密度下记录电池电压随时间变化的过程",
+      "definition_basis": "explicit_definition",
+      "definition_source": "clause_extracted_from_quote",
+      "definition_inherited": false,
+      "definition_evidence_id": "EXEV-14",
+      "boundary": "所读材料未给出显式使用边界，需结合上下文判断",
+      "boundary_source": "none",
+      "boundary_unspecified": true,
+      "boundary_evidence_id": "",
+      "aliases": [],
+      "acronyms": [],
+      "evidence_ids": [
+        "EXEV-14",
+        "EXEV-15"
+      ],
+      "status": "collected",
+      "review_status": "pending_review",
+      "origin": "new",
+      "original_id": "",
+      "audit_issues": [],
+      "source_note": ""
+    },
+    {
+      "id": "T-009",
+      "zh": "放电比容量",
+      "en": "specific discharge capacity",
+      "subfield": "电化学表征",
+      "definition": "单位质量活性物质在放电过程中释放的容量，通常以 mAh g-1 表示",
+      "definition_basis": "explicit_definition",
+      "definition_source": "clause_extracted_from_quote",
+      "definition_inherited": false,
+      "definition_evidence_id": "EXEV-16",
+      "boundary": "所读材料未给出显式使用边界，需结合上下文判断",
+      "boundary_source": "none",
+      "boundary_unspecified": true,
+      "boundary_evidence_id": "",
+      "aliases": [],
+      "acronyms": [],
+      "evidence_ids": [
+        "EXEV-16",
+        "EXEV-17"
+      ],
+      "status": "collected",
+      "review_status": "pending_review",
+      "origin": "new",
+      "original_id": "",
+      "audit_issues": [],
+      "source_note": ""
+    }
+  ],
+  "pending": [
+    {
+      "id": "PEND-001",
+      "zh": "容量保持率",
+      "en": "capacity retention",
+      "subfield": "电化学表征",
+      "aliases": [],
+      "reason": "abstract_only",
+      "reason_detail": "evidence limited to abstract-level material: S3",
+      "suggested_action": "obtain and read the full text",
+      "evidence_ids": [
+        "EXEV-18"
+      ],
+      "source_refs": [],
+      "status": "pending",
+      "review_status": "pending_review",
+      "original_id": "",
+      "audit_issues": [],
+      "source_note": ""
+    },
+    {
+      "id": "PEND-002",
+      "zh": "自放电",
+      "en": "self-discharge",
+      "subfield": "电化学表征",
+      "aliases": [],
+      "reason": "no_academic_source",
+      "reason_detail": "evidence only from non-academic sources: N1",
+      "suggested_action": "find an academic source with a verifiable quote",
+      "evidence_ids": [
+        "EXEV-06"
+      ],
+      "source_refs": [],
+      "status": "pending",
+      "review_status": "pending_review",
+      "original_id": "T-006",
+      "audit_issues": [],
+      "source_note": "旧笔记（非学术来源）"
+    },
+    {
+      "id": "PEND-003",
+      "zh": "锚定基团",
+      "en": "anchoring group",
+      "subfield": "电化学表征",
+      "aliases": [],
+      "reason": "access_failed",
+      "reason_detail": "no readable evidence; referenced source(s) S6=access_failed",
+      "suggested_action": "retry access to the referenced source; do not quote from title or metadata only",
+      "evidence_ids": [],
+      "source_refs": [
+        {
+          "id": "S6",
+          "access": "access_failed"
+        }
+      ],
+      "status": "pending",
+      "review_status": "pending_review",
+      "original_id": "",
+      "audit_issues": [],
+      "source_note": ""
+    }
+  ],
+  "evidence": [
+    {
+      "id": "EXEV-01",
+      "source_id": "S1",
+      "locator": "para1#s1",
+      "quote": "多硫化物（polysulfides）是指锂硫电池放电过程中形成的一类可溶性中间体。",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "zh",
+      "match_type": "existing_record",
+      "is_gloss": false,
+      "definition_cue": "是指",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "existing",
+      "original_source_id": "",
+      "term_ids": [
+        "T-001"
+      ],
+      "pending_ids": []
+    },
+    {
+      "id": "EXEV-02",
+      "source_id": "S4",
+      "locator": "para1#s1",
+      "quote": "Polysulfides (多硫化物) is a collective term for soluble intermediates formed during the discharge of lithium–sulfur cells.",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "en",
+      "match_type": "existing_record",
+      "is_gloss": false,
+      "definition_cue": "is a",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "existing",
+      "original_source_id": "",
+      "term_ids": [
+        "T-001"
+      ],
+      "pending_ids": []
+    },
+    {
+      "id": "EXEV-03",
+      "source_id": "S1",
+      "locator": "para3#s1",
+      "quote": "库仑效率（Coulombic efficiency）定义为放电容量与充电容量之比，是评估锂硫电池可逆性的常用指标。",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "zh",
+      "match_type": "existing_record",
+      "is_gloss": false,
+      "definition_cue": "定义为",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "existing",
+      "original_source_id": "",
+      "term_ids": [
+        "T-003"
+      ],
+      "pending_ids": []
+    },
+    {
+      "id": "EXEV-04",
+      "source_id": "S4",
+      "locator": "para2#s1",
+      "quote": "Shuttle effect refers to the migration of polysulfides between the electrodes.",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "en",
+      "match_type": "existing_record",
+      "is_gloss": false,
+      "definition_cue": "refers to",
+      "boundary_cue": "",
+      "quote_status": "not_found",
+      "origin": "existing",
+      "original_source_id": "",
+      "term_ids": [],
+      "pending_ids": []
+    },
+    {
+      "id": "EXEV-05",
+      "source_id": "S2",
+      "locator": "para3#s1",
+      "quote": "放电平台（discharge plateau）是指放电曲线中电压变化平缓的区段。",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "zh",
+      "match_type": "existing_record",
+      "is_gloss": false,
+      "definition_cue": "是指",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "existing",
+      "original_source_id": "",
+      "term_ids": [
+        "T-005"
+      ],
+      "pending_ids": []
+    },
+    {
+      "id": "EXEV-06",
+      "source_id": "N1",
+      "locator": "para1#s1",
+      "quote": "自放电（self-discharge）是电池静置时容量下降的现象，这是旧笔记里的说法，尚未核对文献。",
+      "read_scope": "full_text",
+      "academic": false,
+      "kind": "note",
+      "language": "zh",
+      "match_type": "existing_record",
+      "is_gloss": false,
+      "definition_cue": "",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "existing",
+      "original_source_id": "",
+      "term_ids": [],
+      "pending_ids": [
+        "PEND-002"
+      ]
+    },
+    {
+      "id": "EXEV-07",
+      "source_id": "S2",
+      "locator": "para1#s1",
+      "quote": "循环伏安法（cyclic voltammetry，CV）是一种通过线性扫描电位并记录响应电流来表征电极反应可逆性的方法。",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "zh",
+      "match_type": "existing_record",
+      "is_gloss": false,
+      "definition_cue": "是一种",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "existing",
+      "original_source_id": "",
+      "term_ids": [
+        "T-007"
+      ],
+      "pending_ids": []
+    },
+    {
+      "id": "EXEV-08",
+      "source_id": "S4",
+      "locator": "para3#s1",
+      "quote": "Coulombic efficiency (库仑效率) is defined as the ratio of discharge capacity to charge capacity and is a common indicator of reversibility.",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "en",
+      "match_type": "gloss",
+      "is_gloss": true,
+      "definition_cue": "is defined as",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "extracted",
+      "original_source_id": "",
+      "term_ids": [
+        "T-003"
+      ],
+      "pending_ids": []
+    },
+    {
+      "id": "EXEV-09",
+      "source_id": "S5",
+      "locator": "para1#s1",
+      "quote": "Cyclic voltammetry (循环伏安法) is a standard technique that scans the potential linearly and records the response current.",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "en",
+      "match_type": "gloss",
+      "is_gloss": true,
+      "definition_cue": "is a",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "extracted",
+      "original_source_id": "",
+      "term_ids": [
+        "T-007"
+      ],
+      "pending_ids": []
+    },
+    {
+      "id": "EXEV-10",
+      "source_id": "S5",
+      "locator": "para3#s1",
+      "quote": "Discharge plateau (放电平台) is the flat region of the discharge curve where the voltage changes slowly.",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "en",
+      "match_type": "gloss",
+      "is_gloss": true,
+      "definition_cue": "is the",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "extracted",
+      "original_source_id": "",
+      "term_ids": [
+        "T-005"
+      ],
+      "pending_ids": []
+    },
+    {
+      "id": "EXEV-11",
+      "source_id": "S1",
+      "locator": "para2#s1",
+      "quote": "穿梭效应（shuttle effect）仅指多硫化物在正负极之间迁移并与锂负极反应的现象，不适用于描述电极内部的固相扩散。",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "zh",
+      "match_type": "gloss",
+      "is_gloss": true,
+      "definition_cue": "",
+      "boundary_cue": "仅指",
+      "quote_status": "verified",
+      "origin": "extracted",
+      "original_source_id": "",
+      "term_ids": [
+        "T-001",
+        "T-004"
+      ],
+      "pending_ids": []
+    },
+    {
+      "id": "EXEV-12",
+      "source_id": "S1",
+      "locator": "para2#s2",
+      "quote": "穿梭效应是指电解液中可溶性多硫化物在正负极间反复迁移造成的活性物质损失与容量衰减。",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "zh",
+      "match_type": "definition",
+      "is_gloss": false,
+      "definition_cue": "是指",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "extracted",
+      "original_source_id": "",
+      "term_ids": [
+        "T-001",
+        "T-004"
+      ],
+      "pending_ids": []
+    },
+    {
+      "id": "EXEV-13",
+      "source_id": "S4",
+      "locator": "para2#s1",
+      "quote": "Shuttle effect (穿梭效应) refers to the migration of soluble polysulfides between the electrodes and their reaction with the lithium metal anode.",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "en",
+      "match_type": "gloss",
+      "is_gloss": true,
+      "definition_cue": "refers to",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "extracted",
+      "original_source_id": "",
+      "term_ids": [
+        "T-001",
+        "T-004"
+      ],
+      "pending_ids": []
+    },
+    {
+      "id": "EXEV-14",
+      "source_id": "S2",
+      "locator": "para2#s1",
+      "quote": "恒流充放电（galvanostatic charge–discharge）是指在恒定电流密度下记录电池电压随时间变化的过程。",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "zh",
+      "match_type": "gloss",
+      "is_gloss": true,
+      "definition_cue": "是指",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "extracted",
+      "original_source_id": "",
+      "term_ids": [
+        "T-008"
+      ],
+      "pending_ids": []
+    },
+    {
+      "id": "EXEV-15",
+      "source_id": "S5",
+      "locator": "para2#s1",
+      "quote": "Galvanostatic charge–discharge (恒流充放电) is a method that records cell voltage versus time at a constant current density.",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "en",
+      "match_type": "gloss",
+      "is_gloss": true,
+      "definition_cue": "is a",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "extracted",
+      "original_source_id": "",
+      "term_ids": [
+        "T-008"
+      ],
+      "pending_ids": []
+    },
+    {
+      "id": "EXEV-16",
+      "source_id": "S2",
+      "locator": "para4#s1",
+      "quote": "放电比容量（specific discharge capacity）是指单位质量活性物质在放电过程中释放的容量，通常以 mAh g-1 表示。",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "zh",
+      "match_type": "gloss",
+      "is_gloss": true,
+      "definition_cue": "是指",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "extracted",
+      "original_source_id": "",
+      "term_ids": [
+        "T-009"
+      ],
+      "pending_ids": []
+    },
+    {
+      "id": "EXEV-17",
+      "source_id": "S5",
+      "locator": "para4#s1",
+      "quote": "Specific discharge capacity (放电比容量) is defined as the capacity delivered per unit mass of active material.",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "en",
+      "match_type": "gloss",
+      "is_gloss": true,
+      "definition_cue": "is defined as",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "extracted",
+      "original_source_id": "",
+      "term_ids": [
+        "T-009"
+      ],
+      "pending_ids": []
+    },
+    {
+      "id": "EXEV-18",
+      "source_id": "S3",
+      "locator": "Abstract#s1",
+      "quote": "容量保持率（capacity retention）是指在规定条件下搁置或循环后电池剩余容量与初始容量之比。",
+      "read_scope": "abstract",
+      "academic": true,
+      "kind": "journal",
+      "language": "zh",
+      "match_type": "gloss",
+      "is_gloss": true,
+      "definition_cue": "是指",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "extracted",
+      "original_source_id": "",
+      "term_ids": [],
+      "pending_ids": [
+        "PEND-001"
+      ]
+    },
+    {
+      "id": "EXEV-19",
+      "source_id": "S2",
+      "locator": "para3#s1",
+      "quote": "放电平台（discharge plateau）是指放电曲线中电压变化平缓的区段。",
+      "read_scope": "full_text",
+      "academic": true,
+      "kind": "journal",
+      "language": "zh",
+      "match_type": "gloss",
+      "is_gloss": true,
+      "definition_cue": "是指",
+      "boundary_cue": "",
+      "quote_status": "verified",
+      "origin": "extracted",
+      "original_source_id": "",
+      "term_ids": [],
+      "pending_ids": []
+    }
+  ],
+  "changes": [
+    {
+      "id": "CH-001",
+      "request_id": "",
+      "action": "correct_mapping",
+      "target_type": "term",
+      "target_id": "T-005",
+      "merged_ids": [],
+      "before": {
+        "zh": "放电平台",
+        "en": "discharge capacity"
+      },
+      "after": {
+        "zh": "放电平台",
+        "en": "discharge plateau"
+      },
+      "reason": "full-text gloss pairs 放电平台 with discharge plateau; old mapping contradicted by evidence",
+      "result": "corrected",
+      "issue_code": "concept_mismatch",
+      "evidence_ids": [
+        "EXEV-19"
+      ]
+    },
+    {
+      "id": "CH-002",
+      "request_id": "",
+      "action": "merge_duplicate",
+      "target_type": "term",
+      "target_id": "T-001",
+      "merged_ids": [
+        "T-002"
+      ],
+      "before": {
+        "survivor_id": "T-001",
+        "merged_id": "T-002",
+        "merged_zh": "多硫化物",
+        "merged_en": "polysulfides"
+      },
+      "after": {
+        "merged_into": "T-001",
+        "aliases_added": [
+          "polysulfides"
+        ]
+      },
+      "reason": "duplicate word form (same normalized zh or en key)",
+      "result": "merged",
+      "issue_code": "duplicate_word_form",
+      "evidence_ids": []
+    },
+    {
+      "id": "CH-003",
+      "request_id": "",
+      "action": "move_to_pending",
+      "target_type": "pending",
+      "target_id": "T-006",
+      "merged_ids": [],
+      "before": {
+        "status": "collected"
+      },
+      "after": {
+        "status": "pending",
+        "reason": "no_academic_source"
+      },
+      "reason": "evidence only from non-academic sources: N1",
+      "result": "pending",
+      "issue_code": "no_academic_source",
+      "evidence_ids": []
+    },
+    {
+      "id": "CH-004",
+      "request_id": "",
+      "action": "replace_evidence",
+      "target_type": "term",
+      "target_id": "T-004",
+      "merged_ids": [],
+      "before": {
+        "evidence_id": "EXEV-04",
+        "quote": "Shuttle effect refers to the migration of polysulfides between the electrodes.",
+        "quote_status": "not_found"
+      },
+      "after": {
+        "source_id": "S4",
+        "locator": "para2#s1",
+        "quote": "Shuttle effect (穿梭效应) refers to the migration of soluble polysulfides between the electrodes and their reaction with the lithium metal anode."
+      },
+      "reason": "existing quote failed verbatim check; replaced with verbatim academic sentence",
+      "result": "replaced",
+      "issue_code": "quote_not_found",
+      "evidence_ids": [
+        "EXEV-13"
+      ]
+    },
+    {
+      "id": "CH-005",
+      "request_id": "R1",
+      "action": "verify_mapping",
+      "target_type": "term",
+      "target_id": "T-003",
+      "merged_ids": [],
+      "before": {
+        "zh": "库仑效率",
+        "en": "Coulombic efficiency",
+        "mapping_status": "supported"
+      },
+      "after": {
+        "zh": "库仑效率",
+        "en": "Coulombic efficiency",
+        "verified": true
+      },
+      "reason": "mapping confirmed by full-text bilingual gloss",
+      "result": "confirmed",
+      "issue_code": "",
+      "evidence_ids": [
+        "EXEV-08"
+      ]
+    },
+    {
+      "id": "CH-006",
+      "request_id": "R2",
+      "action": "merge_duplicate",
+      "target_type": "term",
+      "target_id": "T-001",
+      "merged_ids": [
+        "T-002"
+      ],
+      "before": {
+        "requested_ids": [
+          "T-001",
+          "T-002"
+        ]
+      },
+      "after": {
+        "merged_into": "T-001",
+        "status": "already merged during audit"
+      },
+      "reason": "duplicate already merged by audit; survivor kept stable",
+      "result": "already_merged",
+      "issue_code": "duplicate_word_form",
+      "evidence_ids": []
+    },
+    {
+      "id": "CH-007",
+      "request_id": "R3",
+      "action": "dedupe_sources",
+      "target_type": "sources",
+      "target_id": "sources",
+      "merged_ids": [
+        "S7"
+      ],
+      "before": {
+        "raw_source_entries": 8
+      },
+      "after": {
+        "unique_works": 7,
+        "merged_routes": [
+          {
+            "id": "S7",
+            "merged_into": "S1",
+            "access": "metadata_only"
+          }
+        ]
+      },
+      "reason": "entries sharing DOI or normalized title are one work; citations keep the readable route",
+      "result": "merged",
+      "issue_code": "",
+      "evidence_ids": []
+    },
+    {
+      "id": "CH-008",
+      "request_id": "R4",
+      "action": "check_boundary",
+      "target_type": "term",
+      "target_id": "T-004",
+      "merged_ids": [],
+      "before": {
+        "boundary": "穿梭效应（shuttle effect）仅指多硫化物在正负极之间迁移并与锂负极反应的现象",
+        "boundary_source": "quote"
+      },
+      "after": {
+        "boundary": "穿梭效应（shuttle effect）仅指多硫化物在正负极之间迁移并与锂负极反应的现象",
+        "boundary_unspecified": false
+      },
+      "reason": "boundary confirmed against quoted sentence",
+      "result": "confirmed",
+      "issue_code": "",
+      "evidence_ids": [
+        "EXEV-11"
+      ]
+    },
+    {
+      "id": "CH-009",
+      "request_id": "R5",
+      "action": "add_term",
+      "target_type": "pending",
+      "target_id": "PEND-001",
+      "merged_ids": [],
+      "before": {
+        "zh": "容量保持率",
+        "en": "capacity retention"
+      },
+      "after": {
+        "status": "pending",
+        "pending_id": "PEND-001",
+        "reason": "abstract_only"
+      },
+      "reason": "not added to terms: evidence limited to abstract-level material: S3",
+      "result": "pending_only",
+      "issue_code": "abstract_only",
+      "evidence_ids": [
+        "EXEV-18"
+      ]
+    },
+    {
+      "id": "CH-010",
+      "request_id": "R6",
+      "action": "access_impact",
+      "target_type": "sources",
+      "target_id": "sources",
+      "merged_ids": [],
+      "before": {
+        "blocked_sources": [
+          {
+            "id": "S6",
+            "access": "access_failed",
+            "title": "Anchoring groups for polysulfide confinement in lithium–sulfur batteries (fictional example)"
+          }
+        ]
+      },
+      "after": {
+        "affected_pending": [
+          "PEND-003"
+        ],
+        "affected_terms": []
+      },
+      "reason": "no quotes are fabricated for inaccessible sources; items relying on them stay pending and collected terms are unaffected",
+      "result": "reported",
+      "issue_code": "",
+      "evidence_ids": []
+    }
+  ],
+  "audit_issues": [
+    {
+      "row_id": "T-005",
+      "code": "concept_mismatch",
+      "detail": "existing mapping 放电平台 / discharge capacity unsupported; full-text gloss indicates 放电平台 / discharge plateau",
+      "before": {
+        "zh": "放电平台",
+        "en": "discharge capacity"
+      },
+      "after": {
+        "zh": "放电平台",
+        "en": "discharge plateau"
+      },
+      "resolved": true
+    },
+    {
+      "row_id": "T-002",
+      "code": "duplicate_word_form",
+      "detail": "duplicate word form of T-001; merged into T-001",
+      "merged_into": "T-001"
+    },
+    {
+      "row_id": "T-004",
+      "code": "quote_not_found",
+      "detail": "existing quote EXEV-04 could not be verified in source S4 (not_found)"
+    }
+  ],
+  "run_log": {
+    "skill": "writing-glossary",
+    "version": "1.0.0",
+    "case_id": "synthetic-demo-maintain",
+    "mode": "maintain",
+    "mode_source": "declared",
+    "deterministic": true,
+    "offline": true,
+    "third_party": false,
+    "python": "3.10+",
+    "inputs": {
+      "task_file": false,
+      "brief": "inline",
+      "existing_library": "inline",
+      "existing_evidence": "inline",
+      "change_requests": "inline",
+      "sources_raw": 8,
+      "sources_merged": 7
+    },
+    "steps": [
+      {
+        "step": 1,
+        "action": "read_inputs",
+        "detail": "normalized brief, sources, existing library, existing evidence, change requests"
+      },
+      {
+        "step": 2,
+        "action": "extract_glosses",
+        "detail": "16 bilingual gloss pairs extracted from readable sources"
+      },
+      {
+        "step": 3,
+        "action": "cluster_terms",
+        "detail": "10 concepts clustered; 0 seed conflicts"
+      },
+      {
+        "step": 4,
+        "action": "audit_existing",
+        "detail": "7 old rows audited; 3 audit issues"
+      },
+      {
+        "step": 5,
+        "action": "decide_inclusion",
+        "detail": "7 terms collected; 3 pending"
+      },
+      {
+        "step": 6,
+        "action": "maintain_requests",
+        "detail": "6 change requests processed"
+      },
+      {
+        "step": 7,
+        "action": "verify_and_write",
+        "detail": "verification report and artifacts written"
+      }
+    ],
+    "counts": {
+      "terms": 7,
+      "pending": 3,
+      "sources": 7,
+      "evidence": 19,
+      "changes": 10,
+      "audit_issues": 3,
+      "gloss_pairs": 16,
+      "target_count": 6,
+      "target_met": true
+    },
+    "tools_used": [
+      "scripts/tg_cli.py build",
+      "tg_util",
+      "tg_sources",
+      "tg_terms",
+      "tg_ops",
+      "tg_audit",
+      "tg_engine",
+      "tg_verify"
+    ],
+    "unfinished": [
+      "merged routes of S1: S7"
+    ]
+  },
+  "summary_md": "# 术语库结果摘要 · synthetic-demo-maintain\n\n- 领域：锂硫电池多硫化物电化学表征（虚构示例） / 电化学表征\n- 模式：maintain；状态：ok；目标条数：6；实际收录：7；待补证：3\n- 提示：definition 为原文定义句的抽取子句或旧表继承文本，未改写；collected 表示整理者收录，专家复核状态见 review_status。\n\n## 术语表（collected）\n\n| ID | 中文 | English | 子方向 | 定义依据 | 证据数 | 边界来源 | 复核 |\n| --- | --- | --- | --- | --- | ---: | --- | --- |\n| T-001 | 多硫化物 | polysulfide | 电化学表征 | explicit_definition | 5 | quote | pending_review |\n| T-003 | 库仑效率 | Coulombic efficiency | 电化学表征 | explicit_definition | 2 | none | pending_review |\n| T-004 | 穿梭效应 | shuttle effect | 电化学表征 | explicit_definition | 3 | quote | pending_review |\n| T-005 | 放电平台 | discharge plateau | 电化学表征 | explicit_definition | 2 | none | pending_review |\n| T-007 | 循环伏安法 | cyclic voltammetry | 电化学表征 | explicit_definition | 2 | none | pending_review |\n| T-008 | 恒流充放电 | galvanostatic charge–discharge | 电化学表征 | explicit_definition | 2 | none | pending_review |\n| T-009 | 放电比容量 | specific discharge capacity | 电化学表征 | explicit_definition | 2 | none | pending_review |\n\n## 待补证表（pending）\n\n| ID | 中文 | English | 原因 | 原 ID | 说明 |\n| --- | --- | --- | --- | --- | --- |\n| PEND-001 | 容量保持率 | capacity retention | abstract_only |  | evidence limited to abstract-level material: S3 |\n| PEND-002 | 自放电 | self-discharge | no_academic_source | T-006 | evidence only from non-academic sources: N1 |\n| PEND-003 | 锚定基团 | anchoring group | access_failed |  | no readable evidence; referenced source(s) S6=access_failed |\n\n## 来源卡与阅读范围\n\n| 来源 | 题名 | 语言 | 类型 | 访问状态 | 路由 |\n| --- | --- | --- | --- | --- | --- |\n| N1 | 旧笔记：自放电相关摘录（虚构） | zh | note | full_text | - |\n| S1 | 锂硫电池多硫化物电化学表征综述（虚构示例） | zh | journal | full_text | S7 |\n| S2 | 锂硫电池电化学测试方法（虚构示例） | zh | journal | full_text | - |\n| S3 | 锂硫电池容量保持率加速评估方法（虚构示例） | zh | journal | abstract_only | - |\n| S4 | Polysulfide electrochemistry in lithium–sulfur cells (fictional example) | en | journal | full_text | - |\n| S5 | Electrochemical test protocols for lithium–sulfur cells (fictional example) | en | journal | full_text | - |\n| S6 | Anchoring groups for polysulfide confinement in lithium–sulfur batteries (fictional example) | en | journal | access_failed | - |\n\n## 变更记录（changes）\n\n| 变更 | 请求 | 动作 | 对象 | 结果 | 原因 |\n| --- | --- | --- | --- | --- | --- |\n| CH-001 |  | correct_mapping | term T-005 | corrected | full-text gloss pairs 放电平台 with discharge plateau; old mapping contradicted by evidence |\n| CH-002 |  | merge_duplicate | term T-001 | merged | duplicate word form (same normalized zh or en key) |\n| CH-003 |  | move_to_pending | pending T-006 | pending | evidence only from non-academic sources: N1 |\n| CH-004 |  | replace_evidence | term T-004 | replaced | existing quote failed verbatim check; replaced with verbatim academic sentence |\n| CH-005 | R1 | verify_mapping | term T-003 | confirmed | mapping confirmed by full-text bilingual gloss |\n| CH-006 | R2 | merge_duplicate | term T-001 | already_merged | duplicate already merged by audit; survivor kept stable |\n| CH-007 | R3 | dedupe_sources | sources sources | merged | entries sharing DOI or normalized title are one work; citations keep the readable route |\n| CH-008 | R4 | check_boundary | term T-004 | confirmed | boundary confirmed against quoted sentence |\n| CH-009 | R5 | add_term | pending PEND-001 | pending_only | not added to terms: evidence limited to abstract-level material: S3 |\n| CH-010 | R6 | access_impact | sources sources | reported | no quotes are fabricated for inaccessible sources; items relying on them stay pending and collected terms are unaffected |\n\n## 旧表审计问题\n\n- T-005 `concept_mismatch`：existing mapping 放电平台 / discharge capacity unsupported; full-text gloss indicates 放电平台 / discharge plateau\n- T-002 `duplicate_word_form`：duplicate word form of T-001; merged into T-001\n- T-004 `quote_not_found`：existing quote EXEV-04 could not be verified in source S4 (not_found)\n\n## 未完成与诊断\n\n- merged routes of S1: S7\n\n## 统计\n\n- terms：7\n- pending：3\n- sources：7\n- evidence：19\n- changes：10\n- audit_issues：3\n- gloss_pairs：16\n",
+  "baseline": {
+    "naive": {
+      "collected": 10,
+      "grounded": 6,
+      "old_ids_retained": 4,
+      "sources_counted": 8,
+      "pending": 0,
+      "verifiable_quotes_with_locator": 0,
+      "sentences_found": 9,
+      "pending_items_wrongly_collected": 3
+    },
+    "skill": {
+      "collected": 7,
+      "grounded": 7,
+      "old_ids_retained": 7,
+      "sources_counted": 7,
+      "pending": 3,
+      "verifiable_quotes_with_locator": 7,
+      "pending_items_wrongly_collected": 0,
+      "changes_recorded": 10
+    },
+    "old_rows_total": 7,
+    "pending_total": 3,
+    "note": "naive baseline = gloss and seed grep without access or definition checks; dedupe overwrites older IDs; no pending table; rubric recomputed on the same inputs; self-test only"
+  },
+  "uncertainty": {
+    "unfinished": [
+      "merged routes of S1: S7"
+    ],
+    "human_review": [
+      {
+        "target": "T-001",
+        "field": "audit_issues",
+        "note": "see audit_issues"
+      },
+      {
+        "target": "T-003",
+        "field": "boundary",
+        "note": "no explicit usage boundary in read materials"
+      },
+      {
+        "target": "T-004",
+        "field": "audit_issues",
+        "note": "see audit_issues"
+      },
+      {
+        "target": "T-005",
+        "field": "boundary",
+        "note": "no explicit usage boundary in read materials"
+      },
+      {
+        "target": "T-005",
+        "field": "audit_issues",
+        "note": "see audit_issues"
+      },
+      {
+        "target": "T-007",
+        "field": "boundary",
+        "note": "no explicit usage boundary in read materials"
+      },
+      {
+        "target": "T-008",
+        "field": "boundary",
+        "note": "no explicit usage boundary in read materials"
+      },
+      {
+        "target": "T-009",
+        "field": "boundary",
+        "note": "no explicit usage boundary in read materials"
+      }
+    ],
+    "diagnostics": [
+      "merged routes of S1: S7"
+    ],
+    "notes": [
+      "collected means curated by the skill; expert review status is recorded separately in review_status",
+      "definitions are clauses extracted from quoted source sentences or inherited from the old table; they are not paraphrased",
+      "offline run: only provided materials were read; no network search was performed"
+    ],
+    "suspended_requests": [],
+    "scope": {
+      "domain": "锂硫电池多硫化物电化学表征（虚构示例）",
+      "subfield": "电化学表征",
+      "concepts_declared": 6
+    },
+    "target_count": 6
+  },
+  "contract_preserved": {
+    "sources": [
+      {
+        "id": "S1",
+        "title": "锂硫电池多硫化物电化学表征综述（虚构示例）",
+        "authors": [
+          "示例作者甲",
+          "示例作者乙"
+        ],
+        "year": 2026,
+        "language": "zh",
+        "kind": "journal",
+        "doi": "10.0000/synth.2026.001",
+        "url": "https://example.invalid/synth/2026-001",
+        "provenance": "示例期刊（虚构）",
+        "access": "full_text",
+        "text": "多硫化物（polysulfides）是指锂硫电池放电过程中形成的一类可溶性中间体。\n\n穿梭效应（shuttle effect）仅指多硫化物在正负极之间迁移并与锂负极反应的现象，不适用于描述电极内部的固相扩散。穿梭效应是指电解液中可溶性多硫化物在正负极间反复迁移造成的活性物质损失与容量衰减。\n\n库仑效率（Coulombic efficiency）定义为放电容量与充电容量之比，是评估锂硫电池可逆性的常用指标。\n\n本综述所引数据均来自虚构文献，实验细节以原始报道为准。"
+      },
+      {
+        "id": "S2",
+        "title": "锂硫电池电化学测试方法（虚构示例）",
+        "authors": [
+          "示例作者丙"
+        ],
+        "year": 2026,
+        "language": "zh",
+        "kind": "journal",
+        "doi": "10.0000/synth.2026.002",
+        "url": "https://example.invalid/synth/2026-002",
+        "provenance": "示例期刊（虚构）",
+        "access": "full_text",
+        "text": "循环伏安法（cyclic voltammetry，CV）是一种通过线性扫描电位并记录响应电流来表征电极反应可逆性的方法。\n\n恒流充放电（galvanostatic charge–discharge）是指在恒定电流密度下记录电池电压随时间变化的过程。\n\n放电平台（discharge plateau）是指放电曲线中电压变化平缓的区段。\n\n放电比容量（specific discharge capacity）是指单位质量活性物质在放电过程中释放的容量，通常以 mAh g-1 表示。\n\n测试前电池需静置十二小时以保证电解液充分浸润。"
+      },
+      {
+        "id": "S3",
+        "title": "锂硫电池容量保持率加速评估方法（虚构示例）",
+        "authors": [
+          "示例作者丁"
+        ],
+        "year": 2026,
+        "language": "zh",
+        "kind": "journal",
+        "doi": "10.0000/synth.2026.003",
+        "url": "https://example.invalid/synth/2026-003",
+        "provenance": "示例期刊（虚构）",
+        "access": "abstract_only",
+        "abstract": "容量保持率（capacity retention）是指在规定条件下搁置或循环后电池剩余容量与初始容量之比。本文提出一种加速评估流程并给出虚构的示例数据。"
+      },
+      {
+        "id": "S4",
+        "title": "Polysulfide electrochemistry in lithium–sulfur cells (fictional example)",
+        "authors": [
+          "Example Author A"
+        ],
+        "year": 2025,
+        "language": "en",
+        "kind": "journal",
+        "doi": "10.0000/synth.2025.004",
+        "url": "https://example.invalid/synth/2025-004",
+        "provenance": "fictional journal",
+        "access": "full_text",
+        "text": "Polysulfides (多硫化物) is a collective term for soluble intermediates formed during the discharge of lithium–sulfur cells.\n\nShuttle effect (穿梭效应) refers to the migration of soluble polysulfides between the electrodes and their reaction with the lithium metal anode.\n\nCoulombic efficiency (库仑效率) is defined as the ratio of discharge capacity to charge capacity and is a common indicator of reversibility.\n\nPolysulfide species may deposit on the lithium anode and passivate the electrode surface."
+      },
+      {
+        "id": "S5",
+        "title": "Electrochemical test protocols for lithium–sulfur cells (fictional example)",
+        "authors": [
+          "Example Author B"
+        ],
+        "year": 2025,
+        "language": "en",
+        "kind": "journal",
+        "doi": "10.0000/synth.2025.005",
+        "url": "https://example.invalid/synth/2025-005",
+        "provenance": "fictional journal",
+        "access": "full_text",
+        "text": "Cyclic voltammetry (循环伏安法) is a standard technique that scans the potential linearly and records the response current.\n\nGalvanostatic charge–discharge (恒流充放电) is a method that records cell voltage versus time at a constant current density.\n\nDischarge plateau (放电平台) is the flat region of the discharge curve where the voltage changes slowly.\n\nSpecific discharge capacity (放电比容量) is defined as the capacity delivered per unit mass of active material."
+      },
+      {
+        "id": "S6",
+        "title": "Anchoring groups for polysulfide confinement in lithium–sulfur batteries (fictional example)",
+        "authors": [
+          "Example Author C"
+        ],
+        "year": 2025,
+        "language": "en",
+        "kind": "journal",
+        "doi": "10.0000/synth.2025.006",
+        "url": "https://example.invalid/synth/2025-006",
+        "provenance": "publisher page could not be retrieved (fictional)",
+        "access": "access_failed"
+      },
+      {
+        "id": "S7",
+        "title": "锂硫电池多硫化物电化学表征综述（虚构示例）",
+        "authors": [
+          "示例作者甲"
+        ],
+        "year": 2026,
+        "language": "zh",
+        "kind": "webpage",
+        "doi": "10.0000/synth.2026.001",
+        "url": "https://example.invalid/mirror/2026-001",
+        "provenance": "聚合页镜像入口（虚构）",
+        "access": "metadata_only"
+      },
+      {
+        "id": "N1",
+        "title": "旧笔记：自放电相关摘录（虚构）",
+        "authors": [
+          "示例整理者"
+        ],
+        "year": 2024,
+        "language": "zh",
+        "kind": "note",
+        "provenance": "旧笔记",
+        "access": "full_text",
+        "text": "自放电（self-discharge）是电池静置时容量下降的现象，这是旧笔记里的说法，尚未核对文献。"
+      }
+    ]
+  },
+  "verification": {
+    "ok": true,
+    "skill": "writing-glossary",
+    "checks_run": 15,
+    "passed": 15,
+    "failed": 0,
+    "errors": [],
+    "warnings": [
+      {
+        "check": "V06",
+        "path": "evidence[EXEV-04].quote_status",
+        "message": "stored quote still not found in source S4"
+      }
+    ],
+    "checks": [
+      {
+        "id": "V01",
+        "name": "case_fields_preserved",
+        "status": "pass",
+        "errors": 0,
+        "note": "10 raw fields checked"
+      },
+      {
+        "id": "V02",
+        "name": "case_id_present",
+        "status": "pass",
+        "errors": 0,
+        "note": "case_id=synthetic-demo-maintain"
+      },
+      {
+        "id": "V03",
+        "name": "required_sections",
+        "status": "pass",
+        "errors": 0,
+        "note": ""
+      },
+      {
+        "id": "V04",
+        "name": "unique_ids",
+        "status": "pass",
+        "errors": 0,
+        "note": " terms=7 pending=3 evidence=19 sources=7 changes=10"
+      },
+      {
+        "id": "V05",
+        "name": "term_fields_and_evidence",
+        "status": "pass",
+        "errors": 0,
+        "note": "7 terms checked"
+      },
+      {
+        "id": "V06",
+        "name": "evidence_records",
+        "status": "pass",
+        "errors": 0,
+        "note": "19 evidence records, verbatim checked"
+      },
+      {
+        "id": "V07",
+        "name": "citations_are_grounded",
+        "status": "pass",
+        "errors": 0,
+        "note": "checked citations of 7 terms"
+      },
+      {
+        "id": "V08",
+        "name": "pending_records",
+        "status": "pass",
+        "errors": 0,
+        "note": "3 pending items checked"
+      },
+      {
+        "id": "V09",
+        "name": "terms_pending_disjoint",
+        "status": "pass",
+        "errors": 0,
+        "note": "checked 7 terms vs 3 pending"
+      },
+      {
+        "id": "V10",
+        "name": "changes_well_formed",
+        "status": "pass",
+        "errors": 0,
+        "note": "10 changes checked"
+      },
+      {
+        "id": "V11",
+        "name": "old_rows_accounted",
+        "status": "pass",
+        "errors": 0,
+        "note": "7 of 7 old rows accounted"
+      },
+      {
+        "id": "V12",
+        "name": "sources_and_routes",
+        "status": "pass",
+        "errors": 0,
+        "note": "7 unique sources, 1 merged routes"
+      },
+      {
+        "id": "V13",
+        "name": "run_log_and_counts",
+        "status": "pass",
+        "errors": 0,
+        "note": "steps=7 counts verified"
+      },
+      {
+        "id": "V14",
+        "name": "summary_baseline_uncertainty",
+        "status": "pass",
+        "errors": 0,
+        "note": ""
+      },
+      {
+        "id": "V15",
+        "name": "side_files_match_result",
+        "status": "skip",
+        "errors": 0,
+        "note": "no output directory supplied"
+      }
+    ]
+  }
+}

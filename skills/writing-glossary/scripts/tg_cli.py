@@ -1,7 +1,7 @@
 """Command line entry for writing-glossary.
 
-Subcommands: build, audit, verify, baseline, demo, inspect.
-Exit codes: 0 ok; 1 verification failed; 2 bad input or usage error.
+Subcommands: build, run, audit, verify, baseline, demo, inspect.
+Exit codes: 0 ok; 1 verification failed or partial fallback; 2 bad input or usage error.
 """
 import argparse
 import hashlib
@@ -55,8 +55,114 @@ def build(case_path, task_path=None, out_dir=None):
     return out
 
 
+def _write_side(d, result):
+    d = Path(d)
+    d.mkdir(parents=True, exist_ok=True)
+    for k, fn in SIDE:
+        U.write_json(d / fn, result.get(k, []))
+    U.write_text(d / 'summary.md', result.get('summary_md', ''))
+    U.write_json(d / 'result.json', result)
+
+
+def _fallback_result(case_path, err, task_path=None):
+    cp = Path(case_path)
+    raw = {}
+    try:
+        loaded = U.read_json(cp, 'case')
+        if isinstance(loaded, dict):
+            raw = loaded
+    except Exception:
+        raw = {}
+    case_id = str(U.first(raw, ['case_id', 'caseId', 'case-id', 'caseID', 'case_key', 'caseKey', 'case_name'])
+                  or cp.stem or 'case')
+    domain = str(U.lookup(raw, ['domain', 'field', 'discipline', 'area', 'subject', '领域']) or '未声明领域').strip() or '未声明领域'
+    subfield = str(U.lookup(raw, ['subfield', 'sub_field', 'subDirection', 'sub_direction', 'direction', 'focus',
+                                  '子方向', '细分领域', '方向']) or '').strip()
+    msg = U.safe_msg(err)
+    run_log = {'skill': U.SKILL_NAME, 'version': U.SKILL_VERSION, 'case_id': case_id, 'mode': 'build',
+               'mode_source': 'fallback', 'deterministic': True, 'offline': True, 'third_party': False, 'python': '3.10+',
+               'inputs': {'task_file': bool(task_path and Path(task_path).is_file()), 'brief': '',
+                          'existing_library': '', 'existing_evidence': '', 'change_requests': '',
+                          'sources_raw': 0, 'sources_merged': 0},
+               'steps': [{'step': 1, 'action': 'read_inputs', 'detail': 'fallback: inputs could not be fully processed'},
+                         {'step': 2, 'action': 'extract_glosses', 'detail': 'fallback: 0 bilingual gloss pairs extracted'},
+                         {'step': 3, 'action': 'cluster_terms', 'detail': 'fallback: 0 concepts clustered; 0 seed conflicts'},
+                         {'step': 4, 'action': 'audit_existing', 'detail': 'fallback: 0 old rows audited; 0 audit issues'},
+                         {'step': 5, 'action': 'decide_inclusion', 'detail': 'fallback: 0 terms collected; 0 pending'},
+                         {'step': 6, 'action': 'maintain_requests', 'detail': 'fallback: 0 change requests processed'},
+                         {'step': 7, 'action': 'verify_and_write', 'detail': 'fallback: verification skipped; honest empty lists written'}],
+               'counts': {'terms': 0, 'pending': 0, 'sources': 0, 'evidence': 0, 'changes': 0, 'audit_issues': 0,
+                          'gloss_pairs': 0, 'target_count': None, 'target_met': False},
+               'tools_used': ['scripts/tg_cli.py fallback'],
+               'unfinished': ['pipeline stopped before completion: ' + msg]}
+    baseline = {'naive': {'collected': 0, 'grounded': 0, 'old_ids_retained': 0, 'sources_counted': 0, 'pending': 0,
+                          'verifiable_quotes_with_locator': 0, 'sentences_found': 0, 'pending_items_wrongly_collected': 0},
+                'skill': {'collected': 0, 'grounded': 0, 'old_ids_retained': 0, 'sources_counted': 0, 'pending': 0,
+                          'verifiable_quotes_with_locator': 0, 'pending_items_wrongly_collected': 0, 'changes_recorded': 0},
+                'old_rows_total': 0, 'pending_total': 0,
+                'note': 'fallback run: no input was processed and no metric is claimed'}
+    uncertainty = {'unfinished': ['pipeline stopped before completion: ' + msg], 'human_review': [],
+                   'diagnostics': ['internal error; fallback result written: ' + msg],
+                   'notes': ['fallback result: no term, quote, source or evidence is fabricated',
+                             'fix the internal error and rerun to obtain real outputs'],
+                   'suspended_requests': [],
+                   'scope': {'domain': domain, 'subfield': subfield, 'concepts_declared': 0}, 'target_count': None}
+    summary_md = ('# 术语库结果摘要 · ' + case_id + '\n\n'
+                  '## 术语表\n\n（本次运行未完成，未生成术语）\n\n'
+                  '## 待补证表\n\n（无）\n\n## 来源卡\n\n（无）\n\n## 变更记录\n\n（无）\n\n'
+                  '## 不确定性与未完成项\n\n- pipeline stopped before completion: ' + msg + '\n')
+    ours = {'skill': {'name': U.SKILL_NAME, 'version': U.SKILL_VERSION, 'language': 'zh-en'}, 'case_id': case_id,
+            'mode': 'build', 'status': 'partial', 'domain': domain,
+            'scope': {'domain': domain, 'subfield': subfield, 'target_count': None, 'concepts': []},
+            'terms': [], 'pending': [], 'sources': [], 'evidence': [], 'changes': [], 'audit_issues': [],
+            'run_log': run_log, 'summary_md': summary_md, 'baseline': baseline, 'uncertainty': uncertainty,
+            'verification': {'ok': False, 'checks_run': 0, 'passed': 0, 'failed': 0,
+                             'errors': ['not run: pipeline stopped before verification'],
+                             'skipped': True}}
+    result = dict(raw)
+    preserved = {}
+    for k, v in ours.items():
+        if k == 'case_id' or k not in result:
+            result[k] = v
+        elif result[k] != v:
+            preserved[k] = result[k]
+            result[k] = v
+    if preserved:
+        result['contract_preserved'] = preserved
+    return result
+
+
+def _fallback_cmd(args, err):
+    res = _fallback_result(args.case, err, getattr(args, 'task', None))
+    wrote = False
+    if getattr(args, 'out', None):
+        try:
+            _write_side(args.out, res)
+            wrote = True
+        except Exception:
+            wrote = False
+    payload = {'ok': False, 'status': 'partial', 'case_id': res['case_id'],
+               'out_dir': str(args.out) if getattr(args, 'out', None) else '',
+               'counts': res['run_log']['counts'],
+               'error': {'type': type(err).__name__, 'message': U.safe_msg(err)},
+               'verification': {'ok': False, 'checks_run': 0, 'passed': 0, 'failed': 0,
+                                'skipped': 'pipeline error before verification'}}
+    if wrote:
+        payload['result_sha256'] = _sha256_file(Path(args.out) / 'result.json')
+        payload['files'] = [fn for _, fn in SIDE] + ['summary.md', 'result.json']
+    else:
+        payload['result'] = res
+    _print_json(payload)
+    return 1
+
+
 def cmd_build(args):
-    out = build(args.case, args.task, args.out)
+    try:
+        out = build(args.case, args.task, args.out)
+    except U.GlossaryError:
+        raise
+    except Exception as e:
+        return _fallback_cmd(args, e)
     rep = out['verification']
     payload = {'ok': bool(rep['ok']), 'case_id': out['result'].get('case_id'),
                'out_dir': str(args.out) if args.out else '', 'counts': out['run_log']['counts'],
@@ -68,6 +174,16 @@ def cmd_build(args):
         payload['result'] = out['result']
     _print_json(payload)
     return 0 if rep['ok'] else 1
+
+
+def cmd_run(args):
+    case = args.case or '/input/case.json'
+    task = args.task
+    if task is None:
+        tp = Path('/input/task.md')
+        task = str(tp) if tp.is_file() else None
+    out = args.out or '/app/output'
+    return cmd_build(argparse.Namespace(case=case, task=task, out=out))
 
 
 def cmd_audit(args):
@@ -106,7 +222,7 @@ def cmd_demo(args):
     return 0 if rep['ok'] else 1
 
 
-COMMANDS = {'build': cmd_build, 'audit': cmd_audit, 'inspect': cmd_audit, 'verify': cmd_verify,
+COMMANDS = {'build': cmd_build, 'run': cmd_run, 'audit': cmd_audit, 'inspect': cmd_audit, 'verify': cmd_verify,
             'baseline': cmd_baseline, 'demo': cmd_demo}
 
 
@@ -116,10 +232,18 @@ def main(argv=None):
     sub = ap.add_subparsers(dest='command')
     for name in sorted(COMMANDS):
         p = sub.add_parser(name)
-        p.add_argument('--case', required=True, help='path to the case JSON file')
-        p.add_argument('--task', default=None, help='optional task markdown, context only')
-        p.add_argument('--out', default=None, help='output directory for artifacts')
-    args = ap.parse_args(argv)
+        if name == 'run':
+            p.add_argument('--case', default=None, help='path to the case JSON file (default /input/case.json)')
+            p.add_argument('--task', default=None, help='optional task markdown (default /input/task.md when present)')
+            p.add_argument('--out', default=None, help='output directory (default /app/output)')
+        else:
+            p.add_argument('--case', required=True, help='path to the case JSON file')
+            p.add_argument('--task', default=None, help='optional task markdown, context only')
+            p.add_argument('--out', default=None, help='output directory for artifacts')
+    argv2 = list(sys.argv[1:] if argv is None else argv)
+    if not any(a in COMMANDS or a in ('-h', '--help') for a in argv2) and any(a.startswith(('--case', '--out')) for a in argv2):
+        argv2 = ['build'] + argv2
+    args = ap.parse_args(argv2)
     if not args.command:
         ap.print_help(sys.stderr)
         return 2
@@ -128,10 +252,16 @@ def main(argv=None):
     except U.GlossaryError as e:
         sys.stderr.write(U.err_text(e) + '\n')
         return 2
-    except (OSError, ValueError) as e:
-        sys.stderr.write('error[unexpected]: %s: %s\n' % (type(e).__name__, e))
+    except Exception as e:
+        sys.stderr.write('error[unexpected]: %s\n' % U.safe_msg(e))
         return 2
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except Exception as _e:
+        sys.stderr.write('error[unexpected]: %s\n' % U.safe_msg(_e))
+        sys.exit(2)

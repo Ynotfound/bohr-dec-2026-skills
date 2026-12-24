@@ -4,14 +4,16 @@
 
 | 字段 | 别名 / 回退 | 说明 |
 | --- | --- | --- |
-| `case_id` | — | 案例标识，写入 `result.case_id` |
-| `mode` | `case_type`、`task_type`、`case`、`stage`；别名 `c01/c02/c03` | `audit` / `build` / `maintain`；缺失时按输入推断 |
+| `case_id` | `caseId`、`case-id`、`case_key`、`case_name` | 案例标识，写入 `result.case_id` |
+| `mode` | `caseType`、`taskType`、`case`、`stage`、`scene`、`case_name`；别名 `c01/c02/c03`、`maintenance`/`update`、审查/建设/维护等 | `audit` / `build` / `maintain`；缺失或无法识别时按输入推断 |
 | `title`、`fictional`、`note` | — | 透传到 `result.json` |
-| `brief` / `task_brief` | 字符串路径（相对 case 文件）或回退 `brief.json` | `domain`、`subfield`、`scope`、`target_count`、`concepts`、`language`；也接受 case 顶层同名键覆盖 |
-| `sources` | 内联列表或文件名 | 每条：`id`、`title`、`authors`、`year`、`language`、`kind`、`doi`、`url`、`provenance`、`access`、`text`、`abstract` |
-| `existing_library` | `existing-library`、`library`、`old_table`、`existing_terms`；文件名 `existing-library.json` 等 | 旧术语表：`terms` 行含 `id`、`zh`、`en`、`subfield`、`definition`、`boundary`、`evidence_ids`、`status`、`provenance`；可内嵌 `evidence` |
-| `existing_evidence` | `existing-evidence`、`old_evidence`；文件名 `existing-evidence.json` 等 | 旧证据：`id`、`source_id`、`locator`、`quote`、`read_scope`、`term_ids`（可含 `academic`、`kind`） |
-| `change_requests` | `change-requests`、`requests`、`maintenance_requests`；文件名 `change-requests.json` 等 | 请求列表（或 `{requests:[...]}`）：`id`、`type`、`text` |
+| `brief` / `task_brief` / `taskBrief` | 字符串路径（相对 case 文件）、`{path/file/...}` 引用对象或内联对象，回退 `brief.json` | `domain`、`subfield`、`scope`、`target_count`、`concepts`、`language`；接受别名（field/discipline、direction/focus、targetCount/quantity、topics/keywords、中文键）以及 case 顶层或嵌套对象同名键 |
+| `sources` | `source_index`、`sourceIndex`、`source_cards`、`source-list`；内联列表、文件名/目录引用、`{id: 条目}` 字典或 `{items/entries/sources: [...]}` | 每条：`id`、`title`、`authors`、`year`、`language`、`kind`/`type`、`doi`、`url`、`provenance`、`access`、`text`/`sections`/`abstract`；可用 `card`/`path`/`file` 引用来源卡，缺省扫描 `source-cards/`、`cards/` 下的 .json/.md/.txt 卡片；`same_as`/`duplicate_of`/`canonical_source_id`/`work_key` 参与同论文合并 |
+| `existing_library` | `existing-library`、`existingLibrary`、`library`、`old_table`、`oldTable`、`existing_terms`；文件名 `existing-library.json`、`old-table.json` 等 | 旧术语表：`terms` 行含 `id`、`zh`、`en`、`subfield`、`definition`、`boundary`、`evidence_ids`、`status`、`provenance`（接受 camelCase/中文别名；缺 zh/en 时从 label 对照写法解析；status 支持中文）；可内嵌 `evidence` |
+| `existing_evidence` | `existing-evidence`、`existingEvidence`、`old_evidence`、`oldEvidence`；文件名 `existing-evidence.json` 等 | 旧证据：`id`、`source_id`、`locator`、`quote`、`read_scope`（支持 全文/摘要 等中文值并归一化）、`term_ids`（可含 `academic`、`kind`）；字段接受 camelCase/中文别名 |
+| `change_requests` | `change-requests`、`changeRequests`、`requests`、`request_list`、`maintenance_requests`；文件名 `change-requests.json`、`requests.json` 等 | 请求列表、`{requests/items/list: [...]}` 或单条对象：`id`/`requestId`、`type`/`request_type`/`requestType`、`text`/`request_text`/`requestText`，可选 `pairs`（字符串/对象/二元组）、`zh`/`en`、`term` |
+
+所有顶层键（brief、sources、existing_library、existing_evidence、change_requests）同时查找 `inputs`、`input`、`materials`、`files`、`paths`、`documents`、`attachments`、`resources`、`data`、`case` 等嵌套对象；引用值可为字符串、`{path: ...}`/`{file: ...}` 引用对象或内联对象/列表。来源卡可为 `.json` 对象/列表或 Markdown（`---` frontmatter 与 `# 标题`，正文进入 `text`）；卡片缺 `id` 时用文件名。`access` 缺失按内容推断（有正文→full_text，仅摘要→abstract_only，否则 metadata_only，`access_inferred=true`）；声明 full_text 但无正文时降级为 abstract_only（有摘要）或 unread，并写入诊断；声明 abstract_only 但无摘要时降级为 metadata_only；非 full_text/abstract_only 的来源不保留可读 sections。`title` 缺失时记为 `未命名来源 <id>`。`kind` 先按枚举，再按类型/来源字符串中的提示词（笔记/博客/网页/讲义 等归为非学术，期刊/论文/综述/会议 等归为学术），含 DOI/期刊字段视为学术。
 
 相对文件路径一律相对 case 文件所在目录解析；引用文件缺失记入 `uncertainty.diagnostics`，不中断。无法解析的 JSON 或缺文件以 `error[case_json]` / `error[case_missing]` 退出码 2 报错。
 
@@ -82,8 +84,9 @@
 
 ## 4. 命令行输出与退出码
 
-- `build`：stdout 输出 `{ok, case_id, out_dir, counts, verification:{ok, checks_run, passed, failed}, result_sha256, files}`；未给 `--out` 时输出包含完整 `result`。退出码 0（自检通过）或 1（自检失败）。
+- `run`：等价于 `build`，默认 `--case /input/case.json`、存在时的 `--task /input/task.md`、`--out /app/output`；未写子命令但带 `--case`/`--out` 时按 `build` 处理。
+- `build`：stdout 输出 `{ok, case_id, out_dir, counts, verification:{ok, checks_run, passed, failed}, result_sha256, files}`；未给 `--out` 时输出包含完整 `result`。退出码 0（自检通过）或 1（自检失败或内部异常兜底）。非输入类内部异常时写出 `status=partial` 的空结果（所有列表为空、`mode=build`、`baseline` 为零、`verification.ok=false`、错误写入 `uncertainty.unfinished`），stdout 输出 `{ok:false, status:"partial", error:{type, message}}`。
 - `demo`：stdout 输出 `{ok, case_id, out_dir, counts, baseline, verification:{..., errors[:10]}, terms:[{id,zh,en}], pending:[{id,zh,en,reason}]}`。
 - `audit` / `inspect`：输出 `{case_id, mode, mode_source, domain, fields_present, brief_file, existing_library_rows, existing_library_file, existing_evidence_records, existing_evidence_file, change_requests, change_requests_file, sources_raw, sources_unique, source_ids, diagnostics}`。
 - `verify`：必须带 `--out`；退出码 0/1/2（2 表示缺少输出或 `result.json` 不可读）。
-- 错误统一写 stderr：`error[code]: message`，code 取 `usage`、`case_missing`、`case_json`、`verify_input`、`unexpected`。
+- 错误统一写 stderr：`error[code]: message`，code 取 `usage`、`case_missing`、`case_json`、`verify_input`、`unexpected`；`unexpected` 消息中的本机绝对路径会被替换为 `<path>`。

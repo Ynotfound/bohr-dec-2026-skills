@@ -131,11 +131,30 @@ def build_aliases(c, row, zh, en):
     return out
 
 
+def _term_eligible(r):
+    if r is None:
+        return False
+    if r.get('access') != 'full_text' or r.get('academic') is not True:
+        return False
+    if r.get('read_scope') != 'full_text':
+        return False
+    if r.get('quote_status') not in (None, '', 'verified'):
+        return False
+    return True
+
+
 def make_term(c, zh, en, row, decision, combined, row_issues, subfield, origin):
+    pool_ev = [r for r in _ev_dedupe(combined) if _term_eligible(r)]
     def_ev = decision.get('definition_ev')
     def_text = ''
     def_basis = decision.get('basis') or 'explicit_definition'
     def_source = 'clause_extracted_from_quote'
+    if not _term_eligible(def_ev):
+        def_ev = None
+        cands = sorted([r for r in pool_ev if r.get('def_hit')], key=lambda x: (x['source_id'], x['locator']))
+        if cands:
+            def_ev = cands[0]
+            def_basis = 'explicit_definition'
     if def_ev is not None:
         if def_basis == 'explicit_definition':
             def_text = U.definition_clause(def_ev['quote'], def_ev.get('def_hit'))
@@ -146,6 +165,10 @@ def make_term(c, zh, en, row, decision, combined, row_issues, subfield, origin):
         def_source = 'inherited_from_existing_table'
     bound_ev = decision.get('boundary_ev')
     boundary, boundary_source, boundary_unspecified = '', 'none', True
+    if not _term_eligible(bound_ev):
+        bound_ev = None
+        bcands = sorted([r for r in pool_ev if r.get('bound_hit')], key=lambda x: (x['source_id'], x['locator']))
+        bound_ev = bcands[0] if bcands else None
     if bound_ev is not None:
         boundary = U.boundary_clause(bound_ev['quote'], bound_ev.get('bound_hit'))
         if boundary:
@@ -154,7 +177,7 @@ def make_term(c, zh, en, row, decision, combined, row_issues, subfield, origin):
         boundary, boundary_source, boundary_unspecified = row['boundary'], 'existing_table', False
     if not boundary:
         boundary = DEFAULT_BOUNDARY
-    picked = select_evidence(combined, def_ev, bound_ev, limit=8)
+    picked = select_evidence(pool_ev, def_ev, bound_ev, limit=8)
     ev_refs = _ev_dedupe(picked + [def_ev, bound_ev])
     return {
         'concept': c, 'id': row['id'] if row is not None else '',

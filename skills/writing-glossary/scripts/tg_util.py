@@ -251,3 +251,48 @@ def as_list(v):
     if isinstance(v, tuple):
         return list(v)
     return [v]
+
+
+REF_KEYS = ('path', 'file', 'file_path', 'filepath', 'filename', 'href', 'ref', 'card', 'local_path', 'source')
+NESTED_KEYS = ('inputs', 'input', 'materials', 'files', 'paths', 'documents', 'attachments', 'resources', 'data', 'case')
+META_KEYS = {'note', 'notes', 'description', 'label', 'type', 'kind', 'role', 'id', 'name', 'title', 'format', 'optional', 'required'}
+
+
+def unwrap_ref(v):
+    """Return a relative path string when v is a {path/file/...: 'x.json'} reference object."""
+    if not isinstance(v, dict) or not v:
+        return None
+    keys = set(str(k) for k in v.keys())
+    if not keys <= (set(REF_KEYS) | META_KEYS):
+        return None
+    for k in REF_KEYS:
+        val = v.get(k)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return None
+
+
+def lookup(case, keys, nested=True):
+    """First non-empty value for keys at the top level of case, then inside common nested containers."""
+    if not isinstance(case, dict):
+        return None
+    v = first(case, keys)
+    if v is not None:
+        return v
+    if not nested:
+        return None
+    for box in NESTED_KEYS:
+        sub = case.get(box)
+        if isinstance(sub, dict):
+            v = first(sub, keys)
+            if v is not None:
+                return v
+    return None
+
+
+def safe_msg(exc, limit=200):
+    """Short error text without host paths."""
+    s = '%s: %s' % (type(exc).__name__, exc)
+    s = re.sub(r'[A-Za-z]:[\\/][^\s:]*', '<path>', s)
+    s = re.sub(r'/(?:home|users|mnt|root)/[^\s:]*', '<path>', s, flags=re.I)
+    return s[:limit]

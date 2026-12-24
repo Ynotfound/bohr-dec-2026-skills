@@ -4,14 +4,14 @@
 
 ## 1. 输入归一化与模式
 
-- 模式取值 `audit` / `build` / `maintain`（别名 `c01` / `c02` / `c03`）。声明值无法识别时推断：有维护请求 → maintain；有旧术语表行 → audit；否则 build。`mode_source` 记录 `declared` 或 `inferred`。
-- `brief` 可内联、指向相对 case 文件的路径，或回退到同目录 `brief.json`；`domain` 缺失记为 `未声明领域` 并写入诊断。
-- 来源字段 `access` 归一化为 `full_text`、`abstract_only`、`metadata_only`、`unread`、`access_failed`、`missing`；有 `text` 但未声明访问级别时按 `full_text` 处理，仅有 `abstract` 时按 `abstract_only` 处理。
-- 来源类型 `kind` 分为学术（`journal`、`review`、`article`、`research_article`、`preprint`、`book`、`chapter`、`conference` 等）与非学术（`note`、`reading_note`、`webpage`、`blog`、`news`、`slides`、`forum`、`wiki` 等）。非学术来源可作线索，但不能支撑 collected 术语。
+- 模式取值 `audit` / `build` / `maintain`（别名 `c01` / `c02` / `c03`、`maintenance`/`update`、审查/建设/维护等，也识别字符串中包含 c01/c02/c03 或 build/audit/maintain 的写法）。声明值无法识别时推断：有维护请求 → maintain；有旧术语表行 → audit；否则 build。`mode_source` 记录 `declared` 或 `inferred`。
+- `brief` 可内联、`{path/file/...}` 引用或指向相对 case 文件的路径，回退到同目录 `brief.json`；字段接受别名（field/discipline、direction/focus、targetCount/quantity、topics/keywords、中文键）以及 case 顶层或 `inputs`/`materials` 等嵌套对象同名键；`domain` 缺失记为 `未声明领域` 并写入诊断。
+- 来源字段 `access` 归一化为 `full_text`、`abstract_only`、`metadata_only`、`unread`、`access_failed`、`missing`，接受变体与中文值（全文/仅摘要/仅元数据/未读/未提供/获取失败）。未声明时按内容推断：存在正文（`text` 或非空 `sections`）→ `full_text`，仅有 `abstract` → `abstract_only`，否则 `metadata_only`，并置 `access_inferred=true`。声明 `full_text` 但无正文时：有摘要降级为 `abstract_only`，否则降级为 `unread`，均写入诊断；声明 `abstract_only` 但无摘要降级为 `metadata_only`。非 `full_text`/`abstract_only` 的来源不保留可读 sections；`title` 缺失记为 `未命名来源 <id>`。
+- 来源类型 `kind` 分为学术（`journal`、`review`、`article`、`research_article`、`preprint`、`book`、`chapter`、`conference` 等）与非学术（`note`、`reading_note`、`webpage`、`blog`、`news`、`slides`、`forum`、`wiki` 等）。枚举值之外，按类型/来源字符串中的提示词归类：含 note/blog/web/slide/forum/wiki/lecture/handout/笔记/博客/网页/讲义 等归为非学术 `note`；含 journal/review/article/paper/preprint/book/conference/thesis/report/期刊/论文/综述 等归为学术；含 DOI/journal/venue 字段视为学术。非学术来源可作线索，但不能支撑 collected 术语。
 
 ## 2. 来源卡去重
 
-- `work_key`：优先小写 DOI；无 DOI 时用归一化标题与年份。
+- `work_key`：优先显式 `work_key`/`work_id`/`paper_id`/`canonical_work`（前缀 `wk:`）；其次小写 DOI；否则归一化标题；最后退回 `id:<sid>`。入口带 `same_as`/`duplicate_of`/`canonical_source_id` 等别名指向时并入目标入口的 `work_key`。
 - 同一 `work_key` 的多个原始入口合并为一条来源卡：主入口按访问级别优先级（`full_text` < `abstract_only` < `metadata_only` < `unread` < `missing` < `access_failed`）选取，其余入口进入 `routes`，全部原始 ID 记入 `raw_ids`。
 - 去重后独立论文数计入 `sources_counted`；证据与术语只允许引用主入口 ID，不得引用已合并入口（V12 检查）。
 
@@ -19,7 +19,7 @@
 
 - 中英对照模式：`中文（English[, ACR]）` 与 `English（中文）`，支持中英文括号及全角/半角逗号；括号内额外缩写写入 `acronyms` 并进入 `aliases`。
 - 英文候选过滤：去除首尾标点、停用词与单位样词（如 `mAh`、`eV`），拒绝含数字、超过 6 个词或首尾为停用词的串；允许单个带连字符的复合词（如 `self-discharge`）；拒绝单个全大写词。
-- 种子概念来自：简报 `concepts`、旧术语表 `zh`/`en`、维护请求文本中的对照写法。
+- 种子概念来自：简报 `concepts`、旧术语表 `zh`/`en`、维护请求文本中的对照写法。简报 `concepts` 条目可为对象（`zh`/`en` 或 `label`）；若既无对照写法也无引号词，则把裸标签作为单语种子（中文 2–12 字、英文不超过 6 个词），只用于聚类与待补证，不足以单独收录。
 - 以归一化中文 / 归一化英文（小写、空白折叠）做并查集聚类；同一概念的不同英文表面形式取出现次数最多者，次数相同优先小写开头，再按长度与字典序，保证确定性。其余表面形式及旧表别名进入 `aliases`。
 
 ## 4. 证据与线索
@@ -29,6 +29,7 @@
 - 证据记录字段：`id`、`source_id`、`locator`（如 `para3#s1`）、`quote`（原句）、`read_scope`（`full_text`/`abstract`）、`quote_status`（`verified`/`not_found`/`source_missing`/`unverified_no_text`）、`match_type`（`gloss`/`definition`/`usage`/`existing_record`）、`academic`、`kind`、`language`、`is_gloss`、`definition_cue`、`boundary_cue`、`origin`（`existing`/`extracted`）、`term_ids`、`pending_ids`。
 - 引文核验：对空白做归一化后必须逐字出现在所声明读取范围的原文中；旧表引文找不到即标 `not_found` 并作为审计问题 `quote_not_found`。
 - collected 术语的定义证据与边界证据（若有）必须 `quote_status=verified`、`read_scope=full_text`、`academic=true`；`definition` 为原文定义子句抽取（`definition_basis=explicit_definition`）或旧表继承（`definition_basis=inherited`），不改写。
+- 定义/边界判定（`decide`）只在 `access=full_text` 且 `academic=true` 的证据中查找 `def_hit`/`bound_hit`；非学术或摘要来源不触发定义或边界。生成 collected 术语时再按 `_term_eligible` 过滤：仅保留 `access=full_text`、`academic=true`、`read_scope=full_text`、`quote_status` 为 verified 或无（新抽取即视为 verified）的证据；定义/边界证据缺失合格候选时，仅在同一合格集合内回退选择，否则留空并标记 `boundary_unspecified` 或从旧表继承定义。
 
 ## 5. 待补证原因（PENDING_REASONS）
 
@@ -55,7 +56,7 @@
 | `access_impact` | 请求：说明获取受限的影响 | `reported` |
 | `unrecorded_request` | 无法识别的请求（同时写入诊断） | `unresolved` |
 
-请求类型识别：显式 `type` 优先；否则按关键词顺序 合并 → 同论文/入口去重 → 边界 → 新增/补充 → 全文/获取/影响 → 核对/对应 → 未识别。
+请求类型识别：显式 `type`（或 `request_type`/`requestType`/`action_type`/`op`/`操作`）优先，接受同义词（verify-mapping/consistency_check、deduplicate_sources/source_merge、boundary-check/usage_boundary、add_missing/add_terms、access_review/access_restriction 等，先精确匹配再按最长子串匹配）；否则按关键词顺序 合并 → 同论文/入口去重 → 边界 → 新增/补充 → 全文/获取/影响 → 核对/对应 → 未识别。请求 id 接受 `requestId`/`rid`；文本接受 `request_text`/`requestText`；`pairs` 支持字符串、`{zh,en}` 对象与二元组，`term` 对象可提供 `zh`/`en`。
 
 ## 7. ID 稳定与确定性
 

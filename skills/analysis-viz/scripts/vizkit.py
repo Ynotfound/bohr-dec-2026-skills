@@ -51,6 +51,23 @@ def _sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def _file_digest(path):
+    try:
+        with open(path, 'rb') as f:
+            data = f.read()
+        return hashlib.sha256(data).hexdigest(), len(data)
+    except OSError:
+        return None, None
+
+
+def _case_id_from(case, case_path):
+    for k in ('case_id', 'id', 'task_id', 'name'):
+        v = case.get(k) if isinstance(case, dict) else None
+        if isinstance(v, (str, int)) and str(v).strip():
+            return str(v)
+    return os.path.splitext(os.path.basename(case_path))[0]
+
+
 def _read_task_text(case_path, task_file=None):
     cands = []
     if task_file:
@@ -223,6 +240,8 @@ def contract_context(res):
     ctx['sources'] = res.get('sources')
     ctx['uncertainty'] = res.get('uncertainty')
     ctx['notes'] = res.get('notes')
+    ctx['cleaning'] = res.get('cleaning')
+    ctx['export'] = res.get('export')
     ctx['verification'] = res.get('verification')
     ctx['artifacts'] = res.get('artifacts')
     ctx['html'] = [a.get('path') for a in res.get('artifacts') or [] if str(a.get('path', '')).endswith('.html')]
@@ -257,13 +276,17 @@ def inspect_case(case, case_path, input_dir, task_file=None):
                 d['id_like'] = True
             if c.get('stats'):
                 d['stats'] = c['stats']
+            if c.get('n_outliers_iqr'):
+                d['n_outliers_iqr'] = c['n_outliers_iqr']
+            if c.get('n_unparseable'):
+                d['n_unparseable'] = c['n_unparseable']
             if c['kind'] == 'categorical' and c.get('top_values'):
                 d['top_values'] = c['top_values'][:6]
             if c['kind'] == 'datetime':
                 d['min'] = c.get('min')
                 d['max'] = c.get('max')
             cols.append(d)
-        out['tables'].append(OrderedDict([('name', t['display']), ('n_rows', prof['n_rows']), ('n_columns', prof['n_columns']), ('columns', cols)]))
+        out['tables'].append(OrderedDict([('name', t['display']), ('n_rows', prof['n_rows']), ('n_columns', prof['n_columns']), ('duplicate_rows', prof.get('duplicate_rows', 0)), ('columns', cols)]))
     out['errors'] = errors
     if tables:
         plan = vk_plan.build_plan(tables, text=text, unit_hints=unit_hints)
@@ -285,7 +308,8 @@ def _print_inspect(info):
     if info.get('unit_hints'):
         print('unit hints: %s' % ', '.join('%s=%s' % kv for kv in info['unit_hints'].items()))
     for t in info.get('tables') or []:
-        print('table %s: %d rows x %d cols' % (t['name'], t['n_rows'], t['n_columns']))
+        extra_t = (' (%d duplicate rows)' % t['duplicate_rows']) if t.get('duplicate_rows') else ''
+        print('table %s: %d rows x %d cols%s' % (t['name'], t['n_rows'], t['n_columns'], extra_t))
         for c in t['columns']:
             extra = ''
             if c['kind'] == 'numeric' and c.get('stats'):
@@ -304,6 +328,10 @@ def _print_inspect(info):
                 flags.append('id-like, excluded')
             if c.get('n_missing'):
                 flags.append('missing=%d' % c['n_missing'])
+            if c.get('n_outliers_iqr'):
+                flags.append('IQR outliers=%d' % c['n_outliers_iqr'])
+            if c.get('n_unparseable'):
+                flags.append('unparseable=%d' % c['n_unparseable'])
             print('  - %-24s %-11s uniq=%-4d%s%s' % (c['name'], c['kind'], c['n_unique'], extra, (' [' + '; '.join(flags) + ']') if flags else ''))
     for e in info.get('errors') or []:
         print('  ! ' + e)
@@ -330,14 +358,14 @@ def cmd_inspect(args):
     return 0
 
 
-def plan_from_case(case, case_path, input_dir, task_file=None, figure_id='figure1', title=None, caption=None):
+def plan_from_case(case, case_path, input_dir, task_file=None, figure_id='figure1', title=None, caption=None, candidate=0):
     task_text, tpath = _read_task_text(case_path, task_file)
     tables, errors = discover_tables(case, input_dir, exclude=[case_path])
     if not tables:
         raise ValueError('no readable tabular data found: ' + '; '.join(errors[:3]))
     unit_hints = vk_io.extract_unit_hints(case)
     text = vk_io.collect_text(case, task_text)
-    fig = vk_plan.build_plan(tables, text=text, unit_hints=unit_hints, figure_id=figure_id, title=title, caption=caption)
+    fig = vk_plan.build_plan(tables, text=text, unit_hints=unit_hints, figure_id=figure_id, title=title, caption=caption, candidate_index=candidate)
     out = OrderedDict()
     out['input_dir'] = input_dir
     out['figure_id'] = fig.get('figure_id')
@@ -359,7 +387,7 @@ def cmd_plan(args):
     case = _read_json(args.case)
     input_dir = args.input_dir or os.path.dirname(os.path.abspath(args.case)) or '.'
     try:
-        out, _tables, _errors = plan_from_case(case, args.case, input_dir, task_file=args.task_file, figure_id=args.figure_id, title=args.title, caption=args.caption)
+        out, _tables, _errors = plan_from_case(case, args.case, input_dir, task_file=args.task_file, figure_id=args.figure_id, title=args.title, caption=args.caption, candidate=args.candidate)
     except ValueError as e:
         print(json.dumps({'ok': False, 'error': str(e)}, ensure_ascii=False, indent=1))
         return 2
@@ -369,6 +397,43 @@ def cmd_plan(args):
         print(json.dumps({'ok': True, 'plan': args.out, 'chart': out.get('chart'), 'rule': pl.get('rule'), 'score': pl.get('score'), 'title': out.get('title')}, ensure_ascii=False, indent=1))
     else:
         print(json.dumps(out, ensure_ascii=False, indent=1))
+    return 0
+
+
+def inspect_candidates(case, case_path, input_dir, task_file=None):
+    task_text, tpath = _read_task_text(case_path, task_file)
+    tables, errors = discover_tables(case, input_dir, exclude=[case_path])
+    if not tables:
+        raise ValueError('no readable tabular data found: ' + '; '.join(errors[:3]))
+    unit_hints = vk_io.extract_unit_hints(case)
+    text = vk_io.collect_text(case, task_text)
+    scored, intents = vk_plan.list_candidates(tables, text=text, unit_hints=unit_hints)
+    out = []
+    for i, c in enumerate(scored):
+        out.append(OrderedDict([
+            ('index', i), ('chart', c['chart']), ('rule', c['rule']), ('score', c['score']),
+            ('table', c.get('display')), ('encoding', c['spec'].get('encoding') or {}),
+            ('options', c['spec'].get('options') or {}), ('stats', c['spec'].get('stats') or {}),
+            ('why', c.get('why') or []),
+        ]))
+    return out, intents
+
+
+def cmd_candidates(args):
+    case = _read_json(args.case)
+    input_dir = args.input_dir or os.path.dirname(os.path.abspath(args.case)) or '.'
+    try:
+        cands, intents = inspect_candidates(case, args.case, input_dir, args.task_file)
+    except ValueError as e:
+        print(json.dumps({'ok': False, 'error': str(e)}, ensure_ascii=False, indent=1))
+        return 2
+    if args.json:
+        print(json.dumps({'intents': intents or ['comparison'], 'candidates': cands}, ensure_ascii=False, indent=1))
+    else:
+        print('intents: %s' % ', '.join(intents or ['comparison']))
+        for c in cands:
+            print('[%d] %-13s %-3s score=%-6.2f %s %s' % (c['index'], c['chart'], c['rule'], c['score'], c.get('table') or '', json.dumps(c['encoding'], ensure_ascii=False)))
+        print('next: vizkit.py plan <case.json> --candidate N  (or run --candidate N) to build that alternative figure')
     return 0
 
 
@@ -439,18 +504,11 @@ def cmd_verify(args):
     return 0 if ok else 1
 
 
-def run_case(case, case_path, input_dir, outdir, task_file=None, title=None, caption=None):
+def _run_case(case, case_path, input_dir, outdir, task_file=None, title=None, caption=None, figure_id='figure1', candidate=0):
     '''Full pipeline for one case. Returns the result dict (also written to outdir/result.json).'''
     if not os.path.isdir(outdir):
         os.makedirs(outdir)
-    case_id = None
-    for k in ('case_id', 'id', 'task_id', 'name'):
-        v = case.get(k) if isinstance(case, dict) else None
-        if isinstance(v, (str, int)) and str(v).strip():
-            case_id = str(v)
-            break
-    if case_id is None:
-        case_id = os.path.splitext(os.path.basename(case_path))[0]
+    case_id = _case_id_from(case, case_path)
     fields, _raw = vk_io.extract_output_contract(case)
     result_path = os.path.join(outdir, 'result.json')
 
@@ -474,7 +532,7 @@ def run_case(case, case_path, input_dir, outdir, task_file=None, title=None, cap
         return res
 
     try:
-        fig0, tables, src_errors = plan_from_case(case, case_path, input_dir, task_file=task_file, title=title, caption=caption)
+        fig0, tables, src_errors = plan_from_case(case, case_path, input_dir, task_file=task_file, figure_id=figure_id, title=title, caption=caption, candidate=candidate)
     except Exception as e:
         return fail('planning failed: %s' % str(e)[:200], [])
     base_dir = os.path.abspath(input_dir)
@@ -585,8 +643,61 @@ def run_case(case, case_path, input_dir, outdir, task_file=None, title=None, cap
     res['figures'] = [f0_entry]
     res['caption'] = rendered['caption']
     res['title'] = fig.get('title')
-    res['sources'] = [OrderedDict([('path', t['display']), ('n_rows', t['profile']['n_rows']), ('n_columns', t['profile']['n_columns']), ('columns', [c['name'] for c in t['profile']['columns']])]) for t in tables[:8]]
+    src_entries = []
+    for t in tables[:8]:
+        src_spec = t.get('source') or {}
+        fpath = os.path.join(base_dir, str(src_spec.get('path') or ''))
+        digest, nbytes = _file_digest(fpath)
+        entry = OrderedDict([('path', t['display']), ('n_rows', t['profile']['n_rows']), ('n_columns', t['profile']['n_columns']), ('columns', [c['name'] for c in t['profile']['columns']]), ('format', (t.get('note') or {}).get('format')), ('encoding', (t.get('note') or {}).get('encoding')), ('sha256', digest), ('bytes', nbytes)])
+        if src_spec.get('table'):
+            entry['table'] = src_spec.get('table')
+        src_entries.append(entry)
+    res['sources'] = src_entries
     res['palette'] = f0_entry['palette']
+    cleaning = OrderedDict([
+        ('policy', 'Source rows are never modified or dropped silently: cells that are missing or non-numeric are excluded only from the encoded columns of the plotted figure (counted in dropped_rows and uncertainty); duplicate rows, ragged rows and IQR outliers are reported but retained.'),
+        ('figure_dropped_rows', summ['dropped_rows']),
+        ('sources', []),
+    ])
+    for t in tables[:8]:
+        prof = t['profile']
+        note = t.get('note') or {}
+        cleaning['sources'].append(OrderedDict([
+            ('path', t['display']),
+            ('n_rows', prof['n_rows']),
+            ('encoding', note.get('encoding')),
+            ('duplicate_rows', prof.get('duplicate_rows', 0)),
+            ('ragged_rows', note.get('ragged_rows')),
+            ('columns_with_missing', [OrderedDict([('name', c['name']), ('n_missing', c['n_missing'])]) for c in prof['columns'] if c.get('n_missing')]),
+            ('numeric_outliers_iqr', [OrderedDict([('name', c['name']), ('n_outliers', c['n_outliers_iqr'])]) for c in prof['columns'] if c.get('kind') == 'numeric' and c.get('n_outliers_iqr')]),
+            ('non_numeric_codes', [OrderedDict([('name', c['name']), ('n_unparseable', c['n_unparseable'])]) for c in prof['columns'] if c.get('n_unparseable')]),
+        ]))
+    res['cleaning'] = cleaning
+    res['export'] = OrderedDict([
+        ('figure_id', fid), ('format', 'svg'), ('vector', True),
+        ('width_mm', meta.get('width_mm')), ('height_mm', meta.get('height_mm')),
+        ('canvas_px', [meta.get('width_px'), meta.get('height_px')]),
+        ('base_font_pt', meta.get('font_pt')), ('min_font_pt_floor', 6.0),
+        ('palette', 'Okabe-Ito (CVD-safe fixed order, never cycled)'),
+        ('rasterization', 'not performed here (standard library only); the vector SVG is resolution independent - rasterise to >= 300 dpi PNG/TIFF with an external tool if the venue requires a bitmap'),
+        ('preview', html_name),
+    ])
+    for t in tables[:8]:
+        prof = t['profile']
+        note = t.get('note') or {}
+        if prof.get('duplicate_rows'):
+            notes.append('%s: %d duplicate data rows detected; retained unchanged and reported in cleaning (not dropped silently).' % (t['display'], prof['duplicate_rows']))
+        if note.get('ragged_rows'):
+            notes.append('%s: %d ragged rows had missing cells padded with empty strings.' % (t['display'], note['ragged_rows']))
+        if note.get('encoding') and note.get('encoding') != 'utf-8':
+            notes.append('%s: decoded with encoding fallback (%s); raw bytes are unchanged.' % (t['display'], note['encoding']))
+    outl = []
+    for t in tables[:8]:
+        for c in t['profile']['columns']:
+            if c.get('kind') == 'numeric' and c.get('n_outliers_iqr'):
+                outl.append('%s:%s(%d)' % (t['display'], c['name'], c['n_outliers_iqr']))
+    if outl:
+        uncertainty.append('IQR outliers (outside 1.5 x IQR) detected and retained as plotted: ' + ', '.join(outl)[:180] + '. Review before drawing conclusions.')
     res['uncertainty'] = uncertainty
     res['notes'] = notes
     res['method'] = [
@@ -622,6 +733,28 @@ def run_case(case, case_path, input_dir, outdir, task_file=None, title=None, cap
     return res
 
 
+def run_case(case, case_path, input_dir, outdir, task_file=None, title=None, caption=None, figure_id='figure1', candidate=0):
+    '''Full pipeline for one case with a last-resort guard: an unexpected error still leaves an honest contract-shaped failed result.json.'''
+    try:
+        return _run_case(case, case_path, input_dir, outdir, task_file=task_file, title=title, caption=caption, figure_id=figure_id, candidate=candidate)
+    except Exception as e:
+        case_id = _case_id_from(case, case_path)
+        fields, _raw = vk_io.extract_output_contract(case)
+        msg = 'pipeline error: %s: %s' % (type(e).__name__, str(e)[:160])
+        res = OrderedDict([('case_id', case_id), ('status', 'failed'), ('generator', GENERATOR), ('error', msg), ('details', []), ('artifacts', []), ('sources', []), ('uncertainty', ['run failed: ' + msg]), ('notes', [])])
+        for f in fields:
+            nm = f['name'] if isinstance(f, dict) else str(f)
+            if nm not in res:
+                res[nm] = OrderedDict([('status', 'unmapped'), ('spec', f.get('spec', '') if isinstance(f, dict) else ''), ('reason', 'run failed: ' + msg)])
+        try:
+            if not os.path.isdir(outdir):
+                os.makedirs(outdir)
+            _write_json(os.path.join(outdir, 'result.json'), res)
+        except OSError:
+            pass
+        return res
+
+
 def cmd_run(args):
     case_path = args.case
     try:
@@ -633,7 +766,7 @@ def cmd_run(args):
         case = {'case': case}
     input_dir = args.input_dir or os.path.dirname(os.path.abspath(case_path)) or '.'
     outdir = args.outdir or default_outdir()
-    res = run_case(case, case_path, input_dir, outdir, task_file=args.task_file, title=args.title, caption=args.caption)
+    res = run_case(case, case_path, input_dir, outdir, task_file=args.task_file, title=args.title, caption=args.caption, figure_id=args.figure_id, candidate=args.candidate)
     out = OrderedDict([
         ('ok', res.get('status') == 'ok'),
         ('status', res.get('status')),
@@ -751,6 +884,12 @@ def build_parser():
     q.add_argument('--figure-id', default='figure1')
     q.add_argument('--title')
     q.add_argument('--caption')
+    q.add_argument('--candidate', type=int, default=0)
+    q = sp.add_parser('candidates', help='list every scored chart candidate (index, chart, rule, score, encoding)')
+    q.add_argument('case')
+    q.add_argument('--input-dir')
+    q.add_argument('--task-file')
+    q.add_argument('--json', action='store_true')
     q = sp.add_parser('render', help='render SVG + HTML from a plan file')
     q.add_argument('plan')
     q.add_argument('--input-dir')
@@ -769,6 +908,8 @@ def build_parser():
     q.add_argument('--outdir')
     q.add_argument('--title')
     q.add_argument('--caption')
+    q.add_argument('--figure-id', default='figure1')
+    q.add_argument('--candidate', type=int, default=0)
     q = sp.add_parser('demo', help='generate synthetic demo data, run the pipeline and compare with a naive chart')
     q.add_argument('--outdir')
     return p
@@ -780,7 +921,7 @@ def main(argv=None):
     if not args.cmd:
         parser.print_help()
         return 0
-    fn = {'inspect': cmd_inspect, 'plan': cmd_plan, 'render': cmd_render, 'verify': cmd_verify, 'run': cmd_run, 'demo': cmd_demo}[args.cmd]
+    fn = {'inspect': cmd_inspect, 'plan': cmd_plan, 'candidates': cmd_candidates, 'render': cmd_render, 'verify': cmd_verify, 'run': cmd_run, 'demo': cmd_demo}[args.cmd]
     try:
         return fn(args)
     except KeyboardInterrupt:

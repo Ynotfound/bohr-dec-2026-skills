@@ -273,6 +273,34 @@ class TestIO(unittest.TestCase):
         self.assertIn('task text here', text)
         self.assertIn('chart family', text)
 
+    def test_gbk_encoding_fallback(self):
+        p = os.path.join(self.tmp, 'gbk.csv')
+        with open(p, 'wb') as f:
+            f.write('温度(℃),数值\n基础,1.5\n进阶,2.5\n'.encode('gb18030'))
+        header, rows, note = vk_io.load_delimited(p)
+        self.assertEqual(note['encoding'], 'gb18030')
+        self.assertEqual(header[0], '温度(℃)')
+        self.assertEqual(vk_io.split_unit(header[0]), ('温度', '℃'))
+        self.assertEqual(vk_io.parse_number(rows[1]['数值']), 2.5)
+        self.assertEqual(rows[0]['数值'], '1.5')
+
+    def test_profile_duplicates_outliers_and_mixed(self):
+        lines = ['g,v,mix']
+        vals = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 100.0]
+        for i, v in enumerate(vals):
+            lines.append('%s,%.1f,%s' % ('A' if i % 2 else 'B', v, 'x' if i == 0 else str(i)))
+        lines.append('A,2.0,1')
+        p = write_csv(os.path.join(self.tmp, 'mix.csv'), lines)
+        header, rows, note = vk_io.load_delimited(p)
+        prof = vk_io.profile_table(header, rows)
+        cols = dict((c['name'], c) for c in prof['columns'])
+        self.assertEqual(prof['duplicate_rows'], 1)
+        self.assertEqual(cols['v']['kind'], 'numeric')
+        self.assertEqual(cols['v']['n_outliers_iqr'], 1)
+        self.assertEqual(cols['mix']['kind'], 'categorical')
+        self.assertTrue(cols['mix']['mixed_numeric'])
+        self.assertEqual(cols['mix']['n_unparseable'], 1)
+
     def test_group_and_series_summary(self):
         rows = [{'g': 'B', 'v': '2'}, {'g': 'A', 'v': '1'}, {'g': 'B', 'v': '4'}, {'g': 'A', 'v': 'NA'}, {'g': '', 'v': '5'}]
         out, dropped = vk_io.group_summary(rows, 'g', 'v')
@@ -402,6 +430,7 @@ class TestPlan(unittest.TestCase):
     def test_mentions(self):
         self.assertTrue(vk_plan._mentions('compare capacity over time', 'capacity_mAh'))
         self.assertTrue(vk_plan._mentions('weight_kg vs height', 'height'))
+        self.assertTrue(vk_plan._mentions('compare mean yield across sites', 'site'))
         self.assertFalse(vk_plan._mentions('uncapacitated', 'capacity'))
         self.assertTrue(vk_plan._mentions('\u6e29\u5ea6\u968f\u65f6\u95f4\u53d8\u5316', '\u6e29\u5ea6'))
         self.assertFalse(vk_plan._mentions('', 'temp'))
@@ -523,6 +552,82 @@ class TestPlan(unittest.TestCase):
         self.assertEqual(plan['chart'], 'histogram')
         self.assertEqual(plan['plan']['rule'], 'R7')
         self.assertEqual(plan['encoding'], {'x': 'response'})
+
+    def test_named_columns_prioritized_in_candidates(self):
+        lines = ['group,n1,n2,n3,n4,n5']
+        for i in range(16):
+            g = 'A' if i % 2 else 'B'
+            vals = [1.0 + 0.1 * i + 0.3 * k + (0.5 if g == 'A' else 0.0) for k in range(5)]
+            lines.append('%s,%s' % (g, ','.join('%.3f' % v for v in vals)))
+        tab = make_table(self.tmp, 'wide.csv', lines)
+        box = vk_plan.build_plan([tab], text='Show the distribution of n5 for each group as a box plot.')
+        self.assertEqual(box['chart'], 'box')
+        self.assertEqual((box['encoding']['x'], box['encoding']['y']), ('group', 'n5'))
+        bar = vk_plan.build_plan([tab], text='Compare the mean n4 between groups using a bar chart.')
+        self.assertEqual(bar['chart'], 'bar')
+        self.assertEqual(bar['encoding']['y'], 'n4')
+        cands, _intents = vk_plan.list_candidates([tab], text='Compare the mean n4 between groups using a bar chart.')
+        self.assertIn('n4', [c['spec']['encoding'].get('y') for c in cands if c['chart'] == 'bar'])
+
+    def test_candidates_and_candidate_index(self):
+        lines = ['group,score']
+        for gi, g in enumerate(('A', 'B', 'C')):
+            for k in range(5):
+                lines.append('%s,%.2f' % (g, 10.0 + gi * 2.0 + 0.35 * k + 0.2 * gi * k))
+        tab = make_table(self.tmp, 'cand.csv', lines)
+        text = 'Compare the mean score between groups; also show the distribution of score and any correlation.'
+        cands, intents = vk_plan.list_candidates([tab], text=text)
+        self.assertGreaterEqual(len(cands), 3)
+        scores = [c['score'] for c in cands]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        self.assertIn('comparison', intents)
+        for c in cands:
+            self.assertNotEqual(c['spec']['encoding'].get('y'), c['spec']['encoding'].get('x'))
+        plan0 = vk_plan.build_plan([tab], text=text)
+        self.assertEqual(plan0['chart'], cands[0]['chart'])
+        self.assertEqual(plan0['plan']['candidate_index'], 0)
+        plan1 = vk_plan.build_plan([tab], text=text, candidate_index=1)
+        self.assertEqual(plan1['chart'], cands[1]['chart'])
+        self.assertEqual(plan1['plan']['candidate_index'], 1)
+        self.assertNotEqual(plan0['chart'], plan1['chart'])
+        self.assertEqual(plan1['plan_candidates'][0]['chart'], cands[1]['chart'])
+        self.assertNotIn(plan1['chart'], [a['chart'] for a in plan1['plan']['alternatives']])
+        with self.assertRaises(ValueError):
+            vk_plan.build_plan([tab], text=text, candidate_index=99)
+
+    def test_integer_code_columns_act_as_groups(self):
+        lines = ['class,alcohol,flavanoids,ash']
+        for ci, cl in enumerate((1, 2, 3)):
+            for i in range(6):
+                lines.append('%d,%.2f,%.2f,%.2f' % (cl, 12.0 + cl + 0.1 * i, 1.5 + 0.9 * cl + 0.07 * i, 2.3 + 0.1 * ci * i))
+        tab = make_table(self.tmp, 'wine.csv', lines)
+        text = 'Compare the mean flavanoids across classes with a bar chart.'
+        cands, _intents = vk_plan.list_candidates([tab], text=text)
+        bars = [c for c in cands if c['chart'] == 'bar']
+        self.assertTrue(any(c['spec']['encoding'] == {'x': 'class', 'y': 'flavanoids'} for c in bars))
+        for c in cands:
+            enc = c['spec']['encoding']
+            if c['chart'] in ('scatter', 'line', 'histogram'):
+                self.assertNotIn('class', (enc.get('x'), enc.get('y')), c['chart'])
+            if c['chart'] == 'scatter':
+                self.assertEqual(enc.get('color'), 'class')
+            if c['chart'] == 'box':
+                self.assertEqual(enc.get('x'), 'class')
+        plan = vk_plan.build_plan([tab], text=text)
+        self.assertEqual(plan['chart'], 'bar')
+        self.assertEqual(plan['plan']['rule'], 'R2')
+        self.assertEqual((plan['encoding']['x'], plan['encoding']['y']), ('class', 'flavanoids'))
+        heat = [c for c in cands if c['chart'] == 'heatmap_corr']
+        self.assertEqual(heat[0]['spec']['options']['fields'], ['class', 'alcohol', 'flavanoids', 'ash'])
+        # an ordered integer x (monotonic per group) must stay a measurement, not a code
+        lines2 = ['cycle,chemistry,capacity']
+        for chem, base in (('LFP', 150.0), ('NMC', 170.0)):
+            for k in range(1, 7):
+                lines2.append('%d,%s,%.2f' % (k, chem, base - 1.1 * k))
+        tab2 = make_table(self.tmp, 'cycles.csv', lines2)
+        plan2 = vk_plan.build_plan([tab2], text='Show the trend of capacity over cycle for each chemistry.')
+        self.assertEqual(plan2['chart'], 'line')
+        self.assertEqual((plan2['encoding']['x'], plan2['encoding']['y'], plan2['encoding']['color']), ('cycle', 'capacity', 'chemistry'))
 
     def test_auto_title_and_match_field(self):
         self.assertEqual(vk_plan.auto_title({'chart': 'scatter', 'encoding': {'x': 'height_cm', 'y': 'weight_kg'}}), 'weight_kg vs height_cm')
@@ -868,6 +973,132 @@ class TestVizkitPipeline(unittest.TestCase):
         self.assertEqual([t['display'] for t in tables], ['records.json', 'store.db#t1'])
         self.assertEqual(tables[0]['rows'][2]['y'], 4.5)
         self.assertEqual(tables[1]['header'], ['a', 'b'])
+
+    def test_evidence_sections_and_cleaning(self):
+        inp = os.path.join(self.tmp, 'clean')
+        lines = ['group,value,note']
+        for i in range(12):
+            g = 'A' if i % 2 else 'B'
+            lines.append('%s,%.1f,ok' % (g, 10.0 + i + (0.4 if g == 'A' else 0.0)))
+        lines.append('A,250.0,outlier')
+        lines.append('B,12.0,ok')
+        lines.append('B,NA,gap')
+        csv_path = write_csv(os.path.join(inp, 't.csv'), lines)
+        write_text(os.path.join(inp, 'task.md'), 'Compare the mean value between the groups.')
+        case = {'case_id': 'clean-case', 'input_files': ['t.csv'], 'output_contract': {'chart_type': 'chart', 'cleaning_log': 'how missing and duplicate rows were handled', 'export_spec': 'journal export settings', 'summary_statistics': 'numbers'}}
+        case_path = write_text(os.path.join(inp, 'case.json'), json.dumps(case))
+        out = os.path.join(self.tmp, 'clean_out')
+        res = vizkit.run_case(case, case_path, inp, out)
+        self.assertEqual(res['status'], 'ok', res.get('verification', {}).get('summary'))
+        raw = read_bytes(csv_path)
+        self.assertEqual(res['sources'][0]['sha256'], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(res['sources'][0]['bytes'], len(raw))
+        self.assertEqual(res['sources'][0]['format'], 'delimited')
+        self.assertEqual(res['sources'][0]['encoding'], 'utf-8')
+        self.assertEqual(res['cleaning']['sources'][0]['encoding'], 'utf-8')
+        cl = res['cleaning']['sources'][0]
+        self.assertEqual(cl['duplicate_rows'], 1)
+        self.assertEqual([c['name'] for c in cl['columns_with_missing']], ['value'])
+        self.assertEqual(cl['numeric_outliers_iqr'][0]['name'], 'value')
+        self.assertEqual(cl['non_numeric_codes'], [])
+        self.assertGreaterEqual(cl['numeric_outliers_iqr'][0]['n_outliers'], 1)
+        self.assertTrue(any('duplicate' in n for n in res['notes']))
+        self.assertTrue(any('outlier' in u.lower() for u in res['uncertainty']))
+        self.assertEqual(res['export']['format'], 'svg')
+        self.assertEqual(res['export']['width_mm'], 89.0)
+        self.assertTrue(res['export']['vector'])
+        self.assertEqual(res['export']['figure_id'], 'figure1')
+        self.assertEqual(res['contract']['unmapped'], [])
+        self.assertIn('cleaning_log', res)
+        self.assertIn('export_spec', res)
+        self.assertEqual(res['cleaning_log'], res['cleaning'])
+        self.assertEqual(res['export_spec'], res['export'])
+
+    def test_gbk_case_end_to_end_notes_encoding(self):
+        inp = os.path.join(self.tmp, 'gbk')
+        if not os.path.isdir(inp):
+            os.makedirs(inp)
+        lines = ['组别,得分']
+        for g, base in (('甲', 10.0), ('乙', 14.0)):
+            for k in range(4):
+                lines.append('%s,%.1f' % (g, base + 0.5 * k))
+        raw = ('\n'.join(lines) + '\n').encode('gb18030')
+        with open(os.path.join(inp, 'data.csv'), 'wb') as f:
+            f.write(raw)
+        write_text(os.path.join(inp, 'task.md'), '比较各组得分，并画出柱状图。')
+        case = {'case_id': 'gbk-case', 'input_files': ['data.csv'], 'output_contract': {'chart_type': 'chart', 'summary_statistics': 'stats'}}
+        case_path = write_text(os.path.join(inp, 'case.json'), json.dumps(case, ensure_ascii=False))
+        out = os.path.join(self.tmp, 'gbk_out')
+        res = vizkit.run_case(case, case_path, inp, out)
+        self.assertEqual(res['status'], 'ok', res.get('verification', {}).get('summary'))
+        self.assertEqual(res['sources'][0]['encoding'], 'gb18030')
+        self.assertEqual(res['cleaning']['sources'][0]['encoding'], 'gb18030')
+        self.assertEqual(res['sources'][0]['sha256'], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(res['sources'][0]['bytes'], len(raw))
+        self.assertTrue(any('encoding fallback' in n for n in res['notes']))
+        self.assertEqual(res['figures'][0]['chart'], 'bar')
+        svg = read_bytes(os.path.join(out, 'figure1.svg')).decode('utf-8')
+        self.assertIn('组别', svg)
+
+    def test_unexpected_pipeline_error_writes_failed_result(self):
+        inp = os.path.join(self.tmp, 'boom')
+        case_path, case = vizkit._demo_data(inp)
+        out = os.path.join(self.tmp, 'boom_out')
+        orig = vk_chart.html_wrapper
+        def boom(*args, **kwargs):
+            raise RuntimeError('forced wrapper failure')
+        vk_chart.html_wrapper = boom
+        try:
+            res = vizkit.run_case(case, case_path, inp, out)
+        finally:
+            vk_chart.html_wrapper = orig
+        self.assertEqual(res['status'], 'failed')
+        self.assertIn('pipeline error', res['error'])
+        self.assertIn('forced wrapper failure', res['error'])
+        self.assertEqual(res['artifacts'], [])
+        self.assertEqual(res['chart_type']['status'], 'unmapped')
+        self.assertEqual(res['case_id'], 'demo-battery-cycles')
+        disk = read_json(os.path.join(out, 'result.json'))
+        self.assertEqual(disk['status'], 'failed')
+        self.assertIn('pipeline error', disk['error'])
+
+    def test_cli_candidates_and_candidate_option(self):
+        inp = os.path.join(self.tmp, 'cli_cand')
+        case_path, case = vizkit._demo_data(inp)
+        rc, out = self.run_cli('candidates', case_path)
+        self.assertEqual(rc, 0, out[:400])
+        self.assertIn('[0]', out)
+        rc, out = self.run_cli('candidates', case_path, '--json')
+        self.assertEqual(rc, 0, out[:400])
+        data = json.loads(out)
+        self.assertGreaterEqual(len(data['candidates']), 3)
+        self.assertEqual([c['index'] for c in data['candidates'][:3]], [0, 1, 2])
+        self.assertEqual(data['intents'][0], 'trend')
+        for c in data['candidates']:
+            if c['encoding'].get('y') is not None:
+                self.assertNotEqual(c['encoding'].get('y'), c['encoding'].get('x'))
+        p2 = os.path.join(self.tmp, 'plan2.json')
+        rc, out = self.run_cli('plan', case_path, '--candidate', '1', '--figure-id', 'figure2', '--out', p2)
+        self.assertEqual(rc, 0, out[:400])
+        self.assertEqual(json.loads(out)['chart'], data['candidates'][1]['chart'])
+        pj = read_json(p2)
+        self.assertEqual(pj['figure_id'], 'figure2')
+        self.assertEqual(pj['plan']['candidate_index'], 1)
+        od = os.path.join(self.tmp, 'fig2_out')
+        rc, out = self.run_cli('render', p2, '--input-dir', inp, '--outdir', od)
+        self.assertEqual(rc, 0, out[:400])
+        self.assertTrue(os.path.isfile(os.path.join(od, 'figure2.svg')))
+        full2 = os.path.join(self.tmp, 'cli_cand_run')
+        rc, out = self.run_cli('run', case_path, '--outdir', full2, '--candidate', '1', '--figure-id', 'figure2')
+        self.assertEqual(rc, 0, out[:400])
+        res2 = read_json(os.path.join(full2, 'result.json'))
+        self.assertEqual(res2['status'], 'ok')
+        self.assertEqual(res2['figures'][0]['chart'], data['candidates'][1]['chart'])
+        self.assertEqual(res2['figures'][0]['figure_id'], 'figure2')
+        self.assertTrue(os.path.isfile(os.path.join(full2, 'figure2.svg')))
+        rc, out = self.run_cli('plan', case_path, '--candidate', '99')
+        self.assertEqual(rc, 2, out[:400])
+        self.assertFalse(json.loads(out)['ok'])
 
     def test_cli_roundtrip(self):
         inp = os.path.join(self.tmp, 'cli_input')

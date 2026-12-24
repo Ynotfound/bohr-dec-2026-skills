@@ -6,8 +6,8 @@
 
 - 输入目录：`--input-dir`（默认取 `case.json` 所在目录）。`case.json` 里任何形如数据文件后缀（`.csv .tsv .txt .json .db .sqlite .sqlite3`）的字符串都会被尝试加载；随后扫描整个输入目录。`case.json` 自身不作为数据表加载。
 - 支持格式：
-  - 分隔文本：UTF-8（可带 BOM）；分隔符依次尝试显式 `delimiter`、`.tsv` 用制表符、`csv.Sniffer` 猜 `, ; \t |`，猜不出或与首行不一致时按首行出现最多的候选分隔符；空行忽略；重复列名自动加 `_1`、`_2` 后缀；列数不齐的行记为 `ragged_rows`，缺的格补空串。
-  - JSON 表：对象列表；`{"columns": [...], "rows": [[...], ...]}`；列数组 `{"x": [...], "y": [...]}`；或 `{"rows"|"records"|"data"|"items": [...]}`；其他形状报 `SourceError`。
+  - 分隔文本：按字节自动回退解码 UTF-8（可带 BOM）→ GB18030 → Latin-1，实际编码记入 `note['encoding']`（中文 GBK/GB2312 文件无需转码）；分隔符依次尝试显式 `delimiter`、`.tsv` 用制表符、`csv.Sniffer` 猜 `, ; \t |`，猜不出或与首行不一致时按首行出现最多的候选分隔符；空行忽略；重复列名自动加 `_1`、`_2` 后缀；列数不齐的行记为 `ragged_rows`，缺的格补空串。
+  - JSON 表：对象列表；`{"columns": [...], "rows": [[...], ...]}`；列数组 `{"x": [...], "y": [...]}`；或 `{"rows"|"records"|"data"|"items": [...]}`；其他形状报 `SourceError`；文本同样按 UTF-8/BOM → GB18030 → Latin-1 回退解码。
   - SQLite：只读方式列出用户表/视图，每个表作为独立数据源（显示名 `文件名#表名`）；表为空记入 `errors`。多表数据库必须逐表读（`discover_tables` 自动处理）；单个 `load_source` 指定表时用 `{"path": ..., "table": ...}`，也可给 `query`。
 - 任务文本：`--task-file` 优先，其次 `case.json` 同目录 `task.md`，再其次 `/input/task.md`；与 `case.json` 中的字符串一起送入意图识别、列名提及打分与单位提示。
 - 单位提示：`case.json` 中形如 `{"columns": {"col": {"unit": "mAh"}}}` 或列名括号单位（`capacity (mAh)`、`温度（°C）`）都会进入坐标轴标目；不做单位换算。
@@ -15,16 +15,18 @@
 ## 2. CLI 参考
 
 ```
-vizkit.py inspect <case.json> [--input-dir DIR] [--task-file FILE] [--json]
-vizkit.py plan    <case.json> [--input-dir DIR] [--task-file FILE] [--out FILE] [--figure-id ID] [--title T] [--caption C]
-vizkit.py render  <plan.json> [--input-dir DIR] [--outdir DIR]
-vizkit.py verify  <plan.json> [--input-dir DIR] [--outdir DIR] [--result FILE] [--case FILE] [--out FILE]
-vizkit.py run     <case.json> [--input-dir DIR] [--task-file FILE] [--outdir DIR] [--title T] [--caption C]
-vizkit.py demo    [--outdir DIR]
+vizkit.py inspect    <case.json> [--input-dir DIR] [--task-file FILE] [--json]
+vizkit.py candidates <case.json> [--input-dir DIR] [--task-file FILE] [--json]
+vizkit.py plan       <case.json> [--input-dir DIR] [--task-file FILE] [--out FILE] [--figure-id ID] [--title T] [--caption C] [--candidate N]
+vizkit.py render     <plan.json> [--input-dir DIR] [--outdir DIR]
+vizkit.py verify     <plan.json> [--input-dir DIR] [--outdir DIR] [--result FILE] [--case FILE] [--out FILE]
+vizkit.py run        <case.json> [--input-dir DIR] [--task-file FILE] [--outdir DIR] [--title T] [--caption C] [--figure-id ID] [--candidate N]
+vizkit.py demo       [--outdir DIR]
 ```
 
 - 输出目录默认值：`--outdir` 未给时取环境变量 `VIZKIT_OUT`，否则若存在 `/app` 用 `/app/output`，再否则 `out`；`demo` 默认 `out/demo`。
-- 退出码：`run`：0 = ok，1 = needs_review，2 = failed，3 = 意外异常；`verify`：0 = 全部通过，否则 1；`plan`/`render` 出错返回 2；`inspect` 正常返回 0（读表错误记在 `errors` 中）。
+- 退出码：`run`：0 = ok，1 = needs_review，2 = failed（含流水线内部未预期异常，已转为 `failed` 结果）；`verify`：0 = 全部通过，否则 1；`plan`/`candidates`/`render` 出错返回 2；`inspect` 正常返回 0（读表错误记在 `errors` 中）；`main` 层兜底未捕获异常返回 3。
+- `candidates` 输出 `intents` 与候选列表（`index`、chart、rule、score、table、encoding、options、stats、why）；`plan`/`run` 的 `--candidate N` 取第 N 个候选（0 起，越界返回 2 并提示可用范围），`--figure-id` 决定产物前缀（默认 `figure1`）。
 - 任何子命令失败都会打印 JSON 诊断（`{"ok": false, "error": ...}`），不会抛出堆栈。
 
 ## 3. plan.json 字段
@@ -42,8 +44,8 @@ vizkit.py demo    [--outdir DIR]
 | `stats` | 柱状/分组柱：`aggregate`（mean/median）、`error_bar`（sd/sem/ci95/none） |
 | `options` | `regression`（散点 OLS，默认 true）、`zero_baseline`、`zero_justification`、`fields`（热图数值列，≤ 12）、`x_scale`/`y_scale`（`log`）、分箱等 |
 | `axes` | `{"x": {"label": ..., "unit": ...}, "y": {...}}`；缺省由列名与单位提示推导 |
-| `plan` | `intents`、`chart`、`rule`、`rule_text`、`score`、`table`、`rationale`、`alternatives`、`avoid`、`candidates_considered`、`caption_mode` |
-| `plan_candidates` | 前 6 个候选（chart、rule、score、encoding、options、stats、axes、source、why），`run` 用它做回退 |
+| `plan` | `intents`、`chart`、`rule`、`rule_text`、`score`、`table`、`rationale`、`alternatives`、`avoid`、`candidates_considered`、`candidate_index`、`caption_mode` |
+| `plan_candidates` | 选中的候选排第一，其后是其余得分最高的候选（共 6 个；chart、rule、score、encoding、options、stats、axes、source、why），`run` 用它做回退 |
 | `svg` / `html` | `run` 写出的产物文件名（`render` 忽略） |
 
 `run` 的选型回退链：对 `[首选, 候选 2..4]` 依次渲染并校验，取第一个校验全部通过（`ok: true`）的候选；若都不通过则保留第一个成功渲染的结果并令 `status` 为 `needs_review`；全部渲染失败则 `status: failed`。
@@ -52,17 +54,19 @@ vizkit.py demo    [--outdir DIR]
 
 `run` 写出的 `result.json`（UTF-8、LF、缩进 2）：
 
-- 顶层：`case_id`（取 `case_id`/`id`/`task_id`/`name`，否则 `case.json` 文件名）、`status`（ok / needs_review / failed）、`generator`（`vizkit 1.0`）、`artifacts`、`figures`、`caption`、`title`、`sources`、`palette`、`uncertainty`、`notes`、`method`、`summary_text`、`verification`、`contract`。
+- 顶层：`case_id`（取 `case_id`/`id`/`task_id`/`name`，否则 `case.json` 文件名）、`status`（ok / needs_review / failed）、`generator`（`vizkit 1.0`）、`artifacts`、`figures`、`caption`、`title`、`sources`、`palette`、`cleaning`、`export`、`uncertainty`、`notes`、`method`、`summary_text`、`verification`、`contract`。
 - `artifacts`：`figure1.svg`（role `figure`、format `svg`）、`figure1.html`（role `figure-preview`、format `html`）、`plan.json`（role `plan`）、`verification.json`（role `verification`），每项含 `path`（相对输出目录）、`format`、`role`、`bytes`、`sha256`。
 - `figures[0]`：`figure_id`、`chart`、`title`、`caption`、`encoding`、`stats_options`、`axes`、`n`、`dropped_rows`、`stats`、`correlation`、`palette`（`{"name": "Okabe-Ito", "colors": [...]}`）、`plan`、`render_attempts`。`stats` 内含各图的数值证据：柱状 `bars`（group/series/value/error/n）、箱线 `boxes`、散点 `series`（r/rho/slope/intercept/n…）、直方图 `distribution`（bins、bin_width、bin_rule、counts）、热图 `matrix`（fields、r 矩阵、n 矩阵、pair_n_min/max）。
-- `sources`：最多 8 个数据源，每项 `path`（显示名）、`n_rows`、`n_columns`、`columns`。
+- `sources`：最多 8 个数据源，每项 `path`（显示名）、`n_rows`、`n_columns`、`columns`、`format`（delimited/json）、`encoding`（检测到的文本编码）、`sha256` 与 `bytes`（原始文件字节的快照，用于复核数据未被改动），SQLite 表另带 `table`。
+- `cleaning`：`policy`（清洗口径说明）、`figure_dropped_rows`（图中因缺失/非数值被剔除的观测数）、`sources`（每源 `path`、`n_rows`、`encoding`、`duplicate_rows`、`ragged_rows`、`columns_with_missing`、`numeric_outliers_iqr`、`non_numeric_codes`（仅当该分类列中混有可解析为数值的取值时，统计其余不可解析文本的个数；纯文本分类列为空列表））。重复行、参差行与 IQR 离群点只报告不删除；编码列里的缺失/非数值单元格才从该图剔除并计数。
+- `export`：`figure_id`、`format`（`svg`）、`vector`（true）、`width_mm`、`height_mm`、`canvas_px`、`base_font_pt`、`min_font_pt_floor`（6.0）、`palette`、`rasterization`（说明不在本工具内栅格化，可外部转 ≥300 dpi 位图）、`preview`（HTML 预览文件名）。
 - `verification`：`figure`（ok、summary、checks）、`result`（ok、summary、checks）、`summary`（pass/warn/fail 合计）、`ok`（图件与结果都通过才为 true）。每项检查为 `{"id", "status": "PASS|WARN|FAIL", "panel", "detail"}`。
 - `contract`：`origin`、`fields`（原契约字段名列表）、`mapped`、`unmapped`（仍需人工补全的字段名）。
-- `status` 取值：`ok`（图件与结果契约均通过）、`needs_review`（有 FAIL 待人工处理）、`failed`（无法读表或所有候选渲染失败）。失败时仍写出 `case_id`、`status`、`generator`、`error`、`details`、`artifacts: []`、`sources: []`、`uncertainty`、`notes: []` 以及每个契约字段的 unmapped 占位。
+- `status` 取值：`ok`（图件与结果契约均通过）、`needs_review`（有 FAIL 待人工处理）、`failed`（无法读表或所有候选渲染失败）。失败时仍写出 `case_id`、`status`、`generator`、`error`、`details`、`artifacts: []`、`sources: []`、`uncertainty`、`notes: []` 以及每个契约字段的 unmapped 占位。`run_case` 对流水线内任何未预期异常兜底：异常被捕获后写出同样形状的失败结果，`error` 形如 `pipeline error: <异常类型>: <消息>`，不会停留在 `running` 占位。
 
 ## 5. output_contract 字段映射
 
-`case.json` 的 `output_contract` 可为对象 `{字段名: 说明}`、字符串列表或 `[{name, spec}]` 列表；`extract_output_contract` 统一成 `(name, spec)` 列表，按原顺序映射。自动映射键（`match_field` 先转小写蛇形，再按固定顺序匹配：figure_id → case_id → status → html → chart → caption → title → rationale → alternatives → avoid → rule → correlation → n → stats → verification → palette → artifacts → sources → uncertainty → notes → spec → method → narrative）及取值来源（`contract_context`）：
+`case.json` 的 `output_contract` 可为对象 `{字段名: 说明}`、字符串列表或 `[{name, spec}]` 列表；`extract_output_contract` 统一成 `(name, spec)` 列表，按原顺序映射。自动映射键（`match_field` 先转小写蛇形，再按固定顺序匹配：figure_id → case_id → status → html → chart → caption → title → rationale → alternatives → avoid → rule → correlation → n → cleaning → stats → verification → palette → artifacts → sources → uncertainty → notes → export → spec → method → narrative）及取值来源（`contract_context`）：
 
 | 自动键 | 可识别的字段名示例 | 写入值 |
 |-|-|-|
@@ -77,12 +81,14 @@ vizkit.py demo    [--outdir DIR]
 | `rule` | 含 `rule` | 规则编号与说明文本 |
 | `correlation` | `correlation`、`pearson`、`corr`、`r_value` | 散点/热图/其他图的相关系数结构 |
 | `n` | `n`、`sample_size`、`n_total`、`n_rows`、`n_obs`、`observations`、`count` | 参与绘图的总观测数 |
+| `cleaning` | `cleaning_log`、`cleaning`、`data_quality`、含 `clean`/`preprocess`/`duplicate`/`missing`/`outlier` 的字段 | 清洗口径与逐源质量记录（`cleaning` 对象） |
 | `stats` | `stat*`、`finding`、`insight`、`metric`、`descriptive`、`result`、`value` | 图中数值证据（柱高、误差、箱线五数、r、分箱等） |
 | `verification` | `verif*`、`check`、`qa`、`quality` | 校验结果对象（含 checks 明细） |
 | `palette` | `palette`、`color*` | 调色板名与色值 |
 | `sources` | `source*`、`dataset`、`data_file`、`input*` | 数据来源列表 |
 | `uncertainty` | `uncertainty`、`limitation`、`caveat`、`risk` | 不确定性说明列表 |
 | `notes` | `note`、`anomaly`、`change`、`assumption`、`warning` | 规则选择、剔除行、缺失列、回退链等说明 |
+| `export` | `export_spec`、`export`、含 `dpi`/`resolution`/`width_mm`/`canvas`/`print_spec`/`figure_size` 的字段 | 导出规格（`export` 对象：矢量格式、尺寸、字号下限等） |
 | `spec` | `spec`、`config`、`encoding`、`chart_spec` | 图规格（chart/encoding/stats/options/axes） |
 | `method` | `method`、`workflow`、`pipeline`、`step*`、`reproduc*` | 复现步骤列表 |
 | `figure_id` / `case_id` / `status` | 对应同名或含 `status`/`state` | 对应值 |
@@ -94,17 +100,17 @@ vizkit.py demo    [--outdir DIR]
 ## 6. 确定性
 
 - 所有排序显式指定键；文件与字典按输入顺序处理；JSON 输出用 `ensure_ascii=False, indent=2`；换行统一 `\n`；随机数未使用。
-- 两次独立运行（不同输出目录、相同输入目录）得到的 `figure1.svg`、`figure1.html`、`plan.json`、`verification.json`、`result.json` 逐字节相同（`tests` 中的 `test_run_case_demo_and_determinism` 覆盖）。输出中不写入时间戳、主机名或绝对输入路径（`plan.json` 在输入目录与 case 同目录时省略 `input_dir`）。
+- 两次独立运行（不同输出目录、相同输入目录）得到的 `figure1.svg`、`figure1.html`、`plan.json`、`verification.json`、`result.json` 逐字节相同（`tests` 中的 `test_run_case_demo_and_determinism` 覆盖）。`candidates` 与 `--candidate`/`--figure-id` 只改变选择，不影响确定性：相同输入与相同参数逐字节一致。输出中不写入时间戳、主机名或绝对输入路径（`plan.json` 在输入目录与 case 同目录时省略 `input_dir`）。
 
 ## 7. Python API（可选）
 
 把 `scripts/` 加入 `sys.path` 后可直接调用：
 
 - `vk_io.load_source(spec, base_dir)` → `(header, rows, note)`；`profile_table(header, rows)`、`summarize(values)`、`pearson(x, y)`、`linreg(x, y)`、`spearman(x, y)`、`group_summary(...)`、`series_summary(...)`。
-- `vk_plan.build_plan(tables, text, unit_hints, figure_id, title, caption)` → 图规格（含 `plan`、`plan_candidates`）；`map_contract(fields, ctx)`。
+- `vk_plan.list_candidates(tables, text, unit_hints)` → `(scored, intents)`；`vk_plan.build_plan(tables, text, unit_hints, figure_id, title, caption, candidate_index=0)` → 图规格（含 `plan`、`plan_candidates`）；`map_contract(fields, ctx)`。
 - `vk_chart.render_figure(fig, vk_io.load_source, base_dir)` → `{"svg", "meta", "caption"}`；`fig` 可为单图或 `{"panels": [spec1, spec2]}`；`vk_chart.html_wrapper(rendered, provenance_lines)` → HTML 文本。
 - `vk_check.verify_figure(fig, svg_text, load_fn)` / `vk_check.verify_result(result, expected_case_id, contract_fields, out_dir)` / `vk_check.make_loader(base_dir)`。
-- `vizkit.run_case(case, case_path, input_dir, outdir, task_file, title, caption)`、`vizkit.inspect_case(...)`、`vizkit.plan_from_case(...)`。
+- `vizkit.run_case(case, case_path, input_dir, outdir, task_file, title, caption, figure_id='figure1', candidate=0)`、`vizkit.inspect_case(...)`、`vizkit.inspect_candidates(case, case_path, input_dir, task_file=None)`、`vizkit.plan_from_case(..., candidate=0)`。`run_case` 内置兜底：未预期异常也返回并写出 `status: failed` 的契约形状 `result.json`。
 
 ## 8. 边界情况与已知限制
 
@@ -112,7 +118,10 @@ vizkit.py demo    [--outdir DIR]
 - 数据全为文本列（无任何数值/日期）：`build_plan` 抛 `ValueError`，`run` 写 `status: failed`。
 - 数值解析不接受 `<0.01`、`>5`、`~3`、`7.5 mg/L` 这类行内单位文本；它们按非数值处理（括号单位如 `7.5 (mg/L)` 可解析）。缺失标记集合：空串、`NA`、`n/a`、`NaN`、`null`、`None`、`-`、`--`、`?`、`.`、`inf`、`ND` 等。
 - 不做单位换算、不做统计显著性检验（p 值/星号）、不做多重比较校正、不做时间序列分解或平滑；散点/折线只给 Pearson r、Spearman rho 与 OLS 直线。
-- 自动选型每次只产出一张单面板主图；需要多图或多面板时由 Agent 多次调用或使用 Python API，并把所有产物登记进 `result.json`。
+- `run` 每次产出一张单面板主图；`candidates` 列出全部候选，`plan`/`run --candidate N --figure-id figure2` 可生成其他图型的追加图件（需补登进 `result.json`）；多面板用 Python API `render_figure({'panels': [...]})`。
+- 编码：非 UTF-8 文本自动回退解码（GB18030 → Latin-1），实际编码写入 `sources[].encoding`、`cleaning.sources[].encoding`，非 UTF-8 源文件在 `notes` 记一条 encoding fallback；`sha256`/`bytes` 始终按原始字节计算。
+- 数据质量：重复行、参差行、IQR 离群点（1.5×IQR）只报告不删除；数值列混入的非数值文本在 `cleaning` 的 `non_numeric_codes` 中报告；`inspect` 文本输出用 `(N duplicate rows)`、`IQR outliers=N`、`unparseable=N` 标注。
+- 分组因子：小基数（2–12 个水平）、可重复（观测数 ≥ 2×水平数）的非负整数列（如 wine 的 `class` 1/2/3）可作柱状/箱线/分组柱的 x 与散点/折线颜色，但不作散点/折线/直方图的数值轴，仍参与相关热图；分组内单调递增的整数列（如 `cycle`）保持有序数值轴。
 - 位图/PDF 栅格化不在标准库能力范围内：交付 SVG（矢量，可被浏览器/矢量软件直接打印为 PDF）与 HTML 预览；`thumbnail` 等位图字段默认 unmapped。
 - 中文字体依赖渲染端安装；字体栈已声明回退，但 SVG 是活文本、不内嵌字体文件。
 - 规则与打分是确定性启发式，覆盖常见科研表格图型；特殊领域图（森林图、生存曲线、地图、误差椭圆、双轴图）不在内置图型内，需要时以现有图型近似或扩展 `vk_chart.py` 并在结果中说明。

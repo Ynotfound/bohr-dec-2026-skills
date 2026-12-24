@@ -76,13 +76,19 @@ def _mentions(text, name):
         return False
     if re.search(r'[\u4e00-\u9fff]', name):
         return name in text
-    pat = r'(?i)(?<![A-Za-z0-9_])' + re.escape(name) + r'(?![A-Za-z0-9_])'
+    pat = r'(?i)(?<![A-Za-z0-9_])' + re.escape(name) + r'(?:es|s)?(?![A-Za-z0-9_])'
     if re.search(pat, text) is not None:
         return True
     for tok in re.split(r'[^A-Za-z0-9]+', str(name)):
-        if len(tok) >= 4 and re.search(r'(?i)(?<![A-Za-z0-9_])' + re.escape(tok) + r'(?![A-Za-z0-9_])', text):
+        if len(tok) >= 4 and re.search(r'(?i)(?<![A-Za-z0-9_])' + re.escape(tok) + r'(?:es|s)?(?![A-Za-z0-9_])', text):
             return True
     return False
+
+
+def _prioritize(names, text):
+    """Put columns explicitly named in the task text first; keep input order otherwise."""
+    named = [n for n in names if _mentions(text, n)]
+    return named + [n for n in names if n not in named]
 
 
 def classify_columns(prof):
@@ -166,6 +172,24 @@ def candidates_for_table(tab, text='', unit_hints=None):
             vals = [v for v in vals if v is not None]
             if len(vals) >= 5 and all(vals[i] < vals[i + 1] for i in range(len(vals) - 1)):
                 mono.append(cn)
+    # Small replicated non-negative integer columns (e.g. wine class 1/2/3) act as
+    # group factors, never as measurement axes: they add bar/box/colour candidates
+    # and stay in the heatmap, but are excluded from scatter/line/histogram axes.
+    codes = []
+    for c in cols:
+        nm = c['name']
+        if c.get('kind') != 'numeric' or c.get('id_like') or not c.get('all_int') or c.get('n_negative', 0) > 0:
+            continue
+        nu = c.get('n_unique', 0)
+        present = c.get('n_rows', 0) - c.get('n_missing', 0)
+        if 2 <= nu <= 12 and present >= 2 * nu and nm not in ordered_n and nm not in mono:
+            codes.append(nm)
+    cat_o = _prioritize(cat, text)
+    cat_g = list(cat_o)
+    for cn in _prioritize(codes, text):
+        if cn not in cat_g:
+            cat_g.append(cn)
+    num_o = _prioritize([n for n in num if n not in codes], text)
     byname = {c['name']: c for c in cols}
     src = tab['source']
     batch = OrderedDict()
@@ -190,36 +214,38 @@ def candidates_for_table(tab, text='', unit_hints=None):
 
     agg = _agg_choice(text)
     eb = _err_choice(text)
-    if cat and num:
-        for y in num[:3]:
-            add('R2', 'bar', {'x': cat[0], 'y': y}, {'aggregate': agg, 'error_bar': eb}, None,
-                'categorical %s vs numeric %s: bar height = %s with +/- %s error bars' % (cat[0], y, agg, eb), 0.6)
-        if len(cat) >= 2:
-            for y in num[:2]:
-                add('R2', 'grouped_bar', {'x': cat[0], 'y': y, 'color': cat[1]}, {'aggregate': agg, 'error_bar': eb}, None,
-                    'two categorical factors (%s, %s): grouped bars, one colour + hatch per %s level' % (cat[0], cat[1], cat[1]), 0.8)
-        for y in num[:2]:
-            add('R6', 'box', {'x': cat[0], 'y': y}, None, None,
-                'distribution of numeric %s across %s levels: box shows median, IQR and outliers' % (y, cat[0]), 0.6)
-    if len(num) >= 2:
-        lim = min(len(num), 3)
-        cc = cat[0] if (cat and (byname.get(cat[0]) or {}).get('n_unique', 99) <= 8) else None
+    if cat_g and num_o:
+        for y in num_o[:3]:
+            add('R2', 'bar', {'x': cat_g[0], 'y': y}, {'aggregate': agg, 'error_bar': eb}, None,
+                'categorical %s vs numeric %s: bar height = %s with +/- %s error bars' % (cat_g[0], y, agg, eb), 0.6)
+        if len(cat_g) >= 2:
+            for y in num_o[:2]:
+                add('R2', 'grouped_bar', {'x': cat_g[0], 'y': y, 'color': cat_g[1]}, {'aggregate': agg, 'error_bar': eb}, None,
+                    'two categorical factors (%s, %s): grouped bars, one colour + hatch per %s level' % (cat_g[0], cat_g[1], cat_g[1]), 0.8)
+        for y in num_o[:2]:
+            add('R6', 'box', {'x': cat_g[0], 'y': y}, None, None,
+                'distribution of numeric %s across %s levels: box shows median, IQR and outliers' % (y, cat_g[0]), 0.6)
+    if len(num_o) >= 2:
+        lim = min(len(num_o), 4 if any(_mentions(text, n) for n in num_o[:3]) else 3)
+        cc = cat_g[0] if (cat_g and (byname.get(cat_g[0]) or {}).get('n_unique', 99) <= 8) else None
         for i in range(lim):
             for j in range(lim):
                 if i == j:
                     continue
-                r = _pair_r(rows, num[i], num[j])
-                add('R3', 'scatter', {'x': num[i], 'y': num[j], 'color': cc}, None, {'regression': True}, None, 0.5, abs(r) if r is not None else None)
+                r = _pair_r(rows, num_o[i], num_o[j])
+                add('R3', 'scatter', {'x': num_o[i], 'y': num_o[j], 'color': cc}, None, {'regression': True}, None, 0.5, abs(r) if r is not None else None)
     if len(num) >= 3:
         add('R4', 'heatmap_corr', {}, None, {'fields': num[:12]}, 'pairwise Pearson correlations of %d numeric columns' % min(len(num), 12), 0.9)
-    xcols = (dates + mono)[:2]
+    xcols = _prioritize(dates + mono, text)[:2]
     for xc in xcols:
         isd = xc in dates
-        cc = cat[0] if (cat and (byname.get(cat[0]) or {}).get('n_unique', 99) <= 8 and not isd) else (cat[0] if (cat and (byname.get(cat[0]) or {}).get('n_unique', 99) <= 8) else None)
-        for y in num[:3]:
+        cc = cat_o[0] if (cat_o and (byname.get(cat_o[0]) or {}).get('n_unique', 99) <= 8) else None
+        for y in num_o[:3]:
+            if y == xc:
+                continue
             add('R5', 'line', {'x': xc, 'y': y, 'color': cc}, None, None,
                 'ordered x (%s%s) vs numeric %s: line chart' % (xc, ' dates' if isd else ' monotonic values', y), 0.9)
-    for y in num[:3]:
+    for y in num_o[:3]:
         add('R7', 'histogram', {'x': y}, None, None, 'single numeric column %s: histogram of counts' % y, 0.4)
     return list(batch.values())
 
@@ -311,13 +337,8 @@ def auto_title(spec):
     return t if len(t) <= 48 else t[:46] + '...'
 
 
-def build_plan(tables, text='', unit_hints=None, figure_id='figure1', title=None, caption=None):
-    """Pick the best chart candidate across all loaded tables.
-
-    Returns a figure spec (ready for vk_chart.render_figure) carrying
-    'plan' (intents, rule, rationale, alternatives, avoid) and
-    'plan_candidates' (top scored candidates for fallback).
-    """
+def list_candidates(tables, text='', unit_hints=None):
+    """Score every chart candidate across all loaded tables (descending). Returns (scored, intents)."""
     t = text or ''
     intents = detect_intents(t)
     allc = []
@@ -329,10 +350,25 @@ def build_plan(tables, text='', unit_hints=None, figure_id='figure1', title=None
             c['table'] = display
             c['display'] = display
             allc.append(c)
-    scored = score_candidates(allc, t, intents)
+    return score_candidates(allc, t, intents), intents
+
+
+def build_plan(tables, text='', unit_hints=None, figure_id='figure1', title=None, caption=None, candidate_index=0):
+    """Pick the best (or the candidate_index-th ranked) chart candidate across all loaded tables.
+
+    Returns a figure spec (ready for vk_chart.render_figure) carrying
+    'plan' (intents, rule, rationale, alternatives, avoid) and
+    'plan_candidates' (chosen candidate first, then the next scored candidates for fallback).
+    """
+    t = text or ''
+    scored, intents = list_candidates(tables, t, unit_hints)
     if not scored:
         raise ValueError('no chart candidate could be built from the available tables')
-    best = scored[0]
+    ci = int(candidate_index or 0)
+    if ci < 0 or ci >= len(scored):
+        raise ValueError('candidate index %d out of range; %d candidates available (0..%d)' % (ci, len(scored), len(scored) - 1))
+    best = scored[ci]
+    ordered = [best] + [c for c in scored if c is not best]
     spec = OrderedDict()
     spec['figure_id'] = figure_id
     spec['title'] = title if title is not None else auto_title(best['spec'])
@@ -342,7 +378,7 @@ def build_plan(tables, text='', unit_hints=None, figure_id='figure1', title=None
         spec['caption'] = caption
     alts = []
     used_charts = {best['chart']}
-    for c in scored[1:]:
+    for c in ordered[1:]:
         if len(alts) >= 4:
             break
         if c['chart'] in used_charts:
@@ -369,6 +405,7 @@ def build_plan(tables, text='', unit_hints=None, figure_id='figure1', title=None
         ('alternatives', alts),
         ('avoid', avoid),
         ('candidates_considered', len(scored)),
+        ('candidate_index', ci),
         ('caption_mode', 'manual' if caption else 'auto'),
     ])
     spec['plan_candidates'] = [OrderedDict([
@@ -379,7 +416,7 @@ def build_plan(tables, text='', unit_hints=None, figure_id='figure1', title=None
         ('axes', dict(c['spec'].get('axes') or {})),
         ('source', c['spec'].get('source')),
         ('why', c['why']),
-    ]) for c in scored[:6]]
+    ]) for c in ordered[:6]]
     return spec
 
 
@@ -417,6 +454,7 @@ _FIELD_RULES = [
     ('rule', lambda n: 'rule' in n),
     ('correlation', lambda n: any(w in n for w in ('correlation', 'pearson', 'corr', 'r_value'))),
     ('n', lambda n: n == 'n' or any(w in n for w in ('sample_size', 'n_total', 'n_rows', 'n_obs', 'observations', 'count'))),
+    ('cleaning', lambda n: any(w in n for w in ('clean', 'preprocess', 'duplicate', 'missing', 'outlier')) or n == 'data_quality'),
     ('stats', lambda n: any(w in n for w in ('stat', 'finding', 'insight', 'metric', 'descriptive', 'result', 'value'))),
     ('verification', lambda n: any(w in n for w in ('verify', 'verification', 'check', 'qa', 'quality'))),
     ('palette', lambda n: any(w in n for w in ('palette', 'color', 'colour'))),
@@ -424,6 +462,7 @@ _FIELD_RULES = [
     ('sources', lambda n: any(w in n for w in ('source', 'dataset', 'data_file', 'input'))),
     ('uncertainty', lambda n: any(w in n for w in ('uncertainty', 'limitation', 'caveat', 'risk'))),
     ('notes', lambda n: any(w in n for w in ('note', 'anomaly', 'change', 'assumption', 'warning'))),
+    ('export', lambda n: any(w in n for w in ('export', 'dpi', 'resolution', 'width_mm', 'canvas', 'print_spec', 'figure_size'))),
     ('spec', lambda n: any(w in n for w in ('spec', 'config', 'encoding'))),
     ('method', lambda n: any(w in n for w in ('method', 'workflow', 'pipeline', 'step', 'reproduc'))),
     ('narrative', lambda n: any(w in n for w in ('summary', 'abstract', 'overview', 'narrative', 'text', 'report'))),

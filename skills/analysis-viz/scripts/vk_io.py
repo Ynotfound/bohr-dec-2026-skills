@@ -1,5 +1,6 @@
 '''vizkit data layer: load tables (csv/tsv/json/sqlite), infer column kinds, profile data, compute deterministic summary statistics. Standard library only, UTF-8, offline.'''
 import csv
+import io
 import json
 import math
 import os
@@ -96,31 +97,42 @@ def _dedupe(header):
     return out
 
 
+def _read_text_auto(path):
+    """Read a text file trying UTF-8 (with or without BOM), then GB18030, then Latin-1. Returns (text, encoding name)."""
+    with open(path, 'rb') as f:
+        data = f.read()
+    for enc in ('utf-8-sig', 'gb18030'):
+        try:
+            return data.decode(enc), ('utf-8' if enc == 'utf-8-sig' else enc)
+        except UnicodeDecodeError:
+            continue
+    return data.decode('latin-1'), 'latin-1'
+
+
 def load_delimited(path, delimiter=None):
-    with open(path, 'r', encoding='utf-8-sig', newline='') as f:
-        sample = f.read(8400)
-        f.seek(0)
-        ext = os.path.splitext(path)[1].lower()
-        if delimiter:
-            delim = delimiter
-        elif ext == '.tsv':
-            delim = '\t'
-        else:
-            try:
-                sniffed = csv.Sniffer().sniff(sample, delimiters=',;\t|').delimiter
-            except csv.Error:
-                sniffed = None
-            first = ''
-            for line in sample.splitlines():
-                if line.strip():
-                    first = line
-                    break
-            counts = dict((c, first.count(c)) for c in ',;\t|')
-            best = max(',;\t|', key=lambda c: counts[c])
-            if counts[best] <= 0:
-                best = ','
-            delim = sniffed if (sniffed and counts.get(sniffed, 0) > 0) else best
-        table = [r for r in csv.reader(f, delimiter=delim)]
+    text, enc = _read_text_auto(path)
+    sample = text[:8400]
+    ext = os.path.splitext(path)[1].lower()
+    if delimiter:
+        delim = delimiter
+    elif ext == '.tsv':
+        delim = '\t'
+    else:
+        try:
+            sniffed = csv.Sniffer().sniff(sample, delimiters=',;\t|').delimiter
+        except csv.Error:
+            sniffed = None
+        first = ''
+        for line in sample.splitlines():
+            if line.strip():
+                first = line
+                break
+        counts = dict((c, first.count(c)) for c in ',;\t|')
+        best = max(',;\t|', key=lambda c: counts[c])
+        if counts[best] <= 0:
+            best = ','
+        delim = sniffed if (sniffed and counts.get(sniffed, 0) > 0) else best
+    table = [r for r in csv.reader(io.StringIO(text, newline=''), delimiter=delim)]
     table = [r for r in table if any(str(c).strip() for c in r)]
     if not table:
         raise SourceError('empty table: ' + os.path.basename(path))
@@ -131,7 +143,7 @@ def load_delimited(path, delimiter=None):
         if len(r) != len(header):
             ragged += 1
         rows.append(OrderedDict((h, (str(r[i]).strip() if i < len(r) else '')) for i, h in enumerate(header)))
-    note = {'format': 'delimited', 'delimiter': delim, 'data_rows': len(rows), 'ragged_rows': ragged}
+    note = {'format': 'delimited', 'delimiter': delim, 'encoding': enc, 'data_rows': len(rows), 'ragged_rows': ragged}
     return header, rows, note
 
 
@@ -145,8 +157,8 @@ def _records_from_list(lst):
 
 
 def load_json_table(path):
-    with open(path, 'r', encoding='utf-8-sig') as f:
-        obj = json.load(f)
+    text, enc = _read_text_auto(path)
+    obj = json.loads(text)
     header = None
     rows = None
     if isinstance(obj, list) and obj and all(isinstance(it, dict) for it in obj):
@@ -168,7 +180,7 @@ def load_json_table(path):
                 rows = [OrderedDict((c, (obj[c][i] if i < len(obj[c]) else '')) for c in cols) for i in range(n)]
     if rows is None:
         raise SourceError('unsupported JSON table layout (expected list of objects, {columns, rows} or column arrays)')
-    return header, rows, {'format': 'json', 'data_rows': len(rows)}
+    return header, rows, {'format': 'json', 'encoding': enc, 'data_rows': len(rows)}
 
 
 def is_sqlite(path):
@@ -316,6 +328,14 @@ def error_magnitude(s, kind='sd'):
 
 def profile_table(header, rows, max_categories=30):
     n = len(rows)
+    seen_rows = set()
+    dup_rows = 0
+    for r in rows:
+        key = tuple(str(r.get(h, '')) for h in header)
+        if key in seen_rows:
+            dup_rows += 1
+        else:
+            seen_rows.add(key)
     cols = []
     for h in header:
         raw = [r.get(h, '') for r in rows]
@@ -333,6 +353,10 @@ def profile_table(header, rows, max_categories=30):
             col['n_negative'] = sum(1 for x in nums if x < 0)
             col['n_zero'] = sum(1 for x in nums if x == 0)
             col['id_like'] = bool(info['all_int'] and info['n_unique'] == len(nonmiss) and len(nonmiss) > 8 and col['n_negative'] == 0)
+            q1, q3 = st['q1'], st['q3']
+            iqr = q3 - q1
+            lo_o, hi_o = q1 - 1.5 * iqr, q3 + 1.5 * iqr
+            col['n_outliers_iqr'] = sum(1 for x in nums if x < lo_o or x > hi_o)
         elif info['kind'] == 'datetime':
             ds = sorted(norm_date(v) for v in nonmiss)
             col['min'] = ds[0]
@@ -348,9 +372,12 @@ def profile_table(header, rows, max_categories=30):
                     order.append(k)
                 cnt[k] += 1
             col['top_values'] = [[k, cnt[k]] for k in order[:max_categories]]
+            has_num = any(parse_number(v) is not None for v in nonmiss)
+            col['n_unparseable'] = sum(1 for v in nonmiss if parse_number(v) is None) if has_num else 0
+            col['mixed_numeric'] = bool(info.get('mixed_numeric'))
             col['id_like'] = bool(info['n_unique'] > 12 and info['n_unique'] >= 0.9 * len(nonmiss) and not info.get('mixed_numeric'))
         cols.append(col)
-    return OrderedDict([('n_rows', n), ('n_columns', len(header)), ('columns', cols)])
+    return OrderedDict([('n_rows', n), ('n_columns', len(header)), ('duplicate_rows', dup_rows), ('columns', cols)])
 
 
 def pearson(xs, ys):

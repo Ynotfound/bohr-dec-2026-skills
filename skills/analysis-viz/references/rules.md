@@ -19,6 +19,8 @@
 | R11 | 硬上限：热图 ≤ 12 字段；颜色系列 ≤ 8；箱线系列 ≤ 4 | 超限时截断或回退到其他候选 | — |
 | R12 | 所有图 | 图注含 n 与统计量；Okabe-Ito 配色；字号 ≥ 6 pt；单面板 89 mm、多面板 183 mm | — |
 
+补充：小基数、可重复的非负整数列（2–12 个水平、观测数 ≥ 2×水平数、非 id-like、不在分组内单调递增；如 wine 的 `class` 1/2/3）在候选生成时按分组因子处理：可作 R2/R6 的 x、R2 分组柱的 color、R3/R5 的 color，但不作 R3/R5/R7 的数值轴；R4 热图仍包含这些列。演示数据中的 `cycle`（每组内严格递增）属于 R5 的有序数值轴，不当作分组因子。
+
 规则只负责给出候选与解释；最终 `plan` 中记录 `rule`、`rule_text`、`rationale`、`alternatives`、`avoid`、`candidates_considered`，任何人工调整都应保留这些字段或说明改动。
 
 ## 2. 意图识别与打分
@@ -26,7 +28,8 @@
 - 意图 `trend`（趋势/时间序列/走势/over time/monthly…）、`correlation`（相关/关系/影响因素/correlat/relationship…）、`distribution`（分布/直方图/箱线/distribution/histogram…）、`composition`（占比/构成/份额/share/proportion…）、`ranking`（排名/最高/最低/rank/top…）、`comparison`（比较/对比/差异/组间/compar/versus…）。中英文模式均可命中；按首次出现位置排序，最多取前 3 个加权（1.0 / 0.45 / 0.2）。无意图命中时按 `comparison` 处理。
 - 基础分：bar 0.6、grouped_bar 0.8、scatter 0.5、heatmap 0.9、line 0.9、box 0.6、histogram 0.4，另有统一基数 1.0。
 - 加分：意图加成（如 trend→line +3、correlation→scatter +2.5 / heatmap +2.4、distribution→histogram +3 / box +2.4、comparison→bar +2.6、ranking→bar +2.8、composition→bar +2.2）；题目点名图型族 +6（中英文“折线图/柱状图/箱形图/散点图/直方图/热图/line chart/bar chart/…”）；题目提到编码列名每个 +1.5；热图在出现 matrix/pairwise/多变量 时 +1.5；散点加 2×|Pearson r|，|r| < 0.15 再 −1.0。
-- 排序键 `(-score, rule, chart, repr(encoding))`，完全确定；前 6 名进入 `plan_candidates`，`run` 最多尝试前 4 个候选作为回退。
+- 候选生成：题目文本点名的列优先排入 R2/R3/R5/R6/R7 的候选（`_prioritize`；英文列名匹配不区分大小写并容许复数后缀 `s`/`es`，如 `sites` 命中 `site`；列名含 `_` 时也尝试按词元匹配）；R3/R5 跳过 `y == x` 的自相关组合；散点颜色取优先级最高的分组因子（≤ 8 水平）。
+- 排序键 `(-score, rule, chart, repr(encoding))`，完全确定；`list_candidates` 返回全部候选并降序排序，`candidates` 子命令列出 `[index] chart rule score table encoding`；`plan_candidates` 把选中的候选（`candidate_index`/`--candidate N`，默认 0）排第一，其后是其余得分最高的候选（共 6 个），`run` 最多尝试前 4 个候选作为回退。`--candidate` 越界时返回可读错误（`plan` 退出码 2）。
 
 ## 3. 列类型判定（profiler）
 
@@ -34,6 +37,8 @@
 - 分类列：非数值且唯一值 ≤ 12（或非混合数值且唯一值足够多）；`top_values` 记录最高频取值；数值列中混有非数值文本时按 `mixed_numeric` 处理。
 - 日期列：`YYYY-MM-DD`、`YYYY-MM`、`YYYY`；记录 min/max 与重复时间戳数。
 - 统计量：n、mean、sd（样本，n−1）、sem、min、q1、median、q3、max；n < 2 时误差量不可用。
+- 重复与异常：`profile_table` 另给出 `duplicate_rows`（整行完全相同的重复行数）、数值列的 `n_outliers_iqr`（1.5×IQR 之外的离群点数）、分类列的 `n_unparseable`（仅当列中混有数值时统计不可解析文本数，纯文本列为 0）与 `mixed_numeric`（可解析为数值的比例 > 50%）；这些只报告，不修改源数据，`run` 会把重复行、离群点与缺失列写入 `notes`/`uncertainty`/`cleaning`。
+- 编码：分隔文本与 JSON 表按 UTF-8（含 BOM）→ GB18030 → Latin-1 回退解码，实际编码记在加载 `note['encoding']`，并进入 `result.json` 的 `sources[].encoding` 与 `cleaning.sources[].encoding`；`sha256`/`bytes` 按原始字节计算。
 
 ## 4. 编码与可读性
 
@@ -41,7 +46,7 @@
 - 色觉与灰度：在 CIE Lab 下计算正常、绿色盲（deutan）、红色盲（protan）、蓝色盲（tritan）模拟的最小色差 ΔE76 与最小亮度差 ΔL*；要求 protan 与 deutan 的最小 ΔE ≥ 12；ΔL* < 10 时必须有纹理/线型/点形等非颜色通道；tritan < 10 记 WARN。发散色标锚点 `#2166AC` → `#F7F7F7` → `#B2182B`。
 - 坐标轴：线性轴用 1/2/5×10^k 的 nice step；对数轴只在正值跨度大时启用（按数量级给刻度，十年内给次刻度）；柱状/直方图/箱线值轴包含 0，散点/折线按数据范围加边距。刻度标签按步长自动取小数位；每根轴有标目与单位（来自列名括号、`split_unit` 或 `case.json` 的 `columns` 单位提示）。
 - 图注：自动图注包含图型、编码、统计量与误差线定义、n、剔除行数与来源说明；也可用 `--caption` 或 plan 的 `caption` 覆盖。图注同时写入 SVG `<desc>`、`<metadata>` 与可见文本。
-- 导出规格：`<svg>` 以 mm 定宽（89 或 183，按面板数），带 `viewBox`、`role="img"`、`<title>`、`<desc>`、内嵌 `<metadata id="vizkit-meta">` 与 `generator: vizkit 1.0`；自包含，不含 `<script>`、`<image>`、`<foreignObject>` 或外部链接。字体栈含通用 `sans-serif` 与 CJK 字族（Noto Sans CJK / Source Han / WenQuanYi / YaHei / PingFang），最小 6 pt；刻度标签字号自动下限保护。`figure1.html` 内联同一 SVG（无 `<?xml` 声明）并列出面板表与来源说明，便于浏览与打印为 PDF。
+- 导出规格：`<svg>` 以 mm 定宽（89 或 183，按面板数），带 `viewBox`、`role="img"`、`<title>`、`<desc>`、内嵌 `<metadata id="vizkit-meta">` 与 `generator: vizkit 1.0`；自包含，不含 `<script>`、`<image>`、`<foreignObject>` 或外部链接。字体栈含通用 `sans-serif` 与 CJK 字族（Noto Sans CJK / Source Han / WenQuanYi / YaHei / PingFang），最小 6 pt；刻度标签字号自动下限保护。`figure1.html` 内联同一 SVG（无 `<?xml` 声明）并列出面板表与来源说明，便于浏览与打印为 PDF。`result.json` 的 `export` 节记录 figure_id、矢量格式、宽高 mm、画布 px、基准字号、6 pt 下限、配色与栅格化说明；`sources[].sha256`/`bytes` 与 `cleaning` 节提供原始快照与清洗证据。
 
 ## 5. 图件校验项（verify_figure / verify_all）
 
@@ -82,3 +87,4 @@
 
 - 单图默认 89 mm；`vk_chart.render_figure({"figure_id": ..., "title": ..., "panels": [spec_a, spec_b]})` 生成 183 mm 多面板图（面板编号 p1、p2…），每个面板可来自不同源表；`verify_figure` 逐面板执行 V09–V21 与公共项。
 - 箱线图每组叠画原始散点；分组柱同时给出颜色与纹理（如 3 个水平），超过 8 个系列违反 R8/R11。
+- 追加图件：`candidates` 查看候选，`plan --candidate N --figure-id figure2` + `render` 生成 `figure2.*` 并单独 `verify`；补登进 `result.json` 的 `artifacts`/`figure_files` 并在 `notes` 说明用途。

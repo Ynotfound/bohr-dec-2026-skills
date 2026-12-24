@@ -12,9 +12,9 @@
 
 `analysis-viz` 是一套“探查 → 选型 → 渲染 → 校验 → 契约落盘”的确定性流水线，入口为 `SKILL.md`，核心在 `scripts/`：
 
-- `scripts/vizkit.py`：命令行 `inspect / plan / render / verify / run / demo`，一条命令把 `/input/case.json` + `task.md` 变成 `/app/output/result.json`、`figure1.svg`、`figure1.html`、`plan.json`、`verification.json`，带最多 4 个备选图型的回退链和契约形状的失败结果。
-- `scripts/vk_io.py`：读取 CSV/TSV/TXT（BOM、`;`/制表符/竖线分隔符、重复列名、参差行）、JSON 表与 SQLite（自动发现 `case.json` 引用及输入目录内的数据），做列画像（数值/分类/日期、id-like 识别、缺失统计、五数概括、Pearson/Spearman/OLS、分组与系列汇总、括号单位与 `columns` 单位提示）。
-- `scripts/vk_plan.py`：规则 R1–R12 与意图识别（中英文：趋势、相关、分布、构成、排序、比较），对 7 种图型候选打分并输出 `rationale`、`alternatives`、`avoid`，再按字段名把 `output_contract` 映射为结果字段，未识别字段显式标记 `status: unmapped`。
+- `scripts/vizkit.py`：命令行 `inspect / candidates / plan / render / verify / run / demo`，一条命令把 `/input/case.json` + `task.md` 变成 `/app/output/result.json`、`figure1.svg`、`figure1.html`、`plan.json`、`verification.json`，带最多 4 个备选图型的回退链、契约形状的失败结果与未预期异常兜底（任何内部异常都会写出 `status: failed` 的 `result.json`，不会停在 `running`）；`candidates` 列出全部候选，`--candidate N --figure-id figureX` 可追加其他图型的图件。
+- `scripts/vk_io.py`：读取 CSV/TSV/TXT（UTF-8/BOM → GB18030 → Latin-1 自动回退解码、`;`/制表符/竖线分隔符、重复列名、参差行）、JSON 表与 SQLite（自动发现 `case.json` 引用及输入目录内的数据），做列画像（数值/分类/日期、id-like 识别、缺失统计、重复行数、IQR 离群数、混入非数值文本计数、五数概括、Pearson/Spearman/OLS、分组与系列汇总、括号单位与 `columns` 单位提示）。
+- `scripts/vk_plan.py`：规则 R1–R12 与意图识别（中英文：趋势、相关、分布、构成、排序、比较），对 7 种图型候选打分并输出 `rationale`、`alternatives`、`avoid`；题目点名的列优先进入候选（支持英文复数后缀），小基数可重复非负整数列（如 wine `class` 1/2/3）作分组因子而不作数值轴，分组内单调的整数列（如 `cycle`）保持有序轴；再按字段名把 `output_contract` 映射为结果字段（含 `cleaning`、`export`），未识别字段显式标记 `status: unmapped`。
 - `scripts/vk_chart.py`：纯标准库生成自包含 SVG（89 mm 单面板 / 183 mm 多面板、viewBox、`role="img"`、`<title>/<desc>`、内嵌 `<metadata id="vizkit-meta">` 记录坐标轴/图元数值/统计量，图元带 `data-*` 源值）与内联 SVG 的 HTML 预览；覆盖柱状、分组柱、折线、散点（含 OLS 与 r）、箱线、直方图、相关热图，固定 Okabe-Ito 配色与线型/点形/纹理辅助通道，自动生成含 n 与统计量的图注。
 - `scripts/vk_check.py`：从源数据重算并逐元素校验：V01–V21（容器、字号 ≥ 6 pt、单位轴标目、零基线、误差线定义、图例覆盖、色觉/灰度区分度、图注要素、图元数值与像素几何、热图颜色条与格值、n 守恒等）与 R01–R05（`case_id`、状态、产物落盘、来源/不确定性/备注、契约字段齐全）；`verify` 可独立重跑。
 - `scripts/vk_style.py`：Okabe-Ito 调色板、Lab 色差与色盲/灰度模拟、发散色标、nice 刻度与对数轴、日期解析、确定性的文本宽度估算。
@@ -25,7 +25,7 @@
 python3 -B /skills/weekly-skill/scripts/vizkit.py run /input/case.json --input-dir /input --task-file /input/task.md --outdir /app/output
 ```
 
-`SKILL.md` 另外写清了分步命令、如何阅读 FAIL/WARN 并编辑 `plan.json` 重跑、如何补全 unmapped 契约字段、多面板 Python API 与已知限制（不直接栅格化 PNG/PDF、不做单位换算与显著性检验、自动选型为启发式等）。`references/rules.md` 给出 R1–R12 与 V/R 校验项全表，`references/contract.md` 给出 `plan.json`/`result.json` 字段、字段映射表与边界情况，`assets/demo_case.json` 是标明虚构的合成示例输入说明。
+`SKILL.md` 另外写清了分步命令（含 `candidates` 与 `--candidate/--figure-id` 多图用法）、如何阅读 FAIL/WARN 并编辑 `plan.json` 重跑、如何补全 unmapped 契约字段、多面板 Python API 与已知限制（不直接栅格化 PNG/PDF、不做单位换算与显著性检验、自动选型为启发式等）。`references/rules.md` 给出 R1–R12 与 V/R 校验项全表，`references/contract.md` 给出 `plan.json`/`result.json` 字段、字段映射表与边界情况，`assets/demo_case.json` 是标明虚构的合成示例输入说明。`result.json` 的 `sources` 记录每个源文件的 `sha256`/`bytes`/`encoding` 原始快照，`cleaning` 记录重复行、参差行、缺失列、IQR 离群点与非数值编码的处置口径（只报告不静默删除），`export` 记录矢量格式、mm 尺寸、字号下限与栅格化说明。
 
 ## 好效果
 
@@ -54,8 +54,8 @@ python -B -m unittest discover -s tests -p test_analysis_viz_skill.py   # 在仓
 | Okabe-Ito 三色 `#0072B2 #E69F00 #009E73` | 51.6 | 55.7 | 17.0 | 11.8 |
 | 朴素红绿蓝 `#D62728 #2CA02C #1F77B4` | 37.6 | 7.3（低于 12） | 17.9 | 1.1（低于 10） |
 
-3. 可复现性：两次独立运行（不同输出目录）逐字节一致，五件产物大小与 sha256（前 16 位）为：`figure1.svg` 16,963 B `512667e64025cd56`、`figure1.html` 20,489 B `e46dd534a0664961`、`plan.json` 2,615 B `e5bac8ad9a31e4c9`、`verification.json` 4,257 B `0aa21837357afb73`、`result.json` 14,026 B `3d8c665f77f7d404`；朴素对照图 `naive_bars.svg` 7,197 B `1e01f12dce7458ff`。完整 sha256 记录在 `result.json` 的 `artifacts` 中并逐项校验。
+3. 可复现性：两次独立运行（不同输出目录）逐字节一致，五件产物大小与 sha256（前 16 位）为：`figure1.svg` 16,963 B `512667e64025cd56`、`figure1.html` 20,489 B `e46dd534a0664961`、`plan.json` 2,641 B `a12d57ec1eeea568`、`verification.json` 4,257 B `0aa21837357afb73`、`result.json` 15,374 B `13f3f40fd0e63849`；朴素对照图 `naive_bars.svg` 7,197 B `1e01f12dce7458ff`。完整 sha256 记录在 `result.json` 的 `artifacts` 与 `sources`（原始数据快照）中并逐项校验。
 
-4. 单元测试：`tests/test_analysis_viz_skill.py` 共 48 个用例全部通过（14 个读入/统计、7 个配色/刻度、12 个规则选型与契约映射、8 个图型渲染与校验、7 个 CLI 端到端/失败路径/确定性/演示）。测试覆盖：BOM 与分号/竖线分隔、参差行、JSON 四种表形状、SQLite 单表/多表/查询、缺失与非法数值、分组/系列汇总、7 种图型的渲染与 V 检查、多面板 183 mm 与 HTML、朴素柱状图恰好 3 项失败、篡改图元数值或几何分别触发 V10/V19 与 V11、朴素色板仅触发 V17、删去误差线定义触发 V15、零基线理由将 V14 降为 WARN、坏 SVG 触发 V00/V01/V05/V06、SQLite 案例端到端、仅文本表失败路径仍写契约形状结果、CLI 全链路与 `demo` 报告。
+4. 单元测试：`tests/test_analysis_viz_skill.py` 共 57 个用例全部通过（16 个读入/统计、7 个配色/刻度、15 个规则选型与契约映射、8 个图型渲染与校验、11 个流水线/CLI/失败路径/确定性/证据/演示）。测试覆盖：BOM 与分号/竖线分隔、GB18030 中文 CSV 自动回退解码（含端到端出图并标注 encoding fallback）、参差行、JSON 四种表形状、SQLite 单表/多表/查询、缺失与非法数值、重复行与 IQR 离群与混合数值列画像、分组/系列汇总、7 种图型的渲染与 V 检查、多面板 183 mm 与 HTML、朴素柱状图恰好 3 项失败、篡改图元数值或几何分别触发 V10/V19 与 V11、朴素色板仅触发 V17、删去误差线定义触发 V15、零基线理由将 V14 降为 WARN、坏 SVG 触发 V00/V01/V05/V06、SQLite 案例端到端、仅文本表失败路径仍写契约形状结果、未预期异常兜底写 `status: failed`、`cleaning`/`export`/源文件 sha256 与 bytes 证据、题目点名列优先与英文复数匹配、整数编码分组因子（wine 类 `class` 不当数值轴）、`candidates` 与 `--candidate N`/`--figure-id` 越界报错、CLI 全链路与 `demo` 报告。
 
-已知不足：未在隐藏的 3 个官方固定案例上运行（由平台执行）；无 PNG/PDF 栅格化与字体嵌入能力（交付 SVG + HTML 文本图稿）；自动选型是启发式规则，遇到题目未点名图型、字段语义模糊或特殊领域图（森林图、生存曲线、地图等）时需要按 `SKILL.md` 第 4 节手工调整 `plan.json` 或扩展脚本；不做单位换算与显著性检验。
+已知不足：未在隐藏的 3 个官方固定案例上运行（由平台执行）；无 PNG/PDF 栅格化与字体嵌入能力（交付 SVG + HTML 文本图稿）；自动选型是启发式规则，遇到题目未点名图型、字段语义模糊或特殊领域图（森林图、生存曲线、地图等）时需要按 `SKILL.md` 第 4 节手工调整 `plan.json` 或扩展脚本；小基数整数编码列的分组判定（2–12 个水平、可重复、非负）也是启发式，若语义上应作连续测量可在 `plan.json` 中改回数值轴；不做单位换算与显著性检验。

@@ -4,7 +4,7 @@
 
 ## 1. 号码规范化（NUM）
 
-输入可以是字符串、`{type, value}` 或类型到号码的映射。先做 NFKC 与大小写归一，统一连字符/空格，再解析：
+输入可以是字符串、`{type, value}` 或类型到号码的映射。先做 NFKC 与大小写归一，`U.S.`/`U.S.A.`→`US`，剥离去标签前缀（`Pat.`/`Patent`/`Publication`/`Application`/`Grant`/`No.`/`Number` 等，最多 3 层），统一连字符/空格，再解析：
 
 | 步骤 | 规则 | 说明 |
 | --- | --- | --- |
@@ -22,6 +22,7 @@
 | --- | --- | --- |
 | US | `2位/6位`（如 `20/990,001`、`62/990,001`） | application（含临时申请） |
 | US | `4位/6-7位` 或纯 7 位数字 | publication（预公开）/ grant |
+| US | 11 位且以 `20` 开头（如 `US 20990000001`） | publication（授权前公开） |
 | US | 纯 8 位数字 | application |
 | WO | `4位/6位` | publication |
 | EP | 7 位 | publication；8 位为 application |
@@ -46,7 +47,7 @@
 
 ## 3. 法律状态核验（LEGAL）
 
-把观察文本归一为规范状态（保留原文），按顺序匹配，先否定/具体后泛化：`invalidated`（invalidated/revoked/无效/宣告无效）→ `abandoned`（abandoned/放弃）→ `withdrawn`（deemed withdrawn/withdrawn/撤回）→ `rejected`（rejected/refused/驳回）→ `expired`（expired/期限届满）→ `lapsed`（lapsed/not renewed/not in force/ceased/终止/未缴年费/失效）→ `pending`（pending/未授权/审查中/申请中/公开）→ `active`（in force/active/valid/有效）→ `granted`（granted/patented/issued/授权/授权公告）。未匹配为 `unknown`。
+把观察文本归一为规范状态（保留原文，NFKC + casefold），按顺序匹配，先否定/具体后泛化：`invalidated`（invalidated/invalid/annulled/revoked/canceled/cancelled/not valid/no longer valid/not enforceable/宣告无效/无效/撤销）→ `abandoned`（abandoned/abandonment/abandon/放弃）→ `withdrawn`（deemed withdrawn/withdrawn/withdraw/撤回/视为撤回）→ `rejected`（rejected/refused/rejection/驳回）→ `expired`（expired/expire/expiry/期限届满/届满/保护期届满）→ `lapsed`（lapsed/lapse/not renewed/not in force/no longer in force/ceased/discontinued/未缴年费/终止/失效）→ `pending`（未授权/not granted/pending/under examination/substantive examination/awaiting examination/审查中/审中/实审/申请中/published application/application published/公开/未决）→ `active`（in force/active/valid/有效/维持有效/有效期内）→ `granted`（granted/patented/issued/registered/授权/已授权/授权公告/核准）。未匹配为 `unknown`。
 
 每条观察记录：`raw_text`、归一状态、`as_of`、`source_type`（`official_register`/`official_publication`/`facsimile`/`aggregator`/`corpus_record`/`other`）、`is_official_register`、`source_locator`。判定规则：
 
@@ -56,6 +57,8 @@
 - 两个及以上不同的非 unknown 归一状态并存 → `conflict_unresolved`（有官方新鲜观察时为 `official_observed_but_conflict`），`conflicts` 列出全部状态与日期，**不按多数、时间先后或平均裁决**，`needs_human_review: true`。
 - 超过 `stale_days` 或日期缺失/非法 → `stale: true` 并标 `U-LEGAL-STALE`；审查中状态可能已变化，不作有效/无效结论。
 - 黄级来源的 `raw_text` 截断到 160 字符并标 `truncated: true`；红级来源不输出状态文本，只计入 `restricted_observations`。
+- **观察时间线（1.1）**：每件专利的 `legal_status[].tracking` 按 `as_of`（空日期排前）与 `source_id` 排序生成 `timeline`（每条含 `changed_from_previous`），并派生 `status_changes`（`{from, to, as_of}`）、`change_count`、`latest_observed_status` 与 `change_detected`；`unknown` 状态不参与变化序列，且 `observations_total = observations_shown + observations_restricted`。时间线只表示语料观察的变化，不代表官方登记历史；`verify` 的 C4 会独立复算核对。
+- **日期解析（1.1）**：`parse_date` 支持 `YYYY-MM-DD`、`YYYY/MM/DD`、`YYYY.MM.DD`、`YYYYMMDD`、`YYYY年M月D日`（可缺月/日）、`Mar 5, 2024`、`5 March 2024`、`March 2024`；缺月/日时返回 `partial: true` 并按该月/年首日保守处理，非法日期返回 null（按日期缺失处理）。
 
 ## 4. 主题检索式与评分（SCORE）
 
@@ -92,3 +95,10 @@
 | 同族范围未知 | 每条同族信息附说明 | `U-FAMILY-NONEXHAUSTIVE` |
 | 官方状态未核验 | 标题句标明，不写现行结论 | `U-LEGAL-UNVERIFIED` |
 | 缺失元数据（日期/分类/申请人等） | 按可用字段计分并记录缺失 | `U-METADATA-MISSING` |
+
+## 7. 输入归一与复核清单（1.1）
+
+- **bundle 归一**：`sp_pipeline.validate_bundle` 先做字段别名归一再校验：扁平号码键（`publication_number`/`pub_number`/`grant_number`/`patent_number`/`application_number`/`priority_number`/`pct_number`/`number` 等）与 `priority_claims`/`priorities`/`priority_numbers` 合并到 `numbers`；字符串型 `keywords`/`ipc_cpc`/`applicants`/`inventors`/`authors`/`citations`/`locators`/`references`/`cited_by` 转为单元素数组；来源可用 `source_id` 映射的 dict 传入（按 `source_id` 顺序），支持 `license/access_level/level/tier` 与 `accessed/as_of/retrieved/last_checked` 等别名；缺 `kind` 时按号码/文献字段推断，观察缺 `source_id` 时继承记录 `source_id`；OCR 别名（`ocr/ocr_boundary/ocr_note/ocr_merged` 等）触发 `ocr_boundary` 并进入复核队列。`records`/`queries` 非数组仍报 `SP-BUNDLE-RECORDS`/`SP-BUNDLE-QUERIES`。
+- **查询归一**：`type` 支持 `number/号码/专利号`、`topic/主题/关键词/keyword`、`family/同族` 等别名；号码查询兼容 `number/patent_number/query_number/text/query/value`；主题查询兼容 `text/query/query_text/question/topic_text/subject`、`keywords/terms`、`ipc/ipc_cpc/cpc/classifications/classification`、`applicants/applicant/assignees/assignee`、`seed_numbers/seeds/seed/citation_seeds/seed_number`，列表字段可为字符串或数组；`auto` 另支持字符串查询并自动归类（含号码→number，其余→topic）。
+- **复核队列**：`result.json` 的 `review_queue` 汇总确定性复核项（`R-LEGAL-CONFLICT`、`R-LEGAL-STALE`、`R-LEGAL-RESTRICTED`、`R-LEGAL-UNVERIFIED`、`R-LEGAL-CHANGE`、`R-OCR-BOUNDARY`、`R-CLAIM-VERSIONS-DIFFER`、`R-METADATA-MISSING`、`R-QUERY-INVALID`、`R-NO-MATCH`、`R-RESTRICTED-ONLY` 等），`high` 优先、同优先级按加入顺序，`summary.review_items_total` 与 `case_brief.review_queue_size` 同步计数；完整代码表见 `references/checklists.md` 与 `assets/query_templates.json`。
+- **确定性**：所有排序、哈希与编号只依赖输入内容与 `as_of`，不使用系统时钟或随机数；同一输入重复运行 `result.json` 字节一致。

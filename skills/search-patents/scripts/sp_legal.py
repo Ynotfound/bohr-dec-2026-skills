@@ -10,17 +10,19 @@ GREEN_CLAIMS_LIMIT = 300
 YELLOW_TITLE_LIMIT = 200
 
 STATUS_RULES = [
-    ('invalidated', ('invalidated', 'invalid', 'annulled', 'revoked', '宣告无效', '无效')),
-    ('abandoned', ('abandoned', 'abandonment', '放弃')),
-    ('withdrawn', ('deemed withdrawn', 'withdrawn', '撤回')),
-    ('rejected', ('rejected', 'refused', '驳回')),
-    ('expired', ('expired', 'expiry', '期限届满', '届满')),
+    ('invalidated', ('invalidated', 'invalid', 'annulled', 'revoked', 'canceled', 'cancelled',
+                     'not valid', 'no longer valid', 'not enforceable', '宣告无效', '无效', '撤销')),
+    ('abandoned', ('abandoned', 'abandonment', 'abandon', '放弃')),
+    ('withdrawn', ('deemed withdrawn', 'withdrawn', 'withdraw', '撤回', '视为撤回')),
+    ('rejected', ('rejected', 'refused', 'rejection', '驳回')),
+    ('expired', ('expired', 'expire', 'expiry', '期限届满', '届满', '保护期届满')),
     ('lapsed', ('lapsed', 'lapse', 'not renewed', 'not in force', 'no longer in force',
-                'ceased', '未缴年费', '终止', '失效')),
-    ('pending', ('未授权', 'not granted', 'pending', 'under examination', '审查中', '审中',
-                 '申请中', 'published application', 'application published', '公开')),
-    ('active', ('in force', 'active', 'valid', '有效', '维持有效')),
-    ('granted', ('granted', 'patented', 'issued', '授权', '已授权', '授权公告')),
+                'ceased', 'discontinued', '未缴年费', '终止', '失效')),
+    ('pending', ('未授权', 'not granted', 'pending', 'under examination',
+                 'substantive examination', 'awaiting examination', '审查中', '审中', '实审',
+                 '申请中', 'published application', 'application published', '公开', '未决')),
+    ('active', ('in force', 'active', 'valid', '有效', '维持有效', '有效期内')),
+    ('granted', ('granted', 'patented', 'issued', 'registered', '授权', '已授权', '授权公告', '核准')),
 ]
 
 
@@ -51,20 +53,46 @@ def display_policy(level):
             'note': '红级：不展示标题、摘要或原文；仅登记受限条目，需在授权环境查阅。'}
 
 
+MONTHS = {'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6,
+          'jul': 7, 'aug': 8, 'sep': 9, 'sept': 9, 'oct': 10, 'nov': 11, 'dec': 12}
+
+
 def parse_date(value):
-    """Parse YYYY[-MM[-DD]] or slashes. Returns (iso, partial) or (None, False)."""
+    """Parse ISO/compact/CN/English dates. Returns (iso, partial) or (None, False)."""
     if value is None or isinstance(value, bool):
         return None, False
     if isinstance(value, int):
         value = str(value)
     s = unicodedata.normalize('NFKC', str(value)).strip()
-    m = re.match(r'^(\d{4})(?:[-/.](\d{1,2})(?:[-/.](\d{1,2}))?)?$', s)
-    if not m:
+    if not s:
         return None, False
-    y = int(m.group(1))
-    mo = int(m.group(2) or 1)
-    day = int(m.group(3) or 1)
-    partial = m.group(2) is None or m.group(3) is None
+    m = re.match(r'^(\d{4})(?:[-/.](\d{1,2})(?:[-/.](\d{1,2}))?)?$', s)
+    if m:
+        y, mo, day = int(m.group(1)), int(m.group(2) or 1), int(m.group(3) or 1)
+        partial = m.group(2) is None or m.group(3) is None
+    else:
+        m2 = re.match(r'^(\d{4})(\d{2})(\d{2})$', s)
+        m3 = re.match(r'^(\d{4})\s*年\s*(?:(\d{1,2})\s*月(?:\s*(\d{1,2})\s*日)?)?$', s)
+        m4 = re.match(r'^([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})$', s)
+        m5 = re.match(r'^(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\.?,?\s+(\d{4})$', s)
+        m6 = re.match(r'^([A-Za-z]{3,9})\.?,?\s+(\d{4})$', s)
+        if m2:
+            y, mo, day, partial = int(m2.group(1)), int(m2.group(2)), int(m2.group(3)), False
+        elif m3:
+            y, mo, day = int(m3.group(1)), int(m3.group(2) or 1), int(m3.group(3) or 1)
+            partial = m3.group(2) is None or m3.group(3) is None
+        elif m4 or m5 or m6:
+            if m4:
+                mon_s, day, y, partial = m4.group(1), int(m4.group(2)), int(m4.group(3)), False
+            elif m5:
+                day, mon_s, y, partial = int(m5.group(1)), m5.group(2), int(m5.group(3)), False
+            else:
+                mon_s, y, day, partial = m6.group(1), int(m6.group(2)), 1, True
+            mo = MONTHS.get(mon_s[:4].lower()) or MONTHS.get(mon_s[:3].lower())
+            if not mo:
+                return None, False
+        else:
+            return None, False
     try:
         return date(y, mo, day).isoformat(), partial
     except ValueError:
@@ -112,7 +140,8 @@ def _headline(assessment, kept, distinct, official_status, official_as_of, stale
             % (' / '.join(distinct) if distinct else 'unknown', latest, ', '.join(srcs), tail))
 
 
-def assess_legal(record_id, observations, registry, as_of_iso, stale_days):
+def assess_legal(record_id, observations, registry, as_of_iso, stale_days,
+                 default_source_id=None, record_level=None):
     as_of_date = None
     if as_of_iso:
         parsed, _ = parse_date(as_of_iso)
@@ -126,11 +155,13 @@ def assess_legal(record_id, observations, registry, as_of_iso, stale_days):
         if not isinstance(obs, dict):
             diags.append({'code': 'SP-LEGAL-OBS-INVALID', 'message': 'legal_status_observations 条目不是对象'})
             continue
-        sid = obs.get('source_id') or record_id
+        sid = obs.get('source_id') or default_source_id or record_id
         src_level = normalize_level((registry.get(sid) or {}).get('license_level'), 'yellow')
         obs_restriction = obs.get('restrictions')
         obs_level = normalize_level(obs_restriction.get('license_level'), None) if isinstance(obs_restriction, dict) else None
         level = stricter_level(obs_level, src_level) if obs_level else src_level
+        if record_level in LEVEL_RANK:
+            level = stricter_level(level, record_level)
         raw_text = str(obs.get('raw_text') or obs.get('status') or '').strip()
         if level == 'red':
             restricted += 1
@@ -205,8 +236,36 @@ def assess_legal(record_id, observations, registry, as_of_iso, stale_days):
         codes.append('U-LEGAL-STALE')
     if restricted:
         codes.append('U-LEGAL-RESTRICTED-OBSERVATION')
+    timeline = []
+    prev_status = None
+    changes = []
+    for o in sorted(kept, key=lambda x: (x['as_of'] or '', x['source_id'], x['raw_text'])):
+        entry = {'as_of': o['as_of'], 'canonical_status': o['canonical_status'],
+                 'source_id': o['source_id'], 'source_type': o['source_type'],
+                 'is_official_register': o['is_official_register'], 'stale': o['stale'],
+                 'changed_from_previous': False, 'source_locator': o['source_locator']}
+        st = o['canonical_status']
+        if st != 'unknown':
+            if prev_status is not None and prev_status != st:
+                entry['changed_from_previous'] = True
+                changes.append({'from': prev_status, 'to': st, 'as_of': o['as_of']})
+            prev_status = st
+        timeline.append(entry)
+    tracking = {
+        'observations_total': len(kept) + restricted,
+        'observations_shown': len(kept),
+        'observations_restricted': restricted,
+        'timeline': timeline,
+        'status_changes': changes,
+        'change_count': len(changes),
+        'latest_observed_status': prev_status if prev_status is not None else 'unknown',
+        'change_detected': bool(changes),
+        'conflict': conflict,
+        'note': '按观察日期排序的观察时间线；仅用于核对观察变化，不代表官方登记状态历史。',
+    }
     return {
         'record_id': record_id, 'assessment': assessment,
+        'tracking': tracking,
         'current_official_status': official_status if official_fresh else 'unknown',
         'official_register_checked': official_fresh,
         'official_status_as_of': official_as_of,

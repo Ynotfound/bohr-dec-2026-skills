@@ -23,6 +23,7 @@ VALID_TYPES = ('publication', 'grant', 'application', 'priority',
                'pct_application', 'utility_model', 'design', 'unknown')
 
 KIND_TAIL = re.compile(r'^(.*?)[\s\-]*([A-Z][0-9]?)$')
+LABEL_PREFIX = re.compile(r'^(?:(?:PATENT|PAT\.?|PUBLICATION|PUB\.?|APPLICATION|APPL\.?|GRANT|NO\.?|NUM(?:BER)?\.?|NOS?\.?)\s*)+')
 CHECK_TAIL = re.compile(r'^(.*?)\.\s*([0-9X])$')
 CANONICAL_RE = re.compile(r'^([A-Z]{2})-([0-9]{4,})(?:-([0-9X]))?(?:-([A-Z][0-9]?))?$')
 
@@ -31,8 +32,9 @@ def _clean(raw):
     s = unicodedata.normalize('NFKC', str(raw))
     for ch in ('\u2010', '\u2011', '\u2012', '\u2013', '\u2014', '\u2015', '\u2212'):
         s = s.replace(ch, '-')
-    s = s.replace('\u00a0', ' ').replace('\u3000', ' ')
-    return re.sub(r'\s+', ' ', s).strip().upper()
+    s = re.sub(r'\s+', ' ', s).strip().upper()
+    s = re.sub(r'(?<![A-Z])U\.?\s*S\.?(?![A-Z])', 'US', s)
+    return re.sub(r'\s+', ' ', s).strip()
 
 
 def _diag(code, message):
@@ -95,6 +97,8 @@ def _infer_type(cc, digits, shape, kind, pct, declared):
             return 'grant', 'inferred'
         if re.match(r'^\d{8}$', shape):
             return 'application', 'inferred'
+        if re.match(r'^20\d{9}$', shape):
+            return 'publication', 'inferred'
     elif cc == 'WO':
         if re.match(r'^\d{4}/\d{6}$', shape) or re.match(r'^\d{10}$', shape):
             return 'publication', 'inferred'
@@ -142,6 +146,17 @@ def normalize_number(raw, declared_type=None):
         out['needs_review'] = True
         return out
     cc, rest, pct = _split_country(s)
+    stripped = rest.strip()
+    for _ in range(3):
+        m = LABEL_PREFIX.match(stripped)
+        if not m or not m.group(0).strip():
+            break
+        cand = stripped[m.end():].strip()
+        if not cand or not any(ch.isdigit() for ch in cand):
+            break
+        stripped = cand
+    if stripped and any(ch.isdigit() for ch in stripped):
+        rest = stripped
     head, kind = _split_kind(rest)
     head, check = _split_check(head)
     if not any(ch.isdigit() for ch in head):

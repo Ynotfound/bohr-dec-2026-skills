@@ -9,11 +9,12 @@
    ```sh
    python3 -B "$S/scripts/patents.py" inspect /input/case.json
    ```
-   输出 case_id、契约键、疑似记录/查询/来源数量与文件引用；不含凭据，不修改输入。
+   输出 case_id、契约键、疑似记录/查询/来源数量与文件引用；不含凭据，不修改输入。1.1 起另输出 `contract_alias_preview` 与 `records_preview`（record_id/kind/source_id/是否含定位/号码数/OCR 标记/法律观察数），便于核对识别结果。
 3. **整理 bundle**：优先手工把实际案例材料填入 [bundle 格式](contract.md#1-案件包-bundlejson)；若 `case.json` 已是结构化语料，可先 `auto` 生成草稿再按 `_todo` 核对：
    ```sh
    python3 -B "$S/scripts/patents.py" auto /input/case.json /app/work/bundle.json
    ```
+   `auto` 支持扁平号码别名（`publication/grant/application/priority` 等）、字符串型列表字段、字符串查询、`sources` 以 `source_id` 为键的 dict、许可/日期别名，并在缺省时推断 `kind`；生成结果仍带 `_auto_generated: true` 与 `_todo`，须核对后再 `run`。
    逐项确认：每条记录有 `source_id`、`source_locator`、原始号码与日期；每个来源有 `name/version/query_date/license_level`；法律状态观察写明 `source_type` 与是否官方登记；OCR 文本标 `ocr_boundary` 且不冒充逐字原文；同族链接只写材料中确实观察到的关系。
 4. **先落盘诚实版本**：可先写一份含 `case_id`、契约键、`status: "partial"` 的最小 `/app/output/result.json`，随后用完整运行覆盖。
 5. **运行与自查**：
@@ -21,7 +22,7 @@
    python3 -B "$S/scripts/patents.py" run /app/work/bundle.json /app/output
    python3 -B "$S/scripts/patents.py" verify /app/output/result.json /app/work/bundle.json
    ```
-   整理 `run` 打印的摘要与 `verify` 退出码；失败时按 `failures` 修正 bundle（改的是输入事实与登记，不是结果文件）。
+   整理 `run` 打印的摘要与 `verify` 退出码；失败时按 `failures` 修正 bundle（改的是输入事实与登记，不是结果文件）。`run` 内部异常时仍写出兜底 `result.json`（`status: "partial"`、`SP-RUNTIME-ERROR`、空查询结果、`change_log` 记 `run_failed`、契约键置 `null`）与 `verify.json`/`ledger.json`，退出码 1；重跑覆盖即可。若环境没有 `python3` 命令，改用 `python` 或等价解释器。
 6. **读回核对**：确认 `result.json` 保留全部原契约字段与 `case_id`；每条命中含来源、定位、匹配依据、不确定性；`run_status.not_completed` 如实写出未完成部分；在最终回复中区分已完成、部分完成、材料不足与人工复核位置。
 
 ## 2. 材料类型处置
@@ -49,6 +50,10 @@
 | `verify` 报 `LICENSE-GATING` | 检查是否有红级内容被写入结果或黄级引用超长；不要绕过检查 |
 | `verify` 报 `DETERMINISM` | 结果文件被手改或 bundle 已变；重新 `run` 覆盖，不手工编辑 `verification` |
 | 中文/英文混合查询 | 中文按二元组、英文按词干匹配；可在 bundle `keywords` 中显式给出双语词项并保留检索式说明 |
+| `verify` 报 `LEGAL-STATUS-HONESTY` 追踪不一致 | `tracking`/`status_changes` 被手改或与观察不符；重新 `run`，不手改结果 |
+| 结果中 `review_queue` 有 `high` 项 | 按 `suggested_action` 核对（如冲突观察、红级受限观察、无效查询），在最终回复中如实说明 |
+| `run` 返回 1 且 `status: partial`、含 `SP-RUNTIME-ERROR` | 查看打印的截断错误信息定位内部异常；不要伪造结果，修复后重跑覆盖 |
+| 命令返回 2 | 未知命令、参数错误或输入文件不可读（`SP-IO-READ`）；按 usage 修正 |
 
 ## 4. 自测与对照（仅自造样例）
 
@@ -67,3 +72,20 @@ python3 -B "$S/scripts/patents.py" compare "$S/assets/sample_case.json" /tmp/sp-
 - 主题评分为可解释的词项/分类/申请人/引证加权，不做语义嵌入；同义词与跨语言检索依赖查询关键词与分类号。
 - 许可分级依赖来源登记的真实性；工具只执行分级与降级，不替代授权判断。
 - 不提供侵权判定、自由实施分析、专利价值评估或法律意见。
+
+## 6. 结果解读与新增产物（1.1）
+
+- `result.json` 新增顶层字段：`case_brief`（对五个问题的结构化答复：保护对象、同族关系、当前法律状态与观察变化、同主题图景、授权与展示权限）、`review_queue`（待人工复核清单）、`field_mapping`（输入→bundle→结果字段对应表）与 `reproduce`（`bundle_sha256` 与复现命令）。正式回复可直接引用 `case_brief.one_line` 与 `five_questions`，并按 `review_queue` 列出人工复核位置。
+- 法律状态含 `tracking` 时间线（`latest_observed_status`/`status_changes`/`change_detected`）；它只反映语料观察变化，不代表官方登记历史。
+- 配套材料：`references/checklists.md`（逐步核对清单与复核码表）；`assets/query_templates.json`（机器可读检索式模板 `QT-1`、字段别名、许可关键词、复核码与 11 项自查清单 C1–C10 + `RESULT-DIGEST`）。
+
+## 7. 复现与审计
+
+```sh
+python3 -B "$S/scripts/patents.py" run bundle.json /app/output
+python3 -B "$S/scripts/patents.py" verify /app/output/result.json bundle.json
+```
+
+- `result.json` 的 `reproduce.bundle_sha256` 是规范化 bundle JSON 的 SHA-256，可用于确认重跑输入一致；`verification.core_sha256` 是去 `verification` 后核心结果的摘要，重跑应一致。
+- `verify` 的 11 项检查（C1–C10 与 `RESULT-DIGEST`）全部通过才视为自检通过；清单与说明见 `assets/query_templates.json`。
+- 同一输入重复运行结果字节一致；请勿手工编辑 `result.json` 或 `verification`，应修改 bundle 后重跑。

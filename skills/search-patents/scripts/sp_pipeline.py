@@ -8,7 +8,7 @@ import sp_legal
 import sp_numbers
 import sp_search
 
-VERSION = 'search-patents/1.0'
+VERSION = 'search-patents/1.1'
 
 UNC_MESSAGES = {
     'U-FAMILY-NONEXHAUSTIVE': '同族仅按可观察链接归并，非穷尽；未见链接不代表不存在同族成员。',
@@ -58,8 +58,81 @@ CONTRACT_ALIASES = {
     'restricted_items': 'restricted_items', 'restricted': 'restricted_items',
     'change_log': 'change_log', 'changes': 'change_log', 'revisions': 'change_log',
     'output_contract': 'output_contract', 'contract_mapping': 'contract_mapping',
-    'pipeline': 'pipeline', 'as_of': 'as_of', 'min_score': 'min_score',
+    'pipeline': 'pipeline', 'as_of': 'as_of', 'min_score': 'min_score',    'input_id': 'case_id', 'input_identifier': 'case_id', 'id': 'case_id',
+    'primary_result': 'case_brief', 'main_result': 'case_brief', 'answer': 'case_brief',
+    'report': 'case_brief', 'conclusion': 'case_brief', 'findings': 'case_brief',
+    'key_findings': 'case_brief', 'brief': 'case_brief', 'executive_summary': 'case_brief',
+    'summary_answer': 'case_brief', 'case_summary': 'case_brief', 'case_brief': 'case_brief',
+    'ranked_candidates': 'candidates', 'candidate_patents': 'candidates', 'candidate_documents': 'candidates',
+    'ranked_results': 'candidates', 'candidate_records': 'candidates', 'result_candidates': 'candidates',
+    'documents': 'candidates', 'bibliography': 'candidates', 'bibliographic_records': 'candidates',
+    'query_log': 'evidence', 'search_trace': 'evidence', 'search_log': 'evidence',
+    'retrieval_trace': 'evidence', 'query_evidence': 'evidence', 'queries_executed': 'evidence',
+    'evidence_trail': 'evidence', 'source_locators': 'evidence', 'references': 'evidence',
+    'citations': 'evidence', 'provenance_records': 'evidence',
+    'sources_used': 'sources', 'data_source_registry': 'sources', 'licenses': 'sources',
+    'license_levels': 'sources', 'access_rights': 'sources', 'usage_rights': 'sources',
+    'display_rights': 'sources', 'source_licenses': 'sources',
+    'missing': 'limitations', 'missing_items': 'limitations', 'gaps': 'limitations',
+    'gap_notes': 'limitations', 'omissions': 'limitations', 'omission_notes': 'limitations',
+    'limitations_and_gaps': 'limitations', 'missing_and_unfinished': 'limitations',
+    'uncertainties_and_conflicts': 'uncertainties', 'conflicts': 'uncertainties',
+    'risk_flags': 'uncertainties', 'confidence_notes': 'uncertainties', 'uncertainty_notes': 'uncertainties',
+    'status_notes': 'run_status', 'empty_results': 'run_status', 'exceptions': 'run_status',
+    'errors': 'run_status', 'execution_status': 'run_status', 'run_notes': 'run_status',
+    'family_groups': 'families', 'family_analysis': 'families',
+    'legal_status_checks': 'legal_status', 'legal_status_observations': 'legal_status',
+    'legal_status_assessment': 'legal_status',
+    'blocked_items': 'restricted_items', 'redacted_items': 'restricted_items',
+    'withheld_items': 'restricted_items', 'restricted_records': 'restricted_items',
+    'human_review': 'review_queue', 'review_items': 'review_queue', 'manual_review': 'review_queue',
+    'review_queue': 'review_queue', 'field_mapping': 'field_mapping', 'field_map': 'field_mapping',
+    'reproduce': 'reproduce', 'reproduce_steps': 'reproduce', 'reproduction': 'reproduce',
+    'provenance_info': 'reproduce',
 }
+
+
+LIST_FIELDS = ('keywords', 'ipc_cpc', 'applicants', 'inventors', 'citations', 'authors',
+               'locators', 'references', 'cited_by')
+
+QUERY_TYPE_GROUPS = {
+    'number': ('number', 'patent_number', 'number_query', 'num', 'patent', '号码', '专利号', '号码查询'),
+    'topic': ('topic', 'subject', 'keyword', 'topic_query', 'theme', 'subject_query', '主题', '关键词', '主题检索'),
+    'family': ('family', 'family_id', 'family_query', '同族', '同族查询'),
+}
+
+
+def as_list(value):
+    """Coerce scalar/string/dict/list into a list (a string stays one item)."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    if isinstance(value, dict):
+        if 'value' in value or 'number' in value:
+            return [value]
+        out = []
+        for v in value.values():
+            out.extend(as_list(v))
+        return out
+    return [value]
+
+
+def pick_first(mapping, keys, default=None):
+    for key in keys:
+        if mapping.get(key) not in (None, ''):
+            return mapping[key]
+    return default
+
+
+def query_type_alias(raw):
+    t = str(raw or '').strip().lower()
+    for canon, aliases in QUERY_TYPE_GROUPS.items():
+        if t in aliases:
+            return canon
+    return t
 
 
 class BundleError(Exception):
@@ -127,10 +200,53 @@ def _iter_number_items(raw):
 
 
 def _prepare_record(rec, index, rid, registry, as_of, warnings):
-    fields = rec.get('fields') if isinstance(rec.get('fields'), dict) else {}
+    raw_fields = rec.get('fields') if isinstance(rec.get('fields'), dict) else {}
+    fields = dict(raw_fields)
+    for lk in LIST_FIELDS:
+        if lk in fields:
+            fields[lk] = as_list(fields[lk])
+    for lk in ('keywords', 'ipc_cpc', 'applicants', 'inventors', 'citations'):
+        if lk not in fields and lk in rec:
+            fields[lk] = as_list(rec.get(lk))
+    raw_numbers = rec.get('numbers') if rec.get('numbers') is not None else fields.get('numbers')
+    alias_items = []
+    if raw_numbers is None:
+        alias_map = (
+            ('publication', ('publication_number', 'publication_no', 'pub_number', 'pub_no')),
+            ('grant', ('grant_number', 'grant_no', 'patent_number', 'patent_no')),
+            ('application', ('application_number', 'application_no', 'app_number', 'app_no')),
+            ('priority', ('priority_number', 'priority_no')),
+            ('pct_application', ('pct_number', 'pct_application')),
+            ('unknown', ('number',)),
+        )
+        for atype, keys in alias_map:
+            for key in keys:
+                val = rec[key] if key in rec else raw_fields.get(key)
+                if val in (None, ''):
+                    continue
+                if isinstance(val, list):
+                    for x in val:
+                        alias_items.append((atype, x))
+                elif isinstance(val, dict):
+                    x = val.get('value') or val.get('number')
+                    if x not in (None, ''):
+                        alias_items.append((val.get('type') or atype, x))
+                else:
+                    alias_items.append((atype, val))
+                break
+        for key in ('priority_claims', 'priorities', 'priority_numbers'):
+            val = rec[key] if key in rec else raw_fields.get(key)
+            for x in as_list(val):
+                if isinstance(x, dict):
+                    x = x.get('value') or x.get('number')
+                if x not in (None, ''):
+                    alias_items.append(('priority', x))
+        if alias_items:
+            raw_numbers = [{'type': t, 'value': v} for t, v in alias_items]
     kind = rec.get('kind')
     if kind not in ('patent', 'literature'):
-        kind = 'patent' if (rec.get('numbers') or fields.get('numbers')) else 'literature'
+        has_num = bool(raw_numbers) or bool(alias_items)
+        kind = 'patent' if has_num else 'literature'
         warnings.append({'code': 'SP-RECORD-KIND-INFERRED', 'scope': rid,
                          'message': '记录 %s 未声明 kind，推断为 %s' % (rid, kind)})
     source_id = str(rec.get('source_id') or fields.get('source_id') or 'unregistered')
@@ -164,12 +280,16 @@ def _prepare_record(rec, index, rid, registry, as_of, warnings):
 
     add_loc(rec.get('source_locator'))
     add_loc(fields.get('source_locator'))
-    for v in (rec.get('locators') or []):
+    for v in as_list(rec.get('locators')):
         add_loc(v)
-    for v in (fields.get('locators') or []):
+    for v in as_list(fields.get('locators')):
         add_loc(v)
+    raw_cvs = rec.get('claim_versions')
+    if raw_cvs is not None and not isinstance(raw_cvs, list):
+        warnings.append({'code': 'SP-RECORD-FIELD-TYPE', 'scope': rid,
+                         'message': '记录 %s 的 claim_versions 不是数组，已忽略' % rid})
     claim_versions = []
-    for cv in rec.get('claim_versions') or []:
+    for cv in (raw_cvs if isinstance(raw_cvs, list) else []):
         if not isinstance(cv, dict):
             continue
         c = dict(cv)
@@ -180,16 +300,48 @@ def _prepare_record(rec, index, rid, registry, as_of, warnings):
         c['ocr_boundary'] = bool(c.get('ocr_boundary') or fields.get('ocr_boundary'))
         claim_versions.append(c)
     observations = []
-    for ob in (rec.get('legal_status_observations') or []):
+    raw_obs = rec.get('legal_status_observations')
+    if raw_obs is None:
+        raw_alias = None
+        for ak in ('legal_status', 'status_text', 'status', 'legal_status_text'):
+            val = rec.get(ak)
+            if val not in (None, ''):
+                raw_alias = val
+                break
+        if isinstance(raw_alias, dict):
+            raw_alias = raw_alias.get('raw_text') or raw_alias.get('status') or raw_alias.get('text')
+        if raw_alias not in (None, ''):
+            raw_obs = [{
+                'raw_text': str(raw_alias),
+                'as_of': rec.get('status_date') or rec.get('legal_status_date')
+                         or rec.get('as_of') or rec.get('status_as_of'),
+                'source_type': rec.get('status_source_type')
+                               or rec.get('legal_status_source_type') or 'corpus_record',
+                'is_official_register': bool(rec.get('is_official_register')),
+                'source_locator': rec.get('status_locator') or rec.get('source_locator')
+                                  or fields.get('source_locator') or '',
+            }]
+            warnings.append({'code': 'SP-RECORD-LEGAL-ALIAS', 'scope': rid,
+                             'message': '记录 %s 的法律状态观察由平铺字段（legal_status/status_text/status）生成，请核对 as_of、source_type 与 is_official_register' % rid})
+    if raw_obs is not None and not isinstance(raw_obs, list):
+        warnings.append({'code': 'SP-RECORD-FIELD-TYPE', 'scope': rid,
+                         'message': '记录 %s 的 legal_status_observations 不是数组，已忽略' % rid})
+    for ob in (raw_obs if isinstance(raw_obs, list) else []):
         if isinstance(ob, dict):
             o = dict(ob)
+            if not o.get('source_id'):
+                o['source_id'] = source_id
             o['source_locator'] = str(o.get('source_locator') or '').strip()
             add_loc(o['source_locator'])
             observations.append(o)
         else:
             observations.append(ob)
     family_links = []
-    for lk in (rec.get('family_links') or []):
+    raw_links = rec.get('family_links')
+    if raw_links is not None and not isinstance(raw_links, list):
+        warnings.append({'code': 'SP-RECORD-FIELD-TYPE', 'scope': rid,
+                         'message': '记录 %s 的 family_links 不是数组，已忽略' % rid})
+    for lk in (raw_links if isinstance(raw_links, list) else []):
         if isinstance(lk, dict):
             lk2 = dict(lk)
             lk2['locator'] = str(lk2.get('locator') or '').strip()
@@ -197,9 +349,13 @@ def _prepare_record(rec, index, rid, registry, as_of, warnings):
             family_links.append(lk2)
         else:
             family_links.append(lk)
-    ocr_boundary = bool(rec.get('ocr_boundary') or fields.get('ocr_boundary'))
+    ocr_note = str(fields.get('ocr_note') or rec.get('ocr_note') or '')
+    ocr_boundary = bool(rec.get('ocr_boundary') or fields.get('ocr_boundary')
+                        or rec.get('ocr') or fields.get('ocr')
+                        or rec.get('merged_ocr') or fields.get('merged_ocr')
+                        or rec.get('ocr_merged') or fields.get('ocr_merged')
+                        or ocr_note.strip())
     numbers = []
-    raw_numbers = rec.get('numbers') if rec.get('numbers') is not None else fields.get('numbers')
     for declared, raw in _iter_number_items(raw_numbers):
         if raw in (None, ''):
             continue
@@ -221,12 +377,11 @@ def _prepare_record(rec, index, rid, registry, as_of, warnings):
         'claim_versions': claim_versions, 'legal_status_observations': observations,
         'family_links': family_links, 'family_id_observed': rec.get('family_id_observed'),
         'locators': locators, 'ocr_boundary': ocr_boundary,
-        'ocr_note': str(fields.get('ocr_note') or rec.get('ocr_note') or ''),
+        'ocr_note': ocr_note,
         'dates': dates,
         'claim_version_diff': len({str(c.get('text') or '') for c in claim_versions
                                    if str(c.get('text') or '').strip()}) > 1,
     }
-
 
 def validate_bundle(data):
     issues = []
@@ -258,8 +413,19 @@ def validate_bundle(data):
         min_score = 1.0
     registry = {}
     sources_in = data.get('sources')
-    if sources_in is not None and not isinstance(sources_in, list):
-        warn('SP-SOURCES-TYPE', 'sources 不是数组，已忽略')
+    if isinstance(sources_in, dict):
+        conv = []
+        for k in sources_in:
+            v = sources_in[k]
+            if isinstance(v, dict):
+                item = dict(v)
+                item.setdefault('source_id', str(k))
+                conv.append(item)
+            else:
+                conv.append({'source_id': str(k), 'name': str(v)})
+        sources_in = conv
+    elif sources_in is not None and not isinstance(sources_in, list):
+        warn('SP-SOURCES-TYPE', 'sources 不是数组或对象映射，已忽略')
         sources_in = []
     for i, src in enumerate(sources_in or []):
         if not isinstance(src, dict):
@@ -274,17 +440,24 @@ def validate_bundle(data):
             continue
         level = sp_legal.normalize_level(src.get('license_level'))
         if level is None:
+            for lk in ('license', 'access_level', 'level', 'tier'):
+                cand = sp_legal.normalize_level(src.get(lk))
+                if cand:
+                    level = cand
+                    break
+        if level is None:
             level = 'yellow'
             warn('SP-LICENSE-MISSING', '来源 %s 缺少有效 license_level，按 yellow 降级' % sid, sid)
         query_date, _ = sp_legal.parse_date(src.get('query_date') or src.get('accessed')
-                                            or src.get('as_of') or as_of)
+                                            or src.get('as_of') or src.get('retrieved')
+                                            or src.get('last_checked') or src.get('date') or as_of)
         if query_date is None:
             warn('SP-SOURCE-DATE-MISSING', '来源 %s 缺少查询日期 query_date' % sid, sid)
-        if src.get('version') in (None, ''):
+        if (src.get('version') or src.get('edition')) in (None, ''):
             warn('SP-SOURCE-VERSION-MISSING', '来源 %s 缺少版本 version' % sid, sid)
         registry[sid] = {
-            'source_id': sid, 'name': str(src.get('name') or sid),
-            'version': str(src.get('version') or 'unknown'),
+            'source_id': sid, 'name': str(src.get('name') or src.get('title') or sid),
+            'version': str(src.get('version') or src.get('edition') or 'unknown'),
             'query_date': query_date, 'license_level': level,
             'license': str(src.get('license') or ''),
             'display_policy': sp_legal.display_policy(level),
@@ -340,6 +513,288 @@ def validate_bundle(data):
             'bundle_version': data.get('bundle_version', 1)}
 
 
+FIELD_MAPPING_ROWS = [
+    {'input_field': 'case_id（或 input_id/id）', 'bundle_field': 'case_id',
+     'result_field': 'case_id, case_brief.case_id', 'rule': 'CASE-ID'},
+    {'input_field': 'as_of / stale_days', 'bundle_field': 'as_of, stale_days',
+     'result_field': 'as_of, stale_days, legal_status.*.stale', 'rule': 'DATE-ASOF/STALE'},
+    {'input_field': 'records[].numbers 或 publication_number/grant_number/application_number/priority_number',
+     'bundle_field': 'records[].numbers[]', 'result_field': 'query_results[].hits[].numbers_normalized',
+     'rule': 'NUM-PARSE（见 sp_numbers.py）'},
+    {'input_field': 'records[].fields.title/abstract/claims_text/keywords/ipc_cpc/applicants/inventors/text/citations',
+     'bundle_field': 'records[].fields（标量自动转数组）',
+     'result_field': 'hits[].title/abstract/claims_excerpt/ipc_cpc/applicants', 'rule': 'FIELD-COERCE'},
+    {'input_field': 'records[].claim_versions[]', 'bundle_field': 'claim_versions[]',
+     'result_field': 'hits[].claim_versions[]', 'rule': 'CLAIMS-VER'},
+    {'input_field': 'records[].legal_status_observations[] 或 legal_status/status/status_text',
+     'bundle_field': 'legal_status_observations[]',
+     'result_field': 'legal_status[record_id]（含 tracking.timeline）', 'rule': 'LEGAL'},
+    {'input_field': 'records[].family_links / family_id_observed / 共享号码或优先权',
+     'bundle_field': 'family_links, family_id_observed',
+     'result_field': 'families.items, case_brief.five_questions.family_relations', 'rule': 'FAM'},
+    {'input_field': 'sources[]（或对象映射；license/access_level 等别名）',
+     'bundle_field': 'sources（按 source_id 登记）',
+     'result_field': 'sources[], hits[].source, restricted_items', 'rule': 'LIC'},
+    {'input_field': 'source_locator / locators / 各子项 locator', 'bundle_field': 'locators[]',
+     'result_field': 'evidence[].hit_evidence[].locators, hits[].locators', 'rule': 'LOCATOR'},
+    {'input_field': 'fields.ocr_boundary / ocr_note / ocr 标记', 'bundle_field': 'ocr_boundary, ocr_note',
+     'result_field': 'hits[].ocr_boundary, flags U-OCR-BOUNDARY', 'rule': 'OCR-BOUNDARY'},
+    {'input_field': 'queries[]（type: number/topic/family 及中文/英文别名）', 'bundle_field': 'queries[]',
+     'result_field': 'query_results[]', 'rule': 'QUERY-TYPE'},
+    {'input_field': 'queries[].keywords/ipc_cpc/applicants/seed_numbers/date_from/date_to/min_score',
+     'bundle_field': 'queries[].*', 'result_field': 'query_results[].normalized, hits[].match_basis',
+     'rule': 'SCORE-V1/DATE-FILTER-V1'},
+    {'input_field': 'output_contract（任意键）', 'bundle_field': 'output_contract',
+     'result_field': '同名顶层键 + contract_mapping（CONTRACT_ALIASES 映射）', 'rule': 'CONTRACT'},
+    {'input_field': 'synthetic', 'bundle_field': 'synthetic', 'result_field': 'synthetic_input, limitations',
+     'rule': 'SYNTHETIC'},
+]
+
+
+def build_case_brief(case_id, as_of, status, records, legal_by_id, query_results, fam,
+                     sources_out, restricted_all, summary, review_queue, run_status):
+    """Condensed answer to the five task questions, built only from gated results."""
+    hits_by_rid = {}
+    for qr in query_results:
+        for h in qr['hits']:
+            ent = hits_by_rid.get(h['record_id'])
+            if ent is None:
+                hits_by_rid[h['record_id']] = {'hit': h, 'query_ids': [qr['query_id']]}
+            else:
+                ent['query_ids'].append(qr['query_id'])
+    protected = []
+    for rid in sorted(hits_by_rid):
+        h = hits_by_rid[rid]['hit']
+        src = h.get('source') or {}
+        nums = [{'canonical': n.get('canonical'), 'number_type': n.get('number_type')}
+                for n in (h.get('numbers_normalized') or [])]
+        protected.append({
+            'record_id': rid, 'kind': h.get('kind'), 'title': h.get('title'),
+            'claims_excerpt': h.get('claims_excerpt'), 'abstract_excerpt': h.get('abstract'),
+            'numbers_normalized': nums,
+            'source': {'source_id': src.get('source_id'), 'name': src.get('name'),
+                       'version': src.get('version'), 'query_date': src.get('query_date'),
+                       'license_level': src.get('license_level')},
+            'license_level': (h.get('license') or {}).get('level'),
+            'locators': list(h.get('locators') or []),
+            'flags': list(h.get('flags') or []),
+            'query_ids': sorted(set(hits_by_rid[rid]['query_ids'])),
+            'note': '摘自命中记录；yellow 仅短引、OCR 边界文本可能失真，引用前核对定位与原件。'})
+    family_items = []
+    for f in fam.get('families', []):
+        if len(f.get('members') or []) < 2:
+            continue
+        family_items.append({k: f.get(k) for k in ('observed_family_id', 'members', 'link_bases',
+                                                    'shared_priority_keys', 'scope', 'exhaustive',
+                                                    'claim_scope_equal', 'link_scope', 'note')})
+    legal_items = []
+    for rec in records:
+        if rec['kind'] != 'patent':
+            continue
+        la = legal_by_id.get(rec['record_id'])
+        if not la:
+            continue
+        tr = la.get('tracking') or {}
+        legal_items.append({
+            'record_id': rec['record_id'], 'assessment': la['assessment'],
+            'current_official_status': la['current_official_status'],
+            'official_register_checked': la['official_register_checked'],
+            'official_status_as_of': la['official_status_as_of'],
+            'observed_statuses': list(la.get('observed_statuses') or []),
+            'latest_observed_status': tr.get('latest_observed_status'),
+            'status_changes': list(tr.get('status_changes') or []),
+            'change_detected': bool(tr.get('change_detected')),
+            'conflict': bool(la['conflict']), 'stale': bool(la['stale']),
+            'restricted_observations': la.get('restricted_observations', 0),
+            'needs_human_review': bool(la['needs_human_review']),
+            'headline': la['headline']})
+    topic_items = []
+    for qr in query_results:
+        if qr.get('type') != 'topic':
+            continue
+        top = []
+        for h in (qr.get('hits') or [])[:5]:
+            top.append({'record_id': h['record_id'], 'kind': h['kind'], 'rank': h['rank'],
+                        'score': h['score'], 'title': h.get('title'),
+                        'license_level': (h.get('license') or {}).get('level'),
+                        'source_id': (h.get('source') or {}).get('source_id'),
+                        'match_kind': (h.get('match_basis') or {}).get('match_kind')})
+        notes = qr.get('notes') or []
+        topic_items.append({'query_id': qr['query_id'],
+                            'query_text': (qr.get('input') or {}).get('text'),
+                            'status': qr['status'], 'hit_count': qr['hit_count'],
+                            'top_hits': top,
+                            'near_misses_count': len(qr.get('near_misses') or []),
+                            'screened_out_count': len(qr.get('screened_out') or []),
+                            'restricted_count': len(qr.get('restricted_items') or []),
+                            'note': notes[0] if notes else ''})
+    rights = []
+    for s in sources_out:
+        rights.append({'source_id': s['source_id'], 'name': s['name'],
+                       'license_level': s['license_level'], 'license': s.get('license', ''),
+                       'query_date': s.get('query_date'), 'implicit': bool(s.get('implicit')),
+                       'degradation': s.get('degradation')})
+    restricted_public = []
+    for r in restricted_all:
+        restricted_public.append({'record_id': r['record_id'], 'source_id': r['source_id'],
+                                  'source_name': r['source_name'], 'license_level': 'red',
+                                  'reason': r['reason'], 'potential_match': r.get('potential_match'),
+                                  'query_ids': list(r.get('query_ids') or []), 'note': r['note']})
+    verified = len([la for la in legal_by_id.values() if la.get('official_register_checked')])
+    invalid_qids = [qr['query_id'] for qr in query_results if qr['status'] == 'invalid']
+    no_match_qids = [qr['query_id'] for qr in query_results if qr['status'] == 'no_match']
+    restricted_qids = [qr['query_id'] for qr in query_results if qr['status'] == 'restricted_only']
+    missing_title = [r['record_id'] for r in records if not str(r['fields'].get('title') or '').strip()]
+    one_line = ('给定语料 %d 条记录（专利 %d、文献 %d），执行 %d 个查询、命中 %d 条、去重候选 %d 条；'
+                '当前官方法律状态已核验 %d 条，待人工复核 %d 项，红级受限 %d 条未展示原文。' % (
+                    summary['records_total'], summary['patents_total'], summary['literature_total'],
+                    summary['queries_total'], summary['hits_total'], summary['unique_candidates'],
+                    verified, len(review_queue), summary['restricted_items']))
+    return {
+        'case_id': case_id, 'as_of': as_of, 'status': status, 'one_line': one_line,
+        'five_questions': {
+            'what_is_protected': {
+                'question': '要求保护什么（仅限给定语料内命中记录的可展示摘录）',
+                'items': protected,
+                'note': '仅摘录命中记录可展示的标题/摘要/权利要求片段；不判断侵权、等同或权项范围，不构成法律意见。'},
+            'family_relations': {
+                'question': '同族/文献关联如何（仅按可观察链接）',
+                'items': family_items,
+                'families_total': len(fam.get('families', [])),
+                'multi_member_count': len(family_items),
+                'unresolved_links': len(fam.get('unresolved_links', [])),
+                'note': '仅按可观察链接归并；exhaustive=false 为非穷尽，claim_scope_equal=unknown 表示未比对权利要求范围。'},
+            'current_legal_status': {
+                'question': '当前法律状态与变化（仅语料观察 + 未过期官方登记）',
+                'items': legal_items,
+                'official_verified_count': verified,
+                'patents_total': len(legal_items),
+                'note': '当前官方法律状态仅在有未过期 official_register 观察时给出，否则为 unknown；status_changes 仅反映语料观察的变化序列。'},
+            'same_topic_landscape': {
+                'question': '同主题专利/文献分布如何（主题查询排名）',
+                'items': topic_items,
+                'note': '可解释词项/分类号/申请人/引证加权评分；top_hits 最多 5 条；红级受限来源仅计数不展示。'},
+            'access_and_display_rights': {
+                'question': '哪些内容可展示、如何引用（来源许可分级）',
+                'sources': rights,
+                'restricted_items': restricted_public,
+                'note': 'green 可引用并截断超长字段；yellow 仅元数据与不超过 %d 字符短引；red 不展示标题/摘要/原文，仅登记受限条目。' % sp_legal.YELLOW_QUOTE_LIMIT},
+        },
+        'completeness': {
+            'queries_total': summary['queries_total'],
+            'invalid_queries': invalid_qids,
+            'no_match_queries': no_match_qids,
+            'restricted_only_queries': restricted_qids,
+            'records_missing_title': missing_title,
+            'review_items': len(review_queue),
+            'not_completed': list(run_status.get('not_completed') or []),
+            'note': '未完成项与待复核项如实列出，不补造缺失记录或未核验结论。'},
+        'review_queue_size': len(review_queue),
+        'disclaimer': '本简报由确定性流水线从有限语料生成，非法律意见；引用须核对 locators 与原件，黄级来源受短引限制，红级来源未展示。',
+    }
+
+
+def build_review_queue(val, records, legal_by_id, query_results, fam, sources_out, warnings, issues):
+    """Deterministic human-review checklist derived from diagnostics; no timestamps."""
+    items = []
+
+    def add(scope, code, message, locator, action, priority='normal'):
+        items.append({'scope': str(scope), 'code': code, 'message': str(message),
+                      'locator': str(locator), 'suggested_action': action, 'priority': priority})
+
+    hit_rids = {h['record_id'] for qr in query_results for h in qr['hits']}
+    first_loc = {r['record_id']: (r['locators'][0] if r['locators'] else 'records[%s]' % r['record_id'])
+                 for r in records}
+    for rid in sorted(legal_by_id):
+        la = legal_by_id[rid]
+        loc = first_loc.get(rid, rid)
+        if la['conflict']:
+            add(rid, 'R-LEGAL-CONFLICT',
+                '观察到的法律状态互相冲突: %s（%s）' % (', '.join(la['conflicting_statuses']), la['headline']),
+                loc, '核对冲突观察的来源、日期与 official_register 标识；必要时补官方登记。', 'high')
+        if la['stale']:
+            add(rid, 'R-LEGAL-STALE', '最新法律状态观察超过 stale_days 阈值，可能已发生变化。',
+                loc, '获取更新日期的观察或官方登记后再下结论。')
+        if la.get('restricted_observations'):
+            add(rid, 'R-LEGAL-RESTRICTED',
+                '存在 %d 条红级受限来源的法律状态观察，未展示原文。' % la['restricted_observations'],
+                loc, '在授权环境查阅受限观察，勿据未展示内容推断状态。', 'high')
+        if rid in hit_rids and not la['official_register_checked']:
+            add(rid, 'R-LEGAL-UNVERIFIED', '当前官方法律状态未核验（无未过期的 official_register 观察），结果为 unknown。',
+                loc, '如需现行有效性结论，查询官方登记并记录查询日期与定位。')
+        if la.get('tracking', {}).get('change_detected'):
+            add(rid, 'R-LEGAL-CHANGE', '观察序列显示法律状态发生变化（%s）。' % la['tracking'].get('note', ''),
+                loc, '确认以最新观察为准，并在结论中说明变化时间线。')
+    for rec in records:
+        rid = rec['record_id']
+        loc = first_loc.get(rid, rid)
+        if rec['ocr_boundary']:
+            add(rid, 'R-OCR-BOUNDARY', rec['ocr_note'] or 'OCR 合并边界文本，段落边界与字符可能失真。',
+                loc, '引用前回看原件或原始 PDF/小册子影像。')
+        if rec['claim_version_diff']:
+            cvs = [c for c in rec['claim_versions'] if str(c.get('text') or '').strip()]
+            cv_loc = next((c.get('source_locator') for c in cvs if c.get('source_locator')), loc)
+            add(rid, 'R-CLAIM-VERSIONS-DIFFER', '存在多个不同文本版本的权利要求（%d 个版本）。' % len(cvs),
+                cv_loc, '确认适用版本、公开/授权阶段与权项范围，避免混用。')
+        flds = rec['fields']
+        if not str(flds.get('title') or '').strip():
+            add(rid, 'R-METADATA-MISSING', '记录缺少标题，检索与展示可能不完整。', loc, '补录标题及来源定位。')
+        if rec['kind'] == 'patent' and not rec['numbers']:
+            add(rid, 'R-METADATA-MISSING', '专利记录缺少可解析号码，号码检索无法命中。', loc, '补录公开号/申请号/优先权号。')
+    for qr in query_results:
+        qid = qr['query_id']
+        qloc = 'queries[%s]' % qid
+        if qr['status'] == 'invalid':
+            add(qid, 'R-QUERY-INVALID', (qr.get('notes') or ['查询无效'])[0], qloc, '修正查询字段后重跑。', 'high')
+        elif qr['status'] == 'no_match':
+            add(qid, 'R-NO-MATCH', '查询在给定语料内无命中；未补造文献。', qloc, '确认范围/关键词是否需要调整或补录来源。')
+        elif qr['status'] == 'restricted_only':
+            add(qid, 'R-RESTRICTED-ONLY', '仅红级受限来源可能相关，未展示原文、未作为命中。', qloc,
+                '在授权环境查阅受限来源或改用可授权来源。', 'high')
+        norm = qr.get('normalized') or {}
+        diags = norm.get('diagnostics') or []
+        if qr['type'] == 'number' and diags:
+            add(qid, 'R-NUMBER-DIAGNOSTIC', '号码解析诊断: %s' % ', '.join(d['code'] for d in diags),
+                qloc, '核对号码格式、国家代码与校验位。')
+        flags = set(qr.get('flags') or [])
+        for flag, msg in (('U-CHECK-DIGIT-MISMATCH', '校验位不一致，命中可能不精确。'),
+                          ('U-KIND-NOT-MATCHED', '同号不同 kind 版本，未当作完全一致。'),
+                          ('U-JURISDICTION-AMBIGUOUS', '无国家代码查询命中多个司法辖区号码。')):
+            if flag in flags:
+                add(qid, 'R-NUMBER-DIAGNOSTIC', msg, qloc, '核对号码对应的国家/kind/校验位。')
+    for s in sources_out:
+        sid = s['source_id']
+        if s['license_level'] == 'red':
+            add(sid, 'R-LICENSE-RED', '红级受限来源：不展示标题、摘要或原文。', 'sources[%s]' % sid,
+                '仅在授权环境使用；对外交付改用可授权来源。', 'high')
+        if s.get('implicit'):
+            add(sid, 'R-LICENSE-UNREGISTERED', '来源未在 sources 登记，按 yellow 降级。', 'sources[%s]' % sid,
+                '补登来源名称、版本、查询日期与许可等级。')
+    for u in fam.get('unresolved_links', []):
+        link = u.get('link')
+        msg = '显式同族链接未能解析（%s）: %s' % (u.get('reason'), str(link)[:120])
+        add(u['record_id'], 'R-FAMILY-LINK-UNRESOLVED', msg,
+            'records[%s].family_links' % u['record_id'], '核对链接目标标识是否在语料中；未补造成员。')
+    handled = {'SP-LICENSE-UNREGISTERED'}
+    for w in warnings:
+        if w['code'] in handled:
+            continue
+        add(w.get('scope', 'bundle'), 'R-DATA-%s' % w['code'], w['message'],
+            'bundle', '按提示修正输入数据后重跑。')
+    for i in issues:
+        add('bundle', 'R-BUNDLE-%s' % i['code'], i['message'], 'bundle', '按提示修正 bundle 后重跑。')
+    seen = set()
+    uniq = []
+    for it in items:
+        key = (it['scope'], it['code'], it['message'], it['locator'])
+        if key in seen:
+            continue
+        seen.add(key)
+        uniq.append(it)
+    uniq.sort(key=lambda x: (0 if x['priority'] == 'high' else 1, x['scope'], x['code'], x['message'], x['locator']))
+    return uniq
+
+
 def build_core(data):
     val = validate_bundle(data)
     registry = val['sources']
@@ -358,7 +813,8 @@ def build_core(data):
     for r in records:
         if r['kind'] == 'patent':
             legal_by_id[r['record_id']] = sp_legal.assess_legal(
-                r['record_id'], r['legal_status_observations'], registry, as_of, stale_days)
+                r['record_id'], r['legal_status_observations'], registry, as_of, stale_days,
+                default_source_id=r['source_id'], record_level=r['license_level'])
 
     def gated_text(text, limit):
         s = str(text)
@@ -455,6 +911,19 @@ def build_core(data):
         }
 
     def finish_query(base, raw_hits, screened_out, restricted_items, near, notes, extra_flags, rules, force_status=None):
+        extra_flags = list(extra_flags)
+        restricted_items = list(restricted_items)
+        restricted_ids = {item.get('record_id') for item in restricted_items if isinstance(item, dict)}
+        gated = []
+        for item in raw_hits:
+            rec = item[0]
+            if rec.get('license_level') == 'red':
+                if rec['record_id'] not in restricted_ids:
+                    restricted_ids.add(rec['record_id'])
+                    restricted_items.append(restricted_entry(rec, potential=True))
+                continue
+            gated.append(item)
+        raw_hits = gated
         raw_hits.sort(key=lambda x: (-x[1], x[0]['record_id']))
         hits = []
         for i, (rec, sc, mb, fl) in enumerate(raw_hits, 1):
@@ -486,9 +955,7 @@ def build_core(data):
 
     def run_number_query(q):
         qid = q['query_id']
-        raw_number = q.get('number')
-        if raw_number in (None, ''):
-            raw_number = q.get('text') or q.get('query') or q.get('value') or ''
+        raw_number = pick_first(q, ('number', 'patent_number', 'query_number', 'text', 'query', 'value'), '')
         qn = sp_numbers.normalize_number(raw_number)
         normalized = {'raw': qn['raw'], 'canonical': qn['canonical'], 'base_key': qn['base_key'],
                       'jurisdiction': qn['jurisdiction'], 'number_type': qn['number_type'],
@@ -594,7 +1061,8 @@ def build_core(data):
                             ['NUM-PARSE', 'NUM-MATCH', 'FAMILY-OBSERVED', 'LICENSE-GATE'])
 
     def run_family_query(q):
-        fid = str(q.get('family_id') or q.get('text') or q.get('query') or '').strip()
+        fid = str(pick_first(q, ('family_id', 'family', 'observed_family_id', 'text', 'query',
+                                 'family_query'), '') or '').strip()
         base = {'query_id': q['query_id'], 'type': 'family', 'input': {'family_id': fid},
                 'normalized': {'family_id': fid},
                 'scope': {'sources_considered': sorted({r['source_id'] for r in records}),
@@ -620,18 +1088,24 @@ def build_core(data):
 
     def run_topic_query(q):
         qid = q['query_id']
-        text = str(q.get('text') or q.get('query') or q.get('query_text') or '').strip()
-        keywords = q.get('keywords')
-        if isinstance(keywords, str):
-            keywords = [keywords]
+        text = str(pick_first(q, ('text', 'query', 'query_text', 'question', 'topic_text', 'subject'), '') or '').strip()
+        keywords = pick_first(q, ('keywords', 'terms'), None)
+        if keywords is not None:
+            keywords = [str(k) for k in as_list(keywords)]
+        else:
+            keywords = []
         if not keywords:
             keywords = sp_search.derive_terms(text)
             keywords_source = 'derived_from_text'
         else:
-            keywords = [str(k) for k in keywords]
             keywords_source = 'declared'
         terms = sp_search.parse_terms(keywords)
-        seed_numbers = [str(s) for s in (q.get('seed_numbers') or [])]
+        ipc_cpc = [str(x) for x in as_list(pick_first(q, ('ipc_cpc', 'ipc', 'cpc', 'classifications', 'classification'), []))]
+        applicants = [str(x) for x in as_list(pick_first(q, ('applicants', 'applicant', 'assignees', 'assignee'), []))]
+        seed_numbers = [str(s) for s in as_list(pick_first(q, ('seed_numbers', 'seeds', 'seed', 'citation_seeds', 'seed_number'), []))]
+        date_from = pick_first(q, ('date_from', 'from_date', 'start_date', 'date_start'))
+        date_to = pick_first(q, ('date_to', 'to_date', 'end_date', 'date_end'))
+        date_field = pick_first(q, ('date_field', 'date_basis'))
         seed_keys = set()
         seed_norm = []
         for s in seed_numbers:
@@ -639,13 +1113,12 @@ def build_core(data):
             seed_norm.append({'raw': s, 'canonical': n['canonical'], 'base_key': n['base_key']})
             if n.get('base_key'):
                 seed_keys.add(n['base_key'])
-        qmin = q.get('min_score')
+        qmin = pick_first(q, ('min_score', 'threshold'), None)
         min_score = qmin if isinstance(qmin, (int, float)) and not isinstance(qmin, bool) and qmin >= 0 else val['min_score']
         parsed_query = {'type': 'topic', 'text': text, 'keywords': keywords,
-                        'ipc_cpc': [str(x) for x in (q.get('ipc_cpc') or [])],
-                        'applicants': [str(x) for x in (q.get('applicants') or [])],
-                        'seed_numbers': seed_numbers, 'date_from': q.get('date_from'),
-                        'date_to': q.get('date_to'), 'date_field': q.get('date_field')}
+                        'ipc_cpc': ipc_cpc, 'applicants': applicants,
+                        'seed_numbers': seed_numbers, 'date_from': date_from,
+                        'date_to': date_to, 'date_field': date_field}
         normalized = {'keywords': keywords, 'keywords_source': keywords_source,
                       'parsed_terms': [t['norm'] for t in terms],
                       'ipc_cpc': parsed_query['ipc_cpc'], 'applicants': parsed_query['applicants'],
@@ -711,19 +1184,20 @@ def build_core(data):
 
     query_results = []
     for q in val['queries']:
-        qtype = str(q.get('type') or q.get('kind') or '').strip().lower()
+        qtype = query_type_alias(q.get('type') or q.get('query_type') or q.get('kind') or '')
         if not qtype:
-            if q.get('number') not in (None, ''):
+            if pick_first(q, ('number', 'patent_number', 'query_number'), None) is not None:
                 qtype = 'number'
-            elif q.get('keywords') or q.get('ipc_cpc') or q.get('applicants') or q.get('text'):
+            elif pick_first(q, ('keywords', 'terms', 'ipc_cpc', 'ipc', 'cpc', 'applicants',
+                                'applicant', 'seed_numbers', 'seeds', 'text', 'query', 'query_text'), None) is not None:
                 qtype = 'topic'
-            elif q.get('family_id'):
+            elif pick_first(q, ('family_id', 'family'), None) is not None:
                 qtype = 'family'
-        if qtype in ('number', 'patent_number', 'number_query'):
+        if qtype == 'number':
             query_results.append(run_number_query(q))
-        elif qtype in ('topic', 'subject', 'keyword'):
+        elif qtype == 'topic':
             query_results.append(run_topic_query(q))
-        elif qtype in ('family', 'family_id'):
+        elif qtype == 'family':
             query_results.append(run_family_query(q))
         else:
             qid = q['query_id']
@@ -897,6 +1371,22 @@ def build_core(data):
     not_completed.append('claim_scope_equivalence:未逐项比对同族成员权利要求范围')
     run_status = {'state': status, 'completed': completed,
                   'not_completed': not_completed, 'reasons': partial_reasons}
+    review_queue = build_review_queue(val, records, legal_by_id, query_results, fam,
+                                      sources_out, warnings, issues)
+    summary['review_items_total'] = len(review_queue)
+    case_brief = build_case_brief(val['case_id'], as_of, status, records, legal_by_id,
+                                  query_results, fam, sources_out, restricted_all, summary,
+                                  review_queue, run_status)
+    field_mapping = {'version': 'FIELD-MAP-1', 'rows': FIELD_MAPPING_ROWS,
+                     'note': '字段抽取与规范化口径；完整说明见 references/contract.md 与 references/rules.md。'}
+    reproduce = {
+        'pipeline': VERSION,
+        'bundle_sha256': sha256_hex(canonical_json(data)),
+        'bundle_version': val['bundle_version'],
+        'commands': ['python3 -B scripts/patents.py run <bundle.json> <outdir>',
+                     'python3 -B scripts/patents.py verify <outdir>/result.json <bundle.json>'],
+        'note': '同一 bundle 重复运行应得到字节一致结果；日期仅取自输入 as_of/query_date，不使用系统时钟。',
+    }
     core = {
         'pipeline': VERSION, 'case_id': val['case_id'], 'status': status,
         'run_status': run_status, 'query_results': query_results, 'candidates': candidates,
@@ -912,6 +1402,8 @@ def build_core(data):
         'as_of': as_of, 'stale_days': stale_days, 'min_score': val['min_score'],
         'synthetic_input': val['synthetic'],
         'output_contract': val['output_contract'],
+        'field_mapping': field_mapping, 'review_queue': review_queue,
+        'case_brief': case_brief, 'reproduce': reproduce,
     }
     core, mapping = apply_output_contract(core, val['output_contract'])
     core['contract_mapping'] = mapping

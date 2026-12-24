@@ -975,5 +975,501 @@ class TestCliAndDeterminism(unittest.TestCase):
                 data.decode("utf-8")
 
 
+
+class TestEnhancedNumberDate(unittest.TestCase):
+    def test_number_label_prefixes_and_us_publication(self):
+        cases = [
+            ("US Pat. No. 11,111,111 B2", "US-11111111-B2", "US:11111111", "grant", "B2"),
+            ("U.S. Pat. No. 11,111,112 B2", "US-11111112-B2", "US:11111112", "grant", "B2"),
+            ("US 20990000001", "US-20990000001", "US:20990000001", "publication", None),
+        ]
+        for raw, canon, base_key, ntype, kind in cases:
+            n = sp_numbers.normalize_number(raw)
+            self.assertEqual(n["canonical"], canon, raw)
+            self.assertEqual(n["base_key"], base_key, raw)
+            self.assertEqual(n["number_type"], ntype, raw)
+            self.assertEqual(n["kind_code"], kind, raw)
+            self.assertEqual(n["diagnostics"], [], raw)
+            self.assertFalse(n["needs_review"], raw)
+
+    def test_parse_date_formats_and_status_keywords(self):
+        good = [
+            ("2099-03-05", "2099-03-05", False),
+            ("2099/3/5", "2099-03-05", False),
+            ("2099.03.05", "2099-03-05", False),
+            ("20990305", "2099-03-05", False),
+            ("2099年3月5日", "2099-03-05", False),
+            ("2099年3月", "2099-03-01", True),
+            ("2099年", "2099-01-01", True),
+            ("Mar 5, 2099", "2099-03-05", False),
+            ("5 March 2099", "2099-03-05", False),
+            ("March 2099", "2099-03-01", True),
+        ]
+        for raw, iso, partial in good:
+            self.assertEqual(sp_legal.parse_date(raw), (iso, partial), raw)
+        for bad in ("2099-13-40", "not a date", "", None, True):
+            self.assertEqual(sp_legal.parse_date(bad), (None, False), repr(bad))
+        cases = [
+            ("Patent not valid in the United States", "invalidated"),
+            ("Registration no longer valid after revocation", "invalidated"),
+            ("Mark abandoned", "abandoned"),
+            ("Application deemed withdrawn", "withdrawn"),
+            ("Claim rejected by examiner", "rejected"),
+            ("Patent expired on 2099-01-01", "expired"),
+            ("Registration no longer in force", "lapsed"),
+            ("Fee not renewed", "lapsed"),
+            ("专利已终止", "lapsed"),
+            ("宣告无效", "invalidated"),
+            ("未缴年费", "lapsed"),
+            ("期限届满", "expired"),
+            ("审查中", "pending"),
+            ("not granted", "pending"),
+            ("维持有效", "active"),
+            ("授权公告", "granted"),
+            ("status unclear", "unknown"),
+        ]
+        for raw, expected in cases:
+            self.assertEqual(sp_legal.canonicalize_status(raw)[0], expected, raw)
+
+
+class TestEnhancedLegalTracking(unittest.TestCase):
+    def test_legal_tracking_red_and_yellow_observations(self):
+        records = [
+            patent("P1", {"type": "publication", "value": "US 2099/000031 A1"},
+                   fields={"title": "Tracked pending then granted"},
+                   legal_status_observations=[
+                       legal_obs("s_green", "Status: Pending", "aggregator", "2098-06-01", False),
+                       legal_obs("s_green", "Status: Granted", "aggregator", "2099-01-10", False)]),
+            patent("Y1", {"type": "publication", "value": "US 2099/000032 A1"}, source_id="s_yel",
+                   fields={"title": "Yellow long observation"},
+                   legal_status_observations=[
+                       legal_obs("s_yel", "Status: Active " + "z" * 240, "aggregator", "2099-01-10", False)]),
+            patent("R1", {"type": "publication", "value": "US 2099/000033 A1"}, source_id="s_red",
+                   fields={"title": "redsecretpayload observation record"},
+                   legal_status_observations=[{
+                       "raw_text": "Status: Active redobssecret", "source_type": "aggregator",
+                       "as_of": "2099-01-10", "is_official_register": False}]),
+        ]
+        sources = [source("s_green", "green"), source("s_yel", "yellow"), source("s_red", "red")]
+        queries = [{"query_id": "q-" + r["record_id"], "type": "number",
+                    "number": r["numbers"][0]["value"]} for r in records]
+        bb, core = run_bundle(records, queries, sources, case_id="legal-track",
+                              as_of="2099-02-01", stale_days=400)
+        self.assertTrue(core["verification"]["verified"], core["verification"]["failures"])
+        self.assertEqual((core["verification"]["checks_passed"],
+                          core["verification"]["checks_total"]), (10, 10))
+        legal = core["legal_status"]
+        p1 = legal["P1"]
+        tr = p1["tracking"]
+        self.assertEqual([e["canonical_status"] for e in tr["timeline"]], ["pending", "granted"])
+        self.assertEqual([e["changed_from_previous"] for e in tr["timeline"]], [False, True])
+        self.assertEqual(tr["status_changes"], [{"from": "pending", "to": "granted", "as_of": "2099-01-10"}])
+        self.assertEqual((tr["change_count"], tr["latest_observed_status"], tr["change_detected"]),
+                         (1, "granted", True))
+        self.assertEqual((tr["observations_total"], tr["observations_shown"],
+                          tr["observations_restricted"]), (2, 2, 0))
+        self.assertTrue(p1["conflict"])
+        self.assertTrue(p1["needs_human_review"])
+        self.assertEqual(p1["assessment"], "conflict_unresolved")
+        y1_obs = legal["Y1"]["observations"][0]
+        self.assertEqual(len(y1_obs["raw_text"]), 160)
+        self.assertTrue(y1_obs["truncated"])
+        self.assertEqual(y1_obs["canonical_status"], "active")
+        r1 = legal["R1"]
+        self.assertEqual(r1["observations"], [])
+        self.assertEqual(r1["restricted_observations"], 1)
+        self.assertEqual(r1["assessment"], "unknown_restricted_observation_only")
+        self.assertEqual(r1["tracking"]["observations_total"], 1)
+        self.assertEqual(r1["tracking"]["timeline"], [])
+        self.assertEqual(r1["tracking"]["latest_observed_status"], "unknown")
+        self.assertFalse(r1["tracking"]["change_detected"])
+        blob = json.dumps(core, ensure_ascii=False)
+        self.assertNotIn("redsecretpayload", blob)
+        self.assertNotIn("redobssecret", blob)
+        q_r1 = qmap(core)["q-R1"]
+        self.assertEqual(q_r1["status"], "restricted_only")
+        self.assertEqual(q_r1["hits"], [])
+        self.assertEqual([x["record_id"] for x in q_r1["restricted_items"]], ["R1"])
+        codes = [(i["scope"], i["code"]) for i in core["review_queue"]]
+        self.assertIn(("q-R1", "R-RESTRICTED-ONLY"), codes)
+        self.assertIn(("P1", "R-LEGAL-CHANGE"), codes)
+        self.assertIn(("P1", "R-LEGAL-UNVERIFIED"), codes)
+        self.assertIn(("P1", "R-LEGAL-CONFLICT"), codes)
+        self.assertIn(("R1", "R-LEGAL-RESTRICTED"), codes)
+        self.assertNotIn(("P1", "R-LEGAL-STALE"), codes)
+        self.assertNotIn(("Y1", "R-LEGAL-STALE"), codes)
+        tampered = copy.deepcopy(core)
+        tampered["legal_status"]["R1"]["observations"] = [{
+            "canonical_status": "active", "raw_text": "leaked", "source_id": "s_red",
+            "as_of": "2099-01-10", "stale": False, "is_official_register": False,
+            "source_type": "aggregator"}]
+        rep = sp_verify.verify_core(tampered, bb)
+        self.assertFalse(check_ok(rep, "C5-LICENSE-GATING"))
+        self.assertIn("C5-LICENSE-GATING", failure_ids(rep))
+        tampered2 = copy.deepcopy(core)
+        tampered2["legal_status"]["P1"]["tracking"]["status_changes"] = []
+        tampered2["legal_status"]["P1"]["tracking"]["change_count"] = 0
+        tampered2["legal_status"]["P1"]["tracking"]["change_detected"] = False
+        rep2 = sp_verify.verify_core(tampered2, bb)
+        self.assertFalse(check_ok(rep2, "C4-LEGAL-STATUS-HONESTY"))
+        self.assertIn("C4-LEGAL-STATUS-HONESTY", failure_ids(rep2))
+
+
+def alias_enriched_bundle():
+    return {
+        "case_id": "alias-case-001",
+        "synthetic": True,
+        "as_of": "2099-12-01",
+        "stale_days": 365,
+        "min_score": 1.5,
+        "bundle_version": 1,
+        "sources": {
+            "s1": {"name": "Alias Green", "version": "v2",
+                   "accessed": "2099-11-30", "license": "green"},
+            "s2": {"title": "Alias Yellow", "accessed": "2099-11-30", "access_level": "yellow"},
+        },
+        "records": [
+            {"record_id": "A1", "source_id": "s1", "source_locator": "alias/a1#p1",
+             "publication_number": "U.S. Pat. No. 11,222,333 B2",
+             "family_id_observed": "FAM-OBS-X",
+             "fields": {"title": "Alphaterm battery cell", "abstract": "Alphaterm abstract",
+                        "keywords": "Alphaterm", "ipc_cpc": "H01M 10/0562",
+                        "applicants": "Acme Corp"},
+             "legal_status_observations": [{"raw_text": "Status: Active", "as_of": "2099-10-01",
+                                             "source_type": "official_register",
+                                             "is_official_register": True}]},
+            {"record_id": "A2", "source_id": "s1", "source_locator": "alias/a2#p1",
+             "application_number": "US 16/000,001",
+             "priority_number": "US 62/000,001",
+             "family_links": [{"type": "priority", "to": "A1", "basis": "explicit observed link",
+                                "locator": "alias/a2#p1"}],
+             "fields": {"title": "Alphaterm continuation cell",
+                        "abstract": "Alphaterm second abstract", "keywords": "Alphaterm"}},
+            {"record_id": "L1", "source_id": "s2", "source_locator": "alias/l1#p1",
+             "fields": {"title": "Alphaterm study", "abstract": "Alphaterm literature abstract",
+                        "keywords": "Alphaterm", "authors": "Doe, J.", "year": 2099}},
+        ],
+        "queries": [
+            {"query_id": "n1", "type": "专利号", "patent_number": "U.S. Pat. No. 11,222,333 B2"},
+            {"query_id": "t1", "type": "关键词", "keywords": "Alphaterm",
+             "ipc_cpc": "H01M 10/0562", "applicants": "Acme Corp", "seed_numbers": ""},
+        ],
+        "output_contract": {
+            "input_id": None, "answer": None, "candidate_patents": None,
+            "legal_status_checks": None, "missing_items": None, "source_locators": None,
+            "sources_used": None, "human_review": None, "reproduce_steps": None,
+            "family_analysis": None, "custom_unknown_field": None,
+        },
+    }
+
+
+class TestEnhancedPipelineCoercion(unittest.TestCase):
+    def test_bundle_coercion_aliases_and_contract_mapping(self):
+        raw = alias_enriched_bundle()
+        val = sp_pipeline.validate_bundle(copy.deepcopy(raw))
+        recs = {r["record_id"]: r for r in val["records"]}
+        self.assertEqual([recs[k]["kind"] for k in ("A1", "A2", "L1")],
+                         ["patent", "patent", "literature"])
+        self.assertEqual(recs["A1"]["numbers"][0]["canonical"], "US-11222333-B2")
+        self.assertEqual(recs["A1"]["fields"]["keywords"], ["Alphaterm"])
+        self.assertEqual(recs["A1"]["fields"]["ipc_cpc"], ["H01M 10/0562"])
+        self.assertEqual(recs["A1"]["fields"]["applicants"], ["Acme Corp"])
+        self.assertEqual(recs["A1"]["legal_status_observations"][0]["source_id"], "s1")
+        self.assertEqual(recs["L1"]["fields"]["keywords"], ["Alphaterm"])
+        self.assertEqual(recs["L1"]["fields"]["authors"], ["Doe, J."])
+        self.assertEqual(val["sources"]["s1"]["license_level"], "green")
+        self.assertEqual(val["sources"]["s2"]["license_level"], "yellow")
+        self.assertEqual(val["sources"]["s2"]["name"], "Alias Yellow")
+        self.assertEqual(val["sources"]["s2"]["query_date"], "2099-11-30")
+        core = sp_verify.seal(copy.deepcopy(raw))
+        self.assertTrue(core["verification"]["verified"], core["verification"]["failures"])
+        self.assertEqual((core["verification"]["checks_passed"],
+                          core["verification"]["checks_total"]), (10, 10))
+        self.assertEqual([s["source_id"] for s in core["sources"]], ["s1", "s2"])
+        self.assertEqual([s["license_level"] for s in core["sources"]], ["green", "yellow"])
+        qs = qmap(core)
+        self.assertEqual(qs["n1"]["type"], "number")
+        self.assertEqual(qs["n1"]["normalized"]["canonical"], "US-11222333-B2")
+        self.assertIn("A1", hmap(qs["n1"]))
+        self.assertEqual(qs["t1"]["type"], "topic")
+        t_hits = hmap(qs["t1"])
+        self.assertEqual(set(t_hits), {"A1", "A2", "L1"})
+        self.assertEqual(t_hits["A1"]["ipc_cpc"], ["H01M 10/0562"])
+        self.assertEqual(t_hits["A1"]["applicants"], ["Acme Corp"])
+        self.assertEqual(t_hits["L1"]["license"]["level"], "yellow")
+        a1_legal = core["legal_status"]["A1"]
+        self.assertTrue(a1_legal["official_register_checked"])
+        self.assertEqual(a1_legal["current_official_status"], "active")
+        self.assertEqual(a1_legal["assessment"], "official_register_observed")
+        self.assertEqual(a1_legal["tracking"]["latest_observed_status"], "active")
+        fam_members = [sorted(it["members"]) for it in core["families"]["items"]]
+        self.assertIn(["A1", "A2"], fam_members)
+        for alias, canon in (("input_id", "case_id"), ("answer", "case_brief"),
+                             ("candidate_patents", "candidates"),
+                             ("legal_status_checks", "legal_status"),
+                             ("missing_items", "limitations"),
+                             ("source_locators", "evidence"),
+                             ("sources_used", "sources"),
+                             ("human_review", "review_queue"),
+                             ("reproduce_steps", "reproduce"),
+                             ("family_analysis", "families")):
+            self.assertEqual(core[alias], core[canon], alias)
+            self.assertEqual(core["contract_mapping"]["mapped"][alias], canon, alias)
+        self.assertIsNone(core["custom_unknown_field"])
+        self.assertIn("custom_unknown_field", core["contract_mapping"]["unmapped"])
+
+
+class TestEnhancedBriefArtifacts(unittest.TestCase):
+    def test_case_brief_review_queue_field_map_and_reproduce(self):
+        raw = alias_enriched_bundle()
+        core = sp_verify.seal(copy.deepcopy(raw))
+        self.assertTrue(core["verification"]["verified"], core["verification"]["failures"])
+        fq = core["case_brief"]["five_questions"]
+        self.assertEqual(set(fq), {"what_is_protected", "family_relations",
+                                   "current_legal_status", "same_topic_landscape",
+                                   "access_and_display_rights"})
+        protected_ids = [i["record_id"] for i in fq["what_is_protected"]["items"]]
+        self.assertEqual(set(protected_ids), {"A1", "A2", "L1"})
+        self.assertTrue(any(sorted(i["members"]) == ["A1", "A2"]
+                            for i in fq["family_relations"]["items"]))
+        legal_q = fq["current_legal_status"]
+        self.assertEqual(legal_q["official_verified_count"], 1)
+        a1_brief = [i for i in legal_q["items"] if i["record_id"] == "A1"][0]
+        for key in ("latest_observed_status", "status_changes", "change_detected",
+                    "assessment", "headline", "restricted_observations"):
+            self.assertIn(key, a1_brief)
+        self.assertEqual(a1_brief["latest_observed_status"], "active")
+        topic_q = fq["same_topic_landscape"]["items"]
+        self.assertEqual([i["query_id"] for i in topic_q], ["t1"])
+        self.assertTrue(topic_q[0]["top_hits"])
+        self.assertLessEqual(len(topic_q[0]["top_hits"]), 5)
+        rights = fq["access_and_display_rights"]
+        self.assertEqual({s["source_id"] for s in rights["sources"]}, {"s1", "s2"})
+        self.assertIsInstance(rights["restricted_items"], list)
+        self.assertIn("待人工复核", core["case_brief"]["one_line"])
+        self.assertIn("官方法律状态已核验 1 条", core["case_brief"]["one_line"])
+        rq = core["review_queue"]
+        self.assertGreater(len(rq), 0)
+        self.assertEqual(core["summary"]["review_items_total"], len(rq))
+        self.assertEqual(core["case_brief"]["review_queue_size"], len(rq))
+        for item in rq:
+            self.assertEqual(set(item), {"scope", "code", "message", "locator",
+                                         "suggested_action", "priority"})
+            self.assertIn(item["priority"], ("high", "normal"))
+        priorities = [i["priority"] for i in rq]
+        self.assertEqual(priorities, sorted(priorities, key=lambda p: 0 if p == "high" else 1))
+        self.assertIn(("A2", "R-LEGAL-UNVERIFIED"), [(i["scope"], i["code"]) for i in rq])
+        fm = core["field_mapping"]
+        self.assertEqual(fm["version"], "FIELD-MAP-1")
+        self.assertGreaterEqual(len(fm["rows"]), 10)
+        for row in fm["rows"]:
+            self.assertEqual(set(row), {"input_field", "bundle_field", "result_field", "rule"})
+        rules = [r["rule"] for r in fm["rows"]]
+        for expected in ("CONTRACT", "FIELD-COERCE", "LEGAL", "FAM", "LIC"):
+            self.assertIn(expected, rules)
+        rep = core["reproduce"]
+        self.assertEqual(rep["pipeline"], sp_pipeline.VERSION)
+        self.assertEqual(rep["bundle_sha256"],
+                         sp_pipeline.sha256_hex(sp_pipeline.canonical_json(raw)))
+        self.assertEqual(len(rep["bundle_sha256"]), 64)
+        self.assertEqual(len(rep["commands"]), 2)
+        self.assertIn("patents.py run", rep["commands"][0])
+        core2 = sp_verify.seal(copy.deepcopy(raw))
+        self.assertEqual(sp_pipeline.canonical_json(core), sp_pipeline.canonical_json(core2))
+        report = sp_verify.verify_result(copy.deepcopy(core), copy.deepcopy(raw))
+        self.assertTrue(report["verified"], report["failures"])
+        self.assertEqual((report["checks_passed"], report["checks_total"]), (11, 11))
+        self.assertIn("FIELD-MAP-1", json.dumps(core, ensure_ascii=False))
+
+
+class TestEnhancedFlatLegalAndAssets(unittest.TestCase):
+    def test_flat_legal_alias_observation(self):
+        records = [{
+            "record_id": "S1", "source_id": "s_green", "source_locator": "flat/s1#p1",
+            "publication_number": "US 2099/000051 A1",
+            "fields": {"title": "Flat legal alias record", "abstract": "flat alias abstract"},
+            "legal_status": "Status: Active", "status_date": "2099-10-01",
+            "status_source_type": "aggregator", "is_official_register": False,
+        }]
+        queries = [{"query_id": "q1", "type": "number", "number": "US 2099/000051 A1"}]
+        _, core = run_bundle(records, queries, case_id="flat-legal", as_of="2099-12-01",
+                             stale_days=180)
+        self.assertTrue(core["verification"]["verified"], core["verification"]["failures"])
+        obs = core["legal_status"]["S1"]["observations"]
+        self.assertEqual(len(obs), 1)
+        self.assertEqual(obs[0]["raw_text"], "Status: Active")
+        self.assertEqual(obs[0]["canonical_status"], "active")
+        self.assertEqual(obs[0]["source_id"], "s_green")
+        self.assertEqual(obs[0]["as_of"], "2099-10-01")
+        self.assertEqual(obs[0]["source_type"], "aggregator")
+        self.assertFalse(obs[0]["is_official_register"])
+        self.assertEqual(core["legal_status"]["S1"]["assessment"], "observed_only_unverified")
+        self.assertEqual(core["legal_status"]["S1"]["current_official_status"], "unknown")
+        codes = [u["code"] for u in core["uncertainties"]]
+        self.assertIn("SP-RECORD-LEGAL-ALIAS", codes)
+        self.assertEqual(core["legal_status"]["S1"]["tracking"]["latest_observed_status"], "active")
+
+    def test_checklists_and_query_templates_documented(self):
+        ck_path = SKILL_DIR / "references" / "checklists.md"
+        qt_path = SKILL_DIR / "assets" / "query_templates.json"
+        self.assertTrue(ck_path.is_file())
+        self.assertTrue(qt_path.is_file())
+        ck = ck_path.read_text(encoding="utf-8")
+        self.assertIn("不代表官方评分", ck)
+        self.assertGreaterEqual(ck.count("\n## "), 8)
+        self.assertIn("review_queue", ck)
+        self.assertIn("R-LEGAL-CONFLICT", ck)
+        qt = json.loads(qt_path.read_text(encoding="utf-8"))
+        self.assertEqual(qt["version"], "QT-1")
+        self.assertIn("不代表官方评分", qt["note"])
+        self.assertGreaterEqual(len(qt["templates"]), 6)
+        self.assertGreaterEqual(len(qt["review_codes"]), 10)
+        self.assertEqual(len(qt["verification_checks"]), 11)
+        for tpl in qt["templates"]:
+            for key in ("id", "type", "query"):
+                self.assertIn(key, tpl)
+            self.assertIn(tpl["type"], ("number", "topic", "family"))
+        check_ids = list(qt["verification_checks"])
+        self.assertIn("C1-CONTRACT-PRESERVED", check_ids)
+        self.assertTrue(any("RESULT-DIGEST" in c for c in check_ids))
+        skill_md = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        for token in ("references/checklists.md", "assets/query_templates.json",
+                      "case_brief", "review_queue", "field_mapping", "reproduce"):
+            self.assertIn(token, skill_md)
+
+
+class TestEnhancedCliAuto(unittest.TestCase):
+    def _cli(self, args):
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUTF8"] = "1"
+        return subprocess.run([sys.executable, "-B", CLI] + list(args),
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", env=env)
+
+    def test_auto_alias_inputs_and_inspect_previews(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            case = {
+                "input_id": "auto-alias-001",
+                "accessed": "2099-12-01",
+                "output_contract": {"answer": None, "summary": None},
+                "sources": {"s1": {"name": "Auto Source", "accessed": "2099-11-30",
+                                   "license": "green"}},
+                "records": [
+                    {"record_id": "R1", "source_id": "s1", "source_locator": "auto/r1#p1",
+                     "publication_number": "US 2099/000041 A1",
+                     "title": "Alphaterm auto patent", "keywords": "Alphaterm",
+                     "abstract": "Alphaterm auto abstract", "applicants": "Acme"},
+                    {"record_id": "R2", "source_id": "s1", "source_locator": "auto/r2#p1",
+                     "grant_number": "US 2099/000041 B2", "title": "Alphaterm auto second",
+                     "keywords": ["Alphaterm"]},
+                ],
+                "queries": [
+                    "US 2099/000041 A1",
+                    {"query_id": "T1", "type": "关键词", "keywords": "Alphaterm"},
+                ],
+            }
+            case_path = td / "case.json"
+            case_path.write_text(json.dumps(case, ensure_ascii=False), encoding="utf-8")
+            r = self._cli(["inspect", str(case_path)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            insp = json.loads(r.stdout)
+            self.assertEqual(insp["contract_alias_preview"].get("input_id"), "case_id")
+            self.assertEqual(len(insp["records_preview"]), 2)
+            self.assertTrue(insp["records_preview"][0]["has_locator"])
+            self.assertEqual(insp["records_preview"][0]["numbers_count"], 1)
+            r = self._cli(["inspect", str(SAMPLE_PATH)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            sp_insp = json.loads(r.stdout)
+            self.assertIsInstance(sp_insp["contract_alias_preview"], dict)
+            self.assertEqual(len(sp_insp["records_preview"]), 9)
+            for item in sp_insp["records_preview"]:
+                for key in ("record_id", "kind", "source_id", "has_locator",
+                            "numbers_count", "ocr_flag", "legal_obs_count"):
+                    self.assertIn(key, item)
+            bundle_path = td / "auto_bundle.json"
+            r = self._cli(["auto", str(case_path), str(bundle_path)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            out = json.loads(r.stdout)
+            self.assertTrue(out["ok"])
+            self.assertGreater(out["todo_count"], 0)
+            ab = json.loads(bundle_path.read_text(encoding="utf-8"))
+            self.assertEqual(ab["case_id"], "auto-alias-001")
+            self.assertEqual(ab["as_of"], "2099-12-01")
+            self.assertEqual((len(ab["records"]), len(ab["queries"]), len(ab["sources"])),
+                             (2, 2, 1))
+            self.assertEqual(ab["sources"][0]["source_id"], "s1")
+            self.assertEqual(ab["sources"][0]["license_level"], "green")
+            self.assertEqual(ab["sources"][0]["query_date"], "2099-11-30")
+            self.assertEqual(ab["queries"][0]["type"], "number")
+            self.assertEqual(ab["queries"][1]["type"], "topic")
+            self.assertEqual(len(ab["output_contract"]), 2)
+            r1 = [x for x in ab["records"] if x["record_id"] == "R1"][0]
+            self.assertEqual(r1["numbers"][0]["type"], "publication")
+            val = sp_pipeline.validate_bundle(ab)
+            r1_val = [x for x in val["records"] if x["record_id"] == "R1"][0]
+            self.assertIn("US-2099000041-A1",
+                          [x.get("canonical") for x in r1_val["numbers"]])
+            run_dir = td / "auto-run"
+            r = self._cli(["run", str(bundle_path), str(run_dir)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            res = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
+            self.assertTrue(res["verification"]["verified"])
+            self.assertEqual(res["case_id"], "auto-alias-001")
+            self.assertEqual(len(res["query_results"]), 2)
+            self.assertIn("case_brief", res)
+            self.assertIn("review_queue", res)
+
+
+class TestEnhancedCliFallback(unittest.TestCase):
+    def test_run_fallback_on_internal_error(self):
+        import contextlib
+        import io
+        import patents
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            bundle_path = td / "bundle.json"
+            bundle_path.write_text(json.dumps(load_sample(), ensure_ascii=False),
+                                   encoding="utf-8")
+            original = patents.sp_verify.seal
+
+            def boom(_bundle):
+                raise RuntimeError("simulated pipeline failure")
+
+            patents.sp_verify.seal = boom
+            try:
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = patents.cmd_run(str(bundle_path), str(td / "out"))
+            finally:
+                patents.sp_verify.seal = original
+            self.assertEqual(rc, 1)
+            out = json.loads(buf.getvalue())
+            self.assertFalse(out["ok"])
+            self.assertEqual(out["status"], "partial")
+            self.assertEqual((out["checks_passed"], out["checks_total"]), (0, 0))
+            res = json.loads((td / "out" / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(res["status"], "partial")
+            self.assertFalse(res["verification"]["verified"])
+            self.assertEqual(failure_ids(res["verification"]), ["RUN-FAILED"])
+            self.assertEqual(res["query_results"], [])
+            self.assertEqual(res["summary"]["hits_total"], 0)
+            self.assertEqual(res["summary"]["review_items_total"], 0)
+            self.assertEqual(res["change_log"][0]["event"], "run_failed")
+            self.assertIn("SP-RUNTIME-ERROR", [u["code"] for u in res["uncertainties"]])
+            contract = load_sample()["output_contract"]
+            for key in contract:
+                self.assertIn(key, res)
+            self.assertIsNone(res["custom_note_field"])
+            self.assertIsNone(res["results"])
+            self.assertEqual(res["status"], "partial")
+            verify_obj = json.loads((td / "out" / "verify.json").read_text(encoding="utf-8"))
+            self.assertFalse(verify_obj["ok"])
+            self.assertEqual(verify_obj["checks_total"], 0)
+            ledger_obj = json.loads((td / "out" / "ledger.json").read_text(encoding="utf-8"))
+            self.assertEqual(ledger_obj["status"], "partial")
+            self.assertEqual(ledger_obj["error_type"], "RuntimeError")
+
 if __name__ == "__main__":
     unittest.main()

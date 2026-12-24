@@ -71,6 +71,38 @@ def _check_legal(la, tag, bad):
             bad.append('%s conflict=True 但冲突状态不足两个' % tag)
     if not la.get('official_register_checked') and not la.get('needs_human_review'):
         bad.append('%s 未核验官方登记却未标记 needs_human_review' % tag)
+    tr = la.get('tracking')
+    if not isinstance(tr, dict):
+        bad.append('%s 缺少 tracking 法律状态追踪对象' % tag)
+        return
+    timeline = tr.get('timeline') or []
+    changes = tr.get('status_changes') or []
+    if tr.get('observations_shown') != len(obs_list):
+        bad.append('%s tracking.observations_shown 与 observations 数量不一致' % tag)
+    if tr.get('observations_restricted') != la.get('restricted_observations'):
+        bad.append('%s tracking.observations_restricted 与 restricted_observations 不一致' % tag)
+    if tr.get('observations_total') != len(obs_list) + int(la.get('restricted_observations') or 0):
+        bad.append('%s tracking.observations_total 与观察总数不一致' % tag)
+    if len(timeline) != len(obs_list):
+        bad.append('%s tracking.timeline 条目数与 observations 不一致' % tag)
+    if [e.get('as_of') or '' for e in timeline] != sorted(e.get('as_of') or '' for e in timeline):
+        bad.append('%s tracking.timeline 未按观察日期排序' % tag)
+    exp_changes = []
+    prev = None
+    for e in timeline:
+        st = e.get('canonical_status')
+        if st != 'unknown':
+            if prev is not None and prev != st:
+                exp_changes.append({'from': prev, 'to': st, 'as_of': e.get('as_of')})
+            prev = st
+    if changes != exp_changes:
+        bad.append('%s tracking.status_changes 与 timeline 推导的变化不一致' % tag)
+    if tr.get('change_count') != len(changes) or bool(tr.get('change_detected')) != bool(changes):
+        bad.append('%s tracking.change_count/change_detected 与 status_changes 不一致' % tag)
+    if tr.get('latest_observed_status') != (prev if prev is not None else 'unknown'):
+        bad.append('%s tracking.latest_observed_status 与时间线最新状态不一致' % tag)
+    if bool(tr.get('conflict')) != bool(la.get('conflict')):
+        bad.append('%s tracking.conflict 与 conflict 不一致' % tag)
 
 
 def verify_core(core, bundle):
@@ -91,9 +123,29 @@ def verify_core(core, bundle):
     sources = core.get('sources') if isinstance(core.get('sources'), list) else []
     source_ids = {s.get('source_id') for s in sources if isinstance(s, dict)}
     source_levels = {}
-    for s in (bundle.get('sources') or []):
-        if isinstance(s, dict) and s.get('source_id'):
-            source_levels[str(s['source_id']).strip()] = sp_legal.normalize_level(s.get('license_level')) or 'yellow'
+    raw_sources = bundle.get('sources')
+    if isinstance(raw_sources, dict):
+        src_items = []
+        for k in raw_sources:
+            v = raw_sources[k]
+            item = dict(v) if isinstance(v, dict) else {}
+            item.setdefault('source_id', str(k))
+            src_items.append(item)
+    elif isinstance(raw_sources, list):
+        src_items = raw_sources
+    else:
+        src_items = []
+    for s in src_items:
+        if not isinstance(s, dict) or not s.get('source_id'):
+            continue
+        lvl = sp_legal.normalize_level(s.get('license_level'))
+        if lvl is None:
+            for lk in ('license', 'access_level', 'level', 'tier'):
+                cand = sp_legal.normalize_level(s.get(lk))
+                if cand:
+                    lvl = cand
+                    break
+        source_levels[str(s['source_id']).strip()] = lvl or 'yellow'
 
     contract = bundle.get('output_contract')
     if contract is None:
@@ -224,6 +276,21 @@ def verify_core(core, bundle):
             for forbidden in ('title', 'abstract', 'claims_excerpt', 'raw_text', 'text_excerpt'):
                 if forbidden in item:
                     lic_bad.append('红级受限条目泄漏字段 %s: %s' % (forbidden, item.get('record_id')))
+    for rid, la in sorted((core.get('legal_status') or {}).items()):
+        if rid not in rec_by_id or not isinstance(la, dict):
+            continue
+        exp_lvl = _expected_level(rec_by_id[rid], source_levels)
+        n_obs = len(rec_by_id[rid].get('legal_status_observations') or [])
+        if exp_lvl == 'red':
+            if la.get('observations'):
+                lic_bad.append('%s 属于红级许可记录却在 legal_status 展示观察原文' % rid)
+            if n_obs and int(la.get('restricted_observations') or 0) != n_obs:
+                lic_bad.append('%s 红级法律观察未全部计入 restricted_observations' % rid)
+        for ob in la.get('observations') or []:
+            sid = ob.get('source_id')
+            olvl = source_levels.get(sid) or exp_lvl
+            if olvl == 'yellow' and len(str(ob.get('raw_text') or '')) > sp_legal.YELLOW_QUOTE_LIMIT:
+                lic_bad.append('%s 黄级法律观察短引超长' % rid)
     for c in core.get('candidates') or []:
         if c.get('license_level') == 'red':
             lic_bad.append('红级记录出现在候选汇总: %s' % c.get('record_id'))

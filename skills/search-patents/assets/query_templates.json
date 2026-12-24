@@ -1,0 +1,451 @@
+{
+  "version": "QT-1",
+  "note": "自造样例模板，不代表官方评分；号码、机构、标题与日期均为虚构占位（2099 年），仅用于说明检索式与复核码格式。",
+  "templates": [
+    {
+      "id": "tpl-number-basic",
+      "type": "number",
+      "description": "按公开号/申请号/授权号/优先权号检索；规范化后按 base_key 匹配并区分 kind",
+      "query": {
+        "query_id": "NQ-01",
+        "type": "number",
+        "number": "US 2099/000001 A1"
+      }
+    },
+    {
+      "id": "tpl-number-with-label",
+      "type": "number",
+      "description": "带标签前缀的号码写法（大小写与标点不敏感）",
+      "query": {
+        "query_id": "NQ-02",
+        "type": "number",
+        "number": "U.S. Pat. No. 11,111,111 B2"
+      }
+    },
+    {
+      "id": "tpl-topic-keywords-ipc",
+      "type": "topic",
+      "description": "关键词 + IPC/CPC 分类号主题检索",
+      "query": {
+        "query_id": "TQ-01",
+        "type": "topic",
+        "text": "solid electrolyte separator",
+        "keywords": [
+          "solid electrolyte",
+          "separator"
+        ],
+        "ipc_cpc": [
+          "H01M 10/0562"
+        ],
+        "date_field": "publication_date"
+      }
+    },
+    {
+      "id": "tpl-topic-applicant-seed",
+      "type": "topic",
+      "description": "申请人 + 引证种子号码的主题检索",
+      "query": {
+        "query_id": "TQ-02",
+        "type": "topic",
+        "keywords": [
+          "cathode coating",
+          "lithium battery"
+        ],
+        "applicants": [
+          "Example Battery Co"
+        ],
+        "seed_numbers": [
+          "US 2099/000101 A1"
+        ]
+      }
+    },
+    {
+      "id": "tpl-topic-date-range",
+      "type": "topic",
+      "description": "带日期范围与阈值的主题检索",
+      "query": {
+        "query_id": "TQ-03",
+        "type": "topic",
+        "text": "battery thermal management",
+        "keywords": [
+          "thermal management"
+        ],
+        "date_from": "2090-01-01",
+        "date_to": "2099-12-31",
+        "date_field": "publication_date",
+        "min_score": 1.0
+      }
+    },
+    {
+      "id": "tpl-family-observed",
+      "type": "family",
+      "description": "按可观察同族标识或归并族 ID 检索（非穷尽）",
+      "query": {
+        "query_id": "FQ-01",
+        "type": "family",
+        "family_id": "FAM-OBSERVED-01"
+      }
+    },
+    {
+      "id": "tpl-alias-fields",
+      "type": "topic",
+      "description": "字段别名写法：ipc/applicant/seeds/from_date/to_date/threshold 会被归一",
+      "query": {
+        "query_id": "TQ-04",
+        "query_type": "主题",
+        "query": "electrode binder",
+        "terms": "electrode binder",
+        "ipc": "H01M 4/62",
+        "applicant": "Example Battery Co",
+        "seeds": "US 2099/000101 A1",
+        "from_date": "2090-01-01",
+        "to_date": "2099-12-31",
+        "threshold": 0.5
+      }
+    },
+    {
+      "id": "tpl-literature-topic",
+      "type": "topic",
+      "description": "技术文献主题检索（按文献字段计分）",
+      "query": {
+        "query_id": "TQ-05",
+        "type": "topic",
+        "keywords": [
+          "solid-state electrolyte",
+          "interface stability"
+        ],
+        "text": "solid-state electrolyte interface stability"
+      }
+    }
+  ],
+  "query_field_aliases": {
+    "type": [
+      "query_type",
+      "kind"
+    ],
+    "query_id": [
+      "id",
+      "qid"
+    ],
+    "number": [
+      "patent_number",
+      "query_number"
+    ],
+    "text": [
+      "query",
+      "query_text",
+      "question",
+      "topic_text",
+      "subject"
+    ],
+    "keywords": [
+      "terms"
+    ],
+    "ipc_cpc": [
+      "ipc",
+      "cpc",
+      "classifications",
+      "classification"
+    ],
+    "applicants": [
+      "applicant",
+      "assignees",
+      "assignee"
+    ],
+    "seed_numbers": [
+      "seeds",
+      "seed",
+      "citation_seeds",
+      "seed_number"
+    ],
+    "date_from": [
+      "from_date",
+      "start_date",
+      "date_start"
+    ],
+    "date_to": [
+      "to_date",
+      "end_date",
+      "date_end"
+    ],
+    "date_field": [
+      "date_basis"
+    ],
+    "min_score": [
+      "threshold"
+    ],
+    "family_id": [
+      "family",
+      "observed_family_id",
+      "family_query"
+    ]
+  },
+  "query_type_aliases": {
+    "number": [
+      "patent_number",
+      "number_query",
+      "num",
+      "号码",
+      "专利号",
+      "号码查询"
+    ],
+    "topic": [
+      "subject",
+      "keyword",
+      "topic_query",
+      "theme",
+      "subject_query",
+      "主题",
+      "关键词",
+      "主题检索"
+    ],
+    "family": [
+      "family_id",
+      "family_query",
+      "同族",
+      "同族查询"
+    ]
+  },
+  "record_field_aliases": {
+    "record_id": [
+      "id",
+      "rid",
+      "key",
+      "patent_id",
+      "doc_id",
+      "document_id"
+    ],
+    "numbers": {
+      "publication": [
+        "publication_number",
+        "publication_no",
+        "pub_number",
+        "pub_no",
+        "publn"
+      ],
+      "grant": [
+        "grant_number",
+        "grant_no",
+        "patent_number",
+        "patent_no"
+      ],
+      "application": [
+        "application_number",
+        "application_no",
+        "app_number",
+        "app_no"
+      ],
+      "priority": [
+        "priority_number",
+        "priority_no",
+        "priority_claims",
+        "priorities",
+        "priority_numbers"
+      ],
+      "pct_application": [
+        "pct_number",
+        "pct_application"
+      ]
+    },
+    "fields": {
+      "title": [
+        "name",
+        "patent_title"
+      ],
+      "abstract": [
+        "summary"
+      ],
+      "claims_text": [
+        "claims",
+        "claim_text"
+      ],
+      "text": [
+        "description",
+        "full_text",
+        "body",
+        "content"
+      ],
+      "applicants": [
+        "applicant",
+        "assignee",
+        "assignees"
+      ],
+      "inventors": [
+        "inventor"
+      ],
+      "ipc_cpc": [
+        "ipc",
+        "cpc",
+        "classifications",
+        "classification"
+      ],
+      "citations": [
+        "references",
+        "cited_by",
+        "cites"
+      ],
+      "authors": [
+        "author"
+      ],
+      "venue": [
+        "journal",
+        "conference",
+        "publication_venue"
+      ],
+      "language": [
+        "lang"
+      ],
+      "filing_date": [
+        "application_date"
+      ],
+      "publication_date": [
+        "pub_date"
+      ],
+      "grant_date": [
+        "issue_date"
+      ],
+      "ocr_boundary": [
+        "ocr",
+        "merged_ocr",
+        "ocr_merged"
+      ],
+      "ocr_note": [
+        "ocr_notes"
+      ]
+    },
+    "source_license_level": [
+      "license",
+      "access_level",
+      "level",
+      "tier"
+    ],
+    "source_query_date": [
+      "accessed",
+      "as_of",
+      "retrieved",
+      "last_checked",
+      "date"
+    ],
+    "legal_status_observations": [
+      "legal_status",
+      "status_text",
+      "status",
+      "legal_status_text"
+    ]
+  },
+  "source_license_words": {
+    "green": [
+      "green",
+      "g",
+      "绿",
+      "绿级"
+    ],
+    "yellow": [
+      "yellow",
+      "y",
+      "黄",
+      "黄级",
+      "amber",
+      "limited"
+    ],
+    "red": [
+      "red",
+      "r",
+      "红",
+      "红级",
+      "restricted",
+      "blocked",
+      "proprietary"
+    ]
+  },
+  "review_codes": [
+    {
+      "code": "R-LEGAL-CONFLICT",
+      "priority": "high",
+      "action": "核对冲突观察的来源、日期与官方登记"
+    },
+    {
+      "code": "R-LEGAL-STALE",
+      "priority": "normal",
+      "action": "获取更新日期的观察或官方登记"
+    },
+    {
+      "code": "R-LEGAL-RESTRICTED",
+      "priority": "high",
+      "action": "在授权环境查阅受限观察"
+    },
+    {
+      "code": "R-LEGAL-UNVERIFIED",
+      "priority": "normal",
+      "action": "如需现行有效性结论，补官方登记"
+    },
+    {
+      "code": "R-LEGAL-CHANGE",
+      "priority": "normal",
+      "action": "说明状态变化时间线并以最新观察为准"
+    },
+    {
+      "code": "R-OCR-BOUNDARY",
+      "priority": "normal",
+      "action": "引用前回看原件或原始影像"
+    },
+    {
+      "code": "R-CLAIM-VERSIONS-DIFFER",
+      "priority": "normal",
+      "action": "确认适用权利要求版本与权项范围"
+    },
+    {
+      "code": "R-METADATA-MISSING",
+      "priority": "normal",
+      "action": "补录标题、号码及来源定位"
+    },
+    {
+      "code": "R-FAMILY-LINK-UNRESOLVED",
+      "priority": "normal",
+      "action": "核对同族链接目标标识，不补造成员"
+    },
+    {
+      "code": "R-QUERY-INVALID",
+      "priority": "high",
+      "action": "修正查询字段后重跑"
+    },
+    {
+      "code": "R-NO-MATCH",
+      "priority": "normal",
+      "action": "确认检索范围/关键词或补录来源"
+    },
+    {
+      "code": "R-RESTRICTED-ONLY",
+      "priority": "high",
+      "action": "在授权环境查阅受限来源或改用可授权来源"
+    },
+    {
+      "code": "R-NUMBER-DIAGNOSTIC",
+      "priority": "normal",
+      "action": "核对号码格式、国家代码、kind 与校验位"
+    },
+    {
+      "code": "R-LICENSE-RED",
+      "priority": "high",
+      "action": "仅在授权环境使用红级来源"
+    },
+    {
+      "code": "R-LICENSE-UNREGISTERED",
+      "priority": "normal",
+      "action": "补登来源名称、版本、查询日期与许可等级"
+    }
+  ],
+  "verification_checks": [
+    "C1-CONTRACT-PRESERVED",
+    "C2-NO-FABRICATION-EVIDENCE",
+    "C3-FAMILY-OBSERVED-ONLY",
+    "C4-LEGAL-STATUS-HONESTY",
+    "C5-LICENSE-GATING",
+    "C6-NUMBER-FORMAT",
+    "C7-ORDER-AND-COUNTS",
+    "C8-OCR-BOUNDARY",
+    "C9-CASE-ID",
+    "C10-DETERMINISM-REBUILD",
+    "RESULT-DIGEST（verify 追加）"
+  ]
+}

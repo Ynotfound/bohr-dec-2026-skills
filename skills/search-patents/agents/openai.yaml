@@ -1,4 +1,4 @@
 interface:
   display_name: "Search Patents"
-  short_description: "Patent and technical-literature search with observed family links, legal-status checks and license-aware evidence"
-  default_prompt: "Use $search-patents to normalize patent numbers, merge families only through observed links, check legal-status observations, run explainable topic queries and write result.json with sources, uncertainties and verification."
+  short_description: "Patent and technical-literature search with observed family links, legal-status tracking, case brief, review queue and license-aware evidence"
+  default_prompt: "Use $search-patents to normalize patent numbers, merge families only through observed links, check legal-status observations and changes, run explainable topic queries and write result.json with a five-question case brief, review queue, sources, uncertainties and verification."

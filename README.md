@@ -60,6 +60,8 @@ This repository collects text-only skill entries authored for the December 2026 
 | 实验设计 | [`experiment-feasibility`](skills/experiment-feasibility/SKILL.md) | A Skill for Assessing the Feasibility of Experimental Plans | 审查科研实验方案在设备、材料、时间、成本、样本、参数域与伦理安全约束下是否可开工。读取 case.json 中的来源、资源/价格/排期契约、有限参数域与 3 个版本化候选方案，逐项复算预算、机时、库存、样本量与日历排… |
 | 实验设计 | [`experiment-optimize`](skills/experiment-optimize/SKILL.md) | Constrained Optimization of Experimental Parameters | >- |
 | 实验设计 | [`experiment-anomalies`](skills/experiment-anomalies/SKILL.md) | A Skill for Interpreting Experimental Results and Investigating Anomalies | 实验结果解读与异常排查技能（experiment-anomalies）。当用户给出实验读数、仪器导出表（CSV/TSV/XLSX/JSON）、重复测量、对照与处理分组、曲线、光谱或计算实验输出（如多 split、多 … |
+| 科研插件 | [`plugin-personal`](skills/plugin-personal/SKILL.md) | 个人科研插件：改进你自己的科研工作流程 | 个人科研插件：从原始表格按行/列选取数值，解析数值与不确定度，把单位规范为统一写法，记录逐格出处（文件、数据行、列字母、表头、文件哈希与物理行号），生成可回查的比较表与出处报告；支持独立回读原表逐条核对、按条目输出“… |
+| 科研插件 | [`plugin-team`](skills/plugin-team/SKILL.md) | 科研协作插件：改进课题组的科研协作流程 | 双人文献筛选协作（plugin-team）：两位成员各自独立筛选同一批文献，按记录编号合并并只展开分歧与漏筛条目（附摘要与双方理由），协商后记录最终决定、依据与裁定人；自动核对交接链、分工贡献与产物完整性，并支持材料… |
 
 ## 使用方式
 

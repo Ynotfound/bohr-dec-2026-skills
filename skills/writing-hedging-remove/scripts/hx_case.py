@@ -417,7 +417,7 @@ def parse_editorial(raw_list, draft, sections):
     ed = {
         'locked_sections': [], 'locked_texts': [], 'authorized_sections': [],
         'quote_lock_sections': [], 'language': None, 'notes': [], 'refs': [],
-        'missing_sections': [],
+        'missing_sections': [], 'lock_rest': False,
         'locked_refs': {'locked_sections': {}, 'authorized_sections': {}, 'quote_lock_sections': {}, 'quoted_texts': []},
     }
     sec_keys = {s['key'] for s in sections}
@@ -444,6 +444,8 @@ def parse_editorial(raw_list, draft, sections):
 
     def add_sec(sec, key):
         targets = [sec] if sec in sec_keys else [v for v in LX.SECTION_ALIASES.get(sec, ()) if v in sec_keys]
+        if not targets:
+            targets = [canon for canon, alts in sorted(LX.SECTION_ALIASES.items()) if sec in alts and canon in sec_keys]
         if targets:
             for t in targets:
                 add_unique(key, t)
@@ -452,6 +454,63 @@ def parse_editorial(raw_list, draft, sections):
             ed['missing_sections'].append(sec)
         ed['notes'].append('section named in requirements not found in draft: ' + sec)
         return []
+
+    DIRECTIVE_START = re.compile(r"^(?:keep|leave|do\s+not|don'?t|never|avoid|preserve|retain|maintain|revise|edit|modify|change|rewrite|only|outside|except|but|while|and\s+(?:keep|leave|do|preserve|retain|revise|edit)|保持|保留|不要|不得|不能|不可|请勿|其余|其他|除|仅|只|但|而|修改|编辑|改动|润色|修订|锁定)", LX.I)
+    REST_MARK = re.compile(r"\b(?:the\s+rest|rest\s+of|remaining|the\s+other|other\s+(?:sections?|parts?|paragraphs?|text|content|material)|all\s+other|everything\s+else|elsewhere)\b|其余|其他(?:章节|部分|内容|段落|文本|地方)|别的", LX.I)
+
+    def split_commas(seg):
+        parts = []
+        buf = []
+        open_q = None
+        for ch in seg:
+            if open_q is None and ch in '"\u201c\u300c':
+                open_q = 'straight' if ch == '"' else ch
+            elif open_q == 'straight' and ch == '"':
+                open_q = None
+            elif open_q is not None and ((open_q == '\u201c' and ch == '\u201d') or (open_q == '\u300c' and ch == '\u300d')):
+                open_q = None
+            elif ch in ',，' and open_q is None:
+                parts.append(''.join(buf))
+                buf = []
+                continue
+            buf.append(ch)
+        parts.append(''.join(buf))
+        return [x.strip() for x in parts if x.strip()]
+
+    def split_editorial_clauses(line):
+        line = re.sub(r"(?<=[.!?])\s+(?=(?:keep|leave|do\s+not|don'?t|never|avoid|preserve|retain|maintain|revise|edit|change|modify|rewrite|only|the\s+rest|all\s+other|everything\s+else|the\s+other)\b)", '; ', line, flags=LX.I)
+        line = re.sub(r'。\s*(?=(?:保持|保留|不要|不得|不能|不可|请勿|其余|其他|仅|只|修改|编辑|改动|润色|锁定))', '；', line)
+        out = []
+        for seg in re.split(r'[;；]', line):
+            seg = seg.strip()
+            if not seg:
+                continue
+            subs = split_commas(seg)
+            if len(subs) > 1:
+                has_scope = bool(re.search(LX.SCOPE_HINT, seg, LX.I))
+                has_lock = bool(re.search(LX.LOCK_HINT, seg, LX.I) or re.search(LX.OUTSIDE_HINT, seg, LX.I) or re.search(LX.OUTSIDE_ZH, seg))
+                if has_scope and has_lock:
+                    out.extend(subs)
+                    continue
+                chunks = [subs[0]]
+                for s in subs[1:]:
+                    if DIRECTIVE_START.match(s):
+                        chunks.append(s)
+                    else:
+                        chunks[-1] = chunks[-1] + ', ' + s
+                out.extend(chunks)
+                continue
+            out.append(seg)
+        return out
+
+    def colon_tail(clause):
+        m = re.search(r'[:：]\s*(.+)$', clause)
+        if not m:
+            return None
+        tail = m.group(1).strip().strip('"\'\u201c\u201d\u300c\u300d')
+        if len(tail) >= 15 and '\n' not in tail and tail in draft and not _match_section_names(tail):
+            return tail
+        return None
 
     def parse_text(text, owner_hint=None):
         text = (text or '').strip()
@@ -463,7 +522,7 @@ def parse_editorial(raw_list, draft, sections):
                 continue
             matched = False
             bindings = []
-            for clause in [c.strip() for c in re.split(r'[;；]', line) if c.strip()]:
+            for clause in split_editorial_clauses(line):
                 quotes = TX.extract_quoted_spans(clause)
                 secs = [_norm_section(x) for x in _match_section_names(clause)]
                 is_quote = bool(re.search(LX.QUOTE_HINT, clause, LX.I))
@@ -497,11 +556,19 @@ def parse_editorial(raw_list, draft, sections):
                             bindings.append(('authorized_sections', actual))
                     matched = True
                 else:
+                    rest_hit = bool(REST_MARK.search(clause))
                     if re.search(LX.LOCK_HINT, clause, LX.I):
                         for _, _, q in quotes:
                             add_unique('locked_texts', q)
                             bindings.append(('quoted_texts', q))
-                        if not is_quote:
+                        if not quotes:
+                            tail_text = colon_tail(clause)
+                            if tail_text:
+                                add_unique('locked_texts', tail_text)
+                                bindings.append(('quoted_texts', tail_text))
+                        if rest_hit:
+                            ed['lock_rest'] = True
+                        elif not is_quote:
                             for s in secs:
                                 for actual in add_sec(s, 'locked_sections'):
                                     bindings.append(('locked_sections', actual))
@@ -511,7 +578,12 @@ def parse_editorial(raw_list, draft, sections):
                             add_unique('locked_texts', q)
                             bindings.append(('quoted_texts', q))
                         if not quotes:
-                            ed['notes'].append(TX.normalize_ws(clause))
+                            tail_text = colon_tail(clause)
+                            if tail_text:
+                                add_unique('locked_texts', tail_text)
+                                bindings.append(('quoted_texts', tail_text))
+                            else:
+                                ed['notes'].append(TX.normalize_ws(clause))
                         matched = True
                 if re.search(LX.SCOPE_HINT, clause, LX.I) and secs:
                     for s in secs:
@@ -604,4 +676,8 @@ def parse_editorial(raw_list, draft, sections):
 
     for item in raw_list:
         walk(item)
+    if ed.get('lock_rest') and not ed['authorized_sections'] and sections:
+        ed['notes'].append('requirement keeps other sections unchanged but names no editable section; treating whole draft as locked')
+        for s in sections:
+            add_unique('locked_sections', s['key'])
     return ed

@@ -688,5 +688,124 @@ class RobustnessAndRunTests(unittest.TestCase):
             self.assertIn("rules", change)
             self.assertTrue(change["rules"])
             self.assertIn("section", change)
+class RoundThreeTests(unittest.TestCase):
+    def test_overclaim_with_numbers_rewritten_and_numbers_kept(self):
+        sentence = "These findings prove that the supplement reduces fatigue by 12.4% in all patients; however, this may not hold in all settings."
+        case, plan, revised, result = analyze(DISC + sentence + "\n", records={"participants": "The pilot enrolled 40 adults."})
+        it = item_with(plan, "supplement reduces fatigue")
+        self.assertEqual(it["action"], "rewrite")
+        self.assertEqual(it["rules"], ["OC1"])
+        self.assertIn("These findings indicate that the supplement reduces fatigue by 12.4% in the patients analyzed.", revised)
+        self.assertNotIn("however", revised.lower())
+        self.assertEqual(result["status"], "complete")
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_weak_scope_phrase_factual_sentence_untouched(self):
+        draft = DISC + "Weight was measured in all participants at baseline. Serum samples were collected from every participant on day one.\n"
+        case, plan, revised, result = analyze(draft, records={"participants": "The pilot enrolled 40 adults."})
+        self.assertEqual(item_with(plan, "Weight was measured")["action"], "keep_clean")
+        self.assertEqual(item_with(plan, "Serum samples")["action"], "keep_clean")
+        self.assertEqual(revised, draft)
+        self.assertEqual(result["status"], "complete")
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_weak_scope_claim_with_predicate_rewritten(self):
+        sentence = "Treatment with the supplement was effective for all patients."
+        case, plan, revised, result = analyze(DISC + sentence + "\n", records={"participants": "The pilot enrolled 40 adults."})
+        it = item_with(plan, "Treatment with the supplement")
+        self.assertEqual(it["action"], "rewrite")
+        self.assertEqual(it["rules"], ["OC2"])
+        self.assertIn("was effective for the patients analyzed.", revised)
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_stacked_modal_hedge_trimmed_to_single(self):
+        draft = DISC + "The observed effect may potentially reflect seasonal variation.\n"
+        case, plan, revised, result = analyze(draft, records={"participants": "The pilot enrolled 40 adults."})
+        it = item_with(plan, "seasonal variation")
+        self.assertEqual(it["action"], "trim")
+        self.assertIn("F25", it["rules"])
+        self.assertEqual(it["proposed_text"], "The observed effect may reflect seasonal variation.")
+        self.assertEqual(result["status"], "complete")
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_new_filler_and_factual_protections(self):
+        draft = DISC + "As mentioned above, the trial enrolled 120 adults across two clinics. It is worth pointing out that fatigue fell by 12.4% (p = 0.03). The difference was not significantly different between groups (p = 0.41). Participants were recruited at a single academic medical center.\n"
+        rec = {"participants": "The trial enrolled 120 adults across two clinics.", "primary_finding": "Fatigue fell by 12.4% (p = 0.03)."}
+        case, plan, revised, result = analyze(draft, records=rec)
+        first = item_with(plan, "enrolled 120 adults")
+        self.assertEqual(first["action"], "trim")
+        self.assertIn("F24", first["rules"])
+        second = item_with(plan, "fatigue fell")
+        self.assertEqual(second["action"], "trim")
+        self.assertIn("F22", second["rules"])
+        neg = item_with(plan, "not significantly different")
+        self.assertEqual(neg["action"], "keep_protected")
+        self.assertIn("negative_result", neg["tags"])
+        lim = item_with(plan, "single academic medical center")
+        self.assertEqual(lim["action"], "keep_protected")
+        self.assertIn("limitation_design", lim["tags"])
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_retraction_tail_chain_and_cross_paragraph(self):
+        draft = DISC + "The trial enrolled 120 adults across two sites. The supplement was given once daily for eight weeks. These findings prove that the supplement works for all patients.\n\nHowever, these findings may not apply to all settings. However, these findings may not generalize to other populations.\n"
+        case, plan, revised, result = analyze(draft, records={"participants": "The pilot enrolled 40 adults."})
+        self.assertEqual(item_with(plan, "supplement works")["action"], "rewrite")
+        tails = [it for it in plan["items"] if "may not" in it["text"]]
+        self.assertEqual(len(tails), 2)
+        self.assertEqual([t["action"] for t in tails], ["delete", "delete"])
+        self.assertTrue(all("OC3" in t["rules"] for t in tails))
+        self.assertNotIn("However", revised)
+        self.assertEqual(result["status"], "complete")
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_editorial_comma_scope_and_chinese_scope(self):
+        draft = (
+            "## Results\n\nIt is important to note that fatigue fell by 12.4% in 120 adults (p = 0.03).\n\n"
+            "## Discussion\n\nIt is worth noting that the mean fatigue score fell by 12.4% in 120 adults (p = 0.03).\n"
+        )
+        rec = {"primary_finding": "The mean fatigue score fell by 12.4% in 120 adults (p = 0.03)."}
+        for ed in (["Revise only the Discussion, keep all other sections unchanged."],
+                   ["Revise the Discussion only. Keep all other sections unchanged."],
+                   ["只修改讨论部分，其余章节保持不变。"]):
+            case, plan, revised, result = analyze(draft, records=rec, editorial=ed)
+            self.assertEqual(item_with(plan, "fatigue fell")["action"], "keep_out_of_scope", ed)
+            self.assertEqual(item_with(plan, "mean fatigue score")["action"], "trim", ed)
+            self.assertTrue(verify(case, result)["ok"], ed)
+
+    def test_unquoted_locked_text_after_colon(self):
+        kept_text = "Fatigue improved in most participants after eight weeks."
+        draft = DISC + "The translated summary reads: " + kept_text + " It is important to note that fatigue fell by 12.4% (p = 0.03).\n"
+        ed = ["Keep the following translated text verbatim: " + kept_text]
+        rec = {"primary_finding": "Fatigue fell by 12.4% (p = 0.03)."}
+        case, plan, revised, result = analyze(draft, records=rec, editorial=ed)
+        self.assertEqual(item_with(plan, "translated summary")["action"], "keep_locked")
+        self.assertEqual(item_with(plan, "fatigue fell")["action"], "trim")
+        self.assertIn(kept_text, revised)
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_review_sentence_listed_in_kept(self):
+        sentence = "These findings always prove that the supplement works for all patients; however, this may not hold in all settings."
+        case, plan, revised, result = analyze(DISC + sentence + "\n", records={"participants": "The pilot enrolled 40 adults."})
+        self.assertEqual(result["result"]["changes"], [])
+        self.assertEqual(len(result["result"]["kept"]), 1)
+        self.assertEqual(result["result"]["kept"][0]["action"], "keep_review")
+        self.assertEqual(result["status"], "partial")
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_new_defensive_rule_deletions(self):
+        draft = DISC + "The trial enrolled 120 adults across two clinics. The supplement was given once daily for eight weeks. Fatigue was recorded at baseline and at week eight. The observed association may be attributable to unmeasured confounding. Additional studies with larger samples are required.\n"
+        rec = {"participants": "The trial enrolled 120 adults across two clinics."}
+        case, plan, revised, result = analyze(draft, records=rec)
+        v26 = item_with(plan, "attributable to unmeasured confounding")
+        self.assertEqual(v26["action"], "delete")
+        self.assertIn("V26", v26["rules"])
+        v27 = item_with(plan, "Additional studies")
+        self.assertEqual(v27["action"], "delete")
+        self.assertIn("V27", v27["rules"])
+        self.assertNotIn("unmeasured confounding", revised)
+        self.assertNotIn("Additional studies", revised)
+        self.assertTrue(verify(case, result)["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

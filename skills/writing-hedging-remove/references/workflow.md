@@ -4,7 +4,7 @@
 
 1. 读取输入：`load_case(CASE)` 解析 `case.json`（或包含 `case.json` 的目录）。兼容字段别名：稿件 `draft/manuscript/original_text/...`，记录 `records/research_notes/study_record/...`，编辑要求 `editorial_requirements/editorial/instructions/...`，输出契约 `output_contract/contract/...`；若存在 `materials/` 子目录或 `case.json` 内 `materials` 列表，会自动读取并按文件名/名称归类为草稿、记录或编辑要求（递归目录、稳定排序；支持中文文件名）；嵌套包装（如 `case`/`input`/`payload` 等对象）会合并顶层与包装内字段；无稿件时可用唯一材料文件兜底。记录解析支持列表、带标题 Markdown（标题提示 `negative/limitation/recommendation/fact/note` 及中文对应词）与键值说明。
 2. 概览：`inspect CASE` 输出句数、章节、记录条数、锁定/授权权限、动作计数、不确定性与契约，用于确认输入被正确理解。
-3. 生成计划：`analyze_case(case)` 逐句判定（优先级：标题→锁定→范围外→受保护句仅去填充→夸大后撤回→绝对断言→防御性套话→堆叠限定→纯填充→单条限定观察→无需改动），再做跨句后处理：夸大句后的独立撤回句（含句首 `However, ...` 的 OC3 撤回句）与相邻重复弱化（`repeated_weakening`）。
+3. 生成计划：`analyze_case(case)` 逐句判定（优先级：标题→锁定→范围外→受保护句仅去填充→夸大后撤回→绝对断言→防御性套话→堆叠限定→纯填充→单条限定观察→无需改动），再做跨句后处理：夸大句后的独立撤回句（锚点链，含句首 `However, ...` 与连续多句 OC3 撤回句）与相邻重复弱化（`repeated_weakening`）。绝对断言分层判定（强绝对词 / 弱范围短语+主张谓词），`action=review` 的句子文本不变并列入 kept（`keep_review`）。
 4. 应用最小编辑：`apply_plan_to_draft(draft, plan)` 按偏移逆序应用 `trim/rewrite/delete`，不改动其他字符；`build_result(case, plan, revised)` 生成最终结果对象。
 5. 复核：`status` 为 `partial`/`needs_review` 时，按 `uncertainties` 逐条处理 `action=review` 的句子（多为需要人工收窄的夸大句、记录冲突、受保护句中的绝对断言或堆叠限定）；人工改写后保留 changes 的 `original/revised/reason/evidence` 以便追溯。
 6. 校验：`verify CASE RESULT.json --report REPORT.json`；退出码 0 表示 errors 为空，1 表示校验失败，2 表示输入错误。
@@ -15,7 +15,7 @@
 顶层字段：`case_id`、`result`、`evidence`、`status`、`uncertainties`；若输入契约给出模板字段，会合并进结果并在必要时列入 `uncertainties`。
 
 - `result.text`：修订稿全文；`result.changes[]`：改动条目，含 `id`（C1…）、`sentence`、`section`、`action`（trim/rewrite/delete）、`original`、`revised`（删除时为空串）、`reason`、`evidence`（如 `R5`、`E1`、`RULE-F01`、`A1`）、`rules`（触发的规则编号列表，如 `["F01","V08"]`）。
-- `result.kept[]`：所有未改动或锁定/保护/范围外句（含原本无需改动的 `keep_clean`），含 `sentence`（1 起）、`section`、`action`（keep_locked/keep_out_of_scope/keep_protected/keep_observe/keep_clean）、`quote`、`reason`、`tags`、`rules`、`evidence`；结构性标题（`keep_structural`）不计入 kept，且 changes 与 kept 恰好划分全部非标题句。
+- `result.kept[]`：所有未改动或锁定/保护/范围外句（含原本无需改动的 `keep_clean`），含 `sentence`（1 起）、`section`、`action`（keep_locked/keep_out_of_scope/keep_protected/keep_observe/keep_clean/keep_review）、`quote`、`reason`、`tags`、`rules`、`evidence`；结构性标题（`keep_structural`）不计入 kept；`keep_review` 对应 `action=review` 的待人工复核句（文本不变、写入 `uncertainties`），changes 与 kept 恰好划分全部非标题句。
 - `evidence[]`：证据索引，每条含 `ref`（`R*` 记录、`RULE-*` 规则、`E*` 编辑要求、`A*` 缺位检查）、`source`（research_record/rule/editorial_requirement/absence_check）、`quote`、`used_for`（引用的句子编号）。
 - `status`：`complete` 或 `partial`（规则引擎自身产出时，存在任一不确定性即 `partial`，否则 `complete`）。
 - `uncertainties[]`：字符串列表，逐条对应需要复核的句子或缺失的章节/字段。

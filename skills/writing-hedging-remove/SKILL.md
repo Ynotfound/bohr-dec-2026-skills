@@ -16,7 +16,7 @@ description: 科研写作·去除稿件中的冗余防御性表达。在保留�
 ## 输入与输出契约
 
 - 约定输入：`/input/case.json`，可选材料目录 `/input/materials/`；工作目录 `/app/work`；结果写入 `/app/output/result.json`。运行时以题目/环境给出的实际契约与路径为准（Harbor 环境下本技能安装于 `/skills/weekly-skill`）。
-- 输入字段兼容别名：稿件可为 `draft` / `manuscript` / `text` 等；记录可为 `research_notes` / `records` 等；要求可为 `editorial_requirements` / `editorial` / `instructions` 等；输出契约为 `output_contract` / `contract`。`materials/` 目录或 `case.json` 内的 `materials` 列表会自动读取并按文件名/名称归类为草稿、记录或编辑要求（含中文文件名线索：稿件/手稿/草稿/初稿/原文；记录/数据/实验/结果；编辑/要求/说明/规范/意见）；缺少稿件字段时可用唯一的材料文件兜底为稿件；`records` 支持列表或带标题的 Markdown（标题提示 `negative/limitation/recommendation/fact/note` 及中文对应词）。
+- 输入字段兼容别名：稿件可为 `draft` / `manuscript` / `text` 等；记录可为 `research_notes` / `records` 等；要求可为 `editorial_requirements` / `editorial` / `instructions` 等；输出契约为 `output_contract` / `contract`。`materials/` 目录或 `case.json` 内的 `materials` 列表会自动读取并按文件名/名称归类为草稿、记录或编辑要求（含中文文件名线索：稿件/手稿/草稿/初稿/原文；记录/数据/实验/结果；编辑/要求/说明/规范/意见）；缺少稿件字段时可用唯一的材料文件兜底为稿件；`records` 支持列表或带标题的 Markdown（标题提示 `negative/limitation/recommendation/fact/note` 及中文对应词）。编辑要求解析支持按句号/分号/逗号切分混合指令（如 `Revise only the Discussion, keep all other sections unchanged.`、`只修改讨论部分，其余章节保持不变。`）；「其余/其他章节保持不变」记入 `lock_rest`（未授权任何章节时才整稿锁定），不误锁被点名章节；冒号后未加引号且逐字出现在稿件中的原文片段（≥15 字符）按逐字文本锁定；章节别名支持反向匹配（中文要求名可命中英文稿件章节）。
 - 输出字段：`case_id`、`result.text`、`result.changes[]`、`result.kept[]`、`evidence[]`、`status`、`uncertainties[]`。若契约要求额外字段（如模板字段、`required_fields`，支持 `result.text` 这类点号路径），脚本保留并填入可用值，未填字段列入 `uncertainties`；`output_contract.output_path` 为有效路径时会额外写出结果副本。
 - `status` 取值：`complete`（无待复核项）、`partial`（存在需人工复核项，`uncertainties` 非空）、`needs_review`、`incomplete`。
 
@@ -49,25 +49,31 @@ python -B /skills/weekly-skill/scripts/hedge_scan.py demo /tmp/hx-demo
 4. 干净稿（无可安全删改项，`changes=[]`、`status=complete`）：仍需在最终回答中给出原文全文或 JSON，并明确说明「未发现可安全去除的冗余防御性表达，稿件保持原文不变」，可简述已保留的局限、阴性结果或建议句。
 5. 不得在最终回答中只给摘要而省略完整修订文本；不得报告 `result` 中不存在的改动或证据；`status=partial` 时必须逐条说明未决不确定性与建议处理。
 
+最终回复模板（照此组织，避免遗漏）：
+
+- DW01（全文回复）：先逐字给出修订后的完整正文（= `result.text` / `revised.txt`）；再列「主要改动」：`1. 原文「…」→ 修订「…」｜理由：…｜依据：R1/RULE-F01/A1`（逐条对应 `result.changes`）；最后写 `status` 与 `uncertainties`（`complete` 时注明「未发现需人工复核项」）。
+- DW02（JSON）：把 `result.json`（至少含 `case_id`、`result.text`、`evidence`、`status`、`uncertainties`）写到 `/app/output/result.json`，并在最终回答中给出同一 JSON 或「修订全文 + 改动说明 + status/uncertainties」。
+- 若脚本无法运行（路径或环境异常）：按本文件与 `references/rules.md` 的保护层手工完成最小修订，在回答中明确说明「脚本未运行，以下为手工修订」并逐条给出依据，不得伪造运行结果或证据编号。
+
 ## 编辑策略（核心算法）
 
 1. 保护层（优先于删改）：锁定章节、逐字保留文本、引号内片段；授权范围外的章节/句子；阴性结果、设计局限、作者建议；与 research_notes 匹配的记录（词元包含率 + 数字重叠评分）。受保护句只允许去除纯填充前缀，其余保持原样；受保护句若同时含绝对断言，只标记复核不确定性而不改写。
-2. 空泛填充与铺垫（F/C 规则，如 `It is important to note that`、`It should be noted, however, that`、`To the best of our knowledge`、`我们需要说明的是`）：仅删除该片段并修正大小写与空格。
-3. 无事实承载的防御性套话（V 规则，如 `Other unmeasured factors may...`、`These results should be interpreted with caution.`、`These results should be viewed with caution.`、`future studies are needed...`）：整句删除，并在 changes/evidence 中记录删除依据与 absence 证据。
-4. 夸大后撤回（OC1/OC2，如 `prove ... ; however, this may not hold`）：删除撤回从句，按 SOFTEN_MAP 收窄为证据支持范围（`prove`→`indicate`、`for all patients`→`for the patients analyzed`、`in all settings`→`in the settings analyzed` 等）；若收窄后仍含不安全表述，或句中有数字/引用/记录匹配，则转为 `review` 并写入 `uncertainties`。
-5. 撤回尾句（OC3）：紧邻夸大句之后、或以 `However/Although/...` 开头且仅含否定撤回（如 `However, these findings may not apply to every clinical setting.`）的句子，在无保护标签、无数字/引用/记录匹配时整句删除；含事实则保留并转 `review`。
-6. 堆叠模糊限定（多条 soft hedge 同句）与相邻重复弱化（retraction tail）：保留必要边界，能删的重复弱化句删除，其余标记观察或转 `review`。
-7. 所有改动为保持原文偏移的最小编辑；`result.changes[]` 记录 `original`、`revised`、`action`、`reason`、`evidence` 与规则编号 `rules`；`result.kept[]` 列出所有未改动句（含 `keep_clean`、`keep_observe`、`keep_protected`、`keep_locked`、`keep_out_of_scope`），每句含 `reason`、`tags`、`evidence`；`evidence[]` 含记录引用 `R*`、编辑要求引用 `E*`、规则 `RULE-*` 与缺位证据 `A*`。
+2. 空泛填充与铺垫（F/C 规则，F01–F26 / C01–C13 与从句级 V30，如 `It is important to note that`、`It should be noted, however, that`、`To the best of our knowledge`、`It is worth emphasizing/pointing out that`、`As mentioned above,`、`Readers should bear in mind that`、`我们需要说明的是`）：仅删除该片段并修正大小写与空格；冗余双限定（`may potentially`/`could possibly` 等，F25/F26）只收回为单条限定（`may`/`could`），保留一条与证据强度一致的限定。
+3. 无事实承载的防御性套话（V 规则，V01–V28 与从句级 V30，如 `Other unmeasured factors may...`、`These results should be interpreted with caution.`、`These results should be viewed with caution.`、`future studies are needed...`、`may be attributable to unmeasured confounding`、`Additional studies with larger samples are required.`、`..., these results should be interpreted with caution.`）：整句删除（V30 仅删从句），并在 changes/evidence 中记录删除依据与 absence 证据；句中夹带数字/引用/记录匹配时不整句删除。
+4. 夸大后撤回（OC1/OC2，如 `prove ... ; however, this may not hold`）：删除撤回从句（须同时含否定撤回与撤回语义提示 `RETRACT_CLAUSE_HINT`，或句首 `Although/While ...,` 撤回从句），按 SOFTEN_MAP 收窄为证据支持范围（`prove`→`indicate`、`for all patients`→`for the patients analyzed`、`for every X`→`for each X analyzed`、`in all settings`→`in the settings analyzed` 等）；句中有数字/引用时，只要收窄后原数字与引用全部保留仍可改写；仅当收窄后仍含不安全表述、丢弃原数字/引用、或整句匹配研究事实记录时转为 `review` 并写入 `uncertainties`。绝对断言分层判定：强绝对词（prove/always/never/conclusively 等）直接触发；弱范围短语（`for all X`/`in all X`/`all X`）只在同句含主张谓词（effective/safe/works/holds/apply/generalize 等）或与撤回同句时视为强主张，纯事实句（如 `Weight was measured in all participants at baseline.`）保持原样。
+5. 撤回尾句（OC3）：紧邻夸大句之后（可跨段落、可连续多句）或以 `However/Although/...` 开头且仅含否定撤回（如 `However, these findings may not apply to every clinical setting.`）的句子，在无保护标签、无数字/引用/记录匹配时整句删除；含事实则保留并转 `review`。
+6. 堆叠模糊限定（多条 soft hedge 同句，按去除冗余双限定后的文本判定）与相邻重复弱化（retraction tail）：保留必要边界，能删的重复弱化句删除，其余标记观察或转 `review`。
+7. 所有改动为保持原文偏移的最小编辑；`result.changes[]` 记录 `original`、`revised`、`action`、`reason`、`evidence` 与规则编号 `rules`；`result.kept[]` 列出所有未改动句（含 `keep_clean`、`keep_observe`、`keep_protected`、`keep_locked`、`keep_out_of_scope` 与待人工复核的 `keep_review`——`action=review` 的句子文本不变，同时列入 `kept` 并写入 `uncertainties`），每句含 `reason`、`tags`、`evidence`；`evidence[]` 含记录引用 `R*`、编辑要求引用 `E*`、规则 `RULE-*` 与缺位证据 `A*`。
 
 ## 复核要点
 
-- 先 `inspect` 再 `audit`/`run`；关注 `uncertainties` 与 `action=review` 的句子，人工收窄夸大表述并核对研究记录，不要凭空改写；堆叠限定只去掉重复的那一条，保留一条与证据强度一致的限定，不新增确定性。
+- 先 `inspect` 再 `audit`/`run`；关注 `uncertainties` 与 `action=review` 的句子（文本未改，同时以 `keep_review` 列入 `result.kept[]`），人工收窄夸大表述并核对研究记录，不要凭空改写；人工改写后同步更新 `changes`/`evidence` 并重跑 `verify`；堆叠限定只去掉重复的那一条，保留一条与证据强度一致的限定，不新增确定性。
 - 必跑 `verify` 且要求 `errors` 为空；`warnings`（如残余候选、clean 稿被改动、状态与不确定性不一致）需人工确认后处理。
 - 不得以“去防御”为名删除阴性结果、样本或设计局限、作者建议、引号内文字、锁定章节、数字与引用。
 
 ## 已知限制与异常处理
 
-- 规则驱动：跨句指代、反讽、复杂从句中的撤回结构可能仅标记为 `review` 而不自动改写；中英混合长句的分句可能不理想，需要人工复核。
+- 规则驱动：跨句指代、反讽、复杂从句中的撤回结构可能仅标记为 `review` 而不自动改写；中英混合长句的分句可能不理想，需要人工复核；弱范围短语依赖主张谓词表（CLAIM_PRED）区分主张与事实描述，词表外的谓词可能漏判，可人工按同句语义补改。
 - 输入 JSON 非法、缺少稿件或路径不存在时，向 stderr 输出 `error: ...` 并以退出码 2 结束，不猜测内容；不会写出半成品结果文件。
 - 未提供 research_notes 时仅依赖稿件线索保护科学表述，并在 `uncertainties` 中说明；若稿件无可执行改动且无记录匹配，`evidence` 仍会给出规则依据与 absence 缺位证据。
 - `assets/` 中样例均为自造虚构内容，仅用于自测，不代表官方评分或官方样例。

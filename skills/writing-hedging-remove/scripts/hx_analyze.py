@@ -25,7 +25,8 @@ def find_trim_candidates(text):
             a, b = m.start(), m.end()
             if any(qa <= a < qb for qa, qb, _ in quoted):
                 continue
-            out.append({'rule': rid, 'start': a, 'end': b, 'removed': m.group(0), 'rep': rep})
+            rep_val = m.expand(rep) if '\\' in rep else rep
+            out.append({'rule': rid, 'start': a, 'end': b, 'removed': m.group(0), 'rep': rep_val})
     out.sort(key=lambda x: (x['start'], x['end'], x['rule']))
     kept = []
     last_end = -1
@@ -55,21 +56,39 @@ def apply_trims(text, candidates):
         if c['rep'] == '' and tail and tail.islower() and re.fullmatch(r'\s*(?:[-*\u2022]\s*)?', prefix):
             new = new[:a] + tail.upper() + new[a + 1:]
         out = new
+    if any(c['start'] == 0 for c in candidates):
+        out = re.sub(r'^\s*[,;:]\s*', '', out)
     return _cleanup_spacing(out).strip()
 
 
 def detect_overclaim(text):
-    has_abs = bool(re.search(LX.ABSOLUTE, text, LX.I))
     has_ret = bool(re.search(LX.RETRACTION, text, LX.I))
+    has_denial = bool(re.search(LX.DENIAL, text, LX.I))
     strong = bool(re.search(LX.ABSOLUTE_STRONG, text, LX.I))
-    return {'same_sentence': has_abs and has_ret, 'absolute': has_abs, 'strong': strong}
+    scope = bool(re.search(LX.ABSOLUTE_SCOPE, text, LX.I))
+    subject = bool(re.search(LX.ABSOLUTE_SUBJECT, text, LX.I))
+    pred_any = bool(re.search(LX.CLAIM_PRED, text, LX.I))
+    subject_claim = False
+    for m in re.finditer(LX.ABSOLUTE_SUBJECT, text, LX.I):
+        if re.search(LX.CLAIM_PRED, text[m.end():], LX.I):
+            subject_claim = True
+            break
+    same_sentence = has_ret and has_denial and (strong or scope or subject)
+    absolute = strong or (scope and pred_any) or subject_claim or same_sentence
+    return {'same_sentence': same_sentence, 'absolute': absolute, 'strong': strong,
+            'scope_phrase': scope or subject, 'predicate': pred_any or subject_claim}
 
 
 def resolve_overclaim(text):
     new = text
     steps = []
+    m_lead = re.match(r'^(?:although|though|while|whereas)\b[^,]{0,140},\s*', new, LX.I)
+    if m_lead and re.search(LX.DENIAL, m_lead.group(0), LX.I) and re.search(LX.RETRACT_CLAUSE_HINT, m_lead.group(0), LX.I):
+        rest = new[m_lead.end():]
+        new = rest[:1].upper() + rest[1:]
+        steps.append('leading retraction clause removed')
     m = re.search(r'(?:;\s*|,\s*)(?:however|but|yet|although|though|nevertheless|nonetheless)\b[^;]*$', new, LX.I)
-    if m and re.search(LX.DENIAL, m.group(0), LX.I):
+    if m and re.search(LX.DENIAL, m.group(0), LX.I) and re.search(LX.RETRACT_CLAUSE_HINT, m.group(0), LX.I):
         new = new[:m.start()].rstrip(' ,;') + '.'
         steps.append('retraction clause removed')
     for pat, rep in LX.SOFTEN_MAP:
@@ -292,7 +311,8 @@ def analyze_case(case):
         if oc['same_sentence']:
             res = resolve_overclaim(text)
             item['tags'] = prot + ['overclaim_retreat']
-            if res['resolved'] and res['text'] != text and not content_bound:
+            facts_kept = set(nums) <= set(TX.extract_numbers(res['text'])) and set(cits) <= set(TX.extract_citations(res['text']))
+            if res['resolved'] and res['text'] != text and facts_kept and 'record_fact' not in prot:
                 item.update({'action': 'rewrite', 'proposed_text': res['text'], 'rules': ['OC1'],
                              'notes': item['notes'] + res['steps']})
             else:
@@ -301,10 +321,11 @@ def analyze_case(case):
                              'uncertainty': 'sentence ' + str(idx) + ': absolute claim plus retraction must be narrowed to the studied scope and checked against records'})
             items.append(item)
             continue
-        if (oc['strong'] or oc['absolute']) and not vague_hits:
+        if oc['absolute'] and not vague_hits:
             res = resolve_overclaim(text)
             item['tags'] = prot + ['absolute_claim']
-            if res['resolved'] and res['text'] != text and not content_bound:
+            facts_kept = set(nums) <= set(TX.extract_numbers(res['text'])) and set(cits) <= set(TX.extract_citations(res['text']))
+            if res['resolved'] and res['text'] != text and facts_kept and 'record_fact' not in prot:
                 item.update({'action': 'rewrite', 'proposed_text': res['text'], 'rules': ['OC2'],
                              'notes': item['notes'] + res['steps']})
             else:
@@ -331,12 +352,14 @@ def analyze_case(case):
                              'notes': item['notes'] + ['unfounded defensive boilerplate with no protected content']})
             items.append(item)
             continue
-        if len(soft_ids) >= 2 or len(soft_hits) >= 2:
+        trimmed_soft_hits = find_hits(trimmed, LX.SOFT_HEDGE) if (trims and trimmed != text) else soft_hits
+        trimmed_soft_ids = sorted({h[0] for h in trimmed_soft_hits})
+        if len(trimmed_soft_ids) >= 2 or len(trimmed_soft_hits) >= 2:
             item['tags'] = prot + ['stacked_hedge', 'repeated_weakening']
             if trims and trimmed and trimmed != text:
                 item.update({'action': 'trim', 'proposed_text': trimmed, 'edits': trims_desc,
                              'rules': sorted({c['rule'] for c in trims}),
-                             'notes': item['notes'] + ['stacked soft hedges remain: ' + ','.join(soft_ids)],
+                             'notes': item['notes'] + ['stacked soft hedges remain: ' + ','.join(trimmed_soft_ids)],
                              'uncertainty': 'sentence ' + str(idx) + ': stacked hedging remains after filler trimming and needs manual tightening'})
             else:
                 item.update({'action': 'review', 'rules': soft_ids,
@@ -359,18 +382,24 @@ def analyze_case(case):
             continue
         items.append(item)
     soft_rule_ids = {rid for rid, _ in LX.SOFT_HEDGE}
-    for i in range(1, len(items)):
-        prev, cur = items[i - 1], items[i]
-        if prev['action'] in ('rewrite', 'review') and any(t in prev['tags'] for t in ('overclaim_retreat', 'absolute_claim')):
-            if cur['action'] in ('keep_observe', 'keep_clean', 'review') and cur['paragraph'] == prev['paragraph']:
-                if re.match(r'^(?:However|Although|Though|Yet|Nevertheless|Nonetheless|But)\b', cur['text'], LX.I) and re.search(LX.DENIAL, cur['text'], LX.I):
-                    if not any(t in PROTECT_TAGS for t in cur['tags']) and not any(t in ('fact_bearing', 'citation_bearing', 'record_fact') for t in cur['tags']):
-                        cur['action'] = 'delete'
-                        cur['proposed_text'] = ''
-                        cur['tags'] = list(dict.fromkeys(cur['tags'] + ['retraction_tail']))
-                        cur['rules'] = list(dict.fromkeys(cur['rules'] + ['OC3']))
-                        cur['notes'].append('retraction sentence after an overstated claim; removed because the claim was narrowed')
-                        cur['uncertainty'] = None
+    anchor = None
+    for cur in items:
+        if cur['action'] in ('rewrite', 'review') and any(t in cur['tags'] for t in ('overclaim_retreat', 'absolute_claim')):
+            anchor = cur
+            continue
+        if anchor is not None and cur['action'] == 'delete' and 'retraction_tail' in cur['tags']:
+            continue
+        if anchor is not None and cur['action'] in ('keep_observe', 'keep_clean', 'review'):
+            if re.match(r'^(?:However|Although|Though|Yet|Nevertheless|Nonetheless|But)\b', cur['text'], LX.I) and re.search(LX.DENIAL, cur['text'], LX.I):
+                if not any(t in PROTECT_TAGS for t in cur['tags']) and not any(t in ('fact_bearing', 'citation_bearing', 'record_fact') for t in cur['tags']):
+                    cur['action'] = 'delete'
+                    cur['proposed_text'] = ''
+                    cur['tags'] = list(dict.fromkeys(cur['tags'] + ['retraction_tail']))
+                    cur['rules'] = list(dict.fromkeys(cur['rules'] + ['OC3']))
+                    cur['notes'].append('retraction sentence after an overstated claim; removed because the claim was narrowed')
+                    cur['uncertainty'] = None
+                    continue
+        anchor = None
     for i in range(len(items) - 1):
         a, b = items[i], items[i + 1]
         if a['action'] in ('keep_structural', 'keep_locked', 'keep_out_of_scope'):
@@ -562,6 +591,10 @@ def build_result(case, plan, revised_text):
                 if rref not in evidence:
                     ensure(rref, 'rule', 'Rule ' + rule + ' (scripts/hx_lexicon.py): review item awaiting manual resolution.')
                 use(rref, idx)
+            entry = dict(base_kept)
+            entry['action'] = 'keep_review'
+            entry['reason'] = 'Flagged for manual review; text kept unchanged in this draft.'
+            kept.append(entry)
     if not order:
         aref = 'A' + str(absence_n[0] + 1)
         ensure(aref, 'absence_check', 'No actionable filler or defensive expression was detected; no matching research-record entry was needed for the unchanged sentences.')

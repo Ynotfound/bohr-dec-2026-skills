@@ -1,0 +1,81 @@
+{
+  "protocol": "plugin-team/handoff-v1",
+  "kind": "demo_summary",
+  "note": "全部输入为自造脱敏合成样例；A/B 两个角色均由作者按剧本自测，不是真实合作者的使用记录，也不代表官方评分。",
+  "materials": {
+    "green_space_v1": {
+      "records": 12,
+      "final_include": 9,
+      "final_exclude": 3,
+      "pending": 0,
+      "deferred": 0,
+      "status": "complete",
+      "raw_agreement": 0.8333,
+      "cohen_kappa": 0.625,
+      "disagree": 2,
+      "needs_discussion": 2,
+      "resolved": 2,
+      "stale_resolutions": 0,
+      "archived_decisions": {
+        "A": 0,
+        "B": 0
+      },
+      "revisions": 0,
+      "handoff_entries": 8,
+      "verify_ok": true,
+      "verify_passed": 8,
+      "workflow_status": "complete"
+    },
+    "green_space_v2": {
+      "records": 12,
+      "final_include": 7,
+      "final_exclude": 5,
+      "pending": 0,
+      "deferred": 0,
+      "status": "complete",
+      "raw_agreement": 0.8333,
+      "cohen_kappa": 0.6571,
+      "disagree": 2,
+      "needs_discussion": 2,
+      "resolved": 2,
+      "stale_resolutions": 1,
+      "archived_decisions": {
+        "A": 1,
+        "B": 1
+      },
+      "revisions": 1,
+      "handoff_entries": 14,
+      "verify_ok": true,
+      "verify_passed": 8,
+      "workflow_status": "complete"
+    },
+    "other_domain": {
+      "records": 6,
+      "final_include": 4,
+      "final_exclude": 2,
+      "pending": 0,
+      "deferred": 0,
+      "status": "complete",
+      "raw_agreement": 0.8333,
+      "cohen_kappa": 0.6667,
+      "disagree": 1,
+      "needs_discussion": 1,
+      "resolved": 1,
+      "stale_resolutions": 0,
+      "archived_decisions": {
+        "A": 0,
+        "B": 0
+      },
+      "revisions": 0,
+      "handoff_entries": 6,
+      "verify_ok": true,
+      "verify_passed": 8,
+      "workflow_status": "complete"
+    }
+  },
+  "layout": {
+    "green_space_v1": "第一次协作全流程（B 独立筛选漏 1 条 -> 分歧清单 -> B 补筛 -> 第二轮合并 -> 裁定 -> 定稿核对）",
+    "green_space_v2": "在 v1 工作区副本上修订材料（1 更新勘误、1 补充更新、1 撤稿、1 新增）后复筛、重裁与定稿",
+    "other_domain": "换一份材料（不同主题、B 用 CSV 提交）走通同一流程"
+  }
+}

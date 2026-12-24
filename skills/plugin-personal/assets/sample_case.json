@@ -1,0 +1,25 @@
+{
+  "case_id": "plugin-personal-sample",
+  "note": "Fictional synthetic sample for self-test and demonstration (自造虚构样例，不代表任何真实实验或官方评分).",
+  "source_root": ".",
+  "sources": [
+    {"id": "s_cap", "path": "tables/capacity.csv"},
+    {"id": "s_ret", "path": "tables/retention.md"},
+    {"id": "s_sam", "path": "tables/samples.json"}
+  ],
+  "selections": [
+    {"id": "E01", "source": "s_cap", "row": 1, "column": "Capacity (mAh g-1)", "label": "Sample A specific capacity at -20 °C", "quantity": "specific_capacity", "note": "diglyme electrolyte"},
+    {"id": "E02", "source": "s_cap", "row": 2, "column": "Capacity (mAh g-1)", "label": "Sample B specific capacity at -20 °C", "quantity": "specific_capacity"},
+    {"id": "E03", "source": "s_cap", "row": 1, "column": "Temperature (°C)", "label": "Test temperature for sample A", "quantity": "temperature"},
+    {"id": "E04", "source": "s_cap", "row": 3, "column": "Capacity (mAh g-1)", "label": "Control sample C specific capacity at 25 °C", "quantity": "specific_capacity"},
+    {"id": "E05", "source": "s_ret", "row": 1, "column": "Retention (%)", "label": "Capacity retention sample A after 1000 cycles", "quantity": "retention"},
+    {"id": "E06", "source": "s_sam", "row": 1, "column": "Thickness (µm)", "label": "Post-mortem electrode thickness sample A", "quantity": "thickness"},
+    {"id": "E07", "source": "s_sam", "row_key": {"Sample": "A"}, "column": "Pressure (MPa)", "label": "Stack pressure sample A", "quantity": "pressure"},
+    {"id": "E08", "source": "s_cap", "row": 3, "column": "Temperature (°C)", "label": "Test temperature for sample C", "quantity": "temperature"},
+    {"id": "E09", "source": "s_cap", "row": 1, "column": "Rate (C)", "label": "C-rate of the sample A capacity value", "quantity": "c_rate"},
+    {"id": "E10", "source": "s_ret", "row": 2, "column": "Retention (%)", "label": "Capacity retention sample B after 1000 cycles", "quantity": "retention"},
+    {"id": "E11", "source": "s_ret", "row": 1, "column": "Reversible capacity (mA h g^-1)", "label": "Sample A reversible capacity from the retention table", "quantity": "specific_capacity"}
+  ],
+  "draft": "draft.md",
+  "untraced_allow": []
+}

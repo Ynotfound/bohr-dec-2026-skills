@@ -1,0 +1,278 @@
+{
+  "protocol": "plugin-team/handoff-v1",
+  "kind": "final_decisions",
+  "batch_id": "GS-2026-v1",
+  "batch_sha256": "0840dc959b2e1faeef48ab9e3003da490c86f39e88ecfcbce90a593cf3460e5d",
+  "batch_version": 1,
+  "seq": 7,
+  "members": [
+    "A",
+    "B"
+  ],
+  "resolved_items": [
+    {
+      "id": "GS-004",
+      "status_at_resolution": "disagree",
+      "final": "include",
+      "rationale": "手机信令估算属客观访问量数据，且摘要报告了与2019年同期的对照；讨论后 A 补充了摘要依据，B 同意按纳入标准1、2保留。",
+      "evidence": "摘要：利用2020年2月至4月某市手机信令数据估算主要城市公园的访问量，并与2019年同期比较，发现周末访问量下降约35%。",
+      "adjudicator": "B",
+      "initial": {
+        "a": {
+          "decision": "include",
+          "reason": "手机信令估算真实访问量并含2019年同期对照，属人群层面使用数据，符合纳入标准1、2，保留待讨论。"
+        },
+        "b": {
+          "decision": "exclude",
+          "reason": "仅用手机信令估算，未包含实地使用调查或访谈，不能确认实际使用行为，排除。"
+        }
+      },
+      "outcome_vs_initial": "matches_a",
+      "seq": 7,
+      "history": []
+    },
+    {
+      "id": "GS-008",
+      "status_at_resolution": "disagree",
+      "final": "include",
+      "rationale": "摘要已明确报告绿道使用频率测量与2020年调查时间，属人群层面问卷调查；A 复核后撤回保守排除，双方同意按纳入标准1、2保留。",
+      "evidence": "摘要：2020年秋季对某市3条城市绿道沿线620名居民开展横断面问卷调查，测量绿道使用频率与心理健康量表得分。",
+      "adjudicator": "B",
+      "initial": {
+        "a": {
+          "decision": "exclude",
+          "reason": "标题侧重心理健康，摘要未明确说明是否报告绿道使用行为变化，暂按排除标准3保守排除。"
+        },
+        "b": {
+          "decision": "include",
+          "reason": "摘要明确测量了2020年绿道使用频率，属人群问卷数据，纳入。"
+        }
+      },
+      "outcome_vs_initial": "matches_b",
+      "seq": 7,
+      "history": []
+    }
+  ],
+  "stale_resolutions": [],
+  "table": [
+    {
+      "id": "GS-001",
+      "title": "疫情期间城市公园访客量与使用模式变化：基于2020年春季出入口计数的观察研究",
+      "status": "agree_include",
+      "a": "include",
+      "b": "include",
+      "final": "include",
+      "source": "agreed",
+      "pending_reason": null,
+      "adjudicator": null,
+      "rationale": null,
+      "evidence": null,
+      "outcome_vs_initial": "matches_both",
+      "resolution_seq": null
+    },
+    {
+      "id": "GS-002",
+      "title": "社区公园使用与居民体力活动的追踪调查",
+      "status": "agree_include",
+      "a": "include",
+      "b": "include",
+      "final": "include",
+      "source": "agreed",
+      "pending_reason": null,
+      "adjudicator": null,
+      "rationale": null,
+      "evidence": null,
+      "outcome_vs_initial": "matches_both",
+      "resolution_seq": null
+    },
+    {
+      "id": "GS-003",
+      "title": "城市绿地与公共卫生：疫情下的思考",
+      "status": "agree_exclude",
+      "a": "exclude",
+      "b": "exclude",
+      "final": "exclude",
+      "source": "agreed",
+      "pending_reason": null,
+      "adjudicator": null,
+      "rationale": null,
+      "evidence": null,
+      "outcome_vs_initial": "matches_both",
+      "resolution_seq": null
+    },
+    {
+      "id": "GS-004",
+      "title": "基于手机信令估算的城市公园访问量变化",
+      "status": "disagree",
+      "a": "include",
+      "b": "exclude",
+      "final": "include",
+      "source": "adjudicated",
+      "pending_reason": null,
+      "adjudicator": "B",
+      "rationale": "手机信令估算属客观访问量数据，且摘要报告了与2019年同期的对照；讨论后 A 补充了摘要依据，B 同意按纳入标准1、2保留。",
+      "evidence": "摘要：利用2020年2月至4月某市手机信令数据估算主要城市公园的访问量，并与2019年同期比较，发现周末访问量下降约35%。",
+      "outcome_vs_initial": "matches_a",
+      "resolution_seq": 7
+    },
+    {
+      "id": "GS-005",
+      "title": "疫情期间社区花园志愿维护与居民使用调查",
+      "status": "agree_include",
+      "a": "include",
+      "b": "include",
+      "final": "include",
+      "source": "agreed",
+      "pending_reason": null,
+      "adjudicator": null,
+      "rationale": null,
+      "evidence": null,
+      "outcome_vs_initial": "matches_both",
+      "resolution_seq": null
+    },
+    {
+      "id": "GS-006",
+      "title": "城市湿地公园鸟类多样性对游客活动的响应",
+      "status": "agree_exclude",
+      "a": "exclude",
+      "b": "exclude",
+      "final": "exclude",
+      "source": "agreed",
+      "pending_reason": null,
+      "adjudicator": null,
+      "rationale": null,
+      "evidence": null,
+      "outcome_vs_initial": "matches_both",
+      "resolution_seq": null
+    },
+    {
+      "id": "GS-007",
+      "title": "封控期间社区绿地使用访谈研究：15位居民的经历",
+      "status": "agree_include",
+      "a": "include",
+      "b": "include",
+      "final": "include",
+      "source": "agreed",
+      "pending_reason": null,
+      "adjudicator": null,
+      "rationale": null,
+      "evidence": null,
+      "outcome_vs_initial": "matches_both",
+      "resolution_seq": null
+    },
+    {
+      "id": "GS-008",
+      "title": "城市绿道使用强度与居民心理健康：2020年横断面调查",
+      "status": "disagree",
+      "a": "exclude",
+      "b": "include",
+      "final": "include",
+      "source": "adjudicated",
+      "pending_reason": null,
+      "adjudicator": "B",
+      "rationale": "摘要已明确报告绿道使用频率测量与2020年调查时间，属人群层面问卷调查；A 复核后撤回保守排除，双方同意按纳入标准1、2保留。",
+      "evidence": "摘要：2020年秋季对某市3条城市绿道沿线620名居民开展横断面问卷调查，测量绿道使用频率与心理健康量表得分。",
+      "outcome_vs_initial": "matches_b",
+      "resolution_seq": 7
+    },
+    {
+      "id": "GS-009",
+      "title": "疫情初期城市绿地访问的时空变化：预印本",
+      "status": "agree_include",
+      "a": "include",
+      "b": "include",
+      "final": "include",
+      "source": "agreed",
+      "pending_reason": null,
+      "adjudicator": null,
+      "rationale": null,
+      "evidence": null,
+      "outcome_vs_initial": "matches_both",
+      "resolution_seq": null
+    },
+    {
+      "id": "GS-010",
+      "title": "山地森林步道游客量变化及其影响因素",
+      "status": "agree_exclude",
+      "a": "exclude",
+      "b": "exclude",
+      "final": "exclude",
+      "source": "agreed",
+      "pending_reason": null,
+      "adjudicator": null,
+      "rationale": null,
+      "evidence": null,
+      "outcome_vs_initial": "matches_both",
+      "resolution_seq": null
+    },
+    {
+      "id": "GS-011",
+      "title": "公园访客拦截面访与使用变化：2020至2021年双城比较",
+      "status": "agree_include",
+      "a": "include",
+      "b": "include",
+      "final": "include",
+      "source": "agreed",
+      "pending_reason": null,
+      "adjudicator": null,
+      "rationale": null,
+      "evidence": null,
+      "outcome_vs_initial": "matches_both",
+      "resolution_seq": null
+    },
+    {
+      "id": "GS-012",
+      "title": "社区口袋公园使用观察：2021年夏季行为地图记录",
+      "status": "agree_include",
+      "a": "include",
+      "b": "include",
+      "final": "include",
+      "source": "agreed",
+      "pending_reason": null,
+      "adjudicator": null,
+      "rationale": null,
+      "evidence": null,
+      "outcome_vs_initial": "matches_both",
+      "resolution_seq": null
+    }
+  ],
+  "summary": {
+    "records": 12,
+    "final_include": 9,
+    "final_exclude": 3,
+    "deferred": 0,
+    "pending": 0,
+    "final_include_ids": [
+      "GS-001",
+      "GS-002",
+      "GS-004",
+      "GS-005",
+      "GS-007",
+      "GS-008",
+      "GS-009",
+      "GS-011",
+      "GS-012"
+    ],
+    "final_exclude_ids": [
+      "GS-003",
+      "GS-006",
+      "GS-010"
+    ],
+    "deferred_ids": [],
+    "pending_ids": [],
+    "status": "complete"
+  },
+  "note": "两位角色对照摘要与纳排标准讨论后的裁定记录（作者自测剧本，脱敏样例）",
+  "criteria": {
+    "include": [
+      "研究城市绿地在疫情期间或管控期间的使用、访客或活动变化",
+      "人群或社区层面的观察、调查、计数或访谈数据",
+      "中英文同行评议期刊论文或预印本，能获取摘要"
+    ],
+    "exclude": [
+      "仅报告生态指标（动植物/土壤）而无人类使用数据",
+      "社论、评论、新闻或无原始数据的综述",
+      "研究地点不属于城市绿地（如山地森林、农田），或研究期不在疫情前后范围且不能作对照"
+    ]
+  }
+}

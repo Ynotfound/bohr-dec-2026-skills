@@ -433,8 +433,53 @@
       "code": "R-LICENSE-UNREGISTERED",
       "priority": "normal",
       "action": "补登来源名称、版本、查询日期与许可等级"
+    },
+    {
+      "code": "R-ACCESS-BLOCKED",
+      "priority": "high",
+      "action": "核对授权/限流/接口状态后重试；不绕过权限，不据缺失结果下无命中结论"
     }
   ],
+  "access_error_categories": {
+    "auth_required": {
+      "code": "U-AUTH-REQUIRED",
+      "examples": ["http 401/403/407", "login required", "unauthorized", "forbidden", "login_required=true", "需要登录/授权"]
+    },
+    "rate_limited": {
+      "code": "U-RATE-LIMITED",
+      "examples": ["http 429", "rate limited", "too many requests", "quota exceeded", "限流"]
+    },
+    "source_unavailable": {
+      "code": "U-SOURCE-UNAVAILABLE",
+      "examples": ["http 5xx/other 4xx", "service unavailable", "timeout", "connection refused", "接口异常"]
+    },
+    "not_executed": {
+      "code": "U-QUERY-NOT-EXECUTED",
+      "examples": ["executed=false", "completed=false", "not_executed=true", "skipped", "未执行"]
+    },
+    "execution_error": {
+      "code": "U-QUERY-NOT-EXECUTED",
+      "examples": ["generic execution error without status code"]
+    }
+  },
+  "pdf_extraction": {
+    "extractor": "scripts/sp_pdf.py",
+    "command": "patents.py pdf <file.pdf> [<out.txt>] [--page N]",
+    "locator": "<文件名>#pN-Ln",
+    "no_text_layer_flag": "ocr_required",
+    "encrypted_flag": "encrypted",
+    "error_codes": ["SP-PDF-HEADER", "SP-PDF-READ", "SP-PDF-EMPTY", "SP-PDF-PARSE"],
+    "note": "纯标准库离线读取 PDF 文本层；扫描件/加密件只标记，不伪造文本、不破解加密。"
+  },
+  "green_display_limits": {
+    "title": 400,
+    "abstract": 600,
+    "claims_excerpt": 1200,
+    "claim_version_excerpt": 1000,
+    "yellow_title": 200,
+    "yellow_quote": 160,
+    "note": "超长截断并标 truncated（title/abstract/claims_excerpt）或 claim_versions[].text_truncated；verify C5 校验。"
+  },
   "verification_checks": [
     "C1-CONTRACT-PRESERVED",
     "C2-NO-FABRICATION-EVIDENCE",

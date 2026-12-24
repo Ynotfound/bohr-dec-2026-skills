@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -21,6 +22,7 @@ import sp_compare
 import sp_family
 import sp_legal
 import sp_numbers
+import sp_pdf
 import sp_pipeline
 import sp_search
 import sp_verify
@@ -99,6 +101,85 @@ def error_codes(fn):
     raise AssertionError("expected BundleError")
 
 
+def _build_pdf(objects, root=1, xref_stream=False, bad_startxref=False, compress=True):
+    """Build a minimal valid PDF for offline extractor tests (objects: [(num, bytes|(dict, stream))])."""
+    out = bytearray(b"%PDF-1.5\n%\xe2\xe3\xcf\xd3\n")
+    offsets = {}
+    for num, body in objects:
+        offsets[num] = len(out)
+        out += ("%d 0 obj\n" % num).encode()
+        if isinstance(body, tuple):
+            d, raw = body
+            d = d.rstrip()
+            inner = d[:-2]
+            if compress:
+                raw2 = zlib.compress(raw)
+                inner += b" /Filter /FlateDecode"
+            else:
+                raw2 = raw
+            inner += (" /Length %d >>" % len(raw2)).encode()
+            out += inner + b"\nstream\n" + raw2 + b"\nendstream"
+        else:
+            out += body
+        out += b"\nendobj\n"
+    if xref_stream:
+        xnum = max(n for n, _ in objects) + 1
+        offsets[xnum] = len(out)
+        rows = bytearray()
+        for i in range(xnum + 1):
+            if i in offsets:
+                rows += bytes([1]) + offsets[i].to_bytes(4, "big") + bytes([0])
+            else:
+                rows += bytes([0]) + (0).to_bytes(4, "big") + bytes([255])
+        raw = zlib.compress(bytes(rows))
+        d = ("<< /Type /XRef /Size %d /W [1 4 1] /Root %d 0 R /Length %d /Filter /FlateDecode >>"
+             % (xnum + 1, root, len(raw))).encode()
+        out += ("%d 0 obj\n" % xnum).encode() + d + b"\nstream\n" + raw + b"\nendstream\nendobj\n"
+        out += b"startxref\n%d\n%%%%EOF\n" % (999999 if bad_startxref else offsets[xnum])
+        return bytes(out)
+    size = max(n for n, _ in objects) + 1
+    xref_pos = len(out)
+    out += ("xref\n0 %d\n" % size).encode()
+    out += b"0000000000 65535 f \n"
+    for i in range(1, size):
+        if i in offsets:
+            out += ("%010d 00000 n \n" % offsets[i]).encode()
+        else:
+            out += b"0000000000 65535 f \n"
+    out += ("trailer\n<< /Size %d /Root %d 0 R >>\nstartxref\n%d\n%%%%EOF\n"
+            % (size, root, 12345 if bad_startxref else xref_pos)).encode()
+    return bytes(out)
+
+
+def _simple_pdf_objects():
+    content = (b"BT /F1 12 Tf 72 720 Td (Hello Patent World) Tj "
+               b"0 -14 Td [(Cl) -20 (aim) 30 ( 1: A device)] TJ "
+               b"0 -14 Td (Line three \\(quoted\\)) Tj ET")
+    return [
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>"),
+        (3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>"),
+        (4, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>"),
+        (5, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"),
+        (6, (b"<< >>", content)),
+        (7, (b"<< >>", b"BT /F1 10 Tf 1 0 0 1 72 700 Tm (Second page claim text) Tj ET")),
+    ]
+
+
+def _scan_pdf_objects():
+    return [
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        (3, b"<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im0 4 0 R >> >> "
+            b"/Contents 5 0 R >>"),
+        (4, (b"<< /Type /XObject /Subtype /Image /Width 4 /Height 4 "
+             b"/ColorSpace /DeviceGray /BitsPerComponent 8 >>", bytes(range(16)))),
+        (5, (b"<< >>", b"q 100 0 0 100 50 600 cm /Im0 Do Q")),
+    ]
+
+
 def failure_ids(report):
     return [f.get("id") for f in report.get("failures") or []]
 
@@ -152,6 +233,38 @@ class TestMetadataAndHygiene(unittest.TestCase):
             data.decode("utf-8")
             total += len(data)
         self.assertLessEqual(total, 2 * 1024 * 1024)
+
+
+    def test_round4_docs_and_assets_sync(self):
+        skill_md = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        for token in ("search-patents 1.2", "sp_pdf.py", "pdf <file.pdf>", "ocr_required",
+                      "R-ACCESS-BLOCKED", "U-AUTH-REQUIRED", "## 五问答复", "1200"):
+            self.assertIn(token, skill_md)
+        ct = (SKILL_DIR / "references" / "contract.md").read_text(encoding="utf-8")
+        for token in ("material_extraction", "access_error", "ocr_required", "1.2 版增强"):
+            self.assertIn(token, ct)
+        rb = (SKILL_DIR / "references" / "runbook.md").read_text(encoding="utf-8")
+        for token in ("patents.py\" pdf", "R-ACCESS-BLOCKED", "SP-PDF-", "1.2 版新增"):
+            self.assertIn(token, rb)
+        rl = (SKILL_DIR / "references" / "rules.md").read_text(encoding="utf-8")
+        for token in ("PDF-TEXT", "ACCESS-ERROR", "U-QUERY-NOT-EXECUTED", "text_truncated", "1.2"):
+            self.assertIn(token, rl)
+        ck = (SKILL_DIR / "references" / "checklists.md").read_text(encoding="utf-8")
+        for token in ("R-ACCESS-BLOCKED", "PDF-TEXT", "ACCESS-ERROR", "1200", "ocr_required"):
+            self.assertIn(token, ck)
+        qt = json.loads((SKILL_DIR / "assets" / "query_templates.json").read_text(encoding="utf-8"))
+        self.assertTrue(any(r["code"] == "R-ACCESS-BLOCKED" for r in qt["review_codes"]))
+        self.assertEqual(set(qt["access_error_categories"]),
+                         {"auth_required", "rate_limited", "source_unavailable", "not_executed",
+                          "execution_error"})
+        self.assertEqual(qt["green_display_limits"]["claims_excerpt"], 1200)
+        self.assertEqual(qt["green_display_limits"]["claim_version_excerpt"], 1000)
+        self.assertEqual(qt["pdf_extraction"]["extractor"], "scripts/sp_pdf.py")
+        self.assertEqual(len(qt["verification_checks"]), 11)
+        sub = (SKILL_DIR / "SUBMISSION.md").read_text(encoding="utf-8")
+        for token in ("search-patents/1.2", "sp_pdf.py", "570,959", "41 个 unittest",
+                      "自造样例，不代表官方评分"):
+            self.assertIn(token, sub)
 
 
 class TestNumberNormalization(unittest.TestCase):
@@ -454,7 +567,7 @@ class TestLicenseAndTopic(unittest.TestCase):
         records = [
             patent("G1", {"type": "publication", "value": "US 2099/000001 A1"}, source_id="s_green",
                    fields={"title": "Gatingphrase green record", "keywords": ["gatingphrase"],
-                           "abstract": "Abstractword " * 50, "claims_text": "Claimword " * 60,
+                           "abstract": "Abstractword " * 50, "claims_text": "Claimword " * 130,
                            "applicants": ["Acme"]}),
             patent("Y1", {"type": "publication", "value": "US 2099/000002 A1"}, source_id="s_yel",
                    fields={"title": "Gatingphrase " + "Longtitleword " * 20, "keywords": ["gatingphrase"],
@@ -475,9 +588,10 @@ class TestLicenseAndTopic(unittest.TestCase):
         self.assertEqual([h["record_id"] for h in q["hits"]], ["G1", "U1", "Y1"])
         g1 = hits["G1"]
         self.assertEqual(g1["license"]["level"], "green")
-        self.assertLessEqual(len(g1["abstract"]), 400)
-        self.assertEqual(len(g1["abstract"]), 400)
-        self.assertLessEqual(len(g1["claims_excerpt"]), 300)
+        self.assertLessEqual(len(g1["abstract"]), 600)
+        self.assertEqual(len(g1["abstract"]), 600)
+        self.assertLessEqual(len(g1["claims_excerpt"]), 1200)
+        self.assertEqual(len(g1["claims_excerpt"]), 1200)
         self.assertEqual(g1["truncated"], {"abstract": True, "claims_excerpt": True})
         self.assertNotIn("U-LICENSE-YELLOW", g1["flags"])
         y1 = hits["Y1"]
@@ -1585,6 +1699,498 @@ class TestEnhancedFlatFieldsAndBrief(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(copy_path.read_text(encoding="utf-8"), text)
             self.assertIn("brief <result.json>", self._cli(["--help"]).stdout)
+
+
+class TestPdfExtractor(unittest.TestCase):
+    def test_pdf_text_layer_locators_and_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            p1 = td / "doc.pdf"
+            p1.write_bytes(_build_pdf(_simple_pdf_objects()))
+            self.assertTrue(sp_pdf.looks_like_pdf(str(p1)))
+            res = sp_pdf.extract_pdf(str(p1))
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["pages_total"], 2)
+            self.assertEqual(res["pages_extracted"], 2)
+            self.assertTrue(res["text_layer"])
+            self.assertFalse(res["ocr_required"])
+            self.assertEqual([pg["lines"] for pg in res["pages"]], [
+                ["Hello Patent World", "Claim 1: A device", "Line three (quoted)"],
+                ["Second page claim text"]])
+            self.assertEqual(res["pages"][0]["first_line"], "Hello Patent World")
+            self.assertEqual(sp_pdf.locate("doc.pdf", 2, 14), "doc.pdf#p2-L14")
+            text = sp_pdf.format_text(res["pages"])
+            self.assertTrue(text.startswith("[p1 L1] Hello Patent World\n[p1 L2] Claim 1: A device"))
+            self.assertIn("[p2 L1] Second page claim text", text)
+            self.assertEqual(sp_pdf.extract_text(str(p1), page_limit=1),
+                             "[p1 L1] Hello Patent World\n[p1 L2] Claim 1: A device\n[p1 L3] Line three (quoted)")
+            lim = sp_pdf.extract_pdf(str(p1), page_limit=1)
+            self.assertEqual((lim["pages_extracted"], lim["pages_total"], lim["page_limit_applied"]), (1, 2, True))
+            sel = sp_pdf.extract_pdf(str(p1), page_number=2)
+            self.assertEqual((sel["pages_total"], sel["pages_extracted"], sel["page_selected"]), (2, 1, 2))
+            self.assertEqual(sp_pdf.format_text(sel["pages"]), "[p2 L1] Second page claim text")
+            xstm = td / "xrefstm.pdf"
+            xstm.write_bytes(_build_pdf(_simple_pdf_objects(), xref_stream=True))
+            rx = sp_pdf.extract_pdf(str(xstm))
+            self.assertTrue(rx["ok"] and rx["text_layer"])
+            self.assertEqual(rx["pages"][0]["first_line"], "Hello Patent World")
+            broken = td / "broken.pdf"
+            broken.write_bytes(_build_pdf(_simple_pdf_objects(), bad_startxref=True))
+            rb = sp_pdf.extract_pdf(str(broken))
+            self.assertTrue(rb["ok"] and rb["text_layer"])
+            self.assertEqual(rb["pages"][0]["first_line"], "Hello Patent World")
+            plain = td / "plain.pdf"
+            plain.write_bytes(_build_pdf(_simple_pdf_objects(), compress=False))
+            rp = sp_pdf.extract_pdf(str(plain))
+            self.assertEqual(rp["total_chars"], res["total_chars"])
+
+    def test_pdf_fonts_cmap_differences_and_form(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            cmap = (b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap "
+                    b"1 begincodespacerange <00> <FF> endcodespacerange "
+                    b"2 beginbfchar <01> <0048> <02> <0069> endbfchar "
+                    b"1 beginbfrange <41> <5A> <0061> endbfrange "
+                    b"1 beginbfrange <61> <63> [<0058> <0059> <005A>] endbfrange "
+                    b"endcmap CMapName currentdict /CMap defineresource pop end end")
+            objs = _simple_pdf_objects()
+            objs[4] = (5, b"<< /Type /Font /Subtype /Type1 /BaseFont /Custom /ToUnicode 8 0 R >>")
+            objs.append((8, (b"<< >>", cmap)))
+            objs[5] = (6, (b"<< >>", b"BT /F1 12 Tf 72 720 Td (ABCabc) Tj ET"))
+            cp = td / "cmap.pdf"
+            cp.write_bytes(_build_pdf(objs))
+            rc = sp_pdf.extract_pdf(str(cp))
+            self.assertTrue(rc["ok"])
+            self.assertEqual(rc["pages"][0]["lines"], ["abcXYZ"])
+            objs = _simple_pdf_objects()
+            objs[4] = (5, b"<< /Type /Font /Subtype /Type1 /BaseFont /Sym /Encoding << /Type /Encoding "
+                          b"/BaseEncoding /WinAnsiEncoding /Differences [65 /alpha /uni0042 /quoteright 97 /bullet] >> >>")
+            objs[5] = (6, (b"<< >>", b"BT /F1 12 Tf 72 720 Td (ABCa) Tj ET"))
+            dp = td / "diff.pdf"
+            dp.write_bytes(_build_pdf(objs))
+            rd = sp_pdf.extract_pdf(str(dp))
+            self.assertTrue(rd["ok"])
+            self.assertEqual(rd["pages"][0]["lines"], ["AB\u2019\u2022"])
+            objs = [o for o in _simple_pdf_objects() if o[0] not in (4, 7)]
+            objs.append((4, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                            b"/Resources << /Font << /F1 5 0 R >> /XObject << /Fm0 9 0 R >> >> /Contents 10 0 R >>"))
+            objs.append((9, (b"<< /Type /XObject /Subtype /Form /BBox [0 0 200 50] "
+                             b"/Resources << /Font << /F1 5 0 R >> >> >>",
+                             b"BT /F1 10 Tf 5 5 Td (Form text line) Tj ET")))
+            objs.append((10, (b"<< >>", b"BT /F1 12 Tf 72 720 Td (Second page before) Tj ET "
+                                        b"q /Fm0 Do Q BT /F1 12 Tf 72 680 Td (After form) Tj ET")))
+            fp = td / "form.pdf"
+            fp.write_bytes(_build_pdf(objs))
+            rf = sp_pdf.extract_pdf(str(fp))
+            self.assertTrue(rf["ok"])
+            self.assertEqual(rf["pages"][1]["lines"], ["Second page before", "Form text line", "After form"])
+
+    def test_pdf_scanned_encrypted_and_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            sp_ = td / "scan.pdf"
+            sp_.write_bytes(_build_pdf(_scan_pdf_objects()))
+            rs = sp_pdf.extract_pdf(str(sp_))
+            self.assertTrue(rs["ok"])
+            self.assertFalse(rs["text_layer"])
+            self.assertTrue(rs["ocr_required"])
+            self.assertTrue(rs["likely_scanned"])
+            self.assertEqual(rs["image_xobjects"], 1)
+            self.assertEqual(rs["pages"][0]["lines"], [])
+            self.assertEqual(rs["total_chars"], 0)
+            self.assertIn("ocr_required", sp_pipeline.dump_pretty(rs))
+            self.assertEqual(sp_pdf.format_text(rs["pages"]), "")
+            self.assertEqual(sp_pdf.extract_text(str(sp_)), "")
+            enc_objs = _simple_pdf_objects() + [(20, b"<< /Filter /Standard /V 1 /R 2 >>")]
+            enc = _build_pdf(enc_objs).replace(b"/Root 1 0 R", b"/Root 1 0 R /Encrypt 20 0 R")
+            ep = td / "enc.pdf"
+            ep.write_bytes(enc)
+            re_ = sp_pdf.extract_pdf(str(ep))
+            self.assertTrue(re_["ok"])
+            self.assertTrue(re_["encrypted"])
+            self.assertFalse(re_["text_layer"])
+            self.assertIn("encrypted", re_["note"])
+            self.assertTrue(re_["warnings"])
+            bad = td / "not.pdf"
+            bad.write_bytes(b"hello world")
+            rb = sp_pdf.extract_pdf(str(bad))
+            self.assertFalse(rb["ok"])
+            self.assertEqual(rb["error"]["code"], "SP-PDF-HEADER")
+            empty = td / "empty.pdf"
+            empty.write_bytes(b"")
+            self.assertEqual(sp_pdf.extract_pdf(str(empty))["error"]["code"], "SP-PDF-EMPTY")
+            missing = sp_pdf.extract_pdf(str(td / "nope.pdf"))
+            self.assertFalse(missing["ok"])
+            self.assertEqual(missing["error"]["code"], "SP-PDF-READ")
+            self.assertFalse(sp_pdf.looks_like_pdf(str(bad)))
+
+
+class TestAccessErrorsAndLimits(unittest.TestCase):
+    def test_access_error_classification_units(self):
+        cls = sp_pipeline.classify_access_error
+        self.assertEqual(cls("429 Too Many Requests")["category"], "rate_limited")
+        self.assertEqual(cls("Too Many Requests")["code"], "U-RATE-LIMITED")
+        self.assertEqual(cls("HTTP 403 Forbidden")["category"], "auth_required")
+        self.assertEqual(cls("login required")["code"], "U-AUTH-REQUIRED")
+        self.assertEqual(cls("401", context="query")["category"], "auth_required")
+        self.assertEqual(cls("503 Service Unavailable")["category"], "source_unavailable")
+        self.assertEqual(cls("connection timeout")["code"], "U-SOURCE-UNAVAILABLE")
+        self.assertEqual(cls("接口限流，请稍后重试")["category"], "rate_limited")
+        self.assertEqual(cls("需要登录后访问")["category"], "auth_required")
+        self.assertEqual(cls("skipped")["category"], "not_executed")
+        self.assertEqual(cls("未执行")["category"], "not_executed")
+        self.assertEqual(cls(429)["category"], "rate_limited")
+        self.assertEqual(cls(403)["category"], "auth_required")
+        self.assertEqual(cls(500)["category"], "source_unavailable")
+        self.assertEqual(cls("boom", context="query", assume_error=True)["code"],
+                         "U-QUERY-NOT-EXECUTED")
+        self.assertEqual(cls("boom", context="source", assume_error=True)["category"],
+                         "source_unavailable")
+        self.assertEqual(cls({"http_status": 429})["category"], "rate_limited")
+        self.assertEqual(cls({"error": "forbidden"})["category"], "auth_required")
+        for okval in ("ok", "success", "active", "matched", "available", None, "", "valid"):
+            self.assertIsNone(cls(okval), okval)
+        self.assertEqual(cls("restricted")["category"] if cls("restricted") else None, None)
+        q = {"query_id": "Q1", "status": "rate_limited", "http_status": 429}
+        self.assertEqual(sp_pipeline.detect_query_access_error(q)["category"], "rate_limited")
+        self.assertEqual(sp_pipeline.detect_query_access_error({"executed": False})["category"],
+                         "not_executed")
+        self.assertIsNone(sp_pipeline.detect_query_access_error({"type": "topic", "status": "pending"}))
+        self.assertIsNone(sp_pipeline.detect_query_access_error({"type": "topic", "status": "ok"}))
+        ae = sp_pipeline._source_access_error({"source_id": "s1", "login_required": True})
+        self.assertEqual(ae["category"], "auth_required")
+        self.assertEqual(ae["field"], "login_required")
+        ae2 = sp_pipeline._source_access_error({"source_id": "s1", "http_status": 503})
+        self.assertEqual(ae2["category"], "source_unavailable")
+        self.assertIsNone(sp_pipeline._source_access_error({"source_id": "s1", "status": "active"}))
+
+    def test_query_and_source_access_error_pipeline(self):
+        sources = [source("s_green", "green"),
+                   source("s_block", "green", login_required=True)]
+        records = [
+            patent("A", {"type": "publication", "value": "US 2099/000001 A1"},
+                   fields={"title": "Thermal control device", "abstract": "thermal management",
+                           "keywords": ["thermal"]}),
+        ]
+        queries = [
+            {"query_id": "qa", "type": "topic", "keywords": ["thermal"],
+             "status": "rate_limited", "http_status": 429},
+            {"query_id": "qb", "type": "number", "number": "US 2099/000001 A1", "http_status": 403},
+            {"query_id": "qc", "type": "topic", "keywords": ["thermal"], "source_id": "s_block"},
+            {"query_id": "qd", "type": "topic", "keywords": ["thermal"], "executed": False},
+            {"query_id": "qe", "type": "number", "number": "US 2099/000001 A1"},
+            {"query_id": "qf", "type": "topic", "keywords": ["thermal"],
+             "error": "HTTP 503 Service Unavailable"},
+        ]
+        bb, core = run_bundle(records, queries, sources, case_id="access-mini")
+        self.assertTrue(core["verification"]["verified"], core["verification"]["failures"])
+        qs = qmap(core)
+        expect = {
+            "qa": ("rate_limited", "U-RATE-LIMITED"),
+            "qb": ("auth_required", "U-AUTH-REQUIRED"),
+            "qc": ("auth_required", "U-AUTH-REQUIRED"),
+            "qd": ("not_executed", "U-QUERY-NOT-EXECUTED"),
+            "qf": ("source_unavailable", "U-SOURCE-UNAVAILABLE"),
+        }
+        for qid, (cat, code) in expect.items():
+            qr = qs[qid]
+            self.assertEqual(qr["status"], "error", qid)
+            self.assertEqual(qr["hits"], [], qid)
+            self.assertEqual(qr["hit_count"], 0, qid)
+            self.assertEqual(qr["access_error"]["category"], cat, qid)
+            self.assertEqual(qr["access_error"]["code"], code, qid)
+            self.assertIn(code, qr["flags"], qid)
+            self.assertNotIn("U-NO-MATCH", qr["flags"], qid)
+            self.assertIn("未补造", qr["notes"][0], qid)
+        self.assertEqual(qs["qa"]["access_error"]["http_status"], 429)
+        self.assertEqual(qs["qb"]["access_error"]["http_status"], 403)
+        self.assertEqual(qs["qc"]["access_error"]["source_id"], "s_block")
+        self.assertEqual(qs["qe"]["status"], "matched")
+        self.assertEqual([h["record_id"] for h in qs["qe"]["hits"]], ["A"])
+        self.assertEqual(core["status"], "partial")
+        self.assertEqual(core["summary"]["queries_error"], 5)
+        self.assertEqual(core["summary"]["sources_blocked"], 1)
+        self.assertEqual(core["summary"]["queries_matched"], 1)
+        by_src = {s["source_id"]: s for s in core["sources"]}
+        self.assertEqual(by_src["s_block"]["access_error"]["category"], "auth_required")
+        self.assertEqual(by_src["s_block"]["license_level"], "green")
+        self.assertIsNone(by_src["s_green"]["access_error"])
+        rq = [(i["scope"], i["code"]) for i in core["review_queue"]]
+        for qid in ("qa", "qb", "qc", "qd", "qf"):
+            self.assertIn((qid, "R-ACCESS-BLOCKED"), rq)
+        self.assertIn(("s_block", "R-ACCESS-BLOCKED"), rq)
+        unc = {u["code"] for u in core["uncertainties"]}
+        for code in expect.values():
+            self.assertIn(code[1], unc)
+        self.assertIn("SP-SOURCE-ACCESS-ERROR", unc)
+        self.assertTrue(any("访问/接口异常" in x for x in core["limitations"]))
+        self.assertTrue(any(qid in x and "未取得结果" in x for x in core["run_status"]["not_completed"]))
+        comp = core["case_brief"]["completeness"]
+        self.assertEqual(comp["error_queries"], ["qa", "qb", "qc", "qd", "qf"])
+        self.assertEqual(comp["blocked_sources"], ["s_block"])
+        self.assertIn("访问/接口异常", core["case_brief"]["one_line"])
+        ev = {e["query_id"]: e for e in core["evidence"]}
+        self.assertEqual(ev["qa"]["access_error"]["category"], "rate_limited")
+        self.assertNotIn("access_error", ev["qe"])
+        self.assertEqual(core["case_brief"]["five_questions"]["same_topic_landscape"]["items"][0]
+                         .get("error_category"), "rate_limited")
+        rights = {s["source_id"]: s for s in
+                  core["case_brief"]["five_questions"]["access_and_display_rights"]["sources"]}
+        self.assertEqual(rights["s_block"]["access_error"]["category"], "auth_required")
+        self.assertNotIn("access_error", rights["s_green"])
+        brief = sp_pipeline.build_brief_text(core)
+        self.assertIn("status=error hits=0 [access_error=rate_limited, http_status=429]", brief)
+        self.assertIn("access_error=auth_required", brief)
+        self.assertIn("访问受限来源: s_block(auth_required)", brief)
+        self.assertIn("## 五问答复", brief)
+        rep = sp_verify.verify_result(copy.deepcopy(core), copy.deepcopy(bb))
+        self.assertTrue(rep["verified"], rep["failures"])
+        self.assertEqual((rep["checks_passed"], rep["checks_total"]), (11, 11))
+
+    def test_green_display_limits_and_claim_version_truncation(self):
+        pol = sp_legal.display_policy("green")
+        self.assertEqual((pol["title_limit"], pol["abstract_limit"], pol["claims_limit"],
+                          pol["claim_version_limit"]), (400, 600, 1200, 1000))
+        self.assertIn("1200", pol["note"])
+        records = [
+            patent("G1", {"type": "publication", "value": "US 2099/000001 A1"}, source_id="s_green",
+                   fields={"title": "T" * 450, "abstract": "A" * 650, "claims_text": "C" * 1300,
+                           "keywords": ["gating"]},
+                   claim_versions=[
+                       {"version_id": "v1", "as_of": "2099-01-01", "text": "V" * 1100,
+                        "source_locator": "green#p1-L2"},
+                       {"version_id": "v2", "as_of": "2099-02-01", "text": "short version",
+                        "source_locator": "green#p2-L1"}]),
+            patent("G2", {"type": "publication", "value": "US 2099/000002 A1"}, source_id="s_green",
+                   fields={"title": "Short title", "abstract": "short abstract",
+                           "claims_text": "1. Short claim", "keywords": ["gating"]}),
+        ]
+        queries = [{"query_id": "qt", "type": "topic", "keywords": ["gating"]}]
+        bb, core = run_bundle(records, queries, [source("s_green", "green")], case_id="green-limit")
+        self.assertTrue(core["verification"]["verified"], core["verification"]["failures"])
+        hits = hmap(qmap(core)["qt"])
+        g1 = hits["G1"]
+        self.assertEqual((len(g1["title"]), len(g1["abstract"]), len(g1["claims_excerpt"])),
+                         (400, 600, 1200))
+        self.assertEqual(g1["truncated"], {"title": True, "abstract": True, "claims_excerpt": True})
+        cv1, cv2 = g1["claim_versions"]
+        self.assertEqual(len(cv1["text_excerpt"]), 1000)
+        self.assertTrue(cv1.get("text_truncated"))
+        self.assertEqual(cv2["text_excerpt"], "short version")
+        self.assertNotIn("text_truncated", cv2)
+        self.assertEqual(hits["G2"]["truncated"], {})
+        self.assertEqual(hits["G2"]["claim_versions"], [])
+        rep = sp_verify.verify_result(copy.deepcopy(core), copy.deepcopy(bb))
+        self.assertTrue(rep["verified"], rep["failures"])
+        self.assertEqual((rep["checks_passed"], rep["checks_total"]), (11, 11))
+        tampered = copy.deepcopy(core)
+        tcv = hmap(qmap(tampered)["qt"])["G1"]["claim_versions"][0]
+        tcv.pop("text_truncated", None)
+        rt = sp_verify.verify_result(tampered, copy.deepcopy(bb))
+        self.assertFalse(rt["verified"])
+        self.assertIn("C5-LICENSE-GATING", failure_ids(rt))
+        tampered2 = copy.deepcopy(core)
+        hmap(qmap(tampered2)["qt"])["G1"]["truncated"].pop("claims_excerpt", None)
+        rt2 = sp_verify.verify_result(tampered2, copy.deepcopy(bb))
+        self.assertIn("C5-LICENSE-GATING", failure_ids(rt2))
+
+    def test_brief_five_questions_digest_deterministic(self):
+        core = sample_core()
+        brief = sp_pipeline.build_brief_text(core)
+        self.assertEqual(brief, sp_pipeline.build_brief_text(sample_core()))
+        self.assertIn("## 五问答复（case_brief.five_questions 摘要）", brief)
+        for token in ("- 要求保护什么:", "- 同族/文献关联:", "- 当前法律状态:",
+                      "- 同主题分布:", "- 可展示/引用权利:"):
+            self.assertIn(token, brief)
+        self.assertIn("exhaustive=false", brief)
+        self.assertIn("访问受限来源: 无", brief)
+        self.assertNotIn("2026", brief)
+        order = [brief.index(t) for t in ("一句话结论", "五问答复", "查询与命中")]
+        self.assertEqual(order, sorted(order))
+
+
+class TestPdfCliAndAuto(unittest.TestCase):
+    def _cli(self, args):
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUTF8"] = "1"
+        return subprocess.run([sys.executable, "-B", CLI] + list(args),
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", env=env)
+
+    def test_pdf_command_summary_text_out_and_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            pdf = td / "doc.pdf"
+            pdf.write_bytes(_build_pdf(_simple_pdf_objects()))
+            r = self._cli(["pdf", str(pdf)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            out = json.loads(r.stdout)
+            self.assertTrue(out["ok"])
+            self.assertEqual((out["pages_total"], out["pages_extracted"]), (2, 2))
+            self.assertTrue(out["text_layer"])
+            self.assertIn("[p1 L1] Hello Patent World", out["text"])
+            self.assertEqual(out["pages"][0]["first_line"], "Hello Patent World")
+            self.assertNotIn("text_out", out)
+            txt_out = td / "doc.txt"
+            r = self._cli(["pdf", str(pdf), str(txt_out), "--page", "2"])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            out2 = json.loads(r.stdout)
+            self.assertEqual(out2["page_selected"], 2)
+            self.assertEqual(out2["pages_extracted"], 1)
+            self.assertEqual(out2["text_out"], str(txt_out))
+            self.assertGreater(out2["text_bytes"], 0)
+            self.assertEqual(txt_out.read_text(encoding="utf-8"), "[p2 L1] Second page claim text\n")
+            scan = td / "scan.pdf"
+            scan.write_bytes(_build_pdf(_scan_pdf_objects()))
+            r = self._cli(["pdf", str(scan)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            sc = json.loads(r.stdout)
+            self.assertTrue(sc["ok"])
+            self.assertFalse(sc["text_layer"])
+            self.assertTrue(sc["ocr_required"])
+            self.assertTrue(sc["likely_scanned"])
+            self.assertEqual(sc["text"], "")
+            self.assertIn("no_text_layer", sc["note"])
+            r = self._cli(["pdf", str(td / "missing.pdf")])
+            self.assertEqual(r.returncode, 1)
+            miss = json.loads(r.stdout)
+            self.assertFalse(miss["ok"])
+            self.assertEqual(miss["error"]["code"], "SP-PDF-READ")
+            r = self._cli(["pdf", "--page", "abc", str(pdf)])
+            self.assertEqual(r.returncode, 2)
+            self.assertIn("页码必须是整数", r.stderr)
+            self.assertIn("pdf <file.pdf>", self._cli(["--help"]).stdout)
+
+    def test_auto_extracts_pdf_attachment_and_handles_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            (td / "doc.pdf").write_bytes(_build_pdf(_simple_pdf_objects()))
+            (td / "scan.pdf").write_bytes(_build_pdf(_scan_pdf_objects()))
+            case = {
+                "case_id": "auto-pdf-001", "as_of": "2099-12-01",
+                "output_contract": {"case_id": None, "results": None},
+                "sources": [{"source_id": "s1", "name": "Local PDF Source", "version": "v1",
+                             "query_date": "2099-11-30", "license_level": "green"}],
+                "records": [
+                    {"record_id": "P1", "kind": "patent", "source_id": "s1",
+                     "numbers": ["US 2099/000301 A1"], "title": "PDF sourced record",
+                     "file": "doc.pdf"},
+                    {"record_id": "P2", "kind": "patent", "source_id": "s1",
+                     "numbers": ["US 2099/000302 A1"], "title": "Scan sourced record",
+                     "file": "scan.pdf"},
+                    {"record_id": "P3", "kind": "patent", "source_id": "s1",
+                     "numbers": ["US 2099/000303 A1"], "title": "Missing file record",
+                     "file": "nope.pdf"},
+                ],
+                "queries": [
+                    {"query_id": "N1", "type": "number", "text": "US 2099/000301 A1"},
+                    {"query_id": "T1", "type": "topic", "keywords": ["Hello"]},
+                    {"query_id": "T2", "type": "topic", "keywords": ["Unseenword"]},
+                ],
+            }
+            case_path = td / "case.json"
+            case_path.write_text(json.dumps(case, ensure_ascii=False), encoding="utf-8")
+            r = self._cli(["inspect", str(case_path)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            insp = json.loads(r.stdout)
+            details = {d["ref"]: d for d in insp["file_reference_details"]}
+            self.assertTrue(details["doc.pdf"]["exists"])
+            self.assertEqual(details["doc.pdf"]["kind"], "pdf")
+            self.assertTrue(details["doc.pdf"]["pdf_summary"]["text_layer"])
+            self.assertEqual(details["doc.pdf"]["pdf_summary"]["pages_total"], 2)
+            self.assertFalse(details["nope.pdf"]["exists"])
+            bundle_path = td / "bundle.json"
+            r = self._cli(["auto", str(case_path), str(bundle_path)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            ab = json.loads(bundle_path.read_text(encoding="utf-8"))
+            recs = {x["record_id"]: x for x in ab["records"]}
+            p1 = recs["P1"]
+            self.assertIn("[p1 L1] Hello Patent World", p1["fields"]["text"])
+            self.assertIn("[p2 L1] Second page claim text", p1["fields"]["text"])
+            self.assertEqual(p1["source_locator"], "doc.pdf#p1-L1")
+            self.assertIn("doc.pdf#p1-L1", p1["locators"])
+            ex1 = p1["material_extraction"][0]
+            self.assertTrue(ex1["text_layer"])
+            self.assertFalse(ex1["ocr_required"])
+            self.assertEqual(ex1["pages_total"], 2)
+            self.assertTrue(any("从 PDF doc.pdf 抽取文本" in t for t in ab["_todo"]))
+            p2 = recs["P2"]
+            self.assertNotIn("text", p2["fields"])
+            ex2 = p2["material_extraction"][0]
+            self.assertFalse(ex2["text_layer"])
+            self.assertTrue(ex2["ocr_required"])
+            self.assertEqual(ex2["note"], "no_text_layer")
+            self.assertTrue(any("未检测到文本层" in t for t in ab["_todo"]))
+            self.assertTrue(any("未在本地找到" in t and "nope.pdf" in t for t in ab["_todo"]))
+            out_dir = td / "out"
+            r = self._cli(["run", str(bundle_path), str(out_dir)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            res = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
+            self.assertTrue(res["verification"]["verified"], res["verification"]["failures"])
+            qs = qmap(res)
+            self.assertEqual([h["record_id"] for h in qs["T1"]["hits"]], ["P1"])
+            self.assertIn("doc.pdf#p1-L1", qs["T1"]["hits"][0]["locators"])
+            self.assertEqual([h["record_id"] for h in qs["N1"]["hits"]], ["P1"])
+            self.assertEqual(qs["T2"]["status"], "no_match")
+            self.assertNotIn("Unseenword", json.dumps(recs["P2"]["fields"], ensure_ascii=False))
+            r = self._cli(["verify", str(out_dir / "result.json"), str(bundle_path)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            rep = json.loads(r.stdout)
+            self.assertEqual((rep["checks_passed"], rep["checks_total"]), (11, 11))
+
+    def test_auto_passes_through_query_and_source_access_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            case = {
+                "case_id": "auto-access-001", "as_of": "2099-12-01",
+                "sources": [
+                    {"source_id": "s1", "name": "Open Source", "version": "v1",
+                     "query_date": "2099-11-30", "license_level": "green"},
+                    {"source_id": "s2", "name": "Blocked Source", "version": "v1",
+                     "query_date": "2099-11-30", "license_level": "green",
+                     "access_status": "login_required"},
+                ],
+                "records": [
+                    {"record_id": "R1", "kind": "patent", "source_id": "s1",
+                     "source_locator": "auto/r1#p1", "numbers": ["US 2099/000401 A1"],
+                     "title": "Access record", "keywords": ["Accessterm"]},
+                ],
+                "queries": [
+                    {"query_id": "T1", "type": "topic", "keywords": ["Accessterm"],
+                     "http_status": 503, "error_message": "Service Unavailable"},
+                    {"query_id": "T2", "type": "topic", "keywords": ["Accessterm"],
+                     "executed": False},
+                    {"query_id": "T3", "type": "topic", "keywords": ["Accessterm"],
+                     "source_id": "s2"},
+                    {"query_id": "T4", "type": "topic", "keywords": ["Accessterm"]},
+                ],
+            }
+            case_path = td / "case.json"
+            case_path.write_text(json.dumps(case, ensure_ascii=False), encoding="utf-8")
+            bundle_path = td / "bundle.json"
+            r = self._cli(["auto", str(case_path), str(bundle_path)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            ab = json.loads(bundle_path.read_text(encoding="utf-8"))
+            srcs = {x["source_id"]: x for x in ab["sources"]}
+            self.assertEqual(srcs["s2"]["access_status"], "login_required")
+            qmap_raw = {q["query_id"]: q for q in ab["queries"]}
+            self.assertEqual(qmap_raw["T1"]["http_status"], 503)
+            self.assertFalse(qmap_raw["T2"]["executed"])
+            self.assertEqual(qmap_raw["T3"]["source_id"], "s2")
+            out_dir = td / "out"
+            r = self._cli(["run", str(bundle_path), str(out_dir)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            res = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
+            self.assertTrue(res["verification"]["verified"], res["verification"]["failures"])
+            qs = qmap(res)
+            self.assertEqual(qs["T1"]["access_error"]["category"], "source_unavailable")
+            self.assertEqual(qs["T1"]["access_error"]["http_status"], 503)
+            self.assertEqual(qs["T2"]["access_error"]["category"], "not_executed")
+            self.assertEqual(qs["T3"]["access_error"]["category"], "auth_required")
+            self.assertEqual(qs["T4"]["status"], "matched")
+            self.assertEqual(res["summary"]["queries_error"], 3)
+            self.assertEqual(res["summary"]["sources_blocked"], 1)
 
 
 if __name__ == "__main__":

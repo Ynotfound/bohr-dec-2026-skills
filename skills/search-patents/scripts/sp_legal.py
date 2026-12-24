@@ -5,9 +5,12 @@ from datetime import date
 
 LEVEL_RANK = {'green': 0, 'yellow': 1, 'red': 2}
 YELLOW_QUOTE_LIMIT = 160
-GREEN_ABSTRACT_LIMIT = 400
-GREEN_CLAIMS_LIMIT = 300
+GREEN_TITLE_LIMIT = 400
+GREEN_ABSTRACT_LIMIT = 600
+GREEN_CLAIMS_LIMIT = 1200
+GREEN_CLAIM_VERSION_LIMIT = 1000
 YELLOW_TITLE_LIMIT = 200
+YELLOW_CLAIM_VERSION_LIMIT = 160
 
 STATUS_RULES = [
     ('invalidated', ('invalidated', 'invalid', 'annulled', 'revoked', 'canceled', 'cancelled',
@@ -42,14 +45,20 @@ def stricter_level(a, b):
 def display_policy(level):
     if level == 'green':
         return {'level': 'green', 'display_allowed': True, 'metadata': True,
+                'title_limit': GREEN_TITLE_LIMIT,
                 'abstract_limit': GREEN_ABSTRACT_LIMIT, 'claims_limit': GREEN_CLAIMS_LIMIT,
-                'can_quote': True, 'note': '绿级：可引用标题、摘要与短段，超长截断并标注。'}
+                'claim_version_limit': GREEN_CLAIM_VERSION_LIMIT,
+                'can_quote': True,
+                'note': '绿级：可引用标题、摘要与较长段落，超长截断并标注（标题≤400、摘要≤600、权利要求≤1200、权项版本≤1000 字符）。'}
     if level == 'yellow':
         return {'level': 'yellow', 'display_allowed': True, 'metadata': True,
+                'title_limit': YELLOW_TITLE_LIMIT,
                 'abstract_limit': YELLOW_QUOTE_LIMIT, 'claims_limit': YELLOW_QUOTE_LIMIT,
+                'claim_version_limit': YELLOW_CLAIM_VERSION_LIMIT,
                 'can_quote': False, 'note': '黄级：仅元数据与不超过 160 字符的短引，不展示全文。'}
     return {'level': 'red', 'display_allowed': False, 'metadata': False,
-            'abstract_limit': 0, 'claims_limit': 0, 'can_quote': False,
+            'title_limit': 0, 'abstract_limit': 0, 'claims_limit': 0, 'claim_version_limit': 0,
+            'can_quote': False,
             'note': '红级：不展示标题、摘要或原文；仅登记受限条目，需在授权环境查阅。'}
 
 

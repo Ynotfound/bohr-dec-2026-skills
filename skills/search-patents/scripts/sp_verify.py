@@ -265,11 +265,40 @@ def verify_core(core, bundle):
                     if len(cv.get('text_excerpt') or '') > sp_legal.YELLOW_QUOTE_LIMIT:
                         lic_bad.append('%s 黄级权利要求短引超长' % rid)
             elif lvl == 'green':
+                raw_rec = rec_by_id.get(rid) or {}
+                raw_fields = raw_rec.get('fields') if isinstance(raw_rec.get('fields'), dict) else {}
                 if (len(h.get('abstract') or '') > sp_legal.GREEN_ABSTRACT_LIMIT
                         or len(h.get('claims_excerpt') or '') > sp_legal.GREEN_CLAIMS_LIMIT):
                     lic_bad.append('%s 绿级展示超过长度上限' % rid)
-                if h.get('abstract') is not None and len(str((rec_by_id.get(rid) or {}).get('fields', {}).get('abstract') or '')) > sp_legal.GREEN_ABSTRACT_LIMIT and 'abstract' not in (h.get('truncated') or {}):
+                if h.get('abstract') is not None and len(str(raw_fields.get('abstract') or '').strip()) > sp_legal.GREEN_ABSTRACT_LIMIT and 'abstract' not in (h.get('truncated') or {}):
                     lic_bad.append('%s 绿级摘要截断未标记 truncated' % rid)
+                if (h.get('claims_excerpt') is not None
+                        and len(str(raw_fields.get('claims_text') or '').strip()) > sp_legal.GREEN_CLAIMS_LIMIT
+                        and 'claims_excerpt' not in (h.get('truncated') or {})):
+                    lic_bad.append('%s 绿级权利要求摘录截断未标记 truncated' % rid)
+                raw_cvs = raw_rec.get('claim_versions') if isinstance(raw_rec.get('claim_versions'), list) else []
+                cv_raw_by_id = {}
+                cv_raw_by_idx = []
+                for rv in raw_cvs:
+                    if isinstance(rv, dict):
+                        cv_raw_by_idx.append(str(rv.get('text') or ''))
+                        if rv.get('version_id') not in (None, ''):
+                            cv_raw_by_id[str(rv.get('version_id'))] = str(rv.get('text') or '')
+                for i, cv in enumerate(h.get('claim_versions') or []):
+                    if not isinstance(cv, dict):
+                        continue
+                    if len(cv.get('text_excerpt') or '') > sp_legal.GREEN_CLAIM_VERSION_LIMIT:
+                        lic_bad.append('%s 绿级权项版本摘录超长' % rid)
+                    raw_text = None
+                    vid = cv.get('version_id')
+                    if vid not in (None, '') and str(vid) in cv_raw_by_id:
+                        raw_text = cv_raw_by_id[str(vid)]
+                    elif i < len(cv_raw_by_idx):
+                        raw_text = cv_raw_by_idx[i]
+                    if (raw_text is not None and cv.get('text_excerpt') is not None
+                            and len(raw_text.strip()) > sp_legal.GREEN_CLAIM_VERSION_LIMIT
+                            and not cv.get('text_truncated')):
+                        lic_bad.append('%s 绿级权项版本截断未标记 text_truncated' % rid)
         for item in qr.get('restricted_items') or []:
             if item.get('license_level') != 'red':
                 lic_bad.append('restricted_items 含非红级条目: %s' % item.get('record_id'))

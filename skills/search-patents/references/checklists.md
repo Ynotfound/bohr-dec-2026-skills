@@ -26,14 +26,16 @@
 | `source_locator`、`locators`、子项 locator | `locators[]` | `hits[].locators`、`evidence[].hit_evidence[].locators` | LOCATOR |
 | `ocr_boundary`、`ocr_note`、`ocr` 标记 | 同名 | `hits[].ocr_boundary`、flags `U-OCR-BOUNDARY` | OCR-BOUNDARY |
 | `queries[]`（type 支持中英文别名） | `queries[]` | `query_results[]` | QUERY-TYPE |
+| 记录引用材料 `file`/`pdf`/`pdf_path`/`attachment`/`materials`/`document`/`path` 或 `.pdf`/`.txt`/`.md` 定位 | `auto` 抽取（`fields.text`/`locators`/`material_extraction`） | `fields.text`、`hits[].locators`、`material_extraction` | PDF-TEXT |
+| 来源 `access_status`/`login_required`/`http_status`/`available` 等；查询 `http_status`/`error`/`error_message`/`executed`/`status`/`skipped` 等 | 同名透传 | `query_results[].status=error`+`access_error`、`sources[].access_error`、`R-ACCESS-BLOCKED` | ACCESS-ERROR |
 | `output_contract` 任意键 | 同名 | 顶层同名键 + `contract_mapping` | CONTRACT |
 
 ## 3. 来源授权核验清单
 
 | 许可级别 | 可展示内容 | 引用上限 | 结果中的表现 |
 | --- | --- | --- | --- |
-| green | 标题、摘要、权利要求、正文摘录 | 摘要 ≤ 400 字符、权利要求 ≤ 300 字符并标注截断 | 可正常引用 |
-| yellow | 仅元数据 + 短引 | 标题 ≤ 200 字符；摘要/权利要求/法律观察 ≤ 160 字符 | `U-LICENSE-YELLOW`、`truncated`、`fields_withheld` |
+| green | 标题、摘要、权利要求、正文摘录 | 标题 ≤ 400、摘要 ≤ 600、权利要求 ≤ 1200、权项版本 ≤ 1000 字符，超长标注截断 | 可正常引用；`truncated`/`text_truncated` |
+| yellow | 仅元数据 + 短引 | 标题 ≤ 200 字符；摘要/权利要求/权项版本/法律状态 ≤ 160 字符 | `U-LICENSE-YELLOW`、`truncated`、`fields_withheld` |
 | red | 不展示标题、摘要、原文 | 0 | 仅 `restricted_items` 登记，字段隐去 |
 
 - [ ] 每个来源都有 `license_level`；写成 `license`/`access_level`/`绿`/`黄`/`红`/`amber`/`restricted` 时 auto 会归一，但需人工确认。
@@ -41,6 +43,8 @@
 - [ ] 记录级 `license_level`/`restrictions.license_level` 只可更严格，不可放宽来源等级。
 - [ ] 红级来源的法律状态观察也不展示原文（`restricted_observations` 计数）。
 - [ ] 不绕过登录、付费墙或授权控制；不把受限库原文粘贴进结果。
+- [ ] 来源/查询若含访问或接口异常（需登录授权、限流 429、5xx 不可用、未执行/跳过、执行报错），照实保留并由工具记为 `status: "error"` 与 `access_error`；不要绕过限制、不要补造结果，也不要把未取得结果写成无命中。
+- [ ] PDF 附件先抽取文本层并保留 `文件名#pN-Ln` 定位；扫描件标 `ocr_required: true`、加密件标 `encrypted: true`，改用环境 OCR/授权流程，不伪造文本。
 
 ## 4. 号码与同族核对清单
 
@@ -87,6 +91,7 @@
 | `R-RESTRICTED-ONLY` | 仅红级来源可能相关 | 授权环境查阅或换来源 |
 | `R-NUMBER-DIAGNOSTIC` | 号码诊断/校验位/kind/辖区歧义 | 核对号码格式与版本 |
 | `R-LICENSE-RED` / `R-LICENSE-UNREGISTERED` | 红级来源 / 未登记来源 | 授权使用或补登许可信息 |
+| `R-ACCESS-BLOCKED` | 查询/来源访问受限或接口异常（未取得结果） | 核对授权/限流/接口状态后重试；不绕过权限，不据缺失结果下无命中结论 |
 | `R-DATA-*` / `R-BUNDLE-*` | 输入警告与问题码 | 修正输入数据后重跑 |
 
 ## 8. 交付前自查清单
@@ -98,6 +103,9 @@
 - [ ] `case_brief.five_questions` 覆盖：要求保护什么、同族关联、当前法律状态、同主题分布、可展示与引用权利。
 - [ ] 红级来源未泄漏标题/摘要/原文（检查 `restricted_items` 无 `title`/`abstract`/`text_excerpt` 字段）。
 - [ ] 日期仅来自输入（不使用系统时钟），无随机数；同一 bundle 两次运行字节一致；输出 UTF-8 无 BOM。
+- [ ] 绿级超长字段带截断标记（`truncated`/`text_truncated`），`verify` C5 通过；`brief.md` 含五问答复小节。
+- [ ] 访问/接口异常查询为 `status: "error"`（非 `no_match`），`case_brief.completeness.error_queries`/`blocked_sources`、`summary.queries_error`/`sources_blocked` 与 `R-ACCESS-BLOCKED` 一致。
+- [ ] PDF 附件：有文本层已抽取并带 `文件名#pN-Ln` 定位；无文本层/加密/缺失已在 `_todo` 或回复中如实说明，未伪造文本。
 - [ ] 回复中说明已完成、部分完成、无法判断的部分及复核位置（`review_queue` 与 `run_status.not_completed`）。
 
 ## 9. 异常处置清单
@@ -106,4 +114,5 @@
 - [ ] `run` 内部异常：仍写出 `status=partial` 的降级 `result.json`（`SP-RUNTIME-ERROR`、`RUN-FAILED`），退出码 1；禁止手改 `verification`。
 - [ ] 空 `records` 或全部无效 → `SP-BUNDLE-EMPTY`；空 `queries` → `SP-QUERIES-EMPTY` 且状态 `partial`。
 - [ ] 字段类型异常（如 `claim_versions` 非数组）→ `SP-RECORD-FIELD-TYPE` 警告并忽略该字段，不崩溃。
-- [ ] 材料为 PDF/OCR/论文文本：先抽取文本并保留页码/段落定位，再按 `references/contract.md` 手工整理 bundle。
+- [ ] 材料为 PDF/OCR/论文文本：先用 `patents.py pdf` 或 `auto` 抽取文本层并保留 `文件名#pN-Ln` 页码/行定位；`SP-PDF-*` 或 `ocr_required`/`encrypted` 时改用环境 OCR/视觉工具或授权流程，再按 `references/contract.md` 整理 bundle。
+- [ ] `verify` 报绿级截断标记缺失：重新 `run` 生成结果，不手改 `truncated`/`text_truncated`。

@@ -9,7 +9,7 @@ description: "把研究目标转成可检验假设、可操作变量、对照、
 
 ## 1. 先读实际输入，尽早落盘
 
-1. 通读 `task.md` 与 `/input/case.json`；`inspect` 输出的 `input_files` 只列出同目录文件名与大小，用于判断还有哪些附件。先运行 `inspect` 查看实际顶层字段、检测到的候选方案、资源/价格/排期契约、参数域、来源和 `output_contract`，再按需阅读与任务直接相关且体积较小的文本文件（协议、价格表、排期等）；不要逐个打开大型或二进制附件，不把预算耗在读文件上。
+1. 通读 `task.md` 与 `/input/case.json`，并查看 `/input` 中除 `case.json` 外的其他实际文件（协议、价格表、排期、论文/PDF、说明等）；`inspect` 输出的 `input_files` 会列出同目录文件名与大小。先运行 `inspect` 查看实际顶层字段、检测到的候选方案、资源/价格/排期契约、参数域、来源和 `output_contract`，再按实际文件逐一核对：对任务真正相关的文件要读实际内容（含 PDF/文档中的来源、页码与关键数值），不要只看文件名或标签假设内容，也不要遗漏关键依据。
 2. 保留原始 `case_id`、字段结构和题面要求。若题面与脚本的默认规则不同，保留中间结果并在 `uncertainty` / `notes` 写明取舍。
 3. 在 `/app/work` 工作，交付写到 `/app/output`。**先**运行一次 `solve` 得到如实的基线 `result.json`，再依据实际材料与题面补充领域内容，最后 `verify` 复核。资源有限时优先交出保留全部契约字段、状态诚实的结果。
 
@@ -73,4 +73,4 @@ python3 -B "$S/scripts/plan_tool.py" demo demo-out
 
 ## 7. 自测与限制
 
-回归测试位于仓库 `tests/test_experiment_plans_skill.py`（50 项），可在仓库根目录运行 `python3 -B -m unittest discover -s tests -p "test_experiment_plans_skill.py" -v`。`verify` 会复核状态取值、`uncertainty` 非空、安全确认项存在、`output_contract` 字段齐全、预算/时间/机时/库存、参数域与 `allowed` 列表越界（错误），并把非数值参数缺域、判读标准缺失，以及 `partial` 结果在 `validation.infeasible` 已声明不可行时的预算/时间/机时/库存/样本量下限越界记为建议项（仅 `status=complete` 或未声明不可行时才计错误）。工具不做文献真实性核验、安全/伦理审批或供应商询价；有限参数域和设备量程须来自输入契约或实际手册；启发式键名提取对完全自定义的字段命名可能漏检，遇到未映射字段时按 `inspect` 输出手工映射并保留原始记录。
+回归测试位于仓库 `tests/test_experiment_plans_skill.py`（56 项），可在仓库根目录运行 `python3 -B -m unittest discover -s tests -p "test_experiment_plans_skill.py" -v`。`verify` 会复核状态取值、`uncertainty` 非空、安全确认项存在、`output_contract` 字段齐全、预算/时间/机时/库存、参数域与 `allowed` 列表越界（错误），并把非数值参数缺域、判读标准缺失，以及 `partial` 结果在 `validation.infeasible` 已声明不可行时的预算/时间/机时/库存/样本量下限越界记为建议项（仅 `status=complete` 或未声明不可行时才计错误）。工具不做文献真实性核验、安全/伦理审批或供应商询价；有限参数域和设备量程须来自输入契约或实际手册；预算/时间上限只从明确的上限键与数值型或「数值+单位/币种」取值识别，叙述性文本、日期字符串以及名称带 `min`/秒/循环/读数等参数语义的键不会被误当作小时上限。启发式键名提取对完全自定义的字段命名可能漏检，遇到未映射字段时按 `inspect` 输出手工映射并保留原始记录。

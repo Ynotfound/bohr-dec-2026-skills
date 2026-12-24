@@ -1,0 +1,982 @@
+{
+  "schema": "plugin-personal-result/v1",
+  "plugin": "plugin-personal",
+  "version": "1.0.0",
+  "case_id": "plugin-personal-sample",
+  "status": "complete",
+  "summary": {
+    "entries": 11,
+    "sources": 3,
+    "checks_passed": 10,
+    "checks_total": 10,
+    "verified": true
+  },
+  "entries": [
+    {
+      "id": "E01",
+      "label": "Sample A specific capacity at -20 °C",
+      "quantity": "specific_capacity",
+      "status": "ok",
+      "raw_cell": "312 ± 3",
+      "value_text": "312",
+      "value_decimal": "312",
+      "uncertainty": "3",
+      "unit_raw": "mAh g-1",
+      "unit_canonical": "mAh/g",
+      "unit_known": true,
+      "dimension": "specific_capacity",
+      "unit_from": "header",
+      "header_unit": "mAh g-1",
+      "unit_conflict": false,
+      "note": "diglyme electrolyte",
+      "provenance": {
+        "source_id": "s_cap",
+        "file": "tables/capacity.csv",
+        "sha256": "da717e8616ea98b9cc2050aada9bc25c64bc51fe4c601398570fea9bfb0f3db0",
+        "format": "csv",
+        "row": 1,
+        "row_line": 2,
+        "row_start_line": 2,
+        "column": "E",
+        "column_index": 5,
+        "header": "Capacity (mAh g-1)"
+      }
+    },
+    {
+      "id": "E02",
+      "label": "Sample B specific capacity at -20 °C",
+      "quantity": "specific_capacity",
+      "status": "ok",
+      "raw_cell": "287 ± 4",
+      "value_text": "287",
+      "value_decimal": "287",
+      "uncertainty": "4",
+      "unit_raw": "mAh g-1",
+      "unit_canonical": "mAh/g",
+      "unit_known": true,
+      "dimension": "specific_capacity",
+      "unit_from": "header",
+      "header_unit": "mAh g-1",
+      "unit_conflict": false,
+      "note": "",
+      "provenance": {
+        "source_id": "s_cap",
+        "file": "tables/capacity.csv",
+        "sha256": "da717e8616ea98b9cc2050aada9bc25c64bc51fe4c601398570fea9bfb0f3db0",
+        "format": "csv",
+        "row": 2,
+        "row_line": 3,
+        "row_start_line": 3,
+        "column": "E",
+        "column_index": 5,
+        "header": "Capacity (mAh g-1)"
+      }
+    },
+    {
+      "id": "E03",
+      "label": "Test temperature for sample A",
+      "quantity": "temperature",
+      "status": "ok",
+      "raw_cell": "−20",
+      "value_text": "-20",
+      "value_decimal": "-20",
+      "uncertainty": null,
+      "unit_raw": "°C",
+      "unit_canonical": "°C",
+      "unit_known": true,
+      "dimension": "temperature",
+      "unit_from": "header",
+      "header_unit": "°C",
+      "unit_conflict": false,
+      "note": "",
+      "provenance": {
+        "source_id": "s_cap",
+        "file": "tables/capacity.csv",
+        "sha256": "da717e8616ea98b9cc2050aada9bc25c64bc51fe4c601398570fea9bfb0f3db0",
+        "format": "csv",
+        "row": 1,
+        "row_line": 2,
+        "row_start_line": 2,
+        "column": "D",
+        "column_index": 4,
+        "header": "Temperature (°C)"
+      }
+    },
+    {
+      "id": "E04",
+      "label": "Control sample C specific capacity at 25 °C",
+      "quantity": "specific_capacity",
+      "status": "ok",
+      "raw_cell": "341 ± 5",
+      "value_text": "341",
+      "value_decimal": "341",
+      "uncertainty": "5",
+      "unit_raw": "mAh g-1",
+      "unit_canonical": "mAh/g",
+      "unit_known": true,
+      "dimension": "specific_capacity",
+      "unit_from": "header",
+      "header_unit": "mAh g-1",
+      "unit_conflict": false,
+      "note": "",
+      "provenance": {
+        "source_id": "s_cap",
+        "file": "tables/capacity.csv",
+        "sha256": "da717e8616ea98b9cc2050aada9bc25c64bc51fe4c601398570fea9bfb0f3db0",
+        "format": "csv",
+        "row": 3,
+        "row_line": 4,
+        "row_start_line": 4,
+        "column": "E",
+        "column_index": 5,
+        "header": "Capacity (mAh g-1)"
+      }
+    },
+    {
+      "id": "E05",
+      "label": "Capacity retention sample A after 1000 cycles",
+      "quantity": "retention",
+      "status": "ok",
+      "raw_cell": "84.6",
+      "value_text": "84.6",
+      "value_decimal": "84.6",
+      "uncertainty": null,
+      "unit_raw": "%",
+      "unit_canonical": "%",
+      "unit_known": true,
+      "dimension": "percentage",
+      "unit_from": "header",
+      "header_unit": "%",
+      "unit_conflict": false,
+      "note": "",
+      "provenance": {
+        "source_id": "s_ret",
+        "file": "tables/retention.md",
+        "sha256": "0ebdd6ccd39809b2b6a9ee69b534c2f36237c22d24149d39fa96f2cbe2ae283c",
+        "format": "markdown",
+        "row": 1,
+        "row_line": 3,
+        "row_start_line": 3,
+        "column": "B",
+        "column_index": 2,
+        "header": "Retention (%)"
+      }
+    },
+    {
+      "id": "E06",
+      "label": "Post-mortem electrode thickness sample A",
+      "quantity": "thickness",
+      "status": "ok",
+      "raw_cell": "45",
+      "value_text": "45",
+      "value_decimal": "45",
+      "uncertainty": null,
+      "unit_raw": "µm",
+      "unit_canonical": "µm",
+      "unit_known": true,
+      "dimension": "length",
+      "unit_from": "header",
+      "header_unit": "µm",
+      "unit_conflict": false,
+      "note": "",
+      "provenance": {
+        "source_id": "s_sam",
+        "file": "tables/samples.json",
+        "sha256": "4f61bcafe4e66cf095eee2a8cdae5c33c8b7a964a48ea918be4156c2ca474ecd",
+        "format": "json",
+        "row": 1,
+        "row_line": null,
+        "row_start_line": null,
+        "column": "C",
+        "column_index": 3,
+        "header": "Thickness (µm)"
+      }
+    },
+    {
+      "id": "E07",
+      "label": "Stack pressure sample A",
+      "quantity": "pressure",
+      "status": "ok",
+      "raw_cell": "1.20",
+      "value_text": "1.20",
+      "value_decimal": "1.2",
+      "uncertainty": null,
+      "unit_raw": "MPa",
+      "unit_canonical": "MPa",
+      "unit_known": true,
+      "dimension": "pressure",
+      "unit_from": "header",
+      "header_unit": "MPa",
+      "unit_conflict": false,
+      "note": "",
+      "provenance": {
+        "source_id": "s_sam",
+        "file": "tables/samples.json",
+        "sha256": "4f61bcafe4e66cf095eee2a8cdae5c33c8b7a964a48ea918be4156c2ca474ecd",
+        "format": "json",
+        "row": 1,
+        "row_line": null,
+        "row_start_line": null,
+        "column": "B",
+        "column_index": 2,
+        "header": "Pressure (MPa)"
+      }
+    },
+    {
+      "id": "E08",
+      "label": "Test temperature for sample C",
+      "quantity": "temperature",
+      "status": "ok",
+      "raw_cell": "25",
+      "value_text": "25",
+      "value_decimal": "25",
+      "uncertainty": null,
+      "unit_raw": "°C",
+      "unit_canonical": "°C",
+      "unit_known": true,
+      "dimension": "temperature",
+      "unit_from": "header",
+      "header_unit": "°C",
+      "unit_conflict": false,
+      "note": "",
+      "provenance": {
+        "source_id": "s_cap",
+        "file": "tables/capacity.csv",
+        "sha256": "da717e8616ea98b9cc2050aada9bc25c64bc51fe4c601398570fea9bfb0f3db0",
+        "format": "csv",
+        "row": 3,
+        "row_line": 4,
+        "row_start_line": 4,
+        "column": "D",
+        "column_index": 4,
+        "header": "Temperature (°C)"
+      }
+    },
+    {
+      "id": "E09",
+      "label": "C-rate of the sample A capacity value",
+      "quantity": "c_rate",
+      "status": "ok",
+      "raw_cell": "0.2",
+      "value_text": "0.2",
+      "value_decimal": "0.2",
+      "uncertainty": null,
+      "unit_raw": "C",
+      "unit_canonical": "C",
+      "unit_known": true,
+      "dimension": "c_rate",
+      "unit_from": "header",
+      "header_unit": "C",
+      "unit_conflict": false,
+      "note": "",
+      "provenance": {
+        "source_id": "s_cap",
+        "file": "tables/capacity.csv",
+        "sha256": "da717e8616ea98b9cc2050aada9bc25c64bc51fe4c601398570fea9bfb0f3db0",
+        "format": "csv",
+        "row": 1,
+        "row_line": 2,
+        "row_start_line": 2,
+        "column": "F",
+        "column_index": 6,
+        "header": "Rate (C)"
+      }
+    },
+    {
+      "id": "E10",
+      "label": "Capacity retention sample B after 1000 cycles",
+      "quantity": "retention",
+      "status": "ok",
+      "raw_cell": "71.2",
+      "value_text": "71.2",
+      "value_decimal": "71.2",
+      "uncertainty": null,
+      "unit_raw": "%",
+      "unit_canonical": "%",
+      "unit_known": true,
+      "dimension": "percentage",
+      "unit_from": "header",
+      "header_unit": "%",
+      "unit_conflict": false,
+      "note": "",
+      "provenance": {
+        "source_id": "s_ret",
+        "file": "tables/retention.md",
+        "sha256": "0ebdd6ccd39809b2b6a9ee69b534c2f36237c22d24149d39fa96f2cbe2ae283c",
+        "format": "markdown",
+        "row": 2,
+        "row_line": 4,
+        "row_start_line": 4,
+        "column": "B",
+        "column_index": 2,
+        "header": "Retention (%)"
+      }
+    },
+    {
+      "id": "E11",
+      "label": "Sample A reversible capacity from the retention table",
+      "quantity": "specific_capacity",
+      "status": "ok",
+      "raw_cell": "310",
+      "value_text": "310",
+      "value_decimal": "310",
+      "uncertainty": null,
+      "unit_raw": "mA h g^-1",
+      "unit_canonical": "mAh/g",
+      "unit_known": true,
+      "dimension": "specific_capacity",
+      "unit_from": "header",
+      "header_unit": "mA h g^-1",
+      "unit_conflict": false,
+      "note": "",
+      "provenance": {
+        "source_id": "s_ret",
+        "file": "tables/retention.md",
+        "sha256": "0ebdd6ccd39809b2b6a9ee69b534c2f36237c22d24149d39fa96f2cbe2ae283c",
+        "format": "markdown",
+        "row": 1,
+        "row_line": 3,
+        "row_start_line": 3,
+        "column": "E",
+        "column_index": 5,
+        "header": "Reversible capacity (mA h g^-1)"
+      }
+    }
+  ],
+  "sources": [
+    {
+      "id": "s_cap",
+      "file": "tables/capacity.csv",
+      "format": "csv",
+      "sha256": "da717e8616ea98b9cc2050aada9bc25c64bc51fe4c601398570fea9bfb0f3db0",
+      "bytes": 197,
+      "n_rows": 3,
+      "n_cols": 7,
+      "header": [
+        "Sample",
+        "Sample ID",
+        "Electrolyte",
+        "Temperature (°C)",
+        "Capacity (mAh g-1)",
+        "Rate (C)",
+        "Cycles"
+      ],
+      "columns": [
+        {
+          "letter": "A",
+          "index": 1,
+          "name": "Sample"
+        },
+        {
+          "letter": "B",
+          "index": 2,
+          "name": "Sample ID"
+        },
+        {
+          "letter": "C",
+          "index": 3,
+          "name": "Electrolyte"
+        },
+        {
+          "letter": "D",
+          "index": 4,
+          "name": "Temperature (°C)"
+        },
+        {
+          "letter": "E",
+          "index": 5,
+          "name": "Capacity (mAh g-1)"
+        },
+        {
+          "letter": "F",
+          "index": 6,
+          "name": "Rate (C)"
+        },
+        {
+          "letter": "G",
+          "index": 7,
+          "name": "Cycles"
+        }
+      ]
+    },
+    {
+      "id": "s_ret",
+      "file": "tables/retention.md",
+      "format": "markdown",
+      "sha256": "0ebdd6ccd39809b2b6a9ee69b534c2f36237c22d24149d39fa96f2cbe2ae283c",
+      "bytes": 247,
+      "n_rows": 3,
+      "n_cols": 5,
+      "header": [
+        "Sample",
+        "Retention (%)",
+        "Coulombic efficiency (%)",
+        "Current density (mA cm-2)",
+        "Reversible capacity (mA h g^-1)"
+      ],
+      "columns": [
+        {
+          "letter": "A",
+          "index": 1,
+          "name": "Sample"
+        },
+        {
+          "letter": "B",
+          "index": 2,
+          "name": "Retention (%)"
+        },
+        {
+          "letter": "C",
+          "index": 3,
+          "name": "Coulombic efficiency (%)"
+        },
+        {
+          "letter": "D",
+          "index": 4,
+          "name": "Current density (mA cm-2)"
+        },
+        {
+          "letter": "E",
+          "index": 5,
+          "name": "Reversible capacity (mA h g^-1)"
+        }
+      ]
+    },
+    {
+      "id": "s_sam",
+      "file": "tables/samples.json",
+      "format": "json",
+      "sha256": "4f61bcafe4e66cf095eee2a8cdae5c33c8b7a964a48ea918be4156c2ca474ecd",
+      "bytes": 242,
+      "n_rows": 2,
+      "n_cols": 4,
+      "header": [
+        "Sample",
+        "Pressure (MPa)",
+        "Thickness (µm)",
+        "Mass loading (mg cm-2)"
+      ],
+      "columns": [
+        {
+          "letter": "A",
+          "index": 1,
+          "name": "Sample"
+        },
+        {
+          "letter": "B",
+          "index": 2,
+          "name": "Pressure (MPa)"
+        },
+        {
+          "letter": "C",
+          "index": 3,
+          "name": "Thickness (µm)"
+        },
+        {
+          "letter": "D",
+          "index": 4,
+          "name": "Mass loading (mg cm-2)"
+        }
+      ]
+    }
+  ],
+  "unit_conflict_groups": [],
+  "issues": [],
+  "draft_check": {
+    "citations_total": 11,
+    "ok": 11,
+    "problems": 0,
+    "problem_counts": {},
+    "untraced_total": 0,
+    "passed": true,
+    "citations": [
+      {
+        "id": "E01",
+        "line": 5,
+        "column": 81,
+        "status": "ok",
+        "detail": "",
+        "token": "312 ± 3 mAh g-1",
+        "expected": {
+          "value": "312",
+          "uncertainty": "3",
+          "unit": "mAh/g"
+        },
+        "found": {
+          "value": "312",
+          "uncertainty": "3",
+          "unit_raw": "mAh g-1",
+          "unit_canonical": "mAh/g"
+        }
+      },
+      {
+        "id": "E09",
+        "line": 5,
+        "column": 97,
+        "status": "ok",
+        "detail": "",
+        "token": "0.2 C",
+        "expected": {
+          "value": "0.2",
+          "uncertainty": null,
+          "unit": "C"
+        },
+        "found": {
+          "value": "0.2",
+          "uncertainty": null,
+          "unit_raw": "C",
+          "unit_canonical": "C"
+        }
+      },
+      {
+        "id": "E03",
+        "line": 5,
+        "column": 115,
+        "status": "ok",
+        "detail": "",
+        "token": "−20 °C",
+        "expected": {
+          "value": "-20",
+          "uncertainty": null,
+          "unit": "°C"
+        },
+        "found": {
+          "value": "-20",
+          "uncertainty": null,
+          "unit_raw": "°C",
+          "unit_canonical": "°C"
+        }
+      },
+      {
+        "id": "E11",
+        "line": 5,
+        "column": 188,
+        "status": "ok",
+        "detail": "",
+        "token": "310 mA h g^-1",
+        "expected": {
+          "value": "310",
+          "uncertainty": null,
+          "unit": "mAh/g"
+        },
+        "found": {
+          "value": "310",
+          "uncertainty": null,
+          "unit_raw": "mA h g^-1",
+          "unit_canonical": "mAh/g"
+        }
+      },
+      {
+        "id": "E05",
+        "line": 5,
+        "column": 218,
+        "status": "ok",
+        "detail": "",
+        "token": "84.6%",
+        "expected": {
+          "value": "84.6",
+          "uncertainty": null,
+          "unit": "%"
+        },
+        "found": {
+          "value": "84.6",
+          "uncertainty": null,
+          "unit_raw": "%",
+          "unit_canonical": "%"
+        }
+      },
+      {
+        "id": "E02",
+        "line": 7,
+        "column": 36,
+        "status": "ok",
+        "detail": "",
+        "token": "287 ± 4 mAh g-1",
+        "expected": {
+          "value": "287",
+          "uncertainty": "4",
+          "unit": "mAh/g"
+        },
+        "found": {
+          "value": "287",
+          "uncertainty": "4",
+          "unit_raw": "mAh g-1",
+          "unit_canonical": "mAh/g"
+        }
+      },
+      {
+        "id": "E10",
+        "line": 7,
+        "column": 88,
+        "status": "ok",
+        "detail": "",
+        "token": "71.2%",
+        "expected": {
+          "value": "71.2",
+          "uncertainty": null,
+          "unit": "%"
+        },
+        "found": {
+          "value": "71.2",
+          "uncertainty": null,
+          "unit_raw": "%",
+          "unit_canonical": "%"
+        }
+      },
+      {
+        "id": "E04",
+        "line": 7,
+        "column": 144,
+        "status": "ok",
+        "detail": "",
+        "token": "341 ± 5 mAh g-1",
+        "expected": {
+          "value": "341",
+          "uncertainty": "5",
+          "unit": "mAh/g"
+        },
+        "found": {
+          "value": "341",
+          "uncertainty": "5",
+          "unit_raw": "mAh g-1",
+          "unit_canonical": "mAh/g"
+        }
+      },
+      {
+        "id": "E08",
+        "line": 7,
+        "column": 160,
+        "status": "ok",
+        "detail": "",
+        "token": "25 °C",
+        "expected": {
+          "value": "25",
+          "uncertainty": null,
+          "unit": "°C"
+        },
+        "found": {
+          "value": "25",
+          "uncertainty": null,
+          "unit_raw": "°C",
+          "unit_canonical": "°C"
+        }
+      },
+      {
+        "id": "E06",
+        "line": 9,
+        "column": 45,
+        "status": "ok",
+        "detail": "",
+        "token": "45 µm",
+        "expected": {
+          "value": "45",
+          "uncertainty": null,
+          "unit": "µm"
+        },
+        "found": {
+          "value": "45",
+          "uncertainty": null,
+          "unit_raw": "µm",
+          "unit_canonical": "µm"
+        }
+      },
+      {
+        "id": "E07",
+        "line": 9,
+        "column": 88,
+        "status": "ok",
+        "detail": "",
+        "token": "1.20 MPa",
+        "expected": {
+          "value": "1.2",
+          "uncertainty": null,
+          "unit": "MPa"
+        },
+        "found": {
+          "value": "1.2",
+          "uncertainty": null,
+          "unit_raw": "MPa",
+          "unit_canonical": "MPa"
+        }
+      }
+    ],
+    "untraced": [],
+    "allow": [],
+    "draft_file": "draft.md",
+    "line_count": 10
+  },
+  "verification": {
+    "verified": true,
+    "entries": 11,
+    "ok": 11,
+    "failed": 0,
+    "hash_ok": 11,
+    "raw_ok": 11,
+    "value_ok": 11,
+    "results": [
+      {
+        "id": "E01",
+        "file": "tables/capacity.csv",
+        "row": 1,
+        "column": "E",
+        "hash_match": true,
+        "raw_match": true,
+        "value_match": true,
+        "status": "ok",
+        "detail": ""
+      },
+      {
+        "id": "E02",
+        "file": "tables/capacity.csv",
+        "row": 2,
+        "column": "E",
+        "hash_match": true,
+        "raw_match": true,
+        "value_match": true,
+        "status": "ok",
+        "detail": ""
+      },
+      {
+        "id": "E03",
+        "file": "tables/capacity.csv",
+        "row": 1,
+        "column": "D",
+        "hash_match": true,
+        "raw_match": true,
+        "value_match": true,
+        "status": "ok",
+        "detail": ""
+      },
+      {
+        "id": "E04",
+        "file": "tables/capacity.csv",
+        "row": 3,
+        "column": "E",
+        "hash_match": true,
+        "raw_match": true,
+        "value_match": true,
+        "status": "ok",
+        "detail": ""
+      },
+      {
+        "id": "E05",
+        "file": "tables/retention.md",
+        "row": 1,
+        "column": "B",
+        "hash_match": true,
+        "raw_match": true,
+        "value_match": true,
+        "status": "ok",
+        "detail": ""
+      },
+      {
+        "id": "E06",
+        "file": "tables/samples.json",
+        "row": 1,
+        "column": "C",
+        "hash_match": true,
+        "raw_match": true,
+        "value_match": true,
+        "status": "ok",
+        "detail": ""
+      },
+      {
+        "id": "E07",
+        "file": "tables/samples.json",
+        "row": 1,
+        "column": "B",
+        "hash_match": true,
+        "raw_match": true,
+        "value_match": true,
+        "status": "ok",
+        "detail": ""
+      },
+      {
+        "id": "E08",
+        "file": "tables/capacity.csv",
+        "row": 3,
+        "column": "D",
+        "hash_match": true,
+        "raw_match": true,
+        "value_match": true,
+        "status": "ok",
+        "detail": ""
+      },
+      {
+        "id": "E09",
+        "file": "tables/capacity.csv",
+        "row": 1,
+        "column": "F",
+        "hash_match": true,
+        "raw_match": true,
+        "value_match": true,
+        "status": "ok",
+        "detail": ""
+      },
+      {
+        "id": "E10",
+        "file": "tables/retention.md",
+        "row": 2,
+        "column": "B",
+        "hash_match": true,
+        "raw_match": true,
+        "value_match": true,
+        "status": "ok",
+        "detail": ""
+      },
+      {
+        "id": "E11",
+        "file": "tables/retention.md",
+        "row": 1,
+        "column": "E",
+        "hash_match": true,
+        "raw_match": true,
+        "value_match": true,
+        "status": "ok",
+        "detail": ""
+      }
+    ]
+  },
+  "checks": [
+    {
+      "id": "V01",
+      "name": "sources_loaded_with_hashes",
+      "passed": true,
+      "detail": "3 source(s), sha256 recorded for all"
+    },
+    {
+      "id": "V02",
+      "name": "cells_match_source_reread",
+      "passed": true,
+      "detail": "raw_match=11/11 value_match=11/11 hash_match=11/11"
+    },
+    {
+      "id": "V03",
+      "name": "numeric_values_parsed",
+      "passed": true,
+      "detail": "11/11 entries parsed to a numeric value"
+    },
+    {
+      "id": "V04",
+      "name": "canonical_unit_consistency",
+      "passed": true,
+      "detail": "quantity_groups=6 conflicts=0 cell_header_mismatch=0 unknown_units=0"
+    },
+    {
+      "id": "V05",
+      "name": "provenance_complete",
+      "passed": true,
+      "detail": "11/11 entries carry source/row/column/header/hash"
+    },
+    {
+      "id": "V06",
+      "name": "ledger_roundtrip",
+      "passed": true,
+      "detail": "ledger.json round-trips identically (11 entries)"
+    },
+    {
+      "id": "V07",
+      "name": "compare_tables_match_entries",
+      "passed": true,
+      "detail": "compare.csv rows=11 compare.md rows=11 entries=11"
+    },
+    {
+      "id": "V08",
+      "name": "provenance_document_complete",
+      "passed": true,
+      "detail": "11/11 entry ids documented with source context"
+    },
+    {
+      "id": "V09",
+      "name": "draft_citations_traceable",
+      "passed": true,
+      "detail": "citations=11 ok=11 problems=0 untraced=0"
+    },
+    {
+      "id": "V10",
+      "name": "privacy_and_determinism",
+      "passed": true,
+      "detail": "scanned 5 file(s) + ledger data; private fragments=0; no timestamps in outputs"
+    }
+  ],
+  "metrics": {
+    "sources": 3,
+    "entries": 11,
+    "selection_issues": 0,
+    "non_numeric_cells": 0,
+    "cell_header_unit_mismatches": 0,
+    "unit_conflict_groups": 0,
+    "entries_with_provenance": 11,
+    "entries_parsed": 11,
+    "unit_from_cell": 0,
+    "unit_from_header": 11,
+    "unit_from_none": 0,
+    "entries_with_uncertainty": 3,
+    "raw_unit_spellings": [
+      "%",
+      "C",
+      "MPa",
+      "mA h g^-1",
+      "mAh g-1",
+      "°C",
+      "µm"
+    ],
+    "canonical_units": [
+      "%",
+      "C",
+      "MPa",
+      "mAh/g",
+      "°C",
+      "µm"
+    ],
+    "variant_entries_normalized": 4,
+    "verified_entries": 11,
+    "verify_failed": 0,
+    "draft_citations": 11,
+    "draft_ok": 11,
+    "draft_problems": 0,
+    "draft_untraced": 0,
+    "checks_passed": 10,
+    "checks_total": 10
+  },
+  "naive_comparison": {
+    "naive": {
+      "approach": "手工复制原表单元格文本进比较表：不解析数值/单位，不记录出处，不设复核",
+      "distinct_unit_spellings": 7,
+      "traceable_entries": 0,
+      "unit_normalized_entries": 0,
+      "header_unit_entries_lost": 11,
+      "uncertainty_captured": 0,
+      "verified_against_source": 0,
+      "draft_values_checkable": 0,
+      "draft_mismatch_detectable": false
+    },
+    "method": {
+      "approach": "parse_cell 解析数值+单位并规范化，记录逐格 provenance，独立回读复核，稿件 [@ID] 引用核对",
+      "distinct_unit_spellings": 6,
+      "raw_spellings_absorbed": 7,
+      "variant_entries_normalized": 4,
+      "traceable_entries": 11,
+      "header_unit_entries_recovered": 11,
+      "uncertainty_captured": 3,
+      "verified_against_source": 11,
+      "draft_values_checkable": 11,
+      "draft_mismatch_detectable": true
+    }
+  },
+  "deliverables": [
+    "ledger.json",
+    "compare.csv",
+    "compare.md",
+    "provenance.md",
+    "draft_check.json",
+    "result.json"
+  ],
+  "uncertainty": [],
+  "limitations": [
+    "单位规范化只做同义写法归并（如 mAh g-1 / mA h g^-1 -> mAh/g），不做量纲换算或数值缩放（°C 不换算为 K，Ah/kg 不折算为 mAh/g）；同一量出现不同规范单位时只标 unit_conflict，不自动裁定。",
+    "数值解析按单元格文本确定性完成：支持 ± 不确定度、千分位与科学计数法；范围值、不等式、括号负号或带脚注标记的单元格记为 unparsed，需人工处理。",
+    "稿件核对依赖显式 [@条目ID] 引用标记，只检查紧跟标记之前的“数值+单位”记号；未带单位或未紧邻标记的数字不做语义猜测。",
+    "不调用模型、不联网；不做 OCR 或 PDF/Excel 二进制表格解析（仅 CSV/TSV/分号分隔文本、Markdown 管道表、JSON 表）。"
+  ]
+}

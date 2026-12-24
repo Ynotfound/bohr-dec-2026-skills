@@ -10,7 +10,7 @@
 | 目标 | `objective`/`goal`/`research_goal`/`question`/`task` 等字符串 |
 | 候选方案 | 递归列表项或字典值，具备 ≥3 个方案特征键且含 `parameters`/`steps`/`controls`/`hypotheses`/`variables` 之一 |
 | 资源/价格/排期契约 | 递归列表中带 `price`/`unit_cost`/`stock`/`available_hours`/`booked_hours`/`bookings`/`capacity_hours` 等键的对象；按 `id`/`name` 合并 |
-| 预算/时间上限 | `budget`/`budget_cap`/`max_cost`/`cost_cap` 等；`time_cap_hours`/`max_hours`/`deadline_hours`/`lab_hours`/`time_limit` 等（`days` 按 1 天 = 8 实验小时折算并记入假设） |
+| 预算/时间上限 | `budget`/`budget_cap`/`max_cost`/`cost_cap` 等；`time_cap_hours`/`max_hours`/`deadline_hours`/`lab_hours`/`time_limit` 等（`days` 按 1 天 = 8 实验小时折算并记入假设）；只接受数值或「数值 + 单位/币种」的简洁取值，叙述性文本与日期字符串被忽略；键名含 `minute`/`second`/`incubat`/`cycle`/`reaction`/`read`/`scan`/`wash`/`step`/`min`/`sec`/`ms` 等参数语义时不按小时上限解读；`output_contract` 子树不参与上限、参数域、资源与来源扫描 |
 | 有限参数域 | `domains`/`parameter_domains`/`allowed_values`/`finite_domains`/`levels`/`grid` 下的字典（参数名 → 取值列表）或 `{name, allowed}` 列表 |
 | 来源 | 带 `id`/`title` 且有 `quote`/`text`/`excerpt`/`locator`/`page`/`path`/`lines` 的列表项；字典映射只在来源类容器（`sources`/`references`/`evidence`/`citations`/`literature`/`documents`/`attachments` 等，或带上述定位字段的条目）中收集，跳过 `output_contract`/`resources`/`domains`/`plans` 等子树；`quote` 截断到 4000 字符 |
 | `output_contract` | 顶层或嵌套的 `output_contract`/`required_output`/`output_schema`（字典字段说明或字段名列表） |
@@ -40,7 +40,7 @@
 }
 ```
 
-输入字段别名：`hypothesis/hypotheses`、`variables/factors`、`controls/control_groups`、`equipment/devices`、`materials/reagents/consumables`、`steps/protocol`、`parameters/params`、`risks/risk_register/failure_modes`、`decision_criteria/acceptance_criteria/success_criteria/decision_rules/judgment_criteria/criteria`（中文键 `判读标准/判定标准/验收标准/成功标准/判定规则` 等也识别）、`duration_min/duration/minutes`、`duration_min_per_sample/per_sample_min`、`qty_per_sample/per_sample_qty`、`per_sample`（布尔时配合 `qty`）、参数级 `allowed` 列表。字典形式的列表（如 `parameters: {温度: 37}`）也接受；假设/判读标准字典里的 `id`、`source`、`locator` 等元数据键不会当作正文。最小样本量识别 `min_samples/min_sample_size/min_samples_per_plan/min_n` 等，不会把 `min_sample_volume` 误读为样本量下限。
+输入字段别名：`hypothesis/hypotheses`、`variables/factors`、`controls/control_groups`、`equipment/devices`、`materials/reagents/consumables`、`steps/protocol`、`parameters/params`、`risks/risk_register/failure_modes`、`decision_criteria/acceptance_criteria/success_criteria/decision_rules/judgment_criteria/criteria`（中文键 `判读标准/判定标准/验收标准/成功标准/判定规则` 等也识别）、`duration_min/duration/minutes`（或 `duration_hours/duration_h/fixed_hours` 按 ×60 折算分钟）、`duration_min_per_sample/per_sample_min`（或 `per_sample_hours/hours_per_sample`）、`qty_per_sample/per_sample_qty`、`per_sample`（布尔时配合 `qty`）、参数级 `allowed` 列表。字典形式的列表（如 `parameters: {温度: 37}`）也接受；假设/判读标准字典里的 `id`、`source`、`locator` 等元数据键不会当作正文。最小样本量识别 `min_samples/min_sample_size/min_samples_per_plan/min_n` 等，不会把 `min_sample_volume` 误读为样本量下限。
 
 ## 3. `result.json` 顶层结构 `ep.result.v1`
 
@@ -49,7 +49,7 @@
 | `case_id` | 保留输入标识 |
 | `status` | `complete` / `partial` / `needs_input` / `failed` |
 | `objective` | 输入目标文本（若有） |
-| `inputs_observed` | 输入顶层键、识别数量、warnings、assumptions；命令行 `solve` 另附 `input_files`（同目录文件名与大小） |
+| `inputs_observed` | 输入顶层键、识别数量、warnings、assumptions；命令行 `solve` 另附 `input_files`（同目录文件名与大小，供逐一核对实际输入文件内容） |
 | `sources` | 规范化来源定位（id、title、locator、excerpt 800 字符、quote 上限 4000 字符、locator_path） |
 | `resource_contract` | 预算/时间上限、货币、规范化资源列表、`has_resource_contract` |
 | `domains` | 有限参数域 |

@@ -1,0 +1,76 @@
+{
+  "protocol": "plugin-team/handoff-v1",
+  "kind": "verify_report",
+  "batch_id": "GS-2026-v2",
+  "batch_sha256": "0b5f63fac438bce9f040db572f47c0aa00b58bdb881c1c8850cd309f24e52418",
+  "batch_version": 2,
+  "ok": true,
+  "workflow_status": "complete",
+  "passed": 8,
+  "failed": 0,
+  "checks": [
+    {
+      "name": "screen_a_integrity",
+      "ok": true,
+      "critical": true,
+      "detail": "在效 12 条，待重筛 0 条，未筛 0 条"
+    },
+    {
+      "name": "screen_b_integrity",
+      "ok": true,
+      "critical": true,
+      "detail": "在效 12 条，待重筛 0 条，未筛 0 条"
+    },
+    {
+      "name": "merge_recomputed",
+      "ok": true,
+      "critical": true,
+      "detail": "需讨论 2 条，一致 10 条，一致率 0.8333，kappa 0.6571"
+    },
+    {
+      "name": "resolutions_valid",
+      "ok": true,
+      "critical": true,
+      "detail": "在效裁定 2 条，归档裁定 1 条"
+    },
+    {
+      "name": "final_table_recomputed",
+      "ok": true,
+      "critical": true,
+      "detail": "定稿 12 条：保留 7 / 排除 5 / 待定 0 / 未决 0，状态 complete"
+    },
+    {
+      "name": "contributions_recomputed",
+      "ok": true,
+      "critical": true,
+      "detail": "贡献报告与重算一致"
+    },
+    {
+      "name": "artifact_hashes",
+      "ok": true,
+      "critical": true,
+      "detail": "6 个产物与 workshop_log.json 最后记录的 sha256 一致"
+    },
+    {
+      "name": "ledger_integrity",
+      "ok": true,
+      "critical": true,
+      "detail": "14 条交接记录，动作 init,screen,screen,merge,screen,merge,resolve,finalize,revise,screen,screen,merge,resolve,finalize"
+    },
+    {
+      "name": "workflow_complete",
+      "ok": true,
+      "critical": false,
+      "detail": "status=complete，未决 0，待定 0，待重筛 0"
+    }
+  ],
+  "artifacts": {
+    "batch.json": "0b5f63fac438bce9f040db572f47c0aa00b58bdb881c1c8850cd309f24e52418",
+    "out/01_screened_a.json": "df5a96b7ef84a72026a9732d133ecafe8925418e24b2a35f3d7efc84e99700e9",
+    "out/02_screened_b.json": "043fe7d565199734ca3c9ca5e52a663e284677d490348c8abd3e2e4f79bea4f5",
+    "out/03_disagreements.json": "309bc97a7ee2e9679cbacdba463db0cd1531c8ad38a028aa7df4d6bfcdf66fa9",
+    "out/03_disagreements.md": "fa1d7f96b57de7a62cd752ffc1f7b89e97624c515cf1a4197a632e4f287436b0",
+    "out/04_final_decisions.json": "f4a0e7bc4b79f95c41953ca884f2e383db91543af73a5e58c01cc2328bf11ffa",
+    "out/05_contribution_report.json": "7dee8f284c6a5cca3050120de439ecf8cbd45c01e87126878310a3c36cac6d70"
+  }
+}

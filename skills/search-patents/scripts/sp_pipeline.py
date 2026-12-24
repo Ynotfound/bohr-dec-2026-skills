@@ -8,7 +8,7 @@ import sp_legal
 import sp_numbers
 import sp_search
 
-VERSION = 'search-patents/1.1'
+VERSION = 'search-patents/1.2'
 
 UNC_MESSAGES = {
     'U-FAMILY-NONEXHAUSTIVE': '同族仅按可观察链接归并，非穷尽；未见链接不代表不存在同族成员。',
@@ -34,7 +34,283 @@ UNC_MESSAGES = {
     'U-TOPIC-EMPTY': '主题查询缺少可用词项/分类号/申请人/引证种子，未执行检索。',
     'U-SCREENED-OUT': '存在得分低于阈值或日期超出范围的记录，原因见 screened_out。',
     'U-FAMILY-MEMBER-LINKED': '非号码直接命中的同族成员因可观察链接列入，排名较低。',
+    'U-AUTH-REQUIRED': '查询或来源需要授权/登录（认证受限）；未绕过权限，也未取得或补造结果内容。',
+    'U-RATE-LIMITED': '查询或来源被限流或配额受限；未绕过限制，也未取得或补造结果内容，稍后重试或申请配额。',
+    'U-SOURCE-UNAVAILABLE': '查询或来源因接口/网络/服务异常不可用；未取得结果，未补造内容。',
+    'U-QUERY-NOT-EXECUTED': '查询未被执行或执行失败；未取得检索结果，未补造任何记录，不可据缺失结果判断无命中。',
 }
+
+ACCESS_CODES = {
+    'auth_required': 'U-AUTH-REQUIRED',
+    'rate_limited': 'U-RATE-LIMITED',
+    'source_unavailable': 'U-SOURCE-UNAVAILABLE',
+    'not_executed': 'U-QUERY-NOT-EXECUTED',
+    'execution_error': 'U-QUERY-NOT-EXECUTED',
+}
+
+ACCESS_CATEGORY_LABELS = {
+    'auth_required': '需授权/登录',
+    'rate_limited': '限流/配额受限',
+    'source_unavailable': '来源接口不可用',
+    'not_executed': '未执行',
+    'execution_error': '执行报错',
+}
+
+_ACCESS_KEYWORDS = (
+    ('rate_limited', (
+        'rate limit', 'ratelimit', 'rate limited', 'too many requests', 'throttl',
+        'quota exceed', 'quota exhaust', 'usage limit', 'request limit', 'retry after',
+        '限流', '频率限制', '请求过于频繁', '配额用尽', '配额不足', '超出配额', '访问频率', '调用超限')),
+    ('auth_required', (
+        'unauthorized', 'forbidden', 'authentication required', 'authentication failed',
+        'auth required', 'auth failed', 'login required', 'requires login', 'not logged in',
+        'access denied', 'permission denied', 'subscription required', 'paywall',
+        'not authorized', 'requires authentication', 'credentials required', 'invalid token',
+        'token expired', 'expired token', 'invalid api key', 'missing api key',
+        'authorization required', 'auth required', 'login required', 'requires auth',
+        '授权失败', '需登录', '需要登录', '未登录', '无权限', '权限不足', '无权访问',
+        '访问被拒绝', '需要授权', '需订阅', '订阅才能', '请登录', '认证失败', '登录失效', '未授权')),
+    ('source_unavailable', (
+        'service unavailable', 'bad gateway', 'gateway timeout', 'connection refused',
+        'connection reset', 'connection timed out', 'connection timeout', 'timed out', 'timeout',
+        'server error', 'internal server error', 'temporarily unavailable', 'network error',
+        'network unreachable', 'dns failure', 'source unavailable', 'interface error',
+        'endpoint unavailable', 'under maintenance', 'maintenance', 'upstream error',
+        'unavailable',
+        '接口异常', '接口错误', '服务不可用', '服务异常', '连接超时', '连接失败', '网络错误',
+        '网络异常', '网关超时', '系统繁忙', '暂时无法访问', '服务维护', '维护中')),
+    ('not_executed', (
+        'not executed', 'not run', 'not attempted', 'not started', 'query not executed',
+        'skipped', 'skip query', 'deferred', 'disabled', 'offline',
+        '未执行', '未运行', '未调用', '跳过')),
+)
+
+_ACCESS_SUCCESS_WORDS = frozenset((
+    'ok', 'success', 'succeeded', 'successful', 'done', 'complete', 'completed', 'executed',
+    'matched', 'no match', 'active', 'available', 'valid', 'normal', 'ready', 'passed',
+    'none', 'no error', 'true', 'online', 'accessible', 'authorized', 'open', 'public'))
+
+_ACCESS_GENERIC_WORDS = ('failed', 'failure', 'error', 'exception', 'denied', 'blocked',
+                         'unreachable', '异常', '失败', '错误', '受阻')
+
+
+def _extract_http_status(text):
+    if isinstance(text, bool):
+        return None
+    if isinstance(text, int):
+        return text if 100 <= text <= 599 else None
+    m = re.search(r'(?<![\w.])([1-5]\d\d)(?![\w.])', str(text))
+    return int(m.group(1)) if m else None
+
+
+def _cat_from_http(code):
+    if not isinstance(code, int):
+        return None
+    if code in (401, 403, 407):
+        return 'auth_required'
+    if code == 429:
+        return 'rate_limited'
+    if 400 <= code <= 499 or 500 <= code <= 599:
+        return 'source_unavailable'
+    return None
+
+
+def _access_result(context, category, http_status, matched, message):
+    return {'category': category, 'code': ACCESS_CODES.get(category),
+            'label': ACCESS_CATEGORY_LABELS.get(category, category),
+            'http_status': http_status, 'matched': matched,
+            'message': str(message or '')[:160], 'context': context}
+
+
+def _default_access_category(context):
+    return 'source_unavailable' if context == 'source' else 'execution_error'
+
+
+def _classify_access_dict(d, context, assume_error):
+    for key in ('error', 'error_message', 'errorMessage', 'errors', 'execution_error',
+                'access_error', 'failure', 'failure_reason', 'blocked_reason', 'exception',
+                'message'):
+        v = d.get(key)
+        if v not in (None, '', [], {}, False):
+            r = classify_access_error(v, context=context, assume_error=True)
+            if r:
+                return r
+    for key in ('http_status', 'status_code', 'statusCode', 'error_status', 'error_code'):
+        v = d.get(key)
+        if isinstance(v, bool) or v in (None, ''):
+            continue
+        code = _extract_http_status(v)
+        cat = _cat_from_http(code) if code is not None else None
+        if cat:
+            return _access_result(context, cat, code, 'http_status', str(v))
+    for key in ('status', 'state', 'execution_status', 'run_status', 'condition', 'code'):
+        v = d.get(key)
+        if isinstance(v, str) and v.strip():
+            r = classify_access_error(v, context=context, assume_error=False)
+            if r:
+                return r
+    for key in ('reason',):
+        v = d.get(key)
+        if isinstance(v, str) and v.strip():
+            r = classify_access_error(v, context=context, assume_error=assume_error)
+            if r:
+                return r
+    if assume_error:
+        text = str(d)[:160]
+        return _access_result(context, _default_access_category(context), None, 'flag', text)
+    return None
+
+
+def classify_access_error(value, context='query', assume_error=False):
+    """Classify an access/execution failure value into a deterministic category.
+
+    Returns None when the value is empty or denotes success (unless assume_error=True).
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        if value:
+            return None
+        return _access_result(context, _default_access_category(context), None, 'flag', 'false') if assume_error else None
+    if isinstance(value, dict):
+        return _classify_access_dict(value, context, assume_error)
+    if isinstance(value, (list, tuple)):
+        for v in value:
+            r = classify_access_error(v, context=context, assume_error=assume_error)
+            if r:
+                return r
+        if assume_error and value:
+            return _access_result(context, _default_access_category(context), None, 'flag', str(value)[:160])
+        return None
+    if isinstance(value, int):
+        cat = _cat_from_http(value) if 100 <= value <= 599 else None
+        if cat:
+            return _access_result(context, cat, value, 'http_status', str(value))
+        text = str(value)
+    else:
+        text = str(value).strip()
+    if not text:
+        return None
+    norm = re.sub(r'[\s_\-]+', ' ', text.casefold()).strip()
+    if not norm:
+        return None
+    if norm in _ACCESS_SUCCESS_WORDS:
+        return None
+    http = _extract_http_status(text)
+    if http is not None:
+        cat = _cat_from_http(http)
+        if cat:
+            return _access_result(context, cat, http, 'http_status', text[:160])
+    for cat, words in _ACCESS_KEYWORDS:
+        for w in words:
+            if w in norm:
+                return _access_result(context, cat, http, 'keyword:%s' % w, text[:160])
+    if any(w in norm for w in _ACCESS_GENERIC_WORDS):
+        return _access_result(context, _default_access_category(context), http, 'keyword', text[:160])
+    if assume_error:
+        return _access_result(context, _default_access_category(context), http, 'flag', text[:160])
+    return None
+
+
+def _source_access_error(src):
+    if not isinstance(src, dict):
+        return None
+    for key, cat in (('login_required', 'auth_required'), ('auth_required', 'auth_required'),
+                     ('requires_login', 'auth_required'), ('requires_auth', 'auth_required')):
+        if src.get(key) is True:
+            r = _access_result('source', cat, None, 'flag:%s' % key, '%s=true' % key)
+            r['field'] = key
+            return r
+    if src.get('rate_limited') is True:
+        r = _access_result('source', 'rate_limited', None, 'flag:rate_limited', 'rate_limited=true')
+        r['field'] = 'rate_limited'
+        return r
+    for key in ('available', 'accessible', 'authorized'):
+        if src.get(key) is False:
+            cat = 'auth_required' if key == 'authorized' else 'source_unavailable'
+            r = _access_result('source', cat, None, 'flag:%s' % key, '%s=false' % key)
+            r['field'] = key
+            return r
+    for key in ('access_error', 'error', 'error_message', 'api_error', 'failure'):
+        v = src.get(key)
+        if v not in (None, '', [], {}, False):
+            r = classify_access_error(v, context='source', assume_error=True)
+            if r:
+                r['field'] = key
+                return r
+    for key in ('http_status', 'status_code'):
+        v = src.get(key)
+        if isinstance(v, bool) or v in (None, ''):
+            continue
+        code = _extract_http_status(v)
+        cat = _cat_from_http(code) if code is not None else None
+        if cat:
+            r = _access_result('source', cat, code, 'http_status', str(v))
+            r['field'] = key
+            return r
+    for key in ('access_status', 'availability', 'status', 'state', 'condition'):
+        v = src.get(key)
+        if isinstance(v, str) and v.strip():
+            r = classify_access_error(v, context='source', assume_error=False)
+            if r:
+                r['field'] = key
+                return r
+    for key in ('error_code', 'reason'):
+        v = src.get(key)
+        if isinstance(v, str) and v.strip():
+            r = classify_access_error(v, context='source', assume_error=False)
+            if r:
+                r['field'] = key
+                return r
+    return None
+
+
+def detect_query_access_error(q):
+    if not isinstance(q, dict):
+        return None
+    for key in ('http_status', 'status_code', 'error_status'):
+        v = q.get(key)
+        if isinstance(v, bool) or v in (None, ''):
+            continue
+        code = _extract_http_status(v)
+        cat = _cat_from_http(code) if code is not None else None
+        if cat:
+            r = _access_result('query', cat, code, 'http_status', str(v))
+            r['field'] = key
+            return r
+    for key in ('error', 'error_message', 'execution_error', 'access_error', 'failure',
+                'failure_reason', 'blocked_reason', 'exception'):
+        v = q.get(key)
+        if v not in (None, '', [], {}, False):
+            r = classify_access_error(v, context='query', assume_error=True)
+            if r:
+                r['field'] = key
+                return r
+    for key in ('status', 'execution_status', 'run_status', 'state'):
+        v = q.get(key)
+        if isinstance(v, str) and v.strip():
+            r = classify_access_error(v, context='query', assume_error=False)
+            if r:
+                r['field'] = key
+                return r
+    for key in ('executed', 'completed'):
+        if q.get(key) is False:
+            r = _access_result('query', 'not_executed', None, 'flag:%s' % key, '%s=false' % key)
+            r['field'] = key
+            return r
+    for key in ('not_executed', 'skipped'):
+        if q.get(key) is True:
+            r = _access_result('query', 'not_executed', None, 'flag:%s' % key, '%s=true' % key)
+            r['field'] = key
+            return r
+    for key in ('error_code',):
+        v = q.get(key)
+        if isinstance(v, str) and v.strip():
+            r = classify_access_error(v, context='query', assume_error=False)
+            if r:
+                r['field'] = key
+                return r
+    return None
 
 CONTRACT_ALIASES = {
     'case_id': 'case_id', 'caseid': 'case_id', 'case': 'case_id',
@@ -490,6 +766,13 @@ def validate_bundle(data):
             warn('SP-SOURCE-DATE-MISSING', '来源 %s 缺少查询日期 query_date' % sid, sid)
         if (src.get('version') or src.get('edition')) in (None, ''):
             warn('SP-SOURCE-VERSION-MISSING', '来源 %s 缺少版本 version' % sid, sid)
+        access_info = _source_access_error(src)
+        if access_info is not None:
+            warn('SP-SOURCE-ACCESS-ERROR',
+                 '来源 %s 访问受限/不可用（%s，%s%s）：%s；受影响的查询在 run_status.not_completed 列出，未补造内容。' % (
+                     sid, access_info.get('label'), access_info.get('category'),
+                     (', http_status=%s' % access_info['http_status']) if access_info.get('http_status') else '',
+                     access_info.get('message') or ''), sid)
         registry[sid] = {
             'source_id': sid, 'name': str(src.get('name') or src.get('title') or sid),
             'version': str(src.get('version') or src.get('edition') or 'unknown'),
@@ -497,6 +780,7 @@ def validate_bundle(data):
             'license': str(src.get('license') or ''),
             'display_policy': sp_legal.display_policy(level),
             'notes': str(src.get('notes') or ''), 'implicit': False,
+            'access_error': access_info,
         }
     records_in = data.get('records')
     if not isinstance(records_in, list):
@@ -583,6 +867,14 @@ FIELD_MAPPING_ROWS = [
      'result_field': '同名顶层键 + contract_mapping（CONTRACT_ALIASES 映射）', 'rule': 'CONTRACT'},
     {'input_field': 'synthetic', 'bundle_field': 'synthetic', 'result_field': 'synthetic_input, limitations',
      'rule': 'SYNTHETIC'},
+    {'input_field': '附件 PDF（file/pdf/pdf_path/attachments 或 source_locator 指向 .pdf；patents.py auto 离线提取）',
+     'bundle_field': 'records[].fields.text / fields.extracted_text / locators[]',
+     'result_field': 'hits[].locators, hits[].match_basis, evidence[].hit_evidence',
+     'rule': 'PDF-TEXT（sp_pdf.py；无文本层标注 ocr_required，不伪造文本）'},
+    {'input_field': 'queries[].error/error_message/http_status/status/skipped/executed；sources[].access_status/http_status/login_required 等',
+     'bundle_field': 'queries[].*, sources[].*',
+     'result_field': 'query_results[].access_error(及 status=error), sources[].access_error, uncertainties U-AUTH-REQUIRED/U-RATE-LIMITED/U-SOURCE-UNAVAILABLE/U-QUERY-NOT-EXECUTED, review_queue R-ACCESS-BLOCKED',
+     'rule': 'ACCESS-ERROR（分类记录、不绕过权限、不补造）'},
 ]
 
 
@@ -655,20 +947,26 @@ def build_case_brief(case_id, as_of, status, records, legal_by_id, query_results
                         'source_id': (h.get('source') or {}).get('source_id'),
                         'match_kind': (h.get('match_basis') or {}).get('match_kind')})
         notes = qr.get('notes') or []
-        topic_items.append({'query_id': qr['query_id'],
-                            'query_text': (qr.get('input') or {}).get('text'),
-                            'status': qr['status'], 'hit_count': qr['hit_count'],
-                            'top_hits': top,
-                            'near_misses_count': len(qr.get('near_misses') or []),
-                            'screened_out_count': len(qr.get('screened_out') or []),
-                            'restricted_count': len(qr.get('restricted_items') or []),
-                            'note': notes[0] if notes else ''})
+        titem = {'query_id': qr['query_id'],
+                 'query_text': (qr.get('input') or {}).get('text'),
+                 'status': qr['status'], 'hit_count': qr['hit_count'],
+                 'top_hits': top,
+                 'near_misses_count': len(qr.get('near_misses') or []),
+                 'screened_out_count': len(qr.get('screened_out') or []),
+                 'restricted_count': len(qr.get('restricted_items') or []),
+                 'note': notes[0] if notes else ''}
+        if qr.get('access_error'):
+            titem['error_category'] = (qr.get('access_error') or {}).get('category')
+        topic_items.append(titem)
     rights = []
     for s in sources_out:
-        rights.append({'source_id': s['source_id'], 'name': s['name'],
-                       'license_level': s['license_level'], 'license': s.get('license', ''),
-                       'query_date': s.get('query_date'), 'implicit': bool(s.get('implicit')),
-                       'degradation': s.get('degradation')})
+        ritem = {'source_id': s['source_id'], 'name': s['name'],
+                 'license_level': s['license_level'], 'license': s.get('license', ''),
+                 'query_date': s.get('query_date'), 'implicit': bool(s.get('implicit')),
+                 'degradation': s.get('degradation')}
+        if s.get('access_error'):
+            ritem['access_error'] = s.get('access_error')
+        rights.append(ritem)
     restricted_public = []
     for r in restricted_all:
         restricted_public.append({'record_id': r['record_id'], 'source_id': r['source_id'],
@@ -679,12 +977,17 @@ def build_case_brief(case_id, as_of, status, records, legal_by_id, query_results
     invalid_qids = [qr['query_id'] for qr in query_results if qr['status'] == 'invalid']
     no_match_qids = [qr['query_id'] for qr in query_results if qr['status'] == 'no_match']
     restricted_qids = [qr['query_id'] for qr in query_results if qr['status'] == 'restricted_only']
+    error_qids = [qr['query_id'] for qr in query_results if qr['status'] == 'error']
+    blocked_sids = [s['source_id'] for s in sources_out if s.get('access_error')]
     missing_title = [r['record_id'] for r in records if not str(r['fields'].get('title') or '').strip()]
     one_line = ('给定语料 %d 条记录（专利 %d、文献 %d），执行 %d 个查询、命中 %d 条、去重候选 %d 条；'
                 '当前官方法律状态已核验 %d 条，待人工复核 %d 项，红级受限 %d 条未展示原文。' % (
                     summary['records_total'], summary['patents_total'], summary['literature_total'],
                     summary['queries_total'], summary['hits_total'], summary['unique_candidates'],
                     verified, len(review_queue), summary['restricted_items']))
+    if error_qids or blocked_sids:
+        one_line += ('另有 %d 个查询因访问/接口异常未取得结果、%d 个来源访问受限或不可用（未绕过权限、未补造内容，'
+                     '未取得结果不等同于无命中）。' % (len(error_qids), len(blocked_sids)))
     return {
         'case_id': case_id, 'as_of': as_of, 'status': status, 'one_line': one_line,
         'five_questions': {
@@ -720,10 +1023,12 @@ def build_case_brief(case_id, as_of, status, records, legal_by_id, query_results
             'invalid_queries': invalid_qids,
             'no_match_queries': no_match_qids,
             'restricted_only_queries': restricted_qids,
+            'error_queries': error_qids,
+            'blocked_sources': blocked_sids,
             'records_missing_title': missing_title,
             'review_items': len(review_queue),
             'not_completed': list(run_status.get('not_completed') or []),
-            'note': '未完成项与待复核项如实列出，不补造缺失记录或未核验结论。'},
+            'note': '未完成项与待复核项如实列出，不补造缺失记录或未核验结论；访问/接口异常的查询不计为无命中。'},
         'review_queue_size': len(review_queue),
         'disclaimer': '本简报由确定性流水线从有限语料生成，非法律意见；引用须核对 locators 与原件，黄级来源受短引限制，红级来源未展示。',
     }
@@ -786,6 +1091,14 @@ def build_review_queue(val, records, legal_by_id, query_results, fam, sources_ou
         elif qr['status'] == 'restricted_only':
             add(qid, 'R-RESTRICTED-ONLY', '仅红级受限来源可能相关，未展示原文、未作为命中。', qloc,
                 '在授权环境查阅受限来源或改用可授权来源。', 'high')
+        elif qr['status'] == 'error':
+            ae = qr.get('access_error') if isinstance(qr.get('access_error'), dict) else {}
+            add(qid, 'R-ACCESS-BLOCKED',
+                '查询未取得结果（%s，%s%s）：%s' % (
+                    ae.get('label'), ae.get('category'),
+                    (', http_status=%s' % ae['http_status']) if ae.get('http_status') else '',
+                    ae.get('message') or ''),
+                qloc, '核对授权/限流/接口状态后重试；不要绕过权限限制，也不要据缺失结果下无命中结论。', 'high')
         norm = qr.get('normalized') or {}
         diags = norm.get('diagnostics') or []
         if qr['type'] == 'number' and diags:
@@ -805,6 +1118,15 @@ def build_review_queue(val, records, legal_by_id, query_results, fam, sources_ou
         if s.get('implicit'):
             add(sid, 'R-LICENSE-UNREGISTERED', '来源未在 sources 登记，按 yellow 降级。', 'sources[%s]' % sid,
                 '补登来源名称、版本、查询日期与许可等级。')
+        ae = s.get('access_error') if isinstance(s.get('access_error'), dict) else None
+        if ae:
+            add(sid, 'R-ACCESS-BLOCKED',
+                '来源访问受限/不可用（%s，%s%s）：%s' % (
+                    ae.get('label'), ae.get('category'),
+                    (', http_status=%s' % ae['http_status']) if ae.get('http_status') else '',
+                    ae.get('message') or ''),
+                'sources[%s]' % sid,
+                '核对来源授权/接口状态后重试；受影响查询与未覆盖范围见 run_status.not_completed；未补造内容。', 'high')
     for u in fam.get('unresolved_links', []):
         link = u.get('link')
         msg = '显式同族链接未能解析（%s）: %s' % (u.get('reason'), str(link)[:120])
@@ -875,7 +1197,7 @@ def build_core(data):
         if level in ('green', 'yellow'):
             raw_title = str(fields.get('title') or '').strip()
             if raw_title:
-                title, cut = gated_text(raw_title, sp_legal.YELLOW_TITLE_LIMIT if level == 'yellow' else 400)
+                title, cut = gated_text(raw_title, sp_legal.YELLOW_TITLE_LIMIT if level == 'yellow' else sp_legal.GREEN_TITLE_LIMIT)
                 if cut:
                     truncated['title'] = True
             raw_abs = str(fields.get('abstract') or '').strip()
@@ -894,7 +1216,7 @@ def build_core(data):
                      'kind': cv.get('kind'), 'source_locator': cv.get('source_locator'),
                      'verbatim': cv.get('verbatim'), 'ocr_boundary': cv.get('ocr_boundary')}
             if level in ('green', 'yellow') and str(cv.get('text') or '').strip():
-                lim = 240 if level == 'green' else sp_legal.YELLOW_QUOTE_LIMIT
+                lim = sp_legal.GREEN_CLAIM_VERSION_LIMIT if level == 'green' else sp_legal.YELLOW_QUOTE_LIMIT
                 txt, cut = gated_text(str(cv.get('text')), lim)
                 entry['text_excerpt'] = txt
                 if cut:
@@ -1218,6 +1540,8 @@ def build_core(data):
         return res
 
     query_results = []
+    blocked_sources = {sid: reg.get('access_error') for sid, reg in registry.items()
+                       if reg.get('access_error')}
     for q in val['queries']:
         qtype = query_type_alias(q.get('type') or q.get('query_type') or q.get('kind') or '')
         if not qtype:
@@ -1228,6 +1552,37 @@ def build_core(data):
                 qtype = 'topic'
             elif pick_first(q, ('family_id', 'family'), None) is not None:
                 qtype = 'family'
+        qid = q['query_id']
+        ae = detect_query_access_error(q)
+        src_ref = pick_first(q, ('source_id', 'source', 'source_name', 'via_source', 'source_ref', 'sourceId'), None)
+        src_ref = str(src_ref).strip() if src_ref not in (None, '') else None
+        if ae is None and src_ref and src_ref in blocked_sources:
+            blocked = blocked_sources.get(src_ref) or {}
+            ae = _access_result('query', blocked.get('category'), blocked.get('http_status'),
+                                'blocked_source:%s' % src_ref,
+                                '来源 %s 访问受限/不可用：%s' % (src_ref, blocked.get('message') or ''))
+            ae['field'] = 'source_id'
+            ae['source_id'] = src_ref
+        if ae is not None:
+            if ae.get('source_id') is None and src_ref:
+                ae['source_id'] = src_ref
+            note = '查询未取得结果（%s，%s%s）：%s；未执行或未取得检索结果，未补造任何记录，不据此判断语料中是否存在相关记录。' % (
+                ae.get('label'), ae.get('category'),
+                (', http_status=%s' % ae['http_status']) if ae.get('http_status') else '',
+                ae.get('message') or '')
+            err_info = {'category': ae.get('category'), 'code': ae.get('code'),
+                        'label': ae.get('label'), 'http_status': ae.get('http_status'),
+                        'matched': ae.get('matched'), 'field': ae.get('field'),
+                        'source_id': ae.get('source_id'),
+                        'message': ae.get('message') or ''}
+            base = {'query_id': qid, 'type': qtype or 'unknown', 'input': dict(q),
+                    'normalized': None,
+                    'scope': {'records_considered': 0, 'sources_considered': [],
+                              'source_reference': src_ref},
+                    'access_error': err_info}
+            query_results.append(finish_query(base, [], [], [], [], [note], [ae['code']],
+                                              ['ACCESS-ERROR'], force_status='error'))
+            continue
         if qtype == 'number':
             query_results.append(run_number_query(q))
         elif qtype == 'topic':
@@ -1235,7 +1590,6 @@ def build_core(data):
         elif qtype == 'family':
             query_results.append(run_family_query(q))
         else:
-            qid = q['query_id']
             flags = ['U-QUERY-TYPE-UNKNOWN', 'U-NO-MATCH']
             query_results.append({
                 'query_id': qid, 'type': qtype or 'unknown', 'input': dict(q), 'normalized': None,
@@ -1256,12 +1610,15 @@ def build_core(data):
                            'query_date': h['source']['query_date'],
                            'license_level': h['license']['level'], 'flags': h['flags'],
                            'rules': qr['rules_applied']})
-        evidence.append({'query_id': qr['query_id'], 'type': qr['type'], 'input': qr['input'],
-                         'normalized': qr['normalized'], 'status': qr['status'],
-                         'scope': qr['scope'], 'rules_applied': qr['rules_applied'],
-                         'hit_evidence': hit_ev, 'screened_out': qr['screened_out'],
-                         'restricted_items': qr['restricted_items'], 'near_misses': qr['near_misses'],
-                         'notes': qr.get('notes', [])})
+        ev = {'query_id': qr['query_id'], 'type': qr['type'], 'input': qr['input'],
+              'normalized': qr['normalized'], 'status': qr['status'],
+              'scope': qr['scope'], 'rules_applied': qr['rules_applied'],
+              'hit_evidence': hit_ev, 'screened_out': qr['screened_out'],
+              'restricted_items': qr['restricted_items'], 'near_misses': qr['near_misses'],
+              'notes': qr.get('notes', [])}
+        if qr.get('access_error'):
+            ev['access_error'] = qr['access_error']
+        evidence.append(ev)
     cand = {}
     for qr in query_results:
         for h in qr['hits']:
@@ -1352,11 +1709,16 @@ def build_core(data):
     ]
     if not official_checked:
         limitations.append('本案件未提供可用的官方登记观察（official_register 且未过期），因此所有专利的当前官方法律状态均为未知。')
+    error_qids = [qr['query_id'] for qr in query_results if qr['status'] == 'error']
+    blocked_sids = [s['source_id'] for s in sources_out if s.get('access_error')]
+    if error_qids or blocked_sids:
+        limitations.append('存在访问/接口异常（未取得结果的查询: %s；受限/不可用来源: %s）：相关查询返回 0 命中仅表示未取得结果，不代表语料中不存在相关记录；未绕过权限限制、未补造内容。'
+                           % (', '.join(error_qids) or '无', ', '.join(blocked_sids) or '无'))
     if val['synthetic']:
         limitations.append('输入标记 synthetic=true：为自造合成样例，所有号码、机构、标题与状态均为虚构，数字仅用于自测，不代表官方评分。')
     all_hits = [h for qr in query_results for h in qr['hits']]
     qstats = {k: sum(1 for qr in query_results if qr['status'] == k)
-              for k in ('matched', 'no_match', 'invalid', 'restricted_only')}
+              for k in ('matched', 'no_match', 'invalid', 'restricted_only', 'error')}
     license_counts = {}
     for s in sources_out:
         license_counts[s['license_level']] = license_counts.get(s['license_level'], 0) + 1
@@ -1364,6 +1726,7 @@ def build_core(data):
         'queries_total': len(query_results), 'queries_matched': qstats['matched'],
         'queries_no_match': qstats['no_match'], 'queries_invalid': qstats['invalid'],
         'queries_restricted_only': qstats['restricted_only'],
+        'queries_error': qstats['error'], 'sources_blocked': len(blocked_sids),
         'hits_total': len(all_hits), 'unique_candidates': len(candidates),
         'records_total': len(records),
         'patents_total': len([r for r in records if r['kind'] == 'patent']),
@@ -1384,6 +1747,10 @@ def build_core(data):
     invalid_qids = [qr['query_id'] for qr in query_results if qr['status'] == 'invalid']
     if invalid_qids:
         partial_reasons.append('无效查询: %s' % ', '.join(invalid_qids))
+    if error_qids:
+        partial_reasons.append('访问/接口异常导致未取得结果的查询: %s（非无命中结论）' % ', '.join(error_qids))
+    if blocked_sids:
+        partial_reasons.append('访问受限/不可用来源: %s' % ', '.join(blocked_sids))
     if any(s['implicit'] for s in sources_out):
         partial_reasons.append('存在未登记许可来源，按黄级降级')
     if any(w['code'] in ('SP-LICENSE-MISSING', 'SP-SOURCE-DATE-MISSING', 'SP-CASE-ID-MISSING', 'SP-ASOF-MISSING')
@@ -1398,6 +1765,11 @@ def build_core(data):
         elif qr['status'] == 'restricted_only':
             completed.append('%s:restricted_only_partial' % qr['query_id'])
             not_completed.append('%s:红级受限来源可能相关但未展示（需授权查阅）' % qr['query_id'])
+        elif qr['status'] == 'error':
+            ae = qr.get('access_error') if isinstance(qr.get('access_error'), dict) else {}
+            not_completed.append('%s:查询因访问/接口异常未取得结果（%s，%s%s），非无命中，未补造内容' % (
+                qr['query_id'], ae.get('label'), ae.get('category'),
+                (', http_status=%s' % ae['http_status']) if ae.get('http_status') else ''))
         else:
             not_completed.append('%s:查询无效或未执行（%s）' % (qr['query_id'], qr['status']))
     if not official_checked:
@@ -1526,6 +1898,62 @@ def build_brief_text(result):
         out.append('')
         out.append(str(brief.get('one_line')))
         out.append('')
+    fq5 = brief.get('five_questions') if isinstance(brief.get('five_questions'), dict) else {}
+    if fq5:
+        out.append('## 五问答复（case_brief.five_questions 摘要）')
+        out.append('')
+        wq = fq5.get('what_is_protected') if isinstance(fq5.get('what_is_protected'), dict) else {}
+        wq_items = wq.get('items') if isinstance(wq.get('items'), list) else []
+        wparts = []
+        for it in wq_items[:8]:
+            if isinstance(it, dict):
+                locs = it.get('locators') if isinstance(it.get('locators'), list) else []
+                wparts.append('%s | %s | %s%s' % (
+                    it.get('record_id'), it.get('title') or '(无标题)', it.get('license_level'),
+                    (' | ' + str(locs[0])) if locs else ''))
+        out.append('- 要求保护什么: 命中记录 %d 条可展示摘录%s' % (
+            len(wq_items), ('；' + '; '.join(wparts)) if wparts else '（无）'))
+        fr = fq5.get('family_relations') if isinstance(fq5.get('family_relations'), dict) else {}
+        out.append('- 同族/文献关联: families_total=%s, multi_member_count=%s, unresolved_links=%s, exhaustive=false, claim_scope_equal=unknown' % (
+            fr.get('families_total'), fr.get('multi_member_count'), fr.get('unresolved_links')))
+        lq = fq5.get('current_legal_status') if isinstance(fq5.get('current_legal_status'), dict) else {}
+        lq_items = lq.get('items') if isinstance(lq.get('items'), list) else []
+        lparts = []
+        for it in lq_items[:8]:
+            if isinstance(it, dict):
+                lparts.append('%s:%s(official=%s%s%s)' % (
+                    it.get('record_id'), it.get('assessment'), it.get('current_official_status'),
+                    ', conflict' if it.get('conflict') else '',
+                    ', needs_human_review' if it.get('needs_human_review') else ''))
+        out.append('- 当前法律状态: patents_total=%s, official_verified_count=%s%s' % (
+            lq.get('patents_total'), lq.get('official_verified_count'),
+            ('；' + '; '.join(lparts)) if lparts else '（无专利记录）'))
+        tq = fq5.get('same_topic_landscape') if isinstance(fq5.get('same_topic_landscape'), dict) else {}
+        tq_items = tq.get('items') if isinstance(tq.get('items'), list) else []
+        tparts = []
+        for it in tq_items[:8]:
+            if isinstance(it, dict):
+                tparts.append('%s(status=%s%s, hits=%s)' % (
+                    it.get('query_id'), it.get('status'),
+                    (', error=' + str(it.get('error_category'))) if it.get('error_category') else '',
+                    it.get('hit_count')))
+        out.append('- 同主题分布: 主题查询 %d 个%s' % (
+            len(tq_items), ('；' + '; '.join(tparts)) if tparts else '（无）'))
+        aq = fq5.get('access_and_display_rights') if isinstance(fq5.get('access_and_display_rights'), dict) else {}
+        aq_srcs = aq.get('sources') if isinstance(aq.get('sources'), list) else []
+        lv = {}
+        blocked = []
+        for s in aq_srcs:
+            if isinstance(s, dict):
+                lk = str(s.get('license_level'))
+                lv[lk] = lv.get(lk, 0) + 1
+                sae = s.get('access_error') if isinstance(s.get('access_error'), dict) else None
+                if sae:
+                    blocked.append('%s(%s)' % (s.get('source_id'), sae.get('category')))
+        out.append('- 可展示/引用权利: 来源 %d 个（green=%d, yellow=%d, red=%d）；访问受限来源: %s' % (
+            len(aq_srcs), lv.get('green', 0), lv.get('yellow', 0), lv.get('red', 0),
+            ', '.join(blocked) if blocked else '无'))
+        out.append('')
     nc = rs.get('not_completed')
     if isinstance(nc, list) and nc:
         out.append('## 未完成与限制（run_status.not_completed）')
@@ -1552,6 +1980,11 @@ def build_brief_text(result):
                 ex.append('%s=%d' % (key, len(lst)))
         if ex:
             line += ' (' + ', '.join(ex) + ')'
+        qae = qr.get('access_error') if isinstance(qr.get('access_error'), dict) else None
+        if qae:
+            line += ' [access_error=%s%s]' % (
+                qae.get('category'),
+                (', http_status=%s' % qae['http_status']) if qae.get('http_status') else '')
         out.append(line)
         for h in hits[:3]:
             if not isinstance(h, dict):
@@ -1627,8 +2060,10 @@ def build_brief_text(result):
         out.append('')
         for s in srcs:
             if isinstance(s, dict):
-                out.append('- %s: %s | license=%s | query_date=%s' % (
-                    s.get('source_id'), s.get('name'), s.get('license_level'), s.get('query_date')))
+                sae = s.get('access_error') if isinstance(s.get('access_error'), dict) else None
+                out.append('- %s: %s | license=%s | query_date=%s%s' % (
+                    s.get('source_id'), s.get('name'), s.get('license_level'), s.get('query_date'),
+                    (' | access_error=%s' % sae.get('category')) if sae else ''))
         out.append('')
     rep = r.get('reproduce') if isinstance(r.get('reproduce'), dict) else {}
     if rep:

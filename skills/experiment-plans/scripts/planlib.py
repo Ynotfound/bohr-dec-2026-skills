@@ -32,6 +32,8 @@ WEIGHTS = {
 CORE_MISSING = {"H0", "V0", "C0", "E0", "M0", "T0", "T1", "P0", "K0"}
 UNAVAILABLE_STATUSES = {"unavailable", "maintenance", "out_of_service", "outofservice", "down", "broken", "inactive", "retired", "decommissioned"}
 MATERIAL_UNAVAILABLE = {"unavailable", "out_of_stock", "outofstock", "discontinued", "expired", "depleted", "recalled", "quarantined"}
+OUTPUT_SEGMENTS = {"outputcontract", "outputschema", "requiredoutput", "requiredoutputfields",
+                   "resultcontract", "requiredfields", "outputfields", "responsecontract", "resultfields"}
 _MISS = object()
 PLAN_SIGNATURE = {
     "hypothesis", "hypotheses", "variables", "controls", "equipment",
@@ -68,6 +70,20 @@ def norm_status(value):
     if value is None:
         return None
     return re.sub(r"[\s\-]+", "_", str(value).strip().lower())
+
+
+def _value_like_text(value):
+    if not isinstance(value, str):
+        return True
+    s = value.strip()
+    if not s or len(s) > 32:
+        return False
+    if re.search(r"\d{4}[-/]\d{1,2}[-/]\d{1,2}", s) or re.search(r"\d{1,2}:\d{2}", s):
+        return False
+    return bool(re.fullmatch(
+        r"[<>=~约≤≥]*\s*(?:[$¥€£]\s*)?(?:usd|cny|rmb|eur|gbp|us\$)?\s*-?\d[\d,]*(?:\.\d+)?\s*"
+        r"(?:usd|cny|rmb|eur|gbp|dollars?|yuan|元|美元|人民币|小时|h|hrs?|hours?|天|days?|day|min|mins|minutes?|samples?|replicates?|%)?"
+        r"\s*(?:max|cap|limit|budget|上限|以内|左右)?\s*", s, re.I))
 
 
 def walk(obj, path=()):
@@ -225,7 +241,9 @@ def normalize_resource(raw, idx, fallback_id=None):
         name = rid
     price = to_number(get_field(raw, "price", "unit_price", "unit_cost", "cost", "rate", "per_hour",
                                   "price_per_hour", "hourly_rate", "hourly_cost", "cost_per_hour", "fee",
-                                  "unit_price_usd", "unit_cost_usd"))
+                                  "unit_price_usd", "unit_cost_usd", "rate_usd", "hourly_rate_usd",
+                                  "price_usd", "cost_usd", "rate_per_hour", "price_per_hour_usd",
+                                  "cost_per_hour_usd", "usd_per_hour"))
     price_unit = get_field(raw, "price_unit", "pricing", "billing", "billing_unit", "charge_unit", "unit_note")
     kind = get_field(raw, "kind", "type", "category")
     named = "%s %s" % (rid, name)
@@ -247,7 +265,9 @@ def normalize_resource(raw, idx, fallback_id=None):
         kind = "material"
     if price_unit is None and (kind == "equipment" and price is not None):
         price_unit = "per_hour"
-    if price_unit is None and any(norm_key(k) in {"rate", "perhour", "priceperhour", "hourlyrate", "hourlycost", "costperhour"} for k in raw.keys() if isinstance(raw, dict)):
+    if price_unit is None and any(
+            norm_key(k) == "rate" or "perhour" in norm_key(k) or "hourly" in norm_key(k)
+            for k in raw.keys() if isinstance(raw, dict)):
         price_unit = "per_hour"
     stock = to_number(get_field(raw, "stock", "inventory", "qty_available", "remaining", "on_hand", "available_qty", "quantity"))
     avail = to_number(get_field(raw, "available_hours", "hours_available", "capacity_hours", "weekly_hours",
@@ -338,6 +358,8 @@ def _scan_domains(case, ctx):
 
     hint_keys = {"domains", "domain", "parameterdomains", "allowedvalues", "finitedomains", "levels", "parameterlevels", "grid", "candidates", "parameterspace", "finite", "allowed"}
     for path, obj in walk(case):
+        if any(norm_key(seg) in OUTPUT_SEGMENTS for seg in path):
+            continue
         if isinstance(obj, dict):
             hint = any(norm_key(p) in hint_keys or "domain" in norm_key(p) or "allowed" in norm_key(p) or "finite" in norm_key(p) for p in path)
             vals = accepted_values(obj)
@@ -444,7 +466,8 @@ def _scan_sources(case, ctx):
                 body = get_field(v, *body_keys)
                 if body is None and loc is None:
                     continue
-                if in_source_container or loc is not None:
+                has_ident = get_field(v, "id", "source_id", "ref", "title", "doi", "citation") is not None
+                if in_source_container or (loc is not None and (body is not None or has_ident)):
                     add_source(v, path + (str(k),), fallback_id=str(k))
 
 
@@ -453,6 +476,8 @@ def _apply_resource_tables(case, ctx):
     idx = ctx["resource_index"]
     booking_hours = {}
     for path, obj in walk(case):
+        if any(norm_key(seg) in OUTPUT_SEGMENTS for seg in path):
+            continue
         last = norm_key(path[-1]) if path else ""
         if isinstance(obj, dict) and (last in {"price", "prices", "pricelist", "unitprices", "unitprice", "priceschedule",
                                               "costs", "costtable", "unitcosts", "unitcost", "pricetable", "pricing",
@@ -466,7 +491,8 @@ def _apply_resource_tables(case, ctx):
                 if isinstance(v, (int, float)) and not isinstance(v, bool):
                     price = float(v)
                 elif isinstance(v, dict):
-                    price = to_number(get_field(v, "price", "unit_price", "unit_cost", "value", "amount", "rate"))
+                    price = to_number(get_field(v, "price", "unit_price", "unit_cost", "value", "amount", "rate",
+                                                  "hourly_rate", "price_per_hour", "cost_per_hour", "hourly_rate_usd"))
                     pu = get_field(v, "price_unit", "pricing", "billing", "unit")
                 elif isinstance(v, str):
                     price = to_number(v)
@@ -575,7 +601,13 @@ def extract_context(case):
                  "timewindow", "maxdurationhours", "deadline", "maxtimehours", "maxlabhours", "hourslimit",
                  "deadlinedays", "maxdays", "labdays", "durationdays", "timelimitdays", "maxtimehours",
                  "projectdays", "workingdays", "experimentdays", "maxlabdays"}
-    for _, obj in walk(case):
+    time_param_exclude = ("minute", "second", "incubat", "cycle", "reaction", "persample", "perwell",
+                          "perread", "perscan", "perwash", "wash", "step", "interval", "timeout",
+                          "cooldown", "delay", "read", "scan", "centrifug", "mix", "settle", "wait",
+                          "perplate", "perunit", "min", "sec", "ms")
+    for path, obj in walk(case):
+        if any(norm_key(seg) in OUTPUT_SEGMENTS for seg in path):
+            continue
         if isinstance(obj, dict):
             if ctx["objective"] is None:
                 for key in ("objective", "research_goal", "goal", "question", "task_brief", "brief", "task"):
@@ -600,14 +632,18 @@ def extract_context(case):
                                   and not any(w in nk for w in ("currency", "used", "spent", "note", "unit", "per", "remaining"))))
                 if ctx["budget_cap"] is None and not resource_like and not plan_like and budget_hit:
                     if isinstance(v, dict):
-                        num = to_number(get_field(v, "cap", "limit", "max", "amount", "total", "value", "usd", "cny"))
+                        braw = get_field(v, "cap", "limit", "max", "amount", "total", "value", "usd", "cny")
+                        num = to_number(braw) if _value_like_text(braw) else None
                     else:
-                        num = to_number(v)
+                        num = to_number(v) if _value_like_text(v) else None
                     if num is not None:
                         ctx["budget_cap"] = float(num)
                         ctx["budget_cap_key"] = str(k)
-                time_hit = nk in time_keys or (not plan_like and any(w in nk for w in ("time", "hour", "duration", "deadline", "labday", "projectday", "workingday", "experimentday"))
-                                               and any(w in nk for w in ("cap", "limit", "max", "budget", "window", "deadline")))
+                time_hit = nk in time_keys or (
+                    not plan_like
+                    and any(w in nk for w in ("time", "hour", "duration", "deadline", "labday", "projectday", "workingday", "experimentday"))
+                    and any(w in nk for w in ("cap", "limit", "max", "budget", "window", "deadline"))
+                    and not any(w in nk for w in time_param_exclude))
                 if ctx["time_cap_hours"] is None and not resource_like and time_hit:
                     h = None
                     used = False
@@ -619,7 +655,8 @@ def extract_context(case):
                             h, used = float(dnum) * 8.0, True
                     else:
                         raw_t = v if not isinstance(v, dict) else get_field(v, "hours", "limit", "value", "amount", "max")
-                        h, used = parse_hours(raw_t)
+                        if _value_like_text(raw_t):
+                            h, used = parse_hours(raw_t)
                     if h is not None:
                         ctx["time_cap_hours"] = float(h)
                         ctx["time_cap_key"] = str(k)
@@ -632,7 +669,7 @@ def extract_context(case):
                         or nk.startswith("minsamplecount")
                         or nk.startswith("minsamplenumber")
                         or any(tok in str(k) for tok in ("最小样本", "最少样本"))):
-                    num = to_number(v)
+                    num = to_number(v) if _value_like_text(v) else None
                     if num is not None:
                         ctx["min_samples"] = int(num)
             if ctx["output_contract"] is None:
@@ -673,6 +710,8 @@ def extract_context(case):
         return bool(keys & {"id", "name", "resource", "resourceid", "item", "itemid", "sku", "code", "reagent", "equipment"})
 
     for path, obj in walk(case):
+        if any(norm_key(seg) in OUTPUT_SEGMENTS for seg in path):
+            continue
         candidates = []
         if isinstance(obj, list):
             candidates = [(None, x) for x in obj if isinstance(x, dict)]
@@ -895,7 +934,8 @@ def normalize_equipment(key, raw):
             "model": get_field(raw, "model", "specification", "spec", "catalog", "type", "model_number"),
             "range": parse_range(get_field(raw, "range", "working_range", "measurement_range", "operating_range", "wavelength_range", "capacity_range")),
             "range_unit": get_field(raw, "range_unit", "range_units", "unit", "measurement_unit"),
-            "rate": to_number(get_field(raw, "rate", "price_per_hour", "hourly_rate", "cost_per_hour", "hourly_cost", "price")),
+            "rate": to_number(get_field(raw, "rate", "price_per_hour", "hourly_rate", "cost_per_hour", "hourly_cost", "price",
+                                         "rate_usd", "hourly_rate_usd", "price_per_hour_usd", "cost_per_hour_usd", "rate_per_hour")),
             "available_hours": to_number(get_field(raw, "available_hours", "hours_available", "capacity_hours")),
             "booked_hours": to_number(get_field(raw, "booked_hours", "booked", "reserved_hours")),
         }
@@ -1010,7 +1050,7 @@ def _extract_string_list(value, keys):
                 else:
                     vals = [x for k, x in item.items()
                             if isinstance(x, str) and x.strip() and norm_key(k) not in _METADATA_STRING_KEYS]
-                    if len(vals) == 1 and len(vals[0].strip()) >= 8:
+                    if len(vals) == 1:
                         add(vals[0])
     elif isinstance(value, dict):
         v = get_field(value, *keys)
@@ -1024,11 +1064,34 @@ def _extract_string_list(value, keys):
     return out
 
 
+def _step_minutes(raw, minute_keys, hour_keys):
+    val = get_field(raw, *minute_keys)
+    if val is not None:
+        return parse_minutes(val)
+    val = get_field(raw, *hour_keys)
+    if val is not None:
+        if isinstance(val, str):
+            s = val.strip().lower()
+            if s.endswith(("h", "hr", "hrs", "hour", "hours", "小时")):
+                return parse_minutes(val)
+        num = to_number(val) if _value_like_text(val) else None
+        if num is not None:
+            return float(num) * 60.0
+    return None
+
+
 def normalize_step(key, raw, idx):
     if isinstance(raw, dict):
         name = str(get_field(raw, "name", "step", "title", "action", "id") or key or "step-%d" % (idx + 1))
-        dur = parse_minutes(get_field(raw, "duration_min", "duration", "minutes", "duration_minutes", "time_min", "fixed_min", "duration_min_fixed"))
-        per = parse_minutes(get_field(raw, "duration_min_per_sample", "per_sample_min", "per_sample_duration", "minutes_per_sample", "duration_per_sample", "sample_min"))
+        dur = _step_minutes(
+            raw,
+            ("duration_min", "duration", "minutes", "duration_minutes", "time_min", "fixed_min", "duration_min_fixed"),
+            ("duration_hours", "duration_hr", "duration_h", "fixed_hours", "time_hours"))
+        per = _step_minutes(
+            raw,
+            ("duration_min_per_sample", "per_sample_min", "per_sample_duration", "minutes_per_sample",
+             "duration_per_sample", "sample_min", "per_sample_minutes", "time_per_sample_min"),
+            ("per_sample_hours", "duration_hours_per_sample", "hours_per_sample", "per_sample_time_hours"))
         refs = get_field(raw, "parameters", "parameter_refs", "params")
         if not isinstance(refs, list):
             refs = [refs] if isinstance(refs, str) else []
@@ -1043,7 +1106,7 @@ def normalize_step(key, raw, idx):
             "duration_min": dur,
             "per_sample_min": per,
             "equipment": eq,
-            "parallel_group": get_field(raw, "parallel_group", "parallel", "group", "parallel_with"),
+            "parallel_group": get_field(raw, "parallel_group", "parallel", "group", "parallel_with", "parallel_group_id"),
             "parameter_refs": [str(x) for x in refs],
             "notes": get_field(raw, "notes", "note", "description"),
         }

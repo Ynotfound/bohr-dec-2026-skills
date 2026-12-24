@@ -1,0 +1,13 @@
+{
+  "batch_id": "MP-2026-v1",
+  "member": "A",
+  "note": "换材料样例：角色 A 独立筛选（作者自测脱敏样例）",
+  "decisions": [
+    {"id": "MP-001", "decision": "include", "reason": "28天暴露试验含四组浓度与对照，报告存活、体重与繁殖终点，符合纳入标准1、2。"},
+    {"id": "MP-002", "decision": "include", "reason": "12个月原位研究含对照小区，报告蚯蚓群落密度与生物量，符合纳入标准1、2。"},
+    {"id": "MP-003", "decision": "include", "reason": "短讯报告了28天暴露、四组浓度与空白对照，并表征微塑料类型，符合纳入标准1–3。"},
+    {"id": "MP-004", "decision": "include", "reason": "剂量效应设计含回避行为与繁殖终点，符合纳入标准1、2。"},
+    {"id": "MP-005", "decision": "exclude", "reason": "综述无原始暴露对照数据，按排除标准2排除。"},
+    {"id": "MP-006", "decision": "exclude", "reason": "受试对象为海洋沉积物与海蚯蚓，按排除标准1排除。"}
+  ]
+}

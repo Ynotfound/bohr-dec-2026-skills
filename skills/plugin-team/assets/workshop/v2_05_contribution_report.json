@@ -1,0 +1,691 @@
+{
+  "protocol": "plugin-team/handoff-v1",
+  "kind": "contribution_report",
+  "batch_id": "GS-2026-v2",
+  "batch_sha256": "0b5f63fac438bce9f040db572f47c0aa00b58bdb881c1c8850cd309f24e52418",
+  "batch_version": 2,
+  "seq": 14,
+  "status": "complete",
+  "counts": {
+    "records": 12,
+    "final_include": 7,
+    "final_exclude": 5,
+    "deferred": 0,
+    "pending": 0,
+    "final_include_ids": [
+      "GS-001",
+      "GS-005",
+      "GS-007",
+      "GS-008",
+      "GS-011",
+      "GS-012",
+      "GS-013"
+    ],
+    "final_exclude_ids": [
+      "GS-002",
+      "GS-003",
+      "GS-004",
+      "GS-006",
+      "GS-010"
+    ],
+    "deferred_ids": [],
+    "pending_ids": [],
+    "status": "complete"
+  },
+  "merge_counts": {
+    "records": 12,
+    "agree_include": 6,
+    "agree_exclude": 4,
+    "agree_uncertain": 0,
+    "disagree": 2,
+    "missing_a": 0,
+    "missing_b": 0,
+    "missing_both": 0,
+    "agreed": 10,
+    "needs_discussion": 2
+  },
+  "agreement": {
+    "both_screened": 12,
+    "agreed": 10,
+    "raw_rate": 0.8333,
+    "cohen_kappa_include_vs_not": 0.6571,
+    "definition": "both_screened=两方均已筛的条目数；raw_rate=(共同保留+共同排除)/both_screened；cohen_kappa_include_vs_not 按 保留 vs 非保留（排除与待议并入非保留，仅用两方均已筛条目）计算，pe=1 时记为 null"
+  },
+  "members": {
+    "A": {
+      "decisions_in_force": 12,
+      "include": 7,
+      "exclude": 5,
+      "uncertain": 0,
+      "reasons_present": 12,
+      "not_screened": 0,
+      "stale": 0,
+      "archived": 1,
+      "initial_imported": 12,
+      "rounds": [
+        {
+          "round": "initial",
+          "source_file": "screen_a.json",
+          "decisions_submitted": 12,
+          "imported": 12,
+          "replaced": 0,
+          "rescreened": 0
+        },
+        {
+          "round": "supplement",
+          "source_file": "screen_a_rescreen_v2.json",
+          "decisions_submitted": 3,
+          "imported": 1,
+          "replaced": 0,
+          "rescreened": 2
+        }
+      ],
+      "history_counts": {
+        "import": 13,
+        "replace": 0,
+        "rescreen": 2
+      },
+      "adjudications": 0,
+      "resolutions_favouring_own_initial": 0,
+      "resolved_includes_matching_own_include": 0
+    },
+    "B": {
+      "decisions_in_force": 12,
+      "include": 7,
+      "exclude": 5,
+      "uncertain": 0,
+      "reasons_present": 12,
+      "not_screened": 0,
+      "stale": 0,
+      "archived": 1,
+      "initial_imported": 11,
+      "rounds": [
+        {
+          "round": "initial",
+          "source_file": "screen_b.json",
+          "decisions_submitted": 11,
+          "imported": 11,
+          "replaced": 0,
+          "rescreened": 0
+        },
+        {
+          "round": "supplement",
+          "source_file": "screen_b_supplement.json",
+          "decisions_submitted": 1,
+          "imported": 1,
+          "replaced": 0,
+          "rescreened": 0
+        },
+        {
+          "round": "supplement",
+          "source_file": "screen_b_rescreen_v2.json",
+          "decisions_submitted": 3,
+          "imported": 1,
+          "replaced": 0,
+          "rescreened": 2
+        }
+      ],
+      "history_counts": {
+        "import": 13,
+        "replace": 0,
+        "rescreen": 2
+      },
+      "adjudications": 2,
+      "resolutions_favouring_own_initial": 2,
+      "resolved_includes_matching_own_include": 1
+    }
+  },
+  "outcomes": {
+    "matches_a": 0,
+    "matches_b": 2,
+    "matches_both": 0,
+    "matches_neither": 0,
+    "deferred": 0
+  },
+  "resolved_total": 2,
+  "stale_resolutions": [
+    {
+      "id": "GS-004",
+      "status_at_resolution": "disagree",
+      "final": "include",
+      "rationale": "手机信令估算属客观访问量数据，且摘要报告了与2019年同期的对照；讨论后 A 补充了摘要依据，B 同意按纳入标准1、2保留。",
+      "evidence": "摘要：利用2020年2月至4月某市手机信令数据估算主要城市公园的访问量，并与2019年同期比较，发现周末访问量下降约35%。",
+      "adjudicator": "B",
+      "initial": {
+        "a": {
+          "decision": "include",
+          "reason": "手机信令估算真实访问量并含2019年同期对照，属人群层面使用数据，符合纳入标准1、2，保留待讨论。"
+        },
+        "b": {
+          "decision": "exclude",
+          "reason": "仅用手机信令估算，未包含实地使用调查或访谈，不能确认实际使用行为，排除。"
+        }
+      },
+      "outcome_vs_initial": "matches_a",
+      "seq": 7,
+      "history": [],
+      "stale_reason": "batch 修订 v2: abstract 变更，需复筛后重新裁定",
+      "version": 2,
+      "stale_seq": 9
+    }
+  ],
+  "disagreement_table": [
+    {
+      "id": "GS-002",
+      "title": "社区公园使用与居民体力活动的追踪调查",
+      "status": "disagree",
+      "a": "include",
+      "b": "exclude",
+      "final": "exclude",
+      "adjudicator": "B",
+      "outcome_vs_initial": "matches_b",
+      "rationale": "双方复核更新后的摘要：研究期为2019年3–10月（疫情前），仅作历史基线、不覆盖疫情时期，讨论后按排除标准3排除；GS-004 勘误后两位已一致排除，原裁定自动归档。",
+      "evidence": "摘要：2019年3月至10月（疫情前），对某市8个社区公园的412名居民进行两轮追踪调查……供疫情前后比较作基线。"
+    },
+    {
+      "id": "GS-008",
+      "title": "城市绿道使用强度与居民心理健康：2020年横断面调查",
+      "status": "disagree",
+      "a": "exclude",
+      "b": "include",
+      "final": "include",
+      "adjudicator": "B",
+      "outcome_vs_initial": "matches_b",
+      "rationale": "摘要已明确报告绿道使用频率测量与2020年调查时间，属人群层面问卷调查；A 复核后撤回保守排除，双方同意按纳入标准1、2保留。",
+      "evidence": "摘要：2020年秋季对某市3条城市绿道沿线620名居民开展横断面问卷调查，测量绿道使用频率与心理健康量表得分。"
+    }
+  ],
+  "revisions": [
+    {
+      "version": 2,
+      "note": "按组会核对与作者勘误修订材料：GS-002 研究期勘误、GS-004 补充作者勘误说明、GS-009 撤稿移除、GS-013 补充检索新增（自造脱敏样例）",
+      "added_ids": [
+        "GS-013"
+      ],
+      "updated_ids": [
+        "GS-002",
+        "GS-004"
+      ],
+      "withdrawn_ids": [
+        "GS-009"
+      ],
+      "needs_rescreen_ids": [
+        "GS-002",
+        "GS-004",
+        "GS-013"
+      ]
+    }
+  ],
+  "handoff_chain": [
+    {
+      "seq": 1,
+      "action": "init",
+      "actor": "A",
+      "session": "handoff-0-setup",
+      "inputs": [
+        {
+          "file": "batch.json",
+          "sha256": "74d0bbf039b6"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "batch.json",
+          "sha256": "0840dc959b2e"
+        }
+      ],
+      "summary": {
+        "batch_id": "GS-2026-v1",
+        "records": 12,
+        "batch_sha256": "0840dc959b2e",
+        "criteria_include": 3,
+        "criteria_exclude": 3
+      }
+    },
+    {
+      "seq": 2,
+      "action": "screen",
+      "actor": "A",
+      "session": "handoff-1-a-independent",
+      "inputs": [
+        {
+          "file": "screen_a.json",
+          "sha256": "bdda576e23a5"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "out/01_screened_a.json",
+          "sha256": "f542e4f2eb63"
+        }
+      ],
+      "summary": {
+        "member": "A",
+        "round": "initial",
+        "submitted": 12,
+        "imported": 12,
+        "replaced": 0,
+        "rescreened": 0,
+        "kept": 0,
+        "screened": 12,
+        "not_screened": 0,
+        "stale": 0
+      }
+    },
+    {
+      "seq": 3,
+      "action": "screen",
+      "actor": "B",
+      "session": "handoff-1-b-independent",
+      "inputs": [
+        {
+          "file": "screen_b.json",
+          "sha256": "4982107821de"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "out/02_screened_b.json",
+          "sha256": "75679c0f808a"
+        }
+      ],
+      "summary": {
+        "member": "B",
+        "round": "initial",
+        "submitted": 11,
+        "imported": 11,
+        "replaced": 0,
+        "rescreened": 0,
+        "kept": 0,
+        "screened": 11,
+        "not_screened": 1,
+        "stale": 0
+      }
+    },
+    {
+      "seq": 4,
+      "action": "merge",
+      "actor": "B",
+      "session": "handoff-2-b-review",
+      "inputs": [
+        {
+          "file": "out/01_screened_a.json",
+          "sha256": "f542e4f2eb63"
+        },
+        {
+          "file": "out/02_screened_b.json",
+          "sha256": "75679c0f808a"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "out/03_disagreements.json",
+          "sha256": "39165784de86"
+        },
+        {
+          "file": "out/03_disagreements.md",
+          "sha256": "be081a32455b"
+        }
+      ],
+      "summary": {
+        "items": 3,
+        "disagree": 2,
+        "needs_discussion": 3,
+        "agreed": 9
+      }
+    },
+    {
+      "seq": 5,
+      "action": "screen",
+      "actor": "B",
+      "session": "handoff-2-b-review",
+      "inputs": [
+        {
+          "file": "screen_b_supplement.json",
+          "sha256": "02b02097d631"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "out/02_screened_b.json",
+          "sha256": "8a0a7dfe3d82"
+        }
+      ],
+      "summary": {
+        "member": "B",
+        "round": "supplement",
+        "submitted": 1,
+        "imported": 1,
+        "replaced": 0,
+        "rescreened": 0,
+        "kept": 0,
+        "screened": 12,
+        "not_screened": 0,
+        "stale": 0
+      }
+    },
+    {
+      "seq": 6,
+      "action": "merge",
+      "actor": "B",
+      "session": "handoff-2-b-review",
+      "inputs": [
+        {
+          "file": "out/01_screened_a.json",
+          "sha256": "f542e4f2eb63"
+        },
+        {
+          "file": "out/02_screened_b.json",
+          "sha256": "8a0a7dfe3d82"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "out/03_disagreements.json",
+          "sha256": "f1432deb3569"
+        },
+        {
+          "file": "out/03_disagreements.md",
+          "sha256": "c28698fd98cc"
+        }
+      ],
+      "summary": {
+        "items": 2,
+        "disagree": 2,
+        "needs_discussion": 2,
+        "agreed": 10
+      }
+    },
+    {
+      "seq": 7,
+      "action": "resolve",
+      "actor": "B",
+      "session": "handoff-3-b-adjudicate",
+      "inputs": [
+        {
+          "file": "resolutions.json",
+          "sha256": "3d70df44ccbb"
+        },
+        {
+          "file": "out/03_disagreements.json",
+          "sha256": "f1432deb3569"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "out/04_final_decisions.json",
+          "sha256": "6f2de912e3a0"
+        }
+      ],
+      "summary": {
+        "submitted": 2,
+        "resolved_total": 2,
+        "status": "complete",
+        "final_include": 9,
+        "final_exclude": 3,
+        "pending": 0,
+        "deferred": 0
+      }
+    },
+    {
+      "seq": 8,
+      "action": "finalize",
+      "actor": "A",
+      "session": "handoff-3-a-confirm",
+      "inputs": [
+        {
+          "file": "out/01_screened_a.json",
+          "sha256": "f542e4f2eb63"
+        },
+        {
+          "file": "out/02_screened_b.json",
+          "sha256": "8a0a7dfe3d82"
+        },
+        {
+          "file": "out/03_disagreements.json",
+          "sha256": "f1432deb3569"
+        },
+        {
+          "file": "out/04_final_decisions.json",
+          "sha256": "6f2de912e3a0"
+        }
+      ],
+      "outputs": [],
+      "summary": {
+        "status": "complete",
+        "final_include": 9,
+        "final_exclude": 3,
+        "pending": 0,
+        "deferred": 0
+      }
+    },
+    {
+      "seq": 9,
+      "action": "revise",
+      "actor": "A",
+      "session": "handoff-4-a-revise",
+      "inputs": [
+        {
+          "file": "patch_v2.json",
+          "sha256": "243f3d42f8da"
+        },
+        {
+          "file": "batch.json",
+          "sha256": "0840dc959b2e"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "batch.json",
+          "sha256": "0b5f63fac438"
+        },
+        {
+          "file": "out/01_screened_a.json",
+          "sha256": "4a0cbd50da90"
+        },
+        {
+          "file": "out/02_screened_b.json",
+          "sha256": "c9b23c20eaa8"
+        },
+        {
+          "file": "out/04_final_decisions.json",
+          "sha256": "12368fc23481"
+        }
+      ],
+      "summary": {
+        "new_batch_id": "GS-2026-v2",
+        "version": 2,
+        "added": 1,
+        "updated": 2,
+        "withdrawn": 1,
+        "needs_rescreen": 3,
+        "members": {
+          "A": {
+            "stale_added": [
+              "GS-002",
+              "GS-004"
+            ],
+            "archived_added": 1,
+            "stale_total": 2,
+            "screened": 9,
+            "not_screened": 3
+          },
+          "B": {
+            "stale_added": [
+              "GS-002",
+              "GS-004"
+            ],
+            "archived_added": 1,
+            "stale_total": 2,
+            "screened": 9,
+            "not_screened": 3
+          }
+        }
+      }
+    },
+    {
+      "seq": 10,
+      "action": "screen",
+      "actor": "A",
+      "session": "handoff-4-a-rescreen",
+      "inputs": [
+        {
+          "file": "screen_a_rescreen_v2.json",
+          "sha256": "539567e53cf0"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "out/01_screened_a.json",
+          "sha256": "df5a96b7ef84"
+        }
+      ],
+      "summary": {
+        "member": "A",
+        "round": "supplement",
+        "submitted": 3,
+        "imported": 1,
+        "replaced": 0,
+        "rescreened": 2,
+        "kept": 0,
+        "screened": 12,
+        "not_screened": 0,
+        "stale": 0
+      }
+    },
+    {
+      "seq": 11,
+      "action": "screen",
+      "actor": "B",
+      "session": "handoff-4-b-rescreen",
+      "inputs": [
+        {
+          "file": "screen_b_rescreen_v2.json",
+          "sha256": "8900fd727d8b"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "out/02_screened_b.json",
+          "sha256": "043fe7d56519"
+        }
+      ],
+      "summary": {
+        "member": "B",
+        "round": "supplement",
+        "submitted": 3,
+        "imported": 1,
+        "replaced": 0,
+        "rescreened": 2,
+        "kept": 0,
+        "screened": 12,
+        "not_screened": 0,
+        "stale": 0
+      }
+    },
+    {
+      "seq": 12,
+      "action": "merge",
+      "actor": "B",
+      "session": "handoff-5-b-review",
+      "inputs": [
+        {
+          "file": "out/01_screened_a.json",
+          "sha256": "df5a96b7ef84"
+        },
+        {
+          "file": "out/02_screened_b.json",
+          "sha256": "043fe7d56519"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "out/03_disagreements.json",
+          "sha256": "309bc97a7ee2"
+        },
+        {
+          "file": "out/03_disagreements.md",
+          "sha256": "fa1d7f96b57d"
+        }
+      ],
+      "summary": {
+        "items": 2,
+        "disagree": 2,
+        "needs_discussion": 2,
+        "agreed": 10
+      }
+    },
+    {
+      "seq": 13,
+      "action": "resolve",
+      "actor": "B",
+      "session": "handoff-5-b-adjudicate",
+      "inputs": [
+        {
+          "file": "resolutions_v2.json",
+          "sha256": "aa5866ffaa15"
+        },
+        {
+          "file": "out/03_disagreements.json",
+          "sha256": "309bc97a7ee2"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "out/04_final_decisions.json",
+          "sha256": "f4a0e7bc4b79"
+        }
+      ],
+      "summary": {
+        "submitted": 1,
+        "resolved_total": 2,
+        "status": "complete",
+        "final_include": 7,
+        "final_exclude": 5,
+        "pending": 0,
+        "deferred": 0
+      }
+    },
+    {
+      "seq": 14,
+      "action": "finalize",
+      "actor": "A",
+      "session": "handoff-5-a-confirm",
+      "inputs": [
+        {
+          "file": "out/01_screened_a.json",
+          "sha256": "df5a96b7ef84"
+        },
+        {
+          "file": "out/02_screened_b.json",
+          "sha256": "043fe7d56519"
+        },
+        {
+          "file": "out/03_disagreements.json",
+          "sha256": "309bc97a7ee2"
+        },
+        {
+          "file": "out/04_final_decisions.json",
+          "sha256": "f4a0e7bc4b79"
+        }
+      ],
+      "outputs": [],
+      "summary": {
+        "status": "complete",
+        "final_include": 7,
+        "final_exclude": 5,
+        "pending": 0,
+        "deferred": 0
+      }
+    }
+  ],
+  "artifacts": {
+    "batch.json": "0b5f63fac438bce9f040db572f47c0aa00b58bdb881c1c8850cd309f24e52418",
+    "out/01_screened_a.json": "df5a96b7ef84a72026a9732d133ecafe8925418e24b2a35f3d7efc84e99700e9",
+    "out/02_screened_b.json": "043fe7d565199734ca3c9ca5e52a663e284677d490348c8abd3e2e4f79bea4f5",
+    "out/03_disagreements.json": "309bc97a7ee2e9679cbacdba463db0cd1531c8ad38a028aa7df4d6bfcdf66fa9",
+    "out/03_disagreements.md": "fa1d7f96b57de7a62cd752ffc1f7b89e97624c515cf1a4197a632e4f287436b0",
+    "out/04_final_decisions.json": "f4a0e7bc4b79f95c41953ca884f2e383db91543af73a5e58c01cc2328bf11ffa"
+  },
+  "note": "产物可由 verify 独立重算核对；A/B 角色由同一作者自测还是不同真人担任，需由使用者另行声明，脚本本身不能证明。"
+}

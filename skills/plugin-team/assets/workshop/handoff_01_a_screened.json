@@ -1,0 +1,243 @@
+{
+  "protocol": "plugin-team/handoff-v1",
+  "kind": "screened",
+  "member": "A",
+  "batch_id": "GS-2026-v1",
+  "batch_sha256": "0840dc959b2e1faeef48ab9e3003da490c86f39e88ecfcbce90a593cf3460e5d",
+  "batch_version": 1,
+  "decisions": [
+    {
+      "id": "GS-001",
+      "decision": "include",
+      "reason": "2020年3–5月出入口计数与842份拦截问卷，直接测量城市公园使用变化，符合纳入标准1、2。"
+    },
+    {
+      "id": "GS-002",
+      "decision": "include",
+      "reason": "2020年3–10月412名居民两轮追踪调查，属人群层面的使用变化数据，符合纳入标准1、2。"
+    },
+    {
+      "id": "GS-003",
+      "decision": "exclude",
+      "reason": "社论，无原始数据，按排除标准2排除。"
+    },
+    {
+      "id": "GS-004",
+      "decision": "include",
+      "reason": "手机信令估算真实访问量并含2019年同期对照，属人群层面使用数据，符合纳入标准1、2，保留待讨论。"
+    },
+    {
+      "id": "GS-005",
+      "decision": "include",
+      "reason": "问卷结合访谈调查社区花园使用频率与原因，符合纳入标准1、2。"
+    },
+    {
+      "id": "GS-006",
+      "decision": "exclude",
+      "reason": "仅鸟类多样性与植被盖度指标，无人类使用数据，按排除标准1排除。"
+    },
+    {
+      "id": "GS-007",
+      "decision": "include",
+      "reason": "15位居民半结构访谈直接记录封控期间绿地使用经历，符合纳入标准1、2。"
+    },
+    {
+      "id": "GS-008",
+      "decision": "exclude",
+      "reason": "标题侧重心理健康，摘要未明确说明是否报告绿道使用行为变化，暂按排除标准3保守排除。"
+    },
+    {
+      "id": "GS-009",
+      "decision": "include",
+      "reason": "预印本，报告疫情初期城市绿地访问时空变化，符合纳入标准1–3。"
+    },
+    {
+      "id": "GS-010",
+      "decision": "exclude",
+      "reason": "研究地点为山岳型森林公园，不属于城市绿地，按排除标准3排除。"
+    },
+    {
+      "id": "GS-011",
+      "decision": "include",
+      "reason": "双城20个公园访客拦截面访1560份，直接测量使用变化，符合纳入标准1、2。"
+    },
+    {
+      "id": "GS-012",
+      "decision": "include",
+      "reason": "行为地图观察记录居民使用类型与人数并含2019年对照，符合纳入标准1、2。"
+    }
+  ],
+  "counts": {
+    "total": 12,
+    "screened": 12,
+    "include": 8,
+    "exclude": 4,
+    "uncertain": 0,
+    "stale": 0,
+    "not_screened": 0
+  },
+  "not_screened_ids": [],
+  "stale": [],
+  "archived": [],
+  "history": [
+    {
+      "id": "GS-001",
+      "action": "import",
+      "previous": null,
+      "current": {
+        "decision": "include",
+        "reason": "2020年3–5月出入口计数与842份拦截问卷，直接测量城市公园使用变化，符合纳入标准1、2。"
+      },
+      "source_file": "screen_a.json",
+      "source_sha256": "bdda576e23a5eb15c181252e5b078265b362f7219130a4e6e99db2662ca94ee2",
+      "seq": 2
+    },
+    {
+      "id": "GS-002",
+      "action": "import",
+      "previous": null,
+      "current": {
+        "decision": "include",
+        "reason": "2020年3–10月412名居民两轮追踪调查，属人群层面的使用变化数据，符合纳入标准1、2。"
+      },
+      "source_file": "screen_a.json",
+      "source_sha256": "bdda576e23a5eb15c181252e5b078265b362f7219130a4e6e99db2662ca94ee2",
+      "seq": 2
+    },
+    {
+      "id": "GS-003",
+      "action": "import",
+      "previous": null,
+      "current": {
+        "decision": "exclude",
+        "reason": "社论，无原始数据，按排除标准2排除。"
+      },
+      "source_file": "screen_a.json",
+      "source_sha256": "bdda576e23a5eb15c181252e5b078265b362f7219130a4e6e99db2662ca94ee2",
+      "seq": 2
+    },
+    {
+      "id": "GS-004",
+      "action": "import",
+      "previous": null,
+      "current": {
+        "decision": "include",
+        "reason": "手机信令估算真实访问量并含2019年同期对照，属人群层面使用数据，符合纳入标准1、2，保留待讨论。"
+      },
+      "source_file": "screen_a.json",
+      "source_sha256": "bdda576e23a5eb15c181252e5b078265b362f7219130a4e6e99db2662ca94ee2",
+      "seq": 2
+    },
+    {
+      "id": "GS-005",
+      "action": "import",
+      "previous": null,
+      "current": {
+        "decision": "include",
+        "reason": "问卷结合访谈调查社区花园使用频率与原因，符合纳入标准1、2。"
+      },
+      "source_file": "screen_a.json",
+      "source_sha256": "bdda576e23a5eb15c181252e5b078265b362f7219130a4e6e99db2662ca94ee2",
+      "seq": 2
+    },
+    {
+      "id": "GS-006",
+      "action": "import",
+      "previous": null,
+      "current": {
+        "decision": "exclude",
+        "reason": "仅鸟类多样性与植被盖度指标，无人类使用数据，按排除标准1排除。"
+      },
+      "source_file": "screen_a.json",
+      "source_sha256": "bdda576e23a5eb15c181252e5b078265b362f7219130a4e6e99db2662ca94ee2",
+      "seq": 2
+    },
+    {
+      "id": "GS-007",
+      "action": "import",
+      "previous": null,
+      "current": {
+        "decision": "include",
+        "reason": "15位居民半结构访谈直接记录封控期间绿地使用经历，符合纳入标准1、2。"
+      },
+      "source_file": "screen_a.json",
+      "source_sha256": "bdda576e23a5eb15c181252e5b078265b362f7219130a4e6e99db2662ca94ee2",
+      "seq": 2
+    },
+    {
+      "id": "GS-008",
+      "action": "import",
+      "previous": null,
+      "current": {
+        "decision": "exclude",
+        "reason": "标题侧重心理健康，摘要未明确说明是否报告绿道使用行为变化，暂按排除标准3保守排除。"
+      },
+      "source_file": "screen_a.json",
+      "source_sha256": "bdda576e23a5eb15c181252e5b078265b362f7219130a4e6e99db2662ca94ee2",
+      "seq": 2
+    },
+    {
+      "id": "GS-009",
+      "action": "import",
+      "previous": null,
+      "current": {
+        "decision": "include",
+        "reason": "预印本，报告疫情初期城市绿地访问时空变化，符合纳入标准1–3。"
+      },
+      "source_file": "screen_a.json",
+      "source_sha256": "bdda576e23a5eb15c181252e5b078265b362f7219130a4e6e99db2662ca94ee2",
+      "seq": 2
+    },
+    {
+      "id": "GS-010",
+      "action": "import",
+      "previous": null,
+      "current": {
+        "decision": "exclude",
+        "reason": "研究地点为山岳型森林公园，不属于城市绿地，按排除标准3排除。"
+      },
+      "source_file": "screen_a.json",
+      "source_sha256": "bdda576e23a5eb15c181252e5b078265b362f7219130a4e6e99db2662ca94ee2",
+      "seq": 2
+    },
+    {
+      "id": "GS-011",
+      "action": "import",
+      "previous": null,
+      "current": {
+        "decision": "include",
+        "reason": "双城20个公园访客拦截面访1560份，直接测量使用变化，符合纳入标准1、2。"
+      },
+      "source_file": "screen_a.json",
+      "source_sha256": "bdda576e23a5eb15c181252e5b078265b362f7219130a4e6e99db2662ca94ee2",
+      "seq": 2
+    },
+    {
+      "id": "GS-012",
+      "action": "import",
+      "previous": null,
+      "current": {
+        "decision": "include",
+        "reason": "行为地图观察记录居民使用类型与人数并含2019年对照，符合纳入标准1、2。"
+      },
+      "source_file": "screen_a.json",
+      "source_sha256": "bdda576e23a5eb15c181252e5b078265b362f7219130a4e6e99db2662ca94ee2",
+      "seq": 2
+    }
+  ],
+  "rounds": [
+    {
+      "seq": 2,
+      "round": "initial",
+      "source_file": "screen_a.json",
+      "source_sha256": "bdda576e23a5eb15c181252e5b078265b362f7219130a4e6e99db2662ca94ee2",
+      "decisions_submitted": 12,
+      "imported": 12,
+      "replaced": 0,
+      "rescreened": 0,
+      "kept": 0,
+      "warnings": []
+    }
+  ],
+  "warnings": []
+}

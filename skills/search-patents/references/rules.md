@@ -77,11 +77,11 @@
 
 | 级别 | 展示 | 降级与标记 |
 | --- | --- | --- |
-| green | 标题、摘要（≤400 字符）、权利要求摘录（≤300 字符）、定位、完整证据 | 超长标 `truncated` |
-| yellow | 仅元数据（标题）+ 摘要短引（≤160 字符）+ 短权利要求摘录（≤160 字符） | 标 `U-LICENSE-YELLOW`、`truncated`、`fields_withheld`；注明仅短引 |
+| green | 标题（≤400 字符）、摘要（≤600 字符）、权利要求摘录（≤1200 字符）、权项版本摘录（≤1000 字符）、定位、完整证据 | 超长标 `truncated`（标题/摘要/摘要摘录/权利要求摘录）或 `text_truncated`（claim_versions[].text_excerpt）；`verify` C5 校验超长必带截断标记 |
+| yellow | 仅元数据（标题 ≤200 字符）+ 摘要/权利要求/权项版本/法律状态观察短引（≤160 字符） | 标 `U-LICENSE-YELLOW`、`truncated`、`fields_withheld`；注明仅短引 |
 | red | 不展示标题/摘要/权利要求/原文 | 只在 `restricted_items` 登记记录号、来源与原因，标 `U-RESTRICTED-WITHHELD`；能力降级为“需在授权环境查阅” |
 
-来源未登记或缺少 `license_level`：按 yellow 降级并生成隐式来源，标 `SP-LICENSE-UNREGISTERED`，整体状态降为 `partial`。记录级许可比来源级更严格时取更严格者。红色记录不参与命中展示与依据引用；仅在内部判断是否存在可能相关条目并列入 `restricted_items`（不暴露文本或匹配词）。
+来源未登记或缺少 `license_level`：按 yellow 降级并生成隐式来源，标 `SP-LICENSE-UNREGISTERED`，整体状态降为 `partial`。记录级许可比来源级更严格时取更严格者。红色记录不参与命中展示与依据引用；仅在内部判断是否存在可能相关条目并列入 `restricted_items`（不暴露文本或匹配词）。绿级超长字段一律按上限截断并分别在 `truncated`（`title`/`abstract`/`claims_excerpt`）与 `claim_versions[].text_truncated` 标注；截断标记缺失会被 `verify` 的 C5 判为失败。
 
 ## 6. 边界与异常
 
@@ -91,6 +91,8 @@
 | 查无结果（且无受限可能条目） | `status: no_match`，列 `near_misses` 或“无接近项”，不补造 | `U-NO-MATCH` |
 | 仅红级来源可能相关 | `status: restricted_only`，`hits: []` | `U-RESTRICTED-WITHHELD` |
 | OCR 合并边界 | 命中展示 `ocr_boundary: true`，权利要求 `verbatim: false` | `U-OCR-BOUNDARY` |
+| 查询/来源访问或接口异常（需授权、限流、不可用、未执行、执行报错） | 不检索、不补造；`status: "error"`、`hits: []`、`access_error{category,code,label,http_status,matched,field,source_id,message}`；来源受限记 `sources[].access_error` 与 `summary.sources_blocked`；`run_status.not_completed` 写明未取得结果 | `U-AUTH-REQUIRED`/`U-RATE-LIMITED`/`U-SOURCE-UNAVAILABLE`/`U-QUERY-NOT-EXECUTED`、`SP-SOURCE-ACCESS-ERROR`、`R-ACCESS-BLOCKED` |
+| PDF 无文本层（扫描件）或加密 | 不伪造文本；`ocr_required: true`/`encrypted: true`，`auto` 写入 `_todo` 提示 OCR/人工处理 | `sp_pdf.py` 结果字段 `text_layer: false`、`likely_scanned`、`note` |
 | 权利要求多版本文本不同 | 逐版本列出来源与日期，不假定范围相同 | `U-CLAIM-VERSIONS-DIFFER` |
 | 同族范围未知 | 每条同族信息附说明 | `U-FAMILY-NONEXHAUSTIVE` |
 | 官方状态未核验 | 标题句标明，不写现行结论 | `U-LEGAL-UNVERIFIED` |
@@ -100,5 +102,11 @@
 
 - **bundle 归一**：`sp_pipeline.validate_bundle` 先做字段别名归一再校验：扁平号码键（`publication_number`/`pub_number`/`grant_number`/`patent_number`/`application_number`/`priority_number`/`pct_number`/`number` 等）与 `priority_claims`/`priorities`/`priority_numbers` 合并到 `numbers`；字符串型 `keywords`/`ipc_cpc`/`applicants`/`inventors`/`authors`/`citations`/`locators`/`references`/`cited_by` 转为单元素数组；来源可用 `source_id` 映射的 dict 传入（按 `source_id` 顺序），支持 `license/access_level/level/tier` 与 `accessed/as_of/retrieved/last_checked` 等别名；缺 `kind` 时按号码/文献字段推断，观察缺 `source_id` 时继承记录 `source_id`；OCR 别名（`ocr/ocr_boundary/ocr_note/ocr_merged` 等）触发 `ocr_boundary` 并进入复核队列。`records`/`queries` 非数组仍报 `SP-BUNDLE-RECORDS`/`SP-BUNDLE-QUERIES`。
 - **查询归一**：`type` 支持 `number/号码/专利号`、`topic/主题/关键词/keyword`、`family/同族` 等别名；号码查询兼容 `number/patent_number/query_number/text/query/value`；主题查询兼容 `text/query/query_text/question/topic_text/subject`、`keywords/terms`、`ipc/ipc_cpc/cpc/classifications/classification`、`applicants/applicant/assignees/assignee`、`seed_numbers/seeds/seed/citation_seeds/seed_number`，列表字段可为字符串或数组；`auto` 另支持字符串查询并自动归类（含号码→number，其余→topic）。
-- **复核队列**：`result.json` 的 `review_queue` 汇总确定性复核项（`R-LEGAL-CONFLICT`、`R-LEGAL-STALE`、`R-LEGAL-RESTRICTED`、`R-LEGAL-UNVERIFIED`、`R-LEGAL-CHANGE`、`R-OCR-BOUNDARY`、`R-CLAIM-VERSIONS-DIFFER`、`R-METADATA-MISSING`、`R-QUERY-INVALID`、`R-NO-MATCH`、`R-RESTRICTED-ONLY` 等），`high` 优先、同优先级按加入顺序，`summary.review_items_total` 与 `case_brief.review_queue_size` 同步计数；完整代码表见 `references/checklists.md` 与 `assets/query_templates.json`。
+- **复核队列**：`result.json` 的 `review_queue` 汇总确定性复核项（`R-LEGAL-CONFLICT`、`R-LEGAL-STALE`、`R-LEGAL-RESTRICTED`、`R-LEGAL-UNVERIFIED`、`R-LEGAL-CHANGE`、`R-OCR-BOUNDARY`、`R-CLAIM-VERSIONS-DIFFER`、`R-METADATA-MISSING`、`R-QUERY-INVALID`、`R-NO-MATCH`、`R-RESTRICTED-ONLY`、`R-ACCESS-BLOCKED` 等），`high` 优先、同优先级按加入顺序，`summary.review_items_total` 与 `case_brief.review_queue_size` 同步计数；完整代码表见 `references/checklists.md` 与 `assets/query_templates.json`。
 - **确定性**：所有排序、哈希与编号只依赖输入内容与 `as_of`，不使用系统时钟或随机数；同一输入重复运行 `result.json` 字节一致。
+
+## 8. PDF 文本层抽取与访问异常（1.2）
+
+- **PDF 文本层（PDF-TEXT）**：`scripts/sp_pdf.py` 纯标准库离线解析 PDF（支持经典 xref 表与 xref 流、损坏 startxref 的顺序回退、FlateDecode 流、ToUnicode CMap（bfchar/bfrange）、`/Differences` 编码、Form XObject 嵌套内容），输出每页 `lines`、`first_line`、`char_count` 与 `text_layer`/`ocr_required`/`likely_scanned`/`encrypted`/`image_xobjects`/`warnings`；定位格式为 `文件名#pN-Ln`（`sp_pdf.locate`）。无文本层（仅图像）标 `ocr_required: true` 且不输出伪文本；加密 PDF 只识别 `/Encrypt` 标 `encrypted: true`，不解密、不伪造文本；错误码 `SP-PDF-HEADER`/`SP-PDF-READ`/`SP-PDF-EMPTY`/`SP-PDF-PARSE`。
+- **PDF 附件抽取（auto）**：记录中 `file`/`pdf`/`pdf_path`/`attachment`/`attachment(s)`/`material(s)`/`document`/`source_file`/`local_file`/`content_file`/`path` 或 `.pdf`/`.txt`/`.md` 定位引用的本地材料会被只读抽取，结果写入 `fields.text`（缺省时）或 `fields.extracted_text`、`locators`（`文件名#pN-Ln`）、`material_extraction` 摘要；无文本层/加密/缺失材料分别写入 `_todo`，不补造内容。
+- **访问异常分类（ACCESS-ERROR）**：`classify_access_error`/`detect_query_access_error`/`_source_access_error` 将值归一为 `auth_required`（HTTP 401/403/407、login/auth 关键词、`login_required` 等）、`rate_limited`（HTTP 429、rate limit/throttle/quota/限流）、`source_unavailable`（其余 4xx/5xx、timeout/unavailable/接口异常）、`not_executed`（`executed/completed=false`、`not_executed/skipped=true`、未执行）与 `execution_error`（其他显式报错），并映射到 `U-AUTH-REQUIRED`/`U-RATE-LIMITED`/`U-SOURCE-UNAVAILABLE`/`U-QUERY-NOT-EXECUTED`；HTTP 状态码优先于文字消息。查询命中该分类时 `status: "error"`、`hits: []`、`hit_count: 0`、`rules_applied: ["ACCESS-ERROR"]`，notes 写明未执行/未取得结果、未补造、不据此判断无命中；来源访问异常影响其 `source_id` 的查询并进入 `SP-SOURCE-ACCESS-ERROR` 警告、`sources[].access_error` 与 `R-ACCESS-BLOCKED`。

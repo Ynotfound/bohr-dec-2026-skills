@@ -778,6 +778,80 @@ class RobustnessTests(unittest.TestCase):
         norm2 = L.normalize_plan(plan2, ("plans", "0"), 0)
         self.assertEqual(norm2["decision_criteria"], ["positive control below 40 percent"])
 
+    def test_time_like_parameter_keys_not_misread_as_cap(self):
+        contract = {"currency": "USD", "budget_cap": 100000,
+                    "max_incubation_time_min": 45, "max_duration_min": 30, "time_limit_sec": 20,
+                    "time_cap_hours": 50, "min_samples": 6,
+                    "resources": synthetic_resource_contract()["resources"]}
+        ctx = L.extract_context(self._case(base_plan(sample_size=24), contract))
+        self.assertEqual(ctx["time_cap_hours"], 50.0)
+        self.assertEqual(ctx["time_cap_key"], "time_cap_hours")
+        contract2 = {"currency": "USD", "budget_cap": 100000,
+                     "max_incubation_time_min": 45, "max_duration_min": 30,
+                     "min_samples": 6, "resources": synthetic_resource_contract()["resources"]}
+        ctx2 = L.extract_context(self._case(base_plan(sample_size=24), contract2))
+        self.assertIsNone(ctx2["time_cap_hours"])
+
+    def test_narrative_budget_and_deadline_text_are_not_used_as_caps(self):
+        contract = {"currency": "USD",
+                    "budget_rationale": "derived from 3 vendor tiers and two pilot runs",
+                    "budget_basis": "covers 2 plates only",
+                    "deadline": "2026-12-20",
+                    "time_budget_note_x": "spread across 2 days",
+                    "min_samples": 6, "resources": synthetic_resource_contract()["resources"]}
+        ctx = L.extract_context(self._case(base_plan(sample_size=24), contract))
+        self.assertIsNone(ctx["budget_cap"])
+        self.assertIsNone(ctx["time_cap_hours"])
+        contract2 = {"currency": "USD", "budget_cap": "900 USD", "deadline": "2026-12-20",
+                     "time_cap_hours": "2 days", "min_samples": "6 replicates",
+                     "resources": synthetic_resource_contract()["resources"]}
+        ctx2 = L.extract_context(self._case(base_plan(sample_size=24), contract2))
+        self.assertEqual(ctx2["budget_cap"], 900.0)
+        self.assertEqual(ctx2["time_cap_hours"], 16.0)
+        self.assertEqual(ctx2["min_samples"], 6)
+
+    def test_output_contract_budget_and_time_text_not_used(self):
+        case = self._case(base_plan(sample_size=24), synthetic_resource_contract())
+        case["output_contract"] = {
+            "case_id": "id",
+            "validation": {
+                "budget": "report 900 USD projected spend",
+                "time": "deadline 2026-12-20 within 30 days",
+                "max_hours": 999,
+            },
+            "domains": {"temperature_c": [4, 25]},
+        }
+        ctx = L.extract_context(case)
+        self.assertEqual(ctx["budget_cap"], 100000.0)
+        self.assertEqual(ctx["time_cap_hours"], 500.0)
+        self.assertEqual(ctx["domains"]["temperature_c"]["values"], [4, 25, 37, 42])
+
+    def test_short_decision_criteria_dict_text_is_kept(self):
+        plan = base_plan(sample_size=24, decision_criteria=[{"id": "D-1", "text": "n >= 24"}, {"D-2": "CV < 20%"}])
+        norm = L.normalize_plan(plan, ("plans", "0"), 0)
+        self.assertIn("n >= 24", norm["decision_criteria"])
+        self.assertIn("CV < 20%", norm["decision_criteria"])
+
+    def test_locator_only_nested_dict_is_not_turned_into_source(self):
+        case = self._case(base_plan(sample_size=24), synthetic_resource_contract())
+        case["parameter_notes"] = {"temperature_c": {"page": 3, "unit": "degC"}}
+        case["evidence"] = {"S1": {"id": "S1", "title": "SOP", "page": 2, "quote": "incubate at 37 C"}}
+        ctx = L.extract_context(case)
+        ids = sorted(s["id"] for s in ctx["sources"])
+        self.assertIn("S1", ids)
+        self.assertNotIn("temperature_c", ids)
+
+    def test_step_duration_hour_aliases_are_converted_to_minutes(self):
+        plan = base_plan(sample_size=24, steps=[
+            {"id": "S1", "name": "incubate", "duration_hours": 1.5, "per_sample_hours": 0.05, "equipment": "eq-reader"},
+            {"id": "S2", "name": "read", "duration": "10 min", "per_sample_minutes": 2, "equipment": "eq-reader"},
+        ])
+        norm = L.normalize_plan(plan, ("plans", "0"), 0)
+        self.assertAlmostEqual(norm["steps"][0]["duration_min"], 90.0)
+        self.assertAlmostEqual(norm["steps"][0]["per_sample_min"], 3.0)
+        self.assertAlmostEqual(norm["steps"][1]["duration_min"], 10.0)
+        self.assertAlmostEqual(norm["steps"][1]["per_sample_min"], 2.0)
+
 
 class CliTests(unittest.TestCase):
     def test_cli_solve_inspect_audit_verify(self):

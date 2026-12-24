@@ -1,0 +1,132 @@
+{
+  "verified": true,
+  "entries": 11,
+  "ok": 11,
+  "failed": 0,
+  "hash_ok": 11,
+  "raw_ok": 11,
+  "value_ok": 11,
+  "results": [
+    {
+      "id": "E01",
+      "file": "tables/capacity.csv",
+      "row": 1,
+      "column": "E",
+      "hash_match": true,
+      "raw_match": true,
+      "value_match": true,
+      "status": "ok",
+      "detail": ""
+    },
+    {
+      "id": "E02",
+      "file": "tables/capacity.csv",
+      "row": 2,
+      "column": "E",
+      "hash_match": true,
+      "raw_match": true,
+      "value_match": true,
+      "status": "ok",
+      "detail": ""
+    },
+    {
+      "id": "E03",
+      "file": "tables/capacity.csv",
+      "row": 1,
+      "column": "D",
+      "hash_match": true,
+      "raw_match": true,
+      "value_match": true,
+      "status": "ok",
+      "detail": ""
+    },
+    {
+      "id": "E04",
+      "file": "tables/capacity.csv",
+      "row": 3,
+      "column": "E",
+      "hash_match": true,
+      "raw_match": true,
+      "value_match": true,
+      "status": "ok",
+      "detail": ""
+    },
+    {
+      "id": "E05",
+      "file": "tables/retention.md",
+      "row": 1,
+      "column": "B",
+      "hash_match": true,
+      "raw_match": true,
+      "value_match": true,
+      "status": "ok",
+      "detail": ""
+    },
+    {
+      "id": "E06",
+      "file": "tables/samples.json",
+      "row": 1,
+      "column": "C",
+      "hash_match": true,
+      "raw_match": true,
+      "value_match": true,
+      "status": "ok",
+      "detail": ""
+    },
+    {
+      "id": "E07",
+      "file": "tables/samples.json",
+      "row": 1,
+      "column": "B",
+      "hash_match": true,
+      "raw_match": true,
+      "value_match": true,
+      "status": "ok",
+      "detail": ""
+    },
+    {
+      "id": "E08",
+      "file": "tables/capacity.csv",
+      "row": 3,
+      "column": "D",
+      "hash_match": true,
+      "raw_match": true,
+      "value_match": true,
+      "status": "ok",
+      "detail": ""
+    },
+    {
+      "id": "E09",
+      "file": "tables/capacity.csv",
+      "row": 1,
+      "column": "F",
+      "hash_match": true,
+      "raw_match": true,
+      "value_match": true,
+      "status": "ok",
+      "detail": ""
+    },
+    {
+      "id": "E10",
+      "file": "tables/retention.md",
+      "row": 2,
+      "column": "B",
+      "hash_match": true,
+      "raw_match": true,
+      "value_match": true,
+      "status": "ok",
+      "detail": ""
+    },
+    {
+      "id": "E11",
+      "file": "tables/retention.md",
+      "row": 1,
+      "column": "E",
+      "hash_match": true,
+      "raw_match": true,
+      "value_match": true,
+      "status": "ok",
+      "detail": ""
+    }
+  ]
+}

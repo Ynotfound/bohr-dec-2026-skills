@@ -1,0 +1,223 @@
+{
+  "citations_total": 11,
+  "ok": 11,
+  "problems": 0,
+  "problem_counts": {},
+  "untraced_total": 0,
+  "passed": true,
+  "citations": [
+    {
+      "id": "E01",
+      "line": 5,
+      "column": 81,
+      "status": "ok",
+      "detail": "",
+      "token": "312 ± 3 mAh g-1",
+      "expected": {
+        "value": "312",
+        "uncertainty": "3",
+        "unit": "mAh/g"
+      },
+      "found": {
+        "value": "312",
+        "uncertainty": "3",
+        "unit_raw": "mAh g-1",
+        "unit_canonical": "mAh/g"
+      }
+    },
+    {
+      "id": "E09",
+      "line": 5,
+      "column": 97,
+      "status": "ok",
+      "detail": "",
+      "token": "0.2 C",
+      "expected": {
+        "value": "0.2",
+        "uncertainty": null,
+        "unit": "C"
+      },
+      "found": {
+        "value": "0.2",
+        "uncertainty": null,
+        "unit_raw": "C",
+        "unit_canonical": "C"
+      }
+    },
+    {
+      "id": "E03",
+      "line": 5,
+      "column": 115,
+      "status": "ok",
+      "detail": "",
+      "token": "−20 °C",
+      "expected": {
+        "value": "-20",
+        "uncertainty": null,
+        "unit": "°C"
+      },
+      "found": {
+        "value": "-20",
+        "uncertainty": null,
+        "unit_raw": "°C",
+        "unit_canonical": "°C"
+      }
+    },
+    {
+      "id": "E11",
+      "line": 5,
+      "column": 188,
+      "status": "ok",
+      "detail": "",
+      "token": "310 mA h g^-1",
+      "expected": {
+        "value": "310",
+        "uncertainty": null,
+        "unit": "mAh/g"
+      },
+      "found": {
+        "value": "310",
+        "uncertainty": null,
+        "unit_raw": "mA h g^-1",
+        "unit_canonical": "mAh/g"
+      }
+    },
+    {
+      "id": "E05",
+      "line": 5,
+      "column": 218,
+      "status": "ok",
+      "detail": "",
+      "token": "84.6%",
+      "expected": {
+        "value": "84.6",
+        "uncertainty": null,
+        "unit": "%"
+      },
+      "found": {
+        "value": "84.6",
+        "uncertainty": null,
+        "unit_raw": "%",
+        "unit_canonical": "%"
+      }
+    },
+    {
+      "id": "E02",
+      "line": 7,
+      "column": 36,
+      "status": "ok",
+      "detail": "",
+      "token": "287 ± 4 mAh g-1",
+      "expected": {
+        "value": "287",
+        "uncertainty": "4",
+        "unit": "mAh/g"
+      },
+      "found": {
+        "value": "287",
+        "uncertainty": "4",
+        "unit_raw": "mAh g-1",
+        "unit_canonical": "mAh/g"
+      }
+    },
+    {
+      "id": "E10",
+      "line": 7,
+      "column": 88,
+      "status": "ok",
+      "detail": "",
+      "token": "71.2%",
+      "expected": {
+        "value": "71.2",
+        "uncertainty": null,
+        "unit": "%"
+      },
+      "found": {
+        "value": "71.2",
+        "uncertainty": null,
+        "unit_raw": "%",
+        "unit_canonical": "%"
+      }
+    },
+    {
+      "id": "E04",
+      "line": 7,
+      "column": 144,
+      "status": "ok",
+      "detail": "",
+      "token": "341 ± 5 mAh g-1",
+      "expected": {
+        "value": "341",
+        "uncertainty": "5",
+        "unit": "mAh/g"
+      },
+      "found": {
+        "value": "341",
+        "uncertainty": "5",
+        "unit_raw": "mAh g-1",
+        "unit_canonical": "mAh/g"
+      }
+    },
+    {
+      "id": "E08",
+      "line": 7,
+      "column": 160,
+      "status": "ok",
+      "detail": "",
+      "token": "25 °C",
+      "expected": {
+        "value": "25",
+        "uncertainty": null,
+        "unit": "°C"
+      },
+      "found": {
+        "value": "25",
+        "uncertainty": null,
+        "unit_raw": "°C",
+        "unit_canonical": "°C"
+      }
+    },
+    {
+      "id": "E06",
+      "line": 9,
+      "column": 45,
+      "status": "ok",
+      "detail": "",
+      "token": "45 µm",
+      "expected": {
+        "value": "45",
+        "uncertainty": null,
+        "unit": "µm"
+      },
+      "found": {
+        "value": "45",
+        "uncertainty": null,
+        "unit_raw": "µm",
+        "unit_canonical": "µm"
+      }
+    },
+    {
+      "id": "E07",
+      "line": 9,
+      "column": 88,
+      "status": "ok",
+      "detail": "",
+      "token": "1.20 MPa",
+      "expected": {
+        "value": "1.2",
+        "uncertainty": null,
+        "unit": "MPa"
+      },
+      "found": {
+        "value": "1.2",
+        "uncertainty": null,
+        "unit_raw": "MPa",
+        "unit_canonical": "MPa"
+      }
+    }
+  ],
+  "untraced": [],
+  "allow": [],
+  "draft_file": "draft.md",
+  "line_count": 10
+}

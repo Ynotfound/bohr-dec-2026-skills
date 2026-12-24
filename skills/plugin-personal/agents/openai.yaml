@@ -1,0 +1,2 @@
+name: plugin-personal
+description: Evidence-preserving value ledger for research tables - extract cells as value + canonical unit with cell-level provenance, re-read sources to verify, and check draft citations against the ledger.

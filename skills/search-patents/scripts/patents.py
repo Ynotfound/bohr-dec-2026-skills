@@ -11,6 +11,7 @@ SKILL_ROOT = os.path.dirname(SCRIPT_DIR)
 
 import sp_compare
 import sp_numbers
+import sp_pdf
 import sp_pipeline
 import sp_verify
 
@@ -20,6 +21,7 @@ USAGE = """用法:
   patents.py run <bundle.json> <outdir>
   patents.py verify <result.json> <bundle.json>
   patents.py brief <result.json> [<brief.md>]
+  patents.py pdf <file.pdf> [<out.txt>] [--page N]
   patents.py normalize <号码> [<号码> ...]
   patents.py compare <bundle.json> <outdir>
   patents.py demo <outdir>
@@ -29,12 +31,13 @@ USAGE = """用法:
   - run 写出 <outdir>/result.json、ledger.json、verify.json、brief.md（result.json 的紧凑摘要）。
   - run 即使内部异常也会写出诚实降级 result.json（status=partial、verified=false）并返回 1。
   - brief 由 result.json 确定性生成紧凑 Markdown 摘要（可同时写入文件），便于快速阅读。
-  - inspect/auto 兼容对象映射形式 records/sources/queries 与常见字段别名。
+  - pdf 离线抽取 PDF 文本层（[pN Ln] 行定位）；无文本层时标注 ocr_required/encrypted，不伪造文本。
+  - inspect/auto 兼容对象映射形式 records/sources/queries 与常见字段别名；auto 会抽取记录引用的本地 PDF/文本材料。
   - compare 写出 comparison.json 与 comparison.md，仅用于自造样例对照。
   - demo 用随附虚构样例跑通 run + verify + compare。
 """
 
-RECORD_KEYS = ('record_id', 'kind', 'source_id', 'source_locator', 'numbers', 'fields',
+RECORD_KEYS = ('record_id', 'kind', 'source_id', 'source_locator', 'locators', 'numbers', 'fields',
                'claim_versions', 'family_links', 'family_id_observed',
                'legal_status_observations', 'restrictions', 'ocr_boundary', 'ocr_note')
 QUERY_KEYS = ('query_id', 'type', 'number', 'text', 'query', 'keywords', 'ipc_cpc',
@@ -268,7 +271,69 @@ def _find_queries(data):
     return walk(data, 0) or []
 
 
-def summarize_case(data):
+def _describe_ref(ref, base_dir):
+    info = {'ref': ref, 'exists': False, 'kind': 'other', 'bytes': None, 'readable': False}
+    low = ref.lower()
+    if low.endswith('.pdf'):
+        info['kind'] = 'pdf'
+    elif low.endswith(('.txt', '.md')):
+        info['kind'] = 'text'
+    cands = []
+    if os.path.isabs(ref):
+        cands.append(ref)
+    else:
+        if base_dir:
+            cands.append(os.path.join(base_dir, ref))
+        cands.append(ref)
+        base = os.path.basename(ref.replace('\\', '/'))
+        if base_dir and base and base != ref:
+            cands.append(os.path.join(base_dir, base))
+    path = None
+    for cand in cands:
+        try:
+            if os.path.isfile(cand):
+                path = cand
+                break
+        except OSError:
+            continue
+    if path is None:
+        return info
+    info['exists'] = True
+    try:
+        info['bytes'] = os.path.getsize(path)
+        info['readable'] = os.access(path, os.R_OK)
+    except OSError:
+        return info
+    try:
+        if info['kind'] == 'pdf':
+            info['pdf_header'] = sp_pdf.looks_like_pdf(path)
+            if info['pdf_header'] and info['bytes'] is not None and info['bytes'] <= 16 * 1024 * 1024:
+                res = sp_pdf.extract_pdf(path, page_limit=50)
+                if res.get('ok'):
+                    info['pdf_summary'] = {
+                        'pages_total': res.get('pages_total'),
+                        'pages_extracted': res.get('pages_extracted'),
+                        'text_layer': res.get('text_layer'),
+                        'ocr_required': res.get('ocr_required'),
+                        'likely_scanned': res.get('likely_scanned'),
+                        'encrypted': res.get('encrypted'),
+                        'total_chars': res.get('total_chars'),
+                        'page_limit_applied': res.get('page_limit_applied'),
+                    }
+                else:
+                    info['pdf_error'] = (res.get('error') or {}).get('code')
+        elif info['kind'] == 'text':
+            with open(path, 'rb') as f:
+                head = f.read(4096)
+            info['text_preview_chars'] = len(head.decode('utf-8', errors='replace').strip())
+    except OSError:
+        info['readable'] = False
+    except Exception:
+        pass
+    return info
+
+
+def summarize_case(data, base_dir=None):
     contract = _find_contract(data)
     records = _find_records(data)
     queries = _find_queries(data)
@@ -339,15 +404,17 @@ def summarize_case(data):
         'sample_record_keys': sorted(records[0].keys()) if records else [],
         'sample_query_keys': sorted(queries[0].keys()) if queries else [],
         'file_references': refs[:20],
+        'file_reference_details': [_describe_ref(r, base_dir) for r in refs[:20]],
         'contract_alias_preview': alias_preview,
         'records_preview': records_preview,
-        'note': '仅检查结构化输入骨架；不读取被引用文件内容，不推断缺失字段。',
+        'note': '检查结构化输入骨架并核对被引用本地材料的存在性与 PDF 文本层摘要（只读）；不读取内容进结果、不推断缺失字段、不伪造文本。',
     }
 
 
 def cmd_inspect(path):
     data = sp_pipeline.load_json(path)
-    print(sp_pipeline.dump_pretty(summarize_case(data)), end='')
+    base_dir = os.path.dirname(os.path.abspath(path))
+    print(sp_pipeline.dump_pretty(summarize_case(data, base_dir=base_dir)), end='')
     return 0
 
 
@@ -371,6 +438,12 @@ def _auto_license(val):
         if word in val:
             return LICENSE_WORDS[word]
     return None
+
+
+SOURCE_ACCESS_KEYS = ('access_status', 'availability', 'access_error', 'error', 'error_message',
+                      'api_error', 'failure', 'http_status', 'status_code', 'status', 'state',
+                      'login_required', 'auth_required', 'requires_login', 'requires_auth',
+                      'rate_limited', 'available', 'accessible', 'authorized', 'reason')
 
 
 def _auto_sources(data, records, todo):
@@ -407,6 +480,9 @@ def _auto_sources(data, records, todo):
                  'license_level': lic,
                  'license': str(s.get('license_text') or s.get('license_note') or ''),
                  'notes': str(s.get('notes') or 'auto 抽取，来源元数据待人工核对')}
+        for ak in SOURCE_ACCESS_KEYS:
+            if ak in s and s[ak] not in (None, '', [], {}):
+                entry[ak] = s[ak]
         if not entry['query_date']:
             todo.append('来源 %s 缺少 query_date，请补齐查询日期' % sid)
         if entry['license_level'] is None:
@@ -462,9 +538,191 @@ KIND_WORDS = {
 }
 OCR_MARKERS = ('ocr merged', 'merged ocr', 'merged column', 'columns merged',
                'ocr 合并', '合并列', '合并文本', 'ocr合并')
+MATERIAL_KEYS = ('file', 'pdf', 'pdf_path', 'pdf_file', 'attachment', 'attachments',
+                 'material', 'materials', 'document', 'document_path', 'source_file',
+                 'source_path', 'local_file', 'content_file', 'path')
+AUTO_PDF_TEXT_LIMIT = 12000
 
 
-def _auto_records(raw_records, todo):
+def _material_refs(rec, fields):
+    raw = []
+    for container in (rec, fields):
+        if not isinstance(container, dict):
+            continue
+        for key in MATERIAL_KEYS:
+            val = container.get(key)
+            if val is None:
+                continue
+            if isinstance(val, dict):
+                for k2 in ('path', 'file', 'pdf', 'pdf_path', 'filename', 'name', 'ref', 'href'):
+                    if val.get(k2) not in (None, ''):
+                        raw.append(val.get(k2))
+                for v in val.values():
+                    if isinstance(v, str):
+                        raw.append(v)
+            else:
+                for x in sp_pipeline.as_list(val):
+                    if isinstance(x, dict):
+                        for k2 in ('path', 'file', 'filename', 'name', 'ref', 'href'):
+                            if x.get(k2) not in (None, ''):
+                                raw.append(x.get(k2))
+                    elif isinstance(x, str):
+                        raw.append(x)
+    for key in ('source_locator', 'locator'):
+        for container in (rec, fields):
+            if isinstance(container, dict):
+                v = container.get(key)
+                if isinstance(v, str):
+                    raw.append(v)
+    for container in (rec, fields):
+        if isinstance(container, dict):
+            for x in sp_pipeline.as_list(container.get('locators')):
+                if isinstance(x, str):
+                    raw.append(x)
+    refs = []
+    for r in raw:
+        if not isinstance(r, str):
+            continue
+        ref = r.strip()
+        if not ref or len(ref) > 240:
+            continue
+        base = ref.split('#', 1)[0].strip()
+        low = base.lower()
+        if not any(low.endswith(ext) for ext in ('.pdf', '.txt', '.md')):
+            continue
+        if base not in refs:
+            refs.append(base)
+    return refs
+
+
+def _resolve_material(base_dir, ref):
+    cands = []
+    if os.path.isabs(ref):
+        cands.append(ref)
+    else:
+        if base_dir:
+            cands.append(os.path.join(base_dir, ref))
+        cands.append(ref)
+        base = os.path.basename(ref.replace('\\', '/'))
+        if base_dir and base and base != ref:
+            cands.append(os.path.join(base_dir, base))
+    for cand in cands:
+        try:
+            if os.path.isfile(cand):
+                return cand
+        except OSError:
+            continue
+    return None
+
+
+def _auto_attach_materials(item, rec, fields, base_dir, todo):
+    refs = _material_refs(rec, fields)
+    if not refs:
+        return
+    rid = item.get('record_id')
+    locators = []
+    for src in (item.get('locators'), fields.get('locators'), rec.get('locators')):
+        for v in sp_pipeline.as_list(src):
+            if isinstance(v, str) and v.strip() and v.strip() not in locators:
+                locators.append(v.strip())
+    text_parts = []
+    details = []
+    for ref in refs:
+        path = _resolve_material(base_dir, ref)
+        base_name = os.path.basename(ref.replace('\\', '/'))
+        if path is None:
+            todo.append('%s 引用的材料 %s 未在本地找到，未能抽取文本；请人工补充或核对路径' % (rid, base_name))
+            continue
+        low = ref.lower()
+        if low.endswith('.pdf'):
+            if not sp_pdf.looks_like_pdf(path):
+                todo.append('%s 引用的 %s 不是有效 PDF（缺 PDF 头），未抽取，请核对文件' % (rid, base_name))
+                continue
+            res = sp_pdf.extract_pdf(path, page_limit=200)
+            if not res.get('ok'):
+                err = res.get('error') or {}
+                todo.append('%s 的 PDF %s 解析失败（%s），未抽取文本，请人工处理' % (rid, base_name, err.get('code')))
+                continue
+            loc = sp_pdf.locate(base_name, 1, 1)
+            det = {
+                'file': base_name, 'pages_total': res.get('pages_total'),
+                'pages_extracted': res.get('pages_extracted'),
+                'chars_extracted': res.get('total_chars'),
+                'truncated': bool(res.get('page_limit_applied')),
+                'text_layer': res.get('text_layer'),
+                'ocr_required': res.get('ocr_required'),
+                'likely_scanned': res.get('likely_scanned'),
+                'encrypted': res.get('encrypted'),
+                'image_xobjects': res.get('image_xobjects'),
+                'source_locator': loc if res.get('text_layer') else None,
+            }
+            if res.get('encrypted'):
+                det['note'] = 'encrypted'
+                todo.append('%s 的 PDF %s 已加密，未解密未抽取；请提供已授权/已解密的副本' % (rid, base_name))
+            elif not res.get('text_layer'):
+                det['note'] = 'no_text_layer'
+                todo.append('%s 的 PDF %s 未检测到文本层（疑似扫描件，需 OCR）；未伪造文本，请人工 OCR 或提供文本版' % (rid, base_name))
+            else:
+                extracted = sp_pdf.format_text(res.get('pages') or [], max_chars=AUTO_PDF_TEXT_LIMIT)
+                if extracted:
+                    text_parts.append(extracted)
+                detail_pages = res.get('pages') or []
+                det['pages_with_text'] = sum(1 for pg in detail_pages
+                                             if isinstance(pg, dict) and pg.get('char_count'))
+                if loc not in locators:
+                    locators.append(loc)
+                if not item.get('source_locator') and not fields.get('source_locator'):
+                    item['source_locator'] = loc
+                todo.append('%s 从 PDF %s 抽取文本 %d 字符（%d 页，共 %d 页%s）；已置于 fields.text，请核对文本层质量，如需逐行引用可在 locators 中补充 %s#pN-Ln 形式的定位' % (
+                    rid, base_name, res.get('total_chars') or 0, res.get('pages_extracted') or 0,
+                    res.get('pages_total') or 0, '，已按页数截断' if res.get('page_limit_applied') else '', base_name))
+                if res.get('warnings'):
+                    todo.append('%s 的 PDF %s 解析告警: %s' % (rid, base_name, '; '.join(str(w) for w in res['warnings'][:3])))
+            details.append(det)
+        else:
+            try:
+                with open(path, 'rb') as f:
+                    raw = f.read(AUTO_PDF_TEXT_LIMIT * 4 + 1)
+                txt = raw.decode('utf-8', errors='replace')
+            except OSError as e:
+                todo.append('%s 的文本材料 %s 读取失败（%s），未抽取' % (rid, base_name, type(e).__name__))
+                continue
+            txt = txt.strip()
+            if not txt:
+                todo.append('%s 的文本材料 %s 为空，未抽取' % (rid, base_name))
+                continue
+            loc = sp_pdf.locate(base_name, 1, 1)
+            if loc not in locators:
+                locators.append(loc)
+            if not item.get('source_locator') and not fields.get('source_locator'):
+                item['source_locator'] = loc
+            text_parts.append(txt[:AUTO_PDF_TEXT_LIMIT])
+            details.append({'file': base_name, 'chars_extracted': len(txt),
+                            'truncated': len(txt) > AUTO_PDF_TEXT_LIMIT,
+                            'text_layer': True, 'ocr_required': False, 'source_locator': loc})
+            todo.append('%s 从文本材料 %s 读取 %d 字符；已置于 fields.text，请核对定位并补充 %s#pN-Ln 行定位' % (
+                rid, base_name, min(len(txt), AUTO_PDF_TEXT_LIMIT), base_name))
+    if details:
+        prev = item.get('material_extraction')
+        if not isinstance(prev, list):
+            prev = []
+        item['material_extraction'] = prev + details
+    if text_parts:
+        merged = '\n\n'.join(text_parts).strip()
+        if len(merged) > AUTO_PDF_TEXT_LIMIT:
+            merged = merged[:AUTO_PDF_TEXT_LIMIT]
+            todo.append('%s 抽取文本超过 %d 字符，已截断；如不足请分段补充' % (rid, AUTO_PDF_TEXT_LIMIT))
+        if merged:
+            cur = fields.get('text')
+            if cur in (None, '') or not str(cur).strip():
+                fields['text'] = merged
+            else:
+                fields['extracted_text'] = merged
+    if locators:
+        item['locators'] = locators
+
+
+def _auto_records(raw_records, todo, base_dir=None):
     out = []
     for i, rec in enumerate(raw_records):
         if not isinstance(rec, dict):
@@ -587,7 +845,8 @@ def _auto_records(raw_records, todo):
                     'source_locator': rec.get('status_locator') or item.get('source_locator') or fields.get('source_locator'),
                 }]
                 todo.append('%s 的法律状态观察由平铺字段生成，请核对 as_of、source_type、is_official_register 与定位' % rid)
-        text_probe = ' '.join(str(fields.get(k) or '') for k in ('title', 'abstract', 'claims_text', 'text', 'ocr_note'))
+        _auto_attach_materials(item, rec, fields, base_dir, todo)
+        text_probe = ' '.join(str(fields.get(k) or '') for k in ('title', 'abstract', 'claims_text', 'text', 'extracted_text', 'ocr_note'))
         low_probe = text_probe.lower()
         if not item.get('ocr_boundary') and any(m in low_probe or m in text_probe for m in OCR_MARKERS):
             item['ocr_boundary'] = True
@@ -625,6 +884,13 @@ QUERY_ALIAS_MAP = (
 )
 
 
+QUERY_ACCESS_KEYS = ('error', 'error_message', 'execution_error', 'access_error', 'failure',
+                     'failure_reason', 'blocked_reason', 'exception', 'http_status', 'status_code',
+                     'error_status', 'status', 'execution_status', 'run_status', 'state',
+                     'executed', 'completed', 'not_executed', 'skipped', 'error_code',
+                     'source_id', 'source', 'source_name', 'via_source', 'source_ref')
+
+
 def _auto_queries(raw_queries, todo):
     queries = []
     for i, q in enumerate(raw_queries):
@@ -643,6 +909,9 @@ def _auto_queries(raw_queries, todo):
                     break
         if 'eval' in q:
             qq['eval'] = q['eval']
+        for ak in QUERY_ACCESS_KEYS:
+            if ak in q and q[ak] not in (None, '', [], {}) and ak not in qq:
+                qq[ak] = q[ak]
         if not qq.get('query_id'):
             qq['query_id'] = 'Q%d' % (i + 1)
             todo.append('queries[%d] 缺少 query_id，已占位为 %s' % (i, qq['query_id']))
@@ -691,7 +960,8 @@ def cmd_auto(case_path, bundle_path):
         '核对 queries 是否齐全、query_id 是否唯一、检索式字段是否正确',
         '本文件由 auto 启发式生成，仅为草稿；核对并删除 _todo 后再运行 run',
     ]
-    records = _auto_records(raw_records, todo)
+    base_dir = os.path.dirname(os.path.abspath(case_path))
+    records = _auto_records(raw_records, todo, base_dir=base_dir)
     sources = _auto_sources(data, records, todo)
     queries = _auto_queries(_find_queries(data), todo)
     if not queries:
@@ -758,7 +1028,8 @@ def _fallback_result(bundle, exc):
             '本次运行因内部错误中断，结果仅记录失败事实，不含任何检索结论或补造数据。',
             '日期与范围字段仅回显输入；请检查命令错误信息并在修复后重跑。'],
         'summary': {'queries_total': 0, 'queries_matched': 0, 'queries_no_match': 0,
-                    'queries_invalid': 0, 'queries_restricted_only': 0, 'hits_total': 0,
+                    'queries_invalid': 0, 'queries_restricted_only': 0,
+                    'queries_error': 0, 'sources_blocked': 0, 'hits_total': 0,
                     'unique_candidates': 0, 'records_total': 0, 'patents_total': 0,
                     'literature_total': 0, 'families_observed': 0, 'multi_member_families': 0,
                     'unresolved_family_links': 0, 'restricted_items': 0, 'uncertainties_total': 1,
@@ -860,6 +1131,43 @@ def cmd_brief(result_path, out_path=None):
     return 0
 
 
+def cmd_pdf(path, out_path=None, page=None):
+    res = sp_pdf.extract_pdf(path, page_number=page)
+    text = sp_pdf.format_text(res.get('pages') or [])
+    summary = {
+        'ok': bool(res.get('ok')), 'pdf': path,
+        'pages_total': res.get('pages_total'),
+        'pages_extracted': res.get('pages_extracted'),
+        'page_selected': res.get('page_selected'),
+        'text_layer': res.get('text_layer'),
+        'ocr_required': res.get('ocr_required'),
+        'likely_scanned': res.get('likely_scanned'),
+        'encrypted': res.get('encrypted'),
+        'image_xobjects': res.get('image_xobjects'),
+        'total_chars': res.get('total_chars'),
+        'page_limit_applied': res.get('page_limit_applied'),
+        'pages': [{'page': pg.get('page'), 'line_count': pg.get('line_count'),
+                   'char_count': pg.get('char_count'), 'first_line': pg.get('first_line')}
+                  for pg in (res.get('pages') or []) if isinstance(pg, dict)],
+        'warnings': res.get('warnings') or [],
+        'note': res.get('note') or '',
+    }
+    if res.get('error'):
+        summary['error'] = res.get('error')
+    if out_path:
+        payload = (text + '\n') if text else ''
+        _write_text(out_path, payload)
+        summary['text_out'] = out_path
+        summary['text_bytes'] = len(payload.encode('utf-8'))
+    else:
+        cap = 20000
+        summary['text'] = text[:cap]
+        if len(text) > cap:
+            summary['text_truncated'] = True
+    print(sp_pipeline.dump_pretty(summary), end='')
+    return 0 if res.get('ok') else 1
+
+
 def cmd_compare(bundle_path, outdir):
     bundle = sp_pipeline.load_json(bundle_path)
     report = sp_compare.compare_bundle(bundle)
@@ -959,6 +1267,36 @@ def main(argv=None):
             if len(argv) not in (2, 3):
                 raise ValueError('brief 需要 1 或 2 个参数: <result.json> [<brief.md>]')
             return cmd_brief(argv[1], argv[2] if len(argv) == 3 else None)
+        if cmd == 'pdf':
+            args = list(argv[1:])
+            page = None
+            pos = []
+            i = 0
+            while i < len(args):
+                a = args[i]
+                if a == '--page':
+                    if i + 1 >= len(args):
+                        raise ValueError('pdf --page 需要一个页码参数')
+                    try:
+                        page = int(args[i + 1])
+                    except ValueError:
+                        raise ValueError('pdf --page 页码必须是整数: %r' % args[i + 1])
+                    i += 2
+                    continue
+                if a.startswith('--page='):
+                    try:
+                        page = int(a.split('=', 1)[1])
+                    except ValueError:
+                        raise ValueError('pdf --page 页码必须是整数: %r' % a)
+                    i += 1
+                    continue
+                if a.startswith('-'):
+                    raise ValueError('pdf 未知选项: %s' % a)
+                pos.append(a)
+                i += 1
+            if len(pos) not in (1, 2):
+                raise ValueError('pdf 需要 1 或 2 个位置参数: <file.pdf> [<out.txt>] [--page N]')
+            return cmd_pdf(pos[0], pos[1] if len(pos) == 2 else None, page=page)
         if cmd == 'normalize':
             if len(argv) < 2:
                 raise ValueError('normalize 至少需要 1 个号码参数')

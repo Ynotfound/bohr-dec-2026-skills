@@ -1,0 +1,323 @@
+{
+  "protocol": "plugin-team/handoff-v1",
+  "kind": "contribution_report",
+  "batch_id": "MP-2026-v1",
+  "batch_sha256": "17dd2f0281fa78e2443a57701186b60ad909ee8152f435551bdc5be1266fc9ab",
+  "batch_version": 1,
+  "seq": 6,
+  "status": "complete",
+  "counts": {
+    "records": 6,
+    "final_include": 4,
+    "final_exclude": 2,
+    "deferred": 0,
+    "pending": 0,
+    "final_include_ids": [
+      "MP-001",
+      "MP-002",
+      "MP-003",
+      "MP-004"
+    ],
+    "final_exclude_ids": [
+      "MP-005",
+      "MP-006"
+    ],
+    "deferred_ids": [],
+    "pending_ids": [],
+    "status": "complete"
+  },
+  "merge_counts": {
+    "records": 6,
+    "agree_include": 3,
+    "agree_exclude": 2,
+    "agree_uncertain": 0,
+    "disagree": 1,
+    "missing_a": 0,
+    "missing_b": 0,
+    "missing_both": 0,
+    "agreed": 5,
+    "needs_discussion": 1
+  },
+  "agreement": {
+    "both_screened": 6,
+    "agreed": 5,
+    "raw_rate": 0.8333,
+    "cohen_kappa_include_vs_not": 0.6667,
+    "definition": "both_screened=两方均已筛的条目数；raw_rate=(共同保留+共同排除)/both_screened；cohen_kappa_include_vs_not 按 保留 vs 非保留（排除与待议并入非保留，仅用两方均已筛条目）计算，pe=1 时记为 null"
+  },
+  "members": {
+    "A": {
+      "decisions_in_force": 6,
+      "include": 4,
+      "exclude": 2,
+      "uncertain": 0,
+      "reasons_present": 6,
+      "not_screened": 0,
+      "stale": 0,
+      "archived": 0,
+      "initial_imported": 6,
+      "rounds": [
+        {
+          "round": "initial",
+          "source_file": "screen_a.json",
+          "decisions_submitted": 6,
+          "imported": 6,
+          "replaced": 0,
+          "rescreened": 0
+        }
+      ],
+      "history_counts": {
+        "import": 6,
+        "replace": 0,
+        "rescreen": 0
+      },
+      "adjudications": 0,
+      "resolutions_favouring_own_initial": 1,
+      "resolved_includes_matching_own_include": 1
+    },
+    "B": {
+      "decisions_in_force": 6,
+      "include": 3,
+      "exclude": 3,
+      "uncertain": 0,
+      "reasons_present": 6,
+      "not_screened": 0,
+      "stale": 0,
+      "archived": 0,
+      "initial_imported": 6,
+      "rounds": [
+        {
+          "round": "initial",
+          "source_file": "screen_b.csv",
+          "decisions_submitted": 6,
+          "imported": 6,
+          "replaced": 0,
+          "rescreened": 0
+        }
+      ],
+      "history_counts": {
+        "import": 6,
+        "replace": 0,
+        "rescreen": 0
+      },
+      "adjudications": 1,
+      "resolutions_favouring_own_initial": 0,
+      "resolved_includes_matching_own_include": 0
+    }
+  },
+  "outcomes": {
+    "matches_a": 1,
+    "matches_b": 0,
+    "matches_both": 0,
+    "matches_neither": 0,
+    "deferred": 0
+  },
+  "resolved_total": 1,
+  "stale_resolutions": [],
+  "disagreement_table": [
+    {
+      "id": "MP-003",
+      "title": "聚苯乙烯微塑料对蚯蚓肠道微生物的影响（短讯）",
+      "status": "disagree",
+      "a": "include",
+      "b": "exclude",
+      "final": "include",
+      "adjudicator": "B",
+      "outcome_vs_initial": "matches_a",
+      "rationale": "短讯报告了28天暴露、四组浓度、空白对照与颗粒表征，属同行评议原始研究；B 复核摘要后同意纳入。",
+      "evidence": "摘要：以聚苯乙烯微塑料设置0、10、100、1000 mg/kg四组，暴露28天并设空白对照，测定赤子爱胜蚓肠道微生物组成变化。"
+    }
+  ],
+  "revisions": [],
+  "handoff_chain": [
+    {
+      "seq": 1,
+      "action": "init",
+      "actor": "A",
+      "session": "handoff-0-setup",
+      "inputs": [
+        {
+          "file": "batch.json",
+          "sha256": "276b0d78a0e9"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "batch.json",
+          "sha256": "17dd2f0281fa"
+        }
+      ],
+      "summary": {
+        "batch_id": "MP-2026-v1",
+        "records": 6,
+        "batch_sha256": "17dd2f0281fa",
+        "criteria_include": 3,
+        "criteria_exclude": 3
+      }
+    },
+    {
+      "seq": 2,
+      "action": "screen",
+      "actor": "A",
+      "session": "handoff-1-a-independent",
+      "inputs": [
+        {
+          "file": "screen_a.json",
+          "sha256": "4a3d99d93108"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "out/01_screened_a.json",
+          "sha256": "bb1ce50e6d44"
+        }
+      ],
+      "summary": {
+        "member": "A",
+        "round": "initial",
+        "submitted": 6,
+        "imported": 6,
+        "replaced": 0,
+        "rescreened": 0,
+        "kept": 0,
+        "screened": 6,
+        "not_screened": 0,
+        "stale": 0
+      }
+    },
+    {
+      "seq": 3,
+      "action": "screen",
+      "actor": "B",
+      "session": "handoff-1-b-independent",
+      "inputs": [
+        {
+          "file": "screen_b.csv",
+          "sha256": "6d6457fd1822"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "out/02_screened_b.json",
+          "sha256": "f87611153f78"
+        }
+      ],
+      "summary": {
+        "member": "B",
+        "round": "initial",
+        "submitted": 6,
+        "imported": 6,
+        "replaced": 0,
+        "rescreened": 0,
+        "kept": 0,
+        "screened": 6,
+        "not_screened": 0,
+        "stale": 0
+      }
+    },
+    {
+      "seq": 4,
+      "action": "merge",
+      "actor": "B",
+      "session": "handoff-2-b-review",
+      "inputs": [
+        {
+          "file": "out/01_screened_a.json",
+          "sha256": "bb1ce50e6d44"
+        },
+        {
+          "file": "out/02_screened_b.json",
+          "sha256": "f87611153f78"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "out/03_disagreements.json",
+          "sha256": "d29274fad3bd"
+        },
+        {
+          "file": "out/03_disagreements.md",
+          "sha256": "94732525ad4c"
+        }
+      ],
+      "summary": {
+        "items": 1,
+        "disagree": 1,
+        "needs_discussion": 1,
+        "agreed": 5
+      }
+    },
+    {
+      "seq": 5,
+      "action": "resolve",
+      "actor": "B",
+      "session": "handoff-3-b-adjudicate",
+      "inputs": [
+        {
+          "file": "resolutions.json",
+          "sha256": "84630dd1d1ef"
+        },
+        {
+          "file": "out/03_disagreements.json",
+          "sha256": "d29274fad3bd"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "out/04_final_decisions.json",
+          "sha256": "11bc390840c9"
+        }
+      ],
+      "summary": {
+        "submitted": 1,
+        "resolved_total": 1,
+        "status": "complete",
+        "final_include": 4,
+        "final_exclude": 2,
+        "pending": 0,
+        "deferred": 0
+      }
+    },
+    {
+      "seq": 6,
+      "action": "finalize",
+      "actor": "A",
+      "session": "handoff-3-a-confirm",
+      "inputs": [
+        {
+          "file": "out/01_screened_a.json",
+          "sha256": "bb1ce50e6d44"
+        },
+        {
+          "file": "out/02_screened_b.json",
+          "sha256": "f87611153f78"
+        },
+        {
+          "file": "out/03_disagreements.json",
+          "sha256": "d29274fad3bd"
+        },
+        {
+          "file": "out/04_final_decisions.json",
+          "sha256": "11bc390840c9"
+        }
+      ],
+      "outputs": [],
+      "summary": {
+        "status": "complete",
+        "final_include": 4,
+        "final_exclude": 2,
+        "pending": 0,
+        "deferred": 0
+      }
+    }
+  ],
+  "artifacts": {
+    "batch.json": "17dd2f0281fa78e2443a57701186b60ad909ee8152f435551bdc5be1266fc9ab",
+    "out/01_screened_a.json": "bb1ce50e6d446578661e2a3ea344f2ef6f272fa3e6b34ed5818035e2c343e07f",
+    "out/02_screened_b.json": "f87611153f78f7eb13b1a2c75cbb568b47f56fe671cbe111732860cd491c2dbb",
+    "out/03_disagreements.json": "d29274fad3bdef4a569f52f144acb3b50e4afaad4e8974ff04725bcca04785e3",
+    "out/03_disagreements.md": "94732525ad4c3f57f4374fd9bcb20bd0467fcaa9d79cb00dbb4be235f8499a5f",
+    "out/04_final_decisions.json": "11bc390840c94df750d3265af6795792f61ffe8ee8f0fc57447a1bcd745684e2"
+  },
+  "note": "产物可由 verify 独立重算核对；A/B 角色由同一作者自测还是不同真人担任，需由使用者另行声明，脚本本身不能证明。"
+}

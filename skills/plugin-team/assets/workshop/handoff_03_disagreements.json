@@ -1,0 +1,132 @@
+{
+  "protocol": "plugin-team/handoff-v1",
+  "kind": "disagreements",
+  "batch_id": "GS-2026-v1",
+  "batch_sha256": "0840dc959b2e1faeef48ab9e3003da490c86f39e88ecfcbce90a593cf3460e5d",
+  "batch_version": 1,
+  "seq": 6,
+  "criteria": {
+    "include": [
+      "研究城市绿地在疫情期间或管控期间的使用、访客或活动变化",
+      "人群或社区层面的观察、调查、计数或访谈数据",
+      "中英文同行评议期刊论文或预印本，能获取摘要"
+    ],
+    "exclude": [
+      "仅报告生态指标（动植物/土壤）而无人类使用数据",
+      "社论、评论、新闻或无原始数据的综述",
+      "研究地点不属于城市绿地（如山地森林、农田），或研究期不在疫情前后范围且不能作对照"
+    ]
+  },
+  "screening": {
+    "a_screened": 12,
+    "b_screened": 12,
+    "a_stale": [],
+    "b_stale": []
+  },
+  "based_on": {
+    "a": {
+      "file": "out/01_screened_a.json",
+      "sha256": "f542e4f2eb63d92752d48e24003d31cc713190eced1f8b950ad5de0fc0e4ca05"
+    },
+    "b": {
+      "file": "out/02_screened_b.json",
+      "sha256": "8a0a7dfe3d82d6d4ea6139cbcbc345bb45e84294a09f3408fa910240783dd0b8"
+    }
+  },
+  "status_by_id": {
+    "GS-001": "agree_include",
+    "GS-002": "agree_include",
+    "GS-003": "agree_exclude",
+    "GS-004": "disagree",
+    "GS-005": "agree_include",
+    "GS-006": "agree_exclude",
+    "GS-007": "agree_include",
+    "GS-008": "disagree",
+    "GS-009": "agree_include",
+    "GS-010": "agree_exclude",
+    "GS-011": "agree_include",
+    "GS-012": "agree_include"
+  },
+  "counts": {
+    "records": 12,
+    "agree_include": 7,
+    "agree_exclude": 3,
+    "agree_uncertain": 0,
+    "disagree": 2,
+    "missing_a": 0,
+    "missing_b": 0,
+    "missing_both": 0,
+    "agreed": 10,
+    "needs_discussion": 2
+  },
+  "agreement": {
+    "both_screened": 12,
+    "agreed": 10,
+    "raw_rate": 0.8333,
+    "cohen_kappa_include_vs_not": 0.625,
+    "definition": "both_screened=两方均已筛的条目数；raw_rate=(共同保留+共同排除)/both_screened；cohen_kappa_include_vs_not 按 保留 vs 非保留（排除与待议并入非保留，仅用两方均已筛条目）计算，pe=1 时记为 null"
+  },
+  "items": [
+    {
+      "id": "GS-004",
+      "status": "disagree",
+      "title": "基于手机信令估算的城市公园访问量变化",
+      "year": 2021,
+      "venue": "样例期刊·城市信息学",
+      "abstract": "利用2020年2月至4月某市手机信令数据估算主要城市公园的访问量，并与2019年同期比较，发现周末访问量下降约35%，工作日下降约21%。",
+      "a": {
+        "decision": "include",
+        "reason": "手机信令估算真实访问量并含2019年同期对照，属人群层面使用数据，符合纳入标准1、2，保留待讨论。"
+      },
+      "b": {
+        "decision": "exclude",
+        "reason": "仅用手机信令估算，未包含实地使用调查或访谈，不能确认实际使用行为，排除。"
+      },
+      "missing": null,
+      "stale": {
+        "a": false,
+        "b": false
+      },
+      "prompt": "A 判保留，B 判排除：请对照摘要、纳排标准与双方理由讨论，由一位成员用 resolve 记录最终决定、依据与裁定人。"
+    },
+    {
+      "id": "GS-008",
+      "status": "disagree",
+      "title": "城市绿道使用强度与居民心理健康：2020年横断面调查",
+      "year": 2021,
+      "venue": "样例期刊·健康地理",
+      "abstract": "2020年秋季对某市3条城市绿道沿线620名居民开展横断面问卷调查，测量绿道使用频率与心理健康量表得分，分析使用强度与心理健康的关系。",
+      "a": {
+        "decision": "exclude",
+        "reason": "标题侧重心理健康，摘要未明确说明是否报告绿道使用行为变化，暂按排除标准3保守排除。"
+      },
+      "b": {
+        "decision": "include",
+        "reason": "摘要明确测量了2020年绿道使用频率，属人群问卷数据，纳入。"
+      },
+      "missing": null,
+      "stale": {
+        "a": false,
+        "b": false
+      },
+      "prompt": "A 判排除，B 判保留：请对照摘要、纳排标准与双方理由讨论，由一位成员用 resolve 记录最终决定、依据与裁定人。"
+    }
+  ],
+  "agreed_include_ids": [
+    "GS-001",
+    "GS-002",
+    "GS-005",
+    "GS-007",
+    "GS-009",
+    "GS-011",
+    "GS-012"
+  ],
+  "agreed_exclude_ids": [
+    "GS-003",
+    "GS-006",
+    "GS-010"
+  ],
+  "warnings": [
+    "needs_discussion:2"
+  ]
+}

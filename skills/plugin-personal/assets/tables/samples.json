@@ -1,0 +1,8 @@
+{
+  "table": "fictional synthetic sample for plugin-personal self-test",
+  "columns": ["Sample", "Pressure (MPa)", "Thickness (µm)", "Mass loading (mg cm-2)"],
+  "rows": [
+    ["A", "1.20", "45", "1.8"],
+    ["B", "1.20", "52", "2.1"]
+  ]
+}

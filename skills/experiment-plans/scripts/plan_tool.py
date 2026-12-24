@@ -100,7 +100,7 @@ def cmd_inspect(args):
         "sources": [{"id": s["id"], "title": s["title"], "locator": s["locator"]} for s in ctx["sources"]],
         "candidate_plans": plans,
         "notes": [
-            "input_files lists sibling files with sizes; read only small text files that matter for the task (protocols, price sheets, schedules) and skip large or binary files; never invent data",
+            "input_files lists sibling files with sizes; read the actual task-relevant files (protocols, price sheets, schedules, papers/PDFs) and extract their real content before finalizing; never invent data",
             "set the actual output_contract fields from the case; solve maps them to result.json top level",
             "write an honest baseline result early, then refine with case materials and rerun verify",
             "status=complete means the revised plan passed rubric audit and arithmetic validation with a resource contract; it is not execution approval",

@@ -1,0 +1,467 @@
+{
+  "protocol": "plugin-team/handoff-v1",
+  "kind": "workshop_log",
+  "entries": [
+    {
+      "seq": 1,
+      "action": "init",
+      "actor": "A",
+      "session": "handoff-0-setup",
+      "inputs": [
+        {
+          "file": "batch.json",
+          "sha256": "74d0bbf039b63e97b7d8f913d8ff8d462c76d36350666e4bc784165ba6899d17"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "batch.json",
+          "sha256": "0840dc959b2e1faeef48ab9e3003da490c86f39e88ecfcbce90a593cf3460e5d"
+        }
+      ],
+      "summary": {
+        "batch_id": "GS-2026-v1",
+        "records": 12,
+        "batch_sha256": "0840dc959b2e",
+        "criteria_include": 3,
+        "criteria_exclude": 3
+      }
+    },
+    {
+      "seq": 2,
+      "action": "screen",
+      "actor": "A",
+      "session": "handoff-1-a-independent",
+      "inputs": [
+        {
+          "file": "screen_a.json",
+          "sha256": "bdda576e23a5eb15c181252e5b078265b362f7219130a4e6e99db2662ca94ee2"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "out/01_screened_a.json",
+          "sha256": "f542e4f2eb63d92752d48e24003d31cc713190eced1f8b950ad5de0fc0e4ca05"
+        }
+      ],
+      "summary": {
+        "member": "A",
+        "round": "initial",
+        "submitted": 12,
+        "imported": 12,
+        "replaced": 0,
+        "rescreened": 0,
+        "kept": 0,
+        "screened": 12,
+        "not_screened": 0,
+        "stale": 0
+      }
+    },
+    {
+      "seq": 3,
+      "action": "screen",
+      "actor": "B",
+      "session": "handoff-1-b-independent",
+      "inputs": [
+        {
+          "file": "screen_b.json",
+          "sha256": "4982107821de14a4da4e169a0d284ef2900dc9c2d655ca23d693b85e6c40adf7"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "out/02_screened_b.json",
+          "sha256": "75679c0f808a35d291251e812b35b89964283ea37e69c667c6a6a3d041f3405d"
+        }
+      ],
+      "summary": {
+        "member": "B",
+        "round": "initial",
+        "submitted": 11,
+        "imported": 11,
+        "replaced": 0,
+        "rescreened": 0,
+        "kept": 0,
+        "screened": 11,
+        "not_screened": 1,
+        "stale": 0
+      }
+    },
+    {
+      "seq": 4,
+      "action": "merge",
+      "actor": "B",
+      "session": "handoff-2-b-review",
+      "inputs": [
+        {
+          "file": "out/01_screened_a.json",
+          "sha256": "f542e4f2eb63d92752d48e24003d31cc713190eced1f8b950ad5de0fc0e4ca05"
+        },
+        {
+          "file": "out/02_screened_b.json",
+          "sha256": "75679c0f808a35d291251e812b35b89964283ea37e69c667c6a6a3d041f3405d"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "out/03_disagreements.json",
+          "sha256": "39165784de865d910614999bbf1ffdebdcf85b3f4e604db8fe8a7a7cb2a737af"
+        },
+        {
+          "file": "out/03_disagreements.md",
+          "sha256": "be081a32455bb47ba4b0d9ed4a448b57d586def113952ad4d286b4eaa8bd2af1"
+        }
+      ],
+      "summary": {
+        "items": 3,
+        "disagree": 2,
+        "needs_discussion": 3,
+        "agreed": 9
+      }
+    },
+    {
+      "seq": 5,
+      "action": "screen",
+      "actor": "B",
+      "session": "handoff-2-b-review",
+      "inputs": [
+        {
+          "file": "screen_b_supplement.json",
+          "sha256": "02b02097d63185f68cd8908fc6afe9add695165329e33e3c9f1438a4deb2b7cc"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "out/02_screened_b.json",
+          "sha256": "8a0a7dfe3d82d6d4ea6139cbcbc345bb45e84294a09f3408fa910240783dd0b8"
+        }
+      ],
+      "summary": {
+        "member": "B",
+        "round": "supplement",
+        "submitted": 1,
+        "imported": 1,
+        "replaced": 0,
+        "rescreened": 0,
+        "kept": 0,
+        "screened": 12,
+        "not_screened": 0,
+        "stale": 0
+      }
+    },
+    {
+      "seq": 6,
+      "action": "merge",
+      "actor": "B",
+      "session": "handoff-2-b-review",
+      "inputs": [
+        {
+          "file": "out/01_screened_a.json",
+          "sha256": "f542e4f2eb63d92752d48e24003d31cc713190eced1f8b950ad5de0fc0e4ca05"
+        },
+        {
+          "file": "out/02_screened_b.json",
+          "sha256": "8a0a7dfe3d82d6d4ea6139cbcbc345bb45e84294a09f3408fa910240783dd0b8"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "out/03_disagreements.json",
+          "sha256": "f1432deb3569828e73da5ad049b356a9ddb4f5160199b7f7e0304b187faa1fb8"
+        },
+        {
+          "file": "out/03_disagreements.md",
+          "sha256": "c28698fd98cc942f7452035e3329418bb3f609422663c7030e6b5d0c409b85b6"
+        }
+      ],
+      "summary": {
+        "items": 2,
+        "disagree": 2,
+        "needs_discussion": 2,
+        "agreed": 10
+      }
+    },
+    {
+      "seq": 7,
+      "action": "resolve",
+      "actor": "B",
+      "session": "handoff-3-b-adjudicate",
+      "inputs": [
+        {
+          "file": "resolutions.json",
+          "sha256": "3d70df44ccbb657259dca90918ae618b09c3ab34c4e74ddd1f06d009f64049b5"
+        },
+        {
+          "file": "out/03_disagreements.json",
+          "sha256": "f1432deb3569828e73da5ad049b356a9ddb4f5160199b7f7e0304b187faa1fb8"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "out/04_final_decisions.json",
+          "sha256": "6f2de912e3a080246ef7fecc35a40d641aef95b7a5dc8b21a1d2910b9923ab48"
+        }
+      ],
+      "summary": {
+        "submitted": 2,
+        "resolved_total": 2,
+        "status": "complete",
+        "final_include": 9,
+        "final_exclude": 3,
+        "pending": 0,
+        "deferred": 0
+      }
+    },
+    {
+      "seq": 8,
+      "action": "finalize",
+      "actor": "A",
+      "session": "handoff-3-a-confirm",
+      "inputs": [
+        {
+          "file": "out/01_screened_a.json",
+          "sha256": "f542e4f2eb63d92752d48e24003d31cc713190eced1f8b950ad5de0fc0e4ca05"
+        },
+        {
+          "file": "out/02_screened_b.json",
+          "sha256": "8a0a7dfe3d82d6d4ea6139cbcbc345bb45e84294a09f3408fa910240783dd0b8"
+        },
+        {
+          "file": "out/03_disagreements.json",
+          "sha256": "f1432deb3569828e73da5ad049b356a9ddb4f5160199b7f7e0304b187faa1fb8"
+        },
+        {
+          "file": "out/04_final_decisions.json",
+          "sha256": "6f2de912e3a080246ef7fecc35a40d641aef95b7a5dc8b21a1d2910b9923ab48"
+        }
+      ],
+      "outputs": [],
+      "summary": {
+        "status": "complete",
+        "final_include": 9,
+        "final_exclude": 3,
+        "pending": 0,
+        "deferred": 0
+      }
+    },
+    {
+      "seq": 9,
+      "action": "revise",
+      "actor": "A",
+      "session": "handoff-4-a-revise",
+      "inputs": [
+        {
+          "file": "patch_v2.json",
+          "sha256": "243f3d42f8da208def3078cbb1efba828345d4954440914b1a1ed4c0c6370332"
+        },
+        {
+          "file": "batch.json",
+          "sha256": "0840dc959b2e1faeef48ab9e3003da490c86f39e88ecfcbce90a593cf3460e5d"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "batch.json",
+          "sha256": "0b5f63fac438bce9f040db572f47c0aa00b58bdb881c1c8850cd309f24e52418"
+        },
+        {
+          "file": "out/01_screened_a.json",
+          "sha256": "4a0cbd50da90dd391c4bf119e0e92c046180acf3f78099ea1e1ae892cba0ce63"
+        },
+        {
+          "file": "out/02_screened_b.json",
+          "sha256": "c9b23c20eaa86d9dd13256f33e7bf856155a9737da775b2e45ea178f38f44685"
+        },
+        {
+          "file": "out/04_final_decisions.json",
+          "sha256": "12368fc23481837d07a8e815135eafa9ea07137c4830e9abee9ff1e0dd5b8c05"
+        }
+      ],
+      "summary": {
+        "new_batch_id": "GS-2026-v2",
+        "version": 2,
+        "added": 1,
+        "updated": 2,
+        "withdrawn": 1,
+        "needs_rescreen": 3,
+        "members": {
+          "A": {
+            "stale_added": [
+              "GS-002",
+              "GS-004"
+            ],
+            "archived_added": 1,
+            "stale_total": 2,
+            "screened": 9,
+            "not_screened": 3
+          },
+          "B": {
+            "stale_added": [
+              "GS-002",
+              "GS-004"
+            ],
+            "archived_added": 1,
+            "stale_total": 2,
+            "screened": 9,
+            "not_screened": 3
+          }
+        }
+      }
+    },
+    {
+      "seq": 10,
+      "action": "screen",
+      "actor": "A",
+      "session": "handoff-4-a-rescreen",
+      "inputs": [
+        {
+          "file": "screen_a_rescreen_v2.json",
+          "sha256": "539567e53cf0f3cf8b9d86cd1640a042c5547996bdd960492d8db43054d1f194"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "out/01_screened_a.json",
+          "sha256": "df5a96b7ef84a72026a9732d133ecafe8925418e24b2a35f3d7efc84e99700e9"
+        }
+      ],
+      "summary": {
+        "member": "A",
+        "round": "supplement",
+        "submitted": 3,
+        "imported": 1,
+        "replaced": 0,
+        "rescreened": 2,
+        "kept": 0,
+        "screened": 12,
+        "not_screened": 0,
+        "stale": 0
+      }
+    },
+    {
+      "seq": 11,
+      "action": "screen",
+      "actor": "B",
+      "session": "handoff-4-b-rescreen",
+      "inputs": [
+        {
+          "file": "screen_b_rescreen_v2.json",
+          "sha256": "8900fd727d8b414427462d91cbd9663d7a99e6b841ca57d999f96882d416dd0d"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "out/02_screened_b.json",
+          "sha256": "043fe7d565199734ca3c9ca5e52a663e284677d490348c8abd3e2e4f79bea4f5"
+        }
+      ],
+      "summary": {
+        "member": "B",
+        "round": "supplement",
+        "submitted": 3,
+        "imported": 1,
+        "replaced": 0,
+        "rescreened": 2,
+        "kept": 0,
+        "screened": 12,
+        "not_screened": 0,
+        "stale": 0
+      }
+    },
+    {
+      "seq": 12,
+      "action": "merge",
+      "actor": "B",
+      "session": "handoff-5-b-review",
+      "inputs": [
+        {
+          "file": "out/01_screened_a.json",
+          "sha256": "df5a96b7ef84a72026a9732d133ecafe8925418e24b2a35f3d7efc84e99700e9"
+        },
+        {
+          "file": "out/02_screened_b.json",
+          "sha256": "043fe7d565199734ca3c9ca5e52a663e284677d490348c8abd3e2e4f79bea4f5"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "out/03_disagreements.json",
+          "sha256": "309bc97a7ee2e9679cbacdba463db0cd1531c8ad38a028aa7df4d6bfcdf66fa9"
+        },
+        {
+          "file": "out/03_disagreements.md",
+          "sha256": "fa1d7f96b57de7a62cd752ffc1f7b89e97624c515cf1a4197a632e4f287436b0"
+        }
+      ],
+      "summary": {
+        "items": 2,
+        "disagree": 2,
+        "needs_discussion": 2,
+        "agreed": 10
+      }
+    },
+    {
+      "seq": 13,
+      "action": "resolve",
+      "actor": "B",
+      "session": "handoff-5-b-adjudicate",
+      "inputs": [
+        {
+          "file": "resolutions_v2.json",
+          "sha256": "aa5866ffaa15527f03f74503c79daaab68170318d7176b3bbc7fc9c28e756e11"
+        },
+        {
+          "file": "out/03_disagreements.json",
+          "sha256": "309bc97a7ee2e9679cbacdba463db0cd1531c8ad38a028aa7df4d6bfcdf66fa9"
+        }
+      ],
+      "outputs": [
+        {
+          "file": "out/04_final_decisions.json",
+          "sha256": "f4a0e7bc4b79f95c41953ca884f2e383db91543af73a5e58c01cc2328bf11ffa"
+        }
+      ],
+      "summary": {
+        "submitted": 1,
+        "resolved_total": 2,
+        "status": "complete",
+        "final_include": 7,
+        "final_exclude": 5,
+        "pending": 0,
+        "deferred": 0
+      }
+    },
+    {
+      "seq": 14,
+      "action": "finalize",
+      "actor": "A",
+      "session": "handoff-5-a-confirm",
+      "inputs": [
+        {
+          "file": "out/01_screened_a.json",
+          "sha256": "df5a96b7ef84a72026a9732d133ecafe8925418e24b2a35f3d7efc84e99700e9"
+        },
+        {
+          "file": "out/02_screened_b.json",
+          "sha256": "043fe7d565199734ca3c9ca5e52a663e284677d490348c8abd3e2e4f79bea4f5"
+        },
+        {
+          "file": "out/03_disagreements.json",
+          "sha256": "309bc97a7ee2e9679cbacdba463db0cd1531c8ad38a028aa7df4d6bfcdf66fa9"
+        },
+        {
+          "file": "out/04_final_decisions.json",
+          "sha256": "f4a0e7bc4b79f95c41953ca884f2e383db91543af73a5e58c01cc2328bf11ffa"
+        }
+      ],
+      "outputs": [],
+      "summary": {
+        "status": "complete",
+        "final_include": 7,
+        "final_exclude": 5,
+        "pending": 0,
+        "deferred": 0
+      }
+    }
+  ]
+}

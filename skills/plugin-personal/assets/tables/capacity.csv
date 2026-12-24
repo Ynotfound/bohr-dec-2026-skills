@@ -1,0 +1,4 @@
+Sample,Sample ID,Electrolyte,Temperature (°C),Capacity (mAh g-1),Rate (C),Cycles
+A,S-101,diglyme,−20,312 ± 3,0.2,1000
+B,S-102,diglyme,−20,287 ± 4,0.2,1000
+C,S-103,ec-dec,25,341 ± 5,0.1,500

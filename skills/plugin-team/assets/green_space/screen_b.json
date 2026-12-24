@@ -1,0 +1,18 @@
+{
+  "batch_id": "GS-2026-v1",
+  "member": "B",
+  "note": "角色 B 的独立筛选（作者按角色剧本自测的脱敏样例）；初筛导出时漏掉 GS-012，由补筛文件补齐",
+  "decisions": [
+    {"id": "GS-001", "decision": "include", "reason": "出入口计数与拦截问卷显示2020年春季公园使用变化，纳入。"},
+    {"id": "GS-002", "decision": "include", "reason": "412名居民两轮追踪调查，属人群层面使用变化数据，纳入。"},
+    {"id": "GS-003", "decision": "exclude", "reason": "社论/评论，无原始数据，排除。"},
+    {"id": "GS-004", "decision": "exclude", "reason": "仅用手机信令估算，未包含实地使用调查或访谈，不能确认实际使用行为，排除。"},
+    {"id": "GS-005", "decision": "include", "reason": "问卷+访谈调查疫情期间社区花园使用，纳入。"},
+    {"id": "GS-006", "decision": "exclude", "reason": "只有鸟类多样性数据，没有人类使用数据，按生态指标类排除。"},
+    {"id": "GS-007", "decision": "include", "reason": "访谈研究直接涉及封控期间社区绿地使用，纳入。"},
+    {"id": "GS-008", "decision": "include", "reason": "摘要明确测量了2020年绿道使用频率，属人群问卷数据，纳入。"},
+    {"id": "GS-009", "decision": "include", "reason": "预印本时空变化分析，涉及城市绿地访问，纳入。"},
+    {"id": "GS-010", "decision": "exclude", "reason": "非城市山岳型森林，不符合城市绿地范围，排除。"},
+    {"id": "GS-011", "decision": "include", "reason": "双城访客计数与拦截面访，直接测量使用变化，纳入。"}
+  ]
+}

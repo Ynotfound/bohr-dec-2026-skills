@@ -17,7 +17,7 @@ python3 -B "$S/scripts/library_ingest.py" inspect /input/case.json
 ```
 
 - 文件可能以 `content` 内联给出，也可能只在磁盘上；相对路径按 `case.json` 所在目录、其子目录或 `LIBRARY_INGEST_ROOTS` 环境变量查找，绝对路径（不含 `..`）存在即直接读取。找不到就是 `missing`，不要用同目录相似文件顶替。
-- 行政备注若写在库内文本文件（文件名含 admin/version_notes/history/rename/alias/备注/版本说明等，txt/md/log/tsv）里，会逐行解析其中的版本/别名关系，文件本身照常入库；元数据表也可指向独立 CSV/JSON 文件。
+- 行政备注若写在库内文本文件（文件名含 admin/version_notes/history/rename/alias/备注/版本说明等，txt/md/log/tsv）里，会逐行解析其中的版本/别名关系，文件本身照常入库；元数据表也可指向独立 CSV/JSON 文件（行内 `files: [...]` 列表可一次对应多个文件）。备注与备注行按分号/句号/换行拆成子句解析，避免跨句误连；字典形式备注会把键名（文件名）当作引用前置。
 - 若清单给出 `sha256`/`md5`/`sha1`，必须与字节核对；不一致即为 `hash_mismatch`，隔离、不归档、不覆盖原文件。
 - 备注和编码可能中英混排。中文备注如「v2 替代 v1」「终稿是 v2 的新版本」与英文 `replaces` / `copy of` 同样处理。
 - 若 `output_contract` 含未知字段名，先用 `--map-field 名字=canonical` 或 `rules.field_aliases` 给出映射；无法映射时输出 `null` 并在 `uncertainty` 记录，不要猜测填充。
@@ -48,12 +48,12 @@ python3 -B "$S/scripts/library_ingest.py" demo --dir /app/work/demo
 
 ## 4. 回填和复核
 
-契约字段全部回填到 `result.json` 顶层：有规范键的按规范键映射（如 `files→inventory`、`queries→query_results`），其余按中英文关键词回退；`case_id` 必须保留原值。`run` 遇到未预期异常仍会写出 `status=failed` 的最小 `result.json`（含 `error` 与 `pipeline_exception` 不确定项）并以非零码退出，不会静默失败。`run` 之后运行 `verify`，它逐项核对清单哈希、校验和文件、`organized/` 副本、tar 成员、库存一致性、`change_log` 序号与契约字段是否齐全。`demo` 会自动跑 `verify` 并输出对照基线。
+契约字段全部回填到 `result.json` 顶层：有规范键的按规范键映射（如 `files→inventory`、`queries→query_results`），其余按中英文关键词回退（中文如 `版本链→versions`、`变更记录→change_log`）；`case_id` 必须保留原值。检索索引与打分覆盖标题、元数据、文件名/路径与文本类文件内容（md/txt/csv/json/py 等，二进制不读入）。`run` 遇到未预期异常仍会写出 `status=failed` 的最小 `result.json`（含 `error` 与 `pipeline_exception` 不确定项）并以非零码退出，不会静默失败。`run` 之后运行 `verify`，它逐项核对清单哈希、校验和文件、`organized/` 副本、tar 成员、库存一致性、`change_log` 序号与契约字段是否齐全。`demo` 会自动跑 `verify` 并输出对照基线。
 
 若想核对归档内容：`checksums.sha256` 每行是 `<sha256>  <archive_path>`，可用 `sha256sum -c` 在 `organized/` 目录旁校验；`manifest.json` 的规范 JSON 哈希记录在 `archive.manifest_sha256`。
 
 ## 5. 如实报告
 
-`status` 只取 `complete` / `partial` / `failed`：没有任何可用文件为 `failed`；存在缺失、哈希不符、未解决冲突、警告级不确定项或未映射契约字段时为 `partial`；否则 `complete`。每个输入文件在 `inventory` 都有去向（`verified`、`alias`、`missing`、`hash_mismatch` 等），未采纳的文件逐条写入 `skipped` 并给出 `recovery` 建议。查询没有命中时 `status=not_found` 并保持空结果，不补造答案；查询类型除重复/版本/权限/归档/保留/全文检索外，还会按关键词识别缺失跳过（`skipped`）、冲突（`conflicts`）与恢复（`recovery`）问题，先前进度中的中文状态与英文状态同等处理；`operations` 中不支持的操作记为 `unsupported` 并在 `uncertainty` 说明。
+`status` 只取 `complete` / `partial` / `failed`：没有任何可用文件为 `failed`；存在缺失、哈希不符、未解决冲突、警告级不确定项或未映射契约字段时为 `partial`；否则 `complete`。每个输入文件在 `inventory` 都有去向（`verified`、`alias`、`missing`、`hash_mismatch` 等），未采纳的文件逐条写入 `skipped` 并给出 `recovery` 建议。查询没有命中时 `status=not_found` 并保持空结果，不补造答案；查询类型除重复/版本/权限/归档/保留/全文检索（含文本内容）外，还会按关键词识别缺失跳过（`skipped`）、冲突（`conflicts`）与恢复（`recovery`）问题：显式 `kind` 优先，文本推断时 `检索/搜索/查找/关键词` 等检索意图优先于权限词；`哪些文件缺失…` 只列非别名的异常跳过项并单列 `alias_suppressed`，不把别名去重说成缺失；权限查询可按公开/内部/受限过滤。先前进度中的中文状态、多个状态小节与列表/映射写法均按同一规则处理，`index` 等元信息字段不会被误认成状态；`operations` 支持常见同义操作名（如 `repair_index`、`verify_checksums`、`recover_incomplete`），不支持的操作记为 `unsupported` 并在 `uncertainty` 说明。
 
 `--out` 目录下的文件（`result.json`、`manifest.json`、`checksums.sha256`、`archive.tar`、`organized/`、`index.json`）即最终交付；若环境要求 `/app/output/result.json`，把 `--out` 指向 `/app/output` 即可。自造样例（`assets/demo_case.json`）中的人名、项目、机构与数值全部虚构，仅用于自测；官方隐藏案例以实际输入为准。

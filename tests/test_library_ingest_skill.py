@@ -19,7 +19,9 @@ CLI = SKILL / 'scripts' / 'library_ingest.py'
 DEMO = SKILL / 'assets' / 'demo_case.json'
 if str(SKILL / 'scripts') not in sys.path:
     sys.path.insert(0, str(SKILL / 'scripts'))
+import adapt  # noqa: E402
 import common  # noqa: E402
+import organize  # noqa: E402
 import versioning  # noqa: E402
 import library_ingest as li  # noqa: E402
 
@@ -599,6 +601,140 @@ class TestRobustness(Base):
         self.assertEqual(e['provenance']['title']['source'], 'filename_stem')
         self.assertNotIn('authors', e['fields'])
         self.assertEqual(res['inventory'][0]['status'], 'verified')
+
+
+class TestV3(Base):
+    def test_access_negation_and_retention_fuzzy(self):
+        self.assertEqual(organize.norm_access('不公开'), 'restricted')
+        self.assertEqual(organize.norm_access('非公开'), 'restricted')
+        self.assertEqual(organize.norm_access('不对外'), 'restricted')
+        self.assertEqual(organize.norm_access('公开'), 'public')
+        self.assertEqual(organize.norm_access('内部'), 'internal')
+        self.assertEqual(organize.norm_retention('5 年'), 'standard')
+        self.assertEqual(organize.norm_retention('10 years'), 'long')
+        self.assertEqual(organize.norm_retention('3 年'), 'short')
+        self.assertEqual(organize.norm_retention('长期保存'), 'long')
+        self.assertEqual(organize.norm_retention('24个月'), 'short')
+
+    def test_query_kind_priority_and_cjk_kind_fallback(self):
+        case = minimal_case([
+            {'id': 'F01', 'path': 'notes/exp_v1.md', 'content': '# v1\nline one\n'},
+            {'id': 'F02', 'path': 'notes/exp_v2.md', 'content': '# v2\nline one\nline two\n'},
+        ], metadata=[{'file': f, 'project': 'PRJ-2024', 'year': 2024, 'doc_type': 'document'} for f in ('F01', 'F02')],
+           queries=[
+               '有哪些重复副本或同名冲突？',
+               {'question': '哪个是最新版本？', 'kind': '版本'},
+               '哪些文件无权限读取失败？',
+               '哪些文件是机密受限的？',
+               '归档清单校验结果如何？',
+               '保留期是否过期？',
+               '先前进度恢复了哪些文件？',
+               '有哪些同名冲突？',
+               '检索碳化硅的文献',
+           ])
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        kinds = [q['kind'] for q in res['query_results']]
+        self.assertEqual(kinds, ['duplicates', 'versions', 'skipped', 'access', 'archive', 'retention', 'recovery', 'conflicts', 'search'])
+        self.assertEqual(res['status'], 'complete')
+
+    def test_metadata_list_refs_access_retention(self):
+        case = minimal_case([
+            {'id': 'F01', 'path': 'data/a.csv', 'content': 'a,b\n1,2\n'},
+            {'id': 'F02', 'path': 'data/b.csv', 'content': 'a,b\n3,4\n'},
+            {'id': 'F03', 'path': 'data/c.csv', 'content': 'a,b\n5,6\n'},
+        ], metadata=[
+            {'files': ['F01', 'F02'], 'project': 'PRJ-2024', 'year': 2024, 'doc_type': 'data', 'access': '不公开', 'retention_class': '5 年', 'title': 'Conf data'},
+            {'file': 'F03', 'project': 'PRJ-2024', 'year': 2024, 'doc_type': 'data', 'access': '公开', 'retention_class': '10 years', 'title': 'Open data'},
+        ])
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        rows = {r['title']: r for r in res['retention']}
+        self.assertEqual((rows['Conf data']['access_scope'], rows['Conf data']['retention_class']), ('restricted', 'standard'))
+        self.assertEqual((rows['Open data']['access_scope'], rows['Open data']['retention_class']), ('public', 'long'))
+        self.assertEqual(res['status'], 'complete')
+
+    def test_state_sections_and_non_status_scalars(self):
+        self.assertEqual(adapt.collect_state({'index': {'path': 'idx.json', 'schema': 'v1', 'generated': '2026-01-01'}}), [])
+        st = adapt.collect_state({'index': {'path': 'idx.json'}, 'prior_state': {'F01': '已完成', 'F02': 'pending'}})
+        self.assertEqual([(e['ref'], e['status']) for e in st], [('F01', '已完成'), ('F02', 'pending')])
+        st = adapt.collect_state({'prior_state': {'ent': {'F01': {'status': 'complete', 'sha256': 'a' * 64}}}})
+        self.assertEqual([(e['ref'], e['status'], e['sha256']) for e in st], [('F01', 'complete', 'a' * 64)])
+        st = adapt.collect_state({'recovery': {'files': {'a.txt': 'complete', 'b.txt': 'pending'}}})
+        self.assertEqual([(e['ref'], e['status']) for e in st], [('a.txt', 'complete'), ('b.txt', 'pending')])
+        st = adapt.collect_state({'prior_state': ['report_v1.md', 'see admin notes']})
+        self.assertEqual([e['ref'] for e in st], ['report_v1.md'])
+        case = minimal_case([
+            {'id': 'F01', 'path': 'notes/report_v1.md', 'content': '# v1\nbody\n'},
+            {'id': 'F02', 'path': 'notes/report_v2.md', 'content': '# v2\nbody\nmore\n'},
+        ], metadata=[{'file': f, 'project': 'PRJ-2024', 'year': 2024, 'doc_type': 'document'} for f in ('F01', 'F02')],
+           index={'path': 'index.json', 'schema': 'v1', 'generated': '2026-01-01'},
+           prior_state={'F01': '已完成', 'F02': 'pending'})
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        acts = {a['file_id']: a['action'] for a in res['recovery']}
+        self.assertEqual(acts, {'F01': 'confirmed_existing', 'F02': 'recovered_incomplete'})
+        self.assertEqual(res['summary']['warnings'], 0)
+        self.assertEqual(res['status'], 'complete')
+
+    def test_dict_notes_key_and_sentence_clause_split(self):
+        case = minimal_case([
+            {'id': 'F01', 'path': 'notes/report_draft.md', 'content': '# draft\nline one\n'},
+            {'id': 'F02', 'path': 'notes/report_final.md', 'content': '# final\nline one\nline two\n'},
+            {'id': 'F03', 'path': 'lab/exp_v1.md', 'content': 'exp one\n'},
+            {'id': 'F04', 'path': 'lab/exp_v2.md', 'content': 'exp two\n'},
+            {'id': 'F05', 'path': 'misc/old.txt', 'content': 'old content\n'},
+            {'id': 'F06', 'path': 'misc/old_copy.txt', 'content': 'old content copy\n'},
+        ], metadata=[{'file': f, 'project': 'PRJ-2024', 'year': 2024, 'doc_type': 'document'} for f in ('F01', 'F02', 'F03', 'F04', 'F05', 'F06')],
+           notes={'report_final.md': 'supersedes report_draft.md',
+                  'relations': 'exp_v2.md replaces exp_v1.md. old_copy.txt is a copy of old.txt'})
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        groups = sorted(sorted(d['members']) for d in res['versions'])
+        self.assertEqual(groups, [['F01', 'F02'], ['F03', 'F04'], ['F05', 'F06']])
+        chains = {tuple(c['primary_file'] for c in d['chain']): d for d in res['versions']}
+        self.assertIn(('F01', 'F02'), chains)
+        self.assertIn(('F03', 'F04'), chains)
+        ev02 = chains[('F01', 'F02')]['chain'][1]['evidence']
+        self.assertTrue(any('report_final.md' in e['evidence'] and e['source'].startswith('note:') for e in ev02))
+        ev04 = chains[('F03', 'F04')]['chain'][1]['evidence']
+        self.assertTrue(any('exp_v2.md replaces exp_v1.md' in e['evidence'] for e in ev04))
+        self.assertEqual(res['status'], 'complete')
+
+    def test_operation_aliases_and_cjk_contract(self):
+        case = minimal_case([{'id': 'F01', 'path': 'docs/plan.md', 'content': '# Plan\nbody\n'}],
+                            metadata=[{'file': 'F01', 'project': 'PRJ-2024', 'year': 2024, 'doc_type': 'document'}],
+                            operations=['repair_index', 'verify_checksums', 'recover_incomplete', 'find_duplicate_files', 'search_documents', 'ingest_files', 'unknown_thing'],
+                            output_contract={'fields': ['变更记录', '缺失项', '文件列表']})
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        statuses = {o['op']: o['status'] for o in res['operations']}
+        self.assertEqual(statuses.pop('unknown_thing'), 'unsupported')
+        self.assertTrue(all(v == 'ok' for v in statuses.values()))
+        idx = [o for o in res['operations'] if o['op'] == 'repair_index'][0]
+        self.assertIn('built search index', idx['detail'])
+        m = res['contract']['mapping']
+        self.assertEqual((m['变更记录'], m['缺失项'], m['文件列表']), ('change_log', 'skipped', 'inventory'))
+        self.assertEqual(res['contract']['missing'], [])
+        self.assertEqual(res['status'], 'complete')
+    def test_search_intent_and_skipped_focus(self):
+        case = minimal_case([
+            {'id': 'F01', 'path': 'docs/a.txt', 'content': 'alpha confidential plan\n'},
+            {'id': 'F02', 'path': 'docs/missing.txt'},
+            {'id': 'F03', 'path': 'docs/a_copy.txt', 'content': 'alpha confidential plan\n'},
+        ], metadata=[{'file': f, 'project': 'PRJ-2024', 'year': 2024, 'doc_type': 'document'} for f in ('F01', 'F03')],
+           queries=['检索 confidential plan', '哪些文件缺失或无法读取？'])
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        q1, q2 = res['query_results']
+        self.assertEqual((q1['kind'], q1['status']), ('search', 'answered'))
+        self.assertTrue(q1['matches'])
+        self.assertEqual(q2['kind'], 'skipped')
+        rows = q2['details']['rows']
+        self.assertEqual([r['file_id'] for r in rows], ['F02'])
+        self.assertEqual(rows[0]['reason'], 'file_not_found')
+        self.assertGreaterEqual(q2['details']['alias_suppressed'], 1)
+        self.assertNotIn('alias_of_primary', q2['answer'])
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

@@ -26,7 +26,7 @@ DOC_TYPE_SYNONYMS = {
     'slides': 'slides', '幻灯片': 'slides', '演示': 'slides', 'presentation': 'slides', 'other': 'other', '其他': 'other',
 }
 DEFAULT_TEMPLATE = '{project}/{year}/{doc_type}/{filename}'
-TEXT_EXTS = {'md', 'txt', 'csv', 'tsv', 'json', 'yaml', 'yml', 'tex', 'rst', 'log', 'py', 'r', 'm', 'sh', 'ipynb', 'jl', 'sql', 'js', 'ts', 'html', 'css', 'xml', 'bib', 'ini', 'cfg'}
+TEXT_EXTS = {'md', 'txt', 'text', 'csv', 'tsv', 'json', 'yaml', 'yml', 'tex', 'rst', 'log', 'py', 'r', 'm', 'sh', 'ipynb', 'jl', 'sql', 'js', 'ts', 'html', 'css', 'xml', 'bib', 'ini', 'cfg'}
 
 def _mtime_iso(ts):
     try:
@@ -221,17 +221,39 @@ def norm_access(v):
     hit = ACCESS_MAP.get(s.lower()) or ACCESS_MAP.get(s)
     if hit:
         return hit
+    if re.search(r'不公开|非公开|不对外|不可公开|禁止公开|仅保密|涉密|不开放|内部受限', s):
+        return 'restricted'
     if re.search(r'绝密|机密|秘密|受限|保密|受控', s):
         return 'restricted'
-    if re.search(r'内部', s):
+    if re.search(r'内部|组内|课题组|仅本组', s):
         return 'internal'
-    if re.search(r'公开|开放', s):
+    if re.search(r'公开|开放|对外', s):
         return 'public'
     return s
 
 def norm_retention(v):
     s = nfkc(str(v)).strip()
-    return RETENTION_MAP.get(s.lower()) or RETENTION_MAP.get(s)
+    hit = RETENTION_MAP.get(s.lower()) or RETENTION_MAP.get(s)
+    if hit:
+        return hit
+    low = s.lower()
+    m = re.search(r'(?:^|[^0-9])([0-9]{1,2})\s*(?:年|years?|y(?![a-z]))', low)
+    if m:
+        n = int(m.group(1))
+        if 1 <= n <= 30:
+            return 'long' if n >= 10 else ('standard' if n >= 5 else 'short')
+    m = re.search(r'(?:^|[^0-9])([0-9]{1,3})\s*(?:个月|月|months?)', low)
+    if m:
+        n = int(m.group(1))
+        if 1 <= n <= 360:
+            return 'long' if n >= 120 else ('standard' if n >= 60 else 'short')
+    if re.search(r'长期|永久|无期限|不设期限', s):
+        return 'long'
+    if re.search(r'中期|标准|常规', s):
+        return 'standard'
+    if re.search(r'短期|临时', s):
+        return 'short'
+    return None
 
 def norm_doc_type(v, ext=None):
     if v not in (None, ''):
@@ -431,7 +453,7 @@ def build_metadata(model):
     for k, v in (model.get('defaults') or {}).items():
         for f in files:
             push(f['file_id'], k, v, 'case.default', 0.3)
-    ref_keys = {fkey(x) for x in ('file', 'file_id', 'path', 'name', 'filename', 'id', 'ref', 'doc_id', 'document', 'document_id', 'source_file', 'filepath')}
+    ref_keys = {fkey(x) for x in ('file', 'file_id', 'path', 'name', 'filename', 'id', 'ref', 'doc_id', 'document', 'document_id', 'source_file', 'filepath', 'files', 'file_ids', 'file_list', 'files_list', 'documents', 'document_list', 'refs')}
     for row in model.get('meta_rows', []):
         refs, fields = [], {}
         for k, v in row.items():
@@ -440,6 +462,9 @@ def build_metadata(model):
                 continue
             if fkey(k) in ref_keys and isinstance(v, (str, int)):
                 refs.append(v)
+                continue
+            if fkey(k) in ref_keys and isinstance(v, list):
+                refs.extend([x for x in v if isinstance(x, (str, int))])
                 continue
             if fkey(k) in ('metadata', 'meta', 'fields') and isinstance(v, dict):
                 fields.update(v)

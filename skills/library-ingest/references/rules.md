@@ -14,14 +14,15 @@
 - 规范字段见 [field_dictionary.json](../assets/field_dictionary.json)。大小写、下划线、连字符、中文别名均归一（如 `Author/作者 → authors`，`Access/密级/权限 → access`，`Version/版本 → version`）。
 - 来源与权重：`case.default` 0.3 < `filename_stem` 0.4 < `filename_pattern` 0.6 < `content_header` 0.78 < `case.doc_metadata` 0.82 < `front_matter` 0.86 < `case.record_field` = `extension_map` 0.9 < `sidecar` 0.96 < `case.metadata_table` 0.98 < `case.metadata` 1.0。同一字段取权重最高者；并列时按置信度、出现顺序稳定裁决。
 - 每个入选字段在 `provenance` 记录 `{source, raw, confidence, field_key}`；`metadata_catalog.summary` 汇总每个字段的填充率与来源分布。
-- 值归一：`authors`/`keywords` 拆分为列表；`year` 取 4 位年份；`date` 解析为 ISO（日/月/年精度）；`doc_type` 映射为 `data/document/pdf/image/code/archive/slides/other`；`access` 归一为 `public/internal/restricted`（`confidential`/`private`/`机密` 等归入 `restricted`）；`retention_class` 映射为 `long/standard/short`。
+- 元数据表每行可用单个 `file` 引用，也可用 `files: [id1, id2]` 这类列表把同一行字段套用到多个文件。
+- 值归一：`authors`/`keywords` 拆分为列表；`year` 取 4 位年份；`date` 解析为 ISO（日/月/年精度）；`doc_type` 映射为 `data/document/pdf/image/code/archive/slides/other`；`access` 归一为 `public/internal/restricted`（`confidential`/`private`/`机密` 等归入 `restricted`；否定写法 `不公开`/`非公开`/`不对外` 优先判为 `restricted`，`内部公开` 判为 `internal`）；`retention_class` 映射为 `long/standard/short`，支持 `10 年`/`5年`/`3 years`/`24个月` 等写法（≥10 年或 ≥120 个月为 `long`，≥5 年或 ≥60 个月为 `standard`，其余为 `short`）以及 `长期/中期/短期`。
 - `access` 缺失时默认 `internal`，来源记为 `default_policy`（不计入显式来源）。
 
 ## 3. 身份、重复与版本
 
 - 内容身份：SHA-256。相同哈希的文件归入同一版本条目，选 `file_id` 最小者为 `primary_file`，其余计入 `alias_files`（别名），不重复存放；`duplicates` 按 `dup-<sha8>` 分组。
-- 版本边：类型 `supersedes` / `alias` / `rename`，来源包括行政备注（中英文句式）、结构化备注、`aliases` 映射、条目字段 `supersedes/replaces/alias_of/copy_of/...`，以及库内行政备注类文本文件（文件名含 admin/version_notes/history/rename/alias/备注/版本说明等且为 txt/md/log/tsv）逐行解析出的关系；这些文件同时照常入库归档。
-- 分组：显式组（`doc_group_id`、`series`、`document_id`）与相同哈希直接合并；中等证据要求去掉版本标记后的主名 `base_key` 相同，并且至少具备一项信号：文件名版本号/标记（v2、rev3、第2版、final、终稿、new、draft 等）、元数据 `version`、显式共同标题。仅有同名而无信号时各自成文档。
+- 版本边：类型 `supersedes` / `alias` / `rename`，来源包括行政备注（中英文句式）、结构化备注、`aliases` 映射、条目字段 `supersedes/replaces/alias_of/copy_of/...`，以及库内行政备注类文本文件（文件名含 admin/version_notes/history/rename/alias/备注/版本说明等且为 txt/md/log/tsv）逐行解析出的关系；这些文件同时照常入库归档。备注与备注文件行会先按 `;；。`、句末 `. ! ?` 与换行拆成子句再解析，避免跨句误连；字典形式备注（`{"final.md": "replaces draft.md"}`）会把键名作为引用前置（`final.md: replaces draft.md`）。
+- 分组：显式组（`doc_group_id`、`series`、`document_id`）与相同哈希直接合并；中等证据要求去掉版本标记后的主名 `base_key` 相同（长度 2 的纯中文主名如 `报告` 同样参与），并且至少具备一项信号：文件名版本号/标记（v2、rev3、第2版、final、终稿、new、draft 等）、元数据 `version`、显式共同标题。仅有同名而无信号时各自成文档。
 - 排序：对版本边做 Kahn 拓扑排序；可选集合按 `(rank, date, file_id)` 出堆。`rank`：final=1e9、new=1e6、数字版本=数值、revised=数值+0.25、无标记=0.5、old=-1、draft=-2。存在环时对剩余节点按同键回退并写入 `uncertainty`。
 - 版本标签：取文件名版本号（`v2`）、`final`、或元数据 `version`，冲突时追加 `-2` 等后缀。
 - 差异：相邻版本按文本行比较（`difflib.SequenceMatcher`），输出增删行数、相似度、大小变化与变更预览；二进制或超限内容只记大小变化。
@@ -41,11 +42,13 @@
 
 ## 6. 查询、恢复与操作
 
-- 查询类型：显式 `kind` 优先；否则按关键词推断——缺失/跳过/missing/skipped/failed → `skipped`；冲突/同名/conflict → `conflicts`；恢复/续传/recovery → `recovery`；版本/version/最新/替代 → `versions`；重复/副本/duplicate → `duplicates`；权限/access/confidential/restricted → `access`；归档/archive/manifest/checksum → `archive`；保留/过期/retention → `retention`；其余为全文检索。检索对 ASCII 词与中文二元组打分，直接点名文件有加分。
+- 查询类型：显式 `kind` 优先（无法识别的非英文 `kind` 退回按文本推断）；文本推断顺序——`无权限/权限不足/无法访问` 且未提权限范围 → `skipped`；`检索/搜索/查找/search/find/关键词/提到` 等检索意图且无结构类关键词 → `search`；版本/version/最新/替代 → `versions`；重复/副本/duplicate → `duplicates`；权限/密级/access/confidential/restricted/公开 → `access`；归档/archive/manifest/checksum/校验 → `archive`；保留/过期/retention → `retention`；恢复/续传/recovery → `recovery`；冲突/同名/conflict → `conflicts`；缺失/跳过/missing/skipped/failed → `skipped`；其余为全文检索。访问类查询可按 `公开/public`、`内部/internal`、`机密/受限/restricted` 过滤；`哪些文件缺失…` 这类问法只列非别名的异常跳过项（`details.rows`），另记 `details.alias_suppressed`，不把别名去重说成缺失。
+- 检索对标题、元数据、文件名、路径以及文本类文件（md/txt/csv/json/py 等，至多取前 20000 字符；二进制不读入）内容打分，ASCII 词与中文二元组匹配，直接点名文件有加分。
 - 无命中：`status=not_found`，`matches=[]`，不补造内容。
+- 先前进度可位于 `state/prior_state/previous_state/prior_progress/recovery/checkpoint/index` 等多个小节（同时存在时按此优先级合并，`index` 等元信息字典里的 `path/schema/generated` 不会被误当状态）：支持条目列表、`{文件: 状态}` 映射、`{文件: {status, sha256}}`、`{files: {文件: 状态}}`、`{completed: [...], pending: [...]}` 等形式；只有像状态值的字符串才会成为状态条目。
 - 先前进度 `state`：`complete` 且哈希一致 → `confirmed_existing`；`complete` 但哈希不同 → `content_changed`（保留现内容并告警）；`complete` 但源不可用 → `prior_complete_but_source_*`；`pending/in_progress/failed/...` 且现在通过校验 → `recovered_incomplete`；仍不可用 → `still_incomplete`；引用不匹配 → `unresolved_state_entry`。
 - 先前进度里的中文状态（已完成/完成/已归档、待处理/进行中/失败/中断/上传中/部分完成等）与英文状态同等归一后处理。
-- `operations` 支持：`ingest`、`index/rebuild_index`、`dedupe`、`versions`、`archive/verify_archive/checksum`、`search/query`、`recover/resume`；其他记 `status=unsupported` 并写入 `uncertainty`。
+- `operations` 常见别名均支持：`ingest/import/ingest_files`、`index/rebuild_index/repair_index`、`dedupe/find_duplicates`、`versions/version_chain`、`archive/verify_archive/verify/verify_checksums/checksum/integrity`、`search/query/search_documents`、`recover/resume/recover_incomplete/retry`；其他记 `status=unsupported` 并写入 `uncertainty`。
 
 ## 7. 状态判定
 

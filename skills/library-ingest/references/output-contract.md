@@ -17,7 +17,7 @@
 - `permissions[]`：`doc_id`、`file_id`、`archive_path`、`stored`、`access_scope`、`access_source`、`retain_until`、`status`。
 - `retention[]`：`doc_id`、`title`、`doc_type`、`retention_class`、`retention_years`、`review_every_years`、`basis_date`、`basis_source`、`retain_until`、`review_after`、`expired`、`status`（`active`/`expired`/`undetermined`）、`access_scope`、`access_basis`。
 - `archive`：`schema`、`manifest_file`、`checksums_file`、`archive_file`、`organized_dir`、`entries_count`、`total_bytes`、`manifest_sha256`、`checksums_sha256`、`tar_sha256`、`tar_size_bytes`、`entries[]`（`archive_path`、`file_id`、`doc_id`、`version_index`、`version_label`、`is_latest`、`sha256`、`size_bytes`、`doc_type`、`project`、`year`、`access_scope`、`retention_until`、`original_name`）、`materialized_count`、`materialization_skipped`、`notes`。
-- `query_results[]`：`query_id`、`query`、`kind`（`duplicates`/`versions`/`access`/`archive`/`retention`/`skipped`/`conflicts`/`recovery`/`search`）、`status`（`answered`/`not_found`）、`answer`、`matches`、`details`。
+- `query_results[]`：`query_id`、`query`、`kind`（`duplicates`/`versions`/`access`/`archive`/`retention`/`skipped`/`conflicts`/`recovery`/`search`）、`status`（`answered`/`not_found`）、`answer`、`matches`、`details`。`details` 随类型不同：`access` 含 `filter`（`restricted`/`public`/`internal`/`all`）与 `rows`；`skipped` 含 `total`/`shown`/`alias_suppressed`/`rows`（询问缺失或无法读取时只列非别名异常项）；`conflicts`、`recovery` 含 `total`/`rows`；`search` 含 `searched_docs` 与 `tokens`（匹配字段含 `content`，即文本类文件内容）。
 - `operations[]`：`index`、`op`、`args`、`status`（`ok`/`skipped`/`failed`/`unsupported`）、`detail`，归档校验类附带 `checks`。
 - `operation_log[]` 与 `change_log[]`：带连续 `seq` 的步骤/变更（`rename`、`path_disambiguated`、`alias_deduplicated`、`version_linked`、`archived` 等）。
 - `skipped[]`：`file_id`、`source_path`、`reason`（`alias_of_primary`/`hash_mismatch`/`file_not_found`/`permission_denied`/`unreadable`）、`status`、`detail`、`recovery`。
@@ -32,7 +32,9 @@
 
 1. 显式映射：`--map-field 名字=canonical` 或 `rules.field_aliases`。
 2. 规范名/别名表：如 `files→inventory`、`queries→query_results`、`metadata→metadata_catalog`、`ops→operations`、`changes→change_log`、`evidence→sources`、`limitations→uncertainty`。
-3. 关键词回退：`metadata`→`metadata_catalog`；`version`→`versions`；`duplicate/alias/dedup`→`duplicates`；`archive/checksum/manifest`→`archive`；`retention/expire/lifecycle`→`retention`；`query/question/answer/search`→`query_results`；`permission/access`→`permissions`；`skip/unprocessed/exclud`→`skipped`；`conflict/collision`→`conflicts`；`recover/resume`→`recovery`；`sourc/evidence/provenance`→`sources`；`uncertain/limitation/unresolved`→`uncertainty`；`summary/stat/count/metric`→`summary`；`director/tree/folder`→`directory_tree`；`inventor/file/catalog/list`→`inventory`；`log/operation/action`→`operations`；`status`→`status`；`case`→`case_id`。
+3. 关键词回退（英文子串，或字段名含中文时按中文关键词）：`metadata`→`metadata_catalog`；`version`→`versions`；`duplicate/alias/dedup`→`duplicates`；`archive/checksum/manifest`→`archive`；`retention/expire/lifecycle`→`retention`；`query/question/answer/search`→`query_results`；`permission/access`→`permissions`；`skip/unprocessed/exclud`→`skipped`；`conflict/collision`→`conflicts`；`recover/resume`→`recovery`；`sourc/evidence/provenance`→`sources`；`uncertain/limitation/unresolved`→`uncertainty`；`summary/stat/count/metric`→`summary`；`director/tree/folder`→`directory_tree`；`inventor/file/catalog/list`→`inventory`；`log/operation/action`→`operations`；`status`→`status`；`case`→`case_id`。
+
+中文关键词示例：`文件清单→inventory`、`版本链/版本关系→versions`、`重复组→duplicates`、`权限表→permissions`、`归档清单→archive`、`保留期→retention`、`查询结果→query_results`、`操作记录→operations`、`变更记录→change_log`、`跳过/缺失→skipped`、`冲突→conflicts`、`恢复→recovery`、`来源/证据→sources`、`不确定→uncertainty`、`摘要/统计→summary`、`目录树→directory_tree`、`元数据清单→metadata_catalog`、`状态→status`。英文另有 `document_inventory`、`folder_layout`、`version_chain`、`access_scope`、`archive_entries`、`retention_classes`、`operation_records`、`change_history`、`recovery_log` 等别名。
 
 映射成功时 `result[原字段名]` 与规范键同值并在 `contract.mapping` 记录；失败时置 `null`、加入 `contract.missing`、追加 warn 级 `contract_field_unmapped`，`status` 降为 `partial`。
 
@@ -42,7 +44,7 @@
 - `checksums.sha256`：每行 `<sha256>  <archive_path>`，按 `archive_path` 排序；`checksums_sha256` 为该文件字节哈希。
 - `archive.tar`：PAX 格式，成员顺序同 entries，`mtime=0`、`uid/gid=0`、`mode=0644`、`uname/gname` 为空；`tar_sha256` 为文件字节哈希。
 - `organized/<archive_path>`：仅存放通过校验且非别名的文件。
-- `index.json`：`{schema, doc_count, term_count, terms{term: [doc_id]}}`。
+- `index.json`：`{schema, doc_count, term_count, terms{term: [doc_id]}}`；terms 覆盖标题、元数据、文件名/路径与文本类文件内容。
 
 ## 5. verify 核对项
 

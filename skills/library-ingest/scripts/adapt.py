@@ -374,7 +374,12 @@ def collect_notes(root):
             got = False
             for mk, mv in v.items():
                 if isinstance(mv, str) and mv.strip():
-                    notes.append({'text': mv.strip(), 'source': '%s.%s' % (source, mk)})
+                    key = str(mk).strip()
+                    if key and _nk(key) not in ('text', 'note', 'notes', 'summary', 'content', 'body', 'detail', 'comment', 'description', 'message', 'info', 'remark'):
+                        text = key + ': ' + mv.strip()
+                    else:
+                        text = mv.strip()
+                    notes.append({'text': text, 'source': '%s.%s' % (source, mk)})
                     got = True
                 elif isinstance(mv, dict) and not _looks_like_file_entry(mv):
                     structured.append(dict(mv, __source__='%s.%s' % (source, mk)))
@@ -472,14 +477,29 @@ def collect_operations(root):
         visit(root, 0)
     return out
 
+STATE_PRIORITY = ('state', 'priorstate', 'previousstate', 'priorprogress', 'existingindex', 'previousmanifest', 'priorindex',
+                  'resumestate', 'resumeinfo', 'recovery', 'checkpoint', 'prior', 'existing', 'index')
+STATE_VALUE_TOKENS = {'complete', 'completed', 'done', 'ingested', 'archived', 'ok', 'verified', 'success', 'pending', 'in_progress', 'partial',
+                      'interrupted', 'uploading', 'failed', 'error', 'incomplete', 'queued', 'resumable', 'skipped', 'missing', 'not_started',
+                      'todo', 'progress', 'cancelled', 'canceled', 'new', 'processed', 'uploaded'}
+STATE_STATUS_LISTS = ('completed', 'pending', 'in_progress', 'failed', 'incomplete')
+_RECORD_KEYS = {'status', 'state', 'stage', 'progress', 'ref', 'file', 'fileid', 'path', 'name', 'filename', 'id', 'docid', 'document', 'sha256', 'sha256hash', 'hash'}
+
+def _looks_like_state_value(v):
+    s = str(v).strip()
+    if not s or len(s) > 40:
+        return False
+    low = s.lower()
+    if low in STATE_VALUE_TOKENS:
+        return True
+    head = re.split(r'[\s:：,，;(（/]+', low)[0]
+    if head in STATE_VALUE_TOKENS:
+        return True
+    return bool(re.search(r'完成|进行中|中断|失败|待处理|待上传|上传中|已上传|已归档|跳过|未处理|处理中|已验证|已存在|缺失', s))
+
 def collect_state(root):
     entries = []
-    st = None
-    for k in root:
-        if _nk(k) in STATE_KEYS:
-            st = root[k]
-            break
-    if st is None:
+    if not isinstance(root, dict):
         return entries
     def add(it):
         if not isinstance(it, dict):
@@ -487,24 +507,51 @@ def collect_state(root):
         ref = _get(it, ('file', 'file_id', 'path', 'name', 'filename', 'ref', 'id', 'doc_id', 'document'))
         status = _get(it, ('status', 'state', 'stage', 'progress'))
         sha = _get(it, ('sha256', 'sha_256', 'hash'))
-        if ref is not None or sha:
-            entries.append({'ref': str(ref) if ref is not None else None, 'status': str(status).strip().lower() if status is not None else 'unknown', 'sha256': sha.lower() if isinstance(sha, str) and is_hex(sha, {64}) else None})
-    if isinstance(st, list):
-        for it in st:
-            add(it)
-    elif isinstance(st, dict):
-        for key in ('entries', 'files', 'items', 'records', 'documents', 'completed', 'pending', 'in_progress', 'failed', 'incomplete'):
-            v = _get(st, (key,))
-            if isinstance(v, list):
-                for it in v:
-                    add(it)
-        for k, v in st.items():
-            if isinstance(v, dict):
-                e = dict(v)
-                e.setdefault('__ref__', k)
-                add(e)
-            elif isinstance(v, str) and _nk(k) not in ('notes', 'comment', 'updated', 'at', 'time', 'version', 'schema', 'caseid', 'id'):
-                entries.append({'ref': k, 'status': v.strip().lower(), 'sha256': None})
+        if not (ref is not None or sha):
+            return
+        if status is None and not sha:
+            return
+        entries.append({'ref': str(ref) if ref is not None else None, 'status': str(status).strip().lower() if status is not None else 'unknown',
+                        'sha256': sha.lower() if isinstance(sha, str) and is_hex(sha, {64}) else None})
+    def ingest(st):
+        if isinstance(st, list):
+            for it in st:
+                add(it)
+            for it in st:
+                if isinstance(it, str) and re.search(r'[./\\]|\.[A-Za-z0-9]{1,8}$', it.strip()):
+                    entries.append({'ref': it.strip(), 'status': 'complete', 'sha256': None})
+        elif isinstance(st, dict):
+            for key in ('entries', 'files', 'items', 'records', 'documents') + STATE_STATUS_LISTS:
+                v = _get(st, (key,))
+                if isinstance(v, list):
+                    for it in v:
+                        if isinstance(it, dict):
+                            add(it)
+                        elif isinstance(it, str) and it.strip():
+                            entries.append({'ref': it.strip(), 'status': key, 'sha256': None})
+            for k, v in st.items():
+                if isinstance(v, dict):
+                    if v and not any(_nk(x) in _RECORD_KEYS for x in v) and all(isinstance(x, str) for x in v.values()):
+                        for subk, subv in v.items():
+                            if _looks_like_state_value(subv):
+                                entries.append({'ref': subk, 'status': subv.strip().lower(), 'sha256': None})
+                    elif v and not any(_nk(x) in _RECORD_KEYS for x in v) and all(isinstance(x, dict) for x in v.values()):
+                        for subk, subv in v.items():
+                            e = dict(subv)
+                            e.setdefault('__ref__', subk)
+                            add(e)
+                    else:
+                        e = dict(v)
+                        e.setdefault('__ref__', k)
+                        add(e)
+                elif isinstance(v, str) and _nk(k) not in ('notes', 'comment', 'comments', 'updated', 'at', 'time', 'version', 'schema', 'caseid', 'id', 'path', 'source', 'root', 'dir', 'directory', 'location'):
+                    if _looks_like_state_value(v):
+                        entries.append({'ref': k, 'status': v.strip().lower(), 'sha256': None})
+    for wanted in STATE_PRIORITY:
+        for dk in root:
+            if _nk(dk) == wanted:
+                ingest(root[dk])
+                break
     return entries
 
 META_FILE_REF_KEYS = {'metadatafile', 'metadatapath', 'metadatafilepath', 'metadatatablefile', 'metadatatablepath',

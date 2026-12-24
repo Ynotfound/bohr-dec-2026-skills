@@ -224,6 +224,14 @@ def _pair_edges(m1, m2, relation, text, source):
     return [{'type': 'rename', 'newer': b, 'older': a, 'source': source, 'evidence': ev, 'confidence': 0.8}], []
 
 def parse_text_note(text, needles, source):
+    clauses = [c.strip() for c in re.split(r'[;；。\n]+|(?<=[.!?])\s+', text or '') if c.strip()]
+    if len(clauses) > 1:
+        edges, issues = [], []
+        for c in clauses:
+            e, iss = parse_text_note(c, needles, source)
+            edges.extend(e)
+            issues.extend(iss)
+        return edges, issues
     mentions = spot_mentions(text, needles)
     edges, issues = [], []
     if len(mentions) >= 2:
@@ -468,7 +476,7 @@ def group_documents(model, edges):
     buckets = {}
     for f in files:
         bk = tokens[f['file_id']]['base_key']
-        if bk and len(bk) >= 3:
+        if bk and (len(bk) >= 3 or (len(bk) == 2 and any('\u4e00' <= ch <= '\u9fff' for ch in bk))):
             buckets.setdefault(bk, []).append(f['file_id'])
     medium_links = []
     for bk, ids in sorted(buckets.items()):

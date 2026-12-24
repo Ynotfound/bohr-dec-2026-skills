@@ -197,20 +197,20 @@ def _cmap(canonical, *names):
     for n in (canonical,) + names:
         CONTRACT_MAP[re.sub(r'[^a-z0-9]', '', str(n).lower())] = canonical
 
-_cmap('inventory', 'files', 'file_list', 'filelist', 'file_inventory', 'catalog', 'file_catalog', 'listing', 'file_listing', 'input_inventory', 'inventory_records', 'files_inventory')
-_cmap('directory_tree', 'directories', 'tree', 'dir_tree', 'directory_layout', 'folder_structure', 'organized_tree', 'directory', 'directory_structure', 'folder_tree')
-_cmap('metadata_catalog', 'metadata', 'metadata_table', 'metadata_entries', 'metadata_records', 'fields', 'field_catalog', 'extracted_metadata', 'metadata_manifest')
-_cmap('versions', 'version_chains', 'version_relations', 'version_links', 'revisions', 'document_versions', 'version_history')
-_cmap('duplicates', 'duplicate_groups', 'aliases', 'alias_groups', 'duplicate_files', 'dedupe', 'deduplication')
-_cmap('permissions', 'access', 'access_control', 'access_scope', 'permission_table', 'access_permissions', 'permissions_table')
-_cmap('archive', 'archive_manifest', 'manifest', 'checksums', 'checksum_manifest', 'archiving', 'archive_package')
-_cmap('retention', 'retention_policy', 'retention_schedule', 'lifecycle', 'retention_table', 'retention_plan', 'retention_records')
-_cmap('query_results', 'queries', 'answers', 'search_results', 'searches', 'questions', 'query_answers', 'qa_results', 'question_answers')
-_cmap('operations', 'ops', 'operation_log', 'action_log', 'actions', 'executed_operations', 'operation_records')
-_cmap('change_log', 'changelog', 'changes', 'change_records', 'modification_log', 'edits')
-_cmap('skipped', 'skipped_files', 'skip_records', 'unprocessed', 'skipped_items', 'excluded', 'exclusions')
-_cmap('conflicts', 'conflict_records', 'conflict_list', 'collisions', 'conflict_resolution')
-_cmap('recovery', 'recovery_log', 'recovery_records', 'resume', 'recovery_actions', 'resumable', 'state_recovery')
+_cmap('inventory', 'files', 'file_list', 'filelist', 'file_inventory', 'catalog', 'file_catalog', 'listing', 'file_listing', 'input_inventory', 'inventory_records', 'files_inventory', 'document_inventory', 'document_list', 'documents_list', 'organized_files', 'library_inventory', 'file_records', 'input_files')
+_cmap('directory_tree', 'directories', 'tree', 'dir_tree', 'directory_layout', 'folder_structure', 'organized_tree', 'directory', 'directory_structure', 'folder_tree', 'folder_layout', 'directory_plan', 'tree_view', 'organized_directories')
+_cmap('metadata_catalog', 'metadata', 'metadata_table', 'metadata_entries', 'metadata_records', 'fields', 'field_catalog', 'extracted_metadata', 'metadata_manifest', 'metadata_fields', 'extracted_fields', 'metadata_map')
+_cmap('versions', 'version_chains', 'version_relations', 'version_links', 'revisions', 'document_versions', 'version_history', 'version_chain', 'version_diffs')
+_cmap('duplicates', 'duplicate_groups', 'aliases', 'alias_groups', 'duplicate_files', 'dedupe', 'deduplication', 'duplicate_report')
+_cmap('permissions', 'access', 'access_control', 'access_scope', 'permission_table', 'access_permissions', 'permissions_table', 'access_levels', 'access_report')
+_cmap('archive', 'archive_manifest', 'manifest', 'checksums', 'checksum_manifest', 'archiving', 'archive_package', 'archive_entries', 'archive_contents', 'archive_plan')
+_cmap('retention', 'retention_policy', 'retention_schedule', 'lifecycle', 'retention_table', 'retention_plan', 'retention_records', 'retention_classes', 'retention_report')
+_cmap('query_results', 'queries', 'answers', 'search_results', 'searches', 'questions', 'query_answers', 'qa_results', 'question_answers', 'query_outputs')
+_cmap('operations', 'ops', 'operation_log', 'action_log', 'actions', 'executed_operations', 'operation_records', 'ops_log', 'operations_log', 'operation_results')
+_cmap('change_log', 'changelog', 'changes', 'change_records', 'modification_log', 'edits', 'change_history')
+_cmap('skipped', 'skipped_files', 'skip_records', 'unprocessed', 'skipped_items', 'excluded', 'exclusions', 'skipped_entries', 'skips')
+_cmap('conflicts', 'conflict_records', 'conflict_list', 'collisions', 'conflict_resolution', 'conflict_report', 'conflicts_report')
+_cmap('recovery', 'recovery_log', 'recovery_records', 'resume', 'recovery_actions', 'resumable', 'state_recovery', 'recovery_results', 'recovery_report')
 _cmap('status', 'run_status', 'result_status', 'completion_status')
 _cmap('summary', 'overview', 'statistics', 'stats', 'counts', 'metrics', 'totals')
 _cmap('sources', 'evidence', 'provenance', 'lineage', 'source_index', 'source_files', 'source_tracking')
@@ -228,10 +228,11 @@ HEURISTIC = [('metadata', 'metadata_catalog'), ('version', 'versions'), ('duplic
              ('inventor', 'inventory'), ('file', 'inventory'), ('catalog', 'inventory'), ('list', 'inventory'), ('log', 'operations'), ('operation', 'operations'), ('action', 'operations'),
              ('status', 'status'), ('case', 'case_id')]
 
-CJK_HEURISTIC = [('元数据', 'metadata_catalog'), ('版本', 'versions'), ('重复', 'duplicates'), ('副本', 'duplicates'),
+CJK_HEURISTIC = [('元数据', 'metadata_catalog'), ('变更记录', 'change_log'), ('修改记录', 'change_log'), ('变更日志', 'change_log'),
+                 ('版本', 'versions'), ('修订', 'versions'), ('重复', 'duplicates'), ('副本', 'duplicates'),
                  ('别名', 'duplicates'), ('去重', 'duplicates'), ('归档', 'archive'), ('校验', 'archive'), ('保留', 'retention'),
                  ('期限', 'retention'), ('查询', 'query_results'), ('问答', 'query_results'), ('检索', 'query_results'),
-                 ('问题', 'query_results'), ('权限', 'permissions'), ('密级', 'permissions'), ('跳过', 'skipped'),
+                 ('问题', 'query_results'), ('权限', 'permissions'), ('密级', 'permissions'), ('跳过', 'skipped'), ('缺失', 'skipped'),
                  ('未处理', 'skipped'), ('冲突', 'conflicts'), ('同名', 'conflicts'), ('恢复', 'recovery'), ('续传', 'recovery'),
                  ('来源', 'sources'), ('证据', 'sources'), ('不确定', 'uncertainty'), ('限制', 'uncertainty'), ('摘要', 'summary'),
                  ('统计', 'summary'), ('目录', 'directory_tree'), ('操作', 'operations'), ('日志', 'operations'),

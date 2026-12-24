@@ -805,5 +805,104 @@ class RealWorldAdapterTests(unittest.TestCase):
         self.assertEqual(track_run.check_invariants(res), [])
 
 
+class V3FixTests(unittest.TestCase):
+    def test_assigned_windows_pool_no_duplicate_refs(self):
+        a = rec('10.5555/fict.8101', 'Fictional lithium interphase assigned window one', family='Ono',
+                published='2025-04-02', created='2025-04-03T09:00:00Z')
+        b = rec('10.5555/fict.8102', 'Fictional lithium interphase assigned window two', family='Ono',
+                published='2025-04-09', created='2025-04-10T09:00:00Z')
+        case = {'case_id': 'fictional-assigned-001', 'subscription': {'topic': 'lithium interphase'},
+                'windows': [{'window_id': 'W1', 'start': W1['start'], 'end': W1['end']},
+                            {'window_id': 'W2', 'start': W2['start'], 'end': W2['end']}],
+                'records': [a, b]}
+        res = track_run.run_case(case)
+        self.assertEqual(res['counts']['raw_records'], 2)
+        self.assertEqual([r['ref'] for r in res['ledger']], ['R0001', 'R0002'])
+        self.assertEqual({r['ref']: (r['disposition'], r['window_id']) for r in res['ledger']},
+                         {'R0001': ('notified_new_work', 'W1'), 'R0002': ('notified_new_work', 'W2')})
+        self.assertEqual([(m['refs'], m['window_id']) for m in res['reminders']],
+                         [(['R0001'], 'W1'), (['R0002'], 'W2')])
+        self.assertEqual(track_run.check_invariants(res), [])
+
+    def test_assigned_windows_import_anchor_in_later_window(self):
+        undated = {'DOI': '10.5555/fict.8201', 'title': ['Fictional lithium interphase assigned undated'],
+                   'author': [{'family': 'Diaz'}]}
+        case = {'case_id': 'fictional-assigned-002', 'subscription': {'topic': 'lithium interphase'},
+                'windows': [{'window_id': 'W1', 'start': W1['start'], 'end': W1['end']},
+                            {'window_id': 'W2', 'start': W2['start'], 'end': W2['end']}],
+                'imported_at': '2025-04-09T10:00:00Z', 'records': [undated]}
+        res = track_run.run_case(case)
+        self.assertEqual(disp(res), {'R0001': 'notified_new_work'})
+        self.assertEqual(res['ledger'][0]['window_id'], 'W2')
+        self.assertEqual(res['ledger'][0]['indexed_from'], 'round_import')
+        self.assertEqual(track_run.check_invariants(res), [])
+
+    def test_paused_subscription_blocks_delivery(self):
+        case = load('demo_case.json')
+        base = track_run.run_case(case)
+        paused = track_run.run_case(case, {'paused': True})
+        self.assertFalse(base['subscription']['paused'])
+        self.assertTrue(paused['subscription']['paused'])
+        self.assertEqual(paused['reminders'], [])
+        self.assertFalse(paused['has_new'])
+        self.assertEqual(paused['counts']['delivered_reminders'], 0)
+        self.assertEqual(paused['counts']['raw_records'], base['counts']['raw_records'])
+        self.assertIn('subscription_paused', [n['code'] for n in paused['status_notes']])
+        self.assertTrue(any(r['disposition'] == 'suppressed_subscription_paused' for r in paused['ledger']))
+        self.assertFalse(any(r['disposition'].startswith('notified_') for r in paused['ledger']))
+        self.assertEqual(track_run.check_invariants(paused), [])
+        resumed = track_run.run_case(case, {'paused': False})
+        self.assertEqual(len(resumed['reminders']), len(base['reminders']))
+        status_paused = track_run.run_case(
+            {'case_id': 'fictional-paused-001', 'subscription': {'topic': 'lithium interphase', 'status': 'paused'},
+             'records': [rec('10.5555/fict.8251', 'Fictional lithium interphase paused status sample')]})
+        self.assertTrue(status_paused['subscription']['paused'])
+        self.assertEqual(status_paused['reminders'], [])
+
+    def test_compact_deliverables_and_contract_aliases(self):
+        res = track_run.run_case(load('demo_case.json'))
+        for cand in res['candidates']:
+            self.assertNotIn('terms', cand['relevance'])
+            self.assertLessEqual(len(cand['authors']), 5)
+        notified = [c for c in res['candidates'] if c['decision'].startswith('notified:')]
+        self.assertTrue(notified)
+        self.assertTrue(all(c.get('delivery_key') for c in notified))
+        for entry in res['evidence']['records'].values():
+            self.assertEqual(sorted(entry), ['disposition', 'indexed_from', 'indexed_utc', 'posted_day',
+                                             'published_day', 'reason', 'source', 'window_id', 'work_id'])
+        for entry in res['evidence']['reminders'].values():
+            self.assertEqual(sorted(entry), ['refs', 'window_id', 'work_id'])
+        self.assertIn('record_detail', res['evidence']['rules'])
+        self.assertIn('reminder_detail', res['evidence']['rules'])
+        contract_case = {'case_id': 'fictional-contract-001',
+                         'subscription': {'topic': 'lithium interphase'},
+                         'output_contract': {'required': ['new_items', 'changed_items', 'status'],
+                                             'optional': ['notes']},
+                         'records': [rec('10.5555/fict.8301', 'Fictional lithium interphase contract sample')]}
+        cres = track_run.run_case(contract_case)
+        self.assertEqual(cres['contract']['declared_fields'], ['new_items', 'changed_items', 'status'])
+        self.assertEqual(cres['contract']['auto_filled_aliases'],
+                         {'new_items': 'candidates', 'changed_items': 'candidates'})
+        self.assertEqual(cres['new_items'], cres['candidates'])
+        self.assertEqual(cres['contract']['unfilled_fields'], [])
+        self.assertEqual(track_run.check_invariants(cres), [])
+
+    def test_result_file_is_compact_valid_json(self):
+        tmp = Path(tmpdir())
+        case_path = tmp / 'case.json'
+        case_path.write_text(json.dumps(mini([rnd('R1', 'W1', W1, {'crossref': [
+            rec('10.5555/fict.8401', 'Fictional lithium interphase compact result sample')]}, OK)])),
+            encoding='utf-8')
+        outdir = tmp / 'out'
+        result_path = tmp / 'result.json'
+        cp = run_cli('run', case_path, outdir, '--result', result_path)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        raw = result_path.read_bytes()
+        self.assertTrue(raw.endswith(b'\n'))
+        self.assertNotIn(b'\n  ', raw)
+        self.assertEqual(json.loads(raw.decode('utf-8')),
+                         json.loads((outdir / 'result.json').read_text(encoding='utf-8')))
+
+
 if __name__ == '__main__':
     unittest.main()

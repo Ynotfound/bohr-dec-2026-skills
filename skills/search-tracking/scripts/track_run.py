@@ -87,6 +87,13 @@ def normalize_config(raw, windows_raw=None):
         if name and name not in ('all', '*'):
             sources.append(name)
     notify = raw.get('notify') if isinstance(raw.get('notify'), dict) else raw.get('policy') if isinstance(raw.get('policy'), dict) else {}
+    paused_raw = raw.get('paused')
+    if paused_raw is None and raw.get('enabled') is not None:
+        paused_raw = not _truthy(raw.get('enabled'), True)
+    if paused_raw is None and raw.get('active') is not None:
+        paused_raw = not _truthy(raw.get('active'), True)
+    if paused_raw is None and str(raw.get('status') or '').strip().lower() == 'paused':
+        paused_raw = True
     cfg = {
         'topic': topic,
         'include_terms': compile_terms(include),
@@ -94,6 +101,7 @@ def normalize_config(raw, windows_raw=None):
         'require_topic_match': _truthy(raw.get('require_topic_match') or notify.get('require_topic_match'), False),
         'sources': sources,
         'strict_sources': _truthy(raw.get('strict_sources'), False),
+        'paused': _truthy(paused_raw, False),
         'timezone': tz_label,
         'timezone_spec': first_str(tz_spec),
         'timezone_fallback': tz_fallback,
@@ -404,6 +412,8 @@ def reminder_decision(kinds, relevance, version_label, cfg):
     kind_set = set(kinds)
     if not kind_set:
         return {'notify': False, 'reason': 'duplicate'}
+    if cfg.get('paused'):
+        return {'notify': False, 'reason': 'subscription_paused'}
     if kind_set == {'notice_external'}:
         return {'notify': False, 'reason': 'notice_target_missing'}
     if kind_set == {'metadata_update'} and cfg['notify_metadata']:
@@ -810,13 +820,53 @@ def run_case(case, overlay=None):
                               'raw_records': len(recs), 'delivered': len(delivered_items),
                               'state_revision': state['revision']})
 
+    def assigned_buckets(windows, pairs, import_time):
+        refs = next_refs(len(pairs))
+        recs = [normalize_record(pairs[i][1], refs[i], pairs[i][0], tz, cfg) for i in range(len(pairs))]
+        imp_t = parse_temporal(import_time, tz) if import_time not in (None, '') else None
+        if imp_t is not None and not imp_t.get('ok'):
+            imp_t = None
+        buckets = {w['window_id']: [] for w in windows}
+        for rec in recs:
+            anchor = rec['indexed']['utc'] if rec['indexed'] else ''
+            target = None
+            if anchor:
+                for w in windows:
+                    if w['start'] <= anchor < w['end']:
+                        target = w
+                        break
+            if target is None and imp_t is not None and (not rec['indexed'] or rec['indexed_from'].endswith('_fallback')):
+                for w in windows:
+                    if w['start'] <= imp_t['utc'] < w['end']:
+                        target = w
+                        break
+            if target is None:
+                if anchor and anchor < windows[0]['start']:
+                    target = windows[0]
+                elif anchor:
+                    target = windows[-1] if anchor >= windows[-1]['end'] else next(
+                        (w for w in windows if w['start'] <= anchor), windows[0])
+                else:
+                    target = windows[0]
+            buckets[target['window_id']].append(rec)
+        return buckets
+
     for ri, r in enumerate(rounds):
         if 'windows' in r:
+            wins = []
             for win in r['windows']:
                 w = dict(win)
                 w['declared'] = True
-                process_window(w, r['pairs'], r.get('status', {}), r['round_id'],
-                               import_time=r.get('import_time'))
+                wins.append(w)
+            if len(wins) > 1 and r['pairs']:
+                buckets = assigned_buckets(wins, r['pairs'], r.get('import_time'))
+                for w in wins:
+                    process_window(w, r['pairs'], r.get('status', {}), r['round_id'],
+                                   recs=buckets[w['window_id']], import_time=r.get('import_time'))
+            else:
+                for w in wins:
+                    process_window(w, r['pairs'], r.get('status', {}), r['round_id'],
+                                   import_time=r.get('import_time'))
             continue
         win_spec = r.get('window_spec')
         if win_spec:
@@ -885,6 +935,8 @@ _CONTRACT_HINTS = ('output_contract', 'output_fields', 'required_fields', 'requi
 _CONTRACT_ALIASES = {
     'reminders': 'reminders', 'alerts': 'reminders', 'notifications': 'reminders',
     'new_items': 'candidates', 'new_works': 'candidates', 'new_literature': 'candidates',
+    'new_papers': 'candidates', 'new_publications': 'candidates', 'changed_items': 'candidates',
+    'updated_items': 'candidates',
     'candidates': 'candidates', 'results': 'candidates', 'papers': 'candidates', 'items': 'candidates',
     'literature': 'candidates', 'updates': 'candidates', 'changes': 'candidates',
     'evidence': 'evidence', 'evidence_records': 'evidence', 'provenance': 'evidence', 'replay': 'evidence',
@@ -911,6 +963,8 @@ def _contract_field_names(val, out):
                 return
         for k, v in val.items():
             lk = str(k).lower()
+            if lk in ('optional', 'optional_fields', 'extras', 'bonus'):
+                continue
             if lk in ('required', 'fields', 'required_fields', 'fields_required', 'keys', 'names', 'list') and isinstance(v, (list, dict)):
                 _contract_field_names(v, out)
                 continue
@@ -966,6 +1020,8 @@ def build_result(case_id, cfg, mode, snapshot_mode, window_plan, digests, remind
         notes.append({'code': 'empty_windows', 'detail': ','.join(empty_windows)})
     if not reminders:
         notes.append({'code': 'no_reminders', 'detail': 'no work qualified for notification under current policy'})
+    if cfg.get('paused'):
+        notes.append({'code': 'subscription_paused', 'detail': 'subscription is paused; no reminders are delivered until it is resumed'})
     round_anchor = [r['ref'] for r in ledger if 'round_import_time' in r.get('issues', []) or 'round_import_window' in r.get('issues', [])]
     if round_anchor:
         notes.append({'code': 'round_import_anchor', 'detail': ','.join(round_anchor[:20])})
@@ -1027,17 +1083,19 @@ def build_result(case_id, cfg, mode, snapshot_mode, window_plan, digests, remind
             'work_id': wid, 'decision': decision, 'window_id': wmid,
             'title': w.get('title', ''), 'doi': w.get('doi', ''), 'arxiv': w.get('arxiv', ''),
             'pmid': w.get('pmid', ''), 'pmcid': w.get('pmcid', ''), 'venue': w.get('venue', ''),
-            'authors': [a.get('family', '') for a in (w.get('authors') or []) if isinstance(a, dict)][:10],
+            'authors': [a.get('family', '') for a in (w.get('authors') or []) if isinstance(a, dict)][:5],
             'author_count': w.get('author_count', 0),
             'published_day': w.get('published_day', ''), 'posted_day': w.get('posted_day', ''),
             'version_label': w.get('version_label', ''), 'work_status': w.get('work_status', 'active'),
             'identity_confidence': w.get('identity_confidence', ''),
-            'relevance': w.get('relevance') or {},
+            'relevance': {k: v for k, v in (w.get('relevance') or {}).items() if k != 'terms'},
             'sources': w.get('sources') or [],
             'refs': sorted(r['ref'] for r in rows),
             'disposition_counts': _count(r['disposition'] for r in rows),
             'notified': bool(w.get('notified')),
         }
+        if isinstance(item, dict) and item.get('delivery_key'):
+            cand['delivery_key'] = item.get('delivery_key')
         if isinstance(item, dict) and item.get('priority') is not None:
             cand['priority'] = item.get('priority')
             cand['change_kinds'] = item.get('change_kinds', [])
@@ -1046,14 +1104,16 @@ def build_result(case_id, cfg, mode, snapshot_mode, window_plan, digests, remind
     for rank, cand in enumerate(candidates, 1):
         cand['rank'] = rank
     evidence = {
-        'records': {r['ref']: {k: r.get(k) for k in ('source', 'window_id', 'title', 'doi', 'arxiv', 'pmid', 'pmcid',
-                                                     'indexed_utc', 'indexed_from', 'published_day', 'posted_day',
-                                                     'disposition', 'reason', 'work_id', 'keys')} for r in ledger},
+        'records': {r['ref']: {k: r.get(k) for k in ('source', 'window_id', 'indexed_utc', 'indexed_from',
+                                                     'published_day', 'posted_day', 'disposition', 'reason', 'work_id')}
+                    for r in ledger},
         'reminders': {m['delivery_key']: {'work_id': m.get('work_id'), 'window_id': m.get('window_id'),
-                                          'refs': m.get('refs', []), 'evidence': m.get('evidence', {})} for m in reminders},
+                                          'refs': m.get('refs', [])} for m in reminders},
         'rules': {'interval': 'half-open [start, end) compared in UTC; local time rendered with subscription timezone',
                   'window_anchor': 'indexed/import timestamp first, fallbacks recorded in indexed_from',
                   'dedup_keys': 'doi / arxiv base / pmid / pmcid / title+first-author / title+year / title-only',
+                  'record_detail': 'full per-record metadata and dedup keys are in ledger[] keyed by the same ref',
+                  'reminder_detail': 'full per-reminder fingerprints, targets and raw dates are in reminders[].evidence',
                   'timezone': cfg['timezone']},
     }
     omissions = {
@@ -1078,7 +1138,7 @@ def build_result(case_id, cfg, mode, snapshot_mode, window_plan, digests, remind
         'author string parsing is heuristic; unusual name formats may be conservative',
     ]
     subscription = {k: cfg[k] for k in ('topic', 'include_terms', 'exclude_terms', 'require_topic_match', 'sources',
-                                        'strict_sources', 'timezone', 'schedule', 'max_items', 'notify_retraction',
+                                        'strict_sources', 'paused', 'timezone', 'schedule', 'max_items', 'notify_retraction',
                                         'notify_corrections', 'notify_version_updates', 'notify_preprints', 'notify_metadata')}
     result = {
         'case_id': case_id,
@@ -1157,7 +1217,7 @@ ALLOWED_DISPOSITIONS = {
     'suppressed_excluded_term', 'suppressed_low_relevance', 'suppressed_already_delivered',
     'suppressed_retraction_notify_disabled', 'suppressed_correction_notify_disabled', 'suppressed_version_notify_disabled',
     'suppressed_preprint_notify_disabled',
-    'suppressed_digest_only', 'suppressed_unknown',
+    'suppressed_digest_only', 'suppressed_unknown', 'suppressed_subscription_paused',
 }
 
 

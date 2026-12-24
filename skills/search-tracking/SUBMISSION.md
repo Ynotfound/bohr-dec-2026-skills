@@ -15,11 +15,11 @@
 本目录给出一个纯 Python 3.10+ 标准库、离线确定性、无第三方依赖的 Skill：
 
 - `SKILL.md`：适用条件、阅读材料、命令步骤、处理流程、输出契约、自查与基线对照、异常处置表、限制。
-- `references/rules.md`：抽取、规范化、日期与时区、版本标签、去重键、版本指纹与变更类型、提醒优先级与抑制原因、窗口边界与轮次导入时间定锚、摘要上限与顺延、状态结构与不确定项、交付字段派生（candidates / evidence / omissions / limitations）。
-- `references/contract.md`：输入适配表（含轮次导入时间与相对 JSON/JSONL 文件引用）、`--config` 覆盖层、CLI 表、输出文件与字段清单（含交付字段与 `contract` 补齐报告）、处置枚举、最小虚构示例、错误信息速查。
+- `references/rules.md`：抽取、规范化、日期与时区、版本标签、去重键、版本指纹与变更类型、提醒优先级与抑制原因（含订阅暂停）、窗口边界与轮次导入时间定锚（含顶层 `windows` 多窗口单次归属）、摘要上限与顺延、状态结构与不确定项、交付字段派生（紧凑 candidates / evidence 索引、omissions、limitations）。
+- `references/contract.md`：输入适配表（含轮次导入时间与相对 JSON/JSONL 文件引用）、`--config` 覆盖层（含 `paused`）、CLI 表（含 `--result` 紧凑 JSON）、输出文件与字段清单（含交付字段与 `contract` 补齐报告）、处置枚举（含 `suppressed_subscription_paused`）、最小虚构示例、错误信息速查。
 - `scripts/track_io.py`（解析、规范化、时区、日期、作者、序列化）、`scripts/track_core.py`（记录抽取、规范化、聚类、版本链合并）、`scripts/track_run.py`（窗口、决策、摘要、台账、候选/证据/遗漏/限制与契约补齐、快照状态、不变式自查、重放）、`scripts/track_naive.py`（朴素基线 + 基于事件的评测）、`scripts/tracking.py`（`inspect`/`run`/`verify`/`replay`/`baseline`/`evaluate`/`demo`）。
 - `assets/demo_case.json` 与 `assets/demo_truth.json`：完全自造的虚构样例（DOI 前缀 `10.5555/fict.*`、占位 PMID、虚构期刊名），文件内明确标注虚构，仅用于自测与演示。
-- 工程保障：`run` 输出 `result.json`、`state.json`、`ledger.json`、`reminders.json`、`digests.json`、`summary.json` 与 `files.json`（sha256 清单）；`verify` 从输入重算并逐字节比对；`replay` 用最终快照重放最后一轮要求零投递；坏输入给出可读诊断并以退出码 2 结束，`verify --strict` 在 `partial` 时返回 3；支持把上一轮 `state` 或历史快照作为下轮输入续跑；输入声明的 `output_contract`/`required_fields`/`output_fields` 会自动补齐同名字段与常见别名（如 `new_items` 补齐 `candidates`），并在 `result.contract` 列出 `unfilled_fields`；同目录相对 JSON/JSONL 文件引用自动展开（≤32MB、非符号链接、不越出输入目录）；输出含 `candidates`、`evidence`、`omissions`、`limitations` 供逐条复核；无任何记录可识别时 `status` 降为 `partial` 并记 `no_records_extracted`，不伪造数据。
+- 工程保障：`run` 输出 `result.json`、`state.json`、`ledger.json`、`reminders.json`、`digests.json`、`summary.json` 与 `files.json`（sha256 清单），`--result` 写出的 `/app/output/result.json` 为紧凑单行 JSON（不改变输出目录内文件）；`verify` 从输入重算并逐字节比对；`replay` 用最终快照重放最后一轮要求零投递；坏输入给出可读诊断并以退出码 2 结束，`verify --strict` 在 `partial` 时返回 3；支持把上一轮 `state` 或历史快照作为下轮输入续跑；输入声明的 `output_contract`/`required_fields`/`output_fields` 会自动补齐同名字段与常见别名（如 `new_items`/`new_papers`/`new_publications`/`changed_items`/`updated_items` 补齐 `candidates`，`optional`/`extras` 等可选字段除外），并在 `result.contract` 列出 `unfilled_fields`；同目录相对 JSON/JSONL 文件引用自动展开（≤32MB、非符号链接、不越出输入目录）；输出含 `candidates`、`evidence`、`omissions`、`limitations` 供逐条复核，其中 `candidates` 与 `evidence` 保持紧凑（`authors` 最多 5 人、`relevance` 不含词项明细、`evidence` 只存索引并指向 `ledger[]` 与 `reminders[].evidence`）；顶层 `windows` 多窗口输入只汇集记录一次、每条记录只归一个窗口；订阅暂停（`paused: true`、`enabled: false` 或 `status: "paused"`）时不投递并记 `suppressed_subscription_paused`；无任何记录可识别时 `status` 降为 `partial` 并记 `no_records_extracted`，不伪造数据。
 
 ## 好效果
 
@@ -29,8 +29,9 @@
 - 对照自造真值（`assets/demo_truth.json`，18 个应提醒事件 + 3 个应抑制事件）：本引擎命中 18/18，Precision 1.0、Recall 1.0、F1 1.0、类型准确率 1.0，重复投递 0、错窗 0、多余投递 0；31 条记录的处置与真值 31/31 一致。
 - 朴素基线（原始 DOI 精确匹配、原始日期串前缀比较、不合并/不抑制/不重试）：投递 22 条，命中 12，Precision 0.5455、Recall 0.6667、F1 0.6、类型准确率 0.8333，重复投递 3、错窗 3、多余投递 4；另有无 DOI 记录 5 条、无可用原始日期 6 条无法处理。
 - 覆盖层对照：同一演示样例加 `{"max_items": 2}` 后投递 10 条、顺延 8 条，交付集合与顺延集合不相交，状态与不变式仍通过。
-- 交付字段（演示样例实测）：`candidates` 16 项按投递优先排序；`evidence.records` 覆盖全部 31 条记录、`evidence.reminders` 覆盖 18 条投递；`omissions` 列出窗外过去 1 条（R0007）、窗外未来 1 条（R0003）、待复核 1 条（R0005）、抑制计数 5 项；`limitations` 6 条；`uncertainty.round_import_anchor` 为空（样例未给轮次导入时间）。
-- 单元测试：`tests/test_search_tracking_skill.py` 共 26 个用例（打包与契约、解析与时区、演示流水线与真值对照、基线对照、去重、预印本链、撤稿生命周期、更正与相关性门控、通知开关、摘要上限与顺延、时区边界、晚入库与积压、来源失败与补回、无日期与缺失元数据、快照往返与重放、封装抽取、确定性字节一致、CLI 运行/校验/严格模式、CLI 错误处理、覆盖层行为、EuropePMC `firstIndexDate` 与 `commentCorrection` 嵌套通知及 PMID 目标、轮次导入时间定锚、同目录文件引用与指定重放、零记录诚实状态与契约补齐、演示交付字段核对），实际运行 26/26 通过。
+- 预算与降级对照（自测）：演示样例 `run ... --result result.json` 的紧凑主结果 168198 字节，比输出目录内缩进版 272412 字节小约 38%；同一演示样例加 `{"paused": true}` 时投递 0 条、`has_new` 为假、31 条记录仍全部入台账（处置 `suppressed_subscription_paused`），`status_notes` 含 `subscription_paused`，不变式检查为空；两轮显式 `windows` 输入的 2 条记录只产生 2 行台账（W1、W2 各 1 条）、引用号不重复，其中无日期记录按轮次导入时间归入 W2。
+- 交付字段（演示样例实测）：`candidates` 16 项按投递优先排序（投递项均带 `delivery_key`，`authors` 最多 5 个姓氏、`relevance` 不含词项明细，序列化约 12KB）；`evidence.records` 覆盖全部 31 条记录、`evidence.reminders` 覆盖 18 条投递（紧凑索引约 9KB，原为 23KB），完整信息指向 `ledger[]` 与 `reminders[].evidence`；`omissions` 列出窗外过去 1 条（R0007）、窗外未来 1 条（R0003）、待复核 1 条（R0005）、抑制计数 5 项；`limitations` 6 条；`uncertainty.round_import_anchor` 为空（样例未给轮次导入时间）。
+- 单元测试：`tests/test_search_tracking_skill.py` 共 31 个用例（打包与契约、解析与时区、演示流水线与真值对照、基线对照、去重、预印本链、撤稿生命周期、更正与相关性门控、通知开关、摘要上限与顺延、时区边界、晚入库与积压、来源失败与补回、无日期与缺失元数据、快照往返与重放、封装抽取、确定性字节一致、CLI 运行/校验/严格模式、CLI 错误处理、覆盖层行为、EuropePMC `firstIndexDate` 与 `commentCorrection` 嵌套通知及 PMID 目标、轮次导入时间定锚、同目录文件引用与指定重放、零记录诚实状态与契约补齐、演示交付字段核对、显式多窗口记录单次归属、多窗口导入时间定锚、订阅暂停阻断投递与恢复、紧凑交付字段与契约别名、`--result` 紧凑 JSON 校验），实际运行 31/31 通过。
 - 确定性：同一输入重复运行，7 个输出文件逐字节一致，均为 UTF-8 无 BOM 且以换行结尾；`files.json` 中 6 个 sha256 与实际字节一致。
 
 演示命令（在题面环境的 Skill 安装目录下）：
@@ -50,3 +51,5 @@ python3 -B /skills/weekly-skill/scripts/tracking.py demo /tmp/st-demo
 - 日期仅支持常见 ISO、`YYYY-MM-DD`、英文月份文本（含 `2025 Apr`、`Apr 2025`）与 `date-parts` 形态；无法解析的日期不会被猜测，进入 `needs_review` 或 `unparsed_date`。
 - 轮次未给导入时间、记录又只有出版日时，只能以出版日回退定锚并标注 `date_fallback`，无法推断真实入库滞后。
 - 文件引用仅自动展开输入目录内、非符号链接、≤32MB 的相对 JSON/JSONL；压缩包、HTML 页面与在线抓取不在离线处理范围内。
+- 交付字段为控制作答输出预算做了有损精简（`candidates.authors` 最多 5 个姓氏、`relevance` 不含词项明细、`evidence` 仅存索引），完整题名、标识、去重键与通知指纹需查 `works[]`、`ledger[]`、`reminders[].evidence`。
+- 订阅暂停仅在本次运行内阻断投递：暂停窗口的记录仍进入台账并写入快照水位，恢复后不补发暂停期间条目，只投递恢复后新入库的记录。

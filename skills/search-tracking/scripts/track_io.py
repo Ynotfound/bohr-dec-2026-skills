@@ -36,7 +36,7 @@ def read_json(path):
     p = Path(path)
     require(p.is_file() and not p.is_symlink(), "missing input file: %s" % p.name)
     raw = p.read_bytes()
-    require(len(raw) <= MAX_BYTES, "input file too large (>8MB): %s" % p.name)
+    require(len(raw) <= MAX_BYTES, "input file too large (>%dMB): %s" % (MAX_BYTES // (1024 * 1024), p.name))
     require(not raw.startswith(b"\xef\xbb\xbf"), "input has a UTF-8 BOM; re-save without BOM: %s" % p.name)
     try:
         text = raw.decode("utf-8")

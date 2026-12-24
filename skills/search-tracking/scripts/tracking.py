@@ -160,7 +160,7 @@ def main(argv=None):
             result = run_case(case, overlay)
             files = write_outputs(result, args.outdir, force=args.force)
             if args.result:
-                write_json(args.result, result)
+                write_json(args.result, result, pretty=False)
             print(serialize({'action': 'run', 'outdir_files': files, **summary_of(result)}, pretty=True), end='')
             return 0
         if args.action == 'verify':

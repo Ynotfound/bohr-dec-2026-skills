@@ -51,7 +51,7 @@
 | 命令 | 作用 | 退出码 |
 |---|---|---|
 | `tracking.py inspect <case>` | 只读查看识别到的配置、来源、轮次与字段名样例 | 0 / 2 |
-| `tracking.py run <case> <outdir> [--config F] [--result F] [--force]` | 运行追踪并写输出目录；`--result` 另存主结果（如 `/app/output/result.json`）；`--force` 才覆盖非空目录 | 0 / 2 |
+| `tracking.py run <case> <outdir> [--config F] [--result F] [--force]` | 运行追踪并写输出目录；`--result` 另存主结果（紧凑单行 JSON，如 `/app/output/result.json`，节省输出预算）；`--force` 才覆盖非空目录 | 0 / 2 |
 | `tracking.py verify <case> <outdir> [--config F] [--strict]` | 从输入复算全部输出并逐字节比对，检查不变量；`--strict` 下状态为 partial 时返回 3 | 0 / 2 / 3 |
 | `tracking.py replay <case> [--config F]` | 用最终状态重放最后一轮，要求零投递且状态不变；输入模式无法回放时输出 `replayed: false` 与原因并返回 0 | 0 / 1 / 2 |
 | `tracking.py baseline <case> <out>` | 输出朴素基线投递记录与计数 | 0 / 2 |
@@ -75,9 +75,9 @@
 ### 4.1 `result.json` 字段
 
 - `case_id`：输入标识；`skill`：`{name, version}`。
-- `status`：`complete` 或 `partial`；`status_notes`：说明列表（`no_previous_snapshot`、`timezone_applied`、`partial_windows`、`undated_needs_review`、`metadata_conflicts`、`empty_windows`、`recovered_sources`、`late_indexed`、`timezone_fallback` 等）。
+- `status`：`complete` 或 `partial`；`status_notes`：说明列表（`no_previous_snapshot`、`timezone_applied`、`partial_windows`、`undated_needs_review`、`metadata_conflicts`、`empty_windows`、`recovered_sources`、`late_indexed`、`timezone_fallback`、`round_import_anchor`、`subscription_paused`、`no_records_extracted` 等）。
 - `has_new`：本批是否产生新提醒。
-- `subscription`：生效配置回显（topic、include_terms、exclude_terms、sources、timezone、schedule、max_items、notify_* 等）。
+- `subscription`：生效配置回显（topic、include_terms、exclude_terms、require_topic_match、sources、strict_sources、paused、timezone、schedule、max_items、notify_* 等）；`paused` 为真时不投递任何提醒（处置 `suppressed_subscription_paused`）。
 - `input`：`mode`（rounds / windows / assigned / single）、`snapshot_mode`（empty / state / works-map / record-list）、`rounds` 轮次数、`inherited_work_ids`（从快照带入的既有作品号，本轮的追溯检查对它们豁免）。
 - `windows[]`：`window_id`、`round_id`、`start`/`end`（UTC）、`local_start`/`local_end`、`declared`、`status`、`sources_ok`、`sources_failed`、`sources_recovered`、`pending_sources`、`notes`。
 - `digests[]`：`window_id`、`round_id`、`start`/`end`、`status`、`delivered`（工作号列表）、`deferred`（列表）、`needs_review`、`suppressed` 与 `suppressed_counts`、`counts`、`notes`（空窗口 `empty_digest`、顺延提示等）。
@@ -85,15 +85,15 @@
 - `ledger[]`：`ref`、`window_id`、`source`、`title`、`doi`、`arxiv`、`pmid`、`pmcid`、`posted_day`、`published_day`、`indexed_utc`、`indexed_from`、`label`、`version`、`notice_kind`、`anchor`、`issues`、`keys`、`disposition`、`reason`、`work_id`、`role`、`late_indexed`、`recovered`/`recovered_from`、`delivery_key`（已投递时）；积压记录 `out_of_window_past` 另有 `unseen_backlog`。
 - `works[]`：`work_id`、`doi`、`arxiv`、`pmid`、`pmcid`、`title`、`title_key`、`authors`、`author_count`、`venue`、`posted_day`/`published_day`/`updated_day`、`version_label`、`version`、`versions`（指纹与版本条目）、`work_status`、`keys`、`sources`、`first_seen_window`、`notified`、`notice_refs`、`relevance`、`conflicts`、`identity_confidence`、`latest_indexed_utc`。
 - `state`：下一次运行的快照（见 rules.md 第 10 节）。
-- `candidates[]`：本次触达作品的候选清单（`rank`、`work_id`、`decision`、`window_id`、题名/DOI/arXiv/PMID/PMCID/作者/期刊/日期/版本标签/状态/置信度、`relevance`、`sources`、`refs`、`disposition_counts`、`notified`；投递/顺延/抑制项另带 `priority`、`change_kinds`）。
-- `evidence`：`records`（引用号 → 来源、窗口、索引时间与 `indexed_from`、处置、键）、`reminders`（投递键 → 工作号、窗口、引用号与证据）、`rules`（窗口区间/定锚/去重键/时区摘要）。
+- `candidates[]`：本次触达作品的候选清单（`rank`、`work_id`、`decision`、`window_id`、题名/DOI/arXiv/PMID/PMCID/作者/期刊/日期/版本标签/状态/置信度、`relevance` 权重计数（不含 `terms` 明细）、`authors` 最多 5 个姓氏与 `author_count`、`sources`、`refs`、`disposition_counts`、`notified`；投递/顺延项另带 `delivery_key`，投递/顺延/抑制项另带 `priority`、`change_kinds`）。
+- `evidence`：紧凑索引。`records`（引用号 → `source`、`window_id`、`indexed_utc`、`indexed_from`、`published_day`、`posted_day`、`disposition`、`reason`、`work_id`；完整题名/标识/去重键见 `ledger[]` 同一 `ref`）、`reminders`（投递键 → `work_id`、`window_id`、`refs`；完整证据见 `reminders[].evidence`）、`rules`（窗口区间/定锚/去重键/时区及 `record_detail`、`reminder_detail` 指向说明）。
 - `omissions`：`out_of_window_past`、`out_of_window_future`、`needs_review`、`excluded_unsubscribed`、`suppressed_counts`、`deferred_digest_cap`、`pending_sources`、`not_covered`。
-- `limitations`：限制声明列表；`contract`（仅当输入声明输出契约时）：`declared_fields`、`present_fields`、`auto_filled_aliases`、`unfilled_fields`。
+- `limitations`：限制声明列表；`contract`（仅当输入声明输出契约时）：`declared_fields`、`present_fields`、`auto_filled_aliases`、`unfilled_fields`（`optional`/`optional_fields`/`extras`/`bonus` 下的可选字段不要求补齐）。
 - `uncertainty`：见 rules.md 第 11 节；`counts`：`rounds_processed`、`raw_records`、`works_total`、`delivered_reminders`、`suppressed_works`、`deferred`、`needs_review`、`revision_base`（快照带入的修订基数）、`status_counts`、`per_window`；`history[]`：每窗口的轮次、窗口、记录数、投递数、状态、快照修订号。
 
 ### 4.2 逐记录处置取值
 
-`notified_new_work`、`notified_published_version`、`notified_revision`、`notified_retraction`、`notified_correction`、`notified_concern`、`notified_metadata_update`、`merged_duplicate`、`deferred_digest_cap`、`needs_review`、`out_of_window_past`、`out_of_window_future`、`excluded_unsubscribed`、`suppressed_duplicate`、`suppressed_metadata_only`、`suppressed_preprint_of_known_published`、`suppressed_already_retracted`、`suppressed_notice_target_missing`、`suppressed_excluded_term`、`suppressed_low_relevance`、`suppressed_already_delivered`、`suppressed_preprint_notify_disabled`、`suppressed_retraction_notify_disabled`、`suppressed_correction_notify_disabled`、`suppressed_version_notify_disabled`、`suppressed_digest_only`、`suppressed_unknown`。
+`notified_new_work`、`notified_published_version`、`notified_revision`、`notified_retraction`、`notified_correction`、`notified_concern`、`notified_metadata_update`、`merged_duplicate`、`deferred_digest_cap`、`needs_review`、`out_of_window_past`、`out_of_window_future`、`excluded_unsubscribed`、`suppressed_duplicate`、`suppressed_metadata_only`、`suppressed_preprint_of_known_published`、`suppressed_already_retracted`、`suppressed_notice_target_missing`、`suppressed_excluded_term`、`suppressed_low_relevance`、`suppressed_already_delivered`、`suppressed_preprint_notify_disabled`、`suppressed_retraction_notify_disabled`、`suppressed_correction_notify_disabled`、`suppressed_version_notify_disabled`、`suppressed_digest_only`、`suppressed_subscription_paused`、`suppressed_unknown`。
 
 ## 5. 最小虚构示例（输入与示意输出）
 
@@ -140,7 +140,7 @@ python3 -B /skills/weekly-skill/scripts/tracking.py run mini_case.json /tmp/mini
 
 若 `/input/case.json` 或 `task.md` 的 `output_contract` 还要求额外键（例如 `candidates`、`evidence`、`limitations`、`status_notes` 之外的题面专用字段）：
 
-1. 先用 `run ... --result /app/output/result.json` 生成主结果，保留上述所有字段与 `case_id`；若输入声明了 `output_contract`/`required_fields`/`output_fields`，程序已自动补齐同名字段与常见别名并在 `result.contract` 中列出 `unfilled_fields`。
+1. 先用 `run ... --result /app/output/result.json` 生成主结果（紧凑单行 JSON），保留上述所有字段与 `case_id`；若输入声明了 `output_contract`/`required_fields`/`output_fields`，程序已自动补齐同名字段与常见别名（如 `new_items`/`new_papers`/`new_publications`/`changed_items`/`updated_items`→`candidates`；`optional`/`optional_fields`/`extras`/`bonus` 下的可选字段除外）并在 `result.contract` 中列出 `unfilled_fields`。
 2. 只需把 `contract.unfilled_fields` 里仍缺的题面字段追加进同一个 `result.json`：候选/新增清单取 `reminders` 与 `works`（附 `ledger` 中的处置与引用号作为证据）；筛选与排序依据取 `relevance`、`priority`、`change_kinds` 与 `evidence`；遗漏与未完成取 `uncertainty`、`ledger` 中的 `out_of_window_*`、`needs_review`、`suppressed_*` 与 `status_notes`；来源定位取 `ledger[].source`、`ref` 与 `evidence.records`。
 3. 追加内容只允许来自实际运行输出与原输入记录，不得编写未出现的文献、数字或状态；字段名以题面为准。
 4. 修改后重新核对 JSON 合法性；`verify` 以程序原始输出为准，追加字段前应先确认 `verify` 通过（可先把程序原始输出留在 `/app/work/tracking/`）。

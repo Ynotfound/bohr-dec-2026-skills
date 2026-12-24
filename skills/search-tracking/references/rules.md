@@ -85,6 +85,7 @@
 
 按以下顺序判定（命中即停）：
 
+0. 订阅暂停（`paused` 为真，或 `enabled`/`active` 为假，或 `status` 为 `"paused"`）→ 不投递任何提醒，原因 `subscription_paused`，处置 `suppressed_subscription_paused`；`status_notes` 记 `subscription_paused`，`has_new` 为假。暂停窗口的记录仍进台账与快照水位（计入已见指纹），恢复后不补发暂停期间条目，只处理恢复后新入库的记录。
 1. 变更类型为空 → 不提醒，原因 `duplicate`。
 2. 仅 `notice_external` → 不提醒，原因 `notice_target_missing`。
 3. 仅 `metadata_update`：`notify_metadata` 为真时提醒（主类型 metadata_update，处置 `notified_metadata_update`），否则原因 `metadata_only`。
@@ -103,6 +104,7 @@
 
 - 半开区间 `[start, end)`，全部转为 UTC 后比较；记录归属以入库时间（indexed 或回退值）为准，输出同时保留本地日与 UTC 时刻。
 - 相邻窗口不连续时照常处理：间隙或重叠记入 `status_notes`（`window_gap`/`window_overlap`）与对应窗口 `notes`；重叠区间内的记录归入先出现的窗口。
+- 输入用顶层 `windows` 直接声明多个窗口（非 `rounds`）时，全部记录只归一化一次，按入库时间（无日期或回退值时按轮次导入时间）归入唯一窗口；不会逐窗口重复处理同一条记录。
 - 来源不在订阅 `sources` 内（且订阅非空）→ 处置 `excluded_unsubscribed`（`strict_sources` 为真时视为未订阅来源直接排除）。
 - 入库时间缺失且轮次无导入时间 → `needs_review`，不参与聚类与提醒，写入快照待人工复核；结果状态 `partial`。
 - 轮次给出导入时间（`imported_at`/`import_time`/`fetched_at`/`retrieved_at`/`captured_at`/`snapshot_at` 等）时：入库时间缺失的记录改用导入时间（`indexed_from: round_import`，记 `round_import_time`）；仅有出版日回退且锚点在窗外、但导入时间落在本窗口 `[start, end)` 内的记录改用导入时间（记 `round_import_window`）。两者都计入 `uncertainty.round_import_anchor` 与状态说明 `round_import_anchor`。
@@ -131,11 +133,11 @@
 
 ## 12. 交付字段派生（candidates / evidence / omissions / limitations）
 
-- `candidates[]`：对本次窗口内触达的每个作品聚合其记录与提醒，给出 `rank`（投递优先在前，其次按窗口、工作号）、`decision`（`notified:<原因>`、`deferred_digest_cap`、`suppressed:<原因>`、`screened_out`）、题名与标识、作者（`authors` 为姓列表、`author_count`）、期刊、出版日 `published_day`、预印本日 `posted_day`、`version_label`、`work_status`、`identity_confidence`、`relevance`、`sources`、`refs`、`disposition_counts`、`notified`；被投递/顺延/抑制的项可另带 `priority`、`change_kinds`。
-- `evidence`：
-  - `records`：引用号 `ref` → `source`、`window_id`、`title`、`doi`、`arxiv`、`pmid`、`pmcid`、`indexed_utc`、`indexed_from`、`published_day`、`posted_day`、`disposition`、`reason`、`work_id`、`keys`。
-  - `reminders`：投递键 → `work_id`、`window_id`、`refs`、`evidence`。
-  - `rules`：窗口区间、定锚字段组、去重键与订阅筛选的摘要。
+- `candidates[]`：对本次窗口内触达的每个作品聚合其记录与提醒，给出 `rank`（投递优先在前，其次按窗口、工作号）、`decision`（`notified:<原因>`、`deferred_digest_cap`、`suppressed:<原因>`、`screened_out`）、题名与标识、作者（`authors` 为最多 5 个姓氏的列表、`author_count`）、期刊、出版日 `published_day`、预印本日 `posted_day`、`version_label`、`work_status`、`identity_confidence`、`relevance`（权重计数，不含 `terms` 词项明细）、`sources`、`refs`、`disposition_counts`、`notified`；投递/顺延项另带 `delivery_key`，被投递/顺延/抑制的项可另带 `priority`、`change_kinds`。
+- `evidence`（紧凑索引，避免与 `ledger`、`reminders` 重复而占满输出预算）：
+  - `records`：引用号 `ref` → `source`、`window_id`、`indexed_utc`、`indexed_from`、`published_day`、`posted_day`、`disposition`、`reason`、`work_id`；完整题名、标识与去重键见 `ledger[]` 同一 `ref`。
+  - `reminders`：投递键 → `work_id`、`window_id`、`refs`；完整指纹、目标与原始日期见 `reminders[].evidence`。
+  - `rules`：窗口区间、定锚规则、去重键、时区，以及 `record_detail`/`reminder_detail` 两条指向完整数据的说明。
 - `omissions`：`out_of_window_past`、`out_of_window_future`（未入窗引用号）、`needs_review`、`excluded_unsubscribed`、`suppressed_counts`、`deferred_digest_cap`、`pending_sources`、`not_covered`（未覆盖输入或能力边界；未识别出任何记录时写明并提供排查建议）。
 - `limitations`：固定的限制声明列表（离线环境、启发式聚类、时间精度、提醒抑制、未声明契约字段需自行补齐）。
 - 没有任何记录被识别时：`status` 不会仍是 `complete`，而是降为 `partial`，状态说明加入 `no_records_extracted`，且不伪造新作品或提醒。

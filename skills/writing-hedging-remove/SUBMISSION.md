@@ -7,22 +7,26 @@
 ## 好任务
 
 - 题目要求对科研稿件做“减法”但不伤科学边界：去掉空泛铺垫、无信息防御性套话、夸大后撤回、堆叠模糊限定与重复弱化，同时保留事实、数字、引用、阴性结果、设计局限、作者建议以及锁定/授权范围。
-- 真正的难点在“删得准”与“留得对”同时成立：必须区分单条校准限定（应保留）与防御套话（可删），必须防止把阴性结果或局限句当成模糊表达误删，并且每处改动都要可追溯、可自检。
+- 真正的难点在“删得准”与“留得对”同时成立：必须区分单条校准限定（应保留）与防御套话（可删），必须防止把阴性结果或局限句当成模糊表达误删，并且每处改动都要可追溯、可自检，最终交付物还要同时满足“修订全文 + JSON + 证据”的契约。
 
 ## 好作品
 
 - 核心设计（一句话）：保护层优先的最小编辑审计引擎——先识别锁定章节/逐字文本/引号片段、授权章节、研究记录匹配与阴性/局限/建议等科学边界，再只对无事实承载的填充片段、防御性套话与夸大后撤回做删减或定向收窄，产出带 `changes/kept/evidence` 的结果并用 `verify` 复核。
 - 目录结构：`SKILL.md`；`references/rules.md`、`references/workflow.md`；`scripts/`（`hx_lexicon.py`、`hx_text.py`、`hx_case.py`、`hx_analyze.py`、`hx_cli.py` 与入口 `hedge_scan.py`，仅标准库、离线、确定性、稳定排序、UTF-8 无 BOM）；`assets/demo_case.json`、`assets/demo_case_clean.json`（自造虚构样例）；`agents/openai.yaml`；`SUBMISSION.md`；`GITHUB_URL.txt`；`LICENSE.txt`。
-- 契约与健壮性：输出保留 `case_id` 与契约字段（含 `required_fields` 别名补齐与未填字段不确定性说明），兼容常见输入/输出字段别名与 `materials/` 目录；`verify` 提供事实数字、引用、锁定章节、锁定文本、授权范围、受保护陈述、变更可追溯、残余防御表达、长度与语言等 21 项检查；坏输入以 `error: ...` 与退出码 2 报告。
-- 自测：`python -B -m unittest discover -s tests -p test_writing_hedging_remove_skill.py`，25 个用例全部通过，覆盖分句与数字/引用抽取、填充删减、`rather than` 保护、防御套话删除及 absence 证据、阴性/局限/建议保护、记录匹配保护、夸大收窄（OC1/OC2）与残留转 `review`、中文稿、锁定章节、引号锁定、授权范围、加载别名与 `materials/`、坏输入错误处理、契约字段、CLI 审计与确定性、`verify` 篡改检测、clean 稿误改警告、朴素基线对照。
-- 说明：`assets/` 中样例均为自造虚构内容，仅用于自测，不代表官方评分。
+- 一键交付与最终回复规范：新增 `run CASE --out DIR`（默认 `/app/output`）一条命令完成 分析→最小编辑→verify→写出 `result.json`/`revised.txt`/`verify.json`/`plan.md` 并在 stdout 打印 JSON 摘要（`status`、`changes`、`verify_ok`、`uncertainties`、`next_step` 等），`--strict` 可让 verify 失败时返回 1；`SKILL.md` 新增「最终交付（必须遵守）」：最终回答须逐字粘贴 `result.text` 全文，再列主要改动（原文→修订、理由、`R*/E*/A*/RULE-*` 证据）与 `status`/`uncertainties`；JSON 交付须含 `case_id`、`result.text`、`evidence`、`status`、`uncertainties`；干净稿须明确说明保持原文不变；支持 `output_contract.output_path` 写出副本与 `required_fields` 点号路径（如 `result.text`）。
+- 规则与保护增强：TRIM 规则扩展为 F01–F19 / C01–C11（如 `It should be noted, however, that ...`、`To the best of our knowledge`、`Note that ...`、`Readers should bear in mind that ...`、`不难看出`）；防御套话扩展为 V01–V25（`should be viewed with caution`、`residual confounding may ...`、`It is possible that ... influenced ...`、中文 `仍需进一步…` 等）；SOFT_HEDGE 增加 `potentially`；夸大收窄覆盖 settings/conditions/populations/contexts/groups/clinics/hospitals/centers/sites 与 `in every X`；OC3 支持句首 `However, ...` 撤回句（含数字/引用/记录时转 `review`）；受保护句含绝对断言时只提示不确定性而不改写；LIMITATION/RECOMMEND/NEGATIVE 覆盖更全（single-center、underpowered、generalizability、exploratory、future studies should、we recommend/suggest、comparable between、not significant 等），并修正 `confounding` 裸词误保护导致的规则冲突。
+- 编辑要求与输入解析：支持 `outside/except the Discussion`、`Revise the Discussion only`、`as-is/as written/intact`、中文「除讨论部分外」与项目符号条目；章节名跨语言别名（Discussion↔讨论、Methods↔方法/方法学、Funding↔基金等）；锁定/范围类编辑要求生成 `E*` 证据并写入 `kept[].evidence`；材料支持中文文件名线索、递归扫描、`case.json` 内 `materials` 列表、无稿件字段时唯一材料兜底；记录支持带标题 Markdown 的 `negative/limitation/recommendation/fact/note` 分类。
+- 契约与健壮性：输出保留 `case_id` 与契约字段（含 `required_fields` 点号路径与别名形态兼容，未填字段列入 `uncertainties`），兼容常见输入/输出字段别名与 `materials/`；`result.kept[]` 覆盖全部未改动句并在每条 changes 中给出 `rules`，证据索引含 `R*`/`E*`/`A*`/`RULE-*`；`verify` 提供 23 类检查（事实数字、引用、锁定章节/文本、授权范围、受保护陈述、变更可追溯、残余防御表达、长度与语言等，含按锁定章节动态生成的 `locked_section_<key>`）；坏输入以 `error: ...` 与退出码 2 报告。
+- 自测：`python -B -m unittest discover -s tests -p test_writing_hedging_remove_skill.py`，40 个用例全部通过，覆盖分句与数字/引用抽取、填充删减、`rather than` 保护、防御套话删除及 absence 证据、阴性/局限/建议保护、记录匹配保护、夸大收窄（OC1/OC2）与残留转 `review`、中文稿、锁定章节、引号锁定、授权范围、加载别名与 `materials/`、坏输入错误处理、契约字段、CLI 审计与确定性、`verify` 篡改检测、clean 稿误改警告、朴素基线对照，以及新增的 V17–V25 规则、句首撤回句 OC3（删除/含事实转 review）、编辑要求 outside/except 与中文范围、跨语言章节别名与 `E*` 证据、记录标题分类、中文材料文件名与唯一材料兜底、clean 稿无记录时证据兜底、点号契约字段与 `output_path`、受保护句绝对断言提示、`run` 命令输出与确定性、verify 别名形态兼容、kept 完整划分与 changes.rules。
+- 说明：`assets/` 中样例均为自造虚构内容，仅用于自测（自造样例，不代表官方评分）。
 
 ## 好效果
 
 运行 `python -B scripts/hedge_scan.py demo <OUTDIR>` 实测（自造样例，不代表官方评分）：
 
 - `demo-hedge-01`（含可删改项与保护项）：方法稿 `changes=5, kept=5, status=complete, verify_ok=True`，可执行项 `5 → 0`，数字保留 `9/9`，受保护陈述保留 `2/2`，词数比 `0.691`，无 warning；朴素基线（宽泛模糊词直接删句 + 去填充）受保护陈述仅保留 `1/2`、数字 `6/9`、删句 7、`verify_ok=False`（6 项错误）。
-- `demo-hedge-clean`（无需改动）：方法稿 `changes=0, verify_ok=True`，原文逐字保留；朴素基线受保护陈述 `1/3`、数字 `0/4`、`verify_errors=5`。
-- 确定性：同一输入重复运行 `audit` / `demo`，`plan.json`、`plan.md`、`draft_trimmed.txt`、`result.draft.json`、`demo_report.json` 逐字节一致。
+- `demo-hedge-clean`（无需改动）：方法稿 `changes=0, kept=3, status=complete, verify_ok=True`，原文逐字保留；朴素基线受保护陈述 `1/3`、数字 `0/4`、`verify_errors=5`。
+- 一键交付：`run assets/demo_case.json --out <DIR>` 输出 `result.json`/`revised.txt`/`verify.json`/`plan.md`，摘要 `status=complete, changes=5, kept=5, verify_ok=True`；`run assets/demo_case_clean.json` 输出 `changes=0, status=complete, verify_ok=True`；对同一输入运行两次，4 个输出文件逐字节一致。
+- 确定性：同一输入重复运行 `audit` / `run` / `demo`，`plan.json`、`plan.md`、`draft_trimmed.txt`、`result.draft.json`、`demo_report.json` 逐字节一致。
 
 已知限制：规则驱动，跨句指代、反讽或复杂从句撤回可能仅标记 `review` 而不自动改写；中英混合长句的分句与收窄需人工复核；未提供 research_notes 时仅依赖稿件线索保护并在 `uncertainties` 说明；若官方输入字段命名特殊或契约要求额外字段，将依赖别名适配或把未填字段列入 `uncertainties` 交由人工补齐。

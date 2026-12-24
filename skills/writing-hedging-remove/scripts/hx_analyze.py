@@ -140,26 +140,41 @@ def analyze_case(case):
         msg = 'section named in requirements not found in draft: ' + m
         if msg not in uncertainties:
             uncertainties.append(msg)
+    lock_refs = ed.get('locked_refs', {})
+    quote_refs = {}
+    for qtext, ref in lock_refs.get('quoted_texts', []):
+        bucket = quote_refs.setdefault(qtext, [])
+        if ref not in bucket:
+            bucket.append(ref)
     locked_ranges = []
     for key in ed['locked_sections']:
         sec = sec_map.get(key)
         if sec:
-            locked_ranges.append((sec['start'], sec['end'], 'section:' + key))
+            locked_ranges.append((sec['start'], sec['end'], 'section:' + key, lock_refs.get('locked_sections', {}).get(key, [])))
     quoted_ranges = []
     if ed['quote_lock_sections']:
         keys = ed['quote_lock_sections']
-        local = [sec_map[k] for k in keys if k in sec_map]
+        local = [(k, sec_map[k]) for k in keys if k in sec_map]
+        quote_sec_refs = lock_refs.get('quote_lock_sections', {})
         if not local or '__all__' in keys:
-            spans = [(0, len(draft))]
+            spans = [(0, len(draft), quote_sec_refs.get('__all__', []))]
         else:
-            spans = [(s['start'], s['end']) for s in local]
-        for a, b in spans:
+            spans = [(sec['start'], sec['end'], quote_sec_refs.get(k, [])) for k, sec in local]
+        for a, b, span_refs in spans:
             for qs, qe, q in TX.extract_quoted_spans(draft[a:b]):
-                quoted_ranges.append((a + qs, a + qe, q))
+                quoted_ranges.append((a + qs, a + qe, q, span_refs))
     effective_locked_texts = []
+    effective_quote_refs = {}
     for q in ed['locked_texts'] + [x[2] for x in quoted_ranges]:
         if q and q not in effective_locked_texts:
             effective_locked_texts.append(q)
+            qrefs = list(quote_refs.get(q, []))
+            for a, b, qq, span_refs in quoted_ranges:
+                if qq == q:
+                    for r in span_refs:
+                        if r not in qrefs:
+                            qrefs.append(r)
+            effective_quote_refs[q] = qrefs
     authorized = ed['authorized_sections']
     auth_keys = set(authorized)
     scope_resolved = bool(auth_keys) and any(k in sec_map for k in auth_keys)
@@ -167,14 +182,14 @@ def analyze_case(case):
         uncertainties.append('authorized section(s) not found; treating whole draft as editable except locked parts: ' + ', '.join(authorized))
     paras = _para_index(draft, sentences)
 
-    def is_locked(sent):
+    def lock_match(sent):
         for q in effective_locked_texts:
             if q in sent['text']:
-                return 'locked_text'
-        for a, b, label in locked_ranges:
+                return 'locked_text', list(effective_quote_refs.get(q, []))
+        for a, b, label, refs in locked_ranges:
             if a <= sent['start'] < b and sent['end'] <= b:
-                return label
-        return None
+                return label, list(refs)
+        return None, []
 
     items = []
     for idx, sent in enumerate(sentences):
@@ -190,16 +205,23 @@ def analyze_case(case):
             item['action'] = 'keep_structural'
             items.append(item)
             continue
-        lock_label = is_locked(sent)
+        lock_label, lock_ev = lock_match(sent)
         if lock_label:
             item['action'] = 'keep_locked'
             item['tags'] = ['locked']
             item['notes'].append(lock_label)
+            item['evidence_refs'] = lock_ev
             items.append(item)
             continue
         if scope_resolved and (sec is None or sec['key'] not in auth_keys):
             item['action'] = 'keep_out_of_scope'
             item['tags'] = ['out_of_scope']
+            oos_refs = []
+            for k in authorized:
+                for r in lock_refs.get('authorized_sections', {}).get(k, []):
+                    if r not in oos_refs:
+                        oos_refs.append(r)
+            item['evidence_refs'] = oos_refs
             items.append(item)
             continue
         prot = []
@@ -241,12 +263,30 @@ def analyze_case(case):
         vague_ids = sorted({h[0] for h in vague_hits})
         oc = detect_overclaim(text)
         if is_protected:
+            over_note = None
+            if oc['same_sentence'] or oc['strong']:
+                over_note = 'sentence ' + str(idx) + ': protected sentence also carries an absolute/overstated claim; narrow the absolute wording manually while keeping the protected content'
             if trims and trimmed and trimmed != text:
                 item.update({'action': 'trim', 'proposed_text': trimmed, 'edits': trims_desc,
                              'rules': sorted({c['rule'] for c in trims}),
                              'notes': item['notes'] + ['protected sentence: only redundant filler removed']})
             else:
                 item['action'] = 'keep_protected'
+            if over_note:
+                item['uncertainty'] = over_note
+                item['notes'].append('absolute wording inside a protected sentence needs manual narrowing')
+            items.append(item)
+            continue
+        sent_initial_retraction = bool(re.match(r'^(?:however|although|though|yet|nevertheless|nonetheless|but|in\s+contrast)\b', text, LX.I))
+        if oc['same_sentence'] and sent_initial_retraction and re.search(LX.DENIAL, text, LX.I) and not re.search(LX.SOFTEN_UNSAFE, text, LX.I):
+            item['tags'] = prot + ['retraction_tail']
+            if not content_bound:
+                item.update({'action': 'delete', 'proposed_text': '', 'rules': ['OC3'],
+                             'notes': item['notes'] + ['retraction sentence with no factual content; redundant defensive denial']})
+            else:
+                item.update({'action': 'review', 'rules': ['OC3'],
+                             'notes': item['notes'] + ['retraction sentence carries facts or records and needs manual review'],
+                             'uncertainty': 'sentence ' + str(idx) + ': retraction sentence carries factual content; decide what remains to be said'})
             items.append(item)
             continue
         if oc['same_sentence']:
@@ -261,7 +301,7 @@ def analyze_case(case):
                              'uncertainty': 'sentence ' + str(idx) + ': absolute claim plus retraction must be narrowed to the studied scope and checked against records'})
             items.append(item)
             continue
-        if oc['strong'] and not vague_hits:
+        if (oc['strong'] or oc['absolute']) and not vague_hits:
             res = resolve_overclaim(text)
             item['tags'] = prot + ['absolute_claim']
             if res['resolved'] and res['text'] != text and not content_bound:
@@ -416,6 +456,20 @@ def _change_reason(item):
     return 'Edited.'
 
 
+def _kept_reason(item):
+    action = item['action']
+    if action == 'keep_locked':
+        return 'Locked or verbatim-protected text kept unchanged.'
+    if action == 'keep_out_of_scope':
+        return 'Outside the authorized edit scope; kept unchanged.'
+    if action == 'keep_observe':
+        return 'Single calibrated hedge kept as normal academic wording (rules ' + (','.join(item['rules']) or '-') + '); no change needed.'
+    if action == 'keep_protected':
+        labels = [t for t in item['tags'] if t in PROTECT_TAGS]
+        return 'Protected scientific content kept: ' + (', '.join(labels) or 'scientific boundary') + '.'
+    return 'No redundant filler or defensive expression detected; kept unchanged.'
+
+
 def build_result(case, plan, revised_text):
     changes = []
     kept = []
@@ -446,17 +500,26 @@ def build_result(case, plan, revised_text):
                 refs.append(ensure(r, 'editorial_requirement', editorial_map[r]))
         action = it['action']
         tags = it['tags']
-        if action == 'keep_locked':
-            kept.append({'sentence': idx, 'section': it['section'], 'action': 'keep_locked', 'tags': tags, 'quote': it['text'], 'evidence': refs, 'reason': 'Locked or verbatim-protected text kept unchanged.'})
+        base_kept = {'sentence': idx, 'section': it['section'], 'tags': [t for t in tags if t not in ('fact_bearing', 'citation_bearing')], 'quote': it['text'], 'evidence': refs, 'rules': list(it.get('rules', [])), 'reason': _kept_reason(it)}
+        if action == 'keep_structural':
             continue
-        if action == 'keep_out_of_scope':
-            kept.append({'sentence': idx, 'section': it['section'], 'action': 'keep_out_of_scope', 'tags': tags, 'quote': it['text'], 'evidence': refs, 'reason': 'Outside the authorized edit scope; kept unchanged.'})
-            continue
-        if any(t in PROTECT_TAGS for t in tags) and action in ('keep_protected', 'trim'):
+        if action in ('keep_locked', 'keep_out_of_scope'):
             for r in refs:
                 use(r, idx)
-            labels = [t for t in tags if t in PROTECT_TAGS]
-            kept.append({'sentence': idx, 'section': it['section'], 'action': 'keep_protected', 'tags': [t for t in tags if t not in ('fact_bearing', 'citation_bearing')], 'quote': it['text'], 'evidence': refs, 'reason': 'Protected scientific content kept: ' + ', '.join(labels) + '.'})
+            entry = dict(base_kept)
+            entry['action'] = action
+            kept.append(entry)
+            continue
+        if action in ('keep_protected', 'keep_observe', 'keep_clean') or (action == 'trim' and any(t in PROTECT_TAGS for t in tags)):
+            for r in refs:
+                use(r, idx)
+            entry = dict(base_kept)
+            if action == 'trim':
+                entry['action'] = 'keep_protected'
+                entry['reason'] = 'Protected scientific content kept: ' + ', '.join(t for t in tags if t in PROTECT_TAGS) + '.'
+            else:
+                entry['action'] = action
+            kept.append(entry)
         if action in ('trim', 'delete', 'rewrite'):
             change_n[0] += 1
             change_refs = []
@@ -474,7 +537,7 @@ def build_result(case, plan, revised_text):
                 ensure(rref, 'rule', 'Rule ' + rule + ' (scripts/hx_lexicon.py): ' + desc + '.')
                 use(rref, idx)
                 change_refs.append(rref)
-            if not any(r.startswith(('R', 'E')) and not r.startswith('RULE-') for r in change_refs) and action in ('delete', 'rewrite'):
+            if not any((not r.startswith('RULE-')) and r.startswith(('R', 'E', 'A')) for r in change_refs) and action in ('delete', 'rewrite'):
                 absence_n[0] += 1
                 aref = 'A' + str(absence_n[0])
                 ensure(aref, 'absence_check', 'No matching entry among ' + str(len(records_index)) + ' research records and no editorial keep requirement for sentence ' + str(idx) + ' (checked by content tokens and numbers).')
@@ -488,6 +551,7 @@ def build_result(case, plan, revised_text):
                 'original': it['text'],
                 'revised': it['proposed_text'] if action != 'delete' else '',
                 'reason': _change_reason(it),
+                'rules': list(it['rules']),
                 'evidence': change_refs,
             })
         if action == 'review':
@@ -498,6 +562,12 @@ def build_result(case, plan, revised_text):
                 if rref not in evidence:
                     ensure(rref, 'rule', 'Rule ' + rule + ' (scripts/hx_lexicon.py): review item awaiting manual resolution.')
                 use(rref, idx)
+    if not order:
+        aref = 'A' + str(absence_n[0] + 1)
+        ensure(aref, 'absence_check', 'No actionable filler or defensive expression was detected; no matching research-record entry was needed for the unchanged sentences.')
+        for it in plan['items']:
+            if not it.get('heading') and it['action'] in ('keep_clean', 'keep_observe', 'keep_protected'):
+                use(aref, it['index'])
     uncertainties = list(plan.get('uncertainties', []))
     result = {
         'case_id': case['case_id'],
@@ -518,6 +588,18 @@ def build_result(case, plan, revised_text):
         'uncertainties': result['uncertainties'], 'case_id': case['case_id'],
     }
     for f in contract.get('required_fields', []):
+        if '.' in f:
+            parts = f.split('.')
+            cur = result
+            ok = True
+            for part in parts:
+                if isinstance(cur, dict) and part in cur:
+                    cur = cur[part]
+                else:
+                    ok = False
+                    break
+            if ok:
+                continue
         if f not in result:
             if f in aliases:
                 result[f] = aliases[f]

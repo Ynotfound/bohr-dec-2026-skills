@@ -466,5 +466,227 @@ class VerifyFailureTests(unittest.TestCase):
         self.assertTrue(any(w.startswith("clean_draft_untouched:") for w in rep["warnings"]))
 
 
+class RobustnessAndRunTests(unittest.TestCase):
+    def test_new_vague_boilerplate_rules(self):
+        draft = DISC + "The trial enrolled 120 adults across two clinics and followed them for eight weeks. At week 8, fatigue fell by 12.4% (p = 0.03). These findings should be viewed with caution. Residual confounding may have produced the observed association.\n"
+        case, plan, revised, result = analyze(draft, records={"primary_finding": "At week 8, fatigue fell by 12.4% (p = 0.03).", "participants": "The trial enrolled 120 adults across two clinics and followed them for eight weeks."})
+        self.assertEqual(item_with(plan, "viewed with caution")["action"], "delete")
+        self.assertIn("V17", item_with(plan, "viewed with caution")["rules"])
+        rc = item_with(plan, "Residual confounding")
+        self.assertEqual(rc["action"], "delete")
+        self.assertTrue(set(rc["rules"]) & {"V05", "V19"})
+        self.assertNotIn("viewed with caution", revised)
+        self.assertNotIn("Residual confounding", revised)
+        self.assertIn("fatigue fell by 12.4%", revised)
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_retraction_statement_after_overclaim(self):
+        draft = DISC + "These findings prove that the supplement works for all patients. However, these findings may not apply to all settings.\n"
+        case, plan, revised, result = analyze(draft, records={"participants": "The pilot enrolled 40 adults."})
+        first = item_with(plan, "supplement works")
+        self.assertEqual(first["action"], "rewrite")
+        second = item_with(plan, "may not apply")
+        self.assertEqual(second["action"], "delete")
+        self.assertIn("OC3", second["rules"])
+        self.assertIn("retraction_tail", second["tags"])
+        self.assertIn("the patients analyzed", revised)
+        self.assertNotIn("However", revised)
+        self.assertTrue(verify(case, result)["ok"])
+        self.assertEqual(result["status"], "complete")
+
+    def test_retraction_statement_with_facts_goes_review(self):
+        draft = DISC + "These findings prove that the supplement works for all patients. However, these findings may not hold for the 12.4% threshold in all clinics.\n"
+        case, plan, revised, result = analyze(draft, records={"participants": "The pilot enrolled 40 adults."})
+        second = item_with(plan, "12.4% threshold")
+        self.assertEqual(second["action"], "review")
+        self.assertTrue(second["uncertainty"])
+        self.assertEqual(result["status"], "partial")
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_editorial_outside_scope_phrasing(self):
+        draft = (
+            "## Results\n\nIt is important to note that fatigue fell by 12.4% in 120 adults (p = 0.03).\n\n"
+            "## Discussion\n\nIt is worth noting that the mean fatigue score fell by 12.4% in 120 adults (p = 0.03).\n\n"
+            "## Funding\n\nSupported by Grant Demo-2026-001.\n"
+        )
+        ed = ["Do not change anything outside the Discussion section."]
+        rec = {"primary_finding": "The mean fatigue score fell by 12.4% in 120 adults (p = 0.03)."}
+        case, plan, revised, result = analyze(draft, records=rec, editorial=ed)
+        self.assertEqual(item_with(plan, "fatigue fell by 12.4% in 120 adults")["action"], "keep_out_of_scope")
+        self.assertEqual(item_with(plan, "Funding" if False else "Grant Demo-2026-001")["action"], "keep_out_of_scope")
+        self.assertEqual(item_with(plan, "mean fatigue score")["action"], "trim")
+        self.assertIn("It is important to note that fatigue fell", revised)
+        self.assertNotIn("It is worth noting", revised)
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_editorial_scope_only_after_noun(self):
+        draft = (
+            "## Methods\n\nIt is important to note that 120 adults were enrolled.\n\n"
+            "## Discussion\n\nIt is worth noting that fatigue fell by 12.4% in 120 adults (p = 0.03).\n"
+        )
+        ed = ["Revise the Discussion only; leave the Methods section unchanged."]
+        rec = {"primary_finding": "Fatigue fell by 12.4% in 120 adults (p = 0.03)."}
+        case, plan, revised, result = analyze(draft, records=rec, editorial=ed)
+        self.assertEqual(item_with(plan, "120 adults were enrolled")["action"], "keep_locked")
+        self.assertEqual(item_with(plan, "It is worth noting")["action"], "trim")
+        self.assertIn("It is important to note that 120 adults were enrolled", revised)
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_section_alias_cross_language(self):
+        draft = "## 摘要\n\n值得注意的是，疲劳评分下降了12.4%。\n\n## 讨论\n\n值得注意的是，治疗组疲劳评分下降了12.4%（p = 0.03）。\n"
+        ed = ["Keep the Abstract verbatim; only revise the Discussion."]
+        case, plan, revised, result = analyze(draft, records={"participants": "该预试验入组了40名成人。"}, editorial=ed)
+        self.assertEqual(item_with(plan, "疲劳评分下降了12.4%。")["action"], "keep_locked")
+        self.assertEqual(item_with(plan, "治疗组疲劳评分")["action"], "trim")
+        self.assertIn("值得注意的是，疲劳评分下降了12.4%。", revised)
+        self.assertNotIn("值得注意的是，治疗组", revised)
+        self.assertTrue(verify(case, result)["ok"])
+        kept_locked = [k for k in result["result"]["kept"] if k["action"] == "keep_locked"]
+        self.assertTrue(any("E1" in k["evidence"] for k in kept_locked))
+        self.assertTrue(any(e["source"] == "editorial_requirement" for e in result["evidence"]))
+
+    def test_outside_scope_chinese_editorial(self):
+        draft = "## 方法\n\n值得注意的是，共入组120名成人。\n\n## 讨论\n\n值得注意的是，治疗组疲劳评分下降了12.4%（p = 0.03）。\n"
+        ed = ["除讨论部分外，其余章节保持原样。"]
+        case, plan, revised, result = analyze(draft, records={"participants": "共入组120名成人。"}, editorial=ed)
+        self.assertEqual(item_with(plan, "共入组120名成人")["action"], "keep_out_of_scope")
+        self.assertEqual(item_with(plan, "治疗组疲劳评分")["action"], "trim")
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_record_heading_hint_classifies_limitation(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            (base / "materials").mkdir()
+            (base / "materials" / "原稿.md").write_text("## Discussion\n\nParticipants were recruited at one hospital, as noted in the record. These results should be viewed with caution.\n", encoding="utf8")
+            (base / "materials" / "研究记录.md").write_text("# Study record\n\n## Limitations\n\nParticipants were recruited at one hospital.\n\n## Findings\n\nFatigue fell by 12.4% in 120 adults.\n", encoding="utf8")
+            (base / "case.json").write_text(json.dumps({"id": "cn-materials"}), encoding="utf8")
+            case = hx_case.load_case(base)
+            self.assertEqual(case["case_id"], "cn-materials")
+            self.assertIn("one hospital", case["draft"])
+            self.assertTrue(case["records"])
+            plan = hx_analyze.analyze_case(case)
+            rec_tags = [v["tag"] for v in plan["records_index"].values()]
+            self.assertIn("limitation", rec_tags)
+            self.assertIn("fact", rec_tags)
+        rec = "## Limitations\n\nParticipants were recruited at one hospital."
+        case2, plan2, revised2, result2 = analyze(DISC + "Participants were recruited at one hospital.\n", records=rec)
+        self.assertEqual(item_with(plan2, "one hospital")["action"], "keep_protected")
+        self.assertIn("limitation_design", item_with(plan2, "one hospital")["tags"])
+
+    def test_lone_material_file_used_as_draft(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            (base / "materials" / "sub").mkdir(parents=True)
+            (base / "materials" / "sub" / "writeup.txt").write_text("## Discussion\n\nIt is important to note that fatigue fell by 12.4% in 120 adults (p = 0.03).\n\n## Funding\n\nSupported by Grant Demo-2026-001.\n", encoding="utf8")
+            (base / "case.json").write_text(json.dumps({"case_id": "fallback-1"}), encoding="utf8")
+            case = hx_case.load_case(base)
+            self.assertIn("fatigue fell", case["draft"])
+            self.assertFalse(case["records"])
+            plan = hx_analyze.analyze_case(case)
+            self.assertEqual(item_with(plan, "fatigue fell")["action"], "trim")
+
+    def test_clean_draft_without_records_has_evidence(self):
+        draft = DISC + "The sky is blue today and the weather was mild.\n"
+        case, plan, revised, result = analyze(draft, records={"note": "Unrelated record text about funding only."})
+        self.assertEqual(revised, draft)
+        self.assertEqual(result["result"]["changes"], [])
+        self.assertTrue(result["evidence"])
+        rep = verify(case, result)
+        self.assertTrue(rep["ok"], rep["errors"])
+        self.assertTrue(any(e["source"] == "absence_check" for e in result["evidence"]))
+
+    def test_contract_output_path_and_dotted_fields(self):
+        contract = {"required_fields": ["case_id", "result", "result.text", "evidence", "status", "uncertainties"], "output_path": "ignored-not-absolute.json"}
+        draft = DISC + "It is important to note that fatigue fell by 12.4% in 120 adults (p = 0.03).\n"
+        case, plan, revised, result = analyze(draft, records={"primary_finding": "Fatigue fell by 12.4% in 120 adults (p = 0.03)."}, contract=contract)
+        self.assertNotIn("result.text", result)
+        self.assertEqual(result["status"], "complete")
+        rep = verify(case, result)
+        self.assertTrue(rep["ok"], rep["errors"])
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "out"
+            contract2 = {"required_fields": ["case_id", "result", "evidence", "status", "uncertainties"], "output_path": str(Path(td) / "contract_result.json")}
+            case_path = Path(td) / "case.json"
+            case_path.write_text(json.dumps(make_payload(draft, records={"primary_finding": "Fatigue fell by 12.4% in 120 adults (p = 0.03)."}, contract=contract2)), encoding="utf8")
+            r = run_cli(["run", str(case_path), "--out", str(out)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertTrue((Path(td) / "contract_result.json").is_file())
+            self.assertEqual(json.loads((out / "result.json").read_text("utf8")), json.loads((Path(td) / "contract_result.json").read_text("utf8")))
+
+    def test_protected_sentence_with_absolute_claim_flagged(self):
+        sentence = "No significant difference was found, although the treatment proved effective for all patients."
+        case, plan, revised, result = analyze(DISC + sentence + "\n", records={"negative_result": sentence})
+        it = item_with(plan, "No significant difference")
+        self.assertEqual(it["action"], "keep_protected")
+        self.assertIn("limitation" if False else "negative_result", it["tags"])
+        self.assertTrue(it["uncertainty"])
+        self.assertEqual(result["status"], "partial")
+        self.assertTrue(any("protected sentence also carries an absolute" in u for u in result["uncertainties"]))
+        self.assertEqual(revised, DISC + sentence + "\n")
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_run_command_writes_contract_outputs(self):
+        case_path = str(ASSETS / "demo_case.json")
+        with tempfile.TemporaryDirectory() as td:
+            a = Path(td) / "a"
+            b = Path(td) / "b"
+            r1 = run_cli(["run", case_path, "--out", str(a)])
+            r2 = run_cli(["run", case_path, "--out", str(b)])
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            for name in ("result.json", "revised.txt", "verify.json", "plan.md"):
+                self.assertTrue((a / name).is_file(), name)
+                self.assertEqual((a / name).read_bytes(), (b / name).read_bytes(), name)
+            res = json.loads((a / "result.json").read_text("utf8"))
+            self.assertEqual(res["case_id"], "demo-hedge-01")
+            self.assertEqual((a / "revised.txt").read_text("utf8"), res["result"]["text"])
+            report = json.loads((a / "verify.json").read_text("utf8"))
+            self.assertTrue(report["ok"])
+            summary = json.loads(r1.stdout)
+            self.assertTrue(summary["verify_ok"])
+            self.assertEqual(summary["status"], "complete")
+            self.assertEqual(summary["changes"], 5)
+            self.assertEqual(sorted(summary["files"]), ["plan.md", "result.json", "revised.txt", "verify.json"])
+            clean = Path(td) / "clean"
+            rc = run_cli(["run", str(ASSETS / "demo_case_clean.json"), "--out", str(clean)])
+            self.assertEqual(rc.returncode, 0, rc.stderr)
+            cres = json.loads((clean / "result.json").read_text("utf8"))
+            self.assertEqual(cres["result"]["changes"], [])
+            self.assertEqual(cres["status"], "complete")
+
+    def test_verify_accepts_alias_result_shape(self):
+        case = load_asset("demo_case.json")
+        _, _, result = engine_for(case)
+        alias_shape = {
+            "case_id": result["case_id"],
+            "revised_text": result["result"]["text"],
+            "major_changes": [
+                {"id": c["id"], "before": c["original"], "after": c["revised"], "rationale": c["reason"], "basis": c["evidence"]}
+                for c in result["result"]["changes"]
+            ],
+            "evidence": result["evidence"],
+            "status": result["status"],
+            "uncertainties": result["uncertainties"],
+        }
+        rep = verify(case, alias_shape)
+        self.assertTrue(rep["ok"], rep["errors"])
+        string_shape = dict(alias_shape)
+        string_shape["result"] = result["result"]["text"]
+        string_shape.pop("revised_text")
+        rep2 = verify(case, string_shape)
+        self.assertTrue(rep2["ok"], rep2["errors"])
+
+    def test_kept_lists_every_untouched_sentence(self):
+        case = load_asset("demo_case.json")
+        plan, revised, result = engine_for(case)
+        changed_sentences = {c["sentence"] for c in result["result"]["changes"]}
+        kept_sentences = {k["sentence"] for k in result["result"]["kept"]}
+        content = [it["index"] for it in plan["items"] if it["action"] != "keep_structural"]
+        self.assertEqual(changed_sentences | kept_sentences, set(content))
+        self.assertFalse(changed_sentences & kept_sentences)
+        for change in result["result"]["changes"]:
+            self.assertIn("rules", change)
+            self.assertTrue(change["rules"])
+            self.assertIn("section", change)
 if __name__ == "__main__":
     unittest.main()

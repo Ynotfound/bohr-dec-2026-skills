@@ -19,6 +19,27 @@ def write_json(path, obj):
     Path(path).write_text(json.dumps(obj, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf8', newline='\n')
 
 
+TEXT_ALIASES = ('revised_text', 'text', 'revised_draft')
+
+
+def _has_contract_field(result, name):
+    cur = result
+    found = True
+    for part in str(name).split('.'):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        else:
+            found = False
+            break
+    if found:
+        return True
+    if str(name) in ('result', 'result.text'):
+        if isinstance(result.get('result'), str):
+            return str(name) == 'result'
+        return any(isinstance(result.get(k), str) for k in TEXT_ALIASES)
+    return False
+
+
 def extract_result_fields(result):
     if not isinstance(result, dict):
         raise CaseError('result JSON must be an object at the top level')
@@ -163,7 +184,7 @@ def verify_result(case, result):
     for it in plan['items']:
         if it['action'] in ('keep_protected', 'trim') and any(t in PROTECT_TAGS for t in it['tags']):
             checked_prot += 1
-            pt = TX.content_tokens(it['text'])
+            pt = TX.content_tokens(it['proposed_text'] if it['action'] == 'trim' and it.get('proposed_text') else it['text'])
             best = 0.0
             for rt in rev_tokens:
                 c = TX.containment(pt, rt)
@@ -243,7 +264,7 @@ def verify_result(case, result):
     else:
         check('length_sanity', True, 'word ratio ' + format(ratio, '.2f'))
     contract = case.get('contract', {}) or {}
-    missing_fields = [k for k in contract.get('required_fields', []) if k not in result]
+    missing_fields = [k for k in contract.get('required_fields', []) if not _has_contract_field(result, k)]
     check('contract_fields', not missing_fields, 'required output fields missing: ' + ', '.join(missing_fields))
     r_orig = TX.cjk_ratio(original)
     r_rev = TX.cjk_ratio(text)
@@ -442,6 +463,57 @@ def cmd_verify(args):
     return 0 if report['ok'] else 1
 
 
+def cmd_run(args):
+    strict = False
+    rest = []
+    for a in args:
+        if a == '--strict':
+            strict = True
+        else:
+            rest.append(a)
+    pos, out_dir = _parse_opt(rest, '--out')
+    if not pos:
+        raise CaseError('usage: run CASE [--out DIR] [--strict]')
+    if not out_dir:
+        out_dir = '/app/output'
+    case = load_case(pos[0])
+    plan = analyze_case(case)
+    revised = apply_plan_to_draft(case['draft'], plan)
+    result = build_result(case, plan, revised)
+    report = verify_result(case, result)
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    result_path = out / 'result.json'
+    write_json(result_path, result)
+    (out / 'revised.txt').write_text(revised, encoding='utf8', newline='\n')
+    write_json(out / 'verify.json', report)
+    (out / 'plan.md').write_text(plan_markdown(plan), encoding='utf8', newline='\n')
+    files = ['result.json', 'revised.txt', 'verify.json', 'plan.md']
+    contract_out = (case.get('contract', {}) or {}).get('output_path') or ''
+    contract_written = None
+    if contract_out:
+        try:
+            cp = Path(contract_out)
+            if cp.resolve() != result_path.resolve():
+                write_json(cp, result)
+                contract_written = str(cp)
+        except OSError:
+            contract_written = None
+    summary = {
+        'case_id': case['case_id'], 'out': str(out), 'files': files,
+        'status': result['status'], 'changes': len(result['result']['changes']),
+        'kept': len(result['result']['kept']), 'evidence': len(result['evidence']),
+        'verify_ok': report['ok'], 'verify_errors': report['errors'],
+        'verify_warnings': report['warnings'], 'uncertainties': result['uncertainties'],
+        'contract_output_written': contract_written,
+        'next_step': 'If status is partial or verify_ok is false, resolve each uncertainty item in result.json (see references/workflow.md), then rerun verify; otherwise report revised.txt verbatim with the changes and their evidence.',
+    }
+    print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True))
+    if strict and not report['ok']:
+        return 1
+    return 0
+
+
 def cmd_demo(args):
     pos, assets = _parse_opt(args, '--assets')
     if not pos:
@@ -459,10 +531,10 @@ def cmd_demo(args):
 
 def main(argv):
     if not argv:
-        print('usage: hedge_scan.py {inspect|audit|verify|demo} ...', file=sys.stderr)
+        print('usage: hedge_scan.py {inspect|audit|run|verify|demo} ...', file=sys.stderr)
         return 2
     cmd, rest = argv[0], argv[1:]
-    handlers = {'inspect': cmd_inspect, 'audit': cmd_audit, 'verify': cmd_verify, 'demo': cmd_demo}
+    handlers = {'inspect': cmd_inspect, 'audit': cmd_audit, 'run': cmd_run, 'verify': cmd_verify, 'demo': cmd_demo}
     if cmd not in handlers:
         print('error: unknown command: ' + cmd, file=sys.stderr)
         return 2

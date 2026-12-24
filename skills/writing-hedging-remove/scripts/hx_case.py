@@ -70,6 +70,11 @@ def _find_first(data, keys):
     return None, None
 
 
+MATERIAL_SUFFIXES = ('.md', '.markdown', '.txt', '.json', '.yaml', '.yml', '.tex', '.csv')
+DRAFT_NAME_CUES = ('draft', 'manuscript', 'paper', 'discussion', 'original', '原稿', '稿件', '草稿', '论文', '手稿', '正文')
+EDITORIAL_NAME_CUES = ('editor', 'instruction', 'requirement', 'brief', 'rule', '编辑', '要求', '指令', '准则', '说明')
+
+
 def _scan_material_files(base, exclude=None, include_base=False):
     found = {'draft': [], 'records': [], 'editorial': []}
     dirs = []
@@ -86,10 +91,19 @@ def _scan_material_files(base, exclude=None, include_base=False):
         except OSError:
             ex = None
     for d, allow_json in dirs:
-        for fp in sorted(d.iterdir()):
-            if not fp.is_file() or fp.suffix.lower() not in ('.md', '.txt', '.json'):
+        try:
+            candidates = sorted((fp for fp in d.rglob('*') if fp.is_file()),
+                                key=lambda fp: fp.relative_to(d).as_posix().lower())
+        except OSError:
+            continue
+        for fp in candidates:
+            suffix = fp.suffix.lower()
+            if suffix not in MATERIAL_SUFFIXES:
                 continue
-            if not allow_json and fp.suffix.lower() == '.json':
+            if not allow_json and suffix == '.json':
+                continue
+            rel = fp.relative_to(d)
+            if any(part.startswith('.') for part in rel.parts):
                 continue
             try:
                 if ex is not None and fp.resolve() == ex:
@@ -104,9 +118,9 @@ def _scan_material_files(base, exclude=None, include_base=False):
             except (OSError, UnicodeDecodeError):
                 continue
             item = {'name': fp.name, 'text': text}
-            if any(w in low for w in ('draft', 'manuscript', 'paper', 'discussion', 'original')):
+            if any(w in low for w in DRAFT_NAME_CUES):
                 found['draft'].append(item)
-            elif any(w in low for w in ('editor', 'instruction', 'requirement', 'brief', 'rule')):
+            elif any(w in low for w in EDITORIAL_NAME_CUES):
                 found['editorial'].append(item)
             else:
                 found['records'].append(item)
@@ -139,7 +153,20 @@ def parse_contract(data):
     for r in required:
         if r not in seen:
             seen.append(r)
-    return {'required_fields': seen, 'template': template}
+    output_path = ''
+    sources = []
+    if isinstance(raw, dict):
+        sources.append(raw)
+    sources.append(data)
+    for src in sources:
+        for k in ('output_path', 'result_path', 'output_file', 'result_file'):
+            v = src.get(k)
+            if isinstance(v, str) and v.strip() and len(v) < 260 and '\n' not in v and ('/' in v or v.strip().lower().endswith('.json')):
+                output_path = v.strip()
+                break
+        if output_path:
+            break
+    return {'required_fields': seen, 'template': template, 'output_path': output_path}
 
 
 def load_case(path):
@@ -165,8 +192,45 @@ def load_case(path):
         for mk, mv in data['materials'].items():
             merged.setdefault(mk, mv)
         data = merged
+    if isinstance(data.get('materials'), list):
+        dr_parts, ed_parts, rec_parts = [], [], []
+        for m in data['materials']:
+            if isinstance(m, dict):
+                nlow = str(m.get('name') or m.get('title') or m.get('id') or m.get('path') or '').lower()
+                txt = extract_text(m)
+            else:
+                nlow = ''
+                txt = extract_text(m)
+            if not txt.strip():
+                continue
+            if any(w in nlow for w in DRAFT_NAME_CUES):
+                dr_parts.append(txt)
+            elif any(w in nlow for w in EDITORIAL_NAME_CUES):
+                ed_parts.append(txt)
+            else:
+                rec_parts.append(txt)
+        merged = dict(data)
+        if dr_parts and not any(extract_text(data.get(k)).strip() for k in DRAFT_KEYS if data.get(k)):
+            merged['draft'] = '\n\n'.join(dr_parts)
+        if ed_parts:
+            prev = merged.get('editorial_requirements')
+            merged['editorial_requirements'] = ([prev] if prev else []) + ed_parts
+        if rec_parts:
+            prev = merged.get('research_notes')
+            merged['research_notes'] = ([prev] if prev else []) + rec_parts
+        data = merged
+    if 'draft' not in data:
+        for wrap in ('case', 'input', 'payload', 'data', 'task_case', 'example'):
+            inner = data.get(wrap)
+            if isinstance(inner, dict) and any(k in inner for k in DRAFT_KEYS):
+                merged = dict(inner)
+                for k, v in data.items():
+                    if k != wrap and k not in merged:
+                        merged[k] = v
+                data = merged
+                break
     case_id = None
-    for k in ('case_id', 'caseId', 'id', 'challenge_case_id'):
+    for k in ('case_id', 'caseId', 'case-id', 'id', 'challenge_case_id', 'case_no', 'case_number'):
         if data.get(k):
             case_id = str(data[k])
             break
@@ -190,6 +254,10 @@ def load_case(path):
                     break
     if not draft.strip() and scanned['draft']:
         draft = '\n\n'.join(x['text'] for x in scanned['draft'])
+    if not draft.strip() and len(scanned['records']) == 1 and not scanned['editorial'] and len(scanned['records'][0]['text'].strip()) >= 40:
+        draft = scanned['records'][0]['text']
+        notes.append('draft taken from the only material file: ' + scanned['records'][0]['name'])
+        scanned['records'] = []
     if not draft.strip():
         raise CaseError('draft not found: provide a draft/manuscript field or a draft file under materials/')
     _, rv = _find_first(data, RECORD_KEYS)
@@ -262,9 +330,17 @@ def parse_records(raw_list):
         if not text:
             return
         sents = TX.split_sentences_with_offsets(text)
-        parts = [s['text'] for s in sents if not s.get('heading')] or [TX.normalize_ws(text)]
+        parts = []
+        cur_hint = hint
+        for s in sents:
+            if s.get('heading'):
+                cur_hint = TX.heading_title(s['text']) or hint
+                continue
+            parts.append((s['text'], cur_hint))
+        if not parts:
+            parts = [(TX.normalize_ws(text), hint)]
         k = 0
-        for part in parts:
+        for part, part_hint in parts:
             if not part.strip():
                 continue
             seq[0] += 1
@@ -275,7 +351,7 @@ def parse_records(raw_list):
                 rid = str(explicit_id) + '.' + str(k)
             else:
                 rid = 'R' + str(seq[0])
-            out.append({'id': rid, 'text': part, 'tag': classify_record(part, hint), 'tokens': TX.content_tokens(part), 'numbers': set(TX.extract_numbers(part))})
+            out.append({'id': rid, 'text': part, 'tag': classify_record(part, part_hint), 'tokens': TX.content_tokens(part), 'numbers': set(TX.extract_numbers(part))})
 
     def walk(val, hint=None, parent_id=None):
         if val is None:
@@ -309,7 +385,7 @@ KEEP_KEY_CUES = ('must_keep', 'preserve', 'must_preserve', 'retain', 'keep_text'
 SCOPE_KEY_CUES = ('scope', 'authorized', 'allowed_section', 'target_section', 'editable', 'sections')
 QUOTE_KEY_CUES = ('quotation', 'quote')
 LANG_KEY_CUES = ('language', 'locale', 'lang')
-PLAIN_SECTIONS = ('methods', 'results', 'discussion', 'introduction', 'conclusion', 'conclusions', 'references', 'funding', 'limitations', 'abstract', 'background')
+PLAIN_SECTIONS = ('method', 'methods', 'results', 'discussion', 'introduction', 'conclusion', 'conclusions', 'references', 'funding', 'limitations', 'abstract', 'background', 'appendix')
 
 
 def _match_section_names(text):
@@ -342,35 +418,51 @@ def parse_editorial(raw_list, draft, sections):
         'locked_sections': [], 'locked_texts': [], 'authorized_sections': [],
         'quote_lock_sections': [], 'language': None, 'notes': [], 'refs': [],
         'missing_sections': [],
+        'locked_refs': {'locked_sections': {}, 'authorized_sections': {}, 'quote_lock_sections': {}, 'quoted_texts': []},
     }
     sec_keys = {s['key'] for s in sections}
     ref_n = [0]
 
     def add_ref(text):
         ref_n[0] += 1
-        ed['refs'].append({'ref': 'E' + str(ref_n[0]), 'text': TX.normalize_ws(text)})
+        ref = 'E' + str(ref_n[0])
+        ed['refs'].append({'ref': ref, 'text': TX.normalize_ws(text)})
+        return ref
+
+    def bind(kind, val, ref):
+        lr = ed['locked_refs']
+        if kind == 'quoted_texts':
+            lr['quoted_texts'].append((val, ref))
+            return
+        bucket = lr[kind].setdefault(val, [])
+        if ref not in bucket:
+            bucket.append(ref)
 
     def add_unique(key, val):
         if val and val not in ed[key]:
             ed[key].append(val)
 
     def add_sec(sec, key):
-        if sec in sec_keys:
-            add_unique(key, sec)
-        else:
-            if sec not in ed['missing_sections']:
-                ed['missing_sections'].append(sec)
-            ed['notes'].append('section named in requirements not found in draft: ' + sec)
+        targets = [sec] if sec in sec_keys else [v for v in LX.SECTION_ALIASES.get(sec, ()) if v in sec_keys]
+        if targets:
+            for t in targets:
+                add_unique(key, t)
+            return targets
+        if sec not in ed['missing_sections']:
+            ed['missing_sections'].append(sec)
+        ed['notes'].append('section named in requirements not found in draft: ' + sec)
+        return []
 
     def parse_text(text, owner_hint=None):
         text = (text or '').strip()
         if not text:
             return
         for raw_line in text.splitlines():
-            line = raw_line.strip()
+            line = re.sub(r'^[-*\u2022]\s+', '', raw_line.strip()).strip()
             if not line or line.startswith('#'):
                 continue
             matched = False
+            bindings = []
             for clause in [c.strip() for c in re.split(r'[;；]', line) if c.strip()]:
                 quotes = TX.extract_quoted_spans(clause)
                 secs = [_norm_section(x) for x in _match_section_names(clause)]
@@ -380,30 +472,58 @@ def parse_editorial(raw_list, draft, sections):
                     if local:
                         for s in local:
                             add_unique('quote_lock_sections', s)
+                            bindings.append(('quote_lock_sections', s))
                     else:
                         add_unique('quote_lock_sections', '__all__')
+                        bindings.append(('quote_lock_sections', '__all__'))
                     matched = True
-                if re.search(LX.LOCK_HINT, clause, LX.I):
-                    for _, _, q in quotes:
-                        add_unique('locked_texts', q)
-                    if not is_quote:
-                        for s in secs:
-                            add_sec(s, 'locked_sections')
+                handled_outside = False
+                targets = []
+                m_out = re.search(LX.OUTSIDE_HINT, clause, LX.I)
+                if m_out:
+                    tail = [_norm_section(x) for x in _match_section_names(clause[m_out.end():])]
+                    if tail:
+                        targets = tail
+                        handled_outside = True
+                m_zh = re.search(LX.OUTSIDE_ZH, clause)
+                if m_zh and not targets:
+                    mid = [_norm_section(x) for x in _match_section_names(m_zh.group(1))]
+                    if mid:
+                        targets = mid
+                        handled_outside = True
+                if handled_outside:
+                    for s in targets:
+                        for actual in add_sec(s, 'authorized_sections'):
+                            bindings.append(('authorized_sections', actual))
                     matched = True
-                elif re.search(LX.KEEP_HINT, clause, LX.I):
-                    for _, _, q in quotes:
-                        add_unique('locked_texts', q)
-                    if not quotes:
-                        ed['notes'].append(TX.normalize_ws(clause))
-                    matched = True
+                else:
+                    if re.search(LX.LOCK_HINT, clause, LX.I):
+                        for _, _, q in quotes:
+                            add_unique('locked_texts', q)
+                            bindings.append(('quoted_texts', q))
+                        if not is_quote:
+                            for s in secs:
+                                for actual in add_sec(s, 'locked_sections'):
+                                    bindings.append(('locked_sections', actual))
+                        matched = True
+                    elif re.search(LX.KEEP_HINT, clause, LX.I):
+                        for _, _, q in quotes:
+                            add_unique('locked_texts', q)
+                            bindings.append(('quoted_texts', q))
+                        if not quotes:
+                            ed['notes'].append(TX.normalize_ws(clause))
+                        matched = True
                 if re.search(LX.SCOPE_HINT, clause, LX.I) and secs:
                     for s in secs:
-                        add_sec(s, 'authorized_sections')
+                        for actual in add_sec(s, 'authorized_sections'):
+                            bindings.append(('authorized_sections', actual))
                     matched = True
                 if re.search(r'keep[^.]*\benglish\b|use\s+english|write\s+in\s+english|保持英文|用英文|保持中文|用中文|不要翻译|不翻译', clause, LX.I):
                     ed['language'] = 'zh' if re.search(r'chinese|中文', clause, LX.I) else 'en'
             if matched:
-                add_ref(line)
+                ref = add_ref(line)
+                for kind, val in bindings:
+                    bind(kind, val, ref)
             else:
                 ed['notes'].append(TX.normalize_ws(line))
         if owner_hint:
@@ -431,18 +551,21 @@ def parse_editorial(raw_list, draft, sections):
                             continue
                         if s in draft and len(s) >= 12:
                             add_unique('locked_texts', s)
-                            add_ref(s)
+                            ref = add_ref(s)
+                            bind('quoted_texts', s, ref)
                             continue
                         qs = TX.extract_quoted_spans(s)
                         secs = [_norm_section(x) for x in _match_section_names(s)]
                         if qs:
+                            ref = add_ref(s)
                             for _, _, q in qs:
                                 add_unique('locked_texts', q)
-                            add_ref(s)
+                                bind('quoted_texts', q, ref)
                         elif secs and len(s) < 80:
+                            ref = add_ref(s)
                             for key_sec in secs:
-                                add_sec(key_sec, 'locked_sections')
-                            add_ref(s)
+                                for actual in add_sec(key_sec, 'locked_sections'):
+                                    bind('locked_sections', actual, ref)
                         else:
                             parse_text(s, None)
                     continue
@@ -452,22 +575,25 @@ def parse_editorial(raw_list, draft, sections):
                         if not s:
                             continue
                         qs = TX.extract_quoted_spans(s)
+                        ref = add_ref(s)
                         if s in draft and len(s) >= 12:
                             add_unique('locked_texts', s)
+                            bind('quoted_texts', s, ref)
                         for _, _, q in qs:
                             add_unique('locked_texts', q)
+                            bind('quoted_texts', q, ref)
                         if not qs and s not in draft:
                             ed['notes'].append(TX.normalize_ws(s))
-                        add_ref(s)
                     continue
                 if any(c in kl for c in SCOPE_KEY_CUES):
                     for item in (v if isinstance(v, list) else [v]):
                         s = extract_text(item).strip()
                         if not s:
                             continue
+                        ref = add_ref(s)
                         for key_sec in [_norm_section(x) for x in _match_section_names(s)]:
-                            add_sec(key_sec, 'authorized_sections')
-                        add_ref(s)
+                            for actual in add_sec(key_sec, 'authorized_sections'):
+                                bind('authorized_sections', actual, ref)
                     continue
                 if any(c in kl for c in LANG_KEY_CUES) and isinstance(v, str):
                     ed['language'] = 'zh' if re.search(r'chinese|zh|中文', v, LX.I) else ('en' if re.search(r'english|\ben\b', v, LX.I) else None)

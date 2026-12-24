@@ -1,13 +1,14 @@
 ---
 name: experiment-optimize
 description: >-
-  实验参数的约束优化（Constrained Optimization of Experimental Parameters）。
+  实验参数优化建议与实验方案设计（Constrained Optimization of Experimental Parameters）。
   当输入给出有限参数域、成本/时间/预约合同、响应解析表达式或历史数据、硬/软约束与 2-3 个版本化候选方案时，
   确定性地枚举可行域并推荐最优可行方案，审计并修复候选方案，诊断不可行冲突（MUS 与松弛选项），
-  生成带预算与停止判据的分轮搜索计划、实验执行方案、敏感性分析、证据与风险，
-  并按 output_contract 组装、校验 /app/output/result.json。
+  生成带预算与停止判据的分轮搜索计划、实验执行方案、敏感性分析、依据与风险、确认项，
+  覆盖关键参数、响应指标、搜索策略与实验成本口径，并按 output_contract 组装、校验 /app/output/result.json。
   关键词：constrained optimization, experimental parameters, finite domain, budget contract,
-  candidate plan audit, infeasibility, surrogate model, output_contract。
+  candidate plan audit, infeasibility, surrogate model, output_contract, basis and risks, confirmations,
+  实验参数优化建议, 实验方案设计。
 ---
 
 # experiment-optimize
@@ -27,10 +28,14 @@ description: >-
 - 输入给出 2-3 个版本化候选方案（candidate plans），需要判定可行性、解释违反项并给出最近的可行修复。
 - 输入没有解析响应公式，只有历史实验记录（含缺失、非数值或域外取值需要清洗），需要拟合替代模型并给出预测不确定度。
 - 需要解释“为什么无解”：给出最小不可满足约束子集（MUS）、逐条松弛选项、所需最小改动与人工升级路径。
+- 任务要求输出“实验参数优化建议”或“实验方案设计”，需要关键参数、响应指标口径、搜索策略、实验成本、
+  可行域、依据与风险、确认项，或按实验方案设计模板给出假设、变量、对照、步骤、资源与判读标准。
 - 任务要求分轮搜索计划（每轮新实验点、预算占用、停止判据、自适应规则）、实验执行方案或 output_contract 字段映射与校验。
-- 输入可能把上述内容放在不同层级或同义键名下（如 objective/goal、budget/max_cost、booking/max_runs），
-  或使用 response_definition、hard_constraints/soft_constraints、resource_contract/booking_contract、
-  candidate_plan_versions、required_validation、domain 字典等变体写法，需要先规范化再求解。
+- 输入可能把上述内容放在不同层级或同义键名下（如 objective/goal、budget/max_cost、booking/max_runs、
+  bounded_parameter_optimization/hypothesis/response_definition/hard_constraints/soft_constraints/
+  resource_contract/booking_contract/candidate_plan_versions/required_validation/domain 字典），
+  表达式带 math./np. 前缀、ln()、比较短语或单个 `=`，预算/预约写成嵌套字典，证据以 sources 字典 + quote 给出；
+  这些写法会先规范化再求解，未知参数或变量的约束降级为 unsupported 并写入风险与确认项。
 
 不触发：连续黑箱优化且无有限域/无历史数据；纯文献调研或不需要约束可行性与成本核算的任务。
 
@@ -41,7 +46,7 @@ description: >-
 | Skill 根目录 | `/skills/weekly-skill`（脚本在 `/skills/weekly-skill/scripts/optplan.py`） |
 | 任务输入 | `/input/case.json`（案例数据）与 `/input/task.md`（任务说明与输出要求） |
 | 工作目录 | `/app/work`（中间结果、报告、override 与 fills 文件） |
-| 最终输出 | `/app/output/result.json`（UTF-8 JSON，无 NaN/Infinity，无时间戳；可由 `solve --contract` 直接写出） |
+| 最终输出 | `/app/output/result.json`（UTF-8 JSON，无 NaN/Infinity，无时间戳；输入含 output_contract 时 `solve` 默认自动映射合同字段并写出最终结果，`--no-contract` 可关闭映射） |
 | 运行依赖 | 仅 Python 3 标准库；脚本确定性、可离线重复运行 |
 | 运行方式 | `python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py <subcommand> ...` |
 
@@ -50,9 +55,10 @@ description: >-
 
 ## 工作流
 
-1. **读懂任务与输入**：读取 `/input/task.md` 与 `/input/case.json`，确认 case_id、参数域、响应定义
-   （解析表达式或历史记录）、资源合同（成本明细/预算/预约）、约束列表、候选方案、搜索预算与 output_contract。
-   不要读取或输出任何凭据、令牌或个人会话内容。
+1. **读懂任务与输入**：读取 `/input/task.md`、`/input/case.json` 与 `/input` 下实际提供的科研材料
+   （文本文件或 PDF 原文文本），确认 case_id、参数域、响应定义（解析表达式或历史记录）、资源合同
+   （成本明细/预算/预约）、约束列表、候选方案、搜索预算与 output_contract；把响应、约束、价格和证据
+   逐条对应到材料来源，不凭领域标签或文件名补造数据、价格或引文。不要读取或输出任何凭据、令牌或个人会话内容。
 2. **规范化检查**：
    `python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py inspect --case /input/case.json`
    查看解析出的参数、约束、资源、响应、历史行数、候选方案、output_contract 字段、未支持约束与 validation 结果。
@@ -62,25 +68,35 @@ description: >-
    `/skills/weekly-skill/assets/spec_template.json`。无法自动识别的约束不要静默忽略：inspect 会列出
    unsupported constraints，必须在 override 中显式编码或在结果中声明。
 4. **求解**（默认不带 `--spec`；仅当第 3 步确实写出了 `/app/work/spec.json` 才追加 `--spec /app/work/spec.json`）：
-   `python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py solve --case /input/case.json --out /app/output/result.json --report /app/work/report.md --contract`
-   （输入含 output_contract 时加 `--contract`，求解与合同字段映射一次完成；`--contract` 的映射/复核若出错只记警告，不会丢弃已求出的方案）。求解器枚举有限域，逐点精确计算成本/时间/响应/违反项，
+   `python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py solve --case /input/case.json --out /app/output/result.json --report /app/work/report.md`
+   （输入含 output_contract 时 `solve` 默认自动完成合同字段映射与复核，无需额外参数；`--contract` 仅作兼容保留，
+   `--no-contract` 可先只输出规范结果供之后手动 `compose`；映射/复核若出错只记警告，不会丢弃已求出的方案）。
+   求解器枚举有限域，逐点精确计算成本/时间/响应/违反项，
    推荐最优可行方案，生成 top alternatives、近优带（near-optimal band）与参数允许范围、
    成本-响应 Pareto 前沿、敏感性、候选方案审计与最近可行修复、不可行分析（MUS 与松弛）、
-   分轮搜索计划与停止判据、实验执行方案、顶层 `constraints` 清单（每条约束在推荐方案上的状态
-   satisfied/violated/violated_soft/not_evaluated）、`validation` 块（输入 required_validation 要求 +
-   自动复核的 automated_checks 及结论）、风险/异常/确认项/假设/证据，并在 provenance 中做内部一致性校验。
+   分轮搜索计划与停止判据、实验执行方案（含 hypothesis 与 resources 清单）、顶层 `constraints` 清单
+   （每条约束在推荐方案上的状态 satisfied/violated/violated_soft/not_evaluated）、
+   `validation` 块（输入 required_validation 要求 + 自动复核的 automated_checks 及结论）、
+   `basis_and_risks`（证据/风险/异常处理合并视图）与 `baseline_comparison`（朴素基线与候选审计对照）、
+   风险/异常/确认项/假设/证据，并在 provenance 中做内部一致性校验。
+   规范化阶段会清理 math./np. 前缀与 ln()、把响应上下限转为自动约束 `R_response_limit*`、支持 response 名称与
+   附加响应别名、嵌套预算/预约字典、带单位的单价/数量字符串以及 sources 字典 + quote 证词格式；
+   无法解析的约束降级为 unsupported 而非中断求解。
    `solve` 不会以 traceback 崩溃：输入损坏、参数域非法或任何内部错误时，仍向 `--out` 写出 `status: undetermined`
    的诚实结果（`diagnostics.error` 说明原因，合同字段保持 null 并列入 `contract_gaps`），但退出码为 1 且 stderr 明确
    说明求解失败——不要把 `undetermined` 当成功，按错误信息修正输入或 override 后重跑。
-5. **按 output_contract 组装**（输入含 output_contract/output_fields/required_fields 等字段时）：
-   优先在 solve 时加 `--contract` 一步完成；若已有 solve 结果或需要人工补字段，再用
-   `python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py compose --case /input/case.json --spec /app/work/spec.json --result /app/work/result.json --fills /app/work/fills.json --out /app/output/result.json`
+5. **按 output_contract 组装与补字段**（输入含 output_contract/output_fields/required_fields 等字段时）：
+   `solve` 已默认自动映射合同字段（`--contract` 仅作兼容）；若已有 `--no-contract` 的规范结果或需要人工补字段，再用
+   `python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py compose --case /input/case.json --result /app/work/result.json --fills /app/work/fills.json --out /app/output/result.json`
+   （仅当确实写了 `/app/work/spec.json` 时才追加 `--spec /app/work/spec.json`）。
    `compose` 把规范结果字段映射到合同字段名（支持别名与中文名匹配、描述匹配，如 best_plan→recommended_plan、
-   stop_criteria→search_strategy、plan_audit→candidate_plans、validation_checks→validation、risk_list→risks），
+   stop_criteria→search_strategy、plan_audit→candidate_plans、validation_checks→validation、risk_list→risks、
+   basis_and_risks→basis_and_risks、confirmation_items→confirmations、cost_and_time→resources），
    `fills.json` 用于人工补充无法从结果推导的字段（例如联系人、审批备注）。仍有缺口时输出 `contract_gaps`
    并在标准输出给出 warning，如实保留 null 并在 `confirmations`/`assumptions` 说明，不要臆造。
 6. **校验**：
-   `python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py verify --case /input/case.json --spec /app/work/spec.json --result /app/output/result.json`
+   `python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py verify --case /input/case.json --result /app/output/result.json`
+   （仅当写了 `/app/work/spec.json` 时才追加 `--spec /app/work/spec.json`）。
    校验会重新独立求解并比对 case_id、合同字段齐全性、status、推荐方案参数/响应/成本/违反项与候选方案状态；
    退出码 0 表示通过，非 0 表示需修复（例如先 compose 或重新 solve）。可重复运行，结果字节级一致。
 7. **交付**：把通过校验的结果写到 `/app/output/result.json`；在最终回答中简要说明推荐方案、成本/时间、
@@ -101,20 +117,20 @@ description: >-
 # 1) 检查输入并查看规范化结果与警告
 python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py inspect --case /input/case.json
 
-# 2) 直接求解并输出 JSON 与 Markdown 报告
-python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py solve --case /input/case.json --out /app/work/result.json --report /app/work/report.md
+# 2) 直接求解并输出 JSON 与 Markdown 报告（输入含 output_contract 时自动映射合同字段）
+python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py solve --case /input/case.json --out /app/output/result.json --report /app/work/report.md
 
-# 2b) 输入含 output_contract 时，一步求解并映射合同字段写出最终结果
-python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py solve --case /input/case.json --out /app/output/result.json --report /app/work/report.md --contract
+# 2b) 关闭自动映射，只写出规范结果供后续手动 compose
+python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py solve --case /input/case.json --out /app/work/result.json --report /app/work/report.md --no-contract
 
 # 3) 带 spec override（仅在确实写出了 /app/work/spec.json 时使用；文件缺失会以退出码 1 回退）
 python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py solve --case /input/case.json --spec /app/work/spec.json --out /app/work/result.json --report /app/work/report.md
 
-# 4) 按 output_contract 组装、补字段、写出最终结果
-python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py compose --case /input/case.json --spec /app/work/spec.json --result /app/work/result.json --fills /app/work/fills.json --out /app/output/result.json
+# 4) 按 output_contract 组装、补字段、写出最终结果（仅当有 /app/work/spec.json 时加 --spec）
+python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py compose --case /input/case.json --result /app/work/result.json --fills /app/work/fills.json --out /app/output/result.json
 
-# 5) 校验结果可复现
-python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py verify --case /input/case.json --spec /app/work/spec.json --result /app/output/result.json
+# 5) 校验结果可复现（仅当有 /app/work/spec.json 时加 --spec）
+python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py verify --case /input/case.json --result /app/output/result.json
 
 # 6) 用内置虚构样例自检（打印报告并对照朴素基线）
 python3 -B -X utf8 /skills/weekly-skill/scripts/optplan.py demo --out /app/work/demo_report.md
@@ -128,7 +144,7 @@ sys.path.insert(0, '/skills/weekly-skill/scripts')
 import opt_io, opt_solver
 raw = opt_io.load_json('/input/case.json')
 spec = opt_solver.build_spec(raw)
-result, model = opt_solver.solve_case(raw, compose=True)  # compose=True 等价于 CLI 的 --contract
+result, model = opt_solver.solve_case(raw, compose=True)  # compose=True 等价于 CLI 的自动合同映射（也兼容 --contract）
 out = opt_solver.compose_result(spec, result, fills={'lab_contact_note': '待实验室负责人确认'})
 assert opt_solver.verify_result(spec, out)['passed']
 ```
@@ -138,7 +154,14 @@ assert opt_solver.verify_result(spec, out)['passed']
 - 仅处理有限离散域（列表、定值或带步长的区间）；连续域会被均匀取 5 个水平作为假设并写入 notes，不能替代连续优化器。
 - 响应替代模型只支持带类别哑变量的二次/线性 OLS（贪心剔除共线项）、最近邻加权和均值回退；不拟合交互以外的非线性项，
   也不外推超出观测范围的数值参数（会标注 extrapolation=true）。
-- 不支持的约束写法不会被猜测或忽略：会记录在 unsupported_constraints 中，需要人工在 spec override 里显式编码。
+- 不支持的约束写法不会被猜测或忽略：未知参数/变量的 bound/allowed/implies/not_both/linear 约束会降级为 unsupported，
+  与无法解析的表达式一起记录在 unsupported_constraints、risks 与 confirmations 中，需要人工在 spec override 里显式编码。
+- 规范化只识别文档列出的键名/别名与表达式清洗规则（math./numpy/np. 前缀、ln()、≤/≥ 与比较短语、单个 `=`→`==`、
+  首部单标识符赋值）；未列出的变体键名不会被猜测，需用 spec override 补充。
+- 响应上下限（min/max）会转为自动约束 `R_response_limit`（多条时 `_2` 后缀）参与可行域；若上下限或别名约束写错，
+  应在 spec override 修正后重算。
+- 只使用 /input 下实际可读的文本或 PDF 文本证据；扫描版 PDF、图片或缺失原文的材料不会凭空补齐，
+  证据条目只引用输入中实际出现的 locator 与 quote。
 - 不做真实实验、不联网核价、不替代安全/伦理/采购审批；所有价格、预约、响应均按输入合同与假设计算，缺少的字段保持 null 并列为确认项。
 - 候选方案修复以“水平步数距离”最小为目标（类别按 1 步计），在并列时由确定性排序决定，可能不是主观最优的替代方案。
 - 成本明细的表达式数量使用有限精度十进制运算，个别项可能出现 1e-16 量级尾差，展示时统一四舍五入到分或合理有效位。
@@ -156,4 +179,4 @@ assert opt_solver.verify_result(spec, out)['passed']
 - `scripts/optplan.py`：命令行入口（`inspect`/`solve`/`compose`/`verify`/`demo`）。
 - `scripts/opt_expr.py`、`opt_io.py`、`opt_normalize.py`、`opt_model.py`、`opt_solver.py`、`opt_report.py`：安全表达式、精确数值与单位、
   规范化与校验、模型与替代拟合、求解与组装校验、Markdown 报告。
-- `assets/demo_case.json`、`fit_case.json`、`conflict_case.json`、`spec_template.json`：全部为虚构合成样例，仅用于自测与演示。
+- `assets/demo_case.json`、`fit_case.json`、`conflict_case.json`、`organizer_case.json`、`spec_template.json`：全部为虚构合成样例，仅用于自测与演示。

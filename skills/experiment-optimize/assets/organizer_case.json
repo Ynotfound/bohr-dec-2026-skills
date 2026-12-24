@@ -1,0 +1,218 @@
+{
+  "case_id": "organizer-style-fictional-004",
+  "fictional": true,
+  "title": "Fictional organizer-style case: bounded parameter optimization with resource, booking, candidate plans and validation",
+  "objective": "Fictional planning scenario (not a real lab or vendor quote): maximize the fictional conversion response within a bounded parameter domain, an explicit resource/booking contract, three versioned candidate plans and required validation.",
+  "sources": {
+    "S1": {
+      "title": "Fictional catalyst study 2025",
+      "locator": "Table 2",
+      "quote": "Yield rises up to 60 degC then plateaus"
+    },
+    "S2": {
+      "title": "Fictional equipment manual",
+      "locator": "Section 4.1",
+      "quote": "Instrument booking is capped at 2 h per campaign"
+    }
+  },
+  "bounded_parameter_optimization": {
+    "hypothesis": "Fictional hypothesis: the fictional conversion response rises with temperature up to about 60 degC and with flow up to 3 units while cost and booked instrument hours stay inside the contract.",
+    "bounded_parameters": [
+      {
+        "name": "temp_c",
+        "unit": "degC",
+        "min": 40,
+        "max": 80,
+        "step": 10
+      },
+      {
+        "name": "flow",
+        "unit": "L/h",
+        "values": [
+          1,
+          2,
+          3
+        ]
+      },
+      {
+        "name": "mode",
+        "unit": "",
+        "values": [
+          "batch",
+          "continuous"
+        ]
+      }
+    ],
+    "response_definition": {
+      "name": "yield_pct",
+      "unit": "%",
+      "direction": "maximize",
+      "expression": "yield_pct = (45 if mode == 'batch' else 42) + 0.5*temp_c - 0.004*(temp_c-60)^2 + 2*flow",
+      "measurement": "fictional HPLC assay after a fictional 30 min hold",
+      "tolerance": 2.0,
+      "uncertainty": 1.2,
+      "min": 60,
+      "max": 95
+    },
+    "hard_constraints": [
+      {
+        "id": "H1",
+        "constraint": "yield_pct >= 65"
+      },
+      {
+        "id": "H2",
+        "param": "temp_c",
+        "op": "<=",
+        "value": 70
+      },
+      {
+        "id": "H3",
+        "expression": "flow = 3 or temp_c <= 60"
+      },
+      {
+        "id": "H4",
+        "if": "mode = 'continuous'",
+        "then": "temp_c <= 60"
+      }
+    ],
+    "soft_constraints": [
+      {
+        "id": "S1",
+        "expression": "flow >= 2",
+        "reason": "prefer at least two flow units for throughput"
+      }
+    ],
+    "resource_contract": {
+      "currency": "USD",
+      "budget": {
+        "per_run": 60,
+        "total": 400
+      },
+      "price_items": [
+        {
+          "id": "P1",
+          "item": "heating",
+          "unit": "kWh",
+          "unit_price": "$0.50/kWh",
+          "quantity": "0.2*temp_c",
+          "source": "fictional tariff"
+        },
+        {
+          "id": "P2",
+          "item": "reagent",
+          "unit": "mL",
+          "unit_price": "2.5 USD/mL",
+          "quantity": "1.5*flow",
+          "source": "fictional catalog"
+        },
+        {
+          "id": "P3",
+          "item": "instrument time",
+          "unit": "hour",
+          "unit_price": 12,
+          "quantity": "0.025*temp_c + 0.1*flow",
+          "source": "fictional booking rate"
+        }
+      ],
+      "booking_contract": {
+        "max_runs": 6,
+        "max_total_hours": 2
+      }
+    },
+    "candidate_plan_versions": [
+      {
+        "id": "v1",
+        "version": "1",
+        "setpoints": {
+          "temp_c": 60,
+          "flow": 3,
+          "mode": "batch"
+        },
+        "notes": "fictional candidate matching the expected optimum"
+      },
+      {
+        "id": "v2",
+        "version": "2",
+        "setpoints": {
+          "temp_c": 70,
+          "flow": 3,
+          "mode": "batch"
+        },
+        "notes": "fictional candidate that exceeds the 2 h booking limit"
+      },
+      {
+        "id": "v3",
+        "version": "3",
+        "setpoints": {
+          "temp_c": 50,
+          "flow": 1,
+          "mode": "continuous"
+        },
+        "notes": "fictional candidate violating the soft throughput preference"
+      }
+    ],
+    "required_validation": [
+      {
+        "id": "V1",
+        "item": "calibrate the fictional temperature sensor",
+        "method": "fictional two-point check",
+        "owner": "fictional lab operator"
+      },
+      {
+        "id": "V2",
+        "item": "confirm the fictional booking slot",
+        "method": "fictional calendar check",
+        "owner": "fictional facility manager"
+      },
+      {
+        "id": "V3",
+        "item": "repeat the recommended point once",
+        "method": "fictional replicate run",
+        "owner": "fictional lab operator"
+      }
+    ],
+    "risks": [
+      {
+        "id": "R1",
+        "text": "Fictional risk: calibration drift of the temperature sensor",
+        "severity": "medium",
+        "mitigation": "run the fictional two-point check before the first run"
+      },
+      {
+        "id": "R2",
+        "text": "Fictional risk: the reagent lot differs from the catalog quote",
+        "severity": "medium",
+        "mitigation": "confirm the price with the fictional supplier before booking"
+      }
+    ],
+    "confirmations": [
+      {
+        "item": "fictional lab safety review",
+        "owner": "fictional safety officer"
+      },
+      {
+        "item": "fictional instrument slot confirmation",
+        "owner": "fictional facility manager"
+      }
+    ]
+  },
+  "output_contract": {
+    "format": "json",
+    "required_fields": {
+      "case_id": "identifier of the case",
+      "experiment_plan": "hypothesis, variables, controls, procedure, parameters, resources and readout criteria",
+      "basis_and_risks": "evidence locators, risks and exception handling",
+      "confirmation_items": "safety, ethics, equipment availability and expert confirmations",
+      "best_plan": "recommended parameter plan with predicted response, cost and time",
+      "key_parameters": "recommended values and allowed ranges",
+      "feasible_region": "feasible and near-optimal parameter ranges",
+      "response_metrics": "response definition, measurement method and tolerance",
+      "search_strategy": "staged search rounds and stop criteria",
+      "cost_and_time": "resource contract, cost breakdown and time budget",
+      "candidate_plan_audit": "status of the three candidate plan versions",
+      "validation_checks": "required validation items and automated checks",
+      "uncertainty": "prediction uncertainty and limitations",
+      "assumptions": "assumptions used by the planning scenario"
+    }
+  }
+}

@@ -145,7 +145,8 @@ def _fallback_result(raw, msg, input_name):
                        'violated': [], 'violated_soft': [],
                        'note': 'the solver stopped before a plan could be validated'},
         'search_strategy': None, 'experiment_plan': None, 'sensitivity': None, 'evidence': [], 'risks': [],
-        'exception_handling': [], 'confirmations': [], 'assumptions': [], 'uncertainty': None,
+        'exception_handling': [], 'basis_and_risks': {'evidence': [], 'risks': [], 'exception_handling': []},
+        'baseline_comparison': None, 'confirmations': [], 'assumptions': [], 'uncertainty': None,
         'provenance': {'tool': {'name': TOOL, 'version': VERSION}, 'input_file': input_name, 'spec_sha256': None,
                        'generated_at': None,
                        'determinism_note': 'deterministic error fallback: no timestamps, randomness or network access; no plan was computed',
@@ -200,10 +201,16 @@ def _emit_fallback(raw, msg, input_name, args):
 def cmd_solve(args):
     raw = None
     input_name = Path(args.case).name if args.case else ''
+    compose = bool(getattr(args, 'contract', False))
     try:
         raw = _load(args.case, 'case')
+        if not compose and not getattr(args, 'no_contract', False):
+            try:
+                compose = bool(opt_normalize.normalize_case(raw, input_name).get('contract_fields'))
+            except Exception:
+                compose = False
         override = _load(args.spec, 'spec override') if args.spec else None
-        result, model = opt_solver.solve_case(raw, override, source_name=input_name, compose=bool(args.contract))
+        result, model = opt_solver.solve_case(raw, override, source_name=input_name, compose=compose)
     except SystemExit as exc:
         return _emit_fallback(raw, _clean_msg(exc), input_name, args)
     except Exception as exc:
@@ -227,7 +234,7 @@ def cmd_solve(args):
     print('domain: ' + str(stats.get('grid_points')) + ' plans, ' + str(stats.get('fully_feasible')) + ' fully feasible, ' + str(stats.get('hard_feasible')) + ' hard feasible')
     if result.get('status') not in ('optimal', 'feasible_with_soft_violations'):
         print('note: no executable plan; see infeasibility and exception_handling in the result')
-    if getattr(args, 'contract', False):
+    if compose:
         cf = result.get('contract_fields') or []
         gaps = result.get('contract_gaps') or []
         print('contract fields: ' + str(len(cf)) + ' | gaps: ' + (', '.join(str(g) for g in gaps) or 'none'))
@@ -333,7 +340,8 @@ def main(argv=None):
     p.add_argument('--spec', default=None, help='optional spec override JSON')
     p.add_argument('--out', default=None, help='write the result JSON to this path')
     p.add_argument('--report', default=None, help='also write a markdown report to this path')
-    p.add_argument('--contract', action='store_true', help='also map output_contract fields onto the result in the same run (equivalent to compose with no fills)')
+    p.add_argument('--contract', action='store_true', help='map output_contract fields onto the result in the same run (already the default when the case defines an output contract; kept for compatibility)')
+    p.add_argument('--no-contract', action='store_true', help='skip mapping output_contract fields during solve; run compose separately if needed')
     p.set_defaults(func=cmd_solve)
     p = sub.add_parser('compose', help='map result fields onto output_contract fields, apply fills and verify')
     p.add_argument('--case', required=True, help='case JSON path (used for case_id and output_contract)')

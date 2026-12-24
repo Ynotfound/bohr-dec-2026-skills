@@ -161,7 +161,8 @@ class Model:
             rname = rx.get("name") or f"response_{j+1}"
             sym = opt_io.extra_symbol(rname, used)
             used.add(sym)
-            entry = {"name": rname, "symbol": sym, "unit": rx.get("unit", ""), "expression": None, "limit": rx.get("limit")}
+            entry = {"name": rname, "symbol": sym, "unit": rx.get("unit", ""), "expression": None,
+                     "limit": rx.get("limit"), "limits": rx.get("limits"), "alias": None}
             if rx.get("expression"):
                 e = SafeExpr(rx["expression"], self.placeholders)
                 unknown = e.names - (self.known_names - {"response"})
@@ -170,8 +171,17 @@ class Model:
                 entry["expression"] = e
             self.extra_responses.append(entry)
             self.known_names.add(sym)
+            if isinstance(rname, str) and rname.isidentifier() and rname not in self.known_names:
+                self.known_names.add(rname)
+                used.add(rname)
+                entry["alias"] = rname
         self._init_resource()
         self._init_response()
+        self.response_alias = None
+        rn = self.response_name
+        if isinstance(rn, str) and rn.isidentifier() and rn not in self.known_names and rn not in self.alias_names:
+            self.response_alias = rn
+            self.known_names.add(rn)
         self._compile_constraints()
 
     def _init_resource(self):
@@ -182,9 +192,10 @@ class Model:
         self.time_budget = D(r["time_budget_hours"], "resource.time_budget_hours") if r.get("time_budget_hours") is not None else None
         self.booking = r.get("booking") if isinstance(r.get("booking"), dict) else None
         if self.time_budget is None and self.booking:
-            for k in ("available_hours", "hours", "time_budget_hours", "booked_hours"):
-                if self.booking.get(k) is not None:
-                    self.time_budget = D(self.booking.get(k), "booking.available_hours")
+            low_bk = {str(k).lower(): v for k, v in self.booking.items()}
+            for k in ("available_hours", "hours", "time_budget_hours", "booked_hours", "total_hours", "max_total_hours", "max_hours", "instrument_hours", "time_budget"):
+                if low_bk.get(k) is not None:
+                    self.time_budget = D(low_bk.get(k), "booking.available_hours")
                     self.warnings.append("booking available_hours used as the instrument time budget")
                     break
         self.terms = []
@@ -244,6 +255,30 @@ class Model:
             self.response = SurrogateResponse(self, resp)
             self.response.description["n_excluded"] = len(self.spec.get("history") or []) - len(self.response.usable)
 
+    @staticmethod
+    def _limit_list(item):
+        lims = []
+        if isinstance(item.get("limits"), list):
+            lims.extend(item["limits"])
+        elif item.get("limit") is not None:
+            lims.append(item["limit"])
+        return [x for x in lims if isinstance(x, dict)]
+
+    def _append_limit_expr(self, out, target, lim, source):
+        op = lim.get("op")
+        val = lim.get("value")
+        if op not in ("<=", "<", ">=", ">") or val is None:
+            return
+        try:
+            v = D(val, source)
+        except InputError:
+            return
+        text = f"{target} {op} {opt_io.num_text(v)}"
+        for c in out:
+            if c.get("expr") == text:
+                return
+        out.append({"id": "R_response_limit", "kind": "expr", "expr": text, "severity": "hard", "source": source, "_auto": True})
+
     def _has_equivalent_constraint(self, combined, auto):
         ak = auto["kind"]
         for c in combined:
@@ -257,6 +292,9 @@ class Model:
                 return True
             if ak in ("max_cost", "max_time") and c.get("value") is not None and D(c["value"]) == auto["value"]:
                 return True
+            if ak == "expr" and c.get("expr") is not None and auto.get("expr") is not None:
+                if str(c.get("expr", "")).replace(" ", "") == str(auto.get("expr", "")).replace(" ", ""):
+                    return True
         return False
 
     def _compile_constraints(self):
@@ -276,6 +314,14 @@ class Model:
                 auto.append({"id": "R_time", "kind": "max_time", "value": self.time_budget, "severity": "hard", "source": "resource contract time budget", "_auto": True})
             else:
                 self.warnings.append("time budget given but no time model (time_expr or hour-priced terms); R_time is not enforced")
+        resp_limits = []
+        resp = self.spec.get("response") or {}
+        for lim in self._limit_list(resp):
+            self._append_limit_expr(resp_limits, self.response_alias or "response", lim, "response acceptance limit")
+        for er in self.extra_responses:
+            for lim in self._limit_list(er):
+                self._append_limit_expr(resp_limits, er.get("alias") or er["symbol"], lim, "extra response acceptance limit")
+        auto.extend(resp_limits)
         explicit = [c for c in (self.spec.get("constraints") or []) if c.get("kind") != "unsupported"]
         combined = []
         used_ids = set()
@@ -585,6 +631,8 @@ class Model:
                     if isinstance(val, bool) or not isinstance(val, (Decimal, int, float)):
                         raise EvalError("did not return a number")
                     full_env[er["symbol"]] = _dec(val)
+                    if er.get("alias"):
+                        full_env[er["alias"]] = full_env[er["symbol"]]
                     res["extra"][er["name"]] = full_env[er["symbol"]]
                 except EvalError as exc:
                     res["errors"].append(f"extra response {er['name']}: {exc}")
@@ -603,6 +651,8 @@ class Model:
                 res["uncertainty"] = pred["se"]
                 res["extrapolation"] = pred["extrapolation"]
             full_env["response"] = res["response"] if res["response"] is not None else Decimal(0)
+            if self.response_alias:
+                full_env[self.response_alias] = full_env["response"]
         except EvalError as exc:
             res["response_error"] = str(exc)
             res["undetermined"] = True

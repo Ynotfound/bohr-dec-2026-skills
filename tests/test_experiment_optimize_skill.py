@@ -581,18 +581,32 @@ class ReportCliTests(unittest.TestCase):
             rp = d / 'result.json'
             p = run(['solve', '--case', str(case), '--out', str(rp)])
             self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn('contract fields: 3 | gaps: lab_contact_note', p.stdout)
+            auto = json.loads(rp.read_text('utf-8'))
+            self.assertEqual(auto['contract_gaps'], ['lab_contact_note'])
+            self.assertEqual(auto['case_id'], 'demo-ec02b694-fictional-001')
+            self.assertIsNone(auto['lab_contact_note'])
+            self.assertEqual(len(auto['contract_fields']), 3)
             p = run(['verify', '--case', str(case), '--result', str(rp)])
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertIn('PASS contract_fields', p.stdout)
+            raw_rp = d / 'raw_result.json'
+            p = run(['solve', '--case', str(case), '--out', str(raw_rp), '--no-contract'])
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertNotIn('contract fields:', p.stdout)
+            self.assertNotIn('contract_fields', json.loads(raw_rp.read_text('utf-8')))
+            p = run(['verify', '--case', str(case), '--result', str(raw_rp)])
             self.assertEqual(p.returncode, 1)
             self.assertIn('FAIL contract_fields', p.stdout)
             comp1 = d / 'composed_bare.json'
-            p = run(['compose', '--case', str(case), '--result', str(rp), '--out', str(comp1)])
+            p = run(['compose', '--case', str(case), '--result', str(raw_rp), '--out', str(comp1)])
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
             self.assertIn('gaps: lab_contact_note', p.stdout)
             self.assertEqual(json.loads(comp1.read_text('utf-8'))['contract_gaps'], ['lab_contact_note'])
             fills = d / 'fills.json'
             fills.write_text(json.dumps({'lab_contact_note': 'TBD by lab owner'}), encoding='utf-8')
             comp2 = d / 'composed_full.json'
-            p = run(['compose', '--case', str(case), '--result', str(rp), '--fills', str(fills), '--out', str(comp2)])
+            p = run(['compose', '--case', str(case), '--result', str(raw_rp), '--fills', str(fills), '--out', str(comp2)])
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
             self.assertIn('gaps: none', p.stdout)
             self.assertIn('verification: passed', p.stdout)
@@ -601,6 +615,129 @@ class ReportCliTests(unittest.TestCase):
             self.assertEqual(out['lab_contact_note'], 'TBD by lab owner')
             p = run(['verify', '--case', str(case), '--result', str(comp2)])
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+
+class Round4Tests(unittest.TestCase):
+    def test_r4_expr_limits_booking_and_unsupported_isolation(self):
+        case = {
+            'case_id': 'fictional-r4-synthetic',
+            'fictional': True,
+            'title': 'Fictional synthetic r4 case',
+            'parameters': [{'name': 'temp_c', 'values': [10, 20, 30], 'unit': 'degC'},
+                           {'name': 'mode', 'values': ['a', 'b']}],
+            'response': {'name': 'yield_pct',
+                         'expression': 'yield_pct = 10 + 0.5*temp_c + 0.01*math.exp(0.01*temp_c) + ln(temp_c)',
+                         'min': 20, 'max': 25, 'measurement': 'fictional assay', 'tolerance': 1.0},
+            'constraints': [
+                {'id': 'H1', 'constraint': 'yield_pct >= 22'},
+                {'id': 'C_eq', 'expression': 'temp_c = 30 or temp_c = 20'},
+                {'id': 'C_cond', 'if': "mode = 'b'", 'then': 'temp_c <= 10'},
+                {'id': 'X1', 'kind': 'bound', 'param': 'ghost', 'max': 5},
+                {'id': 'X2', 'if': {'expr': 'ghost >= 1'}, 'then': 'temp_c <= 10'},
+            ],
+            'resource': {'currency': 'USD', 'budget': {'per_run': 10}, 'total_budget': 50,
+                         'terms': [{'id': 'T1', 'item': 'Catalyst', 'price': '2 USD/mL', 'quantity': '3 runs'}],
+                         'booking_contract': {'max_runs': 4, 'total_hours': 1.0}},
+            'candidate_plans': [{'id': 'p1', 'params': {'temp_c': 20, 'mode': 'a'}}],
+        }
+        spec = opt_solver.build_spec(case, source_name='r4.json')
+        self.assertEqual(opt_normalize.validate_spec(spec), [])
+        self.assertEqual(spec['response']['expression'], '10 + 0.5*temp_c + 0.01*exp(0.01*temp_c) + log(temp_c)')
+        self.assertEqual([(x['op'], float(x['value'])) for x in spec['response']['limits']], [('<=', 25.0), ('>=', 20.0)])
+        cs = {c['id']: c for c in spec['constraints']}
+        self.assertEqual((cs['H1']['kind'], cs['H1']['expr']), ('expr', 'yield_pct >= 22'))
+        self.assertEqual(cs['C_eq']['expr'], 'temp_c == 30 or temp_c == 20')
+        self.assertEqual(cs['C_cond']['if']['expr'], "mode == 'b'")
+        self.assertEqual(cs['C_cond']['then']['expr'], 'temp_c <= 10')
+        self.assertEqual(cs['X1']['kind'], 'unsupported')
+        self.assertEqual(cs['X2']['kind'], 'unsupported')
+        self.assertEqual(spec['unsupported_constraints'], ['X1', 'X2'])
+        self.assertTrue(any('X1' in str(n) for n in spec['notes']))
+        res0 = spec['resource']
+        self.assertEqual(float(res0['budget']), 10.0)
+        self.assertEqual(float(res0['total_budget']), 50.0)
+        self.assertEqual(float(res0['booking']['available_hours']), 1.0)
+        self.assertEqual(res0['booking']['max_runs'], 4)
+        self.assertEqual(float(res0['terms'][0]['unit_price']), 2.0)
+        self.assertEqual(float(res0['terms'][0]['quantity']), 3.0)
+        res, model = opt_solver.solve_case(case, source_name='r4.json')
+        self.assertEqual(res['status'], 'optimal')
+        rp = res['recommended_plan']
+        self.assertEqual(rp['params'], {'temp_c': 20, 'mode': 'a'})
+        self.assertAlmostEqual(float(rp['response']), 23.007946301135593, places=6)
+        self.assertEqual(float(rp['cost']), 6.0)
+        self.assertIsNone(rp['time_hours'])
+        self.assertEqual(rp['violations'], [])
+        cst = {c['id']: c for c in res['constraints']}
+        self.assertEqual(cst['R_response_limit']['expr'], 'yield_pct <= 25')
+        self.assertEqual(cst['R_response_limit_2']['expr'], 'yield_pct >= 20')
+        for cid in ('H1', 'C_eq', 'C_cond', 'R_budget', 'R_response_limit', 'R_response_limit_2'):
+            self.assertEqual(cst[cid]['status_on_recommended'], 'satisfied', cid)
+        self.assertEqual(float(model.time_budget), 1.0)
+        self.assertTrue(any('no time model' in w for w in res['diagnostics']['warnings']))
+        self.assertEqual([(c['id'], c['status']) for c in res['candidate_plans']], [('p1', 'feasible')])
+
+    def test_r4_organizer_asset_contract_and_baselines(self):
+        raw = load_asset('organizer_case.json')
+        self.assertIs(raw.get('fictional'), True)
+        self.assertIn('fictional', json.dumps(raw).lower())
+        spec = opt_solver.build_spec(raw, source_name='organizer_case.json')
+        self.assertEqual(opt_normalize.validate_spec(spec), [])
+        self.assertIn('Fictional hypothesis', spec['hypothesis_text'])
+        cs = {c['id']: c for c in spec['constraints']}
+        self.assertEqual((cs['H1']['kind'], cs['H1']['expr']), ('expr', 'yield_pct >= 65'))
+        self.assertEqual((cs['H2']['kind'], cs['H2']['param']), ('bound', 'temp_c'))
+        self.assertEqual(cs['H3']['expr'], 'flow == 3 or temp_c <= 60')
+        self.assertEqual(cs['H4']['if']['expr'], "mode == 'continuous'")
+        self.assertEqual(cs['H4']['then']['expr'], 'temp_c <= 60')
+        self.assertEqual(cs['S1']['severity'], 'soft')
+        self.assertEqual([(x['op'], float(x['value'])) for x in spec['response']['limits']], [('<=', 95.0), ('>=', 60.0)])
+        self.assertEqual(float(spec['resource']['budget']), 60.0)
+        self.assertEqual(float(spec['resource']['total_budget']), 400.0)
+        self.assertEqual(spec['resource']['booking']['max_runs'], 6)
+        self.assertEqual(float(spec['resource']['booking']['available_hours']), 2.0)
+        self.assertEqual([t['id'] for t in spec['resource']['terms']], ['P1', 'P2', 'P3'])
+        self.assertEqual([float(t['unit_price']) for t in spec['resource']['terms']], [0.5, 2.5, 12.0])
+        self.assertIn('Fictional catalyst study 2025: Yield rises up to 60 degC', spec['evidence'][0]['item'])
+        self.assertEqual(spec['evidence'][0]['source'], 'Table 2')
+        self.assertEqual(len(spec['candidate_plans']), 3)
+        self.assertEqual([v.get('id') for v in spec['validation_requirements']], ['V1', 'V2', 'V3'])
+        res, model = opt_solver.solve_case(raw, source_name='organizer_case.json', compose=True)
+        self.assertEqual(res['status'], 'optimal')
+        rp = res['recommended_plan']
+        self.assertEqual(rp['params'], {'temp_c': 60, 'flow': 3, 'mode': 'batch'})
+        self.assertEqual(float(rp['response']), 81.0)
+        self.assertEqual(float(rp['cost']), 38.85)
+        self.assertEqual(float(rp['time_hours']), 1.8)
+        self.assertEqual(rp['violations'], [])
+        cst = {c['id']: c for c in res['constraints']}
+        for cid in ('H1', 'H2', 'H3', 'H4', 'R_budget', 'R_time', 'R_response_limit', 'R_response_limit_2'):
+            self.assertEqual(cst[cid]['status_on_recommended'], 'satisfied', cid)
+        self.assertEqual([(c['id'], c['status']) for c in res['candidate_plans']],
+                         [('v1', 'feasible'), ('v2', 'repaired'), ('v3', 'feasible')])
+        v3 = [c for c in res['candidate_plans'] if c['id'] == 'v3'][0]
+        self.assertTrue(v3['soft_violations'])
+        bl = res['baseline_comparison']
+        self.assertEqual([b['name'] for b in bl['baselines']], ['naive_unconstrained_grid_opt', 'ignore_budget_contract'])
+        self.assertTrue(all(b['feasible_in_original'] is False for b in bl['baselines']))
+        self.assertEqual(bl['skill_recommended']['params'], rp['params'])
+        self.assertEqual(set(res['basis_and_risks']), {'evidence', 'risks', 'exception_handling'})
+        ep = res['experiment_plan']
+        self.assertIn('Fictional hypothesis', ep['hypothesis'])
+        self.assertEqual(ep['resources']['booking']['max_runs'], 6)
+        self.assertEqual(float(ep['resources']['budget_per_run']), 60.0)
+        self.assertEqual(res['contract_gaps'], [])
+        mapped = {m['field']: (m['status'], m['mapped_from']) for m in res['contract_fields']}
+        self.assertEqual(mapped['basis_and_risks'], ('mapped', 'basis_and_risks'))
+        self.assertEqual(mapped['confirmation_items'], ('mapped', 'confirmations'))
+        self.assertEqual(mapped['best_plan'], ('mapped', 'recommended_plan'))
+        self.assertEqual(mapped['key_parameters'], ('mapped', 'parameters'))
+        self.assertEqual(mapped['cost_and_time'], ('mapped', 'resources'))
+        self.assertEqual(mapped['candidate_plan_audit'], ('mapped', 'candidate_plans'))
+        self.assertEqual(mapped['validation_checks'], ('mapped', 'validation'))
+        self.assertTrue(res['provenance']['verification']['passed'])
+        res2, _ = opt_solver.solve_case(raw, source_name='organizer_case.json', compose=True)
+        self.assertEqual(json.dumps(res, ensure_ascii=False), json.dumps(res2, ensure_ascii=False))
 
 
 class VariantContractTests(unittest.TestCase):
@@ -851,13 +988,13 @@ def _forbidden_patterns():
 class AssetHygieneTests(unittest.TestCase):
     def test_assets_are_fictional_valid_and_unique(self):
         ids = []
-        for name in ('demo_case.json', 'fit_case.json', 'conflict_case.json'):
+        for name in ('demo_case.json', 'fit_case.json', 'conflict_case.json', 'organizer_case.json'):
             raw = load_asset(name)
             self.assertIs(raw.get('fictional'), True, name)
             text = (ASSETS / name).read_text('utf-8').lower()
             self.assertIn('fictional', text, name)
             ids.append(raw['case_id'])
-        self.assertEqual(len(set(ids)), 3)
+        self.assertEqual(len(set(ids)), 4)
         over = load_asset('spec_template.json')
         self.assertIsInstance(over, dict)
         raw, res, model = solve_asset('demo_case.json')

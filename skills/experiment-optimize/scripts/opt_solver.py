@@ -697,10 +697,18 @@ def build_experiment_plan(model, spec, rec_plan, near, search, status):
     completion.append('Every hard constraint has been checked against the recommended plan (recommended_plan.violations and soft_violations).')
     completion.append('Search strategy states the first runs, the adaptation rule and numeric stop criteria.')
     completion.append('Items in confirmations stay pending_confirmation until a responsible person approves them.')
+    res_summary = {'currency': model.currency, 'budget_per_run': _jnum(model.budget), 'total_budget': _jnum(model.total_budget),
+                   'time_budget_hours': _jnum(model.time_budget), 'booking': model.booking,
+                   'terms': [{'id': t['id'], 'item': t['item'], 'unit': t['unit'], 'unit_price': json_value(t['unit_price'])}
+                             for t in model.terms]}
+    if not spec.get('hypothesis_text'):
+        gaps.append('research hypothesis was not stated explicitly in the case input; confirm it from task.md')
     return {'objective': spec.get('objective_text') or '',
+            'hypothesis': spec.get('hypothesis_text') or '',
             'variables': variables, 'controls': controls,
             'controls_note': '' if controls else 'No control arm was given in the case input; add controls from the case materials or mark them as missing.',
             'procedure': procedure,
+            'resources': res_summary,
             'readout': {'response_name': model.response_name, 'unit': model.response_unit, 'direction': model.direction,
                         'measurement': model.measurement, 'tolerance': _jnum(model.tolerance),
                         'tolerance_source': 'declared in the case' if model.tolerance is not None else 'not declared; default bands used',
@@ -848,7 +856,7 @@ def _validation_block(model, spec, rec_plan):
     return constraints_list, validation
 
 
-def solve_model(model):
+def solve_model(model, with_baselines=True):
     spec = model.spec
     rows = scan_grid(model)
     grid_n = len(rows)
@@ -1104,8 +1112,14 @@ def solve_model(model):
               'candidate_plans': candidates, 'constraints': constraints_list, 'infeasibility': infeas,
               'validation': validation, 'search_strategy': search, 'experiment_plan': exp_plan,
               'sensitivity': sensitivity, 'evidence': evidence, 'risks': risks, 'exception_handling': exceptions,
+              'basis_and_risks': {'evidence': evidence, 'risks': risks, 'exception_handling': exceptions},
               'confirmations': confirmations, 'assumptions': assumptions, 'uncertainty': uncertainty,
               'provenance': prov, 'diagnostics': diagnostics}
+    if with_baselines:
+        try:
+            result['baseline_comparison'] = compare_baselines(model, result)
+        except Exception as exc:
+            result['baseline_comparison'] = {'error': type(exc).__name__ + ': ' + str(exc)[:200]}
     prov['verification'] = _internal_check(model, result)
     return result
 
@@ -1203,7 +1217,7 @@ def verify_result(spec, result):
         add('contract_fields', 'pass', str(len(spec.get('contract_fields') or [])) + ' contract field(s) present')
     try:
         fresh_model = opt_model.Model(spec)
-        fresh = solve_model(fresh_model)
+        fresh = solve_model(fresh_model, with_baselines=False)
     except InputError as exc:
         add('recompute', 'fail', 're-solve failed: ' + str(exc))
         return report()
@@ -1246,7 +1260,7 @@ def _ablation_spec(spec, drop_explicit=True, drop_budget=True):
         r['budget'] = None
         r['time_budget_hours'] = None
         if isinstance(r.get('booking'), dict):
-            r['booking'] = {k: v for k, v in r['booking'].items() if k not in ('available_hours', 'hours', 'time_budget_hours', 'booked_hours')}
+            r['booking'] = {k: v for k, v in r['booking'].items() if str(k).lower() not in ('available_hours', 'hours', 'time_budget_hours', 'booked_hours', 'total_hours', 'max_total_hours', 'max_hours', 'instrument_hours', 'time_budget')}
         s['resource'] = r
     return s
 

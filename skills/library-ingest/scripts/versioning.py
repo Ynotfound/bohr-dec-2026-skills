@@ -7,7 +7,9 @@ NUM_PATTERNS = [
     r'(?<![a-z0-9])v(?:er)?[._-]?(\d+)(?:[._](\d+))?(?![0-9])',
     r'(?<![a-z0-9])rev(?:ision)?[._-]?(\d+)(?![0-9])',
     r'第(\d+)版',
+    r'第([零〇一二三四五六七八九十]+)版',
     r'版本[._-]?(\d+)',
+    r'版本[._-]?([零〇一二三四五六七八九十]+)',
     r'(?<![0-9])(\d+)版',
 ]
 MARKER_PATTERNS = [
@@ -28,6 +30,28 @@ def _merge_spans(spans):
             out.append((a, b))
     return out
 
+_CN_DIGITS = {'一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10}
+
+def _cn_int(text):
+    if not text:
+        return None
+    if all(ch in '零〇一二三四五六七八九' for ch in text):
+        n = 0
+        for ch in text:
+            d = 0 if ch in '零〇' else _CN_DIGITS[ch]
+            n = n * 10 + d
+        return n
+    if '十' in text:
+        left, _, right = text.partition('十')
+        tens = _CN_DIGITS.get(left, 1) if left else 1
+        ones = _CN_DIGITS.get(right, 0) if right else 0
+        if left and left not in _CN_DIGITS:
+            return None
+        if right and right not in _CN_DIGITS:
+            return None
+        return tens * 10 + ones
+    return None
+
 def parse_version_tokens(stem):
     s = nfkc(stem or '')
     spans, nums = [], []
@@ -36,7 +60,12 @@ def parse_version_tokens(stem):
             major = m.group(1)
             if major is None:
                 continue
-            n = int(major)
+            if major.isdigit():
+                n = int(major)
+            else:
+                n = _cn_int(major)
+                if n is None:
+                    continue
             minor = m.group(2) if m.lastindex and m.lastindex >= 2 else None
             if 1900 <= n <= 2100 and not minor:
                 continue
@@ -183,17 +212,26 @@ def spot_mentions(text, needles):
     mentions.sort(key=lambda m: m['start'])
     return mentions
 
-SUPERSEDE = re.compile(r'supersed|replac|override|obsolet|deprecat|替代|取代|覆盖|替换|淘汰', re.I)
-ALIAS = re.compile(r'alias|identical|same content|same as|duplicate|copy of|副本|拷贝|备份|内容相同|完全相同|内容一致', re.I)
+SUPERSEDE = re.compile(r'supersed|replac|override|obsolet|deprecat|替代|取代|覆盖|替换|淘汰|更新了|更新为', re.I)
+ALIAS = re.compile(r'alias|identical|same content|same as|duplicate|copy of|副本|拷贝|备份|别名|内容相同|完全相同|内容一致|重复', re.I)
 RENAME = re.compile(r'renam|改名|重命名', re.I)
 PASSIVE = re.compile(r'被|superseded by|replaced by|obsoleted by', re.I)
-NEWER = re.compile(r'新版本|最新版本|更新版本|new version|newer|later version|updated version|latest version', re.I)
-OLDER = re.compile(r'旧版本|早期版本|之前版本|older version|earlier version|previous version', re.I)
+NEWER = re.compile(r'新版本|最新版本|更新版本|更新版|更新稿|新版|新稿|最新版|new version|newer|later version|updated version|latest version', re.I)
+OLDER = re.compile(r'旧版本|旧版|旧稿|早期版本|早期版|之前版本|之前版|原版|先前版本|older version|earlier version|previous version|prior version', re.I)
+FINAL = re.compile(r'终稿|定稿|最终版|最终稿|定本|final(?:ized)?(?:\s+(?:version|draft|report|copy))?(?![a-z])', re.I)
+DRAFT = re.compile(r'草稿|初稿|draft(?![a-z])|preliminary', re.I)
+REVISED = re.compile(r'修订版|修订稿|修订|修改版|revised|corrected', re.I)
 VERSIONISH = re.compile(r'version|版本|替代|取代|supersed|replac|alias|副本|deprecat|obsolet', re.I)
+
+_AFTER_IS = r'[^。;；,，]*(?:是|为|is)\s*$'
 
 def _pair_relation(gap, after2):
     g, a2 = gap or '', after2 or ''
     adj = g + ' || ' + a2
+    if re.fullmatch(r'\s*(?:->|→|=>|⇒|>)\s*', g):
+        return 'superseded_by_right'
+    if re.fullmatch(r'\s*(?:<-|←|<=|<)\s*', g):
+        return 'supersedes'
     if RENAME.search(adj):
         return 'rename'
     if PASSIVE.search(g) and (SUPERSEDE.search(g) or SUPERSEDE.search(a2)):
@@ -206,6 +244,12 @@ def _pair_relation(gap, after2):
         return 'superseded_by_right'
     if ALIAS.search(adj):
         return 'alias'
+    if FINAL.search(adj):
+        return 'superseded_by_right' if re.search(r'(?:终稿|定稿|最终版|最终稿|定本|final)' + _AFTER_IS, g, re.I) else 'supersedes'
+    if DRAFT.search(adj):
+        return 'supersedes' if re.search(r'(?:草稿|初稿|draft)' + _AFTER_IS, g, re.I) else 'superseded_by_right'
+    if REVISED.search(adj):
+        return 'superseded_by_right' if re.search(r'(?:修订|修改|revised|corrected)' + _AFTER_IS, g, re.I) else 'supersedes'
     return None
 
 def _pair_edges(m1, m2, relation, text, source):

@@ -410,6 +410,20 @@ def collect_notes(root):
 def collect_queries(root):
     out = []
     def handle(v, src):
+        if isinstance(v, dict):
+            qkeys = {_nk(x) for x in QUERY_TEXT_KEYS + ('text', 'content')}
+            if not any(_nk(k) in qkeys for k in v):
+                for i, (qk, qv) in enumerate(v.items()):
+                    txt, kind = None, None
+                    if isinstance(qv, str):
+                        txt = qv
+                    elif isinstance(qv, dict):
+                        txt = _get(qv, QUERY_TEXT_KEYS + ('text', 'content'))
+                        kd = _get(qv, ('kind', 'type', 'category', 'mode'))
+                        kind = str(kd) if kd else None
+                    if isinstance(txt, str) and txt.strip():
+                        out.append({'source_index': i, 'id': str(qk), 'text': txt.strip(), 'kind': kind, 'source': src})
+                return
         items = v if isinstance(v, list) else [v]
         for i, it in enumerate(items):
             if isinstance(it, str) and it.strip():
@@ -467,6 +481,15 @@ def collect_operations(root):
                     if ok:
                         handle(v)
                         continue
+                    if isinstance(v, dict) and not any(_nk(k2) in ('op', 'action', 'operation', 'command', 'name', 'type', 'step') for k2 in v):
+                        if all(isinstance(k2, str) and 0 < len(k2) < 60 for k2 in v):
+                            for k2, v2 in v.items():
+                                if isinstance(v2, dict) and _get(v2, ('op', 'action', 'operation', 'command')) is not None:
+                                    handle(v2)
+                                elif v2 in (None, True, False) or isinstance(v2, (str, dict, list)):
+                                    args = v2 if isinstance(v2, dict) else ({'value': v2} if v2 not in (None, True) else {})
+                                    out.append({'op': k2.strip(), 'args': args})
+                            continue
                 if isinstance(v, (dict, list)):
                     visit(v, depth + 1)
         elif isinstance(node, list):
@@ -481,7 +504,10 @@ STATE_PRIORITY = ('state', 'priorstate', 'previousstate', 'priorprogress', 'exis
                   'resumestate', 'resumeinfo', 'recovery', 'checkpoint', 'prior', 'existing', 'index')
 STATE_VALUE_TOKENS = {'complete', 'completed', 'done', 'ingested', 'archived', 'ok', 'verified', 'success', 'pending', 'in_progress', 'partial',
                       'interrupted', 'uploading', 'failed', 'error', 'incomplete', 'queued', 'resumable', 'skipped', 'missing', 'not_started',
-                      'todo', 'progress', 'cancelled', 'canceled', 'new', 'processed', 'uploaded'}
+                      'todo', 'progress', 'cancelled', 'canceled', 'new', 'processed', 'uploaded', 'partially_uploaded', 'partially_complete',
+                      'incomplete_upload', 'upload_interrupted', 'interrupted_upload', 'resumed', 'restart', 'retry', 'restored', 'deduplicated',
+                      'organized', 'indexed', 'unindexed', 'pending_index', 'needs_repair', 'repaired', 'corrupt', 'corrupted', 'damaged', 'paused',
+                      'blocked', 'denied', 'unreadable', 'inaccessible'}
 STATE_STATUS_LISTS = ('completed', 'pending', 'in_progress', 'failed', 'incomplete')
 _RECORD_KEYS = {'status', 'state', 'stage', 'progress', 'ref', 'file', 'fileid', 'path', 'name', 'filename', 'id', 'docid', 'document', 'sha256', 'sha256hash', 'hash'}
 
@@ -495,7 +521,7 @@ def _looks_like_state_value(v):
     head = re.split(r'[\s:：,，;(（/]+', low)[0]
     if head in STATE_VALUE_TOKENS:
         return True
-    return bool(re.search(r'完成|进行中|中断|失败|待处理|待上传|上传中|已上传|已归档|跳过|未处理|处理中|已验证|已存在|缺失', s))
+    return bool(re.search(r'完成|进行中|中断|失败|待处理|待上传|上传中|已上传|已归档|跳过|未处理|处理中|已验证|已存在|缺失|已修复|待修复|待重试|已去重|已整理|已索引|待索引|损坏|已恢复|恢复中|已确认|未索引', s))
 
 def collect_state(root):
     entries = []
@@ -518,15 +544,25 @@ def collect_state(root):
             for it in st:
                 add(it)
             for it in st:
-                if isinstance(it, str) and re.search(r'[./\\]|\.[A-Za-z0-9]{1,8}$', it.strip()):
-                    entries.append({'ref': it.strip(), 'status': 'complete', 'sha256': None})
+                if isinstance(it, str) and it.strip():
+                    sref = it.strip()
+                    mm = re.match(r'^([^:=：\s]+)\s*[:=：]\s*(.+)$', sref) or re.match(r'^(\S+)\s+(\S+)$', sref)
+                    if mm and _looks_like_state_value(mm.group(2)):
+                        entries.append({'ref': mm.group(1), 'status': mm.group(2).strip().lower(), 'sha256': None})
+                    elif re.search(r'[./\\]|\.[A-Za-z0-9]{1,8}$', sref) or re.fullmatch(r'[A-Za-z]{0,4}[-_]?\d{1,6}', sref) or (' ' not in sref and '_' in sref and re.fullmatch(r'[\w.\-]+', sref)):
+                        entries.append({'ref': sref, 'status': 'complete', 'sha256': None})
         elif isinstance(st, dict):
             for key in ('entries', 'files', 'items', 'records', 'documents') + STATE_STATUS_LISTS:
                 v = _get(st, (key,))
                 if isinstance(v, list):
                     for it in v:
                         if isinstance(it, dict):
-                            add(it)
+                            if key in STATE_STATUS_LISTS and _get(it, ('status', 'state', 'stage', 'progress')) is None:
+                                it2 = dict(it)
+                                it2['status'] = key
+                                add(it2)
+                            else:
+                                add(it)
                         elif isinstance(it, str) and it.strip():
                             entries.append({'ref': it.strip(), 'status': key, 'sha256': None})
             for k, v in st.items():

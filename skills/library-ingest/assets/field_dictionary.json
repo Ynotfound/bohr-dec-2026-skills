@@ -2,19 +2,19 @@
   "schema": "library-ingest.field-dictionary.v1",
   "note": "Canonical metadata fields, aliases, value normalizers and source weights used by scripts/organize.py.",
   "fields": {
-    "title": {"aliases": ["标题", "题目", "doc_title"], "type": "string"},
-    "authors": {"aliases": ["author", "creator", "creators", "作者"], "type": "list"},
+    "title": {"aliases": ["标题", "题目", "doc_title", "文件标题"], "type": "string"},
+    "authors": {"aliases": ["author", "creator", "creators", "作者", "作者列表", "author_list"], "type": "list"},
     "year": {"aliases": ["年份", "年度"], "type": "int"},
-    "date": {"aliases": ["日期", "created", "created_at", "modified", "updated"], "type": "iso_date"},
-    "project": {"aliases": ["project_id", "project_code", "projectcode", "项目", "项目号", "课题"], "type": "string"},
+    "date": {"aliases": ["日期", "created", "created_at", "modified", "updated", "创建日期", "修改日期", "更新日期"], "type": "iso_date"},
+    "project": {"aliases": ["project_id", "project_code", "projectcode", "项目", "项目号", "课题", "项目编号", "项目名称", "project_name"], "type": "string"},
     "instrument": {"aliases": ["device", "equipment", "model", "仪器", "设备"], "type": "string"},
     "version": {"aliases": ["版本", "rev", "revision"], "type": "string"},
-    "doc_type": {"aliases": ["type", "document_type", "category", "类型", "类别", "文档类型"], "type": "enum", "values": ["data", "document", "pdf", "image", "code", "archive", "slides", "other"]},
+    "doc_type": {"aliases": ["type", "document_type", "category", "类型", "类别", "文档类型", "文件类型", "资料类型"], "type": "enum", "values": ["data", "document", "pdf", "image", "code", "archive", "slides", "other"]},
     "description": {"aliases": ["abstract", "摘要", "描述", "说明"], "type": "string"},
     "keywords": {"aliases": ["tags", "labels", "关键词", "标签"], "type": "list"},
     "doi": {"aliases": [], "type": "string"},
-    "access": {"aliases": ["visibility", "confidentiality", "permission", "permissions", "scope", "权限", "访问范围", "保密级别", "可见性"], "type": "enum", "values": ["public", "internal", "restricted"]},
-    "retention_class": {"aliases": ["retention", "retention_policy", "retentionpolicy", "保留级别", "保留期限", "保存期限"], "type": "enum", "values": ["long", "standard", "short"]},
+    "access": {"aliases": ["visibility", "confidentiality", "permission", "permissions", "scope", "权限", "访问范围", "保密级别", "可见性", "密级", "保密等级", "访问级别", "access_level"], "type": "enum", "values": ["public", "internal", "restricted"]},
+    "retention_class": {"aliases": ["retention", "retention_policy", "retentionpolicy", "保留级别", "保留期限", "保存期限", "保留期", "保存期", "retention_period"], "type": "enum", "values": ["long", "standard", "short"]},
     "license": {"aliases": ["许可", "许可协议"], "type": "string"},
     "language": {"aliases": ["语言"], "type": "string"},
     "source_url": {"aliases": ["url", "来源链接", "链接"], "type": "string"},
@@ -36,6 +36,9 @@
     "access 缺失时默认 internal，来源记为 default_policy（不计入显式来源计数）",
     "doc_type 缺省由扩展名推断（extension_map），再缺省为 other",
     "date 精度可以是 day / month / year；year 用于保留期时按当年 12 月 31 日截止",
-    "series 与 document_id 作为显式分组键参与版本合并"
+    "series 与 document_id 作为显式分组键参与版本合并",
+    "元数据行的引用列可用 file/files/file_id/文件/文件名/路径/文档/编号 等名字；front matter 值两端引号与 [a, b] 列表写法会被去除",
+    "rules.retention_policy 可按 doc_type（或 default）给出默认保留类别；rules.access_default 指定缺省权限（来源仍记为 default_policy）",
+    "not public / non-public 与 不公开/非公开 同样归入 restricted；纯数字保留年限 10 年以上为 long、5 年以上为 standard、其余为 short"
   ]
 }

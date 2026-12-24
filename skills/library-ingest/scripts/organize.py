@@ -186,19 +186,19 @@ def _reg(canon, *aliases):
     for a in (canon,) + aliases:
         FIELD_MAP[fkey(a)] = canon
 
-_reg('title', '标题', '题目', 'doc_title')
-_reg('authors', 'author', 'creator', 'creators', '作者')
+_reg('title', '标题', '题目', 'doc_title', '文件标题')
+_reg('authors', 'author', 'creator', 'creators', '作者', '作者列表', 'author_list')
 _reg('year', '年份', '年度')
-_reg('date', '日期', 'created', 'created_at', 'modified', 'updated')
-_reg('project', 'project_id', 'project_code', 'projectcode', '项目', '项目号', '课题')
+_reg('date', '日期', 'created', 'created_at', 'modified', 'updated', '创建日期', '修改日期', '更新日期')
+_reg('project', 'project_id', 'project_code', 'projectcode', '项目', '项目号', '课题', '项目编号', '项目名称', 'project_name')
 _reg('instrument', 'device', 'equipment', 'model', '仪器', '设备')
 _reg('version', '版本', 'rev', 'revision')
-_reg('doc_type', 'type', 'document_type', 'category', '类型', '类别', '文档类型')
+_reg('doc_type', 'type', 'document_type', 'category', '类型', '类别', '文档类型', '文件类型', '资料类型')
 _reg('description', 'abstract', '摘要', '描述', '说明')
 _reg('keywords', 'tags', 'labels', '关键词', '标签')
 _reg('doi')
-_reg('access', 'visibility', 'confidentiality', 'permission', 'permissions', 'scope', '权限', '访问范围', '保密级别', '可见性')
-_reg('retention_class', 'retention', 'retention_policy', 'retentionpolicy', '保留级别', '保留期限', '保存期限')
+_reg('access', 'visibility', 'confidentiality', 'permission', 'permissions', 'scope', '权限', '访问范围', '保密级别', '可见性', '密级', '保密等级', '访问级别', 'access_level')
+_reg('retention_class', 'retention', 'retention_policy', 'retentionpolicy', '保留级别', '保留期限', '保存期限', '保留期', '保存期', 'retention_period')
 _reg('license', '许可', '许可协议')
 _reg('language', '语言')
 _reg('source_url', 'url', '来源链接', '链接')
@@ -221,7 +221,7 @@ def norm_access(v):
     hit = ACCESS_MAP.get(s.lower()) or ACCESS_MAP.get(s)
     if hit:
         return hit
-    if re.search(r'不公开|非公开|不对外|不可公开|禁止公开|仅保密|涉密|不开放|内部受限', s):
+    if re.search(r'不公开|非公开|不对外|不可公开|禁止公开|仅保密|涉密|不开放|内部受限', s) or re.search(r'not\s+public|non[- ]?public|no\s+public', s, re.I):
         return 'restricted'
     if re.search(r'绝密|机密|秘密|受限|保密|受控', s):
         return 'restricted'
@@ -237,6 +237,10 @@ def norm_retention(v):
     if hit:
         return hit
     low = s.lower()
+    if re.fullmatch(r'[0-9]{1,2}', low):
+        n = int(low)
+        if 1 <= n <= 30:
+            return 'long' if n >= 10 else ('standard' if n >= 5 else 'short')
     m = re.search(r'(?:^|[^0-9])([0-9]{1,2})\s*(?:年|years?|y(?![a-z]))', low)
     if m:
         n = int(m.group(1))
@@ -266,14 +270,23 @@ def norm_doc_type(v, ext=None):
         return sanitize_component(s, 'other').lower()
     return EXT_TYPES.get(ext, 'other') if ext else 'other'
 
+def _clean_list_item(x):
+    s = str(x).strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
+        s = s[1:-1].strip()
+    return s
+
 def split_list(v):
     if isinstance(v, list):
-        return [str(x).strip() for x in v if str(x).strip()]
+        return [c for c in (_clean_list_item(x) for x in v) if c]
     if isinstance(v, str):
-        parts = re.split(r'\s*(?:;|；|、|\||\n| and )\s*', v)
-        if len(parts) == 1 and ',' in v and not re.search(r'[A-Z][a-z]+, [A-Z][a-z]', v):
-            parts = v.split(',')
-        return [p.strip() for p in parts if p.strip()]
+        sv = v.strip()
+        if sv.startswith('[') and sv.endswith(']'):
+            sv = sv[1:-1].strip()
+        parts = re.split(r'\s*(?:;|；|、|\||\n| and )\s*', sv)
+        if len(parts) == 1 and ',' in sv and not re.search(r'[A-Z][a-z]+, [A-Z][a-z]', sv):
+            parts = sv.split(',')
+        return [c for c in (_clean_list_item(p) for p in parts) if c]
     return [str(v)]
 
 def norm_field_value(field, value):
@@ -341,7 +354,10 @@ def parse_front_matter(text):
                 return out
             m = re.match(r'^\s*([^:#][^:：]{0,39}?)\s*[:：]\s*(.*)$', ln)
             if m:
-                out.append((m.group(1).strip(), m.group(2).strip(), 'front_matter'))
+                fv = m.group(2).strip()
+                if len(fv) >= 2 and fv[0] == fv[-1] and fv[0] in ('"', "'"):
+                    fv = fv[1:-1].strip()
+                out.append((m.group(1).strip(), fv, 'front_matter'))
         return out
     seen, gaps = 0, 0
     for ln in lines[:40]:
@@ -355,7 +371,10 @@ def parse_front_matter(text):
         gaps = 0
         m = re.match(r'^\s*(?:[-*]\s*)?\**([A-Za-z\u4e00-\u9fff][A-Za-z0-9 _\-()（）\u4e00-\u9fff]{0,24})\**\s*[:：]\s*(.+?)\s*$', ln)
         if m and fkey(m.group(1)) in FIELD_MAP:
-            out.append((m.group(1).strip(), m.group(2).strip(), 'content_header'))
+            hv = m.group(2).strip()
+            if len(hv) >= 2 and hv[0] == hv[-1] and hv[0] in ('"', "'"):
+                hv = hv[1:-1].strip()
+            out.append((m.group(1).strip(), hv, 'content_header'))
             seen += 1
         elif ln.lstrip().startswith('#') and seen == 0:
             continue
@@ -453,7 +472,7 @@ def build_metadata(model):
     for k, v in (model.get('defaults') or {}).items():
         for f in files:
             push(f['file_id'], k, v, 'case.default', 0.3)
-    ref_keys = {fkey(x) for x in ('file', 'file_id', 'path', 'name', 'filename', 'id', 'ref', 'doc_id', 'document', 'document_id', 'source_file', 'filepath', 'files', 'file_ids', 'file_list', 'files_list', 'documents', 'document_list', 'refs')}
+    ref_keys = {fkey(x) for x in ('file', 'file_id', 'path', 'name', 'filename', 'id', 'ref', 'doc_id', 'document', 'document_id', 'source_file', 'filepath', 'files', 'file_ids', 'file_list', 'files_list', 'documents', 'document_list', 'refs', '文件', '文件名', '路径', '文档', '编号', '文件编号', '文件id', '文件路径', '文档编号', '源文件')}
     for row in model.get('meta_rows', []):
         refs, fields = [], {}
         for k, v in row.items():
@@ -524,8 +543,12 @@ def build_metadata(model):
             values['doc_type'] = 'other'
             prov['doc_type'] = {'source': 'fallback', 'raw': '', 'confidence': 0.2, 'field_key': None}
         if 'access' not in values:
-            values['access'] = 'internal'
-            prov['access'] = {'source': 'default_policy', 'raw': 'internal', 'confidence': 0.2, 'field_key': None}
+            da = _get_rule(model.get('rules'), ('access_default', 'accessdefault', 'default_access', 'default_access_scope'))
+            da_norm = norm_access(da) if da not in (None, '') else None
+            if da_norm not in ('public', 'internal', 'restricted'):
+                da_norm = 'internal'
+            values['access'] = da_norm
+            prov['access'] = {'source': 'default_policy', 'raw': da_norm, 'confidence': 0.2, 'field_key': None}
         f['values'] = values
         f['provenance'] = prov
         f['missing_fields'] = [k for k in OPTIONAL_FIELDS if k not in values]
@@ -537,9 +560,13 @@ def _get_rule(rules, names):
             return rules[k]
     return None
 
+TEMPLATE_KEY_ALIASES = {'type': 'doc_type', 'category': 'doc_type', 'access_scope': 'access', 'permission': 'access', 'name': 'filename', 'project_id': 'project', 'project_code': 'project'}
+
 def render_template(template, comps):
     def repl(m):
         key = m.group(1)
+        if key not in comps and key in TEMPLATE_KEY_ALIASES:
+            key = TEMPLATE_KEY_ALIASES[key]
         val = comps.get(key)
         if val in (None, ''):
             val = '_unfiled' if key == 'project' else ('_undated' if key == 'year' else 'other')
@@ -653,6 +680,25 @@ def build_retention(model, docs, as_of, issues):
         vals = f.get('values') or {}
         doc_type = vals.get('doc_type') or 'other'
         rclass = vals.get('retention_class')
+        if rclass not in RETENTION_YEARS:
+            rclass = None
+            policy = _get_rule(model.get('rules'), ('retention_policy', 'retentionpolicy', 'retention_rules', 'retention_map', 'retention'))
+            if isinstance(policy, dict):
+                pv = policy.get(doc_type)
+                if pv in (None, ''):
+                    for pk in policy:
+                        if fkey(pk) == fkey(doc_type):
+                            pv = policy[pk]
+                            break
+                if pv in (None, ''):
+                    pv = policy.get('default', policy.get('*'))
+                pc = norm_retention(pv) if pv not in (None, '') else None
+                if pc in RETENTION_YEARS:
+                    rclass = pc
+            elif isinstance(policy, str):
+                pc = norm_retention(policy)
+                if pc in RETENTION_YEARS:
+                    rclass = pc
         if rclass not in RETENTION_YEARS:
             rclass = 'long' if doc_type == 'data' else ('short' if doc_type == 'other' else 'standard')
         years = RETENTION_YEARS[rclass]

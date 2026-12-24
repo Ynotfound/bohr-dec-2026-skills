@@ -63,7 +63,7 @@ def _doc_content(f, p):
             return decode_text(f['bytes_data'], 20000)[0]
         return None
     ap = f.get('abs_path')
-    if ap and ext in CONTENT_EXTS:
+    if ap and (ext in CONTENT_EXTS or ext == ''):
         try:
             with open(ap, 'rb') as fh:
                 return decode_text(fh.read(20000), 20000)[0]
@@ -161,6 +161,7 @@ SEARCH_STRONG = re.compile(r'^(?:请|帮我)?(?:检索|搜索|查找|全文检�
 STRUCTURAL_HINT = re.compile(r'版本|version|supersed|重复|副本|duplicate|冲突|同名|重名|collision|归档|archive|校验|保留|retention|过期|expire|恢复|recover|resume|缺失|找不到|跳过|missing|skipped|读取失败|无法读取', re.I)
 QUOTED_SPAN = re.compile(r'“[^”]*”|"[^"]*"|' + chr(39) + '[^' + chr(39) + ']*' + chr(39) + r'|「[^」]*」|『[^』]*』|`[^`]*`')
 SEARCH_PAYLOAD = re.compile(r'(?:关键词|关键字|keyword[s]?|提到|提及|mention(?:s|ed|ing)?(?: of)?(?![a-z])|grep|包含(?:关键词|关键字|单词|词语|文本)|contains? (?:the )?(?:keyword|word|text|string))[：: ]*.*$', re.I)
+INVENTORY_Q = re.compile(r'^(?:请|帮我)?(?:列出|列一下|罗列|显示|展示|list|show)\s*(?:所有|全部|当前|现有|的|all|the)?\s*(?:的)?\s*(?:文件|文档|资料|files?|documents?)(?:清单|列表|目录|list)?\s*[?？。.!！]*$|^(?:一共|总共|共有)?(?:有)?(?:哪些|什么)\s*(?:文件|文档|资料)(?:清单|列表|目录)?\s*[?？。.!！]*$|^(?:全部|所有|当前)?(?:文件|文档|资料)(?:清单|列表|目录)\s*(?:是什么|有哪些|如何)?\s*[?？。.!！]*$', re.I)
 
 def _strip_search_payload(text):
     s = QUOTED_SPAN.sub(' ', text or '')
@@ -169,7 +170,7 @@ def _strip_search_payload(text):
 def _infer_kind(q):
     k = (q.get('kind') or '').lower().strip()
     if k:
-        for kk, grp in (('version', 'versions'), ('diff', 'versions'), ('dup', 'duplicates'), ('alias', 'duplicates'), ('access', 'access'), ('permission', 'access'), ('archive', 'archive'), ('checksum', 'archive'), ('retention', 'retention'), ('skip', 'skipped'), ('missing', 'skipped'), ('conflict', 'conflicts'), ('recover', 'recovery'), ('search', 'search')):
+        for kk, grp in (('version', 'versions'), ('diff', 'versions'), ('revis', 'versions'), ('dup', 'duplicates'), ('alias', 'duplicates'), ('access', 'access'), ('permission', 'access'), ('archive', 'archive'), ('checksum', 'archive'), ('integrity', 'archive'), ('manifest', 'archive'), ('verify', 'archive'), ('retention', 'retention'), ('expir', 'retention'), ('lifecycle', 'retention'), ('skip', 'skipped'), ('missing', 'skipped'), ('conflict', 'conflicts'), ('collision', 'conflicts'), ('clash', 'conflicts'), ('mismatch', 'conflicts'), ('recover', 'recovery'), ('search', 'search')):
             if kk in k:
                 return grp
         if re.fullmatch(r'[a-z0-9_\- ]+', k) and not re.search(r'[\u4e00-\u9fff]', k):
@@ -180,13 +181,13 @@ def _infer_kind(q):
         rest = _strip_search_payload(ts)
         if rest != ts or not STRUCTURAL_HINT.search(rest):
             return 'search'
-    denied = re.search(r'无权限|权限不足|没有权限|无法访问|no permission|permission denied', t, re.I)
+    denied = re.search(r'无权限|权限不足|没有权限|没有[^，。？?]{0,8}权限|无[^，。？?]{0,4}权限|无法访问|无法读取|不能访问|不能读取|不可访问|no permission|permission denied|access denied|forbidden', t, re.I)
     scope = re.search(r'机密|受限|保密|密级|公开|public|restricted|confidential|private|sensitive|access|权限范围|访问范围', t, re.I)
     if denied and not scope:
         return 'skipped'
-    if re.search(r'版本|version|supersed|替代|取代|最新|latest|修订|revision|变更历史|版本链', t, re.I):
+    if re.search(r'版本|version|supersed|替代|取代|最新|latest|修订|revision|变更历史|版本链|终稿|定稿|replac|revised', t, re.I):
         return 'versions'
-    if re.search(r'重复|副本|duplicate|alias|相同内容|identical|内容一致|去重', t, re.I):
+    if re.search(r'重复|副本|duplicate|alias|相同内容|内容相同|内容一样|完全一致|哈希相同|哈希一致|同一内容|identical|内容一致|去重', t, re.I):
         return 'duplicates'
     if denied or re.search(r'机密|受限|权限|访问|保密|密级|confidential|restricted|access|permission|公开|public', t, re.I):
         return 'access'
@@ -194,12 +195,14 @@ def _infer_kind(q):
         return 'archive'
     if re.search(r'保留|retention|过期|expire|到期|期限|retain', t, re.I):
         return 'retention'
-    if re.search(r'恢复|续传|中断|先前进度|之前进度|recovery|recover|resume|interrupted|prior state', t, re.I):
+    if re.search(r'恢复|续传|中断|先前进度|之前进度|上次进度|先前状态|之前状态|recovery|recover|resume|interrupted|prior state|previous state|checkpoint', t, re.I):
         return 'recovery'
-    if re.search(r'冲突|同名|重名|collision|conflict|name clash', t, re.I):
+    if re.search(r'冲突|同名|重名|名称相同|文件名相同|名字相同|内容不同|不同内容|collision|conflict|name clash|same name|hash mismatch|checksum mismatch|哈希不匹配|哈希不符|哈希不一致|校验不匹配|校验不符|mismatch', t, re.I):
         return 'conflicts'
     if re.search(r'缺失|找不到|缺少|跳过|无法读取|读取失败|上传失败|未完成|missing|not found|skipped|unreadable|failed|incomplete', t, re.I):
         return 'skipped'
+    if INVENTORY_Q.match(ts):
+        return 'inventory'
     return 'search'
 
 
@@ -247,7 +250,7 @@ def answer_queries(model, ctx, out_dir, issues):
             target = [d for d in multi if d['doc_id'] in hit_ids] if hit_ids else multi
             if not target and hit_ids:
                 target = [d for d in docs if d['doc_id'] in hit_ids]
-            latest_only = bool(re.search(r'最新|latest|当前版本|current version', text, re.I))
+            latest_only = bool(re.search(r'最新|latest|当前版本|current version|终稿|定稿|final version', text, re.I))
             detail = []
             for d in target:
                 chain = []
@@ -284,8 +287,8 @@ def answer_queries(model, ctx, out_dir, issues):
                 res['answer'] = '；'.join(lines)
         elif kind == 'access':
             internal_public = bool(re.search(r'内部公开', text))
-            neg_restricted = bool(re.search(r'非公开|不公开|不对外|未公开', text))
-            atext = re.sub(r'内部公开|非公开|不公开|不对外|未公开', ' ', text)
+            neg_restricted = bool(re.search(r'非公开|不公开|不对外|未公开|不可公开|不能公开|禁止公开|不得公开|不是公开|不开放|内部受限', text))
+            atext = re.sub(r'内部公开|非公开|不公开|不对外|未公开|不可公开|不能公开|禁止公开|不得公开|不是公开|不开放|内部受限', ' ', text)
             want_public = bool(re.search(r'公开|public', atext, re.I))
             want_restricted = neg_restricted or bool(re.search(r'机密|受限|保密|密级|confidential|restricted|private|敏感', atext, re.I))
             want_internal = internal_public or bool(re.search(r'内部|internal|组内|课题组', atext, re.I))
@@ -359,6 +362,21 @@ def answer_queries(model, ctx, out_dir, issues):
             else:
                 res['answer'] = '没有符合条件（%s）的保留记录。' % ('已过期' if want_expired else '全部')
                 res['status'] = 'answered'
+        elif kind == 'inventory':
+            files = ctx.get('files') or []
+            plan_files = (ctx.get('plan') or {}).get('files') or {}
+            rows = []
+            for f in files:
+                inf = plan_files.get(f['file_id']) or {}
+                rows.append({'file_id': f['file_id'], 'source_path': f.get('path'), 'status': f.get('status'),
+                             'archive_path': inf.get('target_path') if inf.get('stored') else None,
+                             'sha256': f.get('sha256'), 'size_bytes': f.get('size_bytes')})
+            res['details'] = {'total': len(rows), 'stored': sum(1 for r in rows if r['archive_path']), 'rows': rows}
+            if rows:
+                res['answer'] = '共有 %d 个输入文件，归档 %d 个: %s' % (len(rows), res['details']['stored'], '；'.join('%s（%s）' % (r['source_path'], r['archive_path'] or r['status']) for r in rows))
+            else:
+                res['status'] = 'not_found'
+                res['answer'] = '没有可列出的输入文件。'
         else:
             if hits:
                 res['answer'] = '匹配到 %d 个文档，最相关: %s（%s，得分 %s，命中字段: %s）。' % (
@@ -460,34 +478,39 @@ def run_operations(model, ctx, state_actions, issues):
     for i, op in enumerate(model.get('operations', []), 1):
         raw = op.get('op') or ''
         name = re.sub(r'[^a-z0-9]+', '_', raw.lower()).strip('_')
+        if not name and raw:
+            for kw, alias in (('恢复', 'recover_incomplete'), ('续传', 'recover_incomplete'), ('索引', 'repair_index'), ('校验', 'verify_archive'), ('验证', 'verify_archive'), ('完整性', 'verify_archive'), ('归档', 'archive'), ('去重', 'dedupe'), ('重复', 'find_duplicates'), ('版本', 'link_versions'), ('差异', 'link_versions'), ('检索', 'search'), ('查询', 'answer_queries'), ('入库', 'ingest'), ('整理', 'organize'), ('导入', 'ingest')):
+                if kw in raw:
+                    name = alias
+                    break
         rec = {'index': i, 'op': raw, 'args': op.get('args') or {}, 'status': 'ok', 'detail': ''}
-        if name in ('ingest', 'import', 'upload', 'organize', 'process', 'ingest_files', 'import_files', 'library_ingest'):
+        if name in ('ingest', 'import', 'upload', 'organize', 'process', 'ingest_files', 'import_files', 'library_ingest', 'ingest_library', 'ingest_file', 'ingest_document', 'organize_files', 'organize_library', 'process_files', 'import_library', 'upload_files'):
             verified = sum(1 for f in files if f.get('status') == 'verified')
             stored = sum(1 for f in files if (ctx['plan']['files'].get(f['file_id']) or {}).get('stored'))
             aliases = sum(d['alias_count'] for d in docs)
             others = len(files) - verified
             rec['detail'] = 'ingested %d verified files (%d stored, %d aliases); %d missing/conflict files recorded' % (verified, stored, aliases, others)
-        elif name in ('index', 'rebuild_index', 'build_index', 'reindex', 'search_index', 'repair_index', 'repair', 'rebuild', 'restore_index', 'reindex_all', 'build_search_index'):
+        elif name in ('index', 'rebuild_index', 'build_index', 'reindex', 'search_index', 'repair_index', 'repair', 'rebuild', 'restore_index', 'reindex_all', 'build_search_index', 'update_index', 'index_documents', 'index_files', 'rebuild_search_index', 'repair_search_index', 'regenerate_index', 'refresh_index', 'verify_index', 'maintain_index', 'reindex_documents', 'index_library'):
             if search_index:
                 rec['detail'] = 'built search index %s with %d terms over %d documents (sha256=%s)' % (search_index['file'], search_index['term_count'], search_index['doc_count'], search_index['sha256'])
             else:
                 rec['status'] = 'skipped'
                 rec['detail'] = 'no index built'
-        elif name in ('dedupe', 'dedup', 'duplicates', 'find_duplicates', 'find_duplicate_files'):
+        elif name in ('dedupe', 'dedup', 'duplicates', 'find_duplicates', 'find_duplicate_files', 'deduplicate', 'deduplicate_files', 'dedupe_files', 'detect_duplicates', 'group_duplicates', 'duplicate_check'):
             rec['detail'] = 'found %d duplicate groups by sha256' % len(ctx['duplicates'])
-        elif name in ('version', 'versions', 'link_versions', 'version_chain', 'link_version'):
+        elif name in ('version', 'versions', 'link_versions', 'version_chain', 'link_version', 'build_version_chain', 'detect_versions', 'compare_versions', 'diff_versions', 'version_detect'):
             multi = [d for d in docs if d['version_count'] > 1]
             links = sum(d['version_count'] - 1 for d in docs)
             rec['detail'] = 'reconstructed %d documents with %d version links' % (len(multi), links)
-        elif name in ('archive', 'verify_archive', 'verify', 'checksum', 'validate_archive', 'integrity', 'check_archive', 'validate', 'integrity_check', 'verify_checksums', 'checksum_check'):
+        elif name in ('archive', 'verify_archive', 'verify', 'checksum', 'validate_archive', 'integrity', 'check_archive', 'validate', 'integrity_check', 'verify_checksums', 'checksum_check', 'verify_checksum', 'verify_manifest', 'verify_integrity', 'check_checksums', 'check_integrity', 'create_archive', 'generate_manifest', 'manifest_check'):
             v = verify_archive_integrity(archive)
             rec['status'] = 'ok' if v['ok'] else 'failed'
             rec['detail'] = 'archive integrity self-check: %d/%d checks passed (entries=%d, manifest_sha256=%s)' % (sum(1 for c in v['checks'] if c['ok']), len(v['checks']), archive.get('entries_count', 0), archive.get('manifest_sha256'))
             rec['checks'] = v['checks']
-        elif name in ('search', 'query', 'answer_queries', 'search_terms', 'find', 'lookup', 'search_documents'):
+        elif name in ('search', 'query', 'answer_queries', 'search_terms', 'find', 'lookup', 'search_documents', 'fulltext_search', 'full_text_search', 'search_queries', 'run_search', 'query_search', 'answer'):
             answered = sum(1 for q in queries if q.get('status') == 'answered')
             rec['detail'] = 'answered %d/%d queries (%d not_found)' % (answered, len(queries), len(queries) - answered)
-        elif name in ('recover', 'resume', 'recovery', 'resume_incomplete', 'retry', 'recover_incomplete', 'resume_upload', 'resume_transfer'):
+        elif name in ('recover', 'resume', 'recovery', 'resume_incomplete', 'retry', 'recover_incomplete', 'resume_upload', 'resume_transfer', 'recover_state', 'resume_state', 'repair_state', 'restore_state', 'retry_failed', 'resume_index', 'recover_index'):
             cnt = {}
             for a in state_actions:
                 cnt[a['action']] = cnt.get(a['action'], 0) + 1

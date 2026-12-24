@@ -822,5 +822,156 @@ class TestV4(Base):
         self.assertEqual(e['provenance']['title']['source'], 'front_matter')
         self.assertEqual(res['status'], 'complete')
 
+class TestV5(Base):
+    def test_intent_v5_inventory_and_explicit_kinds(self):
+        import queries as qm
+        infer = qm._infer_kind
+        cases = [
+            ('哪些文件内容相同？', 'duplicates'),
+            ('哪些文件内容完全一致？', 'duplicates'),
+            ('哪些文件名相同但内容不同？', 'conflicts'),
+            ('哪些文件哈希不匹配？', 'conflicts'),
+            ('哪些文件没有读取权限？', 'skipped'),
+            ('哪些文件不是公开的？', 'access'),
+            ('哪个文件是终稿？', 'versions'),
+            ('Which file replaced the draft?', 'versions'),
+            ('有哪些文件？', 'inventory'),
+            ('列出所有文件', 'inventory'),
+            ('文件清单是什么？', 'inventory'),
+            ('list all files', 'inventory'),
+            ('哪些文件提到关键词 version？', 'search'),
+            ('检索无权限的文件', 'search'),
+        ]
+        for text, want in cases:
+            self.assertEqual(infer({'text': text, 'kind': None}), want, text)
+        for kind, want in [('integrity', 'archive'), ('expired', 'retention'), ('expiry', 'retention'),
+                           ('collision', 'conflicts'), ('name_clash', 'conflicts'), ('hash_mismatch', 'conflicts'),
+                           ('revision', 'versions')]:
+            self.assertEqual(infer({'text': 'x', 'kind': kind}), want, kind)
+
+    def test_inventory_duplicates_and_dict_queries(self):
+        case = minimal_case([
+            {'id': 'F01', 'path': 'docs/a.md', 'content': 'same\n'},
+            {'id': 'F02', 'path': 'docs/b.md', 'content': 'same\n'},
+        ], metadata=[{'file': f, 'project': 'PRJ-2024', 'year': 2024, 'doc_type': 'document'} for f in ('F01', 'F02')],
+           queries={'Q1': '有哪些文件？', 'Q2': {'question': '哪些文件内容相同？'}, 'Q3': {'question': 'checks', 'type': 'integrity'}})
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(res['status'], 'complete')
+        qs = res['query_results']
+        self.assertEqual([q['query_id'] for q in qs], ['Q1', 'Q2', 'Q3'])
+        self.assertEqual([q['kind'] for q in qs], ['inventory', 'duplicates', 'archive'])
+        det = qs[0]['details']
+        self.assertEqual((det['total'], det['stored']), (2, 1))
+        self.assertEqual(sorted(r['file_id'] for r in det['rows']), ['F01', 'F02'])
+        self.assertEqual(qs[1]['status'], 'answered')
+        self.assertEqual(qs[1]['details']['total_groups'], 1)
+        self.assertEqual(qs[1]['details']['groups'][0]['alias_files'], ['F02'])
+
+    def test_notes_final_draft_revised_arrow_and_cjk_version(self):
+        t = versioning.parse_version_tokens('实验记录 第二版')
+        self.assertEqual((t['base_key'], t['version_num'], t['version_signal']), ('实验记录', 2.0, True))
+        t = versioning.parse_version_tokens('数据_版本三')
+        self.assertEqual((t['base_key'], t['version_num']), ('数据', 3.0))
+        needles = versioning.build_needles([{'file_id': 'F1', 'path': 'x.md', 'id_hint': None},
+                                            {'file_id': 'F2', 'path': 'y.txt', 'id_hint': None}])
+        def rel_of(text):
+            edges, _ = versioning.parse_text_note(text, needles, 'note')
+            return [(e['type'], e['newer'], e['older']) for e in edges]
+        self.assertEqual(rel_of('x.md is a revised version of y.txt'), [('supersedes', 'F1', 'F2')])
+        self.assertEqual(rel_of('y.txt 的终稿是 x.md'), [('supersedes', 'F1', 'F2')])
+        self.assertEqual(rel_of('x.md 是 y.txt 的别名'), [('alias', 'F1', 'F2')])
+        files = [
+            {'id': 'F01', 'path': 'a.md', 'content': 'alpha v1\n'},
+            {'id': 'F02', 'path': 'z.md', 'content': 'alpha v1\nimproved\n'},
+            {'id': 'F03', 'path': 'b.md', 'content': 'beta draft\n'},
+            {'id': 'F04', 'path': 'c.md', 'content': 'beta draft\nmore\n'},
+            {'id': 'F05', 'path': 'p1.md', 'content': 'p1 line\n'},
+            {'id': 'F06', 'path': 'p2.md', 'content': 'p1 line\np2 line\n'},
+            {'id': 'F07', 'path': 'p3.md', 'content': 'p1 line\np2 line\np3 line\n'},
+        ]
+        case = minimal_case(files,
+            metadata=[{'file': f['id'], 'project': 'PRJ-2024', 'year': 2024, 'doc_type': 'document'} for f in files],
+            notes=['z.md 是 a.md 的终稿', 'b.md 是 c.md 的草稿', 'p1.md -> p2.md -> p3.md'],
+            queries=['哪些文件是终稿？'])
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(res['status'], 'complete')
+        self.assertEqual(res['summary']['warnings'], 0)
+        chains = {d['members'][0]: [c['primary_file'] for c in d['chain']] for d in res['versions']}
+        self.assertEqual(chains, {'F01': ['F01', 'F02'], 'F03': ['F03', 'F04'], 'F05': ['F05', 'F06', 'F07']})
+        ev = {c['primary_file']: c['evidence'] for d in res['versions'] for c in d['chain'] if c.get('evidence')}
+        self.assertTrue(any(e['source'].startswith('note') and '终稿' in e['evidence'] for e in ev['F02']))
+        self.assertTrue(any(e['source'].startswith('note') and '草稿' in e['evidence'] for e in ev['F04']))
+        self.assertTrue(any(e['source'].startswith('note') and '->' in e['evidence'] for e in ev['F07']))
+        q = res['query_results'][0]
+        self.assertEqual((q['kind'], q['status']), ('versions', 'answered'))
+        for name in ('z.md', 'c.md', 'p3.md'):
+            self.assertIn(name, q['answer'])
+
+    def test_organize_v5_field_aliases_policy_and_quotes(self):
+        self.assertEqual(organize.render_template('{type}/{project}/{year}/{name}',
+            {'doc_type': 'data', 'project': 'PRJ-1', 'year': 2025, 'filename': 'a.csv'}), 'data/PRJ-1/2025/a.csv')
+        self.assertEqual(organize.split_list('["Ann Lee", "Bob Chen"]'), ['Ann Lee', 'Bob Chen'])
+        self.assertEqual(organize.parse_front_matter('---\nTitle: "My Report"\n---\n'), [('Title', 'My Report', 'front_matter')])
+        self.assertEqual(organize.norm_access('not public'), 'restricted')
+        self.assertEqual(organize.norm_retention('7'), 'standard')
+        case = minimal_case([
+            {'id': 'F01', 'path': 'data/exp.csv', 'content': 'a,b\n1,2\n'},
+            {'id': 'F02', 'path': 'docs/note.md', 'content': '---\nTitle: "Quarterly Report"\nAuthors: ["Ann Lee", "Bob Chen"]\n---\nbody\n'},
+        ], metadata=[{'文件': 'F01', '项目编号': 'PRJ-2024', '年份': 2024, '文件类型': '数据', '密级': '不公开', '保留期': '7 年'},
+                     {'文件': 'F02', '项目编号': 'PRJ-2024', '年份': 2024, '文件类型': '文档'}],
+           rules={'directory_template': '{type}/{project}/{year}/{name}', 'retention_policy': {'data': '10y', 'default': 3},
+                  'access_default': '不公开'})
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(res['status'], 'complete')
+        ent = {e['file_id']: e for e in res['metadata_catalog']['entries']}
+        f1, f2 = ent['F01']['fields'], ent['F02']['fields']
+        self.assertEqual((f1['project'], f1['year'], f1['doc_type'], f1['access'], f1['retention_class']),
+                         ('PRJ-2024', 2024, 'data', 'restricted', 'standard'))
+        self.assertEqual(ent['F01']['provenance']['access']['field_key'], '密级')
+        self.assertEqual((f2['title'], f2['authors'], f2['access']), ('Quarterly Report', ['Ann Lee', 'Bob Chen'], 'restricted'))
+        self.assertEqual(ent['F02']['provenance']['access']['source'], 'default_policy')
+        self.assertEqual(ent['F02']['provenance']['title']['source'], 'front_matter')
+        rows = {r['title']: r for r in res['retention']}
+        self.assertEqual((rows['exp']['retention_class'], rows['exp']['retention_years'], rows['exp']['access_scope']),
+                         ('standard', 5, 'restricted'))
+        self.assertEqual((rows['Quarterly Report']['retention_class'], rows['Quarterly Report']['retention_years']),
+                         ('short', 3))
+        paths = {f['file_id']: f['path'] for f in res['directory_tree']['files']}
+        self.assertEqual(paths, {'F01': 'data/PRJ-2024/2024/exp.csv', 'F02': 'document/PRJ-2024/2024/note.md'})
+
+    def test_adapt_v5_dict_ops_mapping_and_state_shapes(self):
+        self.assertEqual(adapt.collect_operations({'operations': {'repair_index': {'target': 'i.json'}, 'verify_checksums': True}}),
+                         [{'op': 'repair_index', 'args': {'target': 'i.json'}}, {'op': 'verify_checksums', 'args': {}}])
+        self.assertEqual(adapt.collect_operations({'operations': ['repair_index']}), [{'op': 'repair_index', 'args': {}}])
+        self.assertEqual(adapt.collect_operations({'operations': [{'action': 'repair_index', 'x': 1}]}),
+                         [{'op': 'repair_index', 'args': {'x': 1}}])
+        st = adapt.collect_state({'prior_state': ['F01 complete', 'F02: pending', 'bare_id', 'see admin notes']})
+        self.assertEqual([(e['ref'], e['status']) for e in st], [('F01', 'complete'), ('F02', 'pending'), ('bare_id', 'complete')])
+        st = adapt.collect_state({'prior_state': {'completed': [{'file': 'a.md'}], 'pending': [{'path': 'b.md'}]}})
+        self.assertEqual([(e['ref'], e['status']) for e in st], [('a.md', 'completed'), ('b.md', 'pending')])
+        st = adapt.collect_state({'prior_state': {'a.md': 'partially_uploaded', 'b.md': '已修复'}})
+        self.assertEqual([(e['ref'], e['status']) for e in st], [('a.md', 'partially_uploaded'), ('b.md', '已修复')])
+        case = minimal_case([
+            {'id': 'F01', 'path': 'docs/a.md', 'content': 'alpha\n'},
+            {'id': 'F02', 'path': 'docs/b.md', 'content': 'beta\n'},
+        ], metadata=[{'file': f, 'project': 'PRJ-2024', 'year': 2024, 'doc_type': 'document'} for f in ('F01', 'F02')],
+           prior_state={'completed': [{'file': 'F01'}], 'pending': ['F02']},
+           operations=['入库', '修复索引', '校验归档', '恢复', '去重', '版本', '检索', '查询', '未知操作'])
+        p, out, res = self.run_case(case)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(res['status'], 'complete')
+        self.assertEqual(res['summary']['warnings'], 0)
+        statuses = {o['op']: o['status'] for o in res['operations']}
+        self.assertEqual(statuses.pop('未知操作'), 'unsupported')
+        self.assertTrue(all(v == 'ok' for v in statuses.values()), statuses)
+        idx = [o for o in res['operations'] if o['op'] == '修复索引'][0]
+        self.assertIn('built search index', idx['detail'])
+        acts = {a['file_id']: a['action'] for a in res['recovery']}
+        self.assertEqual(acts, {'F01': 'confirmed_existing', 'F02': 'recovered_incomplete'})
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

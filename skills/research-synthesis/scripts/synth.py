@@ -43,11 +43,6 @@ def _fail(msg, code=1):
     return code
 
 
-def _fail(msg, code=1):
-    print('error: ' + msg, file=sys.stderr)
-    return code
-
-
 def cmd_run(args):
     pos, cid, allow_empty = [], None, False
     i = 0

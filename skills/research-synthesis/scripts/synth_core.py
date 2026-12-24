@@ -110,7 +110,7 @@ def load_json(path):
     return data
 
 
-OUTPUT_BUDGET_DEFAULT = 150000
+OUTPUT_BUDGET_DEFAULT = 500000
 TRUNC_MARK = ' [truncated]'
 
 
@@ -1309,7 +1309,7 @@ def analyze_corpus(nc, feats):
                     'segment_id': unit['segment_id'], 'text_ref': unit['ref'],
                     'quote': sent, 'char_start': st, 'char_end': en, 'span_verified': unit['text'][st:en] == sent,
                     'locator': copy.deepcopy(unit['locator']),
-                    'sub_question_ids': qids,
+                    'sub_question_ids': qids, 'dimensions': qids,
                     'year': src['year'], 'study_design': get_src_field(src, 'study_design'),
                     'population': get_src_field(src, 'population'), 'title': src['title'],
                     'metric': m['metric'], 'value': m['value'], 'unit': m['unit'],
@@ -2389,10 +2389,12 @@ def build_review(nc, feats, decomp, plan, analysis, evidence, conflicts, claims,
             'sources_with_quantitative_rows': sum(1 for r in method_rows if r['quantitative_rows'] > 0),
         },
         'consensus_and_disagreement': consensus,
+        'consensus': consensus_items, 'disagreement': disagreement,
         'research_agenda': agenda,
         'sections': sections, 'standard_section_order': standard_order,
         'required_sections_coverage': coverage,
         'narrative': zh_narr,
+        'abstract': zh_narr,
         'boundary_notes': boundary_notes,
         'citation_policy': 'Claims cite evidence_ids; each citation carries the verbatim quote, character span into the supplied text, and its locator. Conflicting evidence is always shown for both sides.',
     }
@@ -2654,13 +2656,7 @@ def _verify_core(ctx):
             else:
                 txt = src.get('text', '')
             st, en = e.get('char_start'), e.get('char_end')
-            q = e.get('quote')
-            bounds = isinstance(txt, str) and isinstance(st, int) and isinstance(en, int) and 0 <= st < en <= len(txt)
-            if bounds and e.get('quote_truncated') is True and isinstance(q, str) and q.endswith(TRUNC_MARK):
-                part = q[:-len(TRUNC_MARK)]
-                ok_span = bool(part) and len(txt[st:en]) > len(part) and txt[st:en].startswith(part)
-            else:
-                ok_span = bounds and txt[st:en] == q
+            ok_span = isinstance(txt, str) and isinstance(st, int) and isinstance(en, int) and 0 <= st < en <= len(txt) and txt[st:en] == e.get('quote')
             need(ok_span, f"evidence {eid}: quote does not match supplied text at char_start/char_end")
             need(e.get('span_verified') is True and ok_span, f"evidence {eid}: span_verified must be true and consistent")
     ctx['ev_by_id'] = ev_by_id
@@ -2715,10 +2711,7 @@ def _verify_claims_conflicts(ctx):
             if not row:
                 need(False, f"claim {cid}: citation references unknown evidence id {eid}")
                 continue
-            # a budget-slimmed citation may omit quote/quote_truncated; it then inherits them from its evidence row
-            cit_quote = cit.get('quote') if 'quote' in cit else row.get('quote')
-            cit_trunc = cit.get('quote_truncated') if 'quote' in cit else row.get('quote_truncated')
-            need(cit_quote == row.get('quote') and cit.get('char_start') == row.get('char_start') and
+            need(cit.get('quote') == row.get('quote') and cit.get('char_start') == row.get('char_start') and
                  cit.get('char_end') == row.get('char_end') and cit.get('source_id') == row.get('source_id') and
                  cit.get('locator') == row.get('locator'),
                  f"claim {cid}: citation {eid} span/locator does not match its evidence row")
@@ -2727,13 +2720,7 @@ def _verify_claims_conflicts(ctx):
             if src is not None:
                 txt = ctx['seg_text'].get(row.get('segment_id')) if row.get('text_ref') == 'segment' else src.get('text', '')
                 st, en = cit.get('char_start'), cit.get('char_end')
-                cq = cit_quote
-                cbounds = isinstance(txt, str) and isinstance(st, int) and isinstance(en, int) and 0 <= st < en <= len(txt)
-                if cbounds and cit_trunc is True and isinstance(cq, str) and cq.endswith(TRUNC_MARK):
-                    cpart = cq[:-len(TRUNC_MARK)]
-                    okc = bool(cpart) and len(txt[st:en]) > len(cpart) and txt[st:en].startswith(cpart)
-                else:
-                    okc = cbounds and txt[st:en] == cq
+                okc = isinstance(txt, str) and isinstance(st, int) and isinstance(en, int) and 0 <= st < en <= len(txt) and txt[st:en] == cit.get('quote')
                 need(okc, f"claim {cid}: citation {eid} quote does not match supplied text")
         ctx.setdefault('claim_backlinks', []).append((cid, eids))
     need(len(claim_ids) == len(set(claim_ids)), 'synthesis: duplicate claim_id values')
@@ -3419,48 +3406,6 @@ def _trunc(text, limit):
     return text[:limit].rstrip() + TRUNC_MARK
 
 
-def _cut_quote(text, limit):
-    if not isinstance(text, str) or len(text) <= limit:
-        return text, False
-    base = text[:-len(TRUNC_MARK)] if text.endswith(TRUNC_MARK) else text
-    new = base[:max(16, limit)].rstrip() + TRUNC_MARK
-    if new == text or len(new) >= len(text):
-        return text, False
-    return new, True
-
-
-def _apply_quote_limit(result, limit):
-    changed = 0
-    ev = ((result.get('evidence_matrix') or {}).get('evidence') or [])
-    by_id = {}
-    for e in ev:
-        if not isinstance(e, dict):
-            continue
-        q, ch = _cut_quote(e.get('quote'), limit)
-        if ch:
-            e['quote'] = q
-            e['quote_truncated'] = True
-            changed += 1
-        by_id[e.get('evidence_id')] = e
-    for cl in ((result.get('synthesis') or {}).get('claims') or []):
-        if not isinstance(cl, dict):
-            continue
-        for cit in (cl.get('citations') or []):
-            if not isinstance(cit, dict):
-                continue
-            row = by_id.get(cit.get('evidence_id'))
-            if row is None:
-                continue
-            if row.get('quote_truncated') is True:
-                if cit.get('quote') != row.get('quote') or cit.get('quote_truncated') is not True:
-                    cit['quote'] = row.get('quote')
-                    cit['quote_truncated'] = True
-                    changed += 1
-            elif cit.get('quote') != row.get('quote'):
-                cit['quote'] = row.get('quote')
-    return changed
-
-
 def _shorten_fields(result):
     changed = [0]
 
@@ -3472,22 +3417,22 @@ def _shorten_fields(result):
                 changed[0] += 1
 
     review = result.get('review') if isinstance(result.get('review'), dict) else {}
-    cut(review, 'narrative', 1400)
+    cut(review, 'narrative', 4000)
     for t in review.get('themes', []) or []:
         cut(t, 'label', 80)
     for t in review.get('outcome_themes', []) or []:
-        cut(t, 'summary', 260)
+        cut(t, 'summary', 400)
     for m in review.get('method_comparison', []) or []:
-        cut(m, 'title', 110)
-        cut(m, 'population', 60)
-        cut(m, 'key_effect', 100)
+        cut(m, 'title', 200)
+        cut(m, 'population', 120)
+        cut(m, 'key_effect', 200)
     for a in review.get('research_agenda', []) or []:
         cut(a, 'question_or_action', 180)
         cut(a, 'rationale', 180)
     claims = (result.get('synthesis') or {}).get('claims') or []
     for cl in claims:
-        cut(cl, 'statement', 360)
-        cut(cl, 'strength_basis', 240)
+        cut(cl, 'statement', 900)
+        cut(cl, 'strength_basis', 500)
         cut(cl, 'citation_policy', 120)
         sc = cl.get('scope')
         if isinstance(sc, dict):
@@ -3499,11 +3444,11 @@ def _shorten_fields(result):
         if isinstance(t, dict) and t.get('synthesis_claim_id') in by_cid:
             t['summary'] = _shorten(by_cid[t['synthesis_claim_id']].get('statement', ''), 260)
     for g in result.get('gaps', []) or []:
-        cut(g, 'statement', 240)
-        cut(g, 'basis', 240)
+        cut(g, 'statement', 400)
+        cut(g, 'basis', 400)
         cut(g, 'suggested_next_step', 180)
     for c in result.get('conflicts', []) or []:
-        cut(c, 'summary', 240)
+        cut(c, 'summary', 400)
         sc = c.get('scope_factors')
         if isinstance(sc, dict):
             for k, v in list(sc.items()):
@@ -3512,13 +3457,13 @@ def _shorten_fields(result):
                 elif isinstance(v, str):
                     sc[k] = _trunc(v, 80)
     for e in ((result.get('evidence_matrix') or {}).get('evidence') or []):
-        cut(e, 'title', 110)
-        cut(e, 'population', 60)
+        cut(e, 'title', 200)
+        cut(e, 'population', 120)
         cut(e, 'effect_phrase', 80)
         cut(e, 'mechanism_phrase', 80)
     for m in ((result.get('evidence_matrix') or {}).get('source_matrix') or []):
-        cut(m, 'title', 110)
-        cut(m, 'population', 60)
+        cut(m, 'title', 200)
+        cut(m, 'population', 120)
         if isinstance(m.get('criteria_checks'), list):
             for ch in m['criteria_checks']:
                 if isinstance(ch, dict):
@@ -3537,9 +3482,9 @@ def _shorten_fields(result):
     if isinstance(proto.get('deviations'), list):
         proto['deviations'] = [_trunc(str(d), 200) for d in proto['deviations']]
     for q in ((result.get('search_plan') or {}).get('queries') or []):
-        cut(q, 'query', 220)
+        cut(q, 'query', 400)
     for sq in ((result.get('decomposition') or {}).get('sub_questions') or []):
-        cut(sq, 'question', 200)
+        cut(sq, 'question', 400)
     unc = result.get('uncertainty') if isinstance(result.get('uncertainty'), dict) else {}
     for x in unc.get('cannot_determine', []) or []:
         if isinstance(x, dict):
@@ -3550,7 +3495,7 @@ def _shorten_fields(result):
         if isinstance(unc.get(key), list):
             unc[key] = [_trunc(str(x), 220) for x in unc[key]]
     prop = result.get('bounded_proposal') if isinstance(result.get('bounded_proposal'), dict) else {}
-    cut(prop, 'bounded_statement', 320)
+    cut(prop, 'bounded_statement', 600)
     for c in prop.get('candidates', []) or []:
         cut(c, 'description', 160)
         for ch in c.get('checks', []) or []:
@@ -3814,22 +3759,9 @@ def _slim_misc_deep(result):
     return n
 
 
-def _slim_citations_deep(result):
-    removed = 0
-    for cl in ((result.get('synthesis') or {}).get('claims') or []):
-        if not isinstance(cl, dict):
-            continue
-        for cit in (cl.get('citations') or []):
-            if isinstance(cit, dict):
-                for k in ('orig_id', 'quote', 'quote_truncated', 'segment_id', 'direction', 'metric_family', 'year'):
-                    if k in cit:
-                        cit.pop(k, None)
-                        removed += 1
-    return removed
-
-
 def enforce_output_budget(result, limit=None):
-    '''Deterministic size budget: shrink optional detail only when the compact result exceeds limit.'''
+    '''Deterministic size budget: shrink optional detail only when the compact result exceeds limit.
+    Evidence quotes, citation quotes and their char spans are never truncated or dropped.'''
     try:
         limit = int(limit) if limit is not None else OUTPUT_BUDGET_DEFAULT
     except (TypeError, ValueError):
@@ -3850,21 +3782,7 @@ def enforce_output_budget(result, limit=None):
     steps.append({'step': 'shorten_free_text', 'fields_changed': _shorten_fields(result)})
     if not over():
         return result
-    for qlim in (200, 120, 80, 48):
-        c = _apply_quote_limit(result, qlim)
-        steps.append({'step': 'quote_limit', 'limit_chars': qlim, 'rows_marked': c})
-        if not over():
-            return result
-    steps.append({'step': 'drop_optional_evidence_fields', 'fields_removed': _drop_evidence_extras(result)})
-    if not over():
-        return result
-    steps.append({'step': 'compact_citations', 'keys_removed': _compact_citations(result)})
-    if not over():
-        return result
     steps.append({'step': 'slim_aux_sections', 'items': _slim_aux_sections(result)})
-    if not over():
-        return result
-    steps.append({'step': 'slim_trend', 'rows_compacted': _slim_trend(result)})
     if not over():
         return result
     steps.append({'step': 'slim_review_deep', 'items': _slim_review_deep(result)})
@@ -3873,13 +3791,19 @@ def enforce_output_budget(result, limit=None):
     steps.append({'step': 'slim_conflicts_deep', 'items': _slim_conflicts_deep(result)})
     if not over():
         return result
-    steps.append({'step': 'slim_evidence_core', 'fields_removed': _slim_evidence_core(result)})
-    if not over():
-        return result
     steps.append({'step': 'slim_misc_deep', 'items': _slim_misc_deep(result)})
     if not over():
         return result
-    steps.append({'step': 'slim_citations_deep', 'fields_removed': _slim_citations_deep(result)})
+    steps.append({'step': 'slim_trend', 'rows_compacted': _slim_trend(result)})
+    if not over():
+        return result
+    steps.append({'step': 'compact_citations', 'keys_removed': _compact_citations(result)})
+    if not over():
+        return result
+    steps.append({'step': 'drop_optional_evidence_fields', 'fields_removed': _drop_evidence_extras(result)})
+    if not over():
+        return result
+    steps.append({'step': 'slim_evidence_core', 'fields_removed': _slim_evidence_core(result)})
     return result
 
 

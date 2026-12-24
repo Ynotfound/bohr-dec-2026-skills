@@ -16,7 +16,7 @@ python3 -B "$S/scripts/synth.py" ingest /input /app/work/case.normalized.json --
 python3 -B "$S/scripts/synth.py" demo /app/work/rs-demo
 ```
 
-默认路径可用环境变量 `RS_CASE` / `RS_OUT` 覆盖（仅本地自测用）。`run` 成功后 stdout 只有一行摘要，如 `case_id=SYN-RS-001 status=partial ... verify_ok=True checks=559 out_bytes=71406 truncated=False`；错误只打印截断后的短文本（≤400 字符）。
+默认路径可用环境变量 `RS_CASE` / `RS_OUT` 覆盖（仅本地自测用）。`run` 成功后 stdout 只有一行摘要，如 `case_id=SYN-RS-001 status=partial ... verify_ok=True checks=559 out_bytes=72877 truncated=False`；错误只打印截断后的短文本（≤400 字符）。
 
 关键流程：
 
@@ -28,7 +28,7 @@ python3 -B "$S/scripts/synth.py" demo /app/work/rs-demo
 6. **趋势与有界方案**：`trend` 按年汇总并显式列出缺失年份、不插值；`bounded_proposal` 逐项检查硬约束，缺数据标 `needs_verification`，仅完全满足约束的候选才可推荐，无法评估的约束显式标记，不编造候选。
 7. **空白、不确定性与自查**：空白仅来自数据（检索缺口、无定量证据、来源不可用、候选数据缺失、时间覆盖缺口），每条带 `basis` 与 `counts`。`verify` 独立重算并核对契约、引文、回链、冲突、会计/PRISMA、协议、主题、空白计数、趋势与方案判定；任一篡改退出非零。
 
-8. **可评测性与输出预算**：`result.json` 采用确定性紧凑格式（顶层键与顶层列表元素逐行，其余紧凑分隔符）；默认 `output_budget` 上限 150,000 字节，超限时按固定顺序裁剪可选细节（缩短自由文本 → 截断引文并标 `quote_truncated: true` 与 ` [truncated]` 后缀 → 去可选证据字段 → 精简引用副本与辅助小节），始终保留 `research_question`、`output_contract` 原字段、`tool_ledger.ingested_log`、失败来源及原因、会计/PRISMA 计数与校验必需结构，裁剪后仍通过 `verify`；`output_budget` 记录 `limit_bytes`、`truncated`、`steps`、`final_bytes`、`limit_met`（压到最简仍超限时如实标 `false`）。`run` 只输出单行摘要，`inspect` 最多列 12 条来源，错误截断；意外异常时写出 `status=insufficient`、`verification.ok=false`、路径脱敏的诚实兜底结果并返回非零。`SKILL.md` 提醒执行 Agent 不要整读大输出。
+8. **可评测性与输出预算**：`result.json` 采用确定性紧凑格式（顶层键与顶层列表元素逐行，其余紧凑分隔符），比缩进 pretty 省约 35%；默认 `output_budget` 上限 500,000 字节，常见多来源案例不触发裁剪，超限时只压缩可选细节（缩短过长自由文本 → 精简综述/趋势/冲突/协议/台账的可选副本字段 → 去引用副本冗余键 → 去可选证据扩展字段），**证据行与 `citations` 的完整逐字 `quote` 及 `char_start/char_end` 永不截断、永不省略**，`verify` 始终按原文逐字校验（不放松为前缀匹配）；始终保留 `research_question`、`output_contract` 原字段、`tool_ledger.ingested_log`、失败来源及原因、会计/PRISMA 计数与校验必需结构，裁剪后仍通过 `verify`；`output_budget` 记录 `limit_bytes`、`truncated`、`steps`、`final_bytes`、`limit_met`（压到最简仍超限时如实标 `false`）。`run` 只输出单行摘要，`inspect` 最多列 12 条来源，错误截断；意外异常时写出 `status=insufficient`、`verification.ok=false`、路径脱敏的诚实兜底结果并返回非零。`SKILL.md` 提醒执行 Agent 不要整读大输出。
 
 适用条件、字段说明与失败处置见 `SKILL.md`、`references/contract.md` 与 `references/rules.md`。
 
@@ -56,8 +56,8 @@ python3 -B "$S/scripts/synth.py" demo /app/work/rs-demo
 - **空语料样例**（0 条记录）：仍输出完整骨架，`status=insufficient`，5 项 `retrieval_gap`，`verify` 302 项检查全过。
 - **协议/趋势/方案样例**（10 条记录，7 纳入 / 1 排除 / 1 失败 / 1 重复）：10 条证据、1 个方向+区间不相交冲突、4 项空白（含 `candidate_data_gap`）、PRISMA 平衡、趋势覆盖 2019–2025 且支持占比由 0.8 降至 0.6、3 个候选中仅 P1 推荐（1 个违规、1 个待核实，9 次约束检查 6 过 2 败 1 未知），`verify` 611 项检查全过；`output_contract` 缺失字段显式登记。
 
-输出体积实测（UTF-8 字节，紧凑格式）：合成 71,406、别名变体 42,144、空语料 36,996、协议 90,416，均 `truncated=false`、`limit_met=true`（比缩进 pretty 输出约省 35%）；另对一个压力样例（9 条记录、每条约 1,800 字长段落、126 条证据、223 条引文，输入 20,775 字节）实测：未限预算的缩进输出为 432,609 字节，经确定性预算裁剪后为 134,534 字节（`truncated=true`、`limit_met=true`），`verify` 3,019 项检查仍全过；以上 5 个输出两次运行均字节一致，单行 stdout 约 150 字节。
+输出体积实测（UTF-8 字节，紧凑格式）：合成 72,877、别名变体 43,253、空语料 37,618、协议 92,165，均 `truncated=false`、`limit_met=true`，为同内容缩进 pretty 输出（109,651 / 62,119 / 50,961 / 138,848）的约 65%。另用自造大样例（每条约 900–1,000 字长段落、90–135 条证据、300–450 条引文）压力测试：6 来源样例（输入 12,980 字节）默认预算输出 273,028 字节、9 来源样例（输入 19,379 字节）389,243 字节，均未触发裁剪、`verify` 2,958 / 4,284 项检查全过；把预算压到 200,000 字节时按序裁剪可选细节至 195,454 / 258,419 字节（后者 `limit_met=false`，如实标注），全部引文与 `citations` 仍保留完整逐字 `quote` 且 `verify` 全过。以上各输出两次运行均字节一致，单行 stdout 约 150 字节（实测 146–156 字节）。
 
-回归测试 `repo/tests/test_research_synthesis_skill.py` 共 46 项，全部通过：覆盖正常/别名/空语料/中文分段定位、缺问题、坏 JSON/非 UTF-8、查询去重、协议与 PRISMA、趋势与有界方案、字段缺失占位、schema 枚举、`ingest` 目录与 PDF 失败、cwd 无关调用、`verify --allow-empty-question`、12 类篡改检测、两次运行一致性、零参数主命令与默认路径、紧凑格式与预算裁剪（大样例裁剪后 `verify` 仍通过且篡改可检出）、自定义/非法预算、`inspect` 来源折叠、`compare` 不内嵌全文与异常兜底（路径脱敏）。
+回归测试 `repo/tests/test_research_synthesis_skill.py` 共 48 项，全部通过：覆盖正常/别名/空语料/中文分段定位、缺问题、坏 JSON/非 UTF-8、查询去重、协议与 PRISMA、趋势与有界方案、字段缺失占位、schema 枚举、`ingest` 目录与 PDF 失败、cwd 无关调用、`verify --allow-empty-question`、12 类篡改检测、两次运行一致性、零参数主命令与默认路径、紧凑格式与预算裁剪（默认预算下大样例不裁剪；紧预算裁剪只动可选细节，引文与 citation 完整保留且 `verify` 仍通过、篡改可检出）、严格校验（省略 citation quote 或把引文截为前缀均被 `verify` 拒绝）、自定义/非法预算、`inspect` 来源折叠、`compare` 不内嵌全文与异常兜底（路径脱敏）。
 
 局限：以上数字只描述虚构样例，不代表官方案例、真实实验结果或平台评分；真实增益需由平台固定案例对照得出。内置规则基于词表与正则，适合摘要/段落级语料；全文长文、图表数字、跨语言同义改写与复杂统计口径需由执行 Agent 阅读原文后补充证据字段并重跑 `verify`。检索为离线确定性语料匹配，不声称数据库全量覆盖、全局新颖性或已完成实验。

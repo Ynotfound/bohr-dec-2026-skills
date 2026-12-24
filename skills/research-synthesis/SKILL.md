@@ -19,8 +19,8 @@ python3 -B "$S/scripts/synth.py"          # 等价于 run /input/case.json /app/
 **节省评测预算（务必遵守）**
 
 - 不要 `cat`、`Read` 或 `head` 整份 `result.json`（即使紧凑后也可能达 150KB）、`raw_messages.jsonl`、trace 或超长输入原文；需要检查时用 `synth.py verify ...`（单行结论）、`synth.py inspect ...`（清点摘要，最多列 12 条来源，其余折叠计数），或用 `python3 -c` 只读所需字段、只打印前若干字符。
-- `result.json` 采用确定性紧凑格式：顶层每个键一行，顶层列表每个元素一行，嵌套对象逐键一行，标量/小列表用紧凑分隔符，比缩进 pretty 省约 1/3 字节。顶层 `output_budget` 记录 `limit_bytes`（默认 `150000`）、`truncated`、本轮压缩步骤 `steps`、`final_bytes` 与 `limit_met`。
-- 超过预算时按固定顺序裁剪可选细节，结果仍可通过 `verify`：缩短自由文本 → 截断引文（保留原文前缀、加 ` [truncated]` 后缀并标 `quote_truncated: true`；`verify` 对截断引文放宽为前缀匹配但仍校验 `char_start/char_end`）→ 去掉可选证据扩展字段 → 精简引用副本与辅助小节。内部始终保留 `research_question`、`output_contract` 原字段、`tool_ledger.ingested_log`、失败来源及原因、主题与结论的对应关系和全部校验必需字段。可在输入加 `"config": {"output_budget": N}` 自定义上限（过小会回退默认值）。
+- `result.json` 采用确定性紧凑格式：顶层每个键一行，顶层列表每个元素一行，嵌套对象逐键一行，标量/小列表用紧凑分隔符，比缩进 pretty 省约 1/3 字节。顶层 `output_budget` 记录 `limit_bytes`（默认 `500000`）、`truncated`、本轮压缩步骤 `steps`、`final_bytes` 与 `limit_met`。
+- 预算上限较宽松（默认 500,000 字节，覆盖多来源长段落案例），正常案例不触发裁剪。仅当超出预算时才按固定顺序压缩可选细节，结果仍可通过 `verify`：缩短过长自由文本 → 精简辅助小节（综述/趋势/冲突/协议/台账的可选副本字段）→ 去掉引用副本中可还原的键 → 去掉可选证据扩展字段。**任何情况下都保留证据行与 `citations` 的完整逐字 `quote` 及 `char_start/char_end`**，不做引文截断、不降低 `verify` 校验强度；内部始终保留 `research_question`、`output_contract` 原字段、`tool_ledger.ingested_log`、失败来源及原因、主题与结论的对应关系和全部校验必需字段。可在输入加 `"config": {"output_budget": N}` 自定义上限（过小会回退默认值）。
 - 工具调用尽量少：主命令 + 至多一次 `verify` 已足够交付；只有输入布局需要合并/规范化时才用 `ingest` 或 `inspect`。单次评测限制约 64 次请求 / 900 秒，把预算留给阅读与综合判断。
 - **尽早交付诚实版本**：先用主命令把结果落到 `/app/output/result.json`，再做可选补充；若时间或上下文将尽，直接交付当前 `partial` / `insufficient` 结果（含明确 `uncertainty` 与研究空白），不要为追求完整而空手结束。`run` 遇到意外异常也会写出 `status=insufficient`、`verification.ok=false`、带 `error` 说明的诚实兜底 `result.json` 并返回非零。
 
@@ -69,12 +69,12 @@ python3 -B "$S/scripts/synth.py" demo /app/work/rs-demo
 - `output_contract` 中每个键值原样复制到顶层；若 `required_fields` / `required` / `fields` 含缺失字段名，补 `null` 占位并在 `uncertainty.missing_contract_fields` 登记；`output_contract` 对象本身保留。
 - 所有 ID 稳定：证据 `EV-001..`、冲突 `CF-001..`、结论 `CL-001..`、空白 `GAP-001..`、主题 `TH-001..`、议程 `AG-001..`、步骤 `ST-001..`。
 - `verification` 写入独立校验摘要（`ok`、`checks`、`passed_checks`、`error_count`、`errors`）；`verify` 会重新计算，不信任已存标记。
-- `output_budget` 记录 `limit_bytes`、`truncated` 与压缩步骤；被截断引文带 `quote_truncated: true` 与 ` [truncated]` 后缀，原文定位（`source_id/segment_id/char_start/char_end/locator`）不变。
+- `output_budget` 记录 `limit_bytes`、`truncated` 与压缩步骤；`quote` 始终为原文逐字片段，`source_id/segment_id/char_start/char_end/locator` 定位不变。
 - `uncertainty` 记录无法确定项、局限、假设、失败来源、外部工具失败、重复记录、缺失契约字段与离线声明。
 
 ## 5. 复核与自查
 
-运行 `verify`；`verification.ok` 必须为 `true` 且退出码为 0。抽查至少一条证据按 `source_id/segment_id/char_start/char_end` 回读原文确认逐字一致（若 `quote_truncated=true`，确认引文前缀与区间起点一致且区间长度大于前缀）；确认每条结论引用现有证据且 `citations` 与其一致，每个冲突组同时列出支持与矛盾证据，每个空白有计数依据，方案推荐只落在 `within_constraints` 候选上。`verify` 对契约、引文、回链、冲突、协议、主题、空白、趋势与方案等任一篡改均报错并退出非零。
+运行 `verify`；`verification.ok` 必须为 `true` 且退出码为 0。抽查至少一条证据按 `source_id/segment_id/char_start/char_end` 回读原文确认逐字一致；确认每条结论引用现有证据且 `citations` 与其一致（`citations` 必须带与证据行相同的逐字 `quote`、区间与定位），每个冲突组同时列出支持与矛盾证据，每个空白有计数依据，方案推荐只落在 `within_constraints` 候选上。`verify` 对契约、引文、回链、冲突、协议、主题、空白、趋势与方案等任一篡改均报错并退出非零。
 
 ## 6. 边界与异常
 

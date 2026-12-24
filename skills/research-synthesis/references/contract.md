@@ -32,8 +32,8 @@
 ## 枚举与结构约束
 
 - `status`：`complete` / `partial` / `insufficient`。
-- 证据 `direction`：`supports` / `contradicts`；证据含 `quote`、`char_start`、`char_end`、`locator`、`sub_question_ids`、`source_id`、`orig_id`、抽取出的 `metric`/`value`/`unit`/`ci_low`/`ci_high`/`sample_size`/`study_design`/`population`/`year` 等字段（抽不到为 `null`）。预算裁剪时引文可截为原文前缀并标 `quote_truncated: true`（见下节）。
-- 结论 `status`：`supported` / `conflicting` / `insufficient_evidence`；`strength_grade`：`high` / `moderate` / `low` / `very_low` / `none`；`claim_type`：`material_fact` / `inference` / `insufficient`。每条结论有 `evidence_ids`、`citations[]`（含 `evidence_id`、`source_id`、`quote`、`char_start`、`char_end`、`locator`；预算裁剪后可省略 `quote`，此时继承对应证据行的引文与截断标记，仍保留 `evidence_id/source_id/char_start/char_end/locator/span_verified`）、`strength_basis`、`consistency`、`conflict_ids`、`gap_ids`。
+- 证据 `direction`：`supports` / `contradicts`；证据含 `quote`、`char_start`、`char_end`、`locator`、`sub_question_ids`、`source_id`、`orig_id`、抽取出的 `metric`/`value`/`unit`/`ci_low`/`ci_high`/`sample_size`/`study_design`/`population`/`year` 等字段（抽不到为 `null`）。`quote` 始终为原文逐字片段，预算裁剪也不会截断或改写引文（见下节）。
+- 结论 `status`：`supported` / `conflicting` / `insufficient_evidence`；`strength_grade`：`high` / `moderate` / `low` / `very_low` / `none`；`claim_type`：`material_fact` / `inference` / `insufficient`。每条结论有 `evidence_ids`、`citations[]`（含 `evidence_id`、`source_id`、`quote`、`char_start`、`char_end`、`locator`、`span_verified`；`quote` 必须与对应证据行逐字一致，预算裁剪也不省略）、`strength_basis`、`consistency`、`conflict_ids`、`gap_ids`。
 - 冲突 `kind`：`direction`、`direction+ci_non_overlap`（同向但置信区间不相交）、`direction+different_effect_measures` 等；`handling` 固定为 `both_presented_unresolved`；记录 `supporting_evidence_ids`、`contradicting_evidence_ids`、`scope_factors`、`scope_detail` 与 `quantitative_comparison`（含 `any_ci_disjoint`）。
 - 空白 `type`：`retrieval_gap` / `no_quantitative_gap` / `source_unavailable_gap` / `candidate_data_gap` / `temporal_coverage_gap`，每条有 `basis` 与 `counts`。
 - 方案 `feasibility`：`within_constraints` / `violates_constraints` / `needs_verification` / `unverified_no_constraints`；`recommended_id` 只能指向 `within_constraints` 候选，否则为 `null`；无法计算的约束标 `evaluable=false` 并影响候选判定。
@@ -57,20 +57,19 @@
 ## 输出预算与紧凑序列化
 
 - 序列化：顶层每个键一行、顶层列表每元素一行、嵌套对象逐键一行、其余用紧凑分隔符；无时间戳，同输入两次运行字节一致。
-- 预算：默认 `limit_bytes=150000`（输入 `config.output_budget` 可覆盖；非法或小于 20000 时回退默认）。仅当按写出格式计超过 `limit - 800` 字节时置 `output_budget.truncated=true`，按固定顺序执行并记录 `steps`：
-  1. `shorten_free_text`：截短综述叙述、结论 `statement`/`strength_basis`、空白、冲突摘要、协议与台账等自由文本（主题摘要同步按 `_shorten(statement, 260)` 重算）；
-  2. `quote_limit`（依次 200/120/80/48 字符）：把证据行引文截为原文前缀加 ` [truncated]`，标 `quote_truncated: true`，并同步到 `citations`；
-  3. `drop_optional_evidence_fields`：去掉机制/边界/局限等可选扩展字段；
-  4. `compact_citations`：去掉引用副本中可由证据行还原的冗余键；
-  5. `slim_aux_sections`、`slim_trend`、`slim_review_deep`、`slim_conflicts_deep`、`slim_evidence_core`、`slim_misc_deep`、`slim_citations_deep`：逐级精简辅助小节，趋势定量行改存证据 ID，删去可选副本字段；`slim_citations_deep` 后引用副本不再带 `quote`。
-- 始终保留：`research_question` 子树、`output_contract` 原键值、`tool_ledger.ingested_log`、失败来源及 `reason`、会计/PRISMA 计数、`verification` 与全部回链及校验必需字段。四个内置样例在默认预算内，不触发任何压缩步骤。
+- 预算：默认 `limit_bytes=500000`（输入 `config.output_budget` 可覆盖；非法或小于 20000 时回退默认），覆盖多来源长段落案例；四个内置样例与常见多来源案例在默认预算内不触发任何压缩。仅当按写出格式计超过 `limit - 800` 字节时置 `output_budget.truncated=true`，按固定顺序压缩可选细节并记录 `steps`：
+  1. `shorten_free_text`：缩短过长的综述叙述、结论 `statement`/`strength_basis`、空白、冲突摘要、协议与台账等自由文本（主题摘要同步按缩短后的 `statement` 重算）；
+  2. `slim_aux_sections`、`slim_review_deep`、`slim_conflicts_deep`、`slim_misc_deep`、`slim_trend`：逐级精简辅助小节与可选副本字段，趋势定量行改存证据 ID；
+  3. `compact_citations`：去掉引用副本中可由证据行还原的冗余键（保留 `quote/char_start/char_end/source_id/locator/span_verified`）；
+  4. `drop_optional_evidence_fields`、`slim_evidence_core`：去掉机制/边界/局限/年份等可选证据扩展字段。
+- 始终保留：证据行与 `citations` 的完整逐字 `quote` 及 `char_start/char_end`、`research_question` 子树、`output_contract` 原键值、`tool_ledger.ingested_log`、失败来源及 `reason`、会计/PRISMA 计数、`verification` 与全部回链及校验必需字段。任何裁剪都不截断引文，也不放宽 `verify` 的逐字校验。
 
 ## verify 检查项
 
 `verify <result.json> --case <case.json>` 独立读取两份文件，重新计算并逐项核对：
 
 1. `case_id` 与输入一致；`output_contract` 全部原键存在且值未变，缺失 `required_fields` 有 `null` 占位并登记；顶层结构与 schema 版本、枚举合法。
-2. 每条证据的 `quote` 在对应段落文本 `[char_start, char_end)` 处逐字一致；若标 `quote_truncated: true` 且以 ` [truncated]` 结尾，则校验原文区间以该引文前缀开头且区间长于前缀；`citations` 省略 `quote` 时继承证据行引文并做同样校验；`locator` 与 `sub_question_ids` 有效；失败来源未被当作证据。
+2. 每条证据的 `quote` 在对应段落文本 `[char_start, char_end)` 处逐字一致；每条结论 `citations` 必须带与证据行相同的 `quote`、`char_start`、`char_end` 与 `locator` 并再次回读原文校验（不省略、不做前缀放宽）；`locator` 与 `sub_question_ids` 有效；失败来源未被当作证据。
 3. 每条结论 `evidence_ids` 非空且存在（`insufficient_evidence` 可仅含支撑性/缺失说明），`citations` 与证据 ID 一一对应且引文区间一致；`status`、`strength_grade`、`claim_type` 与证据方向/冲突/数量一致。
 4. 每个冲突组至少两条证据、同时包含支持与矛盾侧、`handling` 正确、`kind` 与 `quantitative_comparison.any_ci_disjoint` 一致，冲突证据全部在矩阵中且没有被结论单边消解。
 5. 会计恒等式与 PRISMA 计数平衡；筛选日志与纳入/排除/失败/重复一致；协议 `prospective=true` 且 8 个必需章节完整。

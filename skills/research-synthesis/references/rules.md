@@ -81,6 +81,6 @@
 
 ## 11. 输出预算与评测预算
 
-- 默认 `output_budget` 上限 150000 字节（紧凑序列化后计），可在输入 `config.output_budget` 覆盖；超限时按 `contract.md` 所列固定顺序裁剪可选细节并记录 `steps`，不改变任何计数、回链或会计恒等式。截断引文以 ` [truncated]` 结尾且标 `quote_truncated: true`，`verify` 放宽为前缀匹配但仍核对 `char_start/char_end` 与证据行一致。
+- 默认 `output_budget` 上限 500000 字节（紧凑序列化后计），可在输入 `config.output_budget` 覆盖；正常案例不触发裁剪，超限时按 `contract.md` 所列固定顺序压缩可选细节并记录 `steps`，不改变任何计数、回链或会计恒等式。证据行与 `citations` 的逐字 `quote` 与 `char_start/char_end` 永不截断、永不省略，`verify` 始终按原文逐字校验。
 - `output_budget` 附带 `final_bytes` 与 `limit_met`（预算为尽力上限：压到最简校验形态仍超限时如实标 `false` 并保留最简形态）。`run` 的 stdout 仅一行摘要（含 `out_bytes` 与 `truncated`），stderr 错误截断至 400 字符；`inspect` 最多列出 12 条来源，其余折叠计数。执行 Agent 不应整读 `result.json`、trace 或原始长文，应通过 `verify`、`inspect` 或按字段读取来检查结果。
 - 意外异常（非 `SynthError`）时 `run` 写出 `status=insufficient`、`verification.ok=false`、带 `error` 字段的诚实兜底 `result.json` 并返回 1；错误文本中的本机路径替换为 `<path>`。

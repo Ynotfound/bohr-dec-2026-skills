@@ -1084,17 +1084,22 @@ class TestBudgetAndHarness(Base):
             res = json.loads(text)
             self.assertTrue(res['verification']['ok'], res['verification']['errors'])
             ob = res['output_budget']
-            self.assertEqual(ob['limit_bytes'], 150000)
+            self.assertEqual(ob['limit_bytes'], 500000)
             self.assertFalse(ob['truncated'], name)
             self.assertEqual(ob['steps'], [], name)
             self.assertTrue(ob['limit_met'], name)
             self.assertEqual(ob['final_bytes'], len(raw), name)
-            self.assertLessEqual(len(raw), 150000, name)
+            self.assertLessEqual(len(raw), 500000, name)
             self.assertTrue(text.startswith('{\n "case_id": '), name)
             self.assertTrue(text.endswith('}\n'), name)
             ev = res['evidence_matrix']['evidence']
             by_id = {e['evidence_id']: e for e in ev}
             self.assertTrue(all(not e.get('quote_truncated') for e in ev), name)
+            for e in ev:
+                self.assertEqual(e.get('dimensions'), e.get('sub_question_ids'), name)
+            self.assertEqual(res['review'].get('abstract'), res['review'].get('narrative'), name)
+            self.assertIn('consensus', res['review'], name)
+            self.assertIn('disagreement', res['review'], name)
             for cl in res['synthesis']['claims']:
                 for cit in cl['citations']:
                     self.assertEqual(cit['quote'], by_id[cit['evidence_id']]['quote'], name)
@@ -1119,54 +1124,63 @@ class TestBudgetAndHarness(Base):
         self.assertEqual(r3.returncode, 0, r3.stderr + r3.stdout)
         self.assertEqual(load(self.tmp / 'zero.json'), res)
 
-    def test_big_case_budget_truncates_and_verifies(self):
-        case_path = self.write_json('big_case.json', self._big_case())
+    def test_big_case_default_untruncated_and_tight_trim_keeps_quotes(self):
+        case = self._big_case()
+        case_path = self.write_json('big_case.json', case)
         out = self.tmp / 'big_out.json'
         r = run_cli('run', case_path, out, timeout=180)
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         raw = out.read_bytes()
         res = json.loads(raw.decode('utf8'))
         ob = res['output_budget']
-        self.assertTrue(ob['truncated'])
+        self.assertEqual(ob['limit_bytes'], 500000)
+        self.assertFalse(ob['truncated'])
+        self.assertEqual(ob['steps'], [])
         self.assertTrue(ob['limit_met'])
-        self.assertLessEqual(len(raw), 150000)
-        self.assertEqual(ob['final_bytes'], len(raw))
-        step_names = [st['step'] for st in ob['steps']]
-        self.assertIn('quote_limit', step_names)
-        self.assertTrue(any(n.startswith('slim_') for n in step_names))
-        self.assertIn('truncated=True', r.stdout)
+        self.assertLessEqual(len(raw), 500000)
+        self.assertIn('truncated=False', r.stdout)
         ev = res['evidence_matrix']['evidence']
         self.assertGreaterEqual(len(ev), 60)
-        trunc = [e for e in ev if e.get('quote_truncated')]
-        self.assertTrue(trunc)
-        for e in trunc:
-            self.assertTrue(e['quote'].endswith(' [truncated]'))
-            self.assertTrue(e['span_verified'])
-        self.assertEqual(res['evidence_matrix']['summary']['evidence_rows'], len(ev))
-        self.assertTrue(res['verification']['ok'], res['verification']['errors'])
-        core = self._core()
-        nc = core.normalize_case(load(case_path))
-        src_text = {src['id']: src.get('text', '') for src in nc['sources']}
-        e0 = trunc[0]
-        seg = src_text[e0['source_id']][e0['char_start']:e0['char_end']]
-        part = e0['quote'][:-len(core.TRUNC_MARK)]
-        self.assertTrue(part and seg.startswith(part))
-        self.assertGreater(len(seg), len(part))
-        cits = [c for cl in res['synthesis']['claims'] for c in cl['citations']]
         eby = {e['evidence_id']: e for e in ev}
-        self.assertTrue(cits)
-        for c in cits:
-            self.assertEqual(c['locator'], eby[c['evidence_id']]['locator'])
-            self.assertTrue(c['span_verified'])
-            if 'quote' not in c:
-                self.assertTrue(eby[c['evidence_id']]['quote_truncated'])
-        rv = run_cli('verify', out, '--case', case_path, timeout=180)
+        for cl in res['synthesis']['claims']:
+            for cit in cl['citations']:
+                self.assertEqual(cit['quote'], eby[cit['evidence_id']]['quote'])
+        tight_case = dict(case)
+        tight_case['config'] = {'output_budget': 200000}
+        tight = self.write_json('big_tight_case.json', tight_case)
+        out2 = self.tmp / 'big_tight.json'
+        r2 = run_cli('run', tight, out2, timeout=180)
+        self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
+        raw2 = out2.read_bytes()
+        res2 = json.loads(raw2.decode('utf8'))
+        ob2 = res2['output_budget']
+        self.assertTrue(ob2['truncated'])
+        self.assertEqual(ob2['final_bytes'], len(raw2))
+        step_names = [st['step'] for st in ob2['steps']]
+        self.assertIn('shorten_free_text', step_names)
+        self.assertTrue(any(n.startswith('slim_') for n in step_names))
+        self.assertNotIn('quote_limit', step_names)
+        self.assertNotIn('slim_citations_deep', step_names)
+        self.assertLess(len(raw2), len(raw))
+        ev2 = res2['evidence_matrix']['evidence']
+        self.assertTrue(ev2)
+        self.assertTrue(all(not e.get('quote_truncated') for e in ev2))
+        eby2 = {e['evidence_id']: e for e in ev2}
+        cits2 = [c for cl in res2['synthesis']['claims'] for c in cl['citations']]
+        self.assertTrue(cits2)
+        for cit in cits2:
+            self.assertIn('quote', cit)
+            self.assertEqual(cit['quote'], eby2[cit['evidence_id']]['quote'])
+            self.assertTrue(cit['span_verified'])
+        self.assertTrue(res2['verification']['ok'], res2['verification']['errors'])
+        self.assertIn('truncated=True', r2.stdout)
+        rv = run_cli('verify', out2, '--case', tight, timeout=180)
         self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
         self.assertIn('verify_ok=True', rv.stdout)
-        tam = json.loads(raw.decode('utf8'))
-        tam['evidence_matrix']['evidence'][0]['quote'] = 'tampered prefix [truncated]'
+        tam = json.loads(raw2.decode('utf8'))
+        tam['evidence_matrix']['evidence'][0]['quote'] = 'tampered prefix'
         bad = self.write_json('big_tampered.json', tam)
-        rt = run_cli('verify', bad, '--case', case_path, timeout=180)
+        rt = run_cli('verify', bad, '--case', tight, timeout=180)
         self.assertEqual(rt.returncode, 1)
         self.assertIn('quote does not match', rt.stdout + rt.stderr)
 
@@ -1186,15 +1200,46 @@ class TestBudgetAndHarness(Base):
         self.assertGreater(ob['final_bytes'], 45000)
         self.assertTrue(res['verification']['ok'], res['verification']['errors'])
         self.assertIn('truncated=True', r.stdout)
+        eby = {e['evidence_id']: e for e in res['evidence_matrix']['evidence']}
+        for cl in res['synthesis']['claims']:
+            for cit in cl['citations']:
+                self.assertEqual(cit.get('quote'), eby[cit['evidence_id']].get('quote'))
         rv = run_cli('verify', out, '--case', p)
         self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
 
     def test_invalid_budget_falls_back_to_default(self):
         core = self._core()
         res = core.run_case({'case_id': 'B1', 'question': 'Does drug X reduce HbA1c?', 'config': {'output_budget': 5000}, 'sources': []})
-        self.assertEqual(res['output_budget']['limit_bytes'], 150000)
+        self.assertEqual(res['output_budget']['limit_bytes'], 500000)
         self.assertFalse(res['output_budget']['truncated'])
         self.assertTrue(res['output_budget']['limit_met'])
+
+    def test_strict_verify_rejects_omitted_citation_quote(self):
+        out = self.tmp / 'strict.json'
+        r = run_cli('run', SYNTHETIC, out)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        res = load(out)
+        for cl in res['synthesis']['claims']:
+            if cl['citations']:
+                cl['citations'][0].pop('quote', None)
+                break
+        bad = self.write_json('strict_bad.json', res)
+        rv = run_cli('verify', bad, '--case', SYNTHETIC)
+        self.assertEqual(rv.returncode, 1)
+        self.assertIn('span/locator does not match', rv.stdout + rv.stderr)
+
+    def test_truncated_quote_is_rejected(self):
+        out = self.tmp / 'strict2.json'
+        r = run_cli('run', SYNTHETIC, out)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        res = load(out)
+        e = res['evidence_matrix']['evidence'][0]
+        e['quote'] = e['quote'][:max(4, len(e['quote']) - 3)] + ' [truncated]'
+        e['quote_truncated'] = True
+        bad = self.write_json('strict2_bad.json', res)
+        rv = run_cli('verify', bad, '--case', SYNTHETIC)
+        self.assertEqual(rv.returncode, 1)
+        self.assertIn('quote does not match', rv.stdout + rv.stderr)
 
     def test_inspect_caps_source_list(self):
         case = {'case_id': 'MANY-1', 'question': 'Does drug X reduce HbA1c in adults?', 'sources': [

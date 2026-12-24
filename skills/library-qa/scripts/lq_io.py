@@ -308,11 +308,9 @@ def _parse_questions(value):
             out.append({'id': None, 'question': item.strip(), 'scope': None, 'top_k': None})
         elif isinstance(item, dict):
             text, _ = ci_get(item, Q_TEXT_KEYS)
-            qid, _ = ci_get(item, Q_ID_KEYS)
             if not isinstance(text, str) or not text.strip():
-                if qid is not None and str(qid).strip():
-                    out.append({'id': str(qid), 'question': '', 'scope': None, 'top_k': None})
                 continue
+            qid, _ = ci_get(item, Q_ID_KEYS)
             scope, _ = ci_get(item, Q_SCOPE_KEYS)
             topk, _ = ci_get(item, Q_K_KEYS)
             if isinstance(scope, str):
@@ -437,8 +435,14 @@ def _parse_operations(value, st, source):
             skip = set(OP_ACTION_KEYS) | set(Q_ID_KEYS) | set(OP_TARGET_KEYS)
             params = {}
             for k, v in item.items():
-                if str(k).lower() not in skip:
-                    params[str(k).lower()] = _norm_meta_value(v)
+                lk = str(k).lower()
+                if lk in skip:
+                    continue
+                if lk == 'params' and isinstance(v, dict):
+                    for pk, pv in v.items():
+                        params[str(pk).lower()] = _norm_meta_value(pv)
+                    continue
+                params[lk] = _norm_meta_value(v)
             rec['params'] = params
         if not rec['action']:
             rec['action'] = 'unspecified'
@@ -467,7 +471,10 @@ def _consume_container(data, st, is_case):
         elif lk in NOTE_KEYS:
             _add_notes(v, st, lk)
         elif lk in SEARCH_KEYS:
-            st['searches'].extend(_parse_questions(v))
+            parsed_s = _parse_questions(v)
+            st['searches'].extend(parsed_s)
+            if is_case and lk == 'searches':
+                st['questions'].extend(parsed_s)
         elif lk in OPERATION_KEYS:
             _parse_operations(v, st, lk)
         elif is_case and lk in QUESTION_KEYS:

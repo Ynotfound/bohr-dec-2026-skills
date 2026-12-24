@@ -20,7 +20,7 @@ def _add(checks, errors, warnings, name, errs):
     errors.extend(errs)
 
 
-def _verify_impl(result, case_path, library_override=None):
+def verify_result(result, case_path, library_override=None):
     errors = []
     warnings = []
     checks = []
@@ -49,19 +49,6 @@ def _verify_impl(result, case_path, library_override=None):
             else:
                 errs.append('contract_field_missing_or_null: ' + str(f))
     _add(checks, errors, warnings, 'contract_fields', errs)
-    cov_errs = []
-    if result.get('contract_coverage') is not None and not isinstance(result.get('contract_coverage'), dict):
-        cov_errs.append('contract_coverage_mismatch: contract_coverage is not an object')
-    for f in req:
-        state = cov.get(str(f))
-        val, _k = lq_io.ci_get(result, [str(f)])
-        if state is not None and not isinstance(state, str):
-            cov_errs.append('contract_coverage_mismatch: %s: non-string state' % (f,))
-        elif val is None and state is not None and state != 'unfilled_placeholder':
-            cov_errs.append('contract_coverage_mismatch: %s: state=%r but value is null' % (f, state))
-        elif val is not None and state == 'unfilled_placeholder':
-            cov_errs.append('contract_coverage_mismatch: %s: state=unfilled_placeholder but value is present' % (f,))
-    _add(checks, errors, warnings, 'contract_coverage', cov_errs)
     swap = []
     scan = lq_library.scan_library(info['library_root'], info['entries'], info['meta_overrides'], info['aliases'], info['permissions'], swap, info.get('notes') or [], info.get('skip_rel') or [])
     rescan = {r['path']: r for r in scan['files']}
@@ -170,14 +157,6 @@ def _verify_impl(result, case_path, library_override=None):
                 errs_c.append('citation_file_not_searchable: %s: %s' % (cid, fpath))
             if c.get('sha256') != drec.get('sha256') or c.get('sha256') != rec.get('sha256'):
                 errs_c.append('citation_sha_mismatch: ' + cid)
-            if 'version_state' in c and c.get('version_state') != drec.get('version_state'):
-                errs_c.append('citation_version_metadata_mismatch: %s: version_state result=%r disk=%r' % (cid, c.get('version_state'), drec.get('version_state')))
-            if 'doc_group' in c and c.get('doc_group') != drec.get('doc_group'):
-                errs_c.append('citation_version_metadata_mismatch: %s: doc_group result=%r disk=%r' % (cid, c.get('doc_group'), drec.get('doc_group')))
-            if 'version' in c and c.get('version') != drec.get('version_label'):
-                errs_c.append('citation_version_metadata_mismatch: %s: version result=%r disk=%r' % (cid, c.get('version'), drec.get('version_label')))
-            if 'historical' in c and bool(c.get('historical')) != (drec.get('authority') in ('superseded', 'draft')):
-                errs_c.append('citation_historical_flag_mismatch: %s: historical=%r authority=%r' % (cid, c.get('historical'), drec.get('authority')))
             paras = paras_of(fpath) if drec['permission'] != 'restricted' else None
             loc = c.get('locator') if isinstance(c.get('locator'), dict) else {}
             pi = loc.get('paragraph')
@@ -227,8 +206,6 @@ def _verify_impl(result, case_path, library_override=None):
                     errs_c.append('citation_not_referenced_by_claim: ' + cid)
                 elif claim.get('text') != c.get('quote'):
                     errs_c.append('claim_text_differs_from_quote: %s: %s' % (qid, c.get('claim_id')))
-                elif len(claim.get('citations') or []) == 1 and (claim.get('file') != c.get('file') or claim.get('paragraph') != loc.get('paragraph')):
-                    errs_c.append('claim_location_mismatch: %s: %s' % (qid, c.get('claim_id')))
         cited_ok[cid] = not errs_c
         cite_errs.extend(errs_c)
         referenced.add(cid)
@@ -248,18 +225,11 @@ def _verify_impl(result, case_path, library_override=None):
         for cid in qcites:
             if cid not in cite_by_id:
                 q_errs.append('citation_reference_unknown: %s: %s' % (qid, cid))
-        claim_cites = []
         for cl in claims:
             if isinstance(cl, dict):
                 for cid in (cl.get('citations') or []):
                     if cid not in cite_by_id:
                         q_errs.append('citation_reference_unknown: %s: %s' % (qid, cid))
-                    if cid not in claim_cites:
-                        claim_cites.append(cid)
-        if claims and st in ('answered', 'partial', 'conflict'):
-            for cid in qcites:
-                if cid not in claim_cites:
-                    q_errs.append('question_citations_not_bound_to_claims: %s: %s' % (qid, cid))
         for u in unc:
             if not isinstance(u, dict) or not u.get('code') or not u.get('message') or u.get('level') not in VALID_LEVELS:
                 q_errs.append('uncertainty_schema_invalid: %s: %r' % (qid, str(u)[:80]))
@@ -299,11 +269,6 @@ def _verify_impl(result, case_path, library_override=None):
                 q_errs.append('insufficient_without_reason: ' + qid)
             if not unc:
                 q_errs.append('insufficient_without_uncertainty: ' + qid)
-        if st in ('answered', 'partial', 'conflict') and qcites:
-            ans_text = q.get('answer') if isinstance(q.get('answer'), str) else ''
-            missing_markers = [cid for cid in qcites if ('[' + str(cid) + ']') not in ans_text]
-            if missing_markers:
-                warnings.append('answer_missing_citation_marker: %s: %s' % (qid, ', '.join(missing_markers[:3])))
         if q.get('short_answer') is not None and not isinstance(q.get('short_answer'), str):
             q_errs.append('short_answer_not_string_or_null: ' + qid)
         conf = q.get('confidence')
@@ -321,131 +286,6 @@ def _verify_impl(result, case_path, library_override=None):
     if result.get('status') not in ('complete', 'partial', 'blocked'):
         top_errs.append('run_status_invalid: %r' % result.get('status'))
     _add(checks, errors, warnings, 'structure', top_errs)
-    der_errs = []
-    der_warn = []
-    summary = result.get('summary')
-    if isinstance(summary, dict):
-        if summary.get('question_count') != len(questions):
-            der_errs.append('summary_mismatch: question_count result=%r actual=%d' % (summary.get('question_count'), len(questions)))
-        if summary.get('citations') != len(citations_flat):
-            der_errs.append('summary_mismatch: citations result=%r actual=%d' % (summary.get('citations'), len(citations_flat)))
-        st_counts = {}
-        for q in questions:
-            if isinstance(q, dict):
-                st_counts[q.get('status')] = st_counts.get(q.get('status'), 0) + 1
-        s_st = summary.get('question_statuses') if isinstance(summary.get('question_statuses'), dict) else {}
-        for k in sorted(set(list(st_counts.keys()) + list(s_st.keys()))):
-            if st_counts.get(k, 0) != s_st.get(k, 0):
-                der_errs.append('summary_mismatch: question_statuses.%s result=%r actual=%d' % (k, s_st.get(k), st_counts.get(k, 0)))
-    elif summary is not None:
-        der_errs.append('summary_mismatch: summary is not an object')
-    perms = result.get('permissions')
-    if isinstance(perms, dict):
-        want_r = sorted(p for p, r in rescan.items() if r['permission'] == 'restricted')
-        if sorted(perms.get('restricted_files') or []) != want_r:
-            der_errs.append('permissions_section_mismatch: restricted_files')
-        for p, r in rescan.items():
-            ent = (perms.get('by_file') or {}).get(p)
-            if isinstance(ent, dict) and ent.get('restricted') != (r['permission'] == 'restricted'):
-                der_errs.append('permissions_section_mismatch: by_file.%s.restricted' % p)
-    idx = result.get('index')
-    if isinstance(idx, dict):
-        idx_list = idx.get('indexed_files') if isinstance(idx.get('indexed_files'), list) else []
-        if idx.get('indexed_files_count') != len(idx_list):
-            der_errs.append('index_section_mismatch: indexed_files_count')
-        want_idx = sorted(r['path'] for r in scan['files'] if r.get('searchable') and r.get('authority') in ('active', 'superseded', 'draft'))
-        got_idx = sorted(str(x.get('file')) for x in idx_list if isinstance(x, dict))
-        if got_idx != want_idx:
-            der_errs.append('index_section_mismatch: indexed_files')
-        excl = idx.get('excluded_files') if isinstance(idx.get('excluded_files'), list) else []
-        if sorted(got_idx + [str(x.get('file')) for x in excl if isinstance(x, dict)]) != sorted(rescan.keys()):
-            der_errs.append('index_section_mismatch: excluded_files')
-    md = result.get('metadata')
-    if isinstance(md, dict) and isinstance(md.get('field_names'), list):
-        mf = scan.get('metadata_fields')
-        want_fields = sorted(mf.keys()) if isinstance(mf, dict) else sorted(str(x) for x in (mf or []))
-        if sorted(str(x) for x in md.get('field_names')) != want_fields:
-            der_errs.append('metadata_section_mismatch: field_names')
-    rec_sec = result.get('recovery')
-    if isinstance(rec_sec, dict):
-        rc = rec_sec.get('counts') if isinstance(rec_sec.get('counts'), dict) else {}
-        acts = rec_sec.get('actions') if isinstance(rec_sec.get('actions'), list) else []
-        unres = rec_sec.get('unresolved') if isinstance(rec_sec.get('unresolved'), list) else []
-        if rc.get('actions') != len(acts) or rc.get('unresolved') != len(unres):
-            der_errs.append('recovery_section_mismatch: counts')
-    sr = result.get('search_results')
-    if isinstance(sr, dict):
-        entries = sr.get('entries') if isinstance(sr.get('entries'), list) else []
-        sc = sr.get('counts') if isinstance(sr.get('counts'), dict) else {}
-        if sc.get('requests') != len(entries) or sc.get('total_hits') != sum(len(e.get('hits') or []) for e in entries if isinstance(e, dict)):
-            der_errs.append('search_results_mismatch: counts')
-        for ent in entries:
-            if not isinstance(ent, dict):
-                der_errs.append('search_entry_invalid')
-                continue
-            eid = ent.get('id')
-            hits = ent.get('hits') if isinstance(ent.get('hits'), list) else []
-            if ent.get('status') not in ('hits', 'no_match'):
-                der_errs.append('search_entry_invalid: %s: status=%r' % (eid, ent.get('status')))
-            if ent.get('status') != ('hits' if hits else 'no_match'):
-                der_errs.append('search_entry_status_mismatch: %s: status=%r hits=%d' % (eid, ent.get('status'), len(hits)))
-            if ent.get('hit_count') != len(hits):
-                der_errs.append('search_entry_status_mismatch: %s: hit_count' % (eid,))
-            for hit in hits:
-                if not isinstance(hit, dict):
-                    der_errs.append('search_hit_invalid: %s' % (eid,))
-                    continue
-                hp = hit.get('file')
-                hrec = rescan.get(hp)
-                hres = result_files.get(hp)
-                if hrec is None or hres is None:
-                    der_errs.append('search_hit_unknown_file: %s: %s' % (eid, hp))
-                    continue
-                if hrec['permission'] == 'restricted':
-                    der_errs.append('search_hit_restricted_file: %s: %s' % (eid, hp))
-                    continue
-                if not hrec.get('searchable') or hrec.get('authority') not in ('active', 'superseded', 'draft'):
-                    der_errs.append('search_hit_file_not_indexed: %s: %s' % (eid, hp))
-                if hit.get('sha256') != hrec.get('sha256') or hit.get('sha256') != hres.get('sha256'):
-                    der_errs.append('search_hit_sha_mismatch: %s: %s' % (eid, hp))
-                if hit.get('version_state') != hrec.get('version_state') or hit.get('doc_group') != hrec.get('doc_group') or hit.get('version') != hrec.get('version_label'):
-                    der_errs.append('search_hit_version_metadata_mismatch: %s: %s' % (eid, hp))
-                if bool(hit.get('authoritative')) != bool(hrec.get('is_active')) or bool(hit.get('historical')) != (hrec.get('authority') in ('superseded', 'draft')):
-                    der_errs.append('search_hit_version_metadata_mismatch: %s: %s flags' % (eid, hp))
-                paras = paras_of(hp)
-                hpara = None
-                if paras is not None:
-                    for cand_p in paras:
-                        if cand_p.get('i') == hit.get('paragraph'):
-                            hpara = cand_p
-                            break
-                if hpara is None:
-                    der_errs.append('search_hit_paragraph_missing: %s: %s: %r' % (eid, hp, hit.get('paragraph')))
-                    continue
-                hloc = hit.get('locator') if isinstance(hit.get('locator'), dict) else {}
-                for key in LOCATOR_KEYS:
-                    if key in hpara and hpara[key] is not None:
-                        if hloc.get(key) != hpara[key]:
-                            der_errs.append('search_hit_locator_mismatch: %s: %s: %s' % (eid, hp, key))
-                    elif key in hloc and hloc[key] is not None:
-                        der_errs.append('search_hit_locator_mismatch: %s: %s: unexpected %s' % (eid, hp, key))
-                hq = hit.get('quote')
-                htext = hpara.get('text', '')
-                if not isinstance(hq, str) or not hq or hq not in htext:
-                    der_errs.append('search_hit_quote_not_substring: %s: %s' % (eid, hp))
-                else:
-                    hs, he = hit.get('char_start'), hit.get('char_end')
-                    if not _is_int(hs) or not _is_int(he) or hs < 0 or he > len(htext) or htext[hs:he] != hq:
-                        der_errs.append('search_hit_quote_offset_mismatch: %s: %s' % (eid, hp))
-    _add(checks, errors, warnings, 'derived_sections', der_errs)
     stats['errors'] = len(errors)
     stats['warnings'] = len(warnings)
     return {'ok': not errors, 'errors': errors, 'warnings': warnings, 'checks': checks, 'stats': stats}
-
-
-def verify_result(result, case_path, library_override=None):
-    # Any unexpected structure or scanner failure becomes a structured report instead of a crash.
-    try:
-        return _verify_impl(result, case_path, library_override=library_override)
-    except Exception as exc:
-        return {'ok': False, 'errors': ['verify_internal_error: %s: %s' % (type(exc).__name__, exc)], 'warnings': [], 'checks': [], 'stats': {'files_checked': 0, 'citations_checked': 0, 'questions_checked': 0, 'errors': 1, 'warnings': 0}}

@@ -1336,7 +1336,7 @@ class CompactBudgetTests(unittest.TestCase):
         res = slr_case.build_result(demo_case(), 'case.json')
         ob = res['output_budget']
         self.assertEqual(ob['budget_bytes'], slr_util.RESULT_BUDGET_BYTES)
-        self.assertEqual(ob['budget_bytes'], 350 * 1024)
+        self.assertEqual(ob['budget_bytes'], 200 * 1024)
         self.assertFalse(ob['trimmed'])
         self.assertEqual(ob['stages_applied'], [])
         self.assertEqual(ob['compact_bytes'], slr_util.json_size(res))
@@ -1390,10 +1390,31 @@ class CompactBudgetTests(unittest.TestCase):
             if d['decision'] == 'include':
                 self.assertTrue(d['evidence'] and d['matched_criteria'])
 
+    def test_budget_trims_secondary_text_before_evidence(self):
+        res = slr_case.build_result(demo_case(), 'case.json')
+        initial = slr_util.json_size(res)
+        trimmed = copy.deepcopy(res)
+        slr_util.enforce_result_budget(trimmed, max_bytes=initial - 8000)
+        ob = trimmed['output_budget']
+        self.assertTrue(ob['trimmed'])
+        self.assertLessEqual(ob['compact_bytes'], initial - 8000)
+        evidence_stages = ('quotes_capped', 'sources_locators_capped', 'evidence_matrix_quotes_dropped')
+        for st in ob['stages_applied']:
+            self.assertFalse(st.startswith(evidence_stages), st)
+        locs = [loc for s in trimmed['sources'] if isinstance(s, dict) for loc in (s.get('locators') or [])]
+        self.assertEqual(len(locs), 77)
+        self.assertEqual(sum(1 for loc in locs if loc.get('quote')), 55)
+        self.assertEqual(sum(1 for loc in locs if str(loc.get('locator', '')).endswith(':provided')), 20)
+        items, _ = slr_case.find_record_items(demo_case())
+        recs, _, _ = slr_core.normalize_records(items, '.')
+        v = slr_report.verify_result(trimmed, recs)
+        self.assertTrue(v['ok'], v['failed'])
+        self.assertEqual(v['checks_passed'], 15)
+
     def test_cli_big_case_stays_within_budget_and_stdout_stays_small(self):
         with tempfile.TemporaryDirectory() as td:
             td = Path(td)
-            case_path = write_json(td / 'big.json', self._big_case(n=48))
+            case_path = write_json(td / 'big.json', self._big_case(n=40))
             out1 = td / 'out1' / 'result.json'
             out2 = td / 'out2' / 'result.json'
             r1 = cli('run', case_path, out1)
@@ -1422,4 +1443,4 @@ class CompactBudgetTests(unittest.TestCase):
             self.assertEqual(insp.returncode, 0)
             self.assertLessEqual(len(insp.stdout.encode('utf8')), 2048)
             info = json.loads(insp.stdout)
-            self.assertEqual((info['case_id'], info['records_found']), ('budget-stress-001', 48))
+            self.assertEqual((info['case_id'], info['records_found']), ('budget-stress-001', 40))

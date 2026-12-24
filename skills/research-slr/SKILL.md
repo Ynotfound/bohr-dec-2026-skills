@@ -1,6 +1,6 @@
 ---
 name: research-slr
-description: "系统文献综述（SLR）可执行流水线：读取 /input/case.json 与 /input/task.md，完成问题拆解、纳排标准编译、去重、本地全文/PDF 离线读取、两轮证据绑定筛选、PRISMA 校验、质量评价、数据提取、冲突与综合、研究空白、约束与有界方案、不确定性登记、离线自检与逐字证据核验；输出单行紧凑 result.json（350KB 确定性预算）。 Systematic literature review pipeline: executable inclusion/exclusion protocol, Boolean search-record coverage, deduplication, offline local full-text/PDF ingestion, dual-round evidence-bound screening, PRISMA count identities, risk-of-bias appraisal, evidence matrix, traceable quote locators, synthesis, uncertainty register, bounded proposal and deterministic self-verification."
+description: "系统文献综述（SLR）可执行流水线：读取 /input/case.json 与 /input/task.md，完成问题拆解、纳排标准编译、去重、本地全文/PDF 离线读取、两轮证据绑定筛选、PRISMA 校验、质量评价、数据提取、冲突与综合、研究空白、约束与有界方案、不确定性登记、离线自检与逐字证据核验；输出单行紧凑 result.json（200KB 确定性预算）。 Systematic literature review pipeline: executable inclusion/exclusion protocol, Boolean search-record coverage, deduplication, offline local full-text/PDF ingestion, dual-round evidence-bound screening, PRISMA count identities, risk-of-bias appraisal, evidence matrix, traceable quote locators, synthesis, uncertainty register, bounded proposal and deterministic self-verification."
 ---
 
 # research-slr — 系统文献综述执行技能
@@ -14,11 +14,11 @@ description: "系统文献综述（SLR）可执行流水线：读取 /input/case
 ## 快速开始（harness 必读）
 
 - **唯一主命令（零参数即可）**：`python -B /skills/weekly-skill/scripts/slr.py run`。默认 `/input/case.json` → `/app/output/result.json`（无 `/app/output` 时写当前目录 `result.json`）；自动加载 `/app/work/overrides.json`、`/app/work/protocol.json`、`/input/task.md`（若存在）。
-- **先跑出诚实结果，再补齐人工判断**：`run` 无论成功、部分失败或输入损坏都会写出含全部默认栏目的 result.json（损坏输入 `status="failed"`、退出码 2）。之后根据 `inspect`/`verify` 诊断把人工判断（不可机检条款、质量复核、筛选分歧）写入 `/app/work/overrides.json`、`/app/work/protocol.json`，或用 `--fulltext-dir` 追加全文目录，重跑并确认 `verify` 15/15；可用 `--work /app/work/slr` 保留 10 个中间产物便于复核。
-- **不要 `cat` / 整份打印大文件**：`/input/case.json` 可能含长摘要与全文；`result.json` 是单行紧凑 JSON（演示样例约 114KB，预算上限 350KB）。概览只读命令打印的紧凑摘要（stdout 为 ≤2KB 单行 JSON）；查看结果时只读所需顶层键（如 `prisma`、`verification`、`output_budget`）。
+- **先跑出诚实结果，再补齐人工判断**：`run` 无论成功、部分失败或输入损坏都会写出含全部默认栏目的 result.json（损坏输入 `status="failed"`、退出码 2）。之后根据 `inspect`/`verify` 诊断把人工判断（不可机检条款、质量复核、筛选分歧）写入 `/app/work/overrides.json`、`/app/work/protocol.json`，或用 `--fulltext-dir` 追加全文目录，重跑并确认 `verify` 15/15；可用 `--work /app/work/slr` 保留 10 个中间产物便于复核（中间产物只写到 `/app/work`，不要放进 `/app/output`）。
+- **不要 `cat` / 整份打印大文件**：`/input/case.json` 可能含长摘要与全文；`result.json` 是单行紧凑 JSON（演示样例约 114KB，预算上限 200KB）。概览只读命令打印的紧凑摘要（stdout 为 ≤2KB 单行 JSON）；查看结果时只读所需顶层键（如 `prisma`、`verification`、`output_budget`）；也不要在最终答复中粘贴大段 JSON。
 - **诊断与复核（均输出 ≤2KB 紧凑摘要）**：`inspect` 看输入诊断（记录数、别名、契约、材料、PICO）；`verify` 独立重算 15 项自检（`ok=true` 才通过，不重跑流水线）。同一输入与 overrides 输出逐字节确定，避免重复运行。
 - **stdout 与错误**：各命令只打印紧凑 JSON 摘要（≤2KB，超长自动收缩并保留 `case_id`）；异常输出截短到 ≤240 字符的 `{"ok":false,"error":"..."}`；退出码 `run` 0（ok/partial）/2（failed），`verify` 0/1/2。
-- **输出体积预算**：`result.json` 为单行紧凑 JSON，确定性预算 350KB（`slr_util.RESULT_BUDGET_BYTES`），只在超出时从低价值长文本开始裁剪并同步调整定位器偏移保持逐字可核验；`output_budget` 记录 `{budget_bytes, initial_bytes, compact_bytes, trimmed, stages_applied}`。无损去重：`sources[].locators` 仅删除完全重复的条目，保留全部定位器与引文。正常体量 `trimmed=false`。
+- **输出体积预算**：`result.json` 为单行紧凑 JSON，确定性预算 200KB（`slr_util.RESULT_BUDGET_BYTES`），只在超出时按固定阶段裁剪：先做无损与次要文本压缩（空字段、冗余记录字段、报告 Markdown、长文本与数值字段、评价标签、矩阵摘要、筛选辅助字段），仍超限时才作为最后手段截短引文（同步调整定位器偏移保持逐字可核验）并收缩单来源定位器数量；`output_budget` 记录 `{budget_bytes, initial_bytes, compact_bytes, trimmed, stages_applied}`。无损去重：`sources[].locators` 仅删除完全重复的条目，保留全部定位器与引文。正常体量 `trimmed=false`。不要手工删减判断、引文或定位器来压缩体积，也不要改写 result.json 中的证据字段。
 
 ## 读材料
 
@@ -44,6 +44,12 @@ description: "系统文献综述（SLR）可执行流水线：读取 /input/case
 1. `inspect` 读懂输入；字段未识别、材料未发现或方案缺失时，先写 `/app/work/overrides.json` 或 `/app/work/protocol.json`，或用 `--fulltext-dir` 指向全文目录（也可预先把 PDF 抽取为 `/app/work/fulltexts/<record_id>.txt`）。
 2. 运行主流程：`python -B /skills/weekly-skill/scripts/slr.py run`（零参数；等价写法 `run /input/case.json /app/output/result.json --work /app/work/slr`）。
 3. 复核：`python -B /skills/weekly-skill/scripts/slr.py verify`，确认 `ok=true`（15/15）。
+
+```sh
+python -B /skills/weekly-skill/scripts/slr.py inspect /input/case.json
+python -B /skills/weekly-skill/scripts/slr.py run
+python -B /skills/weekly-skill/scripts/slr.py verify
+```
 4. 最终答案即 `/app/output/result.json`。人工判断（如不可机检条款）只能通过 overrides 的 `screening`/`quality` 条目给决定并附原文引文与定位器后重跑；不要手改 JSON 结论绕过证据。最终回复请给出简洁结构化摘要：status、PRISMA 计数与纳入 ID、主要综合结论/冲突/空白/不确定性、`verification` 15/15 与输出路径，并声明结论仅基于所给语料；不要把整份 result.json 贴进对话。
 5. 异常兜底：case 非法 JSON 或缺失时，`run` 仍写出全部默认栏目、`status="failed"`、`verification.failed=["case_parsed"]` 与 `pipeline_failed` 不确定性，退出码 2。
 
@@ -65,7 +71,8 @@ description: "系统文献综述（SLR）可执行流水线：读取 /input/case
   "R005": {"stage": "title_abstract", "decision": "exclude", "reason_code": "E2", "reason": "属于综述而非原始研究"}},
  "quality": {"R001": {"dimensions": {"limitations_bias": {"score": 2, "quote": "...", "locator": "fulltext#s5:L5[10:60]"}}}},
  "contract_fields": {"额外字段": "值"},
- "protocol": {"year_min": 2018, "language": ["en"], "fulltext_required": true}}
+ "protocol": {"year_min": 2018, "language": ["en"], "fulltext_required": true, "search_queries": ["TS=(\"fasting\" AND \"cognition\")"]},
+ "notes": ["人工核对说明"]}
 ```
 
 `protocol.json` 可直接是 scope 字段覆盖；每次改动记入 `change_log` 并重算标准版本。
@@ -82,7 +89,7 @@ description: "系统文献综述（SLR）可执行流水线：读取 /input/case
 - 未联网执行检索时 `search_strategy.execution_status="not_executed_offline"` 并登记 `search_not_executed`；检索式只在给定语料上评测命中与漏检。不编造研究、样本量、效应或引文；无信号时评 `not_assessable` 并列入不确定性。
 - 纯离线，PDF 读取依赖本地工具（`pdftotext` > 已装 PDF 库 > 标准库回退）；扫描版/加密/超大文件返回空文本与错误标记，不推测内容。质量评价与字段提取是线索词启发式，非语义理解，语言以中英文为主。
 - 全新字段名无法解析时列入 `unresolved_fields`，请先 `inspect` 并用 overrides/protocol 补充；不可机检条款不假装检查；来源读取错误按 `E6`/`source_unavailable` 处理；非中英语言、极短文本、缺失元数据降级为 `uncertain`/`not_assessable`。
-- 预算裁剪只在超过 350KB 时触发，优先截短报告与长文本、最后才收缩引文和来源定位器；超大规模案例若全部阶段用尽仍可能略高于预算，`output_budget` 如实给出实际 `compact_bytes` 与 `stages_applied`。
+- 预算裁剪只在超过 200KB 时触发：先做无损与次要文本压缩（空字段、记录摘要字段、报告 Markdown、长文本/数值字段、评价标签、矩阵摘要、筛选辅助字段），仍超限时才作为最后手段截短引文（同步调整定位器偏移）并收缩单来源定位器数量；超大规模案例若全部阶段用尽仍可能略高于预算，`output_budget` 如实给出实际 `compact_bytes` 与 `stages_applied`。
 
 ## 最小调用示例（虚构，仅示意，非正式结果）
 

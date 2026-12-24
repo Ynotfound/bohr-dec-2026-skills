@@ -48,7 +48,7 @@ def json_size(obj):
     return len(compact_json(obj).encode('utf-8'))
 
 
-RESULT_BUDGET_BYTES = 350 * 1024
+RESULT_BUDGET_BYTES = 200 * 1024
 _LOCATOR_SPAN_RE = re.compile(r'^([A-Za-z0-9_.#:]+)\[(\d+):(\d+)\]$')
 _TEXT_CAP_KEYS = ('statement', 'finding', 'detail', 'note', 'summary', 'interpretation', 'recommendation',
                   'reason', 'constraint', 'description', 'effect_on_conclusion')
@@ -211,12 +211,12 @@ def _stage_screening_aux(result):
             if not isinstance(d, dict):
                 continue
             reason = d.get('reason')
-            if d.get('decision') == 'include' and isinstance(reason, str) and len(reason) > 60:
-                d['reason'] = reason[:60]
+            if d.get('decision') == 'include' and isinstance(reason, str) and len(reason) > 120:
+                d['reason'] = reason[:120]
                 n += 1
             cc = d.get('criteria_checked')
-            if isinstance(cc, list) and len(cc) > 2:
-                d['criteria_checked'] = cc[:2]
+            if isinstance(cc, list) and len(cc) > 3:
+                d['criteria_checked'] = cc[:3]
                 n += 1
             for k in ('rule_ids', 'caveats', 'caveat'):
                 if d.get(k) == []:
@@ -245,6 +245,23 @@ def _stage_matrix_slim(result):
     return n
 
 
+_RECORD_CORE_KEYS = ('record_id', 'title', 'year', 'doi', 'language', 'type', 'screening_decision',
+                     'screening_stage', 'reason_code', 'merged_into', 'merged_ids', 'locator_count')
+
+
+def _stage_records_slim(result):
+    """Secondary-text stage: keep the record ledger compact; full citation metadata stays in `sources`."""
+    n = 0
+    for item in result.get('records') or []:
+        if not isinstance(item, dict):
+            continue
+        for k in list(item.keys()):
+            if k not in _RECORD_CORE_KEYS:
+                item.pop(k)
+                n += 1
+    return n
+
+
 def _stage_empty_meta(result):
     n = 0
     for key in ('sources', 'records'):
@@ -260,42 +277,44 @@ def _stage_empty_meta(result):
 
 
 _BUDGET_STAGES = [
-    ('report_capped_24000', _stage_report_cap(24000)),
-    ('quotes_capped_480', _stage_quote_cap(480)),
+    # Phase 1 (default): lossless / secondary-text stages. Evidence quotes and locator counts stay intact.
+    ('empty_meta_fields_dropped', _stage_empty_meta),
+    ('records_slimmed', _stage_records_slim),
+    ('report_capped_12000', _stage_report_cap(12000)),
     ('text_fields_capped_600', _stage_text_cap(600)),
+    ('appraisal_labels_dropped', _stage_appraisal_slim),
+    ('matrix_quality_slimmed', _stage_matrix_slim),
     ('values_capped_400', _stage_value_cap(400)),
-    ('quotes_capped_320', _stage_quote_cap(320)),
+    ('report_capped_8000', _stage_report_cap(8000)),
+    ('screening_aux_dropped', _stage_screening_aux),
     ('text_fields_capped_400', _stage_text_cap(400)),
-    ('report_capped_16000', _stage_report_cap(16000)),
-    ('quotes_capped_240', _stage_quote_cap(240)),
     ('values_capped_240', _stage_value_cap(240)),
+    ('report_capped_5000', _stage_report_cap(5000)),
+    ('text_fields_capped_240', _stage_text_cap(240)),
+    ('values_capped_160', _stage_value_cap(160)),
+    ('report_capped_3000', _stage_report_cap(3000)),
+    ('text_fields_capped_160', _stage_text_cap(160)),
+    ('values_capped_100', _stage_value_cap(100)),
+    # Phase 2 (last resort only): cap quote length (locator offsets adjusted) and then locator counts.
+    ('quotes_capped_480', _stage_quote_cap(480)),
+    ('quotes_capped_320', _stage_quote_cap(320)),
+    ('quotes_capped_240', _stage_quote_cap(240)),
     ('sources_locators_capped_24', _stage_locators_cap(24)),
     ('quotes_capped_160', _stage_quote_cap(160)),
-    ('text_fields_capped_240', _stage_text_cap(240)),
-    ('report_capped_10000', _stage_report_cap(10000)),
     ('quotes_capped_120', _stage_quote_cap(120)),
     ('sources_locators_capped_12', _stage_locators_cap(12)),
     ('quotes_capped_80', _stage_quote_cap(80)),
-    ('values_capped_120', _stage_value_cap(120)),
-    ('report_capped_6000', _stage_report_cap(6000)),
-    ('text_fields_capped_160', _stage_text_cap(160)),
-    ('sources_locators_capped_6', _stage_locators_cap(6)),
     ('quotes_capped_60', _stage_quote_cap(60)),
-    ('values_capped_100', _stage_value_cap(100)),
-    ('report_capped_4000', _stage_report_cap(4000)),
-    ('sources_locators_capped_3', _stage_locators_cap(3)),
+    ('sources_locators_capped_6', _stage_locators_cap(6)),
     ('quotes_capped_30', _stage_quote_cap(30)),
+    ('sources_locators_capped_3', _stage_locators_cap(3)),
     ('evidence_matrix_quotes_dropped', _stage_matrix_quotes_drop),
     ('report_capped_2500', _stage_report_cap(2500)),
-    ('appraisal_labels_dropped', _stage_appraisal_slim),
-    ('screening_aux_dropped', _stage_screening_aux),
-    ('matrix_quality_slimmed', _stage_matrix_slim),
-    ('empty_meta_fields_dropped', _stage_empty_meta),
 ]
 
 
 def enforce_result_budget(result, max_bytes=None):
-    """Deterministically bound the compact JSON size of a result (350KB default); evidence is trimmed only as a last resort and locator offsets stay consistent with shortened quotes."""
+    """Deterministically bound the compact JSON size of a result (200KB default). Lossless and secondary-text stages run first; evidence quotes and locators are shortened only as a last resort, and locator offsets stay consistent with shortened quotes."""
     budget = int(max_bytes or RESULT_BUDGET_BYTES)
     initial = json_size(result)
     applied = []

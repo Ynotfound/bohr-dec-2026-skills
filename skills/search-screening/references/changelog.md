@@ -17,7 +17,8 @@
 - **初始版本**：核心流水线（输入归一化、词项与覆盖度、判定与评分、去重与版本合并、标注冲突升级、排序与并列）、CLI `inspect`/`run`/`verify`/`demo`/`evaluate`、虚构样例 `assets/demo_case.json` 与 `assets/demo_gold.json`、规则与契约文档、单元测试。
 - **v2**：补充 OpenAlex 风格字段别名与查询容器解析；同步 `task.md` 中的标准行；支持缩写与全称双向匹配；改进近似重复合并；输入错误/空输入写出诚实的 `error`/`empty` 结果。
 - **v3**：修复回归——查询容器中仅含 ID 的引用不再生成占位记录、仅有排除条款时仍走 `P0`、排除条款不做同义扩展、同试验注册号报告只关联不合并；新增 `sources` 与 `change_records`、证据 `locator`、`verify` 第 19 项、输出契约别名与最小示例资产。
-- **当前迭代**：`task.md` 的列表式/散文式标准解析；纳入与排除条款共享词项的 `criteria_conflict` 提示；逐条 `record_id` 与 `rationale`；顶层 `time_range` 与 `human_review_ids`；契约嵌套字段别名自动回填（`ranking[]`、`screened_records[]` 等）；CLI 缺省路径与 `worksheet` 子命令；`demo` 增加 `ablation.json` 消融对照；新增 `references/annotation_guide.md`、`assets/review_template.csv` 与本文件。
+- **v4**：`task.md` 的列表式/散文式标准解析；纳入与排除条款共享词项的 `criteria_conflict` 提示；逐条 `record_id` 与 `rationale`；顶层 `time_range` 与 `human_review_ids`；契约嵌套字段别名自动回填（`ranking[]`、`screened_records[]` 等）；CLI 缺省路径与 `worksheet` 子命令；`demo` 增加 `ablation.json` 消融对照；新增 `references/annotation_guide.md`、`assets/review_template.csv` 与本文件。
+- **v5（当前）**：修复题面补充边界——显式研究问题（含嵌套容器）、纳入/排除标准与时间范围优先，`task.md` 仅在对应字段缺失时回退；题面年份区间只在含时间/出版语义的行上解析，支持 `between X and Y` 与 `2020年` 等写法；`criteria_conflicts` 仅比较纳入条款词项与排除条款（研究问题中的词不触发）；合并副本 `rationale` 以 `[M1]` 标注代表记录；同步最小示例与回归测试（46 项）。
 
 ## 3. 调参位置（`scripts/ss_core.py`）
 

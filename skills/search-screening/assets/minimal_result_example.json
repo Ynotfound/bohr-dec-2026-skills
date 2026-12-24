@@ -556,7 +556,7 @@
           "message": "与 M1 为同一论文的重复记录/版本变体（duplicate_record_same_doi），合并到代表记录，不重复排序"
         }
       ],
-      "rationale": "与 M1 为同一论文的重复记录/版本变体（duplicate_record_same_doi），合并到代表记录，不重复排序",
+      "rationale": "[M1] 与 M1 为同一论文的重复记录/版本变体（duplicate_record_same_doi），合并到代表记录，不重复排序",
       "evidence": [],
       "flags": [
         "merged_duplicate",

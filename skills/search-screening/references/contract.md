@@ -17,7 +17,7 @@ python3 -B "$S/scripts/screen.py" run
 python3 -B "$S/scripts/screen.py" worksheet /app/output/result.json /app/work/review_worksheet.csv
 ```
 
-1. 先读 `/input/task.md` 与 `/input/case.json`，不要假设题目固定字段；记录实际 `case_id`、研究问题、纳入/排除标准、时间范围、候选容器、`top_k`、`output_contract` 与任何 fixture 标注。如还有额外材料文件（标准说明、模板等），一并读取。脚本会自动读取 `case.json` 同目录的 `task.md`（或用 `--task-md` 指定），从 `Research question:` / `Include:` / `Exclude:` / `纳入:` / `排除:` 行、`Inclusion criteria:` / `Exclusion criteria:`（`纳入标准` / `排除标准`）标题下的项目符号/编号列表、`eligible if ...` / `excluded if ...` 散文句与 “top N” 提示补充缺失字段；若解析结果与题面不符，按第 2 节做无损适配后重跑。
+1. 先读 `/input/task.md` 与 `/input/case.json`，不要假设题目固定字段；记录实际 `case_id`、研究问题、纳入/排除标准、时间范围、候选容器、`top_k`、`output_contract` 与任何 fixture 标注。如还有额外材料文件（标准说明、模板等），一并读取。脚本会自动读取 `case.json` 同目录的 `task.md`（或用 `--task-md` 指定），从 `Research question:` / `Include:` / `Exclude:` / `纳入:` / `排除:` 行、`Inclusion criteria:` / `Exclusion criteria:`（`纳入标准` / `排除标准`）标题下的项目符号/编号列表、`eligible if ...` / `excluded if ...` 散文句与 “top N” 提示补充缺失字段（显式字段优先，对应字段不缺失时不追加或覆盖；题面年份区间只在含时间/出版语义的行上解析，支持 `between X and Y` 与 `2020年`）；若解析结果与题面不符，按第 2 节做无损适配后重跑。
 2. `inspect` 输出候选数、字段覆盖率、识别到的标准来源、词项组计数、时间范围、`top_k`、标注数量、契约要求字段和 warning。若 `candidate_count` 为 0 或字段覆盖率异常，先检查输入形态；必要时用 Python 读原 JSON 确认容器键，再调整输入适配（仅做无损格式转换，不改内容）。
 3. `run` 生成结果；先用 `inspect`/`run` 的摘要了解状态，再把交付文件写到 `/app/output/result.json`（`run` 可直接指定该路径，或写到工作区后再复制到输出目录；不要依赖仅工作区里的中间文件）。
 4. 检查 `output_contract_check.missing_from_result`。若为空，直接进入 `verify`；若存在缺失字段，按下节“契约回填”处理，回填后重新运行 `verify`。
@@ -28,13 +28,13 @@ python3 -B "$S/scripts/screen.py" worksheet /app/output/result.json /app/work/re
 | 信息 | 常见键（不区分大小写，含同义与中英文） | 说明 |
 | --- | --- | --- |
 | 案例 ID | `case_id`、`caseId`、`id`、`slug`、`name` | 原样保留；缺失时用输入文件名 |
-| 研究问题 | `research_question`、`query`、`question`、`topic`、`pico`、`title`、`研究问题` | 可为字符串、列表或含 `text`/`question` 的对象 |
+| 研究问题 | `research_question`、`query`、`question`、`topic`、`pico`、`title`、`研究问题` | 可为字符串、列表或含 `text`/`question` 的对象；显式提问键（含嵌套容器）优先于泛用 `title` 与题面文本 |
 | 候选集 | `candidates`、`records`、`papers`、`documents`、`search_results`、`results`、`items`、`hits`、`queries[].candidates`/`results`、`候选文献` | 支持嵌套 `input`/`data`/`case` 一层；顶层数组也可 |
 | 查询输入 | `queries`、`searches`、`search_queries`、`query_records`、`query_log`、`search_log`、`query_inputs`、`search_requests` | 汇总为结果顶层 `queries`；查询条目中仅含 ID 的候选引用不生成占位记录，能对应完整记录则作为其 `query` 线索，否则忽略并写 warning；无显式研究问题但提供查询文本时以查询文本作为问题来源 |
-| 任务说明 | `task.md`（同目录自动读取）、`--task-md <path>`、`_external_task_text`、`task_text` | 补充研究问题、标准行、标题下的项目符号/编号列表、`eligible if`/`excluded if` 散文句、时间范围与 top-N 提示 |
-| 纳入标准 | `include_criteria`、`inclusion_criteria`、`criteria`、`population`、`design`、`纳入标准` | 字符串、列表、`{population, design, ...}` 对象、嵌套 `criteria` 对象或字符串；标准对象中未归入 `population`/`design` 的键值作为独立包含条目；`task.md` 的 `纳入:` 行、`Inclusion criteria:`/`纳入标准` 标题下的列表项与 `eligible if` 散文句均可补充多条标准 |
+| 任务说明 | `task.md`（同目录自动读取）、`--task-md <path>`、`_external_task_text`、`task_text` | 仅在对应字段缺失时补充研究问题、标准行、标题下的项目符号/编号列表、`eligible if`/`excluded if` 散文句、时间范围与 top-N 提示；题面年份需所在行含时间/出版提示语（如 publish/year/time/period/range/between/发表/年份等） |
+| 纳入标准 | `include_criteria`、`inclusion_criteria`、`criteria`、`population`、`design`、`纳入标准` | 字符串、列表、`{population, design, ...}` 对象、嵌套 `criteria` 对象或字符串；标准对象中未归入 `population`/`design` 的键值作为独立包含条目；输入已有显式标准时不再追加；仅当缺少显式标准时，`task.md` 的 `纳入:` 行、`Inclusion criteria:`/`纳入标准` 标题下的列表项与 `eligible if` 散文句补充多条标准 |
 | 排除标准 | `exclude_criteria`、`exclusion_criteria`、`排除标准` | 字符串或列表；每条独立成排除条款 |
-| 时间范围 | `time_range`、`year_range`、`publication_year_range`、`year_min`/`year_max`、`时间范围` | 支持字符串、区间数组、起止对象 |
+| 时间范围 | `time_range`、`year_range`、`publication_year_range`、`year_min`/`year_max`、`时间范围` | 支持字符串、区间数组、起止对象及 `between X and Y`、`2020年` 等写法；显式时间范围优先，题面仅取带时间提示的行 |
 | `top_k` | `top_k`、`topk`、`k`、`top_n`、`cutoff`、`review_budget`、`budget` | 缺省 10；`--top-k` 可覆盖 |
 | 标注 fixture | `screening_annotations`、`annotations`、`opinions`、`manual_labels`、内联 `annotations`/`decision`/`reviewer`/`reviewer_N`/`annotator`/`rater`/`opinion[_…]`、`人工标注` | 归一为 keep/exclude/pending；冲突升级待定；`screening_status` 等元数据键不当作标注 |
 | 输出契约 | `output_contract`、`output_schema`、`expected_output`、`required_fields`、`输出契约` | 列表、字符串或映射/嵌套 schema |
@@ -58,7 +58,7 @@ python3 -B "$S/scripts/screen.py" worksheet /app/output/result.json /app/work/re
 | `screened_records` | 全部输入记录逐条去向（含 `record_id`、`rationale`、`decision`、`label`、`score`、`confidence`、`reasons`、`evidence`、`flags`、`missing_fields`、`opinions`、`merged_into`、`rank`、`tie_group`、`review_priority`、`url`、`input_index`）；契约中的 `candidates` 等别名字段指向此列表 |
 | `uncertainty` | `level`、`items`（逐条 `record_id`、`level`、`issue`、`detail`）、`handling` |
 | `handoff` | `human_review_ids`、`review_queue`、`k`、`tie_policy` |
-| `criteria_interpretation` | 研究问题来源、标准键、`criteria_missing`（P0 标记）、`criteria_conflicts`（纳入与排除条款共享词项列表：`term`/`stems`/`clause`/`note`）、时间范围、三组词项计数、词项表、排除条款、标签映射 |
+| `criteria_interpretation` | 研究问题来源、标准键、`criteria_missing`（P0 标记）、`criteria_conflicts`（纳入条款词项与排除条款共享词项列表：`term`/`stems`/`clause`/`note`；研究问题中的词不触发）、时间范围、三组词项计数、词项表、排除条款、标签映射 |
 | `queries` | 查询输入记录：`[{query, sources, record_refs}]`（来自查询容器与记录 `query` 字段） |
 | `limitations` | 非空字符串列表：离线快照、词法匹配、fixture 非金标准、无保留项、无标准（P0）、标题模式等局限说明 |
 | `data_access` | `{mode: "offline_snapshot", network_used: false, credentials_required: false, note}` |

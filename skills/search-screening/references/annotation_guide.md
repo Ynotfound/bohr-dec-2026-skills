@@ -32,7 +32,7 @@
 | `R4` | 主题覆盖 [0.24, 0.58) | `method` |
 | `P2` | 基础标签为保留但年份缺失且存在时间范围 | 升级 `pending` |
 | `R5` | 输入标注一致为 `keep` 且自动结论为保留 | 保留并 +5 分（`annotation_agrees`） |
-| 提示项 | 纳入与排除条款共享词项（`criteria_conflict`） | 不改变逐条判定，硬性排除优先；写 warning/uncertainty（medium）/limitations，`status` 降为 `partial`，提示人工确认标准是否冲突 |
+| 提示项 | 纳入与排除条款共享词项（`criteria_conflict`，仅比较纳入条款词项与排除条款） | 不改变逐条判定，硬性排除优先；写 warning/uncertainty（medium）/limitations，`status` 降为 `partial`，提示人工确认标准是否冲突 |
 
 ## 3. 边界判定对照
 

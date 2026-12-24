@@ -153,7 +153,7 @@ RETRACT_RE = re.compile(r"^\s*retracted[:\s]|\bretracted (?:article|paper|study)
                         r"\bthis article has been retracted\b", re.I)
 
 TRIAL_ID_RE = re.compile(r"\b(NCT\d{8}|ISRCTN\d{8,}|ChiCTR[\w-]+|EudraCT\s?\d{4}-\d{6}-\d{2})\b", re.I)
-YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
+YEAR_RE = re.compile(r"(?<![0-9A-Za-z])(19\d{2}|20\d{2})(?![0-9A-Za-z])")
 
 FIELD_FACTORS = {"abstract": 1.0, "keywords": 0.9, "title": 0.6}
 FIELD_PRIORITY = {"abstract": 0, "keywords": 1, "title": 2}
@@ -498,12 +498,35 @@ def parse_criteria_range_from_text(text):
     out = (None, None)
     if not text:
         return out
+    for m in re.finditer(r"between\s+((?:19|20)\d{2})\s+and\s+((?:19|20)\d{2})", str(text), re.I):
+        out = merge_range(out, (int(m.group(1)), int(m.group(2))))
     for m in re.finditer(r"((?:19|20)\d{2})\s*(?:-|–|—|~|to|至|到|through)\s*((?:19|20)\d{2})", str(text), re.I):
         out = merge_range(out, (int(m.group(1)), int(m.group(2))))
     for m in re.finditer(r"(?:since|after|from|自|从)\s*((?:19|20)\d{2})", str(text), re.I):
         out = merge_range(out, (int(m.group(1)), None))
     for m in re.finditer(r"(?:before|until|earlier than|至|到)\s*((?:19|20)\d{2})", str(text), re.I):
         out = merge_range(out, (None, int(m.group(1))))
+    return out
+
+
+_TASK_TIME_CUE_RE = re.compile(
+    r"(?:publish\w*|publication|year|date|time|period|range|"
+    r"since|from|between|after|before|prior|within|recent|last|past|"
+    r"发表|出版|年份|年度|时间|时期|期间|范围|覆盖|自|从|以来|以后|之前|最近|近|限定|起止)", re.I)
+
+
+def _time_range_from_task_text(text):
+    """Parse year-range hints from task prose lines that mention time/publication context."""
+    out = (None, None)
+    if not isinstance(text, str) or not text.strip():
+        return out
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or not _TASK_TIME_CUE_RE.search(line):
+            continue
+        r = parse_criteria_range_from_text(line)
+        if r != (None, None):
+            out = merge_range(out, r)
     return out
 
 
@@ -705,31 +728,52 @@ def extract_criteria(case):
                 if isinstance(_tv, str) and len(_tv) > len(task_text):
                     task_text = _tv
     if task_text:
-        for label, target in ((r"(?:include|inclusion)(?:\s+criteria)?|纳入标准|纳入", include_raw),
-                              (r"(?:exclude|exclusion)(?:\s+criteria)?|排除标准|排除", exclude_raw)):
+        def _has_text(items):
+            for _c, _k, v in items:
+                if any(str(s).strip() for s in _collect_strings(v)):
+                    return True
+            return False
+        explicit_inc = _has_text(include_raw)
+        explicit_exc = _has_text(exclude_raw)
+        explicit_time = time_range != (None, None)
+        task_inc_lines, task_exc_lines = [], []
+        for label, target in ((r"(?:include|inclusion)(?:\s+criteria)?|纳入标准|纳入", task_inc_lines),
+                              (r"(?:exclude|exclusion)(?:\s+criteria)?|排除标准|排除", task_exc_lines)):
             for m in re.finditer(r"(?:" + label + r")[ \t]*[:：][ \t]*([^\n]+)", task_text, re.I):
                 text = m.group(1)
                 if text and text.strip():
-                    target.append(("task_text", "criteria", text.strip()))
+                    target.append(text.strip())
         inc_bullets, exc_bullets = _criteria_sections_from_text(task_text)
-        if not include_raw:
+        inc_prose = [m.group(1).strip() for m in re.finditer(
+            r"(?:eligible\s+if|included\s+if|were\s+included\s+if|inclusion\s+criteria\s+(?:are|were|include))[ \t]*[:：]?[ \t]*([^\n.;]+)",
+            task_text, re.I) if m.group(1).strip()]
+        exc_prose = [m.group(1).strip() for m in re.finditer(
+            r"(?:excluded\s+if|were\s+excluded\s+if|not\s+eligible\s+if|exclusion\s+criteria\s+(?:are|were|include))[ \t]*[:：]?[ \t]*([^\n.;]+)",
+            task_text, re.I) if m.group(1).strip()]
+        task_clauses = []
+        if not explicit_inc:
+            for text in task_inc_lines:
+                include_raw.append(("task_text", "criteria", text))
             for text in inc_bullets:
                 include_raw.append(("task_text", "criteria_section", text))
-            for m in re.finditer(r"(?:eligible\s+if|included\s+if|were\s+included\s+if|inclusion\s+criteria\s+(?:are|were|include))[ \t]*[:：]?[ \t]*([^\n.;]+)", task_text, re.I):
-                text = m.group(1).strip()
-                if text:
-                    include_raw.append(("task_text", "criteria_prose", text))
-        if not exclude_raw:
+            for text in inc_prose:
+                include_raw.append(("task_text", "criteria_prose", text))
+            task_clauses.extend(task_inc_lines + inc_bullets + inc_prose)
+        if not explicit_exc:
+            for text in task_exc_lines:
+                exclude_raw.append(("task_text", "criteria", text))
             for text in exc_bullets:
                 exclude_raw.append(("task_text", "criteria_section", text))
-            for m in re.finditer(r"(?:excluded\s+if|were\s+excluded\s+if|not\s+eligible\s+if|exclusion\s+criteria\s+(?:are|were|include))[ \t]*[:：]?[ \t]*([^\n.;]+)", task_text, re.I):
-                text = m.group(1).strip()
-                if text:
-                    exclude_raw.append(("task_text", "criteria_prose", text))
-        r = parse_criteria_range_from_text(task_text)
-        if r != (None, None):
-            time_range = merge_range(time_range, r)
-            time_sources.append("task_text")
+            for text in exc_prose:
+                exclude_raw.append(("task_text", "criteria_prose", text))
+            task_clauses.extend(task_exc_lines + exc_bullets + exc_prose)
+        if not explicit_time:
+            r = _time_range_from_task_text(task_text)
+            for text in task_clauses:
+                r = merge_range(r, parse_criteria_range_from_text(text))
+            if r != (None, None):
+                time_range = merge_range(time_range, r)
+                time_sources.append("task_text")
 
     # normalize include/exclude into clause specs
     include_clauses = []  # dicts: text, group, source
@@ -936,24 +980,25 @@ def _queries_as_question(case):
 
 
 def extract_research_question(case):
-    q, key = _get_ci(case, QUESTION_KEYS)
     parts = []
-    if q is not None:
-        for s in _collect_strings(q):
-            if s.strip():
-                parts.append(s.strip())
-    if not parts:
+    key = None
+    scopes = []
+    if isinstance(case, dict):
+        scopes.append(("", case))
         for sub in ("input", "data", "case", "task_data", "task", "task_spec", "spec"):
             v, _ = _get_ci(case, [sub])
             if isinstance(v, dict):
-                q2, k2 = _get_ci(v, QUESTION_KEYS)
-                if q2 is not None:
-                    key = "%s.%s" % (sub, k2)
-                    for s in _collect_strings(q2):
-                        if s.strip():
-                            parts.append(s.strip())
-                    if parts:
-                        break
+                scopes.append((sub + ".", v))
+    strong_keys = [k for k in QUESTION_KEYS if str(k).lower() != "title"]
+    for prefix, scope in scopes:
+        q, k = _get_ci(scope, strong_keys)
+        if q is None:
+            continue
+        vals = [s.strip() for s in _collect_strings(q) if s.strip()]
+        if vals:
+            parts = vals
+            key = prefix + str(k)
+            break
     if not parts:
         # 1) labeled question or interrogative/imperative topic sentence in task prose
         hit = _task_text_question(case, strict=True)
@@ -967,7 +1012,18 @@ def extract_research_question(case):
             parts.append(qt)
             key = "queries"
     if not parts:
-        # 3) loose task-prose fallback (may pick descriptive sentences)
+        # 3) generic title field only when no stronger question source exists
+        for prefix, scope in scopes:
+            q, k = _get_ci(scope, ["title"])
+            if q is None:
+                continue
+            vals = [s.strip() for s in _collect_strings(q) if s.strip()]
+            if vals:
+                parts = vals
+                key = prefix + str(k)
+                break
+    if not parts:
+        # 4) loose task-prose fallback (may pick descriptive sentences)
         hit = _task_text_question(case, strict=False)
         if hit:
             parts.append(hit[0])
@@ -1052,6 +1108,8 @@ def build_terms(case):
     include_displays = {}
     for g in ("topic", "population", "design"):
         for t in groups[g]:
+            if "include" not in (t.get("sources") or []):
+                continue
             for s in t["stems"]:
                 include_stems.add(s)
                 include_displays.setdefault(s, t["display"])
@@ -3050,7 +3108,7 @@ def run_pipeline(case, case_path=None, top_k_override=None, input_bytes=None):
                 "matched_terms": [], "matched_counts": {}, "exclusion_hits": [],
                 "reasons": [{"rule": "M1",
                              "message": "与 %s 为同一论文的重复记录/版本变体（%s），合并到代表记录，不重复排序" % (rep["id"], rel)}],
-                "rationale": "与 %s 为同一论文的重复记录/版本变体（%s），合并到代表记录，不重复排序" % (rep["id"], rel),
+                "rationale": "[M1] 与 %s 为同一论文的重复记录/版本变体（%s），合并到代表记录，不重复排序" % (rep["id"], rel),
                 "evidence": [], "flags": sorted(set(a.get("flags", [])) | {"merged_duplicate"}),
                 "missing_fields": [], "opinions": annotations.get(str(a.get("input_id")), []) + annotations.get(str(a["id"]), []),
                 "merged_into": rep["id"], "merged_record_ids": [], "duplicate_relation": rel,

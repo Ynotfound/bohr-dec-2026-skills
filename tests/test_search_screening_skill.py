@@ -1528,5 +1528,80 @@ class SearchScreeningSkillTest(unittest.TestCase):
             self.assertIn(needle, rules)
 
 
+    def test_explicit_criteria_and_time_take_precedence_over_task_md_noise(self):
+        task_md = ("# Task\n\nResearch question: " + Q + "\n\n"
+                   "Include:\n- adults with chronic insomnia\n- digital cognitive behavioral therapy\n"
+                   "- randomized controlled trials\n\n"
+                   "Exclude:\n- animal studies\n\n"
+                   "Output must include: case_id, ranking, top_k_ids.\n"
+                   "The snapshot window 2024-2025 is fixed; return the top 1 paper.\n")
+        case = {"case_id": "explicit-priority", "research_question": Q,
+                "include_criteria": INC, "exclude_criteria": EXC,
+                "time_range": "2015-2025", "_external_task_text": task_md,
+                "candidates": [dict(REC_A)]}
+        crit = core.extract_criteria(case)
+        self.assertEqual([c["text"] for c in crit["include"]], INC)
+        self.assertEqual(crit["time_range"], (2015, 2025))
+        self.assertEqual(crit["time_sources"], ["case.time_range"])
+        terms = core.build_terms(case)
+        self.assertEqual(terms["criteria_conflicts"], [])
+        res = core.run_pipeline(case)
+        self.assertEqual(res["screened_records"][0]["label"], "core")
+        self.assertEqual((res["top_k"], res["top_k_source"]), (1, "text_hint"))
+        self.assertEqual(res["status"], "complete")
+        self.assertEqual(res["time_range"]["sources"], ["case.time_range"])
+        self.assertTrue(verify_mod.verify_result(case, res)["ok"])
+
+        # without explicit criteria/time the task.md fallback still applies, cue-gated
+        fallback = {"case_id": "task-fallback",
+                    "_external_task_text": (
+                        "Research question: " + Q + "\n\n"
+                        "Studies published between 2018 and 2022 were eligible.\n\n"
+                        "## Inclusion criteria\n- adults with chronic insomnia\n"
+                        "- digital cognitive behavioral therapy\n- randomized controlled trials\n\n"
+                        "## Exclusion criteria\n- animal studies\n"
+                        "Snapshot 2024-2025 for internal numbering only.\n"),
+                    "candidates": [dict(REC_A)]}
+        fterms = core.build_terms(fallback)
+        self.assertEqual(fterms["time_range"], (2018, 2022))
+        self.assertEqual(fterms["time_sources"], ["task_text"])
+        self.assertFalse(fterms["no_criteria"])
+        self.assertEqual([c["text"] for c in fterms["exclude_clauses_raw"]], ["animal studies"])
+        fres = core.run_pipeline(fallback)
+        self.assertEqual(fres["screened_records"][0]["label"], "core")
+        self.assertEqual(fres["time_range"]["sources"], ["task_text"])
+        self.assertEqual(fres["status"], "complete")
+        self.assertTrue(verify_mod.verify_result(fallback, fres)["ok"])
+
+    def test_round5_year_prose_question_priority_and_conflict_scope(self):
+        self.assertEqual(core._parse_year("2020年"), 2020)
+        self.assertEqual(core.parse_year_range({"start": "2018年", "end": "2025年"}), (2018, 2025))
+        self.assertEqual(core.parse_criteria_range_from_text("published between 2015 and 2025"), (2015, 2025))
+        case = {"case_id": "cjk-year", "research_question": Q, "include_criteria": INC,
+                "exclude_criteria": EXC, "time_range": {"start": "2015年", "end": "2025年"},
+                "candidates": [dict(REC_A, year="2021年")]}
+        res = core.run_pipeline(case)
+        self.assertEqual(res["screened_records"][0]["year"], 2021)
+        self.assertEqual(res["screened_records"][0]["label"], "core")
+        self.assertEqual(res["summary"]["excluded"], 0)
+        self.assertEqual(res["status"], "complete")
+
+        titled = {"case_id": "titled", "title": "search09 snapshot",
+                  "input": {"research_question": Q}, "include_criteria": INC,
+                  "exclude_criteria": EXC, "candidates": [dict(REC_A)]}
+        self.assertEqual(core.extract_research_question(titled), (Q, "input.research_question"))
+        tres = core.run_pipeline(titled)
+        self.assertEqual(tres["screened_records"][0]["label"], "core")
+
+        qshare = {"case_id": "qshare",
+                  "research_question": "Do randomized controlled trials of digital CBT improve insomnia?",
+                  "include_criteria": ["digital cognitive behavioral therapy for insomnia"],
+                  "exclude_criteria": ["non-randomized studies"], "candidates": [dict(REC_A)]}
+        self.assertEqual(core.build_terms(qshare)["criteria_conflicts"], [])
+        self.assertEqual(core.run_pipeline(qshare)["status"], "complete")
+        overlap = dict(qshare, include_criteria=["randomized controlled trials of digital CBT"])
+        self.assertEqual([c["term"] for c in core.build_terms(overlap)["criteria_conflicts"]], ["randomized"])
+
+
 if __name__ == "__main__":
     unittest.main()

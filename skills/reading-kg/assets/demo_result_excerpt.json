@@ -1,0 +1,541 @@
+{
+ "example_only": true,
+ "synthetic": true,
+ "example_note": "Trimmed excerpt of the real demo command output on the fictional two-paper demo corpus. Self-test only: not an official case result and not an official score. Run `kg.py demo` to regenerate the complete output.",
+ "excerpt_of": [
+  "sources",
+  "entity_types",
+  "relation_types",
+  "nodes[0]",
+  "edges[0]",
+  "aliases",
+  "non_merges[0]",
+  "conflicts",
+  "cross_paper_candidates",
+  "not_established[0]",
+  "queries[0]",
+  "evidence[:2]",
+  "uncertainty",
+  "status_detail",
+  "_contract",
+  "limitations[:2]"
+ ],
+ "case_id": "reading-kg-demo-synthetic",
+ "status": "completed",
+ "schema": "reading-kg/1",
+ "topic": "Cross-paper knowledge graph of two synthetic ammonia-oxidation papers (fictional demo)",
+ "sources": [
+  {
+   "source_id": "S1",
+   "role": "primary",
+   "doi": "10.5555/synth.rk.2026.001",
+   "title": "Sintered Vanadium Xerogel Electrodes for Ammonia Oxidation (synthetic example)",
+   "authors": [
+    "L. Moreau",
+    "K. Sato"
+   ],
+   "license": "CC-BY-4.0 (fictional example text)",
+   "file": "primary-material.json",
+   "sha256_claimed": "756e58f3a97753fa4f2c11de6ff737a73fd142389b28ecea50d9a587fc18496a",
+   "from_manifest": true,
+   "hash_actual": "756e58f3a97753fa4f2c11de6ff737a73fd142389b28ecea50d9a587fc18496a",
+   "hash_match": true
+  },
+  {
+   "source_id": "S2",
+   "role": "secondary",
+   "doi": "10.5555/synth.rk.2026.002",
+   "title": "Vinyl Xanthene Films as Low-Cost Ammonia Oxidation Catalysts (synthetic example)",
+   "authors": [
+    "M. Ibarra",
+    "T. Okafor"
+   ],
+   "license": "CC-BY-4.0 (fictional example text)",
+   "file": "secondary-material.json",
+   "sha256_claimed": "d9beda5b8395980134b1bf65fa51f7151f3a517eaf74920e19781823eb375926",
+   "from_manifest": true,
+   "hash_actual": "d9beda5b8395980134b1bf65fa51f7151f3a517eaf74920e19781823eb375926",
+   "hash_match": true
+  }
+ ],
+ "entity_types": [
+  "material",
+  "method",
+  "metric",
+  "task",
+  "other"
+ ],
+ "relation_types": [
+  "PREPARED_BY",
+  "HAS_METRIC",
+  "APPLIES_TO",
+  "OUTPERFORMS",
+  "COMPARES_WITH",
+  "SUPPORTS"
+ ],
+ "nodes": [
+  {
+   "id": "N001",
+   "name": "ammonia oxidation",
+   "type": "task",
+   "aliases": [],
+   "sources": [
+    "S1"
+   ],
+   "member_keys": [
+    "S1|task|ammonia oxidation"
+   ],
+   "mentions": [
+    {
+     "claim_key": "n_nh3_1",
+     "name_as_written": "ammonia oxidation",
+     "source_id": "S1",
+     "paragraph_id": "S1-p01",
+     "quote": "Vanadium xerogel (VX) electrodes were tested for ammonia oxidation in alkaline electrolyte.",
+     "char_start": 0,
+     "char_end": 91,
+     "match": "exact",
+     "grounding": "in_quote"
+    }
+   ],
+   "degree": 1
+  }
+ ],
+ "edges": [
+  {
+   "id": "E001",
+   "type": "APPLIES_TO",
+   "subject": "N002",
+   "object": "N001",
+   "subject_name": "vanadium xerogel",
+   "object_name": "ammonia oxidation",
+   "source_id": "S1",
+   "paragraph_id": "S1-p01",
+   "quote": "Vanadium xerogel (VX) electrodes were tested for ammonia oxidation in alkaline electrolyte.",
+   "char_start": 0,
+   "char_end": 91,
+   "match": "exact",
+   "claim_id": "r3",
+   "claim_ids": [
+    "r3"
+   ],
+   "attribution": "author",
+   "strength": "direct",
+   "condition": null,
+   "condition_evidence": null,
+   "direction_check": "the vanadium xerogel electrode is the catalyst tested for the ammonia oxidation reaction",
+   "flags": [],
+   "notes": ""
+  }
+ ],
+ "aliases": [
+  {
+   "node_id": "N002",
+   "name": "vanadium xerogel",
+   "aliases": [
+    "VX"
+   ],
+   "sources": [
+    "S1"
+   ]
+  },
+  {
+   "node_id": "N003",
+   "name": "VX-17",
+   "aliases": [
+    "VX-17 electrode"
+   ],
+   "sources": [
+    "S1"
+   ]
+  },
+  {
+   "node_id": "N008",
+   "name": "VX film",
+   "aliases": [
+    "VX"
+   ],
+   "sources": [
+    "S2"
+   ]
+  }
+ ],
+ "non_merges": [
+  {
+   "id": "NR1",
+   "members": [
+    "n_tafel1",
+    "n_tafel2"
+   ],
+   "basis_kind": "other",
+   "basis": "'Tafel slope' is a generic metric name; S1 measures VX-17 at 60 degrees C in 0.5 M KOH while S2 measures the VX film at 25 degrees C in 1.0 M KOH, so the two values are different measurements rather than one shared object",
+   "qualified": false,
+   "evidence_status": "verified",
+   "kind": "keep_separate",
+   "decision": "keep_separate",
+   "reason": "'Tafel slope' is a generic metric name; S1 measures VX-17 at 60 degrees C in 0.5 M KOH while S2 measures the VX film at 25 degrees C in 1.0 M KOH, so the two values are different measurements rather than one shared object",
+   "evidence": {
+    "source_id": "S1",
+    "paragraph_id": "S1-p04",
+    "quote": "The VX-17 electrode showed a Tafel slope of 78 mV dec-1 at 60 degrees C in 0.5 M KOH.",
+    "char_start": 0,
+    "char_end": 85,
+    "match": "exact",
+    "status": "verified",
+    "diagnostics": []
+   },
+   "node_ids": [
+    "N005",
+    "N009"
+   ]
+  }
+ ],
+ "conflicts": [
+  {
+   "id": "ACR-VX",
+   "kind": "acronym_conflict",
+   "acronym": "VX",
+   "expansions": [
+    {
+     "expansion": "Vanadium xerogel",
+     "term": "VX",
+     "source_id": "S1",
+     "paragraph_id": "S1-p01",
+     "quote": "Vanadium xerogel (VX)",
+     "char_start": 0,
+     "char_end": 21,
+     "match": "exact"
+    },
+    {
+     "expansion": "Vinyl xanthene",
+     "term": "VX",
+     "source_id": "S2",
+     "paragraph_id": "S2-p01",
+     "quote": "Vinyl xanthene (VX)",
+     "char_start": 0,
+     "char_end": 19,
+     "match": "exact"
+    }
+   ],
+   "sources": [
+    "S1",
+    "S2"
+   ],
+   "decision": "not_merged",
+   "reason": "same acronym has different expansions; these objects must not be merged"
+  },
+  {
+   "id": "NR1",
+   "kind": "keep_separate",
+   "decision": "keep_separate",
+   "node_ids": [
+    "N005",
+    "N009"
+   ],
+   "members": [
+    "n_tafel1",
+    "n_tafel2"
+   ],
+   "reason": "'Tafel slope' is a generic metric name; S1 measures VX-17 at 60 degrees C in 0.5 M KOH while S2 measures the VX film at 25 degrees C in 1.0 M KOH, so the two values are different measurements rather than one shared object",
+   "sources": [],
+   "evidence": {
+    "source_id": "S1",
+    "paragraph_id": "S1-p04",
+    "quote": "The VX-17 electrode showed a Tafel slope of 78 mV dec-1 at 60 degrees C in 0.5 M KOH.",
+    "char_start": 0,
+    "char_end": 85,
+    "match": "exact",
+    "status": "verified",
+    "diagnostics": []
+   }
+  }
+ ],
+ "cross_paper_candidates": [
+  {
+   "name": "ammonia oxidation",
+   "identity": "ammonia oxidation",
+   "node_ids": [
+    "N001",
+    "N007"
+   ],
+   "sources": [
+    "S1",
+    "S2"
+   ],
+   "status": "not_merged_by_default",
+   "reason": "same surface form appears on separate nodes; this alone is not identity evidence. Add a qualified merge claim with definition/cross-reference evidence if it is truly the same object, otherwise keep them apart."
+  },
+  {
+   "name": "Tafel slope",
+   "identity": "tafel slope",
+   "node_ids": [
+    "N005",
+    "N009"
+   ],
+   "sources": [
+    "S1",
+    "S2"
+   ],
+   "status": "not_merged_by_default",
+   "reason": "same surface form appears on separate nodes; this alone is not identity evidence. Add a qualified merge claim with definition/cross-reference evidence if it is truly the same object, otherwise keep them apart."
+  },
+  {
+   "name": "VX",
+   "identity": "vx",
+   "node_ids": [
+    "N002",
+    "N008"
+   ],
+   "sources": [
+    "S1",
+    "S2"
+   ],
+   "status": "not_merged_by_default",
+   "reason": "same surface form appears on separate nodes; this alone is not identity evidence. Add a qualified merge claim with definition/cross-reference evidence if it is truly the same object, otherwise keep them apart."
+  }
+ ],
+ "not_established": [
+  {
+   "id": "NE1",
+   "a": "N006",
+   "a_name": "porosity",
+   "b": "N005",
+   "b_name": "Tafel slope",
+   "reason": "S1 states that whether porosity alone explains the improvement over flat foils remains unclear; no porosity-to-Tafel-slope relation is established",
+   "source_id": "S1",
+   "paragraph_id": "S1-p05",
+   "quote": "Whether porosity alone explains the improvement over flat foils remains unclear.",
+   "char_start": 0,
+   "char_end": 80,
+   "evidence_status": "verified",
+   "flags": []
+  }
+ ],
+ "queries": [
+  {
+   "id": "Q1",
+   "ask": "Which materials were prepared by the sintered electrode protocol (SEP), with evidence from each paper?",
+   "type": "neighbors",
+   "params": {
+    "node": "N004",
+    "direction": "both"
+   },
+   "status": "answered",
+   "result": {
+    "node": "N004",
+    "node_name": "SEP",
+    "edges": [
+     {
+      "edge": "E002",
+      "type": "PREPARED_BY",
+      "direction": "in",
+      "neighbor": "N002",
+      "neighbor_name": "vanadium xerogel",
+      "neighbor_type": "material",
+      "source_id": "S1",
+      "paragraph_id": "S1-p03",
+      "quote": "The fabrication route is the sintered electrode protocol (SEP): the vanadium xerogel powder was pressed and sintered at 450 degrees C for 2 h.",
+      "strength": "direct",
+      "attribution": "author",
+      "condition": null,
+      "flags": []
+     },
+     {
+      "edge": "E008",
+      "type": "PREPARED_BY",
+      "direction": "in",
+      "neighbor": "N008",
+      "neighbor_name": "VX film",
+      "neighbor_type": "material",
+      "source_id": "S2",
+      "paragraph_id": "S2-p03",
+      "quote": "We followed the sintered electrode protocol (SEP) of Moreau and Sato, except that annealing was replaced by room-temperature drying.",
+      "strength": "direct",
+      "attribution": "author",
+      "condition": "annealing replaced by room-temperature drying",
+      "flags": []
+     }
+    ]
+   },
+   "evidence": [
+    {
+     "source_id": "S1",
+     "doi": "10.5555/synth.rk.2026.001",
+     "title": "Sintered Vanadium Xerogel Electrodes for Ammonia Oxidation (synthetic example)",
+     "paragraph_id": "S1-p03",
+     "quote": "The fabrication route is the sintered electrode protocol (SEP): the vanadium xerogel powder was pressed and sintered at 450 degrees C for 2 h.",
+     "char_start": 0,
+     "char_end": 142,
+     "edge": "E002"
+    },
+    {
+     "source_id": "S2",
+     "doi": "10.5555/synth.rk.2026.002",
+     "title": "Vinyl Xanthene Films as Low-Cost Ammonia Oxidation Catalysts (synthetic example)",
+     "paragraph_id": "S2-p03",
+     "quote": "We followed the sintered electrode protocol (SEP) of Moreau and Sato, except that annealing was replaced by room-temperature drying.",
+     "char_start": 0,
+     "char_end": 132,
+     "edge": "E008"
+    }
+   ],
+   "undetermined": [],
+   "notes": []
+  }
+ ],
+ "evidence": [
+  {
+   "id": "EV001",
+   "kind": "node_mention",
+   "owner": "N001",
+   "detail": "ammonia oxidation (ammonia oxidation)",
+   "source_id": "S1",
+   "doi": "10.5555/synth.rk.2026.001",
+   "title": "Sintered Vanadium Xerogel Electrodes for Ammonia Oxidation (synthetic example)",
+   "authors": [
+    "L. Moreau",
+    "K. Sato"
+   ],
+   "paragraph_id": "S1-p01",
+   "quote": "Vanadium xerogel (VX) electrodes were tested for ammonia oxidation in alkaline electrolyte.",
+   "char_start": 0,
+   "char_end": 91,
+   "match": "exact",
+   "node_type": "task",
+   "grounding": "in_quote"
+  },
+  {
+   "id": "EV002",
+   "kind": "node_mention",
+   "owner": "N002",
+   "detail": "vanadium xerogel (vanadium xerogel)",
+   "source_id": "S1",
+   "doi": "10.5555/synth.rk.2026.001",
+   "title": "Sintered Vanadium Xerogel Electrodes for Ammonia Oxidation (synthetic example)",
+   "authors": [
+    "L. Moreau",
+    "K. Sato"
+   ],
+   "paragraph_id": "S1-p01",
+   "quote": "Vanadium xerogel (VX) electrodes were tested for ammonia oxidation in alkaline electrolyte.",
+   "char_start": 0,
+   "char_end": 91,
+   "match": "exact",
+   "node_type": "material",
+   "grounding": "in_quote"
+  }
+ ],
+ "uncertainty": {
+  "pending_merges": [
+   "M9"
+  ],
+  "not_established": [
+   "NE1",
+   "NE2"
+  ],
+  "source_conflicts": [],
+  "cross_paper_candidates": [
+   "ammonia oxidation",
+   "tafel slope",
+   "vx"
+  ],
+  "refused_merges": [
+   "M7",
+   "M8"
+  ],
+  "rejected_claims": 4,
+  "flags": [
+   "location_repaired"
+  ],
+  "items": [
+   "pending merges needing more evidence: M9",
+   "not established by the cited text: NE1, NE2",
+   "cross-paper name matches kept separate unless evidence supports a merge: ammonia oxidation, Tafel slope, VX",
+   "refused merges: M7, M8",
+   "notable flags: location_repaired"
+  ],
+  "count": 5
+ },
+ "status_detail": {
+  "state": "completed",
+  "partial": false,
+  "declared_fields": 15,
+  "mapped_fields": 15,
+  "unmapped_fields": 0,
+  "executed_queries": 5,
+  "uncertainty_items": 5,
+  "verification": {
+   "ok": true,
+   "error_count": 0,
+   "errors": [],
+   "warning_count": 0,
+   "warnings": [],
+   "corpus_checked": true,
+   "claims_checked": true,
+   "basis": "full",
+   "case_attached": true,
+   "notes": []
+  },
+  "note": "All claims are grounded in supplied paragraphs; see limitations and uncertainty for scope and open items."
+ },
+ "_contract": {
+  "declared": [
+   "case_id",
+   "status",
+   "sources",
+   "nodes",
+   "edges",
+   "merges",
+   "non_merges",
+   "conflicts",
+   "cross_paper_candidates",
+   "not_established",
+   "uncertainty",
+   "queries",
+   "evidence",
+   "limitations",
+   "change_record"
+  ],
+  "mapped": [
+   "case_id",
+   "status",
+   "sources",
+   "nodes",
+   "edges",
+   "merges",
+   "non_merges",
+   "conflicts",
+   "cross_paper_candidates",
+   "not_established",
+   "uncertainty",
+   "queries",
+   "evidence",
+   "limitations",
+   "change_record"
+  ],
+  "unmapped": [],
+  "mapping": {
+   "case_id": "case_id",
+   "status": "status",
+   "sources": "sources",
+   "nodes": "nodes",
+   "edges": "edges",
+   "merges": "merges",
+   "non_merges": "non_merges",
+   "conflicts": "conflicts",
+   "cross_paper_candidates": "cross_paper_candidates",
+   "not_established": "not_established",
+   "uncertainty": "uncertainty",
+   "queries": "queries",
+   "evidence": "evidence",
+   "limitations": "limitations",
+   "change_record": "change_record"
+  },
+  "fuzzy": {},
+  "note": "Every declared output_contract field is present; fields without a known mapping are set to null and listed in unmapped."
+ },
+ "limitations": [
+  "Evidence locations are paragraph ids of the supplied materials (organizer JATS paragraphs), not PDF page numbers.",
+  "Inline formulas and subscripts may be linearized in the supplied text; quotes are verbatim spans of the cited paragraph."
+ ]
+}

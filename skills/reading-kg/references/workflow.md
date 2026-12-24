@@ -22,6 +22,7 @@ python -B /skills/weekly-skill/scripts/kg.py inspect --corpus /input
 ```
 
 - 省略 `--corpus` 时若 `/input` 存在会自动采用；`bind`/`build` 省略 `--claims` 时采用已存在的 `/app/work/claims.json`；`build`/`verify`/`emit` 的 `--out` 默认 `/app/output`。默认路径不存在时给出可读错误（退出码 2），仍建议显式写出路径。
+- 清单、`material.json` 或 case 根级给出 DOI/title/authors 时，只补给 primary（第一篇）来源并记入 warning；paper 文件自带的标题/DOI/作者优先并补齐清单缺失字段，绝不把第一篇元数据复制到第二篇。
 - 若语料在子目录或由 `case.json` 引用其它文件，可先 `inspect --corpus /input/case.json` 或指向具体目录；`build` 时加 `--case /input/case.json` 让 `load_corpus` 同时加载 case 引用的材料。
 - 当 `material.json` 的段落索引按角色键分组或引用（如 `primary`/`secondary`、`paper1`/`paper2`）或直接列文件名时，`kgcorpus` 会按 `source_id`、DOI、manifest 的 `role`、文件名/词干解析到对应来源；若 `warnings` 出现来源归属不明，按 `inspect` 输出的 `sources`/`paragraph_ids` 在 `uncertainty` 中说明。
 - 核对输出里的 `sources`（`source_id`、`role`、`doi`、`title`、`authors`、`hash_match`、`paragraph_ids`）、`stats`、`acronym_definitions`、`acronym_conflicts`、`warnings`。
@@ -77,7 +78,7 @@ python -B /skills/weekly-skill/scripts/kg.py emit --out /app/output --case /inpu
 - `--out` 默认 `/app/output`，`--case` 可省略：依次在输出目录、输出目录父目录、父目录下 `input/` 与 `/input` 查找 `case.json`，都找不到时以可读错误退出（退出码 2，不写空结果）；建议仍显式传 `--case /input/case.json`。
 - 默认写到 `--out` 目录下 `result.json`（`--out` 默认 `/app/output`，即 `/app/output/result.json`），可用 `--dest` 改写；`--corpus`、`--claims` 可显式给定，省略时自动探测（`case.json` 同目录、其子目录或 `/input` 中含 `corpus-manifest.json`/`material.json` 的目录；`/app/work/claims.json` 或输出目录旁的 `work/claims.json`）。多个候选时按阶梯逐个验证，取第一个通过的结果。
 - `emit` 先做自检再定状态：自检通过写 `status: completed`；`graph.json` 存在但自检报错写 `partial`（`status_detail.verification.errors` 给出原因与条数）；`graph.json` 缺失或损坏时仍写出带全部契约字段的诚实结果，`status: failed`、`graph: null`、各列表为空、失败原因写入 `uncertainty.items` 与 `change_record`，绝不编造节点或证据。`partial`/`failed` 也可先落盘供人工接管。验证依据记录在 `status_detail.verification.basis`：`full` = 语料与 claims 重建字节一致且全部检查通过；`without_rebuild` = claims 在 build 后被改动（或无法定位 claims）导致无法重建比对，但结构、引文、查询检查全部通过，`notes` 说明原因，状态仍为 `completed`；`failed` = 存在真实错误。`status_detail.verification` 还含 `corpus_checked`、`claims_checked`、`case_attached` 与 `notes`。
-- 保留 `output_contract` 声明的全部字段（dict 键或字符串/对象列表），先按 `FIELD_ALIASES` 精确映射（如 `input_id -> case_id`、`main_result -> graph`、`node_types -> entity_types`、`edge_types -> relation_types`），再做保守的整词匹配（如 `kg_summary -> stats`，记入 `_contract.fuzzy`）；无法映射的字段置 `null` 并列入 `_contract.unmapped`；`_contract.mapping` 列出每个声明字段对应的规范字段。
+- 保留 `output_contract` 声明的全部字段（字段列表、字段字典或含 `fields`/`required_fields`/`properties` 的嵌套对象/JSON Schema，均展开为声明字段），先按 `FIELD_ALIASES` 精确映射（如 `input_id -> case_id`、`main_result -> graph`、`node_types -> entity_types`、`edge_types -> relation_types`），再做保守的整词匹配（如 `kg_summary -> stats`，记入 `_contract.fuzzy`）；无法映射的字段置 `null` 并列入 `_contract.unmapped`；`_contract.mapping` 列出每个声明字段对应的规范字段。
 - 始终写入全部核心字段：`case_id`、`status`、`topic`、`schema`、`entity_types`、`relation_types`、`sources`、`nodes`、`aliases`、`edges`、`merges`、`non_merges`、`conflicts`、`source_conflicts`、`refused_merges`、`pending_merges`、`acronym_conflicts`、`cross_paper_candidates`、`not_established`、`uncertainty`、`rejected`、`queries`、`evidence`、`stats`、`limitations`、`report`、`artifacts`、`change_record`、`approach`。
 - `conflicts` 是显式冲突列表（缩略语冲突 `ACR-*` + 每条 `keep_separate` 判定 + 源冲突 `decision: kept_unresolved`），`source_conflicts` 保留源冲突双方名称、`scope` 与逐条陈述（已验证引文带偏移，未验证只在 `claimed_quote`）；`aliases` 汇总带别名的节点；`uncertainty` 为结构化对象（`pending_merges`、`not_established`、`source_conflicts`、`cross_paper_candidates`、`refused_merges`、`rejected_claims`、`flags`，以及可读 `items` 与 `count`）；`status_detail` 记录状态、自检摘要与计数；`artifacts` 列出输出目录中除 `result.json` 自身外的文件与字节数。
 - `case_id` 依次取 `case.json` 的 `case_id`、`id`、`slug` 或文件名主干。`evidence` 为 `EV###` 索引（节点提及、边、边条件证据 `condition_evidence`、合并/不合并/缩略语冲突、not_established、源冲突陈述，各带来源 DOI/标题/作者；未验证的引文只留 `claimed_quote`，不进入索引）。
@@ -116,4 +117,4 @@ python -B /skills/weekly-skill/scripts/kg.py demo --out /tmp/reading-kg-demo
 python -B /skills/weekly-skill/scripts/kg.py compare --corpus /skills/weekly-skill/assets/demo_corpus --claims /skills/weekly-skill/assets/demo_claims.json --gold /skills/weekly-skill/assets/demo_gold.json --out /tmp/reading-kg-compare
 ```
 
-`assets/` 全部是虚构示例（合成论文 S1/S2、演示 claims 与 gold 答案），用于验证流水线与对照朴素做法，不代表真实文献或官方评分。
+`assets/` 全部是虚构示例（合成论文 S1/S2、演示 claims 与 gold 答案），用于验证流水线与对照朴素做法，不代表真实文献或官方评分。`assets/demo_result_excerpt.json` 是 `demo` 输出的裁剪示意（`example_only: true`、`synthetic: true`），仅用于展示接口与证据结构，不是官方案例结果。

@@ -14,7 +14,7 @@ description: "把两篇独立研究论文的段落索引与原文整理成证据
 
 ## 硬规则（先读再做）
 
-1. 两篇论文相互独立：根级 DOI/title/authors 只属于第一作者论文（primary），不得套用到第二篇；每个节点、每条边写明自己的 `source_id`。语料目录里另有原样 XML 副本（如 `secondary-publisher.xml`）时只用于核对段落文本，不算第三篇来源、不新增段落、不产生跨篇证据。
+1. 两篇论文相互独立：根级 DOI/title/authors 只属于第一作者论文（primary），不得套用到第二篇；每个节点、每条边写明自己的 `source_id`。清单、`material.json` 或 case 的根级 DOI/title/authors 只补给 primary（第一篇）来源并记 warning，paper 文件自带的 title/doi/authors 优先并补齐清单缺失字段。语料目录里另有原样 XML 副本（如 `secondary-publisher.xml`）时只用于核对段落文本，不算第三篇来源、不新增段落、不产生跨篇证据。
 2. `paragraph_id` 只用语料给出的 JATS 段落编号（如 `S1-p04`），不是 PDF 页码；`quote` 必须是该段原文的连续短片段（约 8–40 词），不要整段照抄。
 3. 不合并不同论文的工况、样本、数值结果；同一通用词（如 Tafel slope、ammonia oxidation）不等于同一物理对象；同一论文的多种格式不算跨论文证据。
 4. 合并必须有证据：`basis_kind` 仅限 `definition_in_text`、`cross_reference`、`metadata_identifier`、`same_paper_context`，且引文须能对应成员名称；仅凭名称相似一律拒绝；判不了记 `ambiguous`（pending），有冲突用 `keep_separate` 锁死。
@@ -49,12 +49,13 @@ description: "把两篇独立研究论文的段落索引与原文整理成证据
 - **合并守卫**（`kgbuild.py`）：`basis_kind` 白名单、类型一致、引文须提及成员名称；`keep_separate` 阻断后续合并，且可绑定支持引文（写入 `non_merges[].evidence`，未验证转 `claimed_quote`）；同论文同类型同指称自动归并（`AUTO-N###-##`）；缩略语冲突自动不合并（`AUTO-ACR-*`）；不满足者进 `refused_merges` 或 `pending_merges`。
 - **关系守卫**：类型须在 `relation_types` 内；端点必须存在（`dangling_ref`）；合并后自环拒绝（`self_loop_after_merge`）；`attribution` 只收 `author` / `other`；提示性措辞只给 warning；`direction_check` 记录主谓方向是否核对。
 - **源冲突与别名**（`kgbuild.py`/`kgquery.py`）：claims 的 `conflicts[]` 生成 `graph.json.source_conflicts`，每条带 `kind`、`topic`、`a`/`b`（按声明 `key` 或唯一节点名称解析，未解析保留原文并标 `subject_ref_unresolved`/`object_ref_unresolved`）、`scope`（`same_source`/`cross_source`/`unknown`）、`decision: kept_unresolved` 与逐条 `statements`（已验证引文带 `char_start`/`char_end`，未验证转 `claimed_quote`、置 `statement_unverified` 并排除证据索引）；`conflicts` 查询的 `result.source_conflicts` 与 `evidence` 同步包含它。节点声明的 `aliases` 仅在与所引论文原文一致时并入节点 `aliases`，否则列 `dropped_aliases`。
+- **来源元数据**（`kgcorpus.py`）：paper 文件自带的 title/doi/authors 补齐清单缺失字段；清单、`material.json` 或 case 根级 DOI/title/authors 只补给 primary（第一篇）来源并记入 `warnings`，绝不复制到第二篇。
 - **查询执行**：`kg.py query --out /app/output --spec '<JSON 或文件>'` 可单独复算任一查询；支持 neighbors、search、cross_paper、undetermined、evidence、node、path、conflicts、sources。跨论文查询逐来源列出 `sources` 与 `distinct_works`、`cross_paper`，不把同名对象混为一个。
 - **朴素对照**（仅自测）：`kg.py compare --corpus ... --claims ... --gold ... --out <目录>` 输出对照表，量化“无证据直连 + 共现边”的朴素做法与本方法的差距，不构成官方评分。
 
 ## 输出契约
 
-`result.json` 至少含：`case_id`、`status`、`entity_types`、`relation_types`、`sources`、`nodes`、`aliases`、`edges`、`merges`、`non_merges`、`conflicts`、`source_conflicts`、`cross_paper_candidates`、`not_established`、`uncertainty`、`rejected`、`queries`、`evidence`、`stats`、`limitations`、`report`、`artifacts`、`status_detail`、`approach`；字段别名映射见 `kgverify.FIELD_ALIASES`（如 `input_id` → `case_id`、`main_result` → `graph`、`node_types` → `entity_types`）。`conflicts` 为缩略语冲突、`keep_separate` 判定与源冲突（`decision: kept_unresolved`）的显式列表，`source_conflicts` 保留源冲突双方名称、主题、范围与逐条陈述引文，`uncertainty` 为结构化对象（含可读 `items` 与 `count`），`artifacts` 不含 `result.json` 自身。只有构建完成且 emit 自检通过才写 `status: completed`；部分完成写 `partial`；未能产出图谱写 `failed`；输入缺口应写入 `uncertainty`。
+`result.json` 至少含：`case_id`、`status`、`entity_types`、`relation_types`、`sources`、`nodes`、`aliases`、`edges`、`merges`、`non_merges`、`conflicts`、`source_conflicts`、`cross_paper_candidates`、`not_established`、`uncertainty`、`rejected`、`queries`、`evidence`、`stats`、`limitations`、`report`、`artifacts`、`status_detail`、`approach`；字段别名映射见 `kgverify.FIELD_ALIASES`（如 `input_id` → `case_id`、`main_result` → `graph`、`node_types` → `entity_types`）；`output_contract` 可为字段列表、字段字典或含 `fields`/`required_fields`/`properties` 的嵌套对象（如 JSON Schema、`result.json` 容器），都会展开为声明字段。`conflicts` 为缩略语冲突、`keep_separate` 判定与源冲突（`decision: kept_unresolved`）的显式列表，`source_conflicts` 保留源冲突双方名称、主题、范围与逐条陈述引文，`uncertainty` 为结构化对象（含可读 `items` 与 `count`），`artifacts` 不含 `result.json` 自身。只有构建完成且 emit 自检通过才写 `status: completed`；部分完成写 `partial`；未能产出图谱写 `failed`；输入缺口应写入 `uncertainty`。
 
 ## 限制与异常处置
 
@@ -70,8 +71,8 @@ description: "把两篇独立研究论文的段落索引与原文整理成证据
 - `references/schema.md`：`claims.json` 字段表（含 `conflicts` 与节点 `aliases`）、合并/关系守卫与拒绝原因、查询类型与结果形状。
 - `references/evidence.md`：引文绑定状态、规范化规则、修复与诊断字段、跨论文证据判据。
 - `references/workflow.md`：从 `/input/case.json` 到 `/app/output/result.json` 的完整流程、命令与常见失败处置。
-- `assets/`：自造合成示例（虚构论文文本、演示 claims、演示 gold）。
+- `assets/`：自造合成示例（虚构论文文本、演示 claims、演示 gold）与 `demo` 真实输出的裁剪示意 `demo_result_excerpt.json`（`example_only`/`synthetic`，非官方案例结果）。
 
 ## 自造示例
 
-`python -B /skills/weekly-skill/scripts/kg.py demo --out /tmp/reading-kg-demo`：在虚构双论文语料上完成 build → verify → emit → compare，并打印摘要 JSON。
+`python -B /skills/weekly-skill/scripts/kg.py demo --out /tmp/reading-kg-demo`：在虚构双论文语料上完成 build → verify → emit → compare，并打印摘要 JSON。`assets/demo_result_excerpt.json` 为该命令真实输出的裁剪示意（`example_only: true`、`synthetic: true`），只说明 `result.json` 接口与证据结构，不是官方案例结果。

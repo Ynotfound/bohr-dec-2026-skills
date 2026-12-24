@@ -148,6 +148,88 @@ def _author_list(value):
     return []
 
 
+_SOURCE_META_KEYS = (("doi", ("doi", "DOI")), ("title", ("title",)), ("authors", ("authors", "author", "creators")), ("license", ("license", "licence")))
+
+
+def _extract_meta(data):
+    """Source-level metadata from a JSON object (top level or nested metadata/paper/article/document maps)."""
+    out = {}
+    if not isinstance(data, dict):
+        return out
+    nested_maps = [data[k] for k in ("metadata", "paper", "article", "document") if isinstance(data.get(k), dict)]
+    for field, keys in _SOURCE_META_KEYS:
+        value = first_of(data, keys)
+        if value in (None, "", []):
+            for nested in nested_maps:
+                value = first_of(nested, keys)
+                if value not in (None, "", []):
+                    break
+        if value in (None, "", []):
+            continue
+        if field == "doi":
+            value = norm_doi(value)
+        elif field == "authors":
+            value = _author_list(value)
+        elif field == "title":
+            value = clean_text(value) if isinstance(value, str) else ""
+        elif field == "license":
+            value = clean_text(value) if isinstance(value, (str, int, float)) else ""
+        if value not in (None, "", []):
+            out[field] = value
+    return out
+
+
+def _fill_meta(rec, meta):
+    filled = []
+    for field in ("doi", "title", "authors", "license"):
+        if rec.get(field) in (None, "", []):
+            value = meta.get(field)
+            if value not in (None, "", []):
+                rec[field] = value
+                filled.append(field)
+    return filled
+
+
+def _primary_source(sources):
+    for rec in sources:
+        if str(rec.get("role") or "").lower() == "primary":
+            return rec
+    return sources[0] if sources else None
+
+
+def _apply_root_metadata(sources, root, warnings, origin):
+    """Attribute root-level DOI/authors/license (and a matched title) to the primary paper only.
+
+    The brief states that root DOI/title/authors belong to the first paper; they are never copied to
+    any other source.  A root title is accepted only when the root explicitly points at a source or
+    carries a DOI/authors value matching the target, so a corpus or case title cannot leak in.
+    """
+    if not isinstance(root, dict) or not sources:
+        return
+    pref = first_of(root, ["source_id", "paper_id", "article_id"])
+    if pref not in (None, ""):
+        key = clean_text(pref).lower()
+        target = next((rec for rec in sources if str(rec.get("source_id") or "").lower() == key), None)
+        explicit = True
+    else:
+        target = _primary_source(sources)
+        explicit = False
+    if target is None:
+        return
+    meta = _extract_meta(root)
+    if not meta:
+        return
+    filled = _fill_meta(target, {k: v for k, v in meta.items() if k != "title"})
+    if meta.get("title") and not target.get("title"):
+        same_doi = bool(meta.get("doi")) and norm_doi(meta["doi"]) == norm_doi(target.get("doi"))
+        same_authors = bool(meta.get("authors")) and meta.get("authors") == target.get("authors")
+        if explicit or same_doi or same_authors:
+            target["title"] = meta["title"]
+            filled.append("title")
+    if filled:
+        warnings.append("root-level metadata (%s) filled %s for %s only; other papers keep their own metadata" % (origin, ", ".join(sorted(set(filled))), target.get("source_id")))
+
+
 def parse_manifest(data, warnings):
     """Normalise corpus-manifest.json into a list of source records."""
     items = None
@@ -754,6 +836,9 @@ def load_corpus(source, case_data=None):
                 })
                 table[sid.lower()] = sid
                 warnings.append("paper file %s not listed in manifest; derived source_id %s" % (fp.name, sid))
+        source_meta = next((rec for rec in sources if rec.get("source_id") == sid), None)
+        if source_meta is not None and isinstance(data, dict):
+            _fill_meta(source_meta, _extract_meta(data))
         bucket = paper_paras.setdefault(sid, [])
         known = {item["paragraph_id"] for item in bucket}
         for item in paras:
@@ -764,6 +849,8 @@ def load_corpus(source, case_data=None):
             known.add(item["paragraph_id"])
         paper_files.append({"file": rel, "source_id": sid, "paragraphs": len(paras)})
 
+    _apply_root_metadata(sources, manifest_data, warnings, "corpus-manifest root")
+    _apply_root_metadata(sources, case, warnings, "case root")
     deferred_parsed = []
     for fp in deferred_xml:
         rel = _safe_rel(fp, base) if _is_under(fp, base) else fp.name
@@ -779,18 +866,24 @@ def load_corpus(source, case_data=None):
     for sid, bucket in paper_paras.items():
         for item in bucket:
             ref_by_pid.setdefault(item["paragraph_id"], []).append({"source_id": sid, "paragraph_id": item["paragraph_id"], "text": item["text"]})
+    table = _build_resolver(sources)
 
     paragraphs = []
     seen = set()
     order = 0
     mat_seen = {}
     if material_path is not None:
+        material_root = None
         try:
             index_data = read_json(material_path)
             raw_entries = list(iter_material_paragraphs(index_data, warnings))
+            if isinstance(index_data, dict) and (any(isinstance(index_data.get(k), (list, dict)) for k in ("paragraphs", "items", "records", "entries", "material", "documents", "sections", "index", "paragraph_index")) or any(k in index_data for k in ("schema", "source_id", "paper_id"))):
+                material_root = index_data
         except CorpusError as exc:
             warnings.append(str(exc))
             raw_entries = []
+        if material_root is not None:
+            _apply_root_metadata(sources, material_root, warnings, "material.json root")
         mat_rel = _safe_rel(material_path, base) if _is_under(material_path, base) else material_path.name
         for raw in raw_entries:
             order += 1

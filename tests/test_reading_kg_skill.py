@@ -1157,5 +1157,84 @@ class TestRobustnessAndHonesty(unittest.TestCase):
             self.assertIn("--claims", str(ctx.exception))
 
 
+class TestMetadataAndContractShapes(unittest.TestCase):
+    def test_root_metadata_attributed_to_primary_paper_only(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td) / "corp"
+            d.mkdir()
+            (d / "p1.json").write_text(json.dumps({"source_id": "S1", "paragraphs": [{"paragraph_id": "S1-p01", "text": "Alpha beta gamma delta."}]}), encoding="utf8", newline="\n")
+            (d / "p2.json").write_text(json.dumps({"source_id": "S2", "paragraphs": [{"paragraph_id": "S2-p01", "text": "Epsilon zeta eta theta."}]}), encoding="utf8", newline="\n")
+            manifest = {
+                "schema": "reading-kg-corpus-manifest/1",
+                "doi": "10.5555/root.first",
+                "title": "Root Title Of The First Paper",
+                "authors": ["A. Root"],
+                "papers": [
+                    {"source_id": "S1", "role": "primary", "file": "p1.json"},
+                    {"source_id": "S2", "role": "secondary", "file": "p2.json"},
+                ],
+            }
+            (d / "corpus-manifest.json").write_text(json.dumps(manifest), encoding="utf8", newline="\n")
+            c = kgcorpus.load_corpus(str(d))
+            by_id = {s["source_id"]: s for s in c["sources"]}
+            self.assertEqual((by_id["S1"]["doi"], by_id["S1"]["title"], by_id["S1"]["authors"]), ("10.5555/root.first", "Root Title Of The First Paper", ["A. Root"]))
+            self.assertEqual((by_id["S2"]["doi"], by_id["S2"]["title"], by_id["S2"]["authors"]), ("", "", []))
+            self.assertTrue(any("root-level metadata" in w and "S1" in w for w in c["warnings"]))
+            (d / "case.json").write_text(json.dumps({"case_id": "meta-case", "title": "Case Title For Paper One", "doi": "10.5555/root.first"}), encoding="utf8", newline="\n")
+            manifest2 = {
+                "papers": [
+                    {"source_id": "S1", "role": "primary", "doi": "10.5555/root.first", "authors": ["A. Root"], "file": "p1.json"},
+                    {"source_id": "S2", "role": "secondary", "doi": "10.5555/paper.two", "authors": ["B. Second"], "file": "p2.json"},
+                ]
+            }
+            (d / "corpus-manifest.json").write_text(json.dumps(manifest2), encoding="utf8", newline="\n")
+            c2 = kgcorpus.load_corpus(str(d / "case.json"))
+            by_id2 = {s["source_id"]: s for s in c2["sources"]}
+            self.assertEqual((by_id2["S1"]["doi"], by_id2["S1"]["title"], by_id2["S1"]["authors"]), ("10.5555/root.first", "Case Title For Paper One", ["A. Root"]))
+            self.assertEqual((by_id2["S2"]["doi"], by_id2["S2"]["title"], by_id2["S2"]["authors"]), ("10.5555/paper.two", "", ["B. Second"]))
+            manifest3 = {
+                "papers": [
+                    {"source_id": "S1", "role": "primary", "file": "p1.json"},
+                    {"source_id": "S2", "role": "secondary", "file": "p2.json"},
+                ]
+            }
+            (d / "corpus-manifest.json").write_text(json.dumps(manifest3), encoding="utf8", newline="\n")
+            (d / "p1.json").write_text(json.dumps({"source_id": "S1", "title": "Title From Paper File", "doi": "10.5555/from.paper", "paragraphs": [{"paragraph_id": "S1-p01", "text": "Alpha beta gamma delta."}]}), encoding="utf8", newline="\n")
+            c3 = kgcorpus.load_corpus(str(d / "case.json"))
+            by_id3 = {s["source_id"]: s for s in c3["sources"]}
+            self.assertEqual((by_id3["S1"]["doi"], by_id3["S1"]["title"]), ("10.5555/from.paper", "Title From Paper File"))
+            self.assertEqual((by_id3["S2"]["doi"], by_id3["S2"]["title"], by_id3["S2"]["authors"]), ("", "", []))
+
+    def test_nested_output_contract_shapes_and_excerpt(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "out"
+            write_valid(out)
+            for contract, expected_mapped, expected_unmapped in (
+                ({"fields": ["nodes", "edges", "source_conflicts", "custom_metric"]}, ["nodes", "edges", "source_conflicts"], ["custom_metric"]),
+                ({"type": "object", "properties": {"case_id": {"type": "string"}, "nodes": {"type": "array"}, "mystery": {"type": "string"}}, "required": ["case_id", "nodes"]}, ["case_id", "nodes"], ["mystery"]),
+                ({"result.json": {"required_fields": ["status", "queries"]}}, ["status", "queries"], []),
+            ):
+                case_path = Path(td) / "case.json"
+                case_path.write_text(json.dumps({"case_id": "nested-case", "output_contract": contract}), encoding="utf8", newline="\n")
+                res = kgverify.emit_result(out, case_path, dest=out / "result.json", corpus_dir=str(CORPUS), claims_path=str(CLAIMS))
+                self.assertEqual(res["status"], "completed")
+                self.assertEqual(res["mapped"], expected_mapped)
+                self.assertEqual(res["unmapped"], expected_unmapped)
+                result = json.loads((out / "result.json").read_text(encoding="utf8"))
+                self.assertEqual(result["_contract"]["declared"], expected_mapped + expected_unmapped)
+                self.assertEqual(result["case_id"], "nested-case")
+        excerpt = json.loads((ASSETS / "demo_result_excerpt.json").read_text(encoding="utf8"))
+        self.assertTrue(excerpt["example_only"])
+        self.assertTrue(excerpt["synthetic"])
+        self.assertEqual(excerpt["case_id"], "reading-kg-demo-synthetic")
+        self.assertEqual(excerpt["status"], "completed")
+        graph = demo_graph()
+        self.assertEqual(excerpt["nodes"][0]["id"], graph["nodes"][0]["id"])
+        self.assertEqual(excerpt["edges"][0]["id"], graph["edges"][0]["id"])
+        self.assertEqual(len(excerpt["evidence"]), 2)
+        self.assertIn("excerpt", excerpt["example_note"].lower())
+        self.assertIn("not an official", excerpt["example_note"].lower())
+
+
 if __name__ == '__main__':
     unittest.main()

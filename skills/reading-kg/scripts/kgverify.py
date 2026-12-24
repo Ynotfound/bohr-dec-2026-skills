@@ -358,10 +358,28 @@ def _canon_for(name):
     return None, None
 
 
+_CONTRACT_CONTAINER_KEYS = ("fields", "required_fields", "output_fields", "result_fields", "properties", "required", "items", "columns", "schema", "contract")
+
+
 def _declared_fields(contract):
     declared = []
     if isinstance(contract, dict):
-        declared = [str(k) for k in contract.keys()]
+        nested = None
+        for key in _CONTRACT_CONTAINER_KEYS:
+            value = contract.get(key)
+            if isinstance(value, (list, dict)):
+                inner = _declared_fields(value)
+                if inner:
+                    nested = inner
+                    break
+        if nested is None:
+            for key, value in contract.items():
+                if isinstance(value, dict) and str(key).lower().endswith(".json"):
+                    inner = _declared_fields(value)
+                    if inner:
+                        nested = inner
+                        break
+        declared = nested if nested is not None else [str(k) for k in contract.keys()]
     elif isinstance(contract, list):
         for item in contract:
             if isinstance(item, dict):

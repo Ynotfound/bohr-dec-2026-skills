@@ -1,4 +1,4 @@
 interface:
   display_name: "Research Novelty · 科研选题与创新性评估"
   short_description: "9 步确定性流水线：对研究设想做可检验性拆解与边界声明、检索协议筛选与覆盖汇总、引文逐字核对、新颖性五类判定与置信度/补检方向、冲突登记、可行性前提与资源规划、立项决策与四交付六内容自检，输出保留契约字段与 case_id 的结果。"
-  default_prompt: "先读 /input/task.md 与 /input/case.json，用 /skills/weekly-skill/scripts/novelty.py 的 inspect 核对字段映射，再 run 生成评估、verify 自查并将保留全部契约字段与 case_id 的 result.json 写到 /app/output/result.json。"
+  default_prompt: "先读 /input/task.md 与 /input/case.json，用 /skills/weekly-skill/scripts/novelty.py 的 inspect 核对字段映射，再 run 生成评估、verify 自查并将保留全部契约字段与 case_id 的 result.json 写到 /app/output/result.json；若 /input 还含题面或附加材料，也可用 auto /input /app/output 自动发现、合并并写出同样的 result.json 与 report.md（分析异常时保留完整 schema 的诚实骨架）。"

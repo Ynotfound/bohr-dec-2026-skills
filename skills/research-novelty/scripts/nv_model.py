@@ -489,10 +489,18 @@ def _split_protocol_entries(entries):
     return inc, exc
 
 
-def normalize_case(raw):
+def normalize_case(raw, material_scan=None, pre_issues=None):
     if not isinstance(raw, dict):
         raise InputError("case JSON root must be an object with proposal/sources fields; got " + type(raw).__name__)
     issues = []
+    if pre_issues is None and isinstance(raw.get("_pre_issues"), list):
+        pre_issues = raw.get("_pre_issues")
+    if material_scan is None and isinstance(raw.get("_material_scan"), list):
+        material_scan = raw.get("_material_scan")
+    for item in (pre_issues or []):
+        if isinstance(item, dict) and item.get("code"):
+            issues.append({"code": str(item.get("code")), "detail": str(item.get("detail", "")),
+                           "refs": [str(r) for r in (item.get("refs") or [])]})
     mapping = {}
 
     ckey, cval = _pick(raw, ("case_id", "caseId", "id", "slug", "task_id"))
@@ -830,5 +838,6 @@ def normalize_case(raw):
         "contract": contract,
         "issues": issues,
         "mapping": mapping,
-        "raw_top_keys": sorted(str(k) for k in raw.keys()),
+        "raw_top_keys": sorted(str(k) for k in raw.keys() if not str(k).startswith("_")),
+        "material_scan": [dict(x) for x in (material_scan or []) if isinstance(x, dict)],
     }

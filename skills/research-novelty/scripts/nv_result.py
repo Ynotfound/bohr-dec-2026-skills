@@ -3,7 +3,7 @@ import json
 
 from nv_audit import natural_key, source_full_text
 from nv_policy import NOVELTY_CLASSES, alias_canonical as _policy_alias
-from nv_text import quote_found
+from nv_text import COMPONENTS, quote_found
 
 VERDICTS = ("covered", "partially_covered", "not_found_in_scope", "cannot_determine")
 PREMISE_STATUSES = ("supported_by_material", "assumption", "unsupported", "unverified")
@@ -222,3 +222,94 @@ def write_json(path, obj):
 def write_text(path, text):
     with open(path, "w", encoding="utf8", newline="\n") as fh:
         fh.write(text)
+
+
+
+def build_fallback_result(case_id="", required_fields=None, error="", material_scan=None):
+    # Honest full-schema skeleton emitted when the audit pipeline cannot complete.
+    # Never fabricates sources, evidence, conflicts or conclusions: every section
+    # exists with empty/negative values and the failure reason is recorded.
+    reason = str(error or "unknown")[:300]
+    required = [str(x) for x in (required_fields or []) if str(x).strip()]
+    note = ("分析管线未完成（%s）；本结果仅为符合完整 schema 的诚实骨架，"
+            "未生成覆盖判断、冲突、可行性结论或立项建议；请修复输入或环境后重跑 auto。" % reason)
+    result = {
+        "case_id": str(case_id or ""),
+        "schema_version": "research-novelty/1.1",
+        "skill": {"name": "research-novelty", "version": "1.1.0", "deterministic": True},
+        "status": "insufficient_evidence",
+        "fallback": {"used": True, "reason": reason, "note": note},
+        "input_summary": {
+            "case_id": str(case_id or ""), "task": "", "sources_total": 0, "sources_in_pool": 0,
+            "evidence_records_total": 0, "evidence_rows": 0, "claims_total": 0, "premises_total": 0,
+            "mapping": {}, "raw_top_keys": [], "contract_present": bool(required),
+            "contract_required_fields": required, "contract_missing_fields": [],
+            "contract_aliases": {},
+        },
+        "research_question": {
+            "original": "", "components": {},
+            "missing": list(COMPONENTS), "weak": [], "testable": False, "score": "0/5",
+            "rewrite": "【分析未完成】" + note, "notes": [note], "boundaries": [],
+            "boundary_note": note,
+        },
+        "screening": {
+            "criteria": {"include_keywords": [], "exclude_keywords": [], "date_range": "",
+                         "queries": [], "databases": [], "language": "", "protocol_status": ""},
+            "records": [],
+            "counts": {"included": 0, "excluded": 0, "unclear": 0, "unclassified": 0},
+            "pool_size": 0, "note": note,
+        },
+        "search_coverage": {
+            "queries": [], "databases": [], "language": "", "protocol_status": "",
+            "criteria": {"include": [], "exclude": []},
+            "date_coverage": {"target": "", "min_source_year": None, "max_source_year": None,
+                              "outside_target": [], "unknown_year": []},
+            "pool_composition": {"pool_size": 0}, "field_coverage": {}, "reproduce_steps": [],
+            "note": note,
+        },
+        "comparison_matrix": [],
+        "evidence_matrix": [],
+        "novelty_assessment": {
+            "claims": [],
+            "summary": {"covered": 0, "partially_covered": 0, "not_found_in_scope": 0, "cannot_determine": 0},
+            "novelty_classes": {k: 0 for k in NOVELTY_CLASSES},
+            "by_type": {},
+            "thresholds": {},
+            "scope_caveat": "分析未完成，未做任何新颖性判断；not_found_in_scope 仅限给定证据范围，不等于全球首创。",
+        },
+        "research_gaps": [],
+        "conflicts": [],
+        "feasibility": {
+            "verdict": "cannot_determine", "status_counts": {}, "premises": [],
+            "conditions": [note], "blocking_premises": [], "next_steps": [],
+            "resource_requirements": [],
+        },
+        "uncertainties": [{"code": "ANALYSIS_NOT_COMPLETED", "detail": note, "refs": []}],
+        "issues": [{"code": "ANALYSIS_NOT_COMPLETED", "detail": note, "refs": []}],
+        "summary": ("案例 %s：分析未完成（%s）。本结果仅为诚实骨架：未编造任何来源、证据、冲突或结论，"
+                    "请修复输入后重跑。" % (str(case_id or "") or "(无 case_id)", reason)),
+        "decision": {
+            "recommendation": "insufficient_evidence",
+            "recommendation_zh": "证据不足，暂缓立项",
+            "gate_checks": [], "rationale": [note], "conditions": [note],
+            "required_actions": ["修复输入或运行环境后重跑 novelty.py auto；此骨架不可用于立项。"],
+            "scope_limit_note": "not_found_in_scope 仅表示给定证据范围未见覆盖；不声称全球首创或已完成实验。",
+        },
+        "deliverable_check": {
+            "all_four_deliverables_present": False, "all_six_content_items_present": False,
+            "deliverables": {}, "content_coverage": {}, "contract_missing": [], "note": note,
+        },
+        "sources": [],
+        "method_meta": {"version": "1.1.0", "deterministic": True, "fallback": True, "reason": reason},
+        "change_log": [{"step": "1", "note": "分析管线未完成，输出诚实骨架（fallback）：" + reason}],
+        "limitations": ["分析未完成（%s）；结果不含任何实质性评估。" % reason],
+        "output_contract": None,
+        "material_scan": [dict(x) for x in (material_scan or []) if isinstance(x, dict)],
+    }
+    present = [n for n in required if n in result]
+    missing = [n for n in required if n not in result]
+    result["input_summary"]["contract_missing_fields"] = missing
+    result["deliverable_check"]["contract_missing"] = missing
+    result["contract_check"] = {"required": required, "present": present, "aliases": {},
+                                "missing": missing, "note": note}
+    return result

@@ -106,6 +106,14 @@
 - `report.md` 由 `render_brief` 生成中文简报：案例与状态、验证结果、立项建议与门槛、契约缺口、研究问题与边界、逐条陈述（类别/结论/置信度/差异/补检方向）、类别分布、冲突/可行性/资源与后续动作、检索覆盖、输出校验与“不声称全球首创或已完成实验”的声明。
 - 朴素基线（仅用于 `--labels` 对照）：覆盖 = 陈述文本是否为任一来源全文的子串（非空即 `not_found_in_scope` 并宣称 `declared_unique_without_boundary`）；可检验性 = 问题文本非空即视为可检验；前提状态直接信任输入 `status`；不核对引文、不登记冲突、不筛除来源。
 
+## 9.5 目录自动发现与材料合并（nv_io / auto）
+
+- 发现：按相对路径字典序递归扫描 `input_dir`，跳过隐藏目录、输出目录与 `__pycache__`；按可解析 JSON 的根形态识别 case 候选（对象含 `case_id` / `sources` / `proposal` 等键，`{case: ...}` 包装解包，根为列表取首个对象并记 `CASE_ROOT_LIST`）；无候选记 `CASE_JSON_MISSING`，无法解析记 `CASE_JSON_INVALID`，继续以最小/空案例分析。
+- 题面：读取 task 文本中的 `output_contract` JSON 块并入 effective case（记 `CONTRACT_FROM_TASK`）；输入 case 已带契约时不覆盖。
+- 附加材料：`.md` / `.txt` 追加为 `sources`（id 自动编号 `M01`…，`origin` 记相对文件名）；`.csv`（`source_id` / `quote` / `locator` / `field` 等列）追加到 `records`；`.json` 顶层键合并或追加 `sources` / `records`；`.html` 去标签取文本；PDF 仅用标准库解析未压缩内容流中的文本操作符，无文本时标记 `unreadable`；按内容哈希与文本去重（`skipped_duplicate`），二进制扩展名跳过（`skipped_binary`）；每个文件写入 `material_scan`（`file` / `status` / `note`），不静默丢弃。
+- 合并与确定性：原 case 键保留，`_pre_issues` 由 `normalize_case` 合入 `issues`；`auto_run` 全程无时间戳、随机数、外部命令与网络，同一输入目录重复运行 `result.json` / `analysis.json` / `verification.json` / `report.md` / `effective_case.json` 字节一致。
+- 诚实降级：normalize/audit 阶段异常时输出 `build_fallback_result` 完整 schema 骨架：`fallback.used=true`（含 `reason` / `note`）、`status=insufficient_evidence`、`decision.recommendation=insufficient_evidence`、`novelty_classes` 全 0、问题 `ANALYSIS_NOT_COMPLETED`、`verification={ok:false,failed:["analysis_not_completed"],checks:[]}`、`contract_check` 列出必填字段的 `present` / `missing`；`report.md` 为诚实失败简报。
+
 ## 10. 已知限制
 
 - 词面相似度对同义改写、缩写变体、跨语言材料与极短文本敏感；阈值 0.55/0.32 为合成样例校准的默认值，迁移到其他领域需人工抽检并可通过改动常量后重跑 `verify` 验证一致性。

@@ -12,13 +12,17 @@
 
 ```bash
 python -B scripts/novelty.py inspect /input/case.json
+python -B scripts/novelty.py auto /input /app/output
 python -B scripts/novelty.py run /input/case.json /app/work/out
+python -B scripts/novelty.py run --input /input /app/work/out
 python -B scripts/novelty.py verify /input/case.json /app/work/out
 mkdir -p /app/output && cp /app/work/out/result.json /app/output/result.json
 python -B scripts/novelty.py validate-result /app/output/result.json /input/case.json
 ```
 
 退出码：`0` 成功或验证通过；`2` 输入/文件错误（stderr 为 `INPUT ERROR:` 或 `FILE ERROR:` 可读诊断）；`3` `verify` 或 `validate-result` 未通过。`run` 写出 `analysis.json`、`result.json`、`verification.json`、`report.md`；若标注文件可用，可追加 `--labels /app/work/labels.json` 生成 `comparison.json`（仅自测对照）。`demo <outdir>` 用虚构样例 SYN-NOVELTY-001 写出上述文件与 `comparison.json`；`run assets/case_demo_alt.json <outdir>` 运行虚构样例 SYN-NOVELTY-002。
+
+`auto [input_dir] [outdir] [--work-dir DIR] [--case FILE]` 零参数默认读取 `/input` 并写出 `/app/output`（给出 `--work-dir` 时同时写出 `<work_dir>/out`）：递归发现 case JSON（支持 `{case: ...}` 包装与根为列表的文件并记 `CASE_ROOT_LIST`；缺失与不可解析分别记 `CASE_JSON_MISSING` / `CASE_JSON_INVALID`）、task 题面（提取 `output_contract` 记 `CONTRACT_FROM_TASK`）与附加材料（`.md` / `.txt` / `.csv` / `.json` / `.html` 及标准库尽力 PDF 文本提取；内容重复、二进制、不可读分别记 `skipped_duplicate` / `skipped_binary` / `unreadable`），合并为 effective case 后运行同一 9 步管线，额外写出 `effective_case.json` 并在结果顶层附加 `input_discovery` 与 `material_scan`。分析异常时写出保留完整 schema 的诚实骨架（`fallback={used,reason,note}`、`status=insufficient_evidence`、`decision.recommendation=insufficient_evidence`、`verification.ok=false` 且 `failed=["analysis_not_completed"]`、`contract_check` 按契约必填字段列出 `present` / `missing`），仍以退出码 0 落盘。`run --input <dir> <outdir>` 与之等价。
 
 ## 输入字段（容错规范化）
 
@@ -67,7 +71,7 @@ python -B scripts/novelty.py validate-result /app/output/result.json /input/case
 | `decision` | object | 立项决策：`recommendation` / `recommendation_zh`、五项 `gate_checks`、`rationale`、`conditions`、`required_actions`、`scope_limit_note` |
 | `deliverable_check` | object | 四交付 `deliverables`、六内容 `content_coverage`、`all_four_deliverables_present`、`all_six_content_items_present`、`contract_missing` |
 
-顶层键共 26 个；`verification` 在 `result.json` 写出前由 `run`/`demo` 附加，`verify` 会用重算结果覆盖 `verification.json`。`validate-result` 检查顶层类型、`case_id` 与契约字段覆盖：缺失契约字段时 `ok=false` 且 `errors` 含 `contract field missing: <name>`，退出码 3。
+顶层键共 26 个；`verification` 在 `result.json` 写出前由 `run`/`demo` 附加，`verify` 会用重算结果覆盖 `verification.json`。`auto` / `run --input` 另在顶层附加 `input_discovery`（`case_path` / `task_path`）与 `material_scan`（逐文件 `file` / `status` / `note`）；分析异常降级时还包含 `fallback`（`used` / `reason` / `note`）。`validate-result` 检查顶层类型、`case_id` 与契约字段覆盖：缺失契约字段时 `ok=false` 且 `errors` 含 `contract field missing: <name>`，退出码 3。
 
 ## 契约字段别名补齐
 

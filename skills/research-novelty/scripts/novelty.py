@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Research-novelty CLI: inspect / run / verify / demo / validate-result.
+"""Research-novelty CLI: inspect / run / auto / verify / demo / validate-result.
 
 Python 3.10+ standard library only. Deterministic, offline, UTF-8 no BOM.
 """
@@ -17,6 +17,15 @@ from nv_model import InputError, load_json, normalize_case
 from nv_result import build_result, validate_result_file, verify_result, write_json, write_text
 
 DEMO_NOTE = "虚构合成样例（synthetic），仅用于自测接口与算法，不代表官方固定案例或正式评分。"
+
+
+def _force_utf8_stdio():
+    # Force stdout/stderr to UTF-8 so Chinese JSON is readable under any locale.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        except Exception:
+            pass
 
 
 def cmd_inspect(args):
@@ -78,6 +87,13 @@ def _attach_verification(result, report):
 
 
 def cmd_run(args):
+    if getattr(args, "input_dir", None):
+        if getattr(args, "labels", None):
+            print("NOTE: --labels 在 --input 目录模式下被忽略", file=sys.stderr)
+        return _run_auto(args.input_dir, args.outdir, None, None)
+    if not args.case:
+        print("INPUT ERROR: 需要 case 路径，或使用 --input <dir> 进行目录自动发现", file=sys.stderr)
+        return 2
     case = normalize_case(load_json(args.case))
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
@@ -109,6 +125,45 @@ def cmd_run(args):
         "feasibility_verdict": result["feasibility"]["verdict"],
     }, ensure_ascii=False, indent=2))
     return 0
+
+
+def _auto_payload_fallback(outdir, exc):
+    payload = {"mode": "auto", "status": "insufficient_evidence", "result_written": False,
+               "error": type(exc).__name__}
+    try:
+        from nv_result import build_fallback_result
+        res = build_fallback_result(error=type(exc).__name__)
+        Path(outdir).mkdir(parents=True, exist_ok=True)
+        write_json(Path(outdir) / "result.json", res)
+        payload["result_written"] = True
+    except Exception:
+        pass
+    return payload
+
+
+def _run_auto(input_dir, outdir, work_dir=None, case_path=None):
+    try:
+        from nv_io import auto_run
+        code, summary = auto_run(input_dir, outdir, work_dir, case_path)
+    except Exception as exc:
+        payload = _auto_payload_fallback(outdir, exc)
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0 if payload["result_written"] else 2
+    summary["input_dir"] = str(input_dir)
+    summary["outdir"] = str(outdir)
+    if work_dir:
+        summary["work_dir"] = str(work_dir)
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return code
+
+
+def cmd_auto(args):
+    input_dir = args.input_dir or "/input"
+    outdir = args.outdir or "/app/output"
+    work_dir = args.work_dir
+    if work_dir is None and args.outdir is None:
+        work_dir = "/app/work"
+    return _run_auto(input_dir, outdir, work_dir, args.case_path)
 
 
 def cmd_verify(args):
@@ -345,6 +400,7 @@ def cmd_demo(args):
 
 
 def main(argv=None):
+    _force_utf8_stdio()
     parser = argparse.ArgumentParser(
         prog="novelty.py",
         description="Deterministic research topic and novelty assessment (stdlib only)")
@@ -352,10 +408,11 @@ def main(argv=None):
     p = sub.add_parser("inspect", help="normalize case JSON and print detected field mapping")
     p.add_argument("case")
     p.set_defaults(func=cmd_inspect)
-    p = sub.add_parser("run", help="run audit and write analysis/result/verification JSON to outdir")
-    p.add_argument("case")
+    p = sub.add_parser("run", help="run audit and write analysis/result/verification JSON to outdir; use --input DIR for auto discovery")
+    p.add_argument("case", nargs="?")
     p.add_argument("outdir")
     p.add_argument("--labels", help="optional synthetic labels JSON for baseline comparison")
+    p.add_argument("--input", dest="input_dir", help="directory mode: auto-discover case JSON, task.md and extra materials under DIR")
     p.set_defaults(func=cmd_run)
     p = sub.add_parser("verify", help="recompute from input and verify outdir/result.json")
     p.add_argument("case")
@@ -364,6 +421,12 @@ def main(argv=None):
     p = sub.add_parser("demo", help="run bundled synthetic demo into outdir")
     p.add_argument("outdir")
     p.set_defaults(func=cmd_demo)
+    p = sub.add_parser("auto", help="zero-argument/directory mode: discover case JSON, task.md and materials, merge, run audit and write result/report")
+    p.add_argument("input_dir", nargs="?", default=None)
+    p.add_argument("outdir", nargs="?", default=None)
+    p.add_argument("--work-dir", default=None)
+    p.add_argument("--case", dest="case_path", default=None, help="explicit case JSON path (absolute or relative to input dir)")
+    p.set_defaults(func=cmd_auto)
     p = sub.add_parser("validate-result", help="structural/contract validation of a result JSON")
     p.add_argument("result")
     p.add_argument("case")

@@ -830,5 +830,228 @@ class PolicyLayerTests(DemoMixin, unittest.TestCase):
         self.assertEqual(got, ["case_id", "decision", "summary"])
 
 
+
+
+class InputDiscoveryTests(unittest.TestCase):
+    def _write(self, root, rel, text):
+        p = Path(root) / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+        return p
+
+    def _mini_case(self):
+        return {
+            "case_id": "T-AUTO-001",
+            "task": "虚构合成目录输入样例，仅用于自测，不代表官方评分。",
+            "proposal": {
+                "question": "针对校园微电网负荷预测，与 LSTM 基线相比，预期 pinball loss 降低 8%，若不降低则证伪。",
+                "components": {"object": "校园微电网", "variables": "pinball loss", "baseline": "LSTM",
+                               "expected": "降低 8%", "falsification": "若不降低则证伪"},
+                "boundaries": ["仅限仿真条件，不声称全球首创"],
+            },
+            "sources": [
+                {"id": "S1", "title": "稀疏注意力负荷预测",
+                 "text": "实验显示 pinball loss 相对 LSTM 基线降低 11%。", "fields": {"method": "稀疏注意力"}},
+                {"id": "S2", "title": "图神经网络负荷预测",
+                 "text": "图神经网络用于微电网负荷预测。", "fields": {"method": "图神经网络"}},
+            ],
+            "claims": [{"id": "C1", "text": "提出稀疏注意力负荷预测方法",
+                        "evidence": [{"source": "S1", "locator": "sec2",
+                                      "quote": "pinball loss 相对 LSTM 基线降低 11%"}]}],
+            "premises": [{"id": "P1", "category": "data", "text": "公开负荷数据可获取"}],
+            "scope": {"include_keywords": ["负荷预测"], "exclude_keywords": ["居民楼"]},
+        }
+
+    def test_auto_discovers_case_task_and_materials(self):
+        import nv_io
+        task_md = ("案例 case_id: T-AUTO-001\n\n```json\n"
+                   "{\"output_contract\": {\"required_fields\": [\"case_id\", \"novelty_assessment\", \"summary\"]}}\n```\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "input"
+            self._write(root, "case.json", json.dumps(self._mini_case(), ensure_ascii=False))
+            self._write(root, "task.md", task_md)
+            self._write(root, "notes.md", "# 补充材料：校园负荷预测\n\n年度综述：实验显示稀疏注意力将 pinball loss 降低 11%。\n")
+            self._write(root, "evidence.csv",
+                        "source_id,quote,locator,field\nS1,实验显示 pinball loss 相对 LSTM 基线降低 11%,sec2,evaluation\n")
+            self._write(root, "extra.json", json.dumps({"scope": {"include_keywords": ["负荷预测"]}}, ensure_ascii=False))
+            effective, scan, info = nv_io.build_effective_case(root)
+            self.assertEqual(info, {"case_path": "case.json", "task_path": "task.md"})
+            self.assertEqual(effective["case_id"], "T-AUTO-001")
+            self.assertIn("output_contract", effective)
+            sids = [s["id"] for s in effective["sources"]]
+            self.assertEqual(sids[:2], ["S1", "S2"])
+            self.assertEqual(len(sids), 3)
+            self.assertEqual([s.get("origin") for s in effective["sources"][2:]], ["notes.md"])
+            statuses = {e["file"]: e["status"] for e in scan}
+            self.assertEqual(statuses["notes.md"], "ingested")
+            self.assertEqual(statuses["evidence.csv"], "merged")
+            self.assertEqual(statuses["extra.json"], "merged")
+            self.assertEqual(len(effective["records"]), 1)
+            self.assertEqual(effective["records"][0]["source"], "S1")
+            self.assertEqual(effective["records"][0]["locator"], "sec2")
+        with tempfile.TemporaryDirectory() as tmp:
+            inp = Path(tmp) / "input"
+            out = Path(tmp) / "out"
+            self._write(inp, "case.json", json.dumps(self._mini_case(), ensure_ascii=False))
+            self._write(inp, "task.md", task_md)
+            self._write(inp, "notes.md", "# 补充材料：校园负荷预测\n\n年度综述：实验显示稀疏注意力将 pinball loss 降低 11%。\n")
+            code, summary = nv_io.auto_run(inp, out)
+            self.assertEqual(code, 0)
+            self.assertEqual(summary["status"], "partial")
+            self.assertTrue(summary["verification_ok"])
+            self.assertTrue(summary["validate_ok"])
+            self.assertEqual(summary["contract_missing"], [])
+            self.assertFalse(summary["fallback"])
+            res = json.loads((out / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(res["input_discovery"], {"case_path": "case.json", "task_path": "task.md"})
+            self.assertTrue(any(m["file"] == "notes.md" for m in res["material_scan"]))
+            self.assertTrue((out / "effective_case.json").is_file())
+            self.assertTrue((out / "report.md").is_file())
+
+    def test_auto_materials_dedup_binary_and_pdf(self):
+        import nv_io
+        body = ("实验显示 pinball loss 相对 LSTM 基线降低 11%，并在三个校园微电网数据集上验证了该结论，"
+                "误差降低幅度稳定。")
+        pdf = (b"%PDF-1.4\n1 0 obj\n<<>>\nstream\n"
+               b"BT /F1 12 Tf 72 720 Td (Sparse attention cuts pinball loss by eleven percent) Tj ET\n"
+               b"endstream\nendobj\n%%EOF\n")
+        self.assertIn("pinball", nv_io.pdf_text(pdf))
+        self.assertEqual(nv_io.pdf_text(b"%PDF-1.4\n%%EOF\n"), "")
+        self.assertEqual(nv_io.pdf_text(b""), "")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "input"
+            case = self._mini_case()
+            case["sources"][0]["text"] = body
+            self._write(root, "case.json", json.dumps(case, ensure_ascii=False))
+            self._write(root, "dup.md", body)
+            self._write(root, "figure.png", "fake")
+            (root / "scan.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
+            (root / "paper.pdf").write_bytes(pdf)
+            effective, scan, info = nv_io.build_effective_case(root)
+            by_file = {e["file"]: e for e in scan}
+            self.assertEqual(by_file["dup.md"]["status"], "skipped_duplicate")
+            self.assertEqual(by_file["figure.png"]["status"], "skipped_binary")
+            self.assertEqual(by_file["scan.pdf"]["status"], "unreadable")
+            self.assertEqual(by_file["paper.pdf"]["status"], "ingested")
+            pdf_sources = [s for s in effective["sources"] if s.get("origin") == "paper.pdf"]
+            self.assertEqual(len(pdf_sources), 1)
+            self.assertIn("Sparse attention", pdf_sources[0]["text"])
+            self.assertEqual(len(effective["sources"]), 3)
+
+    def test_auto_empty_and_broken_inputs_are_honest(self):
+        import nv_io
+        for label, files, code_name in (("empty", {}, "CASE_JSON_MISSING"),
+                                        ("broken", {"case.json": "{broken"}, "CASE_JSON_INVALID")):
+            with tempfile.TemporaryDirectory() as tmp:
+                inp = Path(tmp) / "input"
+                out = Path(tmp) / "out"
+                inp.mkdir()
+                for rel, text in files.items():
+                    self._write(inp, rel, text)
+                code, summary = nv_io.auto_run(inp, out)
+                self.assertEqual(code, 0, label)
+                self.assertEqual(summary["status"], "insufficient_evidence", label)
+                self.assertFalse(summary["fallback"], label)
+                self.assertTrue(summary["verification_ok"], label)
+                self.assertTrue(summary["validate_ok"], label)
+                self.assertEqual(summary["verification_failed"], [], label)
+                res = json.loads((out / "result.json").read_text(encoding="utf-8"))
+                codes = [i.get("code") for i in res.get("issues", [])]
+                self.assertIn(code_name, codes, label)
+                self.assertEqual(res["decision"]["recommendation"], "insufficient_evidence")
+                self.assertNotEqual(summary["decision"], "proceed")
+
+    def test_wrapped_and_list_root_case_files(self):
+        import nv_io
+        demo = load_asset("case_demo.json")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "input"
+            self._write(root, "case.json", json.dumps({"version": "1", "case": demo}, ensure_ascii=False))
+            effective, scan, info = nv_io.build_effective_case(root)
+            self.assertEqual(effective["case_id"], "SYN-NOVELTY-001")
+            self.assertEqual(info["case_path"], "case.json")
+            self.assertEqual(scan, [])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "input"
+            self._write(root, "case_list.json", json.dumps([demo], ensure_ascii=False))
+            effective, scan, info = nv_io.build_effective_case(root)
+            self.assertEqual(effective["case_id"], "SYN-NOVELTY-001")
+            self.assertEqual(info["case_path"], "case_list.json")
+            codes = [i.get("code") for i in effective.get("_pre_issues", [])]
+            self.assertIn("CASE_ROOT_LIST", codes)
+
+    def test_unusable_case_degrades_to_full_schema_fallback(self):
+        import nv_io
+        case = {"case_id": "T-NOSRC", "proposal": {"question": "问题"},
+                "sources": "not-a-list",
+                "output_contract": {"required_fields": ["case_id", "summary", "novelty_audit"]}}
+        with tempfile.TemporaryDirectory() as tmp:
+            inp = Path(tmp) / "input"
+            out = Path(tmp) / "out"
+            self._write(inp, "case.json", json.dumps(case, ensure_ascii=False))
+            code, summary = nv_io.auto_run(inp, out)
+            self.assertEqual(code, 0)
+            self.assertEqual(summary["status"], "insufficient_evidence")
+            self.assertTrue(summary["fallback"])
+            self.assertFalse(summary["verification_ok"])
+            self.assertEqual(summary["verification_failed"], ["analysis_not_completed"])
+            self.assertEqual(summary["contract_missing"], ["novelty_audit"])
+            res = json.loads((out / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(res["case_id"], "T-NOSRC")
+            self.assertTrue(res["fallback"]["used"])
+            self.assertEqual(res["verification"],
+                             {"ok": False, "failed": ["analysis_not_completed"], "checks": []})
+            cc = res["contract_check"]
+            self.assertIn("case_id", cc["present"])
+            self.assertIn("summary", cc["present"])
+            self.assertEqual(cc["missing"], ["novelty_audit"])
+            for key in ("input_summary", "research_question", "novelty_assessment", "feasibility",
+                        "decision", "deliverable_check", "limitations", "change_log", "issues"):
+                self.assertIn(key, res)
+            self.assertEqual(res["decision"]["recommendation"], "insufficient_evidence")
+            md = (out / "report.md").read_text(encoding="utf-8")
+            self.assertIn("评估未完成", md)
+            self.assertIn("insufficient_evidence", md)
+
+    def test_auto_deterministic_and_cli_directory_modes(self):
+        task_md = "任务：案例 T-AUTO-001（虚构合成，仅自测）。" + chr(10)
+        notes_md = "# 补充材料：校园负荷预测" + chr(10) + chr(10) + "综述：实验显示 pinball loss 降低 11%。" + chr(10)
+        names = ("result.json", "analysis.json", "verification.json", "report.md", "effective_case.json")
+        blobs = []
+        payloads = []
+        for _ in range(2):
+            with tempfile.TemporaryDirectory() as tmp:
+                inp = Path(tmp) / "input"
+                out = Path(tmp) / "out"
+                self._write(inp, "case.json", json.dumps(self._mini_case(), ensure_ascii=False))
+                self._write(inp, "task.md", task_md)
+                self._write(inp, "notes.md", notes_md)
+                cp = run_cli("auto", inp, out)
+                self.assertEqual(cp.returncode, 0, cp.stderr)
+                payload = json.loads(cp.stdout)
+                payloads.append(payload)
+                blobs.append({name: (out / name).read_bytes() for name in names})
+        self.assertEqual(payloads[0]["mode"], "auto")
+        self.assertTrue(payloads[0]["result_written"])
+        self.assertEqual(payloads[0]["case_id"], "T-AUTO-001")
+        for name in names:
+            self.assertEqual(blobs[0][name], blobs[1][name], name)
+        res = json.loads(blobs[0]["result.json"].decode("utf-8"))
+        self.assertEqual(res["input_discovery"], {"case_path": "case.json", "task_path": "task.md"})
+        self.assertTrue(any(m["file"] == "notes.md" and m["status"] == "ingested"
+                            for m in res["material_scan"]))
+        with tempfile.TemporaryDirectory() as tmp:
+            inp = Path(tmp) / "input"
+            out = Path(tmp) / "out"
+            self._write(inp, "case.json", json.dumps(self._mini_case(), ensure_ascii=False))
+            cp = run_cli("run", "--input", inp, out)
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            payload = json.loads(cp.stdout)
+            self.assertEqual(payload["mode"], "auto")
+            self.assertTrue(payload["result_written"])
+            self.assertEqual(payload["case_id"], "T-AUTO-001")
+            res = json.loads((out / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(res["case_id"], "T-AUTO-001")
+            self.assertEqual(res["input_discovery"]["case_path"], "case.json")
 if __name__ == "__main__":
     unittest.main()

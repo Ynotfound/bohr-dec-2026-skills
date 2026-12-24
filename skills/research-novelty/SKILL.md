@@ -25,7 +25,9 @@ description: "科研选题与创新性评估：对研究设想做可检验性拆
 
 ```bash
 python -B scripts/novelty.py inspect /input/case.json
+python -B scripts/novelty.py auto /input /app/output
 python -B scripts/novelty.py run /input/case.json /app/work/out
+python -B scripts/novelty.py run --input /input /app/work/out
 python -B scripts/novelty.py verify /input/case.json /app/work/out
 python -B scripts/novelty.py validate-result /app/output/result.json /input/case.json
 python -B scripts/novelty.py demo /app/work/demo
@@ -33,6 +35,8 @@ python -B scripts/novelty.py demo /app/work/demo
 
 - `inspect`：只做规范化与字段映射诊断，打印 `mapping`、来源/陈述/前提 id 列表、检索范围摘要（`queries` / `databases` / `language` / `protocol_status`）、`proposal_boundaries`、契约必填字段与输入问题码；先核对 id 与真实材料一一对应，再采信后续结果。
 - `run <case> <outdir> [--labels labels.json]`：完整评估，写出 `analysis.json`、`result.json`、`verification.json` 与中文简报 `report.md`；提供标注文件时另写 `comparison.json`（技能自带朴素基线对照，仅用于自测）。退出码 0 表示已生成；终端摘要给出 `verification_ok`、`contract_missing`、`novelty_summary`、`novelty_classes`、`decision`、`search_coverage` 与 `feasibility_verdict`。
+- `auto [input_dir] [outdir] [--work-dir DIR] [--case FILE]`：零参数或目录自动发现（默认 `/input` 与 `/app/output`）。从输入目录寻找 case JSON（兼容 `{case: ...}` 包装与根为列表的文件并记 `CASE_ROOT_LIST`）、task 题面（提取 `output_contract` 并入 effective case）与附加材料（`.md` / `.txt` / `.csv` / `.json` / `.html` / PDF 尽力提取文本）；按内容去重，跳过重复、二进制与不可读文件并逐个记录 `material_scan`；合并为 effective case 后运行同一 9 步流水线，写出 `result.json`、`report.md`、`verification.json`、`analysis.json` 与 `effective_case.json`，并在结果中写入 `input_discovery` 与 `material_scan`。分析异常时仍落盘完整 schema 的诚实骨架（`fallback.used=true`、`status=insufficient_evidence`、`decision=insufficient_evidence`、`verification.failed=["analysis_not_completed"]`），退出码 0 并给出摘要。
+- `run --input <dir> <outdir>`：等价于 `auto` 的目录自动发现模式；`run` 既无 case 也无 `--input` 时以 2 退出并输出可读诊断。
 - `verify <case> <outdir>`：从原始输入重算并核对 `result.json` 的 21 项检查，退出码 0 通过、3 不通过（并列出失败检查名）。
 - `validate-result <result> <case>`：检查结果结构、`case_id` 与输出契约字段覆盖（含别名字段映射），缺失契约字段时列出 `contract field missing: ...` 并以 3 退出。
 - `demo <outdir>`：运行自带虚构合成样例 SYN-NOVELTY-001，写出 `analysis.json`、`result.json`、`verification.json`、`comparison.json` 与 `report.md`；第二个虚构样例可用 `run assets/case_demo_alt.json <outdir>` 运行。
@@ -41,7 +45,7 @@ python -B scripts/novelty.py demo /app/work/demo
 ## 运行步骤
 
 1. 读 `/input/task.md` 与输入 JSON；若不确定字段能否被识别，先跑 `inspect` 并人工核对 `mapping`、`source_ids`、`claim_ids`、`premise_ids`、`contract_required_fields`、检索范围摘要与 `proposal_boundaries`。
-2. 运行 `run` 把产物写到 `/app/work/out`（工作目录 `/app/work`），查看终端摘要中的 `status`、`verification_ok`、`contract_missing`、`novelty_classes`、`decision` 与 `search_coverage`。
+2. 运行 `run` 把产物写到 `/app/work/out`（工作目录 `/app/work`），查看终端摘要中的 `status`、`verification_ok`、`contract_missing`、`novelty_classes`、`decision` 与 `search_coverage`；若输入目录还含题面或附加材料，可直接运行 `auto /input /app/output`（或 `run --input /input /app/work/out`）一步完成发现、合并、评估与写盘，再核对 `input_discovery` 与 `material_scan`。
 3. 运行 `verify` 确认退出码 0；若失败，按 `failed` 检查项修复输入或重跑，不要手工篡改结果字段。
 4. 把 `/app/work/out/result.json` 复制为 `/app/output/result.json`（目录不存在则创建），再运行 `validate-result` 确认 `case_id` 与全部契约字段存在。
 5. 用中文向用户简要说明（可直接引用 `report.md`）：研究问题可检验性缺口与边界声明、每条创新陈述的范围受限结论/新颖性类别/置信度/补检方向、冲突证据、可行性阻碍前提与资源需求、立项建议与条件；不得把 `not_found_in_scope` 说成“全球首创”。
@@ -85,6 +89,7 @@ python -B scripts/novelty.py demo /app/work/demo
 - 不推断“全球首创”；证据池之外的文献无法评估；`followup_search` 只给补检方向，不联网执行检索。证据不足时宁可 `cannot_determine` 或降级状态。
 - 诊断与退出码：输入 JSON 损坏/根不是对象/缺来源/字段类型错误时，stderr 输出 `INPUT ERROR:` 或 `FILE ERROR:` 诊断并以 2 退出；`verify`/`validate-result` 不通过以 3 退出。常见输入问题码（`MISSING_CASE_ID`、`SCOPE_NOT_OBJECT`、`UNKNOWN_SOURCE`、`QUOTE_NOT_FOUND`、`MISSING_CLAIM_TEXT`、`MISSING_PREMISE_CATEGORY`、`CONTRACT_FIELD_UNMAPPED` 等）保存在 `issues`，不会静默吞掉。
 - 空来源或全部来源被排除：覆盖判断为 `cannot_determine` / `insufficient_evidence`；无创新陈述或无前提时分别输出空列表并在摘要与不确定性中说明，不编造条目。
+- `auto` 的目录发现与材料合并是启发式：case JSON 取首个可用候选（按相对路径字典序稳定选择），附加材料只做文本抽取与简单合并（CSV 记录追加到 `records`、JSON 顶层键合并、PDF 仅解析未压缩文本流），扫描件或压缩流标记 `unreadable` 而不是猜测；空目录、损坏 JSON 与不可用 case 均输出 `insufficient_evidence` 结果，分析异常则输出完整 schema 的诚实骨架（`fallback.used=true`），不编造结论。
 - 资源：纯标准库、离线、线性扫描，千条以内记录在秒级完成，不依赖网络或环境变量。
 
 ## 自查与两个虚构合成样例对照
@@ -100,7 +105,8 @@ python -B scripts/novelty.py demo /app/work/demo
 - `SUBMISSION.md`：提交说明（好任务 / 好作品 / 好效果）。
 - `references/contract.md`：运行契约、`result.json` 字段与写入流程。
 - `references/method.md`：9 步算法规则、阈值、置信度、冲突/前提/决策规则与限制。
-- `scripts/novelty.py`：命令行入口（inspect/run/verify/validate-result/demo）与中文报告渲染。
+- `scripts/novelty.py`：命令行入口（inspect/run/auto/verify/validate-result/demo，`run` 支持 `--input` 目录自动发现）与中文报告渲染。
+- `scripts/nv_io.py`：目录输入自动发现与附加材料合并（`auto_run` / `build_effective_case` / `load_material` / 标准库尽力 PDF 文本提取 / 内容去重 / `material_scan`），仅标准库、离线、确定性。
 - `scripts/nv_policy.py`：共享策略层（结果键、契约别名解析、新颖性类别映射、置信度、补检方向、检索覆盖、资源/后续动作、立项决策与交付自检）。
 - `scripts/nv_text.py`：分词、IDF 余弦、句子切分、NFKC 引文匹配、长标准句词元覆盖兜底、关键词抽取、极性/类型/线索词规则。
 - `scripts/nv_model.py`：输入规范化与字段映射、边界/检索协议/记录/前提/契约字段提取。

@@ -13,6 +13,13 @@
       "query_date": "2099-11-30",
       "license_level": "green",
       "license": "自造合成数据，可自由引用（虚构条款）",
+      "license_boundary": {
+        "permitted_fields": ["title", "abstract", "claims_text", "keywords", "ipc_cpc", "applicants", "inventors", "citations"],
+        "retention": "虚构条款：仅在当前任务工作目录内保留至任务结束，不对外传播",
+        "confidentiality": "无企业保密要求（自造合成数据，虚构条款）",
+        "attribution": "引用时标注来源与虚构样例声明",
+        "redistribution": "仅限任务内部使用（虚构条款）"
+      },
       "notes": "本案件全部内容为自造合成样例，不来自任何真实数据库。"
     },
     {
@@ -22,6 +29,13 @@
       "query_date": "2099-11-29",
       "license_level": "yellow",
       "license": "仅元数据与短引（虚构条款）",
+      "license_boundary": {
+        "permitted_fields": ["title", "abstract", "claims_text", "keywords", "ipc_cpc", "applicants", "publication_date"],
+        "retention": "虚构条款：查询结果仅保留 30 天，不落盘全文",
+        "confidentiality": "无企业保密要求；短引不得二次分发（虚构条款）",
+        "attribution": "引用时标注来源名与查询日期",
+        "redistribution": "不得重新分发原始记录（虚构条款）"
+      },
       "notes": "自造合成样例来源，按黄级展示。"
     },
     {
@@ -31,6 +45,13 @@
       "query_date": "2099-11-28",
       "license_level": "red",
       "license": "仅限授权环境查阅（虚构条款）",
+      "license_boundary": {
+        "permitted_fields": [],
+        "retention": "虚构条款：授权环境内按合同保留 90 天，原文不导出",
+        "confidentiality": "企业保密：受限商业数据，禁止在授权环境外展示/留存（虚构条款）",
+        "attribution": "授权环境内按合同标注",
+        "redistribution": "禁止任何形式的对外传播（虚构条款）"
+      },
       "notes": "自造合成样例来源，按红级不展示原文。"
     }
   ],

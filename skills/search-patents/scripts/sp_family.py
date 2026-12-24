@@ -72,9 +72,23 @@ def build_families(patents):
             if not isinstance(link, dict):
                 unresolved.append({'record_id': rid, 'link': link, 'reason': 'invalid_link'})
                 continue
-            target = str(link.get('to') or '').strip()
-            ltype = str(link.get('type') or 'link').strip() or 'link'
-            loc = link.get('locator') or p.get('source_locator')
+            target = ''
+            for tk in ('to', 'target', 'target_record_id', 'target_id', 'record_id', 'ref', 'to_record'):
+                if link.get(tk) not in (None, ''):
+                    target = str(link.get(tk)).strip()
+                    break
+            ltype = ''
+            for tk in ('type', 'basis', 'relation', 'kind'):
+                if link.get(tk) not in (None, ''):
+                    ltype = str(link.get(tk)).strip()
+                    break
+            ltype = ltype or 'link'
+            loc = ''
+            for k in ('locator', 'source_locator', 'location', 'source_ref'):
+                if link.get(k) not in (None, ''):
+                    loc = str(link.get(k)).strip()
+                    break
+            loc = loc or p.get('source_locator')
             if not target:
                 unresolved.append({'record_id': rid, 'link': link, 'reason': 'missing_target'})
                 continue

@@ -51,6 +51,32 @@ def _split_country(s):
     return None, s, False
 
 
+LEADING_LABEL_WORDS = frozenset((
+    'PUB', 'PUBL', 'PUBLICATION', 'PUBLICATIONS', 'PATENT', 'PATENTS', 'PAT',
+    'APPLICATION', 'APPLICATIONS', 'APPL', 'APP', 'GRANT', 'NUM', 'NUMBER',
+    'NO', '公开号', '申请号', '公告号', '专利号', '授权号',
+))
+LEADING_LABEL_RE = re.compile(r'^([A-Z]+|[\u3400-\u9fff]{1,4})(?:\s*\.)?\s*[:：]?\s*(.*)$')
+
+
+def _strip_leading_labels(s):
+    """Strip bibliographic labels (Pub. No.: / Patent No.: / Appl. No.:) before country split."""
+    cur = s.strip()
+    for _ in range(8):
+        m = LEADING_LABEL_RE.match(cur)
+        if not m:
+            break
+        word, cand = m.group(1), m.group(2).strip()
+        if word not in LEADING_LABEL_WORDS or not cand or not any(ch.isdigit() for ch in cand):
+            break
+        if word == 'NO':
+            tail = cur[len(word):].lstrip()
+            if not tail.startswith(('.', ':', '：')):
+                break
+        cur = cand
+    return cur
+
+
 def _split_kind(rest):
     m = KIND_TAIL.match(rest.strip())
     if m:
@@ -145,6 +171,7 @@ def normalize_number(raw, declared_type=None):
         out['diagnostics'].append(_diag('SP-NUM-EMPTY', '号码为空'))
         out['needs_review'] = True
         return out
+    s = _strip_leading_labels(s)
     cc, rest, pct = _split_country(s)
     stripped = rest.strip()
     for _ in range(3):

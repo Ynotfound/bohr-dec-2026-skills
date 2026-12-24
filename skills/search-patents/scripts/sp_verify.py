@@ -7,6 +7,13 @@ import sp_numbers
 import sp_pipeline
 
 NUM_BASE_RE = re.compile(r'^[A-Z?]{2}:[0-9]{4,}$')
+LOC_KEYS = ('source_locator', 'locator', 'location', 'source_ref')
+
+
+def _raw_text(value):
+    if isinstance(value, list):
+        return ' '.join(str(x).strip() for x in value if str(x).strip())
+    return '' if value is None else str(value)
 
 
 def _allowed_locators(rec):
@@ -22,14 +29,20 @@ def _allowed_locators(rec):
             if isinstance(v, str) and v.strip():
                 allowed.add(v.strip())
     for cv in rec.get('claim_versions') or []:
-        if isinstance(cv, dict) and isinstance(cv.get('source_locator'), str) and cv['source_locator'].strip():
-            allowed.add(cv['source_locator'].strip())
+        if isinstance(cv, dict):
+            for k in LOC_KEYS:
+                if isinstance(cv.get(k), str) and cv[k].strip():
+                    allowed.add(cv[k].strip())
     for ob in rec.get('legal_status_observations') or []:
-        if isinstance(ob, dict) and isinstance(ob.get('source_locator'), str) and ob['source_locator'].strip():
-            allowed.add(ob['source_locator'].strip())
+        if isinstance(ob, dict):
+            for k in LOC_KEYS:
+                if isinstance(ob.get(k), str) and ob[k].strip():
+                    allowed.add(ob[k].strip())
     for lk in rec.get('family_links') or []:
-        if isinstance(lk, dict) and isinstance(lk.get('locator'), str) and lk['locator'].strip():
-            allowed.add(lk['locator'].strip())
+        if isinstance(lk, dict):
+            for k in LOC_KEYS:
+                if isinstance(lk.get(k), str) and lk[k].strip():
+                    allowed.add(lk[k].strip())
     return allowed
 
 
@@ -270,10 +283,10 @@ def verify_core(core, bundle):
                 if (len(h.get('abstract') or '') > sp_legal.GREEN_ABSTRACT_LIMIT
                         or len(h.get('claims_excerpt') or '') > sp_legal.GREEN_CLAIMS_LIMIT):
                     lic_bad.append('%s 绿级展示超过长度上限' % rid)
-                if h.get('abstract') is not None and len(str(raw_fields.get('abstract') or '').strip()) > sp_legal.GREEN_ABSTRACT_LIMIT and 'abstract' not in (h.get('truncated') or {}):
+                if h.get('abstract') is not None and len(_raw_text(raw_fields.get('abstract')).strip()) > sp_legal.GREEN_ABSTRACT_LIMIT and 'abstract' not in (h.get('truncated') or {}):
                     lic_bad.append('%s 绿级摘要截断未标记 truncated' % rid)
                 if (h.get('claims_excerpt') is not None
-                        and len(str(raw_fields.get('claims_text') or '').strip()) > sp_legal.GREEN_CLAIMS_LIMIT
+                        and len(_raw_text(raw_fields.get('claims_text')).strip()) > sp_legal.GREEN_CLAIMS_LIMIT
                         and 'claims_excerpt' not in (h.get('truncated') or {})):
                     lic_bad.append('%s 绿级权利要求摘录截断未标记 truncated' % rid)
                 raw_cvs = raw_rec.get('claim_versions') if isinstance(raw_rec.get('claim_versions'), list) else []
@@ -281,9 +294,9 @@ def verify_core(core, bundle):
                 cv_raw_by_idx = []
                 for rv in raw_cvs:
                     if isinstance(rv, dict):
-                        cv_raw_by_idx.append(str(rv.get('text') or ''))
+                        cv_raw_by_idx.append(_raw_text(rv.get('text')))
                         if rv.get('version_id') not in (None, ''):
-                            cv_raw_by_id[str(rv.get('version_id'))] = str(rv.get('text') or '')
+                            cv_raw_by_id[str(rv.get('version_id'))] = _raw_text(rv.get('text'))
                 for i, cv in enumerate(h.get('claim_versions') or []):
                     if not isinstance(cv, dict):
                         continue

@@ -129,7 +129,9 @@
     ],
     "number": [
       "patent_number",
-      "query_number"
+      "query_number",
+      "number_value",
+      "value"
     ],
     "text": [
       "query",
@@ -438,6 +440,11 @@
       "code": "R-ACCESS-BLOCKED",
       "priority": "high",
       "action": "核对授权/限流/接口状态后重试；不绕过权限，不据缺失结果下无命中结论"
+    },
+    {
+      "code": "R-LICENSE-BOUNDARY-MISSING",
+      "priority": "normal",
+      "action": "按许可条款补充字段可展示范围、留存期限与企业保密要求；未声明项保持 null，不推断默认许可"
     }
   ],
   "access_error_categories": {
@@ -470,6 +477,12 @@
     "encrypted_flag": "encrypted",
     "error_codes": ["SP-PDF-HEADER", "SP-PDF-READ", "SP-PDF-EMPTY", "SP-PDF-PARSE"],
     "note": "纯标准库离线读取 PDF 文本层；扫描件/加密件只标记，不伪造文本、不破解加密。"
+  },
+  "license_boundary": {
+    "fields": ["field_scope_declared", "display_scope_effective", "retention", "confidentiality", "attribution", "redistribution", "declared_missing", "status"],
+    "status_values": ["complete", "partial_not_declared"],
+    "input_aliases": ["license_boundary", "rights", "compliance", "license_terms", "permitted_fields", "display_fields", "field_scope", "display_scope", "retention", "confidentiality", "attribution", "redistribution"],
+    "note": "每个来源逐项记录许可边界；未声明的留存期限或企业保密要求记 null 并列 declared_missing，不推断默认许可；permitted_fields 为空数组表示明确禁止展示字段。"
   },
   "green_display_limits": {
     "title": 400,

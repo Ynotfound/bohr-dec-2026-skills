@@ -238,33 +238,50 @@ class TestMetadataAndHygiene(unittest.TestCase):
     def test_round4_docs_and_assets_sync(self):
         skill_md = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
         for token in ("search-patents 1.2", "sp_pdf.py", "pdf <file.pdf>", "ocr_required",
-                      "R-ACCESS-BLOCKED", "U-AUTH-REQUIRED", "## 五问答复", "1200"):
+                      "R-ACCESS-BLOCKED", "U-AUTH-REQUIRED", "## 五问答复", "1200",
+                      "license_boundary"):
             self.assertIn(token, skill_md)
         ct = (SKILL_DIR / "references" / "contract.md").read_text(encoding="utf-8")
-        for token in ("material_extraction", "access_error", "ocr_required", "1.2 版增强"):
+        for token in ("material_extraction", "access_error", "ocr_required", "1.2 版增强",
+                      "license_boundary", "LICENSE-BOUNDARY"):
             self.assertIn(token, ct)
         rb = (SKILL_DIR / "references" / "runbook.md").read_text(encoding="utf-8")
-        for token in ("patents.py\" pdf", "R-ACCESS-BLOCKED", "SP-PDF-", "1.2 版新增"):
+        for token in ("patents.py\" pdf", "R-ACCESS-BLOCKED", "SP-PDF-", "1.2 版新增",
+                      "SP-LICENSE-BOUNDARY-MISSING", "license_boundary"):
             self.assertIn(token, rb)
         rl = (SKILL_DIR / "references" / "rules.md").read_text(encoding="utf-8")
-        for token in ("PDF-TEXT", "ACCESS-ERROR", "U-QUERY-NOT-EXECUTED", "text_truncated", "1.2"):
+        for token in ("PDF-TEXT", "ACCESS-ERROR", "U-QUERY-NOT-EXECUTED", "text_truncated", "1.2",
+                      "R-LICENSE-BOUNDARY-MISSING", "许可边界逐项记录", "number_value"):
             self.assertIn(token, rl)
         ck = (SKILL_DIR / "references" / "checklists.md").read_text(encoding="utf-8")
-        for token in ("R-ACCESS-BLOCKED", "PDF-TEXT", "ACCESS-ERROR", "1200", "ocr_required"):
+        for token in ("R-ACCESS-BLOCKED", "PDF-TEXT", "ACCESS-ERROR", "1200", "ocr_required",
+                      "LICENSE-BOUNDARY", "R-LICENSE-BOUNDARY-MISSING"):
             self.assertIn(token, ck)
         qt = json.loads((SKILL_DIR / "assets" / "query_templates.json").read_text(encoding="utf-8"))
         self.assertTrue(any(r["code"] == "R-ACCESS-BLOCKED" for r in qt["review_codes"]))
+        self.assertTrue(any(r["code"] == "R-LICENSE-BOUNDARY-MISSING" for r in qt["review_codes"]))
         self.assertEqual(set(qt["access_error_categories"]),
                          {"auth_required", "rate_limited", "source_unavailable", "not_executed",
                           "execution_error"})
         self.assertEqual(qt["green_display_limits"]["claims_excerpt"], 1200)
         self.assertEqual(qt["green_display_limits"]["claim_version_excerpt"], 1000)
+        for alias in ("patent_number", "query_number", "number_value", "value"):
+            self.assertIn(alias, qt["query_field_aliases"]["number"])
+        self.assertIn("retention", qt["license_boundary"]["fields"])
+        self.assertIn("confidentiality", qt["license_boundary"]["fields"])
+        self.assertEqual(set(qt["license_boundary"]["status_values"]),
+                         {"complete", "partial_not_declared"})
         self.assertEqual(qt["pdf_extraction"]["extractor"], "scripts/sp_pdf.py")
         self.assertEqual(len(qt["verification_checks"]), 11)
         sub = (SKILL_DIR / "SUBMISSION.md").read_text(encoding="utf-8")
-        for token in ("search-patents/1.2", "sp_pdf.py", "570,959", "41 个 unittest",
+        for token in ("search-patents/1.2", "sp_pdf.py", "578,269", "44 个 unittest",
+                      "license_boundary", "R-LICENSE-BOUNDARY-MISSING", "44 个离线自测",
+                      "00e91d044ac9b5e991df1cd743a8c33c81a9e6888594dd18e0d13d6fd7c08be6",
+                      "b8d8e421226cc77ad8c9981aa9ee28945b0c0b87118d7931e18fc62ce6337c13",
                       "自造样例，不代表官方评分"):
             self.assertIn(token, sub)
+        for stale in ("570,959", "568,001", "41 个 unittest", "Ran 41 tests"):
+            self.assertNotIn(stale, sub)
 
 
 class TestNumberNormalization(unittest.TestCase):
@@ -1103,6 +1120,10 @@ class TestEnhancedNumberDate(unittest.TestCase):
             ("US Pat. No. 11,111,111 B2", "US-11111111-B2", "US:11111111", "grant", "B2"),
             ("U.S. Pat. No. 11,111,112 B2", "US-11111112-B2", "US:11111112", "grant", "B2"),
             ("US 20990000001", "US-20990000001", "US:20990000001", "publication", None),
+            ("Publication No.: US 2099/0000001 A1", "US-20990000001-A1", "US:20990000001", "publication", "A1"),
+            ("Patent No.: US 10,123,456 B2", "US-10123456-B2", "US:10123456", "grant", "B2"),
+            ("Application No. US 17/456,789", "US-17456789", "US:17456789", "application", None),
+            ("专利号：US 2099/0000001 A1", "US-20990000001-A1", "US:20990000001", "publication", "A1"),
         ]
         for raw, canon, base_key, ntype, kind in cases:
             n = sp_numbers.normalize_number(raw)
@@ -1112,6 +1133,13 @@ class TestEnhancedNumberDate(unittest.TestCase):
             self.assertEqual(n["kind_code"], kind, raw)
             self.assertEqual(n["diagnostics"], [], raw)
             self.assertFalse(n["needs_review"], raw)
+        n = sp_numbers.normalize_number("Appl. No.: 17/456,789")
+        self.assertIsNone(n["jurisdiction"])
+        self.assertEqual(n["digits"], "17456789")
+        codes = [d["code"] for d in n["diagnostics"]]
+        self.assertIn("SP-NUM-NO-COUNTRY", codes)
+        self.assertNotIn("SP-NUM-JUNK", codes)
+        self.assertIsNone(n["canonical"])
 
     def test_parse_date_formats_and_status_keywords(self):
         good = [
@@ -2191,6 +2219,197 @@ class TestPdfCliAndAuto(unittest.TestCase):
             self.assertEqual(qs["T4"]["status"], "matched")
             self.assertEqual(res["summary"]["queries_error"], 3)
             self.assertEqual(res["summary"]["sources_blocked"], 1)
+
+
+class TestBoundaryAndAliasRobustness(unittest.TestCase):
+    def test_license_boundary_declaration_and_missing_items(self):
+        srcs = [
+            source("s_complete", "green", permitted_fields=["title", "abstract"],
+                   retention="180 days", confidentiality="none"),
+            source("s_partial", "yellow",
+                   license_boundary={"permitted_fields": ["title"], "retention": "30 days"}),
+            source("s_undeclared", "green"),
+            source("s_red", "red", permitted_fields=[], retention="90 days",
+                   confidentiality="enterprise secret"),
+        ]
+        recs = [
+            patent("P1", "US 2099/000501 A1", source_id="s_complete",
+                   fields={"title": "Boundary complete", "abstract": "Alpha abstract",
+                           "keywords": ["boundaryterm"]}),
+            patent("P2", "US 2099/000502 A1", source_id="s_partial",
+                   fields={"title": "Boundary partial", "keywords": ["boundaryterm"]}),
+            patent("P3", "US 2099/000503 A1", source_id="s_undeclared",
+                   fields={"title": "Boundary undeclared", "keywords": ["boundaryterm"]}),
+            patent("P4", "US 2099/000504 A1", source_id="s_red",
+                   fields={"title": "Boundary red", "keywords": ["boundaryterm"]}),
+        ]
+        bb, core = run_bundle(recs, [{"query_id": "T1", "type": "topic",
+                                      "keywords": ["boundaryterm"]}], srcs)
+        self.assertTrue(core["verification"]["verified"], core["verification"]["failures"])
+        src_out = {s["source_id"]: s for s in core["sources"]}
+        b_complete = src_out["s_complete"]["license_boundary"]
+        self.assertEqual(b_complete["status"], "complete")
+        self.assertEqual(b_complete["declared_missing"], [])
+        self.assertEqual(b_complete["field_scope_declared"], ["title", "abstract"])
+        self.assertEqual((b_complete["retention"], b_complete["confidentiality"]),
+                         ("180 days", "none"))
+        ds = b_complete["display_scope_effective"]
+        self.assertEqual((ds["title_limit"], ds["abstract_limit"], ds["claims_limit"],
+                          ds["can_quote"]), (400, 600, 1200, True))
+        b_partial = src_out["s_partial"]["license_boundary"]
+        self.assertEqual(b_partial["status"], "partial_not_declared")
+        self.assertEqual(b_partial["declared_missing"], ["confidentiality"])
+        self.assertEqual(b_partial["field_scope_declared"], ["title"])
+        self.assertIsNone(b_partial["confidentiality"])
+        ds_partial = b_partial["display_scope_effective"]
+        self.assertEqual((ds_partial["title_limit"], ds_partial["can_quote"]), (200, False))
+        b_none = src_out["s_undeclared"]["license_boundary"]
+        self.assertEqual(b_none["declared_missing"],
+                         ["permitted_fields", "retention", "confidentiality"])
+        self.assertIsNone(b_none["retention"])
+        b_red = src_out["s_red"]["license_boundary"]
+        self.assertEqual((b_red["status"], b_red["field_scope_declared"]), ("complete", []))
+        ds_red = b_red["display_scope_effective"]
+        self.assertEqual((ds_red["metadata"], ds_red["display_allowed"], ds_red["title_limit"]),
+                         (False, False, 0))
+        self.assertEqual((b_red["retention"], b_red["confidentiality"]),
+                         ("90 days", "enterprise secret"))
+        unc_pairs = {(u["code"], u["scope"]) for u in core["uncertainties"]}
+        self.assertIn(("SP-LICENSE-BOUNDARY-MISSING", "s_partial"), unc_pairs)
+        self.assertIn(("SP-LICENSE-BOUNDARY-MISSING", "s_undeclared"), unc_pairs)
+        self.assertNotIn(("SP-LICENSE-BOUNDARY-MISSING", "s_complete"), unc_pairs)
+        self.assertNotIn(("SP-LICENSE-BOUNDARY-MISSING", "s_red"), unc_pairs)
+        rq_pairs = {(r["scope"], r["code"]) for r in core["review_queue"]}
+        self.assertIn(("s_partial", "R-LICENSE-BOUNDARY-MISSING"), rq_pairs)
+        self.assertIn(("s_undeclared", "R-LICENSE-BOUNDARY-MISSING"), rq_pairs)
+        self.assertNotIn(("s_complete", "R-LICENSE-BOUNDARY-MISSING"), rq_pairs)
+        self.assertFalse(any(r["code"] == "R-DATA-SP-LICENSE-BOUNDARY-MISSING"
+                             for r in core["review_queue"]))
+        rights = {s["source_id"]: s for s in core["case_brief"]["five_questions"]
+                  ["access_and_display_rights"]["sources"]}
+        self.assertEqual(rights["s_partial"]["license_boundary"]["status"],
+                         "partial_not_declared")
+        self.assertEqual(rights["s_complete"]["license_boundary"], b_complete)
+        self.assertTrue(any(r["rule"] == "LICENSE-BOUNDARY"
+                            for r in core["field_mapping"]["rows"]))
+        brief = sp_pipeline.build_brief_text(core)
+        self.assertIn("retention=180 days | confidentiality=none", brief)
+        self.assertIn("retention=未声明 | confidentiality=未声明", brief)
+
+    def test_record_coercion_claim_and_family_aliases(self):
+        srcs = [source("s1", "green")]
+        a1 = patent("A1", "US 2099/000701 A1", source_id="s1", source_locator="alias/a1#loc",
+                    fields={"title": ["Listed", "title"], "abstract": ["Part one", "part two"],
+                            "claims_text": ["1. A", "device"], "keywords": ["aliascoerce"]},
+                    claim_versions=[{"id": "v1", "date": "2099-01-02", "type": "A1",
+                                     "claim_text": "1. A device", "locator": "alias/a1#claims"}],
+                    family_links=[{"target": "A2", "basis": "continuation",
+                                   "source_locator": "alias/a1#family"}])
+        a2 = patent("A2", None, source_id="s1", source_locator="alias/a2#loc",
+                    fields={"title": "Target record", "keywords": ["aliascoerce"]})
+        a2["numbers"] = [{"publication_number": "US 2099/000702 A1"}]
+        bb, core = run_bundle([a1, a2], [{"query_id": "T1", "type": "topic",
+                                          "keywords": ["aliascoerce"]}], srcs)
+        self.assertTrue(core["verification"]["verified"], core["verification"]["failures"])
+        hits = hmap(qmap(core)["T1"])
+        self.assertEqual(set(hits), {"A1", "A2"})
+        h1 = hits["A1"]
+        self.assertEqual((h1["title"], h1["abstract"], h1["claims_excerpt"]),
+                         ("Listed title", "Part one part two", "1. A device"))
+        cv = h1["claim_versions"][0]
+        self.assertEqual((cv["version_id"], cv["as_of"], cv["kind"], cv["source_locator"],
+                          cv["text_excerpt"]),
+                         ("v1", "2099-01-02", "A1", "alias/a1#claims", "1. A device"))
+        self.assertIn("alias/a1#claims", h1["locators"])
+        self.assertIn("alias/a1#family", h1["locators"])
+        self.assertEqual(hits["A2"]["numbers_normalized"][0]["canonical"],
+                         "US-2099000702-A1")
+        fams = [f for f in core["families"]["items"] if set(f["members"]) == {"A1", "A2"}]
+        self.assertEqual(len(fams), 1)
+        self.assertEqual(fams[0]["link_bases"], ["explicit_continuation"])
+        self.assertEqual(fams[0]["edges"][0]["locator"], "alias/a1#family")
+        rep = sp_verify.verify_result(copy.deepcopy(core), copy.deepcopy(bb))
+        self.assertTrue(rep["verified"], rep["failures"])
+        self.assertEqual((rep["checks_passed"], rep["checks_total"]), (11, 11))
+
+    def test_auto_boundary_query_value_and_nested_options(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+
+            def cli(args):
+                env = dict(os.environ)
+                env["PYTHONIOENCODING"] = "utf-8"
+                env["PYTHONUTF8"] = "1"
+                return subprocess.run([sys.executable, "-B", CLI] + list(args),
+                                      capture_output=True, text=True, encoding="utf-8",
+                                      errors="replace", env=env)
+
+            case = {
+                "case_id": "auto-boundary-001",
+                "meta": {"as_of": "2099-12-01", "stale_days": 90, "min_score": 2.0,
+                         "synthetic": True},
+                "sources": [
+                    {"source_id": "s1", "name": "Declared Source", "version": "v1",
+                     "query_date": "2099-11-30", "license_level": "green",
+                     "license": "CC-BY fictional",
+                     "license_boundary": {"permitted_fields": ["title", "abstract"],
+                                          "retention": "60 days",
+                                          "confidentiality": "none",
+                                          "attribution": "cite source"}},
+                    {"source_id": "s2", "name": "Undeclared Source", "version": "v1",
+                     "query_date": "2099-11-30", "license_level": "yellow"},
+                ],
+                "records": [
+                    {"record_id": "R1", "kind": "patent", "source_id": "s1",
+                     "source_locator": "auto/r1#p1",
+                     "numbers": ["US 2099/000601 A1"],
+                     "title": "Declared boundaryalias record",
+                     "keywords": ["boundaryalias"],
+                     "facsimile": "missing-scan.pdf"},
+                ],
+                "queries": [
+                    {"query_id": "N1", "type": "number", "value": "US 2099/000601 A1"},
+                    {"query_id": "T1", "type": "topic", "keywords": ["boundaryalias"]},
+                ],
+            }
+            case_path = td / "case.json"
+            case_path.write_text(json.dumps(case, ensure_ascii=False), encoding="utf-8")
+            bundle_path = td / "bundle.json"
+            r = cli(["auto", str(case_path), str(bundle_path)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            ab = json.loads(bundle_path.read_text(encoding="utf-8"))
+            self.assertEqual((ab["stale_days"], ab["min_score"], ab["synthetic"]),
+                             (90, 2.0, True))
+            asrcs = {s["source_id"]: s for s in ab["sources"]}
+            self.assertEqual(asrcs["s1"]["license_boundary"]["retention"], "60 days")
+            self.assertNotIn("license_boundary", asrcs["s2"])
+            raw_q = {q["query_id"]: q for q in ab["queries"]}
+            self.assertEqual(raw_q["N1"]["number"], "US 2099/000601 A1")
+            self.assertTrue(any("s2" in t and "许可边界" in t for t in ab["_todo"]))
+            self.assertFalse(any("s1" in t and "许可边界" in t for t in ab["_todo"]))
+            self.assertTrue(any("missing-scan.pdf" in t and "未在本地找到" in t
+                                for t in ab["_todo"]))
+            out_dir = td / "out"
+            r = cli(["run", str(bundle_path), str(out_dir)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            res = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
+            self.assertTrue(res["verification"]["verified"], res["verification"]["failures"])
+            self.assertTrue(res["synthetic_input"])
+            rsrcs = {s["source_id"]: s for s in res["sources"]}
+            b1 = rsrcs["s1"]["license_boundary"]
+            self.assertEqual((b1["status"], b1["declared_missing"]), ("complete", []))
+            self.assertEqual(b1["field_scope_declared"], ["title", "abstract"])
+            self.assertEqual(b1["retention"], "60 days")
+            b2 = rsrcs["s2"]["license_boundary"]
+            self.assertEqual(b2["status"], "partial_not_declared")
+            self.assertEqual(b2["declared_missing"],
+                             ["permitted_fields", "retention", "confidentiality"])
+            rq_pairs = {(i["scope"], i["code"]) for i in res["review_queue"]}
+            self.assertIn(("s2", "R-LICENSE-BOUNDARY-MISSING"), rq_pairs)
+            self.assertNotIn(("s1", "R-LICENSE-BOUNDARY-MISSING"), rq_pairs)
+            qs = qmap(res)
+            self.assertEqual([h["record_id"] for h in qs["N1"]["hits"]], ["R1"])
+            self.assertEqual([h["record_id"] for h in qs["T1"]["hits"]], ["R1"])
 
 
 if __name__ == "__main__":

@@ -444,6 +444,12 @@ SOURCE_ACCESS_KEYS = ('access_status', 'availability', 'access_error', 'error', 
                       'api_error', 'failure', 'http_status', 'status_code', 'status', 'state',
                       'login_required', 'auth_required', 'requires_login', 'requires_auth',
                       'rate_limited', 'available', 'accessible', 'authorized', 'reason')
+SOURCE_BOUNDARY_KEYS = ('license_boundary', 'rights', 'compliance', 'license_terms',
+                        'permitted_fields', 'display_fields', 'field_scope', 'display_scope',
+                        'retention', 'retention_period', 'retention_days', 'retention_policy',
+                        'confidentiality', 'confidentiality_requirement', 'confidentiality_level',
+                        'security_requirement', 'attribution', 'attribution_requirement',
+                        'citation_requirement', 'redistribution', 'redistribution_policy')
 
 
 def _auto_sources(data, records, todo):
@@ -478,11 +484,18 @@ def _auto_sources(data, records, todo):
                  'query_date': s.get('query_date') or s.get('accessed') or s.get('as_of')
                                or s.get('retrieved') or s.get('last_checked') or s.get('date'),
                  'license_level': lic,
-                 'license': str(s.get('license_text') or s.get('license_note') or ''),
+                 'license': str(s.get('license_text') or s.get('license_note')
+                                or (s.get('license') if isinstance(s.get('license'), str)
+                                    and s.get('license').strip().lower() not in LICENSE_WORDS else '') or ''),
                  'notes': str(s.get('notes') or 'auto 抽取，来源元数据待人工核对')}
         for ak in SOURCE_ACCESS_KEYS:
             if ak in s and s[ak] not in (None, '', [], {}):
                 entry[ak] = s[ak]
+        for bk in SOURCE_BOUNDARY_KEYS:
+            if bk in s and s[bk] not in (None, '', [], {}):
+                entry[bk] = s[bk]
+        if not any(k in entry for k in ('license_boundary', 'permitted_fields', 'retention', 'confidentiality')):
+            todo.append('为来源 %s 补充字段可展示范围/留存期限/企业保密要求（许可边界）' % sid)
         if not entry['query_date']:
             todo.append('来源 %s 缺少 query_date，请补齐查询日期' % sid)
         if entry['license_level'] is None:
@@ -536,11 +549,13 @@ KIND_WORDS = {
     'journal': 'literature', 'review': 'literature', 'conference': 'literature',
     '文献': 'literature', '论文': 'literature',
 }
-OCR_MARKERS = ('ocr merged', 'merged ocr', 'merged column', 'columns merged',
-               'ocr 合并', '合并列', '合并文本', 'ocr合并')
+OCR_MARKERS = ('ocr merged', 'merged ocr', 'merged column', 'columns merged', 'merged cell',
+               'ocr boundary', 'ocr 合并', '合并列', '合并文本', 'ocr合并', '合并单元格', 'ocr边界')
 MATERIAL_KEYS = ('file', 'pdf', 'pdf_path', 'pdf_file', 'attachment', 'attachments',
-                 'material', 'materials', 'document', 'document_path', 'source_file',
-                 'source_path', 'local_file', 'content_file', 'path')
+                 'material', 'materials', 'document', 'document_path', 'document_file',
+                 'source_file', 'source_path', 'local_file', 'content_file', 'path',
+                 'facsimile', 'facsimile_path', 'facsimile_file', 'original_pdf',
+                 'original_file', 'patent_pdf')
 AUTO_PDF_TEXT_LIMIT = 12000
 
 
@@ -870,7 +885,7 @@ QUERY_TYPE_ALIASES = {
 QUERY_ALIAS_MAP = (
     ('type', ('type', 'query_type', 'kind')),
     ('query_id', ('query_id', 'id', 'qid')),
-    ('number', ('number', 'patent_number', 'query_number')),
+    ('number', ('number', 'patent_number', 'query_number', 'number_value', 'value')),
     ('text', ('text', 'query', 'query_text', 'question', 'topic_text', 'subject')),
     ('keywords', ('keywords', 'terms')),
     ('ipc_cpc', ('ipc_cpc', 'ipc', 'cpc', 'classifications', 'classification')),
@@ -976,13 +991,19 @@ def cmd_auto(case_path, bundle_path):
              or _find_key(data, 'run_date') or _find_key(data, 'accessed'))
     if not as_of:
         todo.append('未识别到 as_of 日期，请补齐（用于法律状态观察过期判断）')
+    def opt(key, default):
+        if isinstance(data, dict) and data.get(key) not in (None, ''):
+            return data.get(key)
+        v = _find_key(data, key)
+        return default if v in (None, '') else v
+
     bundle = {
         'bundle_version': 1,
         'case_id': case_id,
         'as_of': as_of,
-        'stale_days': data.get('stale_days', 180) if isinstance(data, dict) else 180,
-        'min_score': data.get('min_score', 1.0) if isinstance(data, dict) else 1.0,
-        'synthetic': bool(data.get('synthetic') or data.get('synthetic_input')) if isinstance(data, dict) else False,
+        'stale_days': opt('stale_days', 180),
+        'min_score': opt('min_score', 1.0),
+        'synthetic': bool(opt('synthetic', False) or opt('synthetic_input', False)),
         'output_contract': contract,
         'sources': sources,
         'queries': queries,

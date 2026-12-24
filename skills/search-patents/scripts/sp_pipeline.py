@@ -491,7 +491,12 @@ def _iter_number_items(raw):
     if isinstance(raw, list):
         for x in raw:
             if isinstance(x, dict):
-                items.append((x.get('type') or x.get('role'), x.get('value') or x.get('number')))
+                if x.get('value') not in (None, '') or x.get('number') not in (None, ''):
+                    items.append((x.get('type') or x.get('role'), x.get('value') or x.get('number')))
+                else:
+                    for k, v in x.items():
+                        if isinstance(v, str) and v.strip():
+                            items.append((k, v))
             else:
                 items.append((None, x))
     return items
@@ -517,6 +522,12 @@ def _prepare_record(rec, index, rid, registry, as_of, warnings):
             else:
                 fields[canon] = val
             break
+    for tk in ('title', 'abstract', 'claims_text', 'text', 'ocr_note'):
+        val = fields.get(tk)
+        if isinstance(val, list):
+            fields[tk] = ' '.join(str(x).strip() for x in val if str(x).strip())
+        elif isinstance(val, (int, float)) and not isinstance(val, bool):
+            fields[tk] = str(val)
     raw_numbers = rec.get('numbers') if rec.get('numbers') not in (None, '', [], {}) else fields.get('numbers')
     if raw_numbers in (None, '', [], {}):
         raw_numbers = None
@@ -576,6 +587,7 @@ def _prepare_record(rec, index, rid, registry, as_of, warnings):
             'query_date': as_of, 'license_level': 'yellow',
             'license': '未登记许可，按黄级降级',
             'display_policy': sp_legal.display_policy('yellow'),
+            'license_boundary': sp_legal.build_license_boundary('yellow', {}, sp_legal.display_policy('yellow')),
             'notes': '由运行过程补建的隐式来源', 'implicit': True,
         }
         warnings.append({'code': 'SP-LICENSE-UNREGISTERED', 'scope': rid,
@@ -604,6 +616,16 @@ def _prepare_record(rec, index, rid, registry, as_of, warnings):
         if not isinstance(cv, dict):
             continue
         c = dict(cv)
+        for canon, keys in (('version_id', ('version_id', 'id', 'version', 'label')),
+                            ('as_of', ('as_of', 'date', 'effective_date', 'published_at')),
+                            ('kind', ('kind', 'type', 'stage', 'version_kind')),
+                            ('text', ('text', 'claim_text', 'claims_text', 'claims', 'excerpt')),
+                            ('source_locator', ('source_locator', 'locator', 'location', 'source_ref'))):
+            if c.get(canon) in (None, ''):
+                for ak in keys:
+                    if c.get(ak) not in (None, ''):
+                        c[canon] = c.get(ak)
+                        break
         c['source_locator'] = str(c.get('source_locator') or '').strip()
         add_loc(c['source_locator'])
         c['as_of'], _ = sp_legal.parse_date(c.get('as_of'))
@@ -655,6 +677,10 @@ def _prepare_record(rec, index, rid, registry, as_of, warnings):
     for lk in (raw_links if isinstance(raw_links, list) else []):
         if isinstance(lk, dict):
             lk2 = dict(lk)
+            for ak in ('locator', 'source_locator', 'location', 'source_ref'):
+                if lk2.get(ak) not in (None, ''):
+                    lk2['locator'] = str(lk2.get(ak)).strip()
+                    break
             lk2['locator'] = str(lk2.get('locator') or '').strip()
             add_loc(lk2['locator'])
             family_links.append(lk2)
@@ -773,12 +799,19 @@ def validate_bundle(data):
                      sid, access_info.get('label'), access_info.get('category'),
                      (', http_status=%s' % access_info['http_status']) if access_info.get('http_status') else '',
                      access_info.get('message') or ''), sid)
+        boundary = sp_legal.build_license_boundary(level, sp_legal.extract_boundary_raw(src),
+                                                    sp_legal.display_policy(level))
+        if boundary['declared_missing']:
+            warn('SP-LICENSE-BOUNDARY-MISSING',
+                 '来源 %s 未声明许可边界项（%s）：已记录为 not_declared，不推断默认留存期限或企业保密要求' % (
+                     sid, ', '.join(boundary['declared_missing'])), sid)
         registry[sid] = {
             'source_id': sid, 'name': str(src.get('name') or src.get('title') or sid),
             'version': str(src.get('version') or src.get('edition') or 'unknown'),
             'query_date': query_date, 'license_level': level,
             'license': str(src.get('license') or ''),
             'display_policy': sp_legal.display_policy(level),
+            'license_boundary': boundary,
             'notes': str(src.get('notes') or ''), 'implicit': False,
             'access_error': access_info,
         }
@@ -854,6 +887,10 @@ FIELD_MAPPING_ROWS = [
     {'input_field': 'sources[]（或对象映射；license/access_level 等别名）',
      'bundle_field': 'sources（按 source_id 登记）',
      'result_field': 'sources[], hits[].source, restricted_items', 'rule': 'LIC'},
+    {'input_field': 'sources[].license_boundary / permitted_fields / retention / confidentiality',
+     'bundle_field': 'sources[].license_boundary',
+     'result_field': 'sources[].license_boundary, case_brief.five_questions.access_and_display_rights.sources[].license_boundary, brief.md',
+     'rule': 'LICENSE-BOUNDARY'},
     {'input_field': 'source_locator / locators / 各子项 locator', 'bundle_field': 'locators[]',
      'result_field': 'evidence[].hit_evidence[].locators, hits[].locators', 'rule': 'LOCATOR'},
     {'input_field': 'fields.ocr_boundary / ocr_note / ocr 标记', 'bundle_field': 'ocr_boundary, ocr_note',
@@ -963,7 +1000,8 @@ def build_case_brief(case_id, as_of, status, records, legal_by_id, query_results
         ritem = {'source_id': s['source_id'], 'name': s['name'],
                  'license_level': s['license_level'], 'license': s.get('license', ''),
                  'query_date': s.get('query_date'), 'implicit': bool(s.get('implicit')),
-                 'degradation': s.get('degradation')}
+                 'degradation': s.get('degradation'),
+                 'license_boundary': s.get('license_boundary')}
         if s.get('access_error'):
             ritem['access_error'] = s.get('access_error')
         rights.append(ritem)
@@ -1118,6 +1156,13 @@ def build_review_queue(val, records, legal_by_id, query_results, fam, sources_ou
         if s.get('implicit'):
             add(sid, 'R-LICENSE-UNREGISTERED', '来源未在 sources 登记，按 yellow 降级。', 'sources[%s]' % sid,
                 '补登来源名称、版本、查询日期与许可等级。')
+        lb = s.get('license_boundary') if isinstance(s.get('license_boundary'), dict) else {}
+        miss = list(lb.get('declared_missing') or [])
+        if miss:
+            add(sid, 'R-LICENSE-BOUNDARY-MISSING',
+                '来源未声明许可边界项: %s（已标 not_declared，未推断默认许可）。' % ', '.join(miss),
+                'sources[%s]' % sid,
+                '按许可条款补充字段可展示范围、留存期限与企业保密要求。')
         ae = s.get('access_error') if isinstance(s.get('access_error'), dict) else None
         if ae:
             add(sid, 'R-ACCESS-BLOCKED',
@@ -1132,7 +1177,7 @@ def build_review_queue(val, records, legal_by_id, query_results, fam, sources_ou
         msg = '显式同族链接未能解析（%s）: %s' % (u.get('reason'), str(link)[:120])
         add(u['record_id'], 'R-FAMILY-LINK-UNRESOLVED', msg,
             'records[%s].family_links' % u['record_id'], '核对链接目标标识是否在语料中；未补造成员。')
-    handled = {'SP-LICENSE-UNREGISTERED'}
+    handled = {'SP-LICENSE-UNREGISTERED', 'SP-LICENSE-BOUNDARY-MISSING'}
     for w in warnings:
         if w['code'] in handled:
             continue
@@ -1702,6 +1747,7 @@ def build_core(data):
         '同族仅按可观察链接（共享号码、共享优先权、显式 family_links、family_id_observed）归并，不代表完整简单族或扩展同族，未逐项比对权利要求范围。',
         '法律状态仅记录语料观察值（含来源、日期与非官方/官方标识）；未核验的当前官方法律状态标为 unknown，不作现行有效/无效结论。',
         '按来源许可分级展示：green 可引用并截断超长字段，yellow 仅元数据与不超过 %d 字符短引，red 不展示原文、仅登记受限条目。' % sp_legal.YELLOW_QUOTE_LIMIT,
+        '每个来源逐项记录许可边界（字段可展示范围、留存期限、企业保密要求）；输入未声明的项标为 not_declared，不推断默认许可或留存期限。',
         'OCR 合并边界文本标注 ocr_boundary 且不保证逐字准确，引用前需回看原件。',
         '主题检索为可解释的词项/分类号/申请人/引证加权评分，不做语义向量检索；同义词与跨语言召回依赖查询关键词与分类号。',
         '本结果不构成侵权判定、自由实施分析、专利价值评估或法律意见。',
@@ -2061,8 +2107,12 @@ def build_brief_text(result):
         for s in srcs:
             if isinstance(s, dict):
                 sae = s.get('access_error') if isinstance(s.get('access_error'), dict) else None
-                out.append('- %s: %s | license=%s | query_date=%s%s' % (
+                lb = s.get('license_boundary') if isinstance(s.get('license_boundary'), dict) else {}
+                ds = lb.get('display_scope_effective') if isinstance(lb.get('display_scope_effective'), dict) else {}
+                out.append('- %s: %s | license=%s | query_date=%s | display(title<=%s,abstract<=%s,claims<=%s,quote=%s) | retention=%s | confidentiality=%s%s' % (
                     s.get('source_id'), s.get('name'), s.get('license_level'), s.get('query_date'),
+                    ds.get('title_limit', 0), ds.get('abstract_limit', 0), ds.get('claims_limit', 0),
+                    ds.get('can_quote'), lb.get('retention') or '未声明', lb.get('confidentiality') or '未声明',
                     (' | access_error=%s' % sae.get('category')) if sae else ''))
         out.append('')
     rep = r.get('reproduce') if isinstance(r.get('reproduce'), dict) else {}

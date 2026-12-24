@@ -62,6 +62,97 @@ def display_policy(level):
             'note': '红级：不展示标题、摘要或原文；仅登记受限条目，需在授权环境查阅。'}
 
 
+BOUNDARY_TEXT_KEYS = ('permitted_fields', 'display_fields', 'field_scope', 'display_scope',
+                      'retention', 'retention_period', 'retention_days', 'retention_policy',
+                      'confidentiality', 'confidentiality_requirement', 'confidentiality_level',
+                      'security_requirement', 'attribution', 'attribution_requirement',
+                      'citation_requirement', 'redistribution', 'redistribution_policy')
+
+
+def build_license_boundary(level, raw=None, policy=None):
+    """Record per-source license terms and display scope; never infer undeclared terms."""
+    raw = raw if isinstance(raw, dict) else {}
+    pol = policy if isinstance(policy, dict) else display_policy(level)
+
+    def pick_text(keys):
+        for k in keys:
+            v = raw.get(k)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                return str(v)
+        return None
+
+    def pick_fields():
+        for k in ('permitted_fields', 'display_fields', 'field_scope', 'display_scope'):
+            v = raw.get(k)
+            if isinstance(v, str) and v.strip():
+                return [x.strip() for x in v.split(',') if x.strip()]
+            if isinstance(v, list):
+                return [str(x).strip() for x in v if str(x).strip()]
+        return None
+
+    declared = {
+        'permitted_fields': pick_fields(),
+        'retention': pick_text(('retention', 'retention_period', 'retention_days', 'retention_policy')),
+        'confidentiality': pick_text(('confidentiality', 'confidentiality_requirement',
+                                      'confidentiality_level', 'security_requirement')),
+        'attribution': pick_text(('attribution', 'attribution_requirement', 'citation_requirement')),
+        'redistribution': pick_text(('redistribution', 'redistribution_policy')),
+    }
+    missing = []
+    if declared['permitted_fields'] is None:
+        missing.append('permitted_fields')
+    for k in ('retention', 'confidentiality'):
+        if not declared[k]:
+            missing.append(k)
+    return {
+        'field_scope_declared': declared['permitted_fields'],
+        'display_scope_effective': {
+            'metadata': bool(pol.get('metadata')),
+            'display_allowed': bool(pol.get('display_allowed')),
+            'can_quote': bool(pol.get('can_quote')),
+            'title_limit': pol.get('title_limit', 0),
+            'abstract_limit': pol.get('abstract_limit', 0),
+            'claims_limit': pol.get('claims_limit', 0),
+            'claim_version_limit': pol.get('claim_version_limit', 0),
+        },
+        'retention': declared['retention'],
+        'confidentiality': declared['confidentiality'],
+        'attribution': declared['attribution'],
+        'redistribution': declared['redistribution'],
+        'declared_missing': missing,
+        'status': 'complete' if not missing else 'partial_not_declared',
+        'note': '许可边界逐项记录：字段可展示范围由 license_level 强制截断/屏蔽；未声明的留存期限或企业保密要求标 null，不推断默认许可。',
+    }
+
+
+def extract_boundary_raw(src):
+    """Merge nested license_boundary/rights plus flat boundary keys from a source."""
+    out = {}
+    if not isinstance(src, dict):
+        return out
+    for container in ('license_boundary', 'rights', 'compliance', 'license_terms'):
+        nested = src.get(container)
+        if isinstance(nested, dict):
+            for k, v in nested.items():
+                if v in (None, ''):
+                    continue
+                if isinstance(v, (list, dict)) and not v and k not in (
+                        'permitted_fields', 'display_fields', 'field_scope', 'display_scope'):
+                    continue
+                out[k] = v
+    for k in BOUNDARY_TEXT_KEYS:
+        v = src.get(k)
+        if v in (None, ''):
+            continue
+        if isinstance(v, (list, dict)) and not v and k not in (
+                'permitted_fields', 'display_fields', 'field_scope', 'display_scope'):
+            continue
+        out.setdefault(k, v)
+    return out
+
+
 MONTHS = {'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6,
           'jul': 7, 'aug': 8, 'sep': 9, 'sept': 9, 'oct': 10, 'nov': 11, 'dec': 12}
 

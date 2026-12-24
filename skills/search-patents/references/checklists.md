@@ -7,7 +7,7 @@
 - [ ] 通读 `task.md` 与 `/input/case.json`，抄下全部 `output_contract` 键（含嵌套键）与 `case_id`、`as_of`。
 - [ ] 列出查询列表：每条查询的 `query_id`、类型（number/topic/family）、字段与日期范围。
 - [ ] 列出语料记录：号码、标题/摘要/权利要求/正文、分类号、申请人、引证、日期、来源 `source_id`、`source_locator`。
-- [ ] 列出每个来源：`name`、`version`、`query_date`、`license_level`（或等价许可字段）、许可说明。
+- [ ] 列出每个来源：`name`、`version`、`query_date`、`license_level`（或等价许可字段）、许可说明与许可边界（字段可展示范围、留存期限、企业保密要求）；未声明项标 `not_declared` 并进入 `R-LICENSE-BOUNDARY-MISSING`。
 - [ ] 列出原始材料（PDF/facsimile/论文文本）及其位置；OCR 合并列或边界不清处记录 `ocr_boundary` 与 `ocr_note`。
 - [ ] 没有提供的字段不猜测、不补造；缺失项写入 `_todo`（auto）或 `run_status.not_completed`。
 
@@ -23,6 +23,7 @@
 | `legal_status_observations[]` 或 `legal_status`/`status_text` | `legal_status_observations[]` | `legal_status[record_id].tracking` | LEGAL |
 | `family_links`、`family_id_observed`、共享号码/优先权 | 同名 | `families.items`、`case_brief.five_questions.family_relations` | FAM |
 | `sources[]`（或对象映射；`license`/`access_level` 别名） | `sources` | `sources[]`、`hits[].source`、`restricted_items` | LIC |
+| `sources[].license_boundary` 或 `permitted_fields`/`display_fields`/`retention`/`confidentiality` | `sources[].license_boundary` | `sources[].license_boundary`、`case_brief.five_questions.access_and_display_rights.sources[]`、`brief.md` | LICENSE-BOUNDARY |
 | `source_locator`、`locators`、子项 locator | `locators[]` | `hits[].locators`、`evidence[].hit_evidence[].locators` | LOCATOR |
 | `ocr_boundary`、`ocr_note`、`ocr` 标记 | 同名 | `hits[].ocr_boundary`、flags `U-OCR-BOUNDARY` | OCR-BOUNDARY |
 | `queries[]`（type 支持中英文别名） | `queries[]` | `query_results[]` | QUERY-TYPE |
@@ -40,6 +41,7 @@
 
 - [ ] 每个来源都有 `license_level`；写成 `license`/`access_level`/`绿`/`黄`/`红`/`amber`/`restricted` 时 auto 会归一，但需人工确认。
 - [ ] 未登记许可或来源未在 `sources` 登记时按 yellow 降级并记录 `SP-LICENSE-UNREGISTERED`。
+- [ ] 每个来源逐项记录 `license_boundary`：`field_scope_declared`（`permitted_fields`/`display_fields` 等，空数组表示明确禁止展示）、`retention`（留存期限）、`confidentiality`（企业保密要求）、`display_scope_effective` 与 `declared_missing`/`status`；未声明项保持 `null` 并进入 `SP-LICENSE-BOUNDARY-MISSING`/`R-LICENSE-BOUNDARY-MISSING`，不推断默认许可。
 - [ ] 记录级 `license_level`/`restrictions.license_level` 只可更严格，不可放宽来源等级。
 - [ ] 红级来源的法律状态观察也不展示原文（`restricted_observations` 计数）。
 - [ ] 不绕过登录、付费墙或授权控制；不把受限库原文粘贴进结果。
@@ -91,6 +93,7 @@
 | `R-RESTRICTED-ONLY` | 仅红级来源可能相关 | 授权环境查阅或换来源 |
 | `R-NUMBER-DIAGNOSTIC` | 号码诊断/校验位/kind/辖区歧义 | 核对号码格式与版本 |
 | `R-LICENSE-RED` / `R-LICENSE-UNREGISTERED` | 红级来源 / 未登记来源 | 授权使用或补登许可信息 |
+| `R-LICENSE-BOUNDARY-MISSING` | 来源未声明字段可展示范围/留存期限/企业保密要求 | 按许可条款补齐边界字段；未声明项保持 `null`，不推断默认许可 |
 | `R-ACCESS-BLOCKED` | 查询/来源访问受限或接口异常（未取得结果） | 核对授权/限流/接口状态后重试；不绕过权限，不据缺失结果下无命中结论 |
 | `R-DATA-*` / `R-BUNDLE-*` | 输入警告与问题码 | 修正输入数据后重跑 |
 
@@ -103,7 +106,8 @@
 - [ ] `case_brief.five_questions` 覆盖：要求保护什么、同族关联、当前法律状态、同主题分布、可展示与引用权利。
 - [ ] 红级来源未泄漏标题/摘要/原文（检查 `restricted_items` 无 `title`/`abstract`/`text_excerpt` 字段）。
 - [ ] 日期仅来自输入（不使用系统时钟），无随机数；同一 bundle 两次运行字节一致；输出 UTF-8 无 BOM。
-- [ ] 绿级超长字段带截断标记（`truncated`/`text_truncated`），`verify` C5 通过；`brief.md` 含五问答复小节。
+- [ ] 绿级超长字段带截断标记（`truncated`/`text_truncated`），`verify` C5 通过；`brief.md` 含五问答复小节与来源展示上限/`retention`/`confidentiality`。
+- [ ] `sources[].license_boundary` 逐来源记录完整；未声明项为 `null` 且 `declared_missing` 与 `R-LICENSE-BOUNDARY-MISSING` 一致，`permitted_fields: []` 未被误判为缺失。
 - [ ] 访问/接口异常查询为 `status: "error"`（非 `no_match`），`case_brief.completeness.error_queries`/`blocked_sources`、`summary.queries_error`/`sources_blocked` 与 `R-ACCESS-BLOCKED` 一致。
 - [ ] PDF 附件：有文本层已抽取并带 `文件名#pN-Ln` 定位；无文本层/加密/缺失已在 `_todo` 或回复中如实说明，未伪造文本。
 - [ ] 回复中说明已完成、部分完成、无法判断的部分及复核位置（`review_queue` 与 `run_status.not_completed`）。

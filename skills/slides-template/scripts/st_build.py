@@ -339,13 +339,17 @@ def content_types(parts, extra_defaults=None):
             'png': 'image/png', 'jpeg': 'image/jpeg', 'jpg': 'image/jpeg', 'gif': 'image/gif', 'svg': 'image/svg+xml', 'bmp': 'image/bmp',
             'emf': 'image/x-emf', 'wmf': 'image/x-wmf', 'tif': 'image/tiff', 'tiff': 'image/tiff',
             'wdp': 'image/vnd.ms-photo', 'ico': 'image/x-icon', 'webp': 'image/webp',
-            'bin': 'application/octet-stream', 'mp4': 'video/mp4'}
+            'bin': 'application/octet-stream', 'mp4': 'video/mp4', 'm4v': 'video/mp4',
+            'wav': 'audio/wav', 'mp3': 'audio/mpeg', 'm4a': 'audio/mp4', 'wma': 'audio/x-ms-wma',
+            'avi': 'video/x-msvideo', 'wmv': 'video/x-ms-wmv', 'mov': 'video/quicktime',
+            'mpeg': 'video/mpeg', 'mpg': 'video/mpeg'}
     for k, v in (extra_defaults or {}).items():
         kk = str(k or '').lower().lstrip('.')
         if kk and kk not in mime and v:
             mime[kk] = v
     exts = sorted({n.rsplit('.', 1)[-1].lower() for n in parts if '.' in n})
-    defaults = ''.join('<Default Extension="%s" ContentType="%s"/>' % (e, mime[e]) for e in exts if e in mime)
+    defaults = ''.join('<Default Extension="%s" ContentType="%s"/>'
+                       % (e, mime.get(e, 'application/octet-stream')) for e in exts)
     overrides = []
     for n in sorted(parts):
         ct = None

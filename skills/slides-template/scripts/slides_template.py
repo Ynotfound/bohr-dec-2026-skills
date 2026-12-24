@@ -115,46 +115,59 @@ def _short_val(v):
     return str(v)[:160]
 
 
-_TASK_AT_MOST = [r'(?:at most|no more than|up to|max(?:imum)?(?:\s+of)?|within|not\s+exceed(?:ing)?)\s*(\d{1,2})\s*(?:[- ]?(?:(?:content|body|main|total)\s+)?(?:slides?|pages?)|\u9875)',
+_TASK_AT_MOST = [r'(?:at most|no more than|up to|max(?:imum)?(?:\s+of)?|within|not\s+exceed(?:ing)?)\s*(\d{1,2})\s*(?:[- ]?(?:(?:content|body|main|total)\s+)?(?:slides?|pages?)(?!\s*(?:layout|master|size|theme|templat|number|count))|\u9875)',
                  r'(\d{1,2})\s*(?:[- ]?(?:content\s+)?slides?|pages?)\s*(?:max(?:imum)?|or\s+fewer|or\s+less|at\s+most)',
                  r'(?:\u4e0d\u8d85\u8fc7|\u6700\u591a|\u81f3\u591a)\s*(\d{1,2})\s*(?:\u5f20|\u9875)']
-_TASK_FIXED = [r'(?:exactly|precisely|fixed(?:\s+at)?|required)\s*(\d{1,2})\s*(?:[- ]?(?:(?:content|total)\s+)?slides?|pages?)',
-               r'(?:deck|presentation|talk)\s+(?:of|with|should\s+have|must\s+have)\s+(\d{1,2})\s+(?:content\s+|total\s+)?slides?',
-               r'(\d{1,2})[- ]slides?(?:\s+(?:deck|presentation|talk))?',
-               r'(?:\u6070\u597d|\u56fa\u5b9a|\u5171)\s*(\d{1,2})\s*(?:\u9875|\u5f20)',
-               r'(?:slide[_ ]?count|total\s+slides|number\s+of\s+slides|max[_ ]?slides|\u5e7b\u706f\u7247\u6570\u91cf|\u9875\u6570)\s*[:\uff1a=]?\s*(\d{1,2})',
-               r'(?m)^\s*(\d{1,2})\s*(?:slides?|pages?)\b',
-               r'(\d{1,2})\s*(?:[- ]?slides?|[- ]?page\b|\u9875\u5e7b\u706f\u7247)']
+_TASK_ADD_RE = r'\b(?:add|adding|added|insert|inserting|append|appending|remove|removing|delete|deleting|drop|dropping|cut|cutting)\b[^.;\n]{0,12}$'
+_TASK_SRC_RE = r'\b(?:existing|old|original|starting|source|current|given|provided|input|draft|initial|previous|prior)\b[^.,;:\n]{0,20}$'
+_NOUN = r'(?!\s*(?:layout|master|size|theme|templat|number|count))'
+_TASK_FIXED = [(r'(?:exactly|precisely|fixed(?:\s+at)?|required)\s*(\d{1,2})\s*(?:[- ]?(?:(?:content|total)\s+)?slides?|pages?)' + _NOUN, False),
+               (r'(?:\u6070\u597d|\u56fa\u5b9a|\u5171)\s*(\d{1,2})\s*(?:\u9875|\u5f20)', False),
+               (r'(?:slide[_ ]?count|total\s+slides|number\s+of\s+slides|max[_ ]?slides|\u5e7b\u706f\u7247\u6570\u91cf|\u9875\u6570)\s*[:\uff1a=]?\s*(\d{1,2})', False),
+               (r'(?:deck|presentation|talk|slideshow)\s+(?:of|with|should\s+have|must\s+have|needs?\s+to\s+have|has\s+to\s+have|will\s+have|should\s+contain|must\s+contain|should\s+include|must\s+include|should\s+be|must\s+be|will\s+be)\s+(?:exactly\s+|only\s+|just\s+|a\s+total\s+of\s+|total\s+of\s+)?(\d{1,2})[- ]?(?:(?:content|total)\s+)?(?:slides?|pages?)' + _NOUN, True),
+               (r'(?:deck|presentation|talk|slideshow)\s+(?:should|must|will|needs?\s+to|has\s+to)\s+(?:have|contain|include|be|stay|remain)\s+(?:at\s+)?(?:exactly\s+|only\s+|just\s+)?(\d{1,2})\s+(?:(?:content|total)\s+)?slides?\b', True),
+               (r'(?:keep|leave|limit|cap|fix|hold|set|trim|reduce|shorten|condense|fit|cut)\s+(?:the\s+|this\s+|it\s+)?(?:(?:final\s+|output\s+)?(?:deck|presentation|talk|slideshow|content|slides)\s+)?(?:down\s+)?(?:at|to)\s+(?:exactly\s+|only\s+|just\s+|a\s+total\s+of\s+)?(\d{1,2})\s+(?:(?:content|total)\s+)?slides?\b', False),
+               (r'(?:reduce|trim|cut|condense|shorten|adapt|convert|merge|compress)\b[^.;\n]{0,40}?\b(?:down\s+)?to\s+(?:exactly\s+|only\s+|just\s+)?(\d{1,2})\s+(?:(?:content|total)\s+)?slides?\b', True),
+               (r'(\d{1,2})[- ]slides?\s+(?:deck|presentation|talk|slideshow)\b', True),
+               (r'(?:create|make|build|produce|prepare|deliver|generate|write|design|draft|output|render|return|submit|present)\s+(?:a\s+|an\s+|the\s+)?(?:(?:deck|presentation|talk|slideshow)\s+(?:of|with)\s+|total\s+of\s+)?(?:exactly\s+|only\s+|just\s+)?(\d{1,2})[- ]?(?:(?:content|total)\s+)?(?:slides?|pages?)' + _NOUN, False),
+               (r'(\d{1,2})\s*(?:\u9875|\u5f20)\s*\u5e7b\u706f\u7247', False)]
 
 
 def _task_constraints(text):
     c = {}
     if not text:
         return c
-    def grab(pat):
-        m = re.search(pat, text, re.I)
-        return m.group(1).strip() if m else None
+    def grab(pat, guard=None):
+        for m in re.finditer(pat, text, re.I):
+            if guard and guard(text, m):
+                continue
+            return m.group(1).strip()
+        return None
+    def add_guard(t, m):
+        return bool(re.search(_TASK_ADD_RE, t[max(0, m.start() - 40):m.start()], re.I))
+    def src_guard(t, m):
+        return bool(re.search(_TASK_SRC_RE, t[max(0, m.start() - 60):m.start()], re.I))
     for pat in _TASK_AT_MOST:
-        v = grab(pat)
+        v = grab(pat, add_guard)
         if v and 2 <= int(v) <= 80:
             c['max_slides'] = int(v)
             break
     if 'max_slides' not in c:
-        for pat in _TASK_FIXED:
-            v = grab(pat)
+        for pat, use_src in _TASK_FIXED:
+            v = grab(pat, src_guard if use_src else None)
             if v and 2 <= int(v) <= 80:
                 c['slide_count'] = int(v)
                 break
     v = grab(r'(\d{1,3})[\s-]*(?:minutes?|mins?\b|\u5206\u949f)')
     if v and 1 <= int(v) <= 240:
         c['minutes'] = int(v)
-    v = grab(r'audience\s*[:\uff1a]\s*([^\n]{2,80})') or grab(r'audience\s+(?:is|will\s+be)\s+([^\n]{2,80})')
+    v = grab(r'audience\s*[:\uff1a=]\s*([^\n]{2,80})') or grab(r'audience\s+(?:is|will\s+be)\s+([^\n]{2,80})')
     if v:
         c['audience'] = v.strip(' .;')
-    v = grab(r'footer(?:_text)?\s*[:\uff1a]\s*([^\n]{2,80})')
+    v = grab(r'footer(?:_text)?\s*[:\uff1a=]\s*([^\n]{2,80})')
     if v and v.strip().lower() not in ('none', 'off', 'no', 'n/a'):
         c['footer_text'] = v.strip()
-    v = grab(r'language\s*[:\uff1a]\s*([A-Za-z\u4e00-\u9fff-]{2,12})')
+    v = grab(r'language\s*[:\uff1a=]\s*([A-Za-z\u4e00-\u9fff-]{2,12})')
     if v:
         c['language'] = v.lower()
     return c
@@ -479,22 +492,35 @@ def _paper_sections(paper):
     return out
 
 
-def _paper_sentences(text, known_fig_nums):
+def _sanitize_refs(sent):
+    out = K.REF_RE.sub('the study', sent)
+    if out[:1].islower() and out[:1] != sent[:1]:
+        out = out[:1].upper() + out[1:]
+    return out
+
+
+def _paper_ref_bad(sent, known_fig_nums, known_tab_nums=None):
+    tabs = known_tab_nums or set()
+    for m in K.REF_RE.finditer(sent):
+        tok = m.group(0).lower()
+        if 'fig' in tok or '\u56fe' in tok:
+            if m.group(1) not in known_fig_nums:
+                return True
+        elif m.group(1) not in tabs:
+            return True
+    return False
+
+
+def _paper_sentences(text, known_fig_nums, known_tab_nums=None):
     raw = _sentences(text, limit=40)
     kept, dropped = [], []
     for sent in raw:
-        bad = False
-        for m in K.REF_RE.finditer(sent):
-            tok = m.group(0).lower()
-            if ('fig' in tok or '\u56fe' in tok) and m.group(1) not in known_fig_nums:
-                bad = True
-                break
-        if bad:
+        if _paper_ref_bad(sent, known_fig_nums, known_tab_nums):
             dropped.append(sent)
         else:
             kept.append(sent)
     if not kept and dropped:
-        kept = [K.REF_RE.sub('the study', x) for x in dropped]
+        kept = [_sanitize_refs(x) for x in dropped]
         dropped = []
     return kept, dropped
 
@@ -606,6 +632,8 @@ def deck_from_paper(paper, caseinfo, media=None, max_slides=None):
     extras, seen_e = [], set()
     for sect in secs:
         for sent in _sentences(sect['text'], limit=40):
+            if _paper_ref_bad(sent, known_figs):
+                sent = _sanitize_refs(sent)
             if sent in used or sent in seen_e or len(sent) < 20:
                 continue
             seen_e.add(sent)

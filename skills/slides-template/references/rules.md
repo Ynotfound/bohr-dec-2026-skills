@@ -50,7 +50,7 @@
 - 有效分辨率 `ppi = 像素宽 / 放置宽度(in)`；低于 `min_ppi`（默认 120）在 `figure_report.json` 标记 `low_ppi=true`，不伪造数据，不替换原图。
 - 渲染高度低于 `min_figure_height`（默认 2.0in）标记 `small=true`。
 - 表格逐格适配字号（下限 10），按行高上限 0.72in 排布；表格右侧或左侧有要点时，要点占 36% 宽，表格占余下宽度。
-- 图注格式 `标签 · 说明 (来源)`；标签缺省按出现顺序补 `Fig. N`，表格补 `Table N`。正文中的 `Fig. N` / `Table N` / `图 N` / `表 N` 引用若找不到对应编号，记入 `figure_report.json#dangling_refs`。
+- 图注格式 `标签 · 说明 (来源)`；标签缺省按出现顺序补 `Fig. N`，表格补 `Table N`。正文中的 `Fig. N` / `Table N` / `图 N` / `表 N` 引用若找不到对应编号，记入 `figure_report.json#dangling_refs`；论文自动成稿不把引用未知图号/表号的句子放入要点或备份页，备份页中的此类引用改写为 `the study`，避免产生悬空引用。
 
 ## 4. 页脚、页码与模板继承
 
@@ -59,8 +59,8 @@
 - 模板为 `.pptx` 时，版式部件从模板逐字节复制，`template_report.json#inheritance` 比对每个版式的 sha256；模板为 `.json` 时由同一 `layout_xml` 生成并计算 sha256。`verify` 的 V03 会再次独立比对。
 - 占位符继承只指“幻灯片形状写 `<p:ph>` 且不带 xfrm”，几何来自版式；分析器按 `idx`（非 0）或 `type` 查表解析。
 - V03 除比对版式 sha256 外，还要求 `layout_report.json` 中每页 `inherited_placeholders` 与独立分析器重算的逐页继承计数完全相等（`exact_match=true`）；`inherited_refs` 列出每页继承的占位符（`title:0`、`body:1`、`ftr:0`、`sldNum:0` 等）。显式盒不计入继承数。
-- 主题字体与配色：模板主题的 East Asian 字体写入 `<a:ea>`（缺省 Microsoft YaHei），`font_plan` 记录字体及 `*_safe` 标记；主题色解析兼容 `sysClr`（优先 6 位 `lastClr`，否则取 `val`），`bg1`/`tx1` 由 `lt1`/`dk1` 回填；对比度检查以模板背景色 `bg1` 为基准（正文/次要 ≥ 4.5，强调 ≥ 3.0），不达标的候选会被安全色替换并在 `color_plan.adjusted` 标记，`declared` 保留模板声明值。
-- 模板包保真：`.pptx`/`.potx` 模板保留原 `[Content_Types].xml` 的 Default 声明，并为 EMF/WMF/TIFF/TIF/WDP/ICO/WebP/BIN/MP4 补默认内容类型，避免继承模板媒体后 V01 报缺失内容类型；版式占位符缺 xfrm 时按 `type`/`idx` 从母版占位符几何回退并记 `geo_from_master=true`；`subTitle`、`body`/`obj` 占位符类型在写出幻灯片时原样保留。
+- 主题字体与配色：模板主题的 East Asian 字体写入 `<a:ea>`（缺省 Microsoft YaHei），`font_plan` 记录字体及 `*_safe` 标记；主题色解析兼容 `sysClr`（优先 6 位 `lastClr`，否则取 `val`），`bg1`/`tx1` 由 `lt1`/`dk1` 回填；对比度检查以模板背景色 `bg1` 为基准（正文/次要 ≥ 4.5，强调 ≥ 3.0），不达标的候选会被安全色替换并在 `color_plan.adjusted` 标记，`declared` 保留模板声明值。分析器判定对比度阈值按 WCAG 大字号规则：字号 ≥18pt 或粗体 ≥14pt 的文本适用 3.0，其余文本 4.5（因此 16pt 粗体 claim 配 ≥3.0 的强调色可通过 V11）。
+- 模板包保真：`.pptx`/`.potx` 模板保留原 `[Content_Types].xml` 的 Default 声明，并为 EMF/WMF/TIFF/TIF/WDP/ICO/WebP/BIN/MP4 补默认内容类型，避免继承模板媒体后 V01 报缺失内容类型；版式占位符缺 xfrm 时按 `type`/`idx` 从母版占位符几何回退并记 `geo_from_master=true`；`subTitle`、`body`/`obj` 占位符类型在写出幻灯片时原样保留。媒体类型表另补音频/视频（wav/mp3/m4a/wma/avi/wmv/mov/mpeg 等），任何未登记的扩展名回退 `application/octet-stream`，继承任意模板媒体时 V01 都不会缺失内容类型。
 
 ## 5. 证据与数字可追溯
 
@@ -95,4 +95,4 @@
 - 未显式声明 template/deck/paper 时按文件名自动发现（规则见 `contract.md`），仅在该槽位未声明时触发并记入 `result.json#auto_discovered`；同目录 `task.md`/`TASK.md`/`brief.md`/`/input/task.md` 解析页数/时长/受众/页脚/语言为约束，显式字段优先，结果记 `result.json#parsed_task_constraints`。
 - `deck_from_paper`：标题取论文标题/副标题；章节取 level>=2（过滤 References/Acknowledg/Funding/Conflict/Appendix），按 `slide_count`/`max_slides`（缺省 12）预算，评分 = 关键词章节 2 + 结果类词 1 + 有图 1；页数有余时把长章节按句对半拆续页（标题加 `(cont.)`），仍不足补 `Backup: source details (N)` 页；`slide_count < 6` 不生成目录页；含已知图号 `Fig. N` 引用的章节生成图页，未知图号引用句被过滤（全被过滤时把引用替换为 `the study`）。
 - 输出契约字段映射：`output_contract` 接受 `{required_fields:[...]}` 及 `fields`/`required` 等别名、纯字段名列表、逗号/空格分隔字符串、`{field/name/key/id}` 列表或说明式字典（未出现在元键集合中的标识符键按声明顺序推断为字段；顶层 `required_fields`/`output_fields`/`result_fields`/`output_contract_fields`/`result_contract`/`contract` 可回退）；先按别名表（含 `main_result`/`primary_result`/`result_summary`→outline、`evidence`/`citations`/`sources`→evidence_map、`uncertainties`→uncertainty、`naive`→naive_comparison、`preview_pdf`、`render_record_file`、`evidence_map_file`、`source_coverage_file` 等）；未知字段按子串模糊匹配 `coverage`→`source_coverage`、`evidence`/`citation`/`quote`/`source_locator`→`evidence_map`、`preview`/`pdf`/`html`/`presentation`/`pptx`、`render`、`slides`/`outline`/`main`/`summary`、`template`、`font`/`color`/`palette`、`verification`、`notes`/`script` 等类别，仍无则置 null。
-- `task.md` 约束解析补充：支持 `no more than`/`up to`/`not exceed`/`N-slide deck`/`deck of N slides`、中文 `不超过`/`恰好`/`固定`/`共 N 页`，分钟支持 `10-minute`/`10 mins`/`10 分钟`，受众支持 `Audience:` 与 `Audience is/will be`，`Footer: none/off/no/n/a` 不设置页脚。模板/源 deck/论文自动发现兼容 `.potx` 模板键与更多别名，并扩展论文排除词表（brief/rubric/instruction/guide/prompt/constraint/evaluation/checklist/environment/grader/manifest/requirements/changelog/notice）。
+- `task.md` 约束解析补充：支持 `no more than`/`up to`/`not exceed`/`N-slide deck`/`deck of N slides`、中文 `不超过`/`恰好`/`固定`/`共 N 页`，分钟支持 `10-minute`/`10 mins`/`10 分钟`，受众支持 `Audience:` 与 `Audience is/will be`，`Footer: none/off/no/n/a` 不设置页脚。模板/源 deck/论文自动发现兼容 `.potx` 模板键与更多别名，并扩展论文排除词表（brief/rubric/instruction/guide/prompt/constraint/evaluation/checklist/environment/grader/manifest/requirements/changelog/notice）。页数只接受指向交付物的明确表述（exactly/fixed/deck of|with|should have N slides/keep|trim the deck (at|to) N slides/N-slide deck/中文 恰好/固定/共 N 页），描述源 deck 或模板的 `has N slides`、`N-page excerpt`、`N slide layouts`、`at most N slide layouts`、`add/remove up to N slides` 不再计入，并取消泛化的 `N-page` 与裸 `N slides` 匹配，避免把源材料页数误当输出页数预算。受众/页脚/语言也接受 `=` 分隔。

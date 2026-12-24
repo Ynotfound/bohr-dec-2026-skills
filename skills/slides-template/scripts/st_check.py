@@ -67,6 +67,9 @@ def _sp_info(sp, ph_map, master_geo):
                     rpr = el
                     break
             pt = int(rpr.get('sz')) / 100.0 if (rpr is not None and rpr.get('sz')) else None
+            bold = any(str(r.get('b', '')).lower() in ('1', 'true') for r in p.findall('a:r/a:rPr', NS))
+            if rpr is not None and str(rpr.get('b', '')).lower() in ('1', 'true'):
+                bold = True
             if rpr is not None:
                 col = rpr.find('a:solidFill/a:srgbClr', NS)
                 if col is not None:
@@ -75,7 +78,7 @@ def _sp_info(sp, ph_map, master_geo):
                 if lat is not None and lat.get('typeface'):
                     fonts.add(lat.get('typeface'))
             if txt.strip() or fld is not None:
-                paras.append({'text': txt, 'pt': pt})
+                paras.append({'text': txt, 'pt': pt, 'bold': bold})
                 if pt:
                     sizes.append(pt)
     return {'name': name, 'ph_type': ph_type, 'ph_idx': ph_idx, 'ph_key': key, 'box': box, 'explicit': explicit,
@@ -206,7 +209,8 @@ def analyze_pptx(path, template, constraints=None, roles=None, footer_text=None)
                                                          'text': texts[0]['text'][:40]})
                     for col in info['colors']:
                         cr = F.contrast_ratio(col, bg_col)
-                        big = max([p['pt'] or 18.0 for p in texts] or [18.0]) >= 18.0
+                        big = any((p['pt'] or 18.0) >= 18.0 - 1e-6 or (p.get('bold') and (p['pt'] or 18.0) >= 14.0 - 1e-6)
+                                  for p in texts)
                         if cr < (3.0 if big else 4.5) - 1e-6:
                             sl['contrast_violations'].append({'name': info['name'], 'color': col, 'ratio': cr})
                     for f in info['fonts']:

@@ -1361,3 +1361,95 @@ class RobustnessPipelineTest(unittest.TestCase):
         self.assertEqual(len(s2['figures']), 1)
         self.assertEqual(s2['figures'][0]['label'], 'Fig. 5')
         self.assertEqual(s2['figures'][0]['caption'], 'Fictional paragraph caption paired with the image.')
+
+
+
+class RoundFiveRegressionTest(unittest.TestCase):
+    def test_task_constraints_ignore_incidental_slide_counts(self):
+        ignored = [
+            'Adapt the 7 old slides into the new template. Each of the 3 slides with figures must keep captions.',
+            'The source material includes a 3-page excerpt and 2 tables.',
+            'The starting deck has 6 slides.',
+            'The starting deck contains 5 slides; preserve every figure. Do not add more than 2 slides.',
+            'The starting deck of 6 slides should be adapted.',
+            'The existing 6-slide deck must be adapted.',
+            'The template contains at most 3 slide layouts and 2 slide masters.',
+            'Create a deck with 6 slide layouts.',
+            'You may add up to 3 slides.',
+            'You can remove at most 2 slides.',
+        ]
+        for text in ignored:
+            self.assertEqual(S._task_constraints(text), {}, text)
+        self.assertEqual(S._task_constraints('The starting deck has 6 slides. Keep the deck at 8 slides.'),
+                         {'slide_count': 8})
+        self.assertEqual(S._task_constraints('Trim the 7 old slides to 5 slides.'), {'slide_count': 5})
+        self.assertEqual(S._task_constraints('Create a 10-slide deck for the seminar.'), {'slide_count': 10})
+        self.assertEqual(S._task_constraints('Slide count: 9'), {'slide_count': 9})
+        self.assertEqual(S._task_constraints('Audience = fictional workshop attendees.'),
+                         {'audience': 'fictional workshop attendees'})
+
+    def test_task_md_incidental_mentions_do_not_truncate_source_deck(self):
+        base, _ = demo_run()
+        files = {'layout_template.pptx': (base / 'assets' / 'sample_template.pptx').read_bytes(),
+                 'starting_deck.pptx': (base / 'run' / 'deck.pptx').read_bytes(),
+                 'paper.md': D.SAMPLE_PAPER,
+                 'task.md': ('The source material includes a 3-page excerpt and 2 tables.\n'
+                             'The starting deck has 7 slides; each of the 3 slides with figures must keep captions.\n'
+                             'Audience: fictional lab seminar.\nFooter: Fictional round five footer\n')}
+        _, out, res = run_case('task-incidental', {}, files)
+        self.assertEqual(res['status'], 'complete')
+        self.assertEqual(res['verification']['passed'], 16)
+        self.assertEqual(sorted(res['parsed_task_constraints']), ['audience', 'footer_text'])
+        self.assertEqual(res['parsed_task_constraints']['audience'], 'fictional lab seminar')
+        self.assertEqual(res['metrics']['slides'], 7)
+        lr = C.load_json(out / 'layout_report.json')
+        self.assertEqual(lr['dropped_slides'], [])
+        with zipfile.ZipFile(str(out / 'deck.pptx')) as z:
+            self.assertIn('Fictional round five footer', z.read('ppt/slides/slide2.xml').decode('utf8'))
+
+    def test_bold_sixteen_point_claim_uses_large_text_contrast(self):
+        self.assertGreaterEqual(F.contrast_ratio('3B82F6', 'FFFFFF'), 3.0)
+        self.assertLess(F.contrast_ratio('3B82F6', 'FFFFFF'), 4.5)
+        tpl = {'name': 'Accent Contrast', 'slide_size': '16:9',
+               'theme': {'colors': {'dk1': '1F2933', 'lt1': 'FFFFFF', 'accent1': '3B82F6'}},
+               'layouts': SIMPLE_LAYOUTS}
+        claim = ('Fictional measurements confirm that the treated batch keeps a stable output while the control '
+                 'batch loses most of its initial efficiency during the long damp heat test.') * 2
+        case = {'template': tpl, 'constraints': {'slide_count': 3}, 'footer_text': 'Accent contrast footer',
+                'slides': [{'role': 'title', 'title': 'Accent Contrast Deck'},
+                           {'role': 'content', 'title': 'Results', 'claim': claim,
+                            'bullets': ['First fictional finding.', 'Second fictional finding.']}]}
+        base, out, res = run_case('accent-bold', case)
+        self.assertEqual(res['status'], 'complete')
+        self.assertEqual(res['verification']['passed'], 16)
+        self.assertEqual(res['color_plan']['accent'], '3B82F6')
+        self.assertEqual(res['metrics']['contrast_violations'], 0)
+        lr = C.load_json(out / 'layout_report.json')
+        self.assertEqual(lr['slides'][1]['claim_pt'], 16)
+
+    def test_paper_table_references_are_filtered_or_sanitized(self):
+        paper = ('# Fictional Table Reference Paper\n\n## Abstract\n'
+                 'We report a fictional coating that keeps 90 percent of its initial output after 800 hours of damp heat.\n'
+                 'Table 1 summarizes the fictional stability metrics for the treated and control batches.\n\n'
+                 '## Results\nThe treated fictional batches kept 90 percent output while control batches dropped below 40 percent.\n'
+                 'Figure 1 shows the fictional retention curves for both batches.\n\n'
+                 '## Methods\nAll fictional films were annealed at 95 degrees Celsius for 12 minutes in a dry glovebox.\n\n'
+                 '## Conclusion\nThe fictional coating combines slow degradation with simple processing.\n')
+        case = {'paper': 'paper.md', 'constraints': {'slide_count': 8}, 'footer_text': 'Fictional table refs'}
+        base, out, res = run_case('table-ref', case, {'paper.md': paper})
+        self.assertEqual(res['status'], 'complete')
+        self.assertEqual(res['verification']['passed'], 16)
+        self.assertEqual(res['metrics']['slides'], 8)
+        fr = C.load_json(out / 'figure_report.json')
+        self.assertEqual(fr['dangling_refs'], [])
+        ol = C.load_json(out / 'outline.json')
+        text = ' '.join((s.get('title') or '') + ' ' + ' '.join(s.get('bullets') or []) for s in ol['slides'])
+        self.assertNotIn('Table 1', text)
+        self.assertIn('The study summarizes', text)
+
+    def test_content_types_cover_media_and_unknown_extensions(self):
+        xml = B.content_types({'ppt/slides/slide1.xml': b'', 'ppt/media/clip.mp3': b'',
+                               'ppt/media/odd.xyz': b'', 'ppt/media/frame.bin': b''})
+        self.assertIn('<Default Extension="mp3" ContentType="audio/mpeg"/>', xml)
+        self.assertIn('<Default Extension="bin" ContentType="application/octet-stream"/>', xml)
+        self.assertIn('<Default Extension="xyz" ContentType="application/octet-stream"/>', xml)

@@ -1686,3 +1686,52 @@ class WideTableAndPeerV5Tests(SkillTestBase):
         self.assertNotIn('[[', json.dumps(fs, ensure_ascii=False))
         self.assertIn(' 第 ', json.dumps(fs['复核步骤'], ensure_ascii=False))
 
+
+
+class NoiseFloorAndRoleGuardV6Tests(SkillTestBase):
+    def _run(self, files, extra=None):
+        d, cp = self.make_case(files, extra)
+        out = d / 'out'
+        res = run_analyze('auto', '--case', cp, '--outdir', out, '--workdir', d / 'work')
+        self.assertEqual(res.returncode, 0, msg=(res.stdout + res.stderr)[-500:])
+        r = read_json(out / 'result.json')
+        chk = run_analyze('check', out / 'result.json', cp)
+        self.assertEqual(chk.returncode, 0, msg=chk.stdout[-500:])
+        self.assertTrue(json.loads(chk.stdout)['ok'])
+        return r, out, cp
+
+    def test_near_zero_noise_series_not_flagged(self):
+        rows = [['%.2f' % (0.25 * i), '%.4f' % (0.02 + 0.001 * i), '%.4f' % (0.8 + 0.1 * math.log(i + 1))]
+                for i in range(1, 9)]
+        r, _, _ = self._run({'assay.csv': csv_text('Concentration (ug/mL),SD,Mean', rows)})
+        s = r['summary']
+        self.assertEqual(s['n_metrics'], 2)
+        self.assertEqual(s['n_series_analysed'], 2)
+        self.assertEqual(r['anomalies'], [])
+        self.assertNotIn('R08_CHANGE_POINT', [c['rule'] for c in r['cause_candidates']])
+        by_metric = {t['metric']: t for t in r['trends']}
+        sd = by_metric['SD']
+        self.assertTrue(sd['stats']['scale_zero'])
+        self.assertFalse(sd['change_point']['significant'])
+        self.assertEqual(sd['change_point']['z'], 0.0)
+        self.assertEqual(sd['change_point']['p_value'], 1.0)
+        mean = by_metric['Mean']
+        self.assertFalse(mean['change_point']['significant'])
+        self.assertGreater(mean['change_point']['p_value'], 0.05)
+        # a real spike on an otherwise noise-free linear series is still detected
+        line = [['%d' % (t + 1), '5.0' if t == 7 else '%.4f' % (0.5 + 0.1 * t)] for t in range(12)]
+        r2, _, _ = self._run({'spike.csv': csv_text('time_s,value', line)})
+        self.assertTrue(r2['anomalies'])
+        self.assertTrue(any(abs(a.get('modified_z') or 0) > 3.5 for a in r2['anomalies']))
+        self.assertEqual(r2['anomalies'][0]['row'], 9)
+
+    def test_dimension_table_does_not_hijack_first_metric_as_axis(self):
+        header = 'Sample,' + ','.join('trace_%03d' % k for k in range(1, 5))
+        rows = [['S%02d' % i] + ['%.3f' % (8.0 * i + 0.4 * k + wobble(i, k)) for k in range(1, 5)]
+                for i in range(20)]
+        r, _, _ = self._run({'samples.csv': csv_text(header, rows)})
+        cm = r['column_mapping'][0]
+        self.assertIsNone(cm['roles']['time'])
+        self.assertEqual(cm['roles']['sample'], 'Sample')
+        self.assertEqual([m['column'] for m in cm['metrics']], ['trace_001', 'trace_002', 'trace_003', 'trace_004'])
+        self.assertEqual(r['summary']['n_metrics'], 4)

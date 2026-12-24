@@ -342,6 +342,7 @@ def change_point_test(xs, ys, sigma_noise, alpha=0.05, min_points=6, max_points=
     if n > max_points:
         return {'skipped': True, 'reason': 'n=%d exceeds max_change_points=%d' % (n, max_points)}
     min_side = 3
+    min_jump = max(1e-12, 1e-6 * ((max(ys) - min(ys)) if ys else 0.0))
     best = None
     n_splits = 0
     for k in range(min_side - 1, n - min_side):
@@ -365,7 +366,10 @@ def change_point_test(xs, ys, sigma_noise, alpha=0.05, min_points=6, max_points=
             continue
         n_splits += 1
         sd = sigma_noise * math.sqrt(lev) if sigma_noise > 0 else 0.0
-        if sd > 0:
+        if abs(jump) <= min_jump:
+            z = 0.0
+            p_raw = 1.0
+        elif sd > 0:
             z = abs(jump) / sd
             p_raw = math.erfc(z / math.sqrt(2.0))
         elif abs(jump) > 1e-12:
@@ -444,10 +448,11 @@ def analyze_series(s, opts):
     med_res = median(clean_res)
     mad_res = mad(clean_res, med_res)
     sigma = 1.4826 * mad_res
-    scale_zero = sigma <= 0
-    sigma_eff = sigma if sigma > 0 else robust_sigma(clean_res)
-    if sigma_eff <= 0:
-        sigma_eff = robust_sigma(ys)
+    # residuals at floating-point noise level (<= 1e-9 of the y range) are treated as zero
+    scale_zero = sigma <= tol
+    sigma_eff = sigma if sigma > tol else robust_sigma(clean_res)
+    if sigma_eff <= tol:
+        sigma_eff = 0.0
     clean_idx = [i for i in range(n) if i not in sat]
     cp_x = [xs[i] for i in clean_idx]
     cp_y = [ys[i] for i in clean_idx]
@@ -477,7 +482,7 @@ def analyze_series(s, opts):
         if i in sat:
             continue
         mz = None
-        if mad_res > 0:
+        if mad_res > 0 and 1.4826 * mad_res > tol:
             mz = 0.6745 * (resid[i] - med_res) / mad_res
         elif sigma_eff > 0:
             mz = 0.6745 * (resid[i] - med_res) / (sigma_eff / 1.4826)
@@ -602,7 +607,7 @@ def analyze_tabular(short_series, opts):
                 short_pending.append(r)
             continue
         short_note = ('n=%d < min_replicates=%d: small-sample outlier, low confidence' % (n, opts['min_replicates'])) if n < opts['min_replicates'] else ''
-        if m > 0:
+        if sig > tol:
             for p in pts:
                 mz = 0.6745 * (p['y'] - med) / m
                 if abs(mz) > opts['modz_threshold']:

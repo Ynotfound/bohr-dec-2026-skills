@@ -176,7 +176,7 @@ python3 -B anomaly_audit.py demo OUTDIR
 
 ### 10.1 列角色与宽表/轨迹解析（与 `references/rules.md` 1.1/1.2 对应）
 
-- `tables.column_profile` 追加 `all_integer`、`n_distinct`（上限 513，513 表示“取值很多”）、`monotonic_up`、`monotonic_down`（哨兵值不计入）；`detect_roles` 按数据形态复核：共享主名的数值列（`trace_001..`）改判指标、非整数/非 ID 的数值维度列改判指标、无 time 列时严格单调的轴列作为共享 x 轴；所有数值指标都进入 `metrics`，不再因列名被丢进 `other_columns`。
+- `tables.column_profile` 追加 `all_integer`、`n_distinct`（上限 513，513 表示“取值很多”）、`monotonic_up`、`monotonic_down`（哨兵值不计入）；`detect_roles` 按数据形态复核：共享主名的数值列（`trace_001..`）改判指标、非整数/非 ID 的数值维度列改判指标、无 time 列时严格单调的轴列作为共享 x 轴（仅当不存在 `sample/batch/channel/group/replicate` 任一维度列时；有维度列时不会把首个严格单调指标列误选为 x 轴）；所有数值指标都进入 `metrics`，不再因列名被丢进 `other_columns`。
 - `sources.deep_json_tables` 新增曲线/轨迹展平：轴数组 + 字典曲线（`{x:[...], traces:{t1:[...]}}`）、含等长数值数组的记录字典（`{C1:{sample, batch, x, y}}`）、含等长数值数组的记录列表（`[{name, estimator, split, x, y}]`）分别合并为单个宽表或“元数据 + x + 指标”长表（`*_column` 标签键不入数据列）。
 
 ### 10.2 `series_outliers`（顶层字段，v5 新增）
@@ -200,4 +200,12 @@ python3 -B anomaly_audit.py demo OUTDIR
 
 - 显著拐点：改为「显著拐点位于 x=…（行 a→b）：两段稳健直线在断点处的外推差 jump（z=…，Bonferroni 校正 p=…），左右中位数 L→R（中位数差 R−L）」，明确 `jump` 是两段拟合直线在切分点的外推差，`left/right median` 与 `shift` 是水平差，二者不可混用。
 - 复核步骤叙述的 `targets.rows`：`[文件, 工作表, 行号]` 三元组渲染为 `文件/工作表 第 n 行`（不再输出原始列表）。
+
+## 11. v6 稳健性修正：噪声地板与轴列守卫
+
+- **残差噪声地板**（`engine.analyze_series`）：`tol = max(1e-12, 1e-9×(y 最大值−最小值))`；`sigma = 1.4826×MAD(resid) ≤ tol` 时按零噪声处理：`stats.scale_zero=true`，`sigma_eff = robust_sigma(clean_res)`，若仍 `≤ tol` 则 `stats.sigma_eff=0`（不再退回 `robust_sigma(ys)` 放大）；modified z 仅在 `1.4826×mad_res > tol` 时启用，`sigma_eff=0` 时仅保留留一局部偏离通道（真实跳点仍可检出）。确定性/解析生成列（如线性 SD、四舍五入值）不再产生虚假异常点或显著拐点。
+- **拐点最小外推差**（`engine.change_point_test`）：`|jump| ≤ max(1e-12, 1e-6×(y 最大值−最小值))` 直接记 `z=0, p_raw=1`，不参与显著性（`summary.trend_counts.significant_change_points` 只统计真实台阶/拐点）。
+- **组内重复 MAD 地板**（`engine.analyze_tabular`）：仅当 `1.4826×MAD > tol` 才按 modified z 判 `replicate_outlier`，否则走 `differing_replicate` 低置信提示。
+- **轴列守卫**（`tables.detect_roles` 第 4 步）：严格单调指标列仅在没有 time 列且不存在任何维度列（`sample/batch/channel/group/replicate`）时才可作共享 x 轴；`Sample, trace_001..197` 这类表保留 `sample` 维度与全部 trace 指标，不再把首个 trace 列误作时间轴（`roles.time=null`）。
+- 文档同步：`SKILL.md` 第 2/4 步、`references/rules.md` 1.1/3/4 节同步上述规则；单测新增 `NoiseFloorAndRoleGuardV6Tests`（线性确定性 SD/Mean 不误报 + 零噪声直线单点跳点仍检出；`Sample + trace_*` 不被劫持为轴）。
 

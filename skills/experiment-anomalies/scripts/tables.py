@@ -362,7 +362,8 @@ def detect_roles(columns, rows):
             if _is_axis_name(bases[c][0], c):
                 pick = c
                 break
-        if pick is None and strict and strict[0] == metric_cols[0] and cols.index(strict[0]) <= 1 and len(metric_cols) >= 3:
+        has_dim = any(roles[r] is not None for r in ('sample', 'batch', 'channel', 'group', 'replicate'))
+        if pick is None and not has_dim and strict and strict[0] == metric_cols[0] and cols.index(strict[0]) <= 1 and len(metric_cols) >= 3:
             pick = strict[0]
         if pick is not None:
             roles['time'] = pick

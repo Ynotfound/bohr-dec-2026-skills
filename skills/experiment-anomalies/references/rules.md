@@ -29,7 +29,7 @@
   - 维度名（sample/batch/channel/group/replicate/unit/flag）但数值占主导（numeric≥1 且 numeric_fraction≥0.6）的列：去掉尾部编号后（`trace_001`→`trace`）若有 ≥2 个数值列共享同一主名，则一律改判指标（宽表 `trace_001..197` 等）；否则仅当 `all_integer` 且满足（group：`n_distinct≤12` 或 `n_distinct≤20%` 数值格；flag：`n_distinct≤8`；其余不限）时保留为维度，否则改判指标（如 `sample` 列存放非整数读数的宽表）。
   - time 类列：数值占主导 → 强名优先于弱名，再按列序选 1 个作为 `roles['time']`；其余 time 类数值列若为整数且 `n_distinct≤12` 改作 group，否则作指标（不再无声进入 other）；非数值占比 ≥0.5 的 time 类列在无 group 时降为 group，否则进 other。
   - sample 冲突消解：按优先级 sample/specimen/subject（0）> estimator/model/method/…（1）> trace/curve/series（2）> id/name（3）> 其他（4）保留 1 个，同优先级按列序；其余维度按“精确角色名优先、先到先得”。
-  - 无 time 列且数值指标 ≥2 时：若存在严格单调（`monotonic_up` 或 `monotonic_down`）、数值点数 ≥3 且无哨兵的指标候选列，则“轴名像轴”（`_AXIS_WORDS`：x, disp, displacement, deflect, extension, stroke, position, pos, coord, coordinate, distance, depth, wavelength, wavenumber, freq, frequency, angle, dose, concentration, conc, voltage, potential, temp, temperature, strain 及中文同义词；或 `c1/v1/col1/x1/y` 这类通用名）的列优先，其次位于首列且指标数 ≥3 的首个严格单调列作为共享 x 轴（`roles['time']`）；因此 `disp_mm, trace_001..197` 得到 1 条 x 列 + 197 个指标序列。
+  - 无 time 列且数值指标 ≥2 时：若存在严格单调（`monotonic_up` 或 `monotonic_down`）、数值点数 ≥3 且无哨兵的指标候选列，则“轴名像轴”（`_AXIS_WORDS`：x, disp, displacement, deflect, extension, stroke, position, pos, coord, coordinate, distance, depth, wavelength, wavenumber, freq, frequency, angle, dose, concentration, conc, voltage, potential, temp, temperature, strain 及中文同义词；或 `c1/v1/col1/x1/y` 这类通用名）的列优先，仅当表中不存在任何维度列（`sample/batch/channel/group/replicate`）时，才以位于首列且指标数 ≥3 的首个严格单调列作为共享 x 轴（`roles['time']`），有维度列时不会把首个严格单调指标列误选为轴；因此 `disp_mm, trace_001..197` 得到 1 条 x 列 + 197 个指标序列，而 `Sample, trace_001..197` 保留 `Sample` 为样本维度、全部 trace 为指标。
   - 其余数值占主导列 → 指标列（metrics），按“基名含指标线索词优先 → numeric_fraction 降序 → 原始列序”排序；无角色且非数值占主导的列进 `other_columns`。
 
 ### 1.2 数值解析与单位换算（parse_number / normalize_unit）
@@ -67,13 +67,13 @@
   - 先把饱和点排除；对每个切分点 k（两侧各 ≥3 点）分别拟合两段 Theil–Sen 直线，计算切分中点 `x_mid=(x_k+x_{k+1})/2` 处的外推跳跃 `jump = (a_R + b_R*x_mid) - (a_L + b_L*x_mid)`；
   - 噪声尺度 `sigma_noise` 取一阶差分斜率的中位数绝对偏差 `1.4826*MAD(diff)/sqrt(2)`（对单个台阶或单个离群点稳健；为 0 时退回残差稳健 sigma）；
   - 杠杆 `lev = Σ_side [1/m + (x_mid - xbar)^2/Sxx]`，`z = |jump| / (sigma_noise*sqrt(lev))`，原始 p = `erfc(z/sqrt(2))`；
-  - 取 |z| 最大的切分点，p 乘以切分点个数做 Bonferroni 校正；`significant = p_adj < change_point_alpha`（默认 0.01）。
+  - 取 |z| 最大的切分点，p 乘以切分点个数做 Bonferroni 校正；`significant = p_adj < change_point_alpha`（默认 0.01）。外推差 `|jump| ≤ max(1e-12, 1e-6×(y 最大值−最小值))` 视为数值零，直接令 `z=0, p=1`（避免零噪声拟合的浮点残差被放大成显著拐点）。
   - 纯单调趋势因两侧直线各自跟随趋势，jump ≈ 0，不会像原始 Pettitt 那样“逢趋势必报拐点”。点数 < max(6, min_change_points) 或 > max_change_points 时跳过并记录 `reason`。`engine.pettitt` 作为经典实现保留，但不参与判定。
-- **残差与尺度**：`resid_i = y_i - (a_ts + b_ts*x_i)`；排除饱和点后的残差中位数 `med_res`、MAD `mad_res`、`sigma = 1.4826 * mad_res`；若为 0，依次退回 `robust_sigma(resid)`（IQR/1.349 → 平均绝对偏差）与 `robust_sigma(ys)`，并记 `zero_residual_mad` 标记。
+- **残差与尺度**：`resid_i = y_i - (a_ts + b_ts*x_i)`；排除饱和点后的残差中位数 `med_res`、MAD `mad_res`、`sigma = 1.4826 * mad_res`；噪声地板 `tol = max(1e-12, 1e-9×(y 最大值−最小值))`：`sigma ≤ tol`（完美直线、解析生成列、四舍五入的确定性列等只剩浮点噪声）时按零噪声处理，`scale_zero=True`，`sigma_eff = robust_sigma(resid)`（IQR/1.349 → 平均绝对偏差）；若 `sigma_eff ≤ tol` 则令 `sigma_eff = 0`（不再退回 `robust_sigma(ys)`，避免把微小或零 MAD 放大成虚假的 modified z）；同时记录 `zero_residual_mad` 标记。
 - **饱和判定（先于异常判定）**：把连续相同读数（容差 `1e-9 * 极差`）分段；长度 ≥ `saturation_min_run`（默认 3）且取值等于序列最小值或最大值 → 全部标 `saturated`；整条序列恒定且点数 ≥ `min_series_points` 同样标记；若设置了 `sensor_range=[lo, hi]`，精确落在边界上的点也标 `saturated`。饱和点不参与异常候选、不参与残差尺度，行号保留在 `data_quality.flags`。
 - **平台期**：在 `plateau_frac_range`（默认 0.05）倍极差带宽内的连续段，输出 `x_start/x_end/y_median/from_row/to_row`。
 - **异常点（双通道）**：
-  - modified z：`mz = 0.6745 * (resid_i - med_res) / mad_res`（mad 为 0 时用 `sigma_eff/1.4826`）；`|mz| > modz_threshold`（默认 3.5）命中。
+  - modified z：`mz = 0.6745 * (resid_i - med_res) / mad_res`（仅当 `1.4826*mad_res > tol` 时用 `mad_res`；否则用 `sigma_eff/1.4826`，`sigma_eff=0` 时 modified z 不启用，只靠局部偏离通道）；`|mz| > modz_threshold`（默认 3.5）命中。
   - 留一局部偏离：邻域取序列索引 `[i-w, i+w]`（`local_window` 默认 3）内除自身以外的**非饱和点残差**；`local_resid = resid_i - median(邻域残差)`；`local_ratio = |local_resid| / sigma_eff`；当 `local_ratio > local_ratio_threshold`（默认 5.0）且符号与 `resid_i - med_res` 一致（或 sigma_eff=0 时无界）命中。
   - 两者任一命中即为异常；`score = max(|mz|, 0.7*local_ratio)`（无界记 99）；`severity = high` 当 `|mz| >= 5` 或 `local_ratio >= 10`，否则 medium。
 
@@ -90,7 +90,7 @@
 
 - 点数 < `min_series_points`（默认 4）的序列不单独做趋势，按 `(来源, 工作表, 指标, sample, batch, channel, group)` 汇总为一组重复值。
 - 每组输出 `n_values`、`median`、`mad`、`robust_sigma`、`min`、`max`、`rows`、`is_control`。
-- 组内离群：MAD > 0 时 `|0.6745*(y-med)/MAD| > modz_threshold` → `replicate_outlier`；MAD = 0 且存在与多数值不同的读数 → `differing_replicate`（`score=2.0`，`severity=low`，提示先核对录入）。
+- 组内离群：`1.4826*MAD > tol`（`tol = max(1e-12, 1e-9×极差)`）时 `|0.6745*(y-med)/MAD| > modz_threshold` → `replicate_outlier`；否则（MAD 为 0 或仅剩浮点噪声）且存在与多数值不同的读数 → `differing_replicate`（`score=2.0`，`severity=low`，提示先核对录入）。
 - 重复数不足：`n < min_replicates`（默认 3）记 `replicate_shortfall` 标记（不足 2 个或全相等时也会记录）；但若某表全部分组 `n_values == 1` 且组数 ≥4（每样本/条件单读数表），改为只记 1 条 scope 级 `single_value_per_sample` 标记（含 `n_groups`、`group_ids[:12]`、`min_replicates`），不逐组刷屏。
 - 对照范围（同来源+工作表+指标内）：有对照组时，`center = median(对照全部读数)`，`scale = robust_sigma(对照读数)`，为 0 时退回非对照组的组内 MAD 中位数；某组 `|组中位数 - center| > group_shift_threshold * scale` → `group_shift` 异常（`methods=[control_shift]`）。
 - 无对照范围：若组数 ≥ 4，则对每组用其余组中位数做留一比较，超过 `group_shift_threshold` 倍稳健 sigma → `extreme_group`（`methods=[leave_one_out_group_median]`，`severity=medium`）。无对照范围记录在 `no_control_scopes`。

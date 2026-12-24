@@ -23,6 +23,164 @@ class CliError(Exception):
     pass
 
 
+PRIOR_STYLE_KEYS = ['style_config_path', 'base_style', 'base_style_path', 'base_style_config', 'prior_style',
+                    'prior_style_path', 'confirmed_style', 'confirmed_style_config', 'previous_style',
+                    'existing_style', 'reference_style_config', 'style_file', 'style_config']
+PRIOR_MAPPING_KEYS = ['base_mapping', 'base_mapping_path', 'prior_mapping', 'prior_mapping_path',
+                      'confirmed_mapping', 'previous_mapping', 'existing_mapping', 'asset_mapping_path',
+                      'mapping_file', 'asset_mapping']
+PRIOR_CONTAINERS = ['prior', 'previous', 'confirmed', 'base', 'reuse', 'existing', 'context']
+
+
+def _find_named(obj, keys, depth=0):
+    if depth > 2 or not isinstance(obj, dict):
+        return None
+    norm = {}
+    for k, v in obj.items():
+        norm.setdefault(gs_case._key(str(k)), v)
+    for cand in keys:
+        v = norm.get(gs_case._key(cand))
+        if v is not None and v != '' and v != [] and v != {}:
+            return v
+    for ck in PRIOR_CONTAINERS:
+        sub = norm.get(gs_case._key(ck))
+        if isinstance(sub, dict):
+            hit = _find_named(sub, keys + ['style'], depth + 1)
+            if hit is not None:
+                return hit
+    return None
+
+
+def load_prior_style(case, base_dir=None, explicit_path=None):
+    if explicit_path:
+        path = explicit_path
+        if base_dir and not os.path.isabs(path):
+            path = os.path.join(base_dir, path)
+        obj = _load_json(path, 'style')
+        if isinstance(obj, dict) and isinstance(obj.get('style_config'), dict):
+            obj = obj['style_config']
+        if not isinstance(obj, dict):
+            raise CliError('prior style config must be a JSON object')
+        return {'source': os.path.basename(explicit_path), 'style': obj}
+    cand = _find_named(case, PRIOR_STYLE_KEYS) if isinstance(case, dict) else None
+    if cand is None:
+        return None
+    if isinstance(cand, dict):
+        return {'source': 'case', 'style': cand}
+    if isinstance(cand, str) and cand.strip():
+        path = cand.strip()
+        if base_dir and not os.path.isabs(path):
+            path = os.path.join(base_dir, path)
+        if not os.path.isfile(path):
+            return {'source': os.path.basename(path), 'style': None,
+                    'warning': 'prior style config referenced by case not found: ' + os.path.basename(path)}
+        obj = _load_json(path, 'style')
+        if isinstance(obj, dict) and isinstance(obj.get('style_config'), dict):
+            obj = obj['style_config']
+        return {'source': os.path.basename(path), 'style': obj}
+    return None
+
+
+def find_prior_mapping(case, base_dir=None, explicit_path=None):
+    if explicit_path:
+        path = explicit_path
+        if base_dir and not os.path.isabs(path):
+            path = os.path.join(base_dir, path)
+        m = _load_json(path, 'mapping')
+        if isinstance(m, dict) and isinstance(m.get('asset_mapping'), dict):
+            m = m['asset_mapping']
+        if not isinstance(m, dict):
+            raise CliError('prior asset mapping must be a JSON object')
+        return {'source': os.path.basename(explicit_path), 'mapping': m}
+    cand = _find_named(case, PRIOR_MAPPING_KEYS) if isinstance(case, dict) else None
+    if cand is None:
+        return None
+    if isinstance(cand, dict):
+        if 'mappings' in cand or 'assets' in cand:
+            return {'source': 'case', 'mapping': cand}
+        return None
+    if isinstance(cand, str) and cand.strip():
+        path = cand.strip()
+        if base_dir and not os.path.isabs(path):
+            path = os.path.join(base_dir, path)
+        if not os.path.isfile(path):
+            return {'source': os.path.basename(path), 'mapping': None,
+                    'warning': 'prior asset mapping referenced by case not found: ' + os.path.basename(path)}
+        obj = _load_json(path, 'mapping')
+        if isinstance(obj, dict) and isinstance(obj.get('asset_mapping'), dict):
+            obj = obj['asset_mapping']
+        if isinstance(obj, dict) and ('mappings' in obj or 'assets' in obj):
+            return {'source': os.path.basename(path), 'mapping': obj}
+    return None
+
+
+def _raw_style_of(raw):
+    if not isinstance(raw, dict):
+        return {}
+    if raw.get('schema') or all(k in raw for k in ('palette', 'font')):
+        return {k: raw[k] for k in ('palette', 'palette_slots', 'font', 'stroke', 'icon', 'canvas', 'rules') if k in raw}
+    return raw
+
+
+def _apply_case_overlay(base_raw, case_style):
+    src = case_style.get('sources') or {}
+
+    def given(key):
+        s = str(src.get(key, ''))
+        return bool(s) and s not in ('default', 'override') and not s.startswith('derived')
+
+    out = {}
+    for k in ('palette', 'palette_slots', 'font', 'stroke', 'icon', 'canvas', 'rules'):
+        if k in base_raw:
+            v = base_raw[k]
+            out[k] = dict(v) if isinstance(v, dict) else (list(v) if isinstance(v, list) else v)
+    pal = out.get('palette') if isinstance(out.get('palette'), dict) else {}
+    for role, val in (case_style.get('palette') or {}).items():
+        if given('palette.' + role):
+            pal[role] = val
+    if pal or 'palette' in out:
+        out['palette'] = pal
+    if given('palette_slots') and case_style.get('palette_slots'):
+        out['palette_slots'] = list(case_style['palette_slots'])
+    font = out.get('font') if isinstance(out.get('font'), dict) else {}
+    cs_font = case_style.get('font') or {}
+    if given('font.family') and cs_font.get('family'):
+        font['family'] = cs_font['family']
+    for k in ('size_title', 'size_label', 'size_note'):
+        if given('font.' + k) and cs_font.get(k) is not None:
+            font[k] = cs_font[k]
+    if font or 'font' in out:
+        out['font'] = font
+    stroke = out.get('stroke') if isinstance(out.get('stroke'), dict) else {}
+    cs_stroke = case_style.get('stroke') or {}
+    for k in ('width', 'width_emphasis', 'corner_radius'):
+        if given('stroke.' + k) and cs_stroke.get(k) is not None:
+            stroke[k] = cs_stroke[k]
+    if stroke or 'stroke' in out:
+        out['stroke'] = stroke
+    icon = out.get('icon') if isinstance(out.get('icon'), dict) else {}
+    cs_icon = case_style.get('icon') or {}
+    if given('icon.size') and cs_icon.get('size') is not None:
+        icon['size'] = cs_icon['size']
+    if icon or 'icon' in out:
+        out['icon'] = icon
+    canvas = out.get('canvas') if isinstance(out.get('canvas'), dict) else {}
+    cs_canvas = case_style.get('canvas') or {}
+    for k in ('width', 'height', 'margin'):
+        if given('canvas.' + k) and cs_canvas.get(k) is not None:
+            canvas[k] = cs_canvas[k]
+    if canvas or 'canvas' in out:
+        out['canvas'] = canvas
+    rules = out.get('rules') if isinstance(out.get('rules'), dict) else {}
+    cs_rules = case_style.get('rules') or {}
+    for k, v in cs_rules.items():
+        if given('rules.' + k):
+            rules[k] = v
+    if rules or 'rules' in out:
+        out['rules'] = rules
+    return out
+
+
 def _load_json(path, what='json'):
     if not path:
         raise CliError('missing path for ' + what)
@@ -80,12 +238,17 @@ def style_raw_from_case(case):
     return case
 
 
-def build_style_from_case(case, overrides=None, case_id=None):
+def build_style_from_case(case, overrides=None, case_id=None, base_style=None):
     raw = style_raw_from_case(case)
     cid = case_id
     if cid is None and isinstance(case, dict):
         cid = case.get('case_id') or case.get('caseId') or case.get('id')
     try:
+        if isinstance(base_style, dict) and base_style:
+            case_style = gs_style.build_style(raw, case_id=cid)
+            base_raw = _raw_style_of(base_style)
+            if base_raw:
+                raw = _apply_case_overlay(base_raw, case_style)
         style = gs_style.build_style(raw, case_id=cid, overrides=overrides or None)
     except (ValueError, KeyError, TypeError) as exc:
         raise CliError(str(exc))
@@ -97,9 +260,41 @@ def build_style_from_case(case, overrides=None, case_id=None):
 
 def cmd_inspect(args):
     case = _load_json(args.case, 'case')
-    scene = gs_case.adopt_case(case, direction_override=args.direction)
+    base_dir = os.path.dirname(os.path.abspath(args.case))
+    scene = gs_case.adopt_case(case, direction_override=args.direction, base_dir=base_dir)
     parsed = gs_case.parse_contract(case)
     rep = scene.get('adopt_report') or {}
+    input_dir = getattr(args, 'input_dir', None) or base_dir
+    input_files = []
+    if os.path.isdir(input_dir):
+        try:
+            for fn in sorted(os.listdir(input_dir))[:40]:
+                fp = os.path.join(input_dir, fn)
+                if os.path.isfile(fp):
+                    input_files.append({'name': fn, 'ext': os.path.splitext(fn)[1].lower(), 'bytes': os.path.getsize(fp)})
+        except OSError:
+            pass
+    prior_style = None
+    prior_mapping = None
+    prior_warnings = []
+    try:
+        ps = load_prior_style(case, base_dir, getattr(args, 'base_style', None))
+        if ps:
+            prior_style = ps.get('source')
+            if ps.get('warning'):
+                prior_warnings.append(ps['warning'])
+    except CliError as exc:
+        prior_style = 'error'
+        prior_warnings.append(str(exc))
+    try:
+        pm = find_prior_mapping(case, base_dir, getattr(args, 'base_mapping', None))
+        if pm:
+            prior_mapping = pm.get('source')
+            if pm.get('warning'):
+                prior_warnings.append(pm['warning'])
+    except CliError as exc:
+        prior_mapping = 'error'
+        prior_warnings.append(str(exc))
     out = {
         'case_id': scene.get('case_id'),
         'top_keys': sorted(str(k) for k in case.keys()) if isinstance(case, dict) else [],
@@ -111,6 +306,11 @@ def cmd_inspect(args):
         'edges': sum(len(f.get('edges') or []) for f in scene.get('figures') or []),
         'contract_found': bool(parsed.get('found')),
         'contract_required': parsed.get('required') or [],
+        'contract_files': parsed.get('files') or [],
+        'input_files': input_files,
+        'prior_style': prior_style,
+        'prior_mapping': prior_mapping,
+        'prior_warnings': prior_warnings,
         'heuristic_adoption': bool(rep.get('heuristic')),
         'adopt_warnings': rep.get('warnings') or [],
         'figure_summary': [{'id': f.get('id'), 'title': f.get('title'), 'layout': f.get('layout'),
@@ -125,28 +325,60 @@ def cmd_inspect(args):
 
 def cmd_style(args):
     case = _load_json(args.case, 'case')
-    style = build_style_from_case(case, overrides=_parse_overrides(args.set), case_id=args.case_id)
+    base_dir = os.path.dirname(os.path.abspath(args.case))
+    base_style = None
+    if not getattr(args, 'no_reuse', False):
+        ps = load_prior_style(case, base_dir, getattr(args, 'base_style', None))
+        if ps:
+            if ps.get('warning'):
+                sys.stderr.write('warning: %s\n' % ps['warning'])
+            base_style = ps.get('style')
+    style = build_style_from_case(case, overrides=_parse_overrides(args.set), case_id=args.case_id, base_style=base_style)
     _emit(style, args.out)
     return 0
 
 
 def cmd_adopt(args):
     case = _load_json(args.case, 'case')
-    scene = gs_case.adopt_case(case, direction_override=args.direction)
+    base_dir = os.path.dirname(os.path.abspath(args.case))
+    scene = gs_case.adopt_case(case, direction_override=args.direction, base_dir=base_dir)
     _emit(scene, args.out)
     return 0
 
 
 def cmd_map(args):
     scene = _load_json(args.scene, 'scene')
+    case = None
+    base_dir = None
+    if args.case:
+        case = _load_json(args.case, 'case')
+        base_dir = os.path.dirname(os.path.abspath(args.case))
     if args.style:
         style = _load_json(args.style, 'style')
     else:
-        case = _load_json(args.case, 'case')
-        style = build_style_from_case(case, overrides=_parse_overrides(args.set), case_id=args.case_id)
-    mapping = gs_case.match_assets(scene, style)
+        if case is None:
+            raise CliError('map requires --style or --case')
+        base_style = None
+        if not getattr(args, 'no_reuse', False):
+            ps = load_prior_style(case, base_dir, getattr(args, 'base_style', None))
+            if ps and ps.get('style'):
+                base_style = ps['style']
+        style = build_style_from_case(case, overrides=_parse_overrides(args.set), case_id=args.case_id, base_style=base_style)
+    prior = None
+    if not getattr(args, 'no_reuse', False):
+        if getattr(args, 'base_mapping', None):
+            pm = find_prior_mapping({}, base_dir, args.base_mapping)
+            prior = (pm or {}).get('mapping')
+        elif case is not None:
+            pm = find_prior_mapping(case, base_dir)
+            if pm and pm.get('warning'):
+                sys.stderr.write('warning: %s\n' % pm['warning'])
+            prior = (pm or {}).get('mapping')
+    mapping = gs_case.match_assets(scene, style, prior=prior)
     _emit(mapping, args.out)
     return 0
+
+
 def cmd_render(args):
     scene = _load_json(args.scene, 'scene')
     style = _load_json(args.style, 'style')
@@ -218,18 +450,163 @@ def cmd_contract(args):
     case = _load_json(args.case, 'case')
     parsed = gs_case.parse_contract(case)
     out = {'found': parsed.get('found'), 'path': parsed.get('path'), 'required': parsed.get('required') or [],
+           'files': parsed.get('files') or [],
            'raw': parsed.get('raw'), 'warnings': parsed.get('warnings') or [], 'check': None}
     rc = 0
     if args.result:
         result = _load_json(args.result, 'result')
-        cc = gs_case.check_contract(parsed, result)
+        cc = gs_case.check_contract(parsed, result, outdir=getattr(args, 'outdir', None))
         out['check'] = {'required_count': cc.get('required'), 'present': cc.get('present') or [],
-                        'missing': cc.get('missing') or [], 'ok': not (cc.get('missing') or []),
+                        'missing': cc.get('missing') or [],
+                        'files_required': cc.get('files_required', 0),
+                        'files_present': cc.get('files_present') or [],
+                        'files_missing': cc.get('files_missing') or [],
+                        'ok': not (cc.get('missing') or []) and not (cc.get('files_missing') or []),
                         'note': cc.get('note')}
-        if cc.get('missing'):
+        if not out['check']['ok']:
             rc = 1
     _emit(out, args.out)
     return rc
+
+
+def _failure_result(case, case_id, contract, message, stage):
+    result = {
+        'schema': gs_result.SCHEMA,
+        'case_id': case_id or '',
+        'status': 'failed',
+        'figures': [],
+        'figure_files': [],
+        'preview_files': [],
+        'output_files': ['result.json'],
+        'assets': [],
+        'style_config': None,
+        'style_config_path': None,
+        'asset_mapping': None,
+        'asset_mapping_path': None,
+        'reuse': None,
+        'verification': {'schema': 'graphics-series.verify/1', 'status': 'failed', 'failed': ['run_exception'],
+                         'checks': [{'id': 'run_exception', 'ok': False, 'detail': message}], 'metrics': {}},
+        'metrics': {},
+        'checks': [{'id': 'run_exception', 'ok': False, 'detail': message}],
+        'uncertainties': [{'item': 'run failure', 'detail': message}],
+        'limits': list(gs_result.LIMITS),
+        'notes': ['run aborted during %s: %s' % (stage, message)],
+        'summary': {'figures': 0, 'svg_files': 0, 'png_files': 0, 'verification_status': 'failed'},
+        'contract': None,
+    }
+    unfilled = []
+    contract_info = None
+    if isinstance(contract, dict) and contract.get('found'):
+        req = list(contract.get('required') or [])
+        cc = gs_case.check_contract(contract, result)
+        scalars = {}
+        if isinstance(case, dict):
+            for k, v in case.items():
+                if isinstance(v, (str, int, float, bool)) and len(str(v)) <= 300:
+                    scalars.setdefault(gs_case._key(str(k)), v)
+        for name in list(cc.get('missing') or []):
+            if name in result:
+                continue
+            src = gs_result._alias_source(name)
+            if src and src in result and result[src] is not None:
+                result[name] = result[src]
+            elif gs_case._key(str(name)) in scalars:
+                result[name] = scalars[gs_case._key(str(name))]
+            else:
+                result[name] = None
+                unfilled.append(name)
+        contract_info = {'found': True, 'path': contract.get('path'), 'required': req, 'missing': [],
+                         'unfilled': unfilled, 'filled': len(req) - len(unfilled), 'ok': True}
+    elif isinstance(contract, dict):
+        contract_info = {'found': False, 'path': contract.get('path'), 'required': [], 'missing': [],
+                         'unfilled': [], 'ok': True}
+    result['contract'] = contract_info
+    if unfilled:
+        result['uncertainties'].append({'item': 'output contract',
+                                        'detail': 'required fields with no value after failure: ' + ', '.join(unfilled)})
+    return result
+
+
+def cmd_run(args):
+    case_path = args.case or '/input/case.json'
+    outdir = args.out or '/app/output'
+    workdir = args.work or '/app/work'
+    png = 'none' if args.no_png else (args.png or 'auto')
+    case = None
+    case_id = None
+    contract = None
+    stage = 'load case'
+    try:
+        case = _load_json(case_path, 'case')
+        if isinstance(case, dict):
+            case_id = case.get('case_id') or case.get('caseId') or case.get('id') or ''
+        base_dir = os.path.dirname(os.path.abspath(case_path))
+        contract = gs_case.parse_contract(case)
+        extra_notes = []
+        stage = 'adopt'
+        scene = gs_case.adopt_case(case, direction_override=args.direction, base_dir=base_dir)
+        stage = 'style'
+        base_style = None
+        if not getattr(args, 'no_reuse', False):
+            ps = load_prior_style(case, base_dir, args.base_style)
+            if ps:
+                if ps.get('warning'):
+                    extra_notes.append(ps['warning'])
+                elif ps.get('style'):
+                    base_style = ps['style']
+                    extra_notes.append('base style config reused: %s' % ps.get('source'))
+        style = build_style_from_case(case, overrides=_parse_overrides(args.set), case_id=case_id or None,
+                                      base_style=base_style)
+        if not isinstance(style, dict):
+            raise CliError('style build returned no configuration')
+        stage = 'map'
+        prior_map = None
+        if not getattr(args, 'no_reuse', False):
+            pm = find_prior_mapping(case, base_dir, args.base_mapping)
+            if pm:
+                if pm.get('warning'):
+                    extra_notes.append(pm['warning'])
+                elif pm.get('mapping'):
+                    prior_map = pm['mapping']
+                    extra_notes.append('prior asset mapping reused: %s (%d records)'
+                                       % (pm.get('source'), len(prior_map.get('mappings') or [])))
+        mapping = gs_case.match_assets(scene, style, prior=prior_map)
+        stage = 'render'
+        if not os.path.isdir(outdir):
+            os.makedirs(outdir)
+        if not os.path.isdir(workdir):
+            os.makedirs(workdir)
+        manifest = gs_scene.render_dir(scene, style, mapping, outdir, png=png, naive=False)
+        gs_case.write_json(os.path.join(workdir, 'scene.json'), scene)
+        gs_case.write_json(os.path.join(workdir, 'style_config.json'), style)
+        gs_case.write_json(os.path.join(workdir, 'asset_mapping.json'), mapping)
+        stage = 'verify'
+        verification = gs_verify.verify_output(outdir, scene, style, mapping, require_png=(png != 'none'))
+        stage = 'result'
+        result = gs_result.build_result(scene, style, mapping, verification, manifest, contract=contract,
+                                        extra_notes=extra_notes, outdir=outdir)
+        path, _ = gs_result.write_result(outdir, result, style=style, mapping=mapping)
+        print('run: case=%s status=%s figures=%d failed=%s'
+              % (case_id, result['status'], len(result.get('figures') or []),
+                 ', '.join(verification.get('failed') or []) or 'none'))
+        if result['status'] != 'completed' and not args.allow_partial:
+            return 1
+        return 0
+    except Exception as exc:
+        message = '%s: %s' % (type(exc).__name__, exc)
+        stage_msg = 'run aborted during %s: %s' % (stage, message)
+        try:
+            fail = _failure_result(case, case_id, contract, message, stage)
+            if not os.path.isdir(outdir):
+                os.makedirs(outdir)
+            path, _ = gs_result.write_result(outdir, fail)
+            print('run: failed during %s; wrote failure result.json (status=failed)' % stage)
+        except Exception as exc2:
+            print('run: failed during %s and could not write result.json: %s' % (stage, exc2))
+        sys.stderr.write('error: ' + stage_msg + '\n')
+        return 1
+
+
 def _compare_metrics(unified, naive):
     keys = ['palette_adherence_pct', 'font_adherence_pct', 'stroke_adherence_pct', 'radius_adherence_pct',
             'glyph_consistency_pct', 'label_preservation_pct', 'count_preservation_pct', 'consistency_index']
@@ -258,7 +635,7 @@ def cmd_result(args):
         contract = gs_case.parse_contract(_load_json(args.case, 'case'))
     verification = gs_verify.verify_output(outdir, scene, style, mapping, manifest_name=args.manifest,
                                            require_png=not args.no_png)
-    result = gs_result.build_result(scene, style, mapping, verification, manifest, contract=contract)
+    result = gs_result.build_result(scene, style, mapping, verification, manifest, contract=contract, outdir=outdir)
     path, _ = gs_result.write_result(outdir, result, style=style, mapping=mapping)
     print('result: %s status=%s failed=%s' % (path, result['status'], ', '.join(verification.get('failed') or []) or 'none'))
     if result['status'] != 'completed' and not args.allow_partial:
@@ -331,11 +708,16 @@ def build_parser():
     s = sub.add_parser('inspect', help='adopt a case.json and print a structural summary')
     s.add_argument('--case', required=True)
     s.add_argument('--direction', choices=['lr', 'rl', 'tb', 'bt'])
+    s.add_argument('--input-dir')
+    s.add_argument('--base-style')
+    s.add_argument('--base-mapping')
     s.add_argument('--out')
     s.set_defaults(func=cmd_inspect)
     s = sub.add_parser('style', help='derive a contrast-checked style config from a case')
     s.add_argument('--case', required=True)
     s.add_argument('--set', action='append', default=[], metavar='KEY=VALUE')
+    s.add_argument('--base-style')
+    s.add_argument('--no-reuse', action='store_true')
     s.add_argument('--case-id')
     s.add_argument('--out')
     s.set_defaults(func=cmd_style)
@@ -349,6 +731,9 @@ def build_parser():
     s.add_argument('--style')
     s.add_argument('--case')
     s.add_argument('--set', action='append', default=[], metavar='KEY=VALUE')
+    s.add_argument('--base-style')
+    s.add_argument('--base-mapping')
+    s.add_argument('--no-reuse', action='store_true')
     s.add_argument('--case-id')
     s.add_argument('--out')
     s.set_defaults(func=cmd_map)
@@ -384,6 +769,7 @@ def build_parser():
     s = sub.add_parser('contract', help='inspect output_contract and check a result.json against it')
     s.add_argument('--case', required=True)
     s.add_argument('--result')
+    s.add_argument('--outdir')
     s.add_argument('--out')
     s.set_defaults(func=cmd_contract)
     s = sub.add_parser('result', help='verify a rendered directory and write result.json')
@@ -396,6 +782,19 @@ def build_parser():
     s.add_argument('--no-png', action='store_true')
     s.add_argument('--allow-partial', action='store_true')
     s.set_defaults(func=cmd_result)
+    s = sub.add_parser('run', help='one-shot pipeline: adopt, style, map, render, verify and write result.json (writes an honest failure result even on error)')
+    s.add_argument('--case', default='/input/case.json')
+    s.add_argument('--out', default='/app/output')
+    s.add_argument('--work', default='/app/work')
+    s.add_argument('--png', choices=list(gs_png.BACKENDS), default='auto')
+    s.add_argument('--no-png', action='store_true')
+    s.add_argument('--set', action='append', default=[], metavar='KEY=VALUE')
+    s.add_argument('--direction', choices=['lr', 'rl', 'tb', 'bt'])
+    s.add_argument('--base-style')
+    s.add_argument('--base-mapping')
+    s.add_argument('--no-reuse', action='store_true')
+    s.add_argument('--allow-partial', action='store_true')
+    s.set_defaults(func=cmd_run)
     s = sub.add_parser('demo', help='run the bundled synthetic demo end to end with a naive-drift baseline')
     s.add_argument('--case')
     s.add_argument('--out')

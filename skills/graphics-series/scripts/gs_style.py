@@ -176,6 +176,8 @@ FLAT_SIZE_KEYS = {
     _key('title_size'): 'title', _key('title_font_size'): 'title', _key('heading_size'): 'title', _key('标题字号'): 'title', _key('主标题字号'): 'title',
     _key('label_size'): 'label', _key('label_font_size'): 'label', _key('body_size'): 'label', _key('body_font_size'): 'label', _key('text_size'): 'label', _key('正文字号'): 'label', _key('标签字号'): 'label',
     _key('note_size'): 'note', _key('note_font_size'): 'note', _key('caption_size'): 'note', _key('caption_font_size'): 'note', _key('small_size'): 'note', _key('图注字号'): 'note', _key('注释字号'): 'note',
+    _key('size_title'): 'title', _key('size_label'): 'label', _key('size_note'): 'note',
+    _key('font_size_title'): 'title', _key('font_size_label'): 'label', _key('font_size_note'): 'note',
 }
 
 
@@ -384,7 +386,20 @@ def _collect(raw):
         for k, v in d.items():
             kk = _key(k)
             base = _path_str(path + (str(k),))
-            if kk in STROKE_KEYS and tokens['stroke_width'] is None:
+            last = _last_key(path)
+            if last == 'stroke' and kk in ('width', 'linewidth', 'strokewidth') and tokens['stroke_width'] is None:
+                n = _num(v, 0.5, 12)
+                if n is not None:
+                    tokens['stroke_width'] = {'value': n, 'path': base}
+            elif last == 'stroke' and kk in ('widthemphasis', 'emphasiswidth', 'strokewidthemphasis') and tokens['stroke_emphasis'] is None:
+                n = _num(v, 0.5, 16)
+                if n is not None:
+                    tokens['stroke_emphasis'] = {'value': n, 'path': base}
+            elif last == 'icon' and kk == 'size' and tokens['icon_size'] is None:
+                n = _num(v, 24, 120, True)
+                if n is not None:
+                    tokens['icon_size'] = {'value': n, 'path': base}
+            elif kk in STROKE_KEYS and tokens['stroke_width'] is None:
                 n = _num(v, 0.5, 12)
                 if n is not None:
                     tokens['stroke_width'] = {'value': n, 'path': base}
@@ -507,7 +522,9 @@ def apply_overrides(tokens, overrides):
 def _finalize(tokens, case_id):
     sources = {}
     adjustments = []
+    contrast_warnings = []
     provided = tokens['palette']
+    provided_roles = set(provided.keys())
     palette = {}
     extras = []
     for role in ROLES:
@@ -555,6 +572,12 @@ def _finalize(tokens, case_id):
         cur = palette[role]
         ratio = contrast(cur, bg_hex)
         if ratio >= min_ratio:
+            return
+        if role in provided_roles:
+            item = {'token': 'palette.' + role, 'value': cur, 'background': bg_hex,
+                    'reason': 'given color contrast %.2f < %.1f against %s; kept verbatim' % (ratio, min_ratio, bg_hex)}
+            if item not in contrast_warnings:
+                contrast_warnings.append(item)
             return
         target = '#FFFFFF' if luminance(bg_hex) < 0.5 else '#000000'
         fixed = None
@@ -641,6 +664,7 @@ def _finalize(tokens, case_id):
         'rules': {'direction': direction['value'], 'show_edges': True, 'show_captions': True},
         'sources': sources,
         'adjustments': adjustments,
+        'contrast_warnings': contrast_warnings,
     }
     return style
 
@@ -695,10 +719,18 @@ def validate_style(style):
     if not slots or any(s not in pal for s in slots):
         problems.append('palette_slots invalid')
     if all(isinstance(pal.get(r), str) and is_hex(pal.get(r)) for r in ROLES):
+        sources = style.get('sources') or {}
+
+        def _given(role):
+            src = str(sources.get('palette.' + role, ''))
+            return bool(src) and src not in ('default', 'override') and not src.startswith('derived')
+
         checks = (('text', 'background', 4.5), ('text', 'surface', 4.5), ('muted', 'background', 4.5),
                   ('muted', 'surface', 4.5), ('primary', 'background', 3.0), ('primary', 'surface', 3.0),
                   ('secondary', 'surface', 3.0), ('accent', 'surface', 3.0), ('neutral', 'background', 3.0))
         for a, b, need in checks:
+            if _given(a) or _given(b):
+                continue
             c = contrast(pal[a], pal[b])
             if c < need:
                 problems.append('contrast %s/%s %.2f < %.1f' % (a, b, c, need))

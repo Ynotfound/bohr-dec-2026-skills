@@ -142,10 +142,19 @@ class GraphicsSeriesSkillTests(unittest.TestCase):
         raw = {'palette': {'primary': '#2F6DB3', 'background': '#FFFFFF', 'text': '#DDDDDD'}}
         style = gs_style.build_style(raw, case_id='contrast')
         pal = style['palette']
-        self.assertGreaterEqual(gs_style.contrast(pal['text'], pal['background']), 4.5)
-        self.assertTrue(style.get('adjustments'))
-        self.assertTrue(any('text' in str(a) for a in style['adjustments']))
+        self.assertEqual(pal['text'], '#DDDDDD')
+        self.assertFalse(any(a.get('token') == 'palette.text' for a in style.get('adjustments') or []))
+        self.assertTrue(any(c.get('token') == 'palette.text' for c in style.get('contrast_warnings') or []))
         self.assertEqual(gs_style.validate_style(style), [])
+        raw2 = {'palette': {'primary': '#FFE066', 'background': '#FFFFFF'}}
+        st2 = gs_style.build_style(raw2, case_id='derived')
+        self.assertEqual(st2['palette']['primary'], '#FFE066')
+        self.assertTrue(st2.get('adjustments'))
+        self.assertEqual(gs_style.validate_style(st2), [])
+        raw_re = {k: style[k] for k in ('palette', 'palette_slots', 'font', 'stroke', 'icon', 'canvas', 'rules')}
+        st3 = gs_style.build_style(raw_re, case_id='contrast-re')
+        for k in ('palette', 'font', 'stroke', 'icon', 'canvas', 'rules'):
+            self.assertEqual(st3[k], style[k], k)
 
     def test_06_icon_library_match_and_fingerprint(self):
         self.assertGreaterEqual(len(gs_icons.ICONS), 20)
@@ -507,14 +516,30 @@ class GraphicsSeriesSkillTests(unittest.TestCase):
             manifest = gs_scene.render_dir(scene, style, mapping, t, png='native')
             ver = gs_verify.verify_output(t, scene, style, mapping)
             contract = {'found': True, 'path': 'output_contract',
-                        'required': ['case_id', 'style', 'mystery_field_zz'], 'raw': {}, 'warnings': []}
+                        'required': ['case_id', 'style', 'mystery_field_zz'], 'raw': {}, 'warnings': [],
+                        'case_scalars': {'case_id': 'demo-series-01'}}
             result = gs_result.build_result(scene, style, mapping, ver, manifest, contract=contract)
-            self.assertEqual(result['status'], 'partial')
+            self.assertEqual(result['status'], 'completed')
             self.assertIn('style', result)
             self.assertEqual(result['style'], result['style_config'])
-            self.assertEqual(result['contract']['missing'], ['mystery_field_zz'])
-            self.assertIn('contract_fields', result['verification']['failed'])
-            self.assertTrue(any(u['item'] == 'failed check' for u in result['uncertainties']))
+            self.assertEqual(result['contract']['missing'], [])
+            self.assertEqual(result['contract']['unfilled'], ['mystery_field_zz'])
+            self.assertIn('mystery_field_zz', result)
+            self.assertIsNone(result['mystery_field_zz'])
+            self.assertTrue(any(u['item'] == 'output contract' and 'mystery_field_zz' in u['detail']
+                                for u in result['uncertainties']))
+            contract2 = {'found': True, 'path': 'output_contract', 'required': ['case_id', 'signature', 'title'],
+                         'raw': {}, 'warnings': [], 'case_scalars': {'case_id': 'demo-series-01', 'title': 'Demo Title'}}
+            result2 = gs_result.build_result(scene, style, mapping, ver, manifest, contract=contract2)
+            self.assertEqual(result2['title'], 'Demo Title')
+            self.assertIsNone(result2['signature'])
+            self.assertEqual(result2['contract']['unfilled'], ['signature'])
+            contract3 = {'found': True, 'path': 'output_contract', 'required': ['case_id'],
+                         'files': ['figures/nope.svg'], 'raw': {}, 'warnings': []}
+            result3 = gs_result.build_result(scene, style, mapping, ver, manifest, contract=contract3, outdir=t)
+            self.assertEqual(result3['contract']['files_missing'], ['figures/nope.svg'])
+            self.assertIn('contract_files', result3['verification']['failed'])
+            self.assertEqual(result3['status'], 'partial')
 
     def test_21_svgscan_and_wrap_helpers(self):
         clean = '<svg xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="10" height="10" fill="#FFFFFF"/></svg>'
@@ -626,6 +651,162 @@ class GraphicsSeriesSkillTests(unittest.TestCase):
             self.assertTrue(res['contract']['ok'])
             self.assertEqual(len(res['figure_files']), 3)
 
+
+    def test_24_style_base_reuse_and_overlay(self):
+        case = demo_case()
+        base = series.build_style_from_case(case)
+        raw_re = {k: base[k] for k in ('palette', 'palette_slots', 'font', 'stroke', 'icon', 'canvas', 'rules')}
+        again = gs_style.build_style(raw_re, case_id='re-ingest')
+        for k in ('palette', 'font', 'stroke', 'icon', 'canvas', 'rules'):
+            self.assertEqual(again[k], base[k], k)
+        self.assertEqual(gs_style.validate_style(again), [])
+        case2 = {'case_id': 'case-new', 'style_requirements': {'palette': {'accent': '#AA3355'}, 'font': {'size_label': 20}},
+                 'assets': [], 'figures': [{'id': 'fig1', 'title': 'T', 'objects': [{'id': 'a', 'label': '反应池'}]}]}
+        st2 = series.build_style_from_case(case2, base_style=base)
+        self.assertEqual(st2['palette']['accent'], '#AA3355')
+        self.assertEqual(st2['palette']['secondary'], base['palette']['secondary'])
+        self.assertEqual(st2['font']['size_label'], 20)
+        self.assertEqual(st2['font']['size_title'], base['font']['size_title'])
+        self.assertEqual(st2['font']['family'], base['font']['family'])
+        self.assertEqual(st2['stroke'], base['stroke'])
+        self.assertEqual(st2['canvas'], base['canvas'])
+        self.assertEqual(st2['case_id'], 'case-new')
+
+    def test_25_svg_only_positions_and_matching_fallbacks(self):
+        base = series.build_style_from_case(demo_case())
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg"><title>Root</title>'
+               '<defs><style>.x{fill:#000}</style></defs>'
+               '<g class="gs-object"><title>dup</title><text class="gs-label">入口阀</text></g>'
+               '<g><text>出口泵</text></g><g class="gs-edge"><text>忽略</text></g>'
+               '<g class="gs-caption"><text>说明</text></g></svg>')
+        with tempfile.TemporaryDirectory() as t:
+            Path(t, 'old.svg').write_text(svg, encoding='utf-8')
+            case = {'case_id': 'restyle', 'figures': [
+                {'id': 'f1', 'title': 'Restyle', 'file': 'old.svg'},
+                {'id': 'f2', 'title': 'Pos', 'layout': 'free', 'direction': 'lr',
+                 'objects': [{'id': 'o1', 'label': 'A', 'position': [100, 50], 'asset': 'a1'},
+                             {'id': 'o2', 'label': 'B', 'position': '400, 250', 'asset': 'a2'}]}],
+                'assets': [{'id': 'a1', 'name': '阀'}, {'id': 'a2', 'name': '泵'}, {'id': 'a3', 'name': '无关'}]}
+            scene = gs_case.adopt_case(case, base_dir=t)
+            labels = [o['label'] for o in scene['figures'][0]['objects']]
+            self.assertEqual(labels, ['入口阀', '出口泵'])
+            self.assertTrue(any('source SVG' in w for w in (scene.get('adopt_report') or {}).get('warnings') or []))
+            o2 = scene['figures'][1]['objects']
+            self.assertEqual((o2[0].get('x'), o2[0].get('y')), (100.0, 50.0))
+            self.assertEqual((o2[1].get('x'), o2[1].get('y')), (400.0, 250.0))
+            mapping = gs_case.match_assets(scene, base)
+            self.assertEqual(mapping['summary']['unresolved'], 0)
+            recs = {(r['figure'], r['object']): r for r in mapping['mappings']}
+            self.assertEqual((recs[('f1', 'o1')]['asset'], recs[('f1', 'o1')]['method']), ('a1', 'contain'))
+            self.assertEqual(recs[('f1', 'o2')]['asset'], 'a2')
+            out = os.path.join(t, 'out')
+            manifest = gs_scene.render_dir(scene, base, mapping, out, png='none')
+            stem2 = manifest['figures'][1]['stem']
+            root = ET.parse(os.path.join(out, 'figures', stem2 + '.svg')).getroot()
+            tiles = {}
+            for g in svg_objects(root):
+                for e in g.iter():
+                    if 'gs-tile' in (e.get('class') or ''):
+                        tiles[g.get('data-object')] = (float(e.get('x')), float(e.get('y')))
+            self.assertEqual(set(tiles), {'o1', 'o2'})
+            self.assertLess(tiles['o1'][0], tiles['o2'][0])
+            self.assertLess(tiles['o1'][1], tiles['o2'][1])
+            scene2 = {'case_id': 'p2', 'figures': [{'id': 'f1', 'objects': [{'id': 'o1', 'label': '奇怪名称'},
+                                                                             {'id': 'o2', 'label': '电极片'}]}],
+                      'assets': [{'id': 'x1', 'name': '电极'}, {'id': 'y1', 'name': '电解液'}]}
+            prior = {'assets': [{'id': 'x1', 'palette_slot': 'accent', 'icon': 'electrode'}],
+                     'mappings': [{'figure': 'f1', 'object': 'o1', 'asset': 'y1'}]}
+            m2 = gs_case.match_assets(gs_case.adopt_case(scene2), base, prior=prior)
+            r2 = {(r['figure'], r['object']): r for r in m2['mappings']}
+            self.assertEqual((r2[('f1', 'o1')]['asset'], r2[('f1', 'o1')]['method']), ('y1', 'reuse'))
+            self.assertEqual(r2[('f1', 'o2')]['asset'], 'x1')
+            led = {a['id']: a for a in m2['assets']}
+            self.assertEqual(led['x1']['palette_slot'], 'accent')
+            self.assertEqual(led['x1']['icon'], 'electrode')
+            scene3 = {'case_id': 'p3', 'figures': [{'id': 'f1', 'objects': [{'id': 'o1', 'label': '水泵'}]}],
+                      'assets': [{'id': 'dev-1', 'name': '流体装置', 'icon': 'pump'}]}
+            m3 = gs_case.match_assets(gs_case.adopt_case(scene3), base)
+            self.assertEqual(m3['mappings'][0]['asset'], 'dev-1')
+            self.assertEqual(m3['mappings'][0]['method'], 'icon')
+            scene4 = {'case_id': 'p4', 'figures': [{'id': 'f1', 'objects': [{'id': 'o1', 'label': '反应池'},
+                                                                             {'id': 'o2', 'label': '泵'}]}],
+                      'assets': []}
+            m4 = gs_case.match_assets(gs_case.adopt_case(scene4), base)
+            self.assertEqual(m4['summary']['unresolved'], 0)
+            self.assertEqual([a['name'] for a in m4['assets']], ['反应池', '泵'])
+            self.assertTrue(all(a['id'].startswith('auto-') for a in m4['assets']))
+            self.assertTrue(any('synthesized' in w for w in m4['warnings']))
+
+    def test_26_contract_files_and_inspect(self):
+        case = {'case_id': 'c-files', 'title': 'Series Files',
+                'output_contract': {'required_fields': ['case_id', 'figures', 'title'],
+                                    'required_files': ['figures/fig1.svg', 'result.json'],
+                                    'deliverables': ['previews/fig1.png']}}
+        parsed = gs_case.parse_contract(case)
+        self.assertEqual(parsed['required'], ['case_id', 'figures', 'title'])
+        self.assertIn('figures/fig1.svg', parsed['files'])
+        self.assertIn('previews/fig1.png', parsed['files'])
+        with tempfile.TemporaryDirectory() as t:
+            os.makedirs(os.path.join(t, 'figures'))
+            Path(t, 'figures', 'fig1.svg').write_text('<svg/>', encoding='utf-8')
+            result = {'case_id': 'c-files', 'title': 'Series Files', 'figures': [],
+                      'figure_files': ['figures/fig1.svg'], 'output_files': ['result.json'],
+                      'style_config': {}, 'verification': {}}
+            cc = gs_case.check_contract(parsed, result, outdir=t)
+            self.assertEqual(cc['missing'], [])
+            self.assertEqual(cc['files_missing'], ['previews/fig1.png'])
+            cc2 = gs_case.check_contract({'found': True, 'required': [], 'files': ['/app/output/figures/fig1.svg']},
+                                         result, outdir=t)
+            self.assertEqual(cc2['files_missing'], [])
+            case_path = os.path.join(t, 'case.json')
+            Path(case_path).write_text(json.dumps(case), encoding='utf-8')
+            r = subprocess.run([sys.executable, '-B', '-X', 'utf8', str(SCRIPTS / 'series.py'), 'inspect',
+                                '--case', case_path], capture_output=True, text=True, encoding='utf-8', timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            summary = json.loads(r.stdout)
+            self.assertEqual(summary['contract_files'], ['figures/fig1.svg', 'result.json', 'previews/fig1.png'])
+            self.assertTrue(any(f['name'] == 'case.json' for f in summary['input_files']))
+            self.assertIsNone(summary['prior_style'])
+
+    def test_27_cli_run_success_and_failure_result(self):
+        script = SCRIPTS / 'series.py'
+        case = demo_case()
+        case['output_contract'] = {'required_fields': ['case_id', 'figures', 'figure_files', 'preview_files',
+                                                        'style_config', 'asset_mapping', 'verification', 'status',
+                                                        'mystery_field_zz'],
+                                    'required_files': ['result.json', 'figures/fig1-flow.svg']}
+        with tempfile.TemporaryDirectory() as t:
+            case_path = os.path.join(t, 'case.json')
+            Path(case_path).write_text(json.dumps(case, ensure_ascii=False), encoding='utf-8')
+            out = os.path.join(t, 'out')
+            work = os.path.join(t, 'work')
+            r = subprocess.run([sys.executable, '-B', '-X', 'utf8', str(script), 'run', '--case', case_path,
+                                '--out', out, '--work', work, '--png', 'none'],
+                               capture_output=True, text=True, encoding='utf-8', timeout=180)
+            self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-800:])
+            res = json.loads(Path(out, 'result.json').read_text(encoding='utf-8'))
+            self.assertEqual(res['status'], 'completed')
+            self.assertIn('mystery_field_zz', res)
+            self.assertIsNone(res['mystery_field_zz'])
+            self.assertEqual(res['contract']['unfilled'], ['mystery_field_zz'])
+            self.assertTrue(res['contract']['ok'])
+            self.assertIn('contract_files', [c['id'] for c in res['checks']])
+            self.assertTrue(os.path.isfile(os.path.join(out, 'figures', 'fig1-flow.svg')))
+            for name in ('scene.json', 'style_config.json', 'asset_mapping.json'):
+                self.assertTrue(os.path.isfile(os.path.join(work, name)), name)
+            out2 = os.path.join(t, 'out2')
+            r2 = subprocess.run([sys.executable, '-B', '-X', 'utf8', str(script), 'run', '--case', case_path,
+                                 '--out', out2, '--work', os.path.join(t, 'work2'), '--png', 'none',
+                                 '--set', 'palette.primary=not-a-color'],
+                                capture_output=True, text=True, encoding='utf-8', timeout=180)
+            self.assertEqual(r2.returncode, 1)
+            fail = json.loads(Path(out2, 'result.json').read_text(encoding='utf-8'))
+            self.assertEqual(fail['status'], 'failed')
+            self.assertEqual(fail['case_id'], 'demo-series-01')
+            for key in ('figures', 'figure_files', 'preview_files', 'style_config', 'asset_mapping',
+                        'verification', 'status', 'mystery_field_zz'):
+                self.assertIn(key, fail)
+            self.assertTrue(any(u['item'] == 'run failure' for u in fail['uncertainties']))
 
 if __name__ == '__main__':
     unittest.main()

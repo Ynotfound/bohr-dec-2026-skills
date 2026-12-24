@@ -20,11 +20,11 @@
 
 `palette_slots` 默认 `['primary', 'secondary', 'accent']`，渲染与素材映射时按素材顺序循环取用；也可在 case 中或用 `--set palette_slots=primary,accent,secondary` 指定（只保留在调色板中存在的角色；全空时回退到 `['primary']`）。
 
-## 2. WCAG 对比度约束与自动微调
+## 2. WCAG 对比度约束、给定色保真与派生微调
 
 对比度用 WCAG 2.1 相对亮度公式：`contrast(a,b) = (L_hi + 0.05) / (L_lo + 0.05)`，其中 `L = 0.2126*lin(R) + 0.7152*lin(G) + 0.0722*lin(B)`，`lin(v)` 为 sRGB 线性化。
 
-最低对比度要求（`validate_style` 复核同一组）：
+最低对比度要求（`validate_style` 复核同一组，但跳过任一方为给定色的对比对）：
 
 | 前景 | 背景 | 最低比值 |
 | --- | --- | --- |
@@ -33,9 +33,9 @@
 | `primary`、`secondary`、`accent` | `background`、`surface` | 3.0 |
 | `neutral` | `background` | 3.0 |
 
-当 case 指定的颜色不达标时，`build_style` 会把该颜色向对比目标（背景较亮时取 `#000000`，较暗时取 `#FFFFFF`）以 5% 步长最多混合 20 步，取第一个达标的颜色替换，并在 `style.adjustments` 记录 `{token, from, to, reason: 'contrast X < Y against #BG'}`，同时写入 `result.json` 的 `uncertainties`。调整只影响配色，**不改变线宽、字号、圆角或图标**。
+区分“给定颜色”和“派生角色”：9 个调色板角色中凡由 case/`--set`/基底样式显式给出（`sources['palette.<role>']` 非 `default`/`override`/`derived...`）的颜色一律原样保留，即使低于上表阈值也不改动，只把 `{token, value, background, reason: 'given color contrast X < Y against #BG; kept verbatim'}` 追加到 `style.contrast_warnings`（并进入 `result.json` 的 `uncertainties`，`item='contrast warning'`）；只有默认推导或派生的角色不达标时，`build_style` 才把它向对比目标（背景较亮时取 `#000000`，较暗时取 `#FFFFFF`）以 5% 步长最多混合 20 步，取第一个达标的颜色替换，并在 `style.adjustments` 记录 `{token, from, to, reason: 'contrast X < Y against #BG'}`（`item='contrast adjustment'`）。调整只影响配色，**不改变线宽、字号、圆角或图标**。
 
-例：自造样例中 `palette.secondary=#E08A2C` 对 `#FFFFFF` 对比度 2.68 < 3.0，自动调为 `#CA7C28`（记录于 `adjustments`）。
+例：自造样例中 `palette.secondary=#E08A2C` 对 `#FFFFFF` 对比度 2.68 < 3.0、对 `surface=#F2F6FA` 为 2.47 < 3.0，因是 case 给定颜色而原样保留，两条告警记入 `contrast_warnings`，`adjustments` 为空。
 
 ## 3. 字体与字号
 
@@ -52,7 +52,7 @@
 - `canvas.width`（默认 960，320–2400）、`canvas.height`（默认 540，240–2400）、`canvas.margin = 40`。
 - `rules.direction`（`lr`/`rl`/`tb`/`bt`，默认 `lr`）、`rules.show_edges = true`、`rules.show_captions = true`。
 
-每个令牌在 `style.sources` 中带来源标注：`default`、`derived:...`、case 中的字段路径、或 `override`（来自 `--set`）。
+每个令牌在 `style.sources` 中带来源标注：`default`、`derived:...`、case 中的字段路径、或 `override`（来自 `--set`）。当样式以 case 引用的既有 `style_config` 或 `--base-style` 为基底构建时，基底令牌保留原有来源路径，case 显式给出的令牌覆盖基底并记录为 case 字段路径。
 
 ## 5. 样式如何锁定在 SVG 中
 

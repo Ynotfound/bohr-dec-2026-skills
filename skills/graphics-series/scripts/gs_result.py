@@ -13,10 +13,38 @@ LIMITS = [
     'Asset matching is deterministic and heuristic (explicit id, exact name, role, containment, bigram similarity, keyword cues) with threshold 48; unmatched objects stay unresolved instead of being guessed.',
     'Canvas defaults to 960x540; figures with many objects or very long labels may trigger overflow warnings but are still rendered.',
     'SVG text is never rasterized: labels stay live text nodes, wrapped with tspans that preserve every character.',
+    'Explicitly provided palette colors are kept verbatim; low-contrast given colors are reported as contrast_warnings instead of being altered.',
 ]
 
-_ALIASES = {'style': 'style_config', 'style_rules': 'style_config', 'mapping': 'asset_mapping',
-            'previews': 'preview_files', 'assets': 'assets'}
+_ALIASES = {
+    'style': 'style_config', 'style_rules': 'style_config', 'style_guide': 'style_config', 'style_spec': 'style_config',
+    'visual_style': 'style_config', 'theme': 'style_config', 'design_rules': 'style_config', '样式': 'style_config',
+    '样式配置': 'style_config', '风格': 'style_config', '风格配置': 'style_config', '配色': 'style_config',
+    'mapping': 'asset_mapping', 'asset_map': 'asset_mapping', 'assets_mapping': 'asset_mapping',
+    'material_mapping': 'asset_mapping', '素材映射': 'asset_mapping', '素材对应关系': 'asset_mapping', '映射': 'asset_mapping',
+    'figure_list': 'figures', 'panels': 'figures', '图稿': 'figures', '图列表': 'figures',
+    'svg_files': 'figure_files', 'svg_paths': 'figure_files', '图稿文件': 'figure_files',
+    'previews': 'preview_files', 'preview_images': 'preview_files', 'png_files': 'preview_files', 'images': 'preview_files',
+    '预览文件': 'preview_files', '预览图': 'preview_files',
+    'verify': 'verification', 'verification_report': 'verification', '校验': 'verification', '验证': 'verification',
+    'uncertainty': 'uncertainties', '不确定项': 'uncertainties',
+    'limitations': 'limits', '限制': 'limits',
+    'note': 'notes', '说明': 'notes', '备注': 'notes',
+    '摘要': 'summary',
+    'reuse_rules': 'reuse', 'reusable_rules': 'reuse', 'reuse_config': 'reuse', '复用规则': 'reuse',
+    'asset_list': 'assets', 'asset_ledger': 'assets',
+    'caseId': 'case_id', 'case_no': 'case_id', '案例编号': 'case_id',
+    '状态': 'status',
+    'outputs': 'output_files', 'output': 'output_files', 'files': 'output_files', 'deliverables': 'output_files',
+    'artifacts': 'output_files', '输出文件': 'output_files', '交付文件': 'output_files',
+}
+_ALIASES_NORM = {gs_case._key(k): v for k, v in _ALIASES.items()}
+
+
+def _alias_source(name):
+    if name in _ALIASES:
+        return _ALIASES[name]
+    return _ALIASES_NORM.get(gs_case._key(str(name)))
 
 
 def _object_count(obj):
@@ -56,7 +84,9 @@ def figures_payload(scene, mapping, manifest):
                          'asset': rec.get('asset'), 'icon': rec.get('icon'), 'palette_slot': rec.get('palette_slot'),
                          'count': _object_count(o)})
         out.append({'id': fid, 'title': fig.get('title') or fid, 'caption': fig.get('caption') or '',
+                    'layout': fig.get('layout'), 'direction': fig.get('direction'),
                     'svg': e.get('svg'), 'png': e.get('png'), 'png_backend': e.get('png_backend'),
+                    'svg_file': e.get('svg'), 'png_file': e.get('png'),
                     'objects': objs, 'edges': e.get('edges'), 'assets_used': e.get('assets_used') or {}})
     return out
 
@@ -86,7 +116,19 @@ def reuse_payload(style, mapping, scene):
         'canvas': dict(style.get('canvas') or {}),
         'rules': dict(style.get('rules') or {}),
     }
+    bindings = []
+    for rec in (mapping or {}).get('mappings', []) or []:
+        if isinstance(rec, dict):
+            bindings.append({'figure': rec.get('figure'), 'object': rec.get('object'), 'label': rec.get('label'),
+                             'asset': rec.get('asset'), 'icon': rec.get('icon'), 'palette_slot': rec.get('palette_slot'),
+                             'method': rec.get('method')})
+    asset_index = {}
+    for rec in assets:
+        if rec.get('id') is not None:
+            asset_index[str(rec['id'])] = {'icon': rec.get('icon'), 'glyph': rec.get('glyph'),
+                                           'palette_slot': rec.get('palette_slot')}
     return {'style_schema': style.get('schema'), 'style_tokens': tokens, 'assets': assets, 'unused_assets': unused,
+            'asset_index': asset_index, 'object_bindings': bindings,
             'apply_rules': [
                 'Reuse style_tokens verbatim for any new figure; do not introduce colors, fonts, stroke widths or radii outside them.',
                 'For an asset already listed in assets, reuse its id, icon and glyph fingerprint; for a new object pick the closest existing icon key or extend the icon library with the same flat-tint primitives.',
@@ -103,6 +145,11 @@ def uncertainties_payload(scene, style, mapping, manifest, contract, verificatio
             out.append({'item': 'case adoption', 'detail': str(w)})
     for adj in (style or {}).get('adjustments') or []:
         out.append({'item': 'contrast adjustment', 'detail': str(adj)})
+    for cw in (style or {}).get('contrast_warnings') or []:
+        if isinstance(cw, dict):
+            out.append({'item': 'contrast warning', 'detail': '%s: %s' % (cw.get('token'), cw.get('reason'))})
+        else:
+            out.append({'item': 'contrast warning', 'detail': str(cw)})
     for rec in (mapping or {}).get('unresolved', []) or []:
         if isinstance(rec, dict):
             out.append({'item': 'unresolved object', 'detail': 'figure %s object %s (%s) was not matched to any asset'
@@ -124,6 +171,9 @@ def uncertainties_payload(scene, style, mapping, manifest, contract, verificatio
     if contract and contract.get('found'):
         for w in contract.get('warnings') or []:
             out.append({'item': 'output contract', 'detail': str(w)})
+        for name in contract.get('unfilled') or []:
+            out.append({'item': 'output contract',
+                        'detail': "required field '%s' has no mapped value; emitted as null for manual completion" % name})
     for c in (verification or {}).get('checks', []) or []:
         if not c.get('ok'):
             out.append({'item': 'failed check', 'detail': '%s: %s' % (c.get('id'), c.get('detail'))})
@@ -138,13 +188,14 @@ def uncertainties_payload(scene, style, mapping, manifest, contract, verificatio
     return uniq
 
 
-def build_result(scene, style, mapping, verification, manifest, contract=None, extra_notes=None):
+def build_result(scene, style, mapping, verification, manifest, contract=None, extra_notes=None, outdir=None):
     case_id = (scene or {}).get('case_id') or (style or {}).get('case_id') or (mapping or {}).get('case_id') or ''
     figures = figures_payload(scene, mapping, manifest)
     figure_files = [f['svg'] for f in figures if f.get('svg')]
     preview_files = [f['png'] for f in figures if f.get('png')]
     reuse = reuse_payload(style, mapping, scene)
     verification = verification or {}
+    base_files = figure_files + preview_files + ['style_config.json', 'asset_mapping.json', 'render_manifest.json', 'result.json']
     result = {
         'schema': SCHEMA,
         'case_id': case_id,
@@ -152,6 +203,7 @@ def build_result(scene, style, mapping, verification, manifest, contract=None, e
         'figures': figures,
         'figure_files': figure_files,
         'preview_files': preview_files,
+        'output_files': sorted(set(base_files)),
         'assets': reuse['assets'],
         'style_config': style,
         'style_config_path': 'style_config.json',
@@ -159,6 +211,8 @@ def build_result(scene, style, mapping, verification, manifest, contract=None, e
         'asset_mapping_path': 'asset_mapping.json',
         'reuse': reuse,
         'verification': verification,
+        'metrics': verification.get('metrics') or {},
+        'checks': list(verification.get('checks') or []),
         'uncertainties': [],
         'limits': list(LIMITS),
         'notes': [],
@@ -166,27 +220,60 @@ def build_result(scene, style, mapping, verification, manifest, contract=None, e
         'contract': None,
     }
     contract_info = None
+    unfilled = []
     if isinstance(contract, dict) and contract.get('found'):
-        cc = gs_case.check_contract(contract, result)
-        if cc.get('missing'):
-            for name in list(cc.get('missing') or []):
-                src = _ALIASES.get(name)
-                if src and src in result and name not in result:
-                    result[name] = result[src]
-            cc = gs_case.check_contract(contract, result)
         req_names = list(contract.get('required') or [])
-        missing_names = list(cc.get('missing') or [])
+        cc = gs_case.check_contract(contract, result)
+        scalars = {}
+        for k, v in (contract.get('case_scalars') or {}).items():
+            scalars.setdefault(gs_case._key(str(k)), v)
+        for name in list(cc.get('missing') or []):
+            if name in result:
+                continue
+            src = _alias_source(name)
+            if src and src in result:
+                result[name] = result[src]
+            elif gs_case._key(str(name)) in scalars:
+                result[name] = scalars[gs_case._key(str(name))]
+            else:
+                result[name] = None
+                unfilled.append(name)
+        cc = gs_case.check_contract(contract, result)
+        missing_now = list(cc.get('missing') or [])
         contract_info = {'found': True, 'path': contract.get('path'), 'required': req_names,
-                         'missing': missing_names, 'ok': not missing_names}
-        gs_verify.add_check(verification, 'contract_fields', contract_info['ok'],
-                            ('all %d required fields present' % len(req_names)) if contract_info['ok']
-                            else 'missing: ' + ', '.join(missing_names))
+                         'missing': missing_now, 'unfilled': unfilled, 'filled': len(req_names) - len(unfilled),
+                         'ok': not missing_now}
+        detail = ('all %d required fields present' % len(req_names)) if not missing_now else ('missing: ' + ', '.join(missing_now))
+        if unfilled:
+            detail += '; null-filled for manual completion: ' + ', '.join(unfilled)
+        gs_verify.add_check(verification, 'contract_fields', contract_info['ok'], detail)
+        files_req = list(contract.get('files') or [])
+        if files_req:
+            contract_info['files_required'] = list(files_req)
+            known = set(result.get('output_files') or []) | set(figure_files) | set(preview_files)
+            if isinstance(outdir, str) and os.path.isdir(outdir):
+                for root, dirs, fnames in os.walk(outdir):
+                    for fn in fnames:
+                        known.add(os.path.relpath(os.path.join(root, fn), outdir).replace(os.sep, '/'))
+            f_present = [fp for fp in files_req if gs_case._file_known(fp, known)]
+            f_missing = [fp for fp in files_req if fp not in f_present]
+            contract_info['files_present'] = f_present
+            contract_info['files_missing'] = f_missing
+            gs_verify.add_check(verification, 'contract_files', not f_missing,
+                                ('all %d required files present' % len(files_req)) if not f_missing
+                                else 'missing files: ' + ', '.join(f_missing))
+            if f_missing:
+                contract_info['ok'] = False
         result['verification'] = verification
+        result['checks'] = list(verification.get('checks') or [])
         result['status'] = 'completed' if verification.get('status') == 'passed' else 'partial'
     elif isinstance(contract, dict):
-        contract_info = {'found': False, 'path': contract.get('path'), 'required': [], 'missing': [], 'ok': True}
+        contract_info = {'found': False, 'path': contract.get('path'), 'required': [], 'missing': [],
+                         'unfilled': [], 'ok': True}
     result['contract'] = contract_info
-    result['uncertainties'] = uncertainties_payload(scene, style, mapping, manifest, contract, verification)
+    unc_contract = dict(contract) if isinstance(contract, dict) else {}
+    unc_contract['unfilled'] = list(unfilled)
+    result['uncertainties'] = uncertainties_payload(scene, style, mapping, manifest, unc_contract, verification)
     summary = (mapping or {}).get('summary') or {}
     result['summary'] = {
         'figures': len(figures), 'svg_files': len(figure_files), 'png_files': len(preview_files),
@@ -202,8 +289,9 @@ def build_result(scene, style, mapping, verification, manifest, contract=None, e
              % (case_id, len(figures), len(figure_files), len(preview_files), verification.get('status'))]
     if contract_info is not None:
         if contract_info['found']:
-            notes.append('output contract fields: %s; missing: %s.'
-                         % (', '.join(contract_info['required']) or '-', ', '.join(contract_info['missing']) or 'none'))
+            notes.append('output contract fields: %s; missing: %s%s.'
+                         % (', '.join(contract_info['required']) or '-', ', '.join(contract_info['missing']) or 'none',
+                            ('; null-filled: ' + ', '.join(unfilled)) if unfilled else ''))
         else:
             notes.append('no output_contract block found in case.json; default field set emitted.')
     if scene and (scene.get('adopt_report') or {}).get('heuristic'):

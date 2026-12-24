@@ -303,14 +303,25 @@ def build_figure(scene, style, mapping, fig, drift_index=None):
         if mode == 'free':
             tw = min(156.0, max(96.0, cw / 5.0))
             th = min(190.0, max(110.0, chh / 2.3))
+            raw_pts = []
             for it in items:
                 try:
                     x = float(it['obj'].get('x', 0.5))
                     y = float(it['obj'].get('y', 0.5))
                 except (TypeError, ValueError):
                     x, y = 0.5, 0.5
-                x = max(0.0, min(1.0, x))
-                y = max(0.0, min(1.0, y))
+                raw_pts.append([x, y])
+            xs = [pt[0] for pt in raw_pts]
+            ys = [pt[1] for pt in raw_pts]
+            if any(v < 0.0 or v > 1.0 for v in xs + ys):
+                if min(xs) >= 0.0 and min(ys) >= 0.0 and max(xs) <= W and max(ys) <= H:
+                    raw_pts = [[pt[0] / float(W), pt[1] / float(H)] for pt in raw_pts]
+                else:
+                    span = max(1e-6, max(xs) - min(xs), max(ys) - min(ys))
+                    raw_pts = [[(pt[0] - min(xs)) / span, (pt[1] - min(ys)) / span] for pt in raw_pts]
+            for pt in raw_pts:
+                x = max(0.0, min(1.0, pt[0]))
+                y = max(0.0, min(1.0, pt[1]))
                 cx = content_x0 + tw / 2.0 + x * max(0.0, cw - tw)
                 cy = content_y0 + th / 2.0 + y * max(0.0, chh - th)
                 boxes.append({'cx': cx, 'cy': cy, 'w': tw, 'h': th})

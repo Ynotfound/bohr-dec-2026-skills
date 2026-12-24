@@ -488,10 +488,34 @@ def native_render_png(doc, path, scale=1):
     with open(path, 'wb') as fh:
         fh.write(data)
     return notes
-_CJK_HINTS = ('msyh', 'simhei', 'simsun', 'deng', 'noto', 'wqy', 'droid', 'pingfang', 'heiti', 'unicode', 'yahei')
+_CJK_HINTS = ('msyh', 'simhei', 'simsun', 'deng', 'noto', 'wqy', 'droid', 'pingfang', 'heiti', 'unicode', 'yahei',
+              'ukai', 'uming', 'arphic', 'sourcehan', 'source han', 'fangsong', 'simkai', 'simfang', 'msjh',
+              'hiragino', 'cjk', 'han', 'songti', 'kaiti', 'stsong', 'stkaiti', 'stxihei', 'stfangso', 'stzhongs',
+              'simyou', 'youyuan', 'lisu')
+_FONT_CACHE = {}
+
+
+def _scan_font_dirs(roots):
+    found = []
+    for root in roots:
+        if not root or not os.path.isdir(root):
+            continue
+        try:
+            for cur, dirs, files in os.walk(root):
+                dirs.sort()
+                for fn in sorted(files):
+                    low = fn.lower()
+                    if low.endswith(('.ttf', '.otf', '.ttc')):
+                        found.append(os.path.join(cur, fn))
+        except OSError:
+            pass
+    return found
 
 
 def _font_paths():
+    cache_key = (os.environ.get('SystemRoot') or '', os.environ.get('WINDIR') or '')
+    if cache_key in _FONT_CACHE:
+        return list(_FONT_CACHE[cache_key])
     paths = []
     sysroot = os.environ.get('SystemRoot') or os.environ.get('WINDIR')
     if sysroot:
@@ -512,7 +536,20 @@ def _font_paths():
         '/System/Library/Fonts/Supplemental/Arial.ttf',
         '/Library/Fonts/Arial Unicode.ttf',
     ])
-    return [p for p in paths if os.path.isfile(p)]
+    scan_roots = ['/usr/share/fonts', '/usr/local/share/fonts', '/System/Library/Fonts', '/Library/Fonts']
+    if sysroot:
+        scan_roots.insert(0, os.path.join(sysroot, 'Fonts'))
+    scanned = _scan_font_dirs(scan_roots)
+    scanned.sort(key=lambda p: (0 if _is_cjk_font(p) else 1, p.lower()))
+    paths.extend(scanned)
+    out = []
+    seen = set()
+    for p in paths:
+        if p not in seen and os.path.isfile(p):
+            seen.add(p)
+            out.append(p)
+    _FONT_CACHE[cache_key] = list(out)
+    return out
 
 
 def _is_cjk_font(path):

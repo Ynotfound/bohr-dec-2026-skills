@@ -24,26 +24,27 @@
 | 路径 | 职责 |
 | --- | --- |
 | `SKILL.md` | 入口说明：触发条件、七步工作流、命令示例、`--set` 覆盖、输出契约、限制与异常处置 |
-| `references/style-rules.md` | 9 角色调色板、WCAG 对比度阈值与自动微调、字体/线宽/圆角/画布令牌、SVG 属性锁定约定、审计指标口径 |
+| `references/style-rules.md` | 9 角色调色板、WCAG 对比度阈值、给定色原样保留与派生角色微调、字体/线宽/圆角/画布令牌、SVG 属性锁定约定、审计指标口径 |
 | `references/workflow.md` | 命令与参数参考、清单结构、布局与连线规则、复用流程、退出码 |
-| `references/output-contract.md` | `result.json` 字段定义、契约解析与别名补位、`verification` 结构、`status` 语义 |
-| `scripts/series.py` | CLI：`inspect / style / adopt / map / render / verify / audit / svgscan / contract / result / demo / version` |
-| `scripts/gs_style.py` | 样式令牌收集、默认推导、对比度微调、校验（schema `graphics-series.style/1`） |
+| `references/output-contract.md` | `result.json` 字段定义、契约解析（字段/文件清单）与别名/标量/空值补位、`verification` 结构、`status` 语义 |
+| `scripts/series.py` | CLI：`inspect / style / adopt / map / render / verify / audit / svgscan / contract / result / run / demo / version` |
+| `scripts/gs_style.py` | 样式令牌收集、默认推导、对比度校验（给定色原样保留并告警，派生角色自动微调）、校验（schema `graphics-series.style/1`） |
 | `scripts/gs_icons.py` | 24 个扁平图标（化学反应器、泵、光源、传感器、阀门、电极、加热、分子、电池等）与 12 位几何指纹 |
-| `scripts/gs_case.py` | 案例归一化（中英文字段别名）、素材匹配（显式 id → 精确名 → 角色 → 包含 → 二元组相似度阈值 48 → 关键词）、用量台账、契约解析 |
+| `scripts/gs_case.py` | 案例归一化（中英文字段别名、位置别名、SVG-only 标签抽取）、素材匹配（既有映射复用 → 显式 id → 精确名 → 角色 → 包含 → 二元组相似度阈值 48 → 关键词 → 图标提示回退）、用量台账、契约解析（字段清单与必需文件清单） |
 | `scripts/gs_scene.py` | 确定性 SVG 渲染器（flow/row/grid/free 布局、四方向、连线避让药丸标签、多行文本 `<tspan>` 保字）与漂移基线 |
-| `scripts/gs_png.py` | PNG 后端：`pillow` → `external`（rsvg-convert/inkscape/magick）→ `native`（标准库 SDF 光栅器）级联与回退记录 |
-| `scripts/gs_verify.py` | SVG 审计（调色板/字体/线宽/圆角/图标指纹/标签/数量）、卫生扫描、16 项 `verify` 检查 |
-| `scripts/gs_result.py` | `result.json` 组装：图件清单、复用令牌与规则、不确定性、限制说明、契约检查 |
+| `scripts/gs_png.py` | PNG 后端：`pillow` → `external`（rsvg-convert/inkscape/magick）→ `native`（标准库 SDF 光栅器）级联与回退记录；自动扫描常见字体目录并按中文优先排序 |
+| `scripts/gs_verify.py` | SVG 审计（调色板/字体/线宽/圆角/图标指纹/标签/数量）、卫生扫描、15 项 `verify` 检查；`result` 追加 `contract_fields`（契约列文件时再追加 `contract_files`） |
+| `scripts/gs_result.py` | `result.json` 组装：图件与输出文件清单、复用令牌与规则、不确定性、6 条限制说明、契约字段（别名/标量/空值）与必需文件检查 |
 | `assets/case_demo.json` | 自造虚构样例：8 件虚构素材、3 张虚构图稿（流程 / 电极 / 步骤）、虚构契约 |
-| 仓库 `tests/test_graphics_series_skill.py` | 23 个 `unittest` 用例，覆盖样式数学、对比度、图标库、案例采纳、映射与数量冲突、渲染确定性、PNG 后端、篡改检测、漂移基线、契约、CLI 退出码与端到端演示 |
+| 仓库 `tests/test_graphics_series_skill.py` | 27 个 `unittest` 用例，覆盖包结构、样式数学与给定色保真、对比度、图标库、案例采纳（含 SVG-only 标签抽取与位置别名）、映射与数量冲突（含既有映射复用/图标回退/自动素材）、渲染确定性、PNG 后端与字体发现、篡改检测、漂移基线、契约（字段/文件/空值补位）、CLI 退出码、`run` 成功与失败路径、端到端演示 |
 
 设计要点：
 
-- **一份配置锁全局**：所有图共享同一 `style_config.json`；颜色越界自动按 WCAG 微调并留痕（`adjustments`）；SVG 中以 `class` 与 `data-*` 属性标注对象组、图标组、色位与实例号，外部审计可按同一口径复核。
-- **素材复用可追溯**：每件素材固定图标键、指纹与角色色位，映射表记录每图每对象的绑定依据与得分；用量超过 `available` 会显式告警，未用素材标 `unused`，未命中不猜测而是进入 `unresolved`。
+- **一份配置锁全局**：所有图共享同一 `style_config.json`；case 显式给出的颜色原样保留，对比度不足时记入 `contrast_warnings`（不擅自改动），仅默认推导/派生角色按 WCAG 自动微调并留痕（`adjustments`）；SVG 中以 `class` 与 `data-*` 属性标注对象组、图标组、色位与实例号，外部审计可按同一口径复核。
+- **素材复用可追溯**：每件素材固定图标键、指纹与角色色位，映射表记录每图每对象的绑定依据与得分（含复用既有映射 `reuse` 与图标回退 `icon`/`icon+text`）；用量超过 `available` 会显式告警，未用素材标 `unused`，仍无法确认才进入 `unresolved`；case 无素材台账时由对象标签合成 `auto-*` 素材并提示核对。
 - **科学内容不丢**：标签与说明作为可编辑 `<text>/<tspan>` 保留逐字原文；对象 `count` 展开为实例；连线引用未知对象或零长度时跳过并记录；校验对期望实例数与标签逐项比对。
 - **可复核的对照**：`render --naive` 用同一渲染器注入典型漂移（混色、换字体、变线宽、变圆角、换图标变体并旋转），再用同一审计函数与统一流水线对比，证明指标能区分“统一”与“漂移”。
+- **一键与可续作**：`run` 一步完成 adopt → style → map → render → verify → result（默认读 `/input/case.json`、写 `/app/output` 与 `/app/work`）；任一阶段异常仍写出 `status=failed` 的诚实 `result.json`（退出码 1）。case 引用已确认的样式/映射或传 `--base-style`/`--base-mapping` 时自动作为基底复用，case 显式令牌覆盖基底；仅含 SVG 文本的图会抽取标签生成占位对象并给出核对警告。
 - **确定性**：无时间戳、无随机数；相同输入重复渲染得到字节一致的 SVG（及同后端 PNG），整个技能纯标准库、离线可跑。
 
 ## 好效果
@@ -59,7 +60,7 @@ python3 $SK/scripts/series.py demo --out /tmp/gs-demo --png auto
 
 | 指标 | 统一流水线 | 故意漂移基线 |
 | --- | --- | --- |
-| 校验状态 `verification.status` | `passed`（16 项检查全部通过） | `failed`（`palette_locked`、`fonts_locked`、`strokes_locked`、`radii_locked`、`icons_consistent` 未通过） |
+| 校验状态 `verification.status` | `passed`（15 项 `verify` 检查 + `contract_fields`，共 16 项全部通过） | `failed`（`palette_locked`、`fonts_locked`、`strokes_locked`、`radii_locked`、`icons_consistent` 未通过） |
 | `palette_adherence_pct` | 100.0 | 21.92 |
 | `font_adherence_pct` | 100.0 | 0.0 |
 | `stroke_adherence_pct` | 100.0 | 0.0 |
@@ -88,7 +89,7 @@ python3 $SK/scripts/series.py demo --out /tmp/gs-demo --png auto
 
 其他实测结果：
 
-- 样式对比度：样例给出的 `palette.secondary=#E08A2C` 对白色背景对比度为 2.68（低于 3.0），被自动调为 `#CA7C28` 并记录于 `style_config.adjustments` 与 `result.uncertainties`。
-- `result.json` 状态为 `completed`，`contract.ok=true`（契约要求的 8 个字段全部命中），`summary` 为：图 3、SVG 3、PNG 3、对象 11（映射 11、未解析 0）、素材 8（使用 7、未用 1）、`consistency_index=100.0`；`uncertainties` 共 2 条（启发式采纳提示、对比度微调）。
-- 单元测试：`tests/test_graphics_series_skill.py` 共 23 个用例全部通过，覆盖包结构、样式、图标、采纳、映射、渲染确定性、PNG 后端、校验与篡改、契约、CLI 与端到端演示。
+- 样式对比度：样例给出的 `palette.secondary=#E08A2C` 原样保留（`style_config.adjustments` 为空）；它与 `#FFFFFF` 对比度为 2.68、与 `surface=#F2F6FA` 为 2.47（均低于 3.0），两条告警记入 `style_config.contrast_warnings` 并进入 `result.uncertainties`，由人工决定是否调整。
+- `result.json` 状态为 `completed`，`contract.ok=true`（契约要求的 8 个字段全部命中），`summary` 为：图 3、SVG 3、PNG 3、对象 11（映射 11、未解析 0）、素材 8（使用 7、未用 1）、`consistency_index=100.0`，`output_files` 列出 10 个输出文件；`uncertainties` 共 3 条（1 条启发式采纳提示、2 条 `contrast warning`）；若环境无 Pillow 而回退原生光栅器，每张图另加 3 条 `png preview` 说明（实测 native 后端共 12 条）。
+- 单元测试：`tests/test_graphics_series_skill.py` 共 27 个用例全部通过，覆盖包结构、样式（含给定色保真与基底叠加）、图标、采纳（含 SVG-only 标签抽取与位置别名）、映射（含复用/图标回退/自动素材）、渲染确定性、PNG 后端与字体发现、校验与篡改、契约（字段/文件/空值补位）、CLI `run` 成功与失败路径、端到端演示。
 - 说明：以上结果来自本机以自造样例运行 `demo`；平台隐藏用例的 `case_id`、素材、图稿与契约均不同，会走同一流水线按实际输入生成，**自造样例，不代表官方评分**。

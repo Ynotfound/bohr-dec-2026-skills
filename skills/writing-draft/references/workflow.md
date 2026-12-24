@@ -47,10 +47,10 @@
 
 ## 3. 草稿标记与编译规则
 
-- `[E###]` 或 `[E###,E###]`（3–4 位，简写 `[E9]`→`E009`）：本句证据卡。**必须位于句末标点之前**；句内数字都必须被所标卡之一覆盖。
-- `[@key]` 或 `[@key1; @key2]`：文献卡键。数字制按首次出现编号 `[n]`；作者-年份制渲染 `(Zhang & Patel, 2021)`（`;`/`and`/`&` 分隔作者；>2 位 `et al.`；缺年份 `n.d.`；中文作者同样支持）。未知键渲染 `[?key]` 并报 high 级 `CITATION_UNRESOLVED`。
-- `[[GAP: 文本]]`、`[[GAP 文本]]`、`[[GAP]]`：编译为可见 `[GAP: 文本]`（空为 `[GAP: to be confirmed]`），写入 `gaps`（origin=draft）与 `needs_human_review`。
-- 标记按位置附着到所在句子，形成 `evidence_map.json` 的 `claims`；`result.json.evidence_map` 只保留带 evidence 或 citations 的句子，每条附 `locators`（`来源#卡号=数值`）与 `numbers`（句中数字→匹配卡 ID）；另附 `evidence_detail`（`id/kind/source/locator/quote`，有值时含 `value/unit`，缺卡为 `missing: true`）与 `citation_detail`（`key/label/source/year/title/journal/doi`，缺字段时含 `missing_fields`，未解析为 `unresolved: true`），让 `result.json` 自身可离线核查。
+- `[E###]` 或 `[E###,E###]`（3–4 位，简写 `[E9]`→`E009`；允许标记内空格与全角分隔符 `[ E001 ]`/`[E001，E002]`）：本句证据卡。**必须位于句末标点之前**；句内数字都必须被所标卡之一覆盖。
+- `[@key]` 或 `[@key1; @key2]`（分隔符可为 `;`、`,`、全角 `，` 与 `、`）：文献卡键。数字制按首次出现编号 `[n]`；作者-年份制渲染 `(Zhang & Patel, 2021)`（`;`/`and`/`&` 分隔作者；>2 位 `et al.`；缺年份 `n.d.`；中文作者同样支持）。未知键渲染 `[?key]` 并报 high 级 `CITATION_UNRESOLVED`。
+- `[[GAP: 文本]]`、`[[GAP 文本]]`、`[[GAP]]`：编译为可见 `[GAP: 文本]`（空为 `[GAP: to be confirmed]`），写入 `gaps`（origin=draft）与 `needs_human_review`；草稿里已编译的可见 `[GAP: 文本]`/`[GAP]` 同样识别并记入 `gaps`，因此重编译成稿保持幂等、缺口不丢失也不重复累积（双括号优先，内层不再重复匹配）。
+- 标记按位置附着到所在句子，形成 `evidence_map.json` 的 `claims`；`result.json.evidence_map` 只保留带 evidence 或 citations 的句子，每条附 `locators`（`来源#卡号=数值`）与 `numbers`（句中数字→匹配卡 ID，经卡值 `Decimal` 索引匹配：精确值哈希 + 舍入候选二分窗口，结果与逐卡比对一致、保持原卡片顺序）；另附 `evidence_detail`（`id/kind/source/locator/quote`，有值时含 `value/unit`，缺卡为 `missing: true`）与 `citation_detail`（`key/label/source/year/title/journal/doi`，缺字段时含 `missing_fields`，未解析为 `unresolved: true`），让 `result.json` 自身可离线核查。
 - 参考文献：草稿无 References/参考文献章节且存在被引键时，按引用顺序自动生成章节；已有**空** References 章节时按被引键回填（记入 `changes` 与 `refs_filled_count`）；若全稿无任何 `[@key]` 引用但题面要求 references 且提供了文献卡，则列出全部提供文献（`changes` 记录 `listed_references`），`uncertainty` 说明「no citations were placed ...」，每个未引条目报 `REFERENCE_UNCITED`；草稿已有非空 References 章节则保持原样（可被 `REFERENCE_FIELD_MISSING`/`REFERENCE_UNCITED`/`DUPLICATE_REFERENCE`/`CITATION_TEXT_UNMATCHED` 检查）。缺失字段不补造：缺年份 `(n.d.)`，缺 DOI 不写，不出现双句点。
 - 重建时自动合并 `summary.material_conflicts` 为 `gaps`（origin=material_conflict，含卡片编号）；`status` 与证据状态矛盾时自动降级并在 `changes` 留痕。
 - 修订留痕（`compile_draft(base_text=..., base_name=...)`）：先把基线草稿同样编译成干净稿，再与当前编译稿按块/句子做 `SequenceMatcher` diff，`result.json.revision` 含 `base_draft`、`summary`（added/removed/changed/unchanged 句数与相似度）、`edits_total`、`edits`（最多 400 条，含操作/基线段/当前段），同时向 `changes` 追加一条摘要。单机 `diff` 子命令对任意两文本使用同一算法。

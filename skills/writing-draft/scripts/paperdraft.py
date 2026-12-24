@@ -288,7 +288,7 @@ def cmd_check(args):
         findings.append(pd_check.finding("MANUSCRIPT_UNAVAILABLE", "high",
                                          "no manuscript text found in --manuscript or result.json"))
     else:
-        if re.search(r"\[E\d{3,4}\]|\[@[A-Za-z0-9_.:-]+\]|\[\[\s*GAP", text):
+        if re.search(r"\[\s*E\d{3,4}\s*\]|\[@[A-Za-z0-9_.:-]+\]|\[\[\s*GAP", text):
             findings.append(pd_check.finding("MARKER_RESIDUAL", "high",
                                              "unprocessed markers remain in the manuscript text"))
         parsed = pd_io.parse_markdown_sections(text)

@@ -48,10 +48,10 @@ Markdown：首行 `# 标题`，每节 `## 章节`；正文只用证据卡中的�
 | --- | --- | --- |
 | `[E012]`、`[E012,E015]`（`[E9]` ≡ `[E009]`） | 本句由这些卡支撑 | 从正文移除，写入 `evidence_map` |
 | `[@R1]`、`[@R1; @R3]` | 引用这些文献卡 | 数字制 `[1,3]` 或作者-年份制 `(Zhang & Patel, 2021)` |
-| `[[GAP: 原因]]`、`[[GAP 原因]]`、`[[GAP]]` | 材料缺证据或需确认 | 保留 `[GAP: 原因]`（空为 `to be confirmed`）并记入 `gaps` |
+| `[[GAP: 原因]]`、`[[GAP 原因]]`、`[[GAP]]`（草稿中已编译的可见 `[GAP: 原因]`/`[GAP]` 亦识别） | 材料缺证据或需确认 | 保留 `[GAP: 原因]`（空为 `to be confirmed`）并记入 `gaps`（重复编译幂等） |
 
 需要你判断并写好的规则：
-1. **标记放在句末标点之前**：`Retention was 41.8% [E009] [@R1].`；多卡写 `[E009,E045]`。含数值/单位/样本量/统计量的句子必须带证据标记，且**句中每个数字都被所标卡之一覆盖**（纯数值/stat 卡只用自身值；段落/笔记/图注/行卡用原文全部数字），否则 `CLAIM_EVIDENCE_MISMATCH`；错卡号/文献键为 high 级 `EVIDENCE_UNRESOLVED`/`CITATION_UNRESOLVED`。
+1. **标记放在句末标点之前**：`Retention was 41.8% [E009] [@R1].`；多卡写 `[E009,E045]`；标记内允许空格与全角分隔符（`[ E009 ]`、`[E009，E045]`、`[@R1、@R2]`）。含数值/单位/样本量/统计量的句子必须带证据标记，且**句中每个数字都被所标卡之一覆盖**（纯数值/stat 卡只用自身值；段落/笔记/图注/行卡用原文全部数字），否则 `CLAIM_EVIDENCE_MISMATCH`；错卡号/文献键为 high 级 `EVIDENCE_UNRESOLVED`/`CITATION_UNRESOLVED`。
 2. 材料没有的数值、p 值、误差、文献、DOI、年份一律不编，缺就 `[[GAP: ...]]` 或省略；改述不得引入未支持的数字或强结论。结果段只陈述观察，因果措辞仅在材料有对照/机制证据时用，否则写 "is consistent with / may"。
 3. 章节按题面与模板（Abstract/Introduction/Methods/Results/Discussion/Conclusion/Limitations/References 或中文对应如 `## 摘要`、`## 参考文献`）；缺必需章节是 high 级 `SECTION_MISSING`。
 4. 图表：定义句独占一段写 `Table 1. ...` / `Figure 1. ...`（带分隔符），别处再引用 `Table 1 reports ...`；否则触发 `CAPTION_UNDEFINED`/`CAPTION_UNCITED`/`CAPTION_SEQUENCE_GAP` 等。
@@ -112,4 +112,4 @@ python3 -B "$S/scripts/paperdraft.py" diff --base old.md --revised new.md --out 
 
 - `scripts/paperdraft.py`：入口（`run`/`inspect`/`cards`/`brief`/`notes-init`/`autodraft`/`build`/`check`/`verify`/`diff`/`demo`）；`pd_io.py`（输入/契约/约束/词数/章节）、`pd_materials.py`（PDF/DOCX/XLSX/PPTX/HTML 抽取）、`pd_extract.py`（证据卡）、`pd_check.py`（检查与渲染）、`pd_build.py`（自动草稿/编译/契约填充/diff）、`pd_demo.py`（虚构演示）。
 - `references/workflow.md`：输入发现、notes 字段与令牌、标记细则、自动映射、约束/修订/图表说明；`references/checks.md`：finding 码、数值/引用/字数/术语算法与边界。
-- `assets/` 与 `demo` 全部是**虚构**自造样例，不代表任何官方案例或评分。运行 `python3 -B "$S/scripts/paperdraft.py" demo /app/work/demo` 输出朴素基线 vs 证据映射流水线 vs 自动脚手架对照及 29 项边界自检；详见 `SUBMISSION.md`。仓库 `tests/` 提供 68 个离线用例（含损坏输入/异常降级、嵌套材料发现、未解析令牌、畸形 notes、非 dict 卡片的容错，以及中英文字段别名/边界对象、result.json 自包含与 listed-only 回退、.bib+Markdown 端到端、损坏 case.json 带材料恢复、单文件读取失败容错、材料初稿复用（JSON 字段与 Markdown 文件、中文初稿与全角括号作者-年份引用、数字引用、缺失章节补齐、表格保留、非初稿材料不触发）、`@citations`/`@limitations`/`@issues` 与语言特定摘要/关键词令牌、冲突条件窗口精度、中文单句材料与材料标题抽取）。
+- `assets/` 与 `demo` 全部是**虚构**自造样例，不代表任何官方案例或评分。运行 `python3 -B "$S/scripts/paperdraft.py" demo /app/work/demo` 输出朴素基线 vs 证据映射流水线 vs 自动脚手架对照及 29 项边界自检；详见 `SUBMISSION.md`。仓库 `tests/` 提供 70 个离线用例（含损坏输入/异常降级、嵌套材料发现、未解析令牌、畸形 notes、非 dict 卡片的容错，以及中英文字段别名/边界对象、result.json 自包含与 listed-only 回退、.bib+Markdown 端到端、损坏 case.json 带材料恢复、单文件读取失败容错、材料初稿复用（JSON 字段与 Markdown 文件、中文初稿与全角括号作者-年份引用、数字引用、缺失章节补齐、表格保留、非初稿材料不触发）、`@citations`/`@limitations`/`@issues` 与语言特定摘要/关键词令牌、冲突条件窗口精度、中文单句材料与材料标题抽取、可见 `[GAP: ...]`/`[GAP]` 识别与重编译幂等、间隔/全角分隔标记、数值索引匹配与逐卡比对等价）。

@@ -6,9 +6,10 @@ import pd_io
 import pd_extract
 import pd_check
 
-EV_MARK_RE = re.compile(r"\[(E\d{1,4}(?:\s*[,;]\s*E\d{1,4})*)\]")
+EV_MARK_RE = re.compile(r"\[\s*(E\d{1,4}(?:[ \t]*[,;，；][ \t]*E\d{1,4})*)\s*\]")
 CITE_MARK_RE = re.compile(r"\[(@[^\]\[]+)\]")
 GAP_MARK_RE = re.compile(r"\[\[\s*GAP\b\s*:?\s*([^\[\]]*?)\s*\]\]")
+GAP_VISIBLE_RE = re.compile(r"\[GAP\b(?:\s*:\s*([^\[\]]*?))?\s*\]")
 SECTION_FIELDS = ("data_availability", "funding", "author_contributions",
                   "conflict_of_interest", "ethics", "acknowledgements", "limitations",
                   "keywords", "supplementary")
@@ -137,7 +138,8 @@ def resolve_block(block, state, heading):
             clean_parts.append("\n")
             pos += 1
         matches = []
-        for rx, kind in ((EV_MARK_RE, "ev"), (CITE_MARK_RE, "cite"), (GAP_MARK_RE, "gap")):
+        for rx, kind in ((EV_MARK_RE, "ev"), (CITE_MARK_RE, "cite"),
+                         (GAP_MARK_RE, "gap"), (GAP_VISIBLE_RE, "gap")):
             for m in rx.finditer(line):
                 matches.append((m.start(), m.end(), kind, m))
         matches.sort(key=lambda x: (x[0], x[1]))
@@ -154,14 +156,14 @@ def resolve_block(block, state, heading):
             clean_parts.append(chunk)
             pos += len(chunk)
             if kind == "ev":
-                ids = [canonical_ev_id(x.strip()) for x in re.split(r"[,;]", m.group(1)) if x.strip()]
+                ids = [canonical_ev_id(x.strip()) for x in re.split(r"[,;，；]", m.group(1)) if x.strip()]
                 events.append({"pos": pos, "kind": "ev", "ids": ids})
                 state["markers"] += len(ids)
                 cursor = e
                 if rest.startswith(" ") and clean_parts[-1].endswith(" "):
                     cursor = e + 1
             elif kind == "cite":
-                keys = [k.strip().lstrip("@") for k in re.split(r"[;,]", m.group(1)) if k.strip().lstrip("@")]
+                keys = [k.strip().lstrip("@") for k in re.split(r"[,;，；、]", m.group(1)) if k.strip().lstrip("@")]
                 rep = state["render_citation"](keys)
                 events.append({"pos": pos, "kind": "cite", "keys": keys})
                 clean_parts.append(rep)

@@ -1,7 +1,9 @@
 """Verification checks for evidence-mapped scientific drafts."""
 from __future__ import annotations
 import re
+from bisect import bisect_left, bisect_right
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, ROUND_HALF_EVEN, ROUND_DOWN
+from functools import lru_cache
 import pd_io
 import pd_extract
 
@@ -26,25 +28,39 @@ def finding(code, severity, detail, **extra):
     return out
 
 
-def _dec(value):
-    text = pd_io.clean_number_text(value)
+@lru_cache(maxsize=131072)
+def _clean_cached(text):
+    return pd_io.clean_number_text(text)
+
+
+@lru_cache(maxsize=131072)
+def _dec_text(text):
     try:
         return Decimal(text)
     except (InvalidOperation, ValueError):
         return None
 
 
+def _dec(value):
+    return _dec_text(_clean_cached(str(value)))
+
+
+def _precision_quantum(text):
+    places = len(text.split(".")[1]) if "." in text else 0
+    return Decimal(1).scaleb(-places) if places else None
+
+
 def values_match(draft_value, card_value):
-    a, b = _dec(draft_value), _dec(card_value)
+    text = _clean_cached(str(draft_value))
+    a = _dec_text(text)
+    b = _dec_text(_clean_cached(str(card_value)))
     if a is None or b is None:
         return False
     if a == b:
         return True
-    text = pd_io.clean_number_text(draft_value)
-    places = len(text.split(".")[1]) if "." in text else 0
-    if places == 0:
+    quantum = _precision_quantum(text)
+    if quantum is None:
         return False
-    quantum = Decimal(1).scaleb(-places)
     for mode in (ROUND_HALF_UP, ROUND_HALF_EVEN, ROUND_DOWN):
         try:
             if b.quantize(quantum, rounding=mode) == a:
@@ -64,8 +80,48 @@ def index_cards(cards_obj):
     }
 
 
+def _num_index(idx):
+    cache = idx.get("_num_index")
+    if isinstance(cache, dict):
+        return cache
+    nums = idx.get("nums") or []
+    exact, pairs = {}, []
+    for pos, card in enumerate(nums):
+        dec = _dec(card.get("value"))
+        if dec is None or not dec.is_finite():
+            continue
+        exact.setdefault(dec, []).append(pos)
+        pairs.append((dec, pos))
+    pairs.sort(key=lambda item: (item[0], item[1]))
+    cache = {"exact": exact, "vals": [p[0] for p in pairs], "pos": [p[1] for p in pairs]}
+    idx["_num_index"] = cache
+    return cache
+
+
+def _matching_positions(value, idx):
+    cache = _num_index(idx)
+    text = _clean_cached(str(value))
+    a = _dec_text(text)
+    if a is None or not a.is_finite():
+        return []
+    found = set(cache["exact"].get(a, ()))
+    quantum = _precision_quantum(text)
+    if quantum is not None:
+        try:
+            lo = bisect_left(cache["vals"], a - quantum)
+            hi = bisect_right(cache["vals"], a + quantum)
+        except (InvalidOperation, ValueError):
+            lo, hi = 0, 0
+        nums = idx["nums"]
+        for pos in cache["pos"][lo:hi]:
+            if pos not in found and values_match(value, nums[pos]["value"]):
+                found.add(pos)
+    return sorted(found)
+
+
 def find_number_matches(value, unit, idx):
-    hits = [c for c in idx["nums"] if values_match(value, c["value"])]
+    nums = idx["nums"]
+    hits = [nums[i] for i in _matching_positions(value, idx)]
     if not hits:
         return [], []
     u = pd_extract.norm_unit(unit)

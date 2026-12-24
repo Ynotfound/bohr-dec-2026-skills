@@ -2279,5 +2279,97 @@ class TestDraftReuseAndTokens(Base):
         self.assertNotIn("## 材料与方法\n\n[[GAP", out)
 
 
+class TestV8VisibleGapsAndFastMatching(Base):
+    def test_visible_gap_markers_and_recompile(self):
+        draft = ("# T\n\n## Abstract\nRetention was 41.8% [E001].\n\n"
+                 "## Results\nRetention was 41.8% [ E001 ].\n\n"
+                 "## Discussion\nRetention was 41.8% [E001，E002] [[GAP double]] [@R1].\n"
+                 "Visible gap [GAP: missing stats].\nBare gap [GAP].\n")
+        notes = {"sections_required": ["results", "discussion"], "status": "complete"}
+        with tempfile.TemporaryDirectory() as tmp:
+            cp, tmp, inp, cards_path, _ = self.build(tmp, draft, notes)
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            res = self.read_result(tmp)
+            self.assertEqual(res["status"], "partial")
+            texts = [g["text"] for g in res["gaps"] if g.get("origin") == "draft"]
+            self.assertIn("missing stats", texts)
+            self.assertIn("to be confirmed", texts)
+            self.assertIn("double", texts)
+            self.assertIn("missing stats", res["needs_human_review"])
+            ms = (Path(tmp) / "out" / "manuscript.md").read_text("utf8")
+            self.assertIn("[GAP: missing stats]", ms)
+            self.assertIn("[GAP: to be confirmed]", ms)
+            self.assertNotIn("[[", ms)
+            mapped = [e for e in res["evidence_map"] if "41.8%" in e["claim"]]
+            self.assertGreaterEqual(len(mapped), 3)
+            self.assertEqual(mapped[0]["evidence"], ["E001"])
+            self.assertEqual(mapped[-1]["evidence"], ["E001", "E002"])
+            cp2 = run_cli("check", "--case", inp / "case.json", "--cards", cards_path,
+                          "--result", Path(tmp) / "out" / "result.json")
+            self.assertEqual(cp2.returncode, 0, cp2.stdout[-1500:])
+            self.assertEqual(json.loads(cp2.stdout)["severity"].get("high", 0), 0)
+            draft_path = Path(tmp) / "draft2.md"
+            draft_path.write_text(ms, encoding="utf8")
+            cp3 = run_cli("build", "--case", inp / "case.json", "--cards", cards_path,
+                          "--draft", draft_path, "--out", Path(tmp) / "out2")
+            self.assertEqual(cp3.returncode, 0, cp3.stderr)
+            res2 = json.loads((Path(tmp) / "out2" / "result.json").read_text("utf8"))
+            self.assertEqual(res2["manuscript"], ms)
+            self.assertEqual(res2["status"], "partial")
+            texts2 = [g["text"] for g in res2["gaps"] if g.get("origin") == "draft"]
+            self.assertEqual(texts2, texts)
+
+    def test_number_matching_index_matches_bruteforce(self):
+        cards_obj = {"cards": [
+            {"id": "E101", "kind": "number", "value": "41.8", "unit": "%"},
+            {"id": "E102", "kind": "number", "value": "41.83", "unit": "%"},
+            {"id": "E103", "kind": "stat", "value": "7.5", "unit": "mg/kg"},
+            {"id": "E104", "kind": "number", "value": "41.80", "unit": ""},
+            {"id": "E105", "kind": "number", "value": "-3.2", "unit": ""},
+            {"id": "E106", "kind": "number", "value": "1.2e3", "unit": ""},
+            {"id": "E107", "kind": "number", "value": "n/a", "unit": ""},
+            {"id": "E108", "kind": "number", "value": "1200", "unit": "kg"},
+            {"id": "E109", "kind": "number", "value": "41.8", "unit": "%"},
+            {"id": "E110", "kind": "number", "value": "0", "unit": ""},
+            {"id": "E111", "kind": "number", "value": "-0.0", "unit": ""},
+            {"id": "E112", "kind": "number", "value": "-3.24", "unit": ""},
+        ]}
+        idx = pd_check.index_cards(cards_obj)
+
+        def brute(value, unit):
+            hits = [c for c in idx["nums"] if pd_check.values_match(value, c["value"])]
+            if not hits:
+                return [], []
+            u = pd_extract.norm_unit(unit)
+            if u:
+                compat = [c for c in hits if pd_extract.norm_unit(c.get("unit")) == u]
+                if compat:
+                    return compat, []
+                unitted = [c for c in hits if pd_extract.norm_unit(c.get("unit"))]
+                if unitted:
+                    return hits, unitted
+            return hits, []
+
+        queries = [("41.8", "%"), ("41.8", ""), ("41.83", "%"), ("42", "%"), ("41.79", "%"),
+                   ("7.5", "mg/kg"), ("7.51", "mg/kg"), ("7.5", "g/kg"), ("-3.2", ""),
+                   ("-3.25", ""), ("1200", ""), ("1200", "kg"), ("1.2", ""), ("1.2e3", ""),
+                   ("n/a", ""), ("", ""), ("0", ""), ("0.0", ""), ("41.80", "%")]
+        for value, unit in queries:
+            got = pd_check.find_number_matches(value, unit, idx)
+            expected = brute(value, unit)
+            self.assertEqual([c["id"] for c in got[0]], [c["id"] for c in expected[0]],
+                             (value, unit))
+            self.assertEqual(got[1], expected[1], (value, unit))
+        self.assertIn("_num_index", idx)
+        self.assertEqual([c["id"] for c in pd_check.find_number_matches("41.8", "%", idx)[0]],
+                         ["E101", "E102", "E109"])
+        self.assertEqual([c["id"] for c in pd_check.find_number_matches("1200", "", idx)[0]],
+                         ["E106", "E108"])
+        self.assertEqual([c["id"] for c in pd_check.find_number_matches("-3.2", "", idx)[0]],
+                         ["E105", "E112"])
+        self.assertEqual([c["id"] for c in pd_check.find_number_matches("0", "", idx)[0]],
+                         ["E110", "E111"])
+
+
 if __name__ == "__main__":
     unittest.main()

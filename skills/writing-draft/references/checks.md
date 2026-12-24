@@ -36,7 +36,7 @@
 | `CONTRACT_FIELD_EMPTY` | high/low | 字段为 null/空串/空列表/空字典（required 为 high，可选为 low） | 用 notes 显式填充或说明 |
 | `CASE_ID_MISMATCH` / `CASE_ID_MISSING` | high/medium | case_id 与 case.json 不一致或缺失 | 保留原 case_id |
 | `STATUS_INVALID` | medium | status 不在 complete/partial/needs_review/failed | 修正 |
-| `MARKER_RESIDUAL` | high | 稿件残留 `[E###]`、`[@...]`、`[[GAP` | 用 `build`/`run` 输出替换 |
+| `MARKER_RESIDUAL` | high | 稿件残留 `[E###]`（含 `[ E001 ]` 间隔写法）、`[@...]`、`[[GAP` | 用 `build`/`run` 输出替换 |
 | `MANUSCRIPT_UNAVAILABLE` | high | `check` 找不到稿件文本 | 检查契约的稿件字段或传 `--manuscript`；`result.json` 顶层 `manuscript` 可直接读取 |
 
 ## 2. 数值抽取与匹配
@@ -45,7 +45,7 @@
 - 单元模式优先于通用数字：`x ± s`、`SD 4.7`/`SE`/`SEM`（独立 `stat` 卡，单位 `sd`）、`p < / = / > 0.05`（可带 `-values`）、`n = 12`、`12-fold`、科学计数（带单位时）、区间 `10-20%`/`5 to 10 mg/kg`（仅当区间后带单位时拆成两端同单位数值；无单位区间留给通用规则）、固定 `NUM` 组合；最后通用数字须带单位、带小数点或整数位 ≥3 才收录（避免章节号、纯小整数噪声）。
 - 单位表覆盖常见 SI、浓度、时间、温度、计数、`%`（含全角）、`mg kg-1` 复合单位与 `w/w` 等；抽取时把 `％→%`、`℃→°C`、`µ→μ` 规范显示，`norm_unit` 进一步小写、去空格并把 `mg kg-1`/`mg kg−1`/`mg·kg-1` 归为 `mg/kg`；不做换算（mg/L 与 g/L 不同并报 `UNIT_MISMATCH`）。
 - 句切分：句末 `.!?。！？` 后断句，但 `et al.`、`Fig.`、`Eq.`、`vs.`、`No.`、`Tab.`、`Ref.`、`ca.`、`e.g.`、`i.e.`、`Dr.`、`St.` 等缩写与首字母缩写（`J. Smith`）处不断句；小数点（`41.8%`）不断句。断句用于 evidence_map 与 `CLAIM_EVIDENCE_MISMATCH`。
-- 匹配：`Decimal` 相等，或卡片值按稿件的小数位数四舍五入（HALF_UP/HALF_EVEN/DOWN）后相等且稿件至少保留 1 位小数；整数舍入（41.8→42）不算匹配。
+- 匹配：`Decimal` 相等，或卡片值按稿件的小数位数四舍五入（HALF_UP/HALF_EVEN/DOWN）后相等且稿件至少保留 1 位小数；整数舍入（41.8→42）不算匹配。匹配对卡片值建立 `Decimal` 索引（精确值哈希表 + 舍入候选 `[a−q, a+q]` 二分窗口，数值文本解析 `lru_cache` 复用），与逐卡线性比对结果一致且保持原卡片顺序；数百数值卡的案例仍保持近线性耗时。
 - 稿件扫描前屏蔽（等长空格替换）：DOI、URL、行内代码、`[GAP: ...]`、`[n,m]` 数字引用、`Figure/Table/Fig./表/图 N` 标签编号、`(Author, Year)` 与 `Author et al. (Year)` 年份（含中文 `(陈明 & 李华, 2022)` 等括号年份）。参考文献章节整体跳过。
 - 摘要-正文核对：摘要每个数值令牌须在 Methods/Results/Discussion/Conclusion 找到相等或可舍入对齐的值。
 
@@ -94,5 +94,7 @@
 - 文档解析是纯标准库：PDF 支持常见未加密文本 PDF（Flate/ASCIIHex/ASCII85、ObjStm、ToUnicode、Identity-H），不支持加密 PDF、扫描 OCR、LZW/JPEG 流与复杂排版重排；DOCX/XLSX/PPTX 只读正文/单元格/幻灯片文本，不读批注/脚注/图表/公式；HTML 只剥离标签。解析失败或无法提取时返回 warning，不中断流水线，也不编造内容。
 - `.bib/.bibtex` 解析只覆盖常见 BibTeX 字段（作者/年份/标题/期刊/DOI/卷期页/URL），不处理 LaTeX 宏、字符串拼接与交叉引用；解析或读取失败的文件记 warning 不中断其余材料。
 - `build`/`run` 不调用模型、不联网、不修改输入文件；相同输入逐字节重现（`verify`）。
+- 草稿中已编译的可见 `[GAP: ...]`/`[GAP]` 与 `[[GAP...]]` 等效并记入 `gaps`（重编译幂等）；正文若要讨论 “GAP” 缩写，避免写成独立方括号 `[GAP]` 或 `[GAP: ...]`。
+- 证据/引用标记允许内部空格与全角分隔符（`[ E001 ]`、`[E001，E002]`、`[@R1、@R2]`）。
 - 初稿复用（`existing_draft`）基于键名/文件名与 Markdown 标题启发式，只改写内联引用形态与追加缺失章节，不改写原句文字、不重排表格；原稿已有的错误数值/引用仍按常规检查报出（如 `[n]` 乱序时不自动重排，原 References 章节保持原样）；单句/弱键材料可能不被识别为初稿，此时按常规脚手架生成。表格行与题注原样保留，不额外挂句内标记（题注行首加一个标记）。
 - 自动脚手架跳过重复句时以「原文行」与「小写子句」两个集合分别去重，中文或无大写字母的单句材料不会被误当重复丢弃；材料中含 `Title:`/`题目：`/`标题：` 行时用作草稿标题（可由 `notes.title` 或 case 标题字段覆盖）。

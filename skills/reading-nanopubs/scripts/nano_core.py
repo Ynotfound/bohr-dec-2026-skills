@@ -60,7 +60,7 @@ def split_sentences(text):
 	if _x:
 		_c.append(_x)
 	return _c
-_VB=("show indicate suggest confirm demonstrate reveal correlate associate increase decrease reduce enhance improve inhibit activate promote suppress remove preserve contain achieve reach yield report observe measure exhibit display present omit lose exceed outperform surpass depend differ occur exist appear seem contribute reflect represent correspond involve include consist comprise compose retain maintain bind adsorb degrade oxidize eliminate generate produce form provide allow require need use apply test evaluate compare change stay remain keep grow drop decline match equal dominate control determine scale tend shift move transfer separate capture trap release consume destroy attack quench recycle reuse recover regenerate drive lead result cause affect influence follow support prevent block boost").split()
+_VB=("show indicate suggest confirm demonstrate reveal correlate associate increase decrease reduce enhance improve inhibit activate promote suppress remove preserve contain achieve reach yield report observe measure exhibit display present omit lose exceed outperform surpass depend differ occur exist appear seem contribute reflect represent correspond involve include consist comprise compose retain maintain bind adsorb degrade oxidize eliminate generate produce form provide allow require need use apply test evaluate compare change stay remain keep grow drop decline match equal dominate control determine scale tend shift move transfer separate capture trap release consume destroy attack quench recycle reuse recover regenerate drive lead result cause affect influence follow support prevent block boost inactivate mineralize mineralise decompose scavenge immobilize immobilise volatilize volatilise hydrolyze hydrolyse cleave sequester shorten shrink accelerate prolong").split()
 _vs=set()
 for _b in _VB:
 	_vs.update((_b,_b+"s",_b+"es",_b+"ed",_b+"ing"))
@@ -169,9 +169,9 @@ RELATION_RULES=[(r,re.compile(p,re.I))for r,p in[
 ("inhibits",r"\binhibit\w*\b|\bsuppress\w*\b|\bblock(?:s|ed|ing)?\b|抑制|阻断|阻碍"),
 ("activates",r"\bactivat\w*\b|\bcataly[sz](?:e|es|ed|ing|er|ers)\b|\bcatalysis\b|激活|催化(?!剂)"),
 ("outperforms",r"\boutperform\w*\b|\bsuperior\s+to\b|\bbetter\s+than\b|\bhigher\s+than\b|\bmore\s+\w+\s+than\b|\bgreater\s+than\b|\bexceed\w*\s+(?:that|those)\s+of\b|\bsurpass\w*\b|优于|高于|超过|强于|好于"),
-("enhances",r"\benhanc\w*\b|\bimprov\w*\b|\bpromot\w*\b|\bboost\w*\b|\boptimi[sz]\w*\b|\bfacilitat\w*\b|增强|改善|促进|优化"),
-("decreases",r"\bdecreas\w*\b|\blower\b|\breduc\w*\b|\bdiminish\w*\b|\bdeclin\w*\b|\bfell\b|\bdrop(?:s|ped|ping)?\b|\bdownregulat\w*\b|\bremov(?:e|es|ed|ing)\b|\bloss\b|\blost\b|降低|减少|减小|下降|削弱|缩短|去除(?!率)|移除|清除"),
-("increases",r"\bincreas\w*\b|\bhigher\b|\bgreater\b|\belevat\w*\b|\bris(?:e|es|ing|en)\b|\bgrew\b|\bgrown\b|\bgain\w*\b|\bupregulat\w*\b|\brose\b|增加|提高|提升|升高|增大|上升|增长|延长"),
+("enhances",r"\benhanc\w*\b|\bimprov\w*\b|\bpromot\w*\b|\bboost\w*\b|\boptimi[sz]\w*\b|\bfacilitat\w*\b|\baccelerat\w*\b|增强|改善|促进|优化"),
+("decreases",r"\bdecreas\w*\b|\blower\b|\breduc\w*\b|\bdiminish\w*\b|\bdeclin\w*\b|\bfell\b|\bdrop(?:s|ped|ping)?\b|\bdownregulat\w*\b|\bremov(?:e|es|ed|ing)\b|\bdegrad(?:e|es|ed|ing)\b|\badsorb(?:s|ed|ing)?\b|\beliminat(?:e|es|ed|ing)\b|\binactivat(?:e|es|ed|ing)\b|\bminerali[sz](?:e|es|ed|ing)\b|\bdecompos(?:e|es|ed|ing)\b|\bdestro(?:y|ys|yed|ying)\b|\bquench(?:es|ed|ing)?\b|\bimmobili[sz](?:e|es|ed|ing)\b|\bvolatili[sz](?:e|es|ed|ing)\b|\bhydroly[sz](?:e|es|ed|ing)\b|\bcleav(?:e|es|ed|ing)\b|\bsequest(?:er|ers|ered|ering)\b|\bshorten\w*\b|\bshrink\w*\b|\bscaveng(?:ed|es)\b|\bloss\b|\blost\b|降低|减少|减小|下降|削弱|缩短|去除(?!率)|移除|清除|降解|吸附|灭活|矿化"),
+("increases",r"\bincreas\w*\b|\bhigher\b|\bgreater\b|\belevat\w*\b|\bris(?:e|es|ing|en)\b|\bgrew\b|\bgrown\b|\bgain\w*\b|\bupregulat\w*\b|\brose\b|\bprolong\w*\b|增加|提高|提升|升高|增大|上升|增长|延长"),
 ("causes",r"\bcaus\w*\b|\battribut\w*\s+to\b|\bdue\s+to\b|\bresponsible\s+for\b|\bas\s+a\s+result\b|\bbecause\b|\bowing\s+to\b|导致|引起|归因于|由于"),
 ("leads_to",r"\blead(?:s|ing)?\s+to\b|\bled\s+to\b|\bresults?\s+in\b|\bresulted\s+in\b|\bresulting\s+in\b|从而|进而|致使"),
 ("associated_with",r"\bcorrelat\w*\b|\bassociat\w*\b|\brelated\s+to\b|\blinked\s+to\b|\bcoincid\w*\b|相关|关联"),
@@ -184,10 +184,22 @@ COMP=re.compile(r"\b(?:higher|greater|more|better|faster|stronger|superior|large
 def gf(text,kind="root",has_value=False,lead_cmp=False):
 	if lead_cmp and COMP.search(text):
 		return "outperforms"
+	pos={}
 	for _b,_a in RELATION_RULES:
-		if _a.search(text):
+		if _b in pos:
+			continue
+		m=_a.search(text)
+		if m:
+			pos[_b]=m.start()
+	if not pos:
+		return{"inference":"suggests","causal":"causes"}.get(kind,"has_value" if has_value else "states")
+	for _c in("leads_to","causes"):
+		if _c in pos and all(pos[_c]<=p for p in pos.values()):
+			return _c
+	for _b,_a in RELATION_RULES:
+		if _b in pos:
 			return _b
-	return{"inference":"suggests","causal":"causes"}.get(kind,"has_value" if has_value else "states")
+	return"states"
 gd=re.compile(r"^(?:in\s+contrast(?:\s+to\s+[^,]{1,80})?|however|moreover|furthermore|additionally|meanwhile|overall|" r"in\s+summary|interestingly|notably|finally|first|second|third|next|similarly|consequently|therefore|thus|hence|specifically|" r"in\s+particular|instead|in\s+addition|by\s+comparison|in\s+comparison|in\s+fact|indeed|surprisingly|importantly|" r"consistently|accordingly|then|herein|here|recently|currently|previously|" r"in\s+this\s+(?:study|work|paper|report)|in\s+the\s+present\s+(?:study|work)|to\s+this\s+end|in\s+general|" r"taken\s+together|collectively|for\s+example|for\s+instance|in\s+turn|as\s+a\s+result|further)[,\s]+",re.I)
 LEAD=re.compile(r"^(?:(?:compared\s+(?:with|to)|relative\s+to|in\s+contrast\s+to|in\s+comparison\s+(?:with|to)|unlike|versus|vs\.?)\s+[^,]{1,90}|" r"as\s+(?:shown|reported|described|noted|illustrated|expected|observed)(?:\s+in\s+[^,]{1,30})?|" r"in\s+addition\s+to\s+[^,]{1,60}|given\s+that\s+[^,]{1,80}|despite\s+[^,]{1,80}|according\s+to\s+[^,]{1,60}|"r"(?:after|during|before|over)\s+[^,]{1,50}|" r"(?:when|if|while|after)\s+(?:compared\s+(?:with|to)|tested|measured|evaluated|heated)\s+[^,]{0,60})\s*,\s*",re.I)
 GSUB=re.compile(r"^(?:although|though|even\s+though|while|whereas|because|since|when|whenever|if|unless|after|before|once)\b\s*",re.I)
@@ -214,12 +226,28 @@ def gk(tail):
 	_parts=re.split(r"\s+(?:under|within|after|before|during|when|for|from|using|by)\s+",tail,maxsplit=1,flags=re.I)
 	_head=_parts[0].strip(" ,;:")
 	if _head:
+		_head=re.sub(r"^(?:by|to)\s+","",_head,flags=re.I).strip(" ,;:")
+		_mt=re.search(r"\s+to\s+([a-z]{3,})\b",_head)
+		if _mt and gv.fullmatch(_mt.group(1)):
+			_cut=_head[:_mt.start()].strip(" ,;:")
+			if _cut.lower() in("able","unable","capable","possible","likely","unlikely","ready","easy","hard","difficult"):
+				_cut=_head[_mt.end():].strip(" ,;:")
+			_head=_cut
+	if _head:
 		return _head
 	_m=re.match(r"(?:under|within|after|before|during|when|for|from|using|by|with|at|in|to|of)\s+(.+)",tail,re.I)
 	return(_m.group(1).strip(" ,;:")if _m else tail.strip(" ,;:"))
 gj=re.compile(r"^(?:and|but|however|whereas|while|yet|then|thus|therefore|that)\b[\s,]*",re.I)
 gi=AUX
-gr=re.compile(r"\s+(?:therefore|thus|hence|consequently|also|then|furthermore|moreover|often|frequently|generally|typically|usually|always|never|only|still|even|significantly|substantially|markedly|greatly|dramatically|rapidly|slowly|strongly|weakly|partially|completely|fully)\s*$",re.I)
+ADV_BASE=("also|often|frequently|generally|typically|usually|significantly|substantially|markedly|greatly|dramatically|"
+ "rapidly|slowly|strongly|weakly|partially|completely|fully|sharply|drastically|efficiently|effectively|readily|easily|"
+ "clearly|consistently|gradually|negligibly|slightly|moderately|remarkably|notably|obviously|apparently|roughly|"
+ "nearly|almost|considerably|marginally|appreciably|sustainably|successfully|totally|virtually|potentially|favorably|"
+ "favourably|simultaneously|subsequently|eventually|initially|steadily|continuously|preferentially|selectively")
+ADV_RE=re.compile(r"^(?:(?:"+ADV_BASE+r")\b[\s,;]*)+$",re.I)
+ADV_LEAD=re.compile(r"^(?:(?:"+ADV_BASE+r")\b[\s,;]*)+",re.I)
+AUX_TAIL=re.compile(r"\s+(?:is|are|was|were|be|been|being|has|have|had|do|does|did|will|would|can|could|may|might|shall|should|must)\s*$",re.I)
+gr=re.compile(r"\s+(?:"+ADV_BASE+r"|therefore|thus|hence|consequently|furthermore|moreover|always|never|only|still|even|further|then|not)\s*$",re.I)
 PRON=re.compile(r"(?:it|they|its|their|his|her|he|she)\b",re.I)
 def starts_verb(s):
 	if gx.match(s):
@@ -252,18 +280,15 @@ def build_obj(rel,full,rest):
 			_c=mt.group(1).strip(" ,;:")
 	if not _c and rest:
 		_f=rest
-		_skipped=0
-		for _ in range(5):
+		for _ in range(7):
 			mm=gv.search(_f)
 			if not mm:
 				break
-			if _skipped and mm.start()>12:
-				break
 			_head=_f[:mm.start()].strip(" ,;:")
-			if _head and not re.fullmatch(r"(?:not|also|often|frequently|generally|typically|usually|significantly|substantially|markedly|greatly|rapidly|slowly|strongly|weakly|partially|completely|fully|further|then|thus|still|only|even)",_head,re.I):
+			if _head and not re.fullmatch(r"(?:not|only|still|even|further|then|thus)",_head,re.I) and not ADV_RE.fullmatch(_head):
 				break
 			_f=_f[mm.end():].lstrip(" ,;:")
-			_skipped+=1
+		_f=ADV_LEAD.sub("",_f).strip()or _f
 		_c=gk(_f)
 		if not _c and _f.strip():
 			_c=_f.strip(" ,;:")
@@ -311,7 +336,12 @@ def analyze(text,kind,hedges=None):
 		subj=gr.sub("",subj).strip(" ,;:")
 		subj=re.sub(r"^在[^，。；,;]{1,30}?(?:下|时|中|后|前)","",subj).strip(" ,;:")
 		subj=re.sub(r"在[^，。；,;]{1,30}?(?:下|时|中)$","",subj).strip(" ,;:")
-		subj=re.sub(r"\s+(?:is|are|was|were|be|been|being|has|have|had|do|does|did|will|would|can|could|may|might|shall|should|must)\s*$","",subj,flags=re.I).strip(" ,;:")
+		subj=subj.strip(" ,;:")
+		for _ in range(4):
+			_ns=AUX_TAIL.sub("",subj).strip(" ,;:")
+			if _ns==subj:
+				break
+			subj=_ns
 	if subj and subj.lower()=="there":
 		mt=re.search(r"\bbetween\s+([^,;(]+?)(?=\s+and\s+|\s*[,;(]|$)",_full,re.I)
 		subj=mt.group(1).strip()if mt else None
@@ -437,6 +467,9 @@ def build_result(wo,raw=None,input_label=None,command=None,_lim=None,_raw=None,_
 			if c["claim_id"]in _o:
 				c["checks"].append({"code":"NUMERIC_CONFLICT","severity":"info","message":_u})
 	_L=[{"code":u.get("code"),"severity":u.get("severity","warn"),"message":u.get("message",""),"related_claim":u.get("related_claim")}for u in wo.get("ingestion_uncertainties",[])]
+	_ig=wo.get("ingestion")if isinstance(wo.get("ingestion"),dict)else{}
+	if command=="curate-fallback":
+		_L.insert(0,{"code":"CURATION_INPUT_ERROR","severity":"warn","message":("curation file not usable (%s); deterministic auto extraction used instead"%str(_ig.get("curation_error")or"unknown"))[:240],"related_claim":None})
 	_G={"EVIDENCE_NOT_AT_OFFSETS","EMPTY_EVIDENCE","CLAIM_NOT_VERBATIM","NUMBER_UNSUPPORTED","OVERBROAD_CLAIM","EVIDENCE_TOO_LONG","RELATION_CUE_CONFLICT"}
 	for c in _f:
 		for ck in c["checks"]:
@@ -471,7 +504,7 @@ def build_result(wo,raw=None,input_label=None,command=None,_lim=None,_raw=None,_
 		_C[c["relation"]]=_C.get(c["relation"],0)+1
 	_m=any(ck["severity"]=="error"for ck in _l)
 	_n=any(ck["severity"]=="warn"for ck in _l)or _F.get("warn",0)>0
-	_I="failed"if _m else("cannot_determine"if not _f else("partial"if _n else"success"))
+	_I="failed"if _m else("cannot_determine"if not _f else("partial"if _n or command=="curate-fallback"else"success"))
 	_t=list(_x.get("missing_fields",[]))
 	_cu=sum(1 for c in _f if isinstance(c.get("curation"),dict))
 	_rs=sum(1 for c in _f if isinstance(c.get("curation"),dict)and c["text"]!=c["evidence"]["snippet"]and not c.get("subject_inherited"))
@@ -482,11 +515,54 @@ def build_result(wo,raw=None,input_label=None,command=None,_lim=None,_raw=None,_
 		_a.update(wo["preserved"])
 	if isinstance(raw,dict):
 		_a.update(preserved_fields(raw))
-	_curated_mode=command=="curate"or _cu>0
-	_mode="curated-agent+deterministic-export"if _curated_mode else"rule-based-extraction"
+	_curated_mode=(command=="curate"or _cu>0)and command!="curate-fallback"
+	_mode="curation-fallback-auto"if command=="curate-fallback"else("curated-agent+deterministic-export"if _curated_mode else"rule-based-extraction")
+	_ch=[]
+	def _chg(stage,action,detail):
+		_ch.append({"change_id":"CH%03d"%(len(_ch)+1),"stage":stage,"action":action,"detail":str(detail)[:300]})
+	_sk=_ig.get("skipped")if isinstance(_ig.get("skipped"),list)else[]
+	_chg("input","parse_input","case_id=%s; paragraphs=%d; raw_clauses=%d; text_chars=%s; skipped_materials=%d"%(str(_e),len(_y),_raw_n,_ig.get("text_chars",sum(len(p.get("text")or"")for p in _y)),len(_sk)))
+	for _s in _sk[:8]:
+		if isinstance(_s,dict):
+			_chg("input","skip_material","%s (%s)"%(str(_s.get("source")or"?")[:80],str(_s.get("reason")or"unknown")[:60]))
+	_disc=_ig.get("discovered_files")if isinstance(_ig.get("discovered_files"),list)else[]
+	if _disc:
+		_chg("input","auto_discover_materials","%d file(s): %s"%(len(_disc),", ".join(str(x)[:80]for x in _disc[:8])))
+	try:
+		_ls=int(_ig.get("long_paragraphs_split")or 0)
+	except Exception:
+		_ls=0
+	if _ls>0:
+		_chg("split","split_long_paragraphs","%d long paragraph(s) split at sentence boundaries"%_ls)
+	_cm=_ig.get("curation")if isinstance(_ig.get("curation"),dict)else None
+	if command=="curate-fallback":
+		_chg("curate","curation_fallback","curation input was unusable (%s); deterministic rule-based extraction used"%str(_ig.get("curation_error")or"unknown")[:120])
+	elif _curated_mode:
+		if _cm:
+			_chg("curate","bind_curated_claims","provided=%s; accepted=%s; rejected=%s; include_auto=%s; auto_added=%s"%(str(_cm.get("provided",0))[:12],str(_cm.get("accepted",0))[:12],str(_cm.get("rejected",0))[:12],bool(_cm.get("include_auto")),str(_cm.get("auto_added",0))[:12]))
+			for _r in (_cm.get("rejected_items")or[])[:5]:
+				if isinstance(_r,dict):
+					_chg("curate","reject_curated_item","item #%s: %s"%(_r.get("index"),str(_r.get("reason")or"unknown")[:80]))
+			if _cm.get("auto_added"):
+				_chg("curate","autofill_remaining_clauses","%s auto-extracted claim(s) added from uncovered spans"%_cm.get("auto_added"))
+		else:
+			_chg("curate","bind_curated_claims","curated claims bound to verbatim quotes and re-validated")
+	else:
+		_chg("extract","rule_extraction","deterministic rules version=%s; raw_clauses=%d; kept=%d"%(VERSION,_raw_n,len(_f)))
+	if _i:
+		_chg("dedup","group_duplicates","normalized duplicates merged: %d group(s), %d removed"%(len(_i),_j))
+	if _cap<_raw_n:
+		_chg("cap","truncate_claims","kept %d of %d raw clauses (MAX_CLAIMS/byte budget)"%(_cap,_raw_n))
+	if _v:
+		_chg("check","flag_numeric_conflict","%d subject/relation group(s) with differing numeric values"%len(_v))
 	_D=dict(_a)
-	_D.update({"case_id":_e,"status":_I,"task":wo.get("task"),"output_contract":wo.get("output_contract"),"paper":dict(_x),"paragraphs":_y,"claims":[{k:v for k,v in c.items()if not k.startswith("_")}for c in _f],"nanopublications":[gn(c,_x,_e)for c in _f],"evidence_index":_k,"sources":_H,"duplicate_groups":_i,"uncertainties":_M,"checks":_l,"summary":_K,"ingestion":wo.get("ingestion"),"run":{"skill":SKILL,"version":VERSION,"command":command,"input":input_label if input_label is not None else wo.get("source_label"),"deterministic":True,"mode":_mode,"curated":bool(_curated_mode),"notes":["evidence offsets are half-open [start, end) over normalized paragraph text","confidence levels are heuristic, not calibrated probabilities","no timestamps; identical input yields byte-identical output"]+(["curated claims were bound to verbatim quotes and re-validated deterministically; offsets remain mandatory"]if _curated_mode else[])}})
+	_D.update({"case_id":_e,"status":_I,"task":wo.get("task"),"output_contract":wo.get("output_contract"),"paper":dict(_x),"paragraphs":_y,"claims":[{k:v for k,v in c.items()if not k.startswith("_")}for c in _f],"nanopublications":[gn(c,_x,_e)for c in _f],"evidence_index":_k,"sources":_H,"duplicate_groups":_i,"uncertainties":_M,"checks":_l,"summary":_K,"ingestion":wo.get("ingestion"),"run":{"skill":SKILL,"version":VERSION,"command":command,"input":input_label if input_label is not None else wo.get("source_label"),"deterministic":True,"mode":_mode,"curated":bool(_curated_mode),"notes":["evidence offsets are half-open [start, end) over normalized paragraph text","confidence levels are heuristic, not calibrated probabilities","no timestamps; identical input yields byte-identical output"]+(["curated claims were bound to verbatim quotes and re-validated deterministically; offsets remain mandatory"]if _curated_mode else[])+(["curation input was unusable; claims come from deterministic rule-based extraction only"]if command=="curate-fallback"else[])}})
+	_D["change_log"]=_ch
 	_D["output_contract_fields"]=contract_fields(wo.get("output_contract"),_D)
+	_cf=_D.get("output_contract_fields")if isinstance(_D.get("output_contract_fields"),dict)else{}
+	_ok=sum(1 for v in _cf.values()if isinstance(v,dict)and v.get("present"))
+	_chg("contract","backfill_contract_fields","%d contract field(s): %d present; %d backfilled as null"%(len(_cf),_ok,len(_cf)-_ok))
+	_chg("export","write_result","status=%s; mode=%s; claims=%d; nanopublications=%d; evidence_verbatim=%d; deterministic=true"%(_I,_mode,len(_f),len(_f),sum(1 for e in _k if e["verbatim"])))
 	if _lim is None and _cap>0 and len(json.dumps(_D,ensure_ascii=False,indent=2).encode("utf8"))>MAX_RESULT_BYTES:
 		lo,hi=0,_cap
 		while lo<hi:
@@ -499,7 +575,7 @@ def build_result(wo,raw=None,input_label=None,command=None,_lim=None,_raw=None,_
 		if lo!=_cap:
 			_D=build_result(wo,raw,input_label,command,_lim=lo,_raw=(_all,_E))
 	return _D
-REL_ALIAS={"increase":"increases","raise":"increases","decrease":"decreases","reduce":"decreases","inhibit":"inhibits","activate":"activates","enhance":"enhances","noeffect":"no_effect","outperform":"outperforms","associate":"associated_with","associated":"associated_with","correlate":"associated_with","suggest":"suggests","indicate":"indicates","show":"shows","state":"states","contain":"contains","equal":"equals","hasvalue":"has_value","cause":"causes","leadsto":"leads_to"}
+REL_ALIAS={"increase":"increases","raise":"increases","raises":"increases","decrease":"decreases","reduce":"decreases","reduces":"decreases","lower":"decreases","lowers":"decreases","degrade":"decreases","degrades":"decreases","remove":"decreases","removes":"decreases","adsorb":"decreases","adsorbs":"decreases","eliminate":"decreases","eliminates":"decreases","diminish":"decreases","decline":"decreases","inhibit":"inhibits","suppress":"inhibits","suppresses":"inhibits","blocks":"inhibits","activate":"activates","catalyze":"activates","catalyzes":"activates","enhance":"enhances","improves":"enhances","promote":"enhances","promotes":"enhances","noeffect":"no_effect","outperform":"outperforms","associate":"associated_with","associated":"associated_with","correlate":"associated_with","correlates":"associated_with","associates":"associated_with","relates":"associated_with","linked":"associated_with","suggest":"suggests","imply":"suggests","implies":"suggests","indicate":"indicates","reveals":"indicates","confirms":"indicates","demonstrates":"indicates","show":"shows","exhibits":"shows","displays":"shows","state":"states","contain":"contains","comprises":"contains","equal":"equals","hasvalue":"has_value","cause":"causes","caused":"causes","lead":"leads_to","leads":"leads_to","leadsto":"leads_to","result":"leads_to","result_in":"leads_to","results_in":"leads_to"}
 _CMP={"‘":"'","’":"'","‚":"'","“":'"',"”":'"',"„":'"',"–":"-","—":"-","−":"-","‑":"-","\u00a0":" ","\u2009":" ","\u202f":" ","\ufeff":""}
 def _norm_index(text):
 	out,idx,prev=[],[],True
@@ -543,6 +619,23 @@ def locate_quote(paragraphs,quote,paragraph_id=None,occurrence=1):
 			a,b=idx[pos],idx[pos+len(qn)-1]+1
 			if 0<=a<b<=len(t):
 				return{"paragraph":p,"char_start":a,"char_end":b,"matched":"normalized","snippet":t[a:b]}
+	if re.search(r"(?:\.{2,}|…)",qn):
+		_ep=[x.strip()for x in re.split(r"(?:\s*(?:\.{2,}|…)\s*)+",qn)if len(x.strip())>=3]
+		if len(_ep)>=2:
+			for p in cands:
+				t=p.get("text")or""
+				nt,idx=_norm_index(t)
+				cur=0;_sa=None;_eb=None
+				for part in _ep:
+					pos=nt.find(part,cur)
+					if pos<0:
+						break
+					if _sa is None:
+						_sa=idx[pos]
+					_eb=idx[pos+len(part)-1]+1
+					cur=pos+len(part)
+				if _sa is not None and _eb is not None and 0<=_sa<_eb<=len(t):
+					return{"paragraph":p,"char_start":_sa,"char_end":_eb,"matched":"ellipsis","snippet":t[_sa:_eb]}
 	return None
 def _pick1(d,keys):
 	if not isinstance(d,dict):
@@ -665,13 +758,19 @@ def curated_claims(wo,spec,include_auto=False):
 				quals.append({"type":qtype.strip(),"text":pt[pos:pos+len(qt)],"char_start":pos,"char_end":pos+len(qt)})
 		quals.sort(key=lambda x:x["char_start"])
 		inh=False;ctx=None
-		if tx!=sn and tx.endswith(sn)and len(tx)>len(sn):
-			pref=tx[:len(tx)-len(sn)].strip()
-			if pref and len(pref)<=80:
-				inh=True
-				ctx={"snippet":sn,"paragraph_id":p["id"],"char_start":a,"char_end":b,"subject":pref}
-				if _pick1(it,("subject","entity","subject_text"))is None:
-					subj=pref
+		pref=None
+		if tx!=sn:
+			if tx.endswith(sn)and len(tx)>len(sn):
+				pref=tx[:len(tx)-len(sn)].strip()
+			else:
+				psub=_pick1(it,("subject","entity","subject_text"))
+				if isinstance(psub,str)and psub.strip()and compose_text(psub,sn)==tx:
+					pref=psub.strip(" ,;:")
+		if pref and len(pref)<=80 and compose_text(pref,sn)==tx:
+			inh=True
+			ctx={"snippet":sn,"paragraph_id":p["id"],"char_start":a,"char_end":b,"subject":pref}
+			if _pick1(it,("subject","entity","subject_text"))is None:
+				subj=pref
 		sidx=0
 		try:
 			for si,(ss,se)in enumerate(split_sentences(pt)):

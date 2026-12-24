@@ -1,15 +1,15 @@
 # 抽取规则（rules）
 
 ## 1. 处理流程
-1. 输入规范化：解析包装与文本键，折叠空白 `collapse_whitespace`，页标记分页，超长段按句切分（`LONG_PARAGRAPH_SPLIT`），外部材料按格式读取（PDF 标准库解析 + 可选 `pdftotext` 后备）。`files/materials_files/corpus_files/attachments/resources` 支持字符串、对象或 `{名: 内容或路径}` dict；`materials_dir/corpus_dir/input_dir` 递归加载（最多 60 个文件）。若输入未声明文本材料且存在 case 所在目录、`materials/` 或 `input/`，自动发现其中的文本/PDF 文件（跳过 case.json、task.md、readme.md、resources.yaml 与隐藏文件，最多 20 个）并记 `MATERIALS_AUTO_DISCOVERED`(info) 与 `ingestion.discovered_files`。
+1. 输入规范化：解析包装与文本键，折叠空白 `collapse_whitespace`，页标记分页，超长段按句切分（`LONG_PARAGRAPH_SPLIT`），外部材料按格式读取（PDF 标准库解析 + 可选 `pdftotext` 后备）。`files/materials_files/corpus_files/attachments/resources` 支持字符串、对象或 `{名: 内容或路径}` dict；`materials_dir/corpus_dir/input_dir` 递归加载（最多 60 个文件）。若输入未声明文本材料，自动发现 case 所在目录（深度 1）以及 `materials/`、`input/`、`environment/`、`resources/`、`files/`、`data/`、`attachments/`（深度 2，最多 20 个）中的文本/PDF 文件，并解析 `environment/resources.yaml`（或 `resources.yaml`）中声明的文本/PDF 路径（跳过 case.json、task.md、task.txt、readme.md、resources.yaml、resources.yml、skill.md、license、notice.md 与隐藏文件），记 `MATERIALS_AUTO_DISCOVERED`(info) 与 `ingestion.discovered_files`。
 2. 分句：`split_sentences` 处理常见缩写（et al.、Fig.、e.g.、i.e.、vs. 等）、小数点与单位（如 3.5 mg/L、25 °C），保留原始字符偏移。
 3. 从句拆分（`split_clauses`，最多 128 个边界）：
    - 分号 `;`、`；`；并列 `, and/but/yet`、`and <主语/动词>`；对比 `whereas/while/however/in contrast/by contrast`；让步 `although/though/even though`（`concessive`）；推断 `, suggesting/indicating/confirming/revealing that`（`inference`）；因果 `therefore/thus/hence/leading to/because`（`causal`）；中文逗号引导的 `并且/并/同时/且`（`coord`）、`而/但是/然而/不过`（`contrast`）、`这表明/结果表明/表明/说明/提示/暗示/推测`（`inference`）、`因此/所以/从而/进而/致使`（`causal`）。短于阈值（英文 12 字符、中文 8 字符）或缺少谓语的片段不拆。
    - 拆分后每段都是独立 claim，`split_kind` 记录 root/semicolon/coord/contrast/concessive/inference/causal；证据片段为该从句在段落中的逐字最小片段（半开偏移）。`as` 从句（如 `As the temperature increased, the size increased`）作为独立 root 处理，不并入后续主句（受 `GLS_SKIP` 约束）。
 4. 主语继承：并列/对比从句以代词或所有格开头（it/they/its/their/he/she/his/her 或中文“其/它/它们”）时，继承上一从句主语，`subject_inherited=true`，`text=compose_text(主语, 从句片段)`（英文代词替换或加主语前缀；中文加前缀），`context_span` 记录来源片段；证据仍只指向当前从句偏移，`check_claim` 允许 `text` 为组合文本，置信度依据含 `composed_subject_inheritance`。
-5. 字段分析（`analyze`）：去除句首连接副词/话语标记（英文/中文，含 herein、here、in this study/work/paper/report、in the present study/work、to this end、in general、taken together、collectively、for example/instance、in turn、as a result、further 等），识别比较/条件引导语（`compared with`、`relative to`、`in contrast to` 等）→ 比较引导含比较级时映射 `outperforms`；`find_verb` 定位谓语（过滤 DET/AUX 与 -ing 开头词），切出 subject 与 rest；中文识别 `_ZH_VB` 谓词表，去掉主语首尾的“在…下/时/中/后/前”介词短语。
-6. 关系映射（`gf`，按下列顺序首个命中；推断拆分默认 suggests、因果拆分默认 causes；无命中时若含数值单位用 has_value，否则 states）：
-7. 对象提取（`build_obj`）：has_value 取带单位数值（含 `±`、`%`）；outperforms 取 `than/compared with/relative to/…times that of/优于/高于…` 后的对象，并优先匹配 `outperform(s/ed/ing)` / `surpass(es/ed/ing)` 的宾语（在 in/under/at/when/after/before/by/for 等条件词前截断）；causes 取 `attributed to/due to/because of/owing to/归因于/由于` 后的对象；其余以谓语后文本去掉条件/原因/比较尾巴（under/within/after/before/during/when/for/from/using/by/with 等）得到最小对象，截断至 120 字符。
+5. 字段分析（`analyze`）：去除句首连接副词/话语标记（英文/中文，含 herein、here、in this study/work/paper/report、in the present study/work、to this end、in general、taken together、collectively、for example/instance、in turn、as a result、further 等），识别比较/条件引导语（`compared with`、`relative to`、`in contrast to` 等）→ 比较引导含比较级时映射 `outperforms`；`find_verb` 定位谓语（过滤 DET/AUX 与 -ing 开头词），切出 subject 与 rest，主语先循环剥离尾部助动词（is/are/was/were/be/been/has/have/had/do/does/did/will/would/can/could/may/might/shall/should/must，如 "The spent catalyst could be" → "The spent catalyst"）与尾部副词/焦点词；中文识别 `_ZH_VB` 谓词表，去掉主语首尾的“在…下/时/中/后/前”介词短语。
+6. 关系映射（`gf`）：先在各规则的全部匹配中取最早出现的位置；若 `leads_to`/`causes` 出现且其位置不晚于其它规则的最早命中，则优先判定为因果（如 "led to a decrease" → `leads_to`，避免被内层 decrease 截胡）；否则按规则顺序取首个命中（保持 "showed no significant loss" → `no_effect` 等既有优先级）。推断拆分默认 suggests、因果拆分默认 causes；无命中时若含数值单位用 has_value，否则 states。`decreases` 线索含 degraded/adsorbed/eliminated/inactivated/mineralized/decomposed/destroyed/removed/immobilized/volatilized/hydrolyzed/cleaved/sequestered/shortened/shrunk/scavenged 及中文 降解/吸附/灭活/矿化（刻意不收 degradation/adsorption 等名词与 oxidized，避免把“降解研究/氧化态”误判为减少）；`increases` 含 prolong；`enhances` 含 accelerate。
+7. 对象提取（`build_obj`）：has_value 取带单位数值（含 `±`、`%`）；outperforms 取 `than/compared with/relative to/…times that of/优于/高于…` 后的对象，并优先匹配 `outperform(s/ed/ing)` / `surpass(es/ed/ing)` 的宾语（在 in/under/at/when/after/before/by/for 等条件词前截断）；causes 取 `attributed to/due to/because of/owing to/归因于/由于` 后的对象；其余先跳过 rest 开头连续出现的助动词/系动词与纯副词（如 "was significantly enhanced by …" 中的 was + significantly），再剥离开头副词与 `by`/`to` 引导词、截断 `to <受控动词> …` 尾巴（如 "effectively activated peroxymonosulfate to degrade pollutants" → "peroxymonosulfate"；"able to remove 80% …" → "80% …"），再去掉条件/原因/比较尾巴（under/within/after/before/during/when/for/from/using/by/with 等）得到最小对象，截断至 120 字符。
 8. 否定、模糊与证据类型：`negation` 由 `gy` 检测（not/no/never/without/fail to/n't/没有/并未/尚未报道/未观察到 等）；`hedges` 由 `gt` 检测（may/might/could/possibly/likely/suggest/proposed/可能/或许/推测 等）；`evidence_type=indirect` 当从句由 inference 拆分或 `ge` 命中（suggest/indicate/likely/may/could/表明/提示/推测/不确定/尚不清楚 等），否则 direct。
 9. qualifiers：从原句与从句提取最多 4 个限定条件，类型 `temperature|ph|duration|dose_or_concentration|sample_size|condition|context|comparison|cause`（策展 qualifier 以 `at/under/within/during/after/before/when/in/using` 开头或前文为这些介词时归 `condition`）；`char_start/char_end` 为段落内上下文跨度，且满足 `paragraph.text[char_start:char_end].endswith(q["text"])` 且跨度不超过 `len(text)+30`（含 under/in/at/when 等介词前缀）。
 10. 证据与检查：每条 claim 的 `evidence.snippet` 是对应从句的最小逐字片段，`char_start/char_end` 满足 `paragraph.text[start:end]==snippet`；`check_claim` 生成检查代码；重复 claim 归入 `duplicate_groups`；数值冲突只标记不裁决；未报告/不确定句记 `REPORTED_GAP` 并转为 uncertainties 的 `NOT_REPORTED`/`REPORTED_UNCERTAINTY`。
@@ -17,24 +17,24 @@
 12. 人机协同策展（`candidates` → `curate`，见 `references/example.md`）：
    - `candidates` 输出自动抽取的紧凑候选（paragraph_id、char_start/char_end、quote、text、subject、relation、object、negation、evidence_type、qualifiers、split_kind、confidence）与段落原文，供 Agent 逐条审阅、修正或补充。
    - `curate` 读取策展文件（list 或 `{claims|assertions|items|edits|curated_claims|statements: [...]}`，可带 `include_auto: true`）；每项接受别名键（quote/snippet/evidence_quote/evidence_text/span/quote_text/evidence；paragraph_id/para/paragraph/pid；text/claim/statement/assertion/claim_text；relation/predicate/relation_type；subject/entity；object/obj/value；qualifiers/conditions；rationale/basis/why/note/reason/comment；occurrence；confidence）。
-   - 原文绑定（`locate_quote`）：先在指定 paragraph_id（未指定则全段落顺序）内按 `occurrence` 做精确子串匹配；失败时用 `quote_norm`（弯引号/连字符/不间断空格归一、空白折叠、小写、去首尾空白）做规范化匹配并回填**原文切片**（`matched=exact|normalized`）；指定 paragraph_id 但只在其它段落找到时记 `paragraph_repaired=true`；仍找不到归入 rejected（`missing_quote` / `quote_not_found`），继续处理其余项。
-   - 关系：提供值先做小写/连字符转下划线校验 17 词表，再查别名表（`REL_ALIAS`，如 increase→increases、boost 类不自动猜，未识别走线索表），否则按 `gf` 线索表或 `auto_fallback`，并记 `relation_source`；自动映射记 `RELATION_AUTO_MAPPED`(info)。若声明 decreases/increases/no_effect 且文本线索给出相反方向，记 `RELATION_CUE_CONFLICT`(warn) 并保留声明值。
+   - 原文绑定（`locate_quote`）：先在指定 paragraph_id（未指定则全段落顺序）内按 `occurrence` 做精确子串匹配；失败时用 `quote_norm`（弯引号/连字符/不间断空格归一、空白折叠、小写、去首尾空白）做规范化匹配并回填**原文切片**（`matched=exact|normalized`）；若 quote 含省略号（`...`/`…`，规范化后至少两段、每段 ≥3 字符），按顺序在各段间允许间隔地匹配并回填首段起点到末段终点的连续原文切片（`matched=ellipsis`，`snippet` 仍是逐字连续切片，`verify` 接受并按同规则复核）；指定 paragraph_id 但只在其它段落找到时记 `paragraph_repaired=true`；仍找不到归入 rejected（`missing_quote` / `quote_not_found`），继续处理其余项。
+   - 关系：提供值先做小写/连字符转下划线校验 17 词表，再查别名表（`REL_ALIAS`：increase/raise(s)、decrease/reduce(s)/lower(s)/degrade(s)/remove(s)/adsorb(s)/eliminate(s)/diminish/decline、inhibit/suppress(es)/blocks、activate/catalyze(s)、enhance/improve(s)/promote(s)、noeffect、outperform、associate/correlate(s)/relates/linked、suggest/imply/implies、indicate/reveal(s)/confirm(s)/demonstrate(s)、show/exhibit(s)/display(s)、state、contain/comprises、equal、hasvalue、cause/caused、lead(s)/leads_to/result(s)_in→leads_to；boost 类不自动猜，未识别走线索表），否则按 `gf` 线索表或 `auto_fallback`，并记 `relation_source`；自动映射记 `RELATION_AUTO_MAPPED`(info)。若声明 decreases/increases/no_effect 且文本线索给出相反方向，记 `RELATION_CUE_CONFLICT`(warn) 并保留声明值。
    - 主语/宾语/否定/证据类型/模糊词：缺省时分别由 `analyze`、`build_obj`、`gy`、`ge`、`gt` 补齐；主语/宾语去除首尾标点，object ≤120 字符。
    - 忠实重述：text 不等于 snippet 且非继承时，计算 token 重叠 `restatement_overlap`；无证据外数值且重叠 ≥ 0.5 → `text_mode=restated` 并记 `CLAIM_RESTATED`(info)，置信度依据含 `restated_evidence`；否则保留 `CLAIM_NOT_VERBATIM`(warn) 与 `NUMBER_UNSUPPORTED`(warn)。
-   - 组合继承：text 以 snippet 结尾且前缀 ≤80 字符时视为同一句主语补全，`subject_inherited=true`、`text_mode=composed`、`context_span.subject` 与前缀一致，未显式提供 subject 时取该前缀。
+   - 组合继承：text 以 snippet 结尾且前缀 ≤80 字符，或显式提供的 `subject` 经 `compose_text(subject, snippet)` 恰好等于 text 时，视为同一句主语补全，`subject_inherited=true`、`text_mode=composed`、`context_span.subject` 与前缀一致，未显式提供 subject 时取该前缀。
    - qualifiers：最多 4 个，逐个在段落文本中查找（先大小写敏感再忽略大小写），计算 `char_start/char_end` 精确切片与类型（`temperature/ph/duration/sample_size/dose_or_concentration/condition/context`）。
-   - 去重与合并：策展 claim 与自动补入 claim 一起经同一规范化去重（`duplicate_groups`）；`--include-auto` 只补入与策展证据区间不重叠且文本未重复的自动候选，`extraction_method=auto-fill 3.5.0`。
-   - 失败项汇总为 `CURATION_CLAIM_REJECTED`(warn) 与 `ingestion.curation.rejected_items`；策展文件不可读/结构错误时回退自动抽取并记 `CURATION_INPUT_ERROR`(warn)、`run.mode=curation-fallback-auto`。
+   - 去重与合并：策展 claim 与自动补入 claim 一起经同一规范化去重（`duplicate_groups`）；`--include-auto` 只补入与策展证据区间不重叠且文本未重复的自动候选，`extraction_method=auto-fill 3.6.0`。
+   - 失败项汇总为 `CURATION_CLAIM_REJECTED`(warn) 与 `ingestion.curation.rejected_items`；策展文件不可读/结构错误时回退自动抽取并记 `CURATION_INPUT_ERROR`(warn)、`run.mode=curation-fallback-auto`、status 至少 `partial`（若本为 success 则降为 partial），`change_log` 记 `curation_fallback`；所有步骤同时写入确定性 `change_log`。
 
 ## 2. 受控关系词表（17 项，5 组）
 | 组 | 关系 | 典型线索（英/中） |
 |---|---|---|
 | causal | causes | cause/attributed to/due to/because of；导致/引起/归因于/由于 |
 | causal | leads_to | lead to/result in/resulting in；从而/进而/致使 |
-| quantitative | increases | increase/higher/greater/rise/gain/rose；增加/提高/提升/升高/增大/上升/增长/延长 |
-| quantitative | decreases | decrease/lower/reduce/decline/drop/remove/loss；降低/减少/减小/下降/削弱/缩短/去除(非“去除率”)/移除/清除 |
+| quantitative | increases | increase/higher/greater/rise/gain/rose/prolong；增加/提高/提升/升高/增大/上升/增长/延长 |
+| quantitative | decreases | decrease/lower/reduce/decline/drop/remove/loss/degrade/adsorb/eliminate/inactivate/mineralize/decompose/scavenge/immobilize/volatilize/hydrolyze/cleave/sequester/shorten/shrink；降低/减少/减小/下降/削弱/缩短/去除(非“去除率”)/移除/清除/降解/吸附/灭活/矿化 |
 | quantitative | no_effect | no significant change/loss/difference/unchanged/remains stable；无显著…/没有显著…/未见显著/未(观察/发现/检测)到显著/保持不变/保持稳定 |
-| quantitative | enhances | enhance/improve/promote/boost/optimize；增强/改善/促进/优化 |
+| quantitative | enhances | enhance/improve/promote/boost/optimize/accelerate；增强/改善/促进/优化/加速 |
 | quantitative | inhibits | inhibit/suppress/block；抑制/阻断/阻碍 |
 | quantitative | activates | activate/catalyze/catalysis；激活/催化(非“催化剂”) |
 | quantitative | has_value | 带单位数值（无更强线索时） |
@@ -69,7 +69,7 @@
 
 ## 5. 状态（status）
 - `success`：有 claim 且无 warn/error 级检查与不确定性。
-- `partial`：有 claim，但存在 warn 级项（如必需来源字段缺失、材料截断、超长段切分、解析跳过、策展项被拒绝、方向线索冲突、策展文件回退）。
+- `partial`：有 claim，但存在 warn 级项（如必需来源字段缺失、材料截断、超长段切分、解析跳过、策展项被拒绝、方向线索冲突、策展文件回退）或 `curate` 回退自动抽取（`command=curate-fallback`）时即使无 warning 也保持 partial。
 - `cannot_determine`：无可用 claim（无文本、输入错误、PDF 无文本层等）。
 - `failed`：存在 error 级检查（如证据偏移回读失败）。
 

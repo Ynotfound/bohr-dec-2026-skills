@@ -10,6 +10,7 @@
 | task | any | 输入任务描述（task/task_description/instruction），原样保留 |
 | output_contract | any | 输入契约（dict/数组/字符串/JSON Schema），原样保留 |
 | output_contract_fields | object | `{name: {mapped_to, present, note}}`，记录契约字段到 canonical 的映射 |
+| change_log | array | 确定性步骤记录 `{change_id: CH001..., stage, action, detail}`（见 §17） |
 | paper | object | 规范化来源元数据（见 §2） |
 | paragraphs | array | `{id, page, section, text}`（见 §3） |
 | claims | array | 原子 claim 列表（见 §4） |
@@ -47,11 +48,11 @@
 | hedges | list[str] | 命中的模糊词（may/might/could/likely/可能/推测…） |
 | split_kind | enum | root/semicolon/coord/contrast/concessive/inference/causal；策展 claim 固定为 `curated` |
 | subject_inherited | bool | 是否从上一从句继承主语 |
-| context_span | object\|null | 继承时的上下文 `{snippet, paragraph_id, char_start, char_end}` |
+| context_span | object\|null | 继承时的上下文 `{snippet, paragraph_id, char_start, char_end, subject?}` |
 | confidence | object | `{level: high|medium|low, basis: [token...]}`（见 §5.2） |
 | checks | array | 该 claim 的检查项 `{code, severity, message}` |
-| extraction_method | string | `heuristic-rules 3.5.0`（规则抽取）、`agent-curated 3.5.0`（策展绑定）、`auto-fill 3.5.0`（--include-auto 补入） |
-| curation | object（仅策展 claim） | `{quote, matched: exact\|normalized, paragraph_repaired: bool, relation_source: provided\|alias\|auto\|auto_fallback, text_mode: verbatim\|composed\|restated, rationale: str\|null}`，记录原文绑定与关系来源 |
+| extraction_method | string | `heuristic-rules 3.6.0`（规则抽取）、`agent-curated 3.6.0`（策展绑定）、`auto-fill 3.6.0`（--include-auto 补入） |
+| curation | object（仅策展 claim） | `{quote, matched: exact\|normalized\|ellipsis, paragraph_repaired: bool, relation_source: provided\|alias\|auto\|auto_fallback, text_mode: verbatim\|composed\|restated, rationale: str\|null}`，记录原文绑定与关系来源 |
 
 ## 5. 受控词表
 ### 5.1 关系与分组（RELATION_GROUPS）
@@ -105,19 +106,35 @@
 `skill=reading-nanopubs`、`version`、`command`（run/candidates/curate/demo/benchmark/prepare/verify…）、`input`（相对或输入标签）、`deterministic=true`、`curated`（bool）、`mode`（rule-based-extraction / curated-agent+deterministic-export / curation-fallback-auto / fallback-honest-empty / naive-one-claim-per-paragraph）、`notes[]`。
 
 ## 15. output_contract 别名表（契约/文本键）
-- claims：`claims, assertions, claim_list, 断言, statement, statements, findings, results`
-- nanopublications：`nanopublications, nanopubs, 纳米出版物, nanopublication`
-- evidence_index：`evidence, evidence_index, evidence_spans, 证据`
-- sources：`sources, provenance, 来源, source_metadata`
-- uncertainties：`uncertainties, limitations, uncertainty, gaps, 不确定性`
-- paper：`metadata`
-- status：`status, 状态`；summary：`summary, 摘要`；checks：`checks, 检查`；paragraphs：`paragraphs, 段落`；run：`run`；task：`task`；case_id：`case_id`；duplicate_groups：`duplicates`；ingestion：`ingestion`
-- JSON Schema 输入：按 `properties` 的键名逐个映射并回填顶层；未识别键置 null 且 `present=false`。
+- claims：`claims, assertions, claim_list, claims_list, claim_items, claim_records, atomic_claims, atomic_claim, extracted_claims, knowledge_claims, knowledge_units, knowledge_triples, triples, assertion_list, 断言, 声明, 声明列表, 原子断言, statement, statements, findings, results`
+- nanopublications：`nanopublications, nanopublication, nanopubs, nanopub, nanopub_list, nanopub_records, nanopub_claims, 纳米出版物`
+- evidence_index：`evidence, evidence_index, evidence_spans, evidence_list, evidences, evidence_records, evidence_table, quotes, 证据, 证据片段, 证据定位`
+- sources：`sources, source, source_list, provenance, provenance_records, source_info, source_metadata, 来源, 来源信息, references, citations, bibliography`
+- uncertainties：`uncertainties, limitations, uncertainty, gaps, caveats, unresolved_items, open_questions, limitations_and_uncertainties, 不确定性, 局限`
+- paper：`metadata, paper_metadata, article_metadata, source_metadata_info`
+- status：`status, run_status, completion_status, 状态, 运行状态`；summary：`summary, stats, statistics, 摘要, 统计`；checks：`checks, check_results, validation, 检查, 自检`；paragraphs：`paragraphs, paragraph_list, text_paragraphs, 段落, 原文段落`；task：`task, task_text, task_description, instruction, instruction_text, user_task, 任务, 任务说明`；run：`run`；case_id：`case_id`；duplicate_groups：`duplicates, duplicate_groups`；ingestion：`ingestion`
+- change_log：`change_log, changelog, change_records, change_notes, change_history, revision_log, edit_log, modification_log, audit_log, history, 变更记录, 修改记录, 变更日志`
+- 字段名保护：以下划线/结尾为 `_id`/`_ids`/`_count`/`_counts` 的字段不参与子串别名匹配（如 `source_id` 不会误映射为 `sources`）。
+- JSON Schema 输入：按 `properties` 的键名逐个映射并回填顶层；仅 `required` 列表或完整字段表时递归解析 `schema/fields/required_fields/output_fields/expected_fields/columns/keys/contract/output_contract/items/required`；Markdown 表格取每行第一列（跳过表头/分隔行）；围栏 JSON 文本先抽 JSON；未识别键置 null 且 `present=false`。
 
 ## 16. verify 问题代码（problems[].code）
-结构与契约：`NOT_AN_OBJECT`、`SCHEMA_MISSING_FIELD`、`SCHEMA_TYPE`、`BAD_STATUS`、`CASE_ID_MISMATCH`、`CONTRACT_FIELDS_MISSING`、`DUPLICATE_ID`、`COUNT_MISMATCH`、`SUMMARY_MISMATCH`、`PARAGRAPH_DRIFT`、`RECOMPUTE_DRIFT`、`INPUT_ERROR`。
+结构与契约：`NOT_AN_OBJECT`、`SCHEMA_MISSING_FIELD`、`SCHEMA_TYPE`、`BAD_STATUS`、`CASE_ID_MISMATCH`、`CONTRACT_FIELDS_MISSING`、`CHANGE_LOG_INVALID`、`SOURCE_ID_MISMATCH`、`DUPLICATE_ID`、`COUNT_MISMATCH`、`SUMMARY_MISMATCH`、`PARAGRAPH_DRIFT`、`RECOMPUTE_DRIFT`、`INPUT_ERROR`。
 证据：`EVIDENCE_ROUNDTRIP_FAILED`、`EVIDENCE_OFFSETS_OUT_OF_RANGE`、`EVIDENCE_PARAGRAPH_UNKNOWN`、`EMPTY_EVIDENCE`、`EVIDENCE_INDEX_ROUNDTRIP_FAILED`、`QUALIFIER_OFFSETS_INVALID`。
-策展模式（`run.mode` 以 `curated` 开头）：`CURATION_QUOTE_MISMATCH`（curation.quote 规范化后与 snippet 不一致或 matched 非法）、`CURATION_FLAG_MISSING`（curated 模式但 run.curated≠true）、`NANOPUB_ID_MISMATCH`（claim 内容与 nanopub_id 哈希不一致）；此时以完整性/一致性检查替代规则重算 `RECOMPUTE_DRIFT`。
+策展模式（`run.mode` 以 `curated` 开头）：`CURATION_QUOTE_MISMATCH`（curation.quote 规范化后与 snippet 不一致或 matched 非法；ellipsis 按省略号分段顺序复核）、`CURATION_FLAG_MISSING`（curated 模式但 run.curated≠true）、`NANOPUB_ID_MISMATCH`（claim 内容与 nanopub_id 哈希不一致）；此时以完整性/一致性检查替代规则重算 `RECOMPUTE_DRIFT`。
 Claim：`RELATION_NOT_IN_VOCAB`、`RELATION_GROUP_MISMATCH`、`CONFIDENCE_BASIS_MISSING`。
 Nanopublication：`NANOPUB_MISSING_FIELD`、`NANOPUB_LINK_MISMATCH`、`NANOPUB_ASSERTION_MISMATCH`、`NANOPUB_PROVENANCE_MISMATCH`、`NANOPUB_SOURCE_MISSING`。
-说明：verify 报告 `{ok: bool, problems:[{code, detail}], stats:{claims, paragraphs, problems, status}}`；最多列 80 条 problems；`ok=false` 仍退出 0。
+说明：verify 报告 `{ok: bool, problems:[{code, detail}], stats:{claims, paragraphs, problems, status}}`；最多列 80 条 problems；`ok=false` 仍退出 0。必需顶层键（`gs`）为：case_id、status、task、output_contract、paper、paragraphs、claims、nanopublications、evidence_index、sources、duplicate_groups、uncertainties、checks、summary、output_contract_fields、change_log、ingestion、run。
+
+## 17. change_log（变更记录）
+确定性处理步骤数组，`change_id` 自 `CH001` 连续编号，每条 `{change_id, stage, action, detail}`（detail ≤300 字符）。固定顺序与可能出现的 action：
+- `stage=input`：`parse_input`（case_id、段落数、原始从句数、text_chars、跳过材料数）；`skip_material`（每个跳过材料至多 8 条：来源与原因）；`auto_discover_materials`（自动发现文件列表）。
+- `stage=split`：`split_long_paragraphs`（超长段切分数量 >0 时）。
+- `stage=extract`：`rule_extraction`（规则版本、原始/保留条款数）。
+- `stage=curate`：`bind_curated_claims`（provided/accepted/rejected/include_auto/auto_added）；`reject_curated_item`（前 5 个被拒条目 index 与 reason）；`autofill_remaining_clauses`（--include-auto 补入数）；`curation_fallback`（策展文件不可用回退自动抽取）。
+- `stage=dedup`：`group_duplicates`（重复组数与去除数，仅有重复组时）。
+- `stage=cap`：`truncate_claims`（超过 400 条或结果 1.2MB 截断时）。
+- `stage=check`：`flag_numeric_conflict`（发现跨 claim 数值冲突时，仅标记）。
+- `stage=contract`：`backfill_contract_fields`（契约字段总数、present 数、null 回填数；未识别字段在 output_contract_fields 中 present=false 并提示用证据定位诚实补充）。
+- `stage=export`：`write_result`（最终 status、mode、claims、nanopublications、evidence_verbatim、deterministic=true）。
+- `run-fallback` 路径：`stage=fallback` 的 `input_error`/`internal_error`（或 `curate-fallback` 的 `curation_fallback`）+ `stage=export` 的 `honest_empty_result`（注明 status=cannot_determine、claims 数、无编造内容）。
+- 相同输入逐字节一致；无时间戳/随机数。`verify` 校验 change_log 为对象数组且每条含非空 `stage`/`action`，否则报 `CHANGE_LOG_INVALID`。

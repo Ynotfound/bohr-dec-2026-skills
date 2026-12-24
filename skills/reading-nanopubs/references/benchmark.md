@@ -4,7 +4,7 @@
 - 目的：把“20 条断言样例和题集”固化为可复现的回归基准，并给出与朴素基线的公平对比方法，用于说明使用增益而非仅展示单个演示输出。
 - `assets/benchmark-case.json`：虚构论文（`case_id=bench-nanopub-001`，6 段，含复合句、主语继承、推断、模糊、未报告、重复、数值冲突、多种 qualifiers）。所有作者、数值、DOI 均为虚构。
 - `assets/benchmark-expected.json`：`benchmark_id=reading-nanopubs-benchmark-v1`，含 20 条 gold claim 投影（`text, subject, relation, object, negation, evidence_type, snippet, char_start, char_end`）与 11 个题目的期望答案，以及每个题目的英文定义 `question_definitions`。
-- gold 来源：本技能 3.5.0 规则输出的逐条人工审阅快照（`gold_source` 字段已注明），用于回归与增益对照，不是独立人工标注金标准；不含官方用例或官方评分。
+- gold 来源：本技能 3.5.0 规则输出的逐条人工审阅快照（`gold_source` 字段已注明），用于回归与增益对照，不是独立人工标注金标准；不含官方用例或官方评分。3.6.0 规则扩展（degrade/adsorb 等 decrease 线索、因果最早命中、被动 by 宾语、副词链跳过）不改变下列 20 条 gold 与 11 题期望，仅扩充对其它句式的覆盖。
 
 ## 2. 运行方式
 ```bash
@@ -15,7 +15,7 @@ python3 -B "$SKILL_DIR/scripts/nanopubs.py" demo /app/work/demo-empty-dir
 `benchmark` 输出 JSON：`benchmark, fictional, note, case_id, status, verify_ok, gold_total, gold_matches, gold_match, questions_total, questions_passed, questions_mismatch, skill_metrics, naive_metrics, deltas`。两次运行 stdout 逐字节一致（测试已断言）。
 
 ## 3. 题集（11 题，键与期望答案）
-| 问题键 | 含义 | 期望（v3.5.0 实测） |
+| 问题键 | 含义 | 期望（v3.6.0 实测，与 v3.5.0 相同） |
 |---|---|---|
 | indirect_claims | 推断/模糊证据类型的 claim 列表 | 2 条 |
 | negated_claims | 含否定的 claim 列表 | 2 条 |
@@ -48,7 +48,7 @@ python3 -B "$SKILL_DIR/scripts/nanopubs.py" demo /app/work/demo-empty-dir
 - 公平性约定：两者使用同一输入、同一规范化文本、同一偏移校验函数 `gv` 与同一来源元数据评分；不针对基线删改输入或放宽校验；同时报告对基线不利的指标（如 `direct_evidence_ratio` 基线为 1.0，skill 因标记 indirect 而略低，`deltas` 中如实给出负值）。
 - 局限：该基线是技能内置的最朴素“整段一条”方法，用于量化“拆分/偏移聚焦/关系映射/qualifier/不确定性”的增益；不是与其他技能、LLM 或人工的横向评测。
 
-## 6. 实测结果（v3.5.0，虚构数据）
+## 6. 实测结果（v3.6.0，虚构数据）
 基准 `benchmark`：
 
 | 指标 | skill | naive | delta |
@@ -94,7 +94,10 @@ python3 -B "$SKILL_DIR/scripts/nanopubs.py" demo /app/work/demo-empty-dir
 | 上述结果 `verify` | `ok=true`、`problems=[]` |
 | 5 条策展绑定明细 | 精确匹配 4 条 + 规范化匹配 1 条（ASCII 连字符/小写 quote 回填原文 `·O2−`）；重述 4 条（`CLAIM_RESTATED`(info)，数字全部有证据支持）；组合继承 1 条（`SUBJECT_INHERITED`(info)）；qualifier 共 3 个（duration 1、condition 2） |
 | `curate --include-auto`（另有 5 项含 2 项无效的策展文件，虚构测试输入） | 3 项接受、2 项拒绝（`quote_not_found`/`missing_quote`），补入 11 条自动候选，去重后 14 条 claim，`status=partial`，`RELATION_CUE_CONFLICT`(warn) 1 条，`verify ok=true` |
-| 策展文件非法 JSON | 回退自动抽取，`CURATION_INPUT_ERROR`(warn)，`run.mode=curation-fallback-auto`，claims=14，退出 0 |
+| `candidates` 输出直接作为策展文件回灌 `curate --include-auto` | `provided=14, accepted=14, rejected=0, auto_added=0`，`status=success`，`summary.curated=14`、`summary.restated=0`，`verify ok=true` |
+| 省略号 quote（如 `The removal efficiency increased ... from 0.2 to 1.0 g/L`） | `matched=ellipsis`，`snippet` 为首段至末段的连续原文切片，`verify ok=true` |
+| `change_log` 确定性 | 相同输入两次运行逐字节一致；`verify` 校验形状，篡改/删除条目报 `CHANGE_LOG_INVALID`，`sources[0].source_id` 与 `paper.source_id` 不一致报 `SOURCE_ID_MISMATCH` |
+| 策展文件非法 JSON | 回退自动抽取，`CURATION_INPUT_ERROR`(warn)，`run.mode=curation-fallback-auto`，`change_log` 含 `curation_fallback`，claims=14，`status=partial`，退出 0 |
 | 篡改校验 | 修改 claim.text 与 curation.quote 后 `verify` 报告 `CURATION_QUOTE_MISMATCH`、`NANOPUB_ID_MISMATCH`、`NANOPUB_ASSERTION_MISMATCH`（`ok=false`） |
 
 ## 7. 复现与扩展

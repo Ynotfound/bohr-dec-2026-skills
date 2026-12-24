@@ -1265,6 +1265,289 @@ class AutoDiscoveryAndExtractionTests(unittest.TestCase):
             self.assertTrue(any("purity decreased" in p["text"] for p in wo["paragraphs"]))
 
 
+class RobustnessAndChangeLogTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+
+    def _verify_cli(self, case_path, result_path):
+        p = run_cli("verify", str(case_path), str(result_path))
+        self.assertEqual(p.returncode, 0)
+        return json.loads(p.stdout)
+
+    def test_change_log_structure_determinism_and_verify(self):
+        case = load_sample()
+        wo = nano_io.build_workorder(case, base_dir=SAMPLE.parent, source_label="assets/sample-case.json")
+        r1 = nano_core.build_result(wo, raw=case, input_label="assets/sample-case.json", command="run")
+        r2 = nano_core.build_result(wo, raw=case, input_label="assets/sample-case.json", command="run")
+        self.assertEqual(json.dumps(r1, ensure_ascii=False, sort_keys=True), json.dumps(r2, ensure_ascii=False, sort_keys=True))
+        log = r1["change_log"]
+        self.assertIsInstance(log, list)
+        self.assertGreaterEqual(len(log), 4)
+        self.assertEqual([x["change_id"] for x in log], ["CH%03d" % i for i in range(1, len(log) + 1)])
+        for x in log:
+            self.assertEqual(set(x), {"change_id", "stage", "action", "detail"})
+            self.assertTrue(x["stage"] and x["action"] and x["detail"])
+        actions = [x["action"] for x in log]
+        for a in ("parse_input", "rule_extraction", "backfill_contract_fields", "write_result"):
+            self.assertIn(a, actions)
+        cp = self.dir / "case.json"
+        cp.write_text(json.dumps(case, ensure_ascii=False), "utf8")
+        rp = self.dir / "result.json"
+        rp.write_text(json.dumps(r1, ensure_ascii=False), "utf8")
+        self.assertIs(self._verify_cli(cp, rp)["ok"], True)
+        bad = copy.deepcopy(r1)
+        bad["change_log"] = [{"change_id": "CH001", "stage": "input"}]
+        bp = self.dir / "bad-log.json"
+        bp.write_text(json.dumps(bad, ensure_ascii=False), "utf8")
+        self.assertIn("CHANGE_LOG_INVALID", [x["code"] for x in self._verify_cli(cp, bp)["problems"]])
+        bad2 = copy.deepcopy(r1)
+        bad2["sources"][0]["source_id"] = "urn:nanopub:source:different"
+        bp2 = self.dir / "bad-source.json"
+        bp2.write_text(json.dumps(bad2, ensure_ascii=False), "utf8")
+        self.assertIn("SOURCE_ID_MISMATCH", [x["code"] for x in self._verify_cli(cp, bp2)["problems"]])
+        bad3 = copy.deepcopy(r1)
+        del bad3["change_log"]
+        bp3 = self.dir / "no-log.json"
+        bp3.write_text(json.dumps(bad3, ensure_ascii=False), "utf8")
+        self.assertIn("SCHEMA_MISSING_FIELD", [x["code"] for x in self._verify_cli(cp, bp3)["problems"]])
+
+    def test_fallback_and_curation_change_log(self):
+        badp = self.dir / "broken.json"
+        badp.write_text("{not json", "utf8")
+        out = self.dir / "fallback.json"
+        p = run_cli("run", str(badp), "-o", str(out))
+        self.assertEqual(p.returncode, 0)
+        self.assertTrue(p.stderr.startswith("error:"))
+        res = json.loads(out.read_text("utf8"))
+        acts = [(x["stage"], x["action"]) for x in res["change_log"]]
+        self.assertIn(("fallback", "input_error"), acts)
+        self.assertIn(("export", "honest_empty_result"), acts)
+        self.assertEqual(res["status"], "cannot_determine")
+        self.assertEqual(res["claims"], [])
+        cp = self.dir / "bad-curation.json"
+        cp.write_text("{not json", "utf8")
+        out2 = self.dir / "curation-fallback.json"
+        p2 = run_cli("curate", str(SAMPLE), str(cp), "-o", str(out2))
+        self.assertEqual(p2.returncode, 0)
+        self.assertTrue(p2.stderr.startswith("error:"))
+        res2 = json.loads(out2.read_text("utf8"))
+        self.assertEqual(res2["status"], "partial")
+        self.assertEqual(res2["run"]["mode"], "curation-fallback-auto")
+        self.assertIn("curation_fallback", [x["action"] for x in res2["change_log"]])
+        self.assertIn("CURATION_INPUT_ERROR", [u["code"] for u in res2["uncertainties"]])
+        self.assertIs(self._verify_cli(SAMPLE, out2)["ok"], True)
+
+    def test_candidates_roundtrip_as_curation_file(self):
+        can = self.dir / "candidates.json"
+        p = run_cli("candidates", str(SAMPLE), "-o", str(can))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        cand = json.loads(can.read_text("utf8"))
+        self.assertEqual(len(cand["claims"]), 14)
+        self.assertTrue(cand["how_to_curate"])
+        cur = self.dir / "curation.json"
+        cur.write_text(json.dumps({"claims": cand["claims"]}, ensure_ascii=False), "utf8")
+        out = self.dir / "roundtrip.json"
+        p2 = run_cli("curate", str(SAMPLE), str(cur), "--include-auto", "-o", str(out))
+        self.assertEqual(p2.returncode, 0, p2.stderr)
+        res = json.loads(out.read_text("utf8"))
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(len(res["claims"]), 14)
+        self.assertEqual(res["summary"]["curated"], 14)
+        self.assertEqual(res["summary"]["restated"], 0)
+        cm = res["ingestion"]["curation"]
+        self.assertEqual((cm["provided"], cm["accepted"], cm["rejected"], cm["auto_added"]), (14, 14, 0, 0))
+        bind = [x for x in res["change_log"] if x["action"] == "bind_curated_claims"]
+        self.assertEqual(len(bind), 1)
+        self.assertIn("accepted=14", bind[0]["detail"])
+        self.assertNotIn("autofill_remaining_clauses", [x["action"] for x in res["change_log"]])
+        self.assertIs(self._verify_cli(SAMPLE, out)["ok"], True)
+
+    def test_curation_ellipsis_and_composed_subject(self):
+        case = make_case(["The catalyst was easily recovered. The composite therefore increased the removal rate to 98% within 30 min. It showed no significant loss in activity over five cycles."])
+        wo = nano_io.build_workorder(case)
+        spec = [
+            {"quote": "The composite therefore ... removal rate to 98%", "text": "The composite increased the removal rate to 98%", "relation": "increases"},
+            {"quote": "showed no significant loss in activity over five cycles", "subject": "The catalyst", "text": "The catalyst showed no significant loss in activity over five cycles", "relation": "no_effect"},
+        ]
+        raws, rej, meta = nano_core.curated_claims(wo, spec)
+        self.assertEqual((len(raws), len(rej), meta["accepted"]), (2, 0, 2))
+        self.assertEqual(raws[0]["curation"]["matched"], "ellipsis")
+        self.assertEqual(raws[0]["curation"]["text_mode"], "restated")
+        self.assertTrue(raws[1]["subject_inherited"])
+        self.assertEqual(raws[1]["curation"]["text_mode"], "composed")
+        self.assertEqual(raws[1]["subject"], "The catalyst")
+        res = nano_core.build_result(wo, raw=case, command="curate", _claims=raws)
+        ptxt = res["paragraphs"][0]["text"]
+        for c in res["claims"]:
+            ev = c["evidence"]
+            self.assertEqual(ptxt[ev["char_start"]:ev["char_end"]], ev["snippet"])
+        self.assertIn("...", res["claims"][0]["curation"]["quote"])
+        self.assertNotIn("...", res["claims"][0]["evidence"]["snippet"])
+        self.assertIn("therefore", res["claims"][0]["evidence"]["snippet"])
+        cp = self.dir / "case.json"
+        cp.write_text(json.dumps(case, ensure_ascii=False), "utf8")
+        rp = self.dir / "res.json"
+        rp.write_text(json.dumps(res, ensure_ascii=False), "utf8")
+        v = self._verify_cli(cp, rp)
+        self.assertIs(v["ok"], True, v["problems"])
+        codes = [ck["code"] for c in res["claims"] for ck in c["checks"]]
+        self.assertIn("SUBJECT_INHERITED", codes)
+        bad = copy.deepcopy(res)
+        bad["claims"][0]["curation"]["quote"] = "The composite therefore missing words to 98%"
+        bp = self.dir / "bad-quote.json"
+        bp.write_text(json.dumps(bad, ensure_ascii=False), "utf8")
+        self.assertIn("CURATION_QUOTE_MISMATCH", [x["code"] for x in self._verify_cli(cp, bp)["problems"]])
+
+    def test_contract_variants_and_contract_file(self):
+        raw = make_case(["The catalyst removed 90% of the dye within 10 min."])
+        raw["output_contract"] = {"required": ["claims", "novelty_label"]}
+        wo, res = build(raw)
+        self.assertEqual(res["output_contract_fields"]["claims"]["mapped_to"], "claims")
+        self.assertTrue(res["output_contract_fields"]["claims"]["present"])
+        self.assertIn("novelty_label", res)
+        self.assertIsNone(res["novelty_label"])
+        self.assertIs(res["output_contract_fields"]["novelty_label"]["present"], False)
+        raw2 = make_case(["The catalyst removed 90% of the dye."], output_contract="```markdown\n| Field | Type | Notes |\n|---|---|---|\n| claims | list | atomic claims |\n- sources (required): list\n```")
+        wo2, res2 = build(raw2)
+        self.assertEqual(set(res2["output_contract_fields"]), {"claims", "sources"})
+        self.assertTrue(res2["output_contract_fields"]["sources"]["present"])
+        raw3 = make_case(["The catalyst removed 90% of the dye."], output_contract="```json\n{\"claims\": [], \"special_notes\": \"text\"}\n```")
+        wo3, res3 = build(raw3)
+        self.assertEqual(set(res3["output_contract_fields"]), {"claims", "special_notes"})
+        raw4 = make_case(["The catalyst removed 90% of the dye."], output_contract={"fields": [{"name": "claims", "description": "x"}, {"field_name": "risk_level"}]})
+        wo4, res4 = build(raw4)
+        self.assertEqual(set(res4["output_contract_fields"]), {"claims", "risk_level"})
+        (self.dir / "environment").mkdir()
+        (self.dir / "environment" / "contract.json").write_text(json.dumps({"required": ["claims", "verdict"]}), "utf8")
+        raw5 = make_case(["The catalyst removed 90% of the dye."], output_contract="contract.json")
+        wo5 = nano_io.build_workorder(raw5, base_dir=self.dir)
+        res5 = nano_core.build_result(wo5, raw=raw5)
+        self.assertEqual(set(res5["output_contract_fields"]), {"claims", "verdict"})
+        self.assertTrue(res5["output_contract_fields"]["claims"]["present"])
+        raw6 = make_case(["The catalyst removed 90% of the dye."])
+        raw6["output_spec"] = {"type": "object", "required": ["claims", "confidence_note"]}
+        wo6, res6 = build(raw6)
+        self.assertEqual(set(res6["output_contract_fields"]), {"claims", "confidence_note"})
+
+    def test_nested_wrappers_deep_fields_and_author_aliases(self):
+        raw = {"payload": {"caseId": "deep-777", "task_text": "Read and extract", "metadata": {"paper": {"document_title": "Deep Paper", "byline": [{"full_name": "Ada Lovelace"}, {"given": "Alan", "family": "Turing"}], "issued": "2024-05-01", "journal_title": "Deep Journal", "identifiers": {"doi": "10.0000/deep.777", "arxiv_id": "2401.00001"}}, "output_contract": {"required": ["claims", "extra_metric"]}}, "content_blocks": ["The catalyst degraded 95% of tetracycline within 30 min."]}}
+        wo = nano_io.build_workorder(raw)
+        res = nano_core.build_result(wo, raw=raw)
+        self.assertEqual(res["case_id"], "deep-777")
+        self.assertEqual(res["task"], "Read and extract")
+        self.assertEqual(res["paper"]["title"], "Deep Paper")
+        self.assertEqual(res["paper"]["authors"], ["Ada Lovelace", "Alan Turing"])
+        self.assertEqual(res["paper"]["year"], 2024)
+        self.assertEqual(res["paper"]["venue"], "Deep Journal")
+        self.assertEqual(res["paper"]["doi"], "10.0000/deep.777")
+        self.assertEqual(res["paper"]["identifier"], "2401.00001")
+        self.assertEqual(len(res["claims"]), 1)
+        self.assertEqual(res["claims"][0]["relation"], "decreases")
+        self.assertIn("extra_metric", res["output_contract_fields"])
+        self.assertIsNone(res["extra_metric"])
+        top_str = nano_io.build_workorder("The catalyst removed 90% of the dye within 10 min.")
+        self.assertEqual(len(top_str["paragraphs"]), 1)
+        self.assertEqual(top_str["paragraphs"][0]["text"], "The catalyst removed 90% of the dye within 10 min.")
+
+    def test_environment_autodiscovery_and_resources_yaml(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "environment").mkdir()
+            (root / "attachments").mkdir()
+            (root / "attachments" / "sub").mkdir()
+            (root / "environment" / "resources.yaml").write_text("resources:\n  - path: paper.txt\n", "utf8")
+            (root / "environment" / "paper.txt").write_text("The material adsorbed 45 mg/g of Cr(VI) within 30 min.", "utf8")
+            (root / "attachments" / "sub" / "extra.md").write_text("The catalyst remained stable after five cycles.", "utf8")
+            (root / "case.json").write_text(json.dumps({"case_id": "env-001", "task": "t"}), "utf8")
+            raw = json.loads((root / "case.json").read_text("utf8"))
+            wo = nano_io.build_workorder(raw, base_dir=root, source_label="case.json")
+            disc = wo["ingestion"]["discovered_files"]
+            self.assertIn("environment/paper.txt", disc)
+            self.assertIn("attachments/sub/extra.md", disc)
+            self.assertNotIn("case.json", disc)
+            text = "\n".join(p["text"] for p in wo["paragraphs"])
+            self.assertIn("adsorbed 45 mg/g", text)
+            self.assertIn("remained stable after five cycles", text)
+            self.assertIn("MATERIALS_AUTO_DISCOVERED", [u["code"] for u in wo.get("ingestion_uncertainties", [])])
+            res = nano_core.build_result(wo, raw=raw, input_label="case.json")
+            rels = [c["relation"] for c in res["claims"]]
+            self.assertIn("decreases", rels)
+
+    def test_default_input_alternates_and_explicit_override(self):
+        tmp_case = self.dir / "alt-case.json"
+        tmp_case.write_text(json.dumps(make_case(["The catalyst removed 90% of the dye."])), "utf8")
+        old_alts = nanopubs.DEFAULT_INPUT_ALTERNATES
+        old_resolver = nanopubs.resolve_default_input
+        try:
+            nanopubs.DEFAULT_INPUT_ALTERNATES = [str(tmp_case)]
+            if not Path("/input/case.json").is_file():
+                self.assertEqual(nanopubs.resolve_default_input(), str(tmp_case))
+            self.assertEqual(nanopubs.gm(type("A", (), {"input": "explicit.json", "input_opt": None})()), "explicit.json")
+            nanopubs.resolve_default_input = lambda: str(tmp_case)
+            out = self.dir / "alt-out.json"
+            argv = type("A", (), {"input": None, "input_opt": None, "output": str(out)})()
+            self.assertEqual(nanopubs.gt(argv), 0)
+            res = json.loads(out.read_text("utf8"))
+            self.assertEqual(len(res["claims"]), 1)
+            self.assertIn("change_log", res)
+        finally:
+            nanopubs.DEFAULT_INPUT_ALTERNATES = old_alts
+            nanopubs.resolve_default_input = old_resolver
+
+    def test_extraction_rule_improvements_v36(self):
+        def rel_obj(s):
+            r = nano_core.analyze(s, "root")
+            return r[0], r[2], r[1]
+        subj, rel, obj = rel_obj("The addition of persulfate led to a decrease in the removal efficiency.")
+        self.assertEqual((subj, rel), ("The addition of persulfate", "leads_to"))
+        self.assertTrue(obj.startswith("a decrease"))
+        subj, rel, obj = rel_obj("The catalytic activity was significantly enhanced by nitrogen doping.")
+        self.assertEqual((subj, rel), ("The catalytic activity", "enhances"))
+        self.assertEqual(obj, "nitrogen doping.")
+        subj, rel, obj = rel_obj("The composite effectively activated peroxymonosulfate to degrade pollutants.")
+        self.assertEqual((subj, rel, obj), ("The composite", "activates", "peroxymonosulfate"))
+        subj, rel, obj = rel_obj("This treatment degraded 95% of tetracycline within 30 min.")
+        self.assertEqual((rel, obj), ("decreases", "95% of tetracycline"))
+        subj, rel, obj = rel_obj("The material adsorbed 45 mg/g of Cr(VI).")
+        self.assertEqual(rel, "decreases")
+        subj, rel, obj = rel_obj("The catalyst showed no significant loss in activity (n = 5).")
+        self.assertEqual(rel, "no_effect")
+        subj, rel, obj = rel_obj("The biochar was able to remove 80% of the dye.")
+        self.assertEqual((subj, rel, obj), ("The biochar", "decreases", "80% of the dye."))
+        subj, rel, obj = rel_obj("The spent catalyst could be recycled five times.")
+        self.assertEqual(subj, "The spent catalyst")
+        self.assertEqual(rel_obj("Oxidized biochar was less effective.")[1], "states")
+        self.assertEqual(rel_obj("The degradation of pollutants was observed after 10 min.")[1], "has_value")
+        self.assertEqual(rel_obj("The removal efficiency decreased from 90% to 60% at high pH.")[1], "decreases")
+        self.assertEqual(rel_obj("The removal rate increased from 10% to 95% after doping.")[1], "increases")
+
+    def test_relation_aliases_expanded_in_curation(self):
+        case = make_case(["The composite degraded 95% of tetracycline within 30 min."])
+        for rel_in, rel_out in (("degrades", "decreases"), ("eliminates", "decreases"), ("promotes", "enhances"), ("suppresses", "inhibits"), ("leads", "leads_to"), ("implies", "suggests")):
+            wo = nano_io.build_workorder(case)
+            spec = [{"quote": "The composite degraded 95% of tetracycline within 30 min", "relation": rel_in}]
+            raws, rej, meta = nano_core.curated_claims(wo, spec)
+            self.assertEqual(len(raws), 1, (rel_in, rej))
+            self.assertEqual(raws[0]["relation"], rel_out, rel_in)
+            self.assertEqual(raws[0]["curation"]["relation_source"], "alias", rel_in)
+            res = nano_core.build_result(wo, raw=case, command="curate", _claims=raws)
+            self.assertIn("RELATION_AUTO_MAPPED", [ck["code"] for c in res["claims"] for ck in c["checks"]])
+
+    def test_docs_mention_version_and_change_log(self):
+        skill_md = (SKILL / "SKILL.md").read_text("utf8")
+        self.assertIn("v3.6.0", skill_md)
+        self.assertIn("change_log", skill_md)
+        self.assertIn("ellipsis", skill_md)
+        schema = (SKILL / "references" / "schema.md").read_text("utf8")
+        self.assertIn("CHANGE_LOG_INVALID", schema)
+        self.assertIn("SOURCE_ID_MISMATCH", schema)
+        self.assertEqual(nano_io.VERSION, "3.6.0")
+        self.assertEqual(nano_core.VERSION, "3.6.0")
+        self.assertEqual(nanopubs.VERSION, "3.6.0")
+
+
 class PdfHelperAndDocsTests(unittest.TestCase):
     def test_pdf_text_clean_and_external_fallback(self):
         self.assertTrue(nano_io.pdf_text_clean("The composite removed 92.4% of arsenate within 45 min under neutral pH."))

@@ -1,14 +1,14 @@
 import csv,hashlib,html,io,json,re,shutil,subprocess,zlib
 from pathlib import Path
 SKILL="reading-nanopubs"
-VERSION="3.5.0"
+VERSION="3.6.0"
 RELATION_VOCAB=["causes","leads_to","increases","decreases","no_effect","enhances","inhibits","activates","contains","has_value","equals","outperforms","associated_with","suggests","indicates","shows","states"]
 RELATION_GROUPS={"causal":["causes","leads_to"],"quantitative":["increases","decreases","no_effect","enhances","inhibits","activates","has_value"],"comparative":["outperforms","equals","associated_with"],"descriptive":["contains","shows","indicates","states"],"epistemic":["suggests"]}
 STATUSES=["success","partial","cannot_determine","failed"]
 SOURCE_FIELDS=["title","authors","year","doi","venue","version"]
 CORE_SOURCE=("title","authors","year")
-gq={"title":["title","paper_title","name","article_title"],"authors":["authors","author","creators","author_list"],"year":["year","publication_year","pub_year","date","published_year","publication_date","published"],"doi":["doi","DOI"],"venue":["venue","journal","container_title","journal_name","publication_title","booktitle","proceedings"],"version":["version","edition","revision"],"url":["url","link","source_url"],"identifier":["identifier","id","paper_id","pmid","pmcid","arxiv"]}
-gE=["paragraphs","passages","blocks","materials","pages","page_texts","sections","documents","corpus","chunks","article","article_text","body_text","main_text","text_blocks","abstracts"]
+gq={"title":["title","paper_title","name","article_title","paper_name","document_title"],"authors":["authors","author","creators","author_list","author_names","byline"],"year":["year","publication_year","pub_year","date","published_year","publication_date","published","year_published","issued"],"doi":["doi","DOI"],"venue":["venue","journal","container_title","journal_name","publication_title","booktitle","proceedings","journal_title"],"version":["version","edition","revision"],"url":["url","link","source_url"],"identifier":["identifier","id","paper_id","pmid","pmcid","arxiv","arxiv_id"]}
+gE=["paragraphs","passages","blocks","materials","pages","page_texts","sections","documents","corpus","chunks","article","article_text","body_text","main_text","text_blocks","abstracts","excerpts","excerpt","source_text","raw_text","paper_text","input_text","texts","content_blocks","reading_material"]
 gP1=re.compile(r"(?i)^(it|they|this|these|he|she)\b\s*")
 gP2=re.compile(r"(?i)^(its|their|his|her)\b\s*")
 def compose_text(subj,sn):
@@ -22,7 +22,19 @@ def compose_text(subj,sn):
 	if m:
 		return s+("'"if s.endswith("s")else"'s")+" "+sn[m.end():]
 	return s+" "+sn
-gd={"claims":"claims","assertions":"claims","claim_list":"claims","断言":"claims","nanopublications":"nanopublications","nanopubs":"nanopublications","纳米出版物":"nanopublications","evidence":"evidence_index","evidence_index":"evidence_index","evidence_spans":"evidence_index","证据":"evidence_index","sources":"sources","provenance":"sources","来源":"sources","status":"status","状态":"status","uncertainties":"uncertainties","limitations":"uncertainties","不确定性":"uncertainties","summary":"summary","摘要":"summary","case_id":"case_id","checks":"checks","检查":"checks","paragraphs":"paragraphs","段落":"paragraphs","run":"run","task":"task","paper":"paper","duplicates":"duplicate_groups","ingestion":"ingestion","nanopublication":"nanopublications","statement":"claims","statements":"claims","findings":"claims","metadata":"paper","source_metadata":"sources","uncertainty":"uncertainties","gaps":"uncertainties","results":"claims"}
+gd={"claims":"claims","assertions":"claims","claim_list":"claims","claims_list":"claims","claim_items":"claims","claim_records":"claims","atomic_claims":"claims","atomic_claim":"claims","extracted_claims":"claims","knowledge_claims":"claims","knowledge_units":"claims","knowledge_triples":"claims","triples":"claims","assertion_list":"claims","statement":"claims","statements":"claims","findings":"claims","results":"claims","断言":"claims","声明":"claims","声明列表":"claims","原子断言":"claims",
+"nanopublications":"nanopublications","nanopublication":"nanopublications","nanopubs":"nanopublications","nanopub":"nanopublications","nanopub_list":"nanopublications","nanopub_records":"nanopublications","nanopub_claims":"nanopublications","纳米出版物":"nanopublications",
+"evidence":"evidence_index","evidence_index":"evidence_index","evidence_spans":"evidence_index","evidence_list":"evidence_index","evidences":"evidence_index","evidence_records":"evidence_index","evidence_table":"evidence_index","quotes":"evidence_index","证据":"evidence_index","证据片段":"evidence_index","证据定位":"evidence_index",
+"sources":"sources","source":"sources","provenance":"sources","source_list":"sources","references":"sources","citations":"sources","bibliography":"sources","provenance_records":"sources","source_info":"sources","source_metadata":"sources","来源":"sources","来源信息":"sources","论文信息":"sources",
+"status":"status","run_status":"status","completion_status":"status","状态":"status","运行状态":"status",
+"uncertainties":"uncertainties","uncertainty":"uncertainties","limitations":"uncertainties","limitations_and_uncertainties":"uncertainties","caveats":"uncertainties","unresolved_items":"uncertainties","open_questions":"uncertainties","gaps":"uncertainties","不确定性":"uncertainties","局限":"uncertainties",
+"summary":"summary","stats":"summary","statistics":"summary","摘要":"summary","统计":"summary",
+"case_id":"case_id","checks":"checks","check_results":"checks","validation":"checks","检查":"checks","自检":"checks",
+"paragraphs":"paragraphs","paragraph_list":"paragraphs","text_paragraphs":"paragraphs","段落":"paragraphs","原文段落":"paragraphs",
+"run":"run","task":"task","task_text":"task","task_description":"task","instruction":"task","instruction_text":"task","user_task":"task","任务":"task","任务说明":"task",
+"paper":"paper","paper_metadata":"paper","article_metadata":"paper","metadata":"paper","source_metadata_info":"paper",
+"duplicates":"duplicate_groups","duplicate_groups":"duplicate_groups","ingestion":"ingestion",
+"change_log":"change_log","changelog":"change_log","change_records":"change_log","change_notes":"change_log","change_history":"change_log","revision_log":"change_log","edit_log":"change_log","modification_log":"change_log","audit_log":"change_log","history":"change_log","变更记录":"change_log","修改记录":"change_log","变更日志":"change_log"}
 gD=(".txt",".md",".markdown",".text",".rst",".tex")
 gC=(".html",".htm",".xhtml")
 gb=8000
@@ -30,7 +42,7 @@ gl=4000
 g_budget=60000
 
 gM=re.compile(r"[^\s<>\"']+\.(?:pdf|txt|md|markdown|text|rst|tex|html?|xhtml|json|csv|tsv)$",re.I)
-gm={"output_contract","output contract","contract","result","result.json","fields","required_fields","required fields","output_fields","output fields","schema","输出契约","交付要求","输出要求","输出","结果","要求"}
+gm={"output_contract","output contract","contract","result","result.json","fields","required_fields","required fields","output_fields","output fields","schema","输出契约","交付要求","输出要求","输出","结果","要求","字段","字段名","field","fields list","field_name","类型","说明","含义","备注","示例","描述"}
 class NanoError(Exception):
 	"""Readable, user-facing input or usage error."""
 def gQ(v):
@@ -127,11 +139,63 @@ def gk(item,defs,depth=0):
 def gP(raw):
 	if not isinstance(raw,dict):
 		return raw
-	for w in("case","input","data","workorder"):
+	for w in("case","input","data","workorder","payload","request","case_data","case_info","record","entry","params","submission"):
 		_a=raw.get(w)
 		if isinstance(_a,dict)and not any(k in raw for k in gE+["full_text","text","body","abstract_text"]):
 			return _a
 	return raw
+gWRAP=("case","input","data","workorder","payload","request","case_data","case_info","record","entry","params","submission","meta","metadata","context","task_info","source")
+def deep_pick(obj,keys,depth=3):
+	if not isinstance(obj,dict)or depth<0:
+		return None
+	for k in keys:
+		v=obj.get(k)
+		if v not in(None,"",[],{}):
+			return v
+	for w in gWRAP:
+		v=obj.get(w)
+		if isinstance(v,dict):
+			r=deep_pick(v,keys,depth-1)
+			if r is not None:
+				return r
+	return None
+gCF=re.compile(r"[^\s<>\"']+\.(?:json|ya?ml|txt|md|markdown|text)$",re.I)
+def resolve_contract(v,base_dir=None):
+	if isinstance(v,dict):
+		if v and set(v)<={"$ref","ref","file","path","source","filename"}:
+			f=next((v[k]for k in("$ref","ref","file","path","source","filename")if isinstance(v.get(k),str)),None)
+			if f:
+				return resolve_contract(f,base_dir)
+		return v
+	if not isinstance(v,str):
+		return v
+	s=v.strip().strip("\"'")
+	if len(s)>300 or not gCF.fullmatch(s):
+		return v
+	p=Path(s)
+	if p.is_absolute():
+		cands=[p]
+	elif base_dir:
+		bd=Path(base_dir)
+		cands=[bd/p,bd/"environment"/p,bd/"input"/p,p]
+	else:
+		cands=[p]
+	for cp in cands:
+		try:
+			if not cp.is_file():
+				continue
+			txt=cp.read_bytes().decode("utf-8-sig","ignore")
+		except OSError:
+			continue
+		if not txt.strip():
+			return v
+		if cp.suffix.lower()==".json":
+			try:
+				return json.loads(txt)
+			except Exception:
+				return txt
+		return txt
+	return v
 def ge(name,base_dir):
 	s=str(name).strip().strip("\"'")
 	p=Path(s)
@@ -402,17 +466,66 @@ def gn(raw,base_dir=None,depth=0):
 				if _c:
 					add_file(_c)
 	return _a,_d
+gAUTH_KEYS=("name","full_name","fullname","display_name","author","name_native","literal","value")
+def authors_of(v):
+	if isinstance(v,str):
+		return[p.strip()for p in re.split(r";|；|,|，|、|\band\b",v)if p.strip()]
+	if isinstance(v,list):
+		out=[]
+		for x in v:
+			t=None
+			if isinstance(x,str):
+				t=x.strip()
+			elif isinstance(x,dict):
+				t=next((str(x[k]).strip()for k in gAUTH_KEYS if isinstance(x.get(k),str)and x[k].strip()),None)
+				if not t:
+					g=x.get("given")or x.get("first")or x.get("given_name")or x.get("first_name")
+					f=x.get("family")or x.get("last")or x.get("family_name")or x.get("last_name")
+					t=" ".join(str(y).strip()for y in(g,f)if isinstance(y,str)and y.strip())or None
+			if t:
+				out.append(t)
+		return out
+	return None
 def extract_paper(raw):
 	c=gP(raw)
 	c=c if isinstance(c,dict)else{}
-	_d=next((dict(c[k])for k in("paper","source","publication","metadata","article","document")if isinstance(c.get(k),dict)),None)
+	_r=raw if isinstance(raw,dict)else{}
+	_d=None
+	for _src in(_r,c):
+		if _d is None:
+			for k in("paper","source","publication","metadata","article","document"):
+				if isinstance(_src.get(k),dict):
+					_d=dict(_src[k]);break
+	_mk=("title","authors","year","doi","venue","version","url","identifier")
+	if _d is not None and not any(_d.get(k)not in(None,"",[],{})for k in _mk):
+		for k in("paper","source","publication","article","document"):
+			if isinstance(_d.get(k),dict):
+				_d=dict(_d[k]);break
 	if _d is None:
-		_d={k:c[k]for k in("title","authors","year","doi","venue","version","url","identifier")if k in c}
+		_d={}
+		for _src in(_r,c):
+			for k in _mk:
+				if k in _src and _src[k]not in(None,"",[],{}):
+					_d[k]=_src[k]
+	for _src in(c,_r):
+		for k in _mk:
+			if _d.get(k)in(None,"",[],{})and _src.get(k)not in(None,"",[],{}):
+				_d[k]=_src[k]
+	for _src in(_r,c,_d):
+		for _idk in("identifiers","ids","external_ids"):
+			_v=_src.get(_idk)
+			if isinstance(_v,dict):
+				for k,_al in(("doi",("doi",)),("pmid",("pmid",)),("pmcid",("pmcid",)),("arxiv",("arxiv","arxiv_id")),("url",("url","link","source_url")),("identifier",("identifier","id"))):
+					_val=next((_v[a]for a in _al if _v.get(a)not in(None,"",[],{})),None)
+					if _d.get(k)in(None,"",[],{})and _val not in(None,"",[],{}):
+						_d[k]=_val
+	if _d.get("title")in(None,"",[],{})and isinstance(_r.get("paper"),str)and _r["paper"].strip():
+		_d["title"]=_r["paper"].strip()
 	_c,_b={},[]
 	for f,_a in gq.items():
 		v=next((_d[a]for a in _a if _d.get(a)not in(None,"",[],{})),None)
 		if f=="authors":
-			v=[p.strip()for p in re.split(r";|,|\band\b",v)if p.strip()]if isinstance(v,str)else([str(x).strip()for x in v if str(x).strip()]if isinstance(v,list)else None)
+			v=authors_of(v)
 		elif f=="year" and v is not None:
 			m=re.search(r"\d{4}",str(v));v=int(m.group(0))if m else None
 		elif v is not None:
@@ -447,21 +560,32 @@ def gh(t,limit=gb):
 def build_workorder(raw,base_dir=None,source_label=None):
 	if isinstance(raw,list):
 		raw={"paragraphs":raw}
+	if isinstance(raw,str):
+		raw={"paragraphs":[raw]}
 	if not isinstance(raw,dict):
 		raise NanoError("case.json must be a JSON object or array at top level")
 	c=gP(raw)
 	c=c if isinstance(c,dict)else raw
 	_b,_o=gn(raw,base_dir)
 	_disc=[]
-	if not _b and base_dir:
-		_bd=Path(base_dir)
+	_bd=Path(base_dir)if base_dir else None
+	if not _b and _bd:
 		_ok=set(gD)|set(gC)|{".pdf"}
-		_skip={"case.json","task.md","readme.md","resources.yaml"}
-		for _sub in(_bd,_bd/"materials",_bd/"input"):
-			if len(_disc)>=20 or not _sub.is_dir():
-				continue
+		_skip={"case.json","task.md","task.txt","readme.md","resources.yaml","resources.yml","skill.md","license","notice.md"}
+		_seen=set()
+		def _relname(_fp):
 			try:
-				_ents=sorted((x for x in _sub.iterdir()if x.is_file()and not x.name.startswith(".")),key=lambda x:x.name.lower())
+				return _fp.relative_to(_bd).as_posix()
+			except ValueError:
+				return None
+		def _collect(_sub,_depth):
+			if not _sub.is_dir():
+				return
+			try:
+				if _depth<=1:
+					_ents=sorted((x for x in _sub.iterdir()if x.is_file()and not x.name.startswith(".")),key=lambda x:x.name.lower())
+				else:
+					_ents=sorted((x for x in _sub.rglob("*")if x.is_file()and not x.name.startswith(".")and not any(part.startswith(".")for part in x.relative_to(_sub).parts)),key=lambda x:str(x).lower())
 			except OSError:
 				_ents=[]
 			for _fp in _ents:
@@ -469,14 +593,39 @@ def build_workorder(raw,base_dir=None,source_label=None):
 					break
 				if _fp.name.lower()in _skip or _fp.suffix.lower()not in _ok:
 					continue
-				if _sub==_bd:
-					_rel=_fp.name
-				else:
-					try:
-						_rel=_fp.relative_to(_bd).as_posix()
-					except ValueError:
-						_rel=str(_fp)
+				_rel=_relname(_fp)or str(_fp)
+				if _rel in _seen:
+					continue
+				_seen.add(_rel)
 				_disc.append(_rel)
+		for _sub in(_bd,_bd/"materials",_bd/"input"):
+			if len(_disc)<20:
+				_collect(_sub,1)
+		for _sub in(_bd/"environment",_bd/"resources",_bd/"files",_bd/"data",_bd/"attachments",_bd/"materials"):
+			if len(_disc)<20:
+				_collect(_sub,2)
+		for _ry in(_bd/"environment"/"resources.yaml",_bd/"resources.yaml",_bd/"environment"/"resources.yml"):
+			if not _ry.is_file():
+				continue
+			try:
+				_txt=_ry.read_bytes().decode("utf-8-sig","ignore")
+			except OSError:
+				continue
+			for _m in re.finditer(r"[^\s<>\"',;\[\]{}]+\.(?:pdf|txt|md|markdown|text|rst|tex|html?|xhtml|json|csv|tsv)",_txt,re.I):
+				_tok=_m.group(0).strip("\"'`")
+				if Path(_tok).name.lower()in _skip:
+					continue
+				for _cand in(_bd/"environment"/_tok,_bd/_tok):
+					try:
+						_okp=_cand.is_file()and _cand.suffix.lower()in _ok
+					except OSError:
+						_okp=False
+					if _okp:
+						_rel=_relname(_cand)
+						if _rel and _rel not in _seen and len(_disc)<20:
+							_seen.add(_rel)
+							_disc.append(_rel)
+			break
 		if _disc:
 			_b2,_o2=gn({"materials":_disc},base_dir)
 			if _b2:
@@ -511,15 +660,27 @@ def build_workorder(raw,base_dir=None,source_label=None):
 	_h=extract_paper(raw)
 	_d=next((str(d[k]).strip()for d in(raw,c)for k in("case_id","caseId","id")if isinstance(d.get(k),(str,int))and not isinstance(d.get(k),bool)and str(d[k]).strip()),None)
 	if not _d:
+		_v=deep_pick(raw,("case_id","caseId","caseid","case-id","case_key","task_id"))
+		if isinstance(_v,(str,int))and not isinstance(_v,bool)and str(_v).strip():
+			_d=str(_v).strip()
+	if not _d:
 		_d="case-"+sha12(canon({"paper":_h.get("doi"),"n":len(_i),"head":_i[0]["text"][:80]if _i else ""}))
 	def pick(keys):
-		return next((d[k]for d in(c,raw)for k in keys if d.get(k)not in(None,"",[],{})),None)
-	_p=pick(("task","task_description","instruction"))
+		for k in keys:
+			for d in(c,raw):
+				if isinstance(d,dict)and d.get(k)not in(None,"",[],{}):
+					return d[k]
+		return None
+	def pick_deep(keys):
+		v=pick(keys)
+		return v if v is not None else deep_pick(raw,keys)
+	_p=pick_deep(("task","task_description","instruction","instruction_text","task_text","prompt","query","question","任务","任务说明"))
 	if isinstance(_p,dict):
-		_p=_p.get("description")or _p.get("text")or canon(_p)
+		_p=_p.get("description")or _p.get("text")or _p.get("task")or _p.get("question")or canon(_p)
 	elif _p is not None and not isinstance(_p,str):
 		_p=canon(_p)
-	_e=pick(("output_contract","output_spec","required_fields","contract"))
+	_e=pick_deep(("output_contract","output_spec","required_fields","contract","output_contract_file","contract_file","output_spec_file","output_fields","deliverable_fields"))
+	_e=resolve_contract(_e,_bd)
 	U=lambda c,s,m:{"code":c,"severity":s,"message":m,"related_claim":None}
 	_r=[U("NEEDS_TEXT_EXTRACTION" if it.get("reason")in("needs_text_extraction","pdf_text_unavailable")else "MATERIAL_TRUNCATED" if it.get("reason")in("paragraph_limit_exceeded","text_budget_exceeded") else "MATERIAL_SKIPPED","warn","material not used: %s (%s)"%(it.get("source"),it.get("reason")))for it in _o]
 	if _g:
@@ -536,43 +697,91 @@ def gw(s):
 	return re.sub(r"\s+"," ",re.sub(r"^\d+[.)、]\s*","",str(s).strip().strip("`*_#-• \t\"'"))).strip()
 def ga(text):
 	_a=[]
-	for ln in str(text).replace("\r","\n").splitlines():
-		ln=re.sub(r"^\s*(?:#+|[-*•]|\d+[.)、])\s*","",ln).replace("**","").replace("`","").strip()
+	_lines=str(text).replace("\r","\n").splitlines()
+	for _i,ln in enumerate(_lines):
+		ln=ln.strip()
 		if not ln:
 			continue
-		for p in re.split(r"[,;/、]",re.split(r"[:：]",ln,1)[0]):
+		if ln.startswith("```")or ln.startswith("~~~"):
+			continue
+		if ln.startswith("|"):
+			_nx=_lines[_i+1].strip()if _i+1<len(_lines)else""
+			if re.fullmatch(r"\|?[\s:\-|]+\|?",_nx)and "-"in _nx:
+				continue
+			ln=ln.strip("|").split("|")[0].strip()
+			if not ln or re.fullmatch(r"[\s:\-]+",ln):
+				continue
+		ln=re.sub(r"^\s*(?:#+|[-*+•>]|\d+[.)、])\s*","",ln).replace("**","").replace("`","").strip()
+		if not ln:
+			continue
+		_head=re.split(r"[:：]|—|–|\s-\s",ln,1)[0]
+		for p in re.split(r"[,;/、]",_head):
 			p=p.strip().strip("\"' ")
+			p=re.sub(r"\s*[（(].*$","",p).strip()
 			if p and len(p)<=40 and len(p.split())<=5 and re.fullmatch(r"[\w\u4e00-\u9fff .\-/]+",p):
 				_a.append(p)
 	if not _a and str(text).strip():
 		_a=[p for p in re.split(r"[,;\s]+",str(text).strip())if p]
 	return _a
-def go(c):
+gMETA=set("type description title version schema_version notes note instructions $schema additionalproperties required definitions oneof anyof allof example examples default format enum const name".split())
+def go(c,depth=0):
 	_d=[]
+	if depth>4:
+		return[]
 	if isinstance(c,dict):
 		if isinstance(c.get("properties"),dict):
 			_d=list(c["properties"])
 		else:
 			for _a in("schema","fields","required_fields","output_fields","expected_fields"):
 				if c.get(_a)is not None:
-					_d=go(c[_a])
+					_d=go(c[_a],depth+1)
 					if _d:
 						break
 			if not _d:
-				_d=list(c)
+				for _a in("columns","keys","contract","output_contract","items"):
+					_v=c.get(_a)
+					if isinstance(_v,(list,dict)):
+						_d=go(_v,depth+1)
+						if _d:
+							break
+			if not _d and isinstance(c.get("required"),list):
+				_d=go(c["required"],depth+1)
+			if not _d:
+				_schema=any(k in c for k in("type","$schema","required","properties","additionalproperties","additionalProperties","oneOf","anyOf","allOf","definitions"))
+				_d=[k for k in c if isinstance(k,str)and not k.startswith("$")and(not _schema or k.lower()not in gMETA)]
 	elif isinstance(c,list):
 		for it in c:
 			if isinstance(it,str):
 				_d.append(it)
 			elif isinstance(it,dict):
-				_b=next((it[k]for k in("name","field","key","id","title","path")if isinstance(it.get(k),str)),None)or(next(iter(it))if len(it)==1 else None)
-				_d.extend([_b]if _b is not None else go(it))
+				_b=next((it[k]for k in("name","field","field_name","key","id","title","path","column","column_name","property","label")if isinstance(it.get(k),str)),None)or(next(iter(it))if len(it)==1 and isinstance(next(iter(it)),str)else None)
+				if _b is not None:
+					_d.append(_b)
+				else:
+					_d.extend(go(it,depth+1))
 			elif isinstance(it,(list,tuple)):
-				_d.extend(go(list(it)))
+				_d.extend(go(list(it),depth+1))
 	elif isinstance(c,str):
-		_d=ga(c)
+		_s=c.strip()
+		if _s[:1]in("{["):
+			try:
+				return go(json.loads(_s),depth+1)
+			except Exception:
+				pass
+		for m in re.finditer(r"```[A-Za-z]*\s*([\[{][\s\S]*?[\]}])\s*```",_s):
+			try:
+				_blk=json.loads(m.group(1))
+			except Exception:
+				continue
+			_g=go(_blk,depth+1)
+			if _g:
+				_d=_g;break
+		if not _d:
+			_d=ga(_s)
 	_c=[]
 	for n in _d:
+		if not isinstance(n,str):
+			continue
 		n=gw(n)
 		if n and len(n)<=80 and "\n" not in n and n.lower().replace(" ","_")not in gm and all(n.lower()!=x.lower()for x in _c):
 			_c.append(n)
@@ -584,6 +793,8 @@ def gf(name):
 	_b=_c.replace("_","")
 	if _b in gd:
 		return gd[_b]
+	if re.search(r"(?:^|_)ids?$",_c)or re.search(r"(?:^|_)counts?$",_c):
+		return None
 	for _a in sorted(gd,key=len,reverse=True):
 		if len(_a)>=2 and(_a in _c or _a.replace("_","")in _b):
 			return gd[_a]
@@ -592,10 +803,10 @@ def contract_fields(contract,result):
 	_b={}
 	for _a in go(contract):
 		t=gf(_a)
-		p=bool(t and t in result)
+		p=bool(t and t in result)or bool(_a in result and result.get(_a)is not None)
 		if _a not in result:
-			result[_a]=result[t]if p else None
-		_b[_a]={"mapped_to":t,"present":p,"note":"" if p else("unrecognized contract field; kept verbatim in output_contract; primary results live in claims/nanopublications" if t is None else "expected result field missing")}
+			result[_a]=result[t]if(t and t in result)else None
+		_b[_a]={"mapped_to":t,"present":bool(p),"note":"" if p else("unrecognized contract field; kept verbatim in output_contract; primary results live in claims/nanopublications" if t is None else "expected result field missing")}
 	return _b
 gS=re.compile(r"(?<![\w.])[-−+]?\d+(?:[.,]\d+)*(?:[eE][-+]?\d+)?")
 gU=re.compile(r"\bn\s*=\s*\d+",re.I)
@@ -635,7 +846,7 @@ def relation_group(rel):
 		if rel in _a:
 			return g
 	return "descriptive"
-gv=set("case_id status task output_contract paper paragraphs claims nanopublications evidence_index sources duplicate_groups uncertainties checks summary output_contract_fields ingestion run preserved ingestion_uncertainties source_label".split())
+gv=set("case_id status task output_contract paper paragraphs claims nanopublications evidence_index sources duplicate_groups uncertainties checks summary output_contract_fields ingestion run preserved ingestion_uncertainties source_label change_log".split())
 gp=set(gE+("full_text text body abstract abstract_text files materials_files corpus_files attachments resources materials_dir corpus_dir input_dir paper source publication metadata article document task task_description instruction output_contract output_spec required_fields contract title authors year doi venue version url identifier case input data workorder").split())
 def preserved_fields(raw):
 	if not isinstance(raw,dict):

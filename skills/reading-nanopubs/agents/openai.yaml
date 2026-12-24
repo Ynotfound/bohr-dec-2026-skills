@@ -1,4 +1,4 @@
 interface:
   display_name: "Nanopub Claims"
   short_description: "Split paper paragraphs into atomic claims with verbatim evidence; rule-based or agent-curated"
-  default_prompt: "Use $reading-nanopubs to split the paper paragraphs in the case into atomic nanopublication claims with verbatim evidence locators, source metadata and an honest machine-readable result; use candidates and curate when you want to review and correct subject, relation and object before deterministic export."
+  default_prompt: "Use $reading-nanopubs to split the paper paragraphs in the case into atomic nanopublication claims with verbatim evidence locators, source metadata and an honest machine-readable result. Quick path: run the zero-argument script (reads /input/case.json, writes /app/output/result.json, records change_log, backfills every output_contract field). Quality path: candidates -> edit /app/work/curation.json -> curate --include-auto -> verify; never fabricate quotes or claims, keep status/sources/uncertainties honest."

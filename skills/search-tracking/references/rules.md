@@ -37,9 +37,9 @@
 - 支持：ISO 时间/日期、`YYYY/MM/DD`、`YYYY-MM`、`YYYY`、RFC/文本日期（如 `11 April 2025`、`2025 Apr`、`Apr 2025`）、`{"date-parts": [[y, m, d]]}`、`{"date-time": ...}`、对象内的 `date`/`literal`/`date_time`/`datetime`/`utc`/`raw`，以及 `timestamp` epoch 字段与 10–13 位数字时间字符串（按秒或毫秒自动换算，超出范围的数值/日期不抛错而是视为不可解析并记 `unparsed_date`）。
 - 解析结果含 `utc`（带时区的关键时刻）、`day`（该时区下的本地日期，用于日粒度比较）、`precision`（day / month / year）。
 - 无时区的字面时间按订阅时区解释为当日零点。时区支持 `UTC`、`±HH:MM`、`UTC+8`、`Etc/GMT-8`（与常见符号相反）与 IANA 名称；无法识别时回退 UTC 并记录 `timezone_fallback`。
-- 字段组：posted（`posted`、`submitted` 等）、published（`published`、`issued`、`publicationDate`、`epubDate`、`firstPublicationDate`、`electronicPublicationDate`、`dateOfPublication`、`pubYear` 等）、updated（`updated`、`modified`、`dateOfRevision`、`lastUpdateDate` 等）、indexed（`imported_at`、`import_time`、`ingested_at`、`added_at`、`first_seen`、`firstIndexDate`、`firstIndexedDate`、`dateOfCreation`、`created`、`deposited`、`indexed`、`indexed_date`、`indexedDate`、`entryDate`、`retrieved_at`、`fetched_at`、`timestamp` 等）。纯年份字段（`year`/`pubYear`）只在更精确的出版字段缺失时使用；`_earliest_temporal` 按组内最早时间取索引日。
+- 字段组：posted（`posted`、`submitted` 等）、published（`published`、`issued`、`publicationDate`、`epubDate`、`firstPublicationDate`、`electronicPublicationDate`、`dateOfPublication`、`pubYear` 等）、updated（`updated`、`modified`、`dateOfRevision`、`lastUpdateDate` 等）、indexed（`imported_at`、`import_time`、`ingested_at`、`added_at`、`first_seen`、`first_seen_at`、`firstIndexDate`、`firstIndexedDate`、`dateOfCreation`、`created`、`deposited`、`indexed`、`indexed_date`、`first_indexed`、`indexedDate`、`entryDate`、`retrieved_at`、`fetched_at`、`date`、`timestamp` 等）。纯年份字段（`year`/`pubYear`）只在更精确的出版字段缺失时使用；posted/published/updated 由 `_earliest_temporal` 按组内最早时间取值，indexed 由 `_first_temporal` 按上述优先顺序取首个可解析值（纯年份键让位于更精确日期）。
 - arXiv 记录的 `published` 实为首次公布时间：当来源为 arxiv 且无 posted 时，将 `published` 改记为 `posted`。
-- 入库时间（indexed）：取最早可见的 indexed 字段；缺失时依次回退 updated → published → posted，并记问题 `date_fallback`（`indexed_from` 标出回退来源）。三者均缺记 `undated`。
+- 入库时间（indexed）：按优先顺序取首个可解析的 indexed 字段（本地导入时间 `imported_at`/`import_time` 等优先，其后为 `firstIndexDate`/`created`/`deposited`/`indexed` 等）；缺失时依次回退 updated → published → posted，并记问题 `date_fallback`（`indexed_from` 标出回退来源）。三者均缺记 `undated`。
 - 冲突与异常：updated 早于 published、indexed 早于 published 记 `date_conflict`；无法解析的日期字面量记 `unparsed_date`。
 
 ## 4. 状态与版本标签
@@ -65,7 +65,7 @@
 
 通知记录的键：自有 DOI/arXiv 键；都没有时用标题键与日期拼接哈希 `nt:...`。通知与其目标键（DOI/arXiv/PMID/PMCID 任一）并簇。
 
-同一窗口内所有新记录与快照 `key_index` 中的历史键用并查集合并成簇；簇内若有多个快照作品，优先保留已发表且最早出现的作品号，其余记入 `absorbed_snapshot_works`。新作品号 `W-` + 稳定键（强标识键优先）哈希前 10 位，跨运行稳定。
+同一窗口内所有新记录与快照 `key_index` 中的历史键用并查集合并成簇；簇内若有多个快照作品，优先保留已发表且最早出现的作品号，其余记入 `absorbed_snapshot_works`。新作品号 `W-` + 稳定键（强标识键优先）哈希前 10 位，跨运行稳定。被吸收的作品号从 `works[]` 移除，但其历史提醒与引用边仍可经 `ledger[]` 与已投递记录追溯，不变量校验不会误报。
 
 引用边：对簇内每条记录提取的 `references`，按 DOI → arXiv → PMID → PMCID → 标题键的顺序确定目标键；同一 `(from_work, target_key)` 去重，最多保留 600 条，输出 `reference_graph.edges`（最多 400 条，按来源作品与目标键排序）。输入若直接提供引用图对象/列表，原样保留在 `reference_graph.input`（过大时只保留摘要），并在 `input_summary` 记录键名、类型与规模；不联网补全引用。
 

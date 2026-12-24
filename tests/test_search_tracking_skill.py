@@ -912,7 +912,7 @@ class V4RobustnessTests(unittest.TestCase):
         self.assertTrue(p['ok'])
         self.assertEqual(p['day'], '2025-04-05')
         self.assertEqual(p['utc'], '2025-04-05T10:00:00Z')
-        for raw in (1743847200000, 1743847200, '1743847200000'):
+        for raw in (1743847200000, 1743847200, '1743847200000', 1743847200000000, '1743847200000000'):
             got = track_io.parse_temporal(raw, tz)
             self.assertTrue(got['ok'], raw)
             self.assertEqual(got['day'], '2025-04-05')
@@ -1103,6 +1103,52 @@ class V4RobustnessTests(unittest.TestCase):
         self.assertEqual(res['source_summary'], res['source_coverage'])
         self.assertEqual(res['self_check'], res['quality'])
         self.assertTrue(res['quality']['invariants_ok'])
+
+    def test_source_status_string_list_not_failed(self):
+        round_one = {'round_id': 'R1', 'window_id': 'W1',
+                     'window': {'start': W1['start'], 'end': W1['end']},
+                     'sources': ['crossref', 'europepmc'],
+                     'records': [rec('10.5555/fict.9701',
+                                     'Fictional lithium interphase string source list work')]}
+        self.assertEqual(track_run.parse_source_status(round_one), {})
+        res = track_run.run_case(mini([round_one], include_terms=['lithium']))
+        self.assertEqual(res['windows'][0]['status'], 'complete')
+        self.assertFalse(res['windows'][0]['sources_failed'])
+        self.assertEqual(res['status'], 'complete')
+        self.assertEqual(res['state']['pending_sources'], {})
+        mix = {'sources': ['crossref', {'source': 'arxiv', 'status': 'timeout', 'message': 'local timeout'}]}
+        self.assertEqual(track_run.parse_source_status(mix),
+                         {'arxiv': {'status': 'timeout', 'detail': 'local timeout'}})
+        self.assertEqual(track_run.check_invariants(res), [])
+
+    def test_absorbed_snapshot_work_traceability(self):
+        r2 = rec('10.5555/fict.9801', 'Fictional lithium anode bridge study', family='Kim',
+                 published='2025-04-02', created='2025-04-09T09:00:00Z')
+        r2['relation'] = {'arxiv': '2504.09801'}
+        case = mini([
+            rnd('R1', 'W1', W1, [
+                rec('10.5555/fict.9801', 'Fictional lithium anode bridge study', family='Kim',
+                    published='2025-04-02', created='2025-04-03T09:00:00Z'),
+                {'source': 'arxiv', 'arxiv': '2504.09801', 'title': 'Fictional lithium anode bridge preprint',
+                 'author': [{'family': 'Kim'}], 'published': '2025-04-02', 'indexed': '2025-04-04',
+                 'reference': [{'DOI': '10.5555/fict.ref9801',
+                                'article-title': 'Fictional cited bridge work', 'year': '2024'}]}]),
+            rnd('R2', 'W2', W2, [r2])], include_terms=['lithium'], notify_preprints=True)
+        res = track_run.run_case(case)
+        self.assertEqual(res['status'], 'complete')
+        self.assertEqual(len(res['reminders']), 2)
+        current_ids = {w['work_id'] for w in res['works']}
+        absorbed = sorted({m['work_id'] for m in res['reminders']} - current_ids)
+        self.assertEqual(len(absorbed), 1)
+        edges = res['reference_graph']['edges']
+        self.assertEqual([(e['from_work'], e['target']['doi']) for e in edges],
+                         [(absorbed[0], '10.5555/fict.ref9801')])
+        self.assertEqual(res['quality']['invariant_failures'], [])
+        self.assertTrue(res['quality']['invariants_ok'])
+        self.assertTrue(res['quality']['checks']['reference_edges_traceable'])
+        self.assertEqual(track_run.check_invariants(res), [])
+        replay = track_run.replay_check(case)
+        self.assertTrue(replay['ok'], replay)
 
 
 if __name__ == '__main__':

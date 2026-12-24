@@ -193,8 +193,8 @@ def parse_source_status(round_dict):
                     if name:
                         st, detail = _status_entry(entry)
                         out[name] = {'status': st, 'detail': detail}
-                elif isinstance(entry, str) and entry.strip():
-                    out[fold_text(entry).strip()] = {'status': 'error', 'detail': ''}
+                # Plain string entries list source names/payload hints, not failures;
+                # explicit failures come from failed_sources/errors or status objects.
     for key in ('failed_sources', 'errors', 'source_errors'):
         for entry in as_list(round_dict.get(key)):
             if isinstance(entry, str):
@@ -1663,6 +1663,8 @@ def build_result(case_id, cfg, mode, snapshot_mode, window_plan, digests, remind
     works_traceable = all(
         (set(w.get('keys', [])) & all_ledger_keys) or w.get('first_seen_window') == 'S0' or w['work_id'] in inherited_set
         for w in works)
+    trace_ids = set(state['works']) | {r.get('work_id') for r in ledger if r.get('work_id')}
+    trace_ids |= {v.get('work_id') for v in (state.get('delivered') or {}).values() if isinstance(v, dict)}
     result['quality'] = {
         'invariants_ok': not problems,
         'invariant_failures': problems[:20],
@@ -1672,7 +1674,7 @@ def build_result(case_id, cfg, mode, snapshot_mode, window_plan, digests, remind
             'delivery_keys_unique': len({m['delivery_key'] for m in reminders}) == len(reminders),
             'records_accounted': len(ledger) == sum(d['counts']['raw_records'] for d in digests),
             'works_traceable': works_traceable,
-            'reference_edges_traceable': all(e.get('from_work') in state['works'] for e in edges),
+            'reference_edges_traceable': all(e.get('from_work') in trace_ids for e in edges),
         },
         'dedup_keys': len(all_ledger_keys),
         'note': 'quality runs verify invariants on the result; run verify to recompute all outputs byte for byte',
@@ -1761,6 +1763,11 @@ def check_invariants(result):
         if row['disposition'] not in ALLOWED_DISPOSITIONS:
             problems.append('unknown disposition %s in %s' % (row['disposition'], row['ref']))
     works = {w['work_id']: w for w in result['works']}
+    # Absorbed snapshot works leave works[] but remain traceable via ledger rows and past deliveries.
+    known_work_ids = set(works) | {r.get('work_id') for r in ledger if r.get('work_id')}
+    for ent in (result.get('state', {}).get('delivered') or {}).values():
+        if isinstance(ent, dict) and ent.get('work_id'):
+            known_work_ids.add(ent['work_id'])
     seen_keys = set()
     for rem in result['reminders']:
         dk = rem['delivery_key']
@@ -1770,8 +1777,8 @@ def check_invariants(result):
         if dk not in result['state']['delivered']:
             problems.append('reminder missing from state.delivered: ' + dk)
         wid = rem['work_id']
-        if wid not in works:
-            problems.append('reminder work_id missing from works: ' + wid)
+        if wid not in known_work_ids:
+            problems.append('reminder work_id not traceable to works or ledger: ' + wid)
         if not rem['refs']:
             problems.append('reminder without record refs: ' + wid)
         for ref in rem['refs']:

@@ -238,7 +238,11 @@ def _epoch_result(value, tz):
         return _blank_result(str(value))
     if not math.isfinite(num) or num <= 0:
         return _blank_result(str(value))
-    if num > 1e11:
+    if num > 1e17:
+        num = num / 1e9
+    elif num > 1e14:
+        num = num / 1e6
+    elif num > 1e11:
         num = num / 1000.0
     try:
         dt = datetime.fromtimestamp(num, tz=timezone.utc)
@@ -329,7 +333,7 @@ def parse_temporal(value, tz=timezone.utc):
     m = _YEAR_RE.match(text)
     if m:
         return _parts_result([int(m.group(1))], tz, text)
-    if re.fullmatch(r"\d{10,13}", text):
+    if re.fullmatch(r"\d{10,16}", text):
         return _epoch_result(text, tz)
     for rx, order in ((_DMY_RE, "dmy"), (_MDY_RE, "mdy")):
         m = rx.match(text)

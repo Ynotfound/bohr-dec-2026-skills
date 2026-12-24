@@ -11,16 +11,19 @@ python3 -B "$S/scripts/analyze.py" plan    --case /input/case.json --task /input
 python3 -B "$S/scripts/analyze.py" run     --case /input/case.json --task /input/task.md --input /input \
         --work /app/work --out /app/output/result.json
 python3 -B "$S/scripts/verify_result.py" --result /app/output/result.json --case /input/case.json --task /input/task.md --crosscheck
+# 可选：同数据 naive vs skill 对照（写出独立的 baseline_contrast.json，不修改 result.json）
+python3 -B "$S/scripts/contrast.py" --case /input/case.json --task /input/task.md --input /input --work /app/work --out /app/work/baseline_contrast.json
 ```
 
 - `run` 先写 `/app/output/result.json`（out 的父目录即输出目录），再打印 `[run] contract: mapped=… unmapped=…` 与中文摘要；同一输入与同一脚本 sha256 下结果逐字节可复现（Bootstrap 固定种子 20261224，无时间戳）。
-- `verify_result.py` 可加 `--crosscheck`（由 `cleaned_data` 重新计算各检验/效应量/区间并比对）与 `--rerun`（重跑管线逐节比对）；退出码 0 表示全部通过。`--json` 输出机器可读明细。
+- `verify_result.py` 可加 `--crosscheck`（由 `cleaned_data` 重新计算各检验/效应量/区间并比对）与 `--rerun`（重跑管线逐节比对，含 `artifacts` 与 `self_check`）；结构检查会校验 `self_check` 计数/标志一致性，图表检查会核对 `artifacts.charts` 的 bytes/sha256 与磁盘文件；退出码 0 表示全部通过。`--json` 输出机器可读明细。
+- `contrast.py` 在同一份输入上并排对比 naive 捷径模拟（缺失/非数值补 0、保留重复、忽略单位与 SQLite 声明类型、一律 Student t/Pearson、无前提检验/效应量/区间/校正/图表/自检）与本管线：输出 `comparison` 12 个维度、`summary.naive`/`summary.skill` 计数、`analysis_pairs` 逐分析对照；naive 端是脚本模拟，不是官方基线 Agent 的原始输出。
 
 ## 2. case.json 的读取方式
 
 - `case_id`：取 `case_id`，缺失取 `id`，再缺省为 `unknown`，原样写回 `result.case_id`。
 - 任务文本：`--task` 文件（默认 case.json 同目录 task.md）加 case 中 `task/task_md/brief/instruction/instructions/prompt/question/questions/description/notes` 的字符串或列表；用于关键词意图识别与列名提及。
-- 数据定位：在 `data/file/dataset/source/database/db/sqlite/table/resource/path/input/material/attach` 等键下递归查找以 `.csv .tsv .txt .json .db .sqlite .sqlite3 .db3` 结尾的字符串或 `{"@file": "…"}`（相对路径按 case.json 目录与 `--input` 目录解析）；若未找到则扫描 `--input` 目录（排除 case.json）；键下直接是记录数组或 `{columns, rows}` 时作为 inline 表。
+- 数据定位：在 `data/file/dataset/source/database/db/sqlite/table/resource/path/input/material/attach` 等键下递归查找以 `.csv .tsv .txt .data .dat .json .db .sqlite .sqlite3 .db3` 结尾的字符串或 `{"@file": "…"}`（相对路径按 case.json 目录与 `--input` 目录解析）；若未找到则扫描 `--input` 目录（排除 case.json）；键下直接是记录数组或 `{columns, rows}` 时作为 inline 表。
 - 最多 4 张表纳入分析；每个输入文件的名称、字节数、sha256、表数记录在 `inputs.files` 与 `sources`。
 
 ## 3. result.json 顶层结构（`schema: "statreport/1.0"`）
@@ -45,6 +48,8 @@ python3 -B "$S/scripts/verify_result.py" --result /app/output/result.json --case
 | `manual_review` / `anomalies` / `limitations` / `uncertainty` | 需人工确认清单；缺失/离群/失败步骤/无法解释项；方法适用边界；不确定性来源 |
 | `code` | 入口命令、各脚本字节数与 sha256、种子、bootstrap 次数、复算说明 |
 | `sources` / `provenance` / `change_log` / `data_quality` | 输入来源及哈希、管线版本与输入哈希、变更记录、质量检查清单与告警 |
+| `artifacts` | 产物清单：`result_file`、`charts[*]`（file/bytes/sha256/purpose/chart_type，与 `charts` 顺序一致）、`scripts`（各脚本 bytes/sha256）、`n_files`、`note`；只写相对路径与校验和，保证 `--rerun` 字节级一致 |
+| `self_check` | 自检：`n_checks`、`n_passed`、`all_passed`、`checks[{check, pass, detail}]`、`full_verification`——每张表一条行数恒等式，另有方法选择理由、回归诊断、效应量、置信区间、SVG 落盘、契约映射与降级、确定性、缺失不插补共 8 项（单表案例合计 9 项） |
 | `output_contract` | 契约回填台账（见下节） |
 
 ## 4. analyses 条目类型
@@ -58,7 +63,7 @@ python3 -B "$S/scripts/verify_result.py" --result /app/output/result.json --case
 
 ## 5. output_contract 回填规则（contract_fill.py）
 
-- 识别的契约键：`output_contract`、`output_fields`、`required_output`、`deliverables`、`output_schema`、`result_contract`、`required_fields`、`outputs`、`output_requirements`、`required_output_fields`、`result_schema`（或 `contract`）。字段清单支持字符串列表、`{name|field|key|id: …}` 对象列表或单个对象、以及容器键嵌套（`fields|required|required_fields|properties|outputs|must_include|must_include_fields|items|field_list|…`）；`optional / optional_fields / recommended / hints / description / note / type / format` 等键本身不算字段，其列表内容也不计入必填清单。
+- 识别的契约键：`output_contract`、`output_fields`、`required_output`、`deliverables`、`output_schema`、`result_contract`、`required_fields`、`outputs`、`output_requirements`、`required_output_fields`、`result_schema`（或 `contract`）。字段清单支持字符串列表、`{name|field|key|id: …}` 对象列表或单个对象、以及容器键嵌套（`fields|required|required_fields|properties|outputs|must_include|must_include_fields|items|field_list|…`）；`optional / optional_fields / recommended / hints / description / note / type / format` 等键本身不算字段，其列表内容也不计入必填清单。此外还支持：`output_contract` 直接是字符串（按逗号/分号/换行拆成字段清单，过滤不像字段名的词元与纯说明句）；按文件名分组的容器 `{"result.json": {"required_fields": [...]}, "report.md": [...]}`（键含 `.json/.md/.txt/.csv/.svg/.py` 后缀或 `/` 时下钻其值）；契约节点嵌在 case 其他键下（递归深度 ≤3，跳过 `data/tables/columns/inputs/files/resources/data_files/datasets/metadata/task/question(s)` 等数据与元信息键）。
 - 字段名归一：小写、空白与 `-/ .` 转下划线、去其余符号；先查别名表，未命中再按关键词规则（descript*/summary_stat*/missing/duplicate/outlier/assumption/interpret/summar/conclusion/hypothesis/inferential/effect/confidence/chart/code/database/quality/manual/change…）映射到规范小节，规则命中也必须在 result 里存在对应小节。常见别名：
   - `cleaned_data / cleaned_table / clean_data / cleaned_records / 清洗表 → cleaned_data`
   - `cleaning_log / cleaning_report / data_cleaning → cleaning`
@@ -70,10 +75,11 @@ python3 -B "$S/scripts/verify_result.py" --result /app/output/result.json --case
   - `figures / visualizations / plots → charts`；`chart_choice / chart_choice(s) / 图表选择 → chart_selection`
   - `code_execution / code_log / scripts / reproduce / 代码 → code`
   - `db_fields / database_field_check / sql_results / queries / 数据库字段 → database_fields`
-  - `quality_checks / quality_evidence → data_quality`；`inputs / data_sources → sources`
+  - `quality_checks / quality_evidence → data_quality`；`inputs / input_files / raw_inputs → inputs`（指向 result 自己的 `inputs` 小节，便于核对文件 sha256；`data_sources / source → sources`）
   - `results / main_results / analysis_results → analyses`；`multiple_testing / p_adjustment / multiplicity → multiple_comparisons`；`exceptions / anomaly_notes → anomalies`；`needs_manual_review / human_review → manual_review`；`runtime / versions → environment`；`changes → change_log`
   - `case_id / id → case_id`；`status / run_status → status`；`provenance`、`uncertainty`、`limitations`、`manual_review`、`change_log`、`environment` 同名映射。
-- 已映射字段：在顶层以契约原字段名复制规范小节的值；`output_contract.mapped[field] = {source, pointer, method}`，`method` 为 `alias`（别名表命中）或 `rule`（关键词规则命中），例：`required_fields: [...]` 中的 `data_quality_report → data_quality`、`analysis_summary → interpretation_zh`、`key_findings → interpretation_zh`。
+  - v3 新增别名：`artifacts / artifact / output_files / result_json / output_json / 产物 → artifacts`；`self_check / verification_checks / verify / 自检 → self_check`；`data_dictionary / variable_definitions → dictionary`；`cleaning_summary / cleaning_actions / 清洗摘要 → cleaning`；`missing_summary / missingness → missing_report`；`duplicate_check → duplicates_report`；`outlier_check / outlier_rows → outliers_report`；`statistical_assumption_checks / assumption_check / homogeneity_tests → assumptions`；`inferential_results / tests_performed / statistical_inference → hypothesis_tests`；`effect_size_estimates → effect_sizes`；`ci_estimates → confidence_intervals`；`key_findings / findings / conclusions_zh → interpretation_zh`；`chart_rationale / figure_selection → chart_selection`；`figure_specs → chart_plan`；`figures_or_charts → charts`；`code_evidence / reproduction_steps / run_commands → code`；`db_schema_check / sqlite_fields / table_schema_check → database_fields`；`multiple_testing_correction / p_value_adjustment → multiple_comparisons`；`quality_assurance → data_quality`；`review_items / human_confirmation → manual_review`；`failure_notes / failed_steps → anomalies`；`task_id / example_id → case_id`。以 `cleaning` 开头的未知字段名走规则归入 `cleaning`；`data_quality_report` 与 `analysis_summary` 刻意不放进别名表，继续由关键词规则命中（`method: "rule"`）。
+- 已映射字段：在顶层以契约原字段名复制规范小节的值；`output_contract.mapped[field] = {source, pointer, method}`，`method` 为 `alias`（别名表命中）或 `rule`（关键词规则命中），例：`required_fields: [...]` 中的 `cleaning_summary → cleaning`（alias）、`data_quality_report → data_quality`（rule）、`analysis_summary → interpretation_zh`（rule）。
 - 未映射字段：顶层写入占位 `{"status": "not_auto_mapped", "contract_field": <field>, "note": …}`，列入 `output_contract.unmapped`；若原状态为 `ok` 则降为 `partial`。
 - Agent 的责任：`unmapped` 为空时无需额外动作；非空时必须逐项阅读 case.json/task.md 的字段说明，从已算出的小节中取值改写该顶层字段（保留真实数值、不编造），并在 `change_log` 或 `manual_review` 写明补充依据。不要把 `not_auto_mapped` 占位原样交差，也不要删除 `output_contract` 台账。
 

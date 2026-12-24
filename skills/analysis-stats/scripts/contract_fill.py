@@ -68,7 +68,8 @@ ALIASES = {
     "数据库字段": "database_fields",
     "data_quality": "data_quality", "quality_checks": "data_quality", "quality": "data_quality",
     "quality_evidence": "data_quality", "quality_and_reproducibility": "data_quality",
-    "sources": "sources", "inputs": "sources", "data_sources": "sources", "source": "sources",
+    "sources": "sources", "inputs": "inputs", "input_files": "inputs", "raw_inputs": "inputs",
+    "data_sources": "sources", "source": "sources",
     "provenance": "provenance",
     "uncertainty": "uncertainty", "limitations": "limitations",
     "manual_review": "manual_review", "needs_manual_review": "manual_review",
@@ -81,6 +82,62 @@ ALIASES = {
     "main_results": "analyses", "分析结果": "analyses",
     "exceptions": "anomalies", "anomalies": "anomalies", "anomaly_notes": "anomalies",
     "异常说明": "anomalies",
+    # --- v3: artifacts / self-check / dictionary / evidence-style contract names ---
+    "artifacts": "artifacts", "artifact": "artifacts", "artifacts_list": "artifacts",
+    "output_artifacts": "artifacts", "output_files": "artifacts", "files_created": "artifacts",
+    "generated_files": "artifacts", "artifact_files": "artifacts", "result_json": "artifacts",
+    "result_file": "artifacts", "output_json": "artifacts", "结果文件": "artifacts", "产物": "artifacts",
+    "self_check": "self_check", "selfcheck": "self_check", "verification": "self_check",
+    "verification_checks": "self_check", "verify": "self_check", "self_verification": "self_check",
+    "quality_self_check": "self_check", "自检": "self_check",
+    "data_dictionary": "dictionary", "dictionary": "dictionary", "variable_definitions": "dictionary",
+    "variables": "dictionary", "column_definitions": "dictionary", "field_definitions": "dictionary",
+    "数据字典": "dictionary", "字段定义": "dictionary", "变量定义": "dictionary",
+    "cleaning_summary": "cleaning", "cleaning_info": "cleaning", "cleaning_details": "cleaning",
+    "cleaning_notes": "cleaning", "cleaning_actions": "cleaning", "cleaning_overview": "cleaning",
+    "清洗摘要": "cleaning", "清洗记录": "cleaning",
+    "missing_summary": "missing_report", "missingness": "missing_report", "missing_value_report": "missing_report",
+    "missing_count": "missing_report",
+    "duplicate_check": "duplicates_report", "outlier_check": "outliers_report", "outlier_rows": "outliers_report",
+    "statistical_assumption_checks": "assumptions", "assumption_check": "assumptions",
+    "normality_and_variance_checks": "assumptions", "homogeneity_tests": "assumptions",
+    "normality_assumption": "assumptions",
+    "inferential_results": "hypothesis_tests", "inferential_analysis": "hypothesis_tests",
+    "hypothesis_testing": "hypothesis_tests", "statistical_inference": "hypothesis_tests",
+    "inference_tests": "hypothesis_tests", "test_statistics": "hypothesis_tests",
+    "tests_performed": "hypothesis_tests", "hypothesis_test_results": "hypothesis_tests",
+    "推断结果": "hypothesis_tests", "统计推断": "hypothesis_tests",
+    "effect_size_estimates": "effect_sizes", "effect_size_results": "effect_sizes",
+    "confidence_interval_estimates": "confidence_intervals", "ci_estimates": "confidence_intervals",
+    "interpretation_and_findings": "interpretation_zh", "key_findings": "interpretation_zh",
+    "findings": "interpretation_zh", "main_findings": "interpretation_zh", "conclusions_zh": "interpretation_zh",
+    "narrative": "interpretation_zh", "result_interpretation_zh": "interpretation_zh",
+    "chart_rationale": "chart_selection", "chart_reasoning": "chart_selection",
+    "chart_justification": "chart_selection", "figure_selection": "chart_selection",
+    "chart_explanations": "chart_selection", "figure_specs": "chart_plan",
+    "chart_specifications": "chart_plan", "figures_or_charts": "charts",
+    "code_evidence": "code", "reproducibility_evidence": "code", "reproduction_steps": "code",
+    "reproduce_commands": "code", "run_commands": "code", "how_to_reproduce": "code",
+    "commands_used": "code", "script_inventory": "code", "reproducibility_notes": "code", "代码证据": "code",
+    "db_schema_check": "database_fields", "sqlite_field_check": "database_fields",
+    "sqlite_fields": "database_fields", "sql_field_types": "database_fields",
+    "table_schema_check": "database_fields", "database_fields_check": "database_fields",
+    "quality_assurance": "data_quality", "qa_checks": "data_quality", "data_quality_checks": "data_quality",
+    "multiple_comparison_correction": "multiple_comparisons", "multiple_testing_correction": "multiple_comparisons",
+    "p_value_adjustment": "multiple_comparisons", "p_adjustment_method": "multiple_comparisons",
+    "posthoc": "multiple_comparisons", "post_hoc": "multiple_comparisons",
+    "review_items": "manual_review", "manual_review_items": "manual_review",
+    "human_confirmation": "manual_review", "人工复核": "manual_review",
+    "failure_notes": "anomalies", "failed_steps": "anomalies", "warnings": "anomalies",
+    "limitations_and_caveats": "limitations", "限制": "limitations",
+    "uncertainties": "uncertainty", "uncertainty_analysis": "uncertainty",
+    "provenance_log": "provenance", "raw_data_snapshot": "sources", "input_evidence": "sources",
+    "source_files": "sources", "input_snapshot": "sources", "input_data": "sources",
+    "environment_details": "environment", "runtime_environment": "environment",
+    "dependencies": "environment", "software_versions": "environment", "python_version": "environment",
+    "task_id": "case_id", "example_id": "case_id", "analysis_id": "case_id",
+    "group_comparisons": "analyses", "group_tests": "analyses", "correlation_results": "analyses",
+    "regression_results": "analyses", "statistical_results": "analyses",
 }
 
 
@@ -91,16 +148,28 @@ def normalize(name):
     return s.strip("_")
 
 
+def _split_field_text(text):
+    """Field list given as free text: split on comma/semicolon/newline when present."""
+    if re.search(r"[,;\n\r]", text):
+        parts = [p.strip().strip("`'\"* ").rstrip(":：").strip() for p in re.split(r"[,;\n\r]+", text)]
+        return [p for p in parts if p and p.lower() not in META_KEYS]
+    return [text.strip()] if text.strip() else []
+
+
+def _is_field_token(tok):
+    tok = tok.strip()
+    return bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_ ]*", tok) or re.fullmatch(r"[\u4e00-\u9fff]{2,12}", tok))
+
+
 def _walk_fields(node, out, depth=0):
     if depth > 3:
         return
     if isinstance(node, str):
-        if node.strip():
-            out.append(node.strip())
+        out.extend(_split_field_text(node))
     elif isinstance(node, list):
         for item in node:
             if isinstance(item, str) and item.strip():
-                out.append(item.strip())
+                out.extend(_split_field_text(item))
             elif isinstance(item, dict):
                 for k in ("name", "field", "key", "id"):
                     if isinstance(item.get(k), str):
@@ -113,6 +182,9 @@ def _walk_fields(node, out, depth=0):
             nk = normalize(k)
             if nk in CONTAINER_KEYS:
                 _walk_fields(v, out, depth + 1)
+            elif re.search(r"\.(json|md|txt|csv|svg|py)$", str(k), re.I) or "/" in str(k):
+                # {"result.json": {"required_fields": [...]}} style file-keyed containers
+                _walk_fields(v, out, depth + 1)
             elif nk in ("field", "field_name") and isinstance(v, str) and v.strip():
                 out.append(v.strip())
             elif nk not in SKIP_KEYS and not nk.startswith("_"):
@@ -122,24 +194,49 @@ def _walk_fields(node, out, depth=0):
                     pass
 
 
+CONTRACT_SEARCH_SKIP = ("data", "tables", "columns", "inputs", "files", "resources", "data_files",
+                        "attachments", "dataset", "datasets", "metadata", "task", "question", "questions")
+
+
+def _find_contract_node(case, depth=0):
+    """Find the output-contract node: top-level keys first, then nested dicts (depth<=3)."""
+    if not isinstance(case, dict) or depth > 3:
+        return None
+    for k in CONTRACT_KEYS:
+        if k in case:
+            return case[k]
+    if isinstance(case.get("contract"), (dict, list)):
+        return case["contract"]
+    for k, v in case.items():
+        if normalize(k) in CONTRACT_SEARCH_SKIP:
+            continue
+        if isinstance(v, dict):
+            node = _find_contract_node(v, depth + 1)
+            if node is not None:
+                return node
+        elif isinstance(v, list):
+            for item in v:
+                if isinstance(item, dict):
+                    node = _find_contract_node(item, depth + 1)
+                    if node is not None:
+                        return node
+    return None
+
+
 def extract_contract_fields(case):
     """Return ordered unique list of field names requested by the case."""
-    node = None
-    if isinstance(case, dict):
-        for k in CONTRACT_KEYS:
-            if k in case:
-                node = case[k]
-                break
-        if node is None and isinstance(case.get("contract"), (dict, list)):
-            node = case["contract"]
+    node = _find_contract_node(case, 0) if isinstance(case, dict) else None
     if node is None:
         return []
-    if isinstance(node, dict) and not any(normalize(k) in CONTAINER_KEYS for k in node):
-        single = node.get("name") or node.get("field") or node.get("key")
-        if isinstance(single, str) and single.strip():
-            return [single.strip()]
-    out = []
-    _walk_fields(node, out, 0)
+    if isinstance(node, str):
+        out = [t for t in _split_field_text(node) if _is_field_token(t)]
+    else:
+        if isinstance(node, dict) and not any(normalize(k) in CONTAINER_KEYS for k in node):
+            single = node.get("name") or node.get("field") or node.get("key")
+            if isinstance(single, str) and single.strip():
+                return [single.strip()]
+        out = []
+        _walk_fields(node, out, 0)
     seen, res = set(), []
     for f in out:
         key = f.lower()
@@ -151,6 +248,9 @@ def extract_contract_fields(case):
 
 
 FUZZY_RULES = [
+    (("artifact", "产物", "output_file", "generated_file", "result_json", "output_json"), "artifacts"),
+    (("self_check", "selfcheck", "self_verif", "verification", "自检"), "self_check"),
+    (("cleaning", "清洗"), "cleaning"),
     (("descriptiv", "描述统计", "stat_summary", "summary_stat", "summary_metric", "statistics", "stats"), "descriptive_stats"),
     (("dictionary", "data_dict", "字段说明", "变量说明"), "dictionary"),
     (("accounting", "row_count", "行数核对", "数据核对"), "accounting"),
@@ -190,6 +290,8 @@ def resolve_field(field, available):
     key = ALIASES.get(n)
     if key is not None and key in available:
         return key, "alias"
+    if "cleaning" in available and n.startswith("cleaning"):
+        return "cleaning", "rule"
     for words, target in FUZZY_RULES:
         if target in available and any(w in n for w in words):
             return target, "rule"

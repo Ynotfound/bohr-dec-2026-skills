@@ -10,7 +10,7 @@
 
 ## 好作品
 
-使用 Python 3.10+，只依赖标准库，离线运行，固定随机种子（20261224），同一输入两次运行结果与图表逐字节一致。`scripts/` 里 7 个文件：`analyze.py`（inspect / plan / run / demo）、`dataclean.py`（加载、类型与单位推断、缺失/重复/离群/哨兵/常量/标识列、SQLite 字段台账）、`statlib.py`（统计函数，对照 scipy 校验 49 个量，最大偏差约 4.6e-8）、`charts.py`（纯手写 SVG 与选型规则）、`contract_fill.py`（契约映射）、`verify_result.py`（独立复核）、`baseline_naive.py`（对照写法）。
+使用 Python 3.10+，只依赖标准库，离线运行，固定随机种子（20261224），同一输入两次运行结果与图表逐字节一致。`scripts/` 里 8 个文件：`analyze.py`（inspect / plan / run / demo，写出 `artifacts` 产物清单与 `self_check` 自检）、`dataclean.py`（加载、类型与单位推断、数值编码分类列标签归一、缺失/重复/离群/哨兵/常量/标识列、SQLite 字段台账）、`statlib.py`（统计函数，对照 scipy 校验 49 个量，最大偏差约 4.6e-8；Kendall tau-b 为 Fenwick 树 O(n log n)，非中心 t CDF 用向下递推、分位数用带区间二分反解，比逐个不完全贝塔调用快约 8 倍）、`charts.py`（纯手写 SVG 与选型规则）、`contract_fill.py`（契约映射：别名表 + 关键词规则 + 嵌套/字符串/按文件分组契约解析，未映射字段诚实占位）、`verify_result.py`（独立复核，含 `artifacts` 校验和与 `self_check` 一致性）、`baseline_naive.py`（演示用对照写法）、`contrast.py`（同数据 naive vs skill 对照）。
 
 ```sh
 S=/skills/weekly-skill
@@ -22,11 +22,11 @@ python3 -B "$S/scripts/verify_result.py" --result /app/output/result.json \
     --case /input/case.json --task /input/task.md --crosscheck --rerun
 ```
 
-**流程**　`inspect` 看真实表结构与列角色；`plan` 按任务文本里点名的变量列出打算做的比较、相关、回归、配对、列联表与比例，供 Agent 核对后再跑；`run` 产出 `result.json`、`charts/*.svg` 与 `run_meta.json`；`verify_result.py` 不信任输出，从 `cleaned_data` 独立重算每项分析，核对会计恒等式（输入行数 − 重复 = 分析基数）、契约字段与图表文件，`--rerun` 再跑一遍逐字节比对。
+**流程**　`inspect` 看真实表结构与列角色；`plan` 按任务文本里点名的变量列出打算做的比较、相关、回归、配对、列联表与比例，供 Agent 核对后再跑；`run` 产出 `result.json`（含 `artifacts` 产物清单、`self_check` 自检与 `cleaned_data`）、`charts/*.svg` 与 `run_meta.json`；`verify_result.py` 不信任输出，从 `cleaned_data` 独立重算每项分析，核对会计恒等式（输入行数 − 重复 = 分析基数）、契约字段、图表文件与 `artifacts` 的 bytes/sha256、`self_check` 计数一致性，`--rerun` 再跑一遍逐字节比对（含 `artifacts`/`self_check`）。
 
 **方法选择**　两组先 Shapiro-Wilk + Levene：正态且方差齐用 Student t，方差不齐用 Welch t，非正态或不满足前提改用 Mann-Whitney；三组及以上用 ANOVA / Welch ANOVA / Kruskal-Wallis，事后两两比较给出 Holm 与 BH 校正；相关按正态性选 Pearson 或 Spearman（含 Kendall 次要、Fisher z 区间）；回归给出系数、R²、F 检验、VIF 与残差诊断；配对按差值正态性选配对 t 或 Wilcoxon；列联表按期望频数选卡方 / Yates / Fisher；比例给二项精确检验与 Wilson、Clopper-Pearson 区间。每个检验配对效应量（Hedges g、η²/ω²/ε²、Cramér's V、rank-biserial r、Cohen's dz/h 等）与 95% 置信区间（含 bootstrap），并在 `interpretation_zh` 写清结论、前提是否满足、注意事项与图表选择理由。详细规则见 `references/methods.md`、`references/cleaning.md`、`references/output-contract.md`。
 
-**换材料时**　优先服从本次 `case.json` 的 `output_contract` 与 `task.md` 的问题；契约别名由 `contract_fill.py` 自动映射，未识别字段留 `not_auto_mapped` 占位并把 `status` 降为 `partial`，由 Agent 补齐。小样例见 `assets/synthetic_case_example.json`（13 行内联记录、11 个契约字段），`run` 一次即可看点名流程。
+**换材料时**　优先服从本次 `case.json` 的 `output_contract` 与 `task.md` 的问题；契约别名由 `contract_fill.py` 自动映射，未识别字段留 `not_auto_mapped` 占位并把 `status` 降为 `partial`，由 Agent 补齐。小样例见 `assets/synthetic_case_example.json`（13 行内联记录、11 个契约字段全部自动映射），`run` 一次即可看点名流程；契约字段还支持逗号/分号/换行分隔的字符串清单、`{"result.json": {...}}` 这类按文件分组的容器，或嵌在 case 其他键下的契约声明。
 
 **演示**　
 
@@ -35,6 +35,8 @@ python3 -B "$S/scripts/analyze.py" demo --work /tmp/analysis-stats-demo
 ```
 
 生成 3 个虚构案例（酶活 CSV 三组 + 回归、SQLite 混合单位与文本列、配对 + 偏态小样本 + 比例），每个同时跑 `baseline_naive.py` 的常见捷径写法（缺失补 0、保留重复、直接 Student t、无前提检验、无效应量/区间/校正），在 `demo_summary.json` 的 `comparison` 里逐项对照。演示数据全部由程序生成，是虚构示例 / 自造样例。
+
+同数据对照可另跑 `python3 -B "$S/scripts/contrast.py" --case /input/case.json --task /input/task.md --input /input --work /app/work --out /app/work/baseline_contrast.json`：用同一份原始表在内存中重算捷径做法（缺失/非数值补 0、保留重复、忽略单位与 SQLite 声明类型、一律 Student t/Pearson、无前提检验/效应量/区间/校正/图表/自检），与本管线逐维度并排输出 12 项差异和逐分析 p 值对照，写到独立的 `baseline_contrast.json`，不影响 `result.json`。
 
 ## 好效果
 
@@ -48,11 +50,12 @@ python3 -B "$S/scripts/analyze.py" demo --work /tmp/analysis-stats-demo
 
 **可复核性与规模**
 
-- `verify_result.py --crosscheck` 对 3 个演示案例分别通过 522 / 225 / 480 项检查、0 失败，重算 7 / 4 / 12 项分析；测试里对案例1 追加 `--rerun`，结果与图表逐字节一致。
-- 自造 1030 行 × 9 列合成表（concrete 风格，`--boot 120`）：运行约 10.5 s，37 项分析、8 张 SVG，`result.json` 1,580,896 字节；`--crosscheck` 1073 项通过、0 失败、重算 37 项分析。
-- `assets/synthetic_case_example.json`：去重 1 行、缺失 1 条，Student t p=4.31015e-07，Hedges g=-7.110（95% CI [-10.497, -3.694]），3 张 SVG；`--crosscheck` 112 项通过、0 失败。
-- 回归测试 `tests/test_analysis_stats_skill.py`：24 项全部通过（约 12.6 s，纯标准库 `unittest`），覆盖统计函数对照值（含并列秩 Wilcoxon 精确分布）、清洗与 SQLite 台账、单位词元与标识列词元、图表与契约映射（含嵌套 `required_fields` 容器与关键词规则）、标识列不误删测量列、两条端到端管线（双组、偏态换秩检验、10 项多分析、边界输入与缺失文件诚实降级）、CLI、naive 基线对照、演示重跑与篡改检出。
+- `verify_result.py --crosscheck` 对 3 个演示案例分别通过 554 / 245 / 520 项检查、0 失败，重算 7 / 4 / 12 项分析；`self_check` 分别 9/9、10/10（两个表各一条行数恒等式）、9/9；测试里对案例1 追加 `--rerun`，结果与图表（含 `artifacts`/`self_check`）逐字节一致。
+- 自造 1030 行 × 9 列合成表（concrete 风格，`--boot 120`）：`run` 约 1.7 s，37 项分析、8 张 SVG，`result.json` 637,187 字节（`artifacts` 17 个文件、`self_check` 9/9、契约 15 字段全部映射）；`--crosscheck` 1092 项通过、0 失败、重算 37 项分析。另两份自造表：iris 风格 150 行 `run` 约 0.9 s、10 项分析、14 张 SVG、191,837 字节、`--crosscheck` 655 项通过；wine 风格 178 行（含 SQLite 文本列）`run` 约 1.3 s、37 项分析、32 张 SVG、729,102 字节、`--crosscheck` 2000 项通过。此前版本在该类数据上 133 s 的慢点（事后比较逐个效应量 CI 与非中心 t 慢实现）已通过只取点估计 + 递推 CDF + Fenwick Kendall 消除。
+- 在 1030 行合成表上运行 `contrast.py`：naive 端用全部 1032 行（含 2 行重复）、0 项前提检验/效应量/区间/图表/自检；本管线去重后 1030 行、39 项前提检验、36 项效应量、36 项置信区间、8 张 SVG、`self_check` 9/9。
+- `assets/synthetic_case_example.json`：去重 1 行、缺失 1 条，Student t p=4.31015e-07，Hedges g=-7.110（95% CI [-10.497, -3.694]），3 张 SVG，契约 11 字段全部映射，`self_check` 9/9；`--crosscheck --rerun` 143 项通过、0 失败。
+- 回归测试 `tests/test_analysis_stats_skill.py`：31 项全部通过（约 9–11 s，纯标准库 `unittest`），覆盖统计函数对照值（含并列秩 Wilcoxon 精确分布、非中心 t CDF 对照参考级数与数值积分、Kendall tau-b 与 O(n²) 定义在含并列数据上一致、`cohens_d_point` 与效应量 CI）、清洗与 SQLite 台账、单位词元与标识列词元、整数编码分类列标签与提升为分组因子、`.data` 扩展名、图表与契约映射（嵌套容器、字符串清单、按文件分组、v3 别名表与关键词规则）、标识列不误删测量列、端到端管线（双组、偏态换秩检验、10 项多分析、边界输入与缺失文件诚实降级）、`artifacts`/`self_check` 与 `--rerun` 逐字节一致、CLI、naive 基线对照、`contrast.py` 输出结构与两次运行逐字节一致、演示重跑与篡改检出。
 
-**已知限制**　不覆盖生存分析、重复测量 > 2 次、分层/整群抽样、加权数据与因果推断；不直接读 Excel 等二进制表格；任务文本的变量名/关键词抽取对特殊设计可能漏检，需 Agent 看 `plan` 输出后用参数修正；大样本下正态性检验对微小偏离敏感，因此同时参考图形与效应量；观察性数据只作关联解读，不作因果表述。
+**已知限制**　不覆盖生存分析、重复测量 > 2 次、分层/整群抽样、加权数据与因果推断；不直接读 Excel 等二进制表格；任务文本的变量名/关键词抽取对特殊设计可能漏检，需 Agent 看 `plan` 输出后用参数修正；大样本下正态性检验对微小偏离敏感，因此同时参考图形与效应量；观察性数据只作关联解读，不作因果表述；`contrast.py` 的 naive 端是脚本模拟的捷径做法，不是官方基础 Agent 的原始输出，不能据此推断官方评分；`artifacts.scripts` 记录脚本自身哈希，脚本改动后需重跑以保持一致。
 
 上述结果只反映自造合成材料上的演示与回归测试。未使用官方固定案例或预写答案，也未声称任何官方得分。

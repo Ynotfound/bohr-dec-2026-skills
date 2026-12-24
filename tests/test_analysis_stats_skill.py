@@ -6,6 +6,7 @@ Run from the repository root:
 The tests never write inside the skill directory; every temporary file goes to
 a TemporaryDirectory (which honours the platform TMP/TEMP/PUBLIC_TMP).
 """
+import hashlib
 import json
 import math
 import os
@@ -962,6 +963,297 @@ class TestDemo(unittest.TestCase):
             self.assertTrue(rc["ok"], rc["failed"][:3])
             self.assertEqual(rc["n_failed"], 0)
             self.assertEqual(rc["crosschecked_analyses"], 7)
+
+
+class TestV3Math(unittest.TestCase):
+    def test_kendall_fenwick_matches_bruteforce_with_ties(self):
+        def brute(x, y):
+            n = len(x)
+            c = d = tx = ty = 0
+            for i in range(n):
+                for j in range(i + 1, n):
+                    dx = x[i] - x[j]
+                    dy = y[i] - y[j]
+                    if dx == 0 and dy == 0:
+                        continue
+                    if dx == 0:
+                        tx += 1
+                    elif dy == 0:
+                        ty += 1
+                    elif dx * dy > 0:
+                        c += 1
+                    else:
+                        d += 1
+            den = math.sqrt((c + d + tx) * (c + d + ty))
+            return (c - d) / den if den > 0 else None
+        rng = random.Random(5)
+        for n in (9, 30, 60, 90, 120):
+            x = [rng.randint(0, 6) for _ in range(n)]
+            y = [rng.randint(0, 6) for _ in range(n)]
+            r = S.kendall_tau_b(x, y)
+            self.assertAlmostEqual(r["tau"], brute(x, y), places=12)
+            self.assertEqual(r["n"], n)
+            self.assertEqual(r["method"], "kendall_tau_b_asymptotic_tie_corrected")
+            self.assertGreater(r["p_value"], 0.0)
+            self.assertLessEqual(r["p_value"], 1.0)
+        # n=1030 with heavy ties: Fenwick O(n log n) agrees with the O(n^2) definition
+        x = [rng.randint(1, 900) for _ in range(1030)]
+        y = [rng.randint(1, 900) for _ in range(1030)]
+        r = S.kendall_tau_b(x, y)
+        self.assertAlmostEqual(r["tau"], brute(x, y), places=12)
+        self.assertEqual(r["n"], 1030)
+        self.assertAlmostEqual(S.kendall_tau_b([1, 2, 3, 4], [2, 4, 6, 8])["tau"], 1.0, places=12)
+        self.assertAlmostEqual(S.kendall_tau_b([1, 2, 3, 4], [8, 6, 4, 2])["tau"], -1.0, places=12)
+        self.assertIsNone(S.kendall_tau_b([1, 1, 1, 1], [2, 2, 2, 2]))
+        self.assertIsNone(S.kendall_tau_b([1, 2], [1, 2]))
+
+    def test_noncentral_t_cdf_reference_and_cohens_d(self):
+        def ref_cdf(t, df, nc):
+            if t < 0:
+                return 1.0 - ref_cdf(-t, df, -nc)
+            if t == 0:
+                return S.norm_cdf(-nc)
+            y = t * t / (t * t + df)
+            lam = 0.5 * nc * nc
+            half = df / 2.0
+            ll = math.log(lam) if lam > 0 else 0.0
+            tot = S.norm_cdf(-nc)
+            for j in range(0, 500):
+                if lam > 0:
+                    pj = math.exp(j * ll - lam - math.lgamma(j + 1.0))
+                    qj = (nc / math.sqrt(2.0)) * math.exp(j * ll - lam - math.lgamma(j + 1.5))
+                else:
+                    pj = 1.0 if j == 0 else 0.0
+                    qj = (nc / math.sqrt(2.0)) / math.gamma(1.5) if j == 0 else 0.0
+                if pj == 0.0 and qj == 0.0 and j > abs(nc) + 20:
+                    break
+                tot += 0.5 * pj * S.betainc(j + 0.5, half, y) + 0.5 * qj * S.betainc(j + 1.0, half, y)
+            return min(1.0, max(0.0, tot))
+        for t, df, nc in [(2.5, 10, 0.0), (2.5, 10, 3.0), (-1.8, 24, -2.5), (0.4, 5, 1.2),
+                          (3.2, 40, 8.0), (6.0, 8, -12.0), (0.0, 10, 1.5), (1.0, 2, 2.0)]:
+            self.assertAlmostEqual(S.noncentral_t_cdf(t, df, nc), ref_cdf(t, df, nc), places=9)
+        # nc=0 reduces to the central t distribution; CDF decreases in nc for t > 0
+        self.assertAlmostEqual(2.0 * S.noncentral_t_cdf(-2.5, 10, 0.0), S.t_two_sided(2.5, 10), places=10)
+        cdfs = [S.noncentral_t_cdf(2.0, 12, nc) for nc in (-4.0, -1.0, 0.0, 1.0, 4.0)]
+        self.assertTrue(all(cdfs[i] > cdfs[i + 1] for i in range(len(cdfs) - 1)))
+        for target in (0.975, 0.025):
+            nc = S._solve_nc(target, 2.5, 10)
+            self.assertAlmostEqual(S.noncentral_t_cdf(2.5, 10, nc), target, places=6)
+        x = [10.1, 9.8, 10.3, 10.0, 9.9, 10.2, 10.4, 9.7]
+        y = [12.1, 11.8, 12.4, 12.0, 11.9, 12.2, 12.5, 11.7]
+        pt = S.cohens_d_point(x, y)
+        full = S.cohens_d(x, y)
+        self.assertEqual(pt["d"], full["d"])
+        self.assertEqual(pt["g"], full["g"])
+        self.assertAlmostEqual(pt["d"], full["mean_diff"] / full["sd_pooled"], places=12)
+        self.assertIsNone(pt["ci_95"])
+        self.assertIsNone(pt["ci_95_g"])
+        self.assertEqual(pt["ci_method"], "not_computed")
+        self.assertEqual(full["ci_method"], "noncentral_t")
+        lo, hi = full["ci_95"]
+        self.assertLess(lo, full["d"])
+        self.assertGreater(hi, full["d"])
+        j = full["j_correction"]
+        self.assertAlmostEqual(j, 1.0 - 3.0 / (4.0 * 16 - 9.0), places=12)
+        self.assertAlmostEqual(full["ci_95_g"][0], lo * j, places=12)
+        self.assertAlmostEqual(full["ci_95_g"][1], hi * j, places=12)
+        self.assertLess(hi - lo, 8.0)
+
+
+class TestContractV3(unittest.TestCase):
+    def test_v3_alias_table_and_priority(self):
+        sections = {k: {} for k in ["artifacts", "self_check", "cleaning", "dictionary", "hypothesis_tests",
+                                    "effect_sizes", "confidence_intervals", "interpretation_zh", "chart_selection",
+                                    "chart_plan", "code", "database_fields", "multiple_comparisons", "data_quality",
+                                    "manual_review", "anomalies", "inputs", "sources", "missing_report",
+                                    "assumptions", "outliers_report", "status", "case_id"]}
+        pairs = [("artifacts", "artifacts"), ("产物", "artifacts"), ("output_files", "artifacts"),
+                 ("result_json", "artifacts"), ("self_check", "self_check"), ("verification_checks", "self_check"),
+                 ("自检", "self_check"), ("cleaning_summary", "cleaning"), ("cleaning_actions", "cleaning"),
+                 ("data_dictionary", "dictionary"), ("variable_definitions", "dictionary"),
+                 ("inferential_results", "hypothesis_tests"), ("tests_performed", "hypothesis_tests"),
+                 ("effect_size_estimates", "effect_sizes"), ("ci_estimates", "confidence_intervals"),
+                 ("key_findings", "interpretation_zh"), ("chart_rationale", "chart_selection"),
+                 ("figure_specs", "chart_plan"), ("code_evidence", "code"), ("db_schema_check", "database_fields"),
+                 ("multiple_testing_correction", "multiple_comparisons"), ("quality_assurance", "data_quality"),
+                 ("review_items", "manual_review"), ("failure_notes", "anomalies"), ("input_files", "inputs"),
+                 ("missing_summary", "missing_report"), ("assumption_check", "assumptions"),
+                 ("outlier_check", "outliers_report")]
+        for field, target in pairs:
+            self.assertEqual(CF.resolve_field(field, sections), (target, "alias"), field)
+        # "inputs" must point at the result's own inputs section, not sources
+        self.assertEqual(CF.resolve_field("inputs", {"inputs": 1, "sources": 2}), ("inputs", "alias"))
+        self.assertEqual(CF.resolve_field("data_quality_report", sections), ("data_quality", "rule"))
+        self.assertEqual(CF.resolve_field("mystery_metric", sections), (None, None))
+
+    def test_v3_contract_extraction_shapes(self):
+        self.assertEqual(CF.extract_contract_fields({"output_contract": "case_id, status, cleaning_log, artifacts, self_check"}),
+                         ["case_id", "status", "cleaning_log", "artifacts", "self_check"])
+        self.assertEqual(CF.extract_contract_fields({"output_contract": "artifacts"}), ["artifacts"])
+        self.assertEqual(CF.extract_contract_fields({"output_contract": "all fields are required per case.json."}), [])
+        fk = {"output_contract": {"result.json": {"required_fields": ["case_id", "artifacts"]}, "report.md": ["charts"]}}
+        self.assertEqual(CF.extract_contract_fields(fk), ["case_id", "artifacts", "charts"])
+        nested = {"meta": {"spec": {"output_contract": {"fields": ["data_dictionary", "self_check"]}}}}
+        self.assertEqual(CF.extract_contract_fields(nested), ["data_dictionary", "self_check"])
+        self.assertEqual(CF.extract_contract_fields({"data": {"files": [{"output_contract": ["bogus_field"]}]}}), [])
+        self.assertEqual(CF.extract_contract_fields({"contract": ["case_id", "status"]}), ["case_id", "status"])
+        named = {"output_contract": [{"name": "cleaned_data"}, {"field": "artifacts"}]}
+        self.assertEqual(CF.extract_contract_fields(named), ["cleaned_data", "artifacts"])
+        out = CF.apply_contract({"case_id": "z", "status": "ok", "artifacts": {"n_files": 1},
+                                 "self_check": {"all_passed": True}},
+                                {"output_contract": ["artifacts", "self_check", "weird_field"]})
+        self.assertEqual(out["artifacts"], {"n_files": 1})
+        self.assertEqual(out["self_check"], {"all_passed": True})
+        self.assertEqual(out["output_contract"]["mapped"]["self_check"],
+                         {"source": "self_check", "pointer": "/self_check", "method": "alias"})
+        self.assertEqual(out["output_contract"]["unmapped"], ["weird_field"])
+        self.assertEqual(out["weird_field"]["status"], "not_auto_mapped")
+        self.assertEqual(out["status"], "partial")
+
+
+class TestPipelineV3(unittest.TestCase):
+    def test_coded_factor_promotion_and_artifacts_selfcheck(self):
+        rng = random.Random(11)
+        rows = ["id,segment,score"]
+        i = 0
+        for c in (0, 1, 2):
+            for _ in range(7):
+                i += 1
+                rows.append("%d,%d,%.2f" % (i, c, round(1.5 * c + rng.gauss(0, 0.7), 2)))
+        seg_csv = "\n".join(rows) + "\n"
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            case = {"case_id": "coded", "data_files": ["coded.csv"],
+                    "output_contract": {"required_fields": ["case_id", "status", "artifacts", "self_check",
+                                                           "mystery_metric"]}}
+            res, out_json, cpath, tpath = run_case(td, case, files={"coded.csv": seg_csv},
+                                                   task_text="比较不同 segment 组间 score 的差异。",
+                                                   boot=120, name="coded")
+            self.assertEqual(res["status"], "partial")  # honest downgrade because of mystery_metric
+            self.assertEqual(res["output_contract"]["unmapped"], ["mystery_metric"])
+            self.assertEqual(res["mystery_metric"]["status"], "not_auto_mapped")
+            self.assertEqual(res["output_contract"]["mapped"]["artifacts"], {"source": "artifacts", "pointer": "/artifacts", "method": "alias"})
+            self.assertEqual(res["output_contract"]["mapped"]["self_check"]["source"], "self_check")
+            a = res["analyses"][0]
+            self.assertEqual(a["type"], "group_comparison")
+            self.assertEqual((a["factor"], a["outcome"]), ("segment", "score"))
+            self.assertEqual(sorted(g["group"] for g in a["group_summary"]), ["0", "1", "2"])
+            self.assertEqual(a["n_used"], 21)
+            sc = res["self_check"]
+            self.assertEqual(sc["n_checks"], len(sc["checks"]))
+            self.assertEqual(sc["n_checks"], 9)
+            self.assertEqual(sc["n_passed"], sum(1 for c in sc["checks"] if c["pass"]))
+            self.assertTrue(sc["all_passed"])
+            art = res["artifacts"]
+            self.assertEqual(art["n_files"], 1 + len(art["charts"]) + len(art["scripts"]))
+            self.assertEqual([c["file"] for c in art["charts"]],
+                             ["charts/" + Path(c["file"]).name for c in res["charts"]])
+            for c in art["charts"]:
+                blob = (out_json.parent / c["file"]).read_bytes()
+                self.assertEqual(len(blob), c["bytes"])
+                self.assertEqual(hashlib.sha256(blob).hexdigest(), c["sha256"])
+            self.assertIn("analyze.py", art["scripts"])
+            self.assertIn("contrast.py", art["scripts"])
+            self.assertNotIn(str(d), out_json.read_text("utf-8"))
+            v = V.verify(str(out_json), str(cpath), do_crosscheck=True, do_rerun=True, task_path=str(tpath))
+            self.assertTrue(v["ok"], v["failed"][:3])
+            self.assertEqual(v["n_failed"], 0)
+            self.assertGreaterEqual(v["crosschecked_analyses"], 1)
+
+    def test_data_suffix_and_numeric_category_labels(self):
+        with tempfile.TemporaryDirectory() as td:
+            res, out_json, cpath, _ = run_case(td, {"case_id": "dotdata", "data_files": ["metrics.data"]},
+                                               files={"metrics.data": two_group_csv()},
+                                               task_text="比较 group 两组 value 的差异", boot=120, name="dd")
+            self.assertEqual(res["status"], "ok")
+            self.assertIn("metrics", res["accounting"]["tables"])
+            self.assertEqual(res["analyses"][0]["type"], "group_comparison")
+            self.assertEqual(res["analyses"][0]["primary"]["method"], "student_t")
+            self.assertTrue(V.verify(str(out_json), str(cpath), do_crosscheck=True)["ok"])
+        with tempfile.TemporaryDirectory() as td:
+            rows = ["id,class,score"]
+            data = [(1, 2.1), (1, 2.3), (1, 1.9), (1, 2.0), (1, 2.2), (2, 3.1), (2, 3.3), (2, 2.9),
+                    (2, 3.0), (2, 3.2), (3, 4.1), (3, 4.3), (3, 3.9), (3, 4.0), (3, 4.2)]
+            for i, (c, v) in enumerate(data, 1):
+                rows.append("%d,%d,%.1f" % (i, c, v))
+            res, out_json, cpath, _ = run_case(td, {"case_id": "cls", "data_files": ["cls.csv"]},
+                                               files={"cls.csv": "\n".join(rows) + "\n"},
+                                               task_text="比较 class 各组 score 的差异", boot=120, name="cls")
+            self.assertEqual(res["status"], "ok")
+            rec0 = res["cleaned_data"][0]["records"][0]
+            self.assertEqual(rec0["class"], "1")  # integer-coded category normalised to a label string
+            a = res["analyses"][0]
+            self.assertEqual((a["factor"], a["outcome"]), ("class", "score"))
+            self.assertEqual([g["group"] for g in a["group_summary"]], ["1", "2", "3"])
+            self.assertTrue(V.verify(str(out_json), str(cpath), do_crosscheck=True)["ok"])
+
+
+class TestContrastScript(unittest.TestCase):
+    def test_contrast_script_on_same_data(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            write_text(d / "data" / "m.csv",
+                       "g,y,x\nA,1.0,2.0\nA,2.0,2.5\nA,,\nB,3.0,4.0\nB,4.0,4.5\nB,4.0,4.5\nC,5.0,6.0\nC,6.0,7.0\nC,6.5,7.5\n")
+            case = {"case_id": "t-contrast", "data_files": ["data/m.csv"],
+                    "output_contract": {"required_fields": ["case_id", "status", "artifacts", "self_check",
+                                                           "cleaning_summary", "data_dictionary"]}}
+            write_text(d / "case.json", json.dumps(case, ensure_ascii=False))
+            write_text(d / "task.md", "比较 g 组间 y 的差异，分析 x 与 y 的相关性。")
+            outp = d / "out" / "baseline_contrast.json"
+            r = subprocess.run(PY + [str(SCRIPTS / "contrast.py"), "--case", str(d / "case.json"),
+                                     "--work", str(d / "work"), "--out", str(outp), "--boot", "120"],
+                               cwd=td, capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(r.returncode, 0, r.stderr[-400:])
+            self.assertIn("[contrast]", r.stdout)
+            payload = json.loads(outp.read_text("utf-8"))
+            self.assertIn("并非官方基础 Agent", payload["note"])
+            self.assertIn("同一份输入数据", payload["note"])
+            self.assertTrue(payload["generated_by"].startswith("scripts/contrast.py"))
+            self.assertEqual(payload["errors"], [])
+            self.assertEqual(payload["skill_status"], "ok")
+            comp = payload["comparison"]
+            self.assertEqual(len(comp), 12)
+            self.assertEqual([c["dimension"] for c in comp][0], "样本量与重复记录")
+            self.assertEqual([c["dimension"] for c in comp][-1], "可核验性与交付物")
+            naive, skill = payload["summary"]["naive"], payload["summary"]["skill"]
+            self.assertEqual(naive["n_rows_used"], 9)  # duplicate row kept on the naive side
+            self.assertEqual(naive["duplicates_removed"], 0)
+            self.assertEqual(naive["missing_zero_filled"], 2)
+            self.assertEqual(skill["n_missing_cells"], 2)
+            self.assertEqual(naive["assumption_tests"], 0)
+            self.assertEqual(naive["effect_sizes"], 0)
+            self.assertEqual(naive["confidence_intervals"], 0)
+            self.assertFalse(naive["multiplicity_adjusted"])
+            self.assertEqual(naive["charts"], 0)
+            self.assertEqual(naive["self_check"], "none")
+            self.assertGreaterEqual(skill["assumption_checks"], 1)
+            self.assertGreaterEqual(skill["n_effect_sizes"], 3)
+            self.assertEqual(skill["n_confidence_intervals"], 3)
+            self.assertGreaterEqual(skill["n_charts"], 1)
+            self.assertEqual(skill["contract_mapped"], 6)
+            self.assertEqual(skill["contract_unmapped"], 0)
+            self.assertTrue(skill["self_check"].endswith("/9"))
+            self.assertGreaterEqual(len(payload["analysis_pairs"]), 3)
+            gc = [p for p in payload["analysis_pairs"] if p["type"] == "group_comparison"]
+            self.assertEqual(len(gc), 2)
+            self.assertTrue(gc[0]["naive_method"].startswith("min pairwise Student t (k=3"))
+            self.assertEqual(gc[0]["naive_n_used"], 9)
+            self.assertEqual(gc[0]["naive_zero_filled"], 1)
+            self.assertEqual(gc[0]["skill_n_used"], 7)
+            self.assertEqual(gc[0]["skill_posthoc_pairs"], 3)
+            self.assertEqual(gc[0]["skill_method"], "kruskal_wallis")
+            self.assertNotEqual(gc[0]["naive_p"], gc[0]["skill_p"])
+            corr = [p for p in payload["analysis_pairs"] if p["type"] == "correlation"][0]
+            self.assertEqual(corr["naive_method"], "pearson (zero-filled, no normality check)")
+            self.assertEqual((corr["naive_n_used"], corr["skill_n_used"]), (9, 7))
+            self.assertNotEqual(corr["naive_r"], corr["skill_r"])
+            self.assertNotIn(str(d), outp.read_text("utf-8"))
+            outp2 = d / "out2" / "baseline_contrast.json"
+            r2 = subprocess.run(PY + [str(SCRIPTS / "contrast.py"), "--case", str(d / "case.json"),
+                                      "--work", str(d / "work2"), "--out", str(outp2), "--boot", "120"],
+                                cwd=td, capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(r2.returncode, 0)
+            self.assertEqual(outp.read_bytes(), outp2.read_bytes())
 
 
 if __name__ == "__main__":

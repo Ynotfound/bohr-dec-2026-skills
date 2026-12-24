@@ -19,6 +19,7 @@ Optional:
 Exit code 0 if all checks pass, 1 otherwise.
 """
 import argparse
+import hashlib
 import json
 import math
 import sys
@@ -52,6 +53,10 @@ def _isnum(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
+def _sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
 class Checker:
     def __init__(self):
         self.passed = []
@@ -81,6 +86,20 @@ def check_structure(ck, res, case=None):
     env = res.get("environment") or {}
     ck.check(env.get("deterministic") is True and _isnum(env.get("random_seed")), "environment declares seed/determinism")
     ck.check(env.get("third_party_dependencies") == [], "no third-party dependencies declared")
+    sc = res.get("self_check")
+    if isinstance(sc, dict):
+        bad_sc = [c.get("check") for c in sc.get("checks") or [] if not c.get("pass")]
+        ck.check(sc.get("all_passed") is True and not bad_sc, "self_check all_passed", str(bad_sc[:3])[:200])
+        chk = sc.get("checks") or []
+        n_ok = sum(1 for c in chk if c.get("pass"))
+        ck.check(sc.get("n_checks") == len(chk) and sc.get("n_passed") == n_ok, "self_check counts consistent",
+                 "%r/%r/%r/%r" % (sc.get("n_passed"), sc.get("n_checks"), n_ok, len(chk)))
+        ck.check(sc.get("all_passed") == (n_ok == len(chk)), "self_check all_passed flag consistent")
+    art = res.get("artifacts")
+    if isinstance(art, dict):
+        ck.check(art.get("result_file") == "result.json", "artifacts.result_file == result.json")
+        ck.check(isinstance(art.get("charts"), list) and isinstance(art.get("scripts"), dict) and bool(art.get("scripts")),
+                 "artifacts lists charts and scripts")
 
 
 def check_accounting(ck, res):
@@ -350,6 +369,11 @@ def check_analyses(ck, res):
 def check_charts(ck, res, result_dir):
     charts = res.get("charts") or []
     plan = res.get("chart_plan") or []
+    art = res.get("artifacts") if isinstance(res.get("artifacts"), dict) else None
+    art_by_file = {c["file"]: c for c in (art.get("charts") or [])} if art else {}
+    if art:
+        ck.check([c["file"] for c in art.get("charts") or []] == [c["file"] for c in charts],
+                 "artifacts.charts match charts list")
     for c in charts:
         f = result_dir / c["file"]
         ok = f.is_file()
@@ -358,6 +382,10 @@ def check_charts(ck, res, result_dir):
             head = f.read_text("utf-8", errors="replace")[:200].lstrip()
             ck.check(head.startswith("<svg"), "chart is SVG: %s" % c["file"])
             ck.check(c.get("reason") and c.get("chart_type"), "chart has type+reason: %s" % c["file"])
+            a = art_by_file.get(c["file"])
+            if a is not None:
+                ck.check(a.get("bytes") == f.stat().st_size, "artifact bytes match file: %s" % c["file"])
+                ck.check(a.get("sha256") == _sha256(f), "artifact sha256 match file: %s" % c["file"])
     ck.check(len(charts) == sum(1 for p in plan if p.get("generated")), "every generated chart is listed in charts")
     for p in plan:
         if p.get("generated"):
@@ -413,7 +441,7 @@ def _group_vals(records, factor, outcome, labels):
         v = rec.get(outcome)
         if f is None or v is None:
             continue
-        fs = str(f)
+        fs = str(int(round(f))) if isinstance(f, float) and abs(f - round(f)) < 1e-9 else str(f)
         if fs in g:
             g[fs].append(float(v))
     return [g[lab] for lab in labels]
@@ -625,7 +653,8 @@ def check_rerun(ck, res, result_path, case_path, task_path=None, alpha=None, boo
     a = json.loads(json.dumps(res, sort_keys=True))
     b = json.loads(json.dumps(res2, sort_keys=True))
     for sec in ("analyses", "cleaning", "descriptive_stats", "interpretation_zh", "multiple_comparisons",
-                "accounting", "charts", "chart_plan", "output_contract", "assumptions", "manual_review", "status"):
+                "accounting", "charts", "chart_plan", "output_contract", "assumptions", "manual_review", "status",
+                "artifacts", "self_check"):
         same = a.get(sec) == b.get(sec)
         ck.check(same, "rerun deterministic: section '%s' identical" % sec,
                  "" if same else "section differs between stored result and rerun")

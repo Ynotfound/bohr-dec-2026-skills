@@ -36,12 +36,12 @@
 | 非正态 且 最小分组 n<30 | Kruskal-Wallis | Mann-Whitney U + Holm/BH |
 
 - 所有候选方法都会算出并放在 `secondary` 中供对照；`method_selection.reason_zh` 写明选择依据（哪些 p 值触发了何种选择）。
-- 事后比较族：`posthoc:<factor>:<outcome>`；每个配对给 `p_raw/p_holm/p_bh/significant_holm`，参数法附带均值差及 Welch 95% CI，秩方法附带 rank_biserial_r 与 Hodges-Lehmann 位移（及其 Bootstrap CI）。
+- 事后比较族：`posthoc:<factor>:<outcome>`；每个配对给 `p_raw/p_holm/p_bh/significant_holm`，参数法附带均值差及 Welch 95% CI，秩方法附带 rank_biserial_r 与 Hodges-Lehmann 位移（及其 Bootstrap CI；当 `n1×n2 > 4000` 时只给 HL 点估计，并在 `ci.hodges_lehmann_ci_note` 说明已跳过 Bootstrap）。
 - `group_summary` 给每组 n、mean、sd、se、ci_95_mean、median、q1、q3、min、max、skewness。
 
 ## 4. 效应量（与设计匹配）
 
-- 两组参数法：**Hedges g**（含小样本校正 J，主效应量）、Cohen d、合并标准差、均值差；g/d 的 95% CI 用非中心 t 反解；粗分 |g|<0.2 可忽略、<0.5 小、<0.8 中、其余大。方向：第一组减第二组（按分组自然顺序，标签写入 `direction`）。
+- 两组参数法：**Hedges g**（含小样本校正 J，主效应量）、Cohen d、合并标准差、均值差；g/d 的 95% CI 用非中心 t 反解（非中心 t CDF 用向下递推的泊松-贝塔级数：一次 `betainc` + O(emax) 对数项，按峰值对数概率 −45 截断；分位数 `_solve_nc` 先扩区间定界再二分，`tol=1e-7`；事后两两比较的 Cohen d 用 `cohens_d_point` 只取点估计、`ci_method="not_computed"`，以控制大样本下几十个配对的耗时）；粗分 |g|<0.2 可忽略、<0.5 小、<0.8 中、其余大。方向：第一组减第二组（按分组自然顺序，标签写入 `direction`）。
 - 两组秩方法：rank-biserial r（=2·U1/(n1·n2)−1，正=第一组偏大）、Hodges-Lehmann 位移（两两差值中位数）、AUC。
 - 多组：主方法为 ANOVA 时 η²（副 ω²），Welch ANOVA 时 ω²（副 η²），Kruskal-Wallis 时 ε²=H/(n−1)（含结校正的 H、df）；粗分阈值 <0.01 可忽略、<0.06 小、<0.14 中、其余大。
 - 配对：Cohen dz=均值差/差值 sd 及 CI；差值均值 t 法 CI 与 Bootstrap CI；Wilcoxon 时附 rank_biserial_r、零差值剔除数。
@@ -52,7 +52,7 @@
 
 ## 5. 相关与回归
 
-- 相关（成对完整个案 n≥3）：两变量正态性均未拒绝 → Pearson 为主；否则 Spearman 为主；两者都算，另附 Kendall tau-b。主相关给 95% CI（Pearson 用 Fisher z；Spearman 用 Fisher z 近似）。Pearson 与 Spearman 相差 >0.15 或符号相反时写入 caveats（提示离群点/非线性）。同时给 OLS 斜率与截距。
+- 相关（成对完整个案 n≥3）：两变量正态性均未拒绝 → Pearson 为主；否则 Spearman 为主；两者都算，另附 Kendall tau-b（Fenwick 树按 x 升序分组统计一致/不一致对，O(n log n)，含并列校正，与 O(n²) 定义在含并列数据上一致）。主相关给 95% CI（Pearson 用 Fisher z；Spearman 用 Fisher z 近似）。Pearson 与 Spearman 相差 >0.15 或符号相反时写入 caveats（提示离群点/非线性）。同时给 OLS 斜率与截距。
 - 回归（OLS，成对/多变量完整个案，n>预测变量数+1 且 n≥5）：目标变量先匹配常见响应列名（strength/score/y/target/response/outcome/产率/yield/price/销量 等，其中 `y` 按独立词元匹配），其中任务也点名的优先；其次取任务提及的数值列；再否则取最后一个数值列。预测变量最多 10 个（任务提及列优先），多预测变量时计算 VIF。必须检查并写入 caveats：残差正态性、异方差代理（|残差| 与拟合值的 Spearman）、VIF>10、|残差|>3·sd 的观测数、n 小于参数个数 10 倍。预测变量共线导致设计矩阵奇异时返回 `status="failed"` 与原因，不伪造系数。
 
 ## 6. 配对设计
@@ -92,4 +92,14 @@
 ## 11. 自测与核验
 
 - `scripts/verify_result.py --crosscheck` 会从 `cleaned_data` 重建组数据并复算 t/Welch/Mann-Whitney/ANOVA/Kruskal、相关、OLS、配对/Wilcoxon、列联表/Fisher、比例/Wilson 与描述统计，与 result.json 比对；`--rerun` 重跑整条管线逐字节比对结果与图表，验证确定性。
-- `scripts/baseline_naive.py` 仅用于演示对照（把缺失当 0、直接两两 Student t、不检查假设、不换算单位等朴素做法），不参与正式结果生成。
+- `scripts/baseline_naive.py` 仅用于演示对照（把缺失当 0、直接两两 Student t、不检查假设、不换算单位等朴素做法），不参与正式结果生成。`scripts/contrast.py` 是面向评审的同数据对照脚本：输出独立的 `baseline_contrast.json`（12 个维度 + 逐分析 naive vs skill p 值），naive 端是脚本模拟的捷径做法，不是官方基线 Agent 的原始输出，也不参与 `result.json`。
+
+## 12. 实现性能与确定性（v3）
+
+- `noncentral_t_cdf`：t>0 用 Lenth AS 243 泊松-贝塔级数，不完全贝塔项由高起始项向下递推（1 次 `betainc` + O(emax) 对数空间项，按峰值对数概率 −45 截断），与逐项调用 `betainc` 的参考结果最大偏差 < 1e-13，约快 8 倍（`t=0` 直接返回 `Φ(−nc)`，负 t 用对称式）。
+- `_solve_nc`：在 nc 上先按步长倍增定界再二分（`tol=1e-7`），`noncentral_t_cdf(t, df, nc)=target` 回代误差 < 1e-8；`noncentral_t_ci` 由它反解两侧端点。
+- `cohens_d_point(x, y)` 返回与 `cohens_d` 相同的 d/g/sd_pooled/mean_diff，但 `ci_95=None`、`ci_95_g=None`、`ci_method="not_computed"`；`cohens_d` 仍给完整非中心 t CI。
+- `kendall_tau_b` 用 Fenwick 树按 x 升序分组统计一致/不一致对（O(n log n)），并列修正与 z 近似公式不变；n=1030 实测约 0.005 s。
+- 大样本保护：HL 位移的 Bootstrap CI 仅在 `n1×n2 ≤ 4000` 时计算；`_fmt_p` 对下溢 p 输出 `<1e-300`。
+- 整数编码分组列（0/1/2、1/2/3 等 3–10 个整数水平）在无分类因子且任务含比较语境时由 `_promote_coded_factor` 提升为分组因子（见 `references/cleaning.md` 第 2 节）。
+- 每份 `result.json` 带 `artifacts`（产物 bytes/sha256，仅相对路径）与 `self_check`（逐表行数恒等式 + 8 项质量检查），`verify_result.py --rerun` 对这两节同样逐字节比对；千行级、几十项分析的自造样例 `run` 约 1–2 s。

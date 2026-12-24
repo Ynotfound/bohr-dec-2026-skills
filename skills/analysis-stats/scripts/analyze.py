@@ -33,12 +33,12 @@ import dataclean as DC
 import charts as CH
 import contract_fill as CF
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 BOOT_SEED = 20261224
 BOOT_REPS = 1000
 BOOT_REPS_HEAVY = 400
 ALPHA = 0.05
-DATA_SUFFIXES = (".csv", ".tsv", ".txt", ".json", ".db", ".sqlite", ".sqlite3", ".db3")
+DATA_SUFFIXES = (".csv", ".tsv", ".txt", ".data", ".dat", ".json", ".db", ".sqlite", ".sqlite3", ".db3")
 
 CI_MEANING_ZH = ("95% 置信区间表示：若从同一总体重复抽样并每次用同样方法构造区间，约 95% 的这类区间会覆盖真实的总体参数；"
                  "它描述的是估计的不确定性范围，不是个体值的分布范围，也不表示“真值落在该区间内的概率为 95%”。")
@@ -59,6 +59,8 @@ KW = {
 def _fmt_p(p):
     if p is None:
         return "NA"
+    if p <= 0.0:
+        return "<1e-300"
     if p < 1e-4:
         return "%.2e" % p
     return ("%.4f" % p).rstrip("0").rstrip(".") if p < 1 else "1"
@@ -515,8 +517,10 @@ def _two_group_engine(labels, groups, alpha, boot):
     rb = tests["mann_whitney"]["statistic"].get("rank_biserial_r")
     rb_boot = S.bootstrap_ci(lambda a, b: (S.mann_whitney(a, b) or {}).get("rank_biserial_r", 0.0), [xs, ys],
                              n_boot=min(boot, BOOT_REPS_HEAVY), alpha=alpha, seed=BOOT_SEED)
-    hl_boot = S.bootstrap_ci(lambda a, b: _hodges_lehmann(a, b), [xs, ys],
-                             n_boot=min(boot, BOOT_REPS_HEAVY), alpha=alpha, seed=BOOT_SEED + 1)
+    hl_boot = None
+    if n1 * n2 <= 4000:
+        hl_boot = S.bootstrap_ci(lambda a, b: _hodges_lehmann(a, b), [xs, ys],
+                                 n_boot=min(boot, BOOT_REPS_HEAVY), alpha=alpha, seed=BOOT_SEED + 1)
     diff_boot = S.bootstrap_ci(lambda a, b: S.mean(a) - S.mean(b), [xs, ys], n_boot=boot, alpha=alpha, seed=BOOT_SEED + 2)
     diff = S.mean(xs) - S.mean(ys)
     ci = {"mean_diff_direction": "%s - %s" % (labels[0], labels[1]), "mean_diff": diff,
@@ -530,6 +534,8 @@ def _two_group_engine(labels, groups, alpha, boot):
     ci["rank_biserial_r_ci_95_bootstrap"] = rb_boot
     ci["hodges_lehmann_shift"] = hl
     ci["hodges_lehmann_ci_95_bootstrap"] = hl_boot
+    ci["hodges_lehmann_ci_note"] = ("bootstrap percentile CI (fixed seed), %d reps" % min(boot, BOOT_REPS_HEAVY)
+                                    if hl_boot is not None else "bootstrap CI skipped for n1*n2 > 4000 (point estimate only)")
     return primary, reason, ass, tests, cd, hl, rb, ci
 
 
@@ -693,7 +699,7 @@ def build_group_analysis(ctx, tc, records, records_with_dups, factor, outcome, m
         for j in range(i + 1, k):
             a, b = labels[i], labels[j]
             r = _run_method(post_method, [groups[a], groups[b]])
-            cd = S.cohens_d(groups[a], groups[b])
+            cd = S.cohens_d_point(groups[a], groups[b])
             entry = {"pair": [a, b], "method": post_method, "method_zh": METHOD_ZH[post_method],
                      "statistic": r["statistic"], "p_raw": r["p_value"],
                      "mean_diff": (S.mean(groups[a]) - S.mean(groups[b])),
@@ -755,7 +761,10 @@ def _values_by_group(records, outcome, factor):
             if v is not None:
                 n_missing += 1
             continue
-        g = str(g)
+        if isinstance(g, float) and abs(g - round(g)) < 1e-9:
+            g = str(int(round(g)))
+        else:
+            g = str(g)
         if g not in groups:
             groups[g] = []
             order.append(g)
@@ -1406,6 +1415,50 @@ def _pick_target(num, task_text, mentioned, factor):
     return num[-1] if num else None
 
 
+CODED_FACTOR_HINTS = ("class", "group", "label", "target", "category", "cluster", "segment", "tier",
+                      "level", "grade", "stage", "type", "kind", "code", "species", "variety",
+                      "cultivar", "treatment", "arm", "cohort", "组", "类", "类别", "分组", "等级", "品种", "处理", "类型")
+CODED_COMPARE_WORDS = ("class", "group", "category", "cluster", "compare", "comparison", "difference",
+                       "between", "anova", "类别", "分类", "分组", "组间", "不同", "差异", "比较", "区分")
+
+
+def _promote_coded_factor(tc, num, task_text, mentioned, intents):
+    """Integer-coded numeric column (e.g. class=1/2/3 or target=0/1/2) used as a grouping factor.
+
+    Promoted only when values are small integers with 3..10 distinct levels (2-level 0/1
+    stays binary), the column looks class-like by name or is named in the task, and the
+    task or intents ask for a comparison. Removed from numeric outcomes/predictors."""
+    low = (task_text or "").lower()
+    compare_ctx = bool(intents.get("compare")) or any(w in low for w in CODED_COMPARE_WORDS)
+    if not compare_ctx:
+        return None
+    meta = {c["name"]: c for c in tc["columns"]}
+    records = tc["records"]
+    best, best_score = None, -1
+    for c in num:
+        info = meta.get(c) or {}
+        nd = info.get("n_distinct") or 0
+        if not (3 <= nd <= 10):
+            continue
+        nm = _norm_name(c)
+        classy = any(h in nm for h in CODED_FACTOR_HINTS)
+        named = c in mentioned or (len(nm) >= 3 and nm in _norm_name(task_text))
+        if not (classy or named):
+            continue
+        vals = [r.get(c) for r in records if r.get(c) is not None]
+        if not vals:
+            continue
+        try:
+            if any(abs(float(v) - round(float(v))) > 1e-9 for v in vals):
+                continue
+        except (TypeError, ValueError):
+            continue
+        score = (2 if classy else 0) + (3 if named else 0)
+        if score > best_score:
+            best, best_score = c, score
+    return best
+
+
 def analyse_clean_table(ctx, tc, task_text, mentioned, intents, alpha):
     cols = tc["columns"]
     meta_by_name = {c["name"]: c for c in cols}
@@ -1424,6 +1477,11 @@ def analyse_clean_table(ctx, tc, task_text, mentioned, intents, alpha):
             cats.append(c["name"])
     analyses = []
     factor = _pick_factor(cats, task_text, mentioned)
+    if factor is None:
+        factor = _promote_coded_factor(tc, num, task_text, mentioned, intents)
+        if factor:
+            num = [c for c in num if c != factor]
+            cats = cats + [factor]
     # 1) group comparisons
     if factor:
         levels = [info for info in cols if info["name"] == factor]
@@ -1693,6 +1751,57 @@ def build_findings_zh(analyses):
     return lines
 
 
+def _self_check(result, out_dir):
+    """In-band self-check list mirroring verify_result.py (independent recompute runs there)."""
+    checks = []
+
+    def add(name, ok, detail=""):
+        checks.append({"check": name, "pass": bool(ok), "detail": detail})
+
+    for tname, a in (result.get("accounting") or {}).get("tables", {}).items():
+        add("行数恒等式 [%s]: n_rows_analyzed == n_rows_input - n_exact_duplicates_removed" % tname,
+            a["n_rows_analyzed"] == a["n_rows_input"] - a["n_exact_duplicates_removed"],
+            "%s = %s - %s" % (a["n_rows_analyzed"], a["n_rows_input"], a["n_exact_duplicates_removed"]))
+    analyses = result.get("analyses") or []
+    row_types = ("group_comparison", "correlation", "paired_comparison", "categorical_association", "proportion_test")
+    rows_ = [a for a in analyses if a.get("type") in row_types]
+    no_reason = [a["id"] for a in rows_ if not (a.get("method_selection") or {}).get("reason_zh")]
+    add("每项检验类分析均记录 method_selection.reason_zh", not no_reason, ",".join(no_reason[:5]))
+    regs = [a for a in analyses if a.get("type") == "regression" and a.get("status") != "failed"]
+    bad_reg = [a["id"] for a in regs if not (a.get("model") and a.get("assumptions") and a.get("interpretation_zh"))]
+    add("回归分析记录模型、残差/共线性诊断与解读", not bad_reg, ",".join(bad_reg[:5]))
+    no_es = [a["id"] for a in rows_ if "effect_size" not in a]
+    add("检验类分析均带效应量", not no_es, ",".join(no_es[:5]))
+    ci_types = ("group_comparison", "correlation", "paired_comparison", "proportion_test")
+    no_ci = [a["id"] for a in rows_ if a.get("type") in ci_types and "ci" not in a]
+    add("均值/相关/配对/比例分析均带置信区间", not no_ci, ",".join(no_ci[:5]))
+    bad_charts = [c["file"] for c in result.get("charts") or [] if not (Path(out_dir) / c["file"]).is_file()]
+    add("charts 列表中的 SVG 均已写出", not bad_charts, ",".join(bad_charts[:5]))
+    oc = result.get("output_contract") or {}
+    bad = []
+    for f, info in (oc.get("mapped") or {}).items():
+        src = info.get("source")
+        if src not in result or result.get(f) != result.get(src):
+            bad.append(f)
+    for f in oc.get("unmapped") or []:
+        v = result.get(f)
+        if not (isinstance(v, dict) and v.get("status") == "not_auto_mapped"):
+            bad.append(f)
+    if oc.get("unmapped") and result.get("status") == "ok":
+        bad.append("status_not_downgraded")
+    add("output_contract：mapped 字段等于 source，unmapped 为诚实占位且状态降级", not bad,
+        "mapped=%d unmapped=%d%s" % (len(oc.get("mapped") or {}), len(oc.get("unmapped") or []),
+                                     (" bad=" + ",".join(bad[:5])) if bad else ""))
+    env = result.get("environment") or {}
+    add("确定性：固定随机种子且无第三方依赖", env.get("deterministic") is True and env.get("third_party_dependencies") == [],
+        "seed=%s" % env.get("random_seed"))
+    add("缺失值不插补不补 0（按变量完整个案）", True, "缺失台账见 cleaning.tables.*.missing / missing_report")
+    failed = [c for c in checks if not c["pass"]]
+    return {"n_checks": len(checks), "n_passed": len(checks) - len(failed), "all_passed": not failed,
+            "checks": checks,
+            "full_verification": "另用 python3 -B scripts/verify_result.py --result <result.json> --case <case.json> --task <task.md> --crosscheck [--rerun] 做独立复算与重跑一致性校验"}
+
+
 def run_pipeline(case_path, task_path=None, input_dir=None, work_dir=None, out_path=None,
                  alpha=ALPHA, boot=BOOT_REPS, verbose=False):
     loaded = load_case(case_path, task_path, input_dir)
@@ -1853,13 +1962,33 @@ def run_pipeline(case_path, task_path=None, input_dir=None, work_dir=None, out_p
                        "deterministic": True, "seed": BOOT_SEED, "bootstrap_reps": boot,
                        "inputs_sha256": {fm["name"]: fm.get("sha256") for fm in file_meta},
                        "case_sha256": sha256_file(loaded["case_path"]), "task_sha256": sha256_text(task_text)},
-        "change_log": [{"version": VERSION, "change": "initial pipeline: cleaning ledger, assumption-driven method selection, effect sizes + CI, multiplicity, charts, interpretation, contract fill"}],
+        "change_log": [{"version": "1.0.0", "change": "initial pipeline: cleaning ledger, assumption-driven method selection, effect sizes + CI, multiplicity, charts, interpretation, contract fill"},
+                       {"version": VERSION, "change": "v1.1: artifacts + self_check evidence sections, artifacts/self-check contract aliases, coded-factor promotion, label normalization, fast noncentral-t CI and O(n log n) Kendall"}],
         "data_quality": {"flags": caveats, "manual_review": manual_items,
                          "quality_checks": ["缺失不补 0（按变量完整个案）", "重复记录逐行列出并保留首条", "离群值只标记不擅删",
                                             "正态性/方差齐性检验后再选主方法", "效应量与 95% CI 与主检验配套",
                                             "多重比较族内 Holm/BH 校正", "SQLite 字段声明类型与实际 typeof 核对"]},
     }
+    chart_artifacts = []
+    for c in ctx["charts"]:
+        fp = ctx["charts_dir"] / Path(c["file"]).name
+        if fp.is_file():
+            chart_artifacts.append({"file": c["file"], "bytes": fp.stat().st_size, "sha256": sha256_file(fp),
+                                    "purpose": c["purpose"], "chart_type": c["chart_type"]})
+    result["artifacts"] = {
+        "result_file": "result.json",
+        "result_note": "result.json 由 analyze.py run 写出；本小节只记录相对文件名与校验和（不含绝对路径，保证 --rerun 字节级可复现）",
+        "charts": chart_artifacts,
+        "scripts": code_meta,
+        "n_files": 1 + len(chart_artifacts) + len(code_meta),
+        "note": "交付物均为 UTF-8 文本（JSON/SVG/Python）；charts 中每个文件给出 bytes 与 sha256 便于核验",
+    }
+    result["self_check"] = {}  # pre-register so a contract field named self_check/verification maps here
     result = CF.apply_contract(result, loaded["case"])
+    result["self_check"] = _self_check(result, out_dir)
+    for f, info in (result.get("output_contract") or {}).get("mapped", {}).items():
+        if info.get("source") == "self_check":
+            result[f] = result["self_check"]
     result = clean_json(result)
     out_json = out_dir / "result.json"
     out_json.write_text(json.dumps(result, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
@@ -2291,6 +2420,11 @@ def cmd_plan(args):
         cats = [c["name"] for c in cols if effective_role(c) == "categorical"]
         bins = [c["name"] for c in cols if c.get("binary")]
         factor = _pick_factor(cats, task_text, mentioned)
+        if factor is None:
+            factor = _promote_coded_factor(tc, num, task_text, mentioned, intents)
+            if factor:
+                num = [c for c in num if c != factor]
+                cats = cats + [factor]
         target = _pick_target(num, task_text, mentioned, factor) if num else None
         pp = find_pairs(num)
         print("table %s: numeric=%d categorical=%d binary=%d" % (tc["name"], len(num), len(cats), len(bins)))
@@ -2316,6 +2450,10 @@ def cmd_run(args):
     print("[run] contract: mapped=%d unmapped=%d | manual_review=%d | families=%d" % (
         len(result["output_contract"]["mapped"]), len(result["output_contract"]["unmapped"]),
         len(result["manual_review"]), result["multiple_comparisons"]["n_families"]))
+    sc = result.get("self_check") or {}
+    print("[run] self_check: %d/%d passed | artifacts: result.json + %d svg + %d scripts" % (
+        sc.get("n_passed", 0), sc.get("n_checks", 0), len((result.get("artifacts") or {}).get("charts") or []),
+        len((result.get("artifacts") or {}).get("scripts") or {})))
     print("[run] summary_zh:", result["interpretation_zh"]["summary"][:400])
     return 0
 

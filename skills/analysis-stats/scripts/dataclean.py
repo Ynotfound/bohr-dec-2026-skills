@@ -562,7 +562,12 @@ def analyze_table(table, options=None):
                     unit_ledger = {"display_unit": target_unit, "units_seen": {}, "source": "column_header",
                                    "status": "header_unit_only"}
             info["unit"] = unit
-            typed_cols[cname] = values
+            if info["role"] == "categorical":
+                # 数值编码的分类列（如 class=1/2/3）统一转为标签字符串，避免出现 "1.0"
+                typed_cols[cname] = [None if v is None else (str(int(round(v))) if abs(v - round(v)) < 1e-9 else str(v))
+                                     for v in values]
+            else:
+                typed_cols[cname] = values
             # numeric outliers / sentinels
             if info["role"] == "numeric":
                 vwr = [(rid, v) for rid, v in zip(rids, values) if v is not None]

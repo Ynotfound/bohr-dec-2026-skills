@@ -84,6 +84,7 @@ PROTECT_FEATURES = [
     ])},
     {"key": "P3_condition_scope", "label": "条件/适用边界", "strength": "strong", "patterns": _rx([
         r'在[^。，\n]{0,25}(?:条件|情况|范围|背景|情景)下|在未[^。\n]{0,25}(?:前|之前)',
+        r'限于|针对[^。\n]{0,15}(?:人群|患者|群体|对象|样本|地区|物种|机构)',
         r'仅(?:适用于?|限于|对|当|在|纳入|包括|选取|选择|针对|用于|作为|供)|只(?:适用于?|有在|在|对|纳入|包括)',
         r'适用于|对于[^。\n]{0,25}(?:患者|人群|样本|地区|物种|个体|机构|参与者|学生|老年人|儿童)',
         r'(?<![应相恰])当[^。\n，]{0,20}时|若[^。\n]{0,15}则',
@@ -96,6 +97,8 @@ PROTECT_FEATURES = [
         r'不能(?:证明|推断|说明|代替|视为|直接)|无法(?:证明|推断|判断|确定|区分)|并未(?:发现|显示|观察到|证实)|尚未|并不(?:意味着|代表|支持|等同于)|无显著',
         r'\brather\s+than\b|\binstead\s+of\b|\bdoes\s+not\b|\bdo\s+not\b|\bcannot\b|\bfailed\s+to\b',
         r'\bno\s+significant\b|\bnot\b[^.\n]{0,20}\bbut\b',
+        r'不应|不得将|不能将|不能把|不能简单|不能据此|难以(?:证明|推断|说明|确定|区分|归因)|无法据此|不必然',
+        r'\bnot\s+necessarily\b|\bshould\s+not\s+be\s+(?:interpreted|taken|seen)\b|\bmay\s+not\s+(?:be|reflect|indicate)\b',
     ])},
     {"key": "P5_evidence_limit", "label": "证据/外推边界", "strength": "strong", "patterns": _rx([
         r'本研究|本综述|本文[^。\n]{0,12}(?:仅|只|提示|表明|发现|认为|聚焦|纳入)',
@@ -104,6 +107,8 @@ PROTECT_FEATURES = [
         r'\bcross-sectional\b|\bobservational\b|\blimitations?\b|\bcaveats?\b|\bcorrelat(?:ion|ional)\b',
         r'\bcannot\s+(?:establish|infer|prove|generalize)\b|\bshould\s+be\s+interpreted\b|\bsmall\s+sample\b',
         r'\bfurther\s+(?:research|studies|work)\s+(?:is|are)\s+needed\b|\bgenerali[sz]ability\b',
+        r'不能(?:据此)?(?:外推|推广|得出因果|作出因果|推断因果)|相关性不等于因果|相关不等于因果|不等于(?:因果|证明)|仅(?:供|作)参考',
+        r'\bonly\s+(?:associated|correlated)\b|\bnot\s+causal\b|\bdoes\s+not\s+imply\s+causation\b',
     ])},
     {"key": "P6_conclusion_limit", "label": "结论强度限定", "strength": "strong", "patterns": _rx([
         r'提示|暗示',
@@ -121,6 +126,7 @@ PROTECT_FEATURES = [
     ])},
     {"key": "P8_theory_framework", "label": "理论/概念框架", "strength": "strong", "patterns": _rx([
         r'理论框架|概念框架|分析框架|理论视角|分析视角|基于[^。\n]{0,15}理论|操作化定义|核心概念',
+        r'(?:依据|借助|运用|采用|以)[^。\n]{0,20}理论|理论(?:基础|指导|依据|框架|视角|脉络|资源|传统|命题)|概念(?:界定|操作化|框架)',
         r'\btheoretical\s+framework\b|\bconceptual\s+framework\b|\banalytical\s+framework\b',
         r'\btheoretical\s+lens\b|\boperationali[sz]ation\b',
     ])},
@@ -131,6 +137,7 @@ PROTECT_FEATURES = [
     ])},
     {"key": "P10_ethical_normative", "label": "伦理/价值边界", "strength": "strong", "patterns": _rx([
         r'伦理(?:审查|边界|原则|风险|考量|委员会)|知情同意|隐私保护|匿名化?|保密|不伤害|知情权|价值立场|规范性|公平(?:性)?|底线|不可接受',
+        r'伦理(?:上|层面|维度|争议|困境|责任|义务)|价值(?:表述|判断|中立|取向)|规范(?:性|边界|要求|判断|意义)|道义|尊严|公正',
         r'\bethics?\b|\bethical\b|\binformed\s+consent\b|\bprivacy\b|\bconfidential\b|\bnormative\b|\bequity\b|\bought\s+to\b',
     ])},
     {"key": "P13_statistical_significance", "label": "统计学显著表述", "strength": "strong", "patterns": _rx([

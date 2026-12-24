@@ -60,13 +60,25 @@ def _nearest(positions, target):
     return min(positions, key=lambda p: (abs(p - target), p))
 
 
-def locate_in_text(manuscript, quote, hint_start=None):
+def _prefer_position(positions, hint_start=None, para_range=None):
+    if not positions:
+        return None
+    if isinstance(hint_start, int):
+        return _nearest(positions, hint_start)
+    if para_range is not None:
+        inside = [p for p in positions if para_range[0] <= p < para_range[1]]
+        if inside:
+            return inside[0]
+    return positions[0]
+
+
+def locate_in_text(manuscript, quote, hint_start=None, para_range=None):
     quote = (quote or "").strip()
     if not quote or not manuscript:
         return {"found": False, "method": "empty", "start": None, "end": None, "occurrences": 0}
     positions = _find_all(manuscript, quote)
     if positions:
-        start = _nearest(positions, hint_start if isinstance(hint_start, int) else None)
+        start = _prefer_position(positions, hint_start, para_range)
         return {"found": True, "method": "exact", "start": start, "end": start + len(quote),
                 "occurrences": len(positions), "matched_text": manuscript[start:start + len(quote)]}
     nq = norm(quote)
@@ -74,7 +86,9 @@ def locate_in_text(manuscript, quote, hint_start=None):
     if nq:
         npos = _find_all(nm, nq)
         if npos:
-            j = npos[0]
+            starts = [idx[j] for j in npos]
+            start = _prefer_position(starts, hint_start, para_range)
+            j = npos[starts.index(start)]
             start = idx[j]
             end = idx[j + len(nq) - 1] + 1
             return {"found": True, "method": "normalized", "start": start, "end": end,
@@ -102,20 +116,42 @@ def paragraph_offsets(paragraphs):
     return offs
 
 
+def hint_paragraph(hints):
+    """Extract a 1-based paragraph hint (int, numeric string or 'di N duan')."""
+    hints = hints or {}
+    for k in ("paragraph", "para", "paragraph_index", "paragraph_number", "para_index", "段落", "段号"):
+        v = hints.get(k)
+        if isinstance(v, bool):
+            continue
+        if isinstance(v, (int, float)):
+            return int(v)
+        if isinstance(v, str):
+            m = re.search(r"\d+", v)
+            if m:
+                return int(m.group(0))
+    return None
+
+
 def locate_candidate(manuscript, paragraphs, cand, highlight=None):
     hints = cand.get("hints") or {}
     hint_start = None
     for k in ("start", "offset", "char_start", "索引"):
         v = hints.get(k)
-        if isinstance(v, (int, float)):
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
             hint_start = int(v)
             break
+    para_range = None
+    hpara = hint_paragraph(hints)
+    if hpara and paragraphs and 1 <= hpara <= len(paragraphs):
+        p_offs = paragraph_offsets(paragraphs)
+        p0 = p_offs[hpara - 1]
+        para_range = (p0, p0 + len(paragraphs[hpara - 1]["text"]))
     quote = (cand.get("quote") or "").strip()
     if not quote and highlight is not None:
         p_idx, s, e = highlight
         ptext = paragraphs[p_idx - 1]["text"]
         quote = ptext[s:e]
-    loc = locate_in_text(manuscript, quote, hint_start=hint_start)
+    loc = locate_in_text(manuscript, quote, hint_start=hint_start, para_range=para_range)
     offs = paragraph_offsets(paragraphs)
     if not loc["found"] and hint_start is not None and 0 <= hint_start < len(manuscript):
         length = len(quote) or 1
@@ -408,6 +444,42 @@ def _questions_for(ai_span, strong_sent, strong_overlap, scope):
     return qs
 
 
+def apply_config(scope, config):
+    """Apply config knobs: author edit scope, locked paragraphs, context notes (reuse)."""
+    from wc_io_candidates import _scope_entries
+    out = {"edit_scope": list(scope.get("edit_scope") or []), "locked": list(scope.get("locked") or [])}
+    notes = []
+    if not isinstance(config, dict):
+        return out, notes
+    for key in ("edit_scope", "edit_range"):
+        if config.get(key) not in (None, "", [], {}):
+            parsed = _scope_entries(config[key])
+            if parsed:
+                out["edit_scope"] = parsed
+    for key in ("locked", "do_not_edit", "protected_ranges"):
+        if config.get(key) not in (None, "", [], {}):
+            parsed = _scope_entries(config[key])
+            if parsed:
+                for e in parsed:
+                    if e not in out["locked"]:
+                        out["locked"].append(e)
+    a = config.get("author_scope")
+    if isinstance(a, str) and a.strip() and not out["edit_scope"]:
+        if re.search(r"第\s*\d{1,3}\s*段|\d{1,3}\s*[-~—至到]\s*\d{1,3}\s*段", a):
+            parsed = _scope_entries(a)
+            if parsed and all(("start" in e or "paragraphs" in e) for e in parsed):
+                out["edit_scope"] = parsed
+    for key in ("genre", "author_scope", "focus_notes", "context_notes", "terminology", "notes"):
+        val = config.get(key)
+        if isinstance(val, str) and val.strip():
+            notes.append({"key": "config:" + key, "text": val.strip()})
+        elif isinstance(val, dict):
+            for k, v in val.items():
+                if str(v).strip():
+                    notes.append({"key": "config:%s.%s" % (key, k), "text": str(v).strip()})
+    return out, notes
+
+
 def build_worksheet(case, base_dir=None, config=None, manuscript_override=None):
     from wc_io import find_case_id, load_manuscript
     from wc_io_candidates import (extract_candidates, extract_scope, extract_notes,
@@ -421,7 +493,11 @@ def build_worksheet(case, base_dir=None, config=None, manuscript_override=None):
     notes = extract_notes(case)
     contract = find_contract(case, base_dir)
     req_doc = requirements_doc(base_dir)
+    if config is None:
+        config = case.get("config") if isinstance(case, dict) else None
     config = config or {}
+    scope, cfg_notes = apply_config(scope, config)
+    notes = notes + cfg_notes
     hl_list = [(p["index"], s, e) for p in paragraphs for s, e in (p.get("highlights") or [])]
     cand_source = "list"
     if not candidates and hl_list:
@@ -443,9 +519,39 @@ def build_worksheet(case, base_dir=None, config=None, manuscript_override=None):
             cand_source = "highlights"
     elif not candidates:
         cand_source = "none"
+    used_hl = set()
+
+    def _pick_highlight(cand, i):
+        q = norm(cand.get("quote") or "")
+        hpara = hint_paragraph(cand.get("hints") or {})
+
+        def _matches(hl):
+            p_idx, hs, he = hl
+            return bool(q) and norm(paragraphs[p_idx - 1]["text"][hs:he]) == q
+
+        if hpara:
+            for k, hl in enumerate(hl_list):
+                if k not in used_hl and hl[0] == hpara and (_matches(hl) or not q):
+                    used_hl.add(k)
+                    return hl
+        if i < len(hl_list) and i not in used_hl:
+            used_hl.add(i)
+            return hl_list[i]
+        if not q:
+            for k, hl in enumerate(hl_list):
+                if k not in used_hl:
+                    used_hl.add(k)
+                    return hl
+            return None
+        for k, hl in enumerate(hl_list):
+            if k not in used_hl and _matches(hl):
+                used_hl.add(k)
+                return hl
+        return None
+
     entries = []
     for i, cand in enumerate(candidates):
-        highlight = hl_list[i] if i < len(hl_list) else None
+        highlight = _pick_highlight(cand, i)
         loc = locate_candidate(ms_text, paragraphs, cand, highlight=highlight)
         p_idx = loc.get("paragraph_index")
         ptext = paragraphs[p_idx - 1]["text"] if p_idx else ""

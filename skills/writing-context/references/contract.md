@@ -14,7 +14,7 @@
   4. 文件路径：`manuscript_path` / `docx_path` / `file` 等（相对 case.json 目录解析），支持 `.docx`、`.txt`、`.md`、`.json`（段落数组）。
   5. 兜底：扫描 case.json 同目录下的 `.docx`/`.txt` 文件。
   6. 仍失败：返回空稿件并附 warnings；不抛异常、不编造文本。
-- 候选清单：`candidates` / `items` / `expressions` / `anchors` 等，元素为字符串或对象；字段别名：id（`id`/`candidate_id`/`编号`）、quote（`quote`/`text`/`anchor`/`highlight`/`highlighted`/`excerpt`/`matched_text`）、trigger（`trigger`/`feature`/`features`/`pattern`/`rule`/`reason`）、定位提示（`paragraph`/`start`/`end`/`offset` 等）。也可指向外部 `candidate_file`（`.json`/`.csv`）；清单本身可为数组、`{items: [...]}` 或 id→quote 的字符串映射 `{"A1": "值得注意的是"}`。重复 ID 自动追加 `#2`、`#3`；缺 ID 用 `{case_id}-{序号}`。
+- 候选清单：`candidates` / `items` / `expressions` / `anchors` 等，元素为字符串或对象；字段别名：id（`id`/`candidate_id`/`编号`）、quote（`quote`/`text`/`anchor`/`highlight`/`highlighted`/`excerpt`/`matched_text`）、trigger（`trigger`/`feature`/`features`/`pattern`/`rule`/`reason`）、定位提示（`paragraph`/`para`/`paragraph_index`/`段落`/`段号` 与 `start`/`end`/`offset` 等）；同一 quote 在稿件多处出现时，结构化偏移提示优先，其次按段落提示取落在该段区间内的首次出现，否则取首次出现；高亮兜底也优先匹配落在同一段区间的高亮。也可指向外部 `candidate_file`（`.json`/`.csv`）；清单本身可为数组、`{items: [...]}` 或 id→quote 的字符串映射 `{"A1": "值得注意的是"}`。重复 ID 自动追加 `#2`、`#3`；缺 ID 用 `{case_id}-{序号}`。
 - 无候选清单但有 Word 黄色高亮：`context`/`auto`/`solve` 按文档顺序把高亮区间派生为候选（id 为 `{case_id}-{序号}`，trigger 为“Word 黄色高亮（文档脚本标出的候选）”，`candidate_source=highlights`）。
 - 编辑范围：`edit_scope` / `scope` / `edit_range` / `author_edit_range` / `编辑范围` 等；条目形式：段落号列表 `{"paragraphs": [1, 3, 5]}`，或段落区间 `{"start": 1, "end": 18}`（别名 `start_paragraph`/`end_paragraph`/`begin`/`from`/`to`），或文本/标题匹配 `{"text": "二、方法"}`。也接受纯整数列表 `[1, 3]` 与自然语言字符串：`"第1段至第3段"`、`"3-6 段"`（分隔符 `-`/`~`/`至`/`到`/`to`）解析为段落区间；`"仅锁定第4段，逐字保留"`、`"锁定第2段与第7段，不得修改"` 解析为锁定段落集合。
 - 锁定范围：`locked` / `do_not_edit` / `protected_ranges` / `锁定范围` / `锁定要求` 等，条目形式同编辑范围；锁定优先于编辑范围。
@@ -26,6 +26,8 @@
 顶层：`schema`、`case_id`、`tool`、`manuscript`（`source`/`format`/`paragraph_count`/`char_count`/`highlight_count`/`warnings`）、`config`、`scope`、`notes`、`contract`（`found`/`top_fields`/`requirements_doc`）、`candidate_source`（`list` / `highlights` / `none`）、`candidate_count`、`candidates`、`summary`、`warnings`。
 
 `summary`：`total`、`located`、`unlocated`、`lens_keep`、`lens_revise`、`needs_review`、`locked`、`trigger_not_reproduced`。
+
+`config`（可由 `--config` 传入或写在 case 中，模板见 `assets/config_template.json`）：`genre`、`study_design`、`observational`（布尔，强制观察性/非观察性证据类型）、`author_scope`、`edit_scope`/`edit_range`、`locked`/`do_not_edit`/`protected_ranges`、`focus_notes`、`context_notes`、`terminology`（键值对）、`extra_protected`、`extra_flags`。`edit_scope`/`locked` 支持段落列表、`start`/`end` 区间或自然语言（“第1段至第3段”“仅锁定第4段，逐字保留”），在 worksheet 的 `scope` 中生效并叠加 case 自身范围；`author_scope` 仅在未给出显式范围且写成段落区间时作为编辑范围；`genre`/`author_scope`/`focus_notes`/`context_notes`/`terminology`/`notes` 写入 worksheet 的 `notes`（`key=config:<键>`），其余未知键忽略。
 
 每个 candidate 条目：
 

@@ -1,0 +1,336 @@
+{
+  "schema": "writing-context-run-record/1",
+  "note": "自造合成样例，不代表官方评分；公开开发样例 P01 未随包提供，本记录不含 P01 的输入或结果，也未编造其运行结果。",
+  "environment": {
+    "python": "3.10+",
+    "third_party_dependencies": [],
+    "network": "offline",
+    "deterministic": "no timestamps, no randomness, sorted outputs"
+  },
+  "command_template": "python -B scripts/wctx.py solve <case.json|dir> --out /app/output --work /app/work [--config cfg.json] [--decisions override.json]",
+  "local_run_note": "本地自测时将 /app/output 与 /app/work 替换为临时目录，记录中不保存临时路径；两次独立运行字节一致后才写入本记录。",
+  "runs": [
+    {
+      "run_id": "S01-solve-auto",
+      "case_id": "S01",
+      "inputs": [
+        {
+          "role": "case",
+          "file": "assets/sample_case.json",
+          "bytes": 5716,
+          "sha256": "209f93b47829c4809883e295b169b3d8e56f77a22e750aafb897084cce0b1b93"
+        },
+        {
+          "role": "synthetic_labels",
+          "file": "assets/sample_labels.json",
+          "bytes": 1178,
+          "sha256": "029fc539c1e669f72a369a825772ebc66e880264949ff16c443aff5cd7672709"
+        }
+      ],
+      "config": null,
+      "command": "python -B scripts/wctx.py solve assets/sample_case.json --out /app/output --work /app/work",
+      "process": [
+        "build_worksheet",
+        "auto_decisions",
+        "build",
+        "check"
+      ],
+      "exit_code": 0,
+      "outputs": {
+        "files": [
+          "result.json",
+          "build_report.json",
+          "checks.json",
+          "worksheet.json",
+          "auto_decisions.json",
+          "review_packet.md",
+          "review_template.json"
+        ],
+        "result_sha256": "b8c65c939cd5505c45777c902a31e532bdbef41502cc78b8cd0712e560f74c2c",
+        "result_bytes": 21741,
+        "checks_sha256": "89cde8f33932019bc822996a95650fa7e1f853808a265f64faed5153872f00f6",
+        "status": "成功：12/12 候选已判断（应修改 4，应保留 8）",
+        "candidate_count": 12,
+        "judgments": 12,
+        "revise": 4,
+        "keep": 8,
+        "uncertainties": 0,
+        "auto_rule_counts": {
+          "degree_inflation": 1,
+          "future_research_agenda": 1,
+          "packaging_form": 1,
+          "packaging_outside_protected": 1,
+          "practice_prescription_overreach": 1,
+          "protected_overlap": 6,
+          "scope_locked": 1
+        },
+        "review_packet_bytes": 32846,
+        "review_packet_sha256": "92649f1b1a2bd5222d4738bff406298b3c5ca667c6c5cfb25750ea2896459aa8",
+        "review_template_bytes": 14932,
+        "review_template_sha256": "5ef5980091250bc2d0f833b39c6780ee36c523e7c2eb7c7517ae35e67414d85a"
+      },
+      "checks": {
+        "high": 0,
+        "medium": 0,
+        "low": 0,
+        "total": 0
+      },
+      "evaluation_vs_synthetic_labels": {
+        "correct": 12,
+        "total": 12,
+        "wrong_ids": []
+      },
+      "determinism": "two independent solve runs produced identical result/checks/build_report/worksheet/auto/review_packet/review_template bytes",
+      "exceptions": [],
+      "limitations": [
+        "合成样例，标签为作者自定，仅用于自测与回归，不代表官方评分"
+      ]
+    },
+    {
+      "run_id": "S02-solve-auto",
+      "case_id": "S02",
+      "inputs": [
+        {
+          "role": "case",
+          "file": "assets/sample_ecology_case.json",
+          "bytes": 6359,
+          "sha256": "bb0756566a8a3b93c87ecafc92985901bb22d0a38622f36b24c9feb7d726ec32"
+        },
+        {
+          "role": "synthetic_labels",
+          "file": "assets/sample_ecology_labels.json",
+          "bytes": 1367,
+          "sha256": "12a5e8a9f79aeab324196868691181ffdd5df4139092caed182a59f5be12df35"
+        }
+      ],
+      "config": null,
+      "command": "python -B scripts/wctx.py solve assets/sample_ecology_case.json --out /app/output --work /app/work",
+      "process": [
+        "build_worksheet",
+        "auto_decisions",
+        "build",
+        "check"
+      ],
+      "exit_code": 0,
+      "outputs": {
+        "files": [
+          "result.json",
+          "build_report.json",
+          "checks.json",
+          "worksheet.json",
+          "auto_decisions.json",
+          "review_packet.md",
+          "review_template.json"
+        ],
+        "result_sha256": "3d940419c57d1a80525c2933ea0e3ceafa6ac2c589249003b4c623aa6f1c13a1",
+        "result_bytes": 21396,
+        "checks_sha256": "89cde8f33932019bc822996a95650fa7e1f853808a265f64faed5153872f00f6",
+        "status": "成功：12/12 候选已判断（应修改 4，应保留 8）",
+        "candidate_count": 12,
+        "judgments": 12,
+        "revise": 4,
+        "keep": 8,
+        "uncertainties": 0,
+        "auto_rule_counts": {
+          "degree_inflation": 1,
+          "enumeration_in_methods": 1,
+          "future_research_agenda": 1,
+          "packaging_form": 1,
+          "packaging_outside_protected": 1,
+          "practice_prescription_overreach": 1,
+          "protected_overlap": 5,
+          "scope_locked": 1
+        },
+        "review_packet_bytes": 32019,
+        "review_packet_sha256": "40578b7f6dc4c2024ad18d85faa02f131adaff26f1ea28e7cc22811ac284155a",
+        "review_template_bytes": 14501,
+        "review_template_sha256": "61b935829b85400a204e4ea203cf88a1930813fda7da78cf1bf468ac9123a089"
+      },
+      "checks": {
+        "high": 0,
+        "medium": 0,
+        "low": 0,
+        "total": 0
+      },
+      "evaluation_vs_synthetic_labels": {
+        "correct": 12,
+        "total": 12,
+        "wrong_ids": []
+      },
+      "determinism": "two independent solve runs produced identical result/checks/build_report/worksheet/auto/review_packet/review_template bytes",
+      "exceptions": [],
+      "limitations": []
+    },
+    {
+      "run_id": "S03-solve-auto",
+      "case_id": "S03",
+      "inputs": [
+        {
+          "role": "case",
+          "file": "assets/sample_sociology_case.json",
+          "bytes": 5750,
+          "sha256": "12f8e302c4b312547af617774b12c3ebc837937b8cd8e941cc21e7c43d784cb6"
+        },
+        {
+          "role": "synthetic_labels",
+          "file": "assets/sample_sociology_labels.json",
+          "bytes": 1409,
+          "sha256": "5edb585818abf565602089b9662cfeb7dabcd68d366a37d87f1657e7c2cdc703"
+        }
+      ],
+      "config": null,
+      "command": "python -B scripts/wctx.py solve assets/sample_sociology_case.json --out /app/output --work /app/work",
+      "process": [
+        "build_worksheet",
+        "auto_decisions",
+        "build",
+        "check"
+      ],
+      "exit_code": 0,
+      "outputs": {
+        "files": [
+          "result.json",
+          "build_report.json",
+          "checks.json",
+          "worksheet.json",
+          "auto_decisions.json",
+          "review_packet.md",
+          "review_template.json"
+        ],
+        "result_sha256": "e2d75a4c7d13405ac9300dfb8885d091b39539738bd9a47dde674395251409d3",
+        "result_bytes": 21257,
+        "checks_sha256": "89cde8f33932019bc822996a95650fa7e1f853808a265f64faed5153872f00f6",
+        "status": "成功：12/12 候选已判断（应修改 5，应保留 7）",
+        "candidate_count": 12,
+        "judgments": 12,
+        "revise": 5,
+        "keep": 7,
+        "uncertainties": 0,
+        "auto_rule_counts": {
+          "decorative_enumeration": 1,
+          "future_research_agenda": 1,
+          "packaging_form": 1,
+          "packaging_outside_protected": 2,
+          "practice_prescription_overreach": 1,
+          "protected_overlap": 5,
+          "scope_locked": 1
+        },
+        "review_packet_bytes": 31457,
+        "review_packet_sha256": "488430a09760cd4c4e28e0e56720e1976937c294cc390abccb2ea382ba11cdfd",
+        "review_template_bytes": 14359,
+        "review_template_sha256": "cd76a9cbedbf50bebd20ccb475a46ffebb75e6ee6ab2472986984c920682c452"
+      },
+      "checks": {
+        "high": 0,
+        "medium": 0,
+        "low": 0,
+        "total": 0
+      },
+      "evaluation_vs_synthetic_labels": {
+        "correct": 12,
+        "total": 12,
+        "wrong_ids": []
+      },
+      "determinism": "two independent solve runs produced identical result/checks/build_report/worksheet/auto/review_packet/review_template bytes",
+      "exceptions": [],
+      "limitations": []
+    },
+    {
+      "run_id": "S04-solve-auto",
+      "case_id": "S04",
+      "inputs": [
+        {
+          "role": "case",
+          "file": "assets/sample_english_case.json",
+          "bytes": 6953,
+          "sha256": "fa8aff9ba8d79f963f47e642dee184cc2f2bad487e0c2253867db4b76dfc693e"
+        },
+        {
+          "role": "synthetic_labels",
+          "file": "assets/sample_english_labels.json",
+          "bytes": 1618,
+          "sha256": "42e01c16352e199a0d7542da31b1ec4bc62f7d8ad3061eb89808abdee5aab47e"
+        }
+      ],
+      "config": null,
+      "command": "python -B scripts/wctx.py solve assets/sample_english_case.json --out /app/output --work /app/work",
+      "process": [
+        "build_worksheet",
+        "auto_decisions",
+        "build",
+        "check"
+      ],
+      "exit_code": 0,
+      "outputs": {
+        "files": [
+          "result.json",
+          "build_report.json",
+          "checks.json",
+          "worksheet.json",
+          "auto_decisions.json",
+          "review_packet.md",
+          "review_template.json"
+        ],
+        "result_sha256": "0bb37381f66b0cdd984735d2c2968bc47287e9415e104a2cd2e657e62d1e4945",
+        "result_bytes": 24271,
+        "checks_sha256": "a98d8e8d3a2e0ca71f1170d224ec8a767ae2783d8f091a90646d82910b5e0ea9",
+        "status": "成功：14/14 候选已判断（应修改 6，应保留 8）",
+        "candidate_count": 14,
+        "judgments": 14,
+        "revise": 6,
+        "keep": 8,
+        "uncertainties": 0,
+        "auto_rule_counts": {
+          "decorative_enumeration": 1,
+          "degree_inflation": 1,
+          "future_research_agenda": 1,
+          "packaging_form": 2,
+          "packaging_outside_protected": 1,
+          "practice_prescription_overreach": 1,
+          "protected_overlap": 6,
+          "scope_locked": 1
+        },
+        "review_packet_bytes": 35447,
+        "review_packet_sha256": "12825846d37788cba039d9d5c70a54c25fcc7907a931e4fd45a0ec7e473f5705",
+        "review_template_bytes": 16450,
+        "review_template_sha256": "0a63e467ca08a0b8d48b31f9bc60396a91a842ba43f78046e6707434d8c69f9c"
+      },
+      "checks": {
+        "high": 0,
+        "medium": 0,
+        "low": 0,
+        "total": 0
+      },
+      "evaluation_vs_synthetic_labels": {
+        "correct": 14,
+        "total": 14,
+        "wrong_ids": []
+      },
+      "determinism": "two independent solve runs produced identical result/checks/build_report/worksheet/auto/review_packet/review_template bytes",
+      "exceptions": [],
+      "limitations": []
+    }
+  ],
+  "p01_public_dev_case": {
+    "available": false,
+    "status": "未运行（公开开发样例 P01 未随包提供）",
+    "reason": "仓库与 skill 包内没有 P01 的输入文件，按不编造原则不记录其输入、命令输出或评分；使用者在本机取得 P01 输入后按 runs 条目的相同字段补记即可。",
+    "fields_to_record": [
+      "inputs(file/bytes/sha256)",
+      "config",
+      "command",
+      "process",
+      "exit_code",
+      "outputs(result/checks/review packet/template 的字节数与 sha256、status、计数、规则分布)",
+      "checks(high/medium/low/total)",
+      "exceptions",
+      "limitations"
+    ]
+  },
+  "limitations": [
+    "运行记录只覆盖随包的四套虚构合成样例（合计 50 个候选），不代表官方样例的体裁分布与难度。",
+    "未在官方评测环境运行 playground/submit，记录中的 /app/output 与 /app/work 为约定路径。",
+    "四个 run 均未传入 --config；配置驱动的证据类型、范围与语境说明由单元测试与合成配置用例覆盖。",
+    "M02 要求的公开开发样例运行记录缺失，等待真实 P01 输入补充。"
+  ]
+}

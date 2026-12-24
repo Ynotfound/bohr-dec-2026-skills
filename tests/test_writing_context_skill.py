@@ -1045,3 +1045,185 @@ class TestReviewAndRobustnessB(unittest.TestCase):
             self.assertTrue(res["status"].startswith("成功"))
             self.assertTrue((td / "w" / "review_packet.md").is_file())
             self.assertTrue((td / "w" / "review_template.json").is_file())
+
+
+class TestRound4Improvements(unittest.TestCase):
+    def test_paragraph_hint_disambiguates_repeated_quote(self):
+        case = {"case_id": "H01",
+                "manuscript_paragraphs": [
+                    {"text": "一、引言", "style": "Heading1"},
+                    {"text": "该结论值得注意。"},
+                    {"text": "该结论值得注意，但其适用范围有限。"}],
+                "candidates": [
+                    {"id": "H01-1", "quote": "值得注意", "trigger": "强调提示语"},
+                    {"id": "H01-2", "quote": "值得注意", "trigger": "强调提示语", "paragraph": 3},
+                    {"id": "H01-3", "quote": "值得注意", "trigger": "强调提示语", "段落": "第2段"}]}
+        ws = wc_context.build_worksheet(case)
+        by_id = {c["id"]: c for c in ws["candidates"]}
+        self.assertEqual(by_id["H01-1"]["locator"]["paragraph"], 2)
+        self.assertEqual(by_id["H01-2"]["locator"]["paragraph"], 3)
+        self.assertEqual(by_id["H01-3"]["locator"]["paragraph"], 2)
+        self.assertEqual(by_id["H01-1"]["locator"]["occurrences"], 2)
+
+    def test_highlight_hint_prefers_same_paragraph(self):
+        paras = [
+            {"text": "一、引言", "style": "Heading1"},
+            {"text": "该结论值得注意。", "highlights": [[3, 7]]},
+            {"text": "该结论值得注意，但有限。", "highlights": [[3, 7]]},
+        ]
+        data = wc_docx.build_docx_bytes(paras)
+        case = {"case_id": "HL01", "docx_base64": base64.b64encode(data).decode("ascii"),
+                "candidates": [
+                    {"id": "HL01-1", "quote": "", "trigger": "强调", "paragraph": 3},
+                    {"id": "HL01-2", "quote": "", "trigger": "强调"}]}
+        ws = wc_context.build_worksheet(case)
+        by_id = {c["id"]: c for c in ws["candidates"]}
+        self.assertEqual(by_id["HL01-1"]["locator"]["paragraph"], 3)
+        self.assertEqual(by_id["HL01-2"]["locator"]["paragraph"], 2)
+
+    def test_config_genre_and_observational_flip_rule(self):
+        case = load_asset("sample_case.json")
+        ws = wc_context.build_worksheet(case, base_dir=ASSETS)
+        base = {d["id"]: d for d in wc_auto.auto_decisions(ws)["decisions"]}
+        self.assertEqual(base["S01-11"]["rule"], "practice_prescription_overreach")
+        for cfg in ({"genre": "随机对照试验（干预研究）"}, {"observational": False}):
+            dec = {d["id"]: d for d in wc_auto.auto_decisions(ws, cfg)["decisions"]}
+            self.assertEqual(dec["S01-11"]["rule"], "claim_without_protection")
+        dec2 = {d["id"]: d for d in wc_auto.auto_decisions(ws, {"genre": "定性访谈研究"})["decisions"]}
+        self.assertEqual(dec2["S01-11"]["rule"], "practice_prescription_overreach")
+
+    def test_config_embedded_scope_author_notes(self):
+        payload = small_case()
+        payload.pop("edit_scope")
+        payload["config"] = {"author_scope": "第1段至第2段", "locked": "仅锁定第4段，逐字保留",
+                             "focus_notes": "校内审稿：优先核对方法部分", "terminology": {"RCT": "随机对照试验"}}
+        ws = wc_context.build_worksheet(payload)
+        self.assertEqual(ws["scope"]["edit_scope"], [{"start": 1, "end": 2}])
+        self.assertEqual(ws["scope"]["locked"], [{"paragraphs": [4]}])
+        keys = [n["key"] for n in ws["notes"]]
+        self.assertIn("config:focus_notes", keys)
+        self.assertIn("config:terminology.RCT", keys)
+        auto = {d["id"]: d for d in wc_auto.auto_decisions(ws)["decisions"]}
+        self.assertEqual(auto["T01-2"]["rule"], "scope_out_of_scope")
+        self.assertEqual(auto["T01-2"]["verdict"], "应保留")
+        embedded = {"case_id": "K01", "config": {"edit_scope": [1, 2]},
+                    "manuscript_paragraphs": [{"text": "一、引言", "style": "Heading1"},
+                                              {"text": "第一段正文。"},
+                                              {"text": "第三段值得注意。"}],
+                    "candidates": [{"id": "K01-1", "quote": "值得注意", "trigger": "强调"}]}
+        ws2 = wc_context.build_worksheet(embedded)
+        self.assertEqual(wc_auto.auto_decisions(ws2)["decisions"][0]["rule"], "scope_out_of_scope")
+
+    def test_apply_config_scope_and_notes(self):
+        out, notes = wc_context.apply_config({"edit_scope": [], "locked": []},
+                                             {"author_scope": "第2段至第3段", "genre": "随机对照试验",
+                                              "context_notes": "只清理空泛包装", "terminology": {"PAL": "光周期"}})
+        self.assertEqual(out["edit_scope"], [{"start": 2, "end": 3}])
+        keys = [n["key"] for n in notes]
+        for k in ("config:genre", "config:author_scope", "config:context_notes", "config:terminology.PAL"):
+            self.assertIn(k, keys)
+        out2, _ = wc_context.apply_config({"edit_scope": [], "locked": []},
+                                          {"locked": "仅锁定第4段，逐字保留", "edit_scope": [1, 2]})
+        self.assertEqual(out2["edit_scope"], [{"paragraphs": [1, 2]}])
+        self.assertEqual(out2["locked"], [{"paragraphs": [4]}])
+        cfg = load_asset("config_template.json")
+        self.assertIn("observational", cfg)
+        self.assertIn("author_scope", cfg)
+        self.assertIn("context_notes", cfg)
+        self.assertIsInstance(cfg["terminology"], dict)
+
+    def test_broadened_protected_patterns_keep(self):
+        case = {"case_id": "P01",
+                "manuscript_paragraphs": [
+                    {"text": "一、讨论", "style": "Heading1"},
+                    {"text": "相关性不等于因果，因此不得将关联直接解读为干预效果。"},
+                    {"text": "研究者的价值判断应保持透明，理论视角的选择需在方法部分说明。"}],
+                "edit_scope": [{"start": 2, "end": 3}],
+                "candidates": [
+                    {"id": "P01-1", "quote": "相关性不等于因果", "trigger": "绝对化"},
+                    {"id": "P01-2", "quote": "不得将关联直接解读", "trigger": "否定"},
+                    {"id": "P01-3", "quote": "价值判断", "trigger": "价值词"},
+                    {"id": "P01-4", "quote": "理论视角", "trigger": "理论词"}]}
+        ws = wc_context.build_worksheet(case)
+        auto = wc_auto.auto_decisions(ws)
+        for d, lab in zip(auto["decisions"], ("证据/外推边界", "否定/对照范围",
+                                              "伦理/价值边界", "理论/概念框架")):
+            self.assertEqual(d["verdict"], "应保留")
+            self.assertEqual(d["rule"], "protected_overlap")
+            self.assertIn(lab, d["features"])
+
+    def test_preserve_clause_on_revise_with_same_sentence_protection(self):
+        case = {"case_id": "D01",
+                "manuscript_paragraphs": [{"text": "一、讨论", "style": "Heading1"},
+                                          {"text": "该领域日益受到关注，但现有证据尚不能证明其因果关系。"}],
+                "edit_scope": [{"start": 2, "end": 2}],
+                "candidates": [{"id": "D01-1", "quote": "日益受到关注", "trigger": "程度拔高"}]}
+        d = wc_auto.auto_decisions(wc_context.build_worksheet(case))["decisions"][0]
+        self.assertEqual(d["rule"], "degree_inflation")
+        self.assertEqual(d["verdict"], "应修改")
+        self.assertIn("必须原样保留同句的", d["handling"])
+        case2 = {"case_id": "C01",
+                 "manuscript_paragraphs": [{"text": "一、讨论", "style": "Heading1"},
+                                           {"text": "应当重视该问题，但本研究仅提示相关性。"}],
+                 "edit_scope": [{"start": 2, "end": 2}],
+                 "candidates": [{"id": "C01-1", "quote": "应当重视", "trigger": "规范断言"}]}
+        d2 = wc_auto.auto_decisions(wc_context.build_worksheet(case2))["decisions"][0]
+        self.assertEqual(d2["rule"], "claim_without_protection")
+        self.assertIn("必须原样保留同句的", d2["handling"])
+        self.assertIn("「仅提示」", d2["handling"])
+        helper = wc_auto._preserve_clause([{"key": "P5_evidence_limit", "label": "证据/外推边界",
+                                            "match": "仅提示", "strength": "strong"}], [])
+        self.assertEqual(helper, "必须原样保留同句的证据强度/外推边界（如「仅提示」）")
+
+    def test_keep_rules_mention_same_sentence_protection(self):
+        case = {"case_id": "F01",
+                "manuscript_paragraphs": [{"text": "一、讨论", "style": "Heading1"},
+                                          {"text": "风险因素包括年龄与遗传，且这些因素并非独立作用。"}],
+                "edit_scope": [{"start": 2, "end": 2}],
+                "candidates": [{"id": "F01-1", "quote": "风险因素", "trigger": "模板词"}]}
+        d = wc_auto.auto_decisions(wc_context.build_worksheet(case))["decisions"][0]
+        self.assertEqual(d["rule"], "no_ai_form")
+        self.assertEqual(d["verdict"], "应保留")
+        self.assertIn("候选所在的句子承担", d["context_function"])
+        self.assertIn("并保护同句的", d["handling"])
+        self.assertFalse(d["review"])
+
+    def test_run_record_asset_matches_fresh_solve(self):
+        import hashlib
+        rec = load_asset("run_record.json")
+        self.assertEqual(rec["schema"], "writing-context-run-record/1")
+        self.assertIn("不代表官方评分", rec["note"])
+        self.assertFalse(rec["p01_public_dev_case"]["available"])
+        self.assertEqual([r["case_id"] for r in rec["runs"]], ["S01", "S02", "S03", "S04"])
+        for r in rec["runs"]:
+            for inp in r["inputs"]:
+                blob = (SKILL / inp["file"]).read_bytes()
+                self.assertEqual(len(blob), inp["bytes"])
+                self.assertEqual(hashlib.sha256(blob).hexdigest(), inp["sha256"])
+            self.assertEqual(r["exit_code"], 0)
+            self.assertEqual(r["checks"]["total"], 0)
+            self.assertEqual(r["evaluation_vs_synthetic_labels"]["wrong_ids"], [])
+            self.assertEqual(len(r["outputs"]["result_sha256"]), 64)
+            self.assertEqual(r["exceptions"], [])
+        s01 = rec["runs"][0]
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            rc, out, err = run_cli("solve", ASSETS / "sample_case.json", "--out", td / "out", "--work", td / "w")
+            self.assertEqual(rc, 0, err)
+            fresh = hashlib.sha256((td / "out" / "result.json").read_bytes()).hexdigest()
+            self.assertEqual(fresh, s01["outputs"]["result_sha256"])
+
+    def test_docs_synced_for_round4_features(self):
+        sub = (SKILL / "SUBMISSION.md").read_text(encoding="utf-8")
+        skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        rules = (SKILL / "references" / "rules.md").read_text(encoding="utf-8")
+        contract = (SKILL / "references" / "contract.md").read_text(encoding="utf-8")
+        for token in ("运行记录（M02）", "assets/run_record.json", "available: false"):
+            self.assertIn(token, sub)
+        self.assertIn("run_record.json", skill)
+        self.assertIn("run_record.json", sub)
+        self.assertIn("config_template.json", skill)
+        self.assertIn("observational", rules)
+        self.assertIn("必须原样保留同句的", rules)
+        self.assertIn("段落提示", contract)
+        self.assertIn("observational", contract)

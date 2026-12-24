@@ -84,6 +84,13 @@ OBSERVATIONAL_RX = re.compile(
     r"观察性|横断面|断面研究|队列|病例对照|定性|访谈|民族志|叙述性综述|范围综述|综述|相关性?研究|生态学|相关性分析|自我报告"
     r"|\b(?:observational|cross[- ]sectional|qualitative|cohort|case[- ]control|narrative\s+review|ecological"
     r"|correlational|self[- ]report|interview)\w*\b", re.I)
+GENRE_EXPERIMENTAL_RX = re.compile(
+    r"随机对照|随机化对照|对照试验|实验性|干预试验|rct|randomi[sz]ed\s+controlled|experimental|intervention\s+trial"
+    r"|实验室实验", re.I)
+GENRE_OBSERVATIONAL_RX = re.compile(
+    r"观察性|横断面|断面|队列|病例对照|定性|访谈|民族志|综述|生态|相关性|调查|自我报告"
+    r"|\b(?:observational|cross[- ]sectional|qualitative|cohort|case[- ]control|narrative\s+review|ecological"
+    r"|correlational|self[- ]report|interview|survey)\w*\b", re.I)
 _QUOTE_CHARS = "「」『』“”\""
 
 
@@ -164,6 +171,33 @@ def _res(entry, verdict, rule, conf, features, func, evidence, handling, review=
             "certainty": conf, "rule": rule, "review": bool(review)}
 
 
+def genre_observational(config):
+    """Return True/False to force the evidence type from config, or None to infer from notes/sentence."""
+    if not isinstance(config, dict):
+        return None
+    flag = config.get("observational")
+    if isinstance(flag, bool):
+        return flag
+    text = " ".join(str(config.get(k) or "") for k in ("genre", "study_design", "focus_notes"))
+    if not text.strip():
+        return None
+    if GENRE_EXPERIMENTAL_RX.search(text):
+        return False
+    if GENRE_OBSERVATIONAL_RX.search(text):
+        return True
+    return None
+
+
+def _preserve_clause(strong_sent, weak_sent, limit=2):
+    """Describe same-sentence protected content that a revise must keep verbatim."""
+    items = strong_sent or weak_sent
+    if not items:
+        return ""
+    lab = _flabels(items)
+    hits = "；".join("「%s」" % _short(h.get("match", ""), 24) for h in items[:limit] if h.get("match"))
+    return "必须原样保留同句的%s%s" % (lab, ("（如%s）" % hits) if hits else "")
+
+
 def decide_entry(entry, ctx=None):
     ctx = ctx or {}
     notes_text = ctx.get("notes_text") or ""
@@ -192,7 +226,11 @@ def decide_entry(entry, ctx=None):
     f8_span = [h for h in ai_span if h.get("key") == "F8_claim"]
     f1_span = [h for h in ai_span if h.get("key") == "F1_degree"]
     f7_span = [h for h in ai_span if h.get("key") == "F7_causal"]
-    observational = bool(OBSERVATIONAL_RX.search(notes_text)) or bool(OBSERVATIONAL_RX.search(sent))
+    obs_flag = ctx.get("observational")
+    if isinstance(obs_flag, bool):
+        observational = obs_flag
+    else:
+        observational = bool(OBSERVATIONAL_RX.search(notes_text)) or bool(OBSERVATIONAL_RX.search(sent))
 
     if not entry.get("located"):
         trig = ("脚本触发「%s」仅按字面提示，" % _short(trigger_txt, 30)) if trigger_txt else ""
@@ -289,16 +327,24 @@ def decide_entry(entry, ctx=None):
                         "保留原样；不得按规范断言删改方法/程序性要求。", review=True)
         if target and observational and PRACTICE_VERB_RX.search(sent):
             t_short = _short(target.group(0), 16)
+            pres = _preserve_clause(strong_sent, weak_sent)
+            handling = ("仅清理处方性表达「%s」；保留句中的关联主题与事实内容" % m
+                        + ("；" + pres if pres else "")
+                        + "；可将语气降调为对证据边界的审慎提示，不得引入新的因果、剂量或实践指令。")
             return _res(entry, VERDICT_REVISE, "practice_prescription_overreach", "高",
                         "规范断言：%s；以「%s」为实践对象，而材料属于观察性/综述类证据" % (_fm(f8_span + [h for h in f7_span if h not in f8_span], 3), t_short),
                         "基于观察性/关联性证据直接给出面向「%s」的实践指令，把关联外推为因果或行动处方，超出证据边界。" % t_short,
                         _ev(where, quote, "候选以「%s」直接下达实践要求，但材料仅提供关联/观察性证据，不能支撑因果或干预处方。" % m, ctx_q),
-                        "仅清理处方性表达「%s」；保留句中的关联主题与事实内容，可将语气降调为对证据边界的审慎提示，不得引入新的因果、剂量或实践指令。" % m)
+                        handling)
+        pres = _preserve_clause(strong_sent, weak_sent)
+        handling = "仅清理规范/价值断言「%s」；保留句中的事实与主题陈述" % m
+        handling += ("；" + pres) if pres else ""
+        handling += "；不得扩大候选范围，不得引入新的因果、剂量或价值判断。"
         return _res(entry, VERDICT_REVISE, "claim_without_protection", "中",
                     "规范/价值断言：%s；同跨度无定义、条件、否定或证据边界保护" % _fm(ai_span, 3),
                     "空泛的规范/价值断言，未与条件、证据或研究议程绑定，属于可清理的拔高或越界建议。",
                     _ev(where, quote, "候选是未绑定条件或证据的规范/价值断言，清理后不损失事实、方法或证据边界信息。", ctx_q),
-                    "仅清理规范/价值断言「%s」；保留句中的事实与主题陈述，不得扩大候选范围。" % m,
+                    handling,
                     review=True)
 
     if enum_span:
@@ -310,20 +356,27 @@ def decide_entry(entry, ctx=None):
                         _ev(where, quote, "「%s」对应的是方法步骤或操作清单，而非装饰性行文编号。" % e_txt, ctx_q),
                         "保留原样；不得按编号包装删改方法步骤的序号结构。")
         back = bool(BACK_HEADING_RX.search(heading)) or not heading
+        pres = _preserve_clause(strong_sent, weak_sent)
+        handling = "仅清理编号外壳，保留各并列项的事实内容"
+        handling += ("；" + pres) if pres else ""
+        handling += "；不得改变并列项的语义关系或扩大候选范围。"
         return _res(entry, VERDICT_REVISE, "decorative_enumeration", "中" if back else "低",
                     "编号/序数结构：%s；未与步骤、条件或优先级绑定" % _fm(enum_span, 2),
                     "装饰性序数罗列，仅用于组织行文，不承载方法顺序、条件或因果链，删去后不损失信息。",
                     _ev(where, quote, "「%s」只是行文编号，未见与之绑定的步骤、条件或优先级，属于模板化结构。" % e_txt, ctx_q),
-                    "仅清理编号外壳，保留各并列项的事实内容；不得改变并列项的语义关系或扩大候选范围。",
+                    handling,
                     review=not back)
 
     if hedge_span:
         support = _flabels(strong_sent + weak_sent)
+        handling = "保留原样；不得删除或弱化该限制语所表达的或然性与适用范围。"
+        if support:
+            handling += "并保护同句的%s。" % support
         return _res(entry, VERDICT_KEEP, "hedge_epistemic", "中",
                     "模糊限制语：%s%s" % (_fm(hedge_span, 2), ("；同句保护：" + support) if support else ""),
                     "或然/程度限制语，用于限定结论强度或外推范围%s，通常保护证据边界。" % (("（%s）" % support) if support else ""),
                     _ev(where, quote, "限制语限定的是结论的确定性与适用范围，删去会拔高结论强度，不能按 AI 模糊语清理。", ctx_q),
-                    "保留原样；不得删除或弱化该限制语所表达的或然性与适用范围。", review=not support)
+                    handling, review=not support)
 
     if f1_span:
         d_txt = _short(f1_span[0].get("match", ""), 24)
@@ -333,16 +386,22 @@ def decide_entry(entry, ctx=None):
                 kinds.append("同句统计量/数据")
             if weak_sent:
                 kinds.append("、".join(sorted({FUNCTION_TEXT.get(k, k) for k in _keys(weak_sent)})))
+            if strong_sent:
+                kinds.append("、".join(sorted({FUNCTION_TEXT.get(k, k) for k in _keys(strong_sent)})))
             return _res(entry, VERDICT_KEEP, "degree_with_data", "中",
                         "程度/比较字面：%s；%s" % (_fm(f1_span, 2), "；".join(kinds)),
                         "程度词修饰的是可核查的数据或统计比较（%s），属于统计/实证表述而非修辞拔高。" % "；".join(kinds),
                         _ev(where, quote, "「%s」与同句的数据、统计量或比较基线绑定，删改会损失定量信息或统计含义。" % d_txt, ctx_q),
                         "保留原样；不得按程度拔高词删改与数据、统计量或比较基线绑定的程度表述。")
+        pres = _preserve_clause(strong_sent, weak_sent)
+        handling = "仅清理拔高措辞「%s」，降调为中性表述；保留句中的事实陈述、条件与证据边界" % d_txt
+        handling += ("；" + pres) if pres else ""
+        handling += "；不得引入新的事实或评价。"
         return _res(entry, VERDICT_REVISE, "degree_inflation", "高",
                     "程度拔高/比较夸张：%s；所在句无对应统计量或数据支撑" % _fm(f1_span, 2),
                     "空泛的程度拔高措辞，用于抬高议题或结论的分量，不承载定义、条件或证据边界，清理后不损失事实信息。",
                     _ev(where, quote, "「%s」是通用拔高措辞，句中未见与之绑定的统计量、数据或条件限定。" % d_txt, ctx_q),
-                    "仅清理拔高措辞「%s」，降调为中性表述；保留句中的事实陈述、条件与证据边界，不得引入新的事实或评价。" % d_txt)
+                    handling)
 
     if f7_span:
         causal_verbs = [h for h in f7_span if CAUSAL_VERB_RX.search(h.get("match", ""))]
@@ -354,30 +413,57 @@ def decide_entry(entry, ctx=None):
                         _ev(where, quote, "「%s」将关联表述为因果，但材料仅提供观察性或综述类证据，不能支撑因果结论。" % v_txt, ctx_q),
                         "仅将因果动词「%s」降调为关联表述；保留句中的结果、数据与限定，不得删除结果本身。" % v_txt,
                         review=True)
-        supported = bool(weak_sent) or bool(STATS_RX.search(sent))
+        supported = bool(weak_sent) or bool(strong_sent) or bool(STATS_RX.search(sent))
+        support_txt = ""
+        if strong_sent:
+            support_txt = "，同句有受保护陈述（%s）" % _flabels(strong_sent)
+        elif supported:
+            support_txt = "，同句有结果或比较陈述"
         c_txt = _short(f7_span[0].get("match", ""), 20)
+        handling = "保留原样；不得把常规逻辑连接词当作因果拔高删除。"
+        if strong_sent:
+            handling += "并保护同句的%s。" % _flabels(strong_sent)
         return _res(entry, VERDICT_KEEP, "causal_connective", "中" if supported else "低",
                     "因果/推断连接词：%s；未见与观察性证据冲突的因果断言" % _fm(f7_span, 2),
-                    "逻辑连接词用于串接论证或结果解释%s，本身不改变证据强度，不属于可清理的 AI 包装。" % ("，同句有结果或比较陈述" if supported else ""),
+                    "逻辑连接词用于串接论证或结果解释%s，本身不改变证据强度，不属于可清理的 AI 包装。" % support_txt,
                     _ev(where, quote, "「%s」是常规逻辑连接词，所在句未见超出证据的因果断言。" % c_txt, ctx_q),
-                    "保留原样；不得把常规逻辑连接词当作因果拔高删除。", review=not supported)
+                    handling, review=not supported)
 
     if ai_sent:
+        sup = strong_sent + weak_sent
+        func = "候选本身是常规学术表述，AI 式形式在候选跨度之外，按不扩大候选范围原则不据此判改。"
+        handling = "保留原样，不作修改；不把候选范围扩大到句中的其他词语。"
+        if sup:
+            lab = _flabels(sup)
+            sm = _short(sup[0].get("match", ""), 24)
+            func = "候选所在的句子承担%s功能（如「%s」）；AI 式形式位于候选跨度之外，按不扩大候选范围原则不据此判改。" % (lab, sm)
+            handling = "保留原样，不作修改；并保护同句的%s（如「%s」），不把候选范围扩大到句中的其他词语。" % (lab, sm)
         return _res(entry, VERDICT_KEEP, "ai_form_outside_span", "中",
                     "候选跨度内未命中 AI 形式；同句检测到的%s位于候选跨度之外" % _fm(ai_sent, 3),
-                    "候选本身是常规学术表述，AI 式形式在候选跨度之外，按不扩大候选范围原则不据此判改。",
+                    func,
                     _ev(where, quote, "候选跨度内未见空泛包装或越界断言；检测到的形式位于候选之外，不扩大候选范围。", ctx_q),
-                    "保留原样，不作修改；不把候选范围扩大到句中的其他词语。", review=True)
+                    handling, review=True)
 
     if trigger_txt:
         feat = "脚本触发「%s」仅按字面提示，锚点语境未复现对应 AI 形式" % _short(trigger_txt, 34)
     else:
         feat = "锚点语境未检测到 AI 形式"
+    sup = strong_sent + weak_sent
+    if sup:
+        lab = _flabels(sup)
+        sm = _short(sup[0].get("match", ""), 24)
+        func = "候选所在的句子承担%s功能（如「%s」）；候选本身是常规学术表述，未发现空泛包装、拔高或越界处方。" % (lab, sm)
+        handling = "保留原样，不作修改；并保护同句的%s（如「%s」）。" % (lab, sm)
+    elif heading:
+        func = "句子属于「%s」小节的常规学术陈述，未发现空泛包装、拔高或越界处方，脚本触发仅为形式线索。" % _short(heading, 24)
+        handling = "保留原样，不作修改。"
+    else:
+        func = "句子为常规学术陈述，未发现空泛包装、拔高或越界处方，脚本触发仅为形式线索。"
+        handling = "保留原样，不作修改。"
     return _res(entry, VERDICT_KEEP, "no_ai_form", "高" if trigger.get("reproduced") is False else "中",
-                feat,
-                "句子为常规学术陈述，未发现空泛包装、拔高或越界处方，脚本触发仅为形式线索。",
+                feat, func,
                 _ev(where, quote, "候选在原句中未呈现空泛包装、价值拔高或越界断言，不构成编辑问题。", ctx_q),
-                "保留原样，不作修改。", review=trigger.get("reproduced") is True)
+                handling, review=trigger.get("reproduced") is True)
 
 
 def notes_text(worksheet):
@@ -392,7 +478,8 @@ def notes_text(worksheet):
 
 def auto_decisions(worksheet, config=None):
     '''Derive one complete decision per worksheet candidate (input order).'''
-    ctx = {"notes_text": notes_text(worksheet)}
+    cfg = config if isinstance(config, dict) else worksheet.get("config")
+    ctx = {"notes_text": notes_text(worksheet), "observational": genre_observational(cfg)}
     decisions = [decide_entry(e, ctx) for e in worksheet.get("candidates", [])]
     unc = []
     for d in decisions:

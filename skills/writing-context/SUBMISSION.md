@@ -2,7 +2,7 @@
 
 - slug：`writing-context`
 - challenge id：`ai-53cb5f80`
-- 目录：`skills/writing-context/`（`SKILL.md`、`references/`、`scripts/`、`assets/`、`SUBMISSION.md`、`GITHUB_URL.txt`、`LICENSE.txt`、`agents/openai.yaml`，共 28 个文件，合计 300459 字节）
+- 目录：`skills/writing-context/`（`SKILL.md`、`references/`、`scripts/`、`assets/`、`SUBMISSION.md`、`GITHUB_URL.txt`、`LICENSE.txt`、`agents/openai.yaml`，共 29 个文件，合计 329324 字节）
 - 运行环境：Python 3.10+ 标准库，离线、确定性，无第三方依赖，无网络调用。入口 `SKILL.md` 使用合法 YAML frontmatter（`name: writing-context`、单引号中文 `description`、`keywords` 列表），可被评测器直接解析安装。
 
 ## 好任务
@@ -32,7 +32,7 @@
 2. `wctx.py solve /input --out /app/output --work /app/work`：一步完成 worksheet → auto → build → check，写出 `result.json`、`build_report.json`、`checks.json` 以及 `worksheet.json`、`auto_decisions.json`、`review_packet.md`、`review_template.json`。
 3. 语境复核（必做）：逐候选阅读 `review_packet.md` 中自动基线、原句/前句/后句/所在段落/相邻段、观察到的形式、保护性信号、触发核对、范围核对与复核问题，回答五个复核问题，独立判断该短语在本句承担什么功能；把复核后的完整 `decisions` 写入 `/app/work/override.json`（可直接改写 `review_template.json`）。
 4. 重新交付：`wctx.py solve /input --out /app/output --work /app/work --decisions /app/work/override.json`；覆盖项标记 `manual_override`，清单外 ID 标记 `manual_extra` 并在装配时被忽略且降级 `部分完成`；只改 verdict 未给依据的部分覆盖会在 `uncertainties` 追加不确定提示。
-5. 等价分解：`context` → `auto` → `build --decisions ... --worksheet ... --out ...` 三步与 `solve` 的 `result.json` 字节一致；`context` 定位锚点（精确 → 归一化 → 模糊 → 偏移提示 → 高亮兜底）、切句，列出 AI 形式 F1–F8、保护功能 P1–P13（强/弱、是否落在候选跨度 `overlaps_span` 或同句 `same_sentence`）、`trigger_check`、`scope`（in_scope/locked/out_of_scope）与规则透镜 `lens`；`auto` 输出 `auto_decisions.json`，证据格式为“第 p 段第 s 句「候选原句片段」所在句「所在句片段」：语境理由”。
+5. 等价分解：`context` → `auto` → `build --decisions ... --worksheet ... --out ...` 三步与 `solve` 的 `result.json` 字节一致；`context` 定位锚点（精确 → 归一化 → 模糊 → 偏移提示 → 高亮兜底）、切句，列出 AI 形式 F1–F8、保护功能 P1–P13（强/弱、是否落在候选跨度 `overlaps_span` 或同句 `same_sentence`）、`trigger_check`、`scope`（in_scope/locked/out_of_scope）与规则透镜 `lens`；`auto` 输出 `auto_decisions.json`，证据格式为“第 p 段第 s 句「候选原句片段」所在句「所在句片段」：语境理由”。如需自定义体裁/证据类型、作者/编辑范围、锁定范围或指定语境，可加 `--config /app/work/config.json`（模板 `assets/config_template.json`）：`genre`/`study_design`/`observational`（布尔）决定观察性与否，`edit_scope`/`locked`/`author_scope` 决定或追加范围，`focus_notes`/`context_notes`/`terminology` 写入语境说明；同一 quote 多次出现时按 `start`/`paragraph` 提示消歧。
 6. 单独生成工作单：`wctx.py review /input [--out /app/work/review_packet.md] [--template /app/work/review_template.json] [--print-packet]`；无输出参数时把工作单打印到 stdout。
 7. 交付自查：`wctx.py check /input --result /app/output/result.json --worksheet /app/work/worksheet.json`：20 余项 finding 代码，覆盖契约缺字段、ID 错配、二元 verdict、证据未回原文或跨段、锁定/超范围判修改、受保护功能被判修改、处理方向整段重写风险、未声明保留内容、保留项功能空泛、状态虚报等；high 级存在时退出码 1。
 8. 确定性核对：`wctx.py verify /input --decisions /app/work/auto_decisions.json --worksheet /app/work/worksheet.json --out /app/output`（若使用了 override 则 `--decisions` 指向该文件）在临时目录重建并字节比对；`wctx.py demo --out /app/work/demo` 跑合成样例与基线对照。
@@ -62,13 +62,16 @@
 
 - 非法 JSON、缺文件、目录内无 `case.json`/`input.json` 一律退出码 2 并给可读错误；只读 `/input` 不被写入。目录只给到环境根目录时按深度递归查找 `*/input.json`、`*/case.json`（最多 4 层，跳过 `common`/`output`/`templates` 等目录），仍无则退出码 2。
 - 输入为嵌套容器或中文键名（如 `case_input`/`environment` 内的 `正文段落`/`候选列表`/`编辑范围`/`锁定范围`/`说明`/`输出字段`）时，`iter_boxes` 与中文别名归一照常提取；候选清单可为 id→quote 字符串映射；范围/锁定可为自然语言（“第1段至第3段”“仅锁定第4段，逐字保留”）或 `start_paragraph`/`end_paragraph`/`begin`/`to` 别名。
+- 同一 quote 在稿件多处出现时，按 `start`/`offset` 偏移提示优先，其次按 `paragraph`/`para`/`段落`/`段号` 段落提示取该段区间内首次出现，无提示取首次出现；Word 高亮兜底优先匹配同段区间，候选无 quote 时按剩余高亮顺序回退。config 可写在 case 的 `config` 字段或经 `--config` 传入；`config.locked` 与 case 自身锁定合并去重。
 - 稿件缺失或解析失败写入 warnings、不编造原文；候选清单缺失但 docx 含黄色高亮时，按高亮在文档中的顺序生成候选（形如 `<case_id>-<n>`）并在 worksheet 记录 `candidate_source=highlights`。
 - 重复候选 ID 自动加 `#2` 后缀；`quote` 缺失但有高亮时按高亮定位。
 - 锁定段与超范围段落不得判修改，`wc_check` 以 high 级 `LOCK_VIOLATION`/`OUT_OF_SCOPE_REVISE` 拦截。
 - 缺候选、非法 verdict、字段不全或清单外 ID 时降级 `status` 为 `部分完成` 并写入 `uncertainties`；`trigger_check.reproduced=false` 在 features 中注明形式误触发；超长或缺失字段不会虚报 `成功`。
 - `--decisions` 指向的 override 文件不是合法 JSON 或不可读时，`solve` 不失败退出：退回自动基线继续生成 `result.json`，`uncertainties` 追加“override 文件 <名称> 无法读取（错误类型），结果基于自动基线，需复核”，并打印 warning；消息不含绝对路径。
 
-**自测。** `tests/test_writing_context_skill.py` 共 40 个用例全部通过：打包与仓库卫生（含严格 frontmatter 解析、四套合成样例/标签一致性、UTF-8 与体积限制）、docx 往返与错误信息、六种稿件形态、候选/范围/说明/契约解析、嵌套容器与中文键输入、id→quote 候选映射、自然语言范围与锁定解析、五种定位方式、特征与 trigger 检测、小案例与样例工作表、自动引擎四例全对与规则编号陷阱对照、天然语境化保护说明、契约变体与默认外层、override 合并与越界忽略、部分覆盖不确定提示、review 工作单与模板结构及确定性、review CLI 与 solve 工作目录产物、损坏 override 回退、递归目录解析（跳过 common）、demo 基线/多样例指标/docx 往返/纯高亮回退、CLI solve 端到端与确定性、auto→build 等价、verify 字节一致、目录输入、纯高亮输入、requirements 文档、坏输入退出码。
+**运行记录（M02）。** `assets/run_record.json`（schema `writing-context-run-record/1`）给出四套合成样例的确定性运行记录：每条含输入文件名/字节数/sha256、配置（无）、命令、流程阶段、退出码、输出文件与 `result.json`/`review_packet.md`/`review_template.json` 的字节数与 sha256、`status`、候选与判定计数（应修改/应保留）、`auto_rule_counts`、`checks.json` 汇总（high/medium/low/total）、与合成标签的逐例核对结果、异常列表（均为空）与局限性说明；每条记录经两次独立运行确认字节一致后写入，不含时间戳、随机数与绝对路径。P01 公开开发样例未随包提供，记录中如实标注 `available: false` 与未运行原因，未编造其输入或结果；取得真实 P01 输入后可按同样字段补记（`inputs`、`config`、`command`、`exit_code`、`outputs`、`checks`、`evaluation`、`exceptions`）。复现：`python -B scripts/wctx.py solve assets/sample_case.json --out /app/output --work /app/work`（其余样例同理）。
+
+**自测。** `tests/test_writing_context_skill.py` 共 50 个用例全部通过：打包与仓库卫生（含严格 frontmatter 解析、四套合成样例/标签一致性、UTF-8 与体积限制）、docx 往返与错误信息、六种稿件形态、候选/范围/说明/契约解析、嵌套容器与中文键输入、id→quote 候选映射、自然语言范围与锁定解析、五种定位方式、特征与 trigger 检测、小案例与样例工作表、自动引擎四例全对与规则编号陷阱对照、天然语境化保护说明、契约变体与默认外层、override 合并与越界忽略、部分覆盖不确定提示、review 工作单与模板结构及确定性、review CLI 与 solve 工作目录产物、损坏 override 回退、递归目录解析（跳过 common）、demo 基线/多样例指标/docx 往返/纯高亮回退、CLI solve 端到端与确定性、auto→build 等价、verify 字节一致、目录输入、纯高亮输入、requirements 文档、坏输入退出码。第 4 轮新增 10 个用例：段落提示消歧重复 quote、高亮同段优先与无 quote 回退、config 切换观察性/非观察性规则、内嵌 config 覆盖范围/锁定/语境说明、author_scope 与 terminology 配置、扩展保护模式（相关性不等于因果/不得将/价值判断/理论视角）、修改类规则的“必须原样保留同句的…”与保留类规则的同句保护说明、run_record 与新鲜 solve 的 `result.json` sha256 一致、M02/配置文档同步。
 
 ## 好效果
 
@@ -129,10 +132,11 @@ python -B -X utf8 -m unittest discover -s tests -p "test_writing_context_skill.p
 
 **已知限制与未决点。**
 
-1. 特征目录、透镜与 `wc_auto` 规则是透明启发式：优势是确定、可审计、可复算，但不等同于通用语义理解；跨学科术语、反讽、跨句指代或高度领域化表达可能误判，应通过 `--config` 的 `extra_protected`/`extra_flags` 增补，或在 `uncertainties` 标注人工复核。
+1. 特征目录、透镜与 `wc_auto` 规则是透明启发式：优势是确定、可审计、可复算，但不等同于通用语义理解；跨学科术语、反讽、跨句指代或高度领域化表达可能误判，应通过 `--config` 的 `observational`/`genre`、`edit_scope`/`locked`/`author_scope`、`focus_notes`/`context_notes`、`extra_protected`/`extra_flags` 增补，或在 `uncertainties` 标注人工复核。
 2. 仅解析 `.docx`（`w:highlight` 黄色与 `w:shd` 黄色底纹）、段落列表、纯文本、json/csv 候选清单；不解析 PDF、修订跟踪、批注或图片中的文字。无 quote 而仅靠高亮顺序定位时，假设候选清单/高亮按 Word 文档顺序排列。
 3. 合成样例 S01–S04 均为虚构且规模小（合计 50 个候选），标签由作者自定，只用于演示方法差异与回归测试，不代表官方评分或真实稿件分布；自造样例指标为 1.000 仅说明规则与自定标签一致，不能推断官方隐藏样例的得分。
 4. 语境复核由调用方模型或编辑完成：工作单、模板与脚本层（worksheet、auto、review、build、check、verify、demo）完全确定性，但最终判定质量取决于复核者是否真正逐条阅读语境并填写针对本句的 `context_function`/`evidence`；只改 verdict 的部分覆盖会被 `merge_decisions` 标为不确定，需补全依据。
 5. 工作单中每候选摘录做了长度限制（原句 240、所在段落 420、前后句 160 字符等），超长段落需结合 `worksheet.json` 全文查看；`review` 不调用任何模型，复核推理由运行环境的模型完成。
 6. 规则目录以中英文常见学术表达为主；若官方样例的候选表达形式超出 F1–F8/P1–P13 覆盖范围，规则可能退回 `no_ai_form`（保留）或 `claim_without_protection`，需要在规则表中补充模式。
 7. 未在官方评测环境中实际运行（按任务约束不运行 playground、不提交）；以上自测均在本地临时目录以与评测一致的命令行方式完成。
+8. M02 运行记录（`assets/run_record.json`）仅覆盖随包的四套自造合成样例；P01 公开开发样例未随包提供，未在本地运行，记录中如实标注缺失，待有真实输入时按相同字段补记。

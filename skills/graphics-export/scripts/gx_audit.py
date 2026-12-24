@@ -121,8 +121,12 @@ def assemble(case_path, pre_path, out_dir):
     failed = sorted(k for k, c in checks.items() if not c.get('pass'))
     if failed:
         notes.append('failed checks: ' + ', '.join(failed))
+    res['status_reason'] = ('all preflight checks passed' if pre.get('all_pass')
+                            else 'failed checks: ' + ', '.join(failed))
     res['uncertainty'] = notes
-    res['outputs'] = {'file': pre.get('file'), 'preflight': 'preflight.json'}
+    res['uncertainties'] = list(notes)
+    res['outputs'] = {'file': pre.get('file'), 'preflight': 'preflight.json', 'result': 'result.json'}
+    res['artifacts'] = dict(res['outputs'])
     res['all_pass'] = bool(pre.get('all_pass'))
     res['checks'] = checks
     out = Path(out_dir)

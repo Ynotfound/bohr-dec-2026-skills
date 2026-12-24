@@ -44,12 +44,13 @@ TIFF 时 `fonts` 与 `min_line_width_pt` 为 `null`；PDF/EPS 时 `color_mode` �
 python -X utf8 export_artwork.py <要求.json> <作图脚本.py> <输出目录>
 ```
 
-- 作图脚本须定义 `make_figure()`，返回 `matplotlib.figure.Figure`（或带 `.figure` 的对象）；脚本目录会加入 `sys.path`，模块名 `gx_user_figure`。
+- 作图脚本须定义 `make_figure()`，返回 `matplotlib.figure.Figure`（或带 `.figure` 的对象）；脚本目录会加入 `sys.path`，模块名 `gx_user_figure`。加载脚本与执行 `make_figure()` 期间临时把工作目录切到脚本所在目录、结束后（含异常）恢复，因此脚本可用相对路径读取同目录的数据文件。
 - 要求 JSON 以 `utf-8-sig` 读取（容忍 BOM）。
 - 退出码：`0` = 已写出图文件、`preflight.json` 与 `result.json`（stdout 打印紧凑的 preflight JSON；即使 `all_pass` 为 `false` 也返回 0，因为导出与实测本身完成）；主写出路径异常时会降级到备用矢量或原生栅格封装并如实标注 `fallback_reason`（栅格降级还会令 `vector` 检查与 `all_pass` 为 `false`），仍返回 0。`2` = 用法错误、要求 JSON 校验失败或作图脚本无法导入/执行 `make_figure()`（stderr 以 `export_artwork: ERROR:` 开头）。
 - 校验规则：必含 `file_name`、`format`、`width_mm`、`max_height_mm`、`dpi`、`transparency_allowed`、`max_file_size_mb`；`format` 必须是 TIFF/PDF/EPS；TIFF 需 `color_mode`；PDF/EPS 需 `fonts` 与 `min_line_width_pt`。
 - 输出目录不存在会自动创建；目录中写出 `<file_name>`、`preflight.json` 与 `result.json`（已存在则覆盖）。
 - 作图脚本在 `make_figure()` 中打印到 stdout 的内容会被重定向到 stderr，保证评测器从 stdout 读到的是单个合法 preflight JSON。
+- PDF/EPS 输出为确定性字节：不写当前时间戳、不生成随机文件 ID，同一要求与作图脚本重复运行得到相同文件内容。
 
 ## 3. preflight.json
 
@@ -60,7 +61,7 @@ python -X utf8 export_artwork.py <要求.json> <作图脚本.py> <输出目录>
     "format":            {"required": "PDF",    "measured": "PDF",      "pass": true},
     "width_mm":          {"required": 89,       "measured": 88.98,      "pass": true},
     "height_mm":         {"required": "<= 240", "measured": 66.7,       "pass": true},
-    "fonts":             {"required": "embed",  "measured": "Type0",    "pass": true},
+    "fonts":             {"required": "embed",  "measured": "TrueType", "pass": true},
     "min_line_width_pt": {"required": ">= 0.5", "measured": 0.5,        "pass": true},
     "transparency":      {"required": "none",   "measured": "none",     "pass": true},
     "file_size_mb":      {"required": "<= 5",   "measured": 0.0877,     "pass": true}
@@ -91,7 +92,7 @@ python -X utf8 export_artwork.py <要求.json> <作图脚本.py> <输出目录>
 | `dpi`（PDF/EPS） | 各嵌入位图的 `像素数 ÷ (放置尺寸pt ÷ 72)` 的最小值 | ≥ 要求 dpi |
 | `color_mode` | `"RGB"` / `"CMYK"` / `"Grayscale"` | 大小写不敏感相等 |
 | `compression` | `"LZW"` 等标签 | 等于 `"LZW"` |
-| `fonts`（embed） | 字体类型列表去重后用 `+` 连接（如 `Type0`、`TrueType`）；无任何文字时为 `"none"` | 存在字体且全部嵌入、无 Type 3、页面有可提取文字；无字体且无文字时视为通过 |
+| `fonts`（embed） | 字体类型列表去重后用 `+` 连接（真实字形程序类型，如 `TrueType`、`Type1`；Type0 包装按其 DescendantFonts 报）；无任何文字时为 `"none"` | 存在字体且全部嵌入、无 Type 3、页面有可提取文字；无字体且无文字时视为通过 |
 | `fonts`（outline） | 无字体且无可提取文字时为 `"outline"`；否则为字体类型或 `"text-ops"` | 无字体且无可提取文字 |
 | `min_line_width_pt` | 文件内所有描边路径（含 0 宽路径）的最小线宽（pt），保留 3 位小数；没有任何描边路径时如实记 `"none"`（不编造数值） | 无描边路径时视为空集通过；否则 ≥ 要求值 |
 | `transparency` | TIFF：`"alpha-channel"` / `"none"`；PDF：`"soft-mask"`（图像 SMask）/ `"alpha-state"`（被 `gs` 引用的 /ca 或 /CA < 0.999）/ `"transparency-group"` / `"none"` | 等于 `"none"` |
@@ -108,8 +109,9 @@ python -X utf8 export_artwork.py <要求.json> <作图脚本.py> <输出目录>
 | `case_id` | 案例编号（优先取 `case.json`/`req.case_id`，否则取输出文件主名） |
 | `file_name` / `file` | 输出文件名 |
 | `status` | `"pass"`（`preflight.all_pass` 为真）或 `"fail"` |
-| `uncertainty` | 字符串列表：实测来源、未验证外部软件、失败项、降级原因等 |
-| `outputs` | `{"file": 文件名, "preflight": "preflight.json"}` |
+| `status_reason` | 一句话原因：`all preflight checks passed` 或 `failed checks: ...` |
+| `uncertainty` / `uncertainties` | 字符串列表（两者内容相同）：实测来源、未验证外部软件、失败项、降级原因等 |
+| `outputs` / `artifacts` | 产物清单（两者内容相同）：`{"file": 文件名, "preflight": "preflight.json", "result": "result.json"}` |
 | `all_pass` / `checks` | 与 `preflight.json` 相同 |
 
 若发生降级，`preflight.json`（及 stdout JSON）可能额外含 `fallback_reason`；栅格降级时 `checks` 额外含 `vector: {"required": "vector artwork (not rasterized)", "measured": "raster-only fallback", "pass": false}` 且 `all_pass` 为 `false`。自动生成与 `assemble` 都不手工编造数值。

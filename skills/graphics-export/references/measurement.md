@@ -26,11 +26,11 @@
 |---|---|
 | `pages` | `doc.page_count` |
 | `width_mm` / `height_mm` | `page.rect` 宽高 × 25.4 ÷ 72（页面框；PDF embed 后处理把 MediaBox 设为精确目标宽度，内容流平移不改变位图放置尺寸） |
-| `fonts` | 第 1 页 `page.get_fonts(full=True)`，按 (xref, name) 去重；`type` 取字体类型名（matplotlib 3.10 embed 为 `Type0`）；嵌入判定：`ext` 非 n/a/none/unknown 视为嵌入，否则查 `/FontFile`、FontDescriptor→FontFile、DescendantFonts→CID 对象→FontFile 及其 FontDescriptor |
+| `fonts` | 第 1 页 `page.get_fonts(full=True)`，按 (xref, name) 去重；`type` 报真实字形程序类型：Type0 包装解析 DescendantFonts，`/CIDFontType2` 报 `TrueType`、`/CIDFontType0` 报 `Type1`（matplotlib pdf.fonttype=42 实测报 `TrueType`），其它按原类型名；嵌入判定：`ext` 非 n/a/none/unknown 视为嵌入，否则查 `/FontFile`、FontDescriptor→FontFile、DescendantFonts→CID 对象→FontFile 及其 FontDescriptor |
 | `has_text` / `text_len` | `page.get_text()` 去首尾空白后的长度 > 0 |
-| `min_line_width_pt` | `page.get_drawings()` 中 `type` 含 `s`（有描边）的绘图项，取 `width`（含 0 宽描边）的最小值；没有描边路径时为 None，preflight 记 `"none"` |
+| `min_line_width_pt` | `page.get_drawings()` 中 `type` 含 `s`（有描边）的绘图项，取 `width`（含 0 宽描边）的最小值；没有描边路径时为 None，preflight 记 `"none"`。导出器另对 PDF 原始内容流（含 Form/Pattern）的 `w` 操作数与 EPS 的 `setlinewidth` 做扫描/钳制（见 rules.md §7），所以本实测值与严格解析器直接扫描原始指令流的结论一致 |
 | `has_images` / `min_image_dpi` | `page.get_images(full=True)` 每项 (xref, width_px, height_px)，再 `page.get_image_rects(xref)` 得放置矩形；dpi = 像素数 ÷ (矩形 pt ÷ 72)，多矩形/多位图取最小 |
-| `transparency` | 依次检查：任一图像条目 smask > 0 → `soft-mask`；Resources/ExtGState 中 /ca 或 /CA < 0.999 的状态名被内容流 `/<name> gs` 引用 → `alpha-state`；页面 Group 含 /Transparency → `transparency-group`；否则 `none` |
+| `transparency` | 依次检查：任一图像条目 smask > 0 → `soft-mask`；Resources/ExtGState 中 /ca 或 /CA < 0.999 的状态名被内容流 `/<name> gs` 引用 → `alpha-state`；页面 Group 含 /Transparency → `transparency-group`；否则 `none`。导出后的 PDF 已删除 `/ExtGState` 资源键，内容流不含 `gs` 操作符 |
 
 盲区：不检查 Form XObject / Annotation 内部的透明度、非 Normal 混合模式、阴影；线宽只覆盖 `get_drawings()` 能解析出的描边项；不做 PDF/A、PDF/X 校验；未与参考渲染器逐像素比对。
 

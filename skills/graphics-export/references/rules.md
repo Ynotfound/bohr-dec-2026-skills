@@ -67,7 +67,9 @@ matplotlib 3.10 在 fonttype 42 下写出的是 `Type0 / Identity-H / CIDFontTyp
 
 - `fig.savefig(format='pdf'|'eps', dpi=ceil(dpi×1.01), bbox_inches='tight', pad_inches=PAD_IN, facecolor='white', transparent=False)`。
 - 页面宽度合成：PDF 用 PyMuPDF 在内容流前插入白色页面矩形与 `q 1 0 0 1 dx 0 cm`、末尾补 `Q`，重设 `MediaBox` 为目标宽度（移除旧的 CropBox/TrimBox 等框）；EPS 文本后处理改 `%%BoundingBox`/`%%HiResBoundingBox` 为目标宽度，在 `%%EndProlog` 后画白色整页矩形并插入 `gsave dx 0 translate`，文件尾补 `grestore`。内容居中，宽度精确；位图放置尺寸不变，`dpi` 量测不受影响。
-- PDF 后处理 `_pdf_strip_extgstate`：matplotlib 即使全不透明也会写 `/A1 << /CA 0 /ca 1 >>` 并在内容流中 `/A1 gs`。这里从内容流移除对带 alpha 键的 ExtGState 的 `gs` 引用（资源字典条目保留但不再被引用），使 PDF 实际不含 alpha 状态。
+- PDF 后处理 `_pdf_strip_extgstate`：matplotlib 即使全不透明也会写 `/A1 << /CA 0 /ca 1 >>` 并在内容流中 `/A1 gs`。这里先找出页面资源里的 ExtGState 名称，从页面内容流及 Form XObject / Pattern 流中移除对应的 `/<name> gs` 操作符，再从页面/表单/图案的资源字典（含间接对象）中删除整个 `/ExtGState` 键，并清除 PyMuPDF 写键可能留下的 `fitz: replace me!` 占位文本；所有 PyMuPDF 保存都用 `no_new_id=True`。结果是文件既无 alpha 状态，也无悬空的 `/ExtGState` 资源条目，严格解析器（如 pypdf）重写或搬运资源时不会出错。
+- PDF 原始指令流线宽复核 `_clamp_pdf_widths`：除在 artist 层钳制外，还把页面内容流与 Form XObject / Pattern 流按 PDF 词法扫描（跳过字符串、注释、内联图像 `BI...EI`），把 `w` 操作符前的数值操作数钳到 ≥ `min_line_width_pt`；PDF outline 路径写出的内容流同样经此检查。EPS embed 另用 `_eps_clamp_widths` 把 `setlinewidth` 的字面数值钳到下限。这样 `get_drawings()` 的实测值与直接扫描原始内容流或严格解析器看到的最小线宽一致，不会残留 `0 w` 发丝线。
+- 确定性字节输出：PDF/EPS 保存时抑制时间戳（`metadata={'CreationDate': None, 'ModDate': None, 'Creator': 'graphics-export'}`；EPS 后端忽略该参数，故把 `%%CreationDate` 行后处理为固定 `Thu Jan 01 00:00:00 1970`），不使用随机文件 ID；同一输入重复运行得到逐字节相同的 PDF/EPS。EPS 写入器的 `%%Title` 只保留可打印 ASCII，避免中文标题导致 DSC 头乱码。
 - EPS：matplotlib PS 后端输出，字体为 `/FontType 42` + `/sfnts`（真实 TrueType 程序），文字通过 `glyphshow`/`show` 等操作符写出。
 - 矢量内容保持矢量，不栅格化。
 

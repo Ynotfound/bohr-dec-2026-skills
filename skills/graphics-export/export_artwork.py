@@ -75,17 +75,30 @@ def load_figure(script_path):
         raise RuntimeError('cannot import figure script: ' + script.name)
     mod = importlib.util.module_from_spec(spec)
     sys.modules['gx_user_figure'] = mod
+    old_cwd = None
     try:
-        spec.loader.exec_module(mod)
-    except Exception as exc:
-        raise RuntimeError('figure script failed to import: %s: %s' % (type(exc).__name__, exc))
-    fn = getattr(mod, 'make_figure', None)
-    if not callable(fn):
-        raise RuntimeError('figure script does not define make_figure()')
+        old_cwd = os.getcwd()
+        os.chdir(str(script.parent))
+    except Exception:
+        old_cwd = None
     try:
-        fig = fn()
-    except Exception as exc:
-        raise RuntimeError('make_figure() raised %s: %s' % (type(exc).__name__, exc))
+        try:
+            spec.loader.exec_module(mod)
+        except Exception as exc:
+            raise RuntimeError('figure script failed to import: %s: %s' % (type(exc).__name__, exc))
+        fn = getattr(mod, 'make_figure', None)
+        if not callable(fn):
+            raise RuntimeError('figure script does not define make_figure()')
+        try:
+            fig = fn()
+        except Exception as exc:
+            raise RuntimeError('make_figure() raised %s: %s' % (type(exc).__name__, exc))
+    finally:
+        if old_cwd is not None:
+            try:
+                os.chdir(old_cwd)
+            except Exception:
+                pass
     if fig is None:
         fig = plt.gcf()
     elif not isinstance(fig, Figure) and hasattr(fig, 'figure'):
@@ -618,9 +631,18 @@ def calibrate(fig, target_w_in, max_h_in, pad_in=PAD_IN):
 
 def _savefig_bytes(fig, fmt, dpi, pad_in=PAD_IN):
     buf = io.BytesIO()
+    kw = {}
+    if fmt in ('pdf', 'eps', 'ps', 'svg'):
+        # Deterministic metadata: no wall-clock timestamps in the file.
+        kw['metadata'] = {'CreationDate': None, 'ModDate': None, 'Creator': 'graphics-export'}
     fig.savefig(buf, format=fmt, dpi=dpi, bbox_inches='tight', pad_inches=pad_in,
-                facecolor='white', edgecolor='none', transparent=False)
-    return buf.getvalue()
+                facecolor='white', edgecolor='none', transparent=False, **kw)
+    data = buf.getvalue()
+    if fmt in ('eps', 'ps'):
+        txt = data.decode('latin-1')
+        txt = re.sub(r'^%%CreationDate:.*$', '%%CreationDate: Thu Jan 01 00:00:00 1970', txt, flags=re.M)
+        data = txt.encode('latin-1')
+    return data
 
 
 def _flatten_pil(im):
@@ -713,30 +735,337 @@ def export_tiff(fig, req, out_path, target_w_in=None):
 
 
 _NAME_RE = re.compile(r'/([A-Za-z0-9_.+-]+)\s*<<')
+_PDF_WS = b' \t\r\n\f\x00'
+_PDF_DELIM = b'()<>[]{}/%'
+_PDF_NUM_RE = re.compile(r'^[-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)$')
+
+
+def _fmt_lw(v):
+    s = ('%.4f' % float(v)).rstrip('0').rstrip('.')
+    return s if s and s != '-0' else '0'
+
+
+def _pdf_skip_literal(text, i):
+    n = len(text)
+    j = i + 1
+    depth = 1
+    while j < n and depth > 0:
+        ch = text[j]
+        if ch == '\\':
+            j += 2
+            continue
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+        j += 1
+    return j
+
+
+def _pdf_span_value(text, i):
+    # End index of one PDF object value starting at text[i].
+    n = len(text)
+    if i >= n:
+        return i
+    if text.startswith('<<', i):
+        depth = 0
+        j = i
+        while j < n:
+            if text.startswith('<<', j):
+                depth += 1
+                j += 2
+            elif text.startswith('>>', j):
+                depth -= 1
+                j += 2
+                if depth == 0:
+                    return j
+            elif text[j] == '(':
+                j = _pdf_skip_literal(text, j)
+            elif text[j] == '<':
+                k = text.find('>', j + 1)
+                j = (k + 1) if k >= 0 else n
+            else:
+                j += 1
+        return n
+    if text[i] == '(':
+        return _pdf_skip_literal(text, i)
+    if text[i] == '<':
+        k = text.find('>', i + 1)
+        return (k + 1) if k >= 0 else n
+    if text[i] == '[':
+        depth = 0
+        j = i
+        while j < n:
+            ch = text[j]
+            if ch == '(':
+                j = _pdf_skip_literal(text, j)
+                continue
+            if ch == '<':
+                k = text.find('>', j + 1)
+                j = (k + 1) if k >= 0 else n
+                continue
+            if ch == '[':
+                depth += 1
+            elif ch == ']':
+                depth -= 1
+                if depth == 0:
+                    return j + 1
+            j += 1
+        return n
+    m = re.match(r'[0-9]+\s+[0-9]+\s+R\b', text[i:])
+    if m:
+        return i + m.end()
+    m = re.match(r'[^\s/<>\[\]()]+', text[i:])
+    if m:
+        return i + m.end()
+    return i + 1
+
+
+def _pdf_dict_drop(text, key):
+    # Remove the "/key value" entry from a PDF dictionary text, handling
+    # indirect references, nested dictionaries, strings and arrays.
+    m = re.search(r'/' + re.escape(key) + r'(?![A-Za-z0-9_.+-])', text)
+    if not m:
+        return text
+    i = m.end()
+    n = len(text)
+    while i < n and text[i] in ' \t\r\n':
+        i += 1
+    end = _pdf_span_value(text, i)
+    return text[:m.start()] + text[end:]
+
+
+def _pdf_extgstate_names(doc, page):
+    names = set()
+    try:
+        kind, val = doc.xref_get_key(page.xref, 'Resources/ExtGState')
+        if kind == 'xref':
+            val = doc.xref_object(int(str(val).split()[0]))
+        val = str(val or '')
+        if val.startswith('<<'):
+            for m in re.finditer(r'/([A-Za-z0-9_.+-]+)\s*(?=<<|[0-9]+\s+[0-9]+\s+R)', val):
+                names.add(m.group(1))
+            names.update(_NAME_RE.findall(val))
+    except Exception:
+        pass
+    return names
+
+
+def _pdf_content_xrefs(doc, page):
+    # Page content streams plus any Form XObject / tiling Pattern streams
+    # reachable from the page Resources (those may also carry "w"/"gs" ops).
+    out = []
+    seen = set()
+
+    def add(x):
+        try:
+            x = int(x)
+        except Exception:
+            return
+        if x not in seen:
+            seen.add(x)
+            out.append(x)
+
+    for x in (page.get_contents() or []):
+        add(x)
+    owners = set()
+
+    def scan(owner):
+        try:
+            owner = int(owner)
+        except Exception:
+            return
+        if owner in owners:
+            return
+        owners.add(owner)
+        for key in ('Resources/XObject', 'Resources/Pattern'):
+            try:
+                kind, val = doc.xref_get_key(owner, key)
+            except Exception:
+                continue
+            if kind == 'null' or not val:
+                continue
+            s = str(val)
+            if kind == 'xref':
+                try:
+                    s = doc.xref_object(int(s.split()[0])) or ''
+                except Exception:
+                    s = ''
+            for m in re.finditer(r'/([A-Za-z0-9_.+-]+)\s+([0-9]+)\s+[0-9]+\s+R', s):
+                x = int(m.group(2))
+                try:
+                    obj = doc.xref_object(x) or ''
+                except Exception:
+                    continue
+                if 'stream' in obj and ('/Form' in obj or '/PatternType' in obj):
+                    add(x)
+                    scan(x)
+
+    scan(page.xref)
+    return out
+
+
+def _clamp_pdf_ops_bytes(data, mval):
+    # Token-aware scan: replace the operand of every "w" operator below
+    # mval with mval. Strings, comments and inline images are copied as-is.
+    n = len(data)
+    out = bytearray()
+    i = 0
+    prev_kind = None
+    prev_start = prev_end = 0
+    prev_val = 0.0
+    while i < n:
+        c = data[i]
+        if c in _PDF_WS:
+            out.append(c)
+            i += 1
+            continue
+        if c == 0x25:  # % comment (acts as whitespace)
+            j = data.find(b'\n', i)
+            if j < 0:
+                j = n - 1
+            out += data[i:j + 1]
+            i = j + 1
+            continue
+        if c == 0x28:  # ( literal string
+            j = i + 1
+            depth = 1
+            while j < n and depth > 0:
+                ch = data[j]
+                if ch == 0x5c:
+                    j += 2
+                    continue
+                if ch == 0x28:
+                    depth += 1
+                elif ch == 0x29:
+                    depth -= 1
+                j += 1
+            out += data[i:j]
+            i = j
+            prev_kind = None
+            continue
+        if c == 0x3c:  # < hex string or <<
+            if i + 1 < n and data[i + 1] == 0x3c:
+                out += b'<<'
+                i += 2
+            else:
+                j = data.find(b'>', i + 1)
+                j = n if j < 0 else j + 1
+                out += data[i:j]
+                i = j
+            prev_kind = None
+            continue
+        if c == 0x3e and i + 1 < n and data[i + 1] == 0x3e:
+            out += b'>>'
+            i += 2
+            prev_kind = None
+            continue
+        if c in b'[]{}':
+            out.append(c)
+            i += 1
+            prev_kind = None
+            continue
+        if c == 0x2f:  # /Name
+            j = i + 1
+            while j < n and data[j] not in _PDF_WS and data[j] not in _PDF_DELIM:
+                j += 1
+            out += data[i:j]
+            i = j
+            prev_kind = None
+            continue
+        j = i
+        while j < n and data[j] not in _PDF_WS and data[j] not in _PDF_DELIM:
+            j += 1
+        tok = data[i:j]
+        if tok == b'BI':
+            # Inline image: copy verbatim through the EI terminator.
+            k = data.find(b'ID', j)
+            if k < 0:
+                out += tok
+                i = j
+                prev_kind = None
+                continue
+            e = data.find(b'EI', k + 2)
+            while e >= 0:
+                before = data[e - 1] if e > 0 else 0x20
+                after = data[e + 2] if e + 2 < n else 0x20
+                if before in _PDF_WS and after in _PDF_WS:
+                    break
+                e = data.find(b'EI', e + 2)
+            end = (e + 2) if e >= 0 else n
+            out += data[i:end]
+            i = end
+            prev_kind = None
+            continue
+        out_start = len(out)
+        out += tok
+        i = j
+        if tok == b'w' and prev_kind == 'num' and prev_val < mval - 1e-9:
+            repl = _fmt_lw(mval).encode('ascii')
+            out[prev_start:prev_end] = repl
+            prev_kind = None
+            continue
+        if prev_kind != 'str':
+            try:
+                if _PDF_NUM_RE.match(tok.decode('latin-1')):
+                    prev_val = float(tok)
+                    prev_kind = 'num'
+                    prev_start = out_start
+                    prev_end = out_start + len(tok)
+                    continue
+            except Exception:
+                pass
+        prev_kind = None
+    return bytes(out)
+
+
+def _clamp_pdf_widths(data, min_lw):
+    # Make every raw "w" line-width operand in the written PDF at least
+    # min_lw.  Filling operators ignore line width, so only fill-only blocks
+    # whose backend emitted "0 w" change on the operator level, while all
+    # genuinely stroked paths already have widths >= min_lw.
+    mval = float(min_lw or 0.0)
+    if mval <= 0:
+        return data
+    fitz = _fitz()
+    doc = fitz.open('pdf', data)
+    try:
+        changed = False
+        for page in doc:
+            for xref in _pdf_content_xrefs(doc, page):
+                try:
+                    cont = doc.xref_stream(xref)
+                except Exception:
+                    cont = None
+                if not cont:
+                    continue
+                new = _clamp_pdf_ops_bytes(cont, mval)
+                if new != cont:
+                    try:
+                        doc.update_stream(xref, new)
+                        changed = True
+                    except Exception:
+                        pass
+        out = doc.tobytes(garbage=3, deflate=True, no_new_id=True) if changed else data
+    finally:
+        doc.close()
+    return out
 
 
 def _pdf_strip_extgstate(data):
     # Remove ExtGState usage (matplotlib always emits alpha states such as
-    # /A1 << /CA 0 /ca 1 >> even for fully opaque artwork).
+    # /A1 << /CA 0 /ca 1 >> even for fully opaque artwork).  The resource
+    # entry itself is deleted from the Resources dictionary (never left as a
+    # null or placeholder value) so strict readers see no /ExtGState at all.
     fitz = _fitz()
     doc = fitz.open('pdf', data)
     try:
         for page in doc:
-            names = set()
-            try:
-                kind, val = doc.xref_get_key(page.xref, 'Resources/ExtGState')
-            except Exception:
-                kind, val = 'null', ''
-            if kind == 'xref':
-                try:
-                    val = doc.xref_object(int(val.split()[0]))
-                except Exception:
-                    val = ''
-            if val.startswith('<<'):
-                names = set(_NAME_RE.findall(val))
+            names = _pdf_extgstate_names(doc, page)
+            streams = _pdf_content_xrefs(doc, page)
             if names:
                 pat = re.compile(rb'/(?:' + b'|'.join(re.escape(n.encode('latin-1')) for n in sorted(names)) + rb')\s+gs\b')
-                for xref in (page.get_contents() or []):
+                for xref in streams:
                     try:
                         cont = doc.xref_stream(xref) or b''
                     except Exception:
@@ -744,24 +1073,79 @@ def _pdf_strip_extgstate(data):
                     new = pat.sub(b'', cont)
                     if new != cont:
                         doc.update_stream(xref, new)
+            # Delete /ExtGState from page Resources (indirect object or inline dict).
             try:
-                doc.xref_set_key(page.xref, 'Resources/ExtGState', 'null')
+                kind, val = doc.xref_get_key(page.xref, 'Resources')
             except Exception:
-                pass
-        for x in range(1, doc.xref_length()):
-            try:
-                obj = doc.xref_object(x)
-            except Exception:
-                continue
-            if '/ExtGState null' in obj:
+                kind, val = 'null', ''
+            if kind == 'xref':
                 try:
-                    doc.update_object(x, obj.replace('/ExtGState null', ''))
+                    rx = int(str(val).split()[0])
+                    obj = doc.xref_object(rx) or ''
+                    new_obj = _pdf_dict_drop(obj, 'ExtGState')
+                    if new_obj != obj:
+                        try:
+                            doc.update_object(rx, new_obj)
+                        except Exception:
+                            try:
+                                doc.xref_set_key(rx, 'ExtGState', 'null')
+                                obj2 = doc.xref_object(rx) or ''
+                                new2 = _pdf_dict_drop(obj2, 'ExtGState')
+                                if new2 != obj2:
+                                    doc.update_object(rx, new2)
+                            except Exception:
+                                pass
                 except Exception:
                     pass
-        out = doc.tobytes(garbage=3, deflate=True)
+            elif kind == 'dict':
+                try:
+                    pobj = doc.xref_object(page.xref) or ''
+                    new_p = _pdf_dict_drop(pobj, 'ExtGState')
+                    if new_p != pobj:
+                        doc.update_object(page.xref, new_p)
+                except Exception:
+                    pass
+            # Clean up placeholder strings left by older PyMuPDF calls.
+            for xx in (page.xref,):
+                try:
+                    obj = doc.xref_object(xx) or ''
+                    if 'fitz: replace me!' in obj:
+                        doc.update_object(xx, _pdf_dict_drop(obj, 'ExtGState'))
+                except Exception:
+                    pass
+        for x in range(1, doc.xref_length()):
+            try:
+                obj = doc.xref_object(x) or ''
+            except Exception:
+                continue
+            if 'fitz: replace me!' in obj:
+                try:
+                    doc.update_object(x, _pdf_dict_drop(obj, 'ExtGState'))
+                except Exception:
+                    pass
+        out = doc.tobytes(garbage=3, deflate=True, no_new_id=True)
     finally:
         doc.close()
     return out
+
+
+def _eps_clamp_widths(data, min_lw):
+    mval = float(min_lw or 0.0)
+    if mval <= 0:
+        return data
+    txt = data.decode('latin-1')
+
+    def repl(m):
+        try:
+            v = float(m.group(1))
+        except Exception:
+            return m.group(0)
+        if v < 0 or v >= mval - 1e-9:
+            return m.group(0)
+        return _fmt_lw(mval) + m.group(2) + 'setlinewidth'
+
+    txt = re.sub(r'(?<![\w.+-])([0-9]*\.?[0-9]+)([ \t\r\n]+)setlinewidth\b', repl, txt)
+    return txt.encode('latin-1')
 
 
 def _pdf_pad_page(data, target_w_pt):
@@ -798,7 +1182,7 @@ def _pdf_pad_page(data, target_w_pt):
                     doc.xref_set_key(page.xref, box, 'null')
             except Exception:
                 pass
-        out = doc.tobytes(garbage=3, deflate=True)
+        out = doc.tobytes(garbage=3, deflate=True, no_new_id=True)
     finally:
         doc.close()
     return out
@@ -809,6 +1193,10 @@ def export_pdf_embed(fig, req, out_path, dpi_pdf, target_w_pt=None):
     data = _pdf_strip_extgstate(data)
     if target_w_pt:
         data = _pdf_pad_page(data, target_w_pt)
+    try:
+        data = _clamp_pdf_widths(data, float(req.get('min_line_width_pt') or 0.0))
+    except Exception:
+        pass
     Path(out_path).write_bytes(data)
     return data
 
@@ -850,6 +1238,10 @@ def export_eps_embed(fig, req, out_path, dpi_pdf, target_w_pt=None):
     data = _savefig_bytes(fig, 'eps', dpi_pdf)
     if target_w_pt:
         data = _eps_pad_page(data, target_w_pt)
+    try:
+        data = _eps_clamp_widths(data, float(req.get('min_line_width_pt') or 0.0))
+    except Exception:
+        pass
     Path(out_path).write_bytes(data)
     return data
 
@@ -1801,8 +2193,9 @@ def write_vector_eps(scene, title='artwork', page_w=None, offset_x=None, allow_a
     H = float(scene['height'])
     pw = float(page_w) if page_w else W
     dx = ((pw - W) / 2.0) if offset_x is None else float(offset_x)
+    safe_title = re.sub(r'[^\x20-\x7e]', '?', str(title or 'artwork')).strip()[:120] or 'artwork'
     out = ['%!PS-Adobe-3.0 EPSF-3.0',
-           '%%Title: ' + title,
+           '%%Title: ' + safe_title,
            '%%Creator: graphics-export outline writer',
            '%%BoundingBox: 0 0 ' + str(int(math.ceil(pw - 1e-6))) + ' ' + str(int(math.ceil(H - 1e-6))),
            '%%HiResBoundingBox: 0 0 ' + _fmt(pw, 4) + ' ' + _fmt(H, 4),
@@ -2333,6 +2726,10 @@ def export_outline(fig, req, fmt, out_path, dpi_pdf, target_w_pt=None):
     min_lw = float(req.get('min_line_width_pt') or 0.0)
     if fmt == 'PDF':
         data = write_vector_pdf(scene, allow_alpha=allow_a, page_w=target_w_pt, min_lw=min_lw)
+        try:
+            data = _clamp_pdf_widths(data, min_lw)
+        except Exception:
+            pass
     else:
         data = write_vector_eps(scene, title=Path(out_path).stem, page_w=target_w_pt,
                                 allow_alpha=allow_a, min_lw=min_lw)
@@ -2524,10 +2921,13 @@ def _result_payload(req, file_name, pre, error=None, extra_notes=None):
     res['file_name'] = file_name
     res['case_id'] = req.get('case_id') or Path(file_name).stem
     res['status'] = 'pass' if pre.get('all_pass') else 'fail'
+    res['status_reason'] = 'all preflight checks passed' if pre.get('all_pass') else 'failed checks: ' + ', '.join(failed)
     res['all_pass'] = bool(pre.get('all_pass'))
     res['file'] = pre.get('file', file_name)
-    res['outputs'] = {'file': pre.get('file', file_name), 'preflight': 'preflight.json'}
+    res['outputs'] = {'file': pre.get('file', file_name), 'preflight': 'preflight.json', 'result': 'result.json'}
+    res['artifacts'] = dict(res['outputs'])
     res['uncertainty'] = notes
+    res['uncertainties'] = list(notes)
     res['checks'] = checks
     return res
 

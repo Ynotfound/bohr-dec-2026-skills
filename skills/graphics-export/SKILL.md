@@ -38,10 +38,10 @@ python -X utf8 scripts/gx_audit.py assemble <case.json> <输出目录>/preflight
 ## 工作流程（每个案例照做）
 
 1. **读要求 JSON**：确认 12 个字段（`journal, file_name, format, width_mm, max_height_mm, dpi, color_mode, compression, transparency_allowed, fonts, min_line_width_pt, max_file_size_mb`）；确认作图脚本定义 `make_figure()` 且能离线运行。
-2. **运行** `python -X utf8 export_artwork.py <要求.json> <作图脚本.py> <输出目录>`。脚本内部完成：加载图稿 → 强制安全 rcParams → 白底拼合所有透明度 → 等比校准宽度并遵守高度上限（超高时整张图等比缩小、居中放在宽度精确等于 `width_mm` 的白色页面上，不压扁布局）→ 钳制线宽（含 hatch 线宽）→ 重采样内嵌位图 → 写出目标格式并补齐页面宽度/白底 → **重新读取写出的文件实测** → 写 `preflight.json` 与 `result.json` → 若实测超高则再等比缩小重写（最多 4 轮）；写出异常时按「备用矢量路径 → 原生栅格封装 → 失败报告」降级并如实标注。
+2. **运行** `python -X utf8 export_artwork.py <要求.json> <作图脚本.py> <输出目录>`。脚本内部完成：加载图稿 → 强制安全 rcParams → 白底拼合所有透明度 → 等比校准宽度并遵守高度上限（超高时整张图等比缩小、居中放在宽度精确等于 `width_mm` 的白色页面上，不压扁布局）→ 钳制线宽（含 hatch 线宽）→ 重采样内嵌位图 → 写出目标格式并补齐页面宽度/白底（PDF 清理 `/ExtGState` 资源并把原始内容流 `w` 操作数钳到下限，EPS 把 `setlinewidth` 钳到下限；PDF/EPS 固定元数据时间戳，同输入输出字节一致）→ **重新读取写出的文件实测** → 写 `preflight.json` 与 `result.json` → 若实测超高则再等比缩小重写（最多 4 轮）；写出异常时按「备用矢量路径 → 原生栅格封装 → 失败报告」降级并如实标注。
 3. **读 `preflight.json`**：`all_pass` 为 `true` 即全部满足；为 `false` 时按 `references/rules.md` §11 的表逐项排查，并在汇报中如实说明失败项，禁止手改数值或把 `fail` 改成 `pass`。
 4. **复核（推荐）**：`scripts/gx_audit.py verify` 重新量测真实文件并核对每个 `measured` 与 `pass`。
-5. **result.json**：`export_artwork.py` 已自动写出（12 字段 + `case_id`/`status`/`uncertainty`/`outputs`/`all_pass`/`checks`）；存在 `case.json` 时也可用 `scripts/gx_audit.py assemble` 重新生成。
+5. **result.json**：`export_artwork.py` 已自动写出（12 字段 + `case_id`/`status`/`status_reason`/`uncertainty`/`uncertainties`/`outputs`/`artifacts`/`all_pass`/`checks`）；存在 `case.json` 时也可用 `scripts/gx_audit.py assemble` 重新生成。
 6. **汇报**：输出文件名、各项实测值、`all_pass`、未解决项与已知限制。
 
 ## 判定规则（要点）
@@ -49,8 +49,8 @@ python -X utf8 scripts/gx_audit.py assemble <case.json> <输出目录>/preflight
 - 预检数值只来自对真实文件的量测；`measured` 的单位与含义见 `references/contract.md`，量测读法与盲区见 `references/measurement.md`。
 - 不要绕过 `export_artwork.py` 直接 `fig.savefig`：matplotlib 默认会写 Type 3 字体、保留半透明状态、不校准物理尺寸（对比数据见 `SUBMISSION.md`）。
 - `fonts: embed` → 字体嵌入且非 Type 3、文字可提取；`fonts: outline` → 全部转曲、无字体、无可提取文字。两种模式都保持 PDF/EPS 矢量内容不被栅格化。
-- `transparency_allowed: false` → 流程始终白底拼合 `c_out = alpha*c + (1-alpha)*1.0`，输出不含 Alpha 通道 / SMask / ExtGState alpha 状态。
-- `min_line_width_pt` → 导出前把 Line2D / Patch / Collection 的线宽（含 0 宽发丝线、坐标轴、刻度、网格、误差棒、图例框、柱边框、等高线）与 hatch 线宽钳到 ≥ 该值；真实文件没有任何描边路径时 `measured` 如实记 `"none"`（空集约定，不编造数值），有 0 宽描边路径时如实判不通过。
+- `transparency_allowed: false` → 流程始终白底拼合 `c_out = alpha*c + (1-alpha)*1.0`，输出不含 Alpha 通道 / SMask；PDF 资源字典中删除 `/ExtGState` 键且内容流无 `gs` alpha 状态。
+- `min_line_width_pt` → 导出前把 Line2D / Patch / Collection 的线宽（含 0 宽发丝线、坐标轴、刻度、网格、误差棒、图例框、柱边框、等高线）与 hatch 线宽钳到 ≥ 该值，并在写出后对 PDF 原始内容流 `w` 操作数与 EPS `setlinewidth` 做同样的下限钳制；真实文件没有任何描边路径时 `measured` 如实记 `"none"`（空集约定，不编造数值），有 0 宽描边路径时如实判不通过。
 - `max_height_mm` → 保持版式与纵横比：超过上限时整张图等比缩小，居中放在宽度精确等于 `width_mm` 的白色页面（左右留白）；不压扁坐标轴、不造成标题/图例重叠。
 - 内嵌位图：重采样提高像素数以满足「有效 dpi ≥ 要求」；这是像素插值，**不是**恢复原生高分辨率细节，汇报时不得夸大。
 - 没有在外部软件（Illustrator、Inkscape、Acrobat、Ghostscript 等）中实际运行，就不得声称「已验证兼容」。

@@ -293,6 +293,30 @@ class GraphicsExportSkillTest(unittest.TestCase):
         self.assertTrue(m['has_images'])
         self.assertGreaterEqual(m['min_image_dpi'], 600.0 - 1e-6)
         self.assertAlmostEqual(m['width_mm'], c['width_mm']['measured'], places=1)
+        # strict-reader view of the real file: no ExtGState placeholder and
+        # every raw "w" operand (even on fill-only paths) >= required min
+        import re
+        import fitz
+        raw = run['file'].read_bytes()
+        self.assertNotIn(b'/ExtGState', raw)
+        self.assertNotIn(b'fitz: replace me', raw)
+        self.assertNotIn(b'/SMask', raw)
+        raw_pdf = fitz.open(str(run['file']))
+        try:
+            page = raw_pdf[0]
+            res_text = raw_pdf.xref_object(page.xref)
+            rkind, rval = raw_pdf.xref_get_key(page.xref, 'Resources')
+            if rkind == 'xref':
+                res_text = raw_pdf.xref_object(int(rval.split()[0]))
+            self.assertNotIn('/ExtGState', res_text)
+            self.assertEqual(page.get_contents(), [page.get_contents()[0]])
+            stream = raw_pdf.xref_stream(page.get_contents()[0]) or b''
+            widths = [float(x) for x in re.findall(rb'([0-9]*\.?[0-9]+)\s+w\b', stream)]
+            self.assertTrue(widths)
+            self.assertGreaterEqual(min(widths), 0.5 - 1e-6)
+            self.assertEqual(raw_pdf.metadata.get('creationDate'), '')
+        finally:
+            raw_pdf.close()
 
     def test_pdf_embed_text_and_vector(self):
         import fitz
@@ -376,6 +400,7 @@ class GraphicsExportSkillTest(unittest.TestCase):
         self.assertTrue(raw.startswith(b'%!PS-Adobe-3.0 EPSF-3.0'))
         self.assertIn(b'%%HiResBoundingBox:', raw)
         self.assertIn(b'/FontType 42', raw)
+        self.assertIn(b'%%CreationDate: Thu Jan 01 00:00:00 1970', raw)
         ea = _load_skill_module()
         m = ea.measure_eps(run['file'])
         self.assertEqual(m['pages'], 1)
@@ -602,6 +627,9 @@ class GraphicsExportSkillTest(unittest.TestCase):
         self.assertIsInstance(res['uncertainty'], list)
         self.assertTrue(res['uncertainty'])
         self.assertTrue(any('no external software' in u for u in res['uncertainty']))
+        self.assertEqual(res['uncertainties'], res['uncertainty'])
+        self.assertEqual(res['outputs'].get('result'), 'result.json')
+        self.assertEqual(res['artifacts'], res['outputs'])
 
     def test_demo_baseline_naive(self):
         self.assertEqual(self.baseline_rc, 0, self.baseline_err[-500:])
@@ -703,6 +731,57 @@ class GraphicsExportSkillTest(unittest.TestCase):
         self.assertEqual(eo['fonts']['measured'], 'outline')
         self.assertNotEqual(ee['fonts']['measured'], eo['fonts']['measured'])
         self.assertGreaterEqual(ee['dpi']['measured'], 300.0)
+
+    def test_figure_script_relative_assets_and_determinism(self):
+        import fitz
+        d = self.tmp / 'relative_case'
+        d.mkdir()
+        (d / 'data.txt').write_text('10 20 30 40\n', encoding='utf8')
+        (d / 'fig_local.py').write_text(
+            "from pathlib import Path\n"
+            "import matplotlib.pyplot as plt\n"
+            "def make_figure():\n"
+            "    vals = [float(v) for v in Path('data.txt').read_text().split()]\n"
+            "    fig, ax = plt.subplots(figsize=(2.2, 1.6))\n"
+            "    ax.plot(vals, lw=0.4)\n"
+            "    ax.set_title('local data 42')\n"
+            "    return fig\n", encoding='utf8')
+        req = json.loads((REQS / 'pdf_embed.json').read_text('utf8'))
+        req.update({'file_name': 'Local.pdf', 'width_mm': 60, 'max_height_mm': 80})
+        rp = d / 'req.json'
+        rp.write_text(json.dumps(req), encoding='utf8')
+        out = d / 'out'
+        cp = _run([sys.executable, '-B', '-X', 'utf8', str(TOOL), str(rp),
+                   str(d / 'fig_local.py'), str(out)], cwd=str(self.tmp))
+        self.assertEqual(cp.returncode, 0, cp.stderr[-500:])
+        pre = json.loads((out / 'preflight.json').read_text('utf8'))
+        self.assertTrue(pre['all_pass'], pre)
+        doc = fitz.open(str(out / 'Local.pdf'))
+        try:
+            self.assertIn('local data 42', doc[0].get_text())
+        finally:
+            doc.close()
+        # deterministic metadata: repeated serialization is byte-identical
+        ea = _load_skill_module()
+        import matplotlib
+        matplotlib.use('Agg', force=True)
+        import matplotlib.pyplot as plt
+        fig, ax = plt.subplots(figsize=(2.0, 1.4))
+        ax.plot([0.0, 1.0], [0.0, 1.0], lw=0.4)
+        ax.set_title('det')
+        ea.apply_rc()
+        ea.flatten_alpha(fig)
+        p1 = ea._savefig_bytes(fig, 'pdf', 100)
+        p2 = ea._savefig_bytes(fig, 'pdf', 100)
+        self.assertEqual(p1, p2)
+        clean = ea._pdf_strip_extgstate(p1)
+        self.assertNotIn(b'fitz: replace me', clean)
+        self.assertNotIn(b'/ExtGState', clean)
+        e1 = ea._savefig_bytes(fig, 'eps', 100)
+        e2 = ea._savefig_bytes(fig, 'eps', 100)
+        self.assertEqual(e1, e2)
+        self.assertIn(b'%%CreationDate: Thu Jan 01 00:00:00 1970', e1)
+        plt.close(fig)
 
     def test_scalar_mapped_collections_flatten_without_corruption(self):
         ea = _load_skill_module()

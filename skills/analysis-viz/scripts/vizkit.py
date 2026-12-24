@@ -347,7 +347,7 @@ def contract_context(res):
     ctx['figure_count'] = len(figs)
     ctx['code'] = OrderedDict([
         ('entry_point', '/skills/weekly-skill/scripts/vizkit.py'),
-        ('reproduce_command', 'python3 /skills/weekly-skill/scripts/vizkit.py run --case /input/case.json --outdir /app/output'),
+        ('reproduce_command', 'python3 /skills/weekly-skill/scripts/vizkit.py run /input/case.json --outdir /app/output'),
         ('modules', ['vizkit.py', 'vk_io.py', 'vk_plan.py', 'vk_stats.py', 'vk_chart.py', 'vk_check.py', 'vk_style.py']),
         ('plan_file', 'plan.json'),
         ('stdlib_only', True), ('offline', True), ('deterministic', True),

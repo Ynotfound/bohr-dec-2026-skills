@@ -435,6 +435,14 @@ class TestPlan(unittest.TestCase):
         self.assertFalse(vk_plan._mentions('uncapacitated', 'capacity'))
         self.assertTrue(vk_plan._mentions('\u6e29\u5ea6\u968f\u65f6\u95f4\u53d8\u5316', '\u6e29\u5ea6'))
         self.assertFalse(vk_plan._mentions('', 'temp'))
+        self.assertFalse(vk_plan._mentions('compare ash content across classes', 'alcalinity_of_ash'))
+        self.assertTrue(vk_plan._mentions('compare ash content across classes', 'ash'))
+        self.assertTrue(vk_plan._mentions('compare alcalinity of ash across classes', 'alcalinity_of_ash'))
+        self.assertTrue(vk_plan._mentions('compare fly ash content', 'Fly Ash (component 3)(kg in a m^3 mixture)'))
+        self.assertTrue(vk_plan._mentions('how does age affect strength', 'Age (day)'))
+        self.assertTrue(vk_plan._mentions('show total phenols', 'total_phenols'))
+        self.assertFalse(vk_plan._mentions('show total phenols', 'nonflavanoid_phenols'))
+        self.assertFalse(vk_plan._mentions('show total phenols', 'Nonflavanoid phenols'))
 
     def test_identifier_columns_excluded(self):
         lines = ['id,sample_id,group,value']
@@ -1256,6 +1264,16 @@ class TestContractAndPlanning(unittest.TestCase):
         self.assertEqual(mapped['field_x'], ctx['significance'])
         self.assertEqual(mapped['code_output_extra'], ctx['code'])
 
+    def test_reproduce_command_matches_cli(self):
+        ctx = vizkit.contract_context({})
+        cmd = ctx['code']['reproduce_command']
+        self.assertIn('vizkit.py run /input/case.json', cmd)
+        self.assertNotIn('--case', cmd)
+        args = vizkit.build_parser().parse_args(cmd.split()[2:])
+        self.assertEqual(args.cmd, 'run')
+        self.assertEqual(args.case, '/input/case.json')
+        self.assertEqual(args.outdir, '/app/output')
+
     def test_significance_wording_and_requested_charts(self):
         self.assertTrue(vk_plan.wants_significance('Report significance tests for each group.'))
         self.assertTrue(vk_plan.wants_significance(u'请标注显著性差异并添加字母标记'))
@@ -1606,6 +1624,23 @@ class TestRobustPlanningAndCanvas(unittest.TestCase):
         sc = [c for c in plan['plan_candidates'] if c['chart'] == 'scatter']
         self.assertEqual(len(sc), 2)
         self.assertTrue(all(c['encoding']['y'] == 'Strength' for c in sc))
+
+    def test_target_scatter_prefers_explicitly_named_predictor(self):
+        lines = ['Cement,Water,Strength']
+        for i in range(30):
+            c = 100.0 + (i % 10) * 5.0
+            w = 150.0 + ((i * 3) % 10) * 4.0
+            s = 20.0 + 0.4 * ((i % 10) * 5.0) - 0.55 * (((i * 3) % 10) * 4.0) + (i % 5) * 0.1
+            lines.append('%.1f,%.1f,%.2f' % (c, w, s))
+        t = make_table(self.tmp, 'mix4.csv', lines)
+        text = 'Draw a scatter plot of Strength against Cement.'
+        self.assertEqual(vk_plan.find_target(text, ['Cement', 'Water', 'Strength']), 'Strength')
+        plan = vk_plan.build_plan([t], text=text, unit_hints={})
+        self.assertEqual(plan['chart'], 'scatter')
+        self.assertEqual(plan['encoding']['y'], 'Strength')
+        self.assertEqual(plan['encoding']['x'], 'Cement')
+        plan2 = vk_plan.build_plan([t], text='Draw a scatter plot of Strength against Water.', unit_hints={})
+        self.assertEqual(plan2['encoding']['x'], 'Water')
 
     def test_mentioned_counts_exclude_integer_group_code(self):
         self.assertEqual(vk_plan.mentioned_counts('Show a correlation heatmap of the three chemical features across class.'), {3})

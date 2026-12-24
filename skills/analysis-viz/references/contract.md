@@ -90,7 +90,7 @@ vizkit.py demo       [--outdir DIR]
 | `stats` | `stat*`、`finding`、`insight`、`metric`、`descriptive`、`result`、`value` | 图中数值证据（柱高、误差、箱线五数、r、分箱等） |
 | `verification` | `verif*`、`check`、`qa`、`quality` | 校验结果对象（含 checks 明细） |
 | `palette` | `palette`、`color*` | 调色板名与色值 |
-| `code` | `code`、`code_files`、`source_code`、`repro_code`、`reproduction_code`、`scripts`、`script`、`program`、`implementation`、`code_output`、含 `_code`/`code_` 前缀的字段 | 复现代码信息：`entry_point`（`/skills/weekly-skill/scripts/vizkit.py`）、`reproduce_command`、`modules`（`vizkit.py`、`vk_io.py`、`vk_plan.py`、`vk_stats.py`、`vk_chart.py`、`vk_check.py`、`vk_style.py`）、`plan_file`、`stdlib_only`/`offline`/`deterministic`、`notes` |
+| `code` | `code`、`code_files`、`source_code`、`repro_code`、`reproduction_code`、`scripts`、`script`、`program`、`implementation`、`code_output`、含 `_code`/`code_` 前缀的字段 | 复现代码信息：`entry_point`（`/skills/weekly-skill/scripts/vizkit.py`）、`reproduce_command`（`python3 /skills/weekly-skill/scripts/vizkit.py run /input/case.json --outdir /app/output`，位置参数 case 与 CLI `run` 一致）、`modules`（`vizkit.py`、`vk_io.py`、`vk_plan.py`、`vk_stats.py`、`vk_chart.py`、`vk_check.py`、`vk_style.py`）、`plan_file`、`stdlib_only`/`offline`/`deterministic`、`notes` |
 | `sources` | `source*`、`dataset`、`data_file`、`input*` | 数据来源列表 |
 | `uncertainty` | `uncertainty`、`limitation`、`caveat`、`risk` | 不确定性说明列表 |
 | `notes` | `note`、`anomaly`、`change`、`assumption`、`warning` | 规则选择、剔除行、缺失列、回退链等说明 |

@@ -141,6 +141,7 @@ GENERIC_TOKENS = {
     'year', 'years', 'month', 'months', 'week', 'weeks', 'per', 'with', 'from', 'that', 'this', 'each', 'and',
     'for', 'the', 'are', 'was', 'were', 'has', 'have', 'not', 'all', 'any', 'sum', 'new', 'old', 'use', 'used',
     'labels', 'label', 'names', 'name', 'code', 'codes', 'id', 'ids',
+    'ash', 'phenols',
 }
 
 
@@ -162,7 +163,17 @@ def _mention_positions(text, name):
             spans.append((m.start(), m.end()))
 
     scan(name)
-    for tok in re.split(r'[^A-Za-z0-9]+', str(name)):
+    raw = str(name)
+    base = re.sub(r'\([^)]*\)', ' ', raw).strip()
+    base = re.sub(r'\s+', ' ', base)
+    if base and base != raw.strip() and len(base) >= 2:
+        scan(base)
+    toks = [t for t in re.split(r'[^A-Za-z0-9]+', base or raw) if t]
+    if len(toks) >= 2 and all(len(t) >= 2 for t in toks):
+        pat = r'(?i)(?<![A-Za-z0-9_])' + r'[\s_\-/]+'.join(re.escape(t) for t in toks) + r'(?:es|s)?(?![A-Za-z0-9_])'
+        for m in re.finditer(pat, text):
+            spans.append((m.start(), m.end()))
+    for tok in re.split(r'[^A-Za-z0-9]+', raw):
         if len(tok) >= 3 and tok.lower() not in GENERIC_TOKENS:
             scan(tok)
     spans.sort()
@@ -484,8 +495,6 @@ def score_candidates(cands, text='', intents=None, weights=(1.0, 0.45, 0.2)):
         for cn in cols_here:
             if cn and cn not in hits and _mentions(t, cn):
                 hits.append(cn)
-        if c.get('target') and chart == 'scatter':
-            hits = [cn for cn in hits if cn == c.get('target_col')]
         if hits:
             s += 1.5 * len(hits)
             why.append('column(s) named in task text: ' + ', '.join(hits))

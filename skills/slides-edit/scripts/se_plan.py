@@ -1,4 +1,5 @@
 """se_plan.py - source text model, evidence/numeric checks, plan validation and deterministic auto planning."""
+import glob
 import hashlib
 import html as _html
 import json
@@ -6,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
@@ -128,13 +130,65 @@ def _pdf_external(path):
     tool = shutil.which('pdftotext')
     if not tool:
         return None, None
+    last_err = None
+    for args in ([tool, '-enc', 'UTF-8', path, '-'],
+                 [tool, '-layout', '-enc', 'UTF-8', path, '-']):
+        try:
+            r = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        except Exception as exc:
+            last_err = 'pdftotext could not run: %s' % str(exc)[:100]
+            continue
+        if r.returncode != 0:
+            last_err = 'pdftotext exited with code %d' % r.returncode
+            continue
+        txt = r.stdout.decode('utf8', 'replace')
+        if txt.strip():
+            return txt, None
+    return None, last_err
+
+
+def _pdf_ocr(path, max_pages=4):
+    """Optional OCR fallback for scanned/image-only PDFs using poppler rasterizer + tesseract."""
+    tesseract = shutil.which('tesseract')
+    raster = shutil.which('pdftoppm') or shutil.which('pdftocairo')
+    if not tesseract or not raster:
+        return None, None
+    tmpdir = tempfile.mkdtemp(prefix='se_ocr_')
     try:
-        r = subprocess.run([tool, '-layout', path, '-'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
-    except Exception as exc:
-        return None, 'pdftotext could not run: %s' % str(exc)[:100]
-    if r.returncode != 0:
-        return None, 'pdftotext exited with code %d' % r.returncode
-    return r.stdout.decode('utf8', 'replace'), None
+        prefix = os.path.join(tmpdir, 'page')
+        cmd = [raster, '-png', '-r', '200', '-f', '1', '-l', str(max_pages), path, prefix]
+        try:
+            subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        except Exception as exc:
+            return None, 'OCR rasterization failed: %s' % str(exc)[:80]
+        images = sorted(glob.glob(prefix + '*.png'))
+        if not images:
+            return None, None
+        texts, used_lang = [], 'eng'
+        for img in images[:max_pages]:
+            got = ''
+            for lang in (None, 'chi_sim+eng'):
+                cmd = [tesseract, img, 'stdout']
+                if lang:
+                    cmd += ['-l', lang]
+                try:
+                    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=40)
+                except Exception:
+                    continue
+                if r.returncode == 0:
+                    cand = r.stdout.decode('utf8', 'replace').strip()
+                    if cand:
+                        got = cand
+                        used_lang = lang or 'eng'
+                        break
+            if got:
+                texts.append(got)
+        text = '\n\n'.join(texts).strip()
+        if text:
+            return text, 'text recognised with tesseract OCR (%s, %d page(s); verify wording manually)' % (used_lang, len(texts))
+        return None, None
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 def _pdf_lib_extract(path):
@@ -404,7 +458,7 @@ def _pdf_builtin_extract(data):
 def _read_pdf(path):
     text, err = _pdf_external(path)
     if text is not None and text.strip():
-        return text, 'text extracted with pdftotext -layout'
+        return text, 'text extracted with pdftotext (plain UTF-8 reading order, -layout fallback)'
     lib = _pdf_lib_extract(path)
     if lib and lib.strip():
         return lib, 'text extracted with an optional Python PDF library'
@@ -414,11 +468,16 @@ def _read_pdf(path):
     except OSError as exc:
         raise SourceError('pdf_read_failed', 'PDF file could not be read: %s' % str(exc)[:80])
     built = _pdf_builtin_extract(data)
+    if built.strip() and len(built.strip()) >= 40:
+        return built, 'text extracted with the builtin stdlib PDF fallback (heuristic reading order; verify against the PDF)'
+    ocr, ocr_note = _pdf_ocr(path)
+    if ocr and ocr.strip():
+        return ocr, ocr_note
     if built.strip():
         return built, 'text extracted with the builtin stdlib PDF fallback (heuristic reading order; verify against the PDF)'
     code = 'pdf_text_tool_missing' if err is None else 'pdf_text_extract_failed'
     hint = ('; ' + err) if err else ''
-    raise SourceError(code, 'no PDF text could be extracted (pdftotext absent or failed%s); install poppler-utils or convert the PDF to .md/.txt' % hint)
+    raise SourceError(code, 'no PDF text could be extracted (pdftotext absent or failed%s); install poppler-utils/tesseract or convert the PDF to .md/.txt' % hint)
 
 
 def read_source(path):
@@ -707,6 +766,45 @@ def _provided_constraint_keys(raw):
     return provided
 
 
+def normalize_output_contract(oc):
+    """Normalize output_contract (list/string/dict aliases or field map) to {required_fields: [...]}."""
+    if isinstance(oc, list):
+        return {'required_fields': [str(x).strip() for x in oc if str(x).strip()]}
+    if isinstance(oc, str):
+        return {'required_fields': [x.strip() for x in re.split(r'[,\n;]+', oc) if x.strip()]}
+    if not isinstance(oc, dict):
+        return {}
+    out = dict(oc)
+    fields = None
+    for k in ('required_fields', 'requiredFields', 'required_keys', 'requiredKeys', 'fields',
+              'output_fields', 'outputFields', 'required_outputs', 'requiredOutputs', 'required',
+              'must_include', 'mustInclude', 'must_output', 'include', 'outputs', 'keys'):
+        if k not in oc:
+            continue
+        v = oc[k]
+        if isinstance(v, str):
+            fields = [x.strip() for x in re.split(r'[,\n;]+', v) if x.strip()]
+        elif isinstance(v, (list, tuple)):
+            fields = [str(x).strip() for x in v if str(x).strip()]
+        elif isinstance(v, dict):
+            fields = [str(x).strip() for x, spec in v.items()
+                      if not (isinstance(spec, dict) and spec.get('required') is False)]
+        if fields is not None:
+            break
+    if fields is None:
+        meta = ('schema', 'description', 'note', 'notes', 'version', 'type', 'title', 'name', 'comment')
+        fields = []
+        for k, v in oc.items():
+            if k in meta or isinstance(v, bool):
+                continue
+            if isinstance(v, dict) and v.get('required') is False:
+                continue
+            if isinstance(k, str) and k.strip():
+                fields.append(k.strip())
+    out['required_fields'] = fields
+    return out
+
+
 def load_case(input_dir):
     raw_dir = os.path.abspath(str(input_dir or '/input'))
     issues = []
@@ -790,11 +888,7 @@ def load_case(input_dir):
             break
     issues = cnotes + issues
     case_id = _pick(case, ('case_id', 'caseId', 'case-id', 'id')) or os.path.basename(base.rstrip('/\\')) or 'case'
-    oc = case.get('output_contract')
-    if isinstance(oc, list):
-        oc = {'required_fields': oc}
-    elif not isinstance(oc, dict):
-        oc = {}
+    oc = normalize_output_contract(case.get('output_contract'))
     if isinstance(src, list):
         src = src if len(src) > 1 else src[0]
     if isinstance(deck, list):
@@ -973,21 +1067,26 @@ def fig_keys(text):
     return keys
 
 
-def make_notes(lang, claim, bullets, notes_min):
+def make_notes(lang, claim, bullets, notes_min, context=None):
     claim = norm_ws(claim)
     if len(claim) > 180:
         claim = compress_text(claim, 180)
+    context = compress_text(norm_ws(context or ''), 150) if norm_ws(context or '') else ''
     n = len(bullets)
     if lang == 'zh':
-        text = ('\u672c\u9875\u5148\u8bf4\u660e\uff1a%s \u968f\u540e\u6309\u8981\u70b9\u4f9d\u6b21\u5c55\u5f00\uff0c\u7ed3\u5408\u9875\u9762\u4e0a\u7684\u8bc1\u636e\u6807\u8bb0\u8bb2\u89e3\uff0c\u6700\u540e\u7528\u4e00\u53e5\u8bdd\u6536\u675f\u5e76\u8fc7\u6e21\u5230\u4e0b\u4e00\u9875\u3002'
+        text = ('本页先说明：%s 随后按要点依次展开，结合页面上的证据标记讲解，最后用一句话收束并过渡到下一页。'
                 % (claim,))
-        pads = ['\u5fc5\u8981\u65f6\u56de\u6307\u6765\u6e90\u4e2d\u7684\u56fe\u8868\u7f16\u53f7\u3002',
-                '\u7559\u7ed9\u542c\u4f17\u7247\u523b\u6d88\u5316\u5173\u952e\u6570\u5b57\u3002',
-                '\u786e\u8ba4\u7ed3\u8bba\u4e0e\u7814\u7a76\u95ee\u9898\u76f4\u63a5\u547c\u5e94\u3002']
+        if context:
+            text += ' 讲解时补充这条来源细节：%s' % (context,)
+        pads = ['必要时回指来源中的图表编号。',
+                '留给听众片刻消化关键数字。',
+                '确认结论与研究问题直接呼应。']
     else:
         text = ('Open this slide with the core claim: %s Then walk through the supporting points in order and '
                 'point to the figure or table markers on screen. Close with one sentence that links the takeaway to the next slide.'
                 % (claim,))
+        if context:
+            text += ' Add this source context: %s' % (context,)
         pads = ['Pause briefly so the key number can be absorbed.',
                 'Invite one clarifying question before moving on.',
                 'Tie the takeaway back to the audience question stated at the start.']
@@ -1277,6 +1376,7 @@ def validate_plan(plan, constraints, baseline_count, source_flat, baseline_slide
             bs = bs_ref
         title_absent = action in ('keep', 'edit') and bs_ref is not None and not _has_slot(bs_ref, TITLE_PH)
         body_absent = action in ('keep', 'edit') and bs_ref is not None and not _has_slot(bs_ref, BODY_PH)
+        content_body_absent = action in ('keep', 'edit') and bs_ref is not None and not _has_slot(bs_ref, ('body', 'obj'))
         raw_title = item.get('title')
         if action == 'keep' and (raw_title is None or not norm_ws(raw_title)) and bs:
             raw_title = bs.get('title') or ''
@@ -1298,6 +1398,8 @@ def validate_plan(plan, constraints, baseline_count, source_flat, baseline_slide
         if not isinstance(bullets_raw, list) or not bullets_raw:
             if body_absent:
                 warn('body_slot_absent', label, 'bullets are empty because baseline slide %s has no body placeholder' % src_i)
+            elif content_body_absent:
+                warn('content_body_slot_absent', label, 'bullets are empty because baseline slide %s only has a subtitle-style slot' % src_i)
             else:
                 err('missing_bullets', label, 'bullets must be a non-empty list')
             bullets_raw = []
@@ -1349,7 +1451,11 @@ _BOILER_RE = re.compile(r'(?i)\b(backup|appendix|spare|thank|questions|q\s*&\s*a
 
 
 def _is_low_value(s):
-    return bool(_LOW_VALUE_RE.search(s)) or len(norm_ws(s)) < 25
+    if _LOW_VALUE_RE.search(s):
+        return True
+    text = norm_ws(s)
+    cjk = len(re.findall(r'[\u4e00-\u9fff]', text))
+    return len(text) < 25 and cjk < 12
 
 
 def _pool_from_source(source_text):
@@ -1504,6 +1610,22 @@ def infer_narrative_role(title, position=1, total=1, explicit=''):
     return 'content'
 
 
+def _slide_context(slide_tokens, pool, used):
+    best, best_score = None, 0
+    for p in pool:
+        if p['idx'] in used:
+            continue
+        pt = tokens(p['text'])
+        if not pt:
+            continue
+        score = len(pt & slide_tokens)
+        if score > best_score:
+            best, best_score = p, score
+    if best is None:
+        return None, ''
+    return best, best['text']
+
+
 def build_auto_plan(source_text, baseline_slides, constraints, source_meta=None):
     sc = dict(DEFAULT_CONSTRAINTS)
     sc.update(constraints or {})
@@ -1581,7 +1703,10 @@ def build_auto_plan(source_text, baseline_slides, constraints, source_meta=None)
                                                   or _coverage(tokens(title), all_src_tokens) < 0.34):
                 title = compress_text(chosen_p['text'], max_title_chars)
             claim = compress_text(chosen_p['text'], 200)
-            notes = _dedup_notes(make_notes(lang, claim, [], notes_min), lang, final_no, title or b['title'], seen_notes)
+            ctx_p, ctx_text = _slide_context(tokens(' '.join([title, claim])), pool, used)
+            if ctx_p is not None:
+                used.add(ctx_p['idx'])
+            notes = _dedup_notes(make_notes(lang, claim, [], notes_min, ctx_text or None), lang, final_no, title or b['title'], seen_notes)
             bits = []
             if not b.get('has_title_slot', True):
                 bits.append('layout has no title placeholder, title left empty')
@@ -1642,7 +1767,10 @@ def build_auto_plan(source_text, baseline_slides, constraints, source_meta=None)
         if not title or len(title) > max_title_chars or _coverage(tokens(title), all_src_tokens) < 0.34:
             title = compress_text(top['text'], max_title_chars)
         evidence = _evidence_from_quotes([(i + 1, p) for i, p in enumerate(chosen)], final_no)
-        notes = _dedup_notes(make_notes(lang, claim, bullets, notes_min), lang, final_no, title, seen_notes)
+        ctx_p, ctx_text = _slide_context(tokens(' '.join([title, claim] + bullets)), pool, used)
+        if ctx_p is not None:
+            used.add(ctx_p['idx'])
+        notes = _dedup_notes(make_notes(lang, claim, bullets, notes_min, ctx_text or None), lang, final_no, title, seen_notes)
         bits = []
         if len(b['body']) > max_bullets:
             bits.append('bullet count %d > %d' % (len(b['body']), max_bullets))
@@ -1676,7 +1804,10 @@ def build_auto_plan(source_text, baseline_slides, constraints, source_meta=None)
         title = compress_text(top['text'], max_title_chars)
         claim = compress_text(top['text'], 200)
         evidence = _evidence_from_quotes([(i + 1, p) for i, p in enumerate(chosen)], final_no)
-        notes = _dedup_notes(make_notes(lang, claim, bullets, notes_min), lang, final_no, title, seen_notes)
+        ctx_p, ctx_text = _slide_context(tokens(' '.join([title, claim] + bullets)), pool, used)
+        if ctx_p is not None:
+            used.add(ctx_p['idx'])
+        notes = _dedup_notes(make_notes(lang, claim, bullets, notes_min, ctx_text or None), lang, final_no, title, seen_notes)
         result_slides.append({'action': 'insert', 'source_slide': None, 'after': last_src,
                               'title': title, 'bullets': bullets, 'claim': claim, 'notes': notes,
                               'evidence': evidence,

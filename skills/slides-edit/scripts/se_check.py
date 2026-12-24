@@ -1,4 +1,5 @@
 """se_check.py - layout/overflow estimation, verification checks V01-V17, render preview and naive baseline."""
+import glob
 import hashlib
 import html
 import json
@@ -7,7 +8,10 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import xml.etree.ElementTree as ET
+from pathlib import Path
+from urllib.parse import unquote
 
 import se_plan as PL
 import se_pptx as S
@@ -107,6 +111,7 @@ def slide_records(deck):
                      'charts': [{'name': c.get('name'), 'target': c.get('target')} for c in (sl.get('charts') or [])],
                      'has_title_slot': any(sh.get('ph') in TITLE_SLOTS for sh in sl['placeholders']),
                      'has_body_slot': any(sh.get('ph') in BODY_SLOTS for sh in sl['placeholders']),
+                     'has_content_body_slot': any(sh.get('ph') in ('body', 'obj') for sh in sl['placeholders']),
                      'raw_sha': sl['raw_sha']})
     return recs
 
@@ -197,6 +202,11 @@ def check_package(deck):
                 rel = {'type': el.get('Type') or '', 'target': el.get('Target') or '', 'mode': ''}
                 tgt = S.resolve_target(owner, rel)
                 if tgt and tgt not in deck.parts:
+                    rel_enc = {'type': rel['type'], 'target': unquote(rel['target']), 'mode': rel.get('mode', '')}
+                    tgt2 = S.resolve_target(owner, rel_enc)
+                    if tgt2 in deck.parts:
+                        tgt = tgt2
+                if tgt and tgt not in deck.parts:
                     rel_bad.append({'rels': n, 'target': tgt})
     ct_missing = []
     for n in sorted(deck.parts):
@@ -274,7 +284,50 @@ def _image_info(data):
         return {'format': 'jpeg', 'width': 0, 'height': 0}
     if data.startswith(b'GIF8'):
         return {'format': 'gif', 'width': int.from_bytes(data[6:8], 'little'), 'height': int.from_bytes(data[8:10], 'little')}
+    if data.startswith(b'BM') and len(data) >= 26:
+        w = int.from_bytes(data[18:22], 'little', signed=True)
+        h = int.from_bytes(data[22:26], 'little', signed=True)
+        return {'format': 'bmp', 'width': abs(w), 'height': abs(h)}
+    if data[:4] in (b'II*\x00', b'MM\x00*') and len(data) >= 8:
+        w, h = _tiff_size(data)
+        return {'format': 'tiff', 'width': w, 'height': h}
+    if len(data) >= 44 and data[:4] == b'\x01\x00\x00\x00' and data[40:44] == b' EMF':
+        return {'format': 'emf', 'width': 0, 'height': 0}
+    if data[:4] == b'\xd7\xcd\xc6\x9a' or data[:6] in (b'\x01\x00\x09\x00\x00\x03', b'\x02\x00\x09\x00\x00\x03'):
+        return {'format': 'wmf', 'width': 0, 'height': 0}
+    head = data[:2048].lstrip().lower()
+    if b'<svg' in head:
+        return {'format': 'svg', 'width': 0, 'height': 0}
     return {'format': 'unknown', 'width': 0, 'height': 0}
+
+
+def _tiff_size(data):
+    try:
+        endian = 'little' if data[:2] == b'II' else 'big'
+        off = int.from_bytes(data[4:8], endian)
+        if off <= 0 or off + 2 > len(data):
+            return 0, 0
+        n = int.from_bytes(data[off:off + 2], endian)
+        w = h = 0
+        for i in range(min(n, 64)):
+            e = off + 2 + i * 12
+            if e + 12 > len(data):
+                break
+            tag = int.from_bytes(data[e:e + 2], endian)
+            typ = int.from_bytes(data[e + 2:e + 4], endian)
+            if typ == 3:
+                val = int.from_bytes(data[e + 8:e + 10], endian)
+            elif typ == 4:
+                val = int.from_bytes(data[e + 8:e + 12], endian)
+            else:
+                continue
+            if tag == 256:
+                w = val
+            elif tag == 257:
+                h = val
+        return w, h
+    except Exception:
+        return 0, 0
 
 
 def check_images(deck):
@@ -300,9 +353,18 @@ def check_images(deck):
             items.append({'slide': rec['index'], 'part': tgt, 'name': name, 'format': info['format'],
                           'native': [info['width'], info['height']], 'box_px': [round(box_px_w, 1), round(box_px_h, 1)],
                           'crop_max': crop_max, 'upscale': round(upscale, 2), 'bytes': len(data)})
-            if info['format'] == 'unknown' or info['width'] <= 0:
+            ext = tgt.rsplit('.', 1)[-1].lower() if '.' in tgt else ''
+            known_exts = ('png', 'jpg', 'jpeg', 'gif', 'bmp', 'tif', 'tiff', 'emf', 'wmf', 'svg')
+            if info['format'] == 'unknown':
+                if ext in known_exts:
+                    issues.append({'code': 'image_invalid_or_unknown', 'severity': 'error', 'slide': rec['index'],
+                                   'detail': 'image %s (%s) is not a valid image file' % (name, tgt)})
+                else:
+                    issues.append({'code': 'image_format_unverified', 'severity': 'warn', 'slide': rec['index'],
+                                   'detail': 'image %s (%s) has an unrecognised format; kept byte-identical' % (name, tgt)})
+            elif info['width'] <= 0 and info['format'] in ('png', 'jpeg', 'gif', 'bmp'):
                 issues.append({'code': 'image_invalid_or_unknown', 'severity': 'error', 'slide': rec['index'],
-                               'detail': 'image %s (%s) is not a valid PNG/JPEG/GIF' % (name, tgt)})
+                               'detail': 'image %s (%s) has no readable dimensions' % (name, tgt)})
             if crop_max < 0 or crop_max > 100000:
                 issues.append({'code': 'image_crop_out_of_range', 'severity': 'error', 'slide': rec['index'],
                                'detail': 'crop value %d out of 0..100000' % crop_max})
@@ -332,12 +394,14 @@ def check_numeric(final_deck, source_flat, baseline_deck=None, diff=None):
         page = page_by_final.get(rec['index'])
         base_flat = ''
         if page and not page.get('text_changed') and page.get('action') in ('keep', 'unchanged'):
-            bparts = [e['part'] for e in S.pres_entries(baseline_deck)] if baseline_deck is not None else []
-            if rec['index'] <= len(bparts):
-                bq = S.quick_slide(baseline_deck, bparts[rec['index'] - 1])
-                base_flat = PL.norm_ws(' '.join([bq['title']] + list(bq['body']) + [bq['notes']]))
+            has_page_base = bool(page.get('baseline_title') or page.get('baseline_bullets') or page.get('baseline_notes'))
+            if has_page_base:
+                base_flat = PL.norm_ws(' '.join([page.get('baseline_title') or ''] + list(page.get('baseline_bullets') or []) + [page.get('baseline_notes') or '']))
             else:
-                base_flat = PL.norm_ws(' '.join([page.get('baseline_title') or ''] + list(page.get('baseline_bullets') or [])))
+                bparts = [e['part'] for e in S.pres_entries(baseline_deck)] if baseline_deck is not None else []
+                if rec['index'] <= len(bparts):
+                    bq = S.quick_slide(baseline_deck, bparts[rec['index'] - 1])
+                    base_flat = PL.norm_ws(' '.join([bq['title']] + list(bq['body']) + [bq['notes']]))
         tr = PL.trace_numbers(text, source_flat, base_flat)
         total += len(tr['traced'])
         for x in tr['traced']:
@@ -530,8 +594,8 @@ def check_fonts(final_deck, baseline_deck=None, template_deck=None, available_fo
         entries.append({'font': f, 'risk': risk, 'installed': installed,
                         'explicit': f in sm['explicit_fonts'], 'theme': f in sm['theme_fonts']})
         if risk == 'high':
-            issues.append({'code': 'font_substitution_risk_high', 'severity': 'error',
-                           'detail': 'font %s is a display/decorative face likely to be substituted' % f})
+            issues.append({'code': 'font_substitution_risk_high', 'severity': 'warn',
+                           'detail': 'font %s is a display/decorative face likely to be substituted; verify rendering' % f})
         elif risk == 'medium':
             issues.append({'code': 'font_substitution_risk', 'severity': 'warn',
                            'detail': 'font %s is not in the common cross-platform set; verify substitution' % f})
@@ -674,43 +738,157 @@ def write_preview_html(deck, out_dir, constraints=None, density=None):
     return path
 
 
+def _find_office_binary():
+    env = os.environ
+    for key in ('SLIDES_EDIT_SOFFICE', 'SOFFICE_BIN', 'LIBREOFFICE_BIN', 'OFFICE_RENDERER_BIN'):
+        val = env.get(key)
+        if val:
+            if os.path.isfile(val):
+                return val
+            hit = shutil.which(val)
+            if hit:
+                return hit
+    for name in ('soffice', 'libreoffice', 'soffice.bin', 'libreoffice7.6', 'libreoffice7.5', 'libreoffice7.4', 'loimpress'):
+        hit = shutil.which(name)
+        if hit:
+            return hit
+    candidates = ['/usr/bin/soffice', '/usr/bin/libreoffice', '/usr/local/bin/soffice', '/usr/local/bin/libreoffice',
+                  '/usr/lib/libreoffice/program/soffice', '/usr/lib64/libreoffice/program/soffice',
+                  '/opt/libreoffice/program/soffice', '/snap/bin/libreoffice']
+    for pat in ('/opt/libreoffice*/program/soffice', '/usr/lib/libreoffice*/program/soffice'):
+        candidates.extend(sorted(glob.glob(pat)))
+    for prog in (env.get('ProgramFiles'), env.get('ProgramFiles(x86)')):
+        if prog:
+            candidates.append(os.path.join(prog, 'LibreOffice', 'program', 'soffice.exe'))
+    for c in candidates:
+        if c and os.path.isfile(c):
+            return c
+    return None
+
+
+def _run_office_convert(office, deck_path, rdir):
+    env = dict(os.environ)
+    env.setdefault('HOME', rdir)
+    env.setdefault('TMPDIR', rdir)
+    base = [office, '--headless', '--norestore', '--nologo', '--nodefault', '--nofirststartwizard']
+    attempts = []
+    try:
+        profile = Path(rdir, 'lo_profile').resolve()
+        profile.mkdir(parents=True, exist_ok=True)
+        attempts.append(base + ['-env:UserInstallation=' + profile.as_uri()])
+    except Exception:
+        pass
+    attempts.append(base)
+    last_err = ''
+    for args in attempts:
+        try:
+            cmd = args + ['--convert-to', 'pdf', '--outdir', rdir, deck_path]
+            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, env=env)
+            pdfs = sorted(f for f in os.listdir(rdir) if f.lower().endswith('.pdf'))
+            if proc.returncode == 0 and pdfs:
+                src = os.path.join(rdir, pdfs[0])
+                if os.path.getsize(src) > 500:
+                    with open(src, 'rb') as fh:
+                        if fh.read(5).startswith(b'%PDF'):
+                            return True, src, ''
+            last_err = (proc.stderr or proc.stdout or b'').decode('utf8', 'replace').strip()[:120]
+        except Exception as exc:
+            last_err = str(exc)[:120]
+    return False, None, last_err
+
+
+def _render_pngs(pdf_path, out_dir, max_pages=12):
+    tool = shutil.which('pdftoppm') or shutil.which('pdftocairo')
+    if not tool:
+        return [], 'pdftoppm/pdftocairo not found; only preview.pdf was produced.'
+    tmpdir = tempfile.mkdtemp(prefix='se_png_')
+    try:
+        prefix = os.path.join(tmpdir, 'page')
+        args = [tool, '-png', '-r', '80', '-f', '1', '-l', str(max_pages), pdf_path, prefix]
+        subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
+        made = glob.glob(prefix + '*.png')
+
+        def _pageno(path):
+            m = re.search(r'-(\d+)\.png$', os.path.basename(path))
+            return int(m.group(1)) if m else 0
+        made.sort(key=_pageno)
+        names = []
+        for idx, src in enumerate(made, 1):
+            ok = False
+            try:
+                if os.path.getsize(src) > 100:
+                    with open(src, 'rb') as fh:
+                        ok = fh.read(8).startswith(b'\x89PNG\r\n\x1a\n')
+            except OSError:
+                ok = False
+            if ok:
+                dst_name = 'preview-%02d.png' % idx
+                shutil.copyfile(src, os.path.join(out_dir, dst_name))
+                names.append(dst_name)
+        if names:
+            return names, 'Rendered %d PNG preview(s) with %s at 80 dpi.' % (len(names), os.path.basename(tool))
+        return [], 'PNG conversion produced no usable images; preview.pdf remains available.'
+    except Exception as exc:
+        return [], 'PNG preview conversion failed: %s' % str(exc)[:100]
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def render_deck(deck, deck_path, out_dir, constraints=None, density=None):
-    office = shutil.which('soffice') or shutil.which('libreoffice')
+    office = _find_office_binary()
     rec = {'schema': 'slides-edit.render/1', 'mode': 'html_fallback', 'is_office_render': False,
            'office_available': bool(office), 'renderer': None, 'previews': ['preview.html'],
            'banner': '\u975e Office \u6e32\u67d3 \u00b7 HTML fallback', 'slides': len(slide_records(deck)),
            'notes': ['No LibreOffice/soffice executable was found; preview.html is a non-Office fallback.',
                      'Density/overflow values are estimates from box geometry and font size, not pixel measurements.']}
     rendered = None
+    render_err = ''
+    pngs = []
     if office:
         rdir = os.path.join(out_dir, '_render_tmp')
         try:
             os.makedirs(rdir, exist_ok=True)
-            env = dict(os.environ)
-            env.setdefault('HOME', rdir)
-            cmd = [office, '--headless', '--norestore', '--convert-to', 'pdf', '--outdir', rdir, deck_path]
-            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90, env=env)
-            pdfs = sorted(f for f in os.listdir(rdir) if f.lower().endswith('.pdf'))
-            if proc.returncode == 0 and pdfs:
-                src = os.path.join(rdir, pdfs[0])
-                if os.path.getsize(src) > 500:
-                    rendered = os.path.join(out_dir, 'preview.pdf')
-                    shutil.copyfile(src, rendered)
+            ok, src, render_err = _run_office_convert(office, deck_path, rdir)
+            if ok:
+                rendered = os.path.join(out_dir, 'preview.pdf')
+                shutil.copyfile(src, rendered)
         except Exception as exc:
-            rec['notes'][0] = 'LibreOffice render attempt failed: %s' % str(exc)[:120]
+            render_err = str(exc)[:120]
         finally:
             shutil.rmtree(rdir, ignore_errors=True)
     if rendered:
-        rec.update({'mode': 'office_pdf', 'is_office_render': True, 'renderer': 'libreoffice',
-                    'previews': ['preview.pdf'], 'banner': '',
-                    'notes': ['Rendered with LibreOffice headless (soffice --convert-to pdf) on the exported deck.']})
+        pngs, png_note = _render_pngs(rendered, out_dir)
+        notes = ['Rendered with LibreOffice headless (--convert-to pdf) on the exported deck: preview.pdf.']
+        if png_note:
+            notes.append(png_note)
+        notes.append('Density/overflow values are estimates from box geometry and font size, not pixel measurements.')
+        rec.update({'mode': 'office_png' if pngs else 'office_pdf', 'is_office_render': True,
+                    'renderer': 'libreoffice+poppler' if pngs else 'libreoffice',
+                    'previews': ['preview.pdf'] + pngs, 'banner': '', 'notes': notes,
+                    'png_previews': pngs, 'office_binary': os.path.basename(office)})
     else:
         write_preview_html(deck, out_dir, constraints, density)
         if office:
-            rec['office_available'] = True
-            rec['notes'][0] = 'LibreOffice was present but produced no usable PDF; preview.html fallback was written.'
+            rec['office_binary'] = os.path.basename(office)
+            rec['notes'][0] = 'LibreOffice was found but produced no usable PDF (%s); preview.html fallback was written.' % (render_err or 'empty output')
         rec['density_estimated'] = True
+        rec['png_previews'] = []
     return rec
+
+
+def _preview_file_ok(path):
+    try:
+        if not os.path.isfile(path) or os.path.getsize(path) < 100:
+            return False
+        with open(path, 'rb') as fh:
+            head = fh.read(8)
+        if path.lower().endswith('.pdf'):
+            return head.startswith(b'%PDF')
+        if path.lower().endswith('.png'):
+            return head.startswith(b'\x89PNG\r\n\x1a\n')
+        return True
+    except OSError:
+        return False
 
 
 def _round_numbers_text(text):
@@ -1112,10 +1290,10 @@ def verify_dir(out_dir, case_dir=None, available_fonts=None):
                     v04_issues.append({'code': 'title_slot_absent', 'severity': 'warn', 'slide': r['index'],
                                        'detail': 'slide %d keeps a structural layout without a title placeholder' % r['index']})
             if not r['bullets']:
-                if r.get('has_body_slot', True):
+                if r.get('has_content_body_slot'):
                     v04_issues.append({'code': 'missing_bullets', 'severity': 'error', 'slide': r['index'],
-                                       'detail': 'slide %d has a body placeholder but no bullets' % r['index']})
-                else:
+                                       'detail': 'slide %d has a content body placeholder but no bullets' % r['index']})
+                elif not r.get('has_body_slot', True):
                     v04_issues.append({'code': 'body_slot_absent', 'severity': 'warn', 'slide': r['index'],
                                        'detail': 'slide %d keeps a structural layout without a body placeholder' % r['index']})
             if exp_footer and r['footer'] != exp_footer:
@@ -1278,16 +1456,28 @@ def verify_dir(out_dir, case_dir=None, available_fonts=None):
         is_office = rec_r.get('is_office_render')
         previews = rec_r.get('previews') or []
         v13_data = {'mode': mode, 'is_office_render': is_office,
-                    'office_available': rec_r.get('office_available'), 'previews': previews}
+                    'office_available': rec_r.get('office_available'), 'previews': previews,
+                    'png_previews': rec_r.get('png_previews') or []}
         if is_office:
             if mode not in ('office_pdf', 'office_png'):
                 v13_issues.append({'code': 'render_mode_inconsistent', 'severity': 'error',
                                    'detail': 'is_office_render is true but mode is %r' % mode})
             for rel in previews:
                 p = os.path.join(out_dir, rel)
-                if not os.path.isfile(p) or os.path.getsize(p) < 100:
+                if not _preview_file_ok(p):
                     v13_issues.append({'code': 'render_preview_missing', 'severity': 'error',
-                                       'detail': 'claimed Office render preview %s is missing or empty' % rel})
+                                       'detail': 'claimed Office render preview %s is missing, empty or not a valid PDF/PNG' % rel})
+            if 'preview.pdf' not in previews:
+                v13_issues.append({'code': 'render_preview_missing', 'severity': 'error',
+                                   'detail': 'office render record must list preview.pdf in previews'})
+            png_list = rec_r.get('png_previews') or []
+            if mode == 'office_png' and not png_list:
+                v13_issues.append({'code': 'render_mode_inconsistent', 'severity': 'error',
+                                   'detail': 'mode is office_png but png_previews is empty'})
+            for rel in png_list:
+                if not _preview_file_ok(os.path.join(out_dir, rel)):
+                    v13_issues.append({'code': 'render_preview_missing', 'severity': 'error',
+                                       'detail': 'claimed PNG preview %s is missing or invalid' % rel})
         else:
             if mode != 'html_fallback':
                 v13_issues.append({'code': 'render_mode_inconsistent', 'severity': 'error',

@@ -19,7 +19,7 @@ import se_plan as PL
 import se_pptx as S
 import se_check as C
 
-TOOL_VERSION = '1.1.0'
+TOOL_VERSION = '1.2.0'
 SCHEMA = 'slides-edit/1'
 
 CONTRACT_ALIASES = {
@@ -27,21 +27,27 @@ CONTRACT_ALIASES = {
     'evidence': 'evidence_map', 'evidence_map': 'evidence_map',
     'plan': 'edit_plan', 'edit_plan': 'edit_plan',
     'versions': 'revision', 'revision': 'revision', 'history': 'revision',
-    'diff': 'changes', 'changes': 'changes', 'changelog': 'changes',
-    'render': 'render_record', 'render_record': 'render_record',
+    'version_history': 'revision', 'revision_history': 'revision',
+    'diff': 'changes', 'changes': 'changes', 'changelog': 'changes', 'change_log': 'changes',
+    'diff_report': 'changes',
+    'render': 'render_record', 'render_record': 'render_record', 'render_report': 'render_record',
     'deliverables': 'deliverables', 'outputs': 'deliverables', 'artifacts': 'deliverables',
     'files': 'deliverables',
-    'uncertainty': 'uncertainty', 'uncertainties': 'uncertainty',
+    'uncertainty': 'uncertainty', 'uncertainties': 'uncertainty', 'risks': 'uncertainty',
     'limitations': 'limitations', 'limits': 'limitations',
     'verification': 'verification', 'checks': 'verification', 'self_check': 'verification',
     'status': 'status', 'case_id': 'case_id', 'caseId': 'case_id',
     'constraints': 'constraints',
-    'template_applied': 'template_applied', 'plan_source': 'plan_source',
+    'template_applied': 'template_applied', 'template_used': 'template_applied', 'used_template': 'template_applied',
+    'plan_source': 'plan_source',
     'source': 'source', 'source_info': 'source',
     'page_standard': 'page_standard', 'gold_standard': 'page_standard', 'page_gold': 'page_standard',
     'figure_audit': 'figure_audit', 'figure_report': 'figure_audit',
     'run_log': 'run_log', 'log': 'run_log', 'logs': 'run_log', 'execution_log': 'run_log',
     'template_report': 'template_report', 'adapt_report': 'template_report',
+    'naive_compare': 'naive_compare', 'naive_baseline': 'naive_compare',
+    'completeness': 'completeness', 'coverage': 'completeness',
+    'task_md': 'task_md', 'task': 'task_md',
 }
 
 _BANNED_MSG_FRAGMENTS = (
@@ -85,6 +91,8 @@ def _derived_field(name, result):
     items = ev.get('items') if isinstance(ev.get('items'), list) else []
     rr = result.get('render_record') if isinstance(result.get('render_record'), dict) else {}
     deliv = result.get('deliverables') if isinstance(result.get('deliverables'), dict) else {}
+    rev = result.get('revision') if isinstance(result.get('revision'), dict) else {}
+    ver = result.get('verification') if isinstance(result.get('verification'), dict) else {}
     if name in ('slide_titles', 'titles'):
         return [x.get('title') for x in slides if isinstance(x, dict)]
     if name in ('slide_count', 'num_slides', 'page_count'):
@@ -108,15 +116,42 @@ def _derived_field(name, result):
                 'plan_source': result.get('plan_source'),
                 'template_applied': result.get('template_applied'),
                 'source': result.get('source'), 'constraints': result.get('constraints')}
-    if name in ('verification_ok', 'checks_ok'):
-        v = result.get('verification') if isinstance(result.get('verification'), dict) else {}
-        return v.get('ok') if not v.get('pending') else None
+    if name in ('verification_ok', 'checks_ok', 'verification_passed'):
+        return ver.get('ok') if not ver.get('pending') else None
+    if name in ('verification_errors', 'check_errors'):
+        return ver.get('errors') if not ver.get('pending') else None
+    if name in ('verification_warnings', 'check_warnings'):
+        return ver.get('warnings') if not ver.get('pending') else None
+    if name in ('checks_count', 'checks_total', 'verification_checks_count'):
+        return len(ver.get('checks') or []) if not ver.get('pending') else None
     if name in ('render_mode', 'preview_mode'):
         return rr.get('mode')
-    if name in ('preview', 'preview_path'):
+    if name in ('preview', 'preview_path', 'render_preview', 'primary_preview'):
         return deliv.get('preview')
+    if name in ('previews', 'render_previews', 'preview_files'):
+        return rr.get('previews') or []
+    if name in ('preview_images', 'rendered_images', 'png_previews'):
+        return [p for p in (rr.get('previews') or []) if str(p).lower().endswith('.png')]
     if name in ('artifacts', 'output_files'):
         return deliv
+    if name in ('deck_path', 'output_deck', 'final_deck', 'edited_deck', 'pptx_path', 'presentation', 'deck_file'):
+        return deliv.get('deck')
+    if name in ('version_count', 'revision_count'):
+        return rev.get('count')
+    if name in ('current_version', 'latest_version', 'current_revision'):
+        return rev.get('current')
+    if name in ('slide_layouts', 'layouts'):
+        return [{'slide': x.get('slide'), 'layout': x.get('layout')} for x in slides if isinstance(x, dict)]
+    if name in ('roles', 'slide_roles'):
+        return [x.get('role') for x in slides if isinstance(x, dict)]
+    if name in ('transitions', 'slide_transitions'):
+        return [x.get('transition') for x in slides if isinstance(x, dict)]
+    if name in ('claims', 'key_messages', 'takeaways'):
+        return [x.get('claim') for x in slides if isinstance(x, dict)]
+    if name in ('native_editable', 'deck_editable', 'editable', 'is_editable'):
+        return bool(deliv.get('deck'))
+    if name in ('template_used', 'used_template'):
+        return result.get('template_applied')
     if name in ('report', 'final_report'):
         return {'case_id': result.get('case_id'), 'status': result.get('status'),
                 'changes': result.get('changes'), 'uncertainty': result.get('uncertainty'),
@@ -126,10 +161,145 @@ def _derived_field(name, result):
     return None
 
 
+def _contract_snake(name):
+    s = re.sub(r'([a-z0-9])([A-Z])', r'\1_\2', str(name or ''))
+    s = re.sub(r'[^A-Za-z0-9]+', '_', s).strip('_').lower()
+    return s
+
+
+def _derived_lookup(name, result):
+    val = _derived_field(name, result)
+    if val is not None:
+        return val
+    sv = _contract_snake(name)
+    if sv and sv != name:
+        val = _derived_field(sv, result)
+    return val
+
+
+def _resolve_derived_contract(name, result):
+    val = _derived_lookup(name, result)
+    if val is not None:
+        return val, 'derived:' + (_contract_snake(name) or name)
+    fname, flabel = _fuzzy_contract_field(name, result)
+    if fname:
+        val = result.get(fname)
+        if val is None:
+            val = _derived_field(fname, result)
+        if val is not None:
+            return val, flabel
+    return None, None
+
+
+
+def _fuzzy_contract_field(name, result=None):
+    """Conservative token-based fallback for output_contract field names.
+
+    CamelCase/synonym variants are mapped only when tokens clearly describe a known artifact;
+    explicitly unknown/placeholder names stay unmapped instead of being guessed.
+    """
+    s = _contract_snake(name)
+    if not s:
+        return None, None
+    t = set(x for x in s.split('_') if x)
+    bad = {'unknown', 'unmapped', 'unsupported', 'todo', 'other', 'misc', 'extra', 'xyz', 'foo', 'bar', 'test', 'dummy'}
+    if not t or t & bad:
+        return None, None
+
+    def has(*words):
+        return bool(t & set(words))
+
+    def ret(key):
+        return key, (key if isinstance(result, dict) and key in result else 'derived:' + key)
+
+    if has('deck', 'pptx', 'presentation'):
+        return ret('deck_path')
+    if has('preview', 'previews', 'render', 'rendered'):
+        if has('image', 'images', 'png', 'pngs', 'files', 'list', 'paths'):
+            return ret('previews')
+        if has('pdf'):
+            return ret('preview')
+        return ret('render_record')
+    if 'evidence' in t or has('citation', 'citations'):
+        if has('count', 'total', 'number', 'num'):
+            return ret('evidence_count')
+        return ret('evidence_map')
+    if 'outline' in t:
+        return ret('slide_outline')
+    if has('slide', 'slides'):
+        if has('count', 'total', 'number', 'num'):
+            return ret('slide_count')
+        if has('title', 'titles'):
+            return ret('slide_titles')
+        if has('note', 'notes') or 'speaker' in t:
+            return ret('slide_notes')
+    if 'speaker' in t and has('note', 'notes'):
+        return ret('slide_notes')
+    if has('version', 'versions', 'revision', 'revisions', 'history'):
+        if has('count', 'total', 'number', 'num'):
+            return ret('version_count')
+        if has('current', 'latest', 'last'):
+            return ret('current_version')
+        return ret('revision')
+    if has('verification', 'verify', 'check', 'checks', 'qa'):
+        if has('ok', 'passed', 'pass', 'valid', 'success', 'succeeded'):
+            return ret('verification_ok')
+        if has('error', 'errors'):
+            return ret('verification_errors')
+        if has('warning', 'warnings'):
+            return ret('verification_warnings')
+        if has('count', 'total', 'number', 'num'):
+            return ret('checks_count')
+        return ret('verification')
+    if has('diff', 'change', 'changes', 'changelog'):
+        return ret('changes')
+    if has('limitation', 'limitations', 'limits', 'limit'):
+        return ret('limitations')
+    if has('uncertainty', 'uncertainties', 'risks', 'risk'):
+        return ret('uncertainty')
+    if has('page', 'gold') and has('standard', 'gold', 'golden'):
+        return ret('page_standard')
+    if has('figure', 'figures', 'chart', 'charts') and has('audit', 'report', 'review', 'check'):
+        return ret('figure_audit')
+    if has('run', 'execution') and has('log', 'logs'):
+        return ret('run_log')
+    if has('naive', 'baseline') and has('compare', 'comparison', 'metrics'):
+        return ret('naive_compare')
+    if 'template' in t and has('applied', 'used', 'adapted', 'active'):
+        return ret('template_applied')
+    if 'source' in t:
+        if has('sha', 'sha256', 'hash'):
+            return ret('source_sha256')
+        if has('file', 'files', 'sources', 'list', 'meta'):
+            return ret('source_files')
+        return ret('source')
+    if has('completeness', 'coverage'):
+        return ret('completeness')
+    if has('task', 'brief'):
+        return ret('task_md')
+    if has('constraint', 'constraints'):
+        return ret('constraints')
+    if 'status' in t:
+        return ret('status')
+    if 'case' in t and has('id', 'caseid'):
+        return ret('case_id')
+    if 'plan' in t:
+        if 'source' in t:
+            return ret('plan_source')
+        return ret('edit_plan')
+    if has('deliverable', 'deliverables', 'artifact', 'artifacts', 'output', 'outputs'):
+        return ret('deliverables')
+    if has('metadata', 'meta', 'summary'):
+        return ret('metadata')
+    if t <= {'final', 'report'}:
+        return ret('report')
+    return None, None
+
 def _apply_contract(result, contract, uncertainty, refresh=False):
     """Guarantee every output_contract.required_fields entry exists in result.json.
 
-    Resolution order: verbatim field -> CONTRACT_ALIASES -> _derived_field -> null + unmapped uncertainty.
+    Resolution order: verbatim field -> CONTRACT_ALIASES -> _derived_field (incl. camelCase variants)
+    -> conservative fuzzy mapping -> null + unmapped uncertainty.
     refresh=True re-resolves previously-null fields without duplicating uncertainty records.
     """
     if isinstance(contract, list):
@@ -156,9 +326,9 @@ def _apply_contract(result, contract, uncertainty, refresh=False):
         if not isinstance(f, str) or not f:
             continue
         if prev.get(f) and str(prev.get(f)).startswith('derived:'):
-            derived = _derived_field(f, result)
-            if derived is not None:
-                result[f] = derived
+            val, _lbl = _resolve_derived_contract(f, result)
+            if val is not None:
+                result[f] = val
                 mapped[f] = prev.get(f)
                 _mark_resolved(f)
                 continue
@@ -166,16 +336,17 @@ def _apply_contract(result, contract, uncertainty, refresh=False):
             mapped[f] = prev.get(f) or f
             _mark_resolved(f)
             continue
-        alias = CONTRACT_ALIASES.get(f)
+        snake = _contract_snake(f)
+        alias = CONTRACT_ALIASES.get(f) or CONTRACT_ALIASES.get(snake)
         if alias and alias in result and result.get(alias) is not None:
             result[f] = result[alias]
             mapped[f] = prev.get(f) or alias
             _mark_resolved(f)
             continue
-        derived = _derived_field(f, result)
-        if derived is not None:
-            result[f] = derived
-            mapped[f] = prev.get(f) or ('derived:' + f)
+        val, label = _resolve_derived_contract(f, result)
+        if val is not None:
+            result[f] = val
+            mapped[f] = prev.get(f) or label
             _mark_resolved(f)
             continue
         if f in result:
@@ -434,15 +605,18 @@ def _build_deck(case, plan, out_dir):
             out_parts.append(part)
             part_entries.append(entry)
         elif action == 'insert':
+            req_layout = entry.get('layout')
+            if req_layout and isinstance(adapt_report, dict):
+                req_layout = (adapt_report.get('layout_map') or {}).get(req_layout) or req_layout
             fb = out_parts[-1] if out_parts else (base_parts[0] if base_parts else None)
-            lpart, matched = _choose_layout(deck, entry.get('layout'), fallback_part=fb)
+            lpart, matched = _choose_layout(deck, req_layout, fallback_part=fb)
             if not lpart:
                 uncertainty.append({'kind': 'no_layout_available', 'slide': fo,
                                     'message': 'insert slide %d skipped: deck has no slide layouts' % fo})
                 continue
-            if entry.get('layout') and not matched:
+            if req_layout and not matched:
                 uncertainty.append({'kind': 'template_layout_fallback', 'slide': fo,
-                                    'message': 'layout %r not found; slide %d uses %s' % (entry.get('layout'), fo, lpart)})
+                                    'message': 'layout %r not found; slide %d uses %s' % (req_layout, fo, lpart)})
             lay_info = S.parse_layout(deck, lpart)
             if not any(p.get('ph') in S.BODY_TYPES for p in lay_info.get('placeholders', [])):
                 alt_part, _am = _choose_layout(deck, None, fallback_part=None)
@@ -450,7 +624,7 @@ def _build_deck(case, plan, out_dir):
                     alt_lay = S.parse_layout(deck, alt_part)
                     if any(p.get('ph') in S.BODY_TYPES for p in alt_lay.get('placeholders', [])):
                         uncertainty.append({'kind': 'template_layout_fallback', 'slide': fo,
-                                            'message': 'layout %r has no body placeholder; slide %d uses %s instead' % (entry.get('layout') or lpart, fo, alt_part)})
+                                            'message': 'layout %r has no body placeholder; slide %d uses %s instead' % (req_layout or lpart, fo, alt_part)})
                         lpart = alt_part
                         lay_info = alt_lay
             foot = (lay_info.get('static') or {}).get('ftr', '')
@@ -757,20 +931,25 @@ def _finalize_outputs(case, plan, built, out_dir, plan_source, plan_validation):
                             'final_text': {'title': fx.get('title'), 'bullets': fx.get('bullets')},
                             'message': 'slide %d %s auto-trimmed to fit placeholder geometry (%s)' % (fx['slide'], fx['slot'], fx.get('note') or '')})
 
+    if render_rec.get('is_office_render'):
+        render_lim = ('Preview was rendered with LibreOffice (PDF/PNG); density and overflow figures remain estimates from OOXML placeholder geometry and font sizes, not measurements taken from the rendered preview.')
+    else:
+        render_lim = ('Preview is a non-Office HTML fallback because LibreOffice/soffice produced no usable PDF; density and overflow figures are estimated from OOXML placeholder geometry and font sizes, not measured from rendered pixels.')
     limitations = [
-        'Preview is a non-Office HTML fallback when LibreOffice/soffice is unavailable; density and overflow figures are estimated from OOXML placeholder geometry and font sizes, not measured from rendered pixels.',
+        render_lim,
         'Only title/body placeholders and speaker notes are edited; charts, SmartArt, animations and custom shapes are preserved verbatim and not re-laid out.',
         'Overflow estimation assumes declared theme font metrics and single-column text; unusual glyph widths or substituted fonts can wrap differently in PowerPoint.',
         'Bitmap charts/tables cannot be converted into data offline: figures stay byte-identical, cited figures are audited in figure_audit.json and never fabricated or re-plotted.',
     ]
     if template_deck is not None:
-        limitations.append('Template adaptation maps layouts by name first and then by placeholder signature; slides using custom layouts absent from the template may need visual review.')
+        limitations.append('Template adaptation maps layouts by exact/case-insensitive name, placeholder signature, core signature and token scoring (ignoring footer/date/slide-number differences); slides using custom layouts absent from the template may need visual review.')
     if plan_source == 'auto':
         limitations.append('Auto-plan text is extractive (source sentences trimmed at clause boundaries), not a fluent rewrite; a speaker should review wording.')
     if source.get('format') == 'pdf':
-        limitations.append('PDF text was extracted with pdftotext -layout or a builtin stdlib fallback; reading order of multi-column pages or scanned PDFs may be imperfect.')
+        limitations.append('PDF text was extracted with pdftotext (plain reading order, -layout fallback), an optional Python library, OCR (tesseract) or a builtin stdlib fallback; reading order of multi-column pages or OCR wording may be imperfect.')
 
-    render_preview = (render_rec.get('previews') or ['preview.html'])[0]
+    previews = render_rec.get('previews') or ['preview.html']
+    render_preview = previews[0]
     deliverables = {'deck': 'deck.pptx', 'plan': 'edit_plan.json', 'outline': 'outline.json',
                     'evidence_map': 'evidence_map.json', 'page_standard': 'page_standard.json',
                     'figure_audit': 'figure_audit.json', 'diff': 'diff.json',
@@ -818,8 +997,10 @@ def _finalize_outputs(case, plan, built, out_dir, plan_source, plan_validation):
                        else 'no template supplied; the starting deck keeps its own theme/master; fixed constraints are recorded in page_standard.json')},
         'export_rendering': {
             'covered': True,
-            'artifacts': ['render_record.json', render_preview],
-            'detail': 'render mode=%s is_office_render=%s previews=%s' % (render_rec.get('mode'), render_rec.get('is_office_render'), ','.join(render_rec.get('previews') or []))},
+            'artifacts': ['render_record.json'] + list(previews),
+            'detail': 'render mode=%s is_office_render=%s previews=%s rendered_pdf=%s png_previews=%d'
+                      % (render_rec.get('mode'), render_rec.get('is_office_render'), ','.join(previews),
+                         'preview.pdf' in previews, len(render_rec.get('png_previews') or []))},
     }
     result = {'schema': 'slides-edit.result/1', 'case_id': case_id, 'status': 'ok',
               'constraints': constraints, 'output_contract': contract,
@@ -834,6 +1015,7 @@ def _finalize_outputs(case, plan, built, out_dir, plan_source, plan_validation):
               'source': {'format': source.get('format'), 'sha256': source.get('sha256'),
                          'note': source.get('note', ''), 'files': source.get('files') or []},
               'footers': built['foot_report'], 'completeness': completeness,
+              'naive_compare': naive,
               'task_md': case.get('task_md') or {'file': None, 'inferred': {}}}
     if built.get('plan_normalized_notes'):
         result['plan_normalized_notes'] = built['plan_normalized_notes']

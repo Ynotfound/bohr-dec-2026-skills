@@ -171,11 +171,12 @@ def write_rels(deck, part, rels):
 def resolve_target(part, rel):
     if not rel or rel.get('mode') == 'External':
         return None
-    t = rel.get('target') or ''
+    t = (rel.get('target') or '').replace('\\', '/')
     if t.startswith('/'):
-        return t.lstrip('/')
+        return posixpath.normpath(t.lstrip('/'))
     d = posixpath.dirname(part)
-    return posixpath.normpath(posixpath.join(d, t)) if d else posixpath.normpath(t)
+    out = posixpath.normpath(posixpath.join(d, t)) if d else posixpath.normpath(t)
+    return out.lstrip('/')
 
 
 def relative_target(from_part, to_part):
@@ -439,7 +440,7 @@ def theme_of_master(deck, master_part):
 
 
 def parse_layout(deck, layout_part):
-    info = {'part': layout_part, 'name': '', 'placeholders': [], 'static': {}, 'has_sldnum': False,
+    info = {'part': layout_part, 'name': '', 'type': '', 'placeholders': [], 'static': {}, 'has_sldnum': False,
             'sha': sha(deck.parts.get(layout_part, b''))}
     if not layout_part or layout_part not in deck.parts:
         return info
@@ -447,6 +448,7 @@ def parse_layout(deck, layout_part):
     cs = root.find(P_('cSld'))
     if cs is not None:
         info['name'] = cs.get('name') or ''
+    info['type'] = root.get('type') or ''
     spTree = cs.find(P_('spTree')) if cs is not None else None
     if spTree is None:
         return info
@@ -1062,7 +1064,7 @@ def template_meta(deck):
             if not lp or lp not in deck.parts:
                 continue
             pl = parse_layout(deck, lp)
-            layouts.append({'part': lp, 'name': pl['name'],
+            layouts.append({'part': lp, 'name': pl['name'], 'type': pl.get('type', ''),
                             'placeholders': [p['ph'] for p in pl['placeholders']],
                             'static': pl['static'], 'has_sldnum': pl['has_sldnum']})
         masters.append({'part': mp, 'placeholders': [p['ph'] for p in m['placeholders']],
@@ -1090,6 +1092,23 @@ def adapt_to_template(deck, template):
         report['reason'] = 'already_matches_template'
         return deck.copy(), report
     out = deck.copy()
+    # Snapshot old layout metadata before template layout parts overwrite the same part names;
+    # otherwise layout matching would compare template layouts with themselves.
+    old_layout_by_part = {}
+    for m in template_meta(out)['masters']:
+        for l in m['layouts']:
+            lp = l.get('part')
+            if lp and lp not in old_layout_by_part and lp in out.parts:
+                old_layout_by_part[lp] = parse_layout(out, lp)
+    old_slide_layouts = {}
+    for e in pres_entries(out):
+        lp = layout_of_slide(out, e['part'])
+        old_lay = old_layout_by_part.get(lp)
+        if old_lay is None:
+            old_lay = parse_layout(out, lp)
+            if lp:
+                old_layout_by_part[lp] = old_lay
+        old_slide_layouts[e['part']] = (lp, old_lay)
     prefixes = TPL_PREFIXES + ('ppt/media/', 'ppt/notesMasters/')
     tpl_parts = sorted(n for n in template.parts if any(n.startswith(p) for p in prefixes))
     tpl_set = set(tpl_parts)
@@ -1188,26 +1207,76 @@ def adapt_to_template(deck, template):
     tlayouts = []
     for m in tmeta['masters']:
         tlayouts.extend(m['layouts'])
-    by_name = {}
-    by_sig = {}
+    by_name, by_name_ci, by_sig, by_core = {}, {}, {}, {}
     for l in tlayouts:
         by_name.setdefault(l['name'], l)
+        if (l['name'] or '').strip():
+            by_name_ci.setdefault(l['name'].strip().lower(), l)
         by_sig.setdefault(tuple(sorted(l['placeholders'])), l)
+        by_core.setdefault(tuple(sorted(p for p in l['placeholders'] if p not in ('ftr', 'sldNum', 'dt', 'hdr'))), l)
+
+    def _core(phs):
+        return set(p for p in phs if p not in ('ftr', 'sldNum', 'dt', 'hdr'))
+
+    def _score(old_core, old_type, old_has_body, old_has_title, old_ctr, lay):
+        l_core = _core(lay['placeholders'])
+        union = old_core | l_core
+        jac = (len(old_core & l_core) / float(len(union))) if union else 1.0
+        sc = 3.0 * jac
+        if old_type and lay.get('type') and old_type == lay.get('type'):
+            sc += 1.0
+        l_has_body = any(p in ('body', 'obj') for p in lay['placeholders'])
+        l_has_title = any(p in TITLE_TYPES for p in lay['placeholders'])
+        l_ctr = 'ctrTitle' in lay['placeholders']
+        if old_has_body == l_has_body:
+            sc += 0.75
+        if old_has_title == l_has_title:
+            sc += 0.5
+        if old_ctr == l_ctr:
+            sc += 0.25
+        return sc
+
+    def _pick_layout(old_lay):
+        old_name = old_lay.get('name', '')
+        old_phs = [p['ph'] for p in old_lay.get('placeholders', [])]
+        old_sig = tuple(sorted(old_phs))
+        old_core = tuple(sorted(_core(old_phs)))
+        if old_name in by_name:
+            return by_name[old_name], 'name'
+        low = (old_name or '').strip().lower()
+        if low and low in by_name_ci:
+            return by_name_ci[low], 'name_ci'
+        if old_sig in by_sig:
+            return by_sig[old_sig], 'signature'
+        if old_core in by_core:
+            return by_core[old_core], 'core_signature'
+        old_type = old_lay.get('type', '')
+        old_has_body = any(p in ('body', 'obj') for p in old_phs)
+        old_has_title = any(p in TITLE_TYPES for p in old_phs)
+        old_ctr = 'ctrTitle' in old_phs
+        best, best_score = None, -1.0
+        for lay in tlayouts:
+            sc = _score(set(old_core), old_type, old_has_body, old_has_title, old_ctr, lay)
+            if sc > best_score:
+                best, best_score = lay, sc
+        if best is not None and best_score > 0:
+            return best, 'scored'
+        return tlayouts[0], 'fallback'
+
     _proot, entries = pres_root(out)
     for e in entries:
         part = e['part']
-        old_lp = layout_of_slide(out, part)
-        old_lay = parse_layout(out, old_lp)
+        old_lp, old_lay = old_slide_layouts.get(part) or (layout_of_slide(out, part), {})
         old_name = old_lay.get('name', '')
-        old_sig = tuple(sorted(p['ph'] for p in old_lay.get('placeholders', [])))
-        target = by_name.get(old_name) or by_sig.get(old_sig) or tlayouts[0]
+        target, matched_by = _pick_layout(old_lay)
         srels = read_rels(out, part)
         for _rid, rel in srels.items():
             if rel['type'].endswith('/slideLayout'):
                 rel['target'] = relative_target(part, target['part'])
         write_rels(out, part, srels)
         report['layout_map'][old_name or (old_lp or '')] = target['name']
-        report['slide_layouts'].append({'slide': e['index'], 'from': old_name, 'to': target['name']})
+        report['slide_layouts'].append({'slide': e['index'], 'from': old_name, 'to': target['name'],
+                                        'matched_by': matched_by})
         new_lay = parse_layout(out, target['part'])
         new_bytes, stripped = strip_explicit_style(out.parts[part])
         if stripped:
@@ -1222,6 +1291,12 @@ def adapt_to_template(deck, template):
             report['footers_added'] += 1
         if res['sldnum'] == 'added':
             report['sldnum_added'] += 1
+    for lp, old_lay in sorted(old_layout_by_part.items()):
+        old_name = old_lay.get('name', '')
+        key = old_name or lp
+        if key and key not in report['layout_map']:
+            tgt_lay, _tgt_mb = _pick_layout(old_lay)
+            report['layout_map'][key] = tgt_lay['name']
     if '[Content_Types].xml' in template.parts:
         tct = ET.fromstring(template.parts['[Content_Types].xml'])
         for el in tct.findall(q(CT, 'Default')):
@@ -1283,6 +1358,7 @@ def diff_decks(baseline, final, plan_map=None):
         page = {'slide': i + 1, 'action': action, 'baseline_present': b is not None, 'final_present': f is not None,
                 'baseline_title': b['title'] if b else None, 'final_title': f['title'] if f else None,
                 'baseline_bullets': b['body'] if b else [], 'final_bullets': f['body'] if f else [],
+                'baseline_notes': b['notes'] if b else '', 'final_notes': f['notes'] if f else '',
                 'title_changed': title_changed, 'bullets_changed': bullets_changed, 'notes_changed': notes_changed,
                 'slide_xml_identical': xml_identical, 'text_changed': text_changed, 'restyled_only': restyled_only,
                 'pictures_identical': bool(b and f and b['pictures'] == f['pictures']),

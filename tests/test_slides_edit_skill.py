@@ -1156,3 +1156,490 @@ class PlanningAndEvidenceTest(TmpCase):
         self.assertEqual(eff["edited_evidence_quotes"], nc["edited"]["evidence_quotes"])
         self.assertEqual(eff["naive_overflow_slides"], nc["naive"]["overflow_slides"])
         self.assertEqual(eff["edited_overflow_slides"], nc["edited"]["overflow_slides"])
+
+
+class Round4RenderAndLayoutTest(TmpCase):
+    def _tiny_deck(self):
+        spec = {"name": "render-deck", "layouts": [{"name": "L", "type": "obj", "placeholders": [
+            {"type": "title", "x": 0.8, "y": 0.4, "cx": 11.8, "cy": 1.2, "sz": 3200},
+            {"type": "body", "x": 0.8, "y": 1.9, "cx": 11.8, "cy": 4.5, "sz": 2000}]}],
+            "slides": [{"layout": "L", "title": "Preview", "body": ["Short bullet."]}]}
+        return S.build_deck_from_spec(spec)
+
+    def test_office_pipeline_env_override_pngs_and_v13(self):
+        import os
+        import types
+        deck = self._tiny_deck()
+        out = self.tmp / "out"
+        out.mkdir()
+        deck_path = self.tmp / "deck.pptx"
+        deck.write(str(deck_path))
+        orig_env = dict(os.environ)
+        orig_which = C.shutil.which
+        orig_glob = C.glob.glob
+        try:
+            fake_bin = self.tmp / "fake-soffice"
+            fake_bin.write_text("#!/bin/sh\n", encoding="utf8")
+            os.environ["SLIDES_EDIT_SOFFICE"] = str(fake_bin)
+            self.assertEqual(C._find_office_binary(), str(fake_bin))
+            os.environ["SLIDES_EDIT_SOFFICE"] = "no-such-soffice-binary-xyz"
+            C.shutil.which = lambda name: None
+            C.glob.glob = lambda pat: []
+            for key in ("SOFFICE_BIN", "LIBREOFFICE_BIN", "OFFICE_RENDERER_BIN", "ProgramFiles", "ProgramFiles(x86)"):
+                os.environ.pop(key, None)
+            self.assertIsNone(C._find_office_binary())
+        finally:
+            os.environ.clear()
+            os.environ.update(orig_env)
+            C.shutil.which = orig_which
+            C.glob.glob = orig_glob
+
+        rdir = self.tmp / "rconv"
+        rdir.mkdir()
+        calls = []
+        orig_run = C.subprocess.run
+
+        def fake_run(cmd, **kw):
+            calls.append(list(cmd))
+            if len(calls) == 1:
+                return types.SimpleNamespace(returncode=1, stdout=b"", stderr=b"first attempt failed")
+            outdir = cmd[cmd.index("--outdir") + 1]
+            with open(os.path.join(outdir, "fake.pdf"), "wb") as fh:
+                fh.write(b"%PDF-1.4\n" + b"0" * 600)
+            return types.SimpleNamespace(returncode=0, stdout=b"ok", stderr=b"")
+
+        try:
+            C.subprocess.run = fake_run
+            ok, src, err = C._run_office_convert("fake-soffice", str(deck_path), str(rdir))
+        finally:
+            C.subprocess.run = orig_run
+        self.assertTrue(ok)
+        self.assertEqual(err, "")
+        self.assertTrue(src.endswith("fake.pdf"))
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(any(a.startswith("-env:UserInstallation=") for a in calls[0]))
+        self.assertFalse(any(a.startswith("-env:UserInstallation=") for a in calls[1]))
+
+        pdf_bytes = b"%PDF-1.4\n" + b"1" * 600
+        png_ok = b"\x89PNG\r\n\x1a\n" + b"2" * 200
+        orr = self.tmp / "srv.pdf"
+        orr.write_bytes(pdf_bytes)
+        orig_find, orig_conv, orig_png = C._find_office_binary, C._run_office_convert, C._render_pngs
+        try:
+            C._find_office_binary = lambda: "fake-soffice"
+            C._run_office_convert = lambda office, dp, rd: (True, str(orr), "")
+            C._render_pngs = lambda pdf_path, out_dir, max_pages=12: (
+                ["preview-01.png"], "Rendered 1 PNG preview(s) with pdftoppm at 80 dpi.")
+            rec = C.render_deck(deck, str(deck_path), str(out))
+        finally:
+            C._find_office_binary, C._run_office_convert, C._render_pngs = orig_find, orig_conv, orig_png
+        self.assertEqual(rec["mode"], "office_png")
+        self.assertTrue(rec["is_office_render"])
+        self.assertEqual(rec["renderer"], "libreoffice+poppler")
+        self.assertEqual(rec["previews"], ["preview.pdf", "preview-01.png"])
+        self.assertEqual(rec["png_previews"], ["preview-01.png"])
+        self.assertEqual(rec["banner"], "")
+        self.assertTrue((out / "preview.pdf").is_file())
+        (out / "preview-01.png").write_bytes(png_ok)
+        deck.write(str(out / "deck.pptx"))
+        jdump(out / "render_record.json", rec)
+        jdump(out / "result.json", {"limitations": [], "uncertainty": []})
+        ver = C.verify_dir(str(out), available_fonts=[])
+        self.assertTrue(check_by_id(ver, "V13")["ok"], check_by_id(ver, "V13")["issues"])
+        (out / "preview-01.png").write_bytes(b"not-a-png" + b"x" * 200)
+        ver2 = C.verify_dir(str(out), available_fonts=[])
+        self.assertIn("render_preview_missing", issue_codes(check_by_id(ver2, "V13")))
+        bad_rec = dict(rec, mode="office_png", png_previews=[])
+        jdump(out / "render_record.json", bad_rec)
+        ver3 = C.verify_dir(str(out), available_fonts=[])
+        self.assertIn("render_mode_inconsistent", issue_codes(check_by_id(ver3, "V13")))
+
+        out2 = self.tmp / "fallback_out"
+        out2.mkdir()
+        try:
+            C._find_office_binary = lambda: "fake-soffice"
+            C._run_office_convert = lambda office, dp, rd: (False, None, "conversion failed")
+            rec2 = C.render_deck(deck, str(deck_path), str(out2))
+        finally:
+            C._find_office_binary, C._run_office_convert = orig_find, orig_conv
+        self.assertEqual(rec2["mode"], "html_fallback")
+        self.assertFalse(rec2["is_office_render"])
+        self.assertTrue(rec2["office_available"])
+        self.assertEqual(rec2["office_binary"], "fake-soffice")
+        self.assertIn("produced no usable PDF", rec2["notes"][0])
+        self.assertTrue(rec2["density_estimated"])
+        self.assertEqual(rec2["png_previews"], [])
+        self.assertIn("\u975e Office \u6e32\u67d3", (out2 / "preview.html").read_text(encoding="utf8"))
+
+    def test_layout_matching_cascade_and_insert_layout_map(self):
+        import slides_edit as SE
+
+        def ph(t):
+            pos = {"title": (0.85, 0.45, 11.65, 1.35, 3200),
+                   "ctrTitle": (0.85, 1.55, 11.65, 1.5, 3600),
+                   "subTitle": (0.85, 3.35, 11.65, 1.3, 2200),
+                   "body": (0.85, 1.95, 11.65, 4.4, 2000),
+                   "obj": (0.85, 1.95, 11.65, 4.4, 2000),
+                   "dt": (0.85, 6.95, 3.0, 0.35, 1000),
+                   "ftr": (4.0, 6.95, 5.5, 0.35, 1000),
+                   "sldNum": (11.15, 6.95, 1.35, 0.35, 1000)}[t]
+            d = {"type": t, "x": pos[0], "y": pos[1], "cx": pos[2], "cy": pos[3], "sz": pos[4]}
+            if t == "ftr":
+                d["text"] = "SYNTH FOOTER"
+            return d
+
+        def lay(name, typ, types):
+            return {"name": name, "type": typ, "placeholders": [ph(t) for t in types]}
+
+        tpl = {"theme": {"name": "T", "major": "Calibri Light", "minor": "Calibri", "accent": "1F4E79", "text": "1F1F1F"},
+               "slides": [], "layouts": [
+                   lay("Core", "obj", ["title", "body", "ftr", "sldNum"]),
+                   lay("Bullets", "obj", ["title", "body", "ftr", "sldNum"]),
+                   lay("Section Divider", "secHead", ["title", "dt", "ftr", "sldNum"]),
+                   lay("Tpl Obj", "obj", ["title", "obj", "ftr", "sldNum"]),
+                   lay("Tpl Cover", "title", ["ctrTitle", "subTitle", "ftr", "sldNum"]),
+                   lay("Tpl Content", "obj", ["title", "body", "ftr", "sldNum"])]}
+        start = {"theme": {"name": "O", "major": "Times New Roman", "minor": "Arial", "accent": "7F3F00", "text": "222222"},
+                 "layouts": [
+                     lay("Bullets", "obj", ["title", "body", "ftr", "sldNum"]),
+                     lay("section divider", "secHead", ["title", "ftr", "sldNum"]),
+                     lay("Old Obj", "obj", ["title", "obj", "ftr", "sldNum"]),
+                     lay("Old Core", "obj", ["title", "body", "dt"]),
+                     lay("Legacy Cover", "title", ["ctrTitle", "body", "ftr", "sldNum"])],
+                 "slides": [
+                     {"layout": "Bullets", "title": "S1", "body": ["Body one."]},
+                     {"layout": "section divider", "title": "S2"},
+                     {"layout": "Old Obj", "title": "S3", "body": ["Body three."]},
+                     {"layout": "Old Core", "title": "S4", "body": ["Body four."]},
+                     {"layout": "Legacy Cover", "title": "S5", "body": ["Body five."]}]}
+        tpl_path = self.tmp / "template.pptx"
+        start_path = self.tmp / "starting.pptx"
+        S.build_deck_from_spec(tpl).write(str(tpl_path))
+        S.build_deck_from_spec(start).write(str(start_path))
+        adapted, report = S.adapt_to_template(S.Deck.from_file(str(start_path)), S.Deck.from_file(str(tpl_path)))
+        self.assertTrue(report["adapted"])
+        by_sl = {x["slide"]: x for x in report["slide_layouts"]}
+        self.assertEqual([by_sl[i]["matched_by"] for i in (1, 2, 3, 4, 5)],
+                         ["name", "name_ci", "signature", "core_signature", "scored"])
+        self.assertEqual(report["layout_map"]["Old Core"], "Core")
+        self.assertEqual(report["layout_map"]["Legacy Cover"], "Tpl Cover")
+        self.assertEqual(S.resolve_target("ppt/slides/slide1.xml", {"target": "..\\media\\image1.png", "mode": ""}),
+                         "ppt/media/image1.png")
+        self.assertEqual(S.resolve_target("ppt/slides/slide1.xml", {"target": "/ppt/media/x.png", "mode": ""}),
+                         "ppt/media/x.png")
+
+        src = self.tmp / "source.md"
+        src.write_text("Electrode A retained 87.3% after 1200 cycles.", encoding="utf8")
+        case = {"constraints": {"slide_count": 1, "max_bullets": 4, "max_bullet_chars": 100,
+                                "max_title_chars": 60, "notes_min_chars": 10},
+                "starting_deck": str(start_path), "template_pptx": str(tpl_path), "source": str(src)}
+        plan = {"schema": PL.SCHEMA, "slides": [
+            {"action": "insert", "layout": "Legacy Cover", "title": "Inserted", "bullets": ["Body point."],
+             "claim": "Body point.", "notes": "Speaker note for inserted slide.", "evidence": [], "reason": "insert test"}]}
+        built = SE._build_deck(case, plan, str(self.tmp / "build"))
+        self.assertNotIn("template_layout_fallback", [u.get("kind") for u in built["uncertainty"]])
+        summ = S.summary(built["final_deck"])["slides"]
+        self.assertEqual(len(summ), 1)
+        self.assertEqual(summ[0]["layout_name"], "Tpl Cover")
+        self.assertEqual(built["adapt_report"]["layout_map"]["Legacy Cover"], "Tpl Cover")
+
+
+class Round4PlanAndContractTest(TmpCase):
+    def test_pdf_external_order_ocr_cjk_and_notes_context(self):
+        import types
+        orig_which, orig_run = PL.shutil.which, PL.subprocess.run
+        calls = []
+
+        def fake_external_run(cmd, **kw):
+            calls.append(list(cmd))
+            if "-layout" in cmd:
+                return types.SimpleNamespace(returncode=0, stdout=b"Layout text 87.3%", stderr=b"")
+            return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+        try:
+            PL.shutil.which = lambda name: "pdftotext" if name == "pdftotext" else None
+            PL.subprocess.run = fake_external_run
+            txt, err = PL._pdf_external("paper.pdf")
+        finally:
+            PL.shutil.which, PL.subprocess.run = orig_which, orig_run
+        self.assertEqual(txt, "Layout text 87.3%")
+        self.assertIsNone(err)
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("-layout", calls[0])
+        self.assertIn("-layout", calls[1])
+
+        def fake_ocr_run(cmd, **kw):
+            if cmd[0] == "pdftoppm":
+                prefix = cmd[-1]
+                with open(prefix + "-1.png", "wb") as fh:
+                    fh.write(b"\x89PNG\r\n\x1a\n" + b"0" * 32)
+                return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+            if cmd[0] == "tesseract":
+                if "-l" in cmd:
+                    return types.SimpleNamespace(returncode=0, stdout=b"Scanned text 87.3%", stderr=b"")
+                return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+            return types.SimpleNamespace(returncode=1, stdout=b"", stderr=b"")
+
+        try:
+            PL.shutil.which = lambda name: name if name in ("tesseract", "pdftoppm") else None
+            PL.subprocess.run = fake_ocr_run
+            ocr_txt, ocr_note = PL._pdf_ocr("scan.pdf")
+        finally:
+            PL.shutil.which, PL.subprocess.run = orig_which, orig_run
+        self.assertIn("Scanned text 87.3%", ocr_txt)
+        self.assertIn("tesseract OCR", ocr_note)
+        self.assertIn("chi_sim+eng", ocr_note)
+        self.assertIn("1 page(s)", ocr_note)
+        self.assertIn("verify", ocr_note)
+
+        scan = self.tmp / "scan.pdf"
+        scan.write_bytes(b"%PDF-1.4\n%%EOF\n")
+        o_ext, o_lib, o_builtin, o_ocr = PL._pdf_external, PL._pdf_lib_extract, PL._pdf_builtin_extract, PL._pdf_ocr
+        try:
+            PL._pdf_external = lambda p: (None, None)
+            PL._pdf_lib_extract = lambda p: None
+            PL._pdf_builtin_extract = lambda data: ""
+            PL._pdf_ocr = lambda p: ("OCR says 91.2% retention.",
+                                     "text recognised with tesseract OCR (eng, 1 page(s); verify wording manually)")
+            rt, rnote = PL._read_pdf(str(scan))
+        finally:
+            PL._pdf_external, PL._pdf_lib_extract, PL._pdf_builtin_extract, PL._pdf_ocr = o_ext, o_lib, o_builtin, o_ocr
+        self.assertIn("91.2%", rt)
+        self.assertIn("tesseract OCR", rnote)
+
+        self.assertFalse(PL._is_low_value("\u7535\u6781\u6750\u6599\u5faa\u73af1200\u6b21\u540e\u5bb9\u91cf\u4fdd\u630187.3%\u3002"))
+        self.assertTrue(PL._is_low_value("\u7ed3\u679c\u89c1\u4e0b\u8868\u3002"))
+        self.assertTrue(PL._is_low_value("TODO fill this slide"))
+        self.assertTrue(PL._is_low_value("Value is 87.3%."))
+
+        zh = PL.make_notes("zh", "\u6838\u5fc3\u7ed3\u8bba", ["\u8981\u70b9\u4e00"], 80, context="\u6765\u6e90\u7ec6\u8282 87.3%")
+        self.assertIn("\u6765\u6e90\u7ec6\u8282 87.3%", zh)
+        en = PL.make_notes("en", "Core claim", ["point"], 80, context="Source detail 87.3%")
+        self.assertIn("Add this source context: Source detail 87.3%", en)
+
+        pool = [{"idx": 1, "text": "battery cycling retention was 87.3%"},
+                {"idx": 2, "text": "cycling data analysis"}]
+        best, _btxt = PL._slide_context(PL.tokens("battery retention after cycling"), pool, set())
+        self.assertEqual(best["idx"], 1)
+        best2, _btxt2 = PL._slide_context(PL.tokens("battery retention after cycling"), pool, {1})
+        self.assertEqual(best2["idx"], 2)
+
+        source = ("Electrode A retained 87.3% capacity after 1200 cycles at 1 C.\n"
+                  "Electrode B retained 91.2% capacity after 800 cycles at 2 C.\n"
+                  "Electrode B delivered 145 mAh g-1 at 0.5 C.")
+        baseline = [{"title": "Electrode A retained 87.3% capacity in 1200 cycles test", "body": ["x" * 130],
+                     "notes": "", "layout_name": "Title and Content",
+                     "placeholders": [{"ph": "title"}, {"ph": "body"}]}]
+        constraints = {"slide_count": 1, "max_bullets": 1, "max_bullet_chars": 80,
+                       "max_title_chars": 70, "notes_min_chars": 80, "language": "en"}
+        plan = PL.build_auto_plan(source, baseline, constraints)
+        slide = plan["slides"][0]
+        self.assertIn("Add this source context: Electrode B retained 91.2%", slide["notes"])
+        vres = PL.validate_plan(plan, constraints, 1, PL.norm_ws(source), baseline_slides=baseline)
+        self.assertTrue(vres["ok"], vres["issues"])
+
+    def test_contract_camelcase_fuzzy_and_derived_fields(self):
+        fields = ["caseId", "slideTitles", "slideCount", "speakerNotes", "evidenceCount",
+                  "finalDeckPath", "renderedPreviewFiles", "verificationOk", "verificationErrors",
+                  "versionCount", "currentVersion", "renderMode", "templateUsed",
+                  "nativeEditable", "naiveCompare", "totally_unmapped_xyz_field"]
+        case_dir = make_case(self.tmp, overrides={"output_contract": {"required_fields": fields}})
+        out = self.tmp / "out"
+        rc, stdout, err = run_cli("run", "--case", case_dir, "--out", out)
+        self.assertEqual(rc, 1, stdout + err)
+        res = jload(out / "result.json")
+        self.assertEqual(res["status"], "partial")
+        self.assertEqual(res["contract_field_unmapped"], ["totally_unmapped_xyz_field"])
+        self.assertIsNone(res["totally_unmapped_xyz_field"])
+        unmapped = [u for u in res["uncertainty"] if u.get("kind") == "contract_field_unmapped"]
+        self.assertEqual([u.get("field") for u in unmapped], ["totally_unmapped_xyz_field"])
+        cmap = res["contract_field_map"]
+        self.assertEqual(cmap["caseId"], "case_id")
+        self.assertEqual(cmap["slideTitles"], "derived:slide_titles")
+        self.assertEqual(cmap["slideCount"], "derived:slide_count")
+        self.assertEqual(cmap["speakerNotes"], "derived:speaker_notes")
+        self.assertEqual(cmap["evidenceCount"], "derived:evidence_count")
+        self.assertEqual(cmap["finalDeckPath"], "derived:deck_path")
+        self.assertEqual(cmap["renderedPreviewFiles"], "derived:previews")
+        self.assertEqual(cmap["verificationOk"], "derived:verification_ok")
+        self.assertEqual(cmap["verificationErrors"], "derived:verification_errors")
+        self.assertEqual(cmap["versionCount"], "derived:version_count")
+        self.assertEqual(cmap["currentVersion"], "derived:current_version")
+        self.assertEqual(cmap["renderMode"], "derived:render_mode")
+        self.assertEqual(cmap["templateUsed"], "template_applied")
+        self.assertEqual(cmap["nativeEditable"], "derived:native_editable")
+        self.assertEqual(cmap["naiveCompare"], "naive_compare")
+        self.assertIsNone(cmap["totally_unmapped_xyz_field"])
+        self.assertEqual(res["caseId"], res["case_id"])
+        self.assertEqual(res["slideTitles"], [s["title"] for s in res["slide_outline"]["slides"]])
+        self.assertEqual(res["slideCount"], len(res["slide_outline"]["slides"]))
+        self.assertEqual(len(res["speakerNotes"]), res["slideCount"])
+        self.assertGreaterEqual(res["evidenceCount"], 5)
+        self.assertEqual(res["finalDeckPath"], res["deliverables"]["deck"])
+        self.assertEqual(res["renderedPreviewFiles"], res["render_record"]["previews"])
+        self.assertEqual(res["verificationOk"], res["verification"]["ok"])
+        self.assertEqual(res["verificationErrors"], res["verification"]["errors"])
+        self.assertEqual(res["versionCount"], res["revision"]["count"])
+        self.assertEqual(res["currentVersion"], res["revision"]["current"])
+        self.assertEqual(res["renderMode"], res["render_record"]["mode"])
+        self.assertIs(res["templateUsed"], True)
+        self.assertIs(res["nativeEditable"], True)
+        self.assertEqual(res["naiveCompare"], res["naive_compare"])
+        self.assertIn("efficiency", res["naiveCompare"])
+
+    def test_output_contract_normalization_variants(self):
+        self.assertEqual(PL.normalize_output_contract(["a", " b "])["required_fields"], ["a", "b"])
+        self.assertEqual(PL.normalize_output_contract("x, y;z")["required_fields"], ["x", "y", "z"])
+        norm = PL.normalize_output_contract({"required_fields": ["one"], "description": "kept"})
+        self.assertEqual(norm["required_fields"], ["one"])
+        self.assertEqual(norm["description"], "kept")
+        self.assertEqual(PL.normalize_output_contract({"fields": {"a": True, "b": {"required": False}}})["required_fields"], ["a"])
+        self.assertEqual(PL.normalize_output_contract({"must_include": "p\nq"})["required_fields"], ["p", "q"])
+        self.assertEqual(PL.normalize_output_contract({"requiredKeys": ["k1", "k2"]})["required_fields"], ["k1", "k2"])
+        self.assertEqual(PL.normalize_output_contract({"mustInclude": ["m"]})["required_fields"], ["m"])
+        self.assertEqual(PL.normalize_output_contract({"outputFields": ["o1"]})["required_fields"], ["o1"])
+        self.assertEqual(PL.normalize_output_contract({"schema": "x", "note": "meta", "flag": False,
+                                                       "slide_outline": {"required": True},
+                                                       "extra": {"required": False}})["required_fields"], ["slide_outline"])
+        self.assertEqual(PL.normalize_output_contract(None), {})
+
+        d = self.tmp / "load_oc"
+        d.mkdir()
+        (d / "s.md").write_text("Electrode A retained 87.3% after 1200 cycles.", encoding="utf8")
+        jdump(d / "case.json", {"case_id": "oc-1", "source": "s.md", "output_contract": ["a", " b "]})
+        loaded = PL.load_case(str(d))
+        self.assertEqual(loaded["case_id"], "oc-1")
+        self.assertEqual(loaded["output_contract"]["required_fields"], ["a", "b"])
+        jdump(d / "case.json", {"case_id": "oc-2", "source": "s.md",
+                                "output_contract": {"requiredFields": ["x", "y"], "note": "n"}})
+        loaded2 = PL.load_case(str(d))
+        self.assertEqual(loaded2["output_contract"]["required_fields"], ["x", "y"])
+
+
+class Round4EdgeInputTest(TmpCase):
+    def test_image_formats_package_unquote_and_font_warn(self):
+        import struct
+        bmp = bytearray(54)
+        bmp[0:2] = b"BM"
+        struct.pack_into("<i", bmp, 18, 320)
+        struct.pack_into("<i", bmp, 22, -200)
+        info = C._image_info(bytes(bmp))
+        self.assertEqual((info["format"], info["width"], info["height"]), ("bmp", 320, 200))
+        tiff = bytearray(b"II*\x00" + struct.pack("<I", 8))
+        tiff += struct.pack("<H", 2)
+        tiff += struct.pack("<HHIH", 256, 3, 1, 640) + b"\x00\x00"
+        tiff += struct.pack("<HHII", 257, 4, 1, 480)
+        tiff += b"\x00\x00\x00\x00"
+        info = C._image_info(bytes(tiff))
+        self.assertEqual((info["format"], info["width"], info["height"]), ("tiff", 640, 480))
+        emf = bytearray(44)
+        emf[0:4] = b"\x01\x00\x00\x00"
+        emf[40:44] = b" EMF"
+        self.assertEqual(C._image_info(bytes(emf))["format"], "emf")
+        self.assertEqual(C._image_info(bytes(emf))["width"], 0)
+        self.assertEqual(C._image_info(b"\xd7\xcd\xc6\x9a" + b"\x00" * 30)["format"], "wmf")
+        self.assertEqual(C._image_info(b'<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg"></svg>')["format"], "svg")
+        self.assertEqual(C._image_info(b"plain-bytes")["format"], "unknown")
+
+        d = self.tmp / "img"
+        decks = S.build_sample_decks(str(d), SPEC)
+        deck = S.Deck.from_file(decks["starting"])
+        issues_ok, data_ok = C.check_images(deck)
+        self.assertEqual([i for i in issues_ok if i["severity"] == "error"], [])
+        self.assertGreaterEqual(data_ok["pictures"], 1)
+        deck.put("ppt/media/image1.xyz", b"mystery-bytes-not-an-image")
+        for name in list(deck.parts):
+            if name.startswith("ppt/slides/_rels/") and b"image1.png" in deck.parts[name]:
+                deck.put(name, deck.parts[name].replace(b"image1.png", b"image1.xyz"))
+        issues_unk, _ = C.check_images(deck)
+        sev_codes = [(i["severity"], i["code"]) for i in issues_unk]
+        self.assertIn(("warn", "image_format_unverified"), sev_codes)
+        self.assertFalse([i for i in issues_unk if i["severity"] == "error"])
+        deck.put("ppt/media/image1.xyz", bytes(bmp))
+        issues_bmp, data_bmp = C.check_images(deck)
+        self.assertFalse([i for i in issues_bmp if i["severity"] == "error"])
+        self.assertEqual(data_bmp["items"][0]["format"], "bmp")
+
+        deck2 = S.Deck.from_file(decks["starting"])
+        deck2.put("ppt/media/image 2.png", S.tiny_png())
+        slide_part = S.pres_entries(deck2)[0]["part"]
+        rels = S.read_rels(deck2, slide_part)
+        rels["rIdEnc"] = {"type": S.R + "/image", "target": "../media/image%202.png", "mode": ""}
+        S.write_rels(deck2, slide_part, rels)
+        pkg_issues, _ = C.check_package(deck2)
+        self.assertFalse([i for i in pkg_issues if i["code"] == "dangling_relationship"], pkg_issues)
+
+        fspec = {"name": "fontcheck", "theme": {"major": "Fictional Display Script", "minor": "Calibri",
+                                                  "accent": "1F4E79", "text": "1F1F1F"},
+                 "layouts": [{"name": "L", "type": "obj", "placeholders": [
+                     {"type": "title", "x": 0.8, "y": 0.4, "cx": 11.8, "cy": 1.2, "sz": 3200},
+                     {"type": "body", "x": 0.8, "y": 1.9, "cx": 11.8, "cy": 4.5, "sz": 2000}]}],
+                 "slides": [{"layout": "L", "title": "T", "body": ["B"],
+                             "title_style": {"font": "Fictional Display Script", "sz": 3200}}]}
+        fdeck = S.build_deck_from_spec(fspec)
+        f_issues, _ = C.check_fonts(fdeck)
+        high = [i for i in f_issues if i["code"] == "font_substitution_risk_high"]
+        self.assertTrue(high)
+        self.assertTrue(all(i["severity"] == "warn" for i in high))
+        self.assertFalse([i for i in f_issues if i["severity"] == "error"])
+
+    def test_numeric_baseline_notes_and_subtitle_slot_rules(self):
+        spec = {"name": "notes-check", "layouts": [{"name": "L", "type": "obj", "placeholders": [
+            {"type": "title", "x": 0.8, "y": 0.4, "cx": 11.8, "cy": 1.2, "sz": 3200},
+            {"type": "body", "x": 0.8, "y": 1.9, "cx": 11.8, "cy": 4.5, "sz": 2000}]}],
+            "slides": [{"layout": "L", "title": "Kept", "body": ["Stable result."],
+                        "notes": "Original trial used 77.7% loading."}]}
+        deck = S.build_deck_from_spec(spec)
+        diff = {"pages": [{"slide": 1, "action": "keep", "final_present": True, "text_changed": False,
+                           "baseline_title": "Kept", "baseline_bullets": ["Stable result."],
+                           "baseline_notes": "Original trial used 77.7% loading."}]}
+        issues, data = C.check_numeric(deck, "Stable result in source.", baseline_deck=None, diff=diff)
+        self.assertEqual(issues, [])
+        self.assertGreaterEqual(data["traced_baseline"], 1)
+        page_no_notes = dict(diff["pages"][0])
+        page_no_notes.pop("baseline_notes")
+        issues2, _ = C.check_numeric(deck, "Stable result in source.", baseline_deck=None,
+                                     diff={"pages": [page_no_notes]})
+        self.assertIn("unsupported_number", [i["code"] for i in issues2])
+
+        constraints = {"slide_count": 1, "max_bullets": 4, "max_bullet_chars": 100,
+                       "max_title_chars": 60, "notes_min_chars": 10, "language": "en"}
+        source_flat = "Lab meeting draft covers rate performance in the synthetic study."
+        baseline_slides = [{"title": "Lab meeting draft", "body": [], "notes": "",
+                            "placeholders": [{"ph": "ctrTitle"}, {"ph": "subTitle"}]}]
+        plan = {"schema": PL.SCHEMA, "slides": [{
+            "action": "edit", "source_slide": 1, "title": "Lab meeting draft", "bullets": [],
+            "notes": "Speaker notes long enough for validation.",
+            "evidence": [{"quote": "Lab meeting draft covers rate performance", "supports": "title"}]}]}
+        vres = PL.validate_plan(plan, constraints, 1, source_flat, baseline_slides=baseline_slides)
+        self.assertTrue(vres["ok"], vres["issues"])
+        self.assertIn(("warn", "content_body_slot_absent"),
+                      [(i["severity"], i["code"]) for i in vres["issues"]])
+        b_body = [{"title": "Body slide", "body": [], "notes": "",
+                   "placeholders": [{"ph": "title"}, {"ph": "body"}]}]
+        plan_bad = {"schema": PL.SCHEMA, "slides": [{
+            "action": "edit", "source_slide": 1, "title": "Body slide", "bullets": [],
+            "notes": "Speaker notes long enough for validation.",
+            "evidence": [{"quote": "Lab meeting draft covers rate performance", "supports": "title"}]}]}
+        vbad = PL.validate_plan(plan_bad, constraints, 1, source_flat, baseline_slides=b_body)
+        self.assertFalse(vbad["ok"])
+        self.assertIn("missing_bullets", [i["code"] for i in vbad["issues"]])
+
+        sub_spec = {"name": "subtitle-only", "layouts": [{"name": "Title Slide", "type": "title", "placeholders": [
+            {"type": "ctrTitle", "x": 0.85, "y": 1.55, "cx": 11.65, "cy": 1.5, "sz": 3600},
+            {"type": "subTitle", "x": 0.85, "y": 3.35, "cx": 11.65, "cy": 1.3, "sz": 2200}]}],
+            "slides": [{"layout": "Title Slide", "title": "Solo title", "body": [""]}]}
+        sub_deck = S.build_deck_from_spec(sub_spec)
+        rec = C.slide_records(sub_deck)[0]
+        self.assertEqual(rec["bullets"], [])
+        self.assertTrue(rec["has_body_slot"])
+        self.assertFalse(rec["has_content_body_slot"])
+        out = self.tmp / "v04out"
+        out.mkdir()
+        sub_deck.write(str(out / "deck.pptx"))
+        jdump(out / "result.json", {"constraints": dict(constraints, slide_count=1),
+                                    "limitations": [], "uncertainty": []})
+        ver = C.verify_dir(str(out), available_fonts=[])
+        v04 = check_by_id(ver, "V04")
+        self.assertEqual(v04["errors"], 0)
+        self.assertNotIn("missing_bullets", [i["code"] for i in v04["issues"]])

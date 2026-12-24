@@ -274,7 +274,7 @@ class GraphicsExportSkillTest(unittest.TestCase):
         self.assertEqual(c['format']['measured'], 'PDF')
         self.assertLessEqual(abs(c['width_mm']['measured'] - 89.0), 0.5)
         self.assertLessEqual(c['height_mm']['measured'], 240.0)
-        self.assertIn('Type0', c['fonts']['measured'])
+        self.assertEqual(c['fonts']['measured'], 'TrueType')
         self.assertGreaterEqual(c['min_line_width_pt']['measured'], 0.5)
         self.assertGreaterEqual(c['dpi']['measured'], 600.0)
         self.assertEqual(c['transparency']['measured'], 'none')
@@ -490,7 +490,7 @@ class GraphicsExportSkillTest(unittest.TestCase):
         self.assertLessEqual(c['height_mm']['measured'], 45.0)
         self.assertGreater(c['height_mm']['measured'], 20.0)
         self.assertLessEqual(abs(c['width_mm']['measured'] - 89.0), 0.5)
-        self.assertIn('Type0', c['fonts']['measured'])
+        self.assertEqual(c['fonts']['measured'], 'TrueType')
         self.assertNotIn('dpi', c)   # vector-only page has no embedded bitmap
         self.assertGreaterEqual(c['min_line_width_pt']['measured'], 0.5)
 
@@ -572,7 +572,7 @@ class GraphicsExportSkillTest(unittest.TestCase):
         self.assertTrue(rep['ok'], rep['problems'])
         tampered = json.loads((out / 'preflight.json').read_text('utf8'))
         tampered['checks']['width_mm']['measured'] = 91.5
-        tampered['checks']['fonts']['measured'] = 'TrueType'
+        tampered['checks']['fonts']['measured'] = 'outline'
         tp = self.tmp / 'tampered_preflight.json'
         tp.write_text(json.dumps(tampered), encoding='utf8')
         cp = _run([sys.executable, '-B', '-X', 'utf8', str(audit), 'verify', str(tp), str(file)])
@@ -682,6 +682,9 @@ class GraphicsExportSkillTest(unittest.TestCase):
             self.assertEqual(res['checks'], pre['checks'], name)
         pe = self.runs['pdf_embed']
         po = self.runs['pdf_outline']
+        pe_res = json.loads((pe['out'] / 'result.json').read_text('utf8'))
+        self.assertTrue(any('does not restore native high-resolution detail' in u
+                            for u in pe_res['uncertainty']))
         self.assertNotEqual(pe['pre']['checks']['fonts']['measured'], po['pre']['checks']['fonts']['measured'])
         self.assertNotEqual(pe['file'].read_bytes(), po['file'].read_bytes())
         c1 = self.runs['tiff_lzw_rgb']['pre']['checks']
@@ -700,6 +703,132 @@ class GraphicsExportSkillTest(unittest.TestCase):
         self.assertEqual(eo['fonts']['measured'], 'outline')
         self.assertNotEqual(ee['fonts']['measured'], eo['fonts']['measured'])
         self.assertGreaterEqual(ee['dpi']['measured'], 300.0)
+
+    def test_scalar_mapped_collections_flatten_without_corruption(self):
+        ea = _load_skill_module()
+        import numpy as np
+        import matplotlib
+        matplotlib.use('Agg', force=True)
+        import matplotlib.pyplot as plt
+        fig, ax = plt.subplots(figsize=(3.6, 2.4), dpi=100)
+        x = np.linspace(-2, 2, 41)
+        y = np.linspace(-1.5, 1.5, 31)
+        X, Y = np.meshgrid(x, y)
+        Z = np.exp(-(X ** 2 + Y ** 2)) * np.cos(2.0 * X)
+        cf = ax.contourf(X, Y, Z, levels=10, cmap='coolwarm', alpha=0.8)
+        fig.canvas.draw()
+        before = np.asarray(fig.canvas.buffer_rgba()).astype(np.int16)
+        ea.flatten_alpha(fig)
+        self.assertIsNone(cf.get_array())
+        fc = cf.get_facecolors()
+        self.assertGreater(len(fc), 1)
+        self.assertTrue(np.allclose(fc[:, 3], 1.0))
+        self.assertGreater(float(fc[:, :3].max()), 0.3)
+        fig.canvas.draw()
+        after = np.asarray(fig.canvas.buffer_rgba()).astype(np.int16)
+        d = np.abs(before - after).max(axis=2)
+        self.assertEqual(before.shape, after.shape)
+        self.assertLess(float((d > 20).mean()), 0.01)
+        plt.close(fig)
+        fig2, ax2 = plt.subplots(figsize=(3.2, 2.2), dpi=100)
+        mesh = ax2.pcolormesh(np.arange(4), np.arange(4), np.arange(9).reshape(3, 3),
+                              cmap='plasma', alpha=0.4)
+        pts = ax2.scatter([1, 2, 3], [1, 2, 3], c=[0.1, 0.5, 0.9], cmap='viridis', alpha=0.6)
+        fig2.canvas.draw()
+        ea.flatten_alpha(fig2)
+        for coll in (mesh, pts):
+            self.assertIsNone(coll.get_array())
+            fcc = coll.get_facecolors()
+            self.assertTrue(np.allclose(fcc[:, 3], 1.0))
+            self.assertGreater(float(fcc[:, :3].max()), 0.2)
+        plt.close(fig2)
+
+    def test_eps_dsc_headers_and_vector_writer_composite(self):
+        for name in ('eps_embed', 'eps_outline', 'eps_height_cap'):
+            raw = self.runs[name]['file'].read_bytes().decode('latin-1')
+            head = '\n'.join(raw.splitlines()[:40])
+            self.assertIn('%%BoundingBox: 0 0 ', head, name)
+            self.assertFalse(any(l.startswith('%BoundingBox:') for l in raw.splitlines()), name)
+        ea = _load_skill_module()
+        import numpy as np
+        import fitz
+        scene = {'width': 100.0, 'height': 50.0, 'items': [
+            {'kind': 'path', 'ops': [('M', 20.0, 10.0), ('L', 80.0, 10.0), ('L', 80.0, 40.0),
+                                     ('L', 20.0, 40.0), ('Z',)], 'fill': (0.2, 0.4, 0.8, 1.0),
+             'stroke': None, 'fill_alpha': 0.5, 'stroke_alpha': 1.0, 'evenodd': False},
+            {'kind': 'path', 'ops': [('M', 5.0, 5.0), ('L', 95.0, 5.0), ('L', 95.0, 45.0),
+                                     ('L', 5.0, 45.0), ('Z',)], 'fill': None,
+             'stroke': (0.0, 0.0, 0.0, 1.0), 'fill_alpha': 1.0, 'stroke_alpha': 0.5,
+             'width': 0.2, 'cap': 0, 'join': 0, 'miter': 10.0, 'dash': [], 'dash_phase': 0.0,
+             'evenodd': False}]}
+        pdf = ea.write_vector_pdf(scene, allow_alpha=False, min_lw=1.25)
+        p = self.tmp / 'vw.pdf'
+        p.write_bytes(pdf)
+        m = ea.measure_pdf(p)
+        self.assertEqual(m['transparency'], 'none')
+        self.assertGreaterEqual(m['min_line_width_pt'], 1.25 - 1e-6)
+        doc = fitz.open(str(p))
+        try:
+            pix = doc[0].get_pixmap(dpi=72, colorspace=fitz.csRGB, alpha=False)
+            arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, 3)
+            rgb = arr[pix.height // 2, pix.width // 2]
+            self.assertLessEqual(abs(int(rgb[0]) - 153), 12)
+            self.assertLessEqual(abs(int(rgb[1]) - 178), 12)
+            self.assertLessEqual(abs(int(rgb[2]) - 230), 12)
+        finally:
+            doc.close()
+        eps = ea.write_vector_eps(scene, title='vw', allow_alpha=False, min_lw=1.25)
+        txt = eps.decode('latin-1')
+        self.assertTrue(txt.startswith('%!PS-Adobe-3.0 EPSF-3.0'))
+        self.assertIn('%%BoundingBox: 0 0 100 50', txt.splitlines()[3])
+        self.assertIn('0.6 0.7 0.9 setrgbcolor', txt)
+        self.assertIn('1.25 setlinewidth', txt)
+        ep = self.tmp / 'vw.eps'
+        ep.write_bytes(eps)
+        me = ea.measure_eps(ep)
+        self.assertGreaterEqual(me['min_line_width_pt'], 1.25 - 1e-6)
+        self.assertEqual(me['transparency'], 'none')
+
+    def test_pattern_fill_outline_and_hatch_line_clamp(self):
+        import fitz
+        import numpy as np
+        fig = self.tmp / 'pattern_probe.py'
+        fig.write_text(
+            "import matplotlib\n"
+            "import matplotlib.pyplot as plt\n\n"
+            "def make_figure():\n"
+            "    fig, ax = plt.subplots(figsize=(3.2, 2.4))\n"
+            "    ax.bar(['A', 'B', 'C', 'D'], [3.0, 4.5, 2.5, 5.0], width=0.6,\n"
+            "           color=[(0.2, 0.4, 0.8, 0.6), (0.8, 0.3, 0.2, 0.6),\n"
+            "                  (0.3, 0.7, 0.3, 0.6), (0.6, 0.5, 0.1, 0.6)],\n"
+            "           edgecolor=(0.1, 0.1, 0.1, 0.8), linewidth=0.4, hatch='///')\n"
+            "    ax.set_title('Hatch outline probe')\n"
+            "    return fig\n", encoding='utf8')
+        req = json.loads((REQS / 'pdf_embed.json').read_text('utf8'))
+        req.update({'file_name': 'HatchOutline.pdf', 'width_mm': 70, 'max_height_mm': 100,
+                    'dpi': 300, 'min_line_width_pt': 1.5, 'fonts': 'outline',
+                    'max_file_size_mb': 5})
+        rp = self.tmp / 'pattern_req.json'
+        rp.write_text(json.dumps(req), encoding='utf8')
+        out = self.tmp / 'pattern_out'
+        cp = _run([sys.executable, '-B', '-X', 'utf8', str(TOOL), str(rp), str(fig), str(out)],
+                  cwd=str(self.tmp))
+        self.assertEqual(cp.returncode, 0, cp.stderr[-800:])
+        pre = json.loads(cp.stdout)
+        self.assertTrue(pre['all_pass'], pre['checks'])
+        self.assertGreaterEqual(pre['checks']['min_line_width_pt']['measured'], 1.5 - 1e-6)
+        ea = _load_skill_module()
+        m = ea.measure_pdf(out / 'HatchOutline.pdf')
+        self.assertEqual(m['fonts'], [])
+        self.assertFalse(m['has_text'])
+        doc = fitz.open(str(out / 'HatchOutline.pdf'))
+        try:
+            pix = doc[0].get_pixmap(dpi=100, colorspace=fitz.csRGB, alpha=False)
+            arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, 3)
+            spread = arr.max(axis=2).astype(int) - arr.min(axis=2).astype(int)
+            self.assertGreater(int((spread > 25).sum()), 500, 'pattern-filled bars missing')
+        finally:
+            doc.close()
 
     def test_min_line_width_no_strokes_is_honest(self):
         ea = _load_skill_module()

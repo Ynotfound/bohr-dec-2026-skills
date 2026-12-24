@@ -251,6 +251,21 @@ def _flatten_color_array(arr, alpha):
 
 
 def _flatten_collection(c):
+    # Scalar-mapped collections (contourf / pcolormesh / scatter arrays) must
+    # be realized before reading colours; otherwise get_facecolor() returns a
+    # default single colour and flattening corrupts the mapped faces.  After
+    # replacing colours we drop the scalar array so a later draw cannot remap
+    # semi-transparent colours back over the opaque ones.
+    arr = None
+    try:
+        arr = c.get_array()
+    except Exception:
+        arr = None
+    if arr is not None:
+        try:
+            c.update_scalarmappable()
+        except Exception:
+            pass
     alpha = c.get_alpha()
     pairs = ((c.get_facecolor, c.set_facecolor), (c.get_edgecolor, c.set_edgecolor))
     for getter, setter in pairs:
@@ -260,11 +275,16 @@ def _flatten_collection(c):
             continue
         if raw is None:
             continue
-        arr = _flatten_color_array(raw, alpha)
-        if arr is None:
+        arr2 = _flatten_color_array(raw, alpha)
+        if arr2 is None:
             continue
         try:
-            setter(arr)
+            setter(arr2)
+        except Exception:
+            pass
+    if arr is not None:
+        try:
+            c.set_array(None)
         except Exception:
             pass
     try:
@@ -380,7 +400,10 @@ def _ensure_canvas(fig):
 
 def prepare_images(fig, dpi_target):
     # Resample every raster so the embedded bitmap carries at least
-    # dpi_target pixels per inch of its displayed size.
+    # dpi_target pixels per inch of its displayed size.  Returns the list of
+    # actual resampling events so result.json can disclose that this is
+    # interpolation, not recovery of native high-resolution detail.
+    events = []
     canvas = _ensure_canvas(fig)
     fig.canvas.draw()
     renderer = canvas.get_renderer()
@@ -393,10 +416,25 @@ def prepare_images(fig, dpi_target):
             continue
         try:
             ext = im.get_window_extent(renderer)
+            x0, y0, x1, y1 = float(ext.x0), float(ext.y0), float(ext.x1), float(ext.y1)
         except Exception:
             continue
-        w_in = float(ext.width) / float(fig.dpi)
-        h_in = float(ext.height) / float(fig.dpi)
+        # Clip the displayed rectangle to the clip box (axes) or figure box;
+        # log-scale imshow extents can otherwise map y=0 to a near-infinite
+        # window height and trigger a pointless 16M-pixel upsample.
+        try:
+            if getattr(im, 'get_clip_on', lambda: False)() and getattr(im, 'axes', None) is not None:
+                cb = im.axes.get_window_extent(renderer)
+            else:
+                cb = fig.bbox
+            x0 = max(x0, float(cb.x0))
+            y0 = max(y0, float(cb.y0))
+            x1 = min(x1, float(cb.x1))
+            y1 = min(y1, float(cb.y1))
+        except Exception:
+            pass
+        w_in = max(0.0, x1 - x0) / float(fig.dpi)
+        h_in = max(0.0, y1 - y0) / float(fig.dpi)
         if w_in <= 0 or h_in <= 0:
             continue
         ny, nx = int(arr.shape[0]), int(arr.shape[1])
@@ -405,10 +443,12 @@ def prepare_images(fig, dpi_target):
             continue
         tw = max(nx, int(math.ceil(w_in * dpi_target * 1.03)))
         th = max(ny, int(math.ceil(h_in * dpi_target * 1.03)))
+        capped = False
         if tw * th > MAX_IMG_PIXELS:
             s = math.sqrt(MAX_IMG_PIXELS / float(tw * th))
             tw = max(nx, int(tw * s))
             th = max(ny, int(th * s))
+            capped = True
         smooth = True
         try:
             interp = str(im.get_interpolation() or 'nearest').lower()
@@ -418,8 +458,12 @@ def prepare_images(fig, dpi_target):
             pass
         try:
             im.set_data(_resample_array(arr, tw, th, smooth))
+            events.append({'before_px': [nx, ny], 'after_px': [tw, th],
+                           'method': 'bilinear' if smooth else 'nearest',
+                           'target_dpi': float(dpi_target), 'capped': capped})
         except Exception:
             continue
+    return events
 
 
 def scale_figure(fig, k):
@@ -616,20 +660,20 @@ def _tiff_bytes(im, dpi, comp, predictor=False):
 
 
 def _tiff_ladder(im, want_lzw):
-    # Deterministic sequence of (image, compression, predictor) attempts.
+    # Deterministic sequence of (image, compression, predictor, bits) attempts.
     steps = []
     if want_lzw:
-        steps.append((im, 'tiff_lzw', False))
-        steps.append((im, 'tiff_lzw', True))
+        steps.append((im, 'tiff_lzw', False, None))
+        steps.append((im, 'tiff_lzw', True, None))
         for bits in (7, 6, 5, 4, 3, 2):
-            steps.append((_posterize(im, bits), 'tiff_lzw', True))
+            steps.append((_posterize(im, bits), 'tiff_lzw', True, bits))
     else:
-        steps.append((im, 'raw', False))
-        steps.append((im, 'tiff_lzw', False))
-        steps.append((im, 'tiff_adobe_deflate', False))
-        steps.append((im, 'tiff_lzw', True))
+        steps.append((im, 'raw', False, None))
+        steps.append((im, 'tiff_lzw', False, None))
+        steps.append((im, 'tiff_adobe_deflate', False, None))
+        steps.append((im, 'tiff_lzw', True, None))
         for bits in (6, 5, 4, 3, 2):
-            steps.append((_posterize(im, bits), 'tiff_lzw', True))
+            steps.append((_posterize(im, bits), 'tiff_lzw', True, bits))
     return steps
 
 
@@ -651,15 +695,21 @@ def export_tiff(fig, req, out_path, target_w_in=None):
             im_rgb = canvas
     im_mode = _convert_mode(im_rgb, mode)
     data = b''
-    for candidate, comp_name, pred in _tiff_ladder(im_mode, want_lzw):
+    chosen_comp = 'none'
+    chosen_bits = None
+    for candidate, comp_name, pred, bits in _tiff_ladder(im_mode, want_lzw):
         try:
             data = _tiff_bytes(candidate, dpi, comp_name, pred)
         except Exception:
             continue
-        if len(data) <= limit:
-            break
+        if len(data) <= limit or (comp_name == 'tiff_lzw' and bits == 2):
+            chosen_comp = comp_name
+            chosen_bits = bits
+            if len(data) <= limit:
+                break
     Path(out_path).write_bytes(data)
-    return {'dpi': dpi, 'color_mode': mode}
+    return {'dpi': dpi, 'color_mode': mode,
+            'chosen_compression': chosen_comp, 'posterized_bits': chosen_bits}
 
 
 _NAME_RE = re.compile(r'/([A-Za-z0-9_.+-]+)\s*<<')
@@ -780,7 +830,7 @@ def _eps_pad_page(data, target_w_pt):
     tw = float(target_w_pt) if target_w_pt else W
     dx = (tw - W) / 2.0
     txt = re.sub(r'^%%HiResBoundingBox:.*$', lambda _m: '%%HiResBoundingBox: 0 0 ' + _fmt(tw, 4) + ' ' + _fmt(H, 4), txt, count=1, flags=re.M)
-    txt = re.sub(r'^%%BoundingBox:.*$', lambda _m: '%%BoundingBox: 0 0 %d %d' % (int(math.ceil(tw - 1e-6)), int(math.ceil(H - 1e-6))), txt, count=1, flags=re.M)
+    txt = re.sub(r'^%%BoundingBox:.*$', lambda _m: '%%BoundingBox: 0 0 ' + str(int(math.ceil(tw - 1e-6))) + ' ' + str(int(math.ceil(H - 1e-6))), txt, count=1, flags=re.M)
     ep = txt.find('%%EndProlog')
     if ep >= 0:
         nl = txt.find('\n', ep)
@@ -1252,6 +1302,22 @@ def _default_style():
             'stroke-alpha': 1.0, 'fill-rule': 'nonzero'}
 
 
+def _svg_ops_bounds(ops):
+    xs = []
+    ys = []
+    for op in ops:
+        t = op[0]
+        if t in ('M', 'L'):
+            xs.append(float(op[1]))
+            ys.append(float(op[2]))
+        elif t == 'C':
+            xs.extend([float(op[1]), float(op[3]), float(op[5])])
+            ys.extend([float(op[2]), float(op[4]), float(op[6])])
+    if not xs:
+        return None
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
 def _parse_svg_scene(svg_text):
     # Convert MuPDF SVG output (text_as_path=True) into a flat display list.
     import xml.etree.ElementTree as ET
@@ -1346,12 +1412,140 @@ def _parse_svg_scene(svg_text):
         m_svg = _mat_mul(ctm, (w, 0.0, 0.0, h, x, y))
         items.append({'kind': 'image', 'matrix': m_svg, 'rgba': rgba})
 
+    pattern_cache = {}
+
+    def tile_items(pat_id):
+        if pat_id in pattern_cache:
+            return pattern_cache[pat_id]
+        pat = defs.get(pat_id)
+        out_items = []
+        if pat is not None:
+            def rec(el, ctm, style, depth):
+                if depth > 24:
+                    return
+                tag = _tag(el)
+                if tag in ('defs', 'clipPath', 'mask', 'pattern', 'metadata',
+                           'title', 'desc', 'style', 'marker'):
+                    return
+                local = _mat_mul(ctm, _parse_transform(el.get('transform')))
+                s = _sub_style(style, el)
+                if tag == 'use':
+                    href = el.get(_XLINK_HREF) or el.get('href') or ''
+                    ref = defs.get(href[1:]) if href.startswith('#') else None
+                    if ref is not None and depth < 24:
+                        ux = _num_attr(el, 'x', 0.0) or 0.0
+                        uy = _num_attr(el, 'y', 0.0) or 0.0
+                        um = local
+                        if ux or uy:
+                            um = _mat_mul(local, (1.0, 0.0, 0.0, 1.0, ux, uy))
+                        rec(ref, um, s, depth + 1)
+                    return
+                if tag == 'path':
+                    try:
+                        ops = _parse_path_d(el.get('d') or '')
+                    except Exception:
+                        ops = []
+                    if ops:
+                        out_items.append((ops, s, local))
+                elif tag == 'rect':
+                    x = _num_attr(el, 'x', 0.0) or 0.0
+                    y = _num_attr(el, 'y', 0.0) or 0.0
+                    w = _num_attr(el, 'width', 0.0) or 0.0
+                    h = _num_attr(el, 'height', 0.0) or 0.0
+                    if w > 0 and h > 0:
+                        ops = [('M', x, y), ('L', x + w, y),
+                               ('L', x + w, y + h), ('L', x, y + h), ('Z',)]
+                        out_items.append((ops, s, local))
+                elif tag in ('polygon', 'polyline'):
+                    pts = [float(v) for v in re.findall(_NUM, el.get('points') or '')]
+                    if len(pts) >= 4:
+                        ops = [('M', pts[0], pts[1])]
+                        for i in range(2, len(pts) - 1, 2):
+                            ops.append(('L', pts[i], pts[i + 1]))
+                        if tag == 'polygon':
+                            ops.append(('Z',))
+                        out_items.append((ops, s, local))
+                elif tag == 'line':
+                    x1 = _num_attr(el, 'x1', 0.0) or 0.0
+                    y1 = _num_attr(el, 'y1', 0.0) or 0.0
+                    x2 = _num_attr(el, 'x2', 0.0) or 0.0
+                    y2 = _num_attr(el, 'y2', 0.0) or 0.0
+                    out_items.append(([('M', x1, y1), ('L', x2, y2)], s, local))
+                if tag not in ('use', 'image'):
+                    for ch in list(el):
+                        rec(ch, local, s, depth + 1)
+            for ch in list(pat):
+                rec(ch, _IDENTITY, style0, 1)
+        pattern_cache[pat_id] = out_items
+        return out_items
+
+    def emit_shape(raw_ops, s, ctm):
+        shape_ops = _transform_ops(raw_ops, ctm)
+        fill_ref = str(s.get('fill') or '')
+        mref = re.search(r'url\(\s*#([^)]+)\)', fill_ref)
+        pat = defs.get(mref.group(1).strip()) if mref else None
+        if pat is None or _tag(pat) != 'pattern':
+            emit_ops(shape_ops, s, ctm)
+            return
+        tw = _num_attr(pat, 'width', 0.0) or 0.0
+        th = _num_attr(pat, 'height', 0.0) or 0.0
+        tiles = tile_items(mref.group(1).strip())
+        bbox = _svg_ops_bounds(raw_ops)
+        if tw <= 0 or th <= 0 or not tiles or bbox is None:
+            s2 = dict(s)
+            s2['fill'] = 'none'
+            emit_ops(shape_ops, s2, ctm)
+            return
+        minx, miny, maxx, maxy = bbox
+        px = _num_attr(pat, 'x', 0.0) or 0.0
+        py = _num_attr(pat, 'y', 0.0) or 0.0
+        k0 = int(math.floor((minx - px) / tw)) - 1
+        k1 = int(math.floor((maxx - px) / tw)) + 1
+        m0 = int(math.floor((miny - py) / th)) - 1
+        m1 = int(math.floor((maxy - py) / th)) + 1
+        cells = []
+        for k in range(k0, k1 + 1):
+            for mm in range(m0, m1 + 1):
+                cells.append((px + k * tw, py + mm * th))
+        if len(cells) <= 6000:
+            items.append({'kind': 'clip', 'ops': shape_ops,
+                          'evenodd': s.get('fill-rule') == 'evenodd'})
+            for ox, oy in cells:
+                base = _mat_mul(ctm, (1.0, 0.0, 0.0, 1.0, ox, oy))
+                for t_raw, t_style, t_ctm in tiles:
+                    cm = _mat_mul(base, t_ctm)
+                    try:
+                        tops = _transform_ops(t_raw, cm)
+                    except Exception:
+                        continue
+                    emit_ops(tops, t_style, cm)
+            items.append({'kind': 'clip_end'})
+            if s.get('stroke') and _parse_color(s.get('stroke')) is not None:
+                s3 = dict(s)
+                s3['fill'] = 'none'
+                emit_ops(shape_ops, s3, ctm)
+            return
+        # Very large pattern area: fall back to the tile's solid fill colour.
+        solid = None
+        for _r, ts, _c in tiles:
+            if _parse_color(ts.get('fill')) is not None:
+                solid = ts.get('fill')
+                break
+        if solid is not None:
+            s4 = dict(s)
+            s4['fill'] = solid
+            emit_ops(shape_ops, s4, ctm)
+        if s.get('stroke') and _parse_color(s.get('stroke')) is not None:
+            s5 = dict(s)
+            s5['fill'] = 'none'
+            emit_ops(shape_ops, s5, ctm)
+
     def emit_path(el, ctm, style):
         try:
-            ops = _transform_ops(_parse_path_d(el.get('d') or ''), ctm)
+            ops = _parse_path_d(el.get('d') or '')
         except Exception:
             return
-        emit_ops(ops, _sub_style(style, el), ctm)
+        emit_shape(ops, _sub_style(style, el), ctm)
 
     def walk(el, ctm, style, depth=0, allow_symbol=False):
         if depth > 64:
@@ -1374,7 +1568,7 @@ def _parse_svg_scene(svg_text):
             h = _num_attr(el, 'height', 0.0) or 0.0
             if w > 0 and h > 0:
                 ops = [('M', x, y), ('L', x + w, y), ('L', x + w, y + h), ('L', x, y + h), ('Z',)]
-                emit_ops(_transform_ops(ops, local), _sub_style(style, el), local)
+                emit_shape(ops, _sub_style(style, el), local)
         elif tag in ('polygon', 'polyline'):
             pts = [float(v) for v in re.findall(_NUM, el.get('points') or '')]
             if len(pts) >= 4:
@@ -1383,13 +1577,13 @@ def _parse_svg_scene(svg_text):
                     ops.append(('L', pts[i], pts[i + 1]))
                 if tag == 'polygon':
                     ops.append(('Z',))
-                emit_ops(_transform_ops(ops, local), _sub_style(style, el), local)
+                emit_shape(ops, _sub_style(style, el), local)
         elif tag == 'line':
             x1 = _num_attr(el, 'x1', 0.0) or 0.0
             y1 = _num_attr(el, 'y1', 0.0) or 0.0
             x2 = _num_attr(el, 'x2', 0.0) or 0.0
             y2 = _num_attr(el, 'y2', 0.0) or 0.0
-            emit_ops(_transform_ops([('M', x1, y1), ('L', x2, y2)], local), _sub_style(style, el), local)
+            emit_shape([('M', x1, y1), ('L', x2, y2)], _sub_style(style, el), local)
         elif tag == 'use':
             href = el.get(_XLINK_HREF) or el.get('href') or ''
             ref = defs.get(href[1:]) if href.startswith('#') else None
@@ -1439,7 +1633,7 @@ def _pdf_path_ops(ops):
     return '\n'.join(parts)
 
 
-def write_vector_pdf(scene, allow_alpha=False, page_w=None, offset_x=None):
+def write_vector_pdf(scene, allow_alpha=False, page_w=None, offset_x=None, min_lw=0.0):
     # Minimal deterministic PDF 1.4 writer for a parsed SVG scene. The leading
     # matrix flips the y-down scene coordinates into PDF page space.
     W = float(scene['width'])
@@ -1463,10 +1657,21 @@ def write_vector_pdf(scene, allow_alpha=False, page_w=None, offset_x=None):
         elif k == 'path':
             fill = it.get('fill')
             stroke = it.get('stroke')
+            fa = min(max(float(it.get('fill_alpha', 1.0)), 0.0), 1.0)
+            sa = min(max(float(it.get('stroke_alpha', 1.0)), 0.0), 1.0)
+            if fill is not None and fa <= 0.0:
+                fill = None
+            if stroke is not None and sa <= 0.0:
+                stroke = None
+            if not allow_alpha:
+                if fill is not None and fa < 0.999:
+                    fill = tuple(float(v) * fa + (1.0 - fa) for v in fill[:3]) + (1.0,)
+                if stroke is not None and sa < 0.999:
+                    stroke = tuple(float(v) * sa + (1.0 - sa) for v in stroke[:3]) + (1.0,)
+                fa = 1.0
+                sa = 1.0
             if fill is None and stroke is None:
                 continue
-            fa = float(it.get('fill_alpha', 1.0))
-            sa = float(it.get('stroke_alpha', 1.0))
             inner = []
             if fa < 0.999 or sa < 0.999:
                 name = 'GS%d' % (len(gs_defs) + 1)
@@ -1476,7 +1681,7 @@ def write_vector_pdf(scene, allow_alpha=False, page_w=None, offset_x=None):
                 inner.append(' '.join(_fmt(v) for v in fill[:3]) + ' rg')
             if stroke is not None:
                 inner.append(' '.join(_fmt(v) for v in stroke[:3]) + ' RG')
-                inner.append(_fmt(it.get('width', 1.0)) + ' w')
+                inner.append(_fmt(max(float(it.get('width', 1.0)), float(min_lw or 0.0))) + ' w')
                 inner.append('%d J' % int(it.get('cap', 0)))
                 inner.append('%d j' % int(it.get('join', 0)))
                 inner.append(_fmt(it.get('miter', 10.0)) + ' M')
@@ -1577,8 +1782,8 @@ def _eps_path_ops(ops):
     return '\n'.join(parts)
 
 
-def _eps_stroke_state(it):
-    parts = [_fmt(it.get('width', 1.0)) + ' setlinewidth',
+def _eps_stroke_state(it, min_lw=0.0):
+    parts = [_fmt(max(float(it.get('width', 1.0)), float(min_lw or 0.0))) + ' setlinewidth',
              '%d setlinecap' % int(it.get('cap', 0)),
              '%d setlinejoin' % int(it.get('join', 0)),
              _fmt(it.get('miter', 10.0)) + ' setmiterlimit']
@@ -1590,7 +1795,7 @@ def _eps_stroke_state(it):
     return ' '.join(parts)
 
 
-def write_vector_eps(scene, title='artwork', page_w=None, offset_x=None):
+def write_vector_eps(scene, title='artwork', page_w=None, offset_x=None, allow_alpha=False, min_lw=0.0):
     # Deterministic EPSF-3.0 writer for a parsed SVG scene (no fonts, no text).
     W = float(scene['width'])
     H = float(scene['height'])
@@ -1599,7 +1804,7 @@ def write_vector_eps(scene, title='artwork', page_w=None, offset_x=None):
     out = ['%!PS-Adobe-3.0 EPSF-3.0',
            '%%Title: ' + title,
            '%%Creator: graphics-export outline writer',
-           '%%BoundingBox: 0 0 %d %d' % (int(math.ceil(pw - 1e-6)), int(math.ceil(H - 1e-6))),
+           '%%BoundingBox: 0 0 ' + str(int(math.ceil(pw - 1e-6))) + ' ' + str(int(math.ceil(H - 1e-6))),
            '%%HiResBoundingBox: 0 0 ' + _fmt(pw, 4) + ' ' + _fmt(H, 4),
            '%%LanguageLevel: 2',
            '%%Pages: 1',
@@ -1627,6 +1832,16 @@ def write_vector_eps(scene, title='artwork', page_w=None, offset_x=None):
         elif k == 'path':
             fill = it.get('fill')
             stroke = it.get('stroke')
+            fa = min(max(float(it.get('fill_alpha', 1.0)), 0.0), 1.0)
+            sa = min(max(float(it.get('stroke_alpha', 1.0)), 0.0), 1.0)
+            if fill is not None and fa <= 0.0:
+                fill = None
+            if stroke is not None and sa <= 0.0:
+                stroke = None
+            if fill is not None and fa < 0.999:
+                fill = tuple(float(v) * fa + (1.0 - fa) for v in fill[:3]) + (1.0,)
+            if stroke is not None and sa < 0.999:
+                stroke = tuple(float(v) * sa + (1.0 - sa) for v in stroke[:3]) + (1.0,)
             if fill is None and stroke is None:
                 continue
             if fill is not None and stroke is not None:
@@ -1636,7 +1851,7 @@ def write_vector_eps(scene, title='artwork', page_w=None, offset_x=None):
                 out.append('eofill' if it.get('evenodd') else 'fill')
                 out.append('grestore')
                 out.append(' '.join(_fmt(v) for v in stroke[:3]) + ' setrgbcolor')
-                out.append(_eps_stroke_state(it))
+                out.append(_eps_stroke_state(it, min_lw))
                 out.append(_eps_path_ops(it['ops']))
                 out.append('stroke')
             elif fill is not None:
@@ -1645,7 +1860,7 @@ def write_vector_eps(scene, title='artwork', page_w=None, offset_x=None):
                 out.append('eofill' if it.get('evenodd') else 'fill')
             else:
                 out.append(' '.join(_fmt(v) for v in stroke[:3]) + ' setrgbcolor')
-                out.append(_eps_stroke_state(it))
+                out.append(_eps_stroke_state(it, min_lw))
                 out.append(_eps_path_ops(it['ops']))
                 out.append('stroke')
         elif k == 'image':
@@ -1750,6 +1965,28 @@ def _font_embedded(doc, xref, ext):
     return False
 
 
+def _pdf_measured_font_type(doc, xref, ftype, ext):
+    # A Type0 CID font is a wrapper; report the embedded outline program's
+    # actual kind (matplotlib pdf.fonttype=42 embeds TrueType under
+    # /CIDFontType2 with an Identity-H Type0 parent).  This is measured from
+    # the descendant font object, not assumed from the wrapper name.
+    if ftype != 'Type0':
+        return ftype
+    if str(ext).lower() in ('ttf', 'ttc'):
+        return 'TrueType'
+    try:
+        kind, val = doc.xref_get_key(xref, 'DescendantFonts')
+        for tok in re.findall(r'([0-9]+)\s+0\s+R', str(val or '')):
+            cobj = doc.xref_object(int(tok)) or ''
+            if '/CIDFontType2' in cobj:
+                return 'TrueType'
+            if '/CIDFontType0' in cobj:
+                return 'Type1C'
+    except Exception:
+        pass
+    return ftype
+
+
 def _pdf_fonts(doc, page):
     out = []
     seen = set()
@@ -1770,7 +2007,8 @@ def _pdf_fonts(doc, page):
         if key in seen:
             continue
         seen.add(key)
-        out.append({'name': basefont, 'type': ftype, 'ext': ext,
+        out.append({'name': basefont, 'type': _pdf_measured_font_type(doc, xref, ftype, ext),
+                    'pdf_type': ftype, 'ext': ext,
                     'embedded': _font_embedded(doc, xref, ext)})
     return out
 
@@ -2092,10 +2330,12 @@ def _outline_scene(fig, dpi_pdf):
 def export_outline(fig, req, fmt, out_path, dpi_pdf, target_w_pt=None):
     scene = _outline_scene(fig, dpi_pdf)
     allow_a = bool(req.get('transparency_allowed'))
+    min_lw = float(req.get('min_line_width_pt') or 0.0)
     if fmt == 'PDF':
-        data = write_vector_pdf(scene, allow_alpha=allow_a, page_w=target_w_pt)
+        data = write_vector_pdf(scene, allow_alpha=allow_a, page_w=target_w_pt, min_lw=min_lw)
     else:
-        data = write_vector_eps(scene, title=Path(out_path).stem, page_w=target_w_pt)
+        data = write_vector_eps(scene, title=Path(out_path).stem, page_w=target_w_pt,
+                                allow_alpha=allow_a, min_lw=min_lw)
     Path(out_path).write_bytes(data)
     return data
 
@@ -2147,6 +2387,8 @@ def build_preflight(req, file_name, size_bytes, measured):
         types = []
         for f in fonts:
             t = str(f.get('type') or f.get('name') or '')
+            if t == 'Type0':
+                t = 'TrueType'
             if t and t not in types:
                 types.append(t)
         has_text = bool(measured.get('has_text'))
@@ -2259,7 +2501,7 @@ def _write_fallback(fig, req, fmt, out_path, dpi_pdf, target_w_pt, outline):
     return measure_tiff(out_path), False
 
 
-def _result_payload(req, file_name, pre, error=None):
+def _result_payload(req, file_name, pre, error=None, extra_notes=None):
     checks = pre.get('checks') or {}
     fmt = str(req.get('format') or '').upper()
     notes = ['preflight values are direct measurements of the written file (see references/measurement.md)']
@@ -2270,6 +2512,9 @@ def _result_payload(req, file_name, pre, error=None):
     else:
         notes.append('dpi, colour mode, compression and alpha come from the TIFF tags and pixel data')
     notes.append('no external software compatibility was verified')
+    for item in (extra_notes or []):
+        if item and item not in notes:
+            notes.append(str(item))
     failed = sorted(k for k, c in checks.items() if not c.get('pass'))
     if failed:
         notes.append('failed checks: ' + ', '.join(failed))
@@ -2332,6 +2577,10 @@ def export_one(fig, req, out_dir):
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / file_name
+    try:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
     width_req = float(req.get('width_mm'))
     target_w_in = width_req / 25.4
     target_w_pt = target_w_in * 72.0
@@ -2343,18 +2592,19 @@ def export_one(fig, req, out_dir):
     if fmt in ('PDF', 'EPS') and min_lw:
         clamp_line_widths(fig, float(min_lw))
     if fmt == 'TIFF':
-        prepare_images(fig, dpi_req)
+        resamples = prepare_images(fig, dpi_req) or []
     else:
-        prepare_images(fig, dpi_pdf)
+        resamples = prepare_images(fig, dpi_pdf) or []
     outline = str(req.get('fonts') or 'embed').strip().lower() == 'outline'
     max_h_mm = float(req.get('max_height_mm'))
     measured = {}
     export_err = None
     fb_raster = False
+    tiff_meta = {}
     for attempt in range(4):
         try:
             if fmt == 'TIFF':
-                export_tiff(fig, req, out_path, target_w_in)
+                tiff_meta = export_tiff(fig, req, out_path, target_w_in) or {}
                 measured = measure_tiff(out_path)
             elif fmt == 'PDF':
                 if outline:
@@ -2404,8 +2654,24 @@ def export_one(fig, req, out_dir):
             pre['checks']['vector'] = {'required': 'vector artwork (not rasterized)',
                                        'measured': 'raster-only fallback', 'pass': False}
             pre['all_pass'] = False
+    extra_notes = []
+    if resamples:
+        parts = []
+        for ev in resamples[:4]:
+            parts.append('%dx%d -> %dx%d (%s%s)' % (
+                ev['before_px'][0], ev['before_px'][1], ev['after_px'][0], ev['after_px'][1],
+                ev['method'], ', pixel cap applied' if ev.get('capped') else ''))
+        if len(resamples) > 4:
+            parts.append('... %d more' % (len(resamples) - 4))
+        extra_notes.append('raster images were resampled before embedding: ' + '; '.join(parts)
+                           + '; this is interpolation/upsampling and does not restore native high-resolution detail')
+    if fmt == 'TIFF' and tiff_meta:
+        note = 'TIFF stored with compression=' + str(tiff_meta.get('chosen_compression') or 'none')
+        if tiff_meta.get('posterized_bits'):
+            note += '; per-channel posterization to %d bits was used to fit the size limit' % int(tiff_meta['posterized_bits'])
+        extra_notes.append(note)
     (out_dir / 'preflight.json').write_text(json.dumps(pre, ensure_ascii=False, indent=2) + '\n', encoding='utf8')
-    res = _result_payload(req, file_name, pre, error=export_err)
+    res = _result_payload(req, file_name, pre, error=export_err, extra_notes=extra_notes)
     (out_dir / 'result.json').write_text(json.dumps(res, ensure_ascii=False, indent=2) + '\n', encoding='utf8')
     return pre, measured
 

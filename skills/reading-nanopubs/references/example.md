@@ -56,7 +56,7 @@ python3 -B "$SKILL_DIR/scripts/nanopubs.py" compare /app/work/mini-case.json /ap
       "evidence": {"snippet": "The Ni catalyst removed 88.5% of dye within 30 min", "paragraph_id": "p1", "page": 1, "section": "Results", "char_start": 0, "char_end": 50, "sentence_index": 0},
       "evidence_type": "direct",
       "confidence": {"level": "high", "basis": ["direct_evidence", "verbatim_evidence", "relation_mapped", "numeric_supported"]},
-      "extraction_method": "heuristic-rules 3.6.0",
+      "extraction_method": "heuristic-rules 3.7.0",
       "split_kind": "root",
       "subject_inherited": false,
       "checks": []
@@ -74,7 +74,7 @@ python3 -B "$SKILL_DIR/scripts/nanopubs.py" compare /app/work/mini-case.json /ap
       "evidence": {"snippet": "In contrast, the bare support removed only 21.0% under the same conditions", "paragraph_id": "p1", "page": 1, "section": "Results", "char_start": 52, "char_end": 126, "sentence_index": 1},
       "evidence_type": "direct",
       "confidence": {"level": "high", "basis": ["direct_evidence", "verbatim_evidence", "relation_mapped", "numeric_supported", "qualifiers:1"]},
-      "extraction_method": "heuristic-rules 3.6.0",
+      "extraction_method": "heuristic-rules 3.7.0",
       "split_kind": "root",
       "subject_inherited": false,
       "checks": []
@@ -92,18 +92,63 @@ python3 -B "$SKILL_DIR/scripts/nanopubs.py" compare /app/work/mini-case.json /ap
     }
   ],
   "uncertainties": [],
-  "summary": {"paragraphs": 1, "sentences": 2, "raw_clauses": 2, "claims": 2, "duplicates_removed": 0, "direct": 2, "indirect": 0, "curated": 0, "restated": 0, "evidence_verbatim": 2},
+  "summary": {"paragraphs": 1, "sentences": 2, "raw_clauses": 2, "claims": 2, "duplicates_removed": 0, "direct": 2, "indirect": 0, "curated": 0, "restated": 0, "questions": 0, "answered": 0, "not_reported_questions": 0, "confidence": {"high": 2, "medium": 0, "low": 0}, "relations": {"decreases": 2}, "evidence_verbatim": 2},
+  "questions": [],
+  "answers": [],
+  "confidence_summary": {"claims": {"high": 2, "medium": 0, "low": 0}, "answers": {"high": 0, "medium": 0, "low": 0}, "basis_counts": {"direct_evidence": 2, "numeric_supported": 2, "qualifiers": 1, "relation_mapped": 2, "verbatim_evidence": 2}, "note": "heuristic confidence levels, not calibrated probabilities", "method_version": "3.7.0"},
+  "identifiers": {"source_id": "urn:nanopub:source:fc309d747715", "title": "Fictional Catalysis Note", "doi": "10.0000/fictional.mini.001", "url": null, "paper_identifier": null, "claim_ids": ["C001", "C002"], "nanopub_ids": ["urn:nanopub:claim:b7261e9e7d84", "urn:nanopub:claim:e1e777d5cf40"], "answer_ids": []},
   "change_log": [
     {"change_id": "CH001", "stage": "input", "action": "parse_input", "detail": "case_id=mini-example-001; paragraphs=1; raw_clauses=2; text_chars=127; skipped_materials=0"},
-    {"change_id": "CH002", "stage": "extract", "action": "rule_extraction", "detail": "deterministic rules version=3.6.0; raw_clauses=2; kept=2"},
+    {"change_id": "CH002", "stage": "extract", "action": "rule_extraction", "detail": "deterministic rules version=3.7.0; raw_clauses=2; kept=2"},
     {"change_id": "CH003", "stage": "contract", "action": "backfill_contract_fields", "detail": "2 contract field(s): 2 present; 0 backfilled as null"},
-    {"change_id": "CH004", "stage": "export", "action": "write_result", "detail": "status=success; mode=rule-based-extraction; claims=2; nanopublications=2; evidence_verbatim=2; deterministic=true"}
+    {"change_id": "CH004", "stage": "answer", "action": "answer_questions", "detail": "questions=0; answered=0; not_reported=0"},
+    {"change_id": "CH005", "stage": "export", "action": "write_result", "detail": "status=success; mode=rule-based-extraction; claims=2; nanopublications=2; evidence_verbatim=2; deterministic=true"}
   ],
-  "run": {"skill": "reading-nanopubs", "version": "3.6.0", "command": "run", "deterministic": true, "mode": "rule-based-extraction", "curated": false}
+  "run": {"skill": "reading-nanopubs", "version": "3.7.0", "command": null, "input": "/app/work/mini-case.json", "deterministic": true, "mode": "rule-based-extraction", "curated": false}
 }
 ```
 
 示例自检结果：`{"ok": true, "problems": [], "stats": {"claims": 2, "paragraphs": 1, "problems": 0, "status": "success"}}`（示例；`change_log` 为实际运行输出格式）。
+
+### 1.4 带问题的示例（v3.7.0，虚构合成数据）
+
+输入同上，仅增加 `"questions": ["How much dye did the Ni catalyst remove?", "Why was the bare support less active?", "What is the boiling point of mercury?"]` 并把第二句扩展为 `... under the same conditions because of its low surface area.`，运行 `run` 后新增字段的实测节选：
+
+```json
+{
+  "questions": [
+    {"question_id": "Q001", "question": "How much dye did the Ni catalyst remove?", "source": "explicit"},
+    {"question_id": "Q002", "question": "Why was the bare support less active?", "source": "explicit"},
+    {"question_id": "Q003", "question": "What is the boiling point of mercury?", "source": "explicit"}
+  ],
+  "answers": [
+    {
+      "answer_id": "A001", "question_id": "Q001", "status": "answered",
+      "answer": "The Ni catalyst removed 88.5% of dye within 30 min.", "answer_type": "number",
+      "evidence": [{"paragraph_id": "p1", "char_start": 0, "char_end": 51, "snippet": "The Ni catalyst removed 88.5% of dye within 30 min.", "claim_id": "C001", "linked_claim_ids": ["C001"]}],
+      "matched_terms": ["catalyst", "dye", "ni", "remov"], "term_coverage": 1.0,
+      "confidence": {"level": "high", "basis": ["verbatim_sentence", "term_coverage:100%", "answer_type:number", "linked_claims:1"]}
+    },
+    {
+      "answer_id": "A002", "question_id": "Q002", "status": "answered",
+      "answer": "In contrast, the bare support removed only 21.0% under the same conditions because of its low surface area.", "answer_type": "cause",
+      "term_coverage": 0.6667,
+      "confidence": {"level": "low", "basis": ["verbatim_sentence", "term_coverage:67%", "answer_type:cause", "linked_claims:1"]}
+    },
+    {
+      "answer_id": "A003", "question_id": "Q003", "status": "not_reported", "answer": null, "answer_type": null, "evidence": [],
+      "matched_terms": [], "term_coverage": 0.0,
+      "confidence": {"level": "low", "basis": ["no_sentence_covers_question_terms"]}
+    }
+  ],
+  "summary": {"claims": 2, "questions": 3, "answered": 2, "not_reported_questions": 1},
+  "confidence_summary": {"claims": {"high": 2, "medium": 0, "low": 0}, "answers": {"high": 1, "medium": 0, "low": 2}, "method_version": "3.7.0"},
+  "identifiers": {"source_id": "urn:nanopub:source:d8914d3eb63e", "claim_ids": ["C001", "C002"], "answer_ids": ["A001", "A002", "A003"]},
+  "uncertainties": [{"uid": "U003", "code": "QUESTION_NOT_REPORTED", "severity": "info", "message": "question Q003 not answered from the text (term coverage 0.00): What is the boiling point of mercury?", "related_claim": null}]
+}
+```
+
+（上例为实测节选，省略了同文件已有的 `paragraphs`、`claims` 等字段与两条 `SOURCE_FIELD_MISSING`(info)；A002 只匹配到 `bare`/`support` 两个词干，覆盖率 67%，因此置信度仅为 low——这是词面匹配的已知边界，不是语义推理。）
 
 ## 2. 人机协同策展流程（`candidates` → 编辑 → `curate` → `verify`）
 
@@ -149,7 +194,7 @@ python3 -B "$SKILL_DIR/scripts/nanopubs.py" verify /input/case.json /app/output/
 
 - `curate assets/sample-case.json assets/curation-example.json`：`status=success`，5 条 claim，`summary.curated=5`，`summary.restated=4`，`run.mode=curated-agent+deterministic-export`，`run.curated=true`；`verify` 返回 `ok=true, problems=[]`。
 - 每条 claim 的 `curation` 字段记录绑定依据：`{"quote": "...", "matched": "exact|normalized|ellipsis", "paragraph_repaired": false, "relation_source": "provided|alias|auto|auto_fallback", "text_mode": "verbatim|composed|restated", "rationale": "..."}`。
-- `change_log` 依次记录 `parse_input` → `bind_curated_claims`（含 provided/accepted/rejected/include_auto/auto_added 与拒绝项）→ `backfill_contract_fields` → `write_result`；若 `--include-auto` 补入候选则追加 `autofill_remaining_clauses`。
+- `change_log` 依次记录 `parse_input` → `bind_curated_claims`（含 provided/accepted/rejected/include_auto/auto_added 与拒绝项）→ `backfill_contract_fields` → `answer_questions` → `write_result`；若 `--include-auto` 补入候选则追加 `autofill_remaining_clauses`。
 - 与自动抽取不同：`curation` 文本若是对证据片段的忠实重述（数字全部有支持、token 重叠 ≥ 0.5），检查项记 `CLAIM_RESTATED`(info) 而非 `CLAIM_NOT_VERBATIM`(warn)；`verify` 在 curated 模式下不再要求结果与规则重算逐条一致，而改用 `CURATION_QUOTE_MISMATCH`、`NANOPUB_ID_MISMATCH` 等完整性检查。
 - 把 `candidates` 输出保存的 `claims` 列表直接作为策展文件回灌 `curate --include-auto`：14 条全部接受、0 拒绝、0 自动补入、`status=success`、`summary.curated=14`、`summary.restated=0`，`verify ok=true`（虚构 sample-case 实测）。
 

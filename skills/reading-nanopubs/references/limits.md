@@ -19,8 +19,13 @@
 - qualifiers 最多 4 个；偏移是包含介词的上下文跨度（`slice.endswith(text)`，前缀≤30 字符），不是 qualifier 文本的精确起点。
 - 数值支持检查基于数字/单位 token 是否出现在证据片段（或继承上下文），不做单位换算。
 - 中文抽取按字符规则实现，主语/宾语切分较英文粗；适合保守抽取与定位，不保证完整语义。
-- 外部 `pdftotext` 仅作可选后备；不同机器若 pdftotext 版本不同，PDF 后备文本可能不同。标准库解析路径确定；有 `pdftotext` 时的输出取决于该工具版本，重跑请固定环境。
-- 资产样例（sample/benchmark）均为虚构合成数据，gold 为本版本规则输出的已复核快照（回归参考），不是独立人工标注金标准，也不代表官方评分。
+- PDF 提取（v3.7.0）：仅适用于带文本层的 PDF，不做 OCR；扫描件仍记 `pdf_text_unavailable`/`NEEDS_TEXT_EXTRACTION`。内置 `nano_pdf.py` 支持 Flate/ASCIIHex/ASCII85/RunLength（含 PNG/TIFF predictor）、ObjStm、Form XObject、ToUnicode/Differences/Type0 字体映射、`Tj`/`TJ`/`'`/`"` 与 `Do`，但版面重建是启发式（按坐标分行/段、跨行连字符合并、重复页眉页脚去除），复杂多栏、表格、脚注混排可能顺序错乱或把相邻栏拼到同一段；连字符合并（fi/fl/ffi 等）会改写原文拼写，导致极少数 snippet 与 PDF 原始字形序列不完全一致（仍与提取文本逐字一致）；无 ToUnicode 且无简单编码名的 CID/CJK 字体、加密 PDF、带密码或损坏交叉引用表的 PDF 可能提取为空或乱码，此时回退旧版流扫描与可选 `pdftotext`；若回退仍失败则记 `pdf_text_unavailable` 并跳过该材料。PDF 解析上限：300 页、3,000 个流、单流 8MB、总解压 64MB、对象数 20,000、引用深度 30；超限部分截断不报错；页间以 `\f` 分隔。
+- 外部 `pdftotext` 仅作可选后备（内置提取与旧版流扫描均无有效文本时才尝试，且结果须更长）；不同机器若 pdftotext 版本不同，PDF 后备文本可能不同；标准库解析路径确定，重跑请固定环境。
+- 深度文本回退（v3.7.0）：仅在未发现标准段落字段时启用，从嵌套 JSON 的 `text`/`content`/`paragraph(s)` 等键（跳过 id/url/note 等后缀键与超长无关字段）收集文本并逐段标 `origin=deep_text_fallback`，同时写入 `ingestion.deep_text_fields` 与 `DEEP_TEXT_FALLBACK`(info)；它不判断字段语义（可能混入摘要/说明等非正文文本），仍受 60,000 字符预算、4,000 段与 8,000 字符单段限制。
+- 问答（v3.7.0）：`questions` 来自显式字段或任务/问题中的疑问句行（最多 40 条，可经 `config.json` 的 `defaults.max_questions` 调整）；`answers` 是抽取式单句回答，从候选中按词干化词项覆盖率（`_ans_terms`，轻量词干：复数 s、ing/ed/ly、词尾 e）选最高分句，覆盖不足 `answer_min_coverage`（默认 0.5）则判 `not_reported` 并记 `QUESTION_NOT_REPORTED`(info)。这是词面匹配而非语义蕴含：同义改写、跨句综合、数值计算、指代消解与否定推理都可能漏答或选错句；答案句可能与问题仅共享关键词但答非所问；`linked_claim_ids` 只按证据区间与答案句是否重叠关联，不保证语义对应；不生成材料外内容。
+- 派生字段：`confidence_summary` 只是现有 claim 置信度的聚合计数，`identifiers` 只汇总已给出的 doi/arxiv 等标识与来源计数，不校验外部真实性。
+- `config.json` 仅影响 `questions` 数量上限与答案覆盖率阈值；缺失或非法时静默回落内置默认值（40 / 0.5），不报错；其余上限为固定常量，不可配置。
+- 资产样例（sample/benchmark）均为虚构合成数据，gold 为本版本规则输出的已复核快照（回归参考），不是独立人工标注金标准，也不代表官方评分；v3.7.0 的问答与 PDF 逻辑不改变 20 条 gold 与 11 题答案快照（单元测试守护）。
 
 ## 3. 大输入与失败模式（诚实降级）
 | 场景 | 行为 | status | 关键代码/字段 | 退出码 |
@@ -28,7 +33,11 @@
 | 输入缺失/非 UTF-8/非法 JSON/顶层类型错误 | 写完整 fallback 结果（保留可用 case_id/paper/task/output_contract），stderr 单行 error: | cannot_determine | INPUT_ERROR, ingestion.fallback=true | 0 |
 | 抽取内部异常或兜底触发 | 同上，最小兜底 gff 也写出同结构结果 | cannot_determine | INTERNAL_ERROR | 0 |
 | 无可用文本 | 空 claims，保留契约字段 | cannot_determine | NO_TEXT_MATERIAL | 0 |
-| 扫描 PDF 无文本层 | 记跳过材料；若全文无文本则空 claims | cannot_determine/partial | NEEDS_TEXT_EXTRACTION（skipped: pdf_text_unavailable） | 0 |
+| 扫描 PDF 无文本层 | 内置解析、旧版流扫描、可选 pdftotext 均失败则记跳过材料；若全文无文本则空 claims | cannot_determine/partial | NEEDS_TEXT_EXTRACTION（skipped: pdf_text_unavailable，v3.7.0 为最后手段） | 0 |
+| PDF 带文本层但解析为空/乱码 | 依次回退旧版流扫描与 pdftotext；仍无有效文本按上一行处理 | 同无文本 | 无额外代码 | 0 |
+| 未发现标准段落字段但嵌套 JSON 有文本值 | 启用深度文本回退作为材料 | 不变 | DEEP_TEXT_FALLBACK(info), ingestion.deep_text_fields | 0 |
+| 问题在文本中无足够词项覆盖的句子 | 该题记 `not_reported`，不编造答案 | 不变 | QUESTION_NOT_REPORTED(info), answers[].status=not_reported | 0 |
+| `config.json` 缺失或非法 | 静默回落默认 `max_questions=40`/`answer_min_coverage=0.5` | 不变 | 无（不崩溃） | 0 |
 | 缺少 title/authors/year | 保留其余元数据并降级 | partial | SOURCE_FIELD_MISSING(warn) | 0 |
 | 缺少可选来源字段（doi/venue/version 等） | 保留其余元数据 | partial | SOURCE_FIELD_MISSING(info) | 0 |
 | 材料文本 > 60,000 字符或段落数 > 4,000 | 截断材料并记录（skipped: text_budget_exceeded / paragraph_limit_exceeded） | partial | MATERIAL_TRUNCATED | 0 |
@@ -46,18 +55,18 @@
 ## 4. 护栏（Guardrails）
 - 所有子命令、未知参数与异常路径退出 0；stderr 不含 traceback；verify 结论只看 JSON `ok/problems`。
 - `run` 默认与显式输入失败均写诚实 fallback；写文件失败时回退 stdout；除 `/app/work`、`/app/output` 外不写其他目录。
-- PDF 解析限制：最多 500 个流、2MB 原始数据；`pdftotext` 后备超时 25 秒；不执行任意外部命令（仅 PATH 中的 `pdftotext`）。
+- PDF 解析限制（v3.7.0）：内置 `nano_pdf.py` 最多 300 页、3,000 个流、20,000 个对象、单流解压 8MB、总解压 64MB、引用深度 30；旧版流扫描后备最多 500 个流、2MB 原始数据；`pdftotext` 后备超时 25 秒；不执行任意外部命令（仅 PATH 中的 `pdftotext`）。
 - stdout 上限 120KB；结果文件上限 1.2MB（截断均带显式代码与说明，不静默丢数据）。
 - 无时间戳、无随机性：相同输入逐字节相同输出（固定 pdftotext 环境时）。
 
 ## 5. 版本与维护
-- 当前版本：`3.6.0`（见 `result.run.version` 与 `claim.extraction_method`）。
+- 当前版本：`3.7.0`（见 `result.run.version` 与 `claim.extraction_method`）；脚本为 `nanopubs.py`、`nano_core.py`、`nano_io.py`、`nano_pdf.py` 与根目录 `config.json`。
 - 修改抽取规则时：
   1. 运行 `python3 -B scripts/nanopubs.py demo <空目录>`，人工审阅 14 条 claim 后更新 `assets/sample-expected.json`；
   2. 运行 `python3 -B scripts/nanopubs.py benchmark`，审阅 20 条 claim 与 11 题答案后更新 `assets/benchmark-expected.json`（用 `gproj`/`gans` 快照），保持 `benchmark_id` 或递增版本；
   3. 运行 `CurationWorkflowTests` 与 `benchmark`/`demo`，确认 `assets/curation-example.json` 在 `curate` 下仍为 `status=success`、5 条 claim（`curated=5, restated=4`）、`verify ok=true`；确认 `change_log` 仍为确定性序列且 `verify` 通过；
-  4. 运行 `python3 -B -m unittest discover -s tests -p "test_reading_nanopubs_skill.py" -v`，确保全过；
-  5. 检查 Python 3.8 语法兼容（无 3.9+ 类型语法、无 match、无移除 API）、无二进制/缓存文件、包体≤50 文件/≤2MB/单文件≤500KB。
+  4. 运行 `python3 -B -m unittest discover -s tests -p "test_reading_nanopubs_skill.py" -v`，确保全过（当前 85 项，含 PDF 合成样例、问答/校验/契约/配置/深度回退/启发式回归）；
+  5. 检查 Python 3.8 语法兼容（无 3.9+ 类型语法、无 match、无移除 API）、无二进制/缓存文件、包体≤50 文件/≤2MB/单文件≤500KB；确认 `config.json` 仍为合法 JSON 且 `defaults` 为数值。
 - 禁止静默改 gold；gold 变更必须与规则版本、测试、文档同步，并在提交说明记录原因与前后数字。
 
 ## 6. 安全与隐私

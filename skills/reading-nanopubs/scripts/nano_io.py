@@ -1,14 +1,14 @@
 import csv,hashlib,html,io,json,re,shutil,subprocess,zlib
 from pathlib import Path
 SKILL="reading-nanopubs"
-VERSION="3.6.0"
+VERSION="3.7.0"
 RELATION_VOCAB=["causes","leads_to","increases","decreases","no_effect","enhances","inhibits","activates","contains","has_value","equals","outperforms","associated_with","suggests","indicates","shows","states"]
 RELATION_GROUPS={"causal":["causes","leads_to"],"quantitative":["increases","decreases","no_effect","enhances","inhibits","activates","has_value"],"comparative":["outperforms","equals","associated_with"],"descriptive":["contains","shows","indicates","states"],"epistemic":["suggests"]}
 STATUSES=["success","partial","cannot_determine","failed"]
 SOURCE_FIELDS=["title","authors","year","doi","venue","version"]
 CORE_SOURCE=("title","authors","year")
 gq={"title":["title","paper_title","name","article_title","paper_name","document_title"],"authors":["authors","author","creators","author_list","author_names","byline"],"year":["year","publication_year","pub_year","date","published_year","publication_date","published","year_published","issued"],"doi":["doi","DOI"],"venue":["venue","journal","container_title","journal_name","publication_title","booktitle","proceedings","journal_title"],"version":["version","edition","revision"],"url":["url","link","source_url"],"identifier":["identifier","id","paper_id","pmid","pmcid","arxiv","arxiv_id"]}
-gE=["paragraphs","passages","blocks","materials","pages","page_texts","sections","documents","corpus","chunks","article","article_text","body_text","main_text","text_blocks","abstracts","excerpts","excerpt","source_text","raw_text","paper_text","input_text","texts","content_blocks","reading_material"]
+gE=["paragraphs","passages","blocks","materials","pages","page_texts","sections","documents","corpus","chunks","article","article_text","body_text","main_text","text_blocks","abstracts","excerpts","excerpt","source_text","raw_text","paper_text","input_text","texts","content_blocks","reading_material","content","manuscript","fulltext","full_text_body","material_text","materials_text","text_body","body","paper_content","document_text","main_content","article_body","source_text_body"]
 gP1=re.compile(r"(?i)^(it|they|this|these|he|she)\b\s*")
 gP2=re.compile(r"(?i)^(its|their|his|her)\b\s*")
 def compose_text(subj,sn):
@@ -34,7 +34,11 @@ gd={"claims":"claims","assertions":"claims","claim_list":"claims","claims_list":
 "run":"run","task":"task","task_text":"task","task_description":"task","instruction":"task","instruction_text":"task","user_task":"task","任务":"task","任务说明":"task",
 "paper":"paper","paper_metadata":"paper","article_metadata":"paper","metadata":"paper","source_metadata_info":"paper",
 "duplicates":"duplicate_groups","duplicate_groups":"duplicate_groups","ingestion":"ingestion",
-"change_log":"change_log","changelog":"change_log","change_records":"change_log","change_notes":"change_log","change_history":"change_log","revision_log":"change_log","edit_log":"change_log","modification_log":"change_log","audit_log":"change_log","history":"change_log","变更记录":"change_log","修改记录":"change_log","变更日志":"change_log"}
+"change_log":"change_log","changelog":"change_log","change_records":"change_log","change_notes":"change_log","change_history":"change_log","revision_log":"change_log","edit_log":"change_log","modification_log":"change_log","audit_log":"change_log","history":"change_log","变更记录":"change_log","修改记录":"change_log","变更日志":"change_log",
+"questions":"questions","question_list":"questions","question_items":"questions","question_set":"questions","queries":"questions","evaluation_questions":"questions","query_list":"questions","问题":"questions","问题列表":"questions","问题清单":"questions","题目":"questions",
+"answers":"answers","answer_list":"answers","qa":"answers","qa_pairs":"answers","question_answers":"answers","questions_answers":"answers","question_answer_pairs":"answers","questions_and_answers":"answers","answers_list":"answers","responses":"answers","问答":"answers","答案":"answers","问答对":"answers","问题答案":"answers","回答":"answers","答案列表":"answers",
+"confidence_summary":"confidence_summary","confidence":"confidence_summary","confidence_levels":"confidence_summary","confidence_overview":"confidence_summary","confidence_distribution":"confidence_summary","confidence_stats":"confidence_summary","confidence_counts":"confidence_summary","confidence_breakdown":"confidence_summary","置信度汇总":"confidence_summary","置信度分布":"confidence_summary","置信度统计":"confidence_summary","置信度":"confidence_summary",
+"identifiers":"identifiers","identifier_list":"identifiers","ids":"identifiers","id_list":"identifiers","external_ids":"identifiers","paper_ids":"identifiers","source_ids":"identifiers","paper_identifiers":"identifiers","document_identifiers":"identifiers","标识符":"identifiers","文献标识符":"identifiers","标识信息":"identifiers"}
 gD=(".txt",".md",".markdown",".text",".rst",".tex")
 gC=(".html",".htm",".xhtml")
 gb=8000
@@ -160,6 +164,127 @@ def deep_pick(obj,keys,depth=3):
 				return r
 	return None
 gCF=re.compile(r"[^\s<>\"']+\.(?:json|ya?ml|txt|md|markdown|text)$",re.I)
+gDEEP_SKIP=set("case_id caseid id ids output_contract output_spec required_fields contract output_contract_file contract_file output_fields deliverable_fields task task_description task_text instruction instructions instruction_text prompt query question questions qa question_list qa_pairs answers output title authors year doi venue version url identifier result schema constraints grading rubric notes note description desc instructions disclaimer license citation citations acknowledgments acknowledgement keywords preserved preserved_fields fictional".split())
+gDEEP_WRAP=set("paper source publication metadata".split())
+def _deep_texts(obj,path="",depth=0,out=None):
+	if out is None:
+		out=[]
+	if depth>5 or len(out)>=40:
+		return out
+	if isinstance(obj,str):
+		t=obj.strip()
+		if len(t)>=40 and not gM.fullmatch(t)and t[:1]not in("{["):
+			out.append((path,t))
+		return out
+	if isinstance(obj,list):
+		for it in obj:
+			_deep_texts(it,path,depth+1,out)
+		return out
+	if isinstance(obj,dict):
+		for k,v in obj.items():
+			kl=str(k).lower()
+			if kl in gDEEP_SKIP or kl.startswith("$"):
+				continue
+			if kl in gDEEP_WRAP and isinstance(v,dict):
+				continue
+			if isinstance(v,(str,list,dict)):
+				_deep_texts(v,(path+"."+str(k))if path else str(k),depth+1,out)
+	return out
+gQ_KEYS=("questions","question_list","question_items","question_set","queries","evaluation_questions","query_list")
+gQ_ITEM_KEYS=("question","q","query","text","prompt","question_text","ask","content")
+gQ_CUE=re.compile(r"[?？]|什么|哪些|哪个|哪一|哪几|如何|怎样|怎么|是否|多少|为何|为什么|试述|简述")
+gCFG_DEFAULT={"max_questions":40,"answer_min_coverage":0.5}
+def load_config():
+	_cfg=dict(gCFG_DEFAULT)
+	try:
+		p=Path(__file__).resolve().parent.parent/"config.json"
+		if p.is_file():
+			d=json.loads(p.read_bytes().decode("utf-8-sig"))
+			if isinstance(d,dict):
+				src=d.get("defaults")if isinstance(d.get("defaults"),dict)else d
+				for k,v in src.items():
+					if k in _cfg and isinstance(v,(int,float))and not isinstance(v,bool):
+						_cfg[k]=v
+	except Exception:
+		pass
+	return _cfg
+def _q_text(it):
+	if isinstance(it,str):
+		return gQ(it)
+	if isinstance(it,dict):
+		for k in gQ_ITEM_KEYS:
+			v=it.get(k)
+			if isinstance(v,str)and gQ(v):
+				return gQ(v)
+	return None
+def _task_question_lines(task):
+	out=[]
+	for ln in str(task).replace("\r","\n").splitlines():
+		s=ln.strip()
+		if not s or len(s)<6 or len(s)>300:
+			continue
+		s2=re.sub(r"^(?:[-*•]|\d+[.)、]|[Qq]\d*\s*[:.、])\s*","",s).strip()
+		if len(s2)<6 or len(s2)>300:
+			continue
+		if not gQ_CUE.search(s2):
+			continue
+		if s2.endswith(("：",":","。")) and not s2.endswith(("？","?")):
+			continue
+		out.append(s2)
+	return out
+def extract_questions(raw):
+	c=gP(raw)
+	c=c if isinstance(c,dict)else{}
+	out,seen=[],set()
+	_limit=int(load_config().get("max_questions")or 40)
+	def add(txt,src):
+		t=gQ(txt)
+		if not t or len(t)<4 or len(t)>400:
+			return
+		k=t.lower()
+		if k in seen or len(out)>=_limit:
+			return
+		seen.add(k)
+		out.append({"question_id":"Q%03d"%(len(out)+1),"question":t,"source":src})
+	def walk(v,src):
+		if isinstance(v,str):
+			add(v,src)
+		elif isinstance(v,list):
+			for it in v:
+				walk(it,src)
+		elif isinstance(v,dict):
+			if any(k in v for k in gQ_ITEM_KEYS):
+				t=_q_text(v)
+				if t:
+					add(t,src)
+			else:
+				for vv in v.values():
+					walk(vv,src)
+	srcs=[x for x in(c,raw)if isinstance(x,dict)]
+	for src in srcs:
+		for k in gQ_KEYS:
+			v=src.get(k)
+			if v not in(None,"",[],{}):
+				walk(v,"explicit")
+				break
+		if out:
+			break
+	if not out:
+		for src in srcs:
+			v=src.get("question")
+			if isinstance(v,(str,list)):
+				walk(v,"explicit")
+	if not out:
+		for src in srcs:
+			task=next((src[k]for k in("task","task_description","task_text","instruction","instruction_text","prompt")if src.get(k)not in(None,"",[],{})),None)
+			if isinstance(task,dict):
+				task=task.get("description")or task.get("text")or task.get("question")
+			if isinstance(task,str):
+				for ln in _task_question_lines(task):
+					add(ln,"task_lines")
+				if out:
+					break
+	return out
 def resolve_contract(v,base_dir=None):
 	if isinstance(v,dict):
 		if v and set(v)<={"$ref","ref","file","path","source","filename"}:
@@ -241,6 +366,20 @@ def gg(content):
 			_b.append(s)
 	return " ".join(_b)
 def extract_pdf_text(data):
+	_r=""
+	try:
+		_xp=Path(__file__).resolve().parent
+		import sys as _sys
+		if str(_xp)not in _sys.path:
+			_sys.path.insert(0,str(_xp))
+		import nano_pdf
+		_r=nano_pdf.extract_pages_text(data)
+	except Exception:
+		_r=""
+	if _r and pdf_text_clean(_r):
+		return _r
+	return extract_pdf_text_legacy(data)
+def extract_pdf_text_legacy(data):
 	_d,_tot=[],0
 	try:
 		for m in re.finditer(rb"stream\r?\n(.*?)endstream",data,re.S):
@@ -557,6 +696,13 @@ def gh(t,limit=gb):
 		while s<n and t[s].isspace():
 			s+=1
 	return _b
+def deep_text_blocks(path,txt):
+	out=[]
+	if re.search(r"<(?:p|html|div|br)\b",txt,re.I):
+		txt=gu(txt)
+	for b in split_text_blocks(txt):
+		out.append({"id":None,"page":b["page"],"section":path,"text":b["text"],"origin":"deep_text_fallback"})
+	return out
 def build_workorder(raw,base_dir=None,source_label=None):
 	if isinstance(raw,list):
 		raw={"paragraphs":raw}
@@ -633,6 +779,13 @@ def build_workorder(raw,base_dir=None,source_label=None):
 				_o=_o+[x for x in _o2 if x not in _o]
 			else:
 				_o=_o+_o2
+	if not _b:
+		_h=[]
+		for _dp,_dt in _deep_texts(c):
+			_h.extend(deep_text_blocks(_dp or"body",_dt))
+		if _h:
+			_b=_h
+	_deep=sorted({str(x.get("section"))for x in _b if isinstance(x,dict)and x.get("origin")=="deep_text_fallback"})
 	_i,_n,_g=[],set(),0
 	_used,_stop=0,False
 	for _f,b in enumerate(_b,1):
@@ -685,12 +838,14 @@ def build_workorder(raw,base_dir=None,source_label=None):
 	_r=[U("NEEDS_TEXT_EXTRACTION" if it.get("reason")in("needs_text_extraction","pdf_text_unavailable")else "MATERIAL_TRUNCATED" if it.get("reason")in("paragraph_limit_exceeded","text_budget_exceeded") else "MATERIAL_SKIPPED","warn","material not used: %s (%s)"%(it.get("source"),it.get("reason")))for it in _o]
 	if _g:
 		_r.append(U("LONG_PARAGRAPH_SPLIT","info","%d long paragraph(s) split at sentence boundaries"%_g))
+	if _deep and _i:
+		_r.append(U("DEEP_TEXT_FALLBACK","info","no standard text field matched; used nested text values from: "+", ".join(_deep[:6])))
 	if _disc and _i:
 		_r.append(U("MATERIALS_AUTO_DISCOVERED","info","materials discovered next to the case file: "+", ".join(_disc)))
 	if not _i:
 		_r.append(U("NO_TEXT_MATERIAL","warn","no paragraph text was found in the input"))
 	_r+=[U("SOURCE_FIELD_MISSING","warn"if f in CORE_SOURCE else"info","source metadata field missing: %s"%f)for f in _h["missing_fields"]]
-	return{"case_id":_d,"task":_p,"paper":_h,"paragraphs":_i,"output_contract":_e,"ingestion":{"norm_rule":"collapse_whitespace","blocks_found":len(_b),"paragraphs":len(_i),"text_chars":_used,"skipped":_o,"long_paragraphs_split":_g,"discovered_files":_disc},"ingestion_uncertainties":_r,"source_label":source_label}
+	return{"case_id":_d,"task":_p,"paper":_h,"paragraphs":_i,"output_contract":_e,"questions":extract_questions(raw),"ingestion":{"norm_rule":"collapse_whitespace","blocks_found":len(_b),"paragraphs":len(_i),"text_chars":_used,"skipped":_o,"long_paragraphs_split":_g,"discovered_files":_disc,"deep_text_fields":_deep},"ingestion_uncertainties":_r,"source_label":source_label}
 def looks_like_workorder(obj):
 	return isinstance(obj,dict)and isinstance(obj.get("paragraphs"),list)and isinstance(obj.get("paper"),dict)and "ingestion_uncertainties" in obj
 def gw(s):
@@ -793,7 +948,7 @@ def gf(name):
 	_b=_c.replace("_","")
 	if _b in gd:
 		return gd[_b]
-	if re.search(r"(?:^|_)ids?$",_c)or re.search(r"(?:^|_)counts?$",_c):
+	if re.search(r"(?:^|_)ids?$",_c)or re.search(r"(?:^|_)counts?$",_c)or re.search(r"(?:^|_)(?:notes?|comments?|descriptions?|desc|labels?|hints?|examples?|help|explanations?|remarks?|memo|footnotes?)$",_c):
 		return None
 	for _a in sorted(gd,key=len,reverse=True):
 		if len(_a)>=2 and(_a in _c or _a.replace("_","")in _b):
@@ -846,8 +1001,8 @@ def relation_group(rel):
 		if rel in _a:
 			return g
 	return "descriptive"
-gv=set("case_id status task output_contract paper paragraphs claims nanopublications evidence_index sources duplicate_groups uncertainties checks summary output_contract_fields ingestion run preserved ingestion_uncertainties source_label change_log".split())
-gp=set(gE+("full_text text body abstract abstract_text files materials_files corpus_files attachments resources materials_dir corpus_dir input_dir paper source publication metadata article document task task_description instruction output_contract output_spec required_fields contract title authors year doi venue version url identifier case input data workorder").split())
+gv=set("case_id status task output_contract paper paragraphs claims nanopublications evidence_index sources duplicate_groups uncertainties checks summary output_contract_fields ingestion run preserved ingestion_uncertainties source_label change_log questions answers confidence_summary identifiers".split())
+gp=set(gE+("full_text text body abstract abstract_text files materials_files corpus_files attachments resources materials_dir corpus_dir input_dir paper source publication metadata article document task task_description instruction output_contract output_spec required_fields contract title authors year doi venue version url identifier case input data workorder questions question question_list question_set queries qa qa_pairs question_answers evaluation_questions").split())
 def preserved_fields(raw):
 	if not isinstance(raw,dict):
 		return{}

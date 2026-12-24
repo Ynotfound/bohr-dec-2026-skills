@@ -1,5 +1,5 @@
 import json,re
-from nano_io import(SKILL,VERSION,RELATION_VOCAB,sha12,contract_fields,numbers_in,relation_group,preserved_fields,_uniq,extract_qualifiers,check_claim,confidence_for,compose_text,quote_norm,NanoError,)
+from nano_io import(SKILL,VERSION,RELATION_VOCAB,sha12,contract_fields,numbers_in,relation_group,preserved_fields,_uniq,extract_qualifiers,check_claim,confidence_for,compose_text,quote_norm,load_config,NanoError,)
 gw=set(("al e.g i.e vs fig figs eq eqs approx ca cf dr prof no nos ref refs resp etc min max tab tabs "
  "sec secs suppl vol vols pp ed eds inc ltd co corp st mr ms mrs jr sr dept univ sci nat rev chem phys biol med eg ie et").split())
 gw_end=set("min sec max etc wt mol".split())
@@ -61,6 +61,7 @@ def split_sentences(text):
 		_c.append(_x)
 	return _c
 _VB=("show indicate suggest confirm demonstrate reveal correlate associate increase decrease reduce enhance improve inhibit activate promote suppress remove preserve contain achieve reach yield report observe measure exhibit display present omit lose exceed outperform surpass depend differ occur exist appear seem contribute reflect represent correspond involve include consist comprise compose retain maintain bind adsorb degrade oxidize eliminate generate produce form provide allow require need use apply test evaluate compare change stay remain keep grow drop decline match equal dominate control determine scale tend shift move transfer separate capture trap release consume destroy attack quench recycle reuse recover regenerate drive lead result cause affect influence follow support prevent block boost inactivate mineralize mineralise decompose scavenge immobilize immobilise volatilize volatilise hydrolyze hydrolyse cleave sequester shorten shrink accelerate prolong").split()
+_VB+=("propose develop establish obtain gain win connect link combine integrate synthesize fabricate prepare design construct characterize quantify assess validate employ utilize adopt extend identify detect find estimate predict calculate compute simulate model attribute ascribe arise originate derive stem enable permit underlie accompany coincide contradict disagree outnumber cut double triple halve elevate fall rise climb peak saturate stabilize stabilise plateau fluctuate vary minimize minimise maximize maximise encapsulate load coat deposit collect monitor track examine investigate explore map infer deduce recommend conclude summarize summarise highlight emphasize emphasise note mention describe discuss restore convert transform oxidise irradiate anneal sinter polymerize polymerise graft functionalize functionalise dope alloy crystallize crystallise nucleate aggregate suspend dissolve leach elute migrate permeate diffuse flow pump circulate inject withdraw sample aliquot titrate calibrate replicate randomize randomise enroll recruit diagnose treat heal infect kill sterilize sterilise disinfect store transport metabolize metabolise excrete accumulate uptake translocate").split()
 _vs=set()
 for _b in _VB:
 	_vs.update((_b,_b+"s",_b+"es",_b+"ed",_b+"ing"))
@@ -71,6 +72,7 @@ _ZH_VB="表明|显示|发现|证实|证明|揭示|观察到|观察|报道|测量
 gz=("is|are|was|were|be|been|being|has|have|had|do|does|did|can|could|may|might|will|would|"
  "shall|should|must|remains?|remained|lost|found|observed|measured|reported|obtained|led|became|grew|rose|fell|"
  "kept|made|gave|took|held|drove|driven|preserved|shown|yielded|reached|achieved|contained|provided|"
+ "won|built|brought|drew|drawn|began|begun|went|gone|came|undertook|undertaken|sought|"
  "suggest\\w*|indicat\\w*|confirm\\w*|demonstrat\\w*|reveal\\w*|correlat\\w*|associat\\w*|"
  "lead\\w*|affect\\w*|promot\\w*|suppress\\w*|compared|exceed\\w*|outperform\\w*|surpass\\w*")
 gv=re.compile(r"\b(?:"+gz+r")\b|\b(?:"+_vr+r")\b|\b[a-z]{3,}(?:ed|ated|ized|ised|ified|ened)\b|(?:"+_ZH_VB+")",re.I)
@@ -170,14 +172,14 @@ RELATION_RULES=[(r,re.compile(p,re.I))for r,p in[
 ("activates",r"\bactivat\w*\b|\bcataly[sz](?:e|es|ed|ing|er|ers)\b|\bcatalysis\b|激活|催化(?!剂)"),
 ("outperforms",r"\boutperform\w*\b|\bsuperior\s+to\b|\bbetter\s+than\b|\bhigher\s+than\b|\bmore\s+\w+\s+than\b|\bgreater\s+than\b|\bexceed\w*\s+(?:that|those)\s+of\b|\bsurpass\w*\b|优于|高于|超过|强于|好于"),
 ("enhances",r"\benhanc\w*\b|\bimprov\w*\b|\bpromot\w*\b|\bboost\w*\b|\boptimi[sz]\w*\b|\bfacilitat\w*\b|\baccelerat\w*\b|增强|改善|促进|优化"),
-("decreases",r"\bdecreas\w*\b|\blower\b|\breduc\w*\b|\bdiminish\w*\b|\bdeclin\w*\b|\bfell\b|\bdrop(?:s|ped|ping)?\b|\bdownregulat\w*\b|\bremov(?:e|es|ed|ing)\b|\bdegrad(?:e|es|ed|ing)\b|\badsorb(?:s|ed|ing)?\b|\beliminat(?:e|es|ed|ing)\b|\binactivat(?:e|es|ed|ing)\b|\bminerali[sz](?:e|es|ed|ing)\b|\bdecompos(?:e|es|ed|ing)\b|\bdestro(?:y|ys|yed|ying)\b|\bquench(?:es|ed|ing)?\b|\bimmobili[sz](?:e|es|ed|ing)\b|\bvolatili[sz](?:e|es|ed|ing)\b|\bhydroly[sz](?:e|es|ed|ing)\b|\bcleav(?:e|es|ed|ing)\b|\bsequest(?:er|ers|ered|ering)\b|\bshorten\w*\b|\bshrink\w*\b|\bscaveng(?:ed|es)\b|\bloss\b|\blost\b|降低|减少|减小|下降|削弱|缩短|去除(?!率)|移除|清除|降解|吸附|灭活|矿化"),
+("decreases",r"\bdecreas\w*\b|\blower\b|\breduc\w*\b|\bdiminish\w*\b|\bdeclin\w*\b|\bfell\b|\bdrop(?:s|ped|ping)?\b|\bdownregulat\w*\b|\bremov(?:e|es|ed|ing)\b|\bdegrad(?:e|es|ed|ing)\b|\badsorb(?:s|ed|ing)?\b|\beliminat(?:e|es|ed|ing)\b|\binactivat(?:e|es|ed|ing)\b|\bminerali[sz](?:e|es|ed|ing)\b|\bdecompos(?:e|es|ed|ing)\b|\bdestro(?:y|ys|yed|ying)\b|\bquench(?:es|ed|ing)?\b|\bimmobili[sz](?:e|es|ed|ing)\b|\bvolatili[sz](?:e|es|ed|ing)\b|\bhydroly[sz](?:e|es|ed|ing)\b|\bcleav(?:e|es|ed|ing)\b|\bsequest(?:er|ers|ered|ering)\b|\bshorten\w*\b|\bshrink\w*\b|\bscaveng(?:ed|es)\b|\bcaptur\w*\b|\btrap(?:s|ped|ping)?\b|\bconsum\w*\b|\bkill(?:s|ed|ing)?\b|\bdisinfect\w*\b|\bsterili[sz]\w*\b|\bloss\b|\blost\b|降低|减少|减小|下降|削弱|缩短|去除(?!率)|移除|清除|降解|吸附|灭活|矿化"),
 ("increases",r"\bincreas\w*\b|\bhigher\b|\bgreater\b|\belevat\w*\b|\bris(?:e|es|ing|en)\b|\bgrew\b|\bgrown\b|\bgain\w*\b|\bupregulat\w*\b|\brose\b|\bprolong\w*\b|增加|提高|提升|升高|增大|上升|增长|延长"),
 ("causes",r"\bcaus\w*\b|\battribut\w*\s+to\b|\bdue\s+to\b|\bresponsible\s+for\b|\bas\s+a\s+result\b|\bbecause\b|\bowing\s+to\b|导致|引起|归因于|由于"),
 ("leads_to",r"\blead(?:s|ing)?\s+to\b|\bled\s+to\b|\bresults?\s+in\b|\bresulted\s+in\b|\bresulting\s+in\b|从而|进而|致使"),
 ("associated_with",r"\bcorrelat\w*\b|\bassociat\w*\b|\brelated\s+to\b|\blinked\s+to\b|\bcoincid\w*\b|相关|关联"),
 ("contains",r"\bcontain\w*\b|\bconsist\w*\s+of\b|\bcompris\w*\b|\bcomposed\s+of\b|\bmade\s+(?:of|from)\b|含有|包含|组成|构成"),
 ("equals",r"\bequal(?:s|led)?\s+to\b|\bmatches\s+the\b|等于|相当于"),
-("suggests",r"\bsuggest\w*\b|\bimpl(?:y|ies|ied|ying)\b|\bconsistent\s+with\b|\blikely\b|表明|提示|暗示|推测"),
+("suggests",r"\bsuggest\w*\b|\bimpl(?:y|ies|ied|ying)\b|\binfer\w*\b|\bdeduc\w*\b|\bconsistent\s+with\b|\blikely\b|表明|提示|暗示|推测"),
 ("indicates",r"\bindicat\w*\b|\bdemonstrat\w*\b|\breveal\w*\b|\bconfirm\w*\b|\bpoints?\s+to\b|证实|证明|显示|揭示|确认"),
 ("shows",r"\bshow(?:s|ed|n|ing)?\b|\bdisplay\w*\b|\bexhibit\w*\b|\bpresent\w*\s+(?:a|an|the)\b|展示|表现出|呈现"),]]
 COMP=re.compile(r"\b(?:higher|greater|more|better|faster|stronger|superior|larger|enhanc\w*|improv\w*|outperform\w*|surpass\w*)\b",re.I)
@@ -201,10 +203,10 @@ def gf(text,kind="root",has_value=False,lead_cmp=False):
 			return _b
 	return"states"
 gd=re.compile(r"^(?:in\s+contrast(?:\s+to\s+[^,]{1,80})?|however|moreover|furthermore|additionally|meanwhile|overall|" r"in\s+summary|interestingly|notably|finally|first|second|third|next|similarly|consequently|therefore|thus|hence|specifically|" r"in\s+particular|instead|in\s+addition|by\s+comparison|in\s+comparison|in\s+fact|indeed|surprisingly|importantly|" r"consistently|accordingly|then|herein|here|recently|currently|previously|" r"in\s+this\s+(?:study|work|paper|report)|in\s+the\s+present\s+(?:study|work)|to\s+this\s+end|in\s+general|" r"taken\s+together|collectively|for\s+example|for\s+instance|in\s+turn|as\s+a\s+result|further)[,\s]+",re.I)
-LEAD=re.compile(r"^(?:(?:compared\s+(?:with|to)|relative\s+to|in\s+contrast\s+to|in\s+comparison\s+(?:with|to)|unlike|versus|vs\.?)\s+[^,]{1,90}|" r"as\s+(?:shown|reported|described|noted|illustrated|expected|observed)(?:\s+in\s+[^,]{1,30})?|" r"in\s+addition\s+to\s+[^,]{1,60}|given\s+that\s+[^,]{1,80}|despite\s+[^,]{1,80}|according\s+to\s+[^,]{1,60}|"r"(?:after|during|before|over)\s+[^,]{1,50}|" r"(?:when|if|while|after)\s+(?:compared\s+(?:with|to)|tested|measured|evaluated|heated)\s+[^,]{0,60})\s*,\s*",re.I)
+LEAD=re.compile(r"^(?:(?:compared\s+(?:with|to)|relative\s+to|in\s+contrast\s+to|in\s+comparison\s+(?:with|to)|unlike|versus|vs\.?)\s+[^,]{1,90}|" r"as\s+(?:shown|reported|described|noted|illustrated|expected|observed)(?:\s+in\s+[^,]{1,30})?|" r"in\s+addition\s+to\s+[^,]{1,60}|given\s+that\s+[^,]{1,80}|despite\s+[^,]{1,80}|according\s+to\s+[^,]{1,60}|"r"(?:after|during|before|over)\s+[^,]{1,50}|" r"(?:when|if|while|after)\s+(?:compared\s+(?:with|to)|tested|measured|evaluated|heated)\s+[^,]{0,60}|" r"(?:solely\s+|mainly\s+|largely\s+|partly\s+|primarily\s+|mostly\s+)?(?:due\s+to|owing\s+to|thanks\s+to|because\s+of|as\s+a\s+(?:result|consequence)\s+of)\s+[^,]{1,90})\s*,\s*",re.I)
 GSUB=re.compile(r"^(?:although|though|even\s+though|while|whereas|because|since|when|whenever|if|unless|after|before|once)\b\s*",re.I)
 FRE=re.compile(r"^it\s+(?:has|have|had|is|was|are|were|can|could|may|might|must|should|would|will)\b(?:\s+\w+){0,4}?\s+(?:that|to)\s+",re.I)
-DET=set("the a an its their his her our your this that these those some any no every each of with by in on at for from to between among both such other another all more most less least much many few several various".split())
+DET=set("the a an its their his her our your this that these those some any no every each of with by in on at for from to between among both such other another all more most less least much many few several various which who whom whose where".split())
 AUX=set("is are was were be been being has have had do does did can could may might will would shall should must remains remain seemed seem seems appears appear appeared became become becomes".split())
 def find_verb(s):
 	for m in gv.finditer(s):
@@ -318,6 +320,11 @@ def analyze(text,kind,hedges=None):
 		ltype="comparison"if re.search(r"\b(?:compared\s+(?:with|to)|relative\s+to|in\s+contrast\s+to|in\s+comparison|unlike|versus|vs\.?)",lead,re.I)else"condition"
 		a=a[m.end():]
 	core=GSUB.sub("",a,count=1)if GSUB.match(a)else a
+	_mr=re.match(r"^([^,;]{3,90}),\s*(?:which|who|whom|whose)\b[^,;]{1,140},\s*(.+)$",core)
+	if _mr:
+		_hd,_rs=_mr.group(1).strip(),_mr.group(2).strip()
+		if _hd and _rs and len(_rs)>=8:
+			core=_hd+" "+_rs
 	v=find_verb(core)
 	if v:
 		p=v[0]
@@ -325,7 +332,7 @@ def analyze(text,kind,hedges=None):
 		rest=core[p:]
 	else:
 		subj=""
-		rest=core
+		rest=""
 	rel=gf(rest if v else core,kind,bool(gu.search(_full)),ltype=="comparison")
 	if rel in("states","has_value"):
 		_alt=gf(core,kind,bool(gu.search(_full)),ltype=="comparison")
@@ -342,6 +349,7 @@ def analyze(text,kind,hedges=None):
 			if _ns==subj:
 				break
 			subj=_ns
+	subj=re.sub(r",\s*(?:which|who|whom|whose)\b.*$","",subj).strip(" ,;:")if subj else subj
 	if subj and subj.lower()=="there":
 		mt=re.search(r"\bbetween\s+([^,;(]+?)(?=\s+and\s+|\s*[,;(]|$)",_full,re.I)
 		subj=mt.group(1).strip()if mt else None
@@ -406,9 +414,118 @@ def gn(c,paper,case_id):
 	if isinstance(c.get("curation"),dict):
 		_x["curation"]=c["curation"]
 	return{"id":c["nanopub_id"],"assertion":{k:c[k]for k in("claim_id","text","subject","relation","relation_group","object","negation","qualifiers")},"provenance":{"evidence":{"snippet":ev["snippet"],"evidence_type":c["evidence_type"],"locator":{k:ev[k]for k in go},"context_span":c.get("context_span")},"source":{k:paper.get(k)for k in gq},"extraction":_x},"publication_info":{"generated_by":"%s %s"%(SKILL,VERSION),"derived_from_case":case_id,"created":None,"license":None,"note":"deterministic export; timestamps intentionally omitted"},"confidence":c["confidence"],"checks":c["checks"],}
+gANS_STOP=set("what which who whom whose when where why how is are was were be been being am do does did done the a an of in on at to for from by with and or but if then than that this these those it its they them their he she his her we our you your i as about into over under between among during after before per via not no yes any some all each both more most less least such same other another can could may might will would shall should must have has had having there here also thus therefore however whereas while whether much many long often".split())
+gZH_STOP=set("的了呢吗么吧啊呀哦是在和与及或对中为有何以所其之者也而但并就被把将于从到向等个这那哪些什么怎如何否多少哪几谁")
+def _ans_stem(w):
+	if len(w)>3 and w.endswith("s")and not w.endswith(("ss","us","is")):
+		w=w[:-1]
+	for _sf in("ing","ed","ly"):
+		if len(w)>4 and w.endswith(_sf):
+			w=w[:-len(_sf)]
+			break
+	if len(w)>3 and w.endswith("e"):
+		w=w[:-1]
+	return w
+def _ans_terms(q):
+	out=[]
+	for w in re.findall(r"[a-z0-9]+(?:[-'][a-z0-9]+)*|[\u4e00-\u9fff]",str(q or"").lower()):
+		if re.fullmatch(r"[\u4e00-\u9fff]",w):
+			if w not in gZH_STOP:
+				out.append(w)
+		elif w not in gANS_STOP:
+			out.append(_ans_stem(w))
+	return _uniq(out)
+def _answer_type(q,ans):
+	ql=str(q or"").lower()
+	if re.search(r"\bhow\s+many\b|\bhow\s+much\b|数量|多少",ql):
+		return "number"
+	if re.search(r"\bwhy\b|原因|为何|为什么",ql):
+		return "cause"
+	if re.search(r"\bhow\b|如何|怎样|怎么|方法",ql):
+		return "method"
+	if re.search(r"\b(?:compare|compared|better|higher|lower|superior|versus|vs\.?|difference|differ)\b|比较|相比|哪个更|差异",ql):
+		return "comparison"
+	return "extract"
+def answer_questions(wo,claims,questions):
+	_cfg=load_config()
+	try:
+		_thr=float(_cfg.get("answer_min_coverage")or 0.5)
+	except Exception:
+		_thr=0.5
+	try:
+		_cap=max(1,int(_cfg.get("max_questions")or 40))
+	except Exception:
+		_cap=40
+	sents=[]
+	for p in wo.get("paragraphs")or[]:
+		if not isinstance(p,dict):
+			continue
+		t=p.get("text")or""
+		for si,(a,b)in enumerate(split_sentences(t)):
+			x=gC(t,a,b)
+			if x is None:
+				continue
+			a2,b2=x
+			sn=t[a2:b2]
+			if len(sn)<12:
+				continue
+			sents.append({"p":p,"si":si,"a":a2,"b":b2,"sn":sn,"tok":set(_ans_terms(sn))})
+	out=[]
+	for q in list(questions or[])[:_cap]:
+		if not isinstance(q,dict):
+			continue
+		qt=_ans_terms(q.get("question"))
+		best,bs,bm=None,0.0,[]
+		if qt:
+			for s in sents:
+				m=[t for t in qt if t in s["tok"]]
+				cov=len(m)/float(len(qt))
+				if cov>bs:
+					best,bs,bm=s,cov,m
+		qid=q.get("question_id")
+		if best is None or bs<_thr or not bm:
+			out.append({"answer_id":"A%03d"%(len(out)+1),"question_id":qid,"question":q.get("question"),"status":"not_reported","answer":None,"answer_type":None,"evidence":[],"matched_terms":sorted(bm),"term_coverage":round(bs,4),"confidence":{"level":"low","basis":["no_sentence_covers_question_terms"]},"note":"no sentence in the provided paragraphs covers enough question terms; no answer is fabricated"})
+			continue
+		p=best["p"]
+		lid=[]
+		for c in claims:
+			ev=c.get("evidence")if isinstance(c.get("evidence"),dict)else{}
+			if ev.get("paragraph_id")==p.get("id")and isinstance(ev.get("char_start"),int)and best["a"]<=ev["char_start"]<best["b"]:
+				if c.get("claim_id")and c["claim_id"]not in lid:
+					lid.append(c["claim_id"])
+		style=_answer_type(q.get("question"),best["sn"])
+		basis=["verbatim_sentence","term_coverage:%d%%"%int(round(bs*100))]
+		if style!="extract":
+			basis.append("answer_type:"+style)
+		if lid:
+			basis.append("linked_claims:%d"%len(lid))
+		lvl="high" if(bs>=0.999 and lid)else("medium" if bs>=0.75 else "low")
+		out.append({"answer_id":"A%03d"%(len(out)+1),"question_id":qid,"question":q.get("question"),"status":"answered","answer":best["sn"],"answer_type":style,"evidence":[{"paragraph_id":p.get("id"),"page":p.get("page"),"section":p.get("section"),"char_start":best["a"],"char_end":best["b"],"snippet":best["sn"],"sentence_index":best["si"],"claim_id":lid[0]if lid else None,"linked_claim_ids":lid}],"matched_terms":sorted(bm),"term_coverage":round(bs,4),"confidence":{"level":lvl,"basis":basis},"note":"extractive answer copied verbatim from one sentence; offsets are half-open over the paragraph text"})
+	return out
+def build_confidence_summary(claims,answers):
+	lv={"high":0,"medium":0,"low":0}
+	al={"high":0,"medium":0,"low":0}
+	bcnt={}
+	for c in claims:
+		cf=c.get("confidence")if isinstance(c.get("confidence"),dict)else{}
+		l=cf.get("level")
+		if l in lv:
+			lv[l]+=1
+		for b in cf.get("basis")or[]:
+			k=str(b).split(":",1)[0]
+			bcnt[k]=bcnt.get(k,0)+1
+	for a in answers:
+		cf=a.get("confidence")if isinstance(a.get("confidence"),dict)else{}
+		l=cf.get("level")
+		if l in al:
+			al[l]+=1
+	return{"claims":lv,"answers":al,"basis_counts":dict(sorted(bcnt.items())),"note":"heuristic confidence levels, not calibrated probabilities","method_version":VERSION}
+def build_identifiers(paper,claims,answers):
+	return{"source_id":paper.get("source_id"),"title":paper.get("title"),"doi":paper.get("doi"),"url":paper.get("url"),"paper_identifier":paper.get("identifier"),"claim_ids":[c.get("claim_id")for c in claims],"nanopub_ids":[c.get("nanopub_id")for c in claims],"answer_ids":[a.get("answer_id")for a in answers]}
 def build_result(wo,raw=None,input_label=None,command=None,_lim=None,_raw=None,_claims=None):
 	_x,_e,_y=wo["paper"],wo["case_id"],wo["paragraphs"]
 	_z={p["id"]:p["text"]for p in _y}
+	_qs=wo.get("questions")if isinstance(wo.get("questions"),list)else[]
 	if _raw is None:
 		if _claims is None:
 			_all,_E=ga(wo)
@@ -466,6 +583,7 @@ def build_result(wo,raw=None,input_label=None,command=None,_lim=None,_raw=None,_
 		for c in _f:
 			if c["claim_id"]in _o:
 				c["checks"].append({"code":"NUMERIC_CONFLICT","severity":"info","message":_u})
+	_ans=answer_questions(wo,_f,_qs)
 	_L=[{"code":u.get("code"),"severity":u.get("severity","warn"),"message":u.get("message",""),"related_claim":u.get("related_claim")}for u in wo.get("ingestion_uncertainties",[])]
 	_ig=wo.get("ingestion")if isinstance(wo.get("ingestion"),dict)else{}
 	if command=="curate-fallback":
@@ -485,6 +603,9 @@ def build_result(wo,raw=None,input_label=None,command=None,_lim=None,_raw=None,_
 	_M=[{"uid":"U%03d"%i,"code":u["code"],"severity":u["severity"],"message":u["message"],"related_claim":u["related_claim"]}for i,u in enumerate(_L,1)]
 	if _cap<_raw_n:
 		_M.append({"uid":"U%03d"%(len(_M)+1),"code":"CLAIM_LIMIT_REACHED","severity":"warn","message":"claims truncated: kept %d of %d raw clauses"%(_cap,_raw_n),"related_claim":None})
+	for _a in _ans:
+		if _a["status"]=="not_reported":
+			_M.append({"uid":"U%03d"%(len(_M)+1),"code":"QUESTION_NOT_REPORTED","severity":"info","message":("question %s not answered from the text (term coverage %.2f): %s"%(_a["question_id"],_a["term_coverage"],str(_a["question"])[:80]))[:240],"related_claim":None})
 	_k=[]
 	for i,c in enumerate(_f,1):
 		ev=c["evidence"]
@@ -508,7 +629,7 @@ def build_result(wo,raw=None,input_label=None,command=None,_lim=None,_raw=None,_
 	_t=list(_x.get("missing_fields",[]))
 	_cu=sum(1 for c in _f if isinstance(c.get("curation"),dict))
 	_rs=sum(1 for c in _f if isinstance(c.get("curation"),dict)and c["text"]!=c["evidence"]["snippet"]and not c.get("subject_inherited"))
-	_K={"paragraphs":len(_y),"sentences":_E,"raw_clauses":_raw_n,"claims":len(_f),"duplicates_removed":_j,"direct":sum(c["evidence_type"]=="direct"for c in _f),"indirect":sum(c["evidence_type"]=="indirect"for c in _f),"curated":_cu,"restated":_rs,"confidence":_h,"relations":dict(sorted(_C.items())),"check_counts":dict(sorted(_d.items())),"uncertainties":_F,"evidence_verbatim":sum(e["verbatim"]for e in _k),"source_missing_fields":_t}
+	_K={"paragraphs":len(_y),"sentences":_E,"raw_clauses":_raw_n,"claims":len(_f),"duplicates_removed":_j,"direct":sum(c["evidence_type"]=="direct"for c in _f),"indirect":sum(c["evidence_type"]=="indirect"for c in _f),"curated":_cu,"restated":_rs,"questions":len(_qs),"answered":sum(1 for a in _ans if a["status"]=="answered"),"not_reported_questions":sum(1 for a in _ans if a["status"]=="not_reported"),"confidence":_h,"relations":dict(sorted(_C.items())),"check_counts":dict(sorted(_d.items())),"uncertainties":_F,"evidence_verbatim":sum(e["verbatim"]for e in _k),"source_missing_fields":_t}
 	_H=[{"source_id":_x["source_id"],"title":_x.get("title"),"authors":_x.get("authors"),"year":_x.get("year"),"venue":_x.get("venue"),"doi":_x.get("doi"),"version":_x.get("version"),"url":_x.get("url"),"identifier":_x.get("identifier"),"missing_fields":_t,"paragraph_count":len(_y)}]
 	_a={}
 	if isinstance(wo.get("preserved"),dict):
@@ -556,12 +677,13 @@ def build_result(wo,raw=None,input_label=None,command=None,_lim=None,_raw=None,_
 	if _v:
 		_chg("check","flag_numeric_conflict","%d subject/relation group(s) with differing numeric values"%len(_v))
 	_D=dict(_a)
-	_D.update({"case_id":_e,"status":_I,"task":wo.get("task"),"output_contract":wo.get("output_contract"),"paper":dict(_x),"paragraphs":_y,"claims":[{k:v for k,v in c.items()if not k.startswith("_")}for c in _f],"nanopublications":[gn(c,_x,_e)for c in _f],"evidence_index":_k,"sources":_H,"duplicate_groups":_i,"uncertainties":_M,"checks":_l,"summary":_K,"ingestion":wo.get("ingestion"),"run":{"skill":SKILL,"version":VERSION,"command":command,"input":input_label if input_label is not None else wo.get("source_label"),"deterministic":True,"mode":_mode,"curated":bool(_curated_mode),"notes":["evidence offsets are half-open [start, end) over normalized paragraph text","confidence levels are heuristic, not calibrated probabilities","no timestamps; identical input yields byte-identical output"]+(["curated claims were bound to verbatim quotes and re-validated deterministically; offsets remain mandatory"]if _curated_mode else[])+(["curation input was unusable; claims come from deterministic rule-based extraction only"]if command=="curate-fallback"else[])}})
+	_D.update({"case_id":_e,"status":_I,"task":wo.get("task"),"output_contract":wo.get("output_contract"),"paper":dict(_x),"paragraphs":_y,"claims":[{k:v for k,v in c.items()if not k.startswith("_")}for c in _f],"nanopublications":[gn(c,_x,_e)for c in _f],"evidence_index":_k,"sources":_H,"duplicate_groups":_i,"uncertainties":_M,"checks":_l,"summary":_K,"questions":_qs,"answers":_ans,"confidence_summary":build_confidence_summary(_f,_ans),"identifiers":build_identifiers(_x,_f,_ans),"ingestion":wo.get("ingestion"),"run":{"skill":SKILL,"version":VERSION,"command":command,"input":input_label if input_label is not None else wo.get("source_label"),"deterministic":True,"mode":_mode,"curated":bool(_curated_mode),"notes":["evidence offsets are half-open [start, end) over normalized paragraph text","confidence levels are heuristic, not calibrated probabilities","no timestamps; identical input yields byte-identical output"]+(["curated claims were bound to verbatim quotes and re-validated deterministically; offsets remain mandatory"]if _curated_mode else[])+(["curation input was unusable; claims come from deterministic rule-based extraction only"]if command=="curate-fallback"else[])}})
 	_D["change_log"]=_ch
 	_D["output_contract_fields"]=contract_fields(wo.get("output_contract"),_D)
 	_cf=_D.get("output_contract_fields")if isinstance(_D.get("output_contract_fields"),dict)else{}
 	_ok=sum(1 for v in _cf.values()if isinstance(v,dict)and v.get("present"))
 	_chg("contract","backfill_contract_fields","%d contract field(s): %d present; %d backfilled as null"%(len(_cf),_ok,len(_cf)-_ok))
+	_chg("answer","answer_questions","questions=%d; answered=%d; not_reported=%d"%(len(_qs),sum(1 for a in _ans if a["status"]=="answered"),sum(1 for a in _ans if a["status"]=="not_reported")))
 	_chg("export","write_result","status=%s; mode=%s; claims=%d; nanopublications=%d; evidence_verbatim=%d; deterministic=true"%(_I,_mode,len(_f),len(_f),sum(1 for e in _k if e["verbatim"])))
 	if _lim is None and _cap>0 and len(json.dumps(_D,ensure_ascii=False,indent=2).encode("utf8"))>MAX_RESULT_BYTES:
 		lo,hi=0,_cap

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +19,7 @@ if str(SCRIPTS) not in sys.path:
 
 import nano_io  # noqa: E402
 import nano_core  # noqa: E402
+import nano_pdf  # noqa: E402
 import nanopubs  # noqa: E402
 
 
@@ -1537,15 +1539,17 @@ class RobustnessAndChangeLogTests(unittest.TestCase):
 
     def test_docs_mention_version_and_change_log(self):
         skill_md = (SKILL / "SKILL.md").read_text("utf8")
-        self.assertIn("v3.6.0", skill_md)
+        self.assertIn("v3.7.0", skill_md)
         self.assertIn("change_log", skill_md)
         self.assertIn("ellipsis", skill_md)
+        self.assertIn("answer_min_coverage", skill_md)
         schema = (SKILL / "references" / "schema.md").read_text("utf8")
         self.assertIn("CHANGE_LOG_INVALID", schema)
         self.assertIn("SOURCE_ID_MISMATCH", schema)
-        self.assertEqual(nano_io.VERSION, "3.6.0")
-        self.assertEqual(nano_core.VERSION, "3.6.0")
-        self.assertEqual(nanopubs.VERSION, "3.6.0")
+        self.assertIn("ANSWER_EVIDENCE_ROUNDTRIP_FAILED", schema)
+        self.assertEqual(nano_io.VERSION, "3.7.0")
+        self.assertEqual(nano_core.VERSION, "3.7.0")
+        self.assertEqual(nanopubs.VERSION, "3.7.0")
 
 
 class PdfHelperAndDocsTests(unittest.TestCase):
@@ -1561,13 +1565,13 @@ class PdfHelperAndDocsTests(unittest.TestCase):
     def test_docs_assets_and_bundle_limits(self):
         self.assertEqual(nanopubs.DEFAULT_INPUT, "/input/case.json")
         self.assertEqual(nanopubs.DEFAULT_OUTPUT, "/app/output/result.json")
-        for rel in ("SKILL.md", "SUBMISSION.md", "GITHUB_URL.txt", "agents/openai.yaml",
+        for rel in ("SKILL.md", "SUBMISSION.md", "GITHUB_URL.txt", "agents/openai.yaml", "config.json",
                     "references/contract.md", "references/rules.md", "references/schema.md",
                     "references/limits.md", "references/benchmark.md", "references/example.md",
                     "assets/sample-case.json", "assets/sample-expected.json",
                     "assets/benchmark-case.json", "assets/benchmark-expected.json",
                     "assets/curation-example.json",
-                    "scripts/nano_core.py", "scripts/nano_io.py", "scripts/nanopubs.py"):
+                    "scripts/nano_core.py", "scripts/nano_io.py", "scripts/nano_pdf.py", "scripts/nanopubs.py"):
             p = SKILL / rel
             self.assertTrue(p.is_file(), rel)
             self.assertGreater(p.stat().st_size, 0, rel)
@@ -1591,6 +1595,360 @@ class PdfHelperAndDocsTests(unittest.TestCase):
             self.assertNotIn("__pycache__", p.parts)
             self.assertNotIn(p.suffix.lower(), {".pyc", ".pyo", ".exe", ".dll", ".so", ".zip", ".png", ".jpg", ".pdf"})
             self.assertLessEqual(p.stat().st_size, 500 * 1024, p.name)
+
+
+def _pdf_escape_text(s):
+    return s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+
+def _pdf_stream(data, extra="", compress=True):
+    body = zlib.compress(data) if compress else data
+    filt = "/Filter /FlateDecode " if compress else ""
+    return ("<< " + filt + extra + "/Length %d >>\nstream\n" % len(body)).encode("latin-1") + body + b"\nendstream"
+
+
+def _pdf_doc(objs):
+    out = [b"%PDF-1.4\n"]
+    for num in sorted(objs):
+        out.append(b"%d 0 obj\n" % num + objs[num] + b"\nendobj\n")
+    out.append(b"%%EOF\n")
+    return b"".join(out)
+
+
+def _pdf_font(extra=""):
+    widths = " ".join(["500"] * 256)
+    return ("<< /Type /Font /Subtype /Type1 /BaseFont /UnitTest /FirstChar 0 /LastChar 255 /Widths [" + widths + "] " + extra + ">>").encode("latin-1")
+
+
+def _pdf_page_lines(lines):
+    ops = []
+    for x, y, size, text in lines:
+        ops.append("BT /F1 %s Tf 1 0 0 1 %s %s Tm (%s) Tj ET" % (size, x, y, _pdf_escape_text(text)))
+    return "\n".join(ops).encode("latin-1")
+
+
+def _simple_pdf(page_lines, compress=True, objstm=False):
+    objs = {}
+    kids, nxt = [], 4
+    objs[3] = _pdf_font()
+    for lines in page_lines:
+        pnum, cnum = nxt, nxt + 1
+        nxt += 2
+        kids.append(pnum)
+        objs[cnum] = _pdf_stream(_pdf_page_lines(lines), compress=compress)
+        objs[pnum] = ("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents %d 0 R >>" % cnum).encode("latin-1")
+    catalog = b"<< /Type /Catalog /Pages 2 0 R >>"
+    pages = ("<< /Type /Pages /Kids [%s] /Count %d /Resources << /Font << /F1 3 0 R >> >> >>" % (" ".join("%d 0 R" % k for k in kids), len(kids))).encode("latin-1")
+    if objstm:
+        inner = {1: catalog, 2: pages}
+        hdr, body = [], b""
+        for num in sorted(inner):
+            hdr.append(b"%d %d " % (num, len(body)))
+            body += inner[num] + b"\n"
+        hdata = b"".join(hdr)
+        objs[20] = _pdf_stream(hdata + body, extra="/Type /ObjStm /N %d /First %d " % (len(inner), len(hdata)), compress=True)
+    else:
+        objs[1] = catalog
+        objs[2] = pages
+    return _pdf_doc(objs)
+
+
+class V37PdfTests(unittest.TestCase):
+    def test_pdf_three_pages_flate_dehyphenation_and_header_removal(self):
+        hdr, ftr = "Synthetic Journal of Unit Tests", "For unit tests only - synthetic data"
+        p1 = [(72, 720, 12, "The catalyst removed 92.4% of arsenate within 30 min. The nanopar-"),
+              (72, 706, 12, "ticles were recovered by filtration."),
+              (90, 670, 12, "A second paragraph describes reusability over five cycles.")]
+        p2 = [(72, 720, 12, "The material retained 95% of its activity after the fifth cycle."),
+              (72, 706, 12, "No significant change was observed in the diffraction pattern.")]
+        p3 = [(72, 720, 12, "The used sorbent was regenerated with dilute acid and reused."),
+              (72, 706, 12, "The recovered solution contained 12 mg/L of nickel ions.")]
+        pages = [[(72, 780, 10, hdr)] + body + [(72, 45, 10, ftr)] for body in (p1, p2, p3)]
+        pdf = _simple_pdf(pages, compress=True)
+        out = nano_pdf.extract_pages_text(pdf)
+        parts = out.split("\f")
+        self.assertEqual(len(parts), 3)
+        self.assertNotIn(hdr, out)
+        self.assertNotIn(ftr, out)
+        self.assertIn("The catalyst removed 92.4% of arsenate within 30 min. The nanoparticles were recovered by filtration.", parts[0])
+        self.assertIn("\n\nA second paragraph describes reusability over five cycles.", parts[0])
+        self.assertIn("12 mg/L of nickel ions.", parts[2])
+        self.assertEqual(nano_io.extract_pdf_text(pdf), out)
+        plain = nano_pdf.extract_pages_text(_simple_pdf(pages, compress=False))
+        self.assertEqual(plain, out)
+        self.assertNotIn("\ufb01", out)
+
+    def test_pdf_tounicode_differences_and_tj_spacing(self):
+        cmap = b"""/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /UnitTest def
+/CMapType 2 def
+1 begincodespacerange
+<00> <FF>
+endcodespacerange
+3 beginbfchar
+<01> <FB01>
+<02> <0066006C>
+<03> <0041>
+endbfchar
+1 beginbfrange
+<04> <05> <00620063>
+endbfrange
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end"""
+        content = b"\n".join([
+            b"BT /F2 12 Tf 1 0 0 1 72 700 Tm <010203> Tj ET",
+            b"BT /F1 12 Tf 1 0 0 1 72 680 Tm <0102030405> Tj ET",
+            b"BT /F2 12 Tf 1 0 0 1 72 620 Tm [(Hello) -300 (world)] TJ ET",
+            b"BT /F2 12 Tf 1 0 0 1 72 602 Tm <0102> Tj ET",
+        ])
+        objs = {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 /Resources << /Font << /F1 3 0 R /F2 11 0 R >> >> >>",
+            3: _pdf_font(extra="/ToUnicode 10 0 R "),
+            11: _pdf_font(extra="/Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [1 /fi /fl /A] >> "),
+            4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R >>",
+            5: _pdf_stream(content),
+            10: _pdf_stream(cmap),
+        }
+        pdf = _pdf_doc(objs)
+        out = nano_pdf.extract_pages_text(pdf)
+        self.assertIn("fiflA fiflAbc", out)
+        self.assertIn("Hello world fifl", out)
+        self.assertNotIn("\ufb01", out)
+
+    def test_pdf_objstm_form_xobject_and_page_scan_fallback(self):
+        packed = _simple_pdf([[(72, 720, 12, "The zeolite adsorbed 45 mg/g of Cr(VI) within 30 min.")]], objstm=True)
+        self.assertIn("The zeolite adsorbed 45 mg/g of Cr(VI) within 30 min.", nano_pdf.extract_pages_text(packed))
+        objs = {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: b"<< /Type /Pages /Kids [4 0 R] /Count 1 /Resources << /Font << /F1 3 0 R >> /XObject << /Fm1 5 0 R >> >> >>",
+            3: _pdf_font(),
+            4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R >>",
+            5: _pdf_stream(b"BT /F1 12 Tf 1 0 0 1 72 640 Tm (Form XObject text) Tj ET",
+                           extra="/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> "),
+            6: _pdf_stream(b"BT /F1 12 Tf 1 0 0 1 72 700 Tm (Page main text) Tj ET\n/Fm1 Do"),
+        }
+        out = nano_pdf.extract_pages_text(_pdf_doc(objs))
+        self.assertIn("Page main text", out)
+        self.assertIn("Form XObject text", out)
+        no_cat = {
+            3: _pdf_font(),
+            4: b"<< /Type /Page /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>",
+            5: _pdf_stream(b"BT /F1 12 Tf 1 0 0 1 72 720 Tm (Page without catalog is still readable by the scanner.) Tj ET"),
+        }
+        self.assertIn("Page without catalog", nano_pdf.extract_pages_text(_pdf_doc(no_cat)))
+
+    def test_pdf_legacy_fallback_and_single_page_material(self):
+        self.assertEqual(nano_pdf.extract_pages_text(b"not a pdf at all"), "")
+        self.assertEqual(nano_io.extract_pdf_text(b"not a pdf at all"), "")
+        fake = (b"%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode >>\nstream\n"
+                + zlib.compress(b"BT /F1 12 Tf 72 720 Td (Legacy fallback text from a flat stream.) Tj ET")
+                + b"\nendstream\nendobj\n%%EOF\n")
+        self.assertIn("Legacy fallback text from a flat stream.", nano_io.extract_pdf_text(fake))
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PUBLIC_TMP")) as tmp:
+            t = Path(tmp)
+            pdf = _simple_pdf([[(72, 720, 12, "The composite removed 92.4% of arsenate within 45 min."),
+                                (72, 706, 12, "The spent material was regenerated with dilute acid.")]])
+            (t / "paper.pdf").write_bytes(pdf)
+            wo = nano_io.build_workorder({"case_id": "pdf-mat", "paper": {"title": "PDF Paper", "authors": ["P. Writer"], "year": 2025},
+                                          "materials": ["paper.pdf"]}, base_dir=t)
+            joined = "\n".join(p["text"] for p in wo["paragraphs"])
+            self.assertIn("92.4% of arsenate", joined)
+            self.assertIn("dilute acid", joined)
+
+
+class V37QaTests(unittest.TestCase):
+    PARAS = [
+        "The composite removed 92.4% of arsenate within 45 min at pH 7.",
+        "The catalyst deactivated due to leaching of iron ions into solution.",
+        "The material was reusable for five cycles.",
+        "Compared with the benchmark sorbent, the new sorbent removed more dye within 30 min.",
+    ]
+    QS = ["How much arsenate was removed?", "Why did the catalyst deactivate?", "How many cycles was the material reusable?",
+          "Compare the new sorbent with the benchmark sorbent.", "What is the boiling point of mercury?"]
+
+    def _qa(self):
+        case = make_case(self.PARAS, questions=self.QS)
+        wo, res = build(case)
+        return case, wo, res
+
+    def test_questions_extraction_explicit_and_task_lines(self):
+        case = make_case(["The composite removed 92.4% of arsenate within 45 min."],
+                         questions=["How much arsenate was removed?", {"question": "Why did the catalyst deactivate?", "id": "q2"},
+                                    "how much arsenate was removed?"])
+        qs = nano_io.build_workorder(case)["questions"]
+        self.assertEqual([q["question"] for q in qs], ["How much arsenate was removed?", "Why did the catalyst deactivate?"])
+        self.assertEqual([q["question_id"] for q in qs], ["Q001", "Q002"])
+        self.assertTrue(all(q["source"] == "explicit" for q in qs))
+        task_case = make_case(["The catalyst removed 90% of the dye."],
+                              task="Answer the questions:\n1. How much dye was removed?\n2. 该材料在多少温度下稳定？\n3. Read the paper carefully.")
+        qs2 = nano_io.build_workorder(task_case)["questions"]
+        self.assertEqual([q["question"] for q in qs2], ["How much dye was removed?", "该材料在多少温度下稳定？"])
+        self.assertTrue(all(q["source"] == "task_lines" for q in qs2))
+
+    def test_answers_extractive_offsets_linking_and_summary(self):
+        case, wo, res = self._qa()
+        ans = res["answers"]
+        self.assertEqual([a["answer_id"] for a in ans], ["A001", "A002", "A003", "A004", "A005"])
+        self.assertEqual([a["question_id"] for a in ans], ["Q001", "Q002", "Q003", "Q004", "Q005"])
+        self.assertEqual([a["status"] for a in ans], ["answered", "answered", "answered", "answered", "not_reported"])
+        self.assertEqual([a["answer_type"] for a in ans[:4]], ["number", "cause", "number", "comparison"])
+        ptxt = {p["id"]: p["text"] for p in res["paragraphs"]}
+        claim_ids = [c["claim_id"] for c in res["claims"]]
+        for a in ans[:4]:
+            self.assertEqual(a["answer"], self.PARAS[ans.index(a)])
+            self.assertEqual(a["matched_terms"], sorted(a["matched_terms"]))
+            self.assertEqual(a["term_coverage"], 1.0)
+            self.assertEqual(len(a["evidence"]), 1)
+            ev = a["evidence"][0]
+            self.assertEqual(ptxt[ev["paragraph_id"]][ev["char_start"]:ev["char_end"]], ev["snippet"])
+            self.assertEqual(ev["snippet"], a["answer"])
+            self.assertEqual(ev["claim_id"], ev["linked_claim_ids"][0] if ev["linked_claim_ids"] else None)
+            self.assertTrue(set(ev["linked_claim_ids"]) <= set(claim_ids))
+            self.assertIn("verbatim_sentence", a["confidence"]["basis"])
+            self.assertIn("term_coverage:100%", a["confidence"]["basis"])
+            self.assertIn(a["confidence"]["level"], ("high", "medium"))
+        nr = ans[4]
+        self.assertIsNone(nr["answer"])
+        self.assertIsNone(nr["answer_type"])
+        self.assertEqual(nr["evidence"], [])
+        self.assertEqual(nr["confidence"]["level"], "low")
+        self.assertIn("QUESTION_NOT_REPORTED", [u["code"] for u in res["uncertainties"]])
+        self.assertEqual(res["summary"]["questions"], 5)
+        self.assertEqual(res["summary"]["answered"], 4)
+        self.assertEqual(res["summary"]["not_reported_questions"], 1)
+        cs = res["confidence_summary"]
+        self.assertEqual(cs["claims"]["high"] + cs["claims"]["medium"] + cs["claims"]["low"], len(res["claims"]))
+        self.assertEqual(cs["answers"]["high"] + cs["answers"]["medium"] + cs["answers"]["low"], 5)
+        self.assertEqual(cs["method_version"], nano_core.VERSION)
+        self.assertEqual(cs["claims"]["high"], sum(1 for c in res["claims"] if c["confidence"]["level"] == "high"))
+        ids = res["identifiers"]
+        self.assertEqual(ids["claim_ids"], claim_ids)
+        self.assertEqual(ids["nanopub_ids"], [c["nanopub_id"] for c in res["claims"]])
+        self.assertEqual(ids["answer_ids"], ["A001", "A002", "A003", "A004", "A005"])
+        self.assertEqual(ids["title"], "Unit test paper")
+        self.assertEqual(ids["doi"], "10.0000/unit.001")
+        self.assertIn(("answer", "answer_questions"), [(c["stage"], c["action"]) for c in res["change_log"]])
+        rep = nanopubs.gx(case, res)
+        self.assertTrue(rep["ok"], rep["problems"])
+
+    def test_verify_detects_answer_summary_and_identifier_tampering(self):
+        case, wo, res = self._qa()
+
+        def codes(r):
+            return {p["code"] for p in nanopubs.gx(case, r)["problems"]}
+        r1 = copy.deepcopy(res); del r1["answers"]
+        self.assertIn("ANSWERS_MISSING", codes(r1))
+        r2 = copy.deepcopy(res); r2["answers"] = {}
+        self.assertIn("ANSWERS_INVALID", codes(r2))
+        r3 = copy.deepcopy(res); r3["answers"][0]["evidence"] = []
+        self.assertIn("ANSWER_EVIDENCE_MISSING", codes(r3))
+        r4 = copy.deepcopy(res); r4["answers"][0]["evidence"][0]["char_end"] += 1
+        self.assertIn("ANSWER_EVIDENCE_ROUNDTRIP_FAILED", codes(r4))
+        r5 = copy.deepcopy(res); r5["answers"][0]["answer"] = "Completely unsupported statement."
+        self.assertIn("ANSWER_TEXT_UNSUPPORTED", codes(r5))
+        r6 = copy.deepcopy(res); r6["answers"][1]["answer_id"] = "A001"
+        self.assertIn("ANSWERS_INVALID", codes(r6))
+        r7 = copy.deepcopy(res); r7["answers"][0]["status"] = "guess"
+        self.assertIn("ANSWERS_INVALID", codes(r7))
+        r8 = copy.deepcopy(res); r8["questions"] = "Q1"
+        self.assertIn("QUESTIONS_INVALID", codes(r8))
+        r9 = copy.deepcopy(res); del r9["confidence_summary"]
+        self.assertIn("CONFIDENCE_SUMMARY_MISSING", codes(r9))
+        r10 = copy.deepcopy(res); r10["confidence_summary"] = []
+        self.assertIn("CONFIDENCE_SUMMARY_INVALID", codes(r10))
+        r11 = copy.deepcopy(res); r11["confidence_summary"]["claims"]["high"] += 1
+        self.assertIn("CONFIDENCE_SUMMARY_MISMATCH", codes(r11))
+        r12 = copy.deepcopy(res); del r12["identifiers"]
+        self.assertIn("IDENTIFIERS_MISSING", codes(r12))
+        r13 = copy.deepcopy(res); r13["identifiers"] = []
+        self.assertIn("IDENTIFIERS_INVALID", codes(r13))
+        r14 = copy.deepcopy(res); r14["identifiers"]["claim_ids"] = r14["identifiers"]["claim_ids"][:-1]
+        self.assertIn("IDENTIFIERS_MISMATCH", codes(r14))
+        r15 = copy.deepcopy(res); r15["identifiers"]["answer_ids"] = r15["identifiers"]["answer_ids"][:-1]
+        self.assertIn("IDENTIFIERS_MISMATCH", codes(r15))
+
+    def test_contract_aliases_for_qa_fields_and_suffix_guards(self):
+        case = make_case(["The material removed 90% of dye."],
+                         output_contract={"required": ["answers", "questions", "confidence_summary", "identifiers",
+                                                       "confidence_note", "novelty_label", "special_notes", "answer_ids", "question_count"]})
+        wo, res = build(case)
+        ocf = res["output_contract_fields"]
+        for k in ("answers", "questions", "confidence_summary", "identifiers"):
+            self.assertEqual(ocf[k]["mapped_to"], k)
+            self.assertTrue(ocf[k]["present"], k)
+        for k in ("confidence_note", "novelty_label", "special_notes", "answer_ids", "question_count"):
+            self.assertIsNone(ocf[k]["mapped_to"], k)
+            self.assertIs(ocf[k]["present"], False, k)
+            self.assertIn(k, res)
+        self.assertIsInstance(res["answers"], list)
+        self.assertIsInstance(res["questions"], list)
+        self.assertIsInstance(res["confidence_summary"], dict)
+        self.assertIsInstance(res["identifiers"], dict)
+        self.assertTrue(nanopubs.gx(case, res)["ok"])
+
+    def test_config_defaults_and_answer_limits(self):
+        cfg = json.loads((SKILL / "config.json").read_text("utf8"))
+        self.assertEqual(cfg["defaults"], nano_io.gCFG_DEFAULT)
+        self.assertEqual(nano_io.load_config()["max_questions"], 40)
+        self.assertEqual(nano_io.load_config()["answer_min_coverage"], 0.5)
+        case = make_case(["The composite removed 92.4% of arsenate within 45 min."],
+                         questions=["How much arsenate was removed from seawater?", "Why did the catalyst deactivate?", "What is the color?"])
+        wo = nano_io.build_workorder(case)
+        orig = nano_core.load_config
+        try:
+            nano_core.load_config = lambda: {"max_questions": 2, "answer_min_coverage": 0.9}
+            r_hi = nano_core.build_result(copy.deepcopy(wo), raw=case, command="run")
+            self.assertEqual(len(r_hi["answers"]), 2)
+            self.assertTrue(all(a["status"] == "not_reported" for a in r_hi["answers"]))
+            nano_core.load_config = lambda: {"max_questions": 40, "answer_min_coverage": 0.5}
+            r_lo = nano_core.build_result(copy.deepcopy(wo), raw=case, command="run")
+            self.assertEqual(r_lo["answers"][0]["status"], "answered")
+            self.assertEqual(r_lo["answers"][1]["status"], "not_reported")
+        finally:
+            nano_core.load_config = orig
+
+    def test_deep_text_fallback_and_empty_qa_fields(self):
+        case = {"case_id": "deep-qa", "paper": {"title": "Deep Paper", "authors": ["D. Writer"], "year": 2024},
+                "payload": {"section_data": {"intro": "The new sorbent captured 88% of lead ions from wastewater within 20 min. It was regenerated with dilute acid."}}}
+        wo, res = build(case)
+        self.assertGreaterEqual(len(res["claims"]), 1)
+        self.assertEqual(wo["ingestion"]["deep_text_fields"], ["section_data.intro"])
+        self.assertIn("DEEP_TEXT_FALLBACK", [u["code"] for u in wo["ingestion_uncertainties"]])
+        self.assertIn("DEEP_TEXT_FALLBACK", [u["code"] for u in res["uncertainties"]])
+        normal = nano_io.build_workorder(make_case(["The catalyst removed 90% of the dye."]))
+        self.assertEqual(normal["ingestion"]["deep_text_fields"], [])
+        empty_case = {"case_id": "empty-qa", "paper": {"title": "Empty", "authors": ["E"], "year": 2024}}
+        wo2, res2 = build(empty_case)
+        self.assertEqual(res2["status"], "cannot_determine")
+        self.assertEqual(res2["questions"], [])
+        self.assertEqual(res2["answers"], [])
+        self.assertEqual(res2["confidence_summary"]["claims"], {"high": 0, "medium": 0, "low": 0})
+        self.assertEqual(res2["identifiers"]["claim_ids"], [])
+        self.assertEqual(res2["identifiers"]["answer_ids"], [])
+        self.assertTrue(nanopubs.gx(empty_case, res2)["ok"])
+
+    def test_v37_extraction_heuristics(self):
+        def rel_obj(s):
+            r = nano_core.analyze(s, "root")
+            return r[0], r[2], r[1]
+        self.assertEqual(rel_obj("The composite captured 88% of lead ions from wastewater within 20 min."),
+                         ("The composite", "decreases", "88% of lead ions"))
+        self.assertEqual(rel_obj("The membrane, which was coated with silver, inhibited bacterial growth."),
+                         ("The membrane", "inhibits", "bacterial growth."))
+        self.assertEqual(rel_obj("The composite fabricated a porous membrane."),
+                         ("The composite", "states", "a porous membrane."))
+        self.assertEqual(rel_obj("We infer that the active sites are oxygen vacancies."),
+                         ("We", "suggests", "the active sites are oxygen vacancies."))
+        self.assertEqual(rel_obj("The high activity was mainly due to the oxygen vacancies."),
+                         ("The high activity", "causes", "the oxygen vacancies."))
+        subj, rel, obj = rel_obj("The removal efficiency is high.")
+        self.assertEqual((subj, rel, obj), ("The removal efficiency", "states", "high."))
 
 
 if __name__ == "__main__":

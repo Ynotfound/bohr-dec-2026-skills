@@ -10,7 +10,7 @@ DEFAULT_OUTPUT="/app/output/result.json"
 DEFAULT_INPUT_ALTERNATES=["/input/input.json","/input/data/case.json","/input/case/case.json","/app/input/case.json","case.json"]
 CURATION_DEFAULT="/app/work/curation.json"
 gl=gy.parent
-gs=["case_id","status","task","output_contract","paper","paragraphs","claims","nanopublications","evidence_index","sources","duplicate_groups","uncertainties","checks","summary","output_contract_fields","change_log","ingestion","run"]
+gs=["case_id","status","task","output_contract","paper","paragraphs","claims","nanopublications","evidence_index","sources","duplicate_groups","uncertainties","checks","summary","questions","answers","confidence_summary","identifiers","output_contract_fields","change_log","ingestion","run"]
 gp=["claim_id","nanopub_id","text","subject","relation","relation_group","object","negation","qualifiers","evidence","evidence_type","hedges","split_kind","subject_inherited","confidence","checks","extraction_method"]
 gw=["snippet","paragraph_id","page","section","char_start","char_end","sentence_index"]
 def resolve_default_input():
@@ -194,6 +194,63 @@ def gx(data,result,base_dir=None,source_label=None):
 			es,ee=e.get("char_start"),e.get("char_end")
 			if not(isinstance(ce,str)and isinstance(es,int)and isinstance(ee,int)and 0<=es<ee<=len(ce)and ce[es:ee]==e.get("snippet")):
 				_b("EVIDENCE_INDEX_ROUNDTRIP_FAILED","evidence %s not verbatim"%(e.get("evidence_id")))
+	qa=result.get("answers")
+	if qa is None:
+		_b("ANSWERS_MISSING","answers missing")
+	elif not isinstance(qa,list):
+		_b("ANSWERS_INVALID","answers not a list")
+	else:
+		_aseen=set()
+		for a in qa:
+			if not isinstance(a,dict):
+				_b("ANSWERS_INVALID","answer entry is not an object");continue
+			aid=a.get("answer_id")
+			if not aid or aid in _aseen:
+				_b("ANSWERS_INVALID","answer id missing or duplicate: %r"%aid)
+			if aid:
+				_aseen.add(aid)
+			st=a.get("status")
+			if st not in("answered","not_reported"):
+				_b("ANSWERS_INVALID","answer %s bad status %r"%(aid,st))
+			evs=a.get("evidence")
+			if st=="answered":
+				_at=a.get("answer")
+				if not(isinstance(_at,str)and _at.strip())or not isinstance(evs,list)or not evs:
+					_b("ANSWER_EVIDENCE_MISSING","answer %s lacks answer text or evidence"%aid)
+				else:
+					for e in evs:
+						if not isinstance(e,dict):
+							_b("ANSWER_EVIDENCE_ROUNDTRIP_FAILED","answer %s evidence not an object"%aid);continue
+						pt2=(_k.get(e.get("paragraph_id"))or{}).get("text")
+						es,ee=e.get("char_start"),e.get("char_end")
+						if not(isinstance(pt2,str)and isinstance(es,int)and isinstance(ee,int)and 0<=es<ee<=len(pt2)and pt2[es:ee]==e.get("snippet")):
+							_b("ANSWER_EVIDENCE_ROUNDTRIP_FAILED","answer %s evidence not verbatim"%aid)
+						elif e.get("snippet")!=_at and not(isinstance(pt2,str)and _at in pt2):
+							_b("ANSWER_TEXT_UNSUPPORTED","answer %s text not found verbatim in its paragraph"%aid)
+	if result.get("questions")is not None and not isinstance(result.get("questions"),list):
+		_b("QUESTIONS_INVALID","questions not a list")
+	csum=result.get("confidence_summary")
+	if csum is None:
+		_b("CONFIDENCE_SUMMARY_MISSING","confidence_summary missing")
+	elif not isinstance(csum,dict)or not isinstance(csum.get("claims"),dict):
+		_b("CONFIDENCE_SUMMARY_INVALID","confidence_summary must be an object with claims counts")
+	else:
+		for _lv in("high","medium","low"):
+			_n=sum(1 for c in _d if isinstance(c.get("confidence"),dict)and c["confidence"].get("level")==_lv)
+			if csum["claims"].get(_lv)!=_n:
+				_b("CONFIDENCE_SUMMARY_MISMATCH","confidence_summary.claims.%s=%r actual=%d"%(_lv,csum["claims"].get(_lv),_n))
+	ids=result.get("identifiers")
+	if ids is None:
+		_b("IDENTIFIERS_MISSING","identifiers missing")
+	elif not isinstance(ids,dict):
+		_b("IDENTIFIERS_INVALID","identifiers must be an object")
+	else:
+		if ids.get("claim_ids")!=[c.get("claim_id")for c in _d]:
+			_b("IDENTIFIERS_MISMATCH","identifiers.claim_ids differ from claims")
+		if ids.get("nanopub_ids")!=[c.get("nanopub_id")for c in _d]:
+			_b("IDENTIFIERS_MISMATCH","identifiers.nanopub_ids differ from claims")
+		if isinstance(qa,list)and ids.get("answer_ids")!=[a.get("answer_id")for a in qa if isinstance(a,dict)]:
+			_b("IDENTIFIERS_MISMATCH","identifiers.answer_ids differ from answers")
 	return{"ok":not pr,"problems":pr[:80],"stats":{"claims":len(cs),"paragraphs":len(_k),"problems":len(pr),"status":result.get("status")}}
 def gk(wo):
 	_a=[]
@@ -268,6 +325,9 @@ def gput(obj,path=None,label="result"):
 	except Exception:
 		pass
 	print(json.dumps({"ok":True,"truncated_stdout":True,"status":obj.get("status")if isinstance(obj,dict)else None,"claims":len(obj.get("claims")or[])if isinstance(obj,dict)else None,"note":"output exceeded the 120KB stdout budget; rerun with -o to write the full result file"},ensure_ascii=False))
+def gqa(paper):
+	paper=paper if isinstance(paper,dict)else{}
+	return{"questions":[],"answers":[],"confidence_summary":{"claims":{"high":0,"medium":0,"low":0},"answers":{"high":0,"medium":0,"low":0},"basis_counts":{},"note":"heuristic confidence levels, not calibrated probabilities","method_version":VERSION},"identifiers":{"source_id":paper.get("source_id"),"title":paper.get("title"),"doi":paper.get("doi"),"url":paper.get("url"),"paper_identifier":paper.get("identifier"),"claim_ids":[],"nanopub_ids":[],"answer_ids":[]}}
 def gff(input_label,raw,error):
 	d=raw if isinstance(raw,dict)else{}
 	_b="%s: %s"%(type(error).__name__ if error else"InputError",gq(error)if error else"input unavailable")
@@ -278,6 +338,10 @@ def gff(input_label,raw,error):
 	tk=next((d[k]for k in("task","task_description","instruction")if d.get(k)not in(None,"")),None)
 	_h={"case_id":cs,"status":"cannot_determine","task":canon(tk)if isinstance(tk,dict)else tk,"output_contract":ct,"paper":{"title":None,"authors":None,"year":None,"doi":None,"venue":None,"version":None,"url":None,"identifier":None,"missing_fields":[],"source_id":"urn:nanopub:source:"+sha12("empty")},"paragraphs":[],"claims":[],"nanopublications":[],"evidence_index":[],"sources":[],"duplicate_groups":[],"uncertainties":[{"uid":"U001","code":"INTERNAL_ERROR"if error and not isinstance(error,NanoError)else"INPUT_ERROR","severity":"warn","message":_d,"related_claim":None}],"checks":[],"summary":{"paragraphs":0,"sentences":0,"raw_clauses":0,"claims":0,"duplicates_removed":0,"direct":0,"indirect":0,"confidence":{"high":0,"medium":0,"low":0},"relations":{},"check_counts":{},"uncertainties":{"info":0,"warn":1,"error":0},"evidence_verbatim":0,"source_missing_fields":[]},"change_log":[{"change_id":"CH001","stage":"fallback","action":_ac,"detail":_d[:240]},{"change_id":"CH002","stage":"export","action":"honest_empty_result","detail":"status=cannot_determine; claims=0; degraded output; no fabricated content"}],"ingestion":{"norm_rule":"collapse_whitespace","blocks_found":0,"paragraphs":0,"skipped":[],"fallback":True,"reason":_d},"run":{"skill":SKILL,"version":VERSION,"command":"run-fallback","input":str(input_label),"deterministic":True,"mode":"fallback-honest-empty","notes":["extraction did not complete; no claims are reported rather than fabricating content","error summary: "+_b[:200]]}}
 	try:
+		_h.update(gqa(_h.get("paper")))
+	except Exception:
+		pass
+	try:
 		_h["output_contract_fields"]=contract_fields(ct,_h)
 	except Exception:
 		_h["output_contract_fields"]={}
@@ -287,7 +351,7 @@ def gb(input_label,raw,error):
 	_b="%s: %s"%(type(error).__name__ if error else "InputError",gq(error)if error else "input unavailable")
 	_d=("run stopped before extraction: "+_b)[:300]
 	_c={}
-	for k in("case_id","caseId","id","paper","source","publication","metadata","title","authors","year","doi","venue","version","url","identifier","task","task_description","instruction","output_contract","output_spec","required_fields","contract"):
+	for k in("case_id","caseId","id","paper","source","publication","metadata","title","authors","year","doi","venue","version","url","identifier","task","task_description","instruction","output_contract","output_spec","required_fields","contract","questions","question","question_list","question_set","queries","qa","qa_pairs","question_answers"):
 		if k in d:
 			v=d[k]
 			_c[k]={a:b for a,b in v.items()if a!="abstract"}if k=="paper" and isinstance(v,dict)else v
@@ -301,6 +365,7 @@ def gb(input_label,raw,error):
 		ct=next((d[k]for k in("output_contract","output_spec","required_fields","contract")if d.get(k)not in(None,"")),None)
 		tk=next((d[k]for k in("task","task_description","instruction")if d.get(k)not in(None,"")),None)
 		_e=dict(preserved_fields(d));_e.update({"case_id":cs,"status":"cannot_determine","task":canon(tk)if isinstance(tk,dict)else tk,"output_contract":ct,"paper":extract_paper(d),"paragraphs":[],"claims":[],"nanopublications":[],"evidence_index":[],"sources":[],"duplicate_groups":[],"checks":[],"uncertainties":[],"summary":{"paragraphs":0,"sentences":0,"raw_clauses":0,"claims":0,"duplicates_removed":0,"direct":0,"indirect":0,"confidence":{"high":0,"medium":0,"low":0},"relations":{},"check_counts":{},"uncertainties":{"info":0,"warn":1,"error":0},"evidence_verbatim":0,"source_missing_fields":[]},"ingestion":{"norm_rule":"collapse_whitespace","blocks_found":0,"paragraphs":0,"skipped":[],"fallback":True,"reason":_d},"run":{"skill":SKILL,"version":VERSION,"command":"run-fallback","input":str(input_label),"deterministic":True,"mode":"fallback-honest-empty","notes":["extraction did not complete; no claims are reported rather than fabricating content","error summary: "+_b[:200]]}})
+	_e.update(gqa(_e.get("paper")))
 	u=[{"uid":"U000","code":_a,"severity":"warn","message":_d,"related_claim":None}]+_e["uncertainties"]
 	for i,x in enumerate(u,1):
 		x["uid"]="U%03d"%i

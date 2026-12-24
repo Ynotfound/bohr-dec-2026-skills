@@ -231,6 +231,22 @@ def _from_date(d, precision, tz, raw):
             "precision": precision, "has_time": False, "ok": True, "raw": raw[:120]}
 
 
+def _epoch_result(value, tz):
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return _blank_result(str(value))
+    if not math.isfinite(num) or num <= 0:
+        return _blank_result(str(value))
+    if num > 1e11:
+        num = num / 1000.0
+    try:
+        dt = datetime.fromtimestamp(num, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return _blank_result(str(value))
+    return _from_datetime(dt, tz, str(value))
+
+
 def parse_temporal(value, tz=timezone.utc):
     """Parse Crossref date-parts, ISO strings, RFC-ish text or partial years into UTC."""
     if value is None or value == "":
@@ -245,9 +261,15 @@ def parse_temporal(value, tz=timezone.utc):
                     return _blank_result(str(value))
                 if nums:
                     return _parts_result(nums, tz, json.dumps(value, ensure_ascii=False, sort_keys=True))
-        for key in ("value", "date", "literal", "timestamp", "date-time", "date_time", "raw"):
-            if key in value and value[key] is not None:
-                return parse_temporal(value[key], tz)
+        for key in ("value", "date", "literal", "date-time", "date_time", "datetime", "utc", "raw"):
+            if key in value and value[key] not in (None, ""):
+                got = parse_temporal(value[key], tz)
+                if got["ok"]:
+                    return got
+        if "timestamp" in value and value["timestamp"] not in (None, ""):
+            got = _epoch_result(value["timestamp"], tz)
+            if got["ok"]:
+                return got
         nums = []
         for key in ("year", "month", "day"):
             if value.get(key) is not None:
@@ -268,6 +290,8 @@ def parse_temporal(value, tz=timezone.utc):
                 pass
         return _blank_result(str(value))
     if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if value > 1e9:
+            return _epoch_result(value, tz)
         year = int(value)
         if 1000 <= year <= 2999 and float(value) == year:
             return _parts_result([year], tz, str(value))
@@ -305,6 +329,8 @@ def parse_temporal(value, tz=timezone.utc):
     m = _YEAR_RE.match(text)
     if m:
         return _parts_result([int(m.group(1))], tz, text)
+    if re.fullmatch(r"\d{10,13}", text):
+        return _epoch_result(text, tz)
     for rx, order in ((_DMY_RE, "dmy"), (_MDY_RE, "mdy")):
         m = rx.match(text)
         if m:
@@ -340,7 +366,7 @@ _DOI_RE = re.compile(r"^10\.\d{4,9}/\S+$")
 _DOI_ANY = re.compile(r"10\.\d{4,9}/[^\s\"<>]+")
 _ARXIV_NEW = re.compile(r"^(\d{4}\.\d{4,5})(?:v(\d+))?$", re.I)
 _ARXIV_OLD = re.compile(r"^([a-z][a-z-]*(?:\.[a-z]{2})?/\d{7})(?:v(\d+))?$", re.I)
-_ARXIV_PREFIX = re.compile(r"^(?:arxiv\s*[:.]\s*|https?://(?:export\.)?arxiv\.org/(?:abs|pdf)/)", re.I)
+_ARXIV_PREFIX = re.compile(r"^(?:arxiv\s*[:.]\s*|oai:arxiv\.org:(?:arxiv:)?|https?://(?:export\.)?arxiv\.org/(?:abs|pdf)/)", re.I)
 _PMCID_RE = re.compile(r"^pmc\d+$", re.I)
 
 
@@ -400,6 +426,11 @@ def norm_source(value):
     if not words:
         return "unknown"
     joined = "".join(words)
+    if joined in ("med", "ppr", "agr", "ctx", "pat", "hca", "nbk"):
+        return "europepmc"
+    if joined in ("publisher", "mdpi", "elsevier", "springer", "wiley", "nature", "frontiers", "plos",
+                  "acs", "rsc", "tandf", "sage", "ieee", "acm", "bmc", "cell", "oxford", "cambridge"):
+        return "publisher"
     for token, canon in (("arxiv", "arxiv"), ("crossref", "crossref"), ("europepmc", "europepmc"),
                          ("europe", "europepmc"), ("pubmed", "pubmed"), ("pmc", "pmc"),
                          ("biorxiv", "biorxiv"), ("medrxiv", "medrxiv"), ("chemrxiv", "chemrxiv"),
@@ -453,7 +484,13 @@ def parse_authors(value):
         if isinstance(item, dict):
             family = strip_markup(deep_get(item, "family", "last", "surname", "lastName", default=""))
             given = strip_markup(deep_get(item, "given", "first", "initials", "firstName", default=""))
-            literal = strip_markup(deep_get(item, "name", "full", "literal", "fullName", default=""))
+            literal = strip_markup(deep_get(item, "name", "full", "literal", "fullName", "display_name",
+                                            "displayName", default=""))
+            if not family and not literal and isinstance(item.get("author"), dict):
+                inner = item["author"]
+                family = strip_markup(deep_get(inner, "family", "last", "surname", "lastName", default=""))
+                given = strip_markup(deep_get(inner, "given", "first", "initials", "firstName", default=""))
+                literal = strip_markup(deep_get(inner, "display_name", "displayName", "name", "full", default=""))
             if not family and literal:
                 if "," in literal:
                     family, _, given = literal.partition(",")
@@ -491,3 +528,255 @@ def parse_authors(value):
             if key:
                 out.append({"family": family, "given": given, "key": key})
     return out[:200]
+
+
+_ATTR_RE = re.compile(r"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'=<>`]+))")
+_META_RE = re.compile(r"<meta\b[^>]{0,800}>", re.I)
+_JSONLD_RE = re.compile(r'<script[^>]+type\s*=\s*["\']application/ld\+json["\'][^>]*>(.*?)</script>', re.I | re.S)
+_MONTH_NAMES = {'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6, 'jul': 7, 'aug': 8,
+                'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12}
+
+
+def _tag_attrs(tag):
+    out = {}
+    for m in _ATTR_RE.finditer(tag):
+        val = next((g for g in m.groups()[1:] if g is not None), "")
+        out[m.group(1).lower()] = val
+    return out
+
+
+def _html_records(text):
+    from html import unescape
+    head = text[:900000]
+    metas = {}
+    authors = []
+    for tag in _META_RE.findall(head):
+        a = _tag_attrs(tag)
+        name = unescape(a.get("name") or a.get("property") or "").strip().lower()
+        content = unescape(a.get("content") or "").strip()
+        if not name or not content:
+            continue
+        if name in ("citation_title", "dc.title", "og:title", "twitter:title") and "title" not in metas:
+            metas["title"] = content
+        elif name in ("citation_doi", "dc.identifier", "dc.identifier.doi", "prism.doi") and "doi" not in metas:
+            if "10." in content:
+                metas["doi"] = content
+        elif name in ("citation_author", "dc.creator", "author", "citation_authors"):
+            parts = [p.strip() for p in re.split(r"[;]", content)] if name == "citation_authors" else [content]
+            for p in parts:
+                if p and p not in authors:
+                    authors.append(p)
+        elif name in ("citation_publication_date", "citation_date", "citation_online_date", "dc.date",
+                      "prism.publicationdate", "article:published_time") and "published" not in metas:
+            metas["published"] = content
+        elif name in ("citation_journal_title", "citation_conference_title", "prism.publicationname") and "venue" not in metas:
+            metas["venue"] = content
+        elif name == "citation_pmid" and "pmid" not in metas:
+            metas["pmid"] = content
+        elif name == "citation_pmcid" and "pmcid" not in metas:
+            metas["pmcid"] = content
+        elif name in ("citation_arxiv_id", "citation_eprint") and "arxiv" not in metas:
+            metas["arxiv"] = content
+    if not metas.get("title"):
+        for block in _JSONLD_RE.findall(head):
+            try:
+                data = json.loads(block.strip())
+            except Exception:
+                continue
+            if isinstance(data, list):
+                items = data
+            elif isinstance(data, dict) and isinstance(data.get("@graph"), list):
+                items = data["@graph"]
+            else:
+                items = [data]
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                typ = str(item.get("@type") or "").lower()
+                if not any(w in typ for w in ("article", "paper", "chapter", "preprint")):
+                    continue
+                title = first_str(item.get("headline") or item.get("name") or "")
+                if title:
+                    metas["title"] = title
+                if isinstance(item.get("doi"), str) and "doi" not in metas:
+                    metas["doi"] = item["doi"]
+                if isinstance(item.get("datePublished"), str) and "published" not in metas:
+                    metas["published"] = item["datePublished"]
+                if not authors:
+                    for a in as_list(item.get("author")):
+                        if isinstance(a, dict):
+                            nm = first_str(a.get("name") or a.get("display_name") or "")
+                        else:
+                            nm = first_str(a)
+                        if nm:
+                            authors.append(nm)
+                part = item.get("isPartOf") if isinstance(item.get("isPartOf"), dict) else {}
+                if isinstance(part.get("name"), str) and "venue" not in metas:
+                    metas["venue"] = part["name"]
+                break
+            if metas.get("title"):
+                break
+    if not metas.get("title"):
+        return []
+    rec = {"title": metas["title"]}
+    if metas.get("doi"):
+        rec["DOI"] = metas["doi"]
+    if authors:
+        rec["author"] = [{"name": a} for a in authors[:60]]
+    if metas.get("venue"):
+        rec["container-title"] = metas["venue"]
+    if metas.get("published"):
+        rec["published"] = metas["published"]
+    for src_k, dst in (("pmid", "pmid"), ("pmcid", "pmcid"), ("arxiv", "arxiv")):
+        if metas.get(src_k):
+            rec[dst] = metas[src_k]
+    rec["source"] = "publisher_html"
+    return [rec]
+
+
+def _local_name(tag):
+    return str(tag).rsplit("}", 1)[-1].lower()
+
+
+def _xml_text(node):
+    if node is None:
+        return ""
+    return strip_markup("".join(node.itertext()))
+
+
+def _xml_records(text):
+    import xml.etree.ElementTree as ET
+    if "<!ENTITY" in text[:5000].upper():
+        return []
+    try:
+        root = ET.fromstring(text)
+    except Exception:
+        return []
+    out = []
+    for meta in root.iter():
+        if _local_name(meta.tag) != "article-meta":
+            continue
+        rec = {}
+        for cont in meta:
+            if _local_name(cont.tag) == "title-group":
+                at = next((e for e in cont.iter() if _local_name(e.tag) == "article-title"), None)
+                t = _xml_text(at)
+                if t:
+                    rec["title"] = t
+                    break
+        if not rec.get("title"):
+            continue
+        authors = []
+        for contrib in meta.iter():
+            if _local_name(contrib.tag) != "contrib":
+                continue
+            ctype = (contrib.attrib.get("contrib-type") or "").lower()
+            if ctype and ctype != "author":
+                continue
+            fam = next((e for e in contrib.iter() if _local_name(e.tag) in ("surname", "family")), None)
+            giv = next((e for e in contrib.iter() if _local_name(e.tag) in ("given-names", "given")), None)
+            if fam is not None and _xml_text(fam):
+                authors.append({"family": _xml_text(fam), "given": _xml_text(giv)})
+            else:
+                nm = next((e for e in contrib.iter() if _local_name(e.tag) == "string-name"), None)
+                if nm is not None and _xml_text(nm):
+                    authors.append({"name": _xml_text(nm)})
+        if authors:
+            rec["author"] = authors[:60]
+        for e in meta.iter():
+            if _local_name(e.tag) != "article-id":
+                continue
+            typ = (e.attrib.get("pub-id-type") or "").lower()
+            val = _xml_text(e)
+            if not val:
+                continue
+            if typ in ("doi", "europepmc-doi") and "DOI" not in rec:
+                rec["DOI"] = val
+            elif "pmc" in typ and "pmcid" not in rec:
+                rec["pmcid"] = val
+            elif "pmid" in typ and "pmid" not in rec:
+                rec["pmid"] = val
+            elif "arxiv" in typ and "arxiv" not in rec:
+                rec["arxiv"] = val
+        for e in meta.iter():
+            if _local_name(e.tag) != "pub-date":
+                continue
+            y = next((c for c in e if _local_name(c.tag) == "year"), None)
+            mo = next((c for c in e if _local_name(c.tag) == "month"), None)
+            d = next((c for c in e if _local_name(c.tag) == "day"), None)
+            yv, mv, dv = _xml_text(y), _xml_text(mo), _xml_text(d)
+            if not yv:
+                continue
+            mon = 1
+            if mv:
+                if mv.isdigit():
+                    mon = int(mv)
+                else:
+                    mon = _MONTH_NAMES.get(mv[:3].lower(), 1)
+            day = int(dv) if dv.isdigit() else 1
+            if 1 <= mon <= 12 and 1 <= day <= 31:
+                rec.setdefault("published", "%s-%02d-%02d" % (yv, mon, day))
+                break
+        jt = next((e for e in root.iter() if _local_name(e.tag) == "journal-title"), None)
+        if jt is not None and _xml_text(jt):
+            rec["container-title"] = _xml_text(jt)
+        refs = []
+        for ref_el in root.iter():
+            if _local_name(ref_el.tag) != "ref":
+                continue
+            ref = {}
+            for pid in ref_el.iter():
+                if _local_name(pid.tag) != "pub-id":
+                    continue
+                typ = (pid.attrib.get("pub-id-type") or "").lower()
+                val = _xml_text(pid)
+                if not val:
+                    continue
+                if "doi" in typ:
+                    ref["doi"] = val
+                elif "pmid" in typ:
+                    ref["pmid"] = val
+                elif "pmc" in typ:
+                    ref["pmcid"] = val
+                elif "arxiv" in typ:
+                    ref["arxiv"] = val
+            at = next((e for e in ref_el.iter() if _local_name(e.tag) in ("article-title", "chapter-title")), None)
+            t = _xml_text(at)
+            if t:
+                ref["title"] = t
+            mc = next((e for e in ref_el.iter() if _local_name(e.tag) == "mixed-citation"), None)
+            if mc is not None and not t:
+                ref["unstructured"] = _xml_text(mc)[:300]
+            yr = next((e for e in ref_el.iter() if _local_name(e.tag) == "year"), None)
+            if yr is not None and _xml_text(yr):
+                ref["year"] = _xml_text(yr)
+            if ref:
+                refs.append(ref)
+            if len(refs) >= 80:
+                break
+        if refs:
+            rec["references"] = refs
+        if _local_name(root.tag) == "article" and root.attrib.get("article-type"):
+            rec["type"] = root.attrib["article-type"]
+        else:
+            rec["type"] = "journal-article"
+        rec["source"] = "publisher_xml"
+        out.append(rec)
+        if len(out) >= 100:
+            break
+    return out
+
+
+def markup_records(text, suffix):
+    """Extract metadata-only records from publisher HTML meta tags or JATS XML."""
+    suffix = str(suffix or "").lower()
+    if not isinstance(text, str) or not text.strip():
+        return []
+    try:
+        if suffix == ".xml":
+            return _xml_records(text)
+        if suffix in (".html", ".htm"):
+            return _html_records(text)
+    except Exception:
+        return []
+    return []

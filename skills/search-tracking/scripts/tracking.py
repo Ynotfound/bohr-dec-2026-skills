@@ -8,8 +8,8 @@ from pathlib import Path
 
 from track_io import read_json, require, serialize, write_json
 from track_run import (
-    build_rounds, contract_names, extract_case, normalize_record, replay_check, resolve_case_refs, run_case,
-    verify_case, write_outputs,
+    build_rounds, collect_queries, contract_names, extract_case, normalize_record, replay_check, resolve_case_refs,
+    run_case, verify_case, write_outputs,
 )
 from track_naive import evaluate, naive_run
 
@@ -46,6 +46,12 @@ def inspect_warnings(case, info):
         warns.append('windows_not_declared: windows are inferred from record timestamps')
     if info.get('snapshot') == 'absent':
         warns.append('no_previous_snapshot: bootstrap run, every in-window work is new')
+    preprint_records = sum(cnt for r in info.get('rounds', []) for s, cnt in (r.get('source_counts') or {}).items()
+                           if s in ('arxiv', 'biorxiv', 'medrxiv', 'chemrxiv', 'ssrn'))
+    if preprint_records and not sub.get('notify_preprints'):
+        warns.append('preprint_records_present_but_notify_preprints_disabled: pass --config with notify_preprints=true to deliver preprints')
+    if info.get('rounds') and not info.get('queries_detected') and not sub.get('include_terms'):
+        warns.append('no_queries_detected: add queries/topic in the case or config so relevance and query log are populated')
     return warns
 
 
@@ -63,8 +69,14 @@ def inspect_case(case):
         'subscription': {'topic': cfg['topic'], 'include_terms': cfg['include_terms'][:12],
                          'exclude_terms': cfg['exclude_terms'][:12], 'sources': cfg['sources'],
                          'timezone': cfg['timezone'], 'schedule': cfg['schedule'], 'max_items': cfg['max_items'],
-                         'require_topic_match': cfg['require_topic_match']},
-        'snapshot': snap_kind, 'rounds': [],
+                         'require_topic_match': cfg['require_topic_match'], 'paused': cfg['paused'],
+                         'notify_preprints': cfg['notify_preprints']},
+        'snapshot': snap_kind,
+        'queries_detected': len(collect_queries(case_obj, rounds, cfg)),
+        'reference_input_keys': [k for k in sorted(case_obj)
+                                 if ('reference' in str(k).lower() or 'citation' in str(k).lower())
+                                 and isinstance(case_obj[k], (list, dict)) and case_obj[k]][:12],
+        'rounds': [],
     }
     for r in rounds:
         src_counts, fields = {}, []
@@ -86,6 +98,9 @@ def inspect_case(case):
 def summary_of(result):
     return {'case_id': result['case_id'], 'status': result['status'], 'has_new': result['has_new'],
             'counts': result['counts'], 'status_notes': result['status_notes'],
+            'queries': len(result.get('queries', [])),
+            'reference_edges': result.get('reference_graph', {}).get('edge_count', 0),
+            'quality_ok': result.get('quality', {}).get('invariants_ok'),
             'uncertainty': {k: result['uncertainty'][k] for k in ('identity_confidence', 'undated_records',
                                                                   'field_conflicts', 'late_indexed', 'recovered',
                                                                   'partial_windows', 'pending_sources')}}

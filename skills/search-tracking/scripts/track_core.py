@@ -17,16 +17,20 @@ POSTED_KEYS = ('posted', 'posted_date', 'posted-date', 'submitted', 'submission_
                'first_posted', 'received', 'date_received')
 PUBLISHED_KEYS = ('published', 'published_date', 'publication_date', 'pub_date', 'issued',
                   'published-print', 'published-online', 'print_date', 'online_date',
-                  'firstPublicationDate', 'first_publication_date', 'electronicPublicationDate',
-                  'ePublicationDate', 'dateOfPublication', 'year')
+                  'firstPublicationDate', 'first_publication_date', 'publicationDate',
+                  'electronicPublicationDate', 'ePublicationDate', 'epubDate', 'epub_date',
+                  'dateOfPublication', 'pubYear', 'pubyear', 'firstPostingDate', 'year')
+YEAR_KEYS = {'year', 'pubYear', 'pubyear'}
 UPDATED_KEYS = ('updated', 'updated_date', 'modified', 'revision_date', 'last_updated', 'last_modified', 'revised',
                 'dateOfRevision', 'lastUpdateDate', 'last_update_date')
-INDEXED_KEYS = ('firstIndexDate', 'first_index_date', 'firstIndexedDate', 'first_indexed_date',
-                'indexed', 'indexed_date', 'first_indexed', 'first_seen', 'indexedDate', 'entryDate',
-                'dateOfCreation', 'created', 'deposited', 'imported_at', 'added_at', 'ingested_at',
-                'retrieved_at', 'fetched_at', 'date', 'timestamp')
+INDEXED_KEYS = ('imported_at', 'import_time', 'ingested_at', 'added_at', 'first_seen', 'first_seen_at',
+                'firstIndexDate', 'first_index_date', 'firstIndexedDate', 'first_indexed_date',
+                'dateOfCreation', 'created', 'deposited', 'indexed', 'indexed_date', 'first_indexed',
+                'indexedDate', 'entryDate', 'retrieved_at', 'fetched_at', 'date', 'timestamp')
 RECORD_HINT_KEYS = {'title', 'doi', 'arxiv', 'arxiv_id', 'eprint', 'pmid', 'pmcid', 'id', 'identifier', 'identifiers', 'ids'}
 WRAPPER_KEYS = ('records', 'papers', 'items', 'entries', 'results', 'works', 'documents', 'candidates', 'articles', 'publications', 'hits', 'corpus', 'imported', 'fetched')
+PAYLOAD_KEYS = {'sources', 'sourceresponses', 'responses', 'response', 'payloads', 'sourcepayloads', 'sourcedata',
+                'rawresponses', 'fetched', 'sourcesnapshots', 'snapshotdata', 'rawdata', 'sourcerecords', 'payload', 'batch'}
 
 
 def _keys_lower(d):
@@ -41,11 +45,33 @@ def looks_like_record(d):
     return bool(keys & strong)
 
 
+def _is_payload_key(key):
+    kl = re.sub(r'[^a-z0-9]', '', str(key).lower())
+    return kl in PAYLOAD_KEYS or kl in ('sources', 'source', 'payloads', 'payload')
+
+
 def _source_from_key(key):
     label = re.sub(r'[^a-z0-9]', '', str(key).lower())
-    if not label or label in {'data', 'list', 'items', 'records', 'value', 'values', 'payload'}:
+    if not label or label in {'data', 'list', 'items', 'records', 'value', 'values', 'payload', 'sources',
+                              'source', 'responses', 'response', 'payloads', 'snapshots', 'batch',
+                              'sourceresponses', 'sourcepayloads', 'sourcedata', 'rawresponses', 'fetched',
+                              'sourcesnapshots', 'snapshotdata', 'results', 'rawdata', 'sourcerecords'}:
         return ''
     return norm_source(key)
+
+
+def _is_case_container(d):
+    keys = _keys_lower(d)
+    if keys & {'rounds', 'imports', 'importstates', 'incrementalimportstates', 'incrementalimports',
+               'iterations', 'iterationstates', 'importsnapshots', 'outputcontract', 'referencegraph'}:
+        return True
+    if 'windows' in keys and isinstance(d.get('windows'), (list, dict)):
+        return True
+    if 'records' in keys and isinstance(d.get('records'), (list, dict)):
+        return True
+    if 'snapshot' in keys and isinstance(d.get('snapshot'), dict):
+        return True
+    return False
 
 
 def extract_records(value, hint=''):
@@ -55,7 +81,8 @@ def extract_records(value, hint=''):
         return out
     if isinstance(value, list):
         for item in value:
-            if isinstance(item, dict) and looks_like_record(item) and not any(k in item for k in ('message', 'resultList')):
+            if isinstance(item, dict) and looks_like_record(item) and not _is_case_container(item) \
+                    and not any(k in item for k in ('message', 'resultList')):
                 out.append((hint, item))
             else:
                 out.extend(extract_records(item, hint))
@@ -69,27 +96,45 @@ def extract_records(value, hint=''):
         if looks_like_record(inner):
             return [('crossref', inner)]
         return extract_records(inner, 'crossref')
+    if isinstance(value.get('message'), list):
+        return extract_records(value['message'], 'crossref')
     if isinstance(value.get('resultList'), dict):
         return extract_records(value['resultList'].get('result', []), 'europepmc')
     if isinstance(value.get('esearchresult'), dict) or 'search-results' in value:
         return out
-    if looks_like_record(value) and not any(k in _keys_lower(value) for k in ('records', 'papers', 'resultlist', 'rounds', 'windows')) \
-            and not any(look_like_source_key(k) and isinstance(v, (list, dict)) for k, v in value.items()):
+    if looks_like_record(value) and not _is_case_container(value) \
+            and not any((look_like_source_key(k) or _is_payload_key(k)) and isinstance(v, (list, dict))
+                        for k, v in value.items()):
         return [(hint, value)]
     for key, val in value.items():
         if not isinstance(val, (list, dict)):
             continue
-        if isinstance(val, dict) and not any(k in str(key).lower() for k in WRAPPER_KEYS) and not look_like_source_key(key):
-            continue
-        if isinstance(val, list) and not any(k in str(key).lower() for k in WRAPPER_KEYS) and not look_like_source_key(key):
+        key_low = re.sub(r'[^a-z0-9]', '', str(key).lower())
+        if not (any(k in key_low for k in WRAPPER_KEYS) or _is_payload_key(key) or look_like_source_key(key)
+                or key_low in ('data', 'body', 'content', 'result', 'payload', 'article', 'work', 'item',
+                               'record', 'entry', 'collection', 'feed', 'response', 'items')):
             continue
         sub_hint = _source_from_key(key) or hint
         out.extend(extract_records(val, sub_hint))
+    if not out:
+        deny = {'subscription', 'config', 'tracking', 'subscription_config', 'plan', 'snapshot',
+                'previous_snapshot', 'last_snapshot', 'state', 'previous_state', 'prior_state', 'last_state',
+                'initial_state', 'baseline_snapshot', 'known_works', 'output_contract', 'outputcontract',
+                'queries', 'search_queries', 'query_log', 'query_plan', 'reference_graph', 'referencegraph',
+                'workflow', 'workflows', 'quality', 'contract', 'meta', 'metadata', 'status', 'source_status',
+                'source_statuses', 'source_health', 'sources_status', 'failed_sources', 'errors', 'source_errors'}
+        for key, val in value.items():
+            if not isinstance(val, (list, dict)):
+                continue
+            kl = re.sub(r'[^a-z0-9]', '', str(key).lower())
+            if kl in deny:
+                continue
+            out.extend(extract_records(val, hint))
     return out
 
 
 SOURCE_WORDS = ('crossref', 'europepmc', 'europe_pmc', 'europe pmc', 'arxiv', 'pubmed', 'pmc', 'biorxiv',
-                'medrxiv', 'chemrxiv', 'ssrn', 'openalex', 'semanticscholar', 'semantic_scholar', 's2', 'dblp', 'scopus', 'wos')
+                'medrxiv', 'chemrxiv', 'ssrn', 'openalex', 'semanticscholar', 'semantic_scholar', 's2', 'dblp', 'scopus', 'wos', 'publisher')
 
 
 def look_like_source_key(key):
@@ -134,9 +179,7 @@ def _first_temporal(rec, keys, tz):
         if parsed['ok']:
             if first_ok is None:
                 first_ok = (parsed, key)
-            if key == 'year' and any(b is not None for b in ()):
-                continue
-            if first_ok[1] == 'year' and key != 'year':
+            elif first_ok[1] in YEAR_KEYS and key not in YEAR_KEYS:
                 first_ok = (parsed, key)
         else:
             bad.append({key: parsed['raw']})
@@ -155,7 +198,7 @@ def _earliest_temporal(rec, keys, tz):
         if not parsed['ok']:
             bad.append({key: parsed['raw']})
             continue
-        if key == 'year' and best is not None:
+        if key in YEAR_KEYS and best is not None:
             continue
         if best is None or parsed['utc'] < best[0]['utc']:
             best = (parsed, key)
@@ -178,7 +221,7 @@ def _notice_kind_from_text(text):
         return 'retraction'
     if 'expression of concern' in low:
         return 'concern'
-    if 'corrigendum' in low or 'erratum' in low or 'correction' in low:
+    if 'corrigendum' in low or 'corrigenda' in low or 'erratum' in low or 'correction' in low or 'corrected' in low:
         return 'correction'
     return ''
 
@@ -339,6 +382,65 @@ def derive_label(source, type_texts, notice_kind, version, has_pub, has_venue, o
     return 'unknown'
 
 
+def extract_references(raw):
+    '''Pull reference identifiers/titles out of raw source metadata without remote lookups.'''
+    out, seen, blocks = [], set(), []
+    for key in ('reference', 'references', 'referenceList', 'reference_list', 'reference-list',
+                'reference_list_items', 'cited_references', 'references_list'):
+        val = _dig(raw, (key,))
+        if val not in (None, '', [], {}):
+            blocks.append(val)
+    for block in blocks:
+        stack = [block]
+        while stack:
+            cur = stack.pop(0)
+            if isinstance(cur, list):
+                stack = list(cur) + stack
+                continue
+            if not isinstance(cur, dict):
+                continue
+            descended = False
+            for sub in ('reference', 'references', 'reference_list', 'items', 'entries', 'list', 'data'):
+                if isinstance(cur.get(sub), (list, dict)):
+                    stack.insert(0, cur[sub])
+                    descended = True
+                    break
+            if descended:
+                continue
+            doi = norm_doi(first_str(cur.get('DOI') or cur.get('doi') or '')) or find_doi(first_str(
+                cur.get('url') or cur.get('link') or cur.get('unstructured') or cur.get('citation') or ''))
+            arxiv = split_arxiv(first_str(cur.get('arxiv') or cur.get('arXiv') or ''))[0]
+            pmid = norm_pmid(first_str(cur.get('pmid') or cur.get('PMID') or ''))
+            pmcid = norm_pmcid(first_str(cur.get('pmcid') or cur.get('PMCID') or ''))
+            raw_id = first_str(cur.get('id') or cur.get('ID') or '')
+            src_hint = fold_text(first_str(cur.get('source') or ''))
+            if not (doi or arxiv or pmid or pmcid) and raw_id:
+                if raw_id.upper().startswith('PMC') or src_hint == 'pmc':
+                    pmcid = norm_pmcid(raw_id)
+                elif raw_id.isdigit() and len(raw_id) <= 9:
+                    pmid = norm_pmid(raw_id)
+                else:
+                    arxiv = split_arxiv(raw_id)[0]
+            title = strip_markup(first_str(cur.get('article-title') or cur.get('article_title') or cur.get('title')
+                                         or cur.get('unstructured') or cur.get('citation') or ''))[:240]
+            year = first_str(cur.get('year') or '')
+            if not (year and year.strip().isdigit()):
+                m = re.search(r'(19|20)\d{2}', year)
+                year = m.group(0) if m else ''
+            if not (doi or arxiv or pmid or pmcid or title):
+                continue
+            ref = {'key': first_str(cur.get('key') or '')[:40], 'doi': doi, 'arxiv': arxiv, 'pmid': pmid,
+                   'pmcid': pmcid, 'title': title, 'year': year.strip()[:4]}
+            sig = (doi, arxiv, pmid, pmcid, title.lower()[:120])
+            if sig in seen:
+                continue
+            seen.add(sig)
+            out.append({k: v for k, v in ref.items() if v})
+            if len(out) >= 80:
+                return out
+    return out
+
+
 def normalize_record(raw, ref, source_hint, tz, cfg):
     '''Turn one raw source record into a normalized observation with issues.'''
     raw = raw if isinstance(raw, dict) else {'title': first_str(raw)}
@@ -418,10 +520,16 @@ def normalize_record(raw, ref, source_hint, tz, cfg):
             venue_raw = (venue_raw.get('title') or venue_raw.get('name')
                          or _dig(venue_raw, ('journal', 'journal_title', 'journalTitle', 'container-title')) or '')
     venue = strip_markup(venue_raw or '')
+    if not venue and isinstance(raw.get('primary_location'), dict):
+        src = raw['primary_location'].get('source')
+        if isinstance(src, dict):
+            venue = strip_markup(first_str(src.get('display_name') or src.get('name') or ''))
+    if not venue and isinstance(raw.get('host_venue'), dict):
+        venue = strip_markup(first_str(raw['host_venue'].get('display_name') or raw['host_venue'].get('name') or ''))
     if venue and 'printPublicationDate' in venue:
         venue = ''
     vkey = title_key(venue)
-    abstract = strip_markup(_dig(raw, ('abstract', 'summary', 'description')) or '')[:6000]
+    abstract = strip_markup(_dig(raw, ('abstract', 'abstractText', 'abstract_text', 'summary', 'description')) or '')[:6000]
     kw_block = _dig(raw, ('keywords', 'keyword', 'subjects', 'subject', 'mesh_terms', 'concepts', 'tags'))
     keywords = []
     for item in as_list(kw_block):
@@ -430,7 +538,17 @@ def normalize_record(raw, ref, source_hint, tz, cfg):
         s = strip_markup(first_str(item))
         if s:
             keywords.append(s)
+    if not keywords:
+        mesh = _dig(raw, ('meshHeadingList', 'mesh_heading_list'))
+        if isinstance(mesh, dict):
+            for item in as_list(mesh.get('meshHeading') or mesh.get('mesh_headings')):
+                if isinstance(item, dict):
+                    s = strip_markup(first_str(item.get('descriptorName') or item.get('descriptor_name')
+                                                or item.get('name') or ''))
+                    if s:
+                        keywords.append(s)
     kw_join = ' ; '.join(keywords)
+    references = extract_references(raw)
 
     # --- dates ---
     posted, _pk, bad = _earliest_temporal(raw, POSTED_KEYS, tz)
@@ -489,6 +607,7 @@ def normalize_record(raw, ref, source_hint, tz, cfg):
         'venue': venue, 'venue_key': vkey, 'abstract': abstract, 'keywords': keywords, 'kw_join': kw_join,
         'posted': posted, 'published': published, 'updated': updated, 'indexed': indexed,
         'indexed_from': indexed_from, 'date_raw': date_raw,
+        'references': references, 'reference_count': len(references),
         'version': version, 'label': label, 'notice_kind': notice_kind, 'targets': targets,
         'status_flag': status_flag, 'type_texts': type_texts[:12],
         'issues': sorted(set(issues)),
@@ -565,7 +684,7 @@ def version_entry(rec, fp):
         'posted_day': day_of(rec['posted']), 'published_day': day_of(rec['published']),
         'updated_day': day_of(rec['updated']), 'indexed_utc': rec['indexed']['utc'] if rec['indexed'] else '',
         'notice_kind': rec['notice_kind'], 'status_flag': rec['status_flag'], 'targets': rec['targets'],
-        'issues': rec['issues'],
+        'issues': rec['issues'], 'reference_count': len(rec.get('references') or []),
     }
 
 
@@ -825,6 +944,7 @@ def merge_work_entry(work_id, snap_entry, recs, window_id, cfg):
         'versions': all_versions,
         'notice_refs': notice_refs,
         'conflicts': conflicts,
+        'reference_count': max((v.get('reference_count', 0) for v in all_versions.values()), default=0),
         'identity_confidence': confidence,
         'sources': sorted({v['source'] for v in all_versions.values()}),
         'first_seen_window': (snap_entry or {}).get('first_seen_window', window_id),

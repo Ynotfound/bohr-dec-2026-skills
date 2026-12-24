@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from track_io import (
-    alnum_len, as_list, first_str, fold_text, parse_temporal, parse_tz, read_json, require,
+    alnum_len, as_list, first_str, fold_text, markup_records, parse_temporal, parse_tz, read_json, require,
     serialize, sha, short_hash, strip_markup, title_key,
 )
 from track_core import (
@@ -15,7 +15,7 @@ from track_core import (
     merge_work_entry, normalize_record, record_keys, version_entry, version_fp, work_year,
 )
 
-SKILL_VERSION = '1.1.0'
+SKILL_VERSION = '1.2.0'
 RECORD_HINT_KEYS = ('records', 'papers', 'items', 'entries', 'results', 'works', 'documents', 'candidates',
                     'articles', 'publications', 'corpus', 'hits', 'data', 'imported_records', 'new_records',
                     'added_records', 'snapshot_records', 'source_records', 'fetched_records')
@@ -34,13 +34,23 @@ def utc_str(dt):
     return dt.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
+QUERY_SYNTAX_WORDS = {'title', 'abstract', 'tiab', 'mesh', 'keyword', 'keywords', 'author', 'authors',
+                      'journal', 'publication', 'date', 'year', 'pt', 'ft', 'tw', 'all', 'subject', 'topic',
+                      'search', 'query', 'retrieval', 'database', 'crossref', 'europepmc', 'arxiv', 'pubmed',
+                      'pmc', 'and', 'or', 'not'}
+_QUERY_PREFIX_RE = re.compile(r'\b(?:title|abstract|tiab|mesh|keywords?|authors?|journal|publication|pt|tw|ft|all|subject|topic|date|year|search)\s*:\s*')
+
+
 def compile_terms(values):
     out = []
     for item in as_list(values):
         text = fold_text(first_str(item))
+        text = re.sub(r'\[[^\]]{0,60}\]', ' ', text)
+        text = _QUERY_PREFIX_RE.sub(' ', text)
         for word in re.findall(r'[a-z0-9][a-z0-9\-]{2,}', text):
-            if word not in STOPWORDS and word not in out:
-                out.append(word)
+            if word.isdigit() or word in STOPWORDS or word in QUERY_SYNTAX_WORDS or word in out:
+                continue
+            out.append(word)
     return out[:60]
 
 
@@ -75,10 +85,23 @@ def normalize_config(raw, windows_raw=None):
             step_hours = float(days) * 24
         elif hours is not None:
             step_hours = float(hours) / 60.0
+    raw_queries = raw.get('queries') or raw.get('search_queries') or raw.get('query_log')
+    query_texts = []
+    for item in as_list(raw_queries):
+        if isinstance(item, dict):
+            q = first_str(item.get('query') or item.get('text') or item.get('string') or item.get('q')
+                          or item.get('expression') or item.get('search') or '')
+        else:
+            q = first_str(item)
+        if q.strip():
+            query_texts.append(q.strip())
     include = raw.get('include_terms') or raw.get('keywords') or raw.get('terms')
     topic = first_str(raw.get('topic') or raw.get('query') or raw.get('title') or '')
-    if not include and topic:
-        include = topic
+    if not topic and query_texts:
+        topic = query_texts[0]
+    if not include:
+        pieces = ([topic] if topic else []) + query_texts
+        include = ' '.join(pieces) if pieces else None
     sources = []
     for s in as_list(raw.get('sources') or raw.get('source_list')):
         if isinstance(s, dict):
@@ -119,44 +142,70 @@ def normalize_config(raw, windows_raw=None):
     return cfg, tz
 
 
+_OK_STATUSES = ('ok', 'success', 'succeeded', 'completed', 'healthy', '200', 'available', 'done', '')
+
+
+def _status_entry(val):
+    if isinstance(val, str):
+        txt = fold_text(val).strip()
+        if not txt or (' ' not in txt and len(txt) <= 40):
+            return ('ok' if txt in _OK_STATUSES else txt), ''
+        return 'ok', ''
+    if isinstance(val, list):
+        return 'ok', ''
+    if isinstance(val, dict):
+        st_raw = val.get('status') if val.get('status') is not None else (
+            val.get('state') if val.get('state') is not None else val.get('result'))
+        detail = first_str(val.get('message') or val.get('error') or val.get('detail') or '')
+        if isinstance(st_raw, str) and st_raw.strip():
+            st = fold_text(st_raw).strip()
+            return ('ok' if st in _OK_STATUSES else st), detail[:160]
+        if val.get('error') not in (None, '', False):
+            return 'error', detail[:160]
+        return 'ok', detail[:160]
+    return 'ok', ''
+
+
 def parse_source_status(round_dict):
-    '''Return {source: {'status': label, 'detail': ...}} with only non-ok entries kept as failures.'''
+    '''Return {source: {'status': label, 'detail': ...}}; payload containers are treated as ok sources.'''
     out = {}
+    if not isinstance(round_dict, dict):
+        return out
     for key in ('source_status', 'source_statuses', 'source_health', 'sources_status', 'sources'):
         block = round_dict.get(key)
         if isinstance(block, dict):
+            if any(str(k).lower() in ('title', 'doi') for k in block) and not any(
+                    k in block for k in ('status', 'state', 'error', 'result')):
+                continue
             for src, val in block.items():
                 name = fold_text(first_str(src)).strip()
-                if isinstance(val, dict):
-                    st = fold_text(first_str(val.get('status') or val.get('state') or val.get('result') or 'ok'))
-                    detail = first_str(val.get('message') or val.get('error') or val.get('detail') or '')
-                else:
-                    st = fold_text(first_str(val)) or 'ok'
-                    detail = ''
-                out[name] = {'status': 'ok' if st in ('ok', 'success', 'succeeded', 'completed', 'healthy', '200', '') else st,
-                             'detail': detail[:160]}
+                if not name:
+                    continue
+                st, detail = _status_entry(val)
+                out[name] = {'status': st, 'detail': detail}
         elif isinstance(block, list):
             for entry in block:
                 if isinstance(entry, dict):
+                    if not any(k in entry for k in ('status', 'state', 'result', 'error')) and (
+                            'title' in entry or 'DOI' in entry or 'doi' in entry or 'message' in entry):
+                        continue
                     name = fold_text(first_str(entry.get('source') or entry.get('name') or '')).strip()
-                    st = fold_text(first_str(entry.get('status') or entry.get('state') or 'ok'))
                     if name:
-                        out[name] = {'status': 'ok' if st in ('ok', 'success', 'succeeded', 'completed', 'healthy', '') else st,
-                                     'detail': first_str(entry.get('message') or entry.get('error') or '')[:160]}
+                        st, detail = _status_entry(entry)
+                        out[name] = {'status': st, 'detail': detail}
+                elif isinstance(entry, str) and entry.strip():
+                    out[fold_text(entry).strip()] = {'status': 'error', 'detail': ''}
     for key in ('failed_sources', 'errors', 'source_errors'):
         for entry in as_list(round_dict.get(key)):
             if isinstance(entry, str):
-                name, st, detail = fold_text(entry).strip(), 'error', ''
+                name, detail = fold_text(entry).strip(), ''
             elif isinstance(entry, dict):
                 name = fold_text(first_str(entry.get('source') or entry.get('name') or '')).strip()
-                st = fold_text(first_str(entry.get('status') or entry.get('error') or entry.get('type') or 'error'))
                 detail = first_str(entry.get('message') or entry.get('detail') or '')[:160]
             else:
                 continue
             if name:
-                out.setdefault(name, {'status': 'error', 'detail': detail})
-                if out[name]['status'] == 'ok':
-                    out[name] = {'status': 'error', 'detail': detail}
+                out[name] = {'status': 'error', 'detail': detail}
     return out
 
 
@@ -206,7 +255,8 @@ def resolve_case_refs(case, base_dir):
         t = text.strip()
         if not t or len(t) > 300 or '\n' in t:
             return None
-        if not t.lower().endswith(('.json', '.jsonl')):
+        low = t.lower()
+        if not low.endswith(('.json', '.jsonl', '.xml', '.html', '.htm')):
             return None
         try:
             p = (base / t).resolve()
@@ -217,9 +267,17 @@ def resolve_case_refs(case, base_dir):
             return None
         if len(raw) > 32 * 1024 * 1024:
             return None
+        suffix = p.suffix.lower()
+        if suffix in ('.xml', '.html', '.htm'):
+            try:
+                markup_text = raw.decode('utf-8-sig')
+            except UnicodeDecodeError:
+                return None
+            recs = markup_records(markup_text, suffix)
+            return recs if recs else None
         try:
             text_data = raw.decode('utf-8-sig')
-            if p.suffix.lower() == '.jsonl':
+            if suffix == '.jsonl':
                 return [json.loads(line) for line in text_data.splitlines() if line.strip()]
             return json.loads(text_data)
         except Exception:
@@ -230,7 +288,7 @@ def resolve_case_refs(case, base_dir):
             return {k: walk(v, d + 1) for k, v in obj.items()}
         if isinstance(obj, list):
             return [walk(v, d + 1) for v in obj]
-        if isinstance(obj, str) and d <= 6:
+        if isinstance(obj, str) and d <= 8:
             got = load_ref(obj)
             return got if got is not None else obj
         return obj
@@ -241,11 +299,28 @@ def resolve_case_refs(case, base_dir):
         return case
 
 
+_SKIP_POOL_KEYS = {'snapshot', 'previous_snapshot', 'previous_state', 'last_snapshot', 'state', 'prior_state',
+                   'last_state', 'initial_state', 'subscription', 'config', 'tracking', 'subscription_config',
+                   'plan', 'output_contract', 'output_fields', 'required_fields', 'reference_graph', 'queries',
+                   'search_queries', 'query_log', 'workflows', 'materials', 'quality', 'task', 'notes', 'note',
+                   'title', 'case_id', 'id', 'reference', 'references'}
+
+
 def pool_records(case):
+    if not isinstance(case, dict):
+        return []
     for k in RECORD_HINT_KEYS:
         if k in case and case[k] not in (None, ''):
-            return extract_records_safe(case[k])
+            pairs = extract_records_safe(case[k])
+            if pairs:
+                return pairs
+    filtered = {k: v for k, v in case.items() if k not in _SKIP_POOL_KEYS and isinstance(v, (list, dict))}
+    pairs = extract_records_safe(filtered)
+    if pairs:
+        return pairs
     for k, v in case.items():
+        if k in _SKIP_POOL_KEYS:
+            continue
         if isinstance(v, (list, dict)) and re.search(r'records?|papers?|items?|entries|results?|works?|documents?|candidates?|corpus', str(k), re.I):
             pairs = extract_records_safe(v)
             if pairs:
@@ -259,10 +334,22 @@ def extract_records_safe(value):
 
 
 def _window_spec_from(d, idx, default_id=None):
-    w = d.get('window') if isinstance(d.get('window'), dict) else (d.get('time_window') if isinstance(d.get('time_window'), dict) else d)
-    start = w.get('start') or w.get('start_utc') or w.get('from') or w.get('since') or d.get('window_start') or d.get('start_utc')
-    end = w.get('end') or w.get('end_utc') or w.get('to') or w.get('until') or d.get('window_end') or d.get('end_utc')
-    wid = w.get('window_id') or d.get('window_id') or default_id
+    w = None
+    for key in ('window', 'time_window', 'timeWindow', 'period', 'range', 'interval', 'time_range',
+                'date_range', 'coverage', 'bounds', 'window_spec'):
+        if isinstance(d.get(key), dict):
+            w = d[key]
+            break
+    if w is None:
+        w = d
+    start = (w.get('start') or w.get('start_utc') or w.get('from') or w.get('since') or w.get('from_date')
+             or w.get('start_date') or w.get('start_time') or w.get('begin') or w.get('lower')
+             or d.get('window_start') or d.get('start_utc') or d.get('from_date') or d.get('start_date'))
+    end = (w.get('end') or w.get('end_utc') or w.get('to') or w.get('until') or w.get('to_date')
+           or w.get('end_date') or w.get('end_time') or w.get('finish') or w.get('upper')
+           or d.get('window_end') or d.get('end_utc') or d.get('to_date') or d.get('end_date'))
+    wid = (w.get('window_id') or w.get('id') or w.get('name') or w.get('label') or d.get('window_id')
+           or d.get('window_name') or default_id)
     if start is None and end is None:
         return None
     spec = {'start': start, 'end': end, 'window_id': wid}
@@ -314,7 +401,7 @@ def extract_case(case, overlay=None):
         inner = dict(case['case'])
         inner.update({k: v for k, v in case.items() if k != 'case'})
         case = inner
-    case_id = first_str(case.get('case_id') or case.get('caseId') or case.get('id') or 'unknown-case')
+    case_id = first_str(case.get('case_id') or case.get('caseId') or case.get('id') or 'case-unknown')
     raw_cfg = None
     for k in ('subscription', 'config', 'tracking', 'subscription_config', 'plan'):
         if isinstance(case.get(k), dict):
@@ -325,7 +412,8 @@ def extract_case(case, overlay=None):
         raw_cfg.update(overlay)
     cfg, tz = normalize_config(raw_cfg, windows_raw=case.get('windows') if 'windows' in case and not raw_cfg.get('windows') else None)
     snapshot_raw = None
-    for k in ('snapshot', 'previous_snapshot', 'last_snapshot', 'state', 'baseline_snapshot', 'known_works'):
+    for k in ('snapshot', 'previous_snapshot', 'last_snapshot', 'state', 'previous_state', 'prior_state',
+              'last_state', 'initial_state', 'baseline_snapshot', 'known_works'):
         if case.get(k) not in (None, '', [], {}):
             snapshot_raw = case[k]
             break
@@ -442,43 +530,140 @@ def reminder_decision(kinds, relevance, version_label, cfg):
     return {'notify': True, 'reason': 'priority:' + primary, 'primary': primary}
 
 
+ROUND_CONTAINER_KEYS = ('rounds', 'imports', 'import_states', 'incremental_import_states', 'incremental_imports',
+                        'iterations', 'iteration_states', 'import_snapshots', 'states', 'cycles')
+ROUND_WRAPPER_KEYS = ('import_state', 'iteration_state', 'round_state', 'state_data', 'snapshot_state',
+                      'run', 'query_run', 'import_run', 'fetch_result', 'round_data', 'iteration')
+_SKIP_ROUND_KEYS = {'window', 'time_window', 'timeWindow', 'period', 'range', 'interval', 'time_range',
+                    'date_range', 'window_id', 'round_id', 'round', 'id', 'name', 'label', 'state_id',
+                    'iteration_id', 'snapshot_id', 'source_status', 'source_statuses', 'source_health',
+                    'sources_status', 'failed_sources', 'errors', 'source_errors', 'notes', 'note',
+                    'queried_at', 'fetched_at', 'snapshot', 'previous_snapshot', 'previous_state',
+                    'prior_state', 'queries', 'query', 'search_query', 'query_log', 'request', 'requests',
+                    'url', 'endpoint', 'meta', 'metadata', 'state_meta', 'import_meta'}
+_PAYLOAD_CONTAINERS = ('sources', 'source_responses', 'responses', 'payloads', 'source_payloads',
+                       'source_data', 'raw_responses', 'fetched', 'source_snapshots', 'snapshot_data',
+                       'response', 'source_records', 'batch')
+_SNAPSHOT_TOP_KEYS = {'snapshot', 'previoussnapshot', 'lastsnapshot', 'state', 'previousstate', 'priorstate',
+                      'laststate', 'initialsnapshot', 'baselinesnapshot', 'knownworks'}
+
+
+def _unwrap_round(r):
+    if not isinstance(r, dict):
+        return {}
+    out = dict(r)
+    for key in ROUND_WRAPPER_KEYS:
+        inner = out.get(key)
+        if isinstance(inner, dict):
+            merged = dict(inner)
+            for k, v in out.items():
+                if k == key:
+                    continue
+                if v not in (None, '', [], {}) or k not in merged:
+                    merged[k] = v
+            out = merged
+            break
+    return out
+
+
+def _round_snapshot(r):
+    for k in ('snapshot', 'previous_snapshot', 'previous_state', 'prior_state'):
+        if isinstance(r.get(k), dict) and r[k]:
+            return r[k]
+    return None
+
+
+def extract_round_pairs(r):
+    try:
+        r = _unwrap_round(r)
+        for k in RECORD_HINT_KEYS:
+            if k in r and r[k] not in (None, '', [], {}):
+                pairs = extract_records_safe(r[k])
+                if pairs:
+                    return pairs
+        for pk in _PAYLOAD_CONTAINERS:
+            if pk in r and r[pk] not in (None, '', [], {}):
+                pairs = extract_records_safe({pk: r[pk]})
+                if pairs:
+                    return pairs
+        container = {k: v for k, v in r.items() if k not in _SKIP_ROUND_KEYS and isinstance(v, (list, dict))}
+        return extract_records_safe(container)
+    except Exception:
+        return []
+
+
+def _as_round_list(raw):
+    if isinstance(raw, list):
+        return list(raw)
+    if isinstance(raw, dict):
+        out = []
+        for key, val in raw.items():
+            if isinstance(val, dict):
+                item = dict(val)
+                item.setdefault('round_id', str(key))
+                out.append(item)
+            elif isinstance(val, list) and any(isinstance(x, dict) for x in val):
+                out.append({'round_id': str(key), 'records': val})
+        return out
+    return []
+
+
 def build_rounds(case, cfg, tz):
-    from track_core import extract_records
     windows_raw = cfg.get('windows_raw')
-    if isinstance(windows_raw, list) and windows_raw:
-        has_records = any(isinstance(w, dict) and _round_records(w) is not None for w in windows_raw)
-        if has_records:
+    if isinstance(windows_raw, (list, dict)):
+        wlist = [w for w in _as_round_list(windows_raw) if isinstance(w, dict)]
+        if wlist and any(extract_round_pairs(_unwrap_round(w)) for w in wlist):
             rounds = []
-            for idx, w in enumerate(windows_raw):
-                wid = first_str(w.get('window_id') or w.get('id') or 'W%d' % (idx + 1))
-                win = _window_spec_from(w, idx, default_id=wid)
-                rounds.append({'round_id': first_str(w.get('round_id') or 'R%d' % (idx + 1)), 'window_id': wid,
-                               'window_spec': win, 'pairs': extract_records(_round_records(w)),
-                               'status': parse_source_status(w), 'declared_window': bool(win),
-                               'import_time': round_import_time(w),
-                               'snapshot': w.get('snapshot') if isinstance(w.get('snapshot'), dict) else None})
+            for idx, w in enumerate(wlist):
+                wr = _unwrap_round(w)
+                win = _window_spec_from(wr, idx, default_id=first_str(wr.get('window_id') or ''))
+                wid = first_str((win or {}).get('window_id') or wr.get('window_id') or wr.get('round_id') or wr.get('id') or 'W%d' % (idx + 1))
+                rounds.append({'round_id': first_str(wr.get('round_id') or wr.get('state_id') or 'R%d' % (idx + 1)),
+                               'window_id': wid, 'window_spec': win, 'pairs': extract_round_pairs(wr),
+                               'status': parse_source_status(wr), 'declared_window': bool(win),
+                               'import_time': round_import_time(wr), 'snapshot': _round_snapshot(wr)})
             return rounds, 'windows'
-        windows = [normalize_window(_window_spec_from(w, idx, default_id=first_str((w or {}).get('window_id') or 'W%d' % (idx + 1))) or {}, tz, idx) for idx, w in enumerate(windows_raw)]
-        return [{'round_id': 'R1', 'window_id': windows[0]['window_id'], 'windows': windows, 'pairs': pool_records(case),
-                 'status': parse_source_status(case), 'declared_window': False, 'import_time': round_import_time(case),
-                 'snapshot': None}], 'assigned'
-    rounds_raw = case.get('rounds') or case.get('imports') or case.get('import_states') or case.get('incremental_import_states') or case.get('incremental_imports')
-    if isinstance(rounds_raw, list) and rounds_raw:
-        rounds = []
-        for idx, r in enumerate(rounds_raw):
-            if not isinstance(r, dict):
+        if wlist:
+            windows = [normalize_window(_window_spec_from(w, idx, default_id=first_str((w or {}).get('window_id') or (w or {}).get('round_id') or 'W%d' % (idx + 1))) or {}, tz, idx) for idx, w in enumerate(wlist)]
+            return [{'round_id': 'R1', 'window_id': windows[0]['window_id'], 'windows': windows, 'pairs': pool_records(case),
+                     'status': parse_source_status(case), 'declared_window': False, 'import_time': round_import_time(case),
+                     'snapshot': None}], 'assigned'
+    rounds_raw = None
+    for key in ROUND_CONTAINER_KEYS:
+        if case.get(key) not in (None, '', [], {}):
+            rounds_raw = case.get(key)
+            break
+    if rounds_raw is None:
+        for key, val in case.items():
+            kl = re.sub(r'[^a-z0-9]', '', str(key).lower())
+            if kl in _SNAPSHOT_TOP_KEYS:
                 continue
-            container = _round_records(r)
-            if container is None:
-                container = {k: v for k, v in r.items() if k not in ('window', 'time_window', 'window_id', 'round_id', 'round', 'id', 'name',
-                                                                     'source_status', 'source_statuses', 'sources', 'sources_status', 'failed_sources',
-                                                                     'errors', 'source_errors', 'notes', 'label', 'queried_at', 'fetched_at', 'snapshot')}
+            if not any(w in kl for w in ('round', 'import', 'iteration', 'snapshot', 'increment')):
+                continue
+            if not isinstance(val, (list, dict)) or not val:
+                continue
+            cand = [x for x in _as_round_list(val) if isinstance(x, dict)]
+            if cand and any(extract_round_pairs(x) or _window_spec_from(_unwrap_round(x), 0) for x in cand[:5]):
+                rounds_raw = val
+                break
+    if isinstance(rounds_raw, dict):
+        for subkey in ('states', 'imports', 'rounds', 'items', 'history', 'snapshots', 'iterations'):
+            if isinstance(rounds_raw.get(subkey), list):
+                rounds_raw = rounds_raw[subkey]
+                break
+    rlist = [r for r in _as_round_list(rounds_raw) if isinstance(r, dict)] if rounds_raw is not None else []
+    if rlist:
+        rounds = []
+        for idx, raw_r in enumerate(rlist):
+            r = _unwrap_round(raw_r)
+            rid = first_str(r.get('round_id') or r.get('round') or r.get('state_id') or r.get('iteration_id')
+                            or r.get('name') or r.get('id') or 'R%d' % (idx + 1))
             win = _window_spec_from(r, idx, default_id=first_str(r.get('window_id') or ''))
-            rounds.append({'round_id': first_str(r.get('round_id') or r.get('round') or r.get('name') or 'R%d' % (idx + 1)),
-                           'window_id': first_str(r.get('window_id') or (win or {}).get('window_id') or r.get('round_id') or 'W%d' % (idx + 1)),
-                           'window_spec': win, 'pairs': extract_records(container), 'status': parse_source_status(r),
+            wid = first_str(r.get('window_id') or (win or {}).get('window_id') or rid or 'W%d' % (idx + 1))
+            rounds.append({'round_id': rid, 'window_id': wid, 'window_spec': win,
+                           'pairs': extract_round_pairs(r), 'status': parse_source_status(r),
                            'declared_window': bool(win), 'import_time': round_import_time(r),
-                           'snapshot': r.get('snapshot') if isinstance(r.get('snapshot'), dict) else None})
+                           'snapshot': _round_snapshot(r)})
         return rounds, 'rounds'
     return [{'round_id': 'R1', 'window_id': 'W1', 'window_spec': None, 'pairs': pool_records(case),
              'status': parse_source_status(case), 'declared_window': False, 'import_time': round_import_time(case),
@@ -533,9 +718,174 @@ def relevance_for(entry, recs, cfg):
     return rel
 
 
+def _query_entry(item, scope='input'):
+    if isinstance(item, str):
+        text = item.strip()
+        return {'scope': scope, 'text': text[:300]} if text else None
+    if not isinstance(item, dict):
+        return None
+    text = first_str(item.get('query') or item.get('text') or item.get('string') or item.get('q')
+                      or item.get('expression') or item.get('search') or item.get('terms') or '')
+    if not text:
+        return None
+    out = {'scope': scope, 'text': text[:300]}
+    for key in ('query_id', 'id', 'name', 'source', 'database', 'provider'):
+        if item.get(key) not in (None, ''):
+            out[key] = first_str(item.get(key))[:80]
+    return out
+
+
+def collect_queries(case, rounds, cfg):
+    out, seen = [], set()
+
+    def add(q):
+        if not q:
+            return
+        sig = (q.get('scope', ''), q.get('round_id', ''), q.get('window_id', ''), q.get('text', ''))
+        if sig in seen:
+            return
+        seen.add(sig)
+        out.append(q)
+
+    def scan_round(r):
+        r = _unwrap_round(r)
+        rid = first_str(r.get('round_id') or r.get('state_id') or r.get('iteration_id') or r.get('id') or '')
+        wid = first_str(r.get('window_id') or '')
+        for key in ('queries', 'search_queries', 'query_log', 'query', 'search_query', 'query_string', 'queries_used'):
+            val = r.get(key)
+            if val in (None, '', [], {}):
+                continue
+            for item in as_list(val):
+                q = _query_entry(item, 'round')
+                if q:
+                    if rid:
+                        q['round_id'] = rid
+                    if wid:
+                        q['window_id'] = wid
+                    add(q)
+        req = r.get('request')
+        if isinstance(req, dict) and (req.get('query') or req.get('url') or req.get('endpoint')):
+            q = _query_entry(req, 'round')
+            if q:
+                if rid:
+                    q['round_id'] = rid
+                add(q)
+        for wkey in ('workflow', 'workflows', 'iteration_log', 'search_log', 'steps', 'query_workflow'):
+            if wkey not in r:
+                continue
+            stack = [(r[wkey], 0)]
+            while stack:
+                cur, depth = stack.pop(0)
+                if depth > 5:
+                    continue
+                if isinstance(cur, list):
+                    stack.extend((it, depth + 1) for it in cur[:100] if isinstance(it, (dict, list)))
+                    continue
+                if not isinstance(cur, dict):
+                    continue
+                for k, v in cur.items():
+                    if k in ('queries', 'search_queries', 'query_log', 'query', 'search_query', 'query_string',
+                             'queries_used') and v not in (None, '', [], {}):
+                        for item in as_list(v):
+                            q = _query_entry(item, 'workflow')
+                            if q:
+                                if rid:
+                                    q['round_id'] = rid
+                                if wid:
+                                    q['window_id'] = wid
+                                add(q)
+                    elif isinstance(v, (dict, list)):
+                        stack.append((v, depth + 1))
+
+    if isinstance(case, dict):
+        for key in ('queries', 'search_queries', 'query_log', 'query_plan', 'queries_used'):
+            for item in as_list(case.get(key)):
+                add(_query_entry(item, 'input'))
+        raw_cfg = None
+        for k in ('subscription', 'config', 'tracking', 'subscription_config', 'plan'):
+            if isinstance(case.get(k), dict):
+                raw_cfg = case[k]
+                break
+        if isinstance(raw_cfg, dict):
+            for key in ('queries', 'search_queries', 'query_log'):
+                for item in as_list(raw_cfg.get(key)):
+                    add(_query_entry(item, 'subscription'))
+        for key in ROUND_CONTAINER_KEYS:
+            val = case.get(key)
+            if isinstance(val, (list, dict)) and val:
+                for r in _as_round_list(val):
+                    if isinstance(r, dict):
+                        scan_round(r)
+        wraw = cfg.get('windows_raw')
+        if isinstance(wraw, (list, dict)):
+            for r in _as_round_list(wraw):
+                if isinstance(r, dict):
+                    scan_round(r)
+        skip_scan = {'records', 'papers', 'items', 'results', 'works', 'ledger', 'digests', 'reminders',
+                     'snapshot', 'state', 'previous_snapshot', 'previous_state', 'reference_graph', 'references',
+                     'rounds', 'imports', 'importstates', 'incrementalimportstates', 'incrementalimports',
+                     'importsnapshots'}
+        query_keys = ('queries', 'search_queries', 'query_log', 'query', 'search_query', 'query_string', 'queries_used')
+
+        def scan_nested(obj, depth=0, scope='workflow'):
+            if depth > 5 or not isinstance(obj, (dict, list)):
+                return
+            if isinstance(obj, list):
+                for it in obj[:200]:
+                    scan_nested(it, depth + 1, scope)
+                return
+            for k, v in obj.items():
+                lk = re.sub(r'[^a-z0-9]', '', str(k).lower())
+                if lk in skip_scan:
+                    continue
+                if k in query_keys and v not in (None, '', [], {}):
+                    for item in as_list(v):
+                        q = _query_entry(item, scope)
+                        if q:
+                            add(q)
+                    continue
+                if isinstance(v, (dict, list)) and depth < 5:
+                    if any(w in lk for w in ('workflow', 'iteration', 'query', 'search', 'log', 'plan', 'step',
+                                             'round', 'material', 'note', 'method', 'protocol', 'instruction')):
+                        scan_nested(v, depth + 1, 'workflow')
+
+        for key in ('workflow', 'workflows', 'query_workflow', 'search_workflow', 'search_log', 'materials',
+                    'notes', 'method', 'protocol', 'iteration_log', 'steps'):
+            if key in case:
+                scan_nested({key: case[key]}, 0, 'workflow')
+    if not out:
+        text = first_str(cfg.get('topic') or '')
+        if text:
+            q = _query_entry({'text': text, 'name': 'subscription'}, 'subscription')
+            if q:
+                q['terms'] = list(cfg.get('include_terms') or [])[:20]
+                if cfg.get('exclude_terms'):
+                    q['exclude_terms'] = list(cfg['exclude_terms'])[:20]
+                out.append(q)
+    return out
+
+
+def _ref_target_key(ref):
+    if not isinstance(ref, dict):
+        return ''
+    if ref.get('doi'):
+        return 'doi:' + str(ref['doi'])
+    if ref.get('arxiv'):
+        return 'arxiv:' + str(ref['arxiv'])
+    if ref.get('pmid'):
+        return 'pmid:' + str(ref['pmid'])
+    if ref.get('pmcid'):
+        return 'pmcid:' + str(ref['pmcid'])
+    if ref.get('title'):
+        return 'title:' + title_key(str(ref['title']))
+    return ''
+
+
 def run_case(case, overlay=None):
     case_id, cfg, tz, snapshot_raw, case = extract_case(case, overlay)
     rounds, mode = build_rounds(case, cfg, tz)
+    queries = collect_queries(case, rounds, cfg)
+    ref_edges = {}
     snap_src = snapshot_raw
     if rounds and rounds[0].get('snapshot'):
         snap_src = rounds[0]['snapshot']
@@ -632,6 +982,11 @@ def run_case(case, overlay=None):
             prev_entries += [state['works'][w] for w in absorbed if w in state['works']]
             prev_entry = combine_entries(prev_entries) if prev_entries else None
             work_id = cl['work_id'] or derive_work_id(cl)
+            for r in cl['recs']:
+                for ref in (r.get('references') or []):
+                    tkey = _ref_target_key(ref)
+                    if tkey and (work_id, tkey) not in ref_edges and len(ref_edges) < 600:
+                        ref_edges[(work_id, tkey)] = {'from_work': work_id, 'from_ref': r['ref'], 'target': ref}
             entry, new_fps, kinds, _has_article = merge_work_entry(work_id, prev_entry, cl['recs'], window_id, cfg)
             rel = relevance_for(entry, cl['recs'], cfg)
             entry['relevance'] = rel
@@ -723,7 +1078,8 @@ def run_case(case, overlay=None):
                        'published_day': day_of(r['published']), 'posted_day': day_of(r['posted']),
                        'anchor': r.get('anchor', ''), 'late_indexed': bool(r.get('late_indexed')),
                        'recovered': bool(r.get('recovered')), 'recovered_from': r.get('recovered_from', ''),
-                       'issues': r['issues'], 'keys': r.get('keys', []), 'delivery_key': item['delivery_key']}
+                       'issues': r['issues'], 'keys': r.get('keys', []), 'delivery_key': item['delivery_key'],
+                       'reference_count': r.get('reference_count', 0)}
                 if r is not canonical:
                     row['disposition'] = 'merged_duplicate'
                     row['reason'] = 'same_work:' + item['work_id']
@@ -749,7 +1105,8 @@ def run_case(case, overlay=None):
                    'indexed_utc': rec['indexed']['utc'] if rec['indexed'] else '', 'indexed_from': rec['indexed_from'],
                    'published_day': day_of(rec['published']), 'posted_day': day_of(rec['posted']),
                    'anchor': rec['indexed']['utc'] if rec['indexed'] else '', 'late_indexed': False,
-                   'recovered': False, 'recovered_from': '', 'issues': rec['issues'], 'keys': record_keys(rec)}
+                   'recovered': False, 'recovered_from': '', 'issues': rec['issues'], 'keys': record_keys(rec),
+                   'reference_count': rec.get('reference_count', 0)}
             row.update(meta)
             if row['disposition'] == 'needs_review':
                 sig = short_hash((rec['title_key'] or rec['ref']) + '|' + (rec['doi'] or rec['arxiv']), 12)
@@ -919,7 +1276,8 @@ def run_case(case, overlay=None):
                        import_time=r.get('import_time'))
 
     return build_result(case_id, cfg, mode, snapshot_mode, window_plan, digests, reminders, ledger, state,
-                        status_notes, round_history, revision_base, inherited_ids, case_obj=case)
+                        status_notes, round_history, revision_base, inherited_ids, case_obj=case,
+                        queries=queries, reference_edges=ref_edges)
 
 
 
@@ -944,7 +1302,61 @@ _CONTRACT_ALIASES = {
     'uncertainty': 'uncertainty', 'status': 'status', 'status_notes': 'status_notes', 'counts': 'counts',
     'summary': 'counts', 'works': 'works', 'ledger': 'ledger', 'windows': 'windows', 'digests': 'digests',
     'history': 'history', 'input': 'input', 'subscription': 'subscription', 'case_id': 'case_id',
+    'query_log': 'queries', 'queries': 'queries', 'search_queries': 'queries', 'query_plan': 'queries',
+    'queries_used': 'queries', 'search_log': 'queries',
+    'references': 'reference_graph', 'reference_graph': 'reference_graph', 'citation_graph': 'reference_graph',
+    'reference_edges': 'reference_graph', 'reference_records': 'reference_graph', 'citations': 'reference_graph',
+    'reference_metadata': 'reference_graph',
+    'source_coverage': 'source_coverage', 'source_summary': 'source_coverage', 'sources_summary': 'source_coverage',
+    'source_status': 'source_coverage', 'sources': 'source_coverage', 'source_snapshots': 'source_coverage',
+    'quality': 'quality', 'quality_checks': 'quality', 'quality_report': 'quality', 'checks': 'quality',
+    'validation': 'quality', 'self_check': 'quality',
+    'history_log': 'history', 'state': 'state', 'has_new': 'has_new', 'case': 'case_id',
 }
+_CONTRACT_SPEC_WORDS = {'type', 'description', 'desc', 'format', 'items', 'properties', 'schema',
+                         'spec', 'specification', 'constraints', 'example', 'examples', 'nullable',
+                         'default', 'enum', 'value_type', 'valuetype', 'title', 'required', 'optional',
+                         'optional_fields', 'extras', 'bonus', 'name', 'field', 'key', 'id', 'path'}
+_CONTRACT_GROUP_WORDS = {'required', 'fields', 'required_fields', 'fields_required', 'keys', 'names',
+                         'list', 'properties', 'fields_list', 'items_required', 'mandatory'}
+_FUZZY_CONTRACT = (
+    (('candidate', 'newitems', 'newworks', 'newpapers', 'newrecords', 'newpublications',
+      'newliterature', 'changeditems', 'changedworks', 'updateditems', 'updatedworks', 'incremental',
+      'increments', 'changes', 'updates'), 'candidates'),
+    (('evidence', 'provenance', 'trace', 'justification', 'rationale'), 'evidence'),
+    (('omit', 'miss', 'gap', 'exclu', 'uncovered'), 'omissions'),
+    (('limitation', 'caveat', 'drawback'), 'limitations'),
+    (('uncertain', 'ambig', 'conflict'), 'uncertainty'),
+    (('query', 'searchstr', 'searchlog'), 'queries'),
+    (('reference', 'citation', 'cited'), 'reference_graph'),
+    (('sourcecoverage', 'sourcesnapshot', 'sourcestatus', 'sourcesummary', 'coverage'), 'source_coverage'),
+    (('quality', 'check', 'valid', 'selfaudit'), 'quality'),
+    (('digest',), 'digests'),
+    (('reminder', 'alert', 'notif'), 'reminders'),
+    (('ledger', 'disposition', 'audit'), 'ledger'),
+    (('history', 'iteration', 'changelog', 'changerecord', 'revisionlog'), 'history'),
+    (('subscription', 'config', 'policy'), 'subscription'),
+    (('window', 'period'), 'windows'),
+    (('work', 'item', 'paper', 'publication'), 'works'),
+    (('summary', 'count', 'metric', 'stat'), 'counts'),
+    (('input', 'case'), 'input'),
+)
+
+
+def _fuzzy_contract_target(name, result):
+    kl = re.sub(r'[^a-z0-9]', '', str(name).lower())
+    if not kl:
+        return None
+    if kl == 'statusnotes':
+        return 'status_notes' if 'status_notes' in result else None
+    for tokens, target in _FUZZY_CONTRACT:
+        if target not in result:
+            continue
+        if kl == target.replace('_', ''):
+            return target
+        if any(tok in kl for tok in tokens):
+            return target
+    return None
 
 
 def _contract_field_names(val, out):
@@ -958,19 +1370,25 @@ def _contract_field_names(val, out):
         return
     if isinstance(val, dict):
         for key in ('name', 'field', 'key', 'id', 'path'):
-            if isinstance(val.get(key), str):
+            if isinstance(val.get(key), str) and val.get(key):
                 _contract_field_names(val[key], out)
                 return
         for k, v in val.items():
             lk = str(k).lower()
             if lk in ('optional', 'optional_fields', 'extras', 'bonus'):
                 continue
-            if lk in ('required', 'fields', 'required_fields', 'fields_required', 'keys', 'names', 'list') and isinstance(v, (list, dict)):
+            if lk in _CONTRACT_GROUP_WORDS and isinstance(v, (list, dict)):
                 _contract_field_names(v, out)
                 continue
-            if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', str(k)) and k not in out:
-                out.append(str(k))
-            if isinstance(v, dict):
+            if lk in _CONTRACT_SPEC_WORDS:
+                if isinstance(v, (dict, list)):
+                    _contract_field_names(v, out)
+                continue
+            if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', str(k)):
+                if str(k) not in out:
+                    out.append(str(k))
+                continue
+            if isinstance(v, (dict, list)):
                 _contract_field_names(v, out)
 
 
@@ -996,7 +1414,7 @@ def contract_names(case):
     return out[:60]
 
 
-def build_result(case_id, cfg, mode, snapshot_mode, window_plan, digests, reminders, ledger, state, status_notes, round_history, revision_base=0, inherited_ids=None, case_obj=None):
+def build_result(case_id, cfg, mode, snapshot_mode, window_plan, digests, reminders, ledger, state, status_notes, round_history, revision_base=0, inherited_ids=None, case_obj=None, queries=None, reference_edges=None):
     notes = list(status_notes)
     for n in validate_windows(window_plan):
         notes.append(dict(n, detail='windows are not contiguous; each record is assigned to the first matching window'))
@@ -1022,6 +1440,8 @@ def build_result(case_id, cfg, mode, snapshot_mode, window_plan, digests, remind
         notes.append({'code': 'no_reminders', 'detail': 'no work qualified for notification under current policy'})
     if cfg.get('paused'):
         notes.append({'code': 'subscription_paused', 'detail': 'subscription is paused; no reminders are delivered until it is resumed'})
+    if any(r.get('disposition') == 'suppressed_preprint_notify_disabled' for r in ledger):
+        notes.append({'code': 'preprint_notify_disabled', 'detail': 'preprint updates were suppressed by policy; set notify_preprints=true to deliver them'})
     round_anchor = [r['ref'] for r in ledger if 'round_import_time' in r.get('issues', []) or 'round_import_window' in r.get('issues', [])]
     if round_anchor:
         notes.append({'code': 'round_import_anchor', 'detail': ','.join(round_anchor[:20])})
@@ -1094,6 +1514,8 @@ def build_result(case_id, cfg, mode, snapshot_mode, window_plan, digests, remind
             'disposition_counts': _count(r['disposition'] for r in rows),
             'notified': bool(w.get('notified')),
         }
+        if w.get('reference_count'):
+            cand['reference_count'] = w['reference_count']
         if isinstance(item, dict) and item.get('delivery_key'):
             cand['delivery_key'] = item.get('delivery_key')
         if isinstance(item, dict) and item.get('priority') is not None:
@@ -1114,6 +1536,8 @@ def build_result(case_id, cfg, mode, snapshot_mode, window_plan, digests, remind
                   'dedup_keys': 'doi / arxiv base / pmid / pmcid / title+first-author / title+year / title-only',
                   'record_detail': 'full per-record metadata and dedup keys are in ledger[] keyed by the same ref',
                   'reminder_detail': 'full per-reminder fingerprints, targets and raw dates are in reminders[].evidence',
+                  'query_log': 'queries[] lists subscription and per-round query strings retained from the input',
+                  'reference_scope': 'reference_graph retains supplied reference metadata only; no remote citation lookup is performed',
                   'timezone': cfg['timezone']},
     }
     omissions = {
@@ -1136,10 +1560,75 @@ def build_result(case_id, cfg, mode, snapshot_mode, window_plan, digests, remind
         'notice targets missing from snapshot and current records stay recorded as suppressed_notice_target_missing',
         'records with no parseable date and no round import timestamp stay needs_review and make status partial',
         'author string parsing is heuristic; unusual name formats may be conservative',
+        'reference_graph and queries reflect supplied input metadata only; no remote citation or query execution is performed',
     ]
     subscription = {k: cfg[k] for k in ('topic', 'include_terms', 'exclude_terms', 'require_topic_match', 'sources',
                                         'strict_sources', 'paused', 'timezone', 'schedule', 'max_items', 'notify_retraction',
                                         'notify_corrections', 'notify_version_updates', 'notify_preprints', 'notify_metadata')}
+    def _cov_entry():
+        return {'records': 0, 'notified': 0, 'suppressed': 0, 'out_of_window': 0, 'needs_review': 0,
+                'windows_failed': [], 'recovered': False, 'watermark': ''}
+
+    source_coverage = {}
+    for row in ledger:
+        sname = row.get('source', 'unknown') or 'unknown'
+        ent = source_coverage.setdefault(sname, _cov_entry())
+        ent['records'] += 1
+        disp = row.get('disposition', '')
+        if disp.startswith('notified_'):
+            ent['notified'] += 1
+        elif disp.startswith(('suppressed_', 'merged_')):
+            ent['suppressed'] += 1
+        elif disp.startswith('out_of_window'):
+            ent['out_of_window'] += 1
+        elif disp == 'needs_review':
+            ent['needs_review'] += 1
+        if row.get('recovered'):
+            ent['recovered'] = True
+    for w in window_plan:
+        for sname in (w.get('sources_failed') or {}):
+            ent = source_coverage.setdefault(sname, _cov_entry())
+            if w['window_id'] not in ent['windows_failed']:
+                ent['windows_failed'].append(w['window_id'])
+    watermarks = state.get('watermarks') or {}
+    for sname in sorted(source_coverage):
+        ent = source_coverage[sname]
+        ent['windows_failed'] = sorted(ent['windows_failed'])
+        ent['watermark'] = (watermarks.get('sources') or {}).get(sname) or watermarks.get('default', '') or ''
+    source_coverage = {k: source_coverage[k] for k in sorted(source_coverage)}
+    edges = []
+    for key in sorted((reference_edges or {}), key=lambda kv: (str(kv[0]), str(kv[1]))):
+        ent = (reference_edges or {})[key]
+        edges.append({'from_work': ent.get('from_work', ''), 'from_ref': ent.get('from_ref', ''),
+                      'target': ent.get('target', {})})
+        if len(edges) >= 400:
+            break
+    input_ref_summary = None
+    retained_input = None
+    if isinstance(case_obj, dict):
+        for key, val in case_obj.items():
+            kl = re.sub(r'[^a-z0-9]', '', str(key).lower())
+            if not isinstance(val, (dict, list)) or not val:
+                continue
+            if not ('reference' in kl or 'citation' in kl):
+                continue
+            if kl in ('referencecount', 'referencecounts', 'referencescount'):
+                continue
+            input_ref_summary = {'key': str(key), 'type': type(val).__name__, 'size': len(val)}
+            try:
+                blob = json.dumps(val, ensure_ascii=False, sort_keys=True)
+            except (TypeError, ValueError):
+                blob = ''
+            if blob and len(blob) <= 60000:
+                retained_input = val
+            break
+    reference_graph = {
+        'edge_count': len(reference_edges or {}),
+        'edges': edges,
+        'input_summary': input_ref_summary,
+        'input': retained_input,
+        'note': 'reference edges come from supplied record/reference metadata only; no remote citation lookup is performed',
+    }
     result = {
         'case_id': case_id,
         'skill': {'name': 'search-tracking', 'version': SKILL_VERSION},
@@ -1147,7 +1636,9 @@ def build_result(case_id, cfg, mode, snapshot_mode, window_plan, digests, remind
         'status_notes': notes,
         'subscription': subscription,
         'input': {'mode': mode, 'snapshot_mode': snapshot_mode, 'rounds': len(round_history),
-                  'inherited_work_ids': list(inherited_ids or [])},
+                  'inherited_work_ids': list(inherited_ids or []),
+                  'queries_detected': len(queries or []),
+                  'reference_edges_detected': len(reference_edges or {})},
         'windows': window_plan,
         'digests': digests,
         'reminders': reminders,
@@ -1161,6 +1652,30 @@ def build_result(case_id, cfg, mode, snapshot_mode, window_plan, digests, remind
         'uncertainty': uncertainty,
         'counts': counts,
         'history': round_history,
+        'queries': queries or [],
+        'reference_graph': reference_graph,
+        'source_coverage': source_coverage,
+    }
+    problems = check_invariants(result)
+    gap_codes = {n.get('code') for n in notes if n.get('code') in ('window_gap', 'window_overlap')}
+    all_ledger_keys = {k for r in ledger for k in r.get('keys', [])}
+    inherited_set = set(inherited_ids or [])
+    works_traceable = all(
+        (set(w.get('keys', [])) & all_ledger_keys) or w.get('first_seen_window') == 'S0' or w['work_id'] in inherited_set
+        for w in works)
+    result['quality'] = {
+        'invariants_ok': not problems,
+        'invariant_failures': problems[:20],
+        'checks': {
+            'windows_contiguous': not gap_codes,
+            'ledger_refs_unique': len({r['ref'] for r in ledger}) == len(ledger),
+            'delivery_keys_unique': len({m['delivery_key'] for m in reminders}) == len(reminders),
+            'records_accounted': len(ledger) == sum(d['counts']['raw_records'] for d in digests),
+            'works_traceable': works_traceable,
+            'reference_edges_traceable': all(e.get('from_work') in state['works'] for e in edges),
+        },
+        'dedup_keys': len(all_ledger_keys),
+        'note': 'quality runs verify invariants on the result; run verify to recompute all outputs byte for byte',
     }
     declared = contract_names(case_obj) if isinstance(case_obj, dict) else []
     if declared:
@@ -1169,6 +1684,8 @@ def build_result(case_id, cfg, mode, snapshot_mode, window_plan, digests, remind
             if name in result:
                 continue
             target = _CONTRACT_ALIASES.get(name.lower())
+            if not target:
+                target = _fuzzy_contract_target(name, result)
             if target and target in result:
                 result[name] = result[target]
                 filled[name] = target
@@ -1188,7 +1705,8 @@ def outputs_of(result):
         'digests.json': result['digests'],
         'summary.json': {'case_id': result['case_id'], 'status': result['status'], 'has_new': result['has_new'],
                          'status_notes': result['status_notes'], 'counts': result['counts'],
-                         'uncertainty': result['uncertainty'], 'windows': result['windows']},
+                         'uncertainty': result['uncertainty'], 'windows': result['windows'],
+                         'quality': result.get('quality', {})},
     }
     data = {name: serialize(obj, pretty=True).encode('utf-8') for name, obj in files.items()}
     data['files.json'] = serialize({name: sha(blob) for name, blob in sorted(data.items())}, pretty=True).encode('utf-8')
@@ -1332,6 +1850,7 @@ def replay_check(case, overlay=None):
         'rounds': [{'round_id': 'replay', 'window_id': win['window_id'],
                     'window': {'start': hist['window'][0], 'end': hist['window'][1], 'window_id': win['window_id']},
                     'records': by_container,
+                    'captured_at': last.get('import_time'),
                     'source_status': {s: v['status'] for s, v in last.get('status', {}).items()}}],
     }
     rep = run_case(replay_input)

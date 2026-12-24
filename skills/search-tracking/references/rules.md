@@ -8,9 +8,13 @@
 
 - Crossref：`{"message": {...}}` 或 `message.items`（来源提示记为 crossref）。
 - EuropePMC：`{"resultList": {"result": [...]}}`（来源提示记为 europepmc）。
-- 通用包装键：`records`、`papers`、`items`、`entries`、`results`、`works`、`documents`、`candidates`、`articles`、`publications`、`hits`、`corpus`。
-- 来源名容器（键名含 crossref / europepmc / arxiv / pubmed / pmc / biorxiv 等）作为来源提示。
-- 看起来像记录的字典（含 title / doi / arxiv / pmid / pmcid / identifier 等键）直接作为记录，避免把来源分桶误当单条记录。
+- 通用包装键：`records`、`papers`、`items`、`entries`、`results`、`works`、`documents`、`candidates`、`articles`、`publications`、`hits`、`corpus`、`data`、`body`、`content`、`result`、`payload`、`article`、`record`、`collection`、`feed`、`response`。
+- 原始响应载荷容器：`message`（Crossref）、`resultList`（EuropePMC）、`payload`/`data`/`result`/`response` 等，也识别轮次 `sources`/`source` 下按来源命名的字典或列表（如 `sources.crossref.message.items`、`sources.europepmc.resultList.result`、`sources.publisher`）。
+- 来源名容器（键名含 crossref / europepmc / arxiv / pubmed / pmc / biorxiv / medrxiv / chemrxiv / ssrn / publisher 等）作为来源提示，并排除 `records`/`sources`/`items` 等纯容器名被误当来源。
+- 看起来像记录的字典（含 title / doi / arxiv / pmid / pmcid / identifier 等键）直接作为记录，避免把来源分桶误当单条记录；案例容器/快照/来源状态/契约/查询日志等容器不会被误判为单条记录。
+- 保守下钻：上述包装未抽出记录且容器值仍未匹配时，对非元数据/快照/状态/契约/查询/引用图/工作流类键的子对象逐层尝试（例如 publisher 专有包装 `full-text-retrieval-response.coredata`），不无限递归非对象值。
+- 每轮记录抽取顺序：先查记录包装键，再查来源载荷容器，其余非跳过的字典/列表字段按来源容器处理。
+- 同目录标记文件：`.xml` 按 JATS 解析 `article-meta`（标题、作者、`article-id` DOI/PMID/PMCID/arXiv、`pub-date`、期刊、文章类型）与 `<ref-list>` 参考条目；`.html`/`.htm` 解析 citation meta 标签与 JSON-LD 文章对象；解析失败或无记录时返回空并保留原字符串。
 - 每条原始记录按读入顺序获得引用号 `R0001`、`R0002`…（跨窗口连续编号），台账、提醒与证据全部引用该编号。
 
 ## 2. 归一化
@@ -20,19 +24,20 @@
 | DOI | 去空白与解析器前缀（`https://doi.org/`、`doi:` 等），抽 URL/ID 中的 `10.xxxx/...`，转小写 |
 | arXiv | 识别 `arXiv:xxxx.xxxxx[vN]`、`xxxx.xxxxx[vN]`、旧式 `xx/xxxxxxx`、`10.48550/arXiv.xxxx.xxxxx`；拆成基号与小写版本号（缺省 0）；来源为 arxiv 且 `id` 可解析为 arXiv 号时采用 |
 | PMID / PMCID | PMID 取 1–9 位数字；PMCID 大写去空格并补 `PMC` 前缀 |
-| 来源 | 优先使用容器的来源提示，否则读 `source`/`database`/`provider` 等字段并映射到规范名（crossref、europepmc、pubmed、pmc、arxiv、biorxiv、medrxiv、chemrxiv、ssrn、openalex、semanticscholar、dblp、scopus、wos），未识别时取首词 |
+| 来源 | 优先使用容器的来源提示（容器键为来源名时），否则读 `source`/`database`/`provider` 等字段并映射到规范名（crossref、europepmc、pubmed、pmc、arxiv、biorxiv、medrxiv、chemrxiv、ssrn、openalex、semanticscholar、dblp、scopus、wos、publisher）；EuropePMC 的 `MED`/`PPR`/`AGR` 等前缀归为 europepmc，出版商/供应商名（publisher、mdpi、elsevier、springer、wiley、nature、frontiers、plos、acs、rsc 等）归为 publisher；HTML/XML 标记解析出的记录来源分别记为 `publisher_html`/`publisher_xml`（界面显示为 publisher）；未识别时取首词 |
 | 标题 | 去 HTML 标签与实体；标题键 = NFKC + 去变音符 + 小写后按非字母数字切分的词元用单空格连接 |
-| 作者 | 解析 `author`（family/given 或 name）、`authors`（字符串或对象）、`authorString`（如 `Tanaka H, Sato M.`）、`authorships` 等；每项保留 family、given、key（去变音符小写字母数字）；第一作者取首位 |
-| 期刊 | 读 `container-title`、`journal`、`journalTitle` 等；期刊键同标题键算法 |
-| 关键词 | `keywords`、`subject`、`mesh_terms`、`concepts`、`tags` 等，既可为字符串也可为对象 |
-| 摘要 | `abstract`/`summary`/`description`，去标签后最多保留 6000 字符 |
+| 作者 | 解析 `author`（family/given、`display_name`/`displayName` 或 name、嵌套 `author` 对象）、`authors`（字符串或对象）、`authorString`（如 `Tanaka H, Sato M.`）、`authorships` 等；每项保留 family、given、key（去变音符小写字母数字）；第一作者取首位 |
+| 期刊 | 读 `container-title`、`journal`、`journalTitle`，回退 `primary_location.source.display_name`/`name` 与 `host_venue.display_name`/`name`；期刊键同标题键算法 |
+| 关键词 | `keywords`、`keyword`、`keywordList`、`subject`、`mesh_terms`、`meshHeadingList`、`concepts`、`tags` 等，既可为字符串也可为对象 |
+| 摘要 | `abstract`/`abstractText`/`abstract_text`/`summary`/`description`，去标签后最多保留 6000 字符 |
+| 引用条目 | 从 `reference`/`references`/`referenceList`/`reference_list` 及 `ref-list`/`ref` 等结构提取 `references[]`（`key`/`doi`/`arxiv`/`pmid`/`pmcid`/`title`/`year`，按标识去重，最多 80 条）并记录 `reference_count`；从 `url`/`link`/`unstructured`/`citation` 中抽 DOI/arXiv/PMID/PMCID，`year` 取 4 位年份 |
 
 ## 3. 日期
 
-- 支持：ISO 时间/日期、`YYYY/MM/DD`、`YYYY-MM`、`YYYY`、RFC/文本日期（如 `11 April 2025`、`2025 Apr`、`Apr 2025`）、`{"date-parts": [[y, m, d]]}`、`{"date-time": ...}`。
+- 支持：ISO 时间/日期、`YYYY/MM/DD`、`YYYY-MM`、`YYYY`、RFC/文本日期（如 `11 April 2025`、`2025 Apr`、`Apr 2025`）、`{"date-parts": [[y, m, d]]}`、`{"date-time": ...}`、对象内的 `date`/`literal`/`date_time`/`datetime`/`utc`/`raw`，以及 `timestamp` epoch 字段与 10–13 位数字时间字符串（按秒或毫秒自动换算，超出范围的数值/日期不抛错而是视为不可解析并记 `unparsed_date`）。
 - 解析结果含 `utc`（带时区的关键时刻）、`day`（该时区下的本地日期，用于日粒度比较）、`precision`（day / month / year）。
 - 无时区的字面时间按订阅时区解释为当日零点。时区支持 `UTC`、`±HH:MM`、`UTC+8`、`Etc/GMT-8`（与常见符号相反）与 IANA 名称；无法识别时回退 UTC 并记录 `timezone_fallback`。
-- 字段组：posted（`posted`、`submitted` 等）、published（`published`、`issued`、`firstPublicationDate`、`electronicPublicationDate`、`dateOfPublication`、`year` 等）、updated（`updated`、`modified`、`dateOfRevision`、`lastUpdateDate` 等）、indexed（`firstIndexDate`、`firstIndexedDate`、`indexed`、`indexedDate`、`entryDate`、`dateOfCreation`、`created`、`deposited`、`imported_at`、`added_at`、`ingested_at`、`timestamp` 等）。
+- 字段组：posted（`posted`、`submitted` 等）、published（`published`、`issued`、`publicationDate`、`epubDate`、`firstPublicationDate`、`electronicPublicationDate`、`dateOfPublication`、`pubYear` 等）、updated（`updated`、`modified`、`dateOfRevision`、`lastUpdateDate` 等）、indexed（`imported_at`、`import_time`、`ingested_at`、`added_at`、`first_seen`、`firstIndexDate`、`firstIndexedDate`、`dateOfCreation`、`created`、`deposited`、`indexed`、`indexed_date`、`indexedDate`、`entryDate`、`retrieved_at`、`fetched_at`、`timestamp` 等）。纯年份字段（`year`/`pubYear`）只在更精确的出版字段缺失时使用；`_earliest_temporal` 按组内最早时间取索引日。
 - arXiv 记录的 `published` 实为首次公布时间：当来源为 arxiv 且无 posted 时，将 `published` 改记为 `posted`。
 - 入库时间（indexed）：取最早可见的 indexed 字段；缺失时依次回退 updated → published → posted，并记问题 `date_fallback`（`indexed_from` 标出回退来源）。三者均缺记 `undated`。
 - 冲突与异常：updated 早于 published、indexed 早于 published 记 `date_conflict`；无法解析的日期字面量记 `unparsed_date`。
@@ -61,6 +66,8 @@
 通知记录的键：自有 DOI/arXiv 键；都没有时用标题键与日期拼接哈希 `nt:...`。通知与其目标键（DOI/arXiv/PMID/PMCID 任一）并簇。
 
 同一窗口内所有新记录与快照 `key_index` 中的历史键用并查集合并成簇；簇内若有多个快照作品，优先保留已发表且最早出现的作品号，其余记入 `absorbed_snapshot_works`。新作品号 `W-` + 稳定键（强标识键优先）哈希前 10 位，跨运行稳定。
+
+引用边：对簇内每条记录提取的 `references`，按 DOI → arXiv → PMID → PMCID → 标题键的顺序确定目标键；同一 `(from_work, target_key)` 去重，最多保留 600 条，输出 `reference_graph.edges`（最多 400 条，按来源作品与目标键排序）。输入若直接提供引用图对象/列表，原样保留在 `reference_graph.input`（过大时只保留摘要），并在 `input_summary` 记录键名、类型与规模；不联网补全引用。
 
 ## 6. 版本指纹与变更类型
 
@@ -104,6 +111,8 @@
 
 - 半开区间 `[start, end)`，全部转为 UTC 后比较；记录归属以入库时间（indexed 或回退值）为准，输出同时保留本地日与 UTC 时刻。
 - 相邻窗口不连续时照常处理：间隙或重叠记入 `status_notes`（`window_gap`/`window_overlap`）与对应窗口 `notes`；重叠区间内的记录归入先出现的窗口。
+- 轮次容器可为列表或字典：顶层/嵌套 `rounds`、`imports`、`import_states`、`incremental_import_states`、`incremental_imports`、`iterations`、`iteration_states`、`import_snapshots`、`states`、`cycles`；字典值可为轮次对象或记录列表，若字典内再包一层 `states`/`imports`/`rounds`/`items`/`history`/`snapshots`/`iterations` 列表则展开该列表；轮次内的 `import_state`/`iteration_state`/`round_state`/`state_data`/`snapshot_state`/`run` 等包装会与轮次顶层合并（内层优先）。
+- 窗口声明除 `window` 外支持 `time_window`/`timeWindow`/`period`/`range`/`interval`/`time_range`/`date_range`/`coverage`/`bounds`/`window_spec`，起止键支持 `start/start_utc/from/since/from_date/start_date/begin/lower` 与 `end/end_utc/to/until/to_date/end_date/finish/upper`，窗口号支持 `window_id/id/name/label/window_name/hours`。
 - 输入用顶层 `windows` 直接声明多个窗口（非 `rounds`）时，全部记录只归一化一次，按入库时间（无日期或回退值时按轮次导入时间）归入唯一窗口；不会逐窗口重复处理同一条记录。
 - 来源不在订阅 `sources` 内（且订阅非空）→ 处置 `excluded_unsubscribed`（`strict_sources` 为真时视为未订阅来源直接排除）。
 - 入库时间缺失且轮次无导入时间 → `needs_review`，不参与聚类与提醒，写入快照待人工复核；结果状态 `partial`。
@@ -111,7 +120,7 @@
 - 入库时间 < 窗口起点 → `out_of_window_past`；其中作品不在快照中且此前从未在台账出现过时标记 `unseen_backlog`，计入 `uncertainty.out_of_window_past_unseen`。
 - 入库时间 ≥ 窗口终点 → `out_of_window_future`。
 - 出版/公布日（仅日精度）早于窗口本地起始日 → 标 `late_indexed` 并计算 `lag_days`。
-- 来源状态非 ok 的窗口为 `partial`，失败来源记入 `pending_sources`，记录自该窗口起点起的待补抓区间；之后某窗口该来源恢复为 ok 时，凡是入库时间落在待补抓区间内且未在快照中的记录被接收并标 `recovered`（`recovered_from` 给出区间起点）。
+- 来源状态非 ok 的窗口为 `partial`，失败来源记入 `pending_sources`，记录自该窗口起点起的待补抓区间；之后某窗口该来源恢复为 ok 时，凡是入库时间落在待补抓区间内且未在快照中的记录被接收并标 `recovered`（`recovered_from` 给出区间起点）。来源状态可为字符串/对象/数组；`sources` 下若直接是原始响应载荷（含记录对象）按 ok 处理，不被误判为失败来源。
 
 ## 9. 摘要上限与顺延
 
@@ -137,7 +146,15 @@
 - `evidence`（紧凑索引，避免与 `ledger`、`reminders` 重复而占满输出预算）：
   - `records`：引用号 `ref` → `source`、`window_id`、`indexed_utc`、`indexed_from`、`published_day`、`posted_day`、`disposition`、`reason`、`work_id`；完整题名、标识与去重键见 `ledger[]` 同一 `ref`。
   - `reminders`：投递键 → `work_id`、`window_id`、`refs`；完整指纹、目标与原始日期见 `reminders[].evidence`。
-  - `rules`：窗口区间、定锚规则、去重键、时区，以及 `record_detail`/`reminder_detail` 两条指向完整数据的说明。
+  - `rules`：窗口区间、定锚规则、去重键、时区、`query_log` 与 `reference_scope`（声明查询与引用仅来自输入元数据），以及 `record_detail`/`reminder_detail` 两条指向完整数据的说明。
 - `omissions`：`out_of_window_past`、`out_of_window_future`（未入窗引用号）、`needs_review`、`excluded_unsubscribed`、`suppressed_counts`、`deferred_digest_cap`、`pending_sources`、`not_covered`（未覆盖输入或能力边界；未识别出任何记录时写明并提供排查建议）。
-- `limitations`：固定的限制声明列表（离线环境、启发式聚类、时间精度、提醒抑制、未声明契约字段需自行补齐）。
+- `limitations`：固定的限制声明列表（离线环境、启发式聚类、时间精度、提醒抑制、引用与查询仅来自输入元数据、未声明契约字段需自行补齐）。
+
+## 13. 查询、来源覆盖与质量自查
+
+- `queries[]`：从 `queries`/`search_queries`/`query_log`/`query_plan`/`queries_used`、订阅配置中的查询、轮次内查询字段及嵌套 `workflow`/`workflows`/`iteration_log`/`search_log`/`steps`/`query_workflow` 等结构收集（限制深度 5），每项给 `query`/`terms`/`scope`（config/round/workflow 等）及可选 `round_id`/`window_id`/`source`。检索式会去除 `[标签]`、字段前缀（如 `title:`、`AND`/`OR`）与停用词后得到词项；无显式查询时回退一条以主题词构造的查询。
+- `source_coverage`：按规范化来源名汇总 `records`、`notified`、`suppressed`、`out_of_window`、`needs_review`、`windows_failed`、`recovered`、`watermark`，并包含窗口计划中失败过的来源；仅反映输入给出的来源状态，不代表在线覆盖。
+- `quality`：`invariants_ok`、`invariant_failures`（最多 20 条）、`checks`（`windows_contiguous`、`ledger_refs_unique`、`delivery_keys_unique`、`records_accounted`、`works_traceable`、`reference_edges_traceable`）、`dedup_keys` 计数与说明；与 `verify` 使用同一套不变量。
+- 预印本提醒默认关闭：新预印本被抑制为 `preprint_notify_disabled` 时状态说明加入 `preprint_notify_disabled`；`inspect` 在存在预印本记录且 `notify_preprints` 为假时给出警告。
+- 输出契约自动补齐：解析声明的字段名时接受字符串、带 `name`/`field`/`key`/`id`/`path` 的对象、嵌套规格组与跳过项；先精确别名匹配，再对规范化键名（去标点/小写）做保守模糊匹配（如 `search_log`→`queries`、`citation_graph`→`reference_graph`、`source_summary`→`source_coverage`、`self_check`→`quality`），仍无法匹配的才留作 `unfilled_fields`。
 - 没有任何记录被识别时：`status` 不会仍是 `complete`，而是降为 `partial`，状态说明加入 `no_records_extracted`，且不伪造新作品或提醒。

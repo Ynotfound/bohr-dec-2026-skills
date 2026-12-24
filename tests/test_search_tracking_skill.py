@@ -904,5 +904,206 @@ class V3FixTests(unittest.TestCase):
                          json.loads((outdir / 'result.json').read_text(encoding='utf-8')))
 
 
+class V4RobustnessTests(unittest.TestCase):
+    def test_crossref_datetime_and_epoch_parsing(self):
+        tz, _lbl, fb = track_io.parse_tz('UTC')
+        self.assertFalse(fb)
+        p = track_io.parse_temporal({'date-time': '2025-04-05T10:00:00Z', 'timestamp': 1743847200000}, tz)
+        self.assertTrue(p['ok'])
+        self.assertEqual(p['day'], '2025-04-05')
+        self.assertEqual(p['utc'], '2025-04-05T10:00:00Z')
+        for raw in (1743847200000, 1743847200, '1743847200000'):
+            got = track_io.parse_temporal(raw, tz)
+            self.assertTrue(got['ok'], raw)
+            self.assertEqual(got['day'], '2025-04-05')
+        rec_one = rec('10.5555/fict.9101', 'Fictional lithium interphase timestamp anchor sample',
+                      published='2025-04-02', created={'date-time': '2025-04-05T10:00:00Z', 'timestamp': 1743847200000})
+        case = mini([rnd('R1', 'W1', W1, {'crossref': [rec_one]})])
+        res = track_run.run_case(case)
+        row = res['ledger'][0]
+        self.assertEqual(row['indexed_from'], 'created')
+        self.assertEqual(row['indexed_utc'], '2025-04-05T10:00:00Z')
+        self.assertNotIn('unparsed_date', row['issues'])
+        self.assertNotIn('date_fallback', row['issues'])
+
+    def test_round_source_payloads_and_source_status(self):
+        crossref = {'message': {'items': [{
+            'DOI': '10.5555/fict.9201', 'title': ['Fictional lithium interphase payload crossref work'],
+            'author': [{'family': 'Kim', 'given': 'J'}], 'container-title': ['Fictional Journal'],
+            'published': {'date-parts': [[2025, 4, 2]]},
+            'indexed': {'date-time': '2025-04-05T10:00:00Z', 'timestamp': 1743847200000},
+            'type': 'journal-article',
+            'reference': [{'DOI': '10.5555/fict.ref1', 'article-title': 'Fictional reference one', 'year': '2024'}]}]}}
+        epmc = {'resultList': {'result': [{
+            'id': 'MED:9202', 'pmid': '92020001', 'title': 'Fictional lithium interphase payload epmc work',
+            'authorString': 'Lee S.', 'journalTitle': 'Fictional Journal',
+            'firstPublicationDate': '2025-04-02', 'indexed': '2025-04-06T00:00:00Z'}]}}
+        case = mini([{'round_id': 'R1', 'window_id': 'W1',
+                      'window': {'start': W1['start'], 'end': W1['end']},
+                      'captured_at': '2025-04-07T10:00:00Z',
+                      'sources': {'crossref': crossref, 'europepmc': epmc},
+                      'failed_sources': ['arxiv']}])
+        res = track_run.run_case(case)
+        self.assertEqual(res['counts']['raw_records'], 2)
+        self.assertEqual({r['source'] for r in res['ledger']}, {'crossref', 'europepmc'})
+        row = next(r for r in res['ledger'] if r['source'] == 'crossref')
+        self.assertEqual(row['indexed_from'], 'indexed')
+        self.assertEqual(row['indexed_utc'], '2025-04-05T10:00:00Z')
+        self.assertEqual(row['disposition'], 'notified_new_work')
+        self.assertEqual(res['reference_graph']['edge_count'], 1)
+        self.assertEqual(res['reference_graph']['edges'][0]['target']['doi'], '10.5555/fict.ref1')
+        self.assertIn('crossref', res['source_coverage'])
+        self.assertIn('arxiv', res['source_coverage'])
+        self.assertEqual(res['source_coverage']['arxiv']['records'], 0)
+        self.assertEqual(res['source_coverage']['arxiv']['windows_failed'], ['W1'])
+        self.assertEqual(res['windows'][0]['status'], 'partial')
+        self.assertEqual(set(res['state']['pending_sources']), {'arxiv'})
+        self.assertEqual(track_run.check_invariants(res), [])
+        replay = track_run.replay_check(case)
+        self.assertTrue(replay['ok'], replay)
+
+    def test_incremental_import_states_and_contract_aliases(self):
+        case = {
+            'case_id': 'fictional-incremental-001',
+            'subscription': {'queries': ['TiAb:"lithium interphase" AND transport'], 'timezone': '+08:00',
+                             'max_items': 10, 'notify_preprints': True},
+            'reference_graph': {'edges': [{'from': '10.5555/fict.9301', 'to': '10.5555/fict.9302'}]},
+            'output_contract': {
+                'required': ['new_publications', 'queries', 'reference_graph', 'source_coverage', 'quality'],
+                'optional_fields': ['extra_note'],
+                'spec': {'type': 'object',
+                         'properties': {'candidates': {'type': 'array', 'description': 'changed works'},
+                                        'custom_field': {'type': 'string', 'description': 'caller extension'}}}},
+            'incremental_import_states': {
+                'S1': {'import_state': {
+                    'window_id': 'W1', 'period': {'start': '2025-05-08T00:00:00+08:00', 'end': '2025-05-15T00:00:00+08:00'},
+                    'captured_at': '2025-05-14T12:00:00+08:00',
+                    'queries': [{'query': 'lithium interphase transport', 'source': 'crossref'}],
+                    'records': [rec('10.5555/fict.9301', 'Fictional lithium interphase incremental state one',
+                                    family='Kim', published='2025-05-09',
+                                    created='2025-05-09T09:00:00+08:00')]}},
+                'S2': {'import_state': {
+                    'window_id': 'W2', 'period': {'start': '2025-05-15T00:00:00+08:00', 'end': '2025-05-22T00:00:00+08:00'},
+                    'captured_at': '2025-05-21T12:00:00+08:00',
+                    'workflow': {'iterations': [{'step': 1, 'query': 'lithium interphase undated flow'}]},
+                    'records': [{'DOI': '10.5555/fict.9302',
+                                 'title': ['Fictional lithium interphase incremental state two'],
+                                 'author': [{'family': 'Lee'}]}]}}
+            }
+        }
+        res = track_run.run_case(case)
+        self.assertEqual([(r['window_id'], r['indexed_from'], r['disposition']) for r in res['ledger']],
+                         [('W1', 'created', 'notified_new_work'), ('W2', 'round_import', 'notified_new_work')])
+        self.assertEqual([(w['window_id'], w['start'], w['end']) for w in res['windows']],
+                         [('W1', '2025-05-07T16:00:00Z', '2025-05-14T16:00:00Z'),
+                          ('W2', '2025-05-14T16:00:00Z', '2025-05-21T16:00:00Z')])
+        self.assertIn('lithium', res['subscription']['include_terms'])
+        self.assertNotIn('tiab', res['subscription']['include_terms'])
+        self.assertNotIn('title', res['subscription']['include_terms'])
+        qtexts = [q['text'] for q in res['queries']]
+        self.assertTrue(any('lithium interphase undated flow' in t for t in qtexts), qtexts)
+        self.assertEqual(res['reference_graph']['input'],
+                         {'edges': [{'from': '10.5555/fict.9301', 'to': '10.5555/fict.9302'}]})
+        self.assertEqual(res['contract']['declared_fields'],
+                         ['new_publications', 'queries', 'reference_graph', 'source_coverage', 'quality',
+                          'candidates', 'custom_field'])
+        self.assertEqual(res['contract']['auto_filled_aliases'], {'new_publications': 'candidates'})
+        self.assertEqual(res['new_publications'], res['candidates'])
+        self.assertEqual(res['contract']['unfilled_fields'], ['custom_field'])
+        self.assertTrue(res['quality']['invariants_ok'])
+        self.assertEqual(res['quality']['invariant_failures'], [])
+        self.assertTrue(track_run.replay_check(case)['ok'])
+
+
+    def test_markup_case_refs_html_and_jats_xml(self):
+        tmp = Path(tmpdir())
+        (tmp / 'article.html').write_text(
+            '<html><head><meta name="citation_title" content="Fictional lithium interphase publisher html work">'
+            '<meta name="citation_doi" content="10.5555/fict.9401">'
+            '<meta name="citation_author" content="Kim, J">'
+            '<meta name="citation_journal_title" content="Fictional Journal">'
+            '<meta name="citation_publication_date" content="2025-05-09"></head></html>', encoding='utf-8')
+        (tmp / 'epmc.xml').write_text(
+            '<article article-type="research-article"><front><journal-meta><journal-title-group>'
+            '<journal-title>Fictional Journal</journal-title></journal-title-group></journal-meta>'
+            '<article-meta><title-group><article-title>Fictional lithium interphase publisher xml work</article-title>'
+            '</title-group><contrib-group><contrib contrib-type="author"><name><surname>Lee</surname>'
+            '<given-names>S</given-names></name></contrib></contrib-group>'
+            '<pub-date pub-type="epub"><day>10</day><month>5</month><year>2025</year></pub-date>'
+            '<article-id pub-id-type="pmid">94020001</article-id></article-meta></front>'
+            '<back><ref-list><ref id="r1"><article-title>Fictional cited work</article-title>'
+            '<pub-id pub-id-type="doi">10.5555/fict.ref9</pub-id><year>2024</year></ref></ref-list></back></article>',
+            encoding='utf-8')
+        (tmp / 'broken.xml').write_text('<article><front>', encoding='utf-8')
+        case = {'case_id': 'fictional-markup-001', 'subscription': {'topic': 'lithium interphase', 'timezone': 'UTC'},
+                'rounds': [{'round_id': 'R1',
+                            'window': {'start': '2025-05-01T00:00:00Z', 'end': '2025-05-15T00:00:00Z'},
+                            'sources': {'publisher_html': 'article.html', 'publisher_xml': 'epmc.xml'}}]}
+        self.assertEqual(track_run.resolve_case_refs({'broken': 'broken.xml'}, tmp), {'broken': 'broken.xml'})
+        resolved = track_run.resolve_case_refs(case, tmp)
+        res = track_run.run_case(resolved)
+        self.assertEqual(res['counts']['raw_records'], 2)
+        self.assertEqual({r['source'] for r in res['ledger']}, {'publisher'})
+        html_row = next(r for r in res['ledger'] if r['doi'] == '10.5555/fict.9401')
+        xml_row = next(r for r in res['ledger'] if r['pmid'] == '94020001')
+        self.assertEqual(html_row['published_day'], '2025-05-09')
+        self.assertEqual(xml_row['published_day'], '2025-05-10')
+        self.assertEqual(res['reference_graph']['edge_count'], 1)
+        self.assertEqual(res['reference_graph']['edges'][0]['target']['doi'], '10.5555/fict.ref9')
+        self.assertEqual(res['works'][0]['venue'], 'Fictional Journal')
+        self.assertTrue(res['quality']['invariants_ok'])
+
+    def test_inspect_warnings_and_workflow_queries(self):
+        tmp = Path(tmpdir())
+        case = {'case_id': 'fictional-inspect-001',
+                'subscription': {'topic': '', 'timezone': 'UTC',
+                                 'queries': ['lithium interphase [Title/Abstract]']},
+                'workflow': {'iterations': [{'step': 1, 'query': 'lithium interphase [Title/Abstract]'},
+                                            {'step': 2, 'query': 'solid electrolyte interphase'}]},
+                'records': [{'title': 'Fictional lithium interphase preprint sample', 'arxiv': '2504.01234v1',
+                             'author': [{'name': 'Hiro Tanaka'}], 'published': '2025-04-03',
+                             'source': 'arxiv'}]}
+        p = tmp / 'case.json'
+        p.write_text(json.dumps(case), encoding='utf-8')
+        cp = run_cli('inspect', p)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        info = json.loads(cp.stdout)
+        self.assertGreaterEqual(info['queries_detected'], 2)
+        self.assertIn('preprint_records_present_but_notify_preprints_disabled', ' | '.join(info['warnings']))
+        res = track_run.run_case(case)
+        self.assertEqual(res['subscription']['include_terms'][:2], ['lithium', 'interphase'])
+        self.assertNotIn('abstract', res['subscription']['include_terms'])
+        self.assertNotIn('title', res['subscription']['include_terms'])
+        self.assertTrue(any(q.get('scope') == 'workflow' and 'solid electrolyte' in q['text']
+                            for q in res['queries']))
+        self.assertEqual(res['ledger'][0]['disposition'], 'suppressed_preprint_notify_disabled')
+        self.assertIn('preprint_notify_disabled', [n['code'] for n in res['status_notes']])
+        self.assertEqual(track_run.check_invariants(res), [])
+
+    def test_source_status_payload_and_fuzzy_contract(self):
+        case = {'case_id': 'fictional-status-001',
+                'subscription': {'topic': 'lithium interphase', 'timezone': 'UTC'},
+                'output_contract': {'required': ['search_log', 'citation_graph', 'source_summary', 'self_check']},
+                'rounds': [{'round_id': 'R1', 'window_id': 'W1',
+                            'window': {'start': W1['start'], 'end': W1['end']},
+                            'sources': {'crossref': {'message': {'items': [
+                                rec('10.5555/fict.9601',
+                                    'Fictional lithium interphase fuzzy contract work')]}}},
+                            'source_status': {'europepmc': {'status': 'timeout', 'message': 'local timeout'}}}]}
+        res = track_run.run_case(case)
+        status_map = track_run.parse_source_status(case['rounds'][0])
+        self.assertEqual(status_map['crossref']['status'], 'ok')
+        self.assertEqual(status_map['europepmc']['status'], 'timeout')
+        self.assertEqual(status_map['europepmc']['detail'], 'local timeout')
+        self.assertEqual(res['contract']['declared_fields'],
+                         ['search_log', 'citation_graph', 'source_summary', 'self_check'])
+        self.assertEqual(res['contract']['unfilled_fields'], [])
+        self.assertEqual(res['search_log'], res['queries'])
+        self.assertEqual(res['citation_graph'], res['reference_graph'])
+        self.assertEqual(res['source_summary'], res['source_coverage'])
+        self.assertEqual(res['self_check'], res['quality'])
+        self.assertTrue(res['quality']['invariants_ok'])
+
+
 if __name__ == '__main__':
     unittest.main()

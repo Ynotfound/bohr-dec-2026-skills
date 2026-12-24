@@ -664,5 +664,236 @@ class TestDeterminismAndIncremental(unittest.TestCase):
             self.assertEqual(ver['checks']['structure']['nodes'], 10)
 
 
+class TestRobustnessAndHonesty(unittest.TestCase):
+    @staticmethod
+    def _xml(items):
+        from xml.sax.saxutils import escape
+        body = ''.join('<p id="%s">%s</p>' % (pid, escape(txt)) for pid, txt in items)
+        return '<?xml version="1.0" encoding="utf-8"?><article><body><sec>' + body + '</sec></body></article>'
+
+    def test_auxiliary_publisher_xml_cross_check_not_a_source(self):
+        base = kgcorpus.load_corpus(str(CORPUS))
+        s2 = [p for p in base["paragraphs"] if p["source_id"] == "S2"]
+        with tempfile.TemporaryDirectory() as td:
+            d1 = Path(td) / "novel"
+            shutil.copytree(CORPUS, d1)
+            (d1 / "secondary-publisher.xml").write_text(self._xml([
+                ("pub-p1", "Publisher copy mentioning Vinyl xanthene (VX) and nothing else."),
+                ("pub-p2", "Second publisher paragraph that is not in the index."),
+            ]), encoding="utf8", newline="\n")
+            c1 = kgcorpus.load_corpus(str(d1))
+            self.assertEqual([s["source_id"] for s in c1["sources"]], ["S1", "S2"])
+            self.assertEqual(c1["stats"]["paragraphs"], 13)
+            self.assertEqual(c1["stats"]["per_source"], {"S1": 7, "S2": 6})
+            aux = c1["files"]["auxiliary"]
+            self.assertEqual(len(aux), 1)
+            self.assertEqual((aux[0]["role"], aux[0]["source_id"]), ("auxiliary_xml", "S2"))
+            self.assertEqual((aux[0]["matched_paragraphs"], aux[0]["paragraphs_in_file"]), (0, 2))
+            self.assertTrue(any("auxiliary XML" in w for w in c1["warnings"]))
+
+            d2 = Path(td) / "exact"
+            shutil.copytree(CORPUS, d2)
+            (d2 / "secondary-publisher.xml").write_text(self._xml([(p["paragraph_id"], p["text"]) for p in s2[:3]]), encoding="utf8", newline="\n")
+            c2 = kgcorpus.load_corpus(str(d2))
+            aux2 = c2["files"]["auxiliary"][0]
+            self.assertEqual((aux2["matched_paragraphs"], aux2["paragraphs_in_file"], aux2["text_mismatch_count"]), (3, 3, 0))
+            self.assertEqual(c2["warnings"], [])
+            self.assertEqual(c2["stats"]["paragraphs"], 13)
+
+            d3 = Path(td) / "edited"
+            shutil.copytree(CORPUS, d3)
+            (d3 / "secondary-publisher.xml").write_text(self._xml([(p["paragraph_id"], p["text"][:-4] + "DIFF") for p in s2[:2]]), encoding="utf8", newline="\n")
+            c3 = kgcorpus.load_corpus(str(d3))
+            aux3 = c3["files"]["auxiliary"][0]
+            self.assertEqual((aux3["matched_paragraphs"], aux3["text_mismatch_count"]), (2, 2))
+            self.assertTrue(any("text variant" in w for w in c3["warnings"]))
+            self.assertEqual([p["text"] for p in c3["paragraphs"] if p["source_id"] == "S2"], [p["text"] for p in s2])
+
+    def test_auxiliary_xml_adopted_only_when_no_other_text(self):
+        base = kgcorpus.load_corpus(str(CORPUS))
+        s2 = [p for p in base["paragraphs"] if p["source_id"] == "S2"]
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td) / "stripped"
+            shutil.copytree(CORPUS, d)
+            (d / "secondary-material.json").write_text(json.dumps({"source_id": "S2", "paragraphs": []}), encoding="utf8", newline="\n")
+            (d / "secondary-publisher.xml").write_text(self._xml([(p["paragraph_id"], p["text"]) for p in s2[:2]]), encoding="utf8", newline="\n")
+            c = kgcorpus.load_corpus(str(d))
+            self.assertEqual([s["source_id"] for s in c["sources"]], ["S1", "S2"])
+            got = [(p["paragraph_id"], p["origin"]) for p in c["paragraphs"] if p["source_id"] == "S2"]
+            self.assertEqual(got, [("S2-p01", "secondary-publisher.xml"), ("S2-p02", "secondary-publisher.xml")])
+            self.assertTrue(any(f.get("role") == "adopted_xml" for f in c["files"]["papers"]))
+            self.assertTrue(any("adopted as paragraph text" in w for w in c["warnings"]))
+
+    def test_relaxed_manifest_material_and_paper_json_shapes(self):
+        import hashlib
+        base = kgcorpus.load_corpus(str(CORPUS))
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+
+            def paras(sid):
+                return [{"pid": p["paragraph_id"], "section": p["section"], "text": p["text"]} for p in base["paragraphs"] if p["source_id"] == sid]
+
+            p1 = d / "paper_one.json"
+            p2 = d / "paper_two.json"
+            p1.write_text(json.dumps({"paper_id": "S1", "data": {"article": {"paragraphs": {x["pid"]: {"section": x["section"], "text": x["text"]} for x in paras("S1")}}}}), encoding="utf8", newline="\n")
+            p2.write_text(json.dumps({"paper_id": "S2", "article": {"paragraphs": [{"id": x["pid"], "section": x["section"], "content": x["text"]} for x in paras("S2")]}}), encoding="utf8", newline="\n")
+            h1 = hashlib.sha256(p1.read_bytes()).hexdigest()
+            h2 = hashlib.sha256(p2.read_bytes()).hexdigest()
+            manifest = {"documents": {
+                "S1": {"role": "primary", "metadata": {"doi": "10.5555/shape.a", "title": "Paper One", "authors": ["A. One"], "license": "CC-BY"}, "files": [{"name": "paper_one.json", "sha256": h1}]},
+                "S2": {"role": "secondary", "metadata": {"doi": "10.5555/shape.b", "title": "Paper Two", "authors": ["B. Two"], "license": "CC-BY"}, "files": [{"name": "paper_two.json", "sha256": h2}]},
+            }}
+            (d / "corpus-manifest.json").write_text(json.dumps(manifest), encoding="utf8", newline="\n")
+            (d / "material.json").write_text(json.dumps({"paragraphs": {"S1": [x["pid"] for x in paras("S1")], "S2": [x["pid"] for x in paras("S2")]}}), encoding="utf8", newline="\n")
+            c = kgcorpus.load_corpus(str(d))
+            self.assertEqual([(s["source_id"], s["role"], s["doi"], s["title"], s["authors"], s["hash_match"]) for s in c["sources"]], [
+                ("S1", "primary", "10.5555/shape.a", "Paper One", ["A. One"], True),
+                ("S2", "secondary", "10.5555/shape.b", "Paper Two", ["B. Two"], True),
+            ])
+            self.assertEqual(c["warnings"], [])
+            self.assertEqual(c["stats"]["paragraphs"], 13)
+            self.assertEqual(c["stats"]["per_source"], {"S1": 7, "S2": 6})
+            self.assertEqual(c["files"]["auxiliary"], [])
+            self.assertEqual(len(c["acronym_conflicts"]), 1)
+            self.assertEqual(c["paragraphs"][0]["text"], base["paragraphs"][0]["text"])
+
+    def test_emit_partial_and_failed_statuses(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "out"
+            write_valid(out)
+            case = {"case_id": "honest-case", "title": "Honest status demo", "output_contract": ["status", "sources", "nodes", "edges", "conflicts", "aliases", "kg_summary", "custom_metric"]}
+            case_path = Path(td) / "case.json"
+            case_path.write_text(json.dumps(case), encoding="utf8", newline="\n")
+            res = kgverify.emit_result(out, case_path, dest=out / "result.json")
+            self.assertEqual(res["status"], "completed")
+            result = json.loads((out / "result.json").read_text(encoding="utf8"))
+            self.assertEqual((result["case_id"], result["status"]), ("honest-case", "completed"))
+            self.assertEqual(result["_contract"]["unmapped"], ["custom_metric"])
+            self.assertEqual(result["_contract"]["fuzzy"], {"kg_summary": "stats"})
+            self.assertIsNotNone(result["kg_summary"])
+            self.assertEqual(result["conflicts"][0]["kind"], "acronym_conflict")
+            self.assertEqual(result["conflicts"][0]["decision"], "not_merged")
+            self.assertTrue(result["aliases"])
+            names = [a["name"] for a in result["artifacts"]]
+            self.assertNotIn("result.json", names)
+            self.assertIn("graph.json", names)
+            self.assertIsInstance(result["uncertainty"], dict)
+            self.assertEqual(result["uncertainty"]["count"], len(result["uncertainty"]["items"]))
+            self.assertGreater(result["uncertainty"]["count"], 0)
+            self.assertEqual(result["status_detail"]["state"], "completed")
+            g = json.loads((out / "graph.json").read_text(encoding="utf8"))
+            g["edges"][0]["quote"] = ""
+            (out / "graph.json").write_text(kgbuild.dumps_json(g), encoding="utf8", newline="\n")
+            res2 = kgverify.emit_result(out, case_path, dest=out / "result_p.json")
+            self.assertEqual(res2["status"], "partial")
+            result2 = json.loads((out / "result_p.json").read_text(encoding="utf8"))
+            self.assertEqual(result2["status"], "partial")
+            self.assertFalse(result2["status_detail"]["verification"]["ok"])
+            self.assertTrue(result2["status_detail"]["verification"]["errors"])
+            (out / "graph.json").unlink()
+            res3 = kgverify.emit_result(out, case_path, dest=out / "result_f.json")
+            self.assertEqual(res3["status"], "failed")
+            result3 = json.loads((out / "result_f.json").read_text(encoding="utf8"))
+            for field in case["output_contract"] + ["case_id", "status", "limitations"]:
+                self.assertIn(field, result3)
+            self.assertEqual((result3["case_id"], result3["status"]), ("honest-case", "failed"))
+            self.assertIsNone(result3["graph"])
+            self.assertEqual(result3["nodes"], [])
+            self.assertIsNone(result3["custom_metric"])
+            self.assertTrue(any("graph.json" in item for item in result3["uncertainty"]["items"]))
+            self.assertIn("## Limitations", result3["report"])
+
+    def test_emit_auto_detects_corpus_and_claims(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            corpus = tmp / "input"
+            shutil.copytree(CORPUS, corpus)
+            (tmp / "work").mkdir()
+            shutil.copy(CLAIMS, tmp / "work" / "claims.json")
+            case = {"case_id": "auto-case", "title": "Auto detect case", "output_contract": ["status", "sources", "nodes", "conflicts", "custom_metric"]}
+            case_path = corpus / "case.json"
+            case_path.write_text(json.dumps(case), encoding="utf8", newline="\n")
+            out = tmp / "out"
+            r = subprocess.run([sys.executable, "-B", str(SCRIPTS / "kg.py"), "build", "--corpus", str(corpus), "--claims", str(tmp / "work" / "claims.json"), "--out", str(out), "--case", str(case_path)], cwd=str(ROOT), capture_output=True, text=True, encoding="utf8", errors="replace")
+            self.assertEqual(r.returncode, 0, r.stderr[-400:])
+            r2 = subprocess.run([sys.executable, "-B", str(SCRIPTS / "kg.py"), "emit", "--out", str(out), "--case", str(case_path), "--dest", str(out / "result.json")], cwd=str(ROOT), capture_output=True, text=True, encoding="utf8", errors="replace")
+            self.assertEqual(r2.returncode, 0, r2.stderr[-400:])
+            data = json.loads(r2.stdout)
+            self.assertEqual(data["status"], "completed")
+            self.assertEqual((data["verification"]["corpus_checked"], data["verification"]["claims_checked"]), (True, True))
+            res = json.loads((out / "result.json").read_text(encoding="utf8"))
+            self.assertEqual(res["status"], "completed")
+            self.assertTrue(res["conflicts"])
+            self.assertEqual(res["status_detail"]["verification"]["error_count"], 0)
+            r3 = subprocess.run([sys.executable, "-B", str(SCRIPTS / "kg.py"), "verify", "--out", str(out), "--corpus", str(corpus), "--claims", str(tmp / "work" / "claims.json"), "--case", str(case_path)], cwd=str(ROOT), capture_output=True, text=True, encoding="utf8", errors="replace")
+            self.assertEqual(r3.returncode, 0, r3.stderr[-400:])
+            v = json.loads(r3.stdout)
+            self.assertTrue(v["ok"], v["errors"])
+            self.assertEqual(v["checks"]["rebind"], {"mentions": 16, "edges": 8, "repaired": 0})
+            self.assertEqual(v["checks"]["rebind_evidence"], {"merge_evidence": 6, "non_merge_evidence": 1, "conflict_expansions": 2, "not_established_evidence": 2, "repaired": 0})
+
+    def test_cli_bad_claims_and_emit_failed_fallback(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            bad = tmp / "bad_claims.json"
+            bad.write_text('{"nodes": []}', encoding="utf8", newline="\n")
+            out = tmp / "out"
+            r = subprocess.run([sys.executable, "-B", str(SCRIPTS / "kg.py"), "build", "--corpus", str(CORPUS), "--claims", str(bad), "--out", str(out)], cwd=str(ROOT), capture_output=True, text=True, encoding="utf8", errors="replace")
+            self.assertEqual(r.returncode, 2)
+            self.assertIn("reading-kg error:", r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+            case = {"case_id": "fallback-case", "output_contract": ["status", "sources", "nodes", "evidence", "notes"]}
+            case_path = tmp / "case.json"
+            case_path.write_text(json.dumps(case), encoding="utf8", newline="\n")
+            r2 = subprocess.run([sys.executable, "-B", str(SCRIPTS / "kg.py"), "emit", "--out", str(out), "--case", str(case_path), "--dest", str(out / "result.json")], cwd=str(ROOT), capture_output=True, text=True, encoding="utf8", errors="replace")
+            self.assertEqual(r2.returncode, 0, r2.stderr[-400:])
+            self.assertNotIn("Traceback", r2.stderr)
+            data = json.loads(r2.stdout)
+            self.assertEqual(data["status"], "failed")
+            res = json.loads((out / "result.json").read_text(encoding="utf8"))
+            self.assertEqual((res["case_id"], res["status"]), ("fallback-case", "failed"))
+            for field in kgverify.CORE_FIELDS:
+                self.assertIn(field, res)
+            self.assertEqual(res["_contract"]["unmapped"], ["notes"])
+            self.assertIsNone(res["notes"])
+
+    def test_verify_flags_tampered_merge_expansion_and_absence_evidence(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "out"
+            write_valid(out)
+            g = json.loads((out / "graph.json").read_text(encoding="utf8"))
+            g["merges"][0]["evidence"]["quote"] = "fabricated merge evidence"
+            g["not_established"][0]["quote"] = "fabricated absence evidence"
+            g["non_merges"][1]["expansions"][0]["quote"] = "fabricated expansion"
+            (out / "graph.json").write_text(kgbuild.dumps_json(g), encoding="utf8", newline="\n")
+            v = kgverify.verify_directory(out, corpus_dir=str(CORPUS))
+            self.assertFalse(v["ok"])
+            self.assertTrue(any(e.startswith("merge_evidence_quote_unverified") for e in v["errors"]), v["errors"])
+            self.assertTrue(any(e.startswith("not_established_quote_unverified") for e in v["errors"]), v["errors"])
+            self.assertTrue(any(e.startswith("conflict_expansion_quote_unverified") for e in v["errors"]), v["errors"])
+            eb = v["checks"]["rebind_evidence"]
+            self.assertEqual((eb["merge_evidence"], eb["non_merge_evidence"], eb["conflict_expansions"], eb["not_established_evidence"]), (6, 1, 2, 2))
+
+    def test_unverified_not_established_quote_excluded_and_conflicts_query_evidence(self):
+        claims = demo_claims()
+        claims["not_established"].append({"id": "NE3", "a": "n_sep1", "b": "n_vxfilm", "source_id": "S1", "paragraph_id": "S1-p01", "quote": "this sentence is not in the paper at all", "reason": "test absence claim"})
+        g = demo_graph(claims=claims)
+        ne = {item["id"]: item for item in g["not_established"]}
+        self.assertEqual(ne["NE3"]["evidence_status"], "unverified")
+        self.assertIn("evidence_unverified", ne["NE3"]["flags"])
+        self.assertEqual(ne["NE3"]["quote"], "")
+        self.assertIsNone(ne["NE3"]["char_start"])
+        self.assertEqual(ne["NE3"]["claimed_quote"], "this sentence is not in the paper at all")
+        self.assertTrue(ne["NE3"]["diagnostics"])
+        items = kgverify.evidence_index(g)
+        self.assertFalse(any(x["kind"] == "not_established" and x["owner"] == "NE3" for x in items))
+        self.assertTrue(all(" = " in x["detail"] and not x["detail"].startswith("None") for x in items if x["kind"] == "conflict_expansion"))
+        res = kgquery.run_queries(g, [{"id": "TC", "ask": "conflicts", "type": "conflicts", "params": {}}])[0]
+        self.assertEqual(res["status"], "answered")
+        self.assertTrue(res["evidence"])
+        self.assertTrue(all(e.get("quote") and e.get("paragraph_id") for e in res["evidence"]))
+        self.assertIn("Vanadium xerogel (VX)", {e["quote"] for e in res["evidence"]})
+
+
 if __name__ == '__main__':
     unittest.main()

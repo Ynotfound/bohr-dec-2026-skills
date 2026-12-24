@@ -653,6 +653,15 @@ def build_graph(corpus, claims, previous=None):
             item["flags"].append("object_ref_unresolved")
         if bound and not ok:
             item["flags"].append("evidence_unverified")
+            item["diagnostics"] = bound.get("diagnostics", [])
+            for key in ("suggested_source", "suggested_paragraph", "suggested_quote", "suggested_match", "fuzzy_suggestion"):
+                if key in bound:
+                    item[key] = bound[key]
+            item["claimed_quote"] = item["quote"]
+            item["quote"] = ""
+            item["char_start"] = None
+            item["char_end"] = None
+            item["note"] = "claimed quote could not be verified in the cited paragraph; it is kept only as claimed_quote and excluded from evidence"
         not_established_out.append(item)
 
     cross_candidates = []

@@ -32,7 +32,7 @@ def _load_csv(path):
         return list(csv.DictReader(fh))
 
 
-def verify_directory(outdir, corpus_dir=None, claims_path=None):
+def verify_directory(outdir, corpus_dir=None, claims_path=None, case_data=None):
     """Verify graph.json, queries.json, CSV exports and report.md as one unit."""
     outdir = Path(outdir)
     errors = []
@@ -175,7 +175,7 @@ def verify_directory(outdir, corpus_dir=None, claims_path=None):
     if corpus_dir:
         corpus = None
         try:
-            corpus = kgcorpus.load_corpus(corpus_dir)
+            corpus = kgcorpus.load_corpus(corpus_dir, case_data=case_data)
         except kgcorpus.CorpusError as exc:
             errors.append("corpus_load_failed: %s" % exc)
         if corpus is not None:
@@ -184,7 +184,8 @@ def verify_directory(outdir, corpus_dir=None, claims_path=None):
                 errors.append("corpus_digest_mismatch: graph was built from different corpus bytes")
             rebound = {"mentions": 0, "edges": 0, "repaired": 0}
 
-            def _check_loc(kind, owner, source_id, paragraph_id, quote, char_start, char_end):
+            def _check_loc(kind, owner, source_id, paragraph_id, quote, char_start, char_end, counter=None):
+                counter = counter if counter is not None else rebound
                 loc = kgbind.locate_quote(view, source_id, paragraph_id, quote)
                 if loc["status"] == "unverified":
                     errors.append("%s_quote_unverified: %s cites %s/%s: %s" % (kind, owner, source_id, paragraph_id, "; ".join(loc.get("diagnostics", []))))
@@ -193,7 +194,7 @@ def verify_directory(outdir, corpus_dir=None, claims_path=None):
                     errors.append("%s_cross_source: %s claims %s but quote is found in %s" % (kind, owner, source_id, loc["source_id"]))
                     return
                 if loc["status"] == "repaired":
-                    rebound["repaired"] += 1
+                    counter["repaired"] += 1
                 if loc.get("match") == "exact" and (loc.get("char_start") != char_start or loc.get("char_end") != char_end):
                     errors.append("%s_offset_mismatch: %s at %s/%s stored (%r,%r) but rebinding gives (%r,%r)" % (kind, owner, source_id, paragraph_id, char_start, char_end, loc.get("char_start"), loc.get("char_end")))
 
@@ -205,6 +206,28 @@ def verify_directory(outdir, corpus_dir=None, claims_path=None):
                 rebound["edges"] += 1
                 _check_loc("edge", e.get("id"), e.get("source_id"), e.get("paragraph_id"), e.get("quote"), e.get("char_start"), e.get("char_end"))
             checks["rebind"] = rebound
+            extra = {"merge_evidence": 0, "non_merge_evidence": 0, "conflict_expansions": 0, "not_established_evidence": 0, "repaired": 0}
+            for m in graph.get("merges", []):
+                ev = (m.get("evidence") or {}) if isinstance(m, dict) else {}
+                if isinstance(ev, dict) and ev.get("quote"):
+                    extra["merge_evidence"] += 1
+                    _check_loc("merge_evidence", m.get("id"), ev.get("source_id"), ev.get("paragraph_id"), ev.get("quote"), ev.get("char_start"), ev.get("char_end"), extra)
+            for m in graph.get("non_merges", []):
+                if not isinstance(m, dict):
+                    continue
+                ev = m.get("evidence") or {}
+                if isinstance(ev, dict) and ev.get("quote"):
+                    extra["non_merge_evidence"] += 1
+                    _check_loc("non_merge_evidence", m.get("id"), ev.get("source_id"), ev.get("paragraph_id"), ev.get("quote"), ev.get("char_start"), ev.get("char_end"), extra)
+                for exp in m.get("expansions") or []:
+                    if isinstance(exp, dict) and exp.get("quote"):
+                        extra["conflict_expansions"] += 1
+                        _check_loc("conflict_expansion", "%s/%s" % (m.get("id"), exp.get("expansion")), exp.get("source_id"), exp.get("paragraph_id"), exp.get("quote"), exp.get("char_start"), exp.get("char_end"), extra)
+            for ne in graph.get("not_established", []):
+                if isinstance(ne, dict) and ne.get("quote"):
+                    extra["not_established_evidence"] += 1
+                    _check_loc("not_established", ne.get("id"), ne.get("source_id"), ne.get("paragraph_id"), ne.get("quote"), ne.get("char_start"), ne.get("char_end"), extra)
+            checks["rebind_evidence"] = extra
             if claims_path and not graph.get("update"):
                 try:
                     claims = kgcorpus.read_json(claims_path)
@@ -230,7 +253,9 @@ FIELD_ALIASES = {
     "nodes": ("nodes", "entities", "concepts", "entity_list"),
     "edges": ("edges", "relations", "relationships", "triples"),
     "merges": ("merges", "merged", "merged_entities", "merge_decisions"),
-    "non_merges": ("non_merges", "kept_separate", "conflicts", "not_merged", "distinct_objects"),
+    "non_merges": ("non_merges", "kept_separate", "not_merged", "distinct_objects", "unmerged"),
+    "conflicts": ("conflicts", "conflict_list", "conflict_records", "acronym_and_keep_separate_conflicts"),
+    "aliases": ("aliases", "node_aliases", "name_variants", "synonyms", "also_known_as"),
     "refused_merges": ("refused_merges", "rejected_merges"),
     "pending_merges": ("pending_merges", "unresolved_merges"),
     "acronym_conflicts": ("acronym_conflicts", "abbreviation_conflicts"),
@@ -248,7 +273,8 @@ FIELD_ALIASES = {
     "approach": ("approach", "method", "workflow"),
 }
 _ALIAS_TO_CANON = {alias: canon for canon, aliases in FIELD_ALIASES.items() for alias in aliases}
-CORE_FIELDS = ("case_id", "status", "schema", "topic", "sources", "graph", "nodes", "edges", "merges", "non_merges", "refused_merges", "pending_merges", "acronym_conflicts", "cross_paper_candidates", "not_established", "uncertainty", "rejected", "queries", "evidence", "stats", "limitations", "report", "artifacts", "change_record", "approach")
+CORE_FIELDS = ("case_id", "status", "schema", "topic", "sources", "graph", "nodes", "aliases", "edges", "merges", "non_merges", "conflicts", "refused_merges", "pending_merges", "acronym_conflicts", "cross_paper_candidates", "not_established", "uncertainty", "rejected", "queries", "evidence", "stats", "limitations", "report", "artifacts", "change_record", "approach")
+_GLUE_TOKENS = {"the", "and", "for", "of", "in", "to", "on", "at", "by", "with", "from", "a", "an", "all", "per", "final", "full", "main", "top", "level", "info", "details", "detail", "json", "md", "txt", "id", "ids", "new", "extra", "other", "misc"}
 
 
 def _norm_field(name):
@@ -283,92 +309,295 @@ def evidence_index(graph):
         for exp in m.get("expansions") or []:
             if not exp.get("quote"):
                 continue
-            _add("conflict_expansion", m.get("id"), "%s = %s" % (exp.get("term"), exp.get("expansion")), exp.get("source_id"), exp.get("paragraph_id"), exp.get("quote"), exp.get("char_start"), exp.get("char_end"), exp.get("match"))
+            _add("conflict_expansion", m.get("id"), "%s = %s" % (exp.get("term") or m.get("acronym") or "", exp.get("expansion")), exp.get("source_id"), exp.get("paragraph_id"), exp.get("quote"), exp.get("char_start"), exp.get("char_end"), exp.get("match"))
     for ne in graph.get("not_established", []):
         if ne.get("quote"):
             _add("not_established", ne.get("id"), ne.get("reason"), ne.get("source_id"), ne.get("paragraph_id"), ne.get("quote"), ne.get("char_start"), ne.get("char_end"), ne.get("match"))
     return items
 
 
-def _artifact_list(outdir):
-    out = []
-    for path in sorted(Path(outdir).iterdir()):
-        if path.is_file():
-            out.append({"name": path.name, "bytes": path.stat().st_size})
-    return out
+def _canon_for(name):
+    """Map a declared field name to a canonical result field: exact alias first, then a conservative token match."""
+    norm = _norm_field(name)
+    canon = _ALIAS_TO_CANON.get(norm)
+    if canon:
+        return canon, "exact"
+    tokens = [t for t in norm.split("_") if len(t) >= 3 and t not in _GLUE_TOKENS]
+    hits = set()
+    for tok in tokens:
+        for alias, value in _ALIAS_TO_CANON.items():
+            if tok == alias or tok in alias.split("_"):
+                hits.add(value)
+    if len(hits) == 1:
+        return hits.pop(), "fuzzy"
+    return None, None
 
 
-def emit_result(outdir, case_path, dest=None):
-    """Write result.json carrying every declared output_contract field plus case_id."""
-    outdir = Path(outdir)
-    case = kgcorpus.read_json(case_path)
-    if not isinstance(case, dict):
-        raise kgcorpus.CorpusError("case file must contain a JSON object: %s" % case_path)
-    graph = kgcorpus.read_json(outdir / "graph.json")
-    if not isinstance(graph, dict):
-        raise kgcorpus.CorpusError("graph.json must contain a JSON object: %s" % outdir)
-    case_id = str(case.get("case_id") or case.get("id") or case.get("slug") or Path(case_path).stem)
-    contract = case.get("output_contract")
+def _declared_fields(contract):
     declared = []
     if isinstance(contract, dict):
         declared = [str(k) for k in contract.keys()]
     elif isinstance(contract, list):
         for item in contract:
-            if isinstance(item, dict) and item.get("name"):
-                declared.append(str(item["name"]))
+            if isinstance(item, dict):
+                nm = item.get("name") or item.get("field") or item.get("key")
+                if nm:
+                    declared.append(str(nm))
             elif isinstance(item, str):
                 declared.append(item)
+    out = []
+    for name in declared:
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def _auto_corpus_dir(case_path, case=None):
+    """Locate the corpus directory next to the case file (or under /input) when --corpus is omitted."""
+    base = Path(case_path).resolve().parent
+    try:
+        cands = [base] + sorted(p for p in base.iterdir() if p.is_dir()) + [Path("/input")]
+    except OSError:
+        cands = [base, Path("/input")]
+    seen = set()
+    for cand in cands:
+        try:
+            if not cand.is_dir():
+                continue
+            key = str(cand.resolve())
+            if key in seen:
+                continue
+            seen.add(key)
+            names = {p.name for p in cand.iterdir() if p.is_file()}
+        except OSError:
+            continue
+        if "corpus-manifest.json" in names or "material.json" in names:
+            return cand
+    return None
+
+
+def _auto_claims_path(case_path, outdir):
+    """Locate claims.json for verification when --claims is omitted."""
+    cands = [
+        Path("/app/work/claims.json"),
+        Path(outdir).resolve().parent / "work" / "claims.json",
+        Path(outdir) / "claims.json",
+        Path(case_path).resolve().parent / "claims.json",
+        Path(case_path).resolve().parent.parent / "work" / "claims.json",
+    ]
+    for cand in cands:
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _conflict_records(graph):
+    """Explicit conflict list: acronym conflicts plus keep_separate decisions, never merged."""
+    out = []
+    for ac in graph.get("acronym_conflicts") or []:
+        if not isinstance(ac, dict):
+            continue
+        acr = str(ac.get("acronym") or "")
+        out.append({
+            "id": "ACR-%s" % acr, "kind": "acronym_conflict", "acronym": acr,
+            "expansions": ac.get("expansions", []), "sources": ac.get("sources", []),
+            "decision": "not_merged", "reason": ac.get("reason") or "same acronym has different expansions",
+        })
+    for m in graph.get("non_merges") or []:
+        if not isinstance(m, dict):
+            continue
+        kind = m.get("kind") or ""
+        if kind == "acronym_conflict":
+            continue
+        out.append({
+            "id": m.get("id"), "kind": kind or "keep_separate", "decision": "keep_separate",
+            "node_ids": m.get("node_ids", []), "members": m.get("members", []),
+            "reason": m.get("reason") or "", "sources": m.get("sources", []), "evidence": m.get("evidence"),
+        })
+    return out
+
+
+def _alias_records(graph):
+    out = []
+    for n in graph.get("nodes") or []:
+        if not isinstance(n, dict):
+            continue
+        aliases = [a for a in (n.get("aliases") or []) if a]
+        if aliases:
+            out.append({"node_id": n.get("id"), "name": n.get("name"), "aliases": aliases, "sources": n.get("sources", [])})
+    return out
+
+
+def _uncertainty_payload(graph):
+    raw = graph.get("uncertainty") if isinstance(graph, dict) else None
+    if isinstance(raw, dict):
+        payload = {k: v for k, v in raw.items()}
+    elif isinstance(raw, list):
+        payload = {"items": [str(x) for x in raw]}
+    else:
+        payload = {}
+    if not payload.get("items"):
+        items = []
+        pend = [x for x in (graph.get("pending_merges") or []) if isinstance(x, dict)]
+        if pend:
+            items.append("pending merges needing more evidence: %s" % ", ".join(str(x.get("id")) for x in pend))
+        ne = [x for x in (graph.get("not_established") or []) if isinstance(x, dict)]
+        if ne:
+            items.append("not established by the cited text: %s" % ", ".join(str(x.get("id")) for x in ne))
+        cp = [x for x in (graph.get("cross_paper_candidates") or []) if isinstance(x, dict)]
+        if cp:
+            items.append("cross-paper name matches kept separate unless evidence supports a merge: %s" % ", ".join(str(x.get("name") or x.get("identity")) for x in cp))
+        ref = [x for x in (graph.get("refused_merges") or []) if isinstance(x, dict)]
+        if ref:
+            items.append("refused merges: %s" % ", ".join(str(x.get("id")) for x in ref))
+        flags = payload.get("flags") or []
+        if flags:
+            items.append("notable flags: %s" % ", ".join(str(f) for f in flags))
+        payload["items"] = items
+    payload["count"] = len(payload.get("items") or [])
+    return payload
+
+
+def _artifact_list(outdir, exclude=None):
+    out = []
+    skip = None
+    if exclude is not None:
+        try:
+            skip = Path(exclude).resolve()
+        except OSError:
+            skip = None
+    for path in sorted(Path(outdir).iterdir()):
+        if not path.is_file():
+            continue
+        if skip is not None:
+            try:
+                if path.resolve() == skip:
+                    continue
+            except OSError:
+                pass
+        out.append({"name": path.name, "bytes": path.stat().st_size})
+    return out
+
+
+def emit_result(outdir, case_path, dest=None, corpus_dir=None, claims_path=None, auto=True):
+    """Write result.json carrying every declared output_contract field plus case_id.
+
+    status is "completed" only when graph.json exists and the self-check passes,
+    "partial" when the graph exists but the self-check reports errors, and
+    "failed" when no readable graph.json is available (an honest result is still
+    written with the same declared fields and the failure recorded in uncertainty).
+    """
+    outdir = Path(outdir)
+    case = kgcorpus.read_json(case_path)
+    if not isinstance(case, dict):
+        raise kgcorpus.CorpusError("case file must contain a JSON object: %s" % case_path)
+    case_id = str(case.get("case_id") or case.get("id") or case.get("slug") or Path(case_path).stem)
+    declared = _declared_fields(case.get("output_contract"))
+    dest = Path(dest) if dest else Path("/app/output/result.json")
+    graph = None
+    graph_errors = []
+    graph_path = outdir / "graph.json"
+    if graph_path.is_file():
+        try:
+            loaded = kgcorpus.read_json(graph_path)
+            if isinstance(loaded, dict):
+                graph = loaded
+            else:
+                graph_errors.append("graph.json must contain a JSON object")
+        except kgcorpus.CorpusError as exc:
+            graph_errors.append(str(exc))
+    else:
+        graph_errors.append("missing_file: graph.json")
     report_path = outdir / "report.md"
     report_text = report_path.read_text(encoding="utf8") if report_path.is_file() else None
-    graph_payload = {k: v for k, v in graph.items() if not str(k).startswith("_")}
-    update = graph.get("update")
-    if update:
-        change_record = dict(update, mode="incremental_update")
+    artifacts = _artifact_list(outdir, exclude=dest) if outdir.is_dir() else []
+    verification = None
+    status = "failed"
+    if graph is not None:
+        if auto:
+            if corpus_dir is None:
+                corpus_dir = _auto_corpus_dir(case_path, case)
+            if claims_path is None:
+                claims_path = _auto_claims_path(case_path, outdir)
+        try:
+            verification = verify_directory(outdir, corpus_dir=corpus_dir, claims_path=claims_path, case_data=case)
+        except Exception as exc:  # noqa: BLE001 - a verification failure must not block an honest result
+            verification = {"ok": False, "errors": ["verify_crashed: %s: %s" % (type(exc).__name__, str(exc)[:160])], "warnings": [], "checks": {}, "summary": {}}
+        status = "completed" if verification.get("ok") else "partial"
     else:
-        change_record = {"mode": "initial_build", "previous_graph": None, "note": "No previous graph was supplied; node and edge ids were assigned once in deterministic corpus order."}
-    limitations = list(LIMITATIONS)
-    for item in graph.get("limitations") or []:
-        if item not in limitations:
-            limitations.append(item)
-    uncertainty = list(graph.get("uncertainty") or [])
-    if not uncertainty:
-        uncertainty = ["pending merges: %d, refused merges: %d, rejected claims: %d" % (len(graph.get("pending_merges") or []), len(graph.get("refused_merges") or []), len(graph.get("rejected") or []))]
-    values = {
-        "case_id": case_id,
-        "status": "completed",
-        "topic": graph.get("topic") or case.get("title") or "",
-        "schema": graph.get("schema"),
-        "sources": graph.get("sources", []),
-        "graph": graph_payload,
-        "nodes": graph.get("nodes", []),
-        "edges": graph.get("edges", []),
-        "merges": graph.get("merges", []),
-        "non_merges": graph.get("non_merges", []),
-        "refused_merges": graph.get("refused_merges", []),
-        "pending_merges": graph.get("pending_merges", []),
-        "acronym_conflicts": graph.get("acronym_conflicts", []),
-        "cross_paper_candidates": graph.get("cross_paper_candidates", []),
-        "not_established": graph.get("not_established", []),
-        "uncertainty": uncertainty,
-        "rejected": graph.get("rejected", []),
-        "queries": graph.get("queries", []),
-        "evidence": evidence_index(graph),
-        "stats": graph.get("stats", {}),
-        "limitations": limitations,
-        "report": report_text,
-        "artifacts": [],
-        "change_record": change_record,
-        "approach": {"name": "reading-kg", "steps": ["corpus adaptation with per-paper metadata", "quote verification/repair against paragraph index", "guarded entity merge (union-find)", "claim validation", "deterministic graph build", "query execution with evidence", "self-verification", "result emission"], "graph_schema": graph.get("schema")},
-    }
+        verification = {"ok": False, "errors": list(graph_errors), "warnings": [], "checks": {}, "summary": {}}
+    if graph is not None:
+        graph_payload = {k: v for k, v in graph.items() if not str(k).startswith("_")}
+        update = graph.get("update")
+        if update:
+            change_record = dict(update, mode="incremental_update")
+        else:
+            change_record = {"mode": "initial_build", "previous_graph": None, "note": "No previous graph was supplied; node and edge ids were assigned once in deterministic corpus order."}
+        limitations = list(LIMITATIONS)
+        for item in graph.get("limitations") or []:
+            if item not in limitations:
+                limitations.append(item)
+        uncertainty = _uncertainty_payload(graph)
+        values = {
+            "case_id": case_id,
+            "status": status,
+            "topic": graph.get("topic") or case.get("title") or "",
+            "schema": graph.get("schema"),
+            "sources": graph.get("sources", []),
+            "graph": graph_payload,
+            "nodes": graph.get("nodes", []),
+            "aliases": _alias_records(graph),
+            "edges": graph.get("edges", []),
+            "merges": graph.get("merges", []),
+            "non_merges": graph.get("non_merges", []),
+            "conflicts": _conflict_records(graph),
+            "refused_merges": graph.get("refused_merges", []),
+            "pending_merges": graph.get("pending_merges", []),
+            "acronym_conflicts": graph.get("acronym_conflicts", []),
+            "cross_paper_candidates": graph.get("cross_paper_candidates", []),
+            "not_established": graph.get("not_established", []),
+            "uncertainty": uncertainty,
+            "rejected": graph.get("rejected", []),
+            "queries": graph.get("queries", []),
+            "evidence": evidence_index(graph),
+            "stats": graph.get("stats", {}),
+            "limitations": limitations,
+            "report": report_text,
+            "artifacts": artifacts,
+            "change_record": change_record,
+            "approach": {"name": "reading-kg", "steps": ["corpus adaptation with per-paper metadata", "quote verification/repair against paragraph index", "guarded entity merge (union-find)", "claim validation", "deterministic graph build", "query execution with evidence", "self-verification", "result emission"], "graph_schema": graph.get("schema")},
+        }
+    else:
+        reason = "; ".join(graph_errors) or "graph.json was not produced"
+        values = {
+            "case_id": case_id,
+            "status": "failed",
+            "topic": case.get("title") or "",
+            "schema": None,
+            "sources": [], "graph": None, "nodes": [], "aliases": [], "edges": [], "merges": [], "non_merges": [], "conflicts": [],
+            "refused_merges": [], "pending_merges": [], "acronym_conflicts": [], "cross_paper_candidates": [], "not_established": [],
+            "uncertainty": {"items": ["result not produced: %s" % reason], "count": 1, "flags": ["emit_failed"], "rejected_claims": 0},
+            "rejected": [], "queries": [], "evidence": [], "stats": {},
+            "limitations": list(LIMITATIONS) + ["No graph.json was produced or it could not be read; this result.json reports the failure instead of inventing nodes, edges or evidence."],
+            "report": report_text,
+            "artifacts": artifacts,
+            "change_record": {"mode": "not_produced", "previous_graph": None, "note": reason},
+            "approach": {"name": "reading-kg", "steps": ["result emission stopped because graph.json was missing or invalid", "fix the inputs, build and verify again, then re-emit"], "graph_schema": None},
+        }
     result = {}
     mapped = []
     unmapped = []
+    fuzzy = {}
+    canon_map = {}
     used_canon = set()
     for name in declared:
-        canon = _ALIAS_TO_CANON.get(_norm_field(name))
+        canon, how = _canon_for(name)
         if canon:
             result[name] = values[canon]
             mapped.append(name)
+            canon_map[name] = canon
+            if how != "exact":
+                fuzzy[name] = canon
             used_canon.add(canon)
         else:
             result[name] = None
@@ -376,14 +605,37 @@ def emit_result(outdir, case_path, dest=None):
     for canon in CORE_FIELDS:
         if canon not in used_canon:
             result[canon] = values[canon]
-    dest = Path(dest) if dest else Path("/app/output/result.json")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    values["artifacts"] = _artifact_list(outdir)
-    if "artifacts" in result and "artifacts" not in used_canon:
-        result["artifacts"] = values["artifacts"]
     result["case_id"] = case_id
-    result["status_detail"] = {"state": "completed", "partial": False, "declared_fields": len(declared), "mapped_fields": len(mapped), "unmapped_fields": len(unmapped), "executed_queries": sum(1 for q in graph.get("queries", []) if q.get("status") != "error"), "uncertainty_items": len(uncertainty), "note": "All claims are grounded in supplied paragraphs; see limitations and uncertainty for scope and open items."}
-    result["_contract"] = {"declared": declared, "mapped": mapped, "unmapped": unmapped, "note": "Every declared output_contract field is present; fields without a known mapping are set to null and listed in unmapped."}
+    result["status"] = status
+    uncertainty = values.get("uncertainty")
+    unc_items = uncertainty.get("count", 0) if isinstance(uncertainty, dict) else len(uncertainty or [])
+    executed_queries = sum(1 for q in (values["queries"] or []) if isinstance(q, dict) and q.get("status") != "error")
+    ver_errors = list(verification.get("errors") or [])
+    ver_warnings = list(verification.get("warnings") or [])
+    if status == "completed":
+        note = "All claims are grounded in supplied paragraphs; see limitations and uncertainty for scope and open items."
+    elif status == "partial":
+        note = "graph.json exists but the self-check reported errors; the result is marked partial and the errors are listed here."
+    else:
+        note = "No usable graph.json was found; this result reports the failure honestly instead of inventing content."
+    result["status_detail"] = {
+        "state": status, "partial": status != "completed",
+        "declared_fields": len(declared), "mapped_fields": len(mapped), "unmapped_fields": len(unmapped),
+        "executed_queries": executed_queries, "uncertainty_items": unc_items,
+        "verification": {
+            "ok": bool(verification.get("ok")),
+            "error_count": len(ver_errors), "errors": ver_errors[:12],
+            "warning_count": len(ver_warnings), "warnings": ver_warnings[:12],
+            "corpus_checked": bool(corpus_dir), "claims_checked": bool(claims_path),
+        },
+        "note": note,
+    }
+    result["_contract"] = {"declared": declared, "mapped": mapped, "unmapped": unmapped, "mapping": canon_map, "fuzzy": fuzzy, "note": "Every declared output_contract field is present; fields without a known mapping are set to null and listed in unmapped."}
     text = kgbuild.dumps_json(result)
     dest.write_text(text, encoding="utf8", newline="\n")
-    return {"dest": str(dest), "bytes": len(text.encode("utf8")), "case_id": case_id, "status": result["status"], "declared": declared, "mapped": mapped, "unmapped": unmapped}
+    return {
+        "dest": str(dest), "bytes": len(text.encode("utf8")), "case_id": case_id, "status": status,
+        "declared": declared, "mapped": mapped, "unmapped": unmapped, "fuzzy": fuzzy,
+        "verification": {"ok": bool(verification.get("ok")), "errors": len(ver_errors), "warnings": len(ver_warnings), "corpus_checked": bool(corpus_dir), "claims_checked": bool(claims_path)},
+    }

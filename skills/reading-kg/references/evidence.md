@@ -34,6 +34,8 @@
 - 不要把整段原文当 `quote`（`kgbaseline.score_graph` 的 `full_paragraph_quotes` 会统计整段引文边）；选约 8–40 词的连续关键句。
 - 温度、浓度、电解液、斜率数值等写入 `condition`，把陈述条件的原句放入 `condition_evidence`；不要拼合两篇论文的工况。
 - 原文明确说“未做/未知/未比较”的写 `not_established`（引文用那句原文），不要补成边。
+- `not_established` 的引文若在所指段落定位不到，只保留为 `claimed_quote` 并标 `evidence_unverified`，`quote` 清空、不进入 `evidence` 索引。
+- 语料里未列入清单的原样副本（如 `secondary-publisher.xml`）只做核对：`files.auxiliary` 记录匹配段落数与文本差异并给 warning；它不算第三篇来源、不新增段落、不产生跨篇证据，只有某来源没有任何段落正文时才采用其文本。
 
 ## 朴素做法为何变差（自造示例自测，非官方评分）
 

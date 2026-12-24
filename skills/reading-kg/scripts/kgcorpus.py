@@ -154,7 +154,13 @@ def parse_manifest(data, warnings):
     if isinstance(data, list):
         items = data
     elif isinstance(data, dict):
-        items = first_of(data, ["papers", "sources", "items", "documents", "corpus", "records", "entries"])
+        cand = first_of(data, ["papers", "sources", "items", "documents", "corpus", "records", "entries", "materials", "works", "articles", "files"])
+        if isinstance(cand, dict):
+            cand = [v for _, v in sorted(cand.items()) if isinstance(v, dict)]
+        if isinstance(cand, list):
+            items = cand
+        elif any(k in data for k in ("doi", "DOI", "title", "file", "path", "filename")):
+            items = [data]
     if not isinstance(items, list):
         warnings.append("manifest: no paper list found; metadata will be derived from material files")
         return []
@@ -162,27 +168,58 @@ def parse_manifest(data, warnings):
     for index, item in enumerate(items, 1):
         if not isinstance(item, dict):
             continue
-        sid = first_of(item, ["source_id", "paper_id", "id", "key", "source", "name"])
+        nested = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+
+        def pick(keys, default=None):
+            value = first_of(item, keys)
+            if value in (None, "", []):
+                value = first_of(nested, keys)
+            return default if value in (None, "", []) else value
+
+        sid = pick(["source_id", "paper_id", "article_id", "work_id", "id", "key", "source", "name"])
         sid = clean_text(sid) if sid not in (None, "") else "S%d" % index
-        file_name = first_of(item, ["file", "path", "filename", "material_file", "xml", "json"], "")
+        file_name = pick(["file", "path", "filename", "material_file", "xml", "json", "paragraphs_file", "text_file", "location"], "")
         if not file_name:
-            files = item.get("files")
+            files = item.get("files") or nested.get("files")
             if isinstance(files, list) and files:
                 first_file = files[0]
-                file_name = (first_file.get("path") or first_file.get("file") or "") if isinstance(first_file, dict) else str(first_file)
+                file_name = (first_file.get("path") or first_file.get("file") or first_file.get("name") or "") if isinstance(first_file, dict) else str(first_file)
+            elif isinstance(files, dict):
+                for fk in ("material", "json", "paragraphs", "text", "primary", "file", "path"):
+                    fv = files.get(fk)
+                    if isinstance(fv, dict):
+                        fv = fv.get("path") or fv.get("file") or fv.get("name")
+                    if isinstance(fv, str) and fv.strip():
+                        file_name = fv
+                        break
+        role = clean_text(pick(["role", "kind", "part"], "") or "").lower()
         rec = {
             "source_id": sid,
-            "role": clean_text(first_of(item, ["role", "kind", "part"], "") or "").lower(),
-            "doi": norm_doi(first_of(item, ["doi", "DOI"], "") or ""),
-            "title": clean_text(first_of(item, ["title"], "") or ""),
-            "authors": _author_list(first_of(item, ["authors", "author", "creators"], [])),
-            "license": clean_text(first_of(item, ["license", "licence", "rights"], "") or ""),
+            "role": role,
+            "doi": norm_doi(pick(["doi", "DOI"], "") or ""),
+            "title": clean_text(pick(["title"], "") or ""),
+            "authors": _author_list(pick(["authors", "author", "creators"], [])),
+            "license": clean_text(pick(["license", "licence", "rights"], "") or ""),
             "file": clean_text(file_name) if file_name else "",
-            "sha256_claimed": str(first_of(item, ["sha256", "source_hash", "hash", "checksum"], "") or "").strip().lower(),
+            "sha256_claimed": str(pick(["sha256", "source_hash", "hash", "checksum", "content_sha256", "file_sha256"], "") or "").strip().lower(),
             "from_manifest": True,
         }
-        if not rec["role"]:
+        if rec["role"] not in ("primary", "secondary", "supplement", "supplementary", "supporting", "other"):
             rec["role"] = _guess_role(rec["file"])
+        if not rec["sha256_claimed"]:
+            files = item.get("files") if item.get("files") is not None else nested.get("files")
+            entries = []
+            if isinstance(files, list):
+                entries = [f for f in files if isinstance(f, dict)]
+            elif isinstance(files, dict):
+                entries = [f for f in files.values() if isinstance(f, dict)]
+            base_name = Path(str(rec.get("file") or "").replace("\\", "/")).name.lower()
+            ordered = [f for f in entries if base_name and base_name in {str(f.get(k) or "").replace("\\", "/").split("/")[-1].lower() for k in ("name", "file", "path", "filename")}] + entries
+            for f in ordered:
+                h = first_of(f, ["sha256", "hash", "checksum", "content_sha256", "file_sha256"])
+                if h:
+                    rec["sha256_claimed"] = str(h).strip().lower()
+                    break
         sources.append(rec)
     return sources
 
@@ -195,21 +232,66 @@ def iter_material_paragraphs(data, warnings):
         return
     if not isinstance(data, dict):
         raise CorpusError("material index: expected a JSON object or list")
-    for key in ("paragraphs", "items", "records", "entries", "material", "documents", "sections"):
+    for key in ("paragraphs", "items", "records", "entries", "material", "documents", "sections", "index", "paragraph_index"):
         value = data.get(key)
         if isinstance(value, list):
             for item in value:
+                yield item
+            return
+        if isinstance(value, dict) and value and any(isinstance(v, list) for v in value.values()):
+            for group in sorted(value.keys(), key=str):
+                for item in value[group] or []:
+                    if isinstance(item, dict):
+                        entry = dict(item)
+                        entry.setdefault("_group_paper", group)
+                        yield entry
+                    elif isinstance(item, str):
+                        yield {"paragraph_id": item, "_group_paper": group}
+            return
+        if isinstance(value, dict) and value and all(isinstance(v, (str, dict)) for v in value.values()):
+            for pid in sorted(value.keys(), key=str):
+                v = value[pid]
+                if isinstance(v, dict):
+                    item = dict(v)
+                    item.setdefault("paragraph_id", pid)
+                else:
+                    item = {"paragraph_id": pid, "text": v}
                 yield item
             return
     yielded = False
     for key, value in data.items():
         if isinstance(value, list):
             for item in value:
-                if isinstance(item, dict) and not first_of(item, ["source_id", "paper_id", "paper", "source", "document", "doc", "doi"]):
-                    item = dict(item)
-                    item["_group_paper"] = key
-                yield item
+                if isinstance(item, dict):
+                    if not first_of(item, ["source_id", "paper_id", "paper_key", "paper", "source", "document", "doc", "work_id", "article_id", "article", "doi", "paper_doi"]):
+                        item = dict(item)
+                        item["_group_paper"] = key
+                    yield item
+                elif isinstance(item, str):
+                    yield {"paragraph_id": item, "_group_paper": key}
                 yielded = True
+        elif isinstance(value, dict):
+            for pid in sorted(value.keys(), key=str):
+                v = value[pid]
+                if isinstance(v, list):
+                    for item in v:
+                        if isinstance(item, dict):
+                            entry = dict(item)
+                            entry.setdefault("_group_paper", pid)
+                            yield entry
+                            yielded = True
+                        elif isinstance(item, str):
+                            yield {"paragraph_id": item, "_group_paper": pid}
+                            yielded = True
+                elif isinstance(v, dict):
+                    item = dict(v)
+                    item.setdefault("paragraph_id", pid)
+                    item.setdefault("_group_paper", key)
+                    yield item
+                    yielded = True
+                elif isinstance(v, str):
+                    yield {"paragraph_id": pid, "text": v, "_group_paper": key}
+                    yielded = True
     if not yielded:
         raise CorpusError("material index: no paragraph list found")
 
@@ -219,12 +301,12 @@ def paragraph_record(raw, default_source=None, order=0, origin="material"):
         return {"source_id": default_source, "paragraph_id": None, "text": clean_text(raw), "section": "", "order": order, "origin": origin}
     if not isinstance(raw, dict):
         return None
-    text = first_of(raw, ["text", "content", "paragraph_text", "plain_text", "body", "raw", "sentence"])
-    pid = first_of(raw, ["paragraph_id", "id", "pid", "para_id", "jats_id", "xml:id"])
-    paper = first_of(raw, ["source_id", "paper_id", "paper", "source", "document", "doc", "doi", "lookup"])
+    text = first_of(raw, ["text", "content", "paragraph_text", "plain_text", "body", "raw", "sentence", "full_text", "excerpt"])
+    pid = first_of(raw, ["paragraph_id", "id", "pid", "para_id", "p_id", "paragraph", "para", "jats_id", "xml:id", "xml_id", "label", "ref"])
+    paper = first_of(raw, ["source_id", "paper_id", "paper_key", "paper", "source", "document", "doc", "work_id", "article_id", "article", "doi", "paper_doi", "lookup"])
     if paper is None:
         paper = raw.get("_group_paper", default_source)
-    section = first_of(raw, ["section", "section_title", "title", "sec"], "")
+    section = first_of(raw, ["section", "section_title", "title", "sec", "heading"])
     if section is None:
         section = ""
     return {
@@ -280,17 +362,56 @@ def parse_xml_paragraphs(raw_bytes, fname):
     return out
 
 
-def _paragraphs_from_list(items):
+_META_KEYS = {"source_id", "paper_id", "article_id", "work_id", "id", "doi", "title", "authors", "author", "note", "notes", "license", "licence", "abstract", "keywords", "metadata", "schema", "venue", "year", "journal", "publisher", "url", "role", "created", "date", "version", "summary"}
+
+
+def _paragraphs_from_dict(mapping):
+    out = []
+    if not isinstance(mapping, dict):
+        return out
+    for pid in sorted(mapping.keys(), key=str):
+        if not isinstance(pid, str) or pid.startswith("_") or pid in _META_KEYS:
+            continue
+        value = mapping[pid]
+        if isinstance(value, str):
+            text = clean_text(value)
+            if text:
+                out.append({"paragraph_id": clean_text(pid), "text": text, "section": ""})
+        elif isinstance(value, dict):
+            payload = dict(value)
+            payload.setdefault("paragraph_id", pid)
+            rec = paragraph_record(payload, order=len(out) + 1, origin="paper")
+            if rec and rec["text"]:
+                out.append({"paragraph_id": rec["paragraph_id"] or clean_text(pid), "text": rec["text"], "section": rec["section"]})
+    return out
+
+
+def _looks_like_paragraph_map(mapping):
+    keys = [k for k in mapping if isinstance(k, str) and k not in _META_KEYS and not k.startswith("_")]
+    if not keys:
+        return False
+    id_like = sum(1 for k in keys if any(ch.isdigit() for ch in k) or k.lower().startswith(("p", "para", "sec")))
+    dict_text = sum(1 for k in keys if isinstance(mapping[k], dict) and first_of(mapping[k], ["text", "content", "paragraph_text", "plain_text", "body", "sentence"]) not in (None, ""))
+    return id_like * 2 >= len(keys) or dict_text * 2 >= len(keys)
+
+
+def _paragraphs_from_list(items, default_section=""):
     out = []
     for index, item in enumerate(items, 1):
         if isinstance(item, str):
             text = clean_text(item)
             if text:
-                out.append({"paragraph_id": "p%03d" % index, "text": text, "section": ""})
+                out.append({"paragraph_id": "p%03d" % (len(out) + 1), "text": text, "section": default_section})
         elif isinstance(item, dict):
-            rec = paragraph_record(item, order=index, origin="paper")
+            sub = item.get("paragraphs")
+            if isinstance(sub, list) and first_of(item, ["text", "content", "paragraph_text", "plain_text", "body", "raw", "sentence"]) in (None, ""):
+                sec = clean_text(first_of(item, ["section", "section_title", "title", "heading"], default_section) or default_section)
+                out.extend(_paragraphs_from_list(sub, sec))
+                continue
+            rec = paragraph_record(item, order=len(out) + 1, origin="paper")
             if rec and rec["text"]:
-                out.append({"paragraph_id": rec["paragraph_id"] or "p%03d" % index, "text": rec["text"], "section": rec["section"]})
+                pid = rec["paragraph_id"] or "p%03d" % (len(out) + 1)
+                out.append({"paragraph_id": pid, "text": rec["text"], "section": rec["section"] or default_section})
     return out
 
 
@@ -309,16 +430,40 @@ def parse_paper_json(data, warnings, fname):
             warnings.append("%s: no paragraphs found" % fname)
         return out
     if isinstance(data, dict):
-        for key in ("paragraphs", "items", "records", "entries", "body", "sections"):
+        for key in ("paragraphs", "items", "records", "entries", "body", "sections", "blocks", "text_blocks", "passages", "paragraph_list"):
             value = data.get(key)
             if isinstance(value, list):
                 out = _paragraphs_from_list(value)
+                if out:
+                    return out
+            elif isinstance(value, dict):
+                if _looks_like_paragraph_map(value):
+                    out = _paragraphs_from_dict(value)
+                    if out:
+                        return out
+                out = parse_paper_json(value, warnings, fname)
                 if out:
                     return out
         for key in ("text", "content", "full_text", "plain_text"):
             value = data.get(key)
             if isinstance(value, str):
                 return parse_paper_json(value, warnings, fname)
+        if _looks_like_paragraph_map(data):
+            out = _paragraphs_from_dict(data)
+            if out:
+                return out
+        grouped = []
+        for key, value in data.items():
+            if isinstance(key, str) and key not in _META_KEYS and isinstance(value, list):
+                grouped.extend(_paragraphs_from_list(value, clean_text(key)))
+        if grouped:
+            return grouped
+        for key in ("paper", "document", "data", "article", "source", "material"):
+            value = data.get(key)
+            if isinstance(value, (dict, list)):
+                out = parse_paper_json(value, warnings, fname)
+                if out:
+                    return out
     warnings.append("%s: no paragraphs found" % fname)
     return []
 
@@ -359,6 +504,22 @@ def _is_under(path, base):
         return True
     except ValueError:
         return False
+
+
+_AUX_DIRS = {"artifacts", "artifact", "aux", "auxiliary", "reference", "references", "supplement", "supplementary"}
+_AUX_NAME_HINTS = ("publisher", "rubric", "gold", "expected", "answer_key")
+
+
+def _is_auxiliary_unlisted(fp, base):
+    """True for unlisted reference/artifact files that must not become paper sources."""
+    try:
+        parts = Path(fp).relative_to(base).parts[:-1]
+    except ValueError:
+        parts = Path(fp).parts[:-1]
+    if any(part.lower() in _AUX_DIRS for part in parts):
+        return True
+    low = Path(fp).name.lower()
+    return any(hint in low for hint in _AUX_NAME_HINTS)
 
 
 def load_corpus(source, case_data=None):
@@ -503,8 +664,21 @@ def load_corpus(source, case_data=None):
             resolver_file.setdefault(Path(rec["file"]).name.lower(), rec["source_id"])
     paper_paras = {}
     paper_files = []
-    next_index = len(sources) + 1
+    auxiliary = []
+    deferred_xml = []
+    main_paths = []
     for fp in paper_paths:
+        if fp.suffix.lower() == ".xml" and fp.name.lower() not in resolver_file and sources:
+            deferred_xml.append(fp)
+        else:
+            main_paths.append(fp)
+    next_index = len(sources) + 1
+    for fp in main_paths:
+        rel_early = _safe_rel(fp, base) if _is_under(fp, base) else fp.name
+        if fp.name.lower() not in resolver_file and sources and _is_auxiliary_unlisted(fp, base):
+            auxiliary.append({"file": rel_early, "role": "auxiliary_file", "note": "unlisted reference/artifact file kept for inspection only; not treated as a paper source"})
+            warnings.append("unlisted auxiliary file %s ignored as a paper source" % rel_early)
+            continue
         suffix = fp.suffix.lower()
         data = None
         if suffix == ".json":
@@ -573,6 +747,17 @@ def load_corpus(source, case_data=None):
             known.add(item["paragraph_id"])
         paper_files.append({"file": rel, "source_id": sid, "paragraphs": len(paras)})
 
+    deferred_parsed = []
+    for fp in deferred_xml:
+        rel = _safe_rel(fp, base) if _is_under(fp, base) else fp.name
+        try:
+            paras = parse_xml_paragraphs(fp.read_bytes(), fp.name)
+        except (CorpusError, OSError) as exc:
+            auxiliary.append({"file": rel, "role": "auxiliary_xml", "readable": False, "source_id": None, "note": "XML copy could not be parsed; ignored as a paper source"})
+            warnings.append("auxiliary XML %s could not be parsed (%s); ignored as a paper source" % (rel, str(exc)[:80]))
+            continue
+        deferred_parsed.append({"file": rel, "paras": paras})
+
     ref_by_pid = {}
     for sid, bucket in paper_paras.items():
         for item in bucket:
@@ -581,6 +766,7 @@ def load_corpus(source, case_data=None):
     paragraphs = []
     seen = set()
     order = 0
+    mat_seen = {}
     if material_path is not None:
         try:
             index_data = read_json(material_path)
@@ -597,11 +783,12 @@ def load_corpus(source, case_data=None):
                 continue
             raw_paper = None
             if isinstance(raw, dict):
-                raw_paper = first_of(raw, ["source_id", "paper_id", "paper", "source", "document", "doc", "doi", "lookup", "_group_paper"])
+                raw_paper = first_of(raw, ["source_id", "paper_id", "paper_key", "paper", "source", "document", "doc", "work_id", "article_id", "article", "doi", "paper_doi", "lookup", "_group_paper"])
             sid = _resolve_ref(raw_paper, table) if raw_paper not in (None, "") else None
             if sid is None and rec["source_id"]:
                 sid = _resolve_ref(rec["source_id"], table)
             pid = rec["paragraph_id"]
+            pid_given = bool(pid)
             text = rec["text"]
             if sid is None:
                 cands = ref_by_pid.get(pid or "", [])
@@ -616,28 +803,39 @@ def load_corpus(source, case_data=None):
                 else:
                     sid = "unknown"
                     warnings.append("material index: cannot attribute paragraph %s to a paper; kept as source 'unknown'" % (pid or order))
+            pos = mat_seen.get(sid, 0)
+            bucket = paper_paras.get(sid, [])
+            if not text:
+                match = [item for item in bucket if item["paragraph_id"] == pid] if pid else []
+                if match:
+                    text = match[0]["text"]
+                    if not rec["section"]:
+                        rec["section"] = match[0].get("section", "")
+                elif pos < len(bucket):
+                    alt = bucket[pos]
+                    text = alt["text"]
+                    if not rec["section"]:
+                        rec["section"] = alt.get("section", "")
+                    if not pid_given:
+                        pid = alt["paragraph_id"]
+                    warnings.append("material index entry %d for %s had no text; filled from paper file paragraph %s by order" % (order, sid, alt["paragraph_id"]))
+                else:
+                    warnings.append("material index paragraph %s/%s has no text and no paper-file match; skipped" % (sid, pid or order))
+                    continue
             if not pid:
-                for item in paper_paras.get(sid, []):
+                for item in bucket:
                     if text and item["text"] == text:
                         pid = item["paragraph_id"]
                         break
                 if not pid:
                     pid = "%s-p%03d" % (sid, order)
                     warnings.append("material index entry %d has no paragraph_id; generated %s" % (order, pid))
-            if not text:
-                match = [item for item in paper_paras.get(sid, []) if item["paragraph_id"] == pid]
-                if match:
-                    text = match[0]["text"]
-                    if not rec["section"]:
-                        rec["section"] = match[0]["section"]
-                else:
-                    warnings.append("material index paragraph %s/%s has no text and no paper-file match; skipped" % (sid, pid))
-                    continue
             key = (sid, pid)
             if key in seen:
                 warnings.append("duplicate paragraph %s/%s; kept first" % key)
                 continue
             seen.add(key)
+            mat_seen[sid] = pos + 1
             paragraphs.append({"source_id": sid, "paragraph_id": pid, "text": text, "section": rec["section"], "order": order, "origin": rec["origin"]})
 
     ordered_sources = [rec["source_id"] for rec in sources]
@@ -657,6 +855,73 @@ def load_corpus(source, case_data=None):
             paragraphs.append(rec)
             by_key[key] = rec
 
+    for entry in deferred_parsed:
+        paras = entry["paras"]
+        rel = entry["file"]
+        if not paras:
+            auxiliary.append({"file": rel, "role": "auxiliary_xml", "readable": False, "source_id": None, "note": "XML copy has no paragraphs; ignored as a paper source"})
+            warnings.append("auxiliary XML %s has no paragraphs; ignored as a paper source" % rel)
+            continue
+        role = _guess_role(Path(rel).name)
+        target = None
+        if role:
+            for rec in sources:
+                if rec.get("role") == role:
+                    target = rec["source_id"]
+                    break
+        if target is None:
+            xids = {it["paragraph_id"] for it in paras}
+            overlap = {}
+            for p in paragraphs:
+                if p["paragraph_id"] in xids:
+                    overlap[p["source_id"]] = overlap.get(p["source_id"], 0) + 1
+            if len(overlap) == 1:
+                target = next(iter(overlap))
+        target_has_text = bool(target and any(p["source_id"] == target for p in paragraphs))
+        if target and not target_has_text:
+            for it in paras:
+                order += 1
+                paragraphs.append({"source_id": target, "paragraph_id": it["paragraph_id"], "text": it["text"], "section": it.get("section", ""), "order": order, "origin": rel})
+                paper_paras.setdefault(target, []).append({"paragraph_id": it["paragraph_id"], "text": it["text"], "section": it.get("section", ""), "origin": rel})
+            paper_files.append({"file": rel, "source_id": target, "paragraphs": len(paras), "role": "adopted_xml"})
+            warnings.append("XML %s adopted as paragraph text for %s because no other paragraph source was found" % (rel, target))
+            continue
+        matched, mismatches, mismatch_total = 0, [], 0
+        for it in paras:
+            found = None
+            if target:
+                for p in paragraphs:
+                    if p["source_id"] == target and p["paragraph_id"] == it["paragraph_id"]:
+                        found = p
+                        break
+            if found is None:
+                cand = [p for p in paragraphs if p["paragraph_id"] == it["paragraph_id"]]
+                if len(cand) == 1:
+                    found = cand[0]
+            if found is None:
+                cand = [p for p in paragraphs if p["text"] == it["text"]]
+                if len(cand) == 1:
+                    found = cand[0]
+            if found is None:
+                continue
+            matched += 1
+            if found["text"] != it["text"]:
+                mismatch_total += 1
+                if len(mismatches) < 3:
+                    mismatches.append({"paragraph_id": found["paragraph_id"], "xml_chars": len(it["text"]), "indexed_chars": len(found["text"])})
+        auxiliary.append({
+            "file": rel, "role": "auxiliary_xml", "readable": True, "source_id": target,
+            "paragraphs_in_file": len(paras), "matched_paragraphs": matched,
+            "text_mismatch_count": mismatch_total, "text_mismatches": mismatches,
+            "note": "raw XML copy kept for cross-checking only; not counted as a separate paper, paragraph or cross-paper evidence",
+        })
+        if matched < len(paras):
+            warnings.append("auxiliary XML %s: %d of %d paragraphs could not be matched to indexed paragraphs; kept for reference only" % (rel, len(paras) - matched, len(paras)))
+        if mismatch_total:
+            warnings.append("auxiliary XML %s: %d paragraph text variant(s) vs indexed text (first: %s); indexed material text is authoritative" % (rel, mismatch_total, mismatches[0]["paragraph_id"]))
+        if target is None:
+            warnings.append("auxiliary XML %s: no source matched by role or paragraph id; kept for reference only" % rel)
+
     if any(p["source_id"] == "unknown" for p in paragraphs) and "unknown" not in {rec["source_id"] for rec in sources}:
         sources.append({"source_id": "unknown", "role": "", "doi": "", "title": "", "authors": [], "license": "", "file": "", "sha256_claimed": "", "from_manifest": False, "hash_actual": None, "hash_match": None})
     if not paragraphs:
@@ -669,6 +934,7 @@ def load_corpus(source, case_data=None):
             "manifest": _safe_rel(manifest_path, base) if manifest_path else None,
             "material_index": _safe_rel(material_path, base) if material_path else None,
             "papers": paper_files,
+            "auxiliary": auxiliary,
         },
         "sources": sources,
         "paragraphs": paragraphs,
@@ -755,7 +1021,7 @@ def acronym_conflicts(corpus):
         conflicts.append({
             "kind": "acronym_conflict",
             "acronym": acr,
-            "expansions": [{"expansion": by_expansion[k][0]["expansion"], "source_id": by_expansion[k][0]["source_id"], "paragraph_id": by_expansion[k][0]["paragraph_id"], "quote": by_expansion[k][0]["quote"]} for k in keys],
+            "expansions": [{"expansion": by_expansion[k][0]["expansion"], "term": by_expansion[k][0]["acronym"], "source_id": by_expansion[k][0]["source_id"], "paragraph_id": by_expansion[k][0]["paragraph_id"], "quote": by_expansion[k][0]["quote"], "char_start": by_expansion[k][0]["char_start"], "char_end": by_expansion[k][0]["char_end"], "match": "exact"} for k in keys],
             "sources": sorted({d["source_id"] for d in items}),
             "reason": "same acronym has different expansions; these objects must not be merged",
         })

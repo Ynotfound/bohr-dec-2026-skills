@@ -80,7 +80,7 @@
 
 ## not_established[]：未建立的关系
 
-字段：`id`、`a`、`b`（端点 `key` 或编号）、`source_id`、`paragraph_id`、`quote`（说明“未做/未知”的原文）、`reason`（缺省为 `relation not established by the cited text`）。
+字段：`id`、`a`、`b`（端点 `key` 或编号）、`source_id`、`paragraph_id`、`quote`（说明“未做/未知”的原文）、`reason`（缺省为 `relation not established by the cited text`）。若 `quote` 在所指段落中定位不到，构建结果标记 `evidence_status: unverified` 与 `flags: [evidence_unverified]`，原引文移到 `claimed_quote`、`quote` 清空且不进入 `evidence` 索引，同时保留 `diagnostics` 与 `suggested_source`/`suggested_paragraph`/`suggested_quote`/`fuzzy_suggestion` 供回原文修正。
 
 ## queries[]：查询规格
 
@@ -95,7 +95,7 @@
 | `evidence` | `edge` 或 `node`（也可 `kind`） | 某条边/节点的完整证据链与条件证据 |
 | `node` | `node` 或 `name`、`type` 可选、`source_id` 可选 | 节点详情 |
 | `path` | `from`、`to`、`max_hops`、`relation_types`、`directed` | 两实体间路径 |
-| `conflicts` | 无 | 不合并、冲突与缩略语冲突汇总 |
+| `conflicts` | 无 | 不合并、冲突与缩略语冲突汇总；`evidence` 附带各条不合并证据与缩略语展开引文（按来源/段落/引文去重） |
 | `sources` | 无 | 来源论文与统计 |
 
 结果状态 `status`：`answered`（有结果）、`no_result`（合法但为空）、`ambiguous_ref`（引用匹配到多个对象，附候选）、`error`（未知类型或执行失败，`notes` 说明原因）。查询必须**实际执行**：`build` 调用 `kgquery.run_queries` 计算并写入 `queries.json`，`verify` 会重算比对。

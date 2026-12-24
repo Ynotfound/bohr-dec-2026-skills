@@ -14,7 +14,7 @@ description: "把两篇独立研究论文的段落索引与原文整理成证据
 
 ## 硬规则（先读再做）
 
-1. 两篇论文相互独立：根级 DOI/title/authors 只属于第一作者论文（primary），不得套用到第二篇；每个节点、每条边写明自己的 `source_id`。
+1. 两篇论文相互独立：根级 DOI/title/authors 只属于第一作者论文（primary），不得套用到第二篇；每个节点、每条边写明自己的 `source_id`。语料目录里另有原样 XML 副本（如 `secondary-publisher.xml`）时只用于核对段落文本，不算第三篇来源、不新增段落、不产生跨篇证据。
 2. `paragraph_id` 只用语料给出的 JATS 段落编号（如 `S1-p04`），不是 PDF 页码；`quote` 必须是该段原文的连续短片段（约 8–40 词），不要整段照抄。
 3. 不合并不同论文的工况、样本、数值结果；同一通用词（如 Tafel slope、ammonia oxidation）不等于同一物理对象；同一论文的多种格式不算跨论文证据。
 4. 合并必须有证据：`basis_kind` 仅限 `definition_in_text`、`cross_reference`、`metadata_identifier`、`same_paper_context`，且引文须能对应成员名称；仅凭名称相似一律拒绝；判不了记 `ambiguous`（pending），有冲突用 `keep_separate` 锁死。
@@ -27,7 +27,7 @@ description: "把两篇独立研究论文的段落索引与原文整理成证据
 | 位置 | 内容 |
 | --- | --- |
 | `/input/case.json` | 案例输入与 `output_contract` 声明 |
-| `/input/...` | 语料：`corpus-manifest.json`、`material.json`、`primary-material.json`、`secondary-material.json` 或题目等价文件 |
+| `/input/...` | 语料：`corpus-manifest.json`、`material.json`、`primary-material.json`、`secondary-material.json` 或题目等价文件；原样 XML 副本（如 `secondary-publisher.xml`）仅供核对 |
 | `/skills/weekly-skill` | 本 skill（只读） |
 | `/app/work` | 你的 `claims.json` 与中间产物 |
 | `/app/output/result.json` | 最终交付 |
@@ -40,8 +40,8 @@ description: "把两篇独立研究论文的段落索引与原文整理成证据
 2. **写声明** `/app/work/claims.json`：按 `references/schema.md` 写 `nodes`（同一实体每个提及一条：`key`/`name`/`type`/`source_id`/`paragraph_id`/`quote`）、`merges`、`relations`、`not_established`、`queries`（至少 3 个，覆盖 neighbors / search / cross_paper / undetermined / evidence 等类型）。只写原文确有的内容，段落编号抄自索引。
 3. **证据体检**：`kg.py bind --corpus <语料> --claims /app/work/claims.json`，逐条看 `verified` / `repaired` / `unverified` 与诊断（`suggested_source`、`suggested_paragraph`、`fuzzy_suggestion`），回到原文修正或删除。
 4. **构建**：`kg.py build --corpus <语料> --claims /app/work/claims.json --out /app/output [--case /input/case.json] [--previous <旧 graph.json>]`，写出 `graph.json`、`queries.json`、`nodes.csv`、`edges.csv`、`report.md`。被拒绝的声明与原因在 `graph.json.rejected`，不要绕过守卫硬写。
-5. **自检**：`kg.py verify --out /app/output --corpus <语料> --claims /app/work/claims.json`，要求 `ok: true`；它重绑全部引文、重算查询、重跑构建并比对字节一致。
-6. **落盘结果**：`kg.py emit --out /app/output --case /input/case.json`（默认写 `/app/output/result.json`），保留 `output_contract` 全部字段并带 `case_id`、`status`、`uncertainty`；无法映射的契约字段置 `null` 并列在 `_contract.unmapped`，需在说明中交代。先尽早落盘一份诚实结果，再迭代完善。
+5. **自检**：`kg.py verify --out /app/output --corpus <语料> --claims /app/work/claims.json [--case /input/case.json]`，要求 `ok: true`；它重绑全部引文（提及、边、合并/不合并/缩略语展开/not_established）、重算查询、重跑构建并比对字节一致。
+6. **落盘结果**：`kg.py emit --out /app/output --case /input/case.json [--corpus <语料>] [--claims /app/work/claims.json]`（默认写 `/app/output/result.json`；省略路径时自动探测 `/input` 语料与 `/app/work/claims.json`），保留 `output_contract` 全部字段并带 `case_id`、`status`、`uncertainty`。emit 先自检再定状态：通过 → `completed`；图存在但自检报错 → `partial`；`graph.json` 缺失/损坏 → 仍写出全部契约字段的诚实结果 `failed`（`graph: null`、原因进 `uncertainty.items`）。契约字段先精确别名映射，再做保守整词匹配（记入 `_contract.fuzzy`）；无法映射的置 `null` 并列在 `_contract.unmapped`，需在说明中交代。先尽早落盘一份诚实结果，再迭代完善。
 7. **迭代**：改声明后回第 3 步；用 `--previous` 传入旧 `graph.json`，让同一实体/边保留稳定的 `N###` / `E###` 编号。
 
 ## 规则如何映射到工具
@@ -53,14 +53,15 @@ description: "把两篇独立研究论文的段落索引与原文整理成证据
 
 ## 输出契约
 
-`result.json` 至少含：`case_id`、`status`、`sources`、`nodes`、`edges`、`merges`、`non_merges`、`conflicts`、`cross_paper_candidates`、`not_established`、`uncertainty`、`rejected`、`queries`、`evidence`、`stats`、`limitations`、`report`、`artifacts`、`approach`；字段别名映射见 `kgverify.FIELD_ALIASES`。只有完成构建并自检后才写 `status: completed`；输入缺口应写入 `uncertainty`。
+`result.json` 至少含：`case_id`、`status`、`sources`、`nodes`、`aliases`、`edges`、`merges`、`non_merges`、`conflicts`、`cross_paper_candidates`、`not_established`、`uncertainty`、`rejected`、`queries`、`evidence`、`stats`、`limitations`、`report`、`artifacts`、`status_detail`、`approach`；字段别名映射见 `kgverify.FIELD_ALIASES`。`conflicts` 为缩略语冲突与 `keep_separate` 判定的显式列表，`uncertainty` 为结构化对象（含可读 `items` 与 `count`），`artifacts` 不含 `result.json` 自身。只有构建完成且 emit 自检通过才写 `status: completed`；部分完成写 `partial`；未能产出图谱写 `failed`；输入缺口应写入 `uncertainty`。
 
 ## 限制与异常处置
 
 - 段落编号不是页码；缺少段落索引的 PDF 文本不要伪造 `paragraph_id`。
 - 公式仅限线性化文本；图片、图表像素、补充材料和底层数据不在范围内。
 - 引文只在同一 `source_id` 内修复，跨来源永不静默改写；`unverified` 声明会被拒绝并列入 `rejected`。
-- 语料缺文件、哈希不符或 JSON 损坏时 `kg.py` 非零退出并打印可读原因（退出码 2 = 语料/输入错误，1 = 校验未通过）；不要无视错误直接 `emit`。
+- 语料缺文件、哈希不符或 JSON 损坏时 `kg.py` 非零退出并打印可读原因（退出码 2 = 语料/输入错误或声明不合法，1 = 校验未通过，任何异常都不留裸 traceback）；不要无视错误直接 `emit`；emit 自身失败时也会留下 `status: failed` 的诚实结果供接管。
+- 语料目录里未列入清单的 XML/参考文件（如 `secondary-publisher.xml`）只做核对（`files.auxiliary`、`matched_paragraphs`、`text_mismatch_count` 与 warning），不算来源或段落；仅当某来源没有任何段落正文时才采用其文本。
 - `assets/` 是自造虚构示例（合成论文 S1/S2、演示 claims 与 gold），不代表真实论文，也不代表官方评分。
 
 ## 参考文件

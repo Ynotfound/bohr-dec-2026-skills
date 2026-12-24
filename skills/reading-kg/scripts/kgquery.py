@@ -366,9 +366,27 @@ def h_conflicts(view, params, out):
         "pending_merges": view.graph.get("pending_merges", []),
         "acronym_conflicts": view.graph.get("acronym_conflicts", []),
     }
+    seen = set()
+
+    def _add(ev):
+        if not isinstance(ev, dict) or not ev.get("quote"):
+            return
+        key = (ev.get("source_id"), ev.get("paragraph_id"), ev.get("quote"))
+        if key in seen:
+            return
+        seen.add(key)
+        out["evidence"].append(view.ev_from_dict(ev))
+
     for item in out["result"]["non_merges"]:
-        if item.get("quote"):
-            out["evidence"].append(view.ev_from_dict(item))
+        if not isinstance(item, dict):
+            continue
+        _add(item.get("evidence"))
+        for exp in item.get("expansions") or []:
+            _add(exp)
+    for ac in out["result"]["acronym_conflicts"]:
+        if isinstance(ac, dict):
+            for exp in ac.get("expansions") or []:
+                _add(exp)
     if not any(out["result"].values()):
         out["status"] = "no_result"
 

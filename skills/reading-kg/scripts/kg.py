@@ -95,13 +95,14 @@ def cmd_query(args):
 
 
 def cmd_verify(args):
-    res = kgverify.verify_directory(args.out, corpus_dir=args.corpus, claims_path=args.claims)
+    case_data = kgcorpus.read_json(args.case) if args.case else None
+    res = kgverify.verify_directory(args.out, corpus_dir=args.corpus, claims_path=args.claims, case_data=case_data)
     _print(res)
     return 0 if res["ok"] else 1
 
 
 def cmd_emit(args):
-    res = kgverify.emit_result(args.out, args.case, dest=args.dest)
+    res = kgverify.emit_result(args.out, args.case, dest=args.dest, corpus_dir=args.corpus, claims_path=args.claims)
     _print(res)
     return 0
 
@@ -139,12 +140,12 @@ def cmd_demo(args):
     }
     case_path = out / "case.json"
     case_path.write_text(kgbuild.dumps_json(case), encoding="utf8", newline="\n")
-    emitted = kgverify.emit_result(out, case_path, out / "result.json")
+    emitted = kgverify.emit_result(out, case_path, out / "result.json", corpus_dir=corpus_dir, claims_path=assets / "demo_claims.json")
     ver = kgverify.verify_directory(out, corpus_dir=corpus_dir, claims_path=assets / "demo_claims.json")
     summary = {
         "out": str(out), "files": files, "stats": graph["stats"],
         "verify_ok": ver["ok"], "verify_errors": ver["errors"], "verify_warnings": ver["warnings"],
-        "result": {"dest": emitted["dest"], "bytes": emitted["bytes"], "case_id": emitted["case_id"], "unmapped": emitted["unmapped"]},
+        "result": {"dest": emitted["dest"], "bytes": emitted["bytes"], "case_id": emitted["case_id"], "status": emitted["status"], "unmapped": emitted["unmapped"]},
         "compare": {k: {"pipeline": v["pipeline"], "naive": v["naive"]} for k, v in doc["table"].items()},
     }
     _print(summary)
@@ -176,11 +177,14 @@ def build_parser():
     s.add_argument("--out", required=True)
     s.add_argument("--corpus", help="corpus directory for evidence re-binding and rebuild comparison")
     s.add_argument("--claims", help="claims file for deterministic rebuild comparison")
+    s.add_argument("--case", help="case.json whose referenced materials should also be loaded")
     s.set_defaults(func=cmd_verify)
     s = sub.add_parser("emit", help="write result.json carrying case_id and all output_contract fields")
     s.add_argument("--out", required=True)
     s.add_argument("--case", required=True)
     s.add_argument("--dest", help="destination result.json path (default /app/output/result.json)")
+    s.add_argument("--corpus", help="corpus directory used to self-check before writing status (auto-detected when omitted)")
+    s.add_argument("--claims", help="claims file used for the rebuild check (auto-detected when omitted)")
     s.set_defaults(func=cmd_emit)
     s = sub.add_parser("compare", help="score guarded pipeline vs naive baseline against a gold set")
     s.add_argument("--corpus", required=True)
@@ -201,6 +205,12 @@ def main(argv=None):
         return args.func(args)
     except kgcorpus.CorpusError as exc:
         print("reading-kg error: %s" % exc, file=sys.stderr)
+        return 2
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        print("reading-kg error: %s: %s" % (type(exc).__name__, str(exc)[:300]), file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001 - never leave a raw traceback as the only diagnostic
+        print("reading-kg error: unexpected %s: %s" % (type(exc).__name__, str(exc)[:300]), file=sys.stderr)
         return 2
 
 

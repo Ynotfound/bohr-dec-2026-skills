@@ -197,7 +197,28 @@ def load_case(path):
         for m in data['materials']:
             if isinstance(m, dict):
                 nlow = str(m.get('name') or m.get('title') or m.get('id') or m.get('path') or '').lower()
-                txt = extract_text(m)
+                path_val = m.get('path') or m.get('file') or m.get('source')
+                txt = extract_text(m) if any(m.get(k) for k in ('text', 'content', 'body', 'markdown')) else ''
+                if not txt.strip() and isinstance(path_val, str):
+                    cand = base / path_val
+                    if cand.is_file():
+                        try:
+                            txt = cand.read_text('utf8')
+                        except (OSError, UnicodeDecodeError):
+                            txt = ''
+                if not txt.strip() and not isinstance(path_val, str):
+                    txt = extract_text(m)
+            elif isinstance(m, str):
+                cand = base / m
+                if '\n' not in m and len(m) < 260 and cand.is_file():
+                    nlow = Path(m).name.lower()
+                    try:
+                        txt = cand.read_text('utf8')
+                    except (OSError, UnicodeDecodeError):
+                        txt = ''
+                else:
+                    nlow = ''
+                    txt = extract_text(m)
             else:
                 nlow = ''
                 txt = extract_text(m)
@@ -550,6 +571,13 @@ def parse_editorial(raw_list, draft, sections):
                     if mid:
                         targets = mid
                         handled_outside = True
+                if not targets:
+                    m_tail = re.search(LX.OUTSIDE_ZH_TAIL, clause)
+                    if m_tail:
+                        mid = [_norm_section(x) for x in _match_section_names(m_tail.group(1))]
+                        if mid:
+                            targets = mid
+                            handled_outside = True
                 if handled_outside:
                     for s in targets:
                         for actual in add_sec(s, 'authorized_sections'):

@@ -51,7 +51,7 @@ TRIM_RULES = [
     ('C08', r'可以说[，,]?\s*', ''),
     ('C09', r'不难(?:看出|发现|注意到)[，,]?\s*', ''),
     ('C10', r'(?:客观|公允)(?:地)?(?:说|讲)[，,]?\s*', ''),
-    ('F16', r'(?:,\s*)?\b(?:to\s+(?:the\s+best\s+of\s+)?our\s+knowledge|as\s+far\s+as\s+we\s+know)\b\s*,?\s*', ''),
+    ('F16', r'(?:,\s*)?\b(?:to\s+(?:the\s+best\s+of\s+)?our\s+knowledge|as\s+far\s+as\s+we\s+know)\b\s*,?\s*', ' '),
     ('F17', r'^\s*(?:please\s+note|note)\s+that\s+', ''),
     ('F18', r'\bwe\s+(?:would\s+like|wish)\s+to\s+(?:note|mention|emphasi[sz]e|stress|point\s+out)\s+that\s+', ''),
     ('C11', r'(?:需要|必须|应当|应该)(?:说明|补充说明)的是?[，,]?\s*', ''),
@@ -60,7 +60,7 @@ TRIM_RULES = [
     ('F21', r'\bit\s+(?:should|must|may)\s+(?:also\s+)?be\s+(?:remembered|recalled)\b(?:\s*,\s*(?:however|nevertheless|nonetheless)\s*,)?\s+that\s+', ''),
     ('F22', r'\bit\s+(?:is|seems)\s+(?:also\s+)?(?:worth|interesting)\s+(?:(?:also\s+)?to\s+(?:emphasi[sz]e|stress|highlight|point\s+out)|(?:emphasi[sz]ing|stressing|highlighting|pointing\s+out))\b(?:\s*,\s*(?:however|nevertheless|nonetheless)\s*,)?\s+that\s+', ''),
     ('F23', r'\bit\s+is\s+(?:well|widely|generally)\s+known\s+that\s+', ''),
-    ('F24', r'\bas\s+(?:mentioned|noted|described|discussed|stated|shown)\s+(?:above|earlier|previously|before)\s*,?\s*', ''),
+    ('F24', r'(?:,\s*)?\bas\s+(?:mentioned|noted|described|discussed|stated|shown)\s+(?:above|earlier|previously|before)\s*,?\s*', ' '),
     ('F25', r'\b((?:may|might|could)\s+(?:also\s+)?)(?:potentially|possibly|perhaps|conceivably|probably|likely)\b\s*', r'\1'),
     ('F26', r'\b(?:potentially|possibly|perhaps|conceivably)\s+((?:may|might|could)\b)', r'\1'),
     ('C12', r'(?:值得(?:关注|强调|一提)|需要(?:关注|一提))的是[，,]?\s*', ''),
@@ -102,12 +102,14 @@ VAGUE_RETREAT = [
 
 ABSOLUTE_SUBJECT = r'\b(?:all\s+(?:patients|participants|samples|cases|subjects|settings|conditions|populations|contexts|groups|clinics|hospitals|centers|centres|sites)|every\s+(?:patient|participant|sample|case|subject|setting|condition|population|context|group|clinic|hospital|center|centre|site))\b'
 ABSOLUTE_SCOPE = r'\b(?:in|for|across|to|within|throughout)\s+all\s+(?:patients|participants|samples|cases|subjects|settings|conditions|populations|contexts|groups|clinics|hospitals|centers|centres|sites)\b|\b(?:in|for|across|to|within|throughout)\s+every\s+(?:patient|participant|sample|case|subject|setting|condition|population|context|group|clinic|hospital|center|centre|site)\b'
-ABSOLUTE_STRONG = r'\b(?:proves?|proved|proven|conclusively|definitively|without\s+exception|in\s+all\s+cases|universally|invariably|always|never|completely|entirely|totally|fully|definitive)\b'
+ABSOLUTE_STRONG = r'\b(?:proves?|proved|proven|conclusively|definitively|without\s+exception|in\s+all\s+cases|universally|invariably|always|never)\b'
 ABSOLUTE = ABSOLUTE_SUBJECT + '|' + ABSOLUTE_SCOPE + '|' + ABSOLUTE_STRONG
 CLAIM_PRED = r'\b(?:effective|efficacious|efficacy|beneficial|benefits?|benefited|benefitted|works?|worked|improves?|improved|reduces?|reduced|prevents?|prevented|eliminates?|eliminated|cures?|cured|protects?|protected|applicable|applies|apply|generaliz\w*|holds?|held|true|valid|reliable|recommended|warranted|justified|supported|equivalent|noninferior|outperforms?|demonstrates?|confirms?|establishes?|safe|feasible|preferred|indicated)\b'
 RETRACT_CLAUSE_HINT = r'\b(?:hold|holds|holding|apply|applies|generaliz\w*|mean|means|imply|implies|suggest|suggests|claim|claims|argue|argues|conclude|concludes|prove|proves|proven|universal\w*|definitive\w*|conclusive\w*|true|valid|warrant\w*|justif\w*|support\w*|represent\w*|reflect\w*|guarantee\w*|always|never|every|all|causal\w*|causality)\b|并不|并非|不能|无法|未必|不一定'
 RETRACTION = r'\b(?:however|although|though|but|yet|nevertheless|nonetheless)\b|\bcannot\s+be\s+generalized\b|\bdoes\s+not\s+(?:mean|imply|suggest)\s+that\b|\bnot\s+always\b|\bwe\s+do\s+not\s+(?:claim|argue|suggest)\b|\bshould\s+not\s+be\s+(?:taken|interpreted|read)\b|\bmay\s+not\s+(?:hold|apply|generalize)\b|\bnot\s+necessarily\b|并非所有|并不总能|并不能说明|不能推广|不适用于所有'
 DENIAL = r'\b(?:not\s+always|not\s+necessarily)\b|\b(?:may|might|could|does|do|should|is|are|was|were)\s+not\b|\bcannot\b|\bdo\s+not\b|\bdoes\s+not\b|并非|并不|不能|不一定|未必'
+FACTUAL_PROCEDURE = r'\b(?:was|were|are|is|had\s+been|have\s+been)\s+(?:measured|collected|obtained|recorded|enrolled|recruited|randomi[sz]ed|assigned|administered|screened|included|excluded|followed\s+up|analy[sz]ed|assessed|completed|received|evaluated|interviewed|surveyed)\b'
+FACTUAL_ACTIVE = r'^(?:\s*,\s*|\s+)(?:completed|received|underwent|provided|attended|returned|enrolled|participated|consisted)\b'
 SOFTEN_UNSAFE = r'\b(?:proves?|proved|proven|conclusively|definitively|without\s+exception|universally|invariably|always|never|entirely|totally|fully)\b|绝不'
 
 SOFT_HEDGE = [
@@ -251,9 +253,10 @@ RECOMMEND = [
 LOCK_HINT = r'(?:verbatim|unchanged|untouched|unmodified|unaltered|as[- ]is|as\s+written|as\s+originally\s+written|intact|do\s+not\s+(?:edit|change|alter|modify|touch|rewrite)|must\s+not\s+be\s+(?:changed|edited|altered|modified|rewritten)|should\s+not\s+be\s+(?:changed|edited|altered|modified|rewritten)|keep\b[^.]{0,40}\b(?:unchanged|verbatim|intact|as[- ]is|as\s+written|untouched)|leave\b[^.]{0,40}\b(?:unchanged|verbatim|intact|as[- ]is|untouched)|remain(?:s)?\b[^.]{0,20}\b(?:unchanged|intact|as[- ]is|verbatim)|no\s+(?:changes?|edits?)\s+(?:to|in)\b|不(?:要|得|可|能|应|许|准)?(?:修改|改动|更改|变更|编辑|润色|改变)|勿(?:修改|改动|编辑|动)|保持[^，。;；]{0,12}(?:原样|不变|完整|不变动)|保留[^，。;；]{0,12}(?:原样|不变)|(?:原样|完整)保留|保持不变|原封不动|逐字|锁定|授权外|超出授权)'
 KEEP_HINT = r'(?:must\s+keep|must\s+preserve|must\s+include|must\s+appear|保留|必须保留|必须包含|不得删除)'
 QUOTE_HINT = r'(?:quotation|quote|quoted|引文|引号|直接引用|原文引述)'
-SCOPE_HINT = r'(?:edit\s+only|only\s+(?:revise|edit|modify|change|rewrite)\b|only\s+(?:the\s+)?(?:discussion|results?|methods?|conclusions?|abstract|introduction|limitations?)\b|(?:revise|edit|modify|change|rewrite)\b[^.;]{0,40}\bonly\b|revise\s+only|limit\s+(?:changes|edits|revisions|modifications)\s+to|authori[sz]ed|only\s+within\b|only\s+(?:section|part|portion|area|subsection)\b[^.]{0,40}\b(?:revise|edit|change|modify|rewrite)\b|(?:revise|edit|change|modify|rewrite)\b[^.]{0,60}\bis\s+the\s+only\s+(?:section|part|portion|area)\b|仅修改|只修改|只需修改|只修订|仅修订|仅限|只限|限于|只(?:处理|编辑|改动)|(?:只|仅)(?:需(?:要)?|须)?(?:修改|润色|编辑|改动|修订|处理|改)|(?:修改|润色|编辑|改动|修订)\s*范围\s*(?:仅|只)?限(?:于)?)'
+SCOPE_HINT = r'(?:edit\s+only|only\s+(?:revise|edit|modify|change|rewrite|update)\b|only\s+(?:the\s+)?(?:discussion|results?|methods?|conclusions?|abstract|introduction|limitations?)\b|(?:revise|edit|modify|change|rewrite)\b[^.;]{0,40}\bonly\b|revise\s+only|limit(?:ed|s)?\s+to\b|limit(?:ed|s)?\s+(?:changes|edits|revisions|modifications|editing)\s+to\b|restrict\w*\b[^.;]{0,40}\bto\b|authori[sz]ed|only\s+within\b|only\s+(?:section|part|portion|area|subsection)\b[^.]{0,40}\b(?:revise|edit|change|modify|rewrite)\b|(?:revise|edit|change|modify|rewrite)\b[^.]{0,60}\bis\s+the\s+only\s+(?:section|part|portion|area)\b|仅修改|只修改|只需修改|只修订|仅修订|仅限|只限|限于|只(?:处理|编辑|改动)|(?:只|仅)(?:需(?:要)?|须)?(?:对|在|针对)?[^，。;；]{0,16}?(?:部分|章节|节)?(?:进行|做|作)?(?:修改|润色|编辑|改动|修订|处理|调整|改(?!进|善|变))|(?:修改|润色|编辑|改动|修订)\s*范围\s*(?:仅|只)?限(?:于)?)'
 OUTSIDE_HINT = r'\b(?:outside|except(?:\s+for)?|other\s+than|besides|beyond)\b'
 OUTSIDE_ZH = r'除了?([^，。;；]{0,24}?)(?:之外|以外|外)'
+OUTSIDE_ZH_TAIL = r'([^，。;；]{1,24}?)(?:之外|以外)(?:的)?(?:内容|部分|章节|段落|文本|地方)?(?:都|均)?(?:保持|不得|不要|不能|不可|不应|不)(?!变)'
 
 SECTION_NAMES = [
     'abstract', 'introduction', 'background', 'method', 'methods', 'materials and methods',

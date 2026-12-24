@@ -807,5 +807,127 @@ class RoundThreeTests(unittest.TestCase):
         self.assertTrue(verify(case, result)["ok"])
 
 
+class RoundFourTests(unittest.TestCase):
+    def test_multiline_wrapped_sentence_parsing_and_edit(self):
+        draft = (
+            DISC + "It is important to note\nthat fatigue fell by 12.4% (p = 0.03) in 120 adults.\n"
+            "The observed association may be attributable to\nunmeasured confounding.\n"
+        )
+        case, plan, revised, result = analyze(draft, records={"participants": "The trial enrolled 120 adults."})
+        body = [it for it in plan["items"] if it["action"] != "keep_structural"]
+        self.assertEqual(len(body), 2)
+        self.assertEqual(body[0]["action"], "trim")
+        self.assertIn("F01", body[0]["rules"])
+        self.assertEqual(body[1]["action"], "delete")
+        self.assertIn("V26", body[1]["rules"])
+        self.assertIn("Fatigue fell by 12.4% (p = 0.03) in 120 adults.", revised)
+        self.assertNotIn("unmeasured confounding", revised)
+        self.assertNotIn("It is important to note", revised)
+        self.assertEqual(result["status"], "complete")
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_f24_f16_leading_comma_spacing(self):
+        draft = DISC + "The samples, as shown previously, were collected at baseline. The trial, to our knowledge, enrolled 120 adults.\n"
+        case, plan, revised, result = analyze(draft, records={"participants": "The trial enrolled 120 adults."})
+        first = item_with(plan, "The samples")
+        self.assertEqual(first["action"], "trim")
+        self.assertIn("F24", first["rules"])
+        self.assertIn("The samples were collected at baseline.", revised)
+        self.assertNotIn("sampleswere", revised)
+        second = item_with(plan, "enrolled 120 adults")
+        self.assertEqual(second["action"], "trim")
+        self.assertIn("F16", second["rules"])
+        self.assertIn("The trial enrolled 120 adults.", revised)
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_weak_scope_factual_procedure_untouched(self):
+        draft = DISC + (
+            "All participants completed the 12-week follow-up and reported improved mobility. "
+            "All patients received standard care and improved over time. "
+            "In all patients, weight was measured and blood was drawn.\n"
+        )
+        case, plan, revised, result = analyze(draft, records={"participants": "The trial enrolled 120 adults."})
+        for needle in ("completed the 12-week", "received standard care", "weight was measured"):
+            self.assertEqual(item_with(plan, needle)["action"], "keep_clean", needle)
+        self.assertEqual(revised, draft)
+        self.assertEqual(result["status"], "complete")
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_adverb_facts_not_flagged_as_overclaims(self):
+        draft = DISC + "Data were fully anonymized before analysis. The manuscript was entirely written in English. All samples were completely processed before analysis.\n"
+        case, plan, revised, result = analyze(draft, records={"methods": "Samples were processed before analysis."})
+        for needle in ("fully anonymized", "entirely written", "completely processed"):
+            self.assertEqual(item_with(plan, needle)["action"], "keep_clean", needle)
+        self.assertEqual(revised, draft)
+        self.assertEqual(result["status"], "complete")
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_materials_list_path_entries_loaded(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            (base / "inputs").mkdir()
+            (base / "inputs" / "a.txt").write_text("It is important to note that fatigue fell by 12.4% (p = 0.03) in 120 adults.", encoding="utf8")
+            (base / "inputs" / "b.txt").write_text("Primary finding: fatigue fell by 12.4% (p = 0.03) in 120 adults.", encoding="utf8")
+            case_path = base / "case.json"
+            payload = {"case_id": "m-01", "materials": [
+                {"path": "inputs/a.txt", "name": "draft.md"},
+                {"path": "inputs/b.txt", "name": "research_notes.md"},
+            ]}
+            case_path.write_text(json.dumps(payload), encoding="utf8")
+            case = hx_case.load_case(case_path)
+            self.assertIn("fatigue fell by 12.4%", case["draft"])
+            self.assertTrue(case["records"])
+            plan, revised, result = engine_for(case)
+            self.assertEqual(item_with(plan, "fatigue fell")["action"], "trim")
+            self.assertIn("Fatigue fell by 12.4% (p = 0.03) in 120 adults.", revised)
+            self.assertTrue(verify(case, result)["ok"])
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            (base / "inputs").mkdir()
+            (base / "inputs" / "draft.md").write_text("It is worth noting that fatigue fell by 12.4%.", encoding="utf8")
+            case_path = base / "case.json"
+            case_path.write_text(json.dumps({"case_id": "m-02", "materials": ["inputs/draft.md"]}), encoding="utf8")
+            case2 = hx_case.load_case(case_path)
+            self.assertIn("fatigue fell by 12.4%", case2["draft"])
+
+    def test_editorial_limited_restricted_and_chinese_scope(self):
+        draft = (
+            "## Results\n\nIt is important to note that fatigue fell by 12.4% in 120 adults (p = 0.03).\n\n"
+            "## Discussion\n\nIt is worth noting that the mean fatigue score fell by 12.4% in 120 adults (p = 0.03).\n"
+        )
+        rec = {"primary_finding": "The mean fatigue score fell by 12.4% in 120 adults (p = 0.03)."}
+        for ed in ("Changes are limited to the Discussion section.",
+                   "Edits are restricted to the Discussion section.",
+                   "仅对讨论部分进行修改。",
+                   "讨论部分以外的内容保持不变。"):
+            case, plan, revised, result = analyze(draft, records=rec, editorial=[ed])
+            self.assertEqual(item_with(plan, "fatigue fell")["action"], "keep_out_of_scope", ed)
+            self.assertEqual(item_with(plan, "mean fatigue score")["action"], "trim", ed)
+            self.assertTrue(verify(case, result)["ok"], ed)
+
+    def test_contract_kept_alias_filled(self):
+        case, plan, revised, result = analyze(
+            DISC + "It is important to note that fatigue fell by 12.4% (p = 0.03) in 120 adults.\n",
+            records={"primary_finding": "Fatigue fell by 12.4% (p = 0.03) in 120 adults."},
+            contract={"required_fields": ["case_id", "result.text", "kept", "uncertainty", "edited_text"]},
+        )
+        self.assertEqual(result["kept"], result["result"]["kept"])
+        self.assertEqual(result["edited_text"], result["result"]["text"])
+        self.assertEqual(result["uncertainty"], result["uncertainties"])
+        self.assertEqual(result["status"], "complete")
+        self.assertTrue(verify(case, result)["ok"])
+
+    def test_weak_scope_claim_still_rewrites(self):
+        case, plan, revised, result = analyze(
+            DISC + "All patients improved over time.\n",
+            records={"participants": "The trial enrolled 40 adults."},
+        )
+        it = item_with(plan, "All patients improved")
+        self.assertEqual(it["action"], "rewrite")
+        self.assertEqual(it["rules"], ["OC2"])
+        self.assertIn("The patients analyzed improved over time.", revised)
+        self.assertTrue(verify(case, result)["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

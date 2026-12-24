@@ -89,23 +89,59 @@ def split_line_spans(line):
     return out
 
 
+LIST_OR_TABLE = re.compile(r'^\s*(?:[-*\u2022]\s+|\d+[.)]\s+|#|\|)')
+
+
 def split_sentences_with_offsets(text):
     out = []
+    lines = []
     pos = 0
     for li, line in enumerate(text.split('\n')):
-        line_start = pos
+        lines.append((li, pos, line))
         pos += len(line) + 1
-        if not line.strip():
-            continue
-        if is_heading(line):
-            s = line_start + (len(line) - len(line.lstrip()))
-            e = line_start + len(line.rstrip())
-            out.append({'text': text[s:e], 'start': s, 'end': e, 'line': li, 'heading': True})
-            continue
-        for a, b in split_line_spans(line):
+
+    def emit_span(line_idx, line_start, line_text):
+        for a, b in split_line_spans(line_text):
             s = line_start + a
             e = line_start + b
-            out.append({'text': text[s:e], 'start': s, 'end': e, 'line': li, 'heading': False})
+            out.append({'text': text[s:e], 'start': s, 'end': e, 'line': line_idx, 'heading': False})
+
+    buf_start = None
+    buf_end = None
+    buf_line = 0
+
+    def flush():
+        nonlocal buf_start, buf_end
+        if buf_start is None:
+            return
+        chunk = text[buf_start:buf_end]
+        for a, b in split_line_spans(chunk):
+            s = buf_start + a
+            e = buf_start + b
+            out.append({'text': text[s:e], 'start': s, 'end': e,
+                        'line': buf_line + chunk[:a].count('\n'), 'heading': False})
+        buf_start = None
+        buf_end = None
+
+    for li, start, line in lines:
+        if not line.strip():
+            flush()
+            continue
+        if is_heading(line):
+            flush()
+            s = start + (len(line) - len(line.lstrip()))
+            e = start + len(line.rstrip())
+            out.append({'text': text[s:e], 'start': s, 'end': e, 'line': li, 'heading': True})
+            continue
+        if LIST_OR_TABLE.match(line):
+            flush()
+            emit_span(li, start, line)
+            continue
+        if buf_start is None:
+            buf_start = start
+            buf_line = li
+        buf_end = start + len(line)
+    flush()
     return out
 
 

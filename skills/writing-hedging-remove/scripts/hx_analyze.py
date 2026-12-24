@@ -52,29 +52,48 @@ def apply_trims(text, candidates):
         a, b = c['start'], c['end']
         new = out[:a] + c['rep'] + out[b:]
         prefix = out[:a]
-        tail = new[a:a + 1]
-        if c['rep'] == '' and tail and tail.islower() and re.fullmatch(r'\s*(?:[-*\u2022]\s*)?', prefix):
-            new = new[:a] + tail.upper() + new[a + 1:]
+        if not c['rep'].strip() and re.fullmatch(r'\s*(?:[-*\u2022]\s*)?', prefix):
+            j = a
+            while j < len(new) and new[j].isspace():
+                j += 1
+            if j < len(new) and new[j].islower():
+                new = new[:j] + new[j].upper() + new[j + 1:]
         out = new
     if any(c['start'] == 0 for c in candidates):
         out = re.sub(r'^\s*[,;:]\s*', '', out)
     return _cleanup_spacing(out).strip()
 
 
+def _factual_after(text, end):
+    tail = text[end:end + 80]
+    if re.match(LX.FACTUAL_ACTIVE, tail, LX.I):
+        return True
+    return bool(re.search(LX.FACTUAL_PROCEDURE, tail, LX.I))
+
+
 def detect_overclaim(text):
     has_ret = bool(re.search(LX.RETRACTION, text, LX.I))
     has_denial = bool(re.search(LX.DENIAL, text, LX.I))
     strong = bool(re.search(LX.ABSOLUTE_STRONG, text, LX.I))
-    scope = bool(re.search(LX.ABSOLUTE_SCOPE, text, LX.I))
-    subject = bool(re.search(LX.ABSOLUTE_SUBJECT, text, LX.I))
+    scope_hits = list(re.finditer(LX.ABSOLUTE_SCOPE, text, LX.I))
+    subject_hits = list(re.finditer(LX.ABSOLUTE_SUBJECT, text, LX.I))
+    scope = bool(scope_hits)
+    subject = bool(subject_hits)
     pred_any = bool(re.search(LX.CLAIM_PRED, text, LX.I))
+    scope_claim = False
+    for m in scope_hits:
+        if pred_any and not _factual_after(text, m.end()):
+            scope_claim = True
+            break
     subject_claim = False
-    for m in re.finditer(LX.ABSOLUTE_SUBJECT, text, LX.I):
+    for m in subject_hits:
+        if _factual_after(text, m.end()):
+            continue
         if re.search(LX.CLAIM_PRED, text[m.end():], LX.I):
             subject_claim = True
             break
     same_sentence = has_ret and has_denial and (strong or scope or subject)
-    absolute = strong or (scope and pred_any) or subject_claim or same_sentence
+    absolute = strong or scope_claim or subject_claim or same_sentence
     return {'same_sentence': same_sentence, 'absolute': absolute, 'strong': strong,
             'scope_phrase': scope or subject, 'predicate': pred_any or subject_claim}
 
@@ -617,7 +636,9 @@ def build_result(case, plan, revised_text):
     aliases = {
         'text': revised_text, 'revised_text': revised_text, 'revised_draft': revised_text,
         'changes': changes, 'change_log': changes, 'major_changes': changes,
-        'evidence': result['evidence'], 'status': result['status'],
+        'evidence': result['evidence'], 'status': result['status'], 'kept': kept,
+        'kept_sentences': kept, 'edited_text': revised_text, 'final_text': revised_text,
+        'uncertainty': result['uncertainties'],
         'uncertainties': result['uncertainties'], 'case_id': case['case_id'],
     }
     for f in contract.get('required_fields', []):

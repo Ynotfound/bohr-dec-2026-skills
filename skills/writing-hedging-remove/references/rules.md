@@ -12,7 +12,7 @@
 - F05–F06：`to some extent`、`in a certain sense`、`generally speaking`
 - F07–F10：`needless to say`、`as is well known`、`it is generally believed that`、`as a matter of fact`
 - F11–F15：`somewhat`、`fairly`、`arguably`、`rather`（保留 `rather than`）、`quite`（保留 `quite a`）
-- F16：`to the best of our knowledge`、`to our knowledge`、`as far as we know`（含前置逗号）
+- F16：`to the best of our knowledge`、`to our knowledge`、`as far as we know`（含前置逗号；替换为空格并在句首只留空白时重排首字母大写）
 - F17：句首 `Please note that ...` / `Note that ...`
 - F18：`we would like/wish to note/mention/emphasize/stress/point out that ...`
 - F19：`Readers should bear/keep in mind that ...`
@@ -20,7 +20,7 @@
 - F21：`It should/must/may (also) be remembered/recalled (however,) that ...`
 - F22：`It is/seems (also) worth/interesting (also) to emphasize/stress/highlight/point out that ...` 或 `It is/seems (also) worth/interesting emphasizing/stressing/highlighting/pointing out that ...`（补足 F01 未覆盖的 `to stress/highlight/point out` 与 `stressing/highlighting/pointing out`）
 - F23：`It is well/widely/generally known that ...`
-- F24：`As mentioned/noted/described/discussed/stated/shown above/earlier/previously/before, ...`
+- F24：`As mentioned/noted/described/discussed/stated/shown above/earlier/previously/before, ...`（含句中前置逗号 `The data, as shown previously, were ...` → `The data were ...`，替换为空格避免词粘连）
 - F25：`may/might/could (also) potentially/possibly/perhaps/conceivably/probably/likely` → 保留 `may/might/could (also)`（冗余双限定收回为单条限定，`rep` 用反向引用 `\1`）
 - F26：`potentially/possibly/perhaps/conceivably may/might/could` → `may/might/could`
 - C01–C08（中文）：`值得注意的是`、`需要指出的是`、`需要强调的是`、`应当指出的是`、`众所周知/毋庸置疑/不可否认`、`某种程度上/一定程度上`、`一般来说`、`可以说`
@@ -28,7 +28,7 @@
 - C12–C13（中文）：`值得（关注/强调/一提）的是`、`需要（关注/一提）的是`、`必须/应当/应该指出/强调的是`
 - V30（从句级裁剪，仅当前面有逗号或连词时删除该从句；独立成句仍按 V06/V17 整句删除）：`..., (and/so/therefore/thus) these/the/our results/findings/data/estimates should be interpreted/viewed/considered/read/treated with/in caution`
 
-约束：引号内的片段不作为候选；位置重叠的候选去重；受保护句同样允许做此类纯填充删减（仅删片段）；裁剪位于句首时清理残留的前导 `,;:`；`rep` 含 `\1` 反向引用时按匹配展开（F25/F26）。
+分句：同一段落内被折行的连续文本先合并再分句（标题行、空行、列表/编号/表格行各自断开），偏移对应原文。约束：引号内的片段不作为候选；位置重叠的候选去重；受保护句同样允许做此类纯填充删减（仅删片段）；裁剪位于句首时清理残留的前导 `,;:`；`rep` 含 `\1` 反向引用时按匹配展开（F25/F26）；F16/F24 以单个空格作为替换以保留前后词边界，句首仅剩空白时自动大写后续首字母。
 
 ## 2. 无信息防御性套话（VAGUE_RETREAT，V01–V28 + 从句级 V30）
 
@@ -57,7 +57,7 @@
 ## 4. 夸大后撤回与绝对断言（OC1 / OC2 / OC3）
 
 - OC1：同句存在绝对断言且带撤回从句，如 `These findings prove that ...; however, this may not hold in all settings.`
-- OC2：同句仅有绝对断言。绝对断言分层判定（`detect_overclaim`）：`ABSOLUTE_STRONG`（proves/proved/proven/conclusively/definitively/without exception/in all cases/universally/invariably/always/never/completely/entirely/totally/fully/definitive）直接触发；`ABSOLUTE_SCOPE`（`in/for/across/to/within/throughout all X`、`... every X`）与 `ABSOLUTE_SUBJECT`（`all X`/`every X`）只在同句出现主张谓词 `CLAIM_PRED`（effective/efficacious/beneficial/works/improves/reduces/prevents/eliminates/cures/protects/applicable/applies/apply/generalizable/holds/true/valid/reliable/recommended/warranted/justified/supported/equivalent/noninferior/outperforms/demonstrates/confirms/establishes/safe/feasible/preferred/indicated 等）或同句含撤回时才视为强主张；纯事实句（如 `Weight was measured in all participants at baseline.`、`Serum samples were collected from every participant on day one.`）保持原样。收窄覆盖名词：cases/patients/participants/samples/subjects/settings/conditions/populations/contexts/groups/clinics/hospitals/centers/centres/sites。
+- OC2：同句仅有绝对断言。绝对断言分层判定（`detect_overclaim`）：`ABSOLUTE_STRONG`（proves/proved/proven/conclusively/definitively/without exception/in all cases/universally/invariably/always/never）直接触发（`completely/entirely/totally/fully` 等副词不再单独触发，`Data were fully anonymized...` 保持原样）；`ABSOLUTE_SCOPE`（`in/for/across/to/within/throughout all X`、`... every X`）与 `ABSOLUTE_SUBJECT`（`all X`/`every X`）只在同句出现主张谓词 `CLAIM_PRED`（effective/efficacious/beneficial/works/improves/reduces/prevents/eliminates/cures/protects/applicable/applies/apply/generalizable/holds/true/valid/reliable/recommended/warranted/justified/supported/equivalent/noninferior/outperforms/demonstrates/confirms/establishes/safe/feasible/preferred/indicated 等）或同句含撤回时才视为强主张；纯事实句（如 `Weight was measured in all participants at baseline.`、`Serum samples were collected from every participant on day one.`）保持原样；弱范围短语后紧跟 `FACTUAL_PROCEDURE`（`was/were measured/collected/enrolled/randomized/...`）或 `FACTUAL_ACTIVE`（` completed/received/underwent/...`）时按事实句处理（如 `All participants completed the 12-week follow-up and reported improved mobility.`、`In all patients, weight was measured and blood was drawn.` 不改写），真正的弱范围主张（如 `All patients improved over time.`、`Treatment was effective for all patients.`）仍按 OC2 收窄。收窄覆盖名词：cases/patients/participants/samples/subjects/settings/conditions/populations/contexts/groups/clinics/hospitals/centers/centres/sites。
 - 收窄流程 `resolve_overclaim`：
   1. 若句尾存在 `; however/but/yet/although/...` 且同时含否定撤回（DENIAL，如 `may not`、`cannot`、`did not`）与撤回语义提示 `RETRACT_CLAUSE_HINT`（hold/apply/generalize/true/always/every/all/prove/suggest/mean 等），删除该撤回从句；若句首为 `Although/Though/While/Whereas ...,` 且该从句同时含 DENIAL 与 `RETRACT_CLAUSE_HINT`，删除句首撤回从句并将剩余句首大写；
   2. 按 `SOFTEN_MAP` 定向收窄：`proves`→`indicates`、`prove`→`indicate`、`proved`→`indicated`、`proven`→`shown`、`conclusively/definitively/without exception` 删除、`universally/invariably` 删除、`completely eliminates`→`reduces`、`in all X`→`in the X analyzed`、`for all X`→`for the X analyzed`、`all X`→`the X analyzed`、`in every X`→`in each X analyzed`、`for every X`→`for each X analyzed`（X 见上列名词）；
@@ -80,4 +80,4 @@
 - 标题行（Markdown `#`、编号标题、常见章节名，含 `method`、`appendix`、`statistical analysis`、`figure legends`、`背景/方法学/统计方法/附录` 等变体）→ `keep_structural`；章节匹配使用规范键并兼容别名（如 `Discussion` ↔ `讨论`、`Methods` ↔ `方法/方法学`、`Funding` ↔ `基金`）。
 - 锁定章节（如 `Keep the Funding section verbatim.`）→ `keep_locked`；引号锁定（如 `Do not alter the quotations in the Limitations paragraph.`）→ 引号与锁定片段所在句 `keep_locked`；编辑要求中的锁定引文/章节记录为 `E*` 证据（`editorial_requirement`）。
 - 授权范围（如 `Revise only the Discussion section; keep all other sections unchanged.`、`Revise the Discussion only.`、`Revise the Discussion section, but leave the Introduction as-is.`、`Do not change anything outside the Discussion section.`、`除讨论部分外，其余章节保持原样。`）→ 仅授权章节可改，其余句子 `keep_out_of_scope`；`outside/except/other than the X` 表示 X 之外不可改（即仅 X 可改），并与 `only X`、`except X` 等语义合并；编辑要求中的范围外说明记录为 `E*` 证据。
-- 编辑要求解析：支持编号与项目符号（`1.`、`-`、`*`、`•`）、中英文混写与多行条目；每条要求经 `split_editorial_clauses` 切分——句号后接指令词（Keep/Leave/Do not/Revise/Only/All other/... 或中文 保持/保留/不要/其余/仅/只/修改/...）即拆句，中文句号同样处理，再按分号切分，最后按逗号切分（同一片段同时含范围与锁定提示，或后续片段以指令词开头，如 `Revise only the Discussion, keep all other sections unchanged.`；逗号切分对成对引号内的逗号免疫）；「其余/其他章节/rest of/remaining/all other/everything else」记入 `lock_rest`，含 LOCK_HINT 时只置 `lock_rest` 而不锁定被点名的章节；若未授权任何章节且 `lock_rest` 为真则整稿锁定并在 notes 说明。锁定/保留片段若不含引号，则取冒号后的尾串 `colon_tail`（≥15 字符、单行、逐字出现在稿件中且不含章节名）记为逐字锁定文本；章节别名支持反向匹配（如中文要求 `只修改讨论部分` 命中英文稿件 `discussion` 章节）；每条要求独立判定锁定/引号/保留/范围语义，并绑定到对应章节或引号片段；`load_case` 同时支持 `case.json` 内 `materials` 列表与不带 `draft` 字段的唯一材料兜底。
+- 编辑要求解析：支持编号与项目符号（`1.`、`-`、`*`、`•`）、中英文混写与多行条目；每条要求经 `split_editorial_clauses` 切分——句号后接指令词（Keep/Leave/Do not/Revise/Only/All other/... 或中文 保持/保留/不要/其余/仅/只/修改/...）即拆句，中文句号同样处理，再按分号切分，最后按逗号切分（同一片段同时含范围与锁定提示，或后续片段以指令词开头，如 `Revise only the Discussion, keep all other sections unchanged.`；逗号切分对成对引号内的逗号免疫）；「其余/其他章节/rest of/remaining/all other/everything else」记入 `lock_rest`，含 LOCK_HINT 时只置 `lock_rest` 而不锁定被点名的章节；若未授权任何章节且 `lock_rest` 为真则整稿锁定并在 notes 说明。范围限定另支持 `Changes are limited to the X` / `Edits are restricted to the X`（`limit(?:ed|s)? to`、`restrict...to`）、中文 `仅对X进行修改`（`仅/只 + 对/在/针对 + 章节 + 进行/做 + 修改/编辑/改动/...`）与 `X以外的内容保持不变`（`OUTSIDE_ZH_TAIL`，捕获 `以外/之外` 前的章节名并记为授权章节）。锁定/保留片段若不含引号，则取冒号后的尾串 `colon_tail`（≥15 字符、单行、逐字出现在稿件中且不含章节名）记为逐字锁定文本；章节别名支持反向匹配（如中文要求 `只修改讨论部分` 命中英文稿件 `discussion` 章节）；每条要求独立判定锁定/引号/保留/范围语义，并绑定到对应章节或引号片段；`load_case` 同时支持 `case.json` 内 `materials` 列表与不带 `draft` 字段的唯一材料兜底；`materials` 列表元素可为文本、对象或指向文件的路径（字符串路径或 `{path, name}` 对象，相对 `case.json` 所在目录读取，按 `name`/文件名线索归类）。

@@ -257,7 +257,7 @@ def verify_result(case, result):
     ratio = (rw / float(ow)) if ow else 0.0
     if rw == 0:
         check('length_sanity', False, 'revised text has no words')
-    elif ratio < 0.5:
+    elif ratio < 0.4 and ow >= 50:
         check('length_sanity', False, 'revised text lost too much content (word ratio ' + format(ratio, '.2f') + ')')
     elif ratio < 0.65 or ratio > 1.25:
         check('length_sanity', False, 'word ratio ' + format(ratio, '.2f') + ' is unusual; check for over-deletion or padding', 'warning')

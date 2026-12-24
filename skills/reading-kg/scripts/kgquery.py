@@ -346,8 +346,9 @@ def h_evidence(view, params, out):
         e = view.edges[ids[0]]
         out["result"] = {"kind": "edge", "record": dict(e)}
         out["evidence"].append(view.ev_from_edge(e))
-        if isinstance(e.get("condition_evidence"), dict):
-            out["evidence"].append(view.ev_from_dict(e["condition_evidence"]))
+        cond_ev = e.get("condition_evidence")
+        if isinstance(cond_ev, dict) and cond_ev.get("quote"):
+            out["evidence"].append(view.ev_from_dict(cond_ev))
         return
     st, ids = view.resolve_node(ref, params.get("source_id"))
     if st != "ok":

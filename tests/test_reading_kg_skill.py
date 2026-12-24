@@ -830,7 +830,7 @@ class TestRobustnessAndHonesty(unittest.TestCase):
             v = json.loads(r3.stdout)
             self.assertTrue(v["ok"], v["errors"])
             self.assertEqual(v["checks"]["rebind"], {"mentions": 16, "edges": 8, "repaired": 0})
-            self.assertEqual(v["checks"]["rebind_evidence"], {"merge_evidence": 6, "non_merge_evidence": 1, "conflict_expansions": 2, "not_established_evidence": 2, "repaired": 0})
+            self.assertEqual(v["checks"]["rebind_evidence"], {"condition_evidence": 4, "merge_evidence": 6, "non_merge_evidence": 1, "conflict_expansions": 2, "not_established_evidence": 2, "repaired": 0})
 
     def test_cli_bad_claims_and_emit_failed_fallback(self):
         with tempfile.TemporaryDirectory() as td:
@@ -893,6 +893,137 @@ class TestRobustnessAndHonesty(unittest.TestCase):
         self.assertTrue(res["evidence"])
         self.assertTrue(all(e.get("quote") and e.get("paragraph_id") for e in res["evidence"]))
         self.assertIn("Vanadium xerogel (VX)", {e["quote"] for e in res["evidence"]})
+
+    def test_unverified_keep_separate_and_condition_evidence_excluded(self):
+        claims = demo_claims()
+        claims["merges"].append({"id": "M10", "members": ["n_vxgel", "n_vxfilm"], "decision": "keep_separate", "basis": "different objects", "source_id": "S1", "paragraph_id": "S1-p01", "quote": "this keep-separate sentence is not in the paragraph"})
+        claims["relations"].append({"id": "r_cond", "type": "COMPARES_WITH", "source": "n_vxfilm", "target": "n_vxgel", "source_id": "S2", "paragraph_id": "S2-p04", "quote": "Under these conditions, the VX film outperformed the vanadium xerogel benchmark, which was measured at 60 degrees C.", "attribution": "author", "condition": "in 1.0 M KOH", "condition_evidence": {"source_id": "S2", "paragraph_id": "S2-p04", "quote": "this phrase is absent from S2-p04 text"}})
+        g = demo_graph(claims=claims)
+        nm = {m["id"]: m for m in g["non_merges"]}
+        ev = nm["M10"]["evidence"]
+        self.assertEqual(nm["M10"]["evidence_status"], "unverified")
+        self.assertEqual((ev["status"], ev["quote"], ev["char_start"], ev["claimed_quote"]), ("unverified", "", None, "this keep-separate sentence is not in the paragraph"))
+        self.assertTrue(ev["diagnostics"])
+        self.assertIn("fuzzy_suggestion", ev)
+        cond = edge_by_claim(g, "r_cond")
+        ce = cond["condition_evidence"]
+        self.assertIn("condition_evidence_unverified", cond["flags"])
+        self.assertEqual((ce["status"], ce["quote"], ce["char_start"], ce["claimed_quote"]), ("unverified", "", None, "this phrase is absent from S2-p04 text"))
+        items = kgverify.evidence_index(g)
+        self.assertFalse(any(x["owner"] == "M10" for x in items))
+        self.assertFalse(any(x["owner"] == cond["id"] and x["kind"] == "condition_evidence" for x in items))
+        q = kgquery.run_queries(g, [{"id": "QE", "ask": "condition evidence", "type": "evidence", "params": {"edge": "r_cond"}}])[0]
+        self.assertEqual(len(q["evidence"]), 1)
+        self.assertTrue(all(e.get("quote") for e in q["evidence"]))
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "out"
+            kgbuild.write_outputs(g, out)
+            cp = Path(td) / "claims.json"
+            cp.write_text(json.dumps(claims), encoding="utf8", newline="\n")
+            res = kgverify.verify_directory(out, corpus_dir=str(CORPUS), claims_path=str(cp))
+            self.assertTrue(res["ok"], res["errors"])
+            self.assertEqual(res["checks"]["rebind_evidence"]["non_merge_evidence"], 1)
+            self.assertEqual(res["checks"]["rebind_evidence"]["condition_evidence"], 4)
+
+    def test_condition_evidence_indexed_and_rebound(self):
+        g = demo_graph()
+        items = kgverify.evidence_index(g)
+        ce = [x for x in items if x["kind"] == "condition_evidence"]
+        owners = {e["id"] for e in g["edges"] if (e.get("condition_evidence") or {}).get("quote")}
+        self.assertEqual(len(ce), 4)
+        self.assertEqual({x["owner"] for x in ce}, owners)
+        self.assertTrue(all(x["quote"] and x["paragraph_id"] and x["doi"] for x in ce))
+        self.assertTrue(all("condition evidence" in x["detail"] for x in ce))
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "out"
+            write_valid(out, graph=g)
+            gg = json.loads((out / "graph.json").read_text(encoding="utf8"))
+            for e in gg["edges"]:
+                if e.get("condition_evidence"):
+                    e["condition_evidence"]["quote"] = "fabricated condition evidence"
+                    break
+            (out / "graph.json").write_text(kgbuild.dumps_json(gg), encoding="utf8", newline="\n")
+            v = kgverify.verify_directory(out, corpus_dir=str(CORPUS))
+            self.assertFalse(v["ok"])
+            self.assertTrue(any(e.startswith("condition_evidence_quote_unverified") for e in v["errors"]), v["errors"])
+            self.assertEqual(v["checks"]["rebind_evidence"]["condition_evidence"], 4)
+
+
+    def test_emit_auto_fallback_for_claims_drift_and_case_attachments(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            corpus_dir = tmp / "input"
+            shutil.copytree(CORPUS, corpus_dir)
+            work = tmp / "work"
+            work.mkdir()
+            wc = work / "claims.json"
+            shutil.copy(CLAIMS, wc)
+            out = tmp / "out"
+            case_path = corpus_dir / "case.json"
+            case_path.write_text(json.dumps({"case_id": "drift-case", "output_contract": ["status", "nodes", "entity_types", "relation_types", "input_id"]}), encoding="utf8", newline="\n")
+            r = subprocess.run([sys.executable, "-B", str(SCRIPTS / "kg.py"), "build", "--corpus", str(corpus_dir), "--claims", str(wc), "--out", str(out)], cwd=str(ROOT), capture_output=True, text=True, encoding="utf8", errors="replace")
+            self.assertEqual(r.returncode, 0, r.stderr[-400:])
+            edited = json.loads(wc.read_text(encoding="utf8"))
+            edited["nodes"].append({"key": "n_extra", "name": "VX-17", "type": "material", "source_id": "S1", "paragraph_id": "S1-p01", "quote": "Vanadium xerogel (VX) electrodes were tested for ammonia oxidation in alkaline electrolyte."})
+            wc.write_text(json.dumps(edited), encoding="utf8", newline="\n")
+            res = kgverify.emit_result(out, case_path, dest=out / "result.json")
+            self.assertEqual(res["status"], "completed")
+            self.assertEqual(res["verification"]["basis"], "without_rebuild")
+            self.assertEqual((res["verification"]["corpus_checked"], res["verification"]["claims_checked"]), (True, False))
+            result = json.loads((out / "result.json").read_text(encoding="utf8"))
+            sd = result["status_detail"]["verification"]
+            self.assertEqual(sd["basis"], "without_rebuild")
+            self.assertTrue(any("byte-identically" in n for n in sd["notes"]))
+            self.assertEqual(result["_contract"]["mapping"]["entity_types"], "entity_types")
+            self.assertEqual(result["_contract"]["mapping"]["relation_types"], "relation_types")
+            self.assertEqual(result["_contract"]["mapping"]["input_id"], "case_id")
+            self.assertIn("material", result["entity_types"])
+            self.assertIn("HAS_METRIC", result["relation_types"])
+            g = json.loads((out / "graph.json").read_text(encoding="utf8"))
+            g["nodes"][0]["mentions"][0]["quote"] = "fabricated mention"
+            (out / "graph.json").write_text(kgbuild.dumps_json(g), encoding="utf8", newline="\n")
+            res_bad = kgverify.emit_result(out, case_path, dest=out / "result_bad.json")
+            self.assertEqual(res_bad["status"], "partial")
+            self.assertEqual(res_bad["verification"]["basis"], "failed")
+            shutil.copy(CLAIMS, wc)
+            out2 = tmp / "out2"
+            r2 = subprocess.run([sys.executable, "-B", str(SCRIPTS / "kg.py"), "build", "--corpus", str(corpus_dir), "--claims", str(wc), "--out", str(out2)], cwd=str(ROOT), capture_output=True, text=True, encoding="utf8", errors="replace")
+            self.assertEqual(r2.returncode, 0, r2.stderr[-400:])
+            shared = tmp / "shared"
+            shared.mkdir()
+            (shared / "appendix.json").write_text(json.dumps({"source_id": "S3", "paragraphs": [{"paragraph_id": "S3-p01", "text": "Extra appendix paragraph about a different catalyst."}]}), encoding="utf8", newline="\n")
+            case_path.write_text(json.dumps({"case_id": "attach-case", "output_contract": ["status", "nodes"], "materials": ["../shared/appendix.json"]}), encoding="utf8", newline="\n")
+            res2 = kgverify.emit_result(out2, case_path, dest=out2 / "result.json", corpus_dir=str(corpus_dir), claims_path=str(wc))
+            self.assertEqual(res2["status"], "completed")
+            self.assertEqual(res2["verification"]["basis"], "full")
+            result2 = json.loads((out2 / "result.json").read_text(encoding="utf8"))
+            self.assertEqual(result2["status_detail"]["verification"]["corpus_checked"], True)
+            self.assertTrue(any("without extra case.json attachments" in n for n in result2["status_detail"]["verification"]["notes"]))
+
+    def test_material_index_grouped_by_role_keys(self):
+        base = kgcorpus.load_corpus(str(CORPUS))
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            for sid, fname in (("S1", "paper_one.json"), ("S2", "paper_two.json")):
+                rows = [{"pid": p["paragraph_id"], "section": p["section"], "text": p["text"]} for p in base["paragraphs"] if p["source_id"] == sid]
+                (d / fname).write_text(json.dumps({"paper_id": sid, "paragraphs": rows}), encoding="utf8", newline="\n")
+            manifest = {"papers": [
+                {"source_id": "S1", "role": "primary", "doi": "10.5555/role.a", "title": "Paper One", "file": "paper_one.json"},
+                {"source_id": "S2", "role": "secondary", "doi": "10.5555/role.b", "title": "Paper Two", "file": "paper_two.json"},
+            ]}
+            (d / "corpus-manifest.json").write_text(json.dumps(manifest), encoding="utf8", newline="\n")
+            (d / "material.json").write_text(json.dumps({"paragraphs": {
+                "primary": [p["paragraph_id"] for p in base["paragraphs"] if p["source_id"] == "S1"],
+                "secondary": [p["paragraph_id"] for p in base["paragraphs"] if p["source_id"] == "S2"],
+            }}), encoding="utf8", newline="\n")
+            c = kgcorpus.load_corpus(str(d))
+            self.assertEqual([s["source_id"] for s in c["sources"]], ["S1", "S2"])
+            self.assertEqual(c["stats"]["per_source"], {"S1": 7, "S2": 6})
+            self.assertEqual(c["stats"]["paragraphs"], 13)
+            self.assertEqual(c["warnings"], [])
+            self.assertEqual([p["paragraph_id"] for p in c["paragraphs"] if p["source_id"] == "S2"], [p["paragraph_id"] for p in base["paragraphs"] if p["source_id"] == "S2"])
+            self.assertEqual(kgcorpus._build_resolver(c["sources"]).get("primary"), "S1")
+            self.assertEqual(kgcorpus._build_resolver(c["sources"]).get("paper2"), "S2")
 
 
 if __name__ == '__main__':

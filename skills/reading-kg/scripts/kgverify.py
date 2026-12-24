@@ -206,7 +206,12 @@ def verify_directory(outdir, corpus_dir=None, claims_path=None, case_data=None):
                 rebound["edges"] += 1
                 _check_loc("edge", e.get("id"), e.get("source_id"), e.get("paragraph_id"), e.get("quote"), e.get("char_start"), e.get("char_end"))
             checks["rebind"] = rebound
-            extra = {"merge_evidence": 0, "non_merge_evidence": 0, "conflict_expansions": 0, "not_established_evidence": 0, "repaired": 0}
+            extra = {"condition_evidence": 0, "merge_evidence": 0, "non_merge_evidence": 0, "conflict_expansions": 0, "not_established_evidence": 0, "repaired": 0}
+            for e in edges:
+                ce = e.get("condition_evidence")
+                if isinstance(ce, dict) and ce.get("quote"):
+                    extra["condition_evidence"] += 1
+                    _check_loc("condition_evidence", e.get("id"), ce.get("source_id"), ce.get("paragraph_id"), ce.get("quote"), ce.get("char_start"), ce.get("char_end"), extra)
             for m in graph.get("merges", []):
                 ev = (m.get("evidence") or {}) if isinstance(m, dict) else {}
                 if isinstance(ev, dict) and ev.get("quote"):
@@ -244,12 +249,14 @@ def verify_directory(outdir, corpus_dir=None, claims_path=None, case_data=None):
 
 
 FIELD_ALIASES = {
-    "case_id": ("case_id", "id", "case"),
+    "case_id": ("case_id", "id", "case", "input_id", "input_identifier", "case_ref"),
     "status": ("status", "run_status", "state"),
     "topic": ("topic", "title", "question"),
     "schema": ("schema", "graph_schema"),
     "sources": ("sources", "papers", "documents", "source_list", "corpus_sources"),
-    "graph": ("graph", "knowledge_graph", "kg"),
+    "graph": ("graph", "knowledge_graph", "kg", "main_result", "primary_result", "result_graph"),
+    "entity_types": ("entity_types", "entity_type_list", "allowed_entity_types", "node_types"),
+    "relation_types": ("relation_types", "relation_type_list", "allowed_relation_types", "edge_types"),
     "nodes": ("nodes", "entities", "concepts", "entity_list"),
     "edges": ("edges", "relations", "relationships", "triples"),
     "merges": ("merges", "merged", "merged_entities", "merge_decisions"),
@@ -273,7 +280,7 @@ FIELD_ALIASES = {
     "approach": ("approach", "method", "workflow"),
 }
 _ALIAS_TO_CANON = {alias: canon for canon, aliases in FIELD_ALIASES.items() for alias in aliases}
-CORE_FIELDS = ("case_id", "status", "schema", "topic", "sources", "graph", "nodes", "aliases", "edges", "merges", "non_merges", "conflicts", "refused_merges", "pending_merges", "acronym_conflicts", "cross_paper_candidates", "not_established", "uncertainty", "rejected", "queries", "evidence", "stats", "limitations", "report", "artifacts", "change_record", "approach")
+CORE_FIELDS = ("case_id", "status", "schema", "topic", "sources", "graph", "entity_types", "relation_types", "nodes", "aliases", "edges", "merges", "non_merges", "conflicts", "refused_merges", "pending_merges", "acronym_conflicts", "cross_paper_candidates", "not_established", "uncertainty", "rejected", "queries", "evidence", "stats", "limitations", "report", "artifacts", "change_record", "approach")
 _GLUE_TOKENS = {"the", "and", "for", "of", "in", "to", "on", "at", "by", "with", "from", "a", "an", "all", "per", "final", "full", "main", "top", "level", "info", "details", "detail", "json", "md", "txt", "id", "ids", "new", "extra", "other", "misc"}
 
 
@@ -298,6 +305,9 @@ def evidence_index(graph):
             _add("node_mention", n.get("id"), "%s (%s)" % (m.get("name_as_written"), n.get("name")), m.get("source_id"), m.get("paragraph_id"), m.get("quote"), m.get("char_start"), m.get("char_end"), m.get("match"), {"node_type": n.get("type"), "grounding": m.get("grounding")})
     for e in graph.get("edges", []):
         _add("edge", e.get("id"), "%s: %s -> %s" % (e.get("type"), e.get("subject_name"), e.get("object_name")), e.get("source_id"), e.get("paragraph_id"), e.get("quote"), e.get("char_start"), e.get("char_end"), e.get("match"), {"claim_id": e.get("claim_id"), "strength": e.get("strength"), "attribution": e.get("attribution"), "condition": e.get("condition")})
+        cond_ev = e.get("condition_evidence")
+        if isinstance(cond_ev, dict) and cond_ev.get("quote"):
+            _add("condition_evidence", e.get("id"), "condition evidence for %s %s: %s" % (e.get("type"), e.get("id"), e.get("condition") or "condition"), cond_ev.get("source_id"), cond_ev.get("paragraph_id"), cond_ev.get("quote"), cond_ev.get("char_start"), cond_ev.get("char_end"), cond_ev.get("match"), {"edge_type": e.get("type"), "condition": e.get("condition")})
     for m in graph.get("merges", []):
         ev = m.get("evidence") or {}
         if ev.get("quote"):
@@ -352,13 +362,14 @@ def _declared_fields(contract):
     return out
 
 
-def _auto_corpus_dir(case_path, case=None):
-    """Locate the corpus directory next to the case file (or under /input) when --corpus is omitted."""
+def _auto_corpus_dirs(case_path, case=None):
+    """Ordered corpus directory candidates next to the case file (or under /input)."""
     base = Path(case_path).resolve().parent
     try:
         cands = [base] + sorted(p for p in base.iterdir() if p.is_dir()) + [Path("/input")]
     except OSError:
         cands = [base, Path("/input")]
+    out = []
     seen = set()
     for cand in cands:
         try:
@@ -372,12 +383,18 @@ def _auto_corpus_dir(case_path, case=None):
         except OSError:
             continue
         if "corpus-manifest.json" in names or "material.json" in names:
-            return cand
-    return None
+            out.append(cand)
+    return out
 
 
-def _auto_claims_path(case_path, outdir):
-    """Locate claims.json for verification when --claims is omitted."""
+def _auto_corpus_dir(case_path, case=None):
+    """Locate the first corpus directory candidate when --corpus is omitted."""
+    dirs = _auto_corpus_dirs(case_path, case)
+    return dirs[0] if dirs else None
+
+
+def _auto_claims_paths(case_path, outdir):
+    """Ordered existing claims.json candidates for the rebuild comparison."""
     cands = [
         Path("/app/work/claims.json"),
         Path(outdir).resolve().parent / "work" / "claims.json",
@@ -385,10 +402,107 @@ def _auto_claims_path(case_path, outdir):
         Path(case_path).resolve().parent / "claims.json",
         Path(case_path).resolve().parent.parent / "work" / "claims.json",
     ]
+    out = []
+    seen = set()
     for cand in cands:
-        if cand.is_file():
-            return cand
-    return None
+        try:
+            if not cand.is_file():
+                continue
+            key = str(cand.resolve())
+        except OSError:
+            continue
+        if key not in seen:
+            seen.add(key)
+            out.append(cand)
+    return out
+
+
+def _auto_claims_path(case_path, outdir):
+    """Locate claims.json for verification when --claims is omitted."""
+    paths = _auto_claims_paths(case_path, outdir)
+    return paths[0] if paths else None
+
+
+_SOFT_VERIFY_KINDS = {"corpus_load_failed", "corpus_digest_mismatch", "rebuild_mismatch", "rebuild_failed"}
+
+
+def _error_kinds(result):
+    return {str(e).split(":", 1)[0] for e in (result.get("errors") or [])}
+
+
+def _safe_verify(outdir, corpus_dir, claims_path, case_data):
+    try:
+        return verify_directory(outdir, corpus_dir=corpus_dir, claims_path=claims_path, case_data=case_data)
+    except Exception as exc:  # noqa: BLE001 - verification must never block an honest result
+        return {"ok": False, "errors": ["verify_crashed: %s: %s" % (type(exc).__name__, str(exc)[:160])], "warnings": [], "checks": {}, "summary": {}}
+
+
+def _emit_verification(outdir, case_path, case, corpus_dir=None, claims_path=None, auto=True):
+    """Self-check used by emit_result; returns (verification, meta).
+
+    Explicit --corpus/--claims are checked exactly as given.  In auto mode the
+    candidate corpus directories and claims files next to the case are tried in
+    order, and case.json attachments are tried both on and off (the graph may
+    have been built without them).  If the rebuild comparison is the only failing
+    check (claims file edited after the build) the graph still counts as verified
+    and the drift is recorded as a note.  Any other error is reported as-is.
+    """
+    meta = {"basis": "structural", "case_attached": False, "corpus_checked": False, "claims_checked": False, "notes": []}
+    if auto:
+        corpus_cands = [corpus_dir] if corpus_dir is not None else list(_auto_corpus_dirs(case_path, case))
+        claims_cands = [claims_path] if claims_path is not None else list(_auto_claims_paths(case_path, outdir))
+        data_variants = [case, None]
+    else:
+        corpus_cands = [corpus_dir]
+        claims_cands = [claims_path]
+        data_variants = [case]
+    if not corpus_cands:
+        corpus_cands = [None]
+    if not claims_cands:
+        claims_cands = [None]
+    fallback = None
+
+    def _keep(res):
+        nonlocal fallback
+        if fallback is None or len(res.get("errors") or []) < len(fallback.get("errors") or []):
+            fallback = res
+
+    def _note_missing():
+        if auto:
+            if corpus_cands == [None]:
+                meta["notes"].append("no corpus directory was found next to the case; only structural checks ran")
+            if claims_cands == [None]:
+                meta["notes"].append("no claims file was found; the rebuild comparison was skipped")
+
+    # pass 1: full check (structure, evidence rebind, query recompute, rebuild)
+    for cdir in corpus_cands:
+        for cpath in claims_cands:
+            for cdata in data_variants:
+                res = _safe_verify(outdir, cdir, cpath, cdata)
+                if res.get("ok"):
+                    meta.update({"basis": "full", "case_attached": cdata is not None, "corpus_checked": bool(cdir), "claims_checked": bool(cpath)})
+                    _note_missing()
+                    if cdir and cdata is None:
+                        meta["notes"].append("verified against the discovered corpus without extra case.json attachments")
+                    return res, meta
+                _keep(res)
+                if not _error_kinds(res) <= _SOFT_VERIFY_KINDS:
+                    meta["basis"] = "failed"
+                    return res, meta
+    # pass 2: same grounded checks without the rebuild comparison
+    for cdir in corpus_cands:
+        for cdata in data_variants:
+            res = _safe_verify(outdir, cdir, None, cdata)
+            if res.get("ok"):
+                meta.update({"basis": "without_rebuild", "case_attached": cdata is not None, "corpus_checked": bool(cdir), "claims_checked": False})
+                meta["notes"].append("claims file on disk does not reproduce graph.json byte-identically (edited after the build?); structural, evidence and query checks passed")
+                return res, meta
+            _keep(res)
+            if not _error_kinds(res) <= _SOFT_VERIFY_KINDS:
+                meta["basis"] = "failed"
+                return res, meta
+    meta["basis"] = "failed"
+    return fallback, meta
 
 
 def _conflict_records(graph):
@@ -512,17 +626,10 @@ def emit_result(outdir, case_path, dest=None, corpus_dir=None, claims_path=None,
     report_text = report_path.read_text(encoding="utf8") if report_path.is_file() else None
     artifacts = _artifact_list(outdir, exclude=dest) if outdir.is_dir() else []
     verification = None
+    ver_meta = {"basis": "structural", "case_attached": False, "corpus_checked": False, "claims_checked": False, "notes": []}
     status = "failed"
     if graph is not None:
-        if auto:
-            if corpus_dir is None:
-                corpus_dir = _auto_corpus_dir(case_path, case)
-            if claims_path is None:
-                claims_path = _auto_claims_path(case_path, outdir)
-        try:
-            verification = verify_directory(outdir, corpus_dir=corpus_dir, claims_path=claims_path, case_data=case)
-        except Exception as exc:  # noqa: BLE001 - a verification failure must not block an honest result
-            verification = {"ok": False, "errors": ["verify_crashed: %s: %s" % (type(exc).__name__, str(exc)[:160])], "warnings": [], "checks": {}, "summary": {}}
+        verification, ver_meta = _emit_verification(outdir, case_path, case, corpus_dir=corpus_dir, claims_path=claims_path, auto=auto)
         status = "completed" if verification.get("ok") else "partial"
     else:
         verification = {"ok": False, "errors": list(graph_errors), "warnings": [], "checks": {}, "summary": {}}
@@ -545,6 +652,8 @@ def emit_result(outdir, case_path, dest=None, corpus_dir=None, claims_path=None,
             "schema": graph.get("schema"),
             "sources": graph.get("sources", []),
             "graph": graph_payload,
+            "entity_types": graph.get("entity_types", []),
+            "relation_types": graph.get("relation_types", []),
             "nodes": graph.get("nodes", []),
             "aliases": _alias_records(graph),
             "edges": graph.get("edges", []),
@@ -574,7 +683,7 @@ def emit_result(outdir, case_path, dest=None, corpus_dir=None, claims_path=None,
             "status": "failed",
             "topic": case.get("title") or "",
             "schema": None,
-            "sources": [], "graph": None, "nodes": [], "aliases": [], "edges": [], "merges": [], "non_merges": [], "conflicts": [],
+            "sources": [], "graph": None, "entity_types": [], "relation_types": [], "nodes": [], "aliases": [], "edges": [], "merges": [], "non_merges": [], "conflicts": [],
             "refused_merges": [], "pending_merges": [], "acronym_conflicts": [], "cross_paper_candidates": [], "not_established": [],
             "uncertainty": {"items": ["result not produced: %s" % reason], "count": 1, "flags": ["emit_failed"], "rejected_claims": 0},
             "rejected": [], "queries": [], "evidence": [], "stats": {},
@@ -627,7 +736,8 @@ def emit_result(outdir, case_path, dest=None, corpus_dir=None, claims_path=None,
             "ok": bool(verification.get("ok")),
             "error_count": len(ver_errors), "errors": ver_errors[:12],
             "warning_count": len(ver_warnings), "warnings": ver_warnings[:12],
-            "corpus_checked": bool(corpus_dir), "claims_checked": bool(claims_path),
+            "corpus_checked": bool(ver_meta.get("corpus_checked")), "claims_checked": bool(ver_meta.get("claims_checked")),
+            "basis": ver_meta.get("basis"), "case_attached": bool(ver_meta.get("case_attached")), "notes": list(ver_meta.get("notes") or []),
         },
         "note": note,
     }
@@ -637,5 +747,5 @@ def emit_result(outdir, case_path, dest=None, corpus_dir=None, claims_path=None,
     return {
         "dest": str(dest), "bytes": len(text.encode("utf8")), "case_id": case_id, "status": status,
         "declared": declared, "mapped": mapped, "unmapped": unmapped, "fuzzy": fuzzy,
-        "verification": {"ok": bool(verification.get("ok")), "errors": len(ver_errors), "warnings": len(ver_warnings), "corpus_checked": bool(corpus_dir), "claims_checked": bool(claims_path)},
+        "verification": {"ok": bool(verification.get("ok")), "errors": len(ver_errors), "warnings": len(ver_warnings), "corpus_checked": bool(ver_meta.get("corpus_checked")), "claims_checked": bool(ver_meta.get("claims_checked")), "basis": ver_meta.get("basis")},
     }

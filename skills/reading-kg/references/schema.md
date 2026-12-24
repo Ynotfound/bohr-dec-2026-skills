@@ -22,7 +22,7 @@
 | `key` | 是 | 声明内唯一标识（如 `n_vxgel`）；合并与关系都用它引用 |
 | `name` | 是 | 实体名称，优先用原文写法 |
 | `type` | 是 | 属于 `entity_types` |
-| `source_id` | 是 | 论文来源（语料中的 `source_id`，如 `S1`、`S2`） |
+| `source_id` | 是 | 论文来源（语料中的 `source_id`，如 `S1`、`S2`；段落索引条目按 `source_id`、DOI、文件名/词干或角色键 `primary`/`secondary`、`paper1`/`paper2` 归属到来源） |
 | `paragraph_id` | 是 | 语料索引中的 JATS 段落编号（如 `S1-p04`），**不是** PDF 页码 |
 | `quote` | 是 | 该段原文的连续短片段，交由绑定器校验 |
 | `preferred` | 否 | 合并后优先展示的名称 |
@@ -54,7 +54,7 @@
 6. `evidence_unverified` / `merge_evidence_mismatch`：证据引文绑定失败，或引文没有提及任何成员名称。
 7. `conflicts_with_keep_separate`：成员对已被某条 `keep_separate` 锁死。
 8. 合格但未 `qualified` 的合并、以及 `decision: ambiguous`，进入 `pending_merges`（不合并）。
-9. `keep_separate` 写入 `non_merges`，文字依据放在 `reason`。
+9. `keep_separate` 写入 `non_merges`，文字依据放在 `reason`；若带 `source_id`/`paragraph_id`/`quote` 则绑定为 `non_merges[].evidence` 并记 `evidence_status`，未验证时原引文移到 `claimed_quote` 且不进入 `evidence` 索引。
 
 自动判定（构建器生成，无需手写）：
 
@@ -72,7 +72,7 @@
 | `source_id` / `paragraph_id` / `quote` | 是 | 关系被陈述处的来源与原文短引文 |
 | `attribution` | 否 | 仅 `author`（默认）或 `other`（原文明示为他人工作） |
 | `condition` | 否 | 工况/条件文字（温度、浓度、电解液等） |
-| `condition_evidence` | 否 | 对象 `{source_id, paragraph_id, quote}`，条件文字的证据 |
+| `condition_evidence` | 否 | 对象 `{source_id, paragraph_id, quote}`，条件文字的证据；`verify` 会重绑，未验证时原引文移到 `claimed_quote`、`quote` 清空，所在边标 `condition_evidence_unverified` 且该证据不进入 `evidence` 索引 |
 | `direction_check` | 否 | 布尔或短说明，表示已核对主谓方向 |
 | `notes` | 否 | 备注 |
 
@@ -80,7 +80,7 @@
 
 ## not_established[]：未建立的关系
 
-字段：`id`、`a`、`b`（端点 `key` 或编号）、`source_id`、`paragraph_id`、`quote`（说明“未做/未知”的原文）、`reason`（缺省为 `relation not established by the cited text`）。若 `quote` 在所指段落中定位不到，构建结果标记 `evidence_status: unverified` 与 `flags: [evidence_unverified]`，原引文移到 `claimed_quote`、`quote` 清空且不进入 `evidence` 索引，同时保留 `diagnostics` 与 `suggested_source`/`suggested_paragraph`/`suggested_quote`/`fuzzy_suggestion` 供回原文修正。
+字段：`id`、`a`、`b`（端点 `key` 或编号）、`source_id`、`paragraph_id`、`quote`（说明“未做/未知”的原文）、`reason`（缺省为 `relation not established by the cited text`）。若 `quote` 在所指段落中定位不到，构建结果标记 `evidence_status: unverified` 与 `flags: [evidence_unverified]`，原引文移到 `claimed_quote`、`quote` 清空且不进入 `evidence` 索引，同时保留 `diagnostics` 与 `suggested_source`/`suggested_paragraph`/`suggested_quote`/`fuzzy_suggestion` 供回原文修正。`keep_separate` 不合并证据与边 `condition_evidence` 采用同一处置（见上文）。
 
 ## queries[]：查询规格
 
@@ -92,10 +92,10 @@
 | `search` | `text` 或 `terms`、`types`（`node`/`edge` 子集）、`match`（`all`/`any`） | 关键词检索节点与边 |
 | `cross_paper` | `name` 或 `node` | 同名/同缩略语对象在两篇论文的分布、`distinct_works`、`cross_paper` |
 | `undetermined` | 无 | 汇总 `not_established`、待定合并、跨论文候选 |
-| `evidence` | `edge` 或 `node`（也可 `kind`） | 某条边/节点的完整证据链与条件证据 |
+| `evidence` | `edge` 或 `node`（也可 `kind`） | 某条边/节点的完整证据链与条件证据（`condition_evidence` 已验证时纳入 `evidence`） |
 | `node` | `node` 或 `name`、`type` 可选、`source_id` 可选 | 节点详情 |
 | `path` | `from`、`to`、`max_hops`、`relation_types`、`directed` | 两实体间路径 |
-| `conflicts` | 无 | 不合并、冲突与缩略语冲突汇总；`evidence` 附带各条不合并证据与缩略语展开引文（按来源/段落/引文去重） |
+| `conflicts` | 无 | 不合并、冲突与缩略语冲突汇总；`evidence` 附带各条不合并证据与缩略语展开引文（按来源/段落/引文去重；未验证的 `claimed_quote` 不列入） |
 | `sources` | 无 | 来源论文与统计 |
 
 结果状态 `status`：`answered`（有结果）、`no_result`（合法但为空）、`ambiguous_ref`（引用匹配到多个对象，附候选）、`error`（未知类型或执行失败，`notes` 说明原因）。查询必须**实际执行**：`build` 调用 `kgquery.run_queries` 计算并写入 `queries.json`，`verify` 会重算比对。

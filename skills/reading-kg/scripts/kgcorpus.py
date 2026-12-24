@@ -483,18 +483,35 @@ def _resolve_ref(value, table):
 
 def _build_resolver(sources):
     table = {}
+
+    def _add(key, sid):
+        key = str(key or "").strip().lower()
+        if key:
+            table.setdefault(key, sid)
+
     for rec in sources:
         sid = rec["source_id"]
-        keys = [sid.lower()]
+        _add(sid, sid)
         if rec.get("doi"):
             d = norm_doi(rec["doi"])
-            keys += [d, "doi:" + d, "https://doi.org/" + d]
+            for key in (d, "doi:" + d, "https://doi.org/" + d):
+                _add(key, sid)
         if rec.get("file"):
-            keys.append(Path(rec["file"].replace("\\", "/")).name.lower())
+            base = Path(rec["file"].replace("\\", "/"))
+            _add(base.name, sid)
+            _add(base.stem, sid)
         if rec.get("title"):
-            keys.append(rec["title"].casefold())
-        for k in keys:
-            table.setdefault(k, sid)
+            _add(rec["title"].casefold(), sid)
+        role = str(rec.get("role") or "").strip().lower()
+        if role:
+            for key in (role, role + "_paper", role + "-material"):
+                _add(key, sid)
+            if role == "primary":
+                for key in ("paper1", "paper_1", "first", "first_paper", "main_paper"):
+                    _add(key, sid)
+            elif role == "secondary":
+                for key in ("paper2", "paper_2", "second", "second_paper", "new_paper"):
+                    _add(key, sid)
     return table
 
 

@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | `verified` | 规范化后引文出现在声明的 `(source_id, paragraph_id)` 段内，记录 `char_start`/`char_end` 与 `match` | 接受 |
 | `repaired` | 声明段内找不到，但在**同一 `source_id`** 的另一段落唯一命中：更新 `paragraph_id`，`repaired_from` 记录原段落，`match` 记为规范化修复 | 接受，记录在 `report.md` 与查询证据中 |
-| `unverified` | 同来源任何段落都找不到，或只在其他来源找到 | 节点/关系声明被拒绝（`evidence_unverified`），诊断给出 `suggested_source`、`suggested_paragraph`、`fuzzy_suggestion` |
+| `unverified` | 同来源任何段落都找不到，或只在其他来源找到 | 节点/关系声明被拒绝（`evidence_unverified`）；`not_established`、`keep_separate` 证据与 `condition_evidence` 转为 `claimed_quote` 并排除出证据索引（见下文）；诊断给出 `suggested_source`、`suggested_paragraph`、`fuzzy_suggestion` |
 
 诊断字段：`diagnostics`（文字原因列表：缺字段、段落不在来源、引文不在段落、跨来源命中提示、模糊建议）；`suggested_source` / `suggested_paragraph`（引文实际在另一来源/段落时给出，仅作提示，**不会**自动改写 `source_id`）；`fuzzy_suggestion`（近似片段提示）。
 
@@ -34,7 +34,8 @@
 - 不要把整段原文当 `quote`（`kgbaseline.score_graph` 的 `full_paragraph_quotes` 会统计整段引文边）；选约 8–40 词的连续关键句。
 - 温度、浓度、电解液、斜率数值等写入 `condition`，把陈述条件的原句放入 `condition_evidence`；不要拼合两篇论文的工况。
 - 原文明确说“未做/未知/未比较”的写 `not_established`（引文用那句原文），不要补成边。
-- `not_established` 的引文若在所指段落定位不到，只保留为 `claimed_quote` 并标 `evidence_unverified`，`quote` 清空、不进入 `evidence` 索引。
+- 未验证引文的统一处置（`not_established`、`keep_separate` 的 `non_merges[].evidence`、边的 `condition_evidence`）：引文在所指段落定位不到时不会当真——原引文移入 `claimed_quote`，`quote` 清空、`char_start`/`char_end` 置 `null`、`status: "unverified"`，并保留 `diagnostics`、`suggested_source`/`suggested_paragraph`/`suggested_quote`/`fuzzy_suggestion` 供回原文修正；`not_established` 标 `evidence_unverified`，`non_merges` 记 `evidence_status: unverified`，条件证据所在的边加 `condition_evidence_unverified` 标志。这些条目**不**进入 `result.json.evidence` 索引，也不出现在 `conflicts`/`evidence` 查询的 `evidence` 列表。
+- `verify` 会重绑 `not_established`、合并/不合并与边 `condition_evidence` 的引文，分别计入 `checks.rebind_evidence`（`condition_evidence`、`merge_evidence`、`non_merge_evidence`、`conflict_expansions`、`not_established_evidence`、`repaired`）；被篡改或无法重绑的条件证据记为 `condition_evidence_quote_unverified` 错误。
 - 语料里未列入清单的原样副本（如 `secondary-publisher.xml`）只做核对：`files.auxiliary` 记录匹配段落数与文本差异并给 warning；它不算第三篇来源、不新增段落、不产生跨篇证据，只有某来源没有任何段落正文时才采用其文本。
 
 ## 朴素做法为何变差（自造示例自测，非官方评分）

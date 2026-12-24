@@ -206,6 +206,15 @@ def build_graph(corpus, claims, previous=None):
                 bound, ok, _loc = bind_evidence(view, raw)
                 ev = {k: bound[k] for k in ("source_id", "paragraph_id", "quote", "char_start", "char_end", "match", "status", "diagnostics")}
                 rec["evidence_status"] = bound["status"]
+                if not ok:
+                    for k in ("suggested_source", "suggested_paragraph", "suggested_quote", "suggested_match", "fuzzy_suggestion"):
+                        if k in bound:
+                            ev[k] = bound[k]
+                    ev["claimed_quote"] = ev["quote"]
+                    ev["quote"] = ""
+                    ev["char_start"] = None
+                    ev["char_end"] = None
+                    ev["note"] = "claimed keep_separate quote could not be verified in the cited paragraph; it is kept only as claimed_quote and excluded from evidence"
             rec.update({"kind": "keep_separate", "decision": "keep_separate", "reason": basis or "kept separate", "evidence": ev, "_member_idxs": member_idxs})
             non_merges.append(rec)
             for a in range(len(member_idxs)):
@@ -529,6 +538,15 @@ def build_graph(corpus, claims, previous=None):
                 cond_ev["repaired_from"] = cb["repaired_from"]
             if not cok:
                 flags.append("condition_evidence_unverified")
+                cond_ev["diagnostics"] = cb.get("diagnostics", [])
+                for k in ("suggested_source", "suggested_paragraph", "suggested_quote", "suggested_match", "fuzzy_suggestion"):
+                    if k in cb:
+                        cond_ev[k] = cb[k]
+                cond_ev["claimed_quote"] = cond_ev["quote"]
+                cond_ev["quote"] = ""
+                cond_ev["char_start"] = None
+                cond_ev["char_end"] = None
+                cond_ev["note"] = "claimed condition evidence quote could not be verified in the cited paragraph; it is kept only as claimed_quote and excluded from evidence"
         elif condition and identity_name(condition) not in identity_name(bound["quote"]):
             flags.append("condition_without_evidence_location")
         cand = {

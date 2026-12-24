@@ -17,7 +17,9 @@ three artifacts (with status "error" and an explanatory SVG) and exits 0.
 """
 import json
 import os
+import shutil
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -26,7 +28,7 @@ if HERE not in sys.path:
 import curve_core  # noqa: E402
 
 IMAGE_EXTS = ('.png', '.jpg', '.jpeg', '.bmp', '.webp', '.gif', '.tif', '.tiff')
-META_KEYS = ('series', 'axes', 'axis', 'chart', 'charttype', 'chart_type', 'xticks', 'yticks', 'xlabel', 'ylabel')
+META_KEYS = ('series', 'axes', 'axis', 'chart', 'charttype', 'chart_type', 'xticks', 'yticks', 'xlabel', 'ylabel', 'xaxis', 'yaxis', 'xscale', 'yscale', 'ticks')
 
 USAGE = """usage: digitize.py <image> <meta.json> <output_dir>
        digitize.py [--input-dir DIR] [--out DIR] [--case FILE] [--result FILE] [--quiet]
@@ -60,8 +62,15 @@ def _is_json(path):
 
 
 def _read_json(path):
-    with open(path, 'r', encoding='utf-8-sig') as fh:
-        return json.load(fh)
+    with open(path, 'rb') as fh:
+        raw = fh.read()
+    last = None
+    for enc in ('utf-8-sig', 'utf-16', 'latin-1'):
+        try:
+            return json.loads(raw.decode(enc))
+        except Exception as exc:
+            last = exc
+    raise last
 
 
 def _looks_like_meta(path):
@@ -80,25 +89,39 @@ def _looks_like_meta(path):
         if isinstance(cur, dict):
             for k, v in cur.items():
                 keys.add(str(k).lower().replace('_', '').replace('-', '').replace(' ', ''))
-                if isinstance(v, (dict, list)) and len(stack) < 64:
+                if isinstance(v, (dict, list)) and len(stack) < 128:
                     stack.append(v)
         elif isinstance(cur, list):
-            for v in cur[:8]:
+            for v in cur[:16]:
                 if isinstance(v, (dict, list)):
                     stack.append(v)
     return any(k in keys for k in META_KEYS)
 
 
 def _pick_meta(dirpath, files):
-    jsons = [f for f in files if _is_json(f) and f.lower() != 'case.json' and f.lower() != 'task.json']
+    jsons = [f for f in files if _is_json(f)]
     if not jsons:
         return None
-    for name in ('meta.json', 'meta.JSON'):
+    for name in ('meta.json', 'META.JSON', 'Meta.json'):
         if name in jsons:
             return os.path.join(dirpath, name)
-    pref = sorted([f for f in jsons if 'meta' in f.lower()])
-    for name in pref:
-        return os.path.join(dirpath, name)
+    pref = sorted([f for f in jsons if 'meta' in f.lower() and f.lower() not in ('case.json', 'task.json')])
+    if pref:
+        return os.path.join(dirpath, pref[0])
+    for name in sorted(jsons):
+        if name.lower() in ('case.json', 'task.json', 'request.json'):
+            continue
+        full = os.path.join(dirpath, name)
+        if _looks_like_meta(full):
+            return full
+    for name in ('case.json', 'task.json', 'request.json'):
+        for f in jsons:
+            if f.lower() == name and _looks_like_meta(os.path.join(dirpath, f)):
+                return os.path.join(dirpath, f)
+    for name in ('case.json', 'task.json', 'request.json'):
+        for f in jsons:
+            if f.lower() == name:
+                return os.path.join(dirpath, f)
     for name in sorted(jsons):
         full = os.path.join(dirpath, name)
         if _looks_like_meta(full):
@@ -106,30 +129,108 @@ def _pick_meta(dirpath, files):
     return None
 
 
+def _scan_image_sources(data):
+    paths = []
+    b64 = []
+    if not isinstance(data, (dict, list)):
+        return paths, b64
+    path_keys = ('image', 'imagefile', 'imagepath', 'imagename', 'imagefilename', 'chartimage',
+                 'inputimage', 'chart', 'img', 'imgfile', 'imgpath', 'imageurl', 'chartfile',
+                 'figurefile', 'picture', 'picturepath', 'src', 'sourceimage', 'imagesrc')
+    b64_keys = ('imagebase64', 'imageb64', 'imagedata', 'imagecontent', 'imgbase64', 'pngbase64',
+                'jpegbase64', 'jpgbase64', 'chartbase64', 'base64', 'b64', 'imageuri', 'dataurl',
+                'imagedataurl', 'imageembed', 'imagebits')
+    stack = [(data, 0)]
+    seen = 0
+    while stack and seen < 160:
+        cur, depth = stack.pop(0)
+        seen += 1
+        if isinstance(cur, list):
+            if depth <= 3:
+                for it in cur[:8]:
+                    if isinstance(it, (dict, list)):
+                        stack.append((it, depth + 1))
+            continue
+        if not isinstance(cur, dict) or depth > 4:
+            continue
+        for k, v in cur.items():
+            nk = str(k).lower().replace('_', '').replace('-', '').replace(' ', '')
+            if isinstance(v, str):
+                sv = v.strip()
+                if not sv:
+                    continue
+                if sv.startswith('data:image'):
+                    b64.append(sv)
+                elif nk in b64_keys and len(sv) > 80 and ' ' not in sv[:80]:
+                    b64.append(sv)
+                elif nk in path_keys and len(sv) <= 400 and ('.' in sv or '/' in sv or chr(92) in sv):
+                    paths.append(sv)
+            elif isinstance(v, (dict, list)):
+                stack.append((v, depth + 1))
+    return paths, b64
+
+
 def _meta_image_hint(meta_path):
-    """Image file names declared inside meta.json (e.g. {"image": "chart.png"})."""
     try:
         data = _read_json(meta_path)
     except Exception:
         return []
-    if not isinstance(data, dict):
-        return []
-    cands = []
-    stack = [data]
-    seen = 0
-    while stack and seen < 40:
-        cur = stack.pop(0)
-        seen += 1
-        if not isinstance(cur, dict):
+    return _scan_image_sources(data)[0]
+
+
+def _decode_b64_image(text, temp_dirs):
+    import base64
+    try:
+        txt = str(text).strip()
+        if txt.startswith('data:'):
+            txt = txt.split(',', 1)[1]
+        txt = ''.join(txt.split())
+        txt = txt.replace('-', '+').replace('_', '/')
+        pad = len(txt) % 4
+        if pad:
+            txt += '=' * (4 - pad)
+        raw = base64.b64decode(txt)
+    except Exception:
+        return None
+    if len(raw) < 32:
+        return None
+    if raw[:8] == bytes([137, 80, 78, 71, 13, 10, 26, 10]):
+        ext = '.png'
+    elif raw[:3] == bytes([255, 216, 255]):
+        ext = '.jpg'
+    elif raw[:2] == bytes([66, 77]):
+        ext = '.bmp'
+    else:
+        ext = '.png'
+    try:
+        d = tempfile.mkdtemp(prefix='gc_img_')
+        path = os.path.join(d, 'embedded' + ext)
+        with open(path, 'wb') as fh:
+            fh.write(raw)
+        temp_dirs.append(d)
+        return path
+    except Exception:
+        return None
+
+
+def _embedded_image_from_json(paths, temp_dirs):
+    for jp in paths:
+        if not jp or not os.path.isfile(jp):
             continue
-        for k, v in cur.items():
-            nk = str(k).lower().replace('_', '').replace('-', '').replace(' ', '')
-            if nk in ('image', 'imagefile', 'imagepath', 'imagename', 'imagefilename', 'chartimage',
-                      'inputimage', 'chart', 'img') and isinstance(v, str) and v.strip():
-                cands.append(v.strip())
-            elif isinstance(v, dict) and seen < 40:
-                stack.append(v)
-    return cands
+        try:
+            data = _read_json(jp)
+        except Exception:
+            continue
+        hint_paths, b64s = _scan_image_sources(data)
+        for item in b64s:
+            out = _decode_b64_image(item, temp_dirs)
+            if out:
+                return out
+        for h in hint_paths:
+            cand = h if os.path.isabs(h) else os.path.join(os.path.dirname(os.path.abspath(jp)), h)
+            if os.path.isfile(cand) and _is_image(cand):
+                return os.path.abspath(cand)
+    return None
 
 
 def _pick_image(dirpath, files, meta_path=None):
@@ -154,7 +255,7 @@ def _pick_image(dirpath, files, meta_path=None):
     return os.path.join(dirpath, imgs[0])
 
 
-def _scan_dir(dirpath, depth, out_dir, skip_dirs, budget=None):
+def _scan_dir(dirpath, depth, out_dir, skip_dirs, budget=None, images=None, metas=None):
     if budget is None:
         budget = [400]
     try:
@@ -164,6 +265,12 @@ def _scan_dir(dirpath, depth, out_dir, skip_dirs, budget=None):
     files = [n for n in names if os.path.isfile(os.path.join(dirpath, n))]
     meta = _pick_meta(dirpath, files)
     img = _pick_image(dirpath, files, meta_path=meta)
+    if images is not None and img:
+        if not any(os.path.abspath(x[0]) == os.path.abspath(img) for x in images):
+            images.append((img, meta))
+    if metas is not None and meta:
+        if not any(os.path.abspath(x) == os.path.abspath(meta) for x in metas):
+            metas.append(meta)
     if img and meta:
         return img, meta
     if depth <= 0:
@@ -183,7 +290,7 @@ def _scan_dir(dirpath, depth, out_dir, skip_dirs, budget=None):
         if ap in skip_dirs:
             continue
         budget[0] -= 1
-        found = _scan_dir(sub, depth - 1, out_dir, skip_dirs, budget)
+        found = _scan_dir(sub, depth - 1, out_dir, skip_dirs, budget, images, metas)
         if found:
             return found
     return None
@@ -225,6 +332,8 @@ def discover(input_hint, out_dir):
     if env_out:
         skip.add(os.path.abspath(env_out))
     skip.add(os.path.abspath(os.path.join(HERE, '..')))
+    images = []
+    metas = []
     for c in candidates:
         if not c:
             continue
@@ -232,9 +341,13 @@ def discover(input_hint, out_dir):
         if ap in seen or not os.path.isdir(ap):
             continue
         seen.add(ap)
-        found = _scan_dir(ap, 2, out_dir, skip)
+        found = _scan_dir(ap, 3, out_dir, skip, images=images, metas=metas)
         if found:
             return found
+    if images:
+        return images[0]
+    if metas:
+        return None, metas[0]
     return None, None
 
 
@@ -363,7 +476,9 @@ def _find_case(d):
     return None
 
 
-def _resolve(opts, out_dir):
+def _resolve(opts, out_dir, temp_dirs=None):
+    if temp_dirs is None:
+        temp_dirs = []
     image, meta = opts['image'], opts['meta']
     if image and not os.path.isabs(image):
         image = os.path.abspath(image)
@@ -371,9 +486,32 @@ def _resolve(opts, out_dir):
         meta = os.path.abspath(meta)
     case_path = opts['case']
     result_path = opts['result']
+    if meta and not os.path.isfile(meta):
+        sib = os.path.join(os.path.dirname(meta), 'case.json')
+        if os.path.isfile(sib):
+            meta = sib
+    if image and not os.path.isfile(image):
+        d_img, d_meta = discover(opts.get('in_dir'), out_dir)
+        if d_img and os.path.isfile(d_img):
+            image = d_img
+            if not meta and d_meta:
+                meta = d_meta
+    if meta and not os.path.isfile(meta):
+        cand = os.path.join(os.path.dirname(meta), 'case.json')
+        if os.path.isfile(cand):
+            meta = cand
+        else:
+            d_img2, d_meta2 = discover(opts.get('in_dir'), out_dir)
+            if d_meta2 and os.path.isfile(d_meta2):
+                meta = d_meta2
+            if (not image or not os.path.isfile(image)) and d_img2 and os.path.isfile(d_img2):
+                image = d_img2
     if image and meta:
         if not case_path:
             case_path = _find_case(os.path.dirname(meta)) or _find_case(os.path.dirname(image))
+            if not case_path:
+                parent = os.path.dirname(os.path.dirname(meta))
+                case_path = _find_case(parent)
         return image, meta, case_path, result_path
     # partial / no positional args -> discovery, keeping explicit hints
     hint = opts['in_dir']
@@ -413,8 +551,23 @@ def _resolve(opts, out_dir):
             m = None
         if m:
             meta = m
+    if not image:
+        srcs = []
+        for jp in (meta, case_path, opts.get('case')):
+            if jp and os.path.isfile(jp) and jp not in srcs:
+                srcs.append(jp)
+        for d in (opts.get('in_dir'), os.environ.get('GC_INPUT_DIR'), '/input', '/app/input'):
+            if d and os.path.isdir(d):
+                for nm in ('case.json', 'task.json', 'request.json', 'meta.json'):
+                    jp = os.path.join(d, nm)
+                    if os.path.isfile(jp) and jp not in srcs:
+                        srcs.append(jp)
+        if srcs:
+            image = _embedded_image_from_json(srcs, temp_dirs)
     if image and not case_path:
-        case_path = _find_case(os.path.dirname(meta or image)) or _find_case(os.path.dirname(image))
+        case_path = _find_case(os.path.dirname(image))
+        if not case_path and meta:
+            case_path = _find_case(os.path.dirname(meta))
     return image, meta, case_path, result_path
 
 
@@ -435,21 +588,23 @@ def main(argv=None):
         sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
         return 0 if report.get('ok') else 3
     image = meta = None
+    case_path = opts.get('case')
+    temp_dirs = []
     try:
-        image, meta, case_path, result_path = _resolve(opts, out_dir)
-        if not image or not meta:
-            msg = 'No chart image + meta.json found. Pass: digitize.py <image> <meta.json> <out_dir>'
-            curve_core.write_error_artifacts(out_dir, msg)
+        image, meta, case_path, result_path = _resolve(opts, out_dir, temp_dirs)
+        if not image:
+            msg = 'No chart image found. Pass: digitize.py <image> <meta.json> <out_dir>'
+            curve_core.write_error_artifacts(out_dir, msg, case_path=case_path, meta_path=meta)
             sys.stdout.write('DIGITIZE ERROR: ' + msg + '\n')
             return 0
         if not os.path.isfile(image):
             msg = 'Image file not found: ' + str(image)
-            curve_core.write_error_artifacts(out_dir, msg)
+            curve_core.write_error_artifacts(out_dir, msg, case_path=case_path, meta_path=meta)
             sys.stdout.write('DIGITIZE ERROR: ' + msg + '\n')
             return 0
-        if not os.path.isfile(meta):
+        if meta is not None and not os.path.isfile(meta):
             msg = 'Meta file not found: ' + str(meta)
-            curve_core.write_error_artifacts(out_dir, msg)
+            curve_core.write_error_artifacts(out_dir, msg, case_path=case_path, meta_path=None)
             sys.stdout.write('DIGITIZE ERROR: ' + msg + '\n')
             return 0
         return curve_core.run_pipeline(image, meta, out_dir, case_path=case_path,
@@ -457,11 +612,14 @@ def main(argv=None):
     except Exception as exc:  # never fail the caller: always leave the 3 artifacts
         msg = 'Unhandled pipeline exception: %s: %s' % (type(exc).__name__, exc)
         try:
-            curve_core.write_error_artifacts(out_dir, msg)
+            curve_core.write_error_artifacts(out_dir, msg, case_path=case_path, meta_path=meta)
         except Exception:
             pass
         sys.stdout.write('DIGITIZE ERROR: ' + msg + '\n')
         return 0
+    finally:
+        for d in temp_dirs:
+            shutil.rmtree(d, ignore_errors=True)
 
 
 if __name__ == '__main__':

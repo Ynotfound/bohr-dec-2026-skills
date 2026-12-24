@@ -1,4 +1,4 @@
 interface:
   display_name: "Graphics Curve"
   short_description: "Recover chart data from curve and bar images and redraw as editable SVG with verified CSV and result.json"
-  default_prompt: "Use $graphics-curve to read the input chart image and meta.json, calibrate axes from detected ticks and frame geometry, extract each series into data.csv, redraw an editable vector figure.svg without embedded bitmaps, fill result.json, and confirm the roundtrip with digitize.py verify."
+  default_prompt: "Use $graphics-curve to read the input chart image, meta.json or case.json, calibrate axes from detected ticks and frame geometry, extract each series into data.csv, redraw an editable vector figure.svg without embedded bitmaps, fill result.json with case_id and every output_contract field, and confirm the roundtrip with digitize.py verify."

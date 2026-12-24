@@ -1,4 +1,4 @@
-"""Dependency-free image reading for graphics-curve (Python 3.10+ stdlib).
+"""Dependency-free image reading for graphics-curve (Python 3.8+ stdlib).
 
 load_image(path) -> (width, height, rgb_bytearray)
 
@@ -9,6 +9,7 @@ Order of attempts:
 Unsupported or corrupt input raises ImageError with a readable reason.
 """
 import math
+import os
 import struct
 import zlib
 
@@ -28,7 +29,7 @@ def load_image(path, prefer_pil=True):
             data = f.read()
     except OSError as exc:
         raise ImageError('cannot read image file: ' + str(exc))
-    if prefer_pil:
+    if prefer_pil and not os.environ.get('GC_NO_PIL'):
         try:
             from PIL import Image  # type: ignore
             im = Image.open(path)

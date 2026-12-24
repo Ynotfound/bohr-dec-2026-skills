@@ -7,6 +7,7 @@ standard library (no matplotlib, no Pillow, no network).
 Run from the repository root:
     python -B -X utf8 -m unittest discover -s tests -p "test_graphics_curve_skill.py" -v
 """
+import base64
 import csv
 import json
 import math
@@ -915,7 +916,7 @@ class GraphicsCurveTest(unittest.TestCase):
         for f in ('case_id', 'status', 'axes', 'series', 'uncertainties', 'verification'):
             self.assertIn(f, res['contract_required_fields'])
         self.assertIn('not_a_field', res['contract_missing_fields'])
-        self.assertIsNone(res.get('not_a_field'))
+        self.assertEqual(res.get('not_a_field'), '')
         self.assertEqual(res['files'], res['output_files'])
         self.assertIsInstance(res['output_contract'], dict)
         out2 = self.out_dir('hint_flags')
@@ -947,6 +948,224 @@ class GraphicsCurveTest(unittest.TestCase):
         self.assertGreater(ys[-1], 0.0)
         info = self.assert_svg_editable(out, res, ['Delta'], ['Cat', 'Delta', 'SYNTH NEG', '0', '-10'])
         self.assertEqual(info['series_bars'], {'Delta': 4})
+
+    def test_22_case_json_embedded_meta_zero_arg(self):
+        sample = self.samples['line']
+        sandbox = os.path.join(self.tmp, 'case_only')
+        shutil.rmtree(sandbox, ignore_errors=True)
+        ind = os.path.join(sandbox, 'input')
+        os.makedirs(ind)
+        shutil.copyfile(sample['image'], os.path.join(ind, 'chart.png'))
+        meta = load_json(sample['meta'])
+        save_json(os.path.join(ind, 'case.json'), {
+            'case_id': 'case-only-22',
+            'task': 'S05',
+            'meta': meta,
+            'output_contract': {
+                'case_id': 'unique case id',
+                'status': 'completed or partial',
+                'data_csv': 'path of csv',
+                'figure_svg': 'path of svg',
+                'chart_type': 'line or bar',
+                'series_names': 'names of series',
+                'n_points': 'number of rows',
+                'title': 'chart title',
+                'made_up_field': 'not available',
+            },
+        })
+        out = os.path.join(sandbox, 'results')
+        cp = run_cli([ROOT_ENTRY], sandbox, env={'GC_OUTPUT_DIR': out})
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        res = self.assert_three_artifacts(out)
+        self.assertEqual(res['status'], 'completed')
+        self.assertEqual(res['case_id'], 'case-only-22')
+        self.assertEqual(res['axes']['x']['method'], 'detected_ticks')
+        self.assertEqual([s['name'] for s in res['series']], ['Control', 'Catalyst'])
+        for f in ('case_id', 'status', 'data_csv', 'figure_svg', 'chart_type', 'series_names', 'n_points', 'title'):
+            self.assertIn(f, res['contract_required_fields'])
+            self.assertNotIn(f, res['contract_missing_fields'])
+        self.assertEqual(res['data_csv'], 'data.csv')
+        self.assertEqual(res['figure_svg'], 'figure.svg')
+        self.assertEqual(res['chart_type'], 'line')
+        self.assertEqual(res['series_names'], ['Control', 'Catalyst'])
+        self.assertEqual(res['title'], 'SYNTH LINE')
+        self.assertGreater(res['n_points'], 500)
+        self.assertIn('made_up_field', res['contract_missing_fields'])
+        self.assertEqual(res.get('made_up_field'), '')
+
+    def test_23_embedded_base64_image_in_case(self):
+        sample = self.samples['line']
+        sandbox = os.path.join(self.tmp, 'embedded_img')
+        shutil.rmtree(sandbox, ignore_errors=True)
+        ind = os.path.join(sandbox, 'input')
+        os.makedirs(ind)
+        with open(sample['image'], 'rb') as fh:
+            raw = fh.read()
+        b64 = base64.b64encode(raw).decode('ascii')
+        meta = load_json(sample['meta'])
+        save_json(os.path.join(ind, 'case.json'), {
+            'case_id': 'embedded-23',
+            'image': {'filename': 'chart.png', 'encoding': 'base64', 'base64': b64},
+            'meta': meta,
+            'output_contract': ['case_id', 'status', 'series', 'uncertainties'],
+        })
+        out = os.path.join(sandbox, 'out')
+        cp = run_cli([ROOT_ENTRY], self.work, env={'GC_INPUT_DIR': ind, 'GC_OUTPUT_DIR': out})
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        res = self.assert_three_artifacts(out)
+        self.assertEqual(res['status'], 'completed')
+        self.assertEqual(res['case_id'], 'embedded-23')
+        self.assertEqual([s['name'] for s in res['series']], ['Control', 'Catalyst'])
+        rows = read_rows(os.path.join(out, 'data.csv'))
+        self.assertGreater(len(rows), 500)
+
+    def test_24_latex_ticks_and_modern_rgb_colors(self):
+        sample = self.samples['line']
+        meta = load_json(sample['meta'])
+        meta['x_axis']['ticks'] = ['$0$', '$2$', '$4$', '$6$', '$8$', '$10$']
+        meta['y_axis']['ticks'] = ['$0$', '$20$', '$40$', '$60$', '$80$', '$100$']
+        meta['series'][0]['color'] = [31, 119, 180]
+        meta['series'][1]['color'] = 'rgb(214 39 40 / 1)'
+        meta_path = os.path.join(self.tmp, 'latex_meta.json')
+        save_json(meta_path, meta)
+        out = self.out_dir('latex_ticks')
+        cp = run_cli([ROOT_ENTRY, sample['image'], meta_path, out], self.work)
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        res = self.assert_three_artifacts(out)
+        self.assertEqual(res['status'], 'completed')
+        self.assertEqual(res['axes']['x']['method'], 'detected_ticks')
+        self.assertEqual(res['axes']['x']['tick_values'], [0.0, 2.0, 4.0, 6.0, 8.0, 10.0])
+        self.assertEqual([s['color'].lower() for s in res['series']], ['#1f77b4', '#d62728'])
+        rows = read_rows(os.path.join(out, 'data.csv'))
+        _, by_series = rows_by_series(rows)
+        rep = accuracy_report(sample['truth'], by_series)
+        for s in rep:
+            self.assertGreaterEqual(s['coverage'], 0.95, rep)
+            self.assertLess(s['max_err'], 0.02, rep)
+
+    def test_25_auto_bar_detection_without_type(self):
+        sample = self.samples['bar']
+        meta = load_json(sample['meta'])
+        for s in meta['series']:
+            s.pop('type', None)
+        meta['series'][0]['name'] = 'Yield-A'
+        meta['series'][1]['name'] = 'Yield-B'
+        meta_path = os.path.join(self.tmp, 'bar_nokind_meta.json')
+        save_json(meta_path, meta)
+        out = self.out_dir('auto_bar')
+        cp = run_cli([ROOT_ENTRY, sample['image'], meta_path, out], self.work)
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        res = self.assert_three_artifacts(out)
+        self.assertEqual(res['status'], 'completed')
+        self.assertEqual(res['summary']['chart_type'], 'bar')
+        self.assertEqual([s['kind'] for s in res['series']], ['bar', 'bar'])
+        rows = read_rows(os.path.join(out, 'data.csv'))
+        _, by_series = rows_by_series(rows)
+        rep = accuracy_report(sample['truth'], by_series)
+        for s in rep:
+            self.assertEqual(s['n_rec'], 5)
+            self.assertLess(s['max_err'], 0.02, rep)
+        info = svg_info(os.path.join(out, 'figure.svg'))
+        self.assertEqual(info['series_bars'], {'Yield-A': 5, 'Yield-B': 5})
+
+    def test_26_error_artifacts_keep_case_id_and_contract(self):
+        sample = self.samples['line']
+        d = os.path.join(self.tmp, 'err_contract')
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
+        save_json(os.path.join(d, 'meta.json'), load_json(sample['meta']))
+        save_json(os.path.join(d, 'case.json'), {
+            'case_id': 'err-case-26',
+            'output_contract': {'required': ['case_id', 'status', 'error', 'summary',
+                                             'series_names', 'nope_field']},
+        })
+        out = self.out_dir('err_contract_out')
+        missing = os.path.join(self.tmp, 'missing_chart_26.png')
+        cp = run_cli([ROOT_ENTRY, missing, os.path.join(d, 'meta.json'), out], self.work)
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        res = self.assert_three_artifacts(out)
+        self.assertEqual(res['status'], 'error')
+        self.assertEqual(res['case_id'], 'err-case-26')
+        self.assertTrue(res['error'])
+        self.assertIn('nope_field', res['contract_missing_fields'])
+        self.assertEqual(res.get('nope_field'), '')
+        self.assertEqual(read_rows(os.path.join(out, 'data.csv')), [['series', 'x', 'y']])
+        info = svg_info(os.path.join(out, 'figure.svg'))
+        self.assertNotIn('image', info['tags'])
+
+    def test_27_helper_parsing_extended(self):
+        scripts_dir = str(SCRIPTS_ENTRY.parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import curve_core as cc
+        self.assertEqual(tuple(cc.parse_color('steelblue')), (70, 130, 180))
+        self.assertEqual(tuple(cc.parse_color('grey')), (128, 128, 128))
+        self.assertEqual(tuple(cc.parse_color('rgb(214 39 40 / 1)')), (214, 39, 40))
+        self.assertEqual(tuple(cc.parse_color('#abc')), (170, 187, 204))
+        self.assertAlmostEqual(cc.parse_number('$1.5' + chr(92) + 'times10^{-2}$'), 0.015, places=9)
+        self.assertAlmostEqual(cc.parse_number('$6.02' + chr(92) + 'times10^{1}$'), 60.2, places=9)
+        self.assertAlmostEqual(cc.parse_number('$42$'), 42.0, places=9)
+        spec = cc.parse_meta({'case': {'meta': {'title': 'T', 'axes': {
+            'x': {'label': 'X', 'scale': 'Normalized', 'ticks': [{'value': 0, 'px': 10}, {'value': 1, 'px': 20}]},
+            'y': {'label': 'Y', 'scale': 'relative height',
+                  'ticks': [{'label': '0', 'pixel': 100}, {'label': '1', 'pixel': 20}]}}},
+            'series': [{'name': 'A', 'color': 'tomato', 'series_type': 'step'}]}})
+        self.assertEqual(spec['title'], 'T')
+        self.assertEqual(spec['x']['scale'], 'height_ratio')
+        self.assertEqual(spec['x']['tick_px'], [10.0, 20.0])
+        self.assertEqual(spec['y']['scale'], 'height_ratio')
+        self.assertEqual(spec['y']['tick_px'], [100.0, 20.0])
+        self.assertEqual(tuple(spec['series'][0]['color']), (255, 99, 71))
+        self.assertEqual(spec['series'][0]['kind'], 'line')
+        self.assertTrue(spec['series'][0]['kind_explicit'])
+        req = cc._extract_contract({'output_contract': {'case_id': 'id', 'series': 'list',
+                                                        'data.csv': 'file'}}, None)
+        self.assertIn('case_id', req)
+        self.assertIn('series', req)
+        self.assertNotIn('data.csv', req)
+
+    def test_28_pure_png_decoder_without_pillow(self):
+        sample = self.samples['line']
+        out = self.out_dir('pure_png')
+        cp = run_cli([ROOT_ENTRY, sample['image'], sample['meta'], out], self.work,
+                     env={'GC_NO_PIL': '1'})
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        res = self.assert_three_artifacts(out)
+        self.assertEqual(res['status'], 'completed')
+        self.assertEqual(res['axes']['x']['method'], 'detected_ticks')
+        self.assertTrue(res['verification']['ok'], res['verification'])
+        rows = read_rows(os.path.join(out, 'data.csv'))
+        _, by_series = rows_by_series(rows)
+        rep = accuracy_report(sample['truth'], by_series)
+        for s in rep:
+            self.assertGreaterEqual(s['coverage'], 0.95, rep)
+            self.assertLess(s['max_err'], 0.02, rep)
+
+    def test_29_jpeg_input_pure_decoder(self):
+        try:
+            from PIL import Image
+        except Exception:
+            self.skipTest('Pillow not available to encode a JPEG sample')
+        sample = self.samples['line']
+        d = os.path.join(self.tmp, 'jpeg_case')
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
+        jpg = os.path.join(d, 'chart.jpg')
+        Image.open(sample['image']).convert('RGB').save(jpg, quality=92)
+        out = self.out_dir('jpeg_pure')
+        cp = run_cli([ROOT_ENTRY, jpg, sample['meta'], out], self.work,
+                     env={'GC_NO_PIL': '1'})
+        self.assertEqual(cp.returncode, 0, cp.stderr[-600:])
+        res = self.assert_three_artifacts(out)
+        self.assertEqual(res['status'], 'completed')
+        self.assertEqual(res['axes']['y']['method'], 'detected_ticks')
+        self.assertTrue(res['verification']['ok'], res['verification'])
+        rows = read_rows(os.path.join(out, 'data.csv'))
+        _, by_series = rows_by_series(rows)
+        rep = accuracy_report(sample['truth'], by_series)
+        for s in rep:
+            self.assertGreaterEqual(s['coverage'], 0.95, rep)
+            self.assertLess(s['max_err'], 0.02, rep)
 
 
 if __name__ == '__main__':

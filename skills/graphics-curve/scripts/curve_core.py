@@ -44,6 +44,15 @@ _NAMED_COLORS = {
     'tab:pink': (227, 119, 194), 'tab:gray': (127, 127, 127), 'tab:olive': (188, 189, 34),
     'tab:cyan': (23, 190, 207),
 }
+_CSS_HEX = (
+    'aliceblue:f0f8ff,antiquewhite:faebd7,aquamarine:7fffd4,azure:f0ffff,beige:f5f5dc,bisque:ffe4c4,blanchedalmond:ffebcd,blueviolet:8a2be2,burlywood:deb887,cadetblue:5f9ea0,chartreuse:7fff00,chocolate:d2691e,coral:ff7f50,cornflowerblue:6495ed,cornsilk:fff8dc,darkcyan:008b8b,darkgoldenrod:b8860b,darkgray:a9a9a9,darkkhaki:bdb76b,darkmagenta:8b008b,darkolivegreen:556b2f,darkorchid:9932cc,darksalmon:e9967a,darkseagreen:8fbc8f,darkslateblue:483d8b,darkslategray:2f4f4f,darkturquoise:00ced1,darkviolet:9400d3,deeppink:ff1493,deepskyblue:00bfff,dimgray:696969,dodgerblue:1e90ff,firebrick:b22222,floralwhite:fffaf0,forestgreen:228b22,fuchsia:ff00ff,gainsboro:dcdcdc,ghostwhite:f8f8ff,goldenrod:daa520,greenyellow:adff2f,honeydew:f0fff0,hotpink:ff69b4,indianred:cd5c5c,indigo:4b0082,ivory:fffff0,khaki:f0e68c,lavender:e6e6fa,lavenderblush:fff0f5,lawngreen:7cfc00,lemonchiffon:fffacd,lightblue:add8e6,lightcoral:f08080,lightcyan:e0ffff,lightgoldenrodyellow:fafad2,lightgray:d3d3d3,lightgreen:90ee90,lightpink:ffb6c1,lightsalmon:ffa07a,lightseagreen:20b2aa,lightskyblue:87cefa,lightslategray:778899,lightsteelblue:b0c4de,lightyellow:ffffe0,limegreen:32cd32,linen:faf0e6,mediumaquamarine:66cdaa,mediumblue:0000cd,mediumorchid:ba55d3,mediumpurple:9370db,mediumseagreen:3cb371,mediumslateblue:7b68ee,mediumspringgreen:00fa9a,mediumturquoise:48d1cc,mediumvioletred:c71585,midnightblue:191970,mintcream:f5fffa,mistyrose:ffe4e1,moccasin:ffe4b5,navajowhite:ffdead,oldlace:fdf5e6,olivedrab:6b8e23,orangered:ff4500,orchid:da70d6,palegoldenrod:eee8aa,palegreen:98fb98,paleturquoise:afeeee,palevioletred:db7093,papayawhip:ffefd5,peachpuff:ffdab9,peru:cd853f,plum:dda0dd,powderblue:b0e0e6,rebeccapurple:663399,rosybrown:bc8f8f,royalblue:4169e1,saddlebrown:8b4513,salmon:fa8072,sandybrown:f4a460,seagreen:2e8b57,seashell:fff5ee,sienna:a0522d,slateblue:6a5acd,slategray:708090,snow:fffafa,springgreen:00ff7f,tomato:ff6347,turquoise:40e0d0,violet:ee82ee,wheat:f5deb3,whitesmoke:f5f5f5,yellowgreen:9acd32')
+for _it in _CSS_HEX.split(','):
+    _nm, _hx = _it.split(':')
+    if _nm not in _NAMED_COLORS:
+        _NAMED_COLORS[_nm] = (int(_hx[0:2], 16), int(_hx[2:4], 16), int(_hx[4:6], 16))
+for _nm in list(_NAMED_COLORS):
+    if 'gray' in _nm and _nm.replace('gray', 'grey') not in _NAMED_COLORS:
+        _NAMED_COLORS[_nm.replace('gray', 'grey')] = _NAMED_COLORS[_nm]
 
 
 def _norm_key(key):
@@ -131,7 +140,7 @@ def parse_color(raw):
         return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
     m = re.fullmatch(r'rgba?\(([^)]+)\)', s)
     if m:
-        parts = [p.strip() for p in m.group(1).split(',')]
+        parts = [q for q in re.split(r'[,\s/]+', m.group(1).strip()) if q]
         if len(parts) >= 3:
             try:
                 vals = [float(p) for p in parts[:3]]
@@ -216,6 +225,14 @@ def parse_number(raw):
         mult = 0.001
     if not s:
         return None
+    if '$' in s or '{' in s or '}' in s or chr(92) in s:
+        s = s.replace('$', '')
+        bs = chr(92)
+        for tok in ('mathregular', 'mathrm', 'mathit', 'text', 'rm', 'bf', 'displaystyle', 'mathsf'):
+            s = s.replace(bs + tok, '')
+        for tok in ('times', 'cdot', 'ast'):
+            s = s.replace(bs + tok, 'x')
+        s = s.replace('{', '').replace('}', '')
     s, _had_sup = _decode_superscript(s)
     s = s.replace('×', 'x').replace('⋅', 'x').replace('·', 'x').replace('*', 'x')
     s = s.replace(',', '')
@@ -274,8 +291,15 @@ def fmt_num(value, sig=6):
 
 
 def _load_json(path):
-    with open(path, 'r', encoding='utf-8-sig') as fh:
-        return json.load(fh)
+    with open(path, 'rb') as fh:
+        raw = fh.read()
+    last = None
+    for enc in ('utf-8-sig', 'utf-16', 'latin-1'):
+        try:
+            return json.loads(raw.decode(enc))
+        except Exception as exc:
+            last = exc
+    raise last
 
 
 def _esc(text):
@@ -413,7 +437,7 @@ def _classify_scale(raw, axis_norm, tag=''):
     if any(t in s for t in ('log', '对数')):
         return 'log'
     if any(t in s for t in ('height', 'ratio', 'percent', 'fraction', 'boxheight', '框高',
-                            '高度', '比例', '百分比', 'relative', 'normalized_height')):
+                            '高度', '比例', '百分比', 'relative', 'normalized_height', 'normalized', 'relativeheight', 'heightratio', 'boxratio', '归一化', '相对高度')):
         return 'height_ratio'
     if log_flag:
         return 'log'
@@ -475,6 +499,23 @@ def _get_axis_dict(meta_n, tag):
     return None
 
 
+def _ticks_px_from(raw):
+    out = []
+    if isinstance(raw, (list, tuple)):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            dd = _norm_dict(item)
+            for k in ('px', 'pixel', 'xpx', 'ypx', 'tickpx', 'positionpx', 'pixelposition',
+                      'pxpos', 'pix', 'tickpos', 'tickposition', 'pixelpos', 'coord', 'pixelcoord'):
+                if k in dd:
+                    num = parse_number(dd[k])
+                    if num is not None:
+                        out.append(num)
+                    break
+    return out
+
+
 def _parse_axis(meta_n, tag):
     raw = _get_axis_dict(meta_n, tag)
     ad = _norm_dict(raw) if raw is not None else {}
@@ -492,7 +533,7 @@ def _parse_axis(meta_n, tag):
     label = pick(('label', 'name', 'title', 'axislabel', 'axisname', 'labeltext', 'text', '名称', '轴名称'), '')
     scale_raw = pick(('scale', 'axistype', 'scaletype', 'type', 'kind', 'mode', '类型', '刻度类型'), 'linear')
     scale = _classify_scale(scale_raw, ad, tag)
-    values_raw = pick(('tickvalues', 'tickvals', 'ticknumbers', 'ticknums', 'values', 'ticks', '刻度值', '刻度'))
+    values_raw = pick(('tickvalues', 'tickvals', 'ticknumbers', 'ticknums', 'values', 'ticks', 'ticklist', 'tickarray', '刻度值', '刻度'))
     labels_raw = pick(('ticklabels', 'ticknames', 'labels', 'ticktext', '刻度标签'))
     values = []
     labels = None
@@ -512,13 +553,16 @@ def _parse_axis(meta_n, tag):
                 categorical = any(parse_number(lab) is None for lab in labels)
         elif not values:
             values, labels, categorical = parse_ticks(labs2)
-    tpx_raw = pick(('tickpx', 'tickspx', 'tickpositionspx', 'tickpixels', 'tickpositions'))
+    tpx_raw = pick(('tickpx', 'tickspx', 'tickpositionspx', 'tickpixels', 'tickpositions',
+                    'pixelticks', 'pxticks', 'tickpixel', 'tickpix', '位置像素'))
     tick_px = []
     if isinstance(tpx_raw, (list, tuple)):
         for item in tpx_raw:
             num = parse_number(item)
             if num is not None:
                 tick_px.append(num)
+    if not tick_px:
+        tick_px = _ticks_px_from(values_raw)
     rng = _parse_range(pick(('range', 'lim', 'limits', 'bounds', 'minmax', '范围')))
     vmin = parse_number(pick(('vmin', 'min', 'low', 'minvalue')))
     vmax = parse_number(pick(('vmax', 'max', 'high', 'maxvalue')))
@@ -549,7 +593,7 @@ def _kind_from_text(raw):
         return None
     if any(t in s for t in ('bar', 'column', 'hist', '柱', '竖棒', '条')):
         return 'bar'
-    if any(t in s for t in ('line', 'curve', 'plot', 'polyline', '折线', '曲线', '线')):
+    if any(t in s for t in ('line', 'curve', 'plot', 'polyline', 'step', 'area', '折线', '曲线', '线')):
         return 'line'
     return None
 
@@ -578,20 +622,27 @@ def parse_meta(meta):
     if not isinstance(meta, dict):
         raise ValueError('meta.json must contain a JSON object')
     mn = _norm_dict(meta)
-    for wrap in ('meta', 'task', 'input', 'config', 'metadata', 'chart'):
-        inner = mn.get(wrap)
-        if isinstance(inner, dict):
-            inn = _norm_dict(inner)
-            if any(k in inn for k in ('series', 'serieslist', 'axes', 'xaxis', 'yaxis', 'charttype')):
-                merged = dict(mn)
-                merged.update(inn)
-                mn = merged
-                break
+    for _pass in range(3):
+        hit = False
+        for wrap in ('meta', 'task', 'input', 'config', 'metadata', 'chart', 'data', 'payload',
+                     'spec', 'figure', 'plot', 'chartmeta', 'content', 'material', 'materials', 'case'):
+            inner = mn.get(wrap)
+            if isinstance(inner, dict):
+                inn = _norm_dict(inner)
+                if any(k in inn for k in ('series', 'serieslist', 'axes', 'xaxis', 'yaxis', 'charttype',
+                                          'xticks', 'yticks', 'xscale', 'yscale')):
+                    merged = dict(mn)
+                    merged.update(inn)
+                    mn = merged
+                    hit = True
+                    break
+        if not hit:
+            break
     title = _first(mn, ('title', 'charttitle', 'chartname', '标题'), '')
     title = str(title) if title is not None else ''
     x = _parse_axis(mn, 'x')
     y = _parse_axis(mn, 'y')
-    chart_type_raw = _first(mn, ('charttype', 'plottype', 'graphtype', 'figuretype', '图表类型', '图型'), '')
+    chart_type_raw = _first(mn, ('charttype', 'plottype', 'graphtype', 'figuretype', 'chartkind', 'plotkind', '图表类型', '图型'), '')
     default_kind = _kind_from_text(chart_type_raw)
     raw_series = _first(mn, ('series', 'serieslist', 'seriesdata', 'dataseries', 'datasets', 'datalist',
                              'plotseries', 'lines', 'bars', 'curves', 'groups', '数据系列', '系列'))
@@ -628,20 +679,24 @@ def parse_meta(meta):
         rn = _norm_dict(raw)
         nm = _first(rn, ('name', 'label', 'series', 'title', 'legend', 'id', 'seriesname', '名称', '系列名'))
         name = str(nm) if nm is not None and str(nm).strip() != '' else 'series-%d' % (idx + 1)
-        col_raw = _first(rn, ('color', 'colour', 'hex', 'c', 'linecolor', 'fill', 'fillcolor', 'markercolor', '颜色', '色值'))
+        col_raw = _first(rn, ('color', 'colour', 'hex', 'c', 'linecolor', 'seriescolor', 'colorhex', 'fill', 'fillcolor', 'facecolor', 'edgecolor', 'stroke', 'markercolor', '颜色', '色值'))
         if col_raw is None and isinstance(colors_pool, (list, tuple)) and idx < len(colors_pool):
             col_raw = colors_pool[idx]
         color = parse_color(col_raw)
-        kind_raw = _first(rn, ('kind', 'type', 'charttype', 'plottype', 'style', 'shape', '类型'))
-        kind = _kind_from_text(kind_raw) or default_kind or 'line'
-        series.append({'name': name, 'color_raw': col_raw, 'color': color, 'kind': kind})
+        kind_raw = _first(rn, ('kind', 'type', 'charttype', 'plottype', 'seriestype', 'chartkind', 'style', 'shape', '类型'))
+        ke = _kind_from_text(kind_raw)
+        kind = ke or default_kind or 'line'
+        series.append({'name': name, 'color_raw': col_raw, 'color': color, 'kind': kind,
+                       'kind_explicit': bool(ke or default_kind)})
     if not series:
         nm0 = _first(mn, ('seriesname', 'name', 'label', '曲线名', '系列名'))
         col0 = _first(mn, ('seriescolor', 'color', 'colour'))
         kind0 = _first(mn, ('serieskind', 'kind', 'type'))
-        kind_txt = _kind_from_text(kind0) or default_kind or 'line'
+        ke0 = _kind_from_text(kind0)
+        kind_txt = ke0 or default_kind or 'line'
         series.append({'name': str(nm0) if nm0 else (title or 'series-1'),
-                       'color_raw': col0, 'color': parse_color(col0), 'kind': kind_txt})
+                       'color_raw': col0, 'color': parse_color(col0), 'kind': kind_txt,
+                       'kind_explicit': bool(ke0 or default_kind)})
     raw_loc = _first(mn, ('legendloc', 'legendposition', 'legendpos', 'legend', '图例位置'), 'upper right')
     if isinstance(raw_loc, dict):
         ld = _norm_dict(raw_loc)
@@ -1059,6 +1114,92 @@ def detect_ticks(ink, w, h, frame, mode='outward'):
     return res
 
 
+def detect_tick_labels(ink, w, h, frame):
+    """Fallback tick locator: group ink blobs outside the frame into label tokens."""
+    res = {'x': [], 'x_w': [], 'y': [], 'y_w': []}
+    bottom = frame.get('bottom')
+    left = frame.get('left')
+    right = frame.get('right')
+    top = frame.get('top')
+
+    def tokens(x0, y0, x1, y1, axis):
+        x0 = max(0, int(x0))
+        y0 = max(0, int(y0))
+        x1 = min(w, int(x1))
+        y1 = min(h, int(y1))
+        lw = x1 - x0
+        lh = y1 - y0
+        if lw < 8 or lh < 8:
+            return [], []
+        lm = bytearray(lw * lh)
+        for yy in range(lh):
+            base = (yy + y0) * w + x0
+            lm[yy * lw:(yy + 1) * lw] = ink[base:base + lw]
+        comps, _own = _components(lm, lw, lh)
+        max_h = max(10.0, 0.05 * (h if axis == 'x' else h) + 4.0)
+        comps = [c for c in comps if c['size'] >= 3 and c['h'] >= 4 and c['h'] <= max_h and c['w'] <= 0.6 * lw]
+        if not comps:
+            return [], []
+        groups = []
+        if axis == 'x':
+            comps.sort(key=lambda c: c['cx'])
+            cur = [comps[0]]
+            for c in comps[1:]:
+                gap = c['minx'] - cur[-1]['maxx']
+                if gap <= max(4.0, 0.9 * max(cur[-1]['h'], c['h'])):
+                    cur.append(c)
+                else:
+                    groups.append(cur)
+                    cur = [c]
+            groups.append(cur)
+        else:
+            comps.sort(key=lambda c: c['cy'])
+            bins = []
+            for c in comps:
+                placed = False
+                for g in bins:
+                    if c['miny'] <= g['maxy'] and c['maxy'] >= g['miny']:
+                        g['items'].append(c)
+                        g['miny'] = min(g['miny'], c['miny'])
+                        g['maxy'] = max(g['maxy'], c['maxy'])
+                        placed = True
+                        break
+                if not placed:
+                    bins.append({'items': [c], 'miny': c['miny'], 'maxy': c['maxy']})
+            groups = [g['items'] for g in bins]
+        pos = []
+        wts = []
+        for g in groups:
+            minx = min(c['minx'] for c in g)
+            maxx = max(c['maxx'] for c in g)
+            miny = min(c['miny'] for c in g)
+            maxy = max(c['maxy'] for c in g)
+            gw = maxx - minx + 1
+            gh = maxy - miny + 1
+            if gw < 3 or gh < 4:
+                continue
+            if axis == 'x' and gw > 0.45 * lw:
+                continue
+            if axis == 'y' and (gw > 0.5 * lw or gh > max_h):
+                continue
+            ctr = ((minx + maxx + 1) / 2.0 + x0) if axis == 'x' else ((miny + maxy + 1) / 2.0 + y0)
+            pos.append(ctr)
+            wts.append(float(gh))
+        return pos, wts
+
+    if bottom is not None:
+        pad_x = max(12.0, 0.08 * w)
+        span_y = max(18.0, min(0.11 * h, 60.0))
+        res['x'], res['x_w'] = tokens((left if left is not None else 0.0) - pad_x, bottom + 2.0,
+                                      (right if right is not None else float(w)) + pad_x,
+                                      bottom + 2.0 + span_y, 'x')
+    if left is not None:
+        pad_x = min(max(18.0, 0.08 * w), 0.16 * w)
+        res['y'], res['y_w'] = tokens(left - pad_x, (top if top is not None else 0.0) - 6.0,
+                                      left - 1.0, (bottom if bottom is not None else float(h)) + 6.0, 'y')
+    return res
+
+
 # ---------------------------------------------------------------------------
 # calibration
 # ---------------------------------------------------------------------------
@@ -1250,11 +1391,13 @@ def _match_ticks(us, qs, tol=3.0, aux=None, ws=None):
     return best[0][1]
 
 
-def _fit_axis(axis, det, frame, is_y, warnings, name, edge_low_px, edge_high_px, det_w=None):
+def _fit_axis(axis, det, frame, is_y, warnings, name, edge_low_px, edge_high_px, det_w=None, alt=None, alt_w=None):
     tag = 'y' if is_y else 'x'
     scale = axis.get('scale') or 'linear'
     transform = scale if scale in ('log', 'log2', 'ln') else 'linear'
-    values = [float(v) for v in (axis.get('values') or [])]
+    values = sorted(set(float(v) for v in (axis.get('values') or [])))
+    if transform in ('log', 'log2', 'ln'):
+        values = [v for v in values if v > 0.0]
     vmin = axis.get('vmin')
     vmax = axis.get('vmax')
     # 1) explicit tick pixel positions from meta
@@ -1274,40 +1417,53 @@ def _fit_axis(axis, det, frame, is_y, warnings, name, edge_low_px, edge_high_px,
                                  [p for p, _ in pv], [v for _, v in pv])
         except CalibrationError:
             pass
-    # 2) detected tick marks matched to meta tick values
-    if det_w is not None and len(det_w) == len(det):
-        det_pairs = sorted((float(p), float(wt)) for p, wt in zip(det, det_w))
-    else:
-        det_pairs = sorted((float(p), 1.0) for p in det)
-    det_sorted = [p for p, _ in det_pairs]
-    det_ws = [wt for _, wt in det_pairs]
-    if len(values) >= 2 and len(det_sorted) >= 2:
+    # 2) detected tick marks or tick label centres matched to meta tick values
+    def _try_det(darr, warr, method):
+        darr = list(darr or [])
+        if warr is not None and len(warr) == len(darr):
+            pairs0 = sorted((float(p), float(wt)) for p, wt in zip(darr, warr))
+        else:
+            pairs0 = sorted((float(p), 1.0) for p in darr)
+        ds = [p for p, _ in pairs0]
+        dw = [wt for _, wt in pairs0]
+        if len(values) < 2 or len(ds) < 2:
+            return None
         try:
             vvals = sorted(values)
             us = [_to_u(transform, v) for v in vvals]
         except CalibrationError:
-            us = None
-        if us is not None and len(set(us)) == len(us):
-            s = -1.0 if is_y else 1.0
-            pw = sorted(zip(det_sorted, det_ws), key=lambda t: s * t[0])
-            qs = [s * p for p, _ in pw]
-            ws = [wt for _, wt in pw]
-            aux = None
-            if vmin is not None and vmax is not None and float(vmax) > float(vmin):
-                try:
-                    if edge_low_px is not None and edge_high_px is not None:
-                        ua = _to_u(transform, float(vmin))
-                        ub = _to_u(transform, float(vmax))
-                        aux = (s * float(edge_low_px), s * float(edge_high_px), ua, ub)
-                except CalibrationError:
-                    aux = None
-            m = _match_ticks(us, qs, tol=3.0, aux=aux, ws=ws)
-            if m is not None and m['resid'] <= 2.5:
-                a = m['a']
-                b = m['b'] * s
-                pairs_px = sorted((s * q, _from_u(transform, u)) for q, u in m['pairs'])
-                return _make_cal(transform, a, b, m['resid'], 'detected_ticks', m['n'], scale,
-                                 [p for p, _ in pairs_px], [v for _, v in pairs_px])
+            return None
+        if len(set(us)) != len(us):
+            return None
+        s = -1.0 if is_y else 1.0
+        pw = sorted(zip(ds, dw), key=lambda t: s * t[0])
+        qs = [s * p for p, _ in pw]
+        ws = [wt for _, wt in pw]
+        aux = None
+        if vmin is not None and vmax is not None and float(vmax) > float(vmin):
+            try:
+                if edge_low_px is not None and edge_high_px is not None:
+                    ua = _to_u(transform, float(vmin))
+                    ub = _to_u(transform, float(vmax))
+                    aux = (s * float(edge_low_px), s * float(edge_high_px), ua, ub)
+            except CalibrationError:
+                aux = None
+        m = _match_ticks(us, qs, tol=3.0, aux=aux, ws=ws)
+        if m is None or m['resid'] > 2.5:
+            return None
+        a = m['a']
+        b = m['b'] * s
+        pairs_px = sorted((s * q, _from_u(transform, u)) for q, u in m['pairs'])
+        return _make_cal(transform, a, b, m['resid'], method, m['n'], scale,
+                         [p for p, _ in pairs_px], [v for _, v in pairs_px])
+
+    cal = _try_det(det, det_w, 'detected_ticks')
+    if cal is not None:
+        return cal
+    if alt is not None:
+        cal = _try_det(alt, alt_w, 'tick_label_centers')
+        if cal is not None:
+            return cal
     # 3) height ratio (y axis only): frame bottom -> v_lo, frame top -> v_hi
     top = frame.get('top')
     bottom = frame.get('bottom')
@@ -1784,14 +1940,15 @@ def analyze(meta, image_path, warnings, notes):
                 changed = True
         if changed:
             notes.append('部分刻度按向内方向检测')
+    det_lab = detect_tick_labels(ink, w, h, frame)
     e_x_lo = frame['left'] if frame.get('left') is not None else float(x0)
     e_x_hi = frame['right'] if frame.get('right') is not None else float(x1)
     e_y_lo = frame['bottom'] if frame.get('bottom') is not None else float(y1)
     e_y_hi = frame['top'] if frame.get('top') is not None else float(y0)
     calx = _fit_axis(spec['x'], det['x'], frame, False, warnings, 'x', float(e_x_lo), float(e_x_hi),
-                     det_w=det.get('x_w'))
+                     det_w=det.get('x_w'), alt=det_lab.get('x'), alt_w=det_lab.get('x_w'))
     caly = _fit_axis(spec['y'], det['y'], frame, True, warnings, 'y', float(e_y_lo), float(e_y_hi),
-                     det_w=det.get('y_w'))
+                     det_w=det.get('y_w'), alt=det_lab.get('y'), alt_w=det_lab.get('y_w'))
     box = (x0, y0, x1, y1)
     series_in = spec['series']
     known = [s['color'] for s in series_in if s.get('color') is not None]
@@ -1858,6 +2015,21 @@ def analyze(meta, image_path, warnings, notes):
         lm = masks[k]
         pw_box = x1 - x0
         ph_box = y1 - y0
+        if not s.get('kind_explicit'):
+            touch = 0
+            cols_seen = 0
+            for xx in range(pw_box):
+                runs_b = _col_runs(lm, pw_box, xx, ph_box)
+                if not runs_b:
+                    continue
+                cols_seen += 1
+                for (bs, be) in runs_b:
+                    if abs((be + 1.0) - baseline_local) <= 4.0 and (be + 1.0 - bs) >= 2.0:
+                        touch += 1
+                        break
+            if cols_seen > 0 and touch >= 0.5 * cols_seen:
+                kind = 'bar'
+                notes.append('%s: 未显式声明类型，按柱状（触及基线列占比 %.2f）处理' % (name, touch / float(cols_seen)))
         if kind == 'bar':
             bars, bnotes = extract_bars(lm, pw_box, ph_box, x0, y0, calx, caly, baseline_local)
             if not bars:
@@ -2231,45 +2403,137 @@ def _guess_case_id(case, meta):
 
 def _extract_contract(case, meta=None):
     found = []
-    list_keys = ('contractrequiredfields', 'requiredfields', 'requiredoutputfields', 'required')
-    dict_keys = ('outputcontract', 'contract', 'resultcontract', 'outputspec')
+    files = []
+    list_keys = ('contractrequiredfields', 'requiredfields', 'requiredoutputfields', 'required',
+                 'requiredkeys', 'outputfields', 'resultfields', 'expectedfields')
+    dict_keys = ('outputcontract', 'contract', 'resultcontract', 'outputspec', 'expectedoutput',
+                 'requiredoutput', 'resultformat')
 
-    def add_list(v):
-        if isinstance(v, (list, tuple)) and all(isinstance(x, str) for x in v):
-            for x in v:
-                if x not in found and x.replace('_', '').replace('-', '').isalnum():
-                    found.append(x)
+    def clean(x):
+        if not isinstance(x, str):
+            return ''
+        x = x.strip()
+        if not x or len(x) > 80:
+            return ''
+        low = x.lower()
+        if low.endswith(('.csv', '.svg', '.json', '.png', '.txt', '.md', '.jpg', '.jpeg')):
+            if x not in files:
+                files.append(x)
+            return ''
+        if x.replace('_', '').replace('-', '').replace('.', '').replace('[', '').replace(']', '').isalnum():
+            return x
+        return ''
+
+    def add(v, naming=False):
+        if isinstance(v, str):
+            f = clean(v)
+            if f and f not in found:
+                found.append(f)
+            return
+        if isinstance(v, (list, tuple)):
+            for x in v[:64]:
+                add(x)
+            return
+        if isinstance(v, dict):
+            vn = _norm_dict(v)
+            if naming:
+                for k, desc in v.items():
+                    add(str(k))
+                    if isinstance(desc, dict):
+                        dn = _norm_dict(desc)
+                        hit = False
+                        for kk in ('fields', 'required', 'requiredfields', 'keys', 'columns'):
+                            if kk in dn:
+                                add(dn[kk])
+                                hit = True
+                        if not hit:
+                            for k2 in desc.keys():
+                                add(str(k2))
+                    elif isinstance(desc, (list, tuple)):
+                        add(desc)
+                return
+            hit = False
+            for kk in list_keys + ('fields', 'files', 'artifacts', 'outputs', 'keys', 'columns', 'requiredcolumns'):
+                if kk in vn:
+                    add(vn[kk])
+                    hit = True
+            if not hit:
+                for k in v.keys():
+                    add(str(k))
 
     def scan(obj, depth):
-        if depth > 3 or not isinstance(obj, dict):
+        if depth > 4 or not isinstance(obj, dict):
             return
         on = _norm_dict(obj)
         for k in list_keys:
-            add_list(on.get(k))
+            add(on.get(k))
         for k in dict_keys:
             v = on.get(k)
-            if isinstance(v, dict):
-                vn = _norm_dict(v)
-                for kk in list_keys + ('fields', 'requiredcolumns', 'columns'):
-                    add_list(vn.get(kk))
-            elif isinstance(v, (list, tuple)):
-                add_list(v)
+            if isinstance(v, (dict, list, tuple, str)):
+                add(v, naming=isinstance(v, dict))
         for v in obj.values():
             if isinstance(v, dict):
                 scan(v, depth + 1)
+            elif isinstance(v, list) and depth < 2:
+                for it in v[:8]:
+                    if isinstance(it, dict):
+                        scan(it, depth + 1)
 
     scan(case, 0)
     scan(meta, 0)
     return found
 
 
-def _finalize_result(result, case, meta=None):
+def _finalize_result(result, case, meta=None, rows=None):
     req = _extract_contract(case, meta)
     result['contract_required_fields'] = req
-    missing = [f for f in req if f not in result]
-    for f in missing:
-        if isinstance(f, str) and f.isidentifier():
-            result[f] = None
+    summary = result.get('summary') or {}
+    axes = result.get('axes') or {}
+    series = result.get('series') or []
+    arts = result.get('artifacts') or {}
+    ver = result.get('verification') or {}
+    ofiles = result.get('output_files') or []
+    xa = axes.get('x') or {}
+    ya = axes.get('y') or {}
+    isize = summary.get('image_size') or []
+    vals = {
+        'caseid': result.get('case_id'), 'task': result.get('task'), 'status': result.get('status'),
+        'error': result.get('error'), 'summary': summary, 'axes': axes, 'series': series,
+        'artifacts': arts, 'verification': ver, 'uncertainties': result.get('uncertainties'),
+        'notes': result.get('notes'), 'outputfiles': ofiles, 'files': ofiles,
+        'method': result.get('method'), 'outputcontract': result.get('output_contract'),
+        'title': summary.get('title'), 'charttype': summary.get('chart_type'),
+        'nseries': summary.get('n_series', len(series)), 'seriescount': summary.get('n_series', len(series)),
+        'npoints': summary.get('n_points'), 'pointcount': summary.get('n_points'), 'rowcount': summary.get('n_points'),
+        'imagesize': isize, 'width': isize[0] if len(isize) > 0 else None,
+        'height': isize[1] if len(isize) > 1 else None,
+        'seriesnames': [x.get('name') for x in series], 'legend': [x.get('name') for x in series],
+        'colors': [x.get('color') for x in series], 'kinds': [x.get('kind') for x in series],
+        'xaxis': xa, 'yaxis': ya, 'xticks': xa.get('tick_values'), 'yticks': ya.get('tick_values'),
+        'ticklabels': xa.get('tick_labels'), 'xticklabels': xa.get('tick_labels'), 'yticklabels': ya.get('tick_labels'),
+        'xscale': xa.get('scale'), 'yscale': ya.get('scale'),
+        'datacsv': 'data.csv', 'csv': 'data.csv', 'figuresvg': 'figure.svg', 'svg': 'figure.svg',
+        'resultjson': arts.get('result_json') or 'result.json', 'outputs': ofiles,
+        'ok': ver.get('ok'), 'issues': ver.get('issues'), 'warnings': summary.get('warnings'),
+        'rows': rows, 'data': rows, 'points': rows,
+    }
+    xr = [x.get('x_range') for x in series if isinstance(x.get('x_range'), (list, tuple)) and len(x['x_range']) == 2]
+    yr = [x.get('y_range') for x in series if isinstance(x.get('y_range'), (list, tuple)) and len(x['y_range']) == 2]
+    if xr:
+        vals['xrange'] = [min(a for a, b in xr), max(b for a, b in xr)]
+    if yr:
+        vals['yrange'] = [min(a for a, b in yr), max(b for a, b in yr)]
+    missing = []
+    for f in req:
+        if f in result:
+            continue
+        nk = f.lower().replace('_', '').replace('-', '').replace(' ', '')
+        if nk in vals and vals[nk] is not None:
+            result[f] = vals[nk]
+        else:
+            if isinstance(f, str) and f.isidentifier():
+                result[f] = ''
+            missing.append(f)
     result['contract_missing_fields'] = missing
     if not result.get('output_files'):
         rname = os.path.basename((result.get('artifacts') or {}).get('result_json') or 'result.json')
@@ -2288,7 +2552,7 @@ def _dump_result(path, result):
         fh.write('\n')
 
 
-def _fail(result, out_dir, result_path, case, status, msg, quiet):
+def _fail(result, out_dir, result_path, case, status, msg, quiet, meta=None):
     csv_path = os.path.join(out_dir, 'data.csv')
     svg_path = os.path.join(out_dir, 'figure.svg')
     try:
@@ -2308,7 +2572,7 @@ def _fail(result, out_dir, result_path, case, status, msg, quiet):
     result['verification'] = {'ok': False, 'issues': [msg], 'counts': {}}
     result['uncertainties'] = [msg]
     result['output_files'] = ['data.csv', 'figure.svg', os.path.basename(result_path)]
-    _finalize_result(result, case)
+    _finalize_result(result, case, meta)
     try:
         _dump_result(result_path, result)
     except Exception:
@@ -2318,17 +2582,43 @@ def _fail(result, out_dir, result_path, case, status, msg, quiet):
     return 0
 
 
-def write_error_artifacts(out_dir, message):
+def write_error_artifacts(out_dir, message, case_path=None, meta_path=None):
     """Write the three fallback artifacts (used by the CLI on unexpected errors)."""
     result = {'case_id': 'unknown-case', 'task': 'graphics-curve', 'status': 'error', 'error': None,
               'summary': {}, 'axes': {}, 'series': [], 'artifacts': {}, 'verification': {},
               'uncertainties': [], 'notes': [], 'output_files': [],
               'method': 'pixel calibration + exclusive color segmentation + connected-component filtering (visual estimation)'}
+    case = None
+    meta = None
+    try:
+        if case_path and os.path.isfile(case_path):
+            case = _load_json(case_path)
+    except Exception:
+        case = None
+    try:
+        if meta_path and os.path.isfile(meta_path):
+            meta = _load_json(meta_path)
+    except Exception:
+        meta = None
+    if not isinstance(case, dict):
+        case = None
+    if not isinstance(meta, dict):
+        meta = None
+    try:
+        result['case_id'] = _guess_case_id(case, meta)
+    except Exception:
+        pass
+    for srcobj in (meta, case):
+        if isinstance(srcobj, dict):
+            on = _norm_dict(srcobj)
+            oc = _first(on, ('outputcontract', 'contract', 'resultcontract'))
+            if isinstance(oc, dict) and 'output_contract' not in result:
+                result['output_contract'] = oc
     try:
         os.makedirs(out_dir, exist_ok=True)
     except Exception:
         pass
-    return _fail(result, out_dir, os.path.join(out_dir, 'result.json'), None, 'error', message, False)
+    return _fail(result, out_dir, os.path.join(out_dir, 'result.json'), case, 'error', message, False, meta=meta)
 
 
 def run_pipeline(image_path, meta_path, out_dir, case_path=None, result_path=None, quiet=False):
@@ -2346,26 +2636,36 @@ def run_pipeline(image_path, meta_path, out_dir, case_path=None, result_path=Non
               'verification': {}, 'uncertainties': [], 'notes': [], 'output_files': [],
               'method': 'pixel calibration + exclusive color segmentation + connected-component filtering (visual estimation)'}
     case = None
+    meta = {}
     try:
-        meta = _load_json(meta_path)
-        if not isinstance(meta, dict):
-            raise ValueError('meta.json must contain a JSON object')
+        if meta_path:
+            loaded = _load_json(meta_path)
+            if not isinstance(loaded, dict):
+                raise ValueError('meta.json must contain a JSON object')
+            meta = loaded
     except Exception as exc:
         return _fail(result, out_dir, result_path, case, 'error', 'meta.json 读取失败: %s' % exc, quiet)
     if case_path and os.path.isfile(case_path):
         try:
-            case = _load_json(case_path)
-            result['case_id'] = _guess_case_id(case, meta)
+            loaded_case = _load_json(case_path)
+            if isinstance(loaded_case, dict):
+                case = loaded_case
         except Exception:
             case = None
+    if case is not None and meta_path and case_path and os.path.abspath(case_path) == os.path.abspath(meta_path):
+        meta = {}
+    merged = meta
+    if isinstance(case, dict):
+        merged = dict(case)
+        merged.update(meta)
     if result['case_id'] == 'unknown-case':
-        result['case_id'] = _guess_case_id(case, meta)
+        result['case_id'] = _guess_case_id(case, merged)
     try:
-        ctx = analyze(meta, image_path, warnings, notes)
+        ctx = analyze(merged, image_path, warnings, notes)
     except ImageError as exc:
-        return _fail(result, out_dir, result_path, case, 'error', '图片读取失败: %s' % exc, quiet)
+        return _fail(result, out_dir, result_path, case, 'error', '图片读取失败: %s' % exc, quiet, meta=merged)
     except Exception as exc:
-        return _fail(result, out_dir, result_path, case, 'error', '%s: %s' % (type(exc).__name__, exc), quiet)
+        return _fail(result, out_dir, result_path, case, 'error', '%s: %s' % (type(exc).__name__, exc), quiet, meta=merged)
     spec = ctx['spec']
     w = ctx['w']
     h = ctx['h']
@@ -2405,10 +2705,12 @@ def run_pipeline(image_path, meta_path, out_dir, case_path=None, result_path=Non
         'x': {'label': spec['x'].get('label', ''), 'scale': calx['scale'], 'transform': calx['transform'],
               'method': calx['method'], 'n_ticks': calx['n_ticks'], 'resid_px': round(float(calx['resid_px']), 4),
               'tick_values': calx.get('tick_values', []),
+              'tick_labels': spec['x'].get('labels') or [],
               'ticks_px': [round(float(p), 2) for p in calx.get('ticks_px', [])]},
         'y': {'label': spec['y'].get('label', ''), 'scale': caly['scale'], 'transform': caly['transform'],
               'method': caly['method'], 'n_ticks': caly['n_ticks'], 'resid_px': round(float(caly['resid_px']), 4),
               'tick_values': caly.get('tick_values', []),
+              'tick_labels': spec['y'].get('labels') or [],
               'ticks_px': [round(float(p), 2) for p in caly.get('ticks_px', [])]},
     }
     result['series'] = [{'name': s['name'], 'kind': s['kind'], 'color': s['color'], 'points': s['count'],
@@ -2430,13 +2732,13 @@ def run_pipeline(image_path, meta_path, out_dir, case_path=None, result_path=Non
         uncertainties.append('提示: ' + wtxt)
     result['uncertainties'] = uncertainties
     result['notes'] = notes
-    for srcobj in (meta, case):
+    for srcobj in (merged, meta, case):
         if isinstance(srcobj, dict):
             on = _norm_dict(srcobj)
             oc = _first(on, ('outputcontract', 'contract', 'resultcontract'))
             if isinstance(oc, dict) and 'output_contract' not in result:
                 result['output_contract'] = oc
-    _finalize_result(result, case, meta)
+    _finalize_result(result, case, merged, rows=rows)
     _dump_result(result_path, result)
     if not quiet:
         print('case_id:', result['case_id'])

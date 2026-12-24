@@ -79,3 +79,12 @@ meta 中的刻度值/刻度标签先用宽松的数字解析（`parse_number`）
 - 只支持竖直方向的柱形（正负值均可，浮动/堆叠柱仅在没有任何触基线棒时作为兜底并按柱顶估计）；横向条形图、散点、饼图、堆叠面积、双 y 轴（仅取主 y 轴）、3D 图不在支持范围。
 - x 轴假定为线性；去掉了 meta 中未提供的刻度时只能依赖范围或归一化标定，此时数值只代表相对位置。
 - 颜色必须能与背景及彼此区分；若两系列颜色几乎相同，互斥分割可能把像素归给其中一个系列。
+
+## 10. 补充：回退与自动判定
+
+- **meta 显式刻度像素（meta_tick_px）**：`_parse_axis` 除读取 `tick_px` 等显式列表外，也会从 `ticks` / `tick_values` 的字典元素里提取像素键（`px`/`pixel`/`tick_px`/`position_px`/`pix`/`tick_pos`/`pixel_pos`/`coord` 等）。当刻度值个数与像素位置个数一致且拟合残差 ≤ 2 px 时优先使用该方法。
+- **刻度标签中心回退（tick_label_centers）**：`detect_tick_labels` 在坐标框下方（x 轴）与左侧（y 轴）裁剪墨迹区域，提取字符连通域并按水平间隙/纵向重叠聚成标签簇，用簇中心作为候选刻度像素。当刻度线检测不足（如刻度线很短、被抗锯齿吃掉或只有标签）时，`_fit_axis` 以同样的加权匹配流程匹配 meta 刻度值，方法记为 `tick_label_centers`。
+- **log 刻度过滤**：log/log2/ln 轴的刻度值在排序去重后会过滤非正值（> 0），避免非法对数刻度导致标定异常。
+- **刻度类型别名**：`_classify_scale` 将 `normalized`/`relative`/`height_ratio`/`box_ratio`/`归一化`/`相对高度` 等统一归为 `height_ratio`；框高比例标定读取 `vmin`/`vmax`/`factor`/`percent`（默认 0→1）。
+- **自动判定折线/竖棒**：当系列未显式给出 `type`/`kind`/`chart_type`（`kind_explicit=False`）时，在掩膜上统计每列的墨迹游程：若「游程底端落在基线 ±4 px 且高度 ≥ 2 px」的列数不少于有墨迹列数的 50%，按竖棒提取（`kind=bar`），否则按折线提取；判定理由写入 `notes`。
+- **错误兜底保留契约**：`write_error_artifacts` 接受 `case_path`/`meta_path`，错误时同样读取 `case_id` 与 `output_contract`，把可映射字段写入 `result.json`（未知字段填 `""` 并列入 `contract_missing_fields`），错误 SVG 不嵌入任何位图。

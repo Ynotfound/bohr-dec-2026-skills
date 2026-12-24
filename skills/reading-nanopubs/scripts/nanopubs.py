@@ -8,6 +8,7 @@ from nano_core import build_result,numbers_in,relation_group
 DEFAULT_INPUT="/input/case.json"
 DEFAULT_OUTPUT="/app/output/result.json"
 gl=gy.parent
+gprint=120000
 gs=["case_id","status","task","paper","paragraphs","claims","nanopublications","evidence_index","sources","duplicate_groups","uncertainties","checks","summary","output_contract_fields","ingestion","run"]
 gp=["claim_id","nanopub_id","text","subject","relation","relation_group","object","negation","qualifiers","evidence","evidence_type","hedges","split_kind","subject_inherited","confidence","checks","extraction_method"]
 gw=["snippet","paragraph_id","page","section","char_start","char_end","sentence_index"]
@@ -154,6 +155,36 @@ def ge(path,obj):
 				except Exception:
 					continue
 		raise
+def gput(obj,path=None,label="result"):
+	s=json.dumps(obj,ensure_ascii=False,indent=2)
+	if path:
+		try:
+			print(ge(path,obj));return
+		except Exception:
+			raise
+	if len(s.encode("utf8"))<=gprint:
+		print(s);return
+	for _p in("/app/work/%s.json"%label,"%s.json"%label):
+		try:
+			dump_json(_p,obj)
+			print(json.dumps({"ok":True,"truncated_stdout":True,"output":_p,"status":obj.get("status")if isinstance(obj,dict)else None,"claims":len(obj.get("claims")or[])if isinstance(obj,dict)else None},ensure_ascii=False))
+			return
+		except Exception:
+			continue
+	print(s[:gprint])
+def gff(input_label,raw,error):
+	d=raw if isinstance(raw,dict)else{}
+	_b="%s: %s"%(type(error).__name__ if error else"InputError",gq(error)if error else"input unavailable")
+	_d=("run stopped before extraction: "+_b)[:300]
+	cs=next((str(x[k]).strip()for x in(d,)for k in("case_id","caseId","id")if isinstance(x.get(k),(str,int))and not isinstance(x.get(k),bool)and str(x[k]).strip()),None)or"unknown-"+sha12(canon({"input":str(input_label),"error":_b}))
+	ct=next((d[k]for k in("output_contract","output_spec","required_fields","contract")if d.get(k)not in(None,"")),None)
+	tk=next((d[k]for k in("task","task_description","instruction")if d.get(k)not in(None,"")),None)
+	_h={"case_id":cs,"status":"cannot_determine","task":canon(tk)if isinstance(tk,dict)else tk,"output_contract":ct,"paper":{"title":None,"authors":None,"year":None,"doi":None,"venue":None,"version":None,"url":None,"identifier":None,"missing_fields":[],"source_id":"urn:nanopub:source:"+sha12("empty")},"paragraphs":[],"claims":[],"nanopublications":[],"evidence_index":[],"sources":[],"duplicate_groups":[],"uncertainties":[{"uid":"U001","code":"INTERNAL_ERROR"if error and not isinstance(error,NanoError)else"INPUT_ERROR","severity":"warn","message":_d,"related_claim":None}],"checks":[],"summary":{"paragraphs":0,"sentences":0,"raw_clauses":0,"claims":0,"duplicates_removed":0,"direct":0,"indirect":0,"confidence":{"high":0,"medium":0,"low":0},"relations":{},"check_counts":{},"uncertainties":{"info":0,"warn":1,"error":0},"evidence_verbatim":0,"source_missing_fields":[]},"ingestion":{"norm_rule":"collapse_whitespace","blocks_found":0,"paragraphs":0,"skipped":[],"fallback":True,"reason":_d},"run":{"skill":SKILL,"version":VERSION,"command":"run-fallback","input":str(input_label),"deterministic":True,"mode":"fallback-honest-empty","notes":["extraction did not complete; no claims are reported rather than fabricating content","error summary: "+_b[:200]]}}
+	try:
+		_h["output_contract_fields"]=contract_fields(ct,_h)
+	except Exception:
+		_h["output_contract_fields"]={}
+	return _h
 def gb(input_label,raw,error):
 	d=raw if isinstance(raw,dict)else{}
 	_b="%s: %s"%(type(error).__name__ if error else "InputError",gq(error)if error else "input unavailable")
@@ -200,9 +231,7 @@ def gj(a):
 	wo=gf(_b,Path(_a).resolve().parent,str(_a))
 	if not looks_like_workorder(_b):
 		wo["preserved"]=preserved_fields(_b)
-	if a.output:
-		dump_json(a.output,wo)
-	print(a.output or json.dumps(wo,ensure_ascii=False,indent=2))
+	gput(wo,a.output,"workorder")
 def gt(a):
 	_g,_e=getattr(a,"input",None),getattr(a,"input_opt",None)
 	_b=_g or _e or DEFAULT_INPUT
@@ -215,11 +244,14 @@ def gt(a):
 	except Exception as exc:
 		if not _d:
 			raise
-		_h=gb(_b,None,exc)
 		try:
-			print(ge(_f or DEFAULT_OUTPUT,_h))
+			_h=gb(_b,None,exc)
 		except Exception:
-			print(json.dumps(_h,ensure_ascii=False,indent=2))
+			_h=gff(_b,None,exc)
+		try:
+			gput(_h,_f or DEFAULT_OUTPUT)
+		except Exception:
+			print(json.dumps({"ok":False,"status":"cannot_determine"},ensure_ascii=False))
 		print("error: %s"%gq(exc),file=sys.stderr)
 		return 0
 	try:
@@ -227,21 +259,23 @@ def gt(a):
 		wo=gf(_a,Path(_b).resolve().parent,str(_b))
 		_h=build_result(wo,raw=None if _c else _a,input_label=str(_b))
 	except Exception as exc:
-		_h=gb(_b,_a,exc)
-		if _f:
-			try:
-				print(ge(_f,_h))
-			except Exception:
-				print(json.dumps(_h,ensure_ascii=False,indent=2))
-		else:
-			print(json.dumps(_h,ensure_ascii=False,indent=2))
+		try:
+			_h=gb(_b,_a,exc)
+		except Exception:
+			_h=gff(_b,_a,exc)
+		try:
+			gput(_h,_f)
+		except Exception:
+			print(json.dumps({"ok":False,"status":"cannot_determine"},ensure_ascii=False))
 		print("error: %s"%gq(exc),file=sys.stderr)
 		return 0
-	if _f:
-		print(ge(_f,_h))
-	else:
-		print(json.dumps(_h,ensure_ascii=False,indent=2))
+	try:
+		gput(_h,_f)
+	except Exception as exc:
+		print("error: %s"%gq(exc),file=sys.stderr)
+		return 2 if not _d else 0
 	return 0
+
 def gn(a):
 	_a,_c=load_json(a.input),load_json(a.result)
 	_b=gx(_a,_c,Path(a.input).resolve().parent,str(a.input))
@@ -319,6 +353,13 @@ def main(argv=None):
 	try:
 		return _a.func(_a)or 0
 	except Exception as exc:
+		if getattr(_a,"func",None)is gt and not(getattr(_a,"input",None)or getattr(_a,"input_opt",None)or getattr(_a,"output",None)):
+			try:
+				ge(DEFAULT_OUTPUT,gff(DEFAULT_INPUT,None,exc))
+				print("error: %s"%gq(exc),file=sys.stderr)
+				return 0
+			except Exception:
+				pass
 		print("error: %s"%gq(exc),file=sys.stderr)
 		return 2
 if __name__=="__main__":

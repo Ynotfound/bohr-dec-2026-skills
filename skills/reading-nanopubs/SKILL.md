@@ -17,7 +17,7 @@ export SKILL_DIR="${SKILL_DIR:-/skills/weekly-skill}"
 mkdir -p /app/work /app/output
 python3 -B "$SKILL_DIR/scripts/nanopubs.py" run
 ```
-子命令 inspect/prepare/run/verify/compare/demo；省略或仅 `--input/--output` 即 `run`。无参数或输入 `/input/case.json` 写 `/app/output/result.json`，否则打印 stdout；`prepare -o` 存工作单；`verify` 退出码 0/1/2；`demo` 用虚构样例且目录须空。
+子命令 inspect/prepare/run/verify/compare/demo；省略或仅 `--input/--output` 即 `run`。无参数或输入 `/input/case.json` 写 `/app/output/result.json`，否则打印 stdout；`prepare -o` 存工作单；`verify` 退出码 0/1/2；`demo` 用虚构样例且目录须空。 结果文件可能较大：不要整文件 cat/读取进上下文，用 `verify` 看统计或只读取 `summary`/少量 claim；stdout 超过 120KB 时自动写入 `/app/work/result.json` 并只打印摘要。
 
 ## 3. 输入兼容
 - 支持 case/workorder 及 case/input/data 包装；paragraphs 可为字符串或对象数组。文本键：paragraphs、passages、blocks、materials、pages、page_texts、sections、documents、corpus、chunks、article/article_text/body_text/main_text/text_blocks/abstracts、full_text/text/body/abstract_text/abstract；页码来自 page、form feed 或 `Page N`/`[page N]`/`--- page N ---`。
@@ -35,6 +35,7 @@ python3 -B "$SKILL_DIR/scripts/nanopubs.py" run
 ## 5. 异常与降级
 - 默认 `run` 遇输入缺失、非 UTF-8、非法 JSON、顶层类型错误或抽取异常：stderr 输出 `error:`（无 traceback），仍写完整诚实 `result.json`：status=cannot_determine、claims=[]、保留可用 case_id/paper/task/output_contract 并回填、uncertainties 含 INPUT_ERROR/INTERNAL_ERROR、ingestion.fallback=true，退出 0。显式非默认输入读取失败退出 2；构建失败仍写诚实 fallback。
 - 无文本记 `NO_TEXT_MATERIAL` 并 cannot_determine；核心来源字段缺失记 `SOURCE_FIELD_MISSING`(warn) 并 partial，可选字段缺失仅 info；显式未报告/不确定表述记 REPORTED_GAP，并按是否 "not reported" 区分 NOT_REPORTED 与 REPORTED_UNCERTAINTY。补充 claim 须从输入逐字复核并给精确偏移，否则保留诚实状态并说明限制；禁止伪造证据或删除失败记录。
+- 资源护栏（v3.2）：单段按 8000 字符切分，总文本预算 60000 字符（超出截断记 `MATERIAL_TRUNCATED`）；单句从句切分最多 128 次；每案例 claims 上限 400，result.json 序列化预算 198000 字节（超出按原文顺序保留前缀并记 `CLAIM_LIMIT_REACHED`，status=partial），极端长输入仍有界且可 verify；任何运行时异常（含极端输入/递归/内存边界）由顶层 try/except 写诚实 fallback（cannot_determine、claims=[]、INTERNAL_ERROR），退出 0。
 
 ## 6. 自检与记录
 - `verify /input/case.json /app/output/result.json` 重算核对 schema、case_id、计数、偏移、重算、契约与 nanopub；`demo` 验证虚构样例与基线。run/ingestion/checks/uncertainties/output_contract_fields 记录命令、输入、跳过、切分、降级与检查。

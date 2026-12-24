@@ -683,6 +683,44 @@ class ExtendedCompatibilityTests(unittest.TestCase):
                 nanopubs.DEFAULT_INPUT, nanopubs.DEFAULT_OUTPUT = old_in, old_out
 
 
+class GuardrailTests(unittest.TestCase):
+    def test_unit_abbrev_sentence_split_keeps_offsets(self):
+        text = "The reaction was heated at 80 °C for 30 min. The yield increased by 12% at 25 C. Next, the film contained silver."
+        spans = nano_core.split_sentences(text)
+        self.assertEqual(len(spans), 3)
+        wo, res = build(make_case([text]))
+        self.assertEqual(len(res["claims"]), 3)
+        pts = {p["id"]: p["text"] for p in res["paragraphs"]}
+        for c in res["claims"]:
+            ev = c["evidence"]
+            self.assertEqual(pts[ev["paragraph_id"]][ev["char_start"]:ev["char_end"]], ev["snippet"])
+        self.assertEqual(res["claims"][1]["relation"], "increases")
+
+    def test_hard_caps_bound_claims_and_result_size(self):
+        text = " ".join("The catalyst sample %d increased the yield by %d%% under UV light." % (i, i % 90 + 1) for i in range(1500))
+        wo, res = build(make_case([text]))
+        self.assertLessEqual(len(res["claims"]), 400)
+        raw = json.dumps(res, ensure_ascii=False, indent=2).encode("utf8")
+        self.assertLessEqual(len(raw), 200000)
+        self.assertLessEqual(res["ingestion"]["text_chars"], 60000)
+        codes = [u["code"] for u in res["uncertainties"]]
+        self.assertIn("MATERIAL_TRUNCATED", codes)
+        self.assertIn("CLAIM_LIMIT_REACHED", codes)
+        self.assertEqual(res["status"], "partial")
+        pts = {p["id"]: p["text"] for p in res["paragraphs"]}
+        for c in res["claims"]:
+            ev = c["evidence"]
+            self.assertEqual(pts[ev["paragraph_id"]][ev["char_start"]:ev["char_end"]], ev["snippet"])
+
+    def test_minimal_fallback_never_raises(self):
+        res = nanopubs.gff("missing.json", {"case_id": "x"}, RuntimeError("boom"))
+        self.assertEqual(res["case_id"], "x")
+        self.assertEqual(res["status"], "cannot_determine")
+        self.assertEqual(res["claims"], [])
+        self.assertIs(res["ingestion"]["fallback"], True)
+        self.assertEqual(res["uncertainties"][0]["code"], "INTERNAL_ERROR")
+
+
 
 if __name__ == "__main__":
     unittest.main()

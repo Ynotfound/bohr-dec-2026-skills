@@ -1,7 +1,7 @@
 import csv,hashlib,html,io,json,re,zlib
 from pathlib import Path
 SKILL="reading-nanopubs"
-VERSION="3.1.0"
+VERSION="3.2.0"
 RELATION_VOCAB=["causes","leads_to","increases","decreases","no_effect","enhances","inhibits","activates","contains","has_value","equals","outperforms","associated_with","suggests","indicates","shows","states"]
 RELATION_GROUPS={"causal":["causes","leads_to"],"quantitative":["increases","decreases","no_effect","enhances","inhibits","activates","has_value"],"comparative":["outperforms","equals","associated_with"],"descriptive":["contains","shows","indicates","states"],"epistemic":["suggests"]}
 STATUSES=["success","partial","cannot_determine","failed"]
@@ -27,6 +27,8 @@ gD=(".txt",".md",".markdown",".text",".rst",".tex")
 gC=(".html",".htm",".xhtml")
 gb=8000
 gl=4000
+g_budget=60000
+
 gM=re.compile(r"[^\s<>\"']+\.(?:pdf|txt|md|markdown|text|rst|tex|html?|xhtml|json|csv|tsv)$",re.I)
 gm={"output_contract","output contract","contract","result","result.json","fields","required_fields","required fields","output_fields","output fields","schema","输出契约","交付要求","输出要求","输出","结果","要求"}
 class NanoError(Exception):
@@ -171,9 +173,11 @@ def gg(content):
 			_b.append(s)
 	return " ".join(_b)
 def extract_pdf_text(data):
-	_d=[]
+	_d,_tot=[],0
 	try:
 		for m in re.finditer(rb"stream\r?\n(.*?)endstream",data,re.S):
+			if _tot>=2000000 or len(_d)>=500:
+				break
 			_e=m.group(1)
 			_e=_e[:-2]if _e.endswith(b"\r\n")else(_e[:-1]if _e.endswith((b"\n",b"\r"))else _e)
 			_b=[]
@@ -188,7 +192,7 @@ def extract_pdf_text(data):
 				if b"BT" in _a and(b"Tj" in _a or b"TJ" in _a):
 					st=gg(_a)
 					if st:
-						_d.append(st);break
+						_d.append(st);_tot+=len(st);break
 	except Exception:
 		return ""
 	return "\f".join(_d)
@@ -368,23 +372,29 @@ def build_workorder(raw,base_dir=None,source_label=None):
 	c=c if isinstance(c,dict)else raw
 	_b,_o=gn(raw,base_dir)
 	_i,_n,_g=[],set(),0
+	_used,_stop=0,False
 	for _f,b in enumerate(_b,1):
 		_q=gQ(b.get("text",""))
 		if not _q:
 			continue
-		if len(_i)>=gl:
-			_o.append({"source":"blocks","reason":"paragraph_limit_exceeded","ext":""});break
 		_m=b.get("id")
 		_a=str(_m).strip()if _m not in(None,"")else "p%d"%_f
 		_l=gh(_q)
 		_g+=len(_l)>1
 		for j,_k in enumerate(_l):
+			if len(_i)>=gl or _used+len(_k)>g_budget:
+				_o.append({"source":"blocks","reason":"paragraph_limit_exceeded" if len(_i)>=gl else "text_budget_exceeded","ext":""})
+				_stop=True
+				break
 			_c=_a if j==0 else "%s-%d"%(_a,j+1)
 			_j,k=_c,2
 			while _j in _n:
 				_j="%s-%d"%(_c,k);k+=1
 			_n.add(_j)
+			_used+=len(_k)
 			_i.append({"id":_j,"page":gL(b.get("page")),"section":b.get("section"),"text":_k})
+		if _stop:
+			break
 	_h=extract_paper(raw)
 	_d=next((str(d[k]).strip()for d in(raw,c)for k in("case_id","caseId","id")if isinstance(d.get(k),(str,int))and not isinstance(d.get(k),bool)and str(d[k]).strip()),None)
 	if not _d:
@@ -398,13 +408,13 @@ def build_workorder(raw,base_dir=None,source_label=None):
 		_p=canon(_p)
 	_e=pick(("output_contract","output_spec","required_fields","contract"))
 	U=lambda c,s,m:{"code":c,"severity":s,"message":m,"related_claim":None}
-	_r=[U("NEEDS_TEXT_EXTRACTION" if it.get("reason")in("needs_text_extraction","pdf_text_unavailable")else "MATERIAL_TRUNCATED" if it.get("reason")=="paragraph_limit_exceeded" else "MATERIAL_SKIPPED","warn","material not used: %s (%s)"%(it.get("source"),it.get("reason")))for it in _o]
+	_r=[U("NEEDS_TEXT_EXTRACTION" if it.get("reason")in("needs_text_extraction","pdf_text_unavailable")else "MATERIAL_TRUNCATED" if it.get("reason")in("paragraph_limit_exceeded","text_budget_exceeded") else "MATERIAL_SKIPPED","warn","material not used: %s (%s)"%(it.get("source"),it.get("reason")))for it in _o]
 	if _g:
 		_r.append(U("LONG_PARAGRAPH_SPLIT","info","%d long paragraph(s) split at sentence boundaries"%_g))
 	if not _i:
 		_r.append(U("NO_TEXT_MATERIAL","warn","no paragraph text was found in the input"))
 	_r+=[U("SOURCE_FIELD_MISSING","warn"if f in CORE_SOURCE else"info","source metadata field missing: %s"%f)for f in _h["missing_fields"]]
-	return{"case_id":_d,"task":_p,"paper":_h,"paragraphs":_i,"output_contract":_e,"ingestion":{"norm_rule":"collapse_whitespace","blocks_found":len(_b),"paragraphs":len(_i),"skipped":_o,"long_paragraphs_split":_g},"ingestion_uncertainties":_r,"source_label":source_label}
+	return{"case_id":_d,"task":_p,"paper":_h,"paragraphs":_i,"output_contract":_e,"ingestion":{"norm_rule":"collapse_whitespace","blocks_found":len(_b),"paragraphs":len(_i),"text_chars":_used,"skipped":_o,"long_paragraphs_split":_g},"ingestion_uncertainties":_r,"source_label":source_label}
 def looks_like_workorder(obj):
 	return isinstance(obj,dict)and isinstance(obj.get("paragraphs"),list)and isinstance(obj.get("paper"),dict)and "ingestion_uncertainties" in obj
 def gw(s):

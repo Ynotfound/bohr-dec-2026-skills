@@ -1,7 +1,8 @@
-import re
+import json,re
 from nano_io import(SKILL,VERSION,sha12,contract_fields,numbers_in,relation_group,preserved_fields,_uniq,extract_qualifiers,check_claim,confidence_for,compose_text,)
 gw=set(("al e.g i.e vs fig figs eq eqs approx ca cf dr prof no nos ref refs resp etc min max tab tabs "
  "sec secs suppl vol vols pp ed eds inc ltd co corp st mr ms mrs jr sr dept univ sci nat rev chem phys biol med eg ie et").split())
+gw_end=set("min sec max etc wt mol".split())
 gp=".!?。！？"
 def gC(t,a,b):
 	while a<b and t[a].isspace():
@@ -15,35 +16,40 @@ def split_sentences(text):
 		ch=text[i]
 		if ch in gp:
 			_a=i+1
+			k=_a
+			if ch==".":
+				while k<n and text[k]in(chr(34),"'",'”','’',')',']'):
+					k+=1
+			_b=k
+			while _b<n and text[_b].isspace():
+				_b+=1
 			if ch==".":
 				if 0<i<n-1 and text[i-1].isdigit()and text[i+1].isdigit():
 					i+=1
 					continue
-				if i+1<n and not text[i+1].isspace()and text[i+1]not in"\"'”’)]}":
+				if i+1<n and not text[i+1].isspace()and text[i+1]not in(chr(34),"'",'”','’',')',']','}'):
 					i+=1
 					continue
 				j=i-1
 				while j>=0 and(text[j].isalnum()or text[j]=="."):
 					j-=1
 				_e=text[j+1:i];_l=_e.lower()
-				if _l in gw:
+				_up=_b<n and text[_b].isupper()
+				if _l in gw and not(_up and _l in gw_end):
 					i+=1
 					continue
 				if len(_e)==1 and _e.isalpha():
-					if j<0 or text[j]in" \t\n([{":
+					_p=j
+					while _p>=0 and text[_p].isspace()and ord(text[_p])!=10:
+						_p-=1
+					_dg=_p>=0 and(text[_p].isdigit()or text[_p]in"°º")
+					if(j<0 or text[j].isspace()or text[j]in"([{")and not(_dg and _up):
 						i+=1
 						continue
-				elif re.fullmatch(r"(?:[A-Za-z]\.){2,}[A-Za-z]?",_e):
+				elif re.fullmatch("(?:[A-Za-z]"+chr(92)+".){2,}[A-Za-z]?",_e):
 					i+=1
 					continue
-			k=_a
-			if ch==".":
-				while k<n and text[k]in"\"'”’)]":
-					k+=1
-			_b=k
-			while _b<n and text[_b]in" \t\n":
-				_b+=1
-			if _b>=n or ch in"。！？"or text[_b].isupper()or text[_b]in"\"“'‘(["or text[_b].isdigit()or ord(text[_b])>=0x2E80:
+			if _b>=n or ch in"。！？"or text[_b].isupper()or text[_b]in(chr(34),"“","'","‘","(","[")or text[_b].isdigit()or ord(text[_b])>=0x2E80:
 				_x=gC(text,_d,k)
 				if _x:
 					_c.append(_x)
@@ -177,7 +183,7 @@ def gf(text,kind="root",has_value=False,lead_cmp=False):
 			return _b
 	return{"inference":"suggests","causal":"causes"}.get(kind,"has_value" if has_value else "states")
 gd=re.compile(r"^(?:in\s+contrast(?:\s+to\s+[^,]{1,80})?|however|moreover|furthermore|additionally|meanwhile|overall|" r"in\s+summary|interestingly|notably|finally|first|second|third|next|similarly|consequently|therefore|thus|hence|specifically|" r"in\s+particular|instead|in\s+addition|by\s+comparison|in\s+comparison|in\s+fact|indeed|surprisingly|importantly|" r"consistently|accordingly|then|here|recently|currently|previously)[,\s]+",re.I)
-LEAD=re.compile(r"^(?:(?:compared\s+(?:with|to)|relative\s+to|in\s+contrast\s+to|in\s+comparison\s+(?:with|to)|unlike|versus|vs\.?)\s+[^,]{1,90}|" r"as\s+(?:shown|reported|described|noted|illustrated|expected|observed)(?:\s+in\s+[^,]{1,30})?|" r"in\s+addition\s+to\s+[^,]{1,60}|given\s+that\s+[^,]{1,80}|despite\s+[^,]{1,80}|according\s+to\s+[^,]{1,60}|" r"(?:when|if|while|after)\s+(?:compared\s+(?:with|to)|tested|measured|evaluated|heated)\s+[^,]{0,60})\s*,\s*",re.I)
+LEAD=re.compile(r"^(?:(?:compared\s+(?:with|to)|relative\s+to|in\s+contrast\s+to|in\s+comparison\s+(?:with|to)|unlike|versus|vs\.?)\s+[^,]{1,90}|" r"as\s+(?:shown|reported|described|noted|illustrated|expected|observed)(?:\s+in\s+[^,]{1,30})?|" r"in\s+addition\s+to\s+[^,]{1,60}|given\s+that\s+[^,]{1,80}|despite\s+[^,]{1,80}|according\s+to\s+[^,]{1,60}|"r"(?:after|during|before|over)\s+[^,]{1,50}|" r"(?:when|if|while|after)\s+(?:compared\s+(?:with|to)|tested|measured|evaluated|heated)\s+[^,]{0,60})\s*,\s*",re.I)
 GSUB=re.compile(r"^(?:although|though|even\s+though|while|whereas|because|since|when|whenever|if|unless|after|before|once)\b\s*",re.I)
 FRE=re.compile(r"^it\s+(?:has|have|had|is|was|are|were|can|could|may|might|must|should|would|will)\b(?:\s+\w+){0,4}?\s+(?:that|to)\s+",re.I)
 DET=set("the a an its their his her our your this that these those some any no every each of with by in on at for from to between among both such other another all more most less least much many few several various".split())
@@ -330,16 +336,24 @@ def ga(wo):
 					_m=_s
 				_l=(a,b)
 	return _a,_u
+MAX_CLAIMS=400
+MAX_RESULT_BYTES=198000
 gb=re.compile(r"\bnot\s+(?:yet\s+)?(?:reported|measured|determined|available|evaluated)\b",re.I)
 gq=("source_id","title","authors","year","venue","doi","version","url","identifier")
 go=("paragraph_id","page","section","char_start","char_end","sentence_index")
 def gn(c,paper,case_id):
 	ev=c["evidence"]
 	return{"id":c["nanopub_id"],"assertion":{k:c[k]for k in("claim_id","text","subject","relation","relation_group","object","negation","qualifiers")},"provenance":{"evidence":{"snippet":ev["snippet"],"evidence_type":c["evidence_type"],"locator":{k:ev[k]for k in go},"context_span":c.get("context_span")},"source":{k:paper.get(k)for k in gq},"extraction":{"method":"rule-based-verbatim-clause","skill":SKILL,"version":VERSION,"split_kind":c["split_kind"],"subject_inherited":c["subject_inherited"]},},"publication_info":{"generated_by":"%s %s"%(SKILL,VERSION),"derived_from_case":case_id,"created":None,"license":None,"note":"deterministic export; timestamps intentionally omitted"},"confidence":c["confidence"],"checks":c["checks"],}
-def build_result(wo,raw=None,input_label=None,command=None):
+def build_result(wo,raw=None,input_label=None,command=None,_lim=None,_raw=None):
 	_x,_e,_y=wo["paper"],wo["case_id"],wo["paragraphs"]
 	_z={p["id"]:p["text"]for p in _y}
-	_A,_E=ga(wo)
+	if _raw is None:
+		_all,_E=ga(wo)
+	else:
+		_all,_E=_raw
+	_raw_n=len(_all)
+	_cap=min(_raw_n,MAX_CLAIMS)if _lim is None else max(0,min(int(_lim),_raw_n))
+	_A=_all[:_cap]
 	_f,_i,_c,_j=[],[],{},0
 	for rc in _A:
 		_r,ev=gs(rc["text"]),rc["evidence"]
@@ -391,6 +405,8 @@ def build_result(wo,raw=None,input_label=None,command=None):
 	for _J,_B,_N,_o in _v:
 		_L.append({"code":"POSSIBLE_NUMERIC_CONFLICT","severity":"info","message":"subject '%s' relation %s has values %s across %s; not adjudicated"%(_J,_B,", ".join(_N),", ".join(_o)),"related_claim":_o[0]})
 	_M=[{"uid":"U%03d"%i,"code":u["code"],"severity":u["severity"],"message":u["message"],"related_claim":u["related_claim"]}for i,u in enumerate(_L,1)]
+	if _cap<_raw_n:
+		_M.append({"uid":"U%03d"%(len(_M)+1),"code":"CLAIM_LIMIT_REACHED","severity":"warn","message":"claims truncated: kept %d of %d raw clauses"%(_cap,_raw_n),"related_claim":None})
 	_k=[]
 	for i,c in enumerate(_f,1):
 		ev=c["evidence"]
@@ -412,7 +428,7 @@ def build_result(wo,raw=None,input_label=None,command=None):
 	_n=any(ck["severity"]=="warn"for ck in _l)or _F.get("warn",0)>0
 	_I="failed"if _m else("cannot_determine"if not _f else("partial"if _n else"success"))
 	_t=list(_x.get("missing_fields",[]))
-	_K={"paragraphs":len(_y),"sentences":_E,"raw_clauses":len(_A),"claims":len(_f),"duplicates_removed":_j,"direct":sum(c["evidence_type"]=="direct"for c in _f),"indirect":sum(c["evidence_type"]=="indirect"for c in _f),"confidence":_h,"relations":dict(sorted(_C.items())),"check_counts":dict(sorted(_d.items())),"uncertainties":_F,"evidence_verbatim":sum(e["verbatim"]for e in _k),"source_missing_fields":_t}
+	_K={"paragraphs":len(_y),"sentences":_E,"raw_clauses":_raw_n,"claims":len(_f),"duplicates_removed":_j,"direct":sum(c["evidence_type"]=="direct"for c in _f),"indirect":sum(c["evidence_type"]=="indirect"for c in _f),"confidence":_h,"relations":dict(sorted(_C.items())),"check_counts":dict(sorted(_d.items())),"uncertainties":_F,"evidence_verbatim":sum(e["verbatim"]for e in _k),"source_missing_fields":_t}
 	_H=[{"source_id":_x["source_id"],"title":_x.get("title"),"authors":_x.get("authors"),"year":_x.get("year"),"venue":_x.get("venue"),"doi":_x.get("doi"),"version":_x.get("version"),"url":_x.get("url"),"identifier":_x.get("identifier"),"missing_fields":_t,"paragraph_count":len(_y)}]
 	_a={}
 	if isinstance(wo.get("preserved"),dict):
@@ -422,4 +438,15 @@ def build_result(wo,raw=None,input_label=None,command=None):
 	_D=dict(_a)
 	_D.update({"case_id":_e,"status":_I,"task":wo.get("task"),"output_contract":wo.get("output_contract"),"paper":dict(_x),"paragraphs":_y,"claims":[{k:v for k,v in c.items()if not k.startswith("_")}for c in _f],"nanopublications":[gn(c,_x,_e)for c in _f],"evidence_index":_k,"sources":_H,"duplicate_groups":_i,"uncertainties":_M,"checks":_l,"summary":_K,"ingestion":wo.get("ingestion"),"run":{"skill":SKILL,"version":VERSION,"command":command,"input":input_label if input_label is not None else wo.get("source_label"),"deterministic":True,"mode":"rule-based-extraction","notes":["evidence offsets are half-open [start, end) over normalized paragraph text","confidence levels are heuristic, not calibrated probabilities","no timestamps; identical input yields byte-identical output"]}})
 	_D["output_contract_fields"]=contract_fields(wo.get("output_contract"),_D)
+	if _lim is None and _cap>0 and len(json.dumps(_D,ensure_ascii=False,indent=2).encode("utf8"))>MAX_RESULT_BYTES:
+		lo,hi=0,_cap
+		while lo<hi:
+			mid=(lo+hi+1)//2
+			_r=build_result(wo,raw,input_label,command,_lim=mid,_raw=(_all,_E))
+			if len(json.dumps(_r,ensure_ascii=False,indent=2).encode("utf8"))<=MAX_RESULT_BYTES:
+				lo=mid
+			else:
+				hi=mid-1
+		if lo!=_cap:
+			_D=build_result(wo,raw,input_label,command,_lim=lo,_raw=(_all,_E))
 	return _D

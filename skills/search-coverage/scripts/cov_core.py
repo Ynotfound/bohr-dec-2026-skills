@@ -139,7 +139,8 @@ def extract_year(raw, names):
         return year
     for key in ("issued", "published", "published-print", "published-online",
                 "pubYear", "publication_year", "publication_date", "year", "date",
-                "pubdate", "pub_date", "dc:date"):
+                "pubdate", "pub_date", "dc:date", "prism:coverDate",
+                "prism:coverDisplayDate", "coverDate", "cover_date"):
         if key in raw:
             year = norm_year(raw[key])
             if year is not None:
@@ -220,7 +221,11 @@ def flag_value(value):
 
 def surname_of(author):
     if isinstance(author, dict):
-        raw = author.get("family") or author.get("last") or author.get("surname") or author.get("name") or ""
+        raw = (author.get("family") or author.get("last") or author.get("surname")
+               or author.get("ce:surname") or author.get("name")
+               or author.get("ce:indexed-name") or author.get("ce:indexed_name") or "")
+        if isinstance(raw, dict):
+            return surname_of(raw)
         parts = norm_text(raw).split()
         return parts[0] if parts else ""
     text = str(author or "").strip()
@@ -463,13 +468,14 @@ REF_ALIASES = {
     "pmid": ("pmid", "PMID", "pubmed_id", "uid"),
     "arxiv": ("arxiv", "arxiv_id", "arXiv"),
     "authors": ("authors", "author", "author_list", "authorString", "creators", "creator",
-                "authorList", "authors_list"),
+                "authorList", "authors_list", "dc:creator", "ce:creator"),
     "year": ("year", "pub_year", "publication_year", "published", "date", "pubYear", "issued",
-             "pubdate", "pub_date", "dc:date"),
+             "pubdate", "pub_date", "dc:date", "prism:coverDate", "prism:coverDisplayDate",
+             "coverDate", "cover_date"),
     "status": ("status", "record_status", "availability", "usability"),
     "duplicate_of": ("duplicate_of", "dup_of"),
     "indexed_in": ("indexed_in", "sources", "databases", "available_in", "indexed_sources", "indexed"),
-    "abstract": ("abstract", "summary", "abstract_text", "description", "abstractText"),
+    "abstract": ("abstract", "summary", "abstract_text", "description", "abstractText", "dc:description"),
     "keywords": ("keywords", "keyword_terms", "subject", "subjects", "keyword_list", "keywordList"),
     "include_reason": ("include_reason", "reason", "inclusion_reason"),
     "id_conflict": ("id_conflict", "identifier_conflict"),
@@ -483,7 +489,7 @@ QUERY_ALIASES = {
     "fields": ("fields", "search_fields", "field_scope", "field", "field_list"),
     "date_from": ("date_from", "from_year", "year_from", "start_year", "year_min", "start_date", "date_start", "from_date"),
     "date_to": ("date_to", "to_year", "year_to", "end_year", "year_max", "end_date", "date_end", "to_date"),
-    "hits": ("hits", "results", "records", "returned", "items", "retrieved", "retrieved_records", "results_list", "response", "api_response", "raw_response", "returned_records", "records_returned", "output", "response_file", "hits_file", "api_response_file", "raw_response_file", "response_path", "hits_path"),
+    "hits": ("hits", "results", "records", "returned", "items", "retrieved", "retrieved_records", "results_list", "response", "api_response", "raw_response", "returned_records", "records_returned", "output", "response_file", "hits_file", "api_response_file", "raw_response_file", "response_path", "hits_path", "result_file", "results_file", "records_file", "items_file", "output_file", "raw_file", "retrieval_file", "api_file"),
 }
 QUERY_WRAPPER_KEYS = ("request", "params", "spec", "definition", "input")
 
@@ -493,9 +499,10 @@ HIT_ALIASES = {
     "arxiv": ("arxiv", "arxiv_id", "arXiv"),
     "title": ("title", "titles", "name", "original-title", "original_title", "article-title",
               "article_title", "dc:title", "dc.title"),
-    "authors": ("authors", "author", "author_list", "authorString", "creator", "authorList", "authors_list"),
+    "authors": ("authors", "author", "author_list", "authorString", "creator", "authorList", "authors_list", "dc:creator", "ce:creator"),
     "year": ("year", "pub_year", "publication_year", "published", "date", "pubYear", "issued",
-             "pubdate", "pub_date", "dc:date"),
+             "pubdate", "pub_date", "dc:date", "prism:coverDate", "prism:coverDisplayDate",
+             "coverDate", "cover_date"),
     "source": ("source", "database", "db", "source_name", "provider", "platform"),
 }
 
@@ -708,12 +715,20 @@ def _looks_like_query_item(item):
     return score
 
 
+def _is_iteration_list(value):
+    if not isinstance(value, list) or not value:
+        return False
+    groups = [x for x in value if isinstance(x, dict) and iteration_queries(x) is not None]
+    return bool(groups and (len(groups) == len(value) or any(iteration_queries(x) for x in groups)))
+
+
 def _query_candidate_score(value):
     if not isinstance(value, list) or not value:
         return 0
-    if all(isinstance(x, dict) and iteration_queries(x) is not None for x in value):
+    groups = [x for x in value if isinstance(x, dict) and iteration_queries(x) is not None]
+    if _is_iteration_list(value):
         inner = []
-        for group in value[:10]:
+        for group in groups[:10]:
             for q in (iteration_queries(group) or [])[:10]:
                 inner.append(_looks_like_query_item(q))
         positive = [score for score in inner if score > 0]
@@ -812,6 +827,44 @@ def locate_lists(raw):
     return refs_raw, ref_path, queries_raw, query_path
 
 
+def _state_hit_payload(item):
+    if not isinstance(item, dict):
+        return None
+    for name in QUERY_ALIASES["hits"]:
+        if name in item and item[name] not in (None, [], {}):
+            return item[name]
+    return None
+
+
+def _collect_flat_state_hits(node, mapping, depth=0):
+    if depth > 4:
+        return
+    if isinstance(node, list):
+        for item in node[:200]:
+            _collect_flat_state_hits(item, mapping, depth + 1)
+        return
+    if not isinstance(node, dict):
+        return
+    if iteration_queries(node) is not None:
+        return
+    payload = _state_hit_payload(node)
+    if payload is not None:
+        qid = str(_pick(node, QUERY_ALIASES["query_id"]) or "").strip()
+        if qid and qid not in mapping:
+            mapping[qid] = payload
+        return
+    for key in sorted(node.keys()):
+        if str(key) in ITER_QUERY_KEYS:
+            continue
+        sub = node[key]
+        if isinstance(sub, dict) and _state_hit_payload(sub) is not None:
+            qid = str(_pick(sub, QUERY_ALIASES["query_id"]) or key).strip()
+            if qid and qid not in mapping:
+                mapping[qid] = _state_hit_payload(sub)
+        elif isinstance(sub, (dict, list)):
+            _collect_flat_state_hits(sub, mapping, depth + 1)
+
+
 def _state_query_hits(raw):
     """Collect hit payloads attached to queries inside organizer-local import states, keyed by query_id."""
     mapping = {}
@@ -823,10 +876,13 @@ def _state_query_hits(raw):
             qid = str(_pick(q, QUERY_ALIASES["query_id"]) or "").strip()
             if not qid or qid in mapping:
                 continue
-            for name in QUERY_ALIASES["hits"]:
-                if name in q and q[name] not in (None, [], {}):
-                    mapping[qid] = q[name]
-                    break
+            payload = _state_hit_payload(q)
+            if payload is not None:
+                mapping[qid] = payload
+    if isinstance(raw, dict):
+        for key in sorted(raw.keys()):
+            if is_import_key(key) and isinstance(raw.get(key), (dict, list)):
+                _collect_flat_state_hits(raw[key], mapping)
     return mapping
 
 
@@ -1272,13 +1328,18 @@ def iteration_queries(item):
 def normalize_iterations(raw_queries, warnings):
     iterations = []
     counter = [0]
-    if raw_queries and isinstance(raw_queries, list) and all(iteration_queries(x) is not None for x in raw_queries):
+    if _is_iteration_list(raw_queries):
+        emitted = 0
         for index, item in enumerate(raw_queries):
-            iid = str(item.get("iteration_id") or item.get("id") or item.get("round") or item.get("iteration") or ("I%d" % (index + 1))).strip()
-            phase = "initial" if index == 0 else "supplement"
+            if not isinstance(item, dict) or iteration_queries(item) is None:
+                warnings.append("iteration list entry %d has no queries list; skipped" % (index + 1))
+                continue
+            iid = str(item.get("iteration_id") or item.get("id") or item.get("round") or item.get("iteration") or ("I%d" % (emitted + 1))).strip()
+            phase = "initial" if emitted == 0 else "supplement"
             label = str(item.get("label") or item.get("phase") or item.get("name") or phase)
             queries = [normalize_query(q, iid, warnings, counter) for q in iteration_queries(item)]
             iterations.append({"iteration_id": iid, "label": label, "phase": phase, "queries": queries})
+            emitted += 1
     elif raw_queries:
         if not isinstance(raw_queries, list):
             raise InputError("queries must be a list or a list of iteration objects")
@@ -1333,7 +1394,12 @@ def normalize_concepts(raw, warnings):
             continue
         name = str(item.get("concept") or item.get("name") or ("concept-%d" % (index + 1)))
         terms = []
-        for term in as_list(item.get("terms")):
+        term_values = []
+        for key in ("terms", "synonyms", "variants", "forms", "aliases", "expressions",
+                    "term_list", "surface_forms", "term"):
+            if key in item:
+                term_values.extend(as_list(item.get(key)))
+        for term in term_values:
             normalized = norm_text(term)
             if normalized and normalized not in terms:
                 terms.append(normalized)
@@ -1969,6 +2035,49 @@ def collect_quality_rows(section, node, out, depth=0):
             collect_quality_rows(section, value, out, depth + 1)
 
 
+QUALITY_SECTION_HINTS = ("quality", "review", "adjudicat", "audit", "spot check", "spot_check",
+                         "spot-check", "manual check", "manual_check", "rubric", "protocol",
+                         "quality_control", "复核", "抽检", "质控")
+
+
+def _is_quality_like_key(key):
+    text = str(key or "")
+    low = text.strip().lower()
+    if not WORKFLOW_KEY_RE.search(text):
+        return False
+    if "workflow" in low and not any(hint in low for hint in QUALITY_SECTION_HINTS):
+        return False
+    return True
+
+
+def _collect_nested_quality(prefix, value, sections, rows, depth=0):
+    if depth > 4:
+        return
+    if isinstance(value, dict):
+        for key in sorted(value.keys()):
+            text = str(key)
+            if _is_quality_like_key(text):
+                label = prefix + "." + text
+                if label not in sections:
+                    sections.append(label)
+                collect_quality_rows(label, value[key], rows)
+            else:
+                _collect_nested_quality(prefix + "." + text, value[key], sections, rows, depth + 1)
+    elif isinstance(value, list):
+        for item in value[:20]:
+            if isinstance(item, dict):
+                marker = item.get("key") or item.get("name") or item.get("section") or ""
+                if _is_quality_like_key(marker):
+                    label = prefix + "." + str(marker)
+                    if label not in sections:
+                        sections.append(label)
+                    collect_quality_rows(label, item, rows)
+                else:
+                    _collect_nested_quality(prefix, item, sections, rows, depth + 1)
+            elif isinstance(item, list):
+                _collect_nested_quality(prefix, item, sections, rows, depth + 1)
+
+
 def extract_quality_review(raw):
     rows = []
     sections = []
@@ -1979,8 +2088,12 @@ def extract_quality_review(raw):
                 continue
             if not WORKFLOW_KEY_RE.search(text) or is_import_key(text) or GRAPH_KEY_RE.search(text):
                 continue
-            sections.append(text)
-            collect_quality_rows(text, raw[key], rows)
+            if _is_quality_like_key(text):
+                if text not in sections:
+                    sections.append(text)
+                collect_quality_rows(text, raw[key], rows)
+            else:
+                _collect_nested_quality(text, raw[key], sections, rows)
     deduped = {}
     for row in rows:
         deduped[(row["section"], row["ref_id"])] = row
@@ -2555,7 +2668,7 @@ CONTRACT_WRAPPER_KEYS = ("required_fields", "required_output_fields", "output_fi
                          "output_contract_fields", "fields", "required", "must_include",
                          "must_return", "must_have", "required_outputs", "contract_fields",
                          "schema_fields", "deliverables", "outputs", "items", "expects",
-                         "contract", "result", "output", "schema", "artifact", "data")
+                         "contract", "result", "output", "schema", "artifact", "data", "properties")
 
 
 def _contract_field_name(item):
@@ -2669,6 +2782,46 @@ def _stub_result_section(value, why):
     return stub
 
 
+OUTPUT_CONTRACT_KEYS = ("output_contract", "result_contract", "output_spec", "output_schema")
+
+
+def _find_output_contract(raw):
+    if not isinstance(raw, dict):
+        return None
+    for key in OUTPUT_CONTRACT_KEYS:
+        if raw.get(key) is not None:
+            return raw.get(key)
+    for meta_key in ("meta", "metadata", "case_meta", "task"):
+        sub = raw.get(meta_key)
+        if isinstance(sub, dict):
+            for key in OUTPUT_CONTRACT_KEYS:
+                if sub.get(key) is not None:
+                    return sub.get(key)
+    return None
+
+
+def _slim_budget_value(value, max_str=160, depth=2):
+    if isinstance(value, str):
+        return value if len(value) <= max_str else value[:max_str] + '...'
+    if isinstance(value, dict):
+        if depth <= 0:
+            return {'summary': _serialized_chars(value)}
+        return {str(key): _slim_budget_value(value[key], max_str, depth - 1)
+                for key in sorted(value.keys(), key=str)[:12]}
+    if isinstance(value, list):
+        return [_slim_budget_value(item, max_str, depth - 1) for item in value[:6]]
+    return value
+
+
+def _sync_contract_aliases(result, target):
+    status = result.get('contract_fields_status')
+    if not isinstance(status, dict):
+        return
+    for item in status.get('mapped') or []:
+        if isinstance(item, dict) and item.get('mapped_from') == target and item.get('field') in result:
+            result[item['field']] = result.get(target)
+
+
 def apply_output_budget(result, limit=RESULT_BUDGET_CHARS):
     """Deterministically trim low-value detail so result.json stays within a readable budget."""
     trims = []
@@ -2735,9 +2888,214 @@ def apply_output_budget(result, limit=RESULT_BUDGET_CHARS):
                     row["matched_by"] = row["matched_by"][:3]
             if changed:
                 trims.append({"section": "references.matched_by", "action": "keep_first_3", "before": changed, "after": 0})
+    if over():
+        evidence = result.get("evidence")
+        if isinstance(evidence, dict):
+            stubbed = 0
+            for name in ("miss_evidence", "query_records"):
+                value = evidence.get(name)
+                if isinstance(value, list):
+                    evidence[name] = {"omitted": True, "reason": "output_budget_trimmed", "count": len(value)}
+                    stubbed += 1
+            if stubbed:
+                trims.append({"section": "evidence", "action": "stub_lists", "before": stubbed, "after": 0})
+    if over():
+        rows = result.get("references")
+        if isinstance(rows, list):
+            before_chars = _serialized_chars(rows)
+            slim_rows = []
+            for row in rows:
+                if not isinstance(row, dict):
+                    slim_rows.append(row)
+                    continue
+                slim = {}
+                for name in ("ref_id", "role", "exclusion_reason", "hit_status", "year", "doi"):
+                    if name in row:
+                        slim[name] = row[name]
+                if row.get("title") is not None:
+                    slim["title"] = str(row.get("title"))[:180]
+                matched = row.get("matched_by")
+                if isinstance(matched, list) and matched:
+                    slim["matched_by"] = matched[:2]
+                slim_rows.append(slim)
+            after_chars = _serialized_chars(slim_rows)
+            if after_chars < before_chars:
+                result["references"] = slim_rows
+                _sync_contract_aliases(result, "references")
+                trims.append({"section": "references", "action": "slim_rows",
+                              "before": before_chars, "after": after_chars})
+    if over():
+        hits = result.get("hits")
+        if isinstance(hits, list):
+            before_chars = _serialized_chars(hits)
+            slim_hits = []
+            for row in hits[:300]:
+                if isinstance(row, dict):
+                    slim_hits.append({key: row.get(key) for key in
+                                      ("ref_id", "title", "year", "doi", "hit_status") if key in row})
+                else:
+                    slim_hits.append(row)
+            after_chars = _serialized_chars(slim_hits)
+            if after_chars < before_chars:
+                result["hits"] = slim_hits
+                _sync_contract_aliases(result, "hits")
+                trims.append({"section": "hits", "action": "slim_rows",
+                              "before": before_chars, "after": after_chars})
+    if over():
+        sources = result.get("sources")
+        if isinstance(sources, dict):
+            changed = 0
+            for name in ("extra_candidates", "excluded_record_hits"):
+                value = sources.get(name)
+                if isinstance(value, list) and len(value) > 10:
+                    sources[name] = value[:10]
+                    changed += 1
+            if changed:
+                trims.append({"section": "sources", "action": "keep_first_10", "before": changed, "after": changed})
+        extra = result.get("extra_candidates")
+        if isinstance(extra, list) and len(extra) > 10:
+            result["extra_candidates"] = extra[:10]
+            _sync_contract_aliases(result, "extra_candidates")
+            trims.append({"section": "extra_candidates", "action": "keep_first_10", "before": len(extra), "after": 10})
+    if over():
+        diag = result.get("diagnostics")
+        if isinstance(diag, dict):
+            changed = 0
+            for name in ("warnings", "errors", "excluded_record_hits", "extra_candidates"):
+                value = diag.get(name)
+                if isinstance(value, list) and len(value) > 20:
+                    diag[name] = value[:20]
+                    changed += 1
+            if changed:
+                trims.append({"section": "diagnostics", "action": "keep_first_20", "before": changed, "after": changed})
+    if over():
+        preserved = result.get("preserved_input_sections")
+        if isinstance(preserved, dict):
+            changed = 0
+            for key in sorted(preserved.keys()):
+                value = preserved[key]
+                if isinstance(value, dict) and value.get("omitted") is True:
+                    continue
+                preserved[key] = _stub_result_section(value, "output_budget_trimmed")
+                changed += 1
+            if changed:
+                trims.append({"section": "preserved_input_sections", "action": "stub_all",
+                              "before": changed, "after": changed})
+    if over():
+        sections = result.get("input_sections")
+        if isinstance(sections, list) and len(sections) > 40:
+            result["input_sections"] = sections[:40]
+            trims.append({"section": "input_sections", "action": "keep_first_40",
+                          "before": len(sections), "after": 40})
+    if over():
+        uncertainties = result.get("uncertainties")
+        if isinstance(uncertainties, list):
+            before_chars = _serialized_chars(uncertainties)
+            slim_unc = []
+            for item in uncertainties[:250]:
+                if isinstance(item, dict):
+                    slim = {}
+                    for name in ("type", "ref_id", "query_id", "source", "error", "similarity",
+                                 "count", "detail", "note"):
+                        if name in item:
+                            value = item[name]
+                            slim[name] = value if not isinstance(value, str) else value[:200]
+                    if "evidence" in item:
+                        slim["evidence"] = _slim_budget_value(item["evidence"], 160, 2)
+                    slim_unc.append(slim)
+                else:
+                    slim_unc.append(str(item)[:200])
+            after_chars = _serialized_chars(slim_unc)
+            if after_chars < before_chars:
+                result["uncertainties"] = slim_unc
+                trims.append({"section": "uncertainties", "action": "slim_items",
+                              "before": before_chars, "after": after_chars})
+    if over():
+        queries = result.get("queries")
+        if isinstance(queries, list) and len(queries) > 120:
+            result["queries"] = queries[:120]
+            _sync_contract_aliases(result, "queries")
+            trims.append({"section": "queries", "action": "keep_first_120",
+                          "before": len(queries), "after": 120})
+    if over():
+        supplement = result.get("supplement")
+        if isinstance(supplement, dict):
+            changed = 0
+            for name in ("supplement_rounds", "effective_queries", "idle_queries"):
+                value = supplement.get(name)
+                if isinstance(value, list) and len(value) > 20:
+                    supplement[name] = value[:20]
+                    changed += 1
+            if changed:
+                trims.append({"section": "supplement", "action": "keep_first_20", "before": changed, "after": changed})
+    if over():
+        misses = result.get("misses")
+        if isinstance(misses, list):
+            before_chars = _serialized_chars(misses)
+            slim_misses = []
+            for miss in misses:
+                if not isinstance(miss, dict):
+                    slim_misses.append(miss)
+                    continue
+                slim = {}
+                for name in ("ref_id", "status", "category", "category_label", "year", "doi"):
+                    if name in miss:
+                        slim[name] = miss[name]
+                if miss.get("title") is not None:
+                    slim["title"] = str(miss.get("title"))[:120]
+                evidence = miss.get("evidence")
+                note = ""
+                if isinstance(evidence, dict):
+                    note = evidence.get("note") or evidence.get("summary") or evidence.get("reason") or ""
+                elif evidence is not None:
+                    note = str(evidence)
+                slim["evidence"] = {"note": str(note)[:160], "slimmed": True}
+                slim_misses.append(slim)
+            after_chars = _serialized_chars(slim_misses)
+            if after_chars < before_chars:
+                result["misses"] = slim_misses
+                _sync_contract_aliases(result, "misses")
+                trims.append({"section": "misses", "action": "slim_rows",
+                              "before": before_chars, "after": after_chars})
+    if over():
+        protected = {"schema", "case_id", "research_question", "status", "status_reasons", "coverage",
+                     "coverage_summary", "reference_summary", "misses", "uncertainties", "limitations",
+                     "output_budget", "contract_fields_status", "quality_review"}
+        keys = [key for key in result.keys() if key not in protected]
+        keys.sort(key=lambda key: (-_serialized_chars(result.get(key)), str(key)))
+        for key in keys:
+            if not over():
+                break
+            value = result.get(key)
+            if _serialized_chars(value) <= 2500:
+                continue
+            before_chars = _serialized_chars(value)
+            result[key] = _stub_result_section(value, "output_budget_trimmed")
+            _sync_contract_aliases(result, key)
+            trims.append({"section": str(key), "action": "stubbed",
+                          "before": before_chars, "after": 0})
+    if over():
+        misses = result.get("misses")
+        if isinstance(misses, list):
+            minimal = []
+            for miss in misses:
+                if isinstance(miss, dict):
+                    minimal.append({"ref_id": miss.get("ref_id"), "status": miss.get("status"),
+                                    "category": miss.get("category")})
+                else:
+                    minimal.append(miss)
+            result["misses"] = minimal
+            _sync_contract_aliases(result, "misses")
+            trims.append({"section": "misses", "action": "minimal_ids", "before": len(minimal), "after": len(minimal)})
+    if over():
+        uncertainties = result.get("uncertainties")
+        if isinstance(uncertainties, list) and len(uncertainties) > 20:
+            result["uncertainties"] = uncertainties[:20]
+            trims.append({"section": "uncertainties", "action": "keep_first_20",
+                          "before": len(uncertainties), "after": 20})
     budget = {"limit_chars": limit, "trims": trims, "final_chars": 0, "within_budget": False}
     result["output_budget"] = budget
-    for _ in range(6):
+    for _ in range(10):
         current = result_chars(result)
         within = current <= limit
         if budget["final_chars"] == current and budget["within_budget"] == within:
@@ -2874,7 +3232,7 @@ def build_result(raw, report):
             result["preserved_input_sections"] = preserved
         if stubbed:
             result["preserved_stubbed_sections"] = stubbed
-        contract = raw.get("output_contract")
+        contract = _find_output_contract(raw)
         if contract is not None:
             result["output_contract"] = contract
             required = contract_required_fields(contract)
@@ -2937,8 +3295,8 @@ def verify_result(raw, report, result):
               and result_chars(result) <= RESULT_BUDGET_CHARS)
     check("result_output_budget_within", within,
           "chars=%d limit=%d" % (result_chars(result), RESULT_BUDGET_CHARS))
-    if isinstance(raw, dict) and raw.get("output_contract") is not None:
-        required = contract_required_fields(raw.get("output_contract"))
+    if _find_output_contract(raw) is not None:
+        required = contract_required_fields(_find_output_contract(raw))
         status = result.get("contract_fields_status") or {}
         present = status.get("present") or []
         missing = status.get("missing") or []
@@ -3062,7 +3420,7 @@ def inspect_case(raw):
                 names.update(str(key) for key in item.keys())
         return sorted(names)
 
-    nested_iterations = bool(queries_raw) and isinstance(queries_raw, list) and all(iteration_queries(x) is not None for x in queries_raw)
+    nested_iterations = _is_iteration_list(queries_raw)
     flat_queries = []
     if queries_raw:
         if nested_iterations:
@@ -3075,7 +3433,7 @@ def inspect_case(raw):
         "research_question": _deep_pick_scalar(raw, ("research_question", "question", "topic")),
         "top_level_keys": sorted(str(key) for key in raw.keys()),
         "unmapped_section_keys": sorted(str(key) for key in raw.keys() if key not in PRESERVED_SKIP_KEYS),
-        "output_contract_fields": contract_required_fields(raw.get("output_contract")),
+        "output_contract_fields": contract_required_fields(_find_output_contract(raw)),
         "reference_list_path": ref_path,
         "reference_count": len(refs_raw) if isinstance(refs_raw, list) else 0,
         "reference_field_names": field_names(refs_raw if isinstance(refs_raw, list) else []),

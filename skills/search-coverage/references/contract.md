@@ -17,9 +17,9 @@
    ```
    不带参数时：`inspect`/`baseline` 默认读 `/input/case.json`，`run`/`result`/`verify` 默认输入 `/input/case.json`、输出目录 `/app/output`；所有子命令接受 `--no-scan`。
 3. `result` 子命令把 `report.json` 映射为契约化 `result.json`（含 `case_id`、`status`/`status_reasons`、`coverage`、`references`、`hits`、`misses`、`queries`、`iterations`、`supplement`、`baseline`、`evidence`、`sources`、`uncertainties`、`diagnostics`、`change_log`，以及 `quality_review`、`workflows`、`import_state`、`reference_graph`、`input_sections`、`input_scan`、`limitations`、`preserved_input_sections`、`preserved_stubbed_sections`、`output_budget`）。
-   - **契约字段识别**：输入含 `output_contract` 时原样保留，并支持三种写法：字符串列表（`["coverage", ...]`）、字典按字段名列出（`{"coverage": "number 0..1", ...}`，`version`/`schema`/`description`/`notes`/`rubric`/`type` 等元信息键不算必填字段）、以及含 `required_fields`/`output_fields`/`fields`/`required`/`must_include` 等包装键的对象。`contract_fields_status` 给出 required/present/missing/mapped；常用别名字段（如 `change_records`→`change_log`、`quality_checks`→`quality_review`、`workflow`/`workflow_echo`→`workflows`、`import_states`→`import_state`、`reference_network`→`reference_graph`、`queries_executed`/`query_records`→`queries` 等约 60 组）自动对上，缺失字段如实列在 `missing` 不编造。
+   - **契约字段识别**：输入含 `output_contract` 时原样保留（同时识别顶层或 `meta`/`metadata`/`case_meta`/`task` 下的 `result_contract`/`output_spec`/`output_schema`），并支持三种写法：字符串列表（`["coverage", ...]`）、字典按字段名列出（`{"coverage": "number 0..1", ...}`，`version`/`schema`/`description`/`notes`/`rubric`/`type` 等元信息键不算必填字段）、以及含 `required_fields`/`output_fields`/`fields`/`required`/`must_include`/`properties` 等包装键的对象（支持 JSON Schema `{"properties": {...}}`）。`contract_fields_status` 给出 required/present/missing/mapped；常用别名字段（如 `change_records`→`change_log`、`quality_checks`→`quality_review`、`workflow`/`workflow_echo`→`workflows`、`import_states`→`import_state`、`reference_network`→`reference_graph`、`queries_executed`/`query_records`→`queries` 等约 60 组）自动对上，缺失字段如实列在 `missing` 不编造；预算裁剪来源字段时会同步更新映射字段。
    - **未消费输入段与预算**：未识别输入段进入 `preserved_input_sections`（默认原样复制）。为防结果膨胀：单段序列化 >6000 字符、超出 12 段或合计超出 24000 字符时，超出者替换为 `{"omitted": true, "reason": ..., "serialized_chars": n, "keys"/"length": ...}` 占位说明（原因 `section_too_large_for_result_budget` 或 `preserved_section_budget_exhausted`），占位键名列在 `preserved_stubbed_sections`。
-   - **结果大小预算**：`apply_output_budget` 将 `result.json` 限制在 120000 字符内；超出时依次裁剪 `extra_candidates`（截到 40）、诊断列表（截到 60）、大于 1500 字符的保留段落（占位）、`evidence.query_records`（占位）、遗漏证据（精简为 `note`）、`matched_by`（保留前 3）；结果写入 `output_budget`：`limit_chars`（120000）、`trims[]`（`section`、`action`、`before`、`after`）、`final_chars`（与实际序列化长度一致）、`within_budget`。首次可先写诚实的部分结果，再用完整计算更新。不要把 `report.json` 原样当成最终结果，除非任务明确允许。
+   - **结果大小预算**：`apply_output_budget` 将 `result.json` 限制在 120000 字符内；超出时依次裁剪 `extra_candidates`（截到 40）、诊断列表（截到 60）、大于 1500 字符的保留段落（占位）、`evidence.query_records`（占位）、遗漏证据（精简为 `note`）、`matched_by`（保留前 3），并继续按需精简 `evidence.miss_evidence`、参考行、命中、来源/诊断列表、其余保留段、输入段、不确定性、查询、补检摘要、遗漏行与其余超大段；结果写入 `output_budget`：`limit_chars`（120000）、`trims[]`（`section`、`action`、`before`、`after`）、`final_chars`（与实际序列化长度一致）、`within_budget`。首次可先写诚实的部分结果，再用完整计算更新。不要把 `report.json` 原样当成最终结果，除非任务明确允许。
 
 ## 2. 字段映射建议
 
@@ -88,12 +88,12 @@
 | 输入不是 UTF-8 或以 BOM 开头 | BOM 可读；非 UTF-8 报可读错误 | 状态标 `failed` 并说明编码问题 |
 | 输入 `hits` 是原始 Crossref/EuropePMC 响应或分批导入对象 | 递归收集全部记录并展平（带子容器键的对象须含强标识才按记录收取），修正 `titles` 列表/`authorString`/`issued` | 在 `evidence.query_records` 保留查询式、来源、字段与返回数 |
 | `iterations` 仅含轮次汇总，或查询/记录包在 `metadata`/`record`/`request` 包装对象中 | 查询列表按条目得分择优选 `queries`，汇总摘要不遮蔽真实查询；读取字段穿透包装对象并兼容 `article-title`/`dc:title`/`prism:doi`/`pubdate`/`uid`/`authorList` 等别名 | 在 `evidence.query_records` 保留实际查询式、来源、字段与返回数 |
-| 同目录/子目录有附带材料 | 默认扫描并合并（角色分类、结构键与命中字段的显式路径指针原位解析并记 `in_place=true`、其余按角色挂载、去重），`input_scan` 记录已读/跳过（指针失败带原因与 `pointer`） | 在结果 `input_scan` 说明用了哪些材料；不想扫描时用 `--no-scan` |
-| 含质量复核/人工裁决 | 生成 `quality_review` 对照（一致率、裁决口径覆盖率与差值），不改自动判定 | 在 uncertainties 中列出不一致与无法对应的 id，不静默改写 |
+| 同目录/子目录有附带材料 | 默认扫描并合并（角色分类、结构键与命中字段的显式路径指针原位解析并记 `in_place=true`，含 `response_file`/`hits_file`/`result_file`/`results_file`/`records_file` 等；其余按角色挂载、去重），`input_scan` 记录已读/跳过（指针失败带原因与 `pointer`） | 在结果 `input_scan` 说明用了哪些材料；不想扫描时用 `--no-scan` |
+| 含质量复核/人工裁决 | 仅将含 `quality`/`review`/`adjudicat`/`audit`/`rubric`/`protocol` 等关键词的段落或工作流同名子段作为人工裁决，生成 `quality_review` 对照（一致率、裁决口径覆盖率与差值），不改自动判定 | 在 uncertainties 中列出不一致与无法对应的 id，不静默改写 |
 | 含工作流说明或参考关系图 | 只回显 `workflows`（`executed=false`）与 `reference_graph` 统计（`applied=false`） | 明确写未执行工作流、关系图不参与覆盖率 |
-| 含组织方本地增量导入状态 | 无显式查询时作为迭代重放其查询；与显式查询并存时仅按 `query_id` 补全缺少 `hits` 的查询（不改写显式命中，补全数见 `inspect.state_hits_merged`）；`import_state.scope=organizer_local_incremental`，结果状态至少为 `partial` | 注明结论仅限组织方本地增量范围，不代表远程实时状态 |
+| 含组织方本地增量导入状态 | 无显式查询时作为迭代重放其查询；与显式查询并存时仅按 `query_id` 补全缺少 `hits` 的查询（含 `queries` 状态对象或 `query_id`+`records` 扁平条目，不改写显式命中，补全数见 `inspect.state_hits_merged`）；`import_state.scope=organizer_local_incremental`，结果状态至少为 `partial` | 注明结论仅限组织方本地增量范围，不代表远程实时状态 |
 | `output_contract` 是字典或包装对象 | 抽取字段名作为必填字段，跳过元信息键 | 按 `contract_fields_status.missing` 补齐或如实说明缺口 |
-| 输入段或结果过大 | 大段以占位说明替代；结果超 120000 字符时按序裁剪，记录写入 `output_budget` | 在交付说明中写明被占位/裁剪的段名与原因 |
+| 输入段或结果过大 | 大段以占位说明替代；结果超 120000 字符时按序多级裁剪，记录写入 `output_budget`；顶层未预期异常退出码 2 并写出 `status=failed` 的诚实 `result.json` | 在交付说明中写明被占位/裁剪的段名与原因 |
 
 ## 6. 复核
 

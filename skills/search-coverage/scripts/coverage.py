@@ -251,7 +251,9 @@ POINTER_SKIP_KEYS = {"case_id", "caseid", "id", "ref_id", "reference_id", "query
                      "output_contract"}
 POINTER_HITS_KEYS = {"hits", "hits_file", "response", "response_file", "api_response", "api_response_file",
                      "raw_response", "raw_response_file", "response_path", "hits_path", "result_file",
-                     "hit_list", "returned_records", "retrieved_records", "results", "items", "records"}
+                     "results_file", "records_file", "items_file", "output", "output_file", "raw_file",
+                     "retrieval_file", "api_file", "hit_list", "returned_records", "retrieved_records",
+                     "results", "items", "records"}
 INPLACE_KEYS = (set(core.REF_LIST_KEYS) | set(core.QUERY_LIST_KEYS) | set(core.IMPORT_KEYS)
                 | set(core.CONCEPT_KEYS)
                 | {"reference_graph", "graph", "quality_review", "quality", "workflows", "workflow",
@@ -280,10 +282,11 @@ def _is_hits_pointer(key):
 
 def _pointer_inplace(key, depth):
     low = str(key or "").strip().lower()
-    if low in INPLACE_KEYS or "response" in low or low.startswith("hits") or low.endswith("_hits"):
+    if low in INPLACE_KEYS or _is_hits_pointer(low):
         return True
     if depth > 0 and low.endswith("_file") and "/" not in low:
-        if any(tag in low for tag in ("hit", "query", "ref", "import", "quality", "review", "graph")):
+        if any(tag in low for tag in ("hit", "query", "ref", "import", "quality", "review", "graph",
+                                      "result", "record", "item", "output", "retrieval", "api")):
             return True
     return False
 
@@ -640,6 +643,57 @@ COMMANDS = {
 }
 
 
+def _safe_error_text(exc):
+    text = str(exc).replace("\r", " ").replace("\n", " ").strip()
+    return text[:300]
+
+
+def _failure_result_target(command, args):
+    try:
+        if command == "result":
+            if len(args) == 3:
+                return Path(args[2])
+            if len(args) >= 2:
+                return Path(args[1]) / "result.json"
+        elif command == "run" and len(args) >= 2:
+            return Path(args[1]) / "result.json"
+        elif command == "demo" and len(args) >= 1:
+            return Path(args[0]) / "result.json"
+    except (TypeError, ValueError, OSError):
+        return None
+    return None
+
+
+def _write_failure_result(command, args, exc):
+    target = _failure_result_target(command, args)
+    if target is None:
+        return None
+    detail = _safe_error_text(exc)
+    result = {
+        "schema": core.RESULT_SCHEMA,
+        "case_id": "",
+        "status": "failed",
+        "status_reasons": ["脚本在命令 %s 执行时遇到未预期错误（%s），未完成覆盖率重算" % (command, type(exc).__name__)],
+        "error": {"type": type(exc).__name__, "message": detail},
+        "coverage": None,
+        "references": [],
+        "hits": [],
+        "misses": [],
+        "queries": [],
+        "uncertainties": [{"type": "script_error", "detail": type(exc).__name__}],
+        "limitations": ["脚本异常终止，未完成覆盖率重算；本结果不包含任何覆盖率或命中结论。"],
+        "output_budget": {"limit_chars": core.RESULT_BUDGET_CHARS, "trims": [], "final_chars": 0, "within_budget": True},
+        "change_log": [{"step": "error_fallback", "note": "捕获未预期异常后写出的诚实失败结果，未使用预制答案或人工改数"}],
+    }
+    result["output_budget"]["final_chars"] = len(json.dumps(result, ensure_ascii=False))
+    result["output_budget"]["within_budget"] = result["output_budget"]["final_chars"] <= core.RESULT_BUDGET_CHARS
+    try:
+        write_text(target, dump_json(result))
+    except (OSError, ValueError, TypeError):
+        return None
+    return str(target)
+
+
 def main(argv):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -665,6 +719,13 @@ def main(argv):
         return 2
     except OSError as exc:
         sys.stderr.write("error: file system problem: %s\n" % exc)
+        return 2
+    except Exception as exc:
+        written = _write_failure_result(argv[0], argv[1:], exc)
+        msg = "error: unexpected %s: %s" % (type(exc).__name__, _safe_error_text(exc))
+        if written:
+            msg += " (failure result written)"
+        sys.stderr.write(msg + "\n")
         return 2
 
 

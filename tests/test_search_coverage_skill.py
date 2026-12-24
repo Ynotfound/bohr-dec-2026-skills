@@ -1209,5 +1209,185 @@ class SearchCoverageTests(unittest.TestCase):
         self.assertTrue(core.verify_result(imp_data, imp_report, imp_result)["ok"])
 
 
+    def test_40_publisher_aliases_concepts_flat_state_hits_and_mixed_iterations(self):
+        data = {
+            "case_id": "EXT-1",
+            "reference_set": [
+                {"ref_id": "R1", "metadata": {
+                    "dc:title": "Microplastic in synthetic ice",
+                    "prism:doi": "10.5555/ext.001",
+                    "dc:creator": [{"ce:surname": "Doe"}, {"ce:indexed-name": "Ibarra L"}],
+                    "prism:coverDate": "2020-05-01"}},
+                {"ref_id": "R2", "title": "Glacier dust and microfibres", "year": 2021,
+                 "authors": ["Ibarra, Luis"]},
+            ],
+            "queries": [
+                {"query_id": "Q1", "source": "EuropePMC", "query": "microplastic*",
+                 "fields": ["title", "abstract"], "hits": [
+                     {"dc:title": "Microplastic in synthetic ice", "prism:doi": "10.5555/ext.001",
+                      "prism:coverDate": "2020-05-01", "dc:creator": [{"ce:surname": "Doe"}]}]},
+                {"query_id": "Q2", "source": "Crossref", "query": "glacier* AND dust", "fields": ["title"]},
+            ],
+            "import_states": {
+                "s1": {"stage": "initial", "imported": [
+                    {"query_id": "Q2", "records": [
+                        {"title": "Glacier dust and microfibres", "year": 2021,
+                         "authorString": "Ibarra L."}]}]},
+            },
+            "concepts": [
+                {"concept": "microplastic", "synonyms": ["microplastic*", "synthetic particles"]},
+                {"concept": "glacier dust", "variants": ["glacier*"]},
+            ],
+        }
+        nh = core.normalize_hit({"dc:title": "Microplastic in synthetic ice", "prism:doi": "10.5555/ext.001",
+                                 "prism:coverDate": "2020-05-01",
+                                 "dc:creator": [{"ce:surname": "Doe"}, {"ce:indexed-name": "Ibarra L"}]},
+                                [], "T")
+        self.assertEqual((nh["year"], nh["authors"]), (2020, ["doe", "ibarra"]))
+        case = core.normalize_case(json.loads(json.dumps(data)))
+        self.assertEqual([item["terms"] for item in case["concepts"]],
+                         [["microplastic", "synthetic particles"], ["glacier"]])
+        self.assertEqual(case["state_hits_merged"], 1)
+        report = run_core(data)
+        self.assertEqual((report["coverage"]["eligible"], report["coverage"]["matched"],
+                          report["coverage"]["coverage"]), (2, 2, 1.0))
+        self.assertEqual(report["diagnostics"]["warnings"], [])
+        qstats = {q["query_id"]: q for q in report["query_stats"]}
+        self.assertEqual((qstats["Q2"]["status"], qstats["Q2"]["hits_total"]), ("ok", 1))
+        self.assertTrue(core.verify_report(data, report)["ok"])
+
+        mixed = {
+            "case_id": "MIX-1",
+            "reference_set": [{"ref_id": "R1", "title": "Microplastic in synthetic ice", "year": 2020,
+                               "doi": "10.5555/mix.001", "authors": ["Doe, Jane"]}],
+            "iterations": [
+                {"iteration_id": "I1", "label": "summary-only", "coverage": 0.0},
+                {"iteration_id": "I2", "queries": [
+                    {"query_id": "Q1", "source": "EuropePMC", "query": "microplastic*",
+                     "fields": ["title"], "hits": [
+                         {"title": "Microplastic in synthetic ice", "doi": "10.5555/mix.001", "year": 2020}]}]},
+            ],
+        }
+        mreport = run_core(mixed)
+        self.assertEqual(len(mreport["iterations"]), 1)
+        self.assertEqual(mreport["iterations"][0]["iteration_id"], "I2")
+        self.assertEqual(mreport["coverage"]["coverage"], 1.0)
+        self.assertTrue(any("no queries list; skipped" in w for w in mreport["diagnostics"]["warnings"]))
+        info = core.inspect_case(json.loads(json.dumps(mixed)))
+        self.assertEqual(info["query_layout"], "iterations")
+        self.assertEqual(info["query_count"], 1)
+        self.assertTrue(core.verify_report(mixed, mreport)["ok"])
+
+    def test_41_pointer_alias_contract_properties_and_quality_scope(self):
+        base = self.tmp / "compat"
+        (base / "materials").mkdir(parents=True)
+        (base / "materials" / "q1_results.json").write_text(json.dumps([
+            {"title": "Microplastic in synthetic ice", "doi": "10.5555/cp.001", "year": 2020}],
+            ensure_ascii=False), encoding="utf-8")
+        data = {
+            "case_id": "COMPAT-1",
+            "reference_set": [ref("R1", "Microplastic in synthetic ice", year=2020,
+                                  doi="10.5555/cp.001", authors=["Doe, Jane"])],
+            "queries": [{"query_id": "Q1", "source": "Elsevier", "query": "microplastic*",
+                         "fields": ["title"], "results_file": "materials/q1_results.json"}],
+            "query_workflow": [{"id": "QWF1", "ref_id": "R1", "status": "hit", "step": "run workflow"}],
+            "reference_workflow": [{"id": "RWF1", "ref_id": "R1", "status": "hit", "step": "link refs"}],
+            "workflow": {"steps": [{"step": "screen", "executed": False}],
+                         "quality_review": [{"ref_id": "R1", "human_status": "hit"}]},
+            "result_contract": {"properties": {
+                "coverage": {"type": "number"}, "misses": {"type": "array"},
+                "hit_list": {"type": "array"}}},
+        }
+        case_path = base / "case.json"
+        case_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8", newline="\n")
+        proc = self.cli("inspect", str(case_path))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        info = json.loads(proc.stdout)
+        self.assertEqual(sorted(info["output_contract_fields"]), ["coverage", "hit_list", "misses"])
+        self.assertEqual(info["query_list_path"], "$.queries")
+        self.assertEqual(info["quality_review_rows"], 1)
+        out = self.tmp / "compat-out"
+        proc = self.cli("result", str(case_path), str(out))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        brief = json.loads(proc.stdout)
+        self.assertEqual(brief["missing_contract_fields"], [])
+        report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        scanned = report["input_scan"]["scanned"]
+        self.assertTrue(any(s["name"] == "materials/q1_results.json" and s["role"] == "hits"
+                            and s["attached_as"] == "results_file" and s["in_place"] is True for s in scanned))
+        self.assertEqual((report["coverage"]["matched"], report["coverage"]["coverage"]), (1, 1.0))
+        qr = report["quality_review"]
+        self.assertEqual(qr["sections"], ["workflow.quality_review"])
+        self.assertEqual([(r["ref_id"], r["section"], r["auto_status"], r["verdict"])
+                          for r in qr["adjudications"]],
+                         [("R1", "workflow.quality_review", "hit", "agree")])
+        self.assertEqual((qr["adjudication_count"], qr["agreed"], qr["unmatched_ids"]), (1, 1, []))
+        result = json.loads((out / "result.json").read_text(encoding="utf-8"))
+        self.assertEqual(result["contract_fields_status"]["missing"], [])
+        self.assertEqual(result["hit_list"], result["hits"])
+        self.assertEqual(sorted(item["section"] for item in report["workflows"]["sections"]),
+                         ["query_workflow", "reference_workflow", "workflow"])
+        proc = self.cli("verify", str(case_path), str(out))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_42_budget_fallback_and_cli_unexpected_error(self):
+        refs = [ref("R%03d" % i, "Microplastic synthetic site %03d " % i + "z" * 80,
+                    year=2020, doi="10.5555/bb.%03d" % i, authors=["Doe, Jane"],
+                    abstract="microplastic " + "y" * 400) for i in range(1, 201)]
+        hits = [hit("Microplastic synthetic site %03d " % i + "z" * 80,
+                    doi="10.5555/bb.%03d" % i, year=2020) for i in range(1, 41)]
+        extra_hits = [hit("Unrelated synthetic candidate %03d " % i + "q" * 60, year=2019)
+                      for i in range(1, 80)]
+        queries = [query("Q01", "microplastic*", hits + extra_hits, fields=["title"])]
+        for i in range(2, 61):
+            queries.append({"query_id": "Q%02d" % i, "source": "EuropePMC",
+                            "query": "microplastic* OR glacier*", "fields": ["title"],
+                            "phase": "supplement", "hits": []})
+        data = make_case(refs, queries, case_id="BIG-1")
+        data["output_contract"] = {"properties": {
+            "coverage": {"type": "object"}, "references": {"type": "array"},
+            "hit_list": {"type": "array"}, "misses": {"type": "array"},
+            "quality_review": {"type": "object"}}}
+        report = run_core(data)
+        result = core.build_result(data, report)
+        budget = result["output_budget"]
+        self.assertIs(budget["within_budget"], True)
+        self.assertLessEqual(budget["final_chars"], core.RESULT_BUDGET_CHARS)
+        self.assertEqual(budget["final_chars"], len(json.dumps(result, ensure_ascii=False)))
+        self.assertTrue(budget["trims"])
+        self.assertEqual(result["hit_list"], result["hits"])
+        self.assertEqual(len(result["misses"]), len(report["misses"]))
+        self.assertTrue(core.verify_result(data, report, result)["ok"])
+
+        spec = importlib.util.spec_from_file_location("coverage_cli_fallback", str(CLI))
+        cli_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli_mod)
+        case_path = self.write_case(make_case(
+            [ref("R1", "Microplastic in synthetic ice", year=2020, doi="10.5555/f.001")], []),
+            "fallback.json")
+        out_dir = self.tmp / "fallback-out"
+        orig = cli_mod.COMMANDS["result"]
+
+        def boom(args):
+            raise RuntimeError("synthetic boom")
+
+        cli_mod.COMMANDS["result"] = boom
+        import contextlib
+        import io
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(buf):
+                code = cli_mod.main(["result", case_path, str(out_dir)])
+        finally:
+            cli_mod.COMMANDS["result"] = orig
+        self.assertEqual(code, 2)
+        self.assertIn("unexpected RuntimeError", buf.getvalue())
+        self.assertNotIn("Traceback", buf.getvalue())
+        failed = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
+        self.assertEqual((failed["status"], failed["error"]["type"]), ("failed", "RuntimeError"))
+        self.assertEqual(failed["uncertainties"][0]["type"], "script_error")
+        self.assertIs(failed["output_budget"]["within_budget"], True)
+
+
 if __name__ == "__main__":
     unittest.main()

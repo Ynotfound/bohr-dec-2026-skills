@@ -10,10 +10,11 @@
 
 ## 好作品
 
-- 交付可直接运行的 `make_plot.py`，以及 `scripts/plot_core.py`（纯标准库统计与 caption 生成）、`scripts/render_mpl.py`（matplotlib 渲染）、`scripts/audit.py`（纯标准库 SVG/PNG/caption 自检）；另附契约与统计说明文档和 3 个标记为虚构的合成样例。
-- 统计实现：线性口径下技术重复取算术均值；log 口径取 log10 后聚合与计算误差，中心值 10^mean 为几何均值，误差线以 10^(mean±err) 反变换呈非对称；配对模式对个体 ID 取各组交集，缺失任一目标组即全部剔除；CI95 使用 t 分布分位数（不完全 Beta 函数 + 二分，与标准表在 1e-8 内一致）；n < 2 不画误差线，空组保留占位。
-- 渲染实现：Agg 后端，`svg.fonttype='none'`、Arial、7 pt 文本，`pts-*`、`mean-*`、`err-*`、`pair-*` 各自独立 gid（errorbar 的均值线与误差竖线分开）；固定 hashsalt 且不写日期元数据，两次运行输出字节一致；PNG 600 dpi。
-- 自测（自造样例）：3 个虚构样例（`assets/example` 线性+SEM+技术重复；`assets/cases/log_paired` 对数+配对+SD；`assets/cases/ci95_plain` 线性+CI95+无技术重复）运行 `make_plot.py` 退出码均为 0，`audit.py` 均为 ok（0 问题）；gid 计数分别为 {pts:10, mean:3, err:3, pair:0}、{pts:9, mean:3, err:3, pair:3}、{pts:9, mean:2, err:2, pair:0}；SVG 宽 8.3/9.0/7.0 cm、高 6.0 cm，字号 [7.0] pt，PNG dpi 599.999；输出字节 SVG 12973/12972/10140、PNG 69387/100587/59125、caption 306/598/319；重复运行输出字节完全一致。24 个 unittest 全部通过。
+- 交付可直接运行的 `make_plot.py`，以及 `scripts/plot_core.py`（纯标准库统计与 caption 生成）、`scripts/render_mpl.py`（matplotlib 渲染与自适应排版）、`scripts/audit.py`（纯标准库 SVG/PNG/caption 自检）；另附契约与统计说明文档和 3 个标记为虚构的合成样例。
+- 统计实现：线性口径下技术重复取算术均值；log 口径取 log10 后聚合与计算误差，中心值 10^mean 为几何均值，误差线以 10^(mean±err) 反变换呈非对称；配对模式对个体 ID 取各组交集，缺失任一目标组即全部剔除；CI95 使用 t 分布分位数（不完全 Beta 函数 + 二分，与标准表在 1e-8 内一致）；n < 2 不画误差线，空组保留占位。输入鲁棒性：兼容 `errorbar`/`error` 与 `STD`/`SE`/`95% CI` 等别名、`lin`/`logarithmic`/`log10` 等尺度写法、`ylabel`/`figure_width_cm`、`technical` 空串；支持 Unicode 负号、千分位、`;`/Tab 分隔与 CRLF、BOM；非 UTF-8 或缺失字段返回退出码 2 且不打印 Traceback。
+- caption 实现：误差线给出唯一定义（SD：`n - 1` 分母样本标准差；SEM：标准差除以 `sqrt(n)`；CI95：t 分布 `n - 1` 自由度）；`technical = null` 时不出现 technical 字样；配对 caption 列出被剔除个体编号（如 `excluded individuals: D02, D05`，超过 15 个时概括总数；无剔除写 `no individuals were excluded`）。
+- 渲染实现：Agg 后端，`svg.fonttype='none'`、Arial、6–8 pt 文本，`pts-*`、`mean-*`、`err-*`、`pair-*` 各自独立 gid（errorbar 的均值线与误差竖线分开）；纵轴用显式 `FixedLocator` 普通数值刻度，修复旧默认 LogLocator 在窄范围只显示 1 个刻度（实测 1000）的问题：`log_narrow`（150–700）实测刻度 `['150','250','400','600','800']`；排版用 Agg 实测文本包围盒迭代：长组名先降 6 pt 再按 35/55/75/90° 旋转、必要时图高增至 ≤ 8 cm，左边界按最宽 y 刻度文字留白；`log_paired` 实测刻度 `['500','1000','2000']`；均值菱形置于散点下层并给散点加白色细描边，奇数 n 位于中心的个体不再被遮挡；点数 > 7 时点径递减、抖动封顶 0.60；固定 hashsalt 且不写日期元数据，两次运行输出字节一致；PNG 600 dpi。
+- 自测（自造样例，虚构数据）：3 个虚构样例（`assets/example` 线性+SEM+技术重复；`assets/cases/log_paired` 对数+配对+SD；`assets/cases/ci95_plain` 线性+CI95+无技术重复）运行 `make_plot.py` 退出码均为 0，`audit.py` 均为 ok（0 问题）；gid 计数分别为 {pts:10, mean:3, err:3, pair:0}、{pts:9, mean:3, err:3, pair:3}、{pts:9, mean:2, err:2, pair:0}；SVG 宽 8.3/9.0/7.0 cm、高 6.0 cm，字号 [7.0] pt，PNG dpi 599.999；输出字节 SVG 11674/11722/10154、PNG 60549/107563/58876、caption 403/687/367；三者几何审计均 0 个元素越出坐标轴（检查 16/18/13 个元素）；重复运行输出字节完全一致。另实测：`log_narrow`（2 组 log+SD）刻度 5 个递增正值；`long_labels`（5 组长名 8.3 cm）自动旋转 -55°、高仍 6.0 cm、字号 [6.0, 7.0]、几何越界 0；`many_points`（每组 9 点，7.0 cm）gid {pts:18, mean:2, err:2, pair:0}、22 个元素几何越界 0。37 个 unittest 全部通过（覆盖别名、Unicode/千分位/分号 CSV、非 UTF-8、误差定义与剔除名单、log 窄刻度、长组名旋转、9 点/组、配对无剔除、审计对篡改几何/刻度/顺序的检出）。
 
 ## 好效果
 

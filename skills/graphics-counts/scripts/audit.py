@@ -1,10 +1,12 @@
 """Standard-library audit for make_plot.py outputs.
 
 Checks figure.svg (gid counts, text sizes 6-8 pt, font family, width/height,
-group labels and n labels), figure.png (600 dpi, pixel size) and caption.txt
-(center wording, unique error-bar wording, unit_name, technical replicates,
-paired/exclusion wording and per-group n). Statistics are recomputed with
-plot_core to derive the expected element counts.
+group labels in x tick order, numeric y ticks, n labels, data geometry inside
+the axes clip rectangle, text anchors inside the canvas), figure.png (600 dpi,
+pixel size) and caption.txt (center wording, unique error-bar wording,
+unit_name, technical replicates, paired/exclusion wording including excluded
+individual IDs and per-group n). Statistics are recomputed with plot_core to
+derive the expected element counts.
 
 Usage:
     python -X utf8 scripts/audit.py <raw.csv> <design.json> <output_dir>
@@ -77,11 +79,14 @@ def audit_svg(svg_path, stats):
     height_attr = root.get("height", "").strip()
     m_w = re.match(r"^([0-9.]+)pt$", width_attr)
     m_h = re.match(r"^([0-9.]+)pt$", height_attr)
+    svg_w_pt = svg_h_pt = None
     if not m_w or not m_h:
         problems.append("unexpected SVG width/height attributes: %r, %r" % (width_attr, height_attr))
     else:
-        svg_w_cm = float(m_w.group(1)) / 72.0 * 2.54
-        svg_h_cm = float(m_h.group(1)) / 72.0 * 2.54
+        svg_w_pt = float(m_w.group(1))
+        svg_h_pt = float(m_h.group(1))
+        svg_w_cm = svg_w_pt / 72.0 * 2.54
+        svg_h_cm = svg_h_pt / 72.0 * 2.54
         info["svg_width_cm"] = round(svg_w_cm, 4)
         info["svg_height_cm"] = round(svg_h_cm, 4)
         if abs(svg_w_cm - width_cm) > WIDTH_TOL_CM:
@@ -126,6 +131,140 @@ def audit_svg(svg_path, stats):
     n_texts = [t for t in texts if re.fullmatch(r"n = \d+", t)]
     if len(n_texts) != len(stats["groups"]):
         problems.append("expected %d n labels, found %d" % (len(stats["groups"]), len(n_texts)))
+
+    # --- x tick labels must match the configured group order exactly ---
+    def axis_tick_labels(prefix):
+        items = []
+        pattern = re.compile(prefix + r"_(\d+)$")
+        for el in root.iter():
+            gid = el.get("id") or ""
+            m = pattern.match(gid)
+            if not m:
+                continue
+            pieces = [normalize_text("".join(t.itertext())) for t in el.iter() if local(t.tag) == "text"]
+            items.append((int(m.group(1)), " ".join(p for p in pieces if p)))
+        items.sort()
+        return [t for _, t in items]
+
+    x_ticks = axis_tick_labels("xtick")
+    y_ticks = axis_tick_labels("ytick")
+    info["xtick_labels"] = x_ticks
+    info["ytick_labels"] = y_ticks
+    want_labels = [normalize_text(g["group"]) for g in stats["groups"]]
+    if x_ticks != want_labels:
+        problems.append("x tick labels %r do not match groups order %r" % (x_ticks, want_labels))
+    if len(y_ticks) < 2:
+        problems.append("y axis has fewer than 2 tick labels: %r" % (y_ticks,))
+    else:
+        y_vals = []
+        for label in y_ticks:
+            try:
+                y_vals.append(float(label.replace("\u2212", "-")))
+            except ValueError:
+                problems.append("non-numeric y tick label: %r" % (label,))
+        if len(y_vals) == len(y_ticks):
+            if any(b <= a for a, b in zip(y_vals, y_vals[1:])):
+                problems.append("y tick labels are not strictly increasing: %r" % (y_ticks,))
+            if d["scale"] == "log" and any(v <= 0 for v in y_vals):
+                problems.append("log axis has non-positive tick labels: %r" % (y_ticks,))
+
+    # --- data geometry must lie inside the axes clip rectangle ---
+    parent = {}
+    for p in root.iter():
+        for child in p:
+            parent[child] = p
+
+    def float_attr(el, name):
+        try:
+            return float(el.get(name))
+        except (TypeError, ValueError):
+            return None
+
+    clip_rects = {}
+    for el in root.iter():
+        gid = el.get("id") or ""
+        if local(el.tag) == "clipPath" and gid:
+            for child in el:
+                if local(child.tag) == "rect":
+                    rx, ry = float_attr(child, "x"), float_attr(child, "y")
+                    rw, rh = float_attr(child, "width"), float_attr(child, "height")
+                    if None not in (rx, ry, rw, rh):
+                        clip_rects[gid] = (rx, ry, rx + rw, ry + rh)
+
+    def inside_defs(el):
+        cur = el
+        while cur in parent:
+            cur = parent[cur]
+            if local(cur.tag) == "defs":
+                return True
+        return False
+
+    num_re = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
+
+    def geometry_points(gid_el):
+        pts = []
+        for el in gid_el.iter():
+            if inside_defs(el):
+                continue
+            tag = local(el.tag)
+            if tag == "use":
+                x, y = float_attr(el, "x"), float_attr(el, "y")
+                if x is not None and y is not None:
+                    pts.append((x, y))
+            elif tag == "path":
+                nums = [float(n) for n in num_re.findall(el.get("d") or "")]
+                for i in range(0, len(nums) - 1, 2):
+                    pts.append((nums[i], nums[i + 1]))
+        return pts
+
+    def clip_rect_of(gid_el):
+        starts = [gid_el] + [el for el in gid_el.iter() if el is not gid_el]
+        for start in starts:
+            cur = start
+            while True:
+                attr = cur.get("clip-path") or ""
+                m = re.search(r"url\(#([^)]+)\)", attr)
+                if m and m.group(1) in clip_rects:
+                    return clip_rects[m.group(1)]
+                if cur not in parent:
+                    break
+                cur = parent[cur]
+        return None
+
+    checked, outside = 0, []
+    for el in root.iter():
+        gid = el.get("id") or ""
+        if not any(gid == k or gid.startswith(k + "-") for k in counts):
+            continue
+        pts = geometry_points(el)
+        if not pts:
+            problems.append("data element %s has no drawable geometry" % gid)
+            continue
+        rect = clip_rect_of(el)
+        if rect is None:
+            problems.append("data element %s has no axes clip rectangle" % gid)
+            continue
+        x0, y0, x1, y1 = rect
+        for px, py in pts:
+            if px < x0 - 3.0 or px > x1 + 3.0 or py < y0 - 3.0 or py > y1 + 3.0:
+                outside.append(gid)
+                break
+        checked += 1
+    info["geometry"] = {"elements": checked, "outside": len(outside)}
+    if outside:
+        problems.append("data elements outside axes: %s" % ", ".join(outside[:5]))
+
+    # --- text anchors must stay inside the canvas ---
+    if svg_w_pt and svg_h_pt:
+        for el in root.iter():
+            if local(el.tag) != "text":
+                continue
+            x, y = float_attr(el, "x"), float_attr(el, "y")
+            if x is None or y is None:
+                continue
+            if x < -0.5 or x > svg_w_pt + 0.5 or y < -0.5 or y > svg_h_pt + 0.5:
+                snippet = normalize_text("".join(el.itertext()))[:30]
+                problems.append("text anchor outside canvas: %r at (%.1f, %.1f)" % (snippet, x, y))
     return problems, info
 
 
@@ -166,13 +305,19 @@ def audit_caption(caption, stats):
         if "technical replicates" not in caption:
             problems.append("caption lacks technical replicates wording")
     else:
-        if "technical replicates" in caption:
+        if "technical" in low:
             problems.append("caption mentions technical replicates when columns.technical is null")
     if d["paired"]:
         if "paired" not in low:
             problems.append("paired caption lacks paired wording")
         if "exclud" not in low:
             problems.append("paired caption lacks exclusion rule wording")
+        excluded = stats.get("excluded_units") or []
+        if excluded:
+            missing_ids = [u for u in excluded[:15] if u not in caption]
+            if missing_ids:
+                problems.append("paired caption lacks excluded individuals: %s" % ", ".join(missing_ids))
+            info["excluded_units"] = list(excluded)
     for g in groups:
         if g["group"] not in caption:
             problems.append("caption lacks group name: %s" % g["group"])

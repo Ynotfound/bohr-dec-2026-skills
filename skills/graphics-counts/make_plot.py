@@ -31,10 +31,17 @@ def main(argv=None):
     except plot_core.DesignError as exc:
         print("design error: %s" % exc, file=sys.stderr)
         return 2
+    except Exception as exc:
+        print("design error: input could not be processed (%s: %s)" % (type(exc).__name__, exc), file=sys.stderr)
+        return 2
     out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    caption = plot_core.build_caption(stats)
-    (out / "caption.txt").write_text(caption, encoding="utf-8", newline="\n")
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        caption = plot_core.build_caption(stats)
+        (out / "caption.txt").write_text(caption, encoding="utf-8", newline="\n")
+    except Exception as exc:
+        print("output error: %s: %s" % (type(exc).__name__, exc), file=sys.stderr)
+        return 1
     try:
         import render_mpl
 

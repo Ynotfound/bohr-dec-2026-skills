@@ -12,12 +12,29 @@ import csv
 import io
 import json
 import math
+import re
 import sys
 from pathlib import Path
 
 MISSING_TOKENS = {"", "na", "n/a", "nan", "null", "none", ".", "-"}
 ERROR_BAR_CHOICES = ("SD", "SEM", "CI95")
 SCALE_CHOICES = ("linear", "log")
+MINUS_SIGNS = {"\u2212": "-", "\u2013": "-", "\u2014": "-"}
+_THOUSANDS_RE = re.compile(r"^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:[eE][+-]?\d+)?$")
+ERROR_BAR_ALIASES = {
+    "SD": "SD", "STD": "SD", "STDEV": "SD", "SDEV": "SD", "SAMPLESD": "SD",
+    "STANDARDDEVIATION": "SD",
+    "SEM": "SEM", "SE": "SEM", "STDERR": "SEM", "STANDARDERROR": "SEM",
+    "STANDARDERROROFMEAN": "SEM",
+    "CI95": "CI95", "95CI": "CI95", "95%CI": "CI95", "CI95%": "CI95", "CI": "CI95",
+    "CONFIDENCEINTERVAL": "CI95", "95%CONFIDENCEINTERVAL": "CI95",
+}
+SCALE_ALIASES = {
+    "linear": "linear", "lin": "linear", "arithmetic": "linear", "arithmeticmean": "linear",
+    "log": "log", "log10": "log", "logarithmic": "log", "logscale": "log",
+    "log10scale": "log", "logtransformed": "log",
+}
+EMPTY_TOKENS = {"", "na", "n/a", "nan", "null", "none", ".", "-"}
 
 
 class DesignError(ValueError):
@@ -50,8 +67,12 @@ def normalize_design(raw):
         value = columns.get(key)
         if value is None:
             clean_cols[key] = None
-        elif isinstance(value, str) and value.strip():
-            clean_cols[key] = value.strip()
+        elif isinstance(value, str):
+            text = value.strip()
+            if not text or (key == "technical" and text.lower() in EMPTY_TOKENS):
+                clean_cols[key] = None
+            else:
+                clean_cols[key] = text
         else:
             raise DesignError("design.columns.%s must be a column name or null" % key)
     for key in ("group", "unit", "value"):
@@ -74,30 +95,30 @@ def normalize_design(raw):
             seen.add(name)
             groups.append(name)
 
-    error_bar = str(raw.get("error_bar", "")).strip().upper().replace(" ", "")
-    error_map = {"SD": "SD", "STD": "SD", "SEM": "SEM", "CI95": "CI95",
-                 "CI_95": "CI95", "95CI": "CI95"}
-    if error_bar not in error_map:
-        raise DesignError("design.error_bar must be SD, SEM or CI95, got %r" % (raw.get("error_bar"),))
-    error_bar = error_map[error_bar]
+    raw_err = raw.get("error_bar", raw.get("errorbar", raw.get("error")))
+    err_key = str(raw_err if raw_err is not None else "").strip().upper()
+    err_key = err_key.replace(" ", "").replace("_", "").replace("-", "")
+    if err_key not in ERROR_BAR_ALIASES:
+        raise DesignError("design.error_bar must be SD, SEM or CI95, got %r" % (raw_err,))
+    error_bar = ERROR_BAR_ALIASES[err_key]
 
-    scale = str(raw.get("scale", "")).strip().lower()
-    scale_map = {"linear": "linear", "lin": "linear", "log": "log", "log10": "log",
-                 "log-scale": "log", "logscale": "log"}
-    if scale not in scale_map:
-        raise DesignError("design.scale must be linear or log, got %r" % (raw.get("scale"),))
-    scale = scale_map[scale]
+    raw_scale = raw.get("scale")
+    scale_key = str(raw_scale if raw_scale is not None else "").strip().lower()
+    scale_key = scale_key.replace(" ", "").replace("_", "").replace("-", "")
+    if scale_key not in SCALE_ALIASES:
+        raise DesignError("design.scale must be linear or log, got %r" % (raw_scale,))
+    scale = SCALE_ALIASES[scale_key]
 
-    y_label = raw.get("y_label")
+    y_label = raw.get("y_label", raw.get("ylabel", raw.get("y_axis_label")))
     y_label = str(y_label).strip() if y_label is not None else ""
     if not y_label:
         y_label = clean_cols["value"]
-    unit_name = raw.get("unit_name")
+    unit_name = raw.get("unit_name", raw.get("unit_label"))
     unit_name = str(unit_name).strip() if unit_name is not None else ""
     if not unit_name:
         unit_name = "samples"
 
-    width_cm = raw.get("width_cm", 8.3)
+    width_cm = raw.get("width_cm", raw.get("figure_width_cm", 8.3))
     try:
         width_cm = float(width_cm)
     except (TypeError, ValueError):
@@ -126,6 +147,8 @@ def load_design(design):
             text = path.read_text(encoding="utf-8-sig")
         except OSError as exc:
             raise DesignError("cannot read design file %s: %s" % (path.name, exc))
+        except UnicodeDecodeError:
+            raise DesignError("design file is not valid UTF-8")
         try:
             raw = json.loads(text)
         except json.JSONDecodeError as exc:
@@ -140,6 +163,13 @@ def parse_value(raw):
     text = str(raw).strip()
     if text.lower() in MISSING_TOKENS:
         return None, "missing"
+    for ch, repl in MINUS_SIGNS.items():
+        if ch in text:
+            text = text.replace(ch, repl)
+    if text.lower() in MISSING_TOKENS:
+        return None, "missing"
+    if "," in text and _THOUSANDS_RE.match(text):
+        text = text.replace(",", "")
     try:
         value = float(text)
     except ValueError:
@@ -147,6 +177,10 @@ def parse_value(raw):
     if not math.isfinite(value):
         return None, "missing"
     return value, "ok"
+
+
+def _parse_rows(text, delimiter):
+    return list(csv.reader(io.StringIO(text, newline=""), delimiter=delimiter))
 
 
 def read_table(raw_path):
@@ -157,7 +191,22 @@ def read_table(raw_path):
         raise DesignError("cannot read CSV file %s: %s" % (path.name, exc))
     except UnicodeDecodeError:
         raise DesignError("CSV file is not valid UTF-8")
-    rows = list(csv.reader(io.StringIO(text, newline="")))
+    text = text.replace("\x00", "")
+    try:
+        rows = _parse_rows(text, ",")
+    except csv.Error as exc:
+        raise DesignError("CSV file could not be parsed: %s" % exc)
+    if rows and len(rows[0]) == 1:
+        cell = rows[0][0]
+        for delimiter in (";", "\t"):
+            if delimiter in cell:
+                try:
+                    retry = _parse_rows(text, delimiter)
+                except csv.Error:
+                    continue
+                if retry and len(retry[0]) > 1:
+                    rows = retry
+                    break
     if not rows:
         raise DesignError("CSV file is empty")
     header = [cell.strip() for cell in rows[0]]
@@ -378,6 +427,14 @@ def error_token(error_bar):
     return {"SD": "SD", "SEM": "SEM", "CI95": "95% CI"}[error_bar]
 
 
+def error_definition(error_bar):
+    if error_bar == "SD":
+        return "sample standard deviation using the n - 1 denominator"
+    if error_bar == "SEM":
+        return "standard error of the mean, computed as the standard deviation divided by the square root of n"
+    return "95% confidence interval of the mean using the t distribution with n - 1 degrees of freedom"
+
+
 def build_caption(stats):
     d = stats["design"]
     groups = stats["groups"]
@@ -385,16 +442,17 @@ def build_caption(stats):
     unit = cols["unit"]
     unit_name = d["unit_name"]
     err_label = error_token(d["error_bar"])
+    err_def = error_definition(d["error_bar"])
     log_mode = d["scale"] == "log"
     tech = cols["technical"]
     parts = []
     if log_mode:
         parts.append(
-            "Center and error bars show geometric mean ± %s, calculated on log10-transformed values "
+            "Center and error bars show geometric mean ± %s (%s), calculated on log10-transformed values "
             "and back-transformed to the original scale (error bars are asymmetric); the y-axis is logarithmic."
-            % err_label)
+            % (err_label, err_def))
     else:
-        parts.append("Center and error bars show arithmetic mean ± %s." % err_label)
+        parts.append("Center and error bars show arithmetic mean ± %s (%s)." % (err_label, err_def))
     if tech:
         if log_mode:
             parts.append(
@@ -406,15 +464,22 @@ def build_caption(stats):
                 "technical replicates." % unit)
     else:
         parts.append(
-            "Each point represents one biological individual (%s); each value comes from a single "
-            "measurement without technical replication." % unit)
+            "Each point represents one biological individual (%s) with a single measured value." % unit)
     parts.append("n indicates the number of independent biological %s per group." % unit_name)
     sizes = "; ".join("%s, n = %d %s" % (g["group"], g["n"], unit_name) for g in groups)
     parts.append("Sample sizes: %s." % sizes)
     if d["paired"]:
+        excluded = stats.get("excluded_units") or []
+        if excluded:
+            shown = ", ".join(excluded[:15])
+            if len(excluded) > 15:
+                shown += ", ... (%d individuals in total)" % len(excluded)
+            excluded_text = "excluded individuals: %s" % shown
+        else:
+            excluded_text = "no individuals were excluded"
         parts.append(
             "Lines connect paired observations from the same %s across groups; individuals missing data "
-            "in any group were excluded completely from all groups." % unit)
+            "in any group were excluded completely from all groups (%s)." % (unit, excluded_text))
     low_n = [g["group"] for g in groups if g["n"] < 2]
     if low_n:
         parts.append("Error bars are undefined for groups with n < 2 (%s)." % ", ".join(low_n))

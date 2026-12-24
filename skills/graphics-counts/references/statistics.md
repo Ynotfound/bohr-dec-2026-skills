@@ -75,8 +75,8 @@ D02 缺 Drug B、D05 的 Control 只有缺值，二者整组剔除（`excluded_u
 
 | 情况 | 处理 | 记录 |
 |---|---|---|
-| 缺值 `空/NA/nan/null/none/./-` 或非有限数 | 跳过该行 | `dropped.missing_values` |
-| 无法解析的文本 | 跳过该行 | `dropped.invalid_values` |
+| 缺值 `空/NA/nan/null/none/./-` 或非有限数（含单个 Unicode 负号） | 跳过该行 | `dropped.missing_values` |
+| 无法解析的文本（含非法千分位如 `1,23`） | 跳过该行 | `dropped.invalid_values` |
 | `log` 口径 `value <= 0` | 跳过该行 | `dropped.nonpositive_log` |
 | 组名不在 `groups` | 跳过该行 | `dropped.other_group_rows` |
 | `unit` 为空 | 跳过该行 | `dropped.missing_unit_rows` |
@@ -86,11 +86,17 @@ D02 缺 Drug B、D05 的 Control 只有缺值，二者整组剔除（`excluded_u
 | 某组无有效个体 | 保留组名与 `n = 0`，不画点/均值/误差线 | caption 写 `n = 0` |
 | 某组 `n = 1` | 画点；均值=该点；不画误差线 | caption 附 `n < 2` 说明 |
 | 所有组均空 | 仍生成图（空坐标轴 + 组名 + `n = 0`）与 caption | `audit` 期望计数全 0 |
-| 所有值相同 | 坐标范围人为扩展，元素仍完整可见 | 无 |
+| 所有值相同 | 坐标范围人为扩展（log 轴用几何内点刻度），元素仍完整可见 | 无 |
 | 系统无 Arial | 回退 Liberation Sans / DejaVu Sans；SVG 字体列表仍保留 Arial 优先项 | 无 |
+| `log` 轴数值跨度窄（不足 2.4 个数量级） | 显式 `FixedLocator` 用 1/2/5×10^k 或加密尾数，保证 ≥ 3 个普通数字刻度 | `audit.info.svg.ytick_labels` |
+| 组名很长或组数多（如 5 组、15 字符） | 先降 6 pt，仍重叠则按 35/55/75/90° 旋转并加宽留白/增大底部与图高（≤ 8 cm） | SVG 中 `rotate(-…)` 与 `svg_height_cm` |
+| 单组点数多（如 n = 9） | 抖动幅度封顶 0.60、点径递减至 2.7/2.2 pt，互不遮挡 | `audit.info.svg.geometry` |
+| `$` 出现在 `y_label` 或组名 | 转义为 `\$`，按字面文本渲染，不触发 mathtext | 无 |
+| CSV 用 `;` 或 Tab 分隔 | 表头仅一列且含分隔符时自动重解析 | 无 |
 
 ## 6. 确定性与审计
 
-- 无随机数：散点水平偏移按个体排序等差分布，同一配对个体在各组使用相同偏移；`svg.hashsalt` 固定、SVG `Date` 元数据关闭，同一环境重复运行输出逐字节一致（PNG 同）。
-- 布局：图高 6 cm；边距按 `y_label`/刻度文本长度估计，横轴范围按首尾组名宽度扩展，`n = k` 以坐标区比例 `y = 0.965` 置于顶部留白内；纵轴范围同时覆盖个体点、均值、误差线上下界并预留 24% 顶部空间。
-- `scripts/audit.py` 独立复算统计并检查：gid 前缀计数（`pts`=Σn、`mean`=非空组数、`err`=n≥2 组数、`pair`=配对保留个体数）、gid 不重复、SVG 宽高、全部 `<text>` 的 `font-size` 位于 6–8 pt 且 `font-family` 含 Arial、`y_label` 与组名、`n = k` 标签数量、caption 措辞与唯一误差线类型、PNG 签名/IHDR/pHYs（600 dpi）与像素尺寸。
+- 无随机数：散点水平偏移按个体排序等差分布（`(-0.5 + k/(n-1)) * min(0.60, 0.10*(n-1))`，`n=1` 为 0），同一配对个体在各组使用相同偏移；`svg.hashsalt` 固定、SVG `Date` 元数据关闭，同一环境重复运行输出逐字节一致（PNG 同）。
+- 布局：图高默认 6 cm，长组名旋转后底部空间不足时以 0.75 cm 步进增至 ≤ 8 cm；纵轴用显式 `FixedLocator` 普通数值刻度（log 轴按跨度选择 10^k、1/2/5×10^k、加密尾数或几何内点，`%.6g` 文本），左边界先按最宽 y 刻度文字 + `y_label` 估算，再用 Agg 实测包围盒迭代（≤ 10 轮）校正：`yaxis` tightbbox 越左界则加宽左边距，y 标签越界则降字号、横轴标签重叠则先降 6 pt 再按 35/55/75/90° 旋转，底部/左右越界则追加留白；`n = k` 以坐标区比例 `y = 0.965` 置于顶部留白内；纵轴范围覆盖个体点、均值、误差线上下界并预留 24% 顶部空间。均值菱形置于散点下层并给散点加白色细描边，重合个体仍可见；点数 > 7 时点径递减。
+- `scripts/audit.py` 独立复算统计并检查：gid 前缀计数（`pts`=Σn、`mean`=非空组数、`err`=n≥2 组数、`pair`=配对保留个体数）、gid 不重复、SVG 宽高、全部 `<text>` 的 `font-size` 位于 6–8 pt 且 `font-family` 含 Arial、`y_label` 与组名、x 刻度文本/顺序与 `groups` 一致、y 刻度 ≥ 2 且严格递增（log 全正）、每个 data gid 的 `use`/`path` 坐标落在坐标轴裁剪矩形内（±3 pt）、所有 `<text>` 锚点在画布内、`n = k` 标签数量、caption 措辞（含误差线定义、无 technical 时不出现 technical、配对剔除个体编号）与唯一误差线类型、PNG 签名/IHDR/pHYs（600 dpi）与像素尺寸。
+- 回归测试覆盖：t 分位数、解析（Unicode 负号/千分位/分号与 Tab 分隔/非 UTF-8）、设计别名、技术重复聚合、配对剔除与无剔除 caption、长剔除名单、SD/SEM/CI95 定义措辞、log 窄范围刻度（≥3 个递增正值）、长组名旋转与画布内包围盒、每组件 9 点、确定性字节一致、审计对篡改 SVG 几何/刻度/顺序的检出、非法输入无 Traceback（共 37 项 unittest）。

@@ -262,6 +262,7 @@ def run_pipeline(case_path, out_dir, overrides=None, renderer="auto", template_p
     tpl_sha = ""
     tpl_obj = {}
     tpl_is_pptx = isinstance(tpl_spec, str) and os.path.splitext(tpl_spec.strip())[1].lower() in (".pptx", ".potx")
+    tpl_defaulted_pending = False
     if tpl_is_pptx:
         tpl_path = _resolve(case_dir, tpl_spec)
         if tpl_path:
@@ -294,7 +295,7 @@ def run_pipeline(case_path, out_dir, overrides=None, renderer="auto", template_p
         tpl_sha = _sha(json.dumps(tpl_obj, sort_keys=True, ensure_ascii=False).encode("utf-8"))
     else:
         tpl_obj = {}
-        _unc(uncertainty, "template_defaulted", "no template given in case; built-in default 16:9 spec used")
+        tpl_defaulted_pending = True
     _deck, _ = _case_lookup(case, _DECK_KEYS)
     paper_pptx_arg = overrides.get("template_pptx") or _deck
     if not paper_pptx_arg and tpl_is_pptx and tpl_path:
@@ -325,6 +326,8 @@ def run_pipeline(case_path, out_dir, overrides=None, renderer="auto", template_p
     if baseline_error:
         _unc(uncertainty, baseline_error["code"], "starting deck/template could not be used; fell back to template spec / built-in layout (" + str(baseline_error.get("detail", "")) + ")")
         changes.append({"code": "template_pptx_fallback", "reason": baseline_error["code"]})
+    if tpl_defaulted_pending and baseline is None:
+        _unc(uncertainty, "template_defaulted", "no template or starting deck usable from case; built-in default 16:9 spec used")
     if baseline is not None and not (isinstance(tpl_obj, dict) and isinstance(tpl_obj.get("placeholders"), dict) and tpl_obj.get("placeholders")):
         _derived = dict(tpl_obj) if isinstance(tpl_obj, dict) else {}
         _bph = {}
@@ -573,14 +576,33 @@ def _fail(out_dir, case_id, status, code, detail, uncertainty, changes, sources,
 
 _CONTRACT_ALIASES = {"outline": "slide_outline", "slides": "slide_outline", "slide_outline": "slide_outline",
                      "slides_outline": "slide_outline", "outline_json": "slide_outline",
+                     "outline_file": "slide_outline", "outline_path": "slide_outline",
+                     "slide_outline_json": "slide_outline", "slide_outline_file": "slide_outline",
+                     "slides_json": "slide_outline", "slides_file": "slide_outline", "slides_path": "slide_outline",
                      "evidence": "evidence_map", "evidence_map": "evidence_map", "evmap": "evidence_map",
                      "audit": "evidence_map", "evidence_map_json": "evidence_map",
+                     "evidence_file": "evidence_map", "evidence_path": "evidence_map",
+                     "evidence_json": "evidence_map", "evidence_map_file": "evidence_map",
+                     "evidence_map_path": "evidence_map",
                      "compare": "naive_comparison", "naive": "naive_comparison", "naive_comparison": "naive_comparison",
-                     "previews": "preview", "preview": "preview", "render": "render_record", "render_record": "render_record",
+                     "naive_compare": "naive_comparison", "comparison": "naive_comparison",
+                     "previews": "preview", "preview": "preview", "preview_pdf": "preview", "pdf": "preview",
+                     "render": "render_record", "render_record": "render_record", "render_json": "render_record",
+                     "render_file": "render_record", "render_path": "render_record",
                      "verification": "verification", "checks": "verification", "template": "template",
-                     "metrics": "metrics", "sources": "sources", "findings": "mainline", "mainline": "mainline",
+                     "template_info": "template", "template_baseline": "template",
+                     "metrics": "metrics", "stats": "metrics", "statistics": "metrics",
+                     "sources": "sources", "findings": "mainline", "mainline": "mainline", "claims": "mainline",
                      "versions": "version_record", "version_record": "version_record", "version": "version_record",
-                     "analysis_json": "analysis"}
+                     "version_json": "version_record", "version_file": "version_record",
+                     "analysis_json": "analysis", "analysis_file": "analysis",
+                     "deck": "deck", "deck_file": "deck", "deck_path": "deck", "deck_json": "deck",
+                     "pptx": "deck", "pptx_file": "deck", "pptx_path": "deck", "pptx_name": "deck",
+                     "presentation": "deck", "presentation_file": "deck", "presentation_path": "deck",
+                     "slide_deck": "deck", "editable_deck": "deck", "editable_pptx": "deck",
+                     "output_deck": "deck", "output_pptx": "deck",
+                     "artifacts": "deliverables", "outputs": "deliverables", "output_files": "deliverables",
+                     "files": "deliverables", "produced_files": "deliverables"}
 _REQ_KEYS = ("required_fields", "required", "must_include", "required_outputs", "must_have", "required_keys", "include")
 _CONTRACT_META_KEYS = ("required_fields", "required", "must_include", "required_outputs", "must_have", "required_keys",
                        "include", "fields", "files", "required_files", "artifacts", "deliverables", "output_files",
@@ -711,12 +733,16 @@ def _assemble_result(case, case_id, status, out_dir, outline, evmap, render_reco
           "layout_parts_count": pv.get("layout_parts_count"), "preserved_theme": pv.get("preserved_theme"),
           "preserved_media": pv.get("preserved_media"), "preserved_parts": pv.get("preserved_parts"),
           "notes": render_record.get("notes")}
+    deck_info = {"file": "deck.pptx", "editable": True, "slide_count": pv.get("slide_count"),
+                 "notes_count": pv.get("notes_count"), "sha256": pv.get("sha256"),
+                 "size_bytes": pv.get("size_bytes"), "template_mode": pv.get("template_mode"),
+                 "layouts": pv.get("layouts")}
     deliverables = _deliverables(out_dir)
     deliverables.append({"file": "result.json", "role": "final result object (this file)", "bytes": None, "sha256": None})
     summary = "%s: %d slides, %d/%d checks passed, preview=%s" % (status, len(pages), verification.get("passed", 0), verification.get("total", 0), render_record.get("mode"))
     result = {"schema": "slides-paper.result/1", "version": VERSION, "case_id": case_id, "status": status, "summary": summary,
               "mainline": outline.get("mainline") or {}, "slide_outline": slide_outline, "evidence_map": evidence_map,
-              "render_record": rr, "deliverables": deliverables, "uncertainty": uncertainty, "limitations": _base_limitations(),
+              "deck": deck_info, "render_record": rr, "deliverables": deliverables, "uncertainty": uncertainty, "limitations": _base_limitations(),
               "changes": changes, "verification": verification, "metrics": metrics, "sources": sources,
               "analysis": {"file": "analysis.json", "paper": analysis.get("paper"), "mainline": analysis.get("mainline"),
                            "evidence_profile": analysis.get("evidence_profile"), "key_quantities": analysis.get("key_quantities"),

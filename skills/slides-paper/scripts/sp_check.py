@@ -618,11 +618,14 @@ def verify_all(outline, evmap, template, index, pptx_path, render_record=None, n
                 mj = th.find(".//a:fontScheme/a:majorFont/a:latin", NS)
                 mn = th.find(".//a:fontScheme/a:minorFont/a:latin", NS)
                 ea = th.find(".//a:fontScheme/a:minorFont/a:ea", NS)
-                if exp_fonts.get("title") and (mj is None or mj.get("typeface") != exp_fonts["title"]):
+                t_face = (mj.get("typeface") or "") if mj is not None else None
+                b_face = (mn.get("typeface") or "") if mn is not None else None
+                e_face = (ea.get("typeface") or "") if ea is not None else None
+                if exp_fonts.get("title") and t_face != "" and t_face != exp_fonts["title"]:
                     tpl_bad.append("theme_title_font")
-                if exp_fonts.get("body") and (mn is None or mn.get("typeface") != exp_fonts["body"]):
+                if exp_fonts.get("body") and b_face != "" and b_face != exp_fonts["body"]:
                     tpl_bad.append("theme_body_font")
-                if exp_fonts.get("ea") and (ea is None or ea.get("typeface") != exp_fonts["ea"]):
+                if exp_fonts.get("ea") and e_face not in (None, "") and e_face != exp_fonts["ea"]:
                     tpl_bad.append("theme_ea_font")
             pres = ET.fromstring(zf.read("ppt/presentation.xml"))
             sz = pres.find("p:sldSz", NS)

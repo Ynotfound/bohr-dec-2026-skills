@@ -25,8 +25,8 @@ python3 -B "$S/scripts/slides_paper.py" version
 | `case_id` / `id` | 原样回填到 `result.case_id`；缺失时取 case 文件名 |
 | `paper`（别名 `paper_path`/`paper_file`/`paper_pdf`/`manuscript`/`pdf`/`article`/`source`） | 论文路径：相对 case 所在目录、cwd 或绝对路径；支持 `.md` / `.tex` / `.txt` / `.json`（含 `text` 字段） / `.docx`（`word/document.xml` 段落与标题样式） / `.pdf`（文本层流抽取，含十六进制字符串与 ToUnicode CMap）。缺失时自动发现 case 目录中唯一合理的论文文件并记 `paper_auto_discovered` |
 | `paper_text`（别名 `paper_markdown`/`paper_content`/`paper_inline`/`paper_md`/`manuscript_text`） | 可选内联论文全文（无文件时使用，记 `paper_inline_text_used`） |
-| `template`（别名 `template_path`/`template_json`/`template_file`/`template_spec`） | 模板 JSON 对象/文件路径，或起始 `.pptx`/`.potx` 路径（等价于模板 + `template_pptx`）；省略时用内置默认版式并记 `template_defaulted`；JSON 缺失/无效不再致命，回退默认并记 `template_missing` / `template_invalid_json` |
-| `template_pptx` / `pptx_template`（别名 `starting_deck`/`starting_slides`/`starter_pptx`/`starter_deck`/`base_pptx`/`template_deck`/`deck_template`） | 可选，起始 `.pptx` 基线（读取页面尺寸、主题字体/配色、版式占位符；若提供 `.pptx` 则优先模板保留写入） |
+| `template`（别名 `template_path`/`template_json`/`template_file`/`template_spec`） | 模板 JSON 对象/文件路径，或起始 `.pptx`/`.potx` 路径（等价于模板 + `template_pptx`）；只有没有可用模板且没有可用起始 `.pptx` 基线时才用内置默认版式并记 `template_defaulted`；JSON 缺失/无效不再致命，回退默认并记 `template_missing` / `template_invalid_json` |
+| `template_pptx` / `pptx_template`（别名 `starting_deck`/`starting_slides`/`starter_pptx`/`starter_deck`/`base_pptx`/`template_deck`/`deck_template`） | 可选，起始 `.pptx` 基线（读取页面尺寸、主题字体/配色、版式占位符，版式按非竖排 + 真实 body/obj 内容占位符 + 名称匹配排序选择并继承母版框；若提供 `.pptx` 则优先模板保留写入） |
 | `constraints` / `requirements` / `spec` / `brief` / `params` / `settings` | `minutes`、`max_slides`、`target_slides`、`audience`、`language`（`auto`/`zh`/`en`）；嵌套桶与 case 顶层字段均识别 |
 | `output_contract`（别名 `contract`/`output_spec`） | `required_fields`/`required`/`must_include`（列表）、`fields`（列表或默认值字典）、`files`/`required_files`/`artifacts`/`deliverables`（要求产出的文件名）及任意需原样保留的附加键；支持嵌套 `result`/`output`/`schema`，嵌套容器键本身不复制进 result |
 | `task_md` / `task_text` / `task`（别名 `task_description`/`instructions`/`brief`） | 可选任务说明文本；也会读取 `--task` 参数、case 目录/`/input/task.md` |
@@ -40,7 +40,7 @@ python3 -B "$S/scripts/slides_paper.py" version
 
 | 文件 | 内容 |
 |-|-|
-| `deck.pptx` | 可编辑 OOXML 演示：每页含版式继承的标题/正文/页脚/页码占位符、Claim 与 Claim Marker、证据侧栏（面板底色），每页独立备注页。默认由纯标准库合成写入；提供起始 `.pptx` 时优先由 `sp_tpl.py` 模板保留写入（保留母版/版式/主题/媒体/备注母版，克隆 `p:ph` 属性，重写幻灯片/备注/关系/内容类型，`/ppt/presentation.xml` 规范化为 `presentation.main+xml`） |
+| `deck.pptx` | 可编辑 OOXML 演示：每页含版式继承的标题/正文/页脚/页码占位符、Claim 与 Claim Marker、证据侧栏（面板底色），每页独立备注页。默认由纯标准库合成写入；提供起始 `.pptx` 时优先由 `sp_tpl.py` 模板保留写入（保留母版/版式/主题/媒体/备注母版，克隆 `p:ph` 属性并为每个占位符写入显式 `<a:xfrm>`，选版式跳过竖排版式，缺备注母版时补建 `notesMasters/notesMaster1.xml` 并写正确相对关系，重写幻灯片/备注/关系/内容类型，`/ppt/presentation.xml` 规范化为 `presentation.main+xml`） |
 | `outline.json` | 页级大纲：`constraints/density/mainline/pages/changes/warnings/dropped_pages/mainline_gaps`；`constraints` 含 `target_slides/max_slides/slide_count_satisfied/sources`；每页 `id/kind/title/title_full/title_shortened/claim/claim_source/bullets/evidence/notes_parts/notes/notes_stats/footer/warnings` |
 | `evidence_map.json` | 图表清单、每页证据条目（caption/mention quote+span）、`dangling_refs`、`supplementary_refs`、`mention_warnings`、`audit` 计数 |
 | `evidence_map.md` | 确定性 Markdown 证据报告：页表、要点出处、图表/悬空/补充引用与审计计数，不写本机论文路径 |
@@ -64,7 +64,8 @@ python3 -B "$S/scripts/slides_paper.py" version
 | `mainline` | 六角色原文条目（`role/sentence_id/para_id/span/quote/section/score`）及 `gaps`、`roles_found` |
 | `slide_outline` | `{file:"outline.json", language, budget, minutes, target_slides, max_slides, slide_count_satisfied, constraint_sources, audience, pages[], changes, warnings, dropped_pages, mainline_gaps}`；`pages[]` 每页含 `index/id/kind/title/claim/claim_source/bullets[{text,meta,trimmed,source,evidence}]/evidence/notes/notes_parts{transition,explain,qa}/notes_chars/notes_trigram_dup/footer/warnings` |
 | `evidence_map` | `{file:"evidence_map.json", markdown:"evidence_map.md", audit, figures_tables, pages[], dangling_refs, supplementary_refs, mention_warnings, normalization}`；`pages[]` 与大纲逐页对齐（page/slide_id/kind/title/claim/claim_source/evidence/bullet_sources/notes_locator） |
-| `render_record` | `{file:"render_record.json", mode, is_office_render, office_available, office_renderer, office_ok, office_error, environment, previews, slides, pptx_sha256, template_mode, pptx_writer, layout_parts_count, preserved_theme, preserved_media, preserved_parts, notes}` |
+| `render_record` | `{file:"render_record.json", mode, is_office_render, office_available, office_renderer, office_ok, office_error, environment, previews, slides, pptx_sha256, template_mode, pptx_writer, layout_parts_count, preserved_theme, preserved_media, preserved_parts, notes}`；`render_record.json` 的 `pptx.geometry` 为重叠守卫后的框，`pptx.warnings` 含 `evidence_panel_repositioned_for_body_overlap` 等 |
+| `deck` | `{file:"deck.pptx", editable:true, slide_count, notes_count, sha256, size_bytes, template_mode, layouts}`；契约别名 `deck`/`pptx`/`pptx_path`/`deck_file`/`presentation` 等映射到此字段 |
 | `version_record` | `{file:"version_record.json", schema, tool_version, deterministic, render_mode, ...}` 或文件引用；`verify --dir` 用其复核产物哈希 |
 | `deliverables` | `[{file, role, bytes, sha256}]`；`result.json` 自身条目的 `bytes/sha256` 为 `null` |
 | `uncertainty` | `[{code, detail}]`：预览降级、字体替换风险、示意图披露、补充/悬空引用、页数截断/固定页数不足、模板缺失/保留失败回退、契约未映射或缺失文件等 |
@@ -84,7 +85,7 @@ python3 -B "$S/scripts/slides_paper.py" version
 
 ## output_contract 适配规则
 
-1. `required_fields` / `required` / `must_include`（列表，或 `fields` 列表）逐个检查：result 已有同名字段直接保留；别名 `outline` → `slide_outline`、`slides` → `slide_outline`、`evidence` → `evidence_map`、`compare`/`naive` → `naive_comparison`、`previews` → `preview`、`render` → `render_record`、`verification`/`checks` → `verification`、`findings`/`mainline` → `mainline`、`slides_outline`/`outline_json` → `slide_outline`、`audit`/`evidence_map_json` → `evidence_map`、`versions`/`version_record`/`version` → `version_record`、`analysis_json` → `analysis`；其余字段置 `null`，计入 `output_contract_report.unmapped`，并在 `uncertainty` 追加 `contract_field_unmapped`，不编造内容。
+1. `required_fields` / `required` / `must_include`（列表，或 `fields` 列表）逐个检查：result 已有同名字段直接保留；别名 `outline` → `slide_outline`、`slides` → `slide_outline`、`evidence` → `evidence_map`、`compare`/`naive` → `naive_comparison`、`previews` → `preview`、`render` → `render_record`、`verification`/`checks` → `verification`、`findings`/`mainline` → `mainline`、`slides_outline`/`outline_json` → `slide_outline`、`audit`/`evidence_map_json` → `evidence_map`、`pptx`/`pptx_path`/`pptx_file`/`deck_file`/`presentation`/`editable_deck`/`output_pptx` → `deck`、`outline_path`/`slides_json` → `slide_outline`、`evidence_path`/`evidence_file` → `evidence_map`、`render_json`/`render_path` → `render_record`、`preview_pdf`/`pdf` → `preview`、`artifacts`/`outputs`/`output_files` → `deliverables`、`stats`/`statistics` → `metrics`、`claims` → `mainline`、`versions`/`version_record`/`version`/`version_json` → `version_record`、`analysis_json`/`analysis_file` → `analysis`、`template_info`/`template_baseline` → `template`；其余字段置 `null`，计入 `output_contract_report.unmapped`，并在 `uncertainty` 追加 `contract_field_unmapped`，不编造内容。
 2. `fields` 为字典时，将键值作为默认值写入 result 顶层并记入 `preserved_contract_keys`；`files`/`required_files`/`artifacts`/`deliverables`/`output_files`/`file_outputs`/`attachments` 列表（可在外层或嵌套 `result`/`output` 容器内）逐个核对产物是否存在，缺失项写入 `output_contract_report.missing_files` 与 `uncertainty(contract_file_missing)`。
 3. `output_contract` 的其他附加键原样保留；`needs_input` / `failed` 时同样写出完整骨架的 `result.json`，并照常应用 `output_contract` 的必填字段、附加键与要求文件检查（`output_contract_report` 与 `contract_file_missing` 仍如实给出）。
 
@@ -102,7 +103,7 @@ python3 -B "$S/scripts/slides_paper.py" version
 | V08 | schematic_vs_data_guard | `schematic`/`unknown` 图表不得作为主张或数值证据；仅允许 `method_illustration`/`context`/`index` 角色并带披露 |
 | V09 | dangling_and_supplementary_refs | 悬空引用与补充材料引用不出现在证据页中，只作为记录与不确定性 |
 | V10 | budget_and_title_rules | 页数 ≤ `budget`；若设置了固定目标页数则必须恰等于 `target_slides` 且 `slide_count_satisfied=true`；标题显示单位 ≤ `max_title_units`、页脚含页码且符合模板格式 |
-| V11 | template_layout_theme_compliance | pptx 主题字体、页面尺寸、实际主题部件（模板保留路径或记录）与所有版式/母版占位符（title/body/ftr/sldNum，至少一个 title+body/obj 版式）与模板解析结果一致 |
+| V11 | template_layout_theme_compliance | pptx 主题字体、页面尺寸、实际主题部件（模板保留路径或记录）与所有版式/母版占位符（title/body/ftr/sldNum，至少一个 title+body/obj 版式）与模板解析结果一致；主题字体元素存在但 `typeface` 为空字符串（如 `<a:ea typeface=''/>`）视为未显式指定，不判失败 |
 | V12 | font_substitution_risk_consistency | 不安全字体清单、`font_substitution_risk` 与警告标记在模板、pptx 信息、渲染记录之间一致 |
 | V13 | output_privacy_hygiene | 输出目录文本文件与 pptx 部件中无本机盘符路径、家目录路径或邮箱（`paper_normalized.txt`/`paper_index.json` 为原文派生文件，仅检查路径，不因论文原文含邮箱误报） |
 | V14 | render_record_honesty | `mode` 属于 `office_pdf/builtin_pdf/html_fallback/none`；`is_office_render`/`office_ok`/`previews` 与实际产物一致；PDF 需通过头部/EOF/页数校验；`builtin_pdf` 不得声称 Office 渲染且必须带非 Office 声明；`html_fallback` 必须存在 HTML 与非 Office 声明 |

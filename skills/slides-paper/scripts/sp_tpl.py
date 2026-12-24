@@ -156,21 +156,33 @@ def _template_map(zf, names):
         cs = root.find("p:cSld", NS)
         nm = (cs.get("name") if cs is not None else "") or _basename(lp)
         phs = _scan_phs(root)
-        lay_info.append({"path": lp, "name": nm, "slots": _slots(phs), "phs": phs})
+        lay_info.append({"path": lp, "name": nm, "type": root.get("type") or "", "slots": _slots(phs), "phs": phs})
     return {"pres": pres, "prels": prels, "master": master, "layouts": lay_info, "theme": theme,
             "notes_master": notes_master, "names": names}
 
 
+def _is_vertical_layout(lay):
+    if str(lay.get("type") or "").lower().startswith("vert"):
+        return True
+    if re.search(r"vertical|\u7ad6\u6392|\u7eb5\u6392|\u7ad6\u5411|\u5782\u76f4", lay.get("name") or "", re.I):
+        return True
+    for rec in (lay.get("slots") or {}).values():
+        if (rec.get("attrs") or {}).get("orient") == "vert":
+            return True
+    return False
+
+
 def _choose_layouts(layouts):
+    horiz = [l for l in layouts if not _is_vertical_layout(l)] or list(layouts)
     content = None
-    for l in layouts:
+    for l in horiz:
         s = l["slots"]
         if "title" in s and "body" in s and re.search(r"content|body|text|\u6b63\u6587|\u5185\u5bb9|\u6807\u9898\u548c", l["name"], re.I):
             content = l
             break
     if content is None:
         best = None
-        for l in layouts:
+        for l in horiz:
             if "title" in l["slots"] and "body" in l["slots"]:
                 box = l["slots"]["body"].get("box")
                 score = (box[2] * box[3]) if box else 0
@@ -178,12 +190,12 @@ def _choose_layouts(layouts):
                     best = (score, l)
         content = best[1] if best else None
     cover = None
-    for l in layouts:
+    for l in horiz:
         if "title" in l["slots"] and "subtitle" in l["slots"]:
             cover = l
             break
     if cover is None:
-        for l in layouts:
+        for l in horiz:
             if "title" in l["slots"] or "subtitle" in l["slots"]:
                 cover = l
                 break
@@ -259,7 +271,7 @@ def _content_geometry(template, baseline, lay, total, tmap):
         body = _clamp_box((bx, new_by, bw, max(914400, (by + bh) - new_by)), w, h)
         bx, by, bw, bh = body
     ev = geo["evidence"]
-    if bb is not None and _intersect(body, ev):
+    if _intersect(body, ev):
         if bw > 3048000:
             bw_new = int(bw * 0.62)
             body = _clamp_box((bx, by, bw_new, bh), w, h)
@@ -545,7 +557,7 @@ def build_from_template(outline, template, baseline_path, baseline=None):
     if notes_added or not has_notes_rel:
         max_id += 1
         notes_rid = "rId%d" % max_id
-        rel_target = "../" + notes_master_path.split("/", 1)[1] if notes_master_path.startswith("ppt/") else notes_master_path
+        rel_target = notes_master_path.split("/", 1)[1] if notes_master_path.startswith("ppt/") else notes_master_path
         rel_entries.append({"Id": notes_rid, "Type": RT + "notesMaster", "Target": rel_target, "TargetMode": ""})
     slide_rids = []
     for i in range(1, len(pages) + 1):

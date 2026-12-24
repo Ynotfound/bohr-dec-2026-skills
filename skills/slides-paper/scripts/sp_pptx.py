@@ -144,7 +144,8 @@ def text_sp(sid, name, box, paras_xml, ph=None, anchor="t", fill=None, line=None
     if ph is not None:
         nv = ("<p:nvSpPr><p:cNvPr id='%d' name='%s'/><p:cNvSpPr><a:spLocks noGrp='1'/></p:cNvSpPr>"
               "<p:nvPr><p:ph%s/></p:nvPr></p:nvSpPr>") % (sid, esc(name), ph)
-        sppr = "<p:spPr/>"
+        sppr = ("<p:spPr><a:xfrm><a:off x='%d' y='%d'/><a:ext cx='%d' cy='%d'/></a:xfrm></p:spPr>"
+                % (x, y, w, h))
     else:
         av = "<a:gd name='adj' fmla='val %d'/>" % adj if adj is not None else ""
         fillx = ("<a:solidFill><a:srgbClr val='%s'/></a:solidFill>" % _hex(fill, "F2F4F8")) if fill else "<a:noFill/>"
@@ -609,7 +610,7 @@ def _ph_scan(sp_tree):
                 size = int(dr.get("sz")) / 100.0
             except ValueError:
                 size = None
-        rec = {"box": box, "size_pt": size, "dtype": dtype}
+        rec = {"box": box, "size_pt": size, "dtype": dtype, "orient": ph.get("orient") or ""}
         slot = None
         if dtype in ("title", "ctrTitle"):
             slot = "title"
@@ -706,6 +707,7 @@ def read_pptx_baseline(path):
             pass
     layout_names = []
     chosen = None
+    chosen_rank = None
     slides_count = 0
     for nm in names:
         if re.fullmatch(r"ppt/slides/slide[0-9]+\.xml", nm):
@@ -718,9 +720,19 @@ def read_pptx_baseline(path):
         except Exception:
             continue
         cs_el = lay.find("p:cSld", _NS)
-        layout_names.append((cs_el.get("name") if cs_el is not None else "") or _basename(lp))
+        lname = (cs_el.get("name") if cs_el is not None else "") or _basename(lp)
+        ltype = (lay.get("type") or "").lower()
+        layout_names.append(lname)
         scan = _ph_scan(lay.find("p:cSld/p:spTree", _NS))
-        if chosen is None and "title" in scan and "body" in scan:
+        if "title" not in scan or "body" not in scan:
+            continue
+        vertical = ltype.startswith("vert") or bool(re.search(r"vertical|\u7ad6\u6392|\u7eb5\u6392|\u7ad6\u5411|\u5782\u76f4", lname, re.I)) or any(
+            r.get("orient") == "vert" for r in scan.values())
+        content_body = scan["body"].get("dtype") in ("body", "obj")
+        named = bool(re.search(r"content|body|text|\u6b63\u6587|\u5185\u5bb9|\u6807\u9898\u548c", lname, re.I))
+        rank = (0 if not vertical else 1, 0 if content_body else 1, 0 if named else 1)
+        if chosen_rank is None or rank < chosen_rank:
+            chosen_rank = rank
             chosen = scan
     if chosen:
         for slot in ("title", "body", "footer", "pagenum"):
@@ -828,6 +840,20 @@ def compute_geometry(tpl, baseline=None, total=0):
         warnings.append("title_body_overlap_fixed")
         new_by = min(h - 1, ty + th + GAP_EMU)
         boxes["body"] = _clamp((bx, new_by, bw, max(914400, (by + bh) - new_by)))
+        bx, by, bw, bh = boxes["body"]
+    ex, ey, ew, eh = boxes["evidence"]
+    if bx < ex + ew and ex < bx + bw and by < ey + eh and ey < by + bh:
+        if bw > 3048000:
+            bw_new = int(bw * 0.62)
+            ex_new = bx + bw_new + 228600
+            ew_new = max(914400, w - ex_new - max(0, min(bx, 457200)))
+            boxes["body"] = _clamp((bx, by, bw_new, bh))
+            boxes["evidence"] = _clamp((ex_new, by, ew_new, bh))
+            warnings.append("evidence_panel_repositioned_for_body_overlap")
+        else:
+            ey_new = by + bh + GAP_EMU
+            boxes["evidence"] = _clamp((bx, ey_new, bw, max(1, h - 457200 - ey_new)))
+            warnings.append("evidence_panel_below_body_for_overlap")
         bx, by, bw, bh = boxes["body"]
     if bh >= 914400:
         claim_h = min(841248, int(bh * 0.30))

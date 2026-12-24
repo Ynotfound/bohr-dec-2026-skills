@@ -992,6 +992,291 @@ class SlidesPaperTests(unittest.TestCase):
         self.assertIn('pdf-text-tool', ent)
         self.assertTrue(ent['pdf-text-tool']['commands'])
 
+    def test_38_preserve_deck_without_notes_master_and_vertical_layout_skip(self):
+        import sp_tpl as T
+        d = self.newdir('tplreal')
+        starter = os.path.join(d, 'starter.pptx')
+        _realistic_starter(self.deck, starter)
+        with zipfile.ZipFile(starter) as zf:
+            tmap = T._template_map(zf, set(zf.namelist()))
+            cover_l, content_l = T._choose_layouts(tmap['layouts'])
+        self.assertEqual(content_l['name'], 'Title and Content')
+        self.assertEqual(content_l['type'], 'obj')
+        self.assertEqual(cover_l['name'], 'Title Slide')
+        self.assertTrue(T._is_vertical_layout({'type': 'vertTx', 'name': 'Title and Content', 'slots': {}}))
+        self.assertTrue(T._is_vertical_layout({'type': '', 'name': 'Custom', 'slots': {'body': {'attrs': {'orient': 'vert'}}}}))
+        self.assertTrue(T._is_vertical_layout({'type': 'obj', 'name': 'Title and Vertical Text', 'slots': {}}))
+        self.assertFalse(T._is_vertical_layout({'type': 'obj', 'name': 'Title and Content', 'slots': {'body': {'attrs': {}}}}))
+        cp = os.path.join(d, 'case.json')
+        wj(cp, {'case_id': 'tpl-real', 'paper': SAMPLE_PAPER, 'template': 'starter.pptx'})
+        out = os.path.join(d, 'out')
+        r = S.run_pipeline(cp, out, renderer='none')
+        self.assertEqual(r['status'], 'complete', r.get('status_detail'))
+        self.assertTrue(r['verification']['ok'], r['verification'].get('failures'))
+        self.assertEqual((r['verification']['passed'], r['verification']['total']), (16, 16))
+        self.assertIn('template_pptx_preserved', [c['code'] for c in r['changes']])
+        self.assertNotIn('template_preserve_failed', [u['code'] for u in r['uncertainty']])
+        self.assertEqual(r['render_record']['template_mode'], 'preserved')
+        out_deck = os.path.join(out, 'deck.pptx')
+        with zipfile.ZipFile(out_deck) as zo, zipfile.ZipFile(starter) as zi:
+            zn = set(zo.namelist())
+            self.assertIn('ppt/notesMasters/notesMaster1.xml', zn)
+            prels = zo.read('ppt/_rels/presentation.xml.rels').decode('utf-8')
+            self.assertIn("Target='notesMasters/notesMaster1.xml'", prels)
+            self.assertNotIn('../notesMasters', prels)
+            self.assertIn('<p:notesMasterIdLst>', zo.read('ppt/presentation.xml').decode('utf-8'))
+            ct = zo.read('[Content_Types].xml').decode('utf-8')
+            self.assertIn('/ppt/notesMasters/notesMaster1.xml', ct)
+            self.assertIn('/ppt/slides/slide1.xml', ct)
+            self.assertIn('../theme/theme1.xml', zo.read('ppt/notesMasters/_rels/notesMaster1.xml.rels').decode('utf-8'))
+            self.assertEqual(zi.read('ppt/theme/theme1.xml'), zo.read('ppt/theme/theme1.xml'))
+            self.assertEqual(zi.read('ppt/slideLayouts/slideLayout9.xml'), zo.read('ppt/slideLayouts/slideLayout9.xml'))
+            slides = sorted(n for n in zn if re.fullmatch(r'ppt/slides/slide[0-9]+\.xml', n))
+            self.assertEqual(len(slides), len(r['slide_outline']['pages']))
+            for sn in slides:
+                sxml = zo.read(sn).decode('utf-8')
+                self.assertNotIn("orient='vert'", sxml)
+                srels = zo.read(sn.replace('slides/', 'slides/_rels/') + '.rels').decode('utf-8')
+                tm = re.search(r"Type='[^']*/slideLayout' Target='([^']+)'", srels)
+                self.assertIsNotNone(tm, sn)
+                if sn.endswith('slide1.xml'):
+                    self.assertEqual(tm.group(1), '../slideLayouts/slideLayout2.xml')
+                else:
+                    self.assertEqual(tm.group(1), '../slideLayouts/slideLayout1.xml')
+                for m in re.finditer(r'<p:sp><p:nvSpPr>.*?</p:sp>', sxml, re.S):
+                    if '<p:ph' in m.group(0):
+                        self.assertIn('<a:xfrm>', m.group(0), sn)
+            notes = sorted(n for n in zn if re.fullmatch(r'ppt/notesSlides/notesSlide[0-9]+\.xml', n))
+            self.assertEqual(len(notes), len(slides))
+            nm_rels = zo.read('ppt/notesSlides/_rels/notesSlide1.xml.rels').decode('utf-8')
+            self.assertIn('../notesMasters/notesMaster1.xml', nm_rels)
+            self.assertIn('../slides/slide1.xml', nm_rels)
+        cp2 = os.path.join(d, 'case2.json')
+        wj(cp2, {'case_id': 'tpl-real-deck', 'paper': SAMPLE_PAPER, 'template_pptx': 'starter.pptx'})
+        out2 = os.path.join(d, 'out2')
+        r2 = S.run_pipeline(cp2, out2, renderer='none')
+        self.assertEqual(r2['status'], 'complete', r2.get('status_detail'))
+        self.assertTrue(r2['verification']['ok'], r2['verification'].get('failures'))
+        self.assertNotIn('template_defaulted', [u['code'] for u in r2['uncertainty']])
+        self.assertEqual(r2['render_record']['template_mode'], 'preserved')
+        self.assertEqual(r2['template']['source_kind'], 'pptx-baseline')
+        with zipfile.ZipFile(os.path.join(out2, 'deck.pptx')) as zo2:
+            self.assertIn('ppt/notesMasters/notesMaster1.xml', set(zo2.namelist()))
+            self.assertIn("Target='notesMasters/notesMaster1.xml'", zo2.read('ppt/_rels/presentation.xml.rels').decode('utf-8'))
+
+    def test_39_baseline_layout_geometry_deck_alias_and_overlap_guard(self):
+        d = self.newdir('minideck')
+        mini = os.path.join(d, 'mini.pptx')
+        _mini_deck(mini)
+        b = X.read_pptx_baseline(mini)
+        self.assertEqual(b['layout_names'], ['Title and Vertical Text', 'Title Slide', 'Title and Content'])
+        tb = b['boxes']['title']
+        bb = b['boxes']['body']
+        self.assertEqual((tb['x'], tb['y'], tb['w'], tb['h']), (400000, 300000, 8400000, 900000))
+        self.assertEqual((bb['x'], bb['y'], bb['w'], bb['h']), (400000, 1300000, 8400000, 4300000))
+        cp = os.path.join(d, 'case.json')
+        wj(cp, {'case_id': 'mini', 'paper': SAMPLE_PAPER, 'template_pptx': 'mini.pptx',
+                'output_contract': {'required_fields': ['case_id', 'status', 'deck', 'pptx_path', 'outline_path',
+                                                       'evidence_path', 'render_json', 'version_json', 'preview_pdf',
+                                                       'artifacts', 'stats', 'findings']}})
+        out = os.path.join(d, 'out')
+        r = S.run_pipeline(cp, out, renderer='none')
+        self.assertEqual(r['status'], 'complete', r.get('status_detail'))
+        self.assertTrue(r['verification']['ok'], r['verification'].get('failures'))
+        self.assertEqual((r['verification']['passed'], r['verification']['total']), (16, 16))
+        self.assertEqual(r['render_record']['template_mode'], 'preserved')
+        rp = rj(os.path.join(out, 'render_record.json'))['pptx']
+        self.assertEqual(rp['layouts'], ['Title and Content', 'Title Slide'])
+        self.assertIn('evidence_panel_repositioned_for_body_overlap', rp['warnings'])
+        self.assertNotIn('template_defaulted', [u['code'] for u in r['uncertainty']])
+        rep = r['output_contract_report']
+        self.assertEqual(rep['unmapped'], [])
+        self.assertTrue(rep['all_present'])
+        self.assertEqual(r['deck']['file'], 'deck.pptx')
+        self.assertEqual(r['deck']['template_mode'], 'preserved')
+        self.assertTrue(r['deck']['editable'])
+        self.assertEqual(r['deck']['slide_count'], len(r['slide_outline']['pages']))
+        self.assertEqual(r['pptx_path'], r['deck'])
+        self.assertEqual(r['outline_path'], r['slide_outline'])
+        self.assertEqual(r['evidence_path'], r['evidence_map'])
+        self.assertEqual(r['render_json'], r['render_record'])
+        self.assertEqual(r['version_json'], r['version_record'])
+        self.assertEqual(r['preview_pdf'], r['preview'])
+        self.assertEqual(r['artifacts'], r['deliverables'])
+        self.assertEqual(r['stats'], r['metrics'])
+        self.assertEqual(r['findings'], r['mainline'])
+        geo = rj(os.path.join(out, 'render_record.json'))['pptx']['geometry']
+        self.assertLess(geo['bullets'][2], 8400000)
+        self.assertGreaterEqual(geo['evidence'][0], geo['bullets'][0] + geo['bullets'][2])
+        found = {}
+        with zipfile.ZipFile(os.path.join(out, 'deck.pptx')) as zo:
+            for sn in sorted(n for n in zo.namelist() if re.fullmatch(r'ppt/slides/slide[0-9]+\.xml', n)):
+                sxml = zo.read(sn).decode('utf-8')
+                for m in re.finditer(r'<p:sp>.*?</p:sp>', sxml, re.S):
+                    blk = m.group(0)
+                    xf = re.search(r"<a:off x='(\d+)' y='(\d+)'/><a:ext cx='(\d+)' cy='(\d+)'/>", blk)
+                    if not xf:
+                        continue
+                    box = [int(xf.group(i)) for i in range(1, 5)]
+                    if "name='Evidence Panel'" in blk and 'evidence' not in found:
+                        found['evidence'] = box
+                    if '<p:ph' in blk and "type='body'" in blk and 'bullets' not in found:
+                        found['bullets'] = box
+        self.assertEqual(found.get('evidence'), geo['evidence'])
+        self.assertEqual(found.get('bullets'), geo['bullets'])
+        self.assertLessEqual(found['bullets'][0] + found['bullets'][2], found['evidence'][0])
+
+
+
+def _realistic_starter(src, dst):
+    """Derive a deck like another tool would export: no notesMaster/notesSlides, empty theme ea, extra vertical layout."""
+    rt = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+    with zipfile.ZipFile(src) as zin:
+        items = {}
+        for n in zin.namelist():
+            if n.startswith(('ppt/notesMasters/', 'ppt/notesSlides/')):
+                continue
+            data = zin.read(n)
+            if n == 'ppt/presentation.xml':
+                x = data.decode('utf-8')
+                x = re.sub(r'<p:notesMasterIdLst>.*?</p:notesMasterIdLst>', '', x, flags=re.S)
+                data = x.encode('utf-8')
+            elif n == 'ppt/_rels/presentation.xml.rels':
+                x = data.decode('utf-8')
+                x = re.sub(r"<Relationship [^>]*notesMaster[^>]*/>", '', x)
+                data = x.encode('utf-8')
+            elif n == '[Content_Types].xml':
+                x = data.decode('utf-8')
+                x = re.sub(r"<Override [^>]*PartName='/ppt/notes(?:Masters|Slides)/[^']*'[^>]*/>", '', x)
+                data = x.encode('utf-8')
+            elif re.fullmatch(r'ppt/slides/_rels/slide[0-9]+\.xml\.rels', n):
+                x = data.decode('utf-8')
+                x = re.sub(r"<Relationship [^>]*notesSlide[^>]*/>", '', x)
+                data = x.encode('utf-8')
+            elif n == 'ppt/slideLayouts/slideLayout2.xml':
+                x = data.decode('utf-8')
+                x = x.replace("<p:ph type='title'/>", "<p:ph type='ctrTitle'/>", 1)
+                x = x.replace("<p:ph type='body' idx='1'/>", "<p:ph type='subTitle' idx='1'/>", 1)
+                data = x.encode('utf-8')
+            elif n == 'ppt/theme/theme1.xml':
+                x = data.decode('utf-8')
+                x = x.replace("<a:ea typeface='Microsoft YaHei'/>", "<a:ea typeface=''/>")
+                data = x.encode('utf-8')
+            elif n == 'ppt/slideMasters/_rels/slideMaster1.xml.rels':
+                x = data.decode('utf-8')
+                add = ("<Relationship Id='rId0' Type='" + rt + "slideLayout' "
+                       "Target='../slideLayouts/slideLayout9.xml'/>")
+                x = x.replace('</Relationships>', add + '</Relationships>')
+                data = x.encode('utf-8')
+            items[n] = data
+        lay1 = zin.read('ppt/slideLayouts/slideLayout1.xml').decode('utf-8')
+        l1rels = zin.read('ppt/slideLayouts/_rels/slideLayout1.xml.rels')
+    vert = lay1.replace("type='obj' preserve='1'", "type='vertTx' preserve='1'", 1)
+    vert = vert.replace("name='Title and Content'", "name='Title and Vertical Text'", 1)
+    vert = vert.replace("<p:ph type='body' idx='1'/>", "<p:ph type='body' idx='1' orient='vert'/>", 1)
+    assert vert != lay1 and "orient='vert'" in vert and "vertTx" in vert
+    items['ppt/slideLayouts/slideLayout9.xml'] = vert.encode('utf-8')
+    items['ppt/slideLayouts/_rels/slideLayout9.xml.rels'] = l1rels
+    with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zout:
+        for n in sorted(items):
+            zout.writestr(n, items[n])
+
+
+def _mini_deck(dst):
+    """Minimal 4:3 python-pptx-like package: vertical layout first, Title Slide second, content layout without explicit boxes."""
+    rto = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+    hdr = "<?xml version='1.0' encoding='UTF-8' standalone='yes'?>"
+    ns = ("xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main' "
+          "xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships' "
+          "xmlns:p='http://schemas.openxmlformats.org/presentationml/2006/main'")
+
+    def ph(sid, nm, phattr, box=None, sz=None):
+        if box:
+            sppr = ("<p:spPr><a:xfrm><a:off x='%d' y='%d'/><a:ext cx='%d' cy='%d'/></a:xfrm>"
+                    "<a:prstGeom prst='rect'><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr>") % tuple(box)
+        else:
+            sppr = "<p:spPr/>"
+        lst = ("<a:lstStyle><a:lvl1pPr><a:defRPr sz='%d'/></a:lvl1pPr></a:lstStyle>" % int(sz * 100)) if sz else "<a:lstStyle/>"
+        return ("<p:sp><p:nvSpPr><p:cNvPr id='%d' name='%s'/><p:cNvSpPr><a:spLocks noGrp='1'/></p:cNvSpPr>"
+                "<p:nvPr><p:ph %s/></p:nvPr></p:nvSpPr>%s<p:txBody><a:bodyPr wrap='square'/>%s"
+                "<a:p><a:endParaRPr lang='en-US'/></a:p></p:txBody></p:sp>") % (sid, nm, phattr, sppr, lst)
+
+    tree = ("<p:spTree><p:nvGrpSpPr><p:cNvPr id='1' name=''/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>")
+    master = (hdr + "<p:sldMaster " + ns + "><p:cSld>" + tree +
+              ph(2, "Title", "type='title'", (400000, 300000, 8400000, 900000), 30) +
+              ph(3, "Body", "type='body' idx='1'", (400000, 1300000, 8400000, 4300000), 16) +
+              ph(4, "Footer", "type='ftr' sz='quarter' idx='11'", (400000, 6200000, 4000000, 300000), 10) +
+              ph(5, "Slide Number", "type='sldNum' sz='quarter' idx='12'", (8000000, 6200000, 700000, 300000), 10) +
+              "</p:spTree></p:cSld><p:clrMap bg1='lt1' tx1='dk1' bg2='lt2' tx2='dk2' accent1='accent1' accent2='accent2' "
+              "accent3='accent3' accent4='accent4' accent5='accent5' accent6='accent6' hlink='hlink' folHlink='folHlink'/>"
+              "<p:sldLayoutIdLst><p:sldLayoutId id='2147483649' r:id='rId1'/><p:sldLayoutId id='2147483650' r:id='rId2'/>"
+              "<p:sldLayoutId id='2147483651' r:id='rId3'/></p:sldLayoutIdLst></p:sldMaster>")
+
+    def layout(ltype, name, body_xml):
+        return (hdr + "<p:sldLayout " + ns + " type='%s' preserve='1'><p:cSld name='%s'>%s%s</p:spTree></p:cSld>"
+                "<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>") % (ltype, name, tree, body_xml)
+
+    lay1 = layout('vertTx', 'Title and Vertical Text',
+                  ph(2, "Title", "type='title'", (400000, 300000, 4000000, 900000), 30) +
+                  ph(3, "Body", "type='body' idx='1' orient='vert'", (400000, 1300000, 4000000, 4300000), 16))
+    lay2 = layout('title', 'Title Slide',
+                  ph(2, "Title", "type='ctrTitle'", (1000000, 1000000, 5000000, 1200000), 36) +
+                  ph(3, "Subtitle", "type='subTitle' idx='1'", (1000000, 2500000, 5000000, 900000), 18))
+    lay3 = layout('obj', 'Title and Content', ph(2, "Title", "type='title'") + ph(3, "Body", "type='body' idx='1'"))
+    cm = ("<a:clrScheme name='s'><a:dk1><a:sysClr val='windowText' lastClr='000000'/></a:dk1><a:lt1><a:sysClr val='window' lastClr='FFFFFF'/></a:lt1>"
+          "<a:dk2><a:srgbClr val='333333'/></a:dk2><a:lt2><a:srgbClr val='EEF1F5'/></a:lt2><a:accent1><a:srgbClr val='1F3864'/></a:accent1>"
+          "<a:accent2><a:srgbClr val='2E75B6'/></a:accent2><a:accent3><a:srgbClr val='548235'/></a:accent3><a:accent4><a:srgbClr val='BF8F00'/></a:accent4>"
+          "<a:accent5><a:srgbClr val='C55A11'/></a:accent5><a:accent6><a:srgbClr val='7030A0'/></a:accent6><a:hlink><a:srgbClr val='0563C1'/></a:hlink>"
+          "<a:folHlink><a:srgbClr val='954F72'/></a:folHlink></a:clrScheme>")
+    fs = ("<a:fontScheme name='s'><a:majorFont><a:latin typeface='Georgia'/><a:ea typeface=''/><a:cs typeface=''/></a:majorFont>"
+          "<a:minorFont><a:latin typeface='Arial'/><a:ea typeface=''/><a:cs typeface=''/></a:minorFont></a:fontScheme>")
+    fill = "<a:solidFill><a:schemeClr val='phClr'/></a:solidFill>"
+    fmt = ("<a:fmtScheme name='m'><a:fillStyleLst>" + fill * 3 + "</a:fillStyleLst><a:lnStyleLst><a:ln w='6350'>" + fill + "</a:ln>"
+           "<a:ln w='6350'>" + fill + "</a:ln><a:ln w='6350'>" + fill + "</a:ln></a:lnStyleLst><a:effectStyleLst>"
+           "<a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle>"
+           "<a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst>" + fill * 3 + "</a:bgFillStyleLst></a:fmtScheme>")
+    theme = (hdr + "<a:theme xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main' name='mini'><a:themeElements>" +
+             cm + fs + fmt + "</a:themeElements></a:theme>")
+
+    def rels(entries):
+        body = "".join("<Relationship Id='%s' Type='%s%s' Target='%s'/>" % (rid, rto, typ, tgt) for rid, typ, tgt in entries)
+        return hdr + "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>" + body + "</Relationships>"
+
+    pres = (hdr + "<p:presentation " + ns + "><p:sldMasterIdLst><p:sldMasterId id='2147483648' r:id='rId1'/></p:sldMasterIdLst>"
+            "<p:sldSz cx='9144000' cy='6858000'/><p:notesSz cx='6858000' cy='9144000'/></p:presentation>")
+    pm = 'application/vnd.openxmlformats-officedocument.presentationml.'
+    ct_xml = (hdr + "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'>"
+              "<Default Extension='rels' ContentType='application/vnd.openxmlformats-package.relationships+xml'/>"
+              "<Default Extension='xml' ContentType='application/xml'/>"
+              "<Override PartName='/ppt/presentation.xml' ContentType='" + pm + "presentation.main+xml'/>"
+              "<Override PartName='/ppt/slideMasters/slideMaster1.xml' ContentType='" + pm + "slideMaster+xml'/>"
+              "<Override PartName='/ppt/slideLayouts/slideLayout1.xml' ContentType='" + pm + "slideLayout+xml'/>"
+              "<Override PartName='/ppt/slideLayouts/slideLayout2.xml' ContentType='" + pm + "slideLayout+xml'/>"
+              "<Override PartName='/ppt/slideLayouts/slideLayout3.xml' ContentType='" + pm + "slideLayout+xml'/>"
+              "<Override PartName='/ppt/theme/theme1.xml' ContentType='application/vnd.openxmlformats-officedocument.theme+xml'/></Types>")
+    lrel = rels([('rId1', 'slideMaster', '../slideMasters/slideMaster1.xml')])
+    items = {
+        '[Content_Types].xml': ct_xml,
+        '_rels/.rels': rels([('rId1', 'officeDocument', 'ppt/presentation.xml')]),
+        'ppt/presentation.xml': pres,
+        'ppt/_rels/presentation.xml.rels': rels([('rId1', 'slideMaster', 'slideMasters/slideMaster1.xml')]),
+        'ppt/slideMasters/slideMaster1.xml': master,
+        'ppt/slideMasters/_rels/slideMaster1.xml.rels': rels([
+            ('rId1', 'slideLayout', '../slideLayouts/slideLayout1.xml'),
+            ('rId2', 'slideLayout', '../slideLayouts/slideLayout2.xml'),
+            ('rId3', 'slideLayout', '../slideLayouts/slideLayout3.xml'),
+            ('rId4', 'theme', '../theme/theme1.xml')]),
+        'ppt/slideLayouts/slideLayout1.xml': lay1,
+        'ppt/slideLayouts/slideLayout2.xml': lay2,
+        'ppt/slideLayouts/slideLayout3.xml': lay3,
+        'ppt/slideLayouts/_rels/slideLayout1.xml.rels': lrel,
+        'ppt/slideLayouts/_rels/slideLayout2.xml.rels': lrel,
+        'ppt/slideLayouts/_rels/slideLayout3.xml.rels': lrel,
+        'ppt/theme/theme1.xml': theme,
+    }
+    with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zout:
+        for n in sorted(items):
+            zout.writestr(n, items[n])
 
 
 EN_SECS = [

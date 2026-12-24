@@ -482,5 +482,47 @@ class Round4RobustnessTests(unittest.TestCase):
             self.assertNotIn('Traceback', r.stderr)
 
 
+class Round5HeadingTests(unittest.TestCase):
+    def test_methods_heading_variants_keep_keywords_in_scope(self):
+        en = ('Title\n\n## Introduction\nRandomized trials of similar drugs were reported.\n\n'
+              '## Patients and Methods\nThis randomized controlled trial enrolled 120 participants. '
+              'The primary outcome was the score at 12 weeks. The sample size calculation gave 80% power. '
+              'Written informed consent was obtained and the ethics committee approved the study. '
+              'Missing data were minimal.\n\n'
+              '## Results\nThe intervention group improved compared with the control group '
+              '(t(118) = 2.10, p = 0.038).\n')
+        zh = ('某药物疗效研究\n\n## 引言\n既往随机对照试验已有报道。\n\n'
+              '1 资料与方法\n本研究为随机对照试验，共纳入 120 例患者。主要结局为 12 周评分。'
+              '样本量计算把握度为 80%。所有患者签署知情同意，研究经伦理委员会批准。缺失数据较少。\n\n'
+              '## 结果\n干预组较对照组改善（t(118) = 2.10, p = 0.038）。\n')
+        with tempfile.TemporaryDirectory() as td:
+            for text in (en, zh):
+                res, _, _ = run_case(td, text)
+                rs = rules_of(res)
+                for rule in ('F14', 'F21', 'F27', 'F31', 'F17'):
+                    self.assertNotIn(rule, rs)
+            bare = '## Patients and Methods\nWe randomized 120 adults and measured the score (p = 0.04).\n'
+            res2, _, _ = run_case(td, bare)
+            self.assertIn('F17', rules_of(res2))
+
+    def test_back_matter_ethics_and_capitalized_string_contract(self):
+        text = ('## Methods\nWe enrolled 200 adults. The primary outcome was the score. Power was 80%. '
+                'Missing data were minimal.\n\n## Results\nThe score improved (t(198) = 2.10, p = 0.036).\n\n'
+                '## Conclusions\nThe drug improved the score.\n\n## Declarations\n'
+                '### Ethics approval and consent to participate\n'
+                'This study was approved by the ethics committee and all participants gave written consent.\n')
+        contract = 'Output fields: Status, Summary, Findings, Checklist, Uncertainties and Sources.'
+        with tempfile.TemporaryDirectory() as td:
+            res, case, out = run_case(td, text, output_contract=contract)
+            self.assertNotIn('F31', rules_of(res))
+            for name in ('Findings', 'Status', 'Checklist', 'Uncertainties', 'Sources', 'Summary'):
+                self.assertIn(name, res)
+            mapped = {x['field']: x['mapped_to'] for x in res['contract_fields']}
+            self.assertEqual(mapped['Findings'], 'findings')
+            self.assertEqual(mapped['Status'], 'status')
+            v = cli('verify', out / 'result.json', case)
+            self.assertEqual(v.returncode, 0, v.stdout + v.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()

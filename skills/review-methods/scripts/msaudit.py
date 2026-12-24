@@ -17,7 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import msstats as ms
 
-VERSION = '1.3.0'
+VERSION = '1.4.0'
 TEXT_EXT = {'.md', '.txt', '.tex', '.csv', '.tsv', '.json', '.rtf', '.text'}
 PDF_EXT = {'.pdf'}
 TEXT_KEYS = {'manuscript', 'text', 'paper', 'article', 'content', 'material', 'materials',
@@ -213,11 +213,18 @@ def load_corpus(case_path, overrides=()):
 
 
 HEAD_RE = re.compile(
-    r'^\s{0,3}(?:#{1,6}\s*)?(?:\*\*)?(?:\d+(?:\.\d+)*[\.\)]\s*)?'
-    r'(Abstract|Summary|Introduction|Background|Materials and Methods|Methods?|Study design|Participants|'
-    r'Statistical [Aa]nalysis|Statistics|Results?|Findings|Discussion|Conclusions?|Limitations|'
+    r'^\s{0,3}(?:#{1,6}\s*)?(?:\*\*)?'
+    r'(?:(?:\d+(?:\.\d+)*[\.\)、]|\d+(?:\.\d+)*|[IVX]+[\.\)、])\s*)?'
+    r'(Abstract|Summary|Introduction|Background|'
+    r'(?:[A-Za-z]+\s+){0,2}and\s+Methods?|Methods?|Methodology|'
+    r'Study [Dd]esign|Research [Dd]esign|Trial [Dd]esign|'
+    r'Design,\s*[Ss]etting(?:,?\s+and\s+Participants?)?|Design and (?:[Ss]etting|Participants?)|'
+    r'Study [Pp]opulation|Participants|Sample [Ss]ize|'
+    r'Statistical [Aa]nalysis|Statistics|Data [Cc]ollection|'
+    r'Results?|Findings|Discussion|Conclusions?|Limitations|'
+    r'Declarations|Ethics|Ethical approval|Ethical statement|Acknowledg(?:e)?ments?|Funding|Consent for publication|'
     r'References|Bibliography|Reference list|Works cited|Literature cited|'
-    r'摘要|引言|前言|研究方法|方法|结果|讨论|结论|局限性|参考文献)(?![A-Za-z])', re.I)
+    r'摘要|引言|前言|(?:[^\s。.]{0,8})(?:与|和)方法|研究方法|方法|结果|讨论|结论|局限性|参考文献)(?![A-Za-z])', re.I)
 
 
 def canon_section(raw):
@@ -226,7 +233,12 @@ def canon_section(raw):
         return 'abstract'
     if r.startswith(('intro', 'backg')) or r in ('引言', '前言'):
         return 'introduction'
-    if r.startswith(('method', 'material', 'study design', 'participant', 'statistical', 'statistic')) or r in ('研究方法', '方法'):
+    if ('method' in r
+            or r.startswith(('material', 'study design', 'research design', 'trial design',
+                             'study population', 'participant', 'statistical', 'statistic',
+                             'sample size', 'data collection', 'patients and', 'patient and',
+                             'subjects and', 'subject and', 'design,', 'design and'))
+            or '方法' in r):
         return 'methods'
     if r.startswith(('result', 'finding')) or r == '结果':
         return 'results'
@@ -356,9 +368,10 @@ KW_SCOPE = {
     'randomized': DESIGN_SECTIONS, 'paired': DESIGN_SECTIONS, 'paired_analysis': DESIGN_SECTIONS,
     'observational': DESIGN_SECTIONS, 'control': DESIGN_SECTIONS, 'power': DESIGN_SECTIONS,
     'posthoc_power': DESIGN_SECTIONS, 'primary_outcome': DESIGN_SECTIONS,
-    'ethics': DESIGN_SECTIONS, 'dichotomize': DESIGN_SECTIONS,
+    'dichotomize': DESIGN_SECTIONS,
     'missing_data': DESIGN_SECTIONS + ('results',),
     'multiplicity': DESIGN_SECTIONS + ('results',),
+    'ethics': DESIGN_SECTIONS + ('results',),
 }
 
 
@@ -1456,13 +1469,14 @@ def contract_fields(case):
                     if n:
                         names.append(str(n))
         elif isinstance(h, str):
+            h = re.sub(r'(?i)\bcase\s+id\b', 'case_id', h)
             for tok in re.findall(r'[A-Za-z_][A-Za-z0-9_]*', h):
                 low = tok.lower()
-                if tok != low or low in _CONTRACT_STOP:
+                if low in _CONTRACT_STOP:
                     continue
-                if '_' in tok and len(tok) <= 40:
+                if low in _CONTRACT_STRING_NAMES and '_' not in tok and len(tok) <= 20:
                     names.append(tok)
-                elif low in _CONTRACT_STRING_NAMES:
+                elif '_' in tok and len(tok) <= 40:
                     names.append(tok)
     out = []
     for n in names:

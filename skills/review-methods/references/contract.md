@@ -3,10 +3,10 @@
 ## 1. 输入读取
 
 - 运行环境输入：`/input/case.json`、`task.md` 以及 `task.md`/`case.json` 引用的材料文件。工作目录 `/app/work`，最终结果写入 `/app/output/result.json`（可另附 `review.md`、`facts.json`）。
-- 章节标题兼容 References / Bibliography / Reference list / Works cited / Literature cited / 参考文献；这些区块与 `[n]` 开头的条目行不参与关键词提取，避免参考文献标题误触发规则或掩盖本稿报告项。
+- 章节标题兼容 References / Bibliography / Reference list / Works cited / Literature cited / 参考文献；这些区块与 `[n]` 开头的条目行不参与关键词提取，避免参考文献标题误触发规则或掩盖本稿报告项。方法区标题兼容 Methods / Materials and Methods / Patients and Methods / Study design / Design, Setting, and Participants / Study population / Methodology / Sample size / Data collection / 资料与方法 / 对象与方法 / 材料与方法 及 `2 Methods`、`II. Methods` 等编号写法；文末声明标题（Declarations / Ethics / Ethical approval / Acknowledgements / Funding / Consent for publication）归入 other 区，仍参与关键词与报告项检查。
 - `case.json` 里常出现的稿件字段：`manuscript`、`text`、`paper`、`article`、`content`、`materials`、`files`、`inputs`、`attachments`（字符串、对象或路径列表均可）。脚本自动递归收集；非文本附件会在 `uncertainties` 里列为 `material_gap`，整体 `status` 记为 `partial`。
 - `case_id` 优先取 `case_id` / `caseId` / `task_id` 字段，其次顶层 `id`/`uid`/`slug`，最后用输入文件名。结果必须原样保留输入标识。
-- `output_contract` 可能出现在任意嵌套层级（键名 `output_contract`、`output_fields`、`required_fields` 等），值可为字段名列表、`{字段: 说明}` 对象、`{"fields": [...]}` 或字符串（字符串只提取含下划线的 snake_case token 或 findings/checklist/status/summary/sources/uncertainties 等常见字段名，不把说明句普通单词当字段）。脚本把这些字段名全部补进 `result.json`：能按名称映射到内部字段的（如 `review_summary`→`summary`、`issues/defects`→`findings`、`limitations`→`uncertainties`、`verdict`→`status`）直接复制，不能映射的置 `null` 并在 `uncertainties` 和 `contract_fields` 中列出，交给 Agent 补写。**Agent 不要删除契约字段。** 若 `task.md` 里另列了必交字段（未出现在 `case.json`），Agent 需手工补进 `result.json` 并写 `change_record`。
+- `output_contract` 可能出现在任意嵌套层级（键名 `output_contract`、`output_fields`、`required_fields` 等），值可为字段名列表、`{字段: 说明}` 对象、`{"fields": [...]}` 或字符串（字符串只提取含下划线的 snake_case token 或 findings/checklist/status/summary/sources/uncertainties 等常见字段名（常见字段名不区分首字母大小写，`Case ID` 按 `case_id` 识别），不把说明句普通单词当字段）。脚本把这些字段名全部补进 `result.json`：能按名称映射到内部字段的（如 `review_summary`→`summary`、`issues/defects`→`findings`、`limitations`→`uncertainties`、`verdict`→`status`）直接复制，不能映射的置 `null` 并在 `uncertainties` 和 `contract_fields` 中列出，交给 Agent 补写。**Agent 不要删除契约字段。** 若 `task.md` 里另列了必交字段（未出现在 `case.json`），Agent 需手工补进 `result.json` 并写 `change_record`。
 
 ## 2. result.json 结构
 
@@ -46,7 +46,7 @@
 ## 3. 证据定位规则
 
 - `location.quote` 必须是原文中**逐字存在**的片段：中文不改全角标点、不合并空格、不翻译、不补省略号。脚本截取行内片段；Agent 手工追加时直接从稿件复制。
-- `location.line` 是来源文本内的 1 起始行号，`section` 是识别出的章节名（abstract/introduction/methods/results/discussion/conclusion/limitations/references/body）。
+- `location.line` 是来源文本内的 1 起始行号，`section` 是识别出的章节名（abstract/introduction/methods/results/discussion/conclusion/limitations/references/body/other）。
 - `verify` 重读 `result.json` 与原文，检查：顶层字段、`case_id`、契约字段、finding 字段与取值域、`id` 唯一、引文逐字存在、`revision` 非空、checklist 覆盖 9 个 facet。任何一项失败返回非零并列出问题。
 - Agent 手工新增 finding 时：选一个未使用的 `id`（如 `M-01`），`rule` 写 `manual`，`facet/kind/severity/confidence` 按 rules.md，`location` 逐字引原文，`evidence` 写判断依据，`revision` 写可执行的修改建议，并把 `change_record` 追加 `{"step": "n", "action": "manual finding added", "detail": "..."}`。
 

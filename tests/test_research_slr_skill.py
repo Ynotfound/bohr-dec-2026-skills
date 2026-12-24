@@ -1335,17 +1335,19 @@ class CompactBudgetTests(unittest.TestCase):
     def test_demo_result_is_compact_and_sources_are_slimmed(self):
         res = slr_case.build_result(demo_case(), 'case.json')
         ob = res['output_budget']
-        self.assertEqual(ob['budget_bytes'], 200 * 1024)
+        self.assertEqual(ob['budget_bytes'], slr_util.RESULT_BUDGET_BYTES)
+        self.assertEqual(ob['budget_bytes'], 350 * 1024)
         self.assertFalse(ob['trimmed'])
         self.assertEqual(ob['stages_applied'], [])
         self.assertEqual(ob['compact_bytes'], slr_util.json_size(res))
         self.assertLessEqual(ob['compact_bytes'], ob['budget_bytes'])
-        keys = [(s['record_id'], str(loc.get('locator')), loc.get('quote'))
-                for s in res['sources'] for loc in s['locators']]
+        locs = [(s['record_id'], loc) for s in res['sources'] for loc in s['locators']]
+        keys = [(rid, str(loc.get('locator')), loc.get('quote'), loc.get('field'), loc.get('stage'), loc.get('purpose'))
+                for rid, loc in locs]
         self.assertEqual(len(keys), len(set(keys)))
-        self.assertLessEqual(len(keys), 40)
-        self.assertFalse(any(str(loc.get('locator', '')).endswith(':provided')
-                             for s in res['sources'] for loc in s['locators']))
+        self.assertEqual(len(keys), 77)
+        self.assertGreaterEqual(sum(1 for _, loc in locs if loc.get('quote')), 55)
+        self.assertEqual(sum(1 for _, loc in locs if str(loc.get('locator', '')).endswith(':provided')), 20)
         items, _ = slr_case.find_record_items(demo_case())
         recs, _, _ = slr_core.normalize_records(items, '.')
         v = slr_report.verify_result(res, recs)
@@ -1391,7 +1393,7 @@ class CompactBudgetTests(unittest.TestCase):
     def test_cli_big_case_stays_within_budget_and_stdout_stays_small(self):
         with tempfile.TemporaryDirectory() as td:
             td = Path(td)
-            case_path = write_json(td / 'big.json', self._big_case())
+            case_path = write_json(td / 'big.json', self._big_case(n=48))
             out1 = td / 'out1' / 'result.json'
             out2 = td / 'out2' / 'result.json'
             r1 = cli('run', case_path, out1)
@@ -1401,7 +1403,7 @@ class CompactBudgetTests(unittest.TestCase):
             self.assertEqual(summary['status'], 'ok')
             self.assertTrue(summary['output_budget']['trimmed'])
             raw = out1.read_bytes()
-            self.assertLessEqual(len(raw), 200 * 1024 + 1)
+            self.assertLessEqual(len(raw), slr_util.RESULT_BUDGET_BYTES + 1)
             self.assertEqual(raw.count(b'\n'), 1)
             self.assertTrue(raw.startswith(b'{"case_id":"budget-stress-001"'))
             res = json.loads(raw.decode('utf8'))
@@ -1420,4 +1422,4 @@ class CompactBudgetTests(unittest.TestCase):
             self.assertEqual(insp.returncode, 0)
             self.assertLessEqual(len(insp.stdout.encode('utf8')), 2048)
             info = json.loads(insp.stdout)
-            self.assertEqual((info['case_id'], info['records_found']), ('budget-stress-001', 32))
+            self.assertEqual((info['case_id'], info['records_found']), ('budget-stress-001', 48))

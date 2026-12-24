@@ -1,6 +1,6 @@
 ---
 name: research-slr
-description: "系统文献综述（SLR）可执行流水线：读取 /input/case.json 与 /input/task.md，完成问题拆解、纳排标准编译、去重、本地全文/PDF 离线读取、两轮证据绑定筛选、PRISMA 校验、质量评价、数据提取、冲突与综合、研究空白、约束与有界方案、不确定性登记、离线自检与逐字证据核验；输出单行紧凑 result.json（200KB 确定性预算）。"
+description: "系统文献综述（SLR）可执行流水线：读取 /input/case.json 与 /input/task.md，完成问题拆解、纳排标准编译、去重、本地全文/PDF 离线读取、两轮证据绑定筛选、PRISMA 校验、质量评价、数据提取、冲突与综合、研究空白、约束与有界方案、不确定性登记、离线自检与逐字证据核验；输出单行紧凑 result.json（350KB 确定性预算）。 Systematic literature review pipeline: executable inclusion/exclusion protocol, Boolean search-record coverage, deduplication, offline local full-text/PDF ingestion, dual-round evidence-bound screening, PRISMA count identities, risk-of-bias appraisal, evidence matrix, traceable quote locators, synthesis, uncertainty register, bounded proposal and deterministic self-verification."
 ---
 
 # research-slr — 系统文献综述执行技能
@@ -14,11 +14,11 @@ description: "系统文献综述（SLR）可执行流水线：读取 /input/case
 ## 快速开始（harness 必读）
 
 - **唯一主命令（零参数即可）**：`python -B /skills/weekly-skill/scripts/slr.py run`。默认 `/input/case.json` → `/app/output/result.json`（无 `/app/output` 时写当前目录 `result.json`）；自动加载 `/app/work/overrides.json`、`/app/work/protocol.json`、`/input/task.md`（若存在）。
-- **尽早写诚实结果**：不要等人工判断齐全才运行。`run` 无论成功、部分失败或输入损坏都会写出含全部默认栏目的 result.json（损坏输入 `status="failed"`、退出码 2）；之后把人工判断写入 `/app/work/overrides.json`、`/app/work/protocol.json` 或用 `--fulltext-dir` 追加全文目录再重跑。
-- **不要 `cat` / 整份打印大文件**：`/input/case.json` 可能含长摘要与全文；`result.json` 是单行紧凑 JSON（演示样例约 106KB，预算上限 200KB）。概览只读命令打印的紧凑摘要（stdout 为 ≤2KB 单行 JSON）；查看结果时只读所需顶层键（如 `prisma`、`verification`、`output_budget`）。
+- **先跑出诚实结果，再补齐人工判断**：`run` 无论成功、部分失败或输入损坏都会写出含全部默认栏目的 result.json（损坏输入 `status="failed"`、退出码 2）。之后根据 `inspect`/`verify` 诊断把人工判断（不可机检条款、质量复核、筛选分歧）写入 `/app/work/overrides.json`、`/app/work/protocol.json`，或用 `--fulltext-dir` 追加全文目录，重跑并确认 `verify` 15/15；可用 `--work /app/work/slr` 保留 10 个中间产物便于复核。
+- **不要 `cat` / 整份打印大文件**：`/input/case.json` 可能含长摘要与全文；`result.json` 是单行紧凑 JSON（演示样例约 114KB，预算上限 350KB）。概览只读命令打印的紧凑摘要（stdout 为 ≤2KB 单行 JSON）；查看结果时只读所需顶层键（如 `prisma`、`verification`、`output_budget`）。
 - **诊断与复核（均输出 ≤2KB 紧凑摘要）**：`inspect` 看输入诊断（记录数、别名、契约、材料、PICO）；`verify` 独立重算 15 项自检（`ok=true` 才通过，不重跑流水线）。同一输入与 overrides 输出逐字节确定，避免重复运行。
 - **stdout 与错误**：各命令只打印紧凑 JSON 摘要（≤2KB，超长自动收缩并保留 `case_id`）；异常输出截短到 ≤240 字符的 `{"ok":false,"error":"..."}`；退出码 `run` 0（ok/partial）/2（failed），`verify` 0/1/2。
-- **输出体积预算**：`result.json` 为单行紧凑 JSON，确定性预算 200KB（`slr_util.RESULT_BUDGET_BYTES`）。超出时按固定阶段截短长引文/文本并同步调整定位器偏移保持逐字可核验；`output_budget` 记录 `{budget_bytes, initial_bytes, compact_bytes, trimmed, stages_applied}`。无损瘦身：去重 `sources[].locators`，省略已在 `evidence_matrix`/`synthesis` 出现的重复引文与 `:provided` 定位器。正常体量 `trimmed=false`。
+- **输出体积预算**：`result.json` 为单行紧凑 JSON，确定性预算 350KB（`slr_util.RESULT_BUDGET_BYTES`），只在超出时从低价值长文本开始裁剪并同步调整定位器偏移保持逐字可核验；`output_budget` 记录 `{budget_bytes, initial_bytes, compact_bytes, trimmed, stages_applied}`。无损去重：`sources[].locators` 仅删除完全重复的条目，保留全部定位器与引文。正常体量 `trimmed=false`。
 
 ## 读材料
 
@@ -44,7 +44,7 @@ description: "系统文献综述（SLR）可执行流水线：读取 /input/case
 1. `inspect` 读懂输入；字段未识别、材料未发现或方案缺失时，先写 `/app/work/overrides.json` 或 `/app/work/protocol.json`，或用 `--fulltext-dir` 指向全文目录（也可预先把 PDF 抽取为 `/app/work/fulltexts/<record_id>.txt`）。
 2. 运行主流程：`python -B /skills/weekly-skill/scripts/slr.py run`（零参数；等价写法 `run /input/case.json /app/output/result.json --work /app/work/slr`）。
 3. 复核：`python -B /skills/weekly-skill/scripts/slr.py verify`，确认 `ok=true`（15/15）。
-4. 最终答案即 `/app/output/result.json`。人工判断（如不可机检条款）只能通过 overrides 的 `screening`/`quality` 条目给决定并附原文引文与定位器后重跑；不要手改 JSON 结论绕过证据。
+4. 最终答案即 `/app/output/result.json`。人工判断（如不可机检条款）只能通过 overrides 的 `screening`/`quality` 条目给决定并附原文引文与定位器后重跑；不要手改 JSON 结论绕过证据。最终回复请给出简洁结构化摘要：status、PRISMA 计数与纳入 ID、主要综合结论/冲突/空白/不确定性、`verification` 15/15 与输出路径，并声明结论仅基于所给语料；不要把整份 result.json 贴进对话。
 5. 异常兜底：case 非法 JSON 或缺失时，`run` 仍写出全部默认栏目、`status="failed"`、`verification.failed=["case_parsed"]` 与 `pipeline_failed` 不确定性，退出码 2。
 
 ## 判定规则摘要（细节见 references/）
@@ -82,8 +82,20 @@ description: "系统文献综述（SLR）可执行流水线：读取 /input/case
 - 未联网执行检索时 `search_strategy.execution_status="not_executed_offline"` 并登记 `search_not_executed`；检索式只在给定语料上评测命中与漏检。不编造研究、样本量、效应或引文；无信号时评 `not_assessable` 并列入不确定性。
 - 纯离线，PDF 读取依赖本地工具（`pdftotext` > 已装 PDF 库 > 标准库回退）；扫描版/加密/超大文件返回空文本与错误标记，不推测内容。质量评价与字段提取是线索词启发式，非语义理解，语言以中英文为主。
 - 全新字段名无法解析时列入 `unresolved_fields`，请先 `inspect` 并用 overrides/protocol 补充；不可机检条款不假装检查；来源读取错误按 `E6`/`source_unavailable` 处理；非中英语言、极短文本、缺失元数据降级为 `uncertain`/`not_assessable`。
-- 预算裁剪只在超过 200KB 时触发；超大规模案例若全部阶段用尽仍可能略高于预算，`output_budget` 如实给出实际 `compact_bytes` 与 `stages_applied`。
+- 预算裁剪只在超过 350KB 时触发，优先截短报告与长文本、最后才收缩引文和来源定位器；超大规模案例若全部阶段用尽仍可能略高于预算，`output_budget` 如实给出实际 `compact_bytes` 与 `stages_applied`。
+
+## 最小调用示例（虚构，仅示意，非正式结果）
+
+输入 `/input/case.json`（虚构）：
+
+```json
+{"case_id":"demo-example","research_question":"在健康成人中，间歇性禁食是否影响工作记忆？","scope":{"year_min":2015,"year_max":2024,"language":["zh","en"],"study_types":["rct"],"fulltext_required":false},"output_contract":{"executive_summary":"string","prisma_flow":"object","evidence_matrix":"list"},"records":[{"id":"X1","title":"间歇性禁食与工作记忆随机对照试验（虚构）","abstract":"方法：64名健康成人随机分组。结果：工作记忆改善（p=0.02）。","year":2022,"study_type":"rct","language":"zh"}]}
+```
+
+调用：`python -B /skills/weekly-skill/scripts/slr.py run --case /input/case.json --output /app/output/result.json --work /app/work/slr`
+
+示意输出（节选，仅示意，不代表真实案例结果）：`{"status":"ok","case_id":"demo-example","prisma":{"identified":1,"included":1,"flow":[...]},"evidence_matrix":[...],"executive_summary":"...","constraints":[...],"bounded_proposal":{...},"verification":{"ok":true,"checks_passed":15,"checks_total":15},"contract":{"unresolved_fields":[]}}`
 
 ## 演示与自测（自造合成样例，不代表官方评分）
 
-`python -B /skills/weekly-skill/scripts/slr.py demo /tmp/slr_demo`：`assets/demo_case.json` 为手写虚构记录（17 条，含 DOI/标题变体重复、缺失年份、PDF 文本层错误、案例自带排除决定与分歧），`assets/demo_expected.json` 为期望值；demo 同时运行朴素基线并打印对照表（纳入 P/R/F1=1.00/1.00/1.00 vs 0.23/0.75/0.35；去重 3；理由 9/9；空白 6；逐字引用 36 vs 0；自检 15/15）。演示 result.json 约 106KB（原缩进版约 165KB）。
+`python -B /skills/weekly-skill/scripts/slr.py demo /tmp/slr_demo`：`assets/demo_case.json` 为手写虚构记录（17 条，含 DOI/标题变体重复、缺失年份、PDF 文本层错误、案例自带排除决定与分歧），`assets/demo_expected.json` 为期望值；demo 同时运行朴素基线并打印对照表（纳入 P/R/F1=1.00/1.00/1.00 vs 0.23/0.75/0.35；去重 3；理由 9/9；空白 6；逐字引用 36 vs 0；自检 15/15）。演示 result.json 约 114KB（原缩进版约 165KB）。

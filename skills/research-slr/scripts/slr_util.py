@@ -48,7 +48,7 @@ def json_size(obj):
     return len(compact_json(obj).encode('utf-8'))
 
 
-RESULT_BUDGET_BYTES = 200 * 1024
+RESULT_BUDGET_BYTES = 350 * 1024
 _LOCATOR_SPAN_RE = re.compile(r'^([A-Za-z0-9_.#:]+)\[(\d+):(\d+)\]$')
 _TEXT_CAP_KEYS = ('statement', 'finding', 'detail', 'note', 'summary', 'interpretation', 'recommendation',
                   'reason', 'constraint', 'description', 'effect_on_conclusion')
@@ -68,42 +68,17 @@ def _all_dicts(obj, depth=0, max_depth=9):
                 yield from _all_dicts(v, depth + 1, max_depth)
 
 
-def _quoted_keys(result):
-    covered = set()
-    for row in result.get('evidence_matrix') or []:
-        if isinstance(row, dict):
-            for item in (row.get('fields') or {}).values():
-                if isinstance(item, dict) and item.get('quote'):
-                    covered.add((row.get('record_id'), str(item.get('locator')), item.get('quote')))
-    for c in (result.get('synthesis') or {}).get('claims') or []:
-        if isinstance(c, dict):
-            for ev in c.get('evidence') or []:
-                if isinstance(ev, dict) and ev.get('quote'):
-                    covered.add((ev.get('record_id'), str(ev.get('locator')), ev.get('quote')))
-    return covered
-
-
 def slim_result(result):
-    """Default lossless trimming: de-duplicate source locators and drop quote text already shown in evidence_matrix/claims."""
-    covered = _quoted_keys(result)
+    """Lossless de-duplication of source locators: removes only exact duplicate entries, keeping every distinct locator and quote."""
     for s in result.get('sources') or []:
         if not isinstance(s, dict) or not isinstance(s.get('locators'), list):
             continue
-        rid = s.get('record_id')
         out = []
         seen = set()
         for loc in s['locators']:
             if not isinstance(loc, dict):
                 continue
-            locstr = loc.get('locator')
-            q = loc.get('quote')
-            if q:
-                if (rid, str(locstr), q) in covered:
-                    loc = {k: v for k, v in loc.items() if k != 'quote'}
-                    q = None
-            elif isinstance(locstr, str) and locstr.endswith(':provided'):
-                continue
-            key = (str(locstr), q)
+            key = (str(loc.get('locator')), loc.get('quote'), loc.get('field'), loc.get('stage'), loc.get('purpose'))
             if key in seen:
                 continue
             seen.add(key)
@@ -285,15 +260,29 @@ def _stage_empty_meta(result):
 
 
 _BUDGET_STAGES = [
+    ('report_capped_24000', _stage_report_cap(24000)),
+    ('quotes_capped_480', _stage_quote_cap(480)),
+    ('text_fields_capped_600', _stage_text_cap(600)),
+    ('values_capped_400', _stage_value_cap(400)),
+    ('quotes_capped_320', _stage_quote_cap(320)),
+    ('text_fields_capped_400', _stage_text_cap(400)),
+    ('report_capped_16000', _stage_report_cap(16000)),
     ('quotes_capped_240', _stage_quote_cap(240)),
-    ('text_fields_capped_320', _stage_text_cap(320)),
     ('values_capped_240', _stage_value_cap(240)),
+    ('sources_locators_capped_24', _stage_locators_cap(24)),
+    ('quotes_capped_160', _stage_quote_cap(160)),
+    ('text_fields_capped_240', _stage_text_cap(240)),
+    ('report_capped_10000', _stage_report_cap(10000)),
     ('quotes_capped_120', _stage_quote_cap(120)),
-    ('sources_locators_capped_8', _stage_locators_cap(8)),
-    ('quotes_capped_60', _stage_quote_cap(60)),
-    ('report_capped_8000', _stage_report_cap(8000)),
+    ('sources_locators_capped_12', _stage_locators_cap(12)),
+    ('quotes_capped_80', _stage_quote_cap(80)),
+    ('values_capped_120', _stage_value_cap(120)),
+    ('report_capped_6000', _stage_report_cap(6000)),
     ('text_fields_capped_160', _stage_text_cap(160)),
+    ('sources_locators_capped_6', _stage_locators_cap(6)),
+    ('quotes_capped_60', _stage_quote_cap(60)),
     ('values_capped_100', _stage_value_cap(100)),
+    ('report_capped_4000', _stage_report_cap(4000)),
     ('sources_locators_capped_3', _stage_locators_cap(3)),
     ('quotes_capped_30', _stage_quote_cap(30)),
     ('evidence_matrix_quotes_dropped', _stage_matrix_quotes_drop),
@@ -306,7 +295,7 @@ _BUDGET_STAGES = [
 
 
 def enforce_result_budget(result, max_bytes=None):
-    """Deterministically bound the compact JSON size of a result; locator offsets stay consistent with shortened quotes."""
+    """Deterministically bound the compact JSON size of a result (350KB default); evidence is trimmed only as a last resort and locator offsets stay consistent with shortened quotes."""
     budget = int(max_bytes or RESULT_BUDGET_BYTES)
     initial = json_size(result)
     applied = []

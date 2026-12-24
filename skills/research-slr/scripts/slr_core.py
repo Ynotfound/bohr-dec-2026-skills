@@ -919,7 +919,7 @@ def _checked_ids(criteria, stage):
 
 def _include_evidence(rec, stage):
     texts = rec.get('_texts') or {}
-    fields = ('fulltext', 'abstract', 'title') if stage == 'fulltext' else ('abstract', 'title')
+    fields = ('fulltext', 'abstract', 'title') if stage == 'fulltext' else ('abstract', 'title', 'fulltext')
     for field in fields:
         text = texts.get(field) or ''
         if not text:

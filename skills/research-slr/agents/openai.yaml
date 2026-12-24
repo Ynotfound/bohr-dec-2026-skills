@@ -1,0 +1,4 @@
+interface:
+  display_name: "Research SLR"
+  short_description: "可执行系统文献综述：问题/PICO 拆解、本地材料与 PDF 读取、去重、证据绑定的两轮筛选、PRISMA 计数、质量评价、冲突与空白、约束与有界方案、自检与契约输出"
+  default_prompt: "请使用 research-slr 处理 /input/case.json 与 /input/task.md：读取本地全文或 PDF 材料，编译含规则同义词的纳排标准并核对条款清单，完成去重、证据绑定的两轮筛选与 PRISMA 计数，基于提取字段完成质量评价、冲突与综合，遵守案例约束并输出符合契约的 /app/output/result.json。"

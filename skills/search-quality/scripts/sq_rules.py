@@ -164,7 +164,7 @@ CHECKPOINTS = [
      '是否有清晰的对照或比较条件'),
     ('D3', 'design', ALL,
      ['re:randomi[sz]ed', 'allocation conceal', 'blind', 'masked', 'placebo', 'randomly assigned', '随机分配', '分配隐藏', '盲法', '双盲', '安慰剂'],
-     ['open-label', 'open label', 'unblinded', 'not blinded', 'no blinding', 'non-randomi', 'quasi-random', '开放标签', '未设盲', '非随机'],
+     ['open-label', 'open label', 'unblinded', 'not blinded', 'no blinding', 'non-randomi', 'not randomi', 'not randomly', 'quasi-random', '开放标签', '未设盲', '非随机', '未随机'],
      '随机化、分配隐藏或盲法是否有报告'),
     ('S1', 'sample', ALL,
      ['re:(?<![a-z])n[ \\t]*=[ \\t]*[0-9]+', 'sample size',
@@ -235,7 +235,7 @@ CHECKPOINTS = [
     ('R2', 'design', ('rct',),
      ['allocation conceal', 'sequestered', 'central randomi', 'opaque envelope', 'placebo-controlled', 'placebo controlled',
       'double-blind', 'double blind', 'single-blind', 'single blind', '分配隐藏', '盲法', '双盲', '单盲', '安慰剂对照'],
-     ['open-label', 'open label', 'unblinded', 'not blinded', 'no blinding', '开放标签', '未设盲'],
+     ['open-label', 'open label', 'unblinded', 'not blinded', 'no blinding', 'not randomi', 'not randomly', '开放标签', '未设盲'],
      'RCT 分配隐藏与盲法是否实施'),
     ('R3', 'analysis_reporting', ('rct',),
      ['intention-to-treat', 'intention to treat', 'itt analysis', 're:(?<![a-z])itt(?![a-z])', '意向性治疗', '意向性分析'],
@@ -374,7 +374,7 @@ def summarize_bias(cp_results):
     for cp in cp_results:
         if cp.get('status') == 'not_applicable':
             continue
-        dom = DOMAIN_OF.get(cp['id']) or cp.get('bias_domain') or 'other'
+        dom = cp.get('bias_domain') or DOMAIN_OF.get(cp['id']) or 'other'
         d = grouped.setdefault(dom, [])
         d.append(cp)
     pref = ('high_concern', 'some_concern', 'low_concern', 'unclear', 'insufficient')

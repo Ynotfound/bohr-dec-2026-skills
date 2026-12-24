@@ -9,6 +9,54 @@ NON_ALNUM = re.compile('[^a-z0-9' + chr(0x4e00) + '-' + chr(0x9fff) + ']+')
 FIELD_WEIGHTS = (('title', 4), ('keywords', 3), ('abstract', 2), ('body', 1))
 INCLUDE_THRESHOLD = 2.0
 BORDERLINE_THRESHOLD = 1.0
+CJK_GLOSSARY = (
+    ('高血压', ('hypertension', 'blood pressure')),
+    ('血压', ('blood pressure',)),
+    ('糖尿病', ('diabetes',)),
+    ('远程监测', ('telemonitoring', 'telehealth', 'remote monitoring')),
+    ('远程医疗', ('telemedicine', 'telehealth')),
+    ('随机对照', ('randomized controlled trial', 'randomised controlled trial')),
+    ('随机', ('randomized', 'randomly assigned')),
+    ('对照', ('control group', 'control')),
+    ('队列研究', ('cohort study',)),
+    ('队列', ('cohort',)),
+    ('病例对照', ('case-control',)),
+    ('横断面', ('cross-sectional',)),
+    ('系统评价', ('systematic review',)),
+    ('荟萃分析', ('meta-analysis',)),
+    ('meta分析', ('meta-analysis',)),
+    ('综述', ('review',)),
+    ('指南', ('guideline',)),
+    ('干预', ('intervention',)),
+    ('治疗', ('treatment', 'therapy')),
+    ('疗效', ('efficacy', 'effectiveness')),
+    ('预后', ('prognosis', 'outcome')),
+    ('筛查', ('screening',)),
+    ('诊断', ('diagnosis', 'diagnostic')),
+    ('预防', ('prevention',)),
+    ('疫苗', ('vaccine', 'vaccination')),
+    ('感染', ('infection',)),
+    ('心血管', ('cardiovascular',)),
+    ('卒中', ('stroke',)),
+    ('肥胖', ('obesity',)),
+    ('吸烟', ('smoking',)),
+    ('运动', ('exercise',)),
+    ('饮食', ('diet',)),
+    ('睡眠', ('sleep',)),
+    ('儿童', ('children',)),
+    ('老年', ('older adults', 'elderly')),
+    ('孕妇', ('pregnancy', 'pregnant')),
+    ('肿瘤', ('cancer', 'tumor')),
+    ('抑郁', ('depression',)),
+    ('焦虑', ('anxiety',)),
+    ('患者', ('patients',)),
+    ('机器学习', ('machine learning',)),
+    ('人工智能', ('artificial intelligence',)),
+    ('问卷', ('questionnaire', 'survey')),
+    ('护理', ('nursing',)),
+    ('安全性', ('safety',)),
+    ('依从性', ('adherence', 'compliance')),
+)
 
 def stem(w):
     if len(w) > 4 and w.endswith('ies'):
@@ -41,6 +89,14 @@ def query_terms(query):
     for t in tokenize(query):
         if t not in seen:
             seen.append(t)
+    low = str(query or '')
+    if CJK_RUN.search(low):
+        for zh, ens in CJK_GLOSSARY:
+            if zh in low:
+                for en in ens:
+                    for t in tokenize(en):
+                        if t not in seen:
+                            seen.append(t)
     return seen
 
 def _norm_title(title):
@@ -398,6 +454,9 @@ def screen_case(case):
     notes = []
     if ignored_excl:
         notes.append('long exclusion criteria not auto-applied; review manually: ' + str(len(ignored_excl)))
+    has_cjk = bool(CJK_RUN.search(str(query or '')))
+    if has_cjk:
+        notes.append('cjk_query_terms_expanded_with_bilingual_glossary')
     if not q_terms:
         notes.append('query_empty_or_no_terms; decisions fall back to borderline_review')
     cands = case.get('candidates', [])
@@ -470,6 +529,10 @@ def screen_case(case):
                 decision = 'borderline_review'
                 codes.append('weak_query_overlap')
                 reasons.append('weighted query overlap ' + str(p['score']) + ' in [1, 2); needs human screening')
+            elif has_cjk:
+                decision = 'borderline_review'
+                codes.append('cross_language_low_overlap')
+                reasons.append('query contains CJK text and no glossary-expanded query term matched; needs human screening rather than silent exclusion')
             else:
                 decision = 'exclude'
                 codes.append('no_query_overlap')

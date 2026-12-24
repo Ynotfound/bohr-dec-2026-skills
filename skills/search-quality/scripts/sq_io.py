@@ -45,7 +45,7 @@ PAGE_HASH = re.compile(r'^[ \t]*#{1,4}[ \t]*(?:page|p\.)[ \t]*([0-9]+)[^0-9]*$',
 SECTION_HASH = re.compile(r'^[ \t]*#{1,4}[ \t]*(.+?)[ \t]*$')
 SECTION_TAG = re.compile(r'^[ \t]*\[{1,2}[ \t]*(?:section|章节|节)[ \t]*[:：][ \t]*(.+?)[ \t]*\]{1,2}[ \t]*$', re.I)
 INLINE_PAGE = re.compile(r'(?<!\[)[ \t]*\[(?:p\.?|page|pg\.)[ \t]*([0-9]+)\][ \t]*(?!\])', re.I)
-SENT_END = re.compile(r'[。！？!?]+|\.(?=[ \t]|$)')
+SENT_END = re.compile(r'[。！？!?]+|\.(?=[ \t\r\n]|$)')
 
 def normalize_text(text):
     text = str(text).replace(CR + NL, NL).replace(CR, NL)
@@ -217,7 +217,7 @@ def _map_availability(raw, source_kind, has_abstract):
             pass
         else:
             declared = ''
-    if source_kind in ('full_text', 'passages', 'sections', 'file'):
+    if source_kind in ('full_text', 'passages', 'sections', 'file', 'pages'):
         return 'full_text'
     if declared:
         return 'full_text'
@@ -504,7 +504,7 @@ def normalize_candidate(raw, idx, base_dir=None):
     if not isinstance(raw, dict):
         raw = {'text': str(raw)}
     notes = []
-    cid = str(_first(raw, ['id', 'doc_id', 'record_id', 'paper_id', 'candidate_id', 'case_id', 'key', 'slug', 'uid', 'doi', 'DOI', 'pmid'], '') or '').strip()
+    cid = str(_first(raw, ['id', 'doc_id', 'document_id', 'documentId', 'record_id', 'recordId', 'paper_id', 'paperId', 'item_id', 'itemId', 'source_id', 'sourceId', 'candidate_id', 'case_id', 'key', 'slug', 'uid', 'doi', 'DOI', 'pmid'], '') or '').strip()
     if not cid:
         cid = 'rec-%02d' % (idx + 1)
     title = _as_str(_first(raw, ['title', 'name'], '')).strip()
@@ -538,8 +538,9 @@ def normalize_candidate(raw, idx, base_dir=None):
     source_kind = 'none'
     passages = raw.get('passages')
     sections = raw.get('sections')
-    fulltext = _first(raw, ['full_text', 'fulltext', 'text', 'content', 'body', 'manuscript'], None)
-    fpath = _first(raw, ['file', 'path', 'filename', 'file_path', 'fulltext_path', 'full_text_path', 'text_path', 'pdf_path', 'pdf', 'local_path', 'document_path', 'document_file', 'text_file', 'fulltext_file', 'content_path', 'source_path', 'pdf_file', 'local_file'], None)
+    pages = raw.get('pages')
+    fulltext = _first(raw, ['full_text', 'fulltext', 'fulltext_text', 'extracted_text', 'article_text', 'plain_text', 'text_content', 'textContent', 'ocr_text', 'text', 'content', 'body', 'manuscript'], None)
+    fpath = _first(raw, ['file', 'path', 'filename', 'file_path', 'fulltext_path', 'full_text_path', 'text_path', 'pdf_path', 'pdf', 'local_path', 'document_path', 'document_file', 'text_file', 'fulltext_file', 'content_path', 'source_path', 'pdf_file', 'local_file', 'extracted_text_path', 'ocr_text_path'], None)
     if isinstance(fpath, dict):
         fpath = fpath.get('path') or fpath.get('name')
     if isinstance(fpath, str) and base_dir is not None:
@@ -585,6 +586,19 @@ def normalize_candidate(raw, idx, base_dir=None):
                 sub = []
             blocks.extend(sub)
         source_kind = 'passages'
+    elif isinstance(pages, list) and pages:
+        for pi, pg in enumerate(pages):
+            if isinstance(pg, str):
+                sub = parse_blocks(pg, cid, pi + 1, 'body')
+            elif isinstance(pg, dict):
+                txt = _clean_markup(_as_text(pg.get('text') or pg.get('content') or pg.get('body') or ''))
+                pno = _to_int(pg.get('page', pg.get('page_number', pg.get('number', pg.get('p'))))) or (pi + 1)
+                sec = str(pg.get('section') or pg.get('heading') or 'body')
+                sub = parse_blocks(txt, cid, pno, sec)
+            else:
+                sub = []
+            blocks.extend(sub)
+        source_kind = 'pages'
     elif isinstance(sections, dict) and sections:
         blocks = _sections_blocks(cid, sections)
         source_kind = 'sections'
@@ -696,10 +710,15 @@ def _scan_input_files(base, notes):
         stem = p.stem.lower()
         if low in skip_names or low.startswith('.'):
             continue
-        if p.stat().st_size > 400 * 1024:
+        suffix = p.suffix.lower()
+        try:
+            size = p.stat().st_size
+        except OSError:
+            size = 0
+        limit = 25 * 1024 * 1024 if suffix == '.pdf' else 400 * 1024
+        if size > limit:
             notes.append('skipped_large_file:' + p.name)
             continue
-        suffix = p.suffix.lower()
         if suffix in ('.txt', '.md', '.markdown', '.csv', '.tsv', '.html', '.htm', '.xml'):
             try:
                 body = _clean_markup(read_text(p))
@@ -761,7 +780,7 @@ def _nested_candidates(obj):
     def add(x, hint=None):
         if not isinstance(x, dict) or not any(k in x for k in ('title', 'DOI', 'doi', 'abstract', 'abstractText')):
             return
-        if hint and not any(k in x for k in ('id', 'doc_id', 'record_id', 'paper_id', 'candidate_id', 'case_id', 'key', 'slug', 'uid')) and not x.get('DOI') and not x.get('doi'):
+        if hint and not any(k in x for k in ('id', 'doc_id', 'document_id', 'record_id', 'paper_id', 'item_id', 'source_id', 'candidate_id', 'case_id', 'key', 'slug', 'uid')) and not x.get('DOI') and not x.get('doi'):
             x = dict(x)
             x['id'] = hint
         try:
@@ -988,6 +1007,43 @@ def _guess_dimension(text):
                 return dim
     return 'analysis_reporting'
 
+def _rubric_mapping_items(mapping):
+    out = []
+    for k, v in mapping.items():
+        ks = str(k)
+        if isinstance(v, dict):
+            nested = None
+            for ik in ('items', 'questions', 'checkpoints', 'criteria', 'statements', 'entries', 'dimensions'):
+                if isinstance(v.get(ik), (list, dict)):
+                    nested = v[ik]
+                    break
+            if nested is not None:
+                src = _rubric_mapping_items(nested) if isinstance(nested, dict) else nested
+                for j, x in enumerate(src):
+                    if isinstance(x, dict):
+                        item = dict(x)
+                        item.setdefault('dimension', ks)
+                        item.setdefault('id', '%s-%02d' % (ks, j + 1))
+                        out.append(item)
+                    elif x not in (None, ''):
+                        out.append({'id': '%s-%02d' % (ks, j + 1), 'dimension': ks, 'question': str(x)})
+                continue
+            item = dict(v)
+            item.setdefault('id', ks)
+            out.append(item)
+        elif isinstance(v, list):
+            for j, x in enumerate(v):
+                if isinstance(x, dict):
+                    item = dict(x)
+                    item.setdefault('dimension', ks)
+                    item.setdefault('id', '%s-%02d' % (ks, j + 1))
+                    out.append(item)
+                elif x not in (None, ''):
+                    out.append({'id': '%s-%02d' % (ks, j + 1), 'dimension': ks, 'question': str(x)})
+        elif v not in (None, ''):
+            out.append({'id': ks, 'question': str(v)})
+    return out
+
 def _normalize_rubric(raw):
     if raw in (None, '', [], {}):
         return []
@@ -1000,26 +1056,8 @@ def _normalize_rubric(raw):
                 sub = raw[k]
                 break
         if sub is None:
-            converted = []
-            for k, v in raw.items():
-                if isinstance(v, dict):
-                    item = dict(v)
-                    item.setdefault('id', k)
-                    converted.append(item)
-                else:
-                    converted.append({'id': k, 'question': str(v)})
-            sub = converted
-        raw = sub
-    if isinstance(raw, dict):
-        converted = []
-        for k, v in raw.items():
-            if isinstance(v, dict):
-                item = dict(v)
-                item.setdefault('id', k)
-                converted.append(item)
-            else:
-                converted.append({'id': k, 'question': str(v)})
-        raw = converted
+            sub = raw
+        raw = _rubric_mapping_items(sub) if isinstance(sub, dict) else sub
     if not isinstance(raw, list):
         return []
     try:
@@ -1035,7 +1073,7 @@ def _normalize_rubric(raw):
         if not isinstance(it, dict):
             continue
         q = ''
-        for k in ('question', 'text', 'name', 'item', 'description', 'criterion', 'requirement', 'label', 'title'):
+        for k in ('question', 'text', 'name', 'item', 'description', 'criterion', 'requirement', 'label', 'title', 'prompt', 'statement', 'check', 'indicator', 'criterion_text', 'item_text', 'requirement_text'):
             if it.get(k) not in (None, '', [], {}):
                 q = _as_str(it[k]).strip()
                 break
@@ -1106,7 +1144,7 @@ def _find_nested_key(obj, keys, containers=None, depth=0):
     return None
 
 CONTRACT_META_KEYS = set(('version', 'schema', 'description', 'notes', 'note', 'rubric', 'type', 'title', 'name', 'id', 'format', 'purpose', 'explanation', 'hints', 'constraints', 'instructions', 'language', 'status', 'updated_at', 'author', 'source', 'case_id'))
-CONTRACT_WRAP_KEYS = ('fields', 'required_fields', 'output_fields', 'required', 'must_include', 'required_output', 'deliverables', 'items', 'outputs', 'output_contract', 'contract_fields', 'expected_fields')
+CONTRACT_WRAP_KEYS = ('fields', 'required_fields', 'output_fields', 'required', 'must_include', 'required_output', 'deliverables', 'items', 'outputs', 'output_contract', 'contract_fields', 'expected_fields', 'result', 'result.json', 'result_json', 'output', 'response', 'payload', 'field_names', 'columns')
 
 def _contract_names(contract):
     if isinstance(contract, str):
@@ -1126,6 +1164,12 @@ def _contract_names(contract):
             if lk in CONTRACT_META_KEYS or lk.startswith('_'):
                 continue
             items.append({'name': str(k)})
+        if len(items) == 1:
+            only = items[0]['name']
+            ol = only.lower()
+            v = contract.get(only)
+            if isinstance(v, (list, dict)) and v and ('.json' in ol or ol in ('result', 'output', 'response', 'payload', 'result_json', 'field_names', 'columns')):
+                return _contract_names(v)
         return _contract_names(items)
     if isinstance(contract, list):
         out = []

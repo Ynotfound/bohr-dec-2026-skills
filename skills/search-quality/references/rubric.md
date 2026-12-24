@@ -25,7 +25,7 @@
 | --- | --- | --- | --- | --- |
 | D1 | design | 研究设计类型是否说明 | randomized、cohort、研究设计 | pilot、uncontrolled、single-arm |
 | D2 | design | 是否有对照/比较条件 | control group、usual care、compared with | high:no control group、high:uncontrolled、high:single-arm |
-| D3 | design | 随机化/分配隐藏/盲法 | randomized、allocation concealment、blinded | open-label、not blinded、quasi-random |
+| D3 | design | 随机化/分配隐藏/盲法 | randomized、allocation concealment、blinded | open-label、not blinded、not randomized、quasi-random |
 | S1 | sample | 样本量与分析单位 | n = 240、240 participants、样本量 | pilot、small sample、convenience sample |
 | S2 | sample | 抽样框架与纳排标准 | inclusion criteria、consecutive、随机抽样 | convenience sample、volunteer |
 | S3 | sample | 缺失数据与失访 | missing data、lost to follow-up、imputation | high:high attrition |
@@ -39,7 +39,7 @@
 | B1 | analysis_reporting | 预注册/方案与选择性报告 | pre-registered、trial registration | high:outcome switching、selective reporting、not registered |
 | B2 | analysis_reporting | 资助来源与利益冲突 | funded by、grant、no competing interest | industry fund、pharmaceutical、re:funded by ... company |
 
-线索写法：普通短语按词匹配（允许空格/连字符互换，拉丁短语不区分大小写，长短语允许词尾变化如 limitation→limitations）；`re:` 前缀表示正则；风险线索前加 `high:` 表示严重风险（直接判 `high_concern`）。
+线索写法：普通短语按词匹配（允许空格/连字符互换，拉丁短语不区分大小写，长短语允许词尾变化如 limitation→limitations）；`re:` 前缀表示正则；风险线索前加 `high:` 表示严重风险（直接判 `high_concern`）。命中后先做否定语境检查：同一分句内被前置否定词（no/not/without/never/none/neither/nor/lacks 或中文 无/未/不/非/缺乏 等，最多回看 4 个英文词或 3 个汉字）或后置 `was not used/performed/reported` 等否定的线索不计命中；`no conflict of interest` / `no competing interest` 视为正向披露白名单。含否定词的风险线索（`high:no control group`、`not blinded`、`not randomized`）按完整短语整体命中，不受屏蔽影响。
 
 ## 3. 状态、等级与偏倚标签
 
@@ -104,4 +104,6 @@
 - 预印本通过 venue/标题/摘要线索或 `is_preprint` 识别，只写入不确定性，不单独决定等级。
 - A4 把多个报告项合并为一个检查点：只要求至少出现一项，缺项需在复核时展开说明。
 - 输入量表优先于内置量表：输入顶层/嵌套/伴随文件（`rubric`/`quality_rubric`/`checklist`/`own16` 等键或文件名，`.json` 对象/数组或编号列表 `.md`/`.txt`）会被规范化为检查点条目并记 `rubric_loaded_from_companion_file:<文件名>`，缺少 `cues`/`risk_cues` 时按条目文本派生并标 `cue_source: derived`；顶层 `rubric` 概览标明 `source: input` 与 `checkpoint_count`。
+- 否定语境：`not randomized`、`not blinded`、`was not used` 等不会计入正向报告，D3/R2 另含 `not randomi` / `not randomly` 风险线索；`no conflict of interest` 等披露句仍判为正向。
+- 输入检查点清单支持“维度→条目列表”的字典写法（如 `{"dimensions": {"design": ["问题1", {...}], "sample": [...]}}` 或顶层 `{"design": [...], "sample": [...]}`）：条目展开后自动带上维度，ID 缺省为 `<维度>-01` 起；问题文本键还可用 `prompt`/`statement`/`check`/`indicator`/`criterion_text` 等。
 - 需新增检查点时，修改 `CHECKPOINTS` 并同步本文件；不要删除已有 ID，以保持跨运行可比。

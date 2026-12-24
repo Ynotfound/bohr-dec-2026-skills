@@ -1,6 +1,6 @@
 # 输出契约与字段映射
 
-`run` 与 `demo` 写出 `result.json`。契约以 `/input/case.json` 的 `output_contract`（或 `contract`、`required_fields`、`output_fields`、`must_include`，可嵌套在 `input`/`task` 等容器内，也可来自输入目录的 `output_contract.json`/`*contract*.json` 伴随文件）为准：契约可为字符串列表、字段说明字典或含 `fields`/`required_fields`/`output_fields`/`required`/`must_include` 的包装对象，`version`/`schema`/`description`/`notes` 等元数据键会被忽略；原契约的每个字段名都会出现在 `result.json` 顶层，同时始终保留本 Skill 的固定字段。
+`run` 与 `demo` 写出 `result.json`。契约以 `/input/case.json` 的 `output_contract`（或 `contract`、`required_fields`、`output_fields`、`must_include`，可嵌套在 `input`/`task` 等容器内，也可来自输入目录的 `output_contract.json`/`*contract*.json` 伴随文件）为准：契约可为字符串列表、字段说明字典、含 `fields`/`required_fields`/`output_fields`/`required`/`must_include` 的包装对象或单键包装对象（如 `{"result.json": [...]}`、`{"result": {...}}`、`{"output": {...}}`），`version`/`schema`/`description`/`notes` 等元数据键会被忽略；原契约的每个字段名都会出现在 `result.json` 顶层，同时始终保留本 Skill 的固定字段。
 
 ## 1. 固定顶层字段
 
@@ -36,10 +36,12 @@
 `doc_id`、`title`、`year`、`venue`、`doi`、`authors`、`urls`、`identifiers`、`keywords`、`availability`（`full_text` / `abstract_only` / `metadata_only` / `restricted`）、`study_type_declared`、`missing_fields`、`score`、`matched_terms`（词→最高命中的字段）、`decision`、`reason_codes`、`reason`、`rank`、`duplicate_of`、`reference_count`、`references_resolved`、`cited_by_in_corpus`、`source`（`kind` 与 `notes`）。`missing_fields` 中的 `identifier_url` 仅在既无 URL 也无 DOI/PMID/PMCID/arXiv/OpenAlex 标识时出现。
 
 - `decision=include`：加权匹配分 ≥ 2.0 且未被硬性排除。
-- `decision=borderline_review`：分数在 [1.0, 2.0) 或查询缺失，需人工筛选。
+- `decision=borderline_review`：分数在 [1.0, 2.0)、查询缺失，或查询含中文但双语词表扩展后仍零重叠（`cross_language_low_overlap`），需人工筛选。
 - `decision=exclude`：`missing_metadata`（无标题且无摘要）、`year_out_of_range`、`exclusion_criterion`、`duplicate_record`、`no_query_overlap`。
 
 `reason_codes` 可同时多个；所有非 include 结论、重复、缺失字段、非全文都进入 `omissions`，其中 `affects_decision` 标明是否影响取舍。
+
+查询含中文时，`query_terms` 会附带内置双语词表扩展出的英文检索词（如 高血压→hypertension、blood pressure；远程监测→telemonitoring；随机对照→randomized controlled trial），与中文二元组一并写入 `query_log.query_terms` 并参与加权匹配；扩展后仍零重叠的中文查询记录转 `borderline_review`（`cross_language_low_overlap`），不静默排除。
 
 ## 3. 评价条目字段
 
@@ -47,7 +49,7 @@
 
 每个检查点：`id`、`dimension`、`dimension_label`、`question`、`status`、`status_label`、`grade`、`grade_label`、`rationale`、`evidence`、`risk_evidence`；输入检查点清单时另带 `cue_source`（`explicit` / `derived`）与 `bias_domain`。`overall` 含 `grade`、`label`、`counts`、`dimension_counts`、`concern_ratio`、`rule_trace`、`abstained`。每个偏倚领域含 `domain`、`label_zh`、`level`、`label`、`checkpoint_ids`、`worst_checkpoint_id`、`worst_status`、`worst_grade`、`finding`、`evidence_quotes`、`checkpoint_details`（逐检查点 `evidence_quotes` 与 `rationale`）。
 
-- 输入检查点清单（`rubric`、`quality_rubric`、`rubric_items`、`appraisal_items`、`quality_checklist`、`checklist`、`quality_criteria` 等）存在时，每篇文档只评输入的条目：`id` 取 `id`/`item_id`/`code`/`key`/`number`（或自动 `Q01` 起），`dimension` 取声明值或按条目文本猜测（`design`/`sample`/`measurement`/`analysis_reporting`/`other`），`cues` 取显式 `keywords`/`cues`/`evidence_cues`/`terms`/`indicators`/`markers`/`signals`，风险线索取 `risk_cues`/`risk_keywords`/`red_flags`/`risks`/`warning_signs`；两者皆无时从问题文本派生（英文词与中文二元组），标 `cue_source: derived` 并在 `rationale` 与 `uncertainty` 提示需人工确认。
+- 输入检查点清单（`rubric`、`quality_rubric`、`rubric_items`、`appraisal_items`、`quality_checklist`、`checklist`、`quality_criteria` 等）存在时，每篇文档只评输入的条目：`id` 取 `id`/`item_id`/`code`/`key`/`number`（或自动 `Q01` 起），`dimension` 取声明值或按条目文本猜测（`design`/`sample`/`measurement`/`analysis_reporting`/`other`），`cues` 取显式 `keywords`/`cues`/`evidence_cues`/`terms`/`indicators`/`markers`/`signals`，风险线索取 `risk_cues`/`risk_keywords`/`red_flags`/`risks`/`warning_signs`；两者皆无时从问题文本派生（英文词与中文二元组），标 `cue_source: derived` 并在 `rationale` 与 `uncertainty` 提示需人工确认；也支持“维度→条目列表”的字典写法（如 `{"dimensions": {"design": ["问题", {...}], "sample": [...]}}` 或顶层 `{"design": [...], "sample": [...]}`），列表中的字符串/对象会展开并自动带维度，ID 默认 `<维度>-01` 起，问题文本键还可用 `prompt`/`statement`/`check`/`indicator` 等。
 - 此时 `rubric_version` 为 `input-rubric/1.0`，`eval_counts.rubric_source` 与 `run_meta.rubric_source` 为 `input`；枚举/措辞完全照输入条目，不替换成内置量表。偏倚领域归并优先使用检查点的 `bias_domain`，否则用内置映射。
 
 ## 4. 契约字段映射
@@ -99,3 +101,44 @@ cp /app/work/sq-out/result.json /app/output/result.json
 `demo` 使用 `assets/case_demo.json`（10 条虚构记录，含 RCT、单臂试点、队列、系统评价、病例对照、重复记录、预印本、超年限、命中排除词、仅元数据）。输出包含 `result.json`、`screening.json`、`evaluations.json`、`verify.json`、`naive_screening.json`、`naive_evaluations.json`、`comparison.json`。示例契约字段 `reviewer_notes` 未映射，演示 `placeholder` 行为；合成 demo 中 `review_queue` 有 16 条待人工复核项。
 
 若 `output_contract` 还规定了字段类型（如 `candidates` 必须为列表），本映射保持该类型；`status` 是原生字符串字段，契约要求 `status` 时直接得到该字符串（`contract_fill.status` 标 `native`），详细原因见 `status_detail`。若契约明确要求 `status` 为对象等其他形态，请在保留原值的前提下按 `task.md` 调整并在 `contract_fill` 与 `uncertainty` 注明。
+
+
+## 7. 示意输出（节选，自造合成样例）
+
+以下字段形态取自 `assets/case_demo.json`（虚构合成样例）运行 `demo` 后的 `result.json`，为便于阅读省略了其余字段与数组元素；实际输出始终包含第 1 节全部固定字段与完整数组。自造样例，不代表官方评分。
+
+```json
+{
+  "case_id": "demo-sq-001",
+  "status": "partial",
+  "candidates": [
+    {"doc_id": "trial-alpha", "title": "Telemonitoring of home blood pressure in hypertensive adults: a randomized controlled trial (fictional demo)", "year": 2021, "rank": 1, "score": 27.0, "decision": "include", "reason_codes": ["relevant_by_lexical_rank"]}
+  ],
+  "evaluations": [
+    {
+      "doc_id": "trial-alpha",
+      "overall": {"grade": "some_concerns", "label": "存在一定担忧", "abstained": false, "rule_trace": ["some_concern=2, not_reported=0/17 -> some_concerns"]},
+      "checkpoints": [
+        {
+          "id": "D3", "status": "reported_with_concern", "grade": "some_concern",
+          "rationale": "positive cue and risk cue both present; risk cue: open-label",
+          "evidence": [{"quote": "We conducted a randomized controlled trial enrolling adults with hypertension from two outpatient clinics.", "block_id": "trial-alpha-b000", "page": 2, "section": "Methods", "paragraph": 0, "sentence_index": 0, "char_start": 0, "char_end": 106, "match_type": "positive", "cue": "re:randomi[sz]ed", "quote_sha256": "7e399fcd9a4a00fc"}],
+          "risk_evidence": [{"quote": "The trial was open-label and participants were not blinded to group allocation.", "block_id": "trial-alpha-b000", "page": 2, "section": "Methods", "match_type": "risk", "cue": "open-label", "severe": false}]
+        }
+      ]
+    }
+  ],
+  "evidence_index": [
+    {"evidence_id": "E0001", "doc_id": "trial-alpha", "checkpoint_id": "D1", "quote": "We conducted a randomized controlled trial enrolling adults with hypertension from two outpatient clinics.", "block_id": "trial-alpha-b000", "page": 2, "section": "Methods", "char_start": 0, "char_end": 106, "quote_sha256": "7e399fcd9a4a00fc"}
+  ],
+  "review_queue": [
+    {"queue_id": "H0001", "doc_id": "trial-high", "reason_code": "high_concern", "priority": "high", "detail": "overall grade high: high_concern=1 >= 1 -> high", "suggested_action": "manual full-text appraisal; do not rely on automated grade alone"}
+  ],
+  "contract_fill": {
+    "case_id": {"status": "mapped", "source": "case_id", "value_type": "str"},
+    "reviewer_notes": {"status": "placeholder", "source": null}
+  }
+}
+```
+
+说明：`risk_evidence` 命中句 `The trial was open-label and participants were not blinded to group allocation.` 只作为风险证据；同句 `not blinded` 不会因正向线索 `blind` 被误记为已设盲，`block_id`/`char_start`/`char_end`/`quote_sha256` 均可由 `verify` 回查。示例契约字段 `reviewer_notes` 未映射，保留 `{"status": "not_produced", "reason": ...}` 占位（`contract_fill` 中记为 `placeholder`）。

@@ -858,5 +858,125 @@ class TestV3PdfAndContractVariants(unittest.TestCase):
             self.assertEqual(cf['reference_workflow']['source'], 'tracking')
             self.assertEqual(res['scope_limits']['fabricated_full_text_or_citation_or_status_claim'], False)
 
+class TestV4NegationRubricAndInputVariants(unittest.TestCase):
+    def test_negation_context_blocks_false_positive_cues(self):
+        cand = sq_io.normalize_candidate({
+            'id': 'neg1', 'title': 'Single-arm pilot of telemonitoring', 'year': 2022,
+            'full_text': ('## Methods' + NL + 'We conducted an uncontrolled single-arm study. '
+                          'The study was not randomized and participants were not blinded. '
+                          'There was no control group. Funding was not reported and the trial was not registered. '
+                          'Blinding was not used in this study.')}, 0)
+        self.assertEqual(cand['availability'], 'full_text')
+        self.assertEqual(sq_locate.find_evidence(cand, ['blind'], 'positive'), [])
+        self.assertEqual(sq_locate.find_evidence(cand, ['randomized'], 'positive'), [])
+        self.assertEqual(sq_locate.find_evidence(cand, ['funding'], 'positive'), [])
+        d2 = sq_locate.find_evidence(cand, ['high:no control group'], 'risk')
+        self.assertTrue(d2 and d2[0]['severe'])
+        ev = sq_eval.evaluate_candidate(cand, sq_io._normalize_rubric({'items': [
+            {'id': 'RND', 'question': 'Was allocation randomized?', 'keywords': ['randomized']},
+            {'id': 'FUND', 'question': 'Was funding reported?', 'keywords': ['funding']},
+            {'id': 'COI', 'question': 'Was conflict of interest disclosed?', 'keywords': ['conflict of interest']},
+        ]}))
+        cps = {c['id']: c for c in ev['checkpoints']}
+        self.assertEqual((cps['RND']['status'], cps['RND']['grade']), ('not_reported', 'unclear'))
+        self.assertEqual(cps['RND']['evidence'], [])
+        self.assertEqual((cps['FUND']['status'], cps['FUND']['evidence']), ('not_reported', []))
+        disclosed = sq_io.normalize_candidate({
+            'id': 'coi1', 'title': 'Funded cohort', 'year': 2021,
+            'full_text': '## Methods' + NL + 'The study was funded by a national grant. The authors declare no conflict of interest.'}, 0)
+        found = sq_locate.find_evidence(disclosed, ['conflict of interest'], 'positive')
+        self.assertTrue(found and 'no conflict of interest' in found[0]['quote'])
+        ev2 = sq_eval.evaluate_candidate(disclosed, sq_io._normalize_rubric({'items': [
+            {'id': 'COI', 'question': 'Was conflict of interest disclosed?', 'keywords': ['conflict of interest']}]}))
+        self.assertEqual({c['id']: c for c in ev2['checkpoints']}['COI']['status'], 'reported')
+        cn = sq_io.normalize_candidate({'id': 'cn1', 'title': '单臂研究', 'year': 2021,
+            'full_text': '方法\n本研究无对照组，共纳入120例患者。'}, 0)
+        self.assertEqual(sq_locate.find_evidence(cn, ['对照组'], 'positive'), [])
+        risk = sq_locate.find_evidence(cn, ['high:无对照组'], 'risk')
+        self.assertTrue(risk and risk[0]['severe'])
+
+    def test_bias_domain_prefers_checkpoint_domain(self):
+        items = sq_io._normalize_rubric({'items': [
+            {'id': 'D2', 'dimension': 'design', 'question': 'Is funding disclosed?',
+             'keywords': ['funding'], 'bias_domain': 'funding'}]})
+        cand = sq_io.normalize_candidate({'id': 'bd1', 'title': 'Cohort study', 'year': 2021,
+            'full_text': '## Methods' + NL + 'The study was funded by a grant.'}, 0)
+        ev = sq_eval.evaluate_candidate(cand, items)
+        self.assertEqual(list(ev['bias_domains'].keys()), ['funding'])
+        self.assertIn('D2', ev['bias_domains']['funding']['checkpoint_ids'])
+
+    def test_rubric_dict_of_lists_and_question_aliases(self):
+        raw = {'dimensions': {
+            'design': ['Is the design described?', {'id': 'd2', 'prompt': 'Was allocation concealed?', 'keywords': ['allocation conceal']}],
+            'sample': [{'statement': 'Was sample size reported?'}]}}
+        items = sq_io._normalize_rubric(raw)
+        self.assertEqual(len(items), 3)
+        by = {i['id']: i for i in items}
+        self.assertEqual((by['design-01']['dimension'], by['design-01']['question']), ('design', 'Is the design described?'))
+        self.assertEqual((by['d2']['dimension'], by['d2']['question'], by['d2']['cue_source']),
+                         ('design', 'Was allocation concealed?', 'explicit'))
+        self.assertEqual((by['sample-01']['dimension'], by['sample-01']['question'], by['sample-01']['cue_source']),
+                         ('sample', 'Was sample size reported?', 'derived'))
+        flat = sq_io._normalize_rubric({'design': ['Is design clear?'], 'sample': ['Is sampling clear?']})
+        self.assertEqual([(i['dimension'], i['question']) for i in flat],
+                         [('design', 'Is design clear?'), ('sample', 'Is sampling clear?')])
+
+    def test_pages_aliases_contract_wrapper_and_scan_limits(self):
+        cand = sq_io.normalize_candidate({'document_id': 'doc-9', 'title': 'Paged paper',
+            'pages': [{'page': 1, 'section': 'Abstract', 'text': 'Summary only.'},
+                      {'page': 2, 'section': 'Methods', 'text': 'We randomized 90 adults with hypertension to telemonitoring.'}]}, 0)
+        self.assertEqual(cand['doc_id'], 'doc-9')
+        self.assertEqual(cand['source_kind'], 'pages')
+        self.assertEqual([b['page'] for b in cand['blocks']], [1, 2])
+        self.assertEqual(cand['availability'], 'full_text')
+        self.assertTrue(any(b['section'] == 'Methods' and 'randomized' in b['text'] for b in cand['blocks']))
+        alias = sq_io.normalize_candidate({'id': 'ex1', 'title': 'Alias paper',
+            'extracted_text': '## Methods' + NL + 'We randomized 60 adults to telemonitoring or usual care.'}, 0)
+        self.assertEqual((alias['source_kind'], alias['availability']), ('full_text', 'full_text'))
+        self.assertEqual(sq_io._contract_names({'result.json': ['case_id', 'ranking', 'risk_of_bias']}),
+                         ['case_id', 'ranking', 'risk_of_bias'])
+        self.assertEqual(sq_io._contract_names({'result': {'ranking': 'list', 'outcome_table': 'table'}}),
+                         ['ranking', 'outcome_table'])
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            (t / 'big.pdf').write_bytes(b'%PDF-1.4' + bytes([10]) + b' ' * (420 * 1024))
+            (t / 'notes.txt').write_text('x' * (420 * 1024), encoding='utf8')
+            notes = []
+            recs = sq_io._scan_input_files(t, notes)
+            joined = ';'.join(notes)
+            self.assertIn('skipped_unparseable_pdf:big.pdf', joined)
+            self.assertNotIn('skipped_large_file:big.pdf', joined)
+            self.assertIn('skipped_large_file:notes.txt', joined)
+            self.assertFalse(any(r.get('file') == 'big.pdf' for r in recs))
+
+    def test_split_sentences_handles_newline_boundaries(self):
+        sents = sq_io.split_sentences('First sentence ends here.' + NL + 'Second sentence starts here and has more words.')
+        self.assertEqual(len(sents), 2)
+        self.assertEqual(sents[0][2], 'First sentence ends here.')
+        cand = sq_io.normalize_candidate({'id': 'nl1', 'title': 'T', 'full_text': '## Methods' + NL +
+            'The trial was open-label and participants were not blinded.' + NL +
+            'The primary outcome was change in systolic blood pressure at 12 months.'}, 0)
+        ev = sq_locate.find_evidence(cand, ['open-label'], 'risk')
+        self.assertTrue(ev and ev[0]['quote'] == 'The trial was open-label and participants were not blinded.')
+
+    def test_cjk_query_glossary_and_low_overlap_fallback(self):
+        terms = sq_search.query_terms('远程监测对高血压患者血压控制的效果')
+        self.assertIn('telemonitoring', terms)
+        self.assertIn('hypertension', terms)
+        self.assertNotIn('hypertension', sq_search.query_terms('telemonitoring blood pressure'))
+        case = sq_io.normalize_case({'case_id': 'cjk1', 'research_question': '远程监测对高血压患者血压控制的效果',
+            'candidates': [
+                {'id': 'en1', 'title': 'Telemonitoring for hypertension blood pressure control', 'year': 2022,
+                 'abstract': 'Randomized trial of telemonitoring among patients with hypertension.'},
+                {'id': 'far1', 'title': 'Quantum chemistry of crystal lattices', 'year': 2022,
+                 'abstract': 'Lattice energy calculations.'}]})
+        sc = sq_search.screen_case(case)
+        by = {s['doc_id']: s for s in sc['screened']}
+        self.assertEqual(by['en1']['decision'], 'include')
+        self.assertIn('telemonitoring', by['en1']['matched_terms'])
+        self.assertEqual(by['far1']['decision'], 'borderline_review')
+        self.assertIn('cross_language_low_overlap', by['far1']['reason_codes'])
+        self.assertTrue(any('cjk_query' in n for n in sc['notes']))
+
 if __name__ == '__main__':
     unittest.main()

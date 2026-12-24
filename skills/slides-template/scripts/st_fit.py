@@ -254,3 +254,50 @@ def fit_picture(px_w, px_h, box, caption_h=0.0, mode='contain'):
             'aspect_error': round(abs((w / h) - aspect) / aspect, 5), 'ppi': round(px_w / w, 1) if known else 0,
             'mode': 'contain', 'intrinsic_known': known,
             'letterbox': {'w': round(iw - w, 4), 'h': round(ih - h, 4)}}
+def wrap_text_lines(text, width_in, pt):
+    cap = max(1.0, width_in * 72.0 / max(1.0, pt))
+    out = []
+    for para in str(text).split('\n'):
+        if not para:
+            out.append('')
+            continue
+        cur, cur_w = '', 0.0
+        for tok in _tokens(para):
+            w = text_width_em(tok)
+            if tok == ' ' and cur == '':
+                continue
+            if cur_w + w <= cap + 1e-9:
+                cur += tok
+                cur_w += w
+                continue
+            if tok == ' ':
+                out.append(cur)
+                cur, cur_w = '', 0.0
+                continue
+            if w > cap:
+                piece, piece_w = '', 0.0
+                for ch in tok:
+                    cw = char_em(ch)
+                    if piece and piece_w + cw > cap + 1e-9:
+                        out.append(piece)
+                        piece, piece_w = '', 0.0
+                    piece += ch
+                    piece_w += cw
+                cur, cur_w = piece, piece_w
+                continue
+            out.append(cur)
+            cur, cur_w = tok, w
+        out.append(cur)
+    return out or ['']
+
+
+def pick_contrast_color(candidates, bg='FFFFFF', threshold=4.5):
+    cands = [normalize_hex(c) for c in candidates if c]
+    for c in cands:
+        r = contrast_ratio(c, bg)
+        if r >= threshold - 1e-6:
+            return c, r, False
+    white_r, black_r = contrast_ratio('FFFFFF', bg), contrast_ratio('000000', bg)
+    if white_r >= black_r:
+        return 'FFFFFF', white_r, True
+    return '000000', black_r, True

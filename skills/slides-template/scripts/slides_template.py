@@ -7,7 +7,7 @@ import st_fit as F
 import st_build as B
 import st_check as K
 
-VERSION = '1.0.0'
+VERSION = '1.1.0'
 TASK_TITLE = 'Academic Presentation Template and Layout Adaptation'
 ROLES = ('title', 'outline', 'section', 'content', 'figure', 'table', 'two-col', 'summary', 'closing')
 
@@ -25,11 +25,26 @@ def _read_text(p):
 def _find_file(base, rel):
     if not rel:
         return None
-    p = Path(str(rel))
-    cands = [p] if p.is_absolute() else [base / p, Path('/input') / p, base / 'input' / p]
+    try:
+        p = Path(str(rel))
+    except Exception:
+        return None
+    b = Path(base)
+    cands = [p] if p.is_absolute() else [b / p, b / 'assets' / p, b / 'input' / p, Path('/input') / p]
     for c in cands:
         if c.is_file():
             return c
+    if not p.is_absolute():
+        want = p.name.lower()
+        for d in (b, b / 'assets', b / 'input', Path('/input')):
+            if not d.is_dir():
+                continue
+            try:
+                for c in sorted(d.rglob('*')):
+                    if c.is_file() and c.name.lower() == want:
+                        return c
+            except Exception:
+                continue
     return None
 
 
@@ -40,6 +55,27 @@ def _rel(base, path):
         return Path(path).name
 
 
+def _norm_contract(oc):
+    if isinstance(oc, dict):
+        out = dict(oc)
+        fields = oc.get('required_fields')
+        if fields is None:
+            fields = oc.get('fields') if oc.get('fields') is not None else oc.get('required')
+        if isinstance(fields, str):
+            fields = [fields]
+        out['required_fields'] = [str(x) for x in (fields or []) if isinstance(x, (str, int))]
+        return out
+    if isinstance(oc, list):
+        return {'required_fields': [str(x) for x in oc if isinstance(x, (str, int))]}
+    return {}
+
+
+def _short_val(v):
+    if isinstance(v, dict):
+        v = v.get('path') or v.get('file') or v
+    return str(v)[:160]
+
+
 def load_case(case_path):
     case_path = Path(case_path)
     if not case_path.is_file():
@@ -48,22 +84,27 @@ def load_case(case_path):
     if not isinstance(case, dict):
         raise ValueError('case.json must be a JSON object')
     base = case_path.parent
-    cons = dict(case.get('constraints') or {})
+    raw_cons = case.get('constraints')
+    cons = dict(raw_cons) if isinstance(raw_cons, dict) else {}
     for k in ('audience', 'minutes', 'slide_count', 'max_slides', 'footer_text', 'language',
               'min_body', 'min_title', 'min_ppi', 'min_figure_height', 'renderer'):
         if k in case and k not in cons:
             cons[k] = case[k]
+    missing = []
     tpl_spec = case.get('template_pptx') or case.get('template') or case.get('layout_template') or case.get('template_path')
     tpl_path, tpl_inline = None, None
     if isinstance(tpl_spec, dict):
         if tpl_spec.get('path') or tpl_spec.get('file'):
             tpl_path = _find_file(base, tpl_spec.get('path') or tpl_spec.get('file'))
-        elif 'layouts' in tpl_spec or 'theme' in tpl_spec or 'slide_size' in tpl_spec:
+        elif 'layouts' in tpl_spec or 'theme' in tpl_spec or 'slide_size' in tpl_spec or 'size' in tpl_spec:
             tpl_inline = tpl_spec
     elif tpl_spec:
         tpl_path = _find_file(base, tpl_spec)
+    if tpl_spec is not None and tpl_path is None and tpl_inline is None:
+        missing.append({'field': 'template', 'value': _short_val(tpl_spec)})
     deck_inline = None
     deck_path = None
+    declared_deck = None
     for k in ('source_deck', 'starting_deck', 'deck_pptx', 'source_pptx', 'deck', 'source_file'):
         v = case.get(k)
         if isinstance(v, list):
@@ -74,10 +115,12 @@ def load_case(case_path):
                 deck_inline = v
                 break
             if v.get('path') or v.get('file'):
+                declared_deck = declared_deck or v
                 deck_path = _find_file(base, v.get('path') or v.get('file'))
                 if deck_path:
                     break
         if isinstance(v, str) and v:
+            declared_deck = declared_deck or v
             deck_path = _find_file(base, v)
             if deck_path:
                 break
@@ -85,22 +128,30 @@ def load_case(case_path):
         v = case.get('slides')
         if isinstance(v, list):
             deck_inline = {'slides': v}
+        elif declared_deck is not None:
+            missing.append({'field': 'deck', 'value': _short_val(declared_deck)})
     paper_path = None
+    declared_paper = None
     for k in ('paper', 'material', 'paper_path', 'source_md', 'manuscript'):
         v = case.get(k)
         if isinstance(v, str) and v:
+            declared_paper = declared_paper or v
             paper_path = _find_file(base, v)
             if paper_path:
                 break
         elif isinstance(v, dict) and (v.get('path') or v.get('file')):
+            declared_paper = declared_paper or v
             paper_path = _find_file(base, v.get('path') or v.get('file'))
             if paper_path:
                 break
     paper_text = case.get('paper_text') if isinstance(case.get('paper_text'), str) else None
+    if declared_paper is not None and paper_path is None and paper_text is None:
+        missing.append({'field': 'paper', 'value': _short_val(declared_paper)})
     return {'case_id': case.get('case_id') or case.get('id') or 'unknown-case', 'case': case, 'base': base,
-            'constraints': cons, 'output_contract': case.get('output_contract') or {},
+            'constraints': cons, 'output_contract': _norm_contract(case.get('output_contract')),
             'template_path': tpl_path, 'template_inline': tpl_inline, 'deck_path': deck_path,
-            'deck_inline': deck_inline, 'paper_path': paper_path, 'paper_text': paper_text}
+            'deck_inline': deck_inline, 'paper_path': paper_path, 'paper_text': paper_text,
+            'missing_inputs': missing}
 
 
 def _bullets(v):
@@ -118,7 +169,11 @@ def _norm_table(t):
     if not isinstance(t, dict):
         return None
     rows = t.get('rows') or []
-    headers = t.get('headers') or t.get('header')
+    if isinstance(rows, dict):
+        rows = []
+    headers = t.get('headers') if t.get('headers') is not None else t.get('header')
+    if isinstance(headers, str):
+        headers = [headers]
     if headers is None and rows:
         headers, rows = rows[0], rows[1:]
     headers = [str(x) for x in (headers or [])]
@@ -132,7 +187,8 @@ def _norm_table(t):
 
 
 def _norm_slide(s, idx, base, extra_dirs=()):
-    s = s or {}
+    if not isinstance(s, dict):
+        s = {}
     role = str(s.get('role') or s.get('type') or 'content').lower()
     if role in ('cover', 'opening'):
         role = 'title'
@@ -142,6 +198,8 @@ def _norm_slide(s, idx, base, extra_dirs=()):
         role = 'content'
     figs = []
     raw_figs = s.get('figures') if s.get('figures') is not None else s.get('images')
+    if isinstance(raw_figs, (str, dict)):
+        raw_figs = [raw_figs]
     for f in (raw_figs or []):
         if isinstance(f, str):
             f = {'path': f}
@@ -160,7 +218,10 @@ def _norm_slide(s, idx, base, extra_dirs=()):
                 break
         figs.append(d)
     ev = []
-    for e in (s.get('evidence') or s.get('sources') or []):
+    raw_ev = s.get('evidence') if s.get('evidence') is not None else s.get('sources')
+    if isinstance(raw_ev, (str, dict)):
+        raw_ev = [raw_ev]
+    for e in (raw_ev or []):
         if isinstance(e, str):
             ev.append({'locator': e, 'quote': None})
         elif isinstance(e, dict):
@@ -173,9 +234,25 @@ def _norm_slide(s, idx, base, extra_dirs=()):
             'evidence': ev}
 
 
+_ABBR_RE = re.compile(r'(?i)(?:\bfig|\bfigs|\btab|\btable|\beq|\beqs|\bet al|\be\.g|\bi\.e|\bvs|\bno|\bdr|\bmr|\bms|\bprof)\.$')
+
+
 def _sentences(text, limit=8):
     parts = re.split(r'(?<=[.!?\u3002\uff01\uff1f])\s+', (text or '').strip())
-    return [p.strip() for p in parts if len(p.strip()) >= 8][:limit]
+    out, buf = [], ''
+    for p in parts:
+        p = p.strip()
+        if not p:
+            continue
+        buf = (buf + ' ' + p) if buf else p
+        if _ABBR_RE.search(buf):
+            continue
+        if len(buf) >= 8:
+            out.append(buf)
+        buf = ''
+    if buf and len(buf) >= 8:
+        out.append(buf)
+    return out[:limit]
 
 
 def deck_from_paper(paper, caseinfo, max_slides=12):
@@ -194,7 +271,10 @@ def deck_from_paper(paper, caseinfo, max_slides=12):
     for s in h2:
         if re.search(r'(?i)reference|acknowledg|\u53c2\u8003\u6587\u732e|\u81f4\u8c22', s['title']):
             continue
-        sents = _sentences(s['text'])
+        raw_sents = _sentences(s['text'])
+        sents = [x for x in raw_sents if not K.REF_RE.search(x)]
+        if not sents and raw_sents:
+            sents = [K.REF_RE.sub('the figure', x) for x in raw_sents]
         if not sents:
             continue
         claim = sents[0] if sents[0] in paper['flat'] else None
@@ -310,6 +390,53 @@ def _dangling_refs(plan):
     return sorted(set(res))
 
 
+def _inh_count(ps):
+    n = 0
+    refs = []
+    t = ps.get('title') or {}
+    if t.get('inherited'):
+        n += 1
+        refs.append('%s:%s' % (t.get('ph_type') or 'title', t.get('ph_idx') or '0'))
+    sub = ps.get('subtitle')
+    if sub and sub.get('inherited'):
+        n += 1
+        refs.append('%s:%s' % (sub.get('ph_type') or 'subTitle', sub.get('ph_idx') or '0'))
+    body = ps.get('body') or {}
+    if body.get('mode') in ('ph', 'two-col-ph'):
+        for part in body.get('parts') or []:
+            if part.get('ph_idx') is not None:
+                n += 1
+                refs.append('body:%s' % part.get('ph_idx'))
+    ftr = ps.get('footer') or {}
+    if ftr.get('inherited'):
+        n += 1
+        refs.append('%s:%s' % (ftr.get('ph_type') or 'ftr', ftr.get('ph_idx') or '0'))
+    sn = ps.get('slidenum') or {}
+    if sn.get('inherited'):
+        n += 1
+        refs.append('%s:%s' % (sn.get('ph_type') or 'sldNum', sn.get('ph_idx') or '0'))
+    return n, refs
+
+
+def _layout_entry(ps):
+    n_inh, refs = _inh_count(ps)
+    return {'slide_index': ps['index'], 'role': ps['role'], 'layout_name': ps['layout']['name'],
+            'layout_type': ps['layout']['type'], 'layout_score': ps['layout']['match_score'],
+            'layout_fallback': ps['layout']['fallback_used'],
+            'body_mode': (ps.get('body') or {}).get('mode'),
+            'title_pt': ps['title']['pt'], 'title_lines': ps['title']['lines'],
+            'title_shortened': ps['title']['shortened'],
+            'title_inherited': bool(ps['title'].get('inherited')),
+            'subtitle_inherited': bool((ps.get('subtitle') or {}).get('inherited')),
+            'body_pt': [p['pt'] for p in (ps['body']['parts'] if ps.get('body') else [])],
+            'claim_pt': ps['claim']['pt'] if ps.get('claim') else None,
+            'figure_count': len(ps.get('figures') or []),
+            'table_cells': len((ps.get('table') or {}).get('cells') or []),
+            'footer_inherited': bool((ps.get('footer') or {}).get('inherited')),
+            'slidenum_inherited': bool(ps['slidenum'].get('inherited')),
+            'inherited_placeholders': n_inh, 'inherited_refs': refs}
+
+
 def execute(case_path, outdir, renderer='auto'):
     import st_plan as P
     out = Path(outdir)
@@ -322,10 +449,23 @@ def execute(case_path, outdir, renderer='auto'):
               'status': 'partial', 'output_contract': info['output_contract']}
     C.save_json(out / 'result.json', result)
     paper = None
+    material_info = None
     if info['paper_text'] is not None:
-        paper = C.parse_paper_text(info['paper_text'], 'material.md')
+        mt = str(info['paper_text'])
+        paper = C.ensure_paper_sections(C.parse_paper_text(mt, 'material.md'))
+        material_info = {'format': 'inline_text', 'method': 'case.paper_text', 'chars': len(mt),
+                         'sections': len(paper['sections']), 'synthetic_sections': bool(paper.get('synthetic'))}
     elif info['paper_path'] is not None:
-        paper = C.parse_paper_text(_read_text(info['paper_path']), Path(info['paper_path']).name)
+        ppath = Path(info['paper_path'])
+        ex = C.extract_paper_bytes(ppath.read_bytes(), ppath.name)
+        if ex.get('chars', 0) >= 40:
+            txt = ex['text'].replace('\r\n', '\n').replace('\r', '\n')
+            paper = C.ensure_paper_sections(C.parse_paper_text(txt, ppath.name))
+            material_info = {'format': ex['format'], 'method': ex['method'], 'chars': ex['chars'],
+                             'sections': len(paper['sections']), 'synthetic_sections': bool(paper.get('synthetic'))}
+        else:
+            material_info = {'format': ex.get('format'), 'method': ex.get('method'), 'chars': ex.get('chars', 0),
+                             'sections': 0, 'error': 'material_unparsed'}
     tpl_spec = info['template_inline']
     tpl_path = info['template_path']
     if tpl_path is not None:
@@ -371,20 +511,11 @@ def execute(case_path, outdir, renderer='auto'):
                                   'evidence': [{'locator': e['locator'], 'quote': e['quote'], 'quote_verified': e['quote_verified']} for e in ps.get('evidence') or []]})
     layout_rep = {'case_id': case_id, 'template': template.get('name'), 'ladder': plan['ladder'],
                   'constraints': plan['constraints'], 'footer': plan['footer'], 'slide_count': len(plan['slides']),
-                  'slides': [{'slide_index': ps['index'], 'role': ps['role'], 'layout_name': ps['layout']['name'],
-                              'layout_type': ps['layout']['type'], 'layout_score': ps['layout']['match_score'],
-                              'layout_fallback': ps['layout']['fallback_used'],
-                              'title_pt': ps['title']['pt'], 'title_lines': ps['title']['lines'],
-                              'title_shortened': ps['title']['shortened'],
-                              'body_pt': [p['pt'] for p in (ps['body']['parts'] if ps.get('body') else [])],
-                              'claim_pt': ps['claim']['pt'] if ps.get('claim') else None,
-                              'figure_count': len(ps.get('figures') or []),
-                              'table_cells': len((ps.get('table') or {}).get('cells') or []),
-                              'footer_inherited': bool((ps.get('footer') or {}).get('inherited')),
-                              'slidenum_inherited': bool(ps['slidenum'].get('inherited'))} for ps in plan['slides']],
+                  'slides': [_layout_entry(ps) for ps in plan['slides']],
                   'placeholder_gaps': plan['gaps'], 'shortened_texts': plan['shortened'],
                   'moved_to_notes': plan['moved_to_notes'], 'changes': plan['changes'],
-                  'dropped_slides': plan['dropped_slides'], 'uncertainty': plan['uncertainty']}
+                  'dropped_slides': plan['dropped_slides'], 'split_slides': plan.get('split_slides') or [],
+                  'uncertainty': plan['uncertainty']}
     tpl_entries = _layout_entries(template)
     dp = C.parse_pptx_template(out / 'deck.pptx')
     deck_sha = {l['part']: l['sha256'] for l in dp['layouts']}
@@ -396,7 +527,10 @@ def execute(case_path, outdir, renderer='auto'):
                        'size': template['size'],
                        'theme': {'major_font': template['theme'].get('major_font'),
                                  'minor_font': template['theme'].get('minor_font'),
+                                 'major_ea': template['theme'].get('major_ea'),
+                                 'minor_ea': template['theme'].get('minor_ea'),
                                  'colors': template['theme'].get('colors')},
+                       'font_plan': plan.get('font_plan'), 'color_plan': plan.get('palette'),
                        'layout_count': len(tpl_entries), 'layouts': tpl_entries, 'ladder': plan['ladder'],
                        'inheritance': inherit, 'placeholder_gaps': plan['gaps'],
                        'layout_assignment': [{'slide_index': ps['index'], 'role': ps['role'],
@@ -407,16 +541,28 @@ def execute(case_path, outdir, renderer='auto'):
                      'dangling_refs': _dangling_refs(plan),
                      'min_ppi': float(plan['constraints'].get('min_ppi', plan['ladder'].get('min_ppi', 120))),
                      'min_figure_height': float(plan['constraints'].get('min_figure_height', plan['ladder'].get('min_figure_height', 2.0)))}
-    evidence_map = {'case_id': case_id,
-                    'material': ({'file': 'material.txt', 'name': paper['name'], 'sha256': C.sha_file(out / 'material.txt')}
-                                 if paper is not None else None),
+    if paper is not None:
+        mat_entry = {'file': 'material.txt', 'name': paper['name'], 'sha256': C.sha_file(out / 'material.txt'),
+                     'format': material_info.get('format'), 'method': material_info.get('method'),
+                     'chars': material_info.get('chars'), 'sections': material_info.get('sections'),
+                     'synthetic_sections': bool(material_info.get('synthetic_sections')),
+                     'locator_scheme': 'paper.md#<section-id>; ids are parsed headings or synthetic section anchors (sec-N)'}
+    elif material_info is not None:
+        mat_entry = {'file': None, 'format': material_info.get('format'), 'method': material_info.get('method'),
+                     'chars': material_info.get('chars', 0), 'sections': 0, 'error': 'material_unparsed'}
+    else:
+        mat_entry = None
+    evidence_map = {'case_id': case_id, 'material': mat_entry,
                     'slides': [{'slide_index': ps['index'], 'title': ps['title']['text'], 'role': ps['role'],
-                                'evidence': ps.get('evidence') or []} for ps in plan['slides']]}
+                                'evidence': ps.get('evidence') or [],
+                                'elements': ps.get('elements') or []} for ps in plan['slides']]}
     (out / 'media').mkdir(parents=True, exist_ok=True)
     for f in plan['figures']:
         (out / 'media' / f['out_name']).write_bytes(plan['media'][f['part_name']])
     B.preview_html(plan, plan['media'], out / 'preview.html', template)
-    render_record = _make_render(out, out / 'deck.pptx', out / 'preview.html', renderer)
+    import st_render as R
+    preview_meta = R.render_preview_pdf(plan, template, plan['media'], out / 'preview.pdf')
+    render_record = _make_render(out, out / 'deck.pptx', out / 'preview.html', renderer, preview=preview_meta)
     C.save_json(out / 'outline.json', outline)
     C.save_json(out / 'layout_report.json', layout_rep)
     C.save_json(out / 'template_report.json', template_report)
@@ -469,18 +615,29 @@ def execute(case_path, outdir, renderer='auto'):
     if plan['uncertainty'].get('layout_fallbacks'):
         unc.append({'kind': 'layout_fallback',
                     'detail': '%d slides used a non-optimal layout (see placeholder_gaps)' % len(plan['uncertainty']['layout_fallbacks'])})
+    for mi in info.get('missing_inputs') or []:
+        unc.append({'kind': 'input_missing', 'field': mi.get('field'),
+                    'detail': 'declared %s path was not found: %s' % (mi.get('field'), mi.get('value'))})
+    if material_info and paper is None:
+        unc.append({'kind': 'material_unparsed',
+                    'detail': '%s material could not be parsed into text (%s, %s chars); no material.txt written and citations fall back to the source deck' % (
+                        material_info.get('format'), material_info.get('method'), material_info.get('chars'))})
     if not render_record.get('is_office_render'):
-        unc.append({'kind': 'render_non_office', 'detail': 'soffice/libreoffice not available; only HTML fallback preview was generated, not pixel-accurate Office rendering'})
-    limitations = ['rendering is an HTML fallback unless LibreOffice/soffice is available; HTML preview is not pixel-accurate Office rendering',
+        unc.append({'kind': 'render_non_office', 'detail': 'soffice/libreoffice not available; preview.html and deterministic vector preview.pdf were generated for layout inspection, not pixel-accurate Office rendering'})
+    limitations = ['preview.html and preview.pdf are deterministic layout approximations; preview.pdf is a vector preview rendered by this skill, not a PowerPoint/LibreOffice export (use --renderer soffice for an Office PDF when LibreOffice is installed)',
                    'text fit relies on deterministic character-width estimates, not real font metrics; check final line breaks in PowerPoint/WPS',
                    'pptx template placeholders without explicit layout/master xfrm fall back to explicit boxes recorded in placeholder_gaps',
-                   'images are embedded unchanged; unsupported formats are skipped and reported in uncertainty']
+                   'images are embedded unchanged; unsupported formats are skipped and reported in uncertainty',
+                   'pdf/docx material extraction is heuristic (content streams + ToUnicode maps); scanned, encrypted or image-only PDFs are reported as material_unparsed',
+                   'CJK runs use the theme East Asian font or a Microsoft YaHei fallback; preview.pdf draws CJK text with the STSong-Light CID font']
     status = 'complete'
     if plan['uncertainty'].get('missing_figures') or plan['uncertainty'].get('unverified_quotes'):
         status = 'partial'
+    if info.get('missing_inputs') or (material_info and paper is None):
+        status = 'partial'
     if not plan['slides']:
         status = 'needs_input'
-    files = ['deck.pptx', 'naive_deck.pptx', 'preview.html', 'outline.json', 'layout_report.json', 'template_report.json',
+    files = ['deck.pptx', 'naive_deck.pptx', 'preview.html', 'preview.pdf', 'outline.json', 'layout_report.json', 'template_report.json',
              'figure_report.json', 'evidence_map.json', 'render_record.json', 'naive_comparison.json']
     if paper is not None:
         files.append('material.txt')
@@ -498,20 +655,28 @@ def execute(case_path, outdir, renderer='auto'):
     result.update({'case_id': case_id, 'task': TASK_TITLE, 'skill': 'slides-template', 'version': VERSION, 'status': status,
                    'template': {'name': template.get('name'), 'kind': template.get('kind'), 'size': template['size'],
                                 'theme': {'major_font': template['theme'].get('major_font'),
-                                          'minor_font': template['theme'].get('minor_font')}},
+                                          'minor_font': template['theme'].get('minor_font'),
+                                          'major_ea': template['theme'].get('major_ea'),
+                                          'minor_ea': template['theme'].get('minor_ea')}},
                    'source': plan['source'], 'deck': built, 'slide_count': len(outline['slides']),
                    'figures': len(plan['figures']), 'tables': len(plan['tables']),
+                   'material': material_info,
+                   'font_plan': plan.get('font_plan'), 'color_plan': plan.get('palette'),
                    'render': {'mode': render_record.get('mode'), 'is_office_render': render_record.get('is_office_render'),
-                              'html': 'preview.html', 'pdf': (render_record.get('pdf') or {}).get('file')},
+                              'html': 'preview.html', 'pdf': (render_record.get('pdf') or {}).get('file'),
+                              'pdf_office_render': bool((render_record.get('pdf') or {}).get('office_render')),
+                              'preview_pdf': 'preview.pdf'},
                    'metrics': metrics,
                    'naive_comparison': {'file': 'naive_comparison.json', 'naive': naive_cmp['naive']['metrics'],
                                         'adapted': {k: naive_cmp['adapted']['metrics'][k] for k in ('overflow_boxes', 'below_floor', 'distorted_images', 'footer_missing')},
                                         'deltas': naive_cmp['deltas']},
                    'deliverables': deliv, 'uncertainty': unc, 'changes': plan['changes'], 'limitations': limitations,
                    'output_contract': info['output_contract']})
-    aliases = {'slides': outline['slides'], 'layout_report': layout_rep, 'template_report': template_report,
-               'figure_report': figure_report, 'evidence_map': evidence_map, 'render_record': render_record,
-               'naive_comparison_full': naive_cmp, 'template_layouts': tpl_entries}
+    aliases = {'slides': outline['slides'], 'outline': outline, 'layout_report': layout_rep,
+               'template_report': template_report, 'figure_report': figure_report, 'evidence_map': evidence_map,
+               'render_record': render_record, 'naive_comparison_full': naive_cmp, 'template_layouts': tpl_entries,
+               'material': material_info, 'font_plan': plan.get('font_plan'), 'color_plan': plan.get('palette'),
+               'preview': 'preview.pdf', 'deck_pptx': 'deck.pptx', 'naive_comparison_file': 'naive_comparison.json'}
     for f in (info['output_contract'].get('required_fields') or []):
         if f not in result:
             result[f] = aliases.get(f)
@@ -527,21 +692,34 @@ def execute(case_path, outdir, renderer='auto'):
     return result
 
 
-def _make_render(out, deck_path, html_path, renderer='auto'):
+def _make_render(out, deck_path, html_path, renderer='auto', preview=None):
+    out = Path(out)
+    html_name = Path(html_path).name
     rec = {'deck': Path(deck_path).name, 'pptx_sha256': C.sha_file(deck_path),
            'renderer': renderer, 'mode': 'html_fallback', 'is_office_render': False, 'office_tool': None,
-           'pdf': None, 'html': {'file': Path(html_path).name, 'sha256': C.sha_file(html_path)},
-           'note': 'HTML fallback preview approximates layout only; it is not a pixel-accurate PowerPoint/LibreOffice render'}
+           'pdf': None, 'html': {'file': html_name, 'sha256': C.sha_file(html_path)},
+           'note': 'preview.html approximates layout only; it is not a pixel-accurate PowerPoint/LibreOffice render'}
+    if preview:
+        rec['mode'] = 'preview_pdf'
+        rec['pdf'] = {'file': preview.get('file'), 'sha256': preview.get('sha256'), 'bytes': preview.get('bytes'),
+                      'pages': preview.get('pages'), 'kind': preview.get('kind', 'deterministic_vector_preview'),
+                      'office_render': False, 'marker': preview.get('marker')}
+        rec['note'] = ('preview.html and the deterministic vector preview.pdf are layout approximations for inspection; '
+                       'they are not a pixel-accurate PowerPoint/LibreOffice render')
     if renderer in ('auto', 'soffice', 'libreoffice', 'office'):
         tool = shutil.which('soffice') or shutil.which('libreoffice')
         if tool:
             try:
                 proc = subprocess.run([tool, '--headless', '--convert-to', 'pdf', '--outdir', str(out), str(deck_path)],
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=240)
-                pdf = Path(out) / (Path(deck_path).stem + '.pdf')
+                pdf = out / (Path(deck_path).stem + '.pdf')
                 if proc.returncode == 0 and pdf.is_file() and pdf.stat().st_size > 200:
+                    if preview and rec.get('pdf') and pdf.name != rec['pdf'].get('file'):
+                        rec['fallback_preview'] = dict(rec['pdf'])
                     rec.update({'mode': 'office_pdf', 'is_office_render': True, 'office_tool': Path(tool).name,
-                                'pdf': {'file': pdf.name, 'sha256': C.sha_file(pdf), 'bytes': pdf.stat().st_size}})
+                                'pdf': {'file': pdf.name, 'sha256': C.sha_file(pdf), 'bytes': pdf.stat().st_size,
+                                        'office_render': True, 'renderer': Path(tool).name},
+                                'note': 'pdf is a LibreOffice/PowerPoint export of deck.pptx; preview.html is a lightweight layout preview'})
                 else:
                     rec['office_error'] = 'soffice conversion failed (exit %s)' % proc.returncode
             except Exception as exc:
@@ -575,9 +753,10 @@ def main(argv=None):
         if args.case:
             i = load_case(args.case)
             res['case'] = {'case_id': i['case_id'], 'constraints': i['constraints'],
-                           'template': ('inline' if i['template_inline'] else (str(i['template_path']) if i['template_path'] else None)),
-                           'deck': ('inline' if i['deck_inline'] else (str(i['deck_path']) if i['deck_path'] else None)),
-                           'paper': ('inline' if i['paper_text'] is not None else (str(i['paper_path']) if i['paper_path'] else None))}
+                           'template': ('inline' if i['template_inline'] else (_rel(i['base'], i['template_path']) if i['template_path'] else None)),
+                           'deck': ('inline' if i['deck_inline'] else (_rel(i['base'], i['deck_path']) if i['deck_path'] else None)),
+                           'paper': ('inline' if i['paper_text'] is not None else (_rel(i['base'], i['paper_path']) if i['paper_path'] else None)),
+                           'missing_inputs': i.get('missing_inputs', [])}
         if args.template:
             t = C.load_template(Path(args.template), None)
             res['template'] = {'name': t['name'], 'kind': t['kind'], 'size': t['size'], 'theme': t['theme'],

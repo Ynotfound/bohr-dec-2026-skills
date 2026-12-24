@@ -22,11 +22,11 @@ def xfrm(box):
         C.in_to_emu(box['x']), C.in_to_emu(box['y']), C.in_to_emu(max(0.05, box['w'])), C.in_to_emu(max(0.05, box['h'])))
 
 
-def rpr(pt, color, bold=False, font=None, tag='a:rPr'):
+def rpr(pt, color, bold=False, font=None, tag='a:rPr', ea=None):
     s = '<%s lang="en-US" sz="%d" b="%d" dirty="0">' % (tag, int(round(pt * 100)), 1 if bold else 0)
     s += '<a:solidFill><a:srgbClr val="%s"/></a:solidFill>' % C.normalize_hex(color)
     if font:
-        s += '<a:latin typeface="%s"/><a:ea typeface="%s"/>' % (esc(font), esc(font))
+        s += '<a:latin typeface="%s"/><a:ea typeface="%s"/>' % (esc(font), esc(ea or font))
     return s + '</%s>' % tag
 
 
@@ -42,7 +42,7 @@ def txbody(paras, anchor='t', insets=True):
             ppr += '<a:buNone/>'
         ppr += '</a:pPr>'
         txt = p.get('text', '')
-        run = '<a:r>%s<a:t>%s</a:t></a:r>' % (rpr(p.get('pt', 18), p.get('color', '000000'), p.get('bold', False), p.get('font')), esc(txt))
+        run = '<a:r>%s<a:t>%s</a:t></a:r>' % (rpr(p.get('pt', 18), p.get('color', '000000'), p.get('bold', False), p.get('font'), ea=p.get('ea')), esc(txt))
         out.append('<a:p>%s%s</a:p>' % (ppr, run))
     out.append('</p:txBody>')
     return ''.join(out)
@@ -72,15 +72,15 @@ def sp_ph(sid, name, ptype, pidx, paras, anchor='t'):
     return _ph_open(sid, name, ptype, pidx) + txbody(paras, anchor) + '</p:sp>'
 
 
-def sp_num(sid, name, ptype, pidx, num, color, font, align='r', pt=10):
+def sp_num(sid, name, ptype, pidx, num, color, font, align='r', pt=10, ea=None):
     fld = ('<a:p><a:pPr algn="%s"/><a:fld id="{B4B3B1A0-0000-4000-8000-%012d}" type="slidenum">%s<a:t>%d</a:t></a:fld></a:p>'
-           % (align, num, rpr(pt, color, False, font), num))
+           % (align, num, rpr(pt, color, False, font, ea=ea), num))
     return _ph_open(sid, name, ptype, pidx) + '<p:txBody><a:bodyPr wrap="square" anchor="ctr"/><a:lstStyle/>' + fld + '</p:txBody></p:sp>'
 
 
-def sp_num_box(sid, name, box, num, color, font, align='r', pt=10):
+def sp_num_box(sid, name, box, num, color, font, align='r', pt=10, ea=None):
     fld = ('<a:p><a:pPr algn="%s"/><a:fld id="{B4B3B1A0-0000-4000-8000-%012d}" type="slidenum">%s<a:t>%d</a:t></a:fld></a:p>'
-           % (align, num, rpr(pt, color, False, font), num))
+           % (align, num, rpr(pt, color, False, font, ea=ea), num))
     return ('<p:sp><p:nvSpPr><p:cNvPr id="%d" name="%s"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'
             '<p:spPr>%s<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>'
             '<p:txBody><a:bodyPr wrap="square" lIns="91440" tIns="45720" rIns="91440" bIns="45720" anchor="b"><a:normAutofit/></a:bodyPr><a:lstStyle/>%s</p:txBody></p:sp>'
@@ -100,6 +100,8 @@ def theme_xml(theme):
     d.update(theme.get('colors') or {})
     clr = ''.join('<a:%s><a:srgbClr val="%s"/></a:%s>' % (k, C.normalize_hex(d.get(k, '808080')), k) for k in order)
     major, minor = esc(theme.get('major_font', 'Calibri')), esc(theme.get('minor_font', 'Calibri'))
+    major_ea = esc(theme.get('major_ea') or 'Microsoft YaHei')
+    minor_ea = esc(theme.get('minor_ea') or 'Microsoft YaHei')
     fill = '<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>'
     ln = '<a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln>'
     return (HEAD + '<a:theme xmlns:a="%s" name="st-theme"><a:themeElements><a:clrScheme name="st">%s</a:clrScheme>'
@@ -108,7 +110,7 @@ def theme_xml(theme):
             '<a:fmtScheme name="st"><a:fillStyleLst>%s%s%s</a:fillStyleLst><a:lnStyleLst>%s%s%s</a:lnStyleLst>'
             '<a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>'
             '<a:bgFillStyleLst>%s%s%s</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>' % (
-                A_NS, clr, major, major, minor, minor, fill, fill, fill, ln, ln, ln, fill, fill, fill))
+                A_NS, clr, major, major_ea, minor, minor_ea, fill, fill, fill, ln, ln, ln, fill, fill, fill))
 
 
 def layout_xml(layout, theme):
@@ -123,10 +125,11 @@ def layout_xml(layout, theme):
         is_title = t in ('title', 'ctrTitle')
         pt = {'title': 32, 'ctrTitle': 36, 'subTitle': 18, 'body': 20, 'obj': 20, 'pic': 12, 'ftr': 10, 'sldNum': 10}.get(t, 18)
         font = major if is_title else minor
+        ea_font = (theme.get('major_ea') or 'Microsoft YaHei') if is_title else (theme.get('minor_ea') or 'Microsoft YaHei')
         ph = '<p:ph type="%s"%s/>' % (t, '' if str(p.get('idx', '0')) in ('0', '') else ' idx="%s"' % p['idx'])
         algn = 'ctr' if t in ('ctrTitle', 'subTitle') else 'l'
         lst = ('<a:lstStyle><a:lvl1pPr algn="%s"><a:defRPr sz="%d"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill>'
-               '<a:latin typeface="%s"/><a:ea typeface="%s"/></a:defRPr></a:lvl1pPr></a:lstStyle>' % (algn, pt * 100, esc(font), esc(font)))
+               '<a:latin typeface="%s"/><a:ea typeface="%s"/></a:defRPr></a:lvl1pPr></a:lstStyle>' % (algn, pt * 100, esc(font), esc(ea_font)))
         shapes.append('<p:sp><p:nvSpPr><p:cNvPr id="%d" name="%s"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr>%s</p:nvPr></p:nvSpPr>'
                       '<p:spPr>%s</p:spPr><p:txBody><a:bodyPr wrap="square" anchor="%s"><a:normAutofit/></a:bodyPr>%s<a:p><a:endParaRPr lang="en-US"/></a:p></p:txBody></p:sp>'
                       % (sid, esc(p.get('name') or ('%s Placeholder' % t)), ph, xfrm(geo), 'ctr' if t in ('ctrTitle', 'subTitle') else 't', lst))
@@ -203,15 +206,19 @@ def template_package(template, template_path=None):
     return {'parts': parts, 'masters': [(mpart, layout_parts)], 'theme_part': 'ppt/theme/theme1.xml'}
 
 
-def slide_xml(template, slide, slide_no, naive=False):
+def slide_xml(template, slide, slide_no, naive=False, palette=None):
     theme = template['theme']
     colors = theme['colors']
+    pal = palette or {}
     major, minor = theme.get('major_font', 'Calibri'), theme.get('minor_font', 'Calibri')
-    tx = colors.get('tx1') or colors.get('dk1', '1F2933')
-    accent = colors.get('accent1', '1F4E79')
-    muted = colors.get('dk2', '3E4C59')
+    tx = pal.get('text') or colors.get('tx1') or colors.get('dk1', '1F2933')
+    accent = pal.get('accent') or colors.get('accent1', '1F4E79')
+    muted = pal.get('muted') or colors.get('dk2', '3E4C59')
+    hdr_fill = pal.get('table_header_fill') or colors.get('lt2', 'F5F7FA')
     title_font = 'Calibri' if naive else major
     body_font = 'Calibri' if naive else minor
+    title_ea = 'Microsoft YaHei' if naive else (theme.get('major_ea') or 'Microsoft YaHei')
+    body_ea = 'Microsoft YaHei' if naive else (theme.get('minor_ea') or 'Microsoft YaHei')
     title_color = '000000' if naive else tx
     sps = []
     rid_targets = []
@@ -227,31 +234,31 @@ def slide_xml(template, slide, slide_no, naive=False):
 
     t = slide.get('title')
     if t:
-        paras = [{'text': t['text'], 'pt': t['pt'], 'bold': True, 'color': title_color, 'font': title_font, 'align': t.get('align', 'l')}]
-        if naive:
+        paras = [{'text': t['text'], 'pt': t['pt'], 'bold': True, 'color': title_color, 'font': title_font, 'ea': title_ea, 'align': t.get('align', 'l')}]
+        lay = slide.get('layout') or {}
+        if naive or not t.get('inherited', True):
             sps.append(sp_box(nid(), 'Title', t['box'], paras, anchor='ctr'))
         else:
-            lay = slide['layout']
-            sps.append(sp_ph(nid(), 'Title', lay.get('ph_title_type', 'title'), lay.get('ph_title_idx', '0'), paras, anchor='ctr'))
+            sps.append(sp_ph(nid(), 'Title', t.get('ph_type') or lay.get('ph_title_type') or 'title', t.get('ph_idx') or lay.get('ph_title_idx') or '0', paras, anchor='ctr'))
     sub = slide.get('subtitle')
     if sub:
-        paras = [{'text': sub['text'], 'pt': sub['pt'], 'color': '000000' if naive else muted, 'font': body_font, 'align': sub.get('align', 'ctr')}]
-        if naive or not slide['layout'].get('ph_subtitle'):
+        paras = [{'text': sub['text'], 'pt': sub['pt'], 'color': '000000' if naive else muted, 'font': body_font, 'ea': body_ea, 'align': sub.get('align', 'ctr')}]
+        if naive or not sub.get('inherited', bool((slide.get('layout') or {}).get('ph_subtitle'))):
             sps.append(sp_box(nid(), 'Subtitle', sub['box'], paras, anchor='t'))
         else:
-            sps.append(sp_ph(nid(), 'Subtitle', 'subTitle', '0', paras, anchor='t'))
+            sps.append(sp_ph(nid(), 'Subtitle', 'subTitle', sub.get('ph_idx') or '0', paras, anchor='t'))
     b = slide.get('body')
     if b:
         use_ph = (b.get('mode') in ('ph', 'two-col-ph')) and not naive
         for part in b.get('parts', []):
-            paras = [{'text': it['text'], 'pt': part['pt'], 'color': '000000' if naive else tx, 'font': body_font, 'bullet': True} for it in part['items']]
+            paras = [{'text': it['text'], 'pt': part['pt'], 'color': '000000' if naive else tx, 'font': body_font, 'ea': body_ea, 'bullet': True} for it in part['items']]
             if use_ph and part.get('ph_idx') is not None:
                 sps.append(sp_ph(nid(), 'Body', 'body', part['ph_idx'], paras, anchor='t'))
             else:
                 sps.append(sp_box(nid(), 'Body', part['box'], paras, anchor='t'))
     cl = slide.get('claim')
     if cl:
-        paras = [{'text': cl['text'], 'pt': cl['pt'], 'bold': True, 'color': accent, 'font': title_font}]
+        paras = [{'text': cl['text'], 'pt': cl['pt'], 'bold': True, 'color': accent, 'font': title_font, 'ea': title_ea}]
         sps.append(sp_box(nid(), 'Claim', cl['box'], paras, anchor='t'))
         if cl.get('rule'):
             sps.append(sp_rect(nid(), 'Claim Rule', cl['rule'], accent))
@@ -259,29 +266,29 @@ def slide_xml(template, slide, slide_no, naive=False):
         rid = add_media(f['part_name'])
         sps.append(pic_xml(nid(), f.get('label', 'Figure'), rid, f['render'], f.get('caption', '')))
         if f.get('caption_box'):
-            paras = [{'text': f['caption'], 'pt': f.get('caption_pt', 10), 'color': muted, 'font': body_font, 'align': 'l'}]
+            paras = [{'text': f['caption'], 'pt': f.get('caption_pt', 10), 'color': muted, 'font': body_font, 'ea': body_ea, 'align': 'l'}]
             sps.append(sp_box(nid(), 'Figure Caption', f['caption_box'], paras, anchor='t', insets=False))
     tb = slide.get('table')
     if tb:
         for c in tb.get('cells', []):
-            paras = [{'text': c['text'], 'pt': c.get('pt', tb['pt']), 'bold': c.get('header', False), 'color': tx, 'font': body_font, 'align': 'l'}]
-            sps.append(sp_box(nid(), 'Table Cell', c['box'], paras, fill=(colors.get('lt2', 'F5F7FA') if c.get('header') else None), line=muted, insets=False))
+            paras = [{'text': c['text'], 'pt': c.get('pt', tb['pt']), 'bold': c.get('header', False), 'color': tx, 'font': body_font, 'ea': body_ea, 'align': 'l'}]
+            sps.append(sp_box(nid(), 'Table Cell', c['box'], paras, fill=(hdr_fill if c.get('header') else None), line=muted, insets=False))
     ft = slide.get('footer')
     if ft:
         if naive and slide_no > 3:
             pass
         elif not naive and ft.get('inherited'):
-            sps.append(sp_ph(nid(), 'Footer', 'ftr', '0', [{'text': ft['text'], 'pt': 10, 'color': muted, 'font': body_font}], anchor='b'))
+            sps.append(sp_ph(nid(), 'Footer', ft.get('ph_type') or 'ftr', ft.get('ph_idx') or '0', [{'text': ft['text'], 'pt': 10, 'color': muted, 'font': body_font, 'ea': body_ea}], anchor='b'))
         else:
-            sps.append(sp_box(nid(), 'Footer', ft['box'], [{'text': ft['text'], 'pt': ft.get('pt', 10), 'color': muted, 'font': body_font}], anchor='b'))
+            sps.append(sp_box(nid(), 'Footer', ft['box'], [{'text': ft['text'], 'pt': ft.get('pt', 10), 'color': muted, 'font': body_font, 'ea': body_ea}], anchor='b'))
     sn = slide.get('slidenum')
     if sn:
         if naive and slide_no > 3:
             pass
         elif not naive and sn.get('inherited'):
-            sps.append(sp_num(nid(), 'Slide Number', 'sldNum', '0', slide_no, muted, body_font))
+            sps.append(sp_num(nid(), 'Slide Number', sn.get('ph_type') or 'sldNum', sn.get('ph_idx') or '0', slide_no, muted, body_font, ea=body_ea))
         else:
-            sps.append(sp_num_box(nid(), 'Slide Number', sn['box'], slide_no, muted, body_font))
+            sps.append(sp_num_box(nid(), 'Slide Number', sn['box'], slide_no, muted, body_font, ea=body_ea))
     xml = (HEAD + '<p:sld xmlns:a="%s" xmlns:r="%s" xmlns:p="%s"><p:cSld><p:spTree>%s%s</p:spTree></p:cSld>'
            '<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>' % (A_NS, R_NS, P_NS, GRP, ''.join(sps)))
     return xml, rid_targets
@@ -423,7 +430,7 @@ def build_pptx(template, plan, out_path, media, template_path=None, naive=False)
         lp = sl['layout'].get('part')
         if lp not in all_layouts:
             lp = all_layouts[0] if all_layouts else None
-        xml, rid_targets = slide_xml(template, sl, i, naive=naive)
+        xml, rid_targets = slide_xml(template, sl, i, naive=naive, palette=plan.get('palette'))
         parts['ppt/slides/slide%d.xml' % i] = xml
         rel_entries = [('rId1', 'slideLayout', posixpath.relpath(lp, 'ppt/slides'))]
         for j, pn in enumerate(rid_targets, 2):
@@ -478,10 +485,11 @@ def preview_html(plan, media, out_path, template):
     t = template
     colors = t['theme']['colors']
     major, minor = t['theme'].get('major_font', 'Calibri'), t['theme'].get('minor_font', 'Calibri')
-    tx = colors.get('tx1') or colors.get('dk1', '1F2933')
-    accent = colors.get('accent1', '1F4E79')
-    muted = colors.get('dk2', '3E4C59')
-    bg = colors.get('bg1') or colors.get('lt1', 'FFFFFF')
+    pal = plan.get('palette') or {}
+    tx = pal.get('text') or colors.get('tx1') or colors.get('dk1', '1F2933')
+    accent = pal.get('accent') or colors.get('accent1', '1F4E79')
+    muted = pal.get('muted') or colors.get('dk2', '3E4C59')
+    bg = pal.get('bg') or colors.get('bg1') or colors.get('lt1', 'FFFFFF')
     W, H = t['size']['w'] * 96.0, t['size']['h'] * 96.0
     P = []
     P.append('<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>HTML fallback preview</title><style>')
@@ -524,7 +532,7 @@ def preview_html(plan, media, out_path, template):
             for c in sl['table'].get('cells', []):
                 b = C.normalize_hex(tx)
                 P.append(div(c['box'], c['text'], sl['table']['pt'], tx, minor, c.get('header', False), 'left', pad=True,
-                             extra='border:1px solid #%s;background:#%s;' % (b, C.normalize_hex(colors.get('lt2', 'F5F7FA')) if c.get('header') else 'transparent')))
+                             extra='border:1px solid #%s;background:#%s;' % (b, C.normalize_hex(pal.get('table_header_fill') or colors.get('lt2', 'F5F7FA')) if c.get('header') else 'transparent')))
         if sl.get('footer'):
             P.append(div(sl['footer']['box'], sl['footer']['text'], sl['footer'].get('pt', 10), muted, minor))
         if sl.get('slidenum'):

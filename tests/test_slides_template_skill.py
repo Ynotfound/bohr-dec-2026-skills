@@ -3,10 +3,16 @@
 All data used here are fictional samples generated in temporary directories.
 Run: python -B -m unittest discover -s tests -p 'test_slides_template_skill.py' -v
 '''
+import contextlib
+import io
+import json
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -266,9 +272,18 @@ class DemoPipelineTest(unittest.TestCase):
         self.assertEqual(res['figures'], 2)
         self.assertEqual(res['deck']['sha256'], summary['deck_sha256'])
         self.assertEqual(C.sha_file(run / 'deck.pptx'), res['deck']['sha256'])
-        for field in ('case_id', 'status', 'deliverables', 'metrics', 'uncertainty', 'slide_count', 'deck', 'figures'):
+        for field in ('case_id', 'status', 'deliverables', 'metrics', 'uncertainty', 'slide_count', 'deck', 'figures',
+                      'material', 'render', 'font_plan', 'color_plan', 'output_contract'):
             self.assertIn(field, res)
         self.assertEqual([u['kind'] for u in res['uncertainty']], ['render_non_office'])
+        self.assertEqual(res['render']['mode'], 'preview_pdf')
+        self.assertEqual(res['render']['pdf'], 'preview.pdf')
+        self.assertFalse(res['render']['pdf_office_render'])
+        self.assertEqual(res['material']['format'], 'text')
+        self.assertEqual(res['material']['sections'], 8)
+        self.assertFalse(res['material']['synthetic_sections'])
+        self.assertEqual(res['font_plan']['major_ea'], 'Microsoft YaHei')
+        self.assertEqual(res['color_plan']['accent'], '0F5C8C')
 
     def test_demo_metrics_and_naive_comparison(self):
         base, summary = demo_run()
@@ -333,6 +348,32 @@ class DemoPipelineTest(unittest.TestCase):
         self.assertTrue(tr['inheritance']['byte_identical'])
         self.assertEqual(tr['inheritance']['changed_parts'], [])
         self.assertEqual(tr['layout_count'], 6)
+        self.assertEqual(tr['theme']['major_ea'], '')
+        self.assertEqual(tr['font_plan']['major_ea'], 'Microsoft YaHei')
+        self.assertTrue(tr['font_plan']['ea_fallback_used'])
+        self.assertEqual(tr['color_plan']['accent'], '0F5C8C')
+        self.assertEqual(tr['color_plan']['adjusted'], {'text': False, 'muted': False, 'accent': False})
+        self.assertEqual(ev['material']['format'], 'text')
+        self.assertEqual(ev['material']['sections'], 8)
+        self.assertFalse(ev['material']['synthetic_sections'])
+        self.assertIn('locator_scheme', ev['material'])
+        els = ev['slides'][2]['elements']
+        self.assertEqual([e['role'] for e in els][:2], ['title', 'claim'])
+        self.assertGreaterEqual(len(els), 4)
+        self.assertTrue(all(e['locator'] for e in els))
+        for e in els:
+            if e['quote']:
+                self.assertIn(e['quote'], mat)
+        self.assertTrue(any(e['role'] == 'bullet' and e['quote'] for e in els))
+        all_roles = [e['role'] for s in ev['slides'] for e in s['elements']]
+        self.assertIn('figure', all_roles)
+        self.assertIn('table', all_roles)
+        self.assertTrue(all('elements' in s for s in ev['slides']))
+        self.assertTrue(all(isinstance(s['inherited_placeholders'], int) and s['inherited_refs'] for s in lr['slides']))
+        self.assertEqual(sum(s['inherited_placeholders'] for s in lr['slides']), 22)
+        self.assertEqual(lr['split_slides'], [])
+        self.assertTrue(lr['slides'][1]['title_inherited'])
+        self.assertEqual(lr['slides'][1]['body_mode'], 'ph')
 
     def test_demo_outputs_render_honesty_and_privacy(self):
         base, _ = demo_run()
@@ -340,14 +381,31 @@ class DemoPipelineTest(unittest.TestCase):
         names = sorted(p.name for p in run.iterdir())
         expected = ['deck.pptx', 'evidence_map.json', 'figure_report.json', 'layout_report.json',
                     'material.txt', 'media', 'naive_comparison.json', 'naive_deck.pptx', 'outline.json',
-                    'preview.html', 'render_record.json', 'result.json', 'template_report.json']
+                    'preview.html', 'preview.pdf', 'render_record.json', 'result.json', 'template_report.json']
         self.assertEqual(names, expected)
         rr = C.load_json(run / 'render_record.json')
-        self.assertEqual(rr['mode'], 'html_fallback')
+        self.assertEqual(rr['mode'], 'preview_pdf')
         self.assertFalse(rr['is_office_render'])
         self.assertEqual(rr['pptx_sha256'], C.sha_file(run / 'deck.pptx'))
         self.assertIn('HTML fallback', (run / 'preview.html').read_text(encoding='utf8'))
         self.assertIn('not a pixel-accurate', rr['note'])
+        pdf = rr['pdf']
+        self.assertEqual(pdf['file'], 'preview.pdf')
+        self.assertEqual(pdf['kind'], 'deterministic_vector_preview')
+        self.assertEqual(pdf['marker'], 'non-Office preview')
+        self.assertFalse(pdf['office_render'])
+        self.assertEqual(pdf['pages'], 7)
+        self.assertEqual(pdf['bytes'], (run / 'preview.pdf').stat().st_size)
+        self.assertEqual(pdf['sha256'], C.sha_file(run / 'preview.pdf'))
+        raw = (run / 'preview.pdf').read_bytes()
+        self.assertTrue(raw.startswith(b'%PDF-1.4'))
+        self.assertIn(b'non-Office preview', raw)
+        self.assertEqual(len(re.findall(rb'/Type\s*/Page\b', raw)), 7)
+        self.assertIn(b'D:20260101000000Z', raw)
+        res = C.load_json(run / 'result.json')
+        self.assertEqual(res['render']['mode'], 'preview_pdf')
+        self.assertEqual(res['render']['pdf'], 'preview.pdf')
+        self.assertEqual(res['deliverables']['preview.pdf']['sha256'], pdf['sha256'])
         media = sorted(p.name for p in (run / 'media').iterdir())
         self.assertEqual(media, ['fig1.png', 'fig2.png'])
         for p in sorted(run.iterdir()):
@@ -361,6 +419,9 @@ class DemoPipelineTest(unittest.TestCase):
         self.assertEqual(res2['deck']['sha256'], summary['deck_sha256'])
         self.assertEqual(C.sha_file(out2 / 'deck.pptx'), summary['deck_sha256'])
         self.assertEqual(C.sha_file(out2 / 'naive_deck.pptx'), C.sha_file(base / 'run' / 'naive_deck.pptx'))
+        self.assertEqual(C.sha_file(out2 / 'preview.pdf'), C.sha_file(base / 'run' / 'preview.pdf'))
+        self.assertEqual(C.sha_file(out2 / 'preview.html'), C.sha_file(base / 'run' / 'preview.html'))
+        self.assertEqual(res2['render']['pdf'], 'preview.pdf')
         self.assertEqual(res2['metrics'], C.load_json(base / 'run' / 'result.json')['metrics'])
         self.assertEqual(res2['verification']['passed'], 16)
 
@@ -391,6 +452,20 @@ class DemoPipelineTest(unittest.TestCase):
         v2 = K.verify(bad2)
         self.assertFalse(v2['all_pass'])
         self.assertIn('V14', [c['id'] for c in v2['checks'] if not c['pass']])
+        bad3 = work / 'bad3'
+        shutil.copytree(str(run), str(bad3))
+        (bad3 / 'preview.pdf').unlink()
+        v3 = K.verify(bad3)
+        self.assertFalse(v3['all_pass'])
+        self.assertIn('V13', [c['id'] for c in v3['checks'] if not c['pass']])
+        bad4 = work / 'bad4'
+        shutil.copytree(str(run), str(bad4))
+        raw = (bad4 / 'preview.pdf').read_bytes()
+        self.assertIn(b'non-Office preview', raw)
+        (bad4 / 'preview.pdf').write_bytes(raw.replace(b'non-Office preview', b'office-like render', 1))
+        v4 = K.verify(bad4)
+        self.assertFalse(v4['all_pass'])
+        self.assertIn('V13', [c['id'] for c in v4['checks'] if not c['pass']])
 
 
 class ScenarioTest(unittest.TestCase):
@@ -410,6 +485,11 @@ class ScenarioTest(unittest.TestCase):
         self.assertTrue((out / 'deck.pptx').is_file())
         self.assertEqual([u['kind'] for u in res['uncertainty']], ['render_non_office'])
         self.assertEqual(res['template']['name'], 'Builtin Default 16:9')
+        self.assertIsNone(res['material'])
+        self.assertEqual(res['render']['mode'], 'preview_pdf')
+        self.assertTrue((out / 'preview.pdf').is_file())
+        self.assertEqual(res['output_contract']['required_fields'],
+                         ['case_id', 'status', 'deliverables', 'metrics', 'uncertainty'])
 
     def test_paper_only_autodeck(self):
         case = {'paper': 'paper.md', 'constraints': {'slide_count': 5}, 'footer_text': 'Fictional paper deck'}
@@ -425,7 +505,12 @@ class ScenarioTest(unittest.TestCase):
         self.assertIn('render_non_office', kinds)
         lr = C.load_json(out / 'layout_report.json')
         self.assertEqual(len(lr['dropped_slides']), 2)
-        self.assertEqual(res['render']['mode'], 'html_fallback')
+        self.assertEqual(res['render']['mode'], 'preview_pdf')
+        self.assertEqual(res['render']['pdf'], 'preview.pdf')
+        self.assertEqual(res['material']['format'], 'text')
+        self.assertGreaterEqual(res['material']['sections'], 2)
+        self.assertFalse(res['material']['synthetic_sections'])
+        self.assertEqual(lr['split_slides'], [])
 
     def test_pptx_template_and_pptx_source_migration(self):
         base, _ = demo_run()
@@ -478,6 +563,269 @@ class ScenarioTest(unittest.TestCase):
         self.assertEqual(len(fr['figures']), 1)
 
 
+SIMPLE_LAYOUTS = [
+    {'name': 'Title', 'type': 'title', 'placeholders': [
+        {'type': 'ctrTitle', 'x': 0.6, 'y': 2.0, 'w': 12.0, 'h': 1.4},
+        {'type': 'subTitle', 'x': 0.6, 'y': 3.6, 'w': 12.0, 'h': 0.9}]},
+    {'name': 'Body', 'type': 'obj', 'placeholders': [
+        {'type': 'title', 'x': 0.6, 'y': 0.3, 'w': 12.0, 'h': 1.0},
+        {'type': 'body', 'x': 0.6, 'y': 1.5, 'w': 12.0, 'h': 5.2}]}]
+
+
+def _lit_pdf(lines):
+    ops = 'BT /F1 12 Tf 72 720 Td 14 TL ' + ' '.join(
+        '(%s) Tj T*' % ln.replace('\\', '\\\\').replace('(', '\\(').replace(')', '\\)') for ln in lines) + ' ET'
+    objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+            '<< /Length %d >>\nstream\n%s\nendstream' % (len(ops), ops),
+            '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
+    out = '%PDF-1.4\n'
+    offs = []
+    for i, o in enumerate(objs, 1):
+        offs.append(len(out))
+        out += '%d 0 obj\n%s\nendobj\n' % (i, o)
+    x = len(out)
+    out += 'xref\n0 %d\n0000000000 65535 f \n' % (len(objs) + 1)
+    for o in offs:
+        out += '%010d 00000 n \n' % o
+    out += 'trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n' % (len(objs) + 1, x)
+    return out.encode('latin-1')
+
+
+def _min_docx(paragraphs):
+    body = ''.join('<w:p><w:r><w:t>%s</w:t></w:r></w:p>' % p for p in paragraphs)
+    doc = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+           '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+           + body + '</w:body></w:document>')
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('[Content_Types].xml', '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>')
+        z.writestr('word/document.xml', doc)
+    return buf.getvalue()
+
+
+class MaterialExtractionTest(unittest.TestCase):
+    def test_pdf_paper_material_extraction(self):
+        pdf = _lit_pdf(['This fictional report describes a solar cell study.',
+                        'The champion device reached 21.4 percent efficiency under standard illumination.',
+                        'Control devices degraded faster after one hundred hours of operation.',
+                        'Outdoor testing confirmed stable output during the summer months.'])
+        case = {'paper': 'paper.pdf', 'constraints': {'slide_count': 6}, 'footer_text': 'Fictional PDF paper'}
+        base, out, res = run_case('pdf-paper', case, {'paper.pdf': pdf})
+        self.assertEqual(res['status'], 'complete')
+        self.assertEqual(res['verification']['passed'], 16)
+        self.assertEqual(res['material']['format'], 'pdf')
+        self.assertEqual(res['material']['method'], 'stream_text_decode')
+        self.assertGreaterEqual(res['material']['sections'], 2)
+        self.assertTrue(res['material']['synthetic_sections'])
+        mat = (out / 'material.txt').read_text(encoding='utf8')
+        self.assertIn('21.4 percent', mat)
+        ev = C.load_json(out / 'evidence_map.json')
+        self.assertEqual(ev['material']['file'], 'material.txt')
+        self.assertEqual(ev['material']['format'], 'pdf')
+        self.assertTrue(ev['material']['synthetic_sections'])
+        self.assertTrue(ev['material']['locator_scheme'])
+        locators = [e['locator'] for s in ev['slides'] for e in s['evidence']]
+        self.assertTrue(locators)
+        self.assertTrue(all(loc.startswith('paper.md#sec-') for loc in locators))
+
+    def test_docx_paper_material_extraction(self):
+        docx = _min_docx(['Fictional polymer membrane report.',
+                          'The membrane retained 88.5 percent of its selectivity after cycling.',
+                          'Water flux increased steadily with temperature in all trials.',
+                          'Long term stability tests are still running in the laboratory.'])
+        case = {'paper': 'paper.docx', 'constraints': {'slide_count': 6}}
+        base, out, res = run_case('docx-paper', case, {'paper.docx': docx})
+        self.assertEqual(res['status'], 'complete')
+        self.assertEqual(res['verification']['passed'], 16)
+        self.assertEqual(res['material']['format'], 'docx')
+        self.assertEqual(res['material']['method'], 'ooxml_document_text')
+        mat = (out / 'material.txt').read_text(encoding='utf8')
+        self.assertIn('88.5 percent', mat)
+        self.assertTrue(res['material']['synthetic_sections'])
+
+    def test_unparsed_material_and_contract_list_aliases(self):
+        case = {'paper': 'broken.pdf', 'slides': [{'role': 'title', 'title': 'Garbage Paper Deck'}],
+                'output_contract': ['outline', 'material', 'font_plan', 'evidence_map', 'preview']}
+        base, out, res = run_case('garbage-001', case, {'broken.pdf': b'not a real pdf at all \x00\x01\x02' * 5})
+        self.assertEqual(res['status'], 'partial')
+        self.assertEqual(res['verification']['passed'], 16)
+        kinds = [u['kind'] for u in res['uncertainty']]
+        self.assertIn('material_unparsed', kinds)
+        self.assertFalse((out / 'material.txt').exists())
+        self.assertEqual(res['material']['error'], 'material_unparsed')
+        ev = C.load_json(out / 'evidence_map.json')
+        self.assertEqual(ev['material']['error'], 'material_unparsed')
+        self.assertIsNone(ev['material']['file'])
+        self.assertEqual(res['output_contract']['required_fields'],
+                         ['outline', 'material', 'font_plan', 'evidence_map', 'preview'])
+        self.assertEqual(res['outline']['slides'][0]['role'], 'title')
+        self.assertIsInstance(res['font_plan'], dict)
+        self.assertEqual(res['evidence_map']['case_id'], 'garbage-001')
+        self.assertEqual(res['preview'], 'preview.pdf')
+        self.assertEqual(C.extract_paper_bytes(b'\x00\x01\x02 binary', 'x.pdf')['chars'], 0)
+
+    def test_missing_template_falls_back_with_uncertainty(self):
+        case = {'template': 'nope.pptx', 'slides': [{'role': 'title', 'title': 'Missing Template Deck'},
+                {'role': 'content', 'title': 'Key Point', 'bullets': ['First fictional bullet.', 'Second fictional bullet.']}]}
+        base, out, res = run_case('missing-tpl', case)
+        self.assertEqual(res['status'], 'partial')
+        self.assertEqual(res['verification']['passed'], 16)
+        self.assertEqual(res['template']['name'], 'Builtin Default 16:9')
+        imp = [u for u in res['uncertainty'] if u['kind'] == 'input_missing']
+        self.assertEqual(len(imp), 1)
+        self.assertEqual(imp[0]['field'], 'template')
+        self.assertIn('nope.pptx', imp[0]['detail'])
+        self.assertTrue((out / 'preview.pdf').is_file())
+
+    def test_blank_layout_template_uses_explicit_fallback(self):
+        tpl = {'name': 'Blank Test', 'slide_size': {'w': 13.333, 'h': 7.5},
+               'layouts': [{'name': 'Blank', 'type': 'blank', 'placeholders': []}]}
+        case = {'template': tpl, 'constraints': {'slide_count': 3}, 'footer_text': 'Blank layout footer',
+                'slides': [{'role': 'title', 'title': 'Blank Layout Deck'},
+                           {'role': 'content', 'title': 'Point A', 'bullets': ['Alpha fictional item.', 'Beta fictional item.']},
+                           {'role': 'content', 'title': 'Point B', 'bullets': ['Gamma fictional item.']}]}
+        base, out, res = run_case('blank-layout', case)
+        self.assertEqual(res['status'], 'complete')
+        self.assertEqual(res['verification']['passed'], 16)
+        self.assertIn('layout_fallback', [u['kind'] for u in res['uncertainty']])
+        lr = C.load_json(out / 'layout_report.json')
+        self.assertTrue(all(s['inherited_placeholders'] == 0 for s in lr['slides']))
+        self.assertTrue(all(not s['title_inherited'] for s in lr['slides']))
+        self.assertTrue(all(s['body_mode'] == 'box' for s in lr['slides'][1:]))
+        kinds = [g['kind'] for g in lr['placeholder_gaps']]
+        self.assertIn('title_placeholder_missing', kinds)
+        self.assertIn('body_placeholder_missing', kinds)
+        self.assertTrue(all(g['fallback'] for g in lr['placeholder_gaps']))
+        v03 = [c for c in res['verification']['checks'] if c['id'] == 'V03'][0]
+        self.assertEqual(v03['detail']['template_placeholders'], 0)
+        self.assertEqual(v03['detail']['expected_per_slide'], [0, 0, 0])
+
+
+class ThemeAndSplitTest(unittest.TestCase):
+    def test_pale_theme_colors_are_contrast_adjusted(self):
+        tpl = {'name': 'Pale Theme', 'slide_size': '16:9',
+               'theme': {'colors': {'dk1': 'DDDDDD', 'lt1': 'FFFFFF', 'accent1': 'FFF2A8', 'dk2': 'C8C8C8', 'lt2': 'FFFFFF'}},
+               'layouts': SIMPLE_LAYOUTS}
+        case = {'template': tpl, 'constraints': {'slide_count': 3}, 'footer_text': 'Pale theme footer',
+                'slides': [{'role': 'title', 'title': 'Pale Theme Deck'},
+                           {'role': 'content', 'title': 'Results', 'claim': 'A short fictional claim.',
+                            'bullets': ['First fictional finding.', 'Second fictional finding.']}]}
+        base, out, res = run_case('pale-tpl', case)
+        self.assertEqual(res['status'], 'complete')
+        self.assertEqual(res['verification']['passed'], 16)
+        cp = res['color_plan']
+        self.assertEqual(cp['bg'], 'FFFFFF')
+        self.assertEqual(cp['declared']['accent'], 'FFF2A8')
+        self.assertEqual(cp['declared']['muted'], 'C8C8C8')
+        self.assertEqual(cp['adjusted'], {'text': True, 'muted': True, 'accent': True})
+        self.assertNotEqual(cp['accent'], 'FFF2A8')
+        self.assertGreaterEqual(cp['text_contrast'], 4.5)
+        self.assertGreaterEqual(cp['accent_contrast'], 3.0)
+        tr = C.load_json(out / 'template_report.json')
+        self.assertEqual(tr['color_plan']['accent'], cp['accent'])
+        self.assertEqual(tr['theme']['major_ea'], '')
+        self.assertTrue(res['font_plan']['ea_fallback_used'])
+
+    def test_ea_font_runs_and_font_plan(self):
+        tpl = {'name': 'EA Font Theme', 'slide_size': '16:9',
+               'theme': {'major_font': 'Georgia', 'minor_font': 'Verdana', 'major_ea': 'SimSun', 'minor_ea': 'SimHei',
+                         'colors': {'dk1': '1F2933', 'lt1': 'FFFFFF', 'accent1': '0F5C8C'}},
+               'layouts': SIMPLE_LAYOUTS}
+        case = {'template': tpl, 'constraints': {'slide_count': 3}, 'footer_text': 'EA font footer',
+                'slides': [{'role': 'title', 'title': 'Unicode \u6807\u9898 Test', 'subtitle': '\u526f\u6807\u9898 subtitle'},
+                           {'role': 'content', 'title': '\u4e2d\u6587\u6807\u9898 Key',
+                            'bullets': ['\u7b2c\u4e00\u70b9 fictional bullet.', '\u7b2c\u4e8c\u70b9 fictional bullet.']}]}
+        base, out, res = run_case('ea-font', case)
+        self.assertEqual(res['status'], 'complete')
+        self.assertEqual(res['verification']['passed'], 16)
+        fp = res['font_plan']
+        self.assertEqual(fp['major_font'], 'Georgia')
+        self.assertEqual(fp['major_ea'], 'SimSun')
+        self.assertEqual(fp['minor_ea'], 'SimHei')
+        self.assertFalse(fp['ea_fallback_used'])
+        self.assertTrue(fp['major_safe'])
+        with zipfile.ZipFile(str(out / 'deck.pptx')) as z:
+            slide1 = z.read('ppt/slides/slide1.xml').decode('utf8')
+            slide2 = z.read('ppt/slides/slide2.xml').decode('utf8')
+            theme = z.read('ppt/theme/theme1.xml').decode('utf8')
+        self.assertIn('<a:ea typeface="SimSun"', slide1)
+        self.assertIn('<a:ea typeface="SimHei"', slide2)
+        self.assertIn('SimSun', theme)
+        self.assertIn('SimHei', theme)
+        self.assertIn('Georgia', theme)
+        self.assertIn('Verdana', theme)
+
+    def test_slide_split_for_fit_respects_budget(self):
+        tpl = {'name': 'Split Template', 'slide_size': '16:9', 'layouts': SIMPLE_LAYOUTS}
+        bullet = ('Fictional batch measurements show a consistent improvement of about 4 percent in conversion efficiency '
+                  'across all tested devices under standard laboratory illumination. '
+                  'Repeated runs on three separate days confirmed the same ordering between the two fictional device batches. '
+                  'The recorded numbers are invented for this sample case and do not describe any real experiment. ')
+        bullets = [('Point %d: ' % (i + 1)) + bullet for i in range(10)]
+        case = {'template': tpl, 'constraints': {'max_slides': 4, 'slide_count': 4}, 'footer_text': 'Split footer',
+                'slides': [{'role': 'title', 'title': 'Overflow Split Deck'},
+                           {'role': 'content', 'title': 'Long Findings', 'bullets': bullets},
+                           {'role': 'closing', 'title': 'Thank You'}]}
+        base, out, res = run_case('split-001', case)
+        self.assertEqual(res['status'], 'complete')
+        self.assertEqual(res['verification']['passed'], 16)
+        self.assertEqual(res['slide_count'], 4)
+        self.assertEqual(res['metrics']['slides'], 4)
+        ol = C.load_json(out / 'outline.json')
+        self.assertEqual([s['title'] for s in ol['slides']],
+                         ['Overflow Split Deck', 'Long Findings', 'Long Findings (cont.)', 'Thank You'])
+        split = ol['slides'][1]['bullets']
+        cont = ol['slides'][2]['bullets']
+        self.assertEqual(len(split), 5)
+        self.assertEqual(len(cont), 5)
+        self.assertEqual(split + cont, [b.strip() for b in bullets])
+        self.assertEqual(ol['slides'][2]['claim'], '')
+        lr = C.load_json(out / 'layout_report.json')
+        self.assertEqual(lr['split_slides'], [{'source_slide': 2, 'title': 'Long Findings',
+                                               'part1_bullets': 5, 'part2_bullets': 5}])
+        self.assertEqual(lr['moved_to_notes'], [])
+        self.assertEqual(lr['shortened_texts'], [])
+        changes = [c for c in res['changes'] if c['kind'] == 'slide_split_for_fit']
+        self.assertEqual(len(changes), 2)
+        self.assertIn('(cont.)', ol['slides'][2]['title'])
+
+
+class CliAndInspectTest(unittest.TestCase):
+    def test_cli_missing_case_writes_needs_input(self):
+        base = _newtmp('stcli-')
+        out = base / 'out'
+        proc = subprocess.run([sys.executable, '-B', str(SCRIPTS / 'slides_template.py'), 'run',
+                               '--case', str(base / 'absent_case.json'), '--out', str(out)],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        self.assertEqual(proc.returncode, 1)
+        res = C.load_json(out / 'result.json')
+        self.assertEqual(res['status'], 'needs_input')
+        self.assertIn('FileNotFoundError', res['error'])
+        self.assertIn('absent_case.json', res['error'])
+        self.assertNotIn('Traceback', proc.stderr.decode('utf8', 'replace'))
+        payload = json.loads(proc.stdout.decode('utf8', 'replace').strip().splitlines()[-1])
+        self.assertEqual(payload, {'ok': False, 'error': res['error']})
+
+    def test_inspect_case_uses_relative_paths(self):
+        tpl = {'name': 'Inspect Template', 'slide_size': '16:9', 'layouts': SIMPLE_LAYOUTS}
+        case = {'case_id': 'inspect-001', 'template': 'tmpl.json', 'paper': 'missing.pdf',
+                'slides': [{'role': 'title', 'title': 'Inspect Deck'}]}
+        base = _newtmp('stinspect-')
+        C.save_json(base / 'tmpl.json', tpl)
+        C.save_json(base / 'case.json', case)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = S.main(['inspect', '--case', str(base / 'case.json')])
+        self.assertEqual(rc, 0)
+        txt = buf.getvalue()
+        self.assertEqual(C.privacy_hits(txt), [])
+        data = json.loads(txt)
+        self.assertEqual(data['case']['template'], 'tmpl.json')
+        self.assertEqual(data['case']['deck'], 'inline')
+        self.assertEqual(data['case']['missing_inputs'], [{'field': 'paper', 'value': 'missing.pdf'}])
+
+
 class PackageTest(unittest.TestCase):
     def test_skill_docs_metadata(self):
         skill_md = (SKILL / 'SKILL.md').read_text(encoding='utf8')
@@ -506,7 +854,7 @@ class PackageTest(unittest.TestCase):
         self.assertGreaterEqual(len(files), 12)
         self.assertLessEqual(len(files), 50)
         self.assertEqual([p for p in SKILL.rglob('__pycache__')], [])
-        self.assertEqual(len(list((SKILL / 'scripts').glob('*.py'))), 7)
+        self.assertEqual(len(list((SKILL / 'scripts').glob('*.py'))), 8)
         forbidden = {'.pyc', '.pyo', '.jsonl', '.zip', '.png', '.jpg', '.jpeg', '.pdf', '.docx', '.pptx', '.xlsx'}
         total = 0
         for p in files:

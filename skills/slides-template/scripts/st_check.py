@@ -355,9 +355,16 @@ def verify(outdir):
     deck_layout_sha = {l['part']: l['sha256'] for l in dp['layouts']}
     tpl_layouts = {l['part']: l['sha256'] for l in tpl_rep.get('layouts', [])}
     tampered = [s['index'] for s in an['slides'] if s['layout_part'] not in tpl_layouts or deck_layout_sha.get(s['layout_part']) != tpl_layouts.get(s['layout_part'])]
-    ok = sm['missing_layouts'] == 0 and sm['inherited_placeholders'] >= len(slides) and not tampered
+    exp_inh = [s.get('inherited_placeholders') for s in layout_rep.get('slides', [])]
+    got_inh = [s['inherited_placeholders'] for s in an['slides']]
+    exact = len(exp_inh) == len(got_inh) and bool(exp_inh) and all(e is not None for e in exp_inh) and exp_inh == got_inh
+    tpl_ph_total = sum(len(l.get('placeholders') or []) for l in tpl_rep.get('layouts', []))
+    ok = (sm['missing_layouts'] == 0 and not tampered and exact
+          and (sm['inherited_placeholders'] > 0 or tpl_ph_total == 0))
     add('V03', 'template_layout_inheritance', ok, {'inherited_placeholders': sm['inherited_placeholders'], 'slides': len(slides),
-                                                   'tampered_layout_slides': tampered, 'template_layouts': len(tpl_layouts)})
+                                                   'expected_per_slide': exp_inh, 'recomputed_per_slide': got_inh,
+                                                   'exact_match': exact, 'tampered_layout_slides': tampered,
+                                                   'template_layouts': len(tpl_layouts), 'template_placeholders': tpl_ph_total})
     # V04 placeholder coverage
     gaps = layout_rep.get('placeholder_gaps', [])
     ok = sm['missing_placeholders'] == 0 and all(g.get('fallback') for g in gaps)
@@ -413,7 +420,7 @@ def verify(outdir):
     mat_text = mat_path.read_text('utf8') if mat_path.is_file() else None
     ev_slides = ev_map.get('slides', [])
     bad_ev = []
-    quote_total, quote_ok = 0, 0
+    quote_total, quote_ok, el_total, el_quotes, el_ok = 0, 0, 0, 0, 0
     for es in ev_slides:
         if not es.get('evidence'):
             bad_ev.append(es.get('slide_index'))
@@ -428,9 +435,23 @@ def verify(outdir):
                     quote_ok += 1
                 elif mat_text is not None:
                     bad_ev.append(es.get('slide_index'))
-    ok = len(ev_slides) == len(slides) and not bad_ev and ev_map.get('case_id') == result.get('case_id')
+        for el in es.get('elements') or []:
+            el_total += 1
+            if not el.get('locator'):
+                bad_ev.append(es.get('slide_index'))
+            if el.get('quote'):
+                el_quotes += 1
+                hit = bool(mat_text) and el['quote'] in mat_text
+                if hit:
+                    el_ok += 1
+                elif mat_text is not None:
+                    bad_ev.append(es.get('slide_index'))
+    ok = (len(ev_slides) == len(slides) and el_total > 0 and not bad_ev
+          and ev_map.get('case_id') == result.get('case_id'))
     add('V09', 'evidence_map_provenance', ok, {'slides_with_evidence': len(ev_slides), 'bad': sorted(set(bad_ev)),
-                                               'quotes_total': quote_total, 'quotes_verified': quote_ok, 'material_available': mat_text is not None})
+                                               'quotes_total': quote_total, 'quotes_verified': quote_ok,
+                                               'elements_total': el_total, 'element_quotes': el_quotes,
+                                               'element_quotes_verified': el_ok, 'material_available': mat_text is not None})
     # V10 numeric traceability
     nums = extract_numbers(all_text)
     traced, untraced = 0, []
@@ -467,14 +488,35 @@ def verify(outdir):
     # V13 render honesty
     pptx_sha = C.sha_file(out / 'deck.pptx')
     ok = render.get('pptx_sha256') == pptx_sha
+    pdf_rec = render.get('pdf') or {}
+    detail = {'mode': render.get('mode'), 'is_office_render': render.get('is_office_render'),
+              'pptx_sha_match': render.get('pptx_sha256') == pptx_sha}
     if render.get('is_office_render'):
-        pdf = out / (render.get('pdf') or {}).get('file', '')
-        ok = ok and pdf.is_file() and C.sha_file(pdf) == (render.get('pdf') or {}).get('sha256') if render.get('pdf') else False
+        ok = bool(pdf_rec.get('file')) and ok
+        pdfp = out / pdf_rec.get('file', '')
+        ok = ok and pdfp.is_file() and C.sha_file(pdfp) == pdf_rec.get('sha256')
     else:
         prev = out / 'preview.html'
         txt = prev.read_text('utf8', 'replace') if prev.is_file() else ''
-        ok = ok and render.get('mode') == 'html_fallback' and 'HTML fallback' in txt
-    add('V13', 'render_record_honesty', bool(ok), {'mode': render.get('mode'), 'is_office_render': render.get('is_office_render'), 'pptx_sha_match': render.get('pptx_sha256') == pptx_sha})
+        ok = ok and render.get('mode') in ('html_fallback', 'preview_pdf') and 'HTML fallback' in txt
+        if render.get('mode') == 'preview_pdf':
+            pdfp = out / (pdf_rec.get('file') or '')
+            if pdfp.is_file():
+                raw = pdfp.read_bytes()
+                pages = len(re.findall(rb'/Type\s*/Page\b', raw))
+                sha_ok = C.sha_file(pdfp) == pdf_rec.get('sha256')
+                marker_ok = b'non-Office preview' in raw
+                pages_ok = pages == sm['slides']
+                ok = ok and sha_ok and marker_ok and pages_ok and not pdf_rec.get('office_render', False)
+                detail.update({'pdf_sha_match': sha_ok, 'pdf_marker': marker_ok, 'pdf_pages': pages,
+                               'pdf_pages_match': pages_ok})
+            else:
+                ok = False
+                detail['pdf_missing'] = True
+        elif pdf_rec:
+            ok = False
+            detail['pdf_unexpected'] = True
+    add('V13', 'render_record_honesty', bool(ok), detail)
     # V14 result contract
     deliv = result.get('deliverables', {})
     bad_deliv = [k for k, v in deliv.items() if isinstance(v, dict) and v.get('file') and not (out / v['file']).is_file()]

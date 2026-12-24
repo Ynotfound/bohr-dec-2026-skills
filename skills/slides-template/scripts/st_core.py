@@ -1,5 +1,5 @@
 """Core IO, template/deck parsing and shared helpers for slides-template (Python stdlib only)."""
-import json, re, zipfile, hashlib, posixpath
+import io, json, re, zipfile, hashlib, posixpath, zlib
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -10,7 +10,7 @@ NS_R = '{%s}' % NS['r']
 EMU = 914400.0
 PRIV_RE = re.compile(r'(?i)(?<![a-z])[a-z]:\\[\w.]+\\|/mnt/[a-z]/|/h[o]me/|/u[s]ers/|\.l[o]cal/share/|[a-z0-9_+-]+@[\w-]+\.\w+|github_pat_\w+|ghp_\w+|(?<![a-z0-9_])sk-[a-zA-Z0-9_-]{19,}|(?:TOKEN|PASSWORD)\s*=\s*\S')
 
-DEFAULT_THEME = {'major_font': 'Calibri', 'minor_font': 'Calibri', 'colors': {
+DEFAULT_THEME = {'major_font': 'Calibri', 'minor_font': 'Calibri', 'major_ea': '', 'minor_ea': '', 'colors': {
     'dk1': '1F2933', 'lt1': 'FFFFFF', 'dk2': '3E4C59', 'lt2': 'F5F7FA', 'accent1': '1F4E79',
     'accent2': 'C0504D', 'accent3': '2E75B6', 'accent4': '9BBB59', 'accent5': '8064A2',
     'accent6': '4BACC6', 'hlink': '0563C1', 'folHlink': '954F72', 'bg1': 'FFFFFF', 'tx1': '1F2933'}}
@@ -126,7 +126,7 @@ def img_ext(data):
 
 
 def read_theme(z):
-    theme = {'major_font': 'Calibri', 'minor_font': 'Calibri', 'colors': dict(DEFAULT_THEME['colors'])}
+    theme = {'major_font': 'Calibri', 'minor_font': 'Calibri', 'major_ea': '', 'minor_ea': '', 'colors': dict(DEFAULT_THEME['colors'])}
     cand = [n for n in z.namelist() if n.startswith('ppt/theme/theme') and n.endswith('.xml')]
     if not cand:
         return theme
@@ -138,6 +138,9 @@ def read_theme(z):
         f = root.find('.//a:fontScheme/a:%s/a:latin' % tag, NS)
         if f is not None and f.get('typeface'):
             theme[key] = f.get('typeface')
+        fe = root.find('.//a:fontScheme/a:%s/a:ea' % tag, NS)
+        if fe is not None and fe.get('typeface'):
+            theme[key.replace('_font', '_ea')] = fe.get('typeface')
     cs = root.find('.//a:clrScheme', NS)
     if cs is not None:
         for ch in cs:
@@ -289,9 +292,14 @@ def parse_pptx_deck(path):
                     cells.append((round(cy, 2), round(cx, 2), ' '.join(ps)))
                     continue
                 ptype = ph.get('type', 'obj') if ph is not None else 'text'
+                nm_low = nm.strip().lower()
                 if ptype in ('title', 'ctrTitle') and not title:
                     title = ' '.join(ps)
                 elif ptype == 'subTitle' and not subtitle:
+                    subtitle = ' '.join(ps)
+                elif ph is None and nm_low == 'title' and not title:
+                    title = ' '.join(ps)
+                elif ph is None and nm_low == 'subtitle' and not subtitle:
                     subtitle = ' '.join(ps)
                 else:
                     paras.extend(ps)
@@ -423,17 +431,30 @@ def builtin_layouts(size, m=0.5):
 
 
 def normalize_template(spec, name='template'):
+    if not isinstance(spec, dict):
+        spec = {}
     size = spec.get('slide_size') or spec.get('size') or {'w': 13.333, 'h': 7.5}
+    if isinstance(size, str):
+        size = {'4:3': {'w': 10.0, 'h': 7.5}, '16:9': {'w': 13.333, 'h': 7.5}}.get(size.strip(), {'w': 13.333, 'h': 7.5})
+    if not isinstance(size, dict):
+        size = {'w': 13.333, 'h': 7.5}
     size = {'w': float(size.get('w', 13.333)), 'h': float(size.get('h', 7.5))}
+    if size['w'] <= 0 or size['h'] <= 0:
+        size = {'w': 13.333, 'h': 7.5}
     th = {'major_font': DEFAULT_THEME['major_font'], 'minor_font': DEFAULT_THEME['minor_font'],
-          'colors': dict(DEFAULT_THEME['colors'])}
+          'major_ea': '', 'minor_ea': '', 'colors': dict(DEFAULT_THEME['colors'])}
     ts = spec.get('theme') or {}
     th['major_font'] = ts.get('major_font') or ts.get('major') or th['major_font']
     th['minor_font'] = ts.get('minor_font') or ts.get('minor') or th['minor_font']
+    th['major_ea'] = ts.get('major_ea') or ts.get('ea_font') or ''
+    th['minor_ea'] = ts.get('minor_ea') or ts.get('ea_font') or ''
+    user_colors = {}
     for k, v in (ts.get('colors') or {}).items():
-        th['colors'][k] = str(v).lstrip('#').upper()
-    th['colors']['bg1'] = th['colors'].get('bg1') or th['colors'].get('lt1', 'FFFFFF')
-    th['colors']['tx1'] = th['colors'].get('tx1') or th['colors'].get('dk1', '1F2933')
+        user_colors[str(k)] = str(v).lstrip('#').upper()
+    for k, v in user_colors.items():
+        th['colors'][k] = v
+    th['colors']['bg1'] = user_colors.get('bg1') or user_colors.get('lt1') or th['colors'].get('bg1') or 'FFFFFF'
+    th['colors']['tx1'] = user_colors.get('tx1') or user_colors.get('dk1') or th['colors'].get('tx1') or '1F2933'
     ladder = dict(DEFAULT_LADDER)
     ladder.update(spec.get('ladder') or {})
     raw_layouts = spec.get('layouts') or builtin_layouts(size, ladder.get('margin', 0.5))
@@ -533,3 +554,312 @@ def layout_ph(layout, types):
 
 
 from st_fit import normalize_hex  # re-exported for writer modules
+
+
+def _pdf_streams(data):
+    out = []
+    for m in re.finditer(rb'stream\r?\n', data):
+        start = m.end()
+        end = data.find(b'endstream', start)
+        if end < 0:
+            continue
+        raw = data[start:end].rstrip(b'\r\n')
+        if not raw or len(raw) > 8 * 1024 * 1024:
+            continue
+        head = data[max(0, m.start() - 900):m.start()]
+        try:
+            txt = zlib.decompress(raw) if b'FlateDecode' in head else raw
+        except Exception:
+            try:
+                txt = zlib.decompressobj().decompress(raw)
+            except Exception:
+                continue
+        out.append(txt)
+    return out
+
+
+def _parse_cmap(txt):
+    mp = {}
+    for m in re.finditer(rb'beginbfchar(.*?)endbfchar', txt, re.S):
+        for a, b in re.findall(rb'<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>', m.group(1)):
+            try:
+                mp[int(a, 16)] = bytes.fromhex(b.decode('ascii')).decode('utf-16-be', 'ignore')
+            except Exception:
+                pass
+    for m in re.finditer(rb'beginbfrange(.*?)endbfrange', txt, re.S):
+        for a, b, c in re.findall(rb'<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>', m.group(1)):
+            try:
+                lo, hi, base = int(a, 16), int(b, 16), int(c, 16)
+                if hi - lo > 65535 or len(c) > 8:
+                    continue
+                for k in range(hi - lo + 1):
+                    mp[lo + k] = chr(base + k) if base + k < 0x110000 else ''
+            except Exception:
+                pass
+    return mp
+
+
+def _pdf_unescape(s):
+    out, i, n = bytearray(), 0, len(s)
+    stable = {0x6e: 10, 0x72: 13, 0x74: 9, 0x62: 8, 0x66: 12}
+    while i < n:
+        c = s[i]
+        if c == 0x5c and i + 1 < n:
+            nx = s[i + 1]
+            if nx in stable:
+                out.append(stable[nx])
+                i += 2
+                continue
+            if 0x30 <= nx <= 0x37:
+                j, octs = i + 1, b''
+                while j < n and len(octs) < 3 and 0x30 <= s[j] <= 0x37:
+                    octs += bytes([s[j]])
+                    j += 1
+                out.append(int(octs, 8) & 0xff)
+                i = j
+                continue
+            if nx in (0x0a, 0x0d):
+                i += 2
+                if nx == 0x0d and i < n and s[i] == 0x0a:
+                    i += 1
+                continue
+            out.append(nx)
+            i += 2
+            continue
+        out.append(c)
+        i += 1
+    return bytes(out)
+
+
+def _pdf_tokens(txt):
+    i, n = 0, len(txt)
+    stops = b' \t\r\n\f\x00/[]<>(){}%'
+    while i < n:
+        c = txt[i]
+        if c in b' \t\r\n\f\x00':
+            i += 1
+            continue
+        if c == 0x25:
+            j = txt.find(b'\n', i)
+            i = n if j < 0 else j + 1
+            continue
+        if c == 0x28:
+            j, depth = i + 1, 1
+            while j < n and depth:
+                ch = txt[j]
+                if ch == 0x5c:
+                    j += 2
+                    continue
+                if ch == 0x28:
+                    depth += 1
+                elif ch == 0x29:
+                    depth -= 1
+                j += 1
+            yield ('str', _pdf_unescape(txt[i + 1:j - 1]))
+            i = j
+            continue
+        if c == 0x3c:
+            if txt[i + 1:i + 2] == b'<':
+                yield ('op', '<<')
+                i += 2
+                continue
+            j = txt.find(b'>', i)
+            if j < 0:
+                break
+            hx = re.sub(rb'[^0-9A-Fa-f]', b'', txt[i + 1:j])
+            if len(hx) % 2:
+                hx += b'0'
+            try:
+                yield ('str', bytes.fromhex(hx.decode('ascii')))
+            except Exception:
+                pass
+            i = j + 1
+            continue
+        if c == 0x3e and txt[i + 1:i + 2] == b'>':
+            yield ('op', '>>')
+            i += 2
+            continue
+        if c == 0x5b:
+            yield ('op', '[')
+            i += 1
+            continue
+        if c == 0x5d:
+            yield ('op', ']')
+            i += 1
+            continue
+        if c == 0x2f:
+            j = i + 1
+            while j < n and txt[j] not in stops:
+                j += 1
+            yield ('name', txt[i + 1:j])
+            i = j
+            continue
+        j = i
+        while j < n and txt[j] not in stops:
+            j += 1
+        tok = txt[i:j]
+        if re.fullmatch(rb'[+-]?(?:\d+\.?\d*|\.\d+)', tok):
+            yield ('num', float(tok))
+        else:
+            yield ('op', tok.decode('latin-1'))
+        i = j
+
+
+def _pdf_extract_text(stream_txt, cmap):
+    out, stack, in_array, arr = [], [], False, []
+    last_tm = [None]
+
+    def decode(b):
+        if b[:2] == b'\xfe\xff':
+            return b[2:].decode('utf-16-be', 'ignore')
+        if cmap:
+            if max(cmap) > 255 and len(b) % 2 == 0:
+                s = ''.join(cmap.get((b[k] << 8) | b[k + 1], '') for k in range(0, len(b), 2))
+                if s:
+                    return s
+            elif max(cmap) <= 255:
+                s = ''.join(cmap.get(x, chr(x) if 32 <= x < 127 else '') for x in b)
+                if s:
+                    return s
+        if len(b) >= 2 and b.count(0) > len(b) // 3:
+            return b.decode('utf-16-be', 'ignore')
+        return b.decode('latin-1')
+
+    for kind, val in _pdf_tokens(stream_txt):
+        if kind == 'op':
+            if val == '[':
+                in_array, arr = True, []
+                continue
+            if val == ']':
+                in_array = False
+                stack.append(('arr', arr))
+                arr = []
+                continue
+            if val == 'Tj' or val in ("'", '"'):
+                if val in ("'", '"'):
+                    out.append('\n')
+                if stack and stack[-1][0] == 'str':
+                    out.append(decode(stack[-1][1]))
+            elif val == 'TJ':
+                parts = stack[-1][1] if stack and stack[-1][0] == 'arr' else []
+                buf = []
+                for k, item in parts:
+                    if k == 'str':
+                        buf.append(decode(item))
+                    elif k == 'num' and item < -180:
+                        buf.append(' ')
+                out.append(''.join(buf))
+            elif val in ('Td', 'TD', 'T*', 'Tm', 'ET'):
+                nums = [v for k, v in stack if k == 'num']
+                if val == 'Td' and len(nums) >= 2:
+                    out.append('\n' if abs(nums[-1]) > 0.5 else (' ' if nums[-2] > 0.1 else ''))
+                elif val in ('TD', 'T*'):
+                    out.append('\n')
+                elif val == 'Tm' and len(nums) >= 6:
+                    cur = (nums[-1], nums[-2])
+                    if last_tm[0] is not None:
+                        out.append('\n' if abs(cur[0] - last_tm[0][0]) > 0.5 else (' ' if abs(cur[1] - last_tm[0][1]) > 0.5 else ''))
+                    last_tm[0] = cur
+                elif val == 'ET':
+                    out.append('\n')
+            stack = []
+            continue
+        if in_array:
+            if kind in ('str', 'num'):
+                arr.append((kind, val))
+            continue
+        stack.append((kind, val))
+        if len(stack) > 48:
+            stack = stack[-12:]
+    return ''.join(out)
+
+
+def extract_pdf_text(data):
+    if not data[:5].startswith(b'%PDF'):
+        return {'format': 'pdf', 'method': 'none', 'text': '', 'chars': 0, 'streams': 0}
+    streams = _pdf_streams(data)
+    cmap = {}
+    for s in streams:
+        if b'beginbfchar' in s or b'beginbfrange' in s:
+            cmap.update(_parse_cmap(s))
+    chunks = []
+    for s in streams:
+        if b'beginbfchar' in s or b'beginbfrange' in s:
+            continue
+        if b'BT' in s and (b'Tj' in s or b'TJ' in s):
+            chunks.append(_pdf_extract_text(s, cmap))
+    text = '\n'.join(chunks)
+    text = re.sub(r'[ \t]+\n', '\n', text)
+    text = re.sub(r'\n{2,}', '\n', text)
+    text = re.sub(r'[ \t]{2,}', ' ', text).strip()
+    return {'format': 'pdf', 'method': 'stream_text_decode', 'text': text, 'chars': len(text), 'streams': len(streams)}
+
+
+def extract_docx_text(data):
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            if 'word/document.xml' not in z.namelist():
+                return None
+            root = ET.fromstring(z.read('word/document.xml'))
+            w = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
+            paras = []
+            for p in root.iter(w + 'p'):
+                txt = ''.join(t.text or '' for t in p.iter(w + 't'))
+                if txt.strip():
+                    paras.append(txt.strip())
+            text = '\n'.join(paras)
+            return {'format': 'docx', 'method': 'ooxml_document_text', 'text': text, 'chars': len(text)}
+    except Exception:
+        return None
+
+
+def extract_paper_bytes(data, name='paper'):
+    data = bytes(data or b'')
+    if data[:5].startswith(b'%PDF'):
+        r = extract_pdf_text(data)
+        return r if r['chars'] else {'format': 'pdf', 'method': 'none', 'text': '', 'chars': 0}
+    if data[:2] == b'PK':
+        r = extract_docx_text(data)
+        if r is not None:
+            return r
+    for enc in ('utf-8-sig', 'utf-8', 'gb18030', 'utf-16', 'latin-1'):
+        if enc == 'utf-16' and not data.startswith((b'\xff\xfe', b'\xfe\xff')):
+            continue
+        try:
+            text = data.decode(enc).replace('\r\n', '\n').replace('\r', '\n')
+            if enc != 'utf-16' and '\x00' in text:
+                continue
+            if text.count('\ufffd') > max(4, len(text) // 50):
+                continue
+            head = text[:4000]
+            ctrl = sum(1 for ch in head if ord(ch) < 32 and ch not in '\n\t\r')
+            if head and ctrl > max(4, len(head) // 25):
+                continue
+            return {'format': 'text', 'method': 'decode:' + enc, 'text': text, 'chars': len(text)}
+        except Exception:
+            continue
+    return {'format': 'text', 'method': 'none', 'text': '', 'chars': 0}
+
+
+
+def ensure_paper_sections(paper):
+    secs = paper.get('sections') or []
+    if len(secs) > 1 or paper.get('flat', '').count(' ') < 30:
+        return paper
+    text = paper.get('text') or ''
+    paras = [p.strip() for p in re.split(r'\n\s*\n|\n', text) if p.strip()]
+    if len(paras) < 3:
+        paras = [p.strip() for p in re.split(r'(?<=[.!?\u3002\uff01\uff1f])\s+', paper.get('flat', '')) if p.strip()]
+    if len(paras) < 2:
+        return paper
+    total = sum(len(p) for p in paras)
+    n = min(6, max(2, int(total / 600) + 1))
+    size = max(1, (len(paras) + n - 1) // n)
+    out = []
+    for i in range(0, len(paras), size):
+        chunk = ' '.join(paras[i:i + size])
+        out.append({'id': 'sec-%d' % (len(out) + 1), 'title': 'Section %d' % (len(out) + 1), 'level': 2, 'text': chunk})
+    paper = dict(paper)
+    paper['sections'] = out
+    paper['synthetic'] = True
+    return paper

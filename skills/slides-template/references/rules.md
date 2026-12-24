@@ -21,6 +21,7 @@
 - 得分并列时取模板中靠前的版式；全部得分 ≤0 记为 `fallback_used=true`，写入 `layout_report.json` 的 `placeholder_gaps`。
 - 版式找不到所需占位符时，用模板几何回退：标题缺失 → `x=margin, y=0.35, w=W-2m, h=0.95`；正文缺失 → 标题下方到页脚上方的整块区域。回退几何同样写入 `placeholder_gaps` 且 `fallback=true`。
 - 页脚/页码回退盒取模板中第一个 `ftr`/`sldNum` 占位符的几何；模板没有时使用 `y=H-0.42, h=0.3`、页脚 `w=0.6W`、页码 `w=1.0`（右对齐）。
+- 纯空白版式（或某角色找不到任何可用占位符）时所有形状用显式盒：`placeholder_gaps` 逐项记录 `layout_fallback`/`title_placeholder_missing`/`body_placeholder_missing`/`footer_placeholder_missing`/`slidenum_placeholder_missing`（均 `fallback=true`），V04 核对缺口均已登记；V03 在模板占位符总数为 0 时允许 `inherited_placeholders=0`。
 
 ## 2. 文本适配（字号阶梯 + 槽位）
 
@@ -37,6 +38,7 @@
 3. 要点块（bullets）统一字号；仍放不下时先按条截断，再从末尾整条移到演讲者备注（`moved_to_notes`）。
 4. 图页只保留一行 `claim`，原要点整体移入备注。
 5. claim 条高度 = 适配后文本高度 + 0.12in（上限 0.85in），下方画一条 0.03in 强调线；正文区从 claim 条下方开始。
+6. 拆续页：`constraints.max_slides`（或 `slide_count`）还有空余页、角色为 content/outline/summary/two-col、至少 2 条要点且无图无表时，若整页要点在最小字号下会被截断或移入备注，则把要点对半拆成两页：前半保留原标题与 claim，续页标题加 ` (cont.)`、claim 为空、备注为空，两页正常走版式选择与字号适配；只有两半都能在最小字号下完整放下（不截断、不移出）才拆，记录 `split_slides` 与 `changes[kind=slide_split_for_fit]`。未触发时行为与单页完全一致。
 
 估算口径（`st_fit.char_em`）：CJK 1.0em，大写 0.64，数字 0.56，空格与标点 0.28，`mwMW` 0.85，其余小写 0.52。这是启发式估算，不读取真实字体度量，因此 `limitations` 中提示在 PowerPoint/WPS 中复核换行。
 
@@ -55,10 +57,14 @@
 - 页脚输出在内容类页面（content/figure/table/summary/outline/two-col）：版式有 `ftr` 占位符则继承，否则显式回退盒。
 - 模板为 `.pptx` 时，版式部件从模板逐字节复制，`template_report.json#inheritance` 比对每个版式的 sha256；模板为 `.json` 时由同一 `layout_xml` 生成并计算 sha256。`verify` 的 V03 会再次独立比对。
 - 占位符继承只指“幻灯片形状写 `<p:ph>` 且不带 xfrm”，几何来自版式；分析器按 `idx`（非 0）或 `type` 查表解析。
+- V03 除比对版式 sha256 外，还要求 `layout_report.json` 中每页 `inherited_placeholders` 与独立分析器重算的逐页继承计数完全相等（`exact_match=true`）；`inherited_refs` 列出每页继承的占位符（`title:0`、`body:1`、`ftr:0`、`sldNum:0` 等）。显式盒不计入继承数。
+- 主题字体与配色：模板主题的 East Asian 字体写入 `<a:ea>`（缺省 Microsoft YaHei），`font_plan` 记录字体及 `*_safe` 标记；主题色按 WCAG 对比度检查（正文/次要 ≥ 4.5，强调 ≥ 3.0），不达标的候选会被安全色替换并在 `color_plan.adjusted` 标记，`declared` 保留模板声明值。
 
 ## 5. 证据与数字可追溯
 
-- `evidence_map.json` 每页至少一条证据：优先使用源 deck 提供的 locator/quote；缺失时用 paper 章节与标题/要点词重叠度自动匹配，并取该章节首句。
+- 材料来源：`.md`/`.txt` 按 UTF-8→GB18030→UTF-16（需 BOM）→Latin-1 顺序解码，含 NUL 或大量控制字符的二进制内容判为不可解析；`.pdf` 扫描压缩流（FlateDecode）并按 ToUnicode CMap（bfchar/bfrange）与 `Tj/TJ/'/"`、`Td/TD/T*/Tm` 定位抽取文本（CID 字体走 2 字节编码）；`.docx` 读取 `word/document.xml` 中的 `w:t` 段落。解析文本不足 40 字符视为 `material_unparsed`：不写 `material.txt`、`status=partial` 并记 `uncertainty.kind=material_unparsed`。
+- `material.txt` 是归一化后的材料全文；无二级标题时 `ensure_paper_sections` 生成合成章节锚点，`evidence_map.json#material.locator_scheme` 说明 `paper.md#<section-id>` 的含义（`material.format/method/chars/sections/synthetic_sections` 记录抽取方式）。
+- `evidence_map.json` 每页至少一条 slide 级证据：优先使用源 deck 提供的 locator/quote；缺失时用 paper 章节与标题/要点词重叠度自动匹配，并取该章节首句。每页另有 `elements[]`（title/subtitle/claim/bullet/figure/table 逐元素），每个元素都有非空 locator，能逐字在材料中找到的文本附带 `quote` 与 `quote_verified=true`；V09 核对 slide 级证据齐全、逐元素 locator 非空、元素 quote 均在材料中。
 - quote 必须在 `material.txt`（去换行归一化后的材料全文）中逐字出现，否则不写入 quote 并记 `unverified_quote` 不确定性。
 - `material.txt` 存在时，outline 文本（标题+要点+图注）中“数字+单位”逐个到材料里查找：命中记 `traced`，未命中记 `untraced` 列表；无材料时 `numbers.traced = null`。
 
@@ -69,5 +75,6 @@
 ## 7. 隐私与诚实性
 
 - 所有输出路径使用相对文件名；报告只记录输入文件名与 sha256，不写绝对路径。
-- 若系统没有 LibreOffice/soffice，`render_record.json` 记 `mode=html_fallback, is_office_render=false`，`preview.html` 顶部带“非 Office 渲染 · HTML fallback”横幅；不允许把 HTML 预览标成 Office 渲染。
+- 若系统没有 LibreOffice/soffice，`render_record.json` 记 `mode=preview_pdf, is_office_render=false`：`preview.html` 顶部带“非 Office 渲染 · HTML fallback”横幅；`preview.pdf` 为手写 PDF 1.4 矢量预览（每页底部 18pt 横幅 `non-Office preview | slide i/N | vector layout approximation...` 与 `page i/N`，CJK 使用 STSong-Light CID 字体而非 Office 字体嵌入，固定 Info 日期 `D:20260101000000Z` 保证逐字节可复现）。不允许把 HTML 预览或 `preview.pdf` 标成 Office 渲染；`pdf.office_render` 恒为 `false`，`office_render=true` 仅用于 soffice 实际导出的 `office_pdf`。
+- V13 渲染诚实校验：`preview_pdf` 要求 `preview.pdf` 存在、sha256 与 `render_record.json` 一致、含 `non-Office preview` 横幅、`/Type /Page` 数量等于幻灯片数；`office_pdf` 要求 Office 导出 PDF 存在且 sha256 一致；`html_fallback` 不得带 pdf 记录。
 - `verify` 共 16 项（V01–V16）：包完整性、结构/备注、模板版式继承、占位符覆盖、文本适配与下限、图片不变形与分辨率、编号交叉引用、批次一致性、证据映射、数字可追溯、主题字体/对比度、隐私扫描、渲染诚实、输出契约、指标重算一致、朴素基线可重算。任一不过时 `status` 降为 `partial` 并在 `uncertainty` 记录失败项。

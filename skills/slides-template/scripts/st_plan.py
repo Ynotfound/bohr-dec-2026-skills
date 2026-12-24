@@ -28,11 +28,115 @@ def auto_evidence(slide, paper, slide_index):
     return [{'locator': 'source_deck#slide-%d' % slide_index, 'quote': None}]
 
 
+def font_plan(template):
+    th = template.get('theme') or {}
+    major, minor = th.get('major_font') or 'Calibri', th.get('minor_font') or 'Calibri'
+    ea_major, ea_minor = th.get('major_ea') or '', th.get('minor_ea') or ''
+    return {'major_font': major, 'minor_font': minor,
+            'major_ea': ea_major or 'Microsoft YaHei', 'minor_ea': ea_minor or 'Microsoft YaHei',
+            'major_safe': major.lower() in C.SAFE_FONTS, 'minor_safe': minor.lower() in C.SAFE_FONTS,
+            'ea_fallback_used': not (ea_major and ea_minor),
+            'note': 'latin runs use the theme major/minor fonts; CJK runs use the theme East Asian font, or Microsoft YaHei when the theme defines none'}
+
+
+def color_plan(template):
+    colors = ((template.get('theme') or {}).get('colors')) or {}
+    bg = F.normalize_hex(colors.get('bg1') or colors.get('lt1') or 'FFFFFF')
+    tx, tx_r, tx_fb = F.pick_contrast_color([colors.get('tx1'), colors.get('dk1'), '1F2933', '000000'], bg, 4.5)
+    muted, muted_r, muted_fb = F.pick_contrast_color([colors.get('dk2'), colors.get('tx2'), tx, '3E4C59', '222222'], bg, 4.5)
+    accent, accent_r, accent_fb = F.pick_contrast_color(
+        [colors.get(k) for k in ('accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6')] + ['1F4E79', '1F2933', '000000'], bg, 3.0)
+    hdr_fill, hdr_r = 'FFFFFF', F.contrast_ratio(tx, 'FFFFFF')
+    for cand in (colors.get('lt2'), colors.get('lt1'), bg, 'F5F7FA', 'FFFFFF'):
+        if cand:
+            c = F.normalize_hex(cand)
+            if F.contrast_ratio(tx, c) >= 4.5 - 1e-6:
+                hdr_fill, hdr_r = c, F.contrast_ratio(tx, c)
+                break
+    def _decl(v):
+        return F.normalize_hex(v) if v else None
+    tx_decl = _decl(colors.get('tx1') or colors.get('dk1'))
+    muted_decl = _decl(colors.get('dk2') or colors.get('tx2'))
+    accent_decl = _decl(colors.get('accent1'))
+    return {'bg': bg, 'text': tx, 'text_contrast': tx_r, 'muted': muted, 'muted_contrast': muted_r,
+            'accent': accent, 'accent_contrast': accent_r, 'table_header_fill': hdr_fill,
+            'table_header_contrast': hdr_r,
+            'adjusted': {'text': bool(tx_decl and tx != tx_decl) or bool(tx_fb),
+                         'muted': bool(muted_decl and muted != muted_decl) or bool(muted_fb),
+                         'accent': bool(accent_decl and accent != accent_decl) or bool(accent_fb)},
+            'declared': {'text': tx_decl, 'muted': muted_decl, 'accent': accent_decl},
+            'note': 'colors are checked for WCAG contrast on the template background; failing theme colors are replaced by safe fallbacks'}
+
+
+def _split_overflow(template, slides, cons, ladder, min_body):
+    try:
+        max_slides = int(cons.get('max_slides')) if cons.get('max_slides') else 0
+    except Exception:
+        max_slides = 0
+    if not max_slides or not slides:
+        return slides, []
+    spare = max_slides - len(slides)
+    if spare <= 0:
+        return slides, []
+    spacing = float(ladder.get('line_spacing', 1.18))
+    W, H = template['size']['w'], template['size']['h']
+    m = float(cons.get('margin', ladder.get('margin', 0.5)))
+    eligible = ('content', 'outline', 'summary', 'two-col')
+    sizes = sorted([int(x) for x in (ladder.get('body') or C.DEFAULT_LADDER['body']) if int(x) >= min_body], reverse=True) or [int(min_body)]
+    out, splits = [], []
+    for si, s in enumerate(slides, 1):
+        role = s.get('role')
+        bullets = list(s.get('bullets') or [])
+        if role not in eligible or len(bullets) < 2 or spare <= 0 or s.get('figures') or s.get('table'):
+            out.append(s)
+            continue
+        layout, _score, _fb = C.choose_layout(template, role)
+        body_phs = [p for p in (layout['placeholders'] if layout else []) if p['type'] in ('body', 'obj') and p.get('geo')]
+        if body_phs:
+            reg = dict(body_phs[0]['geo'])
+        else:
+            tph = C.layout_ph(layout, ('title', 'ctrTitle'))
+            top = round((tph['geo']['y'] + tph['geo']['h'] if tph and tph.get('geo') else 1.3) + 0.15, 4)
+            reg = {'x': m, 'y': top, 'w': round(W - 2 * m, 4), 'h': round(H - top - m - 0.45, 4)}
+        full = F.fit_block(bullets, max(0.5, reg['w'] - 0.16), max(0.3, reg['h'] - 0.06), sizes, min_body, spacing)
+        if not (full.get('moved_to_notes') or full.get('shortened')):
+            out.append(s)
+            continue
+        half = (len(bullets) + 1) // 2
+        parts = [bullets[:half], bullets[half:]]
+        ok = True
+        for part in parts:
+            fb = F.fit_block(part, max(0.5, reg['w'] - 0.16), max(0.3, reg['h'] - 0.06), sizes, min_body, spacing)
+            if fb.get('moved_to_notes') or fb.get('shortened'):
+                ok = False
+                break
+        if not ok:
+            out.append(s)
+            continue
+        a = dict(s)
+        a['bullets'] = parts[0]
+        b = dict(s)
+        b['bullets'] = parts[1]
+        b['title'] = ((s.get('title') or 'Continued') + ' (cont.)')
+        b['claim'] = None
+        b['notes'] = ''
+        a['_split_from'] = si
+        a['_split_part'] = 1
+        b['_split_from'] = si
+        b['_split_part'] = 2
+        splits.append({'source_slide': si, 'title': s.get('title') or '', 'part1_bullets': len(parts[0]),
+                       'part2_bullets': len(parts[1])})
+        out.extend([a, b])
+        spare -= 1
+    return out, splits
+
+
 def _merge_constraints(template, constraints):
     ladder = dict(C.DEFAULT_LADDER)
     ladder.update(template.get('ladder') or {})
     cons = dict(template.get('constraints') or {})
-    cons.update(constraints or {})
+    if isinstance(constraints, dict):
+        cons.update(constraints)
     if 'slide_count' in cons and 'max_slides' not in cons:
         cons['max_slides'] = cons['slide_count']
     return ladder, cons
@@ -71,12 +175,16 @@ def plan_deck(template, slides, constraints, footer_text, paper, source_meta, me
             else:
                 keep.add(i)
         slides = [s for i, s in enumerate(slides) if i in keep]
+    slides, split_slides = _split_overflow(template, slides, cons, ladder, min_body)
     plan_slides, gaps, shortened, moved_all, changes = [], [], [], [], []
     missing_figs, bad_quotes, info = [], [], []
     media, fig_meta, table_meta = {}, [], []
     img_seq, tab_seq = 0, 0
     for idx, slide in enumerate(slides, 1):
         role = slide['role']
+        if slide.get('_split_from'):
+            changes.append({'slide': idx, 'kind': 'slide_split_for_fit',
+                            'detail': 'continuation of slide %d: overflow bullets kept on a new slide instead of shortening or moving them to speaker notes' % slide['_split_from']})
         layout, score, fb = C.choose_layout(template, role)
         title_ph = C.layout_ph(layout, ('title', 'ctrTitle'))
         sub_ph = C.layout_ph(layout, 'subTitle')
@@ -87,8 +195,11 @@ def plan_deck(template, slides, constraints, footer_text, paper, source_meta, me
         lay_rec = {'part': layout['part'] if layout else None, 'name': layout['name'] if layout else None,
                    'type': layout['type'] if layout else None, 'match_score': score, 'fallback_used': bool(fb),
                    'ph_title_type': title_ph['type'] if title_ph else None, 'ph_title_idx': title_ph['idx'] if title_ph else '0',
-                   'ph_subtitle': bool(sub_ph), 'body_phs': [p['idx'] for p in body_phs], 'has_pic_ph': bool(pic_ph),
-                   'has_ftr_ph': bool(ftr_ph), 'has_sldnum_ph': bool(num_ph)}
+                   'title_inherited': bool(title_ph and title_ph.get('geo')),
+                   'ph_subtitle': bool(sub_ph), 'subtitle_inherited': bool(sub_ph and sub_ph.get('geo')),
+                   'body_phs': [p['idx'] for p in body_phs], 'has_pic_ph': bool(pic_ph),
+                   'has_ftr_ph': bool(ftr_ph), 'has_sldnum_ph': bool(num_ph),
+                   'ftr_ph_idx': ftr_ph['idx'] if ftr_ph else None, 'sldnum_ph_idx': num_ph['idx'] if num_ph else None}
         if fb:
             gaps.append({'slide': idx, 'kind': 'layout_fallback', 'fallback': True,
                          'detail': 'no role-optimal layout for %s; used %s' % (role, lay_rec['name'])})
@@ -112,7 +223,9 @@ def plan_deck(template, slides, constraints, footer_text, paper, source_meta, me
             changes.append({'slide': idx, 'kind': 'title_text_filled', 'detail': 'empty title replaced by label'})
         tf = F.fit_text(t_text, max(0.5, tbox['w'] - 0.16), max(0.2, tbox['h'] - 0.06), _ladder(ladder['title'], min_title), min_title, spacing)
         title_plan = {'text': tf['text'], 'pt': tf['pt'], 'box': tbox, 'align': 'ctr' if role in ('title', 'closing') else 'l',
-                      'lines': tf['lines'], 'fits': tf['fits'], 'shortened': tf['shortened'], 'full': t_text}
+                      'lines': tf['lines'], 'fits': tf['fits'], 'shortened': tf['shortened'], 'full': t_text,
+                      'inherited': bool(title_ph and title_ph.get('geo')),
+                      'ph_type': title_ph['type'] if title_ph else None, 'ph_idx': title_ph['idx'] if title_ph else '0'}
         if tf['shortened']:
             shortened.append({'slide': idx, 'field': 'title', 'full': t_text, 'shown': tf['text'], 'pt': tf['pt']})
             changes.append({'slide': idx, 'kind': 'title_shortened', 'detail': '%d -> %d chars' % (len(t_text), len(tf['text']))})
@@ -127,7 +240,8 @@ def plan_deck(template, slides, constraints, footer_text, paper, source_meta, me
                 sbox = {'x': tbox['x'], 'y': round(tbox['y'] + tbox['h'] + 0.12, 4), 'w': tbox['w'], 'h': 0.8}
             sf = F.fit_text(stext, max(0.5, sbox['w'] - 0.16), max(0.2, sbox['h'] - 0.06), _ladder(ladder['body'], min_body), min_body, spacing)
             sub_plan = {'text': sf['text'], 'pt': sf['pt'], 'box': sbox, 'align': 'ctr', 'lines': sf['lines'], 'fits': sf['fits'],
-                        'shortened': sf['shortened'], 'full': stext}
+                        'shortened': sf['shortened'], 'full': stext, 'inherited': bool(sub_ph and sub_ph.get('geo')),
+                        'ph_type': 'subTitle', 'ph_idx': sub_ph['idx'] if sub_ph else '0'}
             if sf['shortened']:
                 shortened.append({'slide': idx, 'field': 'subtitle', 'full': stext, 'shown': sf['text'], 'pt': sf['pt']})
         claim_plan = None
@@ -302,14 +416,16 @@ def plan_deck(template, slides, constraints, footer_text, paper, source_meta, me
         footer_plan = None
         if footer_text and role in ('content', 'figure', 'table', 'summary', 'outline', 'two-col'):
             if ftr_ph and ftr_ph.get('geo'):
-                footer_plan = {'text': footer_text, 'inherited': True, 'box': dict(ftr_ph['geo']), 'pt': 10}
+                footer_plan = {'text': footer_text, 'inherited': True, 'box': dict(ftr_ph['geo']), 'pt': 10,
+                               'ph_type': 'ftr', 'ph_idx': ftr_ph['idx']}
             else:
-                footer_plan = {'text': footer_text, 'inherited': False, 'box': dict(fallback_ftr), 'pt': 10}
+                footer_plan = {'text': footer_text, 'inherited': False, 'box': dict(fallback_ftr), 'pt': 10,
+                               'ph_type': 'ftr', 'ph_idx': '0'}
                 gaps.append({'slide': idx, 'kind': 'footer_placeholder_missing', 'fallback': True, 'detail': 'explicit footer box using template footer geometry'})
         if num_ph and num_ph.get('geo'):
-            num_plan_n = {'inherited': True, 'box': dict(num_ph['geo'])}
+            num_plan_n = {'inherited': True, 'box': dict(num_ph['geo']), 'ph_type': 'sldNum', 'ph_idx': num_ph['idx']}
         else:
-            num_plan_n = {'inherited': False, 'box': dict(fallback_num)}
+            num_plan_n = {'inherited': False, 'box': dict(fallback_num), 'ph_type': 'sldNum', 'ph_idx': '0'}
             if role not in ('title', 'closing', 'section'):
                 gaps.append({'slide': idx, 'kind': 'slidenum_placeholder_missing', 'fallback': True, 'detail': 'explicit slide number box'})
         evs = auto_evidence(slide, paper, idx)
@@ -332,6 +448,31 @@ def plan_deck(template, slides, constraints, footer_text, paper, source_meta, me
                     entry['quote'] = q
                     entry['quote_verified'] = None
             ev_plan.append(entry)
+        elements = []
+        ev_loc = ev_plan[0]['locator'] if ev_plan else ('source_deck#slide-%d' % idx)
+        pflat = paper['flat'] if paper is not None else None
+
+        def add_el(el_role, text, loc=None, quote=None):
+            t = str(text or '').strip()
+            if not t:
+                return
+            q = quote if (quote and (pflat is None or quote in pflat)) else None
+            elements.append({'role': el_role, 'text': t[:140], 'locator': loc or ev_loc, 'quote': q,
+                             'quote_verified': True if q else None})
+
+        add_el('title', title_plan['full'], ev_loc)
+        if sub_plan:
+            add_el('subtitle', sub_plan['full'], ev_loc)
+        if claim_plan:
+            add_el('claim', claim_plan['full'], ev_loc)
+        for bt in bullets:
+            add_el('bullet', bt, ev_loc, bt if (pflat and len(bt) <= 220 and bt in pflat) else None)
+        for fg in slide.get('figures') or []:
+            add_el('figure', fg.get('caption') or fg.get('title') or fg.get('label') or fg.get('path') or '',
+                   fg.get('source') or ev_loc)
+        if slide.get('table'):
+            tin = slide['table']
+            add_el('table', tin.get('label') or tin.get('name') or 'table', tin.get('source') or ev_loc)
         note_txt = (slide.get('notes') or '').strip()
         nparts = []
         if note_txt:
@@ -354,12 +495,14 @@ def plan_deck(template, slides, constraints, footer_text, paper, source_meta, me
         plan_slides.append({'index': idx, 'role': role, 'layout': lay_rec, 'title': title_plan, 'subtitle': sub_plan,
                             'claim': claim_plan, 'body': body_plan, 'figures': figures_plan, 'table': table_plan,
                             'footer': footer_plan, 'slidenum': num_plan_n, 'notes': notes, 'evidence': ev_plan,
+                            'elements': elements,
                             'bullets_full': bullets, 'claim_full': slide.get('claim') or '',
                             'title_full': slide.get('title') or ''})
     out = {'deck_title': '', 'slides': plan_slides, 'media': media, 'figures': fig_meta, 'tables': table_meta,
            'gaps': gaps, 'shortened': shortened, 'moved_to_notes': moved_all, 'dropped_slides': dropped,
            'changes': changes, 'info': info, 'ladder': ladder, 'constraints': cons, 'footer': footer_text,
-           'source': source_meta,
+           'source': source_meta, 'split_slides': split_slides,
+           'palette': color_plan(template), 'font_plan': font_plan(template),
            'uncertainty': {'missing_figures': missing_figs, 'unverified_quotes': bad_quotes,
                            'overflow_risks': info, 'layout_fallbacks': [g for g in gaps if g['kind'] == 'layout_fallback'],
                            'placeholder_fallbacks': [g for g in gaps if g['kind'] != 'layout_fallback'],

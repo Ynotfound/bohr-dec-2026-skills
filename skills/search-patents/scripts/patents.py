@@ -19,14 +19,16 @@ USAGE = """用法:
   patents.py auto <case.json> <bundle.json>
   patents.py run <bundle.json> <outdir>
   patents.py verify <result.json> <bundle.json>
+  patents.py brief <result.json> [<brief.md>]
   patents.py normalize <号码> [<号码> ...]
   patents.py compare <bundle.json> <outdir>
   patents.py demo <outdir>
 
 说明:
   - 全部命令离线运行、确定性输出、不写 __pycache__（建议 python3 -B）。
-  - run 写出 <outdir>/result.json、ledger.json、verify.json。
+  - run 写出 <outdir>/result.json、ledger.json、verify.json、brief.md（result.json 的紧凑摘要）。
   - run 即使内部异常也会写出诚实降级 result.json（status=partial、verified=false）并返回 1。
+  - brief 由 result.json 确定性生成紧凑 Markdown 摘要（可同时写入文件），便于快速阅读。
   - inspect/auto 兼容对象映射形式 records/sources/queries 与常见字段别名。
   - compare 写出 comparison.json 与 comparison.md，仅用于自造样例对照。
   - demo 用随附虚构样例跑通 run + verify + compare。
@@ -710,6 +712,7 @@ def cmd_auto(case_path, bundle_path):
         'as_of': as_of,
         'stale_days': data.get('stale_days', 180) if isinstance(data, dict) else 180,
         'min_score': data.get('min_score', 1.0) if isinstance(data, dict) else 1.0,
+        'synthetic': bool(data.get('synthetic') or data.get('synthetic_input')) if isinstance(data, dict) else False,
         'output_contract': contract,
         'sources': sources,
         'queries': queries,
@@ -786,6 +789,7 @@ def cmd_run(bundle_path, outdir):
     result_path = os.path.join(outdir, 'result.json')
     verify_path = os.path.join(outdir, 'verify.json')
     ledger_path = os.path.join(outdir, 'ledger.json')
+    brief_path = os.path.join(outdir, 'brief.md')
     try:
         result = sp_verify.seal(bundle)
         verification = result['verification']
@@ -803,6 +807,10 @@ def cmd_run(bundle_path, outdir):
         _write_json(result_path, result)
         _write_json(verify_path, verify_report)
         _write_json(ledger_path, ledger)
+        try:
+            _write_text(brief_path, sp_pipeline.build_brief_text(result))
+        except Exception:
+            pass
     except Exception as exc:
         result = _fallback_result(bundle, exc)
         verification = result['verification']
@@ -814,10 +822,14 @@ def cmd_run(bundle_path, outdir):
         _write_json(result_path, result)
         _write_json(verify_path, verify_report)
         _write_json(ledger_path, ledger)
+        try:
+            _write_text(brief_path, sp_pipeline.build_brief_text(result))
+        except Exception:
+            pass
         print(sp_pipeline.dump_pretty({
             'ok': False, 'result': result_path, 'case_id': result['case_id'],
             'status': 'partial', 'verified': False, 'checks_passed': 0, 'checks_total': 0,
-            'core_sha256': '', 'summary': result['summary'],
+            'core_sha256': '', 'summary': result['summary'], 'brief': brief_path,
             'error': '流水线内部错误（%s）；已写出降级 result.json，请修复后重跑。' % type(exc).__name__
         }), end='')
         return 1
@@ -825,7 +837,8 @@ def cmd_run(bundle_path, outdir):
         'ok': bool(verification['verified']), 'result': result_path, 'case_id': result['case_id'],
         'status': result['status'], 'verified': verification['verified'],
         'checks_passed': verification['checks_passed'], 'checks_total': verification['checks_total'],
-        'core_sha256': verification['core_sha256'], 'summary': result['summary']}), end='')
+        'core_sha256': verification['core_sha256'], 'summary': result['summary'],
+        'brief': brief_path}), end='')
     return 0 if verification['verified'] else 1
 
 
@@ -836,6 +849,15 @@ def cmd_verify(result_path, bundle_path):
     report['ok'] = report['verified']
     print(sp_pipeline.dump_pretty(report), end='')
     return 0 if report['verified'] else 1
+
+
+def cmd_brief(result_path, out_path=None):
+    result = sp_pipeline.load_json(result_path)
+    text = sp_pipeline.build_brief_text(result)
+    if out_path:
+        _write_text(out_path, text)
+    print(text, end='')
+    return 0
 
 
 def cmd_compare(bundle_path, outdir):
@@ -889,6 +911,8 @@ def cmd_demo(outdir):
     _write_json(result_path, result)
     _write_json(verify_path, verify_report)
     _write_json(ledger_path, ledger)
+    brief_path = os.path.join(outdir, 'brief.md')
+    _write_text(brief_path, sp_pipeline.build_brief_text(result))
     reverify = sp_verify.verify_result(result, bundle)
     report = sp_compare.compare_bundle(bundle, result)
     cmp_json = os.path.join(outdir, 'comparison.json')
@@ -902,7 +926,8 @@ def cmd_demo(outdir):
         'core_sha256': verification['core_sha256'], 'reverify_ok': reverify['verified'],
         'summary': result['summary'], 'skill': report['skill'], 'naive': report['naive'],
         'conclusion': report['conclusion'],
-        'files': ['result.json', 'ledger.json', 'verify.json', 'comparison.json', 'comparison.md'],
+        'files': ['result.json', 'ledger.json', 'verify.json', 'brief.md',
+                  'comparison.json', 'comparison.md'],
         'note': '示例为虚构自造合成数据，不代表官方评分。'}), end='')
     return 0 if ok else 1
 
@@ -930,6 +955,10 @@ def main(argv=None):
             if len(argv) != 3:
                 raise ValueError('verify 需要 2 个参数: <result.json> <bundle.json>')
             return cmd_verify(argv[1], argv[2])
+        if cmd == 'brief':
+            if len(argv) not in (2, 3):
+                raise ValueError('brief 需要 1 或 2 个参数: <result.json> [<brief.md>]')
+            return cmd_brief(argv[1], argv[2] if len(argv) == 3 else None)
         if cmd == 'normalize':
             if len(argv) < 2:
                 raise ValueError('normalize 至少需要 1 个号码参数')

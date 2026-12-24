@@ -21,9 +21,10 @@
    ```sh
    python3 -B "$S/scripts/patents.py" run /app/work/bundle.json /app/output
    python3 -B "$S/scripts/patents.py" verify /app/output/result.json /app/work/bundle.json
+   python3 -B "$S/scripts/patents.py" brief /app/output/result.json
    ```
-   整理 `run` 打印的摘要与 `verify` 退出码；失败时按 `failures` 修正 bundle（改的是输入事实与登记，不是结果文件）。`run` 内部异常时仍写出兜底 `result.json`（`status: "partial"`、`SP-RUNTIME-ERROR`、空查询结果、`change_log` 记 `run_failed`、契约键置 `null`）与 `verify.json`/`ledger.json`，退出码 1；重跑覆盖即可。若环境没有 `python3` 命令，改用 `python` 或等价解释器。
-6. **读回核对**：确认 `result.json` 保留全部原契约字段与 `case_id`；每条命中含来源、定位、匹配依据、不确定性；`run_status.not_completed` 如实写出未完成部分；在最终回复中区分已完成、部分完成、材料不足与人工复核位置。
+   整理 `run` 打印的摘要与 `verify` 退出码；`run` 同时写出 `brief.md`（`result.json` 的紧凑确定性摘要，demo 实测约 10KB，覆盖一句话结论、未完成项、查询与前三命中、同族、法律状态、复核队列与来源许可），`brief <result.json> [<输出文件>]` 可随时重建。失败时按 `failures` 修正 bundle（改的是输入事实与登记，不是结果文件）。`run` 内部异常时仍写出兜底 `result.json`（`status: "partial"`、`SP-RUNTIME-ERROR`、空查询结果、`change_log` 记 `run_failed`、契约键置 `null`）、`verify.json`/`ledger.json` 与摘要，退出码 1；重跑覆盖即可。若环境没有 `python3` 命令，改用 `python` 或等价解释器。
+6. **读回核对**：先读 `/app/output/brief.md`（或 `brief /app/output/result.json`），再定向查看 `result.json` 的 `query_results`/`evidence`/`case_brief`/`review_queue`/`verification`（整份 `result.json` 常达数百 KB，避免无必要地整份通读）。确认 `result.json` 保留全部原契约字段与 `case_id`；每条命中含来源、定位、匹配依据、不确定性；`run_status.not_completed` 如实写出未完成部分；在最终回复中区分已完成、部分完成、材料不足与人工复核位置。
 
 ## 2. 材料类型处置
 
@@ -54,6 +55,7 @@
 | 结果中 `review_queue` 有 `high` 项 | 按 `suggested_action` 核对（如冲突观察、红级受限观察、无效查询），在最终回复中如实说明 |
 | `run` 返回 1 且 `status: partial`、含 `SP-RUNTIME-ERROR` | 查看打印的截断错误信息定位内部异常；不要伪造结果，修复后重跑覆盖 |
 | 命令返回 2 | 未知命令、参数错误或输入文件不可读（`SP-IO-READ`）；按 usage 修正 |
+| `verify` 报 `C2-NO-FABRICATION-EVIDENCE` | 命中/受限项的 `locators` 必须真实出现在记录 `source_locator`/`locators`/`status_locator`、`claim_versions[].source_locator`、`legal_status_observations[].source_locator` 或 `family_links[].locator` 中（字符串定位按单元素数组处理）；修正 bundle 后重跑 |
 
 ## 4. 自测与对照（仅自造样例）
 
@@ -78,6 +80,8 @@ python3 -B "$S/scripts/patents.py" compare "$S/assets/sample_case.json" /tmp/sp-
 - `result.json` 新增顶层字段：`case_brief`（对五个问题的结构化答复：保护对象、同族关系、当前法律状态与观察变化、同主题图景、授权与展示权限）、`review_queue`（待人工复核清单）、`field_mapping`（输入→bundle→结果字段对应表）与 `reproduce`（`bundle_sha256` 与复现命令）。正式回复可直接引用 `case_brief.one_line` 与 `five_questions`，并按 `review_queue` 列出人工复核位置。
 - 法律状态含 `tracking` 时间线（`latest_observed_status`/`status_changes`/`change_detected`）；它只反映语料观察变化，不代表官方登记历史。
 - 配套材料：`references/checklists.md`（逐步核对清单与复核码表）；`assets/query_templates.json`（机器可读检索式模板 `QT-1`、字段别名、许可关键词、复核码与 11 项自查清单 C1–C10 + `RESULT-DIGEST`）。
+- 紧凑摘要：`run`/`demo` 额外写出 `brief.md`，`brief <result.json> [<输出文件>]` 可对任意结果重建；摘要与 `result.json` 同次确定性生成，仅是阅读辅助，字段口径与证据仍以 `result.json` 为准。`run` 的标准输出另给出 `brief` 路径。
+- 输入鲁棒性：记录顶层平铺字段（`title`/`patent_title`、`abstract`/`summary`、`claims_text`/`claims`、`text`/`description`、`keywords`、`applicants`、`inventors`、`ipc_cpc`、`citations`、`authors`、`venue`、`language`、四个日期、`year`、`ocr_note`）在 `fields` 缺键时自动并入 `fields`；`numbers: []` 视为未提供，允许由平铺号码字段抽取；`locators` 可为字符串（按单元素数组处理）；`auto` 会保留输入中的 `synthetic` 标记。
 
 ## 7. 复现与审计
 

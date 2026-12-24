@@ -865,8 +865,13 @@ class TestCliAndDeterminism(unittest.TestCase):
             self.assertEqual((out["checks_passed"], out["checks_total"]), (10, 10))
             self.assertEqual(out["case_id"], "synthetic-patent-search-001")
             self.assertEqual(sorted(out["files"]),
-                             sorted(["result.json", "ledger.json", "verify.json",
+                             sorted(["result.json", "ledger.json", "verify.json", "brief.md",
                                      "comparison.json", "comparison.md"]))
+            brief_path = demo_dir / "brief.md"
+            self.assertTrue(brief_path.is_file())
+            brief_text = brief_path.read_text(encoding="utf-8")
+            self.assertIn("检索结果摘要", brief_text)
+            self.assertIn("synthetic-patent-search-001", brief_text)
             result_path = demo_dir / "result.json"
             raw = result_path.read_bytes()
             self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
@@ -968,11 +973,13 @@ class TestCliAndDeterminism(unittest.TestCase):
             self.assertIn("2099-12-01", text)
             self.assertNotIn("2026", text)
             self.assertEqual(list(SKILL_DIR.rglob("__pycache__")), [])
-            for name in ("result.json", "ledger.json", "verify.json",
+            for name in ("result.json", "ledger.json", "verify.json", "brief.md",
                          "comparison.json", "comparison.md"):
                 data = (td / "d1" / name).read_bytes()
                 self.assertFalse(data.startswith(b"\xef\xbb\xbf"), name)
                 data.decode("utf-8")
+            self.assertEqual((td / "d1" / "brief.md").read_bytes(),
+                             (td / "d2" / "brief.md").read_bytes())
 
 
 
@@ -1470,6 +1477,115 @@ class TestEnhancedCliFallback(unittest.TestCase):
             ledger_obj = json.loads((td / "out" / "ledger.json").read_text(encoding="utf-8"))
             self.assertEqual(ledger_obj["status"], "partial")
             self.assertEqual(ledger_obj["error_type"], "RuntimeError")
+
+class TestEnhancedFlatFieldsAndBrief(unittest.TestCase):
+    def _cli(self, args):
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUTF8"] = "1"
+        return subprocess.run([sys.executable, "-B", CLI] + list(args),
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", env=env)
+
+    def test_flat_record_fields_string_locators_and_red_flat_alias(self):
+        records = [
+            {"record_id": "F1", "source_id": "s_green", "locators": "flat/f1#p1",
+             "publication_number": "US 2099/000101 A1", "numbers": [],
+             "title": "Flat top title Alphaterm", "abstract": "Flat top abstract Alphaterm",
+             "claims_text": "1. A flat claim", "keywords": "Alphaterm",
+             "authors": "Doe, J.", "year": 2099,
+             "legal_status": "Status: Active", "status_date": "2099-10-01",
+             "status_source_type": "aggregator", "is_official_register": False},
+            {"record_id": "R9", "source_id": "s_red", "source_locator": "red/r9#p1",
+             "publication_number": "US 2099/000102 A1", "title": "Red secret title",
+             "legal_status": "Status: Active", "status_date": "2099-10-01"},
+        ]
+        sources = [source("s_green", "green"), source("s_red", "red")]
+        queries = [
+            {"query_id": "n1", "type": "number", "number": "US 2099/000101 A1"},
+            {"query_id": "t1", "type": "topic", "keywords": "Alphaterm"},
+        ]
+        bb, core = run_bundle(records, queries, sources, case_id="flat-case")
+        val = sp_pipeline.validate_bundle(copy.deepcopy(bb))
+        f1 = [r for r in val["records"] if r["record_id"] == "F1"][0]
+        self.assertEqual(f1["fields"]["title"], "Flat top title Alphaterm")
+        self.assertEqual(f1["fields"]["abstract"], "Flat top abstract Alphaterm")
+        self.assertEqual(f1["fields"]["claims_text"], "1. A flat claim")
+        self.assertEqual(f1["fields"]["keywords"], ["Alphaterm"])
+        self.assertEqual(f1["fields"]["authors"], ["Doe, J."])
+        self.assertEqual(f1["fields"]["year"], 2099)
+        self.assertEqual([n["canonical"] for n in f1["numbers"]], ["US-2099000101-A1"])
+        self.assertEqual(f1["locators"], ["flat/f1#p1"])
+        self.assertTrue(core["verification"]["verified"], core["verification"]["failures"])
+        self.assertEqual((core["verification"]["checks_passed"],
+                          core["verification"]["checks_total"]), (10, 10))
+        n_hit = hmap(qmap(core)["n1"])["F1"]
+        self.assertEqual(n_hit["title"], "Flat top title Alphaterm")
+        self.assertEqual(n_hit["claims_excerpt"], "1. A flat claim")
+        rep = sp_verify.verify_result(copy.deepcopy(core), copy.deepcopy(bb))
+        self.assertTrue(rep["verified"], rep["failures"])
+        self.assertEqual((rep["checks_passed"], rep["checks_total"]), (11, 11))
+        r9 = core["legal_status"]["R9"]
+        self.assertEqual(r9["observations"], [])
+        self.assertEqual(r9["restricted_observations"], 1)
+        blob = json.dumps(core, ensure_ascii=False)
+        self.assertNotIn("Red secret title", blob)
+
+    def test_auto_preserves_synthetic_and_brief_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            case = {
+                "input_id": "brief-case-001", "synthetic": True, "accessed": "2099-12-01",
+                "output_contract": {"case_id": None, "results": None, "custom_note_field": None},
+                "sources": {"s1": {"name": "Brief Source", "accessed": "2099-11-30",
+                                   "license": "green"}},
+                "records": [
+                    {"record_id": "B1", "source_id": "s1", "source_locator": "brief/b1#p1",
+                     "publication_number": "US 2099/000201 A1",
+                     "title": "Betaterm flat record", "abstract": "Betaterm abstract",
+                     "keywords": "Betaterm",
+                     "legal_status": "Status: Pending", "status_date": "2099-10-01",
+                     "status_source_type": "aggregator"},
+                ],
+                "queries": [{"query_id": "N1", "type": "number", "text": "US 2099/000201 A1"},
+                            {"query_id": "T1", "type": "关键词", "keywords": "Betaterm"}],
+            }
+            case_path = td / "case.json"
+            case_path.write_text(json.dumps(case, ensure_ascii=False), encoding="utf-8")
+            bundle_path = td / "bundle.json"
+            r = self._cli(["auto", str(case_path), str(bundle_path)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            ab = json.loads(bundle_path.read_text(encoding="utf-8"))
+            self.assertTrue(ab["synthetic"])
+            out_dir = td / "out"
+            r = self._cli(["run", str(bundle_path), str(out_dir)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            run_out = json.loads(r.stdout)
+            brief_path = out_dir / "brief.md"
+            self.assertTrue(brief_path.is_file())
+            self.assertEqual(run_out["brief"], str(brief_path))
+            raw = brief_path.read_bytes()
+            self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
+            text = raw.decode("utf-8")
+            self.assertIn("检索结果摘要", text)
+            self.assertIn("brief-case-001", text)
+            self.assertIn("一句话结论", text)
+            self.assertIn("N1", text)
+            self.assertIn("R-LEGAL-UNVERIFIED", text)
+            res = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
+            self.assertTrue(res["synthetic_input"])
+            self.assertIsNone(res["custom_note_field"])
+            self.assertEqual(res["results"], res["query_results"])
+            self.assertEqual(text, sp_pipeline.build_brief_text(res))
+            r = self._cli(["brief", str(out_dir / "result.json")])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.replace("\r\n", "\n"), text)
+            copy_path = td / "brief2.md"
+            r = self._cli(["brief", str(out_dir / "result.json"), str(copy_path)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(copy_path.read_text(encoding="utf-8"), text)
+            self.assertIn("brief <result.json>", self._cli(["--help"]).stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -95,6 +95,28 @@ CONTRACT_ALIASES = {
 LIST_FIELDS = ('keywords', 'ipc_cpc', 'applicants', 'inventors', 'citations', 'authors',
                'locators', 'references', 'cited_by')
 
+# Flat top-level record keys merged into records[].fields when fields lacks the canonical key.
+RECORD_FIELD_ALIASES = (
+    ('title', ('title', 'name', 'patent_title', 'doc_title')),
+    ('abstract', ('abstract', 'summary', 'abstract_text')),
+    ('claims_text', ('claims_text', 'claims', 'claim_text', 'claims_excerpt')),
+    ('text', ('text', 'description', 'full_text', 'body', 'content')),
+    ('keywords', ('keywords', 'keyword', 'key_terms')),
+    ('applicants', ('applicants', 'applicant', 'assignee', 'assignees')),
+    ('inventors', ('inventors', 'inventor')),
+    ('ipc_cpc', ('ipc_cpc', 'ipc', 'cpc', 'classifications', 'classification')),
+    ('citations', ('citations', 'references', 'cited_by', 'cites')),
+    ('authors', ('authors', 'author')),
+    ('venue', ('venue', 'journal', 'conference', 'publication_venue')),
+    ('language', ('language', 'lang')),
+    ('priority_date', ('priority_date',)),
+    ('filing_date', ('filing_date', 'application_date')),
+    ('publication_date', ('publication_date', 'pub_date')),
+    ('grant_date', ('grant_date', 'issue_date')),
+    ('year', ('year',)),
+    ('ocr_note', ('ocr_note', 'ocr_notes')),
+)
+
 QUERY_TYPE_GROUPS = {
     'number': ('number', 'patent_number', 'number_query', 'num', 'patent', '号码', '专利号', '号码查询'),
     'topic': ('topic', 'subject', 'keyword', 'topic_query', 'theme', 'subject_query', '主题', '关键词', '主题检索'),
@@ -205,10 +227,23 @@ def _prepare_record(rec, index, rid, registry, as_of, warnings):
     for lk in LIST_FIELDS:
         if lk in fields:
             fields[lk] = as_list(fields[lk])
-    for lk in ('keywords', 'ipc_cpc', 'applicants', 'inventors', 'citations'):
-        if lk not in fields and lk in rec:
-            fields[lk] = as_list(rec.get(lk))
-    raw_numbers = rec.get('numbers') if rec.get('numbers') is not None else fields.get('numbers')
+    for canon, aliases in RECORD_FIELD_ALIASES:
+        if fields.get(canon) not in (None, '', [], {}):
+            continue
+        for ak in aliases:
+            val = rec[ak] if ak in rec else raw_fields.get(ak)
+            if val in (None, ''):
+                continue
+            if canon in LIST_FIELDS:
+                fields[canon] = as_list(val)
+            elif isinstance(val, str):
+                fields[canon] = val.strip()
+            else:
+                fields[canon] = val
+            break
+    raw_numbers = rec.get('numbers') if rec.get('numbers') not in (None, '', [], {}) else fields.get('numbers')
+    if raw_numbers in (None, '', [], {}):
+        raw_numbers = None
     alias_items = []
     if raw_numbers is None:
         alias_map = (
@@ -1467,3 +1502,141 @@ def apply_output_contract(core, contract):
                     unmapped.append(k)
     return core, {'applied': True, 'mapped': mapped, 'unmapped': unmapped,
                   'note': '契约键对应规范字段时填入规范值；未知键置 null 并在此列出，不复制示例值。'}
+
+
+def build_brief_text(result):
+    '''Deterministic compact Markdown digest of result.json (fast reading aid).'''
+    r = result if isinstance(result, dict) else {}
+    ver = r.get('verification') if isinstance(r.get('verification'), dict) else {}
+    brief = r.get('case_brief') if isinstance(r.get('case_brief'), dict) else {}
+    rs = r.get('run_status') if isinstance(r.get('run_status'), dict) else {}
+    out = []
+    out.append('# 检索结果摘要（由 result.json 确定性派生，非独立结论）')
+    out.append('')
+    out.append('- case_id: %s' % r.get('case_id'))
+    out.append('- pipeline: %s | status: %s | as_of: %s | synthetic_input: %s'
+               % (r.get('pipeline'), r.get('status'), r.get('as_of'), r.get('synthetic_input')))
+    out.append('- verification: verified=%s, checks=%s/%s, core_sha256=%s'
+               % (ver.get('verified'), ver.get('checks_passed'), ver.get('checks_total'),
+                  ver.get('core_sha256')))
+    out.append('- 说明: 本摘要只是 result.json 的确定性摘录；完整证据、定位、原文与不确定性以 result.json 为准。')
+    out.append('')
+    if brief.get('one_line'):
+        out.append('## 一句话结论')
+        out.append('')
+        out.append(str(brief.get('one_line')))
+        out.append('')
+    nc = rs.get('not_completed')
+    if isinstance(nc, list) and nc:
+        out.append('## 未完成与限制（run_status.not_completed）')
+        out.append('')
+        for x in nc:
+            out.append('- %s' % x)
+        out.append('')
+    out.append('## 查询与命中')
+    out.append('')
+    qrs = r.get('query_results') if isinstance(r.get('query_results'), list) else []
+    for qr in qrs:
+        if not isinstance(qr, dict):
+            continue
+        qid = qr.get('query_id')
+        hits = qr.get('hits') if isinstance(qr.get('hits'), list) else []
+        line = '- %s [%s] status=%s hits=%d' % (qid, qr.get('type'), qr.get('status'), len(hits))
+        ex = []
+        norm = qr.get('normalized') if isinstance(qr.get('normalized'), dict) else {}
+        if qr.get('type') == 'number' and norm.get('canonical'):
+            ex.append('canonical=%s' % norm.get('canonical'))
+        for key in ('near_misses', 'screened_out', 'restricted_items'):
+            lst = qr.get(key) if isinstance(qr.get(key), list) else []
+            if lst:
+                ex.append('%s=%d' % (key, len(lst)))
+        if ex:
+            line += ' (' + ', '.join(ex) + ')'
+        out.append(line)
+        for h in hits[:3]:
+            if not isinstance(h, dict):
+                continue
+            canon = ''
+            for n in h.get('numbers_normalized') or []:
+                if isinstance(n, dict) and n.get('canonical'):
+                    canon = str(n['canonical'])
+                    break
+            out.append('  - #%s %s | %s | score=%s%s' % (
+                h.get('rank'), h.get('record_id'), h.get('title') or '(无标题)',
+                h.get('score'), (' | ' + canon) if canon else ''))
+        if len(hits) > 3:
+            out.append('  - ... 其余 %d 条命中见 result.json 的 query_results[%s].hits' % (len(hits) - 3, qid))
+    out.append('')
+    fq = brief.get('five_questions') if isinstance(brief.get('five_questions'), dict) else {}
+    famq = fq.get('family_relations') if isinstance(fq.get('family_relations'), dict) else {}
+    fam_items = famq.get('items') if isinstance(famq.get('items'), list) else []
+    if fam_items:
+        out.append('## 同族（仅可观察链接，exhaustive=false）')
+        out.append('')
+        for f in fam_items:
+            if isinstance(f, dict):
+                out.append('- %s: %s | bases=%s | claim_scope_equal=%s' % (
+                    f.get('observed_family_id'), ', '.join(str(x) for x in (f.get('members') or [])),
+                    ','.join(str(x) for x in (f.get('link_bases') or [])), f.get('claim_scope_equal')))
+        out.append('')
+    ls = r.get('legal_status') if isinstance(r.get('legal_status'), dict) else {}
+    if ls:
+        out.append('## 法律状态（语料观察值，非官方登记现状）')
+        out.append('')
+        for rid in sorted(ls):
+            la = ls[rid] if isinstance(ls[rid], dict) else {}
+            tr = la.get('tracking') if isinstance(la.get('tracking'), dict) else {}
+            out.append('- %s: assessment=%s | current_official_status=%s | latest_observed=%s | change_detected=%s | conflict=%s | stale=%s | needs_human_review=%s' % (
+                rid, la.get('assessment'), la.get('current_official_status'),
+                tr.get('latest_observed_status'), tr.get('change_detected'),
+                la.get('conflict'), la.get('stale'), la.get('needs_human_review')))
+            if la.get('headline'):
+                out.append('  - %s' % la.get('headline'))
+        out.append('')
+    rq = r.get('review_queue') if isinstance(r.get('review_queue'), list) else []
+    if rq:
+        out.append('## 人工复核队列（%d 项）' % len(rq))
+        out.append('')
+        for item in rq:
+            if isinstance(item, dict):
+                out.append('- [%s] %s @ %s: %s' % (
+                    item.get('priority'), item.get('code'), item.get('scope'),
+                    item.get('suggested_action') or item.get('message') or ''))
+        out.append('')
+    unc = r.get('uncertainties') if isinstance(r.get('uncertainties'), list) else []
+    if unc:
+        counts = {}
+        for u in unc:
+            if isinstance(u, dict):
+                code = str(u.get('code'))
+                counts[code] = counts.get(code, 0) + 1
+        out.append('## 不确定性代码计数（共 %d 条）' % len(unc))
+        out.append('')
+        out.append('- ' + ', '.join('%s x%d' % (k, counts[k]) for k in sorted(counts)))
+        out.append('')
+    lim = r.get('limitations') if isinstance(r.get('limitations'), list) else []
+    if lim:
+        out.append('## 局限性说明')
+        out.append('')
+        for x in lim:
+            out.append('- %s' % x)
+        out.append('')
+    srcs = r.get('sources') if isinstance(r.get('sources'), list) else []
+    if srcs:
+        out.append('## 来源与许可')
+        out.append('')
+        for s in srcs:
+            if isinstance(s, dict):
+                out.append('- %s: %s | license=%s | query_date=%s' % (
+                    s.get('source_id'), s.get('name'), s.get('license_level'), s.get('query_date')))
+        out.append('')
+    rep = r.get('reproduce') if isinstance(r.get('reproduce'), dict) else {}
+    if rep:
+        out.append('## 复现')
+        out.append('')
+        out.append('- pipeline: %s | bundle_sha256: %s' % (rep.get('pipeline'), rep.get('bundle_sha256')))
+        for c in rep.get('commands') or []:
+            out.append('- `%s`' % c)
+        out.append('')
+    out.append('> 本摘要由 build_brief_text 确定性生成，与 result.json 同次产出；不替代 result.json、ledger.json 与 verify.json。')
+    return '\n'.join(out) + '\n'

@@ -20,20 +20,20 @@
 
 交付：在 `repo/skills/search-patents/` 下，共 19 个 UTF-8 文本文件（无缓存、无二进制、无符号链接）：
 
-- `SKILL.md`：YAML frontmatter（`name: search-patents`、中文描述含英文用途关键词）、工作流、工具入口与命令速查。
+- `SKILL.md`：YAML frontmatter（`name: search-patents`、中文描述含英文用途关键词）、版本/依赖/安装/路径/来源与使用条件、工作流、工具入口与命令速查，以及标明“示意输出（示例，非正式结果）”的最小调用示例（输入、调用、示意输出）。
 - `references/rules.md`：号码规范化、可观察同族、法律状态与变更追踪、主题评分、许可门控、边界与异常规则，以及输入归一与交付前复核清单。
 - `references/contract.md`：bundle 输入契约与字段别名、结果字段（含 `case_brief`/`review_queue`/`field_mapping`/`reproduce`）、`output_contract` 映射与自查项 C1–C10 及 1.1 版兼容规则。
-- `references/runbook.md`：`inspect`、`auto`、`run`、`verify`、`normalize`、`compare`、`demo` 的标准操作流程、结果解读、复现审计与失败处置。
+- `references/runbook.md`：`inspect`、`auto`、`run`、`verify`、`brief`、`normalize`、`compare`、`demo` 的标准操作流程、结果解读、复现审计与失败处置。
 - `references/checklists.md`：输入清点、授权确认、号码/同族/法律状态口径、交付前自查与人工复核清单。
 - `scripts/`（纯 Python 3.10+ 标准库，离线确定性）：
   - `sp_numbers.py`：号码规范化（司法辖区、种类码、类型推断、校验位、`base_key`）与诊断码 `SP-NUM-*`。
   - `sp_family.py`：并查集 + 可观察链接归并，输出 `observed_family_id`、链接依据、未解决链接。
   - `sp_legal.py`：状态观察规范化、冲突/过期/受限观察评估与观察时间线/变更追踪，绝不把未核验观察当官方结论。
   - `sp_search.py`：可解释词项/分类号/申请人/引证加权评分与日期过滤。
-  - `sp_pipeline.py`：输入校验与可读诊断、字段别名与扁平法律状态观察归一、许可门控（含红级查询门控）、`case_brief` 五问答复、确定性 `review_queue`、`field_mapping`、`reproduce`、`output_contract` 保留映射与稳定的 `(-score, record_id)` 排序。
+  - `sp_pipeline.py`：输入校验与可读诊断、字段别名与记录顶层平铺字段归一、扁平法律状态观察归一、许可门控（含红级查询门控）、`case_brief` 五问答复、确定性 `review_queue`、`field_mapping`、`reproduce`、`output_contract` 保留映射、稳定的 `(-score, record_id)` 排序与 `brief.md` 紧凑摘要生成（`build_brief_text`）。
   - `sp_verify.py`：C1–C10 自查、确定性重建、`core_sha256` 封印、结果摘要 `RESULT-DIGEST` 与篡改检测。
   - `sp_compare.py`：朴素基线对照（字面号码相等、字面关键词 OR、全并一族、无许可门控、直接复述法律观察）。
-  - `patents.py`：CLI 入口（`inspect`/`auto`/`run`/`verify`/`normalize`/`compare`/`demo`），支持别名输入与字符串/混合查询，`run` 内部异常时写出降级 `result.json`（`status: partial`），错误信息可读。
+  - `patents.py`：CLI 入口（`inspect`/`auto`/`run`/`verify`/`brief`/`normalize`/`compare`/`demo`），支持别名输入与字符串/混合查询；`run` 与 `demo` 同时写出 `brief.md`（`brief` 子命令可由任意 `result.json` 重建），内部异常时写出降级 `result.json`（`status: partial`），错误信息可读。
 - `assets/sample_case.json`：自造合成样例（6 件虚构专利、3 篇虚构论文、9 个查询、3 个不同许可级别来源）。
 - `assets/query_templates.json`：机器可读的 8 个检索式模板、查询/信息源/记录字段别名、许可词表、15 个复核码与 11 项自查清单（标明“自造样例，不代表官方评分”）。
 - `SUBMISSION.md`、`GITHUB_URL.txt`、`LICENSE.txt`（MIT）、`agents/openai.yaml`。
@@ -50,7 +50,8 @@
 - **自查可证伪**：`verify` 不只检查字段，还按输入 bundle 重建结果比较规范 JSON 摘要（C10），并用 `verification.core_sha256` 检出事后篡改；独立 `verify` 追加 `RESULT-DIGEST`，共 11 项检查。
 - **结构化答复与复核清单**：`case_brief.five_questions` 直接回答“保护什么、同族关系、当前法律状态、同主题分布、可展示与引用权利”；`review_queue` 按优先级/范围/代码确定性排序，给出 `locator` 与 `suggested_action`；`field_mapping` 记录输入→bundle→结果字段口径，`reproduce` 记录 `bundle_sha256` 与复跑命令。
 - **法律状态追踪不等于官方历史**：`legal_status[].tracking` 只展示语料观察值按日期的 `timeline`、`status_changes`、`change_detected` 与 `latest_observed_status`；红级来源的观察只计数不进入时间线。
-- **异常降级与别名鲁棒**：`auto` 支持扁平号码键、字典或字符串来源、字符串/混合查询；`run` 内部异常时仍写出 `status: partial` 的诚实 `result.json` 并记录 `SP-RUNTIME-ERROR`；未知契约键继续置空并列 `unmapped`。
+- **大结果可快速阅读**：`run`/`demo` 额外写出 `brief.md`（demo 实测 10,265 字节 / 119 行，而 `result.json` 为 565,547 字节），`brief` 子命令可由任意 `result.json` 重建；摘要汇总一句话结论、未完成项、查询与前三命中、同族、法律状态、人工复核队列、不确定性代码计数、来源许可与复现信息，不改变 `core_sha256`，字段证据仍以 `result.json` 为准。
+- **异常降级与别名鲁棒**：`auto` 支持扁平号码键、字典或字符串来源、字符串/混合查询，并保留输入的 `synthetic` 标记；直接整理 bundle 时，记录顶层平铺字段（`title`/`abstract`/`claims_text`/`text`/`keywords`/`applicants`/`inventors`/`ipc_cpc`/`citations`/`authors`/`venue`/`language`/日期/`year`/`ocr_note`）在 `fields` 缺键时自动并入，`numbers: []` 视为未提供，`locators` 可为字符串（`verify` 同样接受）；`run` 内部异常时仍写出 `status: partial` 的诚实 `result.json` 并记录 `SP-RUNTIME-ERROR`；未知契约键继续置空并列 `unmapped`。
 
 ## 好效果
 
@@ -59,7 +60,7 @@
 **1) demo 端到端自测**（自造样例 `synthetic-patent-search-001`，`as_of: 2099-12-01`）：
 
 - 输入规模：9 条记录（6 专利 + 3 文献）、9 个查询（7 matched / 1 no_match / 1 restricted_only）、3 个来源（green/yellow/red 各 1）。
-- 输出规模：`result.json` 565,547 字节、29 个顶层字段；命中 26 条、独立候选 8 条、可观察族 4 个（1 个多成员族）、受限条目 1 条、法律状态冲突 1 项、人工复核队列 `review_queue` 15 项、不确定性记录 64 条、问题 0 项。
+- 输出规模：`result.json` 565,547 字节、29 个顶层字段；`brief.md` 10,265 字节 / 119 行；命中 26 条、独立候选 8 条、可观察族 4 个（1 个多成员族）、受限条目 1 条、法律状态冲突 1 项、人工复核队列 `review_queue` 15 项、不确定性记录 64 条、问题 0 项。
 - 自查：运行内嵌 `verification` 10/10 通过、`reverify_ok: true`；对 `auto` 生成的样例 bundle 执行 `run` 后再用独立 `verify` 复核 11/11 通过（追加 `RESULT-DIGEST`）；demo 的 `core_sha256 = 3b859e9de5048a048b5bbacf53b36291aa1cfb23c6dadf0f7e679c6f42f51ebd`（完整值在 `verify.json`）。
 
 **1b) 样例 `inspect` / `auto` 预览**：
@@ -83,7 +84,7 @@
 | 不确定性标记召回 | 25 / 25 = 1.0000 | 0 / 25 = 0.0000 |
 | 两次重建确定性 | True | True |
 
-**3) 自动测试**：`repo/tests/test_search_patents_skill.py` 共 28 个 unittest 用例，实际运行全部通过（`Ran 28 tests ... OK`），覆盖：
+**3) 自动测试**：`repo/tests/test_search_patents_skill.py` 共 30 个 unittest 用例，实际运行全部通过（`Ran 30 tests ... OK`），覆盖：
 
 - 元数据与打包卫生（frontmatter、章节、`SUBMISSION.md` 三个小节、GitHub 地址、MIT 许可、UTF-8 无 BOM、文件数与体积上限、无缓存/二进制）；
 - 号码规范化（US/EP/WO/CN/JP/KR/DE、申请号/优先权号/PCT、空/无数字/过短/无国家前缀/未知国家前缀，及 `is_valid_canonical`）；
@@ -96,7 +97,7 @@
 - 契约保留（别名映射、未知顶层键与嵌套未知键置空并列入 `unmapped`）；
 - `verify` 篡改检测与 C1–C10 单项破坏检出（改状态、黄级超长、红级泄漏、非法 base_key、族过度声明、排名错乱、去掉 OCR 标记、错误 `case_id`、删除契约键、幽灵候选）；
 - 朴素基线对照指标与 Markdown/JSON 报告、CLI 端到端（`demo`/`run`/`verify`/`inspect`/`auto`/`normalize`/`--help`/未知命令/缺文件）、双次运行字节级确定性与无 `__pycache__` 卫生检查；
-- 1.1 版新增行为：号码标签前缀剥离与 `U.S.` 归一、扩展日期格式与状态关键词、法律状态 `tracking` 时间线/变更/冲突（含黄级截断与红级非泄漏）、扁平法律状态别名观察与告警、字典/字符串来源及扁平号码别名归一、`case_brief`/`review_queue`/`field_mapping`/`reproduce` 的字段与确定性、红级号码/同族查询门控、`inspect` 别名预览、`auto` 字符串与混合查询、`run` 内部异常降级（`status: partial`、`RUN-FAILED`、退出码 1）、`checklists.md` 与 `query_templates.json` 资产一致性、独立 `verify` 11 项检查与摘要校验。
+- 1.1 版新增行为：号码标签前缀剥离与 `U.S.` 归一、扩展日期格式与状态关键词、法律状态 `tracking` 时间线/变更/冲突（含黄级截断与红级非泄漏）、扁平法律状态别名观察与告警、字典/字符串来源及扁平号码别名归一、`case_brief`/`review_queue`/`field_mapping`/`reproduce` 的字段与确定性、红级号码/同族查询门控、`inspect` 别名预览、`auto` 字符串与混合查询、`run` 内部异常降级（`status: partial`、`RUN-FAILED`、退出码 1）、`checklists.md` 与 `query_templates.json` 资产一致性、独立 `verify` 11 项检查与摘要校验；以及记录顶层平铺字段并入、`numbers: []` 回退平铺号码抽取、字符串 `locators` 通过 C2、红级平铺法律观察计数、`auto` 保留 `synthetic`、`brief.md`/`brief` 子命令输出与双次运行确定性。
 
 **4) 运行方式（Skill 安装后）**：
 
@@ -106,6 +107,7 @@ python3 -B "$S/scripts/patents.py" inspect /input/case.json
 python3 -B "$S/scripts/patents.py" auto /input/case.json /app/work/bundle.json   # 核对 _todo 后使用
 python3 -B "$S/scripts/patents.py" run /app/work/bundle.json /app/output
 python3 -B "$S/scripts/patents.py" verify /app/output/result.json /app/work/bundle.json
+python3 -B "$S/scripts/patents.py" brief /app/output/result.json /app/output/brief.md
 python3 -B "$S/scripts/patents.py" demo /tmp/sp-demo
 python3 -B "$S/scripts/patents.py" compare "$S/assets/sample_case.json" /tmp/sp-compare
 ```

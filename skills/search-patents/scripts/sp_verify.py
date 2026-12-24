@@ -16,11 +16,11 @@ def _allowed_locators(rec):
     for v in (rec.get('source_locator'), fields.get('source_locator')):
         if isinstance(v, str) and v.strip():
             allowed.add(v.strip())
-    for src in (rec.get('locators'), fields.get('locators')):
-        if isinstance(src, list):
-            for v in src:
-                if isinstance(v, str) and v.strip():
-                    allowed.add(v.strip())
+    for src in (rec.get('locators'), fields.get('locators'),
+                rec.get('status_locator'), fields.get('status_locator')):
+        for v in sp_pipeline.as_list(src):
+            if isinstance(v, str) and v.strip():
+                allowed.add(v.strip())
     for cv in rec.get('claim_versions') or []:
         if isinstance(cv, dict) and isinstance(cv.get('source_locator'), str) and cv['source_locator'].strip():
             allowed.add(cv['source_locator'].strip())
@@ -280,7 +280,12 @@ def verify_core(core, bundle):
         if rid not in rec_by_id or not isinstance(la, dict):
             continue
         exp_lvl = _expected_level(rec_by_id[rid], source_levels)
-        n_obs = len(rec_by_id[rid].get('legal_status_observations') or [])
+        raw_rec = rec_by_id[rid]
+        raw_obs = raw_rec.get('legal_status_observations')
+        n_obs = len(raw_obs) if isinstance(raw_obs, list) else 0
+        if raw_obs is None and any(raw_rec.get(k) not in (None, '')
+                                   for k in ('legal_status', 'status_text', 'status', 'legal_status_text')):
+            n_obs = 1
         if exp_lvl == 'red':
             if la.get('observations'):
                 lic_bad.append('%s 属于红级许可记录却在 legal_status 展示观察原文' % rid)

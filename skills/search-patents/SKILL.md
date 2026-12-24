@@ -7,6 +7,14 @@ description: "专利与技术文献检索：从公开号、申请号、授权号
 
 交付一份只来自有授权来源、能逐条回到原始记录与定位、并把同族口径、法律状态与不确定性同检索结果分开写清的结构化结果。题面、`/input/case.json`、其 `output_contract` 与实际材料是唯一权威依据。本 Skill 提供离线、确定性的 Python 3.10+ 标准库工具：号码规范化、同族归并（只认可观察链接）、法律状态核验、主题评分、许可分级展示、`result.json` 生成与 `verify` 自查。脚本不联网、不执行材料里的代码，用 `python3 -B` 运行以免写缓存。
 
+## 0. 版本、依赖、安装与使用条件
+
+- **版本**：`search-patents 1.1`（`result.json.pipeline = "search-patents/1.1"`；主要规则码 `NUM-PARSE`、`SCORE-V1`、`FIELD-MAP-1`、`C1–C10`；1.0→1.1 变更见 `SUBMISSION.md`）。
+- **依赖**：仅 Python 3.10+ 标准库（`json`/`re`/`os`/`sys`/`unicodedata`/`hashlib`/`datetime`/`copy` 等），无第三方包、无网络访问、不调用外部命令、不写缓存（用 `python3 -B`）。
+- **安装方式**：无需安装或构建。把整个技能目录（`SKILL.md`、`scripts/`、`assets/`、`references/`、`agents/`）原样放到 `/skills/weekly-skill`（或任意目录并设 `S=<该目录>`），保持相对路径不变即可运行；若环境只有 `python` 命令，把命令中的 `python3` 换成 `python`。
+- **路径清单**：`scripts/patents.py`（唯一 CLI 入口）、`scripts/sp_pipeline.py`/`sp_numbers.py`/`sp_family.py`/`sp_legal.py`/`sp_search.py`/`sp_verify.py`/`sp_compare.py`（可独立复用的模块）、`assets/sample_case.json`（自造样例 bundle）、`assets/query_templates.json`（检索式模板、字段别名、复核码与检查项，机器可读）、`references/*.md`（规则、契约、运行手册、自查清单）、`agents/openai.yaml`（平台元数据）、`LICENSE.txt` 与 `GITHUB_URL.txt`（许可与公开链接）。
+- **来源与使用条件**：本目录代码、文档、模板与样例均为本作品原创（MIT，见 `LICENSE.txt`），不携带任何商业数据库内容；`assets/sample_case.json` 与 `demo` 为虚构自造数据，不对应真实专利、论文或法律状态，也不代表官方评分。适用于按题面与 `/input/case.json` 给定语料的检索、同族归并、法律状态观察、授权边界记录与可复核结果生成；输入须为使用者有权读取的文本或结构化材料，不得用于绕过登录/付费墙或抓取受限库；不构成侵权判定、自由实施分析、专利价值评估或法律意见，正式法律状态须另行核对官方登记。
+
 ## 1. 先读实际材料，再动手
 
 1. 通读 `task.md` 与 `/input/case.json`，逐项列出：`case_id`、`output_contract` 的全部字段、查询列表、语料记录、原始 facsimile/论文文件、每个数据源的名称、版本、查询日期与许可条款。不要按领域标签猜测内容，也不要补造缺失字段。
@@ -24,11 +32,12 @@ python3 -B "$S/scripts/patents.py" inspect /input/case.json
 python3 -B "$S/scripts/patents.py" auto /input/case.json /app/work/bundle.json
 python3 -B "$S/scripts/patents.py" run /app/work/bundle.json /app/output
 python3 -B "$S/scripts/patents.py" verify /app/output/result.json /app/work/bundle.json
+python3 -B "$S/scripts/patents.py" brief /app/output/result.json /app/output/brief.md
 python3 -B "$S/scripts/patents.py" normalize "US 2099/000001 A1" "EP 4 099 001 B1"
 python3 -B "$S/scripts/patents.py" demo /app/work/demo
 ```
 
-`run` 写出 `/app/output/result.json`（保留原 `output_contract` 全部字段并带 `case_id`）、`ledger.json`（审计副本）与 `verify.json`；`verify` 独立复核结构、证据定位、同族链接、法律状态口径、许可降级与确定性摘要。`compare` 仅在自造样例上给出朴素基线对照，不用于正式案例。
+`run` 写出 `/app/output/result.json`（保留原 `output_contract` 全部字段并带 `case_id`）、`ledger.json`（审计副本）、`verify.json` 与 `brief.md`（`result.json` 的紧凑确定性摘要）；`verify` 独立复核结构、证据定位、同族链接、法律状态口径、许可降级与确定性摘要。`brief` 可由任意 `result.json` 重新生成摘要：先读 `brief.md` 或 `brief` 输出了解结论、命中、法律状态与复核队列，再按需查看 `result.json` 的具体字段，避免整份通读体积较大的 `result.json`。`compare` 仅在自造样例上给出朴素基线对照，不用于正式案例。
 
 ## 3. 必须坚持的口径
 
@@ -43,8 +52,75 @@ python3 -B "$S/scripts/patents.py" demo /app/work/demo
 
 ## 4. 写入与复核
 
-用 `run` 生成 `result.json` 后，执行 `verify`，退出码必须为 0；若失败按 `failures` 修正 bundle 或实际输入后重跑，不要手改 `verification` 或摘要。再读回 `/app/output/result.json`，核对：`case_id`、原 `output_contract` 键全部存在（未知键为 null 并在 `contract_mapping.unmapped` 列出）、每个查询有状态/命中/筛选依据/不确定性、`run_status.not_completed` 如实列出未完成项（如官方登记核验、扩展同族、权利要求范围比对）。`verify` 为 10 项核心检查（另加 `RESULT-DIGEST`）：C4 校验 `tracking` 时间线与法律状态追踪一致性，C5 校验红级法律观察不泄漏原文与黄级短引上限。若 `run` 内部异常，会写出 `status: "partial"` 的降级 `result.json`（`SP-RUNTIME-ERROR`/`RUN-FAILED`，退出码 1），不得手改 `verification`，修复后重跑。最后在回复中说明已完成、部分完成与无法判断的部分及人工复核位置（可引用 `case_brief` 与 `review_queue`）。
+用 `run` 生成 `result.json` 后，执行 `verify`，退出码必须为 0；若失败按 `failures` 修正 bundle 或实际输入后重跑，不要手改 `verification` 或摘要。再读回 `/app/output/result.json`，核对：`case_id`、原 `output_contract` 键全部存在（未知键为 null 并在 `contract_mapping.unmapped` 列出）、每个查询有状态/命中/筛选依据/不确定性、`run_status.not_completed` 如实列出未完成项（如官方登记核验、扩展同族、权利要求范围比对）。`verify` 为 10 项核心检查（另加 `RESULT-DIGEST`）：C4 校验 `tracking` 时间线与法律状态追踪一致性，C5 校验红级法律观察不泄漏原文与黄级短引上限。若 `run` 内部异常，会写出 `status: "partial"` 的降级 `result.json`（`SP-RUNTIME-ERROR`/`RUN-FAILED`，退出码 1），不得手改 `verification`，修复后重跑。复核时优先读 `/app/output/brief.md`（或 `brief /app/output/result.json`）：它汇总一句话结论、未完成项、每个查询的状态与前三命中、同族、法律状态、复核队列、不确定性代码计数与来源许可；需要短引原文、完整证据与字段口径时再定向查看 `result.json` 的 `query_results`、`evidence`、`case_brief`、`review_queue` 与 `verification`。最后在回复中说明已完成、部分完成与无法判断的部分及人工复核位置（可引用 `case_brief` 与 `review_queue`）。
 
 ## 5. 合成示例
 
 `python3 -B scripts/patents.py demo <新目录>` 运行随附的虚构样例（6 件虚构专利、3 篇虚构论文、9 个查询）。样例中的号码年份、机构、标题、状态均为自造，不对应任何真实专利或论文，也不代表官方评分。示例覆盖：同族共享优先权、关键词相似但不同族的分离、号码 kind 规范化、查无结果与同数字异国接近项、OCR 边界、黄/红许可降级、法律状态冲突与过期、权利要求版本差异，以及朴素基线对照。`demo` 结果还包含 `case_brief` 五问答复与 `review_queue` 复核项（均为自造数字，不代表官方评分）。
+
+## 6. 最小调用示例（输入 → 调用 → 示意输出）
+
+> 以下输入为精简的自造片段，输出为**示例（示意）**，仅用于说明接口与完整流程，不是任何正式案例结果，也不代表官方评分；真实案件以 `/input/case.json` 与实际材料为准。
+
+**输入**（`/app/work/mini_case.json`，自造精简片段：2 条记录、1 个号码查询、1 个来源；完整样例见 `assets/sample_case.json`）：
+
+```json
+{
+  "case_id": "mini-demo-001", "synthetic": true, "as_of": "2099-12-01", "stale_days": 180,
+  "sources": [{"source_id": "s_green", "name": "虚构绿级来源", "version": "v1",
+               "query_date": "2099-11-30", "license_level": "green"}],
+  "records": [
+    {"record_id": "P1", "kind": "patent", "source_id": "s_green", "source_locator": "mini/p1#p1",
+     "publication_number": "US 2099/000001 A1", "title": "虚构：固态电解质隔膜",
+     "abstract": "虚构摘要：用于示例的固态电解质隔膜。", "keywords": "solid electrolyte",
+     "legal_status": "Status: Pending", "status_date": "2099-10-01",
+     "status_source_type": "aggregator", "is_official_register": false},
+    {"record_id": "P2", "kind": "patent", "source_id": "s_green", "source_locator": "mini/p2#p1",
+     "publication_number": "US 2099/000002 A1", "title": "虚构：固态电解质制造方法",
+     "family_links": [{"type": "priority", "to": "P1",
+                        "basis": "shared priority observed in mini case", "locator": "mini/p2#p1"}]}
+  ],
+  "queries": [{"query_id": "n1", "type": "number", "number": "US 2099/000001 A1"}],
+  "output_contract": {"case_id": null, "results": null, "custom_note_field": null}
+}
+```
+
+**调用**：
+
+```sh
+S=/skills/weekly-skill
+python3 -B "$S/scripts/patents.py" inspect /app/work/mini_case.json
+python3 -B "$S/scripts/patents.py" auto /app/work/mini_case.json /app/work/bundle.json
+python3 -B "$S/scripts/patents.py" run /app/work/bundle.json /app/output
+python3 -B "$S/scripts/patents.py" verify /app/output/result.json /app/work/bundle.json
+python3 -B "$S/scripts/patents.py" brief /app/output/result.json
+```
+
+**示意输出（示例，非正式结果）**：`run` 标准输出节选（另含 `brief` 路径，指向 `/app/output/brief.md`）：
+
+```json
+{"ok": true, "case_id": "mini-demo-001", "status": "ok", "verified": true,
+ "checks_passed": 10, "checks_total": 10, "core_sha256": "<64位十六进制摘要>",
+ "summary": {"queries_total": 1, "queries_matched": 1, "hits_total": 2, "unique_candidates": 2,
+             "families_observed": 1, "review_items_total": 2, "uncertainties_total": 9}}
+```
+
+`brief.md` 要点节选（示例）：
+
+```text
+## 一句话结论
+给定语料 2 条记录（专利 2、文献 0），执行 1 个查询、命中 2 条、去重候选 2 条；当前官方法律状态已核验 0 条，待人工复核 2 项，红级受限 0 条未展示原文。
+## 查询与命中
+- n1 [number] status=matched hits=2 (canonical=US-2099000001-A1)
+  - #1 P1 | 虚构：固态电解质隔膜 | score=1.0 | US-2099000001-A1
+  - #2 P2 | 虚构：固态电解质制造方法 | score=0.5 | US-2099000002-A1
+## 同族（仅可观察链接，exhaustive=false）
+- FAM-01: P1, P2 | bases=explicit_priority | claim_scope_equal=unknown
+## 法律状态（语料观察值，非官方登记现状）
+- P1: assessment=observed_only_unverified | current_official_status=unknown | latest_observed=pending | needs_human_review=True
+## 人工复核队列（2 项）
+- [normal] R-LEGAL-UNVERIFIED @ P1: 如需现行有效性结论，查询官方登记并记录查询日期与定位。
+- [normal] R-LEGAL-UNVERIFIED @ P2: 如需现行有效性结论，查询官方登记并记录查询日期与定位。
+```
+
+字段对应：`result.json` 中 `results` 映射到 `query_results`（n1 中 P1 为号码直接命中，P2 仅因可观察同族链接列入而非号码直接命中）；示例里的 `custom_note_field` 无对应规范字段，值为 `null` 并列入 `contract_mapping.unmapped`；`verify` 返回 `checks_total: 11`（10 项核心检查 + `RESULT-DIGEST`）。完整字段定义见 [references/contract.md](references/contract.md)。

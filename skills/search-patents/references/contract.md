@@ -55,7 +55,9 @@
 
 要点：`numbers` 可写 `{type, value}` 列表、字符串列表或类型映射；`type` 取 `publication/grant/application/priority/pct_application/unknown`。`source_locator` 必填（缺失时工具补 `records[<id>]` 并告警）；`claim_versions` 与法律状态观察各自带定位与日期。`fields.ocr_boundary: true` 表示 OCR 合并或边界不清。来源的 `query_date`/`version` 用于证据标注。可选 `eval` 字段只用于自测 `compare`（`queries[].eval.expected_hits`、`expected_flags`），生产运行忽略。
 
-`auto` 对结构化 `case.json` 做启发式抽取：递归定位 `output_contract`、记录数组、查询数组与许可字段，生成 bundle 并写入 `_auto_generated: true` 与 `_todo`；必须核对补齐后再 `run`。若材料是 PDF/OCR/论文文本，由 Agent 用环境工具读取后手工填入上述结构。
+`auto` 对结构化 `case.json` 做启发式抽取：递归定位 `output_contract`、记录数组、查询数组与许可字段，生成 bundle 并写入 `_auto_generated: true` 与 `_todo`（并保留输入中的 `synthetic` 标记）；必须核对补齐后再 `run`。若材料是 PDF/OCR/论文文本，由 Agent 用环境工具读取后手工填入上述结构。
+
+手工整理 bundle 时，记录顶层也可直接写平铺字段（`title`/`name`/`patent_title`、`abstract`/`summary`、`claims_text`/`claims`、`text`/`description`、`keywords`、`applicants`、`inventors`、`ipc_cpc`、`citations`、`authors`、`venue`、`language`、四个日期、`year`、`ocr_note`）：`fields` 缺少对应规范键时由 `sp_pipeline._prepare_record` 自动并入；`numbers` 为 `[]` 或 `{}` 时视为未提供，允许从平铺号码字段抽取；`locators` 可为字符串（按单元素数组处理）。`verify` 允许的定位来源为记录的 `source_locator`/`locators`/`status_locator`、`claim_versions[].source_locator`、`legal_status_observations[].source_locator` 与 `family_links[].locator`（字符串经 `as_list` 归一）。
 
 ## 2. `result.json`
 
@@ -104,7 +106,7 @@
 9. `C9-CASE-ID`：`case_id` 与 bundle 一致。
 10. `C10-DETERMINISM-REBUILD`：按 bundle 重算的核心结果与 `result.json` 去 `verification` 后逐字节一致；`RESULT-DIGEST` 另外核对 `verification.core_sha256`，手改结果会被发现。
 
-`ledger.json` 为同次运行的审计副本（含各查询证据与规则编号）；`verify.json` 为自查输出。两者是中间材料，正式交付结果写入 `/app/output/result.json`。
+`ledger.json` 为同次运行的审计副本（含各查询证据与规则编号）；`verify.json` 为自查输出；`brief.md` 为 `result.json` 的紧凑确定性摘要（`run`/`demo` 自动写出，`patents.py brief <result.json> [<输出文件>]` 可重建，仅作阅读辅助，字段与证据以 `result.json` 为准）。这些均为中间/辅助材料，正式交付结果写入 `/app/output/result.json`。
 
 ## 4. 1.1 版增强字段与兼容规则
 
@@ -113,4 +115,5 @@
 - **查询类型别名**：`number/号码/专利号`、`topic/主题/关键词/keyword`、`family/同族` 等经 `query_type_alias` 归一；号码查询可由 `number/patent_number/query_number/text/query/value` 等键提供号码；主题查询的 `keywords/ipc_cpc/seed_numbers` 可为字符串或数组；字符串查询与别名归类由 `auto` 草稿生成时处理。
 - **输出契约别名**：`CONTRACT_ALIASES` 覆盖 `input_id/case_id`、`answer/report/conclusion/findings/key_findings/summary` → `case_brief`，`candidate_patents/ranked_results/documents/bibliography` → `candidates`，`query_log/search_trace/provenance_records/references/citations` → `evidence`，`sources_used/access_rights/licenses/license_levels` → `sources`，`missing_items/gaps/omissions` → `limitations`，`conflicts/risk_flags` → `uncertainties`，`human_review/review_items` → `review_queue`，`family_analysis` → `families`，`legal_status_checks` → `legal_status`，`blocked_items/withheld_items` → `restricted_items`，`reproduce_steps` → `reproduce` 等；未识别键仍填 `null` 并记入 `mapped/unmapped`。
 - **`run` 兜底**：内部异常时 `run` 仍写出诚实 `result.json`（`status: "partial"`、`SP-RUNTIME-ERROR`、空查询结果、`summary` 计数为 0、`change_log` 记 `run_failed`、`output_contract` 键齐备且置 `null`）以及 `verify.json`/`ledger.json`，退出码 1；不伪造命中或状态。命令行未知命令、文件读取失败等仍返回退出码 2 并只打印简短错误。
+- **紧凑摘要**：`run`/`demo` 额外写出 `brief.md`（一句话结论、未完成项、查询与前三命中、同族、法律状态、复核队列、不确定性代码计数、来源许可与复现信息），`brief` 子命令可对任意 `result.json` 重建；摘要不改变 `core_sha256`。
 - **配套材料**：`references/checklists.md` 给出逐项核对清单与复核码说明；`assets/query_templates.json` 提供机器可读检索式模板（`QT-1`）、字段别名、许可关键词、复核码与 11 项自查清单（C1–C10 + `RESULT-DIGEST`）。

@@ -1227,3 +1227,50 @@ class TestRound4Improvements(unittest.TestCase):
         self.assertIn("必须原样保留同句的", rules)
         self.assertIn("段落提示", contract)
         self.assertIn("observational", contract)
+
+
+class TestRound5PatternRefinements(unittest.TestCase):
+    def test_prescription_target_not_overprotected(self):
+        case = {"case_id": "P02",
+                "manuscript_paragraphs": [
+                    {"text": "一、讨论", "style": "Heading1"},
+                    {"text": "因此，必须针对老年人群加强筛查，以降低发病率。"},
+                    {"text": "该结论仅针对老年人群且样本有限。"}],
+                "edit_scope": [{"start": 2, "end": 3}],
+                "candidates": [
+                    {"id": "P02-1", "quote": "必须针对老年人群加强筛查", "trigger": "规范断言"},
+                    {"id": "P02-2", "quote": "仅针对老年人群", "trigger": "范围词"}]}
+        auto = wc_auto.auto_decisions(wc_context.build_worksheet(case))["decisions"]
+        self.assertEqual(auto[0]["verdict"], "应修改")
+        self.assertEqual(auto[0]["rule"], "claim_without_protection")
+        self.assertEqual(auto[1]["verdict"], "应保留")
+        self.assertEqual(auto[1]["rule"], "protected_overlap")
+        self.assertIn("条件/适用边界", auto[1]["features"])
+        hits = wc_features.detect("因此，必须针对老年人群加强筛查。")
+        self.assertFalse([h for h in hits if h["key"] == "P3_condition_scope"])
+
+    def test_bare_buying_not_protected_and_qualitative_notes(self):
+        self.assertFalse([h for h in wc_features.detect("不应忽视小作坊问题")
+                          if h["key"] == "P4_negation_contrast"])
+        self.assertTrue([h for h in wc_features.detect("不应将关联视为因果")
+                         if h["key"] == "P4_negation_contrast"])
+        case = {"case_id": "P03",
+                "manuscript_paragraphs": [
+                    {"text": "一、讨论", "style": "Heading1"},
+                    {"text": "应当重视食品安全，不应忽视小作坊问题。"}],
+                "edit_scope": [{"start": 2, "end": 2}],
+                "candidates": [{"id": "P03-1", "quote": "应当重视食品安全", "trigger": "规范断言"}]}
+        d = wc_auto.auto_decisions(wc_context.build_worksheet(case))["decisions"][0]
+        self.assertEqual(d["verdict"], "应修改")
+        self.assertEqual(d["rule"], "claim_without_protection")
+        self.assertNotIn("不应", d["handling"])
+        case2 = {"case_id": "P04",
+                 "notes": "研究设计：质性研究，采用深度访谈。",
+                 "manuscript_paragraphs": [
+                     {"text": "一、讨论", "style": "Heading1"},
+                     {"text": "因此，有关部门必须尽快出台规定，要求平台降低抽成。"}],
+                 "edit_scope": [{"start": 2, "end": 2}],
+                 "candidates": [{"id": "P04-1", "quote": "必须尽快出台规定", "trigger": "规范断言"}]}
+        d2 = wc_auto.auto_decisions(wc_context.build_worksheet(case2))["decisions"][0]
+        self.assertEqual(d2["verdict"], "应修改")
+        self.assertEqual(d2["rule"], "practice_prescription_overreach")

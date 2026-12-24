@@ -2,7 +2,7 @@
 
 - slug：`writing-context`
 - challenge id：`ai-53cb5f80`
-- 目录：`skills/writing-context/`（`SKILL.md`、`references/`、`scripts/`、`assets/`、`SUBMISSION.md`、`GITHUB_URL.txt`、`LICENSE.txt`、`agents/openai.yaml`，共 29 个文件，合计 329324 字节）
+- 目录：`skills/writing-context/`（`SKILL.md`、`references/`、`scripts/`、`assets/`、`SUBMISSION.md`、`GITHUB_URL.txt`、`LICENSE.txt`、`agents/openai.yaml`，共 29 个文件，合计 330407 字节）
 - 运行环境：Python 3.10+ 标准库，离线、确定性，无第三方依赖，无网络调用。入口 `SKILL.md` 使用合法 YAML frontmatter（`name: writing-context`、单引号中文 `description`、`keywords` 列表），可被评测器直接解析安装。
 
 ## 好任务
@@ -71,7 +71,7 @@
 
 **运行记录（M02）。** `assets/run_record.json`（schema `writing-context-run-record/1`）给出四套合成样例的确定性运行记录：每条含输入文件名/字节数/sha256、配置（无）、命令、流程阶段、退出码、输出文件与 `result.json`/`review_packet.md`/`review_template.json` 的字节数与 sha256、`status`、候选与判定计数（应修改/应保留）、`auto_rule_counts`、`checks.json` 汇总（high/medium/low/total）、与合成标签的逐例核对结果、异常列表（均为空）与局限性说明；每条记录经两次独立运行确认字节一致后写入，不含时间戳、随机数与绝对路径。P01 公开开发样例未随包提供，记录中如实标注 `available: false` 与未运行原因，未编造其输入或结果；取得真实 P01 输入后可按同样字段补记（`inputs`、`config`、`command`、`exit_code`、`outputs`、`checks`、`evaluation`、`exceptions`）。复现：`python -B scripts/wctx.py solve assets/sample_case.json --out /app/output --work /app/work`（其余样例同理）。
 
-**自测。** `tests/test_writing_context_skill.py` 共 50 个用例全部通过：打包与仓库卫生（含严格 frontmatter 解析、四套合成样例/标签一致性、UTF-8 与体积限制）、docx 往返与错误信息、六种稿件形态、候选/范围/说明/契约解析、嵌套容器与中文键输入、id→quote 候选映射、自然语言范围与锁定解析、五种定位方式、特征与 trigger 检测、小案例与样例工作表、自动引擎四例全对与规则编号陷阱对照、天然语境化保护说明、契约变体与默认外层、override 合并与越界忽略、部分覆盖不确定提示、review 工作单与模板结构及确定性、review CLI 与 solve 工作目录产物、损坏 override 回退、递归目录解析（跳过 common）、demo 基线/多样例指标/docx 往返/纯高亮回退、CLI solve 端到端与确定性、auto→build 等价、verify 字节一致、目录输入、纯高亮输入、requirements 文档、坏输入退出码。第 4 轮新增 10 个用例：段落提示消歧重复 quote、高亮同段优先与无 quote 回退、config 切换观察性/非观察性规则、内嵌 config 覆盖范围/锁定/语境说明、author_scope 与 terminology 配置、扩展保护模式（相关性不等于因果/不得将/价值判断/理论视角）、修改类规则的“必须原样保留同句的…”与保留类规则的同句保护说明、run_record 与新鲜 solve 的 `result.json` sha256 一致、M02/配置文档同步。
+**自测。** `tests/test_writing_context_skill.py` 共 52 个用例全部通过：打包与仓库卫生（含严格 frontmatter 解析、四套合成样例/标签一致性、UTF-8 与体积限制）、docx 往返与错误信息、六种稿件形态、候选/范围/说明/契约解析、嵌套容器与中文键输入、id→quote 候选映射、自然语言范围与锁定解析、五种定位方式、特征与 trigger 检测、小案例与样例工作表、自动引擎四例全对与规则编号陷阱对照、天然语境化保护说明、契约变体与默认外层、override 合并与越界忽略、部分覆盖不确定提示、review 工作单与模板结构及确定性、review CLI 与 solve 工作目录产物、损坏 override 回退、递归目录解析（跳过 common）、demo 基线/多样例指标/docx 往返/纯高亮回退、CLI solve 端到端与确定性、auto→build 等价、verify 字节一致、目录输入、纯高亮输入、requirements 文档、坏输入退出码。第 4 轮新增 10 个用例：段落提示消歧重复 quote、高亮同段优先与无 quote 回退、config 切换观察性/非观察性规则、内嵌 config 覆盖范围/锁定/语境说明、author_scope 与 terminology 配置、扩展保护模式（相关性不等于因果/不得将/价值判断/理论视角）、修改类规则的“必须原样保留同句的…”与保留类规则的同句保护说明、run_record 与新鲜 solve 的 `result.json` sha256 一致、M02/配置文档同步。第 5 轮精修 2 个用例：收窄 P3（“仅针对…人群/机构”才算范围限定，避免把“必须针对…人群加强筛查”的实践处方误判为受保护）与 P4（“不应”需带“将/被视为/直接解读/据此/归因”等边界语境，避免把“不应忽视”类价值拔高当作受保护否定），并把“质性/田野”纳入观察性体裁标记；四套样例与 `assets/run_record.json` 的 `result.json` sha256 保持不变。
 
 ## 好效果
 

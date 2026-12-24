@@ -73,7 +73,7 @@ keywords:
 
 ### 自动语境引擎 wc_auto 的规则顺序
 
-`auto_decisions(worksheet, config)` 对每个候选按固定顺序判定，每条都写明 `rule`、`certainty` 并引用原文片段作为可回查依据（`review=true` 的条目会建议人工复核并写入 `uncertainties`）。证据类型优先由 `config` 决定：`observational` 为布尔值时直接生效；否则 `genre`/`study_design`/`focus_notes` 含随机对照/实验/干预试验等标记视为非观察性，含综述/观察性/横断面/定性/访谈/队列/病例对照等标记视为观察性；未配置时回退到 notes 与候选句的体裁标记。同句另有保护陈述时，修改类规则的 `handling` 会追加“必须原样保留同句的<保护功能>（如「…」）”，保留类规则会写明同句保护的功能与片段：
+`auto_decisions(worksheet, config)` 对每个候选按固定顺序判定，每条都写明 `rule`、`certainty` 并引用原文片段作为可回查依据（`review=true` 的条目会建议人工复核并写入 `uncertainties`）。证据类型优先由 `config` 决定：`observational` 为布尔值时直接生效；否则 `genre`/`study_design`/`focus_notes` 含随机对照/实验/干预试验等标记视为非观察性，含综述/观察性/横断面/定性/质性/访谈/田野/队列/病例对照等标记视为观察性；未配置时回退到 notes 与候选句的体裁标记。同句另有保护陈述时，修改类规则的 `handling` 会追加“必须原样保留同句的<保护功能>（如「…」）”，保留类规则会写明同句保护的功能与片段：
 
 1. 锚点未定位 → 应保留（低，需人工回看：`anchor_not_located`）。
 2. 锁定段 → 应保留（高，`scope_locked`）；超出编辑范围 → 应保留（中，`scope_out_of_scope`）。

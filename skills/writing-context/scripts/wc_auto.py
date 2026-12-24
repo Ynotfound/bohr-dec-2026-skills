@@ -81,14 +81,14 @@ BACK_HEADING_RX = re.compile(
     r"引言|前言|绪论|背景|问题提出|文献综述|理论|讨论|结论|摘要|introduction|background|discussion|conclusion|abstract",
     re.I)
 OBSERVATIONAL_RX = re.compile(
-    r"观察性|横断面|断面研究|队列|病例对照|定性|访谈|民族志|叙述性综述|范围综述|综述|相关性?研究|生态学|相关性分析|自我报告"
+    r"观察性|横断面|断面研究|队列|病例对照|定性|质性|访谈|田野|民族志|叙述性综述|范围综述|综述|相关性?研究|生态学|相关性分析|自我报告"
     r"|\b(?:observational|cross[- ]sectional|qualitative|cohort|case[- ]control|narrative\s+review|ecological"
     r"|correlational|self[- ]report|interview)\w*\b", re.I)
 GENRE_EXPERIMENTAL_RX = re.compile(
     r"随机对照|随机化对照|对照试验|实验性|干预试验|rct|randomi[sz]ed\s+controlled|experimental|intervention\s+trial"
     r"|实验室实验", re.I)
 GENRE_OBSERVATIONAL_RX = re.compile(
-    r"观察性|横断面|断面|队列|病例对照|定性|访谈|民族志|综述|生态|相关性|调查|自我报告"
+    r"观察性|横断面|断面|队列|病例对照|定性|质性|访谈|田野|民族志|综述|生态|相关性|调查|自我报告"
     r"|\b(?:observational|cross[- ]sectional|qualitative|cohort|case[- ]control|narrative\s+review|ecological"
     r"|correlational|self[- ]report|interview|survey)\w*\b", re.I)
 _QUOTE_CHARS = "「」『』“”\""

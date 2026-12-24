@@ -40,8 +40,8 @@
 | --- | --- | --- |
 | P1_definition | 正式定义/命名 | 是指、定义为、称为、记作、refers to、is defined as |
 | P2_method_order | 方法步骤/顺序 | 首先…然后/最后、按以下顺序、按预设标准、依次、step 1、subsequently |
-| P3_condition_scope | 条件/适用边界 | 在…条件下、在未…前、仅纳入/仅适用于/限于、对于/针对…人群、当…时、unless、only … were included |
-| P4_negation_contrast | 否定/对照范围 | 并非、而非、不宜、不应、不得将、不能推断/视为/据此、难以证明、无法证明、并未发现、不必然、rather than、does not、not necessarily、may not |
+| P3_condition_scope | 条件/适用边界 | 在…条件下、在未…前、仅纳入/仅适用于/限于、仅针对…人群、对于…人群、当…时、unless、only … were included |
+| P4_negation_contrast | 否定/对照范围 | 并非、而非、不宜、不应将/不应被视为/不应直接解读、不得将、不能推断/视为/据此、难以证明、无法证明、并未发现、不必然、rather than、does not、not necessarily、may not |
 | P5_evidence_limit | 证据/外推边界 | 本研究/本综述…仅/提示、样本量、观察性研究、仅提示、不足以、不能外推/推广、相关性不等于因果、有待验证、局限性、因果关系、谨慎、cannot establish、only associated |
 | P6_conclusion_limit | 结论强度限定 | 提示、暗示、与…一致、支持…假设、尚不明确、consistent with、remains unclear |
 | P7_measure_corroboration | 测量互证 | 独立测量…一致、相互印证、交叉验证、多种数据源、convergent、corroborate |
@@ -131,12 +131,13 @@
 
 实现细节与边界（由 S01–S04 合成用例回归覆盖）：
 
-- 观察性/定性/综述判定优先来自 `config`：`observational` 为布尔值时直接生效；否则 `genre`/`study_design`/`focus_notes` 含随机对照/实验/干预试验等标记则视为非观察性，含综述/观察性/横断面/定性/访谈/队列/病例对照等标记则视为观察性；未给出 config 时回退到 `notes` 或候选句中的体裁标记（如“横断面”“定性访谈”“cross-sectional”“observational”）。
+- 观察性/定性/综述判定优先来自 `config`：`observational` 为布尔值时直接生效；否则 `genre`/`study_design`/`focus_notes` 含随机对照/实验/干预试验等标记则视为非观察性，含综述/观察性/横断面/定性/质性/访谈/田野/队列/病例对照等标记则视为观察性；未给出 config 时回退到 `notes` 或候选句中的体裁标记（如“横断面”“定性/质性访谈”“田野调查”“cross-sectional”“observational”）。
 - 方法章节标题由 `detect_heading` 回溯最近的标题行（如“二、研究方法”“2. Methods”）；引言/讨论等回溯标题决定编号是否属装饰性。
 - `practice_prescription_overreach` 要求同时满足：实践对象（部门/社区/政府/机构/municipal governments 等）+ 实践指令动词（推广/要求/require/mandate 等）+ 观察性指标；三者缺一回落为 `claim_without_protection`。
 - 分句按 `。！？!?；;` 切分；英文句点不单独断句，因此同段中的 `rather than`、`cannot`、`consistent with` 等仍可与候选处于同一句。
 - 证据格式为“第P段第S句「原文片段」所在句「同句片段」：理由”；引号内片段均取自候选原文与其所在句，且经过 `wc_check` 回查，保证可在稿件中定位。
 - `protected_overlap` 的 `context_function` 按主保护功能给出针对本句的自然语言说明（如“在本句中，「…」交代方法步骤或操作顺序，删改会破坏方法可复现性”），不是泛化标签。
+- 保护模式边界：P3 的“仅针对…人群/机构”必须带“仅”才算范围限定，避免把“必须针对…人群加强筛查”这类实践处方误判为受保护；P4 的“不应”只在“不应将/不应被视为/不应直接解读/不应简单/不应据此/不应归因”等否定边界语境命中，避免把“不应忽视”类价值拔高当作受保护否定。
 - 同句保留声明：`practice_prescription_overreach`、`claim_without_protection`、`degree_inflation`、`decorative_enumeration` 的 `handling` 在同句另有强/弱保护陈述时自动追加“必须原样保留同句的<保护功能>（如「…」）”；`hedge_epistemic`、`causal_connective`、`ai_form_outside_span`、`no_ai_form` 在判定依据与处理方向中写明同句保护的功能与片段，避免清理候选时误伤。
 - 配置项（`--config`，模板 `assets/config_template.json`）：`edit_scope`/`edit_range`/`locked`/`do_not_edit`/`protected_ranges` 追加或覆盖编辑与锁定范围（支持自然语言范围）；`author_scope` 在无显式范围且写成“第1段至第3段”时解析为编辑范围；`observational` 直接指定证据类型；`genre`/`author_scope`/`focus_notes`/`context_notes`/`terminology`/`notes` 以 `config:<键>` 写入 worksheet 的 notes，参与语境说明。
 

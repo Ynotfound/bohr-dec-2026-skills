@@ -7,20 +7,30 @@
 - **CSV/TSV/分号/竖线分隔**：自动嗅探分隔符；跳过空行与 `#` 注释行（注释记入 `notes`）；第一条非注释行作为表头，`header_line` 记录物理行号；每行带 `_row`（物理行号）与 `_data_index`（数据行序号）。
 - **XLSX**：纯标准库（`zipfile` + `xml.etree.ElementTree`）读取 `sharedStrings`、内联字符串、布尔、数值与多工作表；**日期保持 Excel 序列号**，不自动转日期。
 - **JSON 布局**：记录列表、`{columns, rows}`、`{series: {name: {x/time/t/cycle, y/value/values, unit, sample, batch, channel, group, replicate}}}`、`{sheets: {...}}`，以及键为 `data/records/rows/tables/items` 的包装对象。
+- **曲线/轨迹数组展平**（v5，`deep_json_tables`）：
+  - 字典中一个严格单调的数值数组 + 同级的“字典值均为等长数值列表”（如 `{x:[...], traces:{trace_01:[...], ...}}`）→ 合并为一个宽表（首列 x + 各 trace 列），不再把 x 数组当成独立序列；
+  - 字典的值均为“含等长数值数组的记录”（如 `{C1:{sample, batch, x:[...], y:[...]}, ...}`）→ 合并为“元数据 + x + 指标”长表，外层键保留为 `series` 列；
+  - 记录列表中每条记录带元数据与等长数值数组（如 `[{name, estimator, split, x:[...], y:[...]}, ...]`）→ 展平为“元数据 + x + 指标”长表（元数据逐点重复）；`x_column/y_column` 等 `*_column`/`*_columns` 标签键不进入数据列；x 列按 `x/t/ts/time/epoch/index/step/disp/displacement/deflect/strain/wavelength/freq/angle/dose/concentration/voltage/temp/...` 等名称（或 `*_x`/`*_t` 后缀）在所有记录中共同出现者识别，找不到时合成 `x_index`；
+  - 不满足上述形状时退回逐数组递归抽取（矩阵、`{cols, values}`、`{columns, rows}` 等原有分支不变）。
+
 - 列名去重（重名追加 `__2`）；列画像最多扫描前 200000 行。
 
 ### 1.1 列角色识别（detect_roles）
 
 - 带括号或尾缀单位：`load (kN)`、`load_kN`、`load/kN`、`load kN`、`load-kN`；单位尾缀为单字母时，只有基名包含指标线索词（strain/force/load/temp/time/displacement/reading/measure/score/…）才拆为单位。
 - 角色关键字（按优先级 unit → flag → replicate → time → sample → batch → channel → group）：
-  - time：time, timestamp, t, x, cycle, step, epoch, iteration, split, fold, dose, concentration, period, index, idx, 时间, 周期, 轮次, 步
-  - sample：sample, specimen, object, subject, id, 样本, 样品, 试件, 试样
+  - time（强）：time, timestamp, t, x, cycle, step, epoch, iteration, iter, round, row_index, point_index, x_index, index, idx, 时间, 周期, 轮次, 步, 序号；time（弱）：split, fold, dose, concentration, conc, period, date, day, week, month, 采样点, 时间点；`Unnamed: 0`（pandas 行号列）按弱 time 处理
+  - sample：sample, specimen, object, subject, id, name, 样本, 样品, 试件, 试样，以及 estimator, model, method, algorithm, pipeline, approach, classifier, regressor, variant, implementation, trace, curve, series, factor, level, category, 模型, 估计器, 方法, 曲线, 序列
   - batch：batch, lot, run, plate, 批次, 批
-  - channel：channel, chan, ch, sensor, gauge, probe, station, 通道, 测点, 传感器
-  - group：group, condition, treatment, arm, class, label, cohort, 组别, 分组, 处理, 条件
-  - replicate：replicate, rep, repeat, trial, 重复；unit：unit, units, 单位；flag：flag, status, quality, note, remarks, comment, 备注, 标记
-- 其余列若 `numeric_fraction >= 0.6` 且至少 1 个数值 → 指标列（metrics），按“基名含指标线索词优先 → numeric_fraction 降序 → 原始列序”排序；否则进 `other_columns`。
-- 若 time 角色列数值占比 < 0.5 且没有 group 列，则改当 group 处理。
+  - channel：channel, chan, ch, sensor, gauge, probe, station, well, position, site, electrode, detector, 通道, 测点, 传感器, 孔位, 位置
+  - group：group, condition, treatment, arm, class, label, cohort, split_name, genotype, 组别, 分组, 处理, 条件, 类别, 类型, 实验组, 对照组
+  - replicate：replicate, rep, repeat, trial, repetition, rep_id, 重复；unit：unit, units, 单位；flag：flag, status, quality, note, notes, remark, comment, 备注, 标记
+- **按数据形态复核**（v5）：先对每列做 `column_profile`（除原有计数外新增 `all_integer`、`n_distinct`（上限 513）、`monotonic_up`、`monotonic_down`）。
+  - 维度名（sample/batch/channel/group/replicate/unit/flag）但数值占主导（numeric≥1 且 numeric_fraction≥0.6）的列：去掉尾部编号后（`trace_001`→`trace`）若有 ≥2 个数值列共享同一主名，则一律改判指标（宽表 `trace_001..197` 等）；否则仅当 `all_integer` 且满足（group：`n_distinct≤12` 或 `n_distinct≤20%` 数值格；flag：`n_distinct≤8`；其余不限）时保留为维度，否则改判指标（如 `sample` 列存放非整数读数的宽表）。
+  - time 类列：数值占主导 → 强名优先于弱名，再按列序选 1 个作为 `roles['time']`；其余 time 类数值列若为整数且 `n_distinct≤12` 改作 group，否则作指标（不再无声进入 other）；非数值占比 ≥0.5 的 time 类列在无 group 时降为 group，否则进 other。
+  - sample 冲突消解：按优先级 sample/specimen/subject（0）> estimator/model/method/…（1）> trace/curve/series（2）> id/name（3）> 其他（4）保留 1 个，同优先级按列序；其余维度按“精确角色名优先、先到先得”。
+  - 无 time 列且数值指标 ≥2 时：若存在严格单调（`monotonic_up` 或 `monotonic_down`）、数值点数 ≥3 且无哨兵的指标候选列，则“轴名像轴”（`_AXIS_WORDS`：x, disp, displacement, deflect, extension, stroke, position, pos, coord, coordinate, distance, depth, wavelength, wavenumber, freq, frequency, angle, dose, concentration, conc, voltage, potential, temp, temperature, strain 及中文同义词；或 `c1/v1/col1/x1/y` 这类通用名）的列优先，其次位于首列且指标数 ≥3 的首个严格单调列作为共享 x 轴（`roles['time']`）；因此 `disp_mm, trace_001..197` 得到 1 条 x 列 + 197 个指标序列。
+  - 其余数值占主导列 → 指标列（metrics），按“基名含指标线索词优先 → numeric_fraction 降序 → 原始列序”排序；无角色且非数值占主导的列进 `other_columns`。
 
 ### 1.2 数值解析与单位换算（parse_number / normalize_unit）
 
@@ -66,6 +76,15 @@
   - modified z：`mz = 0.6745 * (resid_i - med_res) / mad_res`（mad 为 0 时用 `sigma_eff/1.4826`）；`|mz| > modz_threshold`（默认 3.5）命中。
   - 留一局部偏离：邻域取序列索引 `[i-w, i+w]`（`local_window` 默认 3）内除自身以外的**非饱和点残差**；`local_resid = resid_i - median(邻域残差)`；`local_ratio = |local_resid| / sigma_eff`；当 `local_ratio > local_ratio_threshold`（默认 5.0）且符号与 `resid_i - med_res` 一致（或 sigma_eff=0 时无界）命中。
   - 两者任一命中即为异常；`score = max(|mz|, 0.7*local_ratio)`（无界记 99）；`severity = high` 当 `|mz| >= 5` 或 `local_ratio >= 10`，否则 medium。
+
+### 3.1 整曲线同侪筛查（series_peer_outliers，v5）
+
+- 目的：宽表每条曲线是独立序列时，逐点去趋势残差只能发现“曲线内”跳点，发现不了“整条曲线偏高/偏硬/偏软/峰位异常”。对 `series_results` 按 `(source, sheet, 指标主名)` 分组（指标主名=去尾号小写，`trace_001`→`trace`），组内序列数 ≥8 才筛查。
+- 特征（每条曲线）：`peak_y`（最大 y）、`peak_x`（峰值对应 x）、`features.peak_row`（峰值所在物理行）、`median_y`、`slope_per_x`（Theil–Sen 斜率）。
+- 留一法打分：对第 i 条曲线，用同组其余曲线计算中位数 `med` 与 `MAD`，相对差 `rel = |v-med| / max(|v|, |med|)`；`MAD>0` 时 `modified_z = 0.6745*(v-med)/MAD`，需**同时**满足 `|z|≥4` 与 `rel≥10%` 才标记（同侪高度一致时 1–2% 的微小差异不会因 MAD 极小被放大误报）；`MAD=0` 时改用 `rel > 5%` 标记（`modified_z: null`）；绝对差 ≤1e-9 量级的纯数值噪声不标记。
+- 输出：顶层 `series_outliers[]`（按 `n_flags` 降序、最大 |z| 降序、`series_id` 升序，最多 12 条），每条含 `kind='series_peer'`、`peer_group`、`source/sheet/baseline/x_column`、`n_peers`、`series_id`、`metric`、`dims`、`n_points`、`features{peak_y, peak_x, peak_row, median_y, slope_per_x}`、`flags[{feature, value, peer_median, peer_mad, modified_z, rel_gap}]`（最多 4 个；`rel_gap` 为对称相对差）、`n_flags`、`severity`（最大 |z|≥8 为 high，否则 medium）、`note`。
+- `summary` 增加 `n_series_outlier_groups`（参与筛查的组数）与 `n_series_outliers`（标记条数）；`change_log` 增加 `peer_screen` 步骤；存在筛查组时 `limitations` 追加方法/边界说明，有标记时 `uncertainties` 追加 `{topic: "series_peer_outliers"}`；五段「异常点」增加「整曲线同侪离群」段（含峰值行），「复核步骤」增加同侪离群曲线复核条目。
+- 定位：筛查只作复核线索，不写入 `anomalies`、不改变统计、不生成原因规则；不同量纲或 x 范围的曲线不跨表比较。
 
 ## 4. 短序列 / 组内重复（analyze_tabular）
 

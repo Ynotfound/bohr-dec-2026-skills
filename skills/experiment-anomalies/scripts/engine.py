@@ -1296,6 +1296,97 @@ def build_limitations(tables, tab, causes, quality, unit_notes, opts, ctx, summa
     return lim
 
 
+def _peer_stem(name):
+    s = re.sub(r'[\s_\-\.]*\d+$', '', str(name or '').strip().lower()).strip(' _-.')
+    return s or str(name or '').strip().lower()
+
+
+def series_peer_outliers(series_results, series_list, opts, max_records=12):
+    """Curve-level screening: flag whole series whose shape is far from same-stem peers (wide trace tables).
+
+    Peers share source/sheet/metric stem and need >= 8 series. Each feature is compared with the
+    leave-one-out peer median/MAD (modified z); |z| >= 4 AND relative gap >= 10% (or MAD = 0 with >5% relative gap) is flagged.
+    Returns (records, n_peer_groups); this is a screening hint, not a correctness judgement.
+    """
+    by_id = {}
+    for s in series_list:
+        if s.get('series_id'):
+            by_id[s['series_id']] = s
+    groups = {}
+    for r in series_results:
+        gk = (str(r.get('source')), str(r.get('sheet') or ''), _peer_stem(r.get('base') or r.get('metric')))
+        groups.setdefault(gk, []).append(r)
+    records = []
+    n_groups = 0
+    for gk in sorted(groups):
+        peers = groups[gk]
+        if len(peers) < 8:
+            continue
+        n_groups += 1
+        feats = {}
+        for r in peers:
+            s = by_id.get(r.get('series_id'))
+            pts = (s or {}).get('points') or []
+            if len(pts) < 3:
+                continue
+            ys = [p['y'] for p in pts]
+            xs = [p['x'] for p in pts]
+            imax = max(range(len(ys)), key=lambda i: ys[i])
+            tr = r.get('trend') or {}
+            slope = tr.get('slope_per_x')
+            feats[r['series_id']] = {
+                'r': r, 'peak_y': ys[imax], 'peak_x': xs[imax], 'peak_row': pts[imax].get('row'),
+                'median_y': median(ys), 'slope_per_x': slope if isinstance(slope, (int, float)) else None,
+            }
+        ids = sorted(feats)
+        if len(ids) < 8:
+            continue
+        for fid in ids:
+            curf = feats[fid]
+            flags = []
+            for fname in ('peak_y', 'median_y', 'slope_per_x', 'peak_x'):
+                val = curf.get(fname)
+                if not isinstance(val, (int, float)):
+                    continue
+                others = [feats[o][fname] for o in ids if o != fid and isinstance(feats[o].get(fname), (int, float))]
+                if len(others) < 7:
+                    continue
+                med = median(others)
+                md = mad(others, med)
+                gap = abs(val - med)
+                if gap <= max(1e-9, 1e-9 * max(abs(med), abs(val))):
+                    continue
+                rel = gap / max(abs(val), abs(med))
+                if md > 0:
+                    z = 0.6745 * (val - med) / md
+                    if abs(z) >= 4.0 and rel >= 0.10:
+                        flags.append({'feature': fname, 'value': round(val, 8), 'peer_median': round(med, 8),
+                                      'peer_mad': round(md, 8), 'modified_z': round(z, 3), 'rel_gap': round(rel, 4)})
+                elif rel > 0.05:
+                    flags.append({'feature': fname, 'value': round(val, 8), 'peer_median': round(med, 8),
+                                  'peer_mad': 0.0, 'modified_z': None, 'rel_gap': round(rel, 4),
+                                  'note': 'peer MAD=0; flagged by >5% relative gap'})
+            if not flags:
+                continue
+            zs = [abs(f['modified_z']) for f in flags if f.get('modified_z') is not None]
+            r = curf['r']
+            label = '%s/%s' % (gk[0], gk[2]) if gk[1] in ('', 'None') else '%s/%s/%s' % (gk[0], gk[1], gk[2])
+            records.append({
+                'kind': 'series_peer', 'peer_group': label, 'source': r.get('source'), 'sheet': r.get('sheet'),
+                'baseline': gk[2], 'x_column': r.get('x_column'), 'n_peers': len(ids), 'series_id': fid,
+                'metric': r.get('metric'), 'dims': dict(r.get('dims') or {}), 'n_points': r.get('n_points'),
+                'features': {'peak_y': round(curf['peak_y'], 8), 'peak_x': round(curf['peak_x'], 8),
+                             'peak_row': curf.get('peak_row'), 'median_y': round(curf['median_y'], 8),
+                             'slope_per_x': None if curf.get('slope_per_x') is None else round(curf['slope_per_x'], 8)},
+                'flags': flags[:4], 'n_flags': len(flags), 'severity': 'high' if (zs and max(zs) >= 8.0) else 'medium',
+                'note': 'whole-series peer screening within source/sheet/metric stem (leave-one-out peer median/MAD); review the flagged trace against its raw rows; this is not proof of error',
+            })
+    records.sort(key=lambda x: (-int(x.get('n_flags') or 0),
+                                -max([abs(f.get('modified_z') or 0) for f in (x.get('flags') or [])] or [0]),
+                                str(x.get('series_id'))))
+    return records[:max_records], n_groups
+
+
 def interpret(tables, roles_list, context=None, options=None):
     """Run the full pipeline on parsed tables and return the structured result dictionary (minus contract echo)."""
     opts = merged_options(options)
@@ -1345,6 +1436,12 @@ def interpret(tables, roles_list, context=None, options=None):
         tab = analyze_tabular(short_series, opts)
     else:
         tab = {'groups': [], 'anomalies': [], 'flags': [], 'scope_flags': [], 'control_scopes': [], 'no_control_scopes': []}
+    try:
+        series_outliers, n_peer_groups = series_peer_outliers(series_results, series_list, opts)
+    except Exception as exc:
+        series_outliers, n_peer_groups = [], 0
+        quality.append({'flag': 'peer_screen_error', 'source': '-', 'sheet': None, 'row': None, 'metric': '-',
+                        'detail': 'series peer screening skipped: %s' % str(exc)[:120]})
     anomalies = []
     for r in series_results:
         anomalies.extend(r['anomalies'])
@@ -1382,6 +1479,8 @@ def interpret(tables, roles_list, context=None, options=None):
         'n_factors': factor_analysis.get('n_factors', 0),
         'n_factor_comparisons': factor_analysis.get('n_comparisons', 0),
         'n_factor_notable': factor_analysis.get('n_notable', 0),
+        'n_series_outlier_groups': n_peer_groups,
+        'n_series_outliers': len(series_outliers),
     }
     review_steps = build_review_steps(causes, anomalies, series_results, tab, quality, opts, ctx)
     next_experiments = build_next_experiments(causes, anomalies, attr, series_results, tab, quality, opts, ctx)
@@ -1412,6 +1511,11 @@ def interpret(tables, roles_list, context=None, options=None):
     limitations = build_limitations(tables, tab, causes, quality, unit_notes, opts, ctx, summary)
     if annotation.get('links'):
         limitations.append('元数据表与数据序列的连接按 ID/后缀/列顺序推断（见 annotation_links），将关联协变量用于因子对比前需人工确认。')
+    if n_peer_groups and series_outliers:
+        uncertainties.append({'topic': 'series_peer_outliers', 'level': 'low',
+                              'detail': '%d 条整条序列被同侪筛查标记（同文件/工作表内指标主名相同、曲线数≥8，留一法同侪中位数/MAD，|修正 z|≥4 且相对偏差≥10%%，或 MAD=0 时相对差>5%%）：只说明该曲线相对同侪整体偏高/偏低、斜率或峰值位置异常，不等于数据错误，需回读原始行确认。' % len(series_outliers)})
+    if n_peer_groups:
+        limitations.append('跨曲线同侪筛查仅在文件/工作表内指标主名相同且序列数≥8 的组上执行（稳健中位数/MAD，留一法）；量纲或 x 范围不同的曲线不互相比较，筛查结果只作复核线索，不会自动判错或改动数据。命中还要求相对同侪中位数偏差≥10%（MAD=0 时>5%），以抑制同侪噪声极小时的微小差异误报。')
     status = 'complete'
     reasons = []
     if summary['n_points_analysed'] == 0:
@@ -1466,6 +1570,7 @@ def interpret(tables, roles_list, context=None, options=None):
         {'step': 'load', 'detail': 'read %d table(s), %d row(s), %d metric column(s) from %s' % (len(tables), n_rows, n_metrics, ', '.join(ctx['input_files']) or '-')},
         {'step': 'normalize', 'detail': 'converted units to canonical units where recognized (%d conversion rule(s)); %d unit note(s); original units and row numbers kept' % (len(conversions), len(unit_notes))},
         {'step': 'screen', 'detail': '%d series with numeric time axis and n >= %d analysed for trend/change-point/anomaly; %d short series pooled into %d replicate group(s); %d saturated point(s), %d gap(s) excluded' % (len(series_results), opts['min_series_points'], len(short_series), len(tab['groups']), sat_points, len(gaps))},
+        {'step': 'peer_screen', 'detail': '%d same-stem peer group(s) with >=8 series screened for whole-curve outliers; %d series flagged (%s)' % (n_peer_groups, len(series_outliers), ', '.join('%s %s' % (x['series_id'], x['metric']) for x in series_outliers[:6]) or 'none')},
         {'step': 'interpret', 'detail': '%d anomaly(ies), %d cluster(s), %d shared timepoint(s), %d cause candidate(s), %d review step(s), %d next-round suggestion(s)' % (len(anomalies), len(attr['clusters']), len(attr['shared_timepoints']), len(causes), len(review_steps), len(next_experiments))},
         {'step': 'factors', 'detail': '%d metadata table(s) excluded from numeric series; %d series linked; %d factor comparison(s) across shared blocks, %d notable (%s)' % (len(anno_idx), annotation.get('n_linked', 0), factor_analysis.get('n_comparisons', 0), factor_analysis.get('n_notable', 0), ', '.join('%s=%d' % kv for kv in sorted((factor_analysis.get('verdict_counts') or {}).items())) or 'none')},
         {'step': 'status', 'detail': 'status=%s (%s)' % (status, '; '.join(reasons))},
@@ -1479,7 +1584,7 @@ def interpret(tables, roles_list, context=None, options=None):
         'group_summaries': tab['groups'], 'control_scopes': tab['control_scopes'], 'no_control_scopes': tab['no_control_scopes'],
         'data_quality': {'flags': all_flags, 'n_flags': len(all_flags), 'gaps': gaps[:100], 'n_gaps': len(gaps), 'gap_reasons': gap_reasons},
         'cause_candidates': causes, 'review_steps': review_steps, 'next_experiments': next_experiments,
-        'annotation_links': annotation, 'factor_analysis': factor_analysis,
+        'annotation_links': annotation, 'factor_analysis': factor_analysis, 'series_outliers': series_outliers,
         'experiment_plan': plan, 'basis_and_risks': basis, 'confirmation_items': confirms,
         'uncertainties': uncertainties, 'limitations': limitations, 'change_log': change_log,
     }

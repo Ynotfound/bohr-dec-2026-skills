@@ -196,10 +196,15 @@ def _exact_role_name(header, role):
 
 
 def column_profile(rows, col, limit=200000):
-    """Classify cells of one column: numeric / missing / sentinel / nonnumeric."""
+    """Classify cells of one column: numeric / missing / sentinel / nonnumeric (+shape stats)."""
     numeric = missing = sentinel = nonnumeric = 0
     unit_counts = {}
     samples = []
+    all_int = True
+    mono_up = mono_down = True
+    prev = None
+    uniq = set()
+    vals = 0
     for r in rows[:limit]:
         raw = r.get(col)
         if raw is None or (isinstance(raw, str) and raw.strip().lower() in MISSING_TOKENS):
@@ -212,59 +217,175 @@ def column_profile(rows, col, limit=200000):
                 samples.append(str(raw)[:40])
             continue
         numeric += 1
-        if val in SENTINEL_VALUES:
-            sentinel += 1
         if unit:
             unit_counts[unit] = unit_counts.get(unit, 0) + 1
+        if val in SENTINEL_VALUES:
+            sentinel += 1
+            continue
+        vals += 1
+        if all_int and not (abs(val) < 1e15 and val == int(val)):
+            all_int = False
+        if prev is not None:
+            if val <= prev:
+                mono_up = False
+            if val >= prev:
+                mono_down = False
+        prev = val
+        if len(uniq) < 513:
+            uniq.add(val)
     total = numeric + missing + nonnumeric
     return {'numeric': numeric, 'missing': missing, 'sentinel': sentinel, 'nonnumeric': nonnumeric,
             'numeric_fraction': (numeric / total) if total else 0.0,
-            'unit_counts': unit_counts, 'nonnumeric_samples': samples}
+            'unit_counts': unit_counts, 'nonnumeric_samples': samples,
+            'all_integer': bool(all_int and vals > 0), 'n_distinct': len(uniq),
+            'monotonic_up': bool(vals >= 2 and mono_up), 'monotonic_down': bool(vals >= 2 and mono_down)}
+
+
+_X_TIME = {'x', 'time', 't', 'index', 'idx', 'step', 'cycle', 'epoch', 'iteration', 'iter', 'round',
+           'row_index', 'point_index', 'x_index', '时间', '周期', '轮次', '步', '序号'}
+_AXIS_WORDS = {'x', 'disp', 'displacement', 'deflect', 'deflection', 'extension', 'stroke', 'position',
+               'pos', 'coord', 'coordinate', 'distance', 'depth', 'wavelength', 'wavenumber', 'freq',
+               'frequency', 'angle', 'dose', 'concentration', 'conc', 'voltage', 'potential', 'temp',
+               'temperature', 'strain', '位移', '挠度', '应变', '浓度', '波长', '温度', '频率', '角度', '电压', '深度', '位置', '长度'}
+_SAMPLE_RANKS = (
+    ({'sample', 'specimen', 'subject', 'object', '样本', '样品', '试件', '试样'}, 0),
+    ({'estimator', 'model', 'method', 'algorithm', 'pipeline', 'approach', 'classifier', 'regressor',
+      'variant', 'implementation', '模型', '估计器', '方法'}, 1),
+    ({'trace', 'curve', 'series', '曲线', '序列'}, 2),
+    ({'id', 'name', 'sampleid', 'specimenid'}, 3),
+)
+
+
+def _stem(name):
+    s = re.sub(r'[\s_\-\.]*\d+$', '', str(name).strip().lower()).strip(' _-.')
+    return s or str(name).strip().lower()
+
+
+def _is_axis_name(base, col):
+    toks = _tokens(base) | _tokens(col)
+    low = str(base).strip().lower()
+    if any((not w.isascii()) and w in low for w in _AXIS_WORDS):
+        return True
+    if toks & _AXIS_WORDS:
+        return True
+    return bool(re.match(r'^(?:c|col|v|var|x|f|s)?\d+$', low)) or low in ('x', 'y')
+
+
+def _sample_rank(col):
+    toks = _tokens(col)
+    low = str(col).strip().lower()
+    for words, rank in _SAMPLE_RANKS:
+        if toks & words or any((not w.isascii()) and w in low for w in words):
+            return rank
+    return 4
 
 
 def detect_roles(columns, rows):
-    """Assign column roles and list numeric metric columns with unit metadata."""
+    """Assign column roles with data-aware checks (wide tables, trace columns, numeric dims)."""
     roles = {'time': None, 'sample': None, 'batch': None, 'channel': None, 'group': None,
              'replicate': None, 'unit': None, 'flag': None, 'other': []}
-    metrics = []
-    for col in columns:
-        if col.startswith('_'):
+    cols = [c for c in columns if not c.startswith('_')]
+    profs = {c: column_profile(rows, c) for c in cols}
+    bases = {c: split_header(c) for c in cols}
+    num_dom = {c: (profs[c]['numeric'] > 0 and profs[c]['numeric_fraction'] >= 0.6) for c in cols}
+    stems = {}
+    for c in cols:
+        if num_dom[c]:
+            st = _stem(bases[c][0])
+            stems[st] = stems.get(st, 0) + 1
+    role_map = {}
+    for c in cols:
+        role_map[c] = _role_of(c) or (_role_of(bases[c][0]) if bases[c][1] else None)
+    # 1) dimension-named columns stay dimensions only when the data is ID/category-like
+    for c in cols:
+        r = role_map[c]
+        if r not in ('sample', 'batch', 'channel', 'group', 'replicate', 'unit', 'flag') or not num_dom[c]:
             continue
-        base, unit_info = split_header(col)
-        role = _role_of(col) or (_role_of(base) if unit_info else None)
-        prof = column_profile(rows, col)
-        if role in ('sample', 'batch', 'channel', 'group', 'replicate', 'unit', 'flag'):
-            if roles[role] is None:
-                roles[role] = col
-            elif _exact_role_name(col, role) and not _exact_role_name(roles[role], role):
-                roles['other'].append(roles[role])
-                roles[role] = col
-            else:
-                roles['other'].append(col)
-            continue
-        if role == 'time':
-            if roles['time'] is None and prof['numeric'] >= 2 and prof['numeric_fraction'] >= 0.5:
-                roles['time'] = col
-            elif roles['group'] is None and prof['numeric_fraction'] < 0.5:
-                roles['group'] = col
-            else:
-                roles['other'].append(col)
-            continue
-        if prof['numeric'] > 0 and prof['numeric_fraction'] >= 0.6:
-            hint = any(t in base.lower() for t in _METRIC_HINTS)
-            metrics.append({
-                'column': col, 'base': base,
-                'unit': unit_info['input'] if unit_info else None,
-                'quantity': unit_info['quantity'] if unit_info else None,
-                'canonical_unit': unit_info['canonical'] if unit_info else None,
-                'factor': unit_info['factor'] if unit_info else 1.0,
-                'offset': unit_info['offset'] if unit_info else 0.0,
-                'numeric_fraction': round(prof['numeric_fraction'], 4),
-                'hint': hint, 'cell_units': prof['unit_counts'],
-            })
+        p = profs[c]
+        shared = stems.get(_stem(bases[c][0]), 0) >= 2
+        if r in ('sample', 'batch', 'channel', 'replicate'):
+            keep = p['all_integer'] and not shared
+        elif r == 'group':
+            keep = p['all_integer'] and not shared and (p['n_distinct'] <= 12 or (p['n_distinct'] < 513 and p['n_distinct'] <= 0.2 * p['numeric']))
         else:
-            roles['other'].append(col)
-    metrics.sort(key=lambda m: (not m['hint'], -m['numeric_fraction'], columns.index(m['column'])))
+            keep = p['all_integer'] and not shared and p['n_distinct'] <= 8
+        if not keep:
+            role_map[c] = 'metric'
+    # 2) time candidates: numeric time-like columns (strong axis names first), soft groups for text ones
+    time_cands = []
+    for i, c in enumerate(cols):
+        if role_map[c] != 'time':
+            continue
+        p = profs[c]
+        if p['numeric'] >= 2 and p['numeric_fraction'] >= 0.5:
+            toks = _tokens(c) | _tokens(bases[c][0])
+            strong = bool(toks & _X_TIME)
+            low = str(c).strip().lower()
+            weak = bool(re.match(r'^(row|rowid|row_id|dose|split|fold|period|date|day|week|month)$', low)) \
+                or bool(re.match(r'^unnamed[:\s_]*0$', low))
+            time_cands.append((0 if strong else 1, 1 if weak else 0, i, c))
+        elif p['numeric_fraction'] < 0.5:
+            role_map[c] = 'group_soft'
+        else:
+            role_map[c] = 'other'
+    time_cands.sort()
+    if time_cands:
+        roles['time'] = time_cands[0][3]
+        for _, _, _, c in time_cands[1:]:
+            p = profs[c]
+            role_map[c] = 'group_soft' if (p['all_integer'] and p['n_distinct'] <= 12) else 'metric'
+    # 3) assign dimensions (sample prefers sample/specimen names over estimator/trace/id names)
+    for c in cols:
+        r = role_map[c]
+        if r == 'group_soft':
+            r = 'group'
+        if r in ('sample', 'batch', 'channel', 'group', 'replicate', 'unit', 'flag'):
+            cur = roles[r]
+            if cur is None:
+                roles[r] = c
+            elif r == 'sample' and _sample_rank(c) < _sample_rank(cur):
+                roles['other'].append(cur)
+                roles[r] = c
+            elif _exact_role_name(c, r) and not _exact_role_name(cur, r):
+                roles['other'].append(cur)
+                roles[r] = c
+            else:
+                roles['other'].append(c)
+    # 4) no time-like column: a strictly monotonic axis-like/leading numeric column becomes shared x-axis
+    metric_cols = [c for c in cols if role_map[c] in (None, 'metric') and num_dom[c]]
+    if roles['time'] is None and len(metric_cols) >= 2:
+        strict = [c for c in metric_cols
+                  if profs[c]['numeric'] >= 3 and profs[c]['sentinel'] == 0
+                  and (profs[c]['monotonic_up'] or profs[c]['monotonic_down'])]
+        pick = None
+        for c in strict:
+            if _is_axis_name(bases[c][0], c):
+                pick = c
+                break
+        if pick is None and strict and strict[0] == metric_cols[0] and cols.index(strict[0]) <= 1 and len(metric_cols) >= 3:
+            pick = strict[0]
+        if pick is not None:
+            roles['time'] = pick
+            metric_cols = [c for c in metric_cols if c != pick]
+    metrics = []
+    for c in metric_cols:
+        base, unit_info = bases[c]
+        prof = profs[c]
+        hint = any(t in base.lower() for t in _METRIC_HINTS)
+        metrics.append({
+            'column': c, 'base': base,
+            'unit': unit_info['input'] if unit_info else None,
+            'quantity': unit_info['quantity'] if unit_info else None,
+            'canonical_unit': unit_info['canonical'] if unit_info else None,
+            'factor': unit_info['factor'] if unit_info else 1.0,
+            'offset': unit_info['offset'] if unit_info else 0.0,
+            'numeric_fraction': round(prof['numeric_fraction'], 4),
+            'hint': hint, 'cell_units': prof['unit_counts'],
+        })
+    for c in cols:
+        if role_map[c] == 'other' or (role_map[c] in (None, 'metric') and not num_dom[c]):
+            roles['other'].append(c)
+    metrics.sort(key=lambda m: (not m['hint'], -m['numeric_fraction'], cols.index(m['column'])))
     roles['metrics'] = metrics
     return roles
 

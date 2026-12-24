@@ -4,7 +4,16 @@
 - Skill 目录：`skills/experiment-anomalies/`（安装到 Harbor 的 `/skills/weekly-skill`）
 - 一句话设计：离线、纯 Python 标准库、确定性的“多格式材料读取（上限 800 文件发现、堆叠工作表拆分、嵌套设计 JSON 长表化）→ 伪迹优先排除 → 稳健趋势/拐点/残差双通道异常检测 → 注释表识别与字段链接 + 共享区组/配对区组因子-设计对比 → 按 (来源, 指标) 范围做批次/通道/样本/组别/时间点聚类归因与证据强度排序 → 输出五段内容 + 实验方案/依据与风险/确认项”的解读引擎；任意形态 `output_contract` 都能回显，所有结论可回到原始文件与行，并可由 `check` 重读核对。
 
-## 本版（v4）问题诊断与关键改动
+## 本版（v5）问题诊断与关键改动
+
+- 诊断（v4 得 74.33 分，“Solid — refine for a more complete and rigorous solution”，剩余 2 次机会）：结合赛题固定案例（197 条原始弯曲曲线 CSV + 样本工作簿/MATLAB；显式 5 份 split / 2 种 estimator 的 Iris 计算实验；12 表 Cefixime 工作簿 + 完整论文）与 16 项 LLM 评审要点复盘，最可能的扣分原因：(1) **宽表列角色只按列名判断**——当列名为 `trace_001..`、`disp_mm`、`control/treatment_low/treatment_high` 时，首列被当成指标、第一个数值列被当成维度、其余列落入 `other_columns`，整张宽表只建 0–1 条序列（197 条曲线案例几乎完全失效）；(2) **深层 JSON 轨迹形态展平错误**——`{x:[...], traces:{trace_01:[...]}}` 被拆成“斜率=1 的 x 序列 + 字典序列”两张表，含 `x/y` 数组的记录列表被拆成 26 张表并丢失 estimator/split 维度；(3) **叙述歧义**——拐点叙述未区分“两段直线外推差 jump”与“左右中位数水平差 shift”，复核步骤行定位出现 `[[file, sheet, row], ...]` 原始三元组；(4) **缺少整曲线层面的异常筛查**——逐点残差检不出整条曲线增益/量程/装夹异常。
+- 改动一（数据感知的列角色，`tables.py`）：`column_profile` 增加 `all_integer/n_distinct/monotonic_up/monotonic_down`；`detect_roles` 四步复核：维度命名但数值占优的列（`disp_mm`、`control`、`treatment_low` 等）改判为指标；同主名数值列（`trace_001..197`）成组保留为指标；时间/轴列优先强关键字（`time/t/index/step/cycle/...`），无 time 列时从指标里挑严格单调且无哨兵的轴列（`disp_mm`→x 轴、`time_s`→time）；样本维度列优先级为 sample > estimator/model > trace/curve > id/name > other。8 列与 197 列宽表实测所有曲线列都进入 `metrics`、`other_columns=[]`。
+- 改动二（曲线/轨迹 JSON 展平，`sources.py`）：`deep_json_tables` 新增三种形态——轴数组 + 字典曲线（`{x:[...], traces:{t1:[...]}}`）合并为单张宽表；记录字典/记录列表含等长数值数组时合并为“元数据 + x + 指标”长表（元数据按点重复，`*_column` 标签键不混入）；`sample_traces.json` 类数据从 26 张表收敛为 1 张 360 行长表（保留 estimator/split），`sample_curves.json` 为 1 张 24 行表。
+- 改动三（整曲线同侪筛查 `series_outliers`，`engine.py`）：对同文件/工作表、指标主名相同且 ≥8 条曲线的同侪组做留一法中位数/MAD 筛查（`peak_y/peak_x/peak_row/median_y/slope_per_x`）；`|修正 z|≥4` **且**对称相对差 `rel_gap=|v-med|/max(|v|,|med|)≥10%` 才标记（`MAD=0` 时 `rel_gap>5%`）——该效应量下限是在实测发现 8 条同分布曲线因 MAD 极小会把 1–2% 的抖动差异标成 high（2/8 误报）之后加入的；标记写入顶层 `series_outliers`（不写入 `anomalies`、不改统计）、`summary.n_series_outlier_groups/n_series_outliers`、`change_log.peer_screen`、`uncertainties`、`limitations`、五段叙述，并纳入 `budget.py` 规范键/阶段上限 8 条/nuclear 收紧/`_resync`。
+- 改动四（叙述与定位修正，`analyze.py`）：拐点叙述改为“显著拐点位于 x=…（行 a→b）：两段稳健直线在断点处的外推差 jump（z=…，Bonferroni 校正 p=…），左右中位数 L→R（中位数差 R−L）”；复核步骤 `targets.rows` 以 `文件/工作表 第 n 行` 渲染，不再输出原始三元组列表。
+- 改动五（文档与测试）：`SKILL.md` 增补宽表/轨迹规则、`series_outliers`、以及“最终答复（对话中，判分人可见）”要求（用中文总结五段、写清 `文件#行` 与 `EV-xxxx`、说明状态与限制、不粘贴完整 JSON）；`references/rules.md` 更新 JSON 布局/角色规则并新增 3.1 整曲线同侪筛查；`references/output_contract.md` 新增第 10 节（含 `rel_gap` 阈值）；测试新增 `WideTableAndPeerV5Tests` 4 项（宽表角色与序列、深层 JSON 展平、整曲线同侪筛查与效应量下限、拐点叙述与复核行定位），共 42 项全部通过。
+
+## 上一版问题诊断与关键改动（v4）
 
 - 诊断（v3 尝试因 `JudgeInputOversize` 判 0 分、不消耗配额；历史 v1=5、v2=0）：v3 的功能正确性已由 36 项测试与多个虚构样例验证，但**输出体积没有任何上限**——单表小案例 `result.json` 已达 155,808 字节；197 条曲线 + 工作簿样例压缩前 2,407,014 字节；12 表工作簿 + 长论文样例压缩前 832,389 字节；再加上重复别名（`sources=evidence`、`factor_comparison=factor_analysis`、`possible_causes=cause_candidates`、`follow_up_experiments=next_experiments`、`change_records=change_log` 等）与无上限列表（`trends` 400 条、`evidence` 224 条、`factor_analysis.comparisons` 80 条且逐区组 `block_diffs`、`column_mapping` 201 条、`materials_inventory` 201 条、`five_sections` 60+ 行），下游评审输入被撑爆。
 - 改动一（确定性输出预算 `scripts/budget.py`）：`analyze.py` 在 `finalize_result` 之后、写文件之前调用 `apply_output_budget`：`result.json` 默认 ≤120,000 字节（`--max-bytes` 可调）、`report.md` ≤70,000 字节（`--max-report-bytes` 可调）、`evidence.json` ≤40,000 字节、stdout 摘要约 1–2 KB（只打印摘要，不打印完整 JSON）。先别名去重（`sources`→索引、重复副本 → `alias_of` + 精简投影、`task_context` 长文本截断），再按固定顺序分阶段收紧：`evidence`≤30、`trends` 8 条明细 + 24 条精简 + 其余聚合到 `trends_group_summary`、`factor_analysis` 比较 10 / notable 6 / 水平 8、`column_mapping` 8、`data_inventory` 16、`materials_inventory` 24、`causes` 8、`review_steps` 12、`next_experiments` 6、`anomalies` 12、`five_sections` 每段 8 行×360 字符、`strings` 320 字符；仍超预算时进入最多 4 级整体压缩（`nuclear`/`nuclear2..4`）。每阶段后 `_resync` 同步 `summary` 计数与列表长度、过滤原因目标引用、清理失效 `cause_id`、为保留原因补自动复核步骤，并保持 `possible_causes/follow_up_experiments/change_records` 与规范字段完全一致；`output_contract` 与 `summary` 不裁剪；异常始终保留 `attribution.label` 与 `source/row/metric`。
@@ -37,7 +46,7 @@
 
 以下数字全部来自**虚构合成样例与自造测试**（自造样例，不代表官方评分，也不代表任何真实实验或正式案例答案）：
 
-- 自动测试（仓库根目录命令 `python -B -X utf8 -m unittest discover -s tests -p "test_experiment_anomalies_skill.py" -v`）：共 38 项，全部通过（原有 36 项 v1–v3 测试保持通过 + 新增 `OutputBudgetTests` 2 项）。
+- 自动测试（仓库根目录命令 `python -B -X utf8 -m unittest discover -s tests -p "test_experiment_anomalies_skill.py" -v`）：共 42 项，全部通过（v1–v4 的 38 项保持通过 + 新增 `WideTableAndPeerV5Tests` 4 项）。
 - 输出预算实测（v4；默认 `--max-bytes 120000 --max-report-bytes 70000`，`evidence.json` ≤40,000 字节，stdout 摘要 ≤2 KB）：
   - 单表小案例（嵌套 estimator×split×metric JSON + 契约含 `factor_comparison`/`实验方案`/`主结果`/`custom_unknown_field`，虚构）：`result.json` 109,240 字节（sha256 前缀 `b922518f891f`）、`report.md` 22,897 字节、`evidence.json` 5,526 字节、stdout 1,058 字节；`output_budget.truncated=false`、`steps=[]`；`check` 退出码 0、`ok=true`。
   - 压力样例 A（197 条原始曲线 + 样本工作簿 + MATLAB，自造虚构；201 张表 / 8,062 行 / 400 条序列）：压缩前 2,407,014 字节 → `result.json` 87,423 字节（sha256 前缀 `c5d3da1cd360`）、`report.md` 9,601 字节、`evidence.json` 6,973 字节、stdout 1,448 字节；`truncated=true`、`steps=[evidence,trends,factor,inventory,narratives,strings,nuclear]`、`omitted` 12 项（`trends_original=400`、`trends_omitted=368`、`factor_comparisons_omitted=70`、`column_mapping_omitted=193`、`materials_inventory_omitted=175`、`evidence_omitted=236` 等）；`check` 退出码 0、`ok=true`。
@@ -45,6 +54,13 @@
   - 压力样例 C（36 个双指标 CSV + 嵌套 JSON，自造虚构，即 `OutputBudgetTests` 样例；37 张表 / 612 行 / 76 条序列）：默认预算 `result.json` 92,998 字节（sha256 前缀 `0c322719184a`）、`report.md` 11,205 字节、`evidence.json` 3,689 字节；`--max-bytes 60000` 时 `result.json` 54,114 字节（sha256 前缀 `747396723360`）、`report.md` 4,555 字节、`evidence.json` 986 字节，`steps` 触发到 `nuclear3`；两种预算下 `check` 均退出码 0、`ok=true`；同输入重跑 `result.json`/`report.md`/`evidence.json` 字节完全一致。
   - 仓库自带虚构样例 `assets/sample_mixed_case.json`（29 张表 / 813 行 / 30 条序列）：`result.json` 107,246 字节（sha256 前缀 `92aebc025e1c`）、`report.md` 12,013 字节、`evidence.json` 4,275 字节；`truncated=true`；`check` 退出码 0、`ok=true`。
   - 报告上限：`--max-report-bytes 3000` 时 `report.md` ≤3,000 字节且以“报告超过输出预算”说明结尾（单测断言）。
+- v5 新增样例实测（自造虚构；`analyze.py auto` 与 `check` 均退出码 0、`ok=true`）：
+  - 宽表 8 条曲线（`disp_mm,trace_001..trace_008`，12 行）：`n_metrics=8`、`n_series_analysed=8`、`other_columns=[]`、`roles.time=disp_mm`；8 条同分布曲线（含微小确定性抖动）同侪筛查误报 0 条（加入 10% 效应量下限前为 2 条）；`result.json` 98,251 字节（sha256 前缀 `2826bc9d8731`）、`report.md` 28,669 字节、`evidence.json` 6,607 字节。
+  - 宽表处理组（`time_s,control,treatment_low,treatment_high`，12 行）：3 列全部为指标、`time_s` 为时间轴、0 组短序列；`result.json` 90,278 字节（`239b6cb24482`）、`report.md` 21,579 字节、`evidence.json` 4,459 字节。
+  - 曲线 JSON（`{x:[1..20], traces:{trace_01..06}}`）：1 张表、6 指标、6/6 序列；`result.json` 112,812 字节（`b5fa332d9370`）、`report.md` 31,352 字节、`evidence.json` 9,190 字节。
+  - 记录列表 JSON（4 条 `estimator×split` 轨迹，`x/y` 等长数组）：1 张 20 行长表，`time=x`、`sample=estimator`、`group=split`、4/4 序列；`result.json` 74,718 字节（`3efefea6958e`）、`report.md` 21,666 字节、`evidence.json` 3,246 字节。
+  - 植入离群曲线（10 条曲线，`trace_007` 增益 16 vs 10）：仅 `S-007 trace_007` 被标记（`severity=high`、`peer_group=bending.csv/trace`、峰值行 31、`peak_y=465.475` 对同侪中位 `291.2506`、`modified_z=392.631`、`rel_gap=0.3743`）；`n_series_outlier_groups=1`、`n_series_outliers=1`；`result.json` 115,581 字节（`c666cc9e12b0`）、`report.md` 31,295 字节、`evidence.json` 9,890 字节；五段含“整曲线同侪离群”与同侪离群复核条目。
+  - 阶跃样例（t≥9 加 +8，18 行）：叙述“两段稳健直线在断点处的外推差 8.059（z=23.12）…左右中位数 1.756→11.55（中位数差 9.79）”，复核步骤行显示 `d.csv 第 10 行`；`result.json` 49,563 字节（`34a71aa6106b`）、`report.md` 21,617 字节、`evidence.json` 1,857 字节。
 - 以上样例的 `case_id`、`status`、计数、字节数与 sha256 均不同，说明结果随输入变化而非模板复读；v3 历史实测数字已被本版替代，不代表 v4 输出大小。
 
 ## 运行方式
@@ -59,7 +75,7 @@ python3 -B $S/scripts/anomaly_audit.py demo /tmp/ea_demo            # 虚构合�
 
 ## 文件清单
 
-整包 21 个文件，合计 527904 字节（约 515 KB，远低于 2 MB 上限），单文件最大 `scripts/engine.py` 113,055 字节（< 500 KB），全部 UTF-8 无 BOM、无二进制/缓存/`.jsonl`。
+- 整包 21 个文件，合计 567511 字节（约 554 KB，远低于 2 MB 上限），单文件最大 `scripts/engine.py` 119,647 字节（< 500 KB），全部 UTF-8 无 BOM、无二进制/缓存/`.jsonl`。
 
 - `SKILL.md`、`SUBMISSION.md`、`GITHUB_URL.txt`、`LICENSE.txt`、`agents/openai.yaml`
 - `references/rules.md`、`references/cause_rules.md`、`references/output_contract.md`
@@ -77,3 +93,4 @@ python3 -B $S/scripts/anomaly_audit.py demo /tmp/ea_demo            # 虚构合�
 - 拐点只定位到采样点，极平滑序列上可能仍出现可疑跳跃（建议看 `change_point.z` 与日志复核）。
 - 阈值（modified z 3.5、MK alpha 0.05、拐点 alpha 0.01、min_replicates 3、符号检验 p<0.05 等）为通用经验值，未针对具体测量体系校准，可由 `case.json` 的 `options` 覆盖；超大表会自适应抽样或跳过并在限制中说明；文件发现上限 800。
 - 无对照、重复不足、哨兵/未知单位存在时结果诚实标 `partial`，不会伪装成确定结论。
+- 整曲线同侪筛查（`series_outliers`）只是跨曲线复核线索，不是数据对错判定；需同文件/工作表且指标主名相同、曲线数 ≥8，命中要求 `|修正 z|≥4` 且 `rel_gap≥10%`（`MAD=0` 时 >5%）；量纲或 x 范围不同的曲线不互比；非同分布样本（不同试件尺寸/增益档混在同一列族）仍可能被标为同侪离群，须回读原始行确认。

@@ -1557,3 +1557,132 @@ class OutputBudgetTests(SkillTestBase):
         self.assertFalse(r2['output_budget']['truncated'])
 
 # === end appended tests batch 131 ===
+
+
+class WideTableAndPeerV5Tests(SkillTestBase):
+    def _run(self, files, extra=None):
+        d, cp = self.make_case(files, extra)
+        out = d / 'out'
+        res = run_analyze('auto', '--case', cp, '--outdir', out, '--workdir', d / 'work')
+        self.assertEqual(res.returncode, 0, msg=(res.stdout + res.stderr)[-500:])
+        r = read_json(out / 'result.json')
+        chk = run_analyze('check', out / 'result.json', cp)
+        self.assertEqual(chk.returncode, 0, msg=chk.stdout[-500:])
+        self.assertTrue(json.loads(chk.stdout)['ok'])
+        return r, out, cp
+
+    def test_wide_table_role_detection_and_series(self):
+        header = 'disp_mm,' + ','.join('trace_%03d' % k for k in range(1, 9))
+        rows = []
+        for i in range(12):
+            cells = ['%.4f' % (5.0 * i + 0.3 * k + wobble(i, k)) for k in range(1, 9)]
+            rows.append(['%.2f' % (0.5 * i)] + cells)
+        r, out, cp = self._run({'bending.csv': csv_text(header, rows)})
+        s = r['summary']
+        self.assertEqual(s['n_tables'], 1)
+        self.assertEqual(s['n_metrics'], 8)
+        self.assertEqual(s['n_series_total'], 8)
+        self.assertEqual(s['n_series_analysed'], 8)
+        self.assertEqual(s['n_tab_groups'], 0)
+        self.assertEqual(s['n_series_outlier_groups'], 1)
+        self.assertEqual(s['n_series_outliers'], 0)
+        cm = r['column_mapping'][0]
+        self.assertEqual(cm['roles']['time'], 'disp_mm')
+        self.assertIsNone(cm['roles']['sample'])
+        self.assertEqual([m['column'] for m in cm['metrics']], ['trace_%03d' % k for k in range(1, 9)])
+        self.assertEqual(cm.get('other_columns'), [])
+        # wide treatment table: numeric columns stay metrics, time_s is the axis
+        header = 'time_s,control,treatment_low,treatment_high'
+        rows = [['%.1f' % (0.5 * i), '%.3f' % (1 + 0.1 * i + wobble(i)), '%.3f' % (2 + 0.25 * i + wobble(i, 1)),
+                 '%.3f' % (3 + 0.4 * i + wobble(i, 2))] for i in range(12)]
+        r2, _, _ = self._run({'runs.csv': csv_text(header, rows)})
+        self.assertEqual(r2['summary']['n_metrics'], 3)
+        self.assertEqual(r2['summary']['n_series_analysed'], 3)
+        self.assertEqual(r2['summary']['n_tab_groups'], 0)
+        cm2 = r2['column_mapping'][0]
+        self.assertEqual(cm2['roles']['time'], 'time_s')
+        self.assertIsNone(cm2['roles']['sample'])
+        self.assertEqual([m['column'] for m in cm2['metrics']], ['control', 'treatment_low', 'treatment_high'])
+        self.assertEqual(cm2.get('other_columns'), [])
+
+    def test_deep_json_trace_flattening(self):
+        xs = list(range(1, 21))
+        obj = {'x': xs, 'traces': {'trace_%02d' % k: [round(4.0 * i + 0.5 * k + wobble(i, k), 3) for i in xs]
+                                   for k in range(1, 7)}}
+        r, _, _ = self._run({'traces.json': json.dumps(obj)})
+        s = r['summary']
+        self.assertEqual(s['n_tables'], 1)
+        self.assertEqual(s['n_metrics'], 6)
+        self.assertEqual(s['n_series_total'], 6)
+        self.assertEqual(s['n_series_analysed'], 6)
+        cm = r['column_mapping'][0]
+        self.assertEqual(cm['roles']['time'], 'x')
+        self.assertEqual([m['column'] for m in cm['metrics']], ['trace_%02d' % k for k in range(1, 7)])
+        self.assertEqual(cm.get('other_columns'), [])
+        # list of trace records with x/y arrays flattens to one long table with metadata dims
+        recs = []
+        for est, sp, gain in (('ols', 'A', 1.0), ('ridge', 'A', 1.05), ('ols', 'B', 1.1), ('ridge', 'B', 1.15)):
+            gx = [0, 1, 2, 3, 4]
+            recs.append({'estimator': est, 'split': sp, 'x': gx,
+                         'y': [round(gain * (1 + 0.5 * x) + wobble(x), 3) for x in gx]})
+        r2, _, _ = self._run({'runs.json': json.dumps({'runs': recs})})
+        s2 = r2['summary']
+        self.assertEqual(s2['n_tables'], 1)
+        self.assertEqual(s2['n_metrics'], 1)
+        self.assertEqual(s2['n_series_total'], 4)
+        self.assertEqual(s2['n_series_analysed'], 4)
+        cm2 = r2['column_mapping'][0]
+        self.assertEqual(cm2['roles']['time'], 'x')
+        self.assertEqual(cm2['roles']['sample'], 'estimator')
+        self.assertEqual(cm2['roles']['group'], 'split')
+        self.assertEqual([m['column'] for m in cm2['metrics']], ['y'])
+        self.assertEqual(cm2.get('other_columns'), [])
+
+    def test_series_peer_outlier_screening(self):
+        header = 'disp_mm,' + ','.join('trace_%03d' % k for k in range(1, 11))
+        rows = []
+        for i in range(30):
+            vals = ['%.4f' % ((16.0 if k == 7 else 10.0) * i + 0.3 * k + wobble(i, k)) for k in range(1, 11)]
+            rows.append(['%.2f' % (0.5 * i)] + vals)
+        r, out, cp = self._run({'bending.csv': csv_text(header, rows)})
+        s = r['summary']
+        self.assertEqual(s['n_series_outlier_groups'], 1)
+        so = r['series_outliers']
+        self.assertTrue(so)
+        self.assertEqual(s['n_series_outliers'], len(so))
+        self.assertTrue(all(x['kind'] == 'series_peer' for x in so))
+        top = so[0]
+        self.assertEqual(top['metric'], 'trace_007')
+        self.assertEqual(top['series_id'], 'S-007')
+        self.assertEqual(top['peer_group'], 'bending.csv/trace')
+        self.assertEqual(top['n_peers'], 10)
+        self.assertEqual(top['x_column'], 'disp_mm')
+        self.assertEqual(top['severity'], 'high')
+        self.assertEqual(top['features']['peak_row'], 31)
+        self.assertEqual(top['n_flags'], len(top['flags']))
+        self.assertEqual(s['n_series_outliers'], 1)
+        self.assertTrue(all(f.get('rel_gap', 0) >= 0.10 for f in top['flags']))
+        feats = [f['feature'] for f in top['flags']]
+        self.assertIn('peak_y', feats)
+        self.assertIn('median_y', feats)
+        self.assertNotIn('series_peer', [a.get('kind') for a in r['anomalies']])
+        fs = r['five_sections']
+        self.assertIn('整曲线同侪离群', json.dumps(fs['异常点'], ensure_ascii=False))
+        self.assertIn('同侪离群曲线复核', json.dumps(fs['复核步骤'], ensure_ascii=False))
+        self.assertTrue(any(u.get('topic') == 'series_peer_outliers' for u in r['uncertainties']))
+        self.assertTrue(any('同侪' in str(x) for x in r['limitations']))
+        self.assertIn('peer_screen', [c.get('step') for c in r['change_log']])
+        self.assertEqual(read_json(out / 'result.json')['series_outliers'][0]['metric'], 'trace_007')
+
+    def test_change_point_narrative_and_review_row_refs(self):
+        vals = [round(1.0 + 0.2 * t + (8.0 if t >= 9 else 0.0) + wobble(t), 3) for t in range(18)]
+        rows = [[t, 'S1', '%.3f' % v] for t, v in enumerate(vals)]
+        r, _, _ = self._run({'d.csv': csv_text('time_s,sample,signal', rows)})
+        fs = r['five_sections']
+        trends = json.dumps(fs['结果趋势'], ensure_ascii=False)
+        self.assertIn('外推差', trends)
+        self.assertIn('中位数差', trends)
+        self.assertIn('拐点', trends)
+        self.assertNotIn('[[', json.dumps(fs, ensure_ascii=False))
+        self.assertIn(' 第 ', json.dumps(fs['复核步骤'], ensure_ascii=False))
+

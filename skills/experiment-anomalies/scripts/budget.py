@@ -18,7 +18,7 @@ _TRUNC = '…'
 _CANONICAL_KEYS = ('schema', 'skill', 'case_id', 'case_file', 'status', 'status_reasons', 'summary', 'data_inventory',
                    'column_mapping', 'unit_normalization', 'trends', 'anomalies', 'clusters', 'shared_timepoints',
                    'group_summaries', 'control_scopes', 'no_control_scopes', 'data_quality', 'cause_candidates',
-                   'review_steps', 'next_experiments', 'annotation_links', 'factor_analysis', 'experiment_plan',
+                   'review_steps', 'next_experiments', 'annotation_links', 'factor_analysis', 'series_outliers', 'experiment_plan',
                    'basis_and_risks', 'confirmation_items', 'uncertainties', 'limitations', 'change_log',
                    'options_used', 'input_files_loaded', 'input_errors', 'task_context', 'materials_inventory',
                    'text_sources_summary', 'document_evidence', 'conversion_hints', 'runtime', 'evidence',
@@ -398,7 +398,7 @@ def _stage_quality(result):
             dq['truncated'] = {'flags_original': len(flags), 'flags_kept': len(dq['flags']),
                                'gaps_original': len(gaps), 'gaps_kept': len(dq['gaps']),
                                'n_flags': dq.get('n_flags'), 'n_gaps': dq.get('n_gaps')}
-    for key, cap in (('clusters', 6), ('shared_timepoints', 6), ('control_scopes', 6)):
+    for key, cap in (('clusters', 6), ('shared_timepoints', 6), ('control_scopes', 6), ('series_outliers', 8)):
         v = result.get(key)
         if isinstance(v, list) and len(v) > cap:
             result[key] = [_bound(x, max_str=90, max_list=3, max_keys=12) for x in v[:cap]]
@@ -572,7 +572,8 @@ def _resync(result):
     s = result.get('summary')
     if isinstance(s, dict):
         for sk, lk in (('n_anomalies', 'anomalies'), ('n_clusters', 'clusters'), ('n_cause_candidates', 'cause_candidates'),
-                       ('n_review_steps', 'review_steps'), ('n_next_experiments', 'next_experiments')):
+                       ('n_review_steps', 'review_steps'), ('n_next_experiments', 'next_experiments'),
+                       ('n_series_outliers', 'series_outliers')):
             v = result.get(lk)
             if isinstance(v, list):
                 s[sk] = len(v)
@@ -656,7 +657,7 @@ def _stage_nuclear(result, info, target=None):
                  'shared_timepoints', 'trends_group_summary', 'group_summaries', 'data_inventory', 'materials_inventory',
                  'column_mapping', 'document_evidence', 'conversion_hints', 'text_sources_summary', 'no_control_scopes',
                  'control_scopes', 'result_trends', 'result_anomalies', 'cause_narrative', 'sources', 'factor_comparisons',
-                 'input_files_loaded', 'input_errors')
+                 'series_outliers', 'input_files_loaded', 'input_errors')
     dict_keys = ('experiment_plan', 'basis_and_risks', 'factor_analysis', 'annotation_links', 'data_quality',
                  'unit_normalization', 'factor_comparison')
 

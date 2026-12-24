@@ -31,7 +31,7 @@ try:
 except Exception:  # pragma: no cover - budget pass is best effort
     B = None
 
-VERSION = '1.3.0'
+VERSION = '1.4.0'
 DEFAULT_OUTDIR = '/app/output'
 DEFAULT_WORKDIR = '/app/work'
 DEFAULT_CASE_CANDIDATES = ('/input/case.json', '/app/work/case.json', '/input/input.json',
@@ -461,9 +461,11 @@ def build_result_trends(result, ev_maps):
                 '上升' if tr.get('direction') == 'increasing' else '下降', _num(tr.get('slope_per_x')), _num(tr.get('total_change')),
                 _num(tr.get('mk_Z')), _num(tr.get('mk_p'))))
         if _is_true(cp.get('significant')):
-            bits.append('显著拐点位于 x=%s（行 %s→%s），左右中位数 %s→%s，跳变 %s（p=%s）' % (
-                _num(cp.get('x')), cp.get('row_before'), cp.get('row_after'), _num(cp.get('left_median')),
-                _num(cp.get('right_median')), _num(cp.get('jump')), _num(cp.get('p_value'))))
+            lmed, rmed = cp.get('left_median'), cp.get('right_median')
+            mdiff = (rmed - lmed) if isinstance(lmed, (int, float)) and isinstance(rmed, (int, float)) else None
+            bits.append('显著拐点位于 x=%s（行 %s→%s）：两段稳健直线在断点处的外推差 %s（z=%s，Bonferroni 校正 p=%s），左右中位数 %s→%s（中位数差 %s）' % (
+                _num(cp.get('x')), cp.get('row_before'), cp.get('row_after'), _num(cp.get('jump')), _num(cp.get('z')),
+                _num(cp.get('p_value')), _num(lmed), _num(rmed), _num(mdiff)))
         for p in (t.get('plateau') or [])[:2]:
             bits.append('平台段 x∈[%s, %s]（行 %s–%s，中位值 %s）' % (
                 _num(p.get('x_start')), _num(p.get('x_end')), p.get('from_row'), p.get('to_row'), _num(p.get('y_median'))))
@@ -575,6 +577,24 @@ def build_result_anomalies(result, ev_maps):
             out.append('；'.join(bits) + '。')
         if len(anomalies) > 30:
             out.append('其余 %d 个异常点已在 anomalies 与 evidence 中逐条给出（如 %s 等）。' % (len(anomalies) - 30, ', '.join(str(a.get('id')) for a in ordered[30:42])))
+    so = [x for x in (result.get('series_outliers') or []) if isinstance(x, dict)]
+    if so:
+        cnt = s.get('n_series_outliers', len(so))
+        parts = []
+        for x in so[:8]:
+            fl = []
+            for f in (x.get('flags') or [])[:3]:
+                if not isinstance(f, dict):
+                    continue
+                z = f.get('modified_z')
+                fl.append('%s=%s（同侪中位 %s%s）' % (
+                    f.get('feature'), _num(f.get('value')), _num(f.get('peer_median')),
+                    ('，z=%s' % _num(z)) if z is not None else '，MAD=0 相对差超限'))
+            parts.append('%s %s（%s，峰值行 %s）：%s' % (
+                x.get('series_id'), x.get('metric'), x.get('peer_group'), (x.get('features') or {}).get('peak_row'),
+                '；'.join(fl) or '见记录'))
+        out.append('整曲线同侪离群（跨曲线筛查，非单点异常）：%d 条被标记（同文件/工作表内指标主名相同、曲线数≥8，留一法同侪中位数/MAD，|修正 z|≥4 且相对偏差≥10%%，或 MAD=0 时相对差>5%%）；%s%s。这类结果只提示该曲线相对同侪整体偏高/偏低、斜率或峰值位置异常，不判定对错，应回读峰值行与原始曲线核对。' % (
+            cnt, '；'.join(parts), '；其余见 series_outliers' if len(so) > 8 else ''))
     clusters = result.get('clusters') or []
     if clusters:
         parts = []
@@ -637,6 +657,15 @@ def build_cause_narrative(result, ev_maps):
     return out
 
 
+def _row_ref(x):
+    if isinstance(x, (list, tuple)) and len(x) >= 3:
+        where = str(x[0]) + (('/' + str(x[1])) if x[1] not in (None, '') else '')
+        return '%s 第 %s 行' % (where[:40], x[2] if x[2] is not None else '?')
+    if isinstance(x, (list, tuple)) and len(x) == 2:
+        return '%s 第 %s 行' % (str(x[0])[:40], x[1] if x[1] is not None else '?')
+    return str(x)
+
+
 def build_review_narrative(result):
     out = []
     steps = [s for s in (result.get('review_steps') or []) if isinstance(s, dict)]
@@ -654,7 +683,7 @@ def build_review_narrative(result):
         if files:
             tgt.append('文件 ' + ','.join(str(x)[:40] for x in files[:4]))
         if rows:
-            tgt.append('行 ' + ','.join(str(x) for x in rows[:8]))
+            tgt.append('行 ' + '、'.join(_row_ref(x) for x in rows[:8]))
         if fields:
             tgt.append('字段/指标 ' + ','.join(str(x)[:24] for x in fields[:4]))
         if tgt:
@@ -671,6 +700,8 @@ def build_review_narrative(result):
         out.append('因子对比复核：%d 组可报告差异中，level_difference 需检查区组是否独立、效应量是否有实际意义；block_specific_outlier 应优先复核离群区组对应的原始文件与行（见 factor_analysis.comparisons_notable 的 outlier_blocks.rows_a/rows_b 及 evidence 的 factor_comparison 项）。' % len(fa.get('comparisons_notable') or []))
     if ann.get('links'):
         out.append('元数据关联复核：按 annotation_links 每条 link 的 method 与 caveat 核对 ID 映射（numeric-suffix/row-order/index-suffix 属于推断方式），确认后再引用关联因子的对比结论。')
+    if result.get('series_outliers'):
+        out.append('同侪离群曲线复核：按 series_outliers 每条记录的 source/sheet/metric 与 features.peak_row 回读该曲线峰值行及相邻点原始读数，核对是否整条曲线平移/量程档位不同/装夹或通道异常，再决定保留或复测。')
     return out
 
 

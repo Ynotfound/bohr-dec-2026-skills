@@ -171,3 +171,33 @@ python3 -B anomaly_audit.py demo OUTDIR
 2. **分阶段裁剪**（每阶段后 `_resync`，达标即停）：`evidence`≤30（按 `anomaly_row/factor_comparison/metadata_link/cause/agent_claim/trend` 优先级取舍，写 `evidence_summary.original_n_evidence`）；`trends` 8 条明细 + 24 条精简 + 其余聚合到 `trends_group_summary`；`factor_analysis` 比较 10 / notable 6 / 水平 8（`truncated` 记录原始数，`n_comparisons/n_notable/verdict_counts` 仍覆盖全体）；`annotation_links` 6；`column_mapping` 8、`data_inventory` 16、`materials_inventory` 24、`text_sources_summary` 16、`document_evidence` 10、`group_summaries` 12、`conversion_hints` 8、`no_control_scopes` 6、`unit_normalization.conversions` 16；`data_quality.flags` 16、`gaps` 12、`clusters`/`shared_timepoints`/`control_scopes` 各 6；`cause_candidates` 8、`review_steps` 12（优先每原因保留一条）、`next_experiments` 6；`anomalies` 12（保留 `attribution.label/dimension/value/cluster_size/share`、`source/row/metric` 等）；`five_sections` 每段 8 行×360 字符、`result_trends/result_anomalies` 8、`cause_narrative` 6、`limitations/uncertainties/confirmation_items` 10、`change_log` 12；全文字符串≤320、列表≤30。
 3. **整体压缩**（`nuclear`，最多 4 级逐级收紧）：恒等字段（`schema/skill/case_id/status/summary/output_contract/options_used/runtime/warnings` 等）原样保留，列表按级别降为 8/5/3/2（趋势 4/2/1/1），字符串 140/110/90/70 字符；`cause_candidates`/`review_steps`/`next_experiments` 用精简投影并补齐必需形状（`support/against/confound_risk/requires_expert_confirmation`、`targets{files,rows,fields}`、`instruction/pass_criterion/fail_action`），`experiment_plan` 与 `basis_and_risks` 缺失的必需小节约以占位说明补齐；异常始终保留 `attribution.label`（压缩丢失时从原始副本恢复）与 `source/row/metric`。
 4. **不变式维护**（`_resync`）：`summary.n_anomalies/n_clusters/n_cause_candidates/n_review_steps/n_next_experiments` = 实际输出列表长度；`cause.target_anomalies` 只保留仍输出的异常 id；保留的 `review_steps` 若 `cause_id` 已被裁剪则置 `null`，每个保留原因至少有一条复核步骤（缺失时补 `RS-AUTO-<cid>`）；`possible_causes = cause_candidates`、`follow_up_experiments = next_experiments`、`change_records = change_log` 保持完全一致。
+
+## 10. v5 新增：宽表/轨迹数据形态、整曲线同侪筛查与叙述修正
+
+### 10.1 列角色与宽表/轨迹解析（与 `references/rules.md` 1.1/1.2 对应）
+
+- `tables.column_profile` 追加 `all_integer`、`n_distinct`（上限 513，513 表示“取值很多”）、`monotonic_up`、`monotonic_down`（哨兵值不计入）；`detect_roles` 按数据形态复核：共享主名的数值列（`trace_001..`）改判指标、非整数/非 ID 的数值维度列改判指标、无 time 列时严格单调的轴列作为共享 x 轴；所有数值指标都进入 `metrics`，不再因列名被丢进 `other_columns`。
+- `sources.deep_json_tables` 新增曲线/轨迹展平：轴数组 + 字典曲线（`{x:[...], traces:{t1:[...]}}`）、含等长数值数组的记录字典（`{C1:{sample, batch, x, y}}`）、含等长数值数组的记录列表（`[{name, estimator, split, x, y}]`）分别合并为单个宽表或“元数据 + x + 指标”长表（`*_column` 标签键不入数据列）。
+
+### 10.2 `series_outliers`（顶层字段，v5 新增）
+
+| 字段 | 说明 |
+| --- | --- |
+| `kind` | 固定 `series_peer`（整曲线同侪离群，不是单点异常，不计入 `anomalies`） |
+| `peer_group` | `文件/主名` 或 `文件/工作表/主名`（同组曲线数 `n_peers` ≥8） |
+| `source / sheet / baseline / x_column` | 数据来源与指标主名（`trace_001`→`trace`）、共享 x 列 |
+| `series_id / metric / dims / n_points` | 被标记曲线的 `trends` 定位信息 |
+| `features` | `peak_y`、`peak_x`、`peak_row`（峰值所在物理行，可直接回读）、`median_y`、`slope_per_x` |
+| `flags[]` | `{feature, value, peer_median, peer_mad, modified_z, rel_gap}`；`modified_z` 为留一法修正 z（`MAD=0` 时 `null` 并附 `note`）；`rel_gap=|value-peer_median|/max(|value|,|peer_median|)`；`MAD>0` 需同时 `|z|≥4` 且 `rel_gap≥0.10`，`MAD=0` 需 `rel_gap>0.05` |
+| `n_flags / severity / note` | 命中特征数；最大 |z|≥8 为 `high` 否则 `medium`；`note` 声明“只作复核线索、不判错” |
+
+- `summary` 增加 `n_series_outlier_groups`、`n_series_outliers`；`change_log` 增加 `step="peer_screen"`；存在筛查组时 `limitations` 追加边界说明；有标记时 `uncertainties` 追加 `{topic: "series_peer_outliers", level: "low"}`。
+- `five_sections["异常点"]` 在单点异常之后增加「整曲线同侪离群」段（`series_id`、指标、`peer_group`、峰值行、命中特征值/同侪中位/修正 z）；`five_sections["复核步骤"]` 末尾追加同侪离群曲线复核条目（回读 `features.peak_row` 及相邻点）。
+- 预算：`series_outliers` 属规范字段（`_CANONICAL_KEYS`），`_stage_quality` 阶段上限 8 条（超出记 `output_budget.omitted.series_outliers_omitted`），`nuclear` 各级按 `list_caps` 收紧（默认 6 条）；`_resync` 同步 `summary.n_series_outliers` 为实际输出条数。
+- stdout 摘要新增 `n_series_outliers`。
+
+### 10.3 叙述修正
+
+- 显著拐点：改为「显著拐点位于 x=…（行 a→b）：两段稳健直线在断点处的外推差 jump（z=…，Bonferroni 校正 p=…），左右中位数 L→R（中位数差 R−L）」，明确 `jump` 是两段拟合直线在切分点的外推差，`left/right median` 与 `shift` 是水平差，二者不可混用。
+- 复核步骤叙述的 `targets.rows`：`[文件, 工作表, 行号]` 三元组渲染为 `文件/工作表 第 n 行`（不再输出原始列表）。
+

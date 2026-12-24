@@ -1091,6 +1091,98 @@ def _flatten_record(d, prefix='', depth=0):
     return out
 
 
+_X_LIKE = {'x', 't', 'ts', 'time', 'epoch', 'index', 'idx', 'step', 'cycle', 'row',
+           'disp', 'displacement', 'deflect', 'deflection', 'extension', 'stroke', 'position', 'pos',
+           'strain', 'wavelength', 'wavenumber', 'freq', 'frequency', 'angle', 'dose', 'concentration',
+           'conc', 'voltage', 'potential', 'temp', 'temperature', 'depth', 'distance', 'coord', 'coordinate'}
+
+
+def _strict_monotonic(vals):
+    """True when every value parses to a number and the sequence is strictly up or down."""
+    nums = []
+    for x in vals:
+        p = T.parse_number(x)[0]
+        if p is None:
+            return False
+        nums.append(p)
+    if len(nums) < 2:
+        return False
+    return all(a < b for a, b in zip(nums, nums[1:])) or all(a > b for a, b in zip(nums, nums[1:]))
+
+
+def _array_records_table(records, max_rows, max_cols):
+    """Flatten records that carry equal-length numeric arrays (per-trace x/y lists) into one long table.
+
+    Returns (cols, recs) or None when the records do not qualify; scalar metadata is repeated per point
+    and label keys such as x_column / y_column are kept out of the data columns.
+    """
+    if not records:
+        return None
+    meta_keys = []
+    arr_keys = []
+    plan = []
+    for rec in records:
+        if not isinstance(rec, dict):
+            return None
+        arrays = {}
+        for k, v in rec.items():
+            ks = str(k)
+            if ks.startswith('_') or ks.endswith('_column') or ks.endswith('_columns'):
+                continue
+            if isinstance(v, list):
+                if len(v) < 2 or not all(not isinstance(y, (dict, list)) for y in v) or _numeric_ratio(v) < 0.8:
+                    return None
+                arrays[ks] = v
+            elif isinstance(v, dict):
+                return None
+            elif ks not in meta_keys:
+                meta_keys.append(ks)
+        if not arrays:
+            return None
+        if len(set(len(a) for a in arrays.values())) != 1:
+            return None
+        for k in arrays:
+            if k not in arr_keys:
+                arr_keys.append(k)
+        plan.append((rec, arrays))
+    x_name = None
+    for k in arr_keys:
+        low = k.lower()
+        toks = set(re.split(r'[^a-z0-9]+', low))
+        if (low in _X_LIKE or toks & _X_LIKE or low.endswith('_x') or low.endswith('_t')) and \
+                all(k in arrays for _r, arrays in plan):
+            x_name = k
+            break
+    if x_name is None:
+        x_name = 'x_index'
+        val_keys = list(arr_keys)
+    else:
+        val_keys = [k for k in arr_keys if k != x_name]
+    if not val_keys:
+        return None
+    val_keys = val_keys[:max(1, max_cols - len(meta_keys) - 1)]
+    cols = meta_keys + [x_name] + val_keys
+    recs = []
+    for rec, arrays in plan:
+        n = len(next(iter(arrays.values())))
+        for i in range(n):
+            row = {mk: rec.get(mk, '') for mk in meta_keys}
+            xa = arrays.get(x_name)
+            row[x_name] = xa[i] if xa is not None else i + 1
+            for vk in val_keys:
+                va = arrays.get(vk)
+                row[vk] = va[i] if (va is not None and i < len(va)) else ''
+            row['_row'] = len(recs) + 1
+            recs.append(row)
+            if len(recs) >= max_rows:
+                break
+        if len(recs) >= max_rows:
+            break
+    if not recs:
+        return None
+    return cols, recs
+
+
 def deep_json_tables(obj, source, max_tables=100, max_rows=MAX_ROWS, max_cols=MAX_COLS):
     """Recursively turn arbitrary JSON (nested records, columns, matrices, series) into tables."""
     tables, notes = [], []
@@ -1210,6 +1302,47 @@ def deep_json_tables(obj, source, max_tables=100, max_rows=MAX_ROWS, max_cols=MA
             items = list(node.items())
             keys = [str(k) for k, _v in items]
             vals = [v for _k, v in items]
+            axis_hit = None
+            for k, v in items:
+                if not (isinstance(v, list) and len(v) >= 2 and all(not isinstance(x, (dict, list)) for x in v)
+                        and _numeric_ratio(v) >= 0.8 and _strict_monotonic(v)):
+                    continue
+                ser = []
+                for sk, sv in items:
+                    if sk == k or not isinstance(sv, dict) or not sv:
+                        continue
+                    picked = []
+                    ok = True
+                    for ck, arr in sv.items():
+                        if isinstance(arr, list) and len(arr) == len(v) and all(not isinstance(x, (dict, list)) for x in arr) \
+                                and _numeric_ratio(arr) >= 0.8:
+                            picked.append((str(ck), arr))
+                        elif isinstance(arr, (dict, list)):
+                            ok = False
+                            break
+                    if not ok or not picked:
+                        continue
+                    for name, arr in picked:
+                        if name in [s[0] for s in ser]:
+                            name = '%s_%s' % (str(sk), name)
+                        ser.append((name, arr))
+                if ser:
+                    axis_hit = (str(k), v, ser)
+                    break
+            if axis_hit is not None:
+                k0, xv, ser = axis_hit
+                ser = ser[:max(1, max_cols - 1)]
+                recs = []
+                for i in range(min(len(xv), max_rows)):
+                    rec = {k0: xv[i]}
+                    for name, arr in ser:
+                        rec[name] = arr[i]
+                    rec['_row'] = i + 1
+                    recs.append(rec)
+                if recs:
+                    add_table(path, [k0] + [nm for nm, _a in ser], recs,
+                              note_list=['JSON axis array + dict of equal-length series flattened to one wide table'])
+                    return
             if len(items) >= 2 and all(isinstance(v, list) for v in vals) and \
                     len(set(len(v) for v in vals)) == 1 and len(vals[0]) >= 1 and \
                     all(all(not isinstance(x, (dict, list)) for x in v) for v in vals):
@@ -1300,6 +1433,17 @@ def deep_json_tables(obj, source, max_tables=100, max_rows=MAX_ROWS, max_cols=MA
                                   note_list=['JSON nested numeric lists expanded to long rows (estimator, split, metric columns)'])
                         return
             if len(items) >= 1 and all(isinstance(v, dict) for v in vals):
+                if any(isinstance(sv, list) for _k, sub in items for sv in sub.values()):
+                    grouped = []
+                    for k, sub in items:
+                        r2 = dict(sub)
+                        r2.setdefault('series', str(k))
+                        grouped.append(r2)
+                    flat = _array_records_table(grouped, max_rows, max_cols)
+                    if flat is not None:
+                        add_table(path, flat[0], flat[1],
+                                  note_list=['JSON object of trace records with x/y arrays flattened to one long table'])
+                        return
                 recs = []
                 for k, sub in items:
                     if any(isinstance(sv, list) for sv in sub.values()):
@@ -1329,6 +1473,12 @@ def deep_json_tables(obj, source, max_tables=100, max_rows=MAX_ROWS, max_cols=MA
             if not node:
                 return
             if all(isinstance(x, dict) for x in node):
+                if any(any(isinstance(v, list) for v in item.values()) for item in node):
+                    flat = _array_records_table(node, max_rows, max_cols)
+                    if flat is not None:
+                        add_table(path, flat[0], flat[1],
+                                  note_list=['JSON record list with x/y arrays flattened to one long table (metadata repeated per point)'])
+                        return
                 recs = []
                 for i, item in enumerate(node, 1):
                     meta = {}

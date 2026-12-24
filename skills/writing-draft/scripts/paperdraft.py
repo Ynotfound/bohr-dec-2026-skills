@@ -247,6 +247,9 @@ def cmd_check(args):
     result = pd_io.load_json(args.result)
     task_text = _task_text_for(case, Path(args.case), getattr(args, "task", None))
     fields, contract_source = pd_io.resolve_contract(case, task_text)
+    cite_style = getattr(args, "cite_style", "auto") or "auto"
+    if cite_style == "auto":
+        cite_style = str(pd_io.detect_constraints(task_text).get("cite_style") or "numeric")
     text = (pd_io.read_text(args.manuscript) if args.manuscript
             else _manuscript_from_result(result, fields))
     findings = []
@@ -299,7 +302,7 @@ def cmd_check(args):
                     cited.append(key)
         gaps = result.get("gaps") if isinstance(result.get("gaps"), list) else []
         report = pd_check.run_all(cards_obj, parsed["sections"], claims, required,
-                                  cite_style=args.cite_style, cited_keys=cited, gaps=gaps)
+                                  cite_style=cite_style, cited_keys=cited, gaps=gaps)
         findings += report["findings"]
     summary = pd_check.summarize(findings, gaps=result.get("gaps"),
                                  traceability=(report or {}).get("traceability"))
@@ -474,9 +477,19 @@ def _run_pipeline(args):
     if res.get("revision"):
         out["revision_summary"] = res["revision"]["summary"]
     if auto_written:
-        out["note"] = ("No draft existed: a deterministic scaffold was built from evidence cards and "
-                       "compiled. Rewrite /app/work/draft.md with proper prose, resolve [GAP] items, "
-                       "then re-run `run` (it reuses your draft and diffs against autodraft.md).")
+        existing_meta = cards_obj.get("existing_draft") if isinstance(cards_obj, dict) else None
+        if isinstance(existing_meta, dict) and existing_meta.get("card_ids"):
+            out["autodraft_from"] = "input_draft"
+            out["note"] = ("No draft existed: the draft found in the materials (%s) was reused as the "
+                           "starting point (structure kept, evidence markers attached, inline citations "
+                           "normalised, missing required sections appended) and compiled. Edit "
+                           "/app/work/draft.md, resolve [GAP] items, then re-run `run`." %
+                           (existing_meta.get("source") or "input draft"))
+        else:
+            out["autodraft_from"] = "evidence_cards"
+            out["note"] = ("No draft existed: a deterministic scaffold was built from evidence cards and "
+                           "compiled. Rewrite /app/work/draft.md with proper prose, resolve [GAP] items, "
+                           "then re-run `run` (it reuses your draft and diffs against autodraft.md).")
     print(json.dumps(out, ensure_ascii=False, indent=2))
     raise SystemExit(0)
 
@@ -683,7 +696,7 @@ def main(argv=None):
     p.add_argument("--result", required=True)
     p.add_argument("--manuscript")
     p.add_argument("--task")
-    p.add_argument("--cite-style", choices=["numeric", "author-year"], default="numeric")
+    p.add_argument("--cite-style", choices=["numeric", "author-year", "auto"], default="auto")
     p.set_defaults(func=cmd_check)
     p = sub.add_parser("verify", help="rebuild in a temp dir and compare bytes with --out")
     p.add_argument("--case", required=True)

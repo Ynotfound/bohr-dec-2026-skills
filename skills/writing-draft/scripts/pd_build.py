@@ -231,13 +231,14 @@ CJK_RULES = [
     (("边界", "异常", "警告", "版本与边界", "版本说明", "版本信息"), "boundaries"),
     (("引用格式", "引用体例", "引用风格"), "cite_style"),
     (("目标产物", "主结果", "主要结果", "交付物", "交付文本", "输出文本", "产物",
-      "稿件", "成稿", "初稿", "修订稿", "正文", "论文全文", "论文", "文稿"), "manuscript"),
+      "稿件", "成稿", "初稿", "修订稿", "正文", "论文全文", "全文", "论文", "文稿"), "manuscript"),
     (("章节", "结构", "目录", "覆盖"), "sections"),
     (("参考文献", "参考书目", "文献列表", "文献"), "references"),
     (("引用",), "citations"),
     (("证据", "事实来源", "来源映射", "事实映射", "溯源", "定位", "出处"), "evidence_map"),
     (("局限", "不足"), "limitations"),
     (("缺口", "缺失", "待补", "未支持"), "gaps"),
+    (("问题清单", "问题列表", "发现问题", "存在问题", "待解决问题", "问题说明"), "issues"),
     (("人工", "待确认", "待核", "复核", "确认项"), "needs_human_review"),
     (("不确定", "置信"), "uncertainty"),
     (("修改记录", "变更", "改动", "修订记录", "修改", "版本", "差异"), "changes"),
@@ -251,8 +252,9 @@ CJK_TOKENS = {
     "boundaries": "@boundaries", "cite_style": "@cite_style",
     "manuscript": "@manuscript", "sections": "@sections", "references": "@references",
     "citations": "@citations", "evidence_map": "@evidence_map", "limitations": "@limitations",
-    "gaps": "@gaps", "needs_human_review": "@needs_human_review", "uncertainty": "@uncertainty",
-    "changes": "@changes", "status": "@status", "sources": "@sources", "checks": "@checks",
+    "gaps": "@gaps", "issues": "@issues", "needs_human_review": "@needs_human_review",
+    "uncertainty": "@uncertainty", "changes": "@changes", "status": "@status",
+    "sources": "@sources", "checks": "@checks",
 }
 
 
@@ -266,9 +268,29 @@ def _cjk_key(name):
     return None
 
 
+def _field_lang(name):
+    """Language hinted by a contract field name (abstract_en / 中文摘要 / abstract_zh)."""
+    raw = str(name or "").lower()
+    if re.search(r"[\u4e00-\u9fff]", raw):
+        if re.search(r"英文|英语|外文", raw):
+            return "en"
+        if re.search(r"中文|汉语|中译", raw):
+            return "zh"
+        return ""
+    toks = set(_norm_field(raw).split("_"))
+    if toks & {"en", "eng", "english"}:
+        return "en"
+    if toks & {"zh", "cn", "chs", "chinese", "chn"}:
+        return "zh"
+    return ""
+
+
 def auto_map(name, ctx):
     cj = _cjk_key(name)
     if cj:
+        pref = _field_lang(name)
+        if pref and cj in ("abstract", "keywords"):
+            cj = cj + "_" + pref
         return auto_map("_" + cj, ctx)
     n = _norm_field(name)
     toks = set(n.split("_"))
@@ -279,7 +301,11 @@ def auto_map(name, ctx):
         return ctx["case_id"], "case_id"
     if n in ("title", "paper_title", "manuscript_title") or n.endswith("_title"):
         return ctx["title"], "title"
-    if has("abstract") and "graphical" not in n:
+    if has("abstract") and "graphical" not in n and not has("translat", "bilingual"):
+        pref = _field_lang(n)
+        if pref:
+            val = ctx.get("abstract_" + pref)
+            return (val, "abstract_" + pref) if val else (None, "")
         return ctx["abstract_text"], "abstract"
     if n in ("summary", "synopsis", "executive_summary", "overview", "short_summary"):
         return ctx["abstract_text"], "abstract"
@@ -302,7 +328,11 @@ def auto_map(name, ctx):
              "main_manuscript", "full_manuscript", "artifact_text", "primary_artifact"):
         return ctx["manuscript_text"], "manuscript"
     if has("keyword"):
-        return (ctx["keywords"], "keywords") if ctx.get("keywords") else (None, "")
+        pref = _field_lang(n)
+        val = ctx.get("keywords_" + pref) if pref else None
+        if not val:
+            val = ctx.get("keywords")
+        return (val, "keywords") if val else (None, "")
     if has("translat", "bilingual"):
         return ctx.get("translation"), "translation"
     if has("word_count", "wordcount") or ("word" in n and "count" in n):
@@ -340,13 +370,18 @@ def auto_map(name, ctx):
         return ctx.get("references_list", ctx["references_cited"]), "references"
     if has("citation"):
         return ctx["citations_map"], "citations"
+    if has("issue", "problem") and not has("review"):
+        return (ctx.get("issues") or None), "issues"
     if has("evidence", "provenance", "source_map", "fact", "claim", "trace", "mapping", "locator"):
         return ctx["evidence_map"], "evidence_map"
-    if has("gap", "open_question", "not_supported", "caveat", "unsupported", "missing"):
-        return ctx["gaps"], "gaps"
     if has("limitation"):
+        val = ctx.get("limitations")
+        if val:
+            return val, "limitations"
         if "limitations" in ctx.get("section_text", {}):
             return ctx["section_text"]["limitations"], "section:limitations"
+        return ctx["gaps"], "gaps"
+    if has("gap", "open_question", "not_supported", "caveat", "unsupported", "missing"):
         return ctx["gaps"], "gaps"
     if has("human", "review", "todo", "pending", "confirm", "question"):
         return ctx["needs_human_review"], "needs_human_review"
@@ -373,6 +408,9 @@ def token_for_field(name):
     """Suggest a notes contract token for a contract field name."""
     cj = _cjk_key(name)
     if cj:
+        pref = _field_lang(name)
+        if pref and cj in ("abstract", "keywords"):
+            return "@%s_%s" % (cj, pref)
         return CJK_TOKENS.get(cj, "")
     n = _norm_field(name)
     toks = set(n.split("_"))
@@ -383,8 +421,9 @@ def token_for_field(name):
         return "@case_id"
     if n in ("title", "paper_title", "manuscript_title") or n.endswith("_title"):
         return "@title"
-    if has("abstract") and "graphical" not in n:
-        return "@abstract"
+    if has("abstract") and "graphical" not in n and not has("translat", "bilingual"):
+        pref = _field_lang(n)
+        return ("@abstract_" + pref) if pref else "@abstract"
     if n in ("summary", "synopsis", "executive_summary", "overview", "short_summary"):
         return "@abstract"
     if n in ("cite_style", "citation_style", "reference_style", "referencing_style") \
@@ -406,7 +445,8 @@ def token_for_field(name):
              "main_manuscript", "full_manuscript", "artifact_text", "primary_artifact"):
         return "@manuscript"
     if has("keyword"):
-        return "@keywords"
+        pref = _field_lang(n)
+        return ("@keywords_" + pref) if pref else "@keywords"
     if has("translat", "bilingual"):
         return "@translation"
     if has("caption", "figures"):
@@ -428,9 +468,13 @@ def token_for_field(name):
         return "@checks" if has("check", "status", "audit", "missing", "issue") else "@references"
     if has("citation"):
         return "@citations"
+    if has("issue", "problem") and not has("review"):
+        return "@issues"
     if has("evidence", "provenance", "source_map", "fact", "claim", "trace", "mapping", "locator"):
         return "@evidence_map"
-    if has("gap", "missing", "limitation", "open_question", "caveat"):
+    if has("limitation"):
+        return "@limitations"
+    if has("gap", "missing", "open_question", "caveat"):
         return "@gaps"
     if has("human", "review", "todo", "pending", "confirm", "question"):
         return "@needs_human_review"
@@ -606,8 +650,27 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
         for key in sec["canonical"]:
             if key not in section_text and sec["text"].strip():
                 section_text[key] = sec["text"]
+    abstract_texts = [s["text"] for s in sections_clean
+                      if "abstract" in s["canonical"] and s["text"].strip()]
+    keyword_texts = [s["text"] for s in sections_clean
+                     if "keywords" in s["canonical"] and s["text"].strip()]
+
+    def _lang_text(texts, lang):
+        for txt in texts:
+            if (cjk_ratio(txt) > 0.15) == (lang == "zh"):
+                return txt
+        return None
+
     if notes.get("keywords") and "keywords" not in section_text:
         section_text["keywords"] = notes["keywords"]
+    kw_default = notes.get("keywords") or (keyword_texts[0] if keyword_texts else None)
+    abstract_by_lang = {"en": _lang_text(abstract_texts, "en"),
+                        "zh": _lang_text(abstract_texts, "zh")}
+    keywords_by_lang = {"en": _lang_text(keyword_texts, "en"),
+                        "zh": _lang_text(keyword_texts, "zh")}
+    issues = [{"code": f.get("code"), "severity": f.get("severity"),
+               "detail": f.get("detail", "")} for f in report["findings"]][:100]
+    limitations_val = section_text.get("limitations") or gaps
     captions = pd_check.list_captions(sections_clean)["definitions"]
     revision = None
     if base_text is not None and base_text != draft_text:
@@ -641,8 +704,31 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
                 "listed_only": True,
             })
     result_references = refs_cited + listed_refs
-    citations_map = [{"key": k, "number": cit_state["numbers"].get(k) if cite_style == "numeric" else None,
-                      "label": author_label(idx["refs"][k].get("fields") or {})} for k in cited_keys]
+    claim_cites = {}
+    for cl in all_claims:
+        for key in cl["citations"]:
+            claim_cites[key] = claim_cites.get(key, 0) + 1
+    weak_cite_keys = {f.get("ref_key") for f in report["findings"]
+                      if f.get("code") == "CITATION_WEAK_MATCH"}
+
+    def _cite_entry(key, cited):
+        card = idx["refs"][key]
+        fields = card.get("fields") or {}
+        entry = {"key": key,
+                 "number": (cit_state["numbers"].get(key) if cite_style == "numeric" else None)
+                 if cited else None,
+                 "label": author_label(fields), "cited": bool(cited),
+                 "claims": claim_cites.get(key, 0) if cited else 0,
+                 "source": card.get("source"),
+                 "missing_fields": card.get("missing_fields") or [],
+                 "weak_support": key in weak_cite_keys}
+        for fld in ("authors", "year", "title", "journal", "doi"):
+            if fields.get(fld):
+                entry[fld] = fields[fld]
+        return entry
+
+    citations_map = [_cite_entry(k, True) for k in cited_keys]
+    citations_map.extend(_cite_entry(k, False) for k in idx["refs"] if k not in cited_keys)
 
     def _evidence_detail(eid):
         card = idx["by_id"].get(eid)
@@ -815,7 +901,10 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
         "needs_human_review": needs_review, "changes": changes,
         "boundaries": boundaries, "cite_style": cite_style,
         "title": title, "case_id": pd_io.find_case_id(case),
-        "keywords": notes.get("keywords"),
+        "keywords": kw_default,
+        "keywords_en": keywords_by_lang["en"], "keywords_zh": keywords_by_lang["zh"],
+        "abstract_en": abstract_by_lang["en"], "abstract_zh": abstract_by_lang["zh"],
+        "limitations": limitations_val, "issues": issues,
         "translation": notes.get("translation"),
         "review_notes": notes.get("review_notes"),
         "section_text": section_text,
@@ -864,6 +953,7 @@ def compile_draft(case, cards_obj, draft_text, notes=None, draft_name="draft.md"
         "@keywords": "keywords", "@translation": "translation",
         "@review_notes": "review_notes", "@word_count": "word_count",
         "@captions": "captions", "@revision": "revision", "@constraints": "constraints",
+        "@citations": "citations_map", "@limitations": "limitations", "@issues": "issues",
     }
     for alias, key in aliases.items():
         if ctx.get(key) is not None:
@@ -940,6 +1030,15 @@ def build_brief(case, cards_obj, max_numbers=120, max_passages=60, task_text=Non
     required = pd_io.detect_required_sections(task_text)
     constraints = pd_io.detect_constraints(task_text)
     lines = ["# Writing brief (%s)" % (pd_io.find_case_id(case) or "no case_id"), ""]
+    existing_meta = cards_obj.get("existing_draft") if isinstance(cards_obj, dict) else None
+    if isinstance(existing_meta, dict) and existing_meta.get("card_ids"):
+        lines.append("## Existing input draft detected")
+        lines.append("- Source: `%s` (%d characters, cards %s). `autodraft`/`draft.md` keep its "
+                     "structure and wording, attach [E###] markers, normalise inline citations and "
+                     "append missing required sections; revise that text instead of rewriting from scratch."
+                     % (existing_meta.get("source"), existing_meta.get("chars") or 0,
+                        ", ".join(existing_meta.get("card_ids") or [])))
+        lines.append("")
     lines.append("## Contract fields (%d)" % len(fields))
     if fields:
         for fld in fields:
@@ -1211,6 +1310,12 @@ _AUTO_LIMIT_CUES = (
     "run once", "single run", "only once", "not measured", "was not", "were not",
     "cannot be", "no estimate", "未记录", "未提供", "没有记录", "未测", "仅有", "无法",
     "未给出", "缺失",
+    "limitation", "caveat", "only one", "one trial", "single trial", "single experiment",
+    "one experiment", "single batch", "only two", "single site", "one site", "one season",
+    "small sample", "limited ", "not validated", "not tested", "not verified",
+    "further studies", "further research", "future work", "future studies",
+    "should be validated", "should be interpreted", "仅一次", "仅有一", "仅一个", "单次",
+    "单一", "未验证", "有待", "后续研究", "未来工作", "局限性", "局限",
 )
 _AUTO_METHOD_STRONG = (
     "was amended", "were amended", "was measured", "were measured", "was collected",
@@ -1228,8 +1333,13 @@ _AUTO_METHOD_STRONG = (
     "sampled at", "sieved", "randomized block", "block design", "replicates were",
     "were extracted", "was extracted", "measured using", "determined using",
     "analyzed by", "analysed by", "cultured at", "fermented at",
-    "采用", "培养", "测定", "制备", "设置", "每组", "样品", "实验方法",
-    "合成", "施加", "施用", "接种", "采样", "过筛", "提取", "每个小区", "每个样",
+    "we grew", "we planted", "we applied", "we incubated", "we randomized", "we assigned",
+    "grown at", "grown in", "maintained at", "conducted in", "conducted at",
+    "performed in", "performed at", "was set up", "were set up", "were assigned",
+    "was assigned", "were randomized", "was randomized", "were divided", "was divided",
+    "in triplicate", "in duplicate", "采用", "培养", "测定", "制备", "设置", "每组", "样品",
+    "实验方法", "合成", "施加", "施用", "接种", "采样", "过筛", "提取", "随机", "每个小区",
+    "每个样",
 )
 _AUTO_METHOD_WEAK = (
     "replicate", "replicates", "protocol", "procedure", "randomized", "重复", "方法", "步骤",
@@ -1376,7 +1486,7 @@ def _auto_row_sentence(card, zh):
     return _auto_marked("The record lists " + ", ".join(parts), [card.get("id")], zh)
 
 
-def _auto_title(case, notes, zh):
+def _auto_title(case, notes, zh, cards_obj=None):
     title = _auto_safe(notes.get("title"))
     if title:
         return title
@@ -1390,11 +1500,340 @@ def _auto_title(case, notes, zh):
                 r"(?i)\b(?:draft|drafting|write|writing|compose|manuscript|article|paper|report)\b|"
                 r"撰写|起草|初稿|论文|写作|根据", raw):
             return raw
+    for card in (cards_obj or {}).get("cards") or []:
+        if not isinstance(card, dict) or card.get("kind") not in ("passage", "note"):
+            continue
+        m = re.search(r"(?im)^\s*(?:\*\*)?(?:title|题目|论文题目|标题)(?:\*\*)?\s*[:：]\s*(.+?)\s*$",
+                      str(card.get("raw") or ""))
+        if not m:
+            continue
+        cand = pd_io.norm_space(m.group(1)).strip("*_\"'“”")
+        if 3 <= len(cand) <= 160 and not re.search(
+                r"(?i)\b(?:draft|drafting|write|writing|compose)\b|撰写|起草|初稿|写作", cand):
+            return cand
     return "论文初稿（标题待定）" if zh else "Draft manuscript (title to be confirmed)"
+
+
+AUTO_FALLBACK_GAPS = {
+    "abstract": ("write an abstract within the stated word limit", "摘要需在字数限制内人工撰写"),
+    "introduction": ("background and research question are not stated in the provided materials",
+                     "材料未说明研究背景与研究问题"),
+    "methods": ("the provided materials do not describe the methods in enough detail",
+                "材料未充分描述研究方法"),
+    "results": ("no quantitative results were found in the provided materials",
+                "材料中未找到可报告的定量结果"),
+    "discussion": ("the provided materials do not include discussion or interpretation",
+                   "材料未给出讨论与机制解释"),
+    "conclusion": ("the provided materials do not contain a separate conclusion",
+                   "材料未提供独立的结论陈述"),
+    "limitations": ("the provided materials do not state limitations of the study",
+                    "材料未说明研究局限"),
+    "data_availability": ("no data availability statement is provided in the materials",
+                          "材料未提供数据可得性声明"),
+    "funding": ("no funding information is provided in the materials", "材料未提供资助信息"),
+    "ethics": ("no ethics statement is provided in the materials", "材料未提供伦理声明"),
+    "acknowledgements": ("no acknowledgements are provided in the materials", "材料未提供致谢信息"),
+    "author_contributions": ("no author contributions are provided in the materials",
+                             "材料未提供作者贡献信息"),
+    "conflict_of_interest": ("no conflict of interest statement is provided in the materials",
+                             "材料未提供利益冲突声明"),
+}
+
+
+def auto_fallback_gap(sec, zh):
+    pair = AUTO_FALLBACK_GAPS.get(sec)
+    if pair:
+        return "[[GAP: %s]]" % (pair[1] if zh else pair[0])
+    return "[[GAP: no material in the inputs supports this section]]"
+
+
+_DRAFT_HEADING_LINE_RE = re.compile(r"^(#{1,6})\s+(.*)$")
+_DRAFT_CAPTION_START_RE = re.compile(r"(?i)^\s*(?:\*\*)?(?:Figure|Fig\.?|Table|图|表)\s*S?\d+\b")
+_DRAFT_NUMERIC_CITE_RE = re.compile(r"\[(\d{1,3})\]")
+
+
+def existing_draft_parts(cards_obj):
+    """[(card_id, text), ...] when the materials contain a draft to revise, else []."""
+    if not isinstance(cards_obj, dict):
+        return []
+    meta = cards_obj.get("existing_draft")
+    if not isinstance(meta, dict):
+        return []
+    by_id = {c.get("id"): c for c in cards_obj.get("cards") or [] if isinstance(c, dict)}
+    parts = []
+    for cid in meta.get("card_ids") or []:
+        card = by_id.get(cid)
+        if not card:
+            continue
+        text = str(card.get("raw") or "").strip()
+        if text:
+            parts.append((cid, text))
+    if not parts or sum(len(t) for _cid, t in parts) < 120:
+        return []
+    return parts
+
+
+def _first_surname(authors):
+    first = re.split(r"[;,]", str(authors or ""))[0].strip()
+    for tok in first.split():
+        t = tok.strip(".")
+        if re.match(r"^[A-Z][A-Za-z'\-]+$", t):
+            return t
+    return ""
+
+
+def _make_cite_converter(style, idx):
+    """Turn inline citations already present in a draft into [@key] markers."""
+    refs = idx["refs"]
+    keys = list(refs.keys())
+    if not keys:
+        return None
+    if style == "numeric":
+        def conv(text):
+            def rep(m):
+                n = int(m.group(1))
+                return "[@%s]" % keys[n - 1] if 1 <= n <= len(keys) else m.group(0)
+            return _DRAFT_NUMERIC_CITE_RE.sub(rep, text)
+        return conv
+    known = []
+    for key, card in refs.items():
+        fields = card.get("fields") or {}
+        surname = _first_surname(fields.get("authors"))
+        year = str(fields.get("year") or "")[:4]
+        if surname and re.match(r"^(?:19|20)\d{2}$", year):
+            known.append((surname.lower(), year, key))
+    if not known:
+        return None
+    pat = re.compile(r"[（(]\s*([A-Z][A-Za-z'\-]+)(?:\s+et\s+al\.?|\s*等|"
+                     r"\s*(?:&|和|、|and)\s*[A-Z][A-Za-z'\-]+)?"
+                     r"\s*[,，]\s*((?:19|20)\d{2})[a-z]?\s*[）)]")
+
+    def conv_ay(text):
+        def rep(m):
+            sn, yr = m.group(1).lower(), m.group(2)
+            for k_sn, k_yr, key in known:
+                if k_sn == sn and k_yr == yr:
+                    return "[@%s]" % key
+            return m.group(0)
+        return pat.sub(rep, text)
+    return conv_ay
+
+
+def _draft_attach(text, fallback_ids, idx_other):
+    """Append an [E###] marker (before the terminal punctuation) to one draft sentence."""
+    s = str(text or "").rstrip()
+    if not s:
+        return s
+    ids = [i for i in list(fallback_ids)[:1] if i]
+    toks = pd_extract.extract_numbers(pd_check.mask_excluded(s))
+    for tok in toks:
+        hits, _mism = pd_check.find_number_matches(tok["value"], tok["unit"], idx_other)
+        for h in hits[:1]:
+            if h["id"] not in ids and len(ids) < 3:
+                ids.append(h["id"])
+    if not ids:
+        return text
+    m = re.search(r"([.!?。！？])[\"'”’)\]]*$", s)
+    if m:
+        pos = m.start(1)
+        return s[:pos].rstrip() + " [%s]" % ",".join(ids) + s[pos:]
+    return s + " [%s]" % ",".join(ids)
+
+
+def _mark_text(text, fallback_ids, conv, idx_other):
+    spans = pd_extract.split_sentences(text)
+    if not spans:
+        return text
+    parts, last = [], 0
+    for a, b in spans:
+        parts.append(text[last:a])
+        seg = text[a:b]
+        stripped = seg.rstrip()
+        if stripped.strip():
+            core = conv(stripped) if conv else stripped
+            parts.append(_draft_attach(core, fallback_ids, idx_other))
+            parts.append(seg[len(stripped):])
+        else:
+            parts.append(seg)
+        last = b
+    parts.append(text[last:])
+    return "".join(parts)
+
+
+def _mark_lines(block, fallback_ids, conv, idx_other):
+    out, buf = [], []
+
+    def flush():
+        if not buf:
+            return
+        chunk = "\n".join(buf)
+        buf.clear()
+        if _DRAFT_CAPTION_START_RE.match(chunk.strip()):
+            out.append(_draft_attach(chunk.strip(), fallback_ids, idx_other))
+        else:
+            out.append(_mark_text(chunk, fallback_ids, conv, idx_other).rstrip("\n"))
+
+    for ln in block.split("\n"):
+        if ln.lstrip().startswith("|"):
+            flush()
+            out.append(ln.rstrip())
+        else:
+            buf.append(ln)
+    flush()
+    return "\n".join(out)
+
+
+def _mark_draft_body(text, fallback_ids, conv, idx_other):
+    """Attach evidence markers (and normalise inline citations) without rewriting the draft."""
+    norm = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    out, in_refs = [], False
+    for block in re.split(r"\n\s*\n", norm):
+        if not block.strip():
+            continue
+        lines = block.split("\n")
+        head_lines, i = [], 0
+        while i < len(lines) and _DRAFT_HEADING_LINE_RE.match(lines[i].lstrip()):
+            head_lines.append(lines[i])
+            i += 1
+        head = "\n".join(head_lines)
+        rest = "\n".join(lines[i:])
+        if head_lines:
+            m = _DRAFT_HEADING_LINE_RE.match(head_lines[-1].lstrip())
+            canon = pd_io.canonical_sections(m.group(2))
+            if "references" in canon:
+                in_refs = True
+            elif len(m.group(1)) <= 2:
+                in_refs = False
+        pieces = []
+        if head:
+            pieces.append(head)
+        if rest.strip():
+            if in_refs:
+                pieces.append(rest.rstrip())
+            else:
+                pieces.append(_mark_lines(rest, fallback_ids, conv, idx_other))
+        if pieces:
+            out.append("\n".join(pieces))
+    return "\n\n".join(out)
+
+
+def _compose_existing_draft(case, cards_obj, notes, task_text, parts):
+    constraints = pd_io.detect_constraints(task_text)
+    for key, val in (notes.get("constraints") or {}).items():
+        if val is not None:
+            constraints[key] = val
+    lang = constraints.get("language") or ("zh" if cjk_ratio(task_text) > 0.2 else "en")
+    if not constraints.get("language") and cjk_ratio(str(notes.get("language") or "")) > 0.5:
+        lang = "zh"
+    zh = lang == "zh"
+    required, _ = auto_required_sections(case, notes, task_text)
+    joined = "\n\n".join(t for _cid, t in parts)
+    parsed = pd_io.parse_markdown_sections(joined)
+    if not parsed["sections"] and not parsed["title"]:
+        return None
+    idx = pd_check.index_cards(cards_obj)
+    draft_ids = [cid for cid, _t in parts]
+    draft_set = set(draft_ids)
+    idx_other = {
+        "by_id": {k: v for k, v in idx["by_id"].items() if k not in draft_set},
+        "refs": idx["refs"],
+        "nums": [c for c in idx["nums"] if c.get("id") not in draft_set],
+        "all": [c for c in idx["all"] if c.get("id") not in draft_set],
+    }
+    has_refs_section = any("references" in (s.get("canonical") or [])
+                           for s in parsed["sections"])
+    body_text = "\n".join(s["text"] for s in parsed["sections"]
+                          if "references" not in (s.get("canonical") or []))
+    style = str(notes.get("cite_style") or constraints.get("cite_style") or "numeric").lower()
+    if style == "auto":
+        style = str(constraints.get("cite_style") or "numeric")
+    if style not in ("numeric", "author-year"):
+        style = "numeric"
+    conv = None
+    if not has_refs_section or style == "author-year":
+        conv = _make_cite_converter(style, idx)
+    else:
+        seen = []
+        for m in _DRAFT_NUMERIC_CITE_RE.finditer(body_text):
+            n = int(m.group(1))
+            if n not in seen:
+                seen.append(n)
+        keys = list(idx["refs"].keys())
+        if seen and seen == list(range(1, len(seen) + 1)) and len(seen) <= len(keys):
+            conv = _make_cite_converter("numeric", idx)
+    marked = [_mark_draft_body(text, [cid], conv, idx_other) for cid, text in parts]
+    body_md = "\n\n".join(m for m in marked if m.strip())
+    cleaned = pd_io.parse_markdown_sections(body_md)
+    if not cleaned["sections"] and not cleaned["title"]:
+        return None
+    items = [{"heading": s["heading"], "canonical": list(s.get("canonical") or []),
+              "text": s["text"]} for s in cleaned["sections"]]
+    covered = set()
+    for s in items:
+        covered.update(s["canonical"])
+    missing = [k for k in required if k not in covered and k != "references"]
+    if missing:
+        by_id = {c.get("id"): c for c in cards_obj.get("cards") or [] if isinstance(c, dict)}
+        draft_sources = {by_id[cid].get("source") for cid in draft_ids if cid in by_id}
+        root = (cards_obj.get("existing_draft") or {}).get("source")
+        if root:
+            draft_sources.add(root)
+        other_cards = dict(cards_obj)
+        other_cards["cards"] = [c for c in cards_obj.get("cards") or []
+                                if isinstance(c, dict) and c.get("id") not in draft_set
+                                and c.get("source") not in draft_sources]
+        scaffold = _compose_scaffold(case, other_cards, notes, task_text)
+        sc = pd_io.parse_markdown_sections(scaffold)
+        fallback = {}
+        for sec in sc["sections"]:
+            for key in sec.get("canonical") or []:
+                fallback.setdefault(key, (sec["heading"], sec["text"]))
+
+        def order_idx(canon):
+            hits = [pd_io.CANONICAL_ORDER.index(k) for k in canon
+                    if k in pd_io.CANONICAL_ORDER]
+            return min(hits) if hits else 10 ** 6
+
+        for key in missing:
+            head, body = fallback.get(key, (None, None))
+            if head is None:
+                disp = SECTION_DISPLAY.get(key, (key.replace("_", " ").title(),
+                                                  key.replace("_", " ").title()))
+                head = disp[1] if zh else disp[0]
+            if not body or not str(body).strip():
+                body = auto_fallback_gap(key, zh)
+            new = {"heading": head, "canonical": [key], "text": str(body).strip()}
+            key_ord = pd_io.CANONICAL_ORDER.index(key) if key in pd_io.CANONICAL_ORDER else 10 ** 6
+            pos = len(items)
+            for i, it in enumerate(items):
+                if order_idx(it["canonical"]) > key_ord:
+                    pos = i
+                    break
+            items.insert(pos, new)
+    title = cleaned["title"] or _auto_title(case, notes, zh, cards_obj)
+    lines = ["# " + title, ""]
+    if cleaned["preamble"].strip():
+        lines.extend([cleaned["preamble"].strip(), ""])
+    for it in items:
+        lines.extend(["## " + it["heading"], "", (it["text"] or "").strip(), ""])
+    return "\n".join(lines).rstrip("\n") + "\n"
 
 
 def compose_auto_draft(case, cards_obj, notes=None, task_text=None):
     """Deterministic scaffold draft built from evidence cards (a starting point to rewrite)."""
+    notes = notes if isinstance(notes, dict) else {}
+    cards_obj = cards_obj if isinstance(cards_obj, dict) else {}
+    parts = existing_draft_parts(cards_obj)
+    if parts:
+        if task_text is None:
+            task_text = pd_io.collect_task_text(case)
+        reused = _compose_existing_draft(case, cards_obj, notes, task_text, parts)
+        if reused:
+            return reused
+    return _compose_scaffold(case, cards_obj, notes, task_text)
+
+
+def _compose_scaffold(case, cards_obj, notes=None, task_text=None):
     notes = notes if isinstance(notes, dict) else {}
     cards_obj = cards_obj if isinstance(cards_obj, dict) else {}
     if task_text is None:
@@ -1421,7 +1860,7 @@ def compose_auto_draft(case, cards_obj, notes=None, task_text=None):
     section_keys = [s for s in required if s != "references"]
     buckets = {k: [] for k in section_keys}
     plain = {k: [] for k in section_keys}
-    used_sources, seen = set(), set()
+    used_sources, seen, seen_raw = set(), set(), set()
 
     def route(sec):
         if sec in buckets:
@@ -1442,11 +1881,11 @@ def compose_auto_draft(case, cards_obj, notes=None, task_text=None):
     # 1) prose passages and notes: split into clauses, classify each sentence
     for card in text_cards:
         raw = str(card.get("raw") or "").strip()
-        if not raw or raw in seen or _AUTO_LABEL_ONLY_RE.match(raw):
+        if not raw or raw in seen_raw or _AUTO_LABEL_ONLY_RE.match(raw):
             continue
         if _AUTO_HEADING_RE.fullmatch(raw):
             continue
-        seen.add(raw)
+        seen_raw.add(raw)
         used_sources.add(card.get("source"))
         for a, b in pd_extract.split_sentences(raw):
             sent = raw[a:b].strip()
@@ -1739,21 +2178,6 @@ def compose_auto_draft(case, cards_obj, notes=None, task_text=None):
             buckets["abstract"] = ["[[GAP: 材料未提供可写入摘要的结果，摘要需在字数限制内人工撰写]]" if zh
                                    else "[[GAP: no result sentence fits the abstract word limit; write the abstract manually]]"]
 
-    fallback_gap = {
-        "abstract": "[[GAP: 摘要需在字数限制内人工撰写]]" if zh else "[[GAP: write an abstract within the stated word limit]]",
-        "introduction": "[[GAP: 材料未说明研究背景与研究问题]]" if zh else "[[GAP: background and research question are not stated in the provided materials]]",
-        "methods": "[[GAP: 材料未充分描述研究方法]]" if zh else "[[GAP: the provided materials do not describe the methods in enough detail]]",
-        "results": "[[GAP: 材料中未找到可报告的定量结果]]" if zh else "[[GAP: no quantitative results were found in the provided materials]]",
-        "discussion": "[[GAP: 材料未给出讨论与机制解释]]" if zh else "[[GAP: the provided materials do not include discussion or interpretation]]",
-        "conclusion": "[[GAP: 材料未提供独立的结论陈述]]" if zh else "[[GAP: the provided materials do not contain a separate conclusion]]",
-        "limitations": "[[GAP: 材料未说明研究局限]]" if zh else "[[GAP: the provided materials do not state limitations of the study]]",
-        "data_availability": "[[GAP: 材料未提供数据可得性声明]]" if zh else "[[GAP: no data availability statement is provided in the materials]]",
-        "funding": "[[GAP: 材料未提供资助信息]]" if zh else "[[GAP: no funding information is provided in the materials]]",
-        "ethics": "[[GAP: 材料未提供伦理声明]]" if zh else "[[GAP: no ethics statement is provided in the materials]]",
-        "acknowledgements": "[[GAP: 材料未提供致谢信息]]" if zh else "[[GAP: no acknowledgements are provided in the materials]]",
-        "author_contributions": "[[GAP: 材料未提供作者贡献信息]]" if zh else "[[GAP: no author contributions are provided in the materials]]",
-        "conflict_of_interest": "[[GAP: 材料未提供利益冲突声明]]" if zh else "[[GAP: no conflict of interest statement is provided in the materials]]",
-    }
     cap = 40
     for sec in list(buckets):
         entries = [e for e in buckets[sec] if str(e).strip()]
@@ -1762,10 +2186,10 @@ def compose_auto_draft(case, cards_obj, notes=None, task_text=None):
             entries = entries[:cap] + [
                 "[[GAP: %d further material sentences were not incorporated; expand before submission]]" % rest]
         if not entries:
-            entries = [fallback_gap.get(sec, "[[GAP: no material in the inputs supports this section]]")]
+            entries = [auto_fallback_gap(sec, zh)]
         buckets[sec] = entries
 
-    title = _auto_title(case, notes, zh)
+    title = _auto_title(case, notes, zh, cards_obj)
     order = [s for s in pd_io.CANONICAL_ORDER if s in buckets] + \
             [s for s in buckets if s not in pd_io.CANONICAL_ORDER]
     lines = ["# " + title, ""]

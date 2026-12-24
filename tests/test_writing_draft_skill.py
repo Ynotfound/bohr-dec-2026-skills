@@ -2031,5 +2031,253 @@ class TestV6MaterialsScaffoldAndRecovery(Base):
             self.assertEqual(res["contract_fill"]["manuscript"]["source"], "notes")
             self.assertEqual(res["contract_fill"]["version_and_boundaries"]["source"], "notes")
 
+
+class TestDraftReuseAndTokens(Base):
+    REFS = [
+        {"key": "R1", "authors": "Zhang, L.; Patel, R.", "year": 2021,
+         "title": "Biochar surface chemistry and anion retention",
+         "journal": "Synthetic Soil Journal", "doi": "10.0000/ssj.2021.0011"},
+        {"key": "R2", "authors": "Garcia, P.", "year": 2023,
+         "title": "Nitrate leaching under organic amendments",
+         "journal": "Synthetic Soil Journal", "doi": "10.0000/ssj.2023.0042"},
+    ]
+
+    def test_conflict_signatures_use_surrounding_conditions(self):
+        same = {"case_id": "cf-1", "task": "Write Results.",
+                "materials": {"notes": ["Replicate 1: retention was 41.8% after 14 d.",
+                                        "Replicate 2: retention was 42.3% after 14 d."]}}
+        self.assertEqual(pd_extract.build_cards(same, None)["summary"]["material_conflicts"], [])
+        real = {"case_id": "cf-2", "task": "Write Results.",
+                "materials": {"notes": ["At 2% biochar, retention was 41.8% after 14 d.",
+                                        "At 2% biochar, retention was 44.1% after 14 d."]}}
+        conflicts = pd_extract.build_cards(real, None)["summary"]["material_conflicts"]
+        self.assertEqual(len(conflicts), 1)
+        joined = " ".join(str(v) for v in conflicts[0]["values"])
+        self.assertIn("41.8", joined)
+        self.assertIn("44.1", joined)
+
+    def test_token_mapping_for_citations_limitations_issues_and_languages(self):
+        expected = {
+            "citation_list": "@citations", "citations": "@citations", "引用": "@citations",
+            "limitations": "@limitations", "study_limitations": "@limitations", "局限": "@limitations",
+            "issues": "@issues", "open_issues": "@issues", "问题清单": "@issues",
+            "全文": "@manuscript", "keywords": "@keywords",
+            "abstract_en": "@abstract_en", "英文摘要": "@abstract_en",
+            "abstract_zh": "@abstract_zh", "中文摘要": "@abstract_zh",
+            "keywords_en": "@keywords_en", "英文关键词": "@keywords_en",
+            "keywords_zh": "@keywords_zh", "中文关键词": "@keywords_zh",
+        }
+        for name, tok in expected.items():
+            self.assertEqual(pd_build.token_for_field(name), tok, name)
+        ctx = {"citations_map": [{"key": "R1", "cited": True}], "limitations": "only one trial",
+               "issues": [{"code": "X", "severity": "low", "detail": "d"}],
+               "manuscript_text": "# T\n\n## Results\n\nText.", "keywords": "biochar; nitrate",
+               "keywords_en": "biochar; nitrate", "keywords_zh": "生物炭",
+               "abstract_en": "English abstract.", "abstract_zh": "中文摘要。",
+               "abstract_text": "English abstract.", "section_text": {}, "title": "T"}
+        self.assertEqual(pd_build.auto_map("citation_list", ctx)[0], ctx["citations_map"])
+        self.assertEqual(pd_build.auto_map("limitations", ctx)[0], "only one trial")
+        self.assertEqual(pd_build.auto_map("issues", ctx)[0], ctx["issues"])
+        self.assertEqual(pd_build.auto_map("英文摘要", ctx), ("English abstract.", "abstract_en"))
+        self.assertEqual(pd_build.auto_map("中文关键词", ctx), ("生物炭", "keywords"))
+        self.assertEqual(pd_build.auto_map("全文", ctx)[1], "manuscript")
+
+    def test_citations_limitations_issues_contract_values_fill(self):
+        case = {"case_id": "v7-fill-1",
+                "task": "Write a short paper with Abstract, Results and Limitations; numeric citations; "
+                        "include citations, limitations and issues fields.",
+                "materials": {"notes": ["Retention was 41.8% after 14 d under 2% wheat-straw biochar."]},
+                "references": [{"key": "R1", "authors": "Zhang, L.; Patel, R.", "year": 2021,
+                                "title": "Wheat-straw biochar and nitrate retention",
+                                "journal": "Synthetic Soil Journal"}],
+                "output_contract": {"fields": [{"name": "citations"}, {"name": "limitations"},
+                                               {"name": "issues"}]}}
+        draft = ("# V7 fill test\n\n## Abstract\n\nRetention was 41.8% after 14 d under 2% wheat-straw biochar "
+                 "[@R1] [E001].\n\n## Results\n\nRetention was 41.8% after 14 d under 2% wheat-straw biochar "
+                 "[@R1] [E001].\n\n## Limitations\n\nOnly one soil type was tested in a single trial [E001].\n")
+        notes = {"sections_required": ["abstract", "results", "limitations"],
+                 "contract_values": {"citations": "@citations", "limitations": "@limitations",
+                                     "issues": "@issues"}}
+        with tempfile.TemporaryDirectory() as tmp:
+            cp, tmp, _, _, _ = self.build(tmp, draft, notes, case=case)
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            res = self.read_result(tmp)
+            for fld in ("citations", "limitations", "issues"):
+                self.assertEqual(res["contract_fill"][fld]["source"], "notes")
+            cites = res["citations"]
+            self.assertEqual(cites[0]["key"], "R1")
+            self.assertTrue(cites[0]["cited"])
+            self.assertEqual(cites[0]["claims"], 2)
+            self.assertEqual(cites[0]["label"], "Zhang & Patel, 2021")
+            self.assertIn("single trial", res["limitations"])
+            self.assertTrue(any(i["code"] == "REFERENCE_FIELD_MISSING" for i in res["issues"]))
+            self.assertEqual(res["checks"]["summary"]["counts_by_severity"]["high"], 0)
+            self.assertEqual(res["checks"]["summary"]["counts_by_severity"]["medium"], 0)
+
+    def test_language_specific_abstract_and_keywords_tokens(self):
+        case = {"case_id": "v7-bi-1",
+                "task": "请撰写中英文摘要与关键词：中文摘要、英文摘要、中文关键词、英文关键词，正文需包含结果。",
+                "materials": {"notes": ["14 d 时 2% 生物炭处理的硝态氮保持率为 41.8%。"]},
+                "output_contract": {"fields": [{"name": "abstract_zh"}, {"name": "abstract_en"},
+                                               {"name": "keywords_zh"}, {"name": "keywords_en"}]}}
+        draft = ("# 生物炭研究\n\n## 摘要\n\n14 d 时 2% 生物炭处理的硝态氮保持率为 41.8% [E001]。\n\n"
+                 "## Abstract\n\nNitrate retention at 14 d was 41.8% under 2% biochar [E001].\n\n"
+                 "## 关键词\n\n生物炭；硝态氮\n\n## Keywords\n\nbiochar; nitrate\n\n"
+                 "## 结果\n\n14 d 时 2% 生物炭处理的硝态氮保持率为 41.8% [E001]。\n")
+        notes = {"sections_required": ["abstract", "keywords", "results"],
+                 "contract_values": {"abstract_zh": "@abstract_zh", "abstract_en": "@abstract_en",
+                                     "keywords_zh": "@keywords_zh", "keywords_en": "@keywords_en"}}
+        comp = pd_build.compile_draft(case, pd_extract.build_cards(case, None), draft, notes,
+                                      task_text=case["task"])
+        res = comp["result"]
+        self.assertIn("保持率", res["abstract_zh"])
+        self.assertIn("Nitrate retention", res["abstract_en"])
+        self.assertIn("生物炭", res["keywords_zh"])
+        self.assertIn("biochar", res["keywords_en"])
+        for fld in ("abstract_zh", "abstract_en", "keywords_zh", "keywords_en"):
+            self.assertEqual(res["contract_fill"][fld]["source"], "notes")
+        self.assertEqual(res["checks"]["summary"]["counts_by_severity"]["high"], 0)
+        self.assertEqual(res["checks"]["summary"]["counts_by_severity"]["medium"], 0)
+
+    def test_existing_draft_from_json_materials_is_reused_end_to_end(self):
+        task = ("Revise the manuscript draft in the materials into a complete English paper with sections "
+                "Abstract, Introduction, Methods, Results, Discussion, Limitations, References. "
+                "Use numeric citations [1].")
+        draft = (
+            "# Nitrate retention under walnut-shell biochar\n\n"
+            "## Abstract\nNitrate retention at 14 d was 41.8% under 2% biochar [1].\n\n"
+            "## Introduction\nNitrate leaching is a concern [1]. Walnut-shell biochar may retain nitrate [2].\n\n"
+            "## Methods\nSynthetic sandy loam soil was amended with walnut-shell biochar at 0%, 2%, and 5% (w/w).\n\n"
+            "## Results\nTable 1 reports nitrate retention by treatment.\n\n"
+            "Table 1. Nitrate retention at 14 d by treatment (fictional).\n\n"
+            "| treatment | n | retention_percent |\n| --- | --- | --- |\n"
+            "| control | 3 | 28.4 |\n| low | 3 | 41.8 |\n\n"
+            "Nitrate retention at 14 d was 41.8% under 2% biochar [1].\n\n"
+            "## Discussion\nHigher retention under 5% biochar is consistent with sorption [2].\n")
+        case = {"case_id": "v7-rev-1", "task": task,
+                "materials": {"draft": draft,
+                              "notes": ["Leachate nitrate in the 5% treatment was 18.5 mg/L."]},
+                "references": self.REFS}
+        cards = pd_extract.build_cards(case, None)
+        self.assertEqual(cards["existing_draft"]["source"], "$.materials.draft")
+        self.assertTrue(cards["existing_draft"]["card_ids"])
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            inp = self.make_input(tmp, case=case)
+            cp = run_cli("run", "--case", inp / "case.json", "--work", tmp / "work", "--out", tmp / "out")
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            info = json.loads(cp.stdout)
+            self.assertEqual(info["autodraft_from"], "input_draft")
+            self.assertEqual(info["severity"]["high"], 0)
+            self.assertEqual(info["severity"]["medium"], 0)
+            auto = (tmp / "work" / "autodraft.md").read_text("utf8")
+            self.assertTrue(auto.startswith("# Nitrate retention under walnut-shell biochar"))
+            self.assertIn("[@R1]", auto)
+            self.assertIn("[@R2]", auto)
+            self.assertNotIn("(Zhang et al., 2021)", auto)
+            self.assertIn("## Limitations", auto)
+            self.assertIn("[[GAP:", auto)
+            self.assertIn("| low | 3 | 41.8 |", auto)
+            res = self.read_result(tmp)
+            man = res["manuscript"]
+            self.assertIn("# Nitrate retention under walnut-shell biochar", man)
+            self.assertIn("[1]", man)
+            self.assertIn("## References", man)
+            self.assertNotIn("[@R1]", man)
+            self.assertNotIn("[E001", man)
+            cp2 = run_cli("brief", inp / "case.json", "--cards", tmp / "work" / "cards.json",
+                          "--out", tmp / "work" / "brief2.md")
+            self.assertEqual(cp2.returncode, 0, cp2.stderr)
+            self.assertIn("Existing input draft detected",
+                          (tmp / "work" / "brief2.md").read_text("utf8"))
+
+    def test_existing_draft_markdown_file_chinese_author_year(self):
+        task = "请润色材料中的初稿，补全 摘要、方法、结果、讨论、局限 与 参考文献；引用采用作者-年份格式。"
+        draft = ("# 生物炭对土壤硝态氮保持的影响（初稿）\n\n"
+                 "## 摘要\n14 d 时 2% 生物炭处理的硝态氮保持率为 41.8%（Zhang et al., 2021）。\n\n"
+                 "## 方法\n采用沙壤土，生物炭添加量为 0%、2% 和 5%（w/w）。\n\n"
+                 "## 结果\n14 d 时 2% 生物炭处理的保持率为 41.8%，5% 处理为 55.6%。\n\n"
+                 "## 讨论\n5% 处理保持率更高，与吸附机制一致（Garcia, 2023）。\n")
+        case = {"case_id": "v7-rev-zh", "task": task,
+                "materials": {"notes": ["微生物量碳从 112 增至 168 mg/kg。"]},
+                "references": self.REFS}
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            inp = self.make_input(tmp, case=case, extra_files={"draft.md": draft})
+            cp = run_cli("run", "--case", inp / "case.json", "--work", tmp / "work", "--out", tmp / "out")
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            info = json.loads(cp.stdout)
+            self.assertEqual(info["autodraft_from"], "input_draft")
+            self.assertEqual(info["severity"]["high"], 0)
+            self.assertEqual(info["severity"]["medium"], 0)
+            self.assertEqual(info["status"], "partial")
+            cards_obj = json.loads((tmp / "work" / "cards.json").read_text("utf8"))
+            self.assertEqual(cards_obj["existing_draft"]["source"], "draft.md")
+            auto = (tmp / "work" / "autodraft.md").read_text("utf8")
+            self.assertIn("# 生物炭对土壤硝态氮保持的影响（初稿）", auto)
+            self.assertIn("[@R1]", auto)
+            self.assertIn("[@R2]", auto)
+            self.assertNotIn("Zhang et al., 2021", auto)
+            self.assertIn("## 局限性", auto)
+            self.assertIn("材料未说明研究局限", auto)
+            res = self.read_result(tmp)
+            man = res["manuscript"]
+            self.assertIn("(Zhang & Patel, 2021)", man)
+            self.assertIn("(Garcia, 2023)", man)
+            self.assertIn("## 参考文献", man)
+            cp2 = run_cli("check", "--case", inp / "case.json", "--cards", tmp / "work" / "cards.json",
+                          "--result", tmp / "out" / "result.json")
+            self.assertEqual(cp2.returncode, 0, cp2.stderr)
+            report = json.loads(cp2.stdout)
+            self.assertEqual(report["severity"]["high"], 0)
+            self.assertEqual(report["severity"]["medium"], 0)
+
+    def test_non_draft_materials_keep_scaffold_behaviour(self):
+        short = {"case_id": "nd-1", "task": "Write Abstract and Results.",
+                 "materials": {"draft": "Short draft fragment of forty characters."}}
+        self.assertNotIn("existing_draft", pd_extract.build_cards(short, None))
+        comments = {"case_id": "nd-2", "task": "Write Abstract and Results.",
+                    "materials": {"draft_review_comments": "The draft needs work. " * 30}}
+        self.assertNotIn("existing_draft", pd_extract.build_cards(comments, None))
+        plain = {"case_id": "nd-3", "task": "Write Abstract and Results.",
+                 "materials": {"paper_text": "Biochar is a carbon-rich material. " * 12 + "Yield reached 71.5%."}}
+        self.assertNotIn("existing_draft", pd_extract.build_cards(plain, None))
+        headed = {"case_id": "nd-4", "task": "Write Abstract and Methods.",
+                  "materials": {"manuscript": "## Background\n" + "Biochar is a carbon-rich material. " * 8
+                                + "\n\n## Methods\nSoil was amended with biochar at 2% (w/w)."}}
+        cards = pd_extract.build_cards(headed, None)
+        self.assertEqual(cards["existing_draft"]["source"], "$.materials.manuscript")
+        out = pd_build.compose_auto_draft(headed, cards, {}, task_text=headed["task"])
+        self.assertIn("## Background", out)
+        self.assertIn("## Methods", out)
+        self.assertIn("## Abstract", out)
+        scaffold = {"case_id": "nd-5", "task": "Write Abstract and Results.",
+                    "materials": {"notes": ["Yield was 71.5% after 48 h."]}}
+        cards5 = pd_extract.build_cards(scaffold, None)
+        self.assertNotIn("existing_draft", cards5)
+        out5 = pd_build.compose_auto_draft(scaffold, cards5, {}, task_text=scaffold["task"])
+        self.assertTrue(out5.startswith("# Draft manuscript (title to be confirmed)"))
+        self.assertIn("71.5%", out5)
+
+    def test_scaffold_keeps_chinese_notes_and_material_title(self):
+        task = "请根据材料撰写中文论文，需包含 摘要、方法、结果、讨论 与 局限，并附参考文献。"
+        case = {"case_id": "zh-notes-1", "task": task,
+                "materials": {"notes": [
+                    "Title: 生物炭对沙壤土硝态氮保持的影响",
+                    "14 d 时 2% 生物炭处理的硝态氮保持率为 41.8%，5% 处理为 55.6%。",
+                    "采用合成沙壤土，核桃壳生物炭添加量为 0%、2% 和 5%（w/w），培养 14 d。",
+                    "局限：仅在一个土壤类型上进行了一次培养试验，结果需进一步验证。",
+                ]}}
+        cards = pd_extract.build_cards(case, None)
+        self.assertNotIn("existing_draft", cards)
+        out = pd_build.compose_auto_draft(case, cards, {}, task_text=task)
+        self.assertTrue(out.startswith("# 生物炭对沙壤土硝态氮保持的影响"))
+        self.assertIn("41.8%", out)
+        self.assertIn("采用合成沙壤土", out)
+        self.assertIn("仅在一个土壤类型上", out)
+        self.assertIn("## 材料与方法", out)
+        self.assertNotIn("## 材料与方法\n\n[[GAP", out)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -177,6 +177,45 @@ def _sent_start(spans, pos):
     return 0
 
 
+def _sent_end(spans, pos, limit):
+    for a, b in spans:
+        if a <= pos < b:
+            return b
+    return limit
+
+
+def _conflict_pre(text, sent_start, start):
+    """Numbers mentioned shortly before the token (same sentence) act as conditions."""
+    chunk = text[sent_start:start]
+    tokens = re.findall(r"[A-Za-z0-9_%/.,=()-]+", chunk)[-8:]
+    out = []
+    for tok in tokens:
+        core = tok.strip(",;:()[]")
+        for digits in re.findall(r"\d+(?:[.,]\d+)?", core):
+            out.append(digits)
+    return out[-3:]
+
+
+def _conflict_post(text, end, sent_end):
+    """Bare small integers right after the token (e.g. 'replicate 2') identify items."""
+    chunk = text[end:sent_end]
+    out = []
+    for tok in re.findall(r"[A-Za-z0-9_%/.,=()-]+", chunk):
+        if re.fullmatch(r"\d{1,3}[.,;:)]*", tok):
+            out.append(tok.rstrip(".,;:)"))
+            if len(out) >= 2:
+                break
+    return out
+
+
+def window_meta(text, sent_start, start, end, unit, sent_end):
+    return {
+        "window": window_key(text, sent_start, start, unit),
+        "window_pre": _conflict_pre(text, sent_start, start),
+        "window_post": _conflict_post(text, end, sent_end),
+    }
+
+
 def extract_numbers(text):
     spans = split_sentences(text)
     found, covered = [], []
@@ -206,11 +245,14 @@ def extract_numbers(text):
         covered.append((s, e))
         if end_pos > e:
             covered.append((e, end_pos))
+        sent_start = _sent_start(spans, s)
+        meta = window_meta(text, sent_start, s, end_pos, unit, _sent_end(spans, s, len(text)))
         found.append({
             "kind": kind, "raw": pd_io.norm_space(raw), "value": value,
             "unit": display_unit(unit), "uncertainty": uncertainty, "start": s, "end": end_pos,
             "context": context_at(text, s, end_pos, spans),
-            "window": window_key(text, _sent_start(spans, s), s, unit),
+            "window": meta["window"], "window_pre": meta["window_pre"],
+            "window_post": meta["window_post"],
         })
 
     def sci_value(mant, exp_text):
@@ -269,11 +311,14 @@ def extract_numbers(text):
         sd_val = canon_decimal(m.group(3))
         if sd_val is not None and not overlaps(m.start(3), m.end(3)):
             covered.append((m.start(3), m.end(3)))
+            meta = window_meta(text, _sent_start(spans, m.start()), m.start(3), m.end(3), "sd",
+                               _sent_end(spans, m.start(), len(text)))
             found.append({
                 "kind": "stat", "raw": pd_io.norm_space("SD " + m.group(3)), "value": sd_val,
                 "unit": "sd", "uncertainty": None, "start": m.start(3), "end": m.end(3),
                 "context": context_at(text, m.start(), m.end(), spans),
-                "window": window_key(text, _sent_start(spans, m.start()), m.start(3), "sd"),
+                "window": meta["window"], "window_pre": meta["window_pre"],
+                "window_post": meta["window_post"],
             })
     for m in N_RE.finditer(text):
         if overlaps(m.start(), m.end()):
@@ -680,25 +725,33 @@ def _add_text_file(path, units, refs, used_keys, warnings, label=None):
             refs.append(_ref_from_scalar_fields(item["fields"], item["raw"],
                                                 "file:%s:entry[%d]" % (name, i), used_keys))
         return
-    pidx = 0
+    pidx, pending = 0, []
     for m in re.finditer(r"[^\n]+(?:\n(?!\s*\n)[^\n]+)*", text):
-        para = m.group(0).strip()
-        lines = para.split("\n")
-        kept = [ln for ln in lines
+        lines = m.group(0).split("\n")
+        i = 0
+        while i < len(lines) and re.match(r"^\s*#{1,6}\s+", lines[i]):
+            pending.append(lines[i].strip())
+            i += 1
+        kept = [ln for ln in lines[i:]
                 if not re.match(r"^\s*(?:#{1,6}\s+|```|[-*_]{3,}\s*$)", ln)]
         if not kept:
             continue
-        if len(kept) != len(lines):
-            para = "\n".join(kept).strip()
+        para = "\n".join(kept).strip()
         if len(para) < 8:
             continue
         kind = _classify("note")
         if re.match(r"(?i)^\s*(?:Figure|Fig\.?|Table|图|表)\s*S?\d+\s*[.:：]", para):
             kind = "caption"
-        units.append({"path": "file:%s:para[%d]" % (name, pidx), "hint": "note",
-                      "kind": kind, "text": para,
-                      "file_char": [m.start(), m.end()]})
+        unit = {"path": "file:%s:para[%d]" % (name, pidx), "hint": "note",
+                "kind": kind, "text": para, "file_char": [m.start(), m.end()]}
+        if pending:
+            unit["head_prefix"] = "\n".join(pending)
+            pending = []
+        units.append(unit)
         pidx += 1
+    if pending:
+        units.append({"path": "file:%s:heading[%d]" % (name, pidx), "hint": "note",
+                      "kind": "heading", "text": "\n".join(pending)})
 
 
 SKIP_INPUT_FILES = ("case.json", "task.md", "task.txt", "instructions.md", "result.json",
@@ -795,9 +848,13 @@ def find_conflicts(cards):
         key = c["window"]
         if len(key.split("|")[0]) < 8:
             continue
-        groups.setdefault(key, []).append(c)
+        # Same phrasing only counts as the same quantity when the surrounding conditions
+        # (numbers just before, item labels just after) also agree.
+        sig = (key, tuple(c.get("window_pre") or ()), tuple(c.get("window_post") or ()))
+        groups.setdefault(sig, []).append(c)
     conflicts = []
-    for key, group in groups.items():
+    for sig, group in groups.items():
+        key = sig[0]
         values = []
         for c in group:
             if c["value"] not in values:
@@ -836,22 +893,109 @@ def summarize(cards, conflicts, warnings=None):
     }
 
 
+DRAFT_STRONG_RE = re.compile(
+    r"(?i)(?:^|[._\[\d$_])(?:draft|manuscript|draft_text|draft_md|draft_markdown|"
+    r"manuscript_md|manuscript_text|initial_draft|input_draft|revised_draft|original_draft)"
+    r"(?:$|[._\[\]\d])|初稿|原稿|草稿|待修改|待润色|待校对|手稿|论文初稿|原论文")
+DRAFT_WEAK_RE = re.compile(
+    r"(?i)(?:^|[._\[\d$_])(?:paper_text|article_text|document_text|existing_text|revised_text|"
+    r"original_text|submitted_text|full_text|input_text)(?:$|[._\[\]\d])|原文")
+DRAFT_EXCLUDE_RE = re.compile(
+    r"(?i)comment|review|feedback|critique|rubric|instruction|checklist|prompt|"
+    r"评语|意见|要求|评价")
+DRAFT_HEAD_RE = re.compile(r"(?m)^#{1,3}\s+\S")
+DRAFT_HEAD2_RE = re.compile(r"(?m)^##\s+\S")
+DRAFT_FILE_STEM_RE = re.compile(
+    r"(?i)^(?:draft|manuscript|paper|original|revised|existing|submitted|初稿|原稿|草稿|待修改|手稿)"
+    r"(?:[_\- ].*)?$")
+DRAFT_LOCATOR_RE = re.compile(
+    r"^file:(.+?):(?:para|heading|page|row|sheet|slide|entry|char)[\[:]")
+
+
+def _draft_unit_ok(unit):
+    return (unit.get("kind") or "passage") in ("passage", "note", "caption")
+
+
+def _draft_unit_text(unit):
+    text = str(unit.get("text") or "").strip()
+    pre = str(unit.get("head_prefix") or "").strip()
+    if pre and text:
+        return pre + "\n\n" + text
+    return pre or text
+
+
+def pick_existing_draft(units):
+    """Locate material units that look like a draft waiting to be revised."""
+    candidates, grouped, order = [], {}, []
+    for i, unit in enumerate(units):
+        path = str(unit.get("path") or "")
+        kind = unit.get("kind") or "passage"
+        text = str(unit.get("text") or "").strip()
+        m = DRAFT_LOCATOR_RE.match(path)
+        if m:
+            root = m.group(1)
+            if DRAFT_EXCLUDE_RE.search(root):
+                continue
+            base = root.rsplit("/", 1)[-1]
+            stem = base.rsplit(".", 1)[0] if "." in base else base
+            usable = _draft_unit_ok(unit) or kind == "heading"
+            if DRAFT_FILE_STEM_RE.match(stem) and usable and text:
+                if root not in grouped:
+                    grouped[root] = []
+                    order.append(root)
+                grouped[root].append(i)
+            continue
+        if not _draft_unit_ok(unit) or not text or DRAFT_EXCLUDE_RE.search(path):
+            continue
+        if DRAFT_STRONG_RE.search(path) and len(text) >= 200:
+            candidates.append({"source": path, "units": [i], "text": text})
+        elif DRAFT_WEAK_RE.search(path) and len(text) >= 200 and DRAFT_HEAD_RE.search(text):
+            candidates.append({"source": path, "units": [i], "text": text})
+    for root in order:
+        idxs = grouped[root]
+        body = "\n\n".join(_draft_unit_text(units[j]) for j in idxs
+                           if _draft_unit_text(units[j]))
+        if len(body) >= 200:
+            candidates.append({"source": root, "units": idxs, "text": body})
+    for i, unit in enumerate(units):
+        if not _draft_unit_ok(unit):
+            continue
+        text = str(unit.get("text") or "").strip()
+        if len(text) >= 400 and len(DRAFT_HEAD2_RE.findall(text)) >= 2:
+            candidates.append({"source": str(unit.get("path") or ""), "units": [i], "text": text})
+    if not candidates:
+        return None
+    candidates.sort(key=lambda c: -len(c["text"]))
+    return candidates[0] if len(candidates[0]["text"]) >= 200 else None
+
+
 def build_cards(case, input_dir=None, extras=()):
     units, refs, warnings = collect_materials(case, input_dir=input_dir, extras=extras)
     cards, counter = [], [0]
+    draft_pick = pick_existing_draft(units)
+    draft_units = set(draft_pick["units"]) if draft_pick else set()
+    unit_cards = {}
 
     def nid():
         counter[0] += 1
         return "E%03d" % counter[0]
 
-    for unit in units:
-        text = unit["text"]
+    for ui, unit in enumerate(units):
         kind = unit.get("kind") or "passage"
+        is_draft = ui in draft_units
+        if kind == "heading" and not is_draft:
+            continue
+        text = unit["text"]
+        if is_draft and unit.get("head_prefix"):
+            text = str(unit["head_prefix"]).strip() + "\n\n" + text
         loc = {"json_path": unit["path"]}
         if "file_char" in unit:
             loc["char"] = unit["file_char"]
+        kept = text[:60000] if is_draft else text[:1500]
+        cid = nid()
+        unit_cards[ui] = cid
         cards.append({
-            "id": nid(), "kind": kind, "raw": text[:1500], "text": text[:1500],
+            "id": cid, "kind": kind, "raw": kept, "text": kept,
             "value": None, "unit": None, "uncertainty": None,
             "context": pd_io.norm_space(text)[:240], "source": unit["path"],
             "locator": loc, "ref_key": None, "fields": None,
@@ -868,6 +1012,8 @@ def build_cards(case, input_dir=None, extras=()):
                 "id": nid(), "kind": num["kind"], "raw": num["raw"], "text": num["context"],
                 "value": num["value"], "unit": num["unit"], "uncertainty": num["uncertainty"],
                 "context": num["context"], "window": window,
+                "window_pre": num.get("window_pre") or [],
+                "window_post": num.get("window_post") or [],
                 "source": unit["path"],
                 "locator": {"json_path": unit["path"], "char": [num["start"], num["end"]]},
                 "ref_key": None, "fields": None,
@@ -881,9 +1027,16 @@ def build_cards(case, input_dir=None, extras=()):
             "fields": ref["fields"], "missing_fields": ref["missing"],
         })
     conflicts = find_conflicts(cards)
-    return {
+    payload = {
         "generated_by": "writing-draft/paperdraft",
         "case_id": pd_io.find_case_id(case),
         "cards": cards,
         "summary": summarize(cards, conflicts, warnings),
     }
+    if draft_pick:
+        payload["existing_draft"] = {
+            "source": draft_pick["source"],
+            "card_ids": [unit_cards[i] for i in draft_pick["units"] if i in unit_cards],
+            "chars": len(draft_pick["text"]),
+        }
+    return payload

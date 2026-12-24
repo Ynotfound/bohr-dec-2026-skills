@@ -16,7 +16,7 @@
 | `SECTION_ORDER` | low | 章节顺序偏离常规（如 Methods 在 Introduction 前） | 按常规/模板重排 |
 | `ABSTRACT_NUMBER_UNSUPPORTED` | medium | 摘要数值在方法/结果/讨论/结论中找不到同值 | 摘要只用正文出现的数值 |
 | `SAMPLE_SIZE_VARIANTS` | medium | 稿件出现多个不同 `n = X` | 核对分组/汇总口径，必要时在 GAP 说明 |
-| `MATERIAL_CONFLICT` | medium | 材料同语境数值互相矛盾（自动并入 gaps） | 草稿保留分歧并写 `[[GAP: 请确认]]` |
+| `MATERIAL_CONFLICT` | medium | 材料同语境数值互相矛盾（分组键 = 单位 + 前 4 词元窗口 + 句内前置数字 `window_pre` + 数字后小整数 `window_post`；自动并入 gaps） | 草稿保留分歧并写 `[[GAP: 请确认]]` |
 | `REFERENCE_FIELD_MISSING` | low | 文献卡缺 authors/year/title/journal/doi | 照实渲染缺项，不补造 |
 | `REFERENCE_UNCITED` | low | 提供了文献却从未被 `[@key]` 引用（含全稿无引用而列出文献清单的情形） | 引用或说明；必要时写 `[[GAP]]`/删除虚构条目 |
 | `DUPLICATE_REFERENCE` | medium | 两条文献 DOI 相同，或标题（≥12 字符）+ 年份相同 | 去重或核对材料 |
@@ -51,7 +51,7 @@
 
 ## 3. 材料矛盾窗口（MATERIAL_CONFLICT）
 
-对每个数值/统计卡，取其所在句子中该数值之前最多 4 个词元，数字替换为 `#`、小写、附归一化单位形成上下文键；要求至少 2 个含字母词元且有一个长度 ≥3（过滤 `n = #` 等泛化键）；表格行卡键额外加首列身份（`row:首列=值`）避免把不同处理行当冲突。同一键下出现多个不同数值即矛盾。保守启发式：能发现同句式同指标两种数值（如记录 41.8% 与图注 42.3%），不理解为语义矛盾，其余需人工阅读。
+对每个数值/统计卡，取其所在句子中该数值之前最多 4 个词元，数字替换为 `#`、小写、附归一化单位形成上下文键；要求至少 2 个含字母词元且有一个长度 ≥3（过滤 `n = #` 等泛化键）；表格行卡键额外加首列身份（`row:首列=值`）避免把不同处理行当冲突。在此之上，分组签名还包含 `window_pre`（同句数值前 8 个词元中的数字，最多取 3 个，如 `Replicate 1`、`At 2%`）与 `window_post`（数值后同句内最多 2 个裸小整数，如 `after 14 d`、`replicate 2`），使 `Replicate 1: retention was 41.8% after 14 d` 与 `Replicate 2: retention was 42.3% after 14 d` 分属不同条件组而不误报；条件相同而数值不同（`At 2% biochar ... 41.8%` vs `44.1%`）仍报 `MATERIAL_CONFLICT`。同一键下出现多个不同数值即矛盾。数值卡保留 `window`/`window_pre`/`window_post` 字段。保守启发式：能发现同句式同指标两种数值（如记录 41.8% 与图注 42.3%），不理解为语义矛盾，其余需人工阅读。
 
 ## 4. 论断追溯率
 
@@ -60,7 +60,7 @@
 ## 5. 章节、图表与结构
 
 - 章节规范化：标题中英文同义词映射到 canonical（abstract/keywords/introduction/methods/results/discussion/conclusion/limitations/data_availability/funding/author_contributions/conflict_of_interest/ethics/acknowledgements/references/supplementary）；`Results and Discussion` 同时覆盖 results 与 discussion；方法类同义词含 `材料和方法/材料与方法/实验方法/研究方法`。`sections_required` 中非 canonical 词按标题子串匹配。
-- 题面必需章节检测：把 task/instruction/description/契约描述拼成文本按句/分句切分；某同义词只有出现在带要求线索（包含/包括/含/需/须/要求/附/至少/写明/给出/with/include/includes/contain/requires/must/should/organize/structure/section/format/template/comprise/consist 等）的子句中才计入；英文同义词若在题面中首字母大写（如 `Results`）也直接计入。未命中时 `required_sections_source = none_detected` 且不强制章节，并在 `uncertainty` 说明。
+- 题面必需章节检测：把 task/instruction/description/契约描述拼成文本按句/分句切分；某同义词只有出现在带要求线索（包含/包括/含/需/须/要求/附/至少/写明/给出/补全/补充/补齐/完善/附上/with/include/includes/contain/requires/must/should/organize/structure/section/format/template/comprise/consist 等）的子句中才计入；英文同义词若在题面中首字母大写（如 `Results`）也直接计入。未命中时 `required_sections_source = none_detected` 且不强制章节，并在 `uncertainty` 说明。
 - 图表（`check_captions`）：定义句须在行首（可带列表符/加粗）写成 `Figure|Fig.|Table|图|表 + 编号(S1 允许) + 分隔符(. : ： — – -) + 文字`；其余位置出现的同编号为正文引用。`CAPTION_DUPLICATE`（medium，重复定义）、`CAPTION_UNCITED`（low，定义未引用）、`CAPTION_SEQUENCE_GAP`（low，编号缺号）、`CAPTION_UNDEFINED`（medium，引用未定义）。参考文献章节跳过。
 - 标题结构（`check_heading_structure`）：空章节 `EMPTY_SECTION`（medium）；同一 canonical 重复 `DUPLICATE_SECTION`（low）；按 `CANONICAL_ORDER` 检查顺序，首个逆序报 `SECTION_ORDER`（low）。
 
@@ -94,3 +94,5 @@
 - 文档解析是纯标准库：PDF 支持常见未加密文本 PDF（Flate/ASCIIHex/ASCII85、ObjStm、ToUnicode、Identity-H），不支持加密 PDF、扫描 OCR、LZW/JPEG 流与复杂排版重排；DOCX/XLSX/PPTX 只读正文/单元格/幻灯片文本，不读批注/脚注/图表/公式；HTML 只剥离标签。解析失败或无法提取时返回 warning，不中断流水线，也不编造内容。
 - `.bib/.bibtex` 解析只覆盖常见 BibTeX 字段（作者/年份/标题/期刊/DOI/卷期页/URL），不处理 LaTeX 宏、字符串拼接与交叉引用；解析或读取失败的文件记 warning 不中断其余材料。
 - `build`/`run` 不调用模型、不联网、不修改输入文件；相同输入逐字节重现（`verify`）。
+- 初稿复用（`existing_draft`）基于键名/文件名与 Markdown 标题启发式，只改写内联引用形态与追加缺失章节，不改写原句文字、不重排表格；原稿已有的错误数值/引用仍按常规检查报出（如 `[n]` 乱序时不自动重排，原 References 章节保持原样）；单句/弱键材料可能不被识别为初稿，此时按常规脚手架生成。表格行与题注原样保留，不额外挂句内标记（题注行首加一个标记）。
+- 自动脚手架跳过重复句时以「原文行」与「小写子句」两个集合分别去重，中文或无大写字母的单句材料不会被误当重复丢弃；材料中含 `Title:`/`题目：`/`标题：` 行时用作草稿标题（可由 `notes.title` 或 case 标题字段覆盖）。

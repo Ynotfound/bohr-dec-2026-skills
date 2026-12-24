@@ -54,6 +54,7 @@ MATERIAL_CONTAINERS = {"materials", "material", "references", "bibliography", "f
 
 REQUIREMENT_CUES = [
     "包含", "包括", "含", "需", "须", "要求", "附", "至少", "至少含", "写明", "给出",
+    "补全", "补充", "补齐", "完善", "附上",
     "with", "include", "including", "includes", "contain", "containing", "contains",
     "cover", "covering", "covers", "require", "required", "requires", "must", "should",
     "organize", "organise", "organized", "organised", "structure", "structured",

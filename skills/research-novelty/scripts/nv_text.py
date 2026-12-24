@@ -24,28 +24,12 @@ COMPONENT_LABELS = {
 }
 
 COMPONENT_CUES = {
-    "object": ["研究对象", "针对", "面向", "目标", "应用场景", "场景", "问题背景",
-               "object", "target", "we study", "we consider", "we investigate", "we examine",
-               "we evaluate", "we test", "domain", "population", "study", "investigate",
-               "examine", "evaluate", "assess"],
-    "variables": ["变量", "指标", "参数", "误差", "精度", "损失", "方差", "准确率", "召回率", "分位数", "阈值", "延迟",
-                  "吞吐", "成本", "得分", "性能", "稳定性", "效率", "校准", "鲁棒", "泛化", "衰减", "速率", "影响", "效果",
-                  "variable", "metric", "loss", "accuracy", "latency", "error", "score", "rmse", "mae", "mape",
-                  "auc", "f1", "precision", "recall", "pinball", "cost", "throughput", "performance", "stability",
-                  "efficiency", "calibration", "robustness", "degradation", "retention", "yield", "impact",
-                  "effect", "runtime", "memory"],
-    "baseline": ["基线", "对照", "相比", "对比", "相对", "较", "参照", "未处理", "未钝化", "传统", "现有", "既有",
-                 "baseline", "compared with", "compared to", "compared against", "versus", " vs ", "against",
-                 "relative to", "than", "control", "reference", "state-of-the-art", "current", "existing",
-                 "traditional", "conventional"],
-    "expected": ["预期", "预计", "假设", "期望", "目标", "期待", "拟", "是否", "能否", "预期效果",
-                 "hypothes", "expect", "we predict", "predict", "anticipat", "aim", "goal", "target",
-                 "whether", "test whether", "investigate whether", "we test", "检验", "验证"],
-    "falsification": ["可证伪", "证伪", "推翻", "反驳", "若不", "如果不", "若未", "若低", "若高", "若不能",
-                      "若无法", "若不足", "若没有", "若低于", "若高于", "若未能", "否则", "不成立", "未达到",
-                      "未下降", "未提升", "未改善", "未优于", "falsif", "refut", "disconfirm", "reject if",
-                      "would reject", "would refute", "refute if", "if not", "otherwise", "unless",
-                      "fail to", "fails to", "failed to", "no improvement", "no significant", "null hypothesis"],
+    "object": ["研究对象", "针对", "面向", "目标", "应用场景", "object", "target", "we study", "we consider", "domain", "population"],
+    "variables": ["变量", "指标", "参数", "误差", "精度", "损失", "方差", "准确率", "召回率", "分位数", "阈值", "延迟", "吞吐", "成本", "得分",
+                  "variable", "metric", "loss", "accuracy", "latency", "error", "score", "rmse", "mae", "mape", "auc", "f1", "precision", "recall", "pinball", "cost", "throughput"],
+    "baseline": ["基线", "对照", "相比", "对比", "相对", "较", "参照", "baseline", "compared with", "compared to", "versus", " vs ", "against", "relative to"],
+    "expected": ["预期", "预计", "假设", "期望", "目标", "期待", "拟", "hypothes", "expect", "we predict", "aim", "goal", "target"],
+    "falsification": ["可证伪", "证伪", "推翻", "若不", "如果不", "若未", "若低", "若高", "若不能", "若无法", "若不足", "否则", "不成立", "未达到", "falsif", "reject if", "would reject", "would refute", "refute if", "if not", "otherwise"],
 }
 
 CLAIM_TYPES = ["method", "data", "scenario_transfer", "conclusion_revision", "unspecified"]
@@ -102,7 +86,7 @@ _POS_CUES = [
 _POL_POS = {"support", "supports", "supporting", "positive", "pro", "yes", "true", "支持", "正面", "一致", "+1", "1"}
 _POL_NEG = {"oppose", "opposes", "contradict", "contradicts", "negative", "con", "no", "false", "refute", "against", "反对", "相反", "负面", "-1"}
 
-_ASSUME_CUES = ["假设", "假定", "估计", "估算", "预计", "预算", "计划", "希望", "暂无", "尚未", "待确认", "待核实",
+_ASSUME_CUES = ["假设", "假定", "估计", "估算", "预计", "预算", "计划", "希望", "待确认",
                 "assume", "assumed", "assuming", "assumption", "estimat", "expect", "suppose", "supposed",
                 "presume", "approximately", "roughly", "tentative", "to be confirmed", "pending"]
 
@@ -352,7 +336,7 @@ def screen_hit(text, terms):
 
 
 def match_terms(text, terms, idf, n_docs, min_cover=0.6):
-    """Keyword substring match, plus significant-token coverage for long criteria."""
+    """Keyword substring match, plus token-coverage fallback for long criterion sentences."""
     low = str(text or "").lower()
     have = None
     hits = []
@@ -362,15 +346,12 @@ def match_terms(text, terms, idf, n_docs, min_cover=0.6):
             continue
         hit = term.lower() in low
         if not hit and len(term) >= 12:
-            sig = {tok for tok in tokens(term) if tok not in _STOP}
-            if len(sig) >= 3:
+            tt = set(tokens(term))
+            if len(tt) >= 3:
                 if have is None:
                     have = set(tokens(text))
-                shared = len(sig & have)
-                need = max(2, int(math.ceil(len(sig) * min_cover)))
-                if len(sig) >= 4:
-                    need = min(need, max(3, int(math.ceil(len(sig) * 0.5))))
-                if shared >= need:
+                shared = len(tt & have)
+                if shared >= 3 and shared / len(tt) >= min_cover:
                     hit = True
         if hit and term not in hits:
             hits.append(term)
@@ -379,8 +360,7 @@ def match_terms(text, terms, idf, n_docs, min_cover=0.6):
 
 _STOP = set(
     "的 了 和 与 及 在 对 为 是 以 并 或 等 中 上 下 通过 基于 一种 用于 进行 研究 方法 结果 工作 问题 分析 任务 模型 数据 提出 使用 可以 能够 实现 提升 提高 降低 改善 首次 我们 本文 该 其 此 这 那 一个 不同 以及 相对 相比 关于 面向 针对 "
-    "the and for with from that this into using based on of in to is are be as an by we our method methods results paper study data approach model new novel via can may not no than then also such "
-    "about above after again all any are because been before being below between both but could did do does doing during each few further had has have having here how if in into itself just more most myself no nor not now off once only or other ought our ours out over own same she should so some such theirs themselves there these they those through too under until up very was we were what when where which while who whom why will with would you your yours papers article articles journal".split()
+    "the and for with from that this into using based on of in to is are be as an by we our method methods results paper study data approach model new novel via can may not no than then also such".split()
 )
 
 

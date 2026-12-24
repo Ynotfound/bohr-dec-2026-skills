@@ -353,11 +353,6 @@ def audit(case):
         ctype, type_basis = claim_type(text, cl["type_explicit"])
         type_counts[ctype] = type_counts.get(ctype, 0) + 1
         crows = claim_rows.get(cid, [])
-        pool_ids = {s["id"] for s in pool}
-        verified_links = {}
-        for r in crows:
-            if r["quote_status"] == "verified" and r["source_id"] in pool_ids:
-                verified_links.setdefault(r["source_id"], []).append(r["evidence_id"])
         claim_issues = [r["quote_status"] + ":" + r["evidence_id"] for r in crows
                         if r["quote_status"] in ("mismatch", "unknown_source", "no_source_text")]
         if ctype == "unspecified" and text.strip():
@@ -385,24 +380,7 @@ def audit(case):
                 scored.append((similarity(text, s["title"], body, idf, n_docs), s))
             scored.sort(key=lambda t: (-t[0], natural_key(t[1]["id"])))
             positive = [(sc, s) for sc, s in scored if sc > 0.0][:3]
-            score_by_sid = {s["id"]: sc for sc, s in scored}
-            if not positive and verified_links:
-                linked_ids = sorted(verified_links, key=natural_key)
-                linked_ev = [e for i in linked_ids for e in sorted(verified_links[i], key=natural_key)]
-                first_src = next((s for _, s in scored if s["id"] == linked_ids[0]), None)
-                nearest_sources.append({"source_id": linked_ids[0], "score": 0.0,
-                                        "locator": "source:" + linked_ids[0], "evidence_id": linked_ev[0],
-                                        "evidence_basis": "claim_ref", "matched_text": "",
-                                        "source_title": first_src["title"] if first_src else "",
-                                        "matched_field": ""})
-                verdict, best_score = "partially_covered", 0.0
-                caveat = ("低词面相似但引用了给定范围内已核实来源的逐字引文：按部分重合处理，"
-                          "需人工确认引文是否支持该陈述的增量。")
-                boundary = ("在给定 %d 篇证据内词面相似度为 0.0（低于部分阈值 %.2f），但陈述引用了已逐字核实的来源引文"
-                            "（来源：%s；证据：%s）：不按“范围内未覆盖”处理，也不能当作独立创新点；"
-                            "需说明引用段落与该陈述增量的关系并补充检索。"
-                            % (len(pool), PARTIAL_SIM, "、".join(linked_ids), "、".join(linked_ev)))
-            elif not positive:
+            if not positive:
                 verdict, best_score = "not_found_in_scope", 0.0
                 caveat = SCOPE_CAVEAT
                 boundary = ("在给定 %d 篇证据内未发现词面相近的来源（最高相似度 0.0，低于部分阈值 %.2f）；%s"
@@ -442,24 +420,6 @@ def audit(case):
                                     "需说明增量类型（method/data/scenario_transfer/conclusion_revision）并给出差异维度的证据。"
                                     % (best_source["id"], best_score, PARTIAL_SIM, HIGH_SIM,
                                        "、".join(best_shared) or "无", "、".join(best_diff) or "无"))
-                elif verified_links:
-                    linked_ids = sorted(verified_links, key=lambda sid: (-score_by_sid.get(sid, 0.0), natural_key(sid)))
-                    linked_ev = [e for i in linked_ids for e in sorted(verified_links[i], key=natural_key)]
-                    linked_src = next((s for s in pool if s["id"] == linked_ids[0]), None)
-                    nearest_sources.append({"source_id": linked_ids[0], "score": score_by_sid.get(linked_ids[0], 0.0),
-                                            "locator": "source:" + linked_ids[0], "evidence_id": linked_ev[0],
-                                            "evidence_basis": "claim_ref", "matched_text": "",
-                                            "source_title": linked_src["title"] if linked_src else "",
-                                            "matched_field": ""})
-                    verdict = "partially_covered"
-                    caveat = ("低词面相似但引用了给定范围内已核实来源的逐字引文：按部分重合处理，"
-                              "需人工确认引文是否支持该陈述的增量。")
-                    boundary = ("与给定范围内来源最高相似度 %.3f 低于部分阈值 %.2f（最接近：%s），但陈述引用了已逐字核实的来源引文"
-                                "（来源：%s；证据：%s；对应相似度 %s）：按部分重合处理，不按“范围内未覆盖”处理；"
-                                "需说明引用段落与该陈述增量的关系并补充检索。"
-                                % (best_score, PARTIAL_SIM, best_source["id"], "、".join(linked_ids),
-                                   "、".join(linked_ev),
-                                   "、".join("%.3f" % score_by_sid.get(i, 0.0) for i in linked_ids)))
                 else:
                     verdict = "not_found_in_scope"
                     caveat = SCOPE_CAVEAT

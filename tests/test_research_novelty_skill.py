@@ -1081,11 +1081,15 @@ class RobustTextAndContractTests(unittest.TestCase):
         self.assertEqual(nv_text.claim_type("We release a benchmark for load forecasting")[0], "data")
         self.assertEqual(nv_text.claim_type("提出稀疏注意力模块"), ("method", "cue:提出"))
         term = "papers must be peer-reviewed journal articles about microgrid load forecasting"
-        hit = nv_text.match_terms("A peer-reviewed journal article on microgrid load forecasting.",
-                                  [term], {}, 3)
         miss = nv_text.match_terms("A study on battery chemistry.", [term], {}, 3)
-        self.assertEqual(hit, [term])
         self.assertEqual(miss, [])
+        low_cover = nv_text.match_terms("A peer-reviewed journal article on microgrid load forecasting.",
+                                        [term], {}, 3)
+        self.assertEqual(low_cover, [])
+        long_en = "peer-reviewed journal articles on microgrid load forecasting"
+        hit = nv_text.match_terms("Peer-reviewed journal articles about microgrid load forecasting.",
+                                  [long_en], {}, 3)
+        self.assertEqual(hit, [long_en])
 
     def test_components_and_assumption_cues(self):
         raw = {
@@ -1122,6 +1126,14 @@ class RobustTextAndContractTests(unittest.TestCase):
         self.assertEqual(case["proposal"]["boundaries"], ["仅仿真数据"])
         self.assertEqual(nv_text.assumption_cue("数据获取方式待确认"), "待确认")
         self.assertEqual(nv_text.assumption_cue("Assuming unlimited budget we proceed"), "assuming")
+        self.assertEqual(nv_text.assumption_cue("尚未获得算力支持"), "")
+        self.assertEqual(nv_text.assumption_cue("数据待核实"), "")
+        self.assertEqual(nv_text.cue_snippet(
+            "falsification", "Whether sparse attention reduces loss on existing benchmarks?"), "")
+        self.assertEqual(nv_text.cue_snippet(
+            "baseline", "We study whether existing methods help on more than 30 datasets."), "")
+        self.assertEqual(nv_text.cue_snippet(
+            "expected", "We study whether sparse attention reduces pinball loss."), "")
 
     def test_required_field_extraction_shapes(self):
         nested = {"type": "object", "properties": {
@@ -1141,6 +1153,10 @@ class RobustTextAndContractTests(unittest.TestCase):
         wrapped = {"output_contract": "Return `case_id`, `status` and `custom_xyz`"}
         self.assertEqual(nv_model.extract_required_fields(wrapped),
                          ["case_id", "status", "custom_xyz"])
+        prose = "case_id, summary, custom_xyz, check_note"
+        self.assertEqual(nv_model.extract_required_fields(prose), ["case_id", "summary"])
+        mixed = {"required_fields": "case_id, 检索覆盖, unknown_abc"}
+        self.assertEqual(nv_model.extract_required_fields(mixed), ["case_id", "检索覆盖"])
 
     def test_task_prose_contract_only_keeps_schema_names(self):
         import nv_io
@@ -1196,7 +1212,7 @@ class RobustTextAndContractTests(unittest.TestCase):
         self.assertEqual(crit["include_keywords"], ["微电网", "负荷"])
         self.assertEqual(crit["exclude_keywords"], ["居民楼"])
         claims_out = {c["claim_id"]: c for c in res["novelty_assessment"]["claims"]}
-        self.assertEqual(claims_out["C1"]["verdict"], "partially_covered")
+        self.assertEqual(claims_out["C1"]["verdict"], "not_found_in_scope")
 
 
 class CompressedPdfRobustnessTests(unittest.TestCase):
@@ -1254,8 +1270,8 @@ class CompressedPdfRobustnessTests(unittest.TestCase):
             self.assertEqual(len(effective["sources"]), 3)
 
 
-class VerifiedReferenceVerdictTests(unittest.TestCase):
-    def test_low_similarity_with_verified_quote_is_partially_covered(self):
+class VerifiedReferenceScopeTests(unittest.TestCase):
+    def test_verified_quote_does_not_imply_coverage(self):
         raw = {
             "caseId": "T-VERIFIED-REF",
             "task": "低词面相似但存在已核实同源引文",
@@ -1273,16 +1289,38 @@ class VerifiedReferenceVerdictTests(unittest.TestCase):
         case = nv_model.normalize_case(raw)
         res = nv_result.build_result(case, nv_audit.audit(case), case["contract"])
         rows = {c["claim_id"]: c for c in res["novelty_assessment"]["claims"]}
-        self.assertEqual(rows["C1"]["verdict"], "partially_covered")
+        self.assertEqual(rows["C1"]["verdict"], "not_found_in_scope")
         self.assertEqual(rows["C2"]["verdict"], "not_found_in_scope")
-        self.assertIn("逐字核实", rows["C1"]["boundary_note"])
-        self.assertTrue(any(n.get("evidence_basis") == "claim_ref"
-                            for n in rows["C1"]["nearest_sources"]))
+        self.assertEqual(rows["C1"]["nearest_sources"], [])
         self.assertEqual(rows["C2"]["nearest_sources"], [])
+        self.assertEqual(rows["C1"]["novelty_class"], "new_in_scope")
+        self.assertIn("在给定 1 篇证据内未发现词面相近的来源", rows["C1"]["boundary_note"])
+        self.assertNotIn("逐字核实", rows["C1"]["boundary_note"])
         ev = [e for e in res["evidence_matrix"]
               if e.get("ref_kind") == "claim_ref" and e.get("quote_status") == "verified"]
         self.assertEqual(len(ev), 1)
         self.assertEqual(ev[0]["quote_match"], "ellipsis_fragments")
+
+
+class ScopeBoundaryAndAliasPriorityTests(unittest.TestCase):
+    def test_constraints_are_premises_not_boundaries(self):
+        raw = {
+            "caseId": "T-BOUND",
+            "proposal": {"question": "针对校园微电网，与 LSTM 相比，预期 pinball loss 降低 8%，若不降低则证伪。",
+                         "constraints": [{"text": "团队拥有全部数据", "status": "assumption"}]},
+            "sources": [{"id": "S1", "title": "T", "text": "Sparse attention reduces pinball loss."}],
+        }
+        case = nv_model.normalize_case(raw)
+        self.assertEqual(case["premises"][0]["text"], "团队拥有全部数据")
+        self.assertEqual(case["proposal"]["boundaries"], [])
+
+    def test_alias_priority_keeps_evidence_and_claims(self):
+        import nv_policy
+        self.assertEqual(nv_policy.alias_canonical("claim_evidence"), "evidence_matrix")
+        self.assertEqual(nv_policy.alias_canonical("claim_grounding"), "evidence_matrix")
+        self.assertEqual(nv_policy.alias_canonical("claims"), "novelty_assessment")
+        self.assertEqual(nv_policy.alias_canonical("research_claim"), "novelty_assessment")
+        self.assertEqual(nv_policy.alias_canonical("约束条件"), "feasibility")
 
 
 if __name__ == "__main__":

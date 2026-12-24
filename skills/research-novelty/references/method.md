@@ -10,10 +10,10 @@
 - 缺失 `case_id` → `MISSING_CASE_ID`；无研究设想 → `MISSING_PROPOSAL`；陈述/前提重复 id 自动改名并记 `DUPLICATE_CLAIM_ID` / `DUPLICATE_PREMISE_ID`。
 - 顶层记录按 `source` / `source_id` / `doc_id` / `paper_id` 并入来源 `passages`；找不到来源的引用保留为孤儿记录并记 `UNKNOWN_SOURCE`。顶层 `records` 可为列表或对象映射，对象键作为记录 id；显式 `verbatim: false` 会保留，用于把转述引文标为 `not_verbatim` 而非逐字核对。
 - 来源正文兼容 `body` / `fulltext` / `fullText` / `body_text` / `bodyText` / `paper_text` / `extractedText` / `abstract_text` / `abstractText` / `full_content` / `raw_text` / `全文`；额外接受 `claim_text` / `innovation` / `contribution` 作为陈述文本，`premise_text` / `requirement` / `assumption` 作为前提文本，`evidence_ids` / `records` / `citations_list` 作为引用别名。`fields` 可为对象或 `[{field/name/dimension/aspect/key, value/text/content/description}]` 列表；内嵌段落兼容 `passages` / `evidence` / `findings` / `evidence_quotes` / `supporting_quotes` / `evidence_records`；显式 `excluded: true` 或 `disposition_decision` 等别名直接给出处置。
-- `proposal` 的边界声明（`boundaries` / `boundary` / `scope_boundary` / `boundary_statements` / `claim_boundary` / `bounded_scope` / `scope_limits` / `not_claiming` / `non_claims` / `caveats` / `boundary_conditions` / `边界` / `边界声明` / `不声称`）转成列表存入 `proposal.boundaries` 与 `mapping.proposal_boundaries`。
+- `proposal` 的边界声明（`boundaries` / `boundary` / `scope_boundary` / `boundary_statements` / `claim_boundary` / `bounded_scope` / `scope_limits` / `not_claiming` / `non_claims` / `caveats` / `boundary_conditions` / `边界` / `边界声明` / `不声称`）转成列表存入 `proposal.boundaries` 与 `mapping.proposal_boundaries`；`constraints` / `scenario_constraints` 不计入边界声明，仍按可行性前提读取。
 - `scope` 支持顶层 `scope` / `retrieval` / `search_scope` / `protocol` / `review_scope` / `search_protocol` / `screening_protocol` / `retrieval_protocol` / `search_strategy` / `search` / `检索范围` / `检索协议` / `筛选方案`，可为字符串、列表或对象；递归读取嵌套 `screening` / `criteria` / `eligibility` / `rules` / `protocol_detail`（对象层或条目列表）。列表/协议字符串条目若以“纳入：/排除：/include:/exclude:”等开头会剥离前缀并分别并入纳入/排除条件；带分号/换行/顿号/竖线的关键词串会拆分，但检索式保持整条不拆。提取 `include_keywords`、`exclude_keywords`、`date_range`、`queries`、`databases`、`language`、`protocol_status`、原始纳排文本与 `protocol_note`。
 - `premises` 支持类别键对象：字符串项生成 `id=P_<key>` 并带 `category_explicit=<key>`，对象项补该类别；证据引用只从列表/对象或形如 `[A-Za-z0-9_.:-]{1,32}` 的短 id 的 `basis` / `grounds` / `justification` 读取，避免把描述文本误报为 `UNKNOWN_SOURCE`。
-- 输出契约提取（`nv_model.extract_required_fields`）：兼容 `required_fields` / `required_sections` / `result_fields` / `contract_fields` / `properties` / `required` / `deliverables` 等包装键与 json-schema 风格嵌套（`properties` 下列出的字段名进入必填列表，但纯 schema 的嵌套子属性不会被误当顶层字段）；字段条目含 `name` / `field` / `key` / `id` / `section` 取其值，否则取键名；字段名到说明的映射字典取键名（中文仅保留可映射到章节的短名）；自由文本取反引号内标识符或可别名中文短名，无字段名时兜底 snake_case；题面围栏 JSON 支持嵌套与 CRLF，散文仅在契约标记附近保留 schema 已知字段名（含中文别名），未知词不添加。`inclusion_criteria` 等字段可为 `{"include": [...], "exclude": [...]}` 字典，分别归入纳入/排除词。
+- 输出契约提取（`nv_model.extract_required_fields`）：兼容 `required_fields` / `required_sections` / `result_fields` / `contract_fields` / `properties` / `required` / `deliverables` 等包装键与 json-schema 风格嵌套（`properties` 下列出的字段名进入必填列表，但纯 schema 的嵌套子属性不会被误当顶层字段）；字段条目含 `name` / `field` / `key` / `id` / `section` 取其值，否则取键名；字段名到说明的映射字典取键名（中文仅保留可映射到章节的短名）；自由文本优先取反引号内标识符（不限制是否已知）；无字段名时仅保留内置顶层键或 ≤6 字已知中文别名，纯英文散文中未知名与描述性词不加入；题面围栏 JSON 支持嵌套与 CRLF，散文仅在契约标记附近保留 schema 已知字段名（含中文别名），未知词不添加。`inclusion_criteria` 等字段可为 `{"include": [...], "exclude": [...]}` 字典，分别归入纳入/排除词。
 - 若输入声明的输出契约字段无法映射到内置章节，记入 `contract_check.missing` 并记 `CONTRACT_FIELD_UNMAPPED`，使状态为 `partial` 且 `status_flags.contract_missing=true`。
 
 ## 2. IDF 构建与来源筛选
@@ -21,7 +21,7 @@
 - 在筛选前基于全部来源全文（标题+正文+字段+段落）构建 IDF，后续 `match_terms`、`top_terms`、相似度与 `followup_search` 共用同一词典。
 - 显式处置（`included` / `excluded` / `unclear`、`excluded: true` 或 `decision` / `eligibility` / `status` / `disposition_decision` 文本）优先于关键词；显式理由保存到 `reason`。
 - 否则：命中排除词 → `excluded`；无纳入词表时 → `included`；命中纳入词 → `included`；有纳入词表但未命中 → `unclear`（若所有来源都未命中纳入词，则改标 `unclassified` 并保留在池中，同时记 `INCLUDE_CRITERIA_UNMATCHED`）。
-- 匹配 `match_terms`：先做大小写不敏感、空白归一化后的子串命中（中文与大写缩写按字面）；对长度 ≥12 的长筛选标准句（如整句纳入标准），若字面无命中则按词元覆盖率兜底（陈述/来源 token 被标准句 token 覆盖比例 ≥ 0.6，停用词不计）；英文长句另按显著词元覆盖兜底：标准句去停用词后显著 token 数 ≥3 时，文本共享 token 数达到 `max(2, ceil(0.6*|sig|))`（`|sig|≥4` 时上限为 `max(3, ceil(0.5*|sig|))`）即命中；命中结果 `matched_terms` 始终记录原标准词；短词只做子串匹配，不放宽。
+- 匹配 `match_terms`：先做大小写不敏感、空白归一化后的子串命中（中文与大写缩写按字面）；对长度 ≥12 的长筛选标准句（如整句纳入标准），若字面无命中则按词元覆盖率兜底（共享 token ≥3 且覆盖标准句 token 比例 ≥ 0.6）；命中结果 `matched_terms` 始终记录原标准词；短词只做子串匹配，不放宽。
 - 每条筛选记录输出 `source_id`、`title`、`disposition`、`reason`、`matched_terms`、`year` 与 `date_in_range`（无日期范围或无年份时为 `null`）。候选池 = `included` + `unclassified`；`excluded` / `unclear` 保留在矩阵和筛选记录中但不参与覆盖打分。日期范围仅记录展示与核对，不自动按年份剔除来源。
 
 ## 3. 证据矩阵与引文核对
@@ -49,8 +49,7 @@
 - 覆盖阈值与规则：
   - `best_score >= 0.55`（`HIGH_SIM`）→ `covered`；
   - `0.32 <= best_score < 0.55`（`PARTIAL_SIM`）：若陈述带 `quote_status=verified` 且 `source_id` 属于近似来源（`score >= 0.32`）的引用 → 升为 `covered`（`caveat` / `boundary_note` 注明“词面部分重合 + 已核实引文回链”）；否则 `partially_covered`；
-  - `best_score < 0.32` 但陈述自身引用中存在 `quote_status=verified` 且来源属于候选池的引用 → `partially_covered`（`best_score` 保留实际低分；`nearest_sources` 追加对应来源并标 `evidence_basis=claim_ref`；`boundary_note` 注明“已逐字核实的来源引文：不按范围内未覆盖处理，也不能当作独立创新点”）；
-  - 其余 `best_score < 0.32` → `not_found_in_scope`，强制附带范围限定 `SCOPE_CAVEAT`（“仅在给定证据范围内未见覆盖，不能推断全球首创”）并登录到 `uncertainties` 与 `research_gaps`；
+  - `best_score < 0.32` → `not_found_in_scope`，强制附带范围限定 `SCOPE_CAVEAT`（“仅在给定证据范围内未见覆盖，不能推断全球首创”）并登录到 `uncertainties` 与 `research_gaps`；即使陈述引用中存在 `quote_status=verified` 的来源引文，也只在证据矩阵与定位中记录，不据此提升覆盖结论、不改写 `nearest_sources` 或补造 `evidence_basis=claim_ref`（引文核实与词面覆盖相互独立）；
   - 空文本或无候选来源 → `cannot_determine`（记 `MISSING_CLAIM_TEXT` / `NO_SOURCES_IN_SCOPE`）。
 - 新颖性类别映射（`nv_policy.novelty_class(type, verdict)`）：
   - `cannot_determine` → `undetermined`（无法确定）；

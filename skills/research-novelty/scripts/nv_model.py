@@ -410,6 +410,13 @@ def extract_required_fields(contract):
         except Exception:
             return False
 
+    def known_key(tok):
+        try:
+            from nv_policy import RESULT_KEYS as _RK
+        except Exception:
+            return False
+        return str(tok) in _RK
+
     wrapper_keys = ("required_fields", "required", "fields", "properties", "sections", "keys",
                     "required_keys", "output_fields", "top_level_fields", "required_sections",
                     "result_fields", "contract_fields", "required_output_fields", "output_sections",
@@ -456,16 +463,16 @@ def extract_required_fields(contract):
             if not head:
                 continue
             if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", head):
-                if head.lower() not in skip_words:
+                if head.lower() not in skip_words and known_key(head):
                     add(head)
-            elif is_cjk_name(head):
+            elif 2 <= len(head) <= 6 and is_cjk_name(head):
                 add(head)
         if len(names) == before:
             for tok in re.findall(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b", s):
-                if tok.lower() not in skip_words:
+                if tok.lower() not in skip_words and known_key(tok):
                     add(tok)
-            for chunk in re.findall(r"[\u4e00-\u9fff]{2,10}", s):
-                if is_cjk_name(chunk):
+            for chunk in re.findall(r"[\u4e00-\u9fff]+", s):
+                if 2 <= len(chunk) <= 6 and is_cjk_name(chunk):
                     add(chunk)
 
     def walk_list(lst, depth):
@@ -650,8 +657,8 @@ def normalize_case(raw, material_scan=None, pre_issues=None):
     boundary_raw = None
     for bk in ("boundaries", "boundary", "scope_boundary", "boundary_statements", "claim_boundary",
                "bounded_scope", "bounded_claims", "scope_limits", "not_claiming", "non_claims",
-               "non_claim", "not_claimed", "caveats", "boundary_conditions", "constraints",
-               "scenario_constraints", "边界", "边界声明", "不声称"):
+               "non_claim", "not_claimed", "caveats", "boundary_conditions",
+               "边界", "边界声明", "不声称"):
         for container in (q_src, p, raw):
             if bk in container and container[bk] not in (None, ""):
                 boundary_raw = container[bk]
